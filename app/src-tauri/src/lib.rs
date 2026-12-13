@@ -3,6 +3,7 @@
 #[macro_use]
 mod i18n;
 mod tray;
+mod instance;
 mod apps;
 mod cleanup;
 mod disk;
@@ -100,7 +101,12 @@ async fn reboot_now() -> Result<(), String> {
 
 #[tauri::command]
 fn relaunch_admin(app: AppHandle) -> Result<(), String> {
-    system::relaunch_as_admin()?;
+    // the elevated copy has to take the single-instance lock itself
+    instance::release();
+    if let Err(e) = system::relaunch_as_admin() {
+        instance::reclaim();
+        return Err(e);
+    }
     // The development build loads its page from the dev server, which stops when this process
     // exits; keep it running there so the admin window can load. The release build embeds the page.
     if !cfg!(debug_assertions) {
@@ -939,6 +945,11 @@ fn windows_memory_diagnostic() -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Only one copy: a second launch brings the running window to the front and quits here,
+    // before any startup work (data migration, leftover sweep, scans, PawnIO).
+    if !instance::claim() {
+        return;
+    }
     // renamed in 0.6: bring settings, logs and registry backups over from the old data folder
     util::migrate_old_data();
     i18n::init();
@@ -1027,6 +1038,7 @@ pub fn run() {
         ])
         .setup(|app| {
             tray::create(app.handle())?;
+            instance::listen(app.handle());
             Ok(())
         })
         .on_window_event(|w, e| {
@@ -1043,6 +1055,7 @@ pub fn run() {
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
                 ring0::clean_exit();
+                instance::release();
             }
         });
 }
