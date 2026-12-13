@@ -105,13 +105,13 @@ fn ec_fans(cfg: &[u8], customer: u16) -> Vec<(&'static str, u16)> {
 /// Temperature channels of the NCT6687D on MSI boards (0x100 + 2i: whole degrees, then bit 7 of the
 /// next byte = +0.5), with LibreHardwareMonitor's names. Channels that read 0 are not wired.
 const MSI_TEMPS: [(&str, u16); 7] = [
-    ("CPU 温度（主板测得）", 0x100),
-    ("主板温度", 0x102),
-    ("供电模块（MOS）温度", 0x104),
-    ("芯片组温度", 0x106),
-    ("CPU 插座温度", 0x108),
-    ("PCIe 插槽温度", 0x10A),
-    ("M.2 插槽温度", 0x10C),
+    (tk!("CPU 温度（主板测得）"), 0x100),
+    (tk!("主板温度"), 0x102),
+    (tk!("供电模块（MOS）温度"), 0x104),
+    (tk!("芯片组温度"), 0x106),
+    (tk!("CPU 插座温度"), 0x108),
+    (tk!("PCIe 插槽温度"), 0x10A),
+    (tk!("M.2 插槽温度"), 0x10C),
 ];
 
 /// Monitor channels of an NCT668x (Linux nct6683): channel i reads at 0x100 + 2i, and its source is
@@ -153,15 +153,15 @@ fn ec_volt_label(src: &str, msi: bool) -> Option<(&'static str, f64)> {
     Some(match (src, msi) {
         ("VIN0", true) => ("+12V", 12.0),
         ("VIN1", true) => ("+5V", 5.0),
-        ("VIN2", true) => ("CPU SoC 电压", 1.0),
-        ("VIN3", true) => ("CPU 内存接口电压（VDDIO）", 2.0),
-        ("VIN4", true) => ("CPU 核心电压（Vcore）", 1.0),
+        ("VIN2", true) => (tk!("CPU SoC 电压"), 1.0),
+        ("VIN3", true) => (tk!("CPU 内存接口电压（VDDIO）"), 2.0),
+        ("VIN4", true) => (tk!("CPU 核心电压（Vcore）"), 1.0),
         ("VCC", _) => ("+3.3V", 1.0),
-        ("VSB", _) => ("+3.3V 待机（3VSB）", 1.0),
-        ("AVSB", _) => ("模拟待机电压（AVSB）", 1.0),
+        ("VSB", _) => (tk!("+3.3V 待机（3VSB）"), 1.0),
+        ("AVSB", _) => (tk!("模拟待机电压（AVSB）"), 1.0),
         ("VTT", _) => ("VTT", 1.0),
-        ("VBAT", _) => ("主板电池（VBAT）", 1.0),
-        ("VREF", _) => ("参考电压（VREF）", 1.0),
+        ("VBAT", _) => (tk!("主板电池（VBAT）"), 1.0),
+        ("VREF", _) => (tk!("参考电压（VREF）"), 1.0),
         _ => return None,
     })
 }
@@ -362,11 +362,11 @@ fn probe(io: &Io, slot: u64) -> Result<Probe, u32> {
         let r = (|| -> Result<(), String> {
             io.cfg_out(0x07, 0x0B).map_err(|c| ring0::err_text(c))?;
             if io.cfg_in(0x30).unwrap_or(0) & 1 == 0 {
-                return Err("硬件监控单元没有启用".into());
+                return Err(tr!("硬件监控单元没有启用"));
             }
             let base = io.cfg_inw(0x60).unwrap_or(0) & 0xFFF8;
             if base == 0 || base == 0xFFF8 {
-                return Err("硬件监控地址无效".into());
+                return Err(tr!("硬件监控地址无效"));
             }
             io.0.call("ioctl_find_bars", &[], 0).map_err(|c| ring0::err_text(c))?;
             p.found = Some((Kind::NuvotonEc, name, EC_FANS, base));
@@ -377,7 +377,7 @@ fn probe(io: &Io, slot: u64) -> Result<Probe, u32> {
         }
         io.nuvoton_exit(port);
         if let Err(e) = r {
-            p.problem = Some(format!("{name}：{e}"));
+            p.problem = Some(tr!("{name}：{e}", name, e));
         }
         return Ok(p);
     }
@@ -432,7 +432,7 @@ impl SuperIo {
                     let cfg: Vec<u8> = (0..EC_FANS as u16).map(|i| io.ec(base, EC_FANIN_CFG + i).unwrap_or(0xFF)).collect();
                     let customer = io.ec16(base, EC_CUSTOMER_ID).unwrap_or(0);
                     if cfg.iter().all(|c| *c == 0xFF) || customer == 0xFFFF {
-                        seen.push(format!("{name}：硬件监控单元没有回应"));
+                        seen.push(tr!("{name}：硬件监控单元没有回应", name));
                         break;
                     }
                     let fans = ec_fans(&cfg, customer);

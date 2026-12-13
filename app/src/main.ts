@@ -978,11 +978,17 @@ function summarySentence() {
   return t("发现 {list}。点下面的卡片逐个处理。", { list: todo.join(t("、")) });
 }
 
-/** The PC's model name, or the motherboard when the maker left the placeholder text in ("System Product Name"). */
+/** The PC's model name, or the motherboard when the maker left the placeholder text in ("System Product Name"),
+ *  or when the "model" is only the board's own code: a self-built PC with an MSI board reports the model
+ *  "MS-7E83", and the board "B850MPOWER (MS-7E83)" says what it actually is. Brand PCs keep their model
+ *  (a Dell's board is a part number like "0ABCDE" that doesn't contain it). */
 function modelName(s: SysInfo) {
   const placeholder = /system product name|to be filled|default string|not applicable|^\s*(o\.?e\.?m|none|x\.x)\s*$/i;
   const m = (s.model ?? "").trim();
-  return !m || placeholder.test(m) ? s.board || m : m;
+  if (!m || placeholder.test(m)) return s.board || m;
+  const code = m.split(/\s+/).pop() ?? "";
+  const b = (s.board ?? "").trim();
+  return code.length >= 4 && b.length > m.length && b.toUpperCase().includes(code.toUpperCase()) ? b : m;
 }
 
 function pageHome() {
@@ -1342,7 +1348,7 @@ function pageJunk() {
     ${S.junk
       .map((j) => `<tr><td class="chk"><input type="checkbox" data-sel="junk" data-id="${esc(j.id)}" ${S.junkSel.has(j.id) && j.available ? "checked" : ""} ${!j.available || busy ? "disabled" : ""}></td>
       <td><div class="name">${esc(j.name)}</div><div class="meta">${esc(j.desc)}</div>${j.note ? `<div class="meta" style="color:var(--warn)">${esc(j.note)}</div>` : ""}</td>
-      <td${j.size_known ? "" : ' title="不是管理员时读不到这个文件夹，统计不到大小"'}>${esc(j.size_text)}</td><td>${j.size_known ? j.files || "" : ""}</td><td>${statusHtml(S.junkStatus[j.id])}</td></tr>`)
+      <td${j.size_known ? "" : ` title="${esc(t("不是管理员时读不到这个文件夹，统计不到大小"))}"`}>${esc(j.size_text)}</td><td>${j.size_known ? j.files || "" : ""}</td><td>${statusHtml(S.junkStatus[j.id])}</td></tr>`)
       .join("")}</table></div>`;
   return h;
 }
@@ -2403,15 +2409,15 @@ function monGpu(s: Snapshot) {
   for (const a of s.amd) {
     const c = a.clock_gpu;
     h += `<div class="panel" style="margin-bottom:12px"><div class="big">${esc(a.name)}</div><div class="metrics">
-      ${metric("占用", a.util != null ? `${fx(a.util, 0)}%` : "—", a.util != null ? pctBar(a.util) : "")}
-      ${metric("核心温度", a.temp != null ? `${fx(a.temp, 0)}°C` : "—", a.hotspot != null ? `<div class="meta">热点 ${fx(a.hotspot, 0)}°C</div>` : "")}
-      ${metric("核心频率", c != null ? `${fx(c)} MHz` : "—", c === 0 ? '<div class="meta">空闲时关闭</div>' : "")}
-      ${metric(a.integrated ? "内存频率" : "显存频率", mhz(a.clock_mem))}
-      ${metric(a.integrated ? "专用显存" : "显存占用", a.mem_used != null && a.mem_total ? `${fmtSize(a.mem_used)} / ${fmtSize(a.mem_total)}` : "—", a.mem_used != null && a.mem_total ? pctBar((a.mem_used / a.mem_total) * 100) : "")}
-      ${a.board_power != null ? metric("整卡功耗", `${fx(a.board_power, 0)} W`) : ""}
-      ${a.power != null ? metric(a.integrated ? "处理器总功耗" : "芯片功耗", `${fx(a.power, 0)} W`, a.integrated ? '<div class="meta">CPU 和核显一起算</div>' : "") : ""}
-      ${a.fan_rpm != null ? metric("风扇", `${fx(a.fan_rpm)} rpm`, a.fan_rpm === 0 ? '<div class="meta">低温停转</div>' : "") : ""}
-      ${a.voltage != null ? metric("核心电压", `${fx(a.voltage / 1000, 3)} V`) : ""}
+      ${metric(t("占用"), a.util != null ? `${fx(a.util, 0)}%` : "—", a.util != null ? pctBar(a.util) : "")}
+      ${metric(t("核心温度"), a.temp != null ? `${fx(a.temp, 0)}°C` : "—", a.hotspot != null ? `<div class="meta">${esc(t("热点 {n}°C", { n: fx(a.hotspot, 0) }))}</div>` : "")}
+      ${metric(t("核心频率"), c != null ? `${fx(c)} MHz` : "—", c === 0 ? `<div class="meta">${esc(t("空闲时关闭"))}</div>` : "")}
+      ${metric(a.integrated ? t("内存频率") : t("显存频率"), mhz(a.clock_mem))}
+      ${metric(a.integrated ? t("专用显存") : t("显存占用"), a.mem_used != null && a.mem_total ? `${fmtSize(a.mem_used)} / ${fmtSize(a.mem_total)}` : "—", a.mem_used != null && a.mem_total ? pctBar((a.mem_used / a.mem_total) * 100) : "")}
+      ${a.board_power != null ? metric(t("整卡功耗"), `${fx(a.board_power, 0)} W`) : ""}
+      ${a.power != null ? metric(a.integrated ? t("处理器总功耗") : t("芯片功耗"), `${fx(a.power, 0)} W`, a.integrated ? `<div class="meta">${esc(t("CPU 和核显一起算"))}</div>` : "") : ""}
+      ${a.fan_rpm != null ? metric(t("风扇"), `${fx(a.fan_rpm)} rpm`, a.fan_rpm === 0 ? `<div class="meta">${esc(t("低温停转"))}</div>` : "") : ""}
+      ${a.voltage != null ? metric(t("核心电压"), `${fx(a.voltage / 1000, 3)} V`) : ""}
     </div></div>`;
   }
   for (const e of s.engines) {

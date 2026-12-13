@@ -17,6 +17,11 @@ pub struct Tip {
     pub how: Vec<String>,
 }
 
+/// Whole translated sentences side by side: no space between them in Chinese and Japanese.
+fn sentences(v: &[String]) -> String {
+    v.join(if matches!(crate::i18n::current(), "zh-CN" | "zh-TW" | "ja") { "" } else { " " })
+}
+
 fn tip(level: &str, area: &str, title: &str, detail: &str, how: &[&str]) -> Tip {
     Tip { level: level.into(), area: area.into(), title: title.into(), detail: detail.into(), how: how.iter().map(|s| s.to_string()).collect() }
 }
@@ -200,37 +205,44 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
     let m = &h.memory;
     let mem_over = mem_over_rating(h);
     let tighter = cl_tighter(h);
-    let tighter_text = tighter.map(|(l, r)| format!("，时序 CL{l} 也比标称的 CL{r} 更紧")).unwrap_or_default();
 
     // ---- unclean restarts first: they make every other suggestion secondary
     let crashes = h.os.unexpected;
     if crashes > 0 {
         let bs = h.os.unexpected_bsod;
+        let last = &h.os.unexpected_last;
+        let mut detail = vec![tr!("最近一次在 {last}。", last)];
+        detail.push(if bs == 0 {
+            // a driver fault almost always ends in a blue screen; a restart without one is the hardware giving up
+            tr!("每次都没有蓝屏记录，像突然断电一样，通常是硬件层面的原因。")
+        } else if bs == crashes {
+            tr!("每次重启前都出现了蓝屏。")
+        } else {
+            tr!("其中 {bs} 次重启前出现了蓝屏。", bs)
+        });
+        detail.push(if bs == 0 {
+            tr!("常见原因：超频或降压不稳定、电源功率不够或老化、过热保护。")
+        } else {
+            tr!("常见原因：超频或降压不稳定、电源功率不够或老化、过热保护、个别驱动出错。")
+        });
+        if let Some((cfg, rs)) = mem_over {
+            detail.push(match tighter {
+                Some((l, r)) => tr!("这台电脑的内存正跑在 {cfg} MT/s，超过了标称的 {rs} MT/s，时序 CL{l} 也比标称的 CL{r} 更紧。", cfg, rs, l, r),
+                None => tr!("这台电脑的内存正跑在 {cfg} MT/s，超过了标称的 {rs} MT/s。", cfg, rs),
+            });
+        }
         t.push(tip(
             "warn",
-            "稳定性",
-            &format!("最近 30 天 Windows 意外重启了 {crashes} 次"),
-            &format!(
-                "最近一次在 {}。{}常见原因：超频或降压不稳定{}、电源功率不够或老化、过热保护{}。",
-                h.os.unexpected_last,
-                if bs == 0 {
-                    // a driver fault almost always ends in a blue screen; a restart without one is the hardware giving up
-                    "每次都没有蓝屏记录，像突然断电一样，通常是硬件层面的原因。".to_string()
-                } else if bs == crashes {
-                    "每次重启前都出现了蓝屏。".to_string()
-                } else {
-                    format!("其中 {bs} 次重启前出现了蓝屏。")
-                },
-                mem_over.map(|(cfg, rs)| format!("（这台电脑的内存正跑在 {cfg} MT/s，超过了标称的 {rs} MT/s{tighter_text}）")).unwrap_or_default(),
-                if bs == 0 { "" } else { "、个别驱动出错" }
-            ),
+            &tr!("稳定性"),
+            &tr!("最近 30 天 Windows 意外重启了 {crashes} 次", crashes),
+            &sentences(&detail),
             &[
                 &match mem_over {
-                    Some((_, rs)) => format!("先排除超频：BIOS 里把内存改回标称的 {rs} MT/s，CPU 的 PBO / 曲线优化（或降压）恢复默认，观察一两周"),
-                    None => "先排除超频：BIOS 里取消 CPU 和内存的手动超频、降压，观察一两周".to_string(),
+                    Some((_, rs)) => tr!("先排除超频：BIOS 里把内存改回标称的 {rs} MT/s，CPU 的 PBO / 曲线优化（或降压）恢复默认，观察一两周", rs),
+                    None => tr!("先排除超频：BIOS 里取消 CPU 和内存的手动超频、降压，观察一两周"),
                 },
-                "用本软件的 CPU 稳定性测试和内存稳定性测试各跑 30 分钟以上",
-                "还会重启的话，检查电源（功率够不够、用了几年）和散热，满载时看 CPU 温度",
+                &tr!("用本软件的 CPU 稳定性测试和内存稳定性测试各跑 30 分钟以上"),
+                &tr!("还会重启的话，检查电源（功率够不够、用了几年）和散热，满载时看 CPU 温度"),
             ],
         ));
     }
@@ -334,17 +346,22 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             ));
         } else if cfg > 0 && rs > 0 && cfg > rs + 100 && (from_part || spd_best.is_some()) {
             // only with a trusted rating: SMBIOS "Speed" is often the JEDEC 4800 under a working XMP
+            let rated_cl = rcl.map(|c| format!(" CL{c}")).unwrap_or_default();
+            let rated = if from_part {
+                tr!("内存条型号上标的速度是 {rs}{cl}。", rs, cl = rated_cl)
+            } else {
+                tr!("内存条的 SPD 里标的速度是 {rs}{cl}。", rs, cl = rated_cl)
+            };
+            let now = match tighter {
+                Some((l, _)) => tr!("现在被手动（或主板自动）超频到了 {cfg}，时序也收紧到了 CL{l}。", cfg, l),
+                None => tr!("现在被手动（或主板自动）超频到了 {cfg}。", cfg),
+            };
             t.push(tip(
                 if crashes > 0 { "warn" } else { "info" },
-                "内存",
-                &format!("内存跑在 {cfg} MT/s，超过了标称的 {rs} MT/s"),
-                &format!(
-                    "内存条{}标的速度是 {rs}{}，现在被手动（或主板自动）超频到了 {cfg}{}。能稳定就没问题，但死机、蓝屏、无故重启时要先怀疑这一点。",
-                    if from_part { "型号上" } else if spd_best.is_some() { "的 SPD 里" } else { "" },
-                    rcl.map(|c| format!(" CL{c}")).unwrap_or_default(),
-                    tighter.map(|(l, _)| format!("，时序也收紧到了 CL{l}")).unwrap_or_default()
-                ),
-                &["用本软件的内存稳定性测试跑 30 分钟以上，确认没有错误", "出现不稳定时，BIOS 里先把内存改回标称速度（选 EXPO / XMP 的 Profile 1）再观察"],
+                &tr!("内存"),
+                &tr!("内存跑在 {cfg} MT/s，超过了标称的 {rs} MT/s", cfg, rs),
+                &sentences(&[rated, now, tr!("能稳定就没问题，但死机、蓝屏、无故重启时要先怀疑这一点。")]),
+                &[&tr!("用本软件的内存稳定性测试跑 30 分钟以上，确认没有错误"), &tr!("出现不稳定时，BIOS 里先把内存改回标称速度（选 EXPO / XMP 的 Profile 1）再观察")],
             ));
         } else if cfg > 0 && rs > 0 && cfg >= rs.saturating_sub(100) && rs > if kind == "DDR5" { 4800 } else { 2666 } {
             t.push(tip("good", &tr!("内存"), &tr!("内存已经跑在标称速度 {cfg} MT/s", cfg), &tr!("XMP / EXPO 已生效。"), &[]));
@@ -593,10 +610,10 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         t.retain(|x| x.level != "oc");
         t.push(tip(
             "oc",
-            "超频",
-            "先查清意外重启，再考虑超频",
-            &format!("最近 30 天有 {crashes} 次意外重启。系统不稳定时继续超频或降压，只会让问题更难查。"),
-            &["按上面“意外重启”那条排查", "30 天内不再意外重启后，这里的超频建议会重新出现"],
+            &tr!("超频"),
+            &tr!("先查清意外重启，再考虑超频"),
+            &tr!("最近 30 天有 {crashes} 次意外重启。系统不稳定时继续超频或降压，只会让问题更难查。", crashes),
+            &[&tr!("按上面“意外重启”那条排查"), &tr!("30 天内不再意外重启后，这里的超频建议会重新出现")],
         ));
     }
     t

@@ -630,8 +630,10 @@ fn winget_error_text(code: u32, out: &str) -> String {
     if code == 0x8A150006 {
         // Seen 2026-12-12: Git's installer refused because Git Bash processes were running, and
         // all the user got was the raw code. The reason itself is only in the installer's own log.
-        let c = installer_exit_code(out).map(|c| format!("（安装程序退出码 {c}）")).unwrap_or_default();
-        return format!("安装程序自己报错退出了{c}。最常见的原因是这个软件或它带的组件正在运行、文件被占用：关掉它（包括相关的命令行窗口）后再试一次");
+        return match installer_exit_code(out) {
+            Some(c) => tr!("安装程序自己报错退出了（安装程序退出码 {c}）。最常见的原因是这个软件或它带的组件正在运行、文件被占用：关掉它（包括相关的命令行窗口）后再试一次", c),
+            None => tr!("安装程序自己报错退出了。最常见的原因是这个软件或它带的组件正在运行、文件被占用：关掉它（包括相关的命令行窗口）后再试一次"),
+        };
     }
     let t = match code {
         0x8A150008 => tk!("下载失败，请检查网络后再试"),

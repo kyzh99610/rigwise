@@ -984,14 +984,14 @@ fn windows_memory_diagnostic() -> Result<(), String> {
 /// setup with -install -silent. Exit code: 0 installed and running, 3010 installed but needs a
 /// restart, 1 failed (the reason is in the log).
 fn install_pawnio_for_setup() -> i32 {
-    util::log("安装程序请求安装 PawnIO 驱动（安装向导里勾选了，或者命令行用了 /INSTALLPAWNIO）");
+    util::log(&tr!("安装程序请求安装 PawnIO 驱动（安装向导里勾选了，或者命令行用了 /INSTALLPAWNIO）"));
     match ring0::install(&progress::Reporter::silent("pawnio")) {
         Ok(msg) => {
-            util::log(&format!("安装 PawnIO：{msg}"));
+            util::log(&tr!("安装 PawnIO：{msg}", msg));
             if ring0::status().state == "ready" { 0 } else { 3010 }
         }
         Err(e) => {
-            util::log(&format!("安装 PawnIO 失败：{e}"));
+            util::log(&tr!("安装 PawnIO 失败：{e}", e));
             1
         }
     }
