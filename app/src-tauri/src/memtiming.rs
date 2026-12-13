@@ -284,19 +284,32 @@ pub fn amd_channel(g: impl Fn(u64) -> u32, ddr5: bool, tck_ns: Option<f64>) -> T
     }
 }
 
+/// How many UMCs to look at. The consumer chips have two, and on Phoenix (Ryzen 7 8700G) the SMN
+/// addresses of UMC 2 / 3 answer with UMC 0 / 1's registers, which would count as four channels.
+/// Other models keep the old limit of four.
+pub(crate) fn amd_umcs(family: u32, model: u32) -> u64 {
+    match (family, model) {
+        (0x17, 0x60..=0x7F) | (0x19, 0x20..=0x2F | 0x40..=0x7F) | (0x1A, 0x20..=0x2F | 0x40..=0x4F) => 2,
+        _ => 4,
+    }
+}
+
 fn amd(family: u32, model: u32) -> Result<Live, String> {
     let m = ring0::module(Mod::AmdFam17)?;
     let _l = BusLock::take(ring0::LOCK_PCI, 500).ok_or("PCI 配置空间正被其他监控程序占用，稍后再试")?;
     let rd = |a: u64| m.call1("ioctl_read_smn", &[a]).ok().map(|v| v as u32);
     let ddr5 = crate::msr::amd_ddr5(family, model);
     let mut live = Live { source: "AMD 内存控制器（UMC，经 SMN 读取）".into(), ddr: if ddr5 { "DDR5" } else { "DDR4" }.into(), verified: false, ..Default::default() };
-    // Raphael (Ryzen 7000 desktop, model 60h–6Fh) is the one layout checked on real hardware so far
+    // Raphael (Ryzen 7000 desktop, model 60h–6Fh) is the one layout checked on real hardware so far;
+    // Phoenix / Hawk Point (Ryzen 8000G, 74h–7Fh) is Zen 4 with the same DDR5 UMC
     live.note = if family == 0x19 && (0x60..=0x6F).contains(&model) {
         "主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过；其他 Ryzen 7000 型号没有逐一验证".into()
+    } else if family == 0x19 && (0x74..=0x7F).contains(&model) {
+        "Ryzen 8000G 和 Ryzen 7000 用的是同一种内存控制器，解码方式已在 Ryzen 9 7950X3D 上核对过；在 8000G 上还没有和其他软件逐项对照".into()
     } else {
         "这一代 AMD 平台的寄存器解码还没有在真机上核对过，数值仅供参考".into()
     };
-    for n in 0..4u64 {
+    for n in 0..amd_umcs(family, model) {
         let base = 0x50000 + n * 0x100000;
         let Some(t1) = rd(base + 0x204) else { continue };
         if t1 == 0 || t1 == 0xFFFF_FFFF {
@@ -434,6 +447,43 @@ mod tests {
             0x268 => 0x01E00374,
             _ => 0,
         }
+    }
+
+    #[test]
+    fn umc_counts() {
+        assert_eq!(amd_umcs(0x19, 0x75), 2); // Ryzen 7 8700G
+        assert_eq!(amd_umcs(0x19, 0x61), 2); // Ryzen 7000
+        assert_eq!(amd_umcs(0x1A, 0x44), 2); // Ryzen 9000
+        assert_eq!(amd_umcs(0x19, 0x11), 4); // EPYC Genoa: unchanged
+    }
+
+    /// UMC 0 on a Ryzen 7 8700G (MSI B850M POWER, 2 × KF556C36-32 set to 6000 by hand), ring0-diag
+    /// 2026-12-13: same layout as Raphael.
+    fn phoenix_umc(o: u64) -> u32 {
+        match o {
+            0x200 => 0xC0C50BB8,
+            0x204 => 0x26266020,
+            0x208 => 0x00260086,
+            0x20C => 0x17000F08,
+            0x210 => 0x00000020,
+            0x214 => 0x001E081E,
+            0x218 => 0x0000005A,
+            0x21C => 0x00000002,
+            0x260 => 0x00C00138,
+            0x268 => 0x01E001E0,
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn amd_phoenix_decode() {
+        let (speed, _) = amd_speed(phoenix_umc(0x200), true);
+        assert_eq!(speed, Some(6000.0));
+        let t = amd_channel(phoenix_umc, true, speed.map(|s| 2000.0 / s));
+        assert_eq!(t.short(), "32-38-38-96");
+        assert_eq!(t.rc, 134); // tRAS + tRP
+        assert_eq!(t.rfc, Some(480));
+        assert_eq!(t.rfc_ns, Some(160.0));
     }
 
     #[test]

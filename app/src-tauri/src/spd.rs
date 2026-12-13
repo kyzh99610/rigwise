@@ -376,11 +376,10 @@ pub fn jedec_maker(bank: u8, code: u8) -> String {
         0x000B => "Nanya 南亚",
         0x0045 => "SanDisk",
         0x0107 => "Kingston 金士顿",
+        0x0118 => "Kingston 金士顿", // 01 98 in the SPD (KF556C36-32, seen on a B850M POWER)
         0x0110 => "Corsair 海盗船",
         0x014F => "Transcend 创见",
         0x021E => "Corsair 海盗船",
-        0x0298 => "Kingston 金士顿",
-        0x029E => "Corsair 海盗船",
         0x0325 => "Kingmax",
         0x034F => "Patriot 博帝",
         0x0351 => "Apacer 宇瞻",
@@ -830,6 +829,15 @@ pub fn dump() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jep106_makers() {
+        // first byte: continuation codes, second: the code; bit 7 of both is parity
+        assert_eq!(jedec_maker(0x01, 0x98), "Kingston 金士顿"); // KF556C36-32 module
+        assert_eq!(jedec_maker(0x80, 0xAD), "SK hynix 海力士"); // its DRAM
+        assert_eq!(jedec_maker(0x80, 0xCE), "Samsung 三星");
+        assert_eq!(jedec_maker(0x04, 0xCD), "G.Skill 芝奇");
+    }
 
     /// A DDR4-3600 CL18 kit: JEDEC 2666 19-19-19-43, XMP 3600 18-22-22-42 1.35 V.
     fn sample_ddr4() -> Vec<u8> {

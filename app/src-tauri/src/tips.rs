@@ -180,11 +180,27 @@ fn mem_over_rating(h: &HwInfo) -> Option<(u32, u32)> {
     (trusted && rs > 0 && cfg > rs + 100).then_some((cfg, rs))
 }
 
+/// (running CL, rated CL) when the live timings run a tighter CAS latency than a rating we trust.
+fn cl_tighter(h: &HwInfo) -> Option<(u32, u32)> {
+    let rated = match h.ring0.spd.iter().flat_map(|s| s.profiles.iter()).max_by_key(|p| p.speed) {
+        Some(p) => p.cl,
+        None => match rated(h.memory.modules.first()?) {
+            (_, Some(cl), true) => cl,
+            _ => return None,
+        },
+    };
+    let l = h.ring0.timings.as_ref().filter(|l| l.uniform)?;
+    let live = l.channels.first()?.t.cl;
+    (live > 0 && live < rated).then_some((live, rated))
+}
+
 pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
     let mut t = vec![];
     let c = &h.cpu;
     let m = &h.memory;
     let mem_over = mem_over_rating(h);
+    let tighter = cl_tighter(h);
+    let tighter_text = tighter.map(|(l, r)| format!("，时序 CL{l} 也比标称的 CL{r} 更紧")).unwrap_or_default();
 
     // ---- unclean restarts first: they make every other suggestion secondary
     let crashes = h.os.unexpected;
@@ -205,7 +221,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 } else {
                     format!("其中 {bs} 次重启前出现了蓝屏。")
                 },
-                mem_over.map(|(cfg, rs)| format!("（这台电脑的内存正跑在 {cfg} MT/s，超过了标称的 {rs} MT/s）")).unwrap_or_default(),
+                mem_over.map(|(cfg, rs)| format!("（这台电脑的内存正跑在 {cfg} MT/s，超过了标称的 {rs} MT/s{tighter_text}）")).unwrap_or_default(),
                 if bs == 0 { "" } else { "、个别驱动出错" }
             ),
             &[
@@ -317,9 +333,10 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 "内存",
                 &format!("内存跑在 {cfg} MT/s，超过了标称的 {rs} MT/s"),
                 &format!(
-                    "内存条{}标的速度是 {rs}{}，现在被手动（或主板自动）超频到了 {cfg}。能稳定就没问题，但死机、蓝屏、无故重启时要先怀疑这一点。",
+                    "内存条{}标的速度是 {rs}{}，现在被手动（或主板自动）超频到了 {cfg}{}。能稳定就没问题，但死机、蓝屏、无故重启时要先怀疑这一点。",
                     if from_part { "型号上" } else if spd_best.is_some() { "的 SPD 里" } else { "" },
-                    rcl.map(|c| format!(" CL{c}")).unwrap_or_default()
+                    rcl.map(|c| format!(" CL{c}")).unwrap_or_default(),
+                    tighter.map(|(l, _)| format!("，时序也收紧到了 CL{l}")).unwrap_or_default()
                 ),
                 &["用本软件的内存稳定性测试跑 30 分钟以上，确认没有错误", "出现不稳定时，BIOS 里先把内存改回标称速度（选 EXPO / XMP 的 Profile 1）再观察"],
             ));
@@ -666,6 +683,13 @@ mod tests {
         let oc: Vec<_> = t.iter().filter(|x| x.level == "oc").collect();
         assert_eq!(oc.len(), 1, "{oc:?}");
         assert!(oc[0].title.contains("先查清意外重启"), "{oc:?}");
+
+        // with PawnIO the memory controller shows CL32 against the rated CL36: both tips say so
+        let ch = crate::memtiming::Channel { t: crate::memtiming::Timings { cl: 32, ..Default::default() }, ..Default::default() };
+        h.ring0.timings = Some(crate::memtiming::Live { channels: vec![ch.clone(), ch], uniform: true, ..Default::default() });
+        let t = super::tips(&h, false);
+        assert!(t[0].detail.contains("时序 CL32 也比标称的 CL36 更紧"), "{:?}", t[0]);
+        assert!(t.iter().any(|x| x.title.contains("超过了标称") && x.detail.contains("收紧到了 CL32")), "{t:?}");
     }
 
     #[test]

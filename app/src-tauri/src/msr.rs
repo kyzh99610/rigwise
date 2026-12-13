@@ -165,6 +165,7 @@ pub struct CpuMon {
     pp0: Energy,
     pp1: Energy,
     // AMD
+    single_die: bool,
     ccd_base: u64,
     /// how many CCD temperature registers to look at (0 = this model has none we know of)
     ccds: u64,
@@ -176,14 +177,25 @@ pub struct CpuMon {
 /// None: k10temp reads no CCD temperatures on that model, so neither do we.
 pub(crate) fn amd_ccd(family: u32, model: u32) -> Option<(u64, u64)> {
     match (family, model) {
-        (0x17, _) => Some((0x5_9954, 8)),
-        (0x19, 0x10..=0x1F | 0xA0..=0xAF) => Some((0x5_9B00, 12)), // Genoa, Bergamo / Siena
-        (0x19, 0x40..=0x4F) => Some((0x5_9B00, 8)),                // Rembrandt
-        (0x19, 0x60..=0x7F) => Some((0x5_9B08, 8)),                // Raphael, Phoenix
-        (0x19, _) => Some((0x5_9954, 8)),                          // Milan, Vermeer, Cezanne …
-        (0x1A, 0x40..=0x4F) => Some((0x5_9B08, 8)),                // Zen 5 desktop (Granite Ridge)
+        (0x17, 0x01 | 0x08 | 0x11 | 0x18) => Some((0x5_9954, 4)),        // Zen, Zen+ (incl. Raven Ridge / Picasso)
+        (0x17, 0x31 | 0x60 | 0x68 | 0x71) => Some((0x5_9954, 8)),        // Castle Peak, Renoir, Lucienne, Matisse
+        (0x17, 0xA0..=0xAF) => Some((0x5_9B00, 8)),                      // Mendocino
+        (0x19, 0x00 | 0x01 | 0x08 | 0x21 | 0x50..=0x5F) => Some((0x5_9954, 8)), // Milan, Chagall, Vermeer, Cezanne
+        (0x19, 0x10..=0x1F | 0xA0..=0xAF) => Some((0x5_9B00, 12)),       // Genoa, Bergamo / Siena
+        (0x19, 0x40..=0x4F) => Some((0x5_9B00, 8)),                      // Rembrandt
+        (0x19, 0x60..=0x7F) => Some((0x5_9B08, 8)),                      // Raphael, Phoenix
+        (0x1A, 0x40..=0x4F) => Some((0x5_9B08, 8)),                      // Zen 5 desktop (Granite Ridge)
         _ => None,
     }
+}
+
+/// One die for cores, graphics and I/O (APUs: Raven Ridge … Phoenix, Strix Point): what k10temp calls
+/// "Tccd1" there is the core complex, not a separate chiplet.
+pub(crate) fn amd_single_die(family: u32, model: u32) -> bool {
+    matches!(
+        (family, model),
+        (0x17, 0x11 | 0x18 | 0x20..=0x2F | 0x60..=0x6F | 0x90..=0x9F | 0xA0..=0xAF) | (0x19, 0x40..=0x5F | 0x74..=0x7F) | (0x1A, 0x20..=0x2F | 0x60..=0x6F) // not Strix Halo (0x70): that one has CCDs
+    )
 }
 
 /// DDR5 memory controllers (UMC layout of Zen 4 / Rembrandt and later); same model ranges as amd_ccd.
@@ -246,6 +258,7 @@ impl CpuMon {
                     pkg: Energy::new(PKG_ENERGY_STATUS),
                     pp0: Energy::new(PP0_ENERGY_STATUS),
                     pp1: Energy::new(PP1_ENERGY_STATUS),
+                    single_die: false,
                     ccd_base: 0,
                     ccds: 0,
                     tctl_offset: 0.0,
@@ -278,6 +291,7 @@ impl CpuMon {
                     pkg: Energy::new(AMD_PKG_ENERGY),
                     pp0: Energy::new(0),
                     pp1: Energy::new(0),
+                    single_die: amd_single_die(family, model),
                     ccd_base,
                     ccds,
                     tctl_offset,
@@ -295,6 +309,11 @@ impl CpuMon {
         // SMN goes through a PCI index/data pair that other tools use too: never without the mutex
         let _l = BusLock::take(ring0::LOCK_PCI, 200)?;
         self.m.call1("ioctl_read_smn", &[addr]).ok().map(|v| v as u32)
+    }
+
+    /// AMD APU with cores, graphics and I/O on one die (no separate CCDs).
+    pub fn single_die(&self) -> bool {
+        self.single_die
     }
 
     pub fn is_intel(&self) -> bool {
@@ -568,6 +587,12 @@ mod tests {
     fn amd_models() {
         use super::{amd_ccd, amd_ddr5};
         assert_eq!(amd_ccd(0x17, 0x71), Some((0x59954, 8))); // Ryzen 3000
+        assert_eq!(amd_ccd(0x17, 0x08), Some((0x59954, 4))); // Ryzen 2000
+        assert_eq!(amd_ccd(0x17, 0xA0), Some((0x59B00, 8))); // Mendocino
+        assert_eq!(amd_ccd(0x19, 0x75), Some((0x59B08, 8))); // Ryzen 8000G (Phoenix)
+        assert_eq!(amd_ccd(0x19, 0x30), None); // not a model k10temp knows
+        assert!(super::amd_single_die(0x19, 0x75) && super::amd_single_die(0x19, 0x50) && super::amd_single_die(0x17, 0x18));
+        assert!(!super::amd_single_die(0x19, 0x61) && !super::amd_single_die(0x19, 0x21) && !super::amd_single_die(0x1A, 0x44));
         assert_eq!(amd_ccd(0x19, 0x21), Some((0x59954, 8))); // Ryzen 5000
         assert_eq!(amd_ccd(0x19, 0x61), Some((0x59B08, 8))); // Ryzen 7000
         assert_eq!(amd_ccd(0x19, 0x11), Some((0x59B00, 12))); // EPYC Genoa

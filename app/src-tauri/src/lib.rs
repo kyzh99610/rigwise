@@ -913,9 +913,31 @@ fn windows_memory_diagnostic() -> Result<(), String> {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// `RigWise.exe --install-pawnio`: run by the installer (already elevated, no window) when the user
+/// ticked PawnIO on its optional-components page, or passed /INSTALLPAWNIO to a silent install.
+/// Same path as the 设置 page: official GitHub release, SHA-256 and signer check, then the official
+/// setup with -install -silent. Exit code: 0 installed and running, 3010 installed but needs a
+/// restart, 1 failed (the reason is in the log).
+fn install_pawnio_for_setup() -> i32 {
+    util::log("安装程序请求安装 PawnIO 驱动（安装向导里勾选了，或者命令行用了 /INSTALLPAWNIO）");
+    match ring0::install(&progress::Reporter::silent("pawnio")) {
+        Ok(msg) => {
+            util::log(&format!("安装 PawnIO：{msg}"));
+            if ring0::status().state == "ready" { 0 } else { 3010 }
+        }
+        Err(e) => {
+            util::log(&format!("安装 PawnIO 失败：{e}"));
+            1
+        }
+    }
+}
+
 pub fn run() {
     // renamed in 0.6: bring settings, logs and registry backups over from the old data folder
     util::migrate_old_data();
+    if std::env::args().skip(1).any(|a| a == "--install-pawnio") {
+        std::process::exit(install_pawnio_for_setup());
+    }
     util::log(&format!(
         "RigWise {} 启动（管理员：{}）",
         env!("CARGO_PKG_VERSION"),
