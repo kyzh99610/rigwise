@@ -1,0 +1,881 @@
+//! Startup manager: programs that start with Windows (Run keys, Startup folders, scheduled tasks
+//! that run at sign-in or boot) and third-party services that start automatically.
+//!
+//! Turning one off never deletes anything and is undone by turning it back on:
+//! - Run entries and Startup-folder shortcuts are switched off the way Task Manager does it
+//!   (the StartupApproved values), so Task Manager shows the same state;
+//! - scheduled tasks are disabled in Task Scheduler;
+//! - services are set to Manual (they can still start when the program that needs them asks); the
+//!   previous start type (automatic or delayed) is kept in `startup-changes.json` for turning it
+//!   back on.
+//!
+//! Changes take effect at the next start; nothing that is running now is stopped. Windows' own
+//! services, driver components (DriverStore) and services hosted in svchost are never listed.
+//! Hints: a tool for hardware this PC doesn't have ("unused", e.g. Samsung Magician without a
+//! Samsung drive), or something better left on ("keep", e.g. remote-access tools).
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::{Deserialize, Serialize};
+use windows::Win32::Foundation::{VARIANT_FALSE, VARIANT_TRUE};
+use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, IPersistFile, STGM_READ};
+use windows::Win32::System::Services::*;
+use windows::Win32::System::TaskScheduler::*;
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Shell::{IShellLinkW, SHLoadIndirectString, SLGP_RAWPATH, ShellLink};
+use windows::core::{BSTR, HSTRING, Interface, PCWSTR};
+use winreg::RegKey;
+use winreg::enums::*;
+
+use crate::progress::Reporter;
+use crate::registry::{PathState, check_path, program_of};
+use crate::{system, util};
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Item {
+    /// stable id: run:<HKCU|HKLM|HKLM32>:<value>, folder:<user|common>:<file>, task:<path>, svc:<name>
+    pub id: String,
+    /// run | folder | task | service
+    pub kind: String,
+    pub name: String,
+    pub command: String,
+    /// where Windows keeps it (registry key, folder, task path, service name)
+    pub location: String,
+    /// company name from the program's version information
+    pub publisher: String,
+    /// starts automatically now
+    pub enabled: bool,
+    /// changing it needs administrator rights
+    pub needs_admin: bool,
+    /// services: auto | delayed | manual | disabled
+    pub start: String,
+    /// services: running right now
+    pub running: bool,
+    /// the program file is gone
+    pub missing: bool,
+    pub hint: Option<Hint>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Hint {
+    /// unused (hardware for it isn't here) | keep (better left on) | gone (file missing)
+    pub level: String,
+    pub text: String,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct Change {
+    pub id: String,
+    pub enable: bool,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct ChangeResult {
+    pub id: String,
+    pub name: String,
+    pub ok: bool,
+    pub message: String,
+}
+
+/// The last scan: only items listed there can be changed.
+static LAST: Mutex<Vec<Item>> = Mutex::new(Vec::new());
+/// One restore point per run of the app is enough for these small, reversible changes.
+static RESTORE_POINT_DONE: AtomicBool = AtomicBool::new(false);
+
+const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
+
+// ------------------------------------------------------------------ scanning
+
+pub fn scan() -> Vec<Item> {
+    let mut v = Vec::new();
+    scan_run(&mut v);
+    scan_folders(&mut v);
+    scan_tasks(&mut v);
+    scan_services(&mut v);
+    let hw = Hardware::detect();
+    for it in &mut v {
+        it.hint = hint_for(it, &hw);
+    }
+    // hints first (most useful at the top), then by name
+    let rank = |i: &Item| match i.hint.as_ref().map(|h| h.level.as_str()) {
+        Some("unused") => 0,
+        Some("gone") => 1,
+        _ => 2,
+    };
+    v.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    if let Ok(mut l) = LAST.lock() {
+        *l = v.clone();
+    }
+    v
+}
+
+/// (id tag, hive, Run key, StartupApproved subkey, 32-bit view)
+fn run_sources() -> [(&'static str, winreg::HKEY, &'static str, &'static str, bool); 3] {
+    [
+        ("HKCU", HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", "Run", false),
+        ("HKLM", HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "Run", false),
+        ("HKLM32", HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run", "Run32", true),
+    ]
+}
+
+fn hive_text(h: winreg::HKEY) -> &'static str {
+    if h == HKEY_CURRENT_USER { "HKEY_CURRENT_USER" } else { "HKEY_LOCAL_MACHINE" }
+}
+
+/// Task Manager's switch: a missing value or an even first byte means on.
+fn approved(hive: winreg::HKEY, sub: &str, name: &str) -> bool {
+    RegKey::predef(hive)
+        .open_subkey(format!(r"{APPROVED}\{sub}"))
+        .and_then(|k| k.get_raw_value(name))
+        .map(|v| v.bytes.first().is_none_or(|b| b & 1 == 0))
+        .unwrap_or(true)
+}
+
+fn exists(p: &str, wow: bool) -> bool {
+    !matches!(check_path(p, wow), PathState::Missing(_))
+}
+
+fn scan_run(out: &mut Vec<Item>) {
+    for (tag, hive, key, sub, wow) in run_sources() {
+        let Ok(k) = RegKey::predef(hive).open_subkey(key) else { continue };
+        for (name, val) in k.enum_values().flatten() {
+            if val.vtype != REG_SZ && val.vtype != REG_EXPAND_SZ {
+                continue;
+            }
+            let cmd = val.to_string();
+            let exe = program_of(&cmd);
+            out.push(Item {
+                id: format!("run:{tag}:{name}"),
+                kind: "run".into(),
+                name: name.clone(),
+                publisher: exe.as_deref().map(company).unwrap_or_default(),
+                missing: exe.as_deref().is_some_and(|e| !exists(e, wow)),
+                command: cmd,
+                location: format!(r"{}\{key}", hive_text(hive)),
+                enabled: approved(hive, sub, &name),
+                needs_admin: hive != HKEY_CURRENT_USER,
+                start: String::new(),
+                running: false,
+                hint: None,
+            });
+        }
+    }
+}
+
+fn startup_folders() -> [(&'static str, winreg::HKEY, String); 2] {
+    [
+        ("user", HKEY_CURRENT_USER, format!(r"{}\Microsoft\Windows\Start Menu\Programs\Startup", util::env("APPDATA"))),
+        ("common", HKEY_LOCAL_MACHINE, format!(r"{}\Microsoft\Windows\Start Menu\Programs\Startup", util::env("ProgramData"))),
+    ]
+}
+
+fn scan_folders(out: &mut Vec<Item>) {
+    for (tag, hive, dir) in startup_folders() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let file = e.file_name().to_string_lossy().to_string();
+            if file.eq_ignore_ascii_case("desktop.ini") || !e.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let path = e.path();
+            let target = if file.to_lowercase().ends_with(".lnk") { shortcut_target(&path) } else { Some(path.to_string_lossy().to_string()) };
+            let name = Path::new(&file).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or(file.clone());
+            out.push(Item {
+                id: format!("folder:{tag}:{file}"),
+                kind: "folder".into(),
+                name,
+                publisher: target.as_deref().map(company).unwrap_or_default(),
+                missing: target.as_deref().is_some_and(|t| !exists(t, false)),
+                command: target.unwrap_or_else(|| path.to_string_lossy().to_string()),
+                location: path.to_string_lossy().to_string(),
+                enabled: approved(hive, "StartupFolder", &file),
+                needs_admin: tag == "common",
+                start: String::new(),
+                running: false,
+                hint: None,
+            });
+        }
+    }
+}
+
+/// The program a .lnk file points at.
+fn shortcut_target(lnk: &Path) -> Option<String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let pf: IPersistFile = link.cast().ok()?;
+        pf.Load(&HSTRING::from(lnk.as_os_str()), STGM_READ).ok()?;
+        let mut buf = [0u16; 1024];
+        link.GetPath(&mut buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32).ok()?;
+        let s = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]);
+        (!s.is_empty()).then(|| util::expand_env(&s))
+    }
+}
+
+// ------------------------------------------------------------------ scheduled tasks
+
+fn task_service() -> Result<ITaskService, String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let s: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER).map_err(|e| e.message())?;
+        let v = VARIANT::default();
+        s.Connect(&v, &v, &v, &v).map_err(|e| e.message())?;
+        Ok(s)
+    }
+}
+
+fn scan_tasks(out: &mut Vec<Item>) {
+    let Ok(svc) = task_service() else { return };
+    let Ok(root) = (unsafe { svc.GetFolder(&BSTR::from("\\")) }) else { return };
+    let user = util::env("USERNAME").to_lowercase();
+    let mut stack = vec![root];
+    while let Some(f) = stack.pop() {
+        unsafe {
+            if let Ok(subs) = f.GetFolders(0) {
+                for i in 1..=subs.Count().unwrap_or(0) {
+                    if let Ok(sf) = subs.get_Item(&VARIANT::from(i)) {
+                        // Windows' own tasks live under \Microsoft
+                        if !sf.Path().map(|p| p.to_string().to_lowercase().starts_with("\\microsoft")).unwrap_or(true) {
+                            stack.push(sf);
+                        }
+                    }
+                }
+            }
+            let Ok(tasks) = f.GetTasks(TASK_ENUM_HIDDEN.0) else { continue };
+            for i in 1..=tasks.Count().unwrap_or(0) {
+                let Ok(t) = tasks.get_Item(&VARIANT::from(i)) else { continue };
+                if let Some(it) = task_item(&t, &user) {
+                    out.push(it);
+                }
+            }
+        }
+    }
+}
+
+unsafe fn task_item(t: &IRegisteredTask, user: &str) -> Option<Item> {
+    unsafe {
+        let def = t.Definition().ok()?;
+        let trig = def.Triggers().ok()?;
+        let mut n = 0;
+        trig.Count(&mut n).ok()?;
+        let at_start = (1..=n).any(|i| {
+            trig.get_Item(i).is_ok_and(|tr| {
+                let mut ty = TASK_TRIGGER_TYPE2::default();
+                tr.Type(&mut ty).is_ok() && (ty == TASK_TRIGGER_LOGON || ty == TASK_TRIGGER_BOOT)
+            })
+        });
+        if !at_start {
+            return None;
+        }
+        let (mut exe, mut args) = (String::new(), String::new());
+        if let Ok(acts) = def.Actions() {
+            let mut an = 0;
+            let _ = acts.Count(&mut an);
+            for i in 1..=an {
+                let Ok(a) = acts.get_Item(i) else { continue };
+                let mut ty = TASK_ACTION_TYPE::default();
+                if a.Type(&mut ty).is_ok() && ty == TASK_ACTION_EXEC {
+                    if let Ok(x) = a.cast::<IExecAction>() {
+                        let (mut p, mut g) = (BSTR::new(), BSTR::new());
+                        let _ = x.Path(&mut p);
+                        let _ = x.Arguments(&mut g);
+                        exe = util::expand_env(p.to_string().trim().trim_matches('"'));
+                        args = g.to_string();
+                        break;
+                    }
+                }
+            }
+        }
+        let (mut level, mut uid) = (TASK_RUNLEVEL_TYPE::default(), BSTR::new());
+        if let Ok(p) = def.Principal() {
+            let _ = p.RunLevel(&mut level);
+            let _ = p.UserId(&mut uid);
+        }
+        let uid = uid.to_string().to_lowercase();
+        let own = !uid.is_empty() && (uid == user || uid.ends_with(&format!("\\{user}")));
+        let path = t.Path().ok()?.to_string();
+        let exe_path = if exe.contains(":\\") { program_of(&format!("\"{exe}\"")) } else { None };
+        Some(Item {
+            id: format!("task:{path}"),
+            kind: "task".into(),
+            name: t.Name().ok()?.to_string(),
+            publisher: exe_path.as_deref().map(company).unwrap_or_default(),
+            missing: exe_path.as_deref().is_some_and(|e| !exists(e, false)),
+            command: if args.is_empty() { exe } else { format!("{exe} {args}") },
+            location: path,
+            enabled: t.Enabled().map(|b| b.as_bool()).unwrap_or(false),
+            needs_admin: !(own && level == TASK_RUNLEVEL_LUA),
+            start: String::new(),
+            running: false,
+            hint: None,
+        })
+    }
+}
+
+// ------------------------------------------------------------------ services
+
+const SERVICES: &str = r"SYSTEM\CurrentControlSet\Services";
+
+fn scan_services(out: &mut Vec<Item>) {
+    let Ok(root) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(SERVICES) else { return };
+    let journal = Journal::load();
+    let scm = unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) }.ok();
+    for name in root.enum_keys().flatten() {
+        let Ok(k) = root.open_subkey(&name) else { continue };
+        let ty: u32 = k.get_value("Type").unwrap_or(0);
+        // own or shared process, not a per-user service template / instance, not a driver
+        if ty & 0x30 == 0 || ty & 0x40 != 0 {
+            continue;
+        }
+        let start_n: u32 = k.get_value("Start").unwrap_or(0);
+        let delayed = k.get_value::<u32, _>("DelayedAutostart").unwrap_or(0) == 1;
+        let ours = journal.services.contains_key(&name);
+        if start_n != 2 && !ours {
+            continue;
+        }
+        let image: String = k.get_value("ImagePath").unwrap_or_default();
+        let Some(exe) = program_of(&image) else { continue };
+        let low = exe.to_lowercase();
+        if low.ends_with("\\svchost.exe") || low.contains("\\driverstore\\") {
+            continue;
+        }
+        let publisher = company(&exe);
+        if publisher.to_lowercase().contains("microsoft") {
+            continue;
+        }
+        let mut display: String = k.get_value("DisplayName").unwrap_or_default();
+        if display.starts_with('@') {
+            display = indirect(&display).unwrap_or_default();
+        }
+        if display.is_empty() {
+            display = name.clone();
+        }
+        let start = match start_n {
+            2 if delayed => "delayed",
+            2 => "auto",
+            3 => "manual",
+            4 => "disabled",
+            _ => "other",
+        };
+        out.push(Item {
+            id: format!("svc:{name}"),
+            kind: "service".into(),
+            name: display,
+            command: image,
+            location: name.clone(),
+            publisher,
+            enabled: start_n == 2,
+            needs_admin: true,
+            start: start.into(),
+            running: scm.is_some_and(|m| service_running(m, &name)),
+            missing: !exists(&exe, false),
+            hint: None,
+        });
+    }
+    if let Some(m) = scm {
+        unsafe {
+            let _ = CloseServiceHandle(m);
+        }
+    }
+}
+
+fn service_running(scm: SC_HANDLE, name: &str) -> bool {
+    unsafe {
+        let Ok(h) = OpenServiceW(scm, &HSTRING::from(name), SERVICE_QUERY_STATUS) else { return false };
+        let mut st = SERVICE_STATUS::default();
+        let ok = QueryServiceStatus(h, &mut st).is_ok() && st.dwCurrentState == SERVICE_RUNNING;
+        let _ = CloseServiceHandle(h);
+        ok
+    }
+}
+
+/// "@C:\path\x.dll,-101" display names.
+fn indirect(s: &str) -> Option<String> {
+    let mut buf = [0u16; 512];
+    unsafe { SHLoadIndirectString(&HSTRING::from(s), &mut buf, None) }.ok()?;
+    Some(String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]))
+}
+
+/// CompanyName from the file's version information ("" when there is none).
+pub fn company(path: &str) -> String {
+    let p = HSTRING::from(util::expand_env(path));
+    unsafe {
+        let size = GetFileVersionInfoSizeW(&p, None);
+        if size == 0 {
+            return String::new();
+        }
+        let mut data = vec![0u8; size as usize];
+        if GetFileVersionInfoW(&p, None, size, data.as_mut_ptr() as *mut _).is_err() {
+            return String::new();
+        }
+        let query = |sub: &str| -> Option<(*const u8, u32)> {
+            let mut ptr = std::ptr::null_mut();
+            let mut len = 0u32;
+            VerQueryValueW(data.as_ptr() as *const _, &HSTRING::from(sub), &mut ptr, &mut len)
+                .as_bool()
+                .then_some((ptr as *const u8, len))
+                .filter(|(p, l)| !p.is_null() && *l > 0)
+        };
+        let mut langs = vec![];
+        if let Some((ptr, len)) = query("\\VarFileInfo\\Translation") {
+            for i in 0..(len as usize / 4) {
+                let b = std::slice::from_raw_parts(ptr.add(i * 4), 4);
+                langs.push(format!("{:04x}{:04x}", u16::from_le_bytes([b[0], b[1]]), u16::from_le_bytes([b[2], b[3]])));
+            }
+        }
+        langs.extend(["040904b0".to_string(), "040904e4".to_string(), "000004b0".to_string()]);
+        for l in langs {
+            if let Some((ptr, len)) = query(&format!("\\StringFileInfo\\{l}\\CompanyName")) {
+                let w = std::slice::from_raw_parts(ptr as *const u16, len as usize);
+                let s = String::from_utf16_lossy(&w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())]);
+                let s = s.trim().to_string();
+                // placeholder text some vendors ship ("TODO: <公司名稱>")
+                if !s.is_empty() && !s.starts_with("TODO") {
+                    return s;
+                }
+            }
+        }
+        String::new()
+    }
+}
+
+// ------------------------------------------------------------------ hints
+
+/// What hardware this PC has, as far as the hints need it. Empty lists mean "couldn't tell":
+/// then no "unused" hint is given.
+#[derive(Default, Debug)]
+pub struct Hardware {
+    /// disk models, lowercase
+    pub disks: Vec<String>,
+    /// display adapter vendors: nvidia | amd | intel | other
+    pub gpus: Vec<String>,
+    /// USB vendor IDs of connected devices (also Bluetooth devices that carry one), uppercase hex
+    pub usb: HashSet<String>,
+    /// PCI subsystem vendor IDs (who built the board or card), uppercase hex
+    pub subsys: HashSet<String>,
+    /// motherboard manufacturer, lowercase
+    pub board: String,
+    /// memory module manufacturer and part number, lowercase
+    pub memory: Vec<String>,
+    pub known: bool,
+}
+
+impl Hardware {
+    pub fn detect() -> Hardware {
+        let Ok(w) = system::wmi() else { return Hardware::default() };
+        let col = |q: &str, f: &str| -> Vec<String> {
+            system::wmi_rows(&w, q).iter().map(|r| system::var_str(r.get(f)).trim().to_lowercase()).collect()
+        };
+        let mut h = Hardware {
+            disks: col("SELECT Model FROM Win32_DiskDrive", "Model"),
+            gpus: system::gpus(&w).into_iter().map(|g| g.vendor).collect(),
+            board: col("SELECT Manufacturer FROM Win32_BaseBoard", "Manufacturer").join(" "),
+            memory: system::wmi_rows(&w, "SELECT Manufacturer, PartNumber FROM Win32_PhysicalMemory")
+                .iter()
+                .map(|r| format!("{} {}", system::var_str(r.get("Manufacturer")).trim(), system::var_str(r.get("PartNumber")).trim()).to_lowercase())
+                .collect(),
+            ..Default::default()
+        };
+        for id in col("SELECT PNPDeviceID FROM Win32_PnPEntity", "PNPDeviceID") {
+            let up = id.to_uppercase();
+            if let Some(v) = hex_after(&up, "VID_") {
+                h.usb.insert(v);
+            }
+            // Bluetooth HID: ..._VID&0002046D_PID&... (0002 = the ID is a USB vendor ID)
+            if let Some(v) = hex_after(&up, "VID&0002") {
+                h.usb.insert(v);
+            }
+            // PCI\VEN_10DE&DEV_2F04&SUBSYS_8A8A1043: the last 4 digits name who built the card
+            if let Some(rest) = up.strip_prefix("PCI\\").and_then(|r| r.split("SUBSYS_").nth(1)) {
+                let s: String = rest.chars().skip(4).take(4).collect();
+                if s.len() == 4 && s.chars().all(|c| c.is_ascii_hexdigit()) {
+                    h.subsys.insert(s);
+                }
+            }
+        }
+        h.known = !h.disks.is_empty() && !h.gpus.is_empty() && !h.usb.is_empty();
+        h
+    }
+}
+
+/// The 4 hex digits after `key` ("VID_046D" -> "046D").
+fn hex_after(s: &str, key: &str) -> Option<String> {
+    let rest = &s[s.find(key)? + key.len()..];
+    let v: String = rest.chars().take(4).collect();
+    (v.len() == 4 && v.chars().all(|c| c.is_ascii_hexdigit())).then_some(v)
+}
+
+struct Rule {
+    /// any of these in the lowercase command / location / name
+    any: &'static [&'static str],
+    /// but none of these
+    not: &'static [&'static str],
+    /// the hardware the tool is for is present
+    has: fn(&Hardware) -> bool,
+    text: &'static str,
+}
+
+fn disk_has(h: &Hardware, words: &[&str]) -> bool {
+    h.disks.iter().any(|d| words.iter().any(|w| d.contains(w)))
+}
+
+const UNUSED: &[Rule] = &[
+    Rule {
+        any: &["\\samsung magician\\", "\\samsung data migration\\", "samsungmagician"],
+        not: &[],
+        has: |h| disk_has(h, &["samsung"]),
+        text: tk!("这台电脑上没有三星（Samsung）的硬盘，Samsung Magician 用不上。"),
+    },
+    Rule {
+        any: &["\\sandisk\\", "\\western digital\\", "wd dashboard", "\\wdc\\"],
+        not: &[],
+        has: |h| disk_has(h, &["wdc", "wd ", "wds", "wd_", "western digital", "sandisk"]),
+        text: tk!("这台电脑上没有西部数据（WD）或闪迪（SanDisk）的硬盘，它们的 Dashboard 用不上。"),
+    },
+    Rule {
+        any: &["storage executive", "\\crucial\\"],
+        not: &[],
+        has: |h| disk_has(h, &["crucial", "micron"]) || h.disks.iter().any(|d| d.starts_with("ct")),
+        text: tk!("这台电脑上没有英睿达（Crucial）的硬盘，Crucial Storage Executive 用不上。"),
+    },
+    Rule {
+        any: &["\\kingston\\", "kingston ssd manager"],
+        not: &[],
+        has: |h| disk_has(h, &["kingston"]),
+        text: tk!("这台电脑上没有金士顿（Kingston）的硬盘，Kingston SSD Manager 用不上。"),
+    },
+    Rule {
+        any: &["\\nvidia corporation\\"],
+        not: &[],
+        has: |h| h.gpus.iter().any(|g| g == "nvidia"),
+        text: tk!("这台电脑上没有 NVIDIA 显卡，NVIDIA 的这个程序用不上。"),
+    },
+    Rule {
+        any: &["\\amd\\cnext\\", "radeonsoftware", "amdrsserv", "\\amdow.exe"],
+        not: &[],
+        has: |h| h.gpus.iter().any(|g| g == "amd"),
+        text: tk!("这台电脑上没有 AMD 显卡，AMD Software（Adrenalin）用不上。"),
+    },
+    Rule {
+        any: &["intel graphics software", "intelgraphicssoftware", "intel graphics command center", "igfxem", "igfxtray"],
+        not: &[],
+        has: |h| h.gpus.iter().any(|g| g == "intel"),
+        text: tk!("这台电脑上没有在用的 Intel 核显（可能在 BIOS 里关掉了），Intel 显卡控制程序用不上。"),
+    },
+    Rule {
+        any: &["\\asus\\", "\\asustek\\", "\\lightingservice\\", "\\rog live service\\", "armourycrate", "asusupdatecheck"],
+        not: &[],
+        has: |h| h.board.contains("asus") || h.usb.contains("0B05") || h.subsys.contains("1043"),
+        text: tk!("这台电脑上没有找到华硕（ASUS）的主板或设备，华硕的这个程序用不上。"),
+    },
+    Rule {
+        any: &["\\msi\\", "mystic light", "msi center", "dragon center"],
+        not: &["afterburner", "kombustor"],
+        has: |h| h.board.contains("micro-star") || h.board.contains("msi") || h.usb.contains("1462") || h.usb.contains("0DB0") || h.subsys.contains("1462"),
+        text: tk!("这台电脑上没有找到微星（MSI）的主板或设备，微星的这个程序用不上。"),
+    },
+    Rule {
+        any: &["\\gigabyte\\", "\\aorus\\", "rgbfusion"],
+        not: &[],
+        has: |h| h.board.contains("gigabyte") || h.subsys.contains("1458") || h.usb.contains("1044"),
+        text: tk!("这台电脑上没有找到技嘉（GIGABYTE）的主板或设备，技嘉的这个程序用不上。"),
+    },
+    Rule {
+        any: &["\\corsair\\"],
+        not: &[],
+        has: |h| h.usb.contains("1B1C") || h.memory.iter().any(|m| m.contains("corsair") || m.split_whitespace().any(|w| w.starts_with("cmk") || w.starts_with("cmw") || w.starts_with("cmh") || w.starts_with("cmt") || w.starts_with("cmp"))),
+        text: tk!("这台电脑上没有找到海盗船（Corsair）的设备，iCUE 用不上。"),
+    },
+    Rule {
+        any: &["\\razer\\"],
+        not: &["cortex"],
+        has: |h| h.usb.contains("1532"),
+        text: tk!("这台电脑上没有找到雷蛇（Razer）的设备，雷蛇的这个程序用不上。"),
+    },
+    Rule {
+        any: &["\\lghub\\", "\\logitech\\", "\\logi\\", "logioptionsplus"],
+        not: &[],
+        has: |h| h.usb.contains("046D"),
+        text: tk!("这台电脑上没有找到罗技（Logitech）的设备，罗技的这个程序用不上。"),
+    },
+];
+
+const KEEP: &[(&[&str], &str)] = &[
+    (&["securityhealth"], tk!("Windows 安全中心的图标和提醒，建议保留。")),
+    (
+        &["remoting_host", "\\teamviewer", "anydesk", "rustdesk", "\\parsec\\", "parsecd", "\\sunshine\\", "todesk", "sunloginclient", "\\oray\\"],
+        tk!("远程控制软件：关掉后就不能从别的设备远程连进这台电脑了。"),
+    ),
+    (&["rtkaudu", "nahimic", "\\realtek\\audio"], tk!("声卡驱动附带的程序：关掉后声卡设置、插孔检测或音效可能不工作。")),
+    (&["syntp", "etdctrl", "\\synaptics\\", "\\elantech\\"], tk!("触控板驱动附带的程序：关掉后触控板手势和设置可能不工作。")),
+];
+
+fn hint_for(it: &Item, hw: &Hardware) -> Option<Hint> {
+    let hay = format!("{} | {} | {}", it.command, it.location, it.name).to_lowercase();
+    if let Some((_, text)) = KEEP.iter().find(|(any, _)| any.iter().any(|w| hay.contains(w))) {
+        return Some(Hint { level: "keep".into(), text: crate::i18n::t(text) });
+    }
+    if it.missing {
+        return Some(Hint { level: "gone".into(), text: tr!("程序文件已经不在了，这一项开机时不会运行。") });
+    }
+    if hw.known {
+        if let Some(r) = UNUSED.iter().find(|r| r.any.iter().any(|w| hay.contains(w)) && !r.not.iter().any(|w| hay.contains(w))) {
+            if !(r.has)(hw) {
+                return Some(Hint { level: "unused".into(), text: crate::i18n::t(r.text) });
+            }
+        }
+    }
+    None
+}
+
+// ------------------------------------------------------------------ changing
+
+/// Previous start types of the services RigWise set to Manual, for turning them back on.
+#[derive(Serialize, Deserialize, Default)]
+struct Journal {
+    services: BTreeMap<String, String>,
+}
+
+impl Journal {
+    fn path() -> std::path::PathBuf {
+        util::data_dir().join("startup-changes.json")
+    }
+    fn load() -> Journal {
+        std::fs::read_to_string(Self::path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+    fn save(&self) -> Result<(), String> {
+        let s = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(Self::path(), s).map_err(|e| e.to_string())
+    }
+}
+
+/// Items of the last scan the changes refer to (unknown ids are dropped).
+fn lookup(changes: &[Change]) -> Vec<(Change, Item)> {
+    let last = LAST.lock().map(|l| l.clone()).unwrap_or_default();
+    changes.iter().filter_map(|c| last.iter().find(|i| i.id == c.id).map(|i| (c.clone(), i.clone()))).collect()
+}
+
+pub fn needs_admin(changes: &[Change]) -> bool {
+    lookup(changes).iter().any(|(_, i)| i.needs_admin)
+}
+
+pub fn restore_point_due() -> bool {
+    !RESTORE_POINT_DONE.load(Ordering::Relaxed)
+}
+
+pub fn restore_point_done() {
+    RESTORE_POINT_DONE.store(true, Ordering::Relaxed);
+}
+
+pub fn apply(changes: &[Change], rep: &Reporter) -> Vec<ChangeResult> {
+    let mut out = vec![];
+    for (c, it) in lookup(changes) {
+        rep.send(&it.id, "run", &if c.enable { tr!("正在打开…") } else { tr!("正在关闭…") });
+        let r = match it.kind.as_str() {
+            "run" | "folder" => set_approved(&it, c.enable),
+            "task" => set_task(it.id.trim_start_matches("task:"), c.enable),
+            "service" => set_service(&it.location, c.enable),
+            _ => Err(tr!("内部错误")),
+        };
+        let (ok, message) = match r {
+            Ok(()) => (true, if c.enable { tr!("已打开，下次开机自动运行") } else { tr!("已关闭，下次开机不再自动运行") }),
+            Err(e) => (false, e),
+        };
+        util::log(&if ok {
+            if c.enable { tr!("开机启动：已打开 {name}（{where}）", name = it.name, where = it.location) } else { tr!("开机启动：已关闭 {name}（{where}）", name = it.name, where = it.location) }
+        } else {
+            tr!("开机启动：更改 {name} 失败：{e}", name = it.name, e = message)
+        });
+        rep.send(&it.id, if ok { "done" } else { "error" }, &message);
+        out.push(ChangeResult { id: it.id.clone(), name: it.name.clone(), ok, message });
+    }
+    out
+}
+
+/// The 12-byte StartupApproved value: 2 = on; 3 + the time it was switched off = off.
+fn approved_bytes(enable: bool) -> Vec<u8> {
+    let mut b = vec![0u8; 12];
+    if enable {
+        b[0] = 2;
+    } else {
+        b[0] = 3;
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let ft = t.as_nanos() as u64 / 100 + 116_444_736_000_000_000;
+        b[4..].copy_from_slice(&ft.to_le_bytes());
+    }
+    b
+}
+
+fn set_approved(it: &Item, enable: bool) -> Result<(), String> {
+    let mut parts = it.id.splitn(3, ':');
+    let (kind, tag, name) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let (hive, sub) = match (kind, tag) {
+        ("run", "HKCU") => (HKEY_CURRENT_USER, "Run"),
+        ("run", "HKLM") => (HKEY_LOCAL_MACHINE, "Run"),
+        ("run", "HKLM32") => (HKEY_LOCAL_MACHINE, "Run32"),
+        ("folder", "user") => (HKEY_CURRENT_USER, "StartupFolder"),
+        ("folder", "common") => (HKEY_LOCAL_MACHINE, "StartupFolder"),
+        _ => return Err(tr!("内部错误")),
+    };
+    let (k, _) = RegKey::predef(hive).create_subkey(format!(r"{APPROVED}\{sub}")).map_err(|e| e.to_string())?;
+    k.set_raw_value(name, &winreg::RegValue { bytes: approved_bytes(enable).into(), vtype: REG_BINARY }).map_err(|e| e.to_string())
+}
+
+fn set_task(path: &str, enable: bool) -> Result<(), String> {
+    let svc = task_service()?;
+    unsafe {
+        let root = svc.GetFolder(&BSTR::from("\\")).map_err(|e| e.message())?;
+        let t = root.GetTask(&BSTR::from(path)).map_err(|e| e.message())?;
+        t.SetEnabled(if enable { VARIANT_TRUE } else { VARIANT_FALSE }).map_err(|e| e.message())
+    }
+}
+
+fn set_service(name: &str, enable: bool) -> Result<(), String> {
+    let mut j = Journal::load();
+    let before = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(format!(r"{SERVICES}\{name}")).map_err(|e| e.to_string())?;
+    let delayed_now = before.get_value::<u32, _>("DelayedAutostart").unwrap_or(0) == 1;
+    let start_now: u32 = before.get_value("Start").unwrap_or(0);
+    unsafe {
+        let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT).map_err(|e| e.message())?;
+        let h = match OpenServiceW(scm, &HSTRING::from(name), SERVICE_CHANGE_CONFIG | SERVICE_QUERY_CONFIG) {
+            Ok(h) => h,
+            Err(e) => {
+                let _ = CloseServiceHandle(scm);
+                return Err(e.message());
+            }
+        };
+        let start = if enable { SERVICE_AUTO_START } else { SERVICE_DEMAND_START };
+        let mut r = ChangeServiceConfigW(
+            h,
+            ENUM_SERVICE_TYPE(SERVICE_NO_CHANGE),
+            start,
+            SERVICE_ERROR(SERVICE_NO_CHANGE),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            None,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            PCWSTR::null(),
+        )
+        .map_err(|e| e.message());
+        if r.is_ok() && enable {
+            let delayed = j.services.get(name).is_some_and(|s| s == "delayed");
+            let info = SERVICE_DELAYED_AUTO_START_INFO { fDelayedAutostart: delayed.into() };
+            r = ChangeServiceConfig2W(h, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, Some(&info as *const _ as *const _)).map_err(|e| e.message());
+        }
+        let _ = CloseServiceHandle(h);
+        let _ = CloseServiceHandle(scm);
+        r?;
+    }
+    if enable {
+        j.services.remove(name);
+    } else if start_now == 2 {
+        j.services.insert(name.to_string(), if delayed_now { "delayed" } else { "auto" }.into());
+    }
+    j.save()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(command: &str, location: &str) -> Item {
+        Item {
+            id: "x".into(),
+            kind: "task".into(),
+            name: "x".into(),
+            command: command.into(),
+            location: location.into(),
+            publisher: String::new(),
+            enabled: true,
+            needs_admin: false,
+            start: String::new(),
+            running: false,
+            missing: false,
+            hint: None,
+        }
+    }
+
+    fn hw(disks: &[&str], gpus: &[&str], usb: &[&str]) -> Hardware {
+        Hardware {
+            disks: disks.iter().map(|s| s.to_lowercase()).collect(),
+            gpus: gpus.iter().map(|s| s.to_string()).collect(),
+            usb: usb.iter().map(|s| s.to_string()).collect(),
+            known: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn samsung_magician_without_samsung_drive() {
+        let it = item(r#""C:\Program Files (x86)\Samsung\Samsung Magician\SamsungMagician.exe""#, r"\SamsungMagician");
+        let h = hint_for(&it, &hw(&["Netac NVMe SSD 1TB"], &["nvidia"], &["1532"])).expect("hint");
+        assert_eq!(h.level, "unused");
+        assert!(hint_for(&it, &hw(&["Samsung SSD 990 PRO 2TB"], &["nvidia"], &["1532"])).is_none());
+        // the service of the same program
+        let svc = item(r"C:\Program Files (x86)\Samsung\Samsung Magician\SamsungMagicianSVC.exe", "SamsungMagicianSVC");
+        assert_eq!(hint_for(&svc, &hw(&["Netac NVMe SSD 1TB"], &["nvidia"], &["1532"])).unwrap().level, "unused");
+    }
+
+    #[test]
+    fn no_unused_hint_when_hardware_is_unknown() {
+        let it = item(r"C:\Program Files (x86)\Samsung\Samsung Magician\SamsungMagician.exe", "");
+        assert!(hint_for(&it, &Hardware::default()).is_none());
+    }
+
+    #[test]
+    fn razer_cortex_and_afterburner_need_no_device() {
+        let h = hw(&["Netac"], &["nvidia"], &["046D"]);
+        assert!(hint_for(&item(r"C:\Program Files (x86)\Razer\Razer Cortex\RazerCortex.exe", ""), &h).is_none());
+        assert_eq!(hint_for(&item(r"C:\Program Files\Razer\RazerAppEngine\RazerAppEngine.exe", ""), &h).unwrap().level, "unused");
+        assert!(hint_for(&item(r"C:\Program Files (x86)\MSI Afterburner\MSIAfterburner.exe", ""), &h).is_none());
+    }
+
+    #[test]
+    fn remote_access_is_kept() {
+        let it = item(r"C:\Program Files (x86)\Google\Chrome Remote Desktop\159.0\remoting_host.exe", "chromoting");
+        assert_eq!(hint_for(&it, &hw(&["x"], &["nvidia"], &["046D"])).unwrap().level, "keep");
+    }
+
+    #[test]
+    fn bluetooth_vendor_ids_count() {
+        assert_eq!(hex_after(r"HID\{00001124-0000-1000-8000-00805F9B34FB}_VID&0002046D_PID&B023", "VID&0002").as_deref(), Some("046D"));
+        assert_eq!(hex_after(r"USB\VID_1532&PID_0099\5&1", "VID_").as_deref(), Some("1532"));
+        assert_eq!(hex_after("USB\\VID_12", "VID_"), None);
+    }
+
+    #[test]
+    fn approved_values_follow_task_manager() {
+        assert_eq!(approved_bytes(true), vec![2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let off = approved_bytes(false);
+        assert_eq!(off[0], 3);
+        assert_eq!(off.len(), 12);
+        assert!(u64::from_le_bytes(off[4..].try_into().unwrap()) > 130_000_000_000_000_000);
+    }
+
+    /// Lists this PC's startup items with hints (read-only).
+    #[test]
+    #[ignore]
+    fn live_startup_scan() {
+        let t = std::time::Instant::now();
+        let v = scan();
+        println!("{} items in {:?}", v.len(), t.elapsed());
+        println!("{:?}", Hardware::detect());
+        for i in &v {
+            println!(
+                "{:7} {:5} {:8} {:40} | {:30} | {}",
+                i.kind,
+                if i.enabled { "on" } else { "off" },
+                i.start,
+                i.name,
+                i.publisher,
+                i.hint.as_ref().map(|h| format!("[{}] {}", h.level, h.text)).unwrap_or_default()
+            );
+        }
+    }
+}

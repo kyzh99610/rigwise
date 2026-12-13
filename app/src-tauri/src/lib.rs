@@ -27,6 +27,7 @@ mod clock;
 mod procs;
 mod sensors;
 mod sharedmem;
+mod startup;
 mod bench;
 mod stress;
 mod tips;
@@ -675,6 +676,50 @@ async fn fix_registry(
     .await
 }
 
+// ------------------------------------------------------------------ startup items
+
+#[tauri::command]
+async fn scan_startup() -> Result<Vec<startup::Item>, String> {
+    blocking(startup::scan).await
+}
+
+#[derive(Serialize)]
+struct StartupOutcome {
+    confirm: Option<String>,
+    restore_point: String,
+    results: Vec<startup::ChangeResult>,
+}
+
+#[tauri::command]
+async fn apply_startup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    changes: Vec<startup::Change>,
+    skip_restore_point: bool,
+) -> Result<StartupOutcome, String> {
+    let guard = begin(&state, tr!("更改开机启动"))?;
+    if startup::needs_admin(&changes) && !util::is_admin() {
+        return Err("NEED_ADMIN".into());
+    }
+    blocking(move || {
+        let _g = guard;
+        let s = settings::load();
+        let rep = Reporter::new(&app, "startup");
+        // only this user's own entries without admin rights: switching them back is enough of a way back
+        let mut rp = String::new();
+        if util::is_admin() && startup::restore_point_due() {
+            match restore_point_first(&s, skip_restore_point, &rep, &tr!("更改开机启动")) {
+                Ok(m) => rp = m,
+                Err(m) => return StartupOutcome { confirm: Some(m), restore_point: String::new(), results: vec![] },
+            }
+            startup::restore_point_done();
+        }
+        let results = startup::apply(&changes, &rep);
+        StartupOutcome { confirm: None, restore_point: rp, results }
+    })
+    .await
+}
+
 #[tauri::command]
 fn list_reg_backups() -> Vec<registry::Backup> {
     registry::backups()
@@ -1093,6 +1138,8 @@ pub fn run() {
             get_settings,
             save_settings,
             shared_memory_status,
+            scan_startup,
+            apply_startup,
             get_language_info,
             get_translations,
             set_language,

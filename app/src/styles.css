@@ -205,7 +205,7 @@ details summary { cursor: pointer; color: var(--brand); margin: 10px 0; }
 .setting .grow { flex: 1; }
 .setting .t { font-weight: 600; }
 .setting .d { color: var(--muted); font-size: 12.5px; margin-top: 3px; line-height: 1.5; }
-.switch { position: relative; width: 40px; height: 22px; flex: none; margin-top: 2px; }
+.switch { position: relative; display: inline-block; width: 40px; height: 22px; flex: none; margin-top: 2px; }
 .switch input { opacity: 0; width: 0; height: 0; }
 .switch span { position: absolute; inset: 0; background: var(--switch-off); border-radius: 22px; cursor: pointer; transition: .15s; }
 .switch span::before { content: ""; position: absolute; width: 16px; height: 16px; left: 3px; top: 3px; background: #ffffff; border-radius: 50%; transition: .15s; }
@@ -258,6 +258,8 @@ details.grp .tbl { margin-bottom: 12px; }
 .tag { display: inline-block; font-size: 11px; padding: 0 7px; border-radius: 10px; background: var(--track); color: var(--ink-2); margin-left: 4px; }
 .tag.warn { background: var(--warn-soft); color: var(--warn); }
 .tag.bad { background: var(--bad-soft); color: var(--bad); }
+.tag.info { background: var(--brand-soft); color: var(--info-ink); }
+tr.changed td { background: color-mix(in srgb, var(--brand-soft) 50%, transparent); }
 .search.code { flex: 1; font-family: Consolas, "Cascadia Mono", monospace; }
 .check-row { display: flex; gap: 12px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--line); }
 .check-row:last-of-type { border-bottom: 0; }

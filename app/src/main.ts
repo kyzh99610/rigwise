@@ -65,7 +65,12 @@ type Ring0Status = {
 };
 type Progress = { task: string; item: string; stage: string; message: string; percent: number | null };
 type Status = { stage: string; message: string; pct?: number | null };
-type Page = "home" | "apps" | "drivers" | "winupdate" | "disks" | "hardware" | "monitor" | "bench" | "repair" | "junk" | "registry" | "settings";
+type Page = "home" | "apps" | "drivers" | "winupdate" | "disks" | "hardware" | "monitor" | "bench" | "repair" | "junk" | "registry" | "startup" | "settings";
+type StartupItem = {
+  id: string; kind: string; name: string; command: string; location: string; publisher: string; enabled: boolean; needs_admin: boolean;
+  start: string; running: boolean; missing: boolean; hint: { level: string; text: string } | null;
+};
+type StartupOutcome = { confirm: string | null; restore_point: string; results: { id: string; name: string; ok: boolean; message: string }[] };
 type Job = { task: string; label: string; ids: string[]; names: Record<string, string>; start: number; message: string; pct: number | null; item: string; stage: string };
 
 // ------------------------------------------------------------------ state
@@ -97,6 +102,8 @@ const S = {
   junkSel: new Set<string>(), junkStatus: {} as Record<string, Status>, junkResults: [] as CleanResult[],
 
   reg: null as RegIssue[] | null, regLoading: false, regErr: "",
+  st: null as StartupItem[] | null, stLoading: false, stErr: "", stWant: new Map<string, boolean>(), stStatus: {} as Record<string, Status>,
+  stResult: null as { ok: number; failed: number; messages: string[] } | null,
   regSel: new Set<string>(), regStatus: {} as Record<string, Status>, regResult: null as RegFixResult | null, backups: [] as Backup[],
 
   log: "",
@@ -132,6 +139,7 @@ const ICON: Record<string, string> = {
   repair: svg('<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/>'),
   junk: svg('<path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15"/><path d="M10 11v6M14 11v6"/>'),
   registry: svg('<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z"/><path d="M17 14v6M14 17h6"/>'),
+  startup: svg('<path d="M12 3v8"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/>'),
   settings: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
 };
 
@@ -357,7 +365,7 @@ async function endJob() {
 }
 
 function jobStatusMap(task: string): Record<string, Status> | null {
-  return ({ apps: S.appStatus, drivers: S.drvStatus, junk: S.junkStatus, registry: S.regStatus, winupdate: S.wuStatus, wufix: S.fixStatus, repair: S.repStatus } as Record<string, Record<string, Status>>)[task] ?? null;
+  return ({ apps: S.appStatus, drivers: S.drvStatus, junk: S.junkStatus, registry: S.regStatus, startup: S.stStatus, winupdate: S.wuStatus, wufix: S.fixStatus, repair: S.repStatus } as Record<string, Record<string, Status>>)[task] ?? null;
 }
 
 /** Overall progress 0–100 (null = unknown). */
@@ -539,6 +547,57 @@ function scanAll() {
   void scanDisks();
   void scanJunk();
   void scanRegistry();
+  void scanStartup();
+}
+
+// ------------------------------------------------------------------ startup items
+async function scanStartup() {
+  S.stLoading = true;
+  S.stErr = "";
+  render();
+  try {
+    S.st = await invoke<StartupItem[]>("scan_startup");
+    S.stWant.clear();
+  } catch (e) {
+    S.stErr = errText(e);
+  } finally {
+    S.stLoading = false;
+    render();
+  }
+}
+
+const stWant = (i: StartupItem) => S.stWant.get(i.id) ?? i.enabled;
+const stPending = () => (S.st ?? []).filter((i) => stWant(i) !== i.enabled);
+const stUnused = () => (S.st ?? []).filter((i) => i.hint?.level === "unused" && i.enabled).length;
+
+async function applyStartup() {
+  const ch = stPending();
+  if (!ch.length) return;
+  const off = ch.filter((i) => i.enabled);
+  const on = ch.filter((i) => !i.enabled);
+  const list = (xs: StartupItem[]) => xs.slice(0, 12).map((i) => `• ${i.name}`).join("\n") + (xs.length > 12 ? "\n" + t("…还有 {n} 项", { n: xs.length - 12 }) : "");
+  const parts = [
+    off.length ? t("关掉这些的开机启动：") + "\n" + list(off) : "",
+    on.length ? t("重新打开这些的开机启动：") + "\n" + list(on) : "",
+    t("下次开机后生效，现在正在运行的程序不受影响，随时可以在这里改回来。服务会改成“手动”：开机不再自动运行，需要时程序仍然可以启动它。") +
+      (S.settings?.restore_point && S.sys?.is_admin ? "\n" + t("另外还会先创建一个系统还原点。") : ""),
+  ];
+  const r = await modal({ title: t("更改开机启动"), body: parts.filter(Boolean).join("\n\n"), ok: t("应用") });
+  if (r !== "ok") return;
+  const changes = ch.map((i) => ({ id: i.id, enable: !i.enabled }));
+  const names = Object.fromEntries(ch.map((i) => [i.id, i.name]));
+  const out = await callWithRestore(
+    () => startJob("startup", t("更改开机启动"), S.stStatus, changes.map((c) => c.id), names),
+    (skip) => invoke<StartupOutcome>("apply_startup", { changes, skipRestorePoint: skip }),
+    t("更改所有用户的开机启动项和服务"),
+  );
+  S.stStatus = {};
+  if (out) {
+    const failed = out.results.filter((x) => !x.ok);
+    S.stResult = { ok: out.results.length - failed.length, failed: failed.length, messages: failed.map((x) => `${x.name}：${x.message}`) };
+    toast(failed.length ? t("已更改 {n} 项，{failed} 项失败", { n: S.stResult.ok, failed: failed.length }) : t("已更改 {n} 项，下次开机生效", { n: S.stResult.ok }), failed.length ? "bad" : "ok");
+  }
+  await scanStartup();
 }
 
 // ------------------------------------------------------------------ actions: software / drivers / junk / registry
@@ -1016,10 +1075,11 @@ function renderNav() {
     ["repair", t("系统修复"), "", ""],
     ["junk", t("垃圾清理"), S.junk && junkTotal() > 0 ? fmtSize(junkTotal()) : "", "soft"],
     ["registry", t("注册表"), S.reg && regCount() ? String(regCount()) : "", ""],
+    ["startup", t("开机启动"), stUnused() ? String(stUnused()) : "", "soft"],
     ["settings", t("设置"), "", ""],
   ];
   const section: Partial<Record<Page, string>> = { apps: t("更新"), hardware: t("硬件"), repair: t("维护"), settings: "" };
-  const order: Page[] = ["home", "apps", "drivers", "winupdate", "hardware", "monitor", "bench", "disks", "repair", "junk", "registry", "settings"];
+  const order: Page[] = ["home", "apps", "drivers", "winupdate", "hardware", "monitor", "bench", "disks", "repair", "junk", "registry", "startup", "settings"];
   $("#nav").innerHTML = order
     .map((p) => items.find((x) => x[0] === p)!)
     .map(([p, label, badge, cls]) => `${p in section ? `<div class="nav-sec">${esc(section[p] ?? "")}</div>` : ""}<button class="nav-item ${S.page === p ? "active" : ""}" data-act="nav" data-page="${p}" title="${esc(label)}">
@@ -1482,6 +1542,54 @@ function pageRegistry() {
   return h;
 }
 
+function pageStartup() {
+  const busy = !!S.busy;
+  let h = `<h1>${esc(t("开机启动"))}</h1><p class="sub">${esc(t("开机时自动运行的程序和后台服务。关掉用不上的，开机更快、后台更清爽。什么都不会被删除，随时可以改回来；更改在下次开机后生效。"))}</p>`;
+  if (S.stErr) h += `<div class="note bad">${esc(S.stErr)}</div>`;
+  if (S.stResult) {
+    const { ok, failed, messages } = S.stResult;
+    h += `<div class="note ${failed ? "warn" : "ok"}">${esc(failed ? t("已更改 {n} 项，{failed} 项失败：{errors}", { n: ok, failed, errors: messages.slice(0, 3).join(t("；")) }) : t("已更改 {n} 项，下次开机生效", { n: ok }))}</div>`;
+  }
+  if (!S.st) return h + (S.stLoading ? loadingBlock(t("正在查找开机启动项…")) : "");
+  const pend = stPending().length;
+  const on = S.st.filter((i) => i.enabled).length;
+  h += `<div class="toolbar"><span class="muted">${esc(t("{n} 项开机自动运行，{off} 项已关闭", { n: on, off: S.st.length - on }))}</span><span class="grow"></span>
+    <button class="btn" data-act="scan-startup" ${S.stLoading || busy ? "disabled" : ""}>${S.stLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button>
+    ${pend ? `<button class="btn" data-act="startup-reset" ${busy ? "disabled" : ""}>${esc(t("放弃更改"))}</button>` : ""}
+    <button class="btn primary" data-act="apply-startup" ${!pend || busy ? "disabled" : ""}>${esc(pend ? t("应用更改 ({n})", { n: pend }) : t("应用更改"))}</button></div>`;
+  const unused = S.st.filter((i) => i.hint?.level === "unused" && stWant(i));
+  if (unused.length)
+    h += `<div class="note info">${esc(t("发现 {n} 项可能用不上的开机启动：这台电脑上没有它们对应的硬件。", { n: unused.length }))}
+      <button class="btn sm" data-act="startup-off-unused" ${busy ? "disabled" : ""}>${esc(t("全部关掉"))}</button>
+      <div class="meta">${esc(t("“用不上”是按现在连着的硬件判断的；外接设备只是暂时没插的话，先别关。"))}</div></div>`;
+  const KIND: Record<string, string> = { run: t("登录时运行"), folder: t("启动文件夹"), task: t("计划任务") };
+  const START: Record<string, string> = { auto: t("自动"), delayed: t("自动（延迟）"), manual: t("手动"), disabled: t("已禁用") };
+  const HINT: Record<string, [string, string]> = { unused: ["info", t("用不上")], keep: ["warn", t("建议保留")], gone: ["bad", t("文件已不在")] };
+  const row = (i: StartupItem) => {
+    const want = stWant(i);
+    const changed = want !== i.enabled;
+    const hint = i.hint ? `<div class="meta"><span class="tag ${HINT[i.hint.level]?.[0] ?? ""}" style="margin-left:0">${esc(HINT[i.hint.level]?.[1] ?? "")}</span> ${esc(i.hint.text)}</div>` : "";
+    const state = i.kind === "service"
+      ? `${esc(START[i.start] ?? i.start)}${i.running ? ` · ${esc(t("运行中"))}` : ""}`
+      : esc(i.enabled ? t("开机自动运行") : t("已关闭"));
+    const st = S.stStatus[i.id];
+    return `<tr class="${changed ? "changed" : ""}"><td style="width:58px"><label class="switch" title="${esc(want ? t("开机自动运行") : t("已关闭"))}"><input type="checkbox" data-startup="${esc(i.id)}" ${want ? "checked" : ""} ${busy ? "disabled" : ""}><span></span></label></td>
+      <td><div class="name">${esc(i.name)}${KIND[i.kind] ? ` <span class="tag">${esc(KIND[i.kind])}</span>` : ""}${i.needs_admin && !S.sys?.is_admin ? ` <span class="tag">${esc(t("需要管理员"))}</span>` : ""}</div>
+        <div class="meta">${esc(i.publisher || t("未知发布者"))}</div><div class="meta mono" style="word-break:break-all">${esc(i.command || i.location)}</div>${hint}</td>
+      <td style="width:150px">${st ? statusHtml(st) : `<div class="meta">${state}</div>${changed ? `<span class="tag ${want ? "" : "warn"}" style="margin-left:0">${esc(want ? t("将打开") : t("将关闭"))}</span>` : ""}`}</td></tr>`;
+  };
+  const groups: [string, string, StartupItem[]][] = [
+    [t("开机自动运行的程序"), t("登录 Windows 时启动的程序，包括计划任务里“登录时”或“开机时”运行的。"), S.st.filter((i) => i.kind !== "service")],
+    [t("后台服务"), t("第三方软件装的、设成自动启动的服务。Windows 自己的服务和驱动组件不在这里，不会被改动。"), S.st.filter((i) => i.kind === "service")],
+  ];
+  for (const [title, desc, items] of groups) {
+    if (!items.length) continue;
+    h += `<div class="group-title">${esc(title)} <span class="count">${esc(t("{n} 项", { n: items.length }))}</span></div><p class="meta" style="margin:-4px 0 8px">${esc(desc)}</p>
+      <div class="tbl"><table class="fixed">${items.map(row).join("")}</table></div>`;
+  }
+  return h;
+}
+
 /** Language picker: "follow Windows" plus every language in its own name. The label keeps the
  *  English word so someone who switched to a language they can't read still finds the way back. */
 function languageSetting() {
@@ -1759,7 +1867,7 @@ function render() {
   const main = $("#main");
   const pages: Record<Page, () => string> = {
     home: pageHome, apps: pageApps, drivers: pageDrivers, winupdate: pageWinUpdate, disks: pageDisks, hardware: pageHardware, monitor: pageMonitor, bench: pageBench, repair: pageRepair,
-    junk: pageJunk, registry: pageRegistry, settings: pageSettings,
+    junk: pageJunk, registry: pageRegistry, startup: pageStartup, settings: pageSettings,
   };
   const scroll = main.scrollTop;
   const focused = document.activeElement?.id ?? "";
@@ -1794,6 +1902,14 @@ document.addEventListener("click", async (ev) => {
     case "scan-disks": void scanDisks(); break;
     case "scan-junk": void scanJunk(); break;
     case "scan-registry": void scanRegistry(); break;
+    case "scan-startup": S.stResult = null; void scanStartup(); break;
+    case "apply-startup": void applyStartup(); break;
+    case "startup-reset": S.stWant.clear(); render(); break;
+    case "startup-off-unused":
+      for (const i of S.st ?? []) if (i.hint?.level === "unused" && i.enabled) S.stWant.set(i.id, false);
+      S.stResult = null;
+      render();
+      break;
     case "update-apps": void updateApps(); break;
     case "install-drivers": void installDrivers(); break;
     case "install-wu": void installWinUpdates(); break;
@@ -1871,6 +1987,14 @@ document.addEventListener("change", (ev) => {
         location.reload();
       } catch (e) { toast(errText(e), "bad"); }
     })();
+  } else if (el.dataset.startup) {
+    const it = S.st?.find((i) => i.id === el.dataset.startup);
+    if (it) {
+      if (el.checked === it.enabled) S.stWant.delete(it.id);
+      else S.stWant.set(it.id, el.checked);
+      S.stResult = null;
+    }
+    render();
   } else if (el.dataset.actChange) {
     onPcChange(el.dataset.actChange, el);
   } else if (el.dataset.sel) {
@@ -2848,6 +2972,7 @@ function goPage(p: Page) {
   if (S.page === "monitor" && from !== "monitor") void monitorEnter();
   if (S.page === "hardware" && !H.hw && !H.hwLoading) void loadHw();
   if (S.page === "bench" && !H.drives.length) void loadDrives();
+  if (S.page === "startup" && !S.st && !S.stLoading) void scanStartup();
   render();
 }
 
