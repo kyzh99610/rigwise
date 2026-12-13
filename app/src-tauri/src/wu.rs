@@ -47,17 +47,17 @@ pub fn com_init() {
 }
 
 pub fn err(e: windows::core::Error) -> String {
-    let code = e.code().0 as u32;
-    let hint = match code {
-        0x8024402C | 0x80072EE7 | 0x80072EFD | 0x80072EE2 => "（连不上 Windows 更新服务器，检查一下网络）",
-        0x80240438 | 0x8024500C => "（Windows 更新被系统策略或代理阻止）",
-        0x80070005 => "（需要管理员权限）",
-        0x8024001E => "（Windows 更新服务正在关闭，稍后再试）",
-        0x80240016 => "（Windows 更新正在安装别的东西，稍后再试）",
-        0x8024A000 => "（Windows 更新服务正忙）",
-        _ => "",
-    };
-    format!("Windows 更新出错 0x{code:08X}{hint}")
+    let h = e.code().0 as u32;
+    let code = format!("0x{h:08X}");
+    match h {
+        0x8024402C | 0x80072EE7 | 0x80072EFD | 0x80072EE2 => tr!("Windows 更新出错 {code}（连不上 Windows 更新服务器，检查一下网络）", code),
+        0x80240438 | 0x8024500C => tr!("Windows 更新出错 {code}（Windows 更新被系统策略或代理阻止）", code),
+        0x80070005 => tr!("Windows 更新出错 {code}（需要管理员权限）", code),
+        0x8024001E => tr!("Windows 更新出错 {code}（Windows 更新服务正在关闭，稍后再试）", code),
+        0x80240016 => tr!("Windows 更新出错 {code}（Windows 更新正在安装别的东西，稍后再试）", code),
+        0x8024A000 => tr!("Windows 更新出错 {code}（Windows 更新服务正忙）", code),
+        _ => tr!("Windows 更新出错 {code}", code),
+    }
 }
 
 pub(crate) fn session() -> Result<IUpdateSession, String> {
@@ -194,7 +194,7 @@ pub fn scan() -> Result<(Vec<DriverUpdate>, Vec<WinUpdate>), String> {
                     }
                 }
                 let lower = format!("{title} {category}").to_lowercase();
-                let big = lower.contains("feature update") || lower.contains("upgrade") || title.contains("功能更新");
+                let big = lower.contains("feature update") || lower.contains("upgrade") || title.contains("功能更新"); // i18n-ignore: Windows Update title
                 sys.push(WinUpdate {
                     id,
                     title,
@@ -259,15 +259,15 @@ fn download_with_progress(s: &IUpdateSession, coll: &IUpdateCollection, item: &s
         while !job.IsCompleted().map(|b| b.as_bool()).unwrap_or(true) {
             if start.elapsed() > JOB_TIMEOUT {
                 let _ = job.RequestAbort();
-                return Err("下载 3 小时没完成，已停止".into());
+                return Err(tr!("下载 3 小时没完成，已停止"));
             }
             let pct = job.GetProgress().and_then(|p| p.PercentComplete()).unwrap_or(0);
             if pct != last {
                 last = pct;
                 let msg = if size > 0 {
-                    format!("正在从微软服务器下载 {} / {}", fmt_size(size * pct as u64 / 100), fmt_size(size))
+                    tr!("正在从微软服务器下载 {done} / {total}", done = fmt_size(size * pct as u64 / 100), total = fmt_size(size))
                 } else {
-                    format!("正在从微软服务器下载 {pct}%")
+                    tr!("正在从微软服务器下载 {pct}%", pct)
                 };
                 rep.percent(item, "download", &msg, pct as f64);
             }
@@ -281,17 +281,23 @@ fn download_with_progress(s: &IUpdateSession, coll: &IUpdateCollection, item: &s
             // the update's own code says what went wrong; the job's is often just "some failed"
             let per_update = res.GetUpdateResult(0).and_then(|u| u.HResult()).unwrap_or(0) as u32;
             let h = if per_update != 0 { per_update } else { res.HResult().unwrap_or(0) as u32 };
-            Err(job_error("下载", h))
+            Err(job_error(true, h))
         }
     }
 }
 
 /// "安装失败（0x80070BC9）：之前的更新还等着重启…" from the update's own result code.
-fn job_error(what: &str, h: u32) -> String {
+fn job_error(download: bool, h: u32) -> String {
     if h == 0 {
-        return format!("{what}失败（Windows 更新没有给出原因）");
+        return if download { tr!("下载失败（Windows 更新没有给出原因）") } else { tr!("安装失败（Windows 更新没有给出原因）") };
     }
-    format!("{what}失败（0x{h:08X}）：{}", crate::wuerr::explain(h).meaning)
+    let code = format!("0x{h:08X}");
+    let reason = crate::wuerr::explain(h).meaning;
+    if download {
+        tr!("下载失败（{code}）：{reason}", code, reason)
+    } else {
+        tr!("安装失败（{code}）：{reason}", code, reason)
+    }
 }
 
 /// Returns reboot-required.
@@ -310,12 +316,12 @@ fn install_with_progress(s: &IUpdateSession, coll: &IUpdateCollection, item: &st
         while !job.IsCompleted().map(|b| b.as_bool()).unwrap_or(true) {
             if start.elapsed() > JOB_TIMEOUT {
                 let _ = job.RequestAbort();
-                return Err("安装 3 小时没完成，已停止".into());
+                return Err(tr!("安装 3 小时没完成，已停止"));
             }
             let pct = job.GetProgress().and_then(|p| p.PercentComplete()).unwrap_or(0);
             if pct != last {
                 last = pct;
-                rep.percent(item, "install", &format!("正在安装 {pct}%（期间屏幕可能闪一下）"), pct as f64);
+                rep.percent(item, "install", &tr!("正在安装 {pct}%（期间屏幕可能闪一下）", pct), pct as f64);
             }
             std::thread::sleep(Duration::from_millis(400));
         }
@@ -327,7 +333,7 @@ fn install_with_progress(s: &IUpdateSession, coll: &IUpdateCollection, item: &st
         } else {
             let per_update = res.GetUpdateResult(0).and_then(|u| u.HResult()).unwrap_or(0) as u32;
             let h = if per_update != 0 { per_update } else { res.HResult().unwrap_or(0) as u32 };
-            Err(job_error("安装", h))
+            Err(job_error(false, h))
         }
     }
 }
@@ -359,7 +365,7 @@ pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
         }
     };
     for id in ids {
-        rep.send(id, "search", "正在向 Windows 更新确认（可能要一两分钟）…");
+        rep.send(id, "search", &tr!("正在向 Windows 更新确认（可能要一两分钟）…"));
     }
     let criteria = if kind.is_empty() {
         "IsInstalled=0 and IsHidden=0".to_string()
@@ -424,7 +430,7 @@ pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
                     continue;
                 }
             }
-            r.checks.push("✔ 已从微软服务器下载，Windows 更新已核对微软签名和哈希".into());
+            r.checks.push(tr!("✔ 已从微软服务器下载，Windows 更新已核对微软签名和哈希"));
             let is_driver = u.Type().map(|t| t == utDriver).unwrap_or(false);
             match install_with_progress(&s, &one, &req, rep) {
                 Ok(reboot) => {
@@ -432,12 +438,12 @@ pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
                     r.verified = true;
                     r.reboot = reboot;
                     r.checks.push(if is_driver {
-                        "✔ Windows 更新确认已安装（微软 WHQL 认证驱动）".to_string()
+                        tr!("✔ Windows 更新确认已安装（微软 WHQL 认证驱动）")
                     } else {
-                        "✔ Windows 更新确认已安装".to_string()
+                        tr!("✔ Windows 更新确认已安装")
                     });
-                    r.checks.push("✔ 安装包由 Windows 更新自动清理".into());
-                    r.message = if reboot { "安装完成，重启电脑后生效".into() } else { "已安装".into() };
+                    r.checks.push(tr!("✔ 安装包由 Windows 更新自动清理"));
+                    r.message = if reboot { tr!("安装完成，重启电脑后生效") } else { tr!("已安装") };
                     if reboot {
                         system::mark_reboot_needed(&title);
                     }
@@ -453,11 +459,13 @@ pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
     }
     for (i, id) in ids.iter().enumerate() {
         if !found.contains(&i) {
-            rep.send(id, "error", NOT_OFFERED);
-            results.push(blank(id, NOT_OFFERED));
+            let msg = crate::i18n::t(NOT_OFFERED);
+            rep.send(id, "error", &msg);
+            results.push(blank(id, &msg));
         }
     }
     results
 }
 
-pub const NOT_OFFERED: &str = "Windows 更新里已经没有这一项了（可能刚装好、被新版本取代，或这台电脑不适用）";
+/// Translation key; shown with `i18n::t`.
+pub const NOT_OFFERED: &str = tk!("Windows 更新里已经没有这一项了（可能刚装好、被新版本取代，或这台电脑不适用）");

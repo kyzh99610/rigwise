@@ -35,6 +35,12 @@ pub struct HistoryItem {
     pub result: String,
     pub code: String,
     pub operation: String,
+    /// still running or waiting for the restart (`result` is "进行中"): logic uses this, never the text
+    #[serde(skip)]
+    pub in_progress: bool,
+    /// an install, not an uninstall
+    #[serde(skip)]
+    pub install: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -84,7 +90,7 @@ pub fn pending_restart_titles() -> Vec<String> {
     let mut out = Vec::new();
     for it in &h.items {
         let key = if it.kb.is_empty() { it.title.clone() } else { it.kb.clone() };
-        if seen.insert(key) && it.result == "进行中" && it.code == "0x80242014" {
+        if seen.insert(key) && it.in_progress && it.code == "0x80242014" {
             out.push(it.title.clone());
         }
     }
@@ -130,20 +136,23 @@ pub fn history() -> WuHistory {
             let rc = e.ResultCode().unwrap_or(orcFailed);
             let hr = e.HResult().unwrap_or(0) as u32;
             let ok = rc == orcSucceeded || rc == orcSucceededWithErrors;
+            let in_progress = rc == orcInProgress;
+            // the window compares `result` with t("进行中"): keep exactly that key
             let result = if rc == orcSucceeded {
-                "成功"
+                tr!("成功")
             } else if rc == orcSucceededWithErrors {
-                "成功（有警告）"
+                tr!("成功（有警告）")
             } else if rc == orcFailed {
-                "失败"
+                tr!("失败")
             } else if rc == orcAborted {
-                "中止"
-            } else if rc == orcInProgress {
-                "进行中"
+                tr!("中止")
+            } else if in_progress {
+                tr!("进行中")
             } else {
-                "未开始"
+                tr!("未开始")
             };
-            let op = if e.Operation().map(|o| o == uoUninstallation).unwrap_or(false) { "卸载" } else { "安装" };
+            let install = !e.Operation().map(|o| o == uoUninstallation).unwrap_or(false);
+            let op = if install { tr!("安装") } else { tr!("卸载") };
             let d = e.Date().unwrap_or(0.0);
             raw.push((
                 HistoryItem {
@@ -151,9 +160,11 @@ pub fn history() -> WuHistory {
                     title,
                     date: wu::ole_datetime(d),
                     ok,
-                    result: result.into(),
+                    result,
                     code: if hr != 0 && !ok { format!("0x{hr:08X}") } else { String::new() },
-                    operation: op.into(),
+                    operation: op,
+                    in_progress,
+                    install,
                 },
                 hr,
                 d,
@@ -170,7 +181,7 @@ pub fn history() -> WuHistory {
             continue;
         }
         seen.push(key.clone());
-        if it.ok || it.operation != "安装" || it.result == "进行中" || now_ole - d > 60.0 {
+        if it.ok || !it.install || it.in_progress || now_ole - d > 60.0 {
             continue;
         }
         // cancelled attempts are not failures
@@ -254,14 +265,14 @@ fn check(key: &str, level: &str, title: &str, detail: impl Into<String>, fix: &s
     Check { key: key.into(), level: level.into(), title: title.into(), detail: detail.into(), fix: fix.into() }
 }
 
-/// (service, Chinese name, default start type: 2 auto / 3 manual)
+/// (service, display name as a translation key, default start type: 2 auto / 3 manual)
 const SERVICES: &[(&str, &str, u32)] = &[
-    ("wuauserv", "Windows 更新", 3),
-    ("bits", "后台智能传输服务（BITS）", 3),
-    ("cryptsvc", "加密服务", 2),
-    ("TrustedInstaller", "Windows 模块安装程序", 3),
-    ("UsoSvc", "更新编排服务", 2),
-    ("dosvc", "传递优化", 2),
+    ("wuauserv", tk!("Windows 更新"), 3),
+    ("bits", tk!("后台智能传输服务（BITS）"), 3),
+    ("cryptsvc", tk!("加密服务"), 2),
+    ("TrustedInstaller", tk!("Windows 模块安装程序"), 3),
+    ("UsoSvc", tk!("更新编排服务"), 2),
+    ("dosvc", tk!("传递优化"), 2),
 ];
 
 fn service_start(name: &str) -> Option<u32> {
@@ -283,15 +294,15 @@ fn policy_key() -> Option<RegKey> {
 fn winhttp_proxy() -> Option<String> {
     let o = util::run("netsh.exe", &["winhttp", "show", "proxy"], Duration::from_secs(20)).ok()?;
     let t = o.stdout;
-    if t.contains("Direct access") || t.contains("直接访问") {
+    if t.contains("Direct access") || t.contains("直接访问") { // i18n-ignore: netsh output
         None
     } else {
         let line = t
             .lines()
             .map(|l| l.trim())
-            .find(|l| l.contains("Proxy Server") || l.contains("代理服务器"))
-            .unwrap_or("已设置代理")
-            .to_string();
+            .find(|l| l.contains("Proxy Server") || l.contains("代理服务器")) // i18n-ignore: netsh output
+            .map(str::to_string)
+            .unwrap_or_else(|| tr!("已设置代理"));
         Some(line)
     }
 }
@@ -303,12 +314,12 @@ fn clock_skew() -> Result<i64, String> {
         .head("https://www.microsoft.com/")
         .timeout(Duration::from_secs(15))
         .send()
-        .map_err(|e| format!("连不上微软网站：{e}"))?;
+        .map_err(|e| tr!("连不上微软网站：{e}", e))?;
     let date = r
         .headers()
         .get("date")
         .and_then(|v| v.to_str().ok())
-        .ok_or("微软网站没返回时间")?
+        .ok_or_else(|| tr!("微软网站没返回时间"))?
         .to_string();
     let server = chrono::DateTime::parse_from_rfc2822(&date.replace("GMT", "+0000")).map_err(|e| e.to_string())?;
     Ok(chrono::Utc::now().timestamp() - server.timestamp())
@@ -319,14 +330,14 @@ pub fn health() -> Vec<Check> {
     // services
     let dis = disabled_services();
     if dis.is_empty() {
-        v.push(check("services", "ok", "更新相关服务", "Windows 更新、BITS、加密服务等都没有被禁用", ""));
+        v.push(check("services", "ok", &tr!("更新相关服务"), tr!("Windows 更新、BITS、加密服务等都没有被禁用"), ""));
     } else {
-        let names: Vec<&str> = dis.iter().map(|d| d.1).collect();
+        let names: Vec<String> = dis.iter().map(|d| crate::i18n::t(d.1)).collect();
         v.push(check(
             "services",
             "bad",
-            "更新相关服务被禁用",
-            format!("被禁用：{}。常见于用过“禁止 Windows 更新”的工具，会导致 0x80070422 等错误", names.join("、")),
+            &tr!("更新相关服务被禁用"),
+            tr!("被禁用：{names}。常见于用过“禁止 Windows 更新”的工具，会导致 0x80070422 等错误", names = names.join(tr!("、").as_str())),
             "services",
         ));
     }
@@ -335,13 +346,13 @@ pub fn health() -> Vec<Check> {
     if let Some((free, total)) = util::free_space(&drive) {
         let gb = free / (1 << 30);
         let (lvl, fix) = if gb < 8 { ("bad", "space") } else if gb < 20 { ("warn", "space") } else { ("ok", "") };
-        v.push(check("space", lvl, "C 盘剩余空间", format!("剩 {}（共 {}）。装大更新建议留 20 GB 以上", fmt_size(free), fmt_size(total)), fix));
+        v.push(check("space", lvl, &tr!("C 盘剩余空间"), tr!("剩 {free}（共 {total}）。装大更新建议留 20 GB 以上", free = fmt_size(free), total = fmt_size(total)), fix));
     }
     // reboot
     if system::reboot_pending() {
-        v.push(check("reboot", "warn", "有待完成的重启", "上一次的更新还等着重启。很多更新失败（如 0x80070BC9）都是因为没重启，建议先重启再装", "reboot"));
+        v.push(check("reboot", "warn", &tr!("有待完成的重启"), tr!("上一次的更新还等着重启。很多更新失败（如 0x80070BC9）都是因为没重启，建议先重启再装"), "reboot"));
     } else {
-        v.push(check("reboot", "ok", "重启状态", "没有待完成的重启", ""));
+        v.push(check("reboot", "ok", &tr!("重启状态"), tr!("没有待完成的重启"), ""));
     }
     // policies
     let mut pol = Vec::new();
@@ -350,36 +361,36 @@ pub fn health() -> Vec<Check> {
         let wsus: String = k.get_value("WUServer").unwrap_or_default();
         let use_wsus = k.open_subkey("AU").and_then(|a| a.get_value::<u32, _>("UseWUServer")).unwrap_or(0) == 1;
         if use_wsus && !wsus.is_empty() {
-            pol.push(format!("更新由内部服务器（WSUS）管理：{wsus}"));
+            pol.push(tr!("更新由内部服务器（WSUS）管理：{wsus}", wsus));
             pol_bad = true;
         }
         if k.get_value::<u32, _>("DoNotConnectToWindowsUpdateInternetLocations").unwrap_or(0) == 1 {
-            pol.push("禁止连接 Windows 更新网站".into());
+            pol.push(tr!("禁止连接 Windows 更新网站"));
             pol_bad = true;
         }
         if k.get_value::<u32, _>("DisableWindowsUpdateAccess").unwrap_or(0) == 1 {
-            pol.push("禁止使用 Windows 更新".into());
+            pol.push(tr!("禁止使用 Windows 更新"));
             pol_bad = true;
         }
         if k.get_value::<u32, _>("SetDisableUXWUAccess").unwrap_or(0) == 1 {
-            pol.push("隐藏了“检查更新”按钮".into());
+            pol.push(tr!("隐藏了“检查更新”按钮"));
         }
         if k.open_subkey("AU").and_then(|a| a.get_value::<u32, _>("NoAutoUpdate")).unwrap_or(0) == 1 {
-            pol.push("关闭了自动更新（不影响在这里手动装）".into());
+            pol.push(tr!("关闭了自动更新（不影响在这里手动装）"));
         }
         if k.get_value::<u32, _>("TargetReleaseVersion").unwrap_or(0) == 1 {
             let t: String = k.get_value("TargetReleaseVersionInfo").unwrap_or_default();
-            pol.push(format!("系统版本被锁定在 {t}"));
+            pol.push(tr!("系统版本被锁定在 {t}", t));
         }
     }
     if pol.is_empty() {
-        v.push(check("policy", "ok", "Windows 更新策略", "没有限制更新的策略", ""));
+        v.push(check("policy", "ok", &tr!("Windows 更新策略"), tr!("没有限制更新的策略"), ""));
     } else {
         v.push(check(
             "policy",
             if pol_bad { "bad" } else { "info" },
-            "Windows 更新策略",
-            format!("{}。公司电脑请找管理员；个人电脑多半是优化/禁更新工具留下的", pol.join("；")),
+            &tr!("Windows 更新策略"),
+            tr!("{list}。公司电脑请找管理员；个人电脑多半是优化/禁更新工具留下的", list = pol.join(tr!("；").as_str())),
             if pol_bad { "policy" } else { "" },
         ));
     }
@@ -391,8 +402,8 @@ pub fn health() -> Vec<Check> {
                 v.push(check(
                     "paused",
                     "info",
-                    "Windows 更新已暂停",
-                    format!("暂停到 {}（不影响在这里手动装）", t.with_timezone(&chrono::Local).format("%Y-%m-%d")),
+                    &tr!("Windows 更新已暂停"),
+                    tr!("暂停到 {date}（不影响在这里手动装）", date = t.with_timezone(&chrono::Local).format("%Y-%m-%d")),
                     "open_wu",
                 ));
             }
@@ -400,25 +411,29 @@ pub fn health() -> Vec<Check> {
     }
     // WinHTTP proxy
     match winhttp_proxy() {
-        Some(p) => v.push(check("proxy", "warn", "系统 WinHTTP 代理", format!("{p}。Windows 更新会走这个代理，代理不通就会报 0x80072EFD / 0x8024402C 之类的错误"), "proxy")),
-        None => v.push(check("proxy", "ok", "系统 WinHTTP 代理", "直连，没有设置代理", "")),
+        Some(p) => v.push(check("proxy", "warn", &tr!("系统 WinHTTP 代理"), tr!("{p}。Windows 更新会走这个代理，代理不通就会报 0x80072EFD / 0x8024402C 之类的错误", p), "proxy")),
+        None => v.push(check("proxy", "ok", &tr!("系统 WinHTTP 代理"), tr!("直连，没有设置代理"), "")),
     }
     // clock + network
     match clock_skew() {
         Ok(s) if s.abs() > 300 => v.push(check(
             "time",
             "bad",
-            "电脑时间",
-            format!("电脑时间{}了 {} 分钟，会导致安全连接失败（0x80072F8F）", if s > 0 { "快" } else { "慢" }, s.abs() / 60),
+            &tr!("电脑时间"),
+            if s > 0 {
+                tr!("电脑时间快了 {n} 分钟，会导致安全连接失败（0x80072F8F）", n = s.abs() / 60)
+            } else {
+                tr!("电脑时间慢了 {n} 分钟，会导致安全连接失败（0x80072F8F）", n = s.abs() / 60)
+            },
             "time",
         )),
-        Ok(_) => v.push(check("time", "ok", "电脑时间和网络", "能连上微软服务器，电脑时间准确", "")),
-        Err(e) => v.push(check("time", "warn", "网络", format!("{e}。检查网络、代理或防火墙"), "network")),
+        Ok(_) => v.push(check("time", "ok", &tr!("电脑时间和网络"), tr!("能连上微软服务器，电脑时间准确"), "")),
+        Err(e) => v.push(check("time", "warn", &tr!("网络"), tr!("{e}。检查网络、代理或防火墙", e), "network")),
     }
     // download cache size
     let sd = PathBuf::from(util::windir()).join("SoftwareDistribution").join("Download");
     let (bytes, files) = util::dir_size(&sd);
-    v.push(check("cache", "info", "更新下载缓存", format!("{}，{} 个文件。更新反复失败时可以“重置更新组件”清空它", fmt_size(bytes), files), ""));
+    v.push(check("cache", "info", &tr!("更新下载缓存"), tr!("{size}，{n} 个文件。更新反复失败时可以“重置更新组件”清空它", size = fmt_size(bytes), n = files), ""));
     // component store
     if util::is_admin() {
         let r = repair::dism("check", &Reporter::silent("wuhealth"));
@@ -428,9 +443,9 @@ pub fn health() -> Vec<Check> {
             "unfixable" => ("bad", "recovery"),
             _ => ("warn", "dism"),
         };
-        v.push(check("store", lvl, "组件存储（装更新的地方）", r.message, fix));
+        v.push(check("store", lvl, &tr!("组件存储（装更新的地方）"), r.message, fix));
     } else {
-        v.push(check("store", "info", "组件存储（装更新的地方）", "需要管理员权限才能检查", ""));
+        v.push(check("store", "info", &tr!("组件存储（装更新的地方）"), tr!("需要管理员权限才能检查"), ""));
     }
     v
 }
@@ -440,7 +455,7 @@ pub fn health() -> Vec<Check> {
 fn ps_ok(script: &str, args: &[&str], mins: u64) -> Result<String, String> {
     let o = util::powershell(script, args, Duration::from_secs(mins * 60))?;
     if o.timed_out {
-        return Err("超时".into());
+        return Err(tr!("超时"));
     }
     Ok(o.stdout.trim().to_string())
 }
@@ -449,7 +464,7 @@ fn ps_ok(script: &str, args: &[&str], mins: u64) -> Result<String, String> {
 /// database (catroot2) so Windows rebuilds them, clear the BITS queue, start the services again.
 pub fn reset_components(rep: &Reporter) -> Result<Vec<String>, String> {
     let item = "reset";
-    rep.send(item, "run", "正在停止 Windows 更新相关服务…");
+    rep.send(item, "run", &tr!("正在停止 Windows 更新相关服务…"));
     let script = r#"
 $ErrorActionPreference='SilentlyContinue'
 $tag=$env:KU_ARG0
@@ -472,18 +487,18 @@ foreach($s in 'cryptsvc','bits','wuauserv'){ Start-Service -Name $s }
     let out = ps_ok(script, &[&util::stamp()], 6)?;
     let mut checks = Vec::new();
     if out.contains("SD=True") {
-        checks.push("✔ 已清空更新下载缓存（SoftwareDistribution），Windows 会重新下载需要的文件".into());
+        checks.push(tr!("✔ 已清空更新下载缓存（SoftwareDistribution），Windows 会重新下载需要的文件"));
     } else {
-        checks.push("⚠ 下载缓存文件夹被占用，没能清空（重启后再试一次）".into());
+        checks.push(tr!("⚠ 下载缓存文件夹被占用，没能清空（重启后再试一次）"));
     }
     if out.contains("CR=True") {
-        checks.push("✔ 已重建更新签名数据库（catroot2）".into());
+        checks.push(tr!("✔ 已重建更新签名数据库（catroot2）"));
     } else {
-        checks.push("⚠ catroot2 被占用，没能重建".into());
+        checks.push(tr!("⚠ catroot2 被占用，没能重建"));
     }
-    checks.push("✔ 已清空后台传输队列并重新启动更新服务".into());
-    log(&format!("重置更新组件：{out}"));
-    rep.send(item, "done", "更新组件已重置");
+    checks.push(tr!("✔ 已清空后台传输队列并重新启动更新服务"));
+    log(&tr!("重置更新组件：{out}", out));
+    rep.send(item, "done", &tr!("更新组件已重置"));
     Ok(checks)
 }
 
@@ -491,55 +506,53 @@ foreach($s in 'cryptsvc','bits','wuauserv'){ Start-Service -Name $s }
 pub fn fix_services(rep: &Reporter) -> Result<Vec<String>, String> {
     let mut checks = Vec::new();
     for (name, label, start) in disabled_services() {
-        rep.send("services", "run", &format!("正在恢复 {label}…"));
+        let label = crate::i18n::t(label);
+        rep.send("services", "run", &tr!("正在恢复 {label}…", label));
         let mode = if start == 2 { "auto" } else { "demand" };
         let o = util::run("sc.exe", &["config", name, "start=", mode], Duration::from_secs(30))?;
         if o.ok() {
-            checks.push(format!("✔ {label} 已恢复为{}", if start == 2 { "自动启动" } else { "手动（按需）启动" }));
+            checks.push(if start == 2 { tr!("✔ {label} 已恢复为自动启动", label) } else { tr!("✔ {label} 已恢复为手动（按需）启动", label) });
             let _ = util::run("sc.exe", &["start", name], Duration::from_secs(30));
         } else {
-            checks.push(format!("✖ {label} 恢复失败（这个服务可能被保护了）：{}", o.stdout.trim()));
+            checks.push(tr!("✖ {label} 恢复失败（这个服务可能被保护了）：{out}", label, out = o.stdout.trim()));
         }
     }
     if checks.is_empty() {
-        checks.push("✔ 没有被禁用的更新服务".into());
+        checks.push(tr!("✔ 没有被禁用的更新服务"));
     }
-    rep.send("services", "done", "服务检查完成");
+    rep.send("services", "done", &tr!("服务检查完成"));
     Ok(checks)
 }
 
 /// Sync the clock with the time source Windows is already set to. Starts the time service if it
 /// is stopped, but never changes its start type or time server: if syncing fails, we say so.
 pub fn fix_time(rep: &Reporter) -> Result<Vec<String>, String> {
-    rep.send("time", "run", "正在和时间服务器校准…");
+    rep.send("time", "run", &tr!("正在和时间服务器校准…"));
     if service_start("w32time") == Some(4) {
-        rep.send("time", "error", "Windows 时间服务被禁用了");
-        return Err("Windows 时间服务（W32Time）被禁用了，没法自动校准。为了不乱改系统设置，这里没有动它。\
-            可以打开 设置 → 时间和语言 → 日期和时间，手动调好时间；或者先把这个服务恢复成“手动”启动再试"
-            .into());
+        rep.send("time", "error", &tr!("Windows 时间服务被禁用了"));
+        return Err(tr!("Windows 时间服务（W32Time）被禁用了，没法自动校准。为了不乱改系统设置，这里没有动它。\
+            可以打开 设置 → 时间和语言 → 日期和时间，手动调好时间；或者先把这个服务恢复成“手动”启动再试"));
     }
     // "already running" (error 1056) is fine, so the result does not matter
     let _ = util::run("sc.exe", &["start", "w32time"], Duration::from_secs(20));
     std::thread::sleep(Duration::from_secs(2));
     let o = util::run("w32tm.exe", &["/resync", "/force"], Duration::from_secs(60))?;
     if o.ok() {
-        rep.send("time", "done", "时间已校准");
-        Ok(vec!["✔ 电脑时间已和时间服务器校准".into()])
+        rep.send("time", "done", &tr!("时间已校准"));
+        Ok(vec![tr!("✔ 电脑时间已和时间服务器校准")])
     } else {
-        rep.send("time", "error", "校准失败");
+        rep.send("time", "error", &tr!("校准失败"));
         let why = if o.stdout.trim().is_empty() { o.stderr.trim() } else { o.stdout.trim() };
-        Err(format!(
-            "校准失败：{why}。没有改动时间服务的设置。可以检查网络后再试，或打开 设置 → 时间和语言 → 日期和时间，点“立即同步”"
-        ))
+        Err(tr!("校准失败：{why}。没有改动时间服务的设置。可以检查网络后再试，或打开 设置 → 时间和语言 → 日期和时间，点“立即同步”", why))
     }
 }
 
 pub fn fix_proxy(rep: &Reporter) -> Result<Vec<String>, String> {
-    rep.send("proxy", "run", "正在把系统 WinHTTP 代理改回直连…");
+    rep.send("proxy", "run", &tr!("正在把系统 WinHTTP 代理改回直连…"));
     let o = util::run("netsh.exe", &["winhttp", "reset", "proxy"], Duration::from_secs(30))?;
     if o.ok() {
-        rep.send("proxy", "done", "已改回直连");
-        Ok(vec!["✔ 系统 WinHTTP 代理已改回直连（浏览器的代理设置不受影响）".into()])
+        rep.send("proxy", "done", &tr!("已改回直连"));
+        Ok(vec![tr!("✔ 系统 WinHTTP 代理已改回直连（浏览器的代理设置不受影响）")])
     } else {
         Err(o.stdout.trim().to_string())
     }
@@ -561,9 +574,9 @@ fn new_registry_backup_dir() -> Result<PathBuf, String> {
         dir = root.join(util::stamp());
     }
     if dir.exists() {
-        return Err("建不了备份文件夹，没有做任何改动".into());
+        return Err(tr!("建不了备份文件夹，没有做任何改动"));
     }
-    fs::create_dir_all(&dir).map_err(|e| format!("建不了备份文件夹（{e}），没有做任何改动"))?;
+    fs::create_dir_all(&dir).map_err(|e| tr!("建不了备份文件夹（{e}），没有做任何改动", e))?;
     Ok(dir)
 }
 
@@ -575,10 +588,10 @@ fn policy_backup_entry(full_key: &str) -> crate::registry::RegIssue {
     crate::registry::RegIssue {
         id: hex::encode(&h.finalize()[..8]),
         category: POLICY_CATEGORY.into(),
-        category_name: "Windows 更新策略".into(),
+        category_name: tr!("Windows 更新策略"),
         key: full_key.into(),
         value: None,
-        detail: "Windows 更新策略（清除前的备份）".into(),
+        detail: tr!("Windows 更新策略（清除前的备份）"),
         missing: String::new(),
     }
 }
@@ -586,10 +599,10 @@ fn policy_backup_entry(full_key: &str) -> crate::registry::RegIssue {
 /// Back up and delete HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate. The backup goes
 /// where the registry cleaner keeps its backups, so the 注册表 page lists it with a 还原 button.
 pub fn clear_policy(rep: &Reporter) -> Result<Vec<String>, String> {
-    rep.send("policy", "run", "正在备份并清除 Windows 更新策略…");
+    rep.send("policy", "run", &tr!("正在备份并清除 Windows 更新策略…"));
     if policy_key().is_none() {
-        rep.send("policy", "done", "没有需要清除的策略");
-        return Ok(vec!["✔ 没有 Windows 更新策略，不需要清除".into()]);
+        rep.send("policy", "done", &tr!("没有需要清除的策略"));
+        return Ok(vec![tr!("✔ 没有 Windows 更新策略，不需要清除")]);
     }
     let dir = new_registry_backup_dir()?;
     let full_key = format!(r"HKEY_LOCAL_MACHINE\{POLICY_SUBKEY}");
@@ -597,26 +610,21 @@ pub fn clear_policy(rep: &Reporter) -> Result<Vec<String>, String> {
     let exported = util::run("reg.exe", &["export", &full_key, &file.to_string_lossy(), "/y"], Duration::from_secs(30));
     if !matches!(&exported, Ok(o) if o.ok()) || !file.exists() {
         let _ = fs::remove_dir_all(&dir);
-        return Err("备份失败，没有做任何改动".into());
+        return Err(tr!("备份失败，没有做任何改动"));
     }
     let index = serde_json::to_string_pretty(&vec![policy_backup_entry(&full_key)]).unwrap_or_default();
     let _ = fs::write(dir.join("index.json"), index);
     if let Err(e) = RegKey::predef(HKEY_LOCAL_MACHINE).delete_subkey_all(POLICY_SUBKEY) {
         // a failed tree delete may have removed part of it: keep the backup
-        log(&format!("清除 Windows 更新策略失败：{e}，备份在 {}", dir.display()));
-        return Err(format!(
-            "清除失败：{e}。原来的策略已备份，可以在“注册表清理”页的“备份与还原”里点“还原”恢复"
-        ));
+        log(&tr!("清除 Windows 更新策略失败：{e}，备份在 {dir}", e, dir = dir.display()));
+        return Err(tr!("清除失败：{e}。原来的策略已备份，可以在“注册表清理”页的“备份与还原”里点“还原”恢复", e));
     }
-    log(&format!("已清除 Windows 更新策略，备份在 {}", dir.display()));
+    log(&tr!("已清除 Windows 更新策略，备份在 {dir}", dir = dir.display()));
     let _ = util::powershell("Restart-Service wuauserv -Force", &[], Duration::from_secs(60));
-    rep.send("policy", "done", "已清除");
+    rep.send("policy", "done", &tr!("已清除"));
     Ok(vec![
-        format!(
-            "✔ 原来的策略已备份到 {}。要恢复：在“注册表清理”页的“备份与还原”里点“还原”",
-            dir.display()
-        ),
-        "✔ Windows 更新策略已清除，更新服务已重启".into(),
+        tr!("✔ 原来的策略已备份到 {dir}。要恢复：在“注册表清理”页的“备份与还原”里点“还原”", dir = dir.display()),
+        tr!("✔ Windows 更新策略已清除，更新服务已重启"),
     ])
 }
 
@@ -779,11 +787,11 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
         r.message = msg;
     };
     if !(kb.starts_with("KB") && kb.len() >= 8 && kb[2..].chars().all(|c| c.is_ascii_digit())) {
-        fail(&mut r, format!("{kb} 不是有效的 KB 编号"));
+        fail(&mut r, tr!("{kb} 不是有效的 KB 编号", kb));
         return r;
     }
     let item = kb.clone();
-    rep.send(&item, "search", &format!("正在微软官方更新目录（catalog.update.microsoft.com）查找 {kb}…"));
+    rep.send(&item, "search", &tr!("正在微软官方更新目录（catalog.update.microsoft.com）查找 {kb}…", kb));
     let client = match drivers::http() {
         Ok(c) => c,
         Err(e) => {
@@ -799,7 +807,7 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
     {
         Ok(h) => h,
         Err(e) => {
-            fail(&mut r, format!("连不上微软更新目录：{e}"));
+            fail(&mut r, tr!("连不上微软更新目录：{e}", e));
             return r;
         }
     };
@@ -812,15 +820,15 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
         .collect();
     hits.sort_by(|a, b| b.0.cmp(&a.0));
     let Some((score, hit)) = hits.first().cloned() else {
-        fail(&mut r, format!("微软更新目录里没有找到 {kb}"));
+        fail(&mut r, tr!("微软更新目录里没有找到 {kb}", kb));
         return r;
     };
     if score < 10 {
-        fail(&mut r, format!("微软更新目录里的 {kb} 没有适合这台电脑（{} {}）的版本", os.display, os.arch));
+        fail(&mut r, tr!("微软更新目录里的 {kb} 没有适合这台电脑（{version} {arch}）的版本", kb, version = os.display, arch = os.arch));
         return r;
     }
     r.name = hit.title.clone();
-    r.checks.push(format!("✔ 在微软官方目录找到：{}", hit.title));
+    r.checks.push(tr!("✔ 在微软官方目录找到：{title}", title = hit.title));
     let body = format!(
         "updateIDs={}",
         drivers::url_encode(&format!("[{{\"size\":0,\"languages\":\"\",\"uidInfo\":\"{0}\",\"updateID\":\"{0}\"}}]", hit.guid))
@@ -835,13 +843,13 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
     {
         Ok(h) => h,
         Err(e) => {
-            fail(&mut r, format!("拿不到下载地址：{e}"));
+            fail(&mut r, tr!("拿不到下载地址：{e}", e));
             return r;
         }
     };
     let urls: Vec<String> = parse_download_urls(&dl).into_iter().filter(|u| is_microsoft_url(u)).collect();
     if urls.is_empty() {
-        fail(&mut r, "微软更新目录没有给出下载地址".into());
+        fail(&mut r, tr!("微软更新目录没有给出下载地址"));
         return r;
     }
     let dir = sub_dir("downloads").join(format!("catalog_{kb}"));
@@ -856,8 +864,9 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
     for (i, u) in urls.iter().enumerate() {
         let name = util::safe_name(u.rsplit('/').next().unwrap_or("update.msu"));
         let dest = dir.join(&name);
-        let what = if n > 1 { format!("第 {}/{} 个文件 ", i + 1, n) } else { String::new() };
-        rep.send(&item, "download", &format!("正在从微软服务器下载 {what}{name}…"));
+        let k = i + 1;
+        let msg = if n > 1 { tr!("正在从微软服务器下载 第 {k}/{n} 个文件 {name}…", k, n, name) } else { tr!("正在从微软服务器下载 {name}…", name) };
+        rep.send(&item, "download", &msg);
         let expected = sha1_in_name(&name);
         let have = dest.exists() && expected.as_ref().map(|e| verify::sha1_file(&dest).ok().as_ref() == Some(e)).unwrap_or(false);
         if !have {
@@ -867,12 +876,13 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
                 return r;
             }
         }
-        rep.send(&item, "verify", &format!("正在检查 {what}的哈希和微软签名…"));
+        let msg = if n > 1 { tr!("正在检查 第 {k}/{n} 个文件 的哈希和微软签名…", k, n) } else { tr!("正在检查 {name} 的哈希和微软签名…", name) };
+        rep.send(&item, "verify", &msg);
         if let Some(e) = expected {
             match verify::sha1_file(&dest) {
-                Ok(h) if h == e => r.checks.push(format!("✔ {name}：哈希和微软目录一致")),
+                Ok(h) if h == e => r.checks.push(tr!("✔ {name}：哈希和微软目录一致", name)),
                 _ => {
-                    fail(&mut r, format!("{name} 的哈希和微软目录不一致，已拒绝安装"));
+                    fail(&mut r, tr!("{name} 的哈希和微软目录不一致，已拒绝安装", name));
                     cleanup(&dir);
                     return r;
                 }
@@ -880,16 +890,21 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
         }
         let sig = verify::authenticode(&dest);
         if sig.state != SigState::Valid || !MICROSOFT_SIGNERS.contains(&sig.signer.as_str()) {
-            fail(&mut r, format!("{name} 的签名检查没通过（{} {}），已拒绝安装", sig.signer, sig.detail));
+            fail(&mut r, tr!("{name} 的签名检查没通过（{signer} {detail}），已拒绝安装", name, signer = sig.signer, detail = sig.detail));
             cleanup(&dir);
             return r;
         }
-        r.checks.push(format!("✔ 数字签名有效：{}", sig.signer));
+        r.checks.push(tr!("✔ 数字签名有效：{signer}", signer = sig.signer));
         if s.defender_scan {
-            rep.send(&item, "verify", &format!("正在用 Microsoft Defender 扫描 {what}（大文件要一两分钟）…"));
+            let msg = if n > 1 {
+                tr!("正在用 Microsoft Defender 扫描 第 {k}/{n} 个文件 （大文件要一两分钟）…", k, n)
+            } else {
+                tr!("正在用 Microsoft Defender 扫描 {name}（大文件要一两分钟）…", name)
+            };
+            rep.send(&item, "verify", &msg);
             let sc = verify::defender_scan(&dest);
             if sc.state == ScanState::Threat {
-                fail(&mut r, format!("{}，已拒绝安装", sc.detail));
+                fail(&mut r, tr!("{detail}，已拒绝安装", detail = sc.detail));
                 cleanup(&dir);
                 return r;
             }
@@ -903,9 +918,9 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
         .cloned()
         .unwrap_or_else(|| files.last().cloned().unwrap());
     if n > 1 {
-        r.checks.push(format!("ℹ 这个更新需要先装 {} 个前置的检查点更新，DISM 会按顺序自动装", n - 1));
+        r.checks.push(tr!("ℹ 这个更新需要先装 {n} 个前置的检查点更新，DISM 会按顺序自动装", n = n - 1));
     }
-    rep.send(&item, "install", &format!("正在用 DISM 安装 {kb}（通常 10–40 分钟，期间别关机）…"));
+    rep.send(&item, "install", &tr!("正在用 DISM 安装 {kb}（通常 10–40 分钟，期间别关机）…", kb));
     let start = std::time::Instant::now();
     let mut cmd = Command::new(format!("{}\\System32\\Dism.exe", util::windir()));
     {
@@ -922,33 +937,33 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
             if (p - last).abs() >= 0.5 {
                 last = p;
                 let m = start.elapsed().as_secs() / 60;
-                rep2.percent(&item2, "install", &format!("正在安装 {p:.1}%（已用 {m} 分钟，期间别关机）"), p);
+                rep2.percent(&item2, "install", &tr!("正在安装 {p:.1}%（已用 {m} 分钟，期间别关机）", p, m), p);
             }
         }
     });
     match out {
         Err(e) => fail(&mut r, e),
-        Ok(o) if o.timed_out => fail(&mut r, "安装超过 3 小时没完成，已停止".into()),
+        Ok(o) if o.timed_out => fail(&mut r, tr!("安装超过 3 小时没完成，已停止")),
         Ok(o) => {
             let code = o.code_u32().unwrap_or(1);
             if code == 0 || code == 3010 {
                 r.ok = true;
                 r.verified = true;
                 r.reboot = true;
-                r.message = "已用 DISM 装好，重启电脑后完成安装".into();
-                r.checks.push("✔ DISM 报告安装成功".into());
-                system::mark_reboot_needed(&format!("{kb}（微软目录直接安装）"));
+                r.message = tr!("已用 DISM 装好，重启电脑后完成安装");
+                r.checks.push(tr!("✔ DISM 报告安装成功"));
+                system::mark_reboot_needed(&tr!("{kb}（微软目录直接安装）", kb));
                 rep.send(&item, "done", &r.message);
             } else if code == 0x800F081E {
-                fail(&mut r, "这个包不适用于这台电脑（可能已经装上了同版本或更新的版本）".into());
+                fail(&mut r, tr!("这个包不适用于这台电脑（可能已经装上了同版本或更新的版本）"));
             } else {
                 let e = wuerr::explain(code);
-                fail(&mut r, format!("DISM 安装失败（{}）：{}", e.code, e.meaning));
+                fail(&mut r, tr!("DISM 安装失败（{code}）：{meaning}", code = e.code, meaning = e.meaning));
             }
         }
     }
     if r.ok && s.delete_installers {
-        r.checks.push("✔ 下载的安装包已删除".into());
+        r.checks.push(tr!("✔ 下载的安装包已删除"));
     }
     cleanup(&dir);
     r
@@ -969,7 +984,7 @@ pub fn fix_update(kb: &str, title: &str, code: u32, s: &Settings, rep: &Reporter
         verified: false,
         reboot: false,
         message: String::new(),
-        checks: vec![format!("ℹ 错误 {}：{}", e.code, e.meaning)],
+        checks: vec![tr!("ℹ 错误 {code}：{meaning}", code = e.code, meaning = e.meaning)],
     };
     let done = |r: &mut ItemResult, msg: String, ok: bool| {
         rep.send(&r.id, if ok { "done" } else { "error" }, &msg);
@@ -978,11 +993,11 @@ pub fn fix_update(kb: &str, title: &str, code: u32, s: &Settings, rep: &Reporter
     };
     match e.family.as_str() {
         "na" => {
-            done(&mut r, "这个更新不适用于这台电脑，不需要修".into(), true);
+            done(&mut r, tr!("这个更新不适用于这台电脑，不需要修"), true);
             return r;
         }
         "space" | "policy" | "upgrade" => {
-            done(&mut r, format!("这个错误要先手动处理：{}", e.fix), false);
+            done(&mut r, tr!("这个错误要先手动处理：{fix}", fix = e.fix), false);
             return r;
         }
         _ => {}
@@ -992,7 +1007,7 @@ pub fn fix_update(kb: &str, title: &str, code: u32, s: &Settings, rep: &Reporter
     if e.family == "reboot" && reboot_pending {
         done(
             &mut r,
-            "这个错误是因为电脑还在等着重启，现在修不了也不用修。请先重启电脑（重启时如果显示“正在处理更新”，别关机），重启后再装一次；重启后还失败，再来用强力修复".into(),
+            tr!("这个错误是因为电脑还在等着重启，现在修不了也不用修。请先重启电脑（重启时如果显示“正在处理更新”，别关机），重启后再装一次；重启后还失败，再来用强力修复"),
             false,
         );
         return r;
@@ -1002,13 +1017,13 @@ pub fn fix_update(kb: &str, title: &str, code: u32, s: &Settings, rep: &Reporter
     if kb.is_empty() {
         done(
             &mut r,
-            "这一项没有 KB 编号（通常是驱动更新），重置更新组件和重装系统都帮不上忙。请到「驱动更新」页重新扫描，从那里重新安装；如果那里没有它了，说明 Windows 更新已经不再提供，可以忽略".into(),
+            tr!("这一项没有 KB 编号（通常是驱动更新），重置更新组件和重装系统都帮不上忙。请到「驱动更新」页重新扫描，从那里重新安装；如果那里没有它了，说明 Windows 更新已经不再提供，可以忽略"),
             false,
         );
         return r;
     }
     if reboot_pending {
-        r.checks.push("⚠ 电脑有一个待完成的重启。如果下面的步骤都失败，请先重启再试一次".into());
+        r.checks.push(tr!("⚠ 电脑有一个待完成的重启。如果下面的步骤都失败，请先重启再试一次"));
     }
     // 1. repair what the error points to
     let mut steps: Vec<&str> = Vec::new();
@@ -1046,7 +1061,7 @@ pub fn fix_update(kb: &str, title: &str, code: u32, s: &Settings, rep: &Reporter
             }
             _ => {
                 let x = repair::dism("restore", rep);
-                if x.ok { Ok(vec![format!("✔ DISM：{}", x.message)]) } else { Err(x.message) }
+                if x.ok { Ok(vec![tr!("✔ DISM：{message}", message = x.message)]) } else { Err(x.message) }
             }
         };
         match res {
@@ -1056,17 +1071,17 @@ pub fn fix_update(kb: &str, title: &str, code: u32, s: &Settings, rep: &Reporter
     }
     // 2. retry through Windows Update
     if !kb.is_empty() {
-        rep.send(&item, "search", "正在让 Windows 更新重新安装这个更新…");
+        rep.send(&item, "search", &tr!("正在让 Windows 更新重新安装这个更新…"));
         let res = wu::install(&[kb.to_string()], "", rep);
         if let Some(x) = res.into_iter().next() {
             if x.ok {
                 r.checks.extend(x.checks);
                 r.reboot = x.reboot;
                 r.verified = true;
-                done(&mut r, format!("修好了：{}", x.message), true);
+                done(&mut r, tr!("修好了：{message}", message = x.message), true);
                 return r;
             }
-            r.checks.push(format!("⚠ Windows 更新重试：{}", x.message));
+            r.checks.push(tr!("⚠ Windows 更新重试：{message}", message = x.message));
         }
         // 3. Microsoft Update Catalog + DISM
         let c = catalog_install(kb, title, s, rep);
@@ -1074,14 +1089,14 @@ pub fn fix_update(kb: &str, title: &str, code: u32, s: &Settings, rep: &Reporter
         if c.ok {
             r.reboot = true;
             r.verified = true;
-            done(&mut r, "修好了：已从微软官方目录直接安装，重启后完成".into(), true);
+            done(&mut r, tr!("修好了：已从微软官方目录直接安装，重启后完成"), true);
             return r;
         }
-        r.checks.push(format!("⚠ 官方目录直接安装：{}", c.message));
+        r.checks.push(tr!("⚠ 官方目录直接安装：{message}", message = c.message));
     }
     done(
         &mut r,
-        "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）".into(),
+        tr!("能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）"),
         false,
     );
     r
