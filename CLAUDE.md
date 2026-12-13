@@ -65,3 +65,9 @@ Never WinRing0 (Defender and the vulnerable-driver blocklist block it).
 - Release builds embed `app.manifest` (highestAvailable), so the installed app runs elevated and a release-profile test runner cannot start without UAC. For optimised benchmark numbers use a separate dev-profile build: `CARGO_TARGET_DIR=target/opt CARGO_PROFILE_DEV_OPT_LEVEL=3 CARGO_PROFILE_DEV_DEBUG=0 cargo test --lib live_bench -- --ignored --nocapture`.
 - Installer: `npm run release` → `app\src-tauri\target\release\bundle\nsis\`. It is `tauri build` with `--remap-path-prefix=<home>=~`, because a plain build embeds the builder's user-folder path (dependency source paths) in the exe; use it for anything published. Releases: GitHub Releases, tag `v<version>`, attach the setup exe and give its SHA-256 in the notes.
 - Git: commit locally; push only when the maintainer asks.
+
+## Working with several sessions (since 2026-12-12)
+Several Claude sessions on different PCs work on this repo. The maintainer made the session on the i9-13900KS test PC the lead developer.
+- Push your work to a branch named `feat/<topic>` or `fix/<topic>`, never straight to `main`. Merge `origin/main` into it first and make `npm run i18n` and `cargo test --lib` pass. The lead merges it into `main`.
+- Don't change the version number and don't create tags or GitHub releases: the lead sets the version and publishes releases. A test build may carry a local version, but don't commit it.
+- In the commit message, say which hardware you checked it on, and anything that still needs checking.
