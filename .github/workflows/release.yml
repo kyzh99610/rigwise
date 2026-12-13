@@ -3,8 +3,9 @@
 # this repository, unmodified:  gh attestation verify RigWise_x.y.z_x64-setup.exe -R kyzh99610/rigwise
 #
 # - Push a tag vX.Y.Z (equal to the version in tauri.conf.json, Cargo.toml and package.json): checks,
-#   tests, builds, attests, and creates a DRAFT release with the installer. The lead developer writes
-#   the notes and publishes it (published releases are immutable).
+#   tests, builds, attests, signs the installer for RigWise's own updater (job `sign`), and creates a
+#   DRAFT release with the installer and its .minisig. The lead developer writes the notes and
+#   publishes it (published releases are immutable); only then does the updater offer it.
 # - Run by hand (Actions → Release → Run workflow) for a test build: same steps, artifact only.
 #
 # Actions are pinned to full commit SHAs (Dependabot keeps them current). No build cache is used for
@@ -108,9 +109,67 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  draft-release:
+  # Signs the installer for RigWise's own updater (src-tauri/src/updater.rs). Only this job can read
+  # the private key: it is a secret of the environment "release", which only v* tags may use (and
+  # only the owner can create v* tags). It runs nothing from npm or crates.io: Python's standard
+  # library and OpenSSL only. sign-update.py refuses a key that doesn't match update-public-key.txt.
+  sign:
     if: github.ref_type == 'tag'
     needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/scripts/sign-update.py
+            app/src-tauri/update-public-key.txt
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer
+          path: dist
+
+      - name: Check the downloaded installer
+        working-directory: dist
+        env:
+          NAME: ${{ needs.build.outputs.name }}
+          SHA: ${{ needs.build.outputs.sha256 }}
+        run: echo "$SHA  $NAME" | sha256sum --check
+
+      - name: Sign for the RigWise updater
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          NAME: ${{ needs.build.outputs.name }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::error::The secret UPDATE_SIGNING_KEY of the environment 'release' is missing"
+            exit 1
+          fi
+          umask 077
+          key="$RUNNER_TEMP/update-key.pem"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
+          python3 -I app/scripts/sign-update.py sign "$key" app/src-tauri/update-public-key.txt "dist/$NAME" "$VERSION"
+
+      - name: Keep the signature
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update-signature
+          path: dist/*.minisig
+          if-no-files-found: error
+          retention-days: 30
+
+  draft-release:
+    if: github.ref_type == 'tag'
+    needs: [build, sign]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -119,6 +178,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: installer
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: update-signature
 
       - name: Check the downloaded installer
         env:
@@ -153,5 +216,9 @@ jobs:
           \`\`\`
           gh attestation verify $NAME -R $GH_REPO
           \`\`\`
+
+          \`$NAME.minisig\` 是机灵自动更新要核对的签名 / is the signature RigWise's built-in updater checks (\`minisign -Vm $NAME -P <README 里的公钥 / public key in README>\`).
+
+          [代码签名政策 / Code signing policy](https://github.com/$GH_REPO#code-signing-policy) · [隐私说明 / Privacy policy](https://github.com/$GH_REPO/blob/main/PRIVACY.md)
           EOF
-          gh release create "$TAG" "$NAME" --draft --verify-tag --title "机灵 RigWise $VERSION" --notes-file notes.md
+          gh release create "$TAG" "$NAME" "$NAME.minisig" --draft --verify-tag --title "机灵 RigWise $VERSION" --notes-file notes.md
