@@ -15,7 +15,9 @@ type SysInfo = {
 type AppUpdate = { id: string; name: string; installed: string; available: string; source: string; publisher: string; scope: string; ignored: boolean };
 type InstalledApp = { name: string; version: string; publisher: string; location: string; install_date: string; size: number; scope: string; x86: boolean; key_name: string; update_id: string | null };
 type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; winget_error: string };
-type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[] };
+// action: held back until the user decides (backend trust.rs): "signer" = the publisher changed (value: installer SHA-256),
+// "wait" = newer than the waiting time (value: version)
+type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait"; value: string } };
 type DriverUpdate = { id: string; title: string; maker: string; class: string; category: string; date: string; size: number; size_text: string };
 type WinUpdate = { id: string; title: string; kb: string; size: number; size_text: string; severity: string; category: string; optional: boolean; big: boolean };
 type GpuStatus = { name: string; vendor: string; installed: string; latest: string; update_available: boolean; download_url: string; details_url: string; release_date: string; driver_name: string; note: string };
@@ -50,7 +52,7 @@ type Disk = {
 type DiskScan = { disks: Disk[]; smartctl: string; admin: boolean; note: string };
 type Settings = {
   restore_point: boolean; defender_scan: boolean; require_signature: boolean; delete_installers: boolean; nvidia_studio: boolean;
-  include_unknown: boolean; temp_min_age_hours: number; ignored_apps: string[]; ignored_registry: string[]; ring0: boolean; close_to_tray: boolean; language: string;
+  include_unknown: boolean; temp_min_age_hours: number; min_release_age_days: number; ignored_apps: string[]; ignored_registry: string[]; ring0: boolean; close_to_tray: boolean; language: string;
 };
 type Ring0Status = {
   state: string; installed: boolean; version: string; driver_version: string; admin: boolean; enabled: boolean; message: string;
@@ -129,7 +131,7 @@ const ICON: Record<string, string> = {
 // labels are translated where shown: t(STAGE[x]), t(label)
 const STAGE: Record<string, string> = {
   wait: tk("排队中"), search: tk("确认中"), download: tk("下载中"), verify: tk("安全检查"), install: tk("安装中"), check: tk("确认版本"),
-  clean: tk("处理中"), restore: tk("还原点"), run: tk("进行中"), stop: tk("停止服务"), done: tk("完成"), error: tk("失败"),
+  clean: tk("处理中"), restore: tk("还原点"), run: tk("进行中"), stop: tk("停止服务"), done: tk("完成"), error: tk("失败"), hold: tk("等你决定"),
 };
 
 // the four steps every update goes through
@@ -174,14 +176,18 @@ function barHtml(pct: number | null | undefined, big = false) {
 
 function statusHtml(st?: Status, steps = false) {
   if (!st) return "";
-  const cls = st.stage === "done" ? "ok" : st.stage === "error" ? "bad" : st.stage === "wait" ? "wait" : "run";
+  const cls = st.stage === "done" ? "ok" : st.stage === "error" ? "bad" : st.stage === "wait" ? "wait" : st.stage === "hold" ? "warn" : "run";
   return `<span class="status ${cls}">${cls === "run" ? '<i class="spin"></i>' : ""}${esc(STAGE[st.stage] ? t(STAGE[st.stage]) : st.stage)}</span>
     ${steps && cls === "run" ? stepsHtml(st.stage) : ""}
     <div class="meta">${esc(st.message)}</div>${cls === "run" ? barHtml(st.pct) : ""}`;
 }
 
 function resultHtml(r: ItemResult) {
-  const tag = !r.ok
+  const act = r.action;
+  const tag = act
+    ? `<span class="status warn">${esc(t("等你决定"))}</span>
+       <button class="btn sm" style="margin-top:6px" data-act="item-allow" data-id="${esc(r.id)}" data-kind="${esc(act.kind)}" data-value="${esc(act.value)}">${esc(act.kind === "signer" ? t("仍然安装") : t("现在就装"))}</button>`
+    : !r.ok
     ? `<span class="status bad">${esc(t("失败"))}</span>`
     : r.verified
       ? `<span class="status ok">${esc(t("已完成并确认"))}</span>`
@@ -466,13 +472,21 @@ async function updateApps() {
   const r = await modal({ title: t("更新软件"), body, ok: t("开始更新"), extra: S.sys?.is_admin ? undefined : t("以管理员身份重新打开") });
   if (r === "extra") return askAdmin(t("更新软件"));
   if (r !== "ok") return;
+  await runAppUpdates(list);
+}
+
+async function runAppUpdates(list: AppUpdate[]) {
   const ids = list.map((u) => u.id);
   startJob("apps", t("更新软件"), S.appStatus, ids, Object.fromEntries(list.map((u) => [u.id, u.name])));
   try {
     const res = await invoke<ItemResult[]>("update_apps", { ids });
     S.appResults = res;
     const ok = res.filter((x) => x.ok).length;
-    toast(t("软件更新完成：成功 {ok} 个，失败 {failed} 个", { ok, failed: res.length - ok }), ok === res.length ? "ok" : "bad");
+    const held = res.filter((x) => x.action).length;
+    const failed = res.length - ok - held;
+    toast(held
+      ? t("软件更新完成：成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", { ok, failed, held })
+      : t("软件更新完成：成功 {ok} 个，失败 {failed} 个", { ok, failed }), failed ? "bad" : held ? "" : "ok");
   } catch (e) {
     toast(errText(e), "bad");
   } finally {
@@ -481,6 +495,25 @@ async function updateApps() {
     await refreshReboot();
     void scanApps();
   }
+}
+
+/** The user's decision on an update the safety checks held back, then that one app is updated again. */
+async function allowHeldUpdate(id: string, kind: string, value: string) {
+  const r0 = S.appResults.find((x) => x.id === id);
+  const name = r0?.name ?? id;
+  const body = kind === "signer"
+    ? t("{name} 新安装包的签名者和已装的版本不一样。\n\n这可能只是软件公司改了名字或换了证书，也可能是官方网站被黑、安装包被人下毒。建议先去它的官方网站或新闻里确认一下。\n\n确认后只放行这一个安装包（按 SHA-256 认定），换了别的文件还会拦下来。", { name })
+    : t("{name} 的这个版本发布时间还不长。\n\n官方安装包被人下毒的事，一般几天内就会被发现。现在就装会跳过这段等待，其他检查（哈希、签名、签名者、病毒扫描）照常进行。", { name });
+  const r = await modal({ title: kind === "signer" ? t("仍然安装？") : t("现在就装？"), body, ok: kind === "signer" ? t("仍然安装") : t("现在就装") });
+  if (r !== "ok") return;
+  try {
+    await invoke("approve_install", { kind, id, value });
+  } catch (e) {
+    return toast(errText(e), "bad");
+  }
+  const u = S.apps?.updates.find((x) => x.id === id);
+  if (!u) return toast(t("找不到这个软件的更新，请重新扫描"), "bad");
+  await runAppUpdates([u]);
 }
 
 async function installDrivers() {
@@ -1381,6 +1414,8 @@ function pageSettings() {
     ${toggle("restore_point", t("安装驱动、系统更新，修复注册表之前创建系统还原点"), t("万一出问题，可以用 Windows 的“系统还原”退回到操作之前。"))}
     ${toggle("defender_scan", t("安装前用 Microsoft Defender 扫描安装包"), t("多花几秒钟，额外确认安装包没有病毒。"))}
     ${toggle("require_signature", t("只安装有数字签名的安装包（严格模式）"), t("少数正规的开源软件（比如 7-Zip）没有数字签名，打开后它们会被跳过。不管开不开，哈希都必须和官方清单一致。"))}
+    <div class="setting"><div class="grow"><div class="t">${esc(t("新版本发布满几天才更新"))}</div><div class="d">${esc(t("官方网站被黑、安装包被人下毒，一般几小时到几天内就会被发现并撤下。等几天再装能避开这段时间；填 0 就是有新版本马上装。不管填多少，签名者变了的安装包都会先拦下来问你。"))}</div></div>
+      ${t("{input} 天", { input: `<input class="num-input" type="number" min="0" max="30" data-setting-num="min_release_age_days" value="${s.min_release_age_days}">` })}</div>
     ${toggle("delete_installers", t("装完自动删除安装包"), t("关掉的话安装包会留在数据文件夹的 downloads 里。"))}
     ${toggle("include_unknown", t("也检查版本号未知的软件"), t("有些软件没有登记版本号，winget 无法判断是不是最新，打开后也会列出来。"))}
     ${toggle("nvidia_studio", t("NVIDIA 显卡使用 Studio 驱动"), t("Studio 驱动更新慢一些、更稳定，适合做设计/视频；默认是 Game Ready 游戏驱动。"))}
@@ -1569,6 +1604,7 @@ document.addEventListener("click", async (ev) => {
     case "ignore-app": void setIgnored(id, true); break;
     case "unignore-app": void setIgnored(id, false); break;
     case "clear-app-results": S.appResults = []; render(); break;
+    case "item-allow": void allowHeldUpdate(id, el.dataset.kind ?? "", el.dataset.value ?? ""); break;
     case "ignore-registry": {
       const ids = (S.reg ?? []).filter((i) => S.regSel.has(i.id)).map((i) => i.id);
       try {
@@ -1640,7 +1676,7 @@ document.addEventListener("change", (ev) => {
     (S.settings as Record<string, unknown>)[el.dataset.setting] = el.checked;
     void saveSettings().then(() => { if (el.dataset.setting === "ring0") { H.hw = null; void loadR0(); } });
   } else if (el.dataset.settingNum && S.settings) {
-    const n = Math.max(0, Math.min(720, Math.round(Number(el.value) || 0)));
+    const n = Math.max(0, Math.min(Number(el.max) || 720, Math.round(Number(el.value) || 0)));
     (S.settings as Record<string, unknown>)[el.dataset.settingNum] = n;
     void saveSettings();
   }

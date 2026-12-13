@@ -108,6 +108,20 @@ pub fn download_dirs() -> Vec<PathBuf> {
     v
 }
 
+/// Where the records that decide what may be installed are kept (publisher history, the user's
+/// approvals, see trust.rs): the SYSTEM + Administrators-only %ProgramData%\RigWise when elevated,
+/// so a program running with normal rights can't approve its own installer; otherwise the data folder.
+pub fn trust_dir() -> PathBuf {
+    if is_admin() {
+        if let Some(base) = admin_downloads_dir().parent() {
+            if DOWNLOADS_SECURED.load(Ordering::SeqCst) {
+                return base.to_path_buf();
+            }
+        }
+    }
+    data_dir()
+}
+
 fn program_data_base() -> PathBuf {
     let pd = env("ProgramData");
     let pd = if pd.is_empty() { format!("{}\\ProgramData", system_drive()) } else { pd };

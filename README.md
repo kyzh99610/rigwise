@@ -37,6 +37,7 @@ CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风�
 - 扫描只读取信息，不改动任何东西；安装、清理、修复都要你点确认。
 - 安装驱动、系统更新、修改注册表之前先创建系统还原点。
 - 只从官方来源下载：winget 官方源、Windows Update、微软更新目录、NVIDIA 官网。
+- 官方网站也可能被黑、安装包被人下毒，所以软件更新的安装包要过五关：SHA-256 和微软 winget 官方清单一致；数字签名有效；**签名者和已装的版本相同**；**新版本发布满 3 天**（设置里可改）；Defender 扫描。签名者对不上或者刚发布的，都会先拦下来问你。
 - 每一步操作都记录在 `%LOCALAPPDATA%\RigWise\logs`。
 
 ## 下载和安装
@@ -45,7 +46,7 @@ CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风�
 
 安装版启动时会请求管理员权限（Windows 会弹出 UAC 提示），因为安装驱动和系统更新需要管理员权限。点“否”也能用，只是这些功能会受限。
 
-安装包目前没有购买代码签名证书，第一次运行时 Windows 可能提示“Windows 已保护你的电脑”：点“更多信息”→“仍要运行”即可。可以用发布页上写的 SHA-256 核对下载的文件没有被改过（PowerShell：`Get-FileHash RigWise_*.exe`）。
+安装包目前没有购买代码签名证书，第一次运行时 Windows 可能提示“Windows 已保护你的电脑”：点“更多信息”→“仍要运行”即可。可以用发布页上写的 SHA-256 核对下载的文件没有被改过（PowerShell：`Get-FileHash RigWise_*.exe`）。从 0.6 之后的版本起，安装包由 GitHub 从源代码自动打包，并附有 GitHub 签发的来源证明：装了 [GitHub CLI](https://cli.github.com/) 的话，运行 `gh attestation verify RigWise_x.y.z_x64-setup.exe -R kyzh99610/rigwise`，通过就说明它确实出自这个仓库、没被改过。只从这个仓库的发布页或 winget 下载，其他网站上的安装包可能被人改过。
 
 ## 从源代码编译
 
@@ -97,4 +98,4 @@ The optional low-level sensors (CPU temperature and power, power limits, SPD and
 
 The interface is available in 简体中文, 繁體中文, English, 日本語, 한국어, Deutsch, Français, Español, Português (Brasil) and Русский. It follows the Windows display language by default; you can also pick one in the installer or in Settings.
 
-Download `RigWise_x.y.z_x64-setup.exe` from [Releases](../../releases) (Windows 10/11, 64-bit). The installer isn't code-signed yet, so SmartScreen may warn on first run: choose "More info" → "Run anyway", and compare the file with the SHA-256 on the release page. To build it yourself, see the commands above (Rust stable with the MSVC toolchain, Node 20+).
+Download `RigWise_x.y.z_x64-setup.exe` from [Releases](../../releases) (Windows 10/11, 64-bit). The installer isn't code-signed yet, so SmartScreen may warn on first run: choose "More info" → "Run anyway", and compare the file with the SHA-256 on the release page. Releases after 0.6.0 are built by GitHub Actions and carry a build-provenance attestation: `gh attestation verify RigWise_x.y.z_x64-setup.exe -R kyzh99610/rigwise`. Software updates inside RigWise must match the winget manifest hash, be signed by the same publisher as the installed program, and (by default) have been out for 3 days, so a hacked vendor site can't slip a poisoned installer through. To build it yourself, see the commands above (Rust stable with the MSVC toolchain, Node 20+).

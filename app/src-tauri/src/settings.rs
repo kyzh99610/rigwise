@@ -14,6 +14,9 @@ pub struct Settings {
     pub defender_scan: bool,
     /// Refuse installers that have no valid digital signature.
     pub require_signature: bool,
+    /// Software updates: install a new version only after it has been in the winget catalogue this
+    /// many days (0 = at once). Poisoned official installers are usually found within days.
+    pub min_release_age_days: u32,
     /// Delete downloaded installers after installing.
     pub delete_installers: bool,
     /// NVIDIA: prefer Studio drivers over Game Ready drivers.
@@ -41,6 +44,7 @@ impl Default for Settings {
             restore_point: true,
             defender_scan: true,
             require_signature: false,
+            min_release_age_days: 3,
             delete_installers: true,
             nvidia_studio: false,
             include_unknown: true,

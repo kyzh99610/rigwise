@@ -1,0 +1,461 @@
+//! Extra checks against poisoned official downloads. When a vendor's site is hacked, the poisoned
+//! installer can still match the winget manifest (the manifest was made from the poisoned file),
+//! so the SHA-256 check alone doesn't catch it. Two more checks:
+//!
+//! 1. Same publisher: a new installer must be signed by a publisher that signed the installed
+//!    program's own files, or the installer RigWise installed last time. Unsigned, or signed by
+//!    someone else, is refused.
+//! 2. Waiting time: a version must have been in Microsoft's winget catalogue for
+//!    `Settings::min_release_age_days` days, because poisoned releases are usually found and pulled
+//!    within hours or days. The age is the date the version was added to microsoft/winget-pkgs
+//!    (GitHub API, cached); if that can't be read, the date a scan on this PC first offered it.
+//!
+//! The user can approve one exact installer (by SHA-256) or one version from the result list.
+//! The records that decide what may be installed live in `util::trust_dir()` (admin-only folder
+//! when elevated); the date cache is plain data in the user's data folder.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+use winreg::enums::*;
+use winreg::RegKey;
+
+use crate::apps::{AppUpdate, InstalledApp};
+use crate::util;
+use crate::verify::{self, SigState};
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Trust {
+    /// package id (lower case) → signer of the last installer RigWise installed for it
+    publishers: BTreeMap<String, Publisher>,
+    /// installers the user approved although the publisher changed: "id|sha256"
+    allow_signer: Vec<String>,
+    /// versions the user chose to install before the waiting time was over: "id|version"
+    allow_new: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(default)]
+struct Publisher {
+    signer: String,
+    version: String,
+    date: String,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Dates {
+    /// "id|version" → when it was added to microsoft/winget-pkgs (RFC 3339)
+    catalog: BTreeMap<String, String>,
+    /// "id|version" → when a scan on this PC first offered it (RFC 3339)
+    first_seen: BTreeMap<String, String>,
+}
+
+static LOCK: Mutex<()> = Mutex::new(());
+
+fn trust_file() -> PathBuf {
+    util::trust_dir().join("install-trust.json")
+}
+
+fn dates_file() -> PathBuf {
+    util::data_dir().join("release-dates.json")
+}
+
+fn load<T: for<'de> Deserialize<'de> + Default>(p: &Path) -> T {
+    fs::read_to_string(p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn save<T: Serialize>(p: &Path, v: &T) {
+    if let Ok(s) = serde_json::to_string_pretty(v) {
+        let tmp = p.with_extension("tmp");
+        if fs::write(&tmp, s).is_ok() {
+            let _ = fs::rename(&tmp, p);
+        }
+    }
+}
+
+fn key(id: &str, v: &str) -> String {
+    format!("{}|{}", id.to_lowercase(), v)
+}
+
+// ------------------------------------------------------------------ same publisher
+
+/// Legal-form words dropped when comparing publisher names ("Google LLC" = "Google Inc.").
+const SUFFIXES: &[&str] = &[
+    "inc", "incorporated", "llc", "ltd", "limited", "corp", "corporation", "co", "company", "gmbh", "ag", "sa", "sarl", "sas",
+    "bv", "nv", "oy", "ab", "as", "aps", "kk", "pty", "plc", "srl", "spa", "sl", "sro", "kft", "lp", "llp", "有限公司", "株式会社", // i18n-ignore
+];
+
+pub fn normalize_signer(s: &str) -> String {
+    let lower = s.to_lowercase().replace('.', "");
+    let mut words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    while words.len() > 1 && words.last().is_some_and(|w| SUFFIXES.contains(w)) {
+        words.pop();
+    }
+    words.join(" ")
+}
+
+pub fn same_publisher(a: &str, b: &str) -> bool {
+    let (a, b) = (normalize_signer(a), normalize_signer(b));
+    !a.is_empty() && a == b
+}
+
+#[derive(Debug, PartialEq)]
+pub enum SignerCheck {
+    /// Nothing to compare with: the installed copy isn't signed and there is no earlier record.
+    NoReference,
+    /// Signed by this known publisher.
+    Same(String),
+    /// Not signed by any known publisher. `actual` is empty when there is no valid signature.
+    Changed { expected: Vec<String>, actual: String },
+}
+
+pub fn compare(expected: &[String], state: &SigState, signer: &str) -> SignerCheck {
+    if expected.is_empty() {
+        return SignerCheck::NoReference;
+    }
+    if *state == SigState::Valid {
+        if let Some(e) = expected.iter().find(|e| same_publisher(e, signer)) {
+            return SignerCheck::Same(e.clone());
+        }
+    }
+    let actual = if *state == SigState::Valid { signer.to_string() } else { String::new() };
+    SignerCheck::Changed { expected: expected.to_vec(), actual }
+}
+
+/// The exe in a DisplayIcon / UninstallString value, unless it is a Windows tool (msiexec, rundll32).
+fn exe_path(v: &str) -> Option<PathBuf> {
+    let v = v.trim();
+    let s = if let Some(rest) = v.strip_prefix('"') {
+        rest.split('"').next()?.to_string()
+    } else {
+        let i = v.to_ascii_lowercase().find(".exe")?;
+        v[..i + 4].to_string()
+    };
+    let p = PathBuf::from(s.trim());
+    let name = p.file_name()?.to_string_lossy().to_ascii_lowercase();
+    if !name.ends_with(".exe") || name == "msiexec.exe" || name == "rundll32.exe" || !p.is_absolute() {
+        return None;
+    }
+    Some(p)
+}
+
+fn arp_values(a: &InstalledApp) -> (String, String) {
+    let hive = if a.scope == "user" { HKEY_CURRENT_USER } else { HKEY_LOCAL_MACHINE };
+    let base = if a.x86 {
+        r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+    } else {
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+    };
+    let Ok(k) = RegKey::predef(hive).open_subkey_with_flags(format!(r"{base}\{}", a.key_name), KEY_READ) else {
+        return Default::default();
+    };
+    let g = |n: &str| k.get_value::<String, _>(n).unwrap_or_default();
+    (g("DisplayIcon"), g("UninstallString"))
+}
+
+/// Publishers that signed the installed program's own files: its icon exe, the .exe files at the
+/// top of its install folder and its uninstaller (nothing under the Windows folder).
+fn installed_signers(a: &InstalledApp) -> Vec<String> {
+    let (icon, uninst) = arp_values(a);
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut add = |p: PathBuf| {
+        if !files.contains(&p) {
+            files.push(p);
+        }
+    };
+    if let Some(p) = exe_path(&icon) {
+        add(p);
+    }
+    if !a.location.is_empty() {
+        if let Ok(rd) = fs::read_dir(&a.location) {
+            let mut exes: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")))
+                .collect();
+            exes.sort();
+            for p in exes.into_iter().take(6) {
+                add(p);
+            }
+        }
+    }
+    if let Some(p) = exe_path(&uninst) {
+        add(p);
+    }
+    let win = util::env("SystemRoot").to_lowercase();
+    files.retain(|p| p.is_file() && (win.is_empty() || !p.to_string_lossy().to_lowercase().starts_with(&win)));
+    files.truncate(8);
+    if files.is_empty() {
+        return vec![];
+    }
+    let mut out: Vec<String> = Vec::new();
+    for s in verify::authenticode_many(&files) {
+        if s.state == SigState::Valid && !s.signer.is_empty() && !out.iter().any(|x| same_publisher(x, &s.signer)) {
+            out.push(s.signer);
+        }
+    }
+    out
+}
+
+/// Publishers a new installer for `id` may be signed by.
+pub fn expected_signers(id: &str, arp: Option<&InstalledApp>) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    let t: Trust = load(&trust_file());
+    if let Some(p) = t.publishers.get(&id.to_lowercase()) {
+        if !p.signer.is_empty() {
+            v.push(p.signer.clone());
+        }
+    }
+    if let Some(a) = arp {
+        for s in installed_signers(a) {
+            if !v.iter().any(|x| same_publisher(x, &s)) {
+                v.push(s);
+            }
+        }
+    }
+    v
+}
+
+/// After a successful install: the next installer for `id` must come from the same publisher.
+pub fn remember_publisher(id: &str, signer: &str, version: &str) {
+    let _g = LOCK.lock();
+    let f = trust_file();
+    let mut t: Trust = load(&f);
+    let id = id.to_lowercase();
+    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
+    t.publishers.insert(id.clone(), Publisher { signer: signer.into(), version: version.into(), date });
+    let prefix = format!("{id}|");
+    t.allow_signer.retain(|k| !k.starts_with(&prefix));
+    t.allow_new.retain(|k| !k.starts_with(&prefix));
+    save(&f, &t);
+}
+
+pub fn signer_approved(id: &str, sha256: &str) -> bool {
+    load::<Trust>(&trust_file()).allow_signer.contains(&key(id, sha256))
+}
+
+pub fn new_version_approved(id: &str, version: &str) -> bool {
+    load::<Trust>(&trust_file()).allow_new.contains(&key(id, version))
+}
+
+/// The user's decision from the result list: "signer" approves one installer by SHA-256,
+/// "wait" lets one version install before the waiting time is over.
+pub fn approve(kind: &str, id: &str, value: &str) -> Result<(), String> {
+    if id.is_empty() || value.is_empty() {
+        return Err(tr!("缺少软件或版本"));
+    }
+    let _g = LOCK.lock();
+    let f = trust_file();
+    let mut t: Trust = load(&f);
+    let list = match kind {
+        "signer" if value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit()) => &mut t.allow_signer,
+        "wait" => &mut t.allow_new,
+        _ => return Err(tr!("不认识的确认类型")),
+    };
+    let k = key(id, value);
+    if !list.contains(&k) {
+        list.push(k);
+    }
+    if list.len() > 200 {
+        list.drain(..list.len() - 200);
+    }
+    save(&f, &t);
+    Ok(())
+}
+
+// ------------------------------------------------------------------ waiting time
+
+/// Folder of a version in microsoft/winget-pkgs: "Mozilla.Firefox" 133.0 → manifests/m/Mozilla/Firefox/133.0
+pub fn catalog_path(id: &str, version: &str) -> Option<String> {
+    let first = id.chars().next()?.to_ascii_lowercase();
+    if !first.is_ascii_alphanumeric() || version.is_empty() || version.eq_ignore_ascii_case("unknown") || id.contains('/') {
+        return None;
+    }
+    Some(format!("manifests/{}/{}/{}", first, id.replace('.', "/"), version))
+}
+
+fn parse_time(s: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(s).ok().map(|t| t.with_timezone(&Utc))
+}
+
+/// When `version` of `id` was added to Microsoft's winget catalogue (the oldest commit in its
+/// folder of microsoft/winget-pkgs). Cached: the date never changes.
+fn catalog_date(id: &str, version: &str) -> Option<DateTime<Utc>> {
+    let k = key(id, version);
+    if let Some(t) = load::<Dates>(&dates_file()).catalog.get(&k).and_then(|s| parse_time(s)) {
+        return Some(t);
+    }
+    let path = catalog_path(id, version)?;
+    let client = reqwest::blocking::Client::builder()
+        .user_agent(concat!("RigWise/", env!("CARGO_PKG_VERSION"), " (Windows)"))
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .ok()?;
+    let url = reqwest::Url::parse_with_params(
+        "https://api.github.com/repos/microsoft/winget-pkgs/commits",
+        &[("path", path.as_str()), ("per_page", "100")],
+    )
+    .ok()?;
+    let r = client
+        .get(url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .ok()?;
+    if !r.status().is_success() {
+        util::log(&format!("winget-pkgs date for {id} {version}: HTTP {}", r.status()));
+        return None;
+    }
+    let v: serde_json::Value = r.json().ok()?;
+    let s = v.as_array()?.last()?["commit"]["committer"]["date"].as_str()?.to_string();
+    let t = parse_time(&s)?;
+    let _g = LOCK.lock();
+    let f = dates_file();
+    let mut d: Dates = load(&f);
+    d.catalog.insert(k, s);
+    save(&f, &d);
+    Some(t)
+}
+
+/// Remember when each offered version was first seen (the fallback for the waiting time).
+pub fn note_offered(updates: &[AppUpdate]) {
+    let _g = LOCK.lock();
+    let f = dates_file();
+    let mut d: Dates = load(&f);
+    let now = Utc::now().to_rfc3339();
+    let mut changed = false;
+    for u in updates {
+        if u.available.is_empty() || u.available.eq_ignore_ascii_case("unknown") {
+            continue;
+        }
+        let k = key(&u.id, &u.available);
+        if !d.first_seen.contains_key(&k) {
+            d.first_seen.insert(k, now.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        save(&f, &d);
+    }
+}
+
+fn first_seen(id: &str, version: &str) -> DateTime<Utc> {
+    let _g = LOCK.lock();
+    let f = dates_file();
+    let mut d: Dates = load(&f);
+    let k = key(id, version);
+    if let Some(t) = d.first_seen.get(&k).and_then(|s| parse_time(s)) {
+        return t;
+    }
+    let now = Utc::now();
+    d.first_seen.insert(k, now.to_rfc3339());
+    save(&f, &d);
+    now
+}
+
+/// How long `version` of `id` has been out, in hours, and whether that came from the winget
+/// catalogue (true) or from the first scan on this PC that offered it (false).
+pub fn release_age_hours(id: &str, version: &str) -> (i64, bool) {
+    match catalog_date(id, version) {
+        Some(t) => ((Utc::now() - t).num_hours().max(0), true),
+        None => ((Utc::now() - first_seen(id, version)).num_hours().max(0), false),
+    }
+}
+
+/// Whole days still to wait (rounded up), or None when the version is old enough.
+pub fn days_left(age_hours: i64, min_days: u32) -> Option<i64> {
+    let need = min_days as i64 * 24;
+    if min_days == 0 || age_hours >= need {
+        None
+    } else {
+        Some((need - age_hours + 23) / 24)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publisher_names() {
+        assert!(same_publisher("CPUID S.A.R.L.", "CPUID"));
+        assert!(same_publisher("Google LLC", "Google Inc."));
+        assert!(same_publisher("Microsoft Corporation", "microsoft corp"));
+        assert!(same_publisher("腾讯科技(深圳)有限公司", "腾讯科技（深圳）有限公司")); // i18n-ignore
+        assert!(!same_publisher("Mozilla Corporation", "Mozilla Foundation"));
+        assert!(!same_publisher("CPUID", "CPU-ID Software Ltd"));
+        assert!(!same_publisher("", ""));
+        assert_eq!(normalize_signer("Inc"), "inc"); // never strip the whole name
+    }
+
+    #[test]
+    fn signer_decisions() {
+        let exp = vec!["CPUID".to_string()];
+        assert_eq!(compare(&[], &SigState::NotSigned, ""), SignerCheck::NoReference);
+        assert_eq!(compare(&exp, &SigState::Valid, "CPUID S.A.R.L."), SignerCheck::Same("CPUID".into()));
+        assert_eq!(
+            compare(&exp, &SigState::Valid, "Evil Ltd"),
+            SignerCheck::Changed { expected: exp.clone(), actual: "Evil Ltd".into() }
+        );
+        // signed before, unsigned now: refused
+        assert_eq!(compare(&exp, &SigState::NotSigned, ""), SignerCheck::Changed { expected: exp.clone(), actual: String::new() });
+        // a valid-looking name with an untrusted chain doesn't count
+        assert_eq!(compare(&exp, &SigState::Unknown, "CPUID"), SignerCheck::Changed { expected: exp, actual: String::new() });
+    }
+
+    #[test]
+    fn uninstall_values() {
+        assert_eq!(exe_path(r#""C:\Program Files\CPUID\CPU-Z\cpuz.exe",0"#), Some(PathBuf::from(r"C:\Program Files\CPUID\CPU-Z\cpuz.exe")));
+        assert_eq!(exe_path(r"C:\Program Files\App\unins000.exe /SILENT"), Some(PathBuf::from(r"C:\Program Files\App\unins000.exe")));
+        assert_eq!(exe_path("MsiExec.exe /X{12345678-1234-1234-1234-123456789012}"), None);
+        assert_eq!(exe_path(r"rundll32.exe C:\x.dll,Uninstall"), None);
+        assert_eq!(exe_path("app.exe"), None);
+        assert_eq!(exe_path(""), None);
+    }
+
+    #[test]
+    fn catalog_paths_and_waiting() {
+        assert_eq!(catalog_path("Mozilla.Firefox", "133.0").as_deref(), Some("manifests/m/Mozilla/Firefox/133.0"));
+        assert_eq!(
+            catalog_path("Microsoft.VisualStudio.2022.BuildTools", "17.12.3").as_deref(),
+            Some("manifests/m/Microsoft/VisualStudio/2022/BuildTools/17.12.3")
+        );
+        assert_eq!(catalog_path("7zip.7zip", "24.09").as_deref(), Some("manifests/7/7zip/7zip/24.09"));
+        assert_eq!(catalog_path("X.Y", "Unknown"), None);
+        assert_eq!(days_left(10, 3), Some(3));
+        assert_eq!(days_left(49, 3), Some(1));
+        assert_eq!(days_left(72, 3), None);
+        assert_eq!(days_left(0, 0), None);
+    }
+
+    /// Publishers of programs installed on this PC (read-only).
+    #[test]
+    #[ignore]
+    fn live_installed_signers() {
+        let apps = crate::apps::installed_apps();
+        let mut shown = 0;
+        for a in apps.iter().filter(|a| !a.location.is_empty()) {
+            println!("{:<40} {:?}", a.name.chars().take(40).collect::<String>(), installed_signers(a));
+            shown += 1;
+            if shown == 12 {
+                break;
+            }
+        }
+        assert!(shown > 0);
+    }
+
+    /// Reads a real date from microsoft/winget-pkgs (needs the internet).
+    #[test]
+    #[ignore]
+    fn live_catalog_date() {
+        let t = catalog_date("7zip.7zip", "24.09").expect("date");
+        println!("7zip 24.09 added {t}");
+        assert!(t.format("%Y").to_string() == "2024");
+    }
+}
