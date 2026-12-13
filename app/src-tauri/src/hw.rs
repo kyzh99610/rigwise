@@ -737,6 +737,8 @@ pub struct Os {
     pub version: String,
     pub build: String,
     pub installed: String,
+    /// Date of the last feature update (empty when there was none): it resets InstallDate.
+    pub upgraded: String,
     pub uptime: String,
     pub arch: String,
     pub computer: String,
@@ -756,15 +758,40 @@ fn os() -> Os {
         o.version = k.get_value("DisplayVersion").unwrap_or_default();
         o.build = format!("{build}.{ubr}");
         let t: u32 = k.get_value("InstallDate").unwrap_or(0);
-        if t > 0 {
-            o.installed = chrono::DateTime::from_timestamp(t as i64, 0)
+        // Each feature update moves the previous install's values to SYSTEM\Setup\Source OS (…)
+        let setup = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\Setup");
+        let earlier: Vec<u32> = setup
+            .map(|s| {
+                s.enum_keys()
+                    .flatten()
+                    .filter(|n| n.starts_with("Source OS"))
+                    .filter_map(|n| s.open_subkey(&n).ok()?.get_value::<u32, _>("InstallDate").ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let day = |t: u32| {
+            chrono::DateTime::from_timestamp(t as i64, 0)
                 .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
-                .unwrap_or_default();
+                .unwrap_or_default()
+        };
+        let (first, upgraded) = install_dates(t, &earlier);
+        if first > 0 {
+            o.installed = day(first);
         }
+        o.upgraded = upgraded.map(day).unwrap_or_default();
     }
     let secs = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
     o.uptime = tr!("{d} 天 {h} 小时 {m} 分", d = secs / 86400, h = secs % 86400 / 3600, m = secs % 3600 / 60);
     o
+}
+
+/// (first install, last feature update) from the current InstallDate and the ones the feature
+/// updates kept under Source OS. Unix seconds, 0 = unknown.
+fn install_dates(current: u32, earlier: &[u32]) -> (u32, Option<u32>) {
+    let first = earlier.iter().copied().filter(|&t| t > 0).chain((current > 0).then_some(current)).min().unwrap_or(0);
+    // a day apart at least: the upgrade itself writes a Source OS key a few hours before InstallDate
+    let upgraded = (current > 0 && first > 0 && current > first + 86400).then_some(current);
+    (first, upgraded)
 }
 
 // ------------------------------------------------------------------ everything
@@ -866,6 +893,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     line(&tr!("电脑名"), &h.os.computer);
     line(&tr!("系统"), &tr!("{name} {version}（Build {build}，{arch}）", name = h.os.name, version = h.os.version, build = h.os.build, arch = h.os.arch));
     line(&tr!("安装日期"), &h.os.installed);
+    if !h.os.upgraded.is_empty() {
+        line(&tr!("最近一次大版本升级"), &h.os.upgraded);
+    }
     line(&tr!("已运行"), &h.os.uptime);
     line("", "");
     line(&tr!("处理器"), &c.name);
@@ -1012,6 +1042,16 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn install_date_after_feature_updates() {
+        // this PC: installed 2023-09-19, then 23H2 → 25H2 → 26H2 (InstallDate reset each time)
+        let (first, up) = super::install_dates(1797155795, &[1764702019, 1739499604, 1695189108]);
+        assert_eq!((first, up), (1695189108, Some(1797155795)));
+        assert_eq!(super::install_dates(1695189108, &[]), (1695189108, None));
+        assert_eq!(super::install_dates(1695189108, &[1695189108 - 3600]), (1695189108 - 3600, None));
+        assert_eq!(super::install_dates(0, &[]), (0, None));
+    }
+
     #[test]
     fn channels() {
         use super::channel_text as c;

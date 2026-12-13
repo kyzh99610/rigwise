@@ -1130,6 +1130,13 @@ mod live {
     fn live_apps() {
         let r = apps::scan(&settings::Settings::default());
         println!("installed={} updates={} err={}", r.installed.len(), r.updates.len(), r.winget_error);
+        for a in &r.installed {
+            if a.bits == 64 && a.x86 || a.bits == 32 && !a.x86 {
+                println!("  bits {} but registry view {} | {} | {}", a.bits, if a.x86 { "32" } else { "64" }, a.name, a.dir);
+            }
+        }
+        let unknown = r.installed.iter().filter(|a| a.bits == 0).count();
+        println!("  bitness unknown for {unknown}");
         for u in &r.updates {
             println!("  {} | {} | {} -> {} | src={} scope={} pub={}", u.id, u.name, u.installed, u.available, u.source, u.scope, u.publisher);
         }

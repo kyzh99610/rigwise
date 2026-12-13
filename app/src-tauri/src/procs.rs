@@ -227,8 +227,75 @@ pub fn kill(pid: u32, name: &str) -> Result<(), String> {
     unsafe { TerminateProcess(h.0, 1) }.map_err(|e| tr!("结束失败：{e}", e))
 }
 
+/// Running programs (exe name without ".exe") that run an exe or have a DLL loaded from one of
+/// `dirs`: an installer that has to replace those files fails while they are loaded. Processes we
+/// may not open (protected ones, or elevated ones when we are not) are not seen. Our own process
+/// is skipped.
+pub fn using_files_in(dirs: &[std::path::PathBuf]) -> Vec<String> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, Process32FirstW, Process32NextW, MODULEENTRY32W, PROCESSENTRY32W,
+        TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32, TH32CS_SNAPPROCESS,
+    };
+    let prefixes: Vec<String> = dirs
+        .iter()
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(|d| {
+            let mut s = d.to_string_lossy().replace('/', "\\").to_lowercase();
+            if !s.ends_with('\\') {
+                s.push('\\');
+            }
+            s
+        })
+        .collect();
+    let mut names: Vec<String> = vec![];
+    if prefixes.is_empty() {
+        return names;
+    }
+    let wide = |w: &[u16]| String::from_utf16_lossy(&w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())]);
+    let me = std::process::id();
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else { return names };
+    let snap = Owned(snap);
+    let mut pe = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut more = unsafe { Process32FirstW(snap.0, &mut pe) }.is_ok();
+    while more {
+        let pid = pe.th32ProcessID;
+        if pid > 4 && pid != me {
+            if let Ok(ms) = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) } {
+                let ms = Owned(ms);
+                let mut m = MODULEENTRY32W { dwSize: std::mem::size_of::<MODULEENTRY32W>() as u32, ..Default::default() };
+                let mut ok = unsafe { Module32FirstW(ms.0, &mut m) }.is_ok();
+                while ok {
+                    let path = wide(&m.szExePath).to_lowercase();
+                    if prefixes.iter().any(|p| path.starts_with(p)) {
+                        let exe = wide(&pe.szExeFile);
+                        names.push(exe.strip_suffix(".exe").or(exe.strip_suffix(".EXE")).unwrap_or(&exe).to_string());
+                        break;
+                    }
+                    ok = unsafe { Module32NextW(ms.0, &mut m) }.is_ok();
+                }
+            }
+        }
+        more = unsafe { Process32NextW(snap.0, &mut pe) }.is_ok();
+    }
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    names
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn programs_using_a_folder() {
+        assert!(super::using_files_in(&[]).is_empty());
+        // a child that runs from System32 and stays a few seconds
+        let mut c = std::process::Command::new(r"C:\Windows\System32\PING.EXE").args(["-n", "5", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let users = super::using_files_in(&[std::path::PathBuf::from(r"C:\Windows\System32")]);
+        let _ = c.kill();
+        assert!(users.iter().any(|n| n.eq_ignore_ascii_case("ping")), "{users:?}");
+        assert!(super::using_files_in(&[std::path::PathBuf::from(r"C:\No\Such\Folder")]).is_empty());
+    }
+
     #[test]
     fn layout_matches_own_process() {
         let mut t = super::Tracker::new();

@@ -7,13 +7,13 @@ import { t, tk, num, lang, langInfo, initI18n } from "./i18n";
 
 // ------------------------------------------------------------------ types (mirror the Rust structs)
 type Gpu = { name: string; vendor: string; device_id: string; driver_version: string; friendly_version: string; driver_date: string };
-type Problem = { name: string; code: number; meaning: string; hardware_id: string };
+type Problem = { name: string; code: number; meaning: string; hardware_id: string; driver_may_help: boolean };
 type SysInfo = {
   computer: string; model: string; os: string; os_build: string; cpu: string; memory: string; board: string; bios: string;
   gpus: Gpu[]; problem_devices: Problem[]; is_admin: boolean; winget: string | null; reboot_pending: boolean; arch: string;
 };
 type AppUpdate = { id: string; name: string; installed: string; available: string; source: string; publisher: string; scope: string; ignored: boolean };
-type InstalledApp = { name: string; version: string; publisher: string; location: string; install_date: string; size: number; scope: string; x86: boolean; key_name: string; update_id: string | null };
+type InstalledApp = { name: string; version: string; publisher: string; location: string; install_date: string; size: number; scope: string; x86: boolean; bits: number; dir: string; key_name: string; update_id: string | null };
 type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; winget_error: string };
 // action: held back until the user decides (backend trust.rs): "signer" = the publisher changed (value: installer SHA-256),
 // "wait" = newer than the waiting time (value: version)
@@ -1006,7 +1006,7 @@ function pageHome() {
     ${card("junk", t("垃圾清理"), S.junk ? fmtSize(junkTotal()) : "—", S.junk ? t("可以安全清理") : notScanned, S.junkLoading, junkTotal() < 100 * 1048576)}
     ${card("registry", t("注册表"), S.reg ? String(regCount()) : "—", S.reg ? (regCount() ? t("个失效条目") : t("没有发现问题")) : notScanned, S.regLoading, regCount() === 0)}
   </div>
-  ${problems.length ? `<h2>${esc(t("有问题的设备"))}</h2><div class="note warn">${esc(t("设备管理器里有 {n} 个设备工作不正常，去“驱动更新”页看看能不能装上驱动。", { n: problems.length }))}</div>
+  ${problems.length ? `<h2>${esc(t("有问题的设备"))}</h2><div class="note warn">${esc(problems.some((p) => p.driver_may_help) ? t("设备管理器里有 {n} 个设备工作不正常，去“驱动更新”页看看能不能装上驱动。", { n: problems.length }) : t("设备管理器里有 {n} 个设备工作不正常，原因和处理办法见下表。", { n: problems.length }))}</div>
      <div class="tbl"><table><tr><th>${esc(t("设备"))}</th><th>${esc(t("问题"))}</th><th>${esc(t("硬件 ID"))}</th></tr>${problems
        .map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(t("{meaning}（代码 {code}）", { meaning: p.meaning, code: p.code }))}</td><td class="mono">${esc(p.hardware_id)}</td></tr>`)
        .join("")}</table></div>` : ""}
@@ -1068,7 +1068,7 @@ function installedTable() {
   const f = S.installedFilter.trim().toLowerCase();
   const rows = a.installed.filter((x) => !f || x.name.toLowerCase().includes(f) || x.publisher.toLowerCase().includes(f));
   return `<div class="tbl"><table><tr><th>${esc(t("软件"))}</th><th>${esc(t("版本"))}</th><th>${esc(t("安装日期"))}</th><th>${esc(t("大小"))}</th><th>${esc(t("状态"))}</th></tr>${rows
-    .map((x) => `<tr><td><div class="name">${esc(x.name)}</div><div class="meta">${esc(x.publisher)}${x.scope === "user" ? ` · ${esc(t("仅当前用户"))}` : ""}${x.x86 ? ` · ${esc(t("32 位"))}` : ""}</div></td>
+    .map((x) => `<tr><td><div class="name">${esc(x.name)}</div><div class="meta">${esc(x.publisher)}${x.scope === "user" ? ` · ${esc(t("仅当前用户"))}` : ""}${x.bits === 32 ? ` · ${esc(t("32 位"))}` : ""}</div></td>
       <td>${esc(x.version)}</td><td>${esc(x.install_date)}</td><td>${x.size ? fmtSize(x.size) : ""}</td>
       <td>${x.update_id ? `<span class="status warn">${esc(t("有新版"))}</span>` : ""}</td></tr>`)
     .join("")}</table>${rows.length ? "" : `<div class="empty">${esc(t("没有匹配的软件"))}</div>`}</div>`;
@@ -1723,7 +1723,7 @@ type NvGpu = {
   power_min: number | null; power_max: number | null;
 };
 type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; nv: NvGpu | null };
-type Os = { name: string; version: string; build: string; installed: string; uptime: string; arch: string; computer: string };
+type Os = { name: string; version: string; build: string; installed: string; upgraded: string; uptime: string; arch: string; computer: string };
 type SpdProfile = {
   name: string; speed: number; tck_ps: number; voltage: number | null; cl: number; rcd: number; rp: number; ras: number; rc: number;
   rfc1: number | null; rfc1_ns: number | null; rfc2: number | null; rfc4: number | null; rrd_s: number | null; rrd_l: number | null; faw: number | null;
@@ -1966,7 +1966,7 @@ function pageHardware() {
         ${kv("Resizable BAR", esc(rebar))}
         ${nv?.cores ? kv(t("CUDA 核心"), fx(nv.cores)) : ""}
         ${nv?.power_limit ? kv(t("功耗墙"), `${fx(nv.power_limit)} W<span class="muted small">${esc(t("（默认 {def} W，可调 {min}–{max} W）", { def: fx(nv.power_default), min: fx(nv.power_min), max: fx(nv.power_max) }))}</span>`) : ""}
-        ${nv?.clock_gpu_max ? kv(t("最高频率"), esc(t("核心 {gpu} MHz · 显存 {mem} MHz", { gpu: fx(nv.clock_gpu_max), mem: fx(nv.clock_mem_max) }))) : ""}
+        ${nv?.clock_gpu_max ? kv(t("默认最高频率"), esc(t("核心 {gpu} MHz · 显存 {mem} MHz", { gpu: fx(nv.clock_gpu_max), mem: fx(nv.clock_mem_max) }))) : ""}
       </div>${nv?.vbios ? `<div class="meta muted">VBIOS ${esc(nv.vbios)}</div>` : ""}</div>`;
   }
 
@@ -1981,6 +1981,7 @@ function pageHardware() {
     ${kv(t("系统"), esc(`${o.name} ${o.version}`))}
     ${kv(t("版本号"), esc(`Build ${o.build} · ${o.arch}`))}
     ${kv(t("安装日期"), esc(o.installed))}
+    ${o.upgraded ? kv(t("最近一次大版本升级"), esc(o.upgraded)) : ""}
     ${kv(t("已运行"), esc(o.uptime))}
   </div></div>`;
   return h;
@@ -2202,9 +2203,10 @@ function pctBar(v: number, cls = "") {
 
 function monCpu(s: Snapshot) {
   const r = (k: string) => s.readings.find((x) => x.key === k)?.value ?? 0;
+  const rd = (k: string) => s.readings.find((x) => x.key === k);
   const dpcHigh = r("cpu_dpc") + r("cpu_int") > 5;
   let h = `<div class="metrics">
-    ${metric(t("总占用"), `${fx(r("cpu_total"), 1)}%`, pctBar(r("cpu_total")))}
+    ${metric(t("总占用"), `${fx(r("cpu_total"), 1)}%`, pctBar(r("cpu_total")) + (rd("cpu_util") ? `<div class="meta">${esc(t("任务管理器口径 {v}%", { v: fx(r("cpu_util"), 1) }))}</div>` : ""))}
     ${metric(t("内核态"), `${fx(r("cpu_kernel"), 1)}%`, `<div class="meta">${esc(t("系统和驱动用掉的"))}</div>`)}
     ${metric(t("用户态"), `${fx(r("cpu_user"), 1)}%`, `<div class="meta">${esc(t("普通程序用掉的"))}</div>`)}
     ${metric(t("中断 + DPC"), `${fx(r("cpu_int") + r("cpu_dpc"), 2)}%`, `<div class="meta">${dpcHigh ? `<span class="warn-text">${esc(t("偏高：可能有驱动拖慢系统"))}</span>` : esc(t("驱动处理硬件信号的时间"))}</div>`)}
@@ -2213,7 +2215,6 @@ function monCpu(s: Snapshot) {
     ${metric(t("进程 / 线程 / 句柄"), `${fx(s.sys.processes)} / ${fx(s.sys.threads)} / ${fx(s.sys.handles)}`)}
     ${metric(t("已开机"), esc(s.sys.uptime))}
   </div>`;
-  const rd = (k: string) => s.readings.find((x) => x.key === k);
   const ct = rd("cpu_temp") ?? rd("cpu_tctl"), cm = rd("cpu_t_max"), cp = rd("cpu_pwr"), cv = rd("cpu_vid"), cl = rd("cpu_lim");
   if (ct || cm || cp) {
     h += `<div class="metrics" style="margin-top:10px">
@@ -2300,7 +2301,7 @@ function monGpu(s: Snapshot) {
       ${metric(t("占用"), g.util_gpu != null ? `${g.util_gpu}%` : "—", g.util_gpu != null ? pctBar(g.util_gpu) : "")}
       ${metric(t("核心温度"), g.temp != null ? `${g.temp}°C` : "—")}
       ${metric(t("核心频率"), mhz(g.clock_gpu))}
-      ${metric(t("显存频率"), mhz(g.clock_mem))}
+      ${metric(t("显存频率"), mhz(g.clock_mem), g.clock_mem ? `<div class="meta">${esc(t("数据速率 {g} Gbps", { g: fx((g.clock_mem * 2) / 1000, 1) }))}</div>` : "")}
       ${metric(t("显存占用"), g.mem_used != null && g.mem_total ? `${fmtSize(g.mem_used)} / ${fmtSize(g.mem_total)}` : "—", g.mem_used != null && g.mem_total ? pctBar((g.mem_used / g.mem_total) * 100) : "")}
       ${metric(t("功耗"), g.power != null ? `${fx(g.power, 1)} W` : "—", g.power_limit ? `<div class="meta">${esc(t("功耗墙 {n} W", { n: fx(g.power_limit) }))}</div>` : "")}
       ${metric(t("风扇"), g.fan != null ? `${g.fan}%` : "—", g.fan === 0 ? `<div class="meta">${esc(t("低温停转"))}</div>` : "")}

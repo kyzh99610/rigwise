@@ -90,6 +90,8 @@ pub struct ProblemDevice {
     pub code: u32,
     pub meaning: String,
     pub hardware_id: String,
+    /// A driver could fix it (false for a USB device that never answered: a cable / port problem).
+    pub driver_may_help: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -143,6 +145,22 @@ pub fn gpus(w: &WMIConnection) -> Vec<Gpu> {
         .collect()
 }
 
+/// Hardware ids Windows gives a USB device that did not answer when it was plugged in: a cable,
+/// port, power or device fault that no driver can fix (seen 2026-12-13, code 43).
+fn usb_link_failure(hwid: &str) -> bool {
+    let h = hwid.to_ascii_uppercase();
+    [
+        r"USB\DEVICE_DESCRIPTOR_FAILURE",
+        r"USB\DEVICE_DESCRIPTOR_VALIDATION_FAILURE",
+        r"USB\CONFIGURATION_DESCRIPTOR_VALIDATION_FAILURE",
+        r"USB\RESET_FAILURE",
+        r"USB\SET_ADDRESS_FAILURE",
+        r"USB\PORT_RESET_FAILURE",
+    ]
+    .iter()
+    .any(|p| h.starts_with(p))
+}
+
 /// What a Device Manager problem code (ConfigManagerErrorCode) means, ready to show.
 fn problem_meaning(code: u32) -> String {
     match code {
@@ -177,11 +195,18 @@ pub fn problem_devices(w: &WMIConnection) -> Vec<ProblemDevice> {
     .map(|r| {
         let code: u32 = var_str(r.get("ConfigManagerErrorCode")).parse().unwrap_or(0);
         let name = var_str(r.get("Name"));
+        let hardware_id = var_list(r.get("HardwareID")).into_iter().next().unwrap_or_default();
+        let usb = usb_link_failure(&hardware_id);
         ProblemDevice {
             name: if name.is_empty() { tr!("未知设备") } else { name },
             code,
-            meaning: problem_meaning(code),
-            hardware_id: var_list(r.get("HardwareID")).into_iter().next().unwrap_or_default(),
+            meaning: if usb {
+                tr!("USB 设备没有正常应答，装驱动解决不了：拔下重插，换个 USB 口或数据线（机箱前面板的口改插主板后面的），还不行就是设备或线坏了")
+            } else {
+                problem_meaning(code)
+            },
+            hardware_id,
+            driver_may_help: !usb,
         }
     })
     .collect()
@@ -365,6 +390,14 @@ pub fn relaunch_as_admin() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn usb_link_failures() {
+        assert!(super::usb_link_failure(r"USB\DEVICE_DESCRIPTOR_FAILURE"));
+        assert!(super::usb_link_failure(r"usb\set_address_failure"));
+        assert!(!super::usb_link_failure(r"USB\VID_1532&PID_0099&REV_0200"));
+        assert!(!super::usb_link_failure(""));
+    }
+
     use super::*;
     #[test]
     fn nvidia_versions() {

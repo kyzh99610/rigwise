@@ -424,6 +424,7 @@ impl Sampler {
             let pi = r"\Processor Information(*)";
             for (k, c) in [
                 ("lp_time", "% Processor Time"),
+                ("lp_util", "% Processor Utility"),
                 ("lp_priv", "% Privileged Time"),
                 ("lp_user", "% User Time"),
                 ("lp_int", "% Interrupt Time"),
@@ -583,6 +584,7 @@ impl Sampler {
                 .collect()
         };
         let total = |k: &str| q.array(k).into_iter().find(|(n, _)| n == "_Total").map(|x| x.1).unwrap_or(0.0);
+        let q_has_util = q.array("lp_util").iter().any(|(n, _)| n == "_Total"); // Windows 8 and later
         let (t, pr, us, it, dp, pk, ir) = (arr("lp_time"), arr("lp_priv"), arr("lp_user"), arr("lp_int"), arr("lp_dpc"), arr("lp_park"), arr("lp_intr"));
         let clocks = self.clocks.lock().map(|c| c.clone()).unwrap_or_default();
         for lp in &self.lps {
@@ -698,6 +700,12 @@ impl Sampler {
             }
         }
         self.push(&mut r, "cpu_total", g, &tr!("总占用"), "%", total("lp_time").min(100.0), "");
+        // What Task Manager shows (since Windows 8): busy time scaled by the actual clock against the
+        // base clock, capped at 100. HWiNFO calls it "Total CPU Utility".
+        if q_has_util {
+            self.push(&mut r, "cpu_util", g, &tr!("总占用（任务管理器口径）"), "%", total("lp_util").min(100.0),
+                &tr!("任务管理器显示的是这个数：按 CPU 实际频率折算，睿频时比上一行高，降频时低"));
+        }
         self.push(&mut r, "cpu_kernel", g, &tr!("内核态（系统和驱动）"), "%", total("lp_priv").min(100.0), "");
         self.push(&mut r, "cpu_user", g, &tr!("用户态（程序）"), "%", total("lp_user").min(100.0), "");
         self.push(&mut r, "cpu_int", g, &tr!("硬件中断"), "%", total("lp_int"), "");
@@ -769,7 +777,10 @@ impl Sampler {
                 self.push(&mut r, &format!("{k}_clk"), &g, &tr!("核心频率"), "MHz", x as f64, "");
             }
             if let Some(x) = gpu.clock_mem {
-                self.push(&mut r, &format!("{k}_mclk"), &g, &tr!("显存频率"), "MHz", x as f64, "");
+                // NVML's memory clock (same number as nvidia-smi / Afterburner) is half the data rate per
+                // pin; HWiNFO and GPU-Z show the real memory clock, 1/8 of it on GDDR6X (10701 → 1337.75).
+                let note = tr!("和 nvidia-smi、Afterburner 一致，数据速率 {g:.1} Gbps。HWiNFO、GPU-Z 显示的是显存实际时钟，数字小得多", g = x as f64 * 2.0 / 1000.0);
+                self.push(&mut r, &format!("{k}_mclk"), &g, &tr!("显存频率"), "MHz", x as f64, &note);
             }
             if let (Some(u), Some(t)) = (gpu.mem_used, gpu.mem_total) {
                 self.push(&mut r, &format!("{k}_vram"), &g, &tr!("显存占用（共 {t:.0} GB）", t = gbf(t as f64)), "GB", gbf(u as f64), "");
