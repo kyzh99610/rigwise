@@ -41,7 +41,7 @@ pub fn var_list(v: Option<&Variant>) -> Vec<String> {
 }
 
 pub fn wmi() -> Result<WMIConnection, String> {
-    WMIConnection::new().map_err(|e| format!("连接 WMI 失败：{e}"))
+    WMIConnection::new().map_err(|e| tr!("连接 WMI 失败：{e}", e))
 }
 
 pub fn wmi_rows(w: &WMIConnection, q: &str) -> Vec<Row> {
@@ -143,27 +143,28 @@ pub fn gpus(w: &WMIConnection) -> Vec<Gpu> {
         .collect()
 }
 
-fn problem_meaning(code: u32) -> &'static str {
+/// What a Device Manager problem code (ConfigManagerErrorCode) means, ready to show.
+fn problem_meaning(code: u32) -> String {
     match code {
-        1 => "设备配置不正确",
-        3 => "驱动可能已损坏",
-        10 => "设备无法启动",
-        12 => "资源冲突",
-        14 => "需要重启电脑才能正常工作",
-        18 => "需要重新安装驱动",
-        19 => "注册表里的配置信息损坏",
-        21 => "Windows 正在移除这个设备",
-        24 => "设备不存在或没装好驱动",
-        28 => "没有安装驱动",
-        31 => "驱动无法加载",
-        32 => "驱动服务被禁用",
-        37 => "驱动初始化失败",
-        39 => "驱动损坏或缺失",
-        43 => "设备报告了问题（常见于显卡/USB）",
-        45 => "设备当前没有连接",
-        48 => "驱动因兼容性问题被阻止",
-        52 => "驱动签名无法验证",
-        _ => "设备有问题",
+        1 => tr!("设备配置不正确"),
+        3 => tr!("驱动可能已损坏"),
+        10 => tr!("设备无法启动"),
+        12 => tr!("资源冲突"),
+        14 => tr!("需要重启电脑才能正常工作"),
+        18 => tr!("需要重新安装驱动"),
+        19 => tr!("注册表里的配置信息损坏"),
+        21 => tr!("Windows 正在移除这个设备"),
+        24 => tr!("设备不存在或没装好驱动"),
+        28 => tr!("没有安装驱动"),
+        31 => tr!("驱动无法加载"),
+        32 => tr!("驱动服务被禁用"),
+        37 => tr!("驱动初始化失败"),
+        39 => tr!("驱动损坏或缺失"),
+        43 => tr!("设备报告了问题（常见于显卡/USB）"),
+        45 => tr!("设备当前没有连接"),
+        48 => tr!("驱动因兼容性问题被阻止"),
+        52 => tr!("驱动签名无法验证"),
+        _ => tr!("设备有问题"),
     }
 }
 
@@ -177,9 +178,9 @@ pub fn problem_devices(w: &WMIConnection) -> Vec<ProblemDevice> {
         let code: u32 = var_str(r.get("ConfigManagerErrorCode")).parse().unwrap_or(0);
         let name = var_str(r.get("Name"));
         ProblemDevice {
-            name: if name.is_empty() { "未知设备".into() } else { name },
+            name: if name.is_empty() { tr!("未知设备") } else { name },
             code,
-            meaning: problem_meaning(code).into(),
+            meaning: problem_meaning(code),
             hardware_id: var_list(r.get("HardwareID")).into_iter().next().unwrap_or_default(),
         }
     })
@@ -245,7 +246,7 @@ fn flag_file() -> std::path::PathBuf {
 /// Remember that something we installed needs a restart (cleared automatically after the next boot).
 pub fn mark_reboot_needed(reason: &str) {
     let _ = fs::write(flag_file(), format!("{}\n{}", boot_id(), reason));
-    log(&format!("需要重启：{reason}"));
+    log(&tr!("需要重启：{reason}", reason));
 }
 
 pub fn reboot_pending() -> bool {
@@ -270,13 +271,11 @@ pub fn reboot_pending() -> bool {
 }
 
 pub fn reboot_now() -> Result<(), String> {
-    log("用户选择立即重启");
-    let o = util::run(
-        "shutdown.exe",
-        &["/r", "/t", "15", "/c", "RigWise：为了完成更新，电脑将在 15 秒后重启。"],
-        Duration::from_secs(20),
-    )?;
-    if o.ok() { Ok(()) } else { Err(format!("重启命令失败：{}{}", o.stdout, o.stderr)) }
+    log(&tr!("用户选择立即重启"));
+    // the comment Windows shows in its restart notice
+    let comment = tr!("RigWise：为了完成更新，电脑将在 15 秒后重启。");
+    let o = util::run("shutdown.exe", &["/r", "/t", "15", "/c", &comment], Duration::from_secs(20))?;
+    if o.ok() { Ok(()) } else { Err(tr!("重启命令失败：{out}{err}", out = o.stdout, err = o.stderr)) }
 }
 
 // ------------------------------------------------------------------ restore points
@@ -292,7 +291,7 @@ pub struct RestorePointResult {
 /// the old value back afterwards.
 pub fn create_restore_point(desc: &str) -> RestorePointResult {
     if !util::is_admin() {
-        return RestorePointResult { ok: false, message: "需要管理员权限才能创建还原点".into() };
+        return RestorePointResult { ok: false, message: tr!("需要管理员权限才能创建还原点") };
     }
     let script = r#"
 $ErrorActionPreference='Stop'
@@ -315,20 +314,21 @@ try {
         Ok(o) => {
             let out = o.stdout.trim().to_string();
             if out.ends_with("OK") {
-                RestorePointResult { ok: true, message: "已创建系统还原点".into() }
+                RestorePointResult { ok: true, message: tr!("已创建系统还原点") }
             } else {
                 let msg = out.lines().find(|l| l.starts_with("ERR:")).unwrap_or(&out).trim_start_matches("ERR:").to_string();
-                let friendly = if msg.contains("disabled") || msg.contains("禁用") || msg.contains("0x80042306") || msg.contains("service cannot be started") {
-                    "这台电脑没有开启“系统还原”，所以无法创建还原点".to_string()
+                // PowerShell's own message: English or the Windows display language
+                let friendly = if msg.contains("disabled") || msg.contains("禁用") || msg.contains("0x80042306") || msg.contains("service cannot be started") { // i18n-ignore
+                    tr!("这台电脑没有开启“系统还原”，所以无法创建还原点")
                 } else {
-                    format!("创建还原点失败：{}", msg.trim())
+                    tr!("创建还原点失败：{msg}", msg = msg.trim())
                 };
                 RestorePointResult { ok: false, message: friendly }
             }
         }
         Err(e) => RestorePointResult { ok: false, message: e },
     };
-    log(&format!("还原点「{desc}」：{}", r.message));
+    log(&tr!("还原点「{desc}」：{message}", desc, message = r.message));
     r
 }
 
@@ -340,7 +340,7 @@ pub fn enable_system_restore() -> Result<(), String> {
         &[&drive],
         Duration::from_secs(120),
     )?;
-    log(&format!("开启系统还原：{}", o.stdout.trim()));
+    log(&tr!("开启系统还原：{out}", out = o.stdout.trim()));
     if o.stdout.trim().ends_with("OK") { Ok(()) } else { Err(o.stdout.trim().trim_start_matches("ERR:").to_string()) }
 }
 
@@ -360,7 +360,7 @@ pub fn relaunch_as_admin() -> Result<(), String> {
             SW_SHOWNORMAL,
         )
     };
-    if (r.0 as isize) > 32 { Ok(()) } else { Err("没有获得管理员权限（可能在弹窗里点了“否”）".into()) }
+    if (r.0 as isize) > 32 { Ok(()) } else { Err(tr!("没有获得管理员权限（可能在弹窗里点了“否”）")) }
 }
 
 #[cfg(test)]
