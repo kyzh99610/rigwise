@@ -1,0 +1,92 @@
+# 机灵 RigWise
+
+**开源、免费的 Windows 电脑保养与硬件工具箱。** 一个程序里包含：软件 / 驱动 / Windows 更新、垃圾和注册表清理、系统修复、硬盘健康、硬件信息、实时监控、跑分和稳定性测试。
+
+很多同类工具的好功能都放在付费版里，或者分散在五六个不同的软件里。RigWise 把常用的部分重新独立实现了一遍，用 GPL-3.0 开源，任何人都可以免费使用、检查和改进。
+
+> 界面目前是简体中文。English summary below.
+
+![实时监控（深色模式）](docs/screenshot-monitor.png)
+
+## 功能
+
+| 模块 | 能做什么 |
+|---|---|
+| 软件更新 | 通过 winget 检查已装软件的官方新版本，勾选后一键静默更新；安装包会核对哈希，可选只装有数字签名的 |
+| 驱动更新 | 通过 Windows Update 查找经过微软认证（WHQL）的驱动；NVIDIA 显卡直接和官网最新版比较；列出网卡、声卡、蓝牙、芯片组等设备的驱动年龄 |
+| Windows 更新 | 安装系统更新；更新失败时解释错误代码，并按“从轻到重”给出修复步骤（重置组件、DISM 修复、从微软更新目录下载安装） |
+| 系统修复 | DISM 和 SFC，带实时进度和结果说明 |
+| 硬盘健康 | 读取 SMART / NVMe 健康数据（不装额外软件也能读 NVMe），给出寿命和风险提示 |
+| 垃圾清理 | 临时文件、更新缓存、旧安装包、显卡驱动残留；被占用的文件自动跳过 |
+| 注册表 | 只清理指向已不存在文件的条目，每一项删除前都导出 `.reg` 备份，可以一键还原 |
+| 硬件信息 | CPU（实测每个核心的真实频率）、缓存、内存条、主板、显卡；检查 BIOS 设置和常见问题，可选给出超频 / 降压建议（只给建议，不改任何设置） |
+| 实时监控 | 每个逻辑处理器的占用、内核态 / 用户态 / 中断 / DPC、休眠状态；进程列表（普通权限也能看全）；内存构成；显卡；硬盘和网络；最高 / 最低 / 平均值；可无限时长记录到 CSV |
+| 跑分 | 硬盘顺序 / 随机读写（多种队列深度）、内存带宽和延迟、CPU 单核 / 多核 |
+| 稳定性测试 | CPU 满载并逐题校验计算结果（能抓出超频或降压后算错的核心）、Windows 内的内存检测、Windows 内存诊断入口 |
+
+### 可选：底层传感器（PawnIO）
+
+CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风扇转速，这些数据 Windows 不让普通程序读取，需要一个内核驱动。RigWise 用的是开源、有正式签名的 [PawnIO](https://pawnio.eu/) 驱动（不会被 Windows Defender 拦截），**只在你在设置里点确认后**才会从官方 GitHub 下载，并核对 SHA-256 和数字签名。目前只读取，不写入任何硬件设置。
+
+## 安全原则
+
+- 扫描只读取信息，不改动任何东西；安装、清理、修复都要你点确认。
+- 安装驱动、系统更新、修改注册表之前先创建系统还原点。
+- 只从官方来源下载：winget 官方源、Windows Update、微软更新目录、NVIDIA 官网。
+- 每一步操作都记录在 `%LOCALAPPDATA%\RigWise\logs`。
+
+## 下载和安装
+
+在 [Releases](../../releases) 页面下载 `RigWise_x.y.z_x64-setup.exe`，双击安装（安装到当前用户，不需要管理员权限）。系统要求：Windows 10 / 11 64 位。
+
+安装版启动时会请求管理员权限（Windows 会弹出 UAC 提示），因为安装驱动和系统更新需要管理员权限。点“否”也能用，只是这些功能会受限。
+
+## 从源代码编译
+
+需要：[Rust](https://rustup.rs/)（stable，MSVC 工具链）、[Node.js](https://nodejs.org/) 20 以上、Visual Studio Build Tools（C++ 桌面开发）。
+
+```powershell
+cd app
+npm ci
+npm run tauri dev      # 开发版
+npm run tauri build    # 安装包，输出在 app\src-tauri\target\release\bundle\nsis\
+```
+
+测试：
+
+```powershell
+cd app
+npx tsc --noEmit
+cd src-tauri
+cargo test --lib
+```
+
+## 技术栈
+
+Rust + [Tauri 2](https://tauri.app/)，前端是不依赖框架的 TypeScript。直接调用 Windows API：Windows Update Agent COM、WMI、PDH、NtQuerySystemInformation、DXGI、NVML、DeviceIoControl 等。
+
+## 许可证
+
+本项目以 [GNU GPL v3.0](LICENSE) 发布。
+
+第三方组件：
+
+- `app/src-tauri/pawnio/` 里的 PawnIO 模块来自 [namazso/PawnIO.Modules](https://github.com/namazso/PawnIO.Modules)，使用 LGPL-2.1 许可，原样附带（见该目录下的 `COPYING` 和 `SOURCE.md`）。PawnIO 驱动本身不随本项目分发，由用户确认后从官方下载。
+- Tauri 和其他 Rust / npm 依赖各自使用 MIT、Apache-2.0 等许可。
+
+RigWise 与文中提到的任何商业软件或硬件厂商都没有关联，相关名称和商标归各自所有者。
+
+---
+
+## English
+
+**RigWise** is a free, open-source (GPL-3.0) all-in-one PC maintenance and hardware toolkit for Windows 10/11:
+
+- **Updates:** software via winget, WHQL drivers via Windows Update, NVIDIA drivers checked against nvidia.com, and Windows Update with error explanations and a repair ladder.
+- **Cleanup and repair:** junk cleanup, a cautious registry cleaner that backs up every key to `.reg` before deleting it, and DISM/SFC.
+- **Hardware:** detailed hardware info with real measured per-core clocks, SMART/NVMe drive health, and a live monitor (per-logical-processor load, kernel/DPC time, processes, memory, GPU, disk, network, CSV logging).
+- **Testing:** disk, memory and CPU benchmarks, plus stability tests (verified CPU burn-in and an in-Windows memory test).
+
+The optional low-level sensors (CPU temperature and power, power limits, SPD and live memory timings, fan speeds) use the signed, open-source PawnIO driver. It is downloaded from its official release only after you confirm, and it is used read-only.
+
+The UI is currently Simplified Chinese. To build it yourself, see the commands above (Rust stable with the MSVC toolchain, Node 20+).

@@ -1,0 +1,68 @@
+//! User settings, stored per PC in %LOCALAPPDATA%\RigWise\settings.json.
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+
+use crate::util::data_dir;
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Settings {
+    /// Create a System Restore point before installing drivers or fixing the registry.
+    pub restore_point: bool,
+    /// Scan every downloaded installer with Microsoft Defender before running it.
+    pub defender_scan: bool,
+    /// Refuse installers that have no valid digital signature.
+    pub require_signature: bool,
+    /// Delete downloaded installers after installing.
+    pub delete_installers: bool,
+    /// NVIDIA: prefer Studio drivers over Game Ready drivers.
+    pub nvidia_studio: bool,
+    /// Also list apps whose installed version winget cannot determine.
+    pub include_unknown: bool,
+    /// Temp files must be at least this many hours old before they are cleaned.
+    pub temp_min_age_hours: u32,
+    /// winget package IDs the user chose to ignore.
+    pub ignored_apps: Vec<String>,
+    /// Registry issue IDs the user chose to ignore.
+    pub ignored_registry: Vec<String>,
+    /// Use the PawnIO driver (when installed) for CPU temperature/power, SPD, memory timings and fans.
+    pub ring0: bool,
+    /// Closing the window hides it to the notification-area icon instead of quitting.
+    pub close_to_tray: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            restore_point: true,
+            defender_scan: true,
+            require_signature: false,
+            delete_installers: true,
+            nvidia_studio: false,
+            include_unknown: true,
+            temp_min_age_hours: 24,
+            ignored_apps: vec![],
+            ignored_registry: vec![],
+            ring0: true,
+            close_to_tray: false,
+        }
+    }
+}
+
+pub fn load() -> Settings {
+    let p = data_dir().join("settings.json");
+    fs::read_to_string(p)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save(s: &Settings) -> Result<(), String> {
+    let p = data_dir().join("settings.json");
+    let txt = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
+    // write to a temp file first so a crash never leaves a half-written settings file
+    let tmp = p.with_extension("json.tmp");
+    fs::write(&tmp, txt).map_err(|e| format!("保存设置失败：{e}"))?;
+    fs::rename(&tmp, &p).map_err(|e| format!("保存设置失败：{e}"))
+}

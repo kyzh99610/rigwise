@@ -1,0 +1,972 @@
+//! Software: list everything installed, find official updates (winget), and update them:
+//! download -> verify (SHA-256 vs. the official manifest, signature, Defender) -> install
+//! -> confirm the new version -> delete the installer.
+
+use serde::Serialize;
+use std::collections::HashMap;
+use std::fs;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+use unicode_width::UnicodeWidthChar;
+use winreg::enums::*;
+use winreg::RegKey;
+
+use crate::progress::Reporter;
+use crate::settings::Settings;
+use crate::util::{self, log, sub_dir};
+use crate::verify::{self, ScanState, SigState};
+
+const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+const UNINSTALL_WOW: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
+const WINGET_TIMEOUT: Duration = Duration::from_secs(600);
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(1800);
+
+#[derive(Serialize, Clone, Debug)]
+pub struct InstalledApp {
+    pub name: String,
+    pub version: String,
+    pub publisher: String,
+    pub location: String,
+    pub install_date: String,
+    pub size: u64,
+    pub scope: String, // machine | user
+    pub x86: bool,
+    pub key_name: String,
+    pub update_id: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct AppUpdate {
+    pub id: String,
+    pub name: String,
+    pub installed: String,
+    pub available: String,
+    pub source: String,
+    pub publisher: String,
+    pub scope: String,
+    pub ignored: bool,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct AppScan {
+    pub installed: Vec<InstalledApp>,
+    pub updates: Vec<AppUpdate>,
+    pub winget_error: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct ItemResult {
+    pub id: String,
+    pub name: String,
+    pub ok: bool,
+    pub verified: bool,
+    pub reboot: bool,
+    pub message: String,
+    pub checks: Vec<String>,
+}
+
+// ------------------------------------------------------------------ installed software (registry)
+
+fn reg_str(k: &RegKey, name: &str) -> String {
+    k.get_value::<String, _>(name).map(|s| s.trim().to_string()).unwrap_or_default()
+}
+
+fn reg_u32(k: &RegKey, name: &str) -> u32 {
+    k.get_value::<u32, _>(name).unwrap_or(0)
+}
+
+pub fn installed_apps() -> Vec<InstalledApp> {
+    let roots = [
+        (HKEY_LOCAL_MACHINE, UNINSTALL, "machine", false),
+        (HKEY_LOCAL_MACHINE, UNINSTALL_WOW, "machine", true),
+        (HKEY_CURRENT_USER, UNINSTALL, "user", false),
+        (HKEY_CURRENT_USER, UNINSTALL_WOW, "user", true),
+    ];
+    let mut out: Vec<InstalledApp> = Vec::new();
+    for (hive, path, scope, x86) in roots {
+        let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ) else { continue };
+        for key_name in root.enum_keys().flatten() {
+            let Ok(k) = root.open_subkey_with_flags(&key_name, KEY_READ) else { continue };
+            let name = reg_str(&k, "DisplayName");
+            if name.is_empty() || reg_u32(&k, "SystemComponent") == 1 || !reg_str(&k, "ParentKeyName").is_empty() {
+                continue;
+            }
+            let rt = reg_str(&k, "ReleaseType").to_lowercase();
+            if rt.contains("update") || rt.contains("hotfix") || rt.contains("service pack") {
+                continue;
+            }
+            let date = reg_str(&k, "InstallDate");
+            let install_date = if date.len() == 8 && date.chars().all(|c| c.is_ascii_digit()) {
+                format!("{}-{}-{}", &date[0..4], &date[4..6], &date[6..8])
+            } else {
+                String::new()
+            };
+            out.push(InstalledApp {
+                name,
+                version: reg_str(&k, "DisplayVersion"),
+                publisher: reg_str(&k, "Publisher"),
+                location: reg_str(&k, "InstallLocation").trim_matches('"').to_string(),
+                install_date,
+                size: reg_u32(&k, "EstimatedSize") as u64 * 1024,
+                scope: scope.into(),
+                x86,
+                key_name,
+                update_id: None,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.version.cmp(&b.version)));
+    out.dedup_by(|a, b| a.name == b.name && a.version == b.version && a.scope == b.scope);
+    out
+}
+
+// ------------------------------------------------------------------ winget table parsing
+
+/// Slice a line by *display* columns (winget pads CJK characters as width 2).
+fn cols_by_width(line: &str, starts: &[usize]) -> Vec<String> {
+    let mut out = vec![String::new(); starts.len()];
+    let mut col = 0usize;
+    for ch in line.chars() {
+        let idx = starts.iter().rposition(|&s| s <= col).unwrap_or(0);
+        out[idx].push(ch);
+        col += ch.width().unwrap_or(0);
+    }
+    out.into_iter().map(|s| s.trim().to_string()).collect()
+}
+
+fn clean_lines(raw: &str) -> Vec<String> {
+    // winget draws a spinner with '\r'; keep only what is left after the last one.
+    raw.lines()
+        .map(|l| l.rsplit('\r').next().unwrap_or("").trim_end().to_string())
+        .collect()
+}
+
+/// Parse every table in winget output. Each row is a map from (English) header to value.
+/// The bool says whether the table followed a "require explicit targeting" note.
+fn parse_tables(raw: &str) -> Vec<(bool, Vec<HashMap<String, String>>)> {
+    let lines = clean_lines(raw);
+    let is_sep = |l: &str| {
+        let t = l.trim();
+        t.len() >= 10 && t.chars().all(|c| c == '-')
+    };
+    let mut tables = Vec::new();
+    let mut last_end = 0usize;
+    for i in 1..lines.len() {
+        if !is_sep(&lines[i]) {
+            continue;
+        }
+        let between = lines[last_end..i.saturating_sub(1)].join(" ").to_lowercase();
+        let explicit = between.contains("explicit");
+        let header = &lines[i - 1];
+        let mut starts = vec![0usize];
+        let mut names = Vec::new();
+        let (mut col, mut prev_space, mut cur) = (0usize, true, String::new());
+        for ch in header.chars() {
+            if !ch.is_whitespace() && prev_space && col > 0 {
+                starts.push(col);
+                names.push(std::mem::take(&mut cur).trim().to_string());
+            }
+            if !ch.is_whitespace() || !cur.is_empty() {
+                cur.push(ch);
+            }
+            prev_space = ch.is_whitespace();
+            col += ch.width().unwrap_or(0);
+        }
+        names.push(cur.trim().to_string());
+        let mut rows = Vec::new();
+        let mut j = i + 1;
+        while j < lines.len() {
+            let l = &lines[j];
+            if l.trim().is_empty() || (j + 1 < lines.len() && is_sep(&lines[j + 1])) {
+                break;
+            }
+            let c = cols_by_width(l, &starts);
+            let mut m = HashMap::new();
+            for (k, v) in names.iter().zip(c.into_iter()) {
+                m.insert(k.clone(), v);
+            }
+            rows.push(m);
+            j += 1;
+        }
+        last_end = j;
+        tables.push((explicit, rows));
+    }
+    tables
+}
+
+fn winget_base(args: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    v.extend(
+        ["--accept-source-agreements", "--disable-interactivity", "--output-locale", "en-US"]
+            .iter()
+            .map(|s| s.to_string()),
+    );
+    v
+}
+
+/// The elevated app points WebView2 at its own data folder through this variable. Installers we
+/// start (and apps they launch when done) must not inherit it, or they would use our folder.
+const WEBVIEW2_ENV: &str = "WEBVIEW2_USER_DATA_FOLDER";
+
+/// A child process without our WebView2 setting.
+fn child_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut c = Command::new(program);
+    c.env_remove(WEBVIEW2_ENV);
+    c
+}
+
+fn winget(args: &[&str], timeout: Duration) -> Result<util::CmdOut, String> {
+    let v = winget_base(args);
+    let mut cmd = child_cmd("winget");
+    cmd.args(&v);
+    util::run_cmd(cmd, timeout).map_err(|_| {
+        "这台电脑上没有 winget。请在 Microsoft Store 里安装或更新“应用安装程序 (App Installer)”。".to_string()
+    })
+}
+
+/// Full package IDs from `winget export` (used when the table cut an ID short with "…").
+fn export_ids() -> Vec<String> {
+    let tmp = util::data_dir().join("winget_export.json");
+    let _ = fs::remove_file(&tmp);
+    let p = tmp.to_string_lossy().to_string();
+    let mut cmd = child_cmd("winget");
+    cmd.args(["export", "-o", &p, "--accept-source-agreements", "--disable-interactivity"]);
+    let _ = util::run_cmd(cmd, WINGET_TIMEOUT);
+    let txt = fs::read_to_string(&tmp).unwrap_or_default();
+    let _ = fs::remove_file(&tmp);
+    let v: serde_json::Value = serde_json::from_str(txt.trim_start_matches('\u{feff}')).unwrap_or_default();
+    let mut ids = Vec::new();
+    if let Some(srcs) = v["Sources"].as_array() {
+        for s in srcs {
+            if let Some(pk) = s["Packages"].as_array() {
+                for p in pk {
+                    if let Some(id) = p["PackageIdentifier"].as_str() {
+                        ids.push(id.to_string());
+                    }
+                }
+            }
+        }
+    }
+    ids
+}
+
+fn winget_updates(include_unknown: bool) -> Result<Vec<AppUpdate>, String> {
+    let mut args = vec!["upgrade"];
+    if include_unknown {
+        args.push("--include-unknown");
+    }
+    let o = winget(&args, WINGET_TIMEOUT)?;
+    if o.timed_out {
+        return Err("winget 查询超时（可能网络太慢）".into());
+    }
+    let mut ups = Vec::new();
+    let mut need_export = false;
+    for (_explicit, rows) in parse_tables(&o.stdout) {
+        for r in rows {
+            let id = r.get("Id").cloned().unwrap_or_default();
+            let available = r.get("Available").cloned().unwrap_or_default();
+            if id.is_empty() || id.contains(' ') || available.is_empty() {
+                continue;
+            }
+            if id.ends_with('…') {
+                need_export = true;
+            }
+            ups.push(AppUpdate {
+                id,
+                name: r.get("Name").cloned().unwrap_or_default(),
+                installed: r.get("Version").cloned().unwrap_or_default(),
+                available,
+                source: r.get("Source").cloned().unwrap_or_else(|| "winget".into()),
+                publisher: String::new(),
+                scope: String::new(),
+                ignored: false,
+            });
+        }
+    }
+    if need_export {
+        let all = export_ids();
+        for u in ups.iter_mut().filter(|u| u.id.ends_with('…')) {
+            let prefix = u.id.trim_end_matches('…');
+            let m: Vec<&String> = all.iter().filter(|x| x.starts_with(prefix)).collect();
+            if m.len() == 1 {
+                u.id = m[0].clone();
+            }
+        }
+        ups.retain(|u| !u.id.ends_with('…'));
+    }
+    // winget failed and printed no table: say so instead of "everything is up to date".
+    // Not errors: "no applicable upgrade" and "no installed package matched".
+    if ups.is_empty() && !o.ok() && !o.stdout.contains("No installed package") && o.code_u32() != Some(0x8A15002B) {
+        log(&format!("winget upgrade exit {:?}: {} {}", o.code, o.stdout, o.stderr));
+        let out = if o.stdout.trim().is_empty() { &o.stderr } else { &o.stdout };
+        return Err(format!("没能查询软件更新：{}", winget_error_text(o.code_u32().unwrap_or(0), out)));
+    }
+    Ok(ups)
+}
+
+/// Which registry entry does this winget row belong to?
+fn match_arp(u: &AppUpdate, apps: &[InstalledApp]) -> Option<usize> {
+    let trunc = u.name.ends_with('…');
+    let want = u.name.trim_end_matches('…').trim().to_lowercase();
+    if want.is_empty() {
+        return None;
+    }
+    let cands: Vec<usize> = apps
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| {
+            let n = a.name.to_lowercase();
+            if trunc { n.starts_with(&want) } else { n == want }
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if cands.len() == 1 {
+        return Some(cands[0]);
+    }
+    let by_ver: Vec<usize> = cands.into_iter().filter(|&i| apps[i].version == u.installed).collect();
+    if by_ver.len() == 1 { Some(by_ver[0]) } else { None }
+}
+
+pub fn scan(settings: &Settings) -> AppScan {
+    let mut installed = installed_apps();
+    let (mut updates, winget_error) = match winget_updates(settings.include_unknown) {
+        Ok(u) => (u, String::new()),
+        Err(e) => (vec![], e),
+    };
+    for u in updates.iter_mut() {
+        if let Some(i) = match_arp(u, &installed) {
+            installed[i].update_id = Some(u.id.clone());
+            u.publisher = installed[i].publisher.clone();
+            u.scope = installed[i].scope.clone();
+        }
+        u.ignored = settings.ignored_apps.iter().any(|x| x.eq_ignore_ascii_case(&u.id));
+    }
+    log(&format!("软件扫描：已安装 {} 个，可更新 {} 个", installed.len(), updates.len()));
+    AppScan { installed, updates, winget_error }
+}
+
+// ------------------------------------------------------------------ update pipeline
+
+#[derive(Debug, Default)]
+struct InstallerInfo {
+    file: PathBuf,
+    sha256: String,
+    itype: String,
+    nested: String,
+    silent: String,
+    custom: String,
+    scope: String,
+    arch: String,
+    upgrade_behavior: String,
+    elevation: String,
+    success_codes: Vec<i64>,
+    reboot_codes: Vec<i64>,
+    product_codes: Vec<String>,
+}
+
+fn ystr(v: &serde_yaml::Value) -> String {
+    match v {
+        serde_yaml::Value::String(s) => s.clone(),
+        serde_yaml::Value::Number(n) => n.to_string(),
+        serde_yaml::Value::Bool(b) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Read what `winget download` left in `dir`: the installer file and its manifest.
+fn read_download(dir: &Path) -> Result<InstallerInfo, String> {
+    let mut yaml = None;
+    let mut file = None;
+    for e in fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+        let p = e.path();
+        if !p.is_file() {
+            continue;
+        }
+        match p.extension().and_then(|x| x.to_str()).map(|x| x.to_lowercase()).as_deref() {
+            Some("yaml") | Some("yml") => yaml = Some(p),
+            _ => file = Some(p),
+        }
+    }
+    let file = file.ok_or("下载目录里找不到安装包")?;
+    let yaml = yaml.ok_or("下载目录里找不到官方清单（manifest）")?;
+    let txt = fs::read_to_string(&yaml).map_err(|e| e.to_string())?;
+    let root: serde_yaml::Value = serde_yaml::from_str(&txt).map_err(|e| format!("清单格式错误：{e}"))?;
+    let inst = root["Installers"].get(0).cloned().unwrap_or(serde_yaml::Value::Null);
+    // installer-level value, falling back to the manifest root (winget's inheritance rule)
+    let get = |k: &str| -> serde_yaml::Value {
+        let v = &inst[k];
+        if v.is_null() { root[k].clone() } else { v.clone() }
+    };
+    let switches = get("InstallerSwitches");
+    let mut info = InstallerInfo {
+        file,
+        sha256: ystr(&get("InstallerSha256")).to_lowercase(),
+        itype: ystr(&get("InstallerType")).to_lowercase(),
+        nested: ystr(&get("NestedInstallerType")).to_lowercase(),
+        silent: ystr(&switches["Silent"]),
+        custom: ystr(&switches["Custom"]),
+        scope: ystr(&get("Scope")).to_lowercase(),
+        arch: ystr(&get("Architecture")).to_lowercase(),
+        upgrade_behavior: ystr(&get("UpgradeBehavior")),
+        elevation: ystr(&get("ElevationRequirement")),
+        ..Default::default()
+    };
+    if let Some(seq) = get("InstallerSuccessCodes").as_sequence() {
+        info.success_codes = seq.iter().filter_map(|v| v.as_i64()).collect();
+    }
+    if let Some(seq) = get("ExpectedReturnCodes").as_sequence() {
+        for e in seq {
+            let code = e["InstallerReturnCode"].as_i64();
+            let resp = ystr(&e["ReturnResponse"]);
+            if let Some(c) = code {
+                if resp.starts_with("reboot") {
+                    info.reboot_codes.push(c);
+                }
+            }
+        }
+    }
+    let pc = ystr(&get("ProductCode"));
+    if !pc.is_empty() {
+        info.product_codes.push(pc);
+    }
+    if let Some(seq) = get("AppsAndFeaturesEntries").as_sequence() {
+        for e in seq {
+            let pc = ystr(&e["ProductCode"]);
+            if !pc.is_empty() {
+                info.product_codes.push(pc);
+            }
+            if info.itype == "exe" {
+                // "exe" wrappers often declare the real type here (e.g. inno)
+                let t = ystr(&e["InstallerType"]).to_lowercase();
+                if !t.is_empty() {
+                    info.itype = format!("exe:{t}");
+                }
+            }
+        }
+    }
+    Ok(info)
+}
+
+/// "{8-4-4-4-12 hex}" — how Windows Installer names a product's uninstall entry.
+fn is_guid_key(name: &str) -> bool {
+    let Some(inner) = name.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else { return false };
+    let parts: Vec<&str> = inner.split('-').collect();
+    parts.len() == 5
+        && parts.iter().zip([8, 4, 4, 4, 12]).all(|(p, n)| p.len() == n && p.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// Is it safe to run the verified installer ourselves (instead of letting winget download it again)?
+fn direct_install_ok(inst: &InstallerInfo, arp: Option<&InstalledApp>) -> Result<(), String> {
+    let arp = arp.ok_or("没能对应到已安装的记录")?;
+    let base_type = inst.itype.split(':').next().unwrap_or("");
+    let known = matches!(base_type, "msi" | "wix" | "burn" | "inno" | "nullsoft");
+    let exe_ok = base_type == "exe" && !inst.silent.is_empty();
+    if !(known || exe_ok) {
+        return Err(format!("安装包类型 {} 交给 winget 处理更稳妥", inst.itype));
+    }
+    if !inst.nested.is_empty() {
+        return Err("压缩包里的安装程序交给 winget 处理".into());
+    }
+    if inst.upgrade_behavior.eq_ignore_ascii_case("uninstallPrevious") {
+        return Err("需要先卸载旧版，交给 winget 处理".into());
+    }
+    if inst.elevation.eq_ignore_ascii_case("elevationProhibited") {
+        return Err("这个安装包不允许以管理员身份运行，交给 winget 处理".into());
+    }
+    if arp.scope == "machine" && !util::is_admin() {
+        // Without admin rights a full-machine installer fails (error 740) or, when silent, cannot
+        // ask for permission. winget raises the Windows permission prompt itself.
+        return Err("全机安装的软件需要管理员权限".into());
+    }
+    let pc_match = inst.product_codes.iter().any(|c| c.eq_ignore_ascii_case(&arp.key_name));
+    if !pc_match {
+        // An installed entry named like "{GUID}" was installed by an MSI; anything else was not.
+        // A download of the other kind would install side by side instead of upgrading.
+        let arp_msi = is_guid_key(&arp.key_name);
+        let inst_msi = matches!(base_type, "msi" | "wix");
+        if arp_msi != inst_msi {
+            return Err(format!(
+                "下载到的安装包类型（{}）和已装的不一致",
+                if inst.itype.is_empty() { "未知" } else { inst.itype.as_str() }
+            ));
+        }
+    }
+    if inst.scope.is_empty() {
+        if !pc_match {
+            return Err("无法确认安装范围（用户/全机）".into());
+        }
+    } else if inst.scope != arp.scope {
+        return Err(format!("下载到的是 {} 版，已装的是 {} 版", inst.scope, arp.scope));
+    }
+    if arp.scope == "machine" && !pc_match {
+        let inst_x86 = inst.arch == "x86";
+        if inst_x86 != arp.x86 {
+            return Err("位数（32/64 位）可能不一致".into());
+        }
+    }
+    Ok(())
+}
+
+fn reboot_code(code: i64, inst: &InstallerInfo) -> bool {
+    code == 3010 || code == 1641 || inst.reboot_codes.contains(&code)
+}
+
+fn msi_code_text(code: i64) -> Option<&'static str> {
+    Some(match code {
+        1602 | 1223 => "安装被取消",
+        1603 => "安装过程中出现严重错误",
+        1618 => "另一个安装正在进行，请稍后再试",
+        1638 => "已经装了这个产品的另一个版本",
+        1625 => "被系统策略阻止",
+        _ => return None,
+    })
+}
+
+/// What one install attempt ended with.
+struct InstallRun {
+    ok: bool,
+    reboot: bool,
+    message: String,
+    /// We stopped waiting; the installer (or one it started) may still be running.
+    timed_out: bool,
+}
+
+impl InstallRun {
+    fn done(ok: bool, reboot: bool, message: impl Into<String>) -> Self {
+        InstallRun { ok, reboot, message: message.into(), timed_out: false }
+    }
+    fn timeout() -> Self {
+        InstallRun { ok: false, reboot: false, message: TIMEOUT_MSG.into(), timed_out: true }
+    }
+}
+
+const TIMEOUT_MSG: &str = "安装超时：30 分钟还没装完，已停止等待。安装程序可能还在后台运行";
+
+/// Run the installer we downloaded and checked.
+fn run_installer(inst: &InstallerInfo, log_dir: &Path) -> InstallRun {
+    let file = inst.file.to_string_lossy().to_string();
+    let base_type = inst.itype.split(':').next().unwrap_or("").to_string();
+    let real_type = inst.itype.split(':').nth(1).unwrap_or(&base_type).to_string();
+    let log_file = log_dir.join("installer.log").to_string_lossy().to_string();
+    let mut cmd;
+    match base_type.as_str() {
+        "msi" | "wix" => {
+            let sw = if inst.silent.is_empty() { "/quiet /norestart".to_string() } else { inst.silent.clone() };
+            cmd = child_cmd("msiexec.exe");
+            cmd.raw_arg(format!("/i \"{file}\" {sw} {} /l*v \"{log_file}\"", inst.custom));
+        }
+        _ => {
+            let default_sw = match real_type.as_str() {
+                "inno" => format!("/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=\"{log_file}\""),
+                "nullsoft" => "/S".to_string(),
+                "burn" => "/quiet /norestart".to_string(),
+                _ => String::new(),
+            };
+            let sw = if inst.silent.is_empty() { default_sw } else { inst.silent.clone() };
+            cmd = child_cmd(&inst.file);
+            cmd.raw_arg(format!("{sw} {}", inst.custom).trim());
+        }
+    }
+    let o = match util::run_cmd(cmd, INSTALL_TIMEOUT) {
+        Ok(o) => o,
+        Err(e) => return InstallRun::done(false, false, e),
+    };
+    if o.timed_out {
+        return InstallRun::timeout();
+    }
+    let code = o.code.unwrap_or(-1) as i64;
+    if code == 0 || inst.success_codes.contains(&code) {
+        InstallRun::done(true, false, "安装程序已完成")
+    } else if reboot_code(code, inst) {
+        InstallRun::done(true, true, "安装完成，需要重启电脑")
+    } else {
+        let txt = msi_code_text(code).map(|s| s.to_string()).unwrap_or_else(|| format!("安装程序返回错误代码 {code}"));
+        InstallRun::done(false, false, txt)
+    }
+}
+
+fn winget_error_text(code: u32, out: &str) -> String {
+    let t = match code {
+        0x8A150101 | 0x8A150103 | 0x8A150111 => "软件正在运行，请先关掉它再试",
+        0x8A150102 => "另一个安装正在进行，请稍后再试",
+        0x8A150104 => "缺少依赖组件",
+        0x8A150105 => "磁盘空间不足",
+        0x8A150107 => "需要联网",
+        0x8A15010A => "需要先重启电脑再安装",
+        0x8A15010C => "安装被取消",
+        0x8A15010E => "已经装了更高的版本",
+        0x8A15010F => "被系统策略阻止",
+        0x8A150113 => "这台电脑不支持这个版本",
+        0x8A150114 => "这个软件不支持直接升级",
+        0x8A15002B => "没有找到适用的更新（可能已经是最新）",
+        0x8A150011 => "下载的文件哈希和官方清单不一致，已拒绝安装",
+        _ => "",
+    };
+    if !t.is_empty() {
+        return t.to_string();
+    }
+    let last = clean_lines(out)
+        .into_iter()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or_default();
+    format!("winget 错误 0x{code:08X}：{}", last.trim())
+}
+
+/// Current version as winget sees it: (version, still-available-update).
+fn version_now(id: &str, source: &str) -> Option<(String, String)> {
+    let o = winget(&["list", "--id", id, "-e", "--source", source], Duration::from_secs(180)).ok()?;
+    for (_, rows) in parse_tables(&o.stdout) {
+        for r in rows {
+            if r.get("Id").map(|x| x.eq_ignore_ascii_case(id)).unwrap_or(false) {
+                return Some((
+                    r.get("Version").cloned().unwrap_or_default(),
+                    r.get("Available").cloned().unwrap_or_default(),
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// Is `%TEMP%\WinGet\<name>` this package's download folder ("<id>" or "<id>.<version>")?
+/// A bare prefix match would also hit other packages: "Microsoft.Edge" vs.
+/// "Microsoft.EdgeWebView2Runtime" or "Microsoft.Edge.Dev".
+fn is_temp_dir_of(name: &str, id: &str) -> bool {
+    let (name, id) = (name.to_lowercase(), id.to_lowercase());
+    if name == id {
+        return true;
+    }
+    let Some(rest) = name.strip_prefix(&id) else { return false };
+    let mut ch = rest.chars();
+    matches!(ch.next(), Some('.') | Some('_')) && ch.next().is_some_and(|c| c.is_ascii_digit())
+}
+
+fn remove_winget_temp(id: &str) {
+    let d = PathBuf::from(util::env("TEMP")).join("WinGet");
+    if let Ok(rd) = fs::read_dir(&d) {
+        for e in rd.flatten() {
+            if is_temp_dir_of(&e.file_name().to_string_lossy(), id) {
+                let _ = fs::remove_dir_all(e.path());
+            }
+        }
+    }
+}
+
+/// Update one package. Every step is reported to the window and the log.
+/// The bool is true when the rest of the batch must not run: the installer timed out and may
+/// still be running, so the next one would only fail with "another installation is running" (1618).
+pub fn update_one(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Reporter) -> (ItemResult, bool) {
+    let mut stop_batch = false;
+    let r = update_one_inner(u, arp, s, rep, &mut stop_batch);
+    (r, stop_batch)
+}
+
+/// Result for a package that was not attempted because an earlier one timed out.
+pub fn skipped_after_timeout(u: &AppUpdate, rep: &Reporter) -> ItemResult {
+    let msg = "没有安装：前一个软件安装超时，它的安装程序可能还在后台运行。请等几分钟或重启电脑后再更新这个";
+    rep.send(&u.id, "error", msg);
+    ItemResult {
+        id: u.id.clone(),
+        name: u.name.clone(),
+        ok: false,
+        verified: false,
+        reboot: false,
+        message: msg.into(),
+        checks: vec![],
+    }
+}
+
+fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Reporter, stop_batch: &mut bool) -> ItemResult {
+    let mut res = ItemResult {
+        id: u.id.clone(),
+        name: u.name.clone(),
+        ok: false,
+        verified: false,
+        reboot: false,
+        message: String::new(),
+        checks: vec![],
+    };
+    let item = u.id.as_str();
+    let is_winget_src = u.source.eq_ignore_ascii_case("winget");
+    let work = sub_dir("downloads").join(format!("{}_{}", util::safe_name(&u.id), util::stamp()));
+    let _ = fs::create_dir_all(&work);
+
+    // 1+2. download and check (winget source only; Microsoft Store apps are checked by the Store)
+    let mut direct: Option<InstallerInfo> = None;
+    if is_winget_src {
+        rep.send(item, "download", "正在从官方地址下载安装包…");
+        let dir = work.to_string_lossy().to_string();
+        let mut args: Vec<String> = ["download", "--id", &u.id, "-e", "--source", "winget", "-d", &dir, "--accept-package-agreements"]
+            .iter()
+            .map(|x| x.to_string())
+            .collect();
+        if is_winget_src && !u.available.is_empty() && u.available != "Unknown" {
+            args.push("--version".into());
+            args.push(u.available.clone());
+        }
+        let mut with_scope = args.clone();
+        if let Some(a) = arp {
+            with_scope.push("--scope".into());
+            with_scope.push(a.scope.clone());
+            if a.scope == "machine" && a.x86 {
+                with_scope.push("--architecture".into());
+                with_scope.push("x86".into());
+            }
+        }
+        let run_dl = |a: &Vec<String>| {
+            let refs: Vec<&str> = a.iter().map(|x| x.as_str()).collect();
+            winget(&refs, WINGET_TIMEOUT)
+        };
+        let mut dl = run_dl(&with_scope);
+        if dl.as_ref().map(|o| !o.ok()).unwrap_or(true) && arp.is_some() {
+            let _ = fs::remove_dir_all(&work);
+            let _ = fs::create_dir_all(&work);
+            dl = run_dl(&args);
+        }
+        match dl {
+            Ok(o) if o.ok() => {
+                res.checks.push("✔ 已从官方地址下载，winget 已核对哈希".into());
+            }
+            Ok(o) => {
+                let code = o.code_u32().unwrap_or(0);
+                res.message = format!("下载失败：{}", winget_error_text(code, &o.stdout));
+                rep.send(item, "error", &res.message);
+                let _ = fs::remove_dir_all(&work);
+                return res;
+            }
+            Err(e) => {
+                res.message = e;
+                rep.send(item, "error", &res.message);
+                return res;
+            }
+        }
+
+        rep.send(item, "verify", "正在检查安装包：哈希、数字签名、病毒扫描…");
+        let inst = match read_download(&work) {
+            Ok(i) => i,
+            Err(e) => {
+                res.message = e;
+                rep.send(item, "error", &res.message);
+                let _ = fs::remove_dir_all(&work);
+                return res;
+            }
+        };
+        // (a) SHA-256 against the official manifest
+        match verify::sha256_file(&inst.file) {
+            Ok(h) if !inst.sha256.is_empty() && h == inst.sha256 => {
+                res.checks.push(format!("✔ SHA-256 与官方清单一致（{}…）", &h[..12]));
+            }
+            Ok(h) => {
+                res.message = format!("安装包哈希和官方清单不一致（{}），已拒绝安装", &h[..12.min(h.len())]);
+                rep.send(item, "error", &res.message);
+                let _ = fs::remove_dir_all(&work);
+                return res;
+            }
+            Err(e) => {
+                res.message = e;
+                rep.send(item, "error", &res.message);
+                let _ = fs::remove_dir_all(&work);
+                return res;
+            }
+        }
+        // (b) digital signature
+        let sig = verify::authenticode(&inst.file);
+        match sig.state {
+            SigState::Valid => res.checks.push(format!("✔ 数字签名有效：{}", sig.signer)),
+            // strict mode: only a signature Windows confirms as valid counts (an untrusted or
+            // self-signed certificate comes back as "UnknownError", not as "NotSigned")
+            SigState::NotSigned | SigState::Unknown if s.require_signature => {
+                res.message = if sig.state == SigState::NotSigned {
+                    "安装包没有数字签名（设置里开了“只装有签名的”），已跳过".into()
+                } else {
+                    format!("安装包的数字签名没法确认有效（{}）。设置里开了“只装有签名的”，已跳过", sig.detail)
+                };
+                rep.send(item, "error", &res.message);
+                let _ = fs::remove_dir_all(&work);
+                return res;
+            }
+            SigState::NotSigned => res.checks.push("⚠ 安装包没有数字签名（但哈希与官方清单一致）".into()),
+            SigState::Bad => {
+                res.message = format!("数字签名无效（{}），可能被篡改，已拒绝安装", sig.detail);
+                rep.send(item, "error", &res.message);
+                let _ = fs::remove_dir_all(&work);
+                return res;
+            }
+            SigState::Unknown if !sig.signer.is_empty() => {
+                res.checks.push(format!("⚠ 数字签名没法确认有效（签名者 {}：{}），但哈希与官方清单一致", sig.signer, sig.detail))
+            }
+            SigState::Unknown => res.checks.push("⚠ 这种文件没法检查数字签名".into()),
+        }
+        // (c) Defender
+        if s.defender_scan {
+            rep.send(item, "verify", "正在用 Microsoft Defender 扫描…");
+            let scan = verify::defender_scan(&inst.file);
+            match scan.state {
+                ScanState::Clean => res.checks.push(format!("✔ {}", scan.detail)),
+                ScanState::Threat => {
+                    res.message = format!("{}，已拒绝安装", scan.detail);
+                    rep.send(item, "error", &res.message);
+                    let _ = fs::remove_dir_all(&work);
+                    return res;
+                }
+                ScanState::Unavailable => res.checks.push(format!("⚠ {}", scan.detail)),
+            }
+        }
+        match direct_install_ok(&inst, arp) {
+            Ok(()) => direct = Some(inst),
+            Err(why) => {
+                log(&format!("{}：{}，改用 winget 安装", u.id, why));
+                res.checks.push(format!("ℹ {why}，由 winget 安装（它会再次强制核对官方哈希）"));
+            }
+        }
+    }
+
+    // 3. install
+    rep.send(item, "install", "正在安装（静默，不会弹窗）…");
+    let run = if let Some(inst) = &direct {
+        run_installer(inst, &work)
+    } else {
+        let mut args: Vec<String> = ["upgrade", "--id", &u.id, "-e", "--source", &u.source, "--silent", "--accept-package-agreements"]
+            .iter()
+            .map(|x| x.to_string())
+            .collect();
+        if is_winget_src && !u.available.is_empty() && u.available != "Unknown" {
+            args.push("--version".into());
+            args.push(u.available.clone());
+        }
+        if u.installed.eq_ignore_ascii_case("unknown") {
+            args.push("--include-unknown".into());
+        }
+        let refs: Vec<&str> = args.iter().map(|x| x.as_str()).collect();
+        match winget(&refs, INSTALL_TIMEOUT) {
+            // winget was stopped, but the installer it started keeps running on its own
+            Ok(o) if o.timed_out => InstallRun::timeout(),
+            Ok(o) => {
+                let code = o.code_u32().unwrap_or(1);
+                match code {
+                    0 => InstallRun::done(true, false, "winget 安装完成"),
+                    0x8A150109 | 0x8A15010B => InstallRun::done(true, true, "安装完成，需要重启电脑"),
+                    _ => InstallRun::done(false, false, winget_error_text(code, &o.stdout)),
+                }
+            }
+            Err(e) => InstallRun::done(false, false, e),
+        }
+    };
+    if run.timed_out {
+        // Leave the files alone: the installer may still be using them.
+        *stop_batch = true;
+        res.message = format!("{}。剩下的软件先不装了，请等它装完或重启电脑后再试", run.message);
+        log(&format!("{}：{}", u.id, res.message));
+        rep.send(item, "error", &res.message);
+        return res;
+    }
+    let (ok, reboot, msg) = (run.ok, run.reboot, run.message);
+    res.reboot = reboot;
+    if !ok {
+        res.message = format!("安装失败：{msg}");
+        rep.send(item, "error", &res.message);
+        if s.delete_installers {
+            let _ = fs::remove_dir_all(&work);
+        }
+        remove_winget_temp(&u.id);
+        return res;
+    }
+
+    // 4. confirm the new version
+    rep.send(item, "check", "正在确认新版本是否装好…");
+    match version_now(&u.id, &u.source) {
+        Some((v, avail)) => {
+            if v == u.available || (avail.is_empty() && v != u.installed && !v.eq_ignore_ascii_case("unknown")) {
+                res.verified = true;
+                res.checks.push(format!("✔ 已确认：现在的版本是 {v}"));
+            } else if reboot {
+                res.checks.push(format!("ℹ 现在显示版本 {v}，重启后才会生效"));
+            } else {
+                res.checks.push(format!("⚠ 安装程序报告成功，但现在显示的版本还是 {v}（可能软件正在运行，重启后再看）"));
+            }
+        }
+        None => res.checks.push("⚠ 没能读到安装后的版本号".into()),
+    }
+
+    // 5. delete the installer
+    if s.delete_installers {
+        let _ = fs::remove_dir_all(&work);
+        remove_winget_temp(&u.id);
+        res.checks.push("✔ 安装包已删除".into());
+    } else {
+        res.checks.push(format!("ℹ 安装包保留在 {}", work.display()));
+    }
+    res.ok = true;
+    res.message = if res.verified { format!("已更新到 {}", u.available) } else { msg };
+    if reboot {
+        crate::system::mark_reboot_needed(&format!("{} 更新", u.name));
+    }
+    rep.send(item, "done", &res.message);
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_upgrade_table() {
+        let raw = "   - \r   \\ \rName                                Id                         Version        Available      Source\n---------------------------------------------------------------------------------------------------\nGit                                 Git.Git                    2.56.0.4       2.56.1.2       winget\n微信 WeChat                         Tencent.WeChat.Universal   4.1.13.65      4.2.1.52       winget\n2 upgrades available.\n\nThe following packages have an upgrade available, but require explicit targeting for upgrade:\nName      Id            Version Available Source\n------------------------------------------------\nFoo Bar   Foo.Bar       1.0     2.0       winget\n";
+        let t = parse_tables(raw);
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[0].1.len(), 3); // includes the "2 upgrades available." line (filtered later)
+        assert_eq!(t[0].1[0]["Id"], "Git.Git");
+        assert_eq!(t[0].1[1]["Id"], "Tencent.WeChat.Universal");
+        assert_eq!(t[0].1[1]["Available"], "4.2.1.52");
+        assert_eq!(t[0].1[2]["Id"], "");
+        assert!(t[1].0);
+        assert_eq!(t[1].1[0]["Id"], "Foo.Bar");
+    }
+
+    #[test]
+    fn winget_temp_folders() {
+        assert!(is_temp_dir_of("Microsoft.Edge.131.0.2903.70", "Microsoft.Edge"));
+        assert!(is_temp_dir_of("microsoft.edge", "Microsoft.Edge"));
+        assert!(is_temp_dir_of("Microsoft.Edge_131.0", "Microsoft.Edge"));
+        assert!(!is_temp_dir_of("Microsoft.EdgeWebView2Runtime.131.0.2903.70", "Microsoft.Edge"));
+        assert!(!is_temp_dir_of("Microsoft.Edge.Dev.132.0.1", "Microsoft.Edge"));
+        assert!(!is_temp_dir_of("Microsoft.Edge.", "Microsoft.Edge"));
+    }
+
+    fn arp(key: &str, scope: &str) -> InstalledApp {
+        InstalledApp {
+            name: "X".into(),
+            version: "1".into(),
+            publisher: String::new(),
+            location: String::new(),
+            install_date: String::new(),
+            size: 0,
+            scope: scope.into(),
+            x86: false,
+            key_name: key.into(),
+            update_id: None,
+        }
+    }
+
+    #[test]
+    fn direct_install_type_must_match() {
+        let guid = "{23170F69-40C1-2702-2409-000001000000}";
+        assert!(is_guid_key(guid));
+        assert!(!is_guid_key("7-Zip"));
+        assert!(!is_guid_key("{23170F69-40C1-2702-2409-000001000000}_is1"));
+        let msi = InstallerInfo { itype: "msi".into(), scope: "user".into(), ..Default::default() };
+        let inno = InstallerInfo { itype: "inno".into(), scope: "user".into(), ..Default::default() };
+        // MSI entry + MSI download, exe entry + exe download: fine
+        assert!(direct_install_ok(&msi, Some(&arp(guid, "user"))).is_ok());
+        assert!(direct_install_ok(&inno, Some(&arp("Foo_is1", "user"))).is_ok());
+        // mixed kinds would install side by side: let winget do it
+        assert!(direct_install_ok(&msi, Some(&arp("Foo_is1", "user"))).is_err());
+        assert!(direct_install_ok(&inno, Some(&arp(guid, "user"))).is_err());
+        // a product-code match settles it
+        let inno_pc = InstallerInfo { product_codes: vec![guid.into()], ..inno };
+        assert!(direct_install_ok(&inno_pc, Some(&arp(guid, "user"))).is_ok());
+    }
+}

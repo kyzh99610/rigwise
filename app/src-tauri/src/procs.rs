@@ -1,0 +1,238 @@
+//! Process list like Task Manager's "Details" tab / Resource Monitor: CPU split into kernel and user
+//! time, memory, I/O rate, threads, handles. One NtQuerySystemInformation call returns all of it for
+//! every process, system ones included, without administrator rights (Task Manager uses the same call).
+
+use serde::Serialize;
+use std::collections::HashMap;
+use std::time::Instant;
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
+};
+use windows::core::PWSTR;
+
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn NtQuerySystemInformation(class: u32, info: *mut core::ffi::c_void, len: u32, ret: *mut u32) -> i32;
+}
+
+const SYSTEM_PROCESS_INFORMATION: u32 = 5;
+const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004u32 as i32;
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Proc {
+    pub pid: u32,
+    pub parent: u32,
+    pub name: String,
+    pub path: String,
+    /// share of the whole CPU, 0–100
+    pub cpu: f64,
+    pub kernel: f64,
+    /// private working set (what Task Manager's "Memory" column shows)
+    pub memory: u64,
+    /// committed private memory
+    pub commit: u64,
+    pub working_set: u64,
+    /// bytes per second (file, network and device I/O together)
+    pub io_read: f64,
+    pub io_write: f64,
+    pub threads: u32,
+    pub handles: u32,
+    pub session: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Prev {
+    kernel: u64,
+    user: u64,
+    read: u64,
+    write: u64,
+    created: u64,
+}
+
+pub struct Tracker {
+    prev: HashMap<u32, Prev>,
+    at: Option<Instant>,
+    lps: f64,
+    paths: HashMap<(u32, u64), String>,
+    buf: Vec<u64>,
+}
+
+struct Owned(HANDLE);
+impl Drop for Owned {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+fn rd<T: Copy>(b: &[u8], off: usize) -> T {
+    unsafe { std::ptr::read_unaligned(b.as_ptr().add(off) as *const T) }
+}
+
+fn image_path(pid: u32) -> String {
+    let Ok(h) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else { return String::new() };
+    let h = Owned(h);
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    if unsafe { QueryFullProcessImageNameW(h.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }.is_ok() {
+        String::from_utf16_lossy(&buf[..len as usize])
+    } else {
+        String::new()
+    }
+}
+
+impl Tracker {
+    pub fn new() -> Self {
+        Tracker {
+            prev: HashMap::new(),
+            at: None,
+            lps: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64,
+            paths: HashMap::new(),
+            buf: vec![0u64; 256 * 1024],
+        }
+    }
+
+    fn query(&mut self) -> Option<&[u8]> {
+        for _ in 0..4 {
+            let mut need = 0u32;
+            let bytes = (self.buf.len() * 8) as u32;
+            let st = unsafe { NtQuerySystemInformation(SYSTEM_PROCESS_INFORMATION, self.buf.as_mut_ptr() as *mut _, bytes, &mut need) };
+            if st == STATUS_INFO_LENGTH_MISMATCH {
+                self.buf = vec![0u64; (need as usize + 65536) / 8];
+                continue;
+            }
+            if st < 0 {
+                return None;
+            }
+            let b = unsafe { std::slice::from_raw_parts(self.buf.as_ptr() as *const u8, bytes as usize) };
+            return Some(b);
+        }
+        None
+    }
+
+    pub fn sample(&mut self) -> Vec<Proc> {
+        let now = Instant::now();
+        let dt = self.at.map(|t| now.duration_since(t).as_secs_f64()).unwrap_or(0.0);
+        self.at = Some(now);
+        let lps = self.lps;
+        let mut raw: Vec<(Proc, Prev)> = vec![];
+        {
+            let Some(b) = self.query() else { return vec![] };
+            let mut off = 0usize;
+            loop {
+                if off + 0x100 > b.len() {
+                    break;
+                }
+                let e = &b[off..];
+                let next: u32 = rd(e, 0x00);
+                let pid = rd::<usize>(e, 0x50) as u32;
+                let name = {
+                    let len = rd::<u16>(e, 0x38) as usize / 2;
+                    let ptr = rd::<usize>(e, 0x40) as *const u16;
+                    if ptr.is_null() || len == 0 {
+                        if pid == 0 { String::new() } else { "System".into() }
+                    } else {
+                        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, len) })
+                    }
+                };
+                if pid != 0 {
+                    let p = Proc {
+                        pid,
+                        parent: rd::<usize>(e, 0x58) as u32,
+                        name,
+                        threads: rd(e, 0x04),
+                        handles: rd(e, 0x60),
+                        session: rd(e, 0x64),
+                        memory: rd::<i64>(e, 0x08).max(0) as u64,
+                        working_set: rd::<usize>(e, 0x90) as u64,
+                        commit: rd::<usize>(e, 0xB8) as u64,
+                        ..Default::default()
+                    };
+                    let cur = Prev {
+                        user: rd::<i64>(e, 0x28) as u64,
+                        kernel: rd::<i64>(e, 0x30) as u64,
+                        read: rd::<i64>(e, 0xE8) as u64,
+                        write: rd::<i64>(e, 0xF0) as u64,
+                        created: rd::<i64>(e, 0x20) as u64,
+                    };
+                    raw.push((p, cur));
+                }
+                if next == 0 {
+                    break;
+                }
+                off += next as usize;
+            }
+        }
+        let mut next: HashMap<u32, Prev> = HashMap::new();
+        let mut out = Vec::with_capacity(raw.len());
+        for (mut p, cur) in raw {
+            if let Some(pr) = self.prev.get(&p.pid).filter(|pr| pr.created == cur.created && dt > 0.0) {
+                let scale = 100.0 / (dt * 1e7 * lps);
+                p.kernel = cur.kernel.saturating_sub(pr.kernel) as f64 * scale;
+                p.cpu = p.kernel + cur.user.saturating_sub(pr.user) as f64 * scale;
+                p.io_read = cur.read.saturating_sub(pr.read) as f64 / dt;
+                p.io_write = cur.write.saturating_sub(pr.write) as f64 / dt;
+            }
+            let key = (p.pid, cur.created);
+            if !self.paths.contains_key(&key) {
+                self.paths.insert(key, image_path(p.pid));
+            }
+            p.path = self.paths.get(&key).cloned().unwrap_or_default();
+            next.insert(p.pid, cur);
+            out.push(p);
+        }
+        self.paths.retain(|(pid, created), _| next.get(pid).is_some_and(|x| x.created == *created));
+        self.prev = next;
+        out
+    }
+}
+
+/// Processes Windows can't run without; ending one crashes or logs out the whole system.
+const CRITICAL: &[&str] = &[
+    "system", "registry", "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe", "lsaiso.exe",
+    "svchost.exe", "fontdrvhost.exe", "dwm.exe", "memory compression", "secure system", "lsm.exe", "sihost.exe",
+];
+
+pub fn kill(pid: u32, name: &str) -> Result<(), String> {
+    let n = name.to_lowercase();
+    if CRITICAL.contains(&n.as_str()) || pid <= 4 {
+        return Err(format!("{name} 是 Windows 运行必需的系统进程，结束它会导致蓝屏或注销，已拦下"));
+    }
+    if pid == std::process::id() {
+        return Err("不能结束 RigWise 自己".into());
+    }
+    let h = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+        .map_err(|_| "没有权限结束这个进程（可能需要以管理员身份运行）".to_string())?;
+    let h = Owned(h);
+    // The list can be a few seconds old: make sure this number still belongs to the same program
+    // (Windows reuses process numbers), and check the deny-list against the real name.
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    if unsafe { QueryFullProcessImageNameW(h.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }.is_ok() {
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        let real = path.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
+        if CRITICAL.contains(&real.as_str()) {
+            return Err(format!("{real} 是 Windows 运行必需的系统进程，结束它会导致蓝屏或注销，已拦下"));
+        }
+        if real != n {
+            return Err(format!("{name} 已经退出了，这个进程编号现在属于 {real}。没有结束任何程序，请等列表刷新后再试"));
+        }
+    }
+    unsafe { TerminateProcess(h.0, 1) }.map_err(|e| format!("结束失败：{e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn layout_matches_own_process() {
+        let mut t = super::Tracker::new();
+        let list = t.sample();
+        let me = list.iter().find(|p| p.pid == std::process::id()).expect("own process listed");
+        assert!(me.name.to_lowercase().contains("rigwise"), "{}", me.name);
+        assert!(me.threads >= 1 && me.handles > 10 && me.working_set > 1 << 20 && me.commit > 1 << 20, "{me:?}");
+        assert!(list.iter().any(|p| p.pid == 4 && p.name == "System"));
+        assert!(list.len() > 20);
+    }
+}

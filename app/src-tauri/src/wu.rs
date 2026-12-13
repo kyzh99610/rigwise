@@ -1,0 +1,463 @@
+//! Windows Update Agent: search, download and install (drivers and Windows updates),
+//! with real percentages read from the download/install jobs.
+
+use serde::Serialize;
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+use windows::core::{implement, Interface, Ref, BSTR};
+use windows::Win32::Foundation::{VARIANT_FALSE, VARIANT_TRUE};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::System::UpdateAgent::*;
+use windows::Win32::System::Variant::VARIANT;
+
+use crate::apps::ItemResult;
+use crate::progress::Reporter;
+use crate::system;
+use crate::util::fmt_size;
+
+#[derive(Serialize, Clone, Debug)]
+pub struct DriverUpdate {
+    pub id: String,
+    pub title: String,
+    pub maker: String,
+    pub class: String,
+    pub date: String,
+    pub size: u64,
+    pub size_text: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct WinUpdate {
+    pub id: String,
+    pub title: String,
+    pub kb: String,
+    pub size: u64,
+    pub size_text: String,
+    pub severity: String,
+    pub category: String,
+    pub optional: bool,
+    pub big: bool, // feature update / OS upgrade
+}
+
+pub fn com_init() {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+}
+
+pub fn err(e: windows::core::Error) -> String {
+    let code = e.code().0 as u32;
+    let hint = match code {
+        0x8024402C | 0x80072EE7 | 0x80072EFD | 0x80072EE2 => "（连不上 Windows 更新服务器，检查一下网络）",
+        0x80240438 | 0x8024500C => "（Windows 更新被系统策略或代理阻止）",
+        0x80070005 => "（需要管理员权限）",
+        0x8024001E => "（Windows 更新服务正在关闭，稍后再试）",
+        0x80240016 => "（Windows 更新正在安装别的东西，稍后再试）",
+        0x8024A000 => "（Windows 更新服务正忙）",
+        _ => "",
+    };
+    format!("Windows 更新出错 0x{code:08X}{hint}")
+}
+
+pub(crate) fn session() -> Result<IUpdateSession, String> {
+    com_init();
+    unsafe {
+        let s: IUpdateSession = CoCreateInstance(&UpdateSession, None, CLSCTX_INPROC_SERVER).map_err(err)?;
+        let _ = s.SetClientApplicationID(&BSTR::from("RigWise"));
+        Ok(s)
+    }
+}
+
+pub(crate) fn search(s: &IUpdateSession, criteria: &str) -> Result<IUpdateCollection, String> {
+    unsafe {
+        let searcher = s.CreateUpdateSearcher().map_err(err)?;
+        let r = searcher.Search(&BSTR::from(criteria)).map_err(err)?;
+        r.Updates().map_err(err)
+    }
+}
+
+fn ole_date(d: f64) -> String {
+    if d <= 0.0 {
+        return String::new();
+    }
+    let base = chrono::NaiveDate::from_ymd_opt(1899, 12, 30).unwrap();
+    base.checked_add_days(chrono::Days::new(d.floor() as u64))
+        .map(|x| x.format("%Y-%m-%d").to_string())
+        .unwrap_or_default()
+}
+
+/// OLE date (UTC, as Windows Update stores it) -> local "YYYY-MM-DD HH:MM".
+pub(crate) fn ole_datetime(d: f64) -> String {
+    if d <= 0.0 {
+        return String::new();
+    }
+    let base = chrono::NaiveDate::from_ymd_opt(1899, 12, 30).unwrap().and_hms_opt(0, 0, 0).unwrap();
+    let secs = (d * 86400.0).round() as i64;
+    let utc = base + chrono::Duration::seconds(secs);
+    chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(utc, chrono::Utc)
+        .with_timezone(&chrono::Local)
+        .format("%Y-%m-%d %H:%M")
+        .to_string()
+}
+
+fn kbs_of(u: &IUpdate) -> Vec<String> {
+    let mut v = Vec::new();
+    unsafe {
+        if let Ok(c) = u.KBArticleIDs() {
+            for i in 0..c.Count().unwrap_or(0) {
+                if let Ok(b) = c.get_Item(i) {
+                    v.push(format!("KB{b}"));
+                }
+            }
+        }
+    }
+    v
+}
+
+fn update_id(u: &IUpdate) -> String {
+    unsafe { u.Identity().and_then(|i| i.UpdateID()).map(|b| b.to_string()).unwrap_or_default() }
+}
+
+fn size_of(u: &IUpdate) -> u64 {
+    unsafe {
+        u.MaxDownloadSize()
+            .ok()
+            .and_then(|d| windows::Win32::System::Ole::VarR8FromDec(&d).ok())
+            .map(|f| f.max(0.0) as u64)
+            .unwrap_or(0)
+    }
+}
+
+/// Updates that are installed but only take effect after a restart (what Windows Settings shows as
+/// "Pending restart"). Searches the local Windows Update database only, so it is quick.
+pub fn pending_restart() -> Vec<String> {
+    let Ok(s) = session() else { return vec![] };
+    unsafe {
+        let Ok(searcher) = s.CreateUpdateSearcher() else { return vec![] };
+        let _ = searcher.SetOnline(VARIANT_FALSE);
+        let Ok(r) = searcher.Search(&BSTR::from("RebootRequired=1")) else { return vec![] };
+        let Ok(ups) = r.Updates() else { return vec![] };
+        let mut out = Vec::new();
+        for i in 0..ups.Count().unwrap_or(0) {
+            if let Ok(u) = ups.get_Item(i) {
+                let t = u.Title().map(|b| b.to_string()).unwrap_or_default();
+                if !t.is_empty() && !out.contains(&t) {
+                    out.push(t);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// One search for everything not yet installed; split into drivers and Windows updates.
+pub fn scan() -> Result<(Vec<DriverUpdate>, Vec<WinUpdate>), String> {
+    let s = session()?;
+    let ups = search(&s, "IsInstalled=0 and IsHidden=0")?;
+    let mut drivers = Vec::new();
+    let mut sys = Vec::new();
+    let mut seen = HashSet::new();
+    unsafe {
+        let n = ups.Count().unwrap_or(0);
+        for i in 0..n {
+            let Ok(u) = ups.get_Item(i) else { continue };
+            // already installed, only waiting for the restart: not something to install again
+            if u.cast::<IUpdate2>().and_then(|u2| u2.RebootRequired()).map(|b| b.as_bool()).unwrap_or(false) {
+                continue;
+            }
+            let id = update_id(&u);
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let title = u.Title().map(|b| b.to_string()).unwrap_or_default();
+            let size = size_of(&u);
+            if u.Type().map(|t| t == utDriver).unwrap_or(false) {
+                let (mut maker, mut class, mut date) = (String::new(), String::new(), String::new());
+                if let Ok(dr) = u.cast::<IWindowsDriverUpdate>() {
+                    maker = dr.DriverManufacturer().map(|b| b.to_string()).unwrap_or_default();
+                    class = dr.DriverClass().map(|b| b.to_string()).unwrap_or_default();
+                    date = dr.DriverVerDate().map(ole_date).unwrap_or_default();
+                }
+                drivers.push(DriverUpdate { id, title, maker, class, date, size, size_text: fmt_size(size) });
+            } else {
+                let mut kb = String::new();
+                if let Ok(c) = u.KBArticleIDs() {
+                    if c.Count().unwrap_or(0) > 0 {
+                        kb = c.get_Item(0).map(|b| format!("KB{b}")).unwrap_or_default();
+                    }
+                }
+                let mut category = String::new();
+                if let Ok(cats) = u.Categories() {
+                    if cats.Count().unwrap_or(0) > 0 {
+                        category = cats.get_Item(0).and_then(|c| c.Name()).map(|b| b.to_string()).unwrap_or_default();
+                    }
+                }
+                let lower = format!("{title} {category}").to_lowercase();
+                let big = lower.contains("feature update") || lower.contains("upgrade") || title.contains("功能更新");
+                sys.push(WinUpdate {
+                    id,
+                    title,
+                    kb,
+                    size,
+                    size_text: fmt_size(size),
+                    severity: u.MsrcSeverity().map(|b| b.to_string()).unwrap_or_default(),
+                    category,
+                    optional: u.cast::<IUpdate3>().and_then(|u3| u3.BrowseOnly()).map(|b| b.as_bool()).unwrap_or(false),
+                    big,
+                });
+            }
+        }
+    }
+    Ok((drivers, sys))
+}
+
+// ------------------------------------------------------------------ async jobs with real progress
+
+// Windows Update requires callback objects for BeginDownload/BeginInstall; we poll the job
+// for progress instead, so these do nothing.
+#[implement(IDownloadProgressChangedCallback)]
+struct NoopDlProgress;
+impl IDownloadProgressChangedCallback_Impl for NoopDlProgress_Impl {
+    fn Invoke(&self, _: Ref<IDownloadJob>, _: Ref<IDownloadProgressChangedCallbackArgs>) -> windows::core::Result<()> {
+        Ok(())
+    }
+}
+#[implement(IDownloadCompletedCallback)]
+struct NoopDlDone;
+impl IDownloadCompletedCallback_Impl for NoopDlDone_Impl {
+    fn Invoke(&self, _: Ref<IDownloadJob>, _: Ref<IDownloadCompletedCallbackArgs>) -> windows::core::Result<()> {
+        Ok(())
+    }
+}
+#[implement(IInstallationProgressChangedCallback)]
+struct NoopInProgress;
+impl IInstallationProgressChangedCallback_Impl for NoopInProgress_Impl {
+    fn Invoke(&self, _: Ref<IInstallationJob>, _: Ref<IInstallationProgressChangedCallbackArgs>) -> windows::core::Result<()> {
+        Ok(())
+    }
+}
+#[implement(IInstallationCompletedCallback)]
+struct NoopInDone;
+impl IInstallationCompletedCallback_Impl for NoopInDone_Impl {
+    fn Invoke(&self, _: Ref<IInstallationJob>, _: Ref<IInstallationCompletedCallbackArgs>) -> windows::core::Result<()> {
+        Ok(())
+    }
+}
+
+const JOB_TIMEOUT: Duration = Duration::from_secs(3 * 3600);
+
+fn download_with_progress(s: &IUpdateSession, coll: &IUpdateCollection, item: &str, size: u64, rep: &Reporter) -> Result<(), String> {
+    unsafe {
+        let d = s.CreateUpdateDownloader().map_err(err)?;
+        d.SetUpdates(coll).map_err(err)?;
+        let pcb: IDownloadProgressChangedCallback = NoopDlProgress.into();
+        let ccb: IDownloadCompletedCallback = NoopDlDone.into();
+        let job = d.BeginDownload(&pcb, &ccb, &VARIANT::default()).map_err(err)?;
+        let start = Instant::now();
+        let mut last = -1;
+        while !job.IsCompleted().map(|b| b.as_bool()).unwrap_or(true) {
+            if start.elapsed() > JOB_TIMEOUT {
+                let _ = job.RequestAbort();
+                return Err("下载 3 小时没完成，已停止".into());
+            }
+            let pct = job.GetProgress().and_then(|p| p.PercentComplete()).unwrap_or(0);
+            if pct != last {
+                last = pct;
+                let msg = if size > 0 {
+                    format!("正在从微软服务器下载 {} / {}", fmt_size(size * pct as u64 / 100), fmt_size(size))
+                } else {
+                    format!("正在从微软服务器下载 {pct}%")
+                };
+                rep.percent(item, "download", &msg, pct as f64);
+            }
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        let res = d.EndDownload(&job).map_err(err)?;
+        let code = res.ResultCode().unwrap_or(orcFailed);
+        if code == orcSucceeded || code == orcSucceededWithErrors {
+            Ok(())
+        } else {
+            // the update's own code says what went wrong; the job's is often just "some failed"
+            let per_update = res.GetUpdateResult(0).and_then(|u| u.HResult()).unwrap_or(0) as u32;
+            let h = if per_update != 0 { per_update } else { res.HResult().unwrap_or(0) as u32 };
+            Err(job_error("下载", h))
+        }
+    }
+}
+
+/// "安装失败（0x80070BC9）：之前的更新还等着重启…" from the update's own result code.
+fn job_error(what: &str, h: u32) -> String {
+    if h == 0 {
+        return format!("{what}失败（Windows 更新没有给出原因）");
+    }
+    format!("{what}失败（0x{h:08X}）：{}", crate::wuerr::explain(h).meaning)
+}
+
+/// Returns reboot-required.
+fn install_with_progress(s: &IUpdateSession, coll: &IUpdateCollection, item: &str, rep: &Reporter) -> Result<bool, String> {
+    unsafe {
+        let i = s.CreateUpdateInstaller().map_err(err)?;
+        if let Ok(i2) = i.cast::<IUpdateInstaller2>() {
+            let _ = i2.SetForceQuiet(VARIANT_TRUE);
+        }
+        i.SetUpdates(coll).map_err(err)?;
+        let pcb: IInstallationProgressChangedCallback = NoopInProgress.into();
+        let ccb: IInstallationCompletedCallback = NoopInDone.into();
+        let job = i.BeginInstall(&pcb, &ccb, &VARIANT::default()).map_err(err)?;
+        let start = Instant::now();
+        let mut last = -1;
+        while !job.IsCompleted().map(|b| b.as_bool()).unwrap_or(true) {
+            if start.elapsed() > JOB_TIMEOUT {
+                let _ = job.RequestAbort();
+                return Err("安装 3 小时没完成，已停止".into());
+            }
+            let pct = job.GetProgress().and_then(|p| p.PercentComplete()).unwrap_or(0);
+            if pct != last {
+                last = pct;
+                rep.percent(item, "install", &format!("正在安装 {pct}%（期间屏幕可能闪一下）"), pct as f64);
+            }
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        let res = i.EndInstall(&job).map_err(err)?;
+        let code = res.ResultCode().unwrap_or(orcFailed);
+        let reboot = res.RebootRequired().map(|b| b.as_bool()).unwrap_or(false);
+        if code == orcSucceeded || code == orcSucceededWithErrors {
+            Ok(reboot)
+        } else {
+            let per_update = res.GetUpdateResult(0).and_then(|u| u.HResult()).unwrap_or(0) as u32;
+            let h = if per_update != 0 { per_update } else { res.HResult().unwrap_or(0) as u32 };
+            Err(job_error("安装", h))
+        }
+    }
+}
+
+/// Install the chosen updates one by one so each gets its own progress and result.
+/// `kind` is "Driver", "Software" or "" (both). An id may also be a KB number ("KB5043080").
+pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
+    let mut results = Vec::new();
+    let blank = |id: &str, msg: &str| ItemResult {
+        id: id.into(),
+        name: id.into(),
+        ok: false,
+        verified: false,
+        reboot: false,
+        message: msg.into(),
+        checks: vec![],
+    };
+    let fail_all = |e: &str, results: &mut Vec<ItemResult>| {
+        for id in ids {
+            rep.send(id, "error", e);
+            results.push(blank(id, e));
+        }
+    };
+    let s = match session() {
+        Ok(s) => s,
+        Err(e) => {
+            fail_all(&e, &mut results);
+            return results;
+        }
+    };
+    for id in ids {
+        rep.send(id, "search", "正在向 Windows 更新确认（可能要一两分钟）…");
+    }
+    let criteria = if kind.is_empty() {
+        "IsInstalled=0 and IsHidden=0".to_string()
+    } else {
+        format!("IsInstalled=0 and IsHidden=0 and Type='{kind}'")
+    };
+    let all = match search(&s, &criteria) {
+        Ok(a) => a,
+        Err(e) => {
+            fail_all(&e, &mut results);
+            return results;
+        }
+    };
+    let mut found: HashSet<usize> = HashSet::new();
+    unsafe {
+        let n = all.Count().unwrap_or(0);
+        // keep the order the user saw
+        let mut order: Vec<(usize, IUpdate)> = Vec::new();
+        for i in 0..n {
+            let Ok(u) = all.get_Item(i) else { continue };
+            let uid = update_id(&u);
+            let title = u.Title().map(|b| b.to_string()).unwrap_or_default();
+            let kbs = kbs_of(&u);
+            let hit = ids.iter().position(|x| {
+                *x == uid || (x.starts_with("KB") && (kbs.contains(x) || title.contains(x.as_str())))
+            });
+            if let Some(pos) = hit {
+                if found.insert(pos) {
+                    order.push((pos, u));
+                }
+            }
+        }
+        order.sort_by_key(|(p, _)| *p);
+        for (pos, u) in order {
+            let req = ids[pos].clone();
+            let title = u.Title().map(|b| b.to_string()).unwrap_or_default();
+            let mut r = ItemResult { name: title.clone(), ..blank(&req, "") };
+            let one: IUpdateCollection = match CoCreateInstance(&UpdateCollection, None, CLSCTX_INPROC_SERVER) {
+                Ok(c) => c,
+                Err(e) => {
+                    r.message = err(e);
+                    rep.send(&req, "error", &r.message);
+                    results.push(r);
+                    continue;
+                }
+            };
+            if !u.EulaAccepted().map(|b| b.as_bool()).unwrap_or(true) {
+                let _ = u.AcceptEula();
+            }
+            if let Err(e) = one.Add(&u) {
+                r.message = err(e);
+                rep.send(&req, "error", &r.message);
+                results.push(r);
+                continue;
+            }
+            let already = u.IsDownloaded().map(|b| b.as_bool()).unwrap_or(false);
+            if !already {
+                if let Err(e) = download_with_progress(&s, &one, &req, size_of(&u), rep) {
+                    r.message = e;
+                    rep.send(&req, "error", &r.message);
+                    results.push(r);
+                    continue;
+                }
+            }
+            r.checks.push("✔ 已从微软服务器下载，Windows 更新已核对微软签名和哈希".into());
+            let is_driver = u.Type().map(|t| t == utDriver).unwrap_or(false);
+            match install_with_progress(&s, &one, &req, rep) {
+                Ok(reboot) => {
+                    r.ok = true;
+                    r.verified = true;
+                    r.reboot = reboot;
+                    r.checks.push(if is_driver {
+                        "✔ Windows 更新确认已安装（微软 WHQL 认证驱动）".to_string()
+                    } else {
+                        "✔ Windows 更新确认已安装".to_string()
+                    });
+                    r.checks.push("✔ 安装包由 Windows 更新自动清理".into());
+                    r.message = if reboot { "安装完成，重启电脑后生效".into() } else { "已安装".into() };
+                    if reboot {
+                        system::mark_reboot_needed(&title);
+                    }
+                    rep.send(&req, "done", &r.message);
+                }
+                Err(e) => {
+                    r.message = e;
+                    rep.send(&req, "error", &r.message);
+                }
+            }
+            results.push(r);
+        }
+    }
+    for (i, id) in ids.iter().enumerate() {
+        if !found.contains(&i) {
+            rep.send(id, "error", NOT_OFFERED);
+            results.push(blank(id, NOT_OFFERED));
+        }
+    }
+    results
+}
+
+pub const NOT_OFFERED: &str = "Windows 更新里已经没有这一项了（可能刚装好、被新版本取代，或这台电脑不适用）";

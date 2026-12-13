@@ -1,0 +1,160 @@
+//! Installer checks before anything runs: SHA-256, digital signature, Microsoft Defender scan.
+
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::util;
+
+pub fn sha256_file(p: &Path) -> Result<String, String> {
+    let mut f = File::open(p).map_err(|e| format!("打不开安装包：{e}"))?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| format!("读取安装包失败：{e}"))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(hex::encode(h.finalize()))
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub enum SigState {
+    Valid,
+    NotSigned,
+    Bad, // signature present but broken / not trusted
+    /// Could not check (e.g. zip archives). Also "UnknownError", which is what Windows reports for
+    /// an untrusted or self-signed certificate chain: never treat this as a good signature.
+    Unknown,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct SigInfo {
+    pub state: SigState,
+    pub signer: String,
+    pub detail: String,
+}
+
+/// Check the Authenticode signature (works for .exe, .msi, .msix, .dll ...).
+pub fn authenticode(p: &Path) -> SigInfo {
+    let script = r#"
+try {
+  $s = Get-AuthenticodeSignature -LiteralPath $env:KU_ARG0 -ErrorAction Stop
+  $subj = ''
+  if ($s.SignerCertificate) { $subj = $s.SignerCertificate.Subject }
+  [pscustomobject]@{ status = $s.Status.ToString(); subject = $subj; msg = $s.StatusMessage } | ConvertTo-Json -Compress
+} catch { [pscustomobject]@{ status = 'Error'; subject = ''; msg = $_.Exception.Message } | ConvertTo-Json -Compress }
+"#;
+    let path = p.to_string_lossy().to_string();
+    let out = match util::powershell(script, &[&path], Duration::from_secs(120)) {
+        Ok(o) => o.stdout,
+        Err(e) => {
+            return SigInfo { state: SigState::Unknown, signer: String::new(), detail: e };
+        }
+    };
+    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap_or_default();
+    let status = v["status"].as_str().unwrap_or("").to_string();
+    let subject = v["subject"].as_str().unwrap_or("").to_string();
+    let signer = cert_cn(&subject);
+    let msg = v["msg"].as_str().unwrap_or("").to_string();
+    let state = match status.as_str() {
+        "Valid" => SigState::Valid,
+        "NotSigned" => SigState::NotSigned,
+        "UnknownError" | "Error" | "" | "NotSupportedFileFormat" => SigState::Unknown,
+        _ => SigState::Bad, // HashMismatch, NotTrusted, Incompatible
+    };
+    SigInfo { state, signer, detail: if msg.is_empty() { status } else { msg } }
+}
+
+/// "CN=NVIDIA Corporation, O=..." -> "NVIDIA Corporation"
+fn cert_cn(subject: &str) -> String {
+    for part in subject.split(", ") {
+        if let Some(cn) = part.strip_prefix("CN=") {
+            return cn.trim_matches('"').to_string();
+        }
+    }
+    subject.to_string()
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub enum ScanState {
+    Clean,
+    Threat,
+    Unavailable,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct ScanInfo {
+    pub state: ScanState,
+    pub detail: String,
+}
+
+fn mpcmdrun() -> Option<PathBuf> {
+    // Prefer the newest platform folder (kept up to date by Defender itself).
+    let plat = PathBuf::from(util::env("ProgramData")).join(r"Microsoft\Windows Defender\Platform");
+    if let Ok(rd) = std::fs::read_dir(&plat) {
+        let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.join("MpCmdRun.exe").exists()).collect();
+        dirs.sort();
+        if let Some(d) = dirs.pop() {
+            return Some(d.join("MpCmdRun.exe"));
+        }
+    }
+    let p = PathBuf::from(util::env("ProgramFiles")).join(r"Windows Defender\MpCmdRun.exe");
+    if p.exists() { Some(p) } else { None }
+}
+
+/// Scan one file with Microsoft Defender. A detected threat is quarantined by Defender.
+pub fn defender_scan(p: &Path) -> ScanInfo {
+    let Some(exe) = mpcmdrun() else {
+        return ScanInfo { state: ScanState::Unavailable, detail: "这台电脑上没有 Microsoft Defender".into() };
+    };
+    let path = p.to_string_lossy().to_string();
+    let o = match util::run(
+        &exe.to_string_lossy(),
+        &["-Scan", "-ScanType", "3", "-File", &path],
+        Duration::from_secs(900),
+    ) {
+        Ok(o) => o,
+        Err(e) => return ScanInfo { state: ScanState::Unavailable, detail: e },
+    };
+    match o.code {
+        Some(0) => ScanInfo { state: ScanState::Clean, detail: "Microsoft Defender 扫描：未发现威胁".into() },
+        Some(2) => {
+            let threat = o
+                .stdout
+                .lines()
+                .find(|l| l.contains("Threat") || l.contains("威胁"))
+                .unwrap_or("发现威胁")
+                .trim()
+                .to_string();
+            ScanInfo { state: ScanState::Threat, detail: format!("Microsoft Defender 发现威胁：{threat}") }
+        }
+        _ => ScanInfo {
+            state: ScanState::Unavailable,
+            detail: format!(
+                "Defender 没能扫描（代码 {}，可能装了别的杀毒软件，它会在运行时实时检查）",
+                o.code.map(|c| format!("0x{:08X}", c as u32)).unwrap_or_else(|| "?".into())
+            ),
+        },
+    }
+}
+
+pub fn sha1_file(p: &Path) -> Result<String, String> {
+    use sha1::Sha1;
+    let mut f = File::open(p).map_err(|e| format!("打不开文件：{e}"))?;
+    let mut h = Sha1::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| format!("读取文件失败：{e}"))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(hex::encode(h.finalize()))
+}

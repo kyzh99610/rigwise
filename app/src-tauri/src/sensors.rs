@@ -1,0 +1,969 @@
+//! Live monitoring (the useful parts of Task Manager, Resource Monitor and sensor tools in one place).
+//! A background thread samples once a second and sends a "sensors" event; min / max / average are kept
+//! per reading since start (or the last reset); optional CSV logging has no time limit.
+
+use serde::Serialize;
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter};
+
+use crate::{clock, disk, msr, nvml, pdh, procs, ring0, spd, superio, system, util};
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Reading {
+    pub key: String,
+    pub group: String,
+    pub label: String,
+    pub unit: String,
+    pub value: f64,
+    pub min: f64,
+    pub max: f64,
+    pub avg: f64,
+    /// extra words, e.g. why the GPU clock is limited
+    pub note: String,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct LpRow {
+    pub id: u32,
+    pub core: u32,
+    pub kind: String,
+    pub usage: f64,
+    pub kernel: f64,
+    pub user: f64,
+    pub interrupt: f64,
+    pub dpc: f64,
+    pub interrupts_s: f64,
+    pub parked: bool,
+    pub mhz: Option<u32>,
+    /// core temperature through PawnIO (same value for both threads of a core)
+    pub temp: Option<f64>,
+    /// multiplier × bus clock the core reports through PawnIO (what HWiNFO calls "Core Clock")
+    pub ratio_mhz: Option<u32>,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct MemBreak {
+    pub total: u64,
+    pub in_use: u64,
+    pub modified: u64,
+    pub standby: u64,
+    pub free: u64,
+    pub commit: u64,
+    pub commit_limit: u64,
+    pub cache: u64,
+    pub paged_pool: u64,
+    pub nonpaged_pool: u64,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct DiskIo {
+    pub index: i64,
+    pub name: String,
+    pub letters: String,
+    pub read: f64,
+    pub write: f64,
+    pub active: f64,
+    pub resp_ms: f64,
+    pub queue: f64,
+    pub temp: Option<i64>,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct NetIo {
+    pub name: String,
+    pub recv: f64,
+    pub sent: f64,
+    pub link: f64,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct GpuEngines {
+    pub name: String,
+    pub usage: f64,
+    pub engines: Vec<(String, f64)>,
+    pub dedicated_used: u64,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct SysCounts {
+    pub processes: f64,
+    pub threads: f64,
+    pub handles: f64,
+    pub context_switches: f64,
+    pub system_calls: f64,
+    pub queue: f64,
+    pub uptime: String,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Snapshot {
+    pub seconds: u64,
+    pub readings: Vec<Reading>,
+    pub lps: Vec<LpRow>,
+    pub mem: MemBreak,
+    pub disks: Vec<DiskIo>,
+    pub nets: Vec<NetIo>,
+    pub gpus: Vec<nvml::NvLive>,
+    pub engines: Vec<GpuEngines>,
+    pub sys: SysCounts,
+    /// refreshed every other second; empty in between (keep the last one)
+    pub procs: Option<Vec<procs::Proc>>,
+    pub logging: String,
+    pub probing: bool,
+    /// ring-0 sensors: "" when CPU temperature/power work, else the reason they don't
+    pub ring0: String,
+    /// "ready" / "not_installed" / "need_admin" / "stopped" / "old_version" / "disabled" / "suspended" / "error"
+    pub ring0_state: String,
+    /// why motherboard fan speeds are missing ("" when shown or not tried)
+    pub fans_note: String,
+}
+
+// ------------------------------------------------------------------ control
+
+#[derive(Default)]
+struct Ctl {
+    running: bool,
+    want: bool,
+    holds: u32,
+    log: Option<(PathBuf, File, Vec<String>)>,
+    reset: bool,
+    probe: bool,
+}
+
+static CTL: Mutex<Option<Ctl>> = Mutex::new(None);
+
+fn ctl<R>(f: impl FnOnce(&mut Ctl) -> R) -> R {
+    let mut g = CTL.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(|| Ctl { probe: true, ..Default::default() }))
+}
+
+/// The monitor page wants samples (until `stop`).
+pub fn start(app: &AppHandle) {
+    ctl(|c| c.want = true);
+    ensure_running(app);
+}
+
+/// Spawn the sampler thread if it isn't running; it quits by itself once nobody wants it.
+fn ensure_running(app: &AppHandle) {
+    if ctl(|c| !std::mem::replace(&mut c.running, true)) {
+        let app = app.clone();
+        std::thread::spawn(move || run(app));
+    }
+}
+
+pub fn stop() {
+    ctl(|c| c.want = false);
+}
+
+/// Keep sampling while something else needs it (a stress test).
+pub fn hold(app: &AppHandle, on: bool) {
+    ctl(|c| {
+        if on {
+            c.holds += 1;
+        } else {
+            c.holds = c.holds.saturating_sub(1);
+        }
+    });
+    if on {
+        ensure_running(app);
+    }
+}
+
+pub fn reset() {
+    ctl(|c| c.reset = true);
+}
+
+/// Turn the live clock measurement on or off; returns the previous setting.
+pub fn set_probe(on: bool) -> bool {
+    ctl(|c| std::mem::replace(&mut c.probe, on))
+}
+
+/// Start (Some path) or stop (None) logging to CSV.
+pub fn set_logging(app: &AppHandle, on: bool) -> Result<String, String> {
+    if !on {
+        let p = ctl(|c| c.log.take().map(|l| l.0));
+        return Ok(p.map(|p| p.to_string_lossy().to_string()).unwrap_or_default());
+    }
+    let dir = util::sub_dir("sensor-logs");
+    let path = dir.join(format!("监控记录_{}.csv", chrono::Local::now().format("%Y%m%d_%H%M%S")));
+    let f = File::create(&path).map_err(|e| format!("创建记录文件失败：{e}"))?;
+    ctl(|c| c.log = Some((path.clone(), f, vec![])));
+    start(app);
+    Ok(path.to_string_lossy().to_string())
+}
+
+// ------------------------------------------------------------------ ring-0 sensors (PawnIO)
+
+/// Note for CPU temperature readings. The frontend reads the number after "降频点".
+fn tj_note(tjmax: f64, tcc: f64) -> String {
+    if tcc > 0.0 {
+        format!("降频点 {:.0} °C（TjMax {tjmax:.0} °C，BIOS 设了提前 {tcc:.0} °C）", tjmax - tcc)
+    } else {
+        format!("降频点 {tjmax:.0} °C（TjMax）")
+    }
+}
+
+static RELEASE: AtomicBool = AtomicBool::new(false);
+
+/// Latest CPU package temperature for the tray tooltip (only while the sampler runs).
+static LAST_TEMP: Mutex<Option<(f64, Instant)>> = Mutex::new(None);
+
+/// CPU temperature from the last few seconds, if the sampler measured one.
+pub fn recent_cpu_temp() -> Option<f64> {
+    LAST_TEMP.lock().ok()?.filter(|(_, t)| t.elapsed() < Duration::from_secs(5)).map(|(v, _)| v)
+}
+
+/// Drop every PawnIO module the sampler holds (before the driver is uninstalled or the setting is
+/// turned off); they are opened again on the next retry if still possible.
+pub fn release_ring0() {
+    RELEASE.store(true, Ordering::Relaxed);
+}
+
+#[derive(Default)]
+struct Ring0Mon {
+    cpu: Option<msr::CpuMon>,
+    fans: Option<superio::SuperIo>,
+    dimms: Option<spd::DimmTemps>,
+    /// last attempt to open what is still missing
+    tried: Option<Instant>,
+    /// PL1/PL2 text for the power reading's note
+    pl_note: String,
+    /// TCC activation offset: the CPU throttles this many °C below TjMax
+    tcc: f64,
+    state: String,
+    why: String,
+    last_fans: Vec<superio::Fan>,
+    last_dimms: Vec<(String, f64)>,
+    fan_err: String,
+    dimm_err: String,
+}
+
+impl Ring0Mon {
+    fn refresh(&mut self) {
+        if RELEASE.swap(false, Ordering::Relaxed) {
+            *self = Ring0Mon::default();
+        }
+        if ring0::suspended().is_some() {
+            if self.cpu.is_some() || self.fans.is_some() || self.dimms.is_some() {
+                *self = Ring0Mon::default();
+            }
+            self.state = "suspended".into();
+            self.why = "上次使用时电脑没有正常关机，这次先关闭了底层读取。确认没问题后可以在设置页重新开启。".into();
+            return;
+        }
+        if !ring0::enabled() {
+            if self.cpu.is_some() || self.fans.is_some() || self.dimms.is_some() {
+                *self = Ring0Mon::default();
+            }
+            self.state = "disabled".into();
+            self.why = "已在设置里关闭底层驱动功能".into();
+            return;
+        }
+        let complete = self.cpu.is_some() && (self.fans.is_some() || !self.fan_err.is_empty()) && (self.dimms.is_some() || !self.dimm_err.is_empty());
+        if complete || self.tried.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+            return;
+        }
+        self.tried = Some(Instant::now());
+        let st = ring0::status();
+        self.state = st.state.clone();
+        if st.state != "ready" {
+            self.why = st.message;
+            return;
+        }
+        if self.cpu.is_none() {
+            match msr::CpuMon::new() {
+                Ok(c) => {
+                    self.cpu = Some(c);
+                    self.why.clear();
+                    if let Ok(p) = msr::power_info() {
+                        let w = |x: Option<f64>| x.map(|v| if v >= 4000.0 { "不限".to_string() } else { format!("{v:.0} W") }).unwrap_or("?".into());
+                        self.pl_note = format!("功耗墙 PL1 {} / PL2 {}", w(p.pl1), w(p.pl2));
+                        self.tcc = p.tcc_offset.unwrap_or(0) as f64;
+                    }
+                }
+                Err(e) => {
+                    self.state = "error".into();
+                    self.why = e;
+                }
+            }
+        }
+        if self.fans.is_none() && self.fan_err.is_empty() {
+            match superio::SuperIo::open() {
+                Ok(f) => self.fans = Some(f),
+                Err(e) => {
+                    util::log(&format!("风扇转速：{e}"));
+                    self.fan_err = e;
+                }
+            }
+        }
+        if self.dimms.is_none() && self.dimm_err.is_empty() {
+            match spd::DimmTemps::new() {
+                Ok(d) => self.dimms = Some(d),
+                Err(e) => {
+                    util::log(&format!("内存温度：{e}"));
+                    self.dimm_err = e;
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ sampler
+
+#[derive(Default, Clone, Copy)]
+struct Stat {
+    min: f64,
+    max: f64,
+    sum: f64,
+    n: u64,
+}
+
+struct Sampler {
+    q: Option<pdh::Query>,
+    qg: Option<pdh::Query>,
+    tracker: procs::Tracker,
+    stats: HashMap<String, Stat>,
+    lps: Vec<clock::Lp>,
+    clocks: Arc<Mutex<HashMap<u32, u32>>>,
+    disk_models: HashMap<i64, String>,
+    disk_temps: HashMap<i64, Option<i64>>,
+    adapters: Vec<(String, String)>, // (luid key, name)
+    tick: u64,
+    start: Instant,
+    last_engines: Vec<GpuEngines>,
+    r0: Ring0Mon,
+}
+
+fn adapters() -> Vec<(String, String)> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    let mut out = vec![];
+    let Ok(f) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else { return out };
+    let mut i = 0;
+    while let Ok(a) = unsafe { f.EnumAdapters1(i) } {
+        i += 1;
+        let Ok(d) = (unsafe { a.GetDesc1() }) else { continue };
+        if d.Flags & 2 != 0 {
+            continue;
+        }
+        let key = format!("0x{:08x}_0x{:08x}", d.AdapterLuid.HighPart as u32, d.AdapterLuid.LowPart);
+        let name = String::from_utf16_lossy(&d.Description).trim_matches(char::from(0)).trim().to_string();
+        out.push((key, name));
+    }
+    out
+}
+
+/// Only the engines people recognise; the rest (security, JPEG, optical flow …) are left out.
+fn engine_name(t: &str) -> Option<&'static str> {
+    let t = t.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
+    Some(match t {
+        "3D" | "Graphics" => "3D 渲染",
+        "Copy" => "复制",
+        "VideoDecode" => "视频解码",
+        "VideoEncode" => "视频编码",
+        "VideoProcessing" => "视频处理",
+        "Compute" | "Cuda" => "计算",
+        _ => return None,
+    })
+}
+
+impl Sampler {
+    fn new(clocks: Arc<Mutex<HashMap<u32, u32>>>) -> Self {
+        let mut q = pdh::Query::new();
+        if let Some(q) = q.as_mut() {
+            let pi = r"\Processor Information(*)";
+            for (k, c) in [
+                ("lp_time", "% Processor Time"),
+                ("lp_priv", "% Privileged Time"),
+                ("lp_user", "% User Time"),
+                ("lp_int", "% Interrupt Time"),
+                ("lp_dpc", "% DPC Time"),
+                ("lp_park", "Parking Status"),
+                ("lp_intr", "Interrupts/sec"),
+            ] {
+                q.add(k, &format!(r"{pi}\{c}"));
+            }
+            for (k, p) in [
+                ("procs", r"\System\Processes"),
+                ("threads", r"\System\Threads"),
+                ("ctx", r"\System\Context Switches/sec"),
+                ("calls", r"\System\System Calls/sec"),
+                ("queue", r"\System\Processor Queue Length"),
+                ("handles", r"\Process(_Total)\Handle Count"),
+                ("avail", r"\Memory\Available Bytes"),
+                ("commit", r"\Memory\Committed Bytes"),
+                ("limit", r"\Memory\Commit Limit"),
+                ("cache", r"\Memory\Cache Bytes"),
+                ("pp", r"\Memory\Pool Paged Bytes"),
+                ("npp", r"\Memory\Pool Nonpaged Bytes"),
+                ("modified", r"\Memory\Modified Page List Bytes"),
+                ("sb1", r"\Memory\Standby Cache Core Bytes"),
+                ("sb2", r"\Memory\Standby Cache Normal Priority Bytes"),
+                ("sb3", r"\Memory\Standby Cache Reserve Bytes"),
+                ("freez", r"\Memory\Free & Zero Page List Bytes"),
+                ("faults", r"\Memory\Page Faults/sec"),
+                ("pages", r"\Memory\Pages/sec"),
+                ("d_read", r"\PhysicalDisk(*)\Disk Read Bytes/sec"),
+                ("d_write", r"\PhysicalDisk(*)\Disk Write Bytes/sec"),
+                ("d_idle", r"\PhysicalDisk(*)\% Idle Time"),
+                ("d_resp", r"\PhysicalDisk(*)\Avg. Disk sec/Transfer"),
+                ("d_queue", r"\PhysicalDisk(*)\Current Disk Queue Length"),
+                ("n_recv", r"\Network Interface(*)\Bytes Received/sec"),
+                ("n_sent", r"\Network Interface(*)\Bytes Sent/sec"),
+                ("n_bw", r"\Network Interface(*)\Current Bandwidth"),
+                ("tz", r"\Thermal Zone Information(*)\High Precision Temperature"),
+            ] {
+                q.add(k, p);
+            }
+            q.collect();
+        }
+        let mut qg = pdh::Query::new();
+        if let Some(g) = qg.as_mut() {
+            g.add("g_util", r"\GPU Engine(*)\Utilization Percentage");
+            g.add("g_ded", r"\GPU Adapter Memory(*)\Dedicated Usage");
+            g.collect();
+        }
+        let disk_models = system::wmi()
+            .map(|w| {
+                system::wmi_rows(&w, "SELECT Index, Model FROM Win32_DiskDrive")
+                    .iter()
+                    .filter_map(|r| Some((system::var_str(r.get("Index")).parse::<i64>().ok()?, system::var_str(r.get("Model")))))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut tracker = procs::Tracker::new();
+        tracker.sample();
+        Sampler {
+            q,
+            qg,
+            tracker,
+            stats: HashMap::new(),
+            lps: clock::logical(),
+            clocks,
+            disk_models,
+            disk_temps: HashMap::new(),
+            adapters: adapters(),
+            tick: 0,
+            start: Instant::now(),
+            last_engines: vec![],
+            r0: Ring0Mon::default(),
+        }
+    }
+
+    fn push(&mut self, out: &mut Vec<Reading>, key: &str, group: &str, label: &str, unit: &str, value: f64, note: &str) {
+        if !value.is_finite() {
+            return;
+        }
+        let s = self.stats.entry(key.to_string()).or_insert(Stat { min: value, max: value, sum: 0.0, n: 0 });
+        s.min = s.min.min(value);
+        s.max = s.max.max(value);
+        s.sum += value;
+        s.n += 1;
+        out.push(Reading {
+            key: key.into(),
+            group: group.into(),
+            label: label.into(),
+            unit: unit.into(),
+            value,
+            min: s.min,
+            max: s.max,
+            avg: s.sum / s.n as f64,
+            note: note.into(),
+        });
+    }
+
+    fn sample(&mut self, with_procs: bool) -> Snapshot {
+        self.tick += 1;
+        let mut snap = Snapshot { seconds: self.start.elapsed().as_secs(), ..Default::default() };
+        let mut r: Vec<Reading> = vec![];
+        let Some(q) = self.q.take() else { return snap };
+        q.collect();
+        let v = |k: &str| q.value(k).unwrap_or(0.0);
+
+        // ---- logical processors
+        let arr = |k: &str| -> HashMap<u32, f64> {
+            q.array(k)
+                .into_iter()
+                .filter(|(n, _)| !n.contains("_Total"))
+                .filter_map(|(n, x)| {
+                    let (g, i) = n.split_once(',')?;
+                    Some((g.parse::<u32>().ok()? * 64 + i.parse::<u32>().ok()?, x))
+                })
+                .collect()
+        };
+        let total = |k: &str| q.array(k).into_iter().find(|(n, _)| n == "_Total").map(|x| x.1).unwrap_or(0.0);
+        let (t, pr, us, it, dp, pk, ir) = (arr("lp_time"), arr("lp_priv"), arr("lp_user"), arr("lp_int"), arr("lp_dpc"), arr("lp_park"), arr("lp_intr"));
+        let clocks = self.clocks.lock().map(|c| c.clone()).unwrap_or_default();
+        for lp in &self.lps {
+            let g = |m: &HashMap<u32, f64>| m.get(&lp.id).copied().unwrap_or(0.0).clamp(0.0, 100.0);
+            snap.lps.push(LpRow {
+                id: lp.id,
+                core: lp.core,
+                kind: lp.kind.clone(),
+                usage: g(&t),
+                kernel: g(&pr),
+                user: g(&us),
+                interrupt: g(&it),
+                dpc: g(&dp),
+                interrupts_s: ir.get(&lp.id).copied().unwrap_or(0.0),
+                parked: pk.get(&lp.id).copied().unwrap_or(0.0) >= 1.0,
+                mhz: clocks.get(&lp.core).copied(),
+                temp: None,
+                ratio_mhz: None,
+            });
+        }
+        let g = "处理器";
+        self.r0.refresh();
+        snap.ring0 = self.r0.why.clone();
+        snap.ring0_state = self.r0.state.clone();
+        if self.r0.fans.is_none() {
+            snap.fans_note = self.r0.fan_err.clone();
+        }
+        let cpu_now = self.r0.cpu.as_mut().map(|c| c.sample());
+        if let Some(c) = &cpu_now {
+            let bus = msr::bus_mhz();
+            for row in snap.lps.iter_mut() {
+                let core = c.cores.iter().find(|x| x.core == row.core);
+                row.temp = core.map(|x| x.temp);
+                row.ratio_mhz = core.filter(|x| x.ratio > 0).map(|x| (x.ratio as f64 * bus).round() as u32);
+            }
+            let hybrid_r = c.cores.iter().any(|x| x.kind == "E");
+            for (kind, label) in [("", "报告频率（倍频 × 外频，最高）"), ("P", "性能核报告频率（倍频 × 外频，最高）"), ("E", "能效核报告频率（倍频 × 外频，最高）")] {
+                if hybrid_r == kind.is_empty() {
+                    continue;
+                }
+                let top = c.cores.iter().filter(|x| kind.is_empty() || x.kind == kind).map(|x| x.ratio).max().unwrap_or(0);
+                if top > 0 {
+                    self.push(&mut r, &format!("cpu_rclk{kind}"), g, label, "MHz", top as f64 * bus,
+                        "CPU 此刻报告的倍频 × 外频，和 HWiNFO 的 Core Clock 是同一种数；它的“最高”会记下极短的瞬间；“实测频率”是真正跑出来的速度");
+                }
+            }
+            let tcc = self.r0.tcc;
+            let tj = c.tjmax.map(|t| tj_note(t, tcc)).unwrap_or_default();
+            if let Some(t) = c.package_temp {
+                self.push(&mut r, "cpu_temp", g, "CPU 封装温度", "°C", t, &tj);
+                if let Ok(mut l) = LAST_TEMP.lock() {
+                    *l = Some((t, Instant::now()));
+                }
+            }
+            let hybrid = c.cores.iter().any(|x| x.kind == "E");
+            for (kind, label) in [("", "核心温度"), ("P", "性能核温度"), ("E", "能效核温度")] {
+                if !kind.is_empty() && !hybrid {
+                    continue;
+                }
+                let v: Vec<f64> = c.cores.iter().filter(|x| kind.is_empty() || x.kind == kind).map(|x| x.temp).collect();
+                if v.is_empty() {
+                    continue;
+                }
+                let max = v.iter().cloned().fold(f64::MIN, f64::max);
+                self.push(&mut r, &format!("cpu_t{kind}_max"), g, &format!("{label}（最高）"), "°C", max, if kind.is_empty() { &tj } else { "" });
+                if kind.is_empty() {
+                    self.push(&mut r, "cpu_t_avg", g, "核心温度（平均）", "°C", v.iter().sum::<f64>() / v.len() as f64, "");
+                }
+            }
+            if let Some(t) = c.tctl {
+                self.push(&mut r, "cpu_tctl", g, "CPU 温度 (Tctl)", "°C", t, "AMD 的控制温度，风扇曲线按它走");
+            }
+            for (i, t) in c.ccds.iter().enumerate() {
+                self.push(&mut r, &format!("cpu_ccd{i}"), g, &format!("CCD {} 温度", i + 1), "°C", *t, "");
+            }
+            if let Some(w) = c.package_power {
+                let note = self.r0.pl_note.clone();
+                self.push(&mut r, "cpu_pwr", g, "CPU 封装功耗", "W", w, &note);
+            }
+            if let Some(w) = c.cores_power {
+                self.push(&mut r, "cpu_pwr_cores", g, "核心功耗", "W", w, "");
+            }
+            if let Some(w) = c.gt_power {
+                self.push(&mut r, "cpu_pwr_gt", g, "核显功耗", "W", w, "");
+            }
+            if let Some(v) = c.vid {
+                self.push(&mut r, "cpu_vid", g, "核心电压 (VID)", "V", v, "CPU 请求的电压，和主板实际供给的 Vcore 略有差别");
+            }
+            if self.r0.cpu.as_ref().is_some_and(|m| m.is_intel()) {
+                let why = if c.limits.is_empty() { "没有受限".to_string() } else { c.limits.join("、") };
+                self.push(&mut r, "cpu_lim", g, "频率受限原因", "", c.limits.len() as f64, &why);
+            }
+        }
+        self.push(&mut r, "cpu_total", g, "总占用", "%", total("lp_time").min(100.0), "");
+        self.push(&mut r, "cpu_kernel", g, "内核态（系统和驱动）", "%", total("lp_priv").min(100.0), "");
+        self.push(&mut r, "cpu_user", g, "用户态（程序）", "%", total("lp_user").min(100.0), "");
+        self.push(&mut r, "cpu_int", g, "硬件中断", "%", total("lp_int"), "");
+        self.push(&mut r, "cpu_dpc", g, "延迟过程调用 (DPC)", "%", total("lp_dpc"), "");
+        let hybrid = self.lps.iter().any(|l| l.kind == "E");
+        for (kind, label) in [("P", "性能核"), ("E", "能效核"), ("", "")] {
+            if (kind.is_empty() && hybrid) || (!kind.is_empty() && !hybrid) {
+                continue;
+            }
+            let mut cores: Vec<u32> = self.lps.iter().filter(|l| l.kind == kind).map(|l| l.core).collect();
+            cores.dedup();
+            let m: Vec<f64> = cores.iter().filter_map(|c| clocks.get(c)).map(|x| *x as f64).collect();
+            if !m.is_empty() {
+                let max = m.iter().cloned().fold(0.0, f64::max);
+                let avg = m.iter().sum::<f64>() / m.len() as f64;
+                self.push(&mut r, &format!("clk{kind}_max"), g, &format!("{label}实测频率（最高）"), "MHz", max, "");
+                self.push(&mut r, &format!("clk{kind}_avg"), g, &format!("{label}实测频率（平均）"), "MHz", avg, "");
+            }
+        }
+        self.push(&mut r, "parked", g, "休眠中的逻辑处理器 (Parked)", "", snap.lps.iter().filter(|l| l.parked).count() as f64, "");
+        self.push(&mut r, "intr", g, "中断次数", "/s", total("lp_intr"), "");
+        self.push(&mut r, "ctx", g, "线程切换", "/s", v("ctx"), "");
+        self.push(&mut r, "calls", g, "系统调用", "/s", v("calls"), "");
+        self.push(&mut r, "queue", g, "排队等 CPU 的线程", "", v("queue"), "");
+
+        // ---- memory
+        let total_mem = {
+            use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+            let mut st = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+            if unsafe { GlobalMemoryStatusEx(&mut st) }.is_ok() { st.ullTotalPhys } else { 0 }
+        };
+        let standby = (v("sb1") + v("sb2") + v("sb3")) as u64;
+        snap.mem = MemBreak {
+            total: total_mem,
+            in_use: total_mem.saturating_sub(v("avail") as u64).saturating_sub(v("modified") as u64),
+            modified: v("modified") as u64,
+            standby,
+            free: v("freez") as u64,
+            commit: v("commit") as u64,
+            commit_limit: v("limit") as u64,
+            cache: v("cache") as u64,
+            paged_pool: v("pp") as u64,
+            nonpaged_pool: v("npp") as u64,
+        };
+        let gbf = |b: f64| b / 1073741824.0;
+        let g = "内存";
+        self.push(&mut r, "mem_used", g, "已用", "GB", gbf(total_mem as f64 - v("avail")), "");
+        self.push(&mut r, "mem_commit", g, "已提交（含页面文件）", "GB", gbf(v("commit")), "");
+        self.push(&mut r, "mem_standby", g, "备用（缓存，随时可让出）", "GB", gbf(standby as f64), "");
+        self.push(&mut r, "faults", g, "页面错误", "/s", v("faults"), "");
+        self.push(&mut r, "pages", g, "硬盘换页", "/s", v("pages"), "数值长期很高说明内存不够用");
+
+        // ---- graphics
+        let nv = nvml::live();
+        for gpu in &nv {
+            let g = format!("显卡 · {}", gpu.name);
+            let k = format!("gpu{}", gpu.index);
+            if let Some(x) = gpu.temp {
+                self.push(&mut r, &format!("{k}_temp"), &g, "核心温度", "°C", x as f64, "");
+            }
+            if let Some(x) = gpu.util_gpu {
+                self.push(&mut r, &format!("{k}_util"), &g, "占用", "%", x as f64, "");
+            }
+            if let Some(x) = gpu.clock_gpu {
+                self.push(&mut r, &format!("{k}_clk"), &g, "核心频率", "MHz", x as f64, "");
+            }
+            if let Some(x) = gpu.clock_mem {
+                self.push(&mut r, &format!("{k}_mclk"), &g, "显存频率", "MHz", x as f64, "");
+            }
+            if let (Some(u), Some(t)) = (gpu.mem_used, gpu.mem_total) {
+                self.push(&mut r, &format!("{k}_vram"), &g, &format!("显存占用（共 {:.0} GB）", gbf(t as f64)), "GB", gbf(u as f64), "");
+            }
+            if let Some(x) = gpu.power {
+                let lim = gpu.power_limit.map(|l| format!("功耗墙 {l:.0} W")).unwrap_or_default();
+                self.push(&mut r, &format!("{k}_pwr"), &g, "功耗", "W", x, &lim);
+            }
+            if let Some(x) = gpu.fan {
+                self.push(&mut r, &format!("{k}_fan"), &g, "风扇", "%", x as f64, "");
+            }
+            let why = if gpu.limits.is_empty() { "没有受限".to_string() } else { gpu.limits.join("、") };
+            self.push(&mut r, &format!("{k}_lim"), &g, "频率受限原因", "", gpu.limits.len() as f64, &why);
+        }
+        snap.gpus = nv;
+        if self.tick % 2 == 1 {
+            if let Some(qg) = &self.qg {
+                qg.collect();
+                let mut by: HashMap<String, HashMap<String, f64>> = HashMap::new();
+                for (n, x) in qg.array("g_util") {
+                    let l = n.to_lowercase();
+                    let (Some(a), Some(b)) = (l.find("luid_"), l.find("_phys")) else { continue };
+                    let luid = l[a + 5..b].to_string();
+                    let et = n.rsplit("engtype_").next().unwrap_or("").to_string();
+                    *by.entry(luid).or_default().entry(et).or_default() += x;
+                }
+                let ded: HashMap<String, f64> = qg
+                    .array("g_ded")
+                    .into_iter()
+                    .filter_map(|(n, x)| {
+                        let l = n.to_lowercase();
+                        let (a, b) = (l.find("luid_")?, l.find("_phys")?);
+                        Some((l[a + 5..b].to_string(), x))
+                    })
+                    .collect();
+                self.last_engines = self
+                    .adapters
+                    .iter()
+                    .map(|(key, name)| {
+                        let m = by.get(key).cloned().unwrap_or_default();
+                        let mut engines: Vec<(String, f64)> = m.iter().filter_map(|(t, x)| Some((engine_name(t)?.to_string(), x.min(100.0)))).collect();
+                        let mut merged: Vec<(String, f64)> = vec![];
+                        for (n, x) in engines.drain(..) {
+                            match merged.iter_mut().find(|m| m.0 == n) {
+                                Some(m) => m.1 = (m.1 + x).min(100.0),
+                                None => merged.push((n, x)),
+                            }
+                        }
+                        merged.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                        GpuEngines {
+                            name: name.clone(),
+                            usage: merged.first().map(|x| x.1).unwrap_or(0.0),
+                            engines: merged,
+                            dedicated_used: ded.get(key).copied().unwrap_or(0.0) as u64,
+                        }
+                    })
+                    .collect();
+            }
+        }
+        snap.engines = self.last_engines.clone();
+        for e in snap.engines.clone() {
+            if snap.gpus.iter().any(|g| g.name == e.name) {
+                continue; // NVML already covers it
+            }
+            let g = format!("显卡 · {}", e.name);
+            self.push(&mut r, &format!("eng_{}", e.name), &g, "占用", "%", e.usage, "");
+            if e.dedicated_used > 0 {
+                self.push(&mut r, &format!("engm_{}", e.name), &g, "显存占用", "GB", gbf(e.dedicated_used as f64), "");
+            }
+        }
+
+        // ---- disks
+        let by_disk = |k: &str| -> HashMap<String, f64> { q.array(k).into_iter().filter(|(n, _)| n != "_Total").collect() };
+        let (dr, dw, di, dresp, dq) = (by_disk("d_read"), by_disk("d_write"), by_disk("d_idle"), by_disk("d_resp"), by_disk("d_queue"));
+        let mut names: Vec<&String> = dr.keys().collect();
+        names.sort();
+        if self.tick % 5 == 1 {
+            for n in &names {
+                if let Some(i) = n.split_whitespace().next().and_then(|x| x.parse::<i64>().ok()) {
+                    self.disk_temps.insert(i, disk::drive_temp(i));
+                }
+            }
+        }
+        for n in names {
+            let idx = n.split_whitespace().next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(-1);
+            let letters = n.split_whitespace().skip(1).collect::<Vec<_>>().join(" ");
+            let model = self.disk_models.get(&idx).cloned().unwrap_or_else(|| format!("硬盘 {idx}"));
+            let d = DiskIo {
+                index: idx,
+                name: model.clone(),
+                letters: letters.clone(),
+                read: dr.get(n).copied().unwrap_or(0.0),
+                write: dw.get(n).copied().unwrap_or(0.0),
+                active: (100.0 - di.get(n).copied().unwrap_or(100.0)).clamp(0.0, 100.0),
+                resp_ms: dresp.get(n).copied().unwrap_or(0.0) * 1000.0,
+                queue: dq.get(n).copied().unwrap_or(0.0),
+                temp: self.disk_temps.get(&idx).copied().flatten(),
+            };
+            let g = format!("硬盘 · {model}{}", if letters.is_empty() { String::new() } else { format!("（{letters}）") });
+            let k = format!("disk{idx}");
+            if let Some(t) = d.temp {
+                self.push(&mut r, &format!("{k}_temp"), &g, "温度", "°C", t as f64, "");
+            }
+            self.push(&mut r, &format!("{k}_r"), &g, "读取", "MB/s", d.read / 1e6, "");
+            self.push(&mut r, &format!("{k}_w"), &g, "写入", "MB/s", d.write / 1e6, "");
+            self.push(&mut r, &format!("{k}_act"), &g, "忙碌时间", "%", d.active, "");
+            self.push(&mut r, &format!("{k}_resp"), &g, "平均响应", "ms", d.resp_ms, "");
+            snap.disks.push(d);
+        }
+
+        // ---- network
+        let (nr, ns, nb): (HashMap<String, f64>, HashMap<String, f64>, HashMap<String, f64>) =
+            (q.array("n_recv").into_iter().collect(), q.array("n_sent").into_iter().collect(), q.array("n_bw").into_iter().collect());
+        let mut nets: Vec<&String> = nb.iter().filter(|(n, b)| **b > 0.0 && !n.to_lowercase().contains("isatap")).map(|x| x.0).collect();
+        nets.sort();
+        for n in nets {
+            let x = NetIo { name: n.clone(), recv: nr.get(n).copied().unwrap_or(0.0), sent: ns.get(n).copied().unwrap_or(0.0), link: nb[n] };
+            let g = format!("网络 · {n}");
+            self.push(&mut r, &format!("net_{n}_r"), &g, "下载", "MB/s", x.recv / 1e6, "");
+            self.push(&mut r, &format!("net_{n}_s"), &g, "上传", "MB/s", x.sent / 1e6, "");
+            snap.nets.push(x);
+        }
+
+        // ---- ACPI thermal zones (what the board reports; often not the CPU itself)
+        for (n, x) in q.array("tz") {
+            let c = x / 10.0 - 273.15;
+            if c > 1.0 && c < 125.0 {
+                self.push(&mut r, &format!("tz_{n}"), "主板", &format!("ACPI 温度区 {n}"), "°C", c, "主板固件报告的温度，不一定是 CPU 核心温度");
+            }
+        }
+
+        // ---- fans (Super I/O) and memory module temperatures (SPD hub / TSOD), through PawnIO
+        if let Some(f) = &self.r0.fans {
+            if self.tick % 2 == 1 || self.r0.last_fans.is_empty() {
+                self.r0.last_fans = f.fans();
+            }
+            let g = format!("主板 · 风扇（{}）", f.chip);
+            for x in self.r0.last_fans.clone() {
+                self.push(&mut r, &format!("fan_{}", x.label), &g, &x.label, "RPM", x.rpm as f64, "");
+            }
+        }
+        if let Some(d) = &self.r0.dimms {
+            if self.tick % 5 == 1 || self.r0.last_dimms.is_empty() {
+                self.r0.last_dimms = d.read();
+            }
+            for (slot, t) in self.r0.last_dimms.clone() {
+                self.push(&mut r, &format!("dimm_{slot}"), "内存", &format!("内存条 {slot} 温度"), "°C", t, "");
+            }
+        }
+
+        snap.sys = SysCounts {
+            processes: v("procs"),
+            threads: v("threads"),
+            handles: v("handles"),
+            context_switches: v("ctx"),
+            system_calls: v("calls"),
+            queue: v("queue"),
+            uptime: {
+                let s = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
+                format!("{} 天 {:02}:{:02}:{:02}", s / 86400, s % 86400 / 3600, s % 3600 / 60, s % 60)
+            },
+        };
+        self.q = Some(q);
+        if with_procs {
+            snap.procs = Some(self.tracker.sample());
+        }
+        snap.readings = r;
+        snap
+    }
+}
+
+/// One logical processor per core in turn: measure the real clock, then pause.
+fn probe_loop(stop: Arc<AtomicBool>, out: Arc<Mutex<HashMap<u32, u32>>>) {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+    let lps = clock::logical();
+    let mut seen = vec![];
+    let firsts: Vec<clock::Lp> = lps
+        .into_iter()
+        .filter(|l| {
+            let new = !seen.contains(&l.core);
+            seen.push(l.core);
+            new
+        })
+        .collect();
+    while !stop.load(Ordering::Relaxed) {
+        if ctl(|c| c.probe) {
+            for lp in &firsts {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                if clock::pin(lp) {
+                    if let Some(m) = clock::probe(4) {
+                        if let Ok(mut o) = out.lock() {
+                            o.insert(lp.core, m.round() as u32);
+                        }
+                    }
+                }
+            }
+        } else if let Ok(mut o) = out.lock() {
+            o.clear();
+        }
+        for _ in 0..25 {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+fn csv_cell(s: &str) -> String {
+    if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
+}
+
+fn run(app: AppHandle) {
+    let clocks = Arc::new(Mutex::new(HashMap::new()));
+    let stop_probe = Arc::new(AtomicBool::new(false));
+    {
+        let (s, c) = (stop_probe.clone(), clocks.clone());
+        std::thread::spawn(move || probe_loop(s, c));
+    }
+    let mut s = Sampler::new(clocks);
+    std::thread::sleep(Duration::from_millis(500));
+    loop {
+        let t0 = Instant::now();
+        let quit = ctl(|c| {
+            if !c.want && c.log.is_none() && c.holds == 0 {
+                c.running = false;
+                true
+            } else {
+                false
+            }
+        });
+        if quit {
+            break;
+        }
+        if ctl(|c| std::mem::take(&mut c.reset)) {
+            s.stats.clear();
+            s.start = Instant::now();
+        }
+        let mut snap = s.sample(s.tick % 2 == 0);
+        snap.probing = ctl(|c| c.probe);
+        snap.logging = ctl(|c| {
+            let Some((path, f, cols)) = c.log.as_mut() else { return String::new() };
+            if cols.is_empty() {
+                *cols = snap.readings.iter().map(|x| x.key.clone()).collect();
+                let head: Vec<String> = std::iter::once("时间".to_string())
+                    .chain(snap.readings.iter().map(|x| csv_cell(&format!("{} {}{}", x.group, x.label, if x.unit.is_empty() { String::new() } else { format!(" ({})", x.unit) }))))
+                    .collect();
+                let _ = f.write_all("\u{feff}".as_bytes());
+                let _ = writeln!(f, "{}", head.join(","));
+            }
+            let mut row = vec![chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()];
+            for k in cols.iter() {
+                row.push(snap.readings.iter().find(|x| &x.key == k).map(|x| format!("{:.2}", x.value)).unwrap_or_default());
+            }
+            let _ = writeln!(f, "{}", row.join(","));
+            path.to_string_lossy().to_string()
+        });
+        let _ = app.emit("sensors", &snap);
+        let spent = t0.elapsed();
+        if spent < Duration::from_millis(1000) {
+            std::thread::sleep(Duration::from_millis(1000) - spent);
+        }
+    }
+    stop_probe.store(true, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore]
+    fn live_sensors() {
+        let clocks = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let mut s = super::Sampler::new(clocks);
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        s.sample(true);
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        let snap = s.sample(true);
+        for r in &snap.readings {
+            println!("{:<28} {:<26} {:>10.2} {} {}", r.group, r.label, r.value, r.unit, r.note);
+        }
+        for l in snap.lps.iter().take(4).chain(snap.lps.iter().skip(16).take(2)) {
+            println!("LP{} core{} {} use {:.1} k {:.1} u {:.1} int {:.2} dpc {:.2} parked {}", l.id, l.core, l.kind, l.usage, l.kernel, l.user, l.interrupt, l.dpc, l.parked);
+        }
+        println!("mem {:?}", snap.mem);
+        for d in &snap.disks {
+            println!("disk {:?}", d);
+        }
+        for e in &snap.engines {
+            println!("engine {:?}", e);
+        }
+        println!("sys {:?}", snap.sys);
+        let mut p = snap.procs.unwrap_or_default();
+        p.sort_by(|a, b| b.memory.cmp(&a.memory));
+        for x in p.iter().take(6) {
+            println!("proc {} {} cpu {:.2} k {:.2} mem {} MB commit {} MB thr {} h {} path {}", x.pid, x.name, x.cpu, x.kernel, x.memory >> 20, x.commit >> 20, x.threads, x.handles, x.path);
+        }
+        p.sort_by(|a, b| b.cpu.partial_cmp(&a.cpu).unwrap());
+        for x in p.iter().take(4) {
+            println!("busy {} {} cpu {:.2} kernel {:.2}", x.pid, x.name, x.cpu, x.kernel);
+        }
+        println!("procs total {}, no path {}", p.len(), p.iter().filter(|x| x.path.is_empty()).count());
+    }
+}

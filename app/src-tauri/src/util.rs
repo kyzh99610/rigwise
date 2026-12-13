@@ -1,0 +1,958 @@
+//! Shared helpers: data folders, logging, running hidden child processes, sizes.
+
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime};
+
+/// Child processes must never flash a console window.
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// The elevated app points WebView2 at its own data folder through this variable;
+/// child processes must not inherit it.
+const WEBVIEW_ENV: &str = "WEBVIEW2_USER_DATA_FOLDER";
+
+/// Before 0.6 the app was called KaiUpdater: the name of its old data folders.
+pub const OLD_NAME: &str = "KaiUpdater";
+
+fn local_base() -> PathBuf {
+    std::env::var("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir())
+}
+
+/// %LOCALAPPDATA%\RigWise — everything the app writes lives here.
+pub fn data_dir() -> PathBuf {
+    let d = local_base().join("RigWise");
+    let _ = fs::create_dir_all(&d);
+    d
+}
+
+/// First start after the rename: copy settings, logs, registry backups, sensor logs and the
+/// crash-guard markers from the old data folder. The old folder is left as it is (the old app's
+/// uninstaller may still need it); nothing already in the new folder is overwritten.
+pub fn migrate_old_data() {
+    let old = local_base().join(OLD_NAME);
+    let new = data_dir();
+    let mark = new.join("migrated-from-old-name.txt");
+    if old == new || mark.exists() || !old.is_dir() {
+        return;
+    }
+    let mut copied = 0usize;
+    let mut failed = 0usize;
+    if let Ok(rd) = fs::read_dir(&old) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let keep = matches!(name.as_str(), "settings.json" | "logs" | "backups" | "sensor-logs" | "ring0-suspended.txt" | "reboot_required.txt")
+                || (name.starts_with("ring0-active-") && name.ends_with(".txt"));
+            if keep {
+                copy_tree(&e.path(), &new.join(&name), &mut copied, &mut failed);
+            }
+        }
+    }
+    let _ = fs::write(&mark, format!("{}\r\n", old.display()));
+    if copied + failed > 0 {
+        log(&format!("从旧版数据文件夹 {} 复制了 {copied} 个文件{}", old.display(), if failed > 0 { format!("，{failed} 个没复制成功") } else { String::new() }));
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path, copied: &mut usize, failed: &mut usize) {
+    let Ok(m) = fs::symlink_metadata(from) else { return };
+    if m.file_type().is_symlink() {
+        return;
+    }
+    if m.is_dir() {
+        let _ = fs::create_dir_all(to);
+        if let Ok(rd) = fs::read_dir(from) {
+            for e in rd.flatten() {
+                copy_tree(&e.path(), &to.join(e.file_name()), copied, failed);
+            }
+        }
+    } else if !to.exists() {
+        match fs::copy(from, to) {
+            Ok(_) => *copied += 1,
+            Err(_) => *failed += 1,
+        }
+    }
+}
+
+/// A folder under the data folder. Exception: "downloads" in the elevated app lives under
+/// %ProgramData%\RigWise and only SYSTEM and Administrators may write there, because the
+/// elevated app runs the installers it downloads (a normal-rights process of the same user could
+/// otherwise swap an installer or plant a DLL next to it in %LOCALAPPDATA%).
+pub fn sub_dir(name: &str) -> PathBuf {
+    if name == "downloads" && is_admin() {
+        return admin_downloads_dir();
+    }
+    let d = data_dir().join(name);
+    let _ = fs::create_dir_all(&d);
+    d
+}
+
+/// Every place downloads may have been left in: %LOCALAPPDATA% (normal rights, and versions
+/// before 0.5) and %ProgramData% (elevated). Does not create anything.
+pub fn download_dirs() -> Vec<PathBuf> {
+    let mut v = vec![data_dir().join("downloads"), program_data_base().join("downloads")];
+    let old = local_base().join(OLD_NAME).join("downloads");
+    if old.is_dir() && !v.contains(&old) {
+        v.push(old);
+    }
+    v
+}
+
+fn program_data_base() -> PathBuf {
+    let pd = env("ProgramData");
+    let pd = if pd.is_empty() { format!("{}\\ProgramData", system_drive()) } else { pd };
+    PathBuf::from(pd).join("RigWise")
+}
+
+static DOWNLOADS_SECURED: AtomicBool = AtomicBool::new(false);
+
+fn admin_downloads_dir() -> PathBuf {
+    let base = program_data_base();
+    let d = base.join("downloads");
+    if !DOWNLOADS_SECURED.load(Ordering::SeqCst) || !d.is_dir() {
+        match secure_dir(&base).and_then(|_| secure_dir(&d)) {
+            Ok(()) => DOWNLOADS_SECURED.store(true, Ordering::SeqCst),
+            Err(e) => log(&format!("下载文件夹 {} 的权限没设置好：{e}", d.display())),
+        }
+    }
+    d
+}
+
+fn is_link(p: &Path) -> bool {
+    fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+}
+
+/// Create `p` (if needed) and make it a folder only SYSTEM and Administrators can use:
+/// owner Administrators, inherited permissions removed, full control for S-1-5-18 and S-1-5-32-544.
+fn secure_dir(p: &Path) -> Result<(), String> {
+    if is_link(p) {
+        // somebody put a link/junction here: remove the link itself and make a real folder
+        if fs::remove_dir(p).is_err() {
+            fs::remove_file(p).map_err(|e| format!("删不掉链接：{e}"))?;
+        }
+    }
+    fs::create_dir_all(p).map_err(|e| format!("建不了文件夹：{e}"))?;
+    if is_link(p) {
+        return Err("文件夹是一个链接".into());
+    }
+    let ps = p.to_string_lossy().to_string();
+    let t = Duration::from_secs(30);
+    // without the owner change, a previous owner could give its rights back to itself
+    let o = run("icacls.exe", &[&ps, "/setowner", "*S-1-5-32-544", "/Q"], t)?;
+    if !o.ok() {
+        return Err(format!("icacls /setowner 失败：{}{}", o.stdout.trim(), o.stderr.trim()));
+    }
+    let o = run(
+        "icacls.exe",
+        &[&ps, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "/Q"],
+        t,
+    )?;
+    if !o.ok() {
+        return Err(format!("icacls /grant 失败：{}{}", o.stdout.trim(), o.stderr.trim()));
+    }
+    Ok(())
+}
+
+pub fn env(k: &str) -> String {
+    std::env::var(k).unwrap_or_default()
+}
+
+pub fn system_drive() -> String {
+    let s = env("SystemDrive");
+    if s.is_empty() { "C:".into() } else { s }
+}
+
+pub fn windir() -> String {
+    let s = env("WINDIR");
+    if s.is_empty() { format!("{}\\Windows", system_drive()) } else { s }
+}
+
+/// Append one line to today's log file.
+pub fn log(msg: &str) {
+    let now = chrono::Local::now();
+    let f = sub_dir("logs").join(format!("{}.log", now.format("%Y-%m-%d")));
+    if let Ok(mut fh) = OpenOptions::new().create(true).append(true).open(f) {
+        let _ = writeln!(fh, "[{}] {}", now.format("%H:%M:%S"), msg);
+    }
+}
+
+pub fn stamp() -> String {
+    chrono::Local::now().format("%Y%m%d_%H%M%S").to_string()
+}
+
+/// Like `stamp`, with milliseconds: 20261212_101530_123.
+pub fn stamp_ms() -> String {
+    chrono::Local::now().format("%Y%m%d_%H%M%S_%3f").to_string()
+}
+
+pub fn fmt_size(b: u64) -> String {
+    let f = b as f64;
+    if f >= 1073741824.0 {
+        format!("{:.2} GB", f / 1073741824.0)
+    } else if f >= 1048576.0 {
+        format!("{:.1} MB", f / 1048576.0)
+    } else if b > 0 {
+        format!("{:.0} KB", (f / 1024.0).max(1.0))
+    } else {
+        "0".into()
+    }
+}
+
+/// Decode console output: UTF-8 if valid, otherwise the OEM code page (e.g. GBK on Chinese Windows).
+pub fn decode(bytes: &[u8]) -> String {
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
+    }
+    use windows::Win32::Globalization::{MultiByteToWideChar, CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS};
+    unsafe {
+        let n = MultiByteToWideChar(CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), bytes, None);
+        if n <= 0 {
+            return String::from_utf8_lossy(bytes).to_string();
+        }
+        let mut buf = vec![0u16; n as usize];
+        MultiByteToWideChar(CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), bytes, Some(&mut buf));
+        String::from_utf16_lossy(&buf)
+    }
+}
+
+pub struct CmdOut {
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+}
+
+impl CmdOut {
+    pub fn ok(&self) -> bool {
+        self.code == Some(0) && !self.timed_out
+    }
+    /// Exit code as unsigned 32-bit (winget / HRESULT style codes are easier to read this way).
+    pub fn code_u32(&self) -> Option<u32> {
+        self.code.map(|c| c as u32)
+    }
+}
+
+/// Run a program hidden, capture its output, kill it after `timeout`.
+pub fn run(program: &str, args: &[&str], timeout: Duration) -> Result<CmdOut, String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    run_cmd(cmd, timeout)
+}
+
+/// How long to wait for the output reader threads after the program has exited. A grandchild
+/// that inherited the pipe can keep it open for ever; after this the readers are left behind.
+const READER_GRACE: Duration = Duration::from_secs(3);
+
+/// Read a pipe on its own thread into a shared buffer (so partial output can be taken even if
+/// the reader never sees the end of the pipe), optionally also sending each chunk to `tx`.
+fn read_pipe<R: Read + Send + 'static>(mut r: R, tx: Option<std::sync::mpsc::Sender<Vec<u8>>>) -> (Arc<Mutex<Vec<u8>>>, JoinHandle<()>) {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let b2 = buf.clone();
+    let h = std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        let mut tx = tx;
+        loop {
+            match r.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    // once nobody waits for us any more, keep draining (so the writer never blocks)
+                    // but stop keeping the data
+                    if Arc::strong_count(&b2) > 1 {
+                        if let Ok(mut v) = b2.lock() {
+                            v.extend_from_slice(&chunk[..n]);
+                        }
+                    }
+                    if tx.as_ref().is_some_and(|t| t.send(chunk[..n].to_vec()).is_err()) {
+                        tx = None;
+                    }
+                }
+            }
+        }
+    });
+    (buf, h)
+}
+
+/// Wait at most `grace` for the reader threads to finish; the ones still blocked are detached.
+fn wait_readers(handles: Vec<JoinHandle<()>>, grace: Duration) {
+    let deadline = Instant::now() + grace;
+    while handles.iter().any(|h| !h.is_finished()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for h in handles {
+        if h.is_finished() {
+            let _ = h.join();
+        } // else: dropping the handle detaches the thread
+    }
+}
+
+fn take_buf(b: &Arc<Mutex<Vec<u8>>>) -> Vec<u8> {
+    std::mem::take(&mut *b.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+pub fn run_cmd(mut cmd: Command, timeout: Duration) -> Result<CmdOut, String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env_remove(WEBVIEW_ENV)
+        .creation_flags(CREATE_NO_WINDOW);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("无法启动 {:?}：{e}", cmd.get_program()))?;
+    let (out_buf, t1) = read_pipe(child.stdout.take().unwrap(), None);
+    let (err_buf, t2) = read_pipe(child.stderr.take().unwrap(), None);
+    let start = Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) => {
+                if start.elapsed() > timeout {
+                    let _ = child.kill();
+                    timed_out = true;
+                    break child.wait().ok();
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            Err(_) => break None,
+        }
+    };
+    wait_readers(vec![t1, t2], READER_GRACE);
+    let out = take_buf(&out_buf);
+    let err = take_buf(&err_buf);
+    Ok(CmdOut {
+        code: status.and_then(|s| s.code()),
+        stdout: decode(&out),
+        stderr: decode(&err),
+        timed_out,
+    })
+}
+
+/// Run a PowerShell script. Output is forced to UTF-8. Extra values are passed as
+/// environment variables (KU_ARG0, KU_ARG1, ...) so paths never need quoting.
+pub fn powershell(script: &str, args: &[&str], timeout: Duration) -> Result<CmdOut, String> {
+    let full = format!(
+        "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8;{script}"
+    );
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &full]);
+    for (i, a) in args.iter().enumerate() {
+        cmd.env(format!("KU_ARG{i}"), a);
+    }
+    run_cmd(cmd, timeout)
+}
+
+pub fn is_admin() -> bool {
+    unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() }
+}
+
+/// Total size of a folder (does not follow links).
+pub fn dir_size(p: &Path) -> (u64, u64) {
+    let mut total = 0u64;
+    let mut files = 0u64;
+    let Ok(rd) = fs::read_dir(p) else { return (0, 0) };
+    for e in rd.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            let (s, n) = dir_size(&e.path());
+            total += s;
+            files += n;
+        } else if let Ok(m) = e.metadata() {
+            total += m.len();
+            files += 1;
+        }
+    }
+    (total, files)
+}
+
+fn age_ok(t: Option<SystemTime>, min_age: Duration) -> bool {
+    match t {
+        Some(t) => SystemTime::now().duration_since(t).map(|d| d >= min_age).unwrap_or(false),
+        None => false,
+    }
+}
+
+/// A file is old enough when both its modified and its created time are old enough: extractors
+/// keep the original modified time, so a just-unpacked installer file has an old modified time
+/// but a new created time.
+fn old_enough(m: &fs::Metadata, min_age: Duration) -> bool {
+    if min_age.is_zero() {
+        return true;
+    }
+    let newest = match (m.modified().ok(), m.created().ok()) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+    age_ok(newest, min_age)
+}
+
+/// Folders go by their created time (the modified time changes whenever something inside changes).
+fn dir_old_enough(m: &fs::Metadata, min_age: Duration) -> bool {
+    if min_age.is_zero() {
+        return true;
+    }
+    age_ok(m.created().or_else(|_| m.modified()).ok(), min_age)
+}
+
+/// Age check for a folder (`dir`) or a link, without following links.
+fn entry_old_enough(p: &Path, min_age: Duration, dir: bool) -> bool {
+    if min_age.is_zero() {
+        return true;
+    }
+    match fs::symlink_metadata(p) {
+        Ok(m) if dir => dir_old_enough(&m, min_age),
+        Ok(m) => old_enough(&m, min_age),
+        Err(_) => false,
+    }
+}
+
+/// Size of files under `p` that are at least `min_age` old (folders created more recently are
+/// left out entirely, the same way `clear_dir` leaves them alone).
+pub fn dir_size_older(p: &Path, min_age: Duration) -> (u64, u64) {
+    let mut total = 0u64;
+    let mut files = 0u64;
+    let Ok(rd) = fs::read_dir(p) else { return (0, 0) };
+    for e in rd.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            if !entry_old_enough(&e.path(), min_age, true) {
+                continue;
+            }
+            let (s, n) = dir_size_older(&e.path(), min_age);
+            total += s;
+            files += n;
+        } else if let Ok(m) = e.metadata() {
+            if old_enough(&m, min_age) {
+                total += m.len();
+                files += 1;
+            }
+        }
+    }
+    (total, files)
+}
+
+/// Delete the contents of `p` (never `p` itself). Locked files are skipped silently.
+/// Files, folders and links younger than `min_age` are left alone (see `old_enough`).
+/// Returns (bytes freed, files deleted, files skipped).
+pub fn clear_dir(p: &Path, min_age: Duration) -> (u64, u64, u64) {
+    let (mut freed, mut deleted, mut skipped) = (0u64, 0u64, 0u64);
+    let Ok(rd) = fs::read_dir(p) else { return (0, 0, 0) };
+    for e in rd.flatten() {
+        let path = e.path();
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_symlink() {
+            // A link/junction: remove the link itself, never what it points to.
+            if !entry_old_enough(&path, min_age, false) {
+                continue;
+            }
+            if fs::remove_dir(&path).is_err() {
+                let _ = fs::remove_file(&path);
+            }
+            continue;
+        }
+        if ft.is_dir() {
+            // a folder created recently is probably being used right now (e.g. an installer
+            // unpacking itself): leave it and everything in it alone
+            if !entry_old_enough(&path, min_age, true) {
+                continue;
+            }
+            let (f, d, s) = clear_dir(&path, min_age);
+            freed += f;
+            deleted += d;
+            skipped += s;
+            let _ = fs::remove_dir(&path); // only succeeds when now empty
+        } else if let Ok(m) = e.metadata() {
+            if !old_enough(&m, min_age) {
+                continue;
+            }
+            let len = m.len();
+            let mut ok = fs::remove_file(&path).is_ok();
+            if !ok && m.permissions().readonly() {
+                let mut perm = m.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                perm.set_readonly(false);
+                let _ = fs::set_permissions(&path, perm);
+                ok = fs::remove_file(&path).is_ok();
+            }
+            if ok {
+                freed += len;
+                deleted += 1;
+            } else {
+                skipped += 1;
+            }
+        }
+    }
+    (freed, deleted, skipped)
+}
+
+/// Make a string safe to use as a folder name.
+pub fn safe_name(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
+        .collect()
+}
+
+/// Expand %VAR% references using the process environment. Unknown variables are left as-is.
+pub fn expand_env(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('%') {
+            let name = &after[..end];
+            match std::env::var(name) {
+                Ok(v) if !name.is_empty() => out.push_str(&v),
+                _ => {
+                    out.push('%');
+                    out.push_str(name);
+                    out.push('%');
+                }
+            }
+            rest = &after[end + 1..];
+        } else {
+            out.push('%');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Open a folder in Explorer.
+pub fn open_folder(p: &Path) {
+    let _ = Command::new("explorer.exe").arg(p).env_remove(WEBVIEW_ENV).creation_flags(0).spawn();
+}
+
+// ------------------------------------------------------------------ the user's temp folder
+
+/// The temp folder Windows gives this process (GetTempPath2W where the system has it,
+/// otherwise GetTempPathW, otherwise %TEMP%).
+fn temp_path_raw() -> PathBuf {
+    use windows::Win32::Storage::FileSystem::GetTempPathW;
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::core::{s, w};
+    type TempPath2 = unsafe extern "system" fn(u32, *mut u16) -> u32;
+    let mut buf = vec![0u16; 1024];
+    let n = unsafe {
+        // looked up at run time: older Windows 10 builds do not have GetTempPath2W, and a
+        // static import would stop the whole app from starting there
+        let f2: Option<TempPath2> = GetModuleHandleW(w!("kernel32.dll"))
+            .ok()
+            .and_then(|k| GetProcAddress(k, s!("GetTempPath2W")))
+            .map(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, TempPath2>(f));
+        match f2 {
+            Some(f) => f(buf.len() as u32, buf.as_mut_ptr()),
+            None => GetTempPathW(Some(&mut buf)),
+        }
+    };
+    if n > 0 && (n as usize) < buf.len() {
+        return PathBuf::from(String::from_utf16_lossy(&buf[..n as usize]));
+    }
+    PathBuf::from(env("TEMP"))
+}
+
+fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    unsafe {
+        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.filter(|s| !s.is_empty()).map(PathBuf::from)
+    }
+}
+
+/// Folders a temp folder must never be (nor be a parent of).
+fn protected_folders() -> Vec<PathBuf> {
+    use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads};
+    let mut v: Vec<PathBuf> = ["USERPROFILE", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData", "APPDATA", "LOCALAPPDATA"]
+        .iter()
+        .map(|k| env(k))
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    v.push(PathBuf::from(windir()));
+    for id in [&FOLDERID_Desktop, &FOLDERID_Documents, &FOLDERID_Downloads] {
+        v.extend(known_folder(id));
+    }
+    // also the real location behind links and short (8.3) names
+    let real: Vec<PathBuf> = v.iter().filter_map(|p| fs::canonicalize(p).ok()).collect();
+    v.extend(real);
+    v
+}
+
+/// Lower-case, backslashes, no trailing backslash, no \\?\ prefix: for comparing folders.
+fn norm_path(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy().replace('/', "\\").to_lowercase();
+    // \\?\C:\... (what canonicalize returns) -> C:\...
+    let s = if s.starts_with("\\\\?\\") && s.as_bytes().get(5) == Some(&b':') { s[4..].to_string() } else { s };
+    PathBuf::from(s.trim_end_matches('\\'))
+}
+
+/// Why `p` must not be cleaned as a temp folder, or None when it looks like a real temp folder.
+fn temp_dir_problem(p: &Path, protected: &[PathBuf]) -> Option<String> {
+    let shown = p.display().to_string();
+    if shown.trim().is_empty() {
+        return Some("找不到临时文件夹的位置，为安全起见不清理".into());
+    }
+    if !p.is_absolute() {
+        return Some(format!("临时文件夹（TEMP）被设成了相对路径“{shown}”，为安全起见不清理"));
+    }
+    let n = norm_path(p);
+    if !n.components().any(|c| matches!(c, std::path::Component::Normal(_))) {
+        return Some(format!("临时文件夹（TEMP）指向整个磁盘“{shown}”，为安全起见不清理"));
+    }
+    if protected.iter().any(|f| norm_path(f).starts_with(&n)) {
+        return Some(format!("临时文件夹（TEMP）指向“{shown}”，这是系统或个人文件夹，为安全起见不清理"));
+    }
+    let last = n.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    if last != "temp" && last != "tmp" {
+        return Some(format!("临时文件夹（TEMP）指向“{shown}”，不像专门的临时文件夹（名字不是 Temp），为安全起见不清理"));
+    }
+    None
+}
+
+/// The user's temp folder, checked so a strange TEMP setting (a drive root, the user profile,
+/// Windows, Program Files, Desktop / Documents / Downloads, ...) can never be emptied.
+/// Err = the reason it is refused, ready to show.
+pub fn user_temp_dir() -> Result<PathBuf, String> {
+    let p = temp_path_raw();
+    let protected = protected_folders();
+    if let Some(why) = temp_dir_problem(&p, &protected) {
+        return Err(why);
+    }
+    // check where it really points too (a Temp folder that is a link to D:\, a short 8.3 name, ...)
+    if let Ok(real) = fs::canonicalize(&p) {
+        if let Some(why) = temp_dir_problem(&real, &protected) {
+            return Err(why);
+        }
+    }
+    Ok(p)
+}
+
+// ------------------------------------------------------------------ streaming output
+
+fn detect_utf16(all: &[u8]) -> Option<(bool, usize)> {
+    if all.len() < 2 {
+        return None;
+    }
+    if all[0] == 0xFF && all[1] == 0xFE {
+        return Some((true, 2));
+    }
+    Some((all[1] == 0 && all[0] != 0, 0))
+}
+
+fn decode_line(bytes: &[u8], utf16: bool) -> String {
+    if utf16 {
+        let w: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        String::from_utf16_lossy(&w)
+    } else {
+        decode(bytes)
+    }
+}
+
+/// Split newly arrived output into lines (on \r or \n, so progress bars that redraw with \r
+/// come through too) and hand each non-empty one to `on_line`.
+fn emit_lines(all: &[u8], pos: &mut usize, mode: &mut Option<bool>, last: bool, on_line: &mut dyn FnMut(&str)) {
+    if mode.is_none() {
+        match detect_utf16(all) {
+            Some((u, skip)) => {
+                *mode = Some(u);
+                *pos = skip;
+            }
+            None if last => *mode = Some(false),
+            None => return,
+        }
+    }
+    let utf16 = mode.unwrap_or(false);
+    let step = if utf16 { 2 } else { 1 };
+    let mut start = *pos;
+    let mut i = *pos;
+    while i + step <= all.len() {
+        let b = all[i];
+        let term = (b == b'\r' || b == b'\n') && (!utf16 || all[i + 1] == 0);
+        if term {
+            let line = decode_line(&all[start..i], utf16);
+            let t = line.trim();
+            if !t.is_empty() {
+                on_line(t);
+            }
+            start = i + step;
+        }
+        i += step;
+    }
+    if last && start < all.len() {
+        let line = decode_line(&all[start..], utf16);
+        let t = line.trim();
+        if !t.is_empty() {
+            on_line(t);
+        }
+        start = all.len();
+    }
+    *pos = start;
+}
+
+/// Like `run_cmd`, but every output line is passed to `on_line` while the program runs.
+/// Handles UTF-16 output (sfc.exe writes UTF-16 when its output is redirected).
+pub fn run_stream(mut cmd: Command, timeout: Duration, mut on_line: impl FnMut(&str)) -> Result<CmdOut, String> {
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env_remove(WEBVIEW_ENV)
+        .creation_flags(CREATE_NO_WINDOW);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("无法启动 {:?}：{e}", cmd.get_program()))?;
+    let (tx, rx) = channel::<Vec<u8>>();
+    // stdout comes through the channel; its shared buffer is not needed
+    let (_, t1) = read_pipe(child.stdout.take().unwrap(), Some(tx));
+    let (err_buf, t2) = read_pipe(child.stderr.take().unwrap(), None);
+    let start = Instant::now();
+    let mut all: Vec<u8> = Vec::new();
+    let mut pos = 0usize;
+    let mut mode: Option<bool> = None;
+    let mut timed_out = false;
+    let mut status = None;
+    let mut exited: Option<Instant> = None;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(chunk) => {
+                all.extend_from_slice(&chunk);
+                emit_lines(&all, &mut pos, &mut mode, false, &mut on_line);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        if exited.is_none() {
+            match child.try_wait() {
+                Ok(Some(s)) => {
+                    status = Some(s);
+                    exited = Some(Instant::now());
+                }
+                Ok(None) => {}
+                Err(_) => exited = Some(Instant::now()),
+            }
+        }
+        // the program has ended but the pipe stays open (a grandchild inherited it): stop waiting
+        if exited.is_some_and(|t| t.elapsed() > READER_GRACE) {
+            break;
+        }
+        if start.elapsed() > timeout {
+            let _ = child.kill();
+            timed_out = true;
+            break;
+        }
+    }
+    // whatever already arrived
+    while let Ok(chunk) = rx.try_recv() {
+        all.extend_from_slice(&chunk);
+    }
+    emit_lines(&all, &mut pos, &mut mode, true, &mut on_line);
+    if exited.is_none() {
+        status = loop {
+            match child.try_wait() {
+                Ok(Some(s)) => break Some(s),
+                Ok(None) => {
+                    if start.elapsed() > timeout + Duration::from_secs(15) {
+                        let _ = child.kill();
+                        timed_out = true;
+                        break child.wait().ok();
+                    }
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                Err(_) => break None,
+            }
+        };
+    }
+    drop(rx);
+    // the grace period counts from the moment the program ended (part of it may be used up above)
+    let grace = exited.map(|t| READER_GRACE.saturating_sub(t.elapsed())).unwrap_or(READER_GRACE);
+    wait_readers(vec![t1, t2], grace);
+    let err = take_buf(&err_buf);
+    let utf16 = mode.unwrap_or(false);
+    let skip = if utf16 && all.starts_with(&[0xFF, 0xFE]) { 2 } else { 0 };
+    Ok(CmdOut {
+        code: status.and_then(|s| s.code()),
+        stdout: decode_line(&all[skip.min(all.len())..], utf16),
+        stderr: decode(&err),
+        timed_out,
+    })
+}
+
+/// The last percentage number in a line ("[====  45.3% ]" or "Verification 45% complete").
+pub fn percent_in(line: &str) -> Option<f64> {
+    let p = line.rfind('%')?;
+    let head = &line[..p];
+    let start = head
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_ascii_digit() || *c == '.')
+        .last()
+        .map(|(i, _)| i)?;
+    head[start..].trim_matches('.').parse::<f64>().ok().filter(|v| (0.0..=100.0).contains(v))
+}
+
+/// Keeps the PC from going to sleep while a long job runs (the screen may still turn off).
+pub struct KeepAwake;
+
+impl KeepAwake {
+    pub fn new() -> Self {
+        use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED};
+        unsafe {
+            SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+        }
+        KeepAwake
+    }
+}
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS};
+        unsafe {
+            SetThreadExecutionState(ES_CONTINUOUS);
+        }
+    }
+}
+
+/// Free space on a drive such as "C:".
+pub fn free_space(drive: &str) -> Option<(u64, u64)> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let root = HSTRING::from(format!("{}\\", drive.trim_end_matches('\\')));
+    let (mut free, mut total) = (0u64, 0u64);
+    unsafe { GetDiskFreeSpaceExW(&root, Some(&mut free), Some(&mut total), None).ok()? };
+    Some((free, total))
+}
+
+/// The machine's real CPU architecture (AMD64 / ARM64 / x86), even for an emulated process.
+pub fn native_arch() -> String {
+    winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
+        .and_then(|k| k.get_value::<String, _>("PROCESSOR_ARCHITECTURE"))
+        .unwrap_or_else(|_| "AMD64".into())
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+
+    #[test]
+    fn copy_tree_keeps_existing_files() {
+        let root = std::env::temp_dir().join(format!("rigwise-copytest-{}", std::process::id()));
+        let (a, b) = (root.join("old"), root.join("new"));
+        fs::create_dir_all(a.join("backups").join("x")).unwrap();
+        fs::write(a.join("backups").join("x").join("1.reg"), "old").unwrap();
+        fs::write(a.join("settings.json"), "old").unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(b.join("settings.json"), "new").unwrap();
+        let (mut c, mut f) = (0, 0);
+        copy_tree(&a.join("backups"), &b.join("backups"), &mut c, &mut f);
+        copy_tree(&a.join("settings.json"), &b.join("settings.json"), &mut c, &mut f);
+        assert_eq!((c, f), (1, 0));
+        assert_eq!(fs::read_to_string(b.join("backups").join("x").join("1.reg")).unwrap(), "old");
+        assert_eq!(fs::read_to_string(b.join("settings.json")).unwrap(), "new");
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn percents() {
+        assert_eq!(percent_in("[=====                      10.0%                          ]"), Some(10.0));
+        assert_eq!(percent_in("Verification 45% complete."), Some(45.0));
+        assert_eq!(percent_in("验证 7% 已完成。"), Some(7.0));
+        assert_eq!(percent_in("no number here"), None);
+    }
+    #[test]
+    fn utf16_lines() {
+        let s = "\r\nBeginning\r\nVerification 5% complete.\rVerification 9% complete.";
+        let bytes: Vec<u8> = s.encode_utf16().flat_map(|w| w.to_le_bytes()).collect();
+        let mut got = Vec::new();
+        let (mut pos, mut mode) = (0usize, None);
+        emit_lines(&bytes, &mut pos, &mut mode, true, &mut |l| got.push(l.to_string()));
+        assert_eq!(got, vec!["Beginning", "Verification 5% complete.", "Verification 9% complete."]);
+        let mut got2 = Vec::new();
+        let (mut pos, mut mode) = (0usize, None);
+        emit_lines(b"a\r\nb\rc", &mut pos, &mut mode, true, &mut |l| got2.push(l.to_string()));
+        assert_eq!(got2, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn temp_folder_checks() {
+        let prot = vec![
+            PathBuf::from(r"C:\Users\alice"),
+            PathBuf::from(r"C:\Windows"),
+            PathBuf::from(r"C:\Program Files"),
+            PathBuf::from(r"D:\Docs\Desktop"),
+        ];
+        let bad = |p: &str| temp_dir_problem(Path::new(p), &prot).is_some();
+        assert!(!bad(r"C:\Users\alice\AppData\Local\Temp\"));
+        assert!(!bad(r"C:\Users\alice\AppData\Local\Temp"));
+        assert!(!bad(r"\\?\C:\Users\alice\AppData\Local\Temp"));
+        assert!(!bad(r"D:\TMP"));
+        assert!(bad("")); // not set
+        assert!(bad("Temp")); // relative
+        assert!(bad(r"C:Temp")); // relative to the current folder of C:
+        assert!(bad(r"D:\")); // a whole drive
+        assert!(bad(r"\\?\D:\"));
+        assert!(bad(r"C:\Users\alice")); // the user profile
+        assert!(bad(r"c:\users\KAI\")); // case and trailing backslash do not matter
+        assert!(bad(r"C:\Windows"));
+        assert!(bad(r"C:\Program Files"));
+        assert!(bad(r"D:\Docs")); // a parent of Desktop
+        assert!(bad(r"D:\Stuff")); // not called Temp / Tmp
+        assert!(bad(r"C:\Users\alice\Downloads"));
+    }
+
+    #[test]
+    fn reader_threads_do_not_hang() {
+        // cmd exits at once, but the ping it started keeps the output pipe open for ~10 s
+        let t = Instant::now();
+        let o = run("cmd.exe", &["/c", "start", "/b", "ping", "-n", "11", "127.0.0.1"], Duration::from_secs(60)).unwrap();
+        assert!(!o.timed_out);
+        assert!(t.elapsed() < Duration::from_secs(6), "took {:?}", t.elapsed());
+        let t = Instant::now();
+        let mut cmd = Command::new("cmd.exe");
+        cmd.args(["/c", "start", "/b", "ping", "-n", "11", "127.0.0.1"]);
+        let o = run_stream(cmd, Duration::from_secs(60), |_| {}).unwrap();
+        assert!(!o.timed_out);
+        assert!(t.elapsed() < Duration::from_secs(6), "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn children_do_not_get_webview_folder() {
+        // SAFETY: Windows environment calls are thread-safe; no other test reads this variable.
+        unsafe { std::env::set_var(WEBVIEW_ENV, r"C:\ku-test-webview") };
+        let o = run("cmd.exe", &["/c", "echo", "[%WEBVIEW2_USER_DATA_FOLDER%]"], Duration::from_secs(30)).unwrap();
+        let mut cmd = Command::new("cmd.exe");
+        cmd.args(["/c", "echo", "[%WEBVIEW2_USER_DATA_FOLDER%]"]);
+        let o2 = run_stream(cmd, Duration::from_secs(30), |_| {}).unwrap();
+        unsafe { std::env::remove_var(WEBVIEW_ENV) };
+        assert!(!o.stdout.contains("ku-test-webview"), "{}", o.stdout);
+        assert!(!o2.stdout.contains("ku-test-webview"), "{}", o2.stdout);
+    }
+
+    #[test]
+    fn file_age_uses_newest_time() {
+        // a file just written is never old, whatever its modified time says
+        let p = std::env::temp_dir().join(format!("ku_age_{}.txt", std::process::id()));
+        fs::write(&p, b"x").unwrap();
+        let f = fs::File::options().write(true).open(&p).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(10 * 86400)).unwrap();
+        drop(f);
+        let m = fs::metadata(&p).unwrap();
+        let _ = fs::remove_file(&p);
+        assert!(m.modified().unwrap() < SystemTime::now() - Duration::from_secs(86400));
+        assert!(!old_enough(&m, Duration::from_secs(3600)));
+        assert!(old_enough(&m, Duration::ZERO));
+    }
+}

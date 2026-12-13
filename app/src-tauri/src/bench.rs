@@ -1,0 +1,685 @@
+//! Benchmarks with our own engines: disk (sequential / random × queue depth, unbuffered overlapped I/O),
+//! memory bandwidth and latency, CPU single / multi-thread score. Read-only for the system: the disk test
+//! only touches its own temporary file and deletes it afterwards.
+
+use serde::Serialize;
+use std::alloc::{Layout, alloc, dealloc};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Barrier};
+use std::time::{Duration, Instant};
+
+use crate::progress::Reporter;
+use crate::util;
+
+pub static CANCEL: AtomicBool = AtomicBool::new(false);
+
+fn cancelled() -> bool {
+    CANCEL.load(Ordering::Relaxed)
+}
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        // xorshift64*
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+}
+
+struct Aligned {
+    p: *mut u8,
+    layout: Layout,
+}
+impl Aligned {
+    fn new(size: usize) -> Option<Aligned> {
+        let layout = Layout::from_size_align(size, 4096).ok()?;
+        let p = unsafe { alloc(layout) };
+        (!p.is_null()).then_some(Aligned { p, layout })
+    }
+    fn slice(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.p, self.layout.size()) }
+    }
+}
+impl Drop for Aligned {
+    fn drop(&mut self) {
+        unsafe { dealloc(self.p, self.layout) }
+    }
+}
+
+// ------------------------------------------------------------------ disk
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct DiskRow {
+    pub test: String,
+    pub label: String,
+    pub read_mbs: f64,
+    pub write_mbs: f64,
+    pub read_iops: f64,
+    pub write_iops: f64,
+    /// average latency, microseconds
+    pub read_lat: f64,
+    pub write_lat: f64,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct DiskBench {
+    pub drive: String,
+    pub size_mb: u64,
+    pub rows: Vec<DiskRow>,
+    pub cancelled: bool,
+}
+
+const TESTS: [(&str, &str, usize, usize, bool); 4] = [
+    ("SEQ1M Q8T1", "顺序读写 · 1 MB 块 · 8 队列（大文件拷贝）", 1 << 20, 8, false),
+    ("SEQ1M Q1T1", "顺序读写 · 1 MB 块 · 1 队列", 1 << 20, 1, false),
+    ("RND4K Q32T1", "随机读写 · 4 KB 块 · 32 队列（多任务）", 4096, 32, true),
+    ("RND4K Q1T1", "随机读写 · 4 KB 块 · 1 队列（开软件、开机）", 4096, 1, true),
+];
+
+struct H(windows::Win32::Foundation::HANDLE);
+impl Drop for H {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+fn open(path: &Path, overlapped: bool, create: bool) -> Result<H, String> {
+    use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+    use windows::Win32::Storage::FileSystem::{CREATE_ALWAYS, CreateFileW, FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, OPEN_EXISTING};
+    let mut flags = FILE_FLAG_NO_BUFFERING.0;
+    if overlapped {
+        flags |= FILE_FLAG_OVERLAPPED.0;
+    }
+    unsafe {
+        CreateFileW(
+            &windows::core::HSTRING::from(path.as_os_str()),
+            GENERIC_READ.0 | GENERIC_WRITE.0,
+            FILE_SHARE_READ,
+            None,
+            if create { CREATE_ALWAYS } else { OPEN_EXISTING },
+            FILE_FLAGS_AND_ATTRIBUTES(flags),
+            None,
+        )
+    }
+    .map(H)
+    .map_err(|e| format!("打开测试文件失败：{e}"))
+}
+
+#[repr(C)]
+struct Slot {
+    ov: windows::Win32::System::IO::OVERLAPPED,
+    sent: Option<Instant>,
+}
+
+/// One timed run: returns (bytes, operations, seconds, summed latency in µs).
+fn run_io(path: &Path, write: bool, block: usize, qd: usize, random: bool, size: u64, dur: Duration) -> Result<(u64, u64, f64, f64), String> {
+    use windows::Win32::Foundation::ERROR_IO_PENDING;
+    use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
+    use windows::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED};
+    let f = open(path, true, false)?;
+    let port = H(unsafe { CreateIoCompletionPort(f.0, None, 0, 1) }.map_err(|e| e.to_string())?);
+    let mut bufs: Vec<Aligned> = (0..qd).map(|_| Aligned::new(block)).collect::<Option<_>>().ok_or("内存不足")?;
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ block as u64);
+    for b in bufs.iter_mut() {
+        for c in b.slice().chunks_mut(8) {
+            c.copy_from_slice(&rng.next().to_le_bytes()[..c.len()]);
+        }
+    }
+    let mut slots: Vec<Slot> = (0..qd).map(|_| Slot { ov: OVERLAPPED::default(), sent: None }).collect();
+    let base = slots.as_mut_ptr() as usize;
+    let blocks = (size / block as u64).max(1);
+    let mut seq = 0u64;
+    let mut next_off = |rng: &mut Rng| -> u64 {
+        if random {
+            (rng.next() % blocks) * block as u64
+        } else {
+            let o = seq * block as u64;
+            seq = (seq + 1) % blocks;
+            o
+        }
+    };
+    let submit = |i: usize, off: u64, slots: &mut Vec<Slot>, bufs: &mut Vec<Aligned>| -> Result<(), String> {
+        let s = &mut slots[i];
+        s.ov = OVERLAPPED::default();
+        s.ov.Anonymous.Anonymous.Offset = off as u32;
+        s.ov.Anonymous.Anonymous.OffsetHigh = (off >> 32) as u32;
+        s.sent = Some(Instant::now());
+        let ovp: *mut OVERLAPPED = &mut s.ov;
+        let r = unsafe {
+            if write {
+                WriteFile(f.0, Some(bufs[i].slice()), None, Some(ovp))
+            } else {
+                ReadFile(f.0, Some(bufs[i].slice()), None, Some(ovp))
+            }
+        };
+        match r {
+            Ok(()) => Ok(()),
+            Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => Ok(()),
+            Err(e) => Err(format!("读写失败：{e}")),
+        }
+    };
+    let start = Instant::now();
+    let cap = size.saturating_mul(16).max(1 << 30);
+    let mut outstanding = 0usize;
+    let mut err = None;
+    for i in 0..qd {
+        let off = next_off(&mut rng);
+        if let Err(e) = submit(i, off, &mut slots, &mut bufs) {
+            err = Some(e);
+            break;
+        }
+        outstanding += 1;
+    }
+    let (mut bytes, mut ops, mut lat) = (0u64, 0u64, 0f64);
+    let mut last = start;
+    while outstanding > 0 {
+        let (mut n, mut key, mut ovp) = (0u32, 0usize, std::ptr::null_mut::<OVERLAPPED>());
+        let r = unsafe { GetQueuedCompletionStatus(port.0, &mut n, &mut key, &mut ovp, 15_000) };
+        if ovp.is_null() {
+            // Requests are still in flight: the kernel will write into `slots` and `bufs` when they finish,
+            // so cancel them and wait; if the drive still doesn't answer, leak the memory instead of freeing it.
+            let _ = unsafe { windows::Win32::System::IO::CancelIoEx(f.0, None) };
+            let mut left = outstanding;
+            while left > 0 {
+                let (mut n2, mut k2, mut o2) = (0u32, 0usize, std::ptr::null_mut::<OVERLAPPED>());
+                let _ = unsafe { GetQueuedCompletionStatus(port.0, &mut n2, &mut k2, &mut o2, 30_000) };
+                if o2.is_null() {
+                    break;
+                }
+                left -= 1;
+            }
+            if left > 0 {
+                std::mem::forget(slots);
+                std::mem::forget(bufs);
+                std::mem::forget(port);
+                std::mem::forget(f);
+            }
+            return Err("硬盘 15 秒没有响应，测试中止".into());
+        }
+        outstanding -= 1;
+        let i = (ovp as usize - base) / std::mem::size_of::<Slot>();
+        if r.is_err() {
+            err.get_or_insert_with(|| "读写出错，测试中止".into());
+            continue;
+        }
+        let now = Instant::now();
+        last = now;
+        bytes += n as u64;
+        ops += 1;
+        if let Some(t) = slots[i].sent {
+            lat += now.duration_since(t).as_secs_f64() * 1e6;
+        }
+        if err.is_none() && now.duration_since(start) < dur && bytes < cap && !cancelled() {
+            let off = next_off(&mut rng);
+            match submit(i, off, &mut slots, &mut bufs) {
+                Ok(()) => outstanding += 1,
+                Err(e) => err = Some(e),
+            }
+        }
+    }
+    if let Some(e) = err {
+        return Err(e);
+    }
+    Ok((bytes, ops, last.duration_since(start).as_secs_f64(), lat))
+}
+
+const BENCH_DIR: &str = "RigWiseBench";
+const OLD_BENCH_DIR: &str = "KaiUpdaterBench"; // the folder name before 0.6
+
+fn bench_dir(drive: &str) -> PathBuf {
+    let d = drive.trim_end_matches(['\\', '/']).to_uppercase();
+    // %TEMP% only when it really is on the drive being tested (it may have been moved to another drive)
+    let tmp = std::env::temp_dir();
+    if tmp.to_string_lossy().to_uppercase().starts_with(&format!("{d}\\")) {
+        tmp.join(BENCH_DIR)
+    } else {
+        PathBuf::from(format!("{d}\\{BENCH_DIR}"))
+    }
+}
+
+/// Remove test files a benchmark could not clean up (the window was closed mid-test).
+pub fn sweep_leftovers(drives: &[String]) {
+    let mut dirs = Vec::new();
+    for name in [BENCH_DIR, OLD_BENCH_DIR] {
+        dirs.push(std::env::temp_dir().join(name));
+        dirs.extend(drives.iter().map(|d| PathBuf::from(format!("{}\\{name}", d.trim_end_matches(['\\', '/'])))));
+    }
+    for d in dirs {
+        let f = d.join("test.bin");
+        if f.is_file() {
+            let _ = std::fs::remove_file(&f);
+            let _ = std::fs::remove_dir(&d);
+        }
+    }
+}
+
+pub fn disk(drive: &str, size_mb: u64, secs: u64, rep: &Reporter) -> Result<DiskBench, String> {
+    CANCEL.store(false, Ordering::Relaxed);
+    let size = size_mb.clamp(64, 16384) * 1048576;
+    let (free, _) = util::free_space(drive).ok_or("读不到这个盘的剩余空间")?;
+    if free < size + 512 * 1048576 {
+        return Err(format!("{drive} 剩余空间不够（需要 {}）", util::fmt_size(size + 512 * 1048576)));
+    }
+    let dir = bench_dir(drive);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("没法在 {drive} 上建测试文件夹：{e}"))?;
+    let path = dir.join("test.bin");
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            if let Some(p) = self.0.parent() {
+                let _ = std::fs::remove_dir(p);
+            }
+        }
+    }
+    let _cleanup = Cleanup(path.clone());
+    // write the test file once (random data, so compressing controllers can't cheat)
+    {
+        use windows::Win32::Storage::FileSystem::WriteFile;
+        let f = open(&path, false, true)?;
+        let mut b = Aligned::new(1 << 20).ok_or("内存不足")?;
+        let mut rng = Rng(42);
+        for c in b.slice().chunks_mut(8) {
+            c.copy_from_slice(&rng.next().to_le_bytes());
+        }
+        let n = size >> 20;
+        for i in 0..n {
+            if cancelled() {
+                return Ok(DiskBench { drive: drive.into(), size_mb, cancelled: true, ..Default::default() });
+            }
+            if i % 64 == 0 {
+                rep.progress("disk", "run", &format!("正在准备 {} 的测试文件…", util::fmt_size(size)), Some(i as f64 / n as f64 * 5.0));
+            }
+            unsafe { WriteFile(f.0, Some(b.slice()), None, None) }.map_err(|e| format!("写测试文件失败：{e}"))?;
+        }
+    }
+    let mut out = DiskBench { drive: drive.into(), size_mb, ..Default::default() };
+    let steps = (TESTS.len() * 2) as f64;
+    let dur = Duration::from_secs(secs.clamp(2, 30));
+    for (ti, (name, label, block, qd, random)) in TESTS.iter().enumerate() {
+        let mut row = DiskRow { test: name.to_string(), label: label.to_string(), ..Default::default() };
+        for (pi, write) in [false, true].into_iter().enumerate() {
+            if cancelled() {
+                out.cancelled = true;
+                return Ok(out);
+            }
+            let done = (ti * 2 + pi) as f64;
+            rep.progress(
+                "disk",
+                "run",
+                &format!("{}：{}测试（{}/{}）", name, if write { "写入" } else { "读取" }, ti * 2 + pi + 1, TESTS.len() * 2),
+                Some(5.0 + done / steps * 95.0),
+            );
+            std::thread::sleep(Duration::from_millis(800));
+            let (bytes, ops, s, lat) = run_io(&path, write, *block, *qd, *random, size, dur)?;
+            let mbs = if s > 0.0 { bytes as f64 / s / 1e6 } else { 0.0 };
+            let iops = if s > 0.0 { ops as f64 / s } else { 0.0 };
+            let l = if ops > 0 { lat / ops as f64 } else { 0.0 };
+            if write {
+                (row.write_mbs, row.write_iops, row.write_lat) = (mbs, iops, l);
+            } else {
+                (row.read_mbs, row.read_iops, row.read_lat) = (mbs, iops, l);
+            }
+        }
+        out.rows.push(row);
+    }
+    rep.progress("disk", "done", "硬盘测试完成", Some(100.0));
+    Ok(out)
+}
+
+// ------------------------------------------------------------------ memory
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct MemBench {
+    /// GB/s (10^9 bytes)
+    pub read: f64,
+    pub write: f64,
+    pub copy: f64,
+    pub latency_ns: f64,
+    pub threads: usize,
+    pub cancelled: bool,
+}
+
+#[inline(always)]
+fn sum_body(s: &[u64]) -> u64 {
+    let mut a = [0u64; 8];
+    for c in s.chunks_exact(8) {
+        for k in 0..8 {
+            a[k] = a[k].wrapping_add(c[k]);
+        }
+    }
+    a.iter().fold(0, |x, y| x.wrapping_add(*y))
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn sum_avx2(s: &[u64]) -> u64 {
+    sum_body(s)
+}
+
+fn sum(s: &[u64]) -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") {
+        return unsafe { sum_avx2(s) };
+    }
+    sum_body(s)
+}
+
+/// Write with non-temporal (streaming) stores, the usual way to measure write bandwidth: the data goes
+/// straight to memory instead of first reading every cache line in.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn fill_nt(s: &mut [u64], v: u64) {
+    use std::arch::x86_64::*;
+    unsafe {
+        let x = _mm256_set1_epi64x(v as i64);
+        let p = s.as_mut_ptr();
+        let mut i = 0;
+        while i < s.len() && (p.add(i) as usize) % 32 != 0 {
+            *p.add(i) = v;
+            i += 1;
+        }
+        while i + 4 <= s.len() {
+            _mm256_stream_si256(p.add(i) as *mut __m256i, x);
+            i += 4;
+        }
+        while i < s.len() {
+            *p.add(i) = v;
+            i += 1;
+        }
+        _mm_sfence();
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn copy_nt(src: &[u64], dst: &mut [u64]) {
+    use std::arch::x86_64::*;
+    unsafe {
+        let n = src.len().min(dst.len());
+        let (s, d) = (src.as_ptr(), dst.as_mut_ptr());
+        let mut i = 0;
+        while i < n && (d.add(i) as usize) % 32 != 0 {
+            *d.add(i) = *s.add(i);
+            i += 1;
+        }
+        while i + 4 <= n {
+            let x = _mm256_loadu_si256(s.add(i) as *const __m256i);
+            _mm256_stream_si256(d.add(i) as *mut __m256i, x);
+            i += 4;
+        }
+        while i < n {
+            *d.add(i) = *s.add(i);
+            i += 1;
+        }
+        _mm_sfence();
+    }
+}
+
+fn fill(b: &mut [u64], v: u64) {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") {
+        return unsafe { fill_nt(b, v) };
+    }
+    b.fill(v);
+}
+
+fn copy(src: &[u64], dst: &mut [u64]) {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") {
+        return unsafe { copy_nt(src, dst) };
+    }
+    let n = src.len().min(dst.len());
+    dst[..n].copy_from_slice(&src[..n]);
+}
+
+/// All threads run `work` on their own buffer for `dur`; returns total bytes / second.
+fn mem_pass(bufs: &mut [Vec<u64>], dur: Duration, kind: u8) -> f64 {
+    let n = bufs.len();
+    let barrier = Arc::new(Barrier::new(n));
+    let total = Arc::new(AtomicU64::new(0));
+    let secs: Vec<f64> = std::thread::scope(|sc| {
+        let hs: Vec<_> = bufs
+            .iter_mut()
+            .map(|b| {
+                let (barrier, total) = (barrier.clone(), total.clone());
+                sc.spawn(move || {
+                    barrier.wait();
+                    let t = Instant::now();
+                    let mut bytes = 0u64;
+                    let len = b.len();
+                    while t.elapsed() < dur {
+                        match kind {
+                            0 => {
+                                std::hint::black_box(sum(b));
+                                bytes += len as u64 * 8;
+                            }
+                            1 => {
+                                fill(b, bytes);
+                                std::hint::black_box(&b);
+                                bytes += len as u64 * 8;
+                            }
+                            _ => {
+                                let (x, y) = b.split_at_mut(len / 2);
+                                copy(x, y);
+                                std::hint::black_box(&y);
+                                bytes += (len / 2) as u64 * 8;
+                            }
+                        }
+                    }
+                    total.fetch_add(bytes, Ordering::Relaxed);
+                    t.elapsed().as_secs_f64()
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap_or(1.0)).collect()
+    });
+    let s = secs.iter().cloned().fold(0.0, f64::max);
+    if s > 0.0 { total.load(Ordering::Relaxed) as f64 / s / 1e9 } else { 0.0 }
+}
+
+pub fn memory(rep: &Reporter) -> MemBench {
+    CANCEL.store(false, Ordering::Relaxed);
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    // 1 GB in total (well past any CPU cache), split across threads
+    let per = (1usize << 30) / threads / 8;
+    rep.progress("mem", "run", "正在准备测试内存…", Some(2.0));
+    // try_reserve: report "not enough memory" instead of aborting the whole app
+    let alloc = move |i: usize| -> Vec<u64> {
+        let mut v = Vec::new();
+        if v.try_reserve_exact(per).is_ok() {
+            v.resize(per, i as u64);
+        }
+        v
+    };
+    let mut bufs: Vec<Vec<u64>> = std::thread::scope(|sc| {
+        (0..threads).map(|i| sc.spawn(move || alloc(i))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap_or_default()).collect()
+    });
+    if bufs.iter().any(|b| b.len() < per) {
+        rep.progress("mem", "done", "可用内存不够，内存跑分没有进行", Some(100.0));
+        return out_of_memory(threads);
+    }
+    let mut out = MemBench { threads, ..Default::default() };
+    let dur = Duration::from_millis(2500);
+    for (k, label, pct) in [(0u8, "读取带宽", 10.0), (1, "写入带宽", 35.0), (2, "复制带宽", 60.0)] {
+        if cancelled() {
+            out.cancelled = true;
+            return out;
+        }
+        rep.progress("mem", "run", &format!("正在测{label}（{threads} 个线程同时跑）…"), Some(pct));
+        let v = mem_pass(&mut bufs, dur, k);
+        match k {
+            0 => out.read = v,
+            1 => out.write = v,
+            _ => out.copy = v,
+        }
+    }
+    drop(bufs);
+    rep.progress("mem", "run", "正在测访问延迟（随机跳着读 256 MB）…", Some(85.0));
+    out.latency_ns = latency();
+    rep.progress("mem", "done", "内存测试完成", Some(100.0));
+    out
+}
+
+fn out_of_memory(threads: usize) -> MemBench {
+    MemBench { threads, cancelled: true, ..Default::default() }
+}
+
+/// Random pointer chasing over 256 MB: every read depends on the previous one and misses the caches.
+fn latency() -> f64 {
+    const NODES: usize = 256 * 1024 * 1024 / 64;
+    let stride = 8; // u64 slots per 64-byte line
+    let mut buf: Vec<u64> = Vec::new();
+    if buf.try_reserve_exact(NODES * stride).is_err() {
+        return 0.0;
+    }
+    buf.resize(NODES * stride, 0);
+    // Sattolo's shuffle: one single cycle through all nodes
+    let mut order: Vec<u32> = (0..NODES as u32).collect();
+    let mut rng = Rng(0xDEAD_BEEF_1234_5678);
+    for i in (1..NODES).rev() {
+        let j = (rng.next() % i as u64) as usize;
+        order.swap(i, j);
+    }
+    for i in 0..NODES {
+        let from = order[i] as usize;
+        let to = order[(i + 1) % NODES] as usize;
+        buf[from * stride] = (to * stride) as u64;
+    }
+    drop(order);
+    let p = buf.as_ptr();
+    let chase = |n: usize| -> u64 {
+        let mut i = 0u64;
+        for _ in 0..n {
+            i = unsafe { *p.add(i as usize) };
+        }
+        i
+    };
+    std::hint::black_box(chase(2_000_000));
+    let n = 20_000_000;
+    let t = Instant::now();
+    std::hint::black_box(chase(n));
+    t.elapsed().as_secs_f64() * 1e9 / n as f64
+}
+
+// ------------------------------------------------------------------ CPU
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct CpuBench {
+    pub single: u32,
+    pub multi: u32,
+    pub threads: usize,
+    pub cancelled: bool,
+}
+
+/// Integer work: sort 64K pseudo-random numbers.
+fn int_unit(seed: u64) -> u64 {
+    let mut r = Rng(seed | 1);
+    let mut v: Vec<u32> = (0..65536).map(|_| r.next() as u32).collect();
+    v.sort_unstable();
+    v[1000] as u64 ^ v[60000] as u64
+}
+
+/// Floating-point work: a 128×128 Mandelbrot tile.
+fn fp_unit(seed: u64) -> u64 {
+    let off = (seed % 7) as f64 * 0.001;
+    let mut n = 0u64;
+    for y in 0..128 {
+        for x in 0..128 {
+            let (cr, ci) = (-2.0 + off + x as f64 * (2.5 / 128.0), -1.25 + y as f64 * (2.5 / 128.0));
+            let (mut zr, mut zi, mut k) = (0.0f64, 0.0f64, 0u32);
+            while k < 200 && zr * zr + zi * zi < 4.0 {
+                let t = zr * zr - zi * zi + cr;
+                zi = 2.0 * zr * zi + ci;
+                zr = t;
+                k += 1;
+            }
+            n += k as u64;
+        }
+    }
+    n
+}
+
+/// Units per second on `threads` threads, each workload for `dur`.
+fn cpu_rate(threads: usize, dur: Duration, fp: bool) -> f64 {
+    let barrier = Arc::new(Barrier::new(threads));
+    let res: Vec<(u64, f64)> = std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..threads)
+            .map(|i| {
+                let b = barrier.clone();
+                sc.spawn(move || {
+                    b.wait();
+                    let t = Instant::now();
+                    let mut units = 0u64;
+                    while t.elapsed() < dur && !cancelled() {
+                        std::hint::black_box(if fp { fp_unit(units + i as u64) } else { int_unit(units + i as u64) });
+                        units += 1;
+                    }
+                    (units, t.elapsed().as_secs_f64())
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap_or((0, 1.0))).collect()
+    });
+    res.iter().map(|(u, s)| *u as f64 / s.max(1e-6)).sum()
+}
+
+/// Scale so one performance core of a Core i9-13900KS (5.3–5.6 GHz) scores about 1000.
+const CPU_SCALE: f64 = 1000.0 / 845.0;
+
+pub fn cpu(rep: &Reporter) -> CpuBench {
+    CANCEL.store(false, Ordering::Relaxed);
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let dur = Duration::from_secs(3);
+    let mut out = CpuBench { threads, ..Default::default() };
+    rep.progress("cpu", "run", "单核：整数运算…", Some(5.0));
+    let si = cpu_rate(1, dur, false);
+    rep.progress("cpu", "run", "单核：浮点运算…", Some(25.0));
+    let sf = cpu_rate(1, dur, true);
+    rep.progress("cpu", "run", &format!("多核（{threads} 线程）：整数运算…"), Some(50.0));
+    let mi = cpu_rate(threads, dur, false);
+    rep.progress("cpu", "run", &format!("多核（{threads} 线程）：浮点运算…"), Some(75.0));
+    let mf = cpu_rate(threads, dur, true);
+    if cancelled() {
+        out.cancelled = true;
+        return out;
+    }
+    out.single = ((si * sf).sqrt() * CPU_SCALE).round() as u32;
+    out.multi = ((mi * mf).sqrt() * CPU_SCALE).round() as u32;
+    util::log(&format!("CPU 跑分原始值：单核 int {si:.1} fp {sf:.1}；多核 int {mi:.1} fp {mf:.1}"));
+    rep.progress("cpu", "done", "CPU 测试完成", Some(100.0));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore]
+    fn live_bench() {
+        let threads = std::thread::available_parallelism().unwrap().get();
+        let d = std::time::Duration::from_secs(2);
+        println!("single int {:.1}/s fp {:.1}/s", super::cpu_rate(1, d, false), super::cpu_rate(1, d, true));
+        println!("multi  int {:.1}/s fp {:.1}/s ({threads} threads)", super::cpu_rate(threads, d, false), super::cpu_rate(threads, d, true));
+        println!("latency {:.1} ns", super::latency());
+        let per = (1usize << 30) / threads / 8;
+        let mut bufs: Vec<Vec<u64>> = (0..threads).map(|i| vec![i as u64; per]).collect();
+        for k in 0..3u8 {
+            println!("mem kind {k}: {:.1} GB/s", super::mem_pass(&mut bufs, d, k));
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn live_disk_bench() {
+        let r = super::disk("C:", 512, 3, &crate::progress::Reporter::silent("bench")).unwrap();
+        for x in &r.rows {
+            println!("{:<12} read {:>8.1} MB/s {:>9.0} IOPS {:>8.1} us | write {:>8.1} MB/s {:>9.0} IOPS {:>8.1} us", x.test, x.read_mbs, x.read_iops, x.read_lat, x.write_mbs, x.write_iops, x.write_lat);
+        }
+        assert!(!super::bench_dir("C:").join("test.bin").exists(), "test file removed");
+    }
+}

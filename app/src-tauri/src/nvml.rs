@@ -1,0 +1,311 @@
+//! NVIDIA Management Library (nvml.dll, installed with every NVIDIA driver): GPU details and live
+//! sensors, read-only, no admin needed. Loaded at run time so machines without NVIDIA cards are fine.
+
+use serde::Serialize;
+use std::ffi::{c_char, c_void};
+use std::sync::OnceLock;
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32, LOAD_WITH_ALTERED_SEARCH_PATH};
+use windows::core::{HSTRING, PCSTR};
+
+type Dev = *mut c_void;
+type FnU32 = unsafe extern "C" fn(Dev, *mut u32) -> i32;
+type FnStr = unsafe extern "C" fn(Dev, *mut c_char, u32) -> i32;
+type FnClock = unsafe extern "C" fn(Dev, u32, *mut u32) -> i32;
+type FnU64 = unsafe extern "C" fn(Dev, *mut u64) -> i32;
+type FnTriple = unsafe extern "C" fn(Dev, *mut Triple) -> i32;
+type FnUtil = unsafe extern "C" fn(Dev, *mut Util) -> i32;
+type FnMinMax = unsafe extern "C" fn(Dev, *mut u32, *mut u32) -> i32;
+
+#[repr(C)]
+#[derive(Default)]
+struct Util {
+    gpu: u32,
+    memory: u32,
+}
+#[repr(C)]
+#[derive(Default)]
+struct Triple {
+    total: u64,
+    free: u64,
+    used: u64,
+}
+
+struct Lib {
+    count: unsafe extern "C" fn(*mut u32) -> i32,
+    handle: unsafe extern "C" fn(u32, *mut Dev) -> i32,
+    driver: Option<unsafe extern "C" fn(*mut c_char, u32) -> i32>,
+    name: Option<FnStr>,
+    vbios: Option<FnStr>,
+    temp: Option<FnClock>,
+    fan: Option<FnU32>,
+    power: Option<FnU32>,
+    limit: Option<FnU32>,
+    limit_default: Option<FnU32>,
+    limit_range: Option<FnMinMax>,
+    clock: Option<FnClock>,
+    clock_max: Option<FnClock>,
+    util: Option<FnUtil>,
+    mem: Option<FnTriple>,
+    bar1: Option<FnTriple>,
+    pcie_gen: Option<FnU32>,
+    pcie_width: Option<FnU32>,
+    pcie_gen_max: Option<FnU32>,
+    pcie_width_max: Option<FnU32>,
+    cores: Option<FnU32>,
+    reasons: Option<FnU64>,
+}
+
+unsafe fn sym<T: Copy>(lib: HMODULE, name: &str) -> Option<T> {
+    let c = format!("{name}\0");
+    let f = unsafe { GetProcAddress(lib, PCSTR(c.as_ptr())) }?;
+    Some(unsafe { std::mem::transmute_copy(&f) })
+}
+
+/// "C:\Program Files" from the system's known-folder table. Not %ProgramFiles%: the elevated app
+/// would take that from the user's environment (HKCU\Environment), which any program can change.
+fn program_files() -> Option<String> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    unsafe {
+        let p = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.filter(|s| !s.is_empty())
+    }
+}
+
+fn load() -> Option<Lib> {
+    // current drivers put nvml.dll in System32; old ones (before ~2019) only in NVSMI
+    let lib = unsafe { LoadLibraryExW(&HSTRING::from("nvml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+        .or_else(|e| {
+            let p = format!(r"{}\NVIDIA Corporation\NVSMI\nvml.dll", program_files().ok_or(e)?);
+            unsafe { LoadLibraryExW(&HSTRING::from(p), None, LOAD_WITH_ALTERED_SEARCH_PATH) }
+        })
+        .ok()?;
+    unsafe {
+        let init: unsafe extern "C" fn() -> i32 = sym(lib, "nvmlInit_v2")?;
+        if init() != 0 {
+            return None;
+        }
+        Some(Lib {
+            count: sym(lib, "nvmlDeviceGetCount_v2")?,
+            handle: sym(lib, "nvmlDeviceGetHandleByIndex_v2")?,
+            driver: sym(lib, "nvmlSystemGetDriverVersion"),
+            name: sym(lib, "nvmlDeviceGetName"),
+            vbios: sym(lib, "nvmlDeviceGetVbiosVersion"),
+            temp: sym(lib, "nvmlDeviceGetTemperature"),
+            fan: sym(lib, "nvmlDeviceGetFanSpeed"),
+            power: sym(lib, "nvmlDeviceGetPowerUsage"),
+            limit: sym(lib, "nvmlDeviceGetEnforcedPowerLimit"),
+            limit_default: sym(lib, "nvmlDeviceGetPowerManagementDefaultLimit"),
+            limit_range: sym(lib, "nvmlDeviceGetPowerManagementLimitConstraints"),
+            clock: sym(lib, "nvmlDeviceGetClockInfo"),
+            clock_max: sym(lib, "nvmlDeviceGetMaxClockInfo"),
+            util: sym(lib, "nvmlDeviceGetUtilizationRates"),
+            mem: sym(lib, "nvmlDeviceGetMemoryInfo"),
+            bar1: sym(lib, "nvmlDeviceGetBAR1MemoryInfo"),
+            pcie_gen: sym(lib, "nvmlDeviceGetCurrPcieLinkGeneration"),
+            pcie_width: sym(lib, "nvmlDeviceGetCurrPcieLinkWidth"),
+            pcie_gen_max: sym(lib, "nvmlDeviceGetGpuMaxPcieLinkGeneration").or_else(|| sym(lib, "nvmlDeviceGetMaxPcieLinkGeneration")),
+            pcie_width_max: sym(lib, "nvmlDeviceGetMaxPcieLinkWidth"),
+            cores: sym(lib, "nvmlDeviceGetNumGpuCores"),
+            reasons: sym(lib, "nvmlDeviceGetCurrentClocksEventReasons").or_else(|| sym(lib, "nvmlDeviceGetCurrentClocksThrottleReasons")),
+        })
+    }
+}
+
+static LIB: OnceLock<Option<Lib>> = OnceLock::new();
+
+fn lib() -> Option<&'static Lib> {
+    LIB.get_or_init(load).as_ref()
+}
+
+fn u32_of(f: Option<FnU32>, d: Dev) -> Option<u32> {
+    let f = f?;
+    let mut v = 0u32;
+    (unsafe { f(d, &mut v) } == 0).then_some(v)
+}
+fn clock_of(f: Option<FnClock>, d: Dev, kind: u32) -> Option<u32> {
+    let f = f?;
+    let mut v = 0u32;
+    (unsafe { f(d, kind, &mut v) } == 0).then_some(v)
+}
+fn str_of(f: Option<FnStr>, d: Dev) -> String {
+    let Some(f) = f else { return String::new() };
+    let mut b = [0 as c_char; 96];
+    if unsafe { f(d, b.as_mut_ptr(), b.len() as u32) } != 0 {
+        return String::new();
+    }
+    let bytes: Vec<u8> = b.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+    String::from_utf8_lossy(&bytes).trim().to_string()
+}
+fn triple_of(f: Option<FnTriple>, d: Dev) -> Option<Triple> {
+    let f = f?;
+    let mut t = Triple::default();
+    (unsafe { f(d, &mut t) } == 0).then_some(t)
+}
+
+fn devices(l: &Lib) -> Vec<Dev> {
+    let mut n = 0u32;
+    if unsafe { (l.count)(&mut n) } != 0 {
+        return vec![];
+    }
+    (0..n)
+        .filter_map(|i| {
+            let mut d: Dev = std::ptr::null_mut();
+            (unsafe { (l.handle)(i, &mut d) } == 0).then_some(d)
+        })
+        .collect()
+}
+
+fn pcie(gen_: Option<u32>, width: Option<u32>) -> String {
+    match (gen_, width) {
+        (Some(g), Some(w)) if g > 0 => format!("PCIe {} x{w}", match g {
+            1 => "1.1".to_string(),
+            g => format!("{g}.0"),
+        }),
+        _ => String::new(),
+    }
+}
+
+/// Fixed facts about one NVIDIA GPU.
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct NvGpu {
+    pub index: usize,
+    pub name: String,
+    pub driver: String,
+    pub vbios: String,
+    pub cores: Option<u32>,
+    pub mem_total: u64,
+    /// BAR1 aperture; much larger than 256 MB means Resizable BAR is on
+    pub bar1_total: u64,
+    pub pcie_now: String,
+    pub pcie_max: String,
+    pub clock_gpu_max: Option<u32>,
+    pub clock_mem_max: Option<u32>,
+    /// watts
+    pub power_limit: Option<f64>,
+    pub power_default: Option<f64>,
+    pub power_min: Option<f64>,
+    pub power_max: Option<f64>,
+}
+
+/// One live reading.
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct NvLive {
+    pub index: usize,
+    pub name: String,
+    pub temp: Option<u32>,
+    pub fan: Option<u32>,
+    pub power: Option<f64>,
+    pub power_limit: Option<f64>,
+    pub clock_gpu: Option<u32>,
+    pub clock_mem: Option<u32>,
+    pub util_gpu: Option<u32>,
+    pub util_mem: Option<u32>,
+    pub mem_used: Option<u64>,
+    pub mem_total: Option<u64>,
+    pub pcie_now: String,
+    /// why the clock is held back right now (power, heat, idle …)
+    pub limits: Vec<String>,
+}
+
+#[allow(dead_code)]
+pub fn available() -> bool {
+    lib().is_some()
+}
+
+pub fn gpus() -> Vec<NvGpu> {
+    let Some(l) = lib() else { return vec![] };
+    let driver = l
+        .driver
+        .map(|f| {
+            let mut b = [0 as c_char; 96];
+            if unsafe { f(b.as_mut_ptr(), b.len() as u32) } == 0 {
+                let v: Vec<u8> = b.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+                String::from_utf8_lossy(&v).to_string()
+            } else {
+                String::new()
+            }
+        })
+        .unwrap_or_default();
+    devices(l)
+        .into_iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let (mut pmin, mut pmax) = (0u32, 0u32);
+            let range = l.limit_range.map(|f| unsafe { f(d, &mut pmin, &mut pmax) } == 0).unwrap_or(false);
+            NvGpu {
+                index: i,
+                name: str_of(l.name, d),
+                driver: driver.clone(),
+                vbios: str_of(l.vbios, d),
+                cores: u32_of(l.cores, d).filter(|c| *c > 0),
+                mem_total: triple_of(l.mem, d).map(|m| m.total).unwrap_or(0),
+                bar1_total: triple_of(l.bar1, d).map(|m| m.total).unwrap_or(0),
+                pcie_now: pcie(u32_of(l.pcie_gen, d), u32_of(l.pcie_width, d)),
+                pcie_max: pcie(u32_of(l.pcie_gen_max, d), u32_of(l.pcie_width_max, d)),
+                clock_gpu_max: clock_of(l.clock_max, d, 0),
+                clock_mem_max: clock_of(l.clock_max, d, 2),
+                power_limit: u32_of(l.limit, d).map(|v| v as f64 / 1000.0),
+                power_default: u32_of(l.limit_default, d).map(|v| v as f64 / 1000.0),
+                power_min: range.then_some(pmin as f64 / 1000.0),
+                power_max: range.then_some(pmax as f64 / 1000.0),
+            }
+        })
+        .collect()
+}
+
+fn reasons(bits: u64) -> Vec<String> {
+    let mut v = vec![];
+    for (b, t) in [
+        (0x4u64, "功耗墙"),
+        (0x8, "硬件降频"),
+        (0x20, "温度墙"),
+        (0x40, "过热保护"),
+        (0x80, "电源制动"),
+        (0x100, "显示时钟设置"),
+    ] {
+        if bits & b != 0 {
+            v.push(t.to_string());
+        }
+    }
+    if v.is_empty() && bits & 0x1 != 0 {
+        v.push("空闲".into());
+    }
+    v
+}
+
+pub fn live() -> Vec<NvLive> {
+    let Some(l) = lib() else { return vec![] };
+    devices(l)
+        .into_iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let util = l.util.and_then(|f| {
+                let mut u = Util::default();
+                (unsafe { f(d, &mut u) } == 0).then_some(u)
+            });
+            let mem = triple_of(l.mem, d);
+            let mut bits = 0u64;
+            let have_bits = l.reasons.map(|f| unsafe { f(d, &mut bits) } == 0).unwrap_or(false);
+            NvLive {
+                index: i,
+                name: str_of(l.name, d),
+                temp: clock_of(l.temp, d, 0),
+                fan: u32_of(l.fan, d),
+                power: u32_of(l.power, d).map(|v| v as f64 / 1000.0),
+                power_limit: u32_of(l.limit, d).map(|v| v as f64 / 1000.0),
+                clock_gpu: clock_of(l.clock, d, 0),
+                clock_mem: clock_of(l.clock, d, 2),
+                util_gpu: util.as_ref().map(|u| u.gpu),
+                util_mem: util.as_ref().map(|u| u.memory),
+                mem_used: mem.as_ref().map(|m| m.used),
+                mem_total: mem.as_ref().map(|m| m.total),
+                pcie_now: pcie(u32_of(l.pcie_gen, d), u32_of(l.pcie_width, d)),
+                limits: if have_bits { reasons(bits) } else { vec![] },
+            }
+        })
+        .collect()
+}

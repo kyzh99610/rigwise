@@ -1,0 +1,379 @@
+//! Hardware/OS information, restart detection, System Restore points.
+
+use serde::Serialize;
+use std::collections::HashMap;
+use std::fs;
+use std::time::Duration;
+use wmi::{Variant, WMIConnection};
+
+use crate::util::{self, data_dir, fmt_size, log};
+
+type Row = HashMap<String, Variant>;
+
+pub fn var_str(v: Option<&Variant>) -> String {
+    match v {
+        None | Some(Variant::Null) | Some(Variant::Empty) => String::new(),
+        Some(Variant::String(s)) => s.trim().to_string(),
+        Some(Variant::Array(a)) => a.first().map(|x| var_str(Some(x))).unwrap_or_default(),
+        Some(Variant::I1(x)) => x.to_string(),
+        Some(Variant::I2(x)) => x.to_string(),
+        Some(Variant::I4(x)) => x.to_string(),
+        Some(Variant::I8(x)) => x.to_string(),
+        Some(Variant::UI1(x)) => x.to_string(),
+        Some(Variant::UI2(x)) => x.to_string(),
+        Some(Variant::UI4(x)) => x.to_string(),
+        Some(Variant::UI8(x)) => x.to_string(),
+        Some(Variant::R4(x)) => x.to_string(),
+        Some(Variant::R8(x)) => x.to_string(),
+        Some(Variant::Bool(x)) => x.to_string(),
+        Some(_) => String::new(),
+    }
+}
+
+pub fn var_list(v: Option<&Variant>) -> Vec<String> {
+    match v {
+        Some(Variant::Array(a)) => a.iter().map(|x| var_str(Some(x))).filter(|s| !s.is_empty()).collect(),
+        other => {
+            let s = var_str(other);
+            if s.is_empty() { vec![] } else { vec![s] }
+        }
+    }
+}
+
+pub fn wmi() -> Result<WMIConnection, String> {
+    WMIConnection::new().map_err(|e| format!("连接 WMI 失败：{e}"))
+}
+
+pub fn wmi_rows(w: &WMIConnection, q: &str) -> Vec<Row> {
+    w.raw_query::<Row>(q).unwrap_or_default()
+}
+
+/// WMI datetime "20240115000000.000000-000" -> "2024-01-15"
+pub fn wmi_date(s: &str) -> String {
+    if s.len() >= 8 && s[..8].chars().all(|c| c.is_ascii_digit()) {
+        format!("{}-{}-{}", &s[0..4], &s[4..6], &s[6..8])
+    } else {
+        s.to_string()
+    }
+}
+
+/// NVIDIA Windows driver version 32.0.16.2147 -> 621.47. Windows drops the leading zeros of the
+/// last field (601.23 shows up as 32.0.16.123), so that field is padded back to 4 digits before
+/// taking the last 5 digits of field 3 + field 4.
+pub fn nvidia_friendly(ver: &str) -> Option<String> {
+    let parts: Vec<&str> = ver.trim().split('.').map(|p| p.trim()).collect();
+    if parts.len() != 4 || parts.iter().any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) || parts[3].len() > 4 {
+        return None;
+    }
+    let digits = format!("{}{:0>4}", parts[2], parts[3]);
+    if digits.len() < 5 {
+        return None;
+    }
+    let l5 = &digits[digits.len() - 5..];
+    let major = l5[..3].trim_start_matches('0');
+    Some(format!("{}.{}", if major.is_empty() { "0" } else { major }, &l5[3..]))
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Gpu {
+    pub name: String,
+    pub vendor: String, // nvidia | amd | intel | other
+    pub device_id: String,
+    pub driver_version: String,
+    pub friendly_version: String,
+    pub driver_date: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct ProblemDevice {
+    pub name: String,
+    pub code: u32,
+    pub meaning: String,
+    pub hardware_id: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct SystemInfo {
+    pub computer: String,
+    pub model: String,
+    pub os: String,
+    pub os_build: String,
+    pub cpu: String,
+    pub memory: String,
+    pub board: String,
+    pub bios: String,
+    pub gpus: Vec<Gpu>,
+    pub problem_devices: Vec<ProblemDevice>,
+    pub is_admin: bool,
+    pub winget: Option<String>,
+    pub reboot_pending: bool,
+    pub arch: String,
+}
+
+fn pci_part(pnp: &str, key: &str) -> String {
+    let up = pnp.to_uppercase();
+    up.split(['\\', '&'])
+        .find_map(|p| p.strip_prefix(key).map(|s| s.chars().take(4).collect::<String>()))
+        .unwrap_or_default()
+}
+
+pub fn gpus(w: &WMIConnection) -> Vec<Gpu> {
+    wmi_rows(w, "SELECT Name, DriverVersion, DriverDate, PNPDeviceID FROM Win32_VideoController")
+        .iter()
+        .map(|r| {
+            let pnp = var_str(r.get("PNPDeviceID"));
+            let ven = pci_part(&pnp, "VEN_");
+            let vendor = match ven.as_str() {
+                "10DE" => "nvidia",
+                "1002" | "1022" => "amd",
+                "8086" => "intel",
+                _ => "other",
+            };
+            let ver = var_str(r.get("DriverVersion"));
+            let friendly = if vendor == "nvidia" { nvidia_friendly(&ver).unwrap_or_default() } else { String::new() };
+            Gpu {
+                name: var_str(r.get("Name")),
+                vendor: vendor.into(),
+                device_id: pci_part(&pnp, "DEV_"),
+                driver_version: ver,
+                friendly_version: friendly,
+                driver_date: wmi_date(&var_str(r.get("DriverDate"))),
+            }
+        })
+        .collect()
+}
+
+fn problem_meaning(code: u32) -> &'static str {
+    match code {
+        1 => "设备配置不正确",
+        3 => "驱动可能已损坏",
+        10 => "设备无法启动",
+        12 => "资源冲突",
+        14 => "需要重启电脑才能正常工作",
+        18 => "需要重新安装驱动",
+        19 => "注册表里的配置信息损坏",
+        21 => "Windows 正在移除这个设备",
+        24 => "设备不存在或没装好驱动",
+        28 => "没有安装驱动",
+        31 => "驱动无法加载",
+        32 => "驱动服务被禁用",
+        37 => "驱动初始化失败",
+        39 => "驱动损坏或缺失",
+        43 => "设备报告了问题（常见于显卡/USB）",
+        45 => "设备当前没有连接",
+        48 => "驱动因兼容性问题被阻止",
+        52 => "驱动签名无法验证",
+        _ => "设备有问题",
+    }
+}
+
+pub fn problem_devices(w: &WMIConnection) -> Vec<ProblemDevice> {
+    wmi_rows(
+        w,
+        "SELECT Name, ConfigManagerErrorCode, HardwareID FROM Win32_PnPEntity WHERE ConfigManagerErrorCode <> 0 AND ConfigManagerErrorCode <> 22 AND ConfigManagerErrorCode <> 45",
+    )
+    .iter()
+    .map(|r| {
+        let code: u32 = var_str(r.get("ConfigManagerErrorCode")).parse().unwrap_or(0);
+        let name = var_str(r.get("Name"));
+        ProblemDevice {
+            name: if name.is_empty() { "未知设备".into() } else { name },
+            code,
+            meaning: problem_meaning(code).into(),
+            hardware_id: var_list(r.get("HardwareID")).into_iter().next().unwrap_or_default(),
+        }
+    })
+    .collect()
+}
+
+pub fn winget_version() -> Option<String> {
+    let o = util::run("winget", &["--version"], Duration::from_secs(30)).ok()?;
+    let v = o.stdout.trim().to_string();
+    if o.ok() && !v.is_empty() { Some(v) } else { None }
+}
+
+pub fn system_info() -> Result<SystemInfo, String> {
+    let w = wmi()?;
+    let first = |q: &str| wmi_rows(&w, q).into_iter().next().unwrap_or_default();
+    let cs = first("SELECT Manufacturer, Model, TotalPhysicalMemory FROM Win32_ComputerSystem");
+    let os = first("SELECT Caption, Version, BuildNumber FROM Win32_OperatingSystem");
+    let cpu = first("SELECT Name FROM Win32_Processor");
+    let bb = first("SELECT Manufacturer, Product FROM Win32_BaseBoard");
+    let bios = first("SELECT Manufacturer, SMBIOSBIOSVersion FROM Win32_BIOS");
+    let g = |r: &Row, k: &str| var_str(r.get(k));
+    let mem: u64 = g(&cs, "TotalPhysicalMemory").parse().unwrap_or(0);
+    Ok(SystemInfo {
+        computer: util::env("COMPUTERNAME"),
+        model: format!("{} {}", g(&cs, "Manufacturer"), g(&cs, "Model")).trim().to_string(),
+        os: g(&os, "Caption"),
+        os_build: g(&os, "BuildNumber"),
+        cpu: g(&cpu, "Name"),
+        memory: fmt_size(mem),
+        board: format!("{} {}", g(&bb, "Manufacturer"), g(&bb, "Product")).trim().to_string(),
+        bios: format!("{} {}", g(&bios, "Manufacturer"), g(&bios, "SMBIOSBIOSVersion")).trim().to_string(),
+        gpus: gpus(&w),
+        problem_devices: problem_devices(&w),
+        is_admin: util::is_admin(),
+        winget: winget_version(),
+        reboot_pending: reboot_pending(),
+        arch: std::env::consts::ARCH.to_string(),
+    })
+}
+
+pub fn os_build() -> String {
+    wmi()
+        .ok()
+        .and_then(|w| wmi_rows(&w, "SELECT BuildNumber FROM Win32_OperatingSystem").into_iter().next())
+        .map(|r| var_str(r.get("BuildNumber")))
+        .unwrap_or_else(|| "22631".into())
+}
+
+// ------------------------------------------------------------------ restart detection
+
+fn boot_id() -> String {
+    wmi()
+        .ok()
+        .and_then(|w| wmi_rows(&w, "SELECT LastBootUpTime FROM Win32_OperatingSystem").into_iter().next())
+        .map(|r| var_str(r.get("LastBootUpTime")))
+        .unwrap_or_default()
+}
+
+fn flag_file() -> std::path::PathBuf {
+    data_dir().join("reboot_required.txt")
+}
+
+/// Remember that something we installed needs a restart (cleared automatically after the next boot).
+pub fn mark_reboot_needed(reason: &str) {
+    let _ = fs::write(flag_file(), format!("{}\n{}", boot_id(), reason));
+    log(&format!("需要重启：{reason}"));
+}
+
+pub fn reboot_pending() -> bool {
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+    use winreg::RegKey;
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let keys = [
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending",
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired",
+    ];
+    if keys.iter().any(|k| hklm.open_subkey(k).is_ok()) {
+        return true;
+    }
+    if let Ok(txt) = fs::read_to_string(flag_file()) {
+        let saved = txt.lines().next().unwrap_or("").trim().to_string();
+        if !saved.is_empty() && saved == boot_id() {
+            return true;
+        }
+        let _ = fs::remove_file(flag_file()); // we have rebooted since then
+    }
+    false
+}
+
+pub fn reboot_now() -> Result<(), String> {
+    log("用户选择立即重启");
+    let o = util::run(
+        "shutdown.exe",
+        &["/r", "/t", "15", "/c", "RigWise：为了完成更新，电脑将在 15 秒后重启。"],
+        Duration::from_secs(20),
+    )?;
+    if o.ok() { Ok(()) } else { Err(format!("重启命令失败：{}{}", o.stdout, o.stderr)) }
+}
+
+// ------------------------------------------------------------------ restore points
+
+#[derive(Serialize, Clone, Debug)]
+pub struct RestorePointResult {
+    pub ok: bool,
+    pub message: String,
+}
+
+/// Create a System Restore point. Windows normally allows only one per 24 hours; we lift that
+/// limit for this one call (Microsoft-documented SystemRestorePointCreationFrequency value) and put
+/// the old value back afterwards.
+pub fn create_restore_point(desc: &str) -> RestorePointResult {
+    if !util::is_admin() {
+        return RestorePointResult { ok: false, message: "需要管理员权限才能创建还原点".into() };
+    }
+    let script = r#"
+$ErrorActionPreference='Stop'
+$k='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'
+$old=$null
+try { $old=(Get-ItemProperty -Path $k -Name SystemRestorePointCreationFrequency -ErrorAction Stop).SystemRestorePointCreationFrequency } catch {}
+try {
+  Set-ItemProperty -Path $k -Name SystemRestorePointCreationFrequency -Value 0 -Type DWord
+  Checkpoint-Computer -Description $env:KU_ARG0 -RestorePointType MODIFY_SETTINGS
+  'OK'
+} catch {
+  'ERR:' + $_.Exception.Message
+} finally {
+  if ($null -eq $old) { Remove-ItemProperty -Path $k -Name SystemRestorePointCreationFrequency -ErrorAction SilentlyContinue }
+  else { Set-ItemProperty -Path $k -Name SystemRestorePointCreationFrequency -Value $old -Type DWord }
+}
+"#;
+    let res = util::powershell(script, &[desc], Duration::from_secs(600));
+    let r = match res {
+        Ok(o) => {
+            let out = o.stdout.trim().to_string();
+            if out.ends_with("OK") {
+                RestorePointResult { ok: true, message: "已创建系统还原点".into() }
+            } else {
+                let msg = out.lines().find(|l| l.starts_with("ERR:")).unwrap_or(&out).trim_start_matches("ERR:").to_string();
+                let friendly = if msg.contains("disabled") || msg.contains("禁用") || msg.contains("0x80042306") || msg.contains("service cannot be started") {
+                    "这台电脑没有开启“系统还原”，所以无法创建还原点".to_string()
+                } else {
+                    format!("创建还原点失败：{}", msg.trim())
+                };
+                RestorePointResult { ok: false, message: friendly }
+            }
+        }
+        Err(e) => RestorePointResult { ok: false, message: e },
+    };
+    log(&format!("还原点「{desc}」：{}", r.message));
+    r
+}
+
+/// Turn System Restore on for the system drive (only when the user clicks the button).
+pub fn enable_system_restore() -> Result<(), String> {
+    let drive = format!("{}\\", util::system_drive());
+    let o = util::powershell(
+        "try { Enable-ComputerRestore -Drive $env:KU_ARG0 -ErrorAction Stop; 'OK' } catch { 'ERR:' + $_.Exception.Message }",
+        &[&drive],
+        Duration::from_secs(120),
+    )?;
+    log(&format!("开启系统还原：{}", o.stdout.trim()));
+    if o.stdout.trim().ends_with("OK") { Ok(()) } else { Err(o.stdout.trim().trim_start_matches("ERR:").to_string()) }
+}
+
+/// Restart this program with administrator rights.
+pub fn relaunch_as_admin() -> Result<(), String> {
+    use windows::core::HSTRING;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let r = unsafe {
+        ShellExecuteW(
+            None,
+            &HSTRING::from("runas"),
+            &HSTRING::from(exe.as_os_str()),
+            &HSTRING::new(),
+            &HSTRING::new(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (r.0 as isize) > 32 { Ok(()) } else { Err("没有获得管理员权限（可能在弹窗里点了“否”）".into()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn nvidia_versions() {
+        assert_eq!(nvidia_friendly("32.0.15.6094").as_deref(), Some("560.94"));
+        assert_eq!(nvidia_friendly("32.0.16.123").as_deref(), Some("601.23"));
+        assert_eq!(nvidia_friendly("32.0.16.2147").as_deref(), Some("621.47"));
+        assert_eq!(nvidia_friendly("27.21.14.5671").as_deref(), Some("456.71"));
+        assert_eq!(nvidia_friendly("32.0.16.12345"), None);
+        assert_eq!(nvidia_friendly("1.2.3"), None);
+        assert_eq!(nvidia_friendly(""), None);
+    }
+}

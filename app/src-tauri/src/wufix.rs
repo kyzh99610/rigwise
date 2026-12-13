@@ -1,0 +1,1137 @@
+//! Smarter Windows Update: failure history with explained error codes, a health check,
+//! one-click repairs (reset update components, re-enable services, fix the clock, reset the
+//! WinHTTP proxy, clear update policies) and installing an update straight from Microsoft's
+//! official Update Catalog with DISM when Windows Update itself keeps failing.
+
+use serde::Serialize;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+use winreg::enums::*;
+use winreg::RegKey;
+
+use windows::Win32::System::UpdateAgent::*;
+
+use crate::apps::ItemResult;
+use crate::drivers;
+use crate::progress::Reporter;
+use crate::repair;
+use crate::settings::Settings;
+use crate::system;
+use crate::util::{self, fmt_size, log, percent_in, sub_dir};
+use crate::verify::{self, ScanState, SigState};
+use crate::wu;
+use crate::wuerr::{self, ErrInfo};
+
+// ------------------------------------------------------------------ history
+
+#[derive(Serialize, Clone, Debug)]
+pub struct HistoryItem {
+    pub title: String,
+    pub kb: String,
+    pub date: String,
+    pub ok: bool,
+    pub result: String,
+    pub code: String,
+    pub operation: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Failing {
+    pub kb: String,
+    pub title: String,
+    pub date: String,
+    pub attempts: u32,
+    pub explain: ErrInfo,
+    /// a Microsoft Store app (updated through the Store, not with KB packages)
+    pub store_app: bool,
+}
+
+/// "9WZDNCRFJBH4-Microsoft.Windows.Photos" -> Store app
+fn is_store_app(title: &str) -> bool {
+    let id = title.split('-').next().unwrap_or("");
+    id.len() == 12 && id.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) && title.len() > 13
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct WuHistory {
+    pub items: Vec<HistoryItem>,
+    pub failing: Vec<Failing>,
+    pub error: String,
+}
+
+pub fn kb_of(title: &str) -> String {
+    let up = title.to_uppercase();
+    let mut i = 0;
+    while let Some(p) = up[i..].find("KB") {
+        let s = i + p + 2;
+        let digits: String = up[s..].chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.len() >= 6 {
+            return format!("KB{digits}");
+        }
+        i = s;
+    }
+    String::new()
+}
+
+/// Updates whose newest history entry says "installed, finishes after the restart"
+/// (WU_S_UH_INSTALLSTILLPENDING, 0x80242014). Windows Settings lists these as "Pending restart";
+/// cumulative updates installed this way are not found by a `RebootRequired=1` search.
+pub fn pending_restart_titles() -> Vec<String> {
+    let h = history();
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for it in &h.items {
+        let key = if it.kb.is_empty() { it.title.clone() } else { it.kb.clone() };
+        if seen.insert(key) && it.result == "进行中" && it.code == "0x80242014" {
+            out.push(it.title.clone());
+        }
+    }
+    out
+}
+
+pub fn history() -> WuHistory {
+    let mut out = WuHistory::default();
+    let s = match wu::session() {
+        Ok(s) => s,
+        Err(e) => {
+            out.error = e;
+            return out;
+        }
+    };
+    // (item, hresult, ole date)
+    let mut raw: Vec<(HistoryItem, u32, f64)> = Vec::new();
+    unsafe {
+        let searcher = match s.CreateUpdateSearcher() {
+            Ok(x) => x,
+            Err(e) => {
+                out.error = wu::err(e);
+                return out;
+            }
+        };
+        let total = searcher.GetTotalHistoryCount().unwrap_or(0);
+        if total <= 0 {
+            return out;
+        }
+        let coll = match searcher.QueryHistory(0, total.min(300)) {
+            Ok(c) => c,
+            Err(e) => {
+                out.error = wu::err(e);
+                return out;
+            }
+        };
+        for i in 0..coll.Count().unwrap_or(0) {
+            let Ok(e) = coll.get_Item(i) else { continue };
+            let title = e.Title().map(|b| b.to_string()).unwrap_or_default();
+            if title.trim().is_empty() {
+                continue;
+            }
+            let rc = e.ResultCode().unwrap_or(orcFailed);
+            let hr = e.HResult().unwrap_or(0) as u32;
+            let ok = rc == orcSucceeded || rc == orcSucceededWithErrors;
+            let result = if rc == orcSucceeded {
+                "成功"
+            } else if rc == orcSucceededWithErrors {
+                "成功（有警告）"
+            } else if rc == orcFailed {
+                "失败"
+            } else if rc == orcAborted {
+                "中止"
+            } else if rc == orcInProgress {
+                "进行中"
+            } else {
+                "未开始"
+            };
+            let op = if e.Operation().map(|o| o == uoUninstallation).unwrap_or(false) { "卸载" } else { "安装" };
+            let d = e.Date().unwrap_or(0.0);
+            raw.push((
+                HistoryItem {
+                    kb: kb_of(&title),
+                    title,
+                    date: wu::ole_datetime(d),
+                    ok,
+                    result: result.into(),
+                    code: if hr != 0 && !ok { format!("0x{hr:08X}") } else { String::new() },
+                    operation: op.into(),
+                },
+                hr,
+                d,
+            ));
+        }
+    }
+    raw.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+    // failing now = the newest attempt of an update failed, within the last 60 days
+    let now_ole = (chrono::Utc::now().timestamp() as f64) / 86400.0 + 25569.0;
+    let mut seen: Vec<String> = Vec::new();
+    for (it, hr, d) in &raw {
+        let key = if it.kb.is_empty() { it.title.clone() } else { it.kb.clone() };
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key.clone());
+        if it.ok || it.operation != "安装" || it.result == "进行中" || now_ole - d > 60.0 {
+            continue;
+        }
+        // cancelled attempts are not failures
+        if *hr == 0x8024000B || *hr == 0x800704C7 {
+            continue;
+        }
+        let ex = wuerr::explain(if *hr == 0 { 0x80240FFF } else { *hr });
+        if ex.family == "na" {
+            continue;
+        }
+        let attempts = raw
+            .iter()
+            .filter(|(x, _, _)| !x.ok && (if it.kb.is_empty() { x.title == it.title } else { x.kb == it.kb }))
+            .count() as u32;
+        out.failing.push(Failing {
+            kb: it.kb.clone(),
+            title: it.title.clone(),
+            date: it.date.clone(),
+            attempts,
+            explain: ex,
+            store_app: is_store_app(&it.title),
+        });
+    }
+    // Windows Update keeps Store-app records forever: drop the ones for apps that are no longer
+    // installed, or that were updated after the failure (the Store retried on its own).
+    if out.failing.iter().any(|f| f.store_app) {
+        if let Some(pkgs) = installed_store_apps() {
+            out.failing.retain(|f| !f.store_app || store_failure_current(&f.title, &f.date, &pkgs));
+        }
+    }
+    out.items = raw.into_iter().take(80).map(|x| x.0).collect();
+    out
+}
+
+/// Current user's Store packages: lowercase name -> when its install folder was created ("YYYY-MM-DD HH:MM").
+fn installed_store_apps() -> Option<Vec<(String, String)>> {
+    let script = "Get-AppxPackage | ForEach-Object { $t=''; try { $t=(Get-Item -LiteralPath $_.InstallLocation -ErrorAction Stop).CreationTime.ToString('yyyy-MM-dd HH:mm') } catch {}; \"$($_.Name)|$t\" }";
+    let o = util::powershell(script, &[], std::time::Duration::from_secs(60)).ok()?;
+    if !o.ok() {
+        return None;
+    }
+    Some(
+        o.stdout
+            .lines()
+            .filter_map(|l| l.trim().split_once('|'))
+            .map(|(n, t)| (n.to_lowercase(), t.to_string()))
+            .collect(),
+    )
+}
+
+/// Is a Store-app failure from `date` still relevant? Only if the app is installed and has not been
+/// reinstalled/updated since then.
+fn store_failure_current(title: &str, date: &str, pkgs: &[(String, String)]) -> bool {
+    let name = title.split_once('-').map(|x| x.1).unwrap_or(title).trim().to_lowercase();
+    let mut found = false;
+    for (n, t) in pkgs {
+        if *n == name {
+            found = true;
+            if !t.is_empty() && t.as_str() > date {
+                return false;
+            }
+        }
+    }
+    found
+}
+
+// ------------------------------------------------------------------ health check
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Check {
+    pub key: String,
+    /// ok | warn | bad | info
+    pub level: String,
+    pub title: String,
+    pub detail: String,
+    /// repair action key, "" if none
+    pub fix: String,
+}
+
+fn check(key: &str, level: &str, title: &str, detail: impl Into<String>, fix: &str) -> Check {
+    Check { key: key.into(), level: level.into(), title: title.into(), detail: detail.into(), fix: fix.into() }
+}
+
+/// (service, Chinese name, default start type: 2 auto / 3 manual)
+const SERVICES: &[(&str, &str, u32)] = &[
+    ("wuauserv", "Windows 更新", 3),
+    ("bits", "后台智能传输服务（BITS）", 3),
+    ("cryptsvc", "加密服务", 2),
+    ("TrustedInstaller", "Windows 模块安装程序", 3),
+    ("UsoSvc", "更新编排服务", 2),
+    ("dosvc", "传递优化", 2),
+];
+
+fn service_start(name: &str) -> Option<u32> {
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(format!(r"SYSTEM\CurrentControlSet\Services\{name}"))
+        .ok()?
+        .get_value::<u32, _>("Start")
+        .ok()
+}
+
+fn disabled_services() -> Vec<(&'static str, &'static str, u32)> {
+    SERVICES.iter().copied().filter(|(n, _, _)| service_start(n) == Some(4)).collect()
+}
+
+fn policy_key() -> Option<RegKey> {
+    RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate").ok()
+}
+
+fn winhttp_proxy() -> Option<String> {
+    let o = util::run("netsh.exe", &["winhttp", "show", "proxy"], Duration::from_secs(20)).ok()?;
+    let t = o.stdout;
+    if t.contains("Direct access") || t.contains("直接访问") {
+        None
+    } else {
+        let line = t
+            .lines()
+            .map(|l| l.trim())
+            .find(|l| l.contains("Proxy Server") || l.contains("代理服务器"))
+            .unwrap_or("已设置代理")
+            .to_string();
+        Some(line)
+    }
+}
+
+/// Seconds the PC clock is off, measured against Microsoft's web server.
+fn clock_skew() -> Result<i64, String> {
+    let c = drivers::http()?;
+    let r = c
+        .head("https://www.microsoft.com/")
+        .timeout(Duration::from_secs(15))
+        .send()
+        .map_err(|e| format!("连不上微软网站：{e}"))?;
+    let date = r
+        .headers()
+        .get("date")
+        .and_then(|v| v.to_str().ok())
+        .ok_or("微软网站没返回时间")?
+        .to_string();
+    let server = chrono::DateTime::parse_from_rfc2822(&date.replace("GMT", "+0000")).map_err(|e| e.to_string())?;
+    Ok(chrono::Utc::now().timestamp() - server.timestamp())
+}
+
+pub fn health() -> Vec<Check> {
+    let mut v = Vec::new();
+    // services
+    let dis = disabled_services();
+    if dis.is_empty() {
+        v.push(check("services", "ok", "更新相关服务", "Windows 更新、BITS、加密服务等都没有被禁用", ""));
+    } else {
+        let names: Vec<&str> = dis.iter().map(|d| d.1).collect();
+        v.push(check(
+            "services",
+            "bad",
+            "更新相关服务被禁用",
+            format!("被禁用：{}。常见于用过“禁止 Windows 更新”的工具，会导致 0x80070422 等错误", names.join("、")),
+            "services",
+        ));
+    }
+    // disk space
+    let drive = util::system_drive();
+    if let Some((free, total)) = util::free_space(&drive) {
+        let gb = free / (1 << 30);
+        let (lvl, fix) = if gb < 8 { ("bad", "space") } else if gb < 20 { ("warn", "space") } else { ("ok", "") };
+        v.push(check("space", lvl, "C 盘剩余空间", format!("剩 {}（共 {}）。装大更新建议留 20 GB 以上", fmt_size(free), fmt_size(total)), fix));
+    }
+    // reboot
+    if system::reboot_pending() {
+        v.push(check("reboot", "warn", "有待完成的重启", "上一次的更新还等着重启。很多更新失败（如 0x80070BC9）都是因为没重启，建议先重启再装", "reboot"));
+    } else {
+        v.push(check("reboot", "ok", "重启状态", "没有待完成的重启", ""));
+    }
+    // policies
+    let mut pol = Vec::new();
+    let mut pol_bad = false;
+    if let Some(k) = policy_key() {
+        let wsus: String = k.get_value("WUServer").unwrap_or_default();
+        let use_wsus = k.open_subkey("AU").and_then(|a| a.get_value::<u32, _>("UseWUServer")).unwrap_or(0) == 1;
+        if use_wsus && !wsus.is_empty() {
+            pol.push(format!("更新由内部服务器（WSUS）管理：{wsus}"));
+            pol_bad = true;
+        }
+        if k.get_value::<u32, _>("DoNotConnectToWindowsUpdateInternetLocations").unwrap_or(0) == 1 {
+            pol.push("禁止连接 Windows 更新网站".into());
+            pol_bad = true;
+        }
+        if k.get_value::<u32, _>("DisableWindowsUpdateAccess").unwrap_or(0) == 1 {
+            pol.push("禁止使用 Windows 更新".into());
+            pol_bad = true;
+        }
+        if k.get_value::<u32, _>("SetDisableUXWUAccess").unwrap_or(0) == 1 {
+            pol.push("隐藏了“检查更新”按钮".into());
+        }
+        if k.open_subkey("AU").and_then(|a| a.get_value::<u32, _>("NoAutoUpdate")).unwrap_or(0) == 1 {
+            pol.push("关闭了自动更新（不影响在这里手动装）".into());
+        }
+        if k.get_value::<u32, _>("TargetReleaseVersion").unwrap_or(0) == 1 {
+            let t: String = k.get_value("TargetReleaseVersionInfo").unwrap_or_default();
+            pol.push(format!("系统版本被锁定在 {t}"));
+        }
+    }
+    if pol.is_empty() {
+        v.push(check("policy", "ok", "Windows 更新策略", "没有限制更新的策略", ""));
+    } else {
+        v.push(check(
+            "policy",
+            if pol_bad { "bad" } else { "info" },
+            "Windows 更新策略",
+            format!("{}。公司电脑请找管理员；个人电脑多半是优化/禁更新工具留下的", pol.join("；")),
+            if pol_bad { "policy" } else { "" },
+        ));
+    }
+    // paused
+    if let Ok(k) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Microsoft\WindowsUpdate\UX\Settings") {
+        let until: String = k.get_value("PauseUpdatesExpiryTime").unwrap_or_default();
+        if let Ok(t) = chrono::DateTime::parse_from_rfc3339(&until) {
+            if t.timestamp() > chrono::Utc::now().timestamp() {
+                v.push(check(
+                    "paused",
+                    "info",
+                    "Windows 更新已暂停",
+                    format!("暂停到 {}（不影响在这里手动装）", t.with_timezone(&chrono::Local).format("%Y-%m-%d")),
+                    "open_wu",
+                ));
+            }
+        }
+    }
+    // WinHTTP proxy
+    match winhttp_proxy() {
+        Some(p) => v.push(check("proxy", "warn", "系统 WinHTTP 代理", format!("{p}。Windows 更新会走这个代理，代理不通就会报 0x80072EFD / 0x8024402C 之类的错误"), "proxy")),
+        None => v.push(check("proxy", "ok", "系统 WinHTTP 代理", "直连，没有设置代理", "")),
+    }
+    // clock + network
+    match clock_skew() {
+        Ok(s) if s.abs() > 300 => v.push(check(
+            "time",
+            "bad",
+            "电脑时间",
+            format!("电脑时间{}了 {} 分钟，会导致安全连接失败（0x80072F8F）", if s > 0 { "快" } else { "慢" }, s.abs() / 60),
+            "time",
+        )),
+        Ok(_) => v.push(check("time", "ok", "电脑时间和网络", "能连上微软服务器，电脑时间准确", "")),
+        Err(e) => v.push(check("time", "warn", "网络", format!("{e}。检查网络、代理或防火墙"), "network")),
+    }
+    // download cache size
+    let sd = PathBuf::from(util::windir()).join("SoftwareDistribution").join("Download");
+    let (bytes, files) = util::dir_size(&sd);
+    v.push(check("cache", "info", "更新下载缓存", format!("{}，{} 个文件。更新反复失败时可以“重置更新组件”清空它", fmt_size(bytes), files), ""));
+    // component store
+    if util::is_admin() {
+        let r = repair::dism("check", &Reporter::silent("wuhealth"));
+        let (lvl, fix) = match r.found.as_str() {
+            "none" if r.ok => ("ok", ""),
+            "repairable" => ("bad", "dism"),
+            "unfixable" => ("bad", "recovery"),
+            _ => ("warn", "dism"),
+        };
+        v.push(check("store", lvl, "组件存储（装更新的地方）", r.message, fix));
+    } else {
+        v.push(check("store", "info", "组件存储（装更新的地方）", "需要管理员权限才能检查", ""));
+    }
+    v
+}
+
+// ------------------------------------------------------------------ repairs
+
+fn ps_ok(script: &str, args: &[&str], mins: u64) -> Result<String, String> {
+    let o = util::powershell(script, args, Duration::from_secs(mins * 60))?;
+    if o.timed_out {
+        return Err("超时".into());
+    }
+    Ok(o.stdout.trim().to_string())
+}
+
+/// Stop the update services, rename the download cache (SoftwareDistribution) and the catalog
+/// database (catroot2) so Windows rebuilds them, clear the BITS queue, start the services again.
+pub fn reset_components(rep: &Reporter) -> Result<Vec<String>, String> {
+    let item = "reset";
+    rep.send(item, "run", "正在停止 Windows 更新相关服务…");
+    let script = r#"
+$ErrorActionPreference='SilentlyContinue'
+$tag=$env:KU_ARG0
+$sd=Join-Path $env:windir 'SoftwareDistribution'
+$cr=Join-Path $env:windir 'System32\catroot2'
+Get-ChildItem $env:windir -Directory -Filter 'SoftwareDistribution.ku-*' | Remove-Item -Recurse -Force
+Get-ChildItem (Join-Path $env:windir 'System32') -Directory -Filter 'catroot2.ku-*' | Remove-Item -Recurse -Force
+$doneSd=-not (Test-Path $sd); $doneCr=-not (Test-Path $cr)
+foreach($try in 1..6){
+  foreach($s in 'wuauserv','UsoSvc','bits','dosvc','cryptsvc'){ Stop-Service -Name $s -Force -NoWait }
+  Start-Sleep -Seconds 3
+  if(-not $doneSd){ try{ Rename-Item $sd "SoftwareDistribution.ku-$tag" -ErrorAction Stop; $doneSd=$true }catch{} }
+  if(-not $doneCr){ try{ Rename-Item $cr "catroot2.ku-$tag" -ErrorAction Stop; $doneCr=$true }catch{} }
+  if($doneSd -and $doneCr){ break }
+}
+Remove-Item "$env:ProgramData\Microsoft\Network\Downloader\qmgr*.dat" -Force
+foreach($s in 'cryptsvc','bits','wuauserv'){ Start-Service -Name $s }
+"SD=$doneSd;CR=$doneCr"
+"#;
+    let out = ps_ok(script, &[&util::stamp()], 6)?;
+    let mut checks = Vec::new();
+    if out.contains("SD=True") {
+        checks.push("✔ 已清空更新下载缓存（SoftwareDistribution），Windows 会重新下载需要的文件".into());
+    } else {
+        checks.push("⚠ 下载缓存文件夹被占用，没能清空（重启后再试一次）".into());
+    }
+    if out.contains("CR=True") {
+        checks.push("✔ 已重建更新签名数据库（catroot2）".into());
+    } else {
+        checks.push("⚠ catroot2 被占用，没能重建".into());
+    }
+    checks.push("✔ 已清空后台传输队列并重新启动更新服务".into());
+    log(&format!("重置更新组件：{out}"));
+    rep.send(item, "done", "更新组件已重置");
+    Ok(checks)
+}
+
+/// Put disabled update services back to their default start type and start them.
+pub fn fix_services(rep: &Reporter) -> Result<Vec<String>, String> {
+    let mut checks = Vec::new();
+    for (name, label, start) in disabled_services() {
+        rep.send("services", "run", &format!("正在恢复 {label}…"));
+        let mode = if start == 2 { "auto" } else { "demand" };
+        let o = util::run("sc.exe", &["config", name, "start=", mode], Duration::from_secs(30))?;
+        if o.ok() {
+            checks.push(format!("✔ {label} 已恢复为{}", if start == 2 { "自动启动" } else { "手动（按需）启动" }));
+            let _ = util::run("sc.exe", &["start", name], Duration::from_secs(30));
+        } else {
+            checks.push(format!("✖ {label} 恢复失败（这个服务可能被保护了）：{}", o.stdout.trim()));
+        }
+    }
+    if checks.is_empty() {
+        checks.push("✔ 没有被禁用的更新服务".into());
+    }
+    rep.send("services", "done", "服务检查完成");
+    Ok(checks)
+}
+
+/// Sync the clock with the time source Windows is already set to. Starts the time service if it
+/// is stopped, but never changes its start type or time server: if syncing fails, we say so.
+pub fn fix_time(rep: &Reporter) -> Result<Vec<String>, String> {
+    rep.send("time", "run", "正在和时间服务器校准…");
+    if service_start("w32time") == Some(4) {
+        rep.send("time", "error", "Windows 时间服务被禁用了");
+        return Err("Windows 时间服务（W32Time）被禁用了，没法自动校准。为了不乱改系统设置，这里没有动它。\
+            可以打开 设置 → 时间和语言 → 日期和时间，手动调好时间；或者先把这个服务恢复成“手动”启动再试"
+            .into());
+    }
+    // "already running" (error 1056) is fine, so the result does not matter
+    let _ = util::run("sc.exe", &["start", "w32time"], Duration::from_secs(20));
+    std::thread::sleep(Duration::from_secs(2));
+    let o = util::run("w32tm.exe", &["/resync", "/force"], Duration::from_secs(60))?;
+    if o.ok() {
+        rep.send("time", "done", "时间已校准");
+        Ok(vec!["✔ 电脑时间已和时间服务器校准".into()])
+    } else {
+        rep.send("time", "error", "校准失败");
+        let why = if o.stdout.trim().is_empty() { o.stderr.trim() } else { o.stdout.trim() };
+        Err(format!(
+            "校准失败：{why}。没有改动时间服务的设置。可以检查网络后再试，或打开 设置 → 时间和语言 → 日期和时间，点“立即同步”"
+        ))
+    }
+}
+
+pub fn fix_proxy(rep: &Reporter) -> Result<Vec<String>, String> {
+    rep.send("proxy", "run", "正在把系统 WinHTTP 代理改回直连…");
+    let o = util::run("netsh.exe", &["winhttp", "reset", "proxy"], Duration::from_secs(30))?;
+    if o.ok() {
+        rep.send("proxy", "done", "已改回直连");
+        Ok(vec!["✔ 系统 WinHTTP 代理已改回直连（浏览器的代理设置不受影响）".into()])
+    } else {
+        Err(o.stdout.trim().to_string())
+    }
+}
+
+const POLICY_SUBKEY: &str = r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate";
+const POLICY_CATEGORY: &str = "wu_policy";
+
+/// A backup folder in the registry cleaner's layout: backups\registry\<YYYYMMDD_HHMMSS>\
+/// (never one that already exists, so another backup is not mixed in).
+fn new_registry_backup_dir() -> Result<PathBuf, String> {
+    let root = sub_dir("backups").join("registry");
+    let mut dir = root.join(util::stamp());
+    for _ in 0..3 {
+        if !dir.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1100));
+        dir = root.join(util::stamp());
+    }
+    if dir.exists() {
+        return Err("建不了备份文件夹，没有做任何改动".into());
+    }
+    fs::create_dir_all(&dir).map_err(|e| format!("建不了备份文件夹（{e}），没有做任何改动"))?;
+    Ok(dir)
+}
+
+/// The index.json entry the registry cleaner writes for each backed-up key (same id scheme).
+fn policy_backup_entry(full_key: &str) -> crate::registry::RegIssue {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(format!("{POLICY_CATEGORY}|{}|", full_key.to_lowercase()));
+    crate::registry::RegIssue {
+        id: hex::encode(&h.finalize()[..8]),
+        category: POLICY_CATEGORY.into(),
+        category_name: "Windows 更新策略".into(),
+        key: full_key.into(),
+        value: None,
+        detail: "Windows 更新策略（清除前的备份）".into(),
+        missing: String::new(),
+    }
+}
+
+/// Back up and delete HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate. The backup goes
+/// where the registry cleaner keeps its backups, so the 注册表 page lists it with a 还原 button.
+pub fn clear_policy(rep: &Reporter) -> Result<Vec<String>, String> {
+    rep.send("policy", "run", "正在备份并清除 Windows 更新策略…");
+    if policy_key().is_none() {
+        rep.send("policy", "done", "没有需要清除的策略");
+        return Ok(vec!["✔ 没有 Windows 更新策略，不需要清除".into()]);
+    }
+    let dir = new_registry_backup_dir()?;
+    let full_key = format!(r"HKEY_LOCAL_MACHINE\{POLICY_SUBKEY}");
+    let file = dir.join(format!("0001_{POLICY_CATEGORY}.reg"));
+    let exported = util::run("reg.exe", &["export", &full_key, &file.to_string_lossy(), "/y"], Duration::from_secs(30));
+    if !matches!(&exported, Ok(o) if o.ok()) || !file.exists() {
+        let _ = fs::remove_dir_all(&dir);
+        return Err("备份失败，没有做任何改动".into());
+    }
+    let index = serde_json::to_string_pretty(&vec![policy_backup_entry(&full_key)]).unwrap_or_default();
+    let _ = fs::write(dir.join("index.json"), index);
+    if let Err(e) = RegKey::predef(HKEY_LOCAL_MACHINE).delete_subkey_all(POLICY_SUBKEY) {
+        // a failed tree delete may have removed part of it: keep the backup
+        log(&format!("清除 Windows 更新策略失败：{e}，备份在 {}", dir.display()));
+        return Err(format!(
+            "清除失败：{e}。原来的策略已备份，可以在“注册表清理”页的“备份与还原”里点“还原”恢复"
+        ));
+    }
+    log(&format!("已清除 Windows 更新策略，备份在 {}", dir.display()));
+    let _ = util::powershell("Restart-Service wuauserv -Force", &[], Duration::from_secs(60));
+    rep.send("policy", "done", "已清除");
+    Ok(vec![
+        format!(
+            "✔ 原来的策略已备份到 {}。要恢复：在“注册表清理”页的“备份与还原”里点“还原”",
+            dir.display()
+        ),
+        "✔ Windows 更新策略已清除，更新服务已重启".into(),
+    ])
+}
+
+// ------------------------------------------------------------------ Microsoft Update Catalog
+
+#[derive(Clone, Debug)]
+struct CatalogHit {
+    guid: String,
+    title: String,
+}
+
+fn html_unescape(s: &str) -> String {
+    s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
+}
+
+fn parse_catalog_search(html: &str) -> Vec<CatalogHit> {
+    let mut hits = Vec::new();
+    let mut rest = html;
+    while let Some(p) = rest.find("_link") {
+        let before = &rest[..p];
+        let after = &rest[p + 5..];
+        let guid: String = before.chars().rev().take(36).collect::<Vec<_>>().into_iter().rev().collect();
+        let valid = guid.len() == 36 && guid.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+        let quoted = after.starts_with('\'') || after.starts_with('"');
+        if valid && quoted {
+            if let (Some(gt), Some(end)) = (after.find('>'), after.find("</a>")) {
+                if gt < end {
+                    let title = html_unescape(&after[gt + 1..end].split_whitespace().collect::<Vec<_>>().join(" "));
+                    if !hits.iter().any(|h: &CatalogHit| h.guid == guid) {
+                        hits.push(CatalogHit { guid, title });
+                    }
+                }
+            }
+        }
+        rest = after;
+    }
+    hits
+}
+
+fn parse_download_urls(html: &str) -> Vec<String> {
+    let mut v = Vec::new();
+    for part in html.split(".url = ").skip(1) {
+        let q = part.chars().next().unwrap_or(' ');
+        if q != '\'' && q != '"' {
+            continue;
+        }
+        if let Some(end) = part[1..].find(q) {
+            let u = part[1..1 + end].to_string();
+            if !v.contains(&u) {
+                v.push(u);
+            }
+        }
+    }
+    v
+}
+
+pub fn is_microsoft_url(url: &str) -> bool {
+    drivers::https_host_in(url, &["microsoft.com", "windowsupdate.com"])
+}
+
+/// Certificate names Microsoft signs update packages with (compared exactly).
+const MICROSOFT_SIGNERS: &[&str] = &["Microsoft Corporation", "Microsoft Windows"];
+
+struct OsInfo {
+    arch: String, // x64 / arm64 / x86
+    display: String,
+    build: String,
+    server: bool,
+}
+
+fn os_info() -> OsInfo {
+    let k = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion").ok();
+    let get = |n: &str| k.as_ref().and_then(|k| k.get_value::<String, _>(n).ok()).unwrap_or_default();
+    let arch = match util::native_arch().to_uppercase().as_str() {
+        "ARM64" => "arm64",
+        "X86" => "x86",
+        _ => "x64",
+    };
+    OsInfo { arch: arch.into(), display: get("DisplayVersion"), build: get("CurrentBuild"), server: get("InstallationType").eq_ignore_ascii_case("server") }
+}
+
+/// How well a catalog entry fits this PC. `revision` is the update revision from Windows
+/// Update's own title, e.g. "10253" from "(26300.10253)".
+fn catalog_score(title: &str, os: &OsInfo, revision: &str) -> i32 {
+    let t = title.to_lowercase();
+    let mut s = 0;
+    let has_arm = t.contains("arm64");
+    let has_x64 = t.contains("x64");
+    let has_x86 = t.contains("x86") && !has_x64;
+    match os.arch.as_str() {
+        "arm64" => s += if has_arm { 10 } else if has_x64 || has_x86 { -100 } else { 0 },
+        "x86" => s += if has_x86 { 10 } else if has_x64 || has_arm { -100 } else { 0 },
+        _ => s += if has_x64 { 10 } else if has_arm || has_x86 { -100 } else { 0 },
+    }
+    if t.contains("server") != os.server {
+        s -= 50;
+    }
+    if t.contains("dynamic update") {
+        s -= 50;
+    }
+    let build: u32 = os.build.parse().unwrap_or(0);
+    let win11 = build >= 22000;
+    if t.contains("windows 10") && win11 && !t.contains("windows 11") {
+        s -= 40;
+    }
+    if t.contains("windows 11") && !win11 {
+        s -= 40;
+    }
+    if !os.display.is_empty() {
+        let dv = os.display.to_lowercase();
+        if t.contains(&format!("version {dv}")) {
+            s += 6;
+        } else if t.contains("version ") {
+            s -= 8;
+        }
+    }
+    if !os.build.is_empty() && t.contains(&format!("({}.", os.build)) {
+        s += 5;
+    }
+    if !revision.is_empty() && t.contains(&format!(".{revision})")) {
+        s += 3;
+    }
+    s
+}
+
+fn revision_of(title: &str) -> String {
+    // "(26300.10253)" -> "10253"
+    title
+        .rsplit('(')
+        .find_map(|p| {
+            let inner = p.split(')').next()?;
+            let (a, b) = inner.split_once('.')?;
+            (a.chars().all(|c| c.is_ascii_digit()) && b.chars().all(|c| c.is_ascii_digit()) && !b.is_empty()).then(|| b.to_string())
+        })
+        .unwrap_or_default()
+}
+
+/// SHA-1 that Microsoft puts in catalog file names: "...-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu"
+fn sha1_in_name(name: &str) -> Option<String> {
+    let stem = name.rsplit_once('.')?.0;
+    let h = stem.rsplit('_').next()?;
+    (h.len() == 40 && h.chars().all(|c| c.is_ascii_hexdigit())).then(|| h.to_lowercase())
+}
+
+/// Install an update straight from catalog.update.microsoft.com with DISM.
+/// `wu_title` is Windows Update's title for it (used to pick the right edition), may be empty.
+pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -> ItemResult {
+    let kb = kb.trim().to_uppercase();
+    let mut r = ItemResult {
+        id: kb.clone(),
+        name: kb.clone(),
+        ok: false,
+        verified: false,
+        reboot: false,
+        message: String::new(),
+        checks: vec![],
+    };
+    let fail = |r: &mut ItemResult, msg: String| {
+        rep.send(&r.id, "error", &msg);
+        r.message = msg;
+    };
+    if !(kb.starts_with("KB") && kb.len() >= 8 && kb[2..].chars().all(|c| c.is_ascii_digit())) {
+        fail(&mut r, format!("{kb} 不是有效的 KB 编号"));
+        return r;
+    }
+    let item = kb.clone();
+    rep.send(&item, "search", &format!("正在微软官方更新目录（catalog.update.microsoft.com）查找 {kb}…"));
+    let client = match drivers::http() {
+        Ok(c) => c,
+        Err(e) => {
+            fail(&mut r, e);
+            return r;
+        }
+    };
+    let html = match client
+        .get(format!("https://www.catalog.update.microsoft.com/Search.aspx?q={kb}"))
+        .timeout(Duration::from_secs(60))
+        .send()
+        .and_then(|x| x.text())
+    {
+        Ok(h) => h,
+        Err(e) => {
+            fail(&mut r, format!("连不上微软更新目录：{e}"));
+            return r;
+        }
+    };
+    let os = os_info();
+    let rev = revision_of(wu_title);
+    let mut hits: Vec<(i32, CatalogHit)> = parse_catalog_search(&html)
+        .into_iter()
+        .filter(|h| h.title.to_uppercase().contains(&kb))
+        .map(|h| (catalog_score(&h.title, &os, &rev), h))
+        .collect();
+    hits.sort_by(|a, b| b.0.cmp(&a.0));
+    let Some((score, hit)) = hits.first().cloned() else {
+        fail(&mut r, format!("微软更新目录里没有找到 {kb}"));
+        return r;
+    };
+    if score < 10 {
+        fail(&mut r, format!("微软更新目录里的 {kb} 没有适合这台电脑（{} {}）的版本", os.display, os.arch));
+        return r;
+    }
+    r.name = hit.title.clone();
+    r.checks.push(format!("✔ 在微软官方目录找到：{}", hit.title));
+    let body = format!(
+        "updateIDs={}",
+        drivers::url_encode(&format!("[{{\"size\":0,\"languages\":\"\",\"uidInfo\":\"{0}\",\"updateID\":\"{0}\"}}]", hit.guid))
+    );
+    let dl = match client
+        .post("https://www.catalog.update.microsoft.com/DownloadDialog.aspx")
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(body)
+        .timeout(Duration::from_secs(60))
+        .send()
+        .and_then(|x| x.text())
+    {
+        Ok(h) => h,
+        Err(e) => {
+            fail(&mut r, format!("拿不到下载地址：{e}"));
+            return r;
+        }
+    };
+    let urls: Vec<String> = parse_download_urls(&dl).into_iter().filter(|u| is_microsoft_url(u)).collect();
+    if urls.is_empty() {
+        fail(&mut r, "微软更新目录没有给出下载地址".into());
+        return r;
+    }
+    let dir = sub_dir("downloads").join(format!("catalog_{kb}"));
+    let _ = fs::create_dir_all(&dir);
+    let cleanup = |dir: &Path| {
+        if s.delete_installers {
+            let _ = fs::remove_dir_all(dir);
+        }
+    };
+    let mut files: Vec<PathBuf> = Vec::new();
+    let n = urls.len();
+    for (i, u) in urls.iter().enumerate() {
+        let name = util::safe_name(u.rsplit('/').next().unwrap_or("update.msu"));
+        let dest = dir.join(&name);
+        let what = if n > 1 { format!("第 {}/{} 个文件 ", i + 1, n) } else { String::new() };
+        rep.send(&item, "download", &format!("正在从微软服务器下载 {what}{name}…"));
+        let expected = sha1_in_name(&name);
+        let have = dest.exists() && expected.as_ref().map(|e| verify::sha1_file(&dest).ok().as_ref() == Some(e)).unwrap_or(false);
+        if !have {
+            if let Err(e) = drivers::download_checked(u, &dest, &item, rep, is_microsoft_url) {
+                fail(&mut r, e);
+                cleanup(&dir);
+                return r;
+            }
+        }
+        rep.send(&item, "verify", &format!("正在检查 {what}的哈希和微软签名…"));
+        if let Some(e) = expected {
+            match verify::sha1_file(&dest) {
+                Ok(h) if h == e => r.checks.push(format!("✔ {name}：哈希和微软目录一致")),
+                _ => {
+                    fail(&mut r, format!("{name} 的哈希和微软目录不一致，已拒绝安装"));
+                    cleanup(&dir);
+                    return r;
+                }
+            }
+        }
+        let sig = verify::authenticode(&dest);
+        if sig.state != SigState::Valid || !MICROSOFT_SIGNERS.contains(&sig.signer.as_str()) {
+            fail(&mut r, format!("{name} 的签名检查没通过（{} {}），已拒绝安装", sig.signer, sig.detail));
+            cleanup(&dir);
+            return r;
+        }
+        r.checks.push(format!("✔ 数字签名有效：{}", sig.signer));
+        if s.defender_scan {
+            rep.send(&item, "verify", &format!("正在用 Microsoft Defender 扫描 {what}（大文件要一两分钟）…"));
+            let sc = verify::defender_scan(&dest);
+            if sc.state == ScanState::Threat {
+                fail(&mut r, format!("{}，已拒绝安装", sc.detail));
+                cleanup(&dir);
+                return r;
+            }
+        }
+        files.push(dest);
+    }
+    let low = kb.to_lowercase();
+    let target = files
+        .iter()
+        .find(|f| f.file_name().map(|n| n.to_string_lossy().to_lowercase().contains(&low)).unwrap_or(false))
+        .cloned()
+        .unwrap_or_else(|| files.last().cloned().unwrap());
+    if n > 1 {
+        r.checks.push(format!("ℹ 这个更新需要先装 {} 个前置的检查点更新，DISM 会按顺序自动装", n - 1));
+    }
+    rep.send(&item, "install", &format!("正在用 DISM 安装 {kb}（通常 10–40 分钟，期间别关机）…"));
+    let start = std::time::Instant::now();
+    let mut cmd = Command::new(format!("{}\\System32\\Dism.exe", util::windir()));
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.args(["/Online", "/Add-Package"]);
+        cmd.raw_arg(format!("/PackagePath:\"{}\"", target.display()));
+        cmd.args(["/NoRestart", "/English"]);
+    }
+    let mut last = -1.0f64;
+    let rep2 = rep.clone();
+    let item2 = item.clone();
+    let out = util::run_stream(cmd, Duration::from_secs(3 * 3600), |line| {
+        if let Some(p) = percent_in(line) {
+            if (p - last).abs() >= 0.5 {
+                last = p;
+                let m = start.elapsed().as_secs() / 60;
+                rep2.percent(&item2, "install", &format!("正在安装 {p:.1}%（已用 {m} 分钟，期间别关机）"), p);
+            }
+        }
+    });
+    match out {
+        Err(e) => fail(&mut r, e),
+        Ok(o) if o.timed_out => fail(&mut r, "安装超过 3 小时没完成，已停止".into()),
+        Ok(o) => {
+            let code = o.code_u32().unwrap_or(1);
+            if code == 0 || code == 3010 {
+                r.ok = true;
+                r.verified = true;
+                r.reboot = true;
+                r.message = "已用 DISM 装好，重启电脑后完成安装".into();
+                r.checks.push("✔ DISM 报告安装成功".into());
+                system::mark_reboot_needed(&format!("{kb}（微软目录直接安装）"));
+                rep.send(&item, "done", &r.message);
+            } else if code == 0x800F081E {
+                fail(&mut r, "这个包不适用于这台电脑（可能已经装上了同版本或更新的版本）".into());
+            } else {
+                let e = wuerr::explain(code);
+                fail(&mut r, format!("DISM 安装失败（{}）：{}", e.code, e.meaning));
+            }
+        }
+    }
+    if r.ok && s.delete_installers {
+        r.checks.push("✔ 下载的安装包已删除".into());
+    }
+    cleanup(&dir);
+    r
+}
+
+// ------------------------------------------------------------------ the full ladder
+
+/// Try everything, in the order that fixes most cases, until the update installs:
+/// repair what the error points to -> retry through Windows Update -> install from the
+/// Microsoft Update Catalog with DISM. Reports every step.
+pub fn fix_update(kb: &str, title: &str, code: u32, s: &Settings, rep: &Reporter) -> ItemResult {
+    let item = if kb.is_empty() { "fix".to_string() } else { kb.to_string() };
+    let e = wuerr::explain(code);
+    let mut r = ItemResult {
+        id: item.clone(),
+        name: if title.is_empty() { item.clone() } else { title.to_string() },
+        ok: false,
+        verified: false,
+        reboot: false,
+        message: String::new(),
+        checks: vec![format!("ℹ 错误 {}：{}", e.code, e.meaning)],
+    };
+    let done = |r: &mut ItemResult, msg: String, ok: bool| {
+        rep.send(&r.id, if ok { "done" } else { "error" }, &msg);
+        r.message = msg;
+        r.ok = ok;
+    };
+    match e.family.as_str() {
+        "na" => {
+            done(&mut r, "这个更新不适用于这台电脑，不需要修".into(), true);
+            return r;
+        }
+        "space" | "policy" | "upgrade" => {
+            done(&mut r, format!("这个错误要先手动处理：{}", e.fix), false);
+            return r;
+        }
+        _ => {}
+    }
+    let reboot_pending = system::reboot_pending();
+    // "Restart first" errors: resetting components now would only make it worse.
+    if e.family == "reboot" && reboot_pending {
+        done(
+            &mut r,
+            "这个错误是因为电脑还在等着重启，现在修不了也不用修。请先重启电脑（重启时如果显示“正在处理更新”，别关机），重启后再装一次；重启后还失败，再来用强力修复".into(),
+            false,
+        );
+        return r;
+    }
+    // Updates without a KB number are almost always drivers: resetting update components or
+    // reinstalling Windows does not help with those.
+    if kb.is_empty() {
+        done(
+            &mut r,
+            "这一项没有 KB 编号（通常是驱动更新），重置更新组件和重装系统都帮不上忙。请到「驱动更新」页重新扫描，从那里重新安装；如果那里没有它了，说明 Windows 更新已经不再提供，可以忽略".into(),
+            false,
+        );
+        return r;
+    }
+    if reboot_pending {
+        r.checks.push("⚠ 电脑有一个待完成的重启。如果下面的步骤都失败，请先重启再试一次".into());
+    }
+    // 1. repair what the error points to
+    let mut steps: Vec<&str> = Vec::new();
+    if e.steps.iter().any(|x| x == "services") && !disabled_services().is_empty() {
+        steps.push("services");
+    }
+    match e.family.as_str() {
+        // the restart already happened: just retry below, no reset
+        "reboot" => {}
+        "store" => {
+            if e.steps.iter().any(|x| x == "cleanup") {
+                steps.push("cleanup");
+            }
+            steps.push("dism");
+        }
+        "network" => {
+            if winhttp_proxy().is_some() {
+                steps.push("proxy");
+            }
+            if matches!(clock_skew(), Ok(x) if x.abs() > 300) {
+                steps.push("time");
+            }
+        }
+        _ => steps.push("reset"),
+    }
+    for st in steps {
+        let res = match st {
+            "services" => fix_services(rep),
+            "proxy" => fix_proxy(rep),
+            "time" => fix_time(rep),
+            "reset" => reset_components(rep),
+            "cleanup" => {
+                let x = repair::dism("cleanup", rep);
+                if x.ok { Ok(vec![format!("✔ {}", x.message)]) } else { Err(x.message) }
+            }
+            _ => {
+                let x = repair::dism("restore", rep);
+                if x.ok { Ok(vec![format!("✔ DISM：{}", x.message)]) } else { Err(x.message) }
+            }
+        };
+        match res {
+            Ok(c) => r.checks.extend(c),
+            Err(m) => r.checks.push(format!("⚠ {m}")),
+        }
+    }
+    // 2. retry through Windows Update
+    if !kb.is_empty() {
+        rep.send(&item, "search", "正在让 Windows 更新重新安装这个更新…");
+        let res = wu::install(&[kb.to_string()], "", rep);
+        if let Some(x) = res.into_iter().next() {
+            if x.ok {
+                r.checks.extend(x.checks);
+                r.reboot = x.reboot;
+                r.verified = true;
+                done(&mut r, format!("修好了：{}", x.message), true);
+                return r;
+            }
+            r.checks.push(format!("⚠ Windows 更新重试：{}", x.message));
+        }
+        // 3. Microsoft Update Catalog + DISM
+        let c = catalog_install(kb, title, s, rep);
+        r.checks.extend(c.checks.clone());
+        if c.ok {
+            r.reboot = true;
+            r.verified = true;
+            done(&mut r, "修好了：已从微软官方目录直接安装，重启后完成".into(), true);
+            return r;
+        }
+        r.checks.push(format!("⚠ 官方目录直接安装：{}", c.message));
+    }
+    done(
+        &mut r,
+        "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）".into(),
+        false,
+    );
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn kb_numbers() {
+        assert_eq!(kb_of("2026-12 Update (KB5143899) (26300.10253)"), "KB5143899");
+        assert_eq!(kb_of("Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.4)"), "KB2267602");
+        assert_eq!(kb_of("Intel - System - 2.2.100.48"), "");
+        assert_eq!(revision_of("2026-12 Update (KB5143899) (26300.10253)"), "10253");
+        assert!(is_store_app("9WZDNCRFJBH4-Microsoft.Windows.Photos"));
+        let pkgs = vec![("microsoft.windows.photos".to_string(), "2026-11-20 08:00".to_string())];
+        assert!(store_failure_current("9WZDNCRFJBH4-Microsoft.Windows.Photos", "2026-11-24 00:02", &pkgs));
+        assert!(!store_failure_current("9WZDNCRFJBH4-Microsoft.Windows.Photos", "2026-11-19 00:02", &pkgs));
+        assert!(!store_failure_current("9WZDNCRFHWKN-MICROSOFT.WINDOWSSOUNDRECORDER", "2026-11-24 00:02", &pkgs));
+        assert!(!is_store_app("2026-12 Update (KB5143899) (26300.10253)"));
+    }
+    #[test]
+    fn catalog_parsing_and_choice() {
+        let html = r##"<a id='4b9b2937-49de-4b47-9842-356d9aa1ee50_link' href= "javascript:void(0);" onclick='goToDetails("4b9b2937-49de-4b47-9842-356d9aa1ee50");' class="x">
+            2026-12 Cumulative Update for Windows 11, version 24H2 for x64-based Systems (KB5143899) (26100.10253)
+        </a> <a id='ee5d1ba6-f53f-4e16-978d-ef58baf1cb4c_link' href="#">2026-12 Cumulative Update for Windows 11, version 26H2 for arm64-based Systems (KB5143899) (26300.10253)</a>
+        <a id='81212b30-5f54-4b3f-8131-49f1625db979_link' href="#">2026-12 Cumulative Update for Windows 11, version 26H2 for x64-based Systems (KB5143899) (26300.10253)</a>"##;
+        let hits = parse_catalog_search(html);
+        assert_eq!(hits.len(), 3);
+        let os = OsInfo { arch: "x64".into(), display: "26H2".into(), build: "26300".into(), server: false };
+        let best = hits.iter().max_by_key(|h| catalog_score(&h.title, &os, "10253")).unwrap();
+        assert_eq!(best.guid, "81212b30-5f54-4b3f-8131-49f1625db979");
+        let dl = "downloadInformation[0].files[0].url = 'https://catalog.sf.dl.delivery.mp.microsoft.com/a/windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu';\n downloadInformation[0].files[1].url = 'https://catalog.sf.dl.delivery.mp.microsoft.com/b/windows11.0-kb5143899-x64_d866c29a70d6675bcaee067dc5e21d20e05c889e.msu';";
+        let urls = parse_download_urls(dl);
+        assert_eq!(urls.len(), 2);
+        assert!(urls.iter().all(|u| is_microsoft_url(u)));
+        assert_eq!(sha1_in_name("windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu").as_deref(), Some("953449672073f8fb99badb4cc6d5d7849b9c83e8"));
+        assert!(!is_microsoft_url("https://microsoft.com.evil.example/x.msu"));
+        assert!(!is_microsoft_url("http://catalog.sf.dl.delivery.mp.microsoft.com/x.msu"));
+        assert!(is_microsoft_url("https://catalog.s.download.windowsupdate.com/x.msu"));
+        assert!(!is_microsoft_url("https://evil.com?.microsoft.com/x.msu"));
+        assert!(!is_microsoft_url("https://evil.com/.microsoft.com/x.msu"));
+        assert!(!is_microsoft_url("https://download.microsoft.com@evil.com/x.msu"));
+        assert!(!is_microsoft_url("https://evilmicrosoft.com/x.msu"));
+    }
+    #[test]
+    fn policy_backup_index_entry() {
+        let e = policy_backup_entry(r"HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate");
+        assert_eq!(e.id.len(), 16);
+        assert_eq!(e.category, "wu_policy");
+        assert!(e.value.is_none());
+    }
+}

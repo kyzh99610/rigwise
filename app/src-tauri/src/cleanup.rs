@@ -1,0 +1,459 @@
+//! Junk files: temp folders, update caches, leftover driver installers, old driver packages.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crate::progress::Reporter;
+use crate::settings::Settings;
+use crate::util::{self, fmt_size, log};
+
+#[derive(Serialize, Clone, Debug)]
+pub struct JunkItem {
+    pub id: String,
+    pub name: String,
+    pub desc: String,
+    pub size: u64,
+    pub size_text: String,
+    pub files: u64,
+    pub default_on: bool,
+    pub needs_admin: bool,
+    pub available: bool,
+    pub note: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct CleanResult {
+    pub id: String,
+    pub name: String,
+    pub freed: u64,
+    pub freed_text: String,
+    pub deleted: u64,
+    pub skipped: u64,
+    pub message: String,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct OldDriver {
+    pub inf: String,
+    pub original: String,
+    pub provider: String,
+    pub class: String,
+    pub version: String,
+    pub date: String,
+    pub folder: String,
+    #[serde(default)]
+    pub size: u64,
+}
+
+struct Target {
+    id: &'static str,
+    name: &'static str,
+    desc: &'static str,
+    paths: Vec<PathBuf>,
+    use_age: bool,
+    default_on: bool,
+    needs_admin: bool,
+    /// Why this target must not be cleaned on this PC (shown as the note), None = fine.
+    blocked: Option<String>,
+}
+
+fn targets() -> Vec<Target> {
+    let windir = util::windir();
+    let sysdrive = util::system_drive();
+    let local = util::env("LOCALAPPDATA");
+    let pdata = util::env("ProgramData");
+    // a strange TEMP setting (drive root, user profile, Desktop, ...) must never be emptied
+    let (temp_paths, temp_blocked) = match util::user_temp_dir() {
+        Ok(p) => (vec![p], None),
+        Err(why) => (vec![], Some(why)),
+    };
+    vec![
+        Target {
+            id: "user_temp",
+            name: "你的临时文件",
+            desc: "%TEMP% 里程序留下的临时文件（只删超过设定时间没动过的）",
+            paths: temp_paths,
+            use_age: true,
+            default_on: true,
+            needs_admin: false,
+            blocked: temp_blocked,
+        },
+        Target {
+            id: "win_temp",
+            name: "系统临时文件",
+            desc: "Windows\\Temp 里的临时文件",
+            paths: vec![PathBuf::from(format!("{windir}\\Temp"))],
+            use_age: true,
+            default_on: true,
+            needs_admin: true,
+            blocked: None,
+        },
+        Target {
+            id: "wu_cache",
+            name: "已下载的 Windows 更新安装包",
+            desc: "更新装好后留下的安装包（SoftwareDistribution\\Download）",
+            paths: vec![PathBuf::from(format!("{windir}\\SoftwareDistribution\\Download"))],
+            use_age: false,
+            default_on: true,
+            needs_admin: true,
+            blocked: None,
+        },
+        Target {
+            id: "delivery_opt",
+            name: "传递优化缓存",
+            desc: "Windows 更新用来和其他电脑分享的缓存",
+            paths: vec![PathBuf::from(format!(
+                "{windir}\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\DeliveryOptimization\\Cache"
+            ))],
+            use_age: false,
+            default_on: true,
+            needs_admin: true,
+            blocked: None,
+        },
+        Target {
+            id: "gpu_leftovers",
+            name: "显卡驱动安装残留",
+            desc: "NVIDIA / AMD 驱动安装时解压出来、装完就没用的文件",
+            paths: vec![
+                PathBuf::from(format!("{sysdrive}\\NVIDIA")),
+                PathBuf::from(format!("{sysdrive}\\AMD")),
+                PathBuf::from(format!("{pdata}\\NVIDIA Corporation\\Downloader")),
+            ],
+            use_age: false,
+            default_on: true,
+            needs_admin: false,
+            blocked: None,
+        },
+        Target {
+            id: "error_reports",
+            name: "Windows 错误报告",
+            desc: "程序崩溃后生成的报告文件",
+            paths: vec![
+                PathBuf::from(format!("{pdata}\\Microsoft\\Windows\\WER\\ReportArchive")),
+                PathBuf::from(format!("{pdata}\\Microsoft\\Windows\\WER\\ReportQueue")),
+                PathBuf::from(format!("{local}\\Microsoft\\Windows\\WER\\ReportArchive")),
+                PathBuf::from(format!("{local}\\Microsoft\\Windows\\WER\\ReportQueue")),
+            ],
+            use_age: false,
+            default_on: true,
+            needs_admin: false,
+            blocked: None,
+        },
+        Target {
+            id: "thumbnails",
+            name: "缩略图缓存",
+            desc: "资源管理器的图片缩略图缓存，删了会自动重新生成（正在用的会跳过）",
+            paths: vec![PathBuf::from(format!("{local}\\Microsoft\\Windows\\Explorer"))],
+            use_age: false,
+            default_on: false,
+            needs_admin: false,
+            blocked: None,
+        },
+        Target {
+            id: "crash_dumps",
+            name: "崩溃转储文件",
+            desc: "程序或系统崩溃时的内存转储。排查蓝屏时有用，所以默认不勾",
+            paths: vec![
+                PathBuf::from(format!("{local}\\CrashDumps")),
+                PathBuf::from(format!("{windir}\\Minidump")),
+            ],
+            use_age: false,
+            default_on: false,
+            needs_admin: true,
+            blocked: None,
+        },
+        Target {
+            id: "ku_downloads",
+            name: "RigWise 下载残留",
+            desc: "本程序下载后没删掉的安装包（比如安装中途失败的）",
+            // %LOCALAPPDATA% (normal rights) and %ProgramData% (elevated app)
+            paths: util::download_dirs(),
+            use_age: false,
+            default_on: true,
+            needs_admin: false,
+            blocked: None,
+        },
+    ]
+}
+
+fn is_thumb(name: &str) -> bool {
+    let n = name.to_lowercase();
+    (n.starts_with("thumbcache_") || n.starts_with("iconcache_")) && n.ends_with(".db")
+}
+
+fn measure(t: &Target, min_age: Duration) -> (u64, u64) {
+    let mut total = (0u64, 0u64);
+    for p in &t.paths {
+        if !p.exists() {
+            continue;
+        }
+        let (s, n) = if t.id == "thumbnails" {
+            let mut s = (0u64, 0u64);
+            if let Ok(rd) = std::fs::read_dir(p) {
+                for e in rd.flatten() {
+                    if is_thumb(&e.file_name().to_string_lossy()) {
+                        if let Ok(m) = e.metadata() {
+                            s.0 += m.len();
+                            s.1 += 1;
+                        }
+                    }
+                }
+            }
+            s
+        } else if t.use_age {
+            util::dir_size_older(p, min_age)
+        } else {
+            util::dir_size(p)
+        };
+        total.0 += s;
+        total.1 += n;
+    }
+    if t.id == "crash_dumps" {
+        let m = PathBuf::from(format!("{}\\MEMORY.DMP", util::windir()));
+        if let Ok(md) = std::fs::metadata(&m) {
+            total.0 += md.len();
+            total.1 += 1;
+        }
+    }
+    total
+}
+
+fn recycle_bin_size() -> (u64, u64) {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
+    let mut info = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+    unsafe {
+        if SHQueryRecycleBinW(PCWSTR::null(), &mut info).is_ok() {
+            return (info.i64Size.max(0) as u64, info.i64NumItems.max(0) as u64);
+        }
+    }
+    (0, 0)
+}
+
+/// Third-party driver packages in the Driver Store that have a newer version and are not in use.
+pub fn old_drivers() -> Result<Vec<OldDriver>, String> {
+    if !util::is_admin() {
+        return Err("需要管理员权限才能查看驱动仓库".into());
+    }
+    let script = r#"
+$ErrorActionPreference='Stop'
+try {
+  $inuse = @{}
+  Get-CimInstance Win32_PnPSignedDriver | Where-Object { $_.InfName } | ForEach-Object { $inuse[$_.InfName.ToLower()] = 1 }
+  $all = Get-WindowsDriver -Online | Where-Object { $_.Driver -like 'oem*.inf' }
+  $out = @()
+  foreach ($g in ($all | Group-Object { (Split-Path $_.OriginalFileName -Leaf).ToLower() + '|' + $_.ProviderName + '|' + $_.ClassName })) {
+    if ($g.Count -lt 2) { continue }
+    $sorted = $g.Group | Sort-Object { try { [version]$_.Version } catch { [version]'0.0' } } -Descending
+    foreach ($d in ($sorted | Select-Object -Skip 1)) {
+      if ($inuse.ContainsKey($d.Driver.ToLower())) { continue }
+      $out += [pscustomobject]@{ inf=$d.Driver; original=(Split-Path $d.OriginalFileName -Leaf); provider=$d.ProviderName; class=$d.ClassName; version=$d.Version; date=$d.Date.ToString('yyyy-MM-dd'); folder=(Split-Path $d.OriginalFileName -Parent) }
+    }
+  }
+  ConvertTo-Json -InputObject @($out) -Compress
+} catch { 'ERR:' + $_.Exception.Message }
+"#;
+    let o = util::powershell(script, &[], Duration::from_secs(300))?;
+    let txt = o.stdout.trim();
+    if let Some(e) = txt.strip_prefix("ERR:") {
+        return Err(format!("读取驱动仓库失败：{e}"));
+    }
+    let mut v: Vec<OldDriver> = serde_json::from_str(txt).map_err(|e| format!("读取驱动仓库失败：{e}"))?;
+    for d in v.iter_mut() {
+        d.size = util::dir_size(&PathBuf::from(&d.folder)).0;
+    }
+    Ok(v)
+}
+
+pub fn scan(s: &Settings) -> Vec<JunkItem> {
+    let admin = util::is_admin();
+    let min_age = Duration::from_secs(s.temp_min_age_hours as u64 * 3600);
+    let mut out = Vec::new();
+    for t in targets() {
+        let (size, files) = measure(&t, min_age);
+        let available = t.blocked.is_none() && (!t.needs_admin || admin);
+        out.push(JunkItem {
+            id: t.id.into(),
+            name: t.name.into(),
+            desc: t.desc.into(),
+            size,
+            size_text: fmt_size(size),
+            files,
+            default_on: t.default_on,
+            needs_admin: t.needs_admin,
+            available,
+            note: match &t.blocked {
+                Some(why) => why.clone(),
+                None if !available => "需要管理员权限".into(),
+                None => String::new(),
+            },
+        });
+    }
+    let (rb, rn) = recycle_bin_size();
+    out.push(JunkItem {
+        id: "recycle_bin".into(),
+        name: "回收站".into(),
+        desc: "清空回收站里的文件（清空后找不回来，所以默认不勾）".into(),
+        size: rb,
+        size_text: fmt_size(rb),
+        files: rn,
+        default_on: false,
+        needs_admin: false,
+        available: true,
+        note: String::new(),
+    });
+    let (od_size, od_n, od_note) = match old_drivers() {
+        Ok(v) => (v.iter().map(|d| d.size).sum::<u64>(), v.len() as u64, String::new()),
+        Err(e) => (0, 0, e),
+    };
+    out.push(JunkItem {
+        id: "old_drivers".into(),
+        name: "旧版本驱动包".into(),
+        desc: "驱动仓库里已经被新版本替代、而且没在使用的旧驱动（尤其是旧显卡驱动，每个可能上 GB）。删了以后就不能“回退驱动”了".into(),
+        size: od_size,
+        size_text: fmt_size(od_size),
+        files: od_n,
+        default_on: false,
+        needs_admin: true,
+        available: admin,
+        note: od_note,
+    });
+    log(&format!("垃圾扫描：共 {}", fmt_size(out.iter().map(|x| x.size).sum())));
+    out
+}
+
+fn stop_services(names: &[&str]) {
+    let list = names.join(",");
+    let _ = util::powershell(
+        "foreach ($n in $env:KU_ARG0.Split(',')) { Stop-Service -Name $n -Force -ErrorAction SilentlyContinue }",
+        &[&list],
+        Duration::from_secs(120),
+    );
+}
+
+fn start_services(names: &[&str]) {
+    let list = names.join(",");
+    let _ = util::powershell(
+        "foreach ($n in $env:KU_ARG0.Split(',')) { Start-Service -Name $n -ErrorAction SilentlyContinue }",
+        &[&list],
+        Duration::from_secs(120),
+    );
+}
+
+pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
+    let admin = util::is_admin();
+    let min_age = Duration::from_secs(s.temp_min_age_hours as u64 * 3600);
+    let mut results = Vec::new();
+    let all = targets();
+    for id in ids {
+        let mut r = CleanResult { id: id.clone(), name: id.clone(), freed: 0, freed_text: String::new(), deleted: 0, skipped: 0, message: String::new() };
+        rep.send(id, "clean", "正在清理…");
+        if let Some(t) = all.iter().find(|t| t.id == id) {
+            r.name = t.name.into();
+            if let Some(why) = &t.blocked {
+                r.message = format!("已跳过：{why}");
+                log(&format!("清理 {}：{}", t.name, r.message));
+                rep.send(id, "error", &r.message);
+                results.push(r);
+                continue;
+            }
+            if t.needs_admin && !admin {
+                r.message = "需要管理员权限，已跳过".into();
+                log(&format!("清理 {}：{}", t.name, r.message));
+                rep.send(id, "error", &r.message);
+                results.push(r);
+                continue;
+            }
+            if t.id == "delivery_opt" {
+                let before = measure(t, Duration::ZERO).0;
+                let _ = util::powershell("Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue", &[], Duration::from_secs(300));
+                let after = measure(t, Duration::ZERO).0;
+                r.freed = before.saturating_sub(after);
+            } else {
+                if t.id == "wu_cache" {
+                    stop_services(&["wuauserv", "bits", "dosvc"]);
+                }
+                let age = if t.use_age { min_age } else { Duration::ZERO };
+                for p in &t.paths {
+                    if !p.exists() {
+                        continue;
+                    }
+                    if t.id == "thumbnails" {
+                        if let Ok(rd) = std::fs::read_dir(p) {
+                            for e in rd.flatten() {
+                                if is_thumb(&e.file_name().to_string_lossy()) {
+                                    let len = e.metadata().map(|m| m.len()).unwrap_or(0);
+                                    if std::fs::remove_file(e.path()).is_ok() {
+                                        r.freed += len;
+                                        r.deleted += 1;
+                                    } else {
+                                        r.skipped += 1;
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    let (f, d, k) = util::clear_dir(p, age);
+                    r.freed += f;
+                    r.deleted += d;
+                    r.skipped += k;
+                }
+                if t.id == "crash_dumps" {
+                    let m = PathBuf::from(format!("{}\\MEMORY.DMP", util::windir()));
+                    if let Ok(md) = std::fs::metadata(&m) {
+                        if std::fs::remove_file(&m).is_ok() {
+                            r.freed += md.len();
+                            r.deleted += 1;
+                        }
+                    }
+                }
+                if t.id == "wu_cache" {
+                    start_services(&["wuauserv", "bits", "dosvc"]);
+                }
+            }
+        } else if id == "recycle_bin" {
+            use windows::core::PCWSTR;
+            use windows::Win32::UI::Shell::{SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND};
+            r.name = "回收站".into();
+            let (size, n) = recycle_bin_size();
+            let ok = unsafe { SHEmptyRecycleBinW(None, PCWSTR::null(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND).is_ok() };
+            if ok || recycle_bin_size().1 == 0 {
+                r.freed = size;
+                r.deleted = n;
+            }
+        } else if id == "old_drivers" {
+            r.name = "旧版本驱动包".into();
+            match old_drivers() {
+                Ok(list) => {
+                    for d in list {
+                        rep.send(id, "clean", &format!("正在删除旧驱动 {} {}（{}）…", d.provider, d.version, d.inf));
+                        // no /force: Windows refuses to remove a package that is still in use
+                        match util::run("pnputil.exe", &["/delete-driver", &d.inf], Duration::from_secs(300)) {
+                            Ok(o) if o.ok() => {
+                                r.freed += d.size;
+                                r.deleted += 1;
+                                log(&format!("已删除旧驱动 {} {} {} {}", d.inf, d.original, d.provider, d.version));
+                            }
+                            _ => r.skipped += 1,
+                        }
+                    }
+                }
+                Err(e) => r.message = e,
+            }
+        }
+        r.freed_text = fmt_size(r.freed);
+        if r.message.is_empty() {
+            r.message = if r.skipped > 0 {
+                format!("释放了 {}（{} 个正在使用的文件已跳过）", r.freed_text, r.skipped)
+            } else {
+                format!("释放了 {}", r.freed_text)
+            };
+        }
+        log(&format!("清理 {}：{}（删除 {} 个，跳过 {} 个）", r.name, r.message, r.deleted, r.skipped));
+        rep.send(id, "done", &r.message);
+        results.push(r);
+    }
+    results
+}

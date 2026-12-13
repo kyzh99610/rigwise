@@ -1,0 +1,582 @@
+//! Suggestions from what we detected: settings that are probably wrong (XMP off, single channel, old
+//! microcode, Resizable BAR off …) and, optionally, where there is usually overclocking headroom.
+//! Nothing here changes any setting; every tip says what to do and how to check it is stable.
+
+use serde::Serialize;
+
+use crate::hw::{HwInfo, Module};
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Tip {
+    /// warn | info | good | oc
+    pub level: String,
+    pub area: String,
+    pub title: String,
+    pub detail: String,
+    /// what to do, one step per line
+    pub how: Vec<String>,
+}
+
+fn tip(level: &str, area: &str, title: &str, detail: &str, how: &[&str]) -> Tip {
+    Tip { level: level.into(), area: area.into(), title: title.into(), detail: detail.into(), how: how.iter().map(|s| s.to_string()).collect() }
+}
+
+// ------------------------------------------------------------------ memory part numbers
+
+/// Rated (XMP / EXPO) speed and CAS latency from a module's part number, for the common brands.
+pub fn decode_part(part: &str) -> Option<(u32, Option<u32>)> {
+    let p = part.trim().to_uppercase();
+    let digits = |s: &str, n: usize| -> Option<u32> { (s.len() >= n && s[..n].chars().all(|c| c.is_ascii_digit())).then(|| s[..n].parse().ok()).flatten() };
+    let speed_ok = |s: u32| (1600..=12000).contains(&s);
+    let after = |hay: &str, pat: &str| -> Vec<usize> { hay.match_indices(pat).map(|(i, _)| i + pat.len()).collect() };
+    // G.Skill: F4-3600C16D-16GTZNC, F5-6000J3038F16GX2-TZ5RK (C/J/U + CL)
+    if let Some(rest) = p.strip_prefix("F4-").or_else(|| p.strip_prefix("F5-")) {
+        let n = if rest.len() > 4 && rest.as_bytes()[4].is_ascii_digit() { 5 } else { 4 };
+        if let Some(s) = digits(rest, n).filter(|s| speed_ok(*s)) {
+            let cl = rest.get(n + 1..).and_then(|r| digits(r, 2));
+            return Some((s, cl));
+        }
+    }
+    // Kingston FURY / HyperX: KF436C17BBK2/16 → DDR4-3600 CL17, KF560C36 → DDR5-6000 CL36
+    for pre in ["KF", "HX"] {
+        if let Some(rest) = p.strip_prefix(pre) {
+            if let (Some(ddr), Some(sp)) = (digits(rest, 1), rest.get(1..).and_then(|r| digits(r, 2))) {
+                if (ddr == 4 || ddr == 5) && rest.get(3..4) == Some("C") {
+                    let cl = rest.get(4..).and_then(|r| digits(r, 2));
+                    return Some((sp * 100, cl));
+                }
+            }
+        }
+    }
+    // Corsair: CMK16GX4M2B3200C16, CMH32GX5M2B6000C30 → M<n><letter><speed>C<cl>
+    if p.starts_with("CM") {
+        for i in after(&p, "X4M").into_iter().chain(after(&p, "X5M")) {
+            let r = &p[i..];
+            if r.len() > 6 {
+                if let Some(s) = digits(&r[2..], 4).filter(|s| speed_ok(*s)) {
+                    let cl = r.get(6..).and_then(|x| x.strip_prefix('C')).and_then(|x| digits(x, 2));
+                    return Some((s, cl));
+                }
+            }
+        }
+    }
+    // Crucial Ballistix / Pro: BL2K8G36C16U4B, CP2K16G56C46U5 → <size>G<speed/100>C<cl>
+    if p.starts_with("BL") || p.starts_with("CP") {
+        if let Some(i) = p.find('G') {
+            let r = &p[i + 1..];
+            if let (Some(s), Some("C")) = (digits(r, 2), r.get(2..3)) {
+                return Some((s * 100, r.get(3..).and_then(|x| digits(x, 2))));
+            }
+        }
+    }
+    // ADATA XPG: AX4U360016G18I…, AX5U6000C3016G…
+    for pre in ["AX4U", "AX5U"] {
+        if let Some(rest) = p.strip_prefix(pre) {
+            if let Some(s) = digits(rest, 4).filter(|s| speed_ok(*s)) {
+                let r = &rest[4..];
+                let cl = if let Some(x) = r.strip_prefix('C') {
+                    digits(x, 2)
+                } else {
+                    r.find('G').and_then(|g| digits(&r[g + 1..], 2))
+                };
+                return Some((s, cl));
+            }
+        }
+    }
+    // Team Group: TEAMGROUP-UD4-3600 (SPD text), TF…3600HC18…, FF3D532G6000HC38…
+    for pre in ["UD4-", "UD5-"] {
+        if let Some(i) = p.find(pre) {
+            if let Some(s) = digits(&p[i + 4..], 4).filter(|s| speed_ok(*s)) {
+                return Some((s, None));
+            }
+        }
+    }
+    // generic "<speed>HC<cl>" or "<speed>C<cl>" anywhere (Team, Patriot, Lexar, many OEM kits)
+    let b = p.as_bytes();
+    for i in 0..b.len().saturating_sub(5) {
+        if let Some(s) = digits(&p[i..], 4).filter(|s| speed_ok(*s) && s % 100 == 0) {
+            if i > 0 && b[i - 1].is_ascii_digit() {
+                continue;
+            }
+            let r = &p[i + 4..];
+            let cl = r.strip_prefix("HC").or_else(|| r.strip_prefix('C')).and_then(|x| digits(x, 2));
+            if cl.is_some() {
+                return Some((s, cl));
+            }
+        }
+    }
+    None
+}
+
+/// Rated speed of a module: from its part number, or SMBIOS when that is higher.
+pub fn rated(m: &Module) -> (u32, Option<u32>, bool) {
+    match decode_part(&m.part) {
+        Some((s, cl)) if s >= m.speed => (s, cl, true),
+        Some((_, cl)) => (m.speed, cl, true),
+        None => (m.speed, None, false),
+    }
+}
+
+// ------------------------------------------------------------------ rules
+
+fn is_intel(h: &HwInfo) -> bool {
+    h.cpu.vendor.contains("Intel")
+}
+
+fn raptor_desktop(h: &HwInfo) -> bool {
+    is_intel(h) && h.cpu.family == 6 && matches!(h.cpu.model, 0xB7 | 0xBF)
+}
+
+/// 13th/14th-gen desktop chips on the Raptor Lake die (CPUID 0xB0671, model 0xB7): the ones hit by
+/// the Vmin-shift problem, with microcode 0x12B / 0x12F. Model 0xBF (i5 / i3 on Alder Lake dies)
+/// uses Alder Lake microcode numbers (0x2C–0x3A) and was not affected.
+fn vmin_affected(h: &HwInfo) -> bool {
+    is_intel(h) && h.cpu.family == 6 && h.cpu.model == 0xB7
+}
+
+/// The limit the CPU really obeys: the lower of the enabled MSR and MMIO limits; an MSR limit with
+/// its enable bit clear does not count. None when the MSR could not be read.
+fn effective_limit(msr: Option<f64>, on: bool, mmio: Option<f64>) -> Option<f64> {
+    let a = if on { msr? } else { msr.map(|_| f64::INFINITY)? };
+    Some(match mmio {
+        Some(m) => a.min(m),
+        None => a,
+    })
+}
+
+fn unlocked(h: &HwInfo) -> bool {
+    let n = h.cpu.name.to_uppercase();
+    if is_intel(h) {
+        // i9-13900KS, i7-14700KF, Core Ultra 9 285K
+        n.split_whitespace().any(|w| w.chars().any(|c| c.is_ascii_digit()) && (w.ends_with('K') || w.ends_with("KF") || w.ends_with("KS")))
+    } else {
+        n.contains("RYZEN") // every Ryzen desktop CPU can use PBO / Curve Optimizer
+    }
+}
+
+fn hex(s: &str) -> Option<u32> {
+    u32::from_str_radix(s.trim_start_matches("0x").trim_start_matches("0X"), 16).ok()
+}
+
+fn bios_year(d: &str) -> Option<i32> {
+    // SMBIOS dates are MM/DD/YYYY
+    d.rsplit('/').next()?.trim().parse().ok()
+}
+
+pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
+    let mut t = vec![];
+    let c = &h.cpu;
+    let m = &h.memory;
+
+    // ---- CPU safety
+    if vmin_affected(h) {
+        match hex(&c.microcode) {
+            Some(v) if v < 0x12B => t.push(tip(
+                "warn",
+                "CPU",
+                &format!("13/14 代酷睿的微码 {} 太旧，有缩缸风险", c.microcode),
+                "Intel 确认 13/14 代桌面处理器在旧微码下会因电压过高逐渐损坏（Vmin Shift，俗称“缩缸”），表现为游戏闪退、解压报错、蓝屏，越用越严重。修复都在新 BIOS 里。",
+                &["到主板官网下载最新 BIOS（要求微码 0x12F 或更新）", "刷完 BIOS 后选择 Intel 默认设置（Intel Default Settings）", "已经出现不稳定的话，用本软件的 CPU 稳定性测试检查；仍然出错可联系 Intel 保修（延长到 5 年）"],
+            )),
+            Some(v) if v < 0x12F => t.push(tip(
+                "warn",
+                "CPU",
+                &format!("微码 {} 还不是最终修复版", c.microcode),
+                "0x12B 修复了主要问题，Intel 之后的 0x12F 又修了长时间低负载运行时的电压问题。",
+                &["到主板官网更新 BIOS 到含 0x12F 或更新微码的版本"],
+            )),
+            Some(_) => t.push(tip("good", "CPU", &format!("微码 {} 已包含 Intel 的缩缸修复", c.microcode), "13/14 代的电压问题在这个微码里已经修好。", &[])),
+            None => {}
+        }
+    }
+    if c.virtualization.contains("BIOS 里没开") {
+        t.push(tip(
+            "info",
+            "CPU",
+            "CPU 虚拟化没开",
+            "不影响游戏和日常使用；用 WSL、安卓子系统、模拟器、Windows 沙盒或虚拟机时需要它。",
+            &[if is_intel(h) { "BIOS 里打开 Intel Virtualization Technology (VT-x)" } else { "BIOS 里打开 SVM Mode" }],
+        ));
+    }
+
+    // ---- CPU power limits (read through PawnIO)
+    if let Some(p) = h.ring0.power.as_ref().filter(|_| is_intel(h)) {
+        let pl1 = effective_limit(p.pl1, p.pl1_on, p.mmio_pl1);
+        let pl2 = effective_limit(p.pl2, p.pl2_on, p.mmio_pl2);
+        let w = |x: f64| if x >= 4000.0 { "不限".to_string() } else { format!("{x:.0} W") };
+        if let (Some(p1), Some(p2)) = (pl1, pl2) {
+            let now = format!("现在实际生效的是 PL1 {} / PL2 {}（取 CPU 内部和内存控制器两组限制里较低的、已启用的那个）。", w(p1), w(p2));
+            if p1 >= 4000.0 || p2 >= 4000.0 {
+                let raptor_i9 = raptor_desktop(h) && c.name.contains("i9");
+                let why = if raptor_i9 {
+                    format!(
+                        "很多主板默认不限功耗，13/14 代 i9 满载会冲到 300 W 以上，温度很快顶到 {:.0} °C 再降频，长期这样也会加速老化。Intel 给 i9 的官方建议是 PL1 = PL2 = 253 W{}。",
+                        p.tjmax.unwrap_or(100.0) - p.tcc_offset.unwrap_or(0) as f64,
+                        if c.name.contains("KS") { "（KS 型号的 Extreme 方案是 320 W）" } else { "" }
+                    )
+                } else {
+                    "主板没有限制 CPU 功耗，满载时会一直用到散热和供电的极限：温度高、耗电大，长期也会加速老化。Intel 的默认值见 CPU 规格表里的“处理器基础功耗 / 最大睿频功耗”。".to_string()
+                };
+                t.push(tip(
+                    "warn",
+                    "CPU",
+                    "CPU 功耗墙被设成了“不限”",
+                    &format!("{why}{now}"),
+                    &["BIOS 里选 Intel Default Settings（华硕：Ai Tweaker → Intel Default Settings），选 Performance 或 Extreme 方案", "改完在「稳定性测试」里跑 CPU 测试，看温度和功耗是否回到合理范围"],
+                ));
+            } else {
+                t.push(tip("good", "CPU", &format!("CPU 功耗墙：PL1 {} / PL2 {}", w(p1), w(p2)), &format!("功耗墙设定在合理范围内。{now}"), &[]));
+            }
+        }
+    }
+
+    // ---- memory
+    let mods = &m.modules;
+    let spd_best = h.ring0.spd.iter().flat_map(|s| s.profiles.iter()).max_by_key(|p| p.speed);
+    let live = h.ring0.timings.as_ref();
+    if !mods.is_empty() {
+        let (mut rs, mut rcl, mut from_part) = rated(&mods[0]);
+        if let Some(p) = spd_best {
+            // the SPD's XMP / EXPO profile is the authoritative rated speed
+            (rs, rcl, from_part) = (p.speed, Some(p.cl), false);
+        }
+        let cfg = mods.iter().map(|x| x.configured).filter(|x| *x > 0).min().unwrap_or(0);
+        let kind = mods[0].kind.clone();
+        if cfg > 0 && rs > cfg + 100 {
+            t.push(tip(
+                "warn",
+                "内存",
+                &format!("内存只跑在 {cfg} MT/s，标称能到 {rs} MT/s"),
+                &format!(
+                    "内存条{}标的速度是 {rs}{}，但现在按保守默认值运行，少了约 {}% 的带宽。这通常是 BIOS 里没开 {}。",
+                    if from_part { "型号上" } else if spd_best.is_some() { "的 SPD 里" } else { "" },
+                    rcl.map(|c| format!(" CL{c}")).unwrap_or_default(),
+                    (rs - cfg) * 100 / rs,
+                    if is_intel(h) { "XMP" } else { "EXPO / XMP（DOCP）" }
+                ),
+                &[
+                    &format!("进 BIOS，找到 {} 选项，选 Profile 1", if is_intel(h) { "XMP（华硕叫 AI Overclock Tuner → XMP I）" } else { "EXPO / DOCP" }),
+                    "保存重启后，用本软件的内存稳定性测试跑 30 分钟以上，确认没有错误",
+                ],
+            ));
+        } else if cfg > 0 && rs > 0 && cfg >= rs.saturating_sub(100) && rs > if kind == "DDR5" { 4800 } else { 2666 } {
+            t.push(tip("good", "内存", &format!("内存已经跑在标称速度 {cfg} MT/s"), "XMP / EXPO 已生效。", &[]));
+        }
+        let n = mods.len();
+        if n == 1 {
+            t.push(tip(
+                "warn",
+                "内存",
+                "只有一根内存条（单通道）",
+                "单通道带宽只有双通道的一半，游戏帧数和核显性能都会明显受影响。",
+                &["再加一根同型号、同容量的内存条，插在主板说明书推荐的第二个插槽（通常是 A2 + B2）"],
+            ));
+        } else if n % 2 == 1 {
+            t.push(tip("info", "内存", &format!("插了 {n} 根内存（单数）"), "单数内存条时，只有一部分容量能以双通道运行。", &["换成成对的内存条"]));
+        }
+        let mut parts: Vec<&str> = mods.iter().map(|x| x.part.trim()).collect();
+        parts.dedup();
+        let mut sizes: Vec<u64> = mods.iter().map(|x| x.size).collect();
+        sizes.dedup();
+        if parts.len() > 1 || sizes.len() > 1 {
+            t.push(tip(
+                "info",
+                "内存",
+                "混插了不同型号或容量的内存",
+                "能用，但 XMP 不一定稳定，超频空间也会小很多。出现蓝屏时先怀疑这一点。",
+                &["开 XMP 后务必做一次内存稳定性测试"],
+            ));
+        }
+        if kind == "DDR5" && n >= 4 {
+            t.push(tip(
+                "info",
+                "内存",
+                "插满 4 根 DDR5",
+                "4 根 DDR5 对内存控制器压力很大，多数平台只能稳定在 5200–5600 MT/s 左右，开高频 XMP 容易开不了机或不稳定。",
+                &["追求频率的话用 2 根大容量条代替 4 根"],
+            ));
+        }
+        if m.load >= 85 {
+            t.push(tip("info", "内存", &format!("内存已经用了 {}%", m.load), "内存吃紧时系统会把数据换到硬盘上，会卡顿。", &["在「实时监控」里看看哪个程序占得最多", "常年这么高的话考虑加内存"]));
+        }
+        if let Some(l) = live {
+            let speed = l.speed.unwrap_or(cfg as f64);
+            if is_intel(h) && l.ddr == "DDR4" && l.gear == "Gear 2" && speed > 0.0 && speed <= 3800.0 {
+                t.push(tip(
+                    "warn",
+                    "内存",
+                    &format!("DDR4 {speed:.0} 跑在 Gear 2"),
+                    "Gear 2 时内存控制器只跑内存频率的一半，延迟会多出 10 ns 左右。Intel 12–14 代的 DDR4 在 3600 以内几乎都能用 Gear 1（1:1）稳定运行。",
+                    &["BIOS 里把 Gear 模式设为 Gear 1（华硕：Ai Tweaker → Memory Controller : DRAM Frequency Ratio → 1:1）", "改完用本软件的内存稳定性测试跑 30 分钟以上"],
+                ));
+            }
+            if let (Some(p), Some(ch)) = (spd_best, l.channels.first()) {
+                let x = &ch.t;
+                if (speed - p.speed as f64).abs() < 60.0 && (x.cl > p.cl || x.rcd > p.rcd + 1 || x.rp > p.rp + 1) {
+                    t.push(tip(
+                        "info",
+                        "内存",
+                        &format!("实际时序 {} 比 {} 的 {} 松", x.short(), p.name, p.short()),
+                        "频率已经按 XMP 跑了，但主时序比内存条标的宽松，通常是主板为了稳定自动放宽的，性能会差一点。",
+                        &["BIOS 里确认选的是 XMP Profile 1（不是 XMP Tweaked 或自动）", "也可以手动把主时序填成内存条标的数值，再跑内存稳定性测试"],
+                    ));
+                }
+            }
+        }
+        for x in h.ring0.spd.iter().filter(|x| !x.chip_guess.is_empty()).take(1) {
+            t.push(tip("info", "内存", &format!("内存颗粒：{}", x.chip_guess), &format!("从内存条 SPD 里读到的颗粒厂是 {}（{}），这是根据颗粒厂、容量和 XMP 时序推测的，不是 100% 确定。", x.dram_maker, x.die), &[]));
+        }
+    }
+
+    // ---- graphics
+    for g in &h.gpus {
+        let Some(nv) = &g.nv else { continue };
+        if nv.bar1_total > 0 && nv.bar1_total <= 256 * 1048576 && nv.mem_total > 2 * 1073741824 {
+            t.push(tip(
+                "warn",
+                "显卡",
+                "可调整大小 BAR（Resizable BAR）没开",
+                "开了以后 CPU 能一次访问全部显存，很多新游戏能多 3–10% 帧数。",
+                &["BIOS 里关闭 CSM（兼容模式），打开 Above 4G Decoding 和 Re-Size BAR Support", "Windows 必须是 UEFI 方式安装的（硬件信息里“固件”显示 UEFI 即可）"],
+            ));
+        }
+        let width = |s: &str| s.rsplit('x').next().and_then(|w| w.trim().parse::<u32>().ok());
+        if let (Some(now), Some(max)) = (width(&nv.pcie_now), width(&nv.pcie_max)) {
+            if now < max {
+                t.push(tip(
+                    "warn",
+                    "显卡",
+                    &format!("显卡只跑在 PCIe x{now}，它支持 x{max}"),
+                    "可能插在了次要的显卡插槽、插槽没插紧，或者 M.2 硬盘占用了通道。",
+                    &["把显卡插到离 CPU 最近的那条长插槽", "看主板说明书，有的 M.2 插槽会和显卡插槽共享通道"],
+                ));
+            }
+        }
+        if overclock {
+            if let (Some(lim), Some(max)) = (nv.power_limit, nv.power_max) {
+                if max > lim + 5.0 {
+                    t.push(tip(
+                        "oc",
+                        "显卡",
+                        &format!("{}：功耗墙还能从 {lim:.0} W 调到 {max:.0} W", g.name),
+                        "这是显卡厂商允许的上限，在受功耗限制的游戏里能多一点频率。代价是更热、更吵。",
+                        &["在「实时监控」里看显卡“频率受限原因”，经常显示“功耗墙”时才值得调", "调完玩一会儿游戏，温度别超过 83 °C"],
+                    ));
+                }
+            }
+            t.push(tip(
+                "oc",
+                "显卡",
+                &format!("{}：降压往往比加频更划算", g.name),
+                "NVIDIA 显卡出厂电压留了余量。把频率-电压曲线在 0.90–0.95 V 处拉平，通常能保持接近原来的频率，同时功耗和温度下降一截。显存频率一般还能再加一些（经验值：GDDR6X/GDDR7 多数能 +500～+1000 MHz）。",
+                &["每次只改一项，改完跑游戏或 3D 测试至少 20 分钟", "画面出现闪烁色块、驱动重置就退回上一步", "显存加多了不会马上崩，但会自动纠错导致性能反而下降：加了以后帧数不升就退回"],
+            ));
+        }
+    }
+
+    // ---- board / firmware
+    let b = &h.board;
+    if let Some(y) = bios_year(&b.bios_date) {
+        let now: i32 = chrono::Local::now().format("%Y").to_string().parse().unwrap_or(y);
+        if now - y >= 2 {
+            t.push(tip(
+                "info",
+                "主板",
+                &format!("BIOS 是 {y} 年的"),
+                "新 BIOS 通常会修复安全漏洞、改善内存兼容性和稳定性。",
+                &["到主板官网找到同型号的最新 BIOS，看更新说明再决定", "刷 BIOS 时不要断电；之前改过的 BIOS 设置会恢复默认"],
+            ));
+        }
+    }
+    if b.secure_boot.contains("关闭") {
+        t.push(tip(
+            "info",
+            "主板",
+            "安全启动（Secure Boot）没开",
+            "部分网游的反作弊（如《无畏契约》《战地 6》）要求开启，开了也能挡住一类启动阶段的恶意软件。",
+            &["BIOS 里找到 Secure Boot，把 OS Type 设为 Windows UEFI mode，密钥选默认（Install default keys）"],
+        ));
+    }
+    if b.tpm.contains("没有检测到") {
+        t.push(tip("info", "主板", "没有检测到 TPM", "Windows 11 和一些反作弊需要 TPM 2.0，新平台的 CPU 都自带，只是 BIOS 里可能没开。", &[if is_intel(h) { "BIOS 里打开 Intel PTT" } else { "BIOS 里打开 AMD fTPM" }]));
+    }
+
+    // ---- optional: where there's usually more headroom
+    if overclock {
+        if raptor_desktop(h) {
+            t.push(tip(
+                "oc",
+                "CPU",
+                "13/14 代酷睿：建议降压，不建议加压超频",
+                "这一代对高电压很敏感，加压超频会加速老化。更好的玩法是在保持频率的前提下降低电压：温度、功耗都会降，满载频率反而更稳。",
+                &[
+                    "BIOS 里 AC LoadLine 从默认往下调（华硕：Lite Load / AC LL，一次降一档）",
+                    "或者 CPU Core Voltage 用 Adaptive + 负 Offset，每次 −10 mV",
+                    "每改一次跑 CPU 稳定性测试 30 分钟 + 内存测试，出错就回退一档",
+                ],
+            ));
+        } else if unlocked(h) && is_intel(h) {
+            t.push(tip(
+                "oc",
+                "CPU",
+                "不锁倍频的 CPU：可以先调功耗墙再加倍频",
+                "大多数时候限制频率的是功耗墙和温度，不是倍频。",
+                &["BIOS 里把长时功耗（PL1）调到和短时（PL2）一样，前提是散热压得住", "再每次 +1 倍频（+100 MHz），跑稳定性测试，温度别超过 90 °C"],
+            ));
+        } else if unlocked(h) {
+            t.push(tip(
+                "oc",
+                "CPU",
+                "锐龙：用 PBO + 曲线优化（Curve Optimizer）",
+                "AMD 的自动超频按温度和电流余量提频。给每个核心一个负的曲线偏移，等于降压，同样的温度下能跑更高频率。",
+                &["BIOS 里 Precision Boost Overdrive 选 Advanced，Curve Optimizer 选 All Cores Negative，先从 10 开始", "跑本软件的 CPU 稳定性测试 30 分钟以上，再长期观察是否闲置时死机（降压过头的典型症状）"],
+            ));
+        }
+        if let Some(m0) = m.modules.first() {
+            let (rs, rcl, _) = rated(m0);
+            let n = m.modules.len();
+            let gear1 = if is_intel(h) { "Intel 12–14 代的 DDR4 在 Gear 1（内存控制器和内存同频）下一般能到 3600–4000" } else { "AMD 的 DDR4 平台要让 Infinity Fabric 频率（FCLK）等于内存频率的一半，一般上限 3600–3800" };
+            match m0.kind.as_str() {
+                "DDR4" => t.push(tip(
+                    "oc",
+                    "内存",
+                    &format!("DDR4 {rs}{}：先收紧时序，再试加频", rcl.map(|c| format!(" CL{c}")).unwrap_or_default()),
+                    &format!(
+                        "{gear1}。到了这个范围，收紧次时序（特别是 tRFC）比继续加频率收益更大。{}{}",
+                        if n >= 4 { "插了 4 根，难度会更高一些。" } else { "" },
+                        chip_text(h)
+                    ),
+                    &[
+                        &format!("在 XMP 的基础上每次 +100 MT/s（不超过 {}），时序先不动", if is_intel(h) { 4000 } else { 3800 }),
+                        "电压（DRAM Voltage）DDR4 日常不要超过 1.45 V",
+                        "每次修改都用本软件的内存稳定性测试跑满 1 轮以上，0 错误才算稳",
+                    ],
+                )),
+                "DDR5" => t.push(tip(
+                    "oc",
+                    "内存",
+                    &format!("DDR5 {rs}{}：频率和时序都还有空间", rcl.map(|c| format!(" CL{c}")).unwrap_or_default()),
+                    &if is_intel(h) {
+                        format!("Intel 平台 2 根 DDR5 多数能到 6400–7200（取决于主板是 2 槽还是 4 槽、CPU 内存控制器体质）。{}", if n >= 4 { "4 根的话一般 5600 左右就是极限。" } else { "" })
+                    } else {
+                        "AMD 锐龙 7000/9000 的甜点是 6000–6400，同时保证 UCLK = MEMCLK（1:1）；FCLK 可以设 2000–2133。超过 6400 后通常要切到 2:1 模式，延迟反而变高。".to_string()
+                    },
+                    &[
+                        "先确认 XMP / EXPO 稳定，再每次 +200 MT/s 或把 tRFC 往下收",
+                        "DDR5 的 VDD / VDDQ 日常不要超过 1.40 V，并注意内存温度（50 °C 以上容易出错）",
+                        "每次修改都用本软件的内存稳定性测试跑满 1 轮以上",
+                    ],
+                )),
+                _ => {}
+            }
+            // tRFC: the secondary timing with the biggest payoff
+            if let Some(ch) = live.and_then(|l| l.channels.first()) {
+                if let (Some(rfc), Some(ns)) = (ch.t.rfc, ch.t.rfc_ns) {
+                    let floor = if m0.kind == "DDR5" { 295.0 } else { 260.0 };
+                    if ns > floor + 20.0 {
+                        t.push(tip(
+                            "oc",
+                            "内存",
+                            &format!("tRFC 现在是 {rfc}（{ns:.0} ns），还能收"),
+                            &format!(
+                                "tRFC 是内存刷新时整条内存“停工”的时间，缩短它对游戏最低帧有明显帮助。主板自动值通常很保守。{}",
+                                if m0.kind == "DDR5" { "DDR5 海力士 A/M-die 多数能到 160–200 ns，其他颗粒 250–300 ns。" } else { "DDR4 三星 B-die 多数能到 160–180 ns，海力士/美光颗粒一般 260–300 ns。" }
+                            ),
+                            &["BIOS 内存时序里找到 tRFC（华硕：DRAM REF Cycle Time），每次减 20–30 个周期", "每次修改都跑内存稳定性测试，出错就退回上一档"],
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    t
+}
+
+/// What the SPD says about the memory chips, for the overclock tips.
+fn chip_text(h: &HwInfo) -> String {
+    let r = &h.ring0;
+    if let Some(x) = r.spd.iter().find(|x| !x.chip_guess.is_empty()) {
+        return format!("从 SPD 推测颗粒：{}。", x.chip_guess);
+    }
+    if let Some(x) = r.spd.iter().find(|x| !x.dram_maker.is_empty()) {
+        return format!("SPD 显示颗粒厂是 {}（{}），具体型号读不出来，能超多少只能逐步试。", x.dram_maker, x.die);
+    }
+    if r.state == "ready" {
+        "能超多少取决于内存颗粒，这几根内存的 SPD 里没有颗粒信息，只能逐步试。".into()
+    } else {
+        "能超多少取决于内存颗粒：到「设置」里装上 PawnIO 驱动后，可以直接读出颗粒和实时时序。".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_part;
+
+    fn intel(model: u32, name: &str, microcode: &str) -> crate::hw::HwInfo {
+        let mut h = crate::hw::HwInfo::default();
+        h.cpu.vendor = "GenuineIntel".into();
+        h.cpu.family = 6;
+        h.cpu.model = model;
+        h.cpu.name = name.into();
+        h.cpu.microcode = microcode.into();
+        h
+    }
+
+    fn titles(h: &crate::hw::HwInfo) -> Vec<(String, String)> {
+        super::tips(h, false).into_iter().filter(|t| t.area == "CPU").map(|t| (t.level, t.title)).collect()
+    }
+
+    #[test]
+    fn microcode_only_for_raptor_die() {
+        // i5-13400 C0 (model 0xBF) runs Alder Lake microcode numbers: no "too old" warning
+        let t = titles(&intel(0xBF, "13th Gen Intel(R) Core(TM) i5-13400", "0x37"));
+        assert!(!t.iter().any(|x| x.1.contains("微码")), "{t:?}");
+        let t = titles(&intel(0xB7, "13th Gen Intel(R) Core(TM) i9-13900K", "0x11F"));
+        assert!(t.iter().any(|x| x.0 == "warn" && x.1.contains("微码")), "{t:?}");
+    }
+
+    #[test]
+    fn power_limits() {
+        use super::effective_limit as e;
+        assert_eq!(e(Some(253.0), true, None), Some(253.0));
+        assert_eq!(e(Some(4095.0), true, Some(253.0)), Some(253.0)); // MMIO is lower
+        assert_eq!(e(Some(253.0), false, None), Some(f64::INFINITY)); // disabled limit = none
+        assert_eq!(e(None, true, Some(200.0)), None);
+
+        // the test PC: 13900KS, PL1 = PL2 = 4095 W in the MSR, MMIO limits disabled
+        let mut h = intel(0xB7, "13th Gen Intel(R) Core(TM) i9-13900KS", "0x12F");
+        h.ring0.power = Some(crate::msr::PowerInfo { tjmax: Some(100.0), tcc_offset: Some(10), pl1: Some(4095.0), pl1_on: true, pl2: Some(4095.0), pl2_on: true, ..Default::default() });
+        let t = super::tips(&h, false);
+        let p = t.iter().find(|x| x.title.contains("功耗墙")).expect("power tip");
+        assert_eq!(p.level, "warn");
+        assert!(p.detail.contains("253 W") && p.detail.contains("320 W") && p.detail.contains("90 °C"), "{}", p.detail);
+        // only PL2 unlimited still warns; an i5 gets the generic text
+        let mut h = intel(0x97, "12th Gen Intel(R) Core(TM) i5-12600K", "0x35");
+        h.ring0.power = Some(crate::msr::PowerInfo { pl1: Some(125.0), pl1_on: true, pl2: Some(4095.0), pl2_on: true, ..Default::default() });
+        let p = super::tips(&h, false).into_iter().find(|x| x.title.contains("功耗墙")).unwrap();
+        assert_eq!(p.level, "warn");
+        assert!(!p.detail.contains("253 W"));
+        // both sane → good
+        h.ring0.power = Some(crate::msr::PowerInfo { pl1: Some(125.0), pl1_on: true, pl2: Some(150.0), pl2_on: true, ..Default::default() });
+        let p = super::tips(&h, false).into_iter().find(|x| x.title.contains("功耗墙")).unwrap();
+        assert_eq!(p.level, "good");
+    }
+
+    #[test]
+    fn parts() {
+        assert_eq!(decode_part("F4-3600C16D-16GTZNC"), Some((3600, Some(16))));
+        assert_eq!(decode_part("F5-6000J3038F16GX2-TZ5RK"), Some((6000, Some(30))));
+        assert_eq!(decode_part("KF436C17BBK2/16"), Some((3600, Some(17))));
+        assert_eq!(decode_part("KF560C36BBEK2-32"), Some((6000, Some(36))));
+        assert_eq!(decode_part("CMK16GX4M2B3200C16"), Some((3200, Some(16))));
+        assert_eq!(decode_part("CMH32GX5M2B6000C30"), Some((6000, Some(30))));
+        assert_eq!(decode_part("BL2K8G36C16U4B"), Some((3600, Some(16))));
+        assert_eq!(decode_part("CP2K16G56C46U5"), Some((5600, Some(46))));
+        assert_eq!(decode_part("AX4U360016G18I-ST50"), Some((3600, Some(18))));
+        assert_eq!(decode_part("AX5U6000C3016G-DTLABRBK"), Some((6000, Some(30))));
+        assert_eq!(decode_part("TEAMGROUP-UD4-3600"), Some((3600, None)));
+        assert_eq!(decode_part("TF3D416G3600HC18JDC01"), Some((3600, Some(18))));
+        assert_eq!(decode_part("M378A1K43DB2-CTD"), None);
+        assert_eq!(decode_part(""), None);
+    }
+}

@@ -1,0 +1,783 @@
+//! Disk health (SMART) for internal NVMe/SATA drives, portable SSDs, SSD enclosures and USB drives.
+//!
+//! Windows itself gives the list of disks, drive letters and a basic health flag. Detailed SMART
+//! data (life left, data written, temperature, errors) comes from smartctl (smartmontools, the
+//! open-source standard tool) when it is installed and we run as administrator. For USB
+//! enclosures the right "bridge" mode is found by trying the known ones (ASMedia, JMicron,
+//! Realtek NVMe bridges and SATA bridges).
+
+use serde::Serialize;
+use serde_json::Value;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crate::progress::Reporter;
+use crate::util::{self, fmt_size, log};
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Attr {
+    pub id: String,
+    pub name: String,
+    pub value: String,
+    pub worst: String,
+    pub thresh: String,
+    pub raw: String,
+    pub bad: bool,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Tool {
+    pub label: String,
+    pub url: String,
+    pub note: String,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Disk {
+    pub index: i64,
+    pub model: String,
+    pub serial: String,
+    pub firmware: String,
+    pub size: u64,
+    pub size_text: String,
+    /// NVMe / SATA / USB / ...
+    pub bus: String,
+    /// SSD / HDD / ""
+    pub media: String,
+    pub letters: Vec<String>,
+    pub usb: bool,
+    /// good / warn / bad / unknown
+    pub health: String,
+    pub health_text: String,
+    pub life_left: Option<i64>,
+    pub temp: Option<i64>,
+    pub power_on_hours: Option<i64>,
+    pub power_cycles: Option<i64>,
+    pub written: Option<u64>,
+    pub read: Option<u64>,
+    pub unsafe_shutdowns: Option<i64>,
+    pub media_errors: Option<i64>,
+    pub problems: Vec<String>,
+    pub notes: Vec<String>,
+    pub source: String,
+    pub attrs: Vec<Attr>,
+    pub tool: Option<Tool>,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct DiskScan {
+    pub disks: Vec<Disk>,
+    pub smartctl: String,
+    pub admin: bool,
+    pub note: String,
+}
+
+// ------------------------------------------------------------------ smartctl
+
+pub fn smartctl_path() -> Option<PathBuf> {
+    let mut c = vec![
+        PathBuf::from(format!("{}\\smartmontools\\bin\\smartctl.exe", util::env("ProgramFiles"))),
+        PathBuf::from(format!("{}\\smartmontools\\bin\\smartctl.exe", util::env("ProgramFiles(x86)"))),
+    ];
+    for dir in util::env("PATH").split(';') {
+        if !dir.trim().is_empty() {
+            c.push(PathBuf::from(dir.trim()).join("smartctl.exe"));
+        }
+    }
+    c.into_iter().find(|p| p.is_file())
+}
+
+fn smartctl_json(exe: &str, args: &[&str], secs: u64) -> Option<Value> {
+    let o = util::run(exe, args, Duration::from_secs(secs)).ok()?;
+    if o.timed_out {
+        return None;
+    }
+    serde_json::from_str(&o.stdout).ok()
+}
+
+fn has_smart(v: &Value) -> bool {
+    v.get("nvme_smart_health_information_log").is_some()
+        || v.get("ata_smart_attributes").is_some()
+        || v.get("smart_status").is_some()
+}
+
+/// Serial numbers compared without spaces, dashes, underscores, dots or case.
+fn serial_key(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect()
+}
+
+/// Which Windows disk a smartctl result belongs to: by disk number when smartctl's name has one,
+/// then by serial number, and only then by model, among disks that have no smartctl data yet
+/// (so two identical drives are never mixed up).
+fn match_disk(disks: &[Disk], filled: &[usize], idx: Option<i64>, v: &Value) -> Option<usize> {
+    if let Some(p) = idx.and_then(|i| disks.iter().position(|d| d.index == i)) {
+        return Some(p);
+    }
+    let sn = serial_key(&text(v, &["serial_number"]));
+    if !sn.is_empty() {
+        if let Some(p) = disks.iter().position(|d| serial_key(&d.serial) == sn) {
+            return Some(p);
+        }
+    }
+    let model = text(v, &["model_name"]).to_lowercase();
+    if model.is_empty() {
+        return None;
+    }
+    disks
+        .iter()
+        .enumerate()
+        .position(|(n, d)| !filled.contains(&n) && d.model.to_lowercase().contains(&model))
+}
+
+/// "/dev/sdb" -> 1 (Windows disk number)
+fn dev_index(name: &str) -> Option<i64> {
+    let s = name.strip_prefix("/dev/sd")?;
+    if s.is_empty() || !s.chars().all(|c| c.is_ascii_lowercase()) {
+        return None;
+    }
+    let mut n: i64 = 0;
+    for c in s.chars() {
+        n = n * 26 + (c as i64 - 'a' as i64 + 1);
+    }
+    Some(n - 1)
+}
+
+fn num(v: &Value, path: &[&str]) -> Option<i64> {
+    let mut cur = v;
+    for p in path {
+        cur = cur.get(*p)?;
+    }
+    cur.as_i64().or_else(|| cur.as_u64().map(|x| x as i64)).or_else(|| cur.as_f64().map(|x| x as i64))
+}
+
+fn text(v: &Value, path: &[&str]) -> String {
+    let mut cur = v;
+    for p in path {
+        match cur.get(*p) {
+            Some(x) => cur = x,
+            None => return String::new(),
+        }
+    }
+    cur.as_str().unwrap_or("").trim().to_string()
+}
+
+const LIFE_ATTRS: &[&str] = &["SSD_Life_Left", "Media_Wearout_Indicator", "Wear_Leveling_Count", "Percent_Lifetime_Remain", "Remaining_Lifetime_Perc", "Percent_Life_Remaining"];
+
+/// Fill SMART details from smartctl's JSON.
+fn apply_smart(d: &mut Disk, v: &Value) {
+    let model = text(v, &["model_name"]);
+    if !model.is_empty() {
+        d.model = model;
+    }
+    let sn = text(v, &["serial_number"]);
+    if !sn.is_empty() {
+        d.serial = sn;
+    }
+    let fw = text(v, &["firmware_version"]);
+    if !fw.is_empty() {
+        d.firmware = fw;
+    }
+    if let Some(b) = num(v, &["user_capacity", "bytes"]).or_else(|| num(v, &["nvme_total_capacity"])) {
+        if b > 0 {
+            d.size = b as u64;
+        }
+    }
+    let rot = num(v, &["rotation_rate"]);
+    if rot == Some(0) {
+        d.media = "SSD".into();
+    } else if rot.unwrap_or(0) > 0 {
+        d.media = "HDD".into();
+    }
+    d.temp = num(v, &["temperature", "current"]);
+    d.power_on_hours = num(v, &["power_on_time", "hours"]);
+    d.power_cycles = num(v, &["power_cycle_count"]);
+    if let Some(false) = v.get("smart_status").and_then(|s| s.get("passed")).and_then(|p| p.as_bool()) {
+        d.problems.push("硬盘自检结果：即将故障（SMART 状态未通过）。请立刻备份重要数据".into());
+    }
+    if let Some(n) = v.get("nvme_smart_health_information_log") {
+        d.media = "SSD".into();
+        let used = num(n, &["percentage_used"]);
+        if let Some(u) = used {
+            d.life_left = Some((100 - u).max(0));
+        }
+        if d.temp.is_none() {
+            d.temp = num(n, &["temperature"]);
+        }
+        d.power_on_hours = d.power_on_hours.or(num(n, &["power_on_hours"]));
+        d.power_cycles = d.power_cycles.or(num(n, &["power_cycles"]));
+        d.written = num(n, &["data_units_written"]).map(|x| x as u64 * 512_000);
+        d.read = num(n, &["data_units_read"]).map(|x| x as u64 * 512_000);
+        d.unsafe_shutdowns = num(n, &["unsafe_shutdowns"]);
+        d.media_errors = num(n, &["media_errors"]);
+        let cw = num(n, &["critical_warning"]).unwrap_or(0);
+        if cw & 0x01 != 0 {
+            d.problems.push("备用空间低于安全线（坏块太多）".into());
+        }
+        if cw & 0x02 != 0 {
+            d.problems.push("温度超出安全范围".into());
+        }
+        if cw & 0x04 != 0 {
+            d.problems.push("硬盘报告可靠性下降".into());
+        }
+        if cw & 0x08 != 0 {
+            d.problems.push("硬盘已进入只读保护模式".into());
+        }
+        if cw & 0x10 != 0 {
+            d.problems.push("掉电保护电容失效".into());
+        }
+        if let (Some(sp), Some(th)) = (num(n, &["available_spare"]), num(n, &["available_spare_threshold"])) {
+            if th > 0 && sp < th && cw & 0x01 == 0 {
+                d.problems.push(format!("备用空间只剩 {sp}%，低于安全线 {th}%"));
+            }
+            d.notes.push(format!("备用空间 {sp}%"));
+        }
+        if let Some(me) = d.media_errors {
+            if me > 0 {
+                d.problems.push(format!("发现 {me} 次无法纠正的数据错误（Media Errors），建议尽快备份"));
+            }
+        }
+        if let Some(t) = num(n, &["warning_temp_time"]) {
+            if t > 0 {
+                d.notes.push(format!("累计过热 {t} 分钟"));
+            }
+        }
+    }
+    if let Some(table) = v.get("ata_smart_attributes").and_then(|a| a.get("table")).and_then(|t| t.as_array()) {
+        let lbs = num(v, &["logical_block_size"]).unwrap_or(512).max(512) as u64;
+        for a in table {
+            let id = num(a, &["id"]).unwrap_or(0);
+            let name = text(a, &["name"]);
+            let value = num(a, &["value"]).unwrap_or(0);
+            let raw = num(a, &["raw", "value"]).unwrap_or(0);
+            let failed = text(a, &["when_failed"]);
+            let mut bad = failed == "now";
+            match id {
+                5 if raw > 0 => {
+                    d.problems.push(format!("已经有 {raw} 个坏扇区被替换（重映射扇区）"));
+                    bad = true;
+                }
+                197 if raw > 0 => {
+                    d.problems.push(format!("有 {raw} 个扇区读不稳、等待处理（待映射扇区），建议尽快备份"));
+                    bad = true;
+                }
+                198 if raw > 0 => {
+                    d.problems.push(format!("有 {raw} 个扇区无法纠正"));
+                    bad = true;
+                }
+                199 if raw > 0 => {
+                    d.notes.push(format!("接口传输出错过 {raw} 次（多半是数据线/接口松动，不是盘本身坏）"));
+                }
+                241 => {
+                    let w = if name.contains("32MiB") {
+                        raw as u64 * 32 * 1024 * 1024
+                    } else if name.contains("GiB") {
+                        raw as u64 * 1024 * 1024 * 1024
+                    } else {
+                        raw as u64 * lbs
+                    };
+                    if w > 0 {
+                        d.written = Some(w);
+                    }
+                }
+                242 => {
+                    let r = if name.contains("32MiB") { raw as u64 * 32 * 1024 * 1024 } else if name.contains("GiB") { raw as u64 * 1024 * 1024 * 1024 } else { raw as u64 * lbs };
+                    if r > 0 {
+                        d.read = Some(r);
+                    }
+                }
+                192 | 174 if raw > 0 => d.unsafe_shutdowns = Some(raw),
+                _ => {}
+            }
+            if failed == "now" {
+                d.problems.push(format!("{name} 低于厂商的安全阈值"));
+            }
+            if d.life_left.is_none() && LIFE_ATTRS.iter().any(|l| name.eq_ignore_ascii_case(l)) && value > 0 && value <= 100 {
+                d.life_left = Some(value);
+            }
+            d.attrs.push(Attr {
+                id: id.to_string(),
+                name,
+                value: value.to_string(),
+                worst: num(a, &["worst"]).unwrap_or(0).to_string(),
+                thresh: num(a, &["thresh"]).unwrap_or(0).to_string(),
+                raw: text(a, &["raw", "string"]),
+                bad,
+            });
+        }
+        // device statistics page: "Percentage Used Endurance Indicator"
+        if let Some(pages) = v.get("ata_device_statistics").and_then(|s| s.get("pages")).and_then(|p| p.as_array()) {
+            for p in pages {
+                for e in p.get("table").and_then(|t| t.as_array()).into_iter().flatten() {
+                    let n = text(e, &["name"]);
+                    if n == "Percentage Used Endurance Indicator" {
+                        if let Some(u) = num(e, &["value"]) {
+                            d.life_left = Some((100 - u).max(0));
+                        }
+                    }
+                    if n == "Logical Sectors Written" && d.written.is_none() {
+                        d.written = num(e, &["value"]).map(|x| x as u64 * lbs);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(l) = d.life_left {
+        if l <= 5 {
+            d.problems.push(format!("写入寿命几乎用完（剩 {l}%），尽快换盘"));
+        }
+    }
+}
+
+fn verdict(d: &mut Disk) {
+    let ssd_like = d.bus.eq_ignore_ascii_case("nvme") || d.media == "SSD";
+    let hot = d.temp.map(|t| if ssd_like { t >= 70 } else { t >= 55 }).unwrap_or(false);
+    let low_life = d.life_left.map(|l| l <= 20).unwrap_or(false);
+    let has_data = d.life_left.is_some() || d.temp.is_some() || !d.attrs.is_empty() || d.power_on_hours.is_some();
+    if !d.problems.is_empty() {
+        d.health = "bad".into();
+        d.health_text = "有风险".into();
+    } else if hot || low_life || d.health == "warn" {
+        d.health = "warn".into();
+        d.health_text = "注意".into();
+        if hot {
+            d.problems.push(format!("温度偏高（{}°C），检查散热或通风", d.temp.unwrap_or(0)));
+        }
+        if low_life {
+            d.problems.push(format!("写入寿命只剩 {}%，可以开始准备换盘了", d.life_left.unwrap_or(0)));
+        }
+    } else if has_data || d.health == "good" {
+        d.health = "good".into();
+        d.health_text = "健康".into();
+    } else {
+        d.health = "unknown".into();
+        d.health_text = "读不到".into();
+    }
+}
+
+fn tool_for(model: &str) -> Option<Tool> {
+    let m = model.to_lowercase();
+    let t = |label: &str, url: &str, note: &str| Some(Tool { label: label.into(), url: url.into(), note: note.into() });
+    if m.starts_with("samsung mz") || m.starts_with("mz") {
+        return t("", "", "这是三星 OEM 盘（整机原装，如 PM9A1/PM981），Samsung Magician 不支持。固件只能用整机厂商发布的版本，不要刷零售版（如 980 PRO）的固件");
+    }
+    if m.contains("samsung") {
+        return t("Samsung Magician", "https://semiconductor.samsung.com/consumer-storage/support/tools/", "三星零售 SSD 和移动固态硬盘的固件用 Samsung Magician 升级");
+    }
+    if m.starts_with("wd") || m.contains("western digital") || m.contains("sandisk") {
+        return t("WD / SanDisk Dashboard", "https://www.westerndigital.com/support", "西数/闪迪 SSD 的固件用官方 Dashboard 升级");
+    }
+    if m.contains("crucial") || m.starts_with("ct") && m.contains("ssd") || m.contains("micron") {
+        return t("Crucial Storage Executive", "https://www.crucial.com/support/storage-executive", "英睿达 SSD 的固件用 Storage Executive 升级");
+    }
+    if m.contains("kingston") {
+        return t("Kingston SSD Manager", "https://www.kingston.com/en/support/technical/ssdmanager", "金士顿 SSD 的固件用 SSD Manager 升级");
+    }
+    if m.contains("solidigm") || m.contains("intel ssd") || m.starts_with("intel") {
+        return t("Solidigm Storage Tool", "https://www.solidigm.com/support-page/drivers-downloads.html", "Intel/Solidigm SSD 的固件用 Solidigm Storage Tool 升级");
+    }
+    if m.contains("sk hynix") || m.starts_with("hfs") || m.contains("platinum p41") {
+        return t("SK hynix Drive Manager", "https://ssd.skhynix.com/download/", "SK 海力士零售 SSD 的固件用 Drive Manager 升级（OEM 盘请用整机厂商的固件）");
+    }
+    if m.starts_with("st") && m.chars().nth(2).map(|c| c.is_ascii_digit()).unwrap_or(false) || m.contains("seagate") {
+        return t("Seagate SeaTools", "https://www.seagate.com/support/downloads/seatools/", "希捷硬盘/SSD 的检测和固件工具");
+    }
+    None
+}
+
+// ------------------------------------------------------------------ Windows inventory
+
+fn windows_disks() -> Vec<Disk> {
+    let script = r#"
+$d=@(Get-PhysicalDisk | Select-Object DeviceId,FriendlyName,MediaType,BusType,HealthStatus,Size,FirmwareVersion,SerialNumber)
+$p=@(Get-Partition -ErrorAction SilentlyContinue | Where-Object DriveLetter | Select-Object DiskNumber,DriveLetter)
+$r=@()
+try { $r=@(Get-PhysicalDisk | ForEach-Object { $c=$_ | Get-StorageReliabilityCounter -ErrorAction Stop; [pscustomobject]@{DeviceId=$_.DeviceId;Temperature=$c.Temperature;Wear=$c.Wear;PowerOnHours=$c.PowerOnHours;ReadErrorsUncorrected=$c.ReadErrorsUncorrected} }) } catch {}
+ConvertTo-Json -InputObject ([pscustomobject]@{disks=$d;parts=$p;rel=$r}) -Depth 4 -Compress
+"#;
+    let Ok(o) = util::powershell(script, &[], Duration::from_secs(60)) else { return vec![] };
+    let Ok(v) = serde_json::from_str::<Value>(o.stdout.trim()) else {
+        log(&format!("读取硬盘列表失败：{}", o.stderr.trim()));
+        return vec![];
+    };
+    let arr = |k: &str| v.get(k).and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    let parts = arr("parts");
+    let rel = arr("rel");
+    let mut out = Vec::new();
+    for x in arr("disks") {
+        let id = text(&x, &["DeviceId"]).parse::<i64>().unwrap_or(-1);
+        let bus = text(&x, &["BusType"]);
+        let media = text(&x, &["MediaType"]);
+        let health = text(&x, &["HealthStatus"]);
+        let mut d = Disk {
+            index: id,
+            model: text(&x, &["FriendlyName"]),
+            serial: text(&x, &["SerialNumber"]).trim_end_matches('.').to_string(),
+            firmware: text(&x, &["FirmwareVersion"]),
+            size: num(&x, &["Size"]).unwrap_or(0).max(0) as u64,
+            bus: match bus.as_str() {
+                "SATA" | "NVMe" | "USB" | "SAS" | "RAID" | "SCSI" | "SD" | "MMC" => bus.clone(),
+                "" => String::new(),
+                other => other.to_string(),
+            },
+            media: if media == "SSD" || media == "HDD" { media } else { String::new() },
+            usb: bus == "USB",
+            source: "Windows".into(),
+            ..Default::default()
+        };
+        match health.as_str() {
+            "Warning" => {
+                d.health = "warn".into();
+                d.problems.push("Windows 报告这块盘状态“警告”".into());
+            }
+            "Unhealthy" => d.problems.push("Windows 报告这块盘“不健康”，请尽快备份".into()),
+            "Healthy" => d.health = "good".into(),
+            _ => {}
+        }
+        for p in &parts {
+            if num(p, &["DiskNumber"]) == Some(id) {
+                let l = text(p, &["DriveLetter"]);
+                if !l.is_empty() {
+                    d.letters.push(format!("{l}:"));
+                }
+            }
+        }
+        if let Some(r) = rel.iter().find(|r| text(r, &["DeviceId"]).parse::<i64>().ok() == Some(id)) {
+            d.temp = num(r, &["Temperature"]).filter(|t| *t > 0);
+            d.power_on_hours = num(r, &["PowerOnHours"]).filter(|t| *t > 0);
+            if let Some(w) = num(r, &["Wear"]) {
+                if d.media == "SSD" || d.bus == "NVMe" {
+                    d.life_left = Some((100 - w).clamp(0, 100));
+                }
+            }
+            if let Some(e) = num(r, &["ReadErrorsUncorrected"]) {
+                if e > 0 {
+                    d.problems.push(format!("Windows 记录到 {e} 次无法纠正的读取错误"));
+                }
+            }
+        }
+        out.push(d);
+    }
+    out
+}
+
+// ------------------------------------------------------------------ scan
+
+const USB_BRIDGES: &[&str] = &["sat", "sntjmicron", "sntasmedia", "sntrealtek", "usbjmicron"];
+
+// ------------------------------------------------------------------ native NVMe (no smartctl, no admin)
+
+fn open_drive(index: i64) -> Option<windows::Win32::Foundation::HANDLE> {
+    use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    let path = windows::core::HSTRING::from(format!(r"\\.\PhysicalDrive{index}"));
+    // access 0: enough for property queries, and allowed without admin
+    unsafe { CreateFileW(&path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) }.ok()
+}
+
+fn query(index: i64, input: &[u8], out_len: usize) -> Option<Vec<u8>> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::IO::DeviceIoControl;
+    use windows::Win32::System::Ioctl::IOCTL_STORAGE_QUERY_PROPERTY;
+    let h = open_drive(index)?;
+    let mut out = vec![0u8; out_len];
+    let mut got = 0u32;
+    let r = unsafe {
+        DeviceIoControl(
+            h,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some(input.as_ptr() as *const _),
+            input.len() as u32,
+            Some(out.as_mut_ptr() as *mut _),
+            out.len() as u32,
+            Some(&mut got),
+            None,
+        )
+    };
+    unsafe {
+        let _ = CloseHandle(h);
+    }
+    r.ok()?;
+    out.truncate(got as usize);
+    Some(out)
+}
+
+/// The 512-byte NVMe SMART / health log page.
+pub fn nvme_log(index: i64) -> Option<Vec<u8>> {
+    // STORAGE_PROPERTY_QUERY (PropertyId, QueryType) + STORAGE_PROTOCOL_SPECIFIC_DATA (40 bytes) + data
+    let mut q = vec![0u8; 8 + 40 + 512];
+    let put = |q: &mut Vec<u8>, off: usize, v: u32| q[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    put(&mut q, 0, 50); // StorageDeviceProtocolSpecificProperty
+    put(&mut q, 4, 0); // PropertyStandardQuery
+    put(&mut q, 8, 3); // ProtocolTypeNvme
+    put(&mut q, 12, 2); // NVMeDataTypeLogPage
+    put(&mut q, 16, 2); // log page 02h: SMART / health information
+    put(&mut q, 20, 0);
+    put(&mut q, 24, 40); // ProtocolDataOffset (from the start of the protocol data)
+    put(&mut q, 28, 512); // ProtocolDataLength
+    let out = query(index, &q, q.len())?;
+    // STORAGE_PROTOCOL_DATA_DESCRIPTOR: Version, Size, then the protocol data header
+    if out.len() < 8 + 40 {
+        return None;
+    }
+    let off = u32::from_le_bytes(out[24..28].try_into().ok()?) as usize;
+    let len = u32::from_le_bytes(out[28..32].try_into().ok()?) as usize;
+    let start = 8 + off;
+    if len < 512 || out.len() < start + 512 {
+        return None;
+    }
+    Some(out[start..start + 512].to_vec())
+}
+
+fn le(b: &[u8], off: usize, n: usize) -> u128 {
+    b[off..off + n].iter().rev().fold(0u128, |a, x| a << 8 | *x as u128)
+}
+
+/// The health log in the same shape smartctl reports it, so the same code reads both.
+pub fn nvme_value(b: &[u8]) -> Value {
+    let k = le(b, 1, 2) as i64;
+    serde_json::json!({
+        "nvme_smart_health_information_log": {
+            "critical_warning": b[0],
+            "temperature": if k > 0 { k - 273 } else { 0 },
+            "available_spare": b[3],
+            "available_spare_threshold": b[4],
+            "percentage_used": b[5],
+            "data_units_read": le(b, 32, 16) as u64,
+            "data_units_written": le(b, 48, 16) as u64,
+            "power_cycles": le(b, 112, 16) as u64,
+            "power_on_hours": le(b, 128, 16) as u64,
+            "unsafe_shutdowns": le(b, 144, 16) as u64,
+            "media_errors": le(b, 160, 16) as u64,
+            "num_err_log_entries": le(b, 176, 16) as u64,
+            "warning_temp_time": le(b, 192, 4) as u64,
+            "critical_comp_time": le(b, 196, 4) as u64,
+        }
+    })
+}
+
+/// Drive temperature in °C via the storage temperature property (NVMe and many SATA SSDs).
+pub fn drive_temp(index: i64) -> Option<i64> {
+    let mut q = vec![0u8; 12];
+    q[0..4].copy_from_slice(&52u32.to_le_bytes()); // StorageDeviceTemperatureProperty
+    let out = query(index, &q, 256)?;
+    // STORAGE_TEMPERATURE_DATA_DESCRIPTOR: Version, Size, Critical(i16), Warning(i16), InfoCount(u16), 2+8 reserved,
+    // then STORAGE_TEMPERATURE_INFO[] { Index u16, Temperature i16, ... } (16 bytes each)
+    if out.len() < 24 + 4 {
+        return None;
+    }
+    let count = u16::from_le_bytes([out[12], out[13]]);
+    if count == 0 {
+        return None;
+    }
+    let t = i16::from_le_bytes([out[26], out[27]]) as i64;
+    (t > -40 && t < 150).then_some(t)
+}
+
+pub fn scan(rep: &Reporter) -> DiskScan {
+    let mut out = DiskScan { admin: util::is_admin(), ..Default::default() };
+    rep.send("disks", "run", "正在读取硬盘列表…");
+    let mut disks = windows_disks();
+    let exe = smartctl_path();
+    if let Some(exe) = &exe {
+        let exe_s = exe.to_string_lossy().to_string();
+        if let Some(v) = smartctl_json(&exe_s, &["-j", "--version"], 20) {
+            let ver = v.get("smartctl").and_then(|s| s.get("version")).and_then(|x| x.as_array()).map(|a| {
+                a.iter().filter_map(|n| n.as_i64()).map(|n| n.to_string()).collect::<Vec<_>>().join(".")
+            });
+            out.smartctl = ver.unwrap_or_else(|| "已安装".into());
+        }
+        if out.admin {
+            rep.send("disks", "run", "正在读取 SMART 健康数据（移动硬盘会多试几种接口模式）…");
+            let devs = smartctl_json(&exe_s, &["--scan-open", "-j"], 90)
+                .and_then(|v| v.get("devices").and_then(|d| d.as_array()).cloned())
+                .unwrap_or_default();
+            // disks that already got smartctl data in this loop
+            let mut filled: Vec<usize> = Vec::new();
+            for dev in devs {
+                let name = text(&dev, &["name"]);
+                let ty = text(&dev, &["type"]);
+                if name.is_empty() || name.starts_with("/dev/csmi") {
+                    continue;
+                }
+                let idx = dev_index(&name);
+                let usb_disk = idx.and_then(|i| disks.iter().find(|d| d.index == i)).map(|d| d.usb).unwrap_or(false);
+                let mut tries: Vec<String> = vec![ty.clone()];
+                if usb_disk || ty == "scsi" || ty == "sat" {
+                    for b in USB_BRIDGES {
+                        if !tries.iter().any(|t| t == b) {
+                            tries.push(b.to_string());
+                        }
+                    }
+                }
+                let mut got: Option<(String, Value)> = None;
+                for t in &tries {
+                    let mut args = vec!["-j", "-x"];
+                    if !t.is_empty() {
+                        args.push("-d");
+                        args.push(t.as_str());
+                    }
+                    args.push(name.as_str());
+                    if let Some(v) = smartctl_json(&exe_s, &args, 45) {
+                        if has_smart(&v) {
+                            got = Some((t.clone(), v));
+                            break;
+                        }
+                    }
+                }
+                let Some((t, v)) = got else { continue };
+                let pos = match_disk(&disks, &filled, idx, &v);
+                let p = match pos {
+                    Some(p) => p,
+                    None => {
+                        disks.push(Disk { index: idx.unwrap_or(-1), source: String::new(), ..Default::default() });
+                        disks.len() - 1
+                    }
+                };
+                filled.push(p);
+                let d = &mut disks[p];
+                // smartctl's numbers replace Windows' rougher ones
+                d.problems.retain(|p| !p.starts_with("Windows 记录到"));
+                apply_smart(d, &v);
+                d.source = if d.usb && t != "nvme" && t != "ata" {
+                    format!("smartctl（USB 桥接模式 {t}）")
+                } else {
+                    "smartctl".into()
+                };
+            }
+        }
+    }
+    // NVMe drives smartctl didn't cover: ask Windows' own NVMe driver
+    for d in disks.iter_mut() {
+        if d.source == "Windows" && d.index >= 0 && d.bus.eq_ignore_ascii_case("NVMe") {
+            if let Some(log) = nvme_log(d.index) {
+                d.problems.retain(|p| !p.starts_with("Windows 记录到"));
+                apply_smart(d, &nvme_value(&log));
+                d.source = "Windows NVMe 驱动（不需要 smartmontools）".into();
+            }
+        }
+        if d.temp.is_none() && d.index >= 0 {
+            d.temp = drive_temp(d.index);
+        }
+    }
+    for d in disks.iter_mut() {
+        d.size_text = if d.size > 0 { fmt_size(d.size) } else { String::new() };
+        if d.bus.is_empty() && d.usb {
+            d.bus = "USB".into();
+        }
+        verdict(d);
+        if d.source == "Windows" && d.health == "good" && d.life_left.is_none() {
+            d.notes.push("这是 Windows 的基本判断；寿命、写入量、错误记录需要管理员权限 + smartmontools 才能读到".into());
+        }
+        if d.health == "unknown" {
+            d.notes.push(if d.usb {
+                "U盘和部分移动硬盘盒不支持 SMART，读不到寿命信息".to_string()
+            } else if !out.admin {
+                "以管理员身份运行才能读到详细的健康数据".to_string()
+            } else {
+                "这块盘没有提供 SMART 数据".to_string()
+            });
+        }
+        d.tool = tool_for(&d.model);
+    }
+    disks.sort_by_key(|d| (d.index < 0, d.index));
+    out.note = if exe.is_none() {
+        "安装 smartmontools（开源的硬盘检测工具）后能看到寿命、写入量、错误记录，还能读移动硬盘盒里的 SSD".into()
+    } else if !out.admin {
+        "以管理员身份运行才能读取详细的 SMART 数据".into()
+    } else {
+        String::new()
+    };
+    log(&format!("硬盘扫描：{} 块，smartctl={} 管理员={}", disks.len(), out.smartctl, out.admin));
+    out.disks = disks;
+    rep.send("disks", "done", "硬盘检查完成");
+    out
+}
+
+/// Install smartmontools from its official winget package.
+pub fn install_smartctl(rep: &Reporter) -> Result<String, String> {
+    rep.send("smartctl", "install", "正在通过 winget 安装 smartmontools（官方开源包）…");
+    let o = util::run(
+        "winget",
+        &["install", "--id", "smartmontools.smartmontools", "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"],
+        Duration::from_secs(15 * 60),
+    )?;
+    if smartctl_path().is_some() {
+        rep.send("smartctl", "done", "smartmontools 已安装");
+        Ok("smartmontools 已安装".into())
+    } else {
+        let msg = format!("安装没成功（winget 返回 0x{:08X}）", o.code_u32().unwrap_or(0));
+        rep.send("smartctl", "error", &msg);
+        Err(msg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore]
+    fn live_nvme_native() {
+        for i in 0..4 {
+            println!("disk {i}: temp={:?} log={:?}", super::drive_temp(i), super::nvme_log(i).map(|l| super::nvme_value(&l)));
+        }
+    }
+
+    use super::*;
+    #[test]
+    fn identical_drives_by_serial() {
+        let disk = |i: i64, sn: &str| Disk { index: i, model: "Samsung SSD 990 PRO 2TB".into(), serial: sn.into(), ..Default::default() };
+        let disks = vec![disk(0, "S6Z2NJ0W111111A"), disk(1, "S6Z2NJ0W222222B")];
+        let smart = |sn: &str| -> Value { serde_json::json!({"model_name": "Samsung SSD 990 PRO 2TB", "serial_number": sn}) };
+        // /dev/nvme1 has no disk number: the serial decides, not the first model match
+        assert_eq!(match_disk(&disks, &[], None, &smart("S6Z2NJ0W222222B")), Some(1));
+        assert_eq!(match_disk(&disks, &[1], None, &smart("s6z2-nj0w 111111a")), Some(0));
+        // unknown serial: model, but only a disk not filled yet
+        assert_eq!(match_disk(&disks, &[0], None, &smart("OTHER")), Some(1));
+        assert_eq!(match_disk(&disks, &[0, 1], None, &smart("OTHER")), None);
+        // a disk number always wins
+        assert_eq!(match_disk(&disks, &[], Some(1), &smart("S6Z2NJ0W111111A")), Some(1));
+    }
+
+    #[test]
+    fn dev_names() {
+        assert_eq!(dev_index("/dev/sda"), Some(0));
+        assert_eq!(dev_index("/dev/sdc"), Some(2));
+        assert_eq!(dev_index("/dev/sdaa"), Some(26));
+        assert_eq!(dev_index("/dev/nvme0"), None);
+    }
+    #[test]
+    fn nvme_health() {
+        let v: Value = serde_json::from_str(
+            r#"{"model_name":"WD_BLACK SN850X 2000GB","serial_number":"X","firmware_version":"620361WD",
+            "smart_status":{"passed":true},"temperature":{"current":41},"power_on_time":{"hours":3000},
+            "nvme_smart_health_information_log":{"critical_warning":0,"temperature":41,"available_spare":100,
+            "available_spare_threshold":10,"percentage_used":3,"data_units_read":20000000,"data_units_written":40000000,
+            "power_cycles":500,"power_on_hours":3000,"unsafe_shutdowns":37,"media_errors":0,"num_err_log_entries":12}}"#,
+        )
+        .unwrap();
+        let mut d = Disk { bus: "NVMe".into(), ..Default::default() };
+        apply_smart(&mut d, &v);
+        verdict(&mut d);
+        assert_eq!(d.health, "good");
+        assert_eq!(d.life_left, Some(97));
+        assert_eq!(d.written, Some(40_000_000 * 512_000));
+        assert_eq!(d.firmware, "620361WD");
+        assert_eq!(tool_for(&d.model).unwrap().label, "WD / SanDisk Dashboard");
+        assert!(tool_for("SAMSUNG MZVL2512HCJQ-00B00").unwrap().url.is_empty());
+    }
+    #[test]
+    fn sata_problems() {
+        let v: Value = serde_json::from_str(
+            r#"{"model_name":"ST2000DM008","rotation_rate":7200,"smart_status":{"passed":true},"temperature":{"current":38},
+            "ata_smart_attributes":{"table":[
+              {"id":5,"name":"Reallocated_Sector_Ct","value":100,"worst":100,"thresh":10,"when_failed":"","raw":{"value":8,"string":"8"}},
+              {"id":197,"name":"Current_Pending_Sector","value":100,"worst":100,"thresh":0,"when_failed":"","raw":{"value":0,"string":"0"}},
+              {"id":199,"name":"UDMA_CRC_Error_Count","value":200,"worst":200,"thresh":0,"when_failed":"","raw":{"value":3,"string":"3"}}]}}"#,
+        )
+        .unwrap();
+        let mut d = Disk::default();
+        apply_smart(&mut d, &v);
+        verdict(&mut d);
+        assert_eq!(d.health, "bad");
+        assert_eq!(d.media, "HDD");
+        assert!(d.notes.iter().any(|n| n.contains("接口传输出错过 3 次")));
+    }
+}

@@ -1,0 +1,721 @@
+//! Registry scan + fix, CCleaner style but conservative:
+//! an entry is reported only when it points to a file/folder on a local fixed drive that
+//! definitely no longer exists. Every fix is exported to a .reg backup first and can be undone.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use winreg::enums::*;
+use winreg::{RegKey, RegValue};
+
+use crate::progress::Reporter;
+use crate::settings::Settings;
+use crate::util::{self, log, sub_dir};
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct RegIssue {
+    pub id: String,
+    pub category: String,
+    pub category_name: String,
+    /// Full key path, e.g. HKEY_CURRENT_USER\Software\...
+    pub key: String,
+    /// Value to delete; None = delete the whole key.
+    pub value: Option<String>,
+    pub detail: String,
+    pub missing: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct RegFixResult {
+    pub fixed: usize,
+    pub failed: usize,
+    pub backup: String,
+    pub messages: Vec<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Backup {
+    pub name: String,
+    pub created: String,
+    pub count: usize,
+    pub path: String,
+}
+
+/// SharedDLLs reference counts and Installer\Folders are deliberately not scanned any more:
+/// deleting them can break a later MSI repair or uninstall. Old backups that contain such entries
+/// still restore normally (restore imports every .reg file in the folder, whatever its category).
+pub const CATEGORIES: &[(&str, &str)] = &[
+    ("uninstall", "已卸载软件的残留记录"),
+    ("startup", "失效的开机启动项"),
+    ("app_paths", "失效的程序路径"),
+    ("applications", "失效的“打开方式”程序"),
+    ("mui_cache", "过期的程序名称缓存（MUI 缓存）"),
+    ("fonts", "缺失的字体"),
+    ("help", "缺失的帮助文件"),
+];
+
+fn cat_name(c: &str) -> String {
+    CATEGORIES.iter().find(|(k, _)| *k == c).map(|(_, v)| v.to_string()).unwrap_or_else(|| c.to_string())
+}
+
+// ------------------------------------------------------------------ path checks
+
+enum PathState {
+    Exists,
+    Missing(String),
+    Unknown,
+}
+
+fn is_fixed_drive(path: &str) -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
+    let b = path.as_bytes();
+    if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' {
+        return false;
+    }
+    let root = format!("{}:\\", b[0] as char);
+    unsafe { GetDriveTypeW(&HSTRING::from(root)) == DRIVE_FIXED }
+}
+
+/// Replace the first ASCII-case-insensitive match of `from` (which must be ASCII).
+fn replace_ci(s: &str, from: &str, to: &str) -> Option<String> {
+    let (sb, fb) = (s.as_bytes(), from.as_bytes());
+    if fb.is_empty() || fb.len() > sb.len() {
+        return None;
+    }
+    (0..=sb.len() - fb.len())
+        .find(|&i| sb[i..i + fb.len()].eq_ignore_ascii_case(fb))
+        .map(|i| format!("{}{}{}", &s[..i], to, &s[i + fb.len()..]))
+}
+
+/// Check one absolute path. "Missing" only if it is on a local fixed disk and every
+/// plausible variant (32/64-bit folders) is reported as not found.
+fn check_path(raw: &str, wow: bool) -> PathState {
+    let s = util::expand_env(raw.trim().trim_matches('"').trim());
+    let s = s.trim_end_matches('\\').to_string();
+    if s.is_empty() || s.contains('%') || s.contains('*') || s.contains('?') || s.starts_with("\\\\") {
+        return PathState::Unknown;
+    }
+    if !is_fixed_drive(&format!("{s}\\")) {
+        return PathState::Unknown;
+    }
+    let mut cands = vec![s.clone()];
+    // 32-bit programs see System32 as SysWOW64 and %ProgramFiles% as "Program Files (x86)"
+    for (a, b) in [
+        ("\\system32\\", "\\SysWOW64\\"),
+        ("\\SysWOW64\\", "\\system32\\"),
+        ("\\Program Files\\", "\\Program Files (x86)\\"),
+        ("\\Program Files (x86)\\", "\\Program Files\\"),
+    ] {
+        if wow || a.contains("x86") || a.contains("WOW") {
+            if let Some(x) = replace_ci(&s, a, b) {
+                cands.push(x);
+            }
+        }
+    }
+    for c in &cands {
+        match fs::metadata(c) {
+            Ok(_) => return PathState::Exists,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return PathState::Unknown, // access denied etc. -> do not touch
+        }
+    }
+    PathState::Missing(s)
+}
+
+const EXTS: &[&str] = &[".exe", ".dll", ".com", ".bat", ".cmd", ".scr", ".cpl", ".msc", ".vbs", ".js", ".ps1", ".lnk", ".ocx", ".sys"];
+
+/// The program a command line runs, e.g. `"C:\App\a.exe" -min` -> `C:\App\a.exe`.
+/// Returns None when the command cannot be understood safely.
+fn program_of(cmd: &str) -> Option<String> {
+    let c = util::expand_env(cmd.trim());
+    let first: String = if let Some(rest) = c.strip_prefix('"') {
+        rest.split('"').next()?.to_string()
+    } else {
+        let lower = c.to_ascii_lowercase();
+        let mut best: Option<usize> = None;
+        for ext in EXTS {
+            let mut from = 0;
+            while let Some(pos) = lower[from..].find(ext) {
+                let end = from + pos + ext.len();
+                let next = lower[end..].chars().next();
+                if next.is_none() || next == Some(' ') || next == Some(',') {
+                    best = Some(best.map_or(end, |b: usize| b.min(end)));
+                    break;
+                }
+                from = end;
+            }
+        }
+        match best {
+            Some(end) => c[..end].to_string(),
+            None if !c.contains(' ') => c.clone(),
+            None => return None,
+        }
+    };
+    let fname = Path::new(&first).file_name()?.to_string_lossy().to_lowercase();
+    match fname.as_str() {
+        // host programs: look at the file they are told to run
+        "rundll32.exe" | "rundll32" => {
+            let after = c.get(c.to_ascii_lowercase().find("rundll32")? + 8..)?;
+            let after = if after.len() >= 4 && after.as_bytes()[..4].eq_ignore_ascii_case(b".exe") { &after[4..] } else { after };
+            let after = after.trim_start_matches('"').trim();
+            let target = if let Some(r) = after.strip_prefix('"') { r.split('"').next()? } else { after.split(',').next()?.trim() };
+            let target = target.split(',').next()?.trim();
+            if target.contains(":\\") { Some(target.to_string()) } else { None }
+        }
+        "msiexec.exe" | "msiexec" => None,
+        _ => {
+            if first.contains(":\\") { Some(first) } else { None }
+        }
+    }
+}
+
+fn check_command(cmd: &str, wow: bool) -> PathState {
+    match program_of(cmd) {
+        Some(p) => check_path(&p, wow),
+        None => PathState::Unknown,
+    }
+}
+
+// ------------------------------------------------------------------ scanning
+
+fn hive_name(h: winreg::HKEY) -> &'static str {
+    if h == HKEY_LOCAL_MACHINE {
+        "HKEY_LOCAL_MACHINE"
+    } else if h == HKEY_CURRENT_USER {
+        "HKEY_CURRENT_USER"
+    } else if h == HKEY_CLASSES_ROOT {
+        "HKEY_CLASSES_ROOT"
+    } else {
+        "HKEY_USERS"
+    }
+}
+
+fn make_id(cat: &str, key: &str, value: Option<&str>) -> String {
+    let mut h = Sha256::new();
+    h.update(format!("{cat}|{}|{}", key.to_lowercase(), value.unwrap_or("").to_lowercase()));
+    hex::encode(&h.finalize()[..8])
+}
+
+fn issue(cat: &str, key: String, value: Option<String>, detail: String, missing: String) -> RegIssue {
+    RegIssue {
+        id: make_id(cat, &key, value.as_deref()),
+        category: cat.into(),
+        category_name: cat_name(cat),
+        key,
+        value,
+        detail,
+        missing,
+    }
+}
+
+fn open(h: winreg::HKEY, path: &str) -> Option<RegKey> {
+    RegKey::predef(h).open_subkey_with_flags(path, KEY_READ).ok()
+}
+
+fn sval(k: &RegKey, name: &str) -> String {
+    k.get_value::<String, _>(name).map(|s| s.trim().to_string()).unwrap_or_default()
+}
+
+fn scan_uninstall(out: &mut Vec<RegIssue>) {
+    for (h, path, wow) in [
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", false),
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", true),
+        (HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", false),
+    ] {
+        let Some(root) = open(h, path) else { continue };
+        for name in root.enum_keys().flatten() {
+            let Ok(k) = root.open_subkey_with_flags(&name, KEY_READ) else { continue };
+            let dn = sval(&k, "DisplayName");
+            if dn.is_empty() || k.get_value::<u32, _>("SystemComponent").unwrap_or(0) == 1 {
+                continue;
+            }
+            if k.get_value::<u32, _>("WindowsInstaller").unwrap_or(0) == 1 || !sval(&k, "ParentKeyName").is_empty() {
+                continue; // MSI products are managed by Windows Installer; leave them alone
+            }
+            let loc = sval(&k, "InstallLocation");
+            let un = sval(&k, "UninstallString");
+            if un.to_lowercase().contains("msiexec") {
+                continue;
+            }
+            // Only entries whose InstallLocation is gone (CLAUDE.md rule). An entry without an
+            // InstallLocation is never removed, even when its uninstaller is missing.
+            if loc.is_empty() {
+                continue;
+            }
+            let loc_state = check_path(&loc, wow);
+            let un_state = if un.is_empty() { None } else { Some(check_command(&un, wow)) };
+            let missing = match (loc_state, un_state) {
+                (PathState::Missing(l), Some(PathState::Missing(_)) | None) => Some(l),
+                _ => None,
+            };
+            if let Some(m) = missing {
+                out.push(issue("uninstall", format!("{}\\{}\\{}", hive_name(h), path, name), None, dn, m));
+            }
+        }
+    }
+}
+
+fn scan_startup(out: &mut Vec<RegIssue>) {
+    for (h, path, wow) in [
+        (HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", false),
+        (HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\RunOnce", false),
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", false),
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce", false),
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run", true),
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce", true),
+    ] {
+        let Some(k) = open(h, path) else { continue };
+        for (name, val) in k.enum_values().flatten() {
+            if val.vtype != REG_SZ && val.vtype != REG_EXPAND_SZ {
+                continue;
+            }
+            let cmd = val.to_string();
+            if let PathState::Missing(m) = check_command(&cmd, wow) {
+                out.push(issue("startup", format!("{}\\{}", hive_name(h), path), Some(name.clone()), name, m));
+            }
+        }
+    }
+}
+
+fn scan_app_paths(out: &mut Vec<RegIssue>) {
+    for (h, path, wow) in [
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths", false),
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths", true),
+        (HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\App Paths", false),
+    ] {
+        let Some(root) = open(h, path) else { continue };
+        for name in root.enum_keys().flatten() {
+            let Ok(k) = root.open_subkey_with_flags(&name, KEY_READ) else { continue };
+            let exe = sval(&k, "");
+            if exe.is_empty() {
+                continue;
+            }
+            if let PathState::Missing(m) = check_command(&exe, wow) {
+                out.push(issue("app_paths", format!("{}\\{}\\{}", hive_name(h), path, name), None, name, m));
+            }
+        }
+    }
+}
+
+fn scan_applications(out: &mut Vec<RegIssue>) {
+    let path = r"Software\Classes\Applications";
+    let Some(root) = open(HKEY_CURRENT_USER, path) else { return };
+    for name in root.enum_keys().flatten() {
+        let Ok(shell) = root.open_subkey_with_flags(format!("{name}\\shell"), KEY_READ) else { continue };
+        let mut missing = None;
+        let mut all_missing = true;
+        let mut any = false;
+        for verb in shell.enum_keys().flatten() {
+            let Ok(c) = shell.open_subkey_with_flags(format!("{verb}\\command"), KEY_READ) else { continue };
+            let cmd = sval(&c, "");
+            if cmd.is_empty() {
+                continue;
+            }
+            any = true;
+            match check_command(&cmd, false) {
+                PathState::Missing(m) => missing = Some(m),
+                _ => all_missing = false,
+            }
+        }
+        if any && all_missing {
+            if let Some(m) = missing {
+                out.push(issue("applications", format!("HKEY_CURRENT_USER\\{path}\\{name}"), None, name, m));
+            }
+        }
+    }
+}
+
+fn scan_mui(out: &mut Vec<RegIssue>) {
+    let path = r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache";
+    let Some(k) = open(HKEY_CURRENT_USER, path) else { return };
+    for (name, _) in k.enum_values().flatten() {
+        if name.starts_with('@') || name.eq_ignore_ascii_case("LangID") {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        let Some(pos) = EXTS.iter().filter_map(|e| lower.find(&format!("{e}.")).map(|p| p + e.len())).min() else { continue };
+        let file = &name[..pos];
+        if let PathState::Missing(m) = check_path(file, false) {
+            let short = Path::new(file).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| file.to_string());
+            out.push(issue("mui_cache", format!("HKEY_CURRENT_USER\\{path}"), Some(name.clone()), short, m));
+        }
+    }
+}
+
+fn scan_fonts(out: &mut Vec<RegIssue>) {
+    let fonts_dir = format!("{}\\Fonts", util::windir());
+    for (h, path) in [
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"),
+        (HKEY_CURRENT_USER, r"Software\Microsoft\Windows NT\CurrentVersion\Fonts"),
+    ] {
+        let Some(k) = open(h, path) else { continue };
+        for (name, val) in k.enum_values().flatten() {
+            let f = val.to_string();
+            if f.trim().is_empty() {
+                continue;
+            }
+            let full = if f.contains(":\\") { f.clone() } else { format!("{fonts_dir}\\{f}") };
+            if let PathState::Missing(m) = check_path(&full, false) {
+                out.push(issue("fonts", format!("{}\\{}", hive_name(h), path), Some(name.clone()), name, m));
+            }
+        }
+    }
+}
+
+fn scan_help(out: &mut Vec<RegIssue>) {
+    for path in [r"SOFTWARE\Microsoft\Windows\Help", r"SOFTWARE\Microsoft\Windows\HTML Help"] {
+        let Some(k) = open(HKEY_LOCAL_MACHINE, path) else { continue };
+        for (name, val) in k.enum_values().flatten() {
+            let dir = val.to_string();
+            if dir.trim().is_empty() || name.is_empty() {
+                continue;
+            }
+            let full = format!("{}\\{}", dir.trim().trim_end_matches('\\'), name);
+            if let PathState::Missing(m) = check_path(&full, false) {
+                out.push(issue("help", format!("HKEY_LOCAL_MACHINE\\{path}"), Some(name.clone()), name, m));
+            }
+        }
+    }
+}
+
+pub fn scan(s: &Settings) -> Vec<RegIssue> {
+    let mut out = Vec::new();
+    scan_uninstall(&mut out);
+    scan_startup(&mut out);
+    scan_app_paths(&mut out);
+    scan_applications(&mut out);
+    scan_mui(&mut out);
+    scan_fonts(&mut out);
+    scan_help(&mut out);
+    out.retain(|i| !s.ignored_registry.contains(&i.id));
+    out.sort_by(|a, b| a.category.cmp(&b.category).then(a.detail.to_lowercase().cmp(&b.detail.to_lowercase())));
+    out.dedup_by(|a, b| a.id == b.id);
+    log(&format!("注册表扫描：发现 {} 个问题", out.len()));
+    out
+}
+
+// ------------------------------------------------------------------ backup + fix + restore
+
+fn split_key(full: &str) -> Option<(winreg::HKEY, String)> {
+    let (h, rest) = full.split_once('\\')?;
+    let hive = match h {
+        "HKEY_LOCAL_MACHINE" => HKEY_LOCAL_MACHINE,
+        "HKEY_CURRENT_USER" => HKEY_CURRENT_USER,
+        "HKEY_CLASSES_ROOT" => HKEY_CLASSES_ROOT,
+        "HKEY_USERS" => HKEY_USERS,
+        _ => return None,
+    };
+    Some((hive, rest.to_string()))
+}
+
+fn reg_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// One registry value in .reg file syntax.
+fn reg_line(name: &str, v: &RegValue) -> String {
+    let lhs = if name.is_empty() { "@".to_string() } else { format!("\"{}\"", reg_escape(name)) };
+    let t = v.vtype.clone() as u32;
+    let rhs = match v.vtype {
+        // REG_SZ as raw UTF-16LE bytes: a quoted string cannot carry CR/LF, NUL or lone
+        // surrogates, and `reg import` would choke on them
+        REG_SZ => {
+            let mut b = v.bytes.to_vec();
+            if b.len() % 2 == 0 && !b.ends_with(&[0, 0]) {
+                b.extend_from_slice(&[0, 0]); // terminating NUL
+            }
+            format!("hex(1):{}", hex_bytes(&b))
+        }
+        REG_DWORD if v.bytes.len() == 4 => {
+            format!("dword:{:08x}", u32::from_le_bytes([v.bytes[0], v.bytes[1], v.bytes[2], v.bytes[3]]))
+        }
+        REG_BINARY => format!("hex:{}", hex_bytes(&v.bytes)),
+        _ => format!("hex({t:x}):{}", hex_bytes(&v.bytes)),
+    };
+    format!("{lhs}={rhs}")
+}
+
+fn hex_bytes(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(",")
+}
+
+fn write_reg_file(path: &Path, body: &str) -> Result<(), String> {
+    // .reg files are UTF-16 LE with a BOM
+    let text = format!("Windows Registry Editor Version 5.00\r\n\r\n{body}\r\n");
+    let mut bytes = vec![0xFF, 0xFE];
+    for u in text.encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    fs::write(path, bytes).map_err(|e| format!("写备份失败：{e}"))
+}
+
+fn backup_root() -> PathBuf {
+    sub_dir("backups").join("registry")
+}
+
+/// A new, empty backup folder named after the time (with milliseconds). `create_dir` fails if
+/// the folder already exists, so two runs can never write into the same folder.
+fn new_backup_dir() -> Result<PathBuf, String> {
+    let root = backup_root();
+    fs::create_dir_all(&root).map_err(|e| format!("建不了备份文件夹：{e}"))?;
+    let base = util::stamp_ms();
+    for n in 0..1000 {
+        let name = if n == 0 { base.clone() } else { format!("{base}_{n}") };
+        let d = root.join(name);
+        match fs::create_dir(&d) {
+            Ok(()) => return Ok(d),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("建不了备份文件夹：{e}")),
+        }
+    }
+    Err("建不了备份文件夹：同名文件夹太多".into())
+}
+
+pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
+    let mut res = RegFixResult { fixed: 0, failed: 0, backup: String::new(), messages: vec![] };
+    let dir = match new_backup_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            // no backup folder = no deletes at all
+            for i in issues {
+                rep.send(&i.id, "error", &e);
+            }
+            res.failed = issues.len();
+            res.messages.push(e.clone());
+            log(&format!("注册表修复：{e}，什么都没删"));
+            return res;
+        }
+    };
+    res.backup = dir.to_string_lossy().to_string();
+    let mut done: Vec<RegIssue> = Vec::new();
+    // .reg files that must stay: every item whose delete was attempted (done or failed)
+    let mut kept = 0usize;
+    for (n, i) in issues.iter().enumerate() {
+        rep.send(&i.id, "clean", "正在备份并修复…");
+        let what = match i.value.as_deref() {
+            None => format!("键 {}", i.key),
+            Some("") => format!("键 {} 的默认值", i.key),
+            Some(v) => format!("键 {} 的值 {v}", i.key),
+        };
+        let Some((hive, sub)) = split_key(&i.key) else {
+            res.failed += 1;
+            res.messages.push(format!("{}：键路径不对", i.detail));
+            log(&format!("注册表修复失败：{what}：键路径不对"));
+            continue;
+        };
+        let fname = format!("{:04}_{}.reg", n + 1, i.category);
+        let file = dir.join(&fname);
+        // Err((message, None)) = nothing was deleted; Err((message, Some(note))) = a delete was
+        // attempted, so the backup must stay
+        let outcome: Result<(), (String, Option<&str>)> = (|| {
+            match &i.value {
+                None => {
+                    // back up the whole key with reg.exe (handles every value type and sub-key)
+                    let f = file.to_string_lossy().to_string();
+                    let o = util::run("reg.exe", &["export", &i.key, &f, "/y"], Duration::from_secs(60)).map_err(|e| (e, None))?;
+                    if !o.ok() || !file.exists() {
+                        return Err(("备份失败，为安全起见没有删除".into(), None));
+                    }
+                    let (parent, leaf) = sub.rsplit_once('\\').ok_or(("键路径不对".to_string(), None))?;
+                    let p = RegKey::predef(hive)
+                        .open_subkey_with_flags(parent, KEY_ALL_ACCESS)
+                        .map_err(|e| (format!("打不开上级键：{e}"), None))?;
+                    // RegDeleteTreeW is not atomic: a failure can leave the key half deleted
+                    p.delete_subkey_all(leaf).map_err(|e| (format!("删除失败：{e}"), Some("可能删了一部分，备份已保留，可以还原")))
+                }
+                Some(vname) => {
+                    if vname.contains(['\r', '\n', '\0']) {
+                        return Err(("值的名字里有换行符，备份不了，为安全起见没有删除".into(), None));
+                    }
+                    let k = RegKey::predef(hive)
+                        .open_subkey_with_flags(&sub, KEY_ALL_ACCESS)
+                        .map_err(|e| (format!("打不开键：{e}"), None))?;
+                    let v = k.get_raw_value(vname).map_err(|e| (format!("读不到值：{e}"), None))?;
+                    write_reg_file(&file, &format!("[{}]\r\n{}\r\n", i.key, reg_line(vname, &v))).map_err(|e| (e, None))?;
+                    k.delete_value(vname).map_err(|e| (format!("删除失败：{e}"), Some("备份已保留，可以还原")))
+                }
+            }
+        })();
+        match outcome {
+            Ok(()) => {
+                res.fixed += 1;
+                kept += 1;
+                done.push(i.clone());
+                rep.send(&i.id, "done", "已修复（已备份）");
+                log(&format!("注册表修复：已删除 {what}，备份 {fname}"));
+            }
+            Err((e, note)) => {
+                res.failed += 1;
+                let denied = e.contains("拒绝访问") || e.contains("denied") || e.contains("(os error 5)");
+                let mut msg = if denied { "需要管理员权限".to_string() } else { e.clone() };
+                if let Some(n) = note {
+                    msg = format!("{msg}。{n}");
+                }
+                res.messages.push(format!("{}：{}", i.detail, msg));
+                rep.send(&i.id, "error", &msg);
+                if note.is_some() {
+                    // never delete the backup of something we tried to delete
+                    kept += 1;
+                    log(&format!("注册表修复失败：{what}：{e}（备份 {fname} 已保留）"));
+                } else {
+                    let _ = fs::remove_file(&file);
+                    log(&format!("注册表修复失败：{what}：{e}（没有删除）"));
+                }
+            }
+        }
+    }
+    let _ = fs::write(dir.join("index.json"), serde_json::to_string_pretty(&done).unwrap_or_default());
+    if kept == 0 {
+        // nothing was deleted, so there is nothing to restore
+        let _ = fs::remove_dir_all(&dir);
+        res.backup.clear();
+    }
+    log(&format!("注册表修复：成功 {}，失败 {}，备份在 {}", res.fixed, res.failed, res.backup));
+    res
+}
+
+pub fn backups() -> Vec<Backup> {
+    let mut v = Vec::new();
+    if let Ok(rd) = fs::read_dir(backup_root()) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().to_string();
+            let count = fs::read_dir(&p)
+                .map(|r| r.flatten().filter(|f| f.path().extension().map(|x| x == "reg").unwrap_or(false)).count())
+                .unwrap_or(0);
+            // 20261212_101530 (older backups) or 20261212_101530_123[_n]
+            let created = name
+                .get(..15)
+                .and_then(|t| chrono::NaiveDateTime::parse_from_str(t, "%Y%m%d_%H%M%S").ok())
+                .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
+                .unwrap_or_else(|| name.clone());
+            v.push(Backup { name, created, count, path: p.to_string_lossy().to_string() });
+        }
+    }
+    v.sort_by(|a, b| b.name.cmp(&a.name));
+    v
+}
+
+pub fn restore(name: &str) -> Result<String, String> {
+    if name.contains("..") || name.contains('\\') || name.contains('/') {
+        return Err("备份名不对".into());
+    }
+    let dir = backup_root().join(name);
+    let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+        .map_err(|_| "找不到这个备份".to_string())?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().map(|x| x == "reg").unwrap_or(false))
+        .collect();
+    files.sort();
+    let (mut ok, mut bad) = (0, 0);
+    for f in &files {
+        let fs_ = f.to_string_lossy().to_string();
+        match util::run("reg.exe", &["import", &fs_], Duration::from_secs(60)) {
+            Ok(o) if o.ok() => ok += 1,
+            _ => bad += 1,
+        }
+    }
+    log(&format!("注册表还原 {name}：成功 {ok}，失败 {bad}"));
+    if bad == 0 {
+        Ok(format!("已还原 {ok} 项"))
+    } else {
+        Err(format!("还原了 {ok} 项，{bad} 项失败（HKLM 的项需要管理员权限）"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn program_parsing() {
+        assert_eq!(program_of(r#""C:\Program Files\App\a.exe" -min"#).as_deref(), Some(r"C:\Program Files\App\a.exe"));
+        assert_eq!(program_of(r"C:\Program Files\App\a.exe -min").as_deref(), Some(r"C:\Program Files\App\a.exe"));
+        assert_eq!(program_of(r"C:\Windows\system32\rundll32.exe C:\Foo\bar.dll,Entry").as_deref(), Some(r"C:\Foo\bar.dll"));
+        assert_eq!(program_of(r#"rundll32.exe "C:\Foo Bar\x.dll",Run"#).as_deref(), Some(r"C:\Foo Bar\x.dll"));
+        assert_eq!(program_of("MsiExec.exe /X{1234}"), None);
+        assert_eq!(program_of("ctfmon.exe"), None);
+        assert_eq!(program_of("some thing without extension"), None);
+    }
+
+    #[test]
+    fn existing_and_missing_paths() {
+        assert!(matches!(check_path(r"%WINDIR%\explorer.exe", false), PathState::Exists));
+        assert!(matches!(check_path(r"C:\Definitely\Not\Here\x.exe", false), PathState::Missing(_)));
+        assert!(matches!(check_path(r"\\server\share\x.exe", false), PathState::Unknown));
+        assert!(matches!(check_path(r"%NOPE_VAR%\x.exe", false), PathState::Unknown));
+        // 32-bit view: system32 maps to SysWOW64
+        assert!(matches!(check_path(r"C:\Windows\system32\ntdll.dll", true), PathState::Exists));
+    }
+
+    #[test]
+    fn reg_value_lines() {
+        let v = RegValue { bytes: vec![1u8, 0, 0, 0].into(), vtype: REG_DWORD };
+        assert_eq!(reg_line("Count", &v), "\"Count\"=dword:00000001");
+        let s = RegValue { bytes: "a\\b\0".encode_utf16().flat_map(|u| u.to_le_bytes()).collect::<Vec<u8>>().into(), vtype: REG_SZ };
+        assert_eq!(reg_line("", &s), "@=hex(1):61,00,5c,00,62,00,00,00");
+    }
+
+    /// Read a `"name"=...` line back into (type, bytes), the way `reg import` reads it.
+    fn parse_value_line(line: &str) -> (u32, Vec<u8>) {
+        let (_, rhs) = line.split_once('=').unwrap();
+        if let Some(d) = rhs.strip_prefix("dword:") {
+            return (4, u32::from_str_radix(d, 16).unwrap().to_le_bytes().to_vec());
+        }
+        let (t, hex) = match rhs.strip_prefix("hex:") {
+            Some(h) => (3, h),
+            None => {
+                let (t, h) = rhs.strip_prefix("hex(").unwrap().split_once("):").unwrap();
+                (u32::from_str_radix(t, 16).unwrap(), h)
+            }
+        };
+        let bytes = if hex.is_empty() { vec![] } else { hex.split(',').map(|x| u8::from_str_radix(x, 16).unwrap()).collect() };
+        (t, bytes)
+    }
+
+    #[test]
+    fn reg_sz_with_newline_round_trips() {
+        let text = "line one\r\nline two\n\"quoted\" \\ back";
+        let raw: Vec<u8> = text.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).collect();
+        let line = reg_line("Multi\"Line", &RegValue { bytes: raw.clone().into(), vtype: REG_SZ });
+        assert!(!line.contains('\r') && !line.contains('\n') && !line.contains('\0'));
+        // write the backup file exactly the way fix() does, read it back, decode the value
+        let path = std::env::temp_dir().join(format!("ku_regtest_{}.reg", std::process::id()));
+        write_reg_file(&path, &format!("[HKEY_CURRENT_USER\\Software\\RigWiseTest]\r\n{line}\r\n")).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        assert_eq!(&bytes[..2], &[0xFF, 0xFE]);
+        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let content = String::from_utf16(&units).unwrap();
+        let lines: Vec<&str> = content.split("\r\n").collect();
+        assert_eq!(lines[0], "Windows Registry Editor Version 5.00");
+        assert_eq!(lines[2], "[HKEY_CURRENT_USER\\Software\\RigWiseTest]");
+        assert!(lines[3].starts_with("\"Multi\\\"Line\"=hex(1):"));
+        assert_eq!(parse_value_line(lines[3]), (1, raw.clone()));
+        let back: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        assert_eq!(String::from_utf16(&back[..back.len() - 1]).unwrap(), text);
+
+        // a lone surrogate survives byte for byte
+        let lone = vec![0x41u8, 0x00, 0x00, 0xD8, 0x00, 0x00];
+        assert_eq!(parse_value_line(&reg_line("x", &RegValue { bytes: lone.clone().into(), vtype: REG_SZ })).1, lone);
+        // a value stored without its terminating NUL gets one
+        let unterminated = raw[..raw.len() - 2].to_vec();
+        let (_, b) = parse_value_line(&reg_line("x", &RegValue { bytes: unterminated.clone().into(), vtype: REG_SZ }));
+        assert_eq!(b, raw);
+    }
+
+    #[test]
+    fn removed_categories_stay_removed() {
+        for gone in ["shared_dlls", "installer_folders"] {
+            assert!(CATEGORIES.iter().all(|(k, _)| *k != gone));
+        }
+    }
+}

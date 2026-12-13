@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4C8DFF"/>
+      <stop offset="1" stop-color="#1D46C9"/>
+    </linearGradient>
+  </defs>
+  <rect x="32" y="32" width="960" height="960" rx="216" fill="url(#bg)"/>
+  <g stroke="#FFFFFF" stroke-linecap="round" fill="none">
+    <!-- chip pins -->
+    <g stroke-width="40">
+      <path d="M392 236v-64M512 236v-64M632 236v-64"/>
+      <path d="M392 852v-64M512 852v-64M632 852v-64"/>
+      <path d="M236 392h-64M236 512h-64M236 632h-64"/>
+      <path d="M852 392h-64M852 512h-64M852 632h-64"/>
+    </g>
+    <!-- chip body -->
+    <rect x="262" y="262" width="500" height="500" rx="88" stroke-width="48"/>
+    <!-- check mark -->
+    <path d="M392 520l84 84 164-176" stroke-width="64" stroke-linejoin="round"/>
+  </g>
+</svg>

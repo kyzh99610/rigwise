@@ -1,0 +1,1000 @@
+//! Hardware details, read the way CPU-Z / GPU-Z style tools do it but with our own code:
+//! CPUID for the processor, the firmware's SMBIOS table for board / BIOS / memory modules,
+//! Windows topology APIs for cores and caches, DXGI + NVML for graphics cards. No driver, no admin.
+
+use serde::Serialize;
+use std::collections::BTreeMap;
+use winreg::RegKey;
+use winreg::enums::HKEY_LOCAL_MACHINE;
+
+use crate::{clock, nvml, system, util};
+
+// ------------------------------------------------------------------ CPUID
+
+#[allow(unused_unsafe)]
+pub(crate) fn cpuid(leaf: u32, sub: u32) -> [u32; 4] {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let r = unsafe { std::arch::x86_64::__cpuid_count(leaf, sub) };
+        [r.eax, r.ebx, r.ecx, r.edx]
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = (leaf, sub);
+        [0; 4]
+    }
+}
+
+fn regs_str(regs: &[u32]) -> String {
+    let b: Vec<u8> = regs.iter().flat_map(|r| r.to_le_bytes()).collect();
+    String::from_utf8_lossy(&b).trim_matches(char::from(0)).trim().to_string()
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Cache {
+    pub level: u8,
+    /// 数据 | 指令 | 统一
+    pub kind: String,
+    pub size_kb: u32,
+    pub count: u32,
+    pub ways: u8,
+    pub line: u16,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Cpu {
+    pub name: String,
+    pub vendor: String,
+    pub codename: String,
+    pub socket: String,
+    pub family: u32,
+    pub model: u32,
+    pub stepping: u32,
+    pub packages: u32,
+    pub cores: u32,
+    pub threads: u32,
+    /// hybrid CPUs (Intel 12th gen+): performance / efficiency cores
+    pub p_cores: u32,
+    pub e_cores: u32,
+    pub base_mhz: u32,
+    pub max_mhz: u32,
+    pub bus_mhz: u32,
+    /// highest clock measured on a performance / efficiency core (see clock.rs)
+    pub p_max_mhz: u32,
+    pub e_max_mhz: u32,
+    pub measured: Vec<clock::CoreClock>,
+    pub caches: Vec<Cache>,
+    pub features: Vec<String>,
+    pub microcode: String,
+    pub virtualization: String,
+}
+
+/// Well-known code names (family, model); unknown ones stay empty rather than guessed.
+fn codename(vendor: &str, family: u32, model: u32) -> &'static str {
+    if vendor.contains("Intel") && family == 6 {
+        return match model {
+            0x4E | 0x5E => "Skylake",
+            0x8E => "Kaby Lake / Coffee Lake / Comet Lake (笔记本)",
+            0x9E => "Kaby Lake / Coffee Lake",
+            0xA5 | 0xA6 => "Comet Lake",
+            0xA7 => "Rocket Lake",
+            0x7D | 0x7E => "Ice Lake",
+            0x8C | 0x8D => "Tiger Lake",
+            0x97 | 0x9A => "Alder Lake",
+            0xBE => "Alder Lake-N",
+            0xB7 | 0xBA | 0xBF => "Raptor Lake",
+            0xAA | 0xAC => "Meteor Lake",
+            0xBD => "Lunar Lake",
+            0xC5 | 0xC6 => "Arrow Lake",
+            0xCC => "Panther Lake",
+            _ => "",
+        };
+    }
+    if vendor.contains("AMD") {
+        return match (family, model) {
+            (0x17, 0x01) => "Summit Ridge (Zen)",
+            (0x17, 0x08) => "Pinnacle Ridge (Zen+)",
+            (0x17, 0x11) => "Raven Ridge (Zen)",
+            (0x17, 0x18) => "Picasso (Zen+)",
+            (0x17, 0x31) => "Castle Peak / Rome (Zen 2)",
+            (0x17, 0x60) => "Renoir (Zen 2)",
+            (0x17, 0x68) => "Lucienne (Zen 2)",
+            (0x17, 0x71) => "Matisse (Zen 2)",
+            (0x17, 0x90) => "Van Gogh (Zen 2)",
+            (0x17, 0xA0) => "Mendocino (Zen 2)",
+            (0x19, 0x21) => "Vermeer (Zen 3)",
+            (0x19, 0x50) => "Cezanne (Zen 3)",
+            (0x19, 0x44) => "Rembrandt (Zen 3+)",
+            (0x19, 0x61) => "Raphael (Zen 4)",
+            (0x19, 0x74) | (0x19, 0x75) => "Phoenix (Zen 4)",
+            (0x19, 0x78) => "Phoenix 2 (Zen 4)",
+            (0x1A, 0x44) => "Granite Ridge (Zen 5)",
+            (0x1A, 0x24) => "Strix Point (Zen 5)",
+            (0x1A, 0x70) => "Strix Halo (Zen 5)",
+            _ => "",
+        };
+    }
+    ""
+}
+
+fn features(vendor: &str) -> (Vec<String>, bool, bool) {
+    let max = cpuid(0, 0)[0];
+    let l1 = cpuid(1, 0);
+    let l7 = if max >= 7 { cpuid(7, 0) } else { [0; 4] };
+    let l71 = if max >= 7 && l7[0] >= 1 { cpuid(7, 1) } else { [0; 4] };
+    let ext = cpuid(0x8000_0000, 0)[0];
+    let e1 = if ext >= 0x8000_0001 { cpuid(0x8000_0001, 0) } else { [0; 4] };
+    let bit = |r: u32, b: u32| r >> b & 1 == 1;
+    let mut f = vec![];
+    let mut add = |on: bool, n: &str| {
+        if on {
+            f.push(n.to_string());
+        }
+    };
+    add(bit(l1[3], 23), "MMX");
+    add(bit(l1[3], 25), "SSE");
+    add(bit(l1[3], 26), "SSE2");
+    add(bit(l1[2], 0), "SSE3");
+    add(bit(l1[2], 9), "SSSE3");
+    add(bit(l1[2], 19), "SSE4.1");
+    add(bit(l1[2], 20), "SSE4.2");
+    add(bit(e1[2], 6), "SSE4A");
+    add(bit(e1[3], 29), "x86-64");
+    add(bit(l1[2], 5), "VT-x");
+    add(bit(e1[2], 2), "AMD-V");
+    add(bit(l1[2], 25), "AES");
+    add(bit(l1[2], 1), "PCLMULQDQ");
+    add(bit(l7[1], 29), "SHA");
+    add(bit(l1[2], 28), "AVX");
+    add(bit(l7[1], 5), "AVX2");
+    add(bit(l1[2], 12), "FMA3");
+    add(bit(l1[2], 29), "F16C");
+    add(bit(l7[1], 3), "BMI1");
+    add(bit(l7[1], 8), "BMI2");
+    add(bit(l7[1], 19), "ADX");
+    add(bit(l1[2], 23), "POPCNT");
+    add(bit(l1[2], 30), "RDRAND");
+    add(bit(l7[1], 18), "RDSEED");
+    add(bit(l7[2], 9), "VAES");
+    add(bit(l7[2], 8), "GFNI");
+    add(bit(l71[0], 4), "AVX-VNNI");
+    add(bit(l7[1], 16), "AVX-512F");
+    add(bit(l7[1], 30), "AVX-512BW");
+    add(bit(l7[1], 31), "AVX-512VL");
+    add(bit(l7[2], 11), "AVX-512VNNI");
+    add(bit(l71[0], 5), "AVX-512BF16");
+    let _ = vendor;
+    let hypervisor = bit(l1[2], 31);
+    let vt = bit(l1[2], 5) || bit(e1[2], 2);
+    (f, hypervisor, vt)
+}
+
+fn topology(cpu: &mut Cpu) {
+    use windows::Win32::System::SystemInformation::{
+        CacheData, CacheInstruction, GetLogicalProcessorInformationEx, RelationAll, RelationCache, RelationProcessorCore,
+        RelationProcessorPackage, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+    };
+    let mut len = 0u32;
+    let _ = unsafe { GetLogicalProcessorInformationEx(RelationAll, None, &mut len) };
+    if len == 0 {
+        return;
+    }
+    let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+    let p = buf.as_mut_ptr() as *mut SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX;
+    if unsafe { GetLogicalProcessorInformationEx(RelationAll, Some(p), &mut len) }.is_err() {
+        return;
+    }
+    let base = buf.as_ptr() as *const u8;
+    let mut off = 0usize;
+    let mut classes: Vec<(u8, u32)> = vec![]; // (efficiency class, threads in that core)
+    let mut caches: BTreeMap<(u8, i32, u32, u8, u16), u32> = BTreeMap::new();
+    while off + 8 <= len as usize {
+        let rec = unsafe { &*(base.add(off) as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) };
+        if rec.Size == 0 {
+            break;
+        }
+        if rec.Relationship == RelationProcessorCore {
+            let pr = unsafe { &rec.Anonymous.Processor };
+            let masks = unsafe { std::slice::from_raw_parts(pr.GroupMask.as_ptr(), pr.GroupCount.max(1) as usize) };
+            let t: u32 = masks.iter().map(|m| m.Mask.count_ones()).sum();
+            classes.push((pr.EfficiencyClass, t));
+        } else if rec.Relationship == RelationCache {
+            let c = unsafe { &rec.Anonymous.Cache };
+            *caches.entry((c.Level, c.Type.0, c.CacheSize, c.Associativity, c.LineSize)).or_default() += 1;
+        } else if rec.Relationship == RelationProcessorPackage {
+            cpu.packages += 1;
+        }
+        off += rec.Size as usize;
+    }
+    cpu.cores = classes.len() as u32;
+    cpu.threads = classes.iter().map(|c| c.1).sum();
+    let top = classes.iter().map(|c| c.0).max().unwrap_or(0);
+    if classes.iter().any(|c| c.0 != top) {
+        cpu.p_cores = classes.iter().filter(|c| c.0 == top).count() as u32;
+        cpu.e_cores = cpu.cores - cpu.p_cores;
+    }
+    cpu.caches = caches
+        .into_iter()
+        .map(|((level, ty, size, ways, line), count)| Cache {
+            level,
+            kind: if ty == CacheData.0 { "数据" } else if ty == CacheInstruction.0 { "指令" } else { "统一" }.into(),
+            size_kb: size / 1024,
+            count,
+            ways,
+            line,
+        })
+        .collect();
+}
+
+fn microcode() -> String {
+    let k = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
+    let Ok(k) = k else { return String::new() };
+    let Ok(v) = k.get_raw_value("Update Revision") else { return String::new() };
+    let b = &v.bytes;
+    // 4 bytes on current Windows; older builds stored 8 with the revision in the high half
+    let lo = if b.len() >= 4 { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { 0 };
+    let hi = if b.len() >= 8 { u32::from_le_bytes([b[4], b[5], b[6], b[7]]) } else { 0 };
+    let r = if hi != 0 { hi } else { lo };
+    if r != 0 { format!("0x{r:X}") } else { String::new() }
+}
+
+pub fn cpu(sm: &[Sm]) -> Cpu {
+    let l0 = cpuid(0, 0);
+    let vendor = regs_str(&[l0[1], l0[3], l0[2]]);
+    let ext = cpuid(0x8000_0000, 0)[0];
+    let name = if ext >= 0x8000_0004 {
+        let mut r = vec![];
+        for l in 0x8000_0002u32..=0x8000_0004 {
+            r.extend_from_slice(&cpuid(l, 0));
+        }
+        regs_str(&r).split_whitespace().collect::<Vec<_>>().join(" ")
+    } else {
+        String::new()
+    };
+    let eax = cpuid(1, 0)[0];
+    let (stepping, base_model, base_family) = (eax & 0xF, eax >> 4 & 0xF, eax >> 8 & 0xF);
+    let family = if base_family == 0xF { base_family + (eax >> 20 & 0xFF) } else { base_family };
+    let model = if base_family == 0x6 || base_family == 0xF { ((eax >> 16 & 0xF) << 4) + base_model } else { base_model };
+    let (features, hypervisor, vt) = features(&vendor);
+    let mut c = Cpu {
+        codename: codename(&vendor, family, model).into(),
+        name,
+        vendor,
+        family,
+        model,
+        stepping,
+        features,
+        microcode: microcode(),
+        ..Default::default()
+    };
+    topology(&mut c);
+    // base clock as the firmware reports it; CPUID leaf 16h is rewritten under Hyper-V / VBS
+    if let Ok(w) = system::wmi() {
+        let rows = system::wmi_rows(&w, "SELECT MaxClockSpeed FROM Win32_Processor");
+        c.base_mhz = rows.first().and_then(|r| system::var_str(r.get("MaxClockSpeed")).parse().ok()).unwrap_or(0);
+    }
+    if l0[0] >= 0x16 && !hypervisor {
+        let f = cpuid(0x16, 0);
+        if c.base_mhz == 0 {
+            c.base_mhz = f[0] & 0xFFFF;
+        }
+        c.bus_mhz = f[2] & 0xFFFF;
+    }
+    if let Some(p) = sm.iter().find(|s| s.ty == 4) {
+        c.socket = p.st(0x04);
+        if c.bus_mhz == 0 {
+            c.bus_mhz = p.w(0x12).unwrap_or(0) as u32;
+        }
+        if c.base_mhz == 0 {
+            c.base_mhz = p.w(0x16).unwrap_or(0) as u32;
+        }
+    }
+    c.measured = clock::measure_all(15);
+    c.max_mhz = c.measured.iter().map(|m| m.mhz).max().unwrap_or(0);
+    c.p_max_mhz = c.measured.iter().filter(|m| m.kind == "P").map(|m| m.mhz).max().unwrap_or(0);
+    c.e_max_mhz = c.measured.iter().filter(|m| m.kind == "E").map(|m| m.mhz).max().unwrap_or(0);
+    let fw = unsafe {
+        windows::Win32::System::Threading::IsProcessorFeaturePresent(windows::Win32::System::Threading::PF_VIRT_FIRMWARE_ENABLED)
+    }
+    .as_bool();
+    c.virtualization = if hypervisor {
+        "已开启（Windows 虚拟化 / 内核隔离正在使用）"
+    } else if fw {
+        "已开启"
+    } else if vt {
+        "CPU 支持，但 BIOS 里没开"
+    } else {
+        "不支持"
+    }
+    .into();
+    c
+}
+
+// ------------------------------------------------------------------ SMBIOS
+
+pub struct Sm {
+    pub ty: u8,
+    d: Vec<u8>,
+    s: Vec<String>,
+}
+
+impl Sm {
+    fn b(&self, o: usize) -> Option<u8> {
+        self.d.get(o).copied()
+    }
+    fn w(&self, o: usize) -> Option<u16> {
+        self.d.get(o..o + 2).map(|x| u16::from_le_bytes([x[0], x[1]]))
+    }
+    fn dw(&self, o: usize) -> Option<u32> {
+        self.d.get(o..o + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
+    }
+    fn qw(&self, o: usize) -> Option<u64> {
+        self.d.get(o..o + 8).map(|x| u64::from_le_bytes(x.try_into().unwrap_or([0; 8])))
+    }
+    fn st(&self, o: usize) -> String {
+        match self.b(o) {
+            Some(i) if i > 0 => self.s.get(i as usize - 1).map(|s| s.trim().to_string()).unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+}
+
+pub fn parse_smbios(raw: &[u8]) -> Vec<Sm> {
+    let mut out = vec![];
+    if raw.len() < 8 {
+        return out;
+    }
+    let len = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]) as usize;
+    let data = &raw[8..(8 + len).min(raw.len())];
+    let mut i = 0;
+    while i + 4 <= data.len() {
+        let ty = data[i];
+        let l = data[i + 1] as usize;
+        if l < 4 || i + l > data.len() {
+            break;
+        }
+        let d = data[i..i + l].to_vec();
+        let mut j = i + l;
+        let mut s = vec![];
+        loop {
+            if j >= data.len() {
+                break;
+            }
+            let start = j;
+            while j < data.len() && data[j] != 0 {
+                j += 1;
+            }
+            if j == start {
+                j += 1;
+                break;
+            }
+            s.push(String::from_utf8_lossy(&data[start..j]).to_string());
+            j += 1;
+        }
+        if s.is_empty() {
+            j += 1; // no strings: the area is two zero bytes
+        }
+        out.push(Sm { ty, d, s });
+        if ty == 127 {
+            break;
+        }
+        i = j;
+    }
+    out
+}
+
+pub fn smbios() -> Vec<Sm> {
+    use windows::Win32::System::SystemInformation::{GetSystemFirmwareTable, RSMB};
+    let n = unsafe { GetSystemFirmwareTable(RSMB, 0, None) };
+    if n == 0 {
+        return vec![];
+    }
+    let mut buf = vec![0u8; n as usize];
+    let got = unsafe { GetSystemFirmwareTable(RSMB, 0, Some(&mut buf)) };
+    if got == 0 {
+        return vec![];
+    }
+    parse_smbios(&buf[..(got as usize).min(buf.len())])
+}
+
+/// Placeholder strings boards ship with.
+fn real(s: String) -> String {
+    let l = s.to_lowercase();
+    if ["to be filled", "default string", "system product name", "system manufacturer", "not specified", "none", "o.e.m.", "unknown", "0123456789"]
+        .iter()
+        .any(|p| l.contains(p))
+    {
+        String::new()
+    } else {
+        s
+    }
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Board {
+    pub maker: String,
+    pub product: String,
+    pub version: String,
+    pub system: String,
+    pub bios_vendor: String,
+    pub bios_version: String,
+    pub bios_date: String,
+    pub firmware: String,
+    pub secure_boot: String,
+    pub tpm: String,
+    pub smbios: String,
+}
+
+fn board(sm: &[Sm], raw_ver: String) -> Board {
+    let mut b = Board { smbios: raw_ver, ..Default::default() };
+    if let Some(x) = sm.iter().find(|s| s.ty == 0) {
+        b.bios_vendor = x.st(0x04);
+        b.bios_version = x.st(0x05);
+        b.bios_date = x.st(0x08);
+    }
+    if let Some(x) = sm.iter().find(|s| s.ty == 1) {
+        let maker = real(x.st(0x04));
+        let product = real(x.st(0x05));
+        if !product.is_empty() {
+            b.system = format!("{maker} {product}").trim().to_string();
+        }
+    }
+    if let Some(x) = sm.iter().find(|s| s.ty == 2) {
+        b.maker = x.st(0x04);
+        b.product = x.st(0x05);
+        b.version = real(x.st(0x06));
+    }
+    use windows::Win32::System::SystemInformation::{FIRMWARE_TYPE, FirmwareTypeBios, FirmwareTypeUefi, GetFirmwareType};
+    let mut ft = FIRMWARE_TYPE::default();
+    b.firmware = if unsafe { GetFirmwareType(&mut ft) }.is_ok() {
+        if ft == FirmwareTypeUefi { "UEFI" } else if ft == FirmwareTypeBios { "传统 BIOS (Legacy)" } else { "" }.into()
+    } else {
+        String::new()
+    };
+    let sb = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SYSTEM\CurrentControlSet\Control\SecureBoot\State")
+        .and_then(|k| k.get_value::<u32, _>("UEFISecureBootEnabled"));
+    b.secure_boot = match sb {
+        Ok(1) => "已开启".into(),
+        Ok(_) => "已关闭".into(),
+        Err(_) => if b.firmware == "UEFI" { "已关闭".into() } else { "不支持".into() },
+    };
+    if let Ok(w) = system::wmi() {
+        let rows = system::wmi_rows(&w, "SELECT Name FROM Win32_PnPEntity WHERE Name LIKE 'Trusted Platform Module%'");
+        b.tpm = rows.first().map(|r| system::var_str(r.get("Name"))).unwrap_or_else(|| "没有检测到".into());
+    }
+    b
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Module {
+    pub slot: String,
+    pub size: u64,
+    pub kind: String,
+    pub form: String,
+    /// rated speed, MT/s
+    pub speed: u32,
+    /// speed it actually runs at, MT/s
+    pub configured: u32,
+    pub maker: String,
+    pub part: String,
+    pub rank: u8,
+    /// configured voltage, millivolts
+    pub voltage_mv: u16,
+    /// XMP / EXPO speed and CAS latency worked out from the part number (0 / None when unknown)
+    pub rated_speed: u32,
+    pub rated_cl: Option<u32>,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Memory {
+    pub total: u64,
+    pub used: u64,
+    pub load: u32,
+    pub slots: u32,
+    pub max_capacity: u64,
+    pub modules: Vec<Module>,
+    pub channels: String,
+}
+
+fn mem_kind(t: u8) -> &'static str {
+    match t {
+        0x12 => "DDR",
+        0x13 => "DDR2",
+        0x18 => "DDR3",
+        0x1A => "DDR4",
+        0x1B => "LPDDR",
+        0x1C => "LPDDR2",
+        0x1D => "LPDDR3",
+        0x1E => "LPDDR4",
+        0x22 => "DDR5",
+        0x23 => "LPDDR5",
+        _ => "",
+    }
+}
+
+/// JEDEC id strings ("80CE", "00CE00000000") of common module makers.
+fn mem_maker(s: &str) -> String {
+    let t = s.trim();
+    let hex = t.len() >= 4 && t.len() <= 16 && t.chars().all(|c| c.is_ascii_hexdigit());
+    if !hex {
+        return real(t.to_string());
+    }
+    let u = t.to_uppercase();
+    for (code, name) in [
+        ("80CE", "Samsung 三星"),
+        ("00CE", "Samsung 三星"),
+        ("80AD", "SK hynix 海力士"),
+        ("00AD", "SK hynix 海力士"),
+        ("802C", "Micron 美光"),
+        ("002C", "Micron 美光"),
+        ("859B", "Crucial 英睿达"),
+        ("059B", "Crucial 英睿达"),
+        ("029E", "Corsair 海盗船"),
+        ("829E", "Corsair 海盗船"),
+        ("04CD", "G.Skill 芝奇"),
+        ("84CD", "G.Skill 芝奇"),
+        ("0198", "Kingston 金士顿"),
+        ("8198", "Kingston 金士顿"),
+        ("04CB", "ADATA 威刚"),
+        ("84CB", "ADATA 威刚"),
+        ("04EF", "Team Group 十铨"),
+        ("84EF", "Team Group 十铨"),
+    ] {
+        if u.starts_with(code) {
+            return name.into();
+        }
+    }
+    t.to_string()
+}
+
+fn memory(sm: &[Sm]) -> Memory {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = Memory::default();
+    let mut st = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    if unsafe { GlobalMemoryStatusEx(&mut st) }.is_ok() {
+        m.total = st.ullTotalPhys;
+        m.used = st.ullTotalPhys - st.ullAvailPhys;
+        m.load = st.dwMemoryLoad;
+    }
+    for a in sm.iter().filter(|s| s.ty == 16) {
+        // use 3 = system memory
+        if a.b(0x05) != Some(3) {
+            continue;
+        }
+        m.slots += a.w(0x0D).unwrap_or(0) as u32;
+        let cap = a.dw(0x07).unwrap_or(0);
+        m.max_capacity += if cap == 0x8000_0000 { a.qw(0x0F).unwrap_or(0) } else { cap as u64 * 1024 };
+    }
+    for d in sm.iter().filter(|s| s.ty == 17) {
+        let raw = d.w(0x0C).unwrap_or(0);
+        if raw == 0 || raw == 0xFFFF {
+            continue; // empty slot
+        }
+        let size = if raw == 0x7FFF {
+            d.dw(0x1C).unwrap_or(0) as u64 * 1048576
+        } else if raw & 0x8000 != 0 {
+            (raw & 0x7FFF) as u64 * 1024
+        } else {
+            raw as u64 * 1048576
+        };
+        let sp = d.w(0x15).unwrap_or(0);
+        let speed = if sp == 0xFFFF { d.dw(0x54).unwrap_or(0) } else { sp as u32 };
+        let cs = d.w(0x20).unwrap_or(0);
+        let configured = if cs == 0xFFFF { d.dw(0x58).unwrap_or(0) } else { cs as u32 };
+        let slot = d.st(0x10);
+        m.modules.push(Module {
+            slot,
+            size,
+            kind: mem_kind(d.b(0x12).unwrap_or(0)).into(),
+            form: match d.b(0x0E).unwrap_or(0) {
+                0x09 => "DIMM 台式机内存条",
+                0x0D => "SO-DIMM 笔记本内存条",
+                0x0B => "板载（焊在主板上）",
+                _ => "",
+            }
+            .into(),
+            speed,
+            configured,
+            maker: mem_maker(&d.st(0x17)),
+            part: d.st(0x1A),
+            rank: d.b(0x1B).unwrap_or(0) & 0x0F,
+            voltage_mv: d.w(0x26).unwrap_or(0),
+            ..Default::default()
+        });
+    }
+    for x in m.modules.iter_mut() {
+        if let Some((s, cl)) = crate::tips::decode_part(&x.part) {
+            x.rated_speed = s;
+            x.rated_cl = cl;
+        }
+    }
+    m.channels = channel_text(m.modules.len(), None);
+    m
+}
+
+/// "2 条（双通道）": the channel count comes from the memory controller (PawnIO live timings);
+/// without it only the stick count is known (two sticks can sit on one channel).
+fn channel_text(sticks: usize, channels: Option<u32>) -> String {
+    match (sticks, channels) {
+        (0, _) => String::new(),
+        (1, _) => "单条（单通道，带宽只有双通道的一半）".into(),
+        (n, Some(1)) => format!("{n} 条，但都在同一个通道上（单通道，带宽只有双通道的一半）"),
+        (n, Some(2)) => format!("{n} 条（双通道）"),
+        (n, Some(c)) if c > 2 => format!("{n} 条（{c} 通道）"),
+        (n, _) => format!("{n} 条"),
+    }
+}
+
+// ------------------------------------------------------------------ graphics
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct GpuInfo {
+    pub name: String,
+    pub vendor: String,
+    pub ids: String,
+    pub vram: u64,
+    pub shared: u64,
+    pub driver: String,
+    pub driver_date: String,
+    pub nv: Option<nvml::NvGpu>,
+}
+
+fn gpus() -> Vec<GpuInfo> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    let wmi_gpus = system::wmi().map(|w| system::gpus(&w)).unwrap_or_default();
+    let mut nv = nvml::gpus();
+    let mut out = vec![];
+    let mut seen = vec![];
+    let Ok(f) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else { return out };
+    let mut i = 0;
+    while let Ok(a) = unsafe { f.EnumAdapters1(i) } {
+        i += 1;
+        let Ok(d) = (unsafe { a.GetDesc1() }) else { continue };
+        if d.Flags & 2 != 0 || d.VendorId == 0x1414 {
+            continue; // software / Microsoft Basic Render
+        }
+        let name = String::from_utf16_lossy(&d.Description).trim_matches(char::from(0)).trim().to_string();
+        let luid = (d.AdapterLuid.HighPart, d.AdapterLuid.LowPart);
+        if seen.contains(&luid) {
+            continue; // the same adapter listed twice; two identical cards have different LUIDs
+        }
+        seen.push(luid);
+        let vendor = match d.VendorId {
+            0x10DE => "NVIDIA",
+            0x1002 | 0x1022 => "AMD",
+            0x8086 => "Intel",
+            0x5143 => "Qualcomm",
+            _ => "",
+        };
+        let w = wmi_gpus.iter().find(|g| g.name == name);
+        let nvm = if d.VendorId == 0x10DE && !nv.is_empty() {
+            let k = nv.iter().position(|g| g.name == name).unwrap_or(0);
+            Some(nv.remove(k))
+        } else {
+            None
+        };
+        out.push(GpuInfo {
+            ids: format!(
+                "{:04X}:{:04X} · 子系统 {:04X}:{:04X} · 版本 {:02X}",
+                d.VendorId,
+                d.DeviceId,
+                d.SubSysId & 0xFFFF,
+                d.SubSysId >> 16,
+                d.Revision
+            ),
+            vendor: vendor.into(),
+            vram: d.DedicatedVideoMemory as u64,
+            shared: d.SharedSystemMemory as u64,
+            driver: w.map(|g| if g.friendly_version.is_empty() { g.driver_version.clone() } else { format!("{}（{}）", g.friendly_version, g.driver_version) }).unwrap_or_default(),
+            driver_date: w.map(|g| g.driver_date.clone()).unwrap_or_default(),
+            name,
+            nv: nvm,
+        });
+    }
+    out
+}
+
+// ------------------------------------------------------------------ OS
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Os {
+    pub name: String,
+    pub version: String,
+    pub build: String,
+    pub installed: String,
+    pub uptime: String,
+    pub arch: String,
+    pub computer: String,
+}
+
+fn os() -> Os {
+    let k = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    let mut o = Os { arch: util::native_arch(), computer: util::env("COMPUTERNAME"), ..Default::default() };
+    if let Ok(k) = k {
+        let build: String = k.get_value("CurrentBuild").unwrap_or_default();
+        let ubr: u32 = k.get_value("UBR").unwrap_or(0);
+        let mut name: String = k.get_value("ProductName").unwrap_or_default();
+        if build.parse::<u32>().unwrap_or(0) >= 22000 {
+            name = name.replace("Windows 10", "Windows 11");
+        }
+        o.name = name;
+        o.version = k.get_value("DisplayVersion").unwrap_or_default();
+        o.build = format!("{build}.{ubr}");
+        let t: u32 = k.get_value("InstallDate").unwrap_or(0);
+        if t > 0 {
+            o.installed = chrono::DateTime::from_timestamp(t as i64, 0)
+                .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
+                .unwrap_or_default();
+        }
+    }
+    let secs = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
+    o.uptime = format!("{} 天 {} 小时 {} 分", secs / 86400, secs % 86400 / 3600, secs % 3600 / 60);
+    o
+}
+
+// ------------------------------------------------------------------ everything
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct HwInfo {
+    pub cpu: Cpu,
+    pub board: Board,
+    pub memory: Memory,
+    pub gpus: Vec<GpuInfo>,
+    pub os: Os,
+    /// what only the PawnIO driver can read (empty parts carry the reason)
+    pub ring0: Ring0Hw,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Ring0Hw {
+    /// ring0::Status.state ("ready", "not_installed", "need_admin" …)
+    pub state: String,
+    pub message: String,
+    pub spd: Vec<crate::spd::Spd>,
+    pub spd_err: String,
+    pub timings: Option<crate::memtiming::Live>,
+    pub timings_err: String,
+    pub power: Option<crate::msr::PowerInfo>,
+    pub power_err: String,
+}
+
+/// SPD, live memory timings and CPU power limits through PawnIO (read-only). Fast when the driver
+/// isn't there; reading every SPD takes about a second the first time, then it is cached.
+pub fn ring0_info() -> Ring0Hw {
+    let st = crate::ring0::status();
+    let mut r = Ring0Hw { state: st.state.clone(), message: st.message, ..Default::default() };
+    if st.state != "ready" {
+        return r;
+    }
+    match crate::spd::modules(false) {
+        Ok(v) => r.spd = v,
+        Err(e) => r.spd_err = e,
+    }
+    match crate::memtiming::read() {
+        Ok(v) => r.timings = Some(v),
+        Err(e) => r.timings_err = e,
+    }
+    match crate::msr::power_info() {
+        Ok(v) => r.power = Some(v),
+        Err(e) => r.power_err = e,
+    }
+    crate::ring0::auto_diagnostics();
+    r
+}
+
+pub fn info() -> HwInfo {
+    let sm = smbios();
+    let ver = {
+        use windows::Win32::System::SystemInformation::{GetSystemFirmwareTable, RSMB};
+        let mut b = [0u8; 8];
+        let n = unsafe { GetSystemFirmwareTable(RSMB, 0, None) };
+        if n >= 8 {
+            let mut full = vec![0u8; n as usize];
+            unsafe { GetSystemFirmwareTable(RSMB, 0, Some(&mut full)) };
+            b.copy_from_slice(&full[..8]);
+        }
+        if b[1] > 0 { format!("{}.{}", b[1], b[2]) } else { String::new() }
+    };
+    let ring0 = ring0_info();
+    let mut memory = memory(&sm);
+    if let Some(c) = ring0.timings.as_ref().map(|t| t.controllers).filter(|c| *c > 0) {
+        memory.channels = channel_text(memory.modules.len(), Some(c));
+    }
+    HwInfo { cpu: cpu(&sm), board: board(&sm, ver), memory, gpus: gpus(), os: os(), ring0 }
+}
+
+// ------------------------------------------------------------------ text report
+
+fn gb(b: u64) -> String {
+    util::fmt_size(b)
+}
+
+pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
+    let mut r = String::new();
+    let mut line = |k: &str, v: &str| {
+        if !v.is_empty() {
+            let gap = if k.chars().count() >= 12 { " " } else { "" };
+            r.push_str(&format!("  {k:<12}{gap}{v}\n"));
+        }
+    };
+    let c = &h.cpu;
+    line("报告时间", &chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
+    line("电脑名", &h.os.computer);
+    line("系统", &format!("{} {}（Build {}，{}）", h.os.name, h.os.version, h.os.build, h.os.arch));
+    line("安装日期", &h.os.installed);
+    line("已运行", &h.os.uptime);
+    line("", "");
+    line("处理器", &c.name);
+    line("代号", &c.codename);
+    line("插槽", &c.socket);
+    line("核心/线程", &format!("{} 核 {} 线程{}", c.cores, c.threads, if c.p_cores > 0 { format!("（{} 性能核 + {} 能效核）", c.p_cores, c.e_cores) } else { String::new() }));
+    line(
+        "频率",
+        &format!(
+            "基础 {} MHz；读取时实测 {} MHz{}",
+            c.base_mhz,
+            c.max_mhz,
+            if c.e_max_mhz > 0 { format!("（性能核 {} MHz，能效核 {} MHz）", c.p_max_mhz, c.e_max_mhz) } else { String::new() }
+        ),
+    );
+    line("家族/型号", &format!("Family {:X}h · Model {:X}h · Stepping {}", c.family, c.model, c.stepping));
+    line("微码", &c.microcode);
+    line("虚拟化", &c.virtualization);
+    line("指令集", &c.features.join(" "));
+    for k in &c.caches {
+        line(&format!("L{} {}缓存", k.level, k.kind), &format!("{} KB × {}（{} 路，{} 字节行）", k.size_kb, k.count, k.ways, k.line));
+    }
+    if let Some(p) = &h.ring0.power {
+        let w = |x: Option<f64>| x.map(|v| if v >= 4000.0 { "不限".to_string() } else { format!("{v:.0} W") }).unwrap_or("?".into());
+        line("功耗墙", &format!("PL1 {} / PL2 {}{}{}", w(p.pl1), w(p.pl2), p.tau.map(|t| format!("（PL2 持续 {t:.0} 秒）")).unwrap_or_default(), if p.locked { "，BIOS 已锁定" } else { "" }));
+        if let Some(t) = p.tjmax {
+            line("温度墙", &format!("{t:.0} °C{}", p.tcc_offset.filter(|o| *o > 0).map(|o| format!("（提前 {o} °C 降频）")).unwrap_or_default()));
+        }
+    }
+    let b = &h.board;
+    line("", "");
+    line("主板", &format!("{} {} {}", b.maker, b.product, b.version).trim().to_string());
+    line("整机型号", &b.system);
+    line("BIOS", &format!("{} {}（{}）", b.bios_vendor, b.bios_version, b.bios_date));
+    line("启动方式", &b.firmware);
+    line("安全启动", &b.secure_boot);
+    line("TPM", &b.tpm);
+    let m = &h.memory;
+    line("", "");
+    line("内存", &format!("{}，已用 {}%，{}", gb(m.total), m.load, m.channels));
+    for x in &m.modules {
+        line(
+            &x.slot,
+            &format!(
+                "{} {} 标称 {} MT/s{}（运行在 {} MT/s）{} {}",
+                gb(x.size),
+                x.kind,
+                x.speed.max(x.rated_speed),
+                x.rated_cl.map(|c| format!(" CL{c}")).unwrap_or_default(),
+                x.configured,
+                x.maker,
+                x.part
+            ),
+        );
+    }
+    for x in &h.ring0.spd {
+        let prof = |p: &crate::spd::Profile| format!("{} {} MT/s {}{}", p.name, p.speed, p.short(), p.voltage.map(|v| format!(" {v:.2} V")).unwrap_or_default());
+        let mut v = vec![format!("{} {}", x.kind, x.part)];
+        if !x.dram_maker.is_empty() {
+            v.push(format!("颗粒 {}{}", x.dram_maker, if x.die.is_empty() { String::new() } else { format!(" {}", x.die) }));
+        }
+        v.extend(x.jedec.iter().map(prof));
+        v.extend(x.profiles.iter().map(prof));
+        line(&format!("SPD {}", x.slot), &v.join("；"));
+    }
+    if let Some(t) = &h.ring0.timings {
+        let speed = t.speed.map(|s| format!("{s:.0} MT/s ")).unwrap_or_default();
+        for c in t.channels.iter().take(if t.uniform { 1 } else { usize::MAX }) {
+            let x = &c.t;
+            line(
+                if t.uniform { "实时时序" } else { &c.label },
+                &format!(
+                    "{speed}{} {}，tRC {}{}{}{}",
+                    t.gear,
+                    x.short(),
+                    x.rc,
+                    x.rfc.map(|v| format!("，tRFC {v}")).unwrap_or_default(),
+                    x.rfc_ns.map(|v| format!("（{v:.0} ns）")).unwrap_or_default(),
+                    x.refi.map(|v| format!("，tREFI {v}")).unwrap_or_default()
+                ),
+            );
+        }
+    }
+    for g in &h.gpus {
+        line("", "");
+        line("显卡", &g.name);
+        line("显存", &gb(g.vram));
+        line("驱动", &format!("{} {}", g.driver, g.driver_date));
+        line("硬件 ID", &g.ids);
+        if let Some(n) = &g.nv {
+            line("VBIOS", &n.vbios);
+            line("总线", &format!("{}（最高 {}）", n.pcie_now, n.pcie_max));
+            if let Some(cores) = n.cores {
+                line("CUDA 核心", &cores.to_string());
+            }
+            if let Some(p) = n.power_limit {
+                line("功耗墙", &format!("{p:.0} W（默认 {:.0} W，可调 {:.0}–{:.0} W）", n.power_default.unwrap_or(0.0), n.power_min.unwrap_or(0.0), n.power_max.unwrap_or(0.0)));
+            }
+            line("Resizable BAR", if n.bar1_total > 512 * 1048576 { "已开启" } else { "未开启" });
+        }
+    }
+    for d in disks {
+        line("", "");
+        line("硬盘", &format!("{}（{}，{}，{}）", d.model, d.bus, d.media, d.size_text));
+        line("健康", &d.health_text);
+        line("固件", &d.firmware);
+        if let Some(l) = d.life_left {
+            line("寿命剩余", &format!("{l}%"));
+        }
+        if let Some(h) = d.power_on_hours {
+            line("通电时间", &format!("{h} 小时"));
+        }
+        if let Some(w) = d.written {
+            line("已写入", &gb(w));
+        }
+    }
+    format!("RigWise 硬件报告\n{}\n{r}", "=".repeat(40))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn channels() {
+        use super::channel_text as c;
+        assert_eq!(c(0, None), "");
+        assert!(c(1, None).starts_with("单条"));
+        assert_eq!(c(4, None), "4 条"); // unknown: don't guess "双通道"
+        assert_eq!(c(4, Some(2)), "4 条（双通道）");
+        assert!(c(2, Some(1)).contains("同一个通道"));
+        assert_eq!(c(8, Some(4)), "8 条（4 通道）");
+    }
+
+    use super::*;
+
+    #[test]
+    fn smbios_strings() {
+        // header (8 bytes) + type 0 with 2 strings + type 2 with no strings + end
+        let mut t = vec![0u8, 3, 4, 0, 0, 0, 0, 0];
+        let mut body = vec![0u8, 0x12, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        body.extend_from_slice(b"AMI\0v1.0\0\0");
+        body.extend_from_slice(&[2, 8, 1, 0, 0, 0, 0, 0, 0, 0]);
+        body.extend_from_slice(&[127, 4, 2, 0, 0, 0]);
+        let len = body.len() as u32;
+        t[4..8].copy_from_slice(&len.to_le_bytes());
+        t.extend(body);
+        let sm = parse_smbios(&t);
+        assert_eq!(sm.len(), 3);
+        assert_eq!(sm[0].st(0x04), "AMI");
+        assert_eq!(sm[0].st(0x05), "v1.0");
+        assert_eq!(sm[1].ty, 2);
+        assert_eq!(sm[2].ty, 127);
+    }
+
+    #[test]
+    fn makers() {
+        assert_eq!(mem_maker("80CE"), "Samsung 三星");
+        assert_eq!(mem_maker("029E0000"), "Corsair 海盗船");
+        assert_eq!(mem_maker("Kingston"), "Kingston");
+        assert_eq!(real("To Be Filled By O.E.M.".into()), "");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_hw() {
+        let h = info();
+        println!("{}", report(&h, &[]));
+        println!("{:#?}", h.gpus);
+        for oc in [false, true] {
+            for t in crate::tips::tips(&h, oc) {
+                println!("[{}|{}] {} — {}", t.level, t.area, t.title, t.how.join(" / "));
+            }
+            println!("----");
+        }
+    }
+}

@@ -1,0 +1,1118 @@
+//! RigWise — software updater, driver updater, junk cleaner and registry cleaner for Windows.
+
+mod tray;
+mod apps;
+mod cleanup;
+mod disk;
+mod drivers;
+mod progress;
+mod registry;
+mod settings;
+mod system;
+mod util;
+mod verify;
+mod repair;
+mod wu;
+mod wuerr;
+mod wufix;
+mod hw;
+mod nvml;
+mod pdh;
+mod clock;
+mod procs;
+mod sensors;
+mod bench;
+mod stress;
+mod tips;
+mod ring0;
+mod msr;
+mod spd;
+mod memtiming;
+mod superio;
+
+use serde::Serialize;
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, State};
+
+use progress::Reporter;
+
+#[derive(Default)]
+struct AppState {
+    apps: Arc<Mutex<apps::AppScan>>,
+    drivers: Arc<Mutex<drivers::DriverScan>>,
+    registry: Arc<Mutex<Vec<registry::RegIssue>>>,
+    busy: Arc<Mutex<Option<String>>>,
+}
+
+/// Only one install/clean job at a time. Released automatically when dropped.
+struct BusyGuard(Arc<Mutex<Option<String>>>);
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        if let Ok(mut b) = self.0.lock() {
+            *b = None;
+        }
+    }
+}
+
+fn begin(state: &AppState, what: &str) -> Result<BusyGuard, String> {
+    let mut b = state.busy.lock().map_err(|_| "内部错误".to_string())?;
+    if let Some(cur) = b.as_ref() {
+        return Err(format!("正在{cur}，请等它完成再操作"));
+    }
+    *b = Some(what.to_string());
+    Ok(BusyGuard(state.busy.clone()))
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("内部错误：{e}"))
+}
+
+fn need_admin() -> Result<(), String> {
+    if util::is_admin() {
+        Ok(())
+    } else {
+        Err("NEED_ADMIN".into())
+    }
+}
+
+// ------------------------------------------------------------------ system
+
+#[tauri::command]
+async fn get_system_info() -> Result<system::SystemInfo, String> {
+    blocking(system::system_info).await?
+}
+
+#[tauri::command]
+async fn reboot_pending() -> Result<bool, String> {
+    blocking(system::reboot_pending).await
+}
+
+#[tauri::command]
+async fn reboot_now() -> Result<(), String> {
+    blocking(system::reboot_now).await?
+}
+
+#[tauri::command]
+fn relaunch_admin(app: AppHandle) -> Result<(), String> {
+    system::relaunch_as_admin()?;
+    // The development build loads its page from the dev server, which stops when this process
+    // exits; keep it running there so the admin window can load. The release build embeds the page.
+    if !cfg!(debug_assertions) {
+        app.exit(0);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn enable_system_restore() -> Result<(), String> {
+    need_admin()?;
+    blocking(system::enable_system_restore).await?
+}
+
+#[tauri::command]
+fn busy_state(state: State<'_, AppState>) -> Option<String> {
+    state.busy.lock().ok().and_then(|b| b.clone())
+}
+
+// ------------------------------------------------------------------ settings
+
+#[tauri::command]
+fn get_settings() -> settings::Settings {
+    settings::load()
+}
+
+#[tauri::command]
+fn save_settings(settings: settings::Settings) -> Result<(), String> {
+    let on = settings.ring0;
+    settings::save(&settings)?;
+    ring0::set_enabled(on);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_app_ignored(id: String, ignored: bool) -> Result<settings::Settings, String> {
+    let mut s = settings::load();
+    s.ignored_apps.retain(|x| !x.eq_ignore_ascii_case(&id));
+    if ignored {
+        s.ignored_apps.push(id);
+    }
+    settings::save(&s)?;
+    Ok(s)
+}
+
+#[tauri::command]
+fn ignore_registry(ids: Vec<String>) -> Result<(), String> {
+    let mut s = settings::load();
+    for id in ids {
+        if !s.ignored_registry.contains(&id) {
+            s.ignored_registry.push(id);
+        }
+    }
+    settings::save(&s)
+}
+
+// ------------------------------------------------------------------ software
+
+#[tauri::command]
+async fn scan_apps(state: State<'_, AppState>) -> Result<apps::AppScan, String> {
+    let cache = state.apps.clone();
+    blocking(move || {
+        let r = apps::scan(&settings::load());
+        if let Ok(mut c) = cache.lock() {
+            *c = r.clone();
+        }
+        r
+    })
+    .await
+}
+
+#[tauri::command]
+async fn update_apps(app: AppHandle, state: State<'_, AppState>, ids: Vec<String>) -> Result<Vec<apps::ItemResult>, String> {
+    let guard = begin(&state, "更新软件")?;
+    let scan = state.apps.lock().map_err(|_| "内部错误")?.clone();
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        let s = settings::load();
+        let rep = Reporter::new(&app, "apps");
+        let mut out = Vec::new();
+        util::log(&format!("开始更新 {} 个软件", ids.len()));
+        // After a timeout the old installer may still be running: don't start the next one.
+        let mut stopped = false;
+        for id in &ids {
+            let Some(u) = scan.updates.iter().find(|u| &u.id == id) else { continue };
+            if stopped {
+                out.push(apps::skipped_after_timeout(u, &rep));
+                continue;
+            }
+            let arp = scan.installed.iter().find(|a| a.update_id.as_deref() == Some(id.as_str()));
+            let (r, stop) = apps::update_one(u, arp, &s, &rep);
+            out.push(r);
+            stopped = stop;
+        }
+        out
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ drivers
+
+#[derive(Serialize)]
+struct InstallOutcome {
+    /// Set when the restore point could not be made; nothing was installed and the
+    /// window should ask the user whether to continue without one.
+    confirm: Option<String>,
+    restore_point: String,
+    results: Vec<apps::ItemResult>,
+}
+
+#[tauri::command]
+async fn scan_drivers(state: State<'_, AppState>) -> Result<drivers::DriverScan, String> {
+    let cache = state.drivers.clone();
+    blocking(move || {
+        let r = drivers::scan(&settings::load());
+        if let Ok(mut c) = cache.lock() {
+            *c = r.clone();
+        }
+        r
+    })
+    .await
+}
+
+#[tauri::command]
+async fn install_drivers(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    nvidia: bool,
+    skip_restore_point: bool,
+) -> Result<InstallOutcome, String> {
+    need_admin()?;
+    let guard = begin(&state, "安装驱动")?;
+    let scan = state.drivers.lock().map_err(|_| "内部错误")?.clone();
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        let s = settings::load();
+        let rep = Reporter::new(&app, "drivers");
+        let mut rp_msg = String::new();
+        if s.restore_point && !skip_restore_point {
+            rep.send("restore", "restore", "正在创建系统还原点（万一新驱动有问题可以退回）…");
+            let rp = system::create_restore_point("RigWise 安装驱动之前");
+            if !rp.ok {
+                return InstallOutcome { confirm: Some(rp.message), restore_point: String::new(), results: vec![] };
+            }
+            rp_msg = rp.message;
+        }
+        let mut results = Vec::new();
+        if nvidia {
+            if let Some(g) = scan.gpus.iter().find(|g| g.vendor == "nvidia" && g.update_available) {
+                results.push(drivers::install_nvidia(g, &s, &rep));
+            }
+        }
+        if !ids.is_empty() {
+            results.extend(wu::install(&ids, "Driver", &rep));
+        }
+        InstallOutcome { confirm: None, restore_point: rp_msg, results }
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ Windows Update
+
+/// Make a restore point first (if the setting is on). Err(message) = could not, ask the user.
+fn restore_point_first(s: &settings::Settings, skip: bool, rep: &Reporter, what: &str) -> Result<String, String> {
+    if !s.restore_point || skip {
+        return Ok(String::new());
+    }
+    rep.send("restore", "restore", "正在创建系统还原点（万一有问题可以退回）…");
+    let rp = system::create_restore_point(&format!("RigWise {what}之前"));
+    if rp.ok { Ok(rp.message) } else { Err(rp.message) }
+}
+
+#[tauri::command]
+async fn install_windows_updates(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    skip_restore_point: bool,
+) -> Result<InstallOutcome, String> {
+    need_admin()?;
+    let guard = begin(&state, "安装 Windows 更新")?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        let s = settings::load();
+        let rep = Reporter::new(&app, "winupdate");
+        let rp = match restore_point_first(&s, skip_restore_point, &rep, "安装 Windows 更新") {
+            Ok(m) => m,
+            Err(m) => return InstallOutcome { confirm: Some(m), restore_point: String::new(), results: vec![] },
+        };
+        let results = wu::install(&ids, "Software", &rep);
+        InstallOutcome { confirm: None, restore_point: rp, results }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn wu_history() -> Result<wufix::WuHistory, String> {
+    blocking(wufix::history).await
+}
+
+#[tauri::command]
+async fn wu_health() -> Result<Vec<wufix::Check>, String> {
+    blocking(wufix::health).await
+}
+
+#[tauri::command]
+fn explain_error(code: String) -> Option<wuerr::ErrInfo> {
+    parse_code(&code).map(wuerr::explain)
+}
+
+/// "0x800f081f", "800F081F" or the decimal form Windows sometimes shows ("-2146498529").
+fn parse_code(code: &str) -> Option<u32> {
+    let c = code.trim();
+    if let Some(h) = c.strip_prefix("0x").or_else(|| c.strip_prefix("0X")) {
+        return u32::from_str_radix(h, 16).ok();
+    }
+    if c.starts_with('-') {
+        return c.parse::<i64>().ok().filter(|v| *v >= i32::MIN as i64).map(|v| v as i32 as u32);
+    }
+    if c.len() != 8 && !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit()) {
+        return c.parse::<u64>().ok().filter(|v| *v <= u32::MAX as u64).map(|v| v as u32);
+    }
+    u32::from_str_radix(c, 16).ok()
+}
+
+/// One repair action: reset / services / time / proxy / policy.
+#[tauri::command]
+async fn wu_action(app: AppHandle, state: State<'_, AppState>, action: String) -> Result<Vec<String>, String> {
+    need_admin()?;
+    let guard = begin(&state, "修复 Windows 更新")?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        let rep = Reporter::new(&app, "wufix");
+        let mut checks = Vec::new();
+        // These change system settings (update policy keys, service start types, the WinHTTP
+        // proxy): make a restore point first, like every other command that touches the registry.
+        // This command cannot ask "continue without one?", so nothing is changed if it fails.
+        if matches!(action.as_str(), "policy" | "services" | "proxy") {
+            let s = settings::load();
+            match restore_point_first(&s, false, &rep, "修复 Windows 更新") {
+                Ok(m) if !m.is_empty() => checks.push(format!("✔ {m}")),
+                Ok(_) => {}
+                Err(m) => {
+                    return Err(format!(
+                        "{m}。为了安全，这次什么都没有改。可以先开启 Windows 的“系统还原”再试，或在“设置”里关掉“创建系统还原点”后再试"
+                    ));
+                }
+            }
+        }
+        let done = match action.as_str() {
+            "reset" => wufix::reset_components(&rep),
+            "services" => wufix::fix_services(&rep),
+            "time" => wufix::fix_time(&rep),
+            "proxy" => wufix::fix_proxy(&rep),
+            "policy" => wufix::clear_policy(&rep),
+            _ => Err("未知的操作".into()),
+        }?;
+        checks.extend(done);
+        Ok(checks)
+    })
+    .await?
+}
+
+/// The full repair ladder for one failing update.
+#[tauri::command]
+async fn wu_fix(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    kb: String,
+    title: String,
+    code: String,
+    skip_restore_point: bool,
+) -> Result<InstallOutcome, String> {
+    need_admin()?;
+    let guard = begin(&state, "强力修复 Windows 更新")?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        let s = settings::load();
+        let rep = Reporter::new(&app, "wufix");
+        let rp = match restore_point_first(&s, skip_restore_point, &rep, "修复 Windows 更新") {
+            Ok(m) => m,
+            Err(m) => return InstallOutcome { confirm: Some(m), restore_point: String::new(), results: vec![] },
+        };
+        let c = u32::from_str_radix(code.trim().trim_start_matches("0x").trim_start_matches("0X"), 16).unwrap_or(0x80240FFF);
+        let r = wufix::fix_update(&kb, &title, c, &s, &rep);
+        InstallOutcome { confirm: None, restore_point: rp, results: vec![r] }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn catalog_install(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    kb: String,
+    title: String,
+    skip_restore_point: bool,
+) -> Result<InstallOutcome, String> {
+    need_admin()?;
+    let guard = begin(&state, "从微软目录安装更新")?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        let s = settings::load();
+        let rep = Reporter::new(&app, "wufix");
+        let rp = match restore_point_first(&s, skip_restore_point, &rep, "安装更新") {
+            Ok(m) => m,
+            Err(m) => return InstallOutcome { confirm: Some(m), restore_point: String::new(), results: vec![] },
+        };
+        let r = wufix::catalog_install(&kb, &title, &s, &rep);
+        InstallOutcome { confirm: None, restore_point: rp, results: vec![r] }
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ system repair
+
+/// tool: dism_check / dism_scan / dism_restore / dism_cleanup / sfc / full (DISM restore, then SFC)
+#[tauri::command]
+async fn run_repair(app: AppHandle, state: State<'_, AppState>, tool: String) -> Result<Vec<repair::RepairResult>, String> {
+    need_admin()?;
+    let guard = begin(&state, "修复系统")?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        let rep = Reporter::new(&app, "repair");
+        match tool.as_str() {
+            "dism_check" => vec![repair::dism("check", &rep)],
+            "dism_scan" => vec![repair::dism("scan", &rep)],
+            "dism_restore" => vec![repair::dism("restore", &rep)],
+            "dism_cleanup" => vec![repair::dism("cleanup", &rep)],
+            "sfc" => vec![repair::sfc(&rep)],
+            _ => {
+                let d = repair::dism("restore", &rep);
+                let s = repair::sfc(&rep);
+                vec![d, s]
+            }
+        }
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ disks
+
+#[tauri::command]
+async fn scan_disks(app: AppHandle) -> Result<disk::DiskScan, String> {
+    blocking(move || disk::scan(&Reporter::new(&app, "disks"))).await
+}
+
+#[tauri::command]
+async fn install_smartctl(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let guard = begin(&state, "安装 smartmontools")?;
+    blocking(move || {
+        let _g = guard;
+        disk::install_smartctl(&Reporter::new(&app, "disks"))
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn rescan_devices() -> Result<String, String> {
+    need_admin()?;
+    blocking(|| {
+        let o = util::run("pnputil.exe", &["/scan-devices"], std::time::Duration::from_secs(120))?;
+        if o.ok() { Ok("已重新检测硬件".to_string()) } else { Err(o.stdout.trim().to_string()) }
+    })
+    .await?
+}
+
+#[tauri::command]
+fn open_settings(page: String) -> Result<(), String> {
+    const ALLOWED: &[&str] = &["windowsupdate", "windowsupdate-history", "recovery", "network-status", "dateandtime", "storagesense", "windowsupdate-options", "store-updates"];
+    if !ALLOWED.contains(&page.as_str()) {
+        return Err("不支持的设置页".into());
+    }
+    let target = if page == "store-updates" { "ms-windows-store://downloadsandupdates".to_string() } else { format!("ms-settings:{page}") };
+    let _ = std::process::Command::new("explorer.exe").env_remove("WEBVIEW2_USER_DATA_FOLDER").arg(target).spawn();
+    Ok(())
+}
+
+// ------------------------------------------------------------------ junk
+
+#[tauri::command]
+async fn scan_junk() -> Result<Vec<cleanup::JunkItem>, String> {
+    blocking(|| cleanup::scan(&settings::load())).await
+}
+
+#[tauri::command]
+async fn clean_junk(app: AppHandle, state: State<'_, AppState>, ids: Vec<String>) -> Result<Vec<cleanup::CleanResult>, String> {
+    let guard = begin(&state, "清理垃圾")?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        let rep = Reporter::new(&app, "junk");
+        cleanup::clean(&ids, &settings::load(), &rep)
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ registry
+
+#[derive(Serialize)]
+struct RegOutcome {
+    confirm: Option<String>,
+    restore_point: String,
+    result: Option<registry::RegFixResult>,
+}
+
+#[tauri::command]
+async fn scan_registry(state: State<'_, AppState>) -> Result<Vec<registry::RegIssue>, String> {
+    let cache = state.registry.clone();
+    blocking(move || {
+        let r = registry::scan(&settings::load());
+        if let Ok(mut c) = cache.lock() {
+            *c = r.clone();
+        }
+        r
+    })
+    .await
+}
+
+#[tauri::command]
+async fn fix_registry(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    skip_restore_point: bool,
+) -> Result<RegOutcome, String> {
+    let guard = begin(&state, "修复注册表")?;
+    let issues: Vec<registry::RegIssue> = state
+        .registry
+        .lock()
+        .map_err(|_| "内部错误")?
+        .iter()
+        .filter(|i| ids.contains(&i.id))
+        .cloned()
+        .collect();
+    let needs_admin = issues.iter().any(|i| i.key.starts_with("HKEY_LOCAL_MACHINE"));
+    if needs_admin && !util::is_admin() {
+        return Err("NEED_ADMIN".into());
+    }
+    blocking(move || {
+        let _g = guard;
+        let s = settings::load();
+        let rep = Reporter::new(&app, "registry");
+        let mut rp_msg = String::new();
+        if s.restore_point && !skip_restore_point && !util::is_admin() {
+            // Creating a restore point needs admin rights: ask before touching the registry without one.
+            return RegOutcome {
+                confirm: Some("现在是普通权限，没法创建系统还原点。每一项删除前都会先导出 .reg 备份，可以在本页随时还原。仍然继续吗？（以管理员身份重新打开就能同时创建还原点）".into()),
+                restore_point: String::new(),
+                result: None,
+            };
+        }
+        if s.restore_point && !skip_restore_point {
+            rep.send("restore", "restore", "正在创建系统还原点…");
+            let rp = system::create_restore_point("RigWise 修复注册表之前");
+            if !rp.ok {
+                return RegOutcome { confirm: Some(rp.message), restore_point: String::new(), result: None };
+            }
+            rp_msg = rp.message;
+        }
+        let res = registry::fix(&issues, &rep);
+        RegOutcome { confirm: None, restore_point: rp_msg, result: Some(res) }
+    })
+    .await
+}
+
+#[tauri::command]
+fn list_reg_backups() -> Vec<registry::Backup> {
+    registry::backups()
+}
+
+#[tauri::command]
+async fn restore_reg_backup(state: State<'_, AppState>, name: String) -> Result<String, String> {
+    let guard = begin(&state, "还原注册表")?;
+    blocking(move || {
+        let _g = guard;
+        registry::restore(&name)
+    })
+    .await?
+}
+
+// ------------------------------------------------------------------ logs / folders
+
+#[tauri::command]
+fn read_log() -> String {
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let p = util::sub_dir("logs").join(format!("{today}.log"));
+    let txt = std::fs::read_to_string(p).unwrap_or_default();
+    let lines: Vec<&str> = txt.lines().collect();
+    let start = lines.len().saturating_sub(400);
+    lines[start..].join("\n")
+}
+
+#[tauri::command]
+fn open_folder(which: String) {
+    let p = match which.as_str() {
+        "logs" => util::sub_dir("logs"),
+        "backups" => util::sub_dir("backups"),
+        _ => util::data_dir(),
+    };
+    util::open_folder(&p);
+}
+
+#[tauri::command]
+fn open_windows_update() {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("explorer.exe").env_remove("WEBVIEW2_USER_DATA_FOLDER")
+        .arg("ms-settings:windowsupdate")
+        .creation_flags(0)
+        .spawn();
+}
+
+// ------------------------------------------------------------------ hardware, monitoring, benchmarks
+
+static HW: Mutex<Option<hw::HwInfo>> = Mutex::new(None);
+
+#[tauri::command]
+async fn hw_info() -> Result<hw::HwInfo, String> {
+    blocking(|| {
+        let h = hw::info();
+        if let Ok(mut g) = HW.lock() {
+            *g = Some(h.clone());
+        }
+        h
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ PawnIO (ring-0 driver)
+
+#[tauri::command]
+async fn ring0_status() -> Result<ring0::Status, String> {
+    blocking(ring0::status).await
+}
+
+#[tauri::command]
+async fn ring0_resume() -> Result<ring0::Status, String> {
+    blocking(|| {
+        ring0::resume();
+        ring0::status()
+    })
+    .await
+}
+
+#[tauri::command]
+async fn ring0_install(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let guard = begin(&state, "安装 PawnIO 驱动")?;
+    util::log("用户确认安装 PawnIO 驱动");
+    blocking(move || {
+        let _g = guard;
+        let r = ring0::install(&Reporter::new(&app, "pawnio"));
+        util::log(&format!("安装 PawnIO：{}", match &r { Ok(m) => m.clone(), Err(e) => format!("失败：{e}") }));
+        r
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn ring0_uninstall(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let guard = begin(&state, "卸载 PawnIO 驱动")?;
+    util::log("用户确认卸载 PawnIO 驱动");
+    blocking(move || {
+        let _g = guard;
+        let r = ring0::uninstall(&Reporter::new(&app, "pawnio"));
+        util::log(&format!("卸载 PawnIO：{}", match &r { Ok(m) => m.clone(), Err(e) => format!("失败：{e}") }));
+        r
+    })
+    .await?
+}
+
+/// Save the raw register dump and show it in Explorer.
+#[tauri::command]
+async fn ring0_diagnostics() -> Result<String, String> {
+    blocking(|| {
+        let p = ring0::save_diagnostics()?;
+        let _ = std::process::Command::new("explorer.exe").env_remove("WEBVIEW2_USER_DATA_FOLDER").arg(format!("/select,{}", p.display())).spawn();
+        Ok(p.to_string_lossy().to_string())
+    })
+    .await?
+}
+
+/// Re-read SPD (it is cached after the first read) and the live timings.
+#[tauri::command]
+async fn ring0_refresh() -> Result<hw::Ring0Hw, String> {
+    blocking(|| {
+        let _ = spd::modules(true);
+        let r = hw::ring0_info();
+        if let Ok(mut g) = HW.lock() {
+            if let Some(h) = g.as_mut() {
+                h.ring0 = r.clone();
+            }
+        }
+        r
+    })
+    .await
+}
+
+#[tauri::command]
+async fn hw_tips(overclock: bool) -> Result<Vec<tips::Tip>, String> {
+    blocking(move || {
+        let cached = HW.lock().ok().and_then(|g| g.clone());
+        let h = cached.unwrap_or_else(hw::info);
+        tips::tips(&h, overclock)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn measure_clocks() -> Result<Vec<clock::CoreClock>, String> {
+    blocking(|| clock::measure_all(60)).await
+}
+
+fn desktop_dir() -> std::path::PathBuf {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Desktop, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    unsafe {
+        if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None) {
+            let s = p.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(p.0 as *const _));
+            if !s.is_empty() {
+                return s.into();
+            }
+        }
+    }
+    std::path::PathBuf::from(util::env("USERPROFILE")).join("Desktop")
+}
+
+#[tauri::command]
+async fn export_report() -> Result<String, String> {
+    blocking(|| {
+        let cached = HW.lock().ok().and_then(|g| g.clone());
+        let h = cached.unwrap_or_else(hw::info);
+        let disks = disk::scan(&Reporter::silent("disks")).disks;
+        let mut text = hw::report(&h, &disks);
+        let t = tips::tips(&h, false);
+        if !t.is_empty() {
+            text.push_str("\n建议\n");
+            for x in t.iter().filter(|x| x.level != "good") {
+                text.push_str(&format!("  · [{}] {}\n", x.area, x.title));
+            }
+        }
+        let path = desktop_dir().join(format!("电脑配置报告_{}.txt", chrono::Local::now().format("%Y%m%d_%H%M")));
+        let mut bytes = "\u{feff}".as_bytes().to_vec();
+        bytes.extend_from_slice(text.replace('\n', "\r\n").as_bytes());
+        std::fs::write(&path, bytes).map_err(|e| format!("保存失败：{e}"))?;
+        let _ = std::process::Command::new("explorer.exe").env_remove("WEBVIEW2_USER_DATA_FOLDER").arg(format!("/select,{}", path.display())).spawn();
+        Ok(path.to_string_lossy().to_string())
+    })
+    .await?
+}
+
+#[tauri::command]
+fn sensors_start(app: AppHandle) {
+    sensors::start(&app);
+}
+
+#[tauri::command]
+fn sensors_stop() {
+    sensors::stop();
+}
+
+#[tauri::command]
+fn sensors_reset() {
+    sensors::reset();
+}
+
+#[tauri::command]
+fn sensors_probe(on: bool) {
+    let _ = sensors::set_probe(on);
+}
+
+#[tauri::command]
+fn sensors_log(app: AppHandle, on: bool) -> Result<String, String> {
+    sensors::set_logging(&app, on)
+}
+
+#[tauri::command]
+fn open_sensor_logs() {
+    util::open_folder(&util::sub_dir("sensor-logs"));
+}
+
+#[tauri::command]
+async fn kill_process(pid: u32, name: String) -> Result<(), String> {
+    blocking(move || {
+        let r = procs::kill(pid, &name);
+        util::log(&format!("结束进程 {name}（{pid}）：{}", if r.is_ok() { "成功" } else { "失败" }));
+        r
+    })
+    .await?
+}
+
+#[derive(serde::Serialize)]
+struct DriveInfo {
+    letter: String,
+    label: String,
+    free: u64,
+    total: u64,
+}
+
+#[tauri::command]
+fn list_drives() -> Vec<DriveInfo> {
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
+    let mask = unsafe { GetLogicalDrives() };
+    let mut out = vec![];
+    for i in 0..26u32 {
+        if mask >> i & 1 == 0 {
+            continue;
+        }
+        let letter = format!("{}:", (b'A' + i as u8) as char);
+        let root = windows::core::HSTRING::from(format!("{letter}\\"));
+        // 3 = fixed disk
+        if unsafe { GetDriveTypeW(&root) } != 3 {
+            continue;
+        }
+        let mut name = [0u16; 128];
+        let _ = unsafe { GetVolumeInformationW(&root, Some(&mut name), None, None, None, None) };
+        let label = String::from_utf16_lossy(&name).trim_end_matches('\0').to_string();
+        if let Some((free, total)) = util::free_space(&letter) {
+            out.push(DriveInfo { letter, label, free, total });
+        }
+    }
+    out
+}
+
+#[tauri::command]
+async fn bench_disk(app: AppHandle, state: State<'_, AppState>, drive: String, size_mb: u64, secs: u64) -> Result<bench::DiskBench, String> {
+    let guard = begin(&state, "跑分")?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        bench::disk(&drive, size_mb, secs, &Reporter::new(&app, "bench"))
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn bench_memory(app: AppHandle, state: State<'_, AppState>) -> Result<bench::MemBench, String> {
+    let guard = begin(&state, "跑分")?;
+    blocking(move || {
+        let _g = guard;
+        bench::memory(&Reporter::new(&app, "bench"))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn bench_cpu(app: AppHandle, state: State<'_, AppState>) -> Result<bench::CpuBench, String> {
+    let guard = begin(&state, "跑分")?;
+    blocking(move || {
+        let _g = guard;
+        bench::cpu(&Reporter::new(&app, "bench"))
+    })
+    .await
+}
+
+#[tauri::command]
+fn bench_cancel() {
+    bench::CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[tauri::command]
+async fn stress_cpu(app: AppHandle, state: State<'_, AppState>, minutes: u64, avx: bool) -> Result<stress::Status, String> {
+    let guard = begin(&state, "稳定性测试")?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        stress::cpu(&app, minutes, avx)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn stress_memory(app: AppHandle, state: State<'_, AppState>, size_mb: u64, minutes: u64) -> Result<stress::Status, String> {
+    let guard = begin(&state, "稳定性测试")?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut st = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        let avail = if unsafe { GlobalMemoryStatusEx(&mut st) }.is_ok() { st.ullAvailPhys } else { 2 << 30 };
+        // leave about 1.5 GB (or 20 %) to Windows so nothing gets pushed to the page file;
+        // a fixed size from the menu is capped to the same limit
+        let safe = (avail.saturating_sub((1536u64 << 20).max(st.ullTotalPhys / 5)) >> 20).max(256);
+        let size = if size_mb > 0 { size_mb.min(safe) } else { safe };
+        stress::memory(&app, size, minutes)
+    })
+    .await
+}
+
+#[tauri::command]
+fn stress_stop() {
+    stress::STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn windows_memory_diagnostic() -> Result<(), String> {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::w;
+    // mdsched.exe asks for administrator rights itself (Windows shows the UAC prompt)
+    let r = unsafe { ShellExecuteW(None, w!("open"), w!("mdsched.exe"), None, None, SW_SHOWNORMAL) };
+    if r.0 as isize > 32 { Ok(()) } else { Err("没能打开 Windows 内存诊断".into()) }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    // renamed in 0.6: bring settings, logs and registry backups over from the old data folder
+    util::migrate_old_data();
+    util::log(&format!(
+        "RigWise {} 启动（管理员：{}）",
+        env!("CARGO_PKG_VERSION"),
+        if util::is_admin() { "是" } else { "否" }
+    ));
+    // Leftover "PawnIO in use" marker after a crash → keep ring-0 reads off until the user says so.
+    ring0::startup_check();
+    // a disk benchmark interrupted by closing the window leaves its test file behind
+    std::thread::spawn(|| bench::sweep_leftovers(&list_drives().into_iter().map(|d| d.letter).collect::<Vec<_>>()));
+    // An elevated and a normal window cannot share one WebView2 data folder (the elevated window
+    // comes up blank while the other one is still around), so the admin instance gets its own.
+    if util::is_admin() {
+        let dir = util::data_dir().join("webview-admin");
+        let _ = std::fs::create_dir_all(&dir);
+        // SAFETY: still single-threaded here, before Tauri or any worker thread starts.
+        unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &dir) };
+    }
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .manage(AppState::default())
+        .invoke_handler(tauri::generate_handler![
+            get_system_info,
+            reboot_pending,
+            reboot_now,
+            relaunch_admin,
+            enable_system_restore,
+            busy_state,
+            get_settings,
+            save_settings,
+            set_app_ignored,
+            ignore_registry,
+            scan_apps,
+            update_apps,
+            scan_drivers,
+            install_drivers,
+            scan_junk,
+            clean_junk,
+            scan_registry,
+            fix_registry,
+            list_reg_backups,
+            restore_reg_backup,
+            read_log,
+            open_folder,
+            open_windows_update,
+            install_windows_updates,
+            wu_history,
+            wu_health,
+            explain_error,
+            wu_action,
+            wu_fix,
+            catalog_install,
+            run_repair,
+            scan_disks,
+            install_smartctl,
+            rescan_devices,
+            open_settings,
+            hw_info,
+            hw_tips,
+            measure_clocks,
+            export_report,
+            sensors_start,
+            sensors_stop,
+            sensors_reset,
+            sensors_probe,
+            sensors_log,
+            open_sensor_logs,
+            kill_process,
+            list_drives,
+            bench_disk,
+            bench_memory,
+            bench_cpu,
+            bench_cancel,
+            stress_cpu,
+            stress_memory,
+            stress_stop,
+            windows_memory_diagnostic,
+            ring0_status,
+            ring0_install,
+            ring0_uninstall,
+            ring0_diagnostics,
+            ring0_refresh,
+            ring0_resume,
+        ])
+        .setup(|app| {
+            tray::create(app.handle())?;
+            Ok(())
+        })
+        .on_window_event(|w, e| {
+            // "close to tray" setting: hide instead of quitting (the tray menu has 退出)
+            if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                if settings::load().close_to_tray {
+                    api.prevent_close();
+                    let _ = w.hide();
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, event| {
+            if let tauri::RunEvent::Exit = event {
+                ring0::clean_exit();
+            }
+        });
+}
+
+/// Real scans on this PC (read-only). Run with: cargo test --lib live -- --ignored --nocapture
+#[cfg(test)]
+mod code_tests {
+    #[test]
+    fn code_forms() {
+        assert_eq!(super::parse_code("0x800f081f"), Some(0x800F081F));
+        assert_eq!(super::parse_code("800F081F"), Some(0x800F081F));
+        assert_eq!(super::parse_code("80070002"), Some(0x80070002));
+        assert_eq!(super::parse_code("-2146498529"), Some(0x800F081F));
+        assert_eq!(super::parse_code("2148468767"), Some(0x800F081F));
+        assert_eq!(super::parse_code("hello"), None);
+    }
+}
+
+#[cfg(test)]
+mod live {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn live_system() {
+        let i = system::system_info().unwrap();
+        println!("{}", serde_json::to_string_pretty(&i).unwrap());
+    }
+
+    #[test]
+    #[ignore]
+    fn live_apps() {
+        let r = apps::scan(&settings::Settings::default());
+        println!("installed={} updates={} err={}", r.installed.len(), r.updates.len(), r.winget_error);
+        for u in &r.updates {
+            println!("  {} | {} | {} -> {} | src={} scope={} pub={}", u.id, u.name, u.installed, u.available, u.source, u.scope, u.publisher);
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn live_drivers() {
+        let r = drivers::scan(&settings::Settings::default());
+        println!("wu_drivers={} sys={} err={} problems={} board={}", r.wu_drivers.len(), r.system_updates.len(), r.wu_error, r.problem_devices.len(), r.board);
+        for d in &r.wu_drivers { println!("  DRV [{}] {} | {} | {} | {} | {}", d.category, d.title, d.maker, d.class, d.date, d.size_text); }
+        for s in &r.system_updates { println!("  SYS {} | {} | {} | opt={} big={} | {}", s.title, s.kb, s.size_text, s.optional, s.big, s.category); }
+        for g in &r.gpus { println!("  GPU {} | {} | installed={} latest={} upd={} | {} | {}", g.name, g.vendor, g.installed, g.latest, g.update_available, g.note, g.download_url); }
+        for p in &r.problem_devices { println!("  PROBLEM {} code={} {}", p.name, p.code, p.meaning); }
+        for g in &r.groups {
+            println!("  GROUP {} ({} devices, {} updates)", g.name, g.devices.len(), g.updates);
+            for d in &g.devices { println!("     - {} | {} | {} | {} | {}y inbox={}", d.name, d.provider, d.version, d.date, d.years, d.inbox); }
+        }
+        for v in &r.vendor_links { println!("  LINK {} | {} | {}", v.label, v.url, v.reason); }
+    }
+
+    #[test]
+    #[ignore]
+    fn live_pending_restart() {
+        println!("pending: {:?} / history: {:?}", crate::wu::pending_restart(), crate::wufix::pending_restart_titles());
+    }
+
+    #[test]
+    #[ignore]
+    fn live_wu() {
+        let h = wufix::history();
+        println!("history={} failing={} err={}", h.items.len(), h.failing.len(), h.error);
+        for i in h.items.iter().take(15) { println!("  {} | {} | {} | {} {}", i.date, i.result, i.kb, i.title, i.code); }
+        for f in &h.failing { println!("  FAILING {} {} x{} {} -> {:?}", f.kb, f.title, f.attempts, f.explain.code, f.explain.steps); }
+        for c in wufix::health() { println!("  CHECK [{}] {} | {} | fix={}", c.level, c.title, c.detail, c.fix); }
+    }
+
+    #[test]
+    #[ignore]
+    fn live_disks() {
+        let r = disk::scan(&Reporter::silent("disks"));
+        println!("smartctl={} admin={} note={}", r.smartctl, r.admin, r.note);
+        for d in &r.disks {
+            println!("  #{} {} | {} {} | {} | {:?} | {} {} | life={:?} temp={:?} hours={:?} written={:?} src={}", d.index, d.model, d.bus, d.media, d.size_text, d.letters, d.health, d.health_text, d.life_left, d.temp, d.power_on_hours, d.written, d.source);
+            for p in &d.problems { println!("     ! {p}"); }
+            for n in &d.notes { println!("     - {n}"); }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn live_junk() {
+        for j in cleanup::scan(&settings::Settings::default()) {
+            println!("  {} | {} | {} files | on={} avail={} {}", j.name, j.size_text, j.files, j.default_on, j.available, j.note);
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn live_registry() {
+        let r = registry::scan(&settings::Settings::default());
+        println!("issues={}", r.len());
+        for i in &r {
+            println!("  [{}] {} | {} | value={:?} | missing={}", i.category, i.detail, i.key, i.value, i.missing);
+        }
+    }
+}

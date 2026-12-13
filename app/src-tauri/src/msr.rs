@@ -1,0 +1,624 @@
+//! CPU temperature, power and power limits through PawnIO (read-only).
+//!
+//! Intel: digital thermal sensor per core (IA32_THERM_STATUS) and package, TjMax, RAPL energy
+//! counters (package / cores / integrated graphics), PL1 / PL2, core VID and the reasons the CPU is
+//! holding its clock back. AMD Zen: Tctl and per-CCD temperatures over SMN, package energy MSR.
+//! Per-core registers only answer for the core the thread runs on, so the thread is pinned to each
+//! core in turn and put back afterwards.
+
+use serde::Serialize;
+use std::sync::Arc;
+use std::time::Instant;
+
+use crate::clock::{self, Lp};
+use crate::ring0::{self, BusLock, Mod, Module};
+
+const IA32_PERF_STATUS: u64 = 0x198;
+const IA32_THERM_STATUS: u64 = 0x19C;
+const TEMPERATURE_TARGET: u64 = 0x1A2;
+const PACKAGE_THERM_STATUS: u64 = 0x1B1;
+const RAPL_POWER_UNIT: u64 = 0x606;
+const PKG_POWER_LIMIT: u64 = 0x610;
+const PKG_ENERGY_STATUS: u64 = 0x611;
+const PKG_POWER_INFO: u64 = 0x614;
+const PP0_ENERGY_STATUS: u64 = 0x639;
+const PP1_ENERGY_STATUS: u64 = 0x641;
+const PERF_LIMIT_REASONS: u64 = 0x64F;
+
+const AMD_PWR_UNIT: u64 = 0xC001_0299;
+const AMD_PKG_ENERGY: u64 = 0xC001_029B;
+const AMD_TCTL: u64 = 0x0005_9800;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Vendor {
+    Intel,
+    Amd,
+    Other,
+}
+
+pub fn ident() -> (Vendor, u32, u32) {
+    let l0 = crate::hw::cpuid(0, 0);
+    let v: Vec<u8> = [l0[1], l0[3], l0[2]].iter().flat_map(|r| r.to_le_bytes()).collect();
+    let vendor = match &v[..] {
+        b"GenuineIntel" => Vendor::Intel,
+        b"AuthenticAMD" => Vendor::Amd,
+        _ => Vendor::Other,
+    };
+    let eax = crate::hw::cpuid(1, 0)[0];
+    let (base_model, base_family) = (eax >> 4 & 0xF, eax >> 8 & 0xF);
+    let family = if base_family == 0xF { base_family + (eax >> 20 & 0xFF) } else { base_family };
+    let model = if base_family == 0x6 || base_family == 0xF { ((eax >> 16 & 0xF) << 4) + base_model } else { base_model };
+    (vendor, family, model)
+}
+
+// ------------------------------------------------------------------ pinning
+
+/// Restores the thread's processor affinity when dropped.
+struct Affinity(windows::Win32::System::SystemInformation::GROUP_AFFINITY);
+
+impl Affinity {
+    fn save() -> Option<Affinity> {
+        use windows::Win32::System::Threading::{GetCurrentThread, GetThreadGroupAffinity};
+        let mut a = Default::default();
+        unsafe { GetThreadGroupAffinity(GetCurrentThread(), &mut a) }.as_bool().then_some(Affinity(a))
+    }
+}
+
+impl Drop for Affinity {
+    fn drop(&mut self) {
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadGroupAffinity};
+        unsafe {
+            let _ = SetThreadGroupAffinity(GetCurrentThread(), &self.0, None);
+        }
+    }
+}
+
+/// Move the calling thread onto `lp` and make sure it really runs there.
+fn on(lp: &Lp) -> bool {
+    use windows::Win32::System::Threading::GetCurrentProcessorNumber;
+    if !clock::pin(lp) {
+        return false;
+    }
+    for _ in 0..4 {
+        if lp.group != 0 || unsafe { GetCurrentProcessorNumber() } == lp.bit as u32 {
+            return true;
+        }
+        std::thread::yield_now();
+    }
+    false
+}
+
+/// First logical processor of every physical core.
+fn first_lps() -> Vec<Lp> {
+    let mut seen = vec![];
+    clock::logical()
+        .into_iter()
+        .filter(|l| {
+            let new = !seen.contains(&l.core);
+            seen.push(l.core);
+            new
+        })
+        .collect()
+}
+
+// ------------------------------------------------------------------ live readings
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct CoreTemp {
+    pub core: u32,
+    pub kind: String,
+    pub temp: f64,
+    /// at or above the throttle temperature right now
+    pub hot: bool,
+    /// multiplier the core reports right now (IA32_PERF_STATUS[15:8]), 0 = unknown.
+    /// × bus clock this is what HWiNFO and others show as "Core Clock".
+    pub ratio: u32,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct CpuNow {
+    pub package_temp: Option<f64>,
+    pub cores: Vec<CoreTemp>,
+    /// AMD: Tctl and one value per CCD
+    pub tctl: Option<f64>,
+    pub ccds: Vec<f64>,
+    pub package_power: Option<f64>,
+    pub cores_power: Option<f64>,
+    pub gt_power: Option<f64>,
+    pub vid: Option<f64>,
+    /// active reasons the CPU is held below its maximum clock (Intel)
+    pub limits: Vec<String>,
+    pub tjmax: Option<f64>,
+}
+
+struct Energy {
+    msr: u64,
+    last: Option<(u64, Instant)>,
+}
+
+impl Energy {
+    fn new(msr: u64) -> Self {
+        Energy { msr, last: None }
+    }
+    /// Watts since the previous reading (32-bit counter, wraps). `now` is when `raw` was read.
+    fn watts(&mut self, raw: u64, now: Instant, unit: f64) -> Option<f64> {
+        let raw = raw & 0xFFFF_FFFF;
+        let w = self.last.and_then(|(r0, t0)| {
+            let dt = now.duration_since(t0).as_secs_f64();
+            if dt < 0.05 {
+                return None;
+            }
+            let d = raw.wrapping_sub(r0) & 0xFFFF_FFFF;
+            Some(d as f64 * unit / dt)
+        });
+        self.last = Some((raw, now));
+        w.filter(|x| x.is_finite() && *x >= 0.0 && *x < 2000.0)
+    }
+}
+
+pub struct CpuMon {
+    vendor: Vendor,
+    m: Arc<Module>,
+    cores: Vec<(Lp, f64)>, // first LP of each core, its TjMax
+    energy_unit: f64,
+    pkg: Energy,
+    pp0: Energy,
+    pp1: Energy,
+    // AMD
+    ccd_base: u64,
+    /// how many CCD temperature registers to look at (0 = this model has none we know of)
+    ccds: u64,
+    tctl_offset: f64,
+}
+
+/// SMN address of the first per-CCD temperature register and how many there can be, as Linux
+/// k10temp picks them (ZEN_REPORTED_TEMP_CTRL_BASE 0x59800 + offset 0x154 / 0x300 / 0x308).
+/// None: k10temp reads no CCD temperatures on that model, so neither do we.
+pub(crate) fn amd_ccd(family: u32, model: u32) -> Option<(u64, u64)> {
+    match (family, model) {
+        (0x17, _) => Some((0x5_9954, 8)),
+        (0x19, 0x10..=0x1F | 0xA0..=0xAF) => Some((0x5_9B00, 12)), // Genoa, Bergamo / Siena
+        (0x19, 0x40..=0x4F) => Some((0x5_9B00, 8)),                // Rembrandt
+        (0x19, 0x60..=0x7F) => Some((0x5_9B08, 8)),                // Raphael, Phoenix
+        (0x19, _) => Some((0x5_9954, 8)),                          // Milan, Vermeer, Cezanne …
+        (0x1A, 0x40..=0x4F) => Some((0x5_9B08, 8)),                // Zen 5 desktop (Granite Ridge)
+        _ => None,
+    }
+}
+
+/// DDR5 memory controllers (UMC layout of Zen 4 / Rembrandt and later); same model ranges as amd_ccd.
+pub(crate) fn amd_ddr5(family: u32, model: u32) -> bool {
+    matches!((family, model), (0x19, 0x10..=0x1F | 0x40..=0x4F | 0x60..=0x7F | 0xA0..=0xAF) | (0x1A, _))
+}
+
+fn limit_names(v: u64) -> Vec<String> {
+    let mut out = vec![];
+    for (bit, name) in [
+        (1, "温度墙（过热降频）"),
+        (0, "PROCHOT 信号（主板或供电要求降频）"),
+        (6, "供电模块过热"),
+        (7, "供电电流上限（VR TDC）"),
+        (8, "电流/电气限制（ICCMax / EDP）"),
+        (10, "长时功耗墙 PL1"),
+        (11, "短时功耗墙 PL2"),
+        (5, "平均温度限制"),
+        (4, "驻留状态调节"),
+        (13, "睿频切换限制"),
+    ] {
+        if v >> bit & 1 == 1 {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+impl CpuMon {
+    pub fn new() -> Result<CpuMon, String> {
+        let (vendor, family, model) = ident();
+        let lps = first_lps();
+        if lps.is_empty() {
+            return Err("读不到处理器拓扑".into());
+        }
+        match vendor {
+            Vendor::Intel => {
+                let m = ring0::module(Mod::IntelMsr)?;
+                let units = m.call1("ioctl_read_msr", &[RAPL_POWER_UNIT]).unwrap_or(0);
+                let energy_unit = if units != 0 { 1.0 / (1u64 << (units >> 8 & 0x1F)) as f64 } else { 0.0 };
+                let mut cores = vec![];
+                {
+                    let _restore = Affinity::save();
+                    for lp in &lps {
+                        if !on(lp) {
+                            continue;
+                        }
+                        let t = m.call1("ioctl_read_msr", &[TEMPERATURE_TARGET]).map(|v| (v >> 16 & 0xFF) as f64).unwrap_or(0.0);
+                        cores.push((lp.clone(), if t >= 60.0 && t <= 130.0 { t } else { 100.0 }));
+                    }
+                }
+                if cores.is_empty() {
+                    return Err("没法把线程固定到各个核心上".into());
+                }
+                Ok(CpuMon {
+                    vendor,
+                    m,
+                    cores,
+                    energy_unit,
+                    pkg: Energy::new(PKG_ENERGY_STATUS),
+                    pp0: Energy::new(PP0_ENERGY_STATUS),
+                    pp1: Energy::new(PP1_ENERGY_STATUS),
+                    ccd_base: 0,
+                    ccds: 0,
+                    tctl_offset: 0.0,
+                })
+            }
+            Vendor::Amd => {
+                if !(0x17..=0x1A).contains(&family) {
+                    return Err("只支持锐龙（Zen）系列处理器".into());
+                }
+                let m = ring0::module(Mod::AmdFam17)?;
+                let units = m.call1("ioctl_read_msr", &[AMD_PWR_UNIT]).unwrap_or(0);
+                let energy_unit = if units != 0 { 1.0 / (1u64 << (units >> 8 & 0x1F)) as f64 } else { 0.0 };
+                let name = crate::hw::cpu(&[]).name.to_uppercase();
+                // first-generation X models report Tctl with a fixed offset over the real die temperature
+                let tctl_offset = if ["1600X", "1700X", "1800X"].iter().any(|x| name.contains(x)) {
+                    20.0
+                } else if name.contains("2700X") {
+                    10.0
+                } else if name.contains("THREADRIPPER 19") || name.contains("THREADRIPPER 29") {
+                    27.0
+                } else {
+                    0.0
+                };
+                let (ccd_base, ccds) = amd_ccd(family, model).unwrap_or((0, 0));
+                Ok(CpuMon {
+                    vendor,
+                    m,
+                    cores: lps.into_iter().map(|l| (l, 0.0)).collect(),
+                    energy_unit,
+                    pkg: Energy::new(AMD_PKG_ENERGY),
+                    pp0: Energy::new(0),
+                    pp1: Energy::new(0),
+                    ccd_base,
+                    ccds,
+                    tctl_offset,
+                })
+            }
+            Vendor::Other => Err("不认识这个处理器厂商".into()),
+        }
+    }
+
+    fn msr(&self, reg: u64) -> Option<u64> {
+        self.m.call1("ioctl_read_msr", &[reg]).ok()
+    }
+
+    fn smn(&self, addr: u64) -> Option<u32> {
+        // SMN goes through a PCI index/data pair that other tools use too: never without the mutex
+        let _l = BusLock::take(ring0::LOCK_PCI, 200)?;
+        self.m.call1("ioctl_read_smn", &[addr]).ok().map(|v| v as u32)
+    }
+
+    pub fn is_intel(&self) -> bool {
+        self.vendor == Vendor::Intel
+    }
+
+    pub fn sample(&mut self) -> CpuNow {
+        match self.vendor {
+            Vendor::Intel => self.sample_intel(),
+            Vendor::Amd => self.sample_amd(),
+            Vendor::Other => CpuNow::default(),
+        }
+    }
+
+    fn sample_intel(&mut self) -> CpuNow {
+        let mut n = CpuNow { tjmax: self.cores.first().map(|c| c.1), ..Default::default() };
+        let mut pkg_raw = None;
+        let mut pp0_raw = None;
+        let mut pp1_raw = None;
+        {
+            let _restore = Affinity::save();
+            for (i, (lp, tj)) in self.cores.iter().enumerate() {
+                if !on(lp) {
+                    continue;
+                }
+                let ratio = self.msr(IA32_PERF_STATUS).map(|v| (v >> 8 & 0xFF) as u32).unwrap_or(0);
+                if let Some(v) = self.msr(IA32_THERM_STATUS) {
+                    if v >> 31 & 1 == 1 {
+                        n.cores.push(CoreTemp { core: lp.core, kind: lp.kind.clone(), temp: tj - (v >> 16 & 0x7F) as f64, hot: v & 1 == 1, ratio });
+                    }
+                }
+                if i == 0 {
+                    if let Some(v) = self.msr(PACKAGE_THERM_STATUS) {
+                        n.package_temp = Some(tj - (v >> 16 & 0x7F) as f64);
+                    }
+                    pkg_raw = self.msr(self.pkg.msr).map(|r| (r, Instant::now()));
+                    pp0_raw = self.msr(self.pp0.msr).map(|r| (r, Instant::now()));
+                    pp1_raw = self.msr(self.pp1.msr).map(|r| (r, Instant::now()));
+                    if let Some(v) = self.msr(IA32_PERF_STATUS) {
+                        let vid = (v >> 32 & 0xFFFF) as f64 / 8192.0;
+                        if vid > 0.2 && vid < 2.0 {
+                            n.vid = Some(vid);
+                        }
+                    }
+                    if let Some(v) = self.msr(PERF_LIMIT_REASONS) {
+                        n.limits = limit_names(v);
+                    }
+                }
+            }
+        }
+        let u = self.energy_unit;
+        if u > 0.0 {
+            n.package_power = pkg_raw.and_then(|(r, t)| self.pkg.watts(r, t, u));
+            n.cores_power = pp0_raw.and_then(|(r, t)| self.pp0.watts(r, t, u));
+            n.gt_power = pp1_raw.and_then(|(r, t)| self.pp1.watts(r, t, u));
+        }
+        n
+    }
+
+    fn sample_amd(&mut self) -> CpuNow {
+        let mut n = CpuNow::default();
+        if let Some(v) = self.smn(AMD_TCTL) {
+            let mut t = (v >> 21) as f64 * 0.125;
+            if v & 0x80000 != 0 {
+                t -= 49.0;
+            }
+            if t > -20.0 && t < 150.0 {
+                n.tctl = Some(t);
+                n.package_temp = Some(t - self.tctl_offset);
+            }
+        }
+        for i in 0..self.ccds {
+            let Some(v) = self.smn(self.ccd_base + i * 4) else { break };
+            if v & 0x800 != 0 {
+                let t = (v & 0x7FF) as f64 * 0.125 - 49.0;
+                if t > -20.0 && t < 150.0 {
+                    n.ccds.push(t);
+                }
+            }
+        }
+        if self.energy_unit > 0.0 {
+            let u = self.energy_unit;
+            n.package_power = self.msr(AMD_PKG_ENERGY).and_then(|r| self.pkg.watts(r, Instant::now(), u));
+        }
+        n
+    }
+}
+
+// ------------------------------------------------------------------ static info (hardware page)
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct PowerInfo {
+    pub tjmax: Option<f64>,
+    /// TCC activation offset (°C below TjMax where throttling starts)
+    pub tcc_offset: Option<u32>,
+    pub pl1: Option<f64>,
+    pub pl1_on: bool,
+    pub pl2: Option<f64>,
+    pub pl2_on: bool,
+    /// PL1 time window, seconds
+    pub tau: Option<f64>,
+    pub locked: bool,
+    /// thermal design power the CPU reports (PKG_POWER_INFO)
+    pub tdp: Option<f64>,
+    /// the same limits in the memory-mapped copy (the lower of the two applies)
+    pub mmio_pl1: Option<f64>,
+    pub mmio_pl2: Option<f64>,
+    /// turbo multipliers the BIOS allows (MSR_TURBO_RATIO_LIMIT, highest first: few busy cores → many);
+    /// on hybrid CPUs these are the P-cores and `e_turbo_ratios` (0x650) the E-cores
+    pub turbo_ratios: Vec<u32>,
+    pub e_turbo_ratios: Vec<u32>,
+    /// base (non-turbo) multiplier, MSR_PLATFORM_INFO[15:8]
+    pub base_ratio: Option<u32>,
+}
+
+const PLATFORM_INFO: u64 = 0xCE;
+const TURBO_RATIO_LIMIT: u64 = 0x1AD;
+const SECONDARY_TURBO_RATIO_LIMIT: u64 = 0x650;
+
+/// Intel hybrid CPU (P-cores + E-cores): CPUID.07H:EDX[15].
+fn ident_hybrid() -> bool {
+    crate::hw::cpuid(7, 0)[3] >> 15 & 1 == 1
+}
+
+/// Bus (reference) clock in MHz from CPUID.16H:ECX; 100 MHz when the CPU doesn't report it.
+pub fn bus_mhz() -> f64 {
+    let max_leaf = crate::hw::cpuid(0, 0)[0];
+    let b = if max_leaf >= 0x16 { crate::hw::cpuid(0x16, 0)[2] & 0xFFFF } else { 0 };
+    if (50..=200).contains(&b) { b as f64 } else { 100.0 }
+}
+
+/// The eight ratio bytes of a turbo-ratio-limit MSR, zeros dropped.
+fn ratio_bytes(v: u64) -> Vec<u32> {
+    (0..8).map(|i| (v >> (i * 8) & 0xFF) as u32).filter(|r| *r > 0).collect()
+}
+
+pub fn power_info() -> Result<PowerInfo, String> {
+    let (vendor, _, _) = ident();
+    if vendor != Vendor::Intel {
+        return Err("功耗墙读取目前只支持 Intel".into());
+    }
+    let m = ring0::module(Mod::IntelMsr)?;
+    let rd = |r: u64| m.call1("ioctl_read_msr", &[r]).ok();
+    let units = rd(RAPL_POWER_UNIT).ok_or("读不到功耗单位")?;
+    let pu = 1.0 / (1u64 << (units & 0xF)) as f64;
+    let tu = 1.0 / (1u64 << (units >> 16 & 0xF)) as f64;
+    let mut p = PowerInfo::default();
+    if let Some(t) = rd(TEMPERATURE_TARGET) {
+        p.tjmax = Some((t >> 16 & 0xFF) as f64);
+        p.tcc_offset = Some((t >> 24 & 0x3F) as u32);
+    }
+    if let Some(v) = rd(PKG_POWER_LIMIT) {
+        p.pl1 = Some((v & 0x7FFF) as f64 * pu);
+        p.pl1_on = v >> 15 & 1 == 1;
+        p.pl2 = Some((v >> 32 & 0x7FFF) as f64 * pu);
+        p.pl2_on = v >> 47 & 1 == 1;
+        let y = (v >> 17 & 0x1F) as i32;
+        let z = (v >> 22 & 0x3) as f64;
+        p.tau = Some(2f64.powi(y) * (1.0 + z / 4.0) * tu);
+        p.locked = v >> 63 & 1 == 1;
+    }
+    if let Some(v) = rd(PKG_POWER_INFO) {
+        let t = (v & 0x7FFF) as f64 * pu;
+        if t > 0.0 {
+            p.tdp = Some(t);
+        }
+    }
+    if let Some(v) = rd(PLATFORM_INFO) {
+        let b = (v >> 8 & 0xFF) as u32;
+        p.base_ratio = (b > 0).then_some(b);
+    }
+    p.turbo_ratios = rd(TURBO_RATIO_LIMIT).map(ratio_bytes).unwrap_or_default();
+    if ident_hybrid() {
+        p.e_turbo_ratios = rd(SECONDARY_TURBO_RATIO_LIMIT).map(ratio_bytes).unwrap_or_default();
+    }
+    if let Ok(mm) = ring0::module(Mod::IntelMchbar) {
+        if let Ok(v) = mm.call1("ioctl_read_qword", &[0x59A0]) {
+            (p.mmio_pl1, p.mmio_pl2) = mmio_limits(v, pu);
+        }
+    }
+    Ok(p)
+}
+
+/// The second set of package limits in MCHBAR+0x59A0 (same layout as MSR 0x610). A limit counts
+/// only with its enable bit set: this PC reads 0 W with the enable bits clear, which means "not used".
+fn mmio_limits(v: u64, pu: f64) -> (Option<f64>, Option<f64>) {
+    if v == u64::MAX {
+        return (None, None);
+    }
+    let one = |w: u64, on: u64| (v >> on & 1 == 1 && w > 0).then(|| w as f64 * pu);
+    (one(v & 0x7FFF, 15), one(v >> 32 & 0x7FFF, 47))
+}
+
+// ------------------------------------------------------------------ diagnostics
+
+pub fn dump() -> String {
+    let (vendor, family, model) = ident();
+    let mut r = format!("vendor={vendor:?} family={family:X}h model={model:X}h\n");
+    match vendor {
+        Vendor::Intel => {
+            let m = match ring0::module(Mod::IntelMsr) {
+                Ok(m) => m,
+                Err(e) => return r + &e + "\n",
+            };
+            for reg in [RAPL_POWER_UNIT, PKG_POWER_LIMIT, PKG_POWER_INFO, TEMPERATURE_TARGET, PACKAGE_THERM_STATUS, PKG_ENERGY_STATUS, PP0_ENERGY_STATUS, PP1_ENERGY_STATUS, IA32_PERF_STATUS, PERF_LIMIT_REASONS] {
+                match m.call1("ioctl_read_msr", &[reg]) {
+                    Ok(v) => r.push_str(&format!("MSR {reg:#05X} = {v:#018X}\n")),
+                    Err(c) => r.push_str(&format!("MSR {reg:#05X} : {}\n", ring0::err_text(c))),
+                }
+            }
+            let _restore = Affinity::save();
+            for lp in first_lps() {
+                if !on(&lp) {
+                    r.push_str(&format!("core {} : pin failed\n", lp.core));
+                    continue;
+                }
+                let t = m.call1("ioctl_read_msr", &[IA32_THERM_STATUS]).unwrap_or(0);
+                let tt = m.call1("ioctl_read_msr", &[TEMPERATURE_TARGET]).unwrap_or(0);
+                r.push_str(&format!("core {:>2} {} LP{:>2}: THERM_STATUS={t:#010X} TEMP_TARGET={tt:#010X}\n", lp.core, lp.kind, lp.id));
+            }
+            if let Ok(mm) = ring0::module(Mod::IntelMchbar) {
+                match mm.call1("ioctl_read_qword", &[0x59A0]) {
+                    Ok(v) => r.push_str(&format!("MCHBAR 0x59A0 (PL MMIO) = {v:#018X}\n")),
+                    Err(c) => r.push_str(&format!("MCHBAR 0x59A0 : {}\n", ring0::err_text(c))),
+                }
+            }
+            match power_info() {
+                Ok(p) => r.push_str(&format!("{p:?}\n")),
+                Err(e) => r.push_str(&format!("power_info: {e}\n")),
+            }
+        }
+        Vendor::Amd => {
+            let m = match ring0::module(Mod::AmdFam17) {
+                Ok(m) => m,
+                Err(e) => return r + &e + "\n",
+            };
+            for a in [AMD_TCTL, 0x59954, 0x59958, 0x59B00, 0x59B04, 0x59B08, 0x59B0C] {
+                let Some(_l) = BusLock::take(ring0::LOCK_PCI, 200) else {
+                    r.push_str(&format!("SMN {a:#07X} : PCI 总线正被其他程序占用\n"));
+                    continue;
+                };
+                match m.call1("ioctl_read_smn", &[a]) {
+                    Ok(v) => r.push_str(&format!("SMN {a:#07X} = {v:#010X}\n")),
+                    Err(c) => r.push_str(&format!("SMN {a:#07X} : {}\n", ring0::err_text(c))),
+                }
+            }
+            for reg in [AMD_PWR_UNIT, AMD_PKG_ENERGY] {
+                match m.call1("ioctl_read_msr", &[reg]) {
+                    Ok(v) => r.push_str(&format!("MSR {reg:#X} = {v:#018X}\n")),
+                    Err(c) => r.push_str(&format!("MSR {reg:#X} : {}\n", ring0::err_text(c))),
+                }
+            }
+        }
+        Vendor::Other => {}
+    }
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn energy_wraps() {
+        let mut e = super::Energy::new(0);
+        e.last = Some((0xFFFF_FF00, std::time::Instant::now() - std::time::Duration::from_secs(1)));
+        let w = e.watts(0x100, std::time::Instant::now(), 1.0 / 16384.0).unwrap();
+        // 0x200 units in ~1 s
+        assert!((w - 512.0 / 16384.0).abs() < 0.01, "{w}");
+    }
+
+    #[test]
+    fn amd_models() {
+        use super::{amd_ccd, amd_ddr5};
+        assert_eq!(amd_ccd(0x17, 0x71), Some((0x59954, 8))); // Ryzen 3000
+        assert_eq!(amd_ccd(0x19, 0x21), Some((0x59954, 8))); // Ryzen 5000
+        assert_eq!(amd_ccd(0x19, 0x61), Some((0x59B08, 8))); // Ryzen 7000
+        assert_eq!(amd_ccd(0x19, 0x11), Some((0x59B00, 12))); // EPYC Genoa
+        assert_eq!(amd_ccd(0x19, 0x44), Some((0x59B00, 8))); // Ryzen 6000 mobile
+        assert_eq!(amd_ccd(0x1A, 0x44), Some((0x59B08, 8))); // Ryzen 9000
+        assert_eq!(amd_ccd(0x1A, 0x24), None); // Strix Point: k10temp reads no CCD temps there
+        assert!(!amd_ddr5(0x19, 0x21) && !amd_ddr5(0x19, 0x50) && !amd_ddr5(0x17, 0x71));
+        assert!(amd_ddr5(0x19, 0x61) && amd_ddr5(0x19, 0x11) && amd_ddr5(0x19, 0x44) && amd_ddr5(0x19, 0xA0) && amd_ddr5(0x1A, 0x44));
+    }
+
+    #[test]
+    fn mmio() {
+        let pu = 0.125;
+        assert_eq!(super::mmio_limits(0, pu), (None, None));
+        assert_eq!(super::mmio_limits(1 << 63, pu), (None, None)); // lock bit only
+        assert_eq!(super::mmio_limits(0x0042_FFF8_00DF_FFF8, pu), (Some(4095.0), Some(4095.0)));
+        assert_eq!(super::mmio_limits(0x0000_07E8_0000_87E8, pu), (Some(253.0), None)); // PL2 not enabled
+    }
+
+    #[test]
+    fn limits() {
+        let v = (1 << 10) | (1 << 1) | (1 << 12);
+        let n = super::limit_names(v);
+        assert_eq!(n.len(), 2);
+        assert!(n[0].contains("温度墙"));
+        assert!(n[1].contains("PL1"));
+        assert!(super::limit_names(0).is_empty());
+    }
+
+    #[test]
+    #[ignore]
+    fn live_cpu_sensors() {
+        let mut m = match super::CpuMon::new() {
+            Ok(m) => m,
+            Err(e) => return println!("unavailable: {e}"),
+        };
+        m.sample();
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        println!("{:#?}", m.sample());
+        println!("{:#?}", super::power_info());
+    }
+}
+
+#[cfg(test)]
+mod ratio_tests {
+    use super::*;
+
+    #[test]
+    fn turbo_ratio_bytes() {
+        // 13900KS-like: 60 60 58 58 57 57 56 56 (low byte = fewest busy cores)
+        assert_eq!(ratio_bytes(0x3838_3939_3A3A_3C3C), vec![60, 60, 58, 58, 57, 57, 56, 56]);
+        assert_eq!(ratio_bytes(0x0000_0000_0000_2B2B), vec![43, 43]);
+    }
+}
