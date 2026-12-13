@@ -253,14 +253,26 @@ fn installer_language() -> Option<&'static str> {
     })
 }
 
-/// Called once at start-up: pick the language. On the very first start the installer's language
+/// Someone used RigWise (or KaiUpdater) on this PC before languages existed: they read the app in Chinese.
+fn used_before() -> bool {
+    let d = crate::util::data_dir();
+    let has_files = |p: std::path::PathBuf| std::fs::read_dir(p).map(|mut r| r.next().is_some()).unwrap_or(false);
+    d.join("settings.json").exists() || has_files(d.join("logs")) || has_files(d.join("backups")) || crate::util::local_base().join(crate::util::OLD_NAME).exists()
+}
+
+/// Called once at start-up: pick the language. Earlier (Chinese-only) versions keep Chinese after the
+/// update, so nobody's app switches language by surprise. On a new install the installer's language
 /// choice counts (like Steam); if it is just the Windows language, keep following Windows.
 pub fn init() {
     let mut s = crate::settings::load();
     if s.language.is_empty() {
-        s.language = match installer_language() {
-            Some(l) if l != system_language() => l.to_string(),
-            _ => "system".into(),
+        s.language = if used_before() {
+            SOURCE.to_string()
+        } else {
+            match installer_language() {
+                Some(l) if l != system_language() => l.to_string(),
+                _ => "system".into(),
+            }
         };
         let _ = crate::settings::save(&s);
     }

@@ -20,7 +20,7 @@ const WEBVIEW_ENV: &str = "WEBVIEW2_USER_DATA_FOLDER";
 /// Before 0.6 the app was called KaiUpdater: the name of its old data folders.
 pub const OLD_NAME: &str = "KaiUpdater";
 
-fn local_base() -> PathBuf {
+pub fn local_base() -> PathBuf {
     std::env::var("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir())
 }
 
