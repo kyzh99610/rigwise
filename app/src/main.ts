@@ -188,9 +188,39 @@ function statusHtml(st?: Status, steps = false) {
     <div class="meta">${esc(st.message)}</div>${cls === "run" ? barHtml(st.pct) : ""}`;
 }
 
-function resultHtml(r: ItemResult) {
+/** A result's check lines: warnings and failures stay visible, the rest (passed checks, notes) fold away. */
+function checksHtml(checks: string[]) {
+  const loud = checks.filter((c) => /^\s*[⚠✖]/.test(c));
+  const quiet = checks.filter((c) => !/^\s*[⚠✖]/.test(c));
+  const li = (c: string) => `<li>${esc(c)}</li>`;
+  let h = loud.length ? `<ul class="checks">${loud.map(li).join("")}</ul>` : "";
+  if (quiet.length) {
+    const passed = quiet.filter((c) => /^\s*✔/.test(c)).length;
+    const label = passed ? t("✔ {n} 项检查通过", { n: passed }) : t("详情（{n} 条）", { n: quiet.length });
+    h += `<details class="checks-more"><summary>${esc(label)}</summary><ul class="checks">${quiet.map(li).join("")}</ul></details>`;
+  }
+  return h;
+}
+
+/** Held for the user's decision first, then failures, then the rest. */
+function resultOrder(r: ItemResult) {
+  return r.action ? 0 : !r.ok ? 1 : 2;
+}
+
+/** One sentence for the top of a results list. */
+function resultSummary(res: ItemResult[]) {
+  const held = res.filter((x) => x.action).length;
+  const ok = res.filter((x) => x.ok).length;
+  const failed = res.length - ok - held;
+  return held ? t("成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", { ok, failed, held }) : t("成功 {ok} 个，失败 {failed} 个", { ok, failed });
+}
+
+/** `live`: the item is queued or being installed again right now (shown instead of the old outcome). */
+function resultHtml(r: ItemResult, live?: Status) {
   const act = r.action;
-  const tag = act
+  const tag = live
+    ? statusHtml(live)
+    : act
     ? `<span class="status warn">${esc(t("等你决定"))}</span>
        <button class="btn sm" style="margin-top:6px" data-act="item-allow" data-id="${esc(r.id)}" data-kind="${esc(act.kind)}" data-value="${esc(act.value)}">${esc(act.kind === "signer" ? t("仍然安装") : t("现在就装"))}</button>`
     : !r.ok
@@ -199,8 +229,8 @@ function resultHtml(r: ItemResult) {
       ? `<span class="status ok">${esc(t("已完成并确认"))}</span>`
       : `<span class="status warn">${esc(t("已安装，待确认"))}</span>`;
   return `<tr><td><div class="name">${esc(r.name)}</div><div class="meta">${esc(r.message)}${r.reboot ? ` · ${esc(t("需要重启"))}` : ""}</div>
-    ${r.checks.length ? `<ul class="checks">${r.checks.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}</td>
-    <td style="width:150px">${tag}</td></tr>`;
+    ${checksHtml(r.checks)}</td>
+    <td style="width:170px">${tag}</td></tr>`;
 }
 
 function toast(msg: string, kind: "ok" | "bad" | "" = "") {
@@ -274,6 +304,8 @@ async function endJob() {
   const label = S.busy;
   S.busy = null;
   S.job = null;
+  // apps released with 现在就装 while this job ran start now
+  setTimeout(runQueuedApps, 0);
   void win.setProgressBar({ status: ProgressBarStatus.None }).catch(() => {});
   try {
     if (label && !(await win.isFocused())) await win.requestUserAttention(UserAttentionType.Informational);
@@ -481,12 +513,35 @@ async function updateApps() {
   await runAppUpdates(list);
 }
 
-async function runAppUpdates(list: AppUpdate[]) {
+/** Apps the user released ("现在就装" / "仍然安装") while another job was running; they start after it. */
+const appQueue: AppUpdate[] = [];
+
+/** Start the queued apps once nothing else is running. */
+function runQueuedApps() {
+  if (S.busy || !appQueue.length) return;
+  void runAppUpdates(appQueue.splice(0), true);
+}
+
+/** `merge`: replace only these apps' rows in the results list (a re-run of held apps), keep the others. */
+async function runAppUpdates(list: AppUpdate[], merge = false) {
+  if (S.busy) {
+    for (const u of list) {
+      if (!appQueue.some((q) => q.id === u.id)) appQueue.push(u);
+      S.appStatus[u.id] = { stage: "wait", message: t("排队中：前面的装完就自动开始") };
+    }
+    render();
+    return;
+  }
   const ids = list.map((u) => u.id);
   startJob("apps", t("更新软件"), S.appStatus, ids, Object.fromEntries(list.map((u) => [u.id, u.name])));
   try {
     const res = await invoke<ItemResult[]>("update_apps", { ids });
-    S.appResults = res;
+    if (merge) {
+      const fresh = new Map(res.map((r) => [r.id, r]));
+      S.appResults = [...S.appResults.map((r) => fresh.get(r.id) ?? r), ...res.filter((r) => !S.appResults.some((x) => x.id === r.id))];
+    } else {
+      S.appResults = res;
+    }
     const ok = res.filter((x) => x.ok).length;
     const held = res.filter((x) => x.action).length;
     const failed = res.length - ok - held;
@@ -497,9 +552,10 @@ async function runAppUpdates(list: AppUpdate[]) {
     toast(errText(e), "bad");
   } finally {
     await endJob();
-    S.appStatus = {};
+    S.appStatus = Object.fromEntries(appQueue.map((u) => [u.id, S.appStatus[u.id]]).filter(([, st]) => st));
     await refreshReboot();
-    void scanApps();
+    if (appQueue.length) runQueuedApps();
+    else void scanApps();
   }
 }
 
@@ -519,7 +575,7 @@ async function allowHeldUpdate(id: string, kind: string, value: string) {
   }
   const u = S.apps?.updates.find((x) => x.id === id);
   if (!u) return toast(t("找不到这个软件的更新，请重新扫描"), "bad");
-  await runAppUpdates([u]);
+  await runAppUpdates([u], true);
 }
 
 async function installDrivers() {
@@ -1038,7 +1094,8 @@ function pageApps() {
   if (S.appsErr) h += `<div class="note bad">${esc(S.appsErr)}</div>`;
   if (a?.winget_error) h += `<div class="note warn">${esc(a.winget_error)}</div>`;
   if (S.appResults.length)
-    h += `<h2>${esc(t("本次更新结果"))}</h2><div class="tbl"><table>${S.appResults.map(resultHtml).join("")}</table></div>
+    h += `<h2>${esc(t("本次更新结果"))}</h2><p class="muted">${esc(resultSummary(S.appResults))}</p>
+      <div class="tbl"><table>${[...S.appResults].sort((a, b) => resultOrder(a) - resultOrder(b)).map((r) => resultHtml(r, S.appStatus[r.id])).join("")}</table></div>
       <p><button class="link" data-act="clear-app-results">${esc(t("清除结果"))}</button></p>`;
   if (!a) return h + (S.appsLoading ? loadingBlock(t("正在检查所有软件的新版本（约 10–60 秒）…")) : "");
   const ups = a.updates.filter((u) => !u.ignored);
@@ -1091,7 +1148,7 @@ function pageDrivers() {
   if (S.drvErr) h += `<div class="note bad">${esc(S.drvErr)}</div>`;
   if (S.drvNote) h += `<div class="note ok">✔ ${esc(S.drvNote)}</div>`;
   if (S.drvResults.length)
-    h += `<h2>${esc(t("本次安装结果"))}</h2><div class="tbl"><table>${S.drvResults.map(resultHtml).join("")}</table></div>`;
+    h += `<h2>${esc(t("本次安装结果"))}</h2><div class="tbl"><table>${[...S.drvResults].sort((a, b) => resultOrder(a) - resultOrder(b)).map((r) => resultHtml(r)).join("")}</table></div>`;
   if (!d) return h + (S.drvLoading ? loadingBlock(t("正在向 Windows 更新和 NVIDIA 查询，并清点所有设备（约 10–60 秒）…")) : "");
   const nv = nvUpdate();
   const sel = d.wu_drivers.filter((x) => S.drvSel.has(x.id)).length + (nv && S.nvidiaSel ? 1 : 0);
@@ -1170,7 +1227,7 @@ function pageWinUpdate() {
   else if (S.fixLog.length)
     h += `<div class="panel fixbox"><div class="toolbar" style="margin:0"><b>${esc(S.fixTitle)}</b><span class="grow"></span><button class="link" data-act="clear-fix">${esc(t("关闭"))}</button></div>
       <ul class="checks">${S.fixLog.map((c) => `<li>${esc(c)}</li>`).join("")}</ul></div>`;
-  if (S.wuResults.length) h += `<h2>${esc(t("本次安装结果"))}</h2><div class="tbl"><table>${S.wuResults.map(resultHtml).join("")}</table></div>`;
+  if (S.wuResults.length) h += `<h2>${esc(t("本次安装结果"))}</h2><div class="tbl"><table>${[...S.wuResults].sort((a, b) => resultOrder(a) - resultOrder(b)).map((r) => resultHtml(r)).join("")}</table></div>`;
 
   // failing updates
   const fails = S.wuHist?.failing ?? [];

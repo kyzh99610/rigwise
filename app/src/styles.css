@@ -172,6 +172,8 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--brand); cu
 .status.bad { background: var(--bad-soft); color: var(--bad); }
 .status.warn { background: var(--warn-soft); color: var(--warn); }
 .status.wait { background: var(--track); color: var(--muted); }
+.checks-more summary { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.checks-more summary:hover { color: var(--brand); }
 .checks { margin: 6px 0 0; padding: 0; list-style: none; font-size: 12px; color: var(--ink-2); line-height: 1.7; }
 .bar { height: 4px; background: var(--track); border-radius: 4px; margin-top: 6px; overflow: hidden; width: 180px; }
 .bar > i { display: block; height: 100%; background: var(--brand); transition: width .2s; }

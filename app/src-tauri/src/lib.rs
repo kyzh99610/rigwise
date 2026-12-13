@@ -975,8 +975,23 @@ fn windows_memory_diagnostic() -> Result<(), String> {
     if r.0 as isize > 32 { Ok(()) } else { Err(tr!("没能打开 Windows 内存诊断")) }
 }
 
+/// Development build only: it is a console program, so `tauri dev` can show its output. Started
+/// outside a terminal (以管理员身份重新打开, or a double-click), Windows gives it an empty black
+/// console window of its own; close that one. A console shared with a terminal is kept.
+#[cfg(debug_assertions)]
+fn drop_own_console() {
+    use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+    let mut ids = [0u32; 2];
+    // 1 = no other process (no terminal) is attached: the console was made just for us
+    if unsafe { GetConsoleProcessList(&mut ids) } == 1 {
+        let _ = unsafe { FreeConsole() };
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(debug_assertions)]
+    drop_own_console();
     // renamed in 0.6: bring settings, logs and registry backups over from the old data folder
     util::migrate_old_data();
     i18n::init();
