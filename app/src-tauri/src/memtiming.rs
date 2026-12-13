@@ -300,12 +300,12 @@ fn amd(family: u32, model: u32) -> Result<Live, String> {
     let rd = |a: u64| m.call1("ioctl_read_smn", &[a]).ok().map(|v| v as u32);
     let ddr5 = crate::msr::amd_ddr5(family, model);
     let mut live = Live { source: "AMD 内存控制器（UMC，经 SMN 读取）".into(), ddr: if ddr5 { "DDR5" } else { "DDR4" }.into(), verified: false, ..Default::default() };
-    // Raphael (Ryzen 7000 desktop, model 60h–6Fh) is the one layout checked on real hardware so far;
-    // Phoenix / Hawk Point (Ryzen 8000G, 74h–7Fh) is Zen 4 with the same DDR5 UMC
+    // Raphael (Ryzen 7000 desktop, model 60h–6Fh) was checked against the modules' EXPO values, and
+    // Phoenix (Ryzen 7 8700G, 75h) against HWiNFO; Hawk Point (78h–7Fh) has the same Zen 4 UMC
     live.note = if family == 0x19 && (0x60..=0x6F).contains(&model) {
         "主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过；其他 Ryzen 7000 型号没有逐一验证".into()
     } else if family == 0x19 && (0x74..=0x7F).contains(&model) {
-        "Ryzen 8000G 和 Ryzen 7000 用的是同一种内存控制器，解码方式已在 Ryzen 9 7950X3D 上核对过；在 8000G 上还没有和其他软件逐项对照".into()
+        "主要时序已在 Ryzen 7 8700G 上和 HWiNFO 逐项核对过；其他 Ryzen 8000G 型号没有逐一验证".into()
     } else {
         "这一代 AMD 平台的寄存器解码还没有在真机上核对过，数值仅供参考".into()
     };
@@ -458,7 +458,7 @@ mod tests {
     }
 
     /// UMC 0 on a Ryzen 7 8700G (MSI B850M POWER, 2 × KF556C36-32 set to 6000 by hand), ring0-diag
-    /// 2026-12-13: same layout as Raphael.
+    /// 2026-12-13: same layout as Raphael; HWiNFO showed the same 32-38-38-96, tRC 134, tRFC 480.
     fn phoenix_umc(o: u64) -> u32 {
         match o {
             0x200 => 0xC0C50BB8,
