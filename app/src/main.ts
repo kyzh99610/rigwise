@@ -1672,10 +1672,11 @@ type Cpu = {
   name: string; vendor: string; codename: string; socket: string; family: number; model: number; stepping: number; packages: number;
   cores: number; threads: number; p_cores: number; e_cores: number; base_mhz: number; max_mhz: number; bus_mhz: number;
   p_max_mhz: number; e_max_mhz: number; measured: CoreClock[]; caches: Cache[]; features: string[]; microcode: string; virtualization: string;
+  mobile: boolean;
 };
 type Board = {
   maker: string; product: string; version: string; system: string; bios_vendor: string; bios_version: string; bios_date: string;
-  firmware: string; secure_boot: string; tpm: string; smbios: string;
+  firmware: string; secure_boot: string; tpm: string; smbios: string; chassis: string; laptop: boolean; laptop_why: string;
 };
 type MemModule = {
   slot: string; size: number; kind: string; form: string; speed: number; configured: number; maker: string; part: string; rank: number;
@@ -1860,7 +1861,7 @@ function pageHardware() {
 
   h += `<h2>${esc(t("检查结果与建议"))}</h2>
     <label class="check-line"><input type="checkbox" data-act-change="oc-tips" ${H.oc ? "checked" : ""}> ${esc(t("同时显示超频 / 调优建议"))}
-      <span class="muted small">${esc(t("（按你的硬件给出常见的调整方向和经验值；不会自动改任何设置，改完一定要做稳定性测试）"))}</span></label>
+      <span class="muted small">${esc(hw.board.laptop ? t("（笔记本只给性能模式、降压和散热方面的建议；不会自动改任何设置）") : t("（按你的硬件给出常见的调整方向和经验值；不会自动改任何设置，改完一定要做稳定性测试）"))}</span></label>
     ${tipsHtml() || `<div class="panel empty">${esc(t("没有发现需要处理的问题"))}</div>`}`;
 
   // CPU
@@ -1930,6 +1931,7 @@ function pageHardware() {
   h += `<h2>${esc(t("主板和系统"))}</h2><div class="panel"><div class="kv-grid">
     ${kv(t("主板"), esc([b.maker, b.product, b.version].filter(Boolean).join(" ")))}
     ${kv(t("整机型号"), esc(b.system))}
+    ${kv(t("机器类型"), `${esc(b.laptop ? t("笔记本") : b.chassis || t("台式机 / 其他"))}${b.laptop_why && (b.laptop || !b.chassis) ? `<span class="muted small">${esc(t("（{v}）", { v: b.laptop_why }))}</span>` : ""}`)}
     ${kv("BIOS", esc(paren(`${b.bios_vendor} ${b.bios_version}`, b.bios_date)))}
     ${kv(t("启动方式"), esc(b.firmware))}
     ${kv(t("安全启动"), esc(b.secure_boot))}
