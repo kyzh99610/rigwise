@@ -320,7 +320,16 @@ impl CpuMon {
                 if !on(lp) {
                     continue;
                 }
-                let ratio = self.msr(IA32_PERF_STATUS).map(|v| (v >> 8 & 0xFF) as u32).unwrap_or(0);
+                let perf = self.msr(IA32_PERF_STATUS);
+                let ratio = perf.map(|v| (v >> 8 & 0xFF) as u32).unwrap_or(0);
+                // All cores share one supply rail, which follows the highest request: show the
+                // highest VID of all cores (core 0 alone swings with whatever it is doing).
+                if let Some(v) = perf {
+                    let vid = (v >> 32 & 0xFFFF) as f64 / 8192.0;
+                    if vid > 0.2 && vid < 2.0 && n.vid.is_none_or(|m| vid > m) {
+                        n.vid = Some(vid);
+                    }
+                }
                 if let Some(v) = self.msr(IA32_THERM_STATUS) {
                     if v >> 31 & 1 == 1 {
                         n.cores.push(CoreTemp { core: lp.core, kind: lp.kind.clone(), temp: tj - (v >> 16 & 0x7F) as f64, hot: v & 1 == 1, ratio });
@@ -333,12 +342,6 @@ impl CpuMon {
                     pkg_raw = self.msr(self.pkg.msr).map(|r| (r, Instant::now()));
                     pp0_raw = self.msr(self.pp0.msr).map(|r| (r, Instant::now()));
                     pp1_raw = self.msr(self.pp1.msr).map(|r| (r, Instant::now()));
-                    if let Some(v) = self.msr(IA32_PERF_STATUS) {
-                        let vid = (v >> 32 & 0xFFFF) as f64 / 8192.0;
-                        if vid > 0.2 && vid < 2.0 {
-                            n.vid = Some(vid);
-                        }
-                    }
                     if let Some(v) = self.msr(PERF_LIMIT_REASONS) {
                         n.limits = limit_names(v);
                     }
