@@ -1,0 +1,287 @@
+//! Administrator rights at start, and the "please quit" signal from the installer.
+//!
+//! The exe is `asInvoker` (app.manifest), so Windows starts it with the user's normal rights.
+//! On an administrator account (split UAC token) the first thing a release build does is ask
+//! Windows for an elevated copy of itself (ShellExecuteEx "runas"): "是" → the elevated copy runs
+//! and this process ends before it opens anything; "否" → this process carries on in normal-rights
+//! mode (scan only, with the "以管理员身份重新打开" banner). Standard users are never asked at start.
+//! The setting `ask_admin_on_start` turns the question off.
+//!
+//! The installer is per-user and runs with normal rights, so it cannot close an elevated RigWise
+//! (Restart Manager reports "permission denied" and Tauri's template gives up). Every running
+//! RigWise therefore waits on a named event that `nsis/hooks.nsh` signals before it installs or
+//! uninstalls: an idle RigWise quits, a busy one stays and the installer offers 重试.
+
+use std::ffi::OsString;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tauri::{AppHandle, Emitter};
+use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0};
+use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+use windows::Win32::Security::{
+    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType,
+    TokenElevationTypeFull, TokenElevationTypeLimited,
+};
+use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, ResetEvent, WaitForSingleObject};
+use windows::core::{HSTRING, PCWSTR, w};
+
+use crate::{settings, tray, util};
+
+/// Given to the elevated copy: it never asks again, and a single-instance check can tell this
+/// hand-over (the old process may still be closing) from a second start.
+pub const RELAUNCHED_ARG: &str = "--elevated-relaunch";
+/// Start in normal-rights mode without asking.
+pub const NO_ELEVATE_ARG: &str = "--no-elevate";
+/// The event `nsis/hooks.nsh` signals. `Local\` = this logon session only.
+const QUIT_EVENT: &str = r"Local\RigWise-Quit";
+/// SYSTEM, Administrators and interactive users may use the event, and its integrity label is
+/// Medium: an event an elevated process creates is labelled High by default, and the normal-rights
+/// installer could then not signal it ("no write up").
+const QUIT_EVENT_SDDL: PCWSTR = w!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)S:(ML;;NW;;;ME)");
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Elevation {
+    /// Running elevated.
+    Full,
+    /// Administrator account, running with the filtered (normal-rights) token: can elevate with a click.
+    Limited,
+    /// No split token: a standard user (not elevated), or UAC is off / the built-in Administrator
+    /// (then elevated already, `util::is_admin()` tells which).
+    Default,
+}
+
+/// The process token's elevation type (TokenElevationType).
+pub fn elevation() -> Option<Elevation> {
+    unsafe {
+        let mut tok = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok).ok()?;
+        let mut t = TOKEN_ELEVATION_TYPE(0);
+        let mut len = 0u32;
+        let r = GetTokenInformation(
+            tok,
+            TokenElevationType,
+            Some(&mut t as *mut TOKEN_ELEVATION_TYPE as *mut core::ffi::c_void),
+            std::mem::size_of::<TOKEN_ELEVATION_TYPE>() as u32,
+            &mut len,
+        );
+        let _ = CloseHandle(tok);
+        r.ok()?;
+        Some(if t == TokenElevationTypeFull {
+            Elevation::Full
+        } else if t == TokenElevationTypeLimited {
+            Elevation::Limited
+        } else {
+            Elevation::Default
+        })
+    }
+}
+
+#[derive(Debug)]
+pub enum RelaunchError {
+    /// The user clicked "否" (or closed the UAC prompt).
+    Cancelled,
+    Other(String),
+}
+
+impl RelaunchError {
+    pub fn message(&self) -> String {
+        match self {
+            RelaunchError::Cancelled => tr!("没有获得管理员权限（可能在弹窗里点了“否”）"),
+            RelaunchError::Other(e) => tr!("没能以管理员身份重新打开：{e}", e),
+        }
+    }
+}
+
+/// One command-line argument, quoted the way CommandLineToArgvW reads it back.
+fn quote_arg(a: &str) -> String {
+    if !a.is_empty() && !a.contains([' ', '\t', '"']) {
+        return a.to_string();
+    }
+    let mut out = String::from('"');
+    let mut slashes = 0usize;
+    for c in a.chars() {
+        match c {
+            '\\' => slashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat_n('\\', slashes * 2 + 1));
+                out.push('"');
+                slashes = 0;
+            }
+            _ => {
+                out.extend(std::iter::repeat_n('\\', slashes));
+                out.push(c);
+                slashes = 0;
+            }
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', slashes * 2));
+    out.push('"');
+    out
+}
+
+/// The parameters for the elevated copy: this process's own arguments plus `RELAUNCHED_ARG`.
+fn relaunch_params(args: &[OsString]) -> String {
+    let mut v: Vec<String> = args.iter().map(|a| quote_arg(&a.to_string_lossy())).collect();
+    if !args.iter().any(|a| a == RELAUNCHED_ARG) {
+        v.push(RELAUNCHED_ARG.to_string());
+    }
+    v.join(" ")
+}
+
+/// Start this program again with administrator rights (Windows shows the UAC prompt; standard
+/// users are asked for an administrator's password). Returns once the user has answered.
+pub fn relaunch_elevated() -> Result<(), RelaunchError> {
+    use windows::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let exe = std::env::current_exe().map_err(|e| RelaunchError::Other(e.to_string()))?;
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let file = HSTRING::from(exe.as_os_str());
+    let params = HSTRING::from(relaunch_params(&args));
+    let dir = std::env::current_dir().ok().map(|d| HSTRING::from(d.as_os_str()));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        // NOASYNC: the caller may exit right after this returns
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(params.as_ptr()),
+        lpDirectory: dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    match unsafe { ShellExecuteExW(&mut info) } {
+        Ok(()) => Ok(()),
+        Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Err(RelaunchError::Cancelled),
+        Err(e) => Err(RelaunchError::Other(e.message())),
+    }
+}
+
+/// Should this start ask UAC for an elevated copy? Only release builds on an administrator account
+/// running with the filtered token, not started by that hand-over or with `--no-elevate`, and not
+/// turned off in 设置.
+pub fn ask_at_start() -> bool {
+    // `tauri dev`: the dev server and the page belong to this process
+    if cfg!(debug_assertions) {
+        return false;
+    }
+    if std::env::args_os().skip(1).any(|a| a == RELAUNCHED_ARG || a == NO_ELEVATE_ARG) {
+        return false;
+    }
+    if elevation() != Some(Elevation::Limited) {
+        return false;
+    }
+    if !settings::load().ask_admin_on_start {
+        util::log(&tr!("设置里关掉了“启动时请求管理员权限”，以普通权限打开"));
+        return false;
+    }
+    true
+}
+
+/// Ask UAC now (after `ask_at_start`). True = the elevated copy is starting and this process must
+/// end before it opens anything; false = the user clicked "否" (or it failed): carry on in
+/// normal-rights mode.
+pub fn relaunch_at_start() -> bool {
+    match relaunch_elevated() {
+        Ok(()) => true,
+        Err(RelaunchError::Cancelled) => {
+            util::log(&tr!("启动时请求管理员权限：在 Windows 弹窗里点了“否”，以普通权限打开（只能扫描）"));
+            false
+        }
+        Err(RelaunchError::Other(e)) => {
+            util::log(&tr!("启动时请求管理员权限没成功（{e}），以普通权限打开", e));
+            false
+        }
+    }
+}
+
+fn create_quit_event() -> Result<HANDLE, String> {
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(QUIT_EVENT_SDDL, SDDL_REVISION_1, &mut sd, None) }
+        .map_err(|e| e.message())?;
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd.0,
+        bInheritHandle: false.into(),
+    };
+    // manual reset: one signal reaches every running RigWise (normal and elevated)
+    let h = unsafe { CreateEventW(Some(&sa), true, false, &HSTRING::from(QUIT_EVENT)) };
+    unsafe { LocalFree(Some(HLOCAL(sd.0))) };
+    h.map_err(|e| e.message())
+}
+
+/// Wait for the installer's "please quit" signal. Idle → quit like the tray's 退出 (so the
+/// normal exit path runs); busy (installing, cleaning, testing) → stay, show the window and say
+/// why; the installer then offers 重试 / 取消.
+pub fn listen_for_installer(app: AppHandle, busy: Arc<Mutex<Option<String>>>) {
+    let ev = match create_quit_event() {
+        Ok(h) => h.0 as usize, // HANDLE is not Send
+        Err(e) => {
+            util::log(&tr!("没能创建给安装程序用的退出信号（{e}）：升级时需要先手动退出机灵", e));
+            return;
+        }
+    };
+    std::thread::spawn(move || {
+        let ev = HANDLE(ev as *mut core::ffi::c_void);
+        loop {
+            if unsafe { WaitForSingleObject(ev, INFINITE) } != WAIT_OBJECT_0 {
+                return;
+            }
+            let job = busy.lock().map(|b| b.clone()).unwrap_or(None);
+            match job {
+                None => {
+                    util::log(&tr!("安装程序要求退出机灵：已退出"));
+                    app.exit(0);
+                    return;
+                }
+                Some(what) => {
+                    util::log(&tr!("安装程序要求退出机灵，但正在{what}，先不退出", what));
+                    tray::show(&app);
+                    let _ = app.emit("installer-waiting", what);
+                    // leave the signal up long enough for every other RigWise to see it
+                    std::thread::sleep(Duration::from_secs(2));
+                    let _ = unsafe { ResetEvent(ev) };
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quoting() {
+        assert_eq!(quote_arg("--no-elevate"), "--no-elevate");
+        assert_eq!(quote_arg(""), "\"\"");
+        assert_eq!(quote_arg(r"C:\a b\"), r#""C:\a b\\""#);
+        assert_eq!(quote_arg(r#"say "hi""#), r#""say \"hi\"""#);
+        assert_eq!(quote_arg(r#"a\"b"#), r#""a\\\"b""#);
+    }
+
+    #[test]
+    fn params_add_marker_once() {
+        assert_eq!(relaunch_params(&[]), RELAUNCHED_ARG);
+        let a = [OsString::from("x y"), OsString::from(RELAUNCHED_ARG)];
+        assert_eq!(relaunch_params(&a), format!("\"x y\" {RELAUNCHED_ARG}"));
+    }
+
+    #[test]
+    fn token_type_matches_is_admin() {
+        // the test runner is started without elevation, or elevated from an elevated shell
+        match elevation().expect("token elevation type") {
+            Elevation::Full => assert!(util::is_admin()),
+            Elevation::Limited => assert!(!util::is_admin()),
+            Elevation::Default => {}
+        }
+    }
+
+    #[test]
+    fn quit_event_can_be_created() {
+        let h = create_quit_event().expect("quit event");
+        unsafe {
+            let _ = CloseHandle(h);
+        }
+    }
+}

@@ -50,7 +50,7 @@ type Disk = {
 type DiskScan = { disks: Disk[]; smartctl: string; admin: boolean; note: string };
 type Settings = {
   restore_point: boolean; defender_scan: boolean; require_signature: boolean; delete_installers: boolean; nvidia_studio: boolean;
-  include_unknown: boolean; temp_min_age_hours: number; ignored_apps: string[]; ignored_registry: string[]; ring0: boolean; close_to_tray: boolean; language: string;
+  include_unknown: boolean; temp_min_age_hours: number; ignored_apps: string[]; ignored_registry: string[]; ring0: boolean; close_to_tray: boolean; language: string; ask_admin_on_start: boolean;
 };
 type Ring0Status = {
   state: string; installed: boolean; version: string; driver_version: string; admin: boolean; enabled: boolean; message: string;
@@ -1391,7 +1391,8 @@ function pageSettings() {
   <div class="panel">${languageSetting()}<div class="setting"><div class="grow"><div class="t">${esc(t("颜色主题"))}</div><div class="d">${esc(t("“跟随系统”会跟着 Windows 的浅色/深色模式自动切换。"))}</div></div>
     <div class="tabs">${([["system", t("跟随系统")], ["light", t("浅色")], ["dark", t("深色")]] as [Theme, string][])
       .map(([k, l]) => `<button class="${theme === k ? "on" : ""}" data-act="theme" data-id="${k}">${esc(l)}</button>`).join("")}</div></div>
-    ${toggle("close_to_tray", t("关闭窗口时缩到右下角托盘"), t("打开后点窗口的 × 不会退出，程序留在右下角（鼠标放上去能看到 CPU 占用、温度和内存）；要退出就右键托盘图标选“退出”。"))}</div>
+    ${toggle("close_to_tray", t("关闭窗口时缩到右下角托盘"), t("打开后点窗口的 × 不会退出，程序留在右下角（鼠标放上去能看到 CPU 占用、温度和内存）；要退出就右键托盘图标选“退出”。"))}
+    ${toggle("ask_admin_on_start", t("启动时请求管理员权限"), t("打开机灵时先弹出 Windows 的权限窗口：点“是”能用全部功能，点“否”也能打开，只是只能扫描。关掉后每次都直接以普通权限打开，需要时再点“以管理员身份重新打开”。标准用户账户不会弹这个窗口。"))}</div>
   ${ring0Settings()}
   <h2>${esc(t("已忽略"))}</h2>
   <div class="panel">${s.ignored_apps.length ? s.ignored_apps.map((id) => `<div class="setting"><div class="grow mono">${esc(id)}</div>
@@ -2621,6 +2622,14 @@ function goPage(p: Page) {
   await listen<Snapshot>("sensors", (e) => onSensors(e.payload));
   await listen<StressStatus>("stress", (e) => onStress(e.payload));
   await listen<string>("tray-nav", (e) => goPage(e.payload as Page));
+  // a new installer asked RigWise to quit while a job is running (nsis/hooks.nsh)
+  await listen<string>("installer-waiting", (e) =>
+    void modal({
+      title: t("安装程序在等机灵退出"),
+      body: t("新版本的安装程序想关闭机灵，但现在正在{what}。\n等它做完后，在安装程序里点“重试”。", { what: e.payload }),
+      ok: t("知道了"),
+    }),
+  );
   // tick the elapsed-time label without re-rendering everything
   setInterval(() => {
     const el = document.getElementById("job-elapsed");

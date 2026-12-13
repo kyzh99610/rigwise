@@ -1957,5 +1957,19 @@
   "⚠ Windows 更新重试：{message}": "⚠ Windows-Update-Wiederholung: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Behoben: direkt aus dem offiziellen Microsoft-Katalog installiert, wird nach einem Neustart abgeschlossen",
   "⚠ 官方目录直接安装：{message}": "⚠ Direkte Installation aus dem offiziellen Katalog: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)",
+  "启动时请求管理员权限": "Beim Start Administratorrechte anfordern",
+  "打开机灵时先弹出 Windows 的权限窗口：点“是”能用全部功能，点“否”也能打开，只是只能扫描。关掉后每次都直接以普通权限打开，需要时再点“以管理员身份重新打开”。标准用户账户不会弹这个窗口。": "Beim Öffnen von RigWise fragt Windows zuerst nach der Berechtigung: Mit „Ja“ stehen alle Funktionen zur Verfügung, mit „Nein“ öffnet sich RigWise trotzdem, kann dann aber nur scannen. Ist die Option aus, öffnet RigWise immer mit normalen Rechten; bei Bedarf klicken Sie auf „Als Administrator neu starten“. Bei Standardbenutzerkonten erscheint diese Abfrage nicht.",
+  "安装程序在等机灵退出": "Das Installationsprogramm wartet darauf, dass RigWise beendet wird",
+  "新版本的安装程序想关闭机灵，但现在正在{what}。\n等它做完后，在安装程序里点“重试”。": "Das Installationsprogramm der neuen Version möchte RigWise schließen, aber gerade läuft „{what}“.\nWenn das fertig ist, klicken Sie im Installationsprogramm auf „Wiederholen“.",
+  "知道了": "OK",
+  "没能以管理员身份重新打开：{e}": "Neustart als Administrator nicht möglich: {e}",
+  "设置里关掉了“启动时请求管理员权限”，以普通权限打开": "„Beim Start Administratorrechte anfordern“ ist in den Einstellungen aus; Start mit normalen Rechten",
+  "启动时请求管理员权限：在 Windows 弹窗里点了“否”，以普通权限打开（只能扫描）": "Administratorrechte beim Start: In der Windows-Abfrage wurde „Nein“ gewählt; Start mit normalen Rechten (nur Scannen)",
+  "启动时请求管理员权限没成功（{e}），以普通权限打开": "Anfordern der Administratorrechte beim Start fehlgeschlagen ({e}); Start mit normalen Rechten",
+  "没能创建给安装程序用的退出信号（{e}）：升级时需要先手动退出机灵": "Das Beendigungssignal für das Installationsprogramm konnte nicht erstellt werden ({e}): Vor einem Upgrade RigWise von Hand beenden",
+  "安装程序要求退出机灵：已退出": "Das Installationsprogramm hat RigWise zum Beenden aufgefordert: beendet",
+  "安装程序要求退出机灵，但正在{what}，先不退出": "Das Installationsprogramm hat RigWise zum Beenden aufgefordert, aber gerade läuft „{what}“; RigWise wird noch nicht beendet",
+  "机灵已经在运行了，但这次没能把它的窗口调出来。请在任务栏或右下角通知区域找到机灵的图标。": "RigWise läuft bereits, aber sein Fenster konnte diesmal nicht angezeigt werden. Suchen Sie das RigWise-Symbol in der Taskleiste oder im Infobereich unten rechts.",
+  "又打开了一次机灵：没有再启动一个，把已经在运行的窗口调到了前面": "RigWise wurde erneut geöffnet: Statt eine zweite Instanz zu starten, wurde das laufende Fenster in den Vordergrund geholt"
 }

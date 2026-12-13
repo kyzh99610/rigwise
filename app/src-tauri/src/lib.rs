@@ -4,6 +4,7 @@
 mod i18n;
 mod tray;
 mod instance;
+mod elevation;
 mod apps;
 mod cleanup;
 mod disk;
@@ -35,7 +36,7 @@ mod superio;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use progress::Reporter;
 
@@ -103,9 +104,9 @@ async fn reboot_now() -> Result<(), String> {
 fn relaunch_admin(app: AppHandle) -> Result<(), String> {
     // the elevated copy has to take the single-instance lock itself
     instance::release();
-    if let Err(e) = system::relaunch_as_admin() {
+    if let Err(e) = elevation::relaunch_elevated() {
         instance::reclaim();
-        return Err(e);
+        return Err(e.message());
     }
     // The development build loads its page from the dev server, which stops when this process
     // exits; keep it running there so the admin window can load. The release build embeds the page.
@@ -953,6 +954,19 @@ pub fn run() {
     // renamed in 0.6: bring settings, logs and registry backups over from the old data folder
     util::migrate_old_data();
     i18n::init();
+    // Administrator account: ask UAC for an elevated copy before anything else opens; "否" carries
+    // on here with normal rights (the exe itself is asInvoker, see elevation.rs). The elevated copy
+    // takes the single-instance lock itself, so let go of it during the hand-over.
+    if elevation::ask_at_start() {
+        instance::release();
+        if elevation::relaunch_at_start() {
+            return;
+        }
+        // declined: take the lock back (if another copy took it meanwhile, that one is in front now)
+        if !instance::claim() {
+            return;
+        }
+    }
     let admin = if util::is_admin() { tr!("是") } else { tr!("否") };
     util::log(&tr!("RigWise {version} 启动（管理员：{admin}）", version = env!("CARGO_PKG_VERSION"), admin));
     // Leftover "PawnIO in use" marker after a crash → keep ring-0 reads off until the user says so.
@@ -1039,6 +1053,8 @@ pub fn run() {
         .setup(|app| {
             tray::create(app.handle())?;
             instance::listen(app.handle());
+            // the per-user installer asks a running RigWise to quit before it replaces it
+            elevation::listen_for_installer(app.handle().clone(), app.state::<AppState>().busy.clone());
             Ok(())
         })
         .on_window_event(|w, e| {
