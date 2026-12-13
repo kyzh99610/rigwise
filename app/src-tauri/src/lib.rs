@@ -1037,6 +1037,44 @@ mod code_tests {
 mod live {
     use super::*;
 
+    /// Run from an elevated prompt: secured download folder, turbo limits, per-core multipliers and a
+    /// fresh low-level diagnostics file (SPD with per-DIMM bus locking, Super I/O with CR07 restore).
+    /// Reads only; the one write is the download folder's permissions, which the elevated app sets anyway.
+    #[test]
+    #[ignore]
+    fn live_admin() {
+        println!("admin={}", util::is_admin());
+        assert!(util::is_admin(), "needs an elevated prompt");
+        for d in [util::sub_dir("downloads")] {
+            let parent = d.parent().unwrap().to_path_buf();
+            for p in [parent, d] {
+                let out = std::process::Command::new("icacls").arg(&p).output().unwrap();
+                println!("ACL {}:\n{}", p.display(), String::from_utf8_lossy(&out.stdout).trim_end());
+            }
+        }
+        let st = ring0::status();
+        println!("ring0 state={} driver={} enabled={} msg={}", st.state, st.driver_version, st.enabled, st.message);
+        match msr::power_info() {
+            Ok(p) => println!("turbo={:?} e_turbo={:?} base={:?} pl1={:?} pl2={:?} tdp={:?}", p.turbo_ratios, p.e_turbo_ratios, p.base_ratio, p.pl1, p.pl2, p.tdp),
+            Err(e) => println!("power_info: {e}"),
+        }
+        match msr::CpuMon::new() {
+            Ok(mut m) => {
+                let _ = m.sample();
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let n = m.sample();
+                println!("bus={} MHz pkg={:?} °C power={:?} W", msr::bus_mhz(), n.package_temp, n.package_power);
+                println!("ratios: {}", n.cores.iter().map(|c| format!("{}{}:x{}", c.kind, c.core, c.ratio)).collect::<Vec<_>>().join(" "));
+            }
+            Err(e) => println!("CpuMon: {e}"),
+        }
+        match ring0::save_diagnostics() {
+            Ok(p) => println!("diag={}", p.display()),
+            Err(e) => println!("diag error: {e}"),
+        }
+        ring0::clean_exit();
+    }
+
     #[test]
     #[ignore]
     fn live_system() {

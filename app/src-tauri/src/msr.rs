@@ -499,7 +499,7 @@ pub fn dump() -> String {
                 Ok(m) => m,
                 Err(e) => return r + &e + "\n",
             };
-            for reg in [RAPL_POWER_UNIT, PKG_POWER_LIMIT, PKG_POWER_INFO, TEMPERATURE_TARGET, PACKAGE_THERM_STATUS, PKG_ENERGY_STATUS, PP0_ENERGY_STATUS, PP1_ENERGY_STATUS, IA32_PERF_STATUS, PERF_LIMIT_REASONS] {
+            for reg in [RAPL_POWER_UNIT, PKG_POWER_LIMIT, PKG_POWER_INFO, TEMPERATURE_TARGET, PACKAGE_THERM_STATUS, PKG_ENERGY_STATUS, PP0_ENERGY_STATUS, PP1_ENERGY_STATUS, IA32_PERF_STATUS, PERF_LIMIT_REASONS, PLATFORM_INFO, TURBO_RATIO_LIMIT, SECONDARY_TURBO_RATIO_LIMIT] {
                 match m.call1("ioctl_read_msr", &[reg]) {
                     Ok(v) => r.push_str(&format!("MSR {reg:#05X} = {v:#018X}\n")),
                     Err(c) => r.push_str(&format!("MSR {reg:#05X} : {}\n", ring0::err_text(c))),
@@ -513,7 +513,8 @@ pub fn dump() -> String {
                 }
                 let t = m.call1("ioctl_read_msr", &[IA32_THERM_STATUS]).unwrap_or(0);
                 let tt = m.call1("ioctl_read_msr", &[TEMPERATURE_TARGET]).unwrap_or(0);
-                r.push_str(&format!("core {:>2} {} LP{:>2}: THERM_STATUS={t:#010X} TEMP_TARGET={tt:#010X}\n", lp.core, lp.kind, lp.id));
+                let ps = m.call1("ioctl_read_msr", &[IA32_PERF_STATUS]).unwrap_or(0);
+                r.push_str(&format!("core {:>2} {} LP{:>2}: THERM_STATUS={t:#010X} TEMP_TARGET={tt:#010X} PERF_STATUS={ps:#018X}\n", lp.core, lp.kind, lp.id));
             }
             if let Ok(mm) = ring0::module(Mod::IntelMchbar) {
                 match mm.call1("ioctl_read_qword", &[0x59A0]) {
