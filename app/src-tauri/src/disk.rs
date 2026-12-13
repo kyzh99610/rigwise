@@ -62,6 +62,9 @@ pub struct Disk {
     pub source: String,
     pub attrs: Vec<Attr>,
     pub tool: Option<Tool>,
+    /// uncorrected read errors Windows counted; reported only when no SMART data replaces them
+    #[serde(skip)]
+    pub win_read_errors: i64,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -192,7 +195,7 @@ fn apply_smart(d: &mut Disk, v: &Value) {
     d.power_on_hours = num(v, &["power_on_time", "hours"]);
     d.power_cycles = num(v, &["power_cycle_count"]);
     if let Some(false) = v.get("smart_status").and_then(|s| s.get("passed")).and_then(|p| p.as_bool()) {
-        d.problems.push("硬盘自检结果：即将故障（SMART 状态未通过）。请立刻备份重要数据".into());
+        d.problems.push(tr!("硬盘自检结果：即将故障（SMART 状态未通过）。请立刻备份重要数据"));
     }
     if let Some(n) = v.get("nvme_smart_health_information_log") {
         d.media = "SSD".into();
@@ -211,34 +214,34 @@ fn apply_smart(d: &mut Disk, v: &Value) {
         d.media_errors = num(n, &["media_errors"]);
         let cw = num(n, &["critical_warning"]).unwrap_or(0);
         if cw & 0x01 != 0 {
-            d.problems.push("备用空间低于安全线（坏块太多）".into());
+            d.problems.push(tr!("备用空间低于安全线（坏块太多）"));
         }
         if cw & 0x02 != 0 {
-            d.problems.push("温度超出安全范围".into());
+            d.problems.push(tr!("温度超出安全范围"));
         }
         if cw & 0x04 != 0 {
-            d.problems.push("硬盘报告可靠性下降".into());
+            d.problems.push(tr!("硬盘报告可靠性下降"));
         }
         if cw & 0x08 != 0 {
-            d.problems.push("硬盘已进入只读保护模式".into());
+            d.problems.push(tr!("硬盘已进入只读保护模式"));
         }
         if cw & 0x10 != 0 {
-            d.problems.push("掉电保护电容失效".into());
+            d.problems.push(tr!("掉电保护电容失效"));
         }
         if let (Some(sp), Some(th)) = (num(n, &["available_spare"]), num(n, &["available_spare_threshold"])) {
             if th > 0 && sp < th && cw & 0x01 == 0 {
-                d.problems.push(format!("备用空间只剩 {sp}%，低于安全线 {th}%"));
+                d.problems.push(tr!("备用空间只剩 {sp}%，低于安全线 {th}%", sp, th));
             }
-            d.notes.push(format!("备用空间 {sp}%"));
+            d.notes.push(tr!("备用空间 {sp}%", sp));
         }
         if let Some(me) = d.media_errors {
             if me > 0 {
-                d.problems.push(format!("发现 {me} 次无法纠正的数据错误（Media Errors），建议尽快备份"));
+                d.problems.push(tr!("发现 {n} 次无法纠正的数据错误（Media Errors），建议尽快备份", n = me));
             }
         }
         if let Some(t) = num(n, &["warning_temp_time"]) {
             if t > 0 {
-                d.notes.push(format!("累计过热 {t} 分钟"));
+                d.notes.push(tr!("累计过热 {n} 分钟", n = t));
             }
         }
     }
@@ -253,19 +256,19 @@ fn apply_smart(d: &mut Disk, v: &Value) {
             let mut bad = failed == "now";
             match id {
                 5 if raw > 0 => {
-                    d.problems.push(format!("已经有 {raw} 个坏扇区被替换（重映射扇区）"));
+                    d.problems.push(tr!("已经有 {n} 个坏扇区被替换（重映射扇区）", n = raw));
                     bad = true;
                 }
                 197 if raw > 0 => {
-                    d.problems.push(format!("有 {raw} 个扇区读不稳、等待处理（待映射扇区），建议尽快备份"));
+                    d.problems.push(tr!("有 {n} 个扇区读不稳、等待处理（待映射扇区），建议尽快备份", n = raw));
                     bad = true;
                 }
                 198 if raw > 0 => {
-                    d.problems.push(format!("有 {raw} 个扇区无法纠正"));
+                    d.problems.push(tr!("有 {n} 个扇区无法纠正", n = raw));
                     bad = true;
                 }
                 199 if raw > 0 => {
-                    d.notes.push(format!("接口传输出错过 {raw} 次（多半是数据线/接口松动，不是盘本身坏）"));
+                    d.notes.push(tr!("接口传输出错过 {n} 次（多半是数据线/接口松动，不是盘本身坏）", n = raw));
                 }
                 241 => {
                     let w = if name.contains("32MiB") {
@@ -289,7 +292,7 @@ fn apply_smart(d: &mut Disk, v: &Value) {
                 _ => {}
             }
             if failed == "now" {
-                d.problems.push(format!("{name} 低于厂商的安全阈值"));
+                d.problems.push(tr!("{name} 低于厂商的安全阈值", name));
             }
             if d.life_left.is_none() && LIFE_ATTRS.iter().any(|l| name.eq_ignore_ascii_case(l)) && value > 0 && value <= 100 {
                 d.life_left = Some(value);
@@ -323,7 +326,7 @@ fn apply_smart(d: &mut Disk, v: &Value) {
     }
     if let Some(l) = d.life_left {
         if l <= 5 {
-            d.problems.push(format!("写入寿命几乎用完（剩 {l}%），尽快换盘"));
+            d.problems.push(tr!("写入寿命几乎用完（剩 {l}%），尽快换盘", l));
         }
     }
 }
@@ -335,51 +338,51 @@ fn verdict(d: &mut Disk) {
     let has_data = d.life_left.is_some() || d.temp.is_some() || !d.attrs.is_empty() || d.power_on_hours.is_some();
     if !d.problems.is_empty() {
         d.health = "bad".into();
-        d.health_text = "有风险".into();
+        d.health_text = tr!("有风险");
     } else if hot || low_life || d.health == "warn" {
         d.health = "warn".into();
-        d.health_text = "注意".into();
+        d.health_text = tr!("注意");
         if hot {
-            d.problems.push(format!("温度偏高（{}°C），检查散热或通风", d.temp.unwrap_or(0)));
+            d.problems.push(tr!("温度偏高（{t}°C），检查散热或通风", t = d.temp.unwrap_or(0)));
         }
         if low_life {
-            d.problems.push(format!("写入寿命只剩 {}%，可以开始准备换盘了", d.life_left.unwrap_or(0)));
+            d.problems.push(tr!("写入寿命只剩 {l}%，可以开始准备换盘了", l = d.life_left.unwrap_or(0)));
         }
     } else if has_data || d.health == "good" {
         d.health = "good".into();
-        d.health_text = "健康".into();
+        d.health_text = tr!("健康");
     } else {
         d.health = "unknown".into();
-        d.health_text = "读不到".into();
+        d.health_text = tr!("读不到");
     }
 }
 
 fn tool_for(model: &str) -> Option<Tool> {
     let m = model.to_lowercase();
-    let t = |label: &str, url: &str, note: &str| Some(Tool { label: label.into(), url: url.into(), note: note.into() });
+    let tool = |label: &str, url: &str, note: String| Some(Tool { label: label.into(), url: url.into(), note });
     if m.starts_with("samsung mz") || m.starts_with("mz") {
-        return t("", "", "这是三星 OEM 盘（整机原装，如 PM9A1/PM981），Samsung Magician 不支持。固件只能用整机厂商发布的版本，不要刷零售版（如 980 PRO）的固件");
+        return tool("", "", tr!("这是三星 OEM 盘（整机原装，如 PM9A1/PM981），Samsung Magician 不支持。固件只能用整机厂商发布的版本，不要刷零售版（如 980 PRO）的固件"));
     }
     if m.contains("samsung") {
-        return t("Samsung Magician", "https://semiconductor.samsung.com/consumer-storage/support/tools/", "三星零售 SSD 和移动固态硬盘的固件用 Samsung Magician 升级");
+        return tool("Samsung Magician", "https://semiconductor.samsung.com/consumer-storage/support/tools/", tr!("三星零售 SSD 和移动固态硬盘的固件用 Samsung Magician 升级"));
     }
     if m.starts_with("wd") || m.contains("western digital") || m.contains("sandisk") {
-        return t("WD / SanDisk Dashboard", "https://www.westerndigital.com/support", "西数/闪迪 SSD 的固件用官方 Dashboard 升级");
+        return tool("WD / SanDisk Dashboard", "https://www.westerndigital.com/support", tr!("西数/闪迪 SSD 的固件用官方 Dashboard 升级"));
     }
     if m.contains("crucial") || m.starts_with("ct") && m.contains("ssd") || m.contains("micron") {
-        return t("Crucial Storage Executive", "https://www.crucial.com/support/storage-executive", "英睿达 SSD 的固件用 Storage Executive 升级");
+        return tool("Crucial Storage Executive", "https://www.crucial.com/support/storage-executive", tr!("英睿达 SSD 的固件用 Storage Executive 升级"));
     }
     if m.contains("kingston") {
-        return t("Kingston SSD Manager", "https://www.kingston.com/en/support/technical/ssdmanager", "金士顿 SSD 的固件用 SSD Manager 升级");
+        return tool("Kingston SSD Manager", "https://www.kingston.com/en/support/technical/ssdmanager", tr!("金士顿 SSD 的固件用 SSD Manager 升级"));
     }
     if m.contains("solidigm") || m.contains("intel ssd") || m.starts_with("intel") {
-        return t("Solidigm Storage Tool", "https://www.solidigm.com/support-page/drivers-downloads.html", "Intel/Solidigm SSD 的固件用 Solidigm Storage Tool 升级");
+        return tool("Solidigm Storage Tool", "https://www.solidigm.com/support-page/drivers-downloads.html", tr!("Intel/Solidigm SSD 的固件用 Solidigm Storage Tool 升级"));
     }
     if m.contains("sk hynix") || m.starts_with("hfs") || m.contains("platinum p41") {
-        return t("SK hynix Drive Manager", "https://ssd.skhynix.com/download/", "SK 海力士零售 SSD 的固件用 Drive Manager 升级（OEM 盘请用整机厂商的固件）");
+        return tool("SK hynix Drive Manager", "https://ssd.skhynix.com/download/", tr!("SK 海力士零售 SSD 的固件用 Drive Manager 升级（OEM 盘请用整机厂商的固件）"));
     }
     if m.starts_with("st") && m.chars().nth(2).map(|c| c.is_ascii_digit()).unwrap_or(false) || m.contains("seagate") {
-        return t("Seagate SeaTools", "https://www.seagate.com/support/downloads/seatools/", "希捷硬盘/SSD 的检测和固件工具");
+        return tool("Seagate SeaTools", "https://www.seagate.com/support/downloads/seatools/", tr!("希捷硬盘/SSD 的检测和固件工具"));
     }
     None
 }
@@ -396,7 +399,7 @@ ConvertTo-Json -InputObject ([pscustomobject]@{disks=$d;parts=$p;rel=$r}) -Depth
 "#;
     let Ok(o) = util::powershell(script, &[], Duration::from_secs(60)) else { return vec![] };
     let Ok(v) = serde_json::from_str::<Value>(o.stdout.trim()) else {
-        log(&format!("读取硬盘列表失败：{}", o.stderr.trim()));
+        log(&tr!("读取硬盘列表失败：{e}", e = o.stderr.trim()));
         return vec![];
     };
     let arr = |k: &str| v.get(k).and_then(|x| x.as_array()).cloned().unwrap_or_default();
@@ -427,9 +430,9 @@ ConvertTo-Json -InputObject ([pscustomobject]@{disks=$d;parts=$p;rel=$r}) -Depth
         match health.as_str() {
             "Warning" => {
                 d.health = "warn".into();
-                d.problems.push("Windows 报告这块盘状态“警告”".into());
+                d.problems.push(tr!("Windows 报告这块盘状态“警告”"));
             }
-            "Unhealthy" => d.problems.push("Windows 报告这块盘“不健康”，请尽快备份".into()),
+            "Unhealthy" => d.problems.push(tr!("Windows 报告这块盘“不健康”，请尽快备份")),
             "Healthy" => d.health = "good".into(),
             _ => {}
         }
@@ -450,9 +453,7 @@ ConvertTo-Json -InputObject ([pscustomobject]@{disks=$d;parts=$p;rel=$r}) -Depth
                 }
             }
             if let Some(e) = num(r, &["ReadErrorsUncorrected"]) {
-                if e > 0 {
-                    d.problems.push(format!("Windows 记录到 {e} 次无法纠正的读取错误"));
-                }
+                d.win_read_errors = e.max(0);
             }
         }
         out.push(d);
@@ -574,7 +575,7 @@ pub fn drive_temp(index: i64) -> Option<i64> {
 
 pub fn scan(rep: &Reporter) -> DiskScan {
     let mut out = DiskScan { admin: util::is_admin(), ..Default::default() };
-    rep.send("disks", "run", "正在读取硬盘列表…");
+    rep.send("disks", "run", &tr!("正在读取硬盘列表…"));
     let mut disks = windows_disks();
     let exe = smartctl_path();
     if let Some(exe) = &exe {
@@ -583,10 +584,10 @@ pub fn scan(rep: &Reporter) -> DiskScan {
             let ver = v.get("smartctl").and_then(|s| s.get("version")).and_then(|x| x.as_array()).map(|a| {
                 a.iter().filter_map(|n| n.as_i64()).map(|n| n.to_string()).collect::<Vec<_>>().join(".")
             });
-            out.smartctl = ver.unwrap_or_else(|| "已安装".into());
+            out.smartctl = ver.unwrap_or_else(|| tr!("已安装"));
         }
         if out.admin {
-            rep.send("disks", "run", "正在读取 SMART 健康数据（移动硬盘会多试几种接口模式）…");
+            rep.send("disks", "run", &tr!("正在读取 SMART 健康数据（移动硬盘会多试几种接口模式）…"));
             let devs = smartctl_json(&exe_s, &["--scan-open", "-j"], 90)
                 .and_then(|v| v.get("devices").and_then(|d| d.as_array()).cloned())
                 .unwrap_or_default();
@@ -635,10 +636,10 @@ pub fn scan(rep: &Reporter) -> DiskScan {
                 filled.push(p);
                 let d = &mut disks[p];
                 // smartctl's numbers replace Windows' rougher ones
-                d.problems.retain(|p| !p.starts_with("Windows 记录到"));
+                d.win_read_errors = 0;
                 apply_smart(d, &v);
                 d.source = if d.usb && t != "nvme" && t != "ata" {
-                    format!("smartctl（USB 桥接模式 {t}）")
+                    tr!("smartctl（USB 桥接模式 {t}）", t)
                 } else {
                     "smartctl".into()
                 };
@@ -649,9 +650,9 @@ pub fn scan(rep: &Reporter) -> DiskScan {
     for d in disks.iter_mut() {
         if d.source == "Windows" && d.index >= 0 && d.bus.eq_ignore_ascii_case("NVMe") {
             if let Some(log) = nvme_log(d.index) {
-                d.problems.retain(|p| !p.starts_with("Windows 记录到"));
+                d.win_read_errors = 0;
                 apply_smart(d, &nvme_value(&log));
-                d.source = "Windows NVMe 驱动（不需要 smartmontools）".into();
+                d.source = tr!("Windows NVMe 驱动（不需要 smartmontools）");
             }
         }
         if d.temp.is_none() && d.index >= 0 {
@@ -663,48 +664,52 @@ pub fn scan(rep: &Reporter) -> DiskScan {
         if d.bus.is_empty() && d.usb {
             d.bus = "USB".into();
         }
+        if d.win_read_errors > 0 {
+            d.problems.push(tr!("Windows 记录到 {n} 次无法纠正的读取错误", n = d.win_read_errors));
+        }
         verdict(d);
         if d.source == "Windows" && d.health == "good" && d.life_left.is_none() {
-            d.notes.push("这是 Windows 的基本判断；寿命、写入量、错误记录需要管理员权限 + smartmontools 才能读到".into());
+            d.notes.push(tr!("这是 Windows 的基本判断；寿命、写入量、错误记录需要管理员权限 + smartmontools 才能读到"));
         }
         if d.health == "unknown" {
             d.notes.push(if d.usb {
-                "U盘和部分移动硬盘盒不支持 SMART，读不到寿命信息".to_string()
+                tr!("U盘和部分移动硬盘盒不支持 SMART，读不到寿命信息")
             } else if !out.admin {
-                "以管理员身份运行才能读到详细的健康数据".to_string()
+                tr!("以管理员身份运行才能读到详细的健康数据")
             } else {
-                "这块盘没有提供 SMART 数据".to_string()
+                tr!("这块盘没有提供 SMART 数据")
             });
         }
         d.tool = tool_for(&d.model);
     }
     disks.sort_by_key(|d| (d.index < 0, d.index));
     out.note = if exe.is_none() {
-        "安装 smartmontools（开源的硬盘检测工具）后能看到寿命、写入量、错误记录，还能读移动硬盘盒里的 SSD".into()
+        tr!("安装 smartmontools（开源的硬盘检测工具）后能看到寿命、写入量、错误记录，还能读移动硬盘盒里的 SSD")
     } else if !out.admin {
-        "以管理员身份运行才能读取详细的 SMART 数据".into()
+        tr!("以管理员身份运行才能读取详细的 SMART 数据")
     } else {
         String::new()
     };
-    log(&format!("硬盘扫描：{} 块，smartctl={} 管理员={}", disks.len(), out.smartctl, out.admin));
+    log(&tr!("硬盘扫描：{n} 块，smartctl={ver} 管理员={admin}", n = disks.len(), ver = out.smartctl, admin = out.admin));
     out.disks = disks;
-    rep.send("disks", "done", "硬盘检查完成");
+    rep.send("disks", "done", &tr!("硬盘检查完成"));
     out
 }
 
 /// Install smartmontools from its official winget package.
 pub fn install_smartctl(rep: &Reporter) -> Result<String, String> {
-    rep.send("smartctl", "install", "正在通过 winget 安装 smartmontools（官方开源包）…");
+    rep.send("smartctl", "install", &tr!("正在通过 winget 安装 smartmontools（官方开源包）…"));
     let o = util::run(
         "winget",
         &["install", "--id", "smartmontools.smartmontools", "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"],
         Duration::from_secs(15 * 60),
     )?;
     if smartctl_path().is_some() {
-        rep.send("smartctl", "done", "smartmontools 已安装");
-        Ok("smartmontools 已安装".into())
+        let msg = tr!("smartmontools 已安装");
+        rep.send("smartctl", "done", &msg);
+        Ok(msg)
     } else {
-        let msg = format!("安装没成功（winget 返回 0x{:08X}）", o.code_u32().unwrap_or(0));
+        let msg = tr!("安装没成功（winget 返回 {code}）", code = format!("0x{:08X}", o.code_u32().unwrap_or(0)));
         rep.send("smartctl", "error", &msg);
         Err(msg)
     }

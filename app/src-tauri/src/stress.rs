@@ -130,15 +130,15 @@ struct Shared {
 
 fn dur_text(secs: u64) -> String {
     match secs {
-        0..60 => format!("{secs} 秒"),
-        60..3600 => format!("{} 分 {} 秒", secs / 60, secs % 60),
-        _ => format!("{} 小时 {} 分", secs / 3600, secs % 3600 / 60),
+        0..60 => tr!("{n} 秒", n = secs),
+        60..3600 => tr!("{m} 分 {s} 秒", m = secs / 60, s = secs % 60),
+        _ => tr!("{h} 小时 {m} 分", h = secs / 3600, m = secs % 3600 / 60),
     }
 }
 
 /// Note added to a pass when the run ended well before the planned time.
-fn short_note(st: &Status) -> &'static str {
-    if st.elapsed < 300 && (st.total == 0 || st.elapsed + 5 < st.total) { "（运行时间较短，只能发现比较明显的问题，建议至少跑 30 分钟）" } else { "" }
+fn short_note(st: &Status) -> String {
+    if st.elapsed < 300 && (st.total == 0 || st.elapsed + 5 < st.total) { tr!("（运行时间较短，只能发现比较明显的问题，建议至少跑 30 分钟）") } else { String::new() }
 }
 
 fn emit(app: &AppHandle, s: &Status) {
@@ -148,7 +148,7 @@ fn emit(app: &AppHandle, s: &Status) {
 pub fn cpu(app: &AppHandle, minutes: u64, avx: bool) -> Status {
     STOP.store(false, Ordering::Relaxed);
     let avx = avx && cfg!(target_arch = "x86_64") && std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma");
-    let mut st = Status { kind: "cpu".into(), running: true, total: minutes * 60, message: "正在计算参考答案…".into(), ..Default::default() };
+    let mut st = Status { kind: "cpu".into(), running: true, total: minutes * 60, message: tr!("正在计算参考答案…"), ..Default::default() };
     emit(app, &st);
     // reference answers, computed twice on two threads: they must agree before we trust them
     let refs = |avx: bool| -> Vec<(u64, u64)> { (0..SEEDS).map(|k| (fp(k, avx), int(k))).collect() };
@@ -160,7 +160,7 @@ pub fn cpu(app: &AppHandle, minutes: u64, avx: bool) -> Status {
     if a != b || a.is_empty() {
         st.running = false;
         st.errors = 1;
-        st.verdict = "测试还没开始，两次计算参考答案就对不上：这台电脑在当前设置下已经不稳定。".into();
+        st.verdict = tr!("测试还没开始，两次计算参考答案就对不上：这台电脑在当前设置下已经不稳定。");
         emit(app, &st);
         return st;
     }
@@ -228,7 +228,7 @@ pub fn cpu(app: &AppHandle, minutes: u64, avx: bool) -> Status {
             })
             .collect();
         st.errors = st.workers.iter().map(|w| w.errors).sum();
-        st.message = format!("{} 个线程满载运行中{}", lps.len(), if avx { "（AVX2 + FMA 大负载）" } else { "" });
+        st.message = if avx { tr!("{n} 个线程满载运行中（AVX2 + FMA 大负载）", n = lps.len()) } else { tr!("{n} 个线程满载运行中", n = lps.len()) };
         let done = STOP.load(Ordering::Relaxed) || (minutes > 0 && el >= minutes * 60);
         if done {
             STOP.store(true, Ordering::Relaxed);
@@ -242,17 +242,19 @@ pub fn cpu(app: &AppHandle, minutes: u64, avx: bool) -> Status {
     }
     sensors::set_probe(probe_was);
     sensors::hold(app, false);
-    let bad: Vec<String> = st.workers.iter().filter(|w| w.errors > 0).map(|w| format!("CPU {}（{}核心 {}）", w.id, if w.kind.is_empty() { String::new() } else { format!("{}-", w.kind) }, w.core)).collect();
+    let bad: Vec<String> = st
+        .workers
+        .iter()
+        .filter(|w| w.errors > 0)
+        .map(|w| if w.kind.is_empty() { tr!("CPU {id}（核心 {core}）", id = w.id, core = w.core) } else { tr!("CPU {id}（{kind}-核心 {core}）", id = w.id, kind = w.kind, core = w.core) })
+        .collect();
     st.verdict = if st.errors == 0 {
-        format!("通过：{}里所有线程的计算结果全部正确。{}", dur_text(st.elapsed), short_note(&st))
+        tr!("通过：{d}里所有线程的计算结果全部正确。{note}", d = dur_text(st.elapsed), note = short_note(&st))
     } else {
-        format!(
-            "不稳定：出现 {} 次计算错误，出错的线程：{}。如果超过频，请降低频率或稍微加电压；没超频的话检查散热，或者在 BIOS 里恢复默认设置。",
-            st.errors,
-            bad.join("、")
-        )
+        let list = bad.join(&tr!("、"));
+        tr!("不稳定：出现 {n} 次计算错误，出错的线程：{list}。如果超过频，请降低频率或稍微加电压；没超频的话检查散热，或者在 BIOS 里恢复默认设置。", n = st.errors, list)
     };
-    util::log(&format!("CPU 稳定性测试：{} 秒，错误 {}", st.elapsed, st.errors));
+    util::log(&tr!("CPU 稳定性测试：{secs} 秒，错误 {n}", secs = st.elapsed, n = st.errors));
     emit(app, &st);
     st
 }
@@ -266,7 +268,8 @@ struct Region {
 unsafe impl Send for Region {}
 unsafe impl Sync for Region {}
 
-const PATTERNS: [&str; 4] = ["地址自检", "随机数据", "反转移动", "走位比特"];
+/// Pattern names (shown in the UI, translated with `i18n::t`).
+const PATTERNS: [&str; 4] = [tk!("地址自检"), tk!("随机数据"), tk!("反转移动"), tk!("走位比特")];
 
 /// Fill or check one region with one pattern. Returns bytes verified.
 fn sweep(r: &Region, pattern: usize, pass: u64, tid: u64, errs: &Mutex<Vec<MemError>>, count: &AtomicU64) -> u64 {
@@ -283,7 +286,7 @@ fn sweep(r: &Region, pattern: usize, pass: u64, tid: u64, errs: &Mutex<Vec<MemEr
                     expected: format!("{exp:016X}"),
                     got: format!("{got:016X}"),
                     bits: bits.join(","),
-                    pattern: PATTERNS[pattern].into(),
+                    pattern: crate::i18n::t(PATTERNS[pattern]),
                 });
             }
         }
@@ -387,7 +390,7 @@ pub fn memory(app: &AppHandle, size_mb: u64, minutes: u64) -> Status {
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     let size = size_mb.max(256) * 1048576;
     let per = (size as usize / threads) & !(2 * 1048576 - 1);
-    let mut st = Status { kind: "mem".into(), running: true, total: minutes * 60, message: "正在申请测试内存…".into(), ..Default::default() };
+    let mut st = Status { kind: "mem".into(), running: true, total: minutes * 60, message: tr!("正在申请测试内存…"), ..Default::default() };
     emit(app, &st);
     // try to pin the memory in RAM so Windows can't swap it out mid-test
     let want = per * threads;
@@ -420,7 +423,7 @@ pub fn memory(app: &AppHandle, size_mb: u64, minutes: u64) -> Status {
     }
     if regions.is_empty() {
         st.running = false;
-        st.verdict = "申请不到测试用的内存，请关掉一些程序再试，或者把测试大小调小。".into();
+        st.verdict = tr!("申请不到测试用的内存，请关掉一些程序再试，或者把测试大小调小。");
         emit(app, &st);
         return st;
     }
@@ -469,11 +472,11 @@ pub fn memory(app: &AppHandle, size_mb: u64, minutes: u64) -> Status {
         if let Ok(mut m) = mem.lock() {
             m.passes = passes.load(Ordering::Relaxed);
             m.tested = tested.load(Ordering::Relaxed);
-            m.pattern = PATTERNS[current.load(Ordering::Relaxed) as usize % PATTERNS.len()].into();
+            m.pattern = crate::i18n::t(PATTERNS[current.load(Ordering::Relaxed) as usize % PATTERNS.len()]);
             m.errors = errs.lock().map(|e| e.clone()).unwrap_or_default();
             st.mem = Some(m.clone());
         }
-        st.message = format!("{} 个线程在测 {}", regions.len(), util::fmt_size(real as u64));
+        st.message = tr!("{n} 个线程在测 {size}", n = regions.len(), size = util::fmt_size(real as u64));
         let done = STOP.load(Ordering::Relaxed) || (minutes > 0 && el >= minutes * 60);
         if done {
             STOP.store(true, Ordering::Relaxed);
@@ -493,14 +496,12 @@ pub fn memory(app: &AppHandle, size_mb: u64, minutes: u64) -> Status {
     sensors::hold(app, false);
     let m = st.mem.clone().unwrap_or_default();
     st.verdict = if st.errors == 0 {
-        format!("通过：{}内校验了 {}（{} 轮完整图案），没有发现任何错误。{}", dur_text(st.elapsed), util::fmt_size(m.tested), m.passes, short_note(&st))
+        let (d, size, note) = (dur_text(st.elapsed), util::fmt_size(m.tested), short_note(&st));
+        tr!("通过：{d}内校验了 {size}（{n} 轮完整图案），没有发现任何错误。{note}", d, size, n = m.passes, note)
     } else {
-        format!(
-            "发现 {} 处内存错误！如果开了 XMP/EXPO 或手动超频，请降低频率、放宽时序或略加电压；没超频的话可能是内存条本身有问题，可以一根一根单独测来找出坏的那根。",
-            st.errors
-        )
+        tr!("发现 {n} 处内存错误！如果开了 XMP/EXPO 或手动超频，请降低频率、放宽时序或略加电压；没超频的话可能是内存条本身有问题，可以一根一根单独测来找出坏的那根。", n = st.errors)
     };
-    util::log(&format!("内存测试：{} 秒，{} 字节，错误 {}", st.elapsed, m.tested, st.errors));
+    util::log(&tr!("内存测试：{secs} 秒，{bytes} 字节，错误 {n}", secs = st.elapsed, bytes = m.tested, n = st.errors));
     emit(app, &st);
     st
 }
