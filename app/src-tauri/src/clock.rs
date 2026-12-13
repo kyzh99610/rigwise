@@ -212,8 +212,11 @@ mod tests {
     #[test]
     #[ignore]
     fn live_cross_check() {
-        for target in [2u32, 16] {
-            let lp = super::logical().into_iter().find(|l| l.id == target).unwrap();
+        // LP 2 and LP 16 (the first E-core on a 13900KS); a CPU with 16 threads or fewer uses its last LP
+        let lps = super::logical();
+        let last = lps.iter().map(|l| l.id).max().unwrap_or(0);
+        for target in [2u32.min(last), 16u32.min(last)] {
+            let lp = lps.iter().find(|l| l.id == target).cloned().unwrap();
             let h = std::thread::spawn(move || {
                 super::pin(&lp);
                 let t = std::time::Instant::now();

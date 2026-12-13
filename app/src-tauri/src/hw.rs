@@ -488,6 +488,8 @@ pub struct Module {
     pub configured: u32,
     pub maker: String,
     pub part: String,
+    /// the BIOS copies it from the SPD; used to put SMBIOS slot names on the SPD readings
+    pub serial: String,
     pub rank: u8,
     /// configured voltage, millivolts
     pub voltage_mv: u16,
@@ -608,6 +610,7 @@ fn memory(sm: &[Sm]) -> Memory {
             configured,
             maker: mem_maker(&d.st(0x17)),
             part: d.st(0x1A),
+            serial: d.st(0x18),
             rank: d.b(0x1B).unwrap_or(0) & 0x0F,
             voltage_mv: d.w(0x26).unwrap_or(0),
             ..Default::default()
@@ -788,6 +791,25 @@ pub struct Ring0Hw {
     pub power_err: String,
 }
 
+/// Give each SPD reading the SMBIOS slot name of the stick with the same serial number. The SMBus
+/// address alone does not tell the slot: a laptop with one SO-DIMM per channel has them at 0x50
+/// (channel A) and 0x51 (channel B), where the 2-per-channel guess says "A1" / "A2" (ASUS G513QY).
+/// Sticks without a usable or unique serial keep the guess.
+fn name_spd_slots(spd: &mut [crate::spd::Spd], modules: &[Module]) {
+    for s in spd.iter_mut() {
+        let serial = s.serial.trim();
+        if serial.is_empty() || serial.chars().all(|c| c == '0' || c.eq_ignore_ascii_case(&'F')) {
+            continue;
+        }
+        let hits: Vec<&Module> = modules.iter().filter(|m| m.serial.trim().eq_ignore_ascii_case(serial)).collect();
+        if let [m] = hits.as_slice() {
+            if !m.slot.trim().is_empty() {
+                s.slot = m.slot.clone();
+            }
+        }
+    }
+}
+
 /// SPD, live memory timings and CPU power limits through PawnIO (read-only). Fast when the driver
 /// isn't there; reading every SPD takes about a second the first time, then it is cached.
 pub fn ring0_info() -> Ring0Hw {
@@ -797,7 +819,10 @@ pub fn ring0_info() -> Ring0Hw {
         return r;
     }
     match crate::spd::modules(false) {
-        Ok(v) => r.spd = v,
+        Ok(v) => {
+            r.spd = v;
+            name_spd_slots(&mut r.spd, &memory(&smbios()).modules);
+        }
         Err(e) => r.spd_err = e,
     }
     match crate::memtiming::read() {
@@ -1039,6 +1064,23 @@ mod tests {
         assert_eq!(p(&[("DIMM0", "BANK 0"), ("DIMM0", "BANK 2")]), ["BANK 0 · DIMM0", "BANK 2 · DIMM0"]);
         // nothing to tell them apart: unchanged
         assert_eq!(p(&[("DIMM 1", ""), ("DIMM 1", "")]), ["DIMM 1", "DIMM 1"]);
+    }
+
+    #[test]
+    fn spd_slots_from_serials() {
+        use crate::spd::Spd;
+        // ASUS G513QY: one SO-DIMM per channel at SMBus 0x50 / 0x51
+        let m = |slot: &str, serial: &str| Module { slot: slot.into(), serial: serial.into(), ..Default::default() };
+        let modules = [m("通道 A · DIMM 0", "AF65050E"), m("通道 B · DIMM 0", "E5A4FD97")];
+        let s = |addr: u8, slot: &str, serial: &str| Spd { addr, slot: slot.into(), serial: serial.into(), ..Default::default() };
+        let mut spd = [s(0x50, "A1", "AF65050E"), s(0x51, "A2", "e5a4fd97"), s(0x52, "B1", "00000000"), s(0x53, "B2", "12345678")];
+        name_spd_slots(&mut spd, &modules);
+        let slots: Vec<&str> = spd.iter().map(|x| x.slot.as_str()).collect();
+        assert_eq!(slots, ["通道 A · DIMM 0", "通道 B · DIMM 0", "B1", "B2"]);
+        // the same serial twice in SMBIOS: keep the guess
+        let mut one = [s(0x50, "A1", "AF65050E")];
+        name_spd_slots(&mut one, &[m("DIMM 0", "AF65050E"), m("DIMM 1", "AF65050E")]);
+        assert_eq!(one[0].slot, "A1");
     }
 
     #[test]

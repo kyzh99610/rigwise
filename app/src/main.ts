@@ -2035,7 +2035,7 @@ function memRing0(r: Ring0Hw) {
   for (const list of groups.values()) {
     const x = list[0];
     const many = list.length > 1;
-    h += `<div class="panel" style="margin:8px 0;background:#fafbfd"><b>${esc(t("插槽 {slots}", { slots: list.map((y) => y.slot).join(" / ") }))}</b>${many ? `<span class="muted small">${esc(t("（{n} 根相同）", { n: list.length }))}</span>` : ""}
+    h += `<div class="panel" style="margin:8px 0;background:var(--panel-2)"><b>${esc(t("插槽 {slots}", { slots: list.map((y) => y.slot).join(" / ") }))}</b>${many ? `<span class="muted small">${esc(t("（{n} 根相同）", { n: list.length }))}</span>` : ""}
       <span class="muted small">SMBus ${list.map((y) => `0x${y.addr.toString(16).toUpperCase()}`).join(" ")}</span>
       <div class="kv-grid">
         ${kv(t("类型"), esc([x.kind, x.module_type, x.size_mb ? fmtSize(x.size_mb * 1048576) : "", x.ranks ? `${x.ranks} rank` : ""].filter(Boolean).join(" · ")))}

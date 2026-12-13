@@ -1196,6 +1196,7 @@
   "PCI 配置空间正被其他监控程序占用，稍后再试": "Der PCI-Konfigurationsbereich wird gerade von einem anderen Überwachungsprogramm verwendet, versuchen Sie es später erneut",
   "AMD 内存控制器（UMC，经 SMN 读取）": "AMD-Speichercontroller (UMC, Zugriff über SMN)",
   "主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过；其他 Ryzen 7000 型号没有逐一验证": "Die Haupt-Timings wurden auf einem Ryzen 9 7950X3D mit den EXPO-Werten der Speichermodule abgeglichen; andere Ryzen-7000-Modelle wurden nicht einzeln geprüft",
+  "主要时序已在 Ryzen 9 5980HX 上和内存条的 SPD 数值核对过；其他 Ryzen 5000 型号没有逐一验证": "Die Haupt-Timings wurden auf einem Ryzen 9 5980HX mit den SPD-Werten der Speichermodule abgeglichen; andere Ryzen-5000-Modelle wurden nicht einzeln geprüft",
   "这一代 AMD 平台的寄存器解码还没有在真机上核对过，数值仅供参考": "Die Registerdekodierung dieser AMD-Plattform wurde noch nicht an echter Hardware geprüft; die Werte dienen nur als Anhaltspunkt",
   "温度墙（过热降频）": "Temperaturlimit (Drosselung bei Überhitzung)",
   "PROCHOT 信号（主板或供电要求降频）": "PROCHOT-Signal (Mainboard oder Spannungsversorgung fordert Drosselung)",
