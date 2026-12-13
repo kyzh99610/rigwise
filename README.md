@@ -20,7 +20,7 @@
 | 垃圾清理 | 临时文件、更新缓存、旧安装包、显卡驱动残留；被占用的文件自动跳过 |
 | 注册表 | 只清理指向已不存在文件的条目，每一项删除前都导出 `.reg` 备份，可以一键还原 |
 | 硬件信息 | CPU（实测每个核心的真实频率）、缓存、内存条、主板、显卡；检查 BIOS 设置和常见问题，可选给出超频 / 降压建议（只给建议，不改任何设置） |
-| 实时监控 | 每个逻辑处理器的占用、内核态 / 用户态 / 中断 / DPC、休眠状态；进程列表（普通权限也能看全）；内存构成；显卡；硬盘和网络；最高 / 最低 / 平均值；可无限时长记录到 CSV |
+| 实时监控 | 每个逻辑处理器的占用、内核态 / 用户态 / 中断 / DPC、休眠状态；进程列表（普通权限也能看全）；内存构成；显卡（NVIDIA 和 AMD 显卡、AMD 核显可看温度、频率、功耗和风扇）；硬盘和网络；最高 / 最低 / 平均值；可无限时长记录到 CSV |
 | 跑分 | 硬盘顺序 / 随机读写（多种队列深度）、内存带宽和延迟、CPU 单核 / 多核 |
 | 稳定性测试 | CPU 满载并逐题校验计算结果（能抓出超频或降压后算错的核心）、Windows 内的内存检测、Windows 内存诊断入口 |
 
@@ -63,7 +63,7 @@ cargo test --lib
 
 ## 技术栈
 
-Rust + [Tauri 2](https://tauri.app/)，前端是不依赖框架的 TypeScript。直接调用 Windows API：Windows Update Agent COM、WMI、PDH、NtQuerySystemInformation、DXGI、NVML、DeviceIoControl 等。
+Rust + [Tauri 2](https://tauri.app/)，前端是不依赖框架的 TypeScript。直接调用 Windows API：Windows Update Agent COM、WMI、PDH、NtQuerySystemInformation、DXGI、NVML、AMD ADLX、DeviceIoControl 等。
 
 ## 许可证
 
