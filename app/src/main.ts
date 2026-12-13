@@ -1634,7 +1634,10 @@ type NvGpu = {
   power_min: number | null; power_max: number | null;
 };
 type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; nv: NvGpu | null };
-type Os = { name: string; version: string; build: string; installed: string; uptime: string; arch: string; computer: string };
+type Os = {
+  name: string; version: string; build: string; installed: string; uptime: string; arch: string; computer: string;
+  unexpected: number; unexpected_bsod: number; unexpected_last: string;
+};
 type SpdProfile = {
   name: string; speed: number; tck_ps: number; voltage: number | null; cl: number; rcd: number; rp: number; ras: number; rc: number;
   rfc1: number | null; rfc1_ns: number | null; rfc2: number | null; rfc4: number | null; rrd_s: number | null; rrd_l: number | null; faw: number | null;
@@ -1889,6 +1892,7 @@ function pageHardware() {
     ${kv("版本号", esc(`Build ${o.build} · ${o.arch}`))}
     ${kv("安装日期", esc(o.installed))}
     ${kv("已运行", esc(o.uptime))}
+    ${o.unexpected ? kv("意外重启", `<span class="warn-text">最近 30 天 ${o.unexpected} 次</span><span class="muted small">（${o.unexpected_bsod ? `其中蓝屏 ${o.unexpected_bsod} 次，` : "都没有蓝屏，"}最近一次 ${esc(o.unexpected_last)}）</span>`) : ""}
   </div></div>`;
   return h;
 }
@@ -2045,7 +2049,11 @@ function monDash(s: Snapshot) {
   const ct = rd("cpu_temp") ?? rd("cpu_tctl");
   t.push(ct ? tile(ct.key, "CPU 温度", `${fx(ct.value, 0)} °C`, 100, ct.value >= 90) : tile(undefined, "CPU 温度", '<span class="muted small">需要底层驱动</span>', 100));
   const cp = rd("cpu_pwr");
+  // without the ring-0 driver an AMD APU still reports its whole-chip power through the graphics driver
+  const apu = cp ? undefined : s.amd.find((a) => a.integrated && a.power != null);
+  const ap = apu && rd(`amd${apu.index}_pwr`);
   if (cp) t.push(tile("cpu_pwr", "CPU 功耗", `${fx(cp.value, 0)} W`, 50));
+  else if (ap) t.push(tile(ap.key, "处理器功耗", `${fx(ap.value, 0)} W`, 100));
   const mu = rd("mem_used");
   if (mu) {
     const total = s.mem.total / 1073741824;

@@ -518,7 +518,7 @@ fn other_gpu_status(g: &Gpu) -> GpuStatus {
     GpuStatus {
         name: g.name.clone(),
         vendor: g.vendor.clone(),
-        installed: g.driver_version.clone(),
+        installed: if g.friendly_version.is_empty() { g.driver_version.clone() } else { format!("{} · {}", g.friendly_version, g.driver_version) },
         latest: String::new(),
         update_available: false,
         download_url: String::new(),
