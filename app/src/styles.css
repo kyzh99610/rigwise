@@ -90,6 +90,8 @@ button { font: inherit; }
 .nav-item:hover { background: #1d2740; color: #fff; }
 .nav-item.active { background: var(--brand); color: #fff; }
 .nav-item .badge {
+  white-space: nowrap;
+  flex-shrink: 0;
   margin-left: auto; background: #e5484d; color: #fff; border-radius: 10px; font-size: 11px;
   padding: 1px 7px; min-width: 20px; text-align: center;
 }

@@ -28,6 +28,10 @@
 
 CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风扇转速，这些数据 Windows 不让普通程序读取，需要一个内核驱动。RigWise 用的是开源、有正式签名的 [PawnIO](https://pawnio.eu/) 驱动（不会被 Windows Defender 拦截），**只在你在设置里点确认后**才会从官方 GitHub 下载，并核对 SHA-256 和数字签名。目前只读取，不写入任何硬件设置。
 
+## 多语言
+
+界面支持简体中文、繁體中文、English、日本語、한국어、Deutsch、Français、Español、Português (Brasil)、Русский。默认跟随 Windows 的显示语言；也可以在安装程序里选，或者在 设置 → 外观和窗口 里随时切换。想帮忙改进翻译或增加新语言，请看 `app/src/locales/` 和 CLAUDE.md 里的 “Translations” 一节。
+
 ## 安全原则
 
 - 扫描只读取信息，不改动任何东西；安装、清理、修复都要你点确认。
@@ -89,4 +93,4 @@ RigWise 与文中提到的任何商业软件或硬件厂商都没有关联，相
 
 The optional low-level sensors (CPU temperature and power, power limits, SPD and live memory timings, fan speeds) use the signed, open-source PawnIO driver. It is downloaded from its official release only after you confirm, and it is used read-only.
 
-The UI is currently Simplified Chinese. To build it yourself, see the commands above (Rust stable with the MSVC toolchain, Node 20+).
+The interface is available in 简体中文, 繁體中文, English, 日本語, 한국어, Deutsch, Français, Español, Português (Brasil) and Русский. It follows the Windows display language by default; you can also pick one in the installer or in Settings. To build it yourself, see the commands above (Rust stable with the MSVC toolchain, Node 20+).
