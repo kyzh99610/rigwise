@@ -729,6 +729,46 @@ pub struct Os {
     pub uptime: String,
     pub arch: String,
     pub computer: String,
+    /// unclean restarts (Kernel-Power 41) in the last 30 days; how many of them followed a blue
+    /// screen; local time of the latest
+    pub unexpected: u32,
+    pub unexpected_bsod: u32,
+    pub unexpected_last: String,
+}
+
+/// Kernel-Power 41 events as wevtutil prints them (/f:xml, newest first): (count, how many had a
+/// blue screen first, time of the newest).
+fn parse_kp41(xml: &str) -> (u32, u32, Option<chrono::DateTime<chrono::Utc>>) {
+    let (mut n, mut bsod, mut last) = (0, 0, None);
+    for ev in xml.split("<Event ").skip(1) {
+        n += 1;
+        let code = ev.split("<Data Name='BugcheckCode'>").nth(1).and_then(|r| r.split('<').next()).and_then(|v| v.trim().parse::<u64>().ok());
+        if code.is_some_and(|c| c != 0) {
+            bsod += 1;
+        }
+        if last.is_none() {
+            last = ev
+                .split("SystemTime='")
+                .nth(1)
+                .and_then(|r| r.get(..19))
+                .and_then(|x| chrono::NaiveDateTime::parse_from_str(x, "%Y-%m-%dT%H:%M:%S").ok())
+                .map(|t| t.and_utc());
+        }
+    }
+    (n, bsod, last)
+}
+
+/// Unclean restarts in the last 30 days from the System log (readable without admin rights).
+fn unexpected_restarts(o: &mut Os) {
+    let q = "/q:*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41 and TimeCreated[timediff(@SystemTime) <= 2592000000]]]";
+    let Ok(out) = util::run("wevtutil", &["qe", "System", q, "/f:xml", "/rd:true", "/c:200"], std::time::Duration::from_secs(20)) else { return };
+    if !out.ok() {
+        return;
+    }
+    let (n, bsod, last) = parse_kp41(&out.stdout);
+    o.unexpected = n;
+    o.unexpected_bsod = bsod;
+    o.unexpected_last = last.map(|t| t.with_timezone(&chrono::Local).format("%m 月 %d 日 %H:%M").to_string()).unwrap_or_default();
 }
 
 fn os() -> Os {
@@ -753,6 +793,7 @@ fn os() -> Os {
     }
     let secs = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
     o.uptime = format!("{} 天 {} 小时 {} 分", secs / 86400, secs % 86400 / 3600, secs % 3600 / 60);
+    unexpected_restarts(&mut o);
     o
 }
 
@@ -847,6 +888,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     line("系统", &format!("{} {}（Build {}，{}）", h.os.name, h.os.version, h.os.build, h.os.arch));
     line("安装日期", &h.os.installed);
     line("已运行", &h.os.uptime);
+    if h.os.unexpected > 0 {
+        line("意外重启", &format!("最近 30 天 {} 次（其中蓝屏 {} 次），最近一次 {}", h.os.unexpected, h.os.unexpected_bsod, h.os.unexpected_last));
+    }
     line("", "");
     line("处理器", &c.name);
     line("代号", &c.codename);
@@ -967,6 +1011,17 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn kernel_power_events() {
+        // two events as wevtutil prints them, newest first; the older one followed a blue screen
+        let x = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Kernel-Power'/><EventID>41</EventID><TimeCreated SystemTime='2026-12-13T06:24:55.0288434Z'/></System><EventData><Data Name='BugcheckCode'>0</Data><Data Name='BugcheckParameter1'>0x0</Data></EventData></Event>\
+                 <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><TimeCreated SystemTime='2026-12-11T21:12:50.8707857Z'/></System><EventData><Data Name='BugcheckCode'>278</Data></EventData></Event>";
+        let (n, bsod, last) = super::parse_kp41(x);
+        assert_eq!((n, bsod), (2, 1));
+        assert_eq!(last.unwrap().to_rfc3339(), "2026-12-13T06:24:55+00:00");
+        assert_eq!(super::parse_kp41(""), (0, 0, None));
+    }
+
     #[test]
     fn channels() {
         use super::channel_text as c;
