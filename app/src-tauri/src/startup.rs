@@ -20,14 +20,17 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{VARIANT_FALSE, VARIANT_TRUE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree, VARIANT_FALSE, VARIANT_TRUE};
+use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, IPersistFile, STGM_READ};
 use windows::Win32::System::Services::*;
 use windows::Win32::System::TaskScheduler::*;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::{IShellLinkW, SHLoadIndirectString, SLGP_RAWPATH, ShellLink};
-use windows::core::{BSTR, HSTRING, Interface, PCWSTR};
+use windows::core::{BSTR, HSTRING, Interface, PCWSTR, PWSTR};
 use winreg::RegKey;
 use winreg::enums::*;
 
@@ -231,7 +234,7 @@ fn task_service() -> Result<ITaskService, String> {
 fn scan_tasks(out: &mut Vec<Item>) {
     let Ok(svc) = task_service() else { return };
     let Ok(root) = (unsafe { svc.GetFolder(&BSTR::from("\\")) }) else { return };
-    let user = util::env("USERNAME").to_lowercase();
+    let sid = current_sid();
     let mut stack = vec![root];
     while let Some(f) = stack.pop() {
         unsafe {
@@ -248,7 +251,7 @@ fn scan_tasks(out: &mut Vec<Item>) {
             let Ok(tasks) = f.GetTasks(TASK_ENUM_HIDDEN.0) else { continue };
             for i in 1..=tasks.Count().unwrap_or(0) {
                 let Ok(t) = tasks.get_Item(&VARIANT::from(i)) else { continue };
-                if let Some(it) = task_item(&t, &user) {
+                if let Some(it) = task_item(&t, &sid) {
                     out.push(it);
                 }
             }
@@ -256,7 +259,7 @@ fn scan_tasks(out: &mut Vec<Item>) {
     }
 }
 
-unsafe fn task_item(t: &IRegisteredTask, user: &str) -> Option<Item> {
+unsafe fn task_item(t: &IRegisteredTask, sid: &str) -> Option<Item> {
     unsafe {
         let def = t.Definition().ok()?;
         let trig = def.Triggers().ok()?;
@@ -290,13 +293,9 @@ unsafe fn task_item(t: &IRegisteredTask, user: &str) -> Option<Item> {
                 }
             }
         }
-        let (mut level, mut uid) = (TASK_RUNLEVEL_TYPE::default(), BSTR::new());
-        if let Ok(p) = def.Principal() {
-            let _ = p.RunLevel(&mut level);
-            let _ = p.UserId(&mut uid);
-        }
-        let uid = uid.to_string().to_lowercase();
-        let own = !uid.is_empty() && (uid == user || uid.ends_with(&format!("\\{user}")));
+        // who may change it: installers often register a task for the user that only admins can
+        // modify (the user gets read access only)
+        let sddl = t.GetSecurityDescriptor(4 /* DACL_SECURITY_INFORMATION */).map(|b| b.to_string()).unwrap_or_default();
         let path = t.Path().ok()?.to_string();
         let exe_path = if exe.contains(":\\") { program_of(&format!("\"{exe}\"")) } else { None };
         Some(Item {
@@ -308,12 +307,60 @@ unsafe fn task_item(t: &IRegisteredTask, user: &str) -> Option<Item> {
             command: if args.is_empty() { exe } else { format!("{exe} {args}") },
             location: path,
             enabled: t.Enabled().map(|b| b.as_bool()).unwrap_or(false),
-            needs_admin: !(own && level == TASK_RUNLEVEL_LUA),
+            needs_admin: !user_can_write(&sddl, sid),
             start: String::new(),
             running: false,
             hint: None,
         })
     }
+}
+
+/// The SID of the user this process runs as ("S-1-5-21-…"), "" if it can't be read.
+fn current_sid() -> String {
+    unsafe {
+        let mut tok = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok).is_err() {
+            return String::new();
+        }
+        let mut len = 0u32;
+        let _ = GetTokenInformation(tok, TokenUser, None, 0, &mut len);
+        let mut buf = vec![0u8; len as usize];
+        let ok = len > 0 && GetTokenInformation(tok, TokenUser, Some(buf.as_mut_ptr() as *mut _), len, &mut len).is_ok();
+        let _ = CloseHandle(tok);
+        if !ok {
+            return String::new();
+        }
+        let tu = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut s = PWSTR::null();
+        if ConvertSidToStringSidW(tu.User.Sid, &mut s).is_err() {
+            return String::new();
+        }
+        let r = s.to_string().unwrap_or_default();
+        let _ = LocalFree(Some(HLOCAL(s.0 as _)));
+        r
+    }
+}
+
+/// Whether an allow entry in the DACL (SDDL) lets this user (or every user) write. Admin entries
+/// don't count: without elevation they don't apply.
+fn user_can_write(sddl: &str, sid: &str) -> bool {
+    let Some(dacl) = sddl.split("D:").nth(1) else { return false };
+    dacl.split('(').skip(1).filter_map(|a| a.split(')').next()).any(|ace| {
+        let f: Vec<&str> = ace.split(';').collect();
+        if f.len() < 6 || f[0] != "A" {
+            return false;
+        }
+        let who = f[5];
+        if !(who == sid && !sid.is_empty()) && !["AU", "BU", "WD", "IU"].contains(&who) {
+            return false;
+        }
+        let rights = f[2];
+        if let Some(hex) = rights.strip_prefix("0x") {
+            // FILE_WRITE_DATA, GENERIC_ALL, GENERIC_WRITE
+            return u32::from_str_radix(hex, 16).is_ok_and(|m| m & (0x2 | 0x1000_0000 | 0x4000_0000) != 0);
+        }
+        rights.as_bytes().chunks(2).any(|c| matches!(c, b"FA" | b"FW" | b"GA" | b"GW"))
+    })
 }
 
 // ------------------------------------------------------------------ services
@@ -727,11 +774,13 @@ fn set_approved(it: &Item, enable: bool) -> Result<(), String> {
 
 fn set_task(path: &str, enable: bool) -> Result<(), String> {
     let svc = task_service()?;
-    unsafe {
-        let root = svc.GetFolder(&BSTR::from("\\")).map_err(|e| e.message())?;
-        let t = root.GetTask(&BSTR::from(path)).map_err(|e| e.message())?;
-        t.SetEnabled(if enable { VARIANT_TRUE } else { VARIANT_FALSE }).map_err(|e| e.message())
-    }
+    let r = unsafe {
+        svc.GetFolder(&BSTR::from("\\"))
+            .and_then(|root| root.GetTask(&BSTR::from(path)))
+            .and_then(|t| t.SetEnabled(if enable { VARIANT_TRUE } else { VARIANT_FALSE }))
+    };
+    // without elevation Windows answers "access denied" or "not supported"
+    r.map_err(|e| if util::is_admin() { e.message() } else { tr!("需要管理员权限") })
 }
 
 fn set_service(name: &str, enable: bool) -> Result<(), String> {
@@ -847,6 +896,23 @@ mod tests {
         assert_eq!(hex_after(r"HID\{00001124-0000-1000-8000-00805F9B34FB}_VID&0002046D_PID&B023", "VID&0002").as_deref(), Some("046D"));
         assert_eq!(hex_after(r"USB\VID_1532&PID_0099\5&1", "VID_").as_deref(), Some("1532"));
         assert_eq!(hex_after("USB\\VID_12", "VID_"), None);
+    }
+
+    #[test]
+    fn task_write_access_from_its_dacl() {
+        let me = "S-1-5-21-1-2-3-1001";
+        // what the SanDisk Dashboard installer registers: the user may only read it
+        assert!(!user_can_write("D:(A;ID;0x1f019f;;;BA)(A;ID;0x1f019f;;;SY)(A;ID;FA;;;BA)(A;;FR;;;S-1-5-21-1-2-3-1001)", me));
+        assert!(user_can_write("D:(A;ID;FA;;;BA)(A;;FA;;;S-1-5-21-1-2-3-1001)", me));
+        assert!(user_can_write("D:(A;;0x1f019f;;;S-1-5-21-1-2-3-1001)", me));
+        assert!(user_can_write("D:(A;;FRFW;;;AU)", me));
+        assert!(!user_can_write("D:(A;;FA;;;S-1-5-21-9-9-9-1001)", me));
+        assert!(!user_can_write("", me));
+    }
+
+    #[test]
+    fn current_sid_reads() {
+        assert!(current_sid().starts_with("S-1-5-"));
     }
 
     #[test]
