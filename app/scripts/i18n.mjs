@@ -146,6 +146,26 @@ if (args[0] === "--import") {
   process.exit(0);
 }
 
+// ---- translation quality checks (the Rust test locale_files_consistent checks the first two too)
+const PLURAL_FORMS = { en: 2, de: 2, fr: 2, es: 2, "pt-BR": 2, ru: 3, ja: 1, ko: 1, "zh-TW": 1 };
+function placeholders(s) {
+  const out = new Set();
+  for (const m of s.replace(/\{\{|\}\}/g, "").matchAll(/\{([^{}]*)\}/g)) out.add(m[1].split(/[:|]/)[0]);
+  return [...out].sort().join(",");
+}
+const tags = (s) => (s.match(/<[^<>]+>/g) ?? []).sort().join("");
+function problems(l, k, v) {
+  const p = [];
+  if (placeholders(k) !== placeholders(v)) p.push(`placeholders ${placeholders(k) || "-"} vs ${placeholders(v) || "-"}`);
+  if (tags(k) !== tags(v)) p.push("HTML tags differ");
+  for (const m of v.matchAll(/\{(\w+)\|([^{}]*)\}/g)) {
+    const forms = m[2].split("|").length;
+    const want = PLURAL_FORMS[l] ?? 2;
+    if (forms !== want) p.push(`{${m[1]}|…} has ${forms} forms, ${l} needs ${want}`);
+  }
+  return p;
+}
+
 const list = args.includes("--list");
 const un = unwrapped();
 console.log(`${keys.size} translatable texts in code`);
@@ -156,8 +176,10 @@ for (const l of langs()) {
   const have = readLoc(l);
   const missing = [...keys.keys()].filter((k) => !have[k]);
   const unused = Object.keys(have).filter((k) => !keys.has(k));
-  missingTotal += missing.length;
-  console.log(`${l.padEnd(6)} ${String(keys.size - missing.length).padStart(5)} translated, ${String(missing.length).padStart(5)} missing, ${unused.length} unused`);
+  const bad = Object.entries(have).filter(([, v]) => v).flatMap(([k, v]) => problems(l, k, v).map((p) => `${JSON.stringify(k)}: ${p}`));
+  missingTotal += missing.length + bad.length;
+  for (const b of bad.slice(0, list ? 1000 : 10)) console.log(`    ${l} ERROR ${b}`);
+  console.log(`${l.padEnd(6)} ${String(keys.size - missing.length).padStart(5)} translated, ${String(missing.length).padStart(5)} missing, ${unused.length} unused${bad.length ? `, ${bad.length} ERRORS` : ""}`);
   if (list) for (const k of missing.slice(0, 50)) console.log(`    missing: ${JSON.stringify(k)} (${keys.get(k)})`);
   if (args.includes("--prune") && unused.length) {
     for (const k of unused) delete have[k];
