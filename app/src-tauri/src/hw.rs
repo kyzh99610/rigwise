@@ -1083,7 +1083,7 @@ mod tests {
         println!("{:#?}", h.gpus);
         for oc in [false, true] {
             for t in crate::tips::tips(&h, oc) {
-                println!("[{}|{}] {} — {}", t.level, t.area, t.title, t.how.join(" / "));
+                println!("[{}|{}] {} — {} — {}", t.level, t.area, t.title, t.detail, t.how.join(" / "));
             }
             println!("----");
         }
