@@ -3,8 +3,8 @@
 //!
 //! Intel 12th–14th gen (Alder Lake / Raptor Lake): MCHBAR registers as documented in Intel's
 //! 12th/13th Gen Core datasheet volume 2 (memory controller MC0 at 0xE000, channel 1 +0x800, MC1
-//! +0x10000). AMD Zen: the UMC registers over SMN (layout as used by open-source tools; marked
-//! "not verified on this PC" in the UI until checked on real hardware).
+//! +0x10000). AMD Zen: the UMC registers over SMN (layout as used by open-source tools). Zen 4
+//! desktop (Raphael) was checked on a 7950X3D; other AMD generations are marked unverified in the UI.
 
 use serde::Serialize;
 
@@ -238,46 +238,74 @@ fn intel() -> Result<Live, String> {
 
 // ------------------------------------------------------------------ AMD
 
+/// Data rate (MT/s) and the GDM / command-rate text from UMC register 0x200 (pure: also used by the tests).
+pub fn amd_speed(cfg: u32, ddr5: bool) -> (Option<f64>, String) {
+    if ddr5 {
+        // Zen 4: MEMCLK in MHz in [15:0] (0x0BB8 = 3000 → DDR5-6000; checked on a 7950X3D). The GDM /
+        // command-rate bits are not confirmed for this layout, so they are not shown.
+        let s = (cfg & 0xFFFF) as f64 * 2.0;
+        ((3000.0..12000.0).contains(&s).then_some(s), String::new())
+    } else {
+        // Zen 2/3: MEMCLK ratio × 33.3 MHz; GDM bit 11, 2T command rate bit 10 (as ZenTimings reads them)
+        let s = (cfg & 0x7F) as f64 * 200.0 / 3.0;
+        ((1000.0..6000.0).contains(&s).then_some(s.round()), format!("GDM {} · {}", if cfg >> 11 & 1 == 1 { "开" } else { "关" }, if cfg >> 10 & 1 == 1 { "2T" } else { "1T" }))
+    }
+}
+
+/// Decode one UMC's timing registers; `g` reads the register at an offset from the UMC base
+/// (0x204 …). Pure: also used by the tests.
+///
+/// Zen 4 (DDR5) differs from Zen 2/3 (DDR4) after tCWL: tWTR_S / tWTR_L share 0x214 with tCWL and
+/// tWR moves to 0x218 (Zen 2/3: tWTR in 0x218, tWR in 0x21C). tRFC1 is 0x268 [15:0]. Checked on a
+/// Ryzen 9 7950X3D with DDR5-6000 EXPO against the SPD / EXPO values and the JEDEC DDR5 formulas.
+pub fn amd_channel(g: impl Fn(u64) -> u32, ddr5: bool, tck_ns: Option<f64>) -> Timings {
+    let r = |o: u64| g(o) as u64;
+    let (t1, t2, t3, t4, t5) = (r(0x204), r(0x208), r(0x20C), r(0x210), r(0x214));
+    let (wtr, wr) = if ddr5 { (t5, r(0x218)) } else { (r(0x218), r(0x21C)) };
+    let rfc = if ddr5 { Some(bits(r(0x268), 0, 15)).filter(|v| *v > 0 && *v < 0xFFFF) } else { None };
+    Timings {
+        cl: bits(t1, 0, 5),
+        ras: bits(t1, 8, 14),
+        rcd: bits(t1, 16, 21),
+        rcd_wr: Some(bits(t1, 24, 29)).filter(|w| *w != bits(t1, 16, 21) && *w != 0),
+        rc: bits(t2, 0, 7),
+        rp: bits(t2, 16, 21),
+        rrd_s: Some(bits(t3, 0, 4)),
+        rrd_l: Some(bits(t3, 8, 12)),
+        rtp: Some(bits(t3, 24, 28)),
+        faw: Some(bits(t4, 0, 7)),
+        cwl: Some(bits(t5, 0, 5)),
+        wtr_s: Some(bits(wtr, 8, 12)),
+        wtr_l: Some(bits(wtr, 16, 22)),
+        wr: Some(bits(wr, 0, 7)),
+        rfc,
+        rfc_ns: rfc.zip(tck_ns).map(|(c, t)| (c as f64 * t * 10.0).round() / 10.0),
+        ..Default::default()
+    }
+}
+
 fn amd(family: u32, model: u32) -> Result<Live, String> {
     let m = ring0::module(Mod::AmdFam17)?;
     let _l = BusLock::take(ring0::LOCK_PCI, 500).ok_or("PCI 配置空间正被其他监控程序占用，稍后再试")?;
     let rd = |a: u64| m.call1("ioctl_read_smn", &[a]).ok().map(|v| v as u32);
-    let zen4 = crate::msr::amd_ddr5(family, model);
-    let mut live = Live { source: "AMD 内存控制器（UMC，经 SMN 读取）".into(), ddr: if zen4 { "DDR5" } else { "DDR4" }.into(), verified: false, ..Default::default() };
-    live.note = "AMD 平台的寄存器解码还没有在真机上核对过，数值仅供参考".into();
+    let ddr5 = crate::msr::amd_ddr5(family, model);
+    let mut live = Live { source: "AMD 内存控制器（UMC，经 SMN 读取）".into(), ddr: if ddr5 { "DDR5" } else { "DDR4" }.into(), verified: false, ..Default::default() };
+    // Raphael (Ryzen 7000 desktop, model 60h–6Fh) is the one layout checked on real hardware so far
+    live.note = if family == 0x19 && (0x60..=0x6F).contains(&model) {
+        "主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过；其他 Ryzen 7000 型号没有逐一验证".into()
+    } else {
+        "这一代 AMD 平台的寄存器解码还没有在真机上核对过，数值仅供参考".into()
+    };
     for n in 0..4u64 {
         let base = 0x50000 + n * 0x100000;
         let Some(t1) = rd(base + 0x204) else { continue };
         if t1 == 0 || t1 == 0xFFFF_FFFF {
             continue;
         }
-        let cfg = rd(base + 0x200).unwrap_or(0);
-        if live.channels.is_empty() && !zen4 {
-            // Zen 2/3: MEMCLK ratio × 33.3 MHz; GDM bit 11, 2T command rate bit 10 (as ZenTimings reads them)
-            let s = (cfg & 0x7F) as f64 * 200.0 / 3.0;
-            live.speed = (1000.0..6000.0).contains(&s).then_some(s.round());
-            live.gear = format!("GDM {} · {}", if cfg >> 11 & 1 == 1 { "开" } else { "关" }, if cfg >> 10 & 1 == 1 { "2T" } else { "1T" });
+        if live.channels.is_empty() {
+            (live.speed, live.gear) = amd_speed(rd(base + 0x200).unwrap_or(0), ddr5);
         }
-        let g = |o: u64| rd(base + o).unwrap_or(0) as u64;
-        let (t2, t3, t4, t5, t6, t7) = (g(0x208), g(0x20C), g(0x210), g(0x214), g(0x218), g(0x21C));
-        let t1 = t1 as u64;
-        let t = Timings {
-            cl: bits(t1, 0, 5),
-            ras: bits(t1, 8, 14),
-            rcd: bits(t1, 16, 21),
-            rcd_wr: Some(bits(t1, 24, 29)).filter(|w| *w != bits(t1, 16, 21) && *w != 0),
-            rc: bits(t2, 0, 7),
-            rp: bits(t2, 16, 21),
-            rrd_s: Some(bits(t3, 0, 4)),
-            rrd_l: Some(bits(t3, 8, 12)),
-            rtp: Some(bits(t3, 24, 28)),
-            faw: Some(bits(t4, 0, 7)),
-            cwl: Some(bits(t5, 0, 5)),
-            wtr_s: Some(bits(t6, 8, 12)),
-            wtr_l: Some(bits(t6, 16, 22)),
-            wr: Some(bits(t7, 0, 7)),
-            ..Default::default()
-        };
+        let t = amd_channel(|o| rd(base + o).unwrap_or(0), ddr5, live.speed.map(|s| 2000.0 / s));
         if t.cl == 0 {
             continue;
         }
@@ -388,6 +416,67 @@ mod tests {
         assert_eq!(t.refi, Some(14040));
         assert_eq!(t.rdrd, Some([4, 4, 10, 10]));
         assert_eq!(t.rcd_wr, None);
+    }
+
+    /// UMC 0 registers read on a Ryzen 9 7950X3D with 2 × G.Skill F5-6000J3040G32G
+    /// (EXPO 6000 30-40-40-96, tRC 136, tWR 90, tRFC1 295 ns / tRFC2 160 ns), ring0-diag 2026-12-12.
+    fn raphael_umc(o: u64) -> u32 {
+        match o {
+            0x200 => 0x80050BB8,
+            0x204 => 0x2828601E,
+            0x208 => 0x00280092,
+            0x20C => 0x17000F08,
+            0x210 => 0x00000020,
+            0x214 => 0x001E081C,
+            0x218 => 0x0000005A,
+            0x21C => 0x00000002,
+            0x260 => 0x00C00138,
+            0x268 => 0x01E00374,
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn amd_zen4_decode() {
+        let (speed, gear) = amd_speed(raphael_umc(0x200), true);
+        assert_eq!(speed, Some(6000.0));
+        assert_eq!(gear, "");
+        let t = amd_channel(raphael_umc, true, speed.map(|s| 2000.0 / s));
+        assert_eq!(t.short(), "30-40-40-96");
+        assert_eq!(t.rcd_wr, None); // write RCD 40 = read RCD
+        // the BIOS keeps the JEDEC tRC in ns (48.666 ns → 146 at 6000), not EXPO's 136
+        assert_eq!(t.rc, 146);
+        assert_eq!(t.cwl, Some(28));
+        assert_eq!(t.wr, Some(90));
+        // DDR5 JEDEC at tCK 0.333 ns: tWTR_S 2.5 ns → 8, tWTR_L 10 ns → 30, tRTP 7.5 ns → 23, tRRD_L 5 ns → 15
+        assert_eq!((t.wtr_s, t.wtr_l), (Some(8), Some(30)));
+        assert_eq!(t.rtp, Some(23));
+        assert_eq!((t.rrd_s, t.rrd_l), (Some(8), Some(15)));
+        assert_eq!(t.faw, Some(32));
+        assert_eq!(t.rfc, Some(884));
+        assert_eq!(t.rfc_ns, Some(294.7));
+    }
+
+    #[test]
+    fn amd_zen3_layout_unchanged() {
+        // DDR4-3600 16-19-19-39: MEMCLK ratio 54 (× 66.7 = 3600 MT/s), GDM on, 1T; tWTR 4/12 in 0x218, tWR 24 in 0x21C
+        let regs = |o: u64| match o {
+            0x200 => 0x0000_0800 | 54,
+            0x204 => 0x1313_2710,
+            0x208 => 0x0013_003A,
+            0x214 => 0x0000_0010,
+            0x218 => 0x000C_0400,
+            0x21C => 0x0000_0018,
+            _ => 0,
+        };
+        assert_eq!(amd_speed(regs(0x200), false), (Some(3600.0), "GDM 开 · 1T".to_string()));
+        let t = amd_channel(regs, false, None);
+        assert_eq!(t.short(), "16-19-19-39");
+        assert_eq!(t.rc, 58);
+        assert_eq!(t.cwl, Some(16));
+        assert_eq!((t.wtr_s, t.wtr_l), (Some(4), Some(12)));
+        assert_eq!(t.wr, Some(24));
+        assert_eq!(t.rfc, None);
     }
 
     #[test]

@@ -89,6 +89,19 @@ const NUVOTON_FANS: [(&str, u16); 7] = [
 ];
 /// (label, low byte register << 8 | high byte register)
 const ITE_FANS: [(&str, u16); 6] = [("FAN1", 0x0D18), ("FAN2", 0x0E19), ("FAN3", 0x0F1A), ("FAN4", 0x8081), ("FAN5", 0x8283), ("FAN6", 0x4C4D)];
+/// IT8625E / IT8665E keep fan 6 in 0x93/0x94 (LibreHardwareMonitor `FAN_TACHOMETER_REG_ALT`, Linux
+/// it87 `IT87_REG_FAN_8665`). Their 0x4C/0x4D are something else: on a BIOSTAR X870E VALKYRIE
+/// (IT8625E) they read 0x405F, which would be a bogus 40 RPM.
+const ITE_FAN6_ALT: u16 = 0x9394;
+
+/// The tachometer registers of the first `n` fans of an ITE chip.
+fn ite_fans(chip: &str, n: usize) -> Vec<(&'static str, u16)> {
+    let mut v = ITE_FANS[..n].to_vec();
+    if matches!(chip, "IT8625E" | "IT8665E") && n >= 6 {
+        v[5].1 = ITE_FAN6_ALT;
+    }
+    v
+}
 
 /// RPM from an ITE 16-bit tachometer count.
 fn ite_rpm(count: u32) -> u32 {
@@ -261,7 +274,7 @@ impl SuperIo {
                 }
                 let fans = match kind {
                     Kind::Nuvoton => NUVOTON_FANS[..n].to_vec(),
-                    Kind::Ite => ITE_FANS[..n].to_vec(),
+                    Kind::Ite => ite_fans(name, n),
                 };
                 drop(_l);
                 return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans });
@@ -322,7 +335,7 @@ pub fn dump() -> String {
                     if let Some((kind, _, _, base)) = p.found {
                         let regs: Vec<u16> = match kind {
                             Kind::Nuvoton => (0x40..0x50u16).chain(0x4C0..0x4D0).chain([0x804F]).collect(),
-                            Kind::Ite => (0x00..0x20u16).chain(0x4C..0x50).chain(0x58..0x5C).chain(0x80..0x84).collect(),
+                            Kind::Ite => (0x00..0x20u16).chain(0x4C..0x50).chain(0x58..0x5C).chain(0x80..0x84).chain(0x93..0x95).collect(),
                         };
                         let line: Vec<String> = regs.iter().map(|g| format!("{g:03X}={}", io.hwm(kind, base, *g).map(|v| format!("{v:02X}")).unwrap_or("--".into()))).collect();
                         if kind == Kind::Nuvoton {
@@ -361,6 +374,14 @@ mod tests {
         assert_eq!(nuvoton_chip(0xB473), None); // NCT6775F: older monitor layout
         assert_eq!(nuvoton_chip(0xD440), None); // NCT6686D: different monitor, not ours
         assert_eq!(ite_chip(0x8689).map(|c| c.1), Some(6));
+        // fan 6 lives elsewhere on IT8625E / IT8665E; other six-fan chips keep 0x4C/0x4D
+        assert_eq!(ite_fans("IT8625E", 6)[5], ("FAN6", 0x9394));
+        assert_eq!(ite_fans("IT8665E", 6)[5].1, 0x9394);
+        assert_eq!(ite_fans("IT8689E", 6)[5].1, 0x4C4D);
+        assert_eq!(ite_fans("IT8628E", 5).len(), 5);
+        assert_eq!(ite_fans("IT8625E", 6)[..5], ITE_FANS[..5]);
+        // the old IT8625E reading: 0x4C/0x4D = 5F/40 → count 0x405F → a bogus 40 RPM
+        assert_eq!(ite_rpm(0x405F), 40);
         assert_eq!(ite_rpm(0xFFFF), 0);
         assert_eq!(ite_rpm(675), 1000);
         assert_eq!(fan_label("AUXFAN2"), "辅助风扇 2（AUXFAN2）");

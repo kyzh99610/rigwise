@@ -585,7 +585,8 @@ async function installWinUpdates() {
   const list = S.drv.system_updates.filter((u) => S.wuSel.has(u.id));
   if (!list.length) return toast("请先勾选要安装的更新");
   if (!S.sys?.is_admin) return askAdmin("安装 Windows 更新");
-  const total = list.reduce((a, b) => a + b.size, 0);
+  // size 0 = Windows downloads only what this PC needs and can't say how much up front
+  const total = list.every((u) => u.size > 0) ? list.reduce((a, b) => a + b.size, 0) : 0;
   const r = await modal({
     title: "安装 Windows 更新",
     body: `将依次安装 ${list.length} 个更新${total ? `（最多下载 ${fmtSize(total)}）` : ""}：\n· ${list.map((u) => u.title).join("\n· ")}\n\n全部由 Windows 更新从微软服务器下载并核对签名。${S.settings?.restore_point ? "安装前会先创建系统还原点。" : ""}`,
@@ -1145,7 +1146,7 @@ function pageWinUpdate() {
         .map((u) => `<tr><td class="chk"><input type="checkbox" data-sel="wu" data-id="${esc(u.id)}" ${S.wuSel.has(u.id) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
           <td><div class="name">${esc(u.title)}</div><div class="meta">${esc(u.kb)}${u.category ? ` · ${esc(u.category)}` : ""}
             ${u.optional ? ' <span class="tag">可选</span>' : ""}${u.big ? ' <span class="tag warn">功能更新（大版本）</span>' : ""}${u.severity ? ` <span class="tag bad">${esc(u.severity)}</span>` : ""}</div></td>
-          <td>${esc(u.size_text)}</td><td>${statusHtml(S.wuStatus[u.id], true)}</td></tr>`)
+          <td${u.size ? "" : ' title="Windows 只下载这台电脑需要的部分，事先报不出准确大小"'}>${esc(u.size_text)}</td><td>${statusHtml(S.wuStatus[u.id], true)}</td></tr>`)
         .join("")}</table></div>`;
   }
 

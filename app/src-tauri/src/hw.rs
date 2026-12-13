@@ -566,6 +566,7 @@ fn memory(sm: &[Sm]) -> Memory {
         let cap = a.dw(0x07).unwrap_or(0);
         m.max_capacity += if cap == 0x8000_0000 { a.qw(0x0F).unwrap_or(0) } else { cap as u64 * 1024 };
     }
+    let mut banks = vec![];
     for d in sm.iter().filter(|s| s.ty == 17) {
         let raw = d.w(0x0C).unwrap_or(0);
         if raw == 0 || raw == 0xFFFF {
@@ -582,9 +583,9 @@ fn memory(sm: &[Sm]) -> Memory {
         let speed = if sp == 0xFFFF { d.dw(0x54).unwrap_or(0) } else { sp as u32 };
         let cs = d.w(0x20).unwrap_or(0);
         let configured = if cs == 0xFFFF { d.dw(0x58).unwrap_or(0) } else { cs as u32 };
-        let slot = d.st(0x10);
+        banks.push(d.st(0x11));
         m.modules.push(Module {
-            slot,
+            slot: d.st(0x10),
             size,
             kind: mem_kind(d.b(0x12).unwrap_or(0)).into(),
             form: match d.b(0x0E).unwrap_or(0) {
@@ -603,7 +604,9 @@ fn memory(sm: &[Sm]) -> Memory {
             ..Default::default()
         });
     }
-    for x in m.modules.iter_mut() {
+    let names = slot_names(&m.modules.iter().map(|x| x.slot.clone()).zip(banks).collect::<Vec<_>>());
+    for (x, name) in m.modules.iter_mut().zip(names) {
+        x.slot = name;
         if let Some((s, cl)) = crate::tips::decode_part(&x.part) {
             x.rated_speed = s;
             x.rated_cl = cl;
@@ -611,6 +614,26 @@ fn memory(sm: &[Sm]) -> Memory {
     }
     m.channels = channel_text(m.modules.len(), None);
     m
+}
+
+/// SMBIOS slot names (device locator, bank locator), made unique: some boards call every slot
+/// "DIMM 1" and keep the channel only in the bank locator (BIOSTAR X870E VALKYRIE: "P0 CHANNEL A" /
+/// "P0 CHANNEL B"). Names that are already unique stay as the firmware wrote them.
+fn slot_names(raw: &[(String, String)]) -> Vec<String> {
+    raw.iter()
+        .map(|(slot, bank)| {
+            let bank = bank.trim();
+            if bank.is_empty() || raw.iter().filter(|(s, _)| s == slot).count() < 2 {
+                return slot.clone();
+            }
+            let up = bank.to_uppercase();
+            let channel = up.rfind("CHANNEL").map(|i| up[i + 7..].trim().to_string()).filter(|c| !c.is_empty() && c.len() <= 2);
+            match channel {
+                Some(c) => format!("通道 {c} · {slot}"),
+                None => format!("{bank} · {slot}"),
+            }
+        })
+        .collect()
 }
 
 /// "2 条（双通道）": the channel count comes from the memory controller (PawnIO live timings);
@@ -889,14 +912,14 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         line(&format!("SPD {}", x.slot), &v.join("；"));
     }
     if let Some(t) = &h.ring0.timings {
-        let speed = t.speed.map(|s| format!("{s:.0} MT/s ")).unwrap_or_default();
+        // "6000 MT/s Gear 2 " (AMD DDR5 has no gear text)
+        let head: String = [t.speed.map(|s| format!("{s:.0} MT/s")), Some(t.gear.clone())].into_iter().flatten().filter(|s| !s.is_empty()).map(|s| s + " ").collect();
         for c in t.channels.iter().take(if t.uniform { 1 } else { usize::MAX }) {
             let x = &c.t;
             line(
                 if t.uniform { "实时时序" } else { &c.label },
                 &format!(
-                    "{speed}{} {}，tRC {}{}{}{}",
-                    t.gear,
+                    "{head}{}，tRC {}{}{}{}",
                     x.short(),
                     x.rc,
                     x.rfc.map(|v| format!("，tRFC {v}")).unwrap_or_default(),
@@ -982,6 +1005,19 @@ mod tests {
         assert_eq!(mem_maker("029E0000"), "Corsair 海盗船");
         assert_eq!(mem_maker("Kingston"), "Kingston");
         assert_eq!(real("To Be Filled By O.E.M.".into()), "");
+    }
+
+    #[test]
+    fn duplicate_slot_names() {
+        let p = |v: &[(&str, &str)]| slot_names(&v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>());
+        // BIOSTAR X870E VALKYRIE: both modules are "DIMM 1"
+        assert_eq!(p(&[("DIMM 1", "P0 CHANNEL A"), ("DIMM 1", "P0 CHANNEL B")]), ["通道 A · DIMM 1", "通道 B · DIMM 1"]);
+        // already unique: keep the firmware's names
+        assert_eq!(p(&[("Controller0-ChannelA-DIMM1", "BANK 0"), ("Controller1-ChannelA-DIMM1", "BANK 0")]), ["Controller0-ChannelA-DIMM1", "Controller1-ChannelA-DIMM1"]);
+        // duplicate without a channel in the bank locator: put the bank locator in front
+        assert_eq!(p(&[("DIMM0", "BANK 0"), ("DIMM0", "BANK 2")]), ["BANK 0 · DIMM0", "BANK 2 · DIMM0"]);
+        // nothing to tell them apart: unchanged
+        assert_eq!(p(&[("DIMM 1", ""), ("DIMM 1", "")]), ["DIMM 1", "DIMM 1"]);
     }
 
     #[test]
