@@ -947,5 +947,6 @@ mod tests {
     fn live_ring0() {
         println!("{:?}", super::status());
         println!("{}", super::diagnostics());
+        super::clean_exit(); // don't leave a ring0-active marker for the crash guard
     }
 }
