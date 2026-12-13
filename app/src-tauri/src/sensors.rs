@@ -819,7 +819,7 @@ impl Sampler {
             }
             let g = tr!("主板 · 风扇（{chip}）", chip = f.chip);
             for x in self.r0.last_fans.clone() {
-                self.push(&mut r, &format!("fan_{}", x.label), &g, &x.label, "RPM", x.rpm as f64, "");
+                self.push(&mut r, &format!("fan_{}", x.id), &g, &x.label, "RPM", x.rpm as f64, "");
             }
         }
         if let Some(d) = &self.r0.dimms {
