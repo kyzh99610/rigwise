@@ -23,10 +23,14 @@ type WinUpdate = { id: string; title: string; kb: string; size: number; size_tex
 type GpuStatus = { name: string; vendor: string; installed: string; latest: string; update_available: boolean; download_url: string; details_url: string; release_date: string; driver_name: string; note: string };
 type Device = { name: string; provider: string; version: string; date: string; years: number; inbox: boolean; vendor: string; ids: string };
 type DeviceGroup = { key: string; name: string; hint: string; devices: Device[]; updates: number };
-type VendorLink = { label: string; reason: string; url: string };
+type VendorLink = { label: string; reason: string; url: string; search: string };
+type DeviceGuide = {
+  level: "warn" | "tip" | "info" | "ok"; key: string; kind: string; title: string; bus: string; devices: string[]; driver: string;
+  generic: boolean; advice: string; pick: string; compare: string; url: string; url_label: string; search: string;
+};
 type DriverScan = {
   wu_drivers: DriverUpdate[]; wu_error: string; system_updates: WinUpdate[]; pending_restart: string[]; gpus: GpuStatus[]; problem_devices: Problem[];
-  groups: DeviceGroup[]; vendor_links: VendorLink[]; board: string;
+  groups: DeviceGroup[]; guides: DeviceGuide[]; vendor_links: VendorLink[]; board: string;
 };
 type InstallOutcome = { confirm: string | null; restore_point: string; results: ItemResult[] };
 type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string };
@@ -1084,6 +1088,37 @@ function installedTable() {
     .join("")}</table>${rows.length ? "" : `<div class="empty">${esc(t("没有匹配的软件"))}</div>`}</div>`;
 }
 
+function guidesHtml(list: DeviceGuide[]): string {
+  const label: Record<DeviceGuide["level"], [string, string]> = {
+    warn: ["bad", t("建议尽快处理")],
+    tip: ["warn", t("建议处理")],
+    info: ["", t("需要时再更新")],
+    ok: ["ok", t("已就绪")],
+  };
+  const sep = t("、"); // list separator
+  const names = (d: string[]) => (d.length > 6 ? t("{list} 等 {n} 个", { list: d.slice(0, 6).join(sep), n: d.length }) : d.join(sep));
+  return `<h2>${esc(t("按设备的建议"))}</h2><p class="muted small">${esc(t("认出了这些设备：每个该不该更新、去哪下载、下载哪一项，都写在下面。"))}</p>
+    <div class="guides">${list
+      .map((g) => {
+        const [cls, text] = label[g.level];
+        const steps = [
+          g.pick ? t("下载哪一项：{pick}", { pick: g.pick }) : "",
+          g.compare,
+          g.search ? t("在官网的搜索框里输入 {model}，找到你的型号再下载", { model: g.search }) : "",
+        ].filter(Boolean);
+        return `<div class="guide ${g.level}">
+          <div class="g-head"><span class="status ${cls}">${esc(text)}</span><b>${esc(g.title)}</b><span class="muted">${esc([g.kind, g.bus].filter(Boolean).join(" · "))}</span></div>
+          <div class="meta">${esc(names(g.devices))}</div>
+          ${g.driver ? `<div class="meta">${esc(t("现在：{driver}", { driver: g.driver }))}${g.generic ? ` <span class="tag warn">${esc(t("Windows 通用驱动"))}</span>` : ""}</div>` : ""}
+          <p>${esc(g.advice)}</p>
+          ${steps.length ? `<ul class="g-steps">${steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+          ${g.url || g.search ? `<div class="g-actions">${g.url ? `<button class="btn sm" data-act="url" data-url="${esc(g.url)}">${esc(g.url_label || t("打开官网"))}</button>` : ""}
+            ${g.search ? `<button class="btn sm" data-act="copy" data-text="${esc(g.search)}">${esc(t("复制型号"))}</button>` : ""}</div>` : ""}
+        </div>`;
+      })
+      .join("")}</div>`;
+}
+
 function pageDrivers() {
   const d = S.drv;
   const busy = !!S.busy;
@@ -1128,10 +1163,12 @@ function pageDrivers() {
       <div class="tbl"><table><tr><th>${esc(t("设备"))}</th><th>${esc(t("问题"))}</th><th>${esc(t("硬件 ID"))}</th></tr>${d.problem_devices
       .map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(t("{meaning}（代码 {code}）", { meaning: p.meaning, code: p.code }))}</td><td class="mono">${esc(p.hardware_id)}</td></tr>`)
       .join("")}</table></div>`;
+  if (d.guides.length) h += guidesHtml(d.guides);
   if (d.vendor_links.length)
     h += `<h2>${esc(t("获取厂商最新版"))}</h2><p class="muted small">${esc(t("Windows 更新里的驱动经过微软认证，但不一定是最新版。想要最新版，可以用下面这些官方渠道（在浏览器里打开）。"))}</p>
       <div class="links">${d.vendor_links
         .map((v) => `<div class="link-card"><div class="grow"><b>${esc(v.label)}</b><div class="meta">${esc(v.reason)}</div></div>
+          ${v.search ? `<button class="btn sm" data-act="copy" data-text="${esc(v.search)}" title="${esc(t("在官网搜索框里粘贴这个型号"))}">${esc(t("复制型号"))}</button>` : ""}
           ${v.url ? `<button class="btn sm" data-act="url" data-url="${esc(v.url)}">${esc(t("打开官网"))}</button>` : ""}</div>`)
         .join("")}</div>`;
   h += `<h2>${esc(t("设备驱动一览"))}</h2><p class="muted small">${esc(t("按类别列出这台电脑的硬件和正在用的驱动。“微软自带”表示由 Windows 自己维护，一般不需要单独更新。"))}</p>`;
@@ -1725,6 +1762,12 @@ document.addEventListener("click", async (ev) => {
       break;
     case "url":
       try { await openUrl(el.dataset.url ?? ""); } catch (e) { toast(errText(e), "bad"); }
+      break;
+    case "copy":
+      try {
+        await navigator.clipboard.writeText(el.dataset.text ?? "");
+        toast(t("已复制：{text}", { text: el.dataset.text ?? "" }), "ok");
+      } catch (e) { toast(errText(e), "bad"); }
       break;
     case "theme":
       theme = (el.dataset.id ?? "system") as Theme;

@@ -34,6 +34,7 @@ mod spd;
 mod memtiming;
 mod superio;
 mod smu;
+mod guide;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
@@ -1186,7 +1187,16 @@ mod live {
             println!("  GROUP {} ({} devices, {} updates)", g.name, g.devices.len(), g.updates);
             for d in &g.devices { println!("     - {} | {} | {} | {} | {}y inbox={}", d.name, d.provider, d.version, d.date, d.years, d.inbox); }
         }
-        for v in &r.vendor_links { println!("  LINK {} | {} | {}", v.label, v.url, v.reason); }
+        for v in &r.vendor_links { println!("  LINK {} | {} | {} | search={}", v.label, v.url, v.reason, v.search); }
+        println!("GUIDES_JSON {}", serde_json::to_string(&r.guides).unwrap_or_default());
+        for g in &r.guides {
+            println!("  GUIDE [{}] {} | {} | {} | {}", g.level, g.key, g.title, g.kind, g.bus);
+            println!("     devices: {}", g.devices.join(" / "));
+            println!("     driver: {} generic={}", g.driver, g.generic);
+            println!("     advice: {}", g.advice);
+            println!("     pick: {} | compare: {} | search: {}", g.pick, g.compare, g.search);
+            println!("     url: {} ({})", g.url, g.url_label);
+        }
     }
 
     #[test]

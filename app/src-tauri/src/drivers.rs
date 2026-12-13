@@ -71,6 +71,8 @@ pub struct VendorLink {
     pub label: String,
     pub reason: String,
     pub url: String,
+    /// model to type into the site's search box ("" = none)
+    pub search: String,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -83,6 +85,8 @@ pub struct DriverScan {
     pub gpus: Vec<GpuStatus>,
     pub problem_devices: Vec<ProblemDevice>,
     pub groups: Vec<DeviceGroup>,
+    /// per-device "where and what to download" for third-party drivers and apps
+    pub guides: Vec<crate::guide::DeviceGuide>,
     pub vendor_links: Vec<VendorLink>,
     pub board: String,
 }
@@ -206,7 +210,7 @@ pub fn usb_vendor(vid: &str) -> Option<&'static str> {
 }
 
 /// (VID, PID) from a PnP device id: "USB\VID_046D&PID_C52B\..." or Bluetooth "..._VID&0002046D_PID&B023".
-fn usb_ids(dev_id: &str) -> Option<(String, String)> {
+pub(crate) fn usb_ids(dev_id: &str) -> Option<(String, String)> {
     let u = dev_id.to_uppercase();
     let hex = |s: &str, n: usize| -> Option<String> {
         let h: String = s.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
@@ -233,12 +237,12 @@ const GENERIC: &[&str] = &[
     "standard ps/2", "hid-compliant mouse", "usb audio device", "usb 音频设备", "usb device", "usb 设备", // i18n-ignore
 ];
 
-fn is_generic(name: &str) -> bool {
+pub(crate) fn is_generic(name: &str) -> bool {
     let n = name.to_lowercase();
     GENERIC.iter().any(|g| n.contains(g))
 }
 
-fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<String>) {
+fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<String>, Vec<crate::guide::RawDevice>) {
     let rows = wmi_rows(
         w,
         "SELECT DeviceClass, DeviceName, FriendlyName, DriverProviderName, DriverVersion, DriverDate, DeviceID FROM Win32_PnPSignedDriver",
@@ -249,6 +253,7 @@ fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<Stri
         .collect();
     let mut pci = Vec::new();
     let mut usb = Vec::new();
+    let mut raw = Vec::new();
     for r in &rows {
         let friendly = var_str(r.get("FriendlyName"));
         let dname = var_str(r.get("DeviceName"));
@@ -259,6 +264,21 @@ fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<Stri
         if name.is_empty() {
             continue;
         }
+        let inbox = is_inbox(&provider);
+        let mut date = wmi_date(&var_str(r.get("DriverDate")));
+        // Intel marks INF-only chipset drivers 1968-07-18 on purpose; inbox drivers carry 2006-06-21
+        if date.as_str() < "2000" {
+            date.clear();
+        }
+        raw.push(crate::guide::RawDevice {
+            name: name.clone(),
+            class: class.to_uppercase(),
+            dev_id: dev_id.clone(),
+            provider: provider.clone(),
+            version: var_str(r.get("DriverVersion")),
+            date: date.clone(),
+            inbox,
+        });
         if dev_id.starts_with("PCI\\") {
             if let Some(v) = dev_id.split(['\\', '&']).find_map(|p| p.strip_prefix("VEN_")) {
                 pci.push(v.chars().take(4).collect::<String>());
@@ -269,8 +289,6 @@ fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<Stri
             usb.push(v.clone());
         }
         let Some(cat) = category(&class, &name) else { continue };
-        // provider names as Windows shows them, in English or the display language
-        let inbox = provider.starts_with("Microsoft") || provider.starts_with("(Standard") || provider.starts_with("微软") || provider.starts_with("(标准"); // i18n-ignore
         if cat == "chipset" && inbox {
             continue;
         }
@@ -298,11 +316,6 @@ fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<Stri
         }
         let vendor = ids.as_ref().and_then(|(v, _)| usb_vendor(v)).map(crate::i18n::t).unwrap_or_default();
         let id_text = ids.as_ref().map(|(v, p)| if p.is_empty() { v.clone() } else { format!("{v}:{p}") }).unwrap_or_default();
-        let mut date = wmi_date(&var_str(r.get("DriverDate")));
-        // Intel marks INF-only chipset drivers 1968-07-18 on purpose; inbox drivers carry 2006-06-21
-        if date.as_str() < "2000" {
-            date.clear();
-        }
         let dev = Device {
             years: if inbox { 0 } else { years_since(&date) },
             name,
@@ -357,50 +370,62 @@ fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<Stri
     pci.dedup();
     usb.sort();
     usb.dedup();
-    (groups, pci, usb)
+    (groups, pci, usb, raw)
+}
+
+/// The driver comes with Windows. Provider names as Windows shows them, in English or the display language.
+fn is_inbox(provider: &str) -> bool {
+    provider.starts_with("Microsoft") || provider.starts_with("(Standard") || provider.starts_with("微软") || provider.starts_with("(标准") // i18n-ignore
+}
+
+/// The board or PC maker's driver download site: (label, url, brand PC = search by system model).
+fn board_link(board_maker: &str, model_maker: &str) -> Option<(String, &'static str, bool)> {
+    let b = format!("{board_maker} {model_maker}").to_lowercase();
+    if b.contains("asus") {
+        Some((tr!("华硕官网驱动下载（或用 ASUS DriverHub）"), "https://www.asus.com.cn/support/download-center/", false))
+    } else if b.contains("micro-star") || b.contains("msi") {
+        Some((tr!("微星官网驱动下载（或用 MSI Center）"), "https://www.msi.cn/support/download", false))
+    } else if b.contains("gigabyte") {
+        Some((tr!("技嘉官网驱动下载"), "https://www.gigabyte.cn/Support", false))
+    } else if b.contains("asrock") {
+        Some((tr!("华擎官网驱动下载"), "https://www.asrock.com/support/index.asp", false))
+    } else if b.contains("biostar") {
+        Some((tr!("映泰官网驱动下载"), "https://www.biostar.com.tw/app/en/support/download.php", false))
+    } else if b.contains("dell") {
+        Some((tr!("Dell 官网驱动（或用 SupportAssist）"), "https://www.dell.com/support/home/", true))
+    } else if b.contains("lenovo") {
+        Some((tr!("联想官网驱动（或用 Lenovo Vantage）"), "https://pcsupport.lenovo.com/", true))
+    } else if b.contains("hp") || b.contains("hewlett") {
+        Some((tr!("惠普官网驱动（或用 HP Support Assistant）"), "https://support.hp.com/cn-zh/drivers", true))
+    } else {
+        None
+    }
 }
 
 /// Official vendor tools / support pages for the newest drivers that Windows Update may not carry yet.
-fn vendor_links(board_maker: &str, model_maker: &str, pci: &[String], usb: &[String]) -> Vec<VendorLink> {
+/// `covered` = keys of the device guides; their generic links are left out.
+fn vendor_links(board: Option<(String, &str, String)>, pci: &[String], usb: &[String], covered: &[String]) -> Vec<VendorLink> {
     let mut v = Vec::new();
-    let b = format!("{board_maker} {model_maker}").to_lowercase();
-    let board: Option<(String, &str)> = if b.contains("asus") {
-        Some((tr!("华硕官网驱动下载（或用 ASUS DriverHub）"), "https://www.asus.com.cn/support/download-center/"))
-    } else if b.contains("micro-star") || b.contains("msi") {
-        Some((tr!("微星官网驱动下载（或用 MSI Center）"), "https://www.msi.cn/support/download"))
-    } else if b.contains("gigabyte") {
-        Some((tr!("技嘉官网驱动下载"), "https://www.gigabyte.cn/Support"))
-    } else if b.contains("asrock") {
-        Some((tr!("华擎官网驱动下载"), "https://www.asrock.com/support/index.asp"))
-    } else if b.contains("biostar") {
-        Some((tr!("映泰官网驱动下载"), "https://www.biostar.com.tw/app/en/support/download.php"))
-    } else if b.contains("dell") {
-        Some((tr!("Dell 官网驱动（或用 SupportAssist）"), "https://www.dell.com/support/home/"))
-    } else if b.contains("lenovo") {
-        Some((tr!("联想官网驱动（或用 Lenovo Vantage）"), "https://pcsupport.lenovo.com/"))
-    } else if b.contains("hp") || b.contains("hewlett") {
-        Some((tr!("惠普官网驱动（或用 HP Support Assistant）"), "https://support.hp.com/cn-zh/drivers"))
-    } else {
-        None
-    };
-    if let Some((label, url)) = board {
+    if let Some((label, url, model)) = board {
         v.push(VendorLink {
             label,
             reason: tr!("芯片组、声卡、有线/无线网卡、蓝牙、ME、BIOS 的最新版通常先出现在主板/整机厂商官网"),
             url: url.into(),
+            search: model,
         });
     }
-    let link = |label: String, reason: String, url: &str| VendorLink { label, reason, url: url.into() };
+    let covers = |k: &str| covered.iter().any(|c| c == k || c.starts_with(&format!("{k}:")));
+    let link = |label: String, reason: String, url: &str| VendorLink { label, reason, url: url.into(), search: String::new() };
     if pci.iter().any(|x| x == "8086") {
         v.push(link(tr!("Intel 驱动与支持助理"), tr!("检测到 Intel 硬件（芯片组 / 核显 / 无线网卡 / 蓝牙 / 管理引擎），Intel 官方工具能找到最新版"), "https://www.intel.cn/content/www/cn/zh/support/detect.html"));
     }
-    if pci.iter().any(|x| x == "1022") {
+    if pci.iter().any(|x| x == "1022") && !covers("amd-chipset") {
         v.push(link(tr!("AMD 芯片组驱动"), tr!("检测到 AMD 平台，芯片组驱动在 AMD 官网"), "https://www.amd.com/zh-cn/support/download/drivers.html"));
     }
-    if pci.iter().any(|x| x == "10EC") || usb.iter().any(|x| x == "0BDA") {
+    if (pci.iter().any(|x| x == "10EC") || usb.iter().any(|x| x == "0BDA")) && !covers("realtek") {
         v.push(link(tr!("Realtek 官方下载"), tr!("检测到 Realtek 网卡/声卡/USB 芯片。声卡建议优先用主板官网的版本"), "https://www.realtek.com/Download/Overview?menu_id=297"));
     }
-    let has_usb = |id: &str| usb.iter().any(|x| x.eq_ignore_ascii_case(id));
+    let has_usb = |id: &str| usb.iter().any(|x| x.eq_ignore_ascii_case(id)) && !covers(&format!("usb:{id}"));
     if has_usb("046D") {
         v.push(link(tr!("罗技 G HUB / Logi Options+"), tr!("检测到罗技外设：按键、DPI、灯光和固件更新用罗技官方软件"), "https://support.logi.com/"));
     }
@@ -536,27 +561,49 @@ fn other_gpu_status(g: &Gpu) -> GpuStatus {
 pub fn scan(s: &Settings) -> DriverScan {
     let mut out = DriverScan::default();
     let (mut pci, mut usb) = (Vec::new(), Vec::new());
-    let (mut board_maker, mut model_maker) = (String::new(), String::new());
+    let (mut board_maker, mut model_maker, mut board_product, mut system_model, mut cpu) = Default::default();
+    let mut raw = Vec::new();
+    let mut build = String::new();
     if let Ok(w) = system::wmi() {
         let gpus = system::gpus(&w);
-        let build = system::os_build();
+        build = system::os_build();
         for g in &gpus {
             out.gpus.push(if g.vendor == "nvidia" { nvidia_status(g, &build, s.nvidia_studio) } else { other_gpu_status(g) });
         }
         out.problem_devices = system::problem_devices(&w);
-        let (groups, p, u) = inventory(&w);
+        let (groups, p, u, r) = inventory(&w);
         out.groups = groups;
         pci = p;
         usb = u;
+        raw = r;
         if let Some(r) = wmi_rows(&w, "SELECT Manufacturer, Product FROM Win32_BaseBoard").into_iter().next() {
             board_maker = var_str(r.get("Manufacturer"));
-            out.board = format!("{} {}", board_maker, var_str(r.get("Product"))).trim().to_string();
+            board_product = var_str(r.get("Product"));
+            out.board = format!("{} {}", board_maker, board_product).trim().to_string();
         }
-        if let Some(r) = wmi_rows(&w, "SELECT Manufacturer FROM Win32_ComputerSystem").into_iter().next() {
+        if let Some(r) = wmi_rows(&w, "SELECT Manufacturer, Model FROM Win32_ComputerSystem").into_iter().next() {
             model_maker = var_str(r.get("Manufacturer"));
+            system_model = var_str(r.get("Model"));
+        }
+        if let Some(r) = wmi_rows(&w, "SELECT Name FROM Win32_Processor").into_iter().next() {
+            cpu = var_str(r.get("Name")).trim().to_string();
         }
     }
-    out.vendor_links = vendor_links(&board_maker, &model_maker, &pci, &usb);
+    let board = board_link(&board_maker, &model_maker).map(|(label, url, brand_pc)| {
+        let model = if brand_pc { system_model.clone() } else { board_product.clone() };
+        (label, url, model)
+    });
+    let apps = crate::apps::installed_apps();
+    out.guides = crate::guide::build(&crate::guide::Ctx {
+        devs: &raw,
+        apps: &apps,
+        board: board.clone().map(|(label, url, model)| crate::guide::Board { label, url: url.into(), model }),
+        board_product,
+        cpu,
+        win11: build.parse::<u32>().map(|b| b >= 22000).unwrap_or(true),
+    });
+    let covered: Vec<String> = out.guides.iter().map(|g| g.key.clone()).collect();
+    out.vendor_links = vendor_links(board, &pci, &usb, &covered);
     out.pending_restart = wu::pending_restart();
     for t in crate::wufix::pending_restart_titles() {
         if !out.pending_restart.contains(&t) {
