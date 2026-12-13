@@ -241,6 +241,7 @@ struct Ring0Mon {
     state: String,
     why: String,
     last_fans: Vec<superio::Fan>,
+    last_board_temps: Vec<(&'static str, f64)>,
     last_dimms: Vec<(String, f64)>,
     fan_err: String,
     dimm_err: String,
@@ -556,8 +557,14 @@ impl Sampler {
             }
             let tcc = self.r0.tcc;
             let tj = c.tjmax.map(|t| tj_note(t, tcc)).unwrap_or_default();
+            // AMD without a Tctl offset: package temperature and Tctl are the same number, show it once
+            let same = c.tctl.is_some() && c.tctl == c.package_temp;
             if let Some(t) = c.package_temp {
-                self.push(&mut r, "cpu_temp", g, "CPU 封装温度", "°C", t, &tj);
+                if same {
+                    self.push(&mut r, "cpu_temp", g, "CPU 温度 (Tctl)", "°C", t, "AMD 的控制温度，风扇曲线按它走");
+                } else {
+                    self.push(&mut r, "cpu_temp", g, "CPU 封装温度", "°C", t, &tj);
+                }
                 if let Ok(mut l) = LAST_TEMP.lock() {
                     *l = Some((t, Instant::now()));
                 }
@@ -577,11 +584,17 @@ impl Sampler {
                     self.push(&mut r, "cpu_t_avg", g, "核心温度（平均）", "°C", v.iter().sum::<f64>() / v.len() as f64, "");
                 }
             }
-            if let Some(t) = c.tctl {
+            if let Some(t) = c.tctl.filter(|_| !same) {
                 self.push(&mut r, "cpu_tctl", g, "CPU 温度 (Tctl)", "°C", t, "AMD 的控制温度，风扇曲线按它走");
             }
+            let single = self.r0.cpu.as_ref().is_some_and(|m| m.single_die());
             for (i, t) in c.ccds.iter().enumerate() {
-                self.push(&mut r, &format!("cpu_ccd{i}"), g, &format!("CCD {} 温度", i + 1), "°C", *t, "");
+                if single {
+                    // an APU has no chiplets: this register is the core complex
+                    self.push(&mut r, &format!("cpu_ccd{i}"), g, "核心区温度", "°C", *t, "这颗处理器是单芯片设计，没有独立的 CCD，这是 CPU 核心区域的温度");
+                } else {
+                    self.push(&mut r, &format!("cpu_ccd{i}"), g, &format!("CCD {} 温度", i + 1), "°C", *t, "");
+                }
             }
             if let Some(w) = c.package_power {
                 let note = self.r0.pl_note.clone();
@@ -849,10 +862,16 @@ impl Sampler {
         if let Some(f) = &self.r0.fans {
             if self.tick % 2 == 1 || self.r0.last_fans.is_empty() {
                 self.r0.last_fans = f.fans();
+                self.r0.last_board_temps = f.temps();
             }
-            let g = format!("主板 · 风扇（{}）", f.chip);
+            let chip = f.chip.clone();
+            let g = format!("主板 · 风扇（{chip}）");
             for x in self.r0.last_fans.clone() {
                 self.push(&mut r, &format!("fan_{}", x.label), &g, &x.label, "RPM", x.rpm as f64, "");
+            }
+            let g = format!("主板 · 温度（{chip}）");
+            for (i, (label, t)) in self.r0.last_board_temps.clone().into_iter().enumerate() {
+                self.push(&mut r, &format!("board_t{i}"), &g, label, "°C", t, "主板传感器芯片测得的温度");
             }
         }
         if let Some(d) = &self.r0.dimms {
