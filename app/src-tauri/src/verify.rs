@@ -10,11 +10,11 @@ use std::time::Duration;
 use crate::util;
 
 pub fn sha256_file(p: &Path) -> Result<String, String> {
-    let mut f = File::open(p).map_err(|e| format!("打不开安装包：{e}"))?;
+    let mut f = File::open(p).map_err(|e| tr!("打不开安装包：{e}", e))?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
-        let n = f.read(&mut buf).map_err(|e| format!("读取安装包失败：{e}"))?;
+        let n = f.read(&mut buf).map_err(|e| tr!("读取安装包失败：{e}", e))?;
         if n == 0 {
             break;
         }
@@ -111,7 +111,7 @@ fn mpcmdrun() -> Option<PathBuf> {
 /// Scan one file with Microsoft Defender. A detected threat is quarantined by Defender.
 pub fn defender_scan(p: &Path) -> ScanInfo {
     let Some(exe) = mpcmdrun() else {
-        return ScanInfo { state: ScanState::Unavailable, detail: "这台电脑上没有 Microsoft Defender".into() };
+        return ScanInfo { state: ScanState::Unavailable, detail: tr!("这台电脑上没有 Microsoft Defender") };
     };
     let path = p.to_string_lossy().to_string();
     let o = match util::run(
@@ -123,34 +123,30 @@ pub fn defender_scan(p: &Path) -> ScanInfo {
         Err(e) => return ScanInfo { state: ScanState::Unavailable, detail: e },
     };
     match o.code {
-        Some(0) => ScanInfo { state: ScanState::Clean, detail: "Microsoft Defender 扫描：未发现威胁".into() },
+        Some(0) => ScanInfo { state: ScanState::Clean, detail: tr!("Microsoft Defender 扫描：未发现威胁") },
         Some(2) => {
             let threat = o
                 .stdout
                 .lines()
-                .find(|l| l.contains("Threat") || l.contains("威胁"))
-                .unwrap_or("发现威胁")
-                .trim()
-                .to_string();
-            ScanInfo { state: ScanState::Threat, detail: format!("Microsoft Defender 发现威胁：{threat}") }
+                .find(|l| l.contains("Threat") || l.contains("威胁")) // i18n-ignore: MpCmdRun output
+                .map(|l| l.trim().to_string())
+                .unwrap_or_else(|| tr!("发现威胁"));
+            ScanInfo { state: ScanState::Threat, detail: tr!("Microsoft Defender 发现威胁：{threat}", threat) }
         }
-        _ => ScanInfo {
-            state: ScanState::Unavailable,
-            detail: format!(
-                "Defender 没能扫描（代码 {}，可能装了别的杀毒软件，它会在运行时实时检查）",
-                o.code.map(|c| format!("0x{:08X}", c as u32)).unwrap_or_else(|| "?".into())
-            ),
-        },
+        _ => {
+            let code = o.code.map(|c| format!("0x{:08X}", c as u32)).unwrap_or_else(|| "?".into());
+            ScanInfo { state: ScanState::Unavailable, detail: tr!("Defender 没能扫描（代码 {code}，可能装了别的杀毒软件，它会在运行时实时检查）", code) }
+        }
     }
 }
 
 pub fn sha1_file(p: &Path) -> Result<String, String> {
     use sha1::Sha1;
-    let mut f = File::open(p).map_err(|e| format!("打不开文件：{e}"))?;
+    let mut f = File::open(p).map_err(|e| tr!("打不开文件：{e}", e))?;
     let mut h = Sha1::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
-        let n = f.read(&mut buf).map_err(|e| format!("读取文件失败：{e}"))?;
+        let n = f.read(&mut buf).map_err(|e| tr!("读取文件失败：{e}", e))?;
         if n == 0 {
             break;
         }
