@@ -33,6 +33,9 @@ pub struct Settings {
     pub ring0: bool,
     /// Closing the window hides it to the notification-area icon instead of quitting.
     pub close_to_tray: bool,
+    /// Check GitHub for new RigWise versions and download them in the background (installing
+    /// still needs a click), see updater.rs.
+    pub auto_update: bool,
     /// Display language: "system" follows Windows, otherwise a code from `i18n::LANGS`.
     /// Empty only before the first start (then the installer's choice may count, see `i18n::init`).
     pub language: String,
@@ -53,6 +56,7 @@ impl Default for Settings {
             ignored_registry: vec![],
             ring0: true,
             close_to_tray: false,
+            auto_update: true,
             language: String::new(),
         }
     }

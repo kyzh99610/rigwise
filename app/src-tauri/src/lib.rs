@@ -14,6 +14,7 @@ mod system;
 mod util;
 mod verify;
 mod trust;
+mod updater;
 mod repair;
 mod wu;
 mod wuerr;
@@ -108,6 +109,30 @@ fn relaunch_admin(app: AppHandle) -> Result<(), String> {
         app.exit(0);
     }
     Ok(())
+}
+
+// ------------------------------------------------------------------ RigWise's own updates
+
+#[tauri::command]
+fn update_status() -> updater::Status {
+    updater::status()
+}
+
+#[tauri::command]
+async fn update_check(app: AppHandle) -> Result<updater::Status, String> {
+    blocking(move || {
+        updater::check(Some(&app));
+        updater::status()
+    })
+    .await
+}
+
+#[tauri::command]
+async fn update_install(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(cur) = state.busy.lock().ok().and_then(|b| b.clone()) {
+        return Err(tr!("正在{cur}，请等它完成再操作", cur));
+    }
+    blocking(move || updater::install(&app)).await?
 }
 
 #[tauri::command]
@@ -959,6 +984,8 @@ pub fn run() {
     util::log(&tr!("RigWise {version} 启动（管理员：{admin}）", version = env!("CARGO_PKG_VERSION"), admin));
     // Leftover "PawnIO in use" marker after a crash → keep ring-0 reads off until the user says so.
     ring0::startup_check();
+    // the first start after RigWise updated itself: note it and remove the downloaded installer
+    updater::after_start();
     // a disk benchmark interrupted by closing the window leaves its test file behind
     std::thread::spawn(|| bench::sweep_leftovers(&list_drives().into_iter().map(|d| d.letter).collect::<Vec<_>>()));
     // An elevated and a normal window cannot share one WebView2 data folder (the elevated window
@@ -974,6 +1001,9 @@ pub fn run() {
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             approve_install,
+            update_status,
+            update_check,
+            update_install,
             get_system_info,
             reboot_pending,
             reboot_now,
@@ -1041,6 +1071,7 @@ pub fn run() {
         ])
         .setup(|app| {
             tray::create(app.handle())?;
+            updater::start(app.handle().clone());
             Ok(())
         })
         .on_window_event(|w, e| {
