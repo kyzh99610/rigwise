@@ -48,6 +48,7 @@ pub struct OldDriver {
 
 struct Target {
     id: &'static str,
+    /// name and description are marked with `tk!` and translated with `i18n::t` where shown
     name: &'static str,
     desc: &'static str,
     paths: Vec<PathBuf>,
@@ -71,8 +72,8 @@ fn targets() -> Vec<Target> {
     vec![
         Target {
             id: "user_temp",
-            name: "你的临时文件",
-            desc: "%TEMP% 里程序留下的临时文件（只删超过设定时间没动过的）",
+            name: tk!("你的临时文件"),
+            desc: tk!("%TEMP% 里程序留下的临时文件（只删超过设定时间没动过的）"),
             paths: temp_paths,
             use_age: true,
             default_on: true,
@@ -81,8 +82,8 @@ fn targets() -> Vec<Target> {
         },
         Target {
             id: "win_temp",
-            name: "系统临时文件",
-            desc: "Windows\\Temp 里的临时文件",
+            name: tk!("系统临时文件"),
+            desc: tk!("Windows\\Temp 里的临时文件"),
             paths: vec![PathBuf::from(format!("{windir}\\Temp"))],
             use_age: true,
             default_on: true,
@@ -91,8 +92,8 @@ fn targets() -> Vec<Target> {
         },
         Target {
             id: "wu_cache",
-            name: "已下载的 Windows 更新安装包",
-            desc: "更新装好后留下的安装包（SoftwareDistribution\\Download）",
+            name: tk!("已下载的 Windows 更新安装包"),
+            desc: tk!("更新装好后留下的安装包（SoftwareDistribution\\Download）"),
             paths: vec![PathBuf::from(format!("{windir}\\SoftwareDistribution\\Download"))],
             use_age: false,
             default_on: true,
@@ -101,8 +102,8 @@ fn targets() -> Vec<Target> {
         },
         Target {
             id: "delivery_opt",
-            name: "传递优化缓存",
-            desc: "Windows 更新用来和其他电脑分享的缓存",
+            name: tk!("传递优化缓存"),
+            desc: tk!("Windows 更新用来和其他电脑分享的缓存"),
             paths: vec![PathBuf::from(format!(
                 "{windir}\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\DeliveryOptimization\\Cache"
             ))],
@@ -113,8 +114,8 @@ fn targets() -> Vec<Target> {
         },
         Target {
             id: "gpu_leftovers",
-            name: "显卡驱动安装残留",
-            desc: "NVIDIA / AMD 驱动安装时解压出来、装完就没用的文件",
+            name: tk!("显卡驱动安装残留"),
+            desc: tk!("NVIDIA / AMD 驱动安装时解压出来、装完就没用的文件"),
             paths: vec![
                 PathBuf::from(format!("{sysdrive}\\NVIDIA")),
                 PathBuf::from(format!("{sysdrive}\\AMD")),
@@ -127,8 +128,8 @@ fn targets() -> Vec<Target> {
         },
         Target {
             id: "error_reports",
-            name: "Windows 错误报告",
-            desc: "程序崩溃后生成的报告文件",
+            name: tk!("Windows 错误报告"),
+            desc: tk!("程序崩溃后生成的报告文件"),
             paths: vec![
                 PathBuf::from(format!("{pdata}\\Microsoft\\Windows\\WER\\ReportArchive")),
                 PathBuf::from(format!("{pdata}\\Microsoft\\Windows\\WER\\ReportQueue")),
@@ -142,8 +143,8 @@ fn targets() -> Vec<Target> {
         },
         Target {
             id: "thumbnails",
-            name: "缩略图缓存",
-            desc: "资源管理器的图片缩略图缓存，删了会自动重新生成（正在用的会跳过）",
+            name: tk!("缩略图缓存"),
+            desc: tk!("资源管理器的图片缩略图缓存，删了会自动重新生成（正在用的会跳过）"),
             paths: vec![PathBuf::from(format!("{local}\\Microsoft\\Windows\\Explorer"))],
             use_age: false,
             default_on: false,
@@ -152,8 +153,8 @@ fn targets() -> Vec<Target> {
         },
         Target {
             id: "crash_dumps",
-            name: "崩溃转储文件",
-            desc: "程序或系统崩溃时的内存转储。排查蓝屏时有用，所以默认不勾",
+            name: tk!("崩溃转储文件"),
+            desc: tk!("程序或系统崩溃时的内存转储。排查蓝屏时有用，所以默认不勾"),
             paths: vec![
                 PathBuf::from(format!("{local}\\CrashDumps")),
                 PathBuf::from(format!("{windir}\\Minidump")),
@@ -165,8 +166,8 @@ fn targets() -> Vec<Target> {
         },
         Target {
             id: "ku_downloads",
-            name: "RigWise 下载残留",
-            desc: "本程序下载后没删掉的安装包（比如安装中途失败的）",
+            name: tk!("RigWise 下载残留"),
+            desc: tk!("本程序下载后没删掉的安装包（比如安装中途失败的）"),
             // %LOCALAPPDATA% (normal rights) and %ProgramData% (elevated app)
             paths: util::download_dirs(),
             use_age: false,
@@ -234,7 +235,7 @@ fn recycle_bin_size() -> (u64, u64) {
 /// Third-party driver packages in the Driver Store that have a newer version and are not in use.
 pub fn old_drivers() -> Result<Vec<OldDriver>, String> {
     if !util::is_admin() {
-        return Err("需要管理员权限才能查看驱动仓库".into());
+        return Err(tr!("需要管理员权限才能查看驱动仓库"));
     }
     let script = r#"
 $ErrorActionPreference='Stop'
@@ -257,9 +258,9 @@ try {
     let o = util::powershell(script, &[], Duration::from_secs(300))?;
     let txt = o.stdout.trim();
     if let Some(e) = txt.strip_prefix("ERR:") {
-        return Err(format!("读取驱动仓库失败：{e}"));
+        return Err(tr!("读取驱动仓库失败：{e}", e));
     }
-    let mut v: Vec<OldDriver> = serde_json::from_str(txt).map_err(|e| format!("读取驱动仓库失败：{e}"))?;
+    let mut v: Vec<OldDriver> = serde_json::from_str(txt).map_err(|e| tr!("读取驱动仓库失败：{e}", e))?;
     for d in v.iter_mut() {
         d.size = util::dir_size(&PathBuf::from(&d.folder)).0;
     }
@@ -275,8 +276,8 @@ pub fn scan(s: &Settings) -> Vec<JunkItem> {
         let available = t.blocked.is_none() && (!t.needs_admin || admin);
         out.push(JunkItem {
             id: t.id.into(),
-            name: t.name.into(),
-            desc: t.desc.into(),
+            name: crate::i18n::t(t.name),
+            desc: crate::i18n::t(t.desc),
             size,
             size_text: fmt_size(size),
             files,
@@ -285,7 +286,7 @@ pub fn scan(s: &Settings) -> Vec<JunkItem> {
             available,
             note: match &t.blocked {
                 Some(why) => why.clone(),
-                None if !available => "需要管理员权限".into(),
+                None if !available => tr!("需要管理员权限"),
                 None => String::new(),
             },
         });
@@ -293,8 +294,8 @@ pub fn scan(s: &Settings) -> Vec<JunkItem> {
     let (rb, rn) = recycle_bin_size();
     out.push(JunkItem {
         id: "recycle_bin".into(),
-        name: "回收站".into(),
-        desc: "清空回收站里的文件（清空后找不回来，所以默认不勾）".into(),
+        name: tr!("回收站"),
+        desc: tr!("清空回收站里的文件（清空后找不回来，所以默认不勾）"),
         size: rb,
         size_text: fmt_size(rb),
         files: rn,
@@ -309,8 +310,8 @@ pub fn scan(s: &Settings) -> Vec<JunkItem> {
     };
     out.push(JunkItem {
         id: "old_drivers".into(),
-        name: "旧版本驱动包".into(),
-        desc: "驱动仓库里已经被新版本替代、而且没在使用的旧驱动（尤其是旧显卡驱动，每个可能上 GB）。删了以后就不能“回退驱动”了".into(),
+        name: tr!("旧版本驱动包"),
+        desc: tr!("驱动仓库里已经被新版本替代、而且没在使用的旧驱动（尤其是旧显卡驱动，每个可能上 GB）。删了以后就不能“回退驱动”了"),
         size: od_size,
         size_text: fmt_size(od_size),
         files: od_n,
@@ -319,7 +320,7 @@ pub fn scan(s: &Settings) -> Vec<JunkItem> {
         available: admin,
         note: od_note,
     });
-    log(&format!("垃圾扫描：共 {}", fmt_size(out.iter().map(|x| x.size).sum())));
+    log(&tr!("垃圾扫描：共 {size}", size = fmt_size(out.iter().map(|x| x.size).sum())));
     out
 }
 
@@ -348,19 +349,19 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
     let all = targets();
     for id in ids {
         let mut r = CleanResult { id: id.clone(), name: id.clone(), freed: 0, freed_text: String::new(), deleted: 0, skipped: 0, message: String::new() };
-        rep.send(id, "clean", "正在清理…");
+        rep.send(id, "clean", &tr!("正在清理…"));
         if let Some(t) = all.iter().find(|t| t.id == id) {
-            r.name = t.name.into();
+            r.name = crate::i18n::t(t.name);
             if let Some(why) = &t.blocked {
-                r.message = format!("已跳过：{why}");
-                log(&format!("清理 {}：{}", t.name, r.message));
+                r.message = tr!("已跳过：{why}", why);
+                log(&tr!("清理 {name}：{msg}", name = r.name, msg = r.message));
                 rep.send(id, "error", &r.message);
                 results.push(r);
                 continue;
             }
             if t.needs_admin && !admin {
-                r.message = "需要管理员权限，已跳过".into();
-                log(&format!("清理 {}：{}", t.name, r.message));
+                r.message = tr!("需要管理员权限，已跳过");
+                log(&tr!("清理 {name}：{msg}", name = r.name, msg = r.message));
                 rep.send(id, "error", &r.message);
                 results.push(r);
                 continue;
@@ -416,7 +417,7 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
         } else if id == "recycle_bin" {
             use windows::core::PCWSTR;
             use windows::Win32::UI::Shell::{SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND};
-            r.name = "回收站".into();
+            r.name = tr!("回收站");
             let (size, n) = recycle_bin_size();
             let ok = unsafe { SHEmptyRecycleBinW(None, PCWSTR::null(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND).is_ok() };
             if ok || recycle_bin_size().1 == 0 {
@@ -424,17 +425,17 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
                 r.deleted = n;
             }
         } else if id == "old_drivers" {
-            r.name = "旧版本驱动包".into();
+            r.name = tr!("旧版本驱动包");
             match old_drivers() {
                 Ok(list) => {
                     for d in list {
-                        rep.send(id, "clean", &format!("正在删除旧驱动 {} {}（{}）…", d.provider, d.version, d.inf));
+                        rep.send(id, "clean", &tr!("正在删除旧驱动 {provider} {version}（{inf}）…", provider = d.provider, version = d.version, inf = d.inf));
                         // no /force: Windows refuses to remove a package that is still in use
                         match util::run("pnputil.exe", &["/delete-driver", &d.inf], Duration::from_secs(300)) {
                             Ok(o) if o.ok() => {
                                 r.freed += d.size;
                                 r.deleted += 1;
-                                log(&format!("已删除旧驱动 {} {} {} {}", d.inf, d.original, d.provider, d.version));
+                                log(&tr!("已删除旧驱动 {inf} {original} {provider} {version}", inf = d.inf, original = d.original, provider = d.provider, version = d.version));
                             }
                             _ => r.skipped += 1,
                         }
@@ -446,12 +447,12 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
         r.freed_text = fmt_size(r.freed);
         if r.message.is_empty() {
             r.message = if r.skipped > 0 {
-                format!("释放了 {}（{} 个正在使用的文件已跳过）", r.freed_text, r.skipped)
+                tr!("释放了 {size}（{n} 个正在使用的文件已跳过）", size = r.freed_text, n = r.skipped)
             } else {
-                format!("释放了 {}", r.freed_text)
+                tr!("释放了 {size}", size = r.freed_text)
             };
         }
-        log(&format!("清理 {}：{}（删除 {} 个，跳过 {} 个）", r.name, r.message, r.deleted, r.skipped));
+        log(&tr!("清理 {name}：{msg}（删除 {deleted} 个，跳过 {skipped} 个）", name = r.name, msg = r.message, deleted = r.deleted, skipped = r.skipped));
         rep.send(id, "done", &r.message);
         results.push(r);
     }
