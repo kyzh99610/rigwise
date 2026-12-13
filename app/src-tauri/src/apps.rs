@@ -361,12 +361,31 @@ fn match_arp(u: &AppUpdate, apps: &[InstalledApp]) -> Option<usize> {
     if by_ver.len() == 1 { Some(by_ver[0]) } else { None }
 }
 
+/// Some packages install each major version next to the old one (MariaDB 12.3 and 13.1 both
+/// stay). After the new one is in, winget still offers it for the old copy: is the offered
+/// version already installed as another entry of the same publisher and product family?
+fn newer_copy_installed(u: &AppUpdate, old: &InstalledApp, apps: &[InstalledApp]) -> bool {
+    let family = |s: &str| s.split_whitespace().next().unwrap_or("").to_lowercase();
+    !u.available.is_empty()
+        && !old.publisher.is_empty()
+        && apps.iter().any(|a| {
+            a.key_name != old.key_name && a.version == u.available && a.publisher == old.publisher && family(&a.name) == family(&old.name)
+        })
+}
+
 pub fn scan(settings: &Settings) -> AppScan {
     let mut installed = installed_apps();
     let (mut updates, winget_error) = match winget_updates(settings.include_unknown) {
         Ok(u) => (u, String::new()),
         Err(e) => (vec![], e),
     };
+    updates.retain(|u| {
+        let dup = match_arp(u, &installed).is_some_and(|i| newer_copy_installed(u, &installed[i], &installed));
+        if dup {
+            log(&tr!("{name}：{v} 已经和旧版本并排装好，不再提示更新旧版本", name = u.name, v = u.available));
+        }
+        !dup
+    });
     for u in updates.iter_mut() {
         if let Some(i) = match_arp(u, &installed) {
             installed[i].update_id = Some(u.id.clone());
@@ -632,6 +651,7 @@ fn winget_error_text(code: u32, out: &str) -> String {
         0x8A150113 => tk!("这台电脑不支持这个版本"),
         0x8A150114 => tk!("这个软件不支持直接升级"),
         0x8A15002B => tk!("没有找到适用的更新（可能已经是最新）"),
+        0x8A15007D => tk!("这个软件是按“仅当前用户”装的，winget 不允许以管理员身份更新它。请在普通的命令行窗口（不是管理员）里运行 winget upgrade 更新它"),
         0x8A150011 => tk!("下载的文件哈希和官方清单不一致，已拒绝安装"),
         _ => "",
     };
@@ -647,19 +667,16 @@ fn winget_error_text(code: u32, out: &str) -> String {
 }
 
 /// Current version as winget sees it: (version, still-available-update).
-fn version_now(id: &str, source: &str) -> Option<(String, String)> {
-    let o = winget(&["list", "--id", id, "-e", "--source", source], Duration::from_secs(180)).ok()?;
-    for (_, rows) in parse_tables(&o.stdout) {
-        for r in rows {
-            if r.get("Id").map(|x| x.eq_ignore_ascii_case(id)).unwrap_or(false) {
-                return Some((
-                    r.get("Version").cloned().unwrap_or_default(),
-                    r.get("Available").cloned().unwrap_or_default(),
-                ));
-            }
-        }
-    }
-    None
+/// (version, available) of every installed copy of `id`. Some packages install each major
+/// version next to the old one (MariaDB 12.3 and 13.1 both stay), so there can be several.
+fn version_now(id: &str, source: &str) -> Vec<(String, String)> {
+    let Ok(o) = winget(&["list", "--id", id, "-e", "--source", source], Duration::from_secs(180)) else { return Vec::new() };
+    parse_tables(&o.stdout)
+        .into_iter()
+        .flat_map(|(_, rows)| rows)
+        .filter(|r| r.get("Id").map(|x| x.eq_ignore_ascii_case(id)).unwrap_or(false))
+        .map(|r| (r.get("Version").cloned().unwrap_or_default(), r.get("Available").cloned().unwrap_or_default()))
+        .collect()
 }
 
 /// Is `%TEMP%\WinGet\<name>` this package's download folder ("<id>" or "<id>.<version>")?
@@ -1056,7 +1073,9 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
         }
         res.checks.push(tr!("ℹ Visual Studio 安装程序：已要求它装完再返回，并且不自己重启电脑"));
     }
-    rep.send(item, "install", &tr!("正在安装（静默，不会弹窗）…"));
+    // winget can only ask for silent mode; a few installers (Office setup.exe) still open their own window
+    let installing = if direct.is_some() { tr!("正在安装（静默，不会弹窗）…") } else { tr!("正在由 winget 安装（有的安装程序会自己开一个窗口，别关它）…") };
+    rep.send(item, "install", &installing);
     let started = Instant::now();
     let watch = InstallWatch::start();
     let mut run = if let Some(inst) = &direct {
@@ -1128,7 +1147,14 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
     // 4. confirm the new version
     rep.send(item, "check", &tr!("正在确认新版本是否装好…"));
     let mut unconfirmed = String::new();
-    match version_now(&u.id, &u.source) {
+    let copies = version_now(&u.id, &u.source);
+    let side_by_side = copies.len() > 1 && copies.iter().any(|(v, _)| *v == u.available) && copies.iter().any(|(v, _)| *v == u.installed);
+    match copies.into_iter().next() {
+        _ if side_by_side => {
+            res.verified = true;
+            res.checks.push(tr!("✔ 已确认：新版本 {v} 已装好", v = u.available));
+            res.checks.push(tr!("ℹ 这个软件每个大版本单独安装，旧版本 {old} 还在。确认新版本能用以后（数据库之类的先迁移数据），可以在 Windows 的“应用”设置里卸载旧版本", old = u.installed));
+        }
         Some((v, avail)) => {
             if v == u.available || (avail.is_empty() && v != u.installed && !v.eq_ignore_ascii_case("unknown")) {
                 res.verified = true;
@@ -1165,10 +1191,14 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
     } else {
         msg
     };
+    if side_by_side {
+        res.message = tr!("新版本 {v} 已装好，旧版本 {old} 还在", v = u.available, old = u.installed);
+    }
     if reboot {
         crate::system::mark_reboot_needed(&tr!("{name} 更新", name = u.name));
     }
-    rep.send(item, "done", &res.message);
+    // "unsure" = installed, but the new version did not show up (yet): amber in the list, like the result table
+    rep.send(item, if res.verified { "done" } else { "unsure" }, &res.message);
     res
 }
 
@@ -1298,6 +1328,33 @@ mod tests {
             key_name: key.into(),
             update_id: None,
         }
+    }
+
+    #[test]
+    fn side_by_side_major_versions() {
+        let app = |key: &str, name: &str, version: &str| InstalledApp {
+            name: name.into(),
+            version: version.into(),
+            publisher: "MariaDB Corporation Ab".into(),
+            ..arp(key, "machine")
+        };
+        let u = AppUpdate {
+            id: "MariaDB.Server".into(),
+            name: "MariaDB 12.3 (x64)".into(),
+            installed: "12.3.2.0".into(),
+            available: "13.1.2.0".into(),
+            source: "winget".into(),
+            publisher: String::new(),
+            scope: String::new(),
+            ignored: false,
+        };
+        let old = app("{A}", "MariaDB 12.3 (x64)", "12.3.2.0");
+        let new = app("{B}", "MariaDB 13.1 (x64)", "13.1.2.0");
+        assert!(newer_copy_installed(&u, &old, &[old.clone(), new.clone()]));
+        assert!(!newer_copy_installed(&u, &old, &[old.clone()]));
+        // another product of the same publisher with that version number doesn't count
+        let other = app("{C}", "HeidiSQL", "13.1.2.0");
+        assert!(!newer_copy_installed(&u, &old, &[old.clone(), other]));
     }
 
     #[test]

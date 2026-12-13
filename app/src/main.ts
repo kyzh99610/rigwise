@@ -131,8 +131,12 @@ const ICON: Record<string, string> = {
 // labels are translated where shown: t(STAGE[x]), t(label)
 const STAGE: Record<string, string> = {
   wait: tk("排队中"), search: tk("确认中"), download: tk("下载中"), verify: tk("安全检查"), install: tk("安装中"), check: tk("确认版本"),
-  clean: tk("处理中"), restore: tk("还原点"), run: tk("进行中"), stop: tk("停止服务"), done: tk("完成"), error: tk("失败"), hold: tk("等你决定"),
+  clean: tk("处理中"), restore: tk("还原点"), run: tk("进行中"), stop: tk("停止服务"), done: tk("完成"), unsure: tk("已安装，待确认"), error: tk("失败"), hold: tk("等你决定"),
 };
+
+/** Stages after which an item gets no more progress events (held items wait for the user, not for us). */
+const FINISHED = new Set(["done", "unsure", "error", "hold"]);
+const finished = (st?: Status) => !!st && FINISHED.has(st.stage);
 
 // the four steps every update goes through
 const STEPS: [string, string[]][] = [
@@ -176,7 +180,7 @@ function barHtml(pct: number | null | undefined, big = false) {
 
 function statusHtml(st?: Status, steps = false) {
   if (!st) return "";
-  const cls = st.stage === "done" ? "ok" : st.stage === "error" ? "bad" : st.stage === "wait" ? "wait" : st.stage === "hold" ? "warn" : "run";
+  const cls = st.stage === "done" ? "ok" : st.stage === "error" ? "bad" : st.stage === "wait" ? "wait" : st.stage === "hold" || st.stage === "unsure" ? "warn" : "run";
   return `<span class="status ${cls}">${cls === "run" ? '<i class="spin"></i>' : ""}${esc(STAGE[st.stage] ? t(STAGE[st.stage]) : st.stage)}</span>
     ${steps && cls === "run" ? stepsHtml(st.stage) : ""}
     <div class="meta">${esc(st.message)}</div>${cls === "run" ? barHtml(st.pct) : ""}`;
@@ -285,8 +289,8 @@ function jobStatusMap(task: string): Record<string, Status> | null {
 function jobOverall(j: Job): number | null {
   const map = jobStatusMap(j.task);
   if (j.ids.length > 1 && map) {
-    const done = j.ids.filter((i) => map[i]?.stage === "done" || map[i]?.stage === "error").length;
-    const cur = j.ids.find((i) => map[i] && map[i].stage !== "wait" && map[i].stage !== "done" && map[i].stage !== "error");
+    const done = j.ids.filter((i) => finished(map[i])).length;
+    const cur = j.ids.find((i) => map[i] && map[i].stage !== "wait" && !finished(map[i]));
     const part = cur && map[cur].pct != null ? (map[cur].pct as number) / 100 : 0;
     return ((done + part) / j.ids.length) * 100;
   }
@@ -299,8 +303,8 @@ function jobHtml() {
   const map = jobStatusMap(j.task);
   let which = "";
   if (j.ids.length > 1 && map) {
-    const idx = j.ids.findIndex((i) => map[i] && map[i].stage !== "wait" && map[i].stage !== "done" && map[i].stage !== "error");
-    const done = j.ids.filter((i) => map[i]?.stage === "done" || map[i]?.stage === "error").length;
+    const idx = j.ids.findIndex((i) => map[i] && map[i].stage !== "wait" && !finished(map[i]));
+    const done = j.ids.filter((i) => finished(map[i])).length;
     const n = idx >= 0 ? idx + 1 : Math.min(done + 1, j.ids.length);
     const name = idx >= 0 ? (j.names[j.ids[idx]] ?? "") : "";
     which = name ? t("第 {n} / {total} 项：{name}", { n, total: j.ids.length, name }) : t("第 {n} / {total} 项", { n, total: j.ids.length });
