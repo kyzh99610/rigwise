@@ -260,19 +260,19 @@ pub fn gpus() -> Vec<NvGpu> {
 fn reasons(bits: u64) -> Vec<String> {
     let mut v = vec![];
     for (b, t) in [
-        (0x4u64, "功耗墙"),
-        (0x8, "硬件降频"),
-        (0x20, "温度墙"),
-        (0x40, "过热保护"),
-        (0x80, "电源制动"),
-        (0x100, "显示时钟设置"),
+        (0x4u64, tk!("功耗墙")),
+        (0x8, tk!("硬件降频")),
+        (0x20, tk!("温度墙")),
+        (0x40, tk!("过热保护")),
+        (0x80, tk!("电源制动")),
+        (0x100, tk!("显示时钟设置")),
     ] {
         if bits & b != 0 {
-            v.push(t.to_string());
+            v.push(crate::i18n::t(t));
         }
     }
     if v.is_empty() && bits & 0x1 != 0 {
-        v.push("空闲".into());
+        v.push(tr!("空闲"));
     }
     v
 }
