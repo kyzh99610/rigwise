@@ -16,6 +16,9 @@ use crate::progress::Reporter;
 use crate::system;
 use crate::util::fmt_size;
 
+/// Windows Update classification "Upgrades" (feature updates).
+const UPGRADES_CATEGORY: &str = "3689bdc8-b205-4af4-8d4a-a63924c5e9d5";
+
 #[derive(Serialize, Clone, Debug)]
 pub struct DriverUpdate {
     pub id: String,
@@ -188,13 +191,21 @@ pub fn scan() -> Result<(Vec<DriverUpdate>, Vec<WinUpdate>), String> {
                     }
                 }
                 let mut category = String::new();
+                // feature updates / OS upgrades carry the "Upgrades" classification: its id is the same
+                // in every Windows language (names and titles are not)
+                let mut big = false;
                 if let Ok(cats) = u.Categories() {
-                    if cats.Count().unwrap_or(0) > 0 {
+                    let n = cats.Count().unwrap_or(0);
+                    if n > 0 {
                         category = cats.get_Item(0).and_then(|c| c.Name()).map(|b| b.to_string()).unwrap_or_default();
+                    }
+                    for j in 0..n {
+                        let cid = cats.get_Item(j).and_then(|c| c.CategoryID()).map(|b| b.to_string()).unwrap_or_default();
+                        big |= cid.eq_ignore_ascii_case(UPGRADES_CATEGORY);
                     }
                 }
                 let lower = format!("{title} {category}").to_lowercase();
-                let big = lower.contains("feature update") || lower.contains("upgrade") || title.contains("功能更新"); // i18n-ignore: Windows Update title
+                big |= lower.contains("feature update") || title.contains("功能更新"); // i18n-ignore: Windows Update title (fallback)
                 sys.push(WinUpdate {
                     id,
                     title,

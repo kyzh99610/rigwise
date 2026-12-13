@@ -291,20 +291,33 @@ fn policy_key() -> Option<RegKey> {
     RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate").ok()
 }
 
+/// The machine-wide WinHTTP proxy (what `netsh winhttp show proxy` shows), read through the API so it
+/// works in every Windows language. None = direct access.
 fn winhttp_proxy() -> Option<String> {
-    let o = util::run("netsh.exe", &["winhttp", "show", "proxy"], Duration::from_secs(20)).ok()?;
-    let t = o.stdout;
-    if t.contains("Direct access") || t.contains("直接访问") { // i18n-ignore: netsh output
-        None
-    } else {
-        let line = t
-            .lines()
-            .map(|l| l.trim())
-            .find(|l| l.contains("Proxy Server") || l.contains("代理服务器")) // i18n-ignore: netsh output
-            .map(str::to_string)
-            .unwrap_or_else(|| tr!("已设置代理"));
-        Some(line)
+    use windows::Win32::Foundation::{GlobalFree, HGLOBAL};
+    use windows::Win32::Networking::WinHttp::{WinHttpGetDefaultProxyConfiguration, WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_PROXY_INFO};
+    let mut info = WINHTTP_PROXY_INFO::default();
+    unsafe { WinHttpGetDefaultProxyConfiguration(&mut info) }.ok()?;
+    let take = |p: windows::core::PWSTR| -> String {
+        if p.is_null() {
+            return String::new();
+        }
+        let s = unsafe { p.to_string() }.unwrap_or_default();
+        unsafe {
+            let _ = GlobalFree(Some(HGLOBAL(p.0 as _)));
+        }
+        s
+    };
+    let proxy = take(info.lpszProxy);
+    let bypass = take(info.lpszProxyBypass);
+    if info.dwAccessType != WINHTTP_ACCESS_TYPE_NAMED_PROXY {
+        return None;
     }
+    Some(match (proxy.is_empty(), bypass.is_empty()) {
+        (true, _) => tr!("已设置代理"),
+        (false, true) => tr!("代理服务器：{proxy}", proxy),
+        (false, false) => tr!("代理服务器：{proxy}（不走代理：{bypass}）", proxy, bypass),
+    })
 }
 
 /// Seconds the PC clock is off, measured against Microsoft's web server.
