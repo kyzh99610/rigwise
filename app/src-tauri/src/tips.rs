@@ -108,11 +108,13 @@ pub fn decode_part(part: &str) -> Option<(u32, Option<u32>)> {
     None
 }
 
-/// Rated speed of a module: from its part number, or SMBIOS when that is higher.
+/// Rated speed of a module: from its part number. SMBIOS "Speed" wins only when it is higher and is
+/// not just the running speed: some boards (MSI B850M POWER) write the overclocked running speed
+/// there, which made DDR5-5600 sticks running at 6000 look "rated 6000".
 pub fn rated(m: &Module) -> (u32, Option<u32>, bool) {
     match decode_part(&m.part) {
-        Some((s, cl)) if s >= m.speed => (s, cl, true),
-        Some((_, cl)) => (m.speed, cl, true),
+        Some((s, cl)) if m.speed > s && m.speed != m.configured => (m.speed, cl, true),
+        Some((s, cl)) => (s, cl, true),
         None => (m.speed, None, false),
     }
 }
@@ -258,6 +260,19 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                     &format!("进 BIOS，找到 {} 选项，选 Profile 1", if is_intel(h) { "XMP（华硕叫 AI Overclock Tuner → XMP I）" } else { "EXPO / DOCP" }),
                     "保存重启后，用本软件的内存稳定性测试跑 30 分钟以上，确认没有错误",
                 ],
+            ));
+        } else if cfg > 0 && rs > 0 && cfg > rs + 100 && (from_part || spd_best.is_some()) {
+            // only with a trusted rating: SMBIOS "Speed" is often the JEDEC 4800 under a working XMP
+            t.push(tip(
+                "info",
+                "内存",
+                &format!("内存跑在 {cfg} MT/s，超过了标称的 {rs} MT/s"),
+                &format!(
+                    "内存条{}标的速度是 {rs}{}，现在被手动（或主板自动）超频到了 {cfg}。能稳定就没问题，但死机、蓝屏、无故重启时要先怀疑这一点。",
+                    if from_part { "型号上" } else if spd_best.is_some() { "的 SPD 里" } else { "" },
+                    rcl.map(|c| format!(" CL{c}")).unwrap_or_default()
+                ),
+                &["用本软件的内存稳定性测试跑 30 分钟以上，确认没有错误", "出现不稳定时，BIOS 里先把内存改回标称速度（选 EXPO / XMP 的 Profile 1）再观察"],
             ));
         } else if cfg > 0 && rs > 0 && cfg >= rs.saturating_sub(100) && rs > if kind == "DDR5" { 4800 } else { 2666 } {
             t.push(tip("good", "内存", &format!("内存已经跑在标称速度 {cfg} MT/s"), "XMP / EXPO 已生效。", &[]));
@@ -524,6 +539,27 @@ mod tests {
 
     fn titles(h: &crate::hw::HwInfo) -> Vec<(String, String)> {
         super::tips(h, false).into_iter().filter(|t| t.area == "CPU").map(|t| (t.level, t.title)).collect()
+    }
+
+    #[test]
+    fn memory_running_above_rating() {
+        // MSI B850M POWER: SMBIOS "Speed" echoes the running 6000 for DDR5-5600 sticks
+        let m = crate::hw::Module { kind: "DDR5".into(), part: "KF556C36-32".into(), speed: 6000, configured: 6000, ..Default::default() };
+        assert_eq!(super::rated(&m), (5600, Some(36), true));
+        let mut h = crate::hw::HwInfo::default();
+        h.cpu.vendor = "AuthenticAMD".into();
+        h.memory.modules = vec![m.clone(), m];
+        let t: Vec<_> = super::tips(&h, false).into_iter().filter(|t| t.area == "内存").collect();
+        assert!(t.iter().any(|x| x.level == "info" && x.title.contains("超过了标称的 5600")), "{t:?}");
+        assert!(!t.iter().any(|x| x.level == "good"), "{t:?}");
+        // a higher SMBIOS speed that is not the running speed still counts as the rating
+        let m = crate::hw::Module { part: "KF556C36-32".into(), speed: 6400, configured: 4800, ..Default::default() };
+        assert_eq!(super::rated(&m).0, 6400);
+        // unknown part number: SMBIOS says JEDEC 4800 while XMP runs 6000, that is no overclock
+        let m = crate::hw::Module { kind: "DDR5".into(), part: "M425R2GA3BB0-CQKOL".into(), speed: 4800, configured: 6000, ..Default::default() };
+        h.memory.modules = vec![m.clone(), m];
+        let t = super::tips(&h, false);
+        assert!(!t.iter().any(|x| x.title.contains("超过了标称")), "{t:?}");
     }
 
     #[test]

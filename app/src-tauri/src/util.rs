@@ -190,9 +190,12 @@ pub fn stamp_ms() -> String {
     chrono::Local::now().format("%Y%m%d_%H%M%S_%3f").to_string()
 }
 
+/// Same units as the UI's fmtSize (1024-based, like Explorer), so reports and the UI agree.
 pub fn fmt_size(b: u64) -> String {
     let f = b as f64;
-    if f >= 1073741824.0 {
+    if f >= 1099511627776.0 {
+        format!("{:.2} TB", f / 1099511627776.0)
+    } else if f >= 1073741824.0 {
         format!("{:.2} GB", f / 1073741824.0)
     } else if f >= 1048576.0 {
         format!("{:.1} MB", f / 1048576.0)

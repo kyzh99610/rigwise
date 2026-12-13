@@ -37,7 +37,7 @@ CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风�
 
 ## 下载和安装
 
-在 [Releases](../../releases) 页面下载 `RigWise_x.y.z_x64-setup.exe`，双击安装（安装到当前用户，不需要管理员权限）。系统要求：Windows 10 / 11 64 位。
+在 [Releases](../../releases) 页面下载 `RigWise_x.y.z_x64-setup.exe`，双击安装（装到 Program Files，安装时会请求一次管理员权限；以前装在用户目录里的旧版会被自动替换，数据和设置保留）。系统要求：Windows 10 / 11 64 位。
 
 安装版启动时会请求管理员权限（Windows 会弹出 UAC 提示），因为安装驱动和系统更新需要管理员权限。点“否”也能用，只是这些功能会受限。
 

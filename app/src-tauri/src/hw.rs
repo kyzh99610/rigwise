@@ -607,7 +607,7 @@ fn memory(sm: &[Sm]) -> Memory {
     let names = slot_names(&m.modules.iter().map(|x| x.slot.clone()).zip(banks).collect::<Vec<_>>());
     for (x, name) in m.modules.iter_mut().zip(names) {
         x.slot = name;
-        if let Some((s, cl)) = crate::tips::decode_part(&x.part) {
+        if let (s, cl, true) = crate::tips::rated(x) {
             x.rated_speed = s;
             x.rated_cl = cl;
         }
@@ -893,7 +893,7 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
                 "{} {} 标称 {} MT/s{}（运行在 {} MT/s）{} {}",
                 gb(x.size),
                 x.kind,
-                x.speed.max(x.rated_speed),
+                if x.rated_speed > 0 { x.rated_speed } else { x.speed },
                 x.rated_cl.map(|c| format!(" CL{c}")).unwrap_or_default(),
                 x.configured,
                 x.maker,
