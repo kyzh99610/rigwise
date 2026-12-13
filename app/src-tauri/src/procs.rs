@@ -39,6 +39,9 @@ pub struct Proc {
     pub threads: u32,
     pub handles: u32,
     pub session: u32,
+    /// creation time (FILETIME, 100 ns since 1601); with pid it names one process for sure
+    #[serde(skip)]
+    pub created: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -180,6 +183,7 @@ impl Tracker {
                 self.paths.insert(key, image_path(p.pid));
             }
             p.path = self.paths.get(&key).cloned().unwrap_or_default();
+            p.created = cur.created;
             next.insert(p.pid, cur);
             out.push(p);
         }
