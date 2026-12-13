@@ -1,5 +1,7 @@
 //! RigWise — software updater, driver updater, junk cleaner and registry cleaner for Windows.
 
+#[macro_use]
+mod i18n;
 mod tray;
 mod apps;
 mod cleanup;
@@ -129,6 +131,29 @@ fn save_settings(settings: settings::Settings) -> Result<(), String> {
     let on = settings.ring0;
     settings::save(&settings)?;
     ring0::set_enabled(on);
+    i18n::apply(&settings.language);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_language_info() -> i18n::LangInfo {
+    i18n::info()
+}
+
+#[tauri::command]
+fn get_translations() -> std::collections::HashMap<String, String> {
+    i18n::translations()
+}
+
+/// Save the display language ("system" or a code) and switch to it; the window reloads itself after.
+#[tauri::command]
+fn set_language(app: tauri::AppHandle, language: String) -> Result<(), String> {
+    let mut s = settings::load();
+    s.language = if language == "system" { language } else { i18n::supported(&language).ok_or("unknown language")?.to_string() };
+    settings::save(&s)?;
+    i18n::apply(&s.language);
+    tray::refresh(&app);
+    util::log(&format!("language: {} -> {}", s.language, i18n::current()));
     Ok(())
 }
 
@@ -914,6 +939,7 @@ fn windows_memory_diagnostic() -> Result<(), String> {
 pub fn run() {
     // renamed in 0.6: bring settings, logs and registry backups over from the old data folder
     util::migrate_old_data();
+    i18n::init();
     util::log(&format!(
         "RigWise {} 启动（管理员：{}）",
         env!("CARGO_PKG_VERSION"),
@@ -943,6 +969,9 @@ pub fn run() {
             busy_state,
             get_settings,
             save_settings,
+            get_language_info,
+            get_translations,
+            set_language,
             set_app_ignored,
             ignore_registry,
             scan_apps,

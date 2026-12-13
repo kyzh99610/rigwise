@@ -14,14 +14,25 @@ use crate::sensors;
 
 const TRAY_ID: &str = "main";
 
-pub fn create(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "打开机灵", true, None::<&str>)?;
-    let monitor = MenuItem::with_id(app, "monitor", "实时监控", true, None::<&str>)?;
+fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let open = MenuItem::with_id(app, "open", tr!("打开机灵"), true, None::<&str>)?;
+    let monitor = MenuItem::with_id(app, "monitor", tr!("实时监控"), true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &monitor, &sep, &quit])?;
+    let quit = MenuItem::with_id(app, "quit", tr!("退出"), true, None::<&str>)?;
+    Menu::with_items(app, &[&open, &monitor, &sep, &quit])
+}
+
+/// Rebuild the menu after the display language changed (the tooltip follows on its next tick).
+pub fn refresh(app: &AppHandle) {
+    if let (Some(tray), Ok(m)) = (app.tray_by_id(TRAY_ID), menu(app)) {
+        let _ = tray.set_menu(Some(m));
+    }
+}
+
+pub fn create(app: &AppHandle) -> tauri::Result<()> {
+    let menu = menu(app)?;
     let mut b = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("机灵 RigWise")
+        .tooltip(tr!("机灵 RigWise"))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, e| match e.id.as_ref() {
@@ -86,7 +97,7 @@ fn tooltip_loop(app: AppHandle) {
     loop {
         std::thread::sleep(Duration::from_secs(2));
         let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
-        let mut lines = vec!["机灵 RigWise".to_string()];
+        let mut lines = vec![tr!("机灵 RigWise")];
         let mut c = String::new();
         if let Some(p) = cpu.next() {
             c = format!("CPU {p:.0}%");
@@ -98,7 +109,7 @@ fn tooltip_loop(app: AppHandle) {
             lines.push(c);
         }
         if let Some((used, total)) = memory() {
-            lines.push(format!("内存 {used:.1} / {total:.0} GB"));
+            lines.push(tr!("内存 {used:.1} / {total:.0} GB", used, total));
         }
         let _ = tray.set_tooltip(Some(lines.join("\n")));
     }

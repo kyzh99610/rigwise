@@ -30,6 +30,9 @@ pub struct Settings {
     pub ring0: bool,
     /// Closing the window hides it to the notification-area icon instead of quitting.
     pub close_to_tray: bool,
+    /// Display language: "system" follows Windows, otherwise a code from `i18n::LANGS`.
+    /// Empty only before the first start (then the installer's choice may count, see `i18n::init`).
+    pub language: String,
 }
 
 impl Default for Settings {
@@ -46,6 +49,7 @@ impl Default for Settings {
             ignored_registry: vec![],
             ring0: true,
             close_to_tray: false,
+            language: String::new(),
         }
     }
 }
@@ -63,6 +67,6 @@ pub fn save(s: &Settings) -> Result<(), String> {
     let txt = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
     // write to a temp file first so a crash never leaves a half-written settings file
     let tmp = p.with_extension("json.tmp");
-    fs::write(&tmp, txt).map_err(|e| format!("保存设置失败：{e}"))?;
-    fs::rename(&tmp, &p).map_err(|e| format!("保存设置失败：{e}"))
+    fs::write(&tmp, txt).map_err(|e| tr!("保存设置失败：{e}", e))?;
+    fs::rename(&tmp, &p).map_err(|e| tr!("保存设置失败：{e}", e))
 }
