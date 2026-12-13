@@ -45,6 +45,8 @@ CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风�
 
 安装版启动时会请求管理员权限（Windows 会弹出 UAC 提示），因为安装驱动和系统更新需要管理员权限。点“否”也能用，只是这些功能会受限。
 
+安装包目前没有购买代码签名证书，第一次运行时 Windows 可能提示“Windows 已保护你的电脑”：点“更多信息”→“仍要运行”即可。可以用发布页上写的 SHA-256 核对下载的文件没有被改过（PowerShell：`Get-FileHash RigWise_*.exe`）。
+
 ## 从源代码编译
 
 需要：[Rust](https://rustup.rs/)（stable，MSVC 工具链）、[Node.js](https://nodejs.org/) 20 以上、Visual Studio Build Tools（C++ 桌面开发）。
@@ -53,7 +55,7 @@ CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风�
 cd app
 npm ci
 npm run tauri dev      # 开发版
-npm run tauri build    # 安装包，输出在 app\src-tauri\target\release\bundle\nsis\
+npm run release        # 安装包，输出在 app\src-tauri\target\release\bundle\nsis\
 ```
 
 测试：
@@ -93,4 +95,6 @@ RigWise 与文中提到的任何商业软件或硬件厂商都没有关联，相
 
 The optional low-level sensors (CPU temperature and power, power limits, SPD and live memory timings, fan speeds) use the signed, open-source PawnIO driver. It is downloaded from its official release only after you confirm, and it is used read-only.
 
-The interface is available in 简体中文, 繁體中文, English, 日本語, 한국어, Deutsch, Français, Español, Português (Brasil) and Русский. It follows the Windows display language by default; you can also pick one in the installer or in Settings. To build it yourself, see the commands above (Rust stable with the MSVC toolchain, Node 20+).
+The interface is available in 简体中文, 繁體中文, English, 日本語, 한국어, Deutsch, Français, Español, Português (Brasil) and Русский. It follows the Windows display language by default; you can also pick one in the installer or in Settings.
+
+Download `RigWise_x.y.z_x64-setup.exe` from [Releases](../../releases) (Windows 10/11, 64-bit). The installer isn't code-signed yet, so SmartScreen may warn on first run: choose "More info" → "Run anyway", and compare the file with the SHA-256 on the release page. To build it yourself, see the commands above (Rust stable with the MSVC toolchain, Node 20+).

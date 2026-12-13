@@ -63,5 +63,5 @@ Never WinRing0 (Defender and the vulnerable-driver blocklist block it).
 ## Build and test
 - `cd app; npm run tauri dev` (needs `$HOME/.cargo/bin` on PATH in Git Bash). `npx tsc --noEmit` for the frontend, `cargo test --lib` in `app\src-tauri`; live read-only checks are `#[ignore]` tests (`cargo test --lib live_hw -- --ignored --nocapture`, also live_sensors, live_clocks, live_nvme_native, live_wu).
 - Release builds embed `app.manifest` (highestAvailable), so the installed app runs elevated and a release-profile test runner cannot start without UAC. For optimised benchmark numbers use a separate dev-profile build: `CARGO_TARGET_DIR=target/opt CARGO_PROFILE_DEV_OPT_LEVEL=3 CARGO_PROFILE_DEV_DEBUG=0 cargo test --lib live_bench -- --ignored --nocapture`.
-- Installer: `npm run tauri build` → `app\src-tauri\target\release\bundle\nsis\`.
+- Installer: `npm run release` → `app\src-tauri\target\release\bundle\nsis\`. It is `tauri build` with `--remap-path-prefix=<home>=~`, because a plain build embeds the builder's user-folder path (dependency source paths) in the exe; use it for anything published. Releases: GitHub Releases, tag `v<version>`, attach the setup exe and give its SHA-256 in the notes.
 - Git: commit locally; push only when the maintainer asks.
