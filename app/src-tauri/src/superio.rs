@@ -34,6 +34,10 @@ pub struct SuperIo {
     fans: Vec<(&'static str, u16)>,
     /// board temperature channels (only where we know the names: NCT6687D on MSI boards)
     temps: Vec<(&'static str, u16)>,
+    /// (source, register) of the voltage channels (NCT668x)
+    volts: Vec<(&'static str, u16)>,
+    /// MSI board: we know how its VIN inputs are wired
+    msi: bool,
 }
 
 /// Chip IDs (register 0x20/0x21) of Nuvoton chips with the NCT6779D-style hardware monitor.
@@ -107,6 +111,58 @@ const MSI_TEMPS: [(&str, u16); 7] = [
     ("PCIe 插槽温度", 0x10A),
     ("M.2 插槽温度", 0x10C),
 ];
+
+/// Monitor channels of an NCT668x (Linux nct6683): channel i reads at 0x100 + 2i, and its source is
+/// MON_CFG 0x1A0 + i (low 7 bits; 0 = off). Sources from 0x60 up are voltages.
+const EC_MON: u16 = 0x100;
+const EC_MON_CFG: u16 = 0x1A0;
+const EC_MONS: u16 = 32;
+const EC_VOLT_SRC: [&str; 23] = [
+    "VCC", "VSB", "AVSB", "VTT", "VBAT", "VREF", "VIN0", "VIN1", "VIN2", "VIN3", "VIN4", "VIN5", "VIN6", "VIN7", "VIN8", "VIN9", "VIN10",
+    "VIN11", "VIN12", "VIN13", "VIN14", "VIN15", "VIN16",
+];
+
+/// (source, register) of the channels that measure a voltage, from the 32 MON_CFG bytes.
+fn ec_volt_channels(cfg: &[u8]) -> Vec<(&'static str, u16)> {
+    cfg.iter()
+        .take(EC_MONS as usize)
+        .enumerate()
+        .filter_map(|(i, c)| {
+            let src = (*c & 0x7F) as usize;
+            (*c != 0xFF && src >= 0x60).then(|| EC_VOLT_SRC.get(src - 0x60)).flatten().map(|s| (*s, EC_MON + 2 * i as u16))
+        })
+        .collect()
+}
+
+/// Volts at the chip's pin: whole 16 mV steps in the first byte, 1 mV steps in the top nibble of
+/// the second (as LibreHardwareMonitor reads it). Unlike Linux nct6683 we don't double VCC / VSB /
+/// AVSB / VBAT: on the B850M POWER the plain value already matched HWiNFO (VCC 0xCD 0xC0 = 3.292 V,
+/// HWiNFO +3.3V 3.296 V; VBAT 0xC4 0x00 = 3.136 V, HWiNFO 3.136 V).
+fn ec_volt(hi: u8, lo: u8) -> f64 {
+    (hi as f64 * 16.0 + (lo >> 4) as f64) / 1000.0
+}
+
+/// (label, multiplier) of a voltage source; None for board inputs whose divider we don't know.
+/// The rails inside the chip are the same everywhere; VIN0–VIN4 are wired by the board maker, and
+/// MSI's NCT6687D wiring was matched against HWiNFO on a B850M POWER (VIN0 1.002 V × 12 = +12V
+/// 12.02 V, VIN1 1.010 V × 5 = +5V 5.05 V, VIN2 = CPU NB/SoC 1.226 V, VIN3 0.702 V × 2 = CPU VDDIO
+/// 1.404 V, VIN4 = Vcore, the only one that moves with load). VIN5–VIN7 HWiNFO doesn't show either.
+fn ec_volt_label(src: &str, msi: bool) -> Option<(&'static str, f64)> {
+    Some(match (src, msi) {
+        ("VIN0", true) => ("+12V", 12.0),
+        ("VIN1", true) => ("+5V", 5.0),
+        ("VIN2", true) => ("CPU SoC 电压", 1.0),
+        ("VIN3", true) => ("CPU 内存接口电压（VDDIO）", 2.0),
+        ("VIN4", true) => ("CPU 核心电压（Vcore）", 1.0),
+        ("VCC", _) => ("+3.3V", 1.0),
+        ("VSB", _) => ("+3.3V 待机（3VSB）", 1.0),
+        ("AVSB", _) => ("模拟待机电压（AVSB）", 1.0),
+        ("VTT", _) => ("VTT", 1.0),
+        ("VBAT", _) => ("主板电池（VBAT）", 1.0),
+        ("VREF", _) => ("参考电压（VREF）", 1.0),
+        _ => return None,
+    })
+}
 
 /// °C from an NCT668x temperature register pair.
 fn ec_temp(hi: u8, lo: u8) -> Option<f64> {
@@ -379,8 +435,11 @@ impl SuperIo {
                     }
                     let fans = ec_fans(&cfg, customer);
                     let temps = if name == "NCT6687D" && msi_customer(customer) { MSI_TEMPS.to_vec() } else { vec![] };
+                    let mon: Vec<u8> = (0..EC_MONS).map(|i| io.ec(base, EC_MON_CFG + i).unwrap_or(0xFF)).collect();
+                    let volts = ec_volt_channels(&mon);
                     drop(_l);
-                    return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, temps });
+                    let msi = name == "NCT6687D" && msi_customer(customer);
+                    return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, temps, volts, msi });
                 }
                 // the vendor ID in the hardware monitor confirms we talk to the right thing
                 let ok = match kind {
@@ -403,7 +462,7 @@ impl SuperIo {
                     Kind::NuvotonEc => unreachable!(),
                 };
                 drop(_l);
-                return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, temps: vec![] });
+                return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, temps: vec![], volts: vec![], msi: false });
             }
             if let Some(e) = p.problem {
                 // a known chip that we may not read: don't go poking the second port as well
@@ -463,6 +522,28 @@ impl SuperIo {
             })
             .collect()
     }
+
+    /// Every voltage channel: (source, volts at the pin).
+    fn volts_raw(&self) -> Vec<(&'static str, f64)> {
+        if self.volts.is_empty() {
+            return vec![];
+        }
+        let Some(_l) = BusLock::take(ring0::LOCK_ISA, 200) else { return vec![] };
+        let io = Io(&self.m);
+        self.volts
+            .iter()
+            .filter_map(|(src, reg)| Some((*src, ec_volt(io.ec(self.base, *reg).ok()?, io.ec(self.base, reg + 1).ok()?))))
+            .collect()
+    }
+
+    /// Board voltages we can name and scale (label, V).
+    pub fn volts(&self) -> Vec<(&'static str, f64)> {
+        self.volts_raw()
+            .into_iter()
+            .filter_map(|(src, v)| ec_volt_label(src, self.msi).map(|(label, k)| (label, v * k)))
+            .filter(|(_, v)| *v > 0.05)
+            .collect()
+    }
 }
 
 // ------------------------------------------------------------------ diagnostics
@@ -482,9 +563,9 @@ pub fn dump() -> String {
                     r.push_str(&format!("slot {slot}: nuvoton_id={:04X?} ite_id={:04X?} found={:?} problem={:?}\n", p.nuvoton_id, p.ite_id, p.found.map(|f| (f.1, f.3)), p.problem));
                     let known = p.found.is_some() || p.problem.is_some();
                     if let Some((Kind::NuvotonEc, _, _, base)) = p.found {
-                        // temperatures 0x100–0x11F, fan RPM 0x140–0x15F, monitor sources 0x1A0–0x1AF,
+                        // monitor channels 0x100–0x13F, fan RPM 0x140–0x15F, monitor sources 0x1A0–0x1BF,
                         // customer ID 0x602, fan input config 0xA00–0xA0F
-                        let regs = (0x100..0x120u16).chain(0x140..0x160).chain(0x1A0..0x1B0).chain(0x602..0x604).chain(0xA00..0xA10);
+                        let regs = (0x100..0x160u16).chain(0x1A0..0x1C0).chain(0x602..0x604).chain(0xA00..0xA10);
                         let line: Vec<String> = regs.map(|g| format!("{g:03X}={}", io.ec(base, g).map(|v| format!("{v:02X}")).unwrap_or("--".into()))).collect();
                         r.push_str(&format!("ec @ {base:#X}: {}\n", line.join(" ")));
                     } else if let Some((kind, _, _, base)) = p.found {
@@ -508,7 +589,7 @@ pub fn dump() -> String {
         }
     }
     match SuperIo::open() {
-        Ok(s) => r.push_str(&format!("chip {} fans {:?} temps {:?}\n", s.chip, s.fans(), s.temps())),
+        Ok(s) => r.push_str(&format!("chip {} fans {:?} temps {:?}\nvolts {:?}\nraw volts {:?}\n", s.chip, s.fans(), s.temps(), s.volts(), s.volts_raw())),
         Err(e) => r.push_str(&format!("{e}\n")),
     }
     r
@@ -553,6 +634,51 @@ mod tests {
         assert_eq!(ec_temp(0x2B, 0x80), Some(43.5));
         assert_eq!(ec_temp(0x00, 0x00), None); // not wired
         assert_eq!(ec_temp(0xF6, 0x00), None); // −10 °C: nonsense for a board sensor
+
+        // monitor sources: the B850M POWER's temperature channels (46 82 89 8C) carry no voltage;
+        // a VCC channel (0x60, bit 7 set) at 6, VIN0 at 16, an unknown source and an unread byte
+        let mut mon = [0x80u8; 32];
+        mon[..4].copy_from_slice(&[0x46, 0x82, 0x89, 0x8C]);
+        mon[6] = 0xE0;
+        mon[16] = 0x66;
+        mon[17] = 0x7F;
+        mon[18] = 0xFF;
+        assert_eq!(ec_volt_channels(&mon), vec![("VCC", 0x10C), ("VIN0", 0x120)]);
+        // the board's voltage channels 16–31: MON_CFG 0x1B0–0x1BF and registers 0x120–0x13F
+        let mut mon = [0u8; 32];
+        mon[16..].copy_from_slice(&[0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0x6B, 0x6C, 0xED, 0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x00, 0x09]);
+        let regs: [u8; 32] = [
+            0x3E, 0xA0, 0x3F, 0x20, 0x4C, 0xA0, 0x2B, 0xE0, 0x52, 0x60, 0x16, 0xC0, 0x29, 0x40, 0x60, 0x40, 0xCD, 0xC0, 0xD2, 0xC0, 0xD2, 0x80,
+            0x7F, 0xC0, 0xC4, 0x00, 0x72, 0xC0, 0x00, 0x00, 0x2B, 0x80,
+        ];
+        let ch = ec_volt_channels(&mon);
+        assert_eq!(ch.len(), 14); // channel 30 is off, 31 is a temperature (thermistor 15 again)
+        let shown: Vec<(&str, String)> = ch
+            .iter()
+            .filter_map(|(src, reg)| {
+                let o = (*reg - 0x120) as usize;
+                ec_volt_label(src, true).map(|(l, k)| (l, format!("{:.3}", ec_volt(regs[o], regs[o + 1]) * k)))
+            })
+            .collect();
+        // HWiNFO at the same time: +12V 12.000–12.072, +5V 5.050, SoC 1.226, VDDIO 1.404, Vcore 0.87–1.44,
+        // +3.3V 3.288–3.300, 3VSB 3.372, AVSB 3.368–3.376, VTT 2.044, VBAT 3.132–3.144, VREF 1.836
+        let want = [
+            ("+12V", "12.024"),
+            ("+5V", "5.050"),
+            ("CPU SoC 电压", "1.226"),
+            ("CPU 内存接口电压（VDDIO）", "1.404"),
+            ("CPU 核心电压（Vcore）", "1.318"),
+            ("+3.3V", "3.292"),
+            ("+3.3V 待机（3VSB）", "3.372"),
+            ("模拟待机电压（AVSB）", "3.368"),
+            ("VTT", "2.044"),
+            ("主板电池（VBAT）", "3.136"),
+            ("参考电压（VREF）", "1.836"),
+        ];
+        assert_eq!(shown, want.iter().map(|(l, v)| (*l, v.to_string())).collect::<Vec<_>>());
+        // other boards: only the rails inside the chip get a name
+        assert_eq!(ec_volt_label("VIN0", false), None);
+        assert_eq!(ec_volt_label("VCC", false), Some(("+3.3V", 1.0)));
         assert_eq!(fan_label("SYS_FAN2"), "机箱风扇 2（SYS_FAN2）");
         assert_eq!(ite_chip(0x8689).map(|c| c.1), Some(6));
         // fan 6 lives elsewhere on IT8625E / IT8665E; other six-fan chips keep 0x4C/0x4D

@@ -242,6 +242,7 @@ struct Ring0Mon {
     why: String,
     last_fans: Vec<superio::Fan>,
     last_board_temps: Vec<(&'static str, f64)>,
+    last_board_volts: Vec<(&'static str, f64)>,
     last_dimms: Vec<(String, f64)>,
     fan_err: String,
     dimm_err: String,
@@ -863,6 +864,7 @@ impl Sampler {
             if self.tick % 2 == 1 || self.r0.last_fans.is_empty() {
                 self.r0.last_fans = f.fans();
                 self.r0.last_board_temps = f.temps();
+                self.r0.last_board_volts = f.volts();
             }
             let chip = f.chip.clone();
             let g = format!("主板 · 风扇（{chip}）");
@@ -872,6 +874,10 @@ impl Sampler {
             let g = format!("主板 · 温度（{chip}）");
             for (i, (label, t)) in self.r0.last_board_temps.clone().into_iter().enumerate() {
                 self.push(&mut r, &format!("board_t{i}"), &g, label, "°C", t, "主板传感器芯片测得的温度");
+            }
+            let g = format!("主板 · 电压（{chip}）");
+            for (label, v) in self.r0.last_board_volts.clone() {
+                self.push(&mut r, &format!("board_v_{label}"), &g, label, "V", v, "主板传感器芯片测得的电压");
             }
         }
         if let Some(d) = &self.r0.dimms {
