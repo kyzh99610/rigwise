@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
-use crate::{clock, disk, msr, nvml, pdh, procs, ring0, spd, superio, system, util};
+use crate::{adlx, clock, disk, msr, nvml, pdh, procs, ring0, spd, superio, system, util};
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Reading {
@@ -110,6 +110,8 @@ pub struct Snapshot {
     pub disks: Vec<DiskIo>,
     pub nets: Vec<NetIo>,
     pub gpus: Vec<nvml::NvLive>,
+    /// AMD cards and APUs (ADLX)
+    pub amd: Vec<adlx::AmdLive>,
     pub engines: Vec<GpuEngines>,
     pub sys: SysCounts,
     /// refreshed every other second; empty in between (keep the last one)
@@ -338,6 +340,15 @@ struct Sampler {
     start: Instant,
     last_engines: Vec<GpuEngines>,
     r0: Ring0Mon,
+}
+
+/// Windows and the vendor libraries sometimes spell the same card differently ("Radeon(TM)").
+fn same_gpu(a: &str, b: &str) -> bool {
+    let k = |s: &str| {
+        let s = s.replace("(TM)", "").replace("(tm)", "").replace("(R)", "").replace(['™', '®'], "");
+        s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    };
+    k(a) == k(b)
 }
 
 fn adapters() -> Vec<(String, String)> {
@@ -674,6 +685,46 @@ impl Sampler {
             self.push(&mut r, &format!("{k}_lim"), &g, "频率受限原因", "", gpu.limits.len() as f64, &why);
         }
         snap.gpus = nv;
+        let amd = adlx::live();
+        for gpu in &amd {
+            let g = format!("显卡 · {}", gpu.name);
+            let k = format!("amd{}", gpu.index);
+            if let Some(x) = gpu.temp {
+                self.push(&mut r, &format!("{k}_temp"), &g, "核心温度", "°C", x, "");
+            }
+            if let Some(x) = gpu.hotspot {
+                self.push(&mut r, &format!("{k}_hot"), &g, "热点温度", "°C", x, "芯片上最热的一点，通常比核心温度高 10–20 °C");
+            }
+            if let Some(x) = gpu.util {
+                self.push(&mut r, &format!("{k}_util"), &g, "占用", "%", x, "");
+            }
+            if let Some(x) = gpu.clock_gpu {
+                self.push(&mut r, &format!("{k}_clk"), &g, "核心频率", "MHz", x as f64, if x == 0 { "空闲时关闭" } else { "" });
+            }
+            if let Some(x) = gpu.clock_mem {
+                let l = if gpu.integrated { "内存频率" } else { "显存频率" };
+                self.push(&mut r, &format!("{k}_mclk"), &g, l, "MHz", x as f64, "");
+            }
+            if let (Some(u), Some(t)) = (gpu.mem_used, gpu.mem_total) {
+                let l = if gpu.integrated { "专用显存占用" } else { "显存占用" };
+                self.push(&mut r, &format!("{k}_vram"), &g, &format!("{l}（共 {:.0} GB）", gbf(t as f64)), "GB", gbf(u as f64), "");
+            }
+            if let Some(x) = gpu.board_power {
+                self.push(&mut r, &format!("{k}_tbp"), &g, "整卡功耗", "W", x, "");
+            }
+            if let Some(x) = gpu.power {
+                // on an APU the driver reports the whole chip: it rises with CPU-only load too
+                let (l, n) = if gpu.integrated { ("处理器总功耗", "整颗芯片（CPU + 核显）的功耗，不只是核显") } else { ("芯片功耗", "") };
+                self.push(&mut r, &format!("{k}_pwr"), &g, l, "W", x, n);
+            }
+            if let Some(x) = gpu.fan_rpm {
+                self.push(&mut r, &format!("{k}_fan"), &g, "风扇", "rpm", x as f64, if x == 0 { "低温停转" } else { "" });
+            }
+            if let Some(x) = gpu.voltage {
+                self.push(&mut r, &format!("{k}_volt"), &g, "核心电压", "mV", x as f64, "");
+            }
+        }
+        snap.amd = amd;
         if self.tick % 2 == 1 {
             if let Some(qg) = &self.qg {
                 qg.collect();
@@ -723,9 +774,13 @@ impl Sampler {
             if snap.gpus.iter().any(|g| g.name == e.name) {
                 continue; // NVML already covers it
             }
+            // ADLX covers what it reports; Windows' counters fill in the rest
+            let amd = snap.amd.iter().find(|a| same_gpu(&a.name, &e.name));
             let g = format!("显卡 · {}", e.name);
-            self.push(&mut r, &format!("eng_{}", e.name), &g, "占用", "%", e.usage, "");
-            if e.dedicated_used > 0 {
+            if !amd.is_some_and(|a| a.util.is_some()) {
+                self.push(&mut r, &format!("eng_{}", e.name), &g, "占用", "%", e.usage, "");
+            }
+            if e.dedicated_used > 0 && !amd.is_some_and(|a| a.mem_used.is_some()) {
                 self.push(&mut r, &format!("engm_{}", e.name), &g, "显存占用", "GB", gbf(e.dedicated_used as f64), "");
             }
         }
@@ -932,6 +987,13 @@ fn run(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gpu_names_match_loosely() {
+        assert!(super::same_gpu("AMD Radeon(TM) 780M Graphics", "AMD Radeon 780M Graphics"));
+        assert!(super::same_gpu("AMD Radeon RX 9070 XT", "amd radeon  RX 9070 XT"));
+        assert!(!super::same_gpu("AMD Radeon RX 9070 XT", "AMD Radeon RX 9070"));
+    }
+
     #[test]
     #[ignore]
     fn live_sensors() {

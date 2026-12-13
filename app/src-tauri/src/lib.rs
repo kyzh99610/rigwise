@@ -17,6 +17,7 @@ mod wuerr;
 mod wufix;
 mod hw;
 mod nvml;
+mod adlx;
 mod pdh;
 mod clock;
 mod procs;

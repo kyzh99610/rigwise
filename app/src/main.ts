@@ -1672,6 +1672,10 @@ type NvLive = {
   index: number; name: string; temp: number | null; fan: number | null; power: number | null; power_limit: number | null; clock_gpu: number | null;
   clock_mem: number | null; util_gpu: number | null; util_mem: number | null; mem_used: number | null; mem_total: number | null; pcie_now: string; limits: string[];
 };
+type AmdLive = {
+  index: number; name: string; integrated: boolean; util: number | null; temp: number | null; hotspot: number | null; clock_gpu: number | null;
+  clock_mem: number | null; power: number | null; board_power: number | null; fan_rpm: number | null; voltage: number | null; mem_used: number | null; mem_total: number | null;
+};
 type GpuEngines = { name: string; usage: number; engines: [string, number][]; dedicated_used: number };
 type SysCounts = { processes: number; threads: number; handles: number; context_switches: number; system_calls: number; queue: number; uptime: string };
 type Proc = {
@@ -1679,7 +1683,7 @@ type Proc = {
   io_read: number; io_write: number; threads: number; handles: number; session: number;
 };
 type Snapshot = {
-  seconds: number; readings: Reading[]; lps: LpRow[]; mem: MemBreak; disks: DiskIo[]; nets: NetIo[]; gpus: NvLive[]; engines: GpuEngines[];
+  seconds: number; readings: Reading[]; lps: LpRow[]; mem: MemBreak; disks: DiskIo[]; nets: NetIo[]; gpus: NvLive[]; amd: AmdLive[]; engines: GpuEngines[];
   sys: SysCounts; procs: Proc[] | null; logging: string; probing: boolean; ring0: string; ring0_state: string; fans_note: string;
 };
 type Drive = { letter: string; label: string; free: number; total: number };
@@ -2047,9 +2051,12 @@ function monDash(s: Snapshot) {
     const total = s.mem.total / 1073741824;
     t.push(tile("mem_used", "内存", `${fx(mu.value, 1)} <span class="muted small">/ ${fx(total, 0)} GB</span>`, total, total > 0 && mu.value / total > 0.9));
   }
-  for (const g of s.gpus.slice(0, 2)) {
-    const gu = rd(`gpu${g.index}_util`), gt = rd(`gpu${g.index}_temp`);
-    const short = s.gpus.length > 1 ? `显卡 ${g.index + 1}` : "显卡";
+  // NVIDIA and AMD discrete cards; an AMD APU's graphics only when there is no other card
+  const amdShown = s.amd.some((a) => !a.integrated) || s.gpus.length ? s.amd.filter((a) => !a.integrated) : s.amd;
+  const cards = [...s.gpus.map((g) => ({ key: `gpu${g.index}`, name: g.name })), ...amdShown.map((a) => ({ key: `amd${a.index}`, name: a.name }))].slice(0, 2);
+  for (const c of cards) {
+    const gu = rd(`${c.key}_util`), gt = rd(`${c.key}_temp`);
+    const short = cards.length > 1 ? `${gpuShort(c.name)} ` : "显卡";
     if (gu) t.push(tile(gu.key, `${short}占用`, `${fx(gu.value, 0)}%`, 100));
     if (gt) t.push(tile(gt.key, `${short}温度`, `${fx(gt.value, 0)} °C`, 100, gt.value >= 85));
   }
@@ -2176,6 +2183,17 @@ function monMem(s: Snapshot) {
   <p class="muted small">已提交 = 程序申请了的内存（包括放在页面文件里的部分），接近上限时程序会报内存不足。</p>`;
 }
 
+/** "AMD Radeon RX 9070 XT" → "RX 9070 XT", "NVIDIA GeForce RTX 4090" → "RTX 4090" */
+function gpuShort(n: string) {
+  return n.replace(/\((TM|R)\)|™|®/gi, "").replace(/^\s*(NVIDIA|AMD|Intel)\s+/i, "").replace(/^(GeForce|Radeon|Arc)\s+/i, "").replace(/\s+Graphics$/i, "").trim() || n;
+}
+
+/** Windows and the vendor libraries sometimes spell the same card differently ("Radeon(TM)") */
+const sameGpu = (a: string, b: string) => {
+  const k = (x: string) => x.replace(/\((TM|R)\)|™|®/gi, "").replace(/\s+/g, " ").trim().toLowerCase();
+  return k(a) === k(b);
+};
+
 function monGpu(s: Snapshot) {
   let h = "";
   for (const g of s.gpus) {
@@ -2191,8 +2209,22 @@ function monGpu(s: Snapshot) {
       ${metric("频率受限原因", esc(lim), `<div class="meta">${esc(g.pcie_now)}</div>`)}
     </div></div>`;
   }
+  for (const a of s.amd) {
+    const c = a.clock_gpu;
+    h += `<div class="panel" style="margin-bottom:12px"><div class="big">${esc(a.name)}</div><div class="metrics">
+      ${metric("占用", a.util != null ? `${fx(a.util, 0)}%` : "—", a.util != null ? pctBar(a.util) : "")}
+      ${metric("核心温度", a.temp != null ? `${fx(a.temp, 0)}°C` : "—", a.hotspot != null ? `<div class="meta">热点 ${fx(a.hotspot, 0)}°C</div>` : "")}
+      ${metric("核心频率", c != null ? `${fx(c)} MHz` : "—", c === 0 ? '<div class="meta">空闲时关闭</div>' : "")}
+      ${metric(a.integrated ? "内存频率" : "显存频率", mhz(a.clock_mem))}
+      ${metric(a.integrated ? "专用显存" : "显存占用", a.mem_used != null && a.mem_total ? `${fmtSize(a.mem_used)} / ${fmtSize(a.mem_total)}` : "—", a.mem_used != null && a.mem_total ? pctBar((a.mem_used / a.mem_total) * 100) : "")}
+      ${a.board_power != null ? metric("整卡功耗", `${fx(a.board_power, 0)} W`) : ""}
+      ${a.power != null ? metric(a.integrated ? "处理器总功耗" : "芯片功耗", `${fx(a.power, 0)} W`, a.integrated ? '<div class="meta">CPU 和核显一起算</div>' : "") : ""}
+      ${a.fan_rpm != null ? metric("风扇", `${fx(a.fan_rpm)} rpm`, a.fan_rpm === 0 ? '<div class="meta">低温停转</div>' : "") : ""}
+      ${a.voltage != null ? metric("核心电压", `${fx(a.voltage / 1000, 3)} V`) : ""}
+    </div></div>`;
+  }
   for (const e of s.engines) {
-    if (s.gpus.some((g) => g.name === e.name)) {
+    if (s.gpus.some((g) => g.name === e.name) || s.amd.some((a) => sameGpu(a.name, e.name))) {
       h += `<div class="panel" style="margin-bottom:12px"><b>${esc(e.name)}</b> · 各部分占用<div class="engines">${e.engines.map(([n, v]) => `<div><span>${esc(n)}</span>${pctBar(v)}<b>${fx(v, 0)}%</b></div>`).join("")}</div></div>`;
     } else {
       h += `<div class="panel" style="margin-bottom:12px"><div class="big">${esc(e.name)}</div><div class="metrics">
@@ -2200,9 +2232,11 @@ function monGpu(s: Snapshot) {
         <div class="engines">${e.engines.map(([n, v]) => `<div><span>${esc(n)}</span>${pctBar(v)}<b>${fx(v, 0)}%</b></div>`).join("")}</div></div>`;
     }
   }
-  // s.gpus are NVIDIA cards (NVML); other cards only show up in s.engines
+  // s.gpus are NVIDIA cards (NVML), s.amd AMD ones (ADLX); other cards only show up in s.engines
+  if (s.amd.length)
+    h += `<p class="muted small">AMD 显卡的数据来自显卡驱动。热点温度是芯片上最热的一点，比核心温度高 10–20 °C 属于正常；核心频率显示 0 是没负载时自动关闭，一有负载就会起来。</p>`;
   if (s.gpus.length) h += `<p class="muted small">“频率受限原因”告诉你显卡此刻为什么没跑到最高频率：空闲 = 没负载；功耗墙 = 达到功耗上限；温度墙 = 太热。打游戏时经常是功耗墙属于正常。</p>`;
-  if (s.engines.some((e) => !s.gpus.some((g) => g.name === e.name)))
+  if (s.engines.some((e) => !s.gpus.some((g) => g.name === e.name) && !s.amd.some((a) => sameGpu(a.name, e.name))))
     h += `<p class="muted small">AMD / Intel 显卡这里只能显示 Windows 提供的占用和显存；温度、频率和功耗要用显卡厂商自己的软件（AMD Software、Intel 显卡控制中心）查看。</p>`;
   return h || `<div class="panel empty">没有读到显卡数据</div>`;
 }
