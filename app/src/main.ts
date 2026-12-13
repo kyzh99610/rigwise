@@ -23,7 +23,7 @@ type WinUpdate = { id: string; title: string; kb: string; size: number; size_tex
 type GpuStatus = { name: string; vendor: string; installed: string; latest: string; update_available: boolean; download_url: string; details_url: string; release_date: string; driver_name: string; note: string };
 type Device = { name: string; provider: string; version: string; date: string; years: number; inbox: boolean; vendor: string; ids: string };
 type DeviceGroup = { key: string; name: string; hint: string; devices: Device[]; updates: number };
-type VendorLink = { label: string; reason: string; url: string };
+type VendorLink = { label: string; reason: string; url: string; tool: string; installed: boolean; version: string; can_open: boolean; can_install: boolean };
 type DriverScan = {
   wu_drivers: DriverUpdate[]; wu_error: string; system_updates: WinUpdate[]; pending_restart: string[]; gpus: GpuStatus[]; problem_devices: Problem[];
   groups: DeviceGroup[]; vendor_links: VendorLink[]; board: string;
@@ -213,6 +213,46 @@ function resultSummary(res: ItemResult[]) {
   const ok = res.filter((x) => x.ok).length;
   const failed = res.length - ok - held;
   return held ? t("成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", { ok, failed, held }) : t("成功 {ok} 个，失败 {failed} 个", { ok, failed });
+}
+
+/** A card under 获取厂商最新版: a vendor's own driver tool (open / install) or an official page. */
+function vendorLinkHtml(v: VendorLink) {
+  const busy = !!S.busy;
+  let state = "";
+  if (v.tool) state = v.installed ? (v.version ? t("已安装 {v}", { v: v.version }) : t("已安装")) : t("未安装");
+  let btns = "";
+  if (v.can_open) btns += `<button class="btn sm primary" data-act="vendor-open" data-tool="${esc(v.tool)}">${esc(t("打开"))}</button>`;
+  else if (v.can_install) btns += `<button class="btn sm primary" data-act="vendor-install" data-tool="${esc(v.tool)}" ${busy ? "disabled" : ""}>${esc(t("安装"))}</button>`;
+  if (v.url && !v.can_open) btns += ` <button class="btn sm" data-act="url" data-url="${esc(v.url)}">${esc(t("打开官网"))}</button>`;
+  return `<div class="link-card"><div class="grow"><b>${esc(v.label)}</b>${state ? ` <span class="muted small">· ${esc(state)}</span>` : ""}<div class="meta">${esc(v.reason)}</div></div>
+    <div class="nowrap">${btns}</div></div>`;
+}
+
+async function openVendorTool(tool: string) {
+  try {
+    await invoke("open_vendor_tool", { tool });
+    toast(t("已打开，请在它的窗口里检查更新"), "ok");
+  } catch (e) {
+    toast(errText(e), "bad");
+  }
+}
+
+async function installVendorTool(tool: string) {
+  const r = await modal({
+    title: t("安装 Intel 驱动与支持助理"),
+    body: t("Intel 驱动与支持助理（DSA）是 Intel 官方的免费工具：扫描这台电脑上的 Intel 硬件（芯片组、核显、无线网卡、蓝牙等），列出 Intel 官网上更新的驱动，由你决定装哪个。它会在后台运行一个服务来检查更新。\n\n机灵会从 winget 官方源下载它，核对哈希、确认是 Intel 的数字签名、用 Defender 扫描，然后安装（需要管理员权限）。"),
+    ok: t("安装"),
+  });
+  if (r !== "ok") return;
+  startJob("drivers", t("安装 Intel 驱动与支持助理"), null, []);
+  try {
+    toast(await invoke<string>("install_vendor_tool", { tool }), "ok");
+  } catch (e) {
+    toast(errText(e), "bad");
+  } finally {
+    await endJob();
+    void scanDrivers();
+  }
 }
 
 /** `live`: the item is queued or being installed again right now (shown instead of the old outcome). */
@@ -1186,11 +1226,8 @@ function pageDrivers() {
       .map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(t("{meaning}（代码 {code}）", { meaning: p.meaning, code: p.code }))}</td><td class="mono">${esc(p.hardware_id)}</td></tr>`)
       .join("")}</table></div>`;
   if (d.vendor_links.length)
-    h += `<h2>${esc(t("获取厂商最新版"))}</h2><p class="muted small">${esc(t("Windows 更新里的驱动经过微软认证，但不一定是最新版。想要最新版，可以用下面这些官方渠道（在浏览器里打开）。"))}</p>
-      <div class="links">${d.vendor_links
-        .map((v) => `<div class="link-card"><div class="grow"><b>${esc(v.label)}</b><div class="meta">${esc(v.reason)}</div></div>
-          ${v.url ? `<button class="btn sm" data-act="url" data-url="${esc(v.url)}">${esc(t("打开官网"))}</button>` : ""}</div>`)
-        .join("")}</div>`;
+    h += `<h2>${esc(t("获取厂商最新版"))}</h2><p class="muted small">${esc(t("Windows 更新里的驱动经过微软认证，但不一定是最新版。NVIDIA 的最新版机灵会直接查；Intel 和 AMD 不公开最新版本号，由它们自己的官方工具检查。"))}</p>
+      <div class="links">${d.vendor_links.map(vendorLinkHtml).join("")}</div>`;
   h += `<h2>${esc(t("设备驱动一览"))}</h2><p class="muted small">${esc(t("按类别列出这台电脑的硬件和正在用的驱动。“微软自带”表示由 Windows 自己维护，一般不需要单独更新。"))}</p>`;
   for (const g of d.groups) {
     h += `<details class="grp"${g.updates ? " open" : ""}><summary><b>${esc(g.name)}</b> <span class="count">${esc(t("{n} 个设备", { n: g.devices.length }))}</span>
@@ -1741,6 +1778,8 @@ document.addEventListener("click", async (ev) => {
     case "clear-fix": S.fixLog = []; render(); break;
     case "repair": void runRepair(id); break;
     case "install-smartctl": void installSmartctl(); break;
+    case "vendor-open": void openVendorTool(el.dataset.tool ?? ""); break;
+    case "vendor-install": void installVendorTool(el.dataset.tool ?? ""); break;
     case "rescan-devices": void rescanDevices(); break;
     case "settings-page": void invoke("open_settings", { page: id }).catch((e) => toast(errText(e), "bad")); break;
     case "clean-junk": void cleanJunk(); break;

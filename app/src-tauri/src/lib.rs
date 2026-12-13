@@ -7,6 +7,7 @@ mod apps;
 mod cleanup;
 mod disk;
 mod drivers;
+mod vendortools;
 mod progress;
 mod registry;
 mod settings;
@@ -536,6 +537,22 @@ async fn rescan_devices() -> Result<String, String> {
     .await?
 }
 
+/// Open Intel's or AMD's own driver tool (vendortools.rs).
+#[tauri::command]
+fn open_vendor_tool(tool: String) -> Result<(), String> {
+    vendortools::open(&tool)
+}
+
+#[tauri::command]
+async fn install_vendor_tool(app: AppHandle, state: State<'_, AppState>, tool: String) -> Result<String, String> {
+    let guard = begin(&state, tr!("安装 Intel 驱动与支持助理"))?;
+    blocking(move || {
+        let _g = guard;
+        vendortools::install(&tool, &settings::load(), &Reporter::new(&app, "drivers"))
+    })
+    .await?
+}
+
 #[tauri::command]
 fn open_settings(page: String) -> Result<(), String> {
     const ALLOWED: &[&str] = &["windowsupdate", "windowsupdate-history", "recovery", "network-status", "dateandtime", "storagesense", "windowsupdate-options", "store-updates"];
@@ -1055,6 +1072,8 @@ pub fn run() {
             run_repair,
             scan_disks,
             install_smartctl,
+            open_vendor_tool,
+            install_vendor_tool,
             rescan_devices,
             open_settings,
             hw_info,

@@ -13,6 +13,7 @@ use crate::apps::ItemResult;
 use crate::progress::Reporter;
 use crate::settings::Settings;
 use crate::system::{self, var_str, wmi_date, wmi_rows, Gpu, ProblemDevice};
+use crate::vendortools;
 use crate::util::{self, fmt_size, log, sub_dir};
 use crate::verify::{self, ScanState, SigState};
 use crate::wu::{self, WinUpdate};
@@ -71,6 +72,13 @@ pub struct VendorLink {
     pub label: String,
     pub reason: String,
     pub url: String,
+    /// A vendor tool that checks for the newest drivers itself (vendortools.rs), or "".
+    pub tool: String,
+    /// The tool is installed; `version` when Apps & features lists one.
+    pub installed: bool,
+    pub version: String,
+    pub can_open: bool,
+    pub can_install: bool,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -388,14 +396,56 @@ fn vendor_links(board_maker: &str, model_maker: &str, pci: &[String], usb: &[Str
             label,
             reason: tr!("芯片组、声卡、有线/无线网卡、蓝牙、ME、BIOS 的最新版通常先出现在主板/整机厂商官网"),
             url: url.into(),
+            tool: String::new(),
+            installed: false,
+            version: String::new(),
+            can_open: false,
+            can_install: false,
         });
     }
-    let link = |label: String, reason: String, url: &str| VendorLink { label, reason, url: url.into() };
+    let link = |label: String, reason: String, url: &str| VendorLink {
+        label,
+        reason,
+        url: url.into(),
+        tool: String::new(),
+        installed: false,
+        version: String::new(),
+        can_open: false,
+        can_install: false,
+    };
+    // Intel and AMD check for their newest drivers in their own tools (no public lookup like NVIDIA's)
+    let apps = if pci.iter().any(|x| x == "8086" || x == "1022" || x == "1002") { crate::apps::installed_apps() } else { Vec::new() };
+    let tool_link = |tool: &str, label: String, found: String, missing: String, url: &str| {
+        let st = vendortools::state(tool, &apps);
+        let have = st.installed.is_some() || st.can_open;
+        VendorLink {
+            label,
+            reason: if have { found } else { missing },
+            url: url.into(),
+            tool: tool.into(),
+            installed: have,
+            version: st.installed.unwrap_or_default(),
+            can_open: st.can_open,
+            can_install: !have && vendortools::can_install(tool),
+        }
+    };
     if pci.iter().any(|x| x == "8086") {
-        v.push(link(tr!("Intel 驱动与支持助理"), tr!("检测到 Intel 硬件（芯片组 / 核显 / 无线网卡 / 蓝牙 / 管理引擎），Intel 官方工具能找到最新版"), "https://www.intel.cn/content/www/cn/zh/support/detect.html"));
+        v.push(tool_link(
+            vendortools::INTEL_DSA,
+            tr!("Intel 驱动与支持助理"),
+            tr!("检测到 Intel 硬件（芯片组 / 核显 / 无线网卡 / 蓝牙 / 管理引擎）。Intel 的最新驱动由这个官方工具检查：打开后它会扫描这台电脑，列出可以更新的驱动"),
+            tr!("检测到 Intel 硬件（芯片组 / 核显 / 无线网卡 / 蓝牙 / 管理引擎）。Intel 不公开“最新驱动”查询，最新版要用它自己的这个工具检查。可以从 winget 官方源安装，机灵会核对哈希和 Intel 的数字签名"),
+            "https://www.intel.cn/content/www/cn/zh/support/detect.html",
+        ));
     }
-    if pci.iter().any(|x| x == "1022") {
-        v.push(link(tr!("AMD 芯片组驱动"), tr!("检测到 AMD 平台，芯片组驱动在 AMD 官网"), "https://www.amd.com/zh-cn/support/download/drivers.html"));
+    if pci.iter().any(|x| x == "1022" || x == "1002") {
+        v.push(tool_link(
+            vendortools::AMD_SOFTWARE,
+            tr!("AMD Software（Adrenalin）"),
+            tr!("检测到 AMD 平台或显卡。AMD 的最新驱动由这个官方软件检查：打开后在里面检查更新"),
+            tr!("检测到 AMD 平台或显卡。AMD 不公开“最新驱动”查询，也不在 winget 里：在 AMD 官网下载“自动检测并安装”工具，它会检查芯片组和显卡驱动"),
+            "https://www.amd.com/zh-cn/support/download/drivers.html",
+        ));
     }
     if pci.iter().any(|x| x == "10EC") || usb.iter().any(|x| x == "0BDA") {
         v.push(link(tr!("Realtek 官方下载"), tr!("检测到 Realtek 网卡/声卡/USB 芯片。声卡建议优先用主板官网的版本"), "https://www.realtek.com/Download/Overview?menu_id=297"));

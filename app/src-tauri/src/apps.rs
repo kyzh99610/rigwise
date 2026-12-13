@@ -385,6 +385,8 @@ pub fn scan(settings: &Settings) -> AppScan {
 #[derive(Debug, Default)]
 struct InstallerInfo {
     file: PathBuf,
+    /// PackageVersion of the downloaded manifest.
+    version: String,
     sha256: String,
     itype: String,
     nested: String,
@@ -435,6 +437,7 @@ fn read_download(dir: &Path) -> Result<InstallerInfo, String> {
     let switches = get("InstallerSwitches");
     let mut info = InstallerInfo {
         file,
+        version: ystr(&root["PackageVersion"]),
         sha256: ystr(&get("InstallerSha256")).to_lowercase(),
         itype: ystr(&get("InstallerType")).to_lowercase(),
         nested: ystr(&get("NestedInstallerType")).to_lowercase(),
@@ -1170,6 +1173,126 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
     }
     rep.send(item, "done", &res.message);
     res
+}
+
+// ------------------------------------------------------------------ first install of a vendor tool
+
+/// Install a program that isn't installed yet from the official winget source (vendortools.rs),
+/// with the update checks: the waiting time, SHA-256 against the manifest, a valid signature by
+/// `signer` (pinned: there is no installed copy to compare with), and Defender.
+pub fn install_new(id: &str, name: &str, signer: &str, s: &Settings, rep: &Reporter, item: &str) -> Result<String, String> {
+    let work = sub_dir("downloads").join(format!("{}_{}", util::safe_name(id), util::stamp()));
+    let _ = fs::create_dir_all(&work);
+    let mut keep = false;
+    let r = install_new_in(id, name, signer, s, rep, item, &work, &mut keep);
+    if !keep && (s.delete_installers || r.is_err()) {
+        let _ = fs::remove_dir_all(&work);
+        remove_winget_temp(id);
+    }
+    match &r {
+        Ok(m) => {
+            log(&tr!("{id}：{message}", id, message = m));
+            rep.send(item, "done", m);
+        }
+        Err(e) => {
+            log(&tr!("{id}：{message}", id, message = e));
+            rep.send(item, "error", e);
+        }
+    }
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Reporter, item: &str, work: &Path, keep: &mut bool) -> Result<String, String> {
+    rep.send(item, "download", &tr!("正在从官方地址下载安装包…"));
+    let dir = work.to_string_lossy().to_string();
+    let o = winget(&["download", "--id", id, "-e", "--source", "winget", "-d", &dir, "--accept-package-agreements"], WINGET_TIMEOUT)?;
+    if !o.ok() {
+        return Err(tr!("下载失败：{e}", e = winget_error_text(o.code_u32().unwrap_or(0), &o.stdout)));
+    }
+    let inst = read_download(work)?;
+    // the waiting time, as for updates (trust.rs)
+    if s.min_release_age_days > 0 && !inst.version.is_empty() {
+        let (hours, _) = trust::release_age_hours(id, &inst.version);
+        let days = s.min_release_age_days;
+        if let Some(left) = trust::days_left(hours, days) {
+            return Err(if hours < 48 {
+                tr!("先不装：最新版 {v} 才发布 {hours} 小时，按设置要满 {days} 天（还差约 {left} 天）。过几天再来装", v = inst.version, hours, days, left)
+            } else {
+                tr!("先不装：最新版 {v} 才发布 {age} 天，按设置要满 {days} 天（还差约 {left} 天）。过几天再来装", v = inst.version, age = hours / 24, days, left)
+            });
+        }
+    }
+    rep.send(item, "verify", &tr!("正在检查安装包：哈希、数字签名、病毒扫描…"));
+    let hash = verify::sha256_file(&inst.file)?;
+    if inst.sha256.is_empty() || hash != inst.sha256 {
+        return Err(tr!("安装包哈希和官方清单不一致（{hash}），已拒绝安装", hash = &hash[..12.min(hash.len())]));
+    }
+    let sig = verify::authenticode(&inst.file);
+    if sig.state != SigState::Valid {
+        return Err(tr!("已拒绝安装：安装包没有有效的数字签名（应该由“{expected}”签名）", expected = signer));
+    }
+    if !trust::same_publisher(&sig.signer, signer) {
+        return Err(tr!("已拒绝安装：安装包应该由“{expected}”签名，实际是“{actual}”", expected = signer, actual = sig.signer));
+    }
+    if s.defender_scan {
+        rep.send(item, "verify", &tr!("正在用 Microsoft Defender 扫描…"));
+        let scan = verify::defender_scan(&inst.file);
+        if scan.state == ScanState::Threat {
+            return Err(tr!("{detail}，已拒绝安装", detail = scan.detail));
+        }
+    }
+
+    rep.send(item, "install", &tr!("正在安装（静默，不会弹窗）…"));
+    let base = inst.itype.split(':').next().unwrap_or("");
+    // run the file we checked; without admin rights winget installs it (it asks for permission
+    // itself and checks the same manifest hash again)
+    let direct = util::is_admin()
+        && inst.nested.is_empty()
+        && !inst.elevation.eq_ignore_ascii_case("elevationProhibited")
+        && (matches!(base, "msi" | "wix" | "burn" | "inno" | "nullsoft") || (base == "exe" && !inst.silent.is_empty()));
+    let started = Instant::now();
+    let watch = InstallWatch::start();
+    let mut run = if direct {
+        run_installer(&inst, work)
+    } else {
+        let mut args = vec!["install", "--id", id, "-e", "--source", "winget", "--silent", "--accept-package-agreements"];
+        if !inst.version.is_empty() {
+            args.extend(["--version", inst.version.as_str()]);
+        }
+        match winget(&args, INSTALL_TIMEOUT) {
+            Ok(o) if o.timed_out => InstallRun::timeout(),
+            Ok(o) => match o.code_u32().unwrap_or(1) {
+                0 => InstallRun::done(true, false, tr!("winget 安装完成")),
+                0x8A150109 | 0x8A15010B => InstallRun::done(true, true, tr!("安装完成，需要重启电脑")),
+                code => InstallRun::done(false, false, winget_error_text(code, &o.stdout)),
+            },
+            Err(e) => InstallRun::done(false, false, e),
+        }
+    };
+    if run.ok {
+        let left = watch.wait(started + INSTALL_TIMEOUT, |names| {
+            rep.send(item, "install", &tr!("安装程序还在后台运行（{names}），等它装完…", names = names.join(&tr!("、"))));
+        });
+        if !left.is_empty() {
+            run = InstallRun::timeout();
+        }
+    }
+    drop(watch);
+    if run.timed_out {
+        *keep = true;
+        return Err(run.message);
+    }
+    if !run.ok {
+        return Err(tr!("安装失败：{msg}", msg = run.message));
+    }
+    trust::remember_publisher(id, &sig.signer, &inst.version);
+    if run.reboot {
+        crate::system::mark_reboot_needed(&tr!("{name} 安装", name));
+        Ok(tr!("{name} 已安装，需要重启电脑", name))
+    } else {
+        Ok(tr!("{name} 已安装", name))
+    }
 }
 
 #[cfg(test)]
