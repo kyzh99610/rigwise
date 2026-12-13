@@ -83,9 +83,9 @@ pub fn read() -> Result<Live, String> {
     let (vendor, family, model) = ident();
     match vendor {
         Vendor::Intel if family == 6 && matches!(model, 0x97 | 0x9A | 0xB7 | 0xBA | 0xBF) => intel(),
-        Vendor::Intel => Err("实时时序目前只支持 Intel 12–14 代（Alder Lake / Raptor Lake）".into()),
+        Vendor::Intel => Err(tr!("实时时序目前只支持 Intel 12–14 代（Alder Lake / Raptor Lake）")),
         Vendor::Amd if (0x17..=0x1A).contains(&family) => amd(family, model),
-        _ => Err("这颗 CPU 的内存控制器还不支持读取实时时序".into()),
+        _ => Err(tr!("这颗 CPU 的内存控制器还不支持读取实时时序")),
     }
 }
 
@@ -174,17 +174,17 @@ pub fn intel_speed(perf: Option<u64>, bios: u64, bclk_mhz: f64) -> (Option<f64>,
 
 fn intel() -> Result<Live, String> {
     let m = Mch(ring0::module(Mod::IntelMchbar)?);
-    let ic = m.d(MAD_INTER_CHANNEL).ok_or("读不到内存控制器寄存器")?;
+    let ic = m.d(MAD_INTER_CHANNEL).ok_or_else(|| tr!("读不到内存控制器寄存器"))?;
     let (ddr, ddr5) = match ic & 7 {
         0 => ("DDR4", false),
         1 => ("DDR5", true),
         2 => ("LPDDR5", true),
         3 => ("LPDDR4", false),
-        _ => ("未知", false),
+        _ => (tk!("未知"), false),
     };
-    let mut live = Live { source: "Intel 内存控制器寄存器（MCHBAR）".into(), ddr: ddr.into(), verified: true, ..Default::default() };
+    let mut live = Live { source: tr!("Intel 内存控制器寄存器（MCHBAR）"), ddr: crate::i18n::t(ddr), verified: true, ..Default::default() };
     if ddr.starts_with("LP") {
-        live.note = "板载 LPDDR 内存的通道布局不同，实时时序暂不支持".into();
+        live.note = tr!("板载 LPDDR 内存的通道布局不同，实时时序暂不支持");
         return Ok(live);
     }
     let bclk = m.d(BCLK_FREQ).map(|k| k as f64 / 1000.0).filter(|b| (80.0..130.0).contains(b));
@@ -213,7 +213,7 @@ fn intel() -> Result<Live, String> {
             if t.cl == 0 || t.rcd == 0 {
                 continue;
             }
-            let label = if ddr5 { format!("控制器 {mc} · 子通道 {ch}") } else { format!("控制器 {mc}（通道 {}）", (b'A' + mc as u8) as char) };
+            let label = if ddr5 { tr!("控制器 {mc} · 子通道 {ch}", mc, ch) } else { tr!("控制器 {mc}（通道 {c}）", mc, c = (b'A' + mc as u8) as char) };
             let mut dimms = vec![];
             let mut ranks = vec![];
             if l > 0.0 {
@@ -230,7 +230,7 @@ fn intel() -> Result<Live, String> {
     }
     live.controllers = used.iter().filter(|u| **u).count() as u32;
     if live.channels.is_empty() {
-        return Err("内存控制器里没有读到有效的时序".into());
+        return Err(tr!("内存控制器里没有读到有效的时序"));
     }
     live.uniform = live.channels.windows(2).all(|w| w[0].t == w[1].t);
     Ok(live)
@@ -248,7 +248,8 @@ pub fn amd_speed(cfg: u32, ddr5: bool) -> (Option<f64>, String) {
     } else {
         // Zen 2/3: MEMCLK ratio × 33.3 MHz; GDM bit 11, 2T command rate bit 10 (as ZenTimings reads them)
         let s = (cfg & 0x7F) as f64 * 200.0 / 3.0;
-        ((1000.0..6000.0).contains(&s).then_some(s.round()), format!("GDM {} · {}", if cfg >> 11 & 1 == 1 { "开" } else { "关" }, if cfg >> 10 & 1 == 1 { "2T" } else { "1T" }))
+        let cr = if cfg >> 10 & 1 == 1 { "2T" } else { "1T" };
+        ((1000.0..6000.0).contains(&s).then_some(s.round()), if cfg >> 11 & 1 == 1 { tr!("GDM 开 · {cr}", cr) } else { tr!("GDM 关 · {cr}", cr) })
     }
 }
 
@@ -286,15 +287,15 @@ pub fn amd_channel(g: impl Fn(u64) -> u32, ddr5: bool, tck_ns: Option<f64>) -> T
 
 fn amd(family: u32, model: u32) -> Result<Live, String> {
     let m = ring0::module(Mod::AmdFam17)?;
-    let _l = BusLock::take(ring0::LOCK_PCI, 500).ok_or("PCI 配置空间正被其他监控程序占用，稍后再试")?;
+    let _l = BusLock::take(ring0::LOCK_PCI, 500).ok_or_else(|| tr!("PCI 配置空间正被其他监控程序占用，稍后再试"))?;
     let rd = |a: u64| m.call1("ioctl_read_smn", &[a]).ok().map(|v| v as u32);
     let ddr5 = crate::msr::amd_ddr5(family, model);
-    let mut live = Live { source: "AMD 内存控制器（UMC，经 SMN 读取）".into(), ddr: if ddr5 { "DDR5" } else { "DDR4" }.into(), verified: false, ..Default::default() };
+    let mut live = Live { source: tr!("AMD 内存控制器（UMC，经 SMN 读取）"), ddr: if ddr5 { "DDR5" } else { "DDR4" }.into(), verified: false, ..Default::default() };
     // Raphael (Ryzen 7000 desktop, model 60h–6Fh) is the one layout checked on real hardware so far
     live.note = if family == 0x19 && (0x60..=0x6F).contains(&model) {
-        "主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过；其他 Ryzen 7000 型号没有逐一验证".into()
+        tr!("主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过；其他 Ryzen 7000 型号没有逐一验证")
     } else {
-        "这一代 AMD 平台的寄存器解码还没有在真机上核对过，数值仅供参考".into()
+        tr!("这一代 AMD 平台的寄存器解码还没有在真机上核对过，数值仅供参考")
     };
     for n in 0..4u64 {
         let base = 0x50000 + n * 0x100000;
@@ -313,7 +314,7 @@ fn amd(family: u32, model: u32) -> Result<Live, String> {
         live.controllers += 1;
     }
     if live.channels.is_empty() {
-        return Err("内存控制器里没有读到有效的时序".into());
+        return Err(tr!("内存控制器里没有读到有效的时序"));
     }
     live.uniform = live.channels.windows(2).all(|w| w[0].t == w[1].t);
     Ok(live)
@@ -352,7 +353,7 @@ pub fn dump() -> String {
         Vendor::Amd => match ring0::module(Mod::AmdFam17) {
             Ok(m) => {
                 let Some(_l) = BusLock::take(ring0::LOCK_PCI, 500) else {
-                    r.push_str("PCI 配置空间正被其他程序占用，没有读 UMC\n");
+                    r.push_str("PCI config space busy (lock held by another program), UMC not read\n");
                     return r;
                 };
                 for n in 0..2u64 {

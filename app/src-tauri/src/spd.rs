@@ -38,10 +38,10 @@ impl Smbus {
         let kind = match vendor {
             Vendor::Intel => Mod::SmbusI801,
             Vendor::Amd => Mod::SmbusPiix4,
-            Vendor::Other => return Err("不认识这块主板的 SMBus 控制器".into()),
+            Vendor::Other => return Err(tr!("不认识这块主板的 SMBus 控制器")),
         };
         let m = ring0::module(kind)?;
-        let id = m.call("ioctl_identity", &[], 3).map_err(|c| format!("SMBus 控制器识别失败：{}", ring0::err_text(c)))?;
+        let id = m.call("ioctl_identity", &[], 3).map_err(|c| tr!("SMBus 控制器识别失败：{e}", e = ring0::err_text(c)))?;
         let pci = id.get(2).copied().unwrap_or(0);
         let controller = format!("{} · PCI {:04X}:{:04X}", if kind == Mod::SmbusI801 { "Intel i801" } else { "AMD PIIX4/FCH" }, pci & 0xFFFF, pci >> 16 & 0xFFFF);
         let spd_write_protect = kind == Mod::SmbusI801 && m.call1("ioctl_write_protection", &[]).map(|v| v != 0).unwrap_or(true);
@@ -149,9 +149,46 @@ impl Smbus {
 #[derive(Clone, Debug, Default)]
 pub struct Raw {
     pub addr: u8,
+    /// "DDR4" / "DDR5" / "DDR3"; empty when the key byte (`ty`) is a type we don't read
     pub kind: String,
+    /// SPD byte 2 (DRAM type) as read; 0 for DDR5
+    pub ty: u8,
     pub bytes: Vec<u8>,
-    pub note: String,
+    pub note: Note,
+}
+
+/// Why a module's SPD was not read completely. Raw reads are cached, so this stays a code and
+/// becomes text when the SPD is decoded (in the language shown at that time).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Note {
+    #[default]
+    None,
+    /// the shared SMBus lock was held by another program
+    Busy,
+    /// DDR4: page 1 (manufacturer data, XMP) could not be read
+    FirstPageOnly,
+    /// DDR5: the hub register MR11 could not be read
+    NoHub,
+    /// DDR5: the hub is in 2-byte addressing mode
+    TwoByteMode,
+    /// DDR5: SPD write protection, only page 0 readable
+    WriteProtected,
+    /// DDR5: the hub sits on another page (1-based) and may not be switched
+    StuckOnPage(u8),
+}
+
+impl Note {
+    pub fn text(self) -> String {
+        match self {
+            Note::None => String::new(),
+            Note::Busy => tr!("SMBus 正被其他程序占用（比如 RGB 灯光软件），稍后再试"),
+            Note::FirstPageOnly => tr!("只读到第 1 页（256 字节），制造商信息和 XMP 读不到"),
+            Note::NoHub => tr!("读不到 SPD 集线器寄存器"),
+            Note::TwoByteMode => tr!("SPD 处于双字节寻址模式，为安全起见没有读取"),
+            Note::WriteProtected => tr!("主板开了 SPD 写保护，只能读到第 1 页（JEDEC 基本参数），XMP / EXPO 和制造商信息读不到"),
+            Note::StuckOnPage(page) => tr!("SPD 当前停在第 {page} 页，主板写保护不允许切页，读不到基本参数", page),
+        }
+    }
 }
 
 fn crc16(d: &[u8]) -> u16 {
@@ -167,7 +204,6 @@ fn crc16(d: &[u8]) -> u16 {
 
 /// Read every module's SPD (DDR4 / DDR5 / DDR3).
 pub fn read_raw(bus: &Smbus) -> Result<Vec<Raw>, String> {
-    const BUSY: &str = "SMBus 正被其他程序占用（比如 RGB 灯光软件），稍后再试";
     // The shared SMBus mutex is held for one short step at a time (find the sticks, then one stick
     // each), so RGB tools and the memory-temperature sampler are never blocked for seconds: byte-wise
     // reads on AMD's PIIX4 take 1–4 s per stick. EE1004 pages are put back before every release.
@@ -175,7 +211,7 @@ pub fn read_raw(bus: &Smbus) -> Result<Vec<Raw>, String> {
     let mut ddr5 = vec![];
     let mut types = vec![];
     {
-        let _lock = BusLock::take(ring0::LOCK_SMBUS, 3000).ok_or(BUSY)?;
+        let _lock = BusLock::take(ring0::LOCK_SMBUS, 3000).ok_or_else(|| Note::Busy.text())?;
         for a in 0x50u8..=0x57 {
             if let Ok(b0) = bus.read_byte(a, 0) {
                 present.push(a);
@@ -189,9 +225,9 @@ pub fn read_raw(bus: &Smbus) -> Result<Vec<Raw>, String> {
         }
     }
     if present.is_empty() {
-        return Err("SMBus 上没有找到内存条的 SPD 芯片（有的笔记本和品牌机把 SPD 藏在了别的总线上）".into());
+        return Err(tr!("SMBus 上没有找到内存条的 SPD 芯片（有的笔记本和品牌机把 SPD 藏在了别的总线上）"));
     }
-    let busy = |addr: u8, kind: &str| Raw { addr, kind: kind.into(), bytes: vec![], note: BUSY.into() };
+    let busy = |addr: u8, kind: &str| Raw { addr, kind: kind.into(), note: Note::Busy, ..Default::default() };
     let mut out = vec![];
     for a in &ddr5 {
         match BusLock::take(ring0::LOCK_SMBUS, 3000) {
@@ -219,8 +255,8 @@ pub fn read_raw(bus: &Smbus) -> Result<Vec<Raw>, String> {
                 if paged {
                     let _ = bus.ee1004_page(if start_page == Some(1) { 1 } else { 0 });
                 }
-                let note = if b.len() < 512 { "只读到第 1 页（256 字节），制造商信息和 XMP 读不到".to_string() } else { String::new() };
-                out.push(Raw { addr: a, kind: "DDR4".into(), bytes: b, note });
+                let note = if b.len() < 512 { Note::FirstPageOnly } else { Note::None };
+                out.push(Raw { addr: a, kind: "DDR4".into(), ty: t, bytes: b, note });
             }
             0x0B => {
                 let Some(_lock) = BusLock::take(ring0::LOCK_SMBUS, 3000) else {
@@ -228,9 +264,9 @@ pub fn read_raw(bus: &Smbus) -> Result<Vec<Raw>, String> {
                     continue;
                 };
                 let r = bus.read_range(a, 0, 256);
-                out.push(Raw { addr: a, kind: "DDR3".into(), bytes: r.unwrap_or_default(), note: String::new() });
+                out.push(Raw { addr: a, kind: "DDR3".into(), ty: t, bytes: r.unwrap_or_default(), note: Note::None });
             }
-            _ => out.push(Raw { addr: a, kind: format!("未知类型 0x{t:02X}"), ..Default::default() }),
+            _ => out.push(Raw { addr: a, ty: t, ..Default::default() }),
         }
     }
     out.sort_by_key(|r| r.addr);
@@ -240,11 +276,11 @@ pub fn read_raw(bus: &Smbus) -> Result<Vec<Raw>, String> {
 fn read_ddr5(bus: &Smbus, a: u8) -> Raw {
     let mut r = Raw { addr: a, kind: "DDR5".into(), ..Default::default() };
     let Ok(mr11) = bus.read_byte(a, 0x0B) else {
-        r.note = "读不到 SPD 集线器寄存器".into();
+        r.note = Note::NoHub;
         return r;
     };
     if mr11 & 0x08 != 0 {
-        r.note = "SPD 处于双字节寻址模式，为安全起见没有读取".into();
+        r.note = Note::TwoByteMode;
         return r;
     }
     let cur = mr11 & 7;
@@ -265,11 +301,7 @@ fn read_ddr5(bus: &Smbus, a: u8) -> Raw {
     }
     let n = got.iter().filter(|x| **x).count();
     if n < 8 {
-        r.note = if got[0] {
-            "主板开了 SPD 写保护，只能读到第 1 页（JEDEC 基本参数），XMP / EXPO 和制造商信息读不到".into()
-        } else {
-            format!("SPD 当前停在第 {} 页，主板写保护不允许切页，读不到基本参数", cur + 1)
-        };
+        r.note = if got[0] { Note::WriteProtected } else { Note::StuckOnPage(cur + 1) };
         if !got[0] {
             return r;
         }
@@ -366,41 +398,49 @@ fn speed_of(tck_ps: f64) -> u32 {
     ((f / step).round() * step).floor() as u32
 }
 
+/// JEP106 manufacturer key: continuation count << 8 | code, parity bits dropped.
+fn jep106(bank: u8, code: u8) -> u16 {
+    ((bank & 0x7F) as u16) << 8 | (code & 0x7F) as u16
+}
+
+const JEP_SAMSUNG: u16 = 0x004E;
+const JEP_HYNIX: u16 = 0x002D;
+const JEP_MICRON: u16 = 0x002C;
+
 /// JEP106 manufacturer (continuation count, code).
 pub fn jedec_maker(bank: u8, code: u8) -> String {
-    let key = ((bank & 0x7F) as u16) << 8 | (code & 0x7F) as u16;
-    let name = match key {
-        0x004E => "Samsung 三星",
-        0x002D => "SK hynix 海力士",
-        0x002C => "Micron 美光",
-        0x000B => "Nanya 南亚",
+    let name = match jep106(bank, code) {
+        JEP_SAMSUNG => tk!("Samsung 三星"),
+        JEP_HYNIX => tk!("SK hynix 海力士"),
+        JEP_MICRON => tk!("Micron 美光"),
+        0x000B => tk!("Nanya 南亚"),
         0x0045 => "SanDisk",
-        0x0107 => "Kingston 金士顿",
-        0x0110 => "Corsair 海盗船",
-        0x014F => "Transcend 创见",
-        0x021E => "Corsair 海盗船",
-        0x0298 => "Kingston 金士顿",
-        0x029E => "Corsair 海盗船",
+        0x0107 => tk!("Kingston 金士顿"),
+        0x0110 => tk!("Corsair 海盗船"),
+        0x014F => tk!("Transcend 创见"),
+        0x021E => tk!("Corsair 海盗船"),
+        0x0298 => tk!("Kingston 金士顿"),
+        0x029E => tk!("Corsair 海盗船"),
         0x0325 => "Kingmax",
-        0x034F => "Patriot 博帝",
-        0x0351 => "Apacer 宇瞻",
+        0x034F => tk!("Patriot 博帝"),
+        0x0351 => tk!("Apacer 宇瞻"),
         0x0378 => "PNY",
-        0x044B => "ADATA 威刚",
-        0x044D => "G.Skill 芝奇",
-        0x046F => "Team Group 十铨",
+        0x044B => tk!("ADATA 威刚"),
+        0x044D => tk!("G.Skill 芝奇"),
+        0x046F => tk!("Team Group 十铨"),
         0x0506 => "Mushkin",
-        0x051B => "Crucial 英睿达",
+        0x051B => tk!("Crucial 英睿达"),
         0x0613 => "Inno3D",
-        0x0632 => "Lexar 雷克沙",
-        0x0640 => "GeIL 金邦",
-        0x061B => "Netac 朗科",
-        0x0715 => "Asgard 阿斯加特",
-        0x073E => "Gloway 光威",
-        0x0805 => "KingBank 金百达",
-        0x0A10 => "CXMT 长鑫",
+        0x0632 => tk!("Lexar 雷克沙"),
+        0x0640 => tk!("GeIL 金邦"),
+        0x061B => tk!("Netac 朗科"),
+        0x0715 => tk!("Asgard 阿斯加特"),
+        0x073E => tk!("Gloway 光威"),
+        0x0805 => tk!("KingBank 金百达"),
+        0x0A10 => tk!("CXMT 长鑫"),
         _ => "",
     };
-    if name.is_empty() { format!("厂商代码 {:02X}{:02X}", bank & 0x7F, code & 0x7F) } else { name.to_string() }
+    if name.is_empty() { tr!("厂商代码 {id}", id = format!("{:02X}{:02X}", bank & 0x7F, code & 0x7F)) } else { crate::i18n::t(name) }
 }
 
 fn bcd(b: u8) -> u32 {
@@ -412,7 +452,8 @@ fn ascii(b: &[u8]) -> String {
 }
 
 pub fn decode(raw: &Raw) -> Spd {
-    let mut s = Spd { addr: raw.addr, slot: slot_name(raw.addr), kind: raw.kind.clone(), note: raw.note.clone(), ..Default::default() };
+    let kind = if raw.kind.is_empty() { tr!("未知类型 0x{t}", t = format!("{:02X}", raw.ty)) } else { raw.kind.clone() };
+    let mut s = Spd { addr: raw.addr, slot: slot_name(raw.addr), kind, note: raw.note.text(), ..Default::default() };
     match raw.kind.as_str() {
         "DDR4" if raw.bytes.len() >= 128 => decode_ddr4(&raw.bytes, &mut s),
         "DDR5" if raw.bytes.len() >= 128 => decode_ddr5(&raw.bytes, &mut s),
@@ -425,14 +466,13 @@ fn decode_ddr4(b: &[u8], s: &mut Spd) {
     let g = |i: usize| b.get(i).copied().unwrap_or(0) as f64;
     let fine = |i: usize| b.get(i).copied().unwrap_or(0) as i8 as f64;
     s.crc_ok = Some(crc16(&b[..126]) == u16::from_le_bytes([b[126], b[127]]));
-    s.module_type = match b[3] & 0xF {
-        1 => "RDIMM（服务器）",
-        2 => "UDIMM（台式机）",
-        3 => "SO-DIMM（笔记本）",
+    s.module_type = crate::i18n::t(match b[3] & 0xF {
+        1 => tk!("RDIMM（服务器）"),
+        2 => tk!("UDIMM（台式机）"),
+        3 => tk!("SO-DIMM（笔记本）"),
         4 => "LRDIMM",
         _ => "",
-    }
-    .into();
+    });
     let density_mb: u64 = match b[4] & 0xF {
         0 => 256,
         1 => 512,
@@ -451,7 +491,8 @@ fn decode_ddr4(b: &[u8], s: &mut Spd) {
     s.ranks = ((b[12] >> 3) & 7) as u32 + 1;
     let dies = if b[6] & 3 == 2 { ((b[6] >> 4) & 7) as u64 + 1 } else { 1 };
     s.size_mb = density_mb / 8 * bus / width.max(1) * s.ranks as u64 * dies;
-    s.die = format!("{} Gb ×{}{}", density_mb / 1024, width, if dies > 1 { format!("（{dies} 层堆叠）") } else { String::new() });
+    let gb = density_mb / 1024;
+    s.die = if dies > 1 { tr!("{gb} Gb ×{width}（{dies} 层堆叠）", gb, width, dies) } else { format!("{gb} Gb ×{width}") };
     s.thermal_sensor = b[14] & 0x80 != 0;
 
     // JEDEC base profile
@@ -486,7 +527,7 @@ fn decode_ddr4(b: &[u8], s: &mut Spd) {
         s.crc_ok = s.crc_ok.map(|ok0| ok0 && ok1);
         s.maker = jedec_maker(b[320], b[321]);
         if b[323] != 0 && b[323] != 0xFF {
-            s.date = format!("20{:02} 年第 {} 周", bcd(b[323]), bcd(b[324]));
+            s.date = tr!("{year} 年第 {week} 周", year = format!("20{:02}", bcd(b[323])), week = bcd(b[324]));
         }
         s.serial = format!("{:02X}{:02X}{:02X}{:02X}", b[325], b[326], b[327], b[328]);
         s.part = ascii(&b[329..349]);
@@ -507,7 +548,8 @@ fn decode_ddr4(b: &[u8], s: &mut Spd) {
                 }
             }
         }
-        s.chip_guess = chip_guess(s);
+        let dram = if b[350] != 0 || b[351] != 0 { jep106(b[350], b[351]) } else { 0 };
+        s.chip_guess = chip_guess(false, dram, gb as f64, width as u32, &s.profiles);
     }
 }
 
@@ -621,15 +663,14 @@ fn profile_vdd(b: &[u8]) -> Option<f64> {
 }
 
 fn decode_ddr5(b: &[u8], s: &mut Spd) {
-    s.module_type = match b[3] & 0xF {
-        1 => "RDIMM（服务器）",
-        2 => "UDIMM（台式机）",
-        3 => "SO-DIMM（笔记本）",
+    s.module_type = crate::i18n::t(match b[3] & 0xF {
+        1 => tk!("RDIMM（服务器）"),
+        2 => tk!("UDIMM（台式机）"),
+        3 => tk!("SO-DIMM（笔记本）"),
         4 => "LRDIMM",
         0xB => "CAMM2",
         _ => "",
-    }
-    .into();
+    });
     let density_gb = |x: u8| -> f64 {
         match x & 0x1F {
             1 => 4.0,
@@ -653,6 +694,7 @@ fn decode_ddr5(b: &[u8], s: &mut Spd) {
         _ => 1.0,
     };
     let width = 4u32 << ((b[6] >> 5) & 3);
+    let mut dram = 0;
     if b.len() >= 512 {
         let ranks = ((b[234] >> 3) & 7) as u32 + 1;
         let sub = if (b[235] >> 5) & 3 == 1 { 2.0 } else { 1.0 };
@@ -662,12 +704,13 @@ fn decode_ddr5(b: &[u8], s: &mut Spd) {
         s.crc_ok = Some(crc16(&b[..510]) == u16::from_le_bytes([b[510], b[511]]));
         s.maker = jedec_maker(b[512], b[513]);
         if b[515] != 0 && b[515] != 0xFF {
-            s.date = format!("20{:02} 年第 {} 周", bcd(b[515]), bcd(b[516]));
+            s.date = tr!("{year} 年第 {week} 周", year = format!("20{:02}", bcd(b[515])), week = bcd(b[516]));
         }
         s.serial = format!("{:02X}{:02X}{:02X}{:02X}", b[517], b[518], b[519], b[520]);
         s.part = ascii(&b[521..551]);
         if b[552] != 0 || b[553] != 0 {
             s.dram_maker = jedec_maker(b[552], b[553]);
+            dram = jep106(b[552], b[553]);
         }
         if b[554] != 0 && b[554] != 0xFF {
             s.dram_stepping = format!("{:02X}", b[554]);
@@ -696,39 +739,42 @@ fn decode_ddr5(b: &[u8], s: &mut Spd) {
                 }
                 match ddr5_profile(format!("EXPO {}", i + 1), b, p + 4, [p + 6, p + 8, p + 10, p + 12, p + 14, p + 16, p + 18, p + 20, p + 22], None, profile_vdd(&b[p..p + 3])) {
                     Some(pr) => s.profiles.push(pr),
-                    None if i == 0 => s.note = format!("{}有 EXPO 配置，但格式没认出来", if s.note.is_empty() { "" } else { "；" }),
+                    None if i == 0 => {
+                        let msg = tr!("有 EXPO 配置，但格式没认出来");
+                        s.note = if s.note.is_empty() { msg } else { format!("{}{}{}", s.note, tr!("；"), msg) };
+                    }
                     None => {}
                 }
             }
         }
     }
-    s.chip_guess = chip_guess(s);
+    s.chip_guess = chip_guess(true, dram, dens, width, &s.profiles);
 }
 
-/// Only for well-known, unambiguous combinations; anything else stays empty.
-fn chip_guess(s: &Spd) -> String {
-    let fast = s.profiles.iter().max_by_key(|p| p.speed);
-    let d = s.dram_maker.as_str();
-    if s.kind == "DDR4" {
-        if d.contains("Samsung") && s.die.starts_with("8 Gb ×8") {
+/// Only for well-known, unambiguous combinations; anything else stays empty. `dram` is the chip
+/// maker's JEP106 key (0 = unknown), `gb` × `width` the die (density in Gbit, I/O width).
+fn chip_guess(ddr5: bool, dram: u16, gb: f64, width: u32, profiles: &[Profile]) -> String {
+    let fast = profiles.iter().max_by_key(|p| p.speed);
+    if !ddr5 {
+        if dram == JEP_SAMSUNG && gb == 8.0 && width == 8 {
             if let Some(p) = fast {
                 let ns = p.cl as f64 * p.tck_ps / 1000.0;
                 if ns <= 9.0 && p.speed >= 3200 {
-                    return "很可能是三星 B-die（以超频潜力著称）".into();
+                    return tr!("很可能是三星 B-die（以超频潜力著称）");
                 }
             }
         }
-        if d.contains("Micron") && s.die.starts_with("16 Gb ×8") {
-            return "可能是美光 Rev.B / Rev.E 系列 16Gb 颗粒".into();
+        if dram == JEP_MICRON && gb == 16.0 && width == 8 {
+            return tr!("可能是美光 Rev.B / Rev.E 系列 16Gb 颗粒");
         }
-        if d.contains("hynix") && s.die.starts_with("16 Gb ×8") {
-            return "可能是海力士 MJR / DJR 系列 16Gb 颗粒".into();
+        if dram == JEP_HYNIX && gb == 16.0 && width == 8 {
+            return tr!("可能是海力士 MJR / DJR 系列 16Gb 颗粒");
         }
     }
-    if s.kind == "DDR5" && d.contains("hynix") && s.die.starts_with("16 Gb") {
+    if ddr5 && dram == JEP_HYNIX && gb == 16.0 {
         if let Some(p) = fast {
             if p.speed >= 6000 {
-                return "很可能是海力士 A-die / M-die（DDR5 主流超频颗粒）".into();
+                return tr!("很可能是海力士 A-die / M-die（DDR5 主流超频颗粒）");
             }
         }
     }
@@ -737,20 +783,21 @@ fn chip_guess(s: &Spd) -> String {
 
 // ------------------------------------------------------------------ public API (cached)
 
-static CACHE: Mutex<Option<Vec<Spd>>> = Mutex::new(None);
+static CACHE: Mutex<Option<Vec<Raw>>> = Mutex::new(None);
 
-/// Every module's decoded SPD. Cached after the first good read (SPD doesn't change while running).
+/// Every module's decoded SPD. The raw bytes are cached after the first good read (SPD doesn't
+/// change while running); they are decoded again on every call so the text follows the language.
 pub fn modules(refresh: bool) -> Result<Vec<Spd>, String> {
     if !refresh {
         if let Some(c) = CACHE.lock().ok().and_then(|g| g.clone()) {
-            return Ok(c);
+            return Ok(c.iter().map(decode).collect());
         }
     }
     let bus = Smbus::open()?;
     let raw = read_raw(&bus)?;
     let out: Vec<Spd> = raw.iter().map(decode).collect();
     if let Ok(mut g) = CACHE.lock() {
-        *g = Some(out.clone());
+        *g = Some(raw);
     }
     Ok(out)
 }
@@ -766,7 +813,7 @@ impl DimmTemps {
         let mods = modules(false)?;
         let slots: Vec<(String, u8, bool)> = mods.iter().filter(|m| m.thermal_sensor).map(|m| (m.slot.clone(), m.addr, m.kind == "DDR5")).collect();
         if slots.is_empty() {
-            return Err("内存条没有温度传感器".into());
+            return Err(tr!("内存条没有温度传感器"));
         }
         Ok(DimmTemps { bus: Smbus::open()?, slots })
     }
@@ -811,7 +858,7 @@ pub fn dump() -> String {
     match read_raw(&bus) {
         Ok(raw) => {
             for x in &raw {
-                r.push_str(&format!("-- 0x{:02X} {} {} bytes {}\n", x.addr, x.kind, x.bytes.len(), x.note));
+                r.push_str(&format!("-- 0x{:02X} {} type=0x{:02X} {} bytes note={:?}\n", x.addr, x.kind, x.ty, x.bytes.len(), x.note));
                 for (i, ch) in x.bytes.chunks(32).enumerate() {
                     r.push_str(&format!("{:03X}: {}\n", i * 32, ch.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")));
                 }
@@ -901,7 +948,7 @@ mod tests {
 
     #[test]
     fn ddr4_decode() {
-        let raw = Raw { addr: 0x52, kind: "DDR4".into(), bytes: sample_ddr4(), note: String::new() };
+        let raw = Raw { addr: 0x52, kind: "DDR4".into(), ty: 0x0C, bytes: sample_ddr4(), note: Note::None };
         let s = decode(&raw);
         assert_eq!(s.slot, "B1");
         assert_eq!(s.size_mb, 8192);
@@ -945,6 +992,22 @@ mod tests {
         assert_eq!(cas_list(&[0x01, 0, 0, 0], 7, false), vec![7]);
         assert_eq!(cas_list(&[0, 0, 0x01, 0x80], 7, true), vec![39]);
         assert_eq!(pick_cl(17, &[16, 18, 19]), 18);
+    }
+
+    #[test]
+    fn chip_guesses() {
+        // DDR4-3600 CL16: 16 × 0.555 ns ≈ 8.9 ns
+        let xmp = Profile { speed: 3600, tck_ps: 555.0, cl: 16, ..Default::default() };
+        assert!(!chip_guess(false, JEP_SAMSUNG, 8.0, 8, std::slice::from_ref(&xmp)).is_empty());
+        assert!(chip_guess(false, JEP_SAMSUNG, 8.0, 16, std::slice::from_ref(&xmp)).is_empty());
+        assert!(chip_guess(false, JEP_HYNIX, 8.0, 8, std::slice::from_ref(&xmp)).is_empty());
+        assert!(!chip_guess(false, JEP_MICRON, 16.0, 8, &[]).is_empty());
+        let ddr5 = Profile { speed: 6000, ..Default::default() };
+        assert!(!chip_guess(true, JEP_HYNIX, 16.0, 8, std::slice::from_ref(&ddr5)).is_empty());
+        assert!(chip_guess(true, JEP_HYNIX, 24.0, 8, std::slice::from_ref(&ddr5)).is_empty());
+        // the sample kit (SK hynix 8 Gb ×8) gets no guess
+        let s = decode(&Raw { addr: 0x50, kind: "DDR4".into(), ty: 0x0C, bytes: sample_ddr4(), note: Note::None });
+        assert_eq!((s.die.as_str(), s.chip_guess.as_str()), ("8 Gb ×8", ""));
     }
 
     #[test]

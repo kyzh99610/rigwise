@@ -174,28 +174,28 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             Some(v) if v < 0x12B => t.push(tip(
                 "warn",
                 "CPU",
-                &format!("13/14 代酷睿的微码 {} 太旧，有缩缸风险", c.microcode),
-                "Intel 确认 13/14 代桌面处理器在旧微码下会因电压过高逐渐损坏（Vmin Shift，俗称“缩缸”），表现为游戏闪退、解压报错、蓝屏，越用越严重。修复都在新 BIOS 里。",
-                &["到主板官网下载最新 BIOS（要求微码 0x12F 或更新）", "刷完 BIOS 后选择 Intel 默认设置（Intel Default Settings）", "已经出现不稳定的话，用本软件的 CPU 稳定性测试检查；仍然出错可联系 Intel 保修（延长到 5 年）"],
+                &tr!("13/14 代酷睿的微码 {mc} 太旧，有缩缸风险", mc = c.microcode),
+                &tr!("Intel 确认 13/14 代桌面处理器在旧微码下会因电压过高逐渐损坏（Vmin Shift，俗称“缩缸”），表现为游戏闪退、解压报错、蓝屏，越用越严重。修复都在新 BIOS 里。"),
+                &[&tr!("到主板官网下载最新 BIOS（要求微码 0x12F 或更新）"), &tr!("刷完 BIOS 后选择 Intel 默认设置（Intel Default Settings）"), &tr!("已经出现不稳定的话，用本软件的 CPU 稳定性测试检查；仍然出错可联系 Intel 保修（延长到 5 年）")],
             )),
             Some(v) if v < 0x12F => t.push(tip(
                 "warn",
                 "CPU",
-                &format!("微码 {} 还不是最终修复版", c.microcode),
-                "0x12B 修复了主要问题，Intel 之后的 0x12F 又修了长时间低负载运行时的电压问题。",
-                &["到主板官网更新 BIOS 到含 0x12F 或更新微码的版本"],
+                &tr!("微码 {mc} 还不是最终修复版", mc = c.microcode),
+                &tr!("0x12B 修复了主要问题，Intel 之后的 0x12F 又修了长时间低负载运行时的电压问题。"),
+                &[&tr!("到主板官网更新 BIOS 到含 0x12F 或更新微码的版本")],
             )),
-            Some(_) => t.push(tip("good", "CPU", &format!("微码 {} 已包含 Intel 的缩缸修复", c.microcode), "13/14 代的电压问题在这个微码里已经修好。", &[])),
+            Some(_) => t.push(tip("good", "CPU", &tr!("微码 {mc} 已包含 Intel 的缩缸修复", mc = c.microcode), &tr!("13/14 代的电压问题在这个微码里已经修好。"), &[])),
             None => {}
         }
     }
-    if c.virtualization.contains("BIOS 里没开") {
+    if c.vt_off_in_bios {
         t.push(tip(
             "info",
             "CPU",
-            "CPU 虚拟化没开",
-            "不影响游戏和日常使用；用 WSL、安卓子系统、模拟器、Windows 沙盒或虚拟机时需要它。",
-            &[if is_intel(h) { "BIOS 里打开 Intel Virtualization Technology (VT-x)" } else { "BIOS 里打开 SVM Mode" }],
+            &tr!("CPU 虚拟化没开"),
+            &tr!("不影响游戏和日常使用；用 WSL、安卓子系统、模拟器、Windows 沙盒或虚拟机时需要它。"),
+            &[&if is_intel(h) { tr!("BIOS 里打开 Intel Virtualization Technology (VT-x)") } else { tr!("BIOS 里打开 SVM Mode") }],
         ));
     }
 
@@ -203,29 +203,30 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
     if let Some(p) = h.ring0.power.as_ref().filter(|_| is_intel(h)) {
         let pl1 = effective_limit(p.pl1, p.pl1_on, p.mmio_pl1);
         let pl2 = effective_limit(p.pl2, p.pl2_on, p.mmio_pl2);
-        let w = |x: f64| if x >= 4000.0 { "不限".to_string() } else { format!("{x:.0} W") };
+        let w = |x: f64| if x >= 4000.0 { tr!("不限") } else { format!("{x:.0} W") };
         if let (Some(p1), Some(p2)) = (pl1, pl2) {
-            let now = format!("现在实际生效的是 PL1 {} / PL2 {}（取 CPU 内部和内存控制器两组限制里较低的、已启用的那个）。", w(p1), w(p2));
+            let now = tr!("现在实际生效的是 PL1 {pl1} / PL2 {pl2}（取 CPU 内部和内存控制器两组限制里较低的、已启用的那个）。", pl1 = w(p1), pl2 = w(p2));
             if p1 >= 4000.0 || p2 >= 4000.0 {
                 let raptor_i9 = raptor_desktop(h) && c.name.contains("i9");
                 let why = if raptor_i9 {
-                    format!(
-                        "很多主板默认不限功耗，13/14 代 i9 满载会冲到 300 W 以上，温度很快顶到 {:.0} °C 再降频，长期这样也会加速老化。Intel 给 i9 的官方建议是 PL1 = PL2 = 253 W{}。",
-                        p.tjmax.unwrap_or(100.0) - p.tcc_offset.unwrap_or(0) as f64,
-                        if c.name.contains("KS") { "（KS 型号的 Extreme 方案是 320 W）" } else { "" }
-                    )
+                    let throttle = p.tjmax.unwrap_or(100.0) - p.tcc_offset.unwrap_or(0) as f64;
+                    if c.name.contains("KS") {
+                        tr!("很多主板默认不限功耗，13/14 代 i9 满载会冲到 300 W 以上，温度很快顶到 {t:.0} °C 再降频，长期这样也会加速老化。Intel 给 i9 的官方建议是 PL1 = PL2 = 253 W（KS 型号的 Extreme 方案是 320 W）。{now}", t = throttle, now)
+                    } else {
+                        tr!("很多主板默认不限功耗，13/14 代 i9 满载会冲到 300 W 以上，温度很快顶到 {t:.0} °C 再降频，长期这样也会加速老化。Intel 给 i9 的官方建议是 PL1 = PL2 = 253 W。{now}", t = throttle, now)
+                    }
                 } else {
-                    "主板没有限制 CPU 功耗，满载时会一直用到散热和供电的极限：温度高、耗电大，长期也会加速老化。Intel 的默认值见 CPU 规格表里的“处理器基础功耗 / 最大睿频功耗”。".to_string()
+                    tr!("主板没有限制 CPU 功耗，满载时会一直用到散热和供电的极限：温度高、耗电大，长期也会加速老化。Intel 的默认值见 CPU 规格表里的“处理器基础功耗 / 最大睿频功耗”。{now}", now)
                 };
                 t.push(tip(
                     "warn",
                     "CPU",
-                    "CPU 功耗墙被设成了“不限”",
-                    &format!("{why}{now}"),
-                    &["BIOS 里选 Intel Default Settings（华硕：Ai Tweaker → Intel Default Settings），选 Performance 或 Extreme 方案", "改完在「稳定性测试」里跑 CPU 测试，看温度和功耗是否回到合理范围"],
+                    &tr!("CPU 功耗墙被设成了“不限”"),
+                    &why,
+                    &[&tr!("BIOS 里选 Intel Default Settings（华硕：Ai Tweaker → Intel Default Settings），选 Performance 或 Extreme 方案"), &tr!("改完在「稳定性测试」里跑 CPU 测试，看温度和功耗是否回到合理范围")],
                 ));
             } else {
-                t.push(tip("good", "CPU", &format!("CPU 功耗墙：PL1 {} / PL2 {}", w(p1), w(p2)), &format!("功耗墙设定在合理范围内。{now}"), &[]));
+                t.push(tip("good", "CPU", &tr!("CPU 功耗墙：PL1 {pl1} / PL2 {pl2}", pl1 = w(p1), pl2 = w(p2)), &tr!("功耗墙设定在合理范围内。{now}", now), &[]));
             }
         }
     }
@@ -245,34 +246,39 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         if cfg > 0 && rs > cfg + 100 {
             t.push(tip(
                 "warn",
-                "内存",
-                &format!("内存只跑在 {cfg} MT/s，标称能到 {rs} MT/s"),
-                &format!(
-                    "内存条{}标的速度是 {rs}{}，但现在按保守默认值运行，少了约 {}% 的带宽。这通常是 BIOS 里没开 {}。",
-                    if from_part { "型号上" } else if spd_best.is_some() { "的 SPD 里" } else { "" },
-                    rcl.map(|c| format!(" CL{c}")).unwrap_or_default(),
-                    (rs - cfg) * 100 / rs,
-                    if is_intel(h) { "XMP" } else { "EXPO / XMP（DOCP）" }
-                ),
+                &tr!("内存"),
+                &tr!("内存只跑在 {cfg} MT/s，标称能到 {rs} MT/s", cfg, rs),
+                &{
+                    let cl = rcl.map(|c| format!(" CL{c}")).unwrap_or_default();
+                    let pct = (rs - cfg) * 100 / rs;
+                    let profile = if is_intel(h) { "XMP".to_string() } else { tr!("EXPO / XMP（DOCP）") };
+                    if from_part {
+                        tr!("内存条型号上标的速度是 {rs}{cl}，但现在按保守默认值运行，少了约 {pct}% 的带宽。这通常是 BIOS 里没开 {profile}。", rs, cl, pct, profile)
+                    } else if spd_best.is_some() {
+                        tr!("内存条的 SPD 里标的速度是 {rs}{cl}，但现在按保守默认值运行，少了约 {pct}% 的带宽。这通常是 BIOS 里没开 {profile}。", rs, cl, pct, profile)
+                    } else {
+                        tr!("内存条标的速度是 {rs}{cl}，但现在按保守默认值运行，少了约 {pct}% 的带宽。这通常是 BIOS 里没开 {profile}。", rs, cl, pct, profile)
+                    }
+                },
                 &[
-                    &format!("进 BIOS，找到 {} 选项，选 Profile 1", if is_intel(h) { "XMP（华硕叫 AI Overclock Tuner → XMP I）" } else { "EXPO / DOCP" }),
-                    "保存重启后，用本软件的内存稳定性测试跑 30 分钟以上，确认没有错误",
+                    &if is_intel(h) { tr!("进 BIOS，找到 XMP（华硕叫 AI Overclock Tuner → XMP I） 选项，选 Profile 1") } else { tr!("进 BIOS，找到 EXPO / DOCP 选项，选 Profile 1") },
+                    &tr!("保存重启后，用本软件的内存稳定性测试跑 30 分钟以上，确认没有错误"),
                 ],
             ));
         } else if cfg > 0 && rs > 0 && cfg >= rs.saturating_sub(100) && rs > if kind == "DDR5" { 4800 } else { 2666 } {
-            t.push(tip("good", "内存", &format!("内存已经跑在标称速度 {cfg} MT/s"), "XMP / EXPO 已生效。", &[]));
+            t.push(tip("good", &tr!("内存"), &tr!("内存已经跑在标称速度 {cfg} MT/s", cfg), &tr!("XMP / EXPO 已生效。"), &[]));
         }
         let n = mods.len();
         if n == 1 {
             t.push(tip(
                 "warn",
-                "内存",
-                "只有一根内存条（单通道）",
-                "单通道带宽只有双通道的一半，游戏帧数和核显性能都会明显受影响。",
-                &["再加一根同型号、同容量的内存条，插在主板说明书推荐的第二个插槽（通常是 A2 + B2）"],
+                &tr!("内存"),
+                &tr!("只有一根内存条（单通道）"),
+                &tr!("单通道带宽只有双通道的一半，游戏帧数和核显性能都会明显受影响。"),
+                &[&tr!("再加一根同型号、同容量的内存条，插在主板说明书推荐的第二个插槽（通常是 A2 + B2）")],
             ));
         } else if n % 2 == 1 {
-            t.push(tip("info", "内存", &format!("插了 {n} 根内存（单数）"), "单数内存条时，只有一部分容量能以双通道运行。", &["换成成对的内存条"]));
+            t.push(tip("info", &tr!("内存"), &tr!("插了 {n} 根内存（单数）", n), &tr!("单数内存条时，只有一部分容量能以双通道运行。"), &[&tr!("换成成对的内存条")]));
         }
         let mut parts: Vec<&str> = mods.iter().map(|x| x.part.trim()).collect();
         parts.dedup();
@@ -281,33 +287,33 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         if parts.len() > 1 || sizes.len() > 1 {
             t.push(tip(
                 "info",
-                "内存",
-                "混插了不同型号或容量的内存",
-                "能用，但 XMP 不一定稳定，超频空间也会小很多。出现蓝屏时先怀疑这一点。",
-                &["开 XMP 后务必做一次内存稳定性测试"],
+                &tr!("内存"),
+                &tr!("混插了不同型号或容量的内存"),
+                &tr!("能用，但 XMP 不一定稳定，超频空间也会小很多。出现蓝屏时先怀疑这一点。"),
+                &[&tr!("开 XMP 后务必做一次内存稳定性测试")],
             ));
         }
         if kind == "DDR5" && n >= 4 {
             t.push(tip(
                 "info",
-                "内存",
-                "插满 4 根 DDR5",
-                "4 根 DDR5 对内存控制器压力很大，多数平台只能稳定在 5200–5600 MT/s 左右，开高频 XMP 容易开不了机或不稳定。",
-                &["追求频率的话用 2 根大容量条代替 4 根"],
+                &tr!("内存"),
+                &tr!("插满 4 根 DDR5"),
+                &tr!("4 根 DDR5 对内存控制器压力很大，多数平台只能稳定在 5200–5600 MT/s 左右，开高频 XMP 容易开不了机或不稳定。"),
+                &[&tr!("追求频率的话用 2 根大容量条代替 4 根")],
             ));
         }
         if m.load >= 85 {
-            t.push(tip("info", "内存", &format!("内存已经用了 {}%", m.load), "内存吃紧时系统会把数据换到硬盘上，会卡顿。", &["在「实时监控」里看看哪个程序占得最多", "常年这么高的话考虑加内存"]));
+            t.push(tip("info", &tr!("内存"), &tr!("内存已经用了 {load}%", load = m.load), &tr!("内存吃紧时系统会把数据换到硬盘上，会卡顿。"), &[&tr!("在「实时监控」里看看哪个程序占得最多"), &tr!("常年这么高的话考虑加内存")]));
         }
         if let Some(l) = live {
             let speed = l.speed.unwrap_or(cfg as f64);
             if is_intel(h) && l.ddr == "DDR4" && l.gear == "Gear 2" && speed > 0.0 && speed <= 3800.0 {
                 t.push(tip(
                     "warn",
-                    "内存",
-                    &format!("DDR4 {speed:.0} 跑在 Gear 2"),
-                    "Gear 2 时内存控制器只跑内存频率的一半，延迟会多出 10 ns 左右。Intel 12–14 代的 DDR4 在 3600 以内几乎都能用 Gear 1（1:1）稳定运行。",
-                    &["BIOS 里把 Gear 模式设为 Gear 1（华硕：Ai Tweaker → Memory Controller : DRAM Frequency Ratio → 1:1）", "改完用本软件的内存稳定性测试跑 30 分钟以上"],
+                    &tr!("内存"),
+                    &tr!("DDR4 {speed:.0} 跑在 Gear 2", speed),
+                    &tr!("Gear 2 时内存控制器只跑内存频率的一半，延迟会多出 10 ns 左右。Intel 12–14 代的 DDR4 在 3600 以内几乎都能用 Gear 1（1:1）稳定运行。"),
+                    &[&tr!("BIOS 里把 Gear 模式设为 Gear 1（华硕：Ai Tweaker → Memory Controller : DRAM Frequency Ratio → 1:1）"), &tr!("改完用本软件的内存稳定性测试跑 30 分钟以上")],
                 ));
             }
             if let (Some(p), Some(ch)) = (spd_best, l.channels.first()) {
@@ -315,16 +321,16 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 if (speed - p.speed as f64).abs() < 60.0 && (x.cl > p.cl || x.rcd > p.rcd + 1 || x.rp > p.rp + 1) {
                     t.push(tip(
                         "info",
-                        "内存",
-                        &format!("实际时序 {} 比 {} 的 {} 松", x.short(), p.name, p.short()),
-                        "频率已经按 XMP 跑了，但主时序比内存条标的宽松，通常是主板为了稳定自动放宽的，性能会差一点。",
-                        &["BIOS 里确认选的是 XMP Profile 1（不是 XMP Tweaked 或自动）", "也可以手动把主时序填成内存条标的数值，再跑内存稳定性测试"],
+                        &tr!("内存"),
+                        &tr!("实际时序 {now} 比 {profile} 的 {rated} 松", now = x.short(), profile = p.name, rated = p.short()),
+                        &tr!("频率已经按 XMP 跑了，但主时序比内存条标的宽松，通常是主板为了稳定自动放宽的，性能会差一点。"),
+                        &[&tr!("BIOS 里确认选的是 XMP Profile 1（不是 XMP Tweaked 或自动）"), &tr!("也可以手动把主时序填成内存条标的数值，再跑内存稳定性测试")],
                     ));
                 }
             }
         }
         for x in h.ring0.spd.iter().filter(|x| !x.chip_guess.is_empty()).take(1) {
-            t.push(tip("info", "内存", &format!("内存颗粒：{}", x.chip_guess), &format!("从内存条 SPD 里读到的颗粒厂是 {}（{}），这是根据颗粒厂、容量和 XMP 时序推测的，不是 100% 确定。", x.dram_maker, x.die), &[]));
+            t.push(tip("info", &tr!("内存"), &tr!("内存颗粒：{chip}", chip = x.chip_guess), &tr!("从内存条 SPD 里读到的颗粒厂是 {maker}（{die}），这是根据颗粒厂、容量和 XMP 时序推测的，不是 100% 确定。", maker = x.dram_maker, die = x.die), &[]));
         }
     }
 
@@ -334,10 +340,10 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         if nv.bar1_total > 0 && nv.bar1_total <= 256 * 1048576 && nv.mem_total > 2 * 1073741824 {
             t.push(tip(
                 "warn",
-                "显卡",
-                "可调整大小 BAR（Resizable BAR）没开",
-                "开了以后 CPU 能一次访问全部显存，很多新游戏能多 3–10% 帧数。",
-                &["BIOS 里关闭 CSM（兼容模式），打开 Above 4G Decoding 和 Re-Size BAR Support", "Windows 必须是 UEFI 方式安装的（硬件信息里“固件”显示 UEFI 即可）"],
+                &tr!("显卡"),
+                &tr!("可调整大小 BAR（Resizable BAR）没开"),
+                &tr!("开了以后 CPU 能一次访问全部显存，很多新游戏能多 3–10% 帧数。"),
+                &[&tr!("BIOS 里关闭 CSM（兼容模式），打开 Above 4G Decoding 和 Re-Size BAR Support"), &tr!("Windows 必须是 UEFI 方式安装的（硬件信息里“固件”显示 UEFI 即可）")],
             ));
         }
         let width = |s: &str| s.rsplit('x').next().and_then(|w| w.trim().parse::<u32>().ok());
@@ -345,10 +351,10 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             if now < max {
                 t.push(tip(
                     "warn",
-                    "显卡",
-                    &format!("显卡只跑在 PCIe x{now}，它支持 x{max}"),
-                    "可能插在了次要的显卡插槽、插槽没插紧，或者 M.2 硬盘占用了通道。",
-                    &["把显卡插到离 CPU 最近的那条长插槽", "看主板说明书，有的 M.2 插槽会和显卡插槽共享通道"],
+                    &tr!("显卡"),
+                    &tr!("显卡只跑在 PCIe x{now}，它支持 x{max}", now, max),
+                    &tr!("可能插在了次要的显卡插槽、插槽没插紧，或者 M.2 硬盘占用了通道。"),
+                    &[&tr!("把显卡插到离 CPU 最近的那条长插槽"), &tr!("看主板说明书，有的 M.2 插槽会和显卡插槽共享通道")],
                 ));
             }
         }
@@ -357,19 +363,19 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 if max > lim + 5.0 {
                     t.push(tip(
                         "oc",
-                        "显卡",
-                        &format!("{}：功耗墙还能从 {lim:.0} W 调到 {max:.0} W", g.name),
-                        "这是显卡厂商允许的上限，在受功耗限制的游戏里能多一点频率。代价是更热、更吵。",
-                        &["在「实时监控」里看显卡“频率受限原因”，经常显示“功耗墙”时才值得调", "调完玩一会儿游戏，温度别超过 83 °C"],
+                        &tr!("显卡"),
+                        &tr!("{name}：功耗墙还能从 {lim:.0} W 调到 {max:.0} W", name = g.name, lim, max),
+                        &tr!("这是显卡厂商允许的上限，在受功耗限制的游戏里能多一点频率。代价是更热、更吵。"),
+                        &[&tr!("在「实时监控」里看显卡“频率受限原因”，经常显示“功耗墙”时才值得调"), &tr!("调完玩一会儿游戏，温度别超过 83 °C")],
                     ));
                 }
             }
             t.push(tip(
                 "oc",
-                "显卡",
-                &format!("{}：降压往往比加频更划算", g.name),
-                "NVIDIA 显卡出厂电压留了余量。把频率-电压曲线在 0.90–0.95 V 处拉平，通常能保持接近原来的频率，同时功耗和温度下降一截。显存频率一般还能再加一些（经验值：GDDR6X/GDDR7 多数能 +500～+1000 MHz）。",
-                &["每次只改一项，改完跑游戏或 3D 测试至少 20 分钟", "画面出现闪烁色块、驱动重置就退回上一步", "显存加多了不会马上崩，但会自动纠错导致性能反而下降：加了以后帧数不升就退回"],
+                &tr!("显卡"),
+                &tr!("{name}：降压往往比加频更划算", name = g.name),
+                &tr!("NVIDIA 显卡出厂电压留了余量。把频率-电压曲线在 0.90–0.95 V 处拉平，通常能保持接近原来的频率，同时功耗和温度下降一截。显存频率一般还能再加一些（经验值：GDDR6X/GDDR7 多数能 +500～+1000 MHz）。"),
+                &[&tr!("每次只改一项，改完跑游戏或 3D 测试至少 20 分钟"), &tr!("画面出现闪烁色块、驱动重置就退回上一步"), &tr!("显存加多了不会马上崩，但会自动纠错导致性能反而下降：加了以后帧数不升就退回")],
             ));
         }
     }
@@ -381,24 +387,24 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         if now - y >= 2 {
             t.push(tip(
                 "info",
-                "主板",
-                &format!("BIOS 是 {y} 年的"),
-                "新 BIOS 通常会修复安全漏洞、改善内存兼容性和稳定性。",
-                &["到主板官网找到同型号的最新 BIOS，看更新说明再决定", "刷 BIOS 时不要断电；之前改过的 BIOS 设置会恢复默认"],
+                &tr!("主板"),
+                &tr!("BIOS 是 {y} 年的", y),
+                &tr!("新 BIOS 通常会修复安全漏洞、改善内存兼容性和稳定性。"),
+                &[&tr!("到主板官网找到同型号的最新 BIOS，看更新说明再决定"), &tr!("刷 BIOS 时不要断电；之前改过的 BIOS 设置会恢复默认")],
             ));
         }
     }
-    if b.secure_boot.contains("关闭") {
+    if b.secure_boot_off {
         t.push(tip(
             "info",
-            "主板",
-            "安全启动（Secure Boot）没开",
-            "部分网游的反作弊（如《无畏契约》《战地 6》）要求开启，开了也能挡住一类启动阶段的恶意软件。",
-            &["BIOS 里找到 Secure Boot，把 OS Type 设为 Windows UEFI mode，密钥选默认（Install default keys）"],
+            &tr!("主板"),
+            &tr!("安全启动（Secure Boot）没开"),
+            &tr!("部分网游的反作弊（如《无畏契约》《战地 6》）要求开启，开了也能挡住一类启动阶段的恶意软件。"),
+            &[&tr!("BIOS 里找到 Secure Boot，把 OS Type 设为 Windows UEFI mode，密钥选默认（Install default keys）")],
         ));
     }
-    if b.tpm.contains("没有检测到") {
-        t.push(tip("info", "主板", "没有检测到 TPM", "Windows 11 和一些反作弊需要 TPM 2.0，新平台的 CPU 都自带，只是 BIOS 里可能没开。", &[if is_intel(h) { "BIOS 里打开 Intel PTT" } else { "BIOS 里打开 AMD fTPM" }]));
+    if b.tpm_missing {
+        t.push(tip("info", &tr!("主板"), &tr!("没有检测到 TPM"), &tr!("Windows 11 和一些反作弊需要 TPM 2.0，新平台的 CPU 都自带，只是 BIOS 里可能没开。"), &[&if is_intel(h) { tr!("BIOS 里打开 Intel PTT") } else { tr!("BIOS 里打开 AMD fTPM") }]));
     }
 
     // ---- optional: where there's usually more headroom
@@ -407,64 +413,64 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             t.push(tip(
                 "oc",
                 "CPU",
-                "13/14 代酷睿：建议降压，不建议加压超频",
-                "这一代对高电压很敏感，加压超频会加速老化。更好的玩法是在保持频率的前提下降低电压：温度、功耗都会降，满载频率反而更稳。",
+                &tr!("13/14 代酷睿：建议降压，不建议加压超频"),
+                &tr!("这一代对高电压很敏感，加压超频会加速老化。更好的玩法是在保持频率的前提下降低电压：温度、功耗都会降，满载频率反而更稳。"),
                 &[
-                    "BIOS 里 AC LoadLine 从默认往下调（华硕：Lite Load / AC LL，一次降一档）",
-                    "或者 CPU Core Voltage 用 Adaptive + 负 Offset，每次 −10 mV",
-                    "每改一次跑 CPU 稳定性测试 30 分钟 + 内存测试，出错就回退一档",
+                    &tr!("BIOS 里 AC LoadLine 从默认往下调（华硕：Lite Load / AC LL，一次降一档）"),
+                    &tr!("或者 CPU Core Voltage 用 Adaptive + 负 Offset，每次 −10 mV"),
+                    &tr!("每改一次跑 CPU 稳定性测试 30 分钟 + 内存测试，出错就回退一档"),
                 ],
             ));
         } else if unlocked(h) && is_intel(h) {
             t.push(tip(
                 "oc",
                 "CPU",
-                "不锁倍频的 CPU：可以先调功耗墙再加倍频",
-                "大多数时候限制频率的是功耗墙和温度，不是倍频。",
-                &["BIOS 里把长时功耗（PL1）调到和短时（PL2）一样，前提是散热压得住", "再每次 +1 倍频（+100 MHz），跑稳定性测试，温度别超过 90 °C"],
+                &tr!("不锁倍频的 CPU：可以先调功耗墙再加倍频"),
+                &tr!("大多数时候限制频率的是功耗墙和温度，不是倍频。"),
+                &[&tr!("BIOS 里把长时功耗（PL1）调到和短时（PL2）一样，前提是散热压得住"), &tr!("再每次 +1 倍频（+100 MHz），跑稳定性测试，温度别超过 90 °C")],
             ));
         } else if unlocked(h) {
             t.push(tip(
                 "oc",
                 "CPU",
-                "锐龙：用 PBO + 曲线优化（Curve Optimizer）",
-                "AMD 的自动超频按温度和电流余量提频。给每个核心一个负的曲线偏移，等于降压，同样的温度下能跑更高频率。",
-                &["BIOS 里 Precision Boost Overdrive 选 Advanced，Curve Optimizer 选 All Cores Negative，先从 10 开始", "跑本软件的 CPU 稳定性测试 30 分钟以上，再长期观察是否闲置时死机（降压过头的典型症状）"],
+                &tr!("锐龙：用 PBO + 曲线优化（Curve Optimizer）"),
+                &tr!("AMD 的自动超频按温度和电流余量提频。给每个核心一个负的曲线偏移，等于降压，同样的温度下能跑更高频率。"),
+                &[&tr!("BIOS 里 Precision Boost Overdrive 选 Advanced，Curve Optimizer 选 All Cores Negative，先从 10 开始"), &tr!("跑本软件的 CPU 稳定性测试 30 分钟以上，再长期观察是否闲置时死机（降压过头的典型症状）")],
             ));
         }
         if let Some(m0) = m.modules.first() {
             let (rs, rcl, _) = rated(m0);
             let n = m.modules.len();
-            let gear1 = if is_intel(h) { "Intel 12–14 代的 DDR4 在 Gear 1（内存控制器和内存同频）下一般能到 3600–4000" } else { "AMD 的 DDR4 平台要让 Infinity Fabric 频率（FCLK）等于内存频率的一半，一般上限 3600–3800" };
+            let gear1 = if is_intel(h) { tr!("Intel 12–14 代的 DDR4 在 Gear 1（内存控制器和内存同频）下一般能到 3600–4000") } else { tr!("AMD 的 DDR4 平台要让 Infinity Fabric 频率（FCLK）等于内存频率的一半，一般上限 3600–3800") };
             match m0.kind.as_str() {
                 "DDR4" => t.push(tip(
                     "oc",
-                    "内存",
-                    &format!("DDR4 {rs}{}：先收紧时序，再试加频", rcl.map(|c| format!(" CL{c}")).unwrap_or_default()),
-                    &format!(
-                        "{gear1}。到了这个范围，收紧次时序（特别是 tRFC）比继续加频率收益更大。{}{}",
-                        if n >= 4 { "插了 4 根，难度会更高一些。" } else { "" },
-                        chip_text(h)
-                    ),
+                    &tr!("内存"),
+                    &tr!("DDR4 {rs}{cl}：先收紧时序，再试加频", rs, cl = rcl.map(|c| format!(" CL{c}")).unwrap_or_default()),
+                    &if n >= 4 {
+                        tr!("{gear1}。到了这个范围，收紧次时序（特别是 tRFC）比继续加频率收益更大。插了 4 根，难度会更高一些。{chip}", gear1, chip = chip_text(h))
+                    } else {
+                        tr!("{gear1}。到了这个范围，收紧次时序（特别是 tRFC）比继续加频率收益更大。{chip}", gear1, chip = chip_text(h))
+                    },
                     &[
-                        &format!("在 XMP 的基础上每次 +100 MT/s（不超过 {}），时序先不动", if is_intel(h) { 4000 } else { 3800 }),
-                        "电压（DRAM Voltage）DDR4 日常不要超过 1.45 V",
-                        "每次修改都用本软件的内存稳定性测试跑满 1 轮以上，0 错误才算稳",
+                        &tr!("在 XMP 的基础上每次 +100 MT/s（不超过 {max}），时序先不动", max = if is_intel(h) { 4000 } else { 3800 }),
+                        &tr!("电压（DRAM Voltage）DDR4 日常不要超过 1.45 V"),
+                        &tr!("每次修改都用本软件的内存稳定性测试跑满 1 轮以上，0 错误才算稳"),
                     ],
                 )),
                 "DDR5" => t.push(tip(
                     "oc",
-                    "内存",
-                    &format!("DDR5 {rs}{}：频率和时序都还有空间", rcl.map(|c| format!(" CL{c}")).unwrap_or_default()),
+                    &tr!("内存"),
+                    &tr!("DDR5 {rs}{cl}：频率和时序都还有空间", rs, cl = rcl.map(|c| format!(" CL{c}")).unwrap_or_default()),
                     &if is_intel(h) {
-                        format!("Intel 平台 2 根 DDR5 多数能到 6400–7200（取决于主板是 2 槽还是 4 槽、CPU 内存控制器体质）。{}", if n >= 4 { "4 根的话一般 5600 左右就是极限。" } else { "" })
+                        if n >= 4 { tr!("Intel 平台 2 根 DDR5 多数能到 6400–7200（取决于主板是 2 槽还是 4 槽、CPU 内存控制器体质）。4 根的话一般 5600 左右就是极限。") } else { tr!("Intel 平台 2 根 DDR5 多数能到 6400–7200（取决于主板是 2 槽还是 4 槽、CPU 内存控制器体质）。") }
                     } else {
-                        "AMD 锐龙 7000/9000 的甜点是 6000–6400，同时保证 UCLK = MEMCLK（1:1）；FCLK 可以设 2000–2133。超过 6400 后通常要切到 2:1 模式，延迟反而变高。".to_string()
+                        tr!("AMD 锐龙 7000/9000 的甜点是 6000–6400，同时保证 UCLK = MEMCLK（1:1）；FCLK 可以设 2000–2133。超过 6400 后通常要切到 2:1 模式，延迟反而变高。")
                     },
                     &[
-                        "先确认 XMP / EXPO 稳定，再每次 +200 MT/s 或把 tRFC 往下收",
-                        "DDR5 的 VDD / VDDQ 日常不要超过 1.40 V，并注意内存温度（50 °C 以上容易出错）",
-                        "每次修改都用本软件的内存稳定性测试跑满 1 轮以上",
+                        &tr!("先确认 XMP / EXPO 稳定，再每次 +200 MT/s 或把 tRFC 往下收"),
+                        &tr!("DDR5 的 VDD / VDDQ 日常不要超过 1.40 V，并注意内存温度（50 °C 以上容易出错）"),
+                        &tr!("每次修改都用本软件的内存稳定性测试跑满 1 轮以上"),
                     ],
                 )),
                 _ => {}
@@ -476,13 +482,10 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                     if ns > floor + 20.0 {
                         t.push(tip(
                             "oc",
-                            "内存",
-                            &format!("tRFC 现在是 {rfc}（{ns:.0} ns），还能收"),
-                            &format!(
-                                "tRFC 是内存刷新时整条内存“停工”的时间，缩短它对游戏最低帧有明显帮助。主板自动值通常很保守。{}",
-                                if m0.kind == "DDR5" { "DDR5 海力士 A/M-die 多数能到 160–200 ns，其他颗粒 250–300 ns。" } else { "DDR4 三星 B-die 多数能到 160–180 ns，海力士/美光颗粒一般 260–300 ns。" }
-                            ),
-                            &["BIOS 内存时序里找到 tRFC（华硕：DRAM REF Cycle Time），每次减 20–30 个周期", "每次修改都跑内存稳定性测试，出错就退回上一档"],
+                            &tr!("内存"),
+                            &tr!("tRFC 现在是 {rfc}（{ns:.0} ns），还能收", rfc, ns),
+                            &tr!("tRFC 是内存刷新时整条内存“停工”的时间，缩短它对游戏最低帧有明显帮助。主板自动值通常很保守。{hint}", hint = if m0.kind == "DDR5" { tr!("DDR5 海力士 A/M-die 多数能到 160–200 ns，其他颗粒 250–300 ns。") } else { tr!("DDR4 三星 B-die 多数能到 160–180 ns，海力士/美光颗粒一般 260–300 ns。") }),
+                            &[&tr!("BIOS 内存时序里找到 tRFC（华硕：DRAM REF Cycle Time），每次减 20–30 个周期"), &tr!("每次修改都跑内存稳定性测试，出错就退回上一档")],
                         ));
                     }
                 }
@@ -496,15 +499,15 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
 fn chip_text(h: &HwInfo) -> String {
     let r = &h.ring0;
     if let Some(x) = r.spd.iter().find(|x| !x.chip_guess.is_empty()) {
-        return format!("从 SPD 推测颗粒：{}。", x.chip_guess);
+        return tr!("从 SPD 推测颗粒：{chip}。", chip = x.chip_guess);
     }
     if let Some(x) = r.spd.iter().find(|x| !x.dram_maker.is_empty()) {
-        return format!("SPD 显示颗粒厂是 {}（{}），具体型号读不出来，能超多少只能逐步试。", x.dram_maker, x.die);
+        return tr!("SPD 显示颗粒厂是 {maker}（{die}），具体型号读不出来，能超多少只能逐步试。", maker = x.dram_maker, die = x.die);
     }
     if r.state == "ready" {
-        "能超多少取决于内存颗粒，这几根内存的 SPD 里没有颗粒信息，只能逐步试。".into()
+        tr!("能超多少取决于内存颗粒，这几根内存的 SPD 里没有颗粒信息，只能逐步试。")
     } else {
-        "能超多少取决于内存颗粒：到「设置」里装上 PawnIO 驱动后，可以直接读出颗粒和实时时序。".into()
+        tr!("能超多少取决于内存颗粒：到「设置」里装上 PawnIO 驱动后，可以直接读出颗粒和实时时序。")
     }
 }
 
