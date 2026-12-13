@@ -488,12 +488,13 @@ async function updateApps() {
   let body = t("将依次更新 {n} 个软件。每个软件都会：\n① 从官方地址下载安装包\n② 核对 SHA-256（必须和微软 winget 官方清单一致）、数字签名，并用 Defender 扫描\n③ 静默安装\n④ 确认版本已经更新\n⑤ 删除安装包\n\n更新时这些软件可能会被关闭，请先保存工作。", { n: list.length });
   if (!S.sys?.is_admin) body += "\n\n" + t("⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。");
   // picked again after the release-age wait held them: offer to skip the wait for exactly these versions
-  const waiting = S.sys?.is_admin ? list.filter((u) => heldAction(u.id)?.kind === "wait") : [];
+  const waiting = list.filter((u) => heldAction(u.id)?.kind === "wait");
   if (waiting.length)
     body += "\n\n" + t("其中这些上次因为新版本发布还不满等待天数，先没装：\n{names}\n\n点“现在一起装”会跳过等待、直接装这些版本（哈希、签名、签名者、病毒扫描照常检查）；点“开始更新”的话它们继续等。", { names: waiting.map((u) => `• ${u.name} ${u.available}`).join("\n") });
-  const extra = !S.sys?.is_admin ? t("以管理员身份重新打开") : waiting.length ? t("现在一起装") : undefined;
+  // one extra button: the held versions the user picked again win (the banner above still offers 以管理员身份重新打开)
+  const extra = waiting.length ? t("现在一起装") : !S.sys?.is_admin ? t("以管理员身份重新打开") : undefined;
   const r = await modal({ title: t("更新软件"), body, ok: t("开始更新"), extra });
-  if (r === "extra" && !S.sys?.is_admin) return askAdmin(t("更新软件"));
+  if (r === "extra" && !waiting.length) return askAdmin(t("更新软件"));
   if (r === "extra") {
     for (const u of waiting) {
       try {
@@ -506,12 +507,15 @@ async function updateApps() {
   await runAppUpdates(list);
 }
 
-async function runAppUpdates(list: AppUpdate[]) {
+/** `merge`: replace only these apps' rows in 本次更新结果 (one held app approved), keep the others' buttons. */
+async function runAppUpdates(list: AppUpdate[], merge = false) {
   const ids = list.map((u) => u.id);
   startJob("apps", t("更新软件"), S.appStatus, ids, Object.fromEntries(list.map((u) => [u.id, u.name])));
   try {
     const res = await invoke<ItemResult[]>("update_apps", { ids });
-    S.appResults = res;
+    S.appResults = merge
+      ? [...S.appResults.map((x) => res.find((r) => r.id === x.id) ?? x), ...res.filter((r) => !S.appResults.some((x) => x.id === r.id))]
+      : res;
     const ok = res.filter((x) => x.ok).length;
     const held = res.filter((x) => x.action).length;
     const failed = res.length - ok - held;
@@ -544,7 +548,7 @@ async function allowHeldUpdate(id: string, kind: string, value: string) {
   }
   const u = S.apps?.updates.find((x) => x.id === id);
   if (!u) return toast(t("找不到这个软件的更新，请重新扫描"), "bad");
-  await runAppUpdates([u]);
+  await runAppUpdates([u], true);
 }
 
 async function installDrivers() {
