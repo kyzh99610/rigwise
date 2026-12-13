@@ -3,6 +3,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, ProgressBarStatus, UserAttentionType } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { t, lang, langInfo, initI18n } from "./i18n";
 
 // ------------------------------------------------------------------ types (mirror the Rust structs)
 type Gpu = { name: string; vendor: string; device_id: string; driver_version: string; friendly_version: string; driver_date: string };
@@ -49,7 +50,7 @@ type Disk = {
 type DiskScan = { disks: Disk[]; smartctl: string; admin: boolean; note: string };
 type Settings = {
   restore_point: boolean; defender_scan: boolean; require_signature: boolean; delete_installers: boolean; nvidia_studio: boolean;
-  include_unknown: boolean; temp_min_age_hours: number; ignored_apps: string[]; ignored_registry: string[]; ring0: boolean; close_to_tray: boolean;
+  include_unknown: boolean; temp_min_age_hours: number; ignored_apps: string[]; ignored_registry: string[]; ring0: boolean; close_to_tray: boolean; language: string;
 };
 type Ring0Status = {
   state: string; installed: boolean; version: string; driver_version: string; admin: boolean; enabled: boolean; message: string;
@@ -1317,6 +1318,30 @@ function pageRegistry() {
   return h;
 }
 
+/** Language picker: "follow Windows" plus every language in its own name. The label keeps the
+ *  English word so someone who switched to a language they can't read still finds the way back. */
+function languageSetting() {
+  const info = langInfo;
+  if (!info) return "";
+  const sysName = info.languages.find(([c]) => c === info.system)?.[1] ?? info.system;
+  const opts = [["system", `${t("跟随系统")} (${sysName})`], ...info.languages]
+    .map(([c, n]) => `<option value="${esc(c)}" ${info.setting === c || (c === "system" && !info.setting) ? "selected" : ""}>${esc(n)}</option>`).join("");
+  const label = lang === "en" ? "Language" : `${t("语言")} · Language`;
+  return `<div class="setting"><div class="grow"><div class="t">${esc(label)}</div><div class="d">${esc(t("“跟随系统”会使用 Windows 的显示语言。切换后窗口会重新加载。"))}</div></div>
+    <select class="input" data-act-lang>${opts}</select></div>`;
+}
+
+/** Text outside the rendered pages: window title, the sidebar brand. */
+function applyStaticText() {
+  const name = t("机灵 RigWise");
+  document.title = name;
+  void getCurrentWindow().setTitle(name).catch(() => {});
+  const b = document.querySelector("#side .brand b");
+  if (b) b.textContent = name;
+  const small = document.querySelector("#side .brand small");
+  if (small) small.textContent = t("开源电脑保养工具");
+}
+
 function toggle(key: keyof Settings, title: string, desc: string) {
   const v = S.settings?.[key] as boolean;
   return `<div class="setting"><div class="grow"><div class="t">${esc(title)}</div><div class="d">${esc(desc)}</div></div>
@@ -1338,7 +1363,7 @@ function pageSettings() {
       <input class="num-input" type="number" min="0" max="720" data-setting-num="temp_min_age_hours" value="${s.temp_min_age_hours}"> 小时</div>
   </div>
   <h2>外观和窗口</h2>
-  <div class="panel"><div class="setting"><div class="grow"><div class="t">颜色主题</div><div class="d">“跟随系统”会跟着 Windows 的浅色/深色模式自动切换。</div></div>
+  <div class="panel">${languageSetting()}<div class="setting"><div class="grow"><div class="t">颜色主题</div><div class="d">“跟随系统”会跟着 Windows 的浅色/深色模式自动切换。</div></div>
     <div class="tabs">${([["system", "跟随系统"], ["light", "浅色"], ["dark", "深色"]] as [Theme, string][])
       .map(([k, l]) => `<button class="${theme === k ? "on" : ""}" data-act="theme" data-id="${k}">${l}</button>`).join("")}</div></div>
     ${toggle("close_to_tray", "关闭窗口时缩到右下角托盘", "打开后点窗口的 × 不会退出，程序留在右下角（鼠标放上去能看到 CPU 占用、温度和内存）；要退出就右键托盘图标选“退出”。")}</div>
@@ -1565,7 +1590,14 @@ document.addEventListener("click", async (ev) => {
 
 document.addEventListener("change", (ev) => {
   const el = ev.target as HTMLInputElement;
-  if (el.dataset.actChange) {
+  if ("actLang" in el.dataset) {
+    void (async () => {
+      try {
+        await invoke("set_language", { language: el.value });
+        location.reload();
+      } catch (e) { toast(errText(e), "bad"); }
+    })();
+  } else if (el.dataset.actChange) {
     onPcChange(el.dataset.actChange, el);
   } else if (el.dataset.sel) {
     if (el.dataset.sel === "nvidia") S.nvidiaSel = el.checked;
@@ -2529,6 +2561,8 @@ function goPage(p: Page) {
 
 // ------------------------------------------------------------------ start
 (async () => {
+  await initI18n();
+  applyStaticText();
   render();
   await listen<Progress>("progress", (e) => {
     const p = e.payload;

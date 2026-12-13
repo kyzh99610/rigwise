@@ -712,6 +712,31 @@ mod tests {
         assert_eq!(b, raw);
     }
 
+    /// Real round trip through `reg import`, the way 还原 works: a throwaway key under HKCU only.
+    #[test]
+    #[ignore]
+    fn live_reg_import_hex1() {
+        let path = r"Software\RigWiseTest";
+        let hkcu = RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+        let (k, _) = hkcu.create_subkey(path).unwrap();
+        let text = "line one\r\nline two \"quoted\" \\ 中文";
+        k.set_value("Multi\"Line", &text).unwrap();
+        let orig = k.get_raw_value("Multi\"Line").unwrap();
+        let line = reg_line("Multi\"Line", &orig);
+        let file = std::env::temp_dir().join(format!("rigwise_import_{}.reg", std::process::id()));
+        write_reg_file(&file, &format!("[HKEY_CURRENT_USER\\{path}]\r\n{line}\r\n")).unwrap();
+        k.delete_value("Multi\"Line").unwrap();
+        let out = std::process::Command::new("reg").arg("import").arg(&file).output().unwrap();
+        let _ = fs::remove_file(&file);
+        let back = k.get_raw_value("Multi\"Line");
+        let _ = hkcu.delete_subkey_all(path);
+        println!("reg import exit={:?} {}", out.status.code(), String::from_utf8_lossy(&out.stderr).trim());
+        let back = back.expect("value not restored by reg import");
+        assert_eq!(back.vtype, REG_SZ);
+        assert_eq!(back.bytes, orig.bytes);
+        println!("hex(1) REG_SZ restored byte for byte ({} bytes)", back.bytes.len());
+    }
+
     #[test]
     fn removed_categories_stay_removed() {
         for gone in ["shared_dlls", "installer_folders"] {

@@ -52,10 +52,18 @@
       "nsis": {
         "installMode": "currentUser",
         "languages": [
+          "English",
           "SimpChinese",
-          "English"
+          "TradChinese",
+          "Japanese",
+          "Korean",
+          "German",
+          "French",
+          "Spanish",
+          "PortugueseBR",
+          "Russian"
         ],
-        "displayLanguageSelector": false
+        "displayLanguageSelector": true
       }
     },
     "copyright": "GPL-3.0-or-later"
