@@ -52,7 +52,12 @@ type Disk = {
 type DiskScan = { disks: Disk[]; smartctl: string; admin: boolean; note: string };
 type Settings = {
   restore_point: boolean; defender_scan: boolean; require_signature: boolean; delete_installers: boolean; nvidia_studio: boolean;
-  include_unknown: boolean; temp_min_age_hours: number; min_release_age_days: number; ignored_apps: string[]; ignored_registry: string[]; ring0: boolean; close_to_tray: boolean; language: string; ask_admin_on_start: boolean;
+  include_unknown: boolean; temp_min_age_hours: number; min_release_age_days: number; ignored_apps: string[]; ignored_registry: string[]; ring0: boolean; close_to_tray: boolean; auto_update: boolean; language: string; ask_admin_on_start: boolean;
+};
+/** RigWise's own updates (updater.rs). `phase` is a stable id, `message` is translated. */
+type UpdateStatus = {
+  current: string; phase: "idle" | "checking" | "up_to_date" | "downloading" | "verifying" | "ready" | "manual" | "failed";
+  version: string; notes: string; page: string; percent: number; message: string; checked: string; updated_to: string; cannot_install: string;
 };
 type Ring0Status = {
   state: string; installed: boolean; version: string; driver_version: string; admin: boolean; enabled: boolean; message: string;
@@ -96,6 +101,7 @@ const S = {
 
   log: "",
   r0: null as Ring0Status | null, r0Err: "",
+  update: null as UpdateStatus | null,
 };
 
 // ------------------------------------------------------------------ helpers
@@ -957,6 +963,10 @@ function renderBanners() {
   if (S.rebootPending)
     h += `<div class="banner warn"><b>${esc(t("需要重启"))}</b><span class="grow">${esc(t("有更新要重启电脑后才能完成。"))}</span>
       <button class="btn sm" data-act="reboot">${esc(t("立即重启"))}</button></div>`;
+  const u = S.update;
+  if (u && u.phase === "ready" && !u.cannot_install)
+    h += `<div class="banner info"><b>${esc(t("机灵 {version} 已准备好", { version: u.version }))}</b><span class="grow">${esc(t("新版本已下载并通过安全检查。"))}</span>
+      ${u.notes ? `<button class="btn sm" data-act="update-notes">${esc(t("更新了什么"))}</button>` : ""}<button class="btn sm primary" data-act="update-install">${esc(t("重启并更新"))}</button></div>`;
   if (S.sys && !S.sys.is_admin)
     h += `<div class="banner info"><span class="grow">${esc(t("现在是普通权限：可以扫描，但安装驱动和系统更新、修复系统、读取硬盘详细健康数据需要管理员权限。"))}</span>
       <button class="btn sm" data-act="admin">${esc(t("以管理员身份重新打开"))}</button></div>`;
@@ -1454,6 +1464,7 @@ function pageSettings() {
     ${toggle("close_to_tray", t("关闭窗口时缩到右下角托盘"), t("打开后点窗口的 × 不会退出，程序留在右下角（鼠标放上去能看到 CPU 占用、温度和内存）；要退出就右键托盘图标选“退出”。"))}
     ${toggle("ask_admin_on_start", t("启动时请求管理员权限"), t("打开机灵时先弹出 Windows 的权限窗口：点“是”能用全部功能，点“否”也能打开，只是只能扫描。关掉后每次都直接以普通权限打开，需要时再点“以管理员身份重新打开”。标准用户账户不会弹这个窗口。"))}</div>
   ${ring0Settings()}
+  ${updateSettings()}
   <h2>${esc(t("已忽略"))}</h2>
   <div class="panel">${s.ignored_apps.length ? s.ignored_apps.map((id) => `<div class="setting"><div class="grow mono">${esc(id)}</div>
       <button class="btn sm" data-act="unignore-app" data-id="${esc(id)}">${esc(t("取消忽略"))}</button></div>`).join("") : `<div class="muted">${esc(t("没有忽略的软件"))}</div>`}
@@ -1464,6 +1475,82 @@ function pageSettings() {
     <button class="btn" data-act="open-folder" data-id="data">${esc(t("打开数据文件夹"))}</button></div>
   <textarea class="log" readonly>${esc(S.log)}</textarea>
   <p class="muted small">${esc(t("机灵 RigWise {version} · GPL-3.0 开源 · 数据保存在 %LOCALAPPDATA%\\RigWise", { version: appVersion }))} · ${esc(S.sys?.is_admin ? t("管理员模式") : t("普通权限模式"))}</p>`;
+}
+
+// ---------------------------------------------------------------- RigWise's own updates
+const UPDATE_NOTE: Record<string, string> = { up_to_date: "ok", ready: "ok", manual: "warn", failed: "bad", checking: "info", downloading: "info", verifying: "info" };
+
+function onUpdate(u: UpdateStatus) {
+  const was = S.update?.phase;
+  S.update = u;
+  if (u.phase === "ready" && was !== "ready" && !u.cannot_install) toast(t("机灵 {version} 已下载好，点“重启并更新”就能装上", { version: u.version }), "ok");
+  renderBanners();
+  if (S.page === "settings") scheduleRender();
+}
+
+function updateSettings() {
+  const u = S.update;
+  const s = S.settings;
+  let h = `<h2>${esc(t("关于和更新"))}</h2><div class="panel">`;
+  if (s) h += toggle("auto_update", t("自动检查并下载新版本"), t("每 6 小时到 GitHub 查一次。下载好后先核对机灵的更新签名、SHA-256 和数字签名，再用 Defender 扫描；你点“重启并更新”才会安装，装好后自动重新打开。"));
+  if (u) {
+    const working = u.phase === "checking" || u.phase === "downloading" || u.phase === "verifying";
+    const head = t("机灵 RigWise {version}", { version: u.current });
+    let btn = `<button class="btn sm" data-act="update-check" ${working ? "disabled" : ""}>${working ? `<span class="spin"></span> ` : ""}${esc(t("检查更新"))}</button>`;
+    if (u.phase === "ready" && !u.cannot_install) btn = `<button class="btn sm primary" data-act="update-install">${esc(t("重启并更新"))}</button>`;
+    if (u.phase === "manual") btn = `<button class="btn sm primary" data-act="url" data-url="${esc(u.page)}">${esc(t("打开发布页"))}</button>`;
+    const when = u.checked ? t("上次检查：{time}", { time: u.checked }) : "";
+    h += `<div class="setting"><div class="grow"><div class="t">${esc(head)}</div><div class="d">${esc(when || t("还没有检查过"))}</div></div>${btn}</div>`;
+    if (u.phase !== "idle" && u.message) {
+      h += `<div class="note ${UPDATE_NOTE[u.phase] ?? "info"}">${esc(u.message)}${u.phase === "downloading" ? barHtml(u.percent) : u.phase === "verifying" ? barHtml(null) : ""}</div>`;
+    }
+    if (u.cannot_install) h += `<div class="muted small">${esc(u.cannot_install)}</div>`;
+    if (u.notes && (u.phase === "ready" || u.phase === "manual" || u.phase === "downloading" || u.phase === "verifying"))
+      h += `<details><summary>${esc(t("机灵 {version} 更新了什么", { version: u.version }))}</summary><pre class="out">${esc(u.notes)}</pre></details>`;
+  }
+  h += `<div class="setting"><div class="grow"><div class="d">${esc(t("机灵不收集个人信息。它连接哪些服务器、什么时候连接，见隐私说明。"))}</div></div>
+    <button class="btn sm" data-act="url" data-url="https://github.com/kyzh99610/rigwise/blob/main/PRIVACY.md">${esc(t("隐私说明"))}</button>
+    <button class="btn sm" data-act="url" data-url="https://github.com/kyzh99610/rigwise">${esc(t("源代码"))}</button></div>`;
+  return h + `</div>`;
+}
+
+async function checkUpdate() {
+  if (S.update) { S.update.phase = "checking"; S.update.message = t("正在检查新版本…"); render(); }
+  try {
+    S.update = await invoke<UpdateStatus>("update_check");
+  } catch (e) {
+    toast(errText(e), "bad");
+  }
+  renderBanners();
+  if (S.page === "settings") render();
+}
+
+async function showUpdateNotes() {
+  const u = S.update;
+  if (!u) return;
+  await modal({ title: t("机灵 {version} 更新了什么", { version: u.version }), body: u.notes || t("这个版本没有写更新说明。"), ok: t("关闭"), cancel: "" });
+}
+
+async function installUpdate() {
+  const u = S.update;
+  if (!u || u.phase !== "ready") return;
+  const r = await modal({
+    title: t("重启并更新到机灵 {version}？", { version: u.version }),
+    body: t("机灵会先关闭，装好新版本后自动重新打开（Windows 可能会再问一次是否允许）。正在进行的实时监控、跑分或稳定性测试会停止。"),
+    ok: t("重启并更新"),
+    extra: u.notes ? t("更新了什么") : undefined,
+  });
+  if (r === "extra") { await showUpdateNotes(); return void installUpdate(); }
+  if (r !== "ok") return;
+  try {
+    await invoke("update_install");
+    toast(t("正在启动安装程序…"));
+  } catch (e) {
+    toast(errText(e), "bad");
+    try { S.update = await invoke<UpdateStatus>("update_status"); } catch { /* keep */ }
+    renderBanners();
+    if (S.page === "settings") render();
+  }
 }
 
 // ---------------------------------------------------------------- PawnIO (ring-0 driver) in settings
@@ -1650,6 +1737,9 @@ document.addEventListener("click", async (ev) => {
     case "open-folder": void invoke("open_folder", { which: id }); break;
     case "load-log": void loadLog(); break;
     case "r0-install": void r0Install(); break;
+    case "update-check": void checkUpdate(); break;
+    case "update-install": void installUpdate(); break;
+    case "update-notes": void showUpdateNotes(); break;
     case "r0-uninstall": void r0Uninstall(); break;
     case "r0-resume": void r0Resume(); break;
     case "r0-status": S.r0 = null; render(); void loadR0(); break;
@@ -2693,6 +2783,7 @@ function goPage(p: Page) {
       ok: t("知道了"),
     }),
   );
+  await listen<UpdateStatus>("update", (e) => onUpdate(e.payload));
   // tick the elapsed-time label without re-rendering everything
   setInterval(() => {
     const el = document.getElementById("job-elapsed");
@@ -2700,6 +2791,10 @@ function goPage(p: Page) {
   }, 1000);
   try { appVersion = await getVersion(); } catch { /* shown empty */ }
   try { S.settings = await invoke<Settings>("get_settings"); } catch { /* defaults stay */ }
+  try {
+    S.update = await invoke<UpdateStatus>("update_status");
+    if (S.update.updated_to) toast(t("已更新到机灵 {version}", { version: S.update.updated_to }), "ok");
+  } catch { /* shown as unknown */ }
   try {
     S.sys = await invoke<SysInfo>("get_system_info");
     S.rebootPending = S.sys.reboot_pending;

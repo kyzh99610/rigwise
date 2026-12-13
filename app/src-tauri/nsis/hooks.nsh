@@ -10,7 +10,9 @@
 ; Where it runs:
 ; - .onGUIInit (via MUI_CUSTOMFUNCTION_GUIINIT): asks first, before the reinstall page may run the
 ;   old version's uninstaller (which has no hook). Also handles 0.6.0, which has no event: if its
-;   window is found, the user is asked to quit it by hand.
+;   window is found, the user is asked to quit it by hand. With /UPDATE (RigWise's own updater,
+;   src/updater.rs, after the user clicked 重启并更新; it quits right after starting us) there is
+;   no question: only the signal and the wait.
 ; - NSIS_HOOK_PREINSTALL / NSIS_HOOK_PREUNINSTALL: right before Tauri's own check, without asking
 ;   (silent installs, the standalone uninstaller, or RigWise started again in the meantime).
 ;
@@ -117,11 +119,19 @@ Var RigWiseStillRunning
 !macroend
 
 !define MUI_CUSTOMFUNCTION_GUIINIT RigWiseGuiInit
+Var RigWiseUpdateMode
 Function RigWiseGuiInit
   Push $0
+  ; Tauri's $UpdateMode is declared after this file, so read /UPDATE here
+  StrCpy $RigWiseUpdateMode 1
+  ClearErrors
+  ${GetOptions} $CMDLINE "/UPDATE" $0
+  IfErrors 0 +2
+    StrCpy $RigWiseUpdateMode 0
   System::Call 'kernel32::OpenEventW(i ${RIGWISE_SYNCHRONIZE}, i 0, w "${RIGWISE_QUIT_EVENT}") p .r0'
   IntPtrCmp $0 0 rigwise_no_event
   System::Call 'kernel32::CloseHandle(p r0)'
+  StrCmp $RigWiseUpdateMode 1 rigwise_close
   MessageBox MB_OKCANCEL|MB_ICONINFORMATION "$(RigWiseMsgAsk)" IDOK rigwise_close
   Pop $0
   Quit

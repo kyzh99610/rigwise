@@ -50,6 +50,16 @@ CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风�
 
 安装包目前没有购买代码签名证书，第一次运行时 Windows 可能提示“Windows 已保护你的电脑”：点“更多信息”→“仍要运行”即可。可以用发布页上写的 SHA-256 核对下载的文件没有被改过（PowerShell：`Get-FileHash RigWise_*.exe`）。从 0.6 之后的版本起，安装包由 GitHub 从源代码自动打包，并附有 GitHub 签发的来源证明：装了 [GitHub CLI](https://cli.github.com/) 的话，运行 `gh attestation verify RigWise_x.y.z_x64-setup.exe -R kyzh99610/rigwise`，通过就说明它确实出自这个仓库、没被改过。只从这个仓库的发布页或 winget 下载，其他网站上的安装包可能被人改过。
 
+装好以后，机灵会自己检查新版本（每 6 小时一次，可在 设置 → 关于和更新 关掉）。新版本在后台下载，下载完先核对机灵自己的更新签名、SHA-256 和数字签名，再用 Defender 扫描；你点“重启并更新”才会安装，装好后自动重新打开。想自己核对的话，每个发布都附有 `.minisig` 签名文件，可以用 [minisign](https://jedisct1.github.io/minisign/) 检查：`minisign -Vm RigWise_x.y.z_x64-setup.exe -P RWS6gOSXM8wrejgwu8cYtQ+wJCjUZfxsN8CBlzrkcTWd+wP8kAZWSR3D`。
+
+### 代码签名政策
+
+我们正在申请 SignPath Foundation 的免费开源代码签名，0.6.x 及之前的版本还没有代码签名。签名生效后：Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)。只有这个仓库的源代码在 GitHub Actions 上自动打出来的文件才会被签名，每次签名都要维护者手动批准。提交者、审核者和批准者：[kyzh99610](https://github.com/kyzh99610)（仓库所有者）。
+
+### 隐私
+
+机灵不收集个人信息，也不向开发者发送任何数据。它连接哪些服务器、什么时候连接，见 [隐私说明](PRIVACY.md)。
+
 ## 从源代码编译
 
 需要：[Rust](https://rustup.rs/)（stable，MSVC 工具链）、[Node.js](https://nodejs.org/) 20 以上、Visual Studio Build Tools（C++ 桌面开发）。
@@ -100,4 +110,16 @@ The optional low-level sensors (CPU temperature and power, power limits, SPD and
 
 The interface is available in 简体中文, 繁體中文, English, 日本語, 한국어, Deutsch, Français, Español, Português (Brasil) and Русский. It follows the Windows display language by default; you can also pick one in the installer or in Settings.
 
-Download `RigWise_x.y.z_x64-setup.exe` from [Releases](../../releases) (Windows 10/11, 64-bit). The installer isn't code-signed yet, so SmartScreen may warn on first run: choose "More info" → "Run anyway", and compare the file with the SHA-256 on the release page. Releases after 0.6.0 are built by GitHub Actions and carry a build-provenance attestation: `gh attestation verify RigWise_x.y.z_x64-setup.exe -R kyzh99610/rigwise`. Software updates inside RigWise must match the winget manifest hash, be signed by the same publisher as the installed program, and (by default) have been out for 3 days, so a hacked vendor site can't slip a poisoned installer through. To build it yourself, see the commands above (Rust stable with the MSVC toolchain, Node 20+).
+Download `RigWise_x.y.z_x64-setup.exe` from [Releases](../../releases) (Windows 10/11, 64-bit). The installer isn't code-signed yet, so SmartScreen may warn on first run: choose "More info" → "Run anyway", and compare the file with the SHA-256 on the release page. Releases after 0.6.0 are built by GitHub Actions and carry a build-provenance attestation: `gh attestation verify RigWise_x.y.z_x64-setup.exe -R kyzh99610/rigwise`. Software updates inside RigWise must match the winget manifest hash, be signed by the same publisher as the installed program, and (by default) have been out for 3 days, so a hacked vendor site can't slip a poisoned installer through. RigWise checks for its own new versions every 6 hours (turn it off in Settings → About and updates), downloads them in the background, checks the RigWise update signature, SHA-256 and Authenticode signature, scans the file with Defender, and installs only when you click "Restart and update". Each release also carries that signature as a `.minisig` file; check it yourself with [minisign](https://jedisct1.github.io/minisign/): `minisign -Vm RigWise_x.y.z_x64-setup.exe -P RWS6gOSXM8wrejgwu8cYtQ+wJCjUZfxsN8CBlzrkcTWd+wP8kAZWSR3D`. To build it yourself, see the commands above (Rust stable with the MSVC toolchain, Node 20+).
+
+### Code signing policy
+
+We have applied for free open-source code signing from SignPath Foundation; releases up to 0.6.x are not code-signed yet. Once it is in place: Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- Only files built automatically by GitHub Actions from this repository's source code are signed, and every signing request is approved by hand.
+- Committers and reviewers: [kyzh99610](https://github.com/kyzh99610) (repository owner)
+- Approvers: [kyzh99610](https://github.com/kyzh99610) (repository owner)
+
+### Privacy
+
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it, except for the update check on GitHub described in the [privacy policy](PRIVACY.md), which can be turned off. See the privacy policy for every server RigWise connects to and when.
