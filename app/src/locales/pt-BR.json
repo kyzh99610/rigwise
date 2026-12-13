@@ -45,6 +45,8 @@
   "请先勾选要更新的软件": "Marque primeiro os programas que deseja atualizar",
   "将依次更新 {n} 个软件。每个软件都会：\n① 从官方地址下载安装包\n② 核对 SHA-256（必须和微软 winget 官方清单一致）、数字签名，并用 Defender 扫描\n③ 静默安装\n④ 确认版本已经更新\n⑤ 删除安装包\n\n更新时这些软件可能会被关闭，请先保存工作。": "{n} {n|programa será atualizado|programas serão atualizados}, um após o outro. Para cada programa:\n① O instalador é baixado do endereço oficial\n② O SHA-256 (que deve coincidir com o manifesto oficial do winget da Microsoft) e a assinatura digital são verificados, e o arquivo é analisado pelo Defender\n③ A instalação é feita em modo silencioso\n④ Confirma-se que a versão foi atualizada\n⑤ O instalador é excluído\n\nDurante a atualização, esses programas podem ser fechados. Salve seu trabalho antes.",
   "⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。": "⚠ Você não está como administrador. Para alguns programas, o Windows pode exibir uma janela de confirmação durante a instalação. Recomendamos reabrir como administrador antes.",
+  "其中这些上次因为新版本发布还不满等待天数，先没装：\n{names}\n\n点“现在一起装”会跳过等待、直接装这些版本（哈希、签名、签名者、病毒扫描照常检查）；点“开始更新”的话它们继续等。": "Estes foram retidos da última vez porque as novas versões ainda não tinham completado os dias de espera:\n{names}\n\n“Instalar estes agora também” pula a espera e instala essas versões (hash, assinatura, signatário e verificação antivírus continuam sendo feitos). Com “Iniciar atualização”, eles continuam esperando.",
+  "现在一起装": "Instalar estes agora também",
   "更新软件": "Atualizar programas",
   "开始更新": "Iniciar atualização",
   "软件更新完成：成功 {ok} 个，失败 {failed} 个，{held} 个等你决定": "Atualização de programas concluída: com sucesso: {ok}, com falha: {failed}, aguardando sua decisão: {held}",

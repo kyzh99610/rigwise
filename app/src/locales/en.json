@@ -45,6 +45,8 @@
   "请先勾选要更新的软件": "Select the apps you want to update first",
   "将依次更新 {n} 个软件。每个软件都会：\n① 从官方地址下载安装包\n② 核对 SHA-256（必须和微软 winget 官方清单一致）、数字签名，并用 Defender 扫描\n③ 静默安装\n④ 确认版本已经更新\n⑤ 删除安装包\n\n更新时这些软件可能会被关闭，请先保存工作。": "{n} {n|app|apps} will be updated one at a time. For each one, RigWise will:\n① Download the installer from the official source\n② Check its SHA-256 (it must match Microsoft's official winget manifest) and digital signature, and scan it with Microsoft Defender\n③ Install it silently\n④ Confirm the new version is installed\n⑤ Delete the installer\n\nThese apps may close during the update, so save your work first.",
   "⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。": "⚠ RigWise isn't running as administrator, so Windows may ask for permission while some apps install. It's best to reopen as administrator first.",
+  "其中这些上次因为新版本发布还不满等待天数，先没装：\n{names}\n\n点“现在一起装”会跳过等待、直接装这些版本（哈希、签名、签名者、病毒扫描照常检查）；点“开始更新”的话它们继续等。": "These were held last time because their new versions hadn't been out long enough yet:\n{names}\n\n“Install these now too” skips the wait and installs these versions (hash, signature, signer and virus checks still run). With “Start update” they keep waiting.",
+  "现在一起装": "Install these now too",
   "更新软件": "Update apps",
   "开始更新": "Start update",
   "软件更新完成：成功 {ok} 个，失败 {failed} 个，{held} 个等你决定": "Software update finished: {ok} succeeded, {failed} failed, {held} waiting for your decision",

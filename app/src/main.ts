@@ -186,11 +186,19 @@ function statusHtml(st?: Status, steps = false) {
     <div class="meta">${esc(st.message)}</div>${cls === "run" ? barHtml(st.pct) : ""}`;
 }
 
+/** "等你决定" with the button that approves an update the safety checks held back. */
+function allowHtml(id: string, act: NonNullable<ItemResult["action"]>, busy = false) {
+  return `<span class="status warn">${esc(t("等你决定"))}</span>
+       <button class="btn sm" style="margin-top:6px" data-act="item-allow" data-id="${esc(id)}" data-kind="${esc(act.kind)}" data-value="${esc(act.value)}" ${busy ? "disabled" : ""}>${esc(act.kind === "signer" ? t("仍然安装") : t("现在就装"))}</button>`;
+}
+
+/** The decision a held update from the last run is waiting for, if any. */
+const heldAction = (id: string) => S.appResults.find((x) => x.id === id && x.action)?.action;
+
 function resultHtml(r: ItemResult) {
   const act = r.action;
   const tag = act
-    ? `<span class="status warn">${esc(t("等你决定"))}</span>
-       <button class="btn sm" style="margin-top:6px" data-act="item-allow" data-id="${esc(r.id)}" data-kind="${esc(act.kind)}" data-value="${esc(act.value)}">${esc(act.kind === "signer" ? t("仍然安装") : t("现在就装"))}</button>`
+    ? allowHtml(r.id, act, !!S.busy)
     : !r.ok
     ? `<span class="status bad">${esc(t("失败"))}</span>`
     : r.verified
@@ -473,9 +481,22 @@ async function updateApps() {
   if (!list.length) return toast(t("请先勾选要更新的软件"));
   let body = t("将依次更新 {n} 个软件。每个软件都会：\n① 从官方地址下载安装包\n② 核对 SHA-256（必须和微软 winget 官方清单一致）、数字签名，并用 Defender 扫描\n③ 静默安装\n④ 确认版本已经更新\n⑤ 删除安装包\n\n更新时这些软件可能会被关闭，请先保存工作。", { n: list.length });
   if (!S.sys?.is_admin) body += "\n\n" + t("⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。");
-  const r = await modal({ title: t("更新软件"), body, ok: t("开始更新"), extra: S.sys?.is_admin ? undefined : t("以管理员身份重新打开") });
-  if (r === "extra") return askAdmin(t("更新软件"));
-  if (r !== "ok") return;
+  // picked again after the release-age wait held them: offer to skip the wait for exactly these versions
+  const waiting = S.sys?.is_admin ? list.filter((u) => heldAction(u.id)?.kind === "wait") : [];
+  if (waiting.length)
+    body += "\n\n" + t("其中这些上次因为新版本发布还不满等待天数，先没装：\n{names}\n\n点“现在一起装”会跳过等待、直接装这些版本（哈希、签名、签名者、病毒扫描照常检查）；点“开始更新”的话它们继续等。", { names: waiting.map((u) => `• ${u.name} ${u.available}`).join("\n") });
+  const extra = !S.sys?.is_admin ? t("以管理员身份重新打开") : waiting.length ? t("现在一起装") : undefined;
+  const r = await modal({ title: t("更新软件"), body, ok: t("开始更新"), extra });
+  if (r === "extra" && !S.sys?.is_admin) return askAdmin(t("更新软件"));
+  if (r === "extra") {
+    for (const u of waiting) {
+      try {
+        await invoke("approve_install", { kind: "wait", id: u.id, value: heldAction(u.id)!.value });
+      } catch (e) {
+        return toast(errText(e), "bad");
+      }
+    }
+  } else if (r !== "ok") return;
   await runAppUpdates(list);
 }
 
@@ -1051,7 +1072,7 @@ function pageApps() {
         (u) => `<tr><td class="chk"><input type="checkbox" data-sel="apps" data-id="${esc(u.id)}" ${S.appSel.has(u.id) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
       <td><div class="name">${esc(u.name)}</div><div class="meta">${esc(u.id)}${u.publisher ? ` · ${esc(u.publisher)}` : ""}${u.scope === "user" ? ` · ${esc(t("仅当前用户"))}` : ""}${u.source !== "winget" ? ` · ${esc(t("来源 {source}", { source: u.source }))}` : ""}</div></td>
       <td>${u.installed === "Unknown" ? `<span class="muted">${esc(t("未知"))}</span>` : esc(u.installed)}</td><td class="ver-new">${esc(u.available)}</td>
-      <td>${statusHtml(S.appStatus[u.id], true)}</td>
+      <td>${S.appStatus[u.id] ? statusHtml(S.appStatus[u.id], true) : heldAction(u.id) ? allowHtml(u.id, heldAction(u.id)!, busy) : ""}</td>
       <td><button class="btn sm" data-act="ignore-app" data-id="${esc(u.id)}" ${busy ? "disabled" : ""} title="${esc(t("以后不再提示这个软件"))}">${esc(t("忽略"))}</button></td></tr>`,
       )
       .join("")}</table></div>`;

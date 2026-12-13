@@ -45,6 +45,8 @@
   "请先勾选要更新的软件": "Cochez d'abord les logiciels à mettre à jour",
   "将依次更新 {n} 个软件。每个软件都会：\n① 从官方地址下载安装包\n② 核对 SHA-256（必须和微软 winget 官方清单一致）、数字签名，并用 Defender 扫描\n③ 静默安装\n④ 确认版本已经更新\n⑤ 删除安装包\n\n更新时这些软件可能会被关闭，请先保存工作。": "{n} {n|logiciel sera mis à jour|logiciels seront mis à jour} l'un après l'autre. Pour chacun :\n① téléchargement du programme d'installation depuis l'adresse officielle\n② vérification du SHA-256 (qui doit correspondre au manifeste officiel de Microsoft winget), de la signature numérique et analyse par Defender\n③ installation silencieuse\n④ vérification de la mise à jour de la version\n⑤ suppression du programme d'installation\n\nCes logiciels peuvent être fermés pendant la mise à jour : enregistrez votre travail avant de continuer.",
   "⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。": "⚠ Vous n'êtes pas administrateur : Windows peut vous poser des questions pendant l'installation de certains logiciels. Il est conseillé de rouvrir d'abord l'application en tant qu'administrateur.",
+  "其中这些上次因为新版本发布还不满等待天数，先没装：\n{names}\n\n点“现在一起装”会跳过等待、直接装这些版本（哈希、签名、签名者、病毒扫描照常检查）；点“开始更新”的话它们继续等。": "Ces logiciels ont été mis en attente la dernière fois, car leur nouvelle version n'était pas publiée depuis assez longtemps :\n{names}\n\n« Les installer aussi maintenant » saute l'attente et installe ces versions (hachage, signature, signataire et analyse antivirus restent vérifiés). Avec « Lancer la mise à jour », ils continuent d'attendre.",
+  "现在一起装": "Les installer aussi maintenant",
   "更新软件": "Mettre à jour les logiciels",
   "开始更新": "Lancer la mise à jour",
   "软件更新完成：成功 {ok} 个，失败 {failed} 个，{held} 个等你决定": "Mise à jour des logiciels terminée : réussies : {ok}, échouées : {failed}, en attente de votre décision : {held}",
