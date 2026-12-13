@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
-use crate::{clock, disk, msr, nvml, pdh, procs, ring0, spd, superio, system, util};
+use crate::{clock, disk, msr, nvml, pdh, procs, ring0, sharedmem, spd, superio, system, util};
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Reading {
@@ -137,6 +137,15 @@ struct Ctl {
     log: Option<(PathBuf, File, Vec<String>)>,
     reset: bool,
     probe: bool,
+    /// publish readings in shared memory (setting `shared_memory`)
+    shared: bool,
+}
+
+impl Ctl {
+    /// Somebody looks at or records the readings (not just the shared memory in the background).
+    fn watched(&self) -> bool {
+        self.want || self.log.is_some() || self.holds > 0
+    }
 }
 
 static CTL: Mutex<Option<Ctl>> = Mutex::new(None);
@@ -180,6 +189,16 @@ pub fn hold(app: &AppHandle, on: bool) {
 
 pub fn reset() {
     ctl(|c| c.reset = true);
+}
+
+/// Turn the shared memory for other programs on or off (keeps the sampler running while on).
+pub fn set_shared(app: &AppHandle, on: bool) {
+    ctl(|c| c.shared = on);
+    if on {
+        ensure_running(app);
+    } else {
+        sharedmem::set_status(|s| *s = sharedmem::Status::default());
+    }
 }
 
 /// Turn the live clock measurement on or off; returns the previous setting.
@@ -869,7 +888,9 @@ fn probe_loop(stop: Arc<AtomicBool>, out: Arc<Mutex<HashMap<u32, u32>>>) {
         })
         .collect();
     while !stop.load(Ordering::Relaxed) {
-        if ctl(|c| c.probe) {
+        // the clock measurement keeps every core busy for a few ms: skip it while only the shared
+        // memory needs readings
+        if ctl(|c| c.probe && c.watched()) {
             for lp in &firsts {
                 if stop.load(Ordering::Relaxed) {
                     return;
@@ -894,6 +915,57 @@ fn probe_loop(stop: Arc<AtomicBool>, out: Arc<Mutex<HashMap<u32, u32>>>) {
     }
 }
 
+#[derive(Default)]
+struct Shared {
+    publisher: Option<sharedmem::Publisher>,
+    /// last failed attempt (retried every 30 s)
+    failed: Option<Instant>,
+}
+
+/// Write the readings into the shared memory while the setting is on; open or close it as needed.
+fn publish(sh: &mut Shared, snap: &Snapshot) {
+    if !ctl(|c| c.shared) {
+        if let Some(p) = sh.publisher.take() {
+            util::log(&tr!("共享内存已关闭：{name}", name = p.name));
+        }
+        sh.failed = None;
+        return;
+    }
+    if sh.publisher.is_none() {
+        if sh.failed.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+            return;
+        }
+        let admin = util::is_admin();
+        match sharedmem::Publisher::open(admin) {
+            Ok(p) => {
+                util::log(&tr!("共享内存已开启：{name}", name = p.name));
+                sh.failed = None;
+                sh.publisher = Some(p);
+            }
+            Err(e) => {
+                if sh.failed.is_none() {
+                    util::log(&e);
+                }
+                sh.failed = Some(Instant::now());
+                let name = if admin { sharedmem::GLOBAL_NAME } else { sharedmem::LOCAL_NAME };
+                sharedmem::set_status(|s| *s = sharedmem::Status { active: false, name: name.into(), count: 0, error: e });
+                return;
+            }
+        }
+    }
+    let Some(p) = sh.publisher.as_mut() else { return };
+    let mut flags = 0;
+    if util::is_admin() {
+        flags |= sharedmem::FLAG_ADMIN;
+    }
+    if snap.ring0.is_empty() && snap.ring0_state == "ready" {
+        flags |= sharedmem::FLAG_RING0;
+    }
+    let n = p.write(&snap.readings, flags);
+    let name = p.name.clone();
+    sharedmem::set_status(|s| *s = sharedmem::Status { active: true, name, count: n, error: String::new() });
+}
+
 fn csv_cell(s: &str) -> String {
     if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
 }
@@ -906,11 +978,12 @@ fn run(app: AppHandle) {
         std::thread::spawn(move || probe_loop(s, c));
     }
     let mut s = Sampler::new(clocks);
+    let mut shared = Shared::default();
     std::thread::sleep(Duration::from_millis(500));
     loop {
         let t0 = Instant::now();
         let quit = ctl(|c| {
-            if !c.want && c.log.is_none() && c.holds == 0 {
+            if !c.watched() && !c.shared {
                 c.running = false;
                 true
             } else {
@@ -924,7 +997,9 @@ fn run(app: AppHandle) {
             s.stats.clear();
             s.start = Instant::now();
         }
-        let mut snap = s.sample(s.tick % 2 == 0);
+        let watched = ctl(|c| c.watched());
+        // the process list is only for the monitor page
+        let mut snap = s.sample(s.tick % 2 == 0 && watched);
         snap.probing = ctl(|c| c.probe);
         snap.logging = ctl(|c| {
             let Some((path, f, cols)) = c.log.as_mut() else { return String::new() };
@@ -943,7 +1018,10 @@ fn run(app: AppHandle) {
             let _ = writeln!(f, "{}", row.join(","));
             path.to_string_lossy().to_string()
         });
-        let _ = app.emit("sensors", &snap);
+        publish(&mut shared, &snap);
+        if watched {
+            let _ = app.emit("sensors", &snap);
+        }
         let spent = t0.elapsed();
         if spent < Duration::from_millis(1000) {
             std::thread::sleep(Duration::from_millis(1000) - spent);

@@ -52,7 +52,7 @@ type Disk = {
 type DiskScan = { disks: Disk[]; smartctl: string; admin: boolean; note: string };
 type Settings = {
   restore_point: boolean; defender_scan: boolean; require_signature: boolean; delete_installers: boolean; nvidia_studio: boolean;
-  include_unknown: boolean; temp_min_age_hours: number; min_release_age_days: number; ignored_apps: string[]; ignored_registry: string[]; ring0: boolean; close_to_tray: boolean; auto_update: boolean; language: string;
+  include_unknown: boolean; temp_min_age_hours: number; min_release_age_days: number; ignored_apps: string[]; ignored_registry: string[]; ring0: boolean; close_to_tray: boolean; auto_update: boolean; shared_memory: boolean; language: string;
 };
 /** RigWise's own updates (updater.rs). `phase` is a stable id, `message` is translated. */
 type UpdateStatus = {
@@ -101,6 +101,7 @@ const S = {
 
   log: "",
   r0: null as Ring0Status | null, r0Err: "",
+  shm: null as SharedMemStatus | null,
   update: null as UpdateStatus | null,
 };
 
@@ -1534,6 +1535,7 @@ function pageSettings() {
       .map(([k, l]) => `<button class="${theme === k ? "on" : ""}" data-act="theme" data-id="${k}">${esc(l)}</button>`).join("")}</div></div>
     ${toggle("close_to_tray", t("关闭窗口时缩到右下角托盘"), t("打开后点窗口的 × 不会退出，程序留在右下角（鼠标放上去能看到 CPU 占用、温度和内存）；要退出就右键托盘图标选“退出”。"))}</div>
   ${ring0Settings()}
+  ${sharedMemSettings()}
   ${updateSettings()}
   <h2>${esc(t("已忽略"))}</h2>
   <div class="panel">${s.ignored_apps.length ? s.ignored_apps.map((id) => `<div class="setting"><div class="grow mono">${esc(id)}</div>
@@ -1624,6 +1626,31 @@ async function installUpdate() {
 }
 
 // ---------------------------------------------------------------- PawnIO (ring-0 driver) in settings
+type SharedMemStatus = { active: boolean; name: string; count: number; error: string };
+
+async function loadShm() {
+  try {
+    S.shm = await invoke<SharedMemStatus>("shared_memory_status");
+  } catch {
+    S.shm = null;
+  }
+  if (S.page === "settings") render();
+}
+
+function sharedMemSettings() {
+  const s = S.settings;
+  if (!s) return "";
+  const st = S.shm;
+  let h = `<h2>${esc(t("共享给其他程序"))}</h2><div class="panel">
+    ${toggle("shared_memory", t("把传感器读数共享给其他程序"), t("打开后机灵每秒把“实时监控”里的全部读数写进一块共享内存，桌面小部件、Stream Deck 插件或者你自己写的脚本可以读取。其他程序只能读，改不了。只在机灵运行时有数据；CPU 温度和功耗要以管理员身份运行才有。"))}`;
+  if (s.shared_memory && st) {
+    if (st.active) h += `<div class="note ok">${esc(t("✔ 正在共享 {n} 项读数，名字是 {name}", { n: st.count, name: st.name }))}</div>`;
+    else if (st.error) h += `<div class="note bad">${esc(st.error)}</div>`;
+  }
+  h += `<p class="meta">${esc(t("格式说明见 GitHub 上的 docs/shared-memory.md。只认 HWiNFO 的工具（比如 Rainmeter 的 HWiNFO 插件）不会自动读取机灵的数据，需要工具作者支持这个格式。"))}</p></div>`;
+  return h;
+}
+
 async function loadR0() {
   try {
     S.r0 = await invoke<Ring0Status>("ring0_status");
@@ -1862,7 +1889,11 @@ document.addEventListener("change", (ev) => {
     render();
   } else if (el.dataset.setting && S.settings) {
     (S.settings as Record<string, unknown>)[el.dataset.setting] = el.checked;
-    void saveSettings().then(() => { if (el.dataset.setting === "ring0") { H.hw = null; void loadR0(); } });
+    void saveSettings().then(() => {
+      if (el.dataset.setting === "ring0") { H.hw = null; void loadR0(); }
+      // the sampler opens the shared memory on its next tick
+      if (el.dataset.setting === "shared_memory") setTimeout(() => void loadShm(), 1500);
+    });
   } else if (el.dataset.settingNum && S.settings) {
     const n = Math.max(0, Math.min(Number(el.max) || 720, Math.round(Number(el.value) || 0)));
     (S.settings as Record<string, unknown>)[el.dataset.settingNum] = n;
@@ -2812,7 +2843,7 @@ function goPage(p: Page) {
   const from = S.page;
   S.page = p;
   $("#main").scrollTop = 0;
-  if (S.page === "settings") { void loadLog(); void loadR0(); }
+  if (S.page === "settings") { void loadLog(); void loadR0(); void loadShm(); }
   if (from === "monitor" && S.page !== "monitor") monitorLeave();
   if (S.page === "monitor" && from !== "monitor") void monitorEnter();
   if (S.page === "hardware" && !H.hw && !H.hwLoading) void loadHw();

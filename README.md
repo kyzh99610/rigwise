@@ -20,7 +20,7 @@
 | 垃圾清理 | 临时文件、更新缓存、旧安装包、显卡驱动残留；被占用的文件自动跳过 |
 | 注册表 | 只清理指向已不存在文件的条目，每一项删除前都导出 `.reg` 备份，可以一键还原 |
 | 硬件信息 | CPU（实测每个核心的真实频率）、缓存、内存条、主板、显卡；检查 BIOS 设置和常见问题，可选给出超频 / 降压建议（只给建议，不改任何设置） |
-| 实时监控 | 每个逻辑处理器的占用、内核态 / 用户态 / 中断 / DPC、休眠状态；进程列表（普通权限也能看全）；内存构成；显卡；硬盘和网络；最高 / 最低 / 平均值；可无限时长记录到 CSV |
+| 实时监控 | 每个逻辑处理器的占用、内核态 / 用户态 / 中断 / DPC、休眠状态；进程列表（普通权限也能看全）；内存构成；显卡；硬盘和网络；最高 / 最低 / 平均值；可无限时长记录到 CSV；可选把读数通过共享内存提供给桌面小部件和脚本（[格式说明](docs/shared-memory.md)） |
 | 跑分 | 硬盘顺序 / 随机读写（多种队列深度）、内存带宽和延迟、CPU 单核 / 多核 |
 | 稳定性测试 | CPU 满载并逐题校验计算结果（能抓出超频或降压后算错的核心）、Windows 内的内存检测、Windows 内存诊断入口 |
 
@@ -101,7 +101,7 @@ RigWise 与文中提到的任何商业软件或硬件厂商都没有关联，相
 
 - **Updates:** software via winget, WHQL drivers via Windows Update, NVIDIA drivers checked against nvidia.com, and Windows Update with error explanations and a repair ladder.
 - **Cleanup and repair:** junk cleanup, a cautious registry cleaner that backs up every key to `.reg` before deleting it, and DISM/SFC.
-- **Hardware:** detailed hardware info with real measured per-core clocks, SMART/NVMe drive health, and a live monitor (per-logical-processor load, kernel/DPC time, processes, memory, GPU, disk, network, CSV logging).
+- **Hardware:** detailed hardware info with real measured per-core clocks, SMART/NVMe drive health, and a live monitor (per-logical-processor load, kernel/DPC time, processes, memory, GPU, disk, network, CSV logging), optionally shared with other programs through [shared memory](docs/shared-memory.md).
 - **Testing:** disk, memory and CPU benchmarks, plus stability tests (verified CPU burn-in and an in-Windows memory test).
 
 The optional low-level sensors (CPU temperature and power, power limits, SPD and live memory timings, fan speeds) use the signed, open-source PawnIO driver. It is downloaded from its official release only after you confirm, and it is used read-only.

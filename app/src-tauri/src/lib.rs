@@ -26,6 +26,7 @@ mod pdh;
 mod clock;
 mod procs;
 mod sensors;
+mod sharedmem;
 mod bench;
 mod stress;
 mod tips;
@@ -170,12 +171,19 @@ fn get_settings() -> settings::Settings {
 }
 
 #[tauri::command]
-fn save_settings(settings: settings::Settings) -> Result<(), String> {
+fn save_settings(app: AppHandle, settings: settings::Settings) -> Result<(), String> {
     let on = settings.ring0;
     settings::save(&settings)?;
     ring0::set_enabled(on);
     i18n::apply(&settings.language);
+    sensors::set_shared(&app, settings.shared_memory);
     Ok(())
+}
+
+/// Whether the shared memory for other programs is being written, its name and why not.
+#[tauri::command]
+fn shared_memory_status() -> sharedmem::Status {
+    sharedmem::status()
 }
 
 #[tauri::command]
@@ -1084,6 +1092,7 @@ pub fn run() {
             busy_state,
             get_settings,
             save_settings,
+            shared_memory_status,
             get_language_info,
             get_translations,
             set_language,
@@ -1146,6 +1155,9 @@ pub fn run() {
         .setup(|app| {
             tray::create(app.handle())?;
             updater::start(app.handle().clone());
+            if settings::load().shared_memory {
+                sensors::set_shared(app.handle(), true);
+            }
             Ok(())
         })
         .on_window_event(|w, e| {
