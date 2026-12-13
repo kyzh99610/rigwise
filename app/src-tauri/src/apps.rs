@@ -666,17 +666,34 @@ fn winget_error_text(code: u32, out: &str) -> String {
     tr!("winget 错误 0x{code}：{last}", code = format!("{code:08X}"), last = last.trim())
 }
 
-/// Current version as winget sees it: (version, still-available-update).
-/// (version, available) of every installed copy of `id`. Some packages install each major
-/// version next to the old one (MariaDB 12.3 and 13.1 both stay), so there can be several.
-fn version_now(id: &str, source: &str) -> Vec<(String, String)> {
+/// (name, version, available) of every installed copy of `id`, as winget sees them. Some
+/// packages install each major version next to the old one (MariaDB 12.3 and 13.1 both stay),
+/// so there can be several.
+fn version_now(id: &str, source: &str) -> Vec<(String, String, String)> {
     let Ok(o) = winget(&["list", "--id", id, "-e", "--source", source], Duration::from_secs(180)) else { return Vec::new() };
     parse_tables(&o.stdout)
         .into_iter()
         .flat_map(|(_, rows)| rows)
         .filter(|r| r.get("Id").map(|x| x.eq_ignore_ascii_case(id)).unwrap_or(false))
-        .map(|r| (r.get("Version").cloned().unwrap_or_default(), r.get("Available").cloned().unwrap_or_default()))
+        .map(|r| {
+            let f = |k: &str| r.get(k).cloned().unwrap_or_default();
+            (f("Name"), f("Version"), f("Available"))
+        })
         .collect()
+}
+
+/// winget's "< 3.15.2" / "> 2.0": the installed version isn't in any manifest, so winget only
+/// says where it falls. The Windows "Apps" list has the real number (3.14.10150.0).
+fn winget_range(v: &str) -> bool {
+    v.starts_with('<') || v.starts_with('>')
+}
+
+/// The old version as the user can find it in Windows "Apps".
+fn shown_old_version(u: &AppUpdate, arp: Option<&InstalledApp>) -> String {
+    match arp {
+        Some(a) if winget_range(&u.installed) && !a.version.is_empty() => a.version.clone(),
+        _ => u.installed.clone(),
+    }
 }
 
 /// Is `%TEMP%\WinGet\<name>` this package's download folder ("<id>" or "<id>.<version>")?
@@ -1148,12 +1165,22 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
     rep.send(item, "check", &tr!("正在确认新版本是否装好…"));
     let mut unconfirmed = String::new();
     let copies = version_now(&u.id, &u.source);
-    let side_by_side = copies.len() > 1 && copies.iter().any(|(v, _)| *v == u.available) && copies.iter().any(|(v, _)| *v == u.installed);
-    match copies.into_iter().next() {
+    let new_copy = copies.iter().find(|(_, v, _)| *v == u.available);
+    let old_copy = copies.iter().find(|(_, v, _)| *v == u.installed);
+    let side_by_side = copies.len() > 1 && new_copy.is_some() && old_copy.is_some();
+    let old_shown = shown_old_version(u, arp);
+    match copies.iter().next().map(|(_, v, a)| (v.clone(), a.clone())) {
         _ if side_by_side => {
             res.verified = true;
             res.checks.push(tr!("✔ 已确认：新版本 {v} 已装好", v = u.available));
-            res.checks.push(tr!("ℹ 这个软件每个大版本单独安装，旧版本 {old} 还在。确认新版本能用以后（数据库之类的先迁移数据），可以在 Windows 的“应用”设置里卸载旧版本", old = u.installed));
+            // MariaDB 12.3 / 13.1: each major version is its own product. Python Launcher: same
+            // name twice, the installer just didn't replace the old entry.
+            let own_product = new_copy.zip(old_copy).is_some_and(|(n, o)| !n.0.eq_ignore_ascii_case(&o.0));
+            res.checks.push(if own_product {
+                tr!("ℹ 这个软件每个大版本单独安装，旧版本 {old} 还在。确认新版本能用以后（数据库之类的先迁移数据），可以在 Windows 的“应用”设置里卸载旧版本", old = old_shown)
+            } else {
+                tr!("ℹ Windows 的应用列表里还有旧版本 {old} 的记录：安装程序另装了一份新版本，没有替换旧的", old = old_shown)
+            });
         }
         Some((v, avail)) => {
             if v == u.available || (avail.is_empty() && v != u.installed && !v.eq_ignore_ascii_case("unknown")) {
@@ -1192,7 +1219,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
         msg
     };
     if side_by_side {
-        res.message = tr!("新版本 {v} 已装好，旧版本 {old} 还在", v = u.available, old = u.installed);
+        res.message = tr!("新版本 {v} 已装好，旧版本 {old} 还在", v = u.available, old = old_shown);
     }
     if reboot {
         crate::system::mark_reboot_needed(&tr!("{name} 更新", name = u.name));
@@ -1328,6 +1355,26 @@ mod tests {
             key_name: key.into(),
             update_id: None,
         }
+    }
+
+    #[test]
+    fn old_version_from_windows_list() {
+        let u = AppUpdate {
+            id: "Python.Launcher".into(),
+            name: "Python Launcher".into(),
+            installed: "< 3.15.2".into(),
+            available: "3.15.3".into(),
+            source: "winget".into(),
+            publisher: String::new(),
+            scope: String::new(),
+            ignored: false,
+        };
+        let a = InstalledApp { name: "Python Launcher".into(), version: "3.14.10150.0".into(), ..arp("{E0E69DA9}", "machine") };
+        assert_eq!(shown_old_version(&u, Some(&a)), "3.14.10150.0");
+        assert_eq!(shown_old_version(&u, None), "< 3.15.2");
+        let plain = AppUpdate { installed: "2.101.0".into(), ..u.clone() };
+        assert_eq!(shown_old_version(&plain, Some(&a)), "2.101.0");
+        assert!(winget_range("> 1.0") && !winget_range("1.0"));
     }
 
     #[test]

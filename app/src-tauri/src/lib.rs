@@ -35,6 +35,7 @@ mod msr;
 mod spd;
 mod memtiming;
 mod superio;
+mod asusfan;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};

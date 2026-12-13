@@ -924,6 +924,13 @@ async function loadLog() {
 }
 
 // ------------------------------------------------------------------ counts for nav + dashboard
+/** Installed version for the update list. winget writes "< 3.15.2" when the installed version is in
+ *  no manifest; the Windows "Apps" list (matched in the scan) has the real number then. */
+function installedCell(u: AppUpdate): string {
+  if (u.installed === "Unknown") return `<span class="muted">${esc(t("未知"))}</span>`;
+  const arp = /^[<>]/.test(u.installed) ? S.apps?.installed.find((a) => a.update_id === u.id)?.version : "";
+  return arp ? `<span title="winget: ${esc(u.installed)}">${esc(arp)}</span>` : esc(u.installed);
+}
 const appCount = () => S.apps?.updates.filter((u) => !u.ignored).length ?? 0;
 const nvUpdate = () => S.drv?.gpus.find((g) => g.vendor === "nvidia" && g.update_available);
 const drvCount = () => (S.drv ? S.drv.wu_drivers.length + (nvUpdate() ? 1 : 0) : 0);
@@ -1085,7 +1092,7 @@ function pageApps() {
       .map(
         (u) => `<tr><td class="chk"><input type="checkbox" data-sel="apps" data-id="${esc(u.id)}" ${S.appSel.has(u.id) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
       <td><div class="name">${esc(u.name)}</div><div class="meta">${esc(u.id)}${u.publisher ? ` · ${esc(u.publisher)}` : ""}${u.scope === "user" ? ` · ${esc(t("仅当前用户"))}` : ""}${u.source !== "winget" ? ` · ${esc(t("来源 {source}", { source: u.source }))}` : ""}</div></td>
-      <td>${u.installed === "Unknown" ? `<span class="muted">${esc(t("未知"))}</span>` : esc(u.installed)}</td><td class="ver-new">${esc(u.available)}</td>
+      <td>${installedCell(u)}</td><td class="ver-new">${esc(u.available)}</td>
       <td>${S.appStatus[u.id] ? statusHtml(S.appStatus[u.id], true) : heldAction(u.id) ? allowHtml(u.id, heldAction(u.id)!, busy) : ""}</td>
       <td><button class="btn sm" data-act="ignore-app" data-id="${esc(u.id)}" ${busy ? "disabled" : ""} title="${esc(t("以后不再提示这个软件"))}">${esc(t("忽略"))}</button></td></tr>`,
       )
@@ -2281,8 +2288,12 @@ function monOverview(s: Snapshot) {
         <td>${lim ? "" : readingValue(r, r.min)}</td><td>${lim ? "" : readingValue(r, r.max)}</td><td>${lim ? "" : readingValue(r, r.avg)}</td></tr>`;
     }
   }
+  // ASUS laptop fans come from the embedded controller by name ("CPU 风扇"): the desktop note about
+  // Super I/O channel names and per-core DTS doesn't apply there
+  const fanKeys = s.readings.filter((r) => r.key.startsWith("fan_")).map((r) => r.key);
+  const ecFansOnly = fanKeys.length > 0 && fanKeys.every((k) => k.startsWith("fan_ASUS_"));
   h += `</table></div>${ring0Hint(s)}${s.fans_note && !s.ring0 ? `<p class="muted small">${esc(t("主板风扇转速：{note}", { note: s.fans_note }))}</p>` : ""}
-    <p class="muted small">${esc(t("“ACPI 温度区”是主板固件报告的温度，通常不是 CPU 核心温度。"))}${s.ring0 ? "" : esc(t("CPU 温度是每个核心内置的数字温度传感器（DTS）读数；风扇名称是主板芯片上的通道名，具体接在哪个插针上以主板说明书为准。"))}</p>`;
+    <p class="muted small">${esc(t("“ACPI 温度区”是主板固件报告的温度，通常不是 CPU 核心温度。"))}${s.ring0 || ecFansOnly ? "" : esc(t("CPU 温度是每个核心内置的数字温度传感器（DTS）读数；风扇名称是主板芯片上的通道名，具体接在哪个插针上以主板说明书为准。"))}</p>`;
   return h;
 }
 
