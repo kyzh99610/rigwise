@@ -67,6 +67,9 @@ pub struct Cpu {
     pub features: Vec<String>,
     pub microcode: String,
     pub virtualization: String,
+    /// the CPU supports virtualization but the BIOS has it switched off (for tips.rs; the text above is translated)
+    #[serde(skip)]
+    pub vt_off_in_bios: bool,
 }
 
 /// Well-known code names (family, model); unknown ones stay empty rather than guessed.
@@ -74,7 +77,7 @@ fn codename(vendor: &str, family: u32, model: u32) -> &'static str {
     if vendor.contains("Intel") && family == 6 {
         return match model {
             0x4E | 0x5E => "Skylake",
-            0x8E => "Kaby Lake / Coffee Lake / Comet Lake (笔记本)",
+            0x8E => tk!("Kaby Lake / Coffee Lake / Comet Lake (笔记本)"),
             0x9E => "Kaby Lake / Coffee Lake",
             0xA5 | 0xA6 => "Comet Lake",
             0xA7 => "Rocket Lake",
@@ -217,7 +220,7 @@ fn topology(cpu: &mut Cpu) {
         .into_iter()
         .map(|((level, ty, size, ways, line), count)| Cache {
             level,
-            kind: if ty == CacheData.0 { "数据" } else if ty == CacheInstruction.0 { "指令" } else { "统一" }.into(),
+            kind: if ty == CacheData.0 { tr!("数据") } else if ty == CacheInstruction.0 { tr!("指令") } else { tr!("统一") },
             size_kb: size / 1024,
             count,
             ways,
@@ -257,7 +260,7 @@ pub fn cpu(sm: &[Sm]) -> Cpu {
     let model = if base_family == 0x6 || base_family == 0xF { ((eax >> 16 & 0xF) << 4) + base_model } else { base_model };
     let (features, hypervisor, vt) = features(&vendor);
     let mut c = Cpu {
-        codename: codename(&vendor, family, model).into(),
+        codename: crate::i18n::t(codename(&vendor, family, model)),
         name,
         vendor,
         family,
@@ -297,16 +300,16 @@ pub fn cpu(sm: &[Sm]) -> Cpu {
         windows::Win32::System::Threading::IsProcessorFeaturePresent(windows::Win32::System::Threading::PF_VIRT_FIRMWARE_ENABLED)
     }
     .as_bool();
+    c.vt_off_in_bios = !hypervisor && !fw && vt;
     c.virtualization = if hypervisor {
-        "已开启（Windows 虚拟化 / 内核隔离正在使用）"
+        tr!("已开启（Windows 虚拟化 / 内核隔离正在使用）")
     } else if fw {
-        "已开启"
+        tr!("已开启")
     } else if vt {
-        "CPU 支持，但 BIOS 里没开"
+        tr!("CPU 支持，但 BIOS 里没开")
     } else {
-        "不支持"
-    }
-    .into();
+        tr!("不支持")
+    };
     c
 }
 
@@ -423,6 +426,11 @@ pub struct Board {
     pub secure_boot: String,
     pub tpm: String,
     pub smbios: String,
+    /// stable flags for tips.rs (the texts above are translated)
+    #[serde(skip)]
+    pub secure_boot_off: bool,
+    #[serde(skip)]
+    pub tpm_missing: bool,
 }
 
 fn board(sm: &[Sm], raw_ver: String) -> Board {
@@ -447,21 +455,23 @@ fn board(sm: &[Sm], raw_ver: String) -> Board {
     use windows::Win32::System::SystemInformation::{FIRMWARE_TYPE, FirmwareTypeBios, FirmwareTypeUefi, GetFirmwareType};
     let mut ft = FIRMWARE_TYPE::default();
     b.firmware = if unsafe { GetFirmwareType(&mut ft) }.is_ok() {
-        if ft == FirmwareTypeUefi { "UEFI" } else if ft == FirmwareTypeBios { "传统 BIOS (Legacy)" } else { "" }.into()
+        if ft == FirmwareTypeUefi { "UEFI".into() } else if ft == FirmwareTypeBios { tr!("传统 BIOS (Legacy)") } else { String::new() }
     } else {
         String::new()
     };
     let sb = RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey(r"SYSTEM\CurrentControlSet\Control\SecureBoot\State")
         .and_then(|k| k.get_value::<u32, _>("UEFISecureBootEnabled"));
-    b.secure_boot = match sb {
-        Ok(1) => "已开启".into(),
-        Ok(_) => "已关闭".into(),
-        Err(_) => if b.firmware == "UEFI" { "已关闭".into() } else { "不支持".into() },
+    (b.secure_boot, b.secure_boot_off) = match sb {
+        Ok(1) => (tr!("已开启"), false),
+        Ok(_) => (tr!("已关闭"), true),
+        Err(_) if b.firmware == "UEFI" => (tr!("已关闭"), true),
+        Err(_) => (tr!("不支持"), false),
     };
     if let Ok(w) = system::wmi() {
         let rows = system::wmi_rows(&w, "SELECT Name FROM Win32_PnPEntity WHERE Name LIKE 'Trusted Platform Module%'");
-        b.tpm = rows.first().map(|r| system::var_str(r.get("Name"))).unwrap_or_else(|| "没有检测到".into());
+        b.tpm_missing = rows.is_empty();
+        b.tpm = rows.first().map(|r| system::var_str(r.get("Name"))).unwrap_or_else(|| tr!("没有检测到"));
     }
     b
 }
@@ -522,27 +532,27 @@ fn mem_maker(s: &str) -> String {
     }
     let u = t.to_uppercase();
     for (code, name) in [
-        ("80CE", "Samsung 三星"),
-        ("00CE", "Samsung 三星"),
-        ("80AD", "SK hynix 海力士"),
-        ("00AD", "SK hynix 海力士"),
-        ("802C", "Micron 美光"),
-        ("002C", "Micron 美光"),
-        ("859B", "Crucial 英睿达"),
-        ("059B", "Crucial 英睿达"),
-        ("029E", "Corsair 海盗船"),
-        ("829E", "Corsair 海盗船"),
-        ("04CD", "G.Skill 芝奇"),
-        ("84CD", "G.Skill 芝奇"),
-        ("0198", "Kingston 金士顿"),
-        ("8198", "Kingston 金士顿"),
-        ("04CB", "ADATA 威刚"),
-        ("84CB", "ADATA 威刚"),
-        ("04EF", "Team Group 十铨"),
-        ("84EF", "Team Group 十铨"),
+        ("80CE", tk!("Samsung 三星")),
+        ("00CE", tk!("Samsung 三星")),
+        ("80AD", tk!("SK hynix 海力士")),
+        ("00AD", tk!("SK hynix 海力士")),
+        ("802C", tk!("Micron 美光")),
+        ("002C", tk!("Micron 美光")),
+        ("859B", tk!("Crucial 英睿达")),
+        ("059B", tk!("Crucial 英睿达")),
+        ("029E", tk!("Corsair 海盗船")),
+        ("829E", tk!("Corsair 海盗船")),
+        ("04CD", tk!("G.Skill 芝奇")),
+        ("84CD", tk!("G.Skill 芝奇")),
+        ("0198", tk!("Kingston 金士顿")),
+        ("8198", tk!("Kingston 金士顿")),
+        ("04CB", tk!("ADATA 威刚")),
+        ("84CB", tk!("ADATA 威刚")),
+        ("04EF", tk!("Team Group 十铨")),
+        ("84EF", tk!("Team Group 十铨")),
     ] {
         if u.starts_with(code) {
-            return name.into();
+            return crate::i18n::t(name);
         }
     }
     t.to_string()
@@ -566,6 +576,7 @@ fn memory(sm: &[Sm]) -> Memory {
         let cap = a.dw(0x07).unwrap_or(0);
         m.max_capacity += if cap == 0x8000_0000 { a.qw(0x0F).unwrap_or(0) } else { cap as u64 * 1024 };
     }
+    let mut banks = vec![];
     for d in sm.iter().filter(|s| s.ty == 17) {
         let raw = d.w(0x0C).unwrap_or(0);
         if raw == 0 || raw == 0xFFFF {
@@ -582,18 +593,17 @@ fn memory(sm: &[Sm]) -> Memory {
         let speed = if sp == 0xFFFF { d.dw(0x54).unwrap_or(0) } else { sp as u32 };
         let cs = d.w(0x20).unwrap_or(0);
         let configured = if cs == 0xFFFF { d.dw(0x58).unwrap_or(0) } else { cs as u32 };
-        let slot = d.st(0x10);
+        banks.push(d.st(0x11));
         m.modules.push(Module {
-            slot,
+            slot: d.st(0x10),
             size,
             kind: mem_kind(d.b(0x12).unwrap_or(0)).into(),
             form: match d.b(0x0E).unwrap_or(0) {
-                0x09 => "DIMM 台式机内存条",
-                0x0D => "SO-DIMM 笔记本内存条",
-                0x0B => "板载（焊在主板上）",
-                _ => "",
-            }
-            .into(),
+                0x09 => tr!("DIMM 台式机内存条"),
+                0x0D => tr!("SO-DIMM 笔记本内存条"),
+                0x0B => tr!("板载（焊在主板上）"),
+                _ => String::new(),
+            },
             speed,
             configured,
             maker: mem_maker(&d.st(0x17)),
@@ -603,7 +613,9 @@ fn memory(sm: &[Sm]) -> Memory {
             ..Default::default()
         });
     }
-    for x in m.modules.iter_mut() {
+    let names = slot_names(&m.modules.iter().map(|x| x.slot.clone()).zip(banks).collect::<Vec<_>>());
+    for (x, name) in m.modules.iter_mut().zip(names) {
+        x.slot = name;
         if let Some((s, cl)) = crate::tips::decode_part(&x.part) {
             x.rated_speed = s;
             x.rated_cl = cl;
@@ -613,16 +625,36 @@ fn memory(sm: &[Sm]) -> Memory {
     m
 }
 
+/// SMBIOS slot names (device locator, bank locator), made unique: some boards call every slot
+/// "DIMM 1" and keep the channel only in the bank locator (BIOSTAR X870E VALKYRIE: "P0 CHANNEL A" /
+/// "P0 CHANNEL B"). Names that are already unique stay as the firmware wrote them.
+fn slot_names(raw: &[(String, String)]) -> Vec<String> {
+    raw.iter()
+        .map(|(slot, bank)| {
+            let bank = bank.trim();
+            if bank.is_empty() || raw.iter().filter(|(s, _)| s == slot).count() < 2 {
+                return slot.clone();
+            }
+            let up = bank.to_uppercase();
+            let channel = up.rfind("CHANNEL").map(|i| up[i + 7..].trim().to_string()).filter(|c| !c.is_empty() && c.len() <= 2);
+            match channel {
+                Some(c) => tr!("通道 {c} · {slot}", c, slot),
+                None => format!("{bank} · {slot}"),
+            }
+        })
+        .collect()
+}
+
 /// "2 条（双通道）": the channel count comes from the memory controller (PawnIO live timings);
 /// without it only the stick count is known (two sticks can sit on one channel).
 fn channel_text(sticks: usize, channels: Option<u32>) -> String {
     match (sticks, channels) {
         (0, _) => String::new(),
-        (1, _) => "单条（单通道，带宽只有双通道的一半）".into(),
-        (n, Some(1)) => format!("{n} 条，但都在同一个通道上（单通道，带宽只有双通道的一半）"),
-        (n, Some(2)) => format!("{n} 条（双通道）"),
-        (n, Some(c)) if c > 2 => format!("{n} 条（{c} 通道）"),
-        (n, _) => format!("{n} 条"),
+        (1, _) => tr!("单条（单通道，带宽只有双通道的一半）"),
+        (n, Some(1)) => tr!("{n} 条，但都在同一个通道上（单通道，带宽只有双通道的一半）", n),
+        (n, Some(2)) => tr!("{n} 条（双通道）", n),
+        (n, Some(c)) if c > 2 => tr!("{n} 条（{c} 通道）", n, c),
+        (n, _) => tr!("{n} 条", n),
     }
 }
 
@@ -675,18 +707,15 @@ fn gpus() -> Vec<GpuInfo> {
             None
         };
         out.push(GpuInfo {
-            ids: format!(
-                "{:04X}:{:04X} · 子系统 {:04X}:{:04X} · 版本 {:02X}",
-                d.VendorId,
-                d.DeviceId,
-                d.SubSysId & 0xFFFF,
-                d.SubSysId >> 16,
-                d.Revision
+            ids: tr!("{id} · 子系统 {sub} · 版本 {rev}",
+                id = format!("{:04X}:{:04X}", d.VendorId, d.DeviceId),
+                sub = format!("{:04X}:{:04X}", d.SubSysId & 0xFFFF, d.SubSysId >> 16),
+                rev = format!("{:02X}", d.Revision)
             ),
             vendor: vendor.into(),
             vram: d.DedicatedVideoMemory as u64,
             shared: d.SharedSystemMemory as u64,
-            driver: w.map(|g| if g.friendly_version.is_empty() { g.driver_version.clone() } else { format!("{}（{}）", g.friendly_version, g.driver_version) }).unwrap_or_default(),
+            driver: w.map(|g| if g.friendly_version.is_empty() { g.driver_version.clone() } else { tr!("{version}（{raw}）", version = g.friendly_version, raw = g.driver_version) }).unwrap_or_default(),
             driver_date: w.map(|g| g.driver_date.clone()).unwrap_or_default(),
             name,
             nv: nvm,
@@ -729,7 +758,7 @@ fn os() -> Os {
         }
     }
     let secs = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
-    o.uptime = format!("{} 天 {} 小时 {} 分", secs / 86400, secs % 86400 / 3600, secs % 3600 / 60);
+    o.uptime = tr!("{d} 天 {h} 小时 {m} 分", d = secs / 86400, h = secs % 86400 / 3600, m = secs % 3600 / 60);
     o
 }
 
@@ -819,62 +848,76 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         }
     };
     let c = &h.cpu;
-    line("报告时间", &chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
-    line("电脑名", &h.os.computer);
-    line("系统", &format!("{} {}（Build {}，{}）", h.os.name, h.os.version, h.os.build, h.os.arch));
-    line("安装日期", &h.os.installed);
-    line("已运行", &h.os.uptime);
+    line(&tr!("报告时间"), &chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
+    line(&tr!("电脑名"), &h.os.computer);
+    line(&tr!("系统"), &tr!("{name} {version}（Build {build}，{arch}）", name = h.os.name, version = h.os.version, build = h.os.build, arch = h.os.arch));
+    line(&tr!("安装日期"), &h.os.installed);
+    line(&tr!("已运行"), &h.os.uptime);
     line("", "");
-    line("处理器", &c.name);
-    line("代号", &c.codename);
-    line("插槽", &c.socket);
-    line("核心/线程", &format!("{} 核 {} 线程{}", c.cores, c.threads, if c.p_cores > 0 { format!("（{} 性能核 + {} 能效核）", c.p_cores, c.e_cores) } else { String::new() }));
-    line(
-        "频率",
-        &format!(
-            "基础 {} MHz；读取时实测 {} MHz{}",
-            c.base_mhz,
-            c.max_mhz,
-            if c.e_max_mhz > 0 { format!("（性能核 {} MHz，能效核 {} MHz）", c.p_max_mhz, c.e_max_mhz) } else { String::new() }
-        ),
-    );
-    line("家族/型号", &format!("Family {:X}h · Model {:X}h · Stepping {}", c.family, c.model, c.stepping));
-    line("微码", &c.microcode);
-    line("虚拟化", &c.virtualization);
-    line("指令集", &c.features.join(" "));
+    line(&tr!("处理器"), &c.name);
+    line(&tr!("代号"), &c.codename);
+    line(&tr!("插槽"), &c.socket);
+    let cores = if c.p_cores > 0 {
+        tr!("{cores} 核 {threads} 线程（{p} 性能核 + {e} 能效核）", cores = c.cores, threads = c.threads, p = c.p_cores, e = c.e_cores)
+    } else {
+        tr!("{cores} 核 {threads} 线程", cores = c.cores, threads = c.threads)
+    };
+    line(&tr!("核心/线程"), &cores);
+    let freq = if c.e_max_mhz > 0 {
+        tr!("基础 {base} MHz；读取时实测 {max} MHz（性能核 {p} MHz，能效核 {e} MHz）", base = c.base_mhz, max = c.max_mhz, p = c.p_max_mhz, e = c.e_max_mhz)
+    } else {
+        tr!("基础 {base} MHz；读取时实测 {max} MHz", base = c.base_mhz, max = c.max_mhz)
+    };
+    line(&tr!("频率"), &freq);
+    line(&tr!("家族/型号"), &format!("Family {:X}h · Model {:X}h · Stepping {}", c.family, c.model, c.stepping));
+    line(&tr!("微码"), &c.microcode);
+    line(&tr!("虚拟化"), &c.virtualization);
+    line(&tr!("指令集"), &c.features.join(" "));
     for k in &c.caches {
-        line(&format!("L{} {}缓存", k.level, k.kind), &format!("{} KB × {}（{} 路，{} 字节行）", k.size_kb, k.count, k.ways, k.line));
+        line(&tr!("L{level} {kind}缓存", level = k.level, kind = k.kind), &tr!("{size} KB × {count}（{ways} 路，{bytes} 字节行）", size = k.size_kb, count = k.count, ways = k.ways, bytes = k.line));
     }
     if let Some(p) = &h.ring0.power {
-        let w = |x: Option<f64>| x.map(|v| if v >= 4000.0 { "不限".to_string() } else { format!("{v:.0} W") }).unwrap_or("?".into());
-        line("功耗墙", &format!("PL1 {} / PL2 {}{}{}", w(p.pl1), w(p.pl2), p.tau.map(|t| format!("（PL2 持续 {t:.0} 秒）")).unwrap_or_default(), if p.locked { "，BIOS 已锁定" } else { "" }));
+        let w = |x: Option<f64>| x.map(|v| if v >= 4000.0 { tr!("不限") } else { format!("{v:.0} W") }).unwrap_or("?".into());
+        let (pl1, pl2) = (w(p.pl1), w(p.pl2));
+        let mut v = match p.tau {
+            Some(tau) => tr!("PL1 {pl1} / PL2 {pl2}（PL2 持续 {tau:.0} 秒）", pl1, pl2, tau),
+            None => format!("PL1 {pl1} / PL2 {pl2}"),
+        };
+        if p.locked {
+            v = tr!("{limits}，BIOS 已锁定", limits = v);
+        }
+        line(&tr!("功耗墙"), &v);
         if let Some(t) = p.tjmax {
-            line("温度墙", &format!("{t:.0} °C{}", p.tcc_offset.filter(|o| *o > 0).map(|o| format!("（提前 {o} °C 降频）")).unwrap_or_default()));
+            let v = match p.tcc_offset.filter(|o| *o > 0) {
+                Some(o) => tr!("{t:.0} °C（提前 {o} °C 降频）", t, o),
+                None => format!("{t:.0} °C"),
+            };
+            line(&tr!("温度墙"), &v);
         }
     }
     let b = &h.board;
     line("", "");
-    line("主板", &format!("{} {} {}", b.maker, b.product, b.version).trim().to_string());
-    line("整机型号", &b.system);
-    line("BIOS", &format!("{} {}（{}）", b.bios_vendor, b.bios_version, b.bios_date));
-    line("启动方式", &b.firmware);
-    line("安全启动", &b.secure_boot);
+    line(&tr!("主板"), &format!("{} {} {}", b.maker, b.product, b.version).trim().to_string());
+    line(&tr!("整机型号"), &b.system);
+    line("BIOS", &tr!("{vendor} {version}（{date}）", vendor = b.bios_vendor, version = b.bios_version, date = b.bios_date));
+    line(&tr!("启动方式"), &b.firmware);
+    line(&tr!("安全启动"), &b.secure_boot);
     line("TPM", &b.tpm);
     let m = &h.memory;
     line("", "");
-    line("内存", &format!("{}，已用 {}%，{}", gb(m.total), m.load, m.channels));
+    line(&tr!("内存"), &tr!("{total}，已用 {load}%，{channels}", total = gb(m.total), load = m.load, channels = m.channels));
     for x in &m.modules {
+        let cl = x.rated_cl.map(|c| format!(" CL{c}")).unwrap_or_default();
         line(
             &x.slot,
-            &format!(
-                "{} {} 标称 {} MT/s{}（运行在 {} MT/s）{} {}",
-                gb(x.size),
-                x.kind,
-                x.speed.max(x.rated_speed),
-                x.rated_cl.map(|c| format!(" CL{c}")).unwrap_or_default(),
-                x.configured,
-                x.maker,
-                x.part
+            &tr!("{size} {kind} 标称 {speed} MT/s{cl}（运行在 {configured} MT/s）{maker} {part}",
+                size = gb(x.size),
+                kind = x.kind,
+                speed = x.speed.max(x.rated_speed),
+                cl,
+                configured = x.configured,
+                maker = x.maker,
+                part = x.part
             ),
         );
     }
@@ -882,64 +925,65 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         let prof = |p: &crate::spd::Profile| format!("{} {} MT/s {}{}", p.name, p.speed, p.short(), p.voltage.map(|v| format!(" {v:.2} V")).unwrap_or_default());
         let mut v = vec![format!("{} {}", x.kind, x.part)];
         if !x.dram_maker.is_empty() {
-            v.push(format!("颗粒 {}{}", x.dram_maker, if x.die.is_empty() { String::new() } else { format!(" {}", x.die) }));
+            v.push(if x.die.is_empty() { tr!("颗粒 {maker}", maker = x.dram_maker) } else { tr!("颗粒 {maker} {die}", maker = x.dram_maker, die = x.die) });
         }
         v.extend(x.jedec.iter().map(prof));
         v.extend(x.profiles.iter().map(prof));
-        line(&format!("SPD {}", x.slot), &v.join("；"));
+        line(&format!("SPD {}", x.slot), &v.join(&tr!("；")));
     }
     if let Some(t) = &h.ring0.timings {
-        let speed = t.speed.map(|s| format!("{s:.0} MT/s ")).unwrap_or_default();
+        // "6000 MT/s Gear 2 " (AMD DDR5 has no gear text)
+        let head: String = [t.speed.map(|s| format!("{s:.0} MT/s")), Some(t.gear.clone())].into_iter().flatten().filter(|s| !s.is_empty()).map(|s| s + " ").collect();
         for c in t.channels.iter().take(if t.uniform { 1 } else { usize::MAX }) {
             let x = &c.t;
-            line(
-                if t.uniform { "实时时序" } else { &c.label },
-                &format!(
-                    "{speed}{} {}，tRC {}{}{}{}",
-                    t.gear,
-                    x.short(),
-                    x.rc,
-                    x.rfc.map(|v| format!("，tRFC {v}")).unwrap_or_default(),
-                    x.rfc_ns.map(|v| format!("（{v:.0} ns）")).unwrap_or_default(),
-                    x.refi.map(|v| format!("，tREFI {v}")).unwrap_or_default()
-                ),
-            );
+            let mut parts = vec![x.short(), format!("tRC {}", x.rc)];
+            if let Some(v) = x.rfc {
+                parts.push(match x.rfc_ns {
+                    Some(ns) => tr!("tRFC {v}（{ns:.0} ns）", v, ns),
+                    None => format!("tRFC {v}"),
+                });
+            }
+            if let Some(v) = x.refi {
+                parts.push(format!("tREFI {v}"));
+            }
+            let label = if t.uniform { tr!("实时时序") } else { c.label.clone() };
+            line(&label, &format!("{head}{}", parts.join(&tr!("，"))));
         }
     }
     for g in &h.gpus {
         line("", "");
-        line("显卡", &g.name);
-        line("显存", &gb(g.vram));
-        line("驱动", &format!("{} {}", g.driver, g.driver_date));
-        line("硬件 ID", &g.ids);
+        line(&tr!("显卡"), &g.name);
+        line(&tr!("显存"), &gb(g.vram));
+        line(&tr!("驱动"), &format!("{} {}", g.driver, g.driver_date));
+        line(&tr!("硬件 ID"), &g.ids);
         if let Some(n) = &g.nv {
             line("VBIOS", &n.vbios);
-            line("总线", &format!("{}（最高 {}）", n.pcie_now, n.pcie_max));
+            line(&tr!("总线"), &tr!("{now}（最高 {max}）", now = n.pcie_now, max = n.pcie_max));
             if let Some(cores) = n.cores {
-                line("CUDA 核心", &cores.to_string());
+                line(&tr!("CUDA 核心"), &cores.to_string());
             }
             if let Some(p) = n.power_limit {
-                line("功耗墙", &format!("{p:.0} W（默认 {:.0} W，可调 {:.0}–{:.0} W）", n.power_default.unwrap_or(0.0), n.power_min.unwrap_or(0.0), n.power_max.unwrap_or(0.0)));
+                line(&tr!("功耗墙"), &tr!("{p:.0} W（默认 {def:.0} W，可调 {min:.0}–{max:.0} W）", p, def = n.power_default.unwrap_or(0.0), min = n.power_min.unwrap_or(0.0), max = n.power_max.unwrap_or(0.0)));
             }
-            line("Resizable BAR", if n.bar1_total > 512 * 1048576 { "已开启" } else { "未开启" });
+            line("Resizable BAR", &if n.bar1_total > 512 * 1048576 { tr!("已开启") } else { tr!("未开启") });
         }
     }
     for d in disks {
         line("", "");
-        line("硬盘", &format!("{}（{}，{}，{}）", d.model, d.bus, d.media, d.size_text));
-        line("健康", &d.health_text);
-        line("固件", &d.firmware);
+        line(&tr!("硬盘"), &tr!("{model}（{bus}，{media}，{size}）", model = d.model, bus = d.bus, media = d.media, size = d.size_text));
+        line(&tr!("健康"), &d.health_text);
+        line(&tr!("固件"), &d.firmware);
         if let Some(l) = d.life_left {
-            line("寿命剩余", &format!("{l}%"));
+            line(&tr!("寿命剩余"), &format!("{l}%"));
         }
         if let Some(h) = d.power_on_hours {
-            line("通电时间", &format!("{h} 小时"));
+            line(&tr!("通电时间"), &tr!("{n} 小时", n = h));
         }
         if let Some(w) = d.written {
-            line("已写入", &gb(w));
+            line(&tr!("已写入"), &gb(w));
         }
     }
-    format!("RigWise 硬件报告\n{}\n{r}", "=".repeat(40))
+    format!("{}\n{}\n{r}", tr!("RigWise 硬件报告"), "=".repeat(40))
 }
 
 #[cfg(test)]
@@ -982,6 +1026,19 @@ mod tests {
         assert_eq!(mem_maker("029E0000"), "Corsair 海盗船");
         assert_eq!(mem_maker("Kingston"), "Kingston");
         assert_eq!(real("To Be Filled By O.E.M.".into()), "");
+    }
+
+    #[test]
+    fn duplicate_slot_names() {
+        let p = |v: &[(&str, &str)]| slot_names(&v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>());
+        // BIOSTAR X870E VALKYRIE: both modules are "DIMM 1"
+        assert_eq!(p(&[("DIMM 1", "P0 CHANNEL A"), ("DIMM 1", "P0 CHANNEL B")]), ["通道 A · DIMM 1", "通道 B · DIMM 1"]);
+        // already unique: keep the firmware's names
+        assert_eq!(p(&[("Controller0-ChannelA-DIMM1", "BANK 0"), ("Controller1-ChannelA-DIMM1", "BANK 0")]), ["Controller0-ChannelA-DIMM1", "Controller1-ChannelA-DIMM1"]);
+        // duplicate without a channel in the bank locator: put the bank locator in front
+        assert_eq!(p(&[("DIMM0", "BANK 0"), ("DIMM0", "BANK 2")]), ["BANK 0 · DIMM0", "BANK 2 · DIMM0"]);
+        // nothing to tell them apart: unchanged
+        assert_eq!(p(&[("DIMM 1", ""), ("DIMM 1", "")]), ["DIMM 1", "DIMM 1"]);
     }
 
     #[test]

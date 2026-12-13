@@ -194,19 +194,19 @@ pub(crate) fn amd_ddr5(family: u32, model: u32) -> bool {
 fn limit_names(v: u64) -> Vec<String> {
     let mut out = vec![];
     for (bit, name) in [
-        (1, "温度墙（过热降频）"),
-        (0, "PROCHOT 信号（主板或供电要求降频）"),
-        (6, "供电模块过热"),
-        (7, "供电电流上限（VR TDC）"),
-        (8, "电流/电气限制（ICCMax / EDP）"),
-        (10, "长时功耗墙 PL1"),
-        (11, "短时功耗墙 PL2"),
-        (5, "平均温度限制"),
-        (4, "驻留状态调节"),
-        (13, "睿频切换限制"),
+        (1, tk!("温度墙（过热降频）")),
+        (0, tk!("PROCHOT 信号（主板或供电要求降频）")),
+        (6, tk!("供电模块过热")),
+        (7, tk!("供电电流上限（VR TDC）")),
+        (8, tk!("电流/电气限制（ICCMax / EDP）")),
+        (10, tk!("长时功耗墙 PL1")),
+        (11, tk!("短时功耗墙 PL2")),
+        (5, tk!("平均温度限制")),
+        (4, tk!("驻留状态调节")),
+        (13, tk!("睿频切换限制")),
     ] {
         if v >> bit & 1 == 1 {
-            out.push(name.to_string());
+            out.push(crate::i18n::t(name));
         }
     }
     out
@@ -217,7 +217,7 @@ impl CpuMon {
         let (vendor, family, model) = ident();
         let lps = first_lps();
         if lps.is_empty() {
-            return Err("读不到处理器拓扑".into());
+            return Err(tr!("读不到处理器拓扑"));
         }
         match vendor {
             Vendor::Intel => {
@@ -236,7 +236,7 @@ impl CpuMon {
                     }
                 }
                 if cores.is_empty() {
-                    return Err("没法把线程固定到各个核心上".into());
+                    return Err(tr!("没法把线程固定到各个核心上"));
                 }
                 Ok(CpuMon {
                     vendor,
@@ -253,7 +253,7 @@ impl CpuMon {
             }
             Vendor::Amd => {
                 if !(0x17..=0x1A).contains(&family) {
-                    return Err("只支持锐龙（Zen）系列处理器".into());
+                    return Err(tr!("只支持锐龙（Zen）系列处理器"));
                 }
                 let m = ring0::module(Mod::AmdFam17)?;
                 let units = m.call1("ioctl_read_msr", &[AMD_PWR_UNIT]).unwrap_or(0);
@@ -283,7 +283,7 @@ impl CpuMon {
                     tctl_offset,
                 })
             }
-            Vendor::Other => Err("不认识这个处理器厂商".into()),
+            Vendor::Other => Err(tr!("不认识这个处理器厂商")),
         }
     }
 
@@ -434,11 +434,11 @@ fn ratio_bytes(v: u64) -> Vec<u32> {
 pub fn power_info() -> Result<PowerInfo, String> {
     let (vendor, _, _) = ident();
     if vendor != Vendor::Intel {
-        return Err("功耗墙读取目前只支持 Intel".into());
+        return Err(tr!("功耗墙读取目前只支持 Intel"));
     }
     let m = ring0::module(Mod::IntelMsr)?;
     let rd = |r: u64| m.call1("ioctl_read_msr", &[r]).ok();
-    let units = rd(RAPL_POWER_UNIT).ok_or("读不到功耗单位")?;
+    let units = rd(RAPL_POWER_UNIT).ok_or_else(|| tr!("读不到功耗单位"))?;
     let pu = 1.0 / (1u64 << (units & 0xF)) as f64;
     let tu = 1.0 / (1u64 << (units >> 16 & 0xF)) as f64;
     let mut p = PowerInfo::default();
@@ -534,7 +534,7 @@ pub fn dump() -> String {
             };
             for a in [AMD_TCTL, 0x59954, 0x59958, 0x59B00, 0x59B04, 0x59B08, 0x59B0C] {
                 let Some(_l) = BusLock::take(ring0::LOCK_PCI, 200) else {
-                    r.push_str(&format!("SMN {a:#07X} : PCI 总线正被其他程序占用\n"));
+                    r.push_str(&format!("SMN {a:#07X} : PCI bus busy (lock held by another program)\n"));
                     continue;
                 };
                 match m.call1("ioctl_read_smn", &[a]) {

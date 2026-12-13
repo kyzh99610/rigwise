@@ -123,14 +123,27 @@ fn update_id(u: &IUpdate) -> String {
 }
 
 fn size_of(u: &IUpdate) -> u64 {
-    unsafe {
-        u.MaxDownloadSize()
-            .ok()
-            .and_then(|d| windows::Win32::System::Ole::VarR8FromDec(&d).ok())
-            .map(|f| f.max(0.0) as u64)
-            .unwrap_or(0)
-    }
+    unsafe { u.MaxDownloadSize().ok().map(|d| dec_bytes(&d)).unwrap_or(0) }
 }
+
+fn min_size_of(u: &IUpdate) -> u64 {
+    unsafe { u.MinDownloadSize().ok().map(|d| dec_bytes(&d)).unwrap_or(0) }
+}
+
+fn dec_bytes(d: &windows::Win32::Foundation::DECIMAL) -> u64 {
+    unsafe { windows::Win32::System::Ole::VarR8FromDec(d).ok().map(|f| f.max(0.0) as u64).unwrap_or(0) }
+}
+
+/// The size worth showing for a non-driver update; 0 = Windows decides what to download.
+/// MaxDownloadSize adds up every express / differential payload Windows could pick for any PC:
+/// a monthly cumulative update reports about 90 GB and Defender definitions about 1.6 GB, both with
+/// MinDownloadSize 0 (seen 2026-12-12), while the real download is a fraction of that.
+fn shown_size(max: u64, min: u64) -> u64 {
+    if max > 1 << 30 && (min == 0 || max > min.saturating_mul(4)) { 0 } else { max }
+}
+
+/// Translation key; shown with `i18n::t`.
+const SIZE_ON_DEMAND: &str = tk!("按需下载");
 
 /// Updates that are installed but only take effect after a restart (what Windows Settings shows as
 /// "Pending restart"). Searches the local Windows Update database only, so it is quick.
@@ -206,12 +219,13 @@ pub fn scan() -> Result<(Vec<DriverUpdate>, Vec<WinUpdate>), String> {
                 }
                 let lower = format!("{title} {category}").to_lowercase();
                 big |= lower.contains("feature update") || title.contains("功能更新"); // i18n-ignore: Windows Update title (fallback)
+                let size = shown_size(size, min_size_of(&u));
                 sys.push(WinUpdate {
                     id,
                     title,
                     kb,
                     size,
-                    size_text: fmt_size(size),
+                    size_text: if size > 0 { fmt_size(size) } else { crate::i18n::t(SIZE_ON_DEMAND) },
                     severity: u.MsrcSeverity().map(|b| b.to_string()).unwrap_or_default(),
                     category,
                     optional: u.cast::<IUpdate3>().and_then(|u3| u3.BrowseOnly()).map(|b| b.as_bool()).unwrap_or(false),
@@ -480,3 +494,22 @@ pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
 
 /// Translation key; shown with `i18n::t`.
 pub const NOT_OFFERED: &str = tk!("Windows 更新里已经没有这一项了（可能刚装好、被新版本取代，或这台电脑不适用）");
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn shown_sizes() {
+        use super::shown_size;
+        const GB: u64 = 1 << 30;
+        const MB: u64 = 1 << 20;
+        // seen on a Windows 11 26H2 PC: monthly cumulative update and Defender definitions
+        assert_eq!(shown_size(97_340_000_000, 0), 0);
+        assert_eq!(shown_size(1_700_000_000, 0), 0);
+        // ordinary single-package updates keep their size
+        assert_eq!(shown_size(70 * MB, 0), 70 * MB);
+        assert_eq!(shown_size(900 * MB, 900 * MB), 900 * MB);
+        // a big package with a believable minimum keeps its size; a wide express range does not
+        assert_eq!(shown_size(3 * GB, 2 * GB), 3 * GB);
+        assert_eq!(shown_size(40 * GB, 500 * MB), 0);
+    }
+}

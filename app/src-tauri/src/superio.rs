@@ -19,6 +19,8 @@ enum Kind {
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Fan {
+    /// the chip's channel name ("CPUFAN", "FAN3"): stable, not translated
+    pub id: String,
     pub label: String,
     pub rpm: u32,
 }
@@ -89,6 +91,19 @@ const NUVOTON_FANS: [(&str, u16); 7] = [
 ];
 /// (label, low byte register << 8 | high byte register)
 const ITE_FANS: [(&str, u16); 6] = [("FAN1", 0x0D18), ("FAN2", 0x0E19), ("FAN3", 0x0F1A), ("FAN4", 0x8081), ("FAN5", 0x8283), ("FAN6", 0x4C4D)];
+/// IT8625E / IT8665E keep fan 6 in 0x93/0x94 (LibreHardwareMonitor `FAN_TACHOMETER_REG_ALT`, Linux
+/// it87 `IT87_REG_FAN_8665`). Their 0x4C/0x4D are something else: on a BIOSTAR X870E VALKYRIE
+/// (IT8625E) they read 0x405F, which would be a bogus 40 RPM.
+const ITE_FAN6_ALT: u16 = 0x9394;
+
+/// The tachometer registers of the first `n` fans of an ITE chip.
+fn ite_fans(chip: &str, n: usize) -> Vec<(&'static str, u16)> {
+    let mut v = ITE_FANS[..n].to_vec();
+    if matches!(chip, "IT8625E" | "IT8665E") && n >= 6 {
+        v[5].1 = ITE_FAN6_ALT;
+    }
+    v
+}
 
 /// RPM from an ITE 16-bit tachometer count.
 fn ite_rpm(count: u32) -> u32 {
@@ -98,10 +113,10 @@ fn ite_rpm(count: u32) -> u32 {
 /// Friendly name for a fan input (which header it is wired to depends on the board).
 pub fn fan_label(raw: &str) -> String {
     match raw {
-        "CPUFAN" => "CPU 风扇（CPUFAN）".into(),
-        "SYSFAN" => "机箱风扇（SYSFAN）".into(),
-        r if r.starts_with("AUXFAN") => format!("辅助风扇 {}（{r}）", &r[6..]),
-        r if r.starts_with("FAN") => format!("风扇 {}", &r[3..]),
+        "CPUFAN" => tr!("CPU 风扇（CPUFAN）"),
+        "SYSFAN" => tr!("机箱风扇（SYSFAN）"),
+        r if r.starts_with("AUXFAN") => tr!("辅助风扇 {n}（{r}）", n = &r[6..], r),
+        r if r.starts_with("FAN") => tr!("风扇 {n}", n = &r[3..]),
         r => r.into(),
     }
 }
@@ -180,14 +195,14 @@ fn probe(io: &Io, slot: u64) -> Result<Probe, u32> {
         let r = (|| -> Result<(), String> {
             io.cfg_out(0x07, 0x0B).map_err(|c| ring0::err_text(c))?;
             if io.cfg_in(0x30).unwrap_or(0) & 1 == 0 {
-                return Err("硬件监控单元没有启用".into());
+                return Err(tr!("硬件监控单元没有启用"));
             }
             let base = io.cfg_inw(0x60).unwrap_or(0) & 0xFFF8;
             if base == 0 || base == 0xFFF8 {
-                return Err("硬件监控地址无效".into());
+                return Err(tr!("硬件监控地址无效"));
             }
             if name != "NCT6779D" && io.cfg_in(0x28).unwrap_or(0) & 0x10 != 0 {
-                return Err("主板固件锁住了风扇传感器接口（I/O space lock，华硕等主板常见）。解锁要改写芯片寄存器，这一版只读，所以先不读风扇转速".into());
+                return Err(tr!("主板固件锁住了风扇传感器接口（I/O space lock，华硕等主板常见）。解锁要改写芯片寄存器，这一版只读，所以先不读风扇转速"));
             }
             io.0.call("ioctl_find_bars", &[], 0).map_err(|c| ring0::err_text(c))?;
             p.found = Some((Kind::Nuvoton, name, fans, base));
@@ -198,7 +213,7 @@ fn probe(io: &Io, slot: u64) -> Result<Probe, u32> {
         }
         io.nuvoton_exit(port);
         if let Err(e) = r {
-            p.problem = Some(format!("{name}：{e}"));
+            p.problem = Some(tr!("{name}：{e}", name, e));
         }
         return Ok(p);
     }
@@ -215,11 +230,11 @@ fn probe(io: &Io, slot: u64) -> Result<Probe, u32> {
         let r = (|| -> Result<(), String> {
             io.cfg_out(0x07, 0x04).map_err(|c| ring0::err_text(c))?;
             if io.cfg_in(0x30).unwrap_or(0) & 1 == 0 {
-                return Err("环境控制器没有启用".into());
+                return Err(tr!("环境控制器没有启用"));
             }
             let base = io.cfg_inw(0x60).unwrap_or(0) & 0xFFF8;
             if base == 0 || base == 0xFFF8 {
-                return Err("硬件监控地址无效".into());
+                return Err(tr!("硬件监控地址无效"));
             }
             io.0.call("ioctl_find_bars", &[], 0).map_err(|c| ring0::err_text(c))?;
             p.found = Some((Kind::Ite, name, fans, base));
@@ -229,7 +244,7 @@ fn probe(io: &Io, slot: u64) -> Result<Probe, u32> {
             let _ = io.cfg_out(0x07, v);
         }
         if let Err(e) = r {
-            p.problem = Some(format!("{name}：{e}"));
+            p.problem = Some(tr!("{name}：{e}", name, e));
         }
     }
     io.ite_exit();
@@ -239,11 +254,11 @@ fn probe(io: &Io, slot: u64) -> Result<Probe, u32> {
 impl SuperIo {
     pub fn open() -> Result<SuperIo, String> {
         let m = ring0::module(Mod::LpcIo)?;
-        let _l = BusLock::take(ring0::LOCK_ISA, 2000).ok_or("Super I/O 正被其他程序占用，稍后再试")?;
+        let _l = BusLock::take(ring0::LOCK_ISA, 2000).ok_or_else(|| tr!("Super I/O 正被其他程序占用，稍后再试"))?;
         let io = Io(&m);
         let mut seen = vec![];
         for slot in 0..2 {
-            let p = probe(&io, slot).map_err(|c| format!("读取 Super I/O 失败：{}", ring0::err_text(c)))?;
+            let p = probe(&io, slot).map_err(|c| tr!("读取 Super I/O 失败：{e}", e = ring0::err_text(c)))?;
             if let Some((kind, name, n, base)) = p.found {
                 // the vendor ID in the hardware monitor confirms we talk to the right thing
                 let ok = match kind {
@@ -256,12 +271,12 @@ impl SuperIo {
                     Kind::Ite => io.hwm(kind, base, 0x58).unwrap_or(0) == 0x90,
                 };
                 if !ok {
-                    seen.push(format!("{name}：硬件监控单元没有回应"));
+                    seen.push(tr!("{name}：硬件监控单元没有回应", name));
                     break; // a known chip on this port: leave the second port alone
                 }
                 let fans = match kind {
                     Kind::Nuvoton => NUVOTON_FANS[..n].to_vec(),
-                    Kind::Ite => ITE_FANS[..n].to_vec(),
+                    Kind::Ite => ite_fans(name, n),
                 };
                 drop(_l);
                 return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans });
@@ -271,10 +286,10 @@ impl SuperIo {
                 seen.push(e);
                 break;
             } else if let Some(id) = p.nuvoton_id.or(p.ite_id) {
-                seen.push(format!("不认识的 Super I/O 芯片（ID {id:04X}）"));
+                seen.push(tr!("不认识的 Super I/O 芯片（ID {id}）", id = format!("{id:04X}")));
             }
         }
-        Err(if seen.is_empty() { "没有找到主板的 Super I/O 芯片（有的主板把风扇接在嵌入式控制器上，这种还读不了）".into() } else { seen.join("；") })
+        Err(if seen.is_empty() { tr!("没有找到主板的 Super I/O 芯片（有的主板把风扇接在嵌入式控制器上，这种还读不了）") } else { seen.join(&tr!("；")) })
     }
 
     pub fn fans(&self) -> Vec<Fan> {
@@ -293,7 +308,7 @@ impl SuperIo {
                 },
             };
             if rpm > 0 && rpm < 25000 {
-                out.push(Fan { label: fan_label(label), rpm });
+                out.push(Fan { id: label.to_string(), label: fan_label(label), rpm });
             }
         }
         if self.kind == Kind::Nuvoton {
@@ -322,7 +337,7 @@ pub fn dump() -> String {
                     if let Some((kind, _, _, base)) = p.found {
                         let regs: Vec<u16> = match kind {
                             Kind::Nuvoton => (0x40..0x50u16).chain(0x4C0..0x4D0).chain([0x804F]).collect(),
-                            Kind::Ite => (0x00..0x20u16).chain(0x4C..0x50).chain(0x58..0x5C).chain(0x80..0x84).collect(),
+                            Kind::Ite => (0x00..0x20u16).chain(0x4C..0x50).chain(0x58..0x5C).chain(0x80..0x84).chain(0x93..0x95).collect(),
                         };
                         let line: Vec<String> = regs.iter().map(|g| format!("{g:03X}={}", io.hwm(kind, base, *g).map(|v| format!("{v:02X}")).unwrap_or("--".into()))).collect();
                         if kind == Kind::Nuvoton {
@@ -361,6 +376,14 @@ mod tests {
         assert_eq!(nuvoton_chip(0xB473), None); // NCT6775F: older monitor layout
         assert_eq!(nuvoton_chip(0xD440), None); // NCT6686D: different monitor, not ours
         assert_eq!(ite_chip(0x8689).map(|c| c.1), Some(6));
+        // fan 6 lives elsewhere on IT8625E / IT8665E; other six-fan chips keep 0x4C/0x4D
+        assert_eq!(ite_fans("IT8625E", 6)[5], ("FAN6", 0x9394));
+        assert_eq!(ite_fans("IT8665E", 6)[5].1, 0x9394);
+        assert_eq!(ite_fans("IT8689E", 6)[5].1, 0x4C4D);
+        assert_eq!(ite_fans("IT8628E", 5).len(), 5);
+        assert_eq!(ite_fans("IT8625E", 6)[..5], ITE_FANS[..5]);
+        // the old IT8625E reading: 0x4C/0x4D = 5F/40 → count 0x405F → a bogus 40 RPM
+        assert_eq!(ite_rpm(0x405F), 40);
         assert_eq!(ite_rpm(0xFFFF), 0);
         assert_eq!(ite_rpm(675), 1000);
         assert_eq!(fan_label("AUXFAN2"), "辅助风扇 2（AUXFAN2）");
