@@ -17,6 +17,7 @@ use winreg::RegKey;
 
 use crate::progress::Reporter;
 use crate::settings::Settings;
+use crate::trust::{self, SignerCheck};
 use crate::util::{self, log, sub_dir};
 use crate::verify::{self, ScanState, SigState};
 
@@ -67,6 +68,17 @@ pub struct ItemResult {
     pub reboot: bool,
     pub message: String,
     pub checks: Vec<String>,
+    /// Not installed until the user decides (see trust.rs); the window shows a button for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<ItemAction>,
+}
+
+/// `kind` "signer": the publisher changed, `value` is the installer's SHA-256 to approve.
+/// `kind` "wait": the version is newer than the waiting time, `value` is the version.
+#[derive(Serialize, Clone, Debug)]
+pub struct ItemAction {
+    pub kind: String,
+    pub value: String,
 }
 
 // ------------------------------------------------------------------ installed software (registry)
@@ -363,6 +375,7 @@ pub fn scan(settings: &Settings) -> AppScan {
         }
         u.ignored = settings.ignored_apps.iter().any(|x| x.eq_ignore_ascii_case(&u.id));
     }
+    trust::note_offered(&updates);
     log(&tr!("软件扫描：已安装 {installed} 个，可更新 {n} 个", installed = installed.len(), n = updates.len()));
     AppScan { installed, updates, winget_error }
 }
@@ -816,6 +829,7 @@ pub fn skipped_after_timeout(u: &AppUpdate, rep: &Reporter) -> ItemResult {
         reboot: false,
         message: msg,
         checks: vec![],
+        action: None,
     }
 }
 
@@ -828,6 +842,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
         reboot: false,
         message: String::new(),
         checks: vec![],
+        action: None,
     };
     let item = u.id.as_str();
     let is_winget_src = u.source.eq_ignore_ascii_case("winget");
@@ -838,6 +853,42 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
     let mut direct: Option<InstallerInfo> = None;
     // the manifest's installer switches, also when winget installs it (Visual Studio fix below)
     let mut manifest_switches = String::new();
+    // the installer's publisher, remembered after a successful install (trust.rs)
+    let mut signed_by: Option<String> = None;
+    let known_version = !u.available.is_empty() && !u.available.eq_ignore_ascii_case("unknown");
+    if is_winget_src && known_version && s.min_release_age_days > 0 {
+        // waiting time for new versions (trust.rs)
+        if trust::new_version_approved(&u.id, &u.available) {
+            res.checks.push(tr!("⚠ 没等满设置的天数，你已确认现在就装"));
+        } else {
+            rep.send(item, "search", &tr!("正在查这个版本发布多久了…"));
+            let (hours, from_catalog) = trust::release_age_hours(&u.id, &u.available);
+            let days = s.min_release_age_days;
+            if let Some(left) = trust::days_left(hours, days) {
+                res.message = if hours < 48 {
+                    tr!("先不装：这个版本才发布 {hours} 小时，按设置要满 {days} 天（还差约 {left} 天）", hours, days, left)
+                } else {
+                    tr!("先不装：这个版本才发布 {age} 天，按设置要满 {days} 天（还差约 {left} 天）", age = hours / 24, days, left)
+                };
+                res.checks.push(if from_catalog {
+                    tr!("ℹ 发布时间按它进入微软 winget 官方清单的时间算")
+                } else {
+                    tr!("ℹ 查不到它进入官方清单的时间，按这台电脑第一次发现它的时间算")
+                });
+                res.checks.push(tr!("ℹ 官方网站被黑、安装包被人下毒的事，一般几小时到几天内就会被发现并撤下。等几天再装，能避开这段最危险的时间。不想等可以点“现在就装”"));
+                res.action = Some(ItemAction { kind: "wait".into(), value: u.available.clone() });
+                log(&tr!("{id}：{message}", id = u.id, message = res.message));
+                rep.send(item, "hold", &res.message);
+                let _ = fs::remove_dir_all(&work);
+                return res;
+            }
+            res.checks.push(if from_catalog {
+                tr!("✔ 这个版本进入微软 winget 官方清单已经 {days} 天", days = hours / 24)
+            } else {
+                tr!("✔ 这台电脑 {days} 天前就发现了这个版本", days = hours / 24)
+            });
+        }
+    }
     if is_winget_src {
         rep.send(item, "download", &tr!("正在从官方地址下载安装包…"));
         let dir = work.to_string_lossy().to_string();
@@ -897,9 +948,10 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
             }
         };
         // (a) SHA-256 against the official manifest
-        match verify::sha256_file(&inst.file) {
+        let hash = match verify::sha256_file(&inst.file) {
             Ok(h) if !inst.sha256.is_empty() && h == inst.sha256 => {
                 res.checks.push(tr!("✔ SHA-256 与官方清单一致（{hash}…）", hash = &h[..12]));
+                h
             }
             Ok(h) => {
                 res.message = tr!("安装包哈希和官方清单不一致（{hash}），已拒绝安装", hash = &h[..12.min(h.len())]);
@@ -913,7 +965,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
                 let _ = fs::remove_dir_all(&work);
                 return res;
             }
-        }
+        };
         // (b) digital signature
         let sig = verify::authenticode(&inst.file);
         match sig.state {
@@ -941,6 +993,36 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
                 res.checks.push(tr!("⚠ 数字签名没法确认有效（签名者 {signer}：{detail}），但哈希与官方清单一致", signer = sig.signer, detail = sig.detail))
             }
             SigState::Unknown => res.checks.push(tr!("⚠ 这种文件没法检查数字签名")),
+        }
+        // (b2) the same publisher as the installed program or the last update (trust.rs)
+        if inst.itype.eq_ignore_ascii_case("zip") {
+            res.checks.push(tr!("ℹ 压缩包没法比对签名者"));
+        } else {
+            match trust::compare(&trust::expected_signers(&u.id, arp), &sig.state, &sig.signer) {
+                SignerCheck::Same(_) => res.checks.push(tr!("✔ 和已装的版本是同一个签名者")),
+                SignerCheck::NoReference => res.checks.push(tr!("ℹ 已装的版本没有数字签名（或找不到它的文件），没法比对签名者")),
+                SignerCheck::Changed { expected, actual } => {
+                    let old = expected.join(" / ");
+                    if trust::signer_approved(&u.id, &hash) {
+                        res.checks.push(tr!("⚠ 签名者和以前不同（以前是“{old}”），你已确认可以安装这个安装包", old));
+                    } else {
+                        res.message = if actual.is_empty() {
+                            tr!("已拒绝安装：已装的版本有“{old}”的数字签名，新安装包却没有有效签名。官方网站被黑、安装包被下毒时常见这种情况", old)
+                        } else {
+                            tr!("已拒绝安装：签名者变了，已装的版本是“{old}”，新安装包是“{new}”。官方网站被黑、安装包被下毒时常见这种情况", old, new = actual)
+                        };
+                        res.checks.push(tr!("ℹ 也可能只是软件公司改了名字或换了证书。如果你在它的官方网站上确认过，可以点“仍然安装”（只对这一个安装包有效）"));
+                        res.action = Some(ItemAction { kind: "signer".into(), value: hash.clone() });
+                        log(&tr!("{id}：{message}", id = u.id, message = res.message));
+                        rep.send(item, "error", &res.message);
+                        let _ = fs::remove_dir_all(&work);
+                        return res;
+                    }
+                }
+            }
+            if sig.state == SigState::Valid {
+                signed_by = Some(sig.signer.clone());
+            }
         }
         // (c) Defender
         if s.defender_scan {
@@ -1073,6 +1155,9 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
         res.checks.push(tr!("ℹ 安装包保留在 {dir}", dir = work.display()));
     }
     res.ok = true;
+    if let Some(signer) = &signed_by {
+        trust::remember_publisher(&u.id, signer, &u.available);
+    }
     res.message = if res.verified {
         tr!("已更新到 {v}", v = u.available)
     } else if !unconfirmed.is_empty() {

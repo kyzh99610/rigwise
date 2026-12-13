@@ -375,6 +375,7 @@ pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
         reboot: false,
         message: msg.into(),
         checks: vec![],
+        action: None,
     };
     let fail_all = |e: &str, results: &mut Vec<ItemResult>| {
         for id in ids {

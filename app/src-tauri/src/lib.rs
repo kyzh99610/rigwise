@@ -15,6 +15,7 @@ mod settings;
 mod system;
 mod util;
 mod verify;
+mod trust;
 mod repair;
 mod wu;
 mod wuerr;
@@ -200,6 +201,18 @@ async fn scan_apps(state: State<'_, AppState>) -> Result<apps::AppScan, String> 
         r
     })
     .await
+}
+
+/// The user's decision on an update that was held back (trust.rs): "signer" approves one installer
+/// by SHA-256 although its publisher changed, "wait" installs a version before the waiting time is over.
+#[tauri::command]
+fn approve_install(kind: String, id: String, value: String) -> Result<(), String> {
+    trust::approve(&kind, &id, &value)?;
+    util::log(&match kind.as_str() {
+        "signer" => tr!("用户确认：{id} 的签名者变了也安装这个安装包（SHA-256 {value}）", id, value),
+        _ => tr!("用户确认：{id} {value} 不等了，现在就装", id, value),
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -985,6 +998,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
+            approve_install,
             get_system_info,
             reboot_pending,
             reboot_now,

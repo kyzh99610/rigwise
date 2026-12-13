@@ -58,6 +58,10 @@ try {
         }
     };
     let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap_or_default();
+    sig_from_json(&v)
+}
+
+fn sig_from_json(v: &serde_json::Value) -> SigInfo {
     let status = v["status"].as_str().unwrap_or("").to_string();
     let subject = v["subject"].as_str().unwrap_or("").to_string();
     let signer = cert_cn(&subject);
@@ -69,6 +73,30 @@ try {
         _ => SigState::Bad, // HashMismatch, NotTrusted, Incompatible
     };
     SigInfo { state, signer, detail: if msg.is_empty() { status } else { msg } }
+}
+
+/// `authenticode` for several files in one PowerShell run (same order; empty if PowerShell fails).
+pub fn authenticode_many(paths: &[PathBuf]) -> Vec<SigInfo> {
+    let script = r#"
+$out = @()
+foreach ($p in ($env:KU_ARG0 -split "`n")) {
+  if (-not $p) { continue }
+  try {
+    $s = Get-AuthenticodeSignature -LiteralPath $p -ErrorAction Stop
+    $subj = ''
+    if ($s.SignerCertificate) { $subj = $s.SignerCertificate.Subject }
+    $out += [pscustomobject]@{ status = $s.Status.ToString(); subject = $subj; msg = $s.StatusMessage }
+  } catch { $out += [pscustomobject]@{ status = 'Error'; subject = ''; msg = $_.Exception.Message } }
+}
+ConvertTo-Json -InputObject @($out) -Compress
+"#;
+    if paths.is_empty() {
+        return vec![];
+    }
+    let joined = paths.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>().join("\n");
+    let Ok(o) = util::powershell(script, &[&joined], Duration::from_secs(180)) else { return vec![] };
+    let v: serde_json::Value = serde_json::from_str(o.stdout.trim()).unwrap_or_default();
+    v.as_array().map(|a| a.iter().map(sig_from_json).collect()).unwrap_or_default()
 }
 
 /// "CN=NVIDIA Corporation, O=..." -> "NVIDIA Corporation"
@@ -164,5 +192,16 @@ mod tests {
         let s = super::authenticode(std::path::Path::new(r"C:\Windows\explorer.exe"));
         println!("signer={} detail={}", s.signer, s.detail);
         assert!(s.state == super::SigState::Valid);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_signature_many() {
+        let v = super::authenticode_many(&[r"C:\Windows\explorer.exe".into(), r"C:\Windows\notepad.exe".into()]);
+        for s in &v {
+            println!("{:?} {} {}", s.state, s.signer, s.detail);
+        }
+        assert_eq!(v.len(), 2);
+        assert!(v.iter().all(|s| s.state == super::SigState::Valid));
     }
 }
