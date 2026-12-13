@@ -8,7 +8,9 @@ use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthChar;
 use winreg::enums::*;
 use winreg::RegKey;
@@ -671,6 +673,128 @@ fn remove_winget_temp(id: &str) {
     }
 }
 
+// ------------------------------------------------------------------ installers that hand off or restart
+
+/// Visual Studio installers (bootstrappers such as vs_BuildTools.exe). With only `--quiet` the
+/// bootstrapper starts the real installer and exits at once, and that installer restarts Windows
+/// by itself when a file is in use. Seen 2026-12-12: winget's VS Build Tools update was reported
+/// done after 4 s and the PC rebooted two minutes later. `--wait` keeps the bootstrapper until the
+/// install is finished; `--norestart` turns the restart into exit code 3010.
+fn is_vs_installer(id: &str) -> bool {
+    let id = id.to_ascii_lowercase();
+    id.starts_with("microsoft.visualstudio.") && ["buildtools", "community", "professional", "enterprise"].iter().any(|e| id.contains(e))
+}
+
+/// `--wait --norestart`, minus what the manifest's own switches already pass.
+fn vs_args(already: &str) -> String {
+    let have: Vec<String> = already.split_whitespace().map(|a| a.to_ascii_lowercase()).collect();
+    ["--wait", "--norestart"].iter().filter(|a| !have.iter().any(|h| h == *a)).copied().collect::<Vec<_>>().join(" ")
+}
+
+/// An installer process, as opposed to the program an installer starts when it is done.
+fn installer_like(name: &str, path: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    let p = path.to_ascii_lowercase();
+    // msiexec, Inno Setup's is-XXXXX.tmp, Visual Studio's vs_*.exe
+    if n == "msiexec.exe" || n.ends_with(".tmp") || n.starts_with("vs_") {
+        return true;
+    }
+    if p.is_empty() {
+        return ["setup", "install", "unins"].iter().any(|k| n.contains(k));
+    }
+    [r"\temp\", r"\package cache\", r"\rigwise\downloads\", r"\microsoft visual studio\installer\"].iter().any(|k| p.contains(k))
+}
+
+/// Add to `tree` (pid → creation time) every process started after `t0` by a process already in
+/// it. Repeats until nothing new turns up, because a child can come before its parent in the list.
+/// The creation-time check keeps a reused pid from pulling in an unrelated process.
+fn grow_tree(tree: &mut HashMap<u32, u64>, procs: &[(u32, u32, u64)], t0: u64) {
+    loop {
+        let mut added = false;
+        for &(pid, parent, created) in procs {
+            if created < t0 || tree.get(&pid) == Some(&created) {
+                continue;
+            }
+            if tree.get(&parent).is_some_and(|&pc| pc <= created) {
+                tree.insert(pid, created);
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+}
+
+fn filetime_now() -> u64 {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
+    (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64
+}
+
+/// Follows every process an install starts. "The installer exited" is not "the install is done":
+/// some installers hand off to another process and exit.
+struct InstallWatch {
+    stop: Arc<AtomicBool>,
+    running: Arc<Mutex<Vec<String>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl InstallWatch {
+    fn start() -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let running = Arc::new(Mutex::new(Vec::new()));
+        let (st, run) = (stop.clone(), running.clone());
+        let t0 = filetime_now().saturating_sub(10_000_000); // 1 s of slack
+        let thread = std::thread::spawn(move || {
+            let me = std::process::id();
+            let mut tree = HashMap::from([(me, 0u64)]);
+            let mut tracker = crate::procs::Tracker::new();
+            while !st.load(Ordering::Relaxed) {
+                let ps = tracker.sample();
+                let ids: Vec<(u32, u32, u64)> = ps.iter().map(|p| (p.pid, p.parent, p.created)).collect();
+                grow_tree(&mut tree, &ids, t0);
+                let live: Vec<String> = ps
+                    .iter()
+                    .filter(|p| p.pid != me && tree.get(&p.pid) == Some(&p.created) && installer_like(&p.name, &p.path))
+                    .map(|p| p.name.clone())
+                    .collect();
+                if let Ok(mut r) = run.lock() {
+                    *r = live;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        });
+        InstallWatch { stop, running, thread: Some(thread) }
+    }
+
+    /// Wait until no installer process started by this install is left, at most until `deadline`.
+    /// Returns the names still running when time ran out (empty = all done).
+    fn wait(&self, deadline: Instant, mut on_wait: impl FnMut(&[String])) -> Vec<String> {
+        std::thread::sleep(Duration::from_millis(1000)); // a few fresh samples after the installer exited
+        let mut told = false;
+        loop {
+            let live = self.running.lock().map(|r| r.clone()).unwrap_or_default();
+            if live.is_empty() || Instant::now() >= deadline {
+                return live;
+            }
+            if !told {
+                on_wait(&live);
+                told = true;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+}
+
+impl Drop for InstallWatch {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 /// Update one package. Every step is reported to the window and the log.
 /// The bool is true when the rest of the batch must not run: the installer timed out and may
 /// still be running, so the next one would only fail with "another installation is running" (1618).
@@ -712,6 +836,8 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
 
     // 1+2. download and check (winget source only; Microsoft Store apps are checked by the Store)
     let mut direct: Option<InstallerInfo> = None;
+    // the manifest's installer switches, also when winget installs it (Visual Studio fix below)
+    let mut manifest_switches = String::new();
     if is_winget_src {
         rep.send(item, "download", &tr!("正在从官方地址下载安装包…"));
         let dir = work.to_string_lossy().to_string();
@@ -831,6 +957,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
                 ScanState::Unavailable => res.checks.push(format!("⚠ {}", scan.detail)),
             }
         }
+        manifest_switches = format!("{} {}", inst.silent, inst.custom);
         match direct_install_ok(&inst, arp) {
             Ok(()) => direct = Some(inst),
             Err(why) => {
@@ -841,8 +968,16 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
     }
 
     // 3. install
+    if is_vs_installer(&u.id) {
+        if let Some(i) = direct.as_mut() {
+            i.custom = format!("{} {}", i.custom, vs_args(&manifest_switches)).trim().to_string();
+        }
+        res.checks.push(tr!("ℹ Visual Studio 安装程序：已要求它装完再返回，并且不自己重启电脑"));
+    }
     rep.send(item, "install", &tr!("正在安装（静默，不会弹窗）…"));
-    let run = if let Some(inst) = &direct {
+    let started = Instant::now();
+    let watch = InstallWatch::start();
+    let mut run = if let Some(inst) = &direct {
         run_installer(inst, &work)
     } else {
         let mut args: Vec<String> = ["upgrade", "--id", &u.id, "-e", "--source", &u.source, "--silent", "--accept-package-agreements"]
@@ -855,6 +990,11 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
         }
         if u.installed.eq_ignore_ascii_case("unknown") {
             args.push("--include-unknown".into());
+        }
+        let extra = vs_args(&manifest_switches);
+        if is_vs_installer(&u.id) && !extra.is_empty() {
+            args.push("--custom".into());
+            args.push(extra);
         }
         let refs: Vec<&str> = args.iter().map(|x| x.as_str()).collect();
         match winget(&refs, INSTALL_TIMEOUT) {
@@ -871,6 +1011,18 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
             Err(e) => InstallRun::done(false, false, e),
         }
     };
+    // the installer exited: wait for any installer it handed off to
+    if run.ok {
+        let left = watch.wait(started + INSTALL_TIMEOUT, |names| {
+            let m = tr!("安装程序还在后台运行（{names}），等它装完…", names = names.join(&tr!("、")));
+            log(&tr!("{id}：{message}", id = u.id, message = m));
+            rep.send(item, "install", &m);
+        });
+        if !left.is_empty() {
+            run = InstallRun::timeout();
+        }
+    }
+    drop(watch);
     if run.timed_out {
         // Leave the files alone: the installer may still be using them.
         *stop_batch = true;
@@ -893,6 +1045,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
 
     // 4. confirm the new version
     rep.send(item, "check", &tr!("正在确认新版本是否装好…"));
+    let mut unconfirmed = String::new();
     match version_now(&u.id, &u.source) {
         Some((v, avail)) => {
             if v == u.available || (avail.is_empty() && v != u.installed && !v.eq_ignore_ascii_case("unknown")) {
@@ -901,10 +1054,14 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
             } else if reboot {
                 res.checks.push(tr!("ℹ 现在显示版本 {v}，重启后才会生效", v));
             } else {
-                res.checks.push(tr!("⚠ 安装程序报告成功，但现在显示的版本还是 {v}（可能软件正在运行，重启后再看）", v));
+                unconfirmed = tr!("安装程序已结束，但现在显示的版本还是 {v}，没能确认已更新（可能软件正在运行，关掉它或重启后再看）", v);
+                res.checks.push(format!("⚠ {unconfirmed}"));
             }
         }
-        None => res.checks.push(tr!("⚠ 没能读到安装后的版本号")),
+        None => {
+            unconfirmed = tr!("安装程序已结束，但没能读到新的版本号，没法确认已更新");
+            res.checks.push(format!("⚠ {unconfirmed}"));
+        }
     }
 
     // 5. delete the installer
@@ -916,7 +1073,13 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
         res.checks.push(tr!("ℹ 安装包保留在 {dir}", dir = work.display()));
     }
     res.ok = true;
-    res.message = if res.verified { tr!("已更新到 {v}", v = u.available) } else { msg };
+    res.message = if res.verified {
+        tr!("已更新到 {v}", v = u.available)
+    } else if !unconfirmed.is_empty() {
+        unconfirmed
+    } else {
+        msg
+    };
     if reboot {
         crate::system::mark_reboot_needed(&tr!("{name} 更新", name = u.name));
     }
@@ -927,6 +1090,70 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vs_installers_and_handoff() {
+        assert!(is_vs_installer("Microsoft.VisualStudio.BuildTools"));
+        assert!(is_vs_installer("Microsoft.VisualStudio.2022.Community"));
+        assert!(!is_vs_installer("Microsoft.VisualStudioCode"));
+        assert!(!is_vs_installer("Microsoft.VisualStudio.Locator"));
+        assert_eq!(vs_args("--quiet"), "--wait --norestart");
+        assert_eq!(vs_args("--quiet --wait --locale en-US"), "--norestart");
+        assert_eq!(vs_args("--quiet --wait --norestart"), "");
+        // the real installer the VS bootstrapper hands off to, and other installers
+        assert!(installer_like("setup.exe", r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\setup.exe"));
+        assert!(installer_like("vs_BuildTools.exe", r"C:\Users\a\AppData\Local\Temp\WinGet\x\vs_BuildTools.exe"));
+        assert!(installer_like("is-3QK2.tmp", r"C:\Users\a\AppData\Local\Temp\is-AB\is-3QK2.tmp"));
+        assert!(installer_like("msiexec.exe", r"C:\Windows\System32\msiexec.exe"));
+        // programs an installer starts when it is done are not waited for
+        assert!(!installer_like("ollama app.exe", r"C:\Users\a\AppData\Local\Programs\Ollama\ollama app.exe"));
+        assert!(!installer_like("Windows11InstallationAssistant.exe", r"C:\Program Files (x86)\WindowsInstallationAssistant\Windows11InstallationAssistant.exe"));
+        assert!(!installer_like("conhost.exe", r"C:\Windows\System32\conhost.exe"));
+    }
+
+    /// An "installer" that starts another one and exits at once (like the Visual Studio bootstrapper).
+    #[test]
+    #[ignore]
+    fn live_install_watch() {
+        let dir = std::env::temp_dir().join("rigwise-watch-test");
+        let _ = fs::create_dir_all(&dir);
+        let fake = dir.join("fake_setup.exe");
+        fs::copy(r"C:\Windows\System32\PING.EXE", &fake).unwrap();
+        let w = InstallWatch::start();
+        std::thread::sleep(Duration::from_millis(500));
+        let t = Instant::now();
+        let st = Command::new("cmd.exe")
+            .raw_arg(format!("/c start \"\" /b \"{}\" -n 6 127.0.0.1 >nul", fake.display()))
+            .creation_flags(0x0800_0000)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        println!("cmd exited after {:?}", t.elapsed());
+        let left = w.wait(Instant::now() + Duration::from_secs(30), |n| println!("waiting for {n:?}"));
+        println!("done waiting after {:?}", t.elapsed());
+        drop(w);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(left.is_empty());
+        assert!(t.elapsed() >= Duration::from_secs(4));
+    }
+
+    #[test]
+    fn install_process_tree() {
+        // me (10) -> winget (20) -> vs_BuildTools (30, already gone) -> setup (40); 50 is unrelated,
+        // 60 reuses an old pid of the tree but started before it
+        let mut tree = HashMap::from([(10u32, 0u64)]);
+        grow_tree(&mut tree, &[(20, 10, 100), (30, 20, 110)], 90);
+        grow_tree(&mut tree, &[(40, 30, 120), (50, 7, 130), (20, 10, 100)], 90);
+        assert!(tree.contains_key(&40));
+        assert!(!tree.contains_key(&50));
+        let mut t2 = HashMap::from([(10u32, 0u64), (30u32, 110u64)]);
+        grow_tree(&mut t2, &[(60, 30, 105)], 90); // started before its "parent": a reused pid
+        assert!(!t2.contains_key(&60));
+        // child listed before its parent
+        let mut t3 = HashMap::from([(10u32, 0u64)]);
+        grow_tree(&mut t3, &[(40, 30, 120), (30, 20, 110), (20, 10, 100)], 90);
+        assert_eq!(t3.len(), 4);
+    }
 
     #[test]
     fn parses_upgrade_table() {

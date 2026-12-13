@@ -154,3 +154,15 @@ pub fn sha1_file(p: &Path) -> Result<String, String> {
     }
     Ok(hex::encode(h.finalize()))
 }
+
+#[cfg(test)]
+mod tests {
+    /// Run it from PowerShell 7 too: pwsh's PSModulePath must not reach Windows PowerShell.
+    #[test]
+    #[ignore]
+    fn live_signature() {
+        let s = super::authenticode(std::path::Path::new(r"C:\Windows\explorer.exe"));
+        println!("signer={} detail={}", s.signer, s.detail);
+        assert!(s.state == super::SigState::Valid);
+    }
+}

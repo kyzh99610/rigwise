@@ -345,6 +345,12 @@ pub fn powershell(script: &str, args: &[&str], timeout: Duration) -> Result<CmdO
     );
     let mut cmd = Command::new("powershell.exe");
     cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &full]);
+    // Started from PowerShell 7 (a terminal, a script, `tauri dev`), we inherit pwsh's PSModulePath;
+    // Windows PowerShell then tries pwsh's own modules and fails ("Get-AuthenticodeSignature ...
+    // the module could not be loaded"), which quietly turned every signature check into "can't
+    // check" and blocked the Update Catalog install (seen 2026-12-12). Without the variable,
+    // Windows PowerShell uses its default module path.
+    cmd.env_remove("PSModulePath");
     for (i, a) in args.iter().enumerate() {
         cmd.env(format!("KU_ARG{i}"), a);
     }
