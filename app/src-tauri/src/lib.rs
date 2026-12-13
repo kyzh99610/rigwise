@@ -1012,11 +1012,18 @@ fn windows_memory_diagnostic() -> Result<(), String> {
 /// console window of its own; close that one. A console shared with a terminal is kept.
 #[cfg(debug_assertions)]
 fn drop_own_console() {
-    use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList, SetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
     let mut ids = [0u32; 2];
     // 1 = no other process (no terminal) is attached: the console was made just for us
     if unsafe { GetConsoleProcessList(&mut ids) } == 1 {
         let _ = unsafe { FreeConsole() };
+        // The standard handles still point at the freed console. Children started with inherited
+        // stdio (Explorer for folders, settings pages, vendor tools) would then fail with
+        // ERROR_NOT_SUPPORTED (os error 50); empty handles are what a release (GUI) build has.
+        for h in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            let _ = unsafe { SetStdHandle(h, HANDLE::default()) };
+        }
     }
 }
 
@@ -1042,6 +1049,24 @@ pub fn run() {
         let _ = std::fs::create_dir_all(&dir);
         // SAFETY: still single-threaded here, before Tauri or any worker thread starts.
         unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &dir) };
+    }
+    // Development builds only: `--debug-port=<n>` (passed on by an admin relaunch, see
+    // system::relaunch_as_admin) or RIGWISE_DEBUG_PORT opens a local WebView2 debugging port, so a test tool can drive
+    // the elevated window, which Windows keeps out of reach of normal programs. While it is open
+    // any local program can control this window, so it is for supervised test runs only.
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
+    #[cfg(debug_assertions)]
+    if let Some(port) = std::env::args()
+        .find_map(|a| a.strip_prefix("--debug-port=").and_then(|p| p.parse::<u16>().ok()))
+        .or_else(|| std::env::var("RIGWISE_DEBUG_PORT").ok().and_then(|p| p.parse::<u16>().ok()))
+    {
+        util::log(&format!("development build: WebView2 debugging port {port} is open"));
+        // These replace the webview's default arguments, so repeat them (wry's defaults).
+        for w in context.config_mut().app.windows.iter_mut() {
+            w.additional_browser_args =
+                Some(format!("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port={port}"));
+        }
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -1132,7 +1157,7 @@ pub fn run() {
                 }
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
@@ -1158,6 +1183,29 @@ mod code_tests {
 #[cfg(test)]
 mod live {
     use super::*;
+
+    /// A debug build started on its own console (the admin relaunch) frees it at start; starting
+    /// child processes must still work afterwards. Opens and closes one console window.
+    /// Writes the outcome to the file in RIGWISE_TEST_OUT (the test's own stdout is gone by then).
+    #[test]
+    #[ignore]
+    fn live_spawn_after_console_drop() {
+        use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+        let mut ids = [0u32; 4];
+        let alone = unsafe { GetConsoleProcessList(&mut ids) };
+        if std::env::var("RIGWISE_OLD_DROP").is_ok() {
+            let _ = unsafe { FreeConsole() };
+        } else {
+            drop_own_console();
+        }
+        let gui = std::process::Command::new("rundll32.exe").env_remove("WEBVIEW2_USER_DATA_FOLDER").spawn().map(|mut c| c.wait().map(|s| s.code()));
+        let con = std::process::Command::new("cmd.exe").args(["/c", "exit", "0"]).status().map(|s| s.success());
+        let out = format!("processes on console at start: {alone}\nGUI child: {gui:?}\nconsole child: {con:?}\n");
+        if let Ok(p) = std::env::var("RIGWISE_TEST_OUT") {
+            let _ = std::fs::write(p, &out);
+        }
+        assert!(gui.is_ok() && con.is_ok(), "{out}");
+    }
 
     /// Run from an elevated prompt: secured download folder, turbo limits, per-core multipliers and a
     /// fresh low-level diagnostics file (SPD with per-DIMM bus locking, Super I/O with CR07 restore).

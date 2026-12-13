@@ -122,6 +122,13 @@ mod tests {
         assert!(!is_tool(AMD_SOFTWARE, "AMD Ryzen Master"));
     }
 
+    /// Opens Intel's tool (what the 打开 button does).
+    #[test]
+    #[ignore]
+    fn live_open_dsa() {
+        println!("{:?}", open(INTEL_DSA));
+    }
+
     /// Read-only: what this PC has.
     #[test]
     #[ignore]

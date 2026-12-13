@@ -371,6 +371,11 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
                 let _ = util::powershell("Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue", &[], Duration::from_secs(300));
                 let after = measure(t, Duration::ZERO).0;
                 r.freed = before.saturating_sub(after);
+                if after > 0 {
+                    // Windows keeps downloads that are still in progress or paused (Windows Update,
+                    // Microsoft Store) and files pinned for sharing.
+                    r.message = tr!("剩下的 {size} 是 Windows 还在用的文件（例如 Windows 更新或微软商店暂停中、还没下完的下载），Windows 不让删，删了也会重新下载", size = util::fmt_size(after));
+                }
             } else {
                 if t.id == "wu_cache" {
                     stop_services(&["wuauserv", "bits", "dosvc"]);

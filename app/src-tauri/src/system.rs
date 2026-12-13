@@ -354,11 +354,19 @@ pub fn relaunch_as_admin() -> Result<Option<isize>, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let verb = HSTRING::from("runas");
     let file = HSTRING::from(exe.as_os_str());
+    // Development builds: RIGWISE_ADMIN_DEBUG_PORT asks for a debugging port in the admin window
+    // (lib.rs). The environment doesn't cross the elevation, so it goes on the command line.
+    let params = match std::env::var("RIGWISE_ADMIN_DEBUG_PORT").ok().and_then(|p| p.parse::<u16>().ok()) {
+        Some(p) if cfg!(debug_assertions) => format!("--debug-port={p}"),
+        _ => String::new(),
+    };
+    let params = HSTRING::from(params);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS,
         lpVerb: PCWSTR(verb.as_ptr()),
         lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(params.as_ptr()),
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };

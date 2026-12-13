@@ -1423,6 +1423,8 @@ function pageJunk() {
     const freed = S.junkResults.reduce((a, b) => a + b.freed, 0);
     const list = S.junkResults.map((r) => `${r.name} ${r.freed_text}`).join(t("，"));
     h += `<div class="note ok">${esc(t("✔ 上次清理释放了 {size}：{list}", { size: fmtSize(freed), list }))}</div>`;
+    // what an item couldn't remove, and why
+    for (const r of S.junkResults.filter((x) => x.message)) h += `<div class="note info">${esc(r.name)}：${esc(r.message)}</div>`;
   }
   if (!S.junk) return h + (S.junkLoading ? loadingBlock(t("正在统计可以清理的文件…")) : "");
   const sel = S.junk.filter((j) => S.junkSel.has(j.id) && j.available);

@@ -361,12 +361,26 @@ fn match_arp(u: &AppUpdate, apps: &[InstalledApp]) -> Option<usize> {
     if by_ver.len() == 1 { Some(by_ver[0]) } else { None }
 }
 
+/// Installed through Steam (its uninstall entry is "Steam App <id>"): Steam updates it.
+fn steam_managed(a: &InstalledApp) -> bool {
+    a.key_name.to_lowercase().starts_with("steam app ")
+}
+
 pub fn scan(settings: &Settings) -> AppScan {
     let mut installed = installed_apps();
     let (mut updates, winget_error) = match winget_updates(settings.include_unknown) {
         Ok(u) => (u, String::new()),
         Err(e) => (vec![], e),
     };
+    // winget matches Steam games and apps to its own standalone package by name; installing
+    // that fails ("No applicable installer found") and isn't what the user has anyway
+    updates.retain(|u| {
+        let steam = match_arp(u, &installed).is_some_and(|i| steam_managed(&installed[i]));
+        if steam {
+            log(&tr!("{name} 是通过 Steam 安装的，由 Steam 负责更新，不列在这里", name = u.name));
+        }
+        !steam
+    });
     for u in updates.iter_mut() {
         if let Some(i) = match_arp(u, &installed) {
             installed[i].update_id = Some(u.id.clone());
@@ -1298,6 +1312,25 @@ fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Report
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steam_apps_are_left_to_steam() {
+        let mk = |key: &str| InstalledApp {
+            name: "VRoid Studio".into(),
+            version: String::new(),
+            publisher: "pixiv Inc.".into(),
+            location: String::new(),
+            install_date: String::new(),
+            size: 0,
+            scope: "machine".into(),
+            x86: false,
+            key_name: key.into(),
+            update_id: None,
+        };
+        assert!(steam_managed(&mk("Steam App 1486350")));
+        assert!(!steam_managed(&mk("VRoid Studio_is1")));
+        assert!(!steam_managed(&mk("{5C0E4A7D-1F2B-4C1A-9E77-0A1B2C3D4E5F}")));
+    }
 
     #[test]
     fn vs_installers_and_handoff() {
