@@ -1,5 +1,7 @@
 //! RigWise — software updater, driver updater, junk cleaner and registry cleaner for Windows.
 
+#[macro_use]
+mod i18n;
 mod tray;
 mod apps;
 mod cleanup;
@@ -11,6 +13,8 @@ mod settings;
 mod system;
 mod util;
 mod verify;
+mod trust;
+mod updater;
 mod repair;
 mod wu;
 mod wuerr;
@@ -56,19 +60,20 @@ impl Drop for BusyGuard {
     }
 }
 
-fn begin(state: &AppState, what: &str) -> Result<BusyGuard, String> {
-    let mut b = state.busy.lock().map_err(|_| "内部错误".to_string())?;
+/// `what` names the job for "正在{cur}，请等它完成再操作" (already translated).
+fn begin(state: &AppState, what: String) -> Result<BusyGuard, String> {
+    let mut b = state.busy.lock().map_err(|_| tr!("内部错误"))?;
     if let Some(cur) = b.as_ref() {
-        return Err(format!("正在{cur}，请等它完成再操作"));
+        return Err(tr!("正在{cur}，请等它完成再操作", cur));
     }
-    *b = Some(what.to_string());
+    *b = Some(what);
     Ok(BusyGuard(state.busy.clone()))
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(f)
         .await
-        .map_err(|e| format!("内部错误：{e}"))
+        .map_err(|e| tr!("内部错误：{e}", e))
 }
 
 fn need_admin() -> Result<(), String> {
@@ -107,6 +112,30 @@ fn relaunch_admin(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+// ------------------------------------------------------------------ RigWise's own updates
+
+#[tauri::command]
+fn update_status() -> updater::Status {
+    updater::status()
+}
+
+#[tauri::command]
+async fn update_check(app: AppHandle) -> Result<updater::Status, String> {
+    blocking(move || {
+        updater::check(Some(&app));
+        updater::status()
+    })
+    .await
+}
+
+#[tauri::command]
+async fn update_install(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(cur) = state.busy.lock().ok().and_then(|b| b.clone()) {
+        return Err(tr!("正在{cur}，请等它完成再操作", cur));
+    }
+    blocking(move || updater::install(&app)).await?
+}
+
 #[tauri::command]
 async fn enable_system_restore() -> Result<(), String> {
     need_admin()?;
@@ -130,6 +159,29 @@ fn save_settings(settings: settings::Settings) -> Result<(), String> {
     let on = settings.ring0;
     settings::save(&settings)?;
     ring0::set_enabled(on);
+    i18n::apply(&settings.language);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_language_info() -> i18n::LangInfo {
+    i18n::info()
+}
+
+#[tauri::command]
+fn get_translations() -> std::collections::HashMap<String, String> {
+    i18n::translations()
+}
+
+/// Save the display language ("system" or a code) and switch to it; the window reloads itself after.
+#[tauri::command]
+fn set_language(app: tauri::AppHandle, language: String) -> Result<(), String> {
+    let mut s = settings::load();
+    s.language = if language == "system" { language } else { i18n::supported(&language).ok_or("unknown language")?.to_string() };
+    settings::save(&s)?;
+    i18n::apply(&s.language);
+    tray::refresh(&app);
+    util::log(&format!("language: {} -> {}", s.language, i18n::current()));
     Ok(())
 }
 
@@ -170,17 +222,29 @@ async fn scan_apps(state: State<'_, AppState>) -> Result<apps::AppScan, String> 
     .await
 }
 
+/// The user's decision on an update that was held back (trust.rs): "signer" approves one installer
+/// by SHA-256 although its publisher changed, "wait" installs a version before the waiting time is over.
+#[tauri::command]
+fn approve_install(kind: String, id: String, value: String) -> Result<(), String> {
+    trust::approve(&kind, &id, &value)?;
+    util::log(&match kind.as_str() {
+        "signer" => tr!("用户确认：{id} 的签名者变了也安装这个安装包（SHA-256 {value}）", id, value),
+        _ => tr!("用户确认：{id} {value} 不等了，现在就装", id, value),
+    });
+    Ok(())
+}
+
 #[tauri::command]
 async fn update_apps(app: AppHandle, state: State<'_, AppState>, ids: Vec<String>) -> Result<Vec<apps::ItemResult>, String> {
-    let guard = begin(&state, "更新软件")?;
-    let scan = state.apps.lock().map_err(|_| "内部错误")?.clone();
+    let guard = begin(&state, tr!("更新软件"))?;
+    let scan = state.apps.lock().map_err(|_| tr!("内部错误"))?.clone();
     blocking(move || {
         let _g = guard;
         let _awake = util::KeepAwake::new();
         let s = settings::load();
         let rep = Reporter::new(&app, "apps");
         let mut out = Vec::new();
-        util::log(&format!("开始更新 {} 个软件", ids.len()));
+        util::log(&tr!("开始更新 {n} 个软件", n = ids.len()));
         // After a timeout the old installer may still be running: don't start the next one.
         let mut stopped = false;
         for id in &ids {
@@ -232,8 +296,8 @@ async fn install_drivers(
     skip_restore_point: bool,
 ) -> Result<InstallOutcome, String> {
     need_admin()?;
-    let guard = begin(&state, "安装驱动")?;
-    let scan = state.drivers.lock().map_err(|_| "内部错误")?.clone();
+    let guard = begin(&state, tr!("安装驱动"))?;
+    let scan = state.drivers.lock().map_err(|_| tr!("内部错误"))?.clone();
     blocking(move || {
         let _g = guard;
         let _awake = util::KeepAwake::new();
@@ -241,8 +305,8 @@ async fn install_drivers(
         let rep = Reporter::new(&app, "drivers");
         let mut rp_msg = String::new();
         if s.restore_point && !skip_restore_point {
-            rep.send("restore", "restore", "正在创建系统还原点（万一新驱动有问题可以退回）…");
-            let rp = system::create_restore_point("RigWise 安装驱动之前");
+            rep.send("restore", "restore", &tr!("正在创建系统还原点（万一新驱动有问题可以退回）…"));
+            let rp = system::create_restore_point(&tr!("RigWise 安装驱动之前"));
             if !rp.ok {
                 return InstallOutcome { confirm: Some(rp.message), restore_point: String::new(), results: vec![] };
             }
@@ -265,12 +329,13 @@ async fn install_drivers(
 // ------------------------------------------------------------------ Windows Update
 
 /// Make a restore point first (if the setting is on). Err(message) = could not, ask the user.
+/// `what` (translated) goes into the restore point's name: "RigWise {what}之前".
 fn restore_point_first(s: &settings::Settings, skip: bool, rep: &Reporter, what: &str) -> Result<String, String> {
     if !s.restore_point || skip {
         return Ok(String::new());
     }
-    rep.send("restore", "restore", "正在创建系统还原点（万一有问题可以退回）…");
-    let rp = system::create_restore_point(&format!("RigWise {what}之前"));
+    rep.send("restore", "restore", &tr!("正在创建系统还原点（万一有问题可以退回）…"));
+    let rp = system::create_restore_point(&tr!("RigWise {what}之前", what));
     if rp.ok { Ok(rp.message) } else { Err(rp.message) }
 }
 
@@ -282,13 +347,13 @@ async fn install_windows_updates(
     skip_restore_point: bool,
 ) -> Result<InstallOutcome, String> {
     need_admin()?;
-    let guard = begin(&state, "安装 Windows 更新")?;
+    let guard = begin(&state, tr!("安装 Windows 更新"))?;
     blocking(move || {
         let _g = guard;
         let _awake = util::KeepAwake::new();
         let s = settings::load();
         let rep = Reporter::new(&app, "winupdate");
-        let rp = match restore_point_first(&s, skip_restore_point, &rep, "安装 Windows 更新") {
+        let rp = match restore_point_first(&s, skip_restore_point, &rep, &tr!("安装 Windows 更新")) {
             Ok(m) => m,
             Err(m) => return InstallOutcome { confirm: Some(m), restore_point: String::new(), results: vec![] },
         };
@@ -332,7 +397,7 @@ fn parse_code(code: &str) -> Option<u32> {
 #[tauri::command]
 async fn wu_action(app: AppHandle, state: State<'_, AppState>, action: String) -> Result<Vec<String>, String> {
     need_admin()?;
-    let guard = begin(&state, "修复 Windows 更新")?;
+    let guard = begin(&state, tr!("修复 Windows 更新"))?;
     blocking(move || {
         let _g = guard;
         let _awake = util::KeepAwake::new();
@@ -343,13 +408,11 @@ async fn wu_action(app: AppHandle, state: State<'_, AppState>, action: String) -
         // This command cannot ask "continue without one?", so nothing is changed if it fails.
         if matches!(action.as_str(), "policy" | "services" | "proxy") {
             let s = settings::load();
-            match restore_point_first(&s, false, &rep, "修复 Windows 更新") {
+            match restore_point_first(&s, false, &rep, &tr!("修复 Windows 更新")) {
                 Ok(m) if !m.is_empty() => checks.push(format!("✔ {m}")),
                 Ok(_) => {}
                 Err(m) => {
-                    return Err(format!(
-                        "{m}。为了安全，这次什么都没有改。可以先开启 Windows 的“系统还原”再试，或在“设置”里关掉“创建系统还原点”后再试"
-                    ));
+                    return Err(tr!("{m}。为了安全，这次什么都没有改。可以先开启 Windows 的“系统还原”再试，或在“设置”里关掉“创建系统还原点”后再试", m));
                 }
             }
         }
@@ -359,7 +422,7 @@ async fn wu_action(app: AppHandle, state: State<'_, AppState>, action: String) -
             "time" => wufix::fix_time(&rep),
             "proxy" => wufix::fix_proxy(&rep),
             "policy" => wufix::clear_policy(&rep),
-            _ => Err("未知的操作".into()),
+            _ => Err(tr!("未知的操作")),
         }?;
         checks.extend(done);
         Ok(checks)
@@ -378,13 +441,13 @@ async fn wu_fix(
     skip_restore_point: bool,
 ) -> Result<InstallOutcome, String> {
     need_admin()?;
-    let guard = begin(&state, "强力修复 Windows 更新")?;
+    let guard = begin(&state, tr!("强力修复 Windows 更新"))?;
     blocking(move || {
         let _g = guard;
         let _awake = util::KeepAwake::new();
         let s = settings::load();
         let rep = Reporter::new(&app, "wufix");
-        let rp = match restore_point_first(&s, skip_restore_point, &rep, "修复 Windows 更新") {
+        let rp = match restore_point_first(&s, skip_restore_point, &rep, &tr!("修复 Windows 更新")) {
             Ok(m) => m,
             Err(m) => return InstallOutcome { confirm: Some(m), restore_point: String::new(), results: vec![] },
         };
@@ -404,13 +467,13 @@ async fn catalog_install(
     skip_restore_point: bool,
 ) -> Result<InstallOutcome, String> {
     need_admin()?;
-    let guard = begin(&state, "从微软目录安装更新")?;
+    let guard = begin(&state, tr!("从微软目录安装更新"))?;
     blocking(move || {
         let _g = guard;
         let _awake = util::KeepAwake::new();
         let s = settings::load();
         let rep = Reporter::new(&app, "wufix");
-        let rp = match restore_point_first(&s, skip_restore_point, &rep, "安装更新") {
+        let rp = match restore_point_first(&s, skip_restore_point, &rep, &tr!("安装更新")) {
             Ok(m) => m,
             Err(m) => return InstallOutcome { confirm: Some(m), restore_point: String::new(), results: vec![] },
         };
@@ -426,7 +489,7 @@ async fn catalog_install(
 #[tauri::command]
 async fn run_repair(app: AppHandle, state: State<'_, AppState>, tool: String) -> Result<Vec<repair::RepairResult>, String> {
     need_admin()?;
-    let guard = begin(&state, "修复系统")?;
+    let guard = begin(&state, tr!("修复系统"))?;
     blocking(move || {
         let _g = guard;
         let _awake = util::KeepAwake::new();
@@ -456,7 +519,7 @@ async fn scan_disks(app: AppHandle) -> Result<disk::DiskScan, String> {
 
 #[tauri::command]
 async fn install_smartctl(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
-    let guard = begin(&state, "安装 smartmontools")?;
+    let guard = begin(&state, tr!("安装 smartmontools"))?;
     blocking(move || {
         let _g = guard;
         disk::install_smartctl(&Reporter::new(&app, "disks"))
@@ -469,7 +532,7 @@ async fn rescan_devices() -> Result<String, String> {
     need_admin()?;
     blocking(|| {
         let o = util::run("pnputil.exe", &["/scan-devices"], std::time::Duration::from_secs(120))?;
-        if o.ok() { Ok("已重新检测硬件".to_string()) } else { Err(o.stdout.trim().to_string()) }
+        if o.ok() { Ok(tr!("已重新检测硬件")) } else { Err(o.stdout.trim().to_string()) }
     })
     .await?
 }
@@ -478,7 +541,7 @@ async fn rescan_devices() -> Result<String, String> {
 fn open_settings(page: String) -> Result<(), String> {
     const ALLOWED: &[&str] = &["windowsupdate", "windowsupdate-history", "recovery", "network-status", "dateandtime", "storagesense", "windowsupdate-options", "store-updates"];
     if !ALLOWED.contains(&page.as_str()) {
-        return Err("不支持的设置页".into());
+        return Err(tr!("不支持的设置页"));
     }
     let target = if page == "store-updates" { "ms-windows-store://downloadsandupdates".to_string() } else { format!("ms-settings:{page}") };
     let _ = std::process::Command::new("explorer.exe").env_remove("WEBVIEW2_USER_DATA_FOLDER").arg(target).spawn();
@@ -494,7 +557,7 @@ async fn scan_junk() -> Result<Vec<cleanup::JunkItem>, String> {
 
 #[tauri::command]
 async fn clean_junk(app: AppHandle, state: State<'_, AppState>, ids: Vec<String>) -> Result<Vec<cleanup::CleanResult>, String> {
-    let guard = begin(&state, "清理垃圾")?;
+    let guard = begin(&state, tr!("清理垃圾"))?;
     blocking(move || {
         let _g = guard;
         let _awake = util::KeepAwake::new();
@@ -533,11 +596,11 @@ async fn fix_registry(
     ids: Vec<String>,
     skip_restore_point: bool,
 ) -> Result<RegOutcome, String> {
-    let guard = begin(&state, "修复注册表")?;
+    let guard = begin(&state, tr!("修复注册表"))?;
     let issues: Vec<registry::RegIssue> = state
         .registry
         .lock()
-        .map_err(|_| "内部错误")?
+        .map_err(|_| tr!("内部错误"))?
         .iter()
         .filter(|i| ids.contains(&i.id))
         .cloned()
@@ -554,14 +617,14 @@ async fn fix_registry(
         if s.restore_point && !skip_restore_point && !util::is_admin() {
             // Creating a restore point needs admin rights: ask before touching the registry without one.
             return RegOutcome {
-                confirm: Some("现在是普通权限，没法创建系统还原点。每一项删除前都会先导出 .reg 备份，可以在本页随时还原。仍然继续吗？（以管理员身份重新打开就能同时创建还原点）".into()),
+                confirm: Some(tr!("现在是普通权限，没法创建系统还原点。每一项删除前都会先导出 .reg 备份，可以在本页随时还原。仍然继续吗？（以管理员身份重新打开就能同时创建还原点）")),
                 restore_point: String::new(),
                 result: None,
             };
         }
         if s.restore_point && !skip_restore_point {
-            rep.send("restore", "restore", "正在创建系统还原点…");
-            let rp = system::create_restore_point("RigWise 修复注册表之前");
+            rep.send("restore", "restore", &tr!("正在创建系统还原点…"));
+            let rp = system::create_restore_point(&tr!("RigWise 修复注册表之前"));
             if !rp.ok {
                 return RegOutcome { confirm: Some(rp.message), restore_point: String::new(), result: None };
             }
@@ -580,7 +643,7 @@ fn list_reg_backups() -> Vec<registry::Backup> {
 
 #[tauri::command]
 async fn restore_reg_backup(state: State<'_, AppState>, name: String) -> Result<String, String> {
-    let guard = begin(&state, "还原注册表")?;
+    let guard = begin(&state, tr!("还原注册表"))?;
     blocking(move || {
         let _g = guard;
         registry::restore(&name)
@@ -653,12 +716,13 @@ async fn ring0_resume() -> Result<ring0::Status, String> {
 
 #[tauri::command]
 async fn ring0_install(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
-    let guard = begin(&state, "安装 PawnIO 驱动")?;
-    util::log("用户确认安装 PawnIO 驱动");
+    let guard = begin(&state, tr!("安装 PawnIO 驱动"))?;
+    util::log(&tr!("用户确认安装 PawnIO 驱动"));
     blocking(move || {
         let _g = guard;
         let r = ring0::install(&Reporter::new(&app, "pawnio"));
-        util::log(&format!("安装 PawnIO：{}", match &r { Ok(m) => m.clone(), Err(e) => format!("失败：{e}") }));
+        let m = match &r { Ok(m) => m.clone(), Err(e) => tr!("失败：{e}", e) };
+        util::log(&tr!("安装 PawnIO：{m}", m));
         r
     })
     .await?
@@ -666,12 +730,13 @@ async fn ring0_install(app: AppHandle, state: State<'_, AppState>) -> Result<Str
 
 #[tauri::command]
 async fn ring0_uninstall(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
-    let guard = begin(&state, "卸载 PawnIO 驱动")?;
-    util::log("用户确认卸载 PawnIO 驱动");
+    let guard = begin(&state, tr!("卸载 PawnIO 驱动"))?;
+    util::log(&tr!("用户确认卸载 PawnIO 驱动"));
     blocking(move || {
         let _g = guard;
         let r = ring0::uninstall(&Reporter::new(&app, "pawnio"));
-        util::log(&format!("卸载 PawnIO：{}", match &r { Ok(m) => m.clone(), Err(e) => format!("失败：{e}") }));
+        let m = match &r { Ok(m) => m.clone(), Err(e) => tr!("失败：{e}", e) };
+        util::log(&tr!("卸载 PawnIO：{m}", m));
         r
     })
     .await?
@@ -744,15 +809,15 @@ async fn export_report() -> Result<String, String> {
         // "good" tips are not suggestions: leave them out, and the heading too when nothing is left
         let t: Vec<_> = tips::tips(&h, false).into_iter().filter(|x| x.level != "good").collect();
         if !t.is_empty() {
-            text.push_str("\n建议\n");
+            text.push_str(&format!("\n{}\n", tr!("建议")));
             for x in &t {
                 text.push_str(&format!("  · [{}] {}\n", x.area, x.title));
             }
         }
-        let path = desktop_dir().join(format!("电脑配置报告_{}.txt", chrono::Local::now().format("%Y%m%d_%H%M")));
+        let path = desktop_dir().join(format!("{}_{}.txt", tr!("电脑配置报告"), chrono::Local::now().format("%Y%m%d_%H%M")));
         let mut bytes = "\u{feff}".as_bytes().to_vec();
         bytes.extend_from_slice(text.replace('\n', "\r\n").as_bytes());
-        std::fs::write(&path, bytes).map_err(|e| format!("保存失败：{e}"))?;
+        std::fs::write(&path, bytes).map_err(|e| tr!("保存失败：{e}", e))?;
         let _ = std::process::Command::new("explorer.exe").env_remove("WEBVIEW2_USER_DATA_FOLDER").arg(format!("/select,{}", path.display())).spawn();
         Ok(path.to_string_lossy().to_string())
     })
@@ -793,7 +858,7 @@ fn open_sensor_logs() {
 async fn kill_process(pid: u32, name: String) -> Result<(), String> {
     blocking(move || {
         let r = procs::kill(pid, &name);
-        util::log(&format!("结束进程 {name}（{pid}）：{}", if r.is_ok() { "成功" } else { "失败" }));
+        util::log(&tr!("结束进程 {name}（{pid}）：{result}", name, pid, result = if r.is_ok() { tr!("成功") } else { tr!("失败") }));
         r
     })
     .await?
@@ -834,7 +899,7 @@ fn list_drives() -> Vec<DriveInfo> {
 
 #[tauri::command]
 async fn bench_disk(app: AppHandle, state: State<'_, AppState>, drive: String, size_mb: u64, secs: u64) -> Result<bench::DiskBench, String> {
-    let guard = begin(&state, "跑分")?;
+    let guard = begin(&state, tr!("跑分"))?;
     blocking(move || {
         let _g = guard;
         let _awake = util::KeepAwake::new();
@@ -845,7 +910,7 @@ async fn bench_disk(app: AppHandle, state: State<'_, AppState>, drive: String, s
 
 #[tauri::command]
 async fn bench_memory(app: AppHandle, state: State<'_, AppState>) -> Result<bench::MemBench, String> {
-    let guard = begin(&state, "跑分")?;
+    let guard = begin(&state, tr!("跑分"))?;
     blocking(move || {
         let _g = guard;
         bench::memory(&Reporter::new(&app, "bench"))
@@ -855,7 +920,7 @@ async fn bench_memory(app: AppHandle, state: State<'_, AppState>) -> Result<benc
 
 #[tauri::command]
 async fn bench_cpu(app: AppHandle, state: State<'_, AppState>) -> Result<bench::CpuBench, String> {
-    let guard = begin(&state, "跑分")?;
+    let guard = begin(&state, tr!("跑分"))?;
     blocking(move || {
         let _g = guard;
         bench::cpu(&Reporter::new(&app, "bench"))
@@ -870,7 +935,7 @@ fn bench_cancel() {
 
 #[tauri::command]
 async fn stress_cpu(app: AppHandle, state: State<'_, AppState>, minutes: u64, avx: bool) -> Result<stress::Status, String> {
-    let guard = begin(&state, "稳定性测试")?;
+    let guard = begin(&state, tr!("稳定性测试"))?;
     blocking(move || {
         let _g = guard;
         let _awake = util::KeepAwake::new();
@@ -881,7 +946,7 @@ async fn stress_cpu(app: AppHandle, state: State<'_, AppState>, minutes: u64, av
 
 #[tauri::command]
 async fn stress_memory(app: AppHandle, state: State<'_, AppState>, size_mb: u64, minutes: u64) -> Result<stress::Status, String> {
-    let guard = begin(&state, "稳定性测试")?;
+    let guard = begin(&state, tr!("稳定性测试"))?;
     blocking(move || {
         let _g = guard;
         let _awake = util::KeepAwake::new();
@@ -909,7 +974,7 @@ fn windows_memory_diagnostic() -> Result<(), String> {
     use windows::core::w;
     // mdsched.exe asks for administrator rights itself (Windows shows the UAC prompt)
     let r = unsafe { ShellExecuteW(None, w!("open"), w!("mdsched.exe"), None, None, SW_SHOWNORMAL) };
-    if r.0 as isize > 32 { Ok(()) } else { Err("没能打开 Windows 内存诊断".into()) }
+    if r.0 as isize > 32 { Ok(()) } else { Err(tr!("没能打开 Windows 内存诊断")) }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -935,16 +1000,16 @@ fn install_pawnio_for_setup() -> i32 {
 pub fn run() {
     // renamed in 0.6: bring settings, logs and registry backups over from the old data folder
     util::migrate_old_data();
+    i18n::init();
     if std::env::args().skip(1).any(|a| a == "--install-pawnio") {
         std::process::exit(install_pawnio_for_setup());
     }
-    util::log(&format!(
-        "RigWise {} 启动（管理员：{}）",
-        env!("CARGO_PKG_VERSION"),
-        if util::is_admin() { "是" } else { "否" }
-    ));
+    let admin = if util::is_admin() { tr!("是") } else { tr!("否") };
+    util::log(&tr!("RigWise {version} 启动（管理员：{admin}）", version = env!("CARGO_PKG_VERSION"), admin));
     // Leftover "PawnIO in use" marker after a crash → keep ring-0 reads off until the user says so.
     ring0::startup_check();
+    // the first start after RigWise updated itself: note it and remove the downloaded installer
+    updater::after_start();
     // a disk benchmark interrupted by closing the window leaves its test file behind
     std::thread::spawn(|| bench::sweep_leftovers(&list_drives().into_iter().map(|d| d.letter).collect::<Vec<_>>()));
     // An elevated and a normal window cannot share one WebView2 data folder (the elevated window
@@ -959,6 +1024,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
+            approve_install,
+            update_status,
+            update_check,
+            update_install,
             get_system_info,
             reboot_pending,
             reboot_now,
@@ -967,6 +1036,9 @@ pub fn run() {
             busy_state,
             get_settings,
             save_settings,
+            get_language_info,
+            get_translations,
+            set_language,
             set_app_ignored,
             ignore_registry,
             scan_apps,
@@ -1023,6 +1095,7 @@ pub fn run() {
         ])
         .setup(|app| {
             tray::create(app.handle())?;
+            updater::start(app.handle().clone());
             Ok(())
         })
         .on_window_event(|w, e| {
@@ -1060,6 +1133,44 @@ mod code_tests {
 #[cfg(test)]
 mod live {
     use super::*;
+
+    /// Run from an elevated prompt: secured download folder, turbo limits, per-core multipliers and a
+    /// fresh low-level diagnostics file (SPD with per-DIMM bus locking, Super I/O with CR07 restore).
+    /// Reads only; the one write is the download folder's permissions, which the elevated app sets anyway.
+    #[test]
+    #[ignore]
+    fn live_admin() {
+        println!("admin={}", util::is_admin());
+        assert!(util::is_admin(), "needs an elevated prompt");
+        for d in [util::sub_dir("downloads")] {
+            let parent = d.parent().unwrap().to_path_buf();
+            for p in [parent, d] {
+                let out = std::process::Command::new("icacls").arg(&p).output().unwrap();
+                println!("ACL {}:\n{}", p.display(), String::from_utf8_lossy(&out.stdout).trim_end());
+            }
+        }
+        let st = ring0::status();
+        println!("ring0 state={} driver={} enabled={} msg={}", st.state, st.driver_version, st.enabled, st.message);
+        match msr::power_info() {
+            Ok(p) => println!("turbo={:?} e_turbo={:?} base={:?} pl1={:?} pl2={:?} tdp={:?}", p.turbo_ratios, p.e_turbo_ratios, p.base_ratio, p.pl1, p.pl2, p.tdp),
+            Err(e) => println!("power_info: {e}"),
+        }
+        match msr::CpuMon::new() {
+            Ok(mut m) => {
+                let _ = m.sample();
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let n = m.sample();
+                println!("bus={} MHz pkg={:?} °C power={:?} W", msr::bus_mhz(), n.package_temp, n.package_power);
+                println!("ratios: {}", n.cores.iter().map(|c| format!("{}{}:x{}", c.kind, c.core, c.ratio)).collect::<Vec<_>>().join(" "));
+            }
+            Err(e) => println!("CpuMon: {e}"),
+        }
+        match ring0::save_diagnostics() {
+            Ok(p) => println!("diag={}", p.display()),
+            Err(e) => println!("diag error: {e}"),
+        }
+        ring0::clean_exit();
+    }
 
     #[test]
     #[ignore]

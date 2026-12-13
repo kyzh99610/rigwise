@@ -90,6 +90,8 @@ button { font: inherit; }
 .nav-item:hover { background: #1d2740; color: #fff; }
 .nav-item.active { background: var(--brand); color: #fff; }
 .nav-item .badge {
+  white-space: nowrap;
+  flex-shrink: 0;
   margin-left: auto; background: #e5484d; color: #fff; border-radius: 10px; font-size: 11px;
   padding: 1px 7px; min-width: 20px; text-align: center;
 }
@@ -389,3 +391,9 @@ details.tip:not([open]) > summary { margin-bottom: 0; }
   .nav-sec { font-size: 0; padding: 0; margin: 6px 8px; border-top: 1px solid #222c42; }
   .nav-item .badge { position: absolute; top: 2px; right: 2px; padding: 0 4px; min-width: 0; }
 }
+
+/* fonts per language: the right CJK glyph shapes, and Latin/Cyrillic text in Segoe UI */
+:root:lang(zh-TW) { font-family: "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", "PingFang TC", sans-serif; }
+:root:lang(ja) { font-family: "Segoe UI", "Yu Gothic UI", "Meiryo UI", "Meiryo", sans-serif; }
+:root:lang(ko) { font-family: "Segoe UI", "Malgun Gothic", sans-serif; }
+:root:lang(en), :root:lang(de), :root:lang(fr), :root:lang(es), :root:lang(pt-BR), :root:lang(ru) { font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; }

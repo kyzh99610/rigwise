@@ -29,7 +29,7 @@ fn mins(start: Instant) -> u64 {
 
 fn elapsed_text(start: Instant) -> String {
     let s = start.elapsed().as_secs();
-    if s < 60 { format!("已用 {s} 秒") } else { format!("已用 {} 分 {} 秒", s / 60, s % 60) }
+    if s < 60 { tr!("已用 {s} 秒", s) } else { tr!("已用 {m} 分 {s} 秒", m = s / 60, s = s % 60) }
 }
 
 /// Last few meaningful lines, for the "details" box.
@@ -43,21 +43,34 @@ fn tail(text: &str, n: usize) -> String {
 }
 
 fn error_code_in(text: &str) -> Option<u32> {
-    let i = text.find("Error: 0x").or_else(|| text.find("错误: 0x"))?;
+    let i = text.find("Error: 0x").or_else(|| text.find("错误: 0x"))?; // i18n-ignore (tool output)
     let hex: String = text[i..].split("0x").nth(1)?.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
     u32::from_str_radix(&hex, 16).ok()
 }
 
 /// kind: "restore" (RestoreHealth), "check" (CheckHealth, seconds), "scan" (ScanHealth), "cleanup" (StartComponentCleanup)
 pub fn dism(kind: &str, rep: &Reporter) -> RepairResult {
-    let (arg, item, label, hint, timeout_min) = match kind {
-        "check" => ("/CheckHealth", "dism_check", "快速检查组件存储", "", 10),
-        "scan" => ("/ScanHealth", "dism_scan", "扫描组件存储", "通常 3–10 分钟", 90),
-        "cleanup" => ("/StartComponentCleanup", "dism_cleanup", "清理组件存储", "通常 5–15 分钟", 120),
-        _ => ("/RestoreHealth", "dism_restore", "修复系统映像（组件存储）", "通常 5–20 分钟；在 62% 或 84% 停很久是正常的，别关", 180),
+    let (arg, item, timeout_min) = match kind {
+        "check" => ("/CheckHealth", "dism_check", 10),
+        "scan" => ("/ScanHealth", "dism_scan", 90),
+        "cleanup" => ("/StartComponentCleanup", "dism_cleanup", 120),
+        _ => ("/RestoreHealth", "dism_restore", 180),
+    };
+    // whole sentences per kind, so each translates on its own
+    let progress_text = |p: f64, elapsed: String| match kind {
+        "check" => tr!("正在快速检查组件存储 {p:.1}%（{elapsed}）", p, elapsed),
+        "scan" => tr!("正在扫描组件存储 {p:.1}%（{elapsed}，通常 3–10 分钟）", p, elapsed),
+        "cleanup" => tr!("正在清理组件存储 {p:.1}%（{elapsed}，通常 5–15 分钟）", p, elapsed),
+        _ => tr!("正在修复系统映像（组件存储） {p:.1}%（{elapsed}，通常 5–20 分钟；在 62% 或 84% 停很久是正常的，别关）", p, elapsed),
     };
     let start = Instant::now();
-    rep.send(item, "run", &format!("正在{label}…{}", if hint.is_empty() { String::new() } else { format!("（{hint}）") }));
+    let start_text = match kind {
+        "check" => tr!("正在快速检查组件存储…"),
+        "scan" => tr!("正在扫描组件存储…（通常 3–10 分钟）"),
+        "cleanup" => tr!("正在清理组件存储…（通常 5–15 分钟）"),
+        _ => tr!("正在修复系统映像（组件存储）…（通常 5–20 分钟；在 62% 或 84% 停很久是正常的，别关）"),
+    };
+    rep.send(item, "run", &start_text);
     let mut cmd = Command::new(format!("{}\\System32\\Dism.exe", util::windir()));
     cmd.args(["/Online", "/Cleanup-Image", arg, "/English"]);
     let mut last = -1.0f64;
@@ -66,8 +79,7 @@ pub fn dism(kind: &str, rep: &Reporter) -> RepairResult {
         if let Some(p) = percent_in(line) {
             if (p - last).abs() >= 0.1 {
                 last = p;
-                let h = if hint.is_empty() { String::new() } else { format!("，{hint}") };
-                rep2.percent(item, "run", &format!("正在{label} {p:.1}%（{}{h}）", elapsed_text(start)), p);
+                rep2.percent(item, "run", &progress_text(p, elapsed_text(start)), p);
             }
         }
     });
@@ -84,7 +96,15 @@ pub fn dism(kind: &str, rep: &Reporter) -> RepairResult {
     };
     match out {
         Err(e) => r.message = e,
-        Ok(o) if o.timed_out => r.message = format!("{label}超过 {timeout_min} 分钟没完成，已停止"),
+        Ok(o) if o.timed_out => {
+            let n = timeout_min;
+            r.message = match kind {
+                "check" => tr!("快速检查组件存储超过 {n} 分钟没完成，已停止", n),
+                "scan" => tr!("扫描组件存储超过 {n} 分钟没完成，已停止", n),
+                "cleanup" => tr!("清理组件存储超过 {n} 分钟没完成，已停止", n),
+                _ => tr!("修复系统映像（组件存储）超过 {n} 分钟没完成，已停止", n),
+            }
+        }
         Ok(o) => {
             let text = format!("{}\n{}", o.stdout, o.stderr);
             r.detail = tail(&text, 8);
@@ -104,13 +124,13 @@ pub fn dism(kind: &str, rep: &Reporter) -> RepairResult {
                 }
                 .into();
                 r.message = match (kind, r.found.as_str()) {
-                    ("check" | "scan", "none") => "组件存储完好，没有发现损坏".into(),
-                    ("check" | "scan", "repairable") => "发现组件存储有损坏，可以修复（点“修复系统映像”）".into(),
-                    (_, "unfixable") => "组件存储损坏且无法自动修复，建议用“重装当前 Windows（保留文件和应用）”".into(),
-                    ("restore", "fixed") => "发现损坏并已修复好".into(),
-                    ("restore", _) => "修复完成，系统映像完好".into(),
-                    ("cleanup", _) => "组件存储清理完成".into(),
-                    _ => "完成".into(),
+                    ("check" | "scan", "none") => tr!("组件存储完好，没有发现损坏"),
+                    ("check" | "scan", "repairable") => tr!("发现组件存储有损坏，可以修复（点“修复系统映像”）"),
+                    (_, "unfixable") => tr!("组件存储损坏且无法自动修复，建议用“重装当前 Windows（保留文件和应用）”"),
+                    ("restore", "fixed") => tr!("发现损坏并已修复好"),
+                    ("restore", _) => tr!("修复完成，系统映像完好"),
+                    ("cleanup", _) => tr!("组件存储清理完成"),
+                    _ => tr!("完成"),
                 };
                 if r.found == "repairable" || r.found == "unfixable" {
                     r.ok = kind != "restore";
@@ -120,11 +140,11 @@ pub fn dism(kind: &str, rep: &Reporter) -> RepairResult {
                 let e = wuerr::explain(c);
                 r.code = e.code.clone();
                 r.message = if c == 0x800F081F {
-                    "修复失败：找不到修复需要的源文件（0x800F081F）。通常是 Windows 更新本身也坏了，可以先“重置更新组件”再试，或者用“重装当前 Windows（保留文件和应用）”".into()
+                    tr!("修复失败：找不到修复需要的源文件（0x800F081F）。通常是 Windows 更新本身也坏了，可以先“重置更新组件”再试，或者用“重装当前 Windows（保留文件和应用）”")
                 } else if c == 0x80070005 || low.contains("elevated permissions") {
-                    "需要管理员权限".into()
+                    tr!("需要管理员权限")
                 } else {
-                    format!("失败（{}）：{}", e.code, e.meaning)
+                    tr!("失败（{code}）：{meaning}", code = e.code, meaning = e.meaning)
                 };
                 r.explain = Some(e);
             }
@@ -132,7 +152,7 @@ pub fn dism(kind: &str, rep: &Reporter) -> RepairResult {
     }
     r.minutes = mins(start);
     if r.reboot {
-        system::mark_reboot_needed("DISM 修复");
+        system::mark_reboot_needed(&tr!("DISM 修复"));
     }
     log(&format!("DISM {kind}: ok={} found={} {}", r.ok, r.found, r.message));
     rep.send(item, if r.ok { "done" } else { "error" }, &r.message);
@@ -144,7 +164,7 @@ pub fn sfc(rep: &Reporter) -> RepairResult {
     let start = Instant::now();
     // where CBS.log stands now, so only this run's lines are read afterwards
     let cbs_mark = (cbs_log_path(), std::fs::metadata(cbs_log_path()).map(|m| m.len()).unwrap_or(0), chrono::Local::now().naive_local());
-    rep.send(item, "run", "正在检查系统文件（通常 5–15 分钟）…");
+    rep.send(item, "run", &tr!("正在检查系统文件（通常 5–15 分钟）…"));
     let cmd = {
         let mut c = Command::new(format!("{}\\System32\\sfc.exe", util::windir()));
         c.arg("/scannow");
@@ -156,7 +176,7 @@ pub fn sfc(rep: &Reporter) -> RepairResult {
         if let Some(p) = percent_in(line) {
             if (p - last).abs() >= 1.0 {
                 last = p;
-                rep2.percent(item, "run", &format!("正在检查系统文件 {p:.0}%（{}，通常 5–15 分钟）", elapsed_text(start)), p);
+                rep2.percent(item, "run", &tr!("正在检查系统文件 {p:.0}%（{elapsed}，通常 5–15 分钟）", p, elapsed = elapsed_text(start)), p);
             }
         }
     });
@@ -173,7 +193,7 @@ pub fn sfc(rep: &Reporter) -> RepairResult {
     };
     match out {
         Err(e) => r.message = e,
-        Ok(o) if o.timed_out => r.message = "系统文件检查超过 2 小时没完成，已停止".into(),
+        Ok(o) if o.timed_out => r.message = tr!("系统文件检查超过 2 小时没完成，已停止"),
         Ok(o) => {
             let text = format!("{}\n{}", o.stdout, o.stderr);
             r.detail = tail(&text, 6);
@@ -183,54 +203,56 @@ pub fn sfc(rep: &Reporter) -> RepairResult {
                 let (path, offset, since) = &cbs_mark;
                 let lines = cbs_lines_since(&read_cbs_from(path, *offset), *since);
                 let v = cbs_verdict(&lines);
-                log(&format!("SFC 输出没读懂，改看 CBS.log（{} 行本次记录）：{}", lines.len(), v.map(|x| x.1).unwrap_or("还是不确定")));
+                let what = v.map(|x| x.1.to_string()).unwrap_or_else(|| tr!("还是不确定"));
+                log(&tr!("SFC 输出没读懂，改看 CBS.log（{n} 行本次记录）：{what}", n = lines.len(), what));
                 if v.is_some() {
-                    r.detail = format!("{}\n（结果根据 CBS.log 判断）", r.detail).trim().to_string();
+                    r.detail = format!("{}\n{}", r.detail, tr!("（结果根据 CBS.log 判断）")).trim().to_string();
                 }
                 v
             });
             let (ok, found, msg, reboot) = verdict.unwrap_or(SFC_UNKNOWN);
             r.ok = ok;
             r.found = found.into();
-            r.message = msg.into();
+            r.message = crate::i18n::t(msg);
             r.reboot = reboot;
         }
     }
     r.minutes = mins(start);
     if r.reboot {
-        system::mark_reboot_needed("系统文件修复");
+        system::mark_reboot_needed(&tr!("系统文件修复"));
     }
     log(&format!("SFC: ok={} found={} {}", r.ok, r.found, r.message));
     rep.send(item, if r.ok { "done" } else { "error" }, &r.message);
     r
 }
 
-/// (ok, found, message, reboot)
+/// (ok, found, message, reboot); the message is marked with `tk!` and translated where it is used
 type Verdict = (bool, &'static str, &'static str, bool);
 
-const SFC_UNKNOWN: Verdict = (false, "failed", "系统文件检查结束，但没读懂结果，详情见下方", false);
-const SFC_NONE: Verdict = (true, "none", "系统文件完好，没有发现问题", false);
-const SFC_FIXED: Verdict = (true, "fixed", "发现损坏的系统文件，已经全部修复。建议重启一次电脑", true);
-const SFC_UNFIXABLE: Verdict = (false, "unfixable", "发现损坏的系统文件，部分没能修复。建议先“修复系统映像（DISM）”，再检查一次系统文件", false);
+const SFC_UNKNOWN: Verdict = (false, "failed", tk!("系统文件检查结束，但没读懂结果，详情见下方"), false);
+const SFC_NONE: Verdict = (true, "none", tk!("系统文件完好，没有发现问题"), false);
+const SFC_FIXED: Verdict = (true, "fixed", tk!("发现损坏的系统文件，已经全部修复。建议重启一次电脑"), true);
+const SFC_UNFIXABLE: Verdict = (false, "unfixable", tk!("发现损坏的系统文件，部分没能修复。建议先“修复系统映像（DISM）”，再检查一次系统文件"), false);
 
 /// The verdict from sfc's output (English or Chinese Windows); None = not understood.
 fn sfc_verdict(text: &str) -> Option<Verdict> {
     let t = text.to_lowercase();
     let any = |keys: &[&str]| keys.iter().any(|k| t.contains(k));
-    Some(if any(&["repair pending", "修复挂起"]) {
-        (false, "failed", "有一个之前的系统修复还没完成，需要先重启电脑，然后再检查一次", true)
-    } else if any(&["did not find any integrity violations", "未找到任何完整性冲突"]) {
+    // the Chinese patterns match sfc's own output on Chinese Windows
+    Some(if any(&["repair pending", "修复挂起"]) { // i18n-ignore
+        (false, "failed", tk!("有一个之前的系统修复还没完成，需要先重启电脑，然后再检查一次"), true)
+    } else if any(&["did not find any integrity violations", "未找到任何完整性冲突"]) { // i18n-ignore
         SFC_NONE
-    } else if any(&["unable to fix", "无法修复"]) {
+    } else if any(&["unable to fix", "无法修复"]) { // i18n-ignore
         SFC_UNFIXABLE
-    } else if any(&["successfully repaired", "成功修复"]) {
+    } else if any(&["successfully repaired", "成功修复"]) { // i18n-ignore
         SFC_FIXED
-    } else if any(&["could not start the repair service", "无法启动修复服务"]) {
-        (false, "failed", "启动不了修复服务（Windows 模块安装程序可能被禁用了）。可以在 Windows 更新页“恢复被禁用的服务”", false)
-    } else if any(&["could not perform the requested operation", "无法执行请求的操作"]) {
-        (false, "failed", "系统文件检查没法运行。先重启电脑再试；还不行先运行“修复系统映像（DISM）”", false)
-    } else if any(&["administrator", "管理员"]) {
-        (false, "failed", "需要管理员权限", false)
+    } else if any(&["could not start the repair service", "无法启动修复服务"]) { // i18n-ignore
+        (false, "failed", tk!("启动不了修复服务（Windows 模块安装程序可能被禁用了）。可以在 Windows 更新页“恢复被禁用的服务”"), false)
+    } else if any(&["could not perform the requested operation", "无法执行请求的操作"]) { // i18n-ignore
+        (false, "failed", tk!("系统文件检查没法运行。先重启电脑再试；还不行先运行“修复系统映像（DISM）”"), false)
+    } else if any(&["administrator", "管理员"]) { // i18n-ignore
+        (false, "failed", tk!("需要管理员权限"), false)
     } else {
         return None;
     })

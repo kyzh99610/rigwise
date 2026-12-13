@@ -20,7 +20,7 @@ const WEBVIEW_ENV: &str = "WEBVIEW2_USER_DATA_FOLDER";
 /// Before 0.6 the app was called KaiUpdater: the name of its old data folders.
 pub const OLD_NAME: &str = "KaiUpdater";
 
-fn local_base() -> PathBuf {
+pub fn local_base() -> PathBuf {
     std::env::var("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir())
 }
 
@@ -55,7 +55,12 @@ pub fn migrate_old_data() {
     }
     let _ = fs::write(&mark, format!("{}\r\n", old.display()));
     if copied + failed > 0 {
-        log(&format!("从旧版数据文件夹 {} 复制了 {copied} 个文件{}", old.display(), if failed > 0 { format!("，{failed} 个没复制成功") } else { String::new() }));
+        let dir = old.display();
+        log(&if failed > 0 {
+            tr!("从旧版数据文件夹 {dir} 复制了 {copied} 个文件，{failed} 个没复制成功", dir, copied, failed)
+        } else {
+            tr!("从旧版数据文件夹 {dir} 复制了 {copied} 个文件", dir, copied)
+        });
     }
 }
 
@@ -103,6 +108,20 @@ pub fn download_dirs() -> Vec<PathBuf> {
     v
 }
 
+/// Where the records that decide what may be installed are kept (publisher history, the user's
+/// approvals, see trust.rs): the SYSTEM + Administrators-only %ProgramData%\RigWise when elevated,
+/// so a program running with normal rights can't approve its own installer; otherwise the data folder.
+pub fn trust_dir() -> PathBuf {
+    if is_admin() {
+        if let Some(base) = admin_downloads_dir().parent() {
+            if DOWNLOADS_SECURED.load(Ordering::SeqCst) {
+                return base.to_path_buf();
+            }
+        }
+    }
+    data_dir()
+}
+
 fn program_data_base() -> PathBuf {
     let pd = env("ProgramData");
     let pd = if pd.is_empty() { format!("{}\\ProgramData", system_drive()) } else { pd };
@@ -117,7 +136,7 @@ fn admin_downloads_dir() -> PathBuf {
     if !DOWNLOADS_SECURED.load(Ordering::SeqCst) || !d.is_dir() {
         match secure_dir(&base).and_then(|_| secure_dir(&d)) {
             Ok(()) => DOWNLOADS_SECURED.store(true, Ordering::SeqCst),
-            Err(e) => log(&format!("下载文件夹 {} 的权限没设置好：{e}", d.display())),
+            Err(e) => log(&tr!("下载文件夹 {dir} 的权限没设置好：{e}", dir = d.display(), e)),
         }
     }
     d
@@ -133,19 +152,19 @@ fn secure_dir(p: &Path) -> Result<(), String> {
     if is_link(p) {
         // somebody put a link/junction here: remove the link itself and make a real folder
         if fs::remove_dir(p).is_err() {
-            fs::remove_file(p).map_err(|e| format!("删不掉链接：{e}"))?;
+            fs::remove_file(p).map_err(|e| tr!("删不掉链接：{e}", e))?;
         }
     }
-    fs::create_dir_all(p).map_err(|e| format!("建不了文件夹：{e}"))?;
+    fs::create_dir_all(p).map_err(|e| tr!("建不了文件夹：{e}", e))?;
     if is_link(p) {
-        return Err("文件夹是一个链接".into());
+        return Err(tr!("文件夹是一个链接"));
     }
     let ps = p.to_string_lossy().to_string();
     let t = Duration::from_secs(30);
     // without the owner change, a previous owner could give its rights back to itself
     let o = run("icacls.exe", &[&ps, "/setowner", "*S-1-5-32-544", "/Q"], t)?;
     if !o.ok() {
-        return Err(format!("icacls /setowner 失败：{}{}", o.stdout.trim(), o.stderr.trim()));
+        return Err(tr!("icacls /setowner 失败：{out}{err}", out = o.stdout.trim(), err = o.stderr.trim()));
     }
     let o = run(
         "icacls.exe",
@@ -153,7 +172,7 @@ fn secure_dir(p: &Path) -> Result<(), String> {
         t,
     )?;
     if !o.ok() {
-        return Err(format!("icacls /grant 失败：{}{}", o.stdout.trim(), o.stderr.trim()));
+        return Err(tr!("icacls /grant 失败：{out}{err}", out = o.stdout.trim(), err = o.stderr.trim()));
     }
     Ok(())
 }
@@ -305,7 +324,7 @@ pub fn run_cmd(mut cmd: Command, timeout: Duration) -> Result<CmdOut, String> {
         .creation_flags(CREATE_NO_WINDOW);
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("无法启动 {:?}：{e}", cmd.get_program()))?;
+        .map_err(|e| tr!("无法启动 {program}：{e}", program = format!("{:?}", cmd.get_program()), e))?;
     let (out_buf, t1) = read_pipe(child.stdout.take().unwrap(), None);
     let (err_buf, t2) = read_pipe(child.stderr.take().unwrap(), None);
     let start = Instant::now();
@@ -613,21 +632,21 @@ fn norm_path(p: &Path) -> PathBuf {
 fn temp_dir_problem(p: &Path, protected: &[PathBuf]) -> Option<String> {
     let shown = p.display().to_string();
     if shown.trim().is_empty() {
-        return Some("找不到临时文件夹的位置，为安全起见不清理".into());
+        return Some(tr!("找不到临时文件夹的位置，为安全起见不清理"));
     }
     if !p.is_absolute() {
-        return Some(format!("临时文件夹（TEMP）被设成了相对路径“{shown}”，为安全起见不清理"));
+        return Some(tr!("临时文件夹（TEMP）被设成了相对路径“{shown}”，为安全起见不清理", shown));
     }
     let n = norm_path(p);
     if !n.components().any(|c| matches!(c, std::path::Component::Normal(_))) {
-        return Some(format!("临时文件夹（TEMP）指向整个磁盘“{shown}”，为安全起见不清理"));
+        return Some(tr!("临时文件夹（TEMP）指向整个磁盘“{shown}”，为安全起见不清理", shown));
     }
     if protected.iter().any(|f| norm_path(f).starts_with(&n)) {
-        return Some(format!("临时文件夹（TEMP）指向“{shown}”，这是系统或个人文件夹，为安全起见不清理"));
+        return Some(tr!("临时文件夹（TEMP）指向“{shown}”，这是系统或个人文件夹，为安全起见不清理", shown));
     }
     let last = n.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
     if last != "temp" && last != "tmp" {
-        return Some(format!("临时文件夹（TEMP）指向“{shown}”，不像专门的临时文件夹（名字不是 Temp），为安全起见不清理"));
+        return Some(tr!("临时文件夹（TEMP）指向“{shown}”，不像专门的临时文件夹（名字不是 Temp），为安全起见不清理", shown));
     }
     None
 }
@@ -723,7 +742,7 @@ pub fn run_stream(mut cmd: Command, timeout: Duration, mut on_line: impl FnMut(&
         .creation_flags(CREATE_NO_WINDOW);
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("无法启动 {:?}：{e}", cmd.get_program()))?;
+        .map_err(|e| tr!("无法启动 {program}：{e}", program = format!("{:?}", cmd.get_program()), e))?;
     let (tx, rx) = channel::<Vec<u8>>();
     // stdout comes through the channel; its shared buffer is not needed
     let (_, t1) = read_pipe(child.stdout.take().unwrap(), Some(tx));

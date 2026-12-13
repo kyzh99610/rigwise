@@ -14,6 +14,9 @@ pub struct Settings {
     pub defender_scan: bool,
     /// Refuse installers that have no valid digital signature.
     pub require_signature: bool,
+    /// Software updates: install a new version only after it has been in the winget catalogue this
+    /// many days (0 = at once). Poisoned official installers are usually found within days.
+    pub min_release_age_days: u32,
     /// Delete downloaded installers after installing.
     pub delete_installers: bool,
     /// NVIDIA: prefer Studio drivers over Game Ready drivers.
@@ -30,6 +33,12 @@ pub struct Settings {
     pub ring0: bool,
     /// Closing the window hides it to the notification-area icon instead of quitting.
     pub close_to_tray: bool,
+    /// Check GitHub for new RigWise versions and download them in the background (installing
+    /// still needs a click), see updater.rs.
+    pub auto_update: bool,
+    /// Display language: "system" follows Windows, otherwise a code from `i18n::LANGS`.
+    /// Empty only before the first start (then the installer's choice may count, see `i18n::init`).
+    pub language: String,
 }
 
 impl Default for Settings {
@@ -38,6 +47,7 @@ impl Default for Settings {
             restore_point: true,
             defender_scan: true,
             require_signature: false,
+            min_release_age_days: 3,
             delete_installers: true,
             nvidia_studio: false,
             include_unknown: true,
@@ -46,6 +56,8 @@ impl Default for Settings {
             ignored_registry: vec![],
             ring0: true,
             close_to_tray: false,
+            auto_update: true,
+            language: String::new(),
         }
     }
 }
@@ -63,6 +75,6 @@ pub fn save(s: &Settings) -> Result<(), String> {
     let txt = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
     // write to a temp file first so a crash never leaves a half-written settings file
     let tmp = p.with_extension("json.tmp");
-    fs::write(&tmp, txt).map_err(|e| format!("保存设置失败：{e}"))?;
-    fs::rename(&tmp, &p).map_err(|e| format!("保存设置失败：{e}"))
+    fs::write(&tmp, txt).map_err(|e| tr!("保存设置失败：{e}", e))?;
+    fs::rename(&tmp, &p).map_err(|e| tr!("保存设置失败：{e}", e))
 }
