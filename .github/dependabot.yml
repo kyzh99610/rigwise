@@ -1,0 +1,12 @@
+# Security updates for Rust crates and npm packages are turned on in the repository settings
+# (they open a pull request when a dependency has a known vulnerability). This file only keeps the
+# SHA-pinned GitHub Actions in .github/workflows up to date.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
