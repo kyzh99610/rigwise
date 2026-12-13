@@ -26,7 +26,7 @@ type DriverScan = {
   groups: DeviceGroup[]; vendor_links: VendorLink[]; board: string;
 };
 type InstallOutcome = { confirm: string | null; restore_point: string; results: ItemResult[] };
-type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string };
+type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
 type CleanResult = { id: string; name: string; freed: number; freed_text: string; deleted: number; skipped: number; message: string };
 type RegIssue = { id: string; category: string; category_name: string; key: string; value: string | null; detail: string; missing: string };
 type RegFixResult = { fixed: number; failed: number; backup: string; messages: string[] };
@@ -1217,7 +1217,7 @@ function pageDisks() {
         ${metric("通电时间", hours != null ? `${hours.toLocaleString()} 小时` : "—", hours != null ? `<div class="meta">约 ${Math.round(hours / 24)} 天</div>` : "")}
         ${metric("已写入", d.written != null ? fmtSize(d.written) : "—")}
         ${metric("已读取", d.read != null ? fmtSize(d.read) : "—")}
-        ${metric("通电次数", d.power_cycles != null ? String(d.power_cycles) : "—", d.unsafe_shutdowns ? `<div class="meta">异常断电 ${d.unsafe_shutdowns} 次</div>` : "")}
+        ${metric("通电次数", d.power_cycles != null ? String(d.power_cycles) : "—", d.unsafe_shutdowns ? `<div class="meta" title="${d.usb ? "移动硬盘多是没“安全弹出”就拔掉" : "内置硬盘多是死机后强制关机、突然断电或重启"}">异常断电 ${d.unsafe_shutdowns} 次</div>` : "")}
         ${metric("固件版本", d.firmware ? `<span class="mono">${esc(d.firmware)}</span>` : "—")}
       </div>
       ${d.notes.length ? `<div class="meta">${d.notes.map(esc).join(" · ")}</div>` : ""}
@@ -1228,7 +1228,7 @@ function pageDisks() {
         .join("")}</table></div></details>` : ""}
     </div>`;
   }
-  h += `<p class="muted small">提示：异常断电次数多，常见于移动硬盘没“安全弹出”就拔。寿命剩余是硬盘自己估算的写入寿命，不代表一定会在 0% 时坏掉，但低于 10% 建议换盘。</p>`;
+  h += `<p class="muted small">提示：“异常断电”是硬盘没收到关机通知就断了电。移动硬盘常见于没“安全弹出”就拔；内置硬盘则多来自死机后强制关机、突然断电或重启，次数一直在涨说明电脑经常死机或掉电。寿命剩余是硬盘自己估算的写入寿命，不代表一定会在 0% 时坏掉，但低于 10% 建议换盘。</p>`;
   return h;
 }
 
@@ -1270,6 +1270,8 @@ function pageJunk() {
   if (!S.junk) return h + (S.junkLoading ? loadingBlock("正在统计可以清理的文件…") : "");
   const sel = S.junk.filter((j) => S.junkSel.has(j.id) && j.available);
   const total = sel.reduce((a, b) => a + b.size, 0);
+  const unknown = S.junk.filter((j) => !j.size_known).length;
+  if (unknown) h += `<div class="note">有 ${unknown} 项需要管理员权限才能统计大小（表里显示“—”），实际能清理的可能比这里多。以管理员身份重新打开后能看到全部。</div>`;
   h += `<div class="toolbar"><span class="muted">已选 ${sel.length} 项，约 ${fmtSize(total)}</span><span class="grow"></span>
     <button class="btn" data-act="scan-junk" ${S.junkLoading || busy ? "disabled" : ""}>${S.junkLoading ? '<i class="spin"></i> 统计中' : "重新扫描"}</button>
     <button class="btn primary" data-act="clean-junk" ${!sel.length || busy ? "disabled" : ""}>清理选中的 (${fmtSize(total)})</button></div>
@@ -1277,7 +1279,7 @@ function pageJunk() {
     ${S.junk
       .map((j) => `<tr><td class="chk"><input type="checkbox" data-sel="junk" data-id="${esc(j.id)}" ${S.junkSel.has(j.id) && j.available ? "checked" : ""} ${!j.available || busy ? "disabled" : ""}></td>
       <td><div class="name">${esc(j.name)}</div><div class="meta">${esc(j.desc)}</div>${j.note ? `<div class="meta" style="color:var(--warn)">${esc(j.note)}</div>` : ""}</td>
-      <td>${esc(j.size_text)}</td><td>${j.files || ""}</td><td>${statusHtml(S.junkStatus[j.id])}</td></tr>`)
+      <td${j.size_known ? "" : ' title="不是管理员时读不到这个文件夹，统计不到大小"'}>${esc(j.size_text)}</td><td>${j.size_known ? j.files || "" : ""}</td><td>${statusHtml(S.junkStatus[j.id])}</td></tr>`)
       .join("")}</table></div>`;
   return h;
 }
@@ -1841,11 +1843,13 @@ function pageHardware() {
     <div class="chips">${[m.channels, m.slots ? `插槽 ${used}/${m.slots}` : "", m.max_capacity ? `主板最大支持 ${fmtSize(m.max_capacity)}` : "", `已用 ${m.load}%`].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>
     ${used ? `<div class="tbl" style="margin-top:12px"><table><tr><th>插槽</th><th>容量</th><th>品牌 / 型号</th><th>标称速度</th><th>正在运行</th><th>额定时序</th><th>Rank</th></tr>
       ${m.modules.map((x) => {
-        const rated = Math.max(x.rated_speed, x.speed);
+        // the backend already settled the rating (part number first: some boards echo the running speed in SMBIOS)
+        const rated = x.rated_speed || x.speed;
         const slow = x.configured && rated > x.configured + 100;
+        const over = x.rated_speed && x.configured > x.rated_speed + 100; // only with a known rating
         return `<tr><td>${esc(x.slot)}</td><td>${fmtSize(x.size)}</td><td><div class="name">${esc(x.maker || "—")}</div><div class="meta mono">${esc(x.part)}</div></td>
         <td>${rated ? `${fx(rated)} MT/s` : "—"}${x.rated_speed ? '<div class="meta">型号推算</div>' : ""}</td>
-        <td class="${slow ? "warn-text" : ""}">${x.configured ? `${fx(x.configured)} MT/s` : "—"}<div class="meta">${x.configured ? `实际时钟 ${fx(x.configured / 2)} MHz` : ""}</div></td>
+        <td class="${slow ? "warn-text" : ""}">${x.configured ? `${fx(x.configured)} MT/s` : "—"}<div class="meta">${x.configured ? `实际时钟 ${fx(x.configured / 2)} MHz${over ? "，高于标称（超频）" : ""}` : ""}</div></td>
         <td>${x.rated_cl ? `CL${x.rated_cl}` : "—"}</td><td>${x.rank ? `${x.rank === 1 ? "单面" : x.rank === 2 ? "双面" : x.rank} (${x.rank}R)` : "—"}</td></tr>`;
       }).join("")}</table></div>` : ""}
     ${memRing0(hw.ring0)}
@@ -2196,7 +2200,10 @@ function monGpu(s: Snapshot) {
         <div class="engines">${e.engines.map(([n, v]) => `<div><span>${esc(n)}</span>${pctBar(v)}<b>${fx(v, 0)}%</b></div>`).join("")}</div></div>`;
     }
   }
-  h += `<p class="muted small">“频率受限原因”告诉你显卡此刻为什么没跑到最高频率：空闲 = 没负载；功耗墙 = 达到功耗上限；温度墙 = 太热。打游戏时经常是功耗墙属于正常。</p>`;
+  // s.gpus are NVIDIA cards (NVML); other cards only show up in s.engines
+  if (s.gpus.length) h += `<p class="muted small">“频率受限原因”告诉你显卡此刻为什么没跑到最高频率：空闲 = 没负载；功耗墙 = 达到功耗上限；温度墙 = 太热。打游戏时经常是功耗墙属于正常。</p>`;
+  if (s.engines.some((e) => !s.gpus.some((g) => g.name === e.name)))
+    h += `<p class="muted small">AMD / Intel 显卡这里只能显示 Windows 提供的占用和显存；温度、频率和功耗要用显卡厂商自己的软件（AMD Software、Intel 显卡控制中心）查看。</p>`;
   return h || `<div class="panel empty">没有读到显卡数据</div>`;
 }
 
@@ -2235,11 +2242,11 @@ function pageMonitor() {
   const logging = !!H.snap?.logging;
   return `<h1>实时监控</h1><p class="sub">任务管理器 + 资源监视器 + 传感器监控：每秒刷新，记录最高、最低和平均值；可以一直记录到 CSV 文件，时间不限。</p>
   <div class="toolbar"><div class="tabs">${tabs.map(([k, l]) => `<button class="${H.monTab === k ? "on" : ""}" data-act="mon-tab" data-id="${k}">${l}</button>`).join("")}</div><span class="grow"></span>
-    ${H.monTab === "procs" ? `<input id="pflt" class="input" placeholder="搜索进程名 / PID" value="${esc(H.procFilter)}">` : ""}
     <button class="btn sm" data-act="mon-reset">重置最高/最低</button>
     <button class="btn sm${logging ? " primary" : ""}" data-act="mon-log">${logging ? "停止记录" : "记录到 CSV"}</button>
     <button class="btn sm" data-act="mon-logs">记录文件夹</button>
     <label class="check-line small"><input type="checkbox" data-act-change="mon-probe" ${H.snap?.probing !== false ? "checked" : ""}> 实测频率</label></div>
+  ${/* its own row: next to the tabs it pushed the toolbar onto two lines at the default window size */ H.monTab === "procs" ? `<div class="toolbar"><input id="pflt" class="input" style="width:260px" placeholder="搜索进程名 / PID" value="${esc(H.procFilter)}"></div>` : ""}
   <div id="mon-status" class="small" style="margin:-6px 0 10px">${monToolbar()}</div>
   <div id="mon-body">${monBody()}</div>`;
 }
@@ -2377,6 +2384,14 @@ function stressSensors() {
   </div>`;
 }
 
+/** What full-load temperature is normal, for the CPU this PC actually has. */
+function hotCpuText() {
+  const cpu = H.hw?.cpu.name ?? S.sys?.cpu ?? "";
+  if (/Intel/i.test(cpu)) return "13/14 代 i9 满载 90–100 °C 都常见";
+  if (/AMD|Ryzen/i.test(cpu)) return "锐龙 7000 及更新的型号满载 90–95 °C 都常见，这是它设计时允许的温度";
+  return "台式机 CPU 满载 80–100 °C 都常见";
+}
+
 function pageBench() {
   const busy = !!S.busy;
   const running = (k: string) => H.benchKind === k;
@@ -2426,7 +2441,7 @@ function pageBench() {
   </div>
   <div id="stress-sensors" style="margin-top:14px">${stressSensors()}</div>
   <div id="stress-live" style="margin-top:14px">${stressLive()}</div>
-  <p class="muted small">散热正常的电脑满载时温度高是正常的（13/14 代 i9 满载 90–100 °C 都常见，到温度墙会自动降频保护）；如果风扇不转或者有异味，立即停止。</p>`;
+  <p class="muted small">散热正常的电脑满载时温度高是正常的（${hotCpuText()}，到温度墙会自动降频保护）；如果风扇不转或者有异味，立即停止。</p>`;
   return h;
 }
 

@@ -740,10 +740,11 @@ async fn export_report() -> Result<String, String> {
         let h = cached.unwrap_or_else(hw::info);
         let disks = disk::scan(&Reporter::silent("disks")).disks;
         let mut text = hw::report(&h, &disks);
-        let t = tips::tips(&h, false);
+        // "good" tips are not suggestions: leave them out, and the heading too when nothing is left
+        let t: Vec<_> = tips::tips(&h, false).into_iter().filter(|x| x.level != "good").collect();
         if !t.is_empty() {
             text.push_str("\n建议\n");
-            for x in t.iter().filter(|x| x.level != "good") {
+            for x in &t {
                 text.push_str(&format!("  · [{}] {}\n", x.area, x.title));
             }
         }
