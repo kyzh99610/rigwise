@@ -345,22 +345,38 @@ pub fn enable_system_restore() -> Result<(), String> {
 }
 
 /// Restart this program with administrator rights.
-pub fn relaunch_as_admin() -> Result<(), String> {
-    use windows::core::HSTRING;
-    use windows::Win32::UI::Shell::ShellExecuteW;
+/// Start this exe again with administrator rights. Returns the new process (handle value; the
+/// caller closes it with `wait_and_close`) when Windows hands one back.
+pub fn relaunch_as_admin() -> Result<Option<isize>, String> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let r = unsafe {
-        ShellExecuteW(
-            None,
-            &HSTRING::from("runas"),
-            &HSTRING::from(exe.as_os_str()),
-            &HSTRING::new(),
-            &HSTRING::new(),
-            SW_SHOWNORMAL,
-        )
+    let verb = HSTRING::from("runas");
+    let file = HSTRING::from(exe.as_os_str());
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
     };
-    if (r.0 as isize) > 32 { Ok(()) } else { Err(tr!("没有获得管理员权限（可能在弹窗里点了“否”）")) }
+    match unsafe { ShellExecuteExW(&mut info) } {
+        Ok(()) => Ok((!info.hProcess.is_invalid()).then_some(info.hProcess.0 as isize)),
+        Err(_) => Err(tr!("没有获得管理员权限（可能在弹窗里点了“否”）")),
+    }
+}
+
+/// Wait until the process from `relaunch_as_admin` ends, then close its handle.
+pub fn wait_and_close(process: isize) {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+    let h = HANDLE(process as *mut std::ffi::c_void);
+    unsafe {
+        WaitForSingleObject(h, INFINITE);
+        let _ = CloseHandle(h);
+    }
 }
 
 #[cfg(test)]

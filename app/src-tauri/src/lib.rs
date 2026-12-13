@@ -103,11 +103,26 @@ async fn reboot_now() -> Result<(), String> {
 
 #[tauri::command]
 fn relaunch_admin(app: AppHandle) -> Result<(), String> {
-    system::relaunch_as_admin()?;
-    // The development build loads its page from the dev server, which stops when this process
-    // exits; keep it running there so the admin window can load. The release build embeds the page.
+    let child = system::relaunch_as_admin()?;
     if !cfg!(debug_assertions) {
+        if let Some(h) = child {
+            std::thread::spawn(move || system::wait_and_close(h));
+        }
         app.exit(0);
+        return Ok(());
+    }
+    // The development build loads its page from the dev server, which stops when this process
+    // exits. So this process stays, out of sight (no window, no tray icon), until the admin
+    // window closes; the release build embeds the page and simply quits.
+    for w in tauri::Manager::webview_windows(&app).values() {
+        let _ = w.hide();
+    }
+    tray::remove(&app);
+    if let Some(h) = child {
+        std::thread::spawn(move || {
+            system::wait_and_close(h);
+            app.exit(0);
+        });
     }
     Ok(())
 }

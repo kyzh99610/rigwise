@@ -23,6 +23,12 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 }
 
 /// Rebuild the menu after the display language changed (the tooltip follows on its next tick).
+/// Take the icon out of the notification area (the development build's hidden normal window
+/// after an admin relaunch).
+pub fn remove(app: &AppHandle) {
+    let _ = app.remove_tray_by_id(TRAY_ID);
+}
+
 pub fn refresh(app: &AppHandle) {
     if let (Some(tray), Ok(m)) = (app.tray_by_id(TRAY_ID), menu(app)) {
         let _ = tray.set_menu(Some(m));
