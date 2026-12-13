@@ -67,6 +67,8 @@ pub struct Cpu {
     pub features: Vec<String>,
     pub microcode: String,
     pub virtualization: String,
+    /// mobile (soldered BGA) processor, see `mobile_cpu`
+    pub mobile: bool,
 }
 
 /// Well-known code names (family, model); unknown ones stay empty rather than guessed.
@@ -289,6 +291,7 @@ pub fn cpu(sm: &[Sm]) -> Cpu {
             c.base_mhz = p.w(0x16).unwrap_or(0) as u32;
         }
     }
+    c.mobile = mobile_cpu(&c.name, &c.socket);
     c.measured = clock::measure_all(15);
     c.max_mhz = c.measured.iter().map(|m| m.mhz).max().unwrap_or(0);
     c.p_max_mhz = c.measured.iter().filter(|m| m.kind == "P").map(|m| m.mhz).max().unwrap_or(0);
@@ -308,6 +311,127 @@ pub fn cpu(sm: &[Sm]) -> Cpu {
     }
     .into();
     c
+}
+
+/// Mobile processors (soldered, run by the laptop maker's firmware): a BGA or AMD FP / FT / FL socket in
+/// SMBIOS, or the model number's suffix (i7-12700H, Ryzen 9 5980HX, Core Ultra 7 258V, i7-1065G7,
+/// Ryzen AI 9 HX 370). Desktop suffixes (K, F, T, X, X3D, G, GE …) and plain numbers are not mobile.
+pub fn mobile_cpu(name: &str, socket: &str) -> bool {
+    let s = socket.trim().to_uppercase();
+    if s.contains("BGA") || s.starts_with("FP") || s.starts_with("FT") || s.starts_with("FL1") {
+        return true;
+    }
+    let n = name.to_uppercase();
+    if n.contains("RYZEN AI") || n.contains("RYZEN Z") {
+        return true;
+    }
+    for w in n.split_whitespace() {
+        let w = w.rsplit('-').next().unwrap_or(w); // "i9-13980HX" → "13980HX"
+        let digits = w.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digits == 0 && w.len() >= 3 && w.starts_with('N') && w[1..].chars().all(|c| c.is_ascii_digit()) {
+            return true; // Intel N100 / N200 / N95
+        }
+        if digits < 3 {
+            continue; // "13th", "@", "2.30GHz"
+        }
+        // only the first model number counts: "Ryzen 7 8700G w/ Radeon 780M" is a desktop chip
+        let mut suffix = w[digits..].chars();
+        return match suffix.next() {
+            Some('H' | 'U' | 'Y' | 'P' | 'M' | 'Q' | 'V') => true,
+            Some('G') => suffix.next().is_some_and(|c| c.is_ascii_digit()), // i7-1065G7; Ryzen 5 5600G is desktop
+            _ => false,
+        };
+    }
+    false
+}
+
+// ------------------------------------------------------------------ laptop or desktop
+
+/// SMBIOS type 3 chassis type (bit 7 is the lock flag): its name, and whether it is a portable
+/// computer (None: the type says nothing, e.g. Other / Unknown or a value from a newer spec).
+fn chassis_kind(t: u8) -> (&'static str, Option<bool>) {
+    match t & 0x7F {
+        0x03 | 0x04 | 0x05 | 0x0F | 0x10 => ("台式机", Some(false)),
+        0x06 | 0x07 => ("塔式机箱", Some(false)),
+        0x08 => ("便携式电脑", Some(true)),
+        0x09 | 0x0A => ("笔记本", Some(true)),
+        0x0B => ("掌上设备", Some(true)),
+        0x0D => ("一体机", Some(false)),
+        0x0E => ("轻薄笔记本", Some(true)),
+        0x11 | 0x17 | 0x1C => ("服务器", Some(false)),
+        0x18 => ("密封式整机", Some(false)),
+        0x1E => ("平板电脑", Some(true)),
+        0x1F => ("二合一（可翻转）", Some(true)),
+        0x20 => ("二合一（可拆卸）", Some(true)),
+        0x22 => ("嵌入式电脑", Some(false)),
+        0x23 => ("迷你主机", Some(false)),
+        0x24 => ("电脑棒", Some(false)),
+        _ => ("", None),
+    }
+}
+
+fn chassis_type(sm: &[Sm]) -> u8 {
+    sm.iter().find(|s| s.ty == 3).and_then(|s| s.b(0x05)).unwrap_or(0)
+}
+
+/// Everything that tells a laptop from a desktop, all read offline.
+#[derive(Clone, Debug, Default)]
+pub struct FormHints {
+    /// SMBIOS type 3 chassis type, 0 when missing
+    pub chassis: u8,
+    /// a long-term system battery (a UPS reports itself as short-term and doesn't count)
+    pub battery: bool,
+    /// the firmware has a lid switch
+    pub lid: bool,
+    /// the ACPI preferred power profile is Mobile or Slate
+    pub pm_mobile: bool,
+    pub mobile_cpu: bool,
+    /// every memory module is a SO-DIMM, soldered, or LPDDR
+    pub mobile_memory: bool,
+}
+
+/// Laptop or not, and the evidence. The chassis type decides when the firmware fills it in; a
+/// "desktop" chassis is overruled only by a lid and a battery together with a mobile platform
+/// (laptop firmware that kept AMI's default type 0x03). Without a usable chassis type it takes a lid
+/// or a battery plus one more hint, so a desktop on a UPS or a mini PC with a mobile CPU stays a desktop.
+pub fn laptop_verdict(h: &FormHints) -> (bool, String) {
+    let (name, portable) = chassis_kind(h.chassis);
+    let platform = h.mobile_cpu || h.pm_mobile || h.mobile_memory;
+    let laptop = match portable {
+        Some(true) => true,
+        Some(false) => h.lid && h.battery && (h.mobile_cpu || h.pm_mobile),
+        None => (h.lid && h.battery) || ((h.lid || h.battery) && platform),
+    };
+    let mut why = vec![];
+    if !name.is_empty() {
+        why.push(format!("SMBIOS 机箱类型：{name}"));
+    }
+    for (on, text) in [
+        (h.battery, "有内置电池"),
+        (h.lid, "有翻盖开关"),
+        (h.pm_mobile, "固件电源配置为移动设备"),
+        (h.mobile_cpu, "移动版处理器"),
+        (h.mobile_memory, "笔记本内存（SO-DIMM / 板载）"),
+    ] {
+        if on {
+            why.push(text.into());
+        }
+    }
+    (laptop, why.join("；"))
+}
+
+/// (long-term battery, lid switch, ACPI profile Mobile / Slate) from the power manager.
+fn power_hints() -> (bool, bool, bool) {
+    use windows::Win32::System::Power::{
+        CallNtPowerInformation, POWER_PLATFORM_ROLE_V2, PlatformRoleMobile, PlatformRoleSlate, PowerDeterminePlatformRoleEx, SYSTEM_POWER_CAPABILITIES, SystemPowerCapabilities,
+    };
+    let mut c = SYSTEM_POWER_CAPABILITIES::default();
+    let ok = unsafe {
+        CallNtPowerInformation(SystemPowerCapabilities, None, 0, Some(&mut c as *mut _ as *mut core::ffi::c_void), std::mem::size_of::<SYSTEM_POWER_CAPABILITIES>() as u32)
+    }
+    .is_ok();
+    let role = unsafe { PowerDeterminePlatformRoleEx(POWER_PLATFORM_ROLE_V2) };
+    (ok && c.SystemBatteriesPresent && !c.BatteriesAreShortTerm, ok && c.LidPresent, role == PlatformRoleMobile || role == PlatformRoleSlate)
 }
 
 // ------------------------------------------------------------------ SMBIOS
@@ -423,10 +547,16 @@ pub struct Board {
     pub secure_boot: String,
     pub tpm: String,
     pub smbios: String,
+    /// SMBIOS chassis type ("笔记本", "台式机" …), empty when the firmware leaves it open
+    pub chassis: String,
+    /// laptop, 2-in-1 or tablet: the maker's own firmware (no tuning options), thin cooling, a battery
+    pub laptop: bool,
+    /// the evidence for `laptop`
+    pub laptop_why: String,
 }
 
 fn board(sm: &[Sm], raw_ver: String) -> Board {
-    let mut b = Board { smbios: raw_ver, ..Default::default() };
+    let mut b = Board { smbios: raw_ver, chassis: chassis_kind(chassis_type(sm)).0.into(), ..Default::default() };
     if let Some(x) = sm.iter().find(|s| s.ty == 0) {
         b.bios_vendor = x.st(0x04);
         b.bios_version = x.st(0x05);
@@ -824,7 +954,17 @@ pub fn info() -> HwInfo {
     if let Some(c) = ring0.timings.as_ref().map(|t| t.controllers).filter(|c| *c > 0) {
         memory.channels = channel_text(memory.modules.len(), Some(c));
     }
-    HwInfo { cpu: cpu(&sm), board: board(&sm, ver), memory, gpus: gpus(), os: os(), ring0 }
+    let cpu = cpu(&sm);
+    let mut board = board(&sm, ver);
+    let (battery, lid, pm_mobile) = power_hints();
+    let hints = FormHints { chassis: chassis_type(&sm), battery, lid, pm_mobile, mobile_cpu: cpu.mobile, mobile_memory: mobile_memory(&memory.modules) };
+    (board.laptop, board.laptop_why) = laptop_verdict(&hints);
+    HwInfo { cpu, board, memory, gpus: gpus(), os: os(), ring0 }
+}
+
+/// Every module is a SO-DIMM, soldered, or LPDDR (which is always soldered).
+fn mobile_memory(mods: &[Module]) -> bool {
+    !mods.is_empty() && mods.iter().all(|m| m.form.starts_with("SO-DIMM") || m.form.starts_with("板载") || m.kind.starts_with("LPDDR"))
 }
 
 // ------------------------------------------------------------------ text report
@@ -879,6 +1019,7 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     line("", "");
     line("主板", &format!("{} {} {}", b.maker, b.product, b.version).trim().to_string());
     line("整机型号", &b.system);
+    line("机器类型", &format!("{}（{}）", if b.laptop { "笔记本" } else { "台式机 / 其他" }, if b.laptop_why.is_empty() { "固件没有说明" } else { &b.laptop_why }));
     line("BIOS", &format!("{} {}（{}）", b.bios_vendor, b.bios_version, b.bios_date));
     line("启动方式", &b.firmware);
     line("安全启动", &b.secure_boot);
@@ -1018,6 +1159,95 @@ mod tests {
         assert_eq!(p(&[("DIMM0", "BANK 0"), ("DIMM0", "BANK 2")]), ["BANK 0 · DIMM0", "BANK 2 · DIMM0"]);
         // nothing to tell them apart: unchanged
         assert_eq!(p(&[("DIMM 1", ""), ("DIMM 1", "")]), ["DIMM 1", "DIMM 1"]);
+    }
+
+    #[test]
+    fn mobile_cpus() {
+        for (name, socket) in [
+            ("AMD Ryzen 9 5980HX with Radeon Graphics", "FP6"), // the test laptop
+            ("AMD Ryzen 9 5980HX with Radeon Graphics", ""),
+            ("AMD Ryzen 7 7840HS w/ Radeon 780M Graphics", "Other"),
+            ("AMD Ryzen 9 7945HX3D with Radeon Graphics", "FL1"),
+            ("AMD Ryzen AI 9 HX 370 w/ Radeon 890M", ""),
+            ("AMD Ryzen 5 7520U with Radeon Graphics", ""),
+            ("13th Gen Intel(R) Core(TM) i9-13980HX", "U3E1"),
+            ("Intel(R) Core(TM) i9-8950HK CPU @ 2.90GHz", ""),
+            ("Intel(R) Core(TM) i7-1065G7 CPU @ 1.30GHz", ""),
+            ("12th Gen Intel(R) Core(TM) i5-1240P", ""),
+            ("Intel(R) Core(TM) Ultra 7 155H", ""),
+            ("Intel(R) Core(TM) Ultra 7 258V", ""),
+            ("Intel(R) Core(TM) i7-4720HQ CPU @ 2.60GHz", ""),
+            ("Intel(R) N100", ""),
+            ("Intel(R) Core(TM) i3-N305", ""),
+            ("Some CPU", "FCBGA1744"),
+        ] {
+            assert!(mobile_cpu(name, socket), "{name} / {socket}");
+        }
+        for (name, socket) in [
+            ("13th Gen Intel(R) Core(TM) i9-13900KS", "LGA1700"),
+            ("12th Gen Intel(R) Core(TM) i5-12400F", "LGA1700"),
+            ("Intel(R) Core(TM) i5-6500T CPU @ 2.50GHz", "U3E1"),
+            ("Intel(R) Core(TM) Ultra 9 285K", "LGA1851"),
+            ("Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz", "Socket 0"),
+            ("AMD Ryzen 9 7950X3D 16-Core Processor", "AM5"),
+            ("AMD Ryzen 7 8700G w/ Radeon 780M Graphics", "AM5"),
+            ("AMD Ryzen 5 5600G with Radeon Graphics", "AM4"),
+            ("AMD Ryzen 5 PRO 5650GE with Radeon Graphics", "AM4"),
+            ("AMD Ryzen Threadripper 3970X 32-Core Processor", "sTRX4"),
+            ("", ""),
+        ] {
+            assert!(!mobile_cpu(name, socket), "{name} / {socket}");
+        }
+    }
+
+    #[test]
+    fn laptop_or_desktop() {
+        let v = |h: FormHints| laptop_verdict(&h).0;
+        let mobile = FormHints { mobile_cpu: true, mobile_memory: true, ..Default::default() };
+        // the test laptop (ASUS ROG Strix G513QY): Notebook, battery, FP6, SO-DIMM
+        let (yes, why) = laptop_verdict(&FormHints { chassis: 0x0A, battery: true, lid: true, pm_mobile: true, ..mobile.clone() });
+        assert!(yes);
+        assert!(why.starts_with("SMBIOS 机箱类型：笔记本；有内置电池"), "{why}");
+        for c in [0x08, 0x09, 0x0E, 0x1E, 0x1F, 0x20, 0x8A] {
+            assert!(v(FormHints { chassis: c, ..Default::default() }), "chassis {c:#x}");
+        }
+        // desktops: the chassis decides, a UPS never counts as a battery (power_hints drops it)
+        assert!(!v(FormHints { chassis: 0x03, ..Default::default() }));
+        assert!(!v(FormHints { chassis: 0x07, battery: true, ..Default::default() }));
+        assert!(!v(FormHints { chassis: 0x0D, mobile_cpu: true, ..Default::default() })); // all-in-one
+        assert!(!v(FormHints { chassis: 0x23, ..mobile.clone() })); // mini PC with a laptop CPU
+        // laptop firmware that kept the default "Desktop" type
+        assert!(v(FormHints { chassis: 0x03, battery: true, lid: true, ..mobile.clone() }));
+        assert!(!v(FormHints { chassis: 0x03, battery: true, ..mobile.clone() }));
+        // no usable chassis type: a battery or lid plus a mobile platform
+        for c in [0x00, 0x01, 0x02, 0x7F] {
+            assert!(v(FormHints { chassis: c, battery: true, mobile_cpu: true, ..Default::default() }));
+            assert!(v(FormHints { chassis: c, lid: true, pm_mobile: true, ..Default::default() }));
+            assert!(v(FormHints { chassis: c, lid: true, battery: true, ..Default::default() }));
+            assert!(!v(FormHints { chassis: c, battery: true, ..Default::default() }));
+            assert!(!v(FormHints { chassis: c, ..mobile.clone() }));
+        }
+        assert_eq!(laptop_verdict(&FormHints::default()), (false, String::new()));
+    }
+
+    #[test]
+    fn chassis_from_smbios() {
+        // header + type 3 (manufacturer string, chassis type 0x0A at offset 5) + end
+        let mut t = vec![0u8, 3, 4, 0, 0, 0, 0, 0];
+        let mut body = vec![3u8, 0x0D, 0x30, 0, 1, 0x0A, 0, 0, 0, 0, 0, 0, 0];
+        body.extend_from_slice(b"ASUSTeK COMPUTER INC.\0\0");
+        body.extend_from_slice(&[127, 4, 3, 0, 0, 0]);
+        t[4..8].copy_from_slice(&(body.len() as u32).to_le_bytes());
+        t.extend(body);
+        let sm = parse_smbios(&t);
+        assert_eq!(chassis_type(&sm), 0x0A);
+        assert_eq!(chassis_kind(chassis_type(&sm)).0, "笔记本");
+        assert_eq!(chassis_type(&parse_smbios(&[])), 0);
+        let m = |form: &str, kind: &str| Module { form: form.into(), kind: kind.into(), ..Default::default() };
+        assert!(mobile_memory(&[m("SO-DIMM 笔记本内存条", "DDR4"), m("SO-DIMM 笔记本内存条", "DDR4")]));
+        assert!(mobile_memory(&[m("", "LPDDR5")]));
+        assert!(!mobile_memory(&[m("SO-DIMM 笔记本内存条", "DDR4"), m("DIMM 台式机内存条", "DDR4")]));
+        assert!(!mobile_memory(&[]));
     }
 
     #[test]

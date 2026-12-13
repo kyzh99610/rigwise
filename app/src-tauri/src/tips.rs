@@ -1,6 +1,8 @@
 //! Suggestions from what we detected: settings that are probably wrong (XMP off, single channel, old
 //! microcode, Resizable BAR off …) and, optionally, where there is usually overclocking headroom.
 //! Nothing here changes any setting; every tip says what to do and how to check it is stable.
+//! Laptops (`Board.laptop`) and mobile CPUs get no BIOS tuning tips: their firmware has no such
+//! menus, so they get the maker's performance modes and cooling instead, and no long full-load runs.
 
 use serde::Serialize;
 
@@ -123,15 +125,60 @@ fn is_intel(h: &HwInfo) -> bool {
     h.cpu.vendor.contains("Intel")
 }
 
+/// Raptor Lake-HX laptop chips (i9-13980HX …) share these CPUID models with the desktop parts.
 fn raptor_desktop(h: &HwInfo) -> bool {
-    is_intel(h) && h.cpu.family == 6 && matches!(h.cpu.model, 0xB7 | 0xBF)
+    is_intel(h) && h.cpu.family == 6 && matches!(h.cpu.model, 0xB7 | 0xBF) && !h.cpu.mobile
 }
 
 /// 13th/14th-gen desktop chips on the Raptor Lake die (CPUID 0xB0671, model 0xB7): the ones hit by
 /// the Vmin-shift problem, with microcode 0x12B / 0x12F. Model 0xBF (i5 / i3 on Alder Lake dies)
-/// uses Alder Lake microcode numbers (0x2C–0x3A) and was not affected.
+/// uses Alder Lake microcode numbers (0x2C–0x3A) and was not affected; neither were the mobile HX
+/// chips on the same die, according to Intel.
 fn vmin_affected(h: &HwInfo) -> bool {
-    is_intel(h) && h.cpu.family == 6 && h.cpu.model == 0xB7
+    is_intel(h) && h.cpu.family == 6 && h.cpu.model == 0xB7 && !h.cpu.mobile
+}
+
+/// A desktop board whose BIOS has the usual CPU and memory tuning menus. Laptops and machines built
+/// around a mobile (BGA) CPU run the maker's firmware, which normally hides all of that.
+fn tunable(h: &HwInfo) -> bool {
+    !h.board.laptop && !h.cpu.mobile
+}
+
+/// Laptop maker from SMBIOS: (Chinese name, its control software with performance modes).
+fn laptop_maker(h: &HwInfo) -> Option<(&'static str, &'static str)> {
+    let s = format!("{} {}", h.board.system, h.board.maker).to_uppercase();
+    let word = |w: &str| s.split(|c: char| !c.is_ascii_alphanumeric()).any(|x| x == w);
+    Some(if s.contains("ASUS") {
+        ("华硕", "Armoury Crate 或 MyASUS")
+    } else if s.contains("LENOVO") {
+        ("联想", "Lenovo Vantage 或 Legion Space")
+    } else if word("HP") || s.contains("HEWLETT") {
+        ("惠普", "OMEN Gaming Hub 或 HP Command Center")
+    } else if s.contains("DELL") || s.contains("ALIENWARE") {
+        ("戴尔", "Alienware Command Center 或 Dell Power Manager")
+    } else if s.contains("MICRO-STAR") || word("MSI") {
+        ("微星", "MSI Center")
+    } else if s.contains("ACER") {
+        ("宏碁", "PredatorSense 或 NitroSense")
+    } else {
+        return None;
+    })
+}
+
+/// "华硕的控制软件（Armoury Crate 或 MyASUS）" for the laptop tips.
+fn maker_app(h: &HwInfo) -> String {
+    match laptop_maker(h) {
+        Some((name, app)) => format!("{name}的控制软件（{app}）"),
+        None => "厂商自带的控制软件".into(),
+    }
+}
+
+/// Where a laptop's BIOS updates live: the maker's support site, not a board maker's.
+fn maker_site(h: &HwInfo) -> String {
+    match laptop_maker(h) {
+        Some((name, _)) => format!("{name}官网的服务支持页"),
+        None => "笔记本厂商官网的服务支持页".into(),
+    }
 }
 
 /// The limit the CPU really obeys: the lower of the enabled MSR and MMIO limits; an MSR limit with
@@ -146,7 +193,9 @@ fn effective_limit(msr: Option<f64>, on: bool, mmio: Option<f64>) -> Option<f64>
 
 fn unlocked(h: &HwInfo) -> bool {
     let n = h.cpu.name.to_uppercase();
-    if is_intel(h) {
+    if h.cpu.mobile {
+        false // i9-8950HK, Ryzen 9 5980HX: "unlocked" on paper, but laptop firmware has no menus for it
+    } else if is_intel(h) {
         // i9-13900KS, i7-14700KF, Core Ultra 9 285K
         n.split_whitespace().any(|w| w.chars().any(|c| c.is_ascii_digit()) && (w.ends_with('K') || w.ends_with("KF") || w.ends_with("KS")))
     } else {
@@ -206,7 +255,16 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         let w = |x: f64| if x >= 4000.0 { "不限".to_string() } else { format!("{x:.0} W") };
         if let (Some(p1), Some(p2)) = (pl1, pl2) {
             let now = format!("现在实际生效的是 PL1 {} / PL2 {}（取 CPU 内部和内存控制器两组限制里较低的、已启用的那个）。", w(p1), w(p2));
-            if p1 >= 4000.0 || p2 >= 4000.0 {
+            if h.board.laptop {
+                // the EC / Dynamic Tuning moves these all the time; the BIOS has no menu for them
+                t.push(tip(
+                    "info",
+                    "CPU",
+                    &format!("CPU 功耗墙：PL1 {} / PL2 {}", w(p1), w(p2)),
+                    &format!("笔记本的功耗上限由厂商的性能模式和散热策略随时调整，插电和用电池、不同模式下都不一样，这里是读取时的值。{now}"),
+                    &[],
+                ));
+            } else if p1 >= 4000.0 || p2 >= 4000.0 {
                 let raptor_i9 = raptor_desktop(h) && c.name.contains("i9");
                 let why = if raptor_i9 {
                     format!(
@@ -242,7 +300,15 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         }
         let cfg = mods.iter().map(|x| x.configured).filter(|x| *x > 0).min().unwrap_or(0);
         let kind = mods[0].kind.clone();
-        if cfg > 0 && rs > cfg + 100 {
+        if cfg > 0 && rs > cfg + 100 && !tunable(h) {
+            t.push(tip(
+                "info",
+                "内存",
+                &format!("内存跑在 {cfg} MT/s，内存条标称 {rs} MT/s"),
+                "笔记本和迷你主机的 BIOS 大多没有 XMP / EXPO 选项，内存按 JEDEC 标准速度运行是正常的。",
+                &["少数游戏本的 BIOS 或厂商控制软件里有内存超频开关，有的话可以打开，开完跑一轮内存稳定性测试"],
+            ));
+        } else if cfg > 0 && rs > cfg + 100 {
             t.push(tip(
                 "warn",
                 "内存",
@@ -260,17 +326,18 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 ],
             ));
         } else if cfg > 0 && rs > 0 && cfg >= rs.saturating_sub(100) && rs > if kind == "DDR5" { 4800 } else { 2666 } {
-            t.push(tip("good", "内存", &format!("内存已经跑在标称速度 {cfg} MT/s"), "XMP / EXPO 已生效。", &[]));
+            t.push(tip("good", "内存", &format!("内存已经跑在标称速度 {cfg} MT/s"), if tunable(h) { "XMP / EXPO 已生效。" } else { "" }, &[]));
         }
         let n = mods.len();
-        if n == 1 {
-            t.push(tip(
-                "warn",
-                "内存",
-                "只有一根内存条（单通道）",
-                "单通道带宽只有双通道的一半，游戏帧数和核显性能都会明显受影响。",
-                &["再加一根同型号、同容量的内存条，插在主板说明书推荐的第二个插槽（通常是 A2 + B2）"],
-            ));
+        if n == 1 && h.board.laptop && mods[0].form.starts_with("板载") {
+            t.push(tip("info", "内存", "内存是单通道的", "这台笔记本的内存焊在主板上，带宽只有双通道的一半，游戏帧数和核显性能会受影响。", &[]));
+        } else if n == 1 {
+            let how: &[&str] = if h.board.laptop {
+                &["先看这台笔记本有没有空的内存插槽（有的机型只有一个）", "有空槽就加一根同频率、同容量的 SO-DIMM 内存条"]
+            } else {
+                &["再加一根同型号、同容量的内存条，插在主板说明书推荐的第二个插槽（通常是 A2 + B2）"]
+            };
+            t.push(tip("warn", "内存", "只有一根内存条（单通道）", "单通道带宽只有双通道的一半，游戏帧数和核显性能都会明显受影响。", how));
         } else if n % 2 == 1 {
             t.push(tip("info", "内存", &format!("插了 {n} 根内存（单数）"), "单数内存条时，只有一部分容量能以双通道运行。", &["换成成对的内存条"]));
         }
@@ -299,7 +366,8 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         if m.load >= 85 {
             t.push(tip("info", "内存", &format!("内存已经用了 {}%", m.load), "内存吃紧时系统会把数据换到硬盘上，会卡顿。", &["在「实时监控」里看看哪个程序占得最多", "常年这么高的话考虑加内存"]));
         }
-        if let Some(l) = live {
+        // Gear and timings are BIOS settings that laptop firmware doesn't offer
+        if let Some(l) = live.filter(|_| tunable(h)) {
             let speed = l.speed.unwrap_or(cfg as f64);
             if is_intel(h) && l.ddr == "DDR4" && l.gear == "Gear 2" && speed > 0.0 && speed <= 3800.0 {
                 t.push(tip(
@@ -332,16 +400,27 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
     for g in &h.gpus {
         let Some(nv) = &g.nv else { continue };
         if nv.bar1_total > 0 && nv.bar1_total <= 256 * 1048576 && nv.mem_total > 2 * 1073741824 {
-            t.push(tip(
-                "warn",
-                "显卡",
-                "可调整大小 BAR（Resizable BAR）没开",
-                "开了以后 CPU 能一次访问全部显存，很多新游戏能多 3–10% 帧数。",
-                &["BIOS 里关闭 CSM（兼容模式），打开 Above 4G Decoding 和 Re-Size BAR Support", "Windows 必须是 UEFI 方式安装的（硬件信息里“固件”显示 UEFI 即可）"],
-            ));
+            if h.board.laptop {
+                t.push(tip(
+                    "info",
+                    "显卡",
+                    "可调整大小 BAR（Resizable BAR）没开",
+                    "开了以后 CPU 能一次访问全部显存，很多新游戏能多 3–10% 帧数。笔记本的 BIOS 里一般没有这个开关，要靠厂商发布支持它的 BIOS 和显卡 VBIOS 更新。",
+                    &[&format!("到{}，看这款机型的 BIOS / VBIOS 更新说明里有没有 Resizable BAR", maker_site(h))],
+                ));
+            } else {
+                t.push(tip(
+                    "warn",
+                    "显卡",
+                    "可调整大小 BAR（Resizable BAR）没开",
+                    "开了以后 CPU 能一次访问全部显存，很多新游戏能多 3–10% 帧数。",
+                    &["BIOS 里关闭 CSM（兼容模式），打开 Above 4G Decoding 和 Re-Size BAR Support", "Windows 必须是 UEFI 方式安装的（硬件信息里“固件”显示 UEFI 即可）"],
+                ));
+            }
         }
         let width = |s: &str| s.rsplit('x').next().and_then(|w| w.trim().parse::<u32>().ok());
-        if let (Some(now), Some(max)) = (width(&nv.pcie_now), width(&nv.pcie_max)) {
+        // a laptop GPU's lane count is fixed by its design
+        if let (Some(now), Some(max), false) = (width(&nv.pcie_now), width(&nv.pcie_max), h.board.laptop) {
             if now < max {
                 t.push(tip(
                     "warn",
@@ -353,7 +432,8 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             }
         }
         if overclock {
-            if let (Some(lim), Some(max)) = (nv.power_limit, nv.power_max) {
+            // laptop GPUs report a higher maximum (Dynamic Boost) but don't let anyone raise the limit
+            if let (Some(lim), Some(max), false) = (nv.power_limit, nv.power_max, h.board.laptop) {
                 if max > lim + 5.0 {
                     t.push(tip(
                         "oc",
@@ -369,7 +449,11 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 "显卡",
                 &format!("{}：降压往往比加频更划算", g.name),
                 "NVIDIA 显卡出厂电压留了余量。把频率-电压曲线在 0.90–0.95 V 处拉平，通常能保持接近原来的频率，同时功耗和温度下降一截。显存频率一般还能再加一些（经验值：GDDR6X/GDDR7 多数能 +500～+1000 MHz）。",
-                &["每次只改一项，改完跑游戏或 3D 测试至少 20 分钟", "画面出现闪烁色块、驱动重置就退回上一步", "显存加多了不会马上崩，但会自动纠错导致性能反而下降：加了以后帧数不升就退回"],
+                &[
+                    if h.board.laptop { "每次只改一项，改完在平时玩的游戏里试一会儿" } else { "每次只改一项，改完跑游戏或 3D 测试至少 20 分钟" },
+                    "画面出现闪烁色块、驱动重置就退回上一步",
+                    "显存加多了不会马上崩，但会自动纠错导致性能反而下降：加了以后帧数不升就退回",
+                ],
             ));
         }
     }
@@ -379,13 +463,23 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
     if let Some(y) = bios_year(&b.bios_date) {
         let now: i32 = chrono::Local::now().format("%Y").to_string().parse().unwrap_or(y);
         if now - y >= 2 {
-            t.push(tip(
-                "info",
-                "主板",
-                &format!("BIOS 是 {y} 年的"),
-                "新 BIOS 通常会修复安全漏洞、改善内存兼容性和稳定性。",
-                &["到主板官网找到同型号的最新 BIOS，看更新说明再决定", "刷 BIOS 时不要断电；之前改过的 BIOS 设置会恢复默认"],
-            ));
+            if b.laptop {
+                t.push(tip(
+                    "info",
+                    "主板",
+                    &format!("BIOS 是 {y} 年的"),
+                    "新 BIOS 通常会修复安全漏洞，改善稳定性、续航和散热控制。笔记本的 BIOS 更新也常通过 Windows 更新或厂商软件推送。",
+                    &[&format!("到{}按整机型号找最新 BIOS，看更新说明再决定", maker_site(h)), "刷 BIOS 时插着电源，不要合盖或关机；之前改过的 BIOS 设置会恢复默认"],
+                ));
+            } else {
+                t.push(tip(
+                    "info",
+                    "主板",
+                    &format!("BIOS 是 {y} 年的"),
+                    "新 BIOS 通常会修复安全漏洞、改善内存兼容性和稳定性。",
+                    &["到主板官网找到同型号的最新 BIOS，看更新说明再决定", "刷 BIOS 时不要断电；之前改过的 BIOS 设置会恢复默认"],
+                ));
+            }
         }
     }
     if b.secure_boot.contains("关闭") {
@@ -403,7 +497,26 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
 
     // ---- optional: where there's usually more headroom
     if overclock {
-        if raptor_desktop(h) {
+        if b.laptop {
+            // no multiplier, PBO, voltage or memory menus in laptop firmware; power and heat set the clocks
+            t.push(tip(
+                "oc",
+                "CPU",
+                "笔记本：性能模式比超频管用",
+                "笔记本的 BIOS 一般不开放倍频、电压和内存超频这类选项，CPU 和显卡能用多少功耗由厂商的性能模式和散热决定。插着电源用最高性能模式，频率最高；想安静、凉快就用静音模式。",
+                &[
+                    &format!("在{}里切换性能模式；没有的话用 Windows 设置里的“电源模式”", maker_app(h)),
+                    "CPU 降压只在厂商软件或 BIOS 自己提供这个选项时再调，每次降一小档，改完在平时用的软件和游戏里观察有没有死机",
+                ],
+            ));
+            t.push(tip(
+                "oc",
+                "CPU",
+                "笔记本：散热决定能跑多快",
+                "笔记本的 CPU 和显卡频率主要受温度限制。进风口被挡住、散热片积灰或导热硅脂老化以后，同样的性能模式下频率会明显下降。",
+                &["用了两年以上、风扇声音变大或温度明显升高的话，清灰并更换导热硅脂；液态金属散热的机型交给售后处理"],
+            ));
+        } else if raptor_desktop(h) {
             t.push(tip(
                 "oc",
                 "CPU",
@@ -432,7 +545,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 &["BIOS 里 Precision Boost Overdrive 选 Advanced，Curve Optimizer 选 All Cores Negative，先从 10 开始", "跑本软件的 CPU 稳定性测试 30 分钟以上，再长期观察是否闲置时死机（降压过头的典型症状）"],
             ));
         }
-        if let Some(m0) = m.modules.first() {
+        if let Some(m0) = m.modules.first().filter(|_| tunable(h)) {
             let (rs, rcl, _) = rated(m0);
             let n = m.modules.len();
             let gear1 = if is_intel(h) { "Intel 12–14 代的 DDR4 在 Gear 1（内存控制器和内存同频）下一般能到 3600–4000" } else { "AMD 的 DDR4 平台要让 Infinity Fabric 频率（FCLK）等于内存频率的一半，一般上限 3600–3800" };
@@ -560,6 +673,136 @@ mod tests {
         h.ring0.power = Some(crate::msr::PowerInfo { pl1: Some(125.0), pl1_on: true, pl2: Some(150.0), pl2_on: true, ..Default::default() });
         let p = super::tips(&h, false).into_iter().find(|x| x.title.contains("功耗墙")).unwrap();
         assert_eq!(p.level, "good");
+    }
+
+    fn ddr4(part: &str, form: &str, speed: u32, configured: u32) -> crate::hw::Module {
+        crate::hw::Module { kind: "DDR4".into(), form: form.into(), part: part.into(), speed, configured, size: 16 << 30, ..Default::default() }
+    }
+
+    /// ASUS ROG Strix G513QY (the 2026-12-12 test laptop): Ryzen 9 5980HX, 2 × Kingston FURY Impact
+    /// DDR4-3200 CL20 SO-DIMM, BIOS from 2021.
+    fn g513qy() -> crate::hw::HwInfo {
+        let mut h = crate::hw::HwInfo::default();
+        h.cpu.vendor = "AuthenticAMD".into();
+        h.cpu.family = 0x19;
+        h.cpu.model = 0x50;
+        h.cpu.name = "AMD Ryzen 9 5980HX with Radeon Graphics".into();
+        h.cpu.socket = "FP6".into();
+        h.cpu.mobile = crate::hw::mobile_cpu(&h.cpu.name, &h.cpu.socket);
+        h.board.system = "ASUSTeK COMPUTER INC. ROG Strix G513QY_G513QY".into();
+        h.board.maker = "ASUSTeK COMPUTER INC.".into();
+        h.board.bios_date = "06/09/2021".into();
+        h.board.laptop = true;
+        let so = "SO-DIMM 笔记本内存条";
+        h.memory.modules = vec![ddr4("KF3200C20S4/16G", so, 3200, 3200), ddr4("KF3200C20S4/16G", so, 3200, 3200)];
+        h
+    }
+
+    /// A desktop with the same kind of parts: Ryzen 9 5950X, DDR4-3600 CL16 kit at 3600.
+    fn desktop_5950x() -> crate::hw::HwInfo {
+        let mut h = crate::hw::HwInfo::default();
+        h.cpu.vendor = "AuthenticAMD".into();
+        h.cpu.family = 0x19;
+        h.cpu.model = 0x21;
+        h.cpu.name = "AMD Ryzen 9 5950X 16-Core Processor".into();
+        h.cpu.socket = "AM4".into();
+        h.board.maker = "ASUSTeK COMPUTER INC.".into();
+        h.board.product = "ROG STRIX X570-E GAMING".into();
+        h.board.bios_date = "06/09/2021".into();
+        let d = "DIMM 台式机内存条";
+        h.memory.modules = vec![ddr4("F4-3600C16D-16GTZNC", d, 2133, 3600), ddr4("F4-3600C16D-16GTZNC", d, 2133, 3600)];
+        h
+    }
+
+    fn all_text(t: &[super::Tip]) -> String {
+        t.iter().map(|x| format!("{} {} {}", x.title, x.detail, x.how.join(" "))).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn laptop_gets_no_bios_tuning() {
+        let h = g513qy();
+        assert!(h.cpu.mobile);
+        let t = super::tips(&h, true);
+        let text = all_text(&t);
+        for bad in ["PBO", "Precision Boost", "Curve Optimizer", "曲线优化", "DRAM Voltage", "tRFC", "加频", "倍频（", "Ai Tweaker", "主板官网", "30 分钟"] {
+            assert!(!text.contains(bad), "laptop tips mention {bad}:\n{text}");
+        }
+        assert!(!t.iter().any(|x| x.level == "oc" && x.area == "内存"), "{text}");
+        // the replacements: the maker's performance modes, cooling, the maker's support site
+        let perf = t.iter().find(|x| x.title.contains("性能模式")).expect("performance-mode tip");
+        assert!(perf.how[0].contains("华硕") && perf.how[0].contains("Armoury Crate"), "{:?}", perf.how);
+        assert!(t.iter().any(|x| x.title.contains("散热")));
+        let bios = t.iter().find(|x| x.title.contains("BIOS 是")).expect("BIOS age tip");
+        assert!(bios.how[0].contains("华硕官网的服务支持页"), "{:?}", bios.how);
+        // JEDEC 3200 at 3200 is fine, but it isn't XMP
+        let mem = t.iter().find(|x| x.level == "good" && x.area == "内存").expect("memory ok");
+        assert!(!mem.detail.contains("XMP"), "{}", mem.detail);
+        // without the overclock switch there are no oc tips at all
+        assert!(!super::tips(&h, false).iter().any(|x| x.level == "oc"));
+    }
+
+    #[test]
+    fn desktop_keeps_tuning_tips() {
+        let t = super::tips(&desktop_5950x(), true);
+        let text = all_text(&t);
+        assert!(t.iter().any(|x| x.title.contains("PBO")), "{text}");
+        assert!(t.iter().any(|x| x.level == "oc" && x.area == "内存" && x.title.contains("DDR4 3600")), "{text}");
+        assert!(!t.iter().any(|x| x.title.contains("性能模式") || x.title.contains("笔记本")), "{text}");
+        assert!(text.contains("主板官网"), "{text}");
+    }
+
+    #[test]
+    fn laptop_memory_below_rated_is_not_a_warning() {
+        // XMP-rated SO-DIMMs running at JEDEC speed: a desktop would be told to enable XMP
+        let mut h = g513qy();
+        h.memory.modules = vec![ddr4("KF432S20IBK2/32", "SO-DIMM 笔记本内存条", 3200, 2666), ddr4("KF432S20IBK2/32", "SO-DIMM 笔记本内存条", 3200, 2666)];
+        let m = super::tips(&h, false).into_iter().find(|x| x.title.contains("2666")).expect("memory speed tip");
+        assert_eq!(m.level, "info");
+        assert!(!m.how.iter().any(|s| s.contains("Profile 1")), "{:?}", m.how);
+        h.board.laptop = false;
+        h.cpu.mobile = false;
+        let m = super::tips(&h, false).into_iter().find(|x| x.title.contains("2666")).unwrap();
+        assert_eq!(m.level, "warn");
+    }
+
+    #[test]
+    fn mobile_intel_and_mini_pc() {
+        // Raptor Lake-HX shares model 0xB7 with the desktop i9s, but isn't affected by Vmin shift
+        let mut h = intel(0xB7, "13th Gen Intel(R) Core(TM) i9-13980HX", "0x11F");
+        h.cpu.mobile = true;
+        h.board.laptop = true;
+        h.ring0.power = Some(crate::msr::PowerInfo { pl1: Some(4095.0), pl1_on: true, pl2: Some(4095.0), pl2_on: true, ..Default::default() });
+        let t = super::tips(&h, true);
+        assert!(!t.iter().any(|x| x.title.contains("微码") || x.title.contains("13/14 代酷睿")), "{}", all_text(&t));
+        let p = t.iter().find(|x| x.title.contains("功耗墙")).expect("power tip");
+        assert_eq!(p.level, "info");
+        assert!(p.how.is_empty());
+        // i9-8950HK ends in K, but it's a laptop chip
+        let mut h = intel(0x9E, "Intel(R) Core(TM) i9-8950HK CPU @ 2.90GHz", "0xF4");
+        h.cpu.mobile = true;
+        assert!(!super::tips(&h, true).iter().any(|x| x.title.contains("不锁倍频")));
+        // a mini PC (not a laptop) with a laptop Ryzen: no PBO or memory overclocking either
+        let mut h = g513qy();
+        h.board.laptop = false;
+        let t = super::tips(&h, true);
+        assert!(!t.iter().any(|x| x.title.contains("PBO") || (x.level == "oc" && x.area == "内存") || x.title.contains("性能模式")), "{}", all_text(&t));
+    }
+
+    #[test]
+    fn makers() {
+        let mut h = crate::hw::HwInfo::default();
+        for (sys, name) in [
+            ("LENOVO 82JW", Some("联想")),
+            ("HP OMEN by HP Laptop 16-b0xxx", Some("惠普")),
+            ("Micro-Star International Co., Ltd. Raider GE76", Some("微星")),
+            ("Dell Inc. Alienware m15 R6", Some("戴尔")),
+            ("Acer Predator PH315-54", Some("宏碁")),
+            ("CHIPSET TEST", None), // "HP" only as a whole word
+            ("", None),
+        ] {
+            h.board.system = sys.into();
+            assert_eq!(super::laptop_maker(&h).map(|x| x.0), name, "{sys}");
+        }
     }
 
     #[test]
