@@ -82,6 +82,10 @@ cargo test --lib
 
 Rust + [Tauri 2](https://tauri.app/)，前端是不依赖框架的 TypeScript。直接调用 Windows API：Windows Update Agent COM、WMI、PDH、NtQuerySystemInformation、DXGI、NVML、DeviceIoControl 等。
 
+## 作者
+
+由 [kyzh99610](https://github.com/kyzh99610) 打造、实机测试和发布。每个版本的传感器读数、内存时序、更新和清理流程，都在 i9-13900KS（ROG STRIX Z690-A D4、RTX 5070）、Ryzen 9 7950X3D（BIOSTAR X870E VALKYRIE）等多台电脑上逐项核对过，并和 HWiNFO、nvidia-smi 等工具对照。
+
 ## 许可证
 
 本项目以 [GNU GPL v3.0](LICENSE) 发布。
@@ -109,6 +113,10 @@ The optional low-level sensors (CPU temperature and power, power limits, SPD and
 The interface is available in 简体中文, 繁體中文, English, 日本語, 한국어, Deutsch, Français, Español, Português (Brasil) and Русский. It follows the Windows display language by default; you can also pick one in the installer or in Settings.
 
 Download `RigWise_x.y.z_x64-setup.exe` from [Releases](../../releases) (Windows 10/11, 64-bit). The installer isn't code-signed yet, so SmartScreen may warn on first run: choose "More info" → "Run anyway", and compare the file with the SHA-256 on the release page. Releases after 0.6.0 are built by GitHub Actions and carry a build-provenance attestation: `gh attestation verify RigWise_x.y.z_x64-setup.exe -R kyzh99610/rigwise`. Software updates inside RigWise must match the winget manifest hash, be signed by the same publisher as the installed program, and (by default) have been out for 3 days, so a hacked vendor site can't slip a poisoned installer through. RigWise checks for its own new versions every 6 hours (turn it off in Settings → About and updates), downloads them in the background, checks the RigWise update signature, SHA-256 and Authenticode signature, scans the file with Defender, and installs only when you click "Restart and update". Each release also carries that signature as a `.minisig` file; check it yourself with [minisign](https://jedisct1.github.io/minisign/): `minisign -Vm RigWise_x.y.z_x64-setup.exe -P RWS6gOSXM8wrejgwu8cYtQ+wJCjUZfxsN8CBlzrkcTWd+wP8kAZWSR3D`. To build it yourself, see the commands above (Rust stable with the MSVC toolchain, Node 20+).
+
+### Author
+
+Built, tested on real hardware and released by [kyzh99610](https://github.com/kyzh99610). Sensor readings, memory timings, updates and cleanup are checked on several PCs, among them an i9-13900KS (ROG STRIX Z690-A D4, RTX 5070) and a Ryzen 9 7950X3D (BIOSTAR X870E VALKYRIE), and compared with tools such as HWiNFO and nvidia-smi.
 
 ### Code signing policy
 
