@@ -8,8 +8,9 @@
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
-        <!-- Admin accounts get a UAC prompt (needed to install drivers/software); standard users can still scan. -->
-        <requestedExecutionLevel level="highestAvailable" uiAccess="false" />
+        <!-- Start with the user's own rights. On admin accounts the app asks UAC itself at start
+             (src/elevation.rs), so clicking "否" still opens it in normal-rights (scan-only) mode. -->
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>
   </trustInfo>

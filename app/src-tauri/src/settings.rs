@@ -30,6 +30,9 @@ pub struct Settings {
     pub ring0: bool,
     /// Closing the window hides it to the notification-area icon instead of quitting.
     pub close_to_tray: bool,
+    /// Administrator accounts: ask UAC for administrator rights when the app starts ("否" still
+    /// opens it, with normal rights). Off = always start with normal rights.
+    pub ask_admin_on_start: bool,
 }
 
 impl Default for Settings {
@@ -46,6 +49,7 @@ impl Default for Settings {
             ignored_registry: vec![],
             ring0: true,
             close_to_tray: false,
+            ask_admin_on_start: true,
         }
     }
 }

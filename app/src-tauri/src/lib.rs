@@ -1,6 +1,7 @@
 //! RigWise — software updater, driver updater, junk cleaner and registry cleaner for Windows.
 
 mod tray;
+mod elevation;
 mod apps;
 mod cleanup;
 mod disk;
@@ -32,7 +33,7 @@ mod superio;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use progress::Reporter;
 
@@ -97,7 +98,7 @@ async fn reboot_now() -> Result<(), String> {
 
 #[tauri::command]
 fn relaunch_admin(app: AppHandle) -> Result<(), String> {
-    system::relaunch_as_admin()?;
+    elevation::relaunch_elevated().map_err(|e| e.message())?;
     // The development build loads its page from the dev server, which stops when this process
     // exits; keep it running there so the admin window can load. The release build embeds the page.
     if !cfg!(debug_assertions) {
@@ -912,6 +913,11 @@ fn windows_memory_diagnostic() -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Administrator account: ask UAC for an elevated copy before anything else; "否" carries on here
+    // with normal rights (the exe itself is asInvoker, see elevation.rs).
+    if elevation::relaunch_at_start() {
+        return;
+    }
     // renamed in 0.6: bring settings, logs and registry backups over from the old data folder
     util::migrate_old_data();
     util::log(&format!(
@@ -999,6 +1005,8 @@ pub fn run() {
         ])
         .setup(|app| {
             tray::create(app.handle())?;
+            // the per-user installer asks a running RigWise to quit before it replaces it
+            elevation::listen_for_installer(app.handle().clone(), app.state::<AppState>().busy.clone());
             Ok(())
         })
         .on_window_event(|w, e| {

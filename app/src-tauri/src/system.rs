@@ -344,25 +344,6 @@ pub fn enable_system_restore() -> Result<(), String> {
     if o.stdout.trim().ends_with("OK") { Ok(()) } else { Err(o.stdout.trim().trim_start_matches("ERR:").to_string()) }
 }
 
-/// Restart this program with administrator rights.
-pub fn relaunch_as_admin() -> Result<(), String> {
-    use windows::core::HSTRING;
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let r = unsafe {
-        ShellExecuteW(
-            None,
-            &HSTRING::from("runas"),
-            &HSTRING::from(exe.as_os_str()),
-            &HSTRING::new(),
-            &HSTRING::new(),
-            SW_SHOWNORMAL,
-        )
-    };
-    if (r.0 as isize) > 32 { Ok(()) } else { Err("没有获得管理员权限（可能在弹窗里点了“否”）".into()) }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
