@@ -73,7 +73,11 @@ function unwrapped() {
       const trimmed = line.trim();
       if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) return;
       // drop a trailing // comment (not inside a string: crude but fine for this code base)
-      const code = line.replace(/\s\/\/(?![^"]*"[^"]*$).*$/, "");
+      const code = line
+        .replace(/\s\/\/(?![^"]*"[^"]*$).*$/, "")
+        // text already inside t()/tr!() (also when that call sits inside a larger template literal)
+        .replace(/\b(?:t|tk)\(\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\$]|\\.)*`)/g, "t(")
+        .replace(/\b(?:tr|tk)!\(\s*"(?:[^"\\]|\\.)*"/g, "tr!(");
       const lit = /"((?:[^"\\]|\\.)*)"|`((?:[^`\\]|\\.)*)`|'((?:[^'\\]|\\.)*)'/g;
       for (const m of code.matchAll(lit)) {
         const body = m[1] ?? m[2] ?? m[3] ?? "";
