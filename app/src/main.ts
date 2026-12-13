@@ -1746,14 +1746,22 @@ type PowerInfo = {
   locked: boolean; tdp: number | null; mmio_pl1: number | null; mmio_pl2: number | null;
   turbo_ratios: number[]; e_turbo_ratios: number[]; base_ratio: number | null;
 };
+type Rail = { volts: number | null; amps: number | null; watts: number | null; vrm_temp: number | null };
+type PmNow = {
+  checked: boolean; ppt: number | null; ppt_limit: number | null; tdc: number | null; tdc_limit: number | null; edc: number | null; edc_limit: number | null;
+  thm: number | null; thm_limit: number | null; vdd: Rail; soc: Rail; misc: Rail; vddp: number | null; iod_temp: number | null;
+  fclk: number | null; uclk: number | null; mclk: number | null;
+};
+type PmInfo = { code: string; table_version: string; smu_fw: string; now: PmNow };
 type Ring0Hw = {
   state: string; message: string; spd: Spd[]; spd_err: string; timings: LiveTimings | null; timings_err: string; power: PowerInfo | null; power_err: string;
+  smu: PmInfo | null; smu_err: string;
 };
 type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; os: Os; ring0: Ring0Hw };
 type Tip = { level: string; area: string; title: string; detail: string; how: string[] };
 
 type Reading = { key: string; group: string; label: string; unit: string; value: number; min: number; max: number; avg: number; note: string; throttle?: number | null };
-type LpRow = { id: number; core: number; kind: string; usage: number; kernel: number; user: number; interrupt: number; dpc: number; interrupts_s: number; parked: boolean; mhz: number | null; temp: number | null; ratio_mhz: number | null };
+type LpRow = { id: number; core: number; kind: string; usage: number; kernel: number; user: number; interrupt: number; dpc: number; interrupts_s: number; parked: boolean; mhz: number | null; temp: number | null; ratio_mhz: number | null; power: number | null; volt: number | null };
 type MemBreak = { total: number; in_use: number; modified: number; standby: number; free: number; commit: number; commit_limit: number; cache: number; paged_pool: number; nonpaged_pool: number };
 type DiskIo = { index: number; name: string; letters: string; read: number; write: number; active: number; resp_ms: number; queue: number; temp: number | null };
 type NetIo = { name: string; recv: number; sent: number; link: number };
@@ -1769,7 +1777,7 @@ type Proc = {
 };
 type Snapshot = {
   seconds: number; readings: Reading[]; lps: LpRow[]; mem: MemBreak; disks: DiskIo[]; nets: NetIo[]; gpus: NvLive[]; engines: GpuEngines[];
-  sys: SysCounts; procs: Proc[] | null; logging: string; probing: boolean; ring0: string; ring0_state: string; fans_note: string;
+  sys: SysCounts; procs: Proc[] | null; logging: string; probing: boolean; ring0: string; ring0_state: string; fans_note: string; smu_note: string;
 };
 type Drive = { letter: string; label: string; free: number; total: number };
 type DiskRow = { test: string; label: string; read_mbs: number; write_mbs: number; read_iops: number; write_iops: number; read_lat: number; write_lat: number };
@@ -1915,6 +1923,7 @@ function pageHardware() {
       ${kv(t("型号编号"), `Family ${c.family.toString(16).toUpperCase()}h · Model ${c.model.toString(16).toUpperCase()}h · Stepping ${c.stepping}`)}
       ${kv(t("硬件虚拟化"), esc(c.virtualization))}
       ${powerKv(hw.ring0)}
+      ${smuKv(hw.ring0)}
     </div>
     <div class="kv-grid">${c.caches.map((x) => kv(t("L{level} 缓存", { level: x.level }), esc(cacheText(x)))).join("")}</div>
     <p class="muted small">${esc(t("“实测”是读取那一刻真正跑出来的速度（别的程序也在用 CPU 时会低一些），不是这颗 CPU 能到的最高频率。HWiNFO 的 Core Clock 显示的是 CPU 报告的倍频 × 外频，它的“最大值”会记下极短的一瞬间，所以通常比这里高；和这里可比的是 HWiNFO 的“有效频率 (Effective Clock)”。以管理员身份运行并装了底层驱动时，“实时监控”里两种都会显示。"))}</p>
@@ -1999,6 +2008,22 @@ function powerKv(r: Ring0Hw) {
     ${kv(t("功耗墙 PL1 / PL2"), `${esc(w(p.pl1))} / ${esc(w(p.pl2))}${p.tau ? `<span class="muted small">${esc(t("（PL2 最多持续 {n} 秒）", { n: fx(p.tau) }))}</span>` : ""}${mmio}`)}
     ${kv(t("默认 TDP"), p.tdp ? `${fx(p.tdp)} W` : "")}
     ${kv(t("功耗设置锁定"), esc(p.locked ? t("已被 BIOS 锁定（只能在 BIOS 里改）") : t("未锁定")))}`;
+}
+
+/** AMD Ryzen: limits, fabric clocks and rail voltages from the SMU sensor table. */
+function smuKv(r: Ring0Hw) {
+  const p = r.smu;
+  if (!p) return r.smu_err ? kv(t("SMU 传感器表"), `<span class="muted small">${esc(r.smu_err)}</span>`) : "";
+  const n = p.now;
+  const u = (x: number | null, unit: string, d = 0) => (x == null ? "—" : `${fx(x, d)} ${unit}`);
+  const unverified = n.checked ? "" : `<span class="muted small">${esc(t("（这一代处理器的表格布局还没在真机上核对过，数值仅供参考）"))}</span>`;
+  const ratio = n.uclk && n.mclk ? (Math.abs(n.uclk - n.mclk) < 5 ? "1:1" : Math.abs(n.uclk * 2 - n.mclk) < 10 ? "1:2" : "") : "";
+  return `${kv(t("功耗墙 PPT / TDC / EDC"), `${esc(u(n.ppt_limit, "W"))} / ${esc(u(n.tdc_limit, "A"))} / ${esc(u(n.edc_limit, "A"))}${n.ppt_limit != null && n.ppt_limit >= 1000 ? `<span class="muted small">${esc(t("（1000 W 是 PBO 设为“主板限制”时的写法，等于不限）"))}</span>` : ""}${unverified}`)}
+    ${kv(t("温度墙"), n.thm_limit != null ? `${fx(n.thm_limit)} °C` : "")}
+    ${kv(t("Infinity Fabric / 内存控制器 / 内存"), `FCLK ${esc(u(n.fclk, "MHz"))} · UCLK ${esc(u(n.uclk, "MHz"))} · MCLK ${esc(u(n.mclk, "MHz"))}${ratio ? `<span class="muted small">${esc(t("（UCLK : MCLK = {r}）", { r: ratio }))}</span>` : ""}`)}
+    ${kv(t("SoC / MISC 电压（SVI3）"), n.soc.volts != null ? `${fx(n.soc.volts, 3)} V / ${n.misc.volts != null ? `${fx(n.misc.volts, 3)} V` : "—"}` : "")}
+    ${kv("VDDP", n.vddp != null ? `${fx(n.vddp, 3)} V` : "")}
+    ${kv(t("SMU 固件"), `${esc(p.smu_fw)}<span class="muted small">${esc(t("（传感器表 {table}，{code}）", { table: p.table_version, code: p.code }))}</span>`)}`;
 }
 
 function profRow(p: SpdProfile) {
@@ -2095,7 +2120,7 @@ function memRing0(r: Ring0Hw) {
 // ---------------------------------------------------------------- live monitor
 function readingValue(r: Reading, v: number) {
   if (r.key.endsWith("_lim")) return esc(r.note);
-  const d = r.unit === "GB" ? 2 : r.unit === "MB/s" || r.unit === "W" || r.unit === "%" ? 1 : r.unit === "ms" ? 2 : r.unit === "V" ? 3 : 0;
+  const d = r.unit === "GB" ? 2 : r.unit === "MB/s" || r.unit === "W" || r.unit === "%" || r.unit === "A" ? 1 : r.unit === "ms" ? 2 : r.unit === "V" ? 3 : 0;
   return `${fx(v, d)}${r.unit && r.unit !== "%" ? ` <span class="muted small">${esc(r.unit)}</span>` : r.unit}`;
 }
 
@@ -2159,7 +2184,7 @@ function monOverview(s: Snapshot) {
         <td>${lim ? "" : readingValue(r, r.min)}</td><td>${lim ? "" : readingValue(r, r.max)}</td><td>${lim ? "" : readingValue(r, r.avg)}</td></tr>`;
     }
   }
-  h += `</table></div>${ring0Hint(s)}${s.fans_note && !s.ring0 ? `<p class="muted small">${esc(t("主板风扇转速：{note}", { note: s.fans_note }))}</p>` : ""}
+  h += `</table></div>${ring0Hint(s)}${s.fans_note && !s.ring0 ? `<p class="muted small">${esc(t("主板风扇转速：{note}", { note: s.fans_note }))}</p>` : ""}${s.smu_note && !s.ring0 ? `<p class="muted small">${esc(t("SMU 传感器表：{note}", { note: s.smu_note }))}</p>` : ""}
     <p class="muted small">${esc(t("“ACPI 温度区”是主板固件报告的温度，通常不是 CPU 核心温度。"))}${s.ring0 ? "" : esc(t("CPU 温度是每个核心内置的数字温度传感器（DTS）读数；风扇名称是主板芯片上的通道名，具体接在哪个插针上以主板说明书为准。"))}</p>`;
   return h;
 }
@@ -2203,12 +2228,14 @@ function monCpu(s: Snapshot) {
   }
   const temps = s.lps.some((l) => l.temp != null);
   const rclk = s.lps.some((l) => l.ratio_mhz != null);
+  const cpow = s.lps.some((l) => l.power != null);
+  const cvolt = s.lps.some((l) => l.volt != null);
   if (dpcHigh) h += `<div class="note warn">${esc(t("中断和 DPC 时间偏高。如果同时出现声音爆音、鼠标卡顿，通常是某个驱动（网卡、声卡、显卡、USB 设备）有问题，先到“驱动更新”页更新驱动。"))}</div>`;
-  h += `<div class="tbl"><table class="lp"><tr><th>${esc(t("逻辑处理器"))}</th><th>${esc(t("核心"))}</th><th style="width:22%">${esc(t("占用"))}</th><th>${esc(t("内核态"))}</th><th>${esc(t("用户态"))}</th><th>${esc(t("中断"))}</th><th>DPC</th><th>${esc(t("中断次数/秒"))}</th><th>${esc(t("状态"))}</th><th>${esc(t("实测频率"))}</th>${rclk ? `<th title="${esc(t("CPU 报告的倍频 × 外频（HWiNFO 的 Core Clock）"))}">${esc(t("报告频率"))}</th>` : ""}${temps ? `<th>${esc(t("核心温度"))}</th>` : ""}</tr>
+  h += `<div class="tbl"><table class="lp"><tr><th>${esc(t("逻辑处理器"))}</th><th>${esc(t("核心"))}</th><th style="width:22%">${esc(t("占用"))}</th><th>${esc(t("内核态"))}</th><th>${esc(t("用户态"))}</th><th>${esc(t("中断"))}</th><th>DPC</th><th>${esc(t("中断次数/秒"))}</th><th>${esc(t("状态"))}</th><th>${esc(t("实测频率"))}</th>${rclk ? `<th title="${esc(t("CPU 报告的倍频 × 外频（HWiNFO 的 Core Clock）"))}">${esc(t("报告频率"))}</th>` : ""}${temps ? `<th>${esc(t("核心温度"))}</th>` : ""}${cpow ? `<th>${esc(t("核心功耗"))}</th>` : ""}${cvolt ? `<th title="${esc(t("SMU 传感器表里每个核心的平均电压：核心休眠的时间也算在内，所以空闲的核心偏低（HWiNFO 没有对应的读数）"))}">${esc(t("核心电压"))}</th>` : ""}</tr>
     ${s.lps.map((l) => `<tr class="${l.parked ? "dim" : ""}"><td>CPU ${l.id}</td><td>${l.core}${l.kind ? ` <span class="tag">${esc(l.kind === "P" ? t("性能核") : t("能效核"))}</span>` : ""}</td>
       <td><div class="lp-use">${pctBar(l.usage, l.usage > 90 ? "hot" : "")}<span>${fx(l.usage, 0)}%</span></div></td>
       <td>${fx(l.kernel, 1)}%</td><td>${fx(l.user, 1)}%</td><td>${fx(l.interrupt, 2)}%</td><td>${fx(l.dpc, 2)}%</td><td>${fx(l.interrupts_s)}</td>
-      <td>${l.parked ? `<span class="muted">${esc(t("休眠 (Parked)"))}</span>` : esc(t("工作中"))}</td><td>${l.mhz ? `${fx(l.mhz)} MHz` : "—"}</td>${rclk ? `<td>${l.ratio_mhz ? `${fx(l.ratio_mhz)} MHz` : "—"}</td>` : ""}${temps ? `<td class="${(l.temp ?? 0) >= 95 ? "bad-text" : (l.temp ?? 0) >= 85 ? "warn-text" : ""}">${l.temp != null ? `${fx(l.temp)} °C` : "—"}</td>` : ""}</tr>`).join("")}
+      <td>${l.parked ? `<span class="muted">${esc(t("休眠 (Parked)"))}</span>` : esc(t("工作中"))}</td><td>${l.mhz ? `${fx(l.mhz)} MHz` : "—"}</td>${rclk ? `<td>${l.ratio_mhz ? `${fx(l.ratio_mhz)} MHz` : "—"}</td>` : ""}${temps ? `<td class="${(l.temp ?? 0) >= 95 ? "bad-text" : (l.temp ?? 0) >= 85 ? "warn-text" : ""}">${l.temp != null ? `${fx(l.temp)} °C` : "—"}</td>` : ""}${cpow ? `<td>${l.power != null ? `${fx(l.power, 2)} W` : "—"}</td>` : ""}${cvolt ? `<td>${l.volt != null ? `${fx(l.volt, 3)} V` : "—"}</td>` : ""}</tr>`).join("")}
   </table></div>
   <p class="muted small">${esc(t("“休眠 (Parked)”是 Windows 为省电暂时不给这个逻辑处理器派活，负载上来会自动唤醒。实测频率是同一物理核心的频率（超线程的两个逻辑处理器共用），每 2–3 秒轮流测一次；"))}${esc(s.probing ? t("测量时每个核心会有几毫秒的小负载。") : t("已关闭实测。"))}</p>`;
   return h;

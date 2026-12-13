@@ -433,6 +433,11 @@ pub struct Board {
     pub tpm_missing: bool,
 }
 
+/// SMBIOS baseboard (type 2) manufacturer and product, as the firmware writes them.
+pub fn board_id() -> (String, String) {
+    smbios().iter().find(|s| s.ty == 2).map(|x| (x.st(0x04), x.st(0x05))).unwrap_or_default()
+}
+
 fn board(sm: &[Sm], raw_ver: String) -> Board {
     let mut b = Board { smbios: raw_ver, ..Default::default() };
     if let Some(x) = sm.iter().find(|s| s.ty == 0) {
@@ -786,6 +791,9 @@ pub struct Ring0Hw {
     pub timings_err: String,
     pub power: Option<crate::msr::PowerInfo>,
     pub power_err: String,
+    /// AMD Ryzen: the SMU sensor table (PPT/TDC/EDC limits, fabric clocks, SVI3 rails)
+    pub smu: Option<crate::smu::PmInfo>,
+    pub smu_err: String,
 }
 
 /// SPD, live memory timings and CPU power limits through PawnIO (read-only). Fast when the driver
@@ -807,6 +815,12 @@ pub fn ring0_info() -> Ring0Hw {
     match crate::msr::power_info() {
         Ok(v) => r.power = Some(v),
         Err(e) => r.power_err = e,
+    }
+    if crate::msr::ident().0 == crate::msr::Vendor::Amd {
+        match crate::smu::info() {
+            Ok(v) => r.smu = Some(v),
+            Err(e) => r.smu_err = e,
+        }
     }
     crate::ring0::auto_diagnostics();
     r
@@ -894,6 +908,16 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
             };
             line(&tr!("温度墙"), &v);
         }
+    }
+    if let Some(p) = &h.ring0.smu {
+        let n = &p.now;
+        let f = |x: Option<f64>, unit: &str| x.map(|v| format!("{v:.0} {unit}")).unwrap_or("?".into());
+        line(&tr!("功耗墙"), &format!("PPT {} · TDC {} · EDC {}", f(n.ppt_limit, "W"), f(n.tdc_limit, "A"), f(n.edc_limit, "A")));
+        if n.thm_limit.is_some() {
+            line(&tr!("温度墙"), &f(n.thm_limit, "°C"));
+        }
+        line(&tr!("总线频率"), &format!("FCLK {} · UCLK {} · MCLK {}", f(n.fclk, "MHz"), f(n.uclk, "MHz"), f(n.mclk, "MHz")));
+        line(&tr!("SMU 固件"), &tr!("{fw}（传感器表 {table}）", fw = p.smu_fw, table = p.table_version));
     }
     let b = &h.board;
     line("", "");

@@ -32,6 +32,7 @@ mod msr;
 mod spd;
 mod memtiming;
 mod superio;
+mod smu;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};

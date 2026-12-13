@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
-use crate::{clock, disk, msr, nvml, pdh, procs, ring0, spd, superio, system, util};
+use crate::{clock, disk, msr, nvml, pdh, procs, ring0, smu, spd, superio, system, util};
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Reading {
@@ -46,6 +46,9 @@ pub struct LpRow {
     pub mhz: Option<u32>,
     /// core temperature through PawnIO (same value for both threads of a core)
     pub temp: Option<f64>,
+    /// AMD SMU PM table: core power (W) and voltage (V), same value for both threads of a core
+    pub power: Option<f64>,
+    pub volt: Option<f64>,
     /// multiplier × bus clock the core reports through PawnIO (what HWiNFO calls "Core Clock")
     pub ratio_mhz: Option<u32>,
 }
@@ -125,6 +128,8 @@ pub struct Snapshot {
     pub ring0_state: String,
     /// why motherboard fan speeds are missing ("" when shown or not tried)
     pub fans_note: String,
+    /// why the AMD SMU sensor table is missing on a Ryzen ("" when shown or not tried)
+    pub smu_note: String,
 }
 
 // ------------------------------------------------------------------ control
@@ -240,6 +245,7 @@ struct Ring0Mon {
     cpu: Option<msr::CpuMon>,
     fans: Option<superio::SuperIo>,
     dimms: Option<spd::DimmTemps>,
+    smu: Option<smu::SmuMon>,
     /// last attempt to open what is still missing
     tried: Option<Instant>,
     /// PL1/PL2 text for the power reading's note
@@ -248,19 +254,32 @@ struct Ring0Mon {
     tcc: f64,
     state: String,
     why: String,
-    last_fans: Vec<superio::Fan>,
+    last_hwm: superio::Sample,
     last_dimms: Vec<(String, f64)>,
     fan_err: String,
     dimm_err: String,
+    smu_err: String,
+    smu_fails: u32,
 }
 
 impl Ring0Mon {
+    /// A read failed. Another tool holding the PCI bus is normal now and then; five failures in a row
+    /// (driver gone, module unloaded) drop the monitor so the next refresh opens it again.
+    fn smu_err_once(&mut self, e: &str) {
+        self.smu_fails += 1;
+        if self.smu_fails >= 5 {
+            util::log(&tr!("SMU 传感器表：{e}", e));
+            self.smu = None;
+            self.smu_fails = 0;
+        }
+    }
+
     fn refresh(&mut self) {
         if RELEASE.swap(false, Ordering::Relaxed) {
             *self = Ring0Mon::default();
         }
         if ring0::suspended().is_some() {
-            if self.cpu.is_some() || self.fans.is_some() || self.dimms.is_some() {
+            if self.cpu.is_some() || self.fans.is_some() || self.dimms.is_some() || self.smu.is_some() {
                 *self = Ring0Mon::default();
             }
             self.state = "suspended".into();
@@ -268,14 +287,17 @@ impl Ring0Mon {
             return;
         }
         if !ring0::enabled() {
-            if self.cpu.is_some() || self.fans.is_some() || self.dimms.is_some() {
+            if self.cpu.is_some() || self.fans.is_some() || self.dimms.is_some() || self.smu.is_some() {
                 *self = Ring0Mon::default();
             }
             self.state = "disabled".into();
             self.why = tr!("已在设置里关闭底层驱动功能");
             return;
         }
-        let complete = self.cpu.is_some() && (self.fans.is_some() || !self.fan_err.is_empty()) && (self.dimms.is_some() || !self.dimm_err.is_empty());
+        let complete = self.cpu.is_some()
+            && (self.fans.is_some() || !self.fan_err.is_empty())
+            && (self.dimms.is_some() || !self.dimm_err.is_empty())
+            && (self.smu.is_some() || !self.smu_err.is_empty());
         if complete || self.tried.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
             return;
         }
@@ -318,6 +340,19 @@ impl Ring0Mon {
                 Err(e) => {
                     util::log(&tr!("内存温度：{e}", e));
                     self.dimm_err = e;
+                }
+            }
+        }
+        if self.smu.is_none() && self.smu_err.is_empty() {
+            if msr::ident().0 != msr::Vendor::Amd {
+                self.smu_err = "-".into(); // Intel: there is no SMU table, nothing to say
+            } else {
+                match smu::SmuMon::open() {
+                    Ok(m) => self.smu = Some(m),
+                    Err(e) => {
+                        util::log(&tr!("SMU 传感器表：{e}", e));
+                        self.smu_err = e;
+                    }
                 }
             }
         }
@@ -465,6 +500,46 @@ impl Sampler {
         }
     }
 
+    /// AMD SMU PM table: limits, SVI3 rails, fabric clocks, per-core power and voltage.
+    fn smu_readings(&mut self, r: &mut Vec<Reading>, snap: &mut Snapshot, n: &smu::PmNow) {
+        for row in snap.lps.iter_mut() {
+            let Some(c) = n.cores.iter().find(|c| c.core == row.core) else { continue };
+            row.power = c.power;
+            row.volt = c.voltage;
+            if row.temp.is_none() {
+                row.temp = c.temp; // Ryzen: the MSR path gives no per-core temperature
+            }
+        }
+        let g = &tr!("处理器 · 供电和频率（SMU）");
+        let unverified = if n.checked { String::new() } else { tr!("这一代处理器的表格布局还没在真机上核对过，数值仅供参考") };
+        let with = |note: String| if unverified.is_empty() { note } else if note.is_empty() { unverified.clone() } else { format!("{note} · {unverified}") };
+        let lim = |v: Option<f64>, unit: &str| v.map(|x| tr!("上限 {v}", v = format!("{x:.0} {unit}"))).unwrap_or_default();
+        let mut add = |me: &mut Self, key: &str, label: String, unit: &str, v: Option<f64>, note: String| {
+            if let Some(v) = v {
+                me.push(r, key, g, &label, unit, v, &with(note));
+            }
+        };
+        add(self, "smu_ppt", tr!("封装功耗 (PPT)"), "W", n.ppt, lim(n.ppt_limit, "W"));
+        add(self, "smu_tdc", tr!("持续电流 (TDC)"), "A", n.tdc, lim(n.tdc_limit, "A"));
+        add(self, "smu_edc", tr!("峰值电流 (EDC)"), "A", n.edc, lim(n.edc_limit, "A"));
+        add(self, "smu_thm", tr!("晶片平均温度"), "°C", n.thm, n.thm_limit.map(|x| tr!("温度墙 {v} °C", v = format!("{x:.0}"))).unwrap_or_default());
+        add(self, "smu_iod", tr!("IO 芯片热点温度 (IOD)"), "°C", n.iod_temp, String::new());
+        let svi = tr!("CPU 供电芯片的遥测值（SVI3），和 HWiNFO 的 SVI3 TFN 读数同源；主板 Super I/O 量到的电压测量点不同，通常略高");
+        for (k, rail, v, a, w, t) in [
+            ("vdd", &n.vdd, tr!("核心电压 (VDDCR_VDD)"), tr!("核心电流"), tr!("核心供电功耗"), tr!("核心供电模块温度")),
+            ("soc", &n.soc, tr!("SoC 电压 (VDDCR_SOC)"), tr!("SoC 电流"), tr!("SoC 供电功耗"), tr!("SoC 供电模块温度")),
+            ("misc", &n.misc, tr!("MISC 电压 (VDD_MISC)"), tr!("MISC 电流"), tr!("MISC 供电功耗"), tr!("MISC 供电模块温度")),
+        ] {
+            add(self, &format!("smu_{k}_v"), v, "V", rail.volts, if k == "vdd" { svi.clone() } else { String::new() });
+            add(self, &format!("smu_{k}_a"), a, "A", rail.amps, String::new());
+            add(self, &format!("smu_{k}_w"), w, "W", rail.watts, String::new());
+            add(self, &format!("smu_{k}_t"), t, "°C", rail.vrm_temp, String::new());
+        }
+        add(self, "smu_fclk", tr!("Infinity Fabric 频率 (FCLK)"), "MHz", n.fclk, String::new());
+        add(self, "smu_uclk", tr!("内存控制器频率 (UCLK)"), "MHz", n.uclk, String::new());
+        add(self, "smu_mclk", tr!("内存频率 (MCLK)"), "MHz", n.mclk, tr!("DDR 的传输速率是它的 2 倍"));
+    }
+
     fn push(&mut self, out: &mut Vec<Reading>, key: &str, group: &str, label: &str, unit: &str, value: f64, note: &str) {
         if !value.is_finite() {
             return;
@@ -526,6 +601,8 @@ impl Sampler {
                 mhz: clocks.get(&lp.core).copied(),
                 temp: None,
                 ratio_mhz: None,
+                power: None,
+                volt: None,
             });
         }
         let g = &tr!("处理器");
@@ -534,6 +611,9 @@ impl Sampler {
         snap.ring0_state = self.r0.state.clone();
         if self.r0.fans.is_none() {
             snap.fans_note = self.r0.fan_err.clone();
+        }
+        if self.r0.smu.is_none() && self.r0.smu_err != "-" {
+            snap.smu_note = self.r0.smu_err.clone();
         }
         let cpu_now = self.r0.cpu.as_mut().map(|c| c.sample());
         if let Some(c) = &cpu_now {
@@ -606,6 +686,15 @@ impl Sampler {
             if self.r0.cpu.as_ref().is_some_and(|m| m.is_intel()) {
                 let why = if c.limits.is_empty() { tr!("没有受限") } else { c.limits.join(&tr!("、")) };
                 self.push(&mut r, "cpu_lim", g, &tr!("频率受限原因"), "", c.limits.len() as f64, &why);
+            }
+        }
+        if let Some(m) = &self.r0.smu {
+            match m.sample() {
+                Ok(n) => {
+                    self.r0.smu_fails = 0;
+                    self.smu_readings(&mut r, &mut snap, &n);
+                }
+                Err(e) => self.r0.smu_err_once(&e),
             }
         }
         self.push(&mut r, "cpu_total", g, &tr!("总占用"), "%", total("lp_time").min(100.0), "");
@@ -814,12 +903,23 @@ impl Sampler {
 
         // ---- fans (Super I/O) and memory module temperatures (SPD hub / TSOD), through PawnIO
         if let Some(f) = &self.r0.fans {
-            if self.tick % 2 == 1 || self.r0.last_fans.is_empty() {
-                self.r0.last_fans = f.fans();
+            if self.tick % 2 == 1 || self.r0.last_hwm.fans.is_empty() {
+                self.r0.last_hwm = f.sample();
             }
-            let g = tr!("主板 · 风扇（{chip}）", chip = f.chip);
-            for x in self.r0.last_fans.clone() {
+            let hwm = self.r0.last_hwm.clone();
+            let chip = f.chip.clone();
+            let g = tr!("主板 · 风扇（{chip}）", chip);
+            for x in &hwm.fans {
                 self.push(&mut r, &format!("fan_{}", x.id), &g, &x.label, "RPM", x.rpm as f64, "");
+            }
+            let g = tr!("主板 · 温度（{chip}）", chip);
+            for x in &hwm.temps {
+                self.push(&mut r, &format!("sio_t_{}", x.id), &g, &x.label, "°C", x.celsius, "");
+            }
+            let g = tr!("主板 · 电压（{chip}）", chip);
+            let raw_note = tr!("没有这块主板的对照表：这是芯片引脚上的电压，没按主板上的分压电阻换算，只适合看变化");
+            for x in &hwm.volts {
+                self.push(&mut r, &format!("sio_v_{}", x.id), &g, &x.label, "V", x.volts, if x.raw { &raw_note } else { "" });
             }
         }
         if let Some(d) = &self.r0.dimms {
@@ -969,6 +1069,10 @@ mod tests {
         for l in snap.lps.iter().take(4).chain(snap.lps.iter().skip(16).take(2)) {
             println!("LP{} core{} {} use {:.1} k {:.1} u {:.1} int {:.2} dpc {:.2} parked {}", l.id, l.core, l.kind, l.usage, l.kernel, l.user, l.interrupt, l.dpc, l.parked);
         }
+        for l in &snap.lps {
+            println!("LP{} core{} mhz {:?} temp {:?} power {:?} volt {:?}", l.id, l.core, l.mhz, l.temp, l.power, l.volt);
+        }
+        println!("ring0 {:?} fans_note {:?} smu_note {:?}", snap.ring0, snap.fans_note, snap.smu_note);
         println!("mem {:?}", snap.mem);
         for d in &snap.disks {
             println!("disk {:?}", d);
@@ -987,5 +1091,6 @@ mod tests {
             println!("busy {} {} cpu {:.2} kernel {:.2}", x.pid, x.name, x.cpu, x.kernel);
         }
         println!("procs total {}, no path {}", p.len(), p.iter().filter(|x| x.path.is_empty()).count());
+        crate::ring0::clean_exit();
     }
 }
