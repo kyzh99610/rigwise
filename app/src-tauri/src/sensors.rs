@@ -26,6 +26,9 @@ pub struct Reading {
     pub avg: f64,
     /// extra words, e.g. why the GPU clock is limited
     pub note: String,
+    /// CPU temperature readings: where the CPU starts to throttle, °C (TjMax minus the BIOS offset)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub throttle: Option<f64>,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -193,8 +196,8 @@ pub fn set_logging(app: &AppHandle, on: bool) -> Result<String, String> {
         return Ok(p.map(|p| p.to_string_lossy().to_string()).unwrap_or_default());
     }
     let dir = util::sub_dir("sensor-logs");
-    let path = dir.join(format!("监控记录_{}.csv", chrono::Local::now().format("%Y%m%d_%H%M%S")));
-    let f = File::create(&path).map_err(|e| format!("创建记录文件失败：{e}"))?;
+    let path = dir.join(format!("监控记录_{}.csv", chrono::Local::now().format("%Y%m%d_%H%M%S"))); // i18n-ignore (file name)
+    let f = File::create(&path).map_err(|e| tr!("创建记录文件失败：{e}", e))?;
     ctl(|c| c.log = Some((path.clone(), f, vec![])));
     start(app);
     Ok(path.to_string_lossy().to_string())
@@ -202,12 +205,19 @@ pub fn set_logging(app: &AppHandle, on: bool) -> Result<String, String> {
 
 // ------------------------------------------------------------------ ring-0 sensors (PawnIO)
 
-/// Note for CPU temperature readings. The frontend reads the number after "降频点".
+/// Note for CPU temperature readings (the number itself is in `Reading::throttle`).
 fn tj_note(tjmax: f64, tcc: f64) -> String {
     if tcc > 0.0 {
-        format!("降频点 {:.0} °C（TjMax {tjmax:.0} °C，BIOS 设了提前 {tcc:.0} °C）", tjmax - tcc)
+        tr!("降频点 {t:.0} °C（TjMax {tjmax:.0} °C，BIOS 设了提前 {tcc:.0} °C）", t = tjmax - tcc, tjmax, tcc)
     } else {
-        format!("降频点 {tjmax:.0} °C（TjMax）")
+        tr!("降频点 {tjmax:.0} °C（TjMax）", tjmax)
+    }
+}
+
+/// Attach the throttle temperature to the reading just pushed (if it is `key`).
+fn set_throttle(r: &mut [Reading], key: &str, t: Option<f64>) {
+    if let Some(x) = r.last_mut().filter(|x| x.key == key) {
+        x.throttle = t;
     }
 }
 
@@ -258,7 +268,7 @@ impl Ring0Mon {
                 *self = Ring0Mon::default();
             }
             self.state = "suspended".into();
-            self.why = "上次使用时电脑没有正常关机，这次先关闭了底层读取。确认没问题后可以在设置页重新开启。".into();
+            self.why = tr!("上次使用时电脑没有正常关机，这次先关闭了底层读取。确认没问题后可以在设置页重新开启。");
             return;
         }
         if !ring0::enabled() {
@@ -266,7 +276,7 @@ impl Ring0Mon {
                 *self = Ring0Mon::default();
             }
             self.state = "disabled".into();
-            self.why = "已在设置里关闭底层驱动功能".into();
+            self.why = tr!("已在设置里关闭底层驱动功能");
             return;
         }
         let complete = self.cpu.is_some() && (self.fans.is_some() || !self.fan_err.is_empty()) && (self.dimms.is_some() || !self.dimm_err.is_empty());
@@ -286,8 +296,8 @@ impl Ring0Mon {
                     self.cpu = Some(c);
                     self.why.clear();
                     if let Ok(p) = msr::power_info() {
-                        let w = |x: Option<f64>| x.map(|v| if v >= 4000.0 { "不限".to_string() } else { format!("{v:.0} W") }).unwrap_or("?".into());
-                        self.pl_note = format!("功耗墙 PL1 {} / PL2 {}", w(p.pl1), w(p.pl2));
+                        let w = |x: Option<f64>| x.map(|v| if v >= 4000.0 { tr!("不限") } else { format!("{v:.0} W") }).unwrap_or("?".into());
+                        self.pl_note = tr!("功耗墙 PL1 {pl1} / PL2 {pl2}", pl1 = w(p.pl1), pl2 = w(p.pl2));
                         self.tcc = p.tcc_offset.unwrap_or(0) as f64;
                     }
                 }
@@ -301,7 +311,7 @@ impl Ring0Mon {
             match superio::SuperIo::open() {
                 Ok(f) => self.fans = Some(f),
                 Err(e) => {
-                    util::log(&format!("风扇转速：{e}"));
+                    util::log(&tr!("风扇转速：{e}", e));
                     self.fan_err = e;
                 }
             }
@@ -310,7 +320,7 @@ impl Ring0Mon {
             match spd::DimmTemps::new() {
                 Ok(d) => self.dimms = Some(d),
                 Err(e) => {
-                    util::log(&format!("内存温度：{e}"));
+                    util::log(&tr!("内存温度：{e}", e));
                     self.dimm_err = e;
                 }
             }
@@ -372,15 +382,15 @@ fn adapters() -> Vec<(String, String)> {
 }
 
 /// Only the engines people recognise; the rest (security, JPEG, optical flow …) are left out.
-fn engine_name(t: &str) -> Option<&'static str> {
+fn engine_name(t: &str) -> Option<String> {
     let t = t.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
     Some(match t {
-        "3D" | "Graphics" => "3D 渲染",
-        "Copy" => "复制",
-        "VideoDecode" => "视频解码",
-        "VideoEncode" => "视频编码",
-        "VideoProcessing" => "视频处理",
-        "Compute" | "Cuda" => "计算",
+        "3D" | "Graphics" => tr!("3D 渲染"),
+        "Copy" => tr!("复制"),
+        "VideoDecode" => tr!("视频解码"),
+        "VideoEncode" => tr!("视频编码"),
+        "VideoProcessing" => tr!("视频处理"),
+        "Compute" | "Cuda" => tr!("计算"),
         _ => return None,
     })
 }
@@ -487,6 +497,7 @@ impl Sampler {
             max: s.max,
             avg: s.sum / s.n as f64,
             note: note.into(),
+            throttle: None,
         });
     }
 
@@ -530,7 +541,7 @@ impl Sampler {
                 ratio_mhz: None,
             });
         }
-        let g = "处理器";
+        let g = &tr!("处理器");
         self.r0.refresh();
         snap.ring0 = self.r0.why.clone();
         snap.ring0_state = self.r0.state.clone();
@@ -546,32 +557,38 @@ impl Sampler {
                 row.ratio_mhz = core.filter(|x| x.ratio > 0).map(|x| (x.ratio as f64 * bus).round() as u32);
             }
             let hybrid_r = c.cores.iter().any(|x| x.kind == "E");
-            for (kind, label) in [("", "报告频率（倍频 × 外频，最高）"), ("P", "性能核报告频率（倍频 × 外频，最高）"), ("E", "能效核报告频率（倍频 × 外频，最高）")] {
+            for (kind, label) in [
+                ("", tr!("报告频率（倍频 × 外频，最高）")),
+                ("P", tr!("性能核报告频率（倍频 × 外频，最高）")),
+                ("E", tr!("能效核报告频率（倍频 × 外频，最高）")),
+            ] {
                 if hybrid_r == kind.is_empty() {
                     continue;
                 }
                 let top = c.cores.iter().filter(|x| kind.is_empty() || x.kind == kind).map(|x| x.ratio).max().unwrap_or(0);
                 if top > 0 {
-                    self.push(&mut r, &format!("cpu_rclk{kind}"), g, label, "MHz", top as f64 * bus,
-                        "CPU 此刻报告的倍频 × 外频，和 HWiNFO 的 Core Clock 是同一种数；它的“最高”会记下极短的瞬间；“实测频率”是真正跑出来的速度");
+                    self.push(&mut r, &format!("cpu_rclk{kind}"), g, &label, "MHz", top as f64 * bus,
+                        &tr!("CPU 此刻报告的倍频 × 外频，和 HWiNFO 的 Core Clock 是同一种数；它的“最高”会记下极短的瞬间；“实测频率”是真正跑出来的速度"));
                 }
             }
             let tcc = self.r0.tcc;
             let tj = c.tjmax.map(|t| tj_note(t, tcc)).unwrap_or_default();
             // AMD without a Tctl offset: package temperature and Tctl are the same number, show it once
             let same = c.tctl.is_some() && c.tctl == c.package_temp;
+            let throttle = c.tjmax.map(|t| t - tcc);
             if let Some(t) = c.package_temp {
                 if same {
-                    self.push(&mut r, "cpu_temp", g, "CPU 温度 (Tctl)", "°C", t, "AMD 的控制温度，风扇曲线按它走");
+                    self.push(&mut r, "cpu_temp", g, &tr!("CPU 温度 (Tctl)"), "°C", t, &tr!("AMD 的控制温度，风扇曲线按它走"));
                 } else {
-                    self.push(&mut r, "cpu_temp", g, "CPU 封装温度", "°C", t, &tj);
+                    self.push(&mut r, "cpu_temp", g, &tr!("CPU 封装温度"), "°C", t, &tj);
                 }
+                set_throttle(&mut r, "cpu_temp", throttle);
                 if let Ok(mut l) = LAST_TEMP.lock() {
                     *l = Some((t, Instant::now()));
                 }
             }
             let hybrid = c.cores.iter().any(|x| x.kind == "E");
-            for (kind, label) in [("", "核心温度"), ("P", "性能核温度"), ("E", "能效核温度")] {
+            for (kind, label) in [("", tr!("核心温度（最高）")), ("P", tr!("性能核温度（最高）")), ("E", tr!("能效核温度（最高）"))] {
                 if !kind.is_empty() && !hybrid {
                     continue;
                 }
@@ -580,48 +597,53 @@ impl Sampler {
                     continue;
                 }
                 let max = v.iter().cloned().fold(f64::MIN, f64::max);
-                self.push(&mut r, &format!("cpu_t{kind}_max"), g, &format!("{label}（最高）"), "°C", max, if kind.is_empty() { &tj } else { "" });
+                self.push(&mut r, &format!("cpu_t{kind}_max"), g, &label, "°C", max, if kind.is_empty() { &tj } else { "" });
                 if kind.is_empty() {
-                    self.push(&mut r, "cpu_t_avg", g, "核心温度（平均）", "°C", v.iter().sum::<f64>() / v.len() as f64, "");
+                    set_throttle(&mut r, "cpu_t_max", throttle);
+                    self.push(&mut r, "cpu_t_avg", g, &tr!("核心温度（平均）"), "°C", v.iter().sum::<f64>() / v.len() as f64, "");
                 }
             }
             if let Some(t) = c.tctl.filter(|_| !same) {
-                self.push(&mut r, "cpu_tctl", g, "CPU 温度 (Tctl)", "°C", t, "AMD 的控制温度，风扇曲线按它走");
+                self.push(&mut r, "cpu_tctl", g, &tr!("CPU 温度 (Tctl)"), "°C", t, &tr!("AMD 的控制温度，风扇曲线按它走"));
             }
             let single = self.r0.cpu.as_ref().is_some_and(|m| m.single_die());
             for (i, t) in c.ccds.iter().enumerate() {
                 if single {
                     // an APU has no chiplets: this register is the core complex
-                    self.push(&mut r, &format!("cpu_ccd{i}"), g, "核心区温度", "°C", *t, "这颗处理器是单芯片设计，没有独立的 CCD，这是 CPU 核心区域的温度");
+                    self.push(&mut r, &format!("cpu_ccd{i}"), g, &tr!("核心区温度"), "°C", *t, &tr!("这颗处理器是单芯片设计，没有独立的 CCD，这是 CPU 核心区域的温度"));
                 } else {
-                    self.push(&mut r, &format!("cpu_ccd{i}"), g, &format!("CCD {} 温度", i + 1), "°C", *t, "");
+                    self.push(&mut r, &format!("cpu_ccd{i}"), g, &tr!("CCD {n} 温度", n = i + 1), "°C", *t, "");
                 }
             }
             if let Some(w) = c.package_power {
                 let note = self.r0.pl_note.clone();
-                self.push(&mut r, "cpu_pwr", g, "CPU 封装功耗", "W", w, &note);
+                self.push(&mut r, "cpu_pwr", g, &tr!("CPU 封装功耗"), "W", w, &note);
             }
             if let Some(w) = c.cores_power {
-                self.push(&mut r, "cpu_pwr_cores", g, "核心功耗", "W", w, "");
+                self.push(&mut r, "cpu_pwr_cores", g, &tr!("核心功耗"), "W", w, "");
             }
             if let Some(w) = c.gt_power {
-                self.push(&mut r, "cpu_pwr_gt", g, "核显功耗", "W", w, "");
+                self.push(&mut r, "cpu_pwr_gt", g, &tr!("核显功耗"), "W", w, "");
             }
             if let Some(v) = c.vid {
-                self.push(&mut r, "cpu_vid", g, "核心电压 (VID)", "V", v, "CPU 请求的电压，和主板实际供给的 Vcore 略有差别");
+                self.push(&mut r, "cpu_vid", g, &tr!("核心电压 (VID)"), "V", v, &tr!("CPU 请求的电压，和主板实际供给的 Vcore 略有差别"));
             }
             if self.r0.cpu.as_ref().is_some_and(|m| m.is_intel()) {
-                let why = if c.limits.is_empty() { "没有受限".to_string() } else { c.limits.join("、") };
-                self.push(&mut r, "cpu_lim", g, "频率受限原因", "", c.limits.len() as f64, &why);
+                let why = if c.limits.is_empty() { tr!("没有受限") } else { c.limits.join(&tr!("、")) };
+                self.push(&mut r, "cpu_lim", g, &tr!("频率受限原因"), "", c.limits.len() as f64, &why);
             }
         }
-        self.push(&mut r, "cpu_total", g, "总占用", "%", total("lp_time").min(100.0), "");
-        self.push(&mut r, "cpu_kernel", g, "内核态（系统和驱动）", "%", total("lp_priv").min(100.0), "");
-        self.push(&mut r, "cpu_user", g, "用户态（程序）", "%", total("lp_user").min(100.0), "");
-        self.push(&mut r, "cpu_int", g, "硬件中断", "%", total("lp_int"), "");
-        self.push(&mut r, "cpu_dpc", g, "延迟过程调用 (DPC)", "%", total("lp_dpc"), "");
+        self.push(&mut r, "cpu_total", g, &tr!("总占用"), "%", total("lp_time").min(100.0), "");
+        self.push(&mut r, "cpu_kernel", g, &tr!("内核态（系统和驱动）"), "%", total("lp_priv").min(100.0), "");
+        self.push(&mut r, "cpu_user", g, &tr!("用户态（程序）"), "%", total("lp_user").min(100.0), "");
+        self.push(&mut r, "cpu_int", g, &tr!("硬件中断"), "%", total("lp_int"), "");
+        self.push(&mut r, "cpu_dpc", g, &tr!("延迟过程调用 (DPC)"), "%", total("lp_dpc"), "");
         let hybrid = self.lps.iter().any(|l| l.kind == "E");
-        for (kind, label) in [("P", "性能核"), ("E", "能效核"), ("", "")] {
+        for (kind, label_max, label_avg) in [
+            ("P", tr!("性能核实测频率（最高）"), tr!("性能核实测频率（平均）")),
+            ("E", tr!("能效核实测频率（最高）"), tr!("能效核实测频率（平均）")),
+            ("", tr!("实测频率（最高）"), tr!("实测频率（平均）")),
+        ] {
             if (kind.is_empty() && hybrid) || (!kind.is_empty() && !hybrid) {
                 continue;
             }
@@ -631,15 +653,15 @@ impl Sampler {
             if !m.is_empty() {
                 let max = m.iter().cloned().fold(0.0, f64::max);
                 let avg = m.iter().sum::<f64>() / m.len() as f64;
-                self.push(&mut r, &format!("clk{kind}_max"), g, &format!("{label}实测频率（最高）"), "MHz", max, "");
-                self.push(&mut r, &format!("clk{kind}_avg"), g, &format!("{label}实测频率（平均）"), "MHz", avg, "");
+                self.push(&mut r, &format!("clk{kind}_max"), g, &label_max, "MHz", max, "");
+                self.push(&mut r, &format!("clk{kind}_avg"), g, &label_avg, "MHz", avg, "");
             }
         }
-        self.push(&mut r, "parked", g, "休眠中的逻辑处理器 (Parked)", "", snap.lps.iter().filter(|l| l.parked).count() as f64, "");
-        self.push(&mut r, "intr", g, "中断次数", "/s", total("lp_intr"), "");
-        self.push(&mut r, "ctx", g, "线程切换", "/s", v("ctx"), "");
-        self.push(&mut r, "calls", g, "系统调用", "/s", v("calls"), "");
-        self.push(&mut r, "queue", g, "排队等 CPU 的线程", "", v("queue"), "");
+        self.push(&mut r, "parked", g, &tr!("休眠中的逻辑处理器 (Parked)"), "", snap.lps.iter().filter(|l| l.parked).count() as f64, "");
+        self.push(&mut r, "intr", g, &tr!("中断次数"), "/s", total("lp_intr"), "");
+        self.push(&mut r, "ctx", g, &tr!("线程切换"), "/s", v("ctx"), "");
+        self.push(&mut r, "calls", g, &tr!("系统调用"), "/s", v("calls"), "");
+        self.push(&mut r, "queue", g, &tr!("排队等 CPU 的线程"), "", v("queue"), "");
 
         // ---- memory
         let total_mem = {
@@ -661,42 +683,42 @@ impl Sampler {
             nonpaged_pool: v("npp") as u64,
         };
         let gbf = |b: f64| b / 1073741824.0;
-        let g = "内存";
-        self.push(&mut r, "mem_used", g, "已用", "GB", gbf(total_mem as f64 - v("avail")), "");
-        self.push(&mut r, "mem_commit", g, "已提交（含页面文件）", "GB", gbf(v("commit")), "");
-        self.push(&mut r, "mem_standby", g, "备用（缓存，随时可让出）", "GB", gbf(standby as f64), "");
-        self.push(&mut r, "faults", g, "页面错误", "/s", v("faults"), "");
-        self.push(&mut r, "pages", g, "硬盘换页", "/s", v("pages"), "数值长期很高说明内存不够用");
+        let g = &tr!("内存");
+        self.push(&mut r, "mem_used", g, &tr!("已用"), "GB", gbf(total_mem as f64 - v("avail")), "");
+        self.push(&mut r, "mem_commit", g, &tr!("已提交（含页面文件）"), "GB", gbf(v("commit")), "");
+        self.push(&mut r, "mem_standby", g, &tr!("备用（缓存，随时可让出）"), "GB", gbf(standby as f64), "");
+        self.push(&mut r, "faults", g, &tr!("页面错误"), "/s", v("faults"), "");
+        self.push(&mut r, "pages", g, &tr!("硬盘换页"), "/s", v("pages"), &tr!("数值长期很高说明内存不够用"));
 
         // ---- graphics
         let nv = nvml::live();
         for gpu in &nv {
-            let g = format!("显卡 · {}", gpu.name);
+            let g = tr!("显卡 · {name}", name = gpu.name);
             let k = format!("gpu{}", gpu.index);
             if let Some(x) = gpu.temp {
-                self.push(&mut r, &format!("{k}_temp"), &g, "核心温度", "°C", x as f64, "");
+                self.push(&mut r, &format!("{k}_temp"), &g, &tr!("核心温度"), "°C", x as f64, "");
             }
             if let Some(x) = gpu.util_gpu {
-                self.push(&mut r, &format!("{k}_util"), &g, "占用", "%", x as f64, "");
+                self.push(&mut r, &format!("{k}_util"), &g, &tr!("占用"), "%", x as f64, "");
             }
             if let Some(x) = gpu.clock_gpu {
-                self.push(&mut r, &format!("{k}_clk"), &g, "核心频率", "MHz", x as f64, "");
+                self.push(&mut r, &format!("{k}_clk"), &g, &tr!("核心频率"), "MHz", x as f64, "");
             }
             if let Some(x) = gpu.clock_mem {
-                self.push(&mut r, &format!("{k}_mclk"), &g, "显存频率", "MHz", x as f64, "");
+                self.push(&mut r, &format!("{k}_mclk"), &g, &tr!("显存频率"), "MHz", x as f64, "");
             }
             if let (Some(u), Some(t)) = (gpu.mem_used, gpu.mem_total) {
-                self.push(&mut r, &format!("{k}_vram"), &g, &format!("显存占用（共 {:.0} GB）", gbf(t as f64)), "GB", gbf(u as f64), "");
+                self.push(&mut r, &format!("{k}_vram"), &g, &tr!("显存占用（共 {t:.0} GB）", t = gbf(t as f64)), "GB", gbf(u as f64), "");
             }
             if let Some(x) = gpu.power {
-                let lim = gpu.power_limit.map(|l| format!("功耗墙 {l:.0} W")).unwrap_or_default();
-                self.push(&mut r, &format!("{k}_pwr"), &g, "功耗", "W", x, &lim);
+                let lim = gpu.power_limit.map(|l| tr!("功耗墙 {l:.0} W", l)).unwrap_or_default();
+                self.push(&mut r, &format!("{k}_pwr"), &g, &tr!("功耗"), "W", x, &lim);
             }
             if let Some(x) = gpu.fan {
-                self.push(&mut r, &format!("{k}_fan"), &g, "风扇", "%", x as f64, "");
+                self.push(&mut r, &format!("{k}_fan"), &g, &tr!("风扇"), "%", x as f64, "");
             }
-            let why = if gpu.limits.is_empty() { "没有受限".to_string() } else { gpu.limits.join("、") };
-            self.push(&mut r, &format!("{k}_lim"), &g, "频率受限原因", "", gpu.limits.len() as f64, &why);
+            let why = if gpu.limits.is_empty() { tr!("没有受限") } else { gpu.limits.join(&tr!("、")) };
+            self.push(&mut r, &format!("{k}_lim"), &g, &tr!("频率受限原因"), "", gpu.limits.len() as f64, &why);
         }
         snap.gpus = nv;
         let amd = adlx::live();
@@ -764,7 +786,7 @@ impl Sampler {
                     .iter()
                     .map(|(key, name)| {
                         let m = by.get(key).cloned().unwrap_or_default();
-                        let mut engines: Vec<(String, f64)> = m.iter().filter_map(|(t, x)| Some((engine_name(t)?.to_string(), x.min(100.0)))).collect();
+                        let mut engines: Vec<(String, f64)> = m.iter().filter_map(|(t, x)| Some((engine_name(t)?, x.min(100.0)))).collect();
                         let mut merged: Vec<(String, f64)> = vec![];
                         for (n, x) in engines.drain(..) {
                             match merged.iter_mut().find(|m| m.0 == n) {
@@ -790,12 +812,12 @@ impl Sampler {
             }
             // ADLX covers what it reports; Windows' counters fill in the rest
             let amd = snap.amd.iter().find(|a| same_gpu(&a.name, &e.name));
-            let g = format!("显卡 · {}", e.name);
+            let g = tr!("显卡 · {name}", name = e.name);
             if !amd.is_some_and(|a| a.util.is_some()) {
-                self.push(&mut r, &format!("eng_{}", e.name), &g, "占用", "%", e.usage, "");
+                self.push(&mut r, &format!("eng_{}", e.name), &g, &tr!("占用"), "%", e.usage, "");
             }
             if e.dedicated_used > 0 && !amd.is_some_and(|a| a.mem_used.is_some()) {
-                self.push(&mut r, &format!("engm_{}", e.name), &g, "显存占用", "GB", gbf(e.dedicated_used as f64), "");
+                self.push(&mut r, &format!("engm_{}", e.name), &g, &tr!("显存占用"), "GB", gbf(e.dedicated_used as f64), "");
             }
         }
 
@@ -814,7 +836,7 @@ impl Sampler {
         for n in names {
             let idx = n.split_whitespace().next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(-1);
             let letters = n.split_whitespace().skip(1).collect::<Vec<_>>().join(" ");
-            let model = self.disk_models.get(&idx).cloned().unwrap_or_else(|| format!("硬盘 {idx}"));
+            let model = self.disk_models.get(&idx).cloned().unwrap_or_else(|| tr!("硬盘 {idx}", idx));
             let d = DiskIo {
                 index: idx,
                 name: model.clone(),
@@ -826,15 +848,15 @@ impl Sampler {
                 queue: dq.get(n).copied().unwrap_or(0.0),
                 temp: self.disk_temps.get(&idx).copied().flatten(),
             };
-            let g = format!("硬盘 · {model}{}", if letters.is_empty() { String::new() } else { format!("（{letters}）") });
+            let g = if letters.is_empty() { tr!("硬盘 · {model}", model) } else { tr!("硬盘 · {model}（{letters}）", model, letters) };
             let k = format!("disk{idx}");
             if let Some(t) = d.temp {
-                self.push(&mut r, &format!("{k}_temp"), &g, "温度", "°C", t as f64, "");
+                self.push(&mut r, &format!("{k}_temp"), &g, &tr!("温度"), "°C", t as f64, "");
             }
-            self.push(&mut r, &format!("{k}_r"), &g, "读取", "MB/s", d.read / 1e6, "");
-            self.push(&mut r, &format!("{k}_w"), &g, "写入", "MB/s", d.write / 1e6, "");
-            self.push(&mut r, &format!("{k}_act"), &g, "忙碌时间", "%", d.active, "");
-            self.push(&mut r, &format!("{k}_resp"), &g, "平均响应", "ms", d.resp_ms, "");
+            self.push(&mut r, &format!("{k}_r"), &g, &tr!("读取"), "MB/s", d.read / 1e6, "");
+            self.push(&mut r, &format!("{k}_w"), &g, &tr!("写入"), "MB/s", d.write / 1e6, "");
+            self.push(&mut r, &format!("{k}_act"), &g, &tr!("忙碌时间"), "%", d.active, "");
+            self.push(&mut r, &format!("{k}_resp"), &g, &tr!("平均响应"), "ms", d.resp_ms, "");
             snap.disks.push(d);
         }
 
@@ -845,9 +867,9 @@ impl Sampler {
         nets.sort();
         for n in nets {
             let x = NetIo { name: n.clone(), recv: nr.get(n).copied().unwrap_or(0.0), sent: ns.get(n).copied().unwrap_or(0.0), link: nb[n] };
-            let g = format!("网络 · {n}");
-            self.push(&mut r, &format!("net_{n}_r"), &g, "下载", "MB/s", x.recv / 1e6, "");
-            self.push(&mut r, &format!("net_{n}_s"), &g, "上传", "MB/s", x.sent / 1e6, "");
+            let g = tr!("网络 · {name}", name = n);
+            self.push(&mut r, &format!("net_{n}_r"), &g, &tr!("下载"), "MB/s", x.recv / 1e6, "");
+            self.push(&mut r, &format!("net_{n}_s"), &g, &tr!("上传"), "MB/s", x.sent / 1e6, "");
             snap.nets.push(x);
         }
 
@@ -855,7 +877,7 @@ impl Sampler {
         for (n, x) in q.array("tz") {
             let c = x / 10.0 - 273.15;
             if c > 1.0 && c < 125.0 {
-                self.push(&mut r, &format!("tz_{n}"), "主板", &format!("ACPI 温度区 {n}"), "°C", c, "主板固件报告的温度，不一定是 CPU 核心温度");
+                self.push(&mut r, &format!("tz_{n}"), &tr!("主板"), &tr!("ACPI 温度区 {name}", name = n), "°C", c, &tr!("主板固件报告的温度，不一定是 CPU 核心温度"));
             }
         }
 
@@ -867,9 +889,9 @@ impl Sampler {
                 self.r0.last_board_volts = f.volts();
             }
             let chip = f.chip.clone();
-            let g = format!("主板 · 风扇（{chip}）");
+            let g = tr!("主板 · 风扇（{chip}）", chip);
             for x in self.r0.last_fans.clone() {
-                self.push(&mut r, &format!("fan_{}", x.label), &g, &x.label, "RPM", x.rpm as f64, "");
+                self.push(&mut r, &format!("fan_{}", x.id), &g, &x.label, "RPM", x.rpm as f64, "");
             }
             let g = format!("主板 · 温度（{chip}）");
             for (i, (label, t)) in self.r0.last_board_temps.clone().into_iter().enumerate() {
@@ -885,7 +907,7 @@ impl Sampler {
                 self.r0.last_dimms = d.read();
             }
             for (slot, t) in self.r0.last_dimms.clone() {
-                self.push(&mut r, &format!("dimm_{slot}"), "内存", &format!("内存条 {slot} 温度"), "°C", t, "");
+                self.push(&mut r, &format!("dimm_{slot}"), &tr!("内存"), &tr!("内存条 {slot} 温度", slot), "°C", t, "");
             }
         }
 
@@ -898,7 +920,7 @@ impl Sampler {
             queue: v("queue"),
             uptime: {
                 let s = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
-                format!("{} 天 {:02}:{:02}:{:02}", s / 86400, s % 86400 / 3600, s % 3600 / 60, s % 60)
+                tr!("{n} 天 {time}", n = s / 86400, time = format!("{:02}:{:02}:{:02}", s % 86400 / 3600, s % 3600 / 60, s % 60))
             },
         };
         self.q = Some(q);
@@ -988,7 +1010,7 @@ fn run(app: AppHandle) {
             let Some((path, f, cols)) = c.log.as_mut() else { return String::new() };
             if cols.is_empty() {
                 *cols = snap.readings.iter().map(|x| x.key.clone()).collect();
-                let head: Vec<String> = std::iter::once("时间".to_string())
+                let head: Vec<String> = std::iter::once(tr!("时间"))
                     .chain(snap.readings.iter().map(|x| csv_cell(&format!("{} {}{}", x.group, x.label, if x.unit.is_empty() { String::new() } else { format!(" ({})", x.unit) }))))
                     .collect();
                 let _ = f.write_all("\u{feff}".as_bytes());

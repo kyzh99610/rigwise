@@ -31,7 +31,7 @@ impl Reporter {
     }
 
     pub fn send(&self, item: &str, stage: &str, message: &str) {
-        log(&format!("[{}] {} · {}：{}", self.task, item, stage, message));
+        log(&tr!("[{task}] {item} · {stage}：{message}", task = self.task, item, stage, message));
         self.emit(item, stage, message, None);
     }
 

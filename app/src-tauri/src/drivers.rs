@@ -90,23 +90,23 @@ pub struct DriverScan {
 // ------------------------------------------------------------------ device categories
 
 pub const GROUPS: &[(&str, &str, &str)] = &[
-    ("gpu", "显卡（独显 / 核显）", "显卡驱动看上面的“显卡”卡片；核显驱动由 Windows 更新或 Intel/AMD 官方工具提供"),
-    ("ethernet", "有线网卡", "Intel/Realtek 网卡驱动：Windows 更新有认证版，最新版在主板官网或芯片厂商官网"),
-    ("wifi", "无线网卡", "无线网卡和蓝牙通常是同一块卡，驱动要一起更新"),
-    ("bluetooth", "蓝牙（含已配对的耳机、手柄）", "蓝牙耳机、手柄等配对设备用 Windows 自带驱动；蓝牙芯片驱动随无线网卡一起更新"),
-    ("audio", "声卡 / 耳机 / USB 音频", "耳机和 USB 声卡大多免驱；主板声卡驱动建议用主板官网的版本（带音效软件）"),
-    ("chipset", "芯片组 / 主板设备", "芯片组驱动以主板官网或 Intel/AMD 官网为准"),
-    ("me", "Intel 管理引擎（ME）", "ME 驱动和固件请用主板/整机官网的版本，固件要和 BIOS 配套"),
-    ("usb", "USB / 雷电控制器", "USB 3.x/USB4/雷电控制器：Windows 自带驱动即可；雷电固件在主板/整机官网"),
-    ("storage", "存储控制器（NVMe / SATA / RAID）", "NVMe 用 Windows 自带的 stornvme 驱动通常最稳；Intel VMD/RST、AMD RAID 用主板官网的驱动"),
-    ("disk", "硬盘 / SSD / U盘 / 移动硬盘", "硬盘本身用 Windows 自带驱动；要关心的是固件和健康，见“硬盘健康”页"),
-    ("usbdev", "USB 外接设备（硬盘盒 / Hub / 读卡器等）", "U盘、硬盘盒、Hub 都用 Windows 自带驱动；硬盘盒芯片（ASMedia/JMicron/Realtek）的固件在硬盘盒品牌官网"),
-    ("hid", "鼠标 / 键盘 / 手柄 / 游戏外设", "基础功能用 Windows 自带驱动；宏、灯光、DPI、固件需要品牌软件（见下方链接）"),
-    ("power", "电源 / UPS / 电池", "带 USB 接口的电源（如海盗船/华硕雷神）和 UPS 的监控需要品牌软件"),
-    ("monitor", "显示器", "显示器一般不需要驱动；色彩配置文件（ICC）在显示器官网"),
-    ("camera", "摄像头", ""),
-    ("firmware", "固件（BIOS / UEFI）", "BIOS 只建议从主板/整机官网更新，更新时别断电"),
-    ("other", "其他（指纹 / 读卡器 / 传感器等）", ""),
+    ("gpu", tk!("显卡（独显 / 核显）"), tk!("显卡驱动看上面的“显卡”卡片；核显驱动由 Windows 更新或 Intel/AMD 官方工具提供")),
+    ("ethernet", tk!("有线网卡"), tk!("Intel/Realtek 网卡驱动：Windows 更新有认证版，最新版在主板官网或芯片厂商官网")),
+    ("wifi", tk!("无线网卡"), tk!("无线网卡和蓝牙通常是同一块卡，驱动要一起更新")),
+    ("bluetooth", tk!("蓝牙（含已配对的耳机、手柄）"), tk!("蓝牙耳机、手柄等配对设备用 Windows 自带驱动；蓝牙芯片驱动随无线网卡一起更新")),
+    ("audio", tk!("声卡 / 耳机 / USB 音频"), tk!("耳机和 USB 声卡大多免驱；主板声卡驱动建议用主板官网的版本（带音效软件）")),
+    ("chipset", tk!("芯片组 / 主板设备"), tk!("芯片组驱动以主板官网或 Intel/AMD 官网为准")),
+    ("me", tk!("Intel 管理引擎（ME）"), tk!("ME 驱动和固件请用主板/整机官网的版本，固件要和 BIOS 配套")),
+    ("usb", tk!("USB / 雷电控制器"), tk!("USB 3.x/USB4/雷电控制器：Windows 自带驱动即可；雷电固件在主板/整机官网")),
+    ("storage", tk!("存储控制器（NVMe / SATA / RAID）"), tk!("NVMe 用 Windows 自带的 stornvme 驱动通常最稳；Intel VMD/RST、AMD RAID 用主板官网的驱动")),
+    ("disk", tk!("硬盘 / SSD / U盘 / 移动硬盘"), tk!("硬盘本身用 Windows 自带驱动；要关心的是固件和健康，见“硬盘健康”页")),
+    ("usbdev", tk!("USB 外接设备（硬盘盒 / Hub / 读卡器等）"), tk!("U盘、硬盘盒、Hub 都用 Windows 自带驱动；硬盘盒芯片（ASMedia/JMicron/Realtek）的固件在硬盘盒品牌官网")),
+    ("hid", tk!("鼠标 / 键盘 / 手柄 / 游戏外设"), tk!("基础功能用 Windows 自带驱动；宏、灯光、DPI、固件需要品牌软件（见下方链接）")),
+    ("power", tk!("电源 / UPS / 电池"), tk!("带 USB 接口的电源（如海盗船/华硕雷神）和 UPS 的监控需要品牌软件")),
+    ("monitor", tk!("显示器"), tk!("显示器一般不需要驱动；色彩配置文件（ICC）在显示器官网")),
+    ("camera", tk!("摄像头"), ""),
+    ("firmware", tk!("固件（BIOS / UEFI）"), tk!("BIOS 只建议从主板/整机官网更新，更新时别断电")),
+    ("other", tk!("其他（指纹 / 读卡器 / 传感器等）"), ""),
 ];
 
 fn has(s: &str, words: &[&str]) -> bool {
@@ -117,7 +117,7 @@ fn has(s: &str, words: &[&str]) -> bool {
 pub fn category(class: &str, name: &str) -> Option<&'static str> {
     let c = class.to_lowercase();
     let n = name.to_lowercase();
-    if has(&n, &["management engine", "mei driver", "heci", "管理引擎"]) {
+    if has(&n, &["management engine", "mei driver", "heci", "管理引擎"]) { // i18n-ignore
         return Some("me");
     }
     if has(&n, &["wan miniport", "hyper-v", "virtual", "vpn", "tap-", "loopback", "kernel debug", "wintun", "wireguard", "teredo", "6to4", "isatap", "vmware", "virtualbox", "remote ndis"]) {
@@ -128,7 +128,7 @@ pub fn category(class: &str, name: &str) -> Option<&'static str> {
         "net" => {
             if has(&n, &["bluetooth"]) {
                 Some("bluetooth")
-            } else if has(&n, &["wi-fi", "wifi", "wireless", "wlan", "802.11", "无线"]) {
+            } else if has(&n, &["wi-fi", "wifi", "wireless", "wlan", "802.11", "无线"]) { // i18n-ignore
                 Some("wifi")
             } else {
                 Some("ethernet")
@@ -137,7 +137,7 @@ pub fn category(class: &str, name: &str) -> Option<&'static str> {
         "bluetooth" => Some("bluetooth"),
         "media" => Some("audio"),
         "usb" => {
-            if has(&n, &["host controller", "xhci", "usb4", "主机控制器", "router", "thunderbolt"]) {
+            if has(&n, &["host controller", "xhci", "usb4", "主机控制器", "router", "thunderbolt"]) { // i18n-ignore
                 Some("usb")
             } else {
                 Some("usbdev")
@@ -154,7 +154,7 @@ pub fn category(class: &str, name: &str) -> Option<&'static str> {
         "hdc" | "scsiadapter" => Some("storage"),
         "diskdrive" => Some("disk"),
         "mouse" | "keyboard" | "xnacomposite" | "xboxcomposite" | "hidclass" => {
-            if has(&n, &["ups", "battery", "power supply", "psu", "电源", "电池"]) {
+            if has(&n, &["ups", "battery", "power supply", "psu", "电源", "电池"]) { // i18n-ignore
                 Some("power")
             } else {
                 Some("hid")
@@ -170,7 +170,7 @@ pub fn category(class: &str, name: &str) -> Option<&'static str> {
 }
 
 fn group_name(key: &str) -> String {
-    GROUPS.iter().find(|(k, _, _)| *k == key).map(|(_, v, _)| v.to_string()).unwrap_or_else(|| "其他设备".into())
+    GROUPS.iter().find(|(k, _, _)| *k == key).map(|(_, v, _)| crate::i18n::t(v)).unwrap_or_else(|| tr!("其他设备"))
 }
 
 fn years_since(date: &str) -> u32 {
@@ -179,25 +179,26 @@ fn years_since(date: &str) -> u32 {
     if days > 0 { (days / 365) as u32 } else { 0 }
 }
 
-/// USB vendor IDs → brand (so "USB Composite Device" can say whose it is).
+/// USB vendor IDs → brand (so "USB Composite Device" can say whose it is). Names with Chinese are
+/// marked for translation: show them through `i18n::t`.
 const USB_VENDORS: &[(&str, &str)] = &[
-    ("046D", "Logitech 罗技"), ("1532", "Razer 雷蛇"), ("1B1C", "Corsair 海盗船"), ("1038", "SteelSeries 赛睿"),
-    ("0951", "Kingston/HyperX"), ("03F0", "HP/HyperX"), ("0B05", "ASUS 华硕"), ("1462", "MSI 微星"),
-    ("048D", "ITE（主板 RGB/EC 芯片）"), ("26CE", "ASRock 华擎"), ("1E71", "NZXT"), ("0FD9", "Elgato"),
-    ("045E", "Microsoft 微软"), ("054C", "Sony 索尼"), ("057E", "Nintendo 任天堂"), ("28DE", "Valve"),
-    ("2DC8", "8BitDo 八位堂"), ("3434", "Keychron"), ("258A", "SINO WEALTH（外设主控）"), ("093A", "PixArt（鼠标传感器）"),
-    ("04D9", "Holtek（键盘主控）"), ("0C45", "Microdia"), ("1050", "Yubico"), ("05AC", "Apple"),
-    ("0A12", "CSR（蓝牙适配器）"), ("8087", "Intel 英特尔"), ("0CF3", "Qualcomm Atheros"), ("13D3", "IMC Networks（网卡/蓝牙）"),
-    ("2357", "TP-Link"), ("0BDA", "Realtek 瑞昱"), ("1A86", "沁恒 CH340（串口）"), ("10C4", "Silicon Labs（串口）"),
-    ("0403", "FTDI（串口）"), ("067B", "Prolific（串口）"), ("0483", "STMicroelectronics"), ("2E8A", "Raspberry Pi"),
-    ("174C", "ASMedia（硬盘盒芯片）"), ("152D", "JMicron（硬盘盒芯片）"), ("2109", "VIA Labs（Hub 芯片）"), ("05E3", "Genesys Logic（Hub/读卡器）"),
-    ("04E8", "Samsung 三星"), ("0781", "SanDisk 闪迪"), ("1058", "Western Digital 西数"), ("0BC2", "Seagate 希捷"),
-    ("8564", "Transcend 创见"), ("090C", "Silicon Motion 慧荣"), ("13FE", "Phison 群联"), ("0480", "Toshiba 东芝"),
-    ("125F", "ADATA 威刚"), ("058F", "Alcor（U盘/读卡器）"), ("0764", "CyberPower（UPS）"), ("051D", "APC（UPS）"),
-    ("06DA", "Phoenixtec（UPS）"), ("0665", "UPS 通用控制器"), ("1395", "Sennheiser/EPOS"), ("0D8C", "C-Media（USB 声卡芯片）"),
+    ("046D", tk!("Logitech 罗技")), ("1532", tk!("Razer 雷蛇")), ("1B1C", tk!("Corsair 海盗船")), ("1038", tk!("SteelSeries 赛睿")),
+    ("0951", "Kingston/HyperX"), ("03F0", "HP/HyperX"), ("0B05", tk!("ASUS 华硕")), ("1462", tk!("MSI 微星")),
+    ("048D", tk!("ITE（主板 RGB/EC 芯片）")), ("26CE", tk!("ASRock 华擎")), ("1E71", "NZXT"), ("0FD9", "Elgato"),
+    ("045E", tk!("Microsoft 微软")), ("054C", tk!("Sony 索尼")), ("057E", tk!("Nintendo 任天堂")), ("28DE", "Valve"),
+    ("2DC8", tk!("8BitDo 八位堂")), ("3434", "Keychron"), ("258A", tk!("SINO WEALTH（外设主控）")), ("093A", tk!("PixArt（鼠标传感器）")),
+    ("04D9", tk!("Holtek（键盘主控）")), ("0C45", "Microdia"), ("1050", "Yubico"), ("05AC", "Apple"),
+    ("0A12", tk!("CSR（蓝牙适配器）")), ("8087", tk!("Intel 英特尔")), ("0CF3", "Qualcomm Atheros"), ("13D3", tk!("IMC Networks（网卡/蓝牙）")),
+    ("2357", "TP-Link"), ("0BDA", tk!("Realtek 瑞昱")), ("1A86", tk!("沁恒 CH340（串口）")), ("10C4", tk!("Silicon Labs（串口）")),
+    ("0403", tk!("FTDI（串口）")), ("067B", tk!("Prolific（串口）")), ("0483", "STMicroelectronics"), ("2E8A", "Raspberry Pi"),
+    ("174C", tk!("ASMedia（硬盘盒芯片）")), ("152D", tk!("JMicron（硬盘盒芯片）")), ("2109", tk!("VIA Labs（Hub 芯片）")), ("05E3", tk!("Genesys Logic（Hub/读卡器）")),
+    ("04E8", tk!("Samsung 三星")), ("0781", tk!("SanDisk 闪迪")), ("1058", tk!("Western Digital 西数")), ("0BC2", tk!("Seagate 希捷")),
+    ("8564", tk!("Transcend 创见")), ("090C", tk!("Silicon Motion 慧荣")), ("13FE", tk!("Phison 群联")), ("0480", tk!("Toshiba 东芝")),
+    ("125F", tk!("ADATA 威刚")), ("058F", tk!("Alcor（U盘/读卡器）")), ("0764", tk!("CyberPower（UPS）")), ("051D", tk!("APC（UPS）")),
+    ("06DA", tk!("Phoenixtec（UPS）")), ("0665", tk!("UPS 通用控制器")), ("1395", "Sennheiser/EPOS"), ("0D8C", tk!("C-Media（USB 声卡芯片）")),
     ("1235", "Focusrite"), ("0582", "Roland"), ("1397", "Behringer"), ("0B0E", "Jabra"), ("047F", "Plantronics/Poly"),
-    ("1E7D", "ROCCAT"), ("1BCF", "Sunplus（摄像头/外设）"), ("0C76", "JMTek（音频）"), ("30FA", "通用外设"),
-    ("373B", "Wooting"), ("3554", "Compx（无线外设）"), ("1D57", "Xenta（无线接收器）"), ("2F68", "Hoksi"),
+    ("1E7D", "ROCCAT"), ("1BCF", tk!("Sunplus（摄像头/外设）")), ("0C76", tk!("JMTek（音频）")), ("30FA", tk!("通用外设")),
+    ("373B", "Wooting"), ("3554", tk!("Compx（无线外设）")), ("1D57", tk!("Xenta（无线接收器）")), ("2F68", "Hoksi"),
 ];
 
 pub fn usb_vendor(vid: &str) -> Option<&'static str> {
@@ -226,10 +227,10 @@ fn usb_ids(dev_id: &str) -> Option<(String, String)> {
 }
 
 const GENERIC: &[&str] = &[
-    "hid-compliant", "usb input device", "usb composite device", "hid keyboard device", "符合 hid 标准", "usb 输入设备",
-    "usb 复合设备", "hid 键盘设备", "generic usb hub", "通用 usb 集线器", "usb root hub", "usb 根集线器",
-    "usb mass storage device", "usb 大容量存储设备", "usb attached scsi", "generic pnp monitor", "通用即插即用监视器",
-    "standard ps/2", "hid-compliant mouse", "usb audio device", "usb 音频设备", "usb device", "usb 设备",
+    "hid-compliant", "usb input device", "usb composite device", "hid keyboard device", "符合 hid 标准", "usb 输入设备", // i18n-ignore
+    "usb 复合设备", "hid 键盘设备", "generic usb hub", "通用 usb 集线器", "usb root hub", "usb 根集线器", // i18n-ignore
+    "usb mass storage device", "usb 大容量存储设备", "usb attached scsi", "generic pnp monitor", "通用即插即用监视器", // i18n-ignore
+    "standard ps/2", "hid-compliant mouse", "usb audio device", "usb 音频设备", "usb device", "usb 设备", // i18n-ignore
 ];
 
 fn is_generic(name: &str) -> bool {
@@ -244,14 +245,14 @@ fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<Stri
     );
     let mut groups: Vec<DeviceGroup> = GROUPS
         .iter()
-        .map(|(k, v, h)| DeviceGroup { key: k.to_string(), name: v.to_string(), hint: h.to_string(), devices: vec![], updates: 0 })
+        .map(|(k, v, h)| DeviceGroup { key: k.to_string(), name: crate::i18n::t(v), hint: crate::i18n::t(h), devices: vec![], updates: 0 })
         .collect();
     let mut pci = Vec::new();
     let mut usb = Vec::new();
     for r in &rows {
         let friendly = var_str(r.get("FriendlyName"));
         let dname = var_str(r.get("DeviceName"));
-        let name = if !friendly.is_empty() && (dname.is_empty() || is_generic(&dname) || dname == "Disk drive" || dname == "磁盘驱动器") { friendly } else { dname };
+        let name = if !friendly.is_empty() && (dname.is_empty() || is_generic(&dname) || dname == "Disk drive" || dname == "磁盘驱动器") { friendly } else { dname }; // i18n-ignore
         let class = var_str(r.get("DeviceClass"));
         let provider = var_str(r.get("DriverProviderName"));
         let dev_id = var_str(r.get("DeviceID")).to_uppercase();
@@ -268,24 +269,25 @@ fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<Stri
             usb.push(v.clone());
         }
         let Some(cat) = category(&class, &name) else { continue };
-        let inbox = provider.starts_with("Microsoft") || provider.starts_with("微软") || provider.starts_with("(标准");
+        // provider names as Windows shows them, in English or the display language
+        let inbox = provider.starts_with("Microsoft") || provider.starts_with("(Standard") || provider.starts_with("微软") || provider.starts_with("(标准"); // i18n-ignore
         if cat == "chipset" && inbox {
             continue;
         }
         // root hubs and ACPI-only HID collections are noise
         let low = name.to_lowercase();
-        if cat == "usbdev" && (low.contains("root hub") || low.contains("根集线器")) {
+        if cat == "usbdev" && (low.contains("root hub") || low.contains("根集线器")) { // i18n-ignore
             continue;
         }
         if cat == "hid" && ids.is_none() && is_generic(&name) {
             continue;
         }
         // control interfaces of devices that are already listed (RGB, macro keys, ...)
-        if cat == "hid" && has(&low, &["vendor-defined", "consumer control", "system controller", "供应商定义", "使用者控制", "系统控制器"]) {
+        if cat == "hid" && has(&low, &["vendor-defined", "consumer control", "system controller", "供应商定义", "使用者控制", "系统控制器"]) { // i18n-ignore
             continue;
         }
         // Windows' own Bluetooth plumbing
-        if cat == "bluetooth" && inbox && has(&low, &["enumerator", "rfcomm", "personal area network", "枚举器", "个人区域网"]) {
+        if cat == "bluetooth" && inbox && has(&low, &["enumerator", "rfcomm", "personal area network", "枚举器", "个人区域网"]) { // i18n-ignore
             continue;
         }
         if cat == "monitor" && is_generic(&name) && ids.is_none() {
@@ -294,7 +296,7 @@ fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<Stri
                 continue;
             }
         }
-        let vendor = ids.as_ref().and_then(|(v, _)| usb_vendor(v)).unwrap_or("").to_string();
+        let vendor = ids.as_ref().and_then(|(v, _)| usb_vendor(v)).map(crate::i18n::t).unwrap_or_default();
         let id_text = ids.as_ref().map(|(v, p)| if p.is_empty() { v.clone() } else { format!("{v}:{p}") }).unwrap_or_default();
         let mut date = wmi_date(&var_str(r.get("DriverDate")));
         // Intel marks INF-only chipset drivers 1968-07-18 on purpose; inbox drivers carry 2006-06-21
@@ -344,7 +346,9 @@ fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<Stri
                 d.years = 0;
             }
             if is_generic(&d.name) && !d.vendor.is_empty() {
-                d.name = format!("{} 设备（{}）", d.vendor.split('（').next().unwrap_or(&d.vendor), d.name);
+                // brand without the note in brackets: "ITE（主板 RGB/EC 芯片）" -> "ITE"
+                let brand = d.vendor.split(['（', '(']).next().unwrap_or(&d.vendor).trim(); // i18n-ignore
+                d.name = tr!("{brand} 设备（{name}）", brand, name = d.name);
             }
         }
         g.devices.sort_by(|a, b| a.inbox.cmp(&b.inbox).then(a.name.cmp(&b.name)));
@@ -360,60 +364,60 @@ fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<Stri
 fn vendor_links(board_maker: &str, model_maker: &str, pci: &[String], usb: &[String]) -> Vec<VendorLink> {
     let mut v = Vec::new();
     let b = format!("{board_maker} {model_maker}").to_lowercase();
-    let board: Option<(&str, &str)> = if b.contains("asus") {
-        Some(("华硕官网驱动下载（或用 ASUS DriverHub）", "https://www.asus.com.cn/support/download-center/"))
+    let board: Option<(String, &str)> = if b.contains("asus") {
+        Some((tr!("华硕官网驱动下载（或用 ASUS DriverHub）"), "https://www.asus.com.cn/support/download-center/"))
     } else if b.contains("micro-star") || b.contains("msi") {
-        Some(("微星官网驱动下载（或用 MSI Center）", "https://www.msi.cn/support/download"))
+        Some((tr!("微星官网驱动下载（或用 MSI Center）"), "https://www.msi.cn/support/download"))
     } else if b.contains("gigabyte") {
-        Some(("技嘉官网驱动下载", "https://www.gigabyte.cn/Support"))
+        Some((tr!("技嘉官网驱动下载"), "https://www.gigabyte.cn/Support"))
     } else if b.contains("asrock") {
-        Some(("华擎官网驱动下载", "https://www.asrock.com/support/index.asp"))
+        Some((tr!("华擎官网驱动下载"), "https://www.asrock.com/support/index.asp"))
     } else if b.contains("biostar") {
-        Some(("映泰官网驱动下载", "https://www.biostar.com.tw/app/en/support/download.php"))
+        Some((tr!("映泰官网驱动下载"), "https://www.biostar.com.tw/app/en/support/download.php"))
     } else if b.contains("dell") {
-        Some(("Dell 官网驱动（或用 SupportAssist）", "https://www.dell.com/support/home/"))
+        Some((tr!("Dell 官网驱动（或用 SupportAssist）"), "https://www.dell.com/support/home/"))
     } else if b.contains("lenovo") {
-        Some(("联想官网驱动（或用 Lenovo Vantage）", "https://pcsupport.lenovo.com/"))
+        Some((tr!("联想官网驱动（或用 Lenovo Vantage）"), "https://pcsupport.lenovo.com/"))
     } else if b.contains("hp") || b.contains("hewlett") {
-        Some(("惠普官网驱动（或用 HP Support Assistant）", "https://support.hp.com/cn-zh/drivers"))
+        Some((tr!("惠普官网驱动（或用 HP Support Assistant）"), "https://support.hp.com/cn-zh/drivers"))
     } else {
         None
     };
     if let Some((label, url)) = board {
         v.push(VendorLink {
-            label: label.into(),
-            reason: "芯片组、声卡、有线/无线网卡、蓝牙、ME、BIOS 的最新版通常先出现在主板/整机厂商官网".into(),
+            label,
+            reason: tr!("芯片组、声卡、有线/无线网卡、蓝牙、ME、BIOS 的最新版通常先出现在主板/整机厂商官网"),
             url: url.into(),
         });
     }
-    let link = |label: &str, reason: &str, url: &str| VendorLink { label: label.into(), reason: reason.into(), url: url.into() };
+    let link = |label: String, reason: String, url: &str| VendorLink { label, reason, url: url.into() };
     if pci.iter().any(|x| x == "8086") {
-        v.push(link("Intel 驱动与支持助理", "检测到 Intel 硬件（芯片组 / 核显 / 无线网卡 / 蓝牙 / 管理引擎），Intel 官方工具能找到最新版", "https://www.intel.cn/content/www/cn/zh/support/detect.html"));
+        v.push(link(tr!("Intel 驱动与支持助理"), tr!("检测到 Intel 硬件（芯片组 / 核显 / 无线网卡 / 蓝牙 / 管理引擎），Intel 官方工具能找到最新版"), "https://www.intel.cn/content/www/cn/zh/support/detect.html"));
     }
     if pci.iter().any(|x| x == "1022") {
-        v.push(link("AMD 芯片组驱动", "检测到 AMD 平台，芯片组驱动在 AMD 官网", "https://www.amd.com/zh-cn/support/download/drivers.html"));
+        v.push(link(tr!("AMD 芯片组驱动"), tr!("检测到 AMD 平台，芯片组驱动在 AMD 官网"), "https://www.amd.com/zh-cn/support/download/drivers.html"));
     }
     if pci.iter().any(|x| x == "10EC") || usb.iter().any(|x| x == "0BDA") {
-        v.push(link("Realtek 官方下载", "检测到 Realtek 网卡/声卡/USB 芯片。声卡建议优先用主板官网的版本", "https://www.realtek.com/Download/Overview?menu_id=297"));
+        v.push(link(tr!("Realtek 官方下载"), tr!("检测到 Realtek 网卡/声卡/USB 芯片。声卡建议优先用主板官网的版本"), "https://www.realtek.com/Download/Overview?menu_id=297"));
     }
     let has_usb = |id: &str| usb.iter().any(|x| x.eq_ignore_ascii_case(id));
     if has_usb("046D") {
-        v.push(link("罗技 G HUB / Logi Options+", "检测到罗技外设：按键、DPI、灯光和固件更新用罗技官方软件", "https://support.logi.com/"));
+        v.push(link(tr!("罗技 G HUB / Logi Options+"), tr!("检测到罗技外设：按键、DPI、灯光和固件更新用罗技官方软件"), "https://support.logi.com/"));
     }
     if has_usb("1532") {
-        v.push(link("雷蛇 Synapse", "检测到雷蛇外设：灯光、宏和固件更新用 Razer Synapse", "https://mysupport.razer.com/"));
+        v.push(link(tr!("雷蛇 Synapse"), tr!("检测到雷蛇外设：灯光、宏和固件更新用 Razer Synapse"), "https://mysupport.razer.com/"));
     }
     if has_usb("1B1C") {
-        v.push(link("海盗船 iCUE", "检测到海盗船设备（外设/内存/电源/水冷）：灯光、风扇和固件用 iCUE", "https://www.corsair.com/us/en/s/downloads"));
+        v.push(link(tr!("海盗船 iCUE"), tr!("检测到海盗船设备（外设/内存/电源/水冷）：灯光、风扇和固件用 iCUE"), "https://www.corsair.com/us/en/s/downloads"));
     }
     if has_usb("1038") {
-        v.push(link("赛睿 SteelSeries GG", "检测到赛睿外设：设置和固件用 SteelSeries GG", "https://steelseries.com/gg"));
+        v.push(link(tr!("赛睿 SteelSeries GG"), tr!("检测到赛睿外设：设置和固件用 SteelSeries GG"), "https://steelseries.com/gg"));
     }
     if has_usb("1E71") {
-        v.push(link("NZXT CAM", "检测到 NZXT 设备（水冷/灯光/风扇控制器）", "https://nzxt.com/software/cam"));
+        v.push(link("NZXT CAM".into(), tr!("检测到 NZXT 设备（水冷/灯光/风扇控制器）"), "https://nzxt.com/software/cam"));
     }
     if has_usb("174C") || has_usb("152D") {
-        v.push(link("硬盘盒芯片固件", "检测到 ASMedia/JMicron 硬盘盒芯片。固件请到硬盘盒品牌官网找；没有掉盘/断流等问题不建议刷", ""));
+        v.push(link(tr!("硬盘盒芯片固件"), tr!("检测到 ASMedia/JMicron 硬盘盒芯片。固件请到硬盘盒品牌官网找；没有掉盘/断流等问题不建议刷"), ""));
     }
     v
 }
@@ -473,18 +477,18 @@ fn nvidia_status(g: &Gpu, os_build: &str, studio: bool) -> GpuStatus {
             .timeout(Duration::from_secs(30))
             .send()
             .and_then(|r| r.json::<serde_json::Value>())
-            .map_err(|e| format!("连不上 NVIDIA 官方驱动服务：{e}"))
+            .map_err(|e| tr!("连不上 NVIDIA 官方驱动服务：{e}", e))
     });
     match resp {
         Ok(v) => {
             let a = &v["DriverAttributes"];
             let latest = a["Version"].as_str().unwrap_or("").trim().to_string();
             if latest.is_empty() {
-                st.note = "NVIDIA 没有返回这张显卡的驱动信息".into();
+                st.note = tr!("NVIDIA 没有返回这张显卡的驱动信息");
                 return st;
             }
             if !is_nvidia_version(&latest) {
-                st.note = format!("NVIDIA 返回的版本号格式不对（{latest}），先不提供更新");
+                st.note = tr!("NVIDIA 返回的版本号格式不对（{latest}），先不提供更新", latest);
                 return st;
             }
             st.latest = latest.clone();
@@ -499,9 +503,9 @@ fn nvidia_status(g: &Gpu, os_build: &str, studio: bool) -> GpuStatus {
             st.driver_name = a["Name"].as_str().unwrap_or("").to_string();
             st.update_available = !st.installed.is_empty() && ver_tuple(&latest) > ver_tuple(&st.installed);
             st.note = if st.update_available {
-                format!("NVIDIA 官方有新驱动 {latest}")
+                tr!("NVIDIA 官方有新驱动 {latest}", latest)
             } else {
-                "已经是 NVIDIA 官方最新驱动".into()
+                tr!("已经是 NVIDIA 官方最新驱动")
             };
         }
         Err(e) => st.note = e,
@@ -511,9 +515,9 @@ fn nvidia_status(g: &Gpu, os_build: &str, studio: bool) -> GpuStatus {
 
 fn other_gpu_status(g: &Gpu) -> GpuStatus {
     let (note, page) = match g.vendor.as_str() {
-        "amd" => ("AMD 显卡：Windows 更新会提供微软认证的驱动；最新版用 AMD 官方的 Adrenalin 软件获取", "https://www.amd.com/zh-cn/support/download/drivers.html"),
-        "intel" => ("Intel 显卡/核显：Windows 更新会提供微软认证的驱动；最新版用 Intel 驱动与支持助理获取", "https://www.intel.cn/content/www/cn/zh/support/detect.html"),
-        _ => ("这块显示设备的驱动由 Windows 更新负责", ""),
+        "amd" => (tr!("AMD 显卡：Windows 更新会提供微软认证的驱动；最新版用 AMD 官方的 Adrenalin 软件获取"), "https://www.amd.com/zh-cn/support/download/drivers.html"),
+        "intel" => (tr!("Intel 显卡/核显：Windows 更新会提供微软认证的驱动；最新版用 Intel 驱动与支持助理获取"), "https://www.intel.cn/content/www/cn/zh/support/detect.html"),
+        _ => (tr!("这块显示设备的驱动由 Windows 更新负责"), ""),
     };
     GpuStatus {
         name: g.name.clone(),
@@ -525,7 +529,7 @@ fn other_gpu_status(g: &Gpu) -> GpuStatus {
         details_url: page.into(),
         release_date: g.driver_date.clone(),
         driver_name: String::new(),
-        note: note.into(),
+        note,
     }
 }
 
@@ -580,18 +584,14 @@ pub fn scan(s: &Settings) -> DriverScan {
     }
     // count updates per group so the inventory can say "1 个更新"
     for d in &out.wu_drivers {
-        if let Some(g) = out.groups.iter_mut().find(|g| g.name == d.category) {
+        let key = category(&d.class, &d.title).unwrap_or("other");
+        if let Some(g) = out.groups.iter_mut().find(|g| g.key == key) {
             g.updates += 1;
         }
     }
     out.groups.retain(|g| !g.devices.is_empty() || g.updates > 0);
-    log(&format!(
-        "驱动扫描：Windows 更新驱动 {} 个，系统更新 {} 个，显卡 {} 块，设备分组 {} 个",
-        out.wu_drivers.len(),
-        out.system_updates.len(),
-        out.gpus.len(),
-        out.groups.len()
-    ));
+    let (drivers, updates, gpus, groups) = (out.wu_drivers.len(), out.system_updates.len(), out.gpus.len(), out.groups.len());
+    log(&tr!("驱动扫描：Windows 更新驱动 {drivers} 个，系统更新 {updates} 个，显卡 {gpus} 块，设备分组 {groups} 个", drivers, updates, gpus, groups));
     out
 }
 
@@ -628,32 +628,32 @@ pub(crate) fn download_checked(url: &str, dest: &Path, item: &str, rep: &Reporte
 fn download_from(url: &str, dest: &Path, item: &str, rep: &Reporter, allowed: Option<fn(&str) -> bool>) -> Result<u64, String> {
     if let Some(ok) = allowed {
         if !ok(url) {
-            return Err(format!("下载地址（{}）不是官方网站，已拒绝", url_host(url)));
+            return Err(tr!("下载地址（{host}）不是官方网站，已拒绝", host = url_host(url)));
         }
     }
     let client = http()?;
-    let mut resp = client.get(url).send().map_err(|e| format!("下载失败：{e}"))?;
+    let mut resp = client.get(url).send().map_err(|e| tr!("下载失败：{e}", e))?;
     if let Some(ok) = allowed {
         let fin = resp.url().as_str().to_string();
         if !ok(&fin) {
-            return Err(format!("下载地址被跳转到了非官方网站（{}），已停止下载", url_host(&fin)));
+            return Err(tr!("下载地址被跳转到了非官方网站（{host}），已停止下载", host = url_host(&fin)));
         }
     }
     if !resp.status().is_success() {
-        return Err(format!("下载失败：服务器返回 {}", resp.status()));
+        return Err(tr!("下载失败：服务器返回 {status}", status = resp.status()));
     }
     let total = resp.content_length().unwrap_or(0);
-    let mut f = fs::File::create(dest).map_err(|e| format!("无法写入文件：{e}"))?;
+    let mut f = fs::File::create(dest).map_err(|e| tr!("无法写入文件：{e}", e))?;
     let mut buf = vec![0u8; 1 << 20];
     let mut got = 0u64;
     let mut last_pct = -1i64;
     let start = std::time::Instant::now();
     loop {
-        let n = resp.read(&mut buf).map_err(|e| format!("下载中断：{e}"))?;
+        let n = resp.read(&mut buf).map_err(|e| tr!("下载中断：{e}", e))?;
         if n == 0 {
             break;
         }
-        f.write_all(&buf[..n]).map_err(|e| format!("无法写入文件：{e}"))?;
+        f.write_all(&buf[..n]).map_err(|e| tr!("无法写入文件：{e}", e))?;
         got += n as u64;
         if total > 0 {
             let pct = (got * 100 / total) as i64;
@@ -662,18 +662,18 @@ fn download_from(url: &str, dest: &Path, item: &str, rep: &Reporter, allowed: Op
                 let secs = start.elapsed().as_secs_f64().max(0.5);
                 let speed = got as f64 / secs;
                 let left = if speed > 0.0 { ((total - got) as f64 / speed) as u64 } else { 0 };
-                let eta = if left >= 60 { format!("约 {} 分钟", left / 60 + 1) } else { format!("约 {left} 秒") };
-                rep.percent(
-                    item,
-                    "download",
-                    &format!("正在下载 {} / {}（{}/秒，还要{}）", fmt_size(got), fmt_size(total), fmt_size(speed as u64), eta),
-                    pct as f64,
-                );
+                let (got_s, total_s, speed_s) = (fmt_size(got), fmt_size(total), fmt_size(speed as u64));
+                let msg = if left >= 60 {
+                    tr!("正在下载 {got} / {total}（{speed}/秒，还要约 {n} 分钟）", got = got_s, total = total_s, speed = speed_s, n = left / 60 + 1)
+                } else {
+                    tr!("正在下载 {got} / {total}（{speed}/秒，还要约 {n} 秒）", got = got_s, total = total_s, speed = speed_s, n = left)
+                };
+                rep.percent(item, "download", &msg, pct as f64);
             }
         }
     }
     if total > 0 && got != total {
-        return Err("下载不完整，请重试".into());
+        return Err(tr!("下载不完整，请重试"));
     }
     Ok(got)
 }
@@ -696,20 +696,21 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
     let item = "nvidia";
     let mut r = ItemResult {
         id: item.into(),
-        name: format!("{} 驱动 {}", st.name, st.latest),
+        name: tr!("{name} 驱动 {version}", name = st.name, version = st.latest),
         ok: false,
         verified: false,
         reboot: false,
         message: String::new(),
         checks: vec![],
+        action: None,
     };
     if !is_nvidia_version(&st.latest) {
-        r.message = format!("NVIDIA 返回的版本号格式不对（{}），为安全起见没有下载", st.latest);
+        r.message = tr!("NVIDIA 返回的版本号格式不对（{latest}），为安全起见没有下载", latest = st.latest);
         rep.send(item, "error", &r.message);
         return r;
     }
     if !is_nvidia_url(&st.download_url) {
-        r.message = "下载地址不是 NVIDIA 官方网站，已拒绝".into();
+        r.message = tr!("下载地址不是 NVIDIA 官方网站，已拒绝");
         rep.send(item, "error", &r.message);
         return r;
     }
@@ -721,31 +722,31 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
         .filter(|x| !x.is_empty())
         .unwrap_or_else(|| "nvidia-driver.exe".into());
     let file = dir.join(util::safe_name(&fname));
-    rep.send(item, "download", &format!("正在从 NVIDIA 官网下载 {}（约 1 GB）…", st.latest));
+    rep.send(item, "download", &tr!("正在从 NVIDIA 官网下载 {version}（约 1 GB）…", version = st.latest));
     if let Err(e) = download_checked(&st.download_url, &file, item, rep, is_nvidia_url) {
         r.message = e;
         rep.send(item, "error", &r.message);
         let _ = fs::remove_dir_all(&dir);
         return r;
     }
-    r.checks.push(format!("✔ 从 NVIDIA 官方服务器下载：{}", url_host(&st.download_url)));
+    r.checks.push(tr!("✔ 从 NVIDIA 官方服务器下载：{host}", host = url_host(&st.download_url)));
 
-    rep.send(item, "verify", "正在检查数字签名和病毒扫描…");
+    rep.send(item, "verify", &tr!("正在检查数字签名和病毒扫描…"));
     let sig = verify::authenticode(&file);
     if sig.state != SigState::Valid || sig.signer != NVIDIA_SIGNER {
-        r.message = format!("签名检查没通过（{} {}），已拒绝安装", sig.signer, sig.detail);
+        r.message = tr!("签名检查没通过（{signer} {detail}），已拒绝安装", signer = sig.signer, detail = sig.detail);
         rep.send(item, "error", &r.message);
         let _ = fs::remove_dir_all(&dir);
         return r;
     }
-    r.checks.push(format!("✔ 数字签名有效：{}", sig.signer));
+    r.checks.push(tr!("✔ 数字签名有效：{signer}", signer = sig.signer));
     if s.defender_scan {
-        rep.send(item, "verify", "正在用 Microsoft Defender 扫描…");
+        rep.send(item, "verify", &tr!("正在用 Microsoft Defender 扫描…"));
         let scan = verify::defender_scan(&file);
         match scan.state {
             ScanState::Clean => r.checks.push(format!("✔ {}", scan.detail)),
             ScanState::Threat => {
-                r.message = format!("{}，已拒绝安装", scan.detail);
+                r.message = tr!("{detail}，已拒绝安装", detail = scan.detail);
                 rep.send(item, "error", &r.message);
                 let _ = fs::remove_dir_all(&dir);
                 return r;
@@ -754,25 +755,25 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
         }
     }
 
-    rep.send(item, "install", "正在安装显卡驱动（屏幕会黑几秒，属于正常现象，通常 3–8 分钟）…");
+    rep.send(item, "install", &tr!("正在安装显卡驱动（屏幕会黑几秒，属于正常现象，通常 3–8 分钟）…"));
     let mut cmd = Command::new(&file);
     cmd.args(["-s", "-noreboot", "-noeula"]);
     // our elevated window's WebView2 folder setting must not leak into the installer
     cmd.env_remove("WEBVIEW2_USER_DATA_FOLDER");
     let o = util::run_cmd(cmd, Duration::from_secs(45 * 60));
     let (ok, reboot, msg) = match o {
-        Ok(o) if o.timed_out => (false, false, "安装 45 分钟没结束，已停止".to_string()),
+        Ok(o) if o.timed_out => (false, false, tr!("安装 45 分钟没结束，已停止")),
         Ok(o) => match o.code {
-            Some(0) => (true, false, "安装程序已完成".to_string()),
-            Some(1) | Some(3010) => (true, true, "安装完成，需要重启电脑".to_string()),
-            Some(c) => (false, false, format!("NVIDIA 安装程序返回错误代码 {c}")),
-            None => (false, false, "安装程序异常退出".to_string()),
+            Some(0) => (true, false, tr!("安装程序已完成")),
+            Some(1) | Some(3010) => (true, true, tr!("安装完成，需要重启电脑")),
+            Some(c) => (false, false, tr!("NVIDIA 安装程序返回错误代码 {c}", c)),
+            None => (false, false, tr!("安装程序异常退出")),
         },
         Err(e) => (false, false, e),
     };
     r.reboot = reboot;
     if ok {
-        rep.send(item, "check", "正在确认新驱动版本…");
+        rep.send(item, "check", &tr!("正在确认新驱动版本…"));
         std::thread::sleep(Duration::from_secs(3));
         let now = system::wmi()
             .ok()
@@ -781,9 +782,9 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
             .unwrap_or_default();
         if now == st.latest {
             r.verified = true;
-            r.checks.push(format!("✔ 已确认：显卡驱动现在是 {now}"));
+            r.checks.push(tr!("✔ 已确认：显卡驱动现在是 {now}", now));
         } else {
-            r.checks.push(format!("ℹ 现在读到的版本是 {now}，重启后再确认"));
+            r.checks.push(tr!("ℹ 现在读到的版本是 {now}，重启后再确认", now));
             r.reboot = true;
         }
     }
@@ -792,12 +793,12 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
         // st.latest was checked to be exactly "ddd.dd" at the top
         let extracted = PathBuf::from(format!("{}\\NVIDIA\\DisplayDriver\\{}", util::system_drive(), st.latest));
         let _ = fs::remove_dir_all(&extracted);
-        r.checks.push("✔ 安装包和解压出来的临时文件已删除".into());
+        r.checks.push(tr!("✔ 安装包和解压出来的临时文件已删除"));
     }
     r.ok = ok;
-    r.message = if ok { if r.verified { format!("显卡驱动已更新到 {}", st.latest) } else { msg } } else { format!("安装失败：{msg}") };
+    r.message = if ok { if r.verified { tr!("显卡驱动已更新到 {v}", v = st.latest) } else { msg } } else { tr!("安装失败：{msg}", msg) };
     if r.reboot && ok {
-        system::mark_reboot_needed("NVIDIA 显卡驱动更新");
+        system::mark_reboot_needed(&tr!("NVIDIA 显卡驱动更新"));
     }
     rep.send(item, if ok { "done" } else { "error" }, &r.message);
     r

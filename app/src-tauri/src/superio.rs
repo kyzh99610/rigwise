@@ -22,6 +22,8 @@ enum Kind {
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Fan {
+    /// the chip's channel name ("CPUFAN", "FAN3"): stable, not translated
+    pub id: String,
     pub label: String,
     pub rpm: u32,
 }
@@ -227,13 +229,13 @@ fn ite_rpm(count: u32) -> u32 {
 /// Friendly name for a fan input (which header it is wired to depends on the board).
 pub fn fan_label(raw: &str) -> String {
     match raw {
-        "CPUFAN" => "CPU 风扇（CPUFAN）".into(),
-        "SYSFAN" => "机箱风扇（SYSFAN）".into(),
-        "CPU_FAN1" => "CPU 风扇（CPU_FAN1）".into(),
-        "PUMP_FAN1" => "水泵风扇（PUMP_FAN1）".into(),
-        r if r.starts_with("SYS_FAN") => format!("机箱风扇 {}（{r}）", &r[7..]),
-        r if r.starts_with("AUXFAN") => format!("辅助风扇 {}（{r}）", &r[6..]),
-        r if r.starts_with("FAN") => format!("风扇 {}", &r[3..]),
+        "CPUFAN" => tr!("CPU 风扇（CPUFAN）"),
+        "SYSFAN" => tr!("机箱风扇（SYSFAN）"),
+        "CPU_FAN1" => tr!("CPU 风扇（CPU_FAN1）"),
+        "PUMP_FAN1" => tr!("水泵风扇（PUMP_FAN1）"),
+        r if r.starts_with("SYS_FAN") => tr!("机箱风扇 {n}（{r}）", n = &r[7..], r),
+        r if r.starts_with("AUXFAN") => tr!("辅助风扇 {n}（{r}）", n = &r[6..], r),
+        r if r.starts_with("FAN") => tr!("风扇 {n}", n = &r[3..]),
         r => r.into(),
     }
 }
@@ -333,14 +335,14 @@ fn probe(io: &Io, slot: u64) -> Result<Probe, u32> {
         let r = (|| -> Result<(), String> {
             io.cfg_out(0x07, 0x0B).map_err(|c| ring0::err_text(c))?;
             if io.cfg_in(0x30).unwrap_or(0) & 1 == 0 {
-                return Err("硬件监控单元没有启用".into());
+                return Err(tr!("硬件监控单元没有启用"));
             }
             let base = io.cfg_inw(0x60).unwrap_or(0) & 0xFFF8;
             if base == 0 || base == 0xFFF8 {
-                return Err("硬件监控地址无效".into());
+                return Err(tr!("硬件监控地址无效"));
             }
             if name != "NCT6779D" && io.cfg_in(0x28).unwrap_or(0) & 0x10 != 0 {
-                return Err("主板固件锁住了风扇传感器接口（I/O space lock，华硕等主板常见）。解锁要改写芯片寄存器，这一版只读，所以先不读风扇转速".into());
+                return Err(tr!("主板固件锁住了风扇传感器接口（I/O space lock，华硕等主板常见）。解锁要改写芯片寄存器，这一版只读，所以先不读风扇转速"));
             }
             io.0.call("ioctl_find_bars", &[], 0).map_err(|c| ring0::err_text(c))?;
             p.found = Some((Kind::Nuvoton, name, fans, base));
@@ -351,7 +353,7 @@ fn probe(io: &Io, slot: u64) -> Result<Probe, u32> {
         }
         io.nuvoton_exit(port);
         if let Err(e) = r {
-            p.problem = Some(format!("{name}：{e}"));
+            p.problem = Some(tr!("{name}：{e}", name, e));
         }
         return Ok(p);
     }
@@ -395,11 +397,11 @@ fn probe(io: &Io, slot: u64) -> Result<Probe, u32> {
         let r = (|| -> Result<(), String> {
             io.cfg_out(0x07, 0x04).map_err(|c| ring0::err_text(c))?;
             if io.cfg_in(0x30).unwrap_or(0) & 1 == 0 {
-                return Err("环境控制器没有启用".into());
+                return Err(tr!("环境控制器没有启用"));
             }
             let base = io.cfg_inw(0x60).unwrap_or(0) & 0xFFF8;
             if base == 0 || base == 0xFFF8 {
-                return Err("硬件监控地址无效".into());
+                return Err(tr!("硬件监控地址无效"));
             }
             io.0.call("ioctl_find_bars", &[], 0).map_err(|c| ring0::err_text(c))?;
             p.found = Some((Kind::Ite, name, fans, base));
@@ -409,7 +411,7 @@ fn probe(io: &Io, slot: u64) -> Result<Probe, u32> {
             let _ = io.cfg_out(0x07, v);
         }
         if let Err(e) = r {
-            p.problem = Some(format!("{name}：{e}"));
+            p.problem = Some(tr!("{name}：{e}", name, e));
         }
     }
     io.ite_exit();
@@ -419,11 +421,11 @@ fn probe(io: &Io, slot: u64) -> Result<Probe, u32> {
 impl SuperIo {
     pub fn open() -> Result<SuperIo, String> {
         let m = ring0::module(Mod::LpcIo)?;
-        let _l = BusLock::take(ring0::LOCK_ISA, 2000).ok_or("Super I/O 正被其他程序占用，稍后再试")?;
+        let _l = BusLock::take(ring0::LOCK_ISA, 2000).ok_or_else(|| tr!("Super I/O 正被其他程序占用，稍后再试"))?;
         let io = Io(&m);
         let mut seen = vec![];
         for slot in 0..2 {
-            let p = probe(&io, slot).map_err(|c| format!("读取 Super I/O 失败：{}", ring0::err_text(c)))?;
+            let p = probe(&io, slot).map_err(|c| tr!("读取 Super I/O 失败：{e}", e = ring0::err_text(c)))?;
             if let Some((kind, name, n, base)) = p.found {
                 if kind == Kind::NuvotonEc {
                     // no vendor ID register here: the fan config must read as something other than all 0xFF
@@ -453,7 +455,7 @@ impl SuperIo {
                     Kind::NuvotonEc => unreachable!(),
                 };
                 if !ok {
-                    seen.push(format!("{name}：硬件监控单元没有回应"));
+                    seen.push(tr!("{name}：硬件监控单元没有回应", name));
                     break; // a known chip on this port: leave the second port alone
                 }
                 let fans = match kind {
@@ -469,10 +471,10 @@ impl SuperIo {
                 seen.push(e);
                 break;
             } else if let Some(id) = p.nuvoton_id.or(p.ite_id) {
-                seen.push(format!("不认识的 Super I/O 芯片（ID {id:04X}）"));
+                seen.push(tr!("不认识的 Super I/O 芯片（ID {id}）", id = format!("{id:04X}")));
             }
         }
-        Err(if seen.is_empty() { "没有找到主板的 Super I/O 芯片（有的主板把风扇接在嵌入式控制器上，这种还读不了）".into() } else { seen.join("；") })
+        Err(if seen.is_empty() { tr!("没有找到主板的 Super I/O 芯片（有的主板把风扇接在嵌入式控制器上，这种还读不了）") } else { seen.join(&tr!("；")) })
     }
 
     pub fn fans(&self) -> Vec<Fan> {
@@ -495,7 +497,7 @@ impl SuperIo {
                 },
             };
             if rpm > 0 && rpm < 25000 {
-                out.push(Fan { label: fan_label(label), rpm });
+                out.push(Fan { id: label.to_string(), label: fan_label(label), rpm });
             }
         }
         if self.kind == Kind::Nuvoton {

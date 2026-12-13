@@ -71,19 +71,19 @@ fn last_code(e: &windows::core::Error) -> u32 {
 /// Plain-language meaning of the error codes PawnIO calls return.
 pub fn err_text(code: u32) -> String {
     let what = match code {
-        5 => "被拒绝（寄存器不在模块允许的范围内，或需要管理员权限）",
-        2 | 3 => "找不到 PawnIO 设备（驱动没装或没启动）",
-        50 => "这台电脑的硬件不支持",
-        20 | 433 | 1167 => "设备没有响应（这个地址上没有芯片）",
-        1117 => "硬件读写出错",
-        87 => "参数不对",
-        170 => "总线正忙（别的程序在用）",
-        121 | 1460 => "等待超时",
-        577 => "模块签名校验失败",
-        1168 => "没找到",
-        _ => "",
+        5 => tr!("被拒绝（寄存器不在模块允许的范围内，或需要管理员权限）"),
+        2 | 3 => tr!("找不到 PawnIO 设备（驱动没装或没启动）"),
+        50 => tr!("这台电脑的硬件不支持"),
+        20 | 433 | 1167 => tr!("设备没有响应（这个地址上没有芯片）"),
+        1117 => tr!("硬件读写出错"),
+        87 => tr!("参数不对"),
+        170 => tr!("总线正忙（别的程序在用）"),
+        121 | 1460 => tr!("等待超时"),
+        577 => tr!("模块签名校验失败"),
+        1168 => tr!("没找到"),
+        _ => return tr!("错误代码 {code}", code),
     };
-    if what.is_empty() { format!("错误代码 {code}") } else { format!("{what}（{code}）") }
+    tr!("{what}（{code}）", what, code)
 }
 
 struct Handle(isize);
@@ -220,10 +220,10 @@ pub fn set_enabled(on: bool) {
 
 pub fn module(kind: Mod) -> Result<Arc<Module>, String> {
     if suspended().is_some() {
-        return Err("上次电脑没有正常关机，底层读取暂时关着（可以在设置页重新开启）".into());
+        return Err(tr!("上次电脑没有正常关机，底层读取暂时关着（可以在设置页重新开启）"));
     }
     if !enabled() {
-        return Err("已在设置里关闭底层驱动功能".into());
+        return Err(tr!("已在设置里关闭底层驱动功能"));
     }
     let mut g = MODS.lock().unwrap_or_else(|e| e.into_inner());
     let map = g.get_or_insert_with(HashMap::new);
@@ -232,7 +232,7 @@ pub fn module(kind: Mod) -> Result<Arc<Module>, String> {
         match r {
             Ok(m) => return Ok(m.clone()),
             Err(c @ (2 | 3 | 5)) if at.elapsed().as_secs() >= 10 => last_err = Some(*c),
-            Err(c) => return Err(format!("{} 模块：{}", kind.name(), err_text(*c))),
+            Err(c) => return Err(tr!("{m} 模块：{e}", m = kind.name(), e = err_text(*c))),
         }
     }
     let r = (|| {
@@ -243,13 +243,13 @@ pub fn module(kind: Mod) -> Result<Arc<Module>, String> {
     match &r {
         Ok(_) => {
             mark_active();
-            util::log(&format!("PawnIO：已加载 {} 模块", kind.name()));
+            util::log(&tr!("PawnIO：已加载 {m} 模块", m = kind.name()));
         }
-        Err(c) if last_err != Some(*c) => util::log(&format!("PawnIO 加载 {} 失败：{}", kind.name(), err_text(*c))),
+        Err(c) if last_err != Some(*c) => util::log(&tr!("PawnIO 加载 {m} 失败：{e}", m = kind.name(), e = err_text(*c))),
         Err(_) => {}
     }
     map.insert(kind, (r.clone(), std::time::Instant::now()));
-    r.map_err(|c| format!("{} 模块：{}", kind.name(), err_text(c)))
+    r.map_err(|c| tr!("{m} 模块：{e}", m = kind.name(), e = err_text(c)))
 }
 
 /// Forget all loaded modules (before uninstalling the driver, or after the setting is turned off).
@@ -298,7 +298,7 @@ fn mark_active() {
         f.sync_all()
     })();
     if let Err(e) = r {
-        util::log(&format!("PawnIO：写安全标记失败：{e}"));
+        util::log(&tr!("PawnIO：写安全标记失败：{e}", e));
     }
 }
 
@@ -327,7 +327,7 @@ pub fn resume() {
     let _ = std::fs::remove_file(suspend_file());
     set_suspended(None);
     crate::sensors::release_ring0();
-    util::log("用户在设置里重新开启了底层读取（PawnIO）");
+    util::log(&tr!("用户在设置里重新开启了底层读取（PawnIO）"));
 }
 
 fn process_alive(pid: u32) -> bool {
@@ -343,7 +343,8 @@ fn process_alive(pid: u32) -> bool {
 }
 
 fn local_text(t: chrono::DateTime<chrono::Utc>) -> String {
-    t.with_timezone(&chrono::Local).format("%m 月 %d 日 %H:%M").to_string()
+    let l = t.with_timezone(&chrono::Local);
+    tr!("{month} 月 {day} 日 {time}", month = l.format("%m"), day = l.format("%d"), time = l.format("%H:%M"))
 }
 
 /// Did Windows record an unclean shutdown after `since`? Some(None) = no, Some(Some(when)) = yes
@@ -379,7 +380,7 @@ fn parse_event_time(xml: &str) -> Option<String> {
 pub fn startup_check() {
     if let Ok(t) = std::fs::read_to_string(suspend_file()) {
         set_suspended(Some(t.trim().to_string()));
-        util::log("PawnIO：上次没有正常关机后关闭的底层读取仍然关着（可以在设置页重新开启）");
+        util::log(&tr!("PawnIO：上次没有正常关机后关闭的底层读取仍然关着（可以在设置页重新开启）"));
     }
     let Ok(dir) = std::fs::read_dir(util::data_dir()) else { return };
     let boot = boot_time();
@@ -397,24 +398,24 @@ pub fn startup_check() {
         }
         let _ = std::fs::remove_file(e.path());
         if same_boot {
-            util::log("PawnIO：上次程序没有正常退出，但 Windows 一直在运行，继续使用底层驱动");
+            util::log(&tr!("PawnIO：上次程序没有正常退出，但 Windows 一直在运行，继续使用底层驱动"));
             continue;
         }
         let since = field("since").and_then(|s| chrono::DateTime::from_timestamp(s, 0));
         let check = since.and_then(unexpected_shutdown_since);
         if check == Some(None) {
-            util::log("PawnIO：上次关机/重启时本软件还开着，Windows 是正常关机的，继续使用底层驱动");
+            util::log(&tr!("PawnIO：上次关机/重启时本软件还开着，Windows 是正常关机的，继续使用底层驱动"));
             continue;
         }
         let from = since.map(local_text).unwrap_or_else(|| "?".into());
-        let what = match check {
-            Some(Some(t)) if !t.is_empty() => format!("之后电脑没有正常关机（死机、断电或强制重启），Windows 在 {t} 重新启动时记录了这件事"),
-            Some(Some(_)) => "之后电脑没有正常关机（死机、断电或强制重启）".to_string(),
-            _ => "之后电脑重启过，但查不到当时是不是正常关机".to_string(),
+        // saved as text: shown in the language in use when it happened
+        let reason = match check {
+            Some(Some(t)) if !t.is_empty() => tr!("从 {from} 起本软件在用 PawnIO 读取硬件，之后电脑没有正常关机（死机、断电或强制重启），Windows 在 {t} 重新启动时记录了这件事。为安全起见，这次启动先关闭了所有底层读取（CPU 温度和功耗、内存 SPD 和时序、风扇）。", from, t),
+            Some(Some(_)) => tr!("从 {from} 起本软件在用 PawnIO 读取硬件，之后电脑没有正常关机（死机、断电或强制重启）。为安全起见，这次启动先关闭了所有底层读取（CPU 温度和功耗、内存 SPD 和时序、风扇）。", from),
+            _ => tr!("从 {from} 起本软件在用 PawnIO 读取硬件，之后电脑重启过，但查不到当时是不是正常关机。为安全起见，这次启动先关闭了所有底层读取（CPU 温度和功耗、内存 SPD 和时序、风扇）。", from),
         };
-        let reason = format!("从 {from} 起本软件在用 PawnIO 读取硬件，{what}。为安全起见，这次启动先关闭了所有底层读取（CPU 温度和功耗、内存 SPD 和时序、风扇）。");
         let _ = std::fs::write(suspend_file(), &reason);
-        util::log(&format!("PawnIO 安全保护：{reason}"));
+        util::log(&tr!("PawnIO 安全保护：{reason}", reason));
         set_suspended(Some(reason));
     }
 }
@@ -537,7 +538,7 @@ pub fn status() -> Status {
                 let mut v: Vec<(String, String)> = m
                     .iter()
                     .map(|(k, (r, _))| (k.name().to_string(), match r {
-                        Ok(_) => "已加载".to_string(),
+                        Ok(_) => tr!("已加载"),
                         Err(c) => err_text(*c),
                     }))
                     .collect();
@@ -547,13 +548,17 @@ pub fn status() -> Status {
         }
     }
     s.message = match s.state.as_str() {
-        "ready" => format!("PawnIO {} 正在运行，可以读取 CPU 温度、功耗、内存 SPD / 实时时序和风扇转速。", if s.driver_version.is_empty() { &s.version } else { &s.driver_version }),
-        "not_installed" => "没有安装 PawnIO 驱动。CPU 温度和功耗、内存 SPD 和实时时序、主板风扇转速都需要它。".into(),
-        "need_admin" => "PawnIO 已安装，但只有以管理员身份运行时才能使用（Windows 规定）。".into(),
-        "stopped" => "PawnIO 已安装但没有运行，通常重启一次电脑就好；仍不行的话重新安装。".into(),
-        "old_version" => format!("PawnIO {} 版本太旧，内置的模块需要 2.1 或更新的版本。请先在 Windows 设置 → 应用里卸载旧版，再点安装。", s.version),
-        "disabled" => "PawnIO 已安装，但你在设置里关闭了底层驱动功能。".into(),
-        "suspended" => format!("{}\n如果确认死机和本软件无关（比如已经处理好 BIOS 设置或硬件问题），可以点“重新开启底层读取”。再次出现同样情况时，下次启动会自动再关掉。", suspended().unwrap_or_default()),
+        "ready" => tr!("PawnIO {v} 正在运行，可以读取 CPU 温度、功耗、内存 SPD / 实时时序和风扇转速。", v = if s.driver_version.is_empty() { &s.version } else { &s.driver_version }),
+        "not_installed" => tr!("没有安装 PawnIO 驱动。CPU 温度和功耗、内存 SPD 和实时时序、主板风扇转速都需要它。"),
+        "need_admin" => tr!("PawnIO 已安装，但只有以管理员身份运行时才能使用（Windows 规定）。"),
+        "stopped" => tr!("PawnIO 已安装但没有运行，通常重启一次电脑就好；仍不行的话重新安装。"),
+        "old_version" => tr!("PawnIO {v} 版本太旧，内置的模块需要 2.1 或更新的版本。请先在 Windows 设置 → 应用里卸载旧版，再点安装。", v = s.version),
+        "disabled" => tr!("PawnIO 已安装，但你在设置里关闭了底层驱动功能。"),
+        "suspended" => format!(
+            "{}\n{}",
+            suspended().unwrap_or_default(),
+            tr!("如果确认死机和本软件无关（比如已经处理好 BIOS 设置或硬件问题），可以点“重新开启底层读取”。再次出现同样情况时，下次启动会自动再关掉。")
+        ),
         _ => String::new(),
     };
     s
@@ -579,24 +584,24 @@ fn latest_setup() -> Result<Setup, String> {
         .header("Accept", "application/vnd.github+json")
         .send()
         .and_then(|r| r.error_for_status())
-        .map_err(|e| format!("连接 GitHub 失败：{e}"))?
+        .map_err(|e| tr!("连接 GitHub 失败：{e}", e))?
         .json()
-        .map_err(|e| format!("GitHub 返回的数据看不懂：{e}"))?;
+        .map_err(|e| tr!("GitHub 返回的数据看不懂：{e}", e))?;
     let version = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
     let asset = v["assets"]
         .as_array()
         .and_then(|a| a.iter().find(|x| x["name"].as_str() == Some("PawnIO_setup.exe")))
-        .ok_or("官方发布页里没有找到 PawnIO_setup.exe")?;
+        .ok_or_else(|| tr!("官方发布页里没有找到 PawnIO_setup.exe"))?;
     let url = asset["browser_download_url"].as_str().unwrap_or("").to_string();
     if !url.starts_with("https://github.com/namazso/PawnIO.Setup/releases/download/") {
-        return Err(format!("下载地址不是 PawnIO 官方地址：{url}"));
+        return Err(tr!("下载地址不是 PawnIO 官方地址：{url}", url));
     }
     let mut sha256 = asset["digest"].as_str().unwrap_or("").trim_start_matches("sha256:").to_lowercase();
     if sha256.is_empty() && version == KNOWN_SETUP.0 {
         sha256 = KNOWN_SETUP.1.into();
     }
     if sha256.len() != 64 {
-        return Err("官方发布页没有提供安装包的 SHA-256 校验值，为安全起见不安装".into());
+        return Err(tr!("官方发布页没有提供安装包的 SHA-256 校验值，为安全起见不安装"));
     }
     Ok(Setup { version, url, sha256 })
 }
@@ -626,13 +631,14 @@ fn rdn<'a>(dn: &'a str, key: &str) -> Option<&'a str> {
 
 fn signer_ok(status: &str, subject: &str, issuer: &str) -> Result<(), String> {
     if status != "Valid" {
-        return Err(format!("数字签名无效（{}）", if status.is_empty() { "查不到" } else { status }));
+        let status = if status.is_empty() { tr!("查不到") } else { status.to_string() };
+        return Err(tr!("数字签名无效（{status}）", status));
     }
     if rdn(subject, "CN") != Some(SIGNER_CN) {
-        return Err(format!("签名者不是 {SIGNER_CN}，而是“{}”", rdn(subject, "CN").unwrap_or(subject)));
+        return Err(tr!("签名者不是 {expected}，而是“{actual}”", expected = SIGNER_CN, actual = rdn(subject, "CN").unwrap_or(subject)));
     }
     if rdn(issuer, "CN") != Some(ISSUER_CN) || rdn(issuer, "O") != Some(ISSUER_O) {
-        return Err(format!("签名证书不是由 {ISSUER_CN} 颁发的（{issuer}）"));
+        return Err(tr!("签名证书不是由 {ca} 颁发的（{issuer}）", ca = ISSUER_CN, issuer));
     }
     Ok(())
 }
@@ -658,17 +664,17 @@ try {
 fn pin_file(p: &Path) -> Result<std::fs::File, String> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_SHARE_READ: u32 = 1;
-    std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(p).map_err(|e| format!("打不开 {}：{e}", p.display()))
+    std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(p).map_err(|e| tr!("打不开 {path}：{e}", path = p.display(), e))
 }
 
 fn sha256_handle(f: &mut std::fs::File) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Seek};
-    f.seek(std::io::SeekFrom::Start(0)).map_err(|e| format!("读取安装包失败：{e}"))?;
+    f.seek(std::io::SeekFrom::Start(0)).map_err(|e| tr!("读取安装包失败：{e}", e))?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
-        let n = f.read(&mut buf).map_err(|e| format!("读取安装包失败：{e}"))?;
+        let n = f.read(&mut buf).map_err(|e| tr!("读取安装包失败：{e}", e))?;
         if n == 0 {
             break;
         }
@@ -681,7 +687,7 @@ fn sha256_handle(f: &mut std::fs::File) -> Result<String, String> {
 fn run_elevated(exe: &Path, args: &[&str]) -> Result<i32, String> {
     if util::is_admin() {
         let o = util::run(&exe.to_string_lossy(), args, Duration::from_secs(600))?;
-        return o.code.ok_or_else(|| "安装程序没有正常结束".to_string());
+        return o.code.ok_or_else(|| tr!("安装程序没有正常结束"));
     }
     // not elevated: let Windows ask the user (UAC) for this one program
     let list = args.iter().map(|a| format!("'{a}'")).collect::<Vec<_>>().join(",");
@@ -690,12 +696,12 @@ fn run_elevated(exe: &Path, args: &[&str]) -> Result<i32, String> {
     );
     let o = util::powershell(&script, &[&exe.to_string_lossy()], Duration::from_secs(600))?;
     if o.stdout.contains("CANCELLED") {
-        return Err("你在 Windows 的确认窗口里选了“否”，没有安装".into());
+        return Err(tr!("你在 Windows 的确认窗口里选了“否”，没有安装"));
     }
     o.stdout
         .lines()
         .find_map(|l| l.trim().strip_prefix("EXIT=").and_then(|x| x.trim().parse::<i32>().ok()))
-        .ok_or_else(|| "安装程序没有正常结束".to_string())
+        .ok_or_else(|| tr!("安装程序没有正常结束"))
 }
 
 /// Download PawnIO from its official GitHub release, check it, and install it.
@@ -703,38 +709,38 @@ pub fn install(rep: &Reporter) -> Result<String, String> {
     let item = "pawnio";
     let st = status();
     if st.state == "ready" {
-        return Ok(format!("PawnIO {} 已经装好了", st.driver_version));
+        return Ok(tr!("PawnIO {v} 已经装好了", v = st.driver_version));
     }
     if st.installed && st.state != "old_version" {
-        return Err("PawnIO 已经安装，不需要重复安装。如果用不了，先重启电脑试试。".into());
+        return Err(tr!("PawnIO 已经安装，不需要重复安装。如果用不了，先重启电脑试试。"));
     }
-    rep.send(item, "check", "正在从 PawnIO 官方发布页（github.com/namazso/PawnIO.Setup）查询最新版本…");
+    rep.send(item, "check", &tr!("正在从 PawnIO 官方发布页（github.com/namazso/PawnIO.Setup）查询最新版本…"));
     let setup = match latest_setup() {
         Ok(s) => s,
         Err(e) => {
-            rep.send(item, "check", &format!("{e}；改用 winget 官方软件源安装"));
+            rep.send(item, "check", &tr!("{e}；改用 winget 官方软件源安装", e));
             return install_winget(rep);
         }
     };
     let dest = util::sub_dir("downloads").join(format!("PawnIO_setup_{}.exe", util::safe_name(&setup.version)));
-    rep.send(item, "download", &format!("正在下载 PawnIO {}…", setup.version));
+    rep.send(item, "download", &tr!("正在下载 PawnIO {v}…", v = setup.version));
     crate::drivers::download(&setup.url, &dest, item, rep)?;
-    rep.send(item, "verify", "正在校验安装包（SHA-256 和数字签名）…");
+    rep.send(item, "verify", &tr!("正在校验安装包（SHA-256 和数字签名）…"));
     // Held from the hash until the installer has run: the file can't be swapped in between.
     let mut pinned = pin_file(&dest)?;
     let hash = sha256_handle(&mut pinned)?;
     if hash != setup.sha256 {
         drop(pinned);
         let _ = std::fs::remove_file(&dest);
-        return Err(format!("安装包校验失败：SHA-256 和官方发布页不一致（{hash}），已删除，没有安装"));
+        return Err(tr!("安装包校验失败：SHA-256 和官方发布页不一致（{hash}），已删除，没有安装", hash));
     }
     if let Err(e) = check_pawnio_signature(&dest) {
         drop(pinned);
         let _ = std::fs::remove_file(&dest);
-        return Err(format!("安装包的{e}，已删除，没有安装"));
+        return Err(tr!("安装包的{e}，已删除，没有安装", e));
     }
-    rep.send(item, "verify", &format!("校验通过：SHA-256 与官方一致，签名者 {SIGNER_CN}（{ISSUER_CN} 颁发）"));
-    rep.send(item, "install", "正在安装 PawnIO 驱动（Windows 可能会弹出确认窗口，请点“是”）…");
+    rep.send(item, "verify", &tr!("校验通过：SHA-256 与官方一致，签名者 {signer}（{ca} 颁发）", signer = SIGNER_CN, ca = ISSUER_CN));
+    rep.send(item, "install", &tr!("正在安装 PawnIO 驱动（Windows 可能会弹出确认窗口，请点“是”）…"));
     let code = run_elevated(&dest, &["-install", "-silent"]);
     drop(pinned);
     let code = code?;
@@ -754,7 +760,7 @@ fn install_winget(rep: &Reporter) -> Result<String, String> {
     if code == 0 || wait_ready(5) {
         return finish_install(rep, 0, "");
     }
-    let msg = format!("通过 winget 安装没有成功（返回 0x{:08X}）", code as u32);
+    let msg = tr!("通过 winget 安装没有成功（返回 {code}）", code = format!("0x{:08X}", code as u32));
     rep.send("pawnio", "error", &msg);
     Err(msg)
 }
@@ -765,20 +771,20 @@ fn finish_install(rep: &Reporter, code: i32, version: &str) -> Result<String, St
     match code {
         0 | 3010 => {
             if code == 3010 || !wait_ready(15) {
-                crate::system::mark_reboot_needed("PawnIO 驱动安装后需要重启");
-                let msg = format!("PawnIO {version} 已安装，重启电脑后生效");
+                crate::system::mark_reboot_needed(&tr!("PawnIO 驱动安装后需要重启"));
+                let msg = tr!("PawnIO {version} 已安装，重启电脑后生效", version);
                 rep.send(item, "done", &msg);
                 Ok(msg)
             } else {
-                let msg = format!("PawnIO {version} 已安装并启动，现在可以读取 CPU 温度、内存时序和风扇了");
+                let msg = tr!("PawnIO {version} 已安装并启动，现在可以读取 CPU 温度、内存时序和风扇了", version);
                 rep.send(item, "done", &msg);
                 util::log(&msg);
                 Ok(msg)
             }
         }
-        1223 => Err("你取消了安装".into()),
+        1223 => Err(tr!("你取消了安装")),
         _ => {
-            let msg = format!("PawnIO 安装程序返回错误 {code}（0x{:08X}）", code as u32);
+            let msg = tr!("PawnIO 安装程序返回错误 {code}（{hex}）", code, hex = format!("0x{:08X}", code as u32));
             rep.send(item, "error", &msg);
             Err(msg)
         }
@@ -788,44 +794,45 @@ fn finish_install(rep: &Reporter, code: i32, version: &str) -> Result<String, St
 /// Run PawnIO's own uninstaller (the "QuietUninstallString" it registered), after checking it.
 pub fn uninstall(rep: &Reporter) -> Result<String, String> {
     let item = "pawnio";
-    let k = reg_uninstall().ok_or("没有找到 PawnIO 的卸载信息（可能没有安装）")?;
+    let k = reg_uninstall().ok_or_else(|| tr!("没有找到 PawnIO 的卸载信息（可能没有安装）"))?;
     let dir: String = k.get_value("InstallLocation").unwrap_or_default();
     let exe = PathBuf::from(&dir).join("uninstall.exe");
     if dir.is_empty() || !exe.exists() {
-        return Err("没有找到 PawnIO 的卸载程序，请到 Windows 设置 → 应用 里卸载".into());
+        return Err(tr!("没有找到 PawnIO 的卸载程序，请到 Windows 设置 → 应用 里卸载"));
     }
     let pinned = pin_file(&exe)?;
     if let Err(e) = check_pawnio_signature(&exe) {
-        return Err(format!("卸载程序的{e}，没有运行。请到 Windows 设置 → 应用 里卸载"));
+        return Err(tr!("卸载程序的{e}，没有运行。请到 Windows 设置 → 应用 里卸载", e));
     }
     close_all();
     crate::sensors::release_ring0();
-    rep.send(item, "uninstall", "正在卸载 PawnIO 驱动…");
+    rep.send(item, "uninstall", &tr!("正在卸载 PawnIO 驱动…"));
     let code = run_elevated(&exe, &["-uninstall", "-silent"]);
     drop(pinned);
     let code = code?;
     match code {
         0 => {
-            let msg = "PawnIO 已卸载".to_string();
+            let msg = tr!("PawnIO 已卸载");
             rep.send(item, "done", &msg);
             Ok(msg)
         }
         3010 => {
-            crate::system::mark_reboot_needed("PawnIO 卸载后需要重启");
-            Ok("PawnIO 已卸载，重启电脑后完全移除".into())
+            crate::system::mark_reboot_needed(&tr!("PawnIO 卸载后需要重启"));
+            Ok(tr!("PawnIO 已卸载，重启电脑后完全移除"))
         }
-        _ => Err(format!("卸载程序返回错误 {code}")),
+        _ => Err(tr!("卸载程序返回错误 {code}", code)),
     }
 }
 
 // ------------------------------------------------------------------ diagnostics
 
 /// Raw register dump for checking the decoders (no decoding, no writes beyond the read protocols).
+/// Developer output: plain English.
 pub fn diagnostics() -> String {
     let mut r = String::new();
     let st = status();
     r.push_str(&format!(
-        "RigWise {} 底层诊断 {}\nPawnIO：state={} installed={} version={} driver={} admin={}\n",
+        "RigWise {} ring-0 diagnostics {}\nPawnIO: state={} installed={} version={} driver={} admin={}\n",
         env!("CARGO_PKG_VERSION"),
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
         st.state,
@@ -840,13 +847,13 @@ pub fn diagnostics() -> String {
     }
     r.push_str("\n== CPU ==\n");
     r.push_str(&crate::msr::dump());
-    r.push_str("\n== 内存 SPD ==\n");
+    r.push_str("\n== Memory SPD ==\n");
     r.push_str(&crate::spd::dump());
-    r.push_str("\n== 内存控制器 ==\n");
+    r.push_str("\n== Memory controller ==\n");
     r.push_str(&crate::memtiming::dump());
     r.push_str("\n== Super I/O ==\n");
     r.push_str(&crate::superio::dump());
-    r.push_str("\n== 模块 ==\n");
+    r.push_str("\n== Modules ==\n");
     for (m, s) in status().modules {
         r.push_str(&format!("{m}: {s}\n"));
     }
@@ -857,7 +864,7 @@ pub fn diagnostics() -> String {
 pub fn save_diagnostics() -> Result<PathBuf, String> {
     let text = diagnostics();
     let p = util::sub_dir("logs").join(format!("ring0-diag-{}.txt", chrono::Local::now().format("%Y%m%d-%H%M%S")));
-    std::fs::write(&p, text).map_err(|e| format!("保存失败：{e}"))?;
+    std::fs::write(&p, text).map_err(|e| tr!("保存失败：{e}", e))?;
     Ok(p)
 }
 
@@ -869,8 +876,8 @@ pub fn auto_diagnostics() {
     }
     DONE.call_once(|| {
         std::thread::spawn(|| match save_diagnostics() {
-            Ok(p) => util::log(&format!("已保存底层诊断：{}", p.display())),
-            Err(e) => util::log(&format!("底层诊断保存失败：{e}")),
+            Ok(p) => util::log(&tr!("已保存底层诊断：{path}", path = p.display())),
+            Err(e) => util::log(&tr!("底层诊断保存失败：{e}", e)),
         });
     });
 }

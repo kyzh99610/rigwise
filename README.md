@@ -28,11 +28,16 @@
 
 CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风扇转速，这些数据 Windows 不让普通程序读取，需要一个内核驱动。RigWise 用的是开源、有正式签名的 [PawnIO](https://pawnio.eu/) 驱动（不会被 Windows Defender 拦截），**只在你在设置里点确认后**才会从官方 GitHub 下载，并核对 SHA-256 和数字签名。目前只读取，不写入任何硬件设置。
 
+## 多语言
+
+界面支持简体中文、繁體中文、English、日本語、한국어、Deutsch、Français、Español、Português (Brasil)、Русский。默认跟随 Windows 的显示语言；也可以在安装程序里选，或者在 设置 → 外观和窗口 里随时切换。想帮忙改进翻译或增加新语言，请看 `app/src/locales/` 和 CLAUDE.md 里的 “Translations” 一节。
+
 ## 安全原则
 
 - 扫描只读取信息，不改动任何东西；安装、清理、修复都要你点确认。
 - 安装驱动、系统更新、修改注册表之前先创建系统还原点。
 - 只从官方来源下载：winget 官方源、Windows Update、微软更新目录、NVIDIA 官网。
+- 官方网站也可能被黑、安装包被人下毒，所以软件更新的安装包要过五关：SHA-256 和微软 winget 官方清单一致；数字签名有效；**签名者和已装的版本相同**；**新版本发布满 3 天**（设置里可改）；Defender 扫描。签名者对不上或者刚发布的，都会先拦下来问你。
 - 每一步操作都记录在 `%LOCALAPPDATA%\RigWise\logs`。
 
 ## 下载和安装
@@ -40,6 +45,18 @@ CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风�
 在 [Releases](../../releases) 页面下载 `RigWise_x.y.z_x64-setup.exe`，双击安装（装到 Program Files，安装时会请求一次管理员权限；以前装在用户目录里的旧版会被自动替换，数据和设置保留）。系统要求：Windows 10 / 11 64 位。
 
 安装版启动时会请求管理员权限（Windows 会弹出 UAC 提示），因为安装驱动和系统更新需要管理员权限。点“否”也能用，只是这些功能会受限。
+
+安装包目前没有购买代码签名证书，第一次运行时 Windows 可能提示“Windows 已保护你的电脑”：点“更多信息”→“仍要运行”即可。可以用发布页上写的 SHA-256 核对下载的文件没有被改过（PowerShell：`Get-FileHash RigWise_*.exe`）。从 0.6 之后的版本起，安装包由 GitHub 从源代码自动打包，并附有 GitHub 签发的来源证明：装了 [GitHub CLI](https://cli.github.com/) 的话，运行 `gh attestation verify RigWise_x.y.z_x64-setup.exe -R kyzh99610/rigwise`，通过就说明它确实出自这个仓库、没被改过。只从这个仓库的发布页或 winget 下载，其他网站上的安装包可能被人改过。
+
+装好以后，机灵会自己检查新版本（每 6 小时一次，可在 设置 → 关于和更新 关掉）。新版本在后台下载，下载完先核对机灵自己的更新签名、SHA-256 和数字签名，再用 Defender 扫描；你点“重启并更新”才会安装，装好后自动重新打开。想自己核对的话，每个发布都附有 `.minisig` 签名文件，可以用 [minisign](https://jedisct1.github.io/minisign/) 检查：`minisign -Vm RigWise_x.y.z_x64-setup.exe -P RWS6gOSXM8wrejgwu8cYtQ+wJCjUZfxsN8CBlzrkcTWd+wP8kAZWSR3D`。
+
+### 代码签名政策
+
+我们正在申请 SignPath Foundation 的免费开源代码签名，0.6.x 及之前的版本还没有代码签名。签名生效后：Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)。只有这个仓库的源代码在 GitHub Actions 上自动打出来的文件才会被签名，每次签名都要维护者手动批准。提交者、审核者和批准者：[kyzh99610](https://github.com/kyzh99610)（仓库所有者）。
+
+### 隐私
+
+机灵不收集个人信息，也不向开发者发送任何数据。它连接哪些服务器、什么时候连接，见 [隐私说明](PRIVACY.md)。
 
 ## 从源代码编译
 
@@ -49,7 +66,7 @@ CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风�
 cd app
 npm ci
 npm run tauri dev      # 开发版
-npm run tauri build    # 安装包，输出在 app\src-tauri\target\release\bundle\nsis\
+npm run release        # 安装包，输出在 app\src-tauri\target\release\bundle\nsis\
 ```
 
 测试：
@@ -89,4 +106,18 @@ RigWise 与文中提到的任何商业软件或硬件厂商都没有关联，相
 
 The optional low-level sensors (CPU temperature and power, power limits, SPD and live memory timings, fan speeds) use the signed, open-source PawnIO driver. It is downloaded from its official release only after you confirm, and it is used read-only.
 
-The UI is currently Simplified Chinese. To build it yourself, see the commands above (Rust stable with the MSVC toolchain, Node 20+).
+The interface is available in 简体中文, 繁體中文, English, 日本語, 한국어, Deutsch, Français, Español, Português (Brasil) and Русский. It follows the Windows display language by default; you can also pick one in the installer or in Settings.
+
+Download `RigWise_x.y.z_x64-setup.exe` from [Releases](../../releases) (Windows 10/11, 64-bit). The installer isn't code-signed yet, so SmartScreen may warn on first run: choose "More info" → "Run anyway", and compare the file with the SHA-256 on the release page. Releases after 0.6.0 are built by GitHub Actions and carry a build-provenance attestation: `gh attestation verify RigWise_x.y.z_x64-setup.exe -R kyzh99610/rigwise`. Software updates inside RigWise must match the winget manifest hash, be signed by the same publisher as the installed program, and (by default) have been out for 3 days, so a hacked vendor site can't slip a poisoned installer through. RigWise checks for its own new versions every 6 hours (turn it off in Settings → About and updates), downloads them in the background, checks the RigWise update signature, SHA-256 and Authenticode signature, scans the file with Defender, and installs only when you click "Restart and update". Each release also carries that signature as a `.minisig` file; check it yourself with [minisign](https://jedisct1.github.io/minisign/): `minisign -Vm RigWise_x.y.z_x64-setup.exe -P RWS6gOSXM8wrejgwu8cYtQ+wJCjUZfxsN8CBlzrkcTWd+wP8kAZWSR3D`. To build it yourself, see the commands above (Rust stable with the MSVC toolchain, Node 20+).
+
+### Code signing policy
+
+We have applied for free open-source code signing from SignPath Foundation; releases up to 0.6.x are not code-signed yet. Once it is in place: Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- Only files built automatically by GitHub Actions from this repository's source code are signed, and every signing request is approved by hand.
+- Committers and reviewers: [kyzh99610](https://github.com/kyzh99610) (repository owner)
+- Approvers: [kyzh99610](https://github.com/kyzh99610) (repository owner)
+
+### Privacy
+
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it, except for the update check on GitHub described in the [privacy policy](PRIVACY.md), which can be turned off. See the privacy policy for every server RigWise connects to and when.

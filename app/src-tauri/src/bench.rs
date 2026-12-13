@@ -72,11 +72,12 @@ pub struct DiskBench {
     pub cancelled: bool,
 }
 
+/// (test id, label translated with `i18n::t` where shown, block size, queue depth, random)
 const TESTS: [(&str, &str, usize, usize, bool); 4] = [
-    ("SEQ1M Q8T1", "顺序读写 · 1 MB 块 · 8 队列（大文件拷贝）", 1 << 20, 8, false),
-    ("SEQ1M Q1T1", "顺序读写 · 1 MB 块 · 1 队列", 1 << 20, 1, false),
-    ("RND4K Q32T1", "随机读写 · 4 KB 块 · 32 队列（多任务）", 4096, 32, true),
-    ("RND4K Q1T1", "随机读写 · 4 KB 块 · 1 队列（开软件、开机）", 4096, 1, true),
+    ("SEQ1M Q8T1", tk!("顺序读写 · 1 MB 块 · 8 队列（大文件拷贝）"), 1 << 20, 8, false),
+    ("SEQ1M Q1T1", tk!("顺序读写 · 1 MB 块 · 1 队列"), 1 << 20, 1, false),
+    ("RND4K Q32T1", tk!("随机读写 · 4 KB 块 · 32 队列（多任务）"), 4096, 32, true),
+    ("RND4K Q1T1", tk!("随机读写 · 4 KB 块 · 1 队列（开软件、开机）"), 4096, 1, true),
 ];
 
 struct H(windows::Win32::Foundation::HANDLE);
@@ -107,7 +108,7 @@ fn open(path: &Path, overlapped: bool, create: bool) -> Result<H, String> {
         )
     }
     .map(H)
-    .map_err(|e| format!("打开测试文件失败：{e}"))
+    .map_err(|e| tr!("打开测试文件失败：{e}", e))
 }
 
 #[repr(C)]
@@ -123,7 +124,7 @@ fn run_io(path: &Path, write: bool, block: usize, qd: usize, random: bool, size:
     use windows::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED};
     let f = open(path, true, false)?;
     let port = H(unsafe { CreateIoCompletionPort(f.0, None, 0, 1) }.map_err(|e| e.to_string())?);
-    let mut bufs: Vec<Aligned> = (0..qd).map(|_| Aligned::new(block)).collect::<Option<_>>().ok_or("内存不足")?;
+    let mut bufs: Vec<Aligned> = (0..qd).map(|_| Aligned::new(block)).collect::<Option<_>>().ok_or_else(|| tr!("内存不足"))?;
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ block as u64);
     for b in bufs.iter_mut() {
         for c in b.slice().chunks_mut(8) {
@@ -160,7 +161,7 @@ fn run_io(path: &Path, write: bool, block: usize, qd: usize, random: bool, size:
         match r {
             Ok(()) => Ok(()),
             Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => Ok(()),
-            Err(e) => Err(format!("读写失败：{e}")),
+            Err(e) => Err(tr!("读写失败：{e}", e)),
         }
     };
     let start = Instant::now();
@@ -199,12 +200,12 @@ fn run_io(path: &Path, write: bool, block: usize, qd: usize, random: bool, size:
                 std::mem::forget(port);
                 std::mem::forget(f);
             }
-            return Err("硬盘 15 秒没有响应，测试中止".into());
+            return Err(tr!("硬盘 15 秒没有响应，测试中止"));
         }
         outstanding -= 1;
         let i = (ovp as usize - base) / std::mem::size_of::<Slot>();
         if r.is_err() {
-            err.get_or_insert_with(|| "读写出错，测试中止".into());
+            err.get_or_insert_with(|| tr!("读写出错，测试中止"));
             continue;
         }
         let now = Instant::now();
@@ -261,12 +262,12 @@ pub fn sweep_leftovers(drives: &[String]) {
 pub fn disk(drive: &str, size_mb: u64, secs: u64, rep: &Reporter) -> Result<DiskBench, String> {
     CANCEL.store(false, Ordering::Relaxed);
     let size = size_mb.clamp(64, 16384) * 1048576;
-    let (free, _) = util::free_space(drive).ok_or("读不到这个盘的剩余空间")?;
+    let (free, _) = util::free_space(drive).ok_or_else(|| tr!("读不到这个盘的剩余空间"))?;
     if free < size + 512 * 1048576 {
-        return Err(format!("{drive} 剩余空间不够（需要 {}）", util::fmt_size(size + 512 * 1048576)));
+        return Err(tr!("{drive} 剩余空间不够（需要 {size}）", drive, size = util::fmt_size(size + 512 * 1048576)));
     }
     let dir = bench_dir(drive);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("没法在 {drive} 上建测试文件夹：{e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| tr!("没法在 {drive} 上建测试文件夹：{e}", drive, e))?;
     let path = dir.join("test.bin");
     struct Cleanup(PathBuf);
     impl Drop for Cleanup {
@@ -282,7 +283,7 @@ pub fn disk(drive: &str, size_mb: u64, secs: u64, rep: &Reporter) -> Result<Disk
     {
         use windows::Win32::Storage::FileSystem::WriteFile;
         let f = open(&path, false, true)?;
-        let mut b = Aligned::new(1 << 20).ok_or("内存不足")?;
+        let mut b = Aligned::new(1 << 20).ok_or_else(|| tr!("内存不足"))?;
         let mut rng = Rng(42);
         for c in b.slice().chunks_mut(8) {
             c.copy_from_slice(&rng.next().to_le_bytes());
@@ -293,28 +294,25 @@ pub fn disk(drive: &str, size_mb: u64, secs: u64, rep: &Reporter) -> Result<Disk
                 return Ok(DiskBench { drive: drive.into(), size_mb, cancelled: true, ..Default::default() });
             }
             if i % 64 == 0 {
-                rep.progress("disk", "run", &format!("正在准备 {} 的测试文件…", util::fmt_size(size)), Some(i as f64 / n as f64 * 5.0));
+                rep.progress("disk", "run", &tr!("正在准备 {size} 的测试文件…", size = util::fmt_size(size)), Some(i as f64 / n as f64 * 5.0));
             }
-            unsafe { WriteFile(f.0, Some(b.slice()), None, None) }.map_err(|e| format!("写测试文件失败：{e}"))?;
+            unsafe { WriteFile(f.0, Some(b.slice()), None, None) }.map_err(|e| tr!("写测试文件失败：{e}", e))?;
         }
     }
     let mut out = DiskBench { drive: drive.into(), size_mb, ..Default::default() };
     let steps = (TESTS.len() * 2) as f64;
     let dur = Duration::from_secs(secs.clamp(2, 30));
     for (ti, (name, label, block, qd, random)) in TESTS.iter().enumerate() {
-        let mut row = DiskRow { test: name.to_string(), label: label.to_string(), ..Default::default() };
+        let mut row = DiskRow { test: name.to_string(), label: crate::i18n::t(label), ..Default::default() };
         for (pi, write) in [false, true].into_iter().enumerate() {
             if cancelled() {
                 out.cancelled = true;
                 return Ok(out);
             }
             let done = (ti * 2 + pi) as f64;
-            rep.progress(
-                "disk",
-                "run",
-                &format!("{}：{}测试（{}/{}）", name, if write { "写入" } else { "读取" }, ti * 2 + pi + 1, TESTS.len() * 2),
-                Some(5.0 + done / steps * 95.0),
-            );
+            let (i, n) = (ti * 2 + pi + 1, TESTS.len() * 2);
+            let msg = if write { tr!("{name}：写入测试（{i}/{n}）", name, i, n) } else { tr!("{name}：读取测试（{i}/{n}）", name, i, n) };
+            rep.progress("disk", "run", &msg, Some(5.0 + done / steps * 95.0));
             std::thread::sleep(Duration::from_millis(800));
             let (bytes, ops, s, lat) = run_io(&path, write, *block, *qd, *random, size, dur)?;
             let mbs = if s > 0.0 { bytes as f64 / s / 1e6 } else { 0.0 };
@@ -329,9 +327,10 @@ pub fn disk(drive: &str, size_mb: u64, secs: u64, rep: &Reporter) -> Result<Disk
         out.rows.push(row);
     }
     // keep the numbers in the log, like the CPU score, so results can be compared later
-    let rows: Vec<String> = out.rows.iter().map(|r| format!("{} 读 {:.0} 写 {:.0} MB/s", r.test, r.read_mbs, r.write_mbs)).collect();
-    util::log(&format!("硬盘跑分 {drive}（{}）：{}", util::fmt_size(size), rows.join("；")));
-    rep.progress("disk", "done", "硬盘测试完成", Some(100.0));
+    let rows: Vec<String> =
+        out.rows.iter().map(|r| tr!("{test} 读 {read:.0} 写 {write:.0} MB/s", test = r.test, read = r.read_mbs, write = r.write_mbs)).collect();
+    util::log(&tr!("硬盘跑分 {drive}（{size}）：{rows}", drive, size = util::fmt_size(size), rows = rows.join("; ")));
+    rep.progress("disk", "done", &tr!("硬盘测试完成"), Some(100.0));
     Ok(out)
 }
 
@@ -491,7 +490,7 @@ pub fn memory(rep: &Reporter) -> MemBench {
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     // 1 GB in total (well past any CPU cache), split across threads
     let per = (1usize << 30) / threads / 8;
-    rep.progress("mem", "run", "正在准备测试内存…", Some(2.0));
+    rep.progress("mem", "run", &tr!("正在准备测试内存…"), Some(2.0));
     // try_reserve: report "not enough memory" instead of aborting the whole app
     let alloc = move |i: usize| -> Vec<u64> {
         let mut v = Vec::new();
@@ -504,17 +503,22 @@ pub fn memory(rep: &Reporter) -> MemBench {
         (0..threads).map(|i| sc.spawn(move || alloc(i))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap_or_default()).collect()
     });
     if bufs.iter().any(|b| b.len() < per) {
-        rep.progress("mem", "done", "可用内存不够，内存跑分没有进行", Some(100.0));
+        rep.progress("mem", "done", &tr!("可用内存不够，内存跑分没有进行"), Some(100.0));
         return out_of_memory(threads);
     }
     let mut out = MemBench { threads, ..Default::default() };
     let dur = Duration::from_millis(2500);
-    for (k, label, pct) in [(0u8, "读取带宽", 10.0), (1, "写入带宽", 35.0), (2, "复制带宽", 60.0)] {
+    for (k, pct) in [(0u8, 10.0), (1, 35.0), (2, 60.0)] {
         if cancelled() {
             out.cancelled = true;
             return out;
         }
-        rep.progress("mem", "run", &format!("正在测{label}（{threads} 个线程同时跑）…"), Some(pct));
+        let msg = match k {
+            0 => tr!("正在测读取带宽（{n} 个线程同时跑）…", n = threads),
+            1 => tr!("正在测写入带宽（{n} 个线程同时跑）…", n = threads),
+            _ => tr!("正在测复制带宽（{n} 个线程同时跑）…", n = threads),
+        };
+        rep.progress("mem", "run", &msg, Some(pct));
         let v = mem_pass(&mut bufs, dur, k);
         match k {
             0 => out.read = v,
@@ -523,13 +527,17 @@ pub fn memory(rep: &Reporter) -> MemBench {
         }
     }
     drop(bufs);
-    rep.progress("mem", "run", "正在测访问延迟（随机跳着读 256 MB）…", Some(85.0));
+    rep.progress("mem", "run", &tr!("正在测访问延迟（随机跳着读 256 MB）…"), Some(85.0));
     out.latency_ns = latency();
-    util::log(&format!(
-        "内存跑分：读 {:.1} 写 {:.1} 复制 {:.1} GB/s，延迟 {:.1} ns（{threads} 线程）",
-        out.read, out.write, out.copy, out.latency_ns
+    util::log(&tr!(
+        "内存跑分：读 {read:.1} 写 {write:.1} 复制 {copy:.1} GB/s，延迟 {lat:.1} ns（{threads} 线程）",
+        read = out.read,
+        write = out.write,
+        copy = out.copy,
+        lat = out.latency_ns,
+        threads
     ));
-    rep.progress("mem", "done", "内存测试完成", Some(100.0));
+    rep.progress("mem", "done", &tr!("内存测试完成"), Some(100.0));
     out
 }
 
@@ -644,13 +652,13 @@ pub fn cpu(rep: &Reporter) -> CpuBench {
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     let dur = Duration::from_secs(3);
     let mut out = CpuBench { threads, ..Default::default() };
-    rep.progress("cpu", "run", "单核：整数运算…", Some(5.0));
+    rep.progress("cpu", "run", &tr!("单核：整数运算…"), Some(5.0));
     let si = cpu_rate(1, dur, false);
-    rep.progress("cpu", "run", "单核：浮点运算…", Some(25.0));
+    rep.progress("cpu", "run", &tr!("单核：浮点运算…"), Some(25.0));
     let sf = cpu_rate(1, dur, true);
-    rep.progress("cpu", "run", &format!("多核（{threads} 线程）：整数运算…"), Some(50.0));
+    rep.progress("cpu", "run", &tr!("多核（{n} 线程）：整数运算…", n = threads), Some(50.0));
     let mi = cpu_rate(threads, dur, false);
-    rep.progress("cpu", "run", &format!("多核（{threads} 线程）：浮点运算…"), Some(75.0));
+    rep.progress("cpu", "run", &tr!("多核（{n} 线程）：浮点运算…", n = threads), Some(75.0));
     let mf = cpu_rate(threads, dur, true);
     if cancelled() {
         out.cancelled = true;
@@ -658,8 +666,8 @@ pub fn cpu(rep: &Reporter) -> CpuBench {
     }
     out.single = ((si * sf).sqrt() * CPU_SCALE).round() as u32;
     out.multi = ((mi * mf).sqrt() * CPU_SCALE).round() as u32;
-    util::log(&format!("CPU 跑分原始值：单核 int {si:.1} fp {sf:.1}；多核 int {mi:.1} fp {mf:.1}"));
-    rep.progress("cpu", "done", "CPU 测试完成", Some(100.0));
+    util::log(&tr!("CPU 跑分原始值：单核 int {si:.1} fp {sf:.1}；多核 int {mi:.1} fp {mf:.1}", si, sf, mi, mf));
+    rep.progress("cpu", "done", &tr!("CPU 测试完成"), Some(100.0));
     out
 }
 

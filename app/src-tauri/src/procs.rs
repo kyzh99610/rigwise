@@ -202,13 +202,13 @@ const CRITICAL: &[&str] = &[
 pub fn kill(pid: u32, name: &str) -> Result<(), String> {
     let n = name.to_lowercase();
     if CRITICAL.contains(&n.as_str()) || pid <= 4 {
-        return Err(format!("{name} 是 Windows 运行必需的系统进程，结束它会导致蓝屏或注销，已拦下"));
+        return Err(tr!("{name} 是 Windows 运行必需的系统进程，结束它会导致蓝屏或注销，已拦下", name));
     }
     if pid == std::process::id() {
-        return Err("不能结束 RigWise 自己".into());
+        return Err(tr!("不能结束 RigWise 自己"));
     }
     let h = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
-        .map_err(|_| "没有权限结束这个进程（可能需要以管理员身份运行）".to_string())?;
+        .map_err(|_| tr!("没有权限结束这个进程（可能需要以管理员身份运行）"))?;
     let h = Owned(h);
     // The list can be a few seconds old: make sure this number still belongs to the same program
     // (Windows reuses process numbers), and check the deny-list against the real name.
@@ -218,13 +218,13 @@ pub fn kill(pid: u32, name: &str) -> Result<(), String> {
         let path = String::from_utf16_lossy(&buf[..len as usize]);
         let real = path.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
         if CRITICAL.contains(&real.as_str()) {
-            return Err(format!("{real} 是 Windows 运行必需的系统进程，结束它会导致蓝屏或注销，已拦下"));
+            return Err(tr!("{name} 是 Windows 运行必需的系统进程，结束它会导致蓝屏或注销，已拦下", name = real));
         }
         if real != n {
-            return Err(format!("{name} 已经退出了，这个进程编号现在属于 {real}。没有结束任何程序，请等列表刷新后再试"));
+            return Err(tr!("{name} 已经退出了，这个进程编号现在属于 {real}。没有结束任何程序，请等列表刷新后再试", name, real));
         }
     }
-    unsafe { TerminateProcess(h.0, 1) }.map_err(|e| format!("结束失败：{e}"))
+    unsafe { TerminateProcess(h.0, 1) }.map_err(|e| tr!("结束失败：{e}", e))
 }
 
 #[cfg(test)]

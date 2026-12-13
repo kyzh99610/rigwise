@@ -1,0 +1,732 @@
+//! RigWise updating itself from its own GitHub releases.
+//!
+//! Check: GitHub's "latest release" of this repository (drafts and pre-releases are never offered),
+//! at start-up after a minute and then every 6 hours while the setting `auto_update` is on, or when
+//! the user clicks 检查更新. The installer is downloaded into the downloads folder (the SYSTEM +
+//! Administrators-only %ProgramData%\RigWise\downloads when elevated) and must pass, in order:
+//! 1. our own minisign signature (`update-public-key.txt`; the private key exists only as a secret
+//!    of the GitHub environment `release`, which only v* tags can use, and only the owner can create
+//!    v* tags), whose trusted comment must name exactly this file and version, so an older signed
+//!    installer can't be passed off as a newer one;
+//! 2. the SHA-256 GitHub lists for the file;
+//! 3. an Authenticode signature that isn't broken, and once this exe is code-signed, the same
+//!    publisher (`trust::same_publisher`);
+//! 4. a Defender scan (setting `defender_scan`).
+//!
+//! Installing needs the user's click (重启并更新). Right before the installer starts, the file is
+//! opened without write or delete sharing and checked again through that handle, so nothing can
+//! swap it in between; the started installer keeps it mapped after that. The installer runs in
+//! passive update mode (`/P /UPDATE /R`: progress window only, keeps the user's shortcut choices,
+//! starts RigWise again when done).
+
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter};
+
+use crate::settings;
+use crate::util::{self, log};
+use crate::verify::{self, SigState};
+
+const RELEASES_API: &str = "https://api.github.com/repos/kyzh99610/rigwise/releases/latest";
+const RELEASES_PAGE: &str = "https://github.com/kyzh99610/rigwise/releases";
+const DOWNLOAD_PREFIX: &str = "https://github.com/kyzh99610/rigwise/releases/download/";
+/// minisign public key of the release signing key. README shows it for checking a download by hand
+/// (`minisign -Vm RigWise_x.y.z_x64-setup.exe -P <key>`); the release workflow refuses to sign with
+/// any other key.
+const PUBLIC_KEY: &str = include_str!("../update-public-key.txt");
+const FIRST_CHECK_AFTER: Duration = Duration::from_secs(60);
+const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
+const MAX_INSTALLER: u64 = 300 << 20;
+const UPDATE_DIR: &str = "rigwise-update";
+const PENDING_FILE: &str = "update-pending.json";
+
+/// What the window shows. `phase` is a stable id; `message` is already translated.
+#[derive(Serialize, Clone, Default, Debug)]
+pub struct Status {
+    /// The running version.
+    pub current: String,
+    /// "idle" | "checking" | "up_to_date" | "downloading" | "verifying" | "ready" | "manual" | "failed"
+    pub phase: String,
+    /// The newest published version (when known).
+    pub version: String,
+    /// Release notes of `version`, as plain text.
+    pub notes: String,
+    /// Release page (for "manual").
+    pub page: String,
+    pub percent: f64,
+    pub message: String,
+    /// Local time of the last finished check.
+    pub checked: String,
+    /// Set on the first start after RigWise updated itself: the version it updated to.
+    pub updated_to: String,
+    /// Empty if this copy can install updates, otherwise why not (development build, not the installed copy).
+    pub cannot_install: String,
+}
+
+struct Ready {
+    version: String,
+    path: PathBuf,
+    sig: String,
+    sha256: String,
+}
+
+static STATUS: Mutex<Option<Status>> = Mutex::new(None);
+static READY: Mutex<Option<Ready>> = Mutex::new(None);
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
+fn initial() -> Status {
+    Status {
+        current: env!("CARGO_PKG_VERSION").into(),
+        phase: "idle".into(),
+        page: RELEASES_PAGE.into(),
+        cannot_install: install_supported().err().unwrap_or_default(),
+        ..Default::default()
+    }
+}
+
+pub fn status() -> Status {
+    let mut g = STATUS.lock().unwrap_or_else(|e| e.into_inner());
+    g.get_or_insert_with(initial).clone()
+}
+
+fn set(app: Option<&AppHandle>, f: impl FnOnce(&mut Status)) {
+    let s = {
+        let mut g = STATUS.lock().unwrap_or_else(|e| e.into_inner());
+        let s = g.get_or_insert_with(initial);
+        f(s);
+        s.clone()
+    };
+    if let Some(app) = app {
+        let _ = app.emit("update", &s);
+    }
+}
+
+fn now() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()
+}
+
+// ------------------------------------------------------------------ versions and names
+
+/// "x.y.z" with numbers only (it ends up in a file name), else None.
+fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
+    let mut it = v.split('.');
+    let mut num = || it.next().filter(|p| !p.is_empty() && p.len() <= 9 && p.bytes().all(|b| b.is_ascii_digit()))?.parse().ok();
+    let r = (num()?, num()?, num()?);
+    if it.next().is_some() { None } else { Some(r) }
+}
+
+fn newer(latest: &str, current: &str) -> bool {
+    match (parse_version(latest), parse_version(current)) {
+        (Some(a), Some(b)) => a > b,
+        _ => false,
+    }
+}
+
+fn file_name(version: &str) -> String {
+    format!("RigWise_{version}_x64-setup.exe")
+}
+
+/// The trusted comment the release workflow signs (scripts/sign-update.py builds the same text).
+fn trusted_comment(version: &str) -> String {
+    format!("file:{} version:{version}", file_name(version))
+}
+
+// ------------------------------------------------------------------ checks
+
+/// Our own release signature, the file it names, and GitHub's SHA-256 (if listed).
+fn verify_bytes(data: &[u8], sig_text: &str, version: &str, sha256: &str, public_key: &str) -> Result<(), String> {
+    let pk = minisign_verify::PublicKey::from_base64(public_key.trim()).map_err(|e| tr!("内置的更新公钥坏了：{e}", e))?;
+    let sig = minisign_verify::Signature::decode(sig_text).map_err(|_| tr!("更新签名的格式不对"))?;
+    pk.verify(data, &sig, false)
+        .map_err(|_| tr!("更新签名对不上：这个安装包不是机灵官方发布的，或者下载时损坏了"))?;
+    let expected = trusted_comment(version);
+    if sig.trusted_comment() != expected {
+        return Err(tr!("更新签名属于别的文件（{actual}），不是 {expected}", actual = sig.trusted_comment(), expected));
+    }
+    if !sha256.is_empty() && hex::encode(Sha256::digest(data)) != sha256 {
+        return Err(tr!("安装包的 SHA-256 和 GitHub 上登记的不一致"));
+    }
+    Ok(())
+}
+
+/// A broken signature is refused; once the running exe is code-signed, the installer must be signed
+/// by the same publisher.
+fn check_authenticode(new: &verify::SigInfo, current: Option<&verify::SigInfo>) -> Result<(), String> {
+    if new.state == SigState::Bad {
+        return Err(tr!("安装包的数字签名是坏的（{detail}），已拒绝", detail = new.detail));
+    }
+    if let Some(cur) = current.filter(|c| c.state == SigState::Valid) {
+        if new.state != SigState::Valid || !crate::trust::same_publisher(&cur.signer, &new.signer) {
+            let actual = if new.state == SigState::Valid { new.signer.clone() } else { tr!("没有有效签名") };
+            return Err(tr!("新安装包的签名者（{actual}）和正在用的机灵（{expected}）不一样，已拒绝", actual, expected = cur.signer));
+        }
+    }
+    Ok(())
+}
+
+fn running_exe_signature() -> Option<verify::SigInfo> {
+    std::env::current_exe().ok().map(|p| verify::authenticode(&p))
+}
+
+/// Every check on a downloaded installer. Returns the lines for the log.
+fn verify_file(path: &Path, sig: &str, version: &str, sha256: &str, scan: bool) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    let data = fs::read(path).map_err(|e| tr!("读取安装包失败：{e}", e))?;
+    verify_bytes(&data, sig, version, sha256, PUBLIC_KEY)?;
+    lines.push(tr!("✔ 机灵的更新签名正确"));
+    if !sha256.is_empty() {
+        lines.push(tr!("✔ SHA-256 和 GitHub 上登记的一致"));
+    }
+    let auth = verify::authenticode(path);
+    check_authenticode(&auth, running_exe_signature().as_ref())?;
+    lines.push(match auth.state {
+        SigState::Valid => tr!("✔ 数字签名有效：{signer}", signer = auth.signer),
+        _ => tr!("ℹ 安装包没有代码签名证书（机灵目前的版本都还没有）"),
+    });
+    if scan && settings::load().defender_scan {
+        let s = verify::defender_scan(path);
+        if s.state == verify::ScanState::Threat {
+            return Err(s.detail);
+        }
+        lines.push(s.detail);
+    }
+    Ok(lines)
+}
+
+// ------------------------------------------------------------------ GitHub
+
+struct Asset {
+    url: String,
+    size: u64,
+    sha256: String,
+}
+
+struct Release {
+    version: String,
+    notes: String,
+    page: String,
+    installer: Option<Asset>,
+    signature: Option<Asset>,
+}
+
+fn http() -> Result<reqwest::blocking::Client, String> {
+    crate::drivers::http()
+}
+
+/// Strip what the release notes template leaves for the maintainer (HTML comments), cap the length.
+fn clean_notes(body: &str) -> String {
+    let mut s = String::new();
+    let mut rest = body;
+    while let Some(i) = rest.find("<!--") {
+        s.push_str(&rest[..i]);
+        rest = match rest[i..].find("-->") {
+            Some(j) => &rest[i + j + 3..],
+            None => "",
+        };
+    }
+    s.push_str(rest);
+    let s = s.replace("\r\n", "\n");
+    let s = s.trim();
+    if s.chars().count() > 4000 { format!("{}…", s.chars().take(4000).collect::<String>()) } else { s.to_string() }
+}
+
+fn parse_release(v: &serde_json::Value) -> Result<Release, String> {
+    let tag = v["tag_name"].as_str().unwrap_or("");
+    let version = tag.strip_prefix('v').unwrap_or(tag).to_string();
+    if parse_version(&version).is_none() {
+        return Err(tr!("GitHub 上最新版本的编号看不懂：{tag}", tag));
+    }
+    let asset = |name: &str| -> Option<Asset> {
+        let a = v["assets"].as_array()?.iter().find(|a| a["name"].as_str() == Some(name))?;
+        let url = a["browser_download_url"].as_str()?.to_string();
+        if !url.starts_with(DOWNLOAD_PREFIX) {
+            return None;
+        }
+        let sha256 = a["digest"].as_str().unwrap_or("").strip_prefix("sha256:").unwrap_or("").to_lowercase();
+        let sha256 = if sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()) { sha256 } else { String::new() };
+        Some(Asset { url, size: a["size"].as_u64().unwrap_or(0), sha256 })
+    };
+    let name = file_name(&version);
+    Ok(Release {
+        notes: clean_notes(v["body"].as_str().unwrap_or("")),
+        page: v["html_url"].as_str().filter(|u| u.starts_with(RELEASES_PAGE)).unwrap_or(RELEASES_PAGE).to_string(),
+        installer: asset(&name),
+        signature: asset(&format!("{name}.minisig")),
+        version,
+    })
+}
+
+fn latest_release() -> Result<Option<Release>, String> {
+    let resp = http()?
+        .get(RELEASES_API)
+        .header("Accept", "application/vnd.github+json")
+        .timeout(Duration::from_secs(30))
+        .send()
+        .map_err(|e| tr!("连接 GitHub 失败：{e}", e))?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None); // nothing published yet
+    }
+    let v: serde_json::Value = resp
+        .error_for_status()
+        .map_err(|e| tr!("连接 GitHub 失败：{e}", e))?
+        .json()
+        .map_err(|e| tr!("GitHub 返回的数据看不懂：{e}", e))?;
+    parse_release(&v).map(Some)
+}
+
+/// github.com, or GitHub's download servers it redirects to.
+fn github_host(url: &str) -> bool {
+    crate::drivers::https_host_in(url, &["github.com", "githubusercontent.com"])
+}
+
+fn fetch_signature(a: &Asset) -> Result<String, String> {
+    let resp = http()?
+        .get(&a.url)
+        .timeout(Duration::from_secs(60))
+        .send()
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| tr!("下载更新签名失败：{e}", e))?;
+    if !github_host(resp.url().as_str()) {
+        return Err(tr!("下载地址被跳转到了非官方网站（{host}），已停止下载", host = crate::drivers::url_host(resp.url().as_str())));
+    }
+    let mut text = String::new();
+    resp.take(4096).read_to_string(&mut text).map_err(|e| tr!("下载更新签名失败：{e}", e))?;
+    Ok(text)
+}
+
+fn download(app: Option<&AppHandle>, a: &Asset, dest: &Path, version: &str) -> Result<(), String> {
+    if a.size > MAX_INSTALLER {
+        return Err(tr!("安装包大得不正常（{size}），已停止", size = util::fmt_size(a.size)));
+    }
+    let mut resp = http()?.get(&a.url).send().map_err(|e| tr!("下载失败：{e}", e))?;
+    if !github_host(resp.url().as_str()) {
+        return Err(tr!("下载地址被跳转到了非官方网站（{host}），已停止下载", host = crate::drivers::url_host(resp.url().as_str())));
+    }
+    if !resp.status().is_success() {
+        return Err(tr!("下载失败：服务器返回 {status}", status = resp.status()));
+    }
+    let total = resp.content_length().unwrap_or(a.size);
+    let mut f = fs::File::create(dest).map_err(|e| tr!("无法写入文件：{e}", e))?;
+    let mut buf = vec![0u8; 1 << 20];
+    let (mut got, mut last) = (0u64, Instant::now());
+    loop {
+        let n = resp.read(&mut buf).map_err(|e| tr!("下载中断：{e}", e))?;
+        if n == 0 {
+            break;
+        }
+        got += n as u64;
+        if got > MAX_INSTALLER {
+            return Err(tr!("安装包大得不正常（{size}），已停止", size = util::fmt_size(got)));
+        }
+        f.write_all(&buf[..n]).map_err(|e| tr!("无法写入文件：{e}", e))?;
+        if total > 0 && last.elapsed() > Duration::from_millis(400) {
+            last = Instant::now();
+            let pct = got as f64 * 100.0 / total as f64;
+            set(app, |s| {
+                s.percent = pct;
+                s.message = tr!("正在下载机灵 {version}：{got} / {total}", version, got = util::fmt_size(got), total = util::fmt_size(total));
+            });
+        }
+    }
+    if total > 0 && got != total {
+        return Err(tr!("下载不完整，请重试"));
+    }
+    f.sync_all().map_err(|e| tr!("无法写入文件：{e}", e))?;
+    Ok(())
+}
+
+/// Remove downloaded updates (all, or all but `keep`), in every downloads folder we can reach.
+fn remove_downloads(keep: Option<&str>) {
+    for d in util::download_dirs() {
+        let dir = d.join(UPDATE_DIR);
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if keep.is_some_and(|k| name == k) {
+                continue;
+            }
+            let _ = fs::remove_file(e.path());
+        }
+        let _ = fs::remove_dir(&dir); // only if empty
+    }
+}
+
+// ------------------------------------------------------------------ check / download
+
+/// Look for a newer release; download and check it if there is one. Nothing is installed here.
+pub fn check(app: Option<&AppHandle>) {
+    if RUNNING.swap(true, Ordering::SeqCst) {
+        return; // a check is already running
+    }
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            RUNNING.store(false, Ordering::SeqCst);
+        }
+    }
+    let _done = Done;
+    set(app, |s| {
+        if s.phase != "ready" {
+            s.phase = "checking".into();
+            s.percent = 0.0;
+        }
+        s.message = tr!("正在检查新版本…");
+    });
+    if let Err(e) = check_inner(app) {
+        log(&tr!("检查机灵新版本失败：{e}", e));
+        set(app, |s| {
+            s.phase = "failed".into();
+            s.message = e;
+            s.checked = now();
+        });
+    }
+}
+
+fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
+    let current = env!("CARGO_PKG_VERSION");
+    let rel = match latest_release()? {
+        Some(r) if newer(&r.version, current) => r,
+        found => {
+            remove_downloads(None);
+            *READY.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            set(app, |s| {
+                s.phase = "up_to_date".into();
+                s.version = found.map(|r| r.version).unwrap_or_default();
+                s.notes.clear();
+                s.message = tr!("已经是最新版本");
+                s.checked = now();
+            });
+            return Ok(());
+        }
+    };
+    let version = rel.version.clone();
+    let ready_already = READY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|r| r.version == version && r.path.is_file());
+    if ready_already {
+        set(app, |s| {
+            s.phase = "ready".into();
+            s.message = tr!("新版本 {version} 已下载好并通过检查，点“重启并更新”就能装上", version);
+            s.checked = now();
+        });
+        return Ok(());
+    }
+    let (Some(installer), Some(sig_asset)) = (&rel.installer, &rel.signature) else {
+        log(&tr!("机灵 {version} 已发布，但没有更新签名，只能手动下载", version));
+        set(app, |s| {
+            s.phase = "manual".into();
+            s.version = version.clone();
+            s.notes = rel.notes.clone();
+            s.page = rel.page.clone();
+            s.message = tr!("新版本 {version} 已发布，但它没有机灵的更新签名，不能自动安装。请到发布页手动下载。", version);
+            s.checked = now();
+        });
+        return Ok(());
+    };
+    let sig = fetch_signature(sig_asset)?;
+    let name = file_name(&version);
+    remove_downloads(Some(&name));
+    let dir = util::sub_dir("downloads").join(UPDATE_DIR);
+    fs::create_dir_all(&dir).map_err(|e| tr!("建不了文件夹：{e}", e))?;
+    let path = dir.join(&name);
+    // a file left by an earlier run is kept if it still verifies
+    let have = path.is_file() && fs::read(&path).is_ok_and(|d| verify_bytes(&d, &sig, &version, &installer.sha256, PUBLIC_KEY).is_ok());
+    if !have {
+        set(app, |s| {
+            s.phase = "downloading".into();
+            s.version = version.clone();
+            s.notes = rel.notes.clone();
+            s.page = rel.page.clone();
+            s.percent = 0.0;
+            s.message = tr!("发现新版本 {version}，正在后台下载…", version);
+        });
+        log(&tr!("发现机灵新版本 {version}，开始下载", version));
+        let part = dir.join(format!("{name}.part"));
+        let r = download(app, installer, &part, &version).and_then(|_| fs::rename(&part, &path).map_err(|e| tr!("无法写入文件：{e}", e)));
+        if let Err(e) = r {
+            let _ = fs::remove_file(&part);
+            return Err(e);
+        }
+    }
+    set(app, |s| {
+        s.phase = "verifying".into();
+        s.version = version.clone();
+        s.notes = rel.notes.clone();
+        s.page = rel.page.clone();
+        s.message = tr!("正在检查下载的安装包（更新签名、SHA-256、数字签名、病毒扫描）…");
+    });
+    match verify_file(&path, &sig, &version, &installer.sha256, true) {
+        Ok(lines) => {
+            for l in &lines {
+                log(&tr!("机灵 {version}：{line}", version, line = l));
+            }
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&path);
+            log(&tr!("机灵 {version} 的安装包没通过检查，已删除：{e}", version, e));
+            return Err(tr!("新版本 {version} 的安装包没通过安全检查，已删除：{e}", version, e));
+        }
+    }
+    *READY.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(Ready { version: version.clone(), path, sig, sha256: installer.sha256.clone() });
+    set(app, |s| {
+        s.phase = "ready".into();
+        s.percent = 100.0;
+        s.message = tr!("新版本 {version} 已下载好并通过检查，点“重启并更新”就能装上", version);
+        s.checked = now();
+    });
+    Ok(())
+}
+
+/// Background checks while the setting is on: the first a minute after start, then every 6 hours.
+pub fn start(app: AppHandle) {
+    std::thread::spawn(move || {
+        std::thread::sleep(FIRST_CHECK_AFTER);
+        loop {
+            if settings::load().auto_update && status().cannot_install.is_empty() {
+                check(Some(&app));
+            }
+            std::thread::sleep(CHECK_EVERY);
+        }
+    });
+}
+
+// ------------------------------------------------------------------ install
+
+/// The folder the installer put RigWise in (default value of HKCU\Software\RigWise contributors\RigWise).
+fn installed_dir() -> Option<PathBuf> {
+    let k = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey(r"Software\RigWise contributors\RigWise").ok()?;
+    let v: String = k.get_value("").ok()?;
+    let v = v.trim().trim_matches('"');
+    if v.is_empty() { None } else { Some(PathBuf::from(v)) }
+}
+
+/// Why this copy can't install an update, if it can't.
+fn install_supported() -> Result<(), String> {
+    if cfg!(debug_assertions) {
+        return Err(tr!("这是开发版，不会自动安装更新"));
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let here = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    match installed_dir() {
+        Some(d) if fs::canonicalize(&d).ok() == fs::canonicalize(&here).ok() => Ok(()),
+        Some(d) => Err(tr!("正在用的这份机灵不在安装目录（{dir}）里，没法自动更新", dir = d.display())),
+        None => Err(tr!("这份机灵不是用安装包装的，没法自动更新，请到发布页下载")),
+    }
+}
+
+/// Check the downloaded installer once more through a handle that keeps others from changing it,
+/// start it in passive update mode, then quit (the installer starts RigWise again).
+pub fn install(app: &AppHandle) -> Result<(), String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x1;
+    install_supported()?;
+    let ready = READY.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let Some(r) = ready else {
+        return Err(tr!("还没有下载好的新版本"));
+    };
+    let result = (|| {
+        let mut f = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&r.path)
+            .map_err(|e| tr!("打不开下载好的安装包：{e}", e))?;
+        let mut data = Vec::new();
+        f.read_to_end(&mut data).map_err(|e| tr!("读取安装包失败：{e}", e))?;
+        verify_bytes(&data, &r.sig, &r.version, &r.sha256, PUBLIC_KEY)?;
+        check_authenticode(&verify::authenticode(&r.path), running_exe_signature().as_ref())?;
+        let marker = serde_json::json!({ "from": env!("CARGO_PKG_VERSION"), "to": r.version });
+        let _ = fs::write(util::data_dir().join(PENDING_FILE), marker.to_string());
+        log(&tr!("开始安装机灵 {version}（用户点了“重启并更新”）", version = r.version));
+        std::process::Command::new(&r.path)
+            .args(["/P", "/UPDATE", "/R"])
+            .env_remove("WEBVIEW2_USER_DATA_FOLDER")
+            .spawn()
+            .map_err(|e| tr!("启动安装程序失败：{e}", e))?;
+        drop(f); // the running installer has its file mapped now
+        Ok(())
+    })();
+    if let Err(e) = result {
+        log(&tr!("没能安装机灵 {version}：{e}", version = r.version, e));
+        if r.path.is_file() {
+            *READY.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+        }
+        return Err(e);
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300)); // let the window get the answer first
+        app.exit(0);
+    });
+    Ok(())
+}
+
+/// At start-up: if the last run started an update, note whether it worked and tidy up.
+pub fn after_start() {
+    let marker = util::data_dir().join(PENDING_FILE);
+    let Ok(text) = fs::read_to_string(&marker) else { return };
+    let _ = fs::remove_file(&marker);
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let to = v["to"].as_str().unwrap_or("").to_string();
+    let current = env!("CARGO_PKG_VERSION");
+    if to == current {
+        log(&tr!("已更新到机灵 {version}", version = to));
+        remove_downloads(None);
+        set(None, |s| s.updated_to = to);
+    } else {
+        log(&tr!("上次的更新（到 {to}）没有装成，现在仍是 {current}", to, current));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Made with scripts/sign-update.py and a throw-away test key (not the release key).
+    const TEST_KEY: &str = "RWQP6AhsN1lm3eOo2uiQznJ6PeE1rKNj88QDeNmVfhKNeyvO62fDNDJc";
+    const TEST_FILE: &[u8] = b"RigWise test installer\r\n";
+    const TEST_SIG: &str = "untrusted comment: RigWise update signature
+RUQP6AhsN1lm3R2wNPMJTWTWtPhTEIOPzZLxcWUzCKFhYrASehBgOpA86cD96P/TbPMxAcCn++1nMeNGb+DPE05yEGewZu2T0w8=
+trusted comment: file:RigWise_9.8.7_x64-setup.exe version:9.8.7
+NwgEbdiKdDxqWvQmpiCTAlgIN+Jlh7oVpZm6sMf6iYmgnNtR1PVJYYbKppCjRHuC1Y6/QzhlauCy7LsLWAztDA==
+";
+
+    #[test]
+    fn versions() {
+        assert_eq!(parse_version("0.6.5"), Some((0, 6, 5)));
+        assert_eq!(parse_version("10.0.123"), Some((10, 0, 123)));
+        for bad in ["0.6", "0.6.5.1", "0.6.x", "0.6.5-beta", "", "..", "0.6.5/../x", "0.-1.2"] {
+            assert_eq!(parse_version(bad), None, "{bad}");
+        }
+        assert!(newer("0.6.5", "0.6.4"));
+        assert!(newer("0.10.0", "0.9.9"));
+        assert!(newer("1.0.0", "0.99.99"));
+        assert!(!newer("0.6.4", "0.6.4"));
+        assert!(!newer("0.6.3", "0.6.4"));
+        assert!(!newer("garbage", "0.6.4"));
+    }
+
+    #[test]
+    fn release_signature() {
+        let sha = hex::encode(Sha256::digest(TEST_FILE));
+        assert_eq!(verify_bytes(TEST_FILE, TEST_SIG, "9.8.7", &sha, TEST_KEY), Ok(()));
+        assert_eq!(verify_bytes(TEST_FILE, TEST_SIG, "9.8.7", "", TEST_KEY), Ok(()));
+        // changed file, wrong SHA-256, another version, another key, a broken signature
+        assert!(verify_bytes(b"RigWise test installer\r\nX", TEST_SIG, "9.8.7", "", TEST_KEY).is_err());
+        assert!(verify_bytes(TEST_FILE, TEST_SIG, "9.8.7", &"0".repeat(64), TEST_KEY).is_err());
+        assert!(verify_bytes(TEST_FILE, TEST_SIG, "9.8.8", "", TEST_KEY).is_err());
+        assert!(verify_bytes(TEST_FILE, TEST_SIG, "9.8.7", "", PUBLIC_KEY).is_err());
+        assert!(verify_bytes(TEST_FILE, &TEST_SIG.replace("RUQP", "RUQQ"), "9.8.7", "", TEST_KEY).is_err());
+        // a forged trusted comment breaks the global signature
+        let forged = TEST_SIG.replace("9.8.7", "9.9.9");
+        assert!(verify_bytes(TEST_FILE, &forged, "9.9.9", "", TEST_KEY).is_err());
+        // the embedded release key parses
+        assert!(minisign_verify::PublicKey::from_base64(PUBLIC_KEY.trim()).is_ok());
+    }
+
+    #[test]
+    fn authenticode_rules() {
+        let info = |state, signer: &str| verify::SigInfo { state, signer: signer.into(), detail: String::new() };
+        let unsigned = info(SigState::NotSigned, "");
+        let foundation = info(SigState::Valid, "SignPath Foundation");
+        // running copy unsigned (all releases so far): anything but a broken signature
+        assert!(check_authenticode(&unsigned, Some(&unsigned)).is_ok());
+        assert!(check_authenticode(&foundation, Some(&unsigned)).is_ok());
+        assert!(check_authenticode(&info(SigState::Bad, "x"), Some(&unsigned)).is_err());
+        // running copy signed: same publisher only
+        assert!(check_authenticode(&foundation, Some(&foundation)).is_ok());
+        assert!(check_authenticode(&unsigned, Some(&foundation)).is_err());
+        assert!(check_authenticode(&info(SigState::Unknown, ""), Some(&foundation)).is_err());
+        assert!(check_authenticode(&info(SigState::Valid, "Evil Ltd"), Some(&foundation)).is_err());
+    }
+
+    #[test]
+    fn release_json() {
+        let v = serde_json::json!({
+            "tag_name": "v0.6.5",
+            "html_url": "https://github.com/kyzh99610/rigwise/releases/tag/v0.6.5",
+            "body": "<!-- 主开发：写改动 -->\r\n- 新功能\r\n",
+            "assets": [
+                { "name": "RigWise_0.6.5_x64-setup.exe", "size": 12, "digest": "sha256:ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+                  "browser_download_url": "https://github.com/kyzh99610/rigwise/releases/download/v0.6.5/RigWise_0.6.5_x64-setup.exe" },
+                { "name": "RigWise_0.6.5_x64-setup.exe.minisig", "size": 1,
+                  "browser_download_url": "https://evil.example/RigWise_0.6.5_x64-setup.exe.minisig" }
+            ]
+        });
+        let r = parse_release(&v).unwrap();
+        assert_eq!(r.version, "0.6.5");
+        assert_eq!(r.notes, "- 新功能");
+        let i = r.installer.unwrap();
+        assert_eq!(i.sha256, "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789");
+        assert_eq!(i.size, 12);
+        assert!(r.signature.is_none(), "an asset outside this repository's releases is ignored");
+        assert!(parse_release(&serde_json::json!({ "tag_name": "v0.6.5/../../x" })).is_err());
+        assert!(github_host("https://release-assets.githubusercontent.com/x"));
+        assert!(!github_host("https://github.com.evil.example/x"));
+        assert!(!github_host("http://github.com/x"));
+    }
+
+    /// The release workflow must sign every tagged build with the key the app trusts, in a job that
+    /// alone gets the secret, and attach the signature to the draft release.
+    #[test]
+    fn release_workflow_signs_updates() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let text = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
+        let wf: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+        let sign = &wf["jobs"]["sign"];
+        assert_eq!(sign["environment"].as_str(), Some("release"));
+        assert_eq!(sign["if"].as_str(), Some("github.ref_type == 'tag'"));
+        let run: String = sign["steps"].as_sequence().unwrap().iter().filter_map(|s| s["run"].as_str()).collect();
+        assert!(run.contains("app/scripts/sign-update.py sign") && run.contains("app/src-tauri/update-public-key.txt"));
+        let needs: Vec<&str> = wf["jobs"]["draft-release"]["needs"].as_sequence().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        assert!(needs.contains(&"sign"));
+        assert_eq!(text.matches("secrets.UPDATE_SIGNING_KEY").count(), 1, "only the sign job may read the key");
+        assert!(root.join("app/scripts/sign-update.py").is_file());
+        assert_eq!(fs::read_to_string(root.join("app/src-tauri/update-public-key.txt")).unwrap(), PUBLIC_KEY);
+    }
+
+    /// The installer is started while we hold it open without write or delete sharing; Windows must
+    /// still let it run, and nobody else may change it meanwhile.
+    #[test]
+    fn locked_file_still_runs() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("rigwise-lock-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("whoami-copy.exe");
+        fs::copy(format!("{}\\System32\\whoami.exe", util::windir()), &exe).unwrap();
+        let f = fs::OpenOptions::new().read(true).share_mode(0x1).open(&exe).unwrap();
+        assert!(fs::OpenOptions::new().write(true).open(&exe).is_err(), "writing must be refused while held");
+        assert!(fs::remove_file(&exe).is_err(), "deleting must be refused while held");
+        let out = std::process::Command::new(&exe).output().expect("must start while held");
+        assert!(out.status.success());
+        drop(f);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Ask GitHub for the latest release (read-only). cargo test --lib live_update -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_update_feed() {
+        match latest_release() {
+            Ok(Some(r)) => println!(
+                "latest {} newer than {}: {} installer: {} signature: {}\nnotes: {}",
+                r.version,
+                env!("CARGO_PKG_VERSION"),
+                newer(&r.version, env!("CARGO_PKG_VERSION")),
+                r.installer.as_ref().map(|a| format!("{} bytes, sha256 {}", a.size, a.sha256)).unwrap_or("-".into()),
+                r.signature.is_some(),
+                r.notes.chars().take(200).collect::<String>()
+            ),
+            Ok(None) => println!("no published release"),
+            Err(e) => panic!("{e}"),
+        }
+    }
+}

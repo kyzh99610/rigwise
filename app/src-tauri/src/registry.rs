@@ -46,18 +46,19 @@ pub struct Backup {
 /// SharedDLLs reference counts and Installer\Folders are deliberately not scanned any more:
 /// deleting them can break a later MSI repair or uninstall. Old backups that contain such entries
 /// still restore normally (restore imports every .reg file in the folder, whatever its category).
+/// (id, name); the name is translated with `i18n::t` where it is shown (`cat_name`).
 pub const CATEGORIES: &[(&str, &str)] = &[
-    ("uninstall", "已卸载软件的残留记录"),
-    ("startup", "失效的开机启动项"),
-    ("app_paths", "失效的程序路径"),
-    ("applications", "失效的“打开方式”程序"),
-    ("mui_cache", "过期的程序名称缓存（MUI 缓存）"),
-    ("fonts", "缺失的字体"),
-    ("help", "缺失的帮助文件"),
+    ("uninstall", tk!("已卸载软件的残留记录")),
+    ("startup", tk!("失效的开机启动项")),
+    ("app_paths", tk!("失效的程序路径")),
+    ("applications", tk!("失效的“打开方式”程序")),
+    ("mui_cache", tk!("过期的程序名称缓存（MUI 缓存）")),
+    ("fonts", tk!("缺失的字体")),
+    ("help", tk!("缺失的帮助文件")),
 ];
 
 fn cat_name(c: &str) -> String {
-    CATEGORIES.iter().find(|(k, _)| *k == c).map(|(_, v)| v.to_string()).unwrap_or_else(|| c.to_string())
+    CATEGORIES.iter().find(|(k, _)| *k == c).map(|(_, v)| crate::i18n::t(v)).unwrap_or_else(|| c.to_string())
 }
 
 // ------------------------------------------------------------------ path checks
@@ -394,7 +395,7 @@ pub fn scan(s: &Settings) -> Vec<RegIssue> {
     out.retain(|i| !s.ignored_registry.contains(&i.id));
     out.sort_by(|a, b| a.category.cmp(&b.category).then(a.detail.to_lowercase().cmp(&b.detail.to_lowercase())));
     out.dedup_by(|a, b| a.id == b.id);
-    log(&format!("注册表扫描：发现 {} 个问题", out.len()));
+    log(&tr!("注册表扫描：发现 {n} 个问题", n = out.len()));
     out
 }
 
@@ -450,7 +451,7 @@ fn write_reg_file(path: &Path, body: &str) -> Result<(), String> {
     for u in text.encode_utf16() {
         bytes.extend_from_slice(&u.to_le_bytes());
     }
-    fs::write(path, bytes).map_err(|e| format!("写备份失败：{e}"))
+    fs::write(path, bytes).map_err(|e| tr!("写备份失败：{e}", e))
 }
 
 fn backup_root() -> PathBuf {
@@ -461,7 +462,7 @@ fn backup_root() -> PathBuf {
 /// the folder already exists, so two runs can never write into the same folder.
 fn new_backup_dir() -> Result<PathBuf, String> {
     let root = backup_root();
-    fs::create_dir_all(&root).map_err(|e| format!("建不了备份文件夹：{e}"))?;
+    fs::create_dir_all(&root).map_err(|e| tr!("建不了备份文件夹：{e}", e))?;
     let base = util::stamp_ms();
     for n in 0..1000 {
         let name = if n == 0 { base.clone() } else { format!("{base}_{n}") };
@@ -469,10 +470,10 @@ fn new_backup_dir() -> Result<PathBuf, String> {
         match fs::create_dir(&d) {
             Ok(()) => return Ok(d),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("建不了备份文件夹：{e}")),
+            Err(e) => return Err(tr!("建不了备份文件夹：{e}", e)),
         }
     }
-    Err("建不了备份文件夹：同名文件夹太多".into())
+    Err(tr!("建不了备份文件夹：同名文件夹太多"))
 }
 
 pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
@@ -486,7 +487,7 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
             }
             res.failed = issues.len();
             res.messages.push(e.clone());
-            log(&format!("注册表修复：{e}，什么都没删"));
+            log(&tr!("注册表修复：{e}，什么都没删", e));
             return res;
         }
     };
@@ -495,22 +496,22 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
     // .reg files that must stay: every item whose delete was attempted (done or failed)
     let mut kept = 0usize;
     for (n, i) in issues.iter().enumerate() {
-        rep.send(&i.id, "clean", "正在备份并修复…");
+        rep.send(&i.id, "clean", &tr!("正在备份并修复…"));
         let what = match i.value.as_deref() {
-            None => format!("键 {}", i.key),
-            Some("") => format!("键 {} 的默认值", i.key),
-            Some(v) => format!("键 {} 的值 {v}", i.key),
+            None => tr!("键 {key}", key = i.key),
+            Some("") => tr!("键 {key} 的默认值", key = i.key),
+            Some(v) => tr!("键 {key} 的值 {v}", key = i.key, v),
         };
         let Some((hive, sub)) = split_key(&i.key) else {
             res.failed += 1;
-            res.messages.push(format!("{}：键路径不对", i.detail));
-            log(&format!("注册表修复失败：{what}：键路径不对"));
+            res.messages.push(tr!("{detail}：键路径不对", detail = i.detail));
+            log(&tr!("注册表修复失败：{what}：键路径不对", what));
             continue;
         };
         let fname = format!("{:04}_{}.reg", n + 1, i.category);
         let file = dir.join(&fname);
         // Err((message, None)) = nothing was deleted; Err((message, Some(note))) = a delete was
-        // attempted, so the backup must stay
+        // attempted, so the backup must stay (the note is marked with `tk!`, translated when shown)
         let outcome: Result<(), (String, Option<&str>)> = (|| {
             match &i.value {
                 None => {
@@ -518,25 +519,25 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
                     let f = file.to_string_lossy().to_string();
                     let o = util::run("reg.exe", &["export", &i.key, &f, "/y"], Duration::from_secs(60)).map_err(|e| (e, None))?;
                     if !o.ok() || !file.exists() {
-                        return Err(("备份失败，为安全起见没有删除".into(), None));
+                        return Err((tr!("备份失败，为安全起见没有删除"), None));
                     }
-                    let (parent, leaf) = sub.rsplit_once('\\').ok_or(("键路径不对".to_string(), None))?;
+                    let (parent, leaf) = sub.rsplit_once('\\').ok_or_else(|| (tr!("键路径不对"), None))?;
                     let p = RegKey::predef(hive)
                         .open_subkey_with_flags(parent, KEY_ALL_ACCESS)
-                        .map_err(|e| (format!("打不开上级键：{e}"), None))?;
+                        .map_err(|e| (tr!("打不开上级键：{e}", e), None))?;
                     // RegDeleteTreeW is not atomic: a failure can leave the key half deleted
-                    p.delete_subkey_all(leaf).map_err(|e| (format!("删除失败：{e}"), Some("可能删了一部分，备份已保留，可以还原")))
+                    p.delete_subkey_all(leaf).map_err(|e| (tr!("删除失败：{e}", e), Some(tk!("可能删了一部分，备份已保留，可以还原"))))
                 }
                 Some(vname) => {
                     if vname.contains(['\r', '\n', '\0']) {
-                        return Err(("值的名字里有换行符，备份不了，为安全起见没有删除".into(), None));
+                        return Err((tr!("值的名字里有换行符，备份不了，为安全起见没有删除"), None));
                     }
                     let k = RegKey::predef(hive)
                         .open_subkey_with_flags(&sub, KEY_ALL_ACCESS)
-                        .map_err(|e| (format!("打不开键：{e}"), None))?;
-                    let v = k.get_raw_value(vname).map_err(|e| (format!("读不到值：{e}"), None))?;
+                        .map_err(|e| (tr!("打不开键：{e}", e), None))?;
+                    let v = k.get_raw_value(vname).map_err(|e| (tr!("读不到值：{e}", e), None))?;
                     write_reg_file(&file, &format!("[{}]\r\n{}\r\n", i.key, reg_line(vname, &v))).map_err(|e| (e, None))?;
-                    k.delete_value(vname).map_err(|e| (format!("删除失败：{e}"), Some("备份已保留，可以还原")))
+                    k.delete_value(vname).map_err(|e| (tr!("删除失败：{e}", e), Some(tk!("备份已保留，可以还原"))))
                 }
             }
         })();
@@ -545,25 +546,26 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
                 res.fixed += 1;
                 kept += 1;
                 done.push(i.clone());
-                rep.send(&i.id, "done", "已修复（已备份）");
-                log(&format!("注册表修复：已删除 {what}，备份 {fname}"));
+                rep.send(&i.id, "done", &tr!("已修复（已备份）"));
+                log(&tr!("注册表修复：已删除 {what}，备份 {fname}", what, fname));
             }
             Err((e, note)) => {
                 res.failed += 1;
-                let denied = e.contains("拒绝访问") || e.contains("denied") || e.contains("(os error 5)");
-                let mut msg = if denied { "需要管理员权限".to_string() } else { e.clone() };
+                // the OS error text inside `e` (Chinese or English Windows)
+                let denied = e.contains("拒绝访问") || e.contains("denied") || e.contains("(os error 5)"); // i18n-ignore
+                let mut msg = if denied { tr!("需要管理员权限") } else { e.clone() };
                 if let Some(n) = note {
-                    msg = format!("{msg}。{n}");
+                    msg = tr!("{msg}。{note}", msg, note = crate::i18n::t(n));
                 }
-                res.messages.push(format!("{}：{}", i.detail, msg));
+                res.messages.push(tr!("{detail}：{msg}", detail = i.detail, msg));
                 rep.send(&i.id, "error", &msg);
                 if note.is_some() {
                     // never delete the backup of something we tried to delete
                     kept += 1;
-                    log(&format!("注册表修复失败：{what}：{e}（备份 {fname} 已保留）"));
+                    log(&tr!("注册表修复失败：{what}：{e}（备份 {fname} 已保留）", what, e, fname));
                 } else {
                     let _ = fs::remove_file(&file);
-                    log(&format!("注册表修复失败：{what}：{e}（没有删除）"));
+                    log(&tr!("注册表修复失败：{what}：{e}（没有删除）", what, e));
                 }
             }
         }
@@ -574,7 +576,7 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
         let _ = fs::remove_dir_all(&dir);
         res.backup.clear();
     }
-    log(&format!("注册表修复：成功 {}，失败 {}，备份在 {}", res.fixed, res.failed, res.backup));
+    log(&tr!("注册表修复：成功 {ok}，失败 {bad}，备份在 {path}", ok = res.fixed, bad = res.failed, path = res.backup));
     res
 }
 
@@ -605,11 +607,11 @@ pub fn backups() -> Vec<Backup> {
 
 pub fn restore(name: &str) -> Result<String, String> {
     if name.contains("..") || name.contains('\\') || name.contains('/') {
-        return Err("备份名不对".into());
+        return Err(tr!("备份名不对"));
     }
     let dir = backup_root().join(name);
     let mut files: Vec<PathBuf> = fs::read_dir(&dir)
-        .map_err(|_| "找不到这个备份".to_string())?
+        .map_err(|_| tr!("找不到这个备份"))?
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().map(|x| x == "reg").unwrap_or(false))
@@ -623,11 +625,11 @@ pub fn restore(name: &str) -> Result<String, String> {
             _ => bad += 1,
         }
     }
-    log(&format!("注册表还原 {name}：成功 {ok}，失败 {bad}"));
+    log(&tr!("注册表还原 {name}：成功 {ok}，失败 {bad}", name, ok, bad));
     if bad == 0 {
-        Ok(format!("已还原 {ok} 项"))
+        Ok(tr!("已还原 {n} 项", n = ok))
     } else {
-        Err(format!("还原了 {ok} 项，{bad} 项失败（HKLM 的项需要管理员权限）"))
+        Err(tr!("还原了 {ok} 项，{bad} 项失败（HKLM 的项需要管理员权限）", ok, bad))
     }
 }
 
@@ -710,6 +712,31 @@ mod tests {
         let unterminated = raw[..raw.len() - 2].to_vec();
         let (_, b) = parse_value_line(&reg_line("x", &RegValue { bytes: unterminated.clone().into(), vtype: REG_SZ }));
         assert_eq!(b, raw);
+    }
+
+    /// Real round trip through `reg import`, the way 还原 works: a throwaway key under HKCU only.
+    #[test]
+    #[ignore]
+    fn live_reg_import_hex1() {
+        let path = r"Software\RigWiseTest";
+        let hkcu = RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+        let (k, _) = hkcu.create_subkey(path).unwrap();
+        let text = "line one\r\nline two \"quoted\" \\ 中文";
+        k.set_value("Multi\"Line", &text).unwrap();
+        let orig = k.get_raw_value("Multi\"Line").unwrap();
+        let line = reg_line("Multi\"Line", &orig);
+        let file = std::env::temp_dir().join(format!("rigwise_import_{}.reg", std::process::id()));
+        write_reg_file(&file, &format!("[HKEY_CURRENT_USER\\{path}]\r\n{line}\r\n")).unwrap();
+        k.delete_value("Multi\"Line").unwrap();
+        let out = std::process::Command::new("reg").arg("import").arg(&file).output().unwrap();
+        let _ = fs::remove_file(&file);
+        let back = k.get_raw_value("Multi\"Line");
+        let _ = hkcu.delete_subkey_all(path);
+        println!("reg import exit={:?} {}", out.status.code(), String::from_utf8_lossy(&out.stderr).trim());
+        let back = back.expect("value not restored by reg import");
+        assert_eq!(back.vtype, REG_SZ);
+        assert_eq!(back.bytes, orig.bytes);
+        println!("hex(1) REG_SZ restored byte for byte ({} bytes)", back.bytes.len());
     }
 
     #[test]
