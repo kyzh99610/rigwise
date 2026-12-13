@@ -774,7 +774,7 @@ fn unexpected_restarts(o: &mut Os) {
     let (n, bsod, last) = parse_kp41(&out.stdout);
     o.unexpected = n;
     o.unexpected_bsod = bsod;
-    o.unexpected_last = last.map(|t| t.with_timezone(&chrono::Local).format("%m 月 %d 日 %H:%M").to_string()).unwrap_or_default();
+    o.unexpected_last = last.map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
 }
 
 fn os() -> Os {
@@ -897,8 +897,7 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     if h.os.unexpected > 0 {
         line(
             &tr!("意外重启"),
-            &tr!(
-                "最近 30 天 {n} 次（其中蓝屏 {bsod} 次），最近一次 {last}",
+            &tr!("最近 30 天 {n} 次（其中蓝屏 {bsod} 次），最近一次 {last}",
                 n = h.os.unexpected,
                 bsod = h.os.unexpected_bsod,
                 last = h.os.unexpected_last

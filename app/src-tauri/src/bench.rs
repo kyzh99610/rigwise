@@ -529,8 +529,7 @@ pub fn memory(rep: &Reporter) -> MemBench {
     drop(bufs);
     rep.progress("mem", "run", &tr!("正在测访问延迟（随机跳着读 256 MB）…"), Some(85.0));
     out.latency_ns = latency();
-    util::log(&tr!(
-        "内存跑分：读 {read:.1} 写 {write:.1} 复制 {copy:.1} GB/s，延迟 {lat:.1} ns（{threads} 线程）",
+    util::log(&tr!("内存跑分：读 {read:.1} 写 {write:.1} 复制 {copy:.1} GB/s，延迟 {lat:.1} ns（{threads} 线程）",
         read = out.read,
         write = out.write,
         copy = out.copy,

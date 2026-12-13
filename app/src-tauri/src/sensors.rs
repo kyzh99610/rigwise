@@ -723,41 +723,43 @@ impl Sampler {
         snap.gpus = nv;
         let amd = adlx::live();
         for gpu in &amd {
-            let g = format!("显卡 · {}", gpu.name);
+            let g = tr!("显卡 · {name}", name = gpu.name);
             let k = format!("amd{}", gpu.index);
             if let Some(x) = gpu.temp {
-                self.push(&mut r, &format!("{k}_temp"), &g, "核心温度", "°C", x, "");
+                self.push(&mut r, &format!("{k}_temp"), &g, &tr!("核心温度"), "°C", x, "");
             }
             if let Some(x) = gpu.hotspot {
-                self.push(&mut r, &format!("{k}_hot"), &g, "热点温度", "°C", x, "芯片上最热的一点，通常比核心温度高 10–20 °C");
+                self.push(&mut r, &format!("{k}_hot"), &g, &tr!("热点温度"), "°C", x, &tr!("芯片上最热的一点，通常比核心温度高 10–20 °C"));
             }
             if let Some(x) = gpu.util {
-                self.push(&mut r, &format!("{k}_util"), &g, "占用", "%", x, "");
+                self.push(&mut r, &format!("{k}_util"), &g, &tr!("占用"), "%", x, "");
             }
             if let Some(x) = gpu.clock_gpu {
-                self.push(&mut r, &format!("{k}_clk"), &g, "核心频率", "MHz", x as f64, if x == 0 { "空闲时关闭" } else { "" });
+                let note = if x == 0 { tr!("空闲时关闭") } else { String::new() };
+                self.push(&mut r, &format!("{k}_clk"), &g, &tr!("核心频率"), "MHz", x as f64, &note);
             }
             if let Some(x) = gpu.clock_mem {
-                let l = if gpu.integrated { "内存频率" } else { "显存频率" };
-                self.push(&mut r, &format!("{k}_mclk"), &g, l, "MHz", x as f64, "");
+                let l = if gpu.integrated { tr!("内存频率") } else { tr!("显存频率") };
+                self.push(&mut r, &format!("{k}_mclk"), &g, &l, "MHz", x as f64, "");
             }
             if let (Some(u), Some(t)) = (gpu.mem_used, gpu.mem_total) {
-                let l = if gpu.integrated { "专用显存占用" } else { "显存占用" };
-                self.push(&mut r, &format!("{k}_vram"), &g, &format!("{l}（共 {:.0} GB）", gbf(t as f64)), "GB", gbf(u as f64), "");
+                let l = if gpu.integrated { tr!("专用显存占用（共 {t:.0} GB）", t = gbf(t as f64)) } else { tr!("显存占用（共 {t:.0} GB）", t = gbf(t as f64)) };
+                self.push(&mut r, &format!("{k}_vram"), &g, &l, "GB", gbf(u as f64), "");
             }
             if let Some(x) = gpu.board_power {
-                self.push(&mut r, &format!("{k}_tbp"), &g, "整卡功耗", "W", x, "");
+                self.push(&mut r, &format!("{k}_tbp"), &g, &tr!("整卡功耗"), "W", x, "");
             }
             if let Some(x) = gpu.power {
                 // on an APU the driver reports the whole chip: it rises with CPU-only load too
-                let (l, n) = if gpu.integrated { ("处理器总功耗", "整颗芯片（CPU + 核显）的功耗，不只是核显") } else { ("芯片功耗", "") };
-                self.push(&mut r, &format!("{k}_pwr"), &g, l, "W", x, n);
+                let (l, n) = if gpu.integrated { (tr!("处理器总功耗"), tr!("整颗芯片（CPU + 核显）的功耗，不只是核显")) } else { (tr!("芯片功耗"), String::new()) };
+                self.push(&mut r, &format!("{k}_pwr"), &g, &l, "W", x, &n);
             }
             if let Some(x) = gpu.fan_rpm {
-                self.push(&mut r, &format!("{k}_fan"), &g, "风扇", "rpm", x as f64, if x == 0 { "低温停转" } else { "" });
+                let note = if x == 0 { tr!("低温停转") } else { String::new() };
+                self.push(&mut r, &format!("{k}_fan"), &g, &tr!("风扇"), "rpm", x as f64, &note);
             }
             if let Some(x) = gpu.voltage {
-                self.push(&mut r, &format!("{k}_volt"), &g, "核心电压", "mV", x as f64, "");
+                self.push(&mut r, &format!("{k}_volt"), &g, &tr!("核心电压"), "mV", x as f64, "");
             }
         }
         snap.amd = amd;
@@ -893,13 +895,14 @@ impl Sampler {
             for x in self.r0.last_fans.clone() {
                 self.push(&mut r, &format!("fan_{}", x.id), &g, &x.label, "RPM", x.rpm as f64, "");
             }
-            let g = format!("主板 · 温度（{chip}）");
+            // the labels are tk! constants in superio.rs: the key stays the same in every language
+            let g = tr!("主板 · 温度（{chip}）", chip);
             for (i, (label, t)) in self.r0.last_board_temps.clone().into_iter().enumerate() {
-                self.push(&mut r, &format!("board_t{i}"), &g, label, "°C", t, "主板传感器芯片测得的温度");
+                self.push(&mut r, &format!("board_t{i}"), &g, &crate::i18n::t(label), "°C", t, &tr!("主板传感器芯片测得的温度"));
             }
-            let g = format!("主板 · 电压（{chip}）");
+            let g = tr!("主板 · 电压（{chip}）", chip);
             for (label, v) in self.r0.last_board_volts.clone() {
-                self.push(&mut r, &format!("board_v_{label}"), &g, label, "V", v, "主板传感器芯片测得的电压");
+                self.push(&mut r, &format!("board_v_{label}"), &g, &crate::i18n::t(label), "V", v, &tr!("主板传感器芯片测得的电压"));
             }
         }
         if let Some(d) = &self.r0.dimms {
