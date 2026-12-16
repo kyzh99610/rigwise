@@ -35,6 +35,7 @@ mod memtiming;
 mod superio;
 mod smu;
 mod guide;
+mod catdrv;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
@@ -46,6 +47,7 @@ use progress::Reporter;
 struct AppState {
     apps: Arc<Mutex<apps::AppScan>>,
     drivers: Arc<Mutex<drivers::DriverScan>>,
+    catalog: Arc<Mutex<catdrv::CatalogScan>>,
     registry: Arc<Mutex<Vec<registry::RegIssue>>>,
     busy: Arc<Mutex<Option<String>>>,
 }
@@ -288,17 +290,40 @@ async fn scan_drivers(state: State<'_, AppState>) -> Result<drivers::DriverScan,
     .await
 }
 
+/// Look this PC's devices up in the Microsoft Update Catalog (after `scan_drivers`, whose
+/// Windows Update offers are not listed twice).
+#[tauri::command]
+async fn scan_catalog_drivers(app: AppHandle, state: State<'_, AppState>) -> Result<catdrv::CatalogScan, String> {
+    let wu: Vec<(String, String)> = state.drivers.lock().map_err(|_| tr!("内部错误"))?.wu_drivers.iter().map(|d| (d.id.clone(), d.title.clone())).collect();
+    let cache = state.catalog.clone();
+    blocking(move || {
+        let r = catdrv::scan(&wu, &Reporter::new(&app, "catdrv"));
+        if let Ok(mut c) = cache.lock() {
+            *c = r.clone();
+        }
+        r
+    })
+    .await
+}
+
 #[tauri::command]
 async fn install_drivers(
     app: AppHandle,
     state: State<'_, AppState>,
     ids: Vec<String>,
     nvidia: bool,
+    catalog: Option<Vec<String>>,
     skip_restore_point: bool,
 ) -> Result<InstallOutcome, String> {
     need_admin()?;
     let guard = begin(&state, tr!("安装驱动"))?;
     let scan = state.drivers.lock().map_err(|_| tr!("内部错误"))?.clone();
+    let catalog = catalog.unwrap_or_default();
+    // only packages the last catalog scan found, never what the window sends
+    let cat: Vec<catdrv::CatalogDriver> = {
+        let c = state.catalog.lock().map_err(|_| tr!("内部错误"))?;
+        catalog.iter().filter_map(|g| c.drivers.iter().find(|d| &d.guid == g).cloned()).collect()
+    };
     blocking(move || {
         let _g = guard;
         let _awake = util::KeepAwake::new();
@@ -321,6 +346,10 @@ async fn install_drivers(
         }
         if !ids.is_empty() {
             results.extend(wu::install(&ids, "Driver", &rep));
+        }
+        for d in &cat {
+            util::log(&tr!("从微软驱动目录安装 {model} {version}（{guid}）", model = d.model, version = d.version, guid = d.guid));
+            results.push(catdrv::install(d, &s, &rep));
         }
         InstallOutcome { confirm: None, restore_point: rp_msg, results }
     })
@@ -1023,6 +1052,7 @@ pub fn run() {
             update_apps,
             scan_drivers,
             install_drivers,
+            scan_catalog_drivers,
             scan_junk,
             clean_junk,
             scan_registry,

@@ -408,3 +408,5 @@ details.tip:not([open]) > summary { margin-bottom: 0; }
 :root:lang(ja) { font-family: "Segoe UI", "Yu Gothic UI", "Meiryo UI", "Meiryo", sans-serif; }
 :root:lang(ko) { font-family: "Segoe UI", "Malgun Gothic", sans-serif; }
 :root:lang(en), :root:lang(de), :root:lang(fr), :root:lang(es), :root:lang(pt-BR), :root:lang(ru) { font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+.guide .g-cat { display: flex; align-items: center; gap: 10px; margin: 8px 0 2px; padding: 8px 10px; border-radius: 8px; background: var(--ok-soft); font-size: 13px; }
+.guide .g-cat .grow { flex: 1; min-width: 0; }

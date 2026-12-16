@@ -173,7 +173,7 @@ pub fn category(class: &str, name: &str) -> Option<&'static str> {
     }
 }
 
-fn group_name(key: &str) -> String {
+pub(crate) fn group_name(key: &str) -> String {
     GROUPS.iter().find(|(k, _, _)| *k == key).map(|(_, v, _)| crate::i18n::t(v)).unwrap_or_else(|| tr!("其他设备"))
 }
 

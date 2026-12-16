@@ -677,7 +677,7 @@ fn parse_catalog_search(html: &str) -> Vec<CatalogHit> {
     hits
 }
 
-fn parse_download_urls(html: &str) -> Vec<String> {
+pub(crate) fn parse_download_urls(html: &str) -> Vec<String> {
     let mut v = Vec::new();
     for part in html.split(".url = ").skip(1) {
         let q = part.chars().next().unwrap_or(' ');
@@ -776,7 +776,7 @@ fn revision_of(title: &str) -> String {
 }
 
 /// SHA-1 that Microsoft puts in catalog file names: "...-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu"
-fn sha1_in_name(name: &str) -> Option<String> {
+pub(crate) fn sha1_in_name(name: &str) -> Option<String> {
     let stem = name.rsplit_once('.')?.0;
     let h = stem.rsplit('_').next()?;
     (h.len() == 40 && h.chars().all(|c| c.is_ascii_hexdigit())).then(|| h.to_lowercase())

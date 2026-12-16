@@ -1,0 +1,1272 @@
+//! Driver updates from the Microsoft Update Catalog (catalog.update.microsoft.com), matched to
+//! this PC by exact hardware ID.
+//!
+//! Windows Update only offers what a vendor published for automatic install. The catalog also
+//! holds the drivers published for manual install, for example Qualcomm's own Bluetooth driver
+//! for a card that runs on Windows' generic driver. Every package there was signed by Microsoft
+//! (WHQL), the catalog's detail page lists the hardware IDs each package supports, and the file
+//! comes from Microsoft's servers with its SHA-1 in the file name.
+//!
+//! A package is offered only when Windows itself would pick it for the device (driver ranking:
+//! the more specific hardware-ID match first, then the newer date) and it is newer than the
+//! driver running now, so an install never downgrades anything. Storage controllers, NVIDIA
+//! graphics (see the NVIDIA card) and firmware are left alone. Scanning only reads; installing
+//! needs the user's click, makes a restore point first (lib.rs) and checks afterwards that the
+//! device really runs the new driver, otherwise the package is removed again.
+
+use crate::apps::ItemResult;
+use crate::progress::Reporter;
+use crate::settings::Settings;
+use crate::system::{self, var_list, var_str, wmi, wmi_rows};
+use crate::util::{self, fmt_size, log, sub_dir};
+use crate::verify::{self, ScanState, SigState};
+use crate::{drivers, wufix};
+use serde::Serialize;
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtOrd};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use winreg::enums::HKEY_LOCAL_MACHINE;
+use winreg::RegKey;
+
+const SEARCH: &str = "https://www.catalog.update.microsoft.com/Search.aspx?q=";
+const DETAIL: &str = "https://www.catalog.update.microsoft.com/ScopedViewInline.aspx?updateid=";
+const DOWNLOAD: &str = "https://www.catalog.update.microsoft.com/DownloadDialog.aspx";
+/// Certificate names catalog driver cabinets are signed with (compared exactly).
+const CAB_SIGNERS: &[&str] = &["Microsoft Windows Hardware Compatibility Publisher", "Microsoft Corporation", "Microsoft Windows"];
+/// Parallel requests. The catalog answers too many at once with a "Too many search requests"
+/// page (HTTP 200, `searchThrottled`), retried after a pause.
+const THREADS: usize = 4;
+/// Detail pages checked per device at most, newest first.
+const MAX_DETAILS: usize = 6;
+/// Replacing Windows' own driver only with a vendor driver from this date on: old packages
+/// published "for Windows 10 and later" (USB 3 and SATA drivers from 2015…) are worse than
+/// what Windows has built in today.
+const GENERIC_FLOOR: &str = "2020-01-01";
+
+// ------------------------------------------------------------------ results
+
+#[derive(Serialize, Clone, Debug)]
+pub struct CatDevice {
+    /// device instance ID (upper case, as WMI reports it)
+    pub instance: String,
+    pub name: String,
+    /// the driver running now, for the window
+    pub current: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct CatalogDriver {
+    /// the catalog's update ID (same as Windows Update's)
+    pub guid: String,
+    pub title: String,
+    pub provider: String,
+    pub model: String,
+    pub version: String,
+    pub date: String,
+    pub size: u64,
+    pub size_text: String,
+    pub category: String,
+    /// "missing" (the device has no driver), "generic" (replaces Windows' generic driver), "newer"
+    pub kind: &'static str,
+    pub devices: Vec<CatDevice>,
+    /// the hardware ID (lower case) the package lists for these devices
+    pub hwid: String,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct CatalogScan {
+    pub drivers: Vec<CatalogDriver>,
+    /// devices looked up
+    pub devices: usize,
+    /// lookups the catalog kept refusing (throttled): the result may be incomplete
+    pub failed: usize,
+    pub error: String,
+}
+
+// ------------------------------------------------------------------ this PC
+
+struct Os {
+    build: u32,
+    /// "24H2", lower case
+    display: String,
+    /// as the catalog writes it: "amd64" / "arm64" / "x86"
+    arch: &'static str,
+}
+
+fn os() -> Os {
+    let k = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion").ok();
+    let get = |n: &str| k.as_ref().and_then(|k| k.get_value::<String, _>(n).ok()).unwrap_or_default();
+    let arch = match util::native_arch().to_uppercase().as_str() {
+        "ARM64" => "arm64",
+        "X86" => "x86",
+        _ => "amd64",
+    };
+    Os { build: get("CurrentBuild").parse().unwrap_or(0), display: get("DisplayVersion").to_lowercase(), arch }
+}
+
+#[derive(Clone, Debug, Default)]
+struct Current {
+    version: String,
+    /// YYYY-MM-DD
+    date: String,
+    provider: String,
+    /// lower case
+    matching: String,
+    /// lower case, "oem12.inf" for third-party packages, "bth.inf" for Windows' own
+    inf: String,
+}
+
+impl Current {
+    fn inbox(&self) -> bool {
+        !self.inf.starts_with("oem")
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Dev {
+    instance: String,
+    name: String,
+    class: String,
+    /// lower case: hardware IDs (most specific first), then compatible IDs
+    ids: Vec<String>,
+    /// Device Manager problem code (28 = no driver)
+    problem: u32,
+    cur: Option<Current>,
+}
+
+/// "6-3-2026" (driver key) -> "2026-06-03"
+fn reg_date(s: &str) -> String {
+    let p: Vec<&str> = s.trim().split(['-', '/']).collect();
+    match p.as_slice() {
+        [m, d, y] if y.len() == 4 => match (m.parse::<u32>(), d.parse::<u32>()) {
+            (Ok(m), Ok(d)) => format!("{y}-{m:02}-{d:02}"),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
+/// The driver a device runs now, from its driver key (readable without admin rights).
+fn current_driver(instance: &str) -> Option<Current> {
+    let hk = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let e = hk.open_subkey(format!(r"SYSTEM\CurrentControlSet\Enum\{instance}")).ok()?;
+    let drv: String = e.get_value("Driver").ok()?;
+    let k = hk.open_subkey(format!(r"SYSTEM\CurrentControlSet\Control\Class\{drv}")).ok()?;
+    let get = |n: &str| k.get_value::<String, _>(n).unwrap_or_default();
+    let c = Current {
+        version: get("DriverVersion"),
+        date: reg_date(&get("DriverDate")),
+        provider: get("ProviderName"),
+        matching: get("MatchingDeviceId").to_lowercase(),
+        inf: get("InfPath").to_lowercase(),
+    };
+    (!c.version.is_empty() || !c.inf.is_empty()).then_some(c)
+}
+
+/// Devices worth a lookup: real hardware on PCI / USB / HD Audio / ACPI / I²C HID.
+fn wanted(instance: &str, class: &str, hw: &[String]) -> bool {
+    const BUSES: &[&str] = &["PCI\\", "USB\\", "HDAUDIO\\", "INTELAUDIO\\", "ACPI\\", "HID\\"];
+    let Some(first) = hw.first() else { return false };
+    if !BUSES.iter().any(|b| instance.starts_with(b)) || instance.starts_with("USB\\ROOT_HUB") {
+        return false;
+    }
+    if let Some(id) = first.strip_prefix("acpi\\") {
+        // Windows' own ACPI devices (PNPxxxx, processors, buttons, thermal zones) have no vendor driver
+        if ["pnp", "ven_pnp", "acpi", "ven_acpi", "genuineintel", "authenticamd", "fixedbutton", "thermalzone"].iter().any(|p| id.starts_with(p)) {
+            return false;
+        }
+    }
+    // HID: only parts with their own vendor ID (I²C touchpads, touchscreens); USB HID interfaces
+    // are looked up through their USB parent
+    if instance.starts_with("HID\\") && !first.starts_with("hid\\ven_") {
+        return false;
+    }
+    let c = class.to_lowercase();
+    // storage controllers: a wrong driver can keep Windows from starting, never touched here
+    if matches!(c.as_str(), "hdc" | "scsiadapter" | "processor" | "computer" | "volume" | "diskdrive" | "firmware" | "softwarecomponent" | "softwaredevice") {
+        return false;
+    }
+    // NVIDIA graphics: the official driver from nvidia.com, see the NVIDIA card
+    !(c == "display" && first.starts_with("pci\\ven_10de"))
+}
+
+/// Windows' own driver is the right one for hubs, USB host controllers, PCI bridges and USB
+/// composite parents (their interfaces are looked up one by one).
+fn worth_checking(cur: Option<&Current>) -> bool {
+    let Some(c) = cur else { return true };
+    if !c.inbox() {
+        return true;
+    }
+    let m = c.matching.as_str();
+    !(m == "usb\\composite" || m.starts_with("usb\\class_09") || m.starts_with("pci\\cc_0c03") || m.starts_with("pci\\cc_06"))
+}
+
+fn devices() -> Vec<Dev> {
+    let Ok(w) = wmi() else { return vec![] };
+    let mut out = Vec::new();
+    for r in wmi_rows(&w, "SELECT DeviceID, Name, PNPClass, HardwareID, CompatibleID, ConfigManagerErrorCode FROM Win32_PnPEntity") {
+        let instance = var_str(r.get("DeviceID")).to_uppercase();
+        let hw: Vec<String> = var_list(r.get("HardwareID")).iter().map(|s| s.to_lowercase()).collect();
+        let class = var_str(r.get("PNPClass"));
+        if !wanted(&instance, &class, &hw) {
+            continue;
+        }
+        let cur = current_driver(&instance);
+        if !worth_checking(cur.as_ref()) {
+            continue;
+        }
+        let mut ids = hw;
+        ids.extend(var_list(r.get("CompatibleID")).iter().map(|s| s.to_lowercase()));
+        let name = var_str(r.get("Name"));
+        out.push(Dev {
+            name: if name.is_empty() { instance.clone() } else { name },
+            instance,
+            class,
+            ids,
+            problem: var_str(r.get("ConfigManagerErrorCode")).parse().unwrap_or(0),
+            cur,
+        });
+    }
+    out
+}
+
+// ------------------------------------------------------------------ what to search for
+
+fn strip_rev(id: &str) -> String {
+    id.split('&').filter(|p| !p.starts_with("rev_")).collect::<Vec<_>>().join("&")
+}
+
+/// The device's base ID: "pci\ven_10ec&dev_8125", "usb\vid_0489&pid_e10a",
+/// "hdaudio\func_01&ven_10ec&dev_1220", "acpi\amdi0101".
+fn base_id(id: &str) -> String {
+    let Some((bus, rest)) = id.split_once('\\') else { return id.to_string() };
+    let keep: &[&str] = match bus {
+        "pci" => &["ven_", "dev_"],
+        "usb" => &["vid_", "pid_"],
+        "hdaudio" | "intelaudio" => &["func_", "ven_", "dev_"],
+        "hid" => &["ven_", "dev_"],
+        _ => return id.to_string(),
+    };
+    let parts: Vec<&str> = rest.split('&').filter(|p| keep.iter().any(|k| p.starts_with(k))).collect();
+    format!("{bus}\\{}", parts.join("&"))
+}
+
+/// Catalog searches for a device. The search finds every package that lists the words of the
+/// query, newest first, 25 per page: the board-specific ID (with SUBSYS) finds the board maker's
+/// packages, the base ID the chip maker's newest ones.
+fn queries(d: &Dev) -> Vec<String> {
+    let Some(first) = d.ids.first() else { return vec![] };
+    let base = base_id(first);
+    let mut q = Vec::new();
+    if first.starts_with("pci\\") || first.starts_with("hdaudio\\") || first.starts_with("intelaudio\\") {
+        let s = strip_rev(first);
+        if s != base && s.contains("subsys_") {
+            q.push(s.to_uppercase());
+        }
+    }
+    q.push(base.to_uppercase());
+    q
+}
+
+// ------------------------------------------------------------------ catalog pages
+
+fn text(html: &str) -> String {
+    let mut out = String::new();
+    let mut tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => tag = true,
+            '>' if tag => {
+                tag = false;
+                out.push(' ');
+            }
+            _ if !tag => out.push(c),
+            _ => {}
+        }
+    }
+    let s = out.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ");
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// "1/20/2026" -> "2026-01-20"
+fn us_date(s: &str) -> String {
+    reg_date(s)
+}
+
+fn version_in(title: &str) -> String {
+    title
+        .split(|c: char| c.is_whitespace() || c == '(' || c == ')')
+        .rev()
+        .find(|t| t.matches('.').count() >= 2 && t.chars().all(|c| c.is_ascii_digit() || c == '.'))
+        .unwrap_or("")
+        .to_string()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Row {
+    guid: String,
+    title: String,
+    products: String,
+    class: String,
+    date: String,
+    version: String,
+    size: u64,
+}
+
+fn parse_rows(html: &str) -> Vec<Row> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(p) = rest.find("<tr id=\"") {
+        let after = &rest[p + 8..];
+        let end = after.find("</tr>").unwrap_or(after.len());
+        let tr = &after[..end];
+        rest = &after[end..];
+        let Some(q) = tr.find('"') else { continue };
+        let Some((guid, r)) = tr[..q].split_once("_R") else { continue };
+        if guid.len() != 36 || !guid.chars().all(|c| c.is_ascii_hexdigit() || c == '-') || !r.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let cells: Vec<String> = tr
+            .split("<td")
+            .skip(1)
+            .map(|c| text(c.split_once('>').map(|x| x.1).unwrap_or("").split("</td>").next().unwrap_or("")))
+            .collect();
+        if cells.len() < 7 {
+            continue;
+        }
+        let version = if cells[5].chars().next().is_some_and(|c| c.is_ascii_digit()) { cells[5].clone() } else { version_in(&cells[1]) };
+        out.push(Row {
+            guid: guid.to_lowercase(),
+            title: cells[1].clone(),
+            products: cells[2].clone(),
+            class: cells[3].clone(),
+            date: us_date(&cells[4]),
+            version,
+            size: cells[6].split_whitespace().last().and_then(|x| x.parse().ok()).unwrap_or(0),
+        });
+    }
+    out
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Detail {
+    arch: String,
+    provider: String,
+    model: String,
+    version: String,
+    date: String,
+    /// lower case
+    hwids: Vec<String>,
+}
+
+/// Text of the element with this id, up to its closing `end` tag.
+fn element(html: &str, id: &str, end: &str) -> String {
+    let Some(p) = html.find(&format!("id=\"{id}\"")) else { return String::new() };
+    let after = &html[p..];
+    let Some(gt) = after.find('>') else { return String::new() };
+    let body = &after[gt + 1..];
+    text(&body[..body.find(end).unwrap_or(body.len())])
+}
+
+fn parse_detail(html: &str) -> Detail {
+    // "<div id="archDiv"><span …>Architecture:</span> AMD64 </div>": drop the label
+    let arch = {
+        let Some(p) = html.find("id=\"archDiv\"") else { return Detail::default() };
+        let body = &html[p..];
+        let body = &body[..body.find("</div>").unwrap_or(body.len())];
+        text(body.split_once("</span>").map(|x| x.1).unwrap_or(""))
+    };
+    let mut hwids = Vec::new();
+    if let Some(p) = html.find("id=\"driverhwIDs\"") {
+        let body = &html[p..];
+        let body = &body[..body.find("labelSupportedUpdateIDs").unwrap_or(body.len())];
+        for part in body.split("<div").skip(1) {
+            let t = text(part.split_once('>').map(|x| x.1).unwrap_or("").split("</div>").next().unwrap_or("")).to_lowercase();
+            if t.contains('\\') && !t.contains(' ') && !hwids.contains(&t) {
+                hwids.push(t);
+            }
+        }
+    }
+    Detail {
+        arch,
+        provider: element(html, "ScopedViewHandler_driverProvider", "</span>"),
+        model: element(html, "ScopedViewHandler_driverModel", "</span>"),
+        version: element(html, "ScopedViewHandler_version", "</span>"),
+        date: us_date(&element(html, "ScopedViewHandler_versionDate", "</span>")),
+        hwids,
+    }
+}
+
+const WIN11: &[(&str, u32)] = &[("21h2", 22000), ("22h2", 22621), ("23h2", 22631), ("24h2", 26100), ("25h2", 26200), ("26h1", 28000)];
+const WIN10: &[(&str, u32)] = &[
+    ("1507", 10240),
+    ("1511", 10586),
+    ("1607", 14393),
+    ("1703", 15063),
+    ("1709", 16299),
+    ("1803", 17134),
+    ("1809", 17763),
+    ("1903", 18362),
+    ("1909", 18363),
+    ("2004", 19041),
+    ("20h2", 19042),
+    ("21h1", 19043),
+    ("21h2", 19044),
+    ("22h2", 19045),
+];
+const WIN10_NAMED: &[(&str, u32)] = &[
+    ("windows 10", 10240),
+    ("windows 10 anniversary update", 14393),
+    ("windows 10 creators update", 15063),
+    ("windows 10 fall creators update", 16299),
+    ("windows 10 april 2018 update", 17134),
+    ("windows 10 october 2018 update", 17763),
+    ("windows 10 may 2019 update", 18362),
+    ("windows 10, vibranium", 19041),
+];
+
+/// First build a catalog product ("windows 11 client, version 24h2", the text before
+/// " and later") applies to. None = server, S mode, or a name we don't know.
+fn min_build(seg: &str, os: &Os) -> Option<u32> {
+    if seg.contains("server") || seg.contains(" s,") || seg.contains("10 s") || seg.contains("client s") {
+        return None;
+    }
+    if let Some(v) = seg.strip_prefix("windows 11 client, version ").or_else(|| seg.strip_prefix("windows - client, version ")) {
+        let v = v.trim();
+        return WIN11.iter().find(|(n, _)| *n == v).map(|x| x.1).or_else(|| (v == os.display && os.build >= 22000).then_some(os.build));
+    }
+    if let Some(v) = seg.strip_prefix("windows 10, version ") {
+        return WIN10.iter().find(|(n, _)| *n == v.trim()).map(|x| x.1);
+    }
+    WIN10_NAMED.iter().find(|(n, _)| seg == *n).map(|x| x.1)
+}
+
+/// Does one of the products in the catalog's "Products" column cover this Windows?
+fn product_fits(products: &str, os: &Os) -> bool {
+    let t = products.to_lowercase();
+    t.match_indices("windows").any(|(i, _)| {
+        let seg = &t[i..];
+        match seg.find(" and later") {
+            Some(e) if e < 90 => min_build(&seg[..e], os).is_some_and(|b| b <= os.build),
+            _ => false,
+        }
+    })
+}
+
+fn ver_cmp(a: &str, b: &str) -> Ordering {
+    let p = |s: &str| s.split('.').map(|x| x.trim().parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    let (x, y) = (p(a), p(b));
+    for i in 0..x.len().max(y.len()) {
+        let o = x.get(i).unwrap_or(&0).cmp(y.get(i).unwrap_or(&0));
+        if o != Ordering::Equal {
+            return o;
+        }
+    }
+    Ordering::Equal
+}
+
+#[derive(Debug, PartialEq)]
+enum Verdict {
+    Offer(&'static str),
+    /// Windows keeps the current driver (it matches a more specific ID): try older packages
+    WorseRank,
+    /// not newer than what runs now: older packages won't be either
+    NotNewer,
+}
+
+/// Would Windows pick this package (`rank` = position of its best hardware-ID match in the
+/// device's ID list), and is it an improvement?
+fn verdict(d: &Dev, rank: usize, version: &str, date: &str) -> Verdict {
+    let Some(c) = d.cur.as_ref().filter(|_| d.problem != 28) else { return Verdict::Offer("missing") };
+    let cur_rank = d.ids.iter().position(|i| *i == c.matching).unwrap_or(usize::MAX);
+    if rank > cur_rank {
+        return Verdict::WorseRank;
+    }
+    if c.inbox() {
+        let better = rank < cur_rank || c.date.is_empty() || date > c.date.as_str();
+        return if better && date >= GENERIC_FLOOR { Verdict::Offer("generic") } else { Verdict::NotNewer };
+    }
+    let newer = ver_cmp(version, &c.version) == Ordering::Greater && (c.date.is_empty() || date >= c.date.as_str());
+    if newer { Verdict::Offer("newer") } else { Verdict::NotNewer }
+}
+
+struct Pick {
+    row: Row,
+    det: Detail,
+    kind: &'static str,
+    hwid: String,
+}
+
+fn choose(d: &Dev, rows: &[Row], detail: &dyn Fn(&str) -> Option<Detail>, os: &Os) -> Option<Pick> {
+    let mut cands: Vec<&Row> = Vec::new();
+    for r in rows {
+        let class = r.class.to_lowercase();
+        if !class.starts_with("drivers") || class.contains("firmware") || r.title.to_lowercase().contains("firmware") || !product_fits(&r.products, os) {
+            continue;
+        }
+        if !cands.iter().any(|x| x.guid == r.guid) {
+            cands.push(r);
+        }
+    }
+    cands.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| ver_cmp(&b.version, &a.version)));
+    let mut seen = HashSet::new();
+    let mut fetched = 0;
+    for r in cands {
+        // the same package is listed once per Windows version it targets
+        if !seen.insert((r.title.clone(), r.size)) {
+            continue;
+        }
+        if let Some(c) = &d.cur {
+            if !c.inbox() && d.problem != 28 && !c.date.is_empty() && r.date < c.date {
+                break;
+            }
+        }
+        if fetched == MAX_DETAILS {
+            break;
+        }
+        fetched += 1;
+        let Some(det) = detail(&r.guid) else { continue };
+        if !det.arch.to_lowercase().contains(os.arch) {
+            continue;
+        }
+        let Some(rank) = d.ids.iter().position(|id| det.hwids.contains(id)) else { continue };
+        let version = if det.version.chars().next().is_some_and(|c| c.is_ascii_digit()) { det.version.clone() } else { r.version.clone() };
+        let date = if det.date.is_empty() { r.date.clone() } else { det.date.clone() };
+        match verdict(d, rank, &version, &date) {
+            Verdict::Offer(kind) => {
+                let hwid = d.ids[rank].clone();
+                let det = Detail { version, date, ..det };
+                return Some(Pick { row: r.clone(), det, kind, hwid });
+            }
+            Verdict::WorseRank => continue,
+            Verdict::NotNewer => break,
+        }
+    }
+    None
+}
+
+fn get_once(client: &reqwest::blocking::Client, url: &str) -> Result<String, String> {
+    let r = client.get(url).timeout(Duration::from_secs(45)).send().map_err(|e| e.to_string())?;
+    if !r.status().is_success() {
+        return Err(format!("HTTP {}", r.status()));
+    }
+    r.text().map_err(|e| e.to_string())
+}
+
+const THROTTLED: &str = "Too many search requests";
+
+/// GET with a short retry. The catalog answers bursts with a normal-looking "Too many search
+/// requests" page (`complete` says whether a page is a real answer) and keeps doing so for a few
+/// minutes: then `stop` is set and the remaining lookups are skipped (the next scan fetches only
+/// what is missing, the rest comes from the cache).
+fn get(client: &reqwest::blocking::Client, url: &str, complete: fn(&str) -> bool, stop: &AtomicBool) -> Result<String, String> {
+    let mut last = String::new();
+    for wait in [0u64, 3] {
+        if stop.load(AtOrd::SeqCst) {
+            return Err(THROTTLED.into());
+        }
+        std::thread::sleep(Duration::from_secs(wait));
+        match get_once(client, url) {
+            Ok(h) if complete(&h) => return Ok(h),
+            Ok(_) => last = THROTTLED.into(),
+            Err(e) => last = e,
+        }
+    }
+    if last == THROTTLED {
+        stop.store(true, AtOrd::SeqCst);
+    }
+    Err(last)
+}
+
+fn search_complete(h: &str) -> bool {
+    !h.contains("searchThrottled") && h.contains("ctl00_catalogBody_searchString")
+}
+
+fn detail_complete(h: &str) -> bool {
+    h.contains("id=\"archDiv\"")
+}
+
+/// Run `f(0..n)` on a few threads.
+fn parallel(n: usize, f: impl Fn(usize) + Sync) {
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..THREADS.min(n.max(1)) {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, AtOrd::SeqCst);
+                if i >= n {
+                    break;
+                }
+                f(i);
+            });
+        }
+    });
+}
+
+/// Catalog answers kept while the app runs: the rescan after every install then asks the catalog
+/// only for what it doesn't have yet, which keeps us under the catalog's request limit. Memory
+/// only, so no other program can plant answers.
+#[derive(Default)]
+struct Cache {
+    searches: HashMap<String, (Instant, Vec<Row>)>,
+    /// a package's detail page never changes
+    details: HashMap<String, Detail>,
+}
+
+const SEARCH_TTL: Duration = Duration::from_secs(6 * 3600);
+
+fn cache() -> &'static Mutex<Cache> {
+    static C: OnceLock<Mutex<Cache>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(Cache::default()))
+}
+
+fn current_text(c: Option<&Current>) -> String {
+    match c {
+        None => tr!("没有驱动"),
+        Some(c) if c.inbox() => tr!("Windows 通用驱动 · {v}", v = c.version),
+        Some(c) if c.date.is_empty() => tr!("{provider} · {v}", provider = c.provider, v = c.version),
+        Some(c) => tr!("{provider} · {v}（{date}）", provider = c.provider, v = c.version, date = c.date),
+    }
+}
+
+/// Look up every device in the catalog. `wu` = Windows Update's driver offers (update ID, title),
+/// which are not listed twice.
+pub fn scan(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
+    let mut out = CatalogScan::default();
+    let os = os();
+    let devs = devices();
+    out.devices = devs.len();
+    let client = match drivers::http() {
+        Ok(c) => c,
+        Err(e) => {
+            out.error = e;
+            return out;
+        }
+    };
+    let mut qs: Vec<String> = Vec::new();
+    for d in &devs {
+        for q in queries(d) {
+            if !qs.contains(&q) {
+                qs.push(q);
+            }
+        }
+    }
+    let total = qs.len() + devs.len();
+    let done = AtomicUsize::new(0);
+    let tick = || {
+        let k = done.fetch_add(1, AtOrd::SeqCst) + 1;
+        rep.progress("catalog", "search", &tr!("正在微软官方驱动目录里按硬件 ID 查找（{k}/{total}）…", k, total), Some(k as f64 * 100.0 / total.max(1) as f64));
+    };
+    let found: Mutex<HashMap<String, Vec<Row>>> = Mutex::new(HashMap::new());
+    let stop = AtomicBool::new(false);
+    let errors: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    parallel(qs.len(), |i| {
+        let q = &qs[i];
+        let cached = cache().lock().unwrap().searches.get(q).filter(|(t, _)| t.elapsed() < SEARCH_TTL).map(|(_, r)| r.clone());
+        if let Some(rows) = cached {
+            found.lock().unwrap().insert(q.clone(), rows);
+        } else {
+            match get(&client, &format!("{SEARCH}{}", drivers::url_encode(q)), search_complete, &stop) {
+                Ok(html) => {
+                    let rows = parse_rows(&html);
+                    cache().lock().unwrap().searches.insert(q.clone(), (Instant::now(), rows.clone()));
+                    found.lock().unwrap().insert(q.clone(), rows);
+                }
+                Err(e) => errors.lock().unwrap().push(e),
+            }
+        }
+        tick();
+    });
+    let errors = errors.into_inner().unwrap_or_default();
+    let found = found.into_inner().unwrap_or_default();
+    out.failed = errors.len();
+    if !qs.is_empty() && found.is_empty() {
+        // throttled: `failed` makes the window say "try again in a few minutes"
+        if !stop.load(AtOrd::SeqCst) {
+            out.error = tr!("连不上微软更新目录：{e}", e = errors.first().cloned().unwrap_or_default());
+        }
+        return out;
+    }
+    let details: Mutex<HashMap<String, Option<Detail>>> = Mutex::new(HashMap::new());
+    let failed_details = AtomicUsize::new(0);
+    let detail = |guid: &str| -> Option<Detail> {
+        if let Some(d) = details.lock().unwrap().get(guid) {
+            return d.clone();
+        }
+        if let Some(d) = cache().lock().unwrap().details.get(guid) {
+            return Some(d.clone());
+        }
+        let page = get(&client, &format!("{DETAIL}{guid}"), detail_complete, &stop);
+        if page.is_err() {
+            failed_details.fetch_add(1, AtOrd::SeqCst);
+        }
+        let d = page.ok().map(|h| parse_detail(&h)).filter(|d| !d.hwids.is_empty());
+        if let Some(x) = &d {
+            cache().lock().unwrap().details.insert(guid.to_string(), x.clone());
+        }
+        details.lock().unwrap().insert(guid.to_string(), d.clone());
+        d
+    };
+    let picks: Mutex<Vec<(usize, Pick)>> = Mutex::new(Vec::new());
+    parallel(devs.len(), |i| {
+        let d = &devs[i];
+        let rows: Vec<Row> = queries(d).iter().flat_map(|q| found.get(q).cloned().unwrap_or_default()).collect();
+        if let Some(p) = choose(d, &rows, &detail, &os) {
+            picks.lock().unwrap().push((i, p));
+        }
+        tick();
+    });
+    out.failed += failed_details.load(AtOrd::SeqCst);
+    let mut picks = picks.into_inner().unwrap_or_default();
+    picks.sort_by_key(|(i, _)| *i);
+    for (i, p) in picks {
+        let d = &devs[i];
+        // already in Windows Update's list (same update, or the same version under another ID)
+        let first_word = p.det.provider.split_whitespace().next().unwrap_or("").to_lowercase();
+        if wu.iter().any(|(id, title)| id.eq_ignore_ascii_case(&p.row.guid) || (title.contains(&p.det.version) && title.to_lowercase().contains(&first_word))) {
+            continue;
+        }
+        let dev = CatDevice { instance: d.instance.clone(), name: d.name.clone(), current: current_text(d.cur.as_ref().filter(|_| d.problem != 28)) };
+        if let Some(x) = out.drivers.iter_mut().find(|x| x.guid == p.row.guid) {
+            if !x.devices.iter().any(|y| y.name == dev.name) {
+                x.devices.push(dev);
+            }
+            if p.kind == "missing" || (p.kind == "generic" && x.kind == "newer") {
+                x.kind = p.kind;
+            }
+            continue;
+        }
+        let category = drivers::category(&d.class, &d.name).map(drivers::group_name).unwrap_or_else(|| tr!("其他设备"));
+        out.drivers.push(CatalogDriver {
+            guid: p.row.guid.clone(),
+            title: p.row.title.clone(),
+            provider: p.det.provider.clone(),
+            // "AMD PCI,AMD SMBUS,AMD PSP" -> "AMD PCI, AMD SMBUS, AMD PSP"
+            model: if p.det.model.is_empty() { p.row.title.clone() } else { p.det.model.split(',').map(str::trim).collect::<Vec<_>>().join(", ") },
+            version: p.det.version.clone(),
+            date: p.det.date.clone(),
+            size: p.row.size,
+            size_text: fmt_size(p.row.size),
+            category,
+            kind: p.kind,
+            devices: vec![dev],
+            hwid: p.hwid.clone(),
+        });
+    }
+    let rank = |k: &str| match k {
+        "missing" => 0,
+        "generic" => 1,
+        _ => 2,
+    };
+    out.drivers.sort_by_key(|x| rank(x.kind));
+    log(&tr!("微软驱动目录：查了 {n} 个设备（{q} 次搜索），找到 {found} 个可安装的驱动", n = devs.len(), q = qs.len(), found = out.drivers.len()));
+    if out.failed > 0 {
+        log(&format!("  {} catalog lookups failed after retries (throttled?): {:?}", out.failed, errors.first()));
+    }
+    for x in &out.drivers {
+        log(&format!("  {} {} {} {} [{}] {} -> {}", x.kind, x.provider, x.model, x.version, x.date, x.guid, x.devices.iter().map(|d| format!("{} ({})", d.name, d.current)).collect::<Vec<_>>().join("; ")));
+    }
+    out
+}
+
+// ------------------------------------------------------------------ install
+
+fn oem_infs() -> HashSet<String> {
+    fs::read_dir(PathBuf::from(util::windir()).join("INF"))
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().to_lowercase())
+                .filter(|n| n.starts_with("oem") && n.ends_with(".inf"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn inf_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            inf_files(&p, out);
+        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("inf")) {
+            out.push(p);
+        }
+    }
+}
+
+/// INF text, UTF-16 or 8-bit.
+fn read_inf(p: &Path) -> String {
+    let b = fs::read(p).unwrap_or_default();
+    if b.len() >= 2 && b[0] == 0xFF && b[1] == 0xFE {
+        let w: Vec<u16> = b[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        String::from_utf16_lossy(&w)
+    } else {
+        String::from_utf8_lossy(&b).into_owned()
+    }
+}
+
+/// "DriverVer = 01/21/2026,3.1.0.1647" -> "3.1.0.1647"
+fn inf_version(inf: &str) -> String {
+    inf.lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            k.trim().eq_ignore_ascii_case("driverver").then(|| v.split(';').next().unwrap_or("").split(',').nth(1).unwrap_or("").trim().to_string())
+        })
+        .unwrap_or_default()
+}
+
+/// Download the package, check hash, Microsoft signature, Defender, and that its INF lists the
+/// device's hardware ID and the catalog's version. Some((folder, unpacked files)); None = refused
+/// or failed, with the reason in `r`. Changes nothing on the system.
+fn prepare(d: &CatalogDriver, s: &Settings, rep: &Reporter, r: &mut ItemResult) -> Option<(PathBuf, PathBuf)> {
+    let item = d.guid.clone();
+    let fail = |r: &mut ItemResult, msg: String| {
+        rep.send(&r.id, "error", &msg);
+        r.message = msg;
+    };
+    if d.guid.len() != 36 || !d.guid.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        fail(r, tr!("内部错误"));
+        return None;
+    }
+    rep.send(&item, "search", &tr!("正在向微软更新目录要下载地址…"));
+    let client = match drivers::http() {
+        Ok(c) => c,
+        Err(e) => {
+            fail(r, e);
+            return None;
+        }
+    };
+    let body = format!(
+        "updateIDs={}",
+        drivers::url_encode(&format!("[{{\"size\":0,\"languages\":\"\",\"uidInfo\":\"{0}\",\"updateID\":\"{0}\"}}]", d.guid))
+    );
+    let dl = match client
+        .post(DOWNLOAD)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(body)
+        .timeout(Duration::from_secs(60))
+        .send()
+        .and_then(|x| x.text())
+    {
+        Ok(h) => h,
+        Err(e) => {
+            fail(r, tr!("拿不到下载地址：{e}", e));
+            return None;
+        }
+    };
+    let urls: Vec<String> = wufix::parse_download_urls(&dl).into_iter().filter(|u| wufix::is_microsoft_url(u) && u.to_lowercase().ends_with(".cab")).collect();
+    if urls.is_empty() {
+        fail(r, tr!("微软更新目录没有给出下载地址"));
+        return None;
+    }
+    r.checks.push(tr!("✔ 来自微软官方驱动目录：{title}", title = d.title));
+    let dir = sub_dir("downloads").join(format!("catalog_drv_{}", &d.guid[..8]));
+    let _ = fs::remove_dir_all(&dir);
+    if let Err(e) = fs::create_dir_all(&dir) {
+        fail(r, tr!("无法写入文件：{e}", e));
+        return None;
+    }
+    let cleanup = |dir: &Path| {
+        if s.delete_installers {
+            let _ = fs::remove_dir_all(dir);
+        }
+    };
+    let files = dir.join("files");
+    for (i, u) in urls.iter().enumerate() {
+        let name = util::safe_name(u.rsplit('/').next().unwrap_or("driver.cab"));
+        let cab = dir.join(&name);
+        rep.send(&item, "download", &tr!("正在从微软服务器下载 {name}…", name));
+        if let Err(e) = drivers::download_checked(u, &cab, &item, rep, wufix::is_microsoft_url) {
+            fail(r, e);
+            cleanup(&dir);
+            return None;
+        }
+        rep.send(&item, "verify", &tr!("正在检查 {name} 的哈希和微软签名…", name));
+        match wufix::sha1_in_name(&name) {
+            Some(e) => match verify::sha1_file(&cab) {
+                Ok(h) if h == e => r.checks.push(tr!("✔ {name}：哈希和微软目录一致", name)),
+                _ => {
+                    fail(r, tr!("{name} 的哈希和微软目录不一致，已拒绝安装", name));
+                    cleanup(&dir);
+                    return None;
+                }
+            },
+            None => {
+                fail(r, tr!("{name} 的哈希和微软目录不一致，已拒绝安装", name));
+                cleanup(&dir);
+                return None;
+            }
+        }
+        let sig = verify::authenticode(&cab);
+        if sig.state != SigState::Valid || !CAB_SIGNERS.contains(&sig.signer.as_str()) {
+            fail(r, tr!("{name} 的签名检查没通过（{signer} {detail}），已拒绝安装", name, signer = sig.signer, detail = sig.detail));
+            cleanup(&dir);
+            return None;
+        }
+        r.checks.push(tr!("✔ 数字签名有效：{signer}", signer = sig.signer));
+        if s.defender_scan {
+            rep.send(&item, "verify", &tr!("正在用 Microsoft Defender 扫描 {name}（大文件要一两分钟）…", name));
+            let sc = verify::defender_scan(&cab);
+            if sc.state == ScanState::Threat {
+                fail(r, tr!("{detail}，已拒绝安装", detail = sc.detail));
+                cleanup(&dir);
+                return None;
+            }
+            if sc.state == ScanState::Clean {
+                r.checks.push(format!("✔ {}", sc.detail));
+            }
+        }
+        rep.send(&item, "verify", &tr!("正在解压驱动包…"));
+        let out = files.join(i.to_string());
+        let _ = fs::create_dir_all(&out);
+        let exp = format!("{}\\System32\\expand.exe", util::windir());
+        match util::run(&exp, &[&cab.to_string_lossy(), "-F:*", &out.to_string_lossy()], Duration::from_secs(600)) {
+            Ok(o) if o.ok() => {}
+            Ok(o) => {
+                fail(r, tr!("解压驱动包失败：{e}", e = o.stdout.trim()));
+                cleanup(&dir);
+                return None;
+            }
+            Err(e) => {
+                fail(r, tr!("解压驱动包失败：{e}", e));
+                cleanup(&dir);
+                return None;
+            }
+        }
+    }
+    // the package must really be for this device and this version
+    let mut infs = Vec::new();
+    inf_files(&files, &mut infs);
+    let fits = infs.iter().map(|p| read_inf(p)).find(|t| t.to_lowercase().contains(&d.hwid));
+    match fits {
+        Some(t) => {
+            let v = inf_version(&t);
+            if !v.is_empty() && ver_cmp(&v, &d.version) != Ordering::Equal {
+                fail(r, tr!("驱动包里的版本（{found}）和目录写的（{expected}）不一样，已拒绝安装", found = v, expected = d.version));
+                cleanup(&dir);
+                return None;
+            }
+            r.checks.push(tr!("✔ 驱动包支持这台电脑的硬件 ID {hwid}", hwid = d.hwid.to_uppercase()));
+        }
+        None => {
+            fail(r, tr!("驱动包里没有这台电脑的硬件 ID {hwid}，已拒绝安装", hwid = d.hwid.to_uppercase()));
+            cleanup(&dir);
+            return None;
+        }
+    }
+    Some((dir, files))
+}
+
+/// Download, check and install one catalog driver.
+pub fn install(d: &CatalogDriver, s: &Settings, rep: &Reporter) -> ItemResult {
+    let item = d.guid.clone();
+    let mut r = ItemResult {
+        id: item.clone(),
+        name: tr!("{model} 驱动 {version}", model = d.model, version = d.version),
+        ok: false,
+        verified: false,
+        reboot: false,
+        message: String::new(),
+        checks: vec![],
+        action: None,
+    };
+    let Some((dir, files)) = prepare(d, s, rep, &mut r) else { return r };
+    let fail = |r: &mut ItemResult, msg: String| {
+        rep.send(&r.id, "error", &msg);
+        r.message = msg;
+    };
+    let cleanup = |dir: &Path| {
+        if s.delete_installers {
+            let _ = fs::remove_dir_all(dir);
+        }
+    };
+    let before = oem_infs();
+    rep.send(&item, "install", &tr!("正在安装驱动（设备会重新启动，网络或声音可能断开几秒）…"));
+    let pattern = format!("{}\\*.inf", files.display());
+    let o = match util::run("pnputil.exe", &["/add-driver", &pattern, "/subdirs", "/install"], Duration::from_secs(900)) {
+        Ok(o) => o,
+        Err(e) => {
+            fail(&mut r, e);
+            cleanup(&dir);
+            return r;
+        }
+    };
+    let code = o.code_u32().unwrap_or(1);
+    let added: Vec<String> = oem_infs().difference(&before).cloned().collect();
+    // which devices run the new driver now?
+    let switched: Vec<&CatDevice> = d
+        .devices
+        .iter()
+        .filter(|x| current_driver(&x.instance).is_some_and(|c| ver_cmp(&c.version, &d.version) == Ordering::Equal))
+        .collect();
+    util::log(&format!("pnputil /add-driver {} -> {code}; added {:?}; switched {}/{}", d.guid, added, switched.len(), d.devices.len()));
+    if !switched.is_empty() {
+        r.ok = true;
+        r.verified = true;
+        r.reboot = code == 3010;
+        for x in &switched {
+            r.checks.push(tr!("✔ {device} 现在用的是 {provider} {version}", device = x.name, provider = d.provider, version = d.version));
+        }
+        r.message = if r.reboot { tr!("已装好，重启电脑后完全生效") } else { tr!("已装好，设备已经在用新驱动") };
+        if r.reboot {
+            system::mark_reboot_needed(&r.name);
+        }
+        rep.send(&item, "done", &r.message);
+    } else if code == 3010 {
+        r.ok = true;
+        r.reboot = true;
+        r.message = tr!("已装好，重启电脑后生效");
+        system::mark_reboot_needed(&r.name);
+        rep.send(&item, "done", &r.message);
+    } else {
+        // nothing changed: take the package out of the driver store again
+        for inf in &added {
+            let _ = util::run("pnputil.exe", &["/delete-driver", inf], Duration::from_secs(120));
+        }
+        let msg = if code == 0 || code == 259 {
+            tr!("Windows 没有换用这个驱动（它认为现在的驱动更合适），刚加入的驱动包已删掉，电脑没有任何改动")
+        } else {
+            tr!("安装失败（pnputil 代码 {code}），刚加入的驱动包已删掉", code)
+        };
+        fail(&mut r, msg);
+    }
+    if r.ok && s.delete_installers {
+        r.checks.push(tr!("✔ 下载的安装包已删除"));
+    }
+    cleanup(&dir);
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROW: &str = r#"<tr id="303ce393-7464-45d9-b1e5-b2f5441aa666_R1" style="border-width:0px;">
+		<td class="resultsbottomBorder resultspadding resultsIconWidth " id="303ce393-7464-45d9-b1e5-b2f5441aa666_C0_R1">
+                    </td><td class="resultsbottomBorder resultspadding" id="303ce393-7464-45d9-b1e5-b2f5441aa666_C1_R1">
+                        <a id='303ce393-7464-45d9-b1e5-b2f5441aa666_link' href= "javascript:void(0);" onclick='goToDetails("303ce393-7464-45d9-b1e5-b2f5441aa666");' class="contentTextItemSpacerNoBreakLink">
+                            Qualcomm Atheros Communications Bluetooth Driver Update (3.1.0.1647)
+                        </a>
+                    </td><td class="resultsbottomBorder resultspadding" id="303ce393-7464-45d9-b1e5-b2f5441aa666_C2_R1">
+                        Windows 11 Client,  version 25H2 and later,  Servicing Drivers, Windows 11 Client,  version 25H2 and later,  Upgrade &amp; Servicing Drivers
+                    </td><td class="resultsbottomBorder resultspadding" id="303ce393-7464-45d9-b1e5-b2f5441aa666_C3_R1">
+                        Drivers (Other Hardware)
+                    </td><td class="resultsbottomBorder resultspadding " id="303ce393-7464-45d9-b1e5-b2f5441aa666_C4_R1">
+                        1/20/2026
+                    </td><td class="resultsbottomBorder resultspadding" id="303ce393-7464-45d9-b1e5-b2f5441aa666_C5_R1">
+                        n/a
+                    </td><td class="resultsbottomBorder resultspadding resultsSizeWidth" id="303ce393-7464-45d9-b1e5-b2f5441aa666_C6_R1">
+                       <span id="303ce393-7464-45d9-b1e5-b2f5441aa666_size">267 KB</span>
+                       <span class="noDisplay" id="303ce393-7464-45d9-b1e5-b2f5441aa666_originalSize">274054</span>
+                    </td><td class="resultsbottomBorder resultsButtonWidth" id="303ce393-7464-45d9-b1e5-b2f5441aa666_C7_R1">
+                            <input id="303ce393-7464-45d9-b1e5-b2f5441aa666" class="flatBlueButtonDownload focus-only" type="button" value='Download' />
+                        </td>
+	</tr>"#;
+
+    const DETAIL_HTML: &str = r#"
+        <div id="archDiv">
+            <span id="ScopedViewHandler_labelArchitecture_Separator" class="labelTitle">Architecture:</span>
+                    AMD64
+        </div>
+        <div id="driverModelDiv"><span id="ScopedViewHandler_labelDriverModel_Separator" class="labelTitle">Driver Model:</span>
+            <span id="ScopedViewHandler_driverModel">Qualcomm FastConnect 7800 Dual Bluetooth Adapter</span></div>
+        <div id="driverProviderDiv"><span id="ScopedViewHandler_labelDriverProvider_Separator" class="labelTitle">Driver Provider:</span>
+            <span id="ScopedViewHandler_driverProvider">Qualcomm Atheros Communications</span></div>
+        <span id="ScopedViewHandler_version">3.1.0.1647</span>
+        <span id="ScopedViewHandler_versionDate">1/21/2026</span>
+        <span id="ScopedViewHandler_labelSupportedHWIDs" class="boxTitleDetails">Supported Hardware IDs</span>
+        <div class="tabDriverPackageContentBox" id="driverhwIDs" TABINDEX="1">
+            <div style="padding-bottom: 0.3em;">
+                usb\vid_0cf3&amp;pid_e700
+            </div>
+            <div style="padding-bottom: 0.3em;">
+                usb\vid_0489&amp;pid_e10a
+            </div>
+        </div>
+        <span id="ScopedViewHandler_labelSupportedUpdateIDs" class="boxTitleDetails">Supported Update IDs</span>
+        <div>e831b5d7-7209-47a1-9446-ec8a9a0c5b00</div>"#;
+
+    fn win(build: u32, display: &str) -> Os {
+        Os { build, display: display.into(), arch: "amd64" }
+    }
+
+    #[test]
+    fn parses_catalog_pages() {
+        let rows = parse_rows(ROW);
+        assert_eq!(rows.len(), 1);
+        let r = &rows[0];
+        assert_eq!(r.guid, "303ce393-7464-45d9-b1e5-b2f5441aa666");
+        assert_eq!(r.title, "Qualcomm Atheros Communications Bluetooth Driver Update (3.1.0.1647)");
+        assert_eq!(r.class, "Drivers (Other Hardware)");
+        assert_eq!(r.date, "2026-01-20");
+        assert_eq!(r.version, "3.1.0.1647"); // "n/a" in the column: taken from the title
+        assert_eq!(r.size, 274054);
+        assert!(r.products.starts_with("Windows 11 Client, version 25H2 and later"));
+        let d = parse_detail(DETAIL_HTML);
+        assert_eq!(d.arch, "AMD64");
+        assert_eq!(d.provider, "Qualcomm Atheros Communications");
+        assert_eq!(d.model, "Qualcomm FastConnect 7800 Dual Bluetooth Adapter");
+        assert_eq!(d.version, "3.1.0.1647");
+        assert_eq!(d.date, "2026-01-21");
+        assert_eq!(d.hwids, ["usb\\vid_0cf3&pid_e700", "usb\\vid_0489&pid_e10a"]);
+        assert_eq!(version_in("Realtek - Net - 10.66.621.2023"), "10.66.621.2023");
+        // the throttle page is HTTP 200 without rows: not a real "no results"
+        let throttled = r#"<span id="ctl00_catalogBody_searchString">"USB\VID_0489"</span><span id="ctl00_catalogBody_searchThrottled">Too many search requests. Please wait a few minutes and try again.</span>"#;
+        assert!(!search_complete(throttled));
+        assert!(search_complete(r#"<span id="ctl00_catalogBody_searchString">x</span>"#));
+        assert!(detail_complete(DETAIL_HTML));
+        assert_eq!(reg_date("6-3-2026"), "2026-06-03");
+    }
+
+    #[test]
+    fn products_by_windows_version() {
+        let w11 = win(26300, "26h2");
+        assert!(product_fits("Windows 11 Client, version 24H2 and later, Servicing Drivers", &w11));
+        assert!(product_fits("Windows 10, version 1903 and later, Servicing Drivers", &w11));
+        assert!(product_fits("Windows 10 and later drivers, Windows 10 and later upgrade & servicing drivers", &w11));
+        assert!(product_fits("Windows - Client, version 21H2 and later, Servicing Drivers", &w11));
+        // 26H1 is build 28000 (new devices only), not this 26H2
+        assert!(!product_fits("Windows 11 Client, version 26H1 and later, Servicing Drivers", &w11));
+        assert!(product_fits("Windows 11 Client, version 26H2 and later, Servicing Drivers", &w11));
+        assert!(!product_fits("Windows Server 2016 and Later Servicing Drivers", &w11));
+        assert!(!product_fits("Windows 10 S and Later Servicing Drivers", &w11));
+        assert!(!product_fits("Windows 8.1 and later drivers", &w11));
+        let w10 = win(19045, "22h2");
+        assert!(!product_fits("Windows 11 Client, version 22H2 and later, Servicing Drivers", &w10));
+        assert!(product_fits("Windows 10, Vibranium and later, Servicing Drivers", &w10));
+        assert!(product_fits("Windows 10 Anniversary Update and Later Servicing Drivers", &w10));
+    }
+
+    #[test]
+    fn search_ids() {
+        assert_eq!(base_id("pci\\ven_10ec&dev_8125&subsys_23141565&rev_0c"), "pci\\ven_10ec&dev_8125");
+        assert_eq!(base_id("hdaudio\\func_01&ven_10ec&dev_1220&subsys_15658402&rev_1001"), "hdaudio\\func_01&ven_10ec&dev_1220");
+        assert_eq!(base_id("usb\\vid_1532&pid_0099&rev_0200&mi_00"), "usb\\vid_1532&pid_0099");
+        assert_eq!(base_id("acpi\\amdi0101"), "acpi\\amdi0101");
+        let d = dev(&["pci\\ven_10ec&dev_8125&subsys_23141565&rev_0c", "pci\\ven_10ec&dev_8125&subsys_23141565"], None);
+        assert_eq!(queries(&d), ["PCI\\VEN_10EC&DEV_8125&SUBSYS_23141565", "PCI\\VEN_10EC&DEV_8125"]);
+        let u = dev(&["usb\\vid_0489&pid_e10a&rev_0001", "usb\\vid_0489&pid_e10a"], None);
+        assert_eq!(queries(&u), ["USB\\VID_0489&PID_E10A"]);
+    }
+
+    fn dev(ids: &[&str], cur: Option<Current>) -> Dev {
+        Dev { instance: "X".into(), name: "x".into(), class: "Net".into(), ids: ids.iter().map(|s| s.to_string()).collect(), problem: 0, cur }
+    }
+
+    fn cur(version: &str, date: &str, matching: &str, inf: &str) -> Option<Current> {
+        Some(Current { version: version.into(), date: date.into(), provider: "P".into(), matching: matching.into(), inf: inf.into() })
+    }
+
+    #[test]
+    fn only_what_windows_would_pick_and_never_older() {
+        // this PC's Bluetooth: generic driver matched by the class ID; Qualcomm's package lists the VID/PID
+        let bt_ids = ["usb\\vid_0489&pid_e10a&rev_0001", "usb\\vid_0489&pid_e10a", "usb\\compat_vid_0489&class_e0&subclass_01&prot_01", "usb\\class_e0&subclass_01&prot_01"];
+        let bt = dev(&bt_ids, cur("10.0.26100.10248", "2006-06-21", "usb\\class_e0&subclass_01&prot_01", "bth.inf"));
+        assert_eq!(verdict(&bt, 1, "3.1.0.1647", "2026-01-21"), Verdict::Offer("generic"));
+        // an ancient vendor package does not replace Windows' own driver
+        assert_eq!(verdict(&bt, 1, "1.0.0.1", "2016-05-01"), Verdict::NotNewer);
+        // this PC's RTL8125: Realtek's driver matched by the most specific ID
+        let lan_ids = ["pci\\ven_10ec&dev_8125&subsys_23141565&rev_0c", "pci\\ven_10ec&dev_8125&subsys_23141565", "pci\\ven_10ec&dev_8125&rev_0c", "pci\\ven_10ec&dev_8125"];
+        let lan = dev(&lan_ids, cur("1125.31.603.2026", "2026-06-03", "pci\\ven_10ec&dev_8125&subsys_23141565&rev_0c", "oem11.inf"));
+        // the catalog's newest generic package matches only VEN/DEV: Windows keeps the current one
+        assert_eq!(verdict(&lan, 3, "1125.32.0.1", "2026-09-01"), Verdict::WorseRank);
+        // same match, newer: offered; older or same: not
+        assert_eq!(verdict(&lan, 0, "1125.32.0.1", "2026-09-01"), Verdict::Offer("newer"));
+        assert_eq!(verdict(&lan, 0, "1125.31.50.603", "2026-06-02"), Verdict::NotNewer);
+        // a board maker's older package would win on rank: never offered (it would be a downgrade)
+        let lan2 = dev(&lan_ids, cur("1125.31.603.2026", "2026-06-03", "pci\\ven_10ec&dev_8125", "oem11.inf"));
+        assert_eq!(verdict(&lan2, 1, "1125.28.50.1224", "2025-12-23"), Verdict::NotNewer);
+        // no driver at all
+        let mut none = dev(&bt_ids, None);
+        assert_eq!(verdict(&none, 1, "3.1.0.1647", "2026-01-21"), Verdict::Offer("missing"));
+        none.cur = cur("1", "2020-01-01", "x", "oem1.inf");
+        none.problem = 28;
+        assert_eq!(verdict(&none, 1, "3.1.0.1647", "2026-01-21"), Verdict::Offer("missing"));
+    }
+
+    #[test]
+    fn choose_takes_the_newest_package_that_lists_the_device() {
+        let os = win(26300, "26h2");
+        let bt_ids = ["usb\\vid_0489&pid_e10a&rev_0001", "usb\\vid_0489&pid_e10a", "usb\\class_e0&subclass_01&prot_01"];
+        let bt = dev(&bt_ids, cur("10.0.26100.10248", "2006-06-21", "usb\\class_e0&subclass_01&prot_01", "bth.inf"));
+        let row = |guid: &str, date: &str, ver: &str, products: &str| Row {
+            guid: guid.into(),
+            title: format!("Qualcomm Bluetooth ({ver})"),
+            products: products.into(),
+            class: "Drivers (Other Hardware)".into(),
+            date: date.into(),
+            version: ver.into(),
+            size: 1,
+        };
+        let rows = vec![
+            row("a", "2026-01-20", "3.1.0.1647", "Windows 11 Client, version 26H1 and later, Servicing Drivers"),
+            row("b", "2025-10-15", "3.1.0.1571", "Windows 11 Client, version 24H2 and later, Servicing Drivers"),
+            row("c", "2026-02-01", "9.9.9.9", "Windows 11 Client, version 24H2 and later, Servicing Drivers"),
+        ];
+        let detail = |g: &str| -> Option<Detail> {
+            let hw = if g == "c" { "usb\\vid_0489&pid_ffff" } else { "usb\\vid_0489&pid_e10a" };
+            Some(Detail { arch: "AMD64".into(), provider: "Qualcomm".into(), model: "BT".into(), version: String::new(), date: String::new(), hwids: vec![hw.into()] })
+        };
+        // "a" targets 26H1 only, "c" is for another device: "b" wins
+        let p = choose(&bt, &rows, &detail, &os).expect("a pick");
+        assert_eq!(p.row.guid, "b");
+        assert_eq!(p.kind, "generic");
+        assert_eq!(p.hwid, "usb\\vid_0489&pid_e10a");
+        assert_eq!(p.det.version, "3.1.0.1571");
+    }
+
+    #[test]
+    fn inf_driver_version() {
+        assert_eq!(inf_version("[Version]\r\nSignature=\"$WINDOWS NT$\"\r\nDriverVer = 01/21/2026,3.1.0.1647 ; comment\r\n"), "3.1.0.1647");
+    }
+
+    /// Read-only: looks this PC's devices up in the catalog (cargo test --lib live_catalog -- --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn live_catalog() {
+        let t = std::time::Instant::now();
+        let r = scan(&[], &Reporter::silent("catdrv"));
+        println!("devices {} failed {} error {:?} in {:.1}s", r.devices, r.failed, r.error, t.elapsed().as_secs_f64());
+        println!("CATALOG_JSON {}", serde_json::to_string(&r).unwrap_or_default());
+        let t = std::time::Instant::now();
+        let again = scan(&[], &Reporter::silent("catdrv"));
+        println!("second scan (cached): {} drivers, failed {} in {:.1}s", again.drivers.len(), again.failed, t.elapsed().as_secs_f64());
+        for d in &r.drivers {
+            println!("{} | {} | {} {} ({}) {} | hwid {} | {}", d.kind, d.category, d.provider, d.version, d.date, d.size_text, d.hwid, d.guid);
+            for x in &d.devices {
+                println!("    {} [{}] now: {}", x.name, x.instance, x.current);
+            }
+        }
+    }
+
+    /// Download and check every package the scan finds, without installing anything
+    /// (cargo test --lib live_catalog_prepare -- --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn live_catalog_prepare() {
+        let rep = Reporter::silent("catdrv");
+        let s = crate::settings::load();
+        for d in scan(&[], &rep).drivers {
+            let mut r = ItemResult { id: d.guid.clone(), name: d.model.clone(), ok: false, verified: false, reboot: false, message: String::new(), checks: vec![], action: None };
+            let got = prepare(&d, &s, &rep, &mut r);
+            println!("{} {} -> {}", d.model, d.version, if got.is_some() { "ready to install" } else { "refused" });
+            for c in &r.checks {
+                println!("    {c}");
+            }
+            if !r.message.is_empty() {
+                println!("    message: {}", r.message);
+            }
+            if let Some((dir, files)) = got {
+                let mut infs = Vec::new();
+                inf_files(&files, &mut infs);
+                for p in &infs {
+                    println!("    {} DriverVer {}", p.file_name().unwrap().to_string_lossy(), inf_version(&read_inf(p)));
+                }
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+    }
+}

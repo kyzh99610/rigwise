@@ -26,8 +26,14 @@ type DeviceGroup = { key: string; name: string; hint: string; devices: Device[];
 type VendorLink = { label: string; reason: string; url: string; search: string };
 type DeviceGuide = {
   level: "warn" | "tip" | "info" | "ok"; key: string; kind: string; title: string; bus: string; devices: string[]; driver: string;
-  generic: boolean; advice: string; pick: string; compare: string; url: string; url_label: string; search: string;
+  generic: boolean; advice: string; pick: string; compare: string; url: string; url_label: string; search: string; dev_ids: string[];
 };
+type CatDevice = { instance: string; name: string; current: string };
+type CatalogDriver = {
+  guid: string; title: string; provider: string; model: string; version: string; date: string; size: number; size_text: string;
+  category: string; kind: "missing" | "generic" | "newer"; devices: CatDevice[]; hwid: string;
+};
+type CatalogScan = { drivers: CatalogDriver[]; devices: number; failed: number; error: string };
 type DriverScan = {
   wu_drivers: DriverUpdate[]; wu_error: string; system_updates: WinUpdate[]; pending_restart: string[]; gpus: GpuStatus[]; problem_devices: Problem[];
   groups: DeviceGroup[]; guides: DeviceGuide[]; vendor_links: VendorLink[]; board: string;
@@ -87,6 +93,7 @@ const S = {
 
   drv: null as DriverScan | null, drvLoading: false, drvErr: "",
   drvSel: new Set<string>(), nvidiaSel: true, drvStatus: {} as Record<string, Status>, drvResults: [] as ItemResult[], drvNote: "",
+  cat: null as CatalogScan | null, catLoading: false, catMsg: "", catSel: new Set<string>(),
 
   wuHist: null as WuHistory | null, wuHealth: null as Check[] | null, wuLoading: false, wuErr: "",
   wuSel: new Set<string>(), wuStatus: {} as Record<string, Status>, wuResults: [] as ItemResult[], wuNote: "",
@@ -400,6 +407,24 @@ async function scanDrivers() {
     S.drvLoading = false;
     render();
   }
+  if (S.drv && !S.drvErr) void scanCatalog();
+}
+
+/** Microsoft Update Catalog lookup, after the driver scan (its Windows Update offers are not listed twice). */
+async function scanCatalog() {
+  if (S.catLoading) return;
+  S.catLoading = true;
+  S.catMsg = "";
+  render();
+  try {
+    S.cat = await invoke<CatalogScan>("scan_catalog_drivers");
+    S.catSel = new Set(S.cat.drivers.map((x) => x.guid));
+  } catch (e) {
+    S.cat = { drivers: [], devices: 0, failed: 0, error: errText(e) };
+  } finally {
+    S.catLoading = false;
+    render();
+  }
 }
 
 async function scanWu() {
@@ -526,29 +551,36 @@ async function allowHeldUpdate(id: string, kind: string, value: string) {
   await runAppUpdates([u]);
 }
 
-async function installDrivers() {
+/** `only`: install just this catalog driver (the button on a device card). */
+async function installDrivers(only?: string) {
   if (!S.drv) return;
-  const list = S.drv.wu_drivers.filter((d) => S.drvSel.has(d.id));
+  const list = only ? [] : S.drv.wu_drivers.filter((d) => S.drvSel.has(d.id));
   const ids = list.map((d) => d.id);
   const nv = nvUpdate();
-  const nvidia = !!nv && S.nvidiaSel;
-  if (!ids.length && !nvidia) return toast(t("请先勾选要安装的驱动"));
+  const nvidia = !only && !!nv && S.nvidiaSel;
+  const cat = (S.cat?.drivers ?? []).filter((x) => (only ? x.guid === only : S.catSel.has(x.guid)));
+  if (!ids.length && !nvidia && !cat.length) return toast(t("请先勾选要安装的驱动"));
   if (!S.sys?.is_admin) return askAdmin(t("安装驱动"));
   const parts = [] as string[];
   if (nvidia) parts.push(t("NVIDIA 显卡驱动 {version}（从 NVIDIA 官网下载，约 1 GB）", { version: nv!.latest }));
   if (ids.length) parts.push(t("{n} 个 Windows 更新提供的驱动（微软认证）", { n: ids.length }));
+  for (const x of cat) parts.push(t("{model} {version}（微软官方驱动目录，给 {devices}）", { model: x.model, version: x.version, devices: x.devices.map((d) => d.name).join(t("、")) }));
+  const notes = [S.settings?.restore_point ? t("安装前会先创建系统还原点。") : ""];
+  if (nvidia || ids.length) notes.push(t("安装显卡驱动时屏幕会黑几秒，属于正常现象。"));
+  if (cat.length) notes.push(t("装驱动时设备会重新启动，网络或声音可能断开几秒；装完会确认设备真的换上了新驱动。"));
   const r = await modal({
     title: t("安装驱动"),
-    body: t("将安装：\n· {list}", { list: parts.join("\n· ") }) + "\n\n" + (S.settings?.restore_point ? t("安装前会先创建系统还原点。") : "") + t("安装显卡驱动时屏幕会黑几秒，属于正常现象。"),
+    body: t("将安装：\n· {list}", { list: parts.join("\n· ") }) + "\n\n" + notes.filter(Boolean).join(/^(zh|ja)/.test(lang) ? "" : " "),
     ok: t("开始安装"),
   });
   if (r !== "ok") return;
-  const all = [...(nvidia ? ["nvidia"] : []), ...ids];
+  const all = [...(nvidia ? ["nvidia"] : []), ...ids, ...cat.map((x) => x.guid)];
   const names: Record<string, string> = Object.fromEntries(list.map((d) => [d.id, d.title]));
   if (nvidia) names["nvidia"] = t("NVIDIA 驱动 {version}", { version: nv!.latest });
+  for (const x of cat) names[x.guid] = `${x.model} ${x.version}`;
   const out = await callWithRestore(
     () => startJob("drivers", t("安装驱动"), S.drvStatus, all, names),
-    (skip) => invoke<InstallOutcome>("install_drivers", { ids, nvidia, skipRestorePoint: skip }),
+    (skip) => invoke<InstallOutcome>("install_drivers", { ids, nvidia, catalog: cat.map((x) => x.guid), skipRestorePoint: skip }),
     t("安装驱动"),
   );
   S.drvStatus = {};
@@ -901,7 +933,7 @@ async function loadLog() {
 // ------------------------------------------------------------------ counts for nav + dashboard
 const appCount = () => S.apps?.updates.filter((u) => !u.ignored).length ?? 0;
 const nvUpdate = () => S.drv?.gpus.find((g) => g.vendor === "nvidia" && g.update_available);
-const drvCount = () => (S.drv ? S.drv.wu_drivers.length + (nvUpdate() ? 1 : 0) : 0);
+const drvCount = () => (S.drv ? S.drv.wu_drivers.length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.length ?? 0) : 0);
 const wuCount = () => S.drv?.system_updates.length ?? 0;
 const failCount = () => S.wuHist?.failing.filter((f) => !f.store_app).length ?? 0;
 const diskBad = () => S.disks?.disks.filter((d) => d.health === "bad").length ?? 0;
@@ -1106,10 +1138,17 @@ function guidesHtml(list: DeviceGuide[]): string {
           g.compare,
           g.search ? t("在官网的搜索框里输入 {model}，找到你的型号再下载", { model: g.search }) : "",
         ].filter(Boolean);
+        const hits = (S.cat?.drivers ?? []).filter((x) => x.devices.some((d) => g.dev_ids.includes(d.instance)));
+        const cat = hits
+          .map((x) => `<div class="g-cat"><div class="grow"><b>${esc(t("可以直接装：微软官方驱动目录里有 {model} 的驱动 {version}（{date}）", { model: x.model, version: x.version, date: x.date }))}</b>
+            <div class="meta">${esc(t("厂商提交、微软签名，按这台电脑的硬件 ID 找到的，比现在用的更合适。"))}</div></div>
+            <button class="btn sm primary" data-act="install-catalog" data-id="${esc(x.guid)}" ${S.busy ? "disabled" : ""}>${esc(t("直接安装"))}</button></div>`)
+          .join("");
         return `<div class="guide ${g.level}">
           <div class="g-head"><span class="status ${cls}">${esc(text)}</span><b>${esc(g.title)}</b><span class="muted">${esc([g.kind, g.bus].filter(Boolean).join(" · "))}</span></div>
           <div class="meta">${esc(names(g.devices))}</div>
           ${g.driver ? `<div class="meta">${esc(t("现在：{driver}", { driver: g.driver }))}${g.generic ? ` <span class="tag warn">${esc(t("Windows 通用驱动"))}</span>` : ""}</div>` : ""}
+          ${cat}
           <p>${esc(g.advice)}</p>
           ${steps.length ? `<ul class="g-steps">${steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
           ${g.url || g.search ? `<div class="g-actions">${g.url ? `<button class="btn sm" data-act="url" data-url="${esc(g.url)}">${esc(g.url_label || t("打开官网"))}</button>` : ""}
@@ -1119,17 +1158,38 @@ function guidesHtml(list: DeviceGuide[]): string {
       .join("")}</div>`;
 }
 
+function catalogHtml(busy: boolean): string {
+  let h = `<h2>${esc(t("微软官方驱动目录"))}</h2><p class="muted small">${esc(t("按每个设备的硬件 ID，到微软官方驱动目录（catalog.update.microsoft.com）找厂商提交、微软签名的驱动。只列出 Windows 自己也会选用、而且比现在新的；装之前核对微软签名和硬件 ID，装完确认设备真的换上了新驱动。"))}</p>`;
+  if (S.catLoading) return h + loadingBlock(S.catMsg || t("正在微软官方驱动目录里按硬件 ID 查找…"));
+  const c = S.cat;
+  if (!c) return h;
+  if (c.error) return h + `<div class="note warn">${esc(c.error)}</div>`;
+  if (c.failed) h += `<div class="note warn">${esc(t("微软目录这次限制了查询次数，有 {n} 次没查成，结果可能不全。过几分钟点“重新扫描”再查一次。", { n: c.failed }))}</div>`;
+  if (!c.drivers.length) return h + (c.failed ? "" : `<div class="panel empty">${esc(t("✔ 查了 {n} 个设备，微软官方驱动目录里没有比现在更合适的驱动", { n: c.devices }))}</div>`);
+  const kind: Record<CatalogDriver["kind"], [string, string]> = { missing: ["bad", t("补上缺少的驱动")], generic: ["warn", t("换掉 Windows 通用驱动")], newer: ["", t("有新版本")] };
+  return h + `<div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("驱动"))}</th><th>${esc(t("设备"))}</th><th>${esc(t("日期"))}</th><th>${esc(t("大小"))}</th><th style="width:250px">${esc(t("状态"))}</th></tr>
+    ${c.drivers
+      .map((x) => {
+        const [cls, label] = kind[x.kind];
+        return `<tr><td class="chk"><input type="checkbox" data-sel="catalog" data-id="${esc(x.guid)}" ${S.catSel.has(x.guid) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
+        <td><div class="name">${esc(x.model)}</div><div class="meta">${esc(x.provider)} · ${esc(x.version)} · ${esc(x.category)}</div><span class="tag ${cls}" style="margin-left:0">${esc(label)}</span></td>
+        <td>${x.devices.map((v) => `<div>${esc(v.name)}</div><div class="meta">${esc(t("现在：{driver}", { driver: v.current }))}</div>`).join("")}</td>
+        <td style="white-space:nowrap">${esc(x.date)}</td><td style="white-space:nowrap">${esc(x.size_text)}</td><td>${statusHtml(S.drvStatus[x.guid], true)}</td></tr>`;
+      })
+      .join("")}</table></div>`;
+}
+
 function pageDrivers() {
   const d = S.drv;
   const busy = !!S.busy;
-  let h = `<h1>${esc(t("驱动更新"))}</h1><p class="sub">${esc(t("网卡、无线网卡、蓝牙、声卡、芯片组、Intel ME、USB、NVMe、核显、外设……驱动只从官方渠道获取：Windows 更新（按这台电脑的硬件 ID 匹配、微软 WHQL 认证）和 NVIDIA 官网（核对 NVIDIA 数字签名）。安装前会创建系统还原点。"))}</p>`;
+  let h = `<h1>${esc(t("驱动更新"))}</h1><p class="sub">${esc(t("网卡、无线网卡、蓝牙、声卡、芯片组、Intel ME、USB、核显、外设……驱动只从官方渠道获取：Windows 更新和微软官方驱动目录（按这台电脑的硬件 ID 匹配、微软 WHQL 签名），以及 NVIDIA 官网（核对 NVIDIA 数字签名）。安装前会创建系统还原点。"))}</p>`;
   if (S.drvErr) h += `<div class="note bad">${esc(S.drvErr)}</div>`;
   if (S.drvNote) h += `<div class="note ok">✔ ${esc(S.drvNote)}</div>`;
   if (S.drvResults.length)
     h += `<h2>${esc(t("本次安装结果"))}</h2><div class="tbl"><table>${S.drvResults.map(resultHtml).join("")}</table></div>`;
   if (!d) return h + (S.drvLoading ? loadingBlock(t("正在向 Windows 更新和 NVIDIA 查询，并清点所有设备（约 10–60 秒）…")) : "");
   const nv = nvUpdate();
-  const sel = d.wu_drivers.filter((x) => S.drvSel.has(x.id)).length + (nv && S.nvidiaSel ? 1 : 0);
+  const sel = d.wu_drivers.filter((x) => S.drvSel.has(x.id)).length + (nv && S.nvidiaSel ? 1 : 0) + (S.cat?.drivers.filter((x) => S.catSel.has(x.guid)).length ?? 0);
   h += `<div class="toolbar"><span class="muted">${esc(d.board)}</span><span class="grow"></span>
     <button class="btn" data-act="scan-drivers" ${S.drvLoading || busy ? "disabled" : ""}>${S.drvLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button>
     <button class="btn primary" data-act="install-drivers" ${!sel || busy ? "disabled" : ""}>${esc(t("安装选中的驱动 ({n})", { n: sel }))}</button></div>`;
@@ -1155,6 +1215,7 @@ function pageDrivers() {
         <td><div class="name">${esc(x.title)}</div><div class="meta">${esc(x.maker)}</div></td><td>${esc(x.category)}</td><td>${esc(x.date)}</td><td>${esc(x.size_text)}</td>
         <td>${statusHtml(S.drvStatus[x.id], true)}</td></tr>`)
         .join("")}</table></div>`;
+  h += catalogHtml(busy);
   if (d.system_updates.length)
     h += `<div class="note info" style="margin-top:14px">${esc(t("另外还有 {n} 个 Windows 系统更新。", { n: d.system_updates.length }))} <button class="link" data-act="nav" data-page="winupdate">${esc(t("去 Windows 更新页安装"))}</button></div>`;
   if (d.problem_devices.length)
@@ -1693,7 +1754,7 @@ function render() {
 }
 
 // ------------------------------------------------------------------ events
-const SETS: Record<string, () => Set<string>> = { apps: () => S.appSel, drivers: () => S.drvSel, junk: () => S.junkSel, registry: () => S.regSel, wu: () => S.wuSel };
+const SETS: Record<string, () => Set<string>> = { apps: () => S.appSel, drivers: () => S.drvSel, catalog: () => S.catSel, junk: () => S.junkSel, registry: () => S.regSel, wu: () => S.wuSel };
 
 document.addEventListener("click", async (ev) => {
   const el = (ev.target as HTMLElement).closest("[data-act]") as HTMLElement | null;
@@ -1710,6 +1771,7 @@ document.addEventListener("click", async (ev) => {
     case "scan-registry": void scanRegistry(); break;
     case "update-apps": void updateApps(); break;
     case "install-drivers": void installDrivers(); break;
+    case "install-catalog": void installDrivers(id); break;
     case "install-wu": void installWinUpdates(); break;
     case "wu-fix": {
       const f = S.wuHist?.failing.find((x) => x.kb === el.dataset.kb && x.title === el.dataset.title);
@@ -2806,6 +2868,7 @@ function goPage(p: Page) {
       map[p.item] = { stage: p.stage, message: p.message, pct: p.percent ?? (prev?.stage === p.stage ? prev?.pct : null) };
     }
     if (p.task === "disks") S.diskMsg = p.message;
+    if (p.task === "catdrv") S.catMsg = p.message;
     if (S.job && S.job.task === p.task) {
       const same = S.job.item === p.item && S.job.stage === p.stage;
       S.job.pct = p.percent ?? (same ? S.job.pct : null);

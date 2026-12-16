@@ -37,6 +37,8 @@ pub struct DeviceGuide {
     pub title: String,
     pub bus: String,
     pub devices: Vec<String>,
+    /// device instance IDs behind `devices`, so the window can attach catalog drivers to the card
+    pub dev_ids: Vec<String>,
     pub driver: String,
     /// the device runs on Windows' generic driver
     pub generic: bool,
@@ -83,6 +85,14 @@ pub fn build(c: &Ctx) -> Vec<DeviceGuide> {
         _ => 3,
     };
     v.sort_by_key(|g| rank(g.level)); // stable: keeps the order above within a level
+    for g in v.iter_mut() {
+        g.dev_ids = if g.key == "amd-chipset" {
+            // the card lists the CPU; its drivers are for AMD's PCI and ACPI devices
+            c.devs.iter().filter(|d| d.dev_id.starts_with("PCI\\VEN_1022") || d.dev_id.starts_with("ACPI\\AMDI")).map(|d| d.dev_id.clone()).collect()
+        } else {
+            c.devs.iter().filter(|d| g.devices.contains(&d.name)).map(|d| d.dev_id.clone()).collect()
+        };
+    }
     v
 }
 
@@ -94,6 +104,7 @@ fn guide(level: &'static str, key: String, kind: String, title: String) -> Devic
         title,
         bus: String::new(),
         devices: vec![],
+        dev_ids: vec![],
         driver: String::new(),
         generic: false,
         advice: String::new(),
