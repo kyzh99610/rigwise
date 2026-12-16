@@ -1348,9 +1348,21 @@ function guidesHtml(list: DeviceGuide[]): string {
         ].filter(Boolean);
         const hits = (S.cat?.drivers ?? []).filter((x) => x.devices.some((d) => g.dev_ids.includes(d.instance)));
         const cat = hits
-          .map((x) => `<div class="g-cat"><div class="grow"><b>${esc(t("可以直接装：微软官方驱动目录里有 {model} 的驱动 {version}（{date}）", { model: x.model, version: x.version, date: x.date }))}</b>
-            <div class="meta">${esc(t("厂商提交、微软签名，按这台电脑的硬件 ID 找到的，比现在用的更合适。"))}</div></div>
-            <button class="btn sm primary" data-act="install-catalog" data-id="${esc(x.guid)}" ${S.busy ? "disabled" : ""}>${esc(t("直接安装"))}</button></div>`)
+          .map((x) => {
+            const v = { model: x.model, version: x.version, date: x.date };
+            // a plain newer version of a working vendor driver is optional, the others fix something
+            const newer = x.kind === "newer";
+            const head = newer ? t("有新版本可装：微软官方驱动目录里有 {model} 的驱动 {version}（{date}）", v) : t("可以直接装：微软官方驱动目录里有 {model} 的驱动 {version}（{date}）", v);
+            const why =
+              x.kind === "missing"
+                ? t("这个设备现在没有驱动。厂商提交、微软签名，按这台电脑的硬件 ID 找到的，装上就能正常用。")
+                : x.kind === "generic"
+                  ? t("厂商提交、微软签名，按这台电脑的硬件 ID 找到的，比现在用的 Windows 通用驱动更合适。")
+                  : t("厂商提交、微软签名，比现在装的版本新。现在的驱动能正常用，可装可不装。");
+            return `<div class="g-cat${newer ? " opt" : ""}"><div class="grow"><b>${esc(head)}</b>
+            <div class="meta">${esc(why)}</div></div>
+            <button class="btn sm${newer ? "" : " primary"}" data-act="install-catalog" data-id="${esc(x.guid)}" ${S.busy ? "disabled" : ""}>${esc(t("直接安装"))}</button></div>`;
+          })
           .join("");
         return `<div class="guide ${g.level}">
           <div class="g-head"><span class="status ${cls}">${esc(text)}</span><b>${esc(g.title)}</b><span class="muted">${esc([g.kind, g.bus].filter(Boolean).join(" · "))}</span></div>

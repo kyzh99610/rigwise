@@ -614,6 +614,8 @@ struct Cache {
     searches: HashMap<String, (Instant, Vec<Row>)>,
     /// a package's detail page never changes
     details: HashMap<String, Detail>,
+    /// package GUID -> only names devices (see `names_only`)
+    peeks: HashMap<String, bool>,
 }
 
 const SEARCH_TTL: Duration = Duration::from_secs(6 * 3600);
@@ -756,6 +758,23 @@ pub fn scan(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
             hwid: p.hwid.clone(),
         });
     }
+    // a package that only names devices changes nothing for a device that already has a driver
+    let peek: Vec<usize> = (0..out.drivers.len()).filter(|&i| out.drivers[i].kind != "missing" && out.drivers[i].size <= PEEK_MAX).collect();
+    if !peek.is_empty() {
+        rep.progress("catalog", "search", &tr!("正在检查找到的驱动包里有什么…"), None);
+        let names: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
+        parallel(peek.len(), |k| {
+            let d = &out.drivers[peek[k]];
+            if peek_names_only(&client, &d.guid) == Some(true) {
+                names.lock().unwrap().insert(d.guid.clone());
+            }
+        });
+        let names = names.into_inner().unwrap_or_default();
+        for x in out.drivers.iter().filter(|x| names.contains(&x.guid)) {
+            log(&format!("  skipped {} {} {} ({}): names the devices only, no driver files, service or settings", x.provider, x.model, x.version, x.guid));
+        }
+        out.drivers.retain(|x| !names.contains(&x.guid));
+    }
     let rank = |k: &str| match k {
         "missing" => 0,
         "generic" => 1,
@@ -821,6 +840,146 @@ fn inf_version(inf: &str) -> String {
 /// Download the package, check hash, Microsoft signature, Defender, and that its INF lists the
 /// device's hardware ID and the catalog's version. Some((folder, unpacked files)); None = refused
 /// or failed, with the reason in `r`. Changes nothing on the system.
+/// The package's .cab download addresses (Microsoft servers only).
+fn download_urls(client: &reqwest::blocking::Client, guid: &str) -> Result<Vec<String>, String> {
+    let body = format!(
+        "updateIDs={}",
+        drivers::url_encode(&format!("[{{\"size\":0,\"languages\":\"\",\"uidInfo\":\"{0}\",\"updateID\":\"{0}\"}}]", guid))
+    );
+    let dl = client
+        .post(DOWNLOAD)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(body)
+        .timeout(Duration::from_secs(60))
+        .send()
+        .and_then(|x| x.text())
+        .map_err(|e| tr!("拿不到下载地址：{e}", e))?;
+    let urls: Vec<String> = wufix::parse_download_urls(&dl).into_iter().filter(|u| wufix::is_microsoft_url(u) && u.to_lowercase().ends_with(".cab")).collect();
+    if urls.is_empty() {
+        return Err(tr!("微软更新目录没有给出下载地址"));
+    }
+    Ok(urls)
+}
+
+fn expand_cab(cab: &Path, out: &Path) -> Result<(), String> {
+    let exp = format!("{}\\System32\\expand.exe", util::windir());
+    match util::run(&exp, &[&cab.to_string_lossy(), "-F:*", &out.to_string_lossy()], Duration::from_secs(600)) {
+        Ok(o) if o.ok() => Ok(()),
+        Ok(o) => Err(o.stdout.trim().to_string()),
+        Err(e) => Err(e),
+    }
+}
+
+/// An INF line without its comment (`;` outside quotes).
+fn strip_comment(line: &str) -> &str {
+    let mut quoted = false;
+    for (i, c) in line.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            ';' if !quoted => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+/// True when an INF only gives devices a name: no files, no named service, no registry values,
+/// nothing pulled in from other INFs. AMD's "AMD PCI, AMD SMBUS, AMD PSP …" package is one: it
+/// changes nothing for a device that already has a driver. Anything this can't rule out counts
+/// as a real driver.
+fn names_only(inf: &str) -> bool {
+    const REAL: &[&str] = &[
+        "copyfiles", "copyinf", "delfiles", "renfiles", "addcomponent", "addsoftware", "addinterface", "addproperty", "delproperty",
+        "delreg", "bitreg", "registerdlls", "unregisterdlls", "updateinis", "updateinifields", "ini2reg", "include", "needs",
+        "addpowersetting", "addeventprovider", "addfilter", "profileitems", "delservice",
+    ];
+    let mut sections: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    let mut cur = String::new();
+    for raw in inf.lines() {
+        let line = strip_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.split_once(']')).map(|(n, _)| n.trim().to_lowercase()) {
+            sections.entry(name.clone()).or_default();
+            cur = name;
+            continue;
+        }
+        let (k, v) = line.split_once('=').map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_string())).unwrap_or((line.to_lowercase(), String::new()));
+        sections.entry(cur.clone()).or_default().push((k, v));
+    }
+    if !sections.contains_key("version") {
+        return false;
+    }
+    for (name, lines) in &sections {
+        if name.starts_with("strings") || name.starts_with("sourcedisksnames") || matches!(name.as_str(), "version" | "destinationdirs" | "manufacturer") {
+            continue;
+        }
+        if name.starts_with("sourcedisksfiles") {
+            if !lines.is_empty() {
+                return false;
+            }
+            continue;
+        }
+        for (k, v) in lines {
+            if REAL.contains(&k.as_str()) {
+                return false;
+            }
+            if k == "addservice" && !v.split(',').next().unwrap_or("").trim().is_empty() {
+                return false;
+            }
+            if k == "addreg" {
+                for sec in v.split(',').map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty()) {
+                    if !sections.get(&sec).is_some_and(|l| l.is_empty()) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Packages up to this size are opened during the scan to see whether they hold a driver at all.
+const PEEK_MAX: u64 = 2 * 1024 * 1024;
+
+/// Download a small package (hash checked, nothing installed, deleted again) and say whether it
+/// only names devices. None = couldn't tell; the package is then offered as usual.
+fn peek_names_only(client: &reqwest::blocking::Client, guid: &str) -> Option<bool> {
+    if let Some(v) = cache().lock().unwrap().peeks.get(guid) {
+        return Some(*v);
+    }
+    if guid.len() != 36 || !guid.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return None;
+    }
+    let urls = download_urls(client, guid).ok()?;
+    let dir = sub_dir("downloads").join(format!("catalog_peek_{}", &guid[..8]));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).ok()?;
+    let res = (|| {
+        let rep = Reporter::silent("catdrv");
+        let mut infs = Vec::new();
+        for (i, u) in urls.iter().enumerate() {
+            let name = util::safe_name(u.rsplit('/').next().unwrap_or("driver.cab"));
+            let cab = dir.join(&name);
+            drivers::download_checked(u, &cab, guid, &rep, wufix::is_microsoft_url).ok()?;
+            if verify::sha1_file(&cab).ok()? != wufix::sha1_in_name(&name)? {
+                return None;
+            }
+            let out = dir.join(i.to_string());
+            fs::create_dir_all(&out).ok()?;
+            expand_cab(&cab, &out).ok()?;
+            inf_files(&out, &mut infs);
+        }
+        (!infs.is_empty()).then(|| infs.iter().all(|p| names_only(&read_inf(p))))
+    })();
+    let _ = fs::remove_dir_all(&dir);
+    if let Some(v) = res {
+        cache().lock().unwrap().peeks.insert(guid.to_string(), v);
+    }
+    res
+}
+
 fn prepare(d: &CatalogDriver, s: &Settings, rep: &Reporter, r: &mut ItemResult) -> Option<(PathBuf, PathBuf)> {
     let item = d.guid.clone();
     let fail = |r: &mut ItemResult, msg: String| {
@@ -839,29 +998,13 @@ fn prepare(d: &CatalogDriver, s: &Settings, rep: &Reporter, r: &mut ItemResult) 
             return None;
         }
     };
-    let body = format!(
-        "updateIDs={}",
-        drivers::url_encode(&format!("[{{\"size\":0,\"languages\":\"\",\"uidInfo\":\"{0}\",\"updateID\":\"{0}\"}}]", d.guid))
-    );
-    let dl = match client
-        .post(DOWNLOAD)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .body(body)
-        .timeout(Duration::from_secs(60))
-        .send()
-        .and_then(|x| x.text())
-    {
-        Ok(h) => h,
+    let urls = match download_urls(&client, &d.guid) {
+        Ok(u) => u,
         Err(e) => {
-            fail(r, tr!("拿不到下载地址：{e}", e));
+            fail(r, e);
             return None;
         }
     };
-    let urls: Vec<String> = wufix::parse_download_urls(&dl).into_iter().filter(|u| wufix::is_microsoft_url(u) && u.to_lowercase().ends_with(".cab")).collect();
-    if urls.is_empty() {
-        fail(r, tr!("微软更新目录没有给出下载地址"));
-        return None;
-    }
     r.checks.push(tr!("✔ 来自微软官方驱动目录：{title}", title = d.title));
     let dir = sub_dir("downloads").join(format!("catalog_drv_{}", &d.guid[..8]));
     let _ = fs::remove_dir_all(&dir);
@@ -922,19 +1065,10 @@ fn prepare(d: &CatalogDriver, s: &Settings, rep: &Reporter, r: &mut ItemResult) 
         rep.send(&item, "verify", &tr!("正在解压驱动包…"));
         let out = files.join(i.to_string());
         let _ = fs::create_dir_all(&out);
-        let exp = format!("{}\\System32\\expand.exe", util::windir());
-        match util::run(&exp, &[&cab.to_string_lossy(), "-F:*", &out.to_string_lossy()], Duration::from_secs(600)) {
-            Ok(o) if o.ok() => {}
-            Ok(o) => {
-                fail(r, tr!("解压驱动包失败：{e}", e = o.stdout.trim()));
-                cleanup(&dir);
-                return None;
-            }
-            Err(e) => {
-                fail(r, tr!("解压驱动包失败：{e}", e));
-                cleanup(&dir);
-                return None;
-            }
+        if let Err(e) = expand_cab(&cab, &out) {
+            fail(r, tr!("解压驱动包失败：{e}", e));
+            cleanup(&dir);
+            return None;
         }
     }
     // the package must really be for this device and this version
@@ -1060,6 +1194,56 @@ pub fn install(d: &CatalogDriver, s: &Settings, rep: &Reporter) -> ItemResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AMDInterface.inf 2.0.0.29 (catalog 7b552c09-…), shortened
+    const AMD_INF: &str = r#"; AMDInterface.inf
+[Version]
+Signature="$Windows NT$"
+Provider=%AMD%
+ClassGUID={4d36e97d-e325-11ce-bfc1-08002be10318}
+Class=System
+CatalogFile=AMDInterface.cat
+DriverVer=07/08/2026, 2.0.0.29
+PnpLockdown=1
+[DestinationDirs]
+DefaultDestDir   = 13
+[Manufacturer]
+%AMD%   = AMD.Mfg, NTamd64.10.0...22000, NTamd64.10.0...26100
+[AMD.Mfg.NTamd64.10.0...26100]
+%AMD.DeviceDesc1%  = AMDPCI64, PCI\VEN_1022&DEV_790B
+%AMD.DeviceDesc24% = AMDPCI64, ACPI\AMDI0062 ; SPI
+[AMDPCI64]
+AddReg=Install.AddReg.NTamd64
+[AMDPCI64.Services]
+AddService = , 0x00000002
+[Install.AddReg.NTamd64]
+[SourceDisksNames]
+1 = %DiskId1%,,,
+[SourceDisksFiles]
+[Strings]
+AMD.DeviceDesc1  = "AMD SMBUS"
+AMD.DeviceDesc24 = "AMD SPI Controller; rev 1"
+AMD = "Advanced Micro Devices, Inc"
+"#;
+
+    #[test]
+    fn packages_that_only_name_devices() {
+        assert!(names_only(AMD_INF));
+        // a real driver: files and a service
+        let bt = AMD_INF.replace("AddService = , 0x00000002", "AddService = BtFilter, 0x00000002, BtFilter_Service")
+            .replace("[SourceDisksFiles]", "[SourceDisksFiles]\nbtfilter.sys = 1");
+        assert!(!names_only(&bt));
+        assert!(!names_only(&AMD_INF.replace("AddReg=Install.AddReg.NTamd64", "CopyFiles=Drv.Copy")));
+        // settings for the device
+        assert!(!names_only(&AMD_INF.replace("[Install.AddReg.NTamd64]", "[Install.AddReg.NTamd64]\nHKR,,LowerFilters,0x00010000,\"x\"")));
+        // Windows' own driver pulled in (Intel chipset INFs do this): can't tell, so real
+        assert!(!names_only(&AMD_INF.replace("AddReg=Install.AddReg.NTamd64", "Include=machine.inf\nNeeds=PCI_DRV")));
+        // a section that isn't there
+        assert!(!names_only(&AMD_INF.replace("AddReg=Install.AddReg.NTamd64", "AddReg=Missing.AddReg")));
+        assert!(!names_only(""));
+        assert!(!names_only("garbage"));
+        assert_eq!(strip_comment(r#"a = "x;y" ; note"#), r#"a = "x;y" "#);
+    }
 
     const ROW: &str = r#"<tr id="303ce393-7464-45d9-b1e5-b2f5441aa666_R1" style="border-width:0px;">
 		<td class="resultsbottomBorder resultspadding resultsIconWidth " id="303ce393-7464-45d9-b1e5-b2f5441aa666_C0_R1">
