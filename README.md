@@ -19,6 +19,7 @@
 | 硬盘健康 | 读取 SMART / NVMe 健康数据（不装额外软件也能读 NVMe），给出寿命和风险提示 |
 | 垃圾清理 | 临时文件、更新缓存、旧安装包、显卡驱动残留；被占用的文件自动跳过 |
 | 注册表 | 只清理指向已不存在文件的条目，每一项删除前都导出 `.reg` 备份，可以一键还原 |
+| 磁盘空间 | 看清硬盘空间被什么占了：按文件夹逐层查看、最大的文件，并用大白话说明 WinSxS、休眠文件、Windows.old、微信文件、游戏库、WSL 虚拟磁盘等是什么、能不能删、该去哪里清理（只读取，不删除任何东西） |
 | 开机启动 | 列出开机自动运行的程序、计划任务和第三方服务，可以关掉不需要的（随时能改回来）；会提示哪些是给这台电脑上没有的硬件用的，比如没有三星硬盘时的 Samsung Magician |
 | 硬件信息 | CPU（实测每个核心的真实频率）、缓存、内存条、主板、显卡；检查 BIOS 设置和常见问题，可选给出超频 / 降压建议（只给建议，不改任何设置） |
 | 实时监控 | 每个逻辑处理器的占用、内核态 / 用户态 / 中断 / DPC、休眠状态；进程列表（普通权限也能看全）；内存构成；显卡（NVIDIA 和 AMD 显卡、AMD 核显可看温度、频率、功耗和风扇）；硬盘和网络；最高 / 最低 / 平均值；可无限时长记录到 CSV；可选把读数通过共享内存提供给桌面小部件和脚本（[格式说明](docs/shared-memory.md)） |
@@ -107,7 +108,7 @@ RigWise 与文中提到的任何商业软件或硬件厂商都没有关联，相
 **RigWise** is a free, open-source (GPL-3.0) all-in-one PC maintenance and hardware toolkit for Windows 10/11:
 
 - **Updates:** software via winget, WHQL drivers via Windows Update, NVIDIA drivers checked against nvidia.com, and Windows Update with error explanations and a repair ladder.
-- **Cleanup and repair:** junk cleanup, a cautious registry cleaner that backs up every key to `.reg` before deleting it, a startup manager (programs, scheduled tasks and third-party services; every change can be switched back, and it points out tools for hardware the PC doesn't have, such as Samsung Magician without a Samsung drive), and DISM/SFC.
+- **Cleanup and repair:** junk cleanup, a disk space analyser (what takes the space, folder by folder and the largest files, with plain explanations of known items such as WinSxS, the hibernation file, Windows.old, WeChat files, game libraries and WSL disks, and where to clean them; read-only), a cautious registry cleaner that backs up every key to `.reg` before deleting it, a startup manager (programs, scheduled tasks and third-party services; every change can be switched back, and it points out tools for hardware the PC doesn't have, such as Samsung Magician without a Samsung drive), and DISM/SFC.
 - **Hardware:** detailed hardware info with real measured per-core clocks, SMART/NVMe drive health, and a live monitor (per-logical-processor load, kernel/DPC time, processes, memory, GPU, disk, network, CSV logging), optionally shared with other programs through [shared memory](docs/shared-memory.md).
 - **Testing:** disk, memory and CPU benchmarks, plus stability tests (verified CPU burn-in and an in-Windows memory test).
 
