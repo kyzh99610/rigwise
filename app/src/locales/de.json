@@ -102,7 +102,6 @@
   "清理完成，释放了 {size}": "Bereinigung abgeschlossen, {size} freigegeben",
   "请先勾选要修复的项目": "Wählen Sie zuerst die zu reparierenden Elemente aus",
   "修复注册表": "Registrierung reparieren",
-  "将修复 {n} 个问题。\n每一项在删除前都会先导出成 .reg 备份文件，随时可以在下面“备份与还原”里一键恢复。": "{n} {n|Problem wird|Probleme werden} repariert.\nVor dem Löschen wird jeder Eintrag als .reg-Sicherung exportiert und lässt sich unten unter „Sicherung und Wiederherstellung“ jederzeit mit einem Klick wiederherstellen.",
   "备份并修复": "Sichern und reparieren",
   "修复 HKEY_LOCAL_MACHINE 里的项目": "Einträge unter HKEY_LOCAL_MACHINE reparieren",
   "已修复 {n} 项，{failed} 项失败": "{n} repariert, {failed} fehlgeschlagen",
@@ -2810,5 +2809,13 @@
   "已隐藏这条建议。可以在“硬件信息”页的建议列表最下面恢复显示。": "Empfehlung ausgeblendet. Unten in der Liste auf der Seite „Hardwareinfo“ können Sie sie wieder anzeigen.",
   "已隐藏 {n} 条建议": "{n} {n|Empfehlung|Empfehlungen} ausgeblendet",
   "恢复显示": "Wieder anzeigen",
-  "没有需要显示的建议": "Keine Empfehlungen anzuzeigen"
+  "没有需要显示的建议": "Keine Empfehlungen anzuzeigen",
+  "将修复 {n} 项。": "{n} {n|Eintrag wird|Einträge werden} repariert.",
+  "将修复 {n} 项（共 {values} 个注册表值）。": "{n} {n|Eintrag wird|Einträge werden} repariert ({values} Registrierungswerte).",
+  "每一项在删除前都会先导出成 .reg 备份文件，随时可以在下面“备份与还原”里一键恢复。": "Vor dem Löschen wird jeder Eintrag als .reg-Sicherung exportiert und lässt sich unten unter „Sicherung und Wiederherstellung“ jederzeit mit einem Klick wiederherstellen.",
+  "微软驱动目录还在查": "Microsoft Update-Katalog wird noch geprüft",
+  "{name}：程序文件已经是 {v}，只是 Windows 应用列表里的版本号还没改，不再提示更新": "{name}: Die Programmdateien sind bereits {v}, nur die Version in der Windows-App-Liste wurde nicht geändert; das Update wird nicht mehr angeboten",
+  "✔ 已确认：程序文件已经是 {v}": "✔ Bestätigt: Die Programmdateien sind jetzt {v}",
+  "ℹ Windows 的应用列表里还写着 {old}（这条记录没跟着改），不影响使用": "ℹ In der Windows-App-Liste steht noch {old} (dieser Eintrag wurde nicht mitgeändert); das hat keinen Einfluss auf das Programm",
+  "上次清理时 Windows 不让删（是还没下完或暂停中的更新），这次先不勾。等 Windows 更新装完再清": "Bei der letzten Bereinigung hat Windows das Löschen verweigert (Updates werden noch geladen oder sind angehalten), daher ist es diesmal nicht angehakt. Erst bereinigen, wenn Windows Update fertig installiert hat"
 }

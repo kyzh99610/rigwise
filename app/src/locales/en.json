@@ -102,7 +102,6 @@
   "清理完成，释放了 {size}": "Cleanup finished. Freed {size}.",
   "请先勾选要修复的项目": "Select the items you want to fix first",
   "修复注册表": "Fix registry issues",
-  "将修复 {n} 个问题。\n每一项在删除前都会先导出成 .reg 备份文件，随时可以在下面“备份与还原”里一键恢复。": "{n} {n|issue|issues} will be fixed.\nEach entry is exported to a .reg backup file before it's deleted, so you can restore it anytime with one click under “Backup and restore” below.",
   "备份并修复": "Back up and fix",
   "修复 HKEY_LOCAL_MACHINE 里的项目": "Fix items in HKEY_LOCAL_MACHINE",
   "已修复 {n} 项，{failed} 项失败": "Fixed {n} {n|item|items}, {failed} failed",
@@ -2810,5 +2809,13 @@
   "已隐藏这条建议。可以在“硬件信息”页的建议列表最下面恢复显示。": "Tip hidden. You can show it again at the bottom of the tips on the Hardware info page.",
   "已隐藏 {n} 条建议": "{n} {n|tip|tips} hidden",
   "恢复显示": "Show again",
-  "没有需要显示的建议": "No tips to show"
+  "没有需要显示的建议": "No tips to show",
+  "将修复 {n} 项。": "{n} {n|item|items} will be fixed.",
+  "将修复 {n} 项（共 {values} 个注册表值）。": "{n} {n|item|items} will be fixed ({values} registry values).",
+  "每一项在删除前都会先导出成 .reg 备份文件，随时可以在下面“备份与还原”里一键恢复。": "Each entry is exported to a .reg backup file before it's deleted, so you can restore it anytime with one click under “Backup and restore” below.",
+  "微软驱动目录还在查": "Still checking the Microsoft Update Catalog",
+  "{name}：程序文件已经是 {v}，只是 Windows 应用列表里的版本号还没改，不再提示更新": "{name}: the program files are already {v}; only the version in Windows' list of installed apps hasn't changed, so the update is no longer offered",
+  "✔ 已确认：程序文件已经是 {v}": "✔ Confirmed: the program files are now {v}",
+  "ℹ Windows 的应用列表里还写着 {old}（这条记录没跟着改），不影响使用": "ℹ Windows' list of installed apps still says {old} (that entry wasn't updated); this doesn't affect the program",
+  "上次清理时 Windows 不让删（是还没下完或暂停中的更新），这次先不勾。等 Windows 更新装完再清": "Windows wouldn't let the last cleanup delete this (updates still downloading or paused), so it isn't ticked this time. Clean it after Windows Update has finished installing"
 }

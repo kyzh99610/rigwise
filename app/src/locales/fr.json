@@ -102,7 +102,6 @@
   "清理完成，释放了 {size}": "Nettoyage terminé : {size} libérés",
   "请先勾选要修复的项目": "Cochez d'abord les éléments à réparer",
   "修复注册表": "Réparer le Registre",
-  "将修复 {n} 个问题。\n每一项在删除前都会先导出成 .reg 备份文件，随时可以在下面“备份与还原”里一键恢复。": "{n} {n|problème sera réparé|problèmes seront réparés}.\nAvant toute suppression, chaque élément est exporté dans un fichier de sauvegarde .reg que vous pouvez restaurer en un clic dans « Sauvegarde et restauration », plus bas.",
   "备份并修复": "Sauvegarder et réparer",
   "修复 HKEY_LOCAL_MACHINE 里的项目": "Réparer les éléments de HKEY_LOCAL_MACHINE",
   "已修复 {n} 项，{failed} 项失败": "{n} {n|élément réparé|éléments réparés}, {failed} en échec",
@@ -2810,5 +2809,13 @@
   "已隐藏这条建议。可以在“硬件信息”页的建议列表最下面恢复显示。": "Conseil masqué. Vous pouvez le réafficher en bas de la liste sur la page « Infos matériel ».",
   "已隐藏 {n} 条建议": "{n} {n|conseil masqué|conseils masqués}",
   "恢复显示": "Réafficher",
-  "没有需要显示的建议": "Aucun conseil à afficher"
+  "没有需要显示的建议": "Aucun conseil à afficher",
+  "将修复 {n} 项。": "{n} {n|élément sera réparé|éléments seront réparés}.",
+  "将修复 {n} 项（共 {values} 个注册表值）。": "{n} {n|élément sera réparé|éléments seront réparés} ({values} valeurs de registre).",
+  "每一项在删除前都会先导出成 .reg 备份文件，随时可以在下面“备份与还原”里一键恢复。": "Avant toute suppression, chaque élément est exporté dans un fichier de sauvegarde .reg que vous pouvez restaurer en un clic dans « Sauvegarde et restauration », plus bas.",
+  "微软驱动目录还在查": "Catalogue Microsoft Update en cours de vérification",
+  "{name}：程序文件已经是 {v}，只是 Windows 应用列表里的版本号还没改，不再提示更新": "{name} : les fichiers du programme sont déjà en {v}, seule la version dans la liste des applications de Windows n'a pas changé ; la mise à jour n'est plus proposée",
+  "✔ 已确认：程序文件已经是 {v}": "✔ Confirmé : les fichiers du programme sont maintenant en {v}",
+  "ℹ Windows 的应用列表里还写着 {old}（这条记录没跟着改），不影响使用": "ℹ La liste des applications de Windows indique encore {old} (cette entrée n'a pas été mise à jour) ; cela n'affecte pas le programme",
+  "上次清理时 Windows 不让删（是还没下完或暂停中的更新），这次先不勾。等 Windows 更新装完再清": "Lors du dernier nettoyage, Windows a refusé la suppression (mises à jour en cours de téléchargement ou en pause) ; ce n'est donc pas coché cette fois. Nettoyez après la fin de l'installation de Windows Update"
 }

@@ -134,7 +134,9 @@ const S = {
     drives: null as SpDrive[] | null, root: "", loading: false, prog: null as SpProgress | null, err: "",
     sum: null as SpSummary | null, view: null as SpView | null, tab: "notable" as "notable" | "tree" | "files",
   },
-  regSel: new Set<string>(), regStatus: {} as Record<string, Status>, regResult: null as RegFixResult | null, backups: [] as Backup[],
+  regSel: new Set<string>(), regStatus: {} as Record<string, Status>, regResult: null as RegFixResult | null,
+  // rows of the list that the last fix covered (the list shows a key's values for one missing file as one row)
+  regFixedRows: 0, backups: [] as Backup[],
 
   log: "",
   r0: null as Ring0Status | null, r0Err: "",
@@ -896,11 +898,15 @@ async function cleanJunk() {
 
 async function fixRegistry() {
   if (!S.reg) return;
-  const ids = S.reg.filter((i) => S.regSel.has(i.id)).map((i) => i.id);
+  const picked = S.reg.filter((i) => S.regSel.has(i.id));
+  const ids = picked.map((i) => i.id);
   if (!ids.length) return toast(t("请先勾选要修复的项目"));
+  const rows = regGroups(picked).length;
   const r = await modal({
     title: t("修复注册表"),
-    body: t("将修复 {n} 个问题。\n每一项在删除前都会先导出成 .reg 备份文件，随时可以在下面“备份与还原”里一键恢复。", { n: ids.length }) + (S.settings?.restore_point && S.sys?.is_admin ? "\n" + t("另外还会先创建一个系统还原点。") : ""),
+    body: (rows === ids.length ? t("将修复 {n} 项。", { n: rows }) : t("将修复 {n} 项（共 {values} 个注册表值）。", { n: rows, values: ids.length }))
+      + "\n" + t("每一项在删除前都会先导出成 .reg 备份文件，随时可以在下面“备份与还原”里一键恢复。")
+      + (S.settings?.restore_point && S.sys?.is_admin ? "\n" + t("另外还会先创建一个系统还原点。") : ""),
     ok: t("备份并修复"),
   });
   if (r !== "ok") return;
@@ -912,8 +918,9 @@ async function fixRegistry() {
   S.regStatus = {};
   if (out?.result) {
     S.regResult = out.result;
+    S.regFixedRows = rows;
     const { fixed, failed } = out.result;
-    toast(failed ? t("已修复 {n} 项，{failed} 项失败", { n: fixed, failed }) : t("已修复 {n} 项", { n: fixed }), failed ? "bad" : "ok");
+    toast(failed ? t("已修复 {n} 项，{failed} 项失败", { n: fixed, failed }) : t("已修复 {n} 项", { n: rows }), failed ? "bad" : "ok");
   }
   void scanRegistry();
 }
@@ -1409,6 +1416,8 @@ function pageHome() {
     : S.drv.pending_restart?.length ? t("个可装，{n} 个已装好等重启", { n: S.drv.pending_restart.length })
     : t("系统已是最新");
   // what the hardware check found that needs doing: unexpected restarts, hardware errors, overheating …
+  // the catalog refused requests and the window continues by itself later: not "all up to date" yet
+  const catPending = S.catLoading || S.catRetry.at > Date.now();
   const warns = shownTips().filter((x) => x.level === "warn");
   const attention = warns.length
     ? `<div class="attn-list">${warns
@@ -1426,7 +1435,7 @@ function pageHome() {
   ${attention}
   <div class="cards">
     ${card("apps", t("软件更新"), S.apps ? String(appCount()) : "—", S.apps ? (appCount() ? t("个软件有官方新版") : t("所有软件都是最新")) : notScanned, S.appsLoading, appCount() === 0)}
-    ${card("drivers", t("驱动更新"), S.drv ? String(drvCount()) : "—", S.drv ? (drvCount() ? t("个驱动可以更新") : t("驱动都是最新")) : notScanned, S.drvLoading, drvCount() === 0)}
+    ${card("drivers", t("驱动更新"), S.drv ? String(drvCount()) : "—", S.drv ? (drvCount() ? t("个驱动可以更新") : catPending ? t("微软驱动目录还在查") : t("驱动都是最新")) : notScanned, S.drvLoading, drvCount() === 0 && !catPending)}
     ${card("winupdate", t("Windows 更新"), S.drv ? String(wuCount()) : "—", wuLabel, S.drvLoading, wuCount() === 0 && failCount() === 0 && !S.drv?.pending_restart?.length)}
     ${card("hardware", t("硬件检查"), H.tips ? String(warns.length) : "—", H.tips ? (warns.length ? t("条建议处理") : t("没有发现问题")) : notScanned, H.hwLoading, warns.length === 0)}
     ${card("disks", t("硬盘健康"), diskNum, S.disks ? (diskBad() || diskWarn() ? t("点进去看详情") : t("没有发现问题")) : notScanned, S.disksLoading, !diskBad() && !diskWarn())}
@@ -1861,7 +1870,7 @@ function pageRegistry() {
     const { fixed, failed, messages, backup } = S.regResult;
     const msg = failed
       ? t("已修复 {n} 项，{failed} 项失败：{errors}", { n: fixed, failed, errors: messages.slice(0, 3).join(t("；")) })
-      : t("已修复 {n} 项", { n: fixed });
+      : t("已修复 {n} 项", { n: S.regFixedRows || fixed });
     h += `<div class="note ${failed ? "warn" : "ok"}">${esc(msg)}${backup ? esc(t("。备份已保存，可以在下面还原。")) : ""}</div>`;
   }
   if (!S.reg) return h + (S.regLoading ? loadingBlock(t("正在检查注册表…")) : "");

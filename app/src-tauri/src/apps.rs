@@ -44,6 +44,9 @@ pub struct InstalledApp {
     pub dir: String,
     pub key_name: String,
     pub update_id: Option<String>,
+    /// The program's own exe (DisplayIcon, unless that is an uninstaller or setup stub), "" if none.
+    #[serde(skip)]
+    pub exe: String,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -125,6 +128,56 @@ fn program_exe(value: &str) -> Option<PathBuf> {
 fn is_setup_exe(p: &Path) -> bool {
     let n = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     ["unins", "uninst", "setup", "install", "update"].iter().any(|x| n.starts_with(x))
+}
+
+/// The product version in an exe's fixed version information ("3.34.8.0"), language-independent.
+fn exe_version(p: &Path) -> Option<String> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO};
+    let path = HSTRING::from(p.as_os_str());
+    unsafe {
+        let size = GetFileVersionInfoSizeW(&path, None);
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(&path, None, size, data.as_mut_ptr() as *mut _).ok()?;
+        let mut ptr = std::ptr::null_mut();
+        let mut len = 0u32;
+        if !VerQueryValueW(data.as_ptr() as *const _, &HSTRING::from("\\"), &mut ptr, &mut len).as_bool() || ptr.is_null() || (len as usize) < std::mem::size_of::<VS_FIXEDFILEINFO>() {
+            return None;
+        }
+        let f = &*(ptr as *const VS_FIXEDFILEINFO);
+        if f.dwSignature != 0xFEEF04BD {
+            return None;
+        }
+        Some(format!("{}.{}.{}.{}", f.dwProductVersionMS >> 16, f.dwProductVersionMS & 0xFFFF, f.dwProductVersionLS >> 16, f.dwProductVersionLS & 0xFFFF))
+    }
+}
+
+/// Two dotted version numbers that are the same apart from trailing zeros ("3.34.8" = "3.34.8.0").
+/// Both need at least two parts and digits only, so build tags or dates never match by accident.
+fn same_version(a: &str, b: &str) -> bool {
+    let parts = |v: &str| -> Option<Vec<u64>> {
+        let mut p = v.trim().split('.').map(|x| x.parse::<u64>().ok()).collect::<Option<Vec<u64>>>()?;
+        if p.len() < 2 {
+            return None;
+        }
+        while p.len() > 1 && p.last() == Some(&0) {
+            p.pop();
+        }
+        Some(p)
+    };
+    matches!((parts(a), parts(b)), (Some(x), Some(y)) if x == y)
+}
+
+/// The program's own exe already carries the version winget offers, while Windows' list of
+/// installed apps still shows the old one: the files were replaced but the uninstall entry wasn't
+/// (a program's own updater, or an installer whose registry write didn't land), and winget then
+/// offers the same update forever. Seen 2026-12-16 on the 13900KS: Cursor.exe 3.34.8 under a
+/// 3.33.34 entry.
+fn exe_has_version(app: &InstalledApp, version: &str) -> bool {
+    !app.exe.is_empty() && exe_version(Path::new(&app.exe)).is_some_and(|v| same_version(&v, version))
 }
 
 /// 32 or 64 from a PE file's machine field.
@@ -220,10 +273,15 @@ pub fn installed_apps() -> Vec<InstalledApp> {
             } else {
                 uninst.as_ref().or(icon.as_ref()).and_then(|p| p.parent()).map(|d| d.to_string_lossy().to_string()).unwrap_or_default()
             };
-            let bits = icon.as_deref().filter(|p| !is_setup_exe(p)).and_then(pe_bits).unwrap_or(0);
+            let program = icon.as_deref().filter(|p| !is_setup_exe(p));
+            let bits = program.and_then(pe_bits).unwrap_or(0);
+            let exe = program.map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+            // an installer that never filled in its template ("%version%", 洛克王国 launcher)
+            let version = reg_str(&k, "DisplayVersion");
+            let version = if version.len() > 2 && version.starts_with('%') && version.ends_with('%') { String::new() } else { version };
             out.push(InstalledApp {
                 name,
-                version: reg_str(&k, "DisplayVersion"),
+                version,
                 publisher: reg_str(&k, "Publisher"),
                 location,
                 install_date,
@@ -234,6 +292,7 @@ pub fn installed_apps() -> Vec<InstalledApp> {
                 dir,
                 key_name,
                 update_id: None,
+                exe,
             });
         }
     }
@@ -516,6 +575,13 @@ pub fn scan(settings: &Settings) -> AppScan {
             log(&tr!("{name}：{v} 已经和旧版本并排装好，不再提示更新旧版本", name = u.name, v = u.available));
         }
         !dup
+    });
+    updates.retain(|u| {
+        let stale = match_arp(u, &installed).is_some_and(|i| !same_version(&installed[i].version, &u.available) && exe_has_version(&installed[i], &u.available));
+        if stale {
+            log(&tr!("{name}：程序文件已经是 {v}，只是 Windows 应用列表里的版本号还没改，不再提示更新", name = u.name, v = u.available));
+        }
+        !stale
     });
     for u in updates.iter_mut() {
         if let Some(i) = match_arp(u, &installed) {
@@ -1354,6 +1420,10 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
             if v == u.available || (avail.is_empty() && v != u.installed && !v.eq_ignore_ascii_case("unknown")) {
                 res.verified = true;
                 res.checks.push(tr!("✔ 已确认：现在的版本是 {v}", v));
+            } else if arp.is_some_and(|a| exe_has_version(a, &u.available)) {
+                res.verified = true;
+                res.checks.push(tr!("✔ 已确认：程序文件已经是 {v}", v = u.available));
+                res.checks.push(tr!("ℹ Windows 的应用列表里还写着 {old}（这条记录没跟着改），不影响使用", old = v));
             } else if reboot {
                 res.checks.push(tr!("ℹ 现在显示版本 {v}，重启后才会生效", v));
             } else {
@@ -1520,6 +1590,20 @@ fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Report
 #[cfg(test)]
 mod tests {
     #[test]
+    fn stale_uninstall_entry() {
+        assert!(super::same_version("3.34.8", "3.34.8.0"));
+        assert!(super::same_version(" 3.34.8 ", "3.34.8"));
+        assert!(!super::same_version("3.34.8", "3.34.80"));
+        assert!(!super::same_version("3.33.34", "3.34.8"));
+        // one part, dates and tags never match
+        assert!(!super::same_version("1", "1.0"));
+        assert!(!super::same_version("2026-12", "2026.12"));
+        assert!(!super::same_version("", ""));
+        let v = super::exe_version(std::path::Path::new(r"C:\Windows\System32\cmd.exe")).expect("cmd.exe has version information");
+        assert_eq!(v.split('.').count(), 4, "{v}");
+    }
+
+    #[test]
     fn program_bitness() {
         use super::{is_setup_exe, pe_bits, program_exe};
         assert_eq!(pe_bits(&std::env::current_exe().unwrap()), Some(64));
@@ -1549,6 +1633,7 @@ mod tests {
             x86: false,
             key_name: key.into(),
             update_id: None,
+            exe: String::new(),
             bits: 0,
             dir: String::new(),
         };
@@ -1590,6 +1675,7 @@ mod tests {
             x86: false,
             key_name: key.into(),
             update_id: None,
+            exe: String::new(),
             bits: 0,
             dir: String::new(),
         };
@@ -1730,6 +1816,7 @@ mod tests {
             dir: String::new(),
             key_name: key.into(),
             update_id: None,
+            exe: String::new(),
         }
     }
 

@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use crate::progress::Reporter;
 use crate::settings::Settings;
@@ -283,6 +284,15 @@ try {
     Ok(v)
 }
 
+/// What Windows kept in the Delivery Optimization cache at the last cleanup (bytes, when): downloads
+/// still running or paused, which Delete-DeliveryOptimizationCache leaves alone (13900KS, 2026-12-16:
+/// 3.49 GB of Windows Update downloads). The scan doesn't tick it again while it hasn't grown.
+static DO_KEPT: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+
+fn do_kept_unchanged(size: u64) -> bool {
+    DO_KEPT.lock().unwrap().is_some_and(|(kept, when)| when.elapsed() < Duration::from_secs(24 * 3600) && size <= kept + kept / 20)
+}
+
 pub fn scan(s: &Settings) -> Vec<JunkItem> {
     let admin = util::is_admin();
     let min_age = Duration::from_secs(s.temp_min_age_hours as u64 * 3600);
@@ -291,6 +301,7 @@ pub fn scan(s: &Settings) -> Vec<JunkItem> {
         let (size, files) = measure(&t, min_age);
         let available = t.blocked.is_none() && (!t.needs_admin || admin);
         let known = admin || !t.needs_admin || readable(&t);
+        let kept = t.id == "delivery_opt" && size > 0 && do_kept_unchanged(size);
         out.push(JunkItem {
             id: t.id.into(),
             name: crate::i18n::t(t.name),
@@ -298,11 +309,12 @@ pub fn scan(s: &Settings) -> Vec<JunkItem> {
             size,
             size_text: if known { fmt_size(size) } else { "—".into() },
             files,
-            default_on: t.default_on,
+            default_on: t.default_on && !kept,
             needs_admin: t.needs_admin,
             available,
             note: match &t.blocked {
                 Some(why) => why.clone(),
+                None if kept => tr!("上次清理时 Windows 不让删（是还没下完或暂停中的更新），这次先不勾。等 Windows 更新装完再清"),
                 None if !known => tr!("需要管理员权限（现在统计不到大小）"),
                 None if !available => tr!("需要管理员权限"),
                 None => String::new(),
@@ -398,6 +410,7 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
                 let _ = util::powershell("Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue", &[], Duration::from_secs(300));
                 let after = measure(t, Duration::ZERO).0;
                 r.freed = before.saturating_sub(after);
+                *DO_KEPT.lock().unwrap() = (after > 0).then(|| (after, Instant::now()));
                 if after > 0 {
                     // Windows keeps downloads that are still in progress or paused (Windows Update,
                     // Microsoft Store) and files pinned for sharing.

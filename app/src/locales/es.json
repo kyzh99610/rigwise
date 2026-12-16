@@ -102,7 +102,6 @@
   "清理完成，释放了 {size}": "Limpieza completada: se liberaron {size}",
   "请先勾选要修复的项目": "Primero selecciona los elementos que quieres reparar",
   "修复注册表": "Reparar el Registro",
-  "将修复 {n} 个问题。\n每一项在删除前都会先导出成 .reg 备份文件，随时可以在下面“备份与还原”里一键恢复。": "Se repararán {n} {n|problema|problemas}.\nAntes de eliminar cada elemento se exporta a un archivo de copia de seguridad .reg, que puedes restaurar con un clic más abajo, en «Copia de seguridad y restauración».",
   "备份并修复": "Copiar y reparar",
   "修复 HKEY_LOCAL_MACHINE 里的项目": "Reparar elementos de HKEY_LOCAL_MACHINE",
   "已修复 {n} 项，{failed} 项失败": "{n} {n|elemento reparado|elementos reparados}, {failed} con error",
@@ -2810,5 +2809,13 @@
   "已隐藏这条建议。可以在“硬件信息”页的建议列表最下面恢复显示。": "Recomendación oculta. Puedes volver a mostrarla al final de la lista en la página «Información de hardware».",
   "已隐藏 {n} 条建议": "{n} {n|recomendación oculta|recomendaciones ocultas}",
   "恢复显示": "Volver a mostrar",
-  "没有需要显示的建议": "No hay recomendaciones para mostrar"
+  "没有需要显示的建议": "No hay recomendaciones para mostrar",
+  "将修复 {n} 项。": "Se {n|reparará|repararán} {n} {n|elemento|elementos}.",
+  "将修复 {n} 项（共 {values} 个注册表值）。": "Se {n|reparará|repararán} {n} {n|elemento|elementos} ({values} valores del registro).",
+  "每一项在删除前都会先导出成 .reg 备份文件，随时可以在下面“备份与还原”里一键恢复。": "Antes de eliminar cada elemento se exporta a un archivo de copia de seguridad .reg, que puedes restaurar con un clic más abajo, en «Copia de seguridad y restauración».",
+  "微软驱动目录还在查": "Aún consultando el Catálogo de Microsoft Update",
+  "{name}：程序文件已经是 {v}，只是 Windows 应用列表里的版本号还没改，不再提示更新": "{name}: los archivos del programa ya son la {v}; solo la versión de la lista de aplicaciones de Windows no ha cambiado, así que ya no se ofrece la actualización",
+  "✔ 已确认：程序文件已经是 {v}": "✔ Confirmado: los archivos del programa ya son la {v}",
+  "ℹ Windows 的应用列表里还写着 {old}（这条记录没跟着改），不影响使用": "ℹ La lista de aplicaciones de Windows todavía indica {old} (esa entrada no se actualizó); no afecta al programa",
+  "上次清理时 Windows 不让删（是还没下完或暂停中的更新），这次先不勾。等 Windows 更新装完再清": "En la última limpieza Windows no permitió borrarlo (actualizaciones aún descargándose o en pausa), así que esta vez no está marcado. Límpialo cuando Windows Update termine de instalar"
 }

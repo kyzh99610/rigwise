@@ -704,6 +704,7 @@ mod tests {
             dir: String::new(),
             key_name: String::new(),
             update_id: None,
+            exe: String::new(),
         }
     }
 
