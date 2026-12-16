@@ -2798,5 +2798,8 @@
   "⚠ Windows 更新重试：{message}": "⚠ Windows Update retry: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Fixed: installed directly from the Microsoft Update Catalog; restart to finish",
   "⚠ 官方目录直接安装：{message}": "⚠ Direct install from Microsoft Update Catalog: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)",
+  "注意：勾选的 Windows 更新驱动里有比现在用的更旧的版本，装了会降级。": "Note: some of the Windows Update drivers you ticked are older than the ones in use. Installing them would downgrade.",
+  "比现在用的旧": "Older than the one in use",
+  "这个设备现在用的是 {current}，比 Windows 更新推荐的这一版新。Windows 更新优先推荐写着这台电脑型号的版本，哪怕它更旧；装了反而会降级，不建议装。": "This device already runs {current}, which is newer than the version Windows Update recommends. Windows Update prefers the version that names this PC's model, even when it's older. Installing it would downgrade the driver, so we don't recommend it."
 }
