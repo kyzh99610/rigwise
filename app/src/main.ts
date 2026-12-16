@@ -561,10 +561,17 @@ async function scanCatalog(auto = false) {
   const wait = CAT_RETRY_MIN[S.catRetry.n];
   if (S.cat?.throttled && wait) {
     S.catRetry.at = Date.now() + wait * 60000;
-    S.catRetry.timer = window.setTimeout(() => {
+    const again = () => {
+      // not while something is being installed: that changes S.cat (installed drivers leave the list)
+      if (S.busy) {
+        S.catRetry.at = Date.now() + 60000;
+        S.catRetry.timer = window.setTimeout(again, 60000);
+        return;
+      }
       S.catRetry.n++;
       void scanCatalog(true);
-    }, wait * 60000);
+    };
+    S.catRetry.timer = window.setTimeout(again, wait * 60000);
   }
   render();
 }
@@ -917,8 +924,9 @@ async function fixRegistry() {
   );
   S.regStatus = {};
   if (out?.result) {
-    S.regResult = out.result;
-    const { fixed, failed } = out.result;
+    // per row like the list when everything worked; per value when some failed (they may share a row)
+    S.regResult = out.result.failed ? out.result : { ...out.result, fixed: rows };
+    const { fixed, failed } = S.regResult;
     toast(failed ? t("已修复 {n} 项，{failed} 项失败", { n: fixed, failed }) : t("已修复 {n} 项", { n: fixed }), failed ? "bad" : "ok");
   }
   void scanRegistry();
@@ -1223,6 +1231,8 @@ const appCount = () => S.apps?.updates.filter((u) => !u.ignored).length ?? 0;
 const nvUpdate = () => S.drv?.gpus.find((g) => g.vendor === "nvidia" && g.update_available);
 const drvCount = () => (S.drv ? S.drv.wu_drivers.filter((x) => !x.older).length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.length ?? 0) : 0);
 const wuCount = () => S.drv?.system_updates.length ?? 0;
+/** The catalog lookup was refused (throttled) or failed: "no driver to offer" is then not known. */
+const catIncomplete = () => !!S.cat && !S.catLoading && (S.cat.failed > 0 || !!S.cat.error);
 /** A driver that failed to install and that Windows Update no longer offers (the device got a newer
  *  driver, or Windows picked a better match): nothing is left to fix. Known once the driver scan is in. */
 const staleDriverFail = (f: Failing) =>
@@ -1344,7 +1354,7 @@ function head(title: string, sub: string, more = "") {
 function renderBanners() {
   let h = jobHtml();
   if (S.rebootPending)
-    h += `<div class="banner warn"><b>${esc(t("需要重启"))}</b><span class="grow">${esc(t("有更新要重启电脑后才能完成。"))}</span>
+    h += `<div class="banner warn"><b>${esc(t("需要重启"))}</b><span class="grow">${esc(t("有更新或修复要重启电脑后才能完成。"))}</span>
       <button class="btn sm" data-act="reboot">${esc(t("立即重启"))}</button></div>`;
   const u = S.update;
   if (u && u.phase === "ready" && !u.cannot_install)
@@ -1380,6 +1390,8 @@ function summarySentence() {
   else if (diskWarn()) todo.push(t("{n} 块硬盘需要注意", { n: diskWarn() }));
   if (junkTotal() > 500 * 1048576) todo.push(t("{size} 垃圾可以清", { size: fmtSize(junkTotal()) }));
   if (hwWarn()) todo.push(t("{n} 条硬件建议", { n: hwWarn() }));
+  if (!todo.length && S.catLoading) return t("正在微软官方驱动目录里按硬件 ID 查找…");
+  if (!todo.length && catIncomplete()) return t("没发现要处理的事；微软驱动目录这次没查完，驱动是不是最新还不确定。");
   if (!todo.length) return t("一切正常：软件、驱动、系统更新都是最新的，硬盘也健康。");
   return t("发现 {list}。点下面的卡片逐个处理。", { list: todo.join(t("、")) });
 }
@@ -1409,14 +1421,18 @@ function pageHome() {
   const problems = s?.problem_devices ?? [];
   const diskNum = S.disks ? (diskBad() ? t("{n} 块有风险", { n: diskBad() }) : diskWarn() ? t("{n} 块注意", { n: diskWarn() }) : t("{n} 块健康", { n: S.disks.disks.length })) : "—";
   const notScanned = t("还没扫描");
+  // "all drivers are current" only once the catalog lookup is done and complete
+  const drvLabel = !S.drv ? notScanned
+    : drvCount() ? t("个驱动可以更新")
+    : S.catLoading ? t("正在扫描…")
+    : catIncomplete() ? (S.catRetry.at > Date.now() ? t("微软驱动目录还在查") : t("微软驱动目录这次没查完"))
+    : t("驱动都是最新");
   const wuLabel = !S.drv ? notScanned
     : failCount() ? t("个可装，{n} 个失败待修", { n: failCount() })
     : wuCount() ? t("个更新可以安装")
     : S.drv.pending_restart?.length ? t("个可装，{n} 个已装好等重启", { n: S.drv.pending_restart.length })
     : t("系统已是最新");
   // what the hardware check found that needs doing: unexpected restarts, hardware errors, overheating …
-  // the catalog refused requests and the window continues by itself later: not "all up to date" yet
-  const catPending = S.catLoading || S.catRetry.at > Date.now();
   const warns = shownTips().filter((x) => x.level === "warn");
   const attention = warns.length
     ? `<div class="attn-list">${warns
@@ -1434,7 +1450,7 @@ function pageHome() {
   ${attention}
   <div class="cards">
     ${card("apps", t("软件更新"), S.apps ? String(appCount()) : "—", S.apps ? (appCount() ? t("个软件有官方新版") : t("所有软件都是最新")) : notScanned, S.appsLoading, appCount() === 0)}
-    ${card("drivers", t("驱动更新"), S.drv ? String(drvCount()) : "—", S.drv ? (drvCount() ? t("个驱动可以更新") : catPending ? t("微软驱动目录还在查") : t("驱动都是最新")) : notScanned, S.drvLoading, drvCount() === 0 && !catPending)}
+    ${card("drivers", t("驱动更新"), S.drv ? String(drvCount()) : "—", drvLabel, S.drvLoading || (S.catLoading && !drvCount()), drvCount() === 0 && !catIncomplete())}
     ${card("winupdate", t("Windows 更新"), S.drv ? String(wuCount()) : "—", wuLabel, S.drvLoading, wuCount() === 0 && failCount() === 0 && !S.drv?.pending_restart?.length)}
     ${card("hardware", t("硬件检查"), H.tips ? String(warns.length) : "—", H.tips ? (warns.length ? t("条建议处理") : t("没有发现问题")) : notScanned, H.hwLoading, warns.length === 0)}
     ${card("disks", t("硬盘健康"), diskNum, S.disks ? (diskBad() || diskWarn() ? t("点进去看详情") : t("没有发现问题")) : notScanned, S.disksLoading, !diskBad() && !diskWarn())}

@@ -1,9 +1,9 @@
 //! Junk files: temp folders, update caches, leftover driver installers, old driver packages.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::progress::Reporter;
 use crate::settings::Settings;
@@ -208,6 +208,9 @@ fn measure(t: &Target, min_age: Duration) -> (u64, u64) {
                 }
             }
             s
+        } else if t.id == "delivery_opt" {
+            let kept = do_kept();
+            do_files(p).iter().filter(|f| !kept.contains(&do_key(f))).fold((0, 0), |a, f| (a.0 + f.2, a.1 + 1))
         } else if t.use_age {
             util::dir_size_older(p, min_age)
         } else {
@@ -224,6 +227,55 @@ fn measure(t: &Target, min_age: Duration) -> (u64, u64) {
         }
     }
     total
+}
+
+/// Delivery Optimization keeps its downloads as sparse files: a paused 900 MB download is a 900 MB
+/// file with 40 MB in it (seen 2026-12-16 on the 5980HX laptop: 4.39 GB of files, 1.40 GB on disk).
+/// So its size is what the files take on disk. Windows refuses to delete downloads that are still
+/// in progress or paused (`Delete-DeliveryOptimizationCache` keeps them, also finished parts of an
+/// unfinished update), and that rest would read as junk after every clean: the files left after the
+/// last clean are remembered in `do-kept.txt` with their size on disk and not counted again. Windows
+/// may also empty a file and keep it at its full size: a download that later goes on writes into it,
+/// so a file counts again once its size on disk changes. (path, size, size on disk) of every file
+/// under `dir`.
+fn do_files(dir: &Path) -> Vec<(PathBuf, u64, u64)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(e.path());
+            } else if let Ok(m) = e.metadata() {
+                let p = e.path();
+                let disk = crate::space::on_disk(&p.to_string_lossy()).unwrap_or(m.len()).min(m.len());
+                out.push((p, m.len(), disk));
+            }
+        }
+    }
+    out
+}
+
+fn do_key(f: &(PathBuf, u64, u64)) -> String {
+    format!("{}\t{}", f.2, f.0.to_string_lossy().to_lowercase())
+}
+
+fn do_kept_file() -> PathBuf {
+    util::data_dir().join("do-kept.txt")
+}
+
+/// The Delivery Optimization files Windows kept at the last clean (see `do_files`).
+fn do_kept() -> HashSet<String> {
+    std::fs::read_to_string(do_kept_file()).map(|t| t.lines().map(str::to_string).collect()).unwrap_or_default()
+}
+
+fn save_do_kept(left: &[(PathBuf, u64, u64)]) {
+    let txt: String = left.iter().map(|f| do_key(f) + "\n").collect();
+    let _ = if txt.is_empty() { std::fs::remove_file(do_kept_file()) } else { std::fs::write(do_kept_file(), txt) };
 }
 
 /// Can every existing folder of this target be listed? Without admin rights Windows\Temp, the
@@ -284,15 +336,6 @@ try {
     Ok(v)
 }
 
-/// What Windows kept in the Delivery Optimization cache at the last cleanup (bytes, when): downloads
-/// still running or paused, which Delete-DeliveryOptimizationCache leaves alone (13900KS, 2026-12-16:
-/// 3.49 GB of Windows Update downloads). The scan doesn't tick it again while it hasn't grown.
-static DO_KEPT: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
-
-fn do_kept_unchanged(size: u64) -> bool {
-    DO_KEPT.lock().unwrap().is_some_and(|(kept, when)| when.elapsed() < Duration::from_secs(24 * 3600) && size <= kept + kept / 20)
-}
-
 pub fn scan(s: &Settings) -> Vec<JunkItem> {
     let admin = util::is_admin();
     let min_age = Duration::from_secs(s.temp_min_age_hours as u64 * 3600);
@@ -301,7 +344,6 @@ pub fn scan(s: &Settings) -> Vec<JunkItem> {
         let (size, files) = measure(&t, min_age);
         let available = t.blocked.is_none() && (!t.needs_admin || admin);
         let known = admin || !t.needs_admin || readable(&t);
-        let kept = t.id == "delivery_opt" && size > 0 && do_kept_unchanged(size);
         out.push(JunkItem {
             id: t.id.into(),
             name: crate::i18n::t(t.name),
@@ -309,12 +351,11 @@ pub fn scan(s: &Settings) -> Vec<JunkItem> {
             size,
             size_text: if known { fmt_size(size) } else { "—".into() },
             files,
-            default_on: t.default_on && !kept,
+            default_on: t.default_on,
             needs_admin: t.needs_admin,
             available,
             note: match &t.blocked {
                 Some(why) => why.clone(),
-                None if kept => tr!("上次清理时 Windows 不让删（是还没下完或暂停中的更新），这次先不勾。等 Windows 更新装完再清"),
                 None if !known => tr!("需要管理员权限（现在统计不到大小）"),
                 None if !available => tr!("需要管理员权限"),
                 None => String::new(),
@@ -406,11 +447,13 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
                 continue;
             }
             if t.id == "delivery_opt" {
-                let before = measure(t, Duration::ZERO).0;
+                let on_disk = |v: &[(PathBuf, u64, u64)]| v.iter().map(|f| f.2).sum::<u64>();
+                let before = on_disk(&t.paths.iter().flat_map(|p| do_files(p)).collect::<Vec<_>>());
                 let _ = util::powershell("Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue", &[], Duration::from_secs(300));
-                let after = measure(t, Duration::ZERO).0;
+                let left: Vec<_> = t.paths.iter().flat_map(|p| do_files(p)).collect();
+                let after = on_disk(&left);
+                save_do_kept(&left);
                 r.freed = before.saturating_sub(after);
-                *DO_KEPT.lock().unwrap() = (after > 0).then(|| (after, Instant::now()));
                 if after > 0 {
                     // Windows keeps downloads that are still in progress or paused (Windows Update,
                     // Microsoft Store) and files pinned for sharing.
@@ -506,21 +549,33 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use super::*;
 
+    /// A preallocated download like Delivery Optimization's: the file is big, the disk use small.
     #[test]
-    fn delivery_opt_kept() {
-        let set = |v| *super::DO_KEPT.lock().unwrap() = v;
-        set(None);
-        assert!(!super::do_kept_unchanged(3_490_000_000), "nothing cleaned yet: ticked as usual");
-        set(Some((3_490_000_000, Instant::now())));
-        assert!(super::do_kept_unchanged(3_490_000_000));
-        assert!(super::do_kept_unchanged(3_600_000_000), "within 5 %");
-        assert!(!super::do_kept_unchanged(4_000_000_000), "grew: new downloads to clean");
-        if let Some(old) = Instant::now().checked_sub(Duration::from_secs(25 * 3600)) {
-            set(Some((3_490_000_000, old)));
-            assert!(!super::do_kept_unchanged(3_490_000_000), "a day later: ticked again");
+    fn delivery_optimization_counts_space_on_disk() {
+        let dir = std::env::temp_dir().join(format!("rigwise-do-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("job")).unwrap();
+        std::fs::write(dir.join("job").join("content.phf"), vec![7u8; 4096]).unwrap();
+        let bin = dir.join("job").join("content.bin");
+        std::fs::File::create(&bin).unwrap();
+        // fsutil marks the file sparse (works without admin on one's own file); then growing it
+        // allocates nothing
+        let sparse = std::process::Command::new("fsutil").args(["sparse", "setflag"]).arg(&bin).output().is_ok_and(|o| o.status.success());
+        std::fs::OpenOptions::new().write(true).open(&bin).unwrap().set_len(64 << 20).unwrap();
+
+        let mut files = do_files(&dir);
+        files.sort();
+        assert_eq!(files.len(), 2);
+        assert_eq!((files[0].1, files[1].1), (64 << 20, 4096));
+        assert_eq!(files[1].2, 4096, "a normal file counts its size");
+        if sparse {
+            assert!(files[0].2 < 1 << 20, "sparse file counted {} bytes", files[0].2);
         }
-        set(None);
+        // the "kept by Windows" list goes by size on disk: a kept file that fills up counts again
+        assert_eq!(do_key(&files[0]), do_key(&(files[0].0.clone(), files[0].1 + 1, files[0].2)));
+        assert_ne!(do_key(&files[0]), do_key(&(files[0].0.clone(), files[0].1, files[0].2 + 4096)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
