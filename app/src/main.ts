@@ -2190,6 +2190,9 @@ type PmNow = {
   checked: boolean; ppt: number | null; ppt_limit: number | null; tdc: number | null; tdc_limit: number | null; edc: number | null; edc_limit: number | null;
   thm: number | null; thm_limit: number | null; vdd: Rail; soc: Rail; misc: Rail; vddp: number | null; iod_temp: number | null;
   fclk: number | null; uclk: number | null; mclk: number | null;
+  svi: number; thm_label: string; stapm: number | null; stapm_limit: number | null; ppt_fast: number | null; ppt_fast_limit: number | null;
+  ppt_slow: number | null; ppt_slow_limit: number | null; soc_temp: number | null; gfx_temp: number | null; l3_temp: number | null;
+  skin_temp: number | null; skin_limit: number | null;
 };
 type PmInfo = { code: string; table_version: string; smu_fw: string; now: PmNow };
 type Ring0Hw = {
@@ -2467,9 +2470,13 @@ function smuKv(r: Ring0Hw) {
   const unverified = n.checked ? "" : `<span class="muted small">${esc(t("（这一代处理器的表格布局还没在真机上核对过，数值仅供参考）"))}</span>`;
   const ratio = n.uclk && n.mclk ? (Math.abs(n.uclk - n.mclk) < 5 ? "1:1" : Math.abs(n.uclk * 2 - n.mclk) < 10 ? "1:2" : "") : "";
   return `${kv(t("功耗墙 PPT / TDC / EDC"), `${esc(u(n.ppt_limit, "W"))} / ${esc(u(n.tdc_limit, "A"))} / ${esc(u(n.edc_limit, "A"))}${n.ppt_limit != null && n.ppt_limit >= 1000 ? `<span class="muted small">${esc(t("（1000 W 是 PBO 设为“主板限制”时的写法，等于不限）"))}</span>` : ""}${unverified}`)}
+    ${n.stapm_limit != null ? kv(t("持续 / 短时 / 长时功耗墙"), `STAPM ${esc(u(n.stapm_limit, "W"))} · PPT FAST ${esc(u(n.ppt_fast_limit, "W"))} · PPT SLOW ${esc(u(n.ppt_slow_limit, "W"))}`) : ""}
     ${kv(t("温度墙"), n.thm_limit != null ? `${fx(n.thm_limit)} °C` : "")}
+    ${kv(t("机身表面温度上限"), n.skin_limit != null ? `${fx(n.skin_limit)} °C` : "")}
     ${kv(t("Infinity Fabric / 内存控制器 / 内存"), `FCLK ${esc(u(n.fclk, "MHz"))} · UCLK ${esc(u(n.uclk, "MHz"))} · MCLK ${esc(u(n.mclk, "MHz"))}${ratio ? `<span class="muted small">${esc(t("（UCLK : MCLK = {r}）", { r: ratio }))}</span>` : ""}`)}
-    ${kv(t("SoC / MISC 电压（SVI3）"), n.soc.volts != null ? `${fx(n.soc.volts, 3)} V / ${n.misc.volts != null ? `${fx(n.misc.volts, 3)} V` : "—"}` : "")}
+    ${n.svi >= 3
+      ? kv(t("SoC / MISC 电压（SVI3）"), n.soc.volts != null ? `${fx(n.soc.volts, 3)} V / ${n.misc.volts != null ? `${fx(n.misc.volts, 3)} V` : "—"}` : "")
+      : kv(t("SoC 电压（SVI2）"), n.soc.volts != null ? `${fx(n.soc.volts, 3)} V` : "")}
     ${kv("VDDP", n.vddp != null ? `${fx(n.vddp, 3)} V` : "")}
     ${kv(t("SMU 固件"), `${esc(p.smu_fw)}<span class="muted small">${esc(t("（传感器表 {table}，{code}）", { table: p.table_version, code: p.code }))}</span>`)}`;
 }

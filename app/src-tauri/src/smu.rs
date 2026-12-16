@@ -80,6 +80,25 @@ pub(crate) struct Layout {
     pub core_temp: Option<usize>,
     pub core_freq: Option<usize>,
     pub core_freq_eff: Option<usize>,
+    /// 3: Zen 4 SVI3 blocks with the regulator temperature at +3; 2: Zen 2/3 SVI2 telemetry
+    /// (voltage, current, power only), averaged by the SMU over its sample window
+    pub svi: u8,
+    /// what `thm` is (marked with tk!, translated where shown)
+    pub thm_label: &'static str,
+    /// APU power limits (mobile and G-series): STAPM (long-term average tied to skin temperature),
+    /// fast PPT (short peaks) and slow PPT (a few seconds to minutes)
+    pub stapm_limit: Option<usize>,
+    pub stapm: Option<usize>,
+    pub ppt_fast_limit: Option<usize>,
+    pub ppt_fast: Option<usize>,
+    pub ppt_slow_limit: Option<usize>,
+    pub ppt_slow: Option<usize>,
+    pub soc_temp: Option<usize>,
+    pub gfx_temp: Option<usize>,
+    pub l3_temp: Option<usize>,
+    /// skin temperature tracking (STT): the SMU's estimate of the case surface temperature
+    pub skin_limit: Option<usize>,
+    pub skin_temp: Option<usize>,
 }
 
 const fn s(i: usize) -> Option<usize> {
@@ -123,6 +142,19 @@ const RAPHAEL_2CCD: Layout = Layout {
     core_temp: s(325),
     core_freq: s(341),
     core_freq_eff: s(357),
+    svi: 3,
+    thm_label: tk!("晶片平均温度"),
+    stapm_limit: None,
+    stapm: None,
+    ppt_fast_limit: None,
+    ppt_fast: None,
+    ppt_slow_limit: None,
+    ppt_slow: None,
+    soc_temp: None,
+    gfx_temp: None,
+    l3_temp: None,
+    skin_limit: None,
+    skin_temp: None,
 };
 
 /// Zen 4 desktop (Raphael), 1 CCD (7800X3D, 7700X …). Per-core arrays from a 7800X3D dump in
@@ -141,7 +173,64 @@ const RAPHAEL_1CCD: Layout = Layout {
     ..RAPHAEL_2CCD
 };
 
-pub(crate) const LAYOUTS: &[&Layout] = &[&RAPHAEL_2CCD, &RAPHAEL_1CCD];
+/// Zen 3 APU (Cezanne: Ryzen 5000 mobile H/U and 5000G desktop), 8 cores, one L3. Source:
+/// ryzen_monitor's pm_table_0x400005 (mapped on a 5700G by PJVol).
+///
+/// Checked on a Ryzen 9 5980HX / ASUS ROG Strix G513QY (SMU 64.45.0, 2026-12-16) against HWiNFO
+/// 8.60's shared memory, 56 samples paired within 0.6 s while one thread ran on core 2, then core 5:
+/// per-core temperature 216 (core 2: 58 → 81 °C under load), power 200, effective clock 248 (GHz);
+/// APU PPT 7 / limit 6 (HWiNFO "CPU PPT", rms 0.5 W), STAPM 1/0, fast PPT 3/2, slow PPT 5/4,
+/// TDC 9/8, EDC 13/12 (HWiNFO's limit percentages are exactly value / limit), "CPU Core" thermal
+/// 17/16, GFX 19, SoC 21, L3 386, skin temperature 23 (identical to 0.01 °C) / limit 22, SVI2 core
+/// current and power 100/101, SoC voltage / current / power 103–105 (voltage within 3 mV),
+/// FCLK / UCLK / MCLK 409–411. The core rail voltage 99 equals HWiNFO's SVI2 TFN under load
+/// (1.425 V) but is a time average: 1.25 V at idle, where HWiNFO's instant reading is 1.43 V (the UI
+/// says so). Not used: per-core voltage 208 (also averaged over sleep: 1.0 V at idle against a VID
+/// of 1.38 V), GFX clock 402 (770 MHz where HWiNFO's iGPU clock reads 400 / 2100 MHz), VDDP 565
+/// (no HWiNFO counterpart). The STAPM, fast and slow PPT values run about 7 W above APU PPT and
+/// HWiNFO's package power on this laptop; HWiNFO shows the same.
+const CEZANNE: Layout = Layout {
+    version: 0x0040_0005,
+    size: 0x944,
+    checked: true,
+    slots: 8,
+    ppt_limit: s(6),
+    ppt: s(7),
+    tdc_limit: s(8),
+    tdc: s(9),
+    edc_limit: s(12),
+    edc: s(13),
+    thm_limit: s(16),
+    thm: s(17),
+    svi_vdd: s(99),
+    svi_soc: s(103),
+    svi_misc: None,
+    vddp: None,
+    iod_temp: None,
+    fclk: s(409),
+    uclk: s(410),
+    mclk: s(411),
+    core_power: s(200),
+    core_volt: None,
+    core_temp: s(216),
+    core_freq: s(240),
+    core_freq_eff: s(248),
+    svi: 2,
+    thm_label: tk!("CPU 核心温度"),
+    stapm_limit: s(0),
+    stapm: s(1),
+    ppt_fast_limit: s(2),
+    ppt_fast: s(3),
+    ppt_slow_limit: s(4),
+    ppt_slow: s(5),
+    soc_temp: s(21),
+    gfx_temp: s(19),
+    l3_temp: s(386),
+    skin_limit: s(22),
+    skin_temp: s(23),
+};
+
+pub(crate) const LAYOUTS: &[&Layout] = &[&RAPHAEL_2CCD, &RAPHAEL_1CCD, &CEZANNE];
 
 pub(crate) fn layout(version: u32) -> Option<&'static Layout> {
     LAYOUTS.iter().copied().find(|l| l.version == version)
@@ -190,6 +279,21 @@ pub struct PmNow {
     pub uclk: Option<f64>,
     pub mclk: Option<f64>,
     pub cores: Vec<PmCore>,
+    /// SVI telemetry generation of the rails (2 or 3)
+    pub svi: u8,
+    /// untranslated label of `thm` (translate with i18n::t / t())
+    pub thm_label: &'static str,
+    pub stapm: Option<f64>,
+    pub stapm_limit: Option<f64>,
+    pub ppt_fast: Option<f64>,
+    pub ppt_fast_limit: Option<f64>,
+    pub ppt_slow: Option<f64>,
+    pub ppt_slow_limit: Option<f64>,
+    pub soc_temp: Option<f64>,
+    pub gfx_temp: Option<f64>,
+    pub l3_temp: Option<f64>,
+    pub skin_temp: Option<f64>,
+    pub skin_limit: Option<f64>,
 }
 
 fn cell(t: &[f32], i: Option<usize>) -> Option<f64> {
@@ -202,9 +306,11 @@ fn within(v: Option<f64>, lo: f64, hi: f64) -> Option<f64> {
     v.filter(|x| (lo..=hi).contains(x))
 }
 
-fn rail(t: &[f32], v: Option<usize>) -> Rail {
+/// `svi`: 3 = the block has the regulator temperature at +3; 2 = voltage, current and power only
+fn rail(t: &[f32], v: Option<usize>, svi: u8) -> Rail {
     let at = |k: usize| cell(t, v.map(|i| i + k));
-    Rail { volts: within(at(0), 0.2, 2.0), amps: within(at(1), 0.0, 1000.0), watts: within(at(2), 0.0, 1000.0), vrm_temp: within(at(3), 1.0, 150.0) }
+    let vrm_temp = if svi >= 3 { within(at(3), 1.0, 150.0) } else { None };
+    Rail { volts: within(at(0), 0.2, 2.0), amps: within(at(1), 0.0, 1000.0), watts: within(at(2), 0.0, 1000.0), vrm_temp }
 }
 
 /// Decode a table read with layout `l`. `cores` = physical cores Windows sees (0 = unknown): the
@@ -225,15 +331,28 @@ pub(crate) fn decode(l: &Layout, t: &[f32], cores: usize) -> Result<PmNow, Strin
         edc: within(c(l.edc), 0.0, 1000.0),
         thm_limit: within(c(l.thm_limit), 40.0, 125.0),
         thm: within(c(l.thm), 1.0, 125.0),
-        vdd: rail(t, l.svi_vdd),
-        soc: rail(t, l.svi_soc),
-        misc: rail(t, l.svi_misc),
+        vdd: rail(t, l.svi_vdd, l.svi),
+        soc: rail(t, l.svi_soc, l.svi),
+        misc: rail(t, l.svi_misc, l.svi),
         vddp: within(c(l.vddp), 0.3, 2.0),
         iod_temp: within(c(l.iod_temp), 1.0, 125.0),
         fclk: within(c(l.fclk), 300.0, 4000.0),
         uclk: within(c(l.uclk), 300.0, 5000.0),
         mclk: within(c(l.mclk), 300.0, 5000.0),
         cores: vec![],
+        svi: l.svi,
+        thm_label: l.thm_label,
+        stapm: within(c(l.stapm), 0.0, 1000.0),
+        stapm_limit: within(c(l.stapm_limit), 1.0, 5000.0),
+        ppt_fast: within(c(l.ppt_fast), 0.0, 1000.0),
+        ppt_fast_limit: within(c(l.ppt_fast_limit), 1.0, 5000.0),
+        ppt_slow: within(c(l.ppt_slow), 0.0, 1000.0),
+        ppt_slow_limit: within(c(l.ppt_slow_limit), 1.0, 5000.0),
+        soc_temp: within(c(l.soc_temp), 1.0, 125.0),
+        gfx_temp: within(c(l.gfx_temp), 1.0, 125.0),
+        l3_temp: within(c(l.l3_temp), 1.0, 125.0),
+        skin_temp: within(c(l.skin_temp), 1.0, 100.0),
+        skin_limit: within(c(l.skin_limit), 20.0, 100.0),
     };
     // Every table this decoder knows carries the fabric clock and the SoC voltage, and they are
     // never zero while the CPU runs: without them the layout is wrong for this CPU.
@@ -420,12 +539,19 @@ mod tests {
     fn layouts_fit_their_size() {
         for l in LAYOUTS {
             let last = [l.core_power, l.core_volt, l.core_temp, l.core_freq, l.core_freq_eff].iter().flatten().map(|b| b + l.slots).max().unwrap_or(0);
-            let scalars = [l.ppt, l.fclk, l.mclk, l.vddp, l.iod_temp, l.svi_misc.map(|i| i + 3)].iter().flatten().max().copied().unwrap_or(0);
+            let rail_end = |v: Option<usize>| v.map(|i| i + if l.svi >= 3 { 3 } else { 2 });
+            let scalars = [l.ppt, l.fclk, l.mclk, l.vddp, l.iod_temp, rail_end(l.svi_vdd), rail_end(l.svi_soc), rail_end(l.svi_misc), l.l3_temp, l.skin_temp]
+                .iter()
+                .flatten()
+                .max()
+                .copied()
+                .unwrap_or(0);
             assert!(last.max(scalars + 1) * 4 <= l.size, "{:#X}", l.version);
             assert!(l.size <= PAGE_CELLS * 8);
         }
         assert!(layout(0x0054_0004).is_some());
-        assert!(layout(0x0038_0805).is_none(), "Zen 3 is not decoded");
+        assert!(layout(0x0038_0805).is_none(), "Zen 3 desktop (Vermeer) is not decoded");
+        assert!(layout(0x0040_0005).is_some(), "Zen 3 APU (Cezanne)");
     }
 
     #[test]
@@ -474,11 +600,70 @@ mod tests {
         assert!(decode(&RAPHAEL_2CCD, &t, 8).unwrap().cores.is_empty());
     }
 
+    /// Ryzen 9 5980HX / ASUS ROG Strix G513QY, one thread busy on core 2. HWiNFO 8.60, 0.3 s
+    /// earlier: CPU PPT 31.7 W (APU PPT; limit 90 W), APU STAPM 46.0 W (21.3 % of 216 W), TDC 23.0 A,
+    /// EDC 126.7 A, CPU Core 80.9 °C, SoC 59.4 °C, APU GFX 58.0 °C, L3 63.1 °C, skin 35.56 °C, SVI2 core
+    /// 1.438 V / 23.7 A / 33.8 W, SoC 0.913 V / 2.39 W, core 2 80.6 °C / 8.6 W, core 5 64.6 °C / 3.3 W.
+    #[test]
+    fn cezanne_5980hx() {
+        let t = cells(include_str!("testdata/pm_400005_5980hx.txt"));
+        assert_eq!(t.len(), 594);
+        let n = decode(&CEZANNE, &t, 8).unwrap();
+        let r1 = |v: Option<f64>| v.map(|x| (x * 10.0).round() / 10.0);
+        let r3 = |v: Option<f64>| v.map(|x| (x * 1000.0).round() / 1000.0);
+        assert!(n.checked);
+        assert_eq!((n.svi, n.thm_label), (2, "CPU 核心温度"));
+        assert_eq!((r1(n.ppt), r1(n.ppt_limit)), (Some(32.7), Some(90.0)));
+        assert_eq!((r1(n.stapm), r1(n.stapm_limit)), (Some(46.9), Some(216.0)));
+        assert_eq!((r1(n.ppt_fast), r1(n.ppt_fast_limit)), (Some(46.9), Some(216.0)));
+        assert_eq!((r1(n.ppt_slow), r1(n.ppt_slow_limit)), (Some(39.4), Some(180.0)));
+        assert_eq!((r1(n.tdc), r1(n.tdc_limit)), (Some(23.6), Some(74.0)));
+        assert_eq!((r1(n.edc), r1(n.edc_limit)), (Some(126.6), Some(127.0)));
+        assert_eq!((r1(n.thm), r1(n.thm_limit)), (Some(80.8), Some(95.0)));
+        assert_eq!((r1(n.soc_temp), r1(n.gfx_temp), r1(n.l3_temp)), (Some(59.5), Some(58.3), Some(63.3)));
+        assert_eq!((r1(n.skin_temp), r1(n.skin_limit)), (Some(35.6), Some(53.0)));
+        assert_eq!((r3(n.vdd.volts), r1(n.vdd.amps), r1(n.vdd.watts), n.vdd.vrm_temp), (Some(1.426), Some(23.4), Some(33.3), None));
+        assert_eq!((r3(n.soc.volts), r1(n.soc.amps), r1(n.soc.watts), n.soc.vrm_temp), (Some(0.916), Some(2.7), Some(2.4), None));
+        assert!(n.misc.volts.is_none() && n.vddp.is_none() && n.iod_temp.is_none());
+        assert_eq!((n.fclk, n.uclk, n.mclk), (Some(1600.0), Some(1600.0), Some(1600.0)));
+        assert_eq!(n.cores.len(), 8);
+        let c2 = &n.cores[2];
+        assert_eq!((r1(c2.power), c2.voltage, c2.mhz, r1(c2.temp)), (Some(11.2), None, Some(4491.0), Some(80.7)));
+        let c5 = &n.cores[5];
+        assert_eq!((r1(c5.power), r1(c5.temp)), (Some(3.1), Some(66.1)));
+        // the Raphael layout doesn't fit this table: no fabric clock at its offset
+        assert!(decode(&RAPHAEL_2CCD, &t, 8).is_err());
+    }
+
     #[test]
     fn refuses_garbage() {
         let t = vec![0.0f32; 0x948 / 4];
         assert!(decode(&RAPHAEL_2CCD, &t, 16).is_err());
         assert!(decode(&RAPHAEL_2CCD, &t[..10], 16).is_err());
+    }
+
+    /// Whole-page samples for matching a new table version against HWiNFO's shared memory: one line
+    /// per read, "<unix ms> <cell hex> …" (every 4-byte cell of the page, bit-exact). Writes to the
+    /// file in RIGWISE_SMU_OUT, RIGWISE_SMU_SAMPLES reads one second apart (default 60).
+    /// Elevated prompt and PawnIO: cargo test --lib live_smu_page -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_smu_page() {
+        use std::io::Write;
+        let (m, code, version, base, fw) = open_raw().expect("open the SMU table");
+        let n: usize = std::env::var("RIGWISE_SMU_SAMPLES").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+        let path = std::env::var("RIGWISE_SMU_OUT").expect("RIGWISE_SMU_OUT");
+        let mut f = std::fs::File::create(&path).unwrap();
+        writeln!(f, "# code={} version={version:#08X} base={base:#X} smu_fw={}", code_name(code), smu_version_text(fw)).unwrap();
+        for _ in 0..n {
+            let t = read_table(&m, PAGE_CELLS, 2000).unwrap();
+            let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+            let hex: Vec<String> = t.iter().map(|v| format!("{:08X}", v.to_bits())).collect();
+            writeln!(f, "{ms} {}", hex.join(" ")).unwrap();
+            f.flush().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+        }
+        ring0::clean_exit();
     }
 
     /// Needs an elevated prompt and PawnIO: cargo test --lib live_smu -- --ignored --nocapture
