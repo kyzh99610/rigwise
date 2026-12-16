@@ -37,10 +37,11 @@ pub const RELAUNCHED_ARG: &str = "--elevated-relaunch";
 pub const NO_ELEVATE_ARG: &str = "--no-elevate";
 /// The event `nsis/hooks.nsh` signals. `Local\` = this logon session only.
 const QUIT_EVENT: &str = r"Local\RigWise-Quit";
-/// SYSTEM, Administrators and interactive users may use the event, and its integrity label is
-/// Medium: an event an elevated process creates is labelled High by default, and the normal-rights
-/// installer could then not signal it ("no write up").
-const QUIT_EVENT_SDDL: PCWSTR = w!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)S:(ML;;NW;;;ME)");
+/// SYSTEM and Administrators get full access; interactive users may only signal and wait on it
+/// (EVENT_MODIFY_STATE | SYNCHRONIZE, all the installer hooks use). Its integrity label is Medium:
+/// an event an elevated process creates is labelled High by default, and a normal-rights installer
+/// (up to 0.6.4) could then not signal it ("no write up").
+const QUIT_EVENT_SDDL: PCWSTR = w!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x100002;;;IU)S:(ML;;NW;;;ME)");
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Elevation {

@@ -1100,7 +1100,6 @@ fn drop_own_console() {
     }
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// `RigWise.exe --install-pawnio`: run by the installer (already elevated, no window) when the user
 /// ticked PawnIO on its optional-components page, or passed /INSTALLPAWNIO to a silent install.
 /// Same path as the 设置 page: official GitHub release, SHA-256 and signer check, then the official
@@ -1120,6 +1119,7 @@ fn install_pawnio_for_setup() -> i32 {
     }
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // The installer's PawnIO page runs `RigWise.exe --install-pawnio`: a one-shot helper without a
     // window, so it takes no part in the single-instance check below.

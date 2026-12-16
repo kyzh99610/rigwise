@@ -1354,15 +1354,15 @@ mod tests {
         use crate::spd::Spd;
         // ASUS G513QY: one SO-DIMM per channel at SMBus 0x50 / 0x51
         let m = |slot: &str, serial: &str| Module { slot: slot.into(), serial: serial.into(), ..Default::default() };
-        let modules = [m("通道 A · DIMM 0", "AF65050E"), m("通道 B · DIMM 0", "E5A4FD97")];
+        let modules = [m("通道 A · DIMM 0", "1111AAAA"), m("通道 B · DIMM 0", "2222BBBB")];
         let s = |addr: u8, slot: &str, serial: &str| Spd { addr, slot: slot.into(), serial: serial.into(), ..Default::default() };
-        let mut spd = [s(0x50, "A1", "AF65050E"), s(0x51, "A2", "e5a4fd97"), s(0x52, "B1", "00000000"), s(0x53, "B2", "12345678")];
+        let mut spd = [s(0x50, "A1", "1111AAAA"), s(0x51, "A2", "2222bbbb"), s(0x52, "B1", "00000000"), s(0x53, "B2", "12345678")];
         name_spd_slots(&mut spd, &modules);
         let slots: Vec<&str> = spd.iter().map(|x| x.slot.as_str()).collect();
         assert_eq!(slots, ["通道 A · DIMM 0", "通道 B · DIMM 0", "B1", "B2"]);
         // the same serial twice in SMBIOS: keep the guess
-        let mut one = [s(0x50, "A1", "AF65050E")];
-        name_spd_slots(&mut one, &[m("DIMM 0", "AF65050E"), m("DIMM 1", "AF65050E")]);
+        let mut one = [s(0x50, "A1", "1111AAAA")];
+        name_spd_slots(&mut one, &[m("DIMM 0", "1111AAAA"), m("DIMM 1", "1111AAAA")]);
         assert_eq!(one[0].slot, "A1");
     }
 

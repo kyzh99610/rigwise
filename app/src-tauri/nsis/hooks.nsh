@@ -174,6 +174,11 @@ FunctionEnd
 ; old uninstall.exe: that file sits in the same writable folder, and this installer runs as
 ; administrator. The data in %LOCALAPPDATA%\RigWise stays (RMDir only removes an empty folder).
 
+; Which shortcuts the old per-user copy had (1 = it had one), so an update can put them back for
+; the per-machine copy: Tauri creates none in update mode (/UPDATE, the in-app updater).
+Var RigWiseOldStartMenu
+Var RigWiseOldDesktop
+
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro RIGWISE_CLOSE_APP
   StrCmp $RigWiseStillRunning 1 0 +2
@@ -191,6 +196,12 @@ FunctionEnd
     Delete "$R0\${MAINBINARYNAME}.exe"
     Delete "$R0\uninstall.exe"
     RMDir "$R0"
+    ${If} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+      StrCpy $RigWiseOldStartMenu 1
+    ${EndIf}
+    ${If} ${FileExists} "$DESKTOP\${PRODUCTNAME}.lnk"
+      StrCpy $RigWiseOldDesktop 1
+    ${EndIf}
     Delete "$SMPROGRAMS\${PRODUCTNAME}.lnk"
     Delete "$DESKTOP\${PRODUCTNAME}.lnk"
     DeleteRegKey HKCU "${WINDOWSUNINSTKEY}\${PRODUCTNAME}"
@@ -432,6 +443,20 @@ FunctionEnd
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  ; Moved from the per-user folder by the in-app updater: give back the shortcuts it had, now for
+  ; all users like the rest of the per-machine install (the shell context is "all" here).
+  ${If} $UpdateMode = 1
+    ${If} $RigWiseOldStartMenu = 1
+    ${AndIfNot} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+      CreateShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+      !insertmacro SetLnkAppUserModelId "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+    ${EndIf}
+    ${If} $RigWiseOldDesktop = 1
+    ${AndIfNot} ${FileExists} "$DESKTOP\${PRODUCTNAME}.lnk"
+      CreateShortcut "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+      !insertmacro SetLnkAppUserModelId "$DESKTOP\${PRODUCTNAME}.lnk"
+    ${EndIf}
+  ${EndIf}
   Push $R9
   ClearErrors
   ${GetOptions} $CMDLINE "/INSTALLPAWNIO" $R9

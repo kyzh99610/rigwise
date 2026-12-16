@@ -579,6 +579,11 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
 pub fn after_start() {
     let marker = util::data_dir().join(PENDING_FILE);
     let Ok(text) = fs::read_to_string(&marker) else { return };
+    if !util::is_admin() {
+        // The installer restarts us (/R) with its own rights, and the elevated copy that follows the
+        // UAC question is the one that can clean the admin-only downloads folder: leave it the marker.
+        return;
+    }
     let _ = fs::remove_file(&marker);
     let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
     let to = v["to"].as_str().unwrap_or("").to_string();

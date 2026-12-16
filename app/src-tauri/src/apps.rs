@@ -46,7 +46,7 @@ pub struct InstalledApp {
     pub update_id: Option<String>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, Default)]
 pub struct AppUpdate {
     pub id: String,
     pub name: String,
@@ -147,13 +147,30 @@ fn pe_bits(p: &Path) -> Option<u8> {
     }
 }
 
-/// Is the installed program 32-bit? Its exe's PE header when known, else the registry view.
+/// Is the installed program 32-bit? The registry view, unless the 32-bit view holds an entry whose
+/// exe is 64-bit (OBS Studio). The other direction isn't trusted: a 64-bit app may well show a
+/// 32-bit launcher as its icon.
 fn app_is_x86(a: &InstalledApp) -> bool {
-    match a.bits {
-        32 => true,
-        64 => false,
-        _ => a.x86,
+    a.x86 && a.bits != 64
+}
+
+/// Folders many programs load files from (a drive root, Windows, Program Files, ProgramData itself):
+/// an old uninstall entry may name one of those as the app's folder, and then every running
+/// program would look like it is "using its files".
+fn is_shared_dir(dir: &str) -> bool {
+    let norm = |s: &str| s.trim().trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase();
+    let d = norm(dir);
+    if d.len() <= 2 {
+        return true; // "C:" or empty
     }
+    ["SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData", "CommonProgramFiles", "CommonProgramFiles(x86)"]
+        .iter()
+        .map(|v| util::env(v))
+        .filter(|v| !v.is_empty())
+        .any(|v| {
+            let v = norm(&v);
+            d == v || (v.ends_with("\\windows") && d.starts_with(&format!("{v}\\")))
+        })
 }
 
 /// Extra folders whose files an app's installer refuses to replace while they are loaded.
@@ -455,11 +472,22 @@ fn steam_managed(a: &InstalledApp) -> bool {
     a.key_name.to_lowercase().starts_with("steam app ")
 }
 
+/// An app name without its version numbers: "MariaDB 12.3 (x64)" → "mariadb (x64)". Keeps what
+/// tells products apart ("(x86)" / "(x64)", "Edge" / "Edge WebView2 Runtime").
+fn name_family(s: &str) -> String {
+    s.split_whitespace()
+        .filter(|w| !w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.').split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
 /// Some packages install each major version next to the old one (MariaDB 12.3 and 13.1 both
 /// stay). After the new one is in, winget still offers it for the old copy: is the offered
-/// version already installed as another entry of the same publisher and product family?
+/// version already installed as another entry of the same publisher and product (same name
+/// apart from version numbers)?
 fn newer_copy_installed(u: &AppUpdate, old: &InstalledApp, apps: &[InstalledApp]) -> bool {
-    let family = |s: &str| s.split_whitespace().next().unwrap_or("").to_lowercase();
+    let family = name_family;
     !u.available.is_empty()
         && !old.publisher.is_empty()
         && apps.iter().any(|a| {
@@ -1284,7 +1312,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
     let (ok, reboot, msg) = (run.ok, run.reboot, run.message);
     res.reboot = reboot;
     if !ok {
-        let mut dirs: Vec<PathBuf> = arp.filter(|a| !a.dir.is_empty()).map(|a| PathBuf::from(&a.dir)).into_iter().collect();
+        let mut dirs: Vec<PathBuf> = arp.filter(|a| !a.dir.is_empty() && !is_shared_dir(&a.dir)).map(|a| PathBuf::from(&a.dir)).into_iter().collect();
         dirs.extend(extra_in_use_dirs(&u.id));
         let users = crate::procs::using_files_in(&dirs);
         res.message = if users.is_empty() {
@@ -1507,6 +1535,47 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn side_by_side_copies_need_the_same_product() {
+        let app = |key: &str, name: &str, version: &str| InstalledApp {
+            name: name.into(),
+            version: version.into(),
+            publisher: if name.starts_with("MariaDB") { "MariaDB Corporation Ab".into() } else { "Microsoft Corporation".into() },
+            location: String::new(),
+            install_date: String::new(),
+            size: 0,
+            scope: "machine".into(),
+            x86: false,
+            key_name: key.into(),
+            update_id: None,
+            bits: 0,
+            dir: String::new(),
+        };
+        let upd = |available: &str| AppUpdate { available: available.into(), ..Default::default() };
+        // MariaDB keeps each major version: 13.1 is in, winget still offers 13.1 for 12.3
+        let maria = [app("m12", "MariaDB 12.3 (x64)", "12.3.1"), app("m13", "MariaDB 13.1 (x64)", "13.1.2")];
+        assert!(newer_copy_installed(&upd("13.1.2"), &maria[0], &maria));
+        // the x86 redistributable being newer doesn't mean the x64 one is up to date
+        let vc = [
+            app("x86", "Microsoft Visual C++ 2015-2022 Redistributable (x86) - 14.42.34433", "14.42.34433.0"),
+            app("x64", "Microsoft Visual C++ 2015-2022 Redistributable (x64) - 14.38.33135", "14.38.33135.0"),
+        ];
+        assert!(!newer_copy_installed(&upd("14.42.34433.0"), &vc[1], &vc));
+        // Edge and the WebView2 runtime share version numbers
+        let edge = [app("e", "Microsoft Edge", "131.0.2903.112"), app("w", "Microsoft Edge WebView2 Runtime", "131.0.2903.99")];
+        assert!(!newer_copy_installed(&upd("131.0.2903.112"), &edge[1], &edge));
+        assert_eq!(name_family("MariaDB 12.3 (x64)"), "mariadb (x64)");
+    }
+
+    #[test]
+    fn shared_folders_are_not_an_app_folder() {
+        assert!(is_shared_dir("C:\\"));
+        assert!(is_shared_dir(&util::env("windir")));
+        assert!(is_shared_dir(&format!("{}\\System32", util::env("windir"))));
+        assert!(is_shared_dir(&format!("{}\\", util::env("ProgramFiles"))));
+        assert!(!is_shared_dir(&format!("{}\\obs-studio", util::env("ProgramFiles"))));
+    }
 
     #[test]
     fn steam_apps_are_left_to_steam() {
