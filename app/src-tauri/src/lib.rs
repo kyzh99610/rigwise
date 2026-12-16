@@ -45,6 +45,7 @@ mod smu;
 mod guide;
 mod catdrv;
 mod pcie;
+mod whea;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};

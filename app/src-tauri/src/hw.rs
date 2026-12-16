@@ -1070,68 +1070,8 @@ pub struct Os {
     pub unexpected: u32,
     pub unexpected_bsod: u32,
     pub unexpected_last: String,
-    /// WHEA hardware errors in the last 30 days (WHEA-Logger, System log): fatal ones (each ended in
-    /// a blue screen), corrected ones by the part that reported them; local time of the latest
-    pub whea: Whea,
-}
-
-#[derive(Serialize, Clone, Debug, Default, PartialEq)]
-pub struct Whea {
-    pub fatal: u32,
-    pub cpu: u32,
-    pub pcie: u32,
-    pub memory: u32,
-    pub other: u32,
-    pub last: String,
-}
-
-impl Whea {
-    pub fn corrected(&self) -> u32 {
-        self.cpu + self.pcie + self.memory + self.other
-    }
-}
-
-/// WHEA-Logger events as wevtutil prints them (/f:xml, newest first). Fatal or corrected comes from
-/// the event level (Error / Warning), the part from the event id: 17 = PCI Express (AER),
-/// 18 / 19 = processor machine check, 47 = memory. Language-independent: no message text is read.
-fn parse_whea(xml: &str) -> (Whea, Option<chrono::DateTime<chrono::Utc>>) {
-    let mut w = Whea::default();
-    let mut last = None;
-    for ev in xml.split("<Event ").skip(1) {
-        let field = |tag: &str| ev.split(&format!("<{tag}>")).nth(1).and_then(|r| r.split('<').next()).and_then(|v| v.trim().parse::<u32>().ok());
-        let (Some(id), Some(level)) = (field("EventID"), field("Level")) else { continue };
-        match level {
-            1 | 2 => w.fatal += 1,
-            3 => match id {
-                17 => w.pcie += 1,
-                18 | 19 => w.cpu += 1,
-                47 => w.memory += 1,
-                _ => w.other += 1,
-            },
-            _ => continue, // informational
-        }
-        if last.is_none() {
-            last = ev
-                .split("SystemTime='")
-                .nth(1)
-                .and_then(|r| r.get(..19))
-                .and_then(|x| chrono::NaiveDateTime::parse_from_str(x, "%Y-%m-%dT%H:%M:%S").ok())
-                .map(|t| t.and_utc());
-        }
-    }
-    (w, last)
-}
-
-/// WHEA hardware errors in the last 30 days from the System log (readable without admin rights).
-fn whea_errors(o: &mut Os) {
-    let q = "/q:*[System[Provider[@Name='Microsoft-Windows-WHEA-Logger'] and TimeCreated[timediff(@SystemTime) <= 2592000000]]]";
-    let Ok(out) = util::run("wevtutil", &["qe", "System", q, "/f:xml", "/rd:true", "/c:1000"], std::time::Duration::from_secs(20)) else { return };
-    if !out.ok() {
-        return;
-    }
-    let (mut w, last) = parse_whea(&out.stdout);
-    w.last = last.map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
-    o.whea = w;
+    /// hardware errors Windows recorded in the same 30 days (WHEA)
+    pub hw_errors: crate::whea::HwErrors,
 }
 
 /// Kernel-Power 41 events as wevtutil prints them (/f:xml, newest first): (count, how many had a
@@ -1208,7 +1148,7 @@ fn os() -> Os {
     let secs = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
     o.uptime = tr!("{d} 天 {h} 小时 {m} 分", d = secs / 86400, h = secs % 86400 / 3600, m = secs % 3600 / 60);
     unexpected_restarts(&mut o);
-    whea_errors(&mut o);
+    o.hw_errors = crate::whea::scan(30);
     o
 }
 
@@ -1373,9 +1313,14 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
             ),
         );
     }
-    let wh = &h.os.whea;
-    if wh.fatal + wh.corrected() > 0 {
-        line(&tr!("硬件错误 (WHEA)"), &tr!("最近 30 天：已纠正 {c} 次（处理器 {cpu}，PCIe {pcie}，内存 {mem}），致命 {f} 次，最近一次 {last}", c = wh.corrected(), cpu = wh.cpu, pcie = wh.pcie, mem = wh.memory, f = wh.fatal, last = wh.last));
+    let he = &h.os.hw_errors;
+    if he.boot > 0 {
+        line(&tr!("硬件错误"), &tr!("最近 30 天开机时 BIOS 报告了 {n} 次致命错误（上次死机留下的），最近一次 {last}", n = he.boot, last = he.boot_last));
+    }
+    for g in &he.groups {
+        let what = if g.place.is_empty() { g.what.clone() } else { tr!("{place}：{what}", place = g.place, what = g.what) };
+        let n = if g.fatal { tr!("致命 {n} 次", n = g.count) } else { tr!("已纠正 {n} 次", n = g.count) };
+        line(&tr!("硬件错误"), &tr!("{what}（{n}，最近一次 {last}）", what, n, last = g.last));
     }
     line("", "");
     line(&tr!("处理器"), &c.name);
@@ -1574,21 +1519,6 @@ mod tests {
         assert!(super::x3d_summary(Some(0), Some(1)).contains("游戏模式"));
         assert!(super::x3d_summary(Some(1), None).contains("所有程序"));
         assert_eq!(super::x3d_summary(None, None), "");
-    }
-
-    #[test]
-    fn whea_events() {
-        // newest first: a corrected CPU error (19), a corrected PCIe error (17), a corrected memory
-        // error (47), a fatal machine check (18, Error), an unknown corrected one, an informational one
-        let ev = |id: u32, level: u32, t: &str| format!("<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-WHEA-Logger' Guid='{{c26c4f3c-3f66-4e99-8f8a-39405cfed220}}'/><EventID>{id}</EventID><Version>0</Version><Level>{level}</Level><Task>0</Task><TimeCreated SystemTime='{t}'/></System><EventData><Data Name='ErrorSource'>1</Data></EventData></Event>");
-        let x = [ev(19, 3, "2026-12-15T10:00:01.5Z"), ev(17, 3, "2026-12-14T09:00:00.0Z"), ev(47, 3, "2026-12-13T09:00:00.0Z"), ev(18, 2, "2026-12-12T09:00:00.0Z"), ev(46, 3, "2026-12-11T09:00:00.0Z"), ev(5, 4, "2026-12-10T09:00:00.0Z")].concat();
-        let (w, last) = super::parse_whea(&x);
-        assert_eq!((w.fatal, w.cpu, w.pcie, w.memory, w.other, w.corrected()), (1, 1, 1, 1, 1, 4));
-        assert_eq!(last.unwrap().to_rfc3339(), "2026-12-15T10:00:01+00:00");
-        let (w, last) = super::parse_whea("");
-        assert_eq!((w, last), (super::Whea::default(), None));
-        // only an informational event: nothing counted, no time
-        assert_eq!(super::parse_whea(&ev(5, 4, "2026-12-10T09:00:00.0Z")).1, None);
     }
 
     #[test]
