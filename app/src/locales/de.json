@@ -2801,5 +2801,7 @@
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)",
   "注意：勾选的 Windows 更新驱动里有比现在用的更旧的版本，装了会降级。": "Achtung: Unter den angehakten Windows-Update-Treibern sind welche, die älter sind als der aktuell verwendete. Die Installation wäre ein Downgrade.",
   "比现在用的旧": "Älter als der verwendete",
-  "这个设备现在用的是 {current}，比 Windows 更新推荐的这一版新。Windows 更新优先推荐写着这台电脑型号的版本，哪怕它更旧；装了反而会降级，不建议装。": "Dieses Gerät verwendet bereits {current} – neuer als die Version, die Windows Update empfiehlt. Windows Update bevorzugt die Version, in der das Modell dieses PCs steht, auch wenn sie älter ist. Die Installation wäre ein Downgrade und wird nicht empfohlen."
+  "这个设备现在用的是 {current}，比 Windows 更新推荐的这一版新。Windows 更新优先推荐写着这台电脑型号的版本，哪怕它更旧；装了反而会降级，不建议装。": "Dieses Gerät verwendet bereits {current} – neuer als die Version, die Windows Update empfiehlt. Windows Update bevorzugt die Version, in der das Modell dieses PCs steht, auch wenn sie älter ist. Die Installation wäre ein Downgrade und wird nicht empfohlen.",
+  "下次开机后生效，现在正在运行的程序不受影响，随时可以在这里改回来。": "Wirkt ab dem nächsten Start; laufende Programme sind nicht betroffen, und Sie können es hier jederzeit zurückändern.",
+  "风扇名称是主板芯片上的通道名，具体接在哪个插针上以主板说明书为准。": "Lüfternamen sind Kanalnamen des Mainboard-Chips; an welchem Anschluss ein Lüfter hängt, steht im Handbuch des Mainboards."
 }

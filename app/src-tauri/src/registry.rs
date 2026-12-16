@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -476,6 +477,22 @@ fn new_backup_dir() -> Result<PathBuf, String> {
     Err(tr!("建不了备份文件夹：同名文件夹太多"))
 }
 
+/// One row of the window: issues that share a category, a key and a missing file (MuiCache keeps
+/// .FriendlyAppName and .ApplicationCompany for every program), as `regGroups` in main.ts.
+fn row_key(i: &RegIssue) -> (String, String, String) {
+    (i.category.clone(), i.key.to_lowercase(), i.missing.to_lowercase())
+}
+
+fn row_count<'a>(issues: impl IntoIterator<Item = &'a RegIssue>) -> usize {
+    issues.into_iter().map(row_key).collect::<HashSet<_>>().len()
+}
+
+/// Rows a backup holds, from the fixed items its index.json lists (None for an old or empty index).
+fn backup_rows(dir: &Path) -> Option<usize> {
+    let v: Vec<RegIssue> = serde_json::from_str(&fs::read_to_string(dir.join("index.json")).ok()?).ok()?;
+    (!v.is_empty()).then(|| row_count(&v))
+}
+
 pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
     let mut res = RegFixResult { fixed: 0, failed: 0, backup: String::new(), messages: vec![] };
     let dir = match new_backup_dir() {
@@ -485,7 +502,7 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
             for i in issues {
                 rep.send(&i.id, "error", &e);
             }
-            res.failed = issues.len();
+            res.failed = row_count(issues);
             res.messages.push(e.clone());
             log(&tr!("注册表修复：{e}，什么都没删", e));
             return res;
@@ -493,6 +510,8 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
     };
     res.backup = dir.to_string_lossy().to_string();
     let mut done: Vec<RegIssue> = Vec::new();
+    // rows (as the window shows them) with at least one value that could not be fixed
+    let mut failed_rows = HashSet::new();
     // .reg files that must stay: every item whose delete was attempted (done or failed)
     let mut kept = 0usize;
     for (n, i) in issues.iter().enumerate() {
@@ -503,7 +522,7 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
             Some(v) => tr!("键 {key} 的值 {v}", key = i.key, v),
         };
         let Some((hive, sub)) = split_key(&i.key) else {
-            res.failed += 1;
+            failed_rows.insert(row_key(i));
             res.messages.push(tr!("{detail}：键路径不对", detail = i.detail));
             log(&tr!("注册表修复失败：{what}：键路径不对", what));
             continue;
@@ -543,14 +562,13 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
         })();
         match outcome {
             Ok(()) => {
-                res.fixed += 1;
                 kept += 1;
                 done.push(i.clone());
                 rep.send(&i.id, "done", &tr!("已修复（已备份）"));
                 log(&tr!("注册表修复：已删除 {what}，备份 {fname}", what, fname));
             }
             Err((e, note)) => {
-                res.failed += 1;
+                failed_rows.insert(row_key(i));
                 // the OS error text inside `e` (Chinese or English Windows)
                 let denied = e.contains("拒绝访问") || e.contains("denied") || e.contains("(os error 5)"); // i18n-ignore
                 let mut msg = if denied { tr!("需要管理员权限") } else { e.clone() };
@@ -570,6 +588,9 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
             }
         }
     }
+    // counted per row, like the button that started it: MuiCache's two values of one program are one item
+    res.failed = failed_rows.len();
+    res.fixed = row_count(issues) - res.failed;
     let _ = fs::write(dir.join("index.json"), serde_json::to_string_pretty(&done).unwrap_or_default());
     if kept == 0 {
         // nothing was deleted, so there is nothing to restore
@@ -589,9 +610,11 @@ pub fn backups() -> Vec<Backup> {
                 continue;
             }
             let name = e.file_name().to_string_lossy().to_string();
-            let count = fs::read_dir(&p)
-                .map(|r| r.flatten().filter(|f| f.path().extension().map(|x| x == "reg").unwrap_or(false)).count())
-                .unwrap_or(0);
+            let count = backup_rows(&p).unwrap_or_else(|| {
+                fs::read_dir(&p)
+                    .map(|r| r.flatten().filter(|f| f.path().extension().map(|x| x == "reg").unwrap_or(false)).count())
+                    .unwrap_or(0)
+            });
             // 20261212_101530 (older backups) or 20261212_101530_123[_n]
             let created = name
                 .get(..15)
@@ -627,7 +650,7 @@ pub fn restore(name: &str) -> Result<String, String> {
     }
     log(&tr!("注册表还原 {name}：成功 {ok}，失败 {bad}", name, ok, bad));
     if bad == 0 {
-        Ok(tr!("已还原 {n} 项", n = ok))
+        Ok(tr!("已还原 {n} 项", n = backup_rows(&dir).unwrap_or(ok)))
     } else {
         Err(tr!("还原了 {ok} 项，{bad} 项失败（HKLM 的项需要管理员权限）", ok, bad))
     }
@@ -636,6 +659,25 @@ pub fn restore(name: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_like_the_window() {
+        let mui = r"HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache";
+        let a = |v: &str, missing: &str| issue("muicache", mui.into(), Some(v.into()), String::new(), missing.into());
+        let list = vec![
+            a(r"C:\Old\a.exe.FriendlyAppName", r"C:\Old\a.exe"),
+            a(r"C:\Old\a.exe.ApplicationCompany", r"c:\old\A.exe"),
+            a(r"C:\Old\b.exe.FriendlyAppName", r"C:\Old\b.exe"),
+        ];
+        // the two values of a.exe are one row, as in the window and on the button
+        assert_eq!(row_count(&list), 2);
+        let dir = std::env::temp_dir().join(format!("rigwise-rows-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(backup_rows(&dir), None);
+        fs::write(dir.join("index.json"), serde_json::to_string(&list).unwrap()).unwrap();
+        assert_eq!(backup_rows(&dir), Some(2));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn program_parsing() {

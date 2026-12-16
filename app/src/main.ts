@@ -687,7 +687,9 @@ async function applyStartup() {
   const parts = [
     off.length ? t("关掉这些的开机启动：") + "\n" + list(off) : "",
     on.length ? t("重新打开这些的开机启动：") + "\n" + list(on) : "",
-    t("下次开机后生效，现在正在运行的程序不受影响，随时可以在这里改回来。服务会改成“手动”：开机不再自动运行，需要时程序仍然可以启动它。") +
+    (off.some((i) => i.kind === "service")
+      ? t("下次开机后生效，现在正在运行的程序不受影响，随时可以在这里改回来。服务会改成“手动”：开机不再自动运行，需要时程序仍然可以启动它。")
+      : t("下次开机后生效，现在正在运行的程序不受影响，随时可以在这里改回来。")) +
       (S.settings?.restore_point && S.sys?.is_admin ? "\n" + t("另外还会先创建一个系统还原点。") : ""),
   ];
   const r = await modal({ title: t("更改开机启动"), body: parts.filter(Boolean).join("\n\n"), ok: t("应用") });
@@ -877,9 +879,11 @@ async function fixRegistry() {
   if (!S.reg) return;
   const ids = S.reg.filter((i) => S.regSel.has(i.id)).map((i) => i.id);
   if (!ids.length) return toast(t("请先勾选要修复的项目"));
+  // rows, as the button counts them (MuiCache's two values of one program are one row)
+  const rows = regGroups(S.reg).filter((g) => g.every((i) => S.regSel.has(i.id))).length;
   const r = await modal({
     title: t("修复注册表"),
-    body: t("将修复 {n} 个问题。\n每一项在删除前都会先导出成 .reg 备份文件，随时可以在下面“备份与还原”里一键恢复。", { n: ids.length }) + (S.settings?.restore_point && S.sys?.is_admin ? "\n" + t("另外还会先创建一个系统还原点。") : ""),
+    body: t("将修复 {n} 个问题。\n每一项在删除前都会先导出成 .reg 备份文件，随时可以在下面“备份与还原”里一键恢复。", { n: rows }) + (S.settings?.restore_point && S.sys?.is_admin ? "\n" + t("另外还会先创建一个系统还原点。") : ""),
     ok: t("备份并修复"),
   });
   if (r !== "ok") return;
@@ -3040,7 +3044,12 @@ function monOverview(s: Snapshot) {
   const ecFansOnly = fanKeys.length > 0 && fanKeys.every((k) => k.startsWith("fan_ASUS_"));
   const foot =
     (s.readings.some((r) => r.key.startsWith("tz_")) ? esc(t("“ACPI 温度区”是主板固件报告的温度，通常不是 CPU 核心温度。")) : "") +
-    (s.ring0 || ecFansOnly ? "" : esc(t("CPU 温度是每个核心内置的数字温度传感器（DTS）读数；风扇名称是主板芯片上的通道名，具体接在哪个插针上以主板说明书为准。")));
+    // per-core DTS is Intel's; AMD's CPU temperature is Tctl (its own row says so)
+    (s.ring0 || ecFansOnly
+      ? ""
+      : H.hw?.cpu.vendor === "GenuineIntel"
+        ? esc(t("CPU 温度是每个核心内置的数字温度传感器（DTS）读数；风扇名称是主板芯片上的通道名，具体接在哪个插针上以主板说明书为准。"))
+        : esc(t("风扇名称是主板芯片上的通道名，具体接在哪个插针上以主板说明书为准。")));
   h += `</table></div>${ring0Hint(s)}${s.fans_note && !s.ring0 ? `<p class="muted small">${esc(t("主板风扇转速：{note}", { note: s.fans_note }))}</p>` : ""}${s.smu_note && !s.ring0 ? `<p class="muted small">${esc(t("SMU 传感器表：{note}", { note: s.smu_note }))}</p>` : ""}
     ${foot ? `<p class="muted small">${foot}</p>` : ""}`;
   return h;
