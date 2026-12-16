@@ -164,14 +164,16 @@ const RAPHAEL_1CCD: Layout = Layout {
 /// 21, the SVI3 blocks at 105/110 (VID, voltage, current, power: HWiNFO's VDDCR_VDD / VDDCR_SOC SVI3
 /// TFN readings), FCLK/UCLK/MCLK 89/93/97, and the per-core arrays at 513 (power), 529
 /// (temperature), 561 (effective clock, GHz) and 569 (C0 %), e.g. core 0 with a busy thread 15.5 W,
-/// 68.6 °C, 4592 MHz, 99.9 % (HWiNFO 15.7 W, 68.6 °C, 4598 MHz, 100 %). 521 is per-core voltage
-/// averaged over sleep (0.82–1.25 V while the VID is 1.28 V), as on Raphael. The fifth cell of the
+/// 68.6 °C, 4592 MHz, 99.9 % (HWiNFO 15.7 W, 68.6 °C, 4598 MHz, 100 %). 521 looks like per-core
+/// voltage (0.82–1.25 V while HWiNFO polled too), but with RigWise alone it read 1.42–1.53 V while
+/// the core rail was 1.22 V, and HWiNFO has no per-core voltage on this CPU to compare (its "Core n
+/// VID" is the same rail VID for every core): not shown. The fifth cell of the
 /// SVI3 blocks (109/114) stays at 52 / 48 and HWiNFO shows no VRM temperature to compare, so it is
 /// not used. Also seen, not used: GFX temperature 19 (the 780M, already shown through ADLX), L3
 /// temperature 691, L3 clock 694 (GHz). 0x4C0006–0x4C0008 have other sizes, so their later offsets
-/// may differ: not decoded. In one later run (2026-12-16) the slow PPT value 5 fell to 0.6 W once and
-/// climbed back over ~4 s (8 → 17 → 23 W) while the fast value 3 and TDC stayed normal: the firmware
-/// restarting its slow filter, cause unknown; HWiNFO's "CPU PPT" is the same cell.
+/// may differ: not decoded. When no tool had read the table for a while, the second read after
+/// opening it has PPT 5 near 0 W (0.6 W and 0.0 W in two runs on 2026-12-16), climbing back over
+/// ~6 s (8 → 17 → 23 W at a steady ~45 W) while TDC and the rails stay right: see `PPT_SETTLE`.
 const PHOENIX: Layout = Layout {
     version: 0x004C_0009,
     size: 0xB00,
@@ -197,7 +199,7 @@ const PHOENIX: Layout = Layout {
     uclk: s(93),
     mclk: s(97),
     core_power: s(513),
-    core_volt: s(521),
+    core_volt: None,
     core_temp: s(529),
     core_freq: s(553),
     core_freq_eff: s(561),
@@ -363,7 +365,13 @@ pub struct SmuMon {
     pub smu_fw: String,
     layout: &'static Layout,
     cores: usize,
+    opened: std::time::Instant,
 }
+
+/// PPT is a filtered value. When the SMU starts sending the table again after nobody read it for a
+/// while (seen on Phoenix 0x4C0009, the 8700G), the filter starts from 0 W and takes several seconds
+/// to reach the real package power, so the live monitor leaves PPT out for this long after opening.
+const PPT_SETTLE: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// Open the module and find the table. AMD Zen only.
 fn open_raw() -> Result<(Arc<Module>, i64, u32, u64, u32), String> {
@@ -388,7 +396,7 @@ impl SmuMon {
         let Some(layout) = layout(version) else {
             return Err(tr!("这颗处理器的 SMU 传感器表（版本 {v}）还没有核对过布局，为免显示错误的数值，先不解码；原始数据已写进底层诊断文件", v = format!("0x{version:06X}")));
         };
-        let mon = SmuMon { m, code: code_name(code), version, smu_fw: smu_version_text(fw), layout, cores: physical_cores() };
+        let mon = SmuMon { m, code: code_name(code), version, smu_fw: smu_version_text(fw), layout, cores: physical_cores(), opened: std::time::Instant::now() };
         // one read now: a layout that doesn't fit this CPU is refused here, not shown as numbers
         mon.sample()?;
         Ok(mon)
@@ -396,7 +404,11 @@ impl SmuMon {
 
     pub fn sample(&self) -> Result<PmNow, String> {
         let t = read_table(&self.m, self.layout.size.div_ceil(8), 300)?;
-        decode(self.layout, &t, self.cores)
+        let mut n = decode(self.layout, &t, self.cores)?;
+        if self.opened.elapsed() < PPT_SETTLE {
+            n.ppt = None;
+        }
+        Ok(n)
     }
 }
 
@@ -570,7 +582,7 @@ mod tests {
         assert_eq!((n.fclk, n.uclk, n.mclk), (Some(2200.0), Some(3000.0), Some(3000.0)));
         assert_eq!(n.cores.len(), 8);
         let c0 = &n.cores[0];
-        assert_eq!((r3(c0.power), r3(c0.voltage), c0.mhz, r1(c0.temp)), (Some(3.808), Some(0.999), Some(1157.0), Some(53.2)));
+        assert_eq!((r3(c0.power), r3(c0.voltage), c0.mhz, r1(c0.temp)), (Some(3.808), None, Some(1157.0), Some(53.2)));
         assert_eq!(r1(n.cores[7].temp), Some(47.8));
         // the Raphael layouts don't fit this table
         assert!(decode(&RAPHAEL_2CCD, &t, 8).is_err());

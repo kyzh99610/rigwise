@@ -1254,10 +1254,17 @@ mod tests {
     fn live_sensors() {
         let clocks = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
         let mut s = super::Sampler::new(clocks);
-        std::thread::sleep(std::time::Duration::from_millis(1000));
-        s.sample(true);
-        std::thread::sleep(std::time::Duration::from_millis(1000));
-        let snap = s.sample(true);
+        // RIGWISE_LIVE_SAMPLES (default 2): one sample a second, the last one is printed in full
+        let n: usize = std::env::var("RIGWISE_LIVE_SAMPLES").ok().and_then(|v| v.parse().ok()).unwrap_or(2).max(1);
+        let mut snap = None;
+        for i in 0..n {
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            let x = s.sample(true);
+            let ppt = x.readings.iter().find(|r| r.key == "smu_ppt").map(|r| r.value);
+            println!("sample {} smu_ppt {:?}", i + 1, ppt);
+            snap = Some(x);
+        }
+        let snap = snap.unwrap();
         for r in &snap.readings {
             println!("{:<28} {:<26} {:>10.2} {} {}", r.group, r.label, r.value, r.unit, r.note);
         }
