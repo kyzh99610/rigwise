@@ -2471,5 +2471,7 @@
   "修好了：已从微软官方目录直接安装，重启后完成": "Fixed: installed directly from the Microsoft Update Catalog; restart to finish",
   "⚠ 官方目录直接安装：{message}": "⚠ Direct install from Microsoft Update Catalog: {message}",
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)",
-  "{e}。没有安装，请稍后再试（需要能访问 github.com）": "{e}. Nothing was installed. Please try again later (github.com must be reachable)."
+  "{e}。没有安装，请稍后再试（需要能访问 github.com）": "{e}. Nothing was installed. Please try again later (github.com must be reachable).",
+  "SoC 部分温度": "SoC temperature",
+  "APU 芯片里 SoC 部分（内存控制器、Infinity Fabric 等）的温度": "Temperature of the APU's SoC part (memory controller, Infinity Fabric and so on)"
 }
