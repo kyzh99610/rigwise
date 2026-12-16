@@ -35,7 +35,7 @@ type CatalogDriver = {
 };
 /** A device whose chip maker has a newer driver in the catalog, but only for other makers' hardware IDs. */
 type CatLag = { instance: string; name: string; current: string; provider: string; version: string; date: string };
-type CatalogScan = { drivers: CatalogDriver[]; devices: number; failed: number; error: string; lagging: CatLag[] };
+type CatalogScan = { drivers: CatalogDriver[]; devices: number; failed: number; error: string; lagging: CatLag[]; throttled: boolean };
 type DriverScan = {
   wu_drivers: DriverUpdate[]; wu_error: string; system_updates: WinUpdate[]; pending_restart: string[]; gpus: GpuStatus[]; problem_devices: Problem[];
   groups: DeviceGroup[]; guides: DeviceGuide[]; vendor_links: VendorLink[]; board: string;
@@ -66,7 +66,7 @@ type Disk = {
 type DiskScan = { disks: Disk[]; smartctl: string; admin: boolean; note: string };
 type Settings = {
   restore_point: boolean; defender_scan: boolean; require_signature: boolean; delete_installers: boolean; nvidia_studio: boolean;
-  include_unknown: boolean; temp_min_age_hours: number; min_release_age_days: number; ignored_apps: string[]; ignored_registry: string[]; ring0: boolean; close_to_tray: boolean; auto_update: boolean; shared_memory: boolean; smu_sensors: boolean; language: string; ask_admin_on_start: boolean;
+  include_unknown: boolean; temp_min_age_hours: number; release_wait: boolean; min_release_age_days: number; ignored_apps: string[]; ignored_registry: string[]; ignored_tips: string[]; ring0: boolean; close_to_tray: boolean; auto_update: boolean; shared_memory: boolean; smu_sensors: boolean; language: string; ask_admin_on_start: boolean;
 };
 /** RigWise's own updates (updater.rs). `phase` is a stable id, `message` is translated. */
 type UpdateStatus = {
@@ -112,6 +112,8 @@ const S = {
   drv: null as DriverScan | null, drvLoading: false, drvErr: "",
   drvSel: new Set<string>(), nvidiaSel: true, drvStatus: {} as Record<string, Status>, drvResults: [] as ItemResult[], drvNote: "",
   cat: null as CatalogScan | null, catLoading: false, catMsg: "", catSel: new Set<string>(),
+  // the catalog said "too many requests": scan again by itself later (what it answered is cached)
+  catRetry: { n: 0, at: 0, timer: 0 },
 
   wuHist: null as WuHistory | null, wuHealth: null as Check[] | null, wuLoading: false, wuErr: "",
   wuSel: new Set<string>(), wuStatus: {} as Record<string, Status>, wuResults: [] as ItemResult[], wuNote: "",
@@ -531,9 +533,20 @@ async function scanDrivers() {
   if (S.drv && !S.drvErr) void scanCatalog();
 }
 
-/** Microsoft Update Catalog lookup, after the driver scan (its Windows Update offers are not listed twice). */
-async function scanCatalog() {
+/** "14:05" (24-hour clock, read the same way in every language). */
+const hhmm = (ms: number) => { const d = new Date(ms); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; };
+
+/** Waits before scanning again after the catalog refused requests. It keeps refusing for several
+ *  minutes (13900KS, 2026-12-16: still refused after 3 minutes, answered everything 6 minutes later). */
+const CAT_RETRY_MIN = [4, 8, 16];
+
+/** Microsoft Update Catalog lookup, after the driver scan (its Windows Update offers are not listed twice).
+ *  `auto`: a scan this window started by itself after the catalog refused requests. */
+async function scanCatalog(auto = false) {
   if (S.catLoading) return;
+  window.clearTimeout(S.catRetry.timer);
+  S.catRetry.at = 0;
+  if (!auto) S.catRetry.n = 0;
   S.catLoading = true;
   S.catMsg = "";
   render();
@@ -541,11 +554,19 @@ async function scanCatalog() {
     S.cat = await invoke<CatalogScan>("scan_catalog_drivers");
     S.catSel = new Set(S.cat.drivers.map((x) => x.guid));
   } catch (e) {
-    S.cat = { drivers: [], devices: 0, failed: 0, error: errText(e), lagging: [] };
+    S.cat = { drivers: [], devices: 0, failed: 0, error: errText(e), lagging: [], throttled: false };
   } finally {
     S.catLoading = false;
-    render();
   }
+  const wait = CAT_RETRY_MIN[S.catRetry.n];
+  if (S.cat?.throttled && wait) {
+    S.catRetry.at = Date.now() + wait * 60000;
+    S.catRetry.timer = window.setTimeout(() => {
+      S.catRetry.n++;
+      void scanCatalog(true);
+    }, wait * 60000);
+  }
+  render();
 }
 
 async function scanWu() {
@@ -1238,7 +1259,11 @@ const pageLabel = (p: Page) =>
     home: t("总览"), apps: t("软件更新"), drivers: t("驱动更新"), winupdate: t("Windows 更新"), disks: t("硬盘健康"), hardware: t("硬件信息"), monitor: t("实时监控"),
     bench: t("跑分与稳定性"), repair: t("系统修复"), junk: t("垃圾清理"), space: t("磁盘空间"), registry: t("注册表"), startup: t("开机启动"), settings: t("设置"),
   })[p];
-const hwWarn = () => (H.tips ?? []).filter((x) => x.level === "warn").length;
+/** What the settings remember for a hidden tip: a tip about events comes back after a newer event. */
+const tipKey = (x: Tip) => (x.renew ? `${x.id}@${x.renew}` : x.id);
+const tipHidden = (x: Tip) => !!S.settings?.ignored_tips?.includes(tipKey(x));
+const shownTips = () => (H.tips ?? []).filter((x) => !tipHidden(x));
+const hwWarn = () => shownTips().filter((x) => x.level === "warn").length;
 
 /** badge text and style of one page ("" = none); "bad" is red, "soft" grey, "" the normal red count */
 function pageBadge(p: Page): [string, string] {
@@ -1384,11 +1409,12 @@ function pageHome() {
     : S.drv.pending_restart?.length ? t("个可装，{n} 个已装好等重启", { n: S.drv.pending_restart.length })
     : t("系统已是最新");
   // what the hardware check found that needs doing: unexpected restarts, hardware errors, overheating …
-  const warns = (H.tips ?? []).filter((x) => x.level === "warn");
+  const warns = shownTips().filter((x) => x.level === "warn");
   const attention = warns.length
     ? `<div class="attn-list">${warns
         .map((x) => `<div class="hw-alert"><span class="dot warn"></span><div class="grow"><b>${esc(x.title)}</b><div class="meta">${esc(x.area)}</div></div>
-          <button class="btn sm" data-act="nav" data-page="hardware">${esc(t("查看建议"))}</button></div>`)
+          <button class="btn sm" data-act="nav" data-page="hardware">${esc(t("查看建议"))}</button>
+          <button class="btn sm ghost" data-act="tip-hide" data-id="${esc(tipKey(x))}" title="${esc(hideTitle(x))}">${esc(t("不再显示"))}</button></div>`)
         .join("")}</div>`
     : "";
   return `
@@ -1530,7 +1556,9 @@ function catalogHtml(busy: boolean): string {
   const c = S.cat;
   if (!c) return h;
   if (c.error) return h + `<div class="note warn">${esc(c.error)}</div>`;
-  if (c.failed) h += `<div class="note warn">${esc(t("微软目录这次限制了查询次数，有 {n} 次没查成，结果可能不全。过几分钟点“重新扫描”再查一次。", { n: c.failed }))}</div>`;
+  if (c.failed && S.catRetry.at > Date.now())
+    h += `<div class="note info">${esc(t("微软目录暂时限制了查询次数，还有 {n} 次没查成。{time} 左右会自动接着查，已经查到的不会重查，不用你操作。", { n: c.failed, time: hhmm(S.catRetry.at) }))}</div>`;
+  else if (c.failed) h += `<div class="note warn">${esc(t("微软目录这次限制了查询次数，有 {n} 次没查成，结果可能不全。过几分钟点“重新扫描”再查一次。", { n: c.failed }))}</div>`;
   const lag = c.lagging?.length
     ? `<p class="muted small" style="margin-top:10px">${esc(t("芯片厂商有新版、但还没开放给这台电脑的设备（厂商只把它提交给了其他品牌的同款芯片，所以这里不提供安装）："))}</p><ul class="g-steps">${c.lagging
         .map((l) => `<li>${esc(t("{name}：现在是 {current}；{provider} 最新 {version}（{date}）", { name: l.name, current: l.current, provider: l.provider, version: l.version, date: l.date }))}</li>`)
@@ -2038,8 +2066,9 @@ function pageSettings() {
     ${toggle("restore_point", t("安装驱动、系统更新，修复注册表之前创建系统还原点"), t("万一出问题，可以用 Windows 的“系统还原”退回到操作之前。"))}
     ${toggle("defender_scan", t("安装前用 Microsoft Defender 扫描安装包"), t("多花几秒钟，额外确认安装包没有病毒。"))}
     ${toggle("require_signature", t("只安装有数字签名的安装包（严格模式）"), t("少数正规的开源软件（比如 7-Zip）没有数字签名，打开后它们会被跳过。不管开不开，哈希都必须和官方清单一致。"))}
-    <div class="setting"><div class="grow"><div class="t">${esc(t("新版本发布满几天才更新"))}</div><div class="d">${esc(t("官方网站被黑、安装包被人下毒，一般几小时到几天内就会被发现并撤下。等几天再装能避开这段时间；填 0 就是有新版本马上装。不管填多少，签名者变了的安装包都会先拦下来问你。"))}</div></div>
-      ${t("{input} 天", { input: `<input class="num-input" type="number" min="0" max="30" data-setting-num="min_release_age_days" value="${s.min_release_age_days}">` })}</div>
+    <div class="setting"><div class="grow"><div class="t">${esc(t("新版本发布满几天才更新"))}</div><div class="d">${esc(t("官方网站被黑、安装包被人下毒，一般几小时到几天内就会被发现并撤下。等几天再装能避开这段时间；关掉就是有新版本马上装。不管开不开，签名者变了的安装包都会先拦下来问你。"))}</div></div>
+      ${s.release_wait ? t("{input} 天", { input: `<input class="num-input" type="number" min="1" max="30" data-setting-num="min_release_age_days" value="${s.min_release_age_days}">` }) : ""}
+      <label class="switch"><input type="checkbox" data-setting="release_wait" ${s.release_wait ? "checked" : ""}><span></span></label></div>
     ${toggle("delete_installers", t("装完自动删除安装包"), t("关掉的话安装包会留在数据文件夹的 downloads 里。"))}
     ${toggle("include_unknown", t("也检查版本号未知的软件"), t("有些软件没有登记版本号，winget 无法判断是不是最新，打开后也会列出来。"))}
     ${toggle("nvidia_studio", t("NVIDIA 显卡使用 Studio 驱动"), t("Studio 驱动更新慢一些、更稳定，适合做设计/视频；默认是 Game Ready 游戏驱动。"))}
@@ -2059,6 +2088,7 @@ function pageSettings() {
   <div class="panel">${s.ignored_apps.length ? s.ignored_apps.map((id) => `<div class="setting"><div class="grow mono">${esc(id)}</div>
       <button class="btn sm" data-act="unignore-app" data-id="${esc(id)}">${esc(t("取消忽略"))}</button></div>`).join("") : `<div class="muted">${esc(t("没有忽略的软件"))}</div>`}
     ${s.ignored_registry.length ? `<div class="setting"><div class="grow">${esc(t("已忽略 {n} 个注册表项目", { n: s.ignored_registry.length }))}</div><button class="btn sm" data-act="clear-reg-ignore">${esc(t("全部恢复显示"))}</button></div>` : ""}
+    ${s.ignored_tips?.length ? `<div class="setting"><div class="grow">${esc(t("已隐藏 {n} 条硬件建议", { n: s.ignored_tips.length }))}</div><button class="btn sm" data-act="clear-tip-ignore">${esc(t("全部恢复显示"))}</button></div>` : ""}
   </div>
   <h2>${esc(t("日志"))}</h2>
   <div class="toolbar"><button class="btn" data-act="load-log">${esc(t("刷新"))}</button><button class="btn" data-act="open-folder" data-id="logs">${esc(t("打开日志文件夹"))}</button>
@@ -2354,6 +2384,11 @@ document.addEventListener("click", async (ev) => {
     case "fix-registry": void fixRegistry(); break;
     case "ignore-app": void setIgnored(id, true); break;
     case "unignore-app": void setIgnored(id, false); break;
+    case "tip-hide": void setTipHidden(id, true); break;
+    case "tip-show": void setTipHidden(id, false); break;
+    case "clear-tip-ignore":
+      if (S.settings) { S.settings.ignored_tips = []; await saveSettings(); render(); }
+      break;
     case "clear-app-results": S.appResults = []; render(); break;
     case "item-allow": void allowHeldUpdate(id, el.dataset.kind ?? "", el.dataset.value ?? ""); break;
     case "ignore-registry": {
@@ -2447,11 +2482,12 @@ document.addEventListener("change", (ev) => {
     (S.settings as Record<string, unknown>)[el.dataset.setting] = el.checked;
     void saveSettings().then(() => {
       if (el.dataset.setting === "ring0") { H.hw = null; void loadR0(); }
+      if (el.dataset.setting === "release_wait") render();
       // the sampler opens the shared memory on its next tick
       if (el.dataset.setting === "shared_memory") setTimeout(() => void loadShm(), 1500);
     });
   } else if (el.dataset.settingNum && S.settings) {
-    const n = Math.max(0, Math.min(Number(el.max) || 720, Math.round(Number(el.value) || 0)));
+    const n = Math.max(Number(el.min) || 0, Math.min(Number(el.max) || 720, Math.round(Number(el.value) || 0)));
     (S.settings as Record<string, unknown>)[el.dataset.settingNum] = n;
     void saveSettings();
   }
@@ -2554,7 +2590,8 @@ type Ring0Hw = {
 type NpuInfo = { name: string; provider: string; driver_version: string; driver_date: string; device_id: string };
 type DisplayInfo = { name: string; connection: string; internal: boolean; indirect: boolean; primary: boolean; width: number; height: number; refresh: number; max_refresh: number; gpu: string; gpu_vendor: string };
 type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; ring0: Ring0Hw };
-type Tip = { level: string; area: string; title: string; detail: string; how: string[] };
+/** `id` is stable across languages; `renew` (tips about crashes and hardware errors) is the newest event's time. */
+type Tip = { id: string; renew: string; level: string; area: string; title: string; detail: string; how: string[] };
 
 type Reading = { key: string; group: string; label: string; unit: string; value: number; min: number; max: number; avg: number; note: string; throttle?: number | null };
 type LpRow = { id: number; core: number; kind: string; usage: number; kernel: number; user: number; interrupt: number; dpc: number; interrupts_s: number; parked: boolean; mhz: number | null; temp: number | null; ratio_mhz: number | null; power: number | null; volt: number | null };
@@ -2670,19 +2707,42 @@ async function exportReport() {
   render();
 }
 
+function hideTitle(x: Tip) {
+  return x.renew ? t("以后再出现新的同类情况时，会重新显示。") : t("隐藏后可以在这一页最下面或“设置”里恢复显示。");
+}
+
+async function setTipHidden(key: string, hidden: boolean) {
+  try {
+    S.settings = await invoke<Settings>("set_tip_ignored", { key, ignored: hidden });
+    if (hidden) toast(t("已隐藏这条建议。可以在“硬件信息”页的建议列表最下面恢复显示。"), "ok");
+    render();
+  } catch (e) {
+    toast(errText(e), "bad");
+  }
+}
+
 function tipsHtml() {
   const tips = H.tips;
   if (!tips) return "";
   const order: Record<string, number> = { warn: 0, info: 1, oc: 2, good: 3 };
   const label: Record<string, string> = { warn: t("建议处理"), info: t("可以了解"), oc: t("超频空间"), good: t("正常") };
-  const list = [...tips].sort((a, b) => (order[a.level] ?? 9) - (order[b.level] ?? 9));
+  const hidden = tips.filter(tipHidden);
+  const hiddenHtml = hidden.length
+    ? `<details class="tips-hidden"><summary>${esc(t("已隐藏 {n} 条建议", { n: hidden.length }))}</summary>${hidden
+        .map((x) => `<div class="setting"><div class="grow"><span class="tag">${esc(x.area)}</span> ${esc(x.title)}</div>
+          <button class="btn sm" data-act="tip-show" data-id="${esc(tipKey(x))}">${esc(t("恢复显示"))}</button></div>`)
+        .join("")}</details>`
+    : "";
+  const list = tips.filter((x) => !tipHidden(x)).sort((a, b) => (order[a.level] ?? 9) - (order[b.level] ?? 9));
+  if (!list.length) return hidden.length ? `<div class="panel empty">${esc(t("没有需要显示的建议"))}</div>${hiddenHtml}` : "";
   const count = (lv: string) => list.filter((x) => x.level === lv).length;
   const sum = [count("warn") && t("{n} 条建议处理", { n: count("warn") }), count("info") && t("{n} 条可以了解", { n: count("info") }), count("oc") && t("{n} 条超频空间", { n: count("oc") }), count("good") && t("{n} 项正常", { n: count("good") })].filter(Boolean).join(" · ");
   return `${sum ? `<p class="muted small" style="margin:-4px 0 8px">${esc(t("{summary}。点标题展开或收起。", { summary: sum }))}</p>` : ""}<div class="tips">${list
     .map((x) => `<details class="tip ${esc(x.level)}"${x.level === "warn" ? " open" : ""}><summary class="tip-head"><span class="tag">${esc(x.area)}</span><b>${esc(x.title)}</b><span class="grow"></span><span class="lvl">${esc(label[x.level] ?? "")}</span></summary>
       <div class="meta">${esc(x.detail)}</div>
-      ${x.how.length ? `<ol class="how">${x.how.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>` : ""}</details>`)
-    .join("")}</div>`;
+      ${x.how.length ? `<ol class="how">${x.how.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>` : ""}
+      ${x.level === "good" ? "" : `<div class="tip-foot"><button class="btn sm ghost" data-act="tip-hide" data-id="${esc(tipKey(x))}" title="${esc(hideTitle(x))}">${esc(t("不再显示"))}</button></div>`}</details>`)
+    .join("")}</div>${hiddenHtml}`;
 }
 
 function cacheText(c: Cache) {

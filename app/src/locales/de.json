@@ -540,7 +540,7 @@
   "只安装有数字签名的安装包（严格模式）": "Nur Installationspakete mit digitaler Signatur installieren (strenger Modus)",
   "少数正规的开源软件（比如 7-Zip）没有数字签名，打开后它们会被跳过。不管开不开，哈希都必须和官方清单一致。": "Einige seriöse Open-Source-Programme (z. B. 7-Zip) haben keine digitale Signatur und werden dann übersprungen. Unabhängig von dieser Option muss der Hash immer mit dem offiziellen Manifest übereinstimmen.",
   "新版本发布满几天才更新": "Erst nach so vielen Tagen seit Erscheinen aktualisieren",
-  "官方网站被黑、安装包被人下毒，一般几小时到几天内就会被发现并撤下。等几天再装能避开这段时间；填 0 就是有新版本马上装。不管填多少，签名者变了的安装包都会先拦下来问你。": "Wenn eine offizielle Website gehackt und ein Installationspaket manipuliert wird, fällt das meist innerhalb von Stunden bis Tagen auf, und das Paket wird entfernt. Wer ein paar Tage wartet, umgeht diesen Zeitraum; bei 0 werden neue Versionen sofort installiert. Egal, was Sie eintragen: Ein Installationspaket mit geändertem Signaturgeber wird immer zuerst angehalten, und Sie werden gefragt.",
+  "官方网站被黑、安装包被人下毒，一般几小时到几天内就会被发现并撤下。等几天再装能避开这段时间；关掉就是有新版本马上装。不管开不开，签名者变了的安装包都会先拦下来问你。": "Wenn eine offizielle Website gehackt und ein Installationspaket manipuliert wird, fällt das meist innerhalb von Stunden bis Tagen auf, und das Paket wird entfernt. Wer ein paar Tage wartet, umgeht diesen Zeitraum; ausgeschaltet werden neue Versionen sofort installiert. In beiden Fällen wird ein Installationspaket mit geändertem Signaturgeber immer zuerst angehalten, und Sie werden gefragt.",
   "{input} 天": "{input} Tage",
   "装完自动删除安装包": "Installationspakete nach der Installation automatisch löschen",
   "关掉的话安装包会留在数据文件夹的 downloads 里。": "Wenn deaktiviert, bleiben die Pakete im Ordner „downloads“ des Datenordners.",
@@ -2801,5 +2801,14 @@
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)",
   "注意：勾选的 Windows 更新驱动里有比现在用的更旧的版本，装了会降级。": "Achtung: Unter den angehakten Windows-Update-Treibern sind welche, die älter sind als der aktuell verwendete. Die Installation wäre ein Downgrade.",
   "比现在用的旧": "Älter als der verwendete",
-  "这个设备现在用的是 {current}，比 Windows 更新推荐的这一版新。Windows 更新优先推荐写着这台电脑型号的版本，哪怕它更旧；装了反而会降级，不建议装。": "Dieses Gerät verwendet bereits {current} – neuer als die Version, die Windows Update empfiehlt. Windows Update bevorzugt die Version, in der das Modell dieses PCs steht, auch wenn sie älter ist. Die Installation wäre ein Downgrade und wird nicht empfohlen."
+  "这个设备现在用的是 {current}，比 Windows 更新推荐的这一版新。Windows 更新优先推荐写着这台电脑型号的版本，哪怕它更旧；装了反而会降级，不建议装。": "Dieses Gerät verwendet bereits {current} – neuer als die Version, die Windows Update empfiehlt. Windows Update bevorzugt die Version, in der das Modell dieses PCs steht, auch wenn sie älter ist. Die Installation wäre ein Downgrade und wird nicht empfohlen.",
+  "不再显示": "Nicht mehr anzeigen",
+  "微软目录暂时限制了查询次数，还有 {n} 次没查成。{time} 左右会自动接着查，已经查到的不会重查，不用你操作。": "Der Microsoft-Katalog begrenzt gerade die Anfragen; {n} {n|Abfrage ist|Abfragen sind} offen. RigWise macht gegen {time} Uhr von selbst weiter und fragt Gefundenes nicht noch einmal ab. Sie müssen nichts tun.",
+  "已隐藏 {n} 条硬件建议": "{n} {n|Hardware-Empfehlung|Hardware-Empfehlungen} ausgeblendet",
+  "以后再出现新的同类情况时，会重新显示。": "Sie erscheint wieder, wenn so etwas erneut vorkommt.",
+  "隐藏后可以在这一页最下面或“设置”里恢复显示。": "Ausgeblendete Empfehlungen lassen sich unten auf dieser Seite oder in den Einstellungen wieder anzeigen.",
+  "已隐藏这条建议。可以在“硬件信息”页的建议列表最下面恢复显示。": "Empfehlung ausgeblendet. Unten in der Liste auf der Seite „Hardwareinfo“ können Sie sie wieder anzeigen.",
+  "已隐藏 {n} 条建议": "{n} {n|Empfehlung|Empfehlungen} ausgeblendet",
+  "恢复显示": "Wieder anzeigen",
+  "没有需要显示的建议": "Keine Empfehlungen anzuzeigen"
 }

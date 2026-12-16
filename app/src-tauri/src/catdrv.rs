@@ -25,14 +25,14 @@ use crate::system::{self, var_list, var_str, wmi, wmi_rows};
 use crate::util::{self, fmt_size, log, sub_dir};
 use crate::verify::{self, ScanState, SigState};
 use crate::{drivers, wufix};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtOrd};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use winreg::enums::HKEY_LOCAL_MACHINE;
 use winreg::RegKey;
 
@@ -92,6 +92,9 @@ pub struct CatalogScan {
     /// devices whose chip maker published a newer driver for the same chip that lists only other
     /// makers' hardware IDs: nothing to install, but the user learns the board maker lags behind
     pub lagging: Vec<CatLag>,
+    /// the catalog refused more requests for now ("Too many search requests"): the window scans
+    /// again a few minutes later by itself, and only what is still missing is asked for
+    pub throttled: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -362,7 +365,7 @@ fn version_in(title: &str) -> String {
         .to_string()
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Row {
     guid: String,
     title: String,
@@ -408,7 +411,7 @@ fn parse_rows(html: &str) -> Vec<Row> {
     out
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Detail {
     arch: String,
     provider: String,
@@ -713,13 +716,13 @@ fn truncated(h: &str) -> bool {
 
 /// One search, from the cache while it is fresh: the rows and whether the catalog cut them off.
 fn search(client: &reqwest::blocking::Client, q: &str, stop: &AtomicBool) -> Result<(Vec<Row>, bool), String> {
-    let cached = cache().lock().unwrap().searches.get(q).filter(|(t, ..)| t.elapsed() < SEARCH_TTL).map(|(_, r, c)| (r.clone(), *c));
+    let cached = cache().lock().unwrap().searches.get(q).filter(|(t, ..)| fresh(*t, SEARCH_TTL)).map(|(_, r, c)| (r.clone(), *c));
     if let Some(x) = cached {
         return Ok(x);
     }
     let html = get(client, &format!("{SEARCH}{}", drivers::url_encode(q)), search_complete, stop)?;
     let (rows, cut) = (parse_rows(&html), truncated(&html));
-    cache().lock().unwrap().searches.insert(q.to_string(), (Instant::now(), rows.clone(), cut));
+    cache().lock().unwrap().searches.insert(q.to_string(), (now_secs(), rows.clone(), cut));
     Ok((rows, cut))
 }
 
@@ -750,24 +753,80 @@ fn parallel(n: usize, f: impl Fn(usize) + Sync) {
     });
 }
 
-/// Catalog answers kept while the app runs: the rescan after every install then asks the catalog
-/// only for what it doesn't have yet, which keeps us under the catalog's request limit. Memory
-/// only, so no other program can plant answers.
-#[derive(Default)]
+/// Catalog answers: the rescan after every install, a scan resumed after throttling and the
+/// next start of the app ask the catalog only for what they don't have yet, which keeps us under
+/// the catalog's request limit (a PC with ~50 devices needs ~100 requests for a full scan, and the
+/// catalog starts refusing after somewhat fewer within a few minutes). Kept on disk in
+/// `util::private_dir()`: the elevated app (which installs) only reads its own admin-only copy.
+/// Times are seconds since 1970; an entry is used only while `fresh`.
+#[derive(Default, Serialize, Deserialize)]
 struct Cache {
-    /// rows, cut off at 1000 matches
-    searches: HashMap<String, (Instant, Vec<Row>, bool)>,
-    /// a package's detail page never changes
-    details: HashMap<String, Detail>,
-    /// package GUID -> only names devices (see `names_only`)
-    peeks: HashMap<String, bool>,
+    /// the app version that wrote it: another version may parse pages differently
+    #[serde(default)]
+    app: String,
+    /// query -> (when, rows, cut off at 1000 matches)
+    searches: HashMap<String, (u64, Vec<Row>, bool)>,
+    /// GUID -> (last used, detail page): a package's detail page never changes
+    details: HashMap<String, (u64, Detail)>,
+    /// package GUID -> (last used, only names devices, see `names_only`)
+    peeks: HashMap<String, (u64, bool)>,
 }
 
 const SEARCH_TTL: Duration = Duration::from_secs(6 * 3600);
+/// detail pages and peeks nobody looked at for this long are dropped from the file
+const KEEP_UNUSED: Duration = Duration::from_secs(30 * 86400);
+const CACHE_FILE: &str = "catalog-cache.json";
+
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Written at most `ttl` ago (and not in the future: a clock set back makes everything stale).
+fn fresh(t: u64, ttl: Duration) -> bool {
+    let now = now_secs();
+    t <= now && now - t < ttl.as_secs()
+}
+
+fn cache_path() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None; // tests never read or write the real data folder
+    }
+    util::private_dir().map(|d| d.join(CACHE_FILE))
+}
 
 fn cache() -> &'static Mutex<Cache> {
     static C: OnceLock<Mutex<Cache>> = OnceLock::new();
-    C.get_or_init(|| Mutex::new(Cache::default()))
+    C.get_or_init(|| Mutex::new(load_cache().unwrap_or_default()))
+}
+
+fn load_cache() -> Option<Cache> {
+    let text = fs::read_to_string(cache_path()?).ok()?;
+    let mut c: Cache = serde_json::from_str(&text).ok()?;
+    if c.app != env!("CARGO_PKG_VERSION") {
+        return None;
+    }
+    c.searches.retain(|_, (t, ..)| fresh(*t, SEARCH_TTL));
+    Some(c)
+}
+
+/// Write the cache (to a new file, then replace the old one), without what has gone stale.
+fn save_cache() {
+    let Some(path) = cache_path() else { return };
+    let text = {
+        let mut c = cache().lock().unwrap();
+        c.app = env!("CARGO_PKG_VERSION").to_string();
+        c.searches.retain(|_, (t, ..)| fresh(*t, SEARCH_TTL));
+        c.details.retain(|_, (t, _)| fresh(*t, KEEP_UNUSED));
+        c.peeks.retain(|_, (t, _)| fresh(*t, KEEP_UNUSED));
+        match serde_json::to_string(&*c) {
+            Ok(s) => s,
+            Err(_) => return,
+        }
+    };
+    let tmp = path.with_extension("json.tmp");
+    if fs::write(&tmp, text).is_ok() && fs::rename(&tmp, &path).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
 }
 
 fn current_text(c: Option<&Current>) -> String {
@@ -780,8 +839,15 @@ fn current_text(c: Option<&Current>) -> String {
 }
 
 /// Look up every device in the catalog. `wu` = Windows Update's driver offers (update ID, title),
-/// which are not listed twice.
+/// which are not listed twice. What the catalog answered is kept (`Cache`), also when it stopped
+/// answering part-way.
 pub fn scan(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
+    let out = scan_all(wu, rep);
+    save_cache();
+    out
+}
+
+fn scan_all(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
     let mut out = CatalogScan::default();
     let os = os();
     let devs = devices();
@@ -864,6 +930,7 @@ pub fn scan(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
     }
     let errors = errors.into_inner().unwrap_or_default();
     out.failed = errors.len();
+    out.throttled = stop.load(AtOrd::SeqCst);
     if !qs.is_empty() && found.is_empty() {
         // throttled: `failed` makes the window say "try again in a few minutes"
         if !stop.load(AtOrd::SeqCst) {
@@ -877,7 +944,8 @@ pub fn scan(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
         if let Some(d) = details.lock().unwrap().get(guid) {
             return d.clone();
         }
-        if let Some(d) = cache().lock().unwrap().details.get(guid) {
+        if let Some((t, d)) = cache().lock().unwrap().details.get_mut(guid) {
+            *t = now_secs();
             return Some(d.clone()).filter(|d| !d.hwids.is_empty());
         }
         let page = get(&client, &format!("{DETAIL}{guid}"), detail_complete, &stop);
@@ -887,7 +955,7 @@ pub fn scan(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
         // a withdrawn update parses to nothing and is remembered that way, like any other page
         let parsed = page.ok().map(|h| parse_detail(&h));
         if let Some(x) = &parsed {
-            cache().lock().unwrap().details.insert(guid.to_string(), x.clone());
+            cache().lock().unwrap().details.insert(guid.to_string(), (now_secs(), x.clone()));
         }
         let d = parsed.filter(|d| !d.hwids.is_empty());
         details.lock().unwrap().insert(guid.to_string(), d.clone());
@@ -921,6 +989,7 @@ pub fn scan(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
     lags.sort_by_key(|(i, _)| *i);
     out.lagging = lags.into_iter().map(|(_, l)| l).collect();
     out.failed += failed_details.load(AtOrd::SeqCst);
+    out.throttled = stop.load(AtOrd::SeqCst);
     let mut picks = picks.into_inner().unwrap_or_default();
     picks.sort_by_key(|(i, _)| *i);
     for (i, p) in picks {
@@ -1151,7 +1220,8 @@ const PEEK_MAX: u64 = 2 * 1024 * 1024;
 /// Download a small package (hash checked, nothing installed, deleted again) and say whether it
 /// only names devices. None = couldn't tell; the package is then offered as usual.
 fn peek_names_only(client: &reqwest::blocking::Client, guid: &str) -> Option<bool> {
-    if let Some(v) = cache().lock().unwrap().peeks.get(guid) {
+    if let Some((t, v)) = cache().lock().unwrap().peeks.get_mut(guid) {
+        *t = now_secs();
         return Some(*v);
     }
     if guid.len() != 36 || !guid.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
@@ -1180,7 +1250,7 @@ fn peek_names_only(client: &reqwest::blocking::Client, guid: &str) -> Option<boo
     })();
     let _ = fs::remove_dir_all(&dir);
     if let Some(v) = res {
-        cache().lock().unwrap().peeks.insert(guid.to_string(), v);
+        cache().lock().unwrap().peeks.insert(guid.to_string(), (now_secs(), v));
     }
     res
 }
@@ -1464,6 +1534,28 @@ fn offer_is_older(c: &Current, version: &str, date: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_file_round_trip() {
+        let now = now_secs();
+        assert!(fresh(now - 60, SEARCH_TTL));
+        assert!(!fresh(now - 7 * 3600, SEARCH_TTL));
+        // a clock set back: everything written "later" is stale
+        assert!(!fresh(now + 3600, SEARCH_TTL));
+        let row = Row { guid: "0b4c1bd6-3a4c-4c39-a2b2-0b6e9a2a9d13".into(), title: "Intel - Net - 24.90.0.3".into(), products: "Windows 11 Client, version 25H2 and later".into(), class: "Drivers (Networking)".into(), date: "2026-10-25".into(), version: "24.90.0.3".into(), size: 31457280 };
+        let det = Detail { arch: "AMD64".into(), provider: "Intel".into(), model: "Intel(R) Wi-Fi 6 AX201".into(), version: "24.90.0.3".into(), date: "2026-10-25".into(), hwids: vec!["pci\\ven_8086&dev_7af0&subsys_00748086".into()] };
+        let mut c = Cache { app: env!("CARGO_PKG_VERSION").into(), ..Default::default() };
+        c.searches.insert("PCI\\VEN_8086&DEV_7AF0".into(), (now, vec![row.clone()], true));
+        c.details.insert(row.guid.clone(), (now, det.clone()));
+        c.peeks.insert(row.guid.clone(), (now, false));
+        let back: Cache = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.app, c.app);
+        assert_eq!(back.searches["PCI\\VEN_8086&DEV_7AF0"], (now, vec![row.clone()], true));
+        assert_eq!(back.details[&row.guid], (now, det));
+        assert_eq!(back.peeks[&row.guid], (now, false));
+        // tests never touch the real data folder
+        assert!(cache_path().is_none());
+    }
 
     #[test]
     fn older_offer() {

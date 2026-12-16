@@ -122,6 +122,18 @@ pub fn trust_dir() -> PathBuf {
     data_dir()
 }
 
+/// A folder for data this program trusts later without checking it again (a cache of answers
+/// from the network): the SYSTEM + Administrators-only %ProgramData%\RigWise when elevated, so a
+/// program running with normal rights can't plant anything there; None when that folder's
+/// permissions could not be set. With normal rights, the data folder.
+pub fn private_dir() -> Option<PathBuf> {
+    if is_admin() {
+        let base = admin_downloads_dir().parent()?.to_path_buf();
+        return DOWNLOADS_SECURED.load(Ordering::SeqCst).then_some(base);
+    }
+    Some(data_dir())
+}
+
 fn program_data_base() -> PathBuf {
     let pd = env("ProgramData");
     let pd = if pd.is_empty() { format!("{}\\ProgramData", system_drive()) } else { pd };

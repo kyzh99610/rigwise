@@ -246,6 +246,23 @@ fn set_app_ignored(id: String, ignored: bool) -> Result<settings::Settings, Stri
     Ok(s)
 }
 
+/// Hide a hardware tip (`key` = `Tip.id`, or `id@renew`) or show it again. Hiding replaces an
+/// older entry of the same tip, so the list doesn't grow with every new event.
+#[tauri::command]
+fn set_tip_ignored(key: String, ignored: bool) -> Result<settings::Settings, String> {
+    let mut s = settings::load();
+    let id = key.split('@').next().unwrap_or_default().to_string();
+    if id.is_empty() {
+        return Err("empty tip id".into());
+    }
+    s.ignored_tips.retain(|x| x.split('@').next() != Some(id.as_str()));
+    if ignored {
+        s.ignored_tips.push(key);
+    }
+    settings::save(&s)?;
+    Ok(s)
+}
+
 #[tauri::command]
 fn ignore_registry(ids: Vec<String>) -> Result<(), String> {
     let mut s = settings::load();
@@ -1291,6 +1308,7 @@ pub fn run() {
             get_translations,
             set_language,
             set_app_ignored,
+            set_tip_ignored,
             ignore_registry,
             scan_apps,
             update_apps,

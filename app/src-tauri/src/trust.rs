@@ -5,8 +5,8 @@
 //! 1. Same publisher: a new installer must be signed by a publisher that signed the installed
 //!    program's own files, or the installer RigWise installed last time. Unsigned, or signed by
 //!    someone else, is refused.
-//! 2. Waiting time: a version must have been in Microsoft's winget catalogue for
-//!    `Settings::min_release_age_days` days, because poisoned releases are usually found and pulled
+//! 2. Waiting time (setting `release_wait`, on by default): a version must have been in Microsoft's
+//!    winget catalogue for `Settings::min_release_age_days` days, because poisoned releases are usually found and pulled
 //!    within hours or days. The age is the date the version was added to microsoft/winget-pkgs
 //!    (GitHub API, cached); if that can't be read, the date a scan on this PC first offered it.
 //!

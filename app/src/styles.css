@@ -129,6 +129,8 @@ h2 { font-size: 16px; margin: 26px 0 10px; }
 .btn.danger { color: var(--bad); }
 .btn.big { padding: 12px 22px; font-size: 15px; border-radius: 11px; }
 .btn.sm { padding: 4px 10px; font-size: 12px; border-radius: 7px; }
+.btn.ghost { background: none; border-color: transparent; color: var(--muted); }
+.btn.ghost:hover:not(:disabled) { color: var(--ink); border-color: var(--line); }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
 .link { color: var(--brand); cursor: pointer; background: none; border: 0; padding: 0; }
 .link:hover { text-decoration: underline; }
@@ -330,6 +332,13 @@ input.input { width: 200px; }
 .tip.oc .lvl { color: #6b33d6; }
 .tip.good .lvl { color: var(--ok); }
 .tip .how { margin: 6px 0 0; padding-left: 20px; font-size: 13px; line-height: 1.7; }
+.tip-foot { display: flex; justify-content: flex-end; margin-top: 6px; }
+.tips-hidden { margin-top: 12px; }
+.tips-hidden > summary { font-size: 12.5px; color: var(--muted); cursor: pointer; width: max-content; }
+.tips-hidden > summary:hover { color: var(--brand); }
+.tips-hidden .setting { padding: 6px 0; align-items: center; }
+.tips-hidden .setting:last-child { border-bottom: 0; }
+.tips-hidden .tag { margin-left: 0; }
 .warn-text { color: var(--warn); }
 .bad-text { color: var(--bad); font-weight: 600; }
 .ok-text { color: var(--ok); }

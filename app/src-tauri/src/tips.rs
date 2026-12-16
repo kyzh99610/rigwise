@@ -10,6 +10,13 @@ use crate::hw::{HwInfo, Module};
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Tip {
+    /// stable across languages and versions (a hash of the Chinese title template, written out at
+    /// each call): the window remembers ignored tips by it. Keep it when rewording a tip; change it
+    /// only when the advice itself changes.
+    pub id: String,
+    /// for tips about events (crashes, hardware errors): the newest event's time. An ignored tip
+    /// shows again when this changes, so a new crash is never hidden.
+    pub renew: String,
     /// warn | info | good | oc
     pub level: String,
     pub area: String,
@@ -24,8 +31,20 @@ fn sentences(v: &[String]) -> String {
     v.join(if matches!(crate::i18n::current(), "zh-CN" | "zh-TW" | "ja") { "" } else { " " })
 }
 
-fn tip(level: &str, area: &str, title: &str, detail: &str, how: &[&str]) -> Tip {
-    Tip { level: level.into(), area: area.into(), title: title.into(), detail: detail.into(), how: how.iter().map(|s| s.to_string()).collect() }
+fn tip(id: &str, level: &str, area: &str, title: &str, detail: &str, how: &[&str]) -> Tip {
+    Tip { id: id.into(), renew: String::new(), level: level.into(), area: area.into(), title: title.into(), detail: detail.into(), how: how.iter().map(|s| s.to_string()).collect() }
+}
+
+impl Tip {
+    fn renew(mut self, newest: &str) -> Self {
+        self.renew = newest.to_string();
+        self
+    }
+}
+
+/// The newest of these "YYYY-MM-DD HH:MM" times (they sort as text).
+fn newest<'a>(times: impl IntoIterator<Item = &'a str>) -> String {
+    times.into_iter().max().unwrap_or("").to_string()
 }
 
 // ------------------------------------------------------------------ memory part numbers
@@ -257,6 +276,7 @@ fn hw_error_tips(h: &HwInfo, t: &mut Vec<Tip>, crashes: u32) {
     let days = he.days;
     if he.boot > 0 && crashes == 0 {
         t.push(tip(
+            "552dbf29",
             "warn",
             &tr!("稳定性"),
             &tr!("最近 {days} 天开机时 BIOS 报告了 {n} 次致命硬件错误", days, n = he.boot),
@@ -266,7 +286,7 @@ fn hw_error_tips(h: &HwInfo, t: &mut Vec<Tip>, crashes: u32) {
                 &tr!("用本软件的 CPU 稳定性测试和内存稳定性测试各跑 30 分钟以上"),
                 &tr!("还会死机的话，检查电源（功率够不够、用了几年）和散热，满载时看 CPU 温度"),
             ],
-        ));
+        ).renew(&he.boot_last));
     }
     let cpu: Vec<&crate::whea::ErrGroup> = he.groups.iter().filter(|g| g.kind == "cpu").collect();
     let n: u32 = cpu.iter().map(|g| g.count).sum();
@@ -288,6 +308,7 @@ fn hw_error_tips(h: &HwInfo, t: &mut Vec<Tip>, crashes: u32) {
             d.push(tr!("13/14 代酷睿出现这种错误，常见原因是缩缸（处理器因电压过高逐渐受损）。"));
         }
         t.push(tip(
+            "fe091958",
             "warn",
             &tr!("稳定性"),
             &tr!("处理器最近 {days} 天报告了 {n} 次硬件错误", days, n),
@@ -298,21 +319,23 @@ fn hw_error_tips(h: &HwInfo, t: &mut Vec<Tip>, crashes: u32) {
                 &tr!("用本软件的 CPU 稳定性测试跑 30 分钟以上，看会不会出错"),
                 &tr!("恢复默认后仍然出现、而且总在同一个核心上：处理器可能已经损坏，可以联系保修"),
             ],
-        ));
+        ).renew(&newest(cpu.iter().map(|g| g.last.as_str()))));
     }
     let mem: u32 = he.count("memory", false) + he.count("memory", true);
     if mem > 0 {
         t.push(tip(
+            "6dd79d3a",
             "warn",
             &tr!("稳定性"),
             &tr!("内存最近 {days} 天报告了 {n} 次硬件错误", days, n = mem),
             &tr!("内存读写出了错。常见原因：内存超频（XMP / EXPO）不稳定、内存条没插好或有损坏。"),
             &[&tr!("BIOS 里先把内存改回默认速度（关掉 XMP / EXPO）试试"), &tr!("用本软件的内存稳定性测试，或 Windows 内存诊断检查"), &tr!("关机断电后把内存条重新插紧")],
-        ));
+        ).renew(&newest(he.groups.iter().filter(|g| g.kind == "memory").map(|g| g.last.as_str()))));
     }
     for g in he.groups.iter().filter(|g| g.kind == "pcie") {
         let place = if g.place.is_empty() { tr!("PCIe 设备") } else { g.place.clone() };
         t.push(tip(
+            "f9142408",
             if g.fatal || g.count >= 10 { "warn" } else { "info" },
             &tr!("稳定性"),
             &tr!("{place}：最近 {days} 天 {n} 次传输错误", place, days, n = g.count),
@@ -326,7 +349,7 @@ fn hw_error_tips(h: &HwInfo, t: &mut Vec<Tip>, crashes: u32) {
                 &tr!("PCIe 5.0 的显卡或固态硬盘：BIOS 里把这个插槽的速度从“自动”改成 Gen 4，信号要求低很多，性能几乎不变"),
                 &tr!("显卡的话，检查供电线有没有插紧"),
             ],
-        ));
+        ).renew(&g.last));
     }
     // errors from a part Windows doesn't name (neither CPU, memory nor PCIe)
     let other = |fatal| he.groups.iter().filter(|g| g.kind == "other" && g.fatal == fatal).map(|g| g.count).sum::<u32>();
@@ -334,6 +357,7 @@ fn hw_error_tips(h: &HwInfo, t: &mut Vec<Tip>, crashes: u32) {
     if fatal > 0 {
         let last = he.groups.iter().find(|g| g.kind == "other" && g.fatal).map(|g| g.last.clone()).unwrap_or_default();
         t.push(tip(
+            "c19f89a6",
             "warn",
             &tr!("稳定性"),
             &tr!("最近 30 天出现 {n} 次致命硬件错误（WHEA）", n = fatal),
@@ -343,17 +367,18 @@ fn hw_error_tips(h: &HwInfo, t: &mut Vec<Tip>, crashes: u32) {
                 &tr!("用本软件的 CPU 稳定性测试和内存稳定性测试各跑 30 分钟以上"),
                 &tr!("更新主板 BIOS；还出现的话检查电源和散热"),
             ],
-        ));
+        ).renew(&last));
     }
     let corrected = other(false);
     if corrected > 0 {
         t.push(tip(
+            "d042f635",
             "info",
             &tr!("稳定性"),
             &tr!("最近 30 天有 {n} 次已纠正的硬件错误（WHEA）", n = corrected),
             &tr!("硬件报告了错误并已自动纠正。在事件查看器的“Windows 日志 → 系统”里筛选来源 WHEA-Logger，能看到是哪个部件。"),
             &[&tr!("更新主板 BIOS 和芯片组驱动"), &tr!("超频或降压过的话，先恢复默认再观察")],
-        ));
+        ).renew(&newest(he.groups.iter().filter(|g| g.kind == "other" && !g.fatal).map(|g| g.last.as_str()))));
     }
 }
 
@@ -398,6 +423,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             });
         }
         t.push(tip(
+            "a795e380",
             "warn",
             &tr!("稳定性"),
             &tr!("最近 30 天 Windows 意外重启了 {crashes} 次", crashes),
@@ -410,7 +436,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 &tr!("用本软件的 CPU 稳定性测试和内存稳定性测试各跑 30 分钟以上"),
                 &tr!("还会重启的话，检查电源（功率够不够、用了几年）和散热，满载时看 CPU 温度"),
             ],
-        ));
+        ).renew(last));
     }
 
     hw_error_tips(h, &mut t, crashes);
@@ -419,6 +445,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
     if vmin_affected(h) {
         match hex(&c.microcode) {
             Some(v) if v < 0x12B => t.push(tip(
+                "27ef4c6b",
                 "warn",
                 "CPU",
                 &tr!("13/14 代酷睿的微码 {mc} 太旧，有缩缸风险", mc = c.microcode),
@@ -426,6 +453,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 &[&tr!("到主板官网下载最新 BIOS（要求微码 0x12F 或更新）"), &tr!("刷完 BIOS 后选择 Intel 默认设置（Intel Default Settings）"), &tr!("已经出现不稳定的话，用本软件的 CPU 稳定性测试检查；仍然出错可联系 Intel 保修（延长到 5 年）")],
             )),
             Some(v) if v < 0x12F => t.push(tip(
+                "bdf662cb",
                 "warn",
                 "CPU",
                 &tr!("微码 {mc} 还不是最终修复版", mc = c.microcode),
@@ -434,6 +462,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             )),
             // fixed microcode can't repair a chip that degraded before the update
             Some(_) if crashes > 0 || he.boot > 0 || cpu_errors > 0 => t.push(tip(
+                "6c58effb",
                 "warn",
                 "CPU",
                 &tr!("微码已经修复，但仍然死机：处理器可能之前就已受损"),
@@ -443,8 +472,8 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                     &tr!("还会死机的话，用 Intel 处理器诊断工具（Intel Processor Diagnostic Tool）和本软件的 CPU 稳定性测试检查"),
                     &tr!("确认是处理器的问题可以申请保修：Intel 把 13/14 代桌面处理器的保修延长了 2 年（自购买起最长 5 年）。盒装的找 Intel，散片找购买的店，品牌整机找整机厂商"),
                 ],
-            )),
-            Some(_) => t.push(tip("good", "CPU", &tr!("微码 {mc} 已包含 Intel 的缩缸修复", mc = c.microcode), &tr!("13/14 代的电压问题在这个微码里已经修好。"), &[])),
+            ).renew(&newest([h.os.unexpected_last.as_str(), he.boot_last.as_str()].into_iter().chain(he.groups.iter().filter(|g| g.kind == "cpu").map(|g| g.last.as_str()))))),
+            Some(_) => t.push(tip("0a6f3e6a", "good", "CPU", &tr!("微码 {mc} 已包含 Intel 的缩缸修复", mc = c.microcode), &tr!("13/14 代的电压问题在这个微码里已经修好。"), &[])),
             None => {}
         }
     }
@@ -463,6 +492,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             how.push(tr!("打开后进一次游戏，在「实时监控」里看：带 3D 缓存的那组核心在忙，另一组核心大多处于休眠，就说明生效了"));
             let how: Vec<&str> = how.iter().map(|s| s.as_str()).collect();
             t.push(tip(
+                "43d9a35b",
                 "warn",
                 "CPU",
                 &if !x.game_mode { tr!("游戏模式关着，3D V-Cache 调度认不出游戏") } else { tr!("Xbox Game Bar 被卸载了，3D V-Cache 调度认不出游戏") },
@@ -473,6 +503,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
     }
     if c.vt_off_in_bios {
         t.push(tip(
+            "dcde662f",
             "info",
             "CPU",
             &tr!("CPU 虚拟化没开"),
@@ -491,6 +522,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             if h.board.laptop {
                 // the EC / Dynamic Tuning moves these all the time; the BIOS has no menu for them
                 t.push(tip(
+                    "07dbb3ea",
                     "info",
                     "CPU",
                     &tr!("CPU 功耗墙：PL1 {pl1} / PL2 {pl2}", pl1 = w(p1), pl2 = w(p2)),
@@ -510,6 +542,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                     tr!("主板没有限制 CPU 功耗，满载时会一直用到散热和供电的极限：温度高、耗电大，长期也会加速老化。Intel 的默认值见 CPU 规格表里的“处理器基础功耗 / 最大睿频功耗”。{now}", now)
                 };
                 t.push(tip(
+                    "07b290f1",
                     "warn",
                     "CPU",
                     &tr!("CPU 功耗墙被设成了“不限”"),
@@ -517,7 +550,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                     &[&tr!("BIOS 里选 Intel Default Settings（华硕：Ai Tweaker → Intel Default Settings），选 Performance 或 Extreme 方案"), &tr!("改完在「稳定性测试」里跑 CPU 测试，看温度和功耗是否回到合理范围")],
                 ));
             } else {
-                t.push(tip("good", "CPU", &tr!("CPU 功耗墙：PL1 {pl1} / PL2 {pl2}", pl1 = w(p1), pl2 = w(p2)), &tr!("功耗墙设定在合理范围内。{now}", now), &[]));
+                t.push(tip("07dbb3ea", "good", "CPU", &tr!("CPU 功耗墙：PL1 {pl1} / PL2 {pl2}", pl1 = w(p1), pl2 = w(p2)), &tr!("功耗墙设定在合理范围内。{now}", now), &[]));
             }
         }
     }
@@ -536,6 +569,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         let kind = mods[0].kind.clone();
         if cfg > 0 && rs > cfg + 100 && !tunable(h) {
             t.push(tip(
+                "30013e92",
                 "info",
                 &tr!("内存"),
                 &tr!("内存跑在 {cfg} MT/s，内存条标称 {rs} MT/s", cfg, rs),
@@ -544,6 +578,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             ));
         } else if cfg > 0 && rs > cfg + 100 {
             t.push(tip(
+                "3c72adcd",
                 "warn",
                 &tr!("内存"),
                 &tr!("内存只跑在 {cfg} MT/s，标称能到 {rs} MT/s", cfg, rs),
@@ -577,6 +612,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 None => tr!("现在被手动（或主板自动）超频到了 {cfg}。", cfg),
             };
             t.push(tip(
+                "f03bcdf5",
                 if unstable { "warn" } else { "info" },
                 &tr!("内存"),
                 &tr!("内存跑在 {cfg} MT/s，超过了标称的 {rs} MT/s", cfg, rs),
@@ -585,11 +621,11 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             ));
         } else if cfg > 0 && rs > 0 && cfg >= rs.saturating_sub(100) && rs > if kind == "DDR5" { 4800 } else { 2666 } {
             let detail = if tunable(h) { tr!("XMP / EXPO 已生效。") } else { String::new() };
-            t.push(tip("good", &tr!("内存"), &tr!("内存已经跑在标称速度 {cfg} MT/s", cfg), &detail, &[]));
+            t.push(tip("38d88195", "good", &tr!("内存"), &tr!("内存已经跑在标称速度 {cfg} MT/s", cfg), &detail, &[]));
         }
         let n = mods.len();
         if n == 1 && h.board.laptop && mods[0].soldered() {
-            t.push(tip("info", &tr!("内存"), &tr!("内存是单通道的"), &tr!("这台笔记本的内存焊在主板上，带宽只有双通道的一半，游戏帧数和核显性能会受影响。"), &[]));
+            t.push(tip("a5c19af3", "info", &tr!("内存"), &tr!("内存是单通道的"), &tr!("这台笔记本的内存焊在主板上，带宽只有双通道的一半，游戏帧数和核显性能会受影响。"), &[]));
         } else if n == 1 {
             let how: Vec<String> = if h.board.laptop {
                 vec![tr!("先看这台笔记本有没有空的内存插槽（有的机型只有一个）"), tr!("有空槽就加一根同频率、同容量的 SO-DIMM 内存条")]
@@ -597,9 +633,9 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 vec![tr!("再加一根同型号、同容量的内存条，插在主板说明书推荐的第二个插槽（通常是 A2 + B2）")]
             };
             let how: Vec<&str> = how.iter().map(String::as_str).collect();
-            t.push(tip("warn", &tr!("内存"), &tr!("只有一根内存条（单通道）"), &tr!("单通道带宽只有双通道的一半，游戏帧数和核显性能都会明显受影响。"), &how));
+            t.push(tip("98708283", "warn", &tr!("内存"), &tr!("只有一根内存条（单通道）"), &tr!("单通道带宽只有双通道的一半，游戏帧数和核显性能都会明显受影响。"), &how));
         } else if n % 2 == 1 {
-            t.push(tip("info", &tr!("内存"), &tr!("插了 {n} 根内存（单数）", n), &tr!("单数内存条时，只有一部分容量能以双通道运行。"), &[&tr!("换成成对的内存条")]));
+            t.push(tip("8b43c9a1", "info", &tr!("内存"), &tr!("插了 {n} 根内存（单数）", n), &tr!("单数内存条时，只有一部分容量能以双通道运行。"), &[&tr!("换成成对的内存条")]));
         }
         let mut parts: Vec<&str> = mods.iter().map(|x| x.part.trim()).collect();
         parts.dedup();
@@ -607,6 +643,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         sizes.dedup();
         if parts.len() > 1 || sizes.len() > 1 {
             t.push(tip(
+                "8d298ac4",
                 "info",
                 &tr!("内存"),
                 &tr!("混插了不同型号或容量的内存"),
@@ -616,6 +653,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         }
         if kind == "DDR5" && n >= 4 {
             t.push(tip(
+                "9a28dfa6",
                 "info",
                 &tr!("内存"),
                 &tr!("插满 4 根 DDR5"),
@@ -624,13 +662,14 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             ));
         }
         if m.load >= 85 {
-            t.push(tip("info", &tr!("内存"), &tr!("内存已经用了 {load}%", load = m.load), &tr!("内存吃紧时系统会把数据换到硬盘上，会卡顿。"), &[&tr!("在「实时监控」里看看哪个程序占得最多"), &tr!("常年这么高的话考虑加内存")]));
+            t.push(tip("e5f00f9d", "info", &tr!("内存"), &tr!("内存已经用了 {load}%", load = m.load), &tr!("内存吃紧时系统会把数据换到硬盘上，会卡顿。"), &[&tr!("在「实时监控」里看看哪个程序占得最多"), &tr!("常年这么高的话考虑加内存")]));
         }
         // Gear and timings are BIOS settings that laptop firmware doesn't offer
         if let Some(l) = live.filter(|_| tunable(h)) {
             let speed = l.speed.unwrap_or(cfg as f64);
             if is_intel(h) && l.ddr == "DDR4" && l.gear == "Gear 2" && speed > 0.0 && speed <= 3800.0 {
                 t.push(tip(
+                    "110e69e4",
                     "warn",
                     &tr!("内存"),
                     &tr!("DDR4 {speed:.0} 跑在 Gear 2", speed),
@@ -642,6 +681,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 let x = &ch.t;
                 if (speed - p.speed as f64).abs() < 60.0 && (x.cl > p.cl || x.rcd > p.rcd + 1 || x.rp > p.rp + 1) {
                     t.push(tip(
+                        "a63e05a5",
                         "info",
                         &tr!("内存"),
                         &tr!("实际时序 {now} 比 {profile} 的 {rated} 松", now = x.short(), profile = p.name, rated = p.short()),
@@ -652,7 +692,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             }
         }
         for x in h.ring0.spd.iter().filter(|x| !x.chip_guess.is_empty()).take(1) {
-            t.push(tip("info", &tr!("内存"), &tr!("内存颗粒：{chip}", chip = x.chip_guess), &tr!("从内存条 SPD 里读到的颗粒厂是 {maker}（{die}），这是根据颗粒厂、容量和 XMP 时序推测的，不是 100% 确定。", maker = x.dram_maker, die = x.die), &[]));
+            t.push(tip("e296cbcd", "info", &tr!("内存"), &tr!("内存颗粒：{chip}", chip = x.chip_guess), &tr!("从内存条 SPD 里读到的颗粒厂是 {maker}（{die}），这是根据颗粒厂、容量和 XMP 时序推测的，不是 100% 确定。", maker = x.dram_maker, die = x.die), &[]));
         }
     }
 
@@ -670,6 +710,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 match apu_gpu_lanes(&h.cpu) {
                     // the processor gives the slot no more: explain instead of sending them to re-seat the card
                     Some((cap, am5)) if now >= cap => t.push(tip(
+                        "a838de69",
                         "info",
                         &tr!("显卡"),
                         &tr!("显卡跑在 PCIe x{now}，这是处理器的上限", now),
@@ -677,6 +718,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                         &[&if am5 { tr!("以后换处理器时，Ryzen 7000 / 9000 系列能给显卡插槽完整的 16 条通道") } else { tr!("以后换处理器时，Ryzen 5000 系列能给显卡插槽完整的 16 条通道（老主板可能要先更新 BIOS）") }],
                     )),
                     _ => t.push(tip(
+                        "f36870df",
                         "warn",
                         &tr!("显卡"),
                         &tr!("显卡只跑在 PCIe x{now}，它支持 x{max}", now, max),
@@ -690,6 +732,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         if nv.bar1_total > 0 && nv.bar1_total <= 256 * 1048576 && nv.mem_total > 2 * 1073741824 {
             if h.board.laptop {
                 t.push(tip(
+                    "c1feff35",
                     "info",
                     &tr!("显卡"),
                     &tr!("可调整大小 BAR（Resizable BAR）没开"),
@@ -698,6 +741,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 ));
             } else {
                 t.push(tip(
+                    "c1feff35",
                     "warn",
                     &tr!("显卡"),
                     &tr!("可调整大小 BAR（Resizable BAR）没开"),
@@ -711,6 +755,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             if let (Some(lim), Some(max), false) = (nv.power_limit, nv.power_max, h.board.laptop) {
                 if max > lim + 5.0 {
                     t.push(tip(
+                        "e15edca9",
                         "oc",
                         &tr!("显卡"),
                         &tr!("{name}：功耗墙还能从 {lim:.0} W 调到 {max:.0} W", name = g.name, lim, max),
@@ -720,6 +765,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 }
             }
             t.push(tip(
+                "9ea1c538",
                 "oc",
                 &tr!("显卡"),
                 &tr!("{name}：降压往往比加频更划算", name = g.name),
@@ -741,6 +787,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
     if let (Some(card), false) = (card, h.board.laptop) {
         if let Some(d) = outside.first().filter(|_| outside.iter().all(|d| crate::display::integrated(&d.gpu, &d.gpu_vendor) == Some(true))) {
             t.push(tip(
+                "a6a58066",
                 "warn",
                 &tr!("显卡"),
                 &tr!("显示器接在主板的接口上，没接独立显卡"),
@@ -754,6 +801,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         if let Some(max) = crate::display::refresh_headroom(d) {
             let now = d.refresh.round() as u32;
             t.push(tip(
+                "ae255a86",
                 if d.internal { "info" } else { "warn" },
                 &tr!("显示器"),
                 &tr!("{monitor} 只开了 {now} Hz，它支持 {max} Hz", monitor = shown(d), now, max),
@@ -778,6 +826,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         if now - y >= 2 {
             if b.laptop {
                 t.push(tip(
+                    "c4c05f1a",
                     "info",
                     &tr!("主板"),
                     &tr!("BIOS 是 {y} 年的", y),
@@ -786,6 +835,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 ));
             } else {
                 t.push(tip(
+                    "c4c05f1a",
                     "info",
                     &tr!("主板"),
                     &tr!("BIOS 是 {y} 年的", y),
@@ -797,6 +847,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
     }
     if b.secure_boot_off {
         t.push(tip(
+            "f900174f",
             "info",
             &tr!("主板"),
             &tr!("安全启动（Secure Boot）没开"),
@@ -805,7 +856,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         ));
     }
     if b.tpm_missing {
-        t.push(tip("info", &tr!("主板"), &tr!("没有检测到 TPM"), &tr!("Windows 11 和一些反作弊需要 TPM 2.0，新平台的 CPU 都自带，只是 BIOS 里可能没开。"), &[&if is_intel(h) { tr!("BIOS 里打开 Intel PTT") } else { tr!("BIOS 里打开 AMD fTPM") }]));
+        t.push(tip("10ba2040", "info", &tr!("主板"), &tr!("没有检测到 TPM"), &tr!("Windows 11 和一些反作弊需要 TPM 2.0，新平台的 CPU 都自带，只是 BIOS 里可能没开。"), &[&if is_intel(h) { tr!("BIOS 里打开 Intel PTT") } else { tr!("BIOS 里打开 AMD fTPM") }]));
     }
 
     // ---- optional: where there's usually more headroom
@@ -813,6 +864,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         if b.laptop {
             // no multiplier, PBO, voltage or memory menus in laptop firmware; power and heat set the clocks
             t.push(tip(
+                "20d34f6e",
                 "oc",
                 "CPU",
                 &tr!("笔记本：性能模式比超频管用"),
@@ -823,6 +875,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 ],
             ));
             t.push(tip(
+                "456fe51a",
                 "oc",
                 "CPU",
                 &tr!("笔记本：散热决定能跑多快"),
@@ -831,6 +884,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             ));
         } else if raptor_desktop(h) {
             t.push(tip(
+                "16c24d2a",
                 "oc",
                 "CPU",
                 &tr!("13/14 代酷睿：建议降压，不建议加压超频"),
@@ -843,6 +897,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             ));
         } else if unlocked(h) && is_intel(h) {
             t.push(tip(
+                "f0a4f91e",
                 "oc",
                 "CPU",
                 &tr!("不锁倍频的 CPU：可以先调功耗墙再加倍频"),
@@ -851,6 +906,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             ));
         } else if unlocked(h) {
             t.push(tip(
+                "e632d203",
                 "oc",
                 "CPU",
                 &tr!("锐龙：用 PBO + 曲线优化（Curve Optimizer）"),
@@ -864,6 +920,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             let gear1 = if is_intel(h) { tr!("Intel 12–14 代的 DDR4 在 Gear 1（内存控制器和内存同频）下一般能到 3600–4000") } else { tr!("AMD 的 DDR4 平台要让 Infinity Fabric 频率（FCLK）等于内存频率的一半，一般上限 3600–3800") };
             match m0.kind.as_str() {
                 "DDR4" => t.push(tip(
+                    "adabec79",
                     "oc",
                     &tr!("内存"),
                     &tr!("DDR4 {rs}{cl}：先收紧时序，再试加频", rs, cl = rcl.map(|c| format!(" CL{c}")).unwrap_or_default()),
@@ -888,6 +945,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                         None => tr!("先确认 XMP / EXPO 稳定，再每次 +200 MT/s 或把 tRFC 往下收"),
                     };
                     t.push(tip(
+                        "c90caf9a",
                         "oc",
                         &tr!("内存"),
                         &match mem_over {
@@ -917,6 +975,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                     let floor = if m0.kind == "DDR5" { 295.0 } else { 260.0 };
                     if ns > floor + 20.0 {
                         t.push(tip(
+                            "5909e1d6",
                             "oc",
                             &tr!("内存"),
                             &tr!("tRFC 现在是 {rfc}（{ns:.0} ns），还能收", rfc, ns),
@@ -931,6 +990,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
     if overclock && crashes > 0 {
         t.retain(|x| x.level != "oc");
         t.push(tip(
+            "c63ae863",
             "oc",
             &tr!("超频"),
             &tr!("先查清意外重启，再考虑超频"),
@@ -940,6 +1000,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
     } else if overclock && unstable {
         t.retain(|x| x.level != "oc");
         t.push(tip(
+            "b26a08dd",
             "oc",
             &tr!("超频"),
             &tr!("先查清硬件错误，再考虑超频"),
@@ -1076,6 +1137,12 @@ mod tests {
         let t = super::tips(&h, true);
         let find = |s: &str| t.iter().find(|x| x.title.contains(s)).unwrap_or_else(|| panic!("{s}: {t:?}"));
         assert_eq!(find("BIOS 报告了 8 次").level, "warn");
+        // every tip can be ignored by a stable id; tips about events come back with a newer event
+        assert!(t.iter().all(|x| x.id.len() == 8 && x.id.chars().all(|c| c.is_ascii_hexdigit())), "{t:?}");
+        assert_eq!(find("BIOS 报告了 8 次").renew, "2026-12-13 08:13");
+        assert_eq!(find("处理器可能之前就已受损").renew, "2026-12-13 08:13");
+        assert_eq!(find("RTX 5070 所在的 PCIe 插槽").renew, "2026-12-04 08:16");
+        assert!(t.iter().filter(|x| x.level == "oc" || x.level == "good").all(|x| x.renew.is_empty()), "{t:?}");
         let cpu = find("处理器最近 30 天报告了 1 次");
         assert!(cpu.level == "warn" && cpu.detail.contains("P 核 2") && cpu.detail.contains("缩缸"), "{cpu:?}");
         assert!(cpu.how[0].starts_with("先排除超频"), "{cpu:?}");

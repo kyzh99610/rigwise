@@ -540,7 +540,7 @@
   "只安装有数字签名的安装包（严格模式）": "N'installer que les programmes d'installation signés numériquement (mode strict)",
   "少数正规的开源软件（比如 7-Zip）没有数字签名，打开后它们会被跳过。不管开不开，哈希都必须和官方清单一致。": "Quelques logiciels open source légitimes (comme 7-Zip) ne sont pas signés ; ils seront ignorés si cette option est activée. Que l'option soit activée ou non, le hachage doit toujours correspondre au manifeste officiel.",
   "新版本发布满几天才更新": "Ne mettre à jour qu'après ce nombre de jours depuis la publication",
-  "官方网站被黑、安装包被人下毒，一般几小时到几天内就会被发现并撤下。等几天再装能避开这段时间；填 0 就是有新版本马上装。不管填多少，签名者变了的安装包都会先拦下来问你。": "Quand un site officiel est piraté et son programme d'installation piégé, on s'en aperçoit et on le retire généralement en quelques heures à quelques jours. Attendre quelques jours permet d'éviter cette période ; saisissez 0 pour installer les nouvelles versions tout de suite. Quelle que soit la valeur saisie, un programme d'installation dont le signataire a changé est toujours bloqué et vous êtes consulté d'abord.",
+  "官方网站被黑、安装包被人下毒，一般几小时到几天内就会被发现并撤下。等几天再装能避开这段时间；关掉就是有新版本马上装。不管开不开，签名者变了的安装包都会先拦下来问你。": "Quand un site officiel est piraté et son programme d'installation piégé, on s'en aperçoit et on le retire généralement en quelques heures à quelques jours. Attendre quelques jours permet d'éviter cette période ; désactivez l'option pour installer les nouvelles versions tout de suite. Dans tous les cas, un programme d'installation dont le signataire a changé est toujours bloqué et vous êtes consulté d'abord.",
   "{input} 天": "{input} jours",
   "装完自动删除安装包": "Supprimer le programme d'installation après l'installation",
   "关掉的话安装包会留在数据文件夹的 downloads 里。": "Si cette option est désactivée, les programmes d'installation restent dans le dossier downloads du dossier de données.",
@@ -2801,5 +2801,14 @@
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tout ce qui pouvait être fait automatiquement a été essayé, sans succès. Dernier recours : Paramètres → Système → Récupération → « Résoudre les problèmes à l'aide de Windows Update ». Cela réinstalle la version actuelle de Windows en conservant vos fichiers, applications et paramètres (environ 1 heure)",
   "注意：勾选的 Windows 更新驱动里有比现在用的更旧的版本，装了会降级。": "Attention : parmi les pilotes Windows Update cochés, certains sont plus anciens que celui utilisé actuellement. Les installer reviendrait à une rétrogradation.",
   "比现在用的旧": "Plus ancien que celui utilisé",
-  "这个设备现在用的是 {current}，比 Windows 更新推荐的这一版新。Windows 更新优先推荐写着这台电脑型号的版本，哪怕它更旧；装了反而会降级，不建议装。": "Cet appareil utilise déjà {current}, plus récent que la version recommandée par Windows Update. Windows Update privilégie la version qui mentionne le modèle de ce PC, même si elle est plus ancienne. L’installer reviendrait à une rétrogradation : ce n’est pas recommandé."
+  "这个设备现在用的是 {current}，比 Windows 更新推荐的这一版新。Windows 更新优先推荐写着这台电脑型号的版本，哪怕它更旧；装了反而会降级，不建议装。": "Cet appareil utilise déjà {current}, plus récent que la version recommandée par Windows Update. Windows Update privilégie la version qui mentionne le modèle de ce PC, même si elle est plus ancienne. L’installer reviendrait à une rétrogradation : ce n’est pas recommandé.",
+  "不再显示": "Ne plus afficher",
+  "微软目录暂时限制了查询次数，还有 {n} 次没查成。{time} 左右会自动接着查，已经查到的不会重查，不用你操作。": "Le catalogue Microsoft limite les requêtes pour le moment ; {n} {n|recherche n’a|recherches n’ont} pas abouti. RigWise reprend tout seul vers {time} sans refaire ce qu’il a déjà trouvé. Vous n’avez rien à faire.",
+  "已隐藏 {n} 条硬件建议": "{n} {n|conseil matériel masqué|conseils matériels masqués}",
+  "以后再出现新的同类情况时，会重新显示。": "Il réapparaîtra si cela se reproduit.",
+  "隐藏后可以在这一页最下面或“设置”里恢复显示。": "Les conseils masqués peuvent être réaffichés en bas de cette page ou dans les Paramètres.",
+  "已隐藏这条建议。可以在“硬件信息”页的建议列表最下面恢复显示。": "Conseil masqué. Vous pouvez le réafficher en bas de la liste sur la page « Infos matériel ».",
+  "已隐藏 {n} 条建议": "{n} {n|conseil masqué|conseils masqués}",
+  "恢复显示": "Réafficher",
+  "没有需要显示的建议": "Aucun conseil à afficher"
 }

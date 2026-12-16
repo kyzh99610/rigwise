@@ -14,8 +14,10 @@ pub struct Settings {
     pub defender_scan: bool,
     /// Refuse installers that have no valid digital signature.
     pub require_signature: bool,
-    /// Software updates: install a new version only after it has been in the winget catalogue this
-    /// many days (0 = at once). Poisoned official installers are usually found within days.
+    /// Software updates: install a new version only after it has been in the winget catalogue
+    /// `min_release_age_days` days (use `release_wait_days()`). Poisoned official installers are
+    /// usually found within days.
+    pub release_wait: bool,
     pub min_release_age_days: u32,
     /// Delete downloaded installers after installing.
     pub delete_installers: bool,
@@ -29,6 +31,9 @@ pub struct Settings {
     pub ignored_apps: Vec<String>,
     /// Registry issue IDs the user chose to ignore.
     pub ignored_registry: Vec<String>,
+    /// Hardware tips the user chose not to see again: `Tip.id`, or `id@renew` for tips about
+    /// events, which then show again after a newer event (see tips.rs).
+    pub ignored_tips: Vec<String>,
     /// Use the PawnIO driver (when installed) for CPU temperature/power, SPD, memory timings and fans.
     pub ring0: bool,
     /// Closing the window hides it to the notification-area icon instead of quitting.
@@ -55,6 +60,7 @@ impl Default for Settings {
             restore_point: true,
             defender_scan: true,
             require_signature: false,
+            release_wait: true,
             min_release_age_days: 3,
             delete_installers: true,
             nvidia_studio: false,
@@ -62,6 +68,7 @@ impl Default for Settings {
             temp_min_age_hours: 24,
             ignored_apps: vec![],
             ignored_registry: vec![],
+            ignored_tips: vec![],
             ring0: true,
             close_to_tray: false,
             auto_update: true,
@@ -73,12 +80,30 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// How long a new software version waits before it is installed (0 = not at all).
+    pub fn release_wait_days(&self) -> u32 {
+        if self.release_wait { self.min_release_age_days } else { 0 }
+    }
+
+    /// Before the switch existed, 0 days meant "off": keep that, with the default days ready for
+    /// when the switch is turned on again.
+    fn normalize(mut self) -> Self {
+        if self.release_wait && self.min_release_age_days == 0 {
+            self.release_wait = false;
+            self.min_release_age_days = Settings::default().min_release_age_days;
+        }
+        self
+    }
+}
+
 pub fn load() -> Settings {
     let p = data_dir().join("settings.json");
     fs::read_to_string(p)
         .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
+        .and_then(|s| serde_json::from_str::<Settings>(&s).ok())
         .unwrap_or_default()
+        .normalize()
 }
 
 pub fn save(s: &Settings) -> Result<(), String> {
@@ -88,4 +113,23 @@ pub fn save(s: &Settings) -> Result<(), String> {
     let tmp = p.with_extension("json.tmp");
     fs::write(&tmp, txt).map_err(|e| tr!("保存设置失败：{e}", e))?;
     fs::rename(&tmp, &p).map_err(|e| tr!("保存设置失败：{e}", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Settings;
+
+    #[test]
+    fn release_wait_switch() {
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(s.normalize().release_wait_days(), 3);
+        // settings from before the switch: 0 days meant "install at once"
+        let s: Settings = serde_json::from_str(r#"{"min_release_age_days":0}"#).unwrap();
+        let s = s.normalize();
+        assert!(!s.release_wait && s.min_release_age_days == 3 && s.release_wait_days() == 0);
+        let s: Settings = serde_json::from_str(r#"{"min_release_age_days":7}"#).unwrap();
+        assert_eq!(s.normalize().release_wait_days(), 7);
+        let s: Settings = serde_json::from_str(r#"{"release_wait":false,"min_release_age_days":5}"#).unwrap();
+        assert_eq!(s.normalize().release_wait_days(), 0);
+    }
 }

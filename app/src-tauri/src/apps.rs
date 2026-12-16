@@ -1042,14 +1042,14 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
     // the installer's publisher, remembered after a successful install (trust.rs)
     let mut signed_by: Option<String> = None;
     let known_version = !u.available.is_empty() && !u.available.eq_ignore_ascii_case("unknown");
-    if is_winget_src && known_version && s.min_release_age_days > 0 {
+    if is_winget_src && known_version && s.release_wait_days() > 0 {
         // waiting time for new versions (trust.rs)
         if trust::new_version_approved(&u.id, &u.available) {
             res.checks.push(tr!("⚠ 没等满设置的天数，你已确认现在就装"));
         } else {
             rep.send(item, "search", &tr!("正在查这个版本发布多久了…"));
             let (hours, from_catalog) = trust::release_age_hours(&u.id, &u.available);
-            let days = s.min_release_age_days;
+            let days = s.release_wait_days();
             if let Some(left) = trust::days_left(hours, days) {
                 res.message = if hours < 48 {
                     tr!("先不装：这个版本才发布 {hours} 小时，按设置要满 {days} 天（还差约 {left} 天）", hours, days, left)
@@ -1434,9 +1434,9 @@ fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Report
     }
     let inst = read_download(work)?;
     // the waiting time, as for updates (trust.rs)
-    if s.min_release_age_days > 0 && !inst.version.is_empty() {
+    if s.release_wait_days() > 0 && !inst.version.is_empty() {
         let (hours, _) = trust::release_age_hours(id, &inst.version);
-        let days = s.min_release_age_days;
+        let days = s.release_wait_days();
         if let Some(left) = trust::days_left(hours, days) {
             return Err(if hours < 48 {
                 tr!("先不装：最新版 {v} 才发布 {hours} 小时，按设置要满 {days} 天（还差约 {left} 天）。过几天再来装", v = inst.version, hours, days, left)

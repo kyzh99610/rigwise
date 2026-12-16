@@ -540,7 +540,7 @@
   "只安装有数字签名的安装包（严格模式）": "Only install digitally signed installers (strict mode)",
   "少数正规的开源软件（比如 7-Zip）没有数字签名，打开后它们会被跳过。不管开不开，哈希都必须和官方清单一致。": "A few legitimate open-source apps (such as 7-Zip) aren't digitally signed. With this on, they'll be skipped. Either way, the hash must match the official manifest.",
   "新版本发布满几天才更新": "Wait this many days after release before updating",
-  "官方网站被黑、安装包被人下毒，一般几小时到几天内就会被发现并撤下。等几天再装能避开这段时间；填 0 就是有新版本马上装。不管填多少，签名者变了的安装包都会先拦下来问你。": "When an official website is hacked and its installer poisoned, it's usually discovered and pulled within hours to days. Waiting a few days avoids that window; enter 0 to install new versions right away. Whatever you enter, an installer whose signer has changed is always held back and you're asked first.",
+  "官方网站被黑、安装包被人下毒，一般几小时到几天内就会被发现并撤下。等几天再装能避开这段时间；关掉就是有新版本马上装。不管开不开，签名者变了的安装包都会先拦下来问你。": "When an official website is hacked and its installer poisoned, it's usually discovered and pulled within hours to days. Waiting a few days avoids that window; turn this off to install new versions right away. Either way, an installer whose signer has changed is always held back and you're asked first.",
   "{input} 天": "{input} days",
   "装完自动删除安装包": "Delete installers after installing",
   "关掉的话安装包会留在数据文件夹的 downloads 里。": "When this is off, installers stay in the downloads folder inside the data folder.",
@@ -2801,5 +2801,14 @@
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)",
   "注意：勾选的 Windows 更新驱动里有比现在用的更旧的版本，装了会降级。": "Note: some of the Windows Update drivers you ticked are older than the ones in use. Installing them would downgrade.",
   "比现在用的旧": "Older than the one in use",
-  "这个设备现在用的是 {current}，比 Windows 更新推荐的这一版新。Windows 更新优先推荐写着这台电脑型号的版本，哪怕它更旧；装了反而会降级，不建议装。": "This device already runs {current}, which is newer than the version Windows Update recommends. Windows Update prefers the version that names this PC's model, even when it's older. Installing it would downgrade the driver, so we don't recommend it."
+  "这个设备现在用的是 {current}，比 Windows 更新推荐的这一版新。Windows 更新优先推荐写着这台电脑型号的版本，哪怕它更旧；装了反而会降级，不建议装。": "This device already runs {current}, which is newer than the version Windows Update recommends. Windows Update prefers the version that names this PC's model, even when it's older. Installing it would downgrade the driver, so we don't recommend it.",
+  "不再显示": "Don't show again",
+  "微软目录暂时限制了查询次数，还有 {n} 次没查成。{time} 左右会自动接着查，已经查到的不会重查，不用你操作。": "The Microsoft catalog is limiting requests for now; {n} {n|lookup|lookups} didn't go through. RigWise continues by itself at about {time} and won't repeat what it already found. Nothing for you to do.",
+  "已隐藏 {n} 条硬件建议": "{n} hardware {n|tip|tips} hidden",
+  "以后再出现新的同类情况时，会重新显示。": "It shows again if this happens again later.",
+  "隐藏后可以在这一页最下面或“设置”里恢复显示。": "Hidden tips can be shown again at the bottom of this page or in Settings.",
+  "已隐藏这条建议。可以在“硬件信息”页的建议列表最下面恢复显示。": "Tip hidden. You can show it again at the bottom of the tips on the Hardware info page.",
+  "已隐藏 {n} 条建议": "{n} {n|tip|tips} hidden",
+  "恢复显示": "Show again",
+  "没有需要显示的建议": "No tips to show"
 }
