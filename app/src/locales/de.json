@@ -989,6 +989,7 @@
   "✔ 驱动包支持这台电脑的硬件 ID {hwid}": "✔ Das Treiberpaket unterstützt die Hardware-ID {hwid} dieses PCs",
   "驱动包里没有这台电脑的硬件 ID {hwid}，已拒绝安装": "Das Treiberpaket enthält die Hardware-ID {hwid} dieses PCs nicht; Installation abgelehnt",
   "{model} 驱动 {version}": "{model}-Treiber {version}",
+  "已经装好了，设备已经在用这个版本": "Bereits installiert: das Gerät verwendet diese Version schon",
   "正在安装驱动（设备会重新启动，网络或声音可能断开几秒）…": "Treiber wird installiert (das Gerät startet neu, Netzwerk oder Ton können kurz ausfallen)…",
   "✔ {device} 现在用的是 {provider} {version}": "✔ {device} verwendet jetzt {provider} {version}",
   "已装好，重启电脑后完全生效": "Installiert; wirkt nach einem Neustart vollständig",

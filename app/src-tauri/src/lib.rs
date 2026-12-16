@@ -324,13 +324,22 @@ async fn install_drivers(
         let c = state.catalog.lock().map_err(|_| tr!("内部错误"))?;
         catalog.iter().filter_map(|g| c.drivers.iter().find(|d| &d.guid == g).cloned()).collect()
     };
+    let cat_cache = state.catalog.clone();
     blocking(move || {
         let _g = guard;
         let _awake = util::KeepAwake::new();
         let s = settings::load();
         let rep = Reporter::new(&app, "drivers");
+        let mut results = Vec::new();
+        let mut todo = Vec::new();
+        for d in cat {
+            match catdrv::already_installed(&d) {
+                Some(r) => results.push(r),
+                None => todo.push(d),
+            }
+        }
         let mut rp_msg = String::new();
-        if s.restore_point && !skip_restore_point {
+        if s.restore_point && !skip_restore_point && (nvidia || !ids.is_empty() || !todo.is_empty()) {
             rep.send("restore", "restore", &tr!("正在创建系统还原点（万一新驱动有问题可以退回）…"));
             let rp = system::create_restore_point(&tr!("RigWise 安装驱动之前"));
             if !rp.ok {
@@ -338,7 +347,6 @@ async fn install_drivers(
             }
             rp_msg = rp.message;
         }
-        let mut results = Vec::new();
         if nvidia {
             if let Some(g) = scan.gpus.iter().find(|g| g.vendor == "nvidia" && g.update_available) {
                 results.push(drivers::install_nvidia(g, &s, &rep));
@@ -347,9 +355,13 @@ async fn install_drivers(
         if !ids.is_empty() {
             results.extend(wu::install(&ids, "Driver", &rep));
         }
-        for d in &cat {
+        for d in &todo {
             util::log(&tr!("从微软驱动目录安装 {model} {version}（{guid}）", model = d.model, version = d.version, guid = d.guid));
             results.push(catdrv::install(d, &s, &rep));
+        }
+        // installed: no longer on offer, even before the next scan
+        if let Ok(mut c) = cat_cache.lock() {
+            c.drivers.retain(|d| !results.iter().any(|r| r.ok && r.id == d.guid));
         }
         InstallOutcome { confirm: None, restore_point: rp_msg, results }
     })

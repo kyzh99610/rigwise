@@ -989,6 +989,7 @@
   "✔ 驱动包支持这台电脑的硬件 ID {hwid}": "✔ Le paquet de pilote prend en charge l'ID matériel {hwid} de ce PC",
   "驱动包里没有这台电脑的硬件 ID {hwid}，已拒绝安装": "Le paquet de pilote ne mentionne pas l'ID matériel {hwid} de ce PC ; installation refusée",
   "{model} 驱动 {version}": "Pilote {model} {version}",
+  "已经装好了，设备已经在用这个版本": "Déjà installé : l'appareil utilise déjà cette version",
   "正在安装驱动（设备会重新启动，网络或声音可能断开几秒）…": "Installation du pilote (le périphérique redémarre, le réseau ou le son peuvent couper quelques secondes)…",
   "✔ {device} 现在用的是 {provider} {version}": "✔ {device} utilise maintenant {provider} {version}",
   "已装好，重启电脑后完全生效": "Installé ; pleinement actif après un redémarrage",

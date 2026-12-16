@@ -587,6 +587,10 @@ async function installDrivers(only?: string) {
   if (out) {
     S.drvResults = out.results;
     S.drvNote = out.restore_point;
+    // installed catalog drivers leave the list and the device cards now, not after the rescan
+    const done = new Set(out.results.filter((x) => x.ok).map((x) => x.id));
+    if (S.cat) S.cat = { ...S.cat, drivers: S.cat.drivers.filter((x) => !done.has(x.guid)) };
+    for (const g of done) S.catSel.delete(g);
     const ok = out.results.filter((x) => x.ok).length;
     toast(t("驱动安装完成：成功 {ok} 个，失败 {failed} 个", { ok, failed: out.results.length - ok }), ok === out.results.length ? "ok" : "bad");
     void scanDrivers();

@@ -989,6 +989,7 @@
   "✔ 驱动包支持这台电脑的硬件 ID {hwid}": "✔ The driver package supports this PC's hardware ID {hwid}",
   "驱动包里没有这台电脑的硬件 ID {hwid}，已拒绝安装": "The driver package doesn't list this PC's hardware ID {hwid}; installation refused",
   "{model} 驱动 {version}": "{model} driver {version}",
+  "已经装好了，设备已经在用这个版本": "Already installed: the device is using this version",
   "正在安装驱动（设备会重新启动，网络或声音可能断开几秒）…": "Installing the driver (the device restarts; network or sound may drop for a few seconds)…",
   "✔ {device} 现在用的是 {provider} {version}": "✔ {device} now uses {provider} {version}",
   "已装好，重启电脑后完全生效": "Installed; fully takes effect after a restart",

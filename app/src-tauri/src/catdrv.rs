@@ -960,6 +960,23 @@ fn prepare(d: &CatalogDriver, s: &Settings, rep: &Reporter, r: &mut ItemResult) 
     Some((dir, files))
 }
 
+/// Already done (every device runs this version, e.g. a second click before the rescan
+/// finished): the result to show, without downloading or installing anything.
+pub fn already_installed(d: &CatalogDriver) -> Option<ItemResult> {
+    let all = !d.devices.is_empty()
+        && d.devices.iter().all(|x| current_driver(&x.instance).is_some_and(|c| ver_cmp(&c.version, &d.version) == Ordering::Equal));
+    all.then(|| ItemResult {
+        id: d.guid.clone(),
+        name: tr!("{model} 驱动 {version}", model = d.model, version = d.version),
+        ok: true,
+        verified: true,
+        reboot: false,
+        message: tr!("已经装好了，设备已经在用这个版本"),
+        checks: vec![],
+        action: None,
+    })
+}
+
 /// Download, check and install one catalog driver.
 pub fn install(d: &CatalogDriver, s: &Settings, rep: &Reporter) -> ItemResult {
     let item = d.guid.clone();

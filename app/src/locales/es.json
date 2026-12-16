@@ -989,6 +989,7 @@
   "✔ 驱动包支持这台电脑的硬件 ID {hwid}": "✔ El paquete del controlador admite el Id. de hardware {hwid} de este equipo",
   "驱动包里没有这台电脑的硬件 ID {hwid}，已拒绝安装": "El paquete del controlador no incluye el Id. de hardware {hwid} de este equipo; instalación rechazada",
   "{model} 驱动 {version}": "Controlador {model} {version}",
+  "已经装好了，设备已经在用这个版本": "Ya está instalado: el dispositivo ya usa esta versión",
   "正在安装驱动（设备会重新启动，网络或声音可能断开几秒）…": "Instalando el controlador (el dispositivo se reinicia; la red o el sonido pueden cortarse unos segundos)…",
   "✔ {device} 现在用的是 {provider} {version}": "✔ {device} ahora usa {provider} {version}",
   "已装好，重启电脑后完全生效": "Instalado; surte efecto completo tras reiniciar",
