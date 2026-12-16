@@ -400,6 +400,9 @@ struct Sampler {
     tracker: procs::Tracker,
     stats: HashMap<String, Stat>,
     lps: Vec<clock::Lp>,
+    /// L3 caches (CCDs on Ryzen) and their logical processors
+    l3: Vec<crate::hw::L3Domain>,
+    amd: bool,
     clocks: Arc<Mutex<HashMap<u32, u32>>>,
     disk_models: HashMap<i64, String>,
     disk_temps: HashMap<i64, Option<i64>>,
@@ -455,6 +458,28 @@ fn engine_name(t: &str) -> Option<String> {
     })
 }
 
+#[derive(Debug, PartialEq)]
+enum Emi {
+    Package,
+    Cores,
+    Graphics,
+    /// per-core RAPL (Ryzen), by the core's first logical processor
+    Core(u32),
+}
+
+/// Energy-meter instance names: RAPL_Package0_PKG, _PP0 (cores), _PP1 (graphics), _Core4_CORE.
+/// Only package 0: a second socket's counters would need their own rows.
+fn emi_kind(name: &str) -> Option<Emi> {
+    let n = name.to_ascii_lowercase();
+    let rest = n.strip_prefix("rapl_package0_")?;
+    match rest {
+        "pkg" => Some(Emi::Package),
+        "pp0" => Some(Emi::Cores),
+        "pp1" => Some(Emi::Graphics),
+        _ => rest.strip_prefix("core")?.strip_suffix("_core")?.parse().ok().map(Emi::Core),
+    }
+}
+
 impl Sampler {
     fn new(clocks: Arc<Mutex<HashMap<u32, u32>>>) -> Self {
         let mut q = pdh::Query::new();
@@ -472,6 +497,9 @@ impl Sampler {
             ] {
                 q.add(k, &format!(r"{pi}\{c}"));
             }
+            // Windows' Energy Metering Interface: the CPU's RAPL counters in mW, no admin rights or
+            // ring-0 driver needed (RAPL_Package0_PKG; per core RAPL_Package0_Core<n>_CORE on Ryzen)
+            q.add("emi", r"\Energy Meter(*)\Power");
             for (k, p) in [
                 ("procs", r"\System\Processes"),
                 ("threads", r"\System\Threads"),
@@ -528,6 +556,8 @@ impl Sampler {
             tracker,
             stats: HashMap::new(),
             lps: clock::logical(),
+            l3: crate::hw::l3_domains(&crate::hw::cpu_brand()),
+            amd: crate::hw::cpu_brand().starts_with("AMD"),
             clocks,
             disk_models,
             disk_temps: HashMap::new(),
@@ -539,6 +569,38 @@ impl Sampler {
             asus: None,
             asus_tried: false,
             last_asus: vec![],
+        }
+    }
+
+    /// CPU power from Windows' energy meter (RAPL through the processor driver) where the ring-0
+    /// path gives none: package, cores and graphics, and per-core power on Ryzen.
+    fn emi_readings(&mut self, r: &mut Vec<Reading>, snap: &mut Snapshot, emi: &[(String, f64)], have_ring0: bool) {
+        let g = &tr!("处理器");
+        // Windows counts AMD's energy unit as 15 µJ instead of 2^-16 J (15.26): 1.7 % below our own RAPL
+        // read and HWiNFO, a constant ratio of 0.983 on the 7950X3D
+        let note = if self.amd {
+            tr!("来自 Windows 的能耗计数器（CPU 的 RAPL），不需要管理员权限；比底层驱动和 HWiNFO 读到的低约 2%")
+        } else {
+            tr!("来自 Windows 的能耗计数器（CPU 的 RAPL），不需要管理员权限")
+        };
+        for (name, mw) in emi {
+            let w = mw / 1000.0;
+            if !(w > 0.0 && w < 1000.0) {
+                continue;
+            }
+            match emi_kind(name) {
+                Some(Emi::Package) if !have_ring0 => self.push(r, "cpu_pwr", g, &tr!("CPU 封装功耗"), "W", w, &note),
+                Some(Emi::Cores) if !have_ring0 => self.push(r, "cpu_pwr_cores", g, &tr!("核心功耗"), "W", w, &note),
+                Some(Emi::Graphics) if !have_ring0 => self.push(r, "cpu_pwr_gt", g, &tr!("核显功耗"), "W", w, &note),
+                Some(Emi::Core(lp)) => {
+                    // the counter is named after the core's first logical processor
+                    let Some(core) = self.lps.iter().find(|l| l.id == lp).map(|l| l.core) else { continue };
+                    for row in snap.lps.iter_mut().filter(|l| l.core == core && l.power.is_none()) {
+                        row.power = Some(w);
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -761,6 +823,7 @@ impl Sampler {
                 Err(e) => self.r0.smu_err_once(&e),
             }
         }
+        self.emi_readings(&mut r, &mut snap, &q.array("emi"), cpu_now.as_ref().is_some_and(|c| c.package_power.is_some()));
         self.push(&mut r, "cpu_total", g, &tr!("总占用"), "%", total("lp_time").min(100.0), "");
         // What Task Manager shows (since Windows 8): busy time scaled by the actual clock against the
         // base clock, capped at 100. HWiNFO calls it "Total CPU Utility".
@@ -792,6 +855,23 @@ impl Sampler {
             }
         }
         self.push(&mut r, "parked", g, &tr!("休眠中的逻辑处理器 (Parked)"), "", snap.lps.iter().filter(|l| l.parked).count() as f64, "");
+        // one row pair per CCD (L3 domain): on a split-cache X3D this shows whether a game runs on
+        // the cache CCD while the other one is parked
+        if self.l3.len() > 1 {
+            let l3 = std::mem::take(&mut self.l3);
+            for (i, d) in l3.iter().enumerate() {
+                let rows: Vec<&LpRow> = snap.lps.iter().filter(|l| d.lps.contains(&l.id)).collect();
+                if rows.is_empty() {
+                    continue;
+                }
+                let n = i + 1;
+                let load = rows.iter().map(|l| l.usage).sum::<f64>() / rows.len() as f64;
+                let label = if d.vcache { tr!("CCD {n}（3D 缓存）负载", n) } else { tr!("CCD {n} 负载", n) };
+                self.push(&mut r, &format!("ccd{i}_load"), g, &label, "%", load, &tr!("核心 {cores}", cores = d.cores_text));
+                self.push(&mut r, &format!("ccd{i}_parked"), g, &tr!("CCD {n} 休眠的逻辑处理器", n), "", rows.iter().filter(|l| l.parked).count() as f64, "");
+            }
+            self.l3 = l3;
+        }
         self.push(&mut r, "intr", g, &tr!("中断次数"), "/s", total("lp_intr"), "");
         self.push(&mut r, "ctx", g, &tr!("线程切换"), "/s", v("ctx"), "");
         self.push(&mut r, "calls", g, &tr!("系统调用"), "/s", v("calls"), "");
@@ -1241,6 +1321,19 @@ fn run(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn energy_meter_names() {
+        use super::{Emi, emi_kind};
+        // as PDH lists them on a Ryzen 9 7950X3D (Windows 11 26H2)
+        assert_eq!(emi_kind("RAPL_Package0_PKG"), Some(Emi::Package));
+        assert_eq!(emi_kind("rapl_package0_core28_core"), Some(Emi::Core(28)));
+        assert_eq!(emi_kind("RAPL_Package0_PP0"), Some(Emi::Cores));
+        assert_eq!(emi_kind("RAPL_Package0_PP1"), Some(Emi::Graphics));
+        assert_eq!(emi_kind("_Total"), None);
+        assert_eq!(emi_kind("RAPL_Package1_PKG"), None);
+        assert_eq!(emi_kind("RAPL_Package0_DRAM"), None);
+    }
+
     #[test]
     fn gpu_names_match_loosely() {
         assert!(super::same_gpu("AMD Radeon(TM) 780M Graphics", "AMD Radeon 780M Graphics"));

@@ -44,6 +44,10 @@ pub struct Cache {
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Cpu {
     pub name: String,
+    /// L3 caches and the cores sharing each: one per CCD on Ryzen, so two on a 7950X3D (96 + 32 MB)
+    pub l3: Vec<L3Domain>,
+    /// Ryzen X3D: AMD's 3D V-Cache Performance Optimizer (amd3dvcache) and what it depends on
+    pub x3d: Option<X3dSched>,
     pub vendor: String,
     pub codename: String,
     pub socket: String,
@@ -231,6 +235,175 @@ fn topology(cpu: &mut Cpu) {
         .collect();
 }
 
+/// One L3 cache and the processors that share it: a CCD on Ryzen, the whole chip on most others.
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct L3Domain {
+    pub size_kb: u32,
+    /// logical processors (group × 64 + number, as PDH and clock::Lp number them) and the cores
+    pub lps: Vec<u32>,
+    pub cores: Vec<u32>,
+    /// "0–7"
+    pub cores_text: String,
+    /// the stacked 3D V-Cache of a Ryzen X3D (the larger L3 when they differ)
+    pub vcache: bool,
+}
+
+/// "0–7, 12, 14–15"
+pub fn ranges(v: &[u32]) -> String {
+    let mut out: Vec<String> = vec![];
+    let mut i = 0;
+    while i < v.len() {
+        let mut j = i;
+        while j + 1 < v.len() && v[j + 1] == v[j] + 1 {
+            j += 1;
+        }
+        out.push(if j > i { format!("{}–{}", v[i], v[j]) } else { v[i].to_string() });
+        i = j + 1;
+    }
+    out.join(", ")
+}
+
+/// Mark the 3D V-Cache: on an X3D the L3 of 64 MB or more, the larger one when the CCDs differ.
+fn mark_vcache(d: &mut [L3Domain], cpu_name: &str) {
+    if !cpu_name.to_uppercase().contains("X3D") {
+        return;
+    }
+    let max = d.iter().map(|x| x.size_kb).max().unwrap_or(0);
+    for x in d.iter_mut() {
+        x.vcache = x.size_kb == max && x.size_kb >= 64 * 1024;
+    }
+}
+
+/// L3 caches and which cores share each, ordered by their first core. AMD only: there each one is
+/// a CCD (or the whole chip); elsewhere a second L3 means a second socket, which "CCD" would mislabel.
+pub fn l3_domains(cpu_name: &str) -> Vec<L3Domain> {
+    use windows::Win32::System::SystemInformation::{GetLogicalProcessorInformationEx, RelationCache, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX};
+    let l0 = cpuid(0, 0);
+    if regs_str(&[l0[1], l0[3], l0[2]]) != "AuthenticAMD" {
+        return vec![];
+    }
+    let mut len = 0u32;
+    let _ = unsafe { GetLogicalProcessorInformationEx(RelationCache, None, &mut len) };
+    if len == 0 {
+        return vec![];
+    }
+    let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+    let p = buf.as_mut_ptr() as *mut SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX;
+    if unsafe { GetLogicalProcessorInformationEx(RelationCache, Some(p), &mut len) }.is_err() {
+        return vec![];
+    }
+    let core_of: std::collections::HashMap<u32, u32> = clock::logical().into_iter().map(|l| (l.id, l.core)).collect();
+    let base = buf.as_ptr() as *const u8;
+    let mut off = 0usize;
+    let mut out: Vec<L3Domain> = vec![];
+    while off + 8 <= len as usize {
+        let rec = unsafe { &*(base.add(off) as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) };
+        if rec.Size == 0 {
+            break;
+        }
+        let c = unsafe { &rec.Anonymous.Cache };
+        if c.Level == 3 {
+            // GroupCount is 0 before Windows 11 / Server 2022: then only GroupMask is filled
+            let masks = unsafe { std::slice::from_raw_parts(c.Anonymous.GroupMasks.as_ptr(), c.GroupCount.max(1) as usize) };
+            let mut lps = vec![];
+            for m in masks {
+                for b in 0..64u32 {
+                    if m.Mask >> b & 1 == 1 {
+                        lps.push(m.Group as u32 * 64 + b);
+                    }
+                }
+            }
+            let mut cores: Vec<u32> = lps.iter().filter_map(|l| core_of.get(l).copied()).collect();
+            cores.sort_unstable();
+            cores.dedup();
+            out.push(L3Domain { size_kb: c.CacheSize / 1024, cores_text: ranges(&cores), lps, cores, vcache: false });
+        }
+        off += rec.Size as usize;
+    }
+    out.sort_by_key(|d| d.cores.first().copied().unwrap_or(u32::MAX));
+    mark_vcache(&mut out, cpu_name);
+    out
+}
+
+/// AMD's 3D V-Cache Performance Optimizer: which CCD it prefers, and what it needs to spot games.
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct X3dSched {
+    /// the driver is installed and runs for a device (Services\amd3dvcache\Enum Count)
+    pub installed: bool,
+    pub running: bool,
+    /// whole translated sentence: which CCD it prefers normally and under Game Mode
+    pub summary: String,
+    /// programs with their own preference, one translated sentence each
+    pub apps: Vec<String>,
+    /// Windows Game Mode on (Settings → Gaming → Game Mode) and Xbox Game Bar installed: the driver
+    /// learns that a game runs through them
+    pub game_mode: bool,
+    pub game_bar: bool,
+}
+
+/// amd3dvcache preference Type: 0 = frequency CCD, 1 = cache CCD
+fn x3d_summary(default: Option<u32>, game: Option<u32>) -> String {
+    match (default, game) {
+        (Some(1), _) => tr!("所有程序都优先用带 3D 缓存的核心"),
+        (_, Some(1)) => tr!("平时优先用高频核心，游戏模式下改用带 3D 缓存的核心（AMD 的默认做法）"),
+        (Some(0), _) => tr!("平时和游戏模式下都优先用高频核心"),
+        _ => String::new(),
+    }
+}
+
+fn x3d_sched() -> Option<X3dSched> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    let lm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let svc = lm.open_subkey(r"SYSTEM\CurrentControlSet\Services\amd3dvcache").ok()?;
+    let mut x = X3dSched { installed: true, ..Default::default() };
+    x.running = svc.open_subkey("Enum").and_then(|k| k.get_value::<u32, _>("Count")).unwrap_or(0) > 0;
+    let pref = svc.open_subkey("Preferences").ok();
+    let default = pref.as_ref().and_then(|k| k.get_value::<u32, _>("DefaultType").ok());
+    let game = pref.as_ref().and_then(|k| k.open_subkey(r"EffectivePowerMode\GameMode").ok()).and_then(|k| k.get_value::<u32, _>("Type").ok());
+    x.summary = x3d_summary(default, game);
+    if let Some(apps) = pref.as_ref().and_then(|k| k.open_subkey("App").ok()) {
+        for name in apps.enum_keys().flatten() {
+            let Ok(a) = apps.open_subkey(&name) else { continue };
+            let exe: String = a.get_value("EndsWith").unwrap_or_else(|_| name.clone());
+            match a.get_value::<u32, _>("Type") {
+                Ok(1) => x.apps.push(tr!("{exe} 用带 3D 缓存的核心", exe)),
+                Ok(0) => x.apps.push(tr!("{exe} 用高频核心", exe)),
+                _ => {}
+            }
+        }
+    }
+    let cu = RegKey::predef(HKEY_CURRENT_USER);
+    // missing value = on (the Windows default)
+    x.game_mode = cu.open_subkey(r"Software\Microsoft\GameBar").and_then(|k| k.get_value::<u32, _>("AutoGameModeEnabled")).map(|v| v != 0).unwrap_or(true);
+    x.game_bar = cu
+        .open_subkey(r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages")
+        .map(|k| k.enum_keys().flatten().any(|n| n.starts_with("Microsoft.XboxGamingOverlay_")))
+        .unwrap_or(true);
+    Some(x)
+}
+
+/// "核心 0–7 · 96 MB L3（3D V-Cache）"
+pub fn l3_text(d: &L3Domain) -> String {
+    let (cores, mb) = (&d.cores_text, d.size_kb / 1024);
+    if d.vcache {
+        tr!("核心 {cores} · {mb} MB L3（3D V-Cache）", cores, mb)
+    } else {
+        tr!("核心 {cores} · {mb} MB L3", cores, mb)
+    }
+}
+
+/// The scheduler driver's state in one line for the report.
+pub fn x3d_text(x: &X3dSched) -> String {
+    let mut v = vec![];
+    if !x.running {
+        v.push(tr!("AMD 的 3D V-Cache 调度驱动没有运行"));
+    } else if !x.summary.is_empty() {
+        v.push(x.summary.clone());
+    }
+    v.extend(x.apps.iter().cloned());
+    v.join(" · ")
+}
+
 fn microcode() -> String {
     let k = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
     let Ok(k) = k else { return String::new() };
@@ -243,19 +416,22 @@ fn microcode() -> String {
     if r != 0 { format!("0x{r:X}") } else { String::new() }
 }
 
+/// The processor's brand string from CPUID ("AMD Ryzen 9 7950X3D 16-Core Processor").
+pub fn cpu_brand() -> String {
+    if cpuid(0x8000_0000, 0)[0] < 0x8000_0004 {
+        return String::new();
+    }
+    let mut r = vec![];
+    for l in 0x8000_0002u32..=0x8000_0004 {
+        r.extend_from_slice(&cpuid(l, 0));
+    }
+    regs_str(&r).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub fn cpu(sm: &[Sm]) -> Cpu {
     let l0 = cpuid(0, 0);
     let vendor = regs_str(&[l0[1], l0[3], l0[2]]);
-    let ext = cpuid(0x8000_0000, 0)[0];
-    let name = if ext >= 0x8000_0004 {
-        let mut r = vec![];
-        for l in 0x8000_0002u32..=0x8000_0004 {
-            r.extend_from_slice(&cpuid(l, 0));
-        }
-        regs_str(&r).split_whitespace().collect::<Vec<_>>().join(" ")
-    } else {
-        String::new()
-    };
+    let name = cpu_brand();
     let eax = cpuid(1, 0)[0];
     let (stepping, base_model, base_family) = (eax & 0xF, eax >> 4 & 0xF, eax >> 8 & 0xF);
     let family = if base_family == 0xF { base_family + (eax >> 20 & 0xFF) } else { base_family };
@@ -273,6 +449,10 @@ pub fn cpu(sm: &[Sm]) -> Cpu {
         ..Default::default()
     };
     topology(&mut c);
+    c.l3 = l3_domains(&c.name);
+    if c.l3.iter().any(|d| d.vcache) {
+        c.x3d = x3d_sched();
+    }
     // base clock as the firmware reports it; CPUID leaf 16h is rewritten under Hyper-V / VBS
     if let Ok(w) = system::wmi() {
         let rows = system::wmi_rows(&w, "SELECT MaxClockSpeed FROM Win32_Processor");
@@ -1220,6 +1400,14 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     for k in &c.caches {
         line(&tr!("L{level} {kind}缓存", level = k.level, kind = k.kind), &tr!("{size} KB × {count}（{ways} 路，{bytes} 字节行）", size = k.size_kb, count = k.count, ways = k.ways, bytes = k.line));
     }
+    if c.l3.len() > 1 {
+        for (i, d) in c.l3.iter().enumerate() {
+            line(&tr!("CCD {n}", n = i + 1), &l3_text(d));
+        }
+    }
+    if let Some(x) = &c.x3d {
+        line(&tr!("3D V-Cache 调度"), &x3d_text(x));
+    }
     if let Some(p) = &h.ring0.power {
         let w = |x: Option<f64>| x.map(|v| if v >= 4000.0 { tr!("不限") } else { format!("{v:.0} W") }).unwrap_or("?".into());
         let (pl1, pl2) = (w(p.pl1), w(p.pl2));
@@ -1359,6 +1547,33 @@ mod tests {
         assert_eq!((n, bsod), (2, 1));
         assert_eq!(last.unwrap().to_rfc3339(), "2026-12-13T06:24:55+00:00");
         assert_eq!(super::parse_kp41(""), (0, 0, None));
+    }
+
+    #[test]
+    fn ccd_layout_and_vcache() {
+        assert_eq!(super::ranges(&[0, 1, 2, 3, 4, 5, 6, 7]), "0–7");
+        assert_eq!(super::ranges(&[0, 2, 3, 9]), "0, 2–3, 9");
+        assert_eq!(super::ranges(&[]), "");
+        let d = |kb: u32| super::L3Domain { size_kb: kb, ..Default::default() };
+        // Ryzen 9 7950X3D: 96 MB on CCD 1, 32 MB on CCD 2
+        let mut v = vec![d(98304), d(32768)];
+        super::mark_vcache(&mut v, "AMD Ryzen 9 7950X3D 16-Core Processor");
+        assert_eq!(v.iter().map(|x| x.vcache).collect::<Vec<_>>(), [true, false]);
+        // 9950X3D2-style parts with the cache on both CCDs, and a 7800X3D
+        let mut v = vec![d(98304), d(98304)];
+        super::mark_vcache(&mut v, "AMD Ryzen 9 9950X3D2");
+        assert!(v.iter().all(|x| x.vcache));
+        let mut v = vec![d(98304)];
+        super::mark_vcache(&mut v, "AMD Ryzen 7 7800X3D 8-Core Processor");
+        assert!(v[0].vcache);
+        // a plain 7950X: two 32 MB CCDs, no V-Cache
+        let mut v = vec![d(32768), d(32768)];
+        super::mark_vcache(&mut v, "AMD Ryzen 9 7950X 16-Core Processor");
+        assert!(v.iter().all(|x| !x.vcache));
+        // amd3dvcache: DefaultType 0 + GameMode Type 1 is AMD's shipped setting
+        assert!(super::x3d_summary(Some(0), Some(1)).contains("游戏模式"));
+        assert!(super::x3d_summary(Some(1), None).contains("所有程序"));
+        assert_eq!(super::x3d_summary(None, None), "");
     }
 
     #[test]
