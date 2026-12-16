@@ -44,6 +44,7 @@ mod asusfan;
 mod smu;
 mod guide;
 mod catdrv;
+mod whea;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};

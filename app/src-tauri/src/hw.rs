@@ -887,6 +887,8 @@ pub struct Os {
     pub unexpected: u32,
     pub unexpected_bsod: u32,
     pub unexpected_last: String,
+    /// hardware errors Windows recorded in the same 30 days (WHEA)
+    pub hw_errors: crate::whea::HwErrors,
 }
 
 /// Kernel-Power 41 events as wevtutil prints them (/f:xml, newest first): (count, how many had a
@@ -963,6 +965,7 @@ fn os() -> Os {
     let secs = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
     o.uptime = tr!("{d} 天 {h} 小时 {m} 分", d = secs / 86400, h = secs % 86400 / 3600, m = secs % 3600 / 60);
     unexpected_restarts(&mut o);
+    o.hw_errors = crate::whea::scan(30);
     o
 }
 
@@ -1126,6 +1129,15 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
                 last = h.os.unexpected_last
             ),
         );
+    }
+    let he = &h.os.hw_errors;
+    if he.boot > 0 {
+        line(&tr!("硬件错误"), &tr!("最近 30 天开机时 BIOS 报告了 {n} 次致命错误（上次死机留下的），最近一次 {last}", n = he.boot, last = he.boot_last));
+    }
+    for g in &he.groups {
+        let what = if g.place.is_empty() { g.what.clone() } else { tr!("{place}：{what}", place = g.place, what = g.what) };
+        let n = if g.fatal { tr!("致命 {n} 次", n = g.count) } else { tr!("已纠正 {n} 次", n = g.count) };
+        line(&tr!("硬件错误"), &tr!("{what}（{n}，最近一次 {last}）", what, n, last = g.last));
     }
     line("", "");
     line(&tr!("处理器"), &c.name);
