@@ -1,0 +1,706 @@
+//! Per-device driver guidance written for people who don't know their hardware: what the device
+//! is, how it is connected, which driver it uses now, and exactly which official page and which
+//! download entry to use (or that nothing needs doing). It only reads what Windows already reports
+//! (PnP drivers, installed programs); it never fetches vendor pages (no scraping, see CLAUDE.md),
+//! so newer-or-not is left to the user with a concrete hint ("page date newer than 2026-06-02").
+//!
+//! The vendor page URLs and the download entry names were checked by hand on 2026-12-13:
+//! Realtek Download/List cate_id 583/584/585/587/590, AMD chipset pages for AM4/AM5, Razer
+//! Synapse 4, Logitech G HUB / Logi Options+, Corsair downloads, Lian Li L-Connect 3.
+
+use serde::Serialize;
+
+use crate::apps::InstalledApp;
+
+/// One row of Win32_PnPSignedDriver, as `drivers::inventory` reads it.
+#[derive(Clone, Debug, Default)]
+pub struct RawDevice {
+    pub name: String,
+    /// DeviceClass in upper case ("NET", "MEDIA", "BLUETOOTH", ...)
+    pub class: String,
+    /// DeviceID in upper case
+    pub dev_id: String,
+    pub provider: String,
+    pub version: String,
+    pub date: String,
+    /// the driver comes with Windows (provider Microsoft / "(Standard ...)")
+    pub inbox: bool,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct DeviceGuide {
+    /// "warn" (should do), "tip" (worth doing), "info" (how to update when wanted), "ok" (all set)
+    pub level: &'static str,
+    /// stable id, also used to drop the generic vendor link this guide replaces
+    pub key: String,
+    pub kind: String,
+    pub title: String,
+    pub bus: String,
+    pub devices: Vec<String>,
+    pub driver: String,
+    /// the device runs on Windows' generic driver
+    pub generic: bool,
+    pub advice: String,
+    /// which download entry to pick on the page
+    pub pick: String,
+    /// how to tell whether the page has something newer
+    pub compare: String,
+    pub url: String,
+    pub url_label: String,
+    /// text to type into the site's search box (board / notebook model), copyable in the UI
+    pub search: String,
+}
+
+/// The board or notebook maker's support site.
+#[derive(Clone, Debug)]
+pub struct Board {
+    pub label: String,
+    pub url: String,
+    /// board product (DIY) or system model (brand PCs), for the site's search box
+    pub model: String,
+}
+
+pub struct Ctx<'a> {
+    pub devs: &'a [RawDevice],
+    pub apps: &'a [InstalledApp],
+    pub board: Option<Board>,
+    /// Win32_BaseBoard Product, e.g. "X870E VALKYRIE"
+    pub board_product: String,
+    pub cpu: String,
+    pub win11: bool,
+}
+
+pub fn build(c: &Ctx) -> Vec<DeviceGuide> {
+    let mut v = Vec::new();
+    v.extend(amd_chipset(c));
+    v.extend(realtek(c));
+    v.extend(generic_bluetooth(c));
+    v.extend(peripherals(c));
+    let rank = |l: &str| match l {
+        "warn" => 0,
+        "tip" => 1,
+        "info" => 2,
+        _ => 3,
+    };
+    v.sort_by_key(|g| rank(g.level)); // stable: keeps the order above within a level
+    v
+}
+
+fn guide(level: &'static str, key: String, kind: String, title: String) -> DeviceGuide {
+    DeviceGuide {
+        level,
+        key,
+        kind,
+        title,
+        bus: String::new(),
+        devices: vec![],
+        driver: String::new(),
+        generic: false,
+        advice: String::new(),
+        pick: String::new(),
+        compare: String::new(),
+        url: String::new(),
+        url_label: String::new(),
+        search: String::new(),
+    }
+}
+
+/// The 4 hex digits after `tag` ("VEN_", "DEV_", "VID_", "PID_") in an upper-case PnP id.
+fn part(id: &str, tag: &str) -> String {
+    id.find(tag)
+        .map(|i| id[i + tag.len()..].chars().take_while(|c| c.is_ascii_hexdigit()).take(4).collect())
+        .unwrap_or_default()
+}
+
+fn driver_text(d: &RawDevice) -> String {
+    if d.inbox {
+        tr!("Windows 通用驱动 · {v}", v = d.version)
+    } else if d.date.is_empty() {
+        tr!("{provider} · {v}", provider = d.provider, v = d.version)
+    } else {
+        tr!("{provider} · {v}（{date}）", provider = d.provider, v = d.version, date = d.date)
+    }
+}
+
+/// Whole sentences joined the way the UI language writes them (no space in Chinese / Japanese).
+fn sentences(v: Vec<String>) -> String {
+    v.into_iter().reduce(|a, b| tr!("{first}{second}", first = a, second = b)).unwrap_or_default()
+}
+
+fn app<'a>(apps: &'a [InstalledApp], names: &[&str]) -> Option<&'a InstalledApp> {
+    apps.iter().find(|a| {
+        let n = a.name.to_lowercase();
+        names.iter().any(|w| n.contains(w))
+    })
+}
+
+fn board_target(g: &mut DeviceGuide, c: &Ctx) {
+    if let Some(b) = &c.board {
+        g.url = b.url.clone();
+        g.url_label = b.label.clone();
+        g.search = b.model.clone();
+    }
+}
+
+fn is_wifi(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["wi-fi", "wifi", "wireless", "wlan", "802.11", "无线"].iter().any(|w| n.contains(w)) // i18n-ignore
+}
+
+// ------------------------------------------------------------------ Realtek
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind {
+    Lan,
+    Wifi,
+    Bluetooth,
+    Audio,
+    CardReader,
+    Camera,
+    Bridge,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Bus {
+    Pcie,
+    Pci,
+    Usb,
+    HdAudio,
+}
+
+#[derive(Debug, PartialEq)]
+struct Chip {
+    kind: Kind,
+    bus: Bus,
+    /// "RTL8125", "ALC1220", "" if unknown
+    model: String,
+    /// "2.5G", tk!("千兆"), ... ("" if unknown)
+    speed: &'static str,
+    /// dedupe key: one guide per physical chip
+    key: String,
+}
+
+/// A chip model written in a device name: "Realtek RTL8852BE WiFi 6 ..." -> "RTL8852BE".
+fn model_in_name(name: &str) -> String {
+    name.split(|c: char| !c.is_ascii_alphanumeric())
+        .map(|w| w.to_ascii_uppercase())
+        .find(|w| {
+            w.len() > 4 && ["RTL", "RTS", "ALC"].iter().any(|p| w.starts_with(p)) && w.as_bytes()[3].is_ascii_digit()
+        })
+        .unwrap_or_default()
+}
+
+/// Realtek HD Audio codec name from its device id (Linux patch_realtek.c names the odd ones).
+fn alc_name(dev: &str) -> String {
+    let odd = [("0899", "ALC898"), ("0900", "ALC1150"), ("0B00", "ALCS1200A"), ("1168", "ALC1220"), ("0867", "ALC891"), ("0862", "ALC861-VD"), ("0660", "ALC660-VD")];
+    if let Some((_, n)) = odd.iter().find(|(d, _)| *d == dev) {
+        return n.to_string();
+    }
+    if dev.len() == 4 && dev.chars().all(|c| c.is_ascii_digit()) {
+        return format!("ALC{}", dev.trim_start_matches('0'));
+    }
+    String::new()
+}
+
+fn realtek_chip(d: &RawDevice) -> Option<Chip> {
+    let id = d.dev_id.as_str();
+    let low = d.name.to_lowercase();
+    if low.contains("killer") {
+        return None; // Killer-branded Realtek chips use Intel's Killer driver
+    }
+    let chip = |kind, bus, model: String, speed, key: String| Some(Chip { kind, bus, model, speed, key });
+    if id.starts_with("PCI\\") && part(id, "VEN_") == "10EC" {
+        let dev = part(id, "DEV_");
+        let key = format!("pci:{dev}");
+        if d.class == "NET" {
+            if is_wifi(&d.name) {
+                return chip(Kind::Wifi, Bus::Pcie, model_in_name(&d.name), "", key);
+            }
+            let (model, speed, bus): (&str, &'static str, Bus) = match dev.as_str() {
+                "8125" => ("RTL8125", "2.5G", Bus::Pcie),
+                "8126" => ("RTL8126", "5G", Bus::Pcie),
+                "8127" => ("RTL8127", "10G", Bus::Pcie),
+                "8168" | "8161" => ("RTL8111/8168", tk!("千兆"), Bus::Pcie),
+                "8136" => ("RTL8101/8102/8103/8105/8106/8107", tk!("百兆"), Bus::Pcie),
+                "8169" | "8167" => ("RTL8169/8110", tk!("千兆"), Bus::Pci),
+                "8139" => ("RTL8139", tk!("百兆"), Bus::Pci),
+                _ => ("", "", Bus::Pcie),
+            };
+            let model = if model.is_empty() { model_in_name(&d.name) } else { model.to_string() };
+            return chip(Kind::Lan, bus, model, speed, key);
+        }
+        if dev.starts_with('5') {
+            return chip(Kind::CardReader, Bus::Pcie, format!("RTS{dev}"), "", key);
+        }
+        return None;
+    }
+    if (id.starts_with("HDAUDIO\\") || id.starts_with("INTELAUDIO\\")) && id.contains("FUNC_01") && part(id, "VEN_") == "10EC" {
+        let dev = part(id, "DEV_");
+        return chip(Kind::Audio, Bus::HdAudio, alc_name(&dev), "", format!("hda:{dev}"));
+    }
+    if id.starts_with("USB\\") && part(id, "VID_") == "0BDA" {
+        let pid = part(id, "PID_");
+        let key = format!("usb:{pid}");
+        let named = model_in_name(&d.name);
+        match d.class.as_str() {
+            "NET" if is_wifi(&d.name) => return chip(Kind::Wifi, Bus::Usb, named, "", key),
+            "NET" => {
+                let (model, speed): (&str, &'static str) = match pid.as_str() {
+                    "8152" => ("RTL8152", tk!("百兆")),
+                    "8153" => ("RTL8153", tk!("千兆")),
+                    "8156" => ("RTL8156", "2.5G"),
+                    "8157" => ("RTL8157", "5G"),
+                    "8159" => ("RTL8159", "10G"),
+                    _ => ("", ""),
+                };
+                let model = if model.is_empty() { named } else { model.to_string() };
+                return chip(Kind::Lan, Bus::Usb, model, speed, key);
+            }
+            "BLUETOOTH" => return chip(Kind::Bluetooth, Bus::Usb, named, "", key),
+            "MEDIA" => return chip(Kind::Audio, Bus::Usb, named, "", key),
+            "CAMERA" | "IMAGE" => return chip(Kind::Camera, Bus::Usb, named, "", key),
+            _ => {}
+        }
+        if low.contains("card reader") || low.contains("cardreader") || low.contains("读卡器") { // i18n-ignore
+            return chip(Kind::CardReader, Bus::Usb, named, "", key);
+        }
+        if ["9201", "9210", "9211", "9220", "9221"].contains(&pid.as_str()) {
+            return chip(Kind::Bridge, Bus::Usb, format!("RTL{pid}"), "", key);
+        }
+    }
+    None
+}
+
+fn bus_text(b: Bus) -> String {
+    match b {
+        Bus::Pcie => tr!("PCIe（主板上的芯片或插卡）"),
+        Bus::Pci => tr!("PCI（老式插槽）"),
+        Bus::Usb => "USB".into(),
+        Bus::HdAudio => tr!("主板声卡（HD Audio）"),
+    }
+}
+
+fn kind_text(k: Kind, speed: &str) -> String {
+    match k {
+        Kind::Lan if speed.is_empty() => tr!("有线网卡"),
+        Kind::Lan => tr!("{speed} 有线网卡", speed = crate::i18n::t(speed)),
+        Kind::Wifi => tr!("无线网卡"),
+        Kind::Bluetooth => tr!("蓝牙"),
+        Kind::Audio => tr!("声卡"),
+        Kind::CardReader => tr!("读卡器"),
+        Kind::Camera => tr!("摄像头"),
+        Kind::Bridge => tr!("硬盘盒芯片"),
+    }
+}
+
+const RTK_PCIE_LAN: &str = "https://www.realtek.com/Download/List?cate_id=584";
+const RTK_USB_LAN: &str = "https://www.realtek.com/Download/List?cate_id=585";
+const RTK_PCI_GBE: &str = "https://www.realtek.com/Download/List?cate_id=583";
+const RTK_PCI_FE: &str = "https://www.realtek.com/Download/List?cate_id=587";
+const RTK_CARD_READER: &str = "https://www.realtek.com/Download/List?cate_id=590&menu_id=405";
+
+fn realtek(c: &Ctx) -> Vec<DeviceGuide> {
+    let mut out: Vec<DeviceGuide> = Vec::new();
+    for d in c.devs {
+        let Some(chip) = realtek_chip(d) else { continue };
+        let key = format!("realtek:{}", chip.key);
+        if let Some(g) = out.iter_mut().find(|g| g.key == key) {
+            if !g.devices.contains(&d.name) {
+                g.devices.push(d.name.clone());
+            }
+            continue;
+        }
+        let title = if chip.model.is_empty() { "Realtek".to_string() } else { format!("Realtek {}", chip.model) };
+        let mut g = guide("info", key, kind_text(chip.kind, chip.speed), title);
+        g.bus = bus_text(chip.bus);
+        g.devices.push(d.name.clone());
+        g.driver = driver_text(d);
+        g.generic = d.inbox;
+        let newer = |date: &str| if date.is_empty() { String::new() } else { tr!("你现在的驱动日期是 {date}，页面上这一项的日期比它新才需要装", date) };
+        match (chip.kind, chip.bus) {
+            (Kind::Lan, Bus::Pcie) => {
+                g.advice = tr!("这是接在主板上的 PCIe 网卡，多数就是主板自带的网口。网络正常就不必更新；断网、跑不满速度时再装新版。主板官网也有这个驱动，版本旧一些，但经过主板厂商测试");
+                let entry = if c.win11 { "Win11 Auto Installation Program (NetAdapterCx)" } else { "Win10/Win11 Auto Installation Program (NDIS)" };
+                g.pick = tr!("在 Windows 一栏下载“{entry}”，不要选名字里带 Not Support Power Saving 的", entry);
+                g.compare = newer(&d.date);
+                g.url = RTK_PCIE_LAN.into();
+                g.url_label = tr!("Realtek 官网：PCIe 有线网卡驱动");
+            }
+            (Kind::Lan, Bus::Usb) => {
+                g.advice = tr!("这是 USB 网卡：USB 转网口的转接头、扩展坞或显示器上的网口。网络正常就不必更新；断网、跑不满速度时再装新版");
+                let entry = if c.win11 {
+                    "Win11 and Windows server 2025 Auto Installation Program (NetAdapterCx)"
+                } else {
+                    "Win10 and Windows server 2022 Auto Installation Program (NDIS)"
+                };
+                g.pick = tr!("在 Windows 一栏下载“{entry}”", entry);
+                g.compare = newer(&d.date);
+                g.url = RTK_USB_LAN.into();
+                g.url_label = tr!("Realtek 官网：USB 有线网卡驱动");
+            }
+            (Kind::Lan, _) => {
+                g.advice = tr!("这是老式 PCI 插槽的网卡，Realtek 只为旧版 Windows 出过驱动。Windows 自带的驱动能用就别换");
+                g.url = if chip.model == "RTL8139" { RTK_PCI_FE.into() } else { RTK_PCI_GBE.into() };
+                g.url_label = tr!("Realtek 官网：PCI 有线网卡驱动");
+            }
+            (Kind::Wifi, _) => {
+                g.advice = tr!("Realtek 官网不提供无线网卡驱动。新版通过 Windows 更新推送（有的话会列在本页上方），也可以到主板或笔记本官网下载；无线网卡和蓝牙驱动要一起更新");
+                board_target(&mut g, c);
+            }
+            (Kind::Bluetooth, _) => {
+                g.advice = tr!("Realtek 官网不提供蓝牙驱动。蓝牙和无线网卡是同一块卡，新版通过 Windows 更新推送，也可以到主板或笔记本官网下载，和无线网卡驱动一起更新");
+                board_target(&mut g, c);
+            }
+            (Kind::Audio, bus) => {
+                let mut s = Vec::new();
+                if bus == Bus::Usb {
+                    s.push(tr!("这是 USB 声卡。新主板的板载声卡（比如 ALC4080、ALC4082）其实也走主板内部的 USB，所以显示成 USB 设备：没插外接声卡的话，它就是主板声卡。"));
+                }
+                if d.inbox && bus == Bus::HdAudio {
+                    g.level = "tip";
+                    s.push(tr!("现在用的是 Windows 通用声卡驱动：能正常出声，但没有前面板耳机插孔检测、Realtek 音频控制台和音效设置。要这些功能，到主板或笔记本官网下载你这个型号的“Realtek Audio”驱动。"));
+                } else if d.inbox {
+                    s.push(tr!("现在用的是 Windows 通用驱动。主板声卡装主板官网的“Realtek Audio”驱动功能更全；外接 USB 声卡用 Windows 自带驱动就行。"));
+                } else {
+                    s.push(tr!("声卡驱动是主板厂商按这块板子调过的版本，更新也要去主板或笔记本官网找你这个型号的“Realtek Audio”驱动。"));
+                }
+                s.push(tr!("Realtek 官网只有多年前的通用版，新电脑别用。"));
+                g.advice = sentences(s);
+                board_target(&mut g, c);
+            }
+            (Kind::CardReader, Bus::Pcie) => {
+                g.advice = tr!("这是 PCIe 读卡器，多见于笔记本和一体机。读卡正常就不必更新；读不出卡时先试笔记本官网的版本，再试 Realtek 官网的");
+                g.pick = tr!("在 Windows 一栏下载“{entry}”", entry = "PCIE card reader driver for Win10 and Win11");
+                g.compare = newer(&d.date);
+                g.url = RTK_CARD_READER.into();
+                g.url_label = tr!("Realtek 官网：读卡器驱动");
+            }
+            (Kind::CardReader, _) => {
+                g.advice = tr!("这是 USB 读卡器，Windows 自带驱动就能用。读不出卡时再到笔记本或主板官网找读卡器驱动");
+                board_target(&mut g, c);
+            }
+            (Kind::Camera, _) => {
+                g.advice = tr!("这是用 Realtek 芯片的摄像头，多见于笔记本。驱动在笔记本官网或 Windows 更新里，Realtek 官网不提供");
+                board_target(&mut g, c);
+            }
+            (Kind::Bridge, _) => {
+                g.advice = tr!("这是移动硬盘盒里的芯片，用 Windows 自带驱动就行。芯片固件只在硬盘盒品牌官网提供；没有掉盘、断流等问题不建议刷");
+            }
+        }
+        out.push(g);
+    }
+    out
+}
+
+// ------------------------------------------------------------------ AMD chipset
+
+/// AMD desktop chipsets with a page at amd.com/en/support/downloads/drivers.html/chipsets/<socket>/<name>.html
+const AMD_CHIPSETS: &[(&str, &str)] = &[
+    ("X870E", "am5"), ("X870", "am5"), ("B850", "am5"), ("B840", "am5"), ("X670E", "am5"), ("X670", "am5"),
+    ("B650E", "am5"), ("B650", "am5"), ("A620", "am5"), ("X570", "am4"), ("B550", "am4"), ("A520", "am4"),
+    ("X470", "am4"), ("B450", "am4"), ("X370", "am4"), ("B350", "am4"), ("A320", "am4"),
+];
+
+/// The chipset named in a board product ("X870E VALKYRIE", "ROG STRIX B650E-F GAMING WIFI").
+fn amd_chipset_of(product: &str) -> Option<(&'static str, &'static str)> {
+    let p = product.to_ascii_uppercase();
+    let words: Vec<&str> = p.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    // A board name may carry a suffix glued to the chipset ("B650M", "X570S", "B550I"); E is part of the name
+    AMD_CHIPSETS.iter().copied().find(|(name, _)| {
+        words.iter().any(|w| {
+            w == name || (w.starts_with(name) && w.len() == name.len() + 1 && !w.ends_with('E') && w[name.len()..].chars().all(|c| c.is_ascii_alphabetic()))
+        })
+    })
+}
+
+/// Ryzen X3D parts where only one CCD has the stacked cache, so games need AMD's scheduler driver.
+fn split_cache_x3d(cpu: &str) -> bool {
+    let c = cpu.to_ascii_uppercase();
+    ["7950X3D", "7900X3D", "9950X3D", "9900X3D"].iter().any(|m| c.contains(m))
+}
+
+fn amd_chipset(c: &Ctx) -> Option<DeviceGuide> {
+    if !c.cpu.to_ascii_uppercase().contains("AMD") || !c.devs.iter().any(|d| d.dev_id.starts_with("PCI\\VEN_1022")) {
+        return None;
+    }
+    let chipset = amd_chipset_of(&c.board_product);
+    let installed = app(c.apps, &["amd chipset software"]);
+    let x3d = split_cache_x3d(&c.cpu);
+    let optimizer = c.devs.iter().any(|d| d.dev_id.starts_with("ACPI\\AMDI0101") && !d.provider.is_empty())
+        || app(c.apps, &["3d v-cache performance optimizer"]).is_some();
+    let title = match chipset {
+        Some((name, _)) => tr!("AMD {chipset} 芯片组", chipset = name),
+        None => tr!("AMD 芯片组"),
+    };
+    let mut g = guide("ok", "amd-chipset".into(), tr!("芯片组驱动"), title);
+    g.devices.push(c.cpu.clone());
+    let mut s = Vec::new();
+    match installed {
+        Some(a) => {
+            g.driver = tr!("已装 AMD Chipset Software {v}", v = a.version);
+            s.push(tr!("芯片组驱动管处理器调度、电源管理和主板上的各种控制器。不用每次都追新，有新版时装上即可。"));
+            g.compare = tr!("你装的是 {v}，页面上的版本号（Revision Number）比它大才需要更新", v = a.version);
+        }
+        None => {
+            g.level = "tip";
+            g.driver = tr!("没装 AMD 芯片组驱动包");
+            s.push(tr!("没装 AMD 芯片组驱动包。Windows 自带的驱动能让电脑正常运行，但装上 AMD 的包才有处理器电源计划和调度优化。"));
+        }
+    }
+    if x3d && !optimizer {
+        g.level = "warn";
+        s.push(tr!("你的 {cpu} 只有一半核心带 3D 缓存，要靠芯片组驱动里的“3D V-Cache Performance Optimizer”把游戏放到带缓存的核心上；现在没装，游戏帧数可能明显偏低。", cpu = c.cpu));
+    } else if x3d {
+        s.push(tr!("3D V-Cache 调度驱动已装好，游戏会优先用带 3D 缓存的那组核心。"));
+    }
+    g.advice = sentences(s);
+    match chipset {
+        Some((name, socket)) => {
+            g.url = format!("https://www.amd.com/en/support/downloads/drivers.html/chipsets/{socket}/{}.html", name.to_ascii_lowercase());
+            g.url_label = tr!("AMD 官网：{chipset} 芯片组驱动", chipset = name);
+            g.pick = tr!("在你的 Windows 版本那一栏下载芯片组驱动（Chipset Drivers）；RAID 驱动只有组了磁盘阵列才需要");
+        }
+        None => {
+            // notebooks and brand PCs: the maker's package is tested with that machine
+            g.url = "https://www.amd.com/zh-cn/support/download/drivers.html".into();
+            g.url_label = tr!("AMD 官网驱动下载");
+            g.pick = tr!("笔记本和品牌机优先用整机官网的芯片组驱动；DIY 主板在 AMD 官网按主板芯片组选择");
+        }
+    }
+    Some(g)
+}
+
+// ------------------------------------------------------------------ Bluetooth on Windows' generic driver
+
+fn generic_bluetooth(c: &Ctx) -> Option<DeviceGuide> {
+    let bt = c.devs.iter().find(|d| {
+        d.class == "BLUETOOTH" && d.inbox && d.dev_id.starts_with("USB\\") && part(&d.dev_id, "VID_") != "0BDA" && {
+            let n = d.name.to_lowercase();
+            n.contains("generic bluetooth") || n.contains("通用蓝牙") // i18n-ignore
+        }
+    })?;
+    let wifi = c.devs.iter().find(|d| d.class == "NET" && is_wifi(&d.name) && !d.name.to_lowercase().contains("virtual") && !d.name.to_lowercase().contains("direct"));
+    let mut g = guide("tip", "generic-bluetooth".into(), tr!("蓝牙"), bt.name.clone());
+    g.bus = "USB".into();
+    g.devices.push(bt.name.clone());
+    g.driver = driver_text(bt);
+    g.generic = true;
+    g.advice = match wifi {
+        Some(w) => tr!("蓝牙在用 Windows 通用驱动。它和无线网卡 {wifi} 是同一块卡，装上这块卡自己的蓝牙驱动后连接更稳、功能更全；蓝牙用着没问题就不必管。驱动在主板或笔记本官网，和无线网卡驱动放在一起，有时 Windows 更新也会推送", wifi = w.name),
+        None => tr!("蓝牙在用 Windows 通用驱动。装上蓝牙芯片厂商的驱动后连接更稳、功能更全；蓝牙用着没问题就不必管。驱动在主板或笔记本官网，有时 Windows 更新也会推送"),
+    };
+    board_target(&mut g, c);
+    Some(g)
+}
+
+// ------------------------------------------------------------------ peripherals and their apps
+
+struct Brand {
+    vid: &'static str,
+    brand: &'static str,
+    /// lower-case words a device name must contain (for a VID shared by several brands)
+    name_has: &'static [&'static str],
+    /// (app name, lower-case words in its uninstall entry, official download page)
+    apps: &'static [(&'static str, &'static [&'static str], &'static str)],
+}
+
+const BRANDS: &[Brand] = &[
+    Brand {
+        vid: "046D",
+        brand: tk!("Logitech 罗技"),
+        name_has: &[],
+        apps: &[
+            ("Logitech G HUB", &["logitech g hub"], "https://www.logitechg.com/innovation/g-hub.html"),
+            ("Logi Options+", &["logi options+", "logioptionsplus", "logitech options"], "https://www.logitech.com/software/logi-options-plus.html"),
+        ],
+    },
+    Brand { vid: "1532", brand: tk!("Razer 雷蛇"), name_has: &[], apps: &[("Razer Synapse", &["razer synapse"], "https://www.razer.com/synapse-4")] },
+    Brand { vid: "1B1C", brand: tk!("Corsair 海盗船"), name_has: &[], apps: &[("iCUE", &["icue"], "https://www.corsair.com/us/en/s/downloads")] },
+    Brand { vid: "1038", brand: tk!("SteelSeries 赛睿"), name_has: &[], apps: &[("SteelSeries GG", &["steelseries gg"], "https://steelseries.com/gg")] },
+    Brand { vid: "1E71", brand: "NZXT", name_has: &[], apps: &[("NZXT CAM", &["nzxt cam"], "https://nzxt.com/software/cam")] },
+    // ENE's VID, used by Lian Li's fan / Strimer controllers (and others): go by the name
+    Brand {
+        vid: "0CF2",
+        brand: tk!("Lian Li 联力"),
+        name_has: &["lianli", "lian li", "lian-li", "strimer", "uni fan"],
+        apps: &[("L-Connect 3", &["l-connect"], "https://lian-li.com/l-connect3/")],
+    },
+];
+
+/// Logitech gaming gear (G HUB) vs. office mice and keyboards (Options+).
+fn logitech_gaming(name: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    n.contains("LIGHTSPEED") || n.contains("G PRO") || n.contains("PRO X") || n.contains("ASTRO")
+        || n.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.len() >= 3 && w.starts_with('G') && w[1..].chars().all(|c| c.is_ascii_digit()))
+}
+
+fn peripherals(c: &Ctx) -> Vec<DeviceGuide> {
+    let mut out = Vec::new();
+    for b in BRANDS {
+        let mut names: Vec<String> = Vec::new();
+        for d in c.devs {
+            let Some((vid, _)) = crate::drivers::usb_ids(&d.dev_id) else { continue };
+            if vid != b.vid || crate::drivers::is_generic(&d.name) {
+                continue;
+            }
+            let low = d.name.to_lowercase();
+            if !b.name_has.is_empty() && !b.name_has.iter().any(|w| low.contains(w)) {
+                continue;
+            }
+            // interface functions of a device already listed ("... (COM4)", "... consumer control")
+            if low.starts_with("hid-") || low.starts_with("thx ") || low.contains("serial device") || low.contains("xbox") || low.contains("usb audio") || low.contains("control device") {
+                continue;
+            }
+            if !names.contains(&d.name) {
+                names.push(d.name.clone());
+            }
+        }
+        if names.is_empty() {
+            continue;
+        }
+        // Logitech: offer the app that fits the gear (both when mixed)
+        let wanted: Vec<_> = if b.vid == "046D" {
+            let gaming = names.iter().any(|n| logitech_gaming(n));
+            let office = names.iter().any(|n| !logitech_gaming(n));
+            b.apps.iter().filter(|(n, _, _)| (gaming && n.contains("G HUB")) || (office && n.contains("Options"))).collect()
+        } else {
+            b.apps.iter().collect()
+        };
+        let brand = crate::i18n::t(b.brand);
+        let installed: Vec<(&str, &InstalledApp)> = wanted.iter().filter_map(|(n, words, _)| app(c.apps, words).map(|a| (*n, a))).collect();
+        let level = if installed.len() == wanted.len() { "ok" } else { "info" };
+        let mut g = guide(level, format!("usb:{}", b.vid), tr!("外设配套软件"), brand.clone());
+        g.bus = "USB".into();
+        g.devices = names;
+        // link the app that is still missing, else the first one
+        let target = wanted.iter().copied().find(|a| !installed.iter().any(|(i, _)| *i == a.0)).unwrap_or(wanted[0]);
+        let app_name = target.0;
+        g.url = target.2.into();
+        g.url_label = tr!("{app} 官方下载", app = app_name);
+        if installed.is_empty() {
+            let apps = wanted.iter().map(|(n, _, _)| *n).collect::<Vec<_>>().join(" / ");
+            g.driver = tr!("没装 {app}", app = apps);
+            g.advice = tr!("这些设备不装软件也能正常用。想调灯光、按键、风扇、音效，或者升级设备固件，再装官方的 {app}", app = apps);
+        } else {
+            g.driver = installed.iter().map(|(n, a)| tr!("已装 {app} {v}", app = *n, v = a.version)).collect::<Vec<_>>().join(&tr!("；"));
+            g.advice = if installed.len() == wanted.len() {
+                tr!("这些设备的灯光、按键、风扇等设置和固件升级都在 {app} 里，它会自己检查固件和软件的新版本", app = installed.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(" / "))
+            } else {
+                tr!("另外几个设备要用 {app} 才能调灯光、按键和升级固件，不装也能正常用", app = app_name)
+            };
+        }
+        out.push(g);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dev(class: &str, name: &str, id: &str, inbox: bool) -> RawDevice {
+        RawDevice {
+            name: name.into(),
+            class: class.into(),
+            dev_id: id.to_uppercase(),
+            provider: if inbox { "Microsoft".into() } else { "Realtek".into() },
+            version: "1.0".into(),
+            date: "2026-06-02".into(),
+            inbox,
+        }
+    }
+
+    fn app(name: &str, v: &str) -> InstalledApp {
+        InstalledApp {
+            name: name.into(),
+            version: v.into(),
+            publisher: String::new(),
+            location: String::new(),
+            install_date: String::new(),
+            size: 0,
+            scope: "machine".into(),
+            x86: false,
+            bits: 0,
+            dir: String::new(),
+            key_name: String::new(),
+            update_id: None,
+        }
+    }
+
+    #[test]
+    fn realtek_chips() {
+        let lan = realtek_chip(&dev("NET", "Realtek PCIe 2.5GbE Family Controller", r"PCI\VEN_10EC&DEV_8125&SUBSYS_23141565&REV_0C\01", false)).unwrap();
+        assert_eq!((lan.kind, lan.bus, lan.model.as_str(), lan.speed), (Kind::Lan, Bus::Pcie, "RTL8125", "2.5G"));
+        let usb = realtek_chip(&dev("NET", "Realtek USB GbE Family Controller", r"USB\VID_0BDA&PID_8153&REV_3000\00", false)).unwrap();
+        assert_eq!((usb.kind, usb.bus, usb.model.as_str()), (Kind::Lan, Bus::Usb, "RTL8153"));
+        let wifi = realtek_chip(&dev("NET", "Realtek RTL8852BE WiFi 6 802.11ax PCIe Adapter", r"PCI\VEN_10EC&DEV_B852&SUBSYS_00", false)).unwrap();
+        assert_eq!((wifi.kind, wifi.model.as_str()), (Kind::Wifi, "RTL8852BE"));
+        let hda = realtek_chip(&dev("MEDIA", "High Definition Audio Device", r"HDAUDIO\FUNC_01&VEN_10EC&DEV_1220&SUBSYS_15658402&REV_1001\5", true)).unwrap();
+        assert_eq!((hda.kind, hda.bus, hda.model.as_str()), (Kind::Audio, Bus::HdAudio, "ALC1220"));
+        assert_eq!(alc_name("0887"), "ALC887");
+        assert_eq!(alc_name("0900"), "ALC1150");
+        let reader = realtek_chip(&dev("MTD", "Realtek PCIE CardReader", r"PCI\VEN_10EC&DEV_525A&SUBSYS_00", false)).unwrap();
+        assert_eq!((reader.kind, reader.model.as_str()), (Kind::CardReader, "RTS525A"));
+        assert!(realtek_chip(&dev("NET", "Killer E3000 2.5 Gigabit Ethernet Controller", r"PCI\VEN_10EC&DEV_3000&SUBSYS_00", false)).is_none());
+        assert!(realtek_chip(&dev("USB", "Generic USB Hub", r"USB\VID_0BDA&PID_5411&REV_0101\5", true)).is_none());
+        // the HDMI audio of a GPU is not Realtek
+        assert!(realtek_chip(&dev("MEDIA", "NVIDIA High Definition Audio", r"HDAUDIO\FUNC_01&VEN_10DE&DEV_009A&SUBSYS_00", false)).is_none());
+    }
+
+    #[test]
+    fn amd_chipset_names() {
+        assert_eq!(amd_chipset_of("X870E VALKYRIE"), Some(("X870E", "am5")));
+        assert_eq!(amd_chipset_of("ROG STRIX B650E-F GAMING WIFI"), Some(("B650E", "am5")));
+        assert_eq!(amd_chipset_of("B650M PRO RS WIFI"), Some(("B650", "am5")));
+        assert_eq!(amd_chipset_of("MAG X570S TOMAHAWK MAX WIFI (MS-7D54)"), Some(("X570", "am4")));
+        assert_eq!(amd_chipset_of("TUF GAMING B550-PLUS"), Some(("B550", "am4")));
+        assert_eq!(amd_chipset_of("0RH3KX"), None);
+        assert_eq!(amd_chipset_of("ROG STRIX Z690-A GAMING WIFI D4"), None);
+    }
+
+    #[test]
+    fn guides_for_this_test_pc() {
+        // Ryzen 9 7950X3D / BIOSTAR X870E VALKYRIE, as Windows reported it on 2026-12-13
+        let devs = vec![
+            dev("NET", "Realtek PCIe 2.5GbE Family Controller", r"PCI\VEN_10EC&DEV_8125&SUBSYS_23141565&REV_0C\01", false),
+            dev("MEDIA", "High Definition Audio Device", r"HDAUDIO\FUNC_01&VEN_10EC&DEV_1220&SUBSYS_15658402&REV_1001\5", true),
+            dev("SYSTEM", "AMD GPIO Controller", r"PCI\VEN_1022&DEV_14D8&SUBSYS_00", false),
+            dev("SYSTEM", "AMD 3D V-Cache Performance Optimizer", r"ACPI\AMDI0101\0", false),
+            dev("BLUETOOTH", "Generic Bluetooth Adapter", r"USB\VID_0489&PID_E10A&REV_0001\00", true),
+            dev("NET", "Qualcomm FastConnect 7800 Wi-Fi 7 High Band Simultaneous (HBS) Network Adapter", r"PCI\VEN_17CB&DEV_1107&SUBSYS_00", false),
+            dev("MOUSE", "Razer Viper Mini Signature Edition", r"HID\VID_1532&PID_009E&MI_00\7", false),
+            dev("MEDIA", "Razer Kraken V3 Pro", r"USB\VID_1532&PID_052C&MI_00\6", false),
+            dev("PORTS", "USB Serial Device (COM4)", r"USB\VID_1532&PID_052C&MI_03\6", true),
+            dev("USB", "LianLi-Strimer Plus-1.3", r"USB\VID_0CF2&PID_A200\0", true),
+            dev("HIDCLASS", "HID-compliant vendor-defined device", r"HID\VID_0CF2&PID_A200\7", true),
+        ];
+        let apps = vec![app("AMD Chipset Software", "8.11.26.148"), app("Razer Synapse", "4.0.896"), app("L-Connect 3 1.6.30", "1.6.30")];
+        let board = Some(Board { label: "BIOSTAR".into(), url: "https://www.biostar.com.tw/".into(), model: "X870E VALKYRIE".into() });
+        let c = Ctx { devs: &devs, apps: &apps, board, board_product: "X870E VALKYRIE".into(), cpu: "AMD Ryzen 9 7950X3D 16-Core Processor".into(), win11: true };
+        let g = build(&c);
+        let keys: Vec<(&str, &str)> = g.iter().map(|x| (x.level, x.key.as_str())).collect();
+        assert_eq!(
+            keys,
+            [("tip", "realtek:hda:1220"), ("tip", "generic-bluetooth"), ("info", "realtek:pci:8125"), ("ok", "amd-chipset"), ("ok", "usb:1532"), ("ok", "usb:0CF2")]
+        );
+        let lan = g.iter().find(|x| x.key == "realtek:pci:8125").unwrap();
+        assert!(lan.url.ends_with("cate_id=584") && lan.pick.contains("NetAdapterCx") && lan.compare.contains("2026-06-02"));
+        let audio = &g[0];
+        assert!(audio.generic && audio.title == "Realtek ALC1220" && audio.search == "X870E VALKYRIE");
+        let amd = g.iter().find(|x| x.key == "amd-chipset").unwrap();
+        assert!(amd.url.ends_with("/chipsets/am5/x870e.html") && amd.compare.contains("8.11.26.148"));
+        let razer = g.iter().find(|x| x.key == "usb:1532").unwrap();
+        assert_eq!(razer.devices, ["Razer Viper Mini Signature Edition", "Razer Kraken V3 Pro"]);
+        let bt = &g[1];
+        assert!(bt.advice.contains("Qualcomm FastConnect 7800"));
+    }
+
+    #[test]
+    fn x3d_without_scheduler_driver_is_a_warning() {
+        let devs = vec![dev("SYSTEM", "AMD GPIO Controller", r"PCI\VEN_1022&DEV_14D8&SUBSYS_00", false)];
+        let c = Ctx { devs: &devs, apps: &[], board: None, board_product: "B650M PRO RS".into(), cpu: "AMD Ryzen 9 9950X3D 16-Core Processor".into(), win11: true };
+        let g = build(&c);
+        assert_eq!(g[0].level, "warn");
+        assert!(g[0].url.ends_with("/am5/b650.html"));
+    }
+}

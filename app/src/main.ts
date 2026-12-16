@@ -7,13 +7,13 @@ import { t, tk, num, lang, langInfo, initI18n } from "./i18n";
 
 // ------------------------------------------------------------------ types (mirror the Rust structs)
 type Gpu = { name: string; vendor: string; device_id: string; driver_version: string; friendly_version: string; driver_date: string };
-type Problem = { name: string; code: number; meaning: string; hardware_id: string };
+type Problem = { name: string; code: number; meaning: string; hardware_id: string; driver_may_help: boolean };
 type SysInfo = {
   computer: string; model: string; os: string; os_build: string; cpu: string; memory: string; board: string; bios: string;
   gpus: Gpu[]; problem_devices: Problem[]; is_admin: boolean; winget: string | null; reboot_pending: boolean; arch: string;
 };
 type AppUpdate = { id: string; name: string; installed: string; available: string; source: string; publisher: string; scope: string; ignored: boolean };
-type InstalledApp = { name: string; version: string; publisher: string; location: string; install_date: string; size: number; scope: string; x86: boolean; key_name: string; update_id: string | null };
+type InstalledApp = { name: string; version: string; publisher: string; location: string; install_date: string; size: number; scope: string; x86: boolean; bits: number; dir: string; key_name: string; update_id: string | null };
 type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; winget_error: string };
 // action: held back until the user decides (backend trust.rs): "signer" = the publisher changed (value: installer SHA-256),
 // "wait" = newer than the waiting time (value: version)
@@ -23,10 +23,14 @@ type WinUpdate = { id: string; title: string; kb: string; size: number; size_tex
 type GpuStatus = { name: string; vendor: string; installed: string; latest: string; update_available: boolean; download_url: string; details_url: string; release_date: string; driver_name: string; note: string };
 type Device = { name: string; provider: string; version: string; date: string; years: number; inbox: boolean; vendor: string; ids: string };
 type DeviceGroup = { key: string; name: string; hint: string; devices: Device[]; updates: number };
-type VendorLink = { label: string; reason: string; url: string; tool: string; installed: boolean; version: string; can_open: boolean; can_install: boolean };
+type VendorLink = { label: string; reason: string; url: string; tool: string; installed: boolean; version: string; can_open: boolean; can_install: boolean; search: string };
+type DeviceGuide = {
+  level: "warn" | "tip" | "info" | "ok"; key: string; kind: string; title: string; bus: string; devices: string[]; driver: string;
+  generic: boolean; advice: string; pick: string; compare: string; url: string; url_label: string; search: string;
+};
 type DriverScan = {
   wu_drivers: DriverUpdate[]; wu_error: string; system_updates: WinUpdate[]; pending_restart: string[]; gpus: GpuStatus[]; problem_devices: Problem[];
-  groups: DeviceGroup[]; vendor_links: VendorLink[]; board: string;
+  groups: DeviceGroup[]; guides: DeviceGuide[]; vendor_links: VendorLink[]; board: string;
 };
 type InstallOutcome = { confirm: string | null; restore_point: string; results: ItemResult[] };
 type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
@@ -52,7 +56,7 @@ type Disk = {
 type DiskScan = { disks: Disk[]; smartctl: string; admin: boolean; note: string };
 type Settings = {
   restore_point: boolean; defender_scan: boolean; require_signature: boolean; delete_installers: boolean; nvidia_studio: boolean;
-  include_unknown: boolean; temp_min_age_hours: number; min_release_age_days: number; ignored_apps: string[]; ignored_registry: string[]; ring0: boolean; close_to_tray: boolean; auto_update: boolean; shared_memory: boolean; language: string; ask_admin_on_start: boolean;
+  include_unknown: boolean; temp_min_age_hours: number; min_release_age_days: number; ignored_apps: string[]; ignored_registry: string[]; ring0: boolean; close_to_tray: boolean; auto_update: boolean; shared_memory: boolean; smu_sensors: boolean; language: string; ask_admin_on_start: boolean;
 };
 /** RigWise's own updates (updater.rs). `phase` is a stable id, `message` is translated. */
 type UpdateStatus = {
@@ -236,6 +240,7 @@ function vendorLinkHtml(v: VendorLink) {
   let btns = "";
   if (v.can_open) btns += `<button class="btn sm primary" data-act="vendor-open" data-tool="${esc(v.tool)}">${esc(t("打开"))}</button>`;
   else if (v.can_install) btns += `<button class="btn sm primary" data-act="vendor-install" data-tool="${esc(v.tool)}" ${busy ? "disabled" : ""}>${esc(t("安装"))}</button>`;
+  if (v.search) btns += ` <button class="btn sm" data-act="copy" data-text="${esc(v.search)}" title="${esc(t("在官网搜索框里粘贴这个型号"))}">${esc(t("复制型号"))}</button>`;
   if (v.url && !v.can_open) btns += ` <button class="btn sm" data-act="url" data-url="${esc(v.url)}">${esc(t("打开官网"))}</button>`;
   return `<div class="link-card"><div class="grow"><b>${esc(v.label)}</b>${state ? ` <span class="muted small">· ${esc(state)}</span>` : ""}<div class="meta">${esc(v.reason)}</div></div>
     <div class="nowrap">${btns}</div></div>`;
@@ -1212,7 +1217,7 @@ function pageHome() {
     ${card("junk", t("垃圾清理"), S.junk ? fmtSize(junkTotal()) : "—", S.junk ? t("可以安全清理") : notScanned, S.junkLoading, junkTotal() < 100 * 1048576)}
     ${card("registry", t("注册表"), S.reg ? String(regCount()) : "—", S.reg ? (regCount() ? t("个失效条目") : t("没有发现问题")) : notScanned, S.regLoading, regCount() === 0)}
   </div>
-  ${problems.length ? `<h2>${esc(t("有问题的设备"))}</h2><div class="note warn">${esc(t("设备管理器里有 {n} 个设备工作不正常，去“驱动更新”页看看能不能装上驱动。", { n: problems.length }))}</div>
+  ${problems.length ? `<h2>${esc(t("有问题的设备"))}</h2><div class="note warn">${esc(problems.some((p) => p.driver_may_help) ? t("设备管理器里有 {n} 个设备工作不正常，去“驱动更新”页看看能不能装上驱动。", { n: problems.length }) : t("设备管理器里有 {n} 个设备工作不正常，原因和处理办法见下表。", { n: problems.length }))}</div>
      <div class="tbl"><table><tr><th>${esc(t("设备"))}</th><th>${esc(t("问题"))}</th><th>${esc(t("硬件 ID"))}</th></tr>${problems
        .map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(t("{meaning}（代码 {code}）", { meaning: p.meaning, code: p.code }))}</td><td class="mono">${esc(p.hardware_id)}</td></tr>`)
        .join("")}</table></div>` : ""}
@@ -1275,10 +1280,41 @@ function installedTable() {
   const f = S.installedFilter.trim().toLowerCase();
   const rows = a.installed.filter((x) => !f || x.name.toLowerCase().includes(f) || x.publisher.toLowerCase().includes(f));
   return `<div class="tbl"><table><tr><th>${esc(t("软件"))}</th><th>${esc(t("版本"))}</th><th>${esc(t("安装日期"))}</th><th>${esc(t("大小"))}</th><th>${esc(t("状态"))}</th></tr>${rows
-    .map((x) => `<tr><td><div class="name">${esc(x.name)}</div><div class="meta">${esc(x.publisher)}${x.scope === "user" ? ` · ${esc(t("仅当前用户"))}` : ""}${x.x86 ? ` · ${esc(t("32 位"))}` : ""}</div></td>
+    .map((x) => `<tr><td><div class="name">${esc(x.name)}</div><div class="meta">${esc(x.publisher)}${x.scope === "user" ? ` · ${esc(t("仅当前用户"))}` : ""}${x.bits === 32 ? ` · ${esc(t("32 位"))}` : ""}</div></td>
       <td>${esc(x.version)}</td><td>${esc(x.install_date)}</td><td>${x.size ? fmtSize(x.size) : ""}</td>
       <td>${x.update_id ? `<span class="status warn">${esc(t("有新版"))}</span>` : ""}</td></tr>`)
     .join("")}</table>${rows.length ? "" : `<div class="empty">${esc(t("没有匹配的软件"))}</div>`}</div>`;
+}
+
+function guidesHtml(list: DeviceGuide[]): string {
+  const label: Record<DeviceGuide["level"], [string, string]> = {
+    warn: ["bad", t("建议尽快处理")],
+    tip: ["warn", t("建议处理")],
+    info: ["", t("需要时再更新")],
+    ok: ["ok", t("已就绪")],
+  };
+  const sep = t("、"); // list separator
+  const names = (d: string[]) => (d.length > 6 ? t("{list} 等 {n} 个", { list: d.slice(0, 6).join(sep), n: d.length }) : d.join(sep));
+  return `<h2>${esc(t("按设备的建议"))}</h2><p class="muted small">${esc(t("认出了这些设备：每个该不该更新、去哪下载、下载哪一项，都写在下面。"))}</p>
+    <div class="guides">${list
+      .map((g) => {
+        const [cls, text] = label[g.level];
+        const steps = [
+          g.pick ? t("下载哪一项：{pick}", { pick: g.pick }) : "",
+          g.compare,
+          g.search ? t("在官网的搜索框里输入 {model}，找到你的型号再下载", { model: g.search }) : "",
+        ].filter(Boolean);
+        return `<div class="guide ${g.level}">
+          <div class="g-head"><span class="status ${cls}">${esc(text)}</span><b>${esc(g.title)}</b><span class="muted">${esc([g.kind, g.bus].filter(Boolean).join(" · "))}</span></div>
+          <div class="meta">${esc(names(g.devices))}</div>
+          ${g.driver ? `<div class="meta">${esc(t("现在：{driver}", { driver: g.driver }))}${g.generic ? ` <span class="tag warn">${esc(t("Windows 通用驱动"))}</span>` : ""}</div>` : ""}
+          <p>${esc(g.advice)}</p>
+          ${steps.length ? `<ul class="g-steps">${steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+          ${g.url || g.search ? `<div class="g-actions">${g.url ? `<button class="btn sm" data-act="url" data-url="${esc(g.url)}">${esc(g.url_label || t("打开官网"))}</button>` : ""}
+            ${g.search ? `<button class="btn sm" data-act="copy" data-text="${esc(g.search)}">${esc(t("复制型号"))}</button>` : ""}</div>` : ""}
+        </div>`;
+      })
+      .join("")}</div>`;
 }
 
 function pageDrivers() {
@@ -1325,6 +1361,7 @@ function pageDrivers() {
       <div class="tbl"><table><tr><th>${esc(t("设备"))}</th><th>${esc(t("问题"))}</th><th>${esc(t("硬件 ID"))}</th></tr>${d.problem_devices
       .map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(t("{meaning}（代码 {code}）", { meaning: p.meaning, code: p.code }))}</td><td class="mono">${esc(p.hardware_id)}</td></tr>`)
       .join("")}</table></div>`;
+  if (d.guides.length) h += guidesHtml(d.guides);
   if (d.vendor_links.length)
     h += `<h2>${esc(t("获取厂商最新版"))}</h2><p class="muted small">${esc(t("Windows 更新里的驱动经过微软认证，但不一定是最新版。NVIDIA 的最新版机灵会直接查；Intel 和 AMD 不公开最新版本号，由它们自己的官方工具检查。"))}</p>
       <div class="links">${d.vendor_links.map(vendorLinkHtml).join("")}</div>`;
@@ -1835,6 +1872,7 @@ function ring0Settings() {
   }
   if (r.modules.length) h += `<div class="chips" style="margin-top:8px">${r.modules.map(([m, st]) => `<span class="chip">${esc(t("{name}：{state}", { name: m, state: st }))}</span>`).join("")}</div>`;
   h += `${toggle("ring0", t("使用 PawnIO 读取温度、功耗、内存参数和风扇"), t("关掉后本软件不会再访问这个驱动（驱动本身仍然装着，可以在上面卸载）。"))}
+    ${toggle("smu_sensors", t("读取 AMD SMU 传感器表"), t("仅 AMD Ryzen：实时监控里多显示功耗墙（PPT / TDC / EDC）、各路供电的电压电流、Infinity Fabric 频率和每个核心的功耗。默认关闭：一台测试电脑在它和 HWiNFO 同时读取时死机过一次，原因还没查清；同时开着 HWiNFO 等监控软件时建议不要打开。"))}
     <p class="muted small">${esc(t("来源：github.com/namazso/PawnIO.Setup（官方发布页）。安装前会核对 SHA-256 校验值和数字签名（签名者 namazso.eu），不一致就删除、不安装。 读取硬件用的是 PawnIO 官方签名的模块（LGPL-2.1，随本软件附带在 pawnio 文件夹里，附源码链接）。每次以管理员身份启动时会在日志文件夹保存一份“底层诊断”原始数据，方便核对读数。"))}</p></div>`;
   return h;
 }
@@ -2009,6 +2047,12 @@ document.addEventListener("click", async (ev) => {
     case "url":
       try { await openUrl(el.dataset.url ?? ""); } catch (e) { toast(errText(e), "bad"); }
       break;
+    case "copy":
+      try {
+        await navigator.clipboard.writeText(el.dataset.text ?? "");
+        toast(t("已复制：{text}", { text: el.dataset.text ?? "" }), "ok");
+      } catch (e) { toast(errText(e), "bad"); }
+      break;
     case "theme":
       theme = (el.dataset.id ?? "system") as Theme;
       localStorage.setItem("theme", theme);
@@ -2110,7 +2154,7 @@ type NvGpu = {
 };
 type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; nv: NvGpu | null };
 type Os = {
-  name: string; version: string; build: string; installed: string; uptime: string; arch: string; computer: string;
+  name: string; version: string; build: string; installed: string; upgraded: string; uptime: string; arch: string; computer: string;
   unexpected: number; unexpected_bsod: number; unexpected_last: string;
 };
 type SpdProfile = {
@@ -2135,14 +2179,22 @@ type PowerInfo = {
   locked: boolean; tdp: number | null; mmio_pl1: number | null; mmio_pl2: number | null;
   turbo_ratios: number[]; e_turbo_ratios: number[]; base_ratio: number | null;
 };
+type Rail = { volts: number | null; amps: number | null; watts: number | null; vrm_temp: number | null };
+type PmNow = {
+  checked: boolean; ppt: number | null; ppt_limit: number | null; tdc: number | null; tdc_limit: number | null; edc: number | null; edc_limit: number | null;
+  thm: number | null; thm_limit: number | null; vdd: Rail; soc: Rail; misc: Rail; vddp: number | null; iod_temp: number | null;
+  fclk: number | null; uclk: number | null; mclk: number | null;
+};
+type PmInfo = { code: string; table_version: string; smu_fw: string; now: PmNow };
 type Ring0Hw = {
   state: string; message: string; spd: Spd[]; spd_err: string; timings: LiveTimings | null; timings_err: string; power: PowerInfo | null; power_err: string;
+  smu: PmInfo | null; smu_err: string;
 };
 type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; os: Os; ring0: Ring0Hw };
 type Tip = { level: string; area: string; title: string; detail: string; how: string[] };
 
 type Reading = { key: string; group: string; label: string; unit: string; value: number; min: number; max: number; avg: number; note: string; throttle?: number | null };
-type LpRow = { id: number; core: number; kind: string; usage: number; kernel: number; user: number; interrupt: number; dpc: number; interrupts_s: number; parked: boolean; mhz: number | null; temp: number | null; ratio_mhz: number | null };
+type LpRow = { id: number; core: number; kind: string; usage: number; kernel: number; user: number; interrupt: number; dpc: number; interrupts_s: number; parked: boolean; mhz: number | null; temp: number | null; ratio_mhz: number | null; power: number | null; volt: number | null };
 type MemBreak = { total: number; in_use: number; modified: number; standby: number; free: number; commit: number; commit_limit: number; cache: number; paged_pool: number; nonpaged_pool: number };
 type DiskIo = { index: number; name: string; letters: string; read: number; write: number; active: number; resp_ms: number; queue: number; temp: number | null };
 type NetIo = { name: string; recv: number; sent: number; link: number };
@@ -2162,7 +2214,7 @@ type Proc = {
 };
 type Snapshot = {
   seconds: number; readings: Reading[]; lps: LpRow[]; mem: MemBreak; disks: DiskIo[]; nets: NetIo[]; gpus: NvLive[]; amd: AmdLive[]; engines: GpuEngines[];
-  sys: SysCounts; procs: Proc[] | null; logging: string; probing: boolean; ring0: string; ring0_state: string; fans_note: string;
+  sys: SysCounts; procs: Proc[] | null; logging: string; probing: boolean; ring0: string; ring0_state: string; fans_note: string; smu_note: string;
 };
 type Drive = { letter: string; label: string; free: number; total: number };
 type DiskRow = { test: string; label: string; read_mbs: number; write_mbs: number; read_iops: number; write_iops: number; read_lat: number; write_lat: number };
@@ -2308,6 +2360,7 @@ function pageHardware() {
       ${kv(t("型号编号"), `Family ${c.family.toString(16).toUpperCase()}h · Model ${c.model.toString(16).toUpperCase()}h · Stepping ${c.stepping}`)}
       ${kv(t("硬件虚拟化"), esc(c.virtualization))}
       ${powerKv(hw.ring0)}
+      ${smuKv(hw.ring0)}
     </div>
     <div class="kv-grid">${c.caches.map((x) => kv(t("L{level} 缓存", { level: x.level }), esc(cacheText(x)))).join("")}</div>
     <p class="muted small">${esc(t("“实测”是读取那一刻真正跑出来的速度（别的程序也在用 CPU 时会低一些），不是这颗 CPU 能到的最高频率。HWiNFO 的 Core Clock 显示的是 CPU 报告的倍频 × 外频，它的“最大值”会记下极短的一瞬间，所以通常比这里高；和这里可比的是 HWiNFO 的“有效频率 (Effective Clock)”。以管理员身份运行并装了底层驱动时，“实时监控”里两种都会显示。"))}</p>
@@ -2352,7 +2405,7 @@ function pageHardware() {
         ${kv("Resizable BAR", esc(rebar))}
         ${nv?.cores ? kv(t("CUDA 核心"), fx(nv.cores)) : ""}
         ${nv?.power_limit ? kv(t("功耗墙"), `${fx(nv.power_limit)} W<span class="muted small">${esc(t("（默认 {def} W，可调 {min}–{max} W）", { def: fx(nv.power_default), min: fx(nv.power_min), max: fx(nv.power_max) }))}</span>`) : ""}
-        ${nv?.clock_gpu_max ? kv(t("最高频率"), esc(t("核心 {gpu} MHz · 显存 {mem} MHz", { gpu: fx(nv.clock_gpu_max), mem: fx(nv.clock_mem_max) }))) : ""}
+        ${nv?.clock_gpu_max ? kv(t("默认最高频率"), esc(t("核心 {gpu} MHz · 显存 {mem} MHz", { gpu: fx(nv.clock_gpu_max), mem: fx(nv.clock_mem_max) }))) : ""}
       </div>${nv?.vbios ? `<div class="meta muted">VBIOS ${esc(nv.vbios)}</div>` : ""}</div>`;
   }
 
@@ -2368,6 +2421,7 @@ function pageHardware() {
     ${kv(t("系统"), esc(`${o.name} ${o.version}`))}
     ${kv(t("版本号"), esc(`Build ${o.build} · ${o.arch}`))}
     ${kv(t("安装日期"), esc(o.installed))}
+    ${o.upgraded ? kv(t("最近一次大版本升级"), esc(o.upgraded)) : ""}
     ${kv(t("已运行"), esc(o.uptime))}
     ${o.unexpected ? kv(t("意外重启"), `<span class="warn-text">${esc(t("最近 30 天 {n} 次", { n: o.unexpected }))}</span><span class="muted small">${esc(o.unexpected_bsod ? t("（其中蓝屏 {b} 次，最近一次 {last}）", { b: o.unexpected_bsod, last: o.unexpected_last }) : t("（都没有蓝屏，最近一次 {last}）", { last: o.unexpected_last }))}</span>`) : ""}
   </div></div>`;
@@ -2396,6 +2450,22 @@ function powerKv(r: Ring0Hw) {
     ${kv(t("功耗墙 PL1 / PL2"), `${esc(w(p.pl1))} / ${esc(w(p.pl2))}${p.tau ? `<span class="muted small">${esc(t("（PL2 最多持续 {n} 秒）", { n: fx(p.tau) }))}</span>` : ""}${mmio}`)}
     ${kv(t("默认 TDP"), p.tdp ? `${fx(p.tdp)} W` : "")}
     ${kv(t("功耗设置锁定"), esc(p.locked ? t("已被 BIOS 锁定（只能在 BIOS 里改）") : t("未锁定")))}`;
+}
+
+/** AMD Ryzen: limits, fabric clocks and rail voltages from the SMU sensor table. */
+function smuKv(r: Ring0Hw) {
+  const p = r.smu;
+  if (!p) return r.smu_err ? kv(t("SMU 传感器表"), `<span class="muted small">${esc(r.smu_err)}</span>`) : "";
+  const n = p.now;
+  const u = (x: number | null, unit: string, d = 0) => (x == null ? "—" : `${fx(x, d)} ${unit}`);
+  const unverified = n.checked ? "" : `<span class="muted small">${esc(t("（这一代处理器的表格布局还没在真机上核对过，数值仅供参考）"))}</span>`;
+  const ratio = n.uclk && n.mclk ? (Math.abs(n.uclk - n.mclk) < 5 ? "1:1" : Math.abs(n.uclk * 2 - n.mclk) < 10 ? "1:2" : "") : "";
+  return `${kv(t("功耗墙 PPT / TDC / EDC"), `${esc(u(n.ppt_limit, "W"))} / ${esc(u(n.tdc_limit, "A"))} / ${esc(u(n.edc_limit, "A"))}${n.ppt_limit != null && n.ppt_limit >= 1000 ? `<span class="muted small">${esc(t("（1000 W 是 PBO 设为“主板限制”时的写法，等于不限）"))}</span>` : ""}${unverified}`)}
+    ${kv(t("温度墙"), n.thm_limit != null ? `${fx(n.thm_limit)} °C` : "")}
+    ${kv(t("Infinity Fabric / 内存控制器 / 内存"), `FCLK ${esc(u(n.fclk, "MHz"))} · UCLK ${esc(u(n.uclk, "MHz"))} · MCLK ${esc(u(n.mclk, "MHz"))}${ratio ? `<span class="muted small">${esc(t("（UCLK : MCLK = {r}）", { r: ratio }))}</span>` : ""}`)}
+    ${kv(t("SoC / MISC 电压（SVI3）"), n.soc.volts != null ? `${fx(n.soc.volts, 3)} V / ${n.misc.volts != null ? `${fx(n.misc.volts, 3)} V` : "—"}` : "")}
+    ${kv("VDDP", n.vddp != null ? `${fx(n.vddp, 3)} V` : "")}
+    ${kv(t("SMU 固件"), `${esc(p.smu_fw)}<span class="muted small">${esc(t("（传感器表 {table}，{code}）", { table: p.table_version, code: p.code }))}</span>`)}`;
 }
 
 function profRow(p: SpdProfile) {
@@ -2492,7 +2562,7 @@ function memRing0(r: Ring0Hw) {
 // ---------------------------------------------------------------- live monitor
 function readingValue(r: Reading, v: number) {
   if (r.key.endsWith("_lim")) return esc(r.note);
-  const d = r.unit === "GB" ? 2 : r.unit === "MB/s" || r.unit === "W" || r.unit === "%" ? 1 : r.unit === "ms" ? 2 : r.unit === "V" ? 3 : 0;
+  const d = r.unit === "GB" ? 2 : r.unit === "MB/s" || r.unit === "W" || r.unit === "%" || r.unit === "A" ? 1 : r.unit === "ms" ? 2 : r.unit === "V" ? 3 : 0;
   return `${fx(v, d)}${r.unit && r.unit !== "%" ? ` <span class="muted small">${esc(r.unit)}</span>` : r.unit}`;
 }
 
@@ -2567,7 +2637,7 @@ function monOverview(s: Snapshot) {
   // Super I/O channel names and per-core DTS doesn't apply there
   const fanKeys = s.readings.filter((r) => r.key.startsWith("fan_")).map((r) => r.key);
   const ecFansOnly = fanKeys.length > 0 && fanKeys.every((k) => k.startsWith("fan_ASUS_"));
-  h += `</table></div>${ring0Hint(s)}${s.fans_note && !s.ring0 ? `<p class="muted small">${esc(t("主板风扇转速：{note}", { note: s.fans_note }))}</p>` : ""}
+  h += `</table></div>${ring0Hint(s)}${s.fans_note && !s.ring0 ? `<p class="muted small">${esc(t("主板风扇转速：{note}", { note: s.fans_note }))}</p>` : ""}${s.smu_note && !s.ring0 ? `<p class="muted small">${esc(t("SMU 传感器表：{note}", { note: s.smu_note }))}</p>` : ""}
     <p class="muted small">${esc(t("“ACPI 温度区”是主板固件报告的温度，通常不是 CPU 核心温度。"))}${s.ring0 || ecFansOnly ? "" : esc(t("CPU 温度是每个核心内置的数字温度传感器（DTS）读数；风扇名称是主板芯片上的通道名，具体接在哪个插针上以主板说明书为准。"))}</p>`;
   return h;
 }
@@ -2585,9 +2655,10 @@ function pctBar(v: number, cls = "") {
 
 function monCpu(s: Snapshot) {
   const r = (k: string) => s.readings.find((x) => x.key === k)?.value ?? 0;
+  const rd = (k: string) => s.readings.find((x) => x.key === k);
   const dpcHigh = r("cpu_dpc") + r("cpu_int") > 5;
   let h = `<div class="metrics">
-    ${metric(t("总占用"), `${fx(r("cpu_total"), 1)}%`, pctBar(r("cpu_total")))}
+    ${metric(t("总占用"), `${fx(r("cpu_total"), 1)}%`, pctBar(r("cpu_total")) + (rd("cpu_util") ? `<div class="meta">${esc(t("任务管理器口径 {v}%", { v: fx(r("cpu_util"), 1) }))}</div>` : ""))}
     ${metric(t("内核态"), `${fx(r("cpu_kernel"), 1)}%`, `<div class="meta">${esc(t("系统和驱动用掉的"))}</div>`)}
     ${metric(t("用户态"), `${fx(r("cpu_user"), 1)}%`, `<div class="meta">${esc(t("普通程序用掉的"))}</div>`)}
     ${metric(t("中断 + DPC"), `${fx(r("cpu_int") + r("cpu_dpc"), 2)}%`, `<div class="meta">${dpcHigh ? `<span class="warn-text">${esc(t("偏高：可能有驱动拖慢系统"))}</span>` : esc(t("驱动处理硬件信号的时间"))}</div>`)}
@@ -2596,7 +2667,6 @@ function monCpu(s: Snapshot) {
     ${metric(t("进程 / 线程 / 句柄"), `${fx(s.sys.processes)} / ${fx(s.sys.threads)} / ${fx(s.sys.handles)}`)}
     ${metric(t("已开机"), esc(s.sys.uptime))}
   </div>`;
-  const rd = (k: string) => s.readings.find((x) => x.key === k);
   const ct = rd("cpu_temp") ?? rd("cpu_tctl"), cm = rd("cpu_t_max"), cp = rd("cpu_pwr"), cv = rd("cpu_vid"), cl = rd("cpu_lim");
   if (ct || cm || cp) {
     h += `<div class="metrics" style="margin-top:10px">
@@ -2611,12 +2681,14 @@ function monCpu(s: Snapshot) {
   }
   const temps = s.lps.some((l) => l.temp != null);
   const rclk = s.lps.some((l) => l.ratio_mhz != null);
+  const cpow = s.lps.some((l) => l.power != null);
+  const cvolt = s.lps.some((l) => l.volt != null);
   if (dpcHigh) h += `<div class="note warn">${esc(t("中断和 DPC 时间偏高。如果同时出现声音爆音、鼠标卡顿，通常是某个驱动（网卡、声卡、显卡、USB 设备）有问题，先到“驱动更新”页更新驱动。"))}</div>`;
-  h += `<div class="tbl"><table class="lp"><tr><th>${esc(t("逻辑处理器"))}</th><th>${esc(t("核心"))}</th><th style="width:22%">${esc(t("占用"))}</th><th>${esc(t("内核态"))}</th><th>${esc(t("用户态"))}</th><th>${esc(t("中断"))}</th><th>DPC</th><th>${esc(t("中断次数/秒"))}</th><th>${esc(t("状态"))}</th><th>${esc(t("实测频率"))}</th>${rclk ? `<th title="${esc(t("CPU 报告的倍频 × 外频（HWiNFO 的 Core Clock）"))}">${esc(t("报告频率"))}</th>` : ""}${temps ? `<th>${esc(t("核心温度"))}</th>` : ""}</tr>
+  h += `<div class="tbl"><table class="lp"><tr><th>${esc(t("逻辑处理器"))}</th><th>${esc(t("核心"))}</th><th style="width:22%">${esc(t("占用"))}</th><th>${esc(t("内核态"))}</th><th>${esc(t("用户态"))}</th><th>${esc(t("中断"))}</th><th>DPC</th><th>${esc(t("中断次数/秒"))}</th><th>${esc(t("状态"))}</th><th>${esc(t("实测频率"))}</th>${rclk ? `<th title="${esc(t("CPU 报告的倍频 × 外频（HWiNFO 的 Core Clock）"))}">${esc(t("报告频率"))}</th>` : ""}${temps ? `<th>${esc(t("核心温度"))}</th>` : ""}${cpow ? `<th>${esc(t("核心功耗"))}</th>` : ""}${cvolt ? `<th title="${esc(t("SMU 传感器表里每个核心的平均电压：核心休眠的时间也算在内，所以空闲的核心偏低（HWiNFO 没有对应的读数）"))}">${esc(t("核心电压"))}</th>` : ""}</tr>
     ${s.lps.map((l) => `<tr class="${l.parked ? "dim" : ""}"><td>CPU ${l.id}</td><td>${l.core}${l.kind ? ` <span class="tag">${esc(l.kind === "P" ? t("性能核") : t("能效核"))}</span>` : ""}</td>
       <td><div class="lp-use">${pctBar(l.usage, l.usage > 90 ? "hot" : "")}<span>${fx(l.usage, 0)}%</span></div></td>
       <td>${fx(l.kernel, 1)}%</td><td>${fx(l.user, 1)}%</td><td>${fx(l.interrupt, 2)}%</td><td>${fx(l.dpc, 2)}%</td><td>${fx(l.interrupts_s)}</td>
-      <td>${l.parked ? `<span class="muted">${esc(t("休眠 (Parked)"))}</span>` : esc(t("工作中"))}</td><td>${l.mhz ? `${fx(l.mhz)} MHz` : "—"}</td>${rclk ? `<td>${l.ratio_mhz ? `${fx(l.ratio_mhz)} MHz` : "—"}</td>` : ""}${temps ? `<td class="${(l.temp ?? 0) >= 95 ? "bad-text" : (l.temp ?? 0) >= 85 ? "warn-text" : ""}">${l.temp != null ? `${fx(l.temp)} °C` : "—"}</td>` : ""}</tr>`).join("")}
+      <td>${l.parked ? `<span class="muted">${esc(t("休眠 (Parked)"))}</span>` : esc(t("工作中"))}</td><td>${l.mhz ? `${fx(l.mhz)} MHz` : "—"}</td>${rclk ? `<td>${l.ratio_mhz ? `${fx(l.ratio_mhz)} MHz` : "—"}</td>` : ""}${temps ? `<td class="${(l.temp ?? 0) >= 95 ? "bad-text" : (l.temp ?? 0) >= 85 ? "warn-text" : ""}">${l.temp != null ? `${fx(l.temp)} °C` : "—"}</td>` : ""}${cpow ? `<td>${l.power != null ? `${fx(l.power, 2)} W` : "—"}</td>` : ""}${cvolt ? `<td>${l.volt != null ? `${fx(l.volt, 3)} V` : "—"}</td>` : ""}</tr>`).join("")}
   </table></div>
   <p class="muted small">${esc(t("“休眠 (Parked)”是 Windows 为省电暂时不给这个逻辑处理器派活，负载上来会自动唤醒。实测频率是同一物理核心的频率（超线程的两个逻辑处理器共用），每 2–3 秒轮流测一次；"))}${esc(s.probing ? t("测量时每个核心会有几毫秒的小负载。") : t("已关闭实测。"))}</p>`;
   return h;
@@ -2692,7 +2764,7 @@ function monGpu(s: Snapshot) {
       ${metric(t("占用"), g.util_gpu != null ? `${g.util_gpu}%` : "—", g.util_gpu != null ? pctBar(g.util_gpu) : "")}
       ${metric(t("核心温度"), g.temp != null ? `${g.temp}°C` : "—")}
       ${metric(t("核心频率"), mhz(g.clock_gpu))}
-      ${metric(t("显存频率"), mhz(g.clock_mem))}
+      ${metric(t("显存频率"), mhz(g.clock_mem), g.clock_mem ? `<div class="meta">${esc(t("数据速率 {g} Gbps", { g: fx((g.clock_mem * 2) / 1000, 1) }))}</div>` : "")}
       ${metric(t("显存占用"), g.mem_used != null && g.mem_total ? `${fmtSize(g.mem_used)} / ${fmtSize(g.mem_total)}` : "—", g.mem_used != null && g.mem_total ? pctBar((g.mem_used / g.mem_total) * 100) : "")}
       ${metric(t("功耗"), g.power != null ? `${fx(g.power, 1)} W` : "—", g.power_limit ? `<div class="meta">${esc(t("功耗墙 {n} W", { n: fx(g.power_limit) }))}</div>` : "")}
       ${metric(t("风扇"), g.fan != null ? `${g.fan}%` : "—", g.fan === 0 ? `<div class="meta">${esc(t("低温停转"))}</div>` : "")}

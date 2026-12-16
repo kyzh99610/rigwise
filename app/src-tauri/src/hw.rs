@@ -563,6 +563,11 @@ pub struct Board {
     pub laptop_why: String,
 }
 
+/// SMBIOS baseboard (type 2) manufacturer and product, as the firmware writes them.
+pub fn board_id() -> (String, String) {
+    smbios().iter().find(|s| s.ty == 2).map(|x| (x.st(0x04), x.st(0x05))).unwrap_or_default()
+}
+
 fn board(sm: &[Sm], raw_ver: String) -> Board {
     let chassis = chassis_kind(chassis_type(sm)).0;
     let chassis = if chassis.is_empty() { String::new() } else { crate::i18n::t(chassis) };
@@ -872,6 +877,8 @@ pub struct Os {
     pub version: String,
     pub build: String,
     pub installed: String,
+    /// Date of the last feature update (empty when there was none): it resets InstallDate.
+    pub upgraded: String,
     pub uptime: String,
     pub arch: String,
     pub computer: String,
@@ -931,16 +938,41 @@ fn os() -> Os {
         o.version = k.get_value("DisplayVersion").unwrap_or_default();
         o.build = format!("{build}.{ubr}");
         let t: u32 = k.get_value("InstallDate").unwrap_or(0);
-        if t > 0 {
-            o.installed = chrono::DateTime::from_timestamp(t as i64, 0)
+        // Each feature update moves the previous install's values to SYSTEM\Setup\Source OS (…)
+        let setup = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\Setup");
+        let earlier: Vec<u32> = setup
+            .map(|s| {
+                s.enum_keys()
+                    .flatten()
+                    .filter(|n| n.starts_with("Source OS"))
+                    .filter_map(|n| s.open_subkey(&n).ok()?.get_value::<u32, _>("InstallDate").ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let day = |t: u32| {
+            chrono::DateTime::from_timestamp(t as i64, 0)
                 .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
-                .unwrap_or_default();
+                .unwrap_or_default()
+        };
+        let (first, upgraded) = install_dates(t, &earlier);
+        if first > 0 {
+            o.installed = day(first);
         }
+        o.upgraded = upgraded.map(day).unwrap_or_default();
     }
     let secs = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
     o.uptime = tr!("{d} 天 {h} 小时 {m} 分", d = secs / 86400, h = secs % 86400 / 3600, m = secs % 3600 / 60);
     unexpected_restarts(&mut o);
     o
+}
+
+/// (first install, last feature update) from the current InstallDate and the ones the feature
+/// updates kept under Source OS. Unix seconds, 0 = unknown.
+fn install_dates(current: u32, earlier: &[u32]) -> (u32, Option<u32>) {
+    let first = earlier.iter().copied().filter(|&t| t > 0).chain((current > 0).then_some(current)).min().unwrap_or(0);
+    // a day apart at least: the upgrade itself writes a Source OS key a few hours before InstallDate
+    let upgraded = (current > 0 && first > 0 && current > first + 86400).then_some(current);
+    (first, upgraded)
 }
 
 // ------------------------------------------------------------------ everything
@@ -967,6 +999,9 @@ pub struct Ring0Hw {
     pub timings_err: String,
     pub power: Option<crate::msr::PowerInfo>,
     pub power_err: String,
+    /// AMD Ryzen: the SMU sensor table (PPT/TDC/EDC limits, fabric clocks, SVI3 rails)
+    pub smu: Option<crate::smu::PmInfo>,
+    pub smu_err: String,
 }
 
 /// Give each SPD reading the SMBIOS slot name of the stick with the same serial number. The SMBus
@@ -1010,6 +1045,12 @@ pub fn ring0_info() -> Ring0Hw {
     match crate::msr::power_info() {
         Ok(v) => r.power = Some(v),
         Err(e) => r.power_err = e,
+    }
+    if crate::msr::ident().0 == crate::msr::Vendor::Amd {
+        match crate::smu::info() {
+            Ok(v) => r.smu = Some(v),
+            Err(e) => r.smu_err = e,
+        }
     }
     crate::ring0::auto_diagnostics();
     r
@@ -1072,6 +1113,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     line(&tr!("电脑名"), &h.os.computer);
     line(&tr!("系统"), &tr!("{name} {version}（Build {build}，{arch}）", name = h.os.name, version = h.os.version, build = h.os.build, arch = h.os.arch));
     line(&tr!("安装日期"), &h.os.installed);
+    if !h.os.upgraded.is_empty() {
+        line(&tr!("最近一次大版本升级"), &h.os.upgraded);
+    }
     line(&tr!("已运行"), &h.os.uptime);
     if h.os.unexpected > 0 {
         line(
@@ -1124,6 +1168,16 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
             };
             line(&tr!("温度墙"), &v);
         }
+    }
+    if let Some(p) = &h.ring0.smu {
+        let n = &p.now;
+        let f = |x: Option<f64>, unit: &str| x.map(|v| format!("{v:.0} {unit}")).unwrap_or("?".into());
+        line(&tr!("功耗墙"), &format!("PPT {} · TDC {} · EDC {}", f(n.ppt_limit, "W"), f(n.tdc_limit, "A"), f(n.edc_limit, "A")));
+        if n.thm_limit.is_some() {
+            line(&tr!("温度墙"), &f(n.thm_limit, "°C"));
+        }
+        line(&tr!("总线频率"), &format!("FCLK {} · UCLK {} · MCLK {}", f(n.fclk, "MHz"), f(n.uclk, "MHz"), f(n.mclk, "MHz")));
+        line(&tr!("SMU 固件"), &tr!("{fw}（传感器表 {table}）", fw = p.smu_fw, table = p.table_version));
     }
     let b = &h.board;
     line("", "");
@@ -1230,6 +1284,16 @@ mod tests {
         assert_eq!((n, bsod), (2, 1));
         assert_eq!(last.unwrap().to_rfc3339(), "2026-12-13T06:24:55+00:00");
         assert_eq!(super::parse_kp41(""), (0, 0, None));
+    }
+
+    #[test]
+    fn install_date_after_feature_updates() {
+        // this PC: installed 2023-09-19, then 23H2 → 25H2 → 26H2 (InstallDate reset each time)
+        let (first, up) = super::install_dates(1797155795, &[1764702019, 1739499604, 1695189108]);
+        assert_eq!((first, up), (1695189108, Some(1797155795)));
+        assert_eq!(super::install_dates(1695189108, &[]), (1695189108, None));
+        assert_eq!(super::install_dates(1695189108, &[1695189108 - 3600]), (1695189108 - 3600, None));
+        assert_eq!(super::install_dates(0, &[]), (0, None));
     }
 
     #[test]

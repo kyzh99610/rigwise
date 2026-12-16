@@ -40,6 +40,8 @@ mod spd;
 mod memtiming;
 mod superio;
 mod asusfan;
+mod smu;
+mod guide;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
@@ -186,8 +188,13 @@ fn get_settings() -> settings::Settings {
 #[tauri::command]
 fn save_settings(app: AppHandle, settings: settings::Settings) -> Result<(), String> {
     let on = settings.ring0;
+    let smu_changed = settings::load().smu_sensors != settings.smu_sensors;
     settings::save(&settings)?;
     ring0::set_enabled(on);
+    if smu_changed {
+        // the sampler opens (or drops) the SMU table on its next retry
+        sensors::release_ring0();
+    }
     i18n::apply(&settings.language);
     sensors::set_shared(&app, settings.shared_memory);
     Ok(())
@@ -1376,6 +1383,13 @@ mod live {
     fn live_apps() {
         let r = apps::scan(&settings::Settings::default());
         println!("installed={} updates={} err={}", r.installed.len(), r.updates.len(), r.winget_error);
+        for a in &r.installed {
+            if a.bits == 64 && a.x86 || a.bits == 32 && !a.x86 {
+                println!("  bits {} but registry view {} | {} | {}", a.bits, if a.x86 { "32" } else { "64" }, a.name, a.dir);
+            }
+        }
+        let unknown = r.installed.iter().filter(|a| a.bits == 0).count();
+        println!("  bitness unknown for {unknown}");
         for u in &r.updates {
             println!("  {} | {} | {} -> {} | src={} scope={} pub={}", u.id, u.name, u.installed, u.available, u.source, u.scope, u.publisher);
         }
@@ -1394,7 +1408,16 @@ mod live {
             println!("  GROUP {} ({} devices, {} updates)", g.name, g.devices.len(), g.updates);
             for d in &g.devices { println!("     - {} | {} | {} | {} | {}y inbox={}", d.name, d.provider, d.version, d.date, d.years, d.inbox); }
         }
-        for v in &r.vendor_links { println!("  LINK {} | {} | {}", v.label, v.url, v.reason); }
+        for v in &r.vendor_links { println!("  LINK {} | {} | {} | search={}", v.label, v.url, v.reason, v.search); }
+        println!("GUIDES_JSON {}", serde_json::to_string(&r.guides).unwrap_or_default());
+        for g in &r.guides {
+            println!("  GUIDE [{}] {} | {} | {} | {}", g.level, g.key, g.title, g.kind, g.bus);
+            println!("     devices: {}", g.devices.join(" / "));
+            println!("     driver: {} generic={}", g.driver, g.generic);
+            println!("     advice: {}", g.advice);
+            println!("     pick: {} | compare: {} | search: {}", g.pick, g.compare, g.search);
+            println!("     url: {} ({})", g.url, g.url_label);
+        }
     }
 
     #[test]

@@ -37,6 +37,7 @@ pub enum Mod {
     SmbusPiix4,
     IntelMchbar,
     LpcIo,
+    RyzenSmu,
 }
 
 impl Mod {
@@ -48,6 +49,7 @@ impl Mod {
             Mod::SmbusPiix4 => "SmbusPIIX4",
             Mod::IntelMchbar => "IntelMCHBAR",
             Mod::LpcIo => "LpcIO",
+            Mod::RyzenSmu => "RyzenSMU",
         }
     }
     fn blob(self) -> &'static [u8] {
@@ -58,6 +60,7 @@ impl Mod {
             Mod::SmbusPiix4 => include_bytes!("../pawnio/SmbusPIIX4.bin"),
             Mod::IntelMchbar => include_bytes!("../pawnio/IntelMCHBAR.bin"),
             Mod::LpcIo => include_bytes!("../pawnio/LpcIO.bin"),
+            Mod::RyzenSmu => include_bytes!("../pawnio/RyzenSMU.bin"),
         }
     }
 }
@@ -851,6 +854,8 @@ pub fn diagnostics() -> String {
     r.push_str(&crate::spd::dump());
     r.push_str("\n== Memory controller ==\n");
     r.push_str(&crate::memtiming::dump());
+    r.push_str("\n== AMD SMU PM table ==\n");
+    r.push_str(&crate::smu::dump());
     r.push_str("\n== Super I/O ==\n");
     r.push_str(&crate::superio::dump());
     r.push_str("\n== Modules ==\n");
@@ -931,7 +936,7 @@ mod tests {
 
     #[test]
     fn modules_embedded() {
-        for m in [super::Mod::IntelMsr, super::Mod::AmdFam17, super::Mod::SmbusI801, super::Mod::SmbusPiix4, super::Mod::IntelMchbar, super::Mod::LpcIo] {
+        for m in [super::Mod::IntelMsr, super::Mod::AmdFam17, super::Mod::SmbusI801, super::Mod::SmbusPiix4, super::Mod::IntelMchbar, super::Mod::LpcIo, super::Mod::RyzenSmu] {
             assert!(m.blob().len() > 1000, "{}", m.name());
         }
     }
@@ -942,5 +947,6 @@ mod tests {
     fn live_ring0() {
         println!("{:?}", super::status());
         println!("{}", super::diagnostics());
+        super::clean_exit(); // don't leave a ring0-active marker for the crash guard
     }
 }

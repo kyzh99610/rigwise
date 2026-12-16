@@ -35,7 +35,13 @@ pub struct InstalledApp {
     pub install_date: String,
     pub size: u64,
     pub scope: String, // machine | user
+    /// The uninstall entry is in the 32-bit registry view. Not the program's bitness: 32-bit
+    /// installers (NSIS, Inno) write 64-bit programs there too (OBS Studio does).
     pub x86: bool,
+    /// The program's bitness from its exe's PE header: 32, 64, or 0 when no exe could be read.
+    pub bits: u8,
+    /// Install folder: InstallLocation, else the uninstaller's or the icon exe's folder ("" = unknown).
+    pub dir: String,
     pub key_name: String,
     pub update_id: Option<String>,
 }
@@ -91,6 +97,78 @@ fn reg_u32(k: &RegKey, name: &str) -> u32 {
     k.get_value::<u32, _>(name).unwrap_or(0)
 }
 
+/// The exe in a DisplayIcon / UninstallString value ("C:\x\a.exe",0 or "C:\x\u.exe" /S), if it is
+/// an existing program file of the app (not msiexec, rundll32 or an installer cache copy).
+fn program_exe(value: &str) -> Option<PathBuf> {
+    let v = value.trim();
+    let path = if let Some(rest) = v.strip_prefix('"') {
+        rest.split('"').next().unwrap_or("")
+    } else {
+        let low = v.to_ascii_lowercase();
+        let end = low.find(".exe").map(|i| i + 4).unwrap_or(v.len());
+        &v[..end]
+    };
+    let p = PathBuf::from(path.trim());
+    let low = p.to_string_lossy().to_ascii_lowercase();
+    let name = p.file_name()?.to_string_lossy().to_ascii_lowercase();
+    if !name.ends_with(".exe") || name == "msiexec.exe" || name == "rundll32.exe" || !p.is_absolute() {
+        return None;
+    }
+    // installer caches: bootstrappers and icon carriers, not the program
+    if low.contains(r"\package cache") || low.contains(r"\windows\installer") || low.contains(r"\installshield installation information") {
+        return None;
+    }
+    p.is_file().then_some(p)
+}
+
+/// Uninstallers and setup stubs are often 32-bit for 64-bit programs.
+fn is_setup_exe(p: &Path) -> bool {
+    let n = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    ["unins", "uninst", "setup", "install", "update"].iter().any(|x| n.starts_with(x))
+}
+
+/// 32 or 64 from a PE file's machine field.
+fn pe_bits(p: &Path) -> Option<u8> {
+    use std::io::Read;
+    let mut b = vec![0u8; 4096];
+    let n = fs::File::open(p).ok()?.read(&mut b).ok()?;
+    b.truncate(n);
+    if b.get(..2)? != b"MZ" {
+        return None;
+    }
+    let pe = u32::from_le_bytes(b.get(0x3C..0x40)?.try_into().ok()?) as usize;
+    if b.get(pe..pe + 4)? != b"PE\0\0" {
+        return None;
+    }
+    match u16::from_le_bytes(b.get(pe + 4..pe + 6)?.try_into().ok()?) {
+        0x014C | 0x01C4 => Some(32), // x86, ARM
+        0x8664 | 0xAA64 => Some(64), // x64, ARM64
+        _ => None,
+    }
+}
+
+/// Is the installed program 32-bit? Its exe's PE header when known, else the registry view.
+fn app_is_x86(a: &InstalledApp) -> bool {
+    match a.bits {
+        32 => true,
+        64 => false,
+        _ => a.x86,
+    }
+}
+
+/// Extra folders whose files an app's installer refuses to replace while they are loaded.
+/// OBS Studio's installer quits with exit code 6 while its game-capture hook is loaded anywhere;
+/// any program that starts Vulkan loads it through OBS's Vulkan layer (seen 2026-12-13: Lian Li
+/// L-Connect 3).
+fn extra_in_use_dirs(id: &str) -> Vec<PathBuf> {
+    match id.to_ascii_lowercase().as_str() {
+        "obsproject.obsstudio" | "obsproject.obsstudio.pre-release" => {
+            vec![PathBuf::from(util::env("ProgramData")).join("obs-studio-hook"), PathBuf::from(util::env("APPDATA")).join("obs-studio-hook")]
+        }
+        _ => vec![],
+    }
+}
+
 pub fn installed_apps() -> Vec<InstalledApp> {
     let roots = [
         (HKEY_LOCAL_MACHINE, UNINSTALL, "machine", false),
@@ -117,15 +195,26 @@ pub fn installed_apps() -> Vec<InstalledApp> {
             } else {
                 String::new()
             };
+            let location = reg_str(&k, "InstallLocation").trim_matches('"').to_string();
+            let icon = program_exe(&reg_str(&k, "DisplayIcon"));
+            let uninst = program_exe(&reg_str(&k, "UninstallString"));
+            let dir = if !location.is_empty() {
+                location.clone()
+            } else {
+                uninst.as_ref().or(icon.as_ref()).and_then(|p| p.parent()).map(|d| d.to_string_lossy().to_string()).unwrap_or_default()
+            };
+            let bits = icon.as_deref().filter(|p| !is_setup_exe(p)).and_then(pe_bits).unwrap_or(0);
             out.push(InstalledApp {
                 name,
                 version: reg_str(&k, "DisplayVersion"),
                 publisher: reg_str(&k, "Publisher"),
-                location: reg_str(&k, "InstallLocation").trim_matches('"').to_string(),
+                location,
                 install_date,
                 size: reg_u32(&k, "EstimatedSize") as u64 * 1024,
                 scope: scope.into(),
                 x86,
+                bits,
+                dir,
                 key_name,
                 update_id: None,
             });
@@ -569,7 +658,7 @@ fn direct_install_ok(inst: &InstallerInfo, arp: Option<&InstalledApp>) -> Result
     }
     if arp.scope == "machine" && !pc_match {
         let inst_x86 = inst.arch == "x86";
-        if inst_x86 != arp.x86 {
+        if inst_x86 != app_is_x86(arp) {
             return Err(tr!("位数（32/64 位）可能不一致"));
         }
     }
@@ -973,7 +1062,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
         if let Some(a) = arp {
             with_scope.push("--scope".into());
             with_scope.push(a.scope.clone());
-            if a.scope == "machine" && a.x86 {
+            if a.scope == "machine" && app_is_x86(a) {
                 with_scope.push("--architecture".into());
                 with_scope.push("x86".into());
             }
@@ -1195,7 +1284,15 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
     let (ok, reboot, msg) = (run.ok, run.reboot, run.message);
     res.reboot = reboot;
     if !ok {
-        res.message = tr!("安装失败：{msg}", msg);
+        let mut dirs: Vec<PathBuf> = arp.filter(|a| !a.dir.is_empty()).map(|a| PathBuf::from(&a.dir)).into_iter().collect();
+        dirs.extend(extra_in_use_dirs(&u.id));
+        let users = crate::procs::using_files_in(&dirs);
+        res.message = if users.is_empty() {
+            tr!("安装失败：{msg}", msg)
+        } else {
+            log(&tr!("{id}：这些程序正在使用它的文件：{apps}", id = u.id, apps = users.join(", ")));
+            tr!("安装失败：{msg}。这些程序正在使用它的文件：{apps}。退出它们（也看看右下角托盘）后再试", msg, apps = users.join(&tr!("、")))
+        };
         rep.send(item, "error", &res.message);
         if s.delete_installers {
             let _ = fs::remove_dir_all(&work);
@@ -1394,6 +1491,21 @@ fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Report
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn program_bitness() {
+        use super::{is_setup_exe, pe_bits, program_exe};
+        assert_eq!(pe_bits(&std::env::current_exe().unwrap()), Some(64));
+        assert_eq!(pe_bits(std::path::Path::new(r"C:\Windows\SysWOW64\cmd.exe")), Some(32));
+        assert_eq!(pe_bits(std::path::Path::new(r"C:\Windows\win.ini")), None);
+        let cmd = r"C:\Windows\System32\cmd.exe";
+        assert_eq!(program_exe(&format!("\"{cmd}\",0")).unwrap().to_string_lossy(), cmd);
+        assert_eq!(program_exe(&format!("{cmd} /c echo")).unwrap().to_string_lossy(), cmd);
+        assert!(program_exe("MsiExec.exe /X{12345678-1234-1234-1234-123456789012}").is_none());
+        assert!(program_exe(r"C:\No\Such\app.exe").is_none());
+        assert!(is_setup_exe(std::path::Path::new(r"D:\obs-studio\uninstall.exe")));
+        assert!(!is_setup_exe(std::path::Path::new(r"D:\obs-studio\bin\64bit\obs64.exe")));
+    }
+
     use super::*;
 
     #[test]
@@ -1409,6 +1521,8 @@ mod tests {
             x86: false,
             key_name: key.into(),
             update_id: None,
+            bits: 0,
+            dir: String::new(),
         };
         assert!(steam_managed(&mk("Steam App 1486350")));
         assert!(!steam_managed(&mk("VRoid Studio_is1")));
@@ -1543,6 +1657,8 @@ mod tests {
             size: 0,
             scope: scope.into(),
             x86: false,
+            bits: 0,
+            dir: String::new(),
             key_name: key.into(),
             update_id: None,
         }

@@ -38,6 +38,9 @@ pub struct Settings {
     pub auto_update: bool,
     /// Publish the live sensor readings in shared memory for other programs (sharedmem.rs).
     pub shared_memory: bool,
+    /// AMD: read the SMU's PM table every second in the live monitor (smu.rs). Off by default: a
+    /// test PC froze once while it and HWiNFO both polled it, cause not found yet.
+    pub smu_sensors: bool,
     /// Display language: "system" follows Windows, otherwise a code from `i18n::LANGS`.
     /// Empty only before the first start (then the installer's choice may count, see `i18n::init`).
     pub language: String,
@@ -63,6 +66,7 @@ impl Default for Settings {
             close_to_tray: false,
             auto_update: true,
             shared_memory: false,
+            smu_sensors: false,
             language: String::new(),
             ask_admin_on_start: true,
         }

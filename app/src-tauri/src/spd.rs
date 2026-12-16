@@ -417,10 +417,10 @@ pub fn jedec_maker(bank: u8, code: u8) -> String {
         0x000B => tk!("Nanya 南亚"),
         0x0045 => "SanDisk",
         0x0107 => tk!("Kingston 金士顿"),
-        0x0118 => tk!("Kingston 金士顿"), // 01 98 in the SPD (KF556C36-32, seen on a B850M POWER)
+        // SPD bytes 0x01 0x98 (KF556C36-32 on a B850M POWER, KF3200C20S4/16G on a 5980HX laptop)
+        0x0118 => tk!("Kingston 金士顿"),
         0x0110 => tk!("Corsair 海盗船"),
         0x014F => tk!("Transcend 创见"),
-        0x0118 => tk!("Kingston 金士顿"), // SPD bytes 0x01 0x98 (KF3200C20S4/16G)
         0x021E => tk!("Corsair 海盗船"),
         0x0325 => "Kingmax",
         0x034F => tk!("Patriot 博帝"),
