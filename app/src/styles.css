@@ -413,3 +413,16 @@ details.tip:not([open]) > summary { margin-bottom: 0; }
 :root:lang(ja) { font-family: "Segoe UI", "Yu Gothic UI", "Meiryo UI", "Meiryo", sans-serif; }
 :root:lang(ko) { font-family: "Segoe UI", "Malgun Gothic", sans-serif; }
 :root:lang(en), :root:lang(de), :root:lang(fr), :root:lang(es), :root:lang(pt-BR), :root:lang(ru) { font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+
+/* 磁盘空间 */
+.sp-drives { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; margin-bottom: 14px; }
+.sp-drive .bar { margin: 10px 0 6px; }
+.sp-drive .btn { margin-top: 10px; }
+.sp-drive.on { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); }
+.bar.warn > i { background: var(--warn); }
+.bar.bad > i { background: var(--bad); }
+.tbl.sp .bar { width: 100%; }
+.sp-link { color: var(--brand); cursor: pointer; }
+.sp-link:hover { text-decoration: underline; }
+.sp-crumbs { margin: 2px 0 10px; word-break: break-all; }
+.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
