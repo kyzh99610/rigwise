@@ -1,6 +1,6 @@
 [package]
 name = "rigwise"
-version = "0.6.0"
+version = "0.7.0"
 description = "机灵 RigWise: open-source PC maintenance and hardware toolkit for Windows"
 authors = ["RigWise contributors"]
 edition = "2024"
