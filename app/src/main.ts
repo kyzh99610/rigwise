@@ -701,7 +701,7 @@ async function applyStartup() {
   S.stStatus = {};
   if (out) {
     const failed = out.results.filter((x) => !x.ok);
-    S.stResult = { ok: out.results.length - failed.length, failed: failed.length, messages: failed.map((x) => `${x.name}：${x.message}`) };
+    S.stResult = { ok: out.results.length - failed.length, failed: failed.length, messages: failed.map((x) => t("{name}：{e}", { name: x.name, e: x.message })) };
     toast(failed.length ? t("已更改 {n} 项，{failed} 项失败", { n: S.stResult.ok, failed: failed.length }) : t("已更改 {n} 项，下次开机生效", { n: S.stResult.ok }), failed.length ? "bad" : "ok");
   }
   await scanStartup();
@@ -1800,7 +1800,7 @@ function pageJunk() {
     const list = S.junkResults.map((r) => `${r.name} ${r.freed_text}`).join(t("，"));
     h += `<div class="note ok">${esc(t("✔ 上次清理释放了 {size}：{list}", { size: fmtSize(freed), list }))}</div>`;
     // what an item couldn't remove, and why
-    for (const r of S.junkResults.filter((x) => x.message)) h += `<div class="note info">${esc(r.name)}：${esc(r.message)}</div>`;
+    for (const r of S.junkResults.filter((x) => x.message)) h += `<div class="note info">${esc(t("{name}：{e}", { name: r.name, e: r.message }))}</div>`;
   }
   if (!S.junk) return h + (S.junkLoading ? loadingBlock(t("正在统计可以清理的文件…")) : "");
   const sel = S.junk.filter((j) => S.junkSel.has(j.id) && j.available);
