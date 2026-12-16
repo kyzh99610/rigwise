@@ -134,9 +134,7 @@ const S = {
     drives: null as SpDrive[] | null, root: "", loading: false, prog: null as SpProgress | null, err: "",
     sum: null as SpSummary | null, view: null as SpView | null, tab: "notable" as "notable" | "tree" | "files",
   },
-  regSel: new Set<string>(), regStatus: {} as Record<string, Status>, regResult: null as RegFixResult | null,
-  // rows of the list that the last fix covered (the list shows a key's values for one missing file as one row)
-  regFixedRows: 0, backups: [] as Backup[],
+  regSel: new Set<string>(), regStatus: {} as Record<string, Status>, regResult: null as RegFixResult | null, backups: [] as Backup[],
 
   log: "",
   r0: null as Ring0Status | null, r0Err: "",
@@ -710,7 +708,9 @@ async function applyStartup() {
   const parts = [
     off.length ? t("关掉这些的开机启动：") + "\n" + list(off) : "",
     on.length ? t("重新打开这些的开机启动：") + "\n" + list(on) : "",
-    t("下次开机后生效，现在正在运行的程序不受影响，随时可以在这里改回来。服务会改成“手动”：开机不再自动运行，需要时程序仍然可以启动它。") +
+    (off.some((i) => i.kind === "service")
+      ? t("下次开机后生效，现在正在运行的程序不受影响，随时可以在这里改回来。服务会改成“手动”：开机不再自动运行，需要时程序仍然可以启动它。")
+      : t("下次开机后生效，现在正在运行的程序不受影响，随时可以在这里改回来。")) +
       (S.settings?.restore_point && S.sys?.is_admin ? "\n" + t("另外还会先创建一个系统还原点。") : ""),
   ];
   const r = await modal({ title: t("更改开机启动"), body: parts.filter(Boolean).join("\n\n"), ok: t("应用") });
@@ -901,12 +901,12 @@ async function fixRegistry() {
   const picked = S.reg.filter((i) => S.regSel.has(i.id));
   const ids = picked.map((i) => i.id);
   if (!ids.length) return toast(t("请先勾选要修复的项目"));
+  // rows, as the list and the button count them (MuiCache's two values of one program are one row);
+  // registry::fix counts its result the same way
   const rows = regGroups(picked).length;
   const r = await modal({
     title: t("修复注册表"),
-    body: (rows === ids.length ? t("将修复 {n} 项。", { n: rows }) : t("将修复 {n} 项（共 {values} 个注册表值）。", { n: rows, values: ids.length }))
-      + "\n" + t("每一项在删除前都会先导出成 .reg 备份文件，随时可以在下面“备份与还原”里一键恢复。")
-      + (S.settings?.restore_point && S.sys?.is_admin ? "\n" + t("另外还会先创建一个系统还原点。") : ""),
+    body: t("将修复 {n} 个问题。\n每一项在删除前都会先导出成 .reg 备份文件，随时可以在下面“备份与还原”里一键恢复。", { n: rows }) + (S.settings?.restore_point && S.sys?.is_admin ? "\n" + t("另外还会先创建一个系统还原点。") : ""),
     ok: t("备份并修复"),
   });
   if (r !== "ok") return;
@@ -918,9 +918,8 @@ async function fixRegistry() {
   S.regStatus = {};
   if (out?.result) {
     S.regResult = out.result;
-    S.regFixedRows = rows;
     const { fixed, failed } = out.result;
-    toast(failed ? t("已修复 {n} 项，{failed} 项失败", { n: fixed, failed }) : t("已修复 {n} 项", { n: rows }), failed ? "bad" : "ok");
+    toast(failed ? t("已修复 {n} 项，{failed} 项失败", { n: fixed, failed }) : t("已修复 {n} 项", { n: fixed }), failed ? "bad" : "ok");
   }
   void scanRegistry();
 }
@@ -1870,7 +1869,7 @@ function pageRegistry() {
     const { fixed, failed, messages, backup } = S.regResult;
     const msg = failed
       ? t("已修复 {n} 项，{failed} 项失败：{errors}", { n: fixed, failed, errors: messages.slice(0, 3).join(t("；")) })
-      : t("已修复 {n} 项", { n: S.regFixedRows || fixed });
+      : t("已修复 {n} 项", { n: fixed });
     h += `<div class="note ${failed ? "warn" : "ok"}">${esc(msg)}${backup ? esc(t("。备份已保存，可以在下面还原。")) : ""}</div>`;
   }
   if (!S.reg) return h + (S.regLoading ? loadingBlock(t("正在检查注册表…")) : "");
@@ -3109,7 +3108,12 @@ function monOverview(s: Snapshot) {
   const ecFansOnly = fanKeys.length > 0 && fanKeys.every((k) => k.startsWith("fan_ASUS_"));
   const foot =
     (s.readings.some((r) => r.key.startsWith("tz_")) ? esc(t("“ACPI 温度区”是主板固件报告的温度，通常不是 CPU 核心温度。")) : "") +
-    (s.ring0 || ecFansOnly ? "" : esc(t("CPU 温度是每个核心内置的数字温度传感器（DTS）读数；风扇名称是主板芯片上的通道名，具体接在哪个插针上以主板说明书为准。")));
+    // per-core DTS is Intel's; AMD's CPU temperature is Tctl (its own row says so)
+    (s.ring0 || ecFansOnly
+      ? ""
+      : H.hw?.cpu.vendor === "GenuineIntel"
+        ? esc(t("CPU 温度是每个核心内置的数字温度传感器（DTS）读数；风扇名称是主板芯片上的通道名，具体接在哪个插针上以主板说明书为准。"))
+        : esc(t("风扇名称是主板芯片上的通道名，具体接在哪个插针上以主板说明书为准。")));
   h += `</table></div>${ring0Hint(s)}${s.fans_note && !s.ring0 ? `<p class="muted small">${esc(t("主板风扇转速：{note}", { note: s.fans_note }))}</p>` : ""}${s.smu_note && !s.ring0 ? `<p class="muted small">${esc(t("SMU 传感器表：{note}", { note: s.smu_note }))}</p>` : ""}
     ${foot ? `<p class="muted small">${foot}</p>` : ""}`;
   return h;
