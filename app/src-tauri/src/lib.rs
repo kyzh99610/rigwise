@@ -30,6 +30,7 @@ mod clock;
 mod procs;
 mod sensors;
 mod sharedmem;
+mod space;
 mod startup;
 mod bench;
 mod stress;
@@ -639,7 +640,7 @@ async fn install_vendor_tool(app: AppHandle, state: State<'_, AppState>, tool: S
 
 #[tauri::command]
 fn open_settings(page: String) -> Result<(), String> {
-    const ALLOWED: &[&str] = &["windowsupdate", "windowsupdate-history", "recovery", "network-status", "dateandtime", "storagesense", "windowsupdate-options", "store-updates"];
+    const ALLOWED: &[&str] = &["windowsupdate", "windowsupdate-history", "recovery", "network-status", "dateandtime", "storagesense", "windowsupdate-options", "store-updates", "appsfeatures"];
     if !ALLOWED.contains(&page.as_str()) {
         return Err(tr!("不支持的设置页"));
     }
@@ -734,6 +735,39 @@ async fn fix_registry(
         RegOutcome { confirm: None, restore_point: rp_msg, result: Some(res) }
     })
     .await
+}
+
+// ------------------------------------------------------------------ disk space
+
+#[tauri::command]
+async fn space_drives() -> Result<Vec<space::Drive>, String> {
+    blocking(space::drives).await
+}
+
+/// List a whole fixed drive (read-only); "space-progress" events while it runs.
+#[tauri::command]
+async fn space_scan(app: AppHandle, root: String) -> Result<space::Summary, String> {
+    blocking(move || {
+        space::scan(&root, |p| {
+            let _ = tauri::Emitter::emit(&app, "space-progress", p);
+        })
+    })
+    .await?
+}
+
+#[tauri::command]
+fn space_cancel() {
+    space::cancel();
+}
+
+#[tauri::command]
+async fn space_children(path: String) -> Result<space::View, String> {
+    blocking(move || space::children(&path)).await?
+}
+
+#[tauri::command]
+fn space_reveal(path: String) -> Result<(), String> {
+    space::reveal(&path)
 }
 
 // ------------------------------------------------------------------ startup items
@@ -1244,6 +1278,11 @@ pub fn run() {
             shared_memory_status,
             scan_startup,
             apply_startup,
+            space_drives,
+            space_scan,
+            space_cancel,
+            space_children,
+            space_reveal,
             get_language_info,
             get_translations,
             set_language,
