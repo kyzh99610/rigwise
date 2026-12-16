@@ -62,9 +62,15 @@ pub struct Disk {
     pub source: String,
     pub attrs: Vec<Attr>,
     pub tool: Option<Tool>,
+    /// NVMe: the PCIe link of its controller (pcie.rs); `link_note` explains a link below the drive's maximum
+    pub link: Option<crate::pcie::Link>,
+    pub link_note: String,
     /// uncorrected read errors Windows counted; reported only when no SMART data replaces them
     #[serde(skip)]
     pub win_read_errors: i64,
+    /// PnP instance id of the disk (Win32_DiskDrive.PNPDeviceID)
+    #[serde(skip)]
+    pub pnp: String,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -393,9 +399,10 @@ fn windows_disks() -> Vec<Disk> {
     let script = r#"
 $d=@(Get-PhysicalDisk | Select-Object DeviceId,FriendlyName,MediaType,BusType,HealthStatus,Size,FirmwareVersion,SerialNumber)
 $p=@(Get-Partition -ErrorAction SilentlyContinue | Where-Object DriveLetter | Select-Object DiskNumber,DriveLetter)
+$w=@(Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue | Select-Object Index,PNPDeviceID)
 $r=@()
 try { $r=@(Get-PhysicalDisk | ForEach-Object { $c=$_ | Get-StorageReliabilityCounter -ErrorAction Stop; [pscustomobject]@{DeviceId=$_.DeviceId;Temperature=$c.Temperature;Wear=$c.Wear;PowerOnHours=$c.PowerOnHours;ReadErrorsUncorrected=$c.ReadErrorsUncorrected} }) } catch {}
-ConvertTo-Json -InputObject ([pscustomobject]@{disks=$d;parts=$p;rel=$r}) -Depth 4 -Compress
+ConvertTo-Json -InputObject ([pscustomobject]@{disks=$d;parts=$p;rel=$r;pnp=$w}) -Depth 4 -Compress
 "#;
     let Ok(o) = util::powershell(script, &[], Duration::from_secs(60)) else { return vec![] };
     let Ok(v) = serde_json::from_str::<Value>(o.stdout.trim()) else {
@@ -405,6 +412,7 @@ ConvertTo-Json -InputObject ([pscustomobject]@{disks=$d;parts=$p;rel=$r}) -Depth
     let arr = |k: &str| v.get(k).and_then(|x| x.as_array()).cloned().unwrap_or_default();
     let parts = arr("parts");
     let rel = arr("rel");
+    let pnp = arr("pnp");
     let mut out = Vec::new();
     for x in arr("disks") {
         let id = text(&x, &["DeviceId"]).parse::<i64>().unwrap_or(-1);
@@ -456,9 +464,77 @@ ConvertTo-Json -InputObject ([pscustomobject]@{disks=$d;parts=$p;rel=$r}) -Depth
                 d.win_read_errors = e.max(0);
             }
         }
+        if let Some(w) = pnp.iter().find(|w| num(w, &["Index"]) == Some(id)) {
+            d.pnp = text(w, &["PNPDeviceID"]);
+        }
         out.push(d);
     }
     out
+}
+
+// ------------------------------------------------------------------ PCIe link and known firmware defects
+
+/// Explain an NVMe link below what the drive supports. Windows doesn't say what the slot supports,
+/// so this names the usual causes instead of picking one.
+fn link_note(l: &crate::pcie::Link) -> String {
+    if !l.below_max() {
+        return String::new();
+    }
+    let (now, max, gbs, max_gbs) = (&l.now, &l.max, l.gbs(), l.max_gbs());
+    tr!("这块盘支持 {max}，现在只跑在 {now}：带宽上限约 {gbs:.1} GB/s（它能用到约 {max_gbs:.1} GB/s）。多半是插在了较慢或和别的设备共用通道的 M.2 插槽（芯片组那条常常更慢），也可能没插紧。看主板说明书，换到直连 CPU 的 M.2 插槽", max, now, gbs, max_gbs)
+}
+
+fn windows_build() -> u32 {
+    winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+        .and_then(|k| k.get_value::<String, _>("CurrentBuild"))
+        .ok()
+        .and_then(|b| b.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Firmware with a published defect. Returns (true, problem) for an affected drive, (false, note)
+/// for one already on the fixed firmware, None otherwise. Only defects the maker confirmed:
+/// Samsung 980 PRO 3B2QGXA7 and 990 PRO 0B2QJXD7 lose health fast and end read-only (fixed in
+/// 5B2QGXA7 / 1B2QJXD7, Feb 2023); WD SN770 / SN580 / SN5000 2 TB crash on Windows 11 24H2 and later
+/// (Host Memory Buffer; fixed in 731130WD / 281050WD / 291020WD, Oct 2024).
+fn firmware_issue(model: &str, fw: &str, size: u64, build: u32) -> Option<(bool, String)> {
+    let m = model.to_lowercase();
+    let fw = fw.trim().to_uppercase();
+    if fw.is_empty() {
+        return None;
+    }
+    // Samsung: the first character counts up within one firmware line
+    for (name, suffix, bad, fix) in [("980 pro", "B2QGXA7", "3B2QGXA7", "5B2QGXA7"), ("990 pro", "B2QJXD7", "0B2QJXD7", "1B2QJXD7")] {
+        if !m.contains(name) || !fw.ends_with(suffix) || fw.len() != 8 {
+            continue;
+        }
+        if fw == bad {
+            return Some((true, tr!("固件 {fw} 有已知缺陷：健康度会异常快速下降，最后硬盘变成只读。{fix} 已修复：先备份，再用 Samsung Magician 升级固件", fw, fix)));
+        }
+        if fw.as_bytes()[0] >= fix.as_bytes()[0] {
+            return Some((false, tr!("固件 {fw} 已修复早期固件 {bad} 的已知缺陷", fw, bad)));
+        }
+        return None;
+    }
+    // WD: only the 2 TB models; firmware "731100WD" counts up in its first six digits
+    let two_tb = (1_900_000_000_000..2_100_000_000_000).contains(&size);
+    for (name, fix) in [("sn770", 731130u32), ("sn580", 281050), ("sn5000", 291020)] {
+        if !two_tb || !m.contains(name) || !fw.ends_with("WD") || fw.len() != 8 {
+            continue;
+        }
+        let Ok(v) = fw[..6].parse::<u32>() else { return None };
+        if v / 1000 != fix / 1000 || v >= fix {
+            return None; // another firmware line, or already fixed
+        }
+        let fix = format!("{fix}WD");
+        return Some(if build >= 26100 {
+            (true, tr!("固件 {fw} 在 Windows 11 24H2 及更新版本上会随机蓝屏（主机内存缓冲 HMB 的问题）。{fix} 已修复：先备份，再用 WD Dashboard 升级固件", fw, fix))
+        } else {
+            (false, tr!("升级到 Windows 11 24H2 之前，先把固件升级到 {fix}：{fw} 在 24H2 上会随机蓝屏", fw, fix))
+        });
+    }
+    None
 }
 
 // ------------------------------------------------------------------ scan
@@ -659,6 +735,7 @@ pub fn scan(rep: &Reporter) -> DiskScan {
             d.temp = drive_temp(d.index);
         }
     }
+    let build = windows_build();
     for d in disks.iter_mut() {
         d.size_text = if d.size > 0 { fmt_size(d.size) } else { String::new() };
         if d.bus.is_empty() && d.usb {
@@ -666,6 +743,15 @@ pub fn scan(rep: &Reporter) -> DiskScan {
         }
         if d.win_read_errors > 0 {
             d.problems.push(tr!("Windows 记录到 {n} 次无法纠正的读取错误", n = d.win_read_errors));
+        }
+        match firmware_issue(&d.model, &d.firmware, d.size, build) {
+            Some((true, p)) => d.problems.push(p),
+            Some((false, n)) => d.notes.push(n),
+            None => {}
+        }
+        if d.bus.eq_ignore_ascii_case("NVMe") && !d.pnp.is_empty() {
+            d.link = crate::pcie::of_nvme_disk(&d.pnp);
+            d.link_note = d.link.as_ref().map(link_note).unwrap_or_default();
         }
         verdict(d);
         if d.source == "Windows" && d.health == "good" && d.life_left.is_none() {
@@ -717,6 +803,37 @@ pub fn install_smartctl(rep: &Reporter) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn known_firmware_defects() {
+        use super::firmware_issue as f;
+        const TB2: u64 = 2_000_398_934_016;
+        // this PC's 980 PRO is on the fixed firmware
+        assert!(matches!(f("Samsung SSD 980 PRO 2TB", "5B2QGXA7", TB2, 26300), Some((false, _))));
+        assert!(matches!(f("Samsung SSD 980 PRO 1TB", "3B2QGXA7", TB2 / 2, 19045), Some((true, _))));
+        assert!(matches!(f("Samsung SSD 990 PRO 2TB", "0B2QJXD7", TB2, 26100), Some((true, _))));
+        assert!(matches!(f("Samsung SSD 990 PRO with Heatsink 2TB", "4B2QJXD7", TB2, 26100), Some((false, _))));
+        // another firmware line (990 PRO 4 TB) and older 980 PRO builds aren't judged
+        assert_eq!(f("Samsung SSD 990 PRO 4TB", "0B8QJXD7", 2 * TB2, 26100), None);
+        assert_eq!(f("Samsung SSD 980 PRO 1TB", "2B2QGXA7", TB2 / 2, 26100), None);
+        // WD 2 TB: a crash on 24H2 and later, a warning before it; other sizes and fixed firmware fine
+        assert!(matches!(f("WD_BLACK SN770 2TB", "731100WD", TB2, 26100), Some((true, _))));
+        assert!(matches!(f("WD_BLACK SN770 2TB", "731100WD", TB2, 22631), Some((false, _))));
+        assert!(matches!(f("WD Blue SN580 2TB", "281040WD", TB2, 26300), Some((true, _))));
+        assert!(matches!(f("WD Blue SN5000 2TB", "291010WD", TB2, 26300), Some((true, _))));
+        assert_eq!(f("WD_BLACK SN770 2TB", "731130WD", TB2, 26100), None);
+        assert_eq!(f("WD_BLACK SN770 1TB", "731100WD", TB2 / 2, 26100), None);
+        assert_eq!(f("WD_BLACK SN850X 2000GB", "620311WD", TB2, 26100), None);
+        assert_eq!(f("Fanxiang S880 4TB", "SN15299", 2 * TB2, 26300), None);
+        assert_eq!(f("Samsung SSD 980 PRO 2TB", "", TB2, 26300), None);
+    }
+
+    #[test]
+    fn link_note_only_when_slower() {
+        assert_eq!(super::link_note(&crate::pcie::Link::new(4, 4, 4, 4).unwrap()), "");
+        let n = super::link_note(&crate::pcie::Link::new(3, 4, 4, 4).unwrap());
+        assert!(n.contains("PCIe 3.0 x4") && n.contains("PCIe 4.0 x4") && n.contains("3.9") && n.contains("7.9"), "{n}");
+    }
+
     #[test]
     #[ignore]
     fn live_nvme_native() {

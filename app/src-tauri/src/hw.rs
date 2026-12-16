@@ -815,6 +815,8 @@ pub struct GpuInfo {
     pub driver: String,
     pub driver_date: String,
     pub nv: Option<nvml::NvGpu>,
+    /// PCIe link as Windows recorded it at device start (pcie.rs); NVML's live link wins for NVIDIA
+    pub link: Option<crate::pcie::Link>,
 }
 
 fn gpus() -> Vec<GpuInfo> {
@@ -862,6 +864,7 @@ fn gpus() -> Vec<GpuInfo> {
             shared: d.SharedSystemMemory as u64,
             driver: w.map(|g| if g.friendly_version.is_empty() { g.driver_version.clone() } else { tr!("{version}（{raw}）", version = g.friendly_version, raw = g.driver_version) }).unwrap_or_default(),
             driver_date: w.map(|g| g.driver_date.clone()).unwrap_or_default(),
+            link: w.and_then(|g| crate::pcie::of_device(&g.pnp)),
             name,
             nv: nvm,
         });
@@ -887,6 +890,8 @@ pub struct Os {
     pub unexpected: u32,
     pub unexpected_bsod: u32,
     pub unexpected_last: String,
+    /// hardware errors Windows recorded in the same 30 days (WHEA)
+    pub hw_errors: crate::whea::HwErrors,
 }
 
 /// Kernel-Power 41 events as wevtutil prints them (/f:xml, newest first): (count, how many had a
@@ -963,6 +968,7 @@ fn os() -> Os {
     let secs = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
     o.uptime = tr!("{d} 天 {h} 小时 {m} 分", d = secs / 86400, h = secs % 86400 / 3600, m = secs % 3600 / 60);
     unexpected_restarts(&mut o);
+    o.hw_errors = crate::whea::scan(30);
     o
 }
 
@@ -1134,6 +1140,15 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
             ),
         );
     }
+    let he = &h.os.hw_errors;
+    if he.boot > 0 {
+        line(&tr!("硬件错误"), &tr!("最近 30 天开机时 BIOS 报告了 {n} 次致命错误（上次死机留下的），最近一次 {last}", n = he.boot, last = he.boot_last));
+    }
+    for g in &he.groups {
+        let what = if g.place.is_empty() { g.what.clone() } else { tr!("{place}：{what}", place = g.place, what = g.what) };
+        let n = if g.fatal { tr!("致命 {n} 次", n = g.count) } else { tr!("已纠正 {n} 次", n = g.count) };
+        line(&tr!("硬件错误"), &tr!("{what}（{n}，最近一次 {last}）", what, n, last = g.last));
+    }
     line("", "");
     line(&tr!("处理器"), &c.name);
     line(&tr!("代号"), &c.codename);
@@ -1260,6 +1275,8 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
                 line(&tr!("功耗墙"), &tr!("{p:.0} W（默认 {def:.0} W，可调 {min:.0}–{max:.0} W）", p, def = n.power_default.unwrap_or(0.0), min = n.power_min.unwrap_or(0.0), max = n.power_max.unwrap_or(0.0)));
             }
             line("Resizable BAR", &if n.bar1_total > 512 * 1048576 { tr!("已开启") } else { tr!("未开启") });
+        } else if let Some(l) = &g.link {
+            line(&tr!("总线"), &tr!("{now}（最高 {max}）", now = l.now, max = l.max));
         }
     }
     for n in &h.npus {
@@ -1279,6 +1296,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         line(&tr!("硬盘"), &tr!("{model}（{bus}，{media}，{size}）", model = d.model, bus = d.bus, media = d.media, size = d.size_text));
         line(&tr!("健康"), &d.health_text);
         line(&tr!("固件"), &d.firmware);
+        if let Some(l) = &d.link {
+            line(&tr!("总线"), &tr!("{now}（最高 {max}）", now = l.now, max = l.max));
+        }
         if let Some(l) = d.life_left {
             line(&tr!("寿命剩余"), &format!("{l}%"));
         }
