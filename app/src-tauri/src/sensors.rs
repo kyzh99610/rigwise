@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
-use crate::{asusfan, clock, disk, msr, nvml, pdh, procs, ring0, sharedmem, spd, superio, system, util};
+use crate::{adlx, asusfan, clock, disk, msr, nvml, pdh, procs, ring0, sharedmem, spd, superio, system, util};
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Reading {
@@ -113,6 +113,8 @@ pub struct Snapshot {
     pub disks: Vec<DiskIo>,
     pub nets: Vec<NetIo>,
     pub gpus: Vec<nvml::NvLive>,
+    /// AMD cards and APUs (ADLX)
+    pub amd: Vec<adlx::AmdLive>,
     pub engines: Vec<GpuEngines>,
     pub sys: SysCounts,
     /// refreshed every other second; empty in between (keep the last one)
@@ -268,6 +270,8 @@ struct Ring0Mon {
     state: String,
     why: String,
     last_fans: Vec<superio::Fan>,
+    last_board_temps: Vec<(&'static str, f64)>,
+    last_board_volts: Vec<(&'static str, f64)>,
     last_dimms: Vec<(String, f64)>,
     fan_err: String,
     dimm_err: String,
@@ -371,6 +375,15 @@ struct Sampler {
     asus: Option<asusfan::AsusFans>,
     asus_tried: bool,
     last_asus: Vec<(&'static str, u32)>,
+}
+
+/// Windows and the vendor libraries sometimes spell the same card differently ("Radeon(TM)").
+fn same_gpu(a: &str, b: &str) -> bool {
+    let k = |s: &str| {
+        let s = s.replace("(TM)", "").replace("(tm)", "").replace("(R)", "").replace(['™', '®'], "");
+        s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    };
+    k(a) == k(b)
 }
 
 fn adapters() -> Vec<(String, String)> {
@@ -593,9 +606,15 @@ impl Sampler {
             }
             let tcc = self.r0.tcc;
             let tj = c.tjmax.map(|t| tj_note(t, tcc)).unwrap_or_default();
+            // AMD without a Tctl offset: package temperature and Tctl are the same number, show it once
+            let same = c.tctl.is_some() && c.tctl == c.package_temp;
             let throttle = c.tjmax.map(|t| t - tcc);
             if let Some(t) = c.package_temp {
-                self.push(&mut r, "cpu_temp", g, &tr!("CPU 封装温度"), "°C", t, &tj);
+                if same {
+                    self.push(&mut r, "cpu_temp", g, &tr!("CPU 温度 (Tctl)"), "°C", t, &tr!("AMD 的控制温度，风扇曲线按它走"));
+                } else {
+                    self.push(&mut r, "cpu_temp", g, &tr!("CPU 封装温度"), "°C", t, &tj);
+                }
                 set_throttle(&mut r, "cpu_temp", throttle);
                 if let Ok(mut l) = LAST_TEMP.lock() {
                     *l = Some((t, Instant::now()));
@@ -617,11 +636,17 @@ impl Sampler {
                     self.push(&mut r, "cpu_t_avg", g, &tr!("核心温度（平均）"), "°C", v.iter().sum::<f64>() / v.len() as f64, "");
                 }
             }
-            if let Some(t) = c.tctl {
+            if let Some(t) = c.tctl.filter(|_| !same) {
                 self.push(&mut r, "cpu_tctl", g, &tr!("CPU 温度 (Tctl)"), "°C", t, &tr!("AMD 的控制温度，风扇曲线按它走"));
             }
+            let single = self.r0.cpu.as_ref().is_some_and(|m| m.single_die());
             for (i, t) in c.ccds.iter().enumerate() {
-                self.push(&mut r, &format!("cpu_ccd{i}"), g, &tr!("CCD {n} 温度", n = i + 1), "°C", *t, "");
+                if single {
+                    // an APU has no chiplets: this register is the core complex
+                    self.push(&mut r, &format!("cpu_ccd{i}"), g, &tr!("核心区温度"), "°C", *t, &tr!("这颗处理器是单芯片设计，没有独立的 CCD，这是 CPU 核心区域的温度"));
+                } else {
+                    self.push(&mut r, &format!("cpu_ccd{i}"), g, &tr!("CCD {n} 温度", n = i + 1), "°C", *t, "");
+                }
             }
             if let Some(w) = c.package_power {
                 let note = self.r0.pl_note.clone();
@@ -729,6 +754,48 @@ impl Sampler {
             self.push(&mut r, &format!("{k}_lim"), &g, &tr!("频率受限原因"), "", gpu.limits.len() as f64, &why);
         }
         snap.gpus = nv;
+        let amd = adlx::live();
+        for gpu in &amd {
+            let g = tr!("显卡 · {name}", name = gpu.name);
+            let k = format!("amd{}", gpu.index);
+            if let Some(x) = gpu.temp {
+                self.push(&mut r, &format!("{k}_temp"), &g, &tr!("核心温度"), "°C", x, "");
+            }
+            if let Some(x) = gpu.hotspot {
+                self.push(&mut r, &format!("{k}_hot"), &g, &tr!("热点温度"), "°C", x, &tr!("芯片上最热的一点，通常比核心温度高 10–20 °C"));
+            }
+            if let Some(x) = gpu.util {
+                self.push(&mut r, &format!("{k}_util"), &g, &tr!("占用"), "%", x, "");
+            }
+            if let Some(x) = gpu.clock_gpu {
+                let note = if x == 0 { tr!("空闲时关闭") } else { String::new() };
+                self.push(&mut r, &format!("{k}_clk"), &g, &tr!("核心频率"), "MHz", x as f64, &note);
+            }
+            if let Some(x) = gpu.clock_mem {
+                let l = if gpu.integrated { tr!("内存频率") } else { tr!("显存频率") };
+                self.push(&mut r, &format!("{k}_mclk"), &g, &l, "MHz", x as f64, "");
+            }
+            if let (Some(u), Some(t)) = (gpu.mem_used, gpu.mem_total) {
+                let l = if gpu.integrated { tr!("专用显存占用（共 {t:.0} GB）", t = gbf(t as f64)) } else { tr!("显存占用（共 {t:.0} GB）", t = gbf(t as f64)) };
+                self.push(&mut r, &format!("{k}_vram"), &g, &l, "GB", gbf(u as f64), "");
+            }
+            if let Some(x) = gpu.board_power {
+                self.push(&mut r, &format!("{k}_tbp"), &g, &tr!("整卡功耗"), "W", x, "");
+            }
+            if let Some(x) = gpu.power {
+                // on an APU the driver reports the whole chip: it rises with CPU-only load too
+                let (l, n) = if gpu.integrated { (tr!("处理器总功耗"), tr!("整颗芯片（CPU + 核显）的功耗，不只是核显")) } else { (tr!("芯片功耗"), String::new()) };
+                self.push(&mut r, &format!("{k}_pwr"), &g, &l, "W", x, &n);
+            }
+            if let Some(x) = gpu.fan_rpm {
+                let note = if x == 0 { tr!("低温停转") } else { String::new() };
+                self.push(&mut r, &format!("{k}_fan"), &g, &tr!("风扇"), "rpm", x as f64, &note);
+            }
+            if let Some(x) = gpu.voltage {
+                self.push(&mut r, &format!("{k}_volt"), &g, &tr!("核心电压"), "mV", x as f64, "");
+            }
+        }
+        snap.amd = amd;
         if self.tick % 2 == 1 {
             if let Some(qg) = &self.qg {
                 qg.collect();
@@ -778,9 +845,13 @@ impl Sampler {
             if snap.gpus.iter().any(|g| g.name == e.name) {
                 continue; // NVML already covers it
             }
+            // ADLX covers what it reports; Windows' counters fill in the rest
+            let amd = snap.amd.iter().find(|a| same_gpu(&a.name, &e.name));
             let g = tr!("显卡 · {name}", name = e.name);
-            self.push(&mut r, &format!("eng_{}", e.name), &g, &tr!("占用"), "%", e.usage, "");
-            if e.dedicated_used > 0 {
+            if !amd.is_some_and(|a| a.util.is_some()) {
+                self.push(&mut r, &format!("eng_{}", e.name), &g, &tr!("占用"), "%", e.usage, "");
+            }
+            if e.dedicated_used > 0 && !amd.is_some_and(|a| a.mem_used.is_some()) {
                 self.push(&mut r, &format!("engm_{}", e.name), &g, &tr!("显存占用"), "GB", gbf(e.dedicated_used as f64), "");
             }
         }
@@ -849,10 +920,22 @@ impl Sampler {
         if let Some(f) = &self.r0.fans {
             if self.tick % 2 == 1 || self.r0.last_fans.is_empty() {
                 self.r0.last_fans = f.fans();
+                self.r0.last_board_temps = f.temps();
+                self.r0.last_board_volts = f.volts();
             }
-            let g = tr!("主板 · 风扇（{chip}）", chip = f.chip);
+            let chip = f.chip.clone();
+            let g = tr!("主板 · 风扇（{chip}）", chip);
             for x in self.r0.last_fans.clone() {
                 self.push(&mut r, &format!("fan_{}", x.id), &g, &x.label, "RPM", x.rpm as f64, "");
+            }
+            // the labels are tk! constants in superio.rs: the key stays the same in every language
+            let g = tr!("主板 · 温度（{chip}）", chip);
+            for (i, (label, t)) in self.r0.last_board_temps.clone().into_iter().enumerate() {
+                self.push(&mut r, &format!("board_t{i}"), &g, &crate::i18n::t(label), "°C", t, &tr!("主板传感器芯片测得的温度"));
+            }
+            let g = tr!("主板 · 电压（{chip}）", chip);
+            for (label, v) in self.r0.last_board_volts.clone() {
+                self.push(&mut r, &format!("board_v_{label}"), &g, &crate::i18n::t(label), "V", v, &tr!("主板传感器芯片测得的电压"));
             }
         }
         if let Some(f) = &self.asus {
@@ -1055,6 +1138,13 @@ fn run(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gpu_names_match_loosely() {
+        assert!(super::same_gpu("AMD Radeon(TM) 780M Graphics", "AMD Radeon 780M Graphics"));
+        assert!(super::same_gpu("AMD Radeon RX 9070 XT", "amd radeon  RX 9070 XT"));
+        assert!(!super::same_gpu("AMD Radeon RX 9070 XT", "AMD Radeon RX 9070"));
+    }
+
     #[test]
     #[ignore]
     fn live_sensors() {

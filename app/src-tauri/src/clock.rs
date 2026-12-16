@@ -212,10 +212,11 @@ mod tests {
     #[test]
     #[ignore]
     fn live_cross_check() {
-        // LP 2 and LP 16 (the first E-core on a 13900KS); a CPU with 16 threads or fewer uses its last LP
+        // LP 2 (a P-core) and the first E-core on hybrid Intel (LP 16 on a 13900KS), otherwise the
+        // last logical processor: a 16-thread Ryzen 7 8700G has no LP 16
         let lps = super::logical();
-        let last = lps.iter().map(|l| l.id).max().unwrap_or(0);
-        for target in [2u32.min(last), 16u32.min(last)] {
+        let other = lps.iter().find(|l| l.kind != lps[0].kind).or(lps.last()).map(|l| l.id).unwrap();
+        for target in [2u32.min(other), other] {
             let lp = lps.iter().find(|l| l.id == target).cloned().unwrap();
             let h = std::thread::spawn(move || {
                 super::pin(&lp);

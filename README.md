@@ -21,7 +21,7 @@
 | 注册表 | 只清理指向已不存在文件的条目，每一项删除前都导出 `.reg` 备份，可以一键还原 |
 | 开机启动 | 列出开机自动运行的程序、计划任务和第三方服务，可以关掉不需要的（随时能改回来）；会提示哪些是给这台电脑上没有的硬件用的，比如没有三星硬盘时的 Samsung Magician |
 | 硬件信息 | CPU（实测每个核心的真实频率）、缓存、内存条、主板、显卡；检查 BIOS 设置和常见问题，可选给出超频 / 降压建议（只给建议，不改任何设置） |
-| 实时监控 | 每个逻辑处理器的占用、内核态 / 用户态 / 中断 / DPC、休眠状态；进程列表（普通权限也能看全）；内存构成；显卡；硬盘和网络；最高 / 最低 / 平均值；可无限时长记录到 CSV；可选把读数通过共享内存提供给桌面小部件和脚本（[格式说明](docs/shared-memory.md)） |
+| 实时监控 | 每个逻辑处理器的占用、内核态 / 用户态 / 中断 / DPC、休眠状态；进程列表（普通权限也能看全）；内存构成；显卡（NVIDIA 和 AMD 显卡、AMD 核显可看温度、频率、功耗和风扇）；硬盘和网络；最高 / 最低 / 平均值；可无限时长记录到 CSV；可选把读数通过共享内存提供给桌面小部件和脚本（[格式说明](docs/shared-memory.md)） |
 | 跑分 | 硬盘顺序 / 随机读写（多种队列深度）、内存带宽和延迟、CPU 单核 / 多核 |
 | 稳定性测试 | CPU 满载并逐题校验计算结果（能抓出超频或降压后算错的核心）、Windows 内的内存检测、Windows 内存诊断入口 |
 
@@ -43,7 +43,7 @@ CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风�
 
 ## 下载和安装
 
-在 [Releases](../../releases) 页面下载 `RigWise_x.y.z_x64-setup.exe`，双击安装（安装到当前用户，不需要管理员权限）。系统要求：Windows 10 / 11 64 位。
+在 [Releases](../../releases) 页面下载 `RigWise_x.y.z_x64-setup.exe`，双击安装（装到 Program Files，安装时会请求一次管理员权限；以前装在用户目录里的旧版会被自动替换，数据和设置保留）。系统要求：Windows 10 / 11 64 位。
 
 用管理员账户时，安装版每次启动会先请求管理员权限（Windows 弹出 UAC 提示），因为安装驱动和系统更新、修复系统、读取传感器和硬盘详细数据需要管理员权限：点“是”可以用全部功能；点“否”程序也会打开，以普通权限运行，可以扫描，需要时再点“以管理员身份重新打开”。标准（非管理员）账户不会弹提示，直接以普通权限运行。不想每次启动都被问，可以在“设置 → 外观和窗口”里关掉“启动时请求管理员权限”。
 
@@ -83,7 +83,7 @@ cargo test --lib
 
 ## 技术栈
 
-Rust + [Tauri 2](https://tauri.app/)，前端是不依赖框架的 TypeScript。直接调用 Windows API：Windows Update Agent COM、WMI、PDH、NtQuerySystemInformation、DXGI、NVML、DeviceIoControl 等。
+Rust + [Tauri 2](https://tauri.app/)，前端是不依赖框架的 TypeScript。直接调用 Windows API：Windows Update Agent COM、WMI、PDH、NtQuerySystemInformation、DXGI、NVML、AMD ADLX、DeviceIoControl 等。
 
 ## 作者
 

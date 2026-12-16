@@ -501,12 +501,18 @@ pub fn start(app: AppHandle) {
 
 // ------------------------------------------------------------------ install
 
-/// The folder the installer put RigWise in (default value of HKCU\Software\RigWise contributors\RigWise).
+/// The folder the installer put RigWise in: default value of Software\RigWise contributors\RigWise,
+/// under HKLM since the per-machine installer (0.6.5), under HKCU for an older per-user install.
 fn installed_dir() -> Option<PathBuf> {
-    let k = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey(r"Software\RigWise contributors\RigWise").ok()?;
-    let v: String = k.get_value("").ok()?;
-    let v = v.trim().trim_matches('"');
-    if v.is_empty() { None } else { Some(PathBuf::from(v)) }
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
+    [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER].into_iter().find_map(|root| {
+        let k = winreg::RegKey::predef(root)
+            .open_subkey_with_flags(r"Software\RigWise contributors\RigWise", KEY_READ | KEY_WOW64_64KEY)
+            .ok()?;
+        let v: String = k.get_value("").ok()?;
+        let v = v.trim().trim_matches('"');
+        (!v.is_empty()).then(|| PathBuf::from(v))
+    })
 }
 
 /// Why this copy can't install an update, if it can't.

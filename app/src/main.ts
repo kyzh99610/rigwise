@@ -29,7 +29,7 @@ type DriverScan = {
   groups: DeviceGroup[]; vendor_links: VendorLink[]; board: string;
 };
 type InstallOutcome = { confirm: string | null; restore_point: string; results: ItemResult[] };
-type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string };
+type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
 type CleanResult = { id: string; name: string; freed: number; freed_text: string; deleted: number; skipped: number; message: string };
 type RegIssue = { id: string; category: string; category_name: string; key: string; value: string | null; detail: string; missing: string };
 type RegFixResult = { fixed: number; failed: number; backup: string; messages: string[] };
@@ -1168,11 +1168,17 @@ function summarySentence() {
   return t("发现 {list}。点下面的卡片逐个处理。", { list: todo.join(t("、")) });
 }
 
-/** The PC's model name, or the motherboard when the maker left the placeholder text in ("System Product Name"). */
+/** The PC's model name, or the motherboard when the maker left the placeholder text in ("System Product Name"),
+ *  or when the "model" is only the board's own code: a self-built PC with an MSI board reports the model
+ *  "MS-7E83", and the board "B850MPOWER (MS-7E83)" says what it actually is. Brand PCs keep their model
+ *  (a Dell's board is a part number like "0ABCDE" that doesn't contain it). */
 function modelName(s: SysInfo) {
   const placeholder = /system product name|to be filled|default string|not applicable|^\s*(o\.?e\.?m|none|x\.x)\s*$/i;
   const m = (s.model ?? "").trim();
-  return !m || placeholder.test(m) ? s.board || m : m;
+  if (!m || placeholder.test(m)) return s.board || m;
+  const code = m.split(/\s+/).pop() ?? "";
+  const b = (s.board ?? "").trim();
+  return code.length >= 4 && b.length > m.length && b.toUpperCase().includes(code.toUpperCase()) ? b : m;
 }
 
 function pageHome() {
@@ -1467,7 +1473,7 @@ function pageDisks() {
         ${metric(t("通电时间"), hours != null ? esc(t("{n} 小时", { n: num(hours) })) : "—", hours != null ? `<div class="meta">${esc(t("约 {n} 天", { n: Math.round(hours / 24) }))}</div>` : "")}
         ${metric(t("已写入"), d.written != null ? fmtSize(d.written) : "—")}
         ${metric(t("已读取"), d.read != null ? fmtSize(d.read) : "—")}
-        ${metric(t("通电次数"), d.power_cycles != null ? String(d.power_cycles) : "—", d.unsafe_shutdowns ? `<div class="meta">${esc(t("异常断电 {n} 次", { n: d.unsafe_shutdowns }))}</div>` : "")}
+        ${metric(t("通电次数"), d.power_cycles != null ? String(d.power_cycles) : "—", d.unsafe_shutdowns ? `<div class="meta" title="${esc(d.usb ? t("移动硬盘多是没“安全弹出”就拔掉") : t("内置硬盘多是死机后强制关机、突然断电或重启"))}">${esc(t("异常断电 {n} 次", { n: d.unsafe_shutdowns }))}</div>` : "")}
         ${metric(t("固件版本"), d.firmware ? `<span class="mono">${esc(d.firmware)}</span>` : "—")}
       </div>
       ${d.notes.length ? `<div class="meta">${d.notes.map(esc).join(" · ")}</div>` : ""}
@@ -1478,7 +1484,7 @@ function pageDisks() {
         .join("")}</table></div></details>` : ""}
     </div>`;
   }
-  h += `<p class="muted small">${esc(t("提示：异常断电次数多，常见于移动硬盘没“安全弹出”就拔。寿命剩余是硬盘自己估算的写入寿命，不代表一定会在 0% 时坏掉，但低于 10% 建议换盘。"))}</p>`;
+  h += `<p class="muted small">${esc(t("提示：“异常断电”是硬盘没收到关机通知就断了电。移动硬盘常见于没“安全弹出”就拔；内置硬盘则多来自死机后强制关机、突然断电或重启，次数一直在涨说明电脑经常死机或掉电。寿命剩余是硬盘自己估算的写入寿命，不代表一定会在 0% 时坏掉，但低于 10% 建议换盘。"))}</p>`;
   return h;
 }
 
@@ -1523,6 +1529,8 @@ function pageJunk() {
   if (!S.junk) return h + (S.junkLoading ? loadingBlock(t("正在统计可以清理的文件…")) : "");
   const sel = S.junk.filter((j) => S.junkSel.has(j.id) && j.available);
   const total = sel.reduce((a, b) => a + b.size, 0);
+  const unknown = S.junk.filter((j) => !j.size_known).length;
+  if (unknown) h += `<div class="note">${esc(t("有 {n} 项需要管理员权限才能统计大小（表里显示“—”），实际能清理的可能比这里多。以管理员身份重新打开后能看到全部。", { n: unknown }))}</div>`;
   h += `<div class="toolbar"><span class="muted">${esc(t("已选 {n} 项，约 {size}", { n: sel.length, size: fmtSize(total) }))}</span><span class="grow"></span>
     <button class="btn" data-act="scan-junk" ${S.junkLoading || busy ? "disabled" : ""}>${S.junkLoading ? `<i class="spin"></i> ${esc(t("统计中"))}` : esc(t("重新扫描"))}</button>
     <button class="btn primary" data-act="clean-junk" ${!sel.length || busy ? "disabled" : ""}>${esc(t("清理选中的 ({size})", { size: fmtSize(total) }))}</button></div>
@@ -1530,7 +1538,7 @@ function pageJunk() {
     ${S.junk
       .map((j) => `<tr><td class="chk"><input type="checkbox" data-sel="junk" data-id="${esc(j.id)}" ${S.junkSel.has(j.id) && j.available ? "checked" : ""} ${!j.available || busy ? "disabled" : ""}></td>
       <td><div class="name">${esc(j.name)}</div><div class="meta">${esc(j.desc)}</div>${j.note ? `<div class="meta" style="color:var(--warn)">${esc(j.note)}</div>` : ""}</td>
-      <td>${esc(j.size_text)}</td><td>${j.files || ""}</td><td>${statusHtml(S.junkStatus[j.id])}</td></tr>`)
+      <td${j.size_known ? "" : ` title="${esc(t("不是管理员时读不到这个文件夹，统计不到大小"))}"`}>${esc(j.size_text)}</td><td>${j.size_known ? j.files || "" : ""}</td><td>${statusHtml(S.junkStatus[j.id])}</td></tr>`)
       .join("")}</table></div>`;
   return h;
 }
@@ -2101,7 +2109,10 @@ type NvGpu = {
   power_min: number | null; power_max: number | null;
 };
 type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; nv: NvGpu | null };
-type Os = { name: string; version: string; build: string; installed: string; uptime: string; arch: string; computer: string };
+type Os = {
+  name: string; version: string; build: string; installed: string; uptime: string; arch: string; computer: string;
+  unexpected: number; unexpected_bsod: number; unexpected_last: string;
+};
 type SpdProfile = {
   name: string; speed: number; tck_ps: number; voltage: number | null; cl: number; rcd: number; rp: number; ras: number; rc: number;
   rfc1: number | null; rfc1_ns: number | null; rfc2: number | null; rfc4: number | null; rrd_s: number | null; rrd_l: number | null; faw: number | null;
@@ -2139,6 +2150,10 @@ type NvLive = {
   index: number; name: string; temp: number | null; fan: number | null; power: number | null; power_limit: number | null; clock_gpu: number | null;
   clock_mem: number | null; util_gpu: number | null; util_mem: number | null; mem_used: number | null; mem_total: number | null; pcie_now: string; limits: string[];
 };
+type AmdLive = {
+  index: number; name: string; integrated: boolean; util: number | null; temp: number | null; hotspot: number | null; clock_gpu: number | null;
+  clock_mem: number | null; power: number | null; board_power: number | null; fan_rpm: number | null; voltage: number | null; mem_used: number | null; mem_total: number | null;
+};
 type GpuEngines = { name: string; usage: number; engines: [string, number][]; dedicated_used: number };
 type SysCounts = { processes: number; threads: number; handles: number; context_switches: number; system_calls: number; queue: number; uptime: string };
 type Proc = {
@@ -2146,7 +2161,7 @@ type Proc = {
   io_read: number; io_write: number; threads: number; handles: number; session: number;
 };
 type Snapshot = {
-  seconds: number; readings: Reading[]; lps: LpRow[]; mem: MemBreak; disks: DiskIo[]; nets: NetIo[]; gpus: NvLive[]; engines: GpuEngines[];
+  seconds: number; readings: Reading[]; lps: LpRow[]; mem: MemBreak; disks: DiskIo[]; nets: NetIo[]; gpus: NvLive[]; amd: AmdLive[]; engines: GpuEngines[];
   sys: SysCounts; procs: Proc[] | null; logging: string; probing: boolean; ring0: string; ring0_state: string; fans_note: string;
 };
 type Drive = { letter: string; label: string; free: number; total: number };
@@ -2311,11 +2326,13 @@ function pageHardware() {
     <div class="chips">${[m.channels, m.slots ? t("插槽 {used}/{total}", { used, total: m.slots }) : "", m.max_capacity ? t("主板最大支持 {size}", { size: fmtSize(m.max_capacity) }) : "", t("已用 {n}%", { n: m.load })].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>
     ${used ? `<div class="tbl" style="margin-top:12px"><table><tr><th>${esc(t("插槽"))}</th><th>${esc(t("容量"))}</th><th>${esc(t("品牌 / 型号"))}</th><th>${esc(t("标称速度"))}</th><th>${esc(t("正在运行"))}</th><th>${esc(t("额定时序"))}</th><th>Rank</th></tr>
       ${m.modules.map((x) => {
-        const rated = Math.max(x.rated_speed, x.speed);
+        // the backend already settled the rating (part number first: some boards echo the running speed in SMBIOS)
+        const rated = x.rated_speed || x.speed;
         const slow = x.configured && rated > x.configured + 100;
+        const over = x.rated_speed && x.configured > x.rated_speed + 100; // only with a known rating
         return `<tr><td>${esc(x.slot)}</td><td>${fmtSize(x.size)}</td><td><div class="name">${esc(x.maker || "—")}</div><div class="meta mono">${esc(x.part)}</div></td>
         <td>${rated ? `${fx(rated)} MT/s` : "—"}${x.rated_speed ? `<div class="meta">${esc(t("型号推算"))}</div>` : ""}</td>
-        <td class="${slow ? "warn-text" : ""}">${x.configured ? `${fx(x.configured)} MT/s` : "—"}<div class="meta">${x.configured ? esc(t("实际时钟 {n} MHz", { n: fx(x.configured / 2) })) : ""}</div></td>
+        <td class="${slow ? "warn-text" : ""}">${x.configured ? `${fx(x.configured)} MT/s` : "—"}<div class="meta">${x.configured ? esc(over ? t("实际时钟 {n} MHz，高于标称（超频）", { n: fx(x.configured / 2) }) : t("实际时钟 {n} MHz", { n: fx(x.configured / 2) })) : ""}</div></td>
         <td>${x.rated_cl ? `CL${x.rated_cl}` : "—"}</td><td>${x.rank ? esc(`${x.rank === 1 ? t("单面") : x.rank === 2 ? t("双面") : x.rank} (${x.rank}R)`) : "—"}</td></tr>`;
       }).join("")}</table></div>` : ""}
     ${memRing0(hw.ring0)}
@@ -2352,6 +2369,7 @@ function pageHardware() {
     ${kv(t("版本号"), esc(`Build ${o.build} · ${o.arch}`))}
     ${kv(t("安装日期"), esc(o.installed))}
     ${kv(t("已运行"), esc(o.uptime))}
+    ${o.unexpected ? kv(t("意外重启"), `<span class="warn-text">${esc(t("最近 30 天 {n} 次", { n: o.unexpected }))}</span><span class="muted small">${esc(o.unexpected_bsod ? t("（其中蓝屏 {b} 次，最近一次 {last}）", { b: o.unexpected_bsod, last: o.unexpected_last }) : t("（都没有蓝屏，最近一次 {last}）", { last: o.unexpected_last }))}</span>`) : ""}
   </div></div>`;
   return h;
 }
@@ -2508,15 +2526,22 @@ function monDash(s: Snapshot) {
   const ct = rd("cpu_temp") ?? rd("cpu_tctl");
   tiles.push(ct ? tile(ct.key, t("CPU 温度"), `${fx(ct.value, 0)} °C`, 100, ct.value >= 90) : tile(undefined, t("CPU 温度"), `<span class="muted small">${esc(t("需要底层驱动"))}</span>`, 100));
   const cp = rd("cpu_pwr");
+  // without the ring-0 driver an AMD APU still reports its whole-chip power through the graphics driver
+  const apu = cp ? undefined : s.amd.find((a) => a.integrated && a.power != null);
+  const ap = apu && rd(`amd${apu.index}_pwr`);
   if (cp) tiles.push(tile("cpu_pwr", t("CPU 功耗"), `${fx(cp.value, 0)} W`, 50));
+  else if (ap) tiles.push(tile(ap.key, t("处理器功耗"), `${fx(ap.value, 0)} W`, 100));
   const mu = rd("mem_used");
   if (mu) {
     const total = s.mem.total / 1073741824;
     tiles.push(tile("mem_used", t("内存"), `${fx(mu.value, 1)} <span class="muted small">/ ${fx(total, 0)} GB</span>`, total, total > 0 && mu.value / total > 0.9));
   }
-  for (const g of s.gpus.slice(0, 2)) {
-    const gu = rd(`gpu${g.index}_util`), gt = rd(`gpu${g.index}_temp`);
-    const short = s.gpus.length > 1 ? t("显卡 {n}", { n: g.index + 1 }) : t("显卡");
+  // NVIDIA and AMD discrete cards; an AMD APU's graphics only when there is no other card
+  const amdShown = s.amd.some((a) => !a.integrated) || s.gpus.length ? s.amd.filter((a) => !a.integrated) : s.amd;
+  const cards = [...s.gpus.map((g) => ({ key: `gpu${g.index}`, name: g.name })), ...amdShown.map((a) => ({ key: `amd${a.index}`, name: a.name }))].slice(0, 2);
+  for (const c of cards) {
+    const gu = rd(`${c.key}_util`), gt = rd(`${c.key}_temp`);
+    const short = cards.length > 1 ? gpuShort(c.name) : t("显卡");
     if (gu) tiles.push(tile(gu.key, t("{gpu}占用", { gpu: short }), `${fx(gu.value, 0)}%`, 100));
     if (gt) tiles.push(tile(gt.key, t("{gpu}温度", { gpu: short }), `${fx(gt.value, 0)} °C`, 100, gt.value >= 85));
   }
@@ -2648,6 +2673,17 @@ function monMem(s: Snapshot) {
   <p class="muted small">${esc(t("已提交 = 程序申请了的内存（包括放在页面文件里的部分），接近上限时程序会报内存不足。"))}</p>`;
 }
 
+/** "AMD Radeon RX 9070 XT" → "RX 9070 XT", "NVIDIA GeForce RTX 4090" → "RTX 4090" */
+function gpuShort(n: string) {
+  return n.replace(/\((TM|R)\)|™|®/gi, "").replace(/^\s*(NVIDIA|AMD|Intel)\s+/i, "").replace(/^(GeForce|Radeon|Arc)\s+/i, "").replace(/\s+Graphics$/i, "").trim() || n;
+}
+
+/** Windows and the vendor libraries sometimes spell the same card differently ("Radeon(TM)") */
+const sameGpu = (a: string, b: string) => {
+  const k = (x: string) => x.replace(/\((TM|R)\)|™|®/gi, "").replace(/\s+/g, " ").trim().toLowerCase();
+  return k(a) === k(b);
+};
+
 function monGpu(s: Snapshot) {
   let h = "";
   for (const g of s.gpus) {
@@ -2663,8 +2699,22 @@ function monGpu(s: Snapshot) {
       ${metric(t("频率受限原因"), esc(lim), `<div class="meta">${esc(g.pcie_now)}</div>`)}
     </div></div>`;
   }
+  for (const a of s.amd) {
+    const c = a.clock_gpu;
+    h += `<div class="panel" style="margin-bottom:12px"><div class="big">${esc(a.name)}</div><div class="metrics">
+      ${metric(t("占用"), a.util != null ? `${fx(a.util, 0)}%` : "—", a.util != null ? pctBar(a.util) : "")}
+      ${metric(t("核心温度"), a.temp != null ? `${fx(a.temp, 0)}°C` : "—", a.hotspot != null ? `<div class="meta">${esc(t("热点 {n}°C", { n: fx(a.hotspot, 0) }))}</div>` : "")}
+      ${metric(t("核心频率"), c != null ? `${fx(c)} MHz` : "—", c === 0 ? `<div class="meta">${esc(t("空闲时关闭"))}</div>` : "")}
+      ${metric(a.integrated ? t("内存频率") : t("显存频率"), mhz(a.clock_mem))}
+      ${metric(a.integrated ? t("专用显存") : t("显存占用"), a.mem_used != null && a.mem_total ? `${fmtSize(a.mem_used)} / ${fmtSize(a.mem_total)}` : "—", a.mem_used != null && a.mem_total ? pctBar((a.mem_used / a.mem_total) * 100) : "")}
+      ${a.board_power != null ? metric(t("整卡功耗"), `${fx(a.board_power, 0)} W`) : ""}
+      ${a.power != null ? metric(a.integrated ? t("处理器总功耗") : t("芯片功耗"), `${fx(a.power, 0)} W`, a.integrated ? `<div class="meta">${esc(t("CPU 和核显一起算"))}</div>` : "") : ""}
+      ${a.fan_rpm != null ? metric(t("风扇"), `${fx(a.fan_rpm)} rpm`, a.fan_rpm === 0 ? `<div class="meta">${esc(t("低温停转"))}</div>` : "") : ""}
+      ${a.voltage != null ? metric(t("核心电压"), `${fx(a.voltage / 1000, 3)} V`) : ""}
+    </div></div>`;
+  }
   for (const e of s.engines) {
-    if (s.gpus.some((g) => g.name === e.name)) {
+    if (s.gpus.some((g) => g.name === e.name) || s.amd.some((a) => sameGpu(a.name, e.name))) {
       h += `<div class="panel" style="margin-bottom:12px"><b>${esc(e.name)}</b> · ${esc(t("各部分占用"))}<div class="engines">${e.engines.map(([n, v]) => `<div><span>${esc(n)}</span>${pctBar(v)}<b>${fx(v, 0)}%</b></div>`).join("")}</div></div>`;
     } else {
       h += `<div class="panel" style="margin-bottom:12px"><div class="big">${esc(e.name)}</div><div class="metrics">
@@ -2672,7 +2722,12 @@ function monGpu(s: Snapshot) {
         <div class="engines">${e.engines.map(([n, v]) => `<div><span>${esc(n)}</span>${pctBar(v)}<b>${fx(v, 0)}%</b></div>`).join("")}</div></div>`;
     }
   }
-  h += `<p class="muted small">${esc(t("“频率受限原因”告诉你显卡此刻为什么没跑到最高频率：空闲 = 没负载；功耗墙 = 达到功耗上限；温度墙 = 太热。打游戏时经常是功耗墙属于正常。"))}</p>`;
+  // s.gpus are NVIDIA cards (NVML), s.amd AMD ones (ADLX); other cards only show up in s.engines
+  if (s.amd.length)
+    h += `<p class="muted small">${esc(t("AMD 显卡的数据来自显卡驱动。热点温度是芯片上最热的一点，比核心温度高 10–20 °C 属于正常；核心频率显示 0 是没负载时自动关闭，一有负载就会起来。"))}</p>`;
+  if (s.gpus.length) h += `<p class="muted small">${esc(t("“频率受限原因”告诉你显卡此刻为什么没跑到最高频率：空闲 = 没负载；功耗墙 = 达到功耗上限；温度墙 = 太热。打游戏时经常是功耗墙属于正常。"))}</p>`;
+  if (s.engines.some((e) => !s.gpus.some((g) => g.name === e.name) && !s.amd.some((a) => sameGpu(a.name, e.name))))
+    h += `<p class="muted small">${esc(t("AMD / Intel 显卡这里只能显示 Windows 提供的占用和显存；温度、频率和功耗要用显卡厂商自己的软件（AMD Software、Intel 显卡控制中心）查看。"))}</p>`;
   return h || `<div class="panel empty">${esc(t("没有读到显卡数据"))}</div>`;
 }
 
@@ -2711,11 +2766,11 @@ function pageMonitor() {
   const logging = !!H.snap?.logging;
   return `<h1>${esc(t("实时监控"))}</h1><p class="sub">${esc(t("任务管理器 + 资源监视器 + 传感器监控：每秒刷新，记录最高、最低和平均值；可以一直记录到 CSV 文件，时间不限。"))}</p>
   <div class="toolbar"><div class="tabs">${tabs.map(([k, l]) => `<button class="${H.monTab === k ? "on" : ""}" data-act="mon-tab" data-id="${k}">${esc(l)}</button>`).join("")}</div><span class="grow"></span>
-    ${H.monTab === "procs" ? `<input id="pflt" class="input" placeholder="${esc(t("搜索进程名 / PID"))}" value="${esc(H.procFilter)}">` : ""}
     <button class="btn sm" data-act="mon-reset">${esc(t("重置最高/最低"))}</button>
     <button class="btn sm${logging ? " primary" : ""}" data-act="mon-log">${esc(logging ? t("停止记录") : t("记录到 CSV"))}</button>
     <button class="btn sm" data-act="mon-logs">${esc(t("记录文件夹"))}</button>
     <label class="check-line small"><input type="checkbox" data-act-change="mon-probe" ${H.snap?.probing !== false ? "checked" : ""}> ${esc(t("实测频率"))}</label></div>
+  ${/* its own row: next to the tabs it pushed the toolbar onto two lines at the default window size */ H.monTab === "procs" ? `<div class="toolbar"><input id="pflt" class="input" style="width:260px" placeholder="${esc(t("搜索进程名 / PID"))}" value="${esc(H.procFilter)}"></div>` : ""}
   <div id="mon-status" class="small" style="margin:-6px 0 10px">${monToolbar()}</div>
   <div id="mon-body">${monBody()}</div>`;
 }
@@ -2861,6 +2916,15 @@ function stressSensors() {
   </div>`;
 }
 
+/** What full-load temperature is normal, for the CPU this PC actually has. */
+// what a hot CPU under full load looks like on this make (whole sentences, for the translations)
+function hotCpuNote() {
+  const cpu = H.hw?.cpu.name ?? S.sys?.cpu ?? "";
+  if (/Intel/i.test(cpu)) return t("散热正常的电脑满载时温度高是正常的（13/14 代 i9 满载 90–100 °C 都常见，到温度墙会自动降频保护）；如果风扇不转或者有异味，立即停止。");
+  if (/AMD|Ryzen/i.test(cpu)) return t("散热正常的电脑满载时温度高是正常的（锐龙 7000 及更新的型号满载 90–95 °C 都常见，这是它设计时允许的温度，到温度墙会自动降频保护）；如果风扇不转或者有异味，立即停止。");
+  return t("散热正常的电脑满载时温度高是正常的（台式机 CPU 满载 80–100 °C 都常见，到温度墙会自动降频保护）；如果风扇不转或者有异味，立即停止。");
+}
+
 function pageBench() {
   const busy = !!S.busy;
   const running = (k: string) => H.benchKind === k;
@@ -2914,7 +2978,7 @@ function pageBench() {
   </div>
   <div id="stress-sensors" style="margin-top:14px">${stressSensors()}</div>
   <div id="stress-live" style="margin-top:14px">${stressLive()}</div>
-  <p class="muted small">${esc(t("散热正常的电脑满载时温度高是正常的（13/14 代 i9 满载 90–100 °C 都常见，到温度墙会自动降频保护）；如果风扇不转或者有异味，立即停止。"))}</p>`;
+  <p class="muted small">${esc(hotCpuNote())}</p>`;
   return h;
 }
 

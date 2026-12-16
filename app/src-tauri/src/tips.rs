@@ -19,6 +19,11 @@ pub struct Tip {
     pub how: Vec<String>,
 }
 
+/// Whole translated sentences side by side: no space between them in Chinese and Japanese.
+fn sentences(v: &[String]) -> String {
+    v.join(if matches!(crate::i18n::current(), "zh-CN" | "zh-TW" | "ja") { "" } else { " " })
+}
+
 fn tip(level: &str, area: &str, title: &str, detail: &str, how: &[&str]) -> Tip {
     Tip { level: level.into(), area: area.into(), title: title.into(), detail: detail.into(), how: how.iter().map(|s| s.to_string()).collect() }
 }
@@ -110,11 +115,13 @@ pub fn decode_part(part: &str) -> Option<(u32, Option<u32>)> {
     None
 }
 
-/// Rated speed of a module: from its part number, or SMBIOS when that is higher.
+/// Rated speed of a module: from its part number. SMBIOS "Speed" wins only when it is higher and is
+/// not just the running speed: some boards (MSI B850M POWER) write the overclocked running speed
+/// there, which made DDR5-5600 sticks running at 6000 look "rated 6000".
 pub fn rated(m: &Module) -> (u32, Option<u32>, bool) {
     match decode_part(&m.part) {
-        Some((s, cl)) if s >= m.speed => (s, cl, true),
-        Some((_, cl)) => (m.speed, cl, true),
+        Some((s, cl)) if m.speed > s && m.speed != m.configured => (m.speed, cl, true),
+        Some((s, cl)) => (s, cl, true),
         None => (m.speed, None, false),
     }
 }
@@ -213,10 +220,82 @@ fn bios_year(d: &str) -> Option<i32> {
     d.rsplit('/').next()?.trim().parse().ok()
 }
 
+/// (running, rated) when the memory runs more than 100 MT/s above a rating we trust: the part
+/// number or the SPD (SMBIOS "Speed" is often the JEDEC 4800 under a working XMP).
+fn mem_over_rating(h: &HwInfo) -> Option<(u32, u32)> {
+    let mods = &h.memory.modules;
+    let (rs, trusted) = match h.ring0.spd.iter().flat_map(|s| s.profiles.iter()).max_by_key(|p| p.speed) {
+        Some(p) => (p.speed, true),
+        None => {
+            let (s, _, t) = rated(mods.first()?);
+            (s, t)
+        }
+    };
+    let cfg = mods.iter().map(|x| x.configured).filter(|x| *x > 0).min()?;
+    (trusted && rs > 0 && cfg > rs + 100).then_some((cfg, rs))
+}
+
+/// (running CL, rated CL) when the live timings run a tighter CAS latency than a rating we trust.
+fn cl_tighter(h: &HwInfo) -> Option<(u32, u32)> {
+    let rated = match h.ring0.spd.iter().flat_map(|s| s.profiles.iter()).max_by_key(|p| p.speed) {
+        Some(p) => p.cl,
+        None => match rated(h.memory.modules.first()?) {
+            (_, Some(cl), true) => cl,
+            _ => return None,
+        },
+    };
+    let l = h.ring0.timings.as_ref().filter(|l| l.uniform)?;
+    let live = l.channels.first()?.t.cl;
+    (live > 0 && live < rated).then_some((live, rated))
+}
+
 pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
     let mut t = vec![];
     let c = &h.cpu;
     let m = &h.memory;
+    let mem_over = mem_over_rating(h);
+    let tighter = cl_tighter(h);
+
+    // ---- unclean restarts first: they make every other suggestion secondary
+    let crashes = h.os.unexpected;
+    if crashes > 0 {
+        let bs = h.os.unexpected_bsod;
+        let last = &h.os.unexpected_last;
+        let mut detail = vec![tr!("最近一次在 {last}。", last)];
+        detail.push(if bs == 0 {
+            // a driver fault almost always ends in a blue screen; a restart without one is the hardware giving up
+            tr!("每次都没有蓝屏记录，像突然断电一样，通常是硬件层面的原因。")
+        } else if bs == crashes {
+            tr!("每次重启前都出现了蓝屏。")
+        } else {
+            tr!("其中 {bs} 次重启前出现了蓝屏。", bs)
+        });
+        detail.push(if bs == 0 {
+            tr!("常见原因：超频或降压不稳定、电源功率不够或老化、过热保护。")
+        } else {
+            tr!("常见原因：超频或降压不稳定、电源功率不够或老化、过热保护、个别驱动出错。")
+        });
+        if let Some((cfg, rs)) = mem_over {
+            detail.push(match tighter {
+                Some((l, r)) => tr!("这台电脑的内存正跑在 {cfg} MT/s，超过了标称的 {rs} MT/s，时序 CL{l} 也比标称的 CL{r} 更紧。", cfg, rs, l, r),
+                None => tr!("这台电脑的内存正跑在 {cfg} MT/s，超过了标称的 {rs} MT/s。", cfg, rs),
+            });
+        }
+        t.push(tip(
+            "warn",
+            &tr!("稳定性"),
+            &tr!("最近 30 天 Windows 意外重启了 {crashes} 次", crashes),
+            &sentences(&detail),
+            &[
+                &match mem_over {
+                    Some((_, rs)) => tr!("先排除超频：BIOS 里把内存改回标称的 {rs} MT/s，CPU 的 PBO / 曲线优化（或降压）恢复默认，观察一两周", rs),
+                    None => tr!("先排除超频：BIOS 里取消 CPU 和内存的手动超频、降压，观察一两周"),
+                },
+                &tr!("用本软件的 CPU 稳定性测试和内存稳定性测试各跑 30 分钟以上"),
+                &tr!("还会重启的话，检查电源（功率够不够、用了几年）和散热，满载时看 CPU 温度"),
+            ],
+        ));
+    }
 
     // ---- CPU safety
     if vmin_affected(h) {
@@ -331,6 +410,25 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                     &if is_intel(h) { tr!("进 BIOS，找到 XMP（华硕叫 AI Overclock Tuner → XMP I） 选项，选 Profile 1") } else { tr!("进 BIOS，找到 EXPO / DOCP 选项，选 Profile 1") },
                     &tr!("保存重启后，用本软件的内存稳定性测试跑 30 分钟以上，确认没有错误"),
                 ],
+            ));
+        } else if cfg > 0 && rs > 0 && cfg > rs + 100 && (from_part || spd_best.is_some()) {
+            // only with a trusted rating: SMBIOS "Speed" is often the JEDEC 4800 under a working XMP
+            let rated_cl = rcl.map(|c| format!(" CL{c}")).unwrap_or_default();
+            let rated = if from_part {
+                tr!("内存条型号上标的速度是 {rs}{cl}。", rs, cl = rated_cl)
+            } else {
+                tr!("内存条的 SPD 里标的速度是 {rs}{cl}。", rs, cl = rated_cl)
+            };
+            let now = match tighter {
+                Some((l, _)) => tr!("现在被手动（或主板自动）超频到了 {cfg}，时序也收紧到了 CL{l}。", cfg, l),
+                None => tr!("现在被手动（或主板自动）超频到了 {cfg}。", cfg),
+            };
+            t.push(tip(
+                if crashes > 0 { "warn" } else { "info" },
+                &tr!("内存"),
+                &tr!("内存跑在 {cfg} MT/s，超过了标称的 {rs} MT/s", cfg, rs),
+                &sentences(&[rated, now, tr!("能稳定就没问题，但死机、蓝屏、无故重启时要先怀疑这一点。")]),
+                &[&tr!("用本软件的内存稳定性测试跑 30 分钟以上，确认没有错误"), &tr!("出现不稳定时，BIOS 里先把内存改回标称速度（选 EXPO / XMP 的 Profile 1）再观察")],
             ));
         } else if cfg > 0 && rs > 0 && cfg >= rs.saturating_sub(100) && rs > if kind == "DDR5" { 4800 } else { 2666 } {
             let detail = if tunable(h) { tr!("XMP / EXPO 已生效。") } else { String::new() };
@@ -574,21 +672,37 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                         &tr!("每次修改都用本软件的内存稳定性测试跑满 1 轮以上，0 错误才算稳"),
                     ],
                 )),
-                "DDR5" => t.push(tip(
-                    "oc",
-                    &tr!("内存"),
-                    &tr!("DDR5 {rs}{cl}：频率和时序都还有空间", rs, cl = rcl.map(|c| format!(" CL{c}")).unwrap_or_default()),
-                    &if is_intel(h) {
-                        if n >= 4 { tr!("Intel 平台 2 根 DDR5 多数能到 6400–7200（取决于主板是 2 槽还是 4 槽、CPU 内存控制器体质）。4 根的话一般 5600 左右就是极限。") } else { tr!("Intel 平台 2 根 DDR5 多数能到 6400–7200（取决于主板是 2 槽还是 4 槽、CPU 内存控制器体质）。") }
-                    } else {
-                        tr!("AMD 锐龙 7000/9000 的甜点是 6000–6400，同时保证 UCLK = MEMCLK（1:1）；FCLK 可以设 2000–2133。超过 6400 后通常要切到 2:1 模式，延迟反而变高。")
-                    },
-                    &[
-                        &tr!("先确认 XMP / EXPO 稳定，再每次 +200 MT/s 或把 tRFC 往下收"),
-                        &tr!("DDR5 的 VDD / VDDQ 日常不要超过 1.40 V，并注意内存温度（50 °C 以上容易出错）"),
-                        &tr!("每次修改都用本软件的内存稳定性测试跑满 1 轮以上"),
-                    ],
-                )),
+                "DDR5" => {
+                    // already above the rating: don't suggest another +200 as if it ran at stock
+                    let apu = c.name.to_uppercase().contains("RADEON");
+                    let sweet = !is_intel(h) && mem_over.is_some_and(|(cfg, _)| cfg >= 6000);
+                    let first = match mem_over {
+                        Some((cfg, _)) if sweet => tr!("先用内存稳定性测试确认现在的 {cfg} MT/s 稳定；已经在甜点范围，想再提升优先收紧 tRFC 等时序", cfg),
+                        Some((cfg, _)) => tr!("先用内存稳定性测试确认现在的 {cfg} MT/s 稳定，再每次 +200 MT/s 或把 tRFC 往下收", cfg),
+                        None => tr!("先确认 XMP / EXPO 稳定，再每次 +200 MT/s 或把 tRFC 往下收"),
+                    };
+                    t.push(tip(
+                        "oc",
+                        &tr!("内存"),
+                        &match mem_over {
+                            Some((cfg, _)) if sweet => tr!("DDR5 已经超频到 {cfg} MT/s（标称 {rs}）：再往上主要靠收时序", cfg, rs),
+                            Some((cfg, _)) => tr!("DDR5 已经超频到 {cfg} MT/s（标称 {rs}）", cfg, rs),
+                            None => tr!("DDR5 {rs}{cl}：频率和时序都还有空间", rs, cl = rcl.map(|c| format!(" CL{c}")).unwrap_or_default()),
+                        },
+                        &if is_intel(h) {
+                            if n >= 4 { tr!("Intel 平台 2 根 DDR5 多数能到 6400–7200（取决于主板是 2 槽还是 4 槽、CPU 内存控制器体质）。4 根的话一般 5600 左右就是极限。") } else { tr!("Intel 平台 2 根 DDR5 多数能到 6400–7200（取决于主板是 2 槽还是 4 槽、CPU 内存控制器体质）。") }
+                        } else if apu {
+                            tr!("带核显的锐龙（如 8000G 系列）甜点同样是 6000–6400，同时保证 UCLK = MEMCLK（1:1）。超过 6400 后通常要切到 2:1 模式，延迟反而变高。核显性能和内存带宽关系很大。")
+                        } else {
+                            tr!("AMD 锐龙 7000/9000 的甜点是 6000–6400，同时保证 UCLK = MEMCLK（1:1）；FCLK 可以设 2000–2133。超过 6400 后通常要切到 2:1 模式，延迟反而变高。")
+                        },
+                        &[
+                            &first,
+                            &tr!("DDR5 的 VDD / VDDQ 日常不要超过 1.40 V，并注意内存温度（50 °C 以上容易出错）"),
+                            &tr!("每次修改都用本软件的内存稳定性测试跑满 1 轮以上"),
+                        ],
+                    ));
+                }
                 _ => {}
             }
             // tRFC: the secondary timing with the biggest payoff
@@ -607,6 +721,16 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 }
             }
         }
+    }
+    if overclock && crashes > 0 {
+        t.retain(|x| x.level != "oc");
+        t.push(tip(
+            "oc",
+            &tr!("超频"),
+            &tr!("先查清意外重启，再考虑超频"),
+            &tr!("最近 30 天有 {crashes} 次意外重启。系统不稳定时继续超频或降压，只会让问题更难查。", crashes),
+            &[&tr!("按上面“意外重启”那条排查"), &tr!("30 天内不再意外重启后，这里的超频建议会重新出现")],
+        ));
     }
     t
 }
@@ -643,6 +767,65 @@ mod tests {
 
     fn titles(h: &crate::hw::HwInfo) -> Vec<(String, String)> {
         super::tips(h, false).into_iter().filter(|t| t.area == "CPU").map(|t| (t.level, t.title)).collect()
+    }
+
+    #[test]
+    fn memory_running_above_rating() {
+        // MSI B850M POWER: SMBIOS "Speed" echoes the running 6000 for DDR5-5600 sticks
+        let m = crate::hw::Module { kind: "DDR5".into(), part: "KF556C36-32".into(), speed: 6000, configured: 6000, ..Default::default() };
+        assert_eq!(super::rated(&m), (5600, Some(36), true));
+        let mut h = crate::hw::HwInfo::default();
+        h.cpu.vendor = "AuthenticAMD".into();
+        h.memory.modules = vec![m.clone(), m];
+        let t: Vec<_> = super::tips(&h, false).into_iter().filter(|t| t.area == "内存").collect();
+        assert!(t.iter().any(|x| x.level == "info" && x.title.contains("超过了标称的 5600")), "{t:?}");
+        assert!(!t.iter().any(|x| x.level == "good"), "{t:?}");
+        // a higher SMBIOS speed that is not the running speed still counts as the rating
+        let m = crate::hw::Module { part: "KF556C36-32".into(), speed: 6400, configured: 4800, ..Default::default() };
+        assert_eq!(super::rated(&m).0, 6400);
+        // unknown part number: SMBIOS says JEDEC 4800 while XMP runs 6000, that is no overclock
+        let m = crate::hw::Module { kind: "DDR5".into(), part: "M425R2GA3BB0-CQKOL".into(), speed: 4800, configured: 6000, ..Default::default() };
+        h.memory.modules = vec![m.clone(), m];
+        let t = super::tips(&h, false);
+        assert!(!t.iter().any(|x| x.title.contains("超过了标称")), "{t:?}");
+    }
+
+    #[test]
+    fn restarts_and_overclocked_memory() {
+        // the 8700G test PC: DDR5-5600 sticks at 6000, six unclean restarts without a blue screen
+        let m = crate::hw::Module { kind: "DDR5".into(), part: "KF556C36-32".into(), speed: 6000, configured: 6000, ..Default::default() };
+        let mut h = crate::hw::HwInfo::default();
+        h.cpu.vendor = "AuthenticAMD".into();
+        h.cpu.name = "AMD Ryzen 7 8700G w/ Radeon 780M Graphics".into();
+        h.memory.modules = vec![m.clone(), m];
+
+        // stable machine: the DDR5 overclock tip knows it already runs above the rating
+        let t = super::tips(&h, true);
+        let d = t.iter().find(|x| x.level == "oc" && x.area == "内存").expect("DDR5 tip");
+        assert!(d.title.contains("已经超频到 6000") && d.title.contains("收时序"), "{d:?}");
+        assert!(!d.how.iter().any(|s| s.starts_with("先确认 XMP")), "{d:?}");
+        assert!(d.detail.contains("核显"), "{d:?}");
+        assert!(!t.iter().any(|x| x.area == "稳定性"), "{t:?}");
+
+        // unclean restarts: a warning first, the memory tip escalates, overclock tips step aside
+        h.os.unexpected = 6;
+        h.os.unexpected_last = "12 月 12 日 23:24".into();
+        let t = super::tips(&h, true);
+        let s = &t[0];
+        assert!(s.level == "warn" && s.title.contains("意外重启了 6 次"), "{s:?}");
+        assert!(s.detail.contains("没有蓝屏") && s.detail.contains("6000") && s.detail.contains("5600"), "{s:?}");
+        assert!(s.how[0].contains("5600"), "{s:?}");
+        assert!(t.iter().any(|x| x.level == "warn" && x.title.contains("超过了标称")), "{t:?}");
+        let oc: Vec<_> = t.iter().filter(|x| x.level == "oc").collect();
+        assert_eq!(oc.len(), 1, "{oc:?}");
+        assert!(oc[0].title.contains("先查清意外重启"), "{oc:?}");
+
+        // with PawnIO the memory controller shows CL32 against the rated CL36: both tips say so
+        let ch = crate::memtiming::Channel { t: crate::memtiming::Timings { cl: 32, ..Default::default() }, ..Default::default() };
+        h.ring0.timings = Some(crate::memtiming::Live { channels: vec![ch.clone(), ch], uniform: true, ..Default::default() });
+        let t = super::tips(&h, false);
+        assert!(t[0].detail.contains("时序 CL32 也比标称的 CL36 更紧"), "{:?}", t[0]);
+        assert!(t.iter().any(|x| x.title.contains("超过了标称") && x.detail.contains("收紧到了 CL32")), "{t:?}");
     }
 
     #[test]

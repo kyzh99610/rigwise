@@ -7,10 +7,12 @@
 //! mode (scan only, with the "以管理员身份重新打开" banner). Standard users are never asked at start.
 //! The setting `ask_admin_on_start` turns the question off.
 //!
-//! The installer is per-user and runs with normal rights, so it cannot close an elevated RigWise
-//! (Restart Manager reports "permission denied" and Tauri's template gives up). Every running
-//! RigWise therefore waits on a named event that `nsis/hooks.nsh` signals before it installs or
-//! uninstalls: an idle RigWise quits, a busy one stays and the installer offers 重试.
+//! The per-user installer up to 0.6.4 ran with normal rights and could not close an elevated
+//! RigWise (Restart Manager reports "permission denied" and Tauri's template gives up); the
+//! per-machine installer is elevated, but Tauri's check would simply end RigWise, also in the
+//! middle of an install. Every running RigWise therefore waits on a named event that
+//! `nsis/hooks.nsh` signals before it installs or uninstalls: an idle RigWise quits, a busy one
+//! stays and the installer offers 重试.
 
 use std::ffi::OsString;
 use std::sync::{Arc, Mutex};

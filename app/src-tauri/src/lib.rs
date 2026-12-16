@@ -24,6 +24,7 @@ mod wuerr;
 mod wufix;
 mod hw;
 mod nvml;
+mod adlx;
 mod pdh;
 mod clock;
 mod procs;
@@ -901,10 +902,11 @@ async fn export_report() -> Result<String, String> {
         let h = cached.unwrap_or_else(hw::info);
         let disks = disk::scan(&Reporter::silent("disks")).disks;
         let mut text = hw::report(&h, &disks);
-        let t = tips::tips(&h, false);
+        // "good" tips are not suggestions: leave them out, and the heading too when nothing is left
+        let t: Vec<_> = tips::tips(&h, false).into_iter().filter(|x| x.level != "good").collect();
         if !t.is_empty() {
             text.push_str(&format!("\n{}\n", tr!("建议")));
-            for x in t.iter().filter(|x| x.level != "good") {
+            for x in &t {
                 text.push_str(&format!("  · [{}] {}\n", x.area, x.title));
             }
         }
@@ -1092,10 +1094,32 @@ fn drop_own_console() {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// `RigWise.exe --install-pawnio`: run by the installer (already elevated, no window) when the user
+/// ticked PawnIO on its optional-components page, or passed /INSTALLPAWNIO to a silent install.
+/// Same path as the 设置 page: official GitHub release, SHA-256 and signer check, then the official
+/// setup with -install -silent. Exit code: 0 installed and running, 3010 installed but needs a
+/// restart, 1 failed (the reason is in the log).
+fn install_pawnio_for_setup() -> i32 {
+    util::log(&tr!("安装程序请求安装 PawnIO 驱动（安装向导里勾选了，或者命令行用了 /INSTALLPAWNIO）"));
+    match ring0::install(&progress::Reporter::silent("pawnio")) {
+        Ok(msg) => {
+            util::log(&tr!("安装 PawnIO：{msg}", msg));
+            if ring0::status().state == "ready" { 0 } else { 3010 }
+        }
+        Err(e) => {
+            util::log(&tr!("安装 PawnIO 失败：{e}", e));
+            1
+        }
+    }
+}
+
 pub fn run() {
+    // The installer's PawnIO page runs `RigWise.exe --install-pawnio`: a one-shot helper without a
+    // window, so it takes no part in the single-instance check below.
+    let setup_helper = std::env::args().skip(1).any(|a| a == "--install-pawnio");
     // Only one copy: a second launch brings the running window to the front and quits here,
     // before any startup work (data migration, leftover sweep, scans, PawnIO).
-    if !instance::claim() {
+    if !setup_helper && !instance::claim() {
         return;
     }
     #[cfg(debug_assertions)]
@@ -1103,6 +1127,9 @@ pub fn run() {
     // renamed in 0.6: bring settings, logs and registry backups over from the old data folder
     util::migrate_old_data();
     i18n::init();
+    if setup_helper {
+        std::process::exit(install_pawnio_for_setup());
+    }
     // Administrator account: ask UAC for an elevated copy before anything else opens; "否" carries
     // on here with normal rights (the exe itself is asInvoker, see elevation.rs). The elevated copy
     // takes the single-instance lock itself, so let go of it during the hand-over.
@@ -1231,7 +1258,7 @@ pub fn run() {
         .setup(|app| {
             tray::create(app.handle())?;
             instance::listen(app.handle());
-            // the per-user installer asks a running RigWise to quit before it replaces it
+            // the installer asks a running RigWise to quit before it replaces it
             elevation::listen_for_installer(app.handle().clone(), app.state::<AppState>().busy.clone());
             updater::start(app.handle().clone());
             if settings::load().shared_memory {

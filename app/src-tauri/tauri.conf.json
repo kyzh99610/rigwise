@@ -50,7 +50,7 @@
         "silent": true
       },
       "nsis": {
-        "installMode": "currentUser",
+        "installMode": "perMachine",
         "installerHooks": "nsis/hooks.nsh",
         "languages": [
           "English",

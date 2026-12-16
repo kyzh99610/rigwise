@@ -654,8 +654,26 @@ fn run_installer(inst: &InstallerInfo, log_dir: &Path) -> InstallRun {
     }
 }
 
+/// "Installer failed with exit code: 5" (winget runs with --output-locale en-US) → 5
+fn installer_exit_code(out: &str) -> Option<i64> {
+    clean_lines(out).iter().rev().find_map(|l| {
+        let i = l.find("exit code")?;
+        l[i + "exit code".len()..].trim_start_matches([':', ' ']).split_whitespace().next()?.parse().ok()
+    })
+}
+
 fn winget_error_text(code: u32, out: &str) -> String {
+    if code == 0x8A150006 {
+        // Seen 2026-12-12: Git's installer refused because Git Bash processes were running, and
+        // all the user got was the raw code. The reason itself is only in the installer's own log.
+        return match installer_exit_code(out) {
+            Some(c) => tr!("安装程序自己报错退出了（安装程序退出码 {c}）。最常见的原因是这个软件或它带的组件正在运行、文件被占用：关掉它（包括相关的命令行窗口）后再试一次", c),
+            None => tr!("安装程序自己报错退出了。最常见的原因是这个软件或它带的组件正在运行、文件被占用：关掉它（包括相关的命令行窗口）后再试一次"),
+        };
+    }
     let t = match code {
+        0x8A150008 => tk!("下载失败，请检查网络后再试"),
+        0x8A150010 => tk!("没有适合这台电脑的安装包"),
         0x8A150101 | 0x8A150103 | 0x8A150111 => tk!("软件正在运行，请先关掉它再试"),
         0x8A150102 => tk!("另一个安装正在进行，请稍后再试"),
         0x8A150104 => tk!("缺少依赖组件"),
@@ -1107,8 +1125,16 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
         }
         res.checks.push(tr!("ℹ Visual Studio 安装程序：已要求它装完再返回，并且不自己重启电脑"));
     }
-    // winget can only ask for silent mode; a few installers (Office setup.exe) still open their own window
-    let installing = if direct.is_some() { tr!("正在安装（静默，不会弹窗）…") } else { tr!("正在由 winget 安装（有的安装程序会自己开一个窗口，别关它）…") };
+    let installing = if direct.is_some() {
+        tr!("正在安装（静默，不会弹窗）…")
+    } else if !util::is_admin() && arp.map_or(true, |a| a.scope == "machine") {
+        // winget starts a full-machine installer that asks for permission itself. With our window
+        // in the background, Windows only flashes that prompt in the taskbar.
+        tr!("正在由 winget 安装：Windows 可能会弹出权限确认，请点“是”（没看到的话，看看任务栏里有没有闪烁的图标）…")
+    } else {
+        // winget can only ask for silent mode; a few installers (Office setup.exe) still open their own window
+        tr!("正在由 winget 安装（有的安装程序会自己开一个窗口，别关它）…")
+    };
     rep.send(item, "install", &installing);
     let started = Instant::now();
     let watch = InstallWatch::start();
@@ -1486,6 +1512,15 @@ mod tests {
         let t = parse_tables(list);
         assert_eq!(t[0].1[0]["Source"], "winget");
         assert!(!t[0].1[0].contains_key("Available"));
+    }
+
+    #[test]
+    fn installer_failed_text() {
+        let out = "Found Git [Git.Git] Version 2.56.1.2\r\nStarting package install...\r\n  ██████ 100%\rInstaller failed with exit code: 5\r\n";
+        let t = winget_error_text(0x8A150006, out);
+        assert!(t.contains("退出码 5") && t.contains("正在运行"), "{t}");
+        assert!(!winget_error_text(0x8A150006, "").contains("退出码"));
+        assert_eq!(winget_error_text(0x8A150105, ""), "磁盘空间不足");
     }
 
     #[test]
