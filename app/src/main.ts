@@ -155,6 +155,8 @@ const fmtElapsed = (ms: number) => {
 };
 const svg = (d: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 
+const SHIELD = svg('<path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/>');
+
 const ICON: Record<string, string> = {
   home: svg('<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/>'),
   apps: svg('<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 14v7M14 17.5h7"/>'),
@@ -1213,33 +1215,97 @@ const regGroups = (items: RegIssue[]) => {
 const regCount = () => (S.reg ? regGroups(S.reg).length : 0);
 
 // ------------------------------------------------------------------ rendering
+/** The sidebar has five entries; pages that belong together share one entry and switch with tabs. */
+type Group = "home" | "updates" | "hw" | "care" | "settings";
+const GROUP_PAGES: Record<Group, Page[]> = {
+  home: ["home"],
+  updates: ["apps", "drivers", "winupdate"],
+  hw: ["hardware", "disks", "monitor", "bench"],
+  care: ["junk", "space", "startup", "registry", "repair"],
+  settings: ["settings"],
+};
+const GROUP_ORDER: Group[] = ["home", "updates", "hw", "care", "settings"];
+const groupOf = (p: Page): Group => GROUP_ORDER.find((g) => GROUP_PAGES[g].includes(p)) ?? "home";
+const GROUP_ICON: Record<Group, string> = { home: "home", updates: "winupdate", hw: "hardware", care: "repair", settings: "settings" };
+const groupLabel = (g: Group) => ({ home: t("总览"), updates: t("更新"), hw: t("硬件"), care: t("维护"), settings: t("设置") })[g];
+/** the tab last opened in each group, so the sidebar entry brings you back to it */
+const lastTab: Partial<Record<Group, Page>> = {};
+
+const pageLabel = (p: Page) =>
+  ({
+    home: t("总览"), apps: t("软件更新"), drivers: t("驱动更新"), winupdate: t("Windows 更新"), disks: t("硬盘健康"), hardware: t("硬件信息"), monitor: t("实时监控"),
+    bench: t("跑分与稳定性"), repair: t("系统修复"), junk: t("垃圾清理"), space: t("磁盘空间"), registry: t("注册表"), startup: t("开机启动"), settings: t("设置"),
+  })[p];
+const hwWarn = () => (H.tips ?? []).filter((x) => x.level === "warn").length;
+
+/** badge text and style of one page ("" = none); "bad" is red, "soft" grey, "" the normal red count */
+function pageBadge(p: Page): [string, string] {
+  switch (p) {
+    case "apps": return [S.apps && appCount() ? String(appCount()) : "", ""];
+    case "drivers": return [S.drv && drvCount() ? String(drvCount()) : "", ""];
+    case "winupdate": return [S.drv && wuCount() + failCount() ? String(wuCount() + failCount()) : "", failCount() ? "bad" : ""];
+    case "disks": return [diskBad() || diskWarn() ? "!" : "", diskBad() ? "bad" : "soft"];
+    case "hardware": return [hwWarn() ? String(hwWarn()) : "", "soft"];
+    case "monitor": return [H.snap?.logging ? "●" : "", "soft"];
+    case "bench": return [S.job?.task === "stress" || S.job?.task === "bench" ? "…" : "", "soft"];
+    case "junk": return [S.junk && junkTotal() > 0 ? fmtSize(junkTotal()) : "", "soft"];
+    case "space": return [S.sp.loading ? "…" : "", "soft"];
+    case "registry": return [S.reg && regCount() ? String(regCount()) : "", "soft"];
+    case "startup": return [stUnused() ? String(stUnused()) : "", "soft"];
+    default: return ["", ""];
+  }
+}
+
+function groupBadge(g: Group): [string, string] {
+  if (g === "updates") {
+    const n = appCount() + drvCount() + wuCount() + failCount();
+    return [S.apps || S.drv ? (n ? String(n) : "") : "", failCount() ? "bad" : ""];
+  }
+  if (g === "hw") {
+    if (diskBad()) return ["!", "bad"];
+    if (hwWarn() || diskWarn()) return ["!", "soft"];
+    const busy = pageBadge("bench")[0] || pageBadge("monitor")[0];
+    return [busy, "soft"];
+  }
+  if (g === "care") return pageBadge("junk")[0] ? pageBadge("junk") : pageBadge("space");
+  return ["", ""];
+}
+
+/** Where a sidebar entry leads: the tab last used there, else the first tab with something to do. */
+function groupTarget(g: Group): Page {
+  const pages = GROUP_PAGES[g];
+  if (lastTab[g]) return lastTab[g]!;
+  return pages.find((p) => pageBadge(p)[0] && pageBadge(p)[1] !== "soft") ?? pages[0];
+}
+
 function renderNav() {
-  const items: [Page, string, string, string][] = [
-    ["home", t("总览"), "", ""],
-    ["apps", t("软件更新"), S.apps && appCount() ? String(appCount()) : "", ""],
-    ["drivers", t("驱动更新"), S.drv && drvCount() ? String(drvCount()) : "", ""],
-    ["winupdate", t("Windows 更新"), S.drv && wuCount() + failCount() ? String(wuCount() + failCount()) : "", failCount() ? "bad" : ""],
-    ["disks", t("硬盘健康"), diskBad() ? "!" : diskWarn() ? "!" : "", diskBad() ? "bad" : "soft"],
-    ["hardware", t("硬件信息"), H.tips && H.tips.some((x) => x.level === "warn") ? "!" : "", "soft"],
-    ["monitor", t("实时监控"), H.snap?.logging ? "●" : "", "soft"],
-    ["bench", t("跑分与稳定性"), S.job?.task === "stress" || S.job?.task === "bench" ? "…" : "", "soft"],
-    ["repair", t("系统修复"), "", ""],
-    ["junk", t("垃圾清理"), S.junk && junkTotal() > 0 ? fmtSize(junkTotal()) : "", "soft"],
-    ["space", t("磁盘空间"), S.sp.loading ? "…" : "", "soft"],
-    ["registry", t("注册表"), S.reg && regCount() ? String(regCount()) : "", ""],
-    ["startup", t("开机启动"), stUnused() ? String(stUnused()) : "", "soft"],
-    ["settings", t("设置"), "", ""],
-  ];
-  const section: Partial<Record<Page, string>> = { apps: t("更新"), hardware: t("硬件"), repair: t("维护"), settings: "" };
-  const order: Page[] = ["home", "apps", "drivers", "winupdate", "hardware", "monitor", "bench", "disks", "repair", "junk", "space", "registry", "startup", "settings"];
-  $("#nav").innerHTML = order
-    .map((p) => items.find((x) => x[0] === p)!)
-    .map(([p, label, badge, cls]) => `${p in section ? `<div class="nav-sec">${esc(section[p] ?? "")}</div>` : ""}<button class="nav-item ${S.page === p ? "active" : ""}" data-act="nav" data-page="${p}" title="${esc(label)}">
-      ${ICON[p]}<span class="lbl">${esc(label)}</span>${badge ? `<span class="badge ${cls}">${esc(badge)}</span>` : ""}</button>`)
-    .join("");
+  const cur = groupOf(S.page);
+  $("#nav").innerHTML = GROUP_ORDER.map((g) => {
+    const [badge, cls] = groupBadge(g);
+    const label = groupLabel(g);
+    return `${g === "settings" ? '<div class="nav-sec"></div>' : ""}<button class="nav-item ${cur === g ? "active" : ""}" data-act="nav-group" data-group="${g}" title="${esc(label)}">
+      ${ICON[GROUP_ICON[g]]}<span class="lbl">${esc(label)}</span>${badge ? `<span class="badge ${cls}">${esc(badge)}</span>` : ""}</button>`;
+  }).join("");
   $("#side-foot").innerHTML = S.sys
-    ? `${esc(S.sys.computer)}<br>${esc(S.sys.is_admin ? t("管理员模式") : t("普通权限模式"))}${S.busy ? `<br><span style="color:#8fb0ff">${esc(t("正在{what}…", { what: S.busy }))}</span>` : ""}`
+    ? `${esc(S.sys.computer)}<br>${esc(S.sys.is_admin ? t("管理员模式") : t("普通权限模式"))}${S.busy ? `<br><span style="color:#8fb0ff">${esc(t("正在{what}…", { what: S.busy }))}</span>` : ""}
+      ${S.sys.is_admin ? "" : `<button class="side-admin" data-act="admin" title="${esc(t("现在是普通权限：可以扫描，但安装驱动和系统更新、修复系统、读取硬盘详细健康数据需要管理员权限。"))}">${SHIELD}<span>${esc(t("以管理员身份重新打开"))}</span></button>`}`
     : "";
+}
+
+/** Heading of a page: a group's title and its tabs, or the page title; a one-line description, and
+ *  the longer explanation folded away. */
+function head(title: string, sub: string, more = "") {
+  const g = groupOf(S.page);
+  const pages = GROUP_PAGES[g];
+  const top = pages.length > 1
+    ? `<div class="ghead"><h1>${esc(groupLabel(g))}</h1><div class="gtabs" role="tablist">${pages
+        .map((p) => {
+          const [b, cls] = pageBadge(p);
+          return `<button role="tab" class="${p === S.page ? "on" : ""}" data-act="nav" data-page="${p}" title="${esc(pageLabel(p))}">${ICON[p]}<span>${esc(pageLabel(p))}</span>${b ? `<span class="badge ${cls}">${esc(b)}</span>` : ""}</button>`;
+        })
+        .join("")}</div></div>`
+    : `<h1>${esc(title)}</h1>`;
+  return `${top}<p class="sub">${esc(sub)}</p>${more ? `<details class="about"><summary>${esc(t("详细说明"))}</summary><div>${esc(more)}</div></details>` : ""}`;
 }
 
 function renderBanners() {
@@ -1251,9 +1317,6 @@ function renderBanners() {
   if (u && u.phase === "ready" && !u.cannot_install)
     h += `<div class="banner info"><b>${esc(t("机灵 {version} 已准备好", { version: u.version }))}</b><span class="grow">${esc(t("新版本已下载并通过安全检查。"))}</span>
       ${u.notes ? `<button class="btn sm" data-act="update-notes">${esc(t("更新了什么"))}</button>` : ""}<button class="btn sm primary" data-act="update-install">${esc(t("重启并更新"))}</button></div>`;
-  if (S.sys && !S.sys.is_admin)
-    h += `<div class="banner info"><span class="grow">${esc(t("现在是普通权限：可以扫描，但安装驱动和系统更新、修复系统、读取硬盘详细健康数据需要管理员权限。"))}</span>
-      <button class="btn sm" data-act="admin">${esc(t("以管理员身份重新打开"))}</button></div>`;
   if (S.sys && !S.sys.winget)
     h += `<div class="banner warn"><span class="grow">${esc(t("这台电脑没有 winget，没法检查软件更新。请在 Microsoft Store 安装“应用安装程序 (App Installer)”。"))}</span>
       <button class="btn sm" data-act="url" data-url="ms-windows-store://pdp/?productid=9NBLGGH4NNS1">${esc(t("打开 Store"))}</button></div>`;
@@ -1283,6 +1346,7 @@ function summarySentence() {
   if (diskBad()) todo.push(t("{n} 块硬盘有风险", { n: diskBad() }));
   else if (diskWarn()) todo.push(t("{n} 块硬盘需要注意", { n: diskWarn() }));
   if (junkTotal() > 500 * 1048576) todo.push(t("{size} 垃圾可以清", { size: fmtSize(junkTotal()) }));
+  if (hwWarn()) todo.push(t("{n} 条硬件建议", { n: hwWarn() }));
   if (!todo.length) return t("一切正常：软件、驱动、系统更新都是最新的，硬盘也健康。");
   return t("发现 {list}。点下面的卡片逐个处理。", { list: todo.join(t("、")) });
 }
@@ -1317,39 +1381,43 @@ function pageHome() {
     : wuCount() ? t("个更新可以安装")
     : S.drv.pending_restart?.length ? t("个可装，{n} 个已装好等重启", { n: S.drv.pending_restart.length })
     : t("系统已是最新");
+  // what the hardware check found that needs doing: unexpected restarts, hardware errors, overheating …
+  const warns = (H.tips ?? []).filter((x) => x.level === "warn");
+  const attention = warns.length
+    ? `<div class="attn-list">${warns
+        .map((x) => `<div class="hw-alert"><span class="dot warn"></span><div class="grow"><b>${esc(x.title)}</b><div class="meta">${esc(x.area)}</div></div>
+          <button class="btn sm" data-act="nav" data-page="hardware">${esc(t("查看建议"))}</button></div>`)
+        .join("")}</div>`
+    : "";
   return `
   <div class="hero"><div class="grow"><h1>${esc(s?.computer ?? t("正在读取电脑信息…"))}</h1>
-    <div class="muted">${esc(s ? modelName(s) : "")}</div><div class="chips">${chips}</div>
+    <div class="muted">${esc(s ? modelName(s) : "")}${s ? ` · <button class="link" data-act="nav" data-page="hardware">${esc(t("完整配置"))} ›</button>` : ""}</div><div class="chips">${chips}</div>
     <div class="summary">${esc(summarySentence())}</div></div>
     <button class="btn primary big" data-act="scan-all" ${scanning || S.busy ? "disabled" : ""}>${scanning ? `<i class="spin"></i> ${esc(t("正在扫描…"))}` : esc(t("重新扫描全部"))}</button>
   </div>
-  <div class="cards six">
+  ${attention}
+  <div class="cards">
     ${card("apps", t("软件更新"), S.apps ? String(appCount()) : "—", S.apps ? (appCount() ? t("个软件有官方新版") : t("所有软件都是最新")) : notScanned, S.appsLoading, appCount() === 0)}
     ${card("drivers", t("驱动更新"), S.drv ? String(drvCount()) : "—", S.drv ? (drvCount() ? t("个驱动可以更新") : t("驱动都是最新")) : notScanned, S.drvLoading, drvCount() === 0)}
     ${card("winupdate", t("Windows 更新"), S.drv ? String(wuCount()) : "—", wuLabel, S.drvLoading, wuCount() === 0 && failCount() === 0 && !S.drv?.pending_restart?.length)}
+    ${card("hardware", t("硬件检查"), H.tips ? String(warns.length) : "—", H.tips ? (warns.length ? t("条建议处理") : t("没有发现问题")) : notScanned, H.hwLoading, warns.length === 0)}
     ${card("disks", t("硬盘健康"), diskNum, S.disks ? (diskBad() || diskWarn() ? t("点进去看详情") : t("没有发现问题")) : notScanned, S.disksLoading, !diskBad() && !diskWarn())}
     ${card("junk", t("垃圾清理"), S.junk ? fmtSize(junkTotal()) : "—", S.junk ? t("可以安全清理") : notScanned, S.junkLoading, junkTotal() < 100 * 1048576)}
+    ${card("startup", t("开机启动"), S.st ? String(stUnused()) : "—", S.st ? (stUnused() ? t("项可能用不上") : t("没有用不上的")) : notScanned, S.stLoading, stUnused() === 0)}
     ${card("registry", t("注册表"), S.reg ? String(regCount()) : "—", S.reg ? (regCount() ? t("个失效条目") : t("没有发现问题")) : notScanned, S.regLoading, regCount() === 0)}
   </div>
   ${problems.length ? `<h2>${esc(t("有问题的设备"))}</h2><div class="note warn">${esc(problems.some((p) => p.driver_may_help) ? t("设备管理器里有 {n} 个设备工作不正常，去“驱动更新”页看看能不能装上驱动。", { n: problems.length }) : t("设备管理器里有 {n} 个设备工作不正常，原因和处理办法见下表。", { n: problems.length }))}</div>
      <div class="tbl"><table><tr><th>${esc(t("设备"))}</th><th>${esc(t("问题"))}</th><th>${esc(t("硬件 ID"))}</th></tr>${problems
        .map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(t("{meaning}（代码 {code}）", { meaning: p.meaning, code: p.code }))}</td><td class="mono">${esc(p.hardware_id)}</td></tr>`)
        .join("")}</table></div>` : ""}
-  <h2>${esc(t("这台电脑"))}</h2>
-  ${s ? `<div class="tbl"><table>
-    <tr><th style="width:120px">${esc(t("型号"))}</th><td>${esc(modelName(s))}</td></tr>
-    <tr><th>${esc(t("系统"))}</th><td>${esc(t("{os}（Build {build}，{arch}）", { os: s.os, build: s.os_build, arch: s.arch }))}</td></tr>
-    <tr><th>CPU</th><td>${esc(s.cpu)}</td></tr><tr><th>${esc(t("内存"))}</th><td>${esc(s.memory)}</td></tr>
-    <tr><th>${esc(t("主板"))}</th><td>${esc(s.board)}</td></tr><tr><th>BIOS</th><td>${esc(s.bios)}</td></tr>
-    ${s.gpus.map((g) => `<tr><th>${esc(t("显卡"))}</th><td>${esc(t("{name} · 驱动 {version}（{date}）", { name: g.name, version: g.friendly_version || g.driver_version, date: g.driver_date }))}</td></tr>`).join("")}
-    <tr><th>winget</th><td>${esc(s.winget ?? t("未安装"))}</td></tr></table></div>` : loadingBlock(t("正在读取硬件信息…"))}
+  ${s ? "" : loadingBlock(t("正在读取硬件信息…"))}
   <p class="muted small" style="margin-top:16px">${esc(t("扫描只读取信息，不会改动任何东西。安装、清理、修复都要你点确认才会执行，每一步都记在日志里。"))}</p>`;
 }
 
 function pageApps() {
   const a = S.apps;
   const busy = !!S.busy;
-  let h = `<h1>${esc(t("软件更新"))}</h1><p class="sub">${esc(t("新版本来自 winget（微软维护的官方软件源）。安装包必须和官方清单的 SHA-256 完全一致才会安装，并会检查数字签名、用 Defender 扫描，装完确认版本后自动删除安装包。"))}</p>`;
+  let h = `${head(t("软件更新"), t("检查电脑上的软件有没有官方新版，安全检查都通过了才安装。"), t("新版本来自 winget（微软维护的官方软件源）。安装包必须和官方清单的 SHA-256 完全一致才会安装，并会检查数字签名、用 Defender 扫描，装完确认版本后自动删除安装包。"))}`;
   if (S.appsErr) h += `<div class="note bad">${esc(S.appsErr)}</div>`;
   if (a?.winget_error) h += `<div class="note warn">${esc(a.winget_error)}</div>`;
   if (S.appResults.length)
@@ -1483,7 +1551,7 @@ function catalogHtml(busy: boolean): string {
 function pageDrivers() {
   const d = S.drv;
   const busy = !!S.busy;
-  let h = `<h1>${esc(t("驱动更新"))}</h1><p class="sub">${esc(t("网卡、无线网卡、蓝牙、声卡、芯片组、Intel ME、USB、核显、外设……驱动只从官方渠道获取：Windows 更新和微软官方驱动目录（按这台电脑的硬件 ID 匹配、微软 WHQL 签名），以及 NVIDIA 官网（核对 NVIDIA 数字签名）。安装前会创建系统还原点。"))}</p>`;
+  let h = `${head(t("驱动更新"), t("驱动只从官方渠道获取，安装前会创建系统还原点。"), t("网卡、无线网卡、蓝牙、声卡、芯片组、Intel ME、USB、核显、外设……驱动只从官方渠道获取：Windows 更新和微软官方驱动目录（按这台电脑的硬件 ID 匹配、微软 WHQL 签名），以及 NVIDIA 官网（核对 NVIDIA 数字签名）。安装前会创建系统还原点。"))}`;
   if (S.drvErr) h += `<div class="note bad">${esc(S.drvErr)}</div>`;
   if (S.drvNote) h += `<div class="note ok">✔ ${esc(S.drvNote)}</div>`;
   if (S.drvResults.length)
@@ -1556,7 +1624,7 @@ function errBlock(e: ErrInfo, kb: string, title: string, compact = false, noStep
 function pageWinUpdate() {
   const busy = !!S.busy;
   const d = S.drv;
-  let h = `<h1>${esc(t("Windows 更新"))}</h1><p class="sub">${esc(t("直接通过 Windows 更新安装系统更新，能看到真实进度。装失败的更新会解释错误代码，并提供一键强力修复：修复组件、重置更新组件，实在不行就从微软官方更新目录下载完整安装包直接装。"))}</p>`;
+  let h = `${head(t("Windows 更新"), t("安装 Windows 系统更新；装不上的会解释原因，并一步步帮你修好。"), t("直接通过 Windows 更新安装系统更新，能看到真实进度。装失败的更新会解释错误代码，并提供一键强力修复：修复组件、重置更新组件，实在不行就从微软官方更新目录下载完整安装包直接装。"))}`;
   if (S.wuErr) h += `<div class="note bad">${esc(S.wuErr)}</div>`;
   if (S.wuNote) h += `<div class="note ok">✔ ${esc(S.wuNote)}</div>`;
   // live fix progress / last fix result
@@ -1656,7 +1724,7 @@ function metric(label: string, value: string, extra = "") {
 function pageDisks() {
   const busy = !!S.busy;
   const ds = S.disks;
-  let h = `<h1>${esc(t("硬盘健康"))}</h1><p class="sub">${esc(t("内置 NVMe/SATA 硬盘、移动固态、硬盘盒、U盘都会检查。详细数据（寿命、写入量、温度、错误记录）用开源的 smartmontools 读取；移动硬盘盒会自动尝试 ASMedia / JMicron / Realtek 等桥接模式。"))}</p>`;
+  let h = `${head(t("硬盘健康"), t("每块硬盘的寿命、温度、通电时间和错误记录。"), t("内置 NVMe/SATA 硬盘、移动固态、硬盘盒、U盘都会检查。详细数据（寿命、写入量、温度、错误记录）用开源的 smartmontools 读取；移动硬盘盒会自动尝试 ASMedia / JMicron / Realtek 等桥接模式。"))}`;
   if (S.disksErr) h += `<div class="note bad">${esc(S.disksErr)}</div>`;
   if (!ds) return h + (S.disksLoading ? loadingBlock(t("正在读取硬盘信息…")) : "");
   h += `<div class="toolbar"><span class="muted">${ds.smartctl ? `smartmontools ${esc(ds.smartctl)}` : esc(t("未安装 smartmontools"))} · ${esc(ds.admin ? t("管理员模式") : t("普通权限"))}</span><span class="grow"></span>
@@ -1698,7 +1766,7 @@ function pageDisks() {
 
 function pageRepair() {
   const busy = !!S.busy;
-  let h = `<h1>${esc(t("系统修复"))}</h1><p class="sub">${esc(t("Windows 自带的两个修复工具，带实时进度。系统出现奇怪的问题、更新装不上、系统文件被改坏时用。需要管理员权限。"))}</p>`;
+  let h = `${head(t("系统修复"), t("Windows 自带的两个修复工具，带实时进度。系统出现奇怪的问题、更新装不上、系统文件被改坏时用。需要管理员权限。"))}`;
   if (S.repResults.length) {
     h += `<h2>${esc(t("修复结果"))}</h2>`;
     for (const r of S.repResults) {
@@ -1725,7 +1793,7 @@ function pageRepair() {
 
 function pageJunk() {
   const busy = !!S.busy;
-  let h = `<h1>${esc(t("垃圾清理"))}</h1><p class="sub">${esc(t("只清理确定没用的文件：临时文件、更新缓存、驱动安装残留等。正在被使用的文件会自动跳过。"))}</p>`;
+  let h = `${head(t("垃圾清理"), t("只清理确定没用的文件：临时文件、更新缓存、驱动安装残留等。正在被使用的文件会自动跳过。"))}`;
   if (S.junkErr) h += `<div class="note bad">${esc(S.junkErr)}</div>`;
   if (S.junkResults.length) {
     const freed = S.junkResults.reduce((a, b) => a + b.freed, 0);
@@ -1753,7 +1821,7 @@ function pageJunk() {
 
 function pageRegistry() {
   const busy = !!S.busy;
-  let h = `<h1>${esc(t("注册表清理"))}</h1><p class="sub">${esc(t("只找那些指向“已经不存在的文件或文件夹”的失效条目（例如已卸载软件留下的记录）。每一项删除前都会先导出成 .reg 备份，随时可以一键还原。"))}</p>`;
+  let h = `${head(t("注册表清理"), t("只找那些指向“已经不存在的文件或文件夹”的失效条目（例如已卸载软件留下的记录）。每一项删除前都会先导出成 .reg 备份，随时可以一键还原。"))}`;
   if (S.regErr) h += `<div class="note bad">${esc(S.regErr)}</div>`;
   if (S.regResult) {
     const { fixed, failed, messages, backup } = S.regResult;
@@ -1817,7 +1885,7 @@ function spRow(i: SpItem, of: number, showPath: boolean) {
 
 function pageSpace() {
   const sp = S.sp;
-  let h = `<h1>${esc(t("磁盘空间"))}</h1><p class="sub">${esc(t("看看硬盘空间都被什么占了，哪些能清理、该怎么清理。这里只读取，不会删除任何东西。"))}</p>`;
+  let h = `${head(t("磁盘空间"), t("看看硬盘空间都被什么占了，哪些能清理、该怎么清理。这里只读取，不会删除任何东西。"))}`;
   if (sp.err) h += `<div class="note bad">${esc(sp.err)}</div>`;
   if (!sp.drives) return h + loadingBlock(t("正在读取硬盘列表…"));
   h += `<div class="sp-drives">${sp.drives
@@ -1879,7 +1947,7 @@ function pageSpace() {
 
 function pageStartup() {
   const busy = !!S.busy;
-  let h = `<h1>${esc(t("开机启动"))}</h1><p class="sub">${esc(t("开机时自动运行的程序和后台服务。关掉用不上的，开机更快、后台更清爽。什么都不会被删除，随时可以改回来；更改在下次开机后生效。"))}</p>`;
+  let h = `${head(t("开机启动"), t("开机时自动运行的程序和后台服务。关掉用不上的，开机更快、后台更清爽。什么都不会被删除，随时可以改回来；更改在下次开机后生效。"))}`;
   if (S.stErr) h += `<div class="note bad">${esc(S.stErr)}</div>`;
   if (S.stResult) {
     const { ok, failed, messages } = S.stResult;
@@ -1910,7 +1978,7 @@ function pageStartup() {
     const st = S.stStatus[i.id];
     return `<tr class="${changed ? "changed" : ""}"><td style="width:58px"><label class="switch" title="${esc(want ? t("开机自动运行") : t("已关闭"))}"><input type="checkbox" data-startup="${esc(i.id)}" ${want ? "checked" : ""} ${busy ? "disabled" : ""}><span></span></label></td>
       <td><div class="name">${esc(i.name)}${KIND[i.kind] ? ` <span class="tag">${esc(KIND[i.kind])}</span>` : ""}${i.needs_admin && !S.sys?.is_admin ? ` <span class="tag">${esc(t("需要管理员"))}</span>` : ""}</div>
-        <div class="meta">${esc(i.publisher || t("未知发布者"))}</div><div class="meta mono" style="word-break:break-all">${esc(i.command || i.location)}</div>${hint}</td>
+        <div class="meta ellipsis" title="${esc(i.command || i.location)}">${esc(i.publisher || t("未知发布者"))} · <span class="mono">${esc(i.command || i.location)}</span></div>${hint}</td>
       <td style="width:150px">${st ? statusHtml(st) : `<div class="meta">${state}</div>${changed ? `<span class="tag ${want ? "" : "warn"}" style="margin-left:0">${esc(want ? t("将打开") : t("将关闭"))}</span>` : ""}`}</td></tr>`;
   };
   const groups: [string, string, StartupItem[]][] = [
@@ -1959,7 +2027,7 @@ function pageSettings() {
   const s = S.settings;
   if (!s) return loadingBlock(t("正在读取设置…"));
   const hoursInput = `<input class="num-input" type="number" min="0" max="720" data-setting-num="temp_min_age_hours" value="${s.temp_min_age_hours}">`;
-  return `<h1>${esc(t("设置"))}</h1><p class="sub">${esc(t("设置保存在这台电脑上（每台电脑各自一份）。"))}</p>
+  return `${head(t("设置"), t("设置保存在这台电脑上（每台电脑各自一份）。"))}
   <div class="panel">
     ${toggle("restore_point", t("安装驱动、系统更新，修复注册表之前创建系统还原点"), t("万一出问题，可以用 Windows 的“系统还原”退回到操作之前。"))}
     ${toggle("defender_scan", t("安装前用 Microsoft Defender 扫描安装包"), t("多花几秒钟，额外确认安装包没有病毒。"))}
@@ -2232,6 +2300,7 @@ document.addEventListener("click", async (ev) => {
   const id = el.dataset.id ?? "";
   switch (el.dataset.act) {
     case "nav": goPage(el.dataset.page as Page); break;
+    case "nav-group": goPage(groupTarget(el.dataset.group as Group)); break;
     case "scan-all": scanAll(); break;
     case "scan-apps": void scanApps(); break;
     case "scan-drivers": void scanDrivers(); break;
@@ -2616,7 +2685,7 @@ function cacheText(c: Cache) {
 }
 
 function pageHardware() {
-  let h = `<h1>${esc(t("硬件信息"))}</h1><p class="sub">${esc(t("CPU、内存、主板、显卡的详细参数，全部由本软件自己读取（CPUID、主板固件表、显卡驱动接口）。CPU 频率是实测的，不是 Windows 的估算值。"))}</p>`;
+  let h = `${head(t("硬件信息"), t("这台电脑的详细配置，以及按硬件状况给出的建议。"), t("CPU、内存、主板、显卡的详细参数，全部由本软件自己读取（CPUID、主板固件表、显卡驱动接口）。CPU 频率是实测的，不是 Windows 的估算值。"))}`;
   if (H.hwErr) h += `<div class="note bad">${esc(H.hwErr)}</div>`;
   const hw = H.hw;
   if (!hw) return h + (H.hwLoading ? loadingBlock(t("正在读取硬件信息、实测每个核心的频率…")) : `<button class="btn primary" data-act="hw-load">${esc(t("读取硬件信息"))}</button>`);
@@ -2917,8 +2986,8 @@ function monDash(s: Snapshot) {
   const tile = (key: string | undefined, label: string, value: string, top: number, hot = false) =>
     `<div class="dtile${hot ? " hot" : ""}"><div class="dl">${esc(label)}</div><div class="dv">${value}</div>${key ? spark(HIST.get(key) ?? [], top) : '<svg class="spark" viewBox="0 0 120 30"></svg>'}</div>`;
   const tiles: string[] = [];
-  const cpu = rd("cpu_total");
-  if (cpu) tiles.push(tile("cpu_total", t("CPU 占用"), `${fx(cpu.value, 0)}%`, 100));
+  const cpu = rd("cpu_util") ?? rd("cpu_total");
+  if (cpu) tiles.push(tile(cpu.key, t("CPU 占用"), `${fx(cpu.value, 0)}%`, 100));
   const ct = rd("cpu_temp") ?? rd("cpu_tctl");
   tiles.push(ct ? tile(ct.key, t("CPU 温度"), `${fx(ct.value, 0)} °C`, 100, ct.value >= 90) : tile(undefined, t("CPU 温度"), `<span class="muted small">${esc(t("需要底层驱动"))}</span>`, 100));
   const cp = rd("cpu_pwr");
@@ -3171,7 +3240,7 @@ function monToolbar() {
 function pageMonitor() {
   const tabs: [MonTab, string][] = [["overview", t("全部传感器")], ["cpu", t("处理器")], ["procs", t("进程")], ["mem", t("内存")], ["gpu", H.snap?.engines.some((e) => e.npu) ? t("显卡和 NPU") : t("显卡")], ["io", t("硬盘和网络")]];
   const logging = !!H.snap?.logging;
-  return `<h1>${esc(t("实时监控"))}</h1><p class="sub">${esc(t("任务管理器 + 资源监视器 + 传感器监控：每秒刷新，记录最高、最低和平均值；可以一直记录到 CSV 文件，时间不限。"))}</p>
+  return `${head(t("实时监控"), t("任务管理器 + 资源监视器 + 传感器监控：每秒刷新，记录最高、最低和平均值；可以一直记录到 CSV 文件，时间不限。"))}
   <div class="toolbar"><div class="tabs">${tabs.map(([k, l]) => `<button class="${H.monTab === k ? "on" : ""}" data-act="mon-tab" data-id="${k}">${esc(l)}</button>`).join("")}</div><span class="grow"></span>
     <button class="btn sm" data-act="mon-reset">${esc(t("重置最高/最低"))}</button>
     <button class="btn sm${logging ? " primary" : ""}" data-act="mon-log">${esc(logging ? t("停止记录") : t("记录到 CSV"))}</button>
@@ -3338,7 +3407,7 @@ function pageBench() {
   const startBtn = (k: string) => (running(k) ? `<i class="spin"></i> ${esc(t("测试中"))}` : esc(t("开始")));
   const sizeText = (mb: number) => (mb >= 1024 ? `${mb / 1024} GB` : `${mb} MB`);
   const minutes = (v: number) => (!v ? t("不限时") : v % 60 ? t("{n} 分钟", { n: v }) : t("{n} 小时", { n: v / 60 }));
-  let h = `<h1>${esc(t("跑分与稳定性"))}</h1><p class="sub">${esc(t("自己实现的测试引擎：硬盘读写速度、内存带宽和延迟、CPU 单核/多核性能；稳定性测试能找出超频后算错的 CPU 核心和有问题的内存。"))}</p>`;
+  let h = `${head(t("跑分与稳定性"), t("自己实现的测试引擎：硬盘读写速度、内存带宽和延迟、CPU 单核/多核性能；稳定性测试能找出超频后算错的 CPU 核心和有问题的内存。"))}`;
   if (H.benchKind) h += `<div class="toolbar"><span class="grow"></span><button class="btn" data-act="bench-cancel">${esc(t("停止跑分"))}</button></div>`;
 
   const c = H.cpuRes, m = H.memRes, d = H.diskRes;
@@ -3477,6 +3546,7 @@ function onPcChange(act: string, el: HTMLInputElement | HTMLSelectElement) {
 function goPage(p: Page) {
   const from = S.page;
   S.page = p;
+  lastTab[groupOf(p)] = p;
   $("#main").scrollTop = 0;
   if (S.page === "settings") { void loadLog(); void loadR0(); void loadShm(); }
   if (from === "monitor" && S.page !== "monitor") monitorLeave();
@@ -3547,4 +3617,5 @@ function goPage(p: Page) {
   }
   render();
   scanAll();
+  void loadHw();
 })();
