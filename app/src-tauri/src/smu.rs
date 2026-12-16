@@ -169,7 +169,9 @@ const RAPHAEL_1CCD: Layout = Layout {
 /// SVI3 blocks (109/114) stays at 52 / 48 and HWiNFO shows no VRM temperature to compare, so it is
 /// not used. Also seen, not used: GFX temperature 19 (the 780M, already shown through ADLX), L3
 /// temperature 691, L3 clock 694 (GHz). 0x4C0006–0x4C0008 have other sizes, so their later offsets
-/// may differ: not decoded.
+/// may differ: not decoded. In one later run (2026-12-16) the slow PPT value 5 fell to 0.6 W once and
+/// climbed back over ~4 s (8 → 17 → 23 W) while the fast value 3 and TDC stayed normal: the firmware
+/// restarting its slow filter, cause unknown; HWiNFO's "CPU PPT" is the same cell.
 const PHOENIX: Layout = Layout {
     version: 0x004C_0009,
     size: 0xB00,
