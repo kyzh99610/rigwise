@@ -20,6 +20,8 @@ pub struct JunkItem {
     pub needs_admin: bool,
     pub available: bool,
     pub note: String,
+    /// false when the folders could not be listed (no admin rights): `size` is then not the real size
+    pub size_known: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -220,6 +222,17 @@ fn measure(t: &Target, min_age: Duration) -> (u64, u64) {
     total
 }
 
+/// Can every existing folder of this target be listed? Without admin rights Windows\Temp, the
+/// delivery-optimization cache and the minidump folder refuse, and their size would read as 0,
+/// which looks like "nothing to clean" (seen 2026-12-12: 9.73 GB as a normal user, 20.28 GB elevated).
+fn readable(t: &Target) -> bool {
+    // not `exists()`: that is false when access is denied (the NetworkService profile), so only a
+    // real "not found" counts as nothing there
+    let found_or_gone = |r: std::io::Result<()>| r.map_or_else(|e| e.kind() == std::io::ErrorKind::NotFound, |_| true);
+    let dump_ok = t.id != "crash_dumps" || found_or_gone(std::fs::metadata(format!("{}\\MEMORY.DMP", util::windir())).map(|_| ()));
+    dump_ok && t.paths.iter().all(|p| found_or_gone(std::fs::read_dir(p).map(|_| ())))
+}
+
 fn recycle_bin_size() -> (u64, u64) {
     use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
@@ -274,21 +287,24 @@ pub fn scan(s: &Settings) -> Vec<JunkItem> {
     for t in targets() {
         let (size, files) = measure(&t, min_age);
         let available = t.blocked.is_none() && (!t.needs_admin || admin);
+        let known = admin || !t.needs_admin || readable(&t);
         out.push(JunkItem {
             id: t.id.into(),
             name: crate::i18n::t(t.name),
             desc: crate::i18n::t(t.desc),
             size,
-            size_text: fmt_size(size),
+            size_text: if known { fmt_size(size) } else { "—".into() },
             files,
             default_on: t.default_on,
             needs_admin: t.needs_admin,
             available,
             note: match &t.blocked {
                 Some(why) => why.clone(),
+                None if !known => tr!("需要管理员权限（现在统计不到大小）"),
                 None if !available => tr!("需要管理员权限"),
                 None => String::new(),
             },
+            size_known: known,
         });
     }
     let (rb, rn) = recycle_bin_size();
@@ -303,24 +319,32 @@ pub fn scan(s: &Settings) -> Vec<JunkItem> {
         needs_admin: false,
         available: true,
         note: String::new(),
+        size_known: true,
     });
-    let (od_size, od_n, od_note) = match old_drivers() {
-        Ok(v) => (v.iter().map(|d| d.size).sum::<u64>(), v.len() as u64, String::new()),
-        Err(e) => (0, 0, e),
+    let (od_size, od_n, od_note, od_known) = match old_drivers() {
+        Ok(v) => (v.iter().map(|d| d.size).sum::<u64>(), v.len() as u64, String::new(), true),
+        Err(e) => (0, 0, e, false),
     };
     out.push(JunkItem {
         id: "old_drivers".into(),
         name: tr!("旧版本驱动包"),
         desc: tr!("驱动仓库里已经被新版本替代、而且没在使用的旧驱动（尤其是旧显卡驱动，每个可能上 GB）。删了以后就不能“回退驱动”了"),
         size: od_size,
-        size_text: fmt_size(od_size),
+        size_text: if od_known { fmt_size(od_size) } else { "—".into() },
         files: od_n,
         default_on: false,
         needs_admin: true,
         available: admin,
         note: od_note,
+        size_known: od_known,
     });
-    log(&tr!("垃圾扫描：共 {size}", size = fmt_size(out.iter().map(|x| x.size).sum())));
+    let unknown = out.iter().filter(|x| !x.size_known).count();
+    let size = fmt_size(out.iter().map(|x| x.size).sum());
+    log(&if unknown > 0 {
+        tr!("垃圾扫描：共 {size}（另有 {n} 项需要管理员权限才能统计）", size, n = unknown)
+    } else {
+        tr!("垃圾扫描：共 {size}", size)
+    });
     out
 }
 
@@ -371,6 +395,11 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
                 let _ = util::powershell("Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue", &[], Duration::from_secs(300));
                 let after = measure(t, Duration::ZERO).0;
                 r.freed = before.saturating_sub(after);
+                if after > 0 {
+                    // Windows keeps downloads that are still in progress or paused (Windows Update,
+                    // Microsoft Store) and files pinned for sharing.
+                    r.message = tr!("剩下的 {size} 是 Windows 还在用的文件（例如 Windows 更新或微软商店暂停中、还没下完的下载），Windows 不让删，删了也会重新下载", size = util::fmt_size(after));
+                }
             } else {
                 if t.id == "wu_cache" {
                     stop_services(&["wuauserv", "bits", "dosvc"]);

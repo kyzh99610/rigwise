@@ -14,6 +14,7 @@ type FnStr = unsafe extern "C" fn(Dev, *mut c_char, u32) -> i32;
 type FnClock = unsafe extern "C" fn(Dev, u32, *mut u32) -> i32;
 type FnU64 = unsafe extern "C" fn(Dev, *mut u64) -> i32;
 type FnTriple = unsafe extern "C" fn(Dev, *mut Triple) -> i32;
+type FnMemV2 = unsafe extern "C" fn(Dev, *mut MemV2) -> i32;
 type FnUtil = unsafe extern "C" fn(Dev, *mut Util) -> i32;
 type FnMinMax = unsafe extern "C" fn(Dev, *mut u32, *mut u32) -> i32;
 
@@ -31,6 +32,20 @@ struct Triple {
     used: u64,
 }
 
+/// nvmlMemory_v2_t: "used" without the memory the driver reserves for itself (what nvidia-smi
+/// shows; the old call counts the reserved part as used, ~300 MB more on current cards).
+#[repr(C)]
+#[derive(Default)]
+struct MemV2 {
+    version: u32,
+    total: u64,
+    reserved: u64,
+    free: u64,
+    used: u64,
+}
+/// NVML_STRUCT_VERSION(Memory, 2): struct size | version << 24
+const MEM_V2_VERSION: u32 = std::mem::size_of::<MemV2>() as u32 | (2 << 24);
+
 struct Lib {
     count: unsafe extern "C" fn(*mut u32) -> i32,
     handle: unsafe extern "C" fn(u32, *mut Dev) -> i32,
@@ -47,6 +62,7 @@ struct Lib {
     clock_max: Option<FnClock>,
     util: Option<FnUtil>,
     mem: Option<FnTriple>,
+    mem_v2: Option<FnMemV2>,
     bar1: Option<FnTriple>,
     pcie_gen: Option<FnU32>,
     pcie_width: Option<FnU32>,
@@ -104,6 +120,7 @@ fn load() -> Option<Lib> {
             clock_max: sym(lib, "nvmlDeviceGetMaxClockInfo"),
             util: sym(lib, "nvmlDeviceGetUtilizationRates"),
             mem: sym(lib, "nvmlDeviceGetMemoryInfo"),
+            mem_v2: sym(lib, "nvmlDeviceGetMemoryInfo_v2"),
             bar1: sym(lib, "nvmlDeviceGetBAR1MemoryInfo"),
             pcie_gen: sym(lib, "nvmlDeviceGetCurrPcieLinkGeneration"),
             pcie_width: sym(lib, "nvmlDeviceGetCurrPcieLinkWidth"),
@@ -144,6 +161,17 @@ fn triple_of(f: Option<FnTriple>, d: Dev) -> Option<Triple> {
     let f = f?;
     let mut t = Triple::default();
     (unsafe { f(d, &mut t) } == 0).then_some(t)
+}
+
+/// (used, total) in bytes; the v2 call where the driver has it (R510 and later).
+fn mem_of(l: &Lib, d: Dev) -> Option<(u64, u64)> {
+    if let Some(f) = l.mem_v2 {
+        let mut m = MemV2 { version: MEM_V2_VERSION, ..Default::default() };
+        if unsafe { f(d, &mut m) } == 0 && m.total > 0 {
+            return Some((m.used, m.total));
+        }
+    }
+    triple_of(l.mem, d).map(|m| (m.used, m.total))
 }
 
 fn devices(l: &Lib) -> Vec<Dev> {
@@ -287,7 +315,7 @@ pub fn live() -> Vec<NvLive> {
                 let mut u = Util::default();
                 (unsafe { f(d, &mut u) } == 0).then_some(u)
             });
-            let mem = triple_of(l.mem, d);
+            let mem = mem_of(l, d);
             let mut bits = 0u64;
             let have_bits = l.reasons.map(|f| unsafe { f(d, &mut bits) } == 0).unwrap_or(false);
             NvLive {
@@ -301,11 +329,32 @@ pub fn live() -> Vec<NvLive> {
                 clock_mem: clock_of(l.clock, d, 2),
                 util_gpu: util.as_ref().map(|u| u.gpu),
                 util_mem: util.as_ref().map(|u| u.memory),
-                mem_used: mem.as_ref().map(|m| m.used),
-                mem_total: mem.as_ref().map(|m| m.total),
+                mem_used: mem.map(|m| m.0),
+                mem_total: mem.map(|m| m.1),
                 pcie_now: pcie(u32_of(l.pcie_gen, d), u32_of(l.pcie_width, d)),
                 limits: if have_bits { reasons(bits) } else { vec![] },
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_v2_struct_version() {
+        // nvml.h: sizeof(nvmlMemory_v2_t) = 40 on 64-bit, so nvmlMemory_v2 = 0x02000028
+        assert_eq!(MEM_V2_VERSION, 0x0200_0028);
+    }
+
+    /// Read-only: what this PC's NVIDIA card reports (compare with nvidia-smi).
+    #[test]
+    #[ignore]
+    fn live_nvml_memory() {
+        let l = lib().expect("nvml");
+        for d in devices(l) {
+            println!("v2/v1 (used, total) = {:?} / {:?}", mem_of(l, d), triple_of(l.mem, d).map(|m| (m.used, m.total)));
+        }
+    }
 }

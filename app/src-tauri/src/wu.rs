@@ -209,12 +209,23 @@ pub fn scan() -> Result<(Vec<DriverUpdate>, Vec<WinUpdate>), String> {
                 let mut big = false;
                 if let Ok(cats) = u.Categories() {
                     let n = cats.Count().unwrap_or(0);
-                    if n > 0 {
-                        category = cats.get_Item(0).and_then(|c| c.Name()).map(|b| b.to_string()).unwrap_or_default();
-                    }
+                    // show the classification ("Definition Updates", "Update Rollups" …), not whichever
+                    // product happens to come first (MSRT listed "EU Browser Choice Update-For Europe Only")
+                    let mut first = String::new();
                     for j in 0..n {
-                        let cid = cats.get_Item(j).and_then(|c| c.CategoryID()).map(|b| b.to_string()).unwrap_or_default();
+                        let Ok(c) = cats.get_Item(j) else { continue };
+                        let cid = c.CategoryID().map(|b| b.to_string()).unwrap_or_default();
                         big |= cid.eq_ignore_ascii_case(UPGRADES_CATEGORY);
+                        let name = c.Name().map(|b| b.to_string()).unwrap_or_default();
+                        if first.is_empty() {
+                            first = name.clone();
+                        }
+                        if category.is_empty() && c.Type().map(|b| b.to_string()).unwrap_or_default() == "UpdateClassification" {
+                            category = name;
+                        }
+                    }
+                    if category.is_empty() {
+                        category = first;
                     }
                 }
                 let lower = format!("{title} {category}").to_lowercase();

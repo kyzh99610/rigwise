@@ -4,7 +4,8 @@
 //! Intel 12th–14th gen (Alder Lake / Raptor Lake): MCHBAR registers as documented in Intel's
 //! 12th/13th Gen Core datasheet volume 2 (memory controller MC0 at 0xE000, channel 1 +0x800, MC1
 //! +0x10000). AMD Zen: the UMC registers over SMN (layout as used by open-source tools). Zen 4
-//! desktop (Raphael) was checked on a 7950X3D; other AMD generations are marked unverified in the UI.
+//! desktop (Raphael) was checked on a 7950X3D and Zen 3 mobile (Cezanne) on a 5980HX; other AMD
+//! generations are marked unverified in the UI.
 
 use serde::Serialize;
 
@@ -256,14 +257,23 @@ pub fn amd_speed(cfg: u32, ddr5: bool) -> (Option<f64>, String) {
 /// Decode one UMC's timing registers; `g` reads the register at an offset from the UMC base
 /// (0x204 …). Pure: also used by the tests.
 ///
-/// Zen 4 (DDR5) differs from Zen 2/3 (DDR4) after tCWL: tWTR_S / tWTR_L share 0x214 with tCWL and
-/// tWR moves to 0x218 (Zen 2/3: tWTR in 0x218, tWR in 0x21C). tRFC1 is 0x268 [15:0]. Checked on a
-/// Ryzen 9 7950X3D with DDR5-6000 EXPO against the SPD / EXPO values and the JEDEC DDR5 formulas.
+/// Zen 3 (DDR4) and Zen 4 (DDR5) share the layout up to tWR: tCWL, tWTR_S and tWTR_L in 0x214
+/// [5:0] / [12:8] / [22:16], tWR in 0x218 [7:0]. They differ in tRFC1: DDR5 in 0x268 [15:0]; DDR4 in
+/// 0x260 [10:0] (tRFC2 [21:11], tRFC4 [31:22]), or in 0x264 when 0x260 holds the unused default
+/// 0x21060138 (as ZenTimings picks it). DDR4 tREFI is 0x230 [15:0]. Checked against the SPD values
+/// on a Ryzen 9 7950X3D (DDR5-6000 EXPO) and a Ryzen 9 5980HX (Cezanne, DDR4-3200 SO-DIMMs:
+/// tWTR 4/12, tWR 24, tRFC 560 / 416 / 256, tREFI 12480 = 7.8 µs).
 pub fn amd_channel(g: impl Fn(u64) -> u32, ddr5: bool, tck_ns: Option<f64>) -> Timings {
     let r = |o: u64| g(o) as u64;
     let (t1, t2, t3, t4, t5) = (r(0x204), r(0x208), r(0x20C), r(0x210), r(0x214));
-    let (wtr, wr) = if ddr5 { (t5, r(0x218)) } else { (r(0x218), r(0x21C)) };
-    let rfc = if ddr5 { Some(bits(r(0x268), 0, 15)).filter(|v| *v > 0 && *v < 0xFFFF) } else { None };
+    let wr = r(0x218);
+    let nz = |v: u32| Some(v).filter(|v| *v > 0);
+    let rfc = if ddr5 {
+        Some(bits(r(0x268), 0, 15)).filter(|v| *v > 0 && *v < 0xFFFF)
+    } else {
+        [r(0x260), r(0x264)].into_iter().find(|v| *v != 0 && *v != 0x2106_0138).and_then(|v| nz(bits(v, 0, 10)))
+    };
+    let refi = if ddr5 { None } else { Some(bits(r(0x230), 0, 15)).filter(|v| *v > 0 && *v < 0xFFFF) };
     Timings {
         cl: bits(t1, 0, 5),
         ras: bits(t1, 8, 14),
@@ -275,13 +285,24 @@ pub fn amd_channel(g: impl Fn(u64) -> u32, ddr5: bool, tck_ns: Option<f64>) -> T
         rrd_l: Some(bits(t3, 8, 12)),
         rtp: Some(bits(t3, 24, 28)),
         faw: Some(bits(t4, 0, 7)),
-        cwl: Some(bits(t5, 0, 5)),
-        wtr_s: Some(bits(wtr, 8, 12)),
-        wtr_l: Some(bits(wtr, 16, 22)),
-        wr: Some(bits(wr, 0, 7)),
+        cwl: nz(bits(t5, 0, 5)),
+        wtr_s: nz(bits(t5, 8, 12)),
+        wtr_l: nz(bits(t5, 16, 22)),
+        wr: nz(bits(wr, 0, 7)),
         rfc,
         rfc_ns: rfc.zip(tck_ns).map(|(c, t)| (c as f64 * t * 10.0).round() / 10.0),
+        refi,
         ..Default::default()
+    }
+}
+
+/// How many UMCs to look at. The consumer chips have two, and on Phoenix (Ryzen 7 8700G) the SMN
+/// addresses of UMC 2 / 3 answer with UMC 0 / 1's registers, which would count as four channels.
+/// Other models keep the old limit of four.
+pub(crate) fn amd_umcs(family: u32, model: u32) -> u64 {
+    match (family, model) {
+        (0x17, 0x60..=0x7F) | (0x19, 0x20..=0x2F | 0x40..=0x7F) | (0x1A, 0x20..=0x2F | 0x40..=0x4F) => 2,
+        _ => 4,
     }
 }
 
@@ -291,13 +312,19 @@ fn amd(family: u32, model: u32) -> Result<Live, String> {
     let rd = |a: u64| m.call1("ioctl_read_smn", &[a]).ok().map(|v| v as u32);
     let ddr5 = crate::msr::amd_ddr5(family, model);
     let mut live = Live { source: tr!("AMD 内存控制器（UMC，经 SMN 读取）"), ddr: if ddr5 { "DDR5" } else { "DDR4" }.into(), verified: false, ..Default::default() };
-    // Raphael (Ryzen 7000 desktop, model 60h–6Fh) is the one layout checked on real hardware so far
+    // checked on real hardware: Raphael (Ryzen 7000 desktop, model 60h–6Fh) against the modules'
+    // EXPO values, Cezanne (Ryzen 5000 mobile, 50h–5Fh) against SPD, Phoenix (Ryzen 7 8700G, 75h)
+    // against HWiNFO; Hawk Point (78h–7Fh) has the same Zen 4 UMC
     live.note = if family == 0x19 && (0x60..=0x6F).contains(&model) {
         tr!("主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过；其他 Ryzen 7000 型号没有逐一验证")
+    } else if family == 0x19 && (0x50..=0x5F).contains(&model) {
+        tr!("主要时序已在 Ryzen 9 5980HX 上和内存条的 SPD 数值核对过；其他 Ryzen 5000 型号没有逐一验证")
+    } else if family == 0x19 && (0x74..=0x7F).contains(&model) {
+        tr!("主要时序已在 Ryzen 7 8700G 上和 HWiNFO 逐项核对过；其他 Ryzen 8000G 型号没有逐一验证")
     } else {
         tr!("这一代 AMD 平台的寄存器解码还没有在真机上核对过，数值仅供参考")
     };
-    for n in 0..4u64 {
+    for n in 0..amd_umcs(family, model) {
         let base = 0x50000 + n * 0x100000;
         let Some(t1) = rd(base + 0x204) else { continue };
         if t1 == 0 || t1 == 0xFFFF_FFFF {
@@ -438,6 +465,43 @@ mod tests {
     }
 
     #[test]
+    fn umc_counts() {
+        assert_eq!(amd_umcs(0x19, 0x75), 2); // Ryzen 7 8700G
+        assert_eq!(amd_umcs(0x19, 0x61), 2); // Ryzen 7000
+        assert_eq!(amd_umcs(0x1A, 0x44), 2); // Ryzen 9000
+        assert_eq!(amd_umcs(0x19, 0x11), 4); // EPYC Genoa: unchanged
+    }
+
+    /// UMC 0 on a Ryzen 7 8700G (MSI B850M POWER, 2 × KF556C36-32 set to 6000 by hand), ring0-diag
+    /// 2026-12-13: same layout as Raphael; HWiNFO showed the same 32-38-38-96, tRC 134, tRFC 480.
+    fn phoenix_umc(o: u64) -> u32 {
+        match o {
+            0x200 => 0xC0C50BB8,
+            0x204 => 0x26266020,
+            0x208 => 0x00260086,
+            0x20C => 0x17000F08,
+            0x210 => 0x00000020,
+            0x214 => 0x001E081E,
+            0x218 => 0x0000005A,
+            0x21C => 0x00000002,
+            0x260 => 0x00C00138,
+            0x268 => 0x01E001E0,
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn amd_phoenix_decode() {
+        let (speed, _) = amd_speed(phoenix_umc(0x200), true);
+        assert_eq!(speed, Some(6000.0));
+        let t = amd_channel(phoenix_umc, true, speed.map(|s| 2000.0 / s));
+        assert_eq!(t.short(), "32-38-38-96");
+        assert_eq!(t.rc, 134); // tRAS + tRP
+        assert_eq!(t.rfc, Some(480));
+        assert_eq!(t.rfc_ns, Some(160.0));
+    }
+
+    #[test]
     fn amd_zen4_decode() {
         let (speed, gear) = amd_speed(raphael_umc(0x200), true);
         assert_eq!(speed, Some(6000.0));
@@ -458,26 +522,49 @@ mod tests {
         assert_eq!(t.rfc_ns, Some(294.7));
     }
 
-    #[test]
-    fn amd_zen3_layout_unchanged() {
-        // DDR4-3600 16-19-19-39: MEMCLK ratio 54 (× 66.7 = 3600 MT/s), GDM on, 1T; tWTR 4/12 in 0x218, tWR 24 in 0x21C
-        let regs = |o: u64| match o {
-            0x200 => 0x0000_0800 | 54,
-            0x204 => 0x1313_2710,
-            0x208 => 0x0013_003A,
-            0x214 => 0x0000_0010,
-            0x218 => 0x000C_0400,
-            0x21C => 0x0000_0018,
+    /// UMC 0 registers read on a Ryzen 9 5980HX (Cezanne) with 2 × Kingston KF3200C20S4/16G
+    /// (SPD: DDR4-3200 20-22-22-42, tRC 74, tWR 24, tWTR 4/12, tRFC 560/416/256), ring0-diag 2026-12-12.
+    fn cezanne_umc(o: u64) -> u32 {
+        match o {
+            0x200 => 0x00001930,
+            0x204 => 0x16162A14,
+            0x208 => 0x0016004A,
+            0x20C => 0x0C000907,
+            0x210 => 0x00000022,
+            0x214 => 0x000C0412,
+            0x218 => 0x00000018,
+            0x21C => 0x00000800,
+            0x230 => 0x000030C0,
+            0x260 => 0x400D0230,
+            0x264 => 0x21060138,
             _ => 0,
-        };
-        assert_eq!(amd_speed(regs(0x200), false), (Some(3600.0), "GDM 开 · 1T".to_string()));
-        let t = amd_channel(regs, false, None);
-        assert_eq!(t.short(), "16-19-19-39");
-        assert_eq!(t.rc, 58);
-        assert_eq!(t.cwl, Some(16));
+        }
+    }
+
+    #[test]
+    fn amd_zen3_decode() {
+        let (speed, gear) = amd_speed(cezanne_umc(0x200), false);
+        assert_eq!((speed, gear.as_str()), (Some(3200.0), "GDM 开 · 1T"));
+        let t = amd_channel(cezanne_umc, false, speed.map(|s| 2000.0 / s));
+        assert_eq!(t.short(), "20-22-22-42");
+        assert_eq!(t.rcd_wr, None);
+        assert_eq!(t.rc, 74);
+        assert_eq!(t.cwl, Some(18));
+        // tWTR / tWR sit where Zen 4 has them, not in 0x218 / 0x21C
         assert_eq!((t.wtr_s, t.wtr_l), (Some(4), Some(12)));
         assert_eq!(t.wr, Some(24));
-        assert_eq!(t.rfc, None);
+        assert_eq!(t.rtp, Some(12));
+        assert_eq!((t.rrd_s, t.rrd_l), (Some(7), Some(9)));
+        assert_eq!(t.faw, Some(34));
+        assert_eq!((t.rfc, t.rfc_ns), (Some(560), Some(350.0)));
+        assert_eq!(t.refi, Some(12480)); // 7.8 µs at 1600 MHz
+        // tRFC in 0x264 when 0x260 holds the unused default
+        let swapped = |o: u64| match o {
+            0x260 => 0x21060138,
+            0x264 => 0x400D0230,
+            _ => cezanne_umc(o),
+        };
+        assert_eq!(amd_channel(swapped, false, None).rfc, Some(560));
     }
 
     #[test]

@@ -63,7 +63,7 @@ fn cat_name(c: &str) -> String {
 
 // ------------------------------------------------------------------ path checks
 
-enum PathState {
+pub(crate) enum PathState {
     Exists,
     Missing(String),
     Unknown,
@@ -94,7 +94,7 @@ fn replace_ci(s: &str, from: &str, to: &str) -> Option<String> {
 
 /// Check one absolute path. "Missing" only if it is on a local fixed disk and every
 /// plausible variant (32/64-bit folders) is reported as not found.
-fn check_path(raw: &str, wow: bool) -> PathState {
+pub(crate) fn check_path(raw: &str, wow: bool) -> PathState {
     let s = util::expand_env(raw.trim().trim_matches('"').trim());
     let s = s.trim_end_matches('\\').to_string();
     if s.is_empty() || s.contains('%') || s.contains('*') || s.contains('?') || s.starts_with("\\\\") {
@@ -131,7 +131,7 @@ const EXTS: &[&str] = &[".exe", ".dll", ".com", ".bat", ".cmd", ".scr", ".cpl", 
 
 /// The program a command line runs, e.g. `"C:\App\a.exe" -min` -> `C:\App\a.exe`.
 /// Returns None when the command cannot be understood safely.
-fn program_of(cmd: &str) -> Option<String> {
+pub(crate) fn program_of(cmd: &str) -> Option<String> {
     let c = util::expand_env(cmd.trim());
     let first: String = if let Some(rest) = c.strip_prefix('"') {
         rest.split('"').next()?.to_string()

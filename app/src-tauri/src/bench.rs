@@ -326,6 +326,10 @@ pub fn disk(drive: &str, size_mb: u64, secs: u64, rep: &Reporter) -> Result<Disk
         }
         out.rows.push(row);
     }
+    // keep the numbers in the log, like the CPU score, so results can be compared later
+    let rows: Vec<String> =
+        out.rows.iter().map(|r| tr!("{test} 读 {read:.0} 写 {write:.0} MB/s", test = r.test, read = r.read_mbs, write = r.write_mbs)).collect();
+    util::log(&tr!("硬盘跑分 {drive}（{size}）：{rows}", drive, size = util::fmt_size(size), rows = rows.join("; ")));
     rep.progress("disk", "done", &tr!("硬盘测试完成"), Some(100.0));
     Ok(out)
 }
@@ -525,6 +529,13 @@ pub fn memory(rep: &Reporter) -> MemBench {
     drop(bufs);
     rep.progress("mem", "run", &tr!("正在测访问延迟（随机跳着读 256 MB）…"), Some(85.0));
     out.latency_ns = latency();
+    util::log(&tr!("内存跑分：读 {read:.1} 写 {write:.1} 复制 {copy:.1} GB/s，延迟 {lat:.1} ns（{threads} 线程）",
+        read = out.read,
+        write = out.write,
+        copy = out.copy,
+        lat = out.latency_ns,
+        threads
+    ));
     rep.progress("mem", "done", &tr!("内存测试完成"), Some(100.0));
     out
 }

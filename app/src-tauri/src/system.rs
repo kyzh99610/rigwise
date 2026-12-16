@@ -57,6 +57,34 @@ pub fn wmi_date(s: &str) -> String {
     }
 }
 
+/// The AMD Software version people know ("Adrenalin 26.11.2"), from the display driver's own
+/// registry key: Enum\<device>\Driver names its key under Control\Class. Readable without admin.
+fn amd_friendly(pnp: &str) -> String {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+    let lm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let Ok(dev) = lm.open_subkey(format!(r"SYSTEM\CurrentControlSet\Enum\{pnp}")) else { return String::new() };
+    let Ok(drv) = dev.get_value::<String, _>("Driver") else { return String::new() };
+    let Ok(k) = lm.open_subkey(format!(r"SYSTEM\CurrentControlSet\Control\Class\{drv}")) else { return String::new() };
+    amd_friendly_text(&k.get_value::<String, _>("RadeonSoftwareEdition").unwrap_or_default(), &k.get_value::<String, _>("RadeonSoftwareVersion").unwrap_or_default())
+}
+
+/// "AMD Software: Adrenalin Edition" + "26.11.2" → "Adrenalin 26.11.2"
+pub(crate) fn amd_friendly_text(edition: &str, ver: &str) -> String {
+    let ver = ver.trim();
+    if !ver.starts_with(|c: char| c.is_ascii_digit()) {
+        return String::new();
+    }
+    let e = edition.to_uppercase();
+    if e.contains("ADRENALIN") {
+        format!("Adrenalin {ver}")
+    } else if e.contains("PRO") {
+        format!("AMD Software PRO {ver}")
+    } else {
+        format!("AMD Software {ver}")
+    }
+}
+
 /// NVIDIA Windows driver version 32.0.16.2147 -> 621.47. Windows drops the leading zeros of the
 /// last field (601.23 shows up as 32.0.16.123), so that field is padded back to 4 digits before
 /// taking the last 5 digits of field 3 + field 4.
@@ -132,7 +160,11 @@ pub fn gpus(w: &WMIConnection) -> Vec<Gpu> {
                 _ => "other",
             };
             let ver = var_str(r.get("DriverVersion"));
-            let friendly = if vendor == "nvidia" { nvidia_friendly(&ver).unwrap_or_default() } else { String::new() };
+            let friendly = match vendor {
+                "nvidia" => nvidia_friendly(&ver).unwrap_or_default(),
+                "amd" => amd_friendly(&pnp),
+                _ => String::new(),
+            };
             Gpu {
                 name: var_str(r.get("Name")),
                 vendor: vendor.into(),
@@ -369,25 +401,6 @@ pub fn enable_system_restore() -> Result<(), String> {
     if o.stdout.trim().ends_with("OK") { Ok(()) } else { Err(o.stdout.trim().trim_start_matches("ERR:").to_string()) }
 }
 
-/// Restart this program with administrator rights.
-pub fn relaunch_as_admin() -> Result<(), String> {
-    use windows::core::HSTRING;
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let r = unsafe {
-        ShellExecuteW(
-            None,
-            &HSTRING::from("runas"),
-            &HSTRING::from(exe.as_os_str()),
-            &HSTRING::new(),
-            &HSTRING::new(),
-            SW_SHOWNORMAL,
-        )
-    };
-    if (r.0 as isize) > 32 { Ok(()) } else { Err(tr!("没有获得管理员权限（可能在弹窗里点了“否”）")) }
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -404,6 +417,9 @@ mod tests {
         assert_eq!(nvidia_friendly("32.0.15.6094").as_deref(), Some("560.94"));
         assert_eq!(nvidia_friendly("32.0.16.123").as_deref(), Some("601.23"));
         assert_eq!(nvidia_friendly("32.0.16.2147").as_deref(), Some("621.47"));
+        assert_eq!(amd_friendly_text("AMD Software: Adrenalin Edition", "26.11.2"), "Adrenalin 26.11.2");
+        assert_eq!(amd_friendly_text("AMD Software: PRO Edition", "25.Q3"), "AMD Software PRO 25.Q3");
+        assert_eq!(amd_friendly_text("", ""), "");
         assert_eq!(nvidia_friendly("27.21.14.5671").as_deref(), Some("456.71"));
         assert_eq!(nvidia_friendly("32.0.16.12345"), None);
         assert_eq!(nvidia_friendly("1.2.3"), None);

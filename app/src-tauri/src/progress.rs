@@ -25,8 +25,7 @@ impl Reporter {
         Reporter { app: Some(app.clone()), task: task.into() }
     }
 
-    /// A reporter that only writes to the log (used by tests / command-line checks).
-    #[allow(dead_code)]
+    /// A reporter that only writes to the log (tests, and `--install-pawnio` from the installer).
     pub fn silent(task: &str) -> Self {
         Reporter { app: None, task: task.into() }
     }

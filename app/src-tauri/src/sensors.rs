@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
-use crate::{clock, disk, msr, nvml, pdh, procs, ring0, smu, spd, superio, system, util};
+use crate::{adlx, asusfan, clock, disk, msr, nvml, pdh, procs, ring0, sharedmem, smu, spd, superio, system, util};
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Reading {
@@ -116,6 +116,8 @@ pub struct Snapshot {
     pub disks: Vec<DiskIo>,
     pub nets: Vec<NetIo>,
     pub gpus: Vec<nvml::NvLive>,
+    /// AMD cards and APUs (ADLX)
+    pub amd: Vec<adlx::AmdLive>,
     pub engines: Vec<GpuEngines>,
     pub sys: SysCounts,
     /// refreshed every other second; empty in between (keep the last one)
@@ -142,6 +144,15 @@ struct Ctl {
     log: Option<(PathBuf, File, Vec<String>)>,
     reset: bool,
     probe: bool,
+    /// publish readings in shared memory (setting `shared_memory`)
+    shared: bool,
+}
+
+impl Ctl {
+    /// Somebody looks at or records the readings (not just the shared memory in the background).
+    fn watched(&self) -> bool {
+        self.want || self.log.is_some() || self.holds > 0
+    }
 }
 
 static CTL: Mutex<Option<Ctl>> = Mutex::new(None);
@@ -185,6 +196,16 @@ pub fn hold(app: &AppHandle, on: bool) {
 
 pub fn reset() {
     ctl(|c| c.reset = true);
+}
+
+/// Turn the shared memory for other programs on or off (keeps the sampler running while on).
+pub fn set_shared(app: &AppHandle, on: bool) {
+    ctl(|c| c.shared = on);
+    if on {
+        ensure_running(app);
+    } else {
+        sharedmem::set_status(|s| *s = sharedmem::Status::default());
+    }
 }
 
 /// Turn the live clock measurement on or off; returns the previous setting.
@@ -346,9 +367,13 @@ impl Ring0Mon {
         if self.smu.is_none() && self.smu_err.is_empty() {
             if msr::ident().0 != msr::Vendor::Amd {
                 self.smu_err = "-".into(); // Intel: there is no SMU table, nothing to say
+            } else if !crate::settings::load().smu_sensors {
+                self.smu_err = tr!("没有打开（设置 → 底层驱动 → 读取 AMD SMU 传感器表）");
             } else {
                 match smu::SmuMon::open() {
                     Ok(m) => self.smu = Some(m),
+                    // another monitor holds the bus right now: try again with the next retry
+                    Err(e) if e == tr!("PCI 总线正被其他程序占用") => {}
                     Err(e) => {
                         util::log(&tr!("SMU 传感器表：{e}", e));
                         self.smu_err = e;
@@ -383,6 +408,19 @@ struct Sampler {
     start: Instant,
     last_engines: Vec<GpuEngines>,
     r0: Ring0Mon,
+    /// ASUS laptop fans (embedded controller, read through ASUS's WMI interface, no PawnIO)
+    asus: Option<asusfan::AsusFans>,
+    asus_tried: bool,
+    last_asus: Vec<(&'static str, u32)>,
+}
+
+/// Windows and the vendor libraries sometimes spell the same card differently ("Radeon(TM)").
+fn same_gpu(a: &str, b: &str) -> bool {
+    let k = |s: &str| {
+        let s = s.replace("(TM)", "").replace("(tm)", "").replace("(R)", "").replace(['™', '®'], "");
+        s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    };
+    k(a) == k(b)
 }
 
 fn adapters() -> Vec<(String, String)> {
@@ -498,12 +536,17 @@ impl Sampler {
             start: Instant::now(),
             last_engines: vec![],
             r0: Ring0Mon::default(),
+            asus: None,
+            asus_tried: false,
+            last_asus: vec![],
         }
     }
 
     /// AMD SMU PM table: limits, SVI3 rails, fabric clocks, per-core power and voltage.
     fn smu_readings(&mut self, r: &mut Vec<Reading>, snap: &mut Snapshot, n: &smu::PmNow) {
-        for row in snap.lps.iter_mut() {
+        // per-core power, voltage and temperature only from layouts checked on real hardware: a wrong
+        // offset there would pass the range checks and land in the core table without a note
+        for row in snap.lps.iter_mut().filter(|_| n.checked) {
             let Some(c) = n.cores.iter().find(|c| c.core == row.core) else { continue };
             row.power = c.power;
             row.volt = c.voltage;
@@ -611,7 +654,14 @@ impl Sampler {
         self.r0.refresh();
         snap.ring0 = self.r0.why.clone();
         snap.ring0_state = self.r0.state.clone();
-        if self.r0.fans.is_none() {
+        if !self.asus_tried {
+            self.asus_tried = true;
+            if let Ok(f) = asusfan::AsusFans::open() {
+                util::log(&tr!("风扇转速：通过华硕笔记本的 WMI 接口读取 {n} 个风扇", n = f.count()));
+                self.asus = Some(f);
+            }
+        }
+        if self.r0.fans.is_none() && self.asus.is_none() {
             snap.fans_note = self.r0.fan_err.clone();
         }
         if self.r0.smu.is_none() && self.r0.smu_err != "-" {
@@ -642,9 +692,15 @@ impl Sampler {
             }
             let tcc = self.r0.tcc;
             let tj = c.tjmax.map(|t| tj_note(t, tcc)).unwrap_or_default();
+            // AMD without a Tctl offset: package temperature and Tctl are the same number, show it once
+            let same = c.tctl.is_some() && c.tctl == c.package_temp;
             let throttle = c.tjmax.map(|t| t - tcc);
             if let Some(t) = c.package_temp {
-                self.push(&mut r, "cpu_temp", g, &tr!("CPU 封装温度"), "°C", t, &tj);
+                if same {
+                    self.push(&mut r, "cpu_temp", g, &tr!("CPU 温度 (Tctl)"), "°C", t, &tr!("AMD 的控制温度，风扇曲线按它走"));
+                } else {
+                    self.push(&mut r, "cpu_temp", g, &tr!("CPU 封装温度"), "°C", t, &tj);
+                }
                 set_throttle(&mut r, "cpu_temp", throttle);
                 if let Ok(mut l) = LAST_TEMP.lock() {
                     *l = Some((t, Instant::now()));
@@ -666,11 +722,17 @@ impl Sampler {
                     self.push(&mut r, "cpu_t_avg", g, &tr!("核心温度（平均）"), "°C", v.iter().sum::<f64>() / v.len() as f64, "");
                 }
             }
-            if let Some(t) = c.tctl {
+            if let Some(t) = c.tctl.filter(|_| !same) {
                 self.push(&mut r, "cpu_tctl", g, &tr!("CPU 温度 (Tctl)"), "°C", t, &tr!("AMD 的控制温度，风扇曲线按它走"));
             }
+            let single = self.r0.cpu.as_ref().is_some_and(|m| m.single_die());
             for (i, t) in c.ccds.iter().enumerate() {
-                self.push(&mut r, &format!("cpu_ccd{i}"), g, &tr!("CCD {n} 温度", n = i + 1), "°C", *t, "");
+                if single {
+                    // an APU has no chiplets: this register is the core complex
+                    self.push(&mut r, &format!("cpu_ccd{i}"), g, &tr!("核心区温度"), "°C", *t, &tr!("这颗处理器是单芯片设计，没有独立的 CCD，这是 CPU 核心区域的温度"));
+                } else {
+                    self.push(&mut r, &format!("cpu_ccd{i}"), g, &tr!("CCD {n} 温度", n = i + 1), "°C", *t, "");
+                }
             }
             if let Some(w) = c.package_power {
                 let note = self.r0.pl_note.clone();
@@ -796,6 +858,48 @@ impl Sampler {
             self.push(&mut r, &format!("{k}_lim"), &g, &tr!("频率受限原因"), "", gpu.limits.len() as f64, &why);
         }
         snap.gpus = nv;
+        let amd = adlx::live();
+        for gpu in &amd {
+            let g = tr!("显卡 · {name}", name = gpu.name);
+            let k = format!("amd{}", gpu.index);
+            if let Some(x) = gpu.temp {
+                self.push(&mut r, &format!("{k}_temp"), &g, &tr!("核心温度"), "°C", x, "");
+            }
+            if let Some(x) = gpu.hotspot {
+                self.push(&mut r, &format!("{k}_hot"), &g, &tr!("热点温度"), "°C", x, &tr!("芯片上最热的一点，通常比核心温度高 10–20 °C"));
+            }
+            if let Some(x) = gpu.util {
+                self.push(&mut r, &format!("{k}_util"), &g, &tr!("占用"), "%", x, "");
+            }
+            if let Some(x) = gpu.clock_gpu {
+                let note = if x == 0 { tr!("空闲时关闭") } else { String::new() };
+                self.push(&mut r, &format!("{k}_clk"), &g, &tr!("核心频率"), "MHz", x as f64, &note);
+            }
+            if let Some(x) = gpu.clock_mem {
+                let l = if gpu.integrated { tr!("内存频率") } else { tr!("显存频率") };
+                self.push(&mut r, &format!("{k}_mclk"), &g, &l, "MHz", x as f64, "");
+            }
+            if let (Some(u), Some(t)) = (gpu.mem_used, gpu.mem_total) {
+                let l = if gpu.integrated { tr!("专用显存占用（共 {t:.0} GB）", t = gbf(t as f64)) } else { tr!("显存占用（共 {t:.0} GB）", t = gbf(t as f64)) };
+                self.push(&mut r, &format!("{k}_vram"), &g, &l, "GB", gbf(u as f64), "");
+            }
+            if let Some(x) = gpu.board_power {
+                self.push(&mut r, &format!("{k}_tbp"), &g, &tr!("整卡功耗"), "W", x, "");
+            }
+            if let Some(x) = gpu.power {
+                // on an APU the driver reports the whole chip: it rises with CPU-only load too
+                let (l, n) = if gpu.integrated { (tr!("处理器总功耗"), tr!("整颗芯片（CPU + 核显）的功耗，不只是核显")) } else { (tr!("芯片功耗"), String::new()) };
+                self.push(&mut r, &format!("{k}_pwr"), &g, &l, "W", x, &n);
+            }
+            if let Some(x) = gpu.fan_rpm {
+                let note = if x == 0 { tr!("低温停转") } else { String::new() };
+                self.push(&mut r, &format!("{k}_fan"), &g, &tr!("风扇"), "rpm", x as f64, &note);
+            }
+            if let Some(x) = gpu.voltage {
+                self.push(&mut r, &format!("{k}_volt"), &g, &tr!("核心电压"), "mV", x as f64, "");
+            }
+        }
+        snap.amd = amd;
         if self.tick % 2 == 1 {
             if let Some(qg) = &self.qg {
                 qg.collect();
@@ -845,9 +949,13 @@ impl Sampler {
             if snap.gpus.iter().any(|g| g.name == e.name) {
                 continue; // NVML already covers it
             }
+            // ADLX covers what it reports; Windows' counters fill in the rest
+            let amd = snap.amd.iter().find(|a| same_gpu(&a.name, &e.name));
             let g = tr!("显卡 · {name}", name = e.name);
-            self.push(&mut r, &format!("eng_{}", e.name), &g, &tr!("占用"), "%", e.usage, "");
-            if e.dedicated_used > 0 {
+            if !amd.is_some_and(|a| a.util.is_some()) {
+                self.push(&mut r, &format!("eng_{}", e.name), &g, &tr!("占用"), "%", e.usage, "");
+            }
+            if e.dedicated_used > 0 && !amd.is_some_and(|a| a.mem_used.is_some()) {
                 self.push(&mut r, &format!("engm_{}", e.name), &g, &tr!("显存占用"), "GB", gbf(e.dedicated_used as f64), "");
             }
         }
@@ -933,6 +1041,15 @@ impl Sampler {
                 self.push(&mut r, &format!("sio_v_{}", x.id), &g, &x.label, "V", x.volts, if x.raw { &raw_note } else { "" });
             }
         }
+        if let Some(f) = &self.asus {
+            if self.tick % 2 == 1 || self.last_asus.is_empty() {
+                self.last_asus = f.read();
+            }
+            let g = tr!("主板 · 风扇（{chip}）", chip = "ASUS EC");
+            for (id, rpm) in self.last_asus.clone() {
+                self.push(&mut r, &format!("fan_{id}"), &g, &asusfan::fan_label(id), "RPM", rpm as f64, "");
+            }
+        }
         if let Some(d) = &self.r0.dimms {
             if self.tick % 5 == 1 || self.r0.last_dimms.is_empty() {
                 self.r0.last_dimms = d.read();
@@ -980,7 +1097,9 @@ fn probe_loop(stop: Arc<AtomicBool>, out: Arc<Mutex<HashMap<u32, u32>>>) {
         })
         .collect();
     while !stop.load(Ordering::Relaxed) {
-        if ctl(|c| c.probe) {
+        // the clock measurement keeps every core busy for a few ms: skip it while only the shared
+        // memory needs readings
+        if ctl(|c| c.probe && c.watched()) {
             for lp in &firsts {
                 if stop.load(Ordering::Relaxed) {
                     return;
@@ -1005,6 +1124,57 @@ fn probe_loop(stop: Arc<AtomicBool>, out: Arc<Mutex<HashMap<u32, u32>>>) {
     }
 }
 
+#[derive(Default)]
+struct Shared {
+    publisher: Option<sharedmem::Publisher>,
+    /// last failed attempt (retried every 30 s)
+    failed: Option<Instant>,
+}
+
+/// Write the readings into the shared memory while the setting is on; open or close it as needed.
+fn publish(sh: &mut Shared, snap: &Snapshot) {
+    if !ctl(|c| c.shared) {
+        if let Some(p) = sh.publisher.take() {
+            util::log(&tr!("共享内存已关闭：{name}", name = p.name));
+        }
+        sh.failed = None;
+        return;
+    }
+    if sh.publisher.is_none() {
+        if sh.failed.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+            return;
+        }
+        let admin = util::is_admin();
+        match sharedmem::Publisher::open(admin) {
+            Ok(p) => {
+                util::log(&tr!("共享内存已开启：{name}", name = p.name));
+                sh.failed = None;
+                sh.publisher = Some(p);
+            }
+            Err(e) => {
+                if sh.failed.is_none() {
+                    util::log(&e);
+                }
+                sh.failed = Some(Instant::now());
+                let name = if admin { sharedmem::GLOBAL_NAME } else { sharedmem::LOCAL_NAME };
+                sharedmem::set_status(|s| *s = sharedmem::Status { active: false, name: name.into(), count: 0, error: e });
+                return;
+            }
+        }
+    }
+    let Some(p) = sh.publisher.as_mut() else { return };
+    let mut flags = 0;
+    if util::is_admin() {
+        flags |= sharedmem::FLAG_ADMIN;
+    }
+    if snap.ring0.is_empty() && snap.ring0_state == "ready" {
+        flags |= sharedmem::FLAG_RING0;
+    }
+    let n = p.write(&snap.readings, flags);
+    let name = p.name.clone();
+    sharedmem::set_status(|s| *s = sharedmem::Status { active: true, name, count: n, error: String::new() });
+}
+
 fn csv_cell(s: &str) -> String {
     if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
 }
@@ -1017,11 +1187,12 @@ fn run(app: AppHandle) {
         std::thread::spawn(move || probe_loop(s, c));
     }
     let mut s = Sampler::new(clocks);
+    let mut shared = Shared::default();
     std::thread::sleep(Duration::from_millis(500));
     loop {
         let t0 = Instant::now();
         let quit = ctl(|c| {
-            if !c.want && c.log.is_none() && c.holds == 0 {
+            if !c.watched() && !c.shared {
                 c.running = false;
                 true
             } else {
@@ -1035,7 +1206,9 @@ fn run(app: AppHandle) {
             s.stats.clear();
             s.start = Instant::now();
         }
-        let mut snap = s.sample(s.tick % 2 == 0);
+        let watched = ctl(|c| c.watched());
+        // the process list is only for the monitor page
+        let mut snap = s.sample(s.tick % 2 == 0 && watched);
         snap.probing = ctl(|c| c.probe);
         snap.logging = ctl(|c| {
             let Some((path, f, cols)) = c.log.as_mut() else { return String::new() };
@@ -1054,7 +1227,10 @@ fn run(app: AppHandle) {
             let _ = writeln!(f, "{}", row.join(","));
             path.to_string_lossy().to_string()
         });
-        let _ = app.emit("sensors", &snap);
+        publish(&mut shared, &snap);
+        if watched {
+            let _ = app.emit("sensors", &snap);
+        }
         let spent = t0.elapsed();
         if spent < Duration::from_millis(1000) {
             std::thread::sleep(Duration::from_millis(1000) - spent);
@@ -1065,6 +1241,13 @@ fn run(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gpu_names_match_loosely() {
+        assert!(super::same_gpu("AMD Radeon(TM) 780M Graphics", "AMD Radeon 780M Graphics"));
+        assert!(super::same_gpu("AMD Radeon RX 9070 XT", "amd radeon  RX 9070 XT"));
+        assert!(!super::same_gpu("AMD Radeon RX 9070 XT", "AMD Radeon RX 9070"));
+    }
+
     #[test]
     #[ignore]
     fn live_sensors() {

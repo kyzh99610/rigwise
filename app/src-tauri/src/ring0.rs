@@ -718,13 +718,12 @@ pub fn install(rep: &Reporter) -> Result<String, String> {
         return Err(tr!("PawnIO 已经安装，不需要重复安装。如果用不了，先重启电脑试试。"));
     }
     rep.send(item, "check", &tr!("正在从 PawnIO 官方发布页（github.com/namazso/PawnIO.Setup）查询最新版本…"));
-    let setup = match latest_setup() {
-        Ok(s) => s,
-        Err(e) => {
-            rep.send(item, "check", &tr!("{e}；改用 winget 官方软件源安装", e));
-            return install_winget(rep);
-        }
-    };
+    // No fallback to winget: its package would skip the namazso.eu signer check below.
+    let setup = latest_setup().map_err(|e| {
+        let msg = tr!("{e}。没有安装，请稍后再试（需要能访问 github.com）", e);
+        rep.send(item, "error", &msg);
+        msg
+    })?;
     let dest = util::sub_dir("downloads").join(format!("PawnIO_setup_{}.exe", util::safe_name(&setup.version)));
     rep.send(item, "download", &tr!("正在下载 PawnIO {v}…", v = setup.version));
     crate::drivers::download(&setup.url, &dest, item, rep)?;
@@ -751,21 +750,6 @@ pub fn install(rep: &Reporter) -> Result<String, String> {
         let _ = std::fs::remove_file(&dest);
     }
     finish_install(rep, code, &setup.version)
-}
-
-fn install_winget(rep: &Reporter) -> Result<String, String> {
-    let o = util::run(
-        "winget",
-        &["install", "--id", "namazso.PawnIO", "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"],
-        Duration::from_secs(15 * 60),
-    )?;
-    let code = o.code.unwrap_or(-1);
-    if code == 0 || wait_ready(5) {
-        return finish_install(rep, 0, "");
-    }
-    let msg = tr!("通过 winget 安装没有成功（返回 {code}）", code = format!("0x{:08X}", code as u32));
-    rep.send("pawnio", "error", &msg);
-    Err(msg)
 }
 
 fn finish_install(rep: &Reporter, code: i32, version: &str) -> Result<String, String> {

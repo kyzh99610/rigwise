@@ -46,7 +46,7 @@ pub struct InstalledApp {
     pub update_id: Option<String>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, Default)]
 pub struct AppUpdate {
     pub id: String,
     pub name: String,
@@ -147,13 +147,30 @@ fn pe_bits(p: &Path) -> Option<u8> {
     }
 }
 
-/// Is the installed program 32-bit? Its exe's PE header when known, else the registry view.
+/// Is the installed program 32-bit? The registry view, unless the 32-bit view holds an entry whose
+/// exe is 64-bit (OBS Studio). The other direction isn't trusted: a 64-bit app may well show a
+/// 32-bit launcher as its icon.
 fn app_is_x86(a: &InstalledApp) -> bool {
-    match a.bits {
-        32 => true,
-        64 => false,
-        _ => a.x86,
+    a.x86 && a.bits != 64
+}
+
+/// Folders many programs load files from (a drive root, Windows, Program Files, ProgramData itself):
+/// an old uninstall entry may name one of those as the app's folder, and then every running
+/// program would look like it is "using its files".
+fn is_shared_dir(dir: &str) -> bool {
+    let norm = |s: &str| s.trim().trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase();
+    let d = norm(dir);
+    if d.len() <= 2 {
+        return true; // "C:" or empty
     }
+    ["SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData", "CommonProgramFiles", "CommonProgramFiles(x86)"]
+        .iter()
+        .map(|v| util::env(v))
+        .filter(|v| !v.is_empty())
+        .any(|v| {
+            let v = norm(&v);
+            d == v || (v.ends_with("\\windows") && d.starts_with(&format!("{v}\\")))
+        })
 }
 
 /// Extra folders whose files an app's installer refuses to replace while they are loaded.
@@ -450,12 +467,56 @@ fn match_arp(u: &AppUpdate, apps: &[InstalledApp]) -> Option<usize> {
     if by_ver.len() == 1 { Some(by_ver[0]) } else { None }
 }
 
+/// Installed through Steam (its uninstall entry is "Steam App <id>"): Steam updates it.
+fn steam_managed(a: &InstalledApp) -> bool {
+    a.key_name.to_lowercase().starts_with("steam app ")
+}
+
+/// An app name without its version numbers: "MariaDB 12.3 (x64)" → "mariadb (x64)". Keeps what
+/// tells products apart ("(x86)" / "(x64)", "Edge" / "Edge WebView2 Runtime").
+fn name_family(s: &str) -> String {
+    s.split_whitespace()
+        .filter(|w| !w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.').split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Some packages install each major version next to the old one (MariaDB 12.3 and 13.1 both
+/// stay). After the new one is in, winget still offers it for the old copy: is the offered
+/// version already installed as another entry of the same publisher and product (same name
+/// apart from version numbers)?
+fn newer_copy_installed(u: &AppUpdate, old: &InstalledApp, apps: &[InstalledApp]) -> bool {
+    let family = name_family;
+    !u.available.is_empty()
+        && !old.publisher.is_empty()
+        && apps.iter().any(|a| {
+            a.key_name != old.key_name && a.version == u.available && a.publisher == old.publisher && family(&a.name) == family(&old.name)
+        })
+}
+
 pub fn scan(settings: &Settings) -> AppScan {
     let mut installed = installed_apps();
     let (mut updates, winget_error) = match winget_updates(settings.include_unknown) {
         Ok(u) => (u, String::new()),
         Err(e) => (vec![], e),
     };
+    // winget matches Steam games and apps to its own standalone package by name; installing
+    // that fails ("No applicable installer found") and isn't what the user has anyway
+    updates.retain(|u| {
+        let steam = match_arp(u, &installed).is_some_and(|i| steam_managed(&installed[i]));
+        if steam {
+            log(&tr!("{name} 是通过 Steam 安装的，由 Steam 负责更新，不列在这里", name = u.name));
+        }
+        !steam
+    });
+    updates.retain(|u| {
+        let dup = match_arp(u, &installed).is_some_and(|i| newer_copy_installed(u, &installed[i], &installed));
+        if dup {
+            log(&tr!("{name}：{v} 已经和旧版本并排装好，不再提示更新旧版本", name = u.name, v = u.available));
+        }
+        !dup
+    });
     for u in updates.iter_mut() {
         if let Some(i) = match_arp(u, &installed) {
             installed[i].update_id = Some(u.id.clone());
@@ -474,6 +535,8 @@ pub fn scan(settings: &Settings) -> AppScan {
 #[derive(Debug, Default)]
 struct InstallerInfo {
     file: PathBuf,
+    /// PackageVersion of the downloaded manifest.
+    version: String,
     sha256: String,
     itype: String,
     nested: String,
@@ -524,6 +587,7 @@ fn read_download(dir: &Path) -> Result<InstallerInfo, String> {
     let switches = get("InstallerSwitches");
     let mut info = InstallerInfo {
         file,
+        version: ystr(&root["PackageVersion"]),
         sha256: ystr(&get("InstallerSha256")).to_lowercase(),
         itype: ystr(&get("InstallerType")).to_lowercase(),
         nested: ystr(&get("NestedInstallerType")).to_lowercase(),
@@ -707,8 +771,26 @@ fn run_installer(inst: &InstallerInfo, log_dir: &Path) -> InstallRun {
     }
 }
 
+/// "Installer failed with exit code: 5" (winget runs with --output-locale en-US) → 5
+fn installer_exit_code(out: &str) -> Option<i64> {
+    clean_lines(out).iter().rev().find_map(|l| {
+        let i = l.find("exit code")?;
+        l[i + "exit code".len()..].trim_start_matches([':', ' ']).split_whitespace().next()?.parse().ok()
+    })
+}
+
 fn winget_error_text(code: u32, out: &str) -> String {
+    if code == 0x8A150006 {
+        // Seen 2026-12-12: Git's installer refused because Git Bash processes were running, and
+        // all the user got was the raw code. The reason itself is only in the installer's own log.
+        return match installer_exit_code(out) {
+            Some(c) => tr!("安装程序自己报错退出了（安装程序退出码 {c}）。最常见的原因是这个软件或它带的组件正在运行、文件被占用：关掉它（包括相关的命令行窗口）后再试一次", c),
+            None => tr!("安装程序自己报错退出了。最常见的原因是这个软件或它带的组件正在运行、文件被占用：关掉它（包括相关的命令行窗口）后再试一次"),
+        };
+    }
     let t = match code {
+        0x8A150008 => tk!("下载失败，请检查网络后再试"),
+        0x8A150010 => tk!("没有适合这台电脑的安装包"),
         0x8A150101 | 0x8A150103 | 0x8A150111 => tk!("软件正在运行，请先关掉它再试"),
         0x8A150102 => tk!("另一个安装正在进行，请稍后再试"),
         0x8A150104 => tk!("缺少依赖组件"),
@@ -721,6 +803,7 @@ fn winget_error_text(code: u32, out: &str) -> String {
         0x8A150113 => tk!("这台电脑不支持这个版本"),
         0x8A150114 => tk!("这个软件不支持直接升级"),
         0x8A15002B => tk!("没有找到适用的更新（可能已经是最新）"),
+        0x8A15007D => tk!("这个软件是按“仅当前用户”装的，winget 不允许以管理员身份更新它。请在普通的命令行窗口（不是管理员）里运行 winget upgrade 更新它"),
         0x8A150011 => tk!("下载的文件哈希和官方清单不一致，已拒绝安装"),
         _ => "",
     };
@@ -735,20 +818,34 @@ fn winget_error_text(code: u32, out: &str) -> String {
     tr!("winget 错误 0x{code}：{last}", code = format!("{code:08X}"), last = last.trim())
 }
 
-/// Current version as winget sees it: (version, still-available-update).
-fn version_now(id: &str, source: &str) -> Option<(String, String)> {
-    let o = winget(&["list", "--id", id, "-e", "--source", source], Duration::from_secs(180)).ok()?;
-    for (_, rows) in parse_tables(&o.stdout) {
-        for r in rows {
-            if r.get("Id").map(|x| x.eq_ignore_ascii_case(id)).unwrap_or(false) {
-                return Some((
-                    r.get("Version").cloned().unwrap_or_default(),
-                    r.get("Available").cloned().unwrap_or_default(),
-                ));
-            }
-        }
+/// (name, version, available) of every installed copy of `id`, as winget sees them. Some
+/// packages install each major version next to the old one (MariaDB 12.3 and 13.1 both stay),
+/// so there can be several.
+fn version_now(id: &str, source: &str) -> Vec<(String, String, String)> {
+    let Ok(o) = winget(&["list", "--id", id, "-e", "--source", source], Duration::from_secs(180)) else { return Vec::new() };
+    parse_tables(&o.stdout)
+        .into_iter()
+        .flat_map(|(_, rows)| rows)
+        .filter(|r| r.get("Id").map(|x| x.eq_ignore_ascii_case(id)).unwrap_or(false))
+        .map(|r| {
+            let f = |k: &str| r.get(k).cloned().unwrap_or_default();
+            (f("Name"), f("Version"), f("Available"))
+        })
+        .collect()
+}
+
+/// winget's "< 3.15.2" / "> 2.0": the installed version isn't in any manifest, so winget only
+/// says where it falls. The Windows "Apps" list has the real number (3.14.10150.0).
+fn winget_range(v: &str) -> bool {
+    v.starts_with('<') || v.starts_with('>')
+}
+
+/// The old version as the user can find it in Windows "Apps".
+fn shown_old_version(u: &AppUpdate, arp: Option<&InstalledApp>) -> String {
+    match arp {
+        Some(a) if winget_range(&u.installed) && !a.version.is_empty() => a.version.clone(),
+        _ => u.installed.clone(),
     }
-    None
 }
 
 /// Is `%TEMP%\WinGet\<name>` this package's download folder ("<id>" or "<id>.<version>")?
@@ -1145,7 +1242,17 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
         }
         res.checks.push(tr!("ℹ Visual Studio 安装程序：已要求它装完再返回，并且不自己重启电脑"));
     }
-    rep.send(item, "install", &tr!("正在安装（静默，不会弹窗）…"));
+    let installing = if direct.is_some() {
+        tr!("正在安装（静默，不会弹窗）…")
+    } else if !util::is_admin() && arp.map_or(true, |a| a.scope == "machine") {
+        // winget starts a full-machine installer that asks for permission itself. With our window
+        // in the background, Windows only flashes that prompt in the taskbar.
+        tr!("正在由 winget 安装：Windows 可能会弹出权限确认，请点“是”（没看到的话，看看任务栏里有没有闪烁的图标）…")
+    } else {
+        // winget can only ask for silent mode; a few installers (Office setup.exe) still open their own window
+        tr!("正在由 winget 安装（有的安装程序会自己开一个窗口，别关它）…")
+    };
+    rep.send(item, "install", &installing);
     let started = Instant::now();
     let watch = InstallWatch::start();
     let mut run = if let Some(inst) = &direct {
@@ -1205,7 +1312,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
     let (ok, reboot, msg) = (run.ok, run.reboot, run.message);
     res.reboot = reboot;
     if !ok {
-        let mut dirs: Vec<PathBuf> = arp.filter(|a| !a.dir.is_empty()).map(|a| PathBuf::from(&a.dir)).into_iter().collect();
+        let mut dirs: Vec<PathBuf> = arp.filter(|a| !a.dir.is_empty() && !is_shared_dir(&a.dir)).map(|a| PathBuf::from(&a.dir)).into_iter().collect();
         dirs.extend(extra_in_use_dirs(&u.id));
         let users = crate::procs::using_files_in(&dirs);
         res.message = if users.is_empty() {
@@ -1225,7 +1332,24 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
     // 4. confirm the new version
     rep.send(item, "check", &tr!("正在确认新版本是否装好…"));
     let mut unconfirmed = String::new();
-    match version_now(&u.id, &u.source) {
+    let copies = version_now(&u.id, &u.source);
+    let new_copy = copies.iter().find(|(_, v, _)| *v == u.available);
+    let old_copy = copies.iter().find(|(_, v, _)| *v == u.installed);
+    let side_by_side = copies.len() > 1 && new_copy.is_some() && old_copy.is_some();
+    let old_shown = shown_old_version(u, arp);
+    match copies.iter().next().map(|(_, v, a)| (v.clone(), a.clone())) {
+        _ if side_by_side => {
+            res.verified = true;
+            res.checks.push(tr!("✔ 已确认：新版本 {v} 已装好", v = u.available));
+            // MariaDB 12.3 / 13.1: each major version is its own product. Python Launcher: same
+            // name twice, the installer just didn't replace the old entry.
+            let own_product = new_copy.zip(old_copy).is_some_and(|(n, o)| !n.0.eq_ignore_ascii_case(&o.0));
+            res.checks.push(if own_product {
+                tr!("ℹ 这个软件每个大版本单独安装，旧版本 {old} 还在。确认新版本能用以后（数据库之类的先迁移数据），可以在 Windows 的“应用”设置里卸载旧版本", old = old_shown)
+            } else {
+                tr!("ℹ Windows 的应用列表里还有旧版本 {old} 的记录：安装程序另装了一份新版本，没有替换旧的", old = old_shown)
+            });
+        }
         Some((v, avail)) => {
             if v == u.available || (avail.is_empty() && v != u.installed && !v.eq_ignore_ascii_case("unknown")) {
                 res.verified = true;
@@ -1262,11 +1386,135 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
     } else {
         msg
     };
+    if side_by_side {
+        res.message = tr!("新版本 {v} 已装好，旧版本 {old} 还在", v = u.available, old = old_shown);
+    }
     if reboot {
         crate::system::mark_reboot_needed(&tr!("{name} 更新", name = u.name));
     }
-    rep.send(item, "done", &res.message);
+    // "unsure" = installed, but the new version did not show up (yet): amber in the list, like the result table
+    rep.send(item, if res.verified { "done" } else { "unsure" }, &res.message);
     res
+}
+
+// ------------------------------------------------------------------ first install of a vendor tool
+
+/// Install a program that isn't installed yet from the official winget source (vendortools.rs),
+/// with the update checks: the waiting time, SHA-256 against the manifest, a valid signature by
+/// `signer` (pinned: there is no installed copy to compare with), and Defender.
+pub fn install_new(id: &str, name: &str, signer: &str, s: &Settings, rep: &Reporter, item: &str) -> Result<String, String> {
+    let work = sub_dir("downloads").join(format!("{}_{}", util::safe_name(id), util::stamp()));
+    let _ = fs::create_dir_all(&work);
+    let mut keep = false;
+    let r = install_new_in(id, name, signer, s, rep, item, &work, &mut keep);
+    if !keep && (s.delete_installers || r.is_err()) {
+        let _ = fs::remove_dir_all(&work);
+        remove_winget_temp(id);
+    }
+    match &r {
+        Ok(m) => {
+            log(&tr!("{id}：{message}", id, message = m));
+            rep.send(item, "done", m);
+        }
+        Err(e) => {
+            log(&tr!("{id}：{message}", id, message = e));
+            rep.send(item, "error", e);
+        }
+    }
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Reporter, item: &str, work: &Path, keep: &mut bool) -> Result<String, String> {
+    rep.send(item, "download", &tr!("正在从官方地址下载安装包…"));
+    let dir = work.to_string_lossy().to_string();
+    let o = winget(&["download", "--id", id, "-e", "--source", "winget", "-d", &dir, "--accept-package-agreements"], WINGET_TIMEOUT)?;
+    if !o.ok() {
+        return Err(tr!("下载失败：{e}", e = winget_error_text(o.code_u32().unwrap_or(0), &o.stdout)));
+    }
+    let inst = read_download(work)?;
+    // the waiting time, as for updates (trust.rs)
+    if s.min_release_age_days > 0 && !inst.version.is_empty() {
+        let (hours, _) = trust::release_age_hours(id, &inst.version);
+        let days = s.min_release_age_days;
+        if let Some(left) = trust::days_left(hours, days) {
+            return Err(if hours < 48 {
+                tr!("先不装：最新版 {v} 才发布 {hours} 小时，按设置要满 {days} 天（还差约 {left} 天）。过几天再来装", v = inst.version, hours, days, left)
+            } else {
+                tr!("先不装：最新版 {v} 才发布 {age} 天，按设置要满 {days} 天（还差约 {left} 天）。过几天再来装", v = inst.version, age = hours / 24, days, left)
+            });
+        }
+    }
+    rep.send(item, "verify", &tr!("正在检查安装包：哈希、数字签名、病毒扫描…"));
+    let hash = verify::sha256_file(&inst.file)?;
+    if inst.sha256.is_empty() || hash != inst.sha256 {
+        return Err(tr!("安装包哈希和官方清单不一致（{hash}），已拒绝安装", hash = &hash[..12.min(hash.len())]));
+    }
+    let sig = verify::authenticode(&inst.file);
+    if sig.state != SigState::Valid {
+        return Err(tr!("已拒绝安装：安装包没有有效的数字签名（应该由“{expected}”签名）", expected = signer));
+    }
+    if !trust::same_publisher(&sig.signer, signer) {
+        return Err(tr!("已拒绝安装：安装包应该由“{expected}”签名，实际是“{actual}”", expected = signer, actual = sig.signer));
+    }
+    if s.defender_scan {
+        rep.send(item, "verify", &tr!("正在用 Microsoft Defender 扫描…"));
+        let scan = verify::defender_scan(&inst.file);
+        if scan.state == ScanState::Threat {
+            return Err(tr!("{detail}，已拒绝安装", detail = scan.detail));
+        }
+    }
+
+    rep.send(item, "install", &tr!("正在安装（静默，不会弹窗）…"));
+    let base = inst.itype.split(':').next().unwrap_or("");
+    // run the file we checked; without admin rights winget installs it (it asks for permission
+    // itself and checks the same manifest hash again)
+    let direct = util::is_admin()
+        && inst.nested.is_empty()
+        && !inst.elevation.eq_ignore_ascii_case("elevationProhibited")
+        && (matches!(base, "msi" | "wix" | "burn" | "inno" | "nullsoft") || (base == "exe" && !inst.silent.is_empty()));
+    let started = Instant::now();
+    let watch = InstallWatch::start();
+    let mut run = if direct {
+        run_installer(&inst, work)
+    } else {
+        let mut args = vec!["install", "--id", id, "-e", "--source", "winget", "--silent", "--accept-package-agreements"];
+        if !inst.version.is_empty() {
+            args.extend(["--version", inst.version.as_str()]);
+        }
+        match winget(&args, INSTALL_TIMEOUT) {
+            Ok(o) if o.timed_out => InstallRun::timeout(),
+            Ok(o) => match o.code_u32().unwrap_or(1) {
+                0 => InstallRun::done(true, false, tr!("winget 安装完成")),
+                0x8A150109 | 0x8A15010B => InstallRun::done(true, true, tr!("安装完成，需要重启电脑")),
+                code => InstallRun::done(false, false, winget_error_text(code, &o.stdout)),
+            },
+            Err(e) => InstallRun::done(false, false, e),
+        }
+    };
+    if run.ok {
+        let left = watch.wait(started + INSTALL_TIMEOUT, |names| {
+            rep.send(item, "install", &tr!("安装程序还在后台运行（{names}），等它装完…", names = names.join(&tr!("、"))));
+        });
+        if !left.is_empty() {
+            run = InstallRun::timeout();
+        }
+    }
+    drop(watch);
+    if run.timed_out {
+        *keep = true;
+        return Err(run.message);
+    }
+    if !run.ok {
+        return Err(tr!("安装失败：{msg}", msg = run.message));
+    }
+    trust::remember_publisher(id, &sig.signer, &inst.version);
+    if run.reboot {
+        crate::system::mark_reboot_needed(&tr!("{name} 安装", name));
+        Ok(tr!("{name} 已安装，需要重启电脑", name))
+    } else {
+        Ok(tr!("{name} 已安装", name))
+    }
 }
 
 #[cfg(test)]
@@ -1287,6 +1535,68 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn side_by_side_copies_need_the_same_product() {
+        let app = |key: &str, name: &str, version: &str| InstalledApp {
+            name: name.into(),
+            version: version.into(),
+            publisher: if name.starts_with("MariaDB") { "MariaDB Corporation Ab".into() } else { "Microsoft Corporation".into() },
+            location: String::new(),
+            install_date: String::new(),
+            size: 0,
+            scope: "machine".into(),
+            x86: false,
+            key_name: key.into(),
+            update_id: None,
+            bits: 0,
+            dir: String::new(),
+        };
+        let upd = |available: &str| AppUpdate { available: available.into(), ..Default::default() };
+        // MariaDB keeps each major version: 13.1 is in, winget still offers 13.1 for 12.3
+        let maria = [app("m12", "MariaDB 12.3 (x64)", "12.3.1"), app("m13", "MariaDB 13.1 (x64)", "13.1.2")];
+        assert!(newer_copy_installed(&upd("13.1.2"), &maria[0], &maria));
+        // the x86 redistributable being newer doesn't mean the x64 one is up to date
+        let vc = [
+            app("x86", "Microsoft Visual C++ 2015-2022 Redistributable (x86) - 14.42.34433", "14.42.34433.0"),
+            app("x64", "Microsoft Visual C++ 2015-2022 Redistributable (x64) - 14.38.33135", "14.38.33135.0"),
+        ];
+        assert!(!newer_copy_installed(&upd("14.42.34433.0"), &vc[1], &vc));
+        // Edge and the WebView2 runtime share version numbers
+        let edge = [app("e", "Microsoft Edge", "131.0.2903.112"), app("w", "Microsoft Edge WebView2 Runtime", "131.0.2903.99")];
+        assert!(!newer_copy_installed(&upd("131.0.2903.112"), &edge[1], &edge));
+        assert_eq!(name_family("MariaDB 12.3 (x64)"), "mariadb (x64)");
+    }
+
+    #[test]
+    fn shared_folders_are_not_an_app_folder() {
+        assert!(is_shared_dir("C:\\"));
+        assert!(is_shared_dir(&util::env("windir")));
+        assert!(is_shared_dir(&format!("{}\\System32", util::env("windir"))));
+        assert!(is_shared_dir(&format!("{}\\", util::env("ProgramFiles"))));
+        assert!(!is_shared_dir(&format!("{}\\obs-studio", util::env("ProgramFiles"))));
+    }
+
+    #[test]
+    fn steam_apps_are_left_to_steam() {
+        let mk = |key: &str| InstalledApp {
+            name: "VRoid Studio".into(),
+            version: String::new(),
+            publisher: "pixiv Inc.".into(),
+            location: String::new(),
+            install_date: String::new(),
+            size: 0,
+            scope: "machine".into(),
+            x86: false,
+            key_name: key.into(),
+            update_id: None,
+            bits: 0,
+            dir: String::new(),
+        };
+        assert!(steam_managed(&mk("Steam App 1486350")));
+        assert!(!steam_managed(&mk("VRoid Studio_is1")));
+        assert!(!steam_managed(&mk("{5C0E4A7D-1F2B-4C1A-9E77-0A1B2C3D4E5F}")));
+    }
 
     #[test]
     fn vs_installers_and_handoff() {
@@ -1388,6 +1698,15 @@ mod tests {
     }
 
     #[test]
+    fn installer_failed_text() {
+        let out = "Found Git [Git.Git] Version 2.56.1.2\r\nStarting package install...\r\n  ██████ 100%\rInstaller failed with exit code: 5\r\n";
+        let t = winget_error_text(0x8A150006, out);
+        assert!(t.contains("退出码 5") && t.contains("正在运行"), "{t}");
+        assert!(!winget_error_text(0x8A150006, "").contains("退出码"));
+        assert_eq!(winget_error_text(0x8A150105, ""), "磁盘空间不足");
+    }
+
+    #[test]
     fn winget_temp_folders() {
         assert!(is_temp_dir_of("Microsoft.Edge.131.0.2903.70", "Microsoft.Edge"));
         assert!(is_temp_dir_of("microsoft.edge", "Microsoft.Edge"));
@@ -1412,6 +1731,53 @@ mod tests {
             key_name: key.into(),
             update_id: None,
         }
+    }
+
+    #[test]
+    fn old_version_from_windows_list() {
+        let u = AppUpdate {
+            id: "Python.Launcher".into(),
+            name: "Python Launcher".into(),
+            installed: "< 3.15.2".into(),
+            available: "3.15.3".into(),
+            source: "winget".into(),
+            publisher: String::new(),
+            scope: String::new(),
+            ignored: false,
+        };
+        let a = InstalledApp { name: "Python Launcher".into(), version: "3.14.10150.0".into(), ..arp("{E0E69DA9}", "machine") };
+        assert_eq!(shown_old_version(&u, Some(&a)), "3.14.10150.0");
+        assert_eq!(shown_old_version(&u, None), "< 3.15.2");
+        let plain = AppUpdate { installed: "2.101.0".into(), ..u.clone() };
+        assert_eq!(shown_old_version(&plain, Some(&a)), "2.101.0");
+        assert!(winget_range("> 1.0") && !winget_range("1.0"));
+    }
+
+    #[test]
+    fn side_by_side_major_versions() {
+        let app = |key: &str, name: &str, version: &str| InstalledApp {
+            name: name.into(),
+            version: version.into(),
+            publisher: "MariaDB Corporation Ab".into(),
+            ..arp(key, "machine")
+        };
+        let u = AppUpdate {
+            id: "MariaDB.Server".into(),
+            name: "MariaDB 12.3 (x64)".into(),
+            installed: "12.3.2.0".into(),
+            available: "13.1.2.0".into(),
+            source: "winget".into(),
+            publisher: String::new(),
+            scope: String::new(),
+            ignored: false,
+        };
+        let old = app("{A}", "MariaDB 12.3 (x64)", "12.3.2.0");
+        let new = app("{B}", "MariaDB 13.1 (x64)", "13.1.2.0");
+        assert!(newer_copy_installed(&u, &old, &[old.clone(), new.clone()]));
+        assert!(!newer_copy_installed(&u, &old, &[old.clone()]));
+        // another product of the same publisher with that version number doesn't count
+        let other = app("{C}", "HeidiSQL", "13.1.2.0");
+        assert!(!newer_copy_installed(&u, &old, &[old.clone(), other]));
     }
 
     #[test]

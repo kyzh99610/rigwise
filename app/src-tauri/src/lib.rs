@@ -3,10 +3,13 @@
 #[macro_use]
 mod i18n;
 mod tray;
+mod instance;
+mod elevation;
 mod apps;
 mod cleanup;
 mod disk;
 mod drivers;
+mod vendortools;
 mod progress;
 mod registry;
 mod settings;
@@ -21,10 +24,13 @@ mod wuerr;
 mod wufix;
 mod hw;
 mod nvml;
+mod adlx;
 mod pdh;
 mod clock;
 mod procs;
 mod sensors;
+mod sharedmem;
+mod startup;
 mod bench;
 mod stress;
 mod tips;
@@ -33,13 +39,14 @@ mod msr;
 mod spd;
 mod memtiming;
 mod superio;
+mod asusfan;
 mod smu;
 mod guide;
 mod catdrv;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use progress::Reporter;
 
@@ -106,11 +113,34 @@ async fn reboot_now() -> Result<(), String> {
 
 #[tauri::command]
 fn relaunch_admin(app: AppHandle) -> Result<(), String> {
-    system::relaunch_as_admin()?;
-    // The development build loads its page from the dev server, which stops when this process
-    // exits; keep it running there so the admin window can load. The release build embeds the page.
+    // the elevated copy has to take the single-instance lock itself
+    instance::release();
+    let child = match elevation::relaunch_elevated() {
+        Ok(c) => c,
+        Err(e) => {
+            instance::reclaim();
+            return Err(e.message());
+        }
+    };
     if !cfg!(debug_assertions) {
+        if let Some(h) = child {
+            std::thread::spawn(move || elevation::wait_and_close(h));
+        }
         app.exit(0);
+        return Ok(());
+    }
+    // The development build loads its page from the dev server, which stops when this process
+    // exits. So this process stays, out of sight (no window, no tray icon), until the admin
+    // window closes; the release build embeds the page and simply quits.
+    for w in tauri::Manager::webview_windows(&app).values() {
+        let _ = w.hide();
+    }
+    tray::remove(&app);
+    if let Some(h) = child {
+        std::thread::spawn(move || {
+            elevation::wait_and_close(h);
+            app.exit(0);
+        });
     }
     Ok(())
 }
@@ -158,12 +188,24 @@ fn get_settings() -> settings::Settings {
 }
 
 #[tauri::command]
-fn save_settings(settings: settings::Settings) -> Result<(), String> {
+fn save_settings(app: AppHandle, settings: settings::Settings) -> Result<(), String> {
     let on = settings.ring0;
+    let smu_changed = settings::load().smu_sensors != settings.smu_sensors;
     settings::save(&settings)?;
     ring0::set_enabled(on);
+    if smu_changed {
+        // the sampler opens (or drops) the SMU table on its next retry
+        sensors::release_ring0();
+    }
     i18n::apply(&settings.language);
+    sensors::set_shared(&app, settings.shared_memory);
     Ok(())
+}
+
+/// Whether the shared memory for other programs is being written, its name and why not.
+#[tauri::command]
+fn shared_memory_status() -> sharedmem::Status {
+    sharedmem::status()
 }
 
 #[tauri::command]
@@ -579,6 +621,22 @@ async fn rescan_devices() -> Result<String, String> {
     .await?
 }
 
+/// Open Intel's or AMD's own driver tool (vendortools.rs).
+#[tauri::command]
+fn open_vendor_tool(tool: String) -> Result<(), String> {
+    vendortools::open(&tool)
+}
+
+#[tauri::command]
+async fn install_vendor_tool(app: AppHandle, state: State<'_, AppState>, tool: String) -> Result<String, String> {
+    let guard = begin(&state, tr!("安装 Intel 驱动与支持助理"))?;
+    blocking(move || {
+        let _g = guard;
+        vendortools::install(&tool, &settings::load(), &Reporter::new(&app, "drivers"))
+    })
+    .await?
+}
+
 #[tauri::command]
 fn open_settings(page: String) -> Result<(), String> {
     const ALLOWED: &[&str] = &["windowsupdate", "windowsupdate-history", "recovery", "network-status", "dateandtime", "storagesense", "windowsupdate-options", "store-updates"];
@@ -674,6 +732,50 @@ async fn fix_registry(
         }
         let res = registry::fix(&issues, &rep);
         RegOutcome { confirm: None, restore_point: rp_msg, result: Some(res) }
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ startup items
+
+#[tauri::command]
+async fn scan_startup() -> Result<Vec<startup::Item>, String> {
+    blocking(startup::scan).await
+}
+
+#[derive(Serialize)]
+struct StartupOutcome {
+    confirm: Option<String>,
+    restore_point: String,
+    results: Vec<startup::ChangeResult>,
+}
+
+#[tauri::command]
+async fn apply_startup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    changes: Vec<startup::Change>,
+    skip_restore_point: bool,
+) -> Result<StartupOutcome, String> {
+    let guard = begin(&state, tr!("更改开机启动"))?;
+    if startup::needs_admin(&changes) && !util::is_admin() {
+        return Err("NEED_ADMIN".into());
+    }
+    blocking(move || {
+        let _g = guard;
+        let s = settings::load();
+        let rep = Reporter::new(&app, "startup");
+        // only this user's own entries without admin rights: switching them back is enough of a way back
+        let mut rp = String::new();
+        if util::is_admin() && startup::restore_point_due() {
+            match restore_point_first(&s, skip_restore_point, &rep, &tr!("更改开机启动")) {
+                Ok(m) => rp = m,
+                Err(m) => return StartupOutcome { confirm: Some(m), restore_point: String::new(), results: vec![] },
+            }
+            startup::restore_point_done();
+        }
+        let results = startup::apply(&changes, &rep);
+        StartupOutcome { confirm: None, restore_point: rp, results }
     })
     .await
 }
@@ -848,10 +950,11 @@ async fn export_report() -> Result<String, String> {
         let h = cached.unwrap_or_else(hw::info);
         let disks = disk::scan(&Reporter::silent("disks")).disks;
         let mut text = hw::report(&h, &disks);
-        let t = tips::tips(&h, false);
+        // "good" tips are not suggestions: leave them out, and the heading too when nothing is left
+        let t: Vec<_> = tips::tips(&h, false).into_iter().filter(|x| x.level != "good").collect();
         if !t.is_empty() {
             text.push_str(&format!("\n{}\n", tr!("建议")));
-            for x in t.iter().filter(|x| x.level != "good") {
+            for x in &t {
                 text.push_str(&format!("  · [{}] {}\n", x.area, x.title));
             }
         }
@@ -1018,11 +1121,76 @@ fn windows_memory_diagnostic() -> Result<(), String> {
     if r.0 as isize > 32 { Ok(()) } else { Err(tr!("没能打开 Windows 内存诊断")) }
 }
 
+/// Development build only: it is a console program, so `tauri dev` can show its output. Started
+/// outside a terminal (以管理员身份重新打开, or a double-click), Windows gives it an empty black
+/// console window of its own; close that one. A console shared with a terminal is kept.
+#[cfg(debug_assertions)]
+fn drop_own_console() {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList, SetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+    let mut ids = [0u32; 2];
+    // 1 = no other process (no terminal) is attached: the console was made just for us
+    if unsafe { GetConsoleProcessList(&mut ids) } == 1 {
+        let _ = unsafe { FreeConsole() };
+        // The standard handles still point at the freed console. Children started with inherited
+        // stdio (Explorer for folders, settings pages, vendor tools) would then fail with
+        // ERROR_NOT_SUPPORTED (os error 50); empty handles are what a release (GUI) build has.
+        for h in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            let _ = unsafe { SetStdHandle(h, HANDLE::default()) };
+        }
+    }
+}
+
+/// `RigWise.exe --install-pawnio`: run by the installer (already elevated, no window) when the user
+/// ticked PawnIO on its optional-components page, or passed /INSTALLPAWNIO to a silent install.
+/// Same path as the 设置 page: official GitHub release, SHA-256 and signer check, then the official
+/// setup with -install -silent. Exit code: 0 installed and running, 3010 installed but needs a
+/// restart, 1 failed (the reason is in the log).
+fn install_pawnio_for_setup() -> i32 {
+    util::log(&tr!("安装程序请求安装 PawnIO 驱动（安装向导里勾选了，或者命令行用了 /INSTALLPAWNIO）"));
+    match ring0::install(&progress::Reporter::silent("pawnio")) {
+        Ok(msg) => {
+            util::log(&tr!("安装 PawnIO：{msg}", msg));
+            if ring0::status().state == "ready" { 0 } else { 3010 }
+        }
+        Err(e) => {
+            util::log(&tr!("安装 PawnIO 失败：{e}", e));
+            1
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // The installer's PawnIO page runs `RigWise.exe --install-pawnio`: a one-shot helper without a
+    // window, so it takes no part in the single-instance check below.
+    let setup_helper = std::env::args().skip(1).any(|a| a == "--install-pawnio");
+    // Only one copy: a second launch brings the running window to the front and quits here,
+    // before any startup work (data migration, leftover sweep, scans, PawnIO).
+    if !setup_helper && !instance::claim() {
+        return;
+    }
+    #[cfg(debug_assertions)]
+    drop_own_console();
     // renamed in 0.6: bring settings, logs and registry backups over from the old data folder
     util::migrate_old_data();
     i18n::init();
+    if setup_helper {
+        std::process::exit(install_pawnio_for_setup());
+    }
+    // Administrator account: ask UAC for an elevated copy before anything else opens; "否" carries
+    // on here with normal rights (the exe itself is asInvoker, see elevation.rs). The elevated copy
+    // takes the single-instance lock itself, so let go of it during the hand-over.
+    if elevation::ask_at_start() {
+        instance::release();
+        if elevation::relaunch_at_start() {
+            return;
+        }
+        // declined: take the lock back (if another copy took it meanwhile, that one is in front now)
+        if !instance::claim() {
+            return;
+        }
+    }
     let admin = if util::is_admin() { tr!("是") } else { tr!("否") };
     util::log(&tr!("RigWise {version} 启动（管理员：{admin}）", version = env!("CARGO_PKG_VERSION"), admin));
     // Leftover "PawnIO in use" marker after a crash → keep ring-0 reads off until the user says so.
@@ -1038,6 +1206,24 @@ pub fn run() {
         let _ = std::fs::create_dir_all(&dir);
         // SAFETY: still single-threaded here, before Tauri or any worker thread starts.
         unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &dir) };
+    }
+    // Development builds only: `--debug-port=<n>` (passed on by an admin relaunch, see
+    // elevation::relaunch_elevated) or RIGWISE_DEBUG_PORT opens a local WebView2 debugging port, so a test tool can drive
+    // the elevated window, which Windows keeps out of reach of normal programs. While it is open
+    // any local program can control this window, so it is for supervised test runs only.
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
+    #[cfg(debug_assertions)]
+    if let Some(port) = std::env::args()
+        .find_map(|a| a.strip_prefix("--debug-port=").and_then(|p| p.parse::<u16>().ok()))
+        .or_else(|| std::env::var("RIGWISE_DEBUG_PORT").ok().and_then(|p| p.parse::<u16>().ok()))
+    {
+        util::log(&format!("development build: WebView2 debugging port {port} is open"));
+        // These replace the webview's default arguments, so repeat them (wry's defaults).
+        for w in context.config_mut().app.windows.iter_mut() {
+            w.additional_browser_args =
+                Some(format!("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port={port}"));
+        }
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -1055,6 +1241,9 @@ pub fn run() {
             busy_state,
             get_settings,
             save_settings,
+            shared_memory_status,
+            scan_startup,
+            apply_startup,
             get_language_info,
             get_translations,
             set_language,
@@ -1084,6 +1273,8 @@ pub fn run() {
             run_repair,
             scan_disks,
             install_smartctl,
+            open_vendor_tool,
+            install_vendor_tool,
             rescan_devices,
             open_settings,
             hw_info,
@@ -1115,7 +1306,13 @@ pub fn run() {
         ])
         .setup(|app| {
             tray::create(app.handle())?;
+            instance::listen(app.handle());
+            // the installer asks a running RigWise to quit before it replaces it
+            elevation::listen_for_installer(app.handle().clone(), app.state::<AppState>().busy.clone());
             updater::start(app.handle().clone());
+            if settings::load().shared_memory {
+                sensors::set_shared(app.handle(), true);
+            }
             Ok(())
         })
         .on_window_event(|w, e| {
@@ -1127,11 +1324,12 @@ pub fn run() {
                 }
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
                 ring0::clean_exit();
+                instance::release();
             }
         });
 }
@@ -1153,6 +1351,29 @@ mod code_tests {
 #[cfg(test)]
 mod live {
     use super::*;
+
+    /// A debug build started on its own console (the admin relaunch) frees it at start; starting
+    /// child processes must still work afterwards. Opens and closes one console window.
+    /// Writes the outcome to the file in RIGWISE_TEST_OUT (the test's own stdout is gone by then).
+    #[test]
+    #[ignore]
+    fn live_spawn_after_console_drop() {
+        use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+        let mut ids = [0u32; 4];
+        let alone = unsafe { GetConsoleProcessList(&mut ids) };
+        if std::env::var("RIGWISE_OLD_DROP").is_ok() {
+            let _ = unsafe { FreeConsole() };
+        } else {
+            drop_own_console();
+        }
+        let gui = std::process::Command::new("rundll32.exe").env_remove("WEBVIEW2_USER_DATA_FOLDER").spawn().map(|mut c| c.wait().map(|s| s.code()));
+        let con = std::process::Command::new("cmd.exe").args(["/c", "exit", "0"]).status().map(|s| s.success());
+        let out = format!("processes on console at start: {alone}\nGUI child: {gui:?}\nconsole child: {con:?}\n");
+        if let Ok(p) = std::env::var("RIGWISE_TEST_OUT") {
+            let _ = std::fs::write(p, &out);
+        }
+        assert!(gui.is_ok() && con.is_ok(), "{out}");
+    }
 
     /// Run from an elevated prompt: secured download folder, turbo limits, per-core multipliers and a
     /// fresh low-level diagnostics file (SPD with per-DIMM bus locking, Super I/O with CR07 restore).

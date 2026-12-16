@@ -19,8 +19,9 @@
 | 硬盘健康 | 读取 SMART / NVMe 健康数据（不装额外软件也能读 NVMe），给出寿命和风险提示 |
 | 垃圾清理 | 临时文件、更新缓存、旧安装包、显卡驱动残留；被占用的文件自动跳过 |
 | 注册表 | 只清理指向已不存在文件的条目，每一项删除前都导出 `.reg` 备份，可以一键还原 |
+| 开机启动 | 列出开机自动运行的程序、计划任务和第三方服务，可以关掉不需要的（随时能改回来）；会提示哪些是给这台电脑上没有的硬件用的，比如没有三星硬盘时的 Samsung Magician |
 | 硬件信息 | CPU（实测每个核心的真实频率）、缓存、内存条、主板、显卡；检查 BIOS 设置和常见问题，可选给出超频 / 降压建议（只给建议，不改任何设置） |
-| 实时监控 | 每个逻辑处理器的占用、内核态 / 用户态 / 中断 / DPC、休眠状态；进程列表（普通权限也能看全）；内存构成；显卡；硬盘和网络；最高 / 最低 / 平均值；可无限时长记录到 CSV |
+| 实时监控 | 每个逻辑处理器的占用、内核态 / 用户态 / 中断 / DPC、休眠状态；进程列表（普通权限也能看全）；内存构成；显卡（NVIDIA 和 AMD 显卡、AMD 核显可看温度、频率、功耗和风扇）；硬盘和网络；最高 / 最低 / 平均值；可无限时长记录到 CSV；可选把读数通过共享内存提供给桌面小部件和脚本（[格式说明](docs/shared-memory.md)） |
 | 跑分 | 硬盘顺序 / 随机读写（多种队列深度）、内存带宽和延迟、CPU 单核 / 多核 |
 | 稳定性测试 | CPU 满载并逐题校验计算结果（能抓出超频或降压后算错的核心）、Windows 内的内存检测、Windows 内存诊断入口 |
 
@@ -42,9 +43,11 @@ CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风�
 
 ## 下载和安装
 
-在 [Releases](../../releases) 页面下载 `RigWise_x.y.z_x64-setup.exe`，双击安装（安装到当前用户，不需要管理员权限）。系统要求：Windows 10 / 11 64 位。
+在 [Releases](../../releases) 页面下载 `RigWise_x.y.z_x64-setup.exe`，双击安装（装到 Program Files，安装时会请求一次管理员权限；以前装在用户目录里的旧版会被自动替换，数据和设置保留）。系统要求：Windows 10 / 11 64 位。
 
-安装版启动时会请求管理员权限（Windows 会弹出 UAC 提示），因为安装驱动和系统更新需要管理员权限。点“否”也能用，只是这些功能会受限。
+用管理员账户时，安装版每次启动会先请求管理员权限（Windows 弹出 UAC 提示），因为安装驱动和系统更新、修复系统、读取传感器和硬盘详细数据需要管理员权限：点“是”可以用全部功能；点“否”程序也会打开，以普通权限运行，可以扫描，需要时再点“以管理员身份重新打开”。标准（非管理员）账户不会弹提示，直接以普通权限运行。不想每次启动都被问，可以在“设置 → 外观和窗口”里关掉“启动时请求管理员权限”。
+
+升级时直接运行新版安装程序：机灵正在运行的话，安装程序会先问一声，再让它自己退出；如果它正在安装更新、清理或做测试，会等它做完后让你点“重试”。从 0.6.0 升级时，安装程序会提示你先手动退出旧版。
 
 安装包目前没有购买代码签名证书，第一次运行时 Windows 可能提示“Windows 已保护你的电脑”：点“更多信息”→“仍要运行”即可。可以用发布页上写的 SHA-256 核对下载的文件没有被改过（PowerShell：`Get-FileHash RigWise_*.exe`）。从 0.6 之后的版本起，安装包由 GitHub 从源代码自动打包，并附有 GitHub 签发的来源证明：装了 [GitHub CLI](https://cli.github.com/) 的话，运行 `gh attestation verify RigWise_x.y.z_x64-setup.exe -R kyzh99610/rigwise`，通过就说明它确实出自这个仓库、没被改过。只从这个仓库的发布页或 winget 下载，其他网站上的安装包可能被人改过。
 
@@ -80,7 +83,11 @@ cargo test --lib
 
 ## 技术栈
 
-Rust + [Tauri 2](https://tauri.app/)，前端是不依赖框架的 TypeScript。直接调用 Windows API：Windows Update Agent COM、WMI、PDH、NtQuerySystemInformation、DXGI、NVML、DeviceIoControl 等。
+Rust + [Tauri 2](https://tauri.app/)，前端是不依赖框架的 TypeScript。直接调用 Windows API：Windows Update Agent COM、WMI、PDH、NtQuerySystemInformation、DXGI、NVML、AMD ADLX、DeviceIoControl 等。
+
+## 作者
+
+由 [kyzh99610](https://github.com/kyzh99610) 打造、实机测试和发布。每个版本的传感器读数、内存时序、更新和清理流程，都在 i9-13900KS（ROG STRIX Z690-A D4、RTX 5070）、Ryzen 9 7950X3D（BIOSTAR X870E VALKYRIE）等多台电脑上逐项核对过，并和 HWiNFO、nvidia-smi 等工具对照。
 
 ## 许可证
 
@@ -100,8 +107,8 @@ RigWise 与文中提到的任何商业软件或硬件厂商都没有关联，相
 **RigWise** is a free, open-source (GPL-3.0) all-in-one PC maintenance and hardware toolkit for Windows 10/11:
 
 - **Updates:** software via winget, WHQL drivers via Windows Update, NVIDIA drivers checked against nvidia.com, and Windows Update with error explanations and a repair ladder.
-- **Cleanup and repair:** junk cleanup, a cautious registry cleaner that backs up every key to `.reg` before deleting it, and DISM/SFC.
-- **Hardware:** detailed hardware info with real measured per-core clocks, SMART/NVMe drive health, and a live monitor (per-logical-processor load, kernel/DPC time, processes, memory, GPU, disk, network, CSV logging).
+- **Cleanup and repair:** junk cleanup, a cautious registry cleaner that backs up every key to `.reg` before deleting it, a startup manager (programs, scheduled tasks and third-party services; every change can be switched back, and it points out tools for hardware the PC doesn't have, such as Samsung Magician without a Samsung drive), and DISM/SFC.
+- **Hardware:** detailed hardware info with real measured per-core clocks, SMART/NVMe drive health, and a live monitor (per-logical-processor load, kernel/DPC time, processes, memory, GPU, disk, network, CSV logging), optionally shared with other programs through [shared memory](docs/shared-memory.md).
 - **Testing:** disk, memory and CPU benchmarks, plus stability tests (verified CPU burn-in and an in-Windows memory test).
 
 The optional low-level sensors (CPU temperature and power, power limits, SPD and live memory timings, fan speeds) use the signed, open-source PawnIO driver. It is downloaded from its official release only after you confirm, and it is used read-only.
@@ -109,6 +116,10 @@ The optional low-level sensors (CPU temperature and power, power limits, SPD and
 The interface is available in 简体中文, 繁體中文, English, 日本語, 한국어, Deutsch, Français, Español, Português (Brasil) and Русский. It follows the Windows display language by default; you can also pick one in the installer or in Settings.
 
 Download `RigWise_x.y.z_x64-setup.exe` from [Releases](../../releases) (Windows 10/11, 64-bit). The installer isn't code-signed yet, so SmartScreen may warn on first run: choose "More info" → "Run anyway", and compare the file with the SHA-256 on the release page. Releases after 0.6.0 are built by GitHub Actions and carry a build-provenance attestation: `gh attestation verify RigWise_x.y.z_x64-setup.exe -R kyzh99610/rigwise`. Software updates inside RigWise must match the winget manifest hash, be signed by the same publisher as the installed program, and (by default) have been out for 3 days, so a hacked vendor site can't slip a poisoned installer through. RigWise checks for its own new versions every 6 hours (turn it off in Settings → About and updates), downloads them in the background, checks the RigWise update signature, SHA-256 and Authenticode signature, scans the file with Defender, and installs only when you click "Restart and update". Each release also carries that signature as a `.minisig` file; check it yourself with [minisign](https://jedisct1.github.io/minisign/): `minisign -Vm RigWise_x.y.z_x64-setup.exe -P RWS6gOSXM8wrejgwu8cYtQ+wJCjUZfxsN8CBlzrkcTWd+wP8kAZWSR3D`. To build it yourself, see the commands above (Rust stable with the MSVC toolchain, Node 20+).
+
+### Author
+
+Built, tested on real hardware and released by [kyzh99610](https://github.com/kyzh99610). Sensor readings, memory timings, updates and cleanup are checked on several PCs, among them an i9-13900KS (ROG STRIX Z690-A D4, RTX 5070) and a Ryzen 9 7950X3D (BIOSTAR X870E VALKYRIE), and compared with tools such as HWiNFO and nvidia-smi.
 
 ### Code signing policy
 

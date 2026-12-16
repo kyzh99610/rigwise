@@ -501,12 +501,18 @@ pub fn start(app: AppHandle) {
 
 // ------------------------------------------------------------------ install
 
-/// The folder the installer put RigWise in (default value of HKCU\Software\RigWise contributors\RigWise).
+/// The folder the installer put RigWise in: default value of Software\RigWise contributors\RigWise,
+/// under HKLM since the per-machine installer (0.6.5), under HKCU for an older per-user install.
 fn installed_dir() -> Option<PathBuf> {
-    let k = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey(r"Software\RigWise contributors\RigWise").ok()?;
-    let v: String = k.get_value("").ok()?;
-    let v = v.trim().trim_matches('"');
-    if v.is_empty() { None } else { Some(PathBuf::from(v)) }
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
+    [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER].into_iter().find_map(|root| {
+        let k = winreg::RegKey::predef(root)
+            .open_subkey_with_flags(r"Software\RigWise contributors\RigWise", KEY_READ | KEY_WOW64_64KEY)
+            .ok()?;
+        let v: String = k.get_value("").ok()?;
+        let v = v.trim().trim_matches('"');
+        (!v.is_empty()).then(|| PathBuf::from(v))
+    })
 }
 
 /// Why this copy can't install an update, if it can't.
@@ -573,6 +579,11 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
 pub fn after_start() {
     let marker = util::data_dir().join(PENDING_FILE);
     let Ok(text) = fs::read_to_string(&marker) else { return };
+    if !util::is_admin() {
+        // The installer restarts us (/R) with its own rights, and the elevated copy that follows the
+        // UAC question is the one that can clean the admin-only downloads folder: leave it the marker.
+        return;
+    }
     let _ = fs::remove_file(&marker);
     let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
     let to = v["to"].as_str().unwrap_or("").to_string();

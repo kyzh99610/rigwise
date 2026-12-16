@@ -70,6 +70,8 @@ pub struct Cpu {
     /// the CPU supports virtualization but the BIOS has it switched off (for tips.rs; the text above is translated)
     #[serde(skip)]
     pub vt_off_in_bios: bool,
+    /// mobile (soldered BGA) processor, see `mobile_cpu`
+    pub mobile: bool,
 }
 
 /// Well-known code names (family, model); unknown ones stay empty rather than guessed.
@@ -292,6 +294,7 @@ pub fn cpu(sm: &[Sm]) -> Cpu {
             c.base_mhz = p.w(0x16).unwrap_or(0) as u32;
         }
     }
+    c.mobile = mobile_cpu(&c.name, &c.socket);
     c.measured = clock::measure_all(15);
     c.max_mhz = c.measured.iter().map(|m| m.mhz).max().unwrap_or(0);
     c.p_max_mhz = c.measured.iter().filter(|m| m.kind == "P").map(|m| m.mhz).max().unwrap_or(0);
@@ -311,6 +314,127 @@ pub fn cpu(sm: &[Sm]) -> Cpu {
         tr!("不支持")
     };
     c
+}
+
+/// Mobile processors (soldered, run by the laptop maker's firmware): a BGA or AMD FP / FT / FL socket in
+/// SMBIOS, or the model number's suffix (i7-12700H, Ryzen 9 5980HX, Core Ultra 7 258V, i7-1065G7,
+/// Ryzen AI 9 HX 370). Desktop suffixes (K, F, T, X, X3D, G, GE …) and plain numbers are not mobile.
+pub fn mobile_cpu(name: &str, socket: &str) -> bool {
+    let s = socket.trim().to_uppercase();
+    if s.contains("BGA") || s.starts_with("FP") || s.starts_with("FT") || s.starts_with("FL1") {
+        return true;
+    }
+    let n = name.to_uppercase();
+    if n.contains("RYZEN AI") || n.contains("RYZEN Z") {
+        return true;
+    }
+    for w in n.split_whitespace() {
+        let w = w.rsplit('-').next().unwrap_or(w); // "i9-13980HX" → "13980HX"
+        let digits = w.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digits == 0 && w.len() >= 3 && w.starts_with('N') && w[1..].chars().all(|c| c.is_ascii_digit()) {
+            return true; // Intel N100 / N200 / N95
+        }
+        if digits < 3 {
+            continue; // "13th", "@", "2.30GHz"
+        }
+        // only the first model number counts: "Ryzen 7 8700G w/ Radeon 780M" is a desktop chip
+        let mut suffix = w[digits..].chars();
+        return match suffix.next() {
+            Some('H' | 'U' | 'Y' | 'P' | 'M' | 'Q' | 'V') => true,
+            Some('G') => suffix.next().is_some_and(|c| c.is_ascii_digit()), // i7-1065G7; Ryzen 5 5600G is desktop
+            _ => false,
+        };
+    }
+    false
+}
+
+// ------------------------------------------------------------------ laptop or desktop
+
+/// SMBIOS type 3 chassis type (bit 7 is the lock flag): its name (untranslated, for `i18n::t`), and
+/// whether it is a portable computer (None: the type says nothing, e.g. Other / Unknown or a value from a newer spec).
+fn chassis_kind(t: u8) -> (&'static str, Option<bool>) {
+    match t & 0x7F {
+        0x03 | 0x04 | 0x05 | 0x0F | 0x10 => (tk!("台式机"), Some(false)),
+        0x06 | 0x07 => (tk!("塔式机箱"), Some(false)),
+        0x08 => (tk!("便携式电脑"), Some(true)),
+        0x09 | 0x0A => (tk!("笔记本"), Some(true)),
+        0x0B => (tk!("掌上设备"), Some(true)),
+        0x0D => (tk!("一体机"), Some(false)),
+        0x0E => (tk!("轻薄笔记本"), Some(true)),
+        0x11 | 0x17 | 0x1C => (tk!("服务器"), Some(false)),
+        0x18 => (tk!("密封式整机"), Some(false)),
+        0x1E => (tk!("平板电脑"), Some(true)),
+        0x1F => (tk!("二合一（可翻转）"), Some(true)),
+        0x20 => (tk!("二合一（可拆卸）"), Some(true)),
+        0x22 => (tk!("嵌入式电脑"), Some(false)),
+        0x23 => (tk!("迷你主机"), Some(false)),
+        0x24 => (tk!("电脑棒"), Some(false)),
+        _ => ("", None),
+    }
+}
+
+fn chassis_type(sm: &[Sm]) -> u8 {
+    sm.iter().find(|s| s.ty == 3).and_then(|s| s.b(0x05)).unwrap_or(0)
+}
+
+/// Everything that tells a laptop from a desktop, all read offline.
+#[derive(Clone, Debug, Default)]
+pub struct FormHints {
+    /// SMBIOS type 3 chassis type, 0 when missing
+    pub chassis: u8,
+    /// a long-term system battery (a UPS reports itself as short-term and doesn't count)
+    pub battery: bool,
+    /// the firmware has a lid switch
+    pub lid: bool,
+    /// the ACPI preferred power profile is Mobile or Slate
+    pub pm_mobile: bool,
+    pub mobile_cpu: bool,
+    /// every memory module is a SO-DIMM, soldered, or LPDDR
+    pub mobile_memory: bool,
+}
+
+/// Laptop or not, and the evidence. The chassis type decides when the firmware fills it in; a
+/// "desktop" chassis is overruled only by a lid and a battery together with a mobile platform
+/// (laptop firmware that kept AMI's default type 0x03). Without a usable chassis type it takes a lid
+/// or a battery plus one more hint, so a desktop on a UPS or a mini PC with a mobile CPU stays a desktop.
+pub fn laptop_verdict(h: &FormHints) -> (bool, String) {
+    let (name, portable) = chassis_kind(h.chassis);
+    let platform = h.mobile_cpu || h.pm_mobile || h.mobile_memory;
+    let laptop = match portable {
+        Some(true) => true,
+        Some(false) => h.lid && h.battery && (h.mobile_cpu || h.pm_mobile),
+        None => (h.lid && h.battery) || ((h.lid || h.battery) && platform),
+    };
+    let mut why = vec![];
+    if !name.is_empty() {
+        why.push(tr!("SMBIOS 机箱类型：{name}", name = crate::i18n::t(name)));
+    }
+    for (on, text) in [
+        (h.battery, tk!("有内置电池")),
+        (h.lid, tk!("有翻盖开关")),
+        (h.pm_mobile, tk!("固件电源配置为移动设备")),
+        (h.mobile_cpu, tk!("移动版处理器")),
+        (h.mobile_memory, tk!("笔记本内存（SO-DIMM / 板载）")),
+    ] {
+        if on {
+            why.push(crate::i18n::t(text));
+        }
+    }
+    (laptop, why.join(&tr!("；")))
+}
+
+/// (long-term battery, lid switch, ACPI profile Mobile / Slate) from the power manager.
+fn power_hints() -> (bool, bool, bool) {
+    use windows::Win32::System::Power::{
+        CallNtPowerInformation, POWER_PLATFORM_ROLE_V2, PlatformRoleMobile, PlatformRoleSlate, PowerDeterminePlatformRoleEx, SYSTEM_POWER_CAPABILITIES, SystemPowerCapabilities,
+    };
+    let mut c = SYSTEM_POWER_CAPABILITIES::default();
+    let ok = unsafe {
+        CallNtPowerInformation(SystemPowerCapabilities, None, 0, Some(&mut c as *mut _ as *mut core::ffi::c_void), std::mem::size_of::<SYSTEM_POWER_CAPABILITIES>() as u32)
+    }
+    .is_ok();
+    let role = unsafe { PowerDeterminePlatformRoleEx(POWER_PLATFORM_ROLE_V2) };
+    (ok && c.SystemBatteriesPresent && !c.BatteriesAreShortTerm, ok && c.LidPresent, role == PlatformRoleMobile || role == PlatformRoleSlate)
 }
 
 // ------------------------------------------------------------------ SMBIOS
@@ -431,6 +555,12 @@ pub struct Board {
     pub secure_boot_off: bool,
     #[serde(skip)]
     pub tpm_missing: bool,
+    /// SMBIOS chassis type ("笔记本", "台式机" …, translated), empty when the firmware leaves it open
+    pub chassis: String,
+    /// laptop, 2-in-1 or tablet: the maker's own firmware (no tuning options), thin cooling, a battery
+    pub laptop: bool,
+    /// the evidence for `laptop` (translated)
+    pub laptop_why: String,
 }
 
 /// SMBIOS baseboard (type 2) manufacturer and product, as the firmware writes them.
@@ -439,7 +569,9 @@ pub fn board_id() -> (String, String) {
 }
 
 fn board(sm: &[Sm], raw_ver: String) -> Board {
-    let mut b = Board { smbios: raw_ver, ..Default::default() };
+    let chassis = chassis_kind(chassis_type(sm)).0;
+    let chassis = if chassis.is_empty() { String::new() } else { crate::i18n::t(chassis) };
+    let mut b = Board { smbios: raw_ver, chassis, ..Default::default() };
     if let Some(x) = sm.iter().find(|s| s.ty == 0) {
         b.bios_vendor = x.st(0x04);
         b.bios_version = x.st(0x05);
@@ -487,12 +619,18 @@ pub struct Module {
     pub size: u64,
     pub kind: String,
     pub form: String,
+    /// SMBIOS type 17 form factor (0x09 DIMM, 0x0D SO-DIMM, 0x0B row of chips = soldered): `form` is
+    /// translated, so code compares this
+    #[serde(skip)]
+    pub form_factor: u8,
     /// rated speed, MT/s
     pub speed: u32,
     /// speed it actually runs at, MT/s
     pub configured: u32,
     pub maker: String,
     pub part: String,
+    /// the BIOS copies it from the SPD; used to put SMBIOS slot names on the SPD readings
+    pub serial: String,
     pub rank: u8,
     /// configured voltage, millivolts
     pub voltage_mv: u16,
@@ -603,6 +741,7 @@ fn memory(sm: &[Sm]) -> Memory {
             slot: d.st(0x10),
             size,
             kind: mem_kind(d.b(0x12).unwrap_or(0)).into(),
+            form_factor: d.b(0x0E).unwrap_or(0),
             form: match d.b(0x0E).unwrap_or(0) {
                 0x09 => tr!("DIMM 台式机内存条"),
                 0x0D => tr!("SO-DIMM 笔记本内存条"),
@@ -613,6 +752,7 @@ fn memory(sm: &[Sm]) -> Memory {
             configured,
             maker: mem_maker(&d.st(0x17)),
             part: d.st(0x1A),
+            serial: d.st(0x18),
             rank: d.b(0x1B).unwrap_or(0) & 0x0F,
             voltage_mv: d.w(0x26).unwrap_or(0),
             ..Default::default()
@@ -621,7 +761,7 @@ fn memory(sm: &[Sm]) -> Memory {
     let names = slot_names(&m.modules.iter().map(|x| x.slot.clone()).zip(banks).collect::<Vec<_>>());
     for (x, name) in m.modules.iter_mut().zip(names) {
         x.slot = name;
-        if let Some((s, cl)) = crate::tips::decode_part(&x.part) {
+        if let (s, cl, true) = crate::tips::rated(x) {
             x.rated_speed = s;
             x.rated_cl = cl;
         }
@@ -742,6 +882,46 @@ pub struct Os {
     pub uptime: String,
     pub arch: String,
     pub computer: String,
+    /// unclean restarts (Kernel-Power 41) in the last 30 days; how many of them followed a blue
+    /// screen; local time of the latest
+    pub unexpected: u32,
+    pub unexpected_bsod: u32,
+    pub unexpected_last: String,
+}
+
+/// Kernel-Power 41 events as wevtutil prints them (/f:xml, newest first): (count, how many had a
+/// blue screen first, time of the newest).
+fn parse_kp41(xml: &str) -> (u32, u32, Option<chrono::DateTime<chrono::Utc>>) {
+    let (mut n, mut bsod, mut last) = (0, 0, None);
+    for ev in xml.split("<Event ").skip(1) {
+        n += 1;
+        let code = ev.split("<Data Name='BugcheckCode'>").nth(1).and_then(|r| r.split('<').next()).and_then(|v| v.trim().parse::<u64>().ok());
+        if code.is_some_and(|c| c != 0) {
+            bsod += 1;
+        }
+        if last.is_none() {
+            last = ev
+                .split("SystemTime='")
+                .nth(1)
+                .and_then(|r| r.get(..19))
+                .and_then(|x| chrono::NaiveDateTime::parse_from_str(x, "%Y-%m-%dT%H:%M:%S").ok())
+                .map(|t| t.and_utc());
+        }
+    }
+    (n, bsod, last)
+}
+
+/// Unclean restarts in the last 30 days from the System log (readable without admin rights).
+fn unexpected_restarts(o: &mut Os) {
+    let q = "/q:*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41 and TimeCreated[timediff(@SystemTime) <= 2592000000]]]";
+    let Ok(out) = util::run("wevtutil", &["qe", "System", q, "/f:xml", "/rd:true", "/c:200"], std::time::Duration::from_secs(20)) else { return };
+    if !out.ok() {
+        return;
+    }
+    let (n, bsod, last) = parse_kp41(&out.stdout);
+    o.unexpected = n;
+    o.unexpected_bsod = bsod;
+    o.unexpected_last = last.map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
 }
 
 fn os() -> Os {
@@ -782,6 +962,7 @@ fn os() -> Os {
     }
     let secs = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
     o.uptime = tr!("{d} 天 {h} 小时 {m} 分", d = secs / 86400, h = secs % 86400 / 3600, m = secs % 3600 / 60);
+    unexpected_restarts(&mut o);
     o
 }
 
@@ -823,6 +1004,25 @@ pub struct Ring0Hw {
     pub smu_err: String,
 }
 
+/// Give each SPD reading the SMBIOS slot name of the stick with the same serial number. The SMBus
+/// address alone does not tell the slot: a laptop with one SO-DIMM per channel has them at 0x50
+/// (channel A) and 0x51 (channel B), where the 2-per-channel guess says "A1" / "A2" (ASUS G513QY).
+/// Sticks without a usable or unique serial keep the guess.
+fn name_spd_slots(spd: &mut [crate::spd::Spd], modules: &[Module]) {
+    for s in spd.iter_mut() {
+        let serial = s.serial.trim();
+        if serial.is_empty() || serial.chars().all(|c| c == '0' || c.eq_ignore_ascii_case(&'F')) {
+            continue;
+        }
+        let hits: Vec<&Module> = modules.iter().filter(|m| m.serial.trim().eq_ignore_ascii_case(serial)).collect();
+        if let [m] = hits.as_slice() {
+            if !m.slot.trim().is_empty() {
+                s.slot = m.slot.clone();
+            }
+        }
+    }
+}
+
 /// SPD, live memory timings and CPU power limits through PawnIO (read-only). Fast when the driver
 /// isn't there; reading every SPD takes about a second the first time, then it is cached.
 pub fn ring0_info() -> Ring0Hw {
@@ -832,7 +1032,10 @@ pub fn ring0_info() -> Ring0Hw {
         return r;
     }
     match crate::spd::modules(false) {
-        Ok(v) => r.spd = v,
+        Ok(v) => {
+            r.spd = v;
+            name_spd_slots(&mut r.spd, &memory(&smbios()).modules);
+        }
         Err(e) => r.spd_err = e,
     }
     match crate::memtiming::read() {
@@ -871,7 +1074,24 @@ pub fn info() -> HwInfo {
     if let Some(c) = ring0.timings.as_ref().map(|t| t.controllers).filter(|c| *c > 0) {
         memory.channels = channel_text(memory.modules.len(), Some(c));
     }
-    HwInfo { cpu: cpu(&sm), board: board(&sm, ver), memory, gpus: gpus(), os: os(), ring0 }
+    let cpu = cpu(&sm);
+    let mut board = board(&sm, ver);
+    let (battery, lid, pm_mobile) = power_hints();
+    let hints = FormHints { chassis: chassis_type(&sm), battery, lid, pm_mobile, mobile_cpu: cpu.mobile, mobile_memory: mobile_memory(&memory.modules) };
+    (board.laptop, board.laptop_why) = laptop_verdict(&hints);
+    HwInfo { cpu, board, memory, gpus: gpus(), os: os(), ring0 }
+}
+
+impl Module {
+    /// soldered to the board: SMBIOS "row of chips", or LPDDR (which is always soldered)
+    pub fn soldered(&self) -> bool {
+        self.form_factor == 0x0B || self.kind.starts_with("LPDDR")
+    }
+}
+
+/// Every module is a SO-DIMM, soldered, or LPDDR.
+fn mobile_memory(mods: &[Module]) -> bool {
+    !mods.is_empty() && mods.iter().all(|m| m.form_factor == 0x0D || m.soldered())
 }
 
 // ------------------------------------------------------------------ text report
@@ -897,6 +1117,16 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         line(&tr!("最近一次大版本升级"), &h.os.upgraded);
     }
     line(&tr!("已运行"), &h.os.uptime);
+    if h.os.unexpected > 0 {
+        line(
+            &tr!("意外重启"),
+            &tr!("最近 30 天 {n} 次（其中蓝屏 {bsod} 次），最近一次 {last}",
+                n = h.os.unexpected,
+                bsod = h.os.unexpected_bsod,
+                last = h.os.unexpected_last
+            ),
+        );
+    }
     line("", "");
     line(&tr!("处理器"), &c.name);
     line(&tr!("代号"), &c.codename);
@@ -953,6 +1183,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     line("", "");
     line(&tr!("主板"), &format!("{} {} {}", b.maker, b.product, b.version).trim().to_string());
     line(&tr!("整机型号"), &b.system);
+    let kind = if b.laptop { tr!("笔记本") } else { tr!("台式机 / 其他") };
+    let why = if b.laptop_why.is_empty() { tr!("固件没有说明") } else { b.laptop_why.clone() };
+    line(&tr!("机器类型"), &tr!("{a}（{b}）", a = kind, b = why));
     line("BIOS", &tr!("{vendor} {version}（{date}）", vendor = b.bios_vendor, version = b.bios_version, date = b.bios_date));
     line(&tr!("启动方式"), &b.firmware);
     line(&tr!("安全启动"), &b.secure_boot);
@@ -967,7 +1200,7 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
             &tr!("{size} {kind} 标称 {speed} MT/s{cl}（运行在 {configured} MT/s）{maker} {part}",
                 size = gb(x.size),
                 kind = x.kind,
-                speed = x.speed.max(x.rated_speed),
+                speed = if x.rated_speed > 0 { x.rated_speed } else { x.speed },
                 cl,
                 configured = x.configured,
                 maker = x.maker,
@@ -1043,6 +1276,17 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn kernel_power_events() {
+        // two events as wevtutil prints them, newest first; the older one followed a blue screen
+        let x = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Kernel-Power'/><EventID>41</EventID><TimeCreated SystemTime='2026-12-13T06:24:55.0288434Z'/></System><EventData><Data Name='BugcheckCode'>0</Data><Data Name='BugcheckParameter1'>0x0</Data></EventData></Event>\
+                 <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><TimeCreated SystemTime='2026-12-11T21:12:50.8707857Z'/></System><EventData><Data Name='BugcheckCode'>278</Data></EventData></Event>";
+        let (n, bsod, last) = super::parse_kp41(x);
+        assert_eq!((n, bsod), (2, 1));
+        assert_eq!(last.unwrap().to_rfc3339(), "2026-12-13T06:24:55+00:00");
+        assert_eq!(super::parse_kp41(""), (0, 0, None));
+    }
+
+    #[test]
     fn install_date_after_feature_updates() {
         // this PC: installed 2023-09-19, then 23H2 → 25H2 → 26H2 (InstallDate reset each time)
         let (first, up) = super::install_dates(1797155795, &[1764702019, 1739499604, 1695189108]);
@@ -1106,6 +1350,113 @@ mod tests {
     }
 
     #[test]
+    fn spd_slots_from_serials() {
+        use crate::spd::Spd;
+        // ASUS G513QY: one SO-DIMM per channel at SMBus 0x50 / 0x51
+        let m = |slot: &str, serial: &str| Module { slot: slot.into(), serial: serial.into(), ..Default::default() };
+        let modules = [m("通道 A · DIMM 0", "1111AAAA"), m("通道 B · DIMM 0", "2222BBBB")];
+        let s = |addr: u8, slot: &str, serial: &str| Spd { addr, slot: slot.into(), serial: serial.into(), ..Default::default() };
+        let mut spd = [s(0x50, "A1", "1111AAAA"), s(0x51, "A2", "2222bbbb"), s(0x52, "B1", "00000000"), s(0x53, "B2", "12345678")];
+        name_spd_slots(&mut spd, &modules);
+        let slots: Vec<&str> = spd.iter().map(|x| x.slot.as_str()).collect();
+        assert_eq!(slots, ["通道 A · DIMM 0", "通道 B · DIMM 0", "B1", "B2"]);
+        // the same serial twice in SMBIOS: keep the guess
+        let mut one = [s(0x50, "A1", "1111AAAA")];
+        name_spd_slots(&mut one, &[m("DIMM 0", "1111AAAA"), m("DIMM 1", "1111AAAA")]);
+        assert_eq!(one[0].slot, "A1");
+    }
+
+    #[test]
+    fn mobile_cpus() {
+        for (name, socket) in [
+            ("AMD Ryzen 9 5980HX with Radeon Graphics", "FP6"), // the test laptop
+            ("AMD Ryzen 9 5980HX with Radeon Graphics", ""),
+            ("AMD Ryzen 7 7840HS w/ Radeon 780M Graphics", "Other"),
+            ("AMD Ryzen 9 7945HX3D with Radeon Graphics", "FL1"),
+            ("AMD Ryzen AI 9 HX 370 w/ Radeon 890M", ""),
+            ("AMD Ryzen 5 7520U with Radeon Graphics", ""),
+            ("13th Gen Intel(R) Core(TM) i9-13980HX", "U3E1"),
+            ("Intel(R) Core(TM) i9-8950HK CPU @ 2.90GHz", ""),
+            ("Intel(R) Core(TM) i7-1065G7 CPU @ 1.30GHz", ""),
+            ("12th Gen Intel(R) Core(TM) i5-1240P", ""),
+            ("Intel(R) Core(TM) Ultra 7 155H", ""),
+            ("Intel(R) Core(TM) Ultra 7 258V", ""),
+            ("Intel(R) Core(TM) i7-4720HQ CPU @ 2.60GHz", ""),
+            ("Intel(R) N100", ""),
+            ("Intel(R) Core(TM) i3-N305", ""),
+            ("Some CPU", "FCBGA1744"),
+        ] {
+            assert!(mobile_cpu(name, socket), "{name} / {socket}");
+        }
+        for (name, socket) in [
+            ("13th Gen Intel(R) Core(TM) i9-13900KS", "LGA1700"),
+            ("12th Gen Intel(R) Core(TM) i5-12400F", "LGA1700"),
+            ("Intel(R) Core(TM) i5-6500T CPU @ 2.50GHz", "U3E1"),
+            ("Intel(R) Core(TM) Ultra 9 285K", "LGA1851"),
+            ("Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz", "Socket 0"),
+            ("AMD Ryzen 9 7950X3D 16-Core Processor", "AM5"),
+            ("AMD Ryzen 7 8700G w/ Radeon 780M Graphics", "AM5"),
+            ("AMD Ryzen 5 5600G with Radeon Graphics", "AM4"),
+            ("AMD Ryzen 5 PRO 5650GE with Radeon Graphics", "AM4"),
+            ("AMD Ryzen Threadripper 3970X 32-Core Processor", "sTRX4"),
+            ("", ""),
+        ] {
+            assert!(!mobile_cpu(name, socket), "{name} / {socket}");
+        }
+    }
+
+    #[test]
+    fn laptop_or_desktop() {
+        let v = |h: FormHints| laptop_verdict(&h).0;
+        let mobile = FormHints { mobile_cpu: true, mobile_memory: true, ..Default::default() };
+        // the test laptop (ASUS ROG Strix G513QY): Notebook, battery, FP6, SO-DIMM
+        let (yes, why) = laptop_verdict(&FormHints { chassis: 0x0A, battery: true, lid: true, pm_mobile: true, ..mobile.clone() });
+        assert!(yes);
+        assert!(why.starts_with("SMBIOS 机箱类型：笔记本；有内置电池"), "{why}");
+        for c in [0x08, 0x09, 0x0E, 0x1E, 0x1F, 0x20, 0x8A] {
+            assert!(v(FormHints { chassis: c, ..Default::default() }), "chassis {c:#x}");
+        }
+        // desktops: the chassis decides, a UPS never counts as a battery (power_hints drops it)
+        assert!(!v(FormHints { chassis: 0x03, ..Default::default() }));
+        assert!(!v(FormHints { chassis: 0x07, battery: true, ..Default::default() }));
+        assert!(!v(FormHints { chassis: 0x0D, mobile_cpu: true, ..Default::default() })); // all-in-one
+        assert!(!v(FormHints { chassis: 0x23, ..mobile.clone() })); // mini PC with a laptop CPU
+        // laptop firmware that kept the default "Desktop" type
+        assert!(v(FormHints { chassis: 0x03, battery: true, lid: true, ..mobile.clone() }));
+        assert!(!v(FormHints { chassis: 0x03, battery: true, ..mobile.clone() }));
+        // no usable chassis type: a battery or lid plus a mobile platform
+        for c in [0x00, 0x01, 0x02, 0x7F] {
+            assert!(v(FormHints { chassis: c, battery: true, mobile_cpu: true, ..Default::default() }));
+            assert!(v(FormHints { chassis: c, lid: true, pm_mobile: true, ..Default::default() }));
+            assert!(v(FormHints { chassis: c, lid: true, battery: true, ..Default::default() }));
+            assert!(!v(FormHints { chassis: c, battery: true, ..Default::default() }));
+            assert!(!v(FormHints { chassis: c, ..mobile.clone() }));
+        }
+        assert_eq!(laptop_verdict(&FormHints::default()), (false, String::new()));
+    }
+
+    #[test]
+    fn chassis_from_smbios() {
+        // header + type 3 (manufacturer string, chassis type 0x0A at offset 5) + end
+        let mut t = vec![0u8, 3, 4, 0, 0, 0, 0, 0];
+        let mut body = vec![3u8, 0x0D, 0x30, 0, 1, 0x0A, 0, 0, 0, 0, 0, 0, 0];
+        body.extend_from_slice(b"ASUSTeK COMPUTER INC.\0\0");
+        body.extend_from_slice(&[127, 4, 3, 0, 0, 0]);
+        t[4..8].copy_from_slice(&(body.len() as u32).to_le_bytes());
+        t.extend(body);
+        let sm = parse_smbios(&t);
+        assert_eq!(chassis_type(&sm), 0x0A);
+        assert_eq!(chassis_kind(chassis_type(&sm)).0, "笔记本");
+        assert_eq!(chassis_type(&parse_smbios(&[])), 0);
+        let m = |form_factor: u8, kind: &str| Module { form_factor, kind: kind.into(), ..Default::default() };
+        assert!(mobile_memory(&[m(0x0D, "DDR4"), m(0x0D, "DDR4")]));
+        assert!(mobile_memory(&[m(0x0B, "DDR5")]));
+        assert!(mobile_memory(&[m(0, "LPDDR5")]));
+        assert!(!mobile_memory(&[m(0x0D, "DDR4"), m(0x09, "DDR4")]));
+        assert!(!mobile_memory(&[]));
+    }
+
+    #[test]
     #[ignore]
     fn live_hw() {
         let h = info();
@@ -1113,7 +1464,7 @@ mod tests {
         println!("{:#?}", h.gpus);
         for oc in [false, true] {
             for t in crate::tips::tips(&h, oc) {
-                println!("[{}|{}] {} — {}", t.level, t.area, t.title, t.how.join(" / "));
+                println!("[{}|{}] {} — {} — {}", t.level, t.area, t.title, t.detail, t.how.join(" / "));
             }
             println!("----");
         }

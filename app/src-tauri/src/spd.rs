@@ -349,7 +349,8 @@ impl Profile {
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Spd {
     pub addr: u8,
-    /// "A1" / "A2" / "B1" / "B2" … (usual wiring: 0x50 = A1, 0x51 = A2, 0x52 = B1, 0x53 = B2)
+    /// "A1" / "A2" / "B1" / "B2" … (usual wiring: 0x50 = A1, 0x51 = A2, 0x52 = B1, 0x53 = B2);
+    /// hw::ring0_info replaces it with the SMBIOS slot name when the serial numbers match
     pub slot: String,
     pub kind: String,
     pub module_type: String,
@@ -416,11 +417,11 @@ pub fn jedec_maker(bank: u8, code: u8) -> String {
         0x000B => tk!("Nanya 南亚"),
         0x0045 => "SanDisk",
         0x0107 => tk!("Kingston 金士顿"),
+        // SPD bytes 0x01 0x98 (KF556C36-32 on a B850M POWER, KF3200C20S4/16G on a 5980HX laptop)
+        0x0118 => tk!("Kingston 金士顿"),
         0x0110 => tk!("Corsair 海盗船"),
         0x014F => tk!("Transcend 创见"),
         0x021E => tk!("Corsair 海盗船"),
-        0x0298 => tk!("Kingston 金士顿"),
-        0x029E => tk!("Corsair 海盗船"),
         0x0325 => "Kingmax",
         0x034F => tk!("Patriot 博帝"),
         0x0351 => tk!("Apacer 宇瞻"),
@@ -878,6 +879,15 @@ pub fn dump() -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn jep106_makers() {
+        // first byte: continuation codes, second: the code; bit 7 of both is parity
+        assert_eq!(jedec_maker(0x01, 0x98), "Kingston 金士顿"); // KF556C36-32 module
+        assert_eq!(jedec_maker(0x80, 0xAD), "SK hynix 海力士"); // its DRAM
+        assert_eq!(jedec_maker(0x80, 0xCE), "Samsung 三星");
+        assert_eq!(jedec_maker(0x04, 0xCD), "G.Skill 芝奇");
+    }
+
     /// A DDR4-3600 CL18 kit: JEDEC 2666 19-19-19-43, XMP 3600 18-22-22-42 1.35 V.
     fn sample_ddr4() -> Vec<u8> {
         let mut b = vec![0u8; 512];
@@ -1008,6 +1018,15 @@ mod tests {
         // the sample kit (SK hynix 8 Gb ×8) gets no guess
         let s = decode(&Raw { addr: 0x50, kind: "DDR4".into(), ty: 0x0C, bytes: sample_ddr4(), note: Note::None });
         assert_eq!((s.die.as_str(), s.chip_guess.as_str()), ("8 Gb ×8", ""));
+    }
+
+    #[test]
+    fn makers() {
+        // the parity bit (bit 7) is not part of the key
+        assert_eq!(jedec_maker(0x01, 0x98), "Kingston 金士顿");
+        assert_eq!(jedec_maker(0x02, 0x9E), "Corsair 海盗船");
+        assert_eq!(jedec_maker(0x80, 0xAD), "SK hynix 海力士");
+        assert_eq!(jedec_maker(0x04, 0xEF), "Team Group 十铨");
     }
 
     #[test]
