@@ -580,8 +580,9 @@ impl Sampler {
         add(self, "smu_ppt", tr!("封装功耗 (PPT)"), "W", n.ppt, lim(n.ppt_limit, "W"));
         add(self, "smu_tdc", tr!("持续电流 (TDC)"), "A", n.tdc, lim(n.tdc_limit, "A"));
         add(self, "smu_edc", tr!("峰值电流 (EDC)"), "A", n.edc, lim(n.edc_limit, "A"));
-        add(self, "smu_thm", tr!("晶片平均温度"), "°C", n.thm, n.thm_limit.map(|x| tr!("温度墙 {v} °C", v = format!("{x:.0}"))).unwrap_or_default());
+        add(self, "smu_thm", crate::i18n::t(n.thm_label), "°C", n.thm, n.thm_limit.map(|x| tr!("温度墙 {v} °C", v = format!("{x:.0}"))).unwrap_or_default());
         add(self, "smu_iod", tr!("IO 芯片热点温度 (IOD)"), "°C", n.iod_temp, String::new());
+        add(self, "smu_soc_t", tr!("SoC 部分温度"), "°C", n.soc_temp, tr!("APU 芯片里 SoC 部分（内存控制器、Infinity Fabric 等）的温度"));
         let svi = tr!("CPU 供电芯片的遥测值（SVI3），和 HWiNFO 的 SVI3 TFN 读数同源；主板 Super I/O 量到的电压测量点不同，通常略高");
         for (k, rail, v, a, w, t) in [
             ("vdd", &n.vdd, tr!("核心电压 (VDDCR_VDD)"), tr!("核心电流"), tr!("核心供电功耗"), tr!("核心供电模块温度")),
@@ -1289,10 +1290,17 @@ mod tests {
     fn live_sensors() {
         let clocks = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
         let mut s = super::Sampler::new(clocks);
-        std::thread::sleep(std::time::Duration::from_millis(1000));
-        s.sample(true);
-        std::thread::sleep(std::time::Duration::from_millis(1000));
-        let snap = s.sample(true);
+        // RIGWISE_LIVE_SAMPLES (default 2): one sample a second, the last one is printed in full
+        let n: usize = std::env::var("RIGWISE_LIVE_SAMPLES").ok().and_then(|v| v.parse().ok()).unwrap_or(2).max(1);
+        let mut snap = None;
+        for i in 0..n {
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            let x = s.sample(true);
+            let ppt = x.readings.iter().find(|r| r.key == "smu_ppt").map(|r| r.value);
+            println!("sample {} smu_ppt {:?}", i + 1, ppt);
+            snap = Some(x);
+        }
+        let snap = snap.unwrap();
         for r in &snap.readings {
             println!("{:<28} {:<26} {:>10.2} {} {}", r.group, r.label, r.value, r.unit, r.note);
         }

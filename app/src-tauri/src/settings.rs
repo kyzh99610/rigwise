@@ -38,8 +38,8 @@ pub struct Settings {
     pub auto_update: bool,
     /// Publish the live sensor readings in shared memory for other programs (sharedmem.rs).
     pub shared_memory: bool,
-    /// AMD: read the SMU's PM table every second in the live monitor (smu.rs). Off by default: a
-    /// test PC froze once while it and HWiNFO both polled it, cause not found yet.
+    /// AMD: read the SMU's PM table every second in the live monitor (smu.rs). On by default since
+    /// 2026-12-16: the 7950X3D freeze that kept it off came from a stress test, not from these reads.
     pub smu_sensors: bool,
     /// Display language: "system" follows Windows, otherwise a code from `i18n::LANGS`.
     /// Empty only before the first start (then the installer's choice may count, see `i18n::init`).
@@ -66,7 +66,7 @@ impl Default for Settings {
             close_to_tray: false,
             auto_update: true,
             shared_memory: false,
-            smu_sensors: false,
+            smu_sensors: true,
             language: String::new(),
             ask_admin_on_start: true,
         }

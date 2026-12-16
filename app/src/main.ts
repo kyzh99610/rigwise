@@ -2118,7 +2118,7 @@ function ring0Settings() {
   }
   if (r.modules.length) h += `<div class="chips" style="margin-top:8px">${r.modules.map(([m, st]) => `<span class="chip">${esc(t("{name}：{state}", { name: m, state: st }))}</span>`).join("")}</div>`;
   h += `${toggle("ring0", t("使用 PawnIO 读取温度、功耗、内存参数和风扇"), t("关掉后本软件不会再访问这个驱动（驱动本身仍然装着，可以在上面卸载）。"))}
-    ${toggle("smu_sensors", t("读取 AMD SMU 传感器表"), t("仅 AMD Ryzen：实时监控里多显示功耗墙（PPT / TDC / EDC）、各路供电的电压电流、Infinity Fabric 频率和每个核心的功耗。默认关闭：一台测试电脑在它和 HWiNFO 同时读取时死机过一次，原因还没查清；同时开着 HWiNFO 等监控软件时建议不要打开。"))}
+    ${toggle("smu_sensors", t("读取 AMD SMU 传感器表"), t("仅 AMD Ryzen：实时监控里多显示功耗墙（PPT / TDC / EDC）、各路供电的电压电流、Infinity Fabric 频率和每个核心的功耗。"))}
     <p class="muted small">${esc(t("来源：github.com/namazso/PawnIO.Setup（官方发布页）。安装前会核对 SHA-256 校验值和数字签名（签名者 namazso.eu），不一致就删除、不安装。 读取硬件用的是 PawnIO 官方签名的模块（LGPL-2.1，随本软件附带在 pawnio 文件夹里，附源码链接）。每次以管理员身份启动时会在日志文件夹保存一份“底层诊断”原始数据，方便核对读数。"))}</p></div>`;
   return h;
 }

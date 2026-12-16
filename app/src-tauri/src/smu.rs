@@ -20,6 +20,7 @@
 //!   block and VDDP of the 0x54xxxx tables
 //! - LibreHardwareMonitor RyzenSMU.cs (MPL-2.0), itself ported from leogx9r/ryzen_smu and
 //!   irusanov/SMUDebugTool: the 0x540004 entries
+//! - FlyGoat/RyzenAdj `lib/api.c` (LGPL): table size and the limit/value pairs of 0x4C0009 (Phoenix)
 //! Each layout says which fields were checked against HWiNFO on real hardware. A table version that
 //! is not listed is never decoded (a guessed offset would show plausible-looking wrong numbers); its
 //! raw contents still go into the diagnostics file so a layout can be added.
@@ -60,17 +61,23 @@ pub(crate) struct Layout {
     pub tdc: Option<usize>,
     pub edc_limit: Option<usize>,
     pub edc: Option<usize>,
-    /// thermal limit and the value it is compared with (HWiNFO "CPU Die (average)")
+    /// thermal limit and the value it is compared with
     pub thm_limit: Option<usize>,
     pub thm: Option<usize>,
+    /// what that value is (tk!-marked): HWiNFO's "CPU Die (average)" on Raphael, "CPU Core" on Phoenix
+    pub thm_label: &'static str,
     /// SVI3 telemetry blocks of 5 cells (VID, voltage, current, power, VRM temperature) for the
     /// VDDCR_VDD (cores), VDDCR_SOC and VDD_MISC rails: index of the voltage cell
     pub svi_vdd: Option<usize>,
     pub svi_soc: Option<usize>,
     pub svi_misc: Option<usize>,
+    /// the fifth cell of the SVI3 blocks is a checked VRM temperature
+    pub svi_vrm_temp: bool,
     pub vddp: Option<usize>,
     /// IO die hot spot
     pub iod_temp: Option<usize>,
+    /// SoC temperature (APUs: the monolithic die's SoC part)
+    pub soc_temp: Option<usize>,
     pub fclk: Option<usize>,
     pub uclk: Option<usize>,
     pub mclk: Option<usize>,
@@ -110,11 +117,14 @@ const RAPHAEL_2CCD: Layout = Layout {
     edc: None,
     thm_limit: s(10),
     thm: s(11),
+    thm_label: tk!("晶片平均温度"),
     svi_vdd: s(47),
     svi_soc: s(52),
     svi_misc: s(57),
+    svi_vrm_temp: true,
     vddp: s(268),
     iod_temp: s(211),
+    soc_temp: None,
     fclk: s(70),
     uclk: s(74),
     mclk: s(78),
@@ -141,7 +151,61 @@ const RAPHAEL_1CCD: Layout = Layout {
     ..RAPHAEL_2CCD
 };
 
-pub(crate) const LAYOUTS: &[&Layout] = &[&RAPHAEL_2CCD, &RAPHAEL_1CCD];
+/// Zen 4 APU (Phoenix: Ryzen 8000G, 7040 / 8040 mobile), one CCX of 8 cores, table size 0xB00
+/// (RyzenAdj `api.c`, LGPL). The limit/value pairs 2–17 are RyzenAdj's for 0x4C0006–0x4C0009 (fast
+/// PPT 2/3, slow PPT 4/5, TDC VDD 8/9, TDC SoC 10/11, EDC VDD 12/13, EDC SoC 14/15, core thermal 16/17);
+/// the rest was found here.
+///
+/// Checked on a Ryzen 7 8700G (MSI B850M POWER, SMU 76.103.0, 2026-12-15) against HWiNFO's shared
+/// memory, read once a second side by side for 75 s (idle, then 1 and 4 busy threads). Averaged over
+/// each phase these agree within 1–3 %: PPT 5 (HWiNFO "CPU PPT" and its limit 4 = 300 W; the fast
+/// value 3 moves faster), TDC 9 (limit 200 A), EDC 13 (limit 480 A; unlike Raphael a cell tracks
+/// HWiNFO's EDC here), thermal limit 16 (95 °C) and its value 17 = HWiNFO "CPU Core", SoC temperature
+/// 21, the SVI3 blocks at 105/110 (VID, voltage, current, power: HWiNFO's VDDCR_VDD / VDDCR_SOC SVI3
+/// TFN readings), FCLK/UCLK/MCLK 89/93/97, and the per-core arrays at 513 (power), 529
+/// (temperature), 561 (effective clock, GHz) and 569 (C0 %), e.g. core 0 with a busy thread 15.5 W,
+/// 68.6 °C, 4592 MHz, 99.9 % (HWiNFO 15.7 W, 68.6 °C, 4598 MHz, 100 %). 521 looks like per-core
+/// voltage (0.82–1.25 V while HWiNFO polled too), but with RigWise alone it read 1.42–1.53 V while
+/// the core rail was 1.22 V, and HWiNFO has no per-core voltage on this CPU to compare (its "Core n
+/// VID" is the same rail VID for every core): not shown. The fifth cell of the
+/// SVI3 blocks (109/114) stays at 52 / 48 and HWiNFO shows no VRM temperature to compare, so it is
+/// not used. Also seen, not used: GFX temperature 19 (the 780M, already shown through ADLX), L3
+/// temperature 691, L3 clock 694 (GHz). 0x4C0006–0x4C0008 have other sizes, so their later offsets
+/// may differ: not decoded. When no tool had read the table for a while, the second read after
+/// opening it has PPT 5 near 0 W (0.6 W and 0.0 W in two runs on 2026-12-16), climbing back over
+/// ~6 s (8 → 17 → 23 W at a steady ~45 W) while TDC and the rails stay right: see `PPT_SETTLE`.
+const PHOENIX: Layout = Layout {
+    version: 0x004C_0009,
+    size: 0xB00,
+    checked: true,
+    slots: 8,
+    ppt_limit: s(4),
+    ppt: s(5),
+    tdc_limit: s(8),
+    tdc: s(9),
+    edc_limit: s(12),
+    edc: s(13),
+    thm_limit: s(16),
+    thm: s(17),
+    thm_label: tk!("核心区温度"),
+    svi_vdd: s(106),
+    svi_soc: s(111),
+    svi_misc: None,
+    svi_vrm_temp: false,
+    vddp: None,
+    iod_temp: None,
+    soc_temp: s(21),
+    fclk: s(89),
+    uclk: s(93),
+    mclk: s(97),
+    core_power: s(513),
+    core_volt: None,
+    core_temp: s(529),
+    core_freq: s(553),
+    core_freq_eff: s(561),
+};
+
+pub(crate) const LAYOUTS: &[&Layout] = &[&RAPHAEL_2CCD, &RAPHAEL_1CCD, &PHOENIX];
 
 pub(crate) fn layout(version: u32) -> Option<&'static Layout> {
     LAYOUTS.iter().copied().find(|l| l.version == version)
@@ -181,11 +245,14 @@ pub struct PmNow {
     pub edc_limit: Option<f64>,
     pub thm: Option<f64>,
     pub thm_limit: Option<f64>,
+    /// what `thm` is (tk!-marked, translate where shown)
+    pub thm_label: &'static str,
     pub vdd: Rail,
     pub soc: Rail,
     pub misc: Rail,
     pub vddp: Option<f64>,
     pub iod_temp: Option<f64>,
+    pub soc_temp: Option<f64>,
     pub fclk: Option<f64>,
     pub uclk: Option<f64>,
     pub mclk: Option<f64>,
@@ -202,9 +269,14 @@ fn within(v: Option<f64>, lo: f64, hi: f64) -> Option<f64> {
     v.filter(|x| (lo..=hi).contains(x))
 }
 
-fn rail(t: &[f32], v: Option<usize>) -> Rail {
+fn rail(t: &[f32], v: Option<usize>, vrm_temp: bool) -> Rail {
     let at = |k: usize| cell(t, v.map(|i| i + k));
-    Rail { volts: within(at(0), 0.2, 2.0), amps: within(at(1), 0.0, 1000.0), watts: within(at(2), 0.0, 1000.0), vrm_temp: within(at(3), 1.0, 150.0) }
+    Rail {
+        volts: within(at(0), 0.2, 2.0),
+        amps: within(at(1), 0.0, 1000.0),
+        watts: within(at(2), 0.0, 1000.0),
+        vrm_temp: if vrm_temp { within(at(3), 1.0, 150.0) } else { None },
+    }
 }
 
 /// Decode a table read with layout `l`. `cores` = physical cores Windows sees (0 = unknown): the
@@ -225,11 +297,13 @@ pub(crate) fn decode(l: &Layout, t: &[f32], cores: usize) -> Result<PmNow, Strin
         edc: within(c(l.edc), 0.0, 1000.0),
         thm_limit: within(c(l.thm_limit), 40.0, 125.0),
         thm: within(c(l.thm), 1.0, 125.0),
-        vdd: rail(t, l.svi_vdd),
-        soc: rail(t, l.svi_soc),
-        misc: rail(t, l.svi_misc),
+        thm_label: l.thm_label,
+        vdd: rail(t, l.svi_vdd, l.svi_vrm_temp),
+        soc: rail(t, l.svi_soc, l.svi_vrm_temp),
+        misc: rail(t, l.svi_misc, l.svi_vrm_temp),
         vddp: within(c(l.vddp), 0.3, 2.0),
         iod_temp: within(c(l.iod_temp), 1.0, 125.0),
+        soc_temp: within(c(l.soc_temp), 1.0, 125.0),
         fclk: within(c(l.fclk), 300.0, 4000.0),
         uclk: within(c(l.uclk), 300.0, 5000.0),
         mclk: within(c(l.mclk), 300.0, 5000.0),
@@ -291,7 +365,13 @@ pub struct SmuMon {
     pub smu_fw: String,
     layout: &'static Layout,
     cores: usize,
+    opened: std::time::Instant,
 }
+
+/// PPT is a filtered value. When the SMU starts sending the table again after nobody read it for a
+/// while (seen on Phoenix 0x4C0009, the 8700G), the filter starts from 0 W and takes several seconds
+/// to reach the real package power, so the live monitor leaves PPT out for this long after opening.
+const PPT_SETTLE: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// Open the module and find the table. AMD Zen only.
 fn open_raw() -> Result<(Arc<Module>, i64, u32, u64, u32), String> {
@@ -316,7 +396,7 @@ impl SmuMon {
         let Some(layout) = layout(version) else {
             return Err(tr!("这颗处理器的 SMU 传感器表（版本 {v}）还没有核对过布局，为免显示错误的数值，先不解码；原始数据已写进底层诊断文件", v = format!("0x{version:06X}")));
         };
-        let mon = SmuMon { m, code: code_name(code), version, smu_fw: smu_version_text(fw), layout, cores: physical_cores() };
+        let mon = SmuMon { m, code: code_name(code), version, smu_fw: smu_version_text(fw), layout, cores: physical_cores(), opened: std::time::Instant::now() };
         // one read now: a layout that doesn't fit this CPU is refused here, not shown as numbers
         mon.sample()?;
         Ok(mon)
@@ -324,7 +404,11 @@ impl SmuMon {
 
     pub fn sample(&self) -> Result<PmNow, String> {
         let t = read_table(&self.m, self.layout.size.div_ceil(8), 300)?;
-        decode(self.layout, &t, self.cores)
+        let mut n = decode(self.layout, &t, self.cores)?;
+        if self.opened.elapsed() < PPT_SETTLE {
+            n.ppt = None;
+        }
+        Ok(n)
     }
 }
 
@@ -474,6 +558,36 @@ mod tests {
         assert!(decode(&RAPHAEL_2CCD, &t, 8).unwrap().cores.is_empty());
     }
 
+    /// Ryzen 7 8700G, first read of a live_smu run. HWiNFO's shared memory 0.2 s later: PPT 60.5 W,
+    /// EDC 119.3 A, "CPU Core" 69.1 °C, SoC 50.7 °C, VDDCR_SOC 1.220 V / 7.68 A / 9.36 W, core 0 3.75 W
+    /// at 53.6 °C, core 7 44.3 °C (current and power move within the second; see PHOENIX for the
+    /// averaged comparison).
+    #[test]
+    fn phoenix_8700g() {
+        let t = cells(include_str!("testdata/pm_4c0009_8700g.txt"));
+        assert_eq!(t.len(), 704);
+        let l = layout(0x004C_0009).unwrap();
+        let n = decode(l, &t, 8).unwrap();
+        let r1 = |v: Option<f64>| v.map(|x| (x * 10.0).round() / 10.0);
+        let r3 = |v: Option<f64>| v.map(|x| (x * 1000.0).round() / 1000.0);
+        assert!(n.checked);
+        assert_eq!((r1(n.ppt), r1(n.ppt_limit)), (Some(60.0), Some(300.0)));
+        assert_eq!((r1(n.tdc), r1(n.tdc_limit)), (Some(33.2), Some(200.0)));
+        assert_eq!((r1(n.edc), r1(n.edc_limit)), (Some(121.7), Some(480.0)));
+        assert_eq!((r1(n.thm), r1(n.thm_limit), n.thm_label), (Some(70.2), Some(95.0), "核心区温度"));
+        assert_eq!(r1(n.soc_temp), Some(50.8));
+        assert_eq!((r3(n.vdd.volts), r1(n.vdd.amps), r1(n.vdd.watts), n.vdd.vrm_temp), (Some(1.309), Some(33.3), Some(43.6), None));
+        assert_eq!((r3(n.soc.volts), r1(n.soc.amps), r1(n.soc.watts), n.soc.vrm_temp), (Some(1.22), Some(7.3), Some(8.9), None));
+        assert_eq!((n.misc.volts, n.vddp, n.iod_temp), (None, None, None));
+        assert_eq!((n.fclk, n.uclk, n.mclk), (Some(2200.0), Some(3000.0), Some(3000.0)));
+        assert_eq!(n.cores.len(), 8);
+        let c0 = &n.cores[0];
+        assert_eq!((r3(c0.power), r3(c0.voltage), c0.mhz, r1(c0.temp)), (Some(3.808), None, Some(1157.0), Some(53.2)));
+        assert_eq!(r1(n.cores[7].temp), Some(47.8));
+        // the Raphael layouts don't fit this table
+        assert!(decode(&RAPHAEL_2CCD, &t, 8).is_err());
+    }
+
     #[test]
     fn refuses_garbage() {
         let t = vec![0.0f32; 0x948 / 4];
@@ -482,18 +596,32 @@ mod tests {
     }
 
     /// Needs an elevated prompt and PawnIO: cargo test --lib live_smu -- --ignored --nocapture
+    /// Reads the table once a second (RIGWISE_SMU_READS times, default 8) and prints every non-zero
+    /// cell with a timestamp, decoded too when the layout is known, so the cells of a new table
+    /// version can be lined up with another monitor's log.
     #[test]
     #[ignore]
     fn live_smu() {
         println!("{}", dump());
-        match SmuMon::open() {
-            Ok(m) => {
-                for _ in 0..8 {
+        let reads: usize = std::env::var("RIGWISE_SMU_READS").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
+        match open_raw() {
+            Ok((m, _, version, _, _)) => {
+                let known = layout(version);
+                let n = known.map(|l| l.size.div_ceil(8)).unwrap_or(PAGE_CELLS);
+                for _ in 0..reads {
                     std::thread::sleep(std::time::Duration::from_millis(1000));
-                    let t = read_table(&m.m, m.layout.size.div_ceil(8), 2000).unwrap();
+                    let t = match read_table(&m, n, 2000) {
+                        Ok(t) => t,
+                        Err(e) => {
+                            println!("read: {e}");
+                            continue;
+                        }
+                    };
                     let cells: Vec<String> = t.iter().enumerate().filter(|(_, v)| **v != 0.0).map(|(i, v)| format!("{i}={v:.4}")).collect();
                     println!("t={} cells {}", chrono::Local::now().format("%H:%M:%S%.3f"), cells.join(" "));
-                    println!("  decoded {:?}", decode(m.layout, &t, m.cores));
+                    if let Some(l) = known {
+                        println!("  decoded {:?}", decode(l, &t, physical_cores()));
+                    }
                 }
             }
             Err(e) => println!("open: {e}"),
