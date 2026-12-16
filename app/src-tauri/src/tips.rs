@@ -297,6 +297,65 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         ));
     }
 
+    // ---- hardware errors the CPU, PCIe or memory corrected (or could not) in the last 30 days
+    let wh = &h.os.whea;
+    if wh.fatal > 0 {
+        t.push(tip(
+            "warn",
+            &tr!("稳定性"),
+            &tr!("最近 30 天出现 {n} 次致命硬件错误（WHEA）", n = wh.fatal),
+            &tr!("处理器、内存或 PCIe 设备报告了无法纠正的错误，Windows 随即蓝屏（通常是 WHEA_UNCORRECTABLE_ERROR）。最近一次在 {last}。", last = wh.last),
+            &[
+                &tr!("BIOS 里取消 CPU 和内存的手动超频、降压（含 PBO / Curve Optimizer），观察一两周"),
+                &tr!("用本软件的 CPU 稳定性测试和内存稳定性测试各跑 30 分钟以上"),
+                &tr!("更新主板 BIOS；还出现的话检查电源和散热"),
+            ],
+        ));
+    }
+    if wh.cpu > 0 {
+        t.push(tip(
+            "warn",
+            &tr!("稳定性"),
+            &tr!("处理器最近 30 天报告了 {n} 次已纠正的错误（WHEA）", n = wh.cpu),
+            &tr!("处理器自己纠正了内部错误（多是缓存），暂时没出事，但这通常说明降压、Curve Optimizer 或超频太激进，是死机、蓝屏的前兆。默认设置下也出现的话，可能是处理器本身的问题。"),
+            &[
+                &tr!("BIOS 里把降压、Curve Optimizer 或超频调回默认，或减小幅度"),
+                &tr!("用本软件的 CPU 稳定性测试跑 30 分钟，再回来看这个数字有没有增加"),
+            ],
+        ));
+    }
+    if wh.memory > 0 {
+        t.push(tip(
+            "warn",
+            &tr!("稳定性"),
+            &tr!("内存最近 30 天报告了 {n} 次已纠正的错误（WHEA）", n = wh.memory),
+            &tr!("内存数据出错后被纠正了。这说明内存超频或时序不稳，或者有一根内存条开始出问题。"),
+            &[&tr!("内存超频或手动时序恢复默认（或降一档频率）"), &tr!("用本软件的内存稳定性测试跑一遍，再回来看这个数字有没有增加")],
+        ));
+    }
+    if wh.pcie > 0 {
+        t.push(tip(
+            "info",
+            &tr!("稳定性"),
+            &tr!("PCIe 设备最近 30 天报告了 {n} 次已纠正的错误（WHEA）", n = wh.pcie),
+            &tr!("显卡、SSD 或其他扩展卡和主板之间的传输出错，已自动重传。偶尔几次影响不大；很多的话常见原因是没插紧、用了显卡延长线（竖装），或者插槽跑在 PCIe 4.0 / 5.0 时信号不够好。"),
+            &[
+                &tr!("关机断电后把显卡和 M.2 硬盘重新插紧"),
+                &tr!("用了显卡延长线的，在 BIOS 里把那条插槽设成 PCIe 4.0 或 3.0"),
+                &tr!("更新主板 BIOS 和芯片组驱动"),
+            ],
+        ));
+    }
+    if wh.other > 0 {
+        t.push(tip(
+            "info",
+            &tr!("稳定性"),
+            &tr!("最近 30 天有 {n} 次已纠正的硬件错误（WHEA）", n = wh.other),
+            &tr!("硬件报告了错误并已自动纠正。在事件查看器的“Windows 日志 → 系统”里筛选来源 WHEA-Logger，能看到是哪个部件。"),
+            &[&tr!("更新主板 BIOS 和芯片组驱动"), &tr!("超频或降压过的话，先恢复默认再观察")],
+        ));
+    }
+
     // ---- CPU safety
     if vmin_affected(h) {
         match hex(&c.microcode) {
@@ -505,6 +564,24 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
 
     // ---- graphics
     for g in &h.gpus {
+        // lanes: NVML's live link for NVIDIA, the link Windows recorded at start for other cards;
+        // a laptop GPU's lane count is fixed by its design
+        let width = |s: &str| s.rsplit('x').next().and_then(|w| w.trim().parse::<u32>().ok());
+        let lanes = match &g.nv {
+            Some(nv) => width(&nv.pcie_now).zip(width(&nv.pcie_max)),
+            None => g.link.as_ref().map(|l| (l.width, l.max_width)),
+        };
+        if let (Some((now, max)), false) = (lanes, h.board.laptop) {
+            if now < max {
+                t.push(tip(
+                    "warn",
+                    &tr!("显卡"),
+                    &tr!("显卡只跑在 PCIe x{now}，它支持 x{max}", now, max),
+                    &tr!("可能插在了次要的显卡插槽、插槽没插紧，或者 M.2 硬盘占用了通道。"),
+                    &[&tr!("把显卡插到离 CPU 最近的那条长插槽"), &tr!("看主板说明书，有的 M.2 插槽会和显卡插槽共享通道")],
+                ));
+            }
+        }
         let Some(nv) = &g.nv else { continue };
         if nv.bar1_total > 0 && nv.bar1_total <= 256 * 1048576 && nv.mem_total > 2 * 1073741824 {
             if h.board.laptop {
@@ -522,19 +599,6 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                     &tr!("可调整大小 BAR（Resizable BAR）没开"),
                     &tr!("开了以后 CPU 能一次访问全部显存，很多新游戏能多 3–10% 帧数。"),
                     &[&tr!("BIOS 里关闭 CSM（兼容模式），打开 Above 4G Decoding 和 Re-Size BAR Support"), &tr!("Windows 必须是 UEFI 方式安装的（硬件信息里“固件”显示 UEFI 即可）")],
-                ));
-            }
-        }
-        let width = |s: &str| s.rsplit('x').next().and_then(|w| w.trim().parse::<u32>().ok());
-        // a laptop GPU's lane count is fixed by its design
-        if let (Some(now), Some(max), false) = (width(&nv.pcie_now), width(&nv.pcie_max), h.board.laptop) {
-            if now < max {
-                t.push(tip(
-                    "warn",
-                    &tr!("显卡"),
-                    &tr!("显卡只跑在 PCIe x{now}，它支持 x{max}", now, max),
-                    &tr!("可能插在了次要的显卡插槽、插槽没插紧，或者 M.2 硬盘占用了通道。"),
-                    &[&tr!("把显卡插到离 CPU 最近的那条长插槽"), &tr!("看主板说明书，有的 M.2 插槽会和显卡插槽共享通道")],
                 ));
             }
         }
