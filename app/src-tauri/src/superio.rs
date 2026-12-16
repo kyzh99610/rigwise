@@ -668,10 +668,11 @@ fn probe(io: &Io, slot: u64) -> Result<Probe, u32> {
         return Ok(p);
     }
     io.nuvoton_exit(port);
-    // A known ITE ID here means the ITE chip was already in config mode (firmware or another tool
-    // left it there; it then answers without its key, as the BIOSTAR X870E VALKYRIE's IT8625E did
-    // on 2026-12-16): probe it as ITE. Any other ID is a Nuvoton chip we don't know: don't send it
-    // the ITE key as well.
+    // A known ITE ID here means the ITE chip was already in config mode and answers without its
+    // key: probe it as ITE. Another tool left it there: on the BIOSTAR X870E VALKYRIE (IT8625E,
+    // 2026-12-16) it was back in config mode a few seconds after each of our probes once Razer
+    // Synapse's RzDLLService (CPUID SDK 1.3.5.4) was running; the probe before it started found it
+    // out of config mode. Any other ID is a Nuvoton chip we don't know: don't send it the ITE key.
     if p.nuvoton_id.is_some_and(|id| ite_chip(id).is_none()) {
         return Ok(p);
     }
