@@ -28,6 +28,8 @@ pub struct DriverUpdate {
     pub date: String,
     pub size: u64,
     pub size_text: String,
+    /// the hardware ID the driver is offered for (lower case)
+    pub hwid: String,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -189,13 +191,14 @@ pub fn scan() -> Result<(Vec<DriverUpdate>, Vec<WinUpdate>), String> {
             let title = u.Title().map(|b| b.to_string()).unwrap_or_default();
             let size = size_of(&u);
             if u.Type().map(|t| t == utDriver).unwrap_or(false) {
-                let (mut maker, mut class, mut date) = (String::new(), String::new(), String::new());
+                let (mut maker, mut class, mut date, mut hwid) = (String::new(), String::new(), String::new(), String::new());
                 if let Ok(dr) = u.cast::<IWindowsDriverUpdate>() {
                     maker = dr.DriverManufacturer().map(|b| b.to_string()).unwrap_or_default();
                     class = dr.DriverClass().map(|b| b.to_string()).unwrap_or_default();
                     date = dr.DriverVerDate().map(ole_date).unwrap_or_default();
+                    hwid = dr.DriverHardwareID().map(|b| b.to_string().to_lowercase()).unwrap_or_default();
                 }
-                drivers.push(DriverUpdate { id, title, maker, class, date, size, size_text: fmt_size(size) });
+                drivers.push(DriverUpdate { id, title, maker, class, date, size, size_text: fmt_size(size), hwid });
             } else {
                 let mut kb = String::new();
                 if let Ok(c) = u.KBArticleIDs() {

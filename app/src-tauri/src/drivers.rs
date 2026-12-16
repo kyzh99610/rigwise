@@ -28,6 +28,12 @@ pub struct DriverUpdate {
     pub date: String,
     pub size: u64,
     pub size_text: String,
+    /// every device it is for already runs a newer driver (`current`, for display): Windows Update
+    /// ranks a package that names this exact PC above the chip maker's newer one, so after a
+    /// driver from the chip maker's own tool or site it keeps offering the older one. Installing
+    /// it would downgrade: not ticked, not counted.
+    pub older: bool,
+    pub current: String,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -664,17 +670,27 @@ pub fn scan(s: &Settings) -> DriverScan {
     }
     match wu::scan() {
         Ok((d, sys)) => {
+            let offers: Vec<(String, String, String, String)> = d.iter().map(|x| (x.hwid.clone(), x.title.clone(), x.date.clone(), x.class.clone())).collect();
+            let running = crate::catdrv::newer_running(&offers);
             out.wu_drivers = d
                 .into_iter()
-                .map(|x| DriverUpdate {
-                    category: group_name(category(&x.class, &x.title).unwrap_or("other")),
-                    id: x.id,
-                    title: x.title,
-                    maker: x.maker,
-                    class: x.class,
-                    date: x.date,
-                    size: x.size,
-                    size_text: x.size_text,
+                .zip(running)
+                .map(|(x, current)| {
+                    if let Some(c) = &current {
+                        log(&format!("  Windows Update offers {} for {} ({}) but the device runs {c}: marked as older", x.title, x.hwid, x.date));
+                    }
+                    DriverUpdate {
+                        category: group_name(category(&x.class, &x.title).unwrap_or("other")),
+                        id: x.id,
+                        title: x.title,
+                        maker: x.maker,
+                        class: x.class,
+                        date: x.date,
+                        size: x.size,
+                        size_text: x.size_text,
+                        older: current.is_some(),
+                        current: current.unwrap_or_default(),
+                    }
                 })
                 .collect();
             out.system_updates = sys;
@@ -682,7 +698,7 @@ pub fn scan(s: &Settings) -> DriverScan {
         Err(e) => out.wu_error = e,
     }
     // count updates per group so the inventory can say "1 个更新"
-    for d in &out.wu_drivers {
+    for d in out.wu_drivers.iter().filter(|d| !d.older) {
         let key = category(&d.class, &d.title).unwrap_or("other");
         if let Some(g) = out.groups.iter_mut().find(|g| g.key == key) {
             g.updates += 1;

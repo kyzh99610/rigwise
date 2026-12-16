@@ -18,7 +18,7 @@ type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; winget_error: 
 // action: held back until the user decides (backend trust.rs): "signer" = the publisher changed (value: installer SHA-256),
 // "wait" = newer than the waiting time (value: version)
 type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait"; value: string } };
-type DriverUpdate = { id: string; title: string; maker: string; class: string; category: string; date: string; size: number; size_text: string };
+type DriverUpdate = { id: string; title: string; maker: string; class: string; category: string; date: string; size: number; size_text: string; older: boolean; current: string };
 type WinUpdate = { id: string; title: string; kb: string; size: number; size_text: string; severity: string; category: string; optional: boolean; big: boolean };
 type GpuStatus = { name: string; vendor: string; installed: string; latest: string; update_available: boolean; download_url: string; details_url: string; release_date: string; driver_name: string; note: string };
 type Device = { name: string; provider: string; version: string; date: string; years: number; inbox: boolean; vendor: string; ids: string };
@@ -518,7 +518,8 @@ async function scanDrivers() {
   render();
   try {
     S.drv = await invoke<DriverScan>("scan_drivers");
-    S.drvSel = new Set(S.drv.wu_drivers.map((d) => d.id));
+    // an offer older than the driver the device runs now would be a downgrade: not ticked
+    S.drvSel = new Set(S.drv.wu_drivers.filter((d) => !d.older).map((d) => d.id));
     S.wuSel = new Set(S.drv.system_updates.filter((u) => !u.optional && !u.big).map((u) => u.id));
     S.nvidiaSel = true;
   } catch (e) {
@@ -816,6 +817,7 @@ async function installDrivers(only?: string) {
   const notes = [S.settings?.restore_point ? t("安装前会先创建系统还原点。") : ""];
   if (nvidia || ids.length) notes.push(t("安装显卡驱动时屏幕会黑几秒，属于正常现象。"));
   if (cat.length) notes.push(t("装驱动时设备会重新启动，网络或声音可能断开几秒；装完会确认设备真的换上了新驱动。"));
+  if (list.some((x) => x.older)) notes.push(t("注意：勾选的 Windows 更新驱动里有比现在用的更旧的版本，装了会降级。"));
   const r = await modal({
     title: t("安装驱动"),
     body: t("将安装：\n· {list}", { list: parts.join("\n· ") }) + "\n\n" + notes.filter(Boolean).join(/^(zh|ja)/.test(lang) ? "" : " "),
@@ -1192,7 +1194,7 @@ function installedCell(u: AppUpdate): string {
 }
 const appCount = () => S.apps?.updates.filter((u) => !u.ignored).length ?? 0;
 const nvUpdate = () => S.drv?.gpus.find((g) => g.vendor === "nvidia" && g.update_available);
-const drvCount = () => (S.drv ? S.drv.wu_drivers.length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.length ?? 0) : 0);
+const drvCount = () => (S.drv ? S.drv.wu_drivers.filter((x) => !x.older).length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.length ?? 0) : 0);
 const wuCount = () => S.drv?.system_updates.length ?? 0;
 /** A driver that failed to install and that Windows Update no longer offers (the device got a newer
  *  driver, or Windows picked a better match): nothing is left to fix. Known once the driver scan is in. */
@@ -1581,7 +1583,11 @@ function pageDrivers() {
     h += `<div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("驱动"))}</th><th>${esc(t("设备类别"))}</th><th>${esc(t("日期"))}</th><th>${esc(t("大小"))}</th><th style="width:250px">${esc(t("状态"))}</th></tr>
       ${d.wu_drivers
         .map((x) => `<tr><td class="chk"><input type="checkbox" data-sel="drivers" data-id="${esc(x.id)}" ${S.drvSel.has(x.id) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
-        <td><div class="name">${esc(x.title)}</div><div class="meta">${esc(x.maker)}</div></td><td>${esc(x.category)}</td><td>${esc(x.date)}</td><td>${esc(x.size_text)}</td>
+        <td><div class="name">${esc(x.title)}</div><div class="meta">${esc(x.maker)}</div>${
+          x.older
+            ? `<span class="tag warn" style="margin-left:0">${esc(t("比现在用的旧"))}</span><div class="meta">${esc(t("这个设备现在用的是 {current}，比 Windows 更新推荐的这一版新。Windows 更新优先推荐写着这台电脑型号的版本，哪怕它更旧；装了反而会降级，不建议装。", { current: x.current }))}</div>`
+            : ""
+        }</td><td style="white-space:nowrap">${esc(x.category)}</td><td style="white-space:nowrap">${esc(x.date)}</td><td style="white-space:nowrap">${esc(x.size_text)}</td>
         <td>${statusHtml(S.drvStatus[x.id], true)}</td></tr>`)
         .join("")}</table></div>`;
   h += catalogHtml(busy);

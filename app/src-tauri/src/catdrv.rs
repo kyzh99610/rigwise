@@ -1396,9 +1396,125 @@ pub fn install(d: &CatalogDriver, s: &Settings, rep: &Reporter) -> ItemResult {
     r
 }
 
+// ------------------------------------------------------------------ Windows Update's older offers
+
+/// Windows Update ranks a board maker's package that names this exact PC (its SUBSYS ID) above the
+/// chip maker's newer one. So once the chip maker's driver runs (installed by Intel's Driver &
+/// Support Assistant, AMD Software, the chip maker's site or this catalog), Windows Update keeps
+/// offering the board maker's older package. For each offer (hardware ID, title, INF date, class):
+/// the newer driver that every device it is for runs now, or None when the offer may be an
+/// improvement (or anything is unknown). Reads only.
+pub fn newer_running(offers: &[(String, String, String, String)]) -> Vec<Option<String>> {
+    if offers.iter().all(|o| o.0.is_empty()) {
+        return vec![None; offers.len()];
+    }
+    let Ok(w) = wmi() else { return vec![None; offers.len()] };
+    // device instance, its hardware and compatible IDs (lower case), its class (lower case)
+    let devs: Vec<(String, Vec<String>, String)> = wmi_rows(&w, "SELECT DeviceID, HardwareID, CompatibleID, PNPClass FROM Win32_PnPEntity")
+        .iter()
+        .map(|r| {
+            let mut ids: Vec<String> = var_list(r.get("HardwareID")).iter().map(|s| s.to_lowercase()).collect();
+            ids.extend(var_list(r.get("CompatibleID")).iter().map(|s| s.to_lowercase()));
+            (var_str(r.get("DeviceID")), ids, var_str(r.get("PNPClass")).to_lowercase())
+        })
+        .collect();
+    offers.iter().map(|(hwid, title, date, class)| older_than_running(&devs, hwid, title, date, class)).collect()
+}
+
+fn older_than_running(devs: &[(String, Vec<String>, String)], hwid: &str, title: &str, date: &str, class: &str) -> Option<String> {
+    let h = hwid.to_lowercase();
+    if h.is_empty() {
+        return None;
+    }
+    let matching: Vec<&(String, Vec<String>, String)> = devs.iter().filter(|(_, ids, _)| ids.contains(&h)).collect();
+    // an extension or software-component package (another class) adds to the device's driver and
+    // never replaces it: its version says nothing about the device's own driver
+    let cls = class.to_lowercase();
+    if matching.is_empty() || matching.iter().any(|(_, _, c)| cls.is_empty() || *c != cls) {
+        return None;
+    }
+    let offer = version_in(title);
+    let mut shown = None;
+    for (inst, _, _) in matching {
+        let c = current_driver(inst)?;
+        if !offer_is_older(&c, &offer, date) {
+            return None;
+        }
+        shown.get_or_insert_with(|| current_text(Some(&c)));
+    }
+    shown
+}
+
+/// Is an offer (version from its title, may be empty; INF date YYYY-MM-DD) older than the vendor
+/// driver running now? Version and date must both say so when both are known; Windows' own
+/// drivers never count (an offer replacing them is what Windows Update is for).
+fn offer_is_older(c: &Current, version: &str, date: &str) -> bool {
+    if c.inbox() || c.version.is_empty() {
+        return false;
+    }
+    if !version.is_empty() {
+        let date_ok = date.is_empty() || c.date.is_empty() || date <= c.date.as_str();
+        ver_cmp(&c.version, version) == Ordering::Greater && date_ok
+    } else {
+        // Intel's chipset INFs are all dated 1968: a date alone says nothing there
+        !date.is_empty() && c.date.as_str() >= "2000" && date < c.date.as_str()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_offer() {
+        let cur = |version: &str, date: &str, inf: &str| Current { version: version.into(), date: date.into(), provider: "Intel".into(), inf: inf.into(), ..Default::default() };
+        let intel = cur("23.160.0.4", "2026-09-10", "oem41.inf");
+        // the board maker's older package for the same Wi-Fi card
+        assert!(offer_is_older(&intel, "22.250.1.2", "2025-03-01"));
+        // newer, same, or a newer date with an older number: not marked
+        assert!(!offer_is_older(&intel, "23.170.0.1", "2026-11-01"));
+        assert!(!offer_is_older(&intel, "23.160.0.4", "2026-09-10"));
+        assert!(!offer_is_older(&intel, "22.250.1.2", "2026-10-01"));
+        // no version in the title: the date decides, but not against Intel's 1968 chipset dates
+        assert!(offer_is_older(&intel, "", "2025-03-01"));
+        assert!(!offer_is_older(&cur("10.1.18.1", "1968-07-18", "oem7.inf"), "", "1968-07-18"));
+        assert!(offer_is_older(&cur("10.1.20.2", "1968-07-18", "oem7.inf"), "10.1.18.1", "1968-07-18"));
+        // Windows' own driver: whatever Windows Update offers may be an improvement
+        assert!(!offer_is_older(&cur("10.0.26100.1", "2006-06-21", "netwtw.inf"), "1.0.0.1", "2001-01-01"));
+        let devs = vec![
+            ("PCI\\X\\1".to_string(), vec!["pci\\ven_8086&dev_2725".to_string()], "net".to_string()),
+            ("PCI\\X\\2".to_string(), vec!["pci\\ven_8086&dev_2725".to_string()], "net".to_string()),
+        ];
+        // made-up instances have no driver key, so nothing is known and nothing is marked
+        assert_eq!(older_than_running(&devs, "PCI\\VEN_8086&DEV_2725", "Intel - Net - 1.0.0.1", "2001-01-01", "Net"), None);
+        // another class (an extension package) or an unknown ID is never marked
+        assert_eq!(older_than_running(&devs, "pci\\ven_8086&dev_2725", "Intel - Extension - 1.0.0.1", "2001-01-01", "Extension"), None);
+        assert_eq!(older_than_running(&devs, "pci\\ven_ffff&dev_ffff", "x - Net - 1.0.0.1", "2001-01-01", "Net"), None);
+    }
+
+    /// Read-only: made-up Windows Update offers for the first network adapter here that runs a
+    /// vendor driver: an older one must be marked, a newer one, an unknown ID and an extension
+    /// package not (cargo test --lib live_older_offers -- --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn live_older_offers() {
+        let d = devices()
+            .into_iter()
+            .find(|d| d.class.eq_ignore_ascii_case("net") && d.cur.as_ref().is_some_and(|c| !c.inbox() && !c.date.starts_with("1968")))
+            .expect("a network adapter on a vendor driver");
+        let c = d.cur.clone().unwrap();
+        let id = d.ids.iter().find(|i| i.contains("&dev_") && !i.contains("subsys")).cloned().unwrap_or_else(|| d.ids[0].clone());
+        let o = |id: &str, title: &str, date: &str, class: &str| (id.to_string(), title.to_string(), date.to_string(), class.to_string());
+        let offers = vec![
+            o(&id, "Vendor - Net - 0.0.0.1", "2001-01-01", "Net"),
+            o(&id, "Vendor - Net - 99999.0.0.1", "2099-01-01", "Net"),
+            o("pci\\ven_ffff&dev_ffff", "Vendor - Net - 0.0.0.1", "2001-01-01", "Net"),
+            o(&id, "Vendor - Extension - 0.0.0.1", "2001-01-01", "Extension"),
+        ];
+        let r = newer_running(&offers);
+        println!("{} runs {} {} ({}), offers for {id}: {:?}", d.name, c.provider, c.version, c.date, r);
+        assert!(r[0].is_some() && r[1].is_none() && r[2].is_none() && r[3].is_none());
+    }
 
     /// AMDInterface.inf 2.0.0.29 (catalog 7b552c09-…), shortened
     const AMD_INF: &str = r#"; AMDInterface.inf
