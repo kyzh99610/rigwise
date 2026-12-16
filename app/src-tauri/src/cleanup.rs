@@ -503,3 +503,24 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
     }
     results
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn delivery_opt_kept() {
+        let set = |v| *super::DO_KEPT.lock().unwrap() = v;
+        set(None);
+        assert!(!super::do_kept_unchanged(3_490_000_000), "nothing cleaned yet: ticked as usual");
+        set(Some((3_490_000_000, Instant::now())));
+        assert!(super::do_kept_unchanged(3_490_000_000));
+        assert!(super::do_kept_unchanged(3_600_000_000), "within 5 %");
+        assert!(!super::do_kept_unchanged(4_000_000_000), "grew: new downloads to clean");
+        if let Some(old) = Instant::now().checked_sub(Duration::from_secs(25 * 3600)) {
+            set(Some((3_490_000_000, old)));
+            assert!(!super::do_kept_unchanged(3_490_000_000), "a day later: ticked again");
+        }
+        set(None);
+    }
+}
