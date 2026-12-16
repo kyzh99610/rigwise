@@ -249,6 +249,86 @@ fn cl_tighter(h: &HwInfo) -> Option<(u32, u32)> {
     (live > 0 && live < rated).then_some((live, rated))
 }
 
+/// Tips from the hardware errors Windows recorded (WHEA): crashes the firmware reported at the
+/// next start (when there were no unexpected restarts to explain them), processor and memory
+/// errors, and PCI Express links that keep resending data.
+fn hw_error_tips(h: &HwInfo, t: &mut Vec<Tip>, crashes: u32) {
+    let he = &h.os.hw_errors;
+    let days = he.days;
+    if he.boot > 0 && crashes == 0 {
+        t.push(tip(
+            "warn",
+            &tr!("稳定性"),
+            &tr!("最近 {days} 天开机时 BIOS 报告了 {n} 次致命硬件错误", days, n = he.boot),
+            &tr!("每次都是电脑死机或自己重启后，下次开机时由 BIOS 报告的（最近一次 {last}）。问题出在处理器、内存或主板这一层，Windows 和驱动来不及记录。", last = he.boot_last),
+            &[
+                &tr!("先排除超频：BIOS 里取消 CPU 和内存的手动超频、降压，观察一两周"),
+                &tr!("用本软件的 CPU 稳定性测试和内存稳定性测试各跑 30 分钟以上"),
+                &tr!("还会死机的话，检查电源（功率够不够、用了几年）和散热，满载时看 CPU 温度"),
+            ],
+        ));
+    }
+    let cpu: Vec<&crate::whea::ErrGroup> = he.groups.iter().filter(|g| g.kind == "cpu").collect();
+    let n: u32 = cpu.iter().map(|g| g.count).sum();
+    if n > 0 {
+        let fatal = cpu.iter().any(|g| g.fatal);
+        let mut whats: Vec<&str> = cpu.iter().map(|g| g.what.as_str()).collect();
+        whats.dedup();
+        let mut places: Vec<&str> = cpu.iter().map(|g| g.place.as_str()).filter(|p| !p.is_empty()).collect();
+        places.sort();
+        places.dedup();
+        let mut d = vec![tr!("错误类型：{what}，最近一次 {last}。", what = whats.join(tr!("、").as_str()), last = cpu[0].last)];
+        match places.as_slice() {
+            [one] if n > 1 => d.push(tr!("都出在同一个核心：{core}。", core = one)),
+            [one] => d.push(tr!("出在 {core}。", core = one)),
+            _ => {}
+        }
+        d.push(if fatal { tr!("其中有处理器纠正不了的错误，会导致蓝屏或死机。") } else { tr!("处理器自己纠正了这些错误，暂时没造成死机，但正常的处理器几乎不会出现。") });
+        if vmin_affected(h) {
+            d.push(tr!("13/14 代酷睿出现这种错误，常见原因是缩缸（处理器因电压过高逐渐受损）。"));
+        }
+        t.push(tip(
+            "warn",
+            &tr!("稳定性"),
+            &tr!("处理器最近 {days} 天报告了 {n} 次硬件错误", days, n),
+            &sentences(&d),
+            &[
+                &tr!("先排除超频：BIOS 里取消 CPU 的手动超频、降压，恢复默认设置"),
+                &tr!("用本软件的 CPU 稳定性测试跑 30 分钟以上，看会不会出错"),
+                &tr!("恢复默认后仍然出现、而且总在同一个核心上：处理器可能已经损坏，可以联系保修"),
+            ],
+        ));
+    }
+    let mem: u32 = he.count("memory", false) + he.count("memory", true);
+    if mem > 0 {
+        t.push(tip(
+            "warn",
+            &tr!("稳定性"),
+            &tr!("内存最近 {days} 天报告了 {n} 次硬件错误", days, n = mem),
+            &tr!("内存读写出了错。常见原因：内存超频（XMP / EXPO）不稳定、内存条没插好或有损坏。"),
+            &[&tr!("BIOS 里先把内存改回默认速度（关掉 XMP / EXPO）试试"), &tr!("用本软件的内存稳定性测试，或 Windows 内存诊断检查"), &tr!("关机断电后把内存条重新插紧")],
+        ));
+    }
+    for g in he.groups.iter().filter(|g| g.kind == "pcie") {
+        let place = if g.place.is_empty() { tr!("PCIe 设备") } else { g.place.clone() };
+        t.push(tip(
+            if g.fatal || g.count >= 10 { "warn" } else { "info" },
+            &tr!("稳定性"),
+            &tr!("{place}：最近 {days} 天 {n} 次传输错误", place, days, n = g.count),
+            &if g.fatal {
+                tr!("设备和主板之间的通信出现了无法纠正的错误（{what}，最近一次 {last}），可能导致黑屏、蓝屏或死机。", what = g.what, last = g.last)
+            } else {
+                tr!("设备和主板之间的信号不够稳定，出错的数据已经自动重发（{what}，最近一次 {last}）。偶尔几次不影响使用；经常出现会导致卡顿、黑屏、掉驱动甚至死机。", what = g.what, last = g.last)
+            },
+            &[
+                &tr!("关机断电后把这个设备重新插紧；显卡竖装用了 PCIe 延长线的话，先换回直插试试"),
+                &tr!("PCIe 5.0 的显卡或固态硬盘：BIOS 里把这个插槽的速度从“自动”改成 Gen 4，信号要求低很多，性能几乎不变"),
+                &tr!("显卡的话，检查供电线有没有插紧"),
+            ],
+        ));
+    }
+}
+
 pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
     let mut t = vec![];
     let c = &h.cpu;
@@ -258,6 +338,11 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
 
     // ---- unclean restarts first: they make every other suggestion secondary
     let crashes = h.os.unexpected;
+    let he = &h.os.hw_errors;
+    let cpu_errors = he.count("cpu", false) + he.count("cpu", true);
+    let mem_errors = he.count("memory", false) + he.count("memory", true);
+    // what makes overclocking advice premature (a flaky PCIe link alone doesn't)
+    let unstable = crashes > 0 || he.boot > 0 || cpu_errors > 0 || mem_errors > 0 || he.groups.iter().any(|g| g.fatal);
     if crashes > 0 {
         let bs = h.os.unexpected_bsod;
         let last = &h.os.unexpected_last;
@@ -270,6 +355,9 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         } else {
             tr!("其中 {bs} 次重启前出现了蓝屏。", bs)
         });
+        if he.boot > 0 {
+            detail.push(tr!("开机时 BIOS 还报告了 {n} 次上次的致命硬件错误：问题出在处理器、内存或主板这一层，Windows 和驱动来不及记录。", n = he.boot));
+        }
         detail.push(if bs == 0 {
             tr!("常见原因：超频或降压不稳定、电源功率不够或老化、过热保护。")
         } else {
@@ -297,6 +385,8 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         ));
     }
 
+    hw_error_tips(h, &mut t, crashes);
+
     // ---- CPU safety
     if vmin_affected(h) {
         match hex(&c.microcode) {
@@ -313,6 +403,18 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 &tr!("微码 {mc} 还不是最终修复版", mc = c.microcode),
                 &tr!("0x12B 修复了主要问题，Intel 之后的 0x12F 又修了长时间低负载运行时的电压问题。"),
                 &[&tr!("到主板官网更新 BIOS 到含 0x12F 或更新微码的版本")],
+            )),
+            // fixed microcode can't repair a chip that degraded before the update
+            Some(_) if crashes > 0 || he.boot > 0 || cpu_errors > 0 => t.push(tip(
+                "warn",
+                "CPU",
+                &tr!("微码已经修复，但仍然死机：处理器可能之前就已受损"),
+                &tr!("这台电脑的微码 {mc} 已包含 Intel 的缩缸修复，但最近仍有意外重启或处理器错误。微码只能防止继续损坏，已经受损的处理器修不回来。", mc = c.microcode),
+                &[
+                    &tr!("先在 BIOS 里选 Intel 默认设置（Intel Default Settings），取消超频和降压，观察一两周"),
+                    &tr!("还会死机的话，用 Intel 处理器诊断工具（Intel Processor Diagnostic Tool）和本软件的 CPU 稳定性测试检查"),
+                    &tr!("确认是处理器的问题可以申请保修：Intel 把 13/14 代桌面处理器的保修延长了 2 年（自购买起最长 5 年）。盒装的找 Intel，散片找购买的店，品牌整机找整机厂商"),
+                ],
             )),
             Some(_) => t.push(tip("good", "CPU", &tr!("微码 {mc} 已包含 Intel 的缩缸修复", mc = c.microcode), &tr!("13/14 代的电压问题在这个微码里已经修好。"), &[])),
             None => {}
@@ -424,7 +526,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 None => tr!("现在被手动（或主板自动）超频到了 {cfg}。", cfg),
             };
             t.push(tip(
-                if crashes > 0 { "warn" } else { "info" },
+                if unstable { "warn" } else { "info" },
                 &tr!("内存"),
                 &tr!("内存跑在 {cfg} MT/s，超过了标称的 {rs} MT/s", cfg, rs),
                 &sentences(&[rated, now, tr!("能稳定就没问题，但死机、蓝屏、无故重启时要先怀疑这一点。")]),
@@ -730,6 +832,15 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             &tr!("先查清意外重启，再考虑超频"),
             &tr!("最近 30 天有 {crashes} 次意外重启。系统不稳定时继续超频或降压，只会让问题更难查。", crashes),
             &[&tr!("按上面“意外重启”那条排查"), &tr!("30 天内不再意外重启后，这里的超频建议会重新出现")],
+        ));
+    } else if overclock && unstable {
+        t.retain(|x| x.level != "oc");
+        t.push(tip(
+            "oc",
+            &tr!("超频"),
+            &tr!("先查清硬件错误，再考虑超频"),
+            &tr!("最近 {d} 天 Windows 记录了处理器或内存的硬件错误。系统不稳定时继续超频或降压，只会让问题更难查。", d = he.days),
+            &[&tr!("按上面“稳定性”的建议排查"), &tr!("30 天内没有新的硬件错误后，这里的超频建议会重新出现")],
         ));
     }
     t

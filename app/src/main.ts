@@ -2306,8 +2306,10 @@ type NvGpu = {
 type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; nv: NvGpu | null };
 type Os = {
   name: string; version: string; build: string; installed: string; upgraded: string; uptime: string; arch: string; computer: string;
-  unexpected: number; unexpected_bsod: number; unexpected_last: string;
+  unexpected: number; unexpected_bsod: number; unexpected_last: string; hw_errors?: HwErrors;
 };
+type ErrGroup = { kind: string; fatal: boolean; count: number; last: string; place: string; what: string };
+type HwErrors = { days: number; boot: number; boot_last: string; groups: ErrGroup[] };
 type SpdProfile = {
   name: string; speed: number; tck_ps: number; voltage: number | null; cl: number; rcd: number; rp: number; ras: number; rc: number;
   rfc1: number | null; rfc1_ns: number | null; rfc2: number | null; rfc4: number | null; rrd_s: number | null; rrd_l: number | null; faw: number | null;
@@ -2575,8 +2577,22 @@ function pageHardware() {
     ${o.upgraded ? kv(t("最近一次大版本升级"), esc(o.upgraded)) : ""}
     ${kv(t("已运行"), esc(o.uptime))}
     ${o.unexpected ? kv(t("意外重启"), `<span class="warn-text">${esc(t("最近 30 天 {n} 次", { n: o.unexpected }))}</span><span class="muted small">${esc(o.unexpected_bsod ? t("（其中蓝屏 {b} 次，最近一次 {last}）", { b: o.unexpected_bsod, last: o.unexpected_last }) : t("（都没有蓝屏，最近一次 {last}）", { last: o.unexpected_last }))}</span>`) : ""}
+    ${hwErrKv(o.hw_errors)}
   </div></div>`;
   return h;
+}
+
+/** Hardware errors Windows recorded (WHEA) in the last 30 days, one line per kind and place. */
+function hwErrKv(e: HwErrors | undefined): string {
+  if (!e || (!e.boot && !e.groups.length)) return "";
+  const rows: string[] = [];
+  if (e.boot) rows.push(`<div><span class="warn-text">${esc(t("开机时 BIOS 报告了 {n} 次致命错误", { n: e.boot }))}</span><span class="muted small">${esc(t("（上次死机留下的，最近一次 {last}）", { last: e.boot_last }))}</span></div>`);
+  for (const g of e.groups) {
+    const what = g.place ? t("{place}：{what}", { place: g.place, what: g.what }) : g.what;
+    const n = g.fatal ? t("（致命 {n} 次，最近一次 {last}）", { n: g.count, last: g.last }) : t("（已纠正 {n} 次，最近一次 {last}）", { n: g.count, last: g.last });
+    rows.push(`<div><span class="${g.fatal ? "warn-text" : ""}">${esc(what)}</span><span class="muted small">${esc(n)}</span></div>`);
+  }
+  return kv(t("硬件错误（30 天）"), rows.join(""));
 }
 
 /** Turbo multipliers the BIOS allows (needs PawnIO). */

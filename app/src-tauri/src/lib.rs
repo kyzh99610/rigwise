@@ -43,6 +43,7 @@ mod superio;
 mod asusfan;
 mod smu;
 mod guide;
+mod whea;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
