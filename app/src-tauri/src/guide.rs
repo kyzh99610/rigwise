@@ -76,6 +76,7 @@ pub fn build(c: &Ctx) -> Vec<DeviceGuide> {
     let mut v = Vec::new();
     v.extend(amd_chipset(c));
     v.extend(realtek(c));
+    v.extend(mediatek(c));
     v.extend(generic_bluetooth(c));
     v.extend(peripherals(c));
     let rank = |l: &str| match l {
@@ -249,6 +250,13 @@ fn realtek_chip(d: &RawDevice) -> Option<Chip> {
         let dev = part(id, "DEV_");
         return chip(Kind::Audio, Bus::HdAudio, alc_name(&dev), "", format!("hda:{dev}"));
     }
+    // Realtek's USB audio on a board under the board maker's own USB vendor ID (MSI ALC4080 =
+    // VID_0DB0, ASUS = VID_0B05 …), running Realtek's driver
+    let board_vid = BOARD_USB_VIDS.contains(&part(id, "VID_").as_str());
+    if id.starts_with("USB\\") && d.class == "MEDIA" && !d.inbox && ((board_vid && d.provider.to_lowercase().contains("realtek")) || (part(id, "VID_") != "0BDA" && low.contains("realtek"))) {
+        let model = if low.contains("usb audio") { "USB Audio".to_string() } else { model_in_name(&d.name) };
+        return chip(Kind::Audio, Bus::Usb, model, "", format!("usb:{}:{}", part(id, "VID_"), part(id, "PID_")));
+    }
     if id.starts_with("USB\\") && part(id, "VID_") == "0BDA" {
         let pid = part(id, "PID_");
         let key = format!("usb:{pid}");
@@ -303,6 +311,10 @@ fn kind_text(k: Kind, speed: &str) -> String {
         Kind::Bridge => tr!("硬盘盒芯片"),
     }
 }
+
+/// USB vendor IDs of board makers whose boards carry Realtek USB audio (ALC4080 / ALC4082):
+/// MSI, ASUS, Gigabyte, ASRock
+const BOARD_USB_VIDS: &[&str] = &["0DB0", "0B05", "0414", "26CE"];
 
 const RTK_PCIE_LAN: &str = "https://www.realtek.com/Download/List?cate_id=584";
 const RTK_USB_LAN: &str = "https://www.realtek.com/Download/List?cate_id=585";
@@ -364,7 +376,12 @@ fn realtek(c: &Ctx) -> Vec<DeviceGuide> {
             }
             (Kind::Audio, bus) => {
                 let mut s = Vec::new();
-                if bus == Bus::Usb {
+                let board_usb = bus == Bus::Usb && BOARD_USB_VIDS.contains(&part(&d.dev_id, "VID_").as_str());
+                if board_usb {
+                    s.push(tr!("这是主板自带的声卡：Realtek 芯片（比如 ALC4080、ALC4082）接在主板内部的 USB 上，所以显示成 USB 设备。"));
+                    g.pick = tr!("在主板官网的驱动下载页找“Realtek USB Audio”声卡驱动");
+                    g.compare = newer(&d.date);
+                } else if bus == Bus::Usb {
                     s.push(tr!("这是 USB 声卡。新主板的板载声卡（比如 ALC4080、ALC4082）其实也走主板内部的 USB，所以显示成 USB 设备：没插外接声卡的话，它就是主板声卡。"));
                 }
                 if d.inbox && bus == Bus::HdAudio {
@@ -372,6 +389,8 @@ fn realtek(c: &Ctx) -> Vec<DeviceGuide> {
                     s.push(tr!("现在用的是 Windows 通用声卡驱动：能正常出声，但没有前面板耳机插孔检测、Realtek 音频控制台和音效设置。要这些功能，到主板或笔记本官网下载你这个型号的“Realtek Audio”驱动。"));
                 } else if d.inbox {
                     s.push(tr!("现在用的是 Windows 通用驱动。主板声卡装主板官网的“Realtek Audio”驱动功能更全；外接 USB 声卡用 Windows 自带驱动就行。"));
+                } else if board_usb {
+                    s.push(tr!("驱动是主板厂商按这块板子调过的版本，声音正常就不必更新。"));
                 } else {
                     s.push(tr!("声卡驱动是主板厂商按这块板子调过的版本，更新也要去主板或笔记本官网找你这个型号的“Realtek Audio”驱动。"));
                 }
@@ -478,6 +497,56 @@ fn amd_chipset(c: &Ctx) -> Option<DeviceGuide> {
             g.pick = tr!("笔记本和品牌机优先用整机官网的芯片组驱动；DIY 主板在 AMD 官网按主板芯片组选择");
         }
     }
+    Some(g)
+}
+
+// ------------------------------------------------------------------ MediaTek Wi-Fi + Bluetooth
+
+/// "MediaTek Wi-Fi 7 MT7927 Wireless LAN Card" -> "MT7927"
+fn mt_model(name: &str) -> String {
+    name.split(|c: char| !c.is_ascii_alphanumeric())
+        .find(|w| w.len() >= 6 && w.to_ascii_uppercase().starts_with("MT") && w[2..].chars().take(4).all(|c| c.is_ascii_digit()))
+        .map(|w| w.to_ascii_uppercase())
+        .unwrap_or_default()
+}
+
+/// MediaTek Wi-Fi cards and their Bluetooth half (one module, on PCIe + USB). MediaTek offers no
+/// driver downloads for end users: Windows Update or the board / notebook maker's site.
+fn mediatek(c: &Ctx) -> Option<DeviceGuide> {
+    let mtk = |d: &RawDevice| d.provider.to_lowercase().contains("mediatek") || d.name.to_lowercase().contains("mediatek");
+    let wifi = c.devs.iter().find(|d| {
+        d.class == "NET" && is_wifi(&d.name) && (part(&d.dev_id, "VEN_") == "14C3" || part(&d.dev_id, "VID_") == "0E8D" || (mtk(d) && !d.inbox))
+    });
+    let bt = c.devs.iter().find(|d| d.class == "BLUETOOTH" && d.dev_id.starts_with("USB\\") && !d.inbox && mtk(d));
+    if wifi.is_none() && bt.is_none() {
+        return None;
+    }
+    let model = wifi.map(|w| mt_model(&w.name)).unwrap_or_default();
+    let title = if model.is_empty() { "MediaTek".to_string() } else { format!("MediaTek {model}") };
+    let kind = match (wifi, bt) {
+        (Some(_), Some(_)) => tr!("无线网卡和蓝牙"),
+        (Some(_), None) => tr!("无线网卡"),
+        _ => tr!("蓝牙"),
+    };
+    let mut g = guide("info", "mediatek-wireless".into(), kind, title);
+    g.bus = if wifi.is_some_and(|w| w.dev_id.starts_with("PCI\\")) { bus_text(Bus::Pcie) } else { "USB".into() };
+    g.devices.extend(wifi.iter().chain(bt.iter()).map(|d| d.name.clone()));
+    g.driver = match (wifi, bt) {
+        (Some(w), Some(b)) => tr!("无线网卡 {wifi}；蓝牙 {bt}", wifi = driver_text(w), bt = driver_text(b)),
+        (Some(d), None) | (None, Some(d)) => driver_text(d),
+        _ => String::new(),
+    };
+    g.generic = wifi.is_some_and(|w| w.inbox);
+    g.advice = if wifi.is_some() && bt.is_some() {
+        tr!("无线网卡和蓝牙是同一块卡。MediaTek 官网不提供驱动下载：新版通过 Windows 更新推送（有的话会列在本页上方），也可以到主板或笔记本官网下载，两个驱动要一起更新。网络和蓝牙用着正常就不必更新")
+    } else {
+        tr!("MediaTek 官网不提供驱动下载：新版通过 Windows 更新推送（有的话会列在本页上方），也可以到主板或笔记本官网下载。用着正常就不必更新")
+    };
+    g.pick = tr!("在主板或笔记本官网的驱动下载页找 MediaTek 的无线网卡（WLAN）和蓝牙（Bluetooth）驱动");
+    if let Some(date) = wifi.or(bt).map(|d| d.date.as_str()).filter(|x| !x.is_empty()) {
+        g.compare = tr!("你现在的驱动日期是 {date}，页面上这一项的日期比它新才需要装", date);
+    }
+    board_target(&mut g, c);
     Some(g)
 }
 
@@ -704,6 +773,45 @@ mod tests {
         assert_eq!(razer.devices, ["Razer Viper Mini Signature Edition", "Razer Kraken V3 Pro"]);
         let bt = &g[1];
         assert!(bt.advice.contains("Qualcomm FastConnect 7800"));
+    }
+
+    #[test]
+    fn guides_for_the_8700g_pc() {
+        // Ryzen 7 8700G / MSI B850M POWER, as Windows reported it on 2026-12-16
+        let with = |mut d: RawDevice, provider: &str, version: &str, date: &str| {
+            d.provider = provider.into();
+            d.version = version.into();
+            d.date = date.into();
+            d
+        };
+        let devs = vec![
+            with(dev("NET", "Realtek PCIe 5GbE Family Controller", r"PCI\VEN_10EC&DEV_8126&SUBSYS_7E831462&REV_01\01", false), "Realtek", "1126.31.603.2026", "2026-06-03"),
+            with(dev("MEDIA", "Realtek USB Audio", r"USB\VID_0DB0&PID_CC78&MI_00\9&35C6D42C&0&0000", false), "Realtek Semiconductor Corp.", "6.4.0.2447", "2025-11-12"),
+            dev("HIDCLASS", "USB Input Device", r"USB\VID_0DB0&PID_CC78&MI_07\9&35C6D42C&0&0007", true),
+            with(dev("NET", "MediaTek Wi-Fi 7 MT7927 Wireless LAN Card", r"PCI\VEN_14C3&DEV_7927&SUBSYS_E0FE105B&REV_00\6", false), "MediaTek, Inc.", "26.40.3.70", "2026-09-24"),
+            with(dev("BLUETOOTH", "MediaTek Bluetooth Adapter", r"USB\VID_0489&PID_E110&MI_00\9&5F03BC&0&0000", false), "Mediatek Inc.", "26.40.3.69", "2026-09-24"),
+            dev("BLUETOOTH", "Microsoft Bluetooth Enumerator", r"BTH\MS_BTHBRB\A&103FC075&0&1", true),
+            dev("MEDIA", "USB Audio 2.0", r"USB\VID_2FC6&PID_F828&MI_00\7", true),
+            with(dev("SYSTEM", "AMD SMBUS", r"PCI\VEN_1022&DEV_790B&SUBSYS_7E831462&REV_71\3", false), "Advanced Micro Devices, Inc", "2.0.0.29", "2025-01-01"),
+        ];
+        let apps = vec![app("AMD Chipset Software", "8.11.26.148")];
+        let board = Some(Board { label: "MSI".into(), url: "https://www.msi.com/support".into(), model: "B850MPOWER".into() });
+        let c = Ctx { devs: &devs, apps: &apps, board, board_product: "B850MPOWER (MS-7E83)".into(), cpu: "AMD Ryzen 7 8700G w/ Radeon 780M Graphics".into(), win11: true };
+        let g = build(&c);
+        let keys: Vec<(&str, &str)> = g.iter().map(|x| (x.level, x.key.as_str())).collect();
+        assert_eq!(keys, [("info", "realtek:pci:8126"), ("info", "realtek:usb:0DB0:CC78"), ("info", "mediatek-wireless"), ("ok", "amd-chipset")]);
+        let audio = &g[1];
+        assert_eq!((audio.title.as_str(), audio.devices.len()), ("Realtek USB Audio", 1));
+        assert!(audio.pick.contains("Realtek USB Audio") && audio.compare.contains("2025-11-12") && audio.search == "B850MPOWER");
+        let mtk = &g[2];
+        assert_eq!(mtk.title, "MediaTek MT7927");
+        assert_eq!(mtk.devices, ["MediaTek Wi-Fi 7 MT7927 Wireless LAN Card", "MediaTek Bluetooth Adapter"]);
+        assert!(mtk.driver.contains("26.40.3.70") && mtk.driver.contains("26.40.3.69") && mtk.url == "https://www.msi.com/support");
+        assert_eq!(mtk.dev_ids.len(), 2);
+        // a headset with a Realtek chip under its own maker's ID is not the board's sound
+        assert!(realtek_chip(&dev("MEDIA", "Razer Kraken V3 Pro", r"USB\VID_1532&PID_052C&MI_00\6", false)).is_none());
+        assert_eq!(mt_model("MediaTek Wi-Fi 6E MT7922 (RZ616) 160MHz PCIe Adapter"), "MT7922");
+        assert_eq!(mt_model("MediaTek Bluetooth Adapter"), "");
     }
 
     #[test]

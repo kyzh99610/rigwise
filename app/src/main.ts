@@ -1188,7 +1188,11 @@ const appCount = () => S.apps?.updates.filter((u) => !u.ignored).length ?? 0;
 const nvUpdate = () => S.drv?.gpus.find((g) => g.vendor === "nvidia" && g.update_available);
 const drvCount = () => (S.drv ? S.drv.wu_drivers.length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.length ?? 0) : 0);
 const wuCount = () => S.drv?.system_updates.length ?? 0;
-const failCount = () => S.wuHist?.failing.filter((f) => !f.store_app).length ?? 0;
+/** A driver that failed to install and that Windows Update no longer offers (the device got a newer
+ *  driver, or Windows picked a better match): nothing is left to fix. Known once the driver scan is in. */
+const staleDriverFail = (f: Failing) =>
+  !f.kb && !f.store_app && !!S.drv && !S.drv.wu_error && !S.drv.wu_drivers.some((u) => u.title.trim().toLowerCase() === f.title.trim().toLowerCase());
+const failCount = () => S.wuHist?.failing.filter((f) => !f.store_app && !staleDriverFail(f)).length ?? 0;
 const diskBad = () => S.disks?.disks.filter((d) => d.health === "bad").length ?? 0;
 const diskWarn = () => S.disks?.disks.filter((d) => d.health === "warn").length ?? 0;
 const junkTotal = () => (S.junk ? S.junk.filter((j) => j.default_on && j.available).reduce((a, b) => a + b.size, 0) : 0);
@@ -1545,6 +1549,12 @@ function pageWinUpdate() {
   if (fails.length) {
     h += `<h2>${esc(t("最近装失败的更新"))}</h2>`;
     for (const f of fails) {
+      if (staleDriverFail(f)) {
+        h += `<div class="panel"><div class="name">${esc(f.title)}</div>
+          <div class="meta">${esc(f.date)} · ${esc(t("失败 {n} 次", { n: f.attempts }))} · ${esc(f.explain.code)}</div>
+          <div class="meta">${esc(t("✔ 不用处理：Windows 更新现在已经不再提供这个驱动，说明这台电脑已经有更新或更合适的驱动了。"))}</div></div>`;
+        continue;
+      }
       const canFix = !!f.kb && !f.store_app && !["na", "space", "policy", "upgrade"].includes(f.explain.family);
       const isDriver = !f.kb && !f.store_app;
       h += `<div class="panel fail"><div class="toolbar" style="margin:0 0 6px"><div class="grow"><div class="name">${esc(f.title)}</div>
@@ -2419,7 +2429,8 @@ type Ring0Hw = {
   state: string; message: string; spd: Spd[]; spd_err: string; timings: LiveTimings | null; timings_err: string; power: PowerInfo | null; power_err: string;
   smu: PmInfo | null; smu_err: string;
 };
-type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; os: Os; ring0: Ring0Hw };
+type NpuInfo = { name: string; provider: string; driver_version: string; driver_date: string; device_id: string };
+type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; os: Os; ring0: Ring0Hw };
 type Tip = { level: string; area: string; title: string; detail: string; how: string[] };
 
 type Reading = { key: string; group: string; label: string; unit: string; value: number; min: number; max: number; avg: number; note: string; throttle?: number | null };
@@ -2435,7 +2446,7 @@ type AmdLive = {
   index: number; name: string; integrated: boolean; util: number | null; temp: number | null; hotspot: number | null; clock_gpu: number | null;
   clock_mem: number | null; power: number | null; board_power: number | null; fan_rpm: number | null; voltage: number | null; mem_used: number | null; mem_total: number | null;
 };
-type GpuEngines = { name: string; usage: number; engines: [string, number][]; dedicated_used: number };
+type GpuEngines = { name: string; usage: number; engines: [string, number][]; dedicated_used: number; npu: boolean };
 type SysCounts = { processes: number; threads: number; handles: number; context_switches: number; system_calls: number; queue: number; uptime: string };
 type Proc = {
   pid: number; parent: number; name: string; path: string; cpu: number; kernel: number; memory: number; commit: number; working_set: number;
@@ -2636,6 +2647,13 @@ function pageHardware() {
         ${nv?.power_limit ? kv(t("功耗墙"), `${fx(nv.power_limit)} W<span class="muted small">${esc(t("（默认 {def} W，可调 {min}–{max} W）", { def: fx(nv.power_default), min: fx(nv.power_min), max: fx(nv.power_max) }))}</span>`) : ""}
         ${nv?.clock_gpu_max ? kv(t("默认最高频率"), esc(t("核心 {gpu} MHz · 显存 {mem} MHz", { gpu: fx(nv.clock_gpu_max), mem: fx(nv.clock_mem_max) }))) : ""}
       </div>${nv?.vbios ? `<div class="meta muted">VBIOS ${esc(nv.vbios)}</div>` : ""}</div>`;
+  }
+  if (hw.npus?.length) {
+    h += `<h2>${esc(t("NPU（AI 处理器）"))}</h2>`;
+    for (const n of hw.npus)
+      h += `<div class="panel" style="margin-bottom:10px"><div class="big">${esc(n.name)}</div><div class="kv-grid">
+        ${kv(t("驱动版本"), esc(n.driver_version))}${kv(t("驱动日期"), esc(n.driver_date))}${kv(t("驱动提供者"), esc(n.provider))}</div>
+        <p class="muted small" style="margin:8px 0 0">${esc(t("专门跑 AI 的处理器，Windows 工作室效果、本地 AI 模型等会用到它。实时监控的“显卡和 NPU”里能看到它此刻的占用。"))}</p></div>`;
   }
 
   // board / system
@@ -3015,6 +3033,12 @@ function monGpu(s: Snapshot) {
     </div></div>`;
   }
   for (const e of s.engines) {
+    if (e.npu) {
+      h += `<div class="panel" style="margin-bottom:12px"><div class="big">${esc(e.name)} <span class="chip">NPU</span></div><div class="metrics">
+        ${metric(t("占用"), `${fx(e.usage, 0)}%`, pctBar(e.usage))}</div>
+        <p class="muted small" style="margin:8px 0 0">${esc(t("NPU 是专门跑 AI 的处理器（比如 Windows 工作室效果、本地 AI 模型）。平时 0% 是正常的，只有用到它的程序运行时才会动。"))}</p></div>`;
+      continue;
+    }
     if (s.gpus.some((g) => g.name === e.name) || s.amd.some((a) => sameGpu(a.name, e.name))) {
       h += `<div class="panel" style="margin-bottom:12px"><b>${esc(e.name)}</b> · ${esc(t("各部分占用"))}<div class="engines">${e.engines.map(([n, v]) => `<div><span>${esc(n)}</span>${pctBar(v)}<b>${fx(v, 0)}%</b></div>`).join("")}</div></div>`;
     } else {
@@ -3027,7 +3051,7 @@ function monGpu(s: Snapshot) {
   if (s.amd.length)
     h += `<p class="muted small">${esc(t("AMD 显卡的数据来自显卡驱动。热点温度是芯片上最热的一点，比核心温度高 10–20 °C 属于正常；核心频率显示 0 是没负载时自动关闭，一有负载就会起来。"))}</p>`;
   if (s.gpus.length) h += `<p class="muted small">${esc(t("“频率受限原因”告诉你显卡此刻为什么没跑到最高频率：空闲 = 没负载；功耗墙 = 达到功耗上限；温度墙 = 太热。打游戏时经常是功耗墙属于正常。"))}</p>`;
-  if (s.engines.some((e) => !s.gpus.some((g) => g.name === e.name) && !s.amd.some((a) => sameGpu(a.name, e.name))))
+  if (s.engines.some((e) => !e.npu && !s.gpus.some((g) => g.name === e.name) && !s.amd.some((a) => sameGpu(a.name, e.name))))
     h += `<p class="muted small">${esc(t("AMD / Intel 显卡这里只能显示 Windows 提供的占用和显存；温度、频率和功耗要用显卡厂商自己的软件（AMD Software、Intel 显卡控制中心）查看。"))}</p>`;
   return h || `<div class="panel empty">${esc(t("没有读到显卡数据"))}</div>`;
 }
@@ -3063,7 +3087,7 @@ function monToolbar() {
 }
 
 function pageMonitor() {
-  const tabs: [MonTab, string][] = [["overview", t("全部传感器")], ["cpu", t("处理器")], ["procs", t("进程")], ["mem", t("内存")], ["gpu", t("显卡")], ["io", t("硬盘和网络")]];
+  const tabs: [MonTab, string][] = [["overview", t("全部传感器")], ["cpu", t("处理器")], ["procs", t("进程")], ["mem", t("内存")], ["gpu", H.snap?.engines.some((e) => e.npu) ? t("显卡和 NPU") : t("显卡")], ["io", t("硬盘和网络")]];
   const logging = !!H.snap?.logging;
   return `<h1>${esc(t("实时监控"))}</h1><p class="sub">${esc(t("任务管理器 + 资源监视器 + 传感器监控：每秒刷新，记录最高、最低和平均值；可以一直记录到 CSV 文件，时间不限。"))}</p>
   <div class="toolbar"><div class="tabs">${tabs.map(([k, l]) => `<button class="${H.monTab === k ? "on" : ""}" data-act="mon-tab" data-id="${k}">${esc(l)}</button>`).join("")}</div><span class="grow"></span>

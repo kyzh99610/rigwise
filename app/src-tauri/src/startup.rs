@@ -659,6 +659,8 @@ const KEEP: &[(&[&str], &str)] = &[
     ),
     (&["rtkaudu", "nahimic", "\\realtek\\audio"], tk!("声卡驱动附带的程序：关掉后声卡设置、插孔检测或音效可能不工作。")),
     (&["syntp", "etdctrl", "\\synaptics\\", "\\elantech\\"], tk!("触控板驱动附带的程序：关掉后触控板手势和设置可能不工作。")),
+    // MediaTek, Realtek and Intel Bluetooth driver services
+    (&["mtkbtsvc", "rtkbtmanserv", "ibtsiva"], tk!("蓝牙驱动附带的服务：关掉后蓝牙耳机、手柄等可能连不上或断断续续。")),
 ];
 
 fn hint_for(it: &Item, hw: &Hardware) -> Option<Hint> {
@@ -858,6 +860,14 @@ mod tests {
             known: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn bluetooth_driver_services_stay() {
+        // the MediaTek Bluetooth service on the 8700G test PC
+        let it = item(r"%SystemRoot%\System32\mtkbtsvc.exe", "MTKBTSVC");
+        let h = hint_for(&it, &hw(&["x"], &["amd"], &["0489"])).unwrap();
+        assert_eq!(h.level, "keep");
     }
 
     #[test]

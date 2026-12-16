@@ -983,6 +983,8 @@ pub struct HwInfo {
     pub board: Board,
     pub memory: Memory,
     pub gpus: Vec<GpuInfo>,
+    /// NPUs (AI accelerators: AMD Ryzen AI, Intel AI Boost …)
+    pub npus: Vec<system::Npu>,
     pub os: Os,
     /// what only the PawnIO driver can read (empty parts carry the reason)
     pub ring0: Ring0Hw,
@@ -1057,6 +1059,8 @@ pub fn ring0_info() -> Ring0Hw {
 }
 
 pub fn info() -> HwInfo {
+    // Win32_PnPSignedDriver takes about a second: let it run while the rest is read
+    let npu_job = std::thread::spawn(|| system::wmi().map(|w| system::npus(&w)).unwrap_or_default());
     let sm = smbios();
     let ver = {
         use windows::Win32::System::SystemInformation::{GetSystemFirmwareTable, RSMB};
@@ -1079,7 +1083,8 @@ pub fn info() -> HwInfo {
     let (battery, lid, pm_mobile) = power_hints();
     let hints = FormHints { chassis: chassis_type(&sm), battery, lid, pm_mobile, mobile_cpu: cpu.mobile, mobile_memory: mobile_memory(&memory.modules) };
     (board.laptop, board.laptop_why) = laptop_verdict(&hints);
-    HwInfo { cpu, board, memory, gpus: gpus(), os: os(), ring0 }
+    let npus = npu_job.join().unwrap_or_default();
+    HwInfo { cpu, board, memory, gpus: gpus(), npus, os: os(), ring0 }
 }
 
 impl Module {
@@ -1254,6 +1259,12 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
             }
             line("Resizable BAR", &if n.bar1_total > 512 * 1048576 { tr!("已开启") } else { tr!("未开启") });
         }
+    }
+    for n in &h.npus {
+        line("", "");
+        line("NPU", &n.name);
+        line(&tr!("驱动"), &format!("{} {} {}", n.provider, n.driver_version, n.driver_date));
+        line(&tr!("硬件 ID"), &n.device_id);
     }
     for d in disks {
         line("", "");

@@ -2598,5 +2598,22 @@
   "⚠ Windows 更新重试：{message}": "⚠ Windows-Update-Wiederholung: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Behoben: direkt aus dem offiziellen Microsoft-Katalog installiert, wird nach einem Neustart abgeschlossen",
   "⚠ 官方目录直接安装：{message}": "⚠ Direkte Installation aus dem offiziellen Katalog: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)",
+  "✔ 不用处理：Windows 更新现在已经不再提供这个驱动，说明这台电脑已经有更新或更合适的驱动了。": "✔ Nichts zu tun: Windows Update bietet diesen Treiber nicht mehr an, dieser PC hat also schon einen neueren oder besser passenden.",
+  "NPU（AI 处理器）": "NPU (KI-Prozessor)",
+  "驱动提供者": "Treiberanbieter",
+  "专门跑 AI 的处理器，Windows 工作室效果、本地 AI 模型等会用到它。实时监控的“显卡和 NPU”里能看到它此刻的占用。": "Ein Prozessor speziell für KI, genutzt etwa von den Windows-Studioeffekten und lokalen KI-Modellen. Unter Live-Überwachung › „Grafikkarte und NPU“ sehen Sie seine aktuelle Auslastung.",
+  "NPU 是专门跑 AI 的处理器（比如 Windows 工作室效果、本地 AI 模型）。平时 0% 是正常的，只有用到它的程序运行时才会动。": "Die NPU ist ein Prozessor speziell für KI (etwa Windows-Studioeffekte oder lokale KI-Modelle). Meist 0 % ist normal: Sie arbeitet nur, während ein Programm läuft, das sie nutzt.",
+  "显卡和 NPU": "Grafikkarte und NPU",
+  "这是主板自带的声卡：Realtek 芯片（比如 ALC4080、ALC4082）接在主板内部的 USB 上，所以显示成 USB 设备。": "Das ist der Onboard-Sound des Mainboards: Ein Realtek-Chip (etwa ALC4080 oder ALC4082) hängt an einem internen USB-Anschluss und erscheint deshalb als USB-Gerät.",
+  "在主板官网的驱动下载页找“Realtek USB Audio”声卡驱动": "Auf der Treiber-Downloadseite des Mainboard-Herstellers den Audiotreiber „Realtek USB Audio“ suchen",
+  "驱动是主板厂商按这块板子调过的版本，声音正常就不必更新。": "Der Treiber ist eine vom Hersteller auf dieses Board abgestimmte Version; solange der Ton funktioniert, ist kein Update nötig.",
+  "无线网卡和蓝牙": "WLAN und Bluetooth",
+  "无线网卡 {wifi}；蓝牙 {bt}": "WLAN {wifi}; Bluetooth {bt}",
+  "无线网卡和蓝牙是同一块卡。MediaTek 官网不提供驱动下载：新版通过 Windows 更新推送（有的话会列在本页上方），也可以到主板或笔记本官网下载，两个驱动要一起更新。网络和蓝牙用着正常就不必更新": "WLAN und Bluetooth sitzen auf derselben Karte. MediaTek bietet keine Treiber zum Download: Neue Versionen kommen über Windows Update (falls vorhanden, oben auf dieser Seite) oder von der Website des Mainboard- bzw. Notebook-Herstellers, und beide Treiber werden zusammen aktualisiert. Funktionieren WLAN und Bluetooth, ist kein Update nötig",
+  "MediaTek 官网不提供驱动下载：新版通过 Windows 更新推送（有的话会列在本页上方），也可以到主板或笔记本官网下载。用着正常就不必更新": "MediaTek bietet keine Treiber zum Download: Neue Versionen kommen über Windows Update (falls vorhanden, oben auf dieser Seite) oder von der Website des Mainboard- bzw. Notebook-Herstellers. Funktioniert alles, ist kein Update nötig",
+  "在主板或笔记本官网的驱动下载页找 MediaTek 的无线网卡（WLAN）和蓝牙（Bluetooth）驱动": "Auf der Treiber-Downloadseite des Mainboard- bzw. Notebook-Herstellers die MediaTek-Treiber für WLAN und Bluetooth suchen",
+  "视频编解码": "Video-Codec",
+  "NPU · {name}": "NPU · {name}",
+  "蓝牙驱动附带的服务：关掉后蓝牙耳机、手柄等可能连不上或断断续续。": "Gehört zum Bluetooth-Treiber: Ist er aus, verbinden sich Bluetooth-Kopfhörer, Controller usw. womöglich nicht oder brechen immer wieder ab."
 }

@@ -177,6 +177,35 @@ pub fn gpus(w: &WMIConnection) -> Vec<Gpu> {
         .collect()
 }
 
+/// An NPU (device class ComputeAccelerator) and the driver it runs.
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Npu {
+    /// with the maker in front when the driver leaves it out ("AMD NPU Compute Accelerator Device")
+    pub name: String,
+    pub provider: String,
+    pub driver_version: String,
+    pub driver_date: String,
+    pub device_id: String,
+}
+
+pub fn npus(w: &WMIConnection) -> Vec<Npu> {
+    wmi_rows(w, "SELECT DeviceName, DriverProviderName, DriverVersion, DriverDate, DeviceID FROM Win32_PnPSignedDriver WHERE DeviceClass = 'COMPUTEACCELERATOR'")
+        .iter()
+        .map(|r| {
+            let id = var_str(r.get("DeviceID"));
+            let vendor = u32::from_str_radix(&pci_part(&id, "VEN_"), 16).unwrap_or(0);
+            Npu {
+                name: crate::accel::display_name(&var_str(r.get("DeviceName")), vendor),
+                provider: var_str(r.get("DriverProviderName")),
+                driver_version: var_str(r.get("DriverVersion")),
+                driver_date: wmi_date(&var_str(r.get("DriverDate"))),
+                device_id: id,
+            }
+        })
+        .filter(|n| !n.name.is_empty())
+        .collect()
+}
+
 /// Hardware ids Windows gives a USB device that did not answer when it was plugged in: a cable,
 /// port, power or device fault that no driver can fix (seen 2026-12-13, code 43).
 fn usb_link_failure(hwid: &str) -> bool {
