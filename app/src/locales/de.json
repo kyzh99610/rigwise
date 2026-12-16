@@ -2745,5 +2745,9 @@
   "刷新率越高，鼠标、滚动和游戏画面越流畅。笔记本有时为了省电故意设成低刷新率，插着电源时可以调高。": "Je höher die Bildwiederholrate, desto flüssiger wirken Maus, Scrollen und Spiele. Notebooks sind zum Stromsparen manchmal absichtlich niedriger eingestellt; am Netzteil können Sie sie erhöhen.",
   "刷新率越高，鼠标、滚动和游戏画面越流畅。新接的显示器 Windows 常常只开 60 Hz，要自己调一次。": "Je höher die Bildwiederholrate, desto flüssiger wirken Maus, Scrollen und Spiele. Windows betreibt einen neu angeschlossenen Monitor oft mit 60 Hz; das muss man einmal selbst umstellen.",
   "打开 设置 → 系统 → 屏幕 → 高级显示，在“选择刷新率”里选 {max} Hz": "Einstellungen → System → Bildschirm → Erweiterte Anzeige öffnen und unter „Aktualisierungsrate auswählen“ {max} Hz wählen",
-  "打开 设置 → 系统 → 显示 → 高级显示设置，在“刷新率”里选 {max} Hz": "Einstellungen → System → Bildschirm → Erweiterte Anzeigeeinstellungen öffnen und unter „Aktualisierungsrate“ {max} Hz wählen"
+  "打开 设置 → 系统 → 显示 → 高级显示设置，在“刷新率”里选 {max} Hz": "Einstellungen → System → Bildschirm → Erweiterte Anzeigeeinstellungen öffnen und unter „Aktualisierungsrate“ {max} Hz wählen",
+  "显卡跑在 PCIe x{now}，这是处理器的上限": "Grafikkarte läuft mit PCIe x{now}: die Grenze des Prozessors",
+  "{cpu} 只给显卡插槽 {lanes} 条 PCIe 通道，显卡本身支持 x{max}。插在哪个插槽都一样，不是故障。对多数游戏的帧数影响很小，显存不够用、要经常从内存搬数据时才明显。": "Der {cpu} gibt dem Grafiksteckplatz nur {lanes} PCIe-Lanes; die Karte selbst unterstützt x{max}. Jeder Steckplatz ist gleich, es liegt kein Fehler vor. Die meisten Spiele verlieren kaum Bildrate; spürbar wird es erst, wenn der Grafikspeicher nicht reicht und oft Daten aus dem Arbeitsspeicher geholt werden müssen.",
+  "以后换处理器时，Ryzen 7000 / 9000 系列能给显卡插槽完整的 16 条通道": "Bei einem späteren Prozessorwechsel: Ryzen 7000 / 9000 geben dem Grafiksteckplatz alle 16 Lanes",
+  "以后换处理器时，Ryzen 5000 系列能给显卡插槽完整的 16 条通道（老主板可能要先更新 BIOS）": "Bei einem späteren Prozessorwechsel: Ryzen 5000 geben dem Grafiksteckplatz alle 16 Lanes (ältere Mainboards brauchen eventuell zuerst ein BIOS-Update)"
 }

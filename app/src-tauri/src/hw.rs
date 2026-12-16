@@ -864,12 +864,27 @@ fn gpus() -> Vec<GpuInfo> {
             shared: d.SharedSystemMemory as u64,
             driver: w.map(|g| if g.friendly_version.is_empty() { g.driver_version.clone() } else { tr!("{version}（{raw}）", version = g.friendly_version, raw = g.driver_version) }).unwrap_or_default(),
             driver_date: w.map(|g| g.driver_date.clone()).unwrap_or_default(),
-            link: w.and_then(|g| crate::pcie::of_device(&g.pnp)),
+            link: w.and_then(|g| gpu_link(&g.pnp, &name, vendor)),
             name,
             nv: nvm,
         });
     }
     out
+}
+
+/// PCIe link of a graphics adapter. None for integrated graphics (an internal connection, not a
+/// slot). Behind a switch on the card Windows knows only the GPU-to-switch link (always full speed):
+/// AMD's driver gives the slot link, the card's capability stays Windows'; other makers' cards get none.
+fn gpu_link(pnp: &str, name: &str, vendor: &str) -> Option<crate::pcie::Link> {
+    if crate::display::integrated(name, vendor) == Some(true) {
+        return None;
+    }
+    let l = crate::pcie::of_device(pnp)?;
+    if !crate::pcie::behind_own_switch(pnp) {
+        return Some(l);
+    }
+    let (generation, width) = if vendor == "AMD" { crate::adlx::bus_link(pnp)? } else { return None };
+    crate::pcie::Link::new(generation, width, l.max_generation, l.max_width)
 }
 
 // ------------------------------------------------------------------ OS

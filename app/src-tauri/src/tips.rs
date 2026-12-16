@@ -644,13 +644,23 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         };
         if let (Some((now, max)), false) = (lanes, h.board.laptop) {
             if now < max {
-                t.push(tip(
-                    "warn",
-                    &tr!("显卡"),
-                    &tr!("显卡只跑在 PCIe x{now}，它支持 x{max}", now, max),
-                    &tr!("可能插在了次要的显卡插槽、插槽没插紧，或者 M.2 硬盘占用了通道。"),
-                    &[&tr!("把显卡插到离 CPU 最近的那条长插槽"), &tr!("看主板说明书，有的 M.2 插槽会和显卡插槽共享通道")],
-                ));
+                match apu_gpu_lanes(&h.cpu) {
+                    // the processor gives the slot no more: explain instead of sending them to re-seat the card
+                    Some((cap, am5)) if now >= cap => t.push(tip(
+                        "info",
+                        &tr!("显卡"),
+                        &tr!("显卡跑在 PCIe x{now}，这是处理器的上限", now),
+                        &tr!("{cpu} 只给显卡插槽 {lanes} 条 PCIe 通道，显卡本身支持 x{max}。插在哪个插槽都一样，不是故障。对多数游戏的帧数影响很小，显存不够用、要经常从内存搬数据时才明显。", cpu = h.cpu.name, lanes = cap, max),
+                        &[&if am5 { tr!("以后换处理器时，Ryzen 7000 / 9000 系列能给显卡插槽完整的 16 条通道") } else { tr!("以后换处理器时，Ryzen 5000 系列能给显卡插槽完整的 16 条通道（老主板可能要先更新 BIOS）") }],
+                    )),
+                    _ => t.push(tip(
+                        "warn",
+                        &tr!("显卡"),
+                        &tr!("显卡只跑在 PCIe x{now}，它支持 x{max}", now, max),
+                        &tr!("可能插在了次要的显卡插槽、插槽没插紧，或者 M.2 硬盘占用了通道。"),
+                        &[&tr!("把显卡插到离 CPU 最近的那条长插槽"), &tr!("看主板说明书，有的 M.2 插槽会和显卡插槽共享通道")],
+                    )),
+                }
             }
         }
         let Some(nv) = &g.nv else { continue };
@@ -933,6 +943,23 @@ fn chip_text(h: &HwInfo) -> String {
     }
 }
 
+/// Desktop APUs whose processor gives the graphics slot fewer than 16 lanes: (lanes, AM5).
+/// Ryzen 8000G Phoenix 1 (8700G, 8600G) x8, Phoenix 2 (8500G, 8300G) x4, Raven Ridge (2400G, 2200G)
+/// x8; the GE models are the same chips. Not the 3400G: boards differ (x8 or x16).
+fn apu_gpu_lanes(cpu: &crate::hw::Cpu) -> Option<(u32, bool)> {
+    if cpu.vendor != "AuthenticAMD" {
+        return None;
+    }
+    cpu.name.to_ascii_uppercase().split(|c: char| !c.is_ascii_alphanumeric()).find_map(|w| {
+        match w.strip_suffix("GE").or_else(|| w.strip_suffix('G'))? {
+            "8700" | "8600" => Some((8, true)),
+            "8500" | "8300" => Some((4, true)),
+            "2400" | "2200" => Some((8, false)),
+            _ => None,
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::decode_part;
@@ -949,6 +976,31 @@ mod tests {
 
     fn titles(h: &crate::hw::HwInfo) -> Vec<(String, String)> {
         super::tips(h, false).into_iter().filter(|t| t.area == "CPU").map(|t| (t.level, t.title)).collect()
+    }
+
+    #[test]
+    fn gpu_lanes_on_an_apu() {
+        // the 8700G test PC: the RX 9070 XT (PCIe 5.0 x16) runs at 4.0 x8, all the 8700G gives the slot
+        let mut h = crate::hw::HwInfo::default();
+        h.cpu.vendor = "AuthenticAMD".into();
+        h.cpu.name = "AMD Ryzen 7 8700G w/ Radeon 780M Graphics".into();
+        let card = |now| crate::hw::GpuInfo { name: "AMD Radeon RX 9070 XT".into(), vendor: "AMD".into(), link: crate::pcie::Link::new(4, now, 5, 16), ..Default::default() };
+        h.gpus = vec![card(8)];
+        let gpu = |h: &crate::hw::HwInfo| super::tips(h, false).into_iter().filter(|x| x.area == "显卡").map(|x| (x.level, x.title)).collect::<Vec<_>>();
+        assert_eq!(gpu(&h), [("info".to_string(), "显卡跑在 PCIe x8，这是处理器的上限".to_string())]);
+        // fewer lanes than the processor gives: the usual warning
+        h.gpus = vec![card(4)];
+        assert_eq!(gpu(&h)[0].0, "warn");
+        // Phoenix 2 gives x4; Raven Ridge (AM4) x8; a Ryzen 9000 the full x16
+        h.cpu.name = "AMD Ryzen 5 8500G w/ Radeon 740M Graphics".into();
+        assert_eq!(gpu(&h)[0].0, "info");
+        assert_eq!(super::apu_gpu_lanes(&h.cpu), Some((4, true)));
+        h.cpu.name = "AMD Ryzen 5 2400GE with Radeon Vega Graphics".into();
+        assert_eq!(super::apu_gpu_lanes(&h.cpu), Some((8, false)));
+        h.cpu.name = "AMD Ryzen 7 9800X3D 8-Core Processor".into();
+        assert_eq!(super::apu_gpu_lanes(&h.cpu), None);
+        h.gpus = vec![card(8)];
+        assert_eq!(gpu(&h)[0].0, "warn");
     }
 
     #[test]

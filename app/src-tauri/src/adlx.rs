@@ -22,6 +22,7 @@ type FnGet = unsafe extern "system" fn(Obj, *mut Obj) -> i32;
 type FnGetFor = unsafe extern "system" fn(Obj, Obj, *mut Obj) -> i32;
 type FnIndex = unsafe extern "system" fn(Obj) -> u32;
 type FnAt = unsafe extern "system" fn(Obj, u32, *mut Obj) -> i32;
+type FnQuery = unsafe extern "system" fn(Obj, *const u16, *mut Obj) -> i32;
 type FnStr = unsafe extern "system" fn(Obj, *mut *const c_char) -> i32;
 type FnI32 = unsafe extern "system" fn(Obj, *mut i32) -> i32;
 type FnF64 = unsafe extern "system" fn(Obj, *mut f64) -> i32;
@@ -32,6 +33,7 @@ const ADLX_OK: i32 = 0;
 // vtable slots, counted from 0
 /// IADLXInterface (every object but IADLXSystem): Acquire, Release, QueryInterface
 const RELEASE: usize = 1;
+const QUERY_INTERFACE: usize = 2;
 /// IADLXSystem: GetHybridGraphicsType, GetGPUs, QueryInterface, GetDisplaysServices,
 /// GetDesktopsServices, GetGPUsChangedHandling, EnableLog, Get3DSettingsServices,
 /// GetGPUTuningServices, GetPerformanceMonitoringServices
@@ -45,7 +47,12 @@ const LIST_AT_GPU: usize = 11;
 /// HasDesktops, TotalVRAM
 const GPU_TYPE: usize = 5;
 const GPU_NAME: usize = 7;
+const GPU_PNP: usize = 9;
 const GPU_TOTAL_VRAM: usize = 11;
+/// IADLXGPU1 (ADLX 1.1+), after IADLXGPU's VRAMType … UniqueId (12–18): PCIBusType, PCIBusLaneWidth,
+/// MultiGPUMode, ProductName
+const GPU1_BUS_TYPE: usize = 19;
+const GPU1_LANE_WIDTH: usize = 20;
 /// IADLXPerformanceMonitoringServices: GetCurrentGPUMetrics and GetSupportedGPUMetrics
 const PM_CURRENT: usize = 18;
 const PM_SUPPORTED: usize = 21;
@@ -142,6 +149,10 @@ struct Card {
     /// bytes; for an APU the memory the firmware sets aside for it
     vram: u64,
     has: [bool; 10],
+    /// PnP instance id
+    pnp: String,
+    /// PCIe generation and lanes of the slot link
+    bus: Option<(u32, u32)>,
 }
 
 struct State {
@@ -196,11 +207,35 @@ fn load() -> Option<Mutex<State>> {
                 integrated: int_of(gpu.0, GPU_TYPE) == Some(1),
                 vram: int_of(gpu.0, GPU_TOTAL_VRAM).filter(|v| *v > 0).map(|mb| mb as u64 * 1048576).unwrap_or(0),
                 has,
+                pnp: str_of(gpu.0, GPU_PNP),
+                bus: bus_of(gpu.0),
                 gpu,
             });
         }
         (!cards.is_empty()).then(|| Mutex::new(State { perf, cards }))
     }
+}
+
+/// PCIe generation and lane count of the card's link to the slot, from IADLXGPU1. On a card with
+/// its own PCIe switch this is the switch's upstream link (an RX 9070 XT in an 8700G: PCIe 4.0 x8,
+/// where Windows only knows the GPU-to-switch link, 5.0 x16). It stayed at 4.0 while the card idled,
+/// so it is the trained link, not a power-saving state. None for an APU (bus type PCI, 0 lanes) and
+/// on drivers without IADLXGPU1.
+unsafe fn bus_of(gpu: Obj) -> Option<(u32, u32)> {
+    let iid: Vec<u16> = "IADLXGPU1\0".encode_utf16().collect();
+    let mut g1: Obj = null_mut();
+    let r = unsafe { vfn::<FnQuery>(gpu, QUERY_INTERFACE)(gpu, iid.as_ptr(), &mut g1) };
+    let g1 = Own(g1);
+    if r != ADLX_OK || g1.0.is_null() {
+        return None;
+    }
+    // ADLX_PCI_BUS_TYPE: 0 undefined, 1 PCI, 2 AGP, 3 PCIE, 4 PCIE_2_0 … 7 PCIE_5_0
+    let generation = match unsafe { int_of(g1.0, GPU1_BUS_TYPE) }? {
+        t @ 3..=7 => (t - 2) as u32,
+        _ => return None,
+    };
+    let width = unsafe { int_of(g1.0, GPU1_LANE_WIDTH) }?;
+    (width > 0).then_some((generation, width as u32))
 }
 
 static STATE: OnceLock<Option<Mutex<State>>> = OnceLock::new();
@@ -246,6 +281,12 @@ pub fn support() -> Vec<(String, Vec<&'static str>)> {
     s.cards.iter().map(|c| (c.name.clone(), METRICS.iter().zip(c.has).filter(|(_, h)| *h).map(|(m, _)| m.0).collect())).collect()
 }
 
+/// The slot link (generation, lanes) of the AMD card with this PnP instance id.
+pub fn bus_link(pnp: &str) -> Option<(u32, u32)> {
+    let s = state()?.lock().ok()?;
+    s.cards.iter().find(|c| c.pnp.eq_ignore_ascii_case(pnp)).and_then(|c| c.bus)
+}
+
 pub fn live() -> Vec<AmdLive> {
     let Some(Ok(s)) = state().map(|m| m.lock()) else { return vec![] };
     s.cards
@@ -289,6 +330,11 @@ mod tests {
         println!("available {} (init {} ms)", super::available(), t0.elapsed().as_millis());
         for (name, has) in super::support() {
             println!("{name}: {}", has.join(", "));
+        }
+        if let Some(Ok(s)) = super::state().map(|m| m.lock()) {
+            for c in &s.cards {
+                println!("{} pnp {} bus {:?}", c.name, c.pnp, c.bus);
+            }
         }
         for _ in 0..3 {
             let t = std::time::Instant::now();

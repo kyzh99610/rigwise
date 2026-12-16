@@ -103,7 +103,8 @@ fn group(evs: &[Ev], out: &mut HwErrors, apics: &HashMap<u32, String>, pci: &mut
             }
             Kind::Cpu { apic, code } => {
                 let place = apic.map(|a| apics.get(&a).cloned().unwrap_or_else(|| tr!("逻辑处理器（APIC {a}）", a))).unwrap_or_default();
-                (format!("cpu|{apic:?}|{code}"), "cpu", place, mca_text(*code))
+                // by core: both threads of one core share its caches and name
+                (format!("cpu|{place}|{code}"), "cpu", place, mca_text(*code))
             }
             Kind::Pcie { bus, dev, func, endpoint, .. } => {
                 let (me, kid) = if *bus == NOWHERE { (None, None) } else { pci(*bus, *dev, *func) };
@@ -481,6 +482,17 @@ mod tests {
         let c = &out.groups[1];
         assert_eq!((c.kind, c.place.as_str(), c.what.as_str()), ("cpu", "P 核 2", "内部奇偶校验错误"));
         assert_eq!(out.count("pcie", false), 2);
+    }
+
+    #[test]
+    fn both_threads_of_a_core_are_one_group() {
+        // the 8700G test PC: corrected L0 instruction-cache errors (MciStat …0150) on APIC 14 and 15
+        let ev = |apic| Ev { fatal: false, time: None, kind: Kind::Cpu { apic: Some(apic), code: 0x150 } };
+        let apics = HashMap::from([(14, "核心 7".to_string()), (15, "核心 7".to_string()), (2, "核心 1".to_string())]);
+        let mut out = HwErrors::default();
+        group(&[ev(14), ev(15), ev(15), ev(2)], &mut out, &apics, &mut |_, _, _| panic!("no lookup"));
+        let v: Vec<_> = out.groups.iter().map(|g| (g.place.as_str(), g.count)).collect();
+        assert_eq!(v, [("核心 7", 3), ("核心 1", 1)]);
     }
 
     #[test]

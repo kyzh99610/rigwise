@@ -2745,5 +2745,9 @@
   "刷新率越高，鼠标、滚动和游戏画面越流畅。笔记本有时为了省电故意设成低刷新率，插着电源时可以调高。": "Plus la fréquence est élevée, plus la souris, le défilement et les jeux sont fluides. Les portables sont parfois réglés bas exprès pour économiser l'énergie ; sur secteur, vous pouvez l'augmenter.",
   "刷新率越高，鼠标、滚动和游戏画面越流畅。新接的显示器 Windows 常常只开 60 Hz，要自己调一次。": "Plus la fréquence est élevée, plus la souris, le défilement et les jeux sont fluides. Windows démarre souvent un nouvel écran à 60 Hz : il faut la changer une fois soi-même.",
   "打开 设置 → 系统 → 屏幕 → 高级显示，在“选择刷新率”里选 {max} Hz": "Ouvrez Paramètres → Système → Écran → Affichage avancé et choisissez {max} Hz sous « Choisir une fréquence d'actualisation »",
-  "打开 设置 → 系统 → 显示 → 高级显示设置，在“刷新率”里选 {max} Hz": "Ouvrez Paramètres → Système → Affichage → Paramètres d'affichage avancés et choisissez {max} Hz sous « Taux de rafraîchissement »"
+  "打开 设置 → 系统 → 显示 → 高级显示设置，在“刷新率”里选 {max} Hz": "Ouvrez Paramètres → Système → Affichage → Paramètres d'affichage avancés et choisissez {max} Hz sous « Taux de rafraîchissement »",
+  "显卡跑在 PCIe x{now}，这是处理器的上限": "La carte graphique tourne en PCIe x{now} : c'est la limite du processeur",
+  "{cpu} 只给显卡插槽 {lanes} 条 PCIe 通道，显卡本身支持 x{max}。插在哪个插槽都一样，不是故障。对多数游戏的帧数影响很小，显存不够用、要经常从内存搬数据时才明显。": "Le {cpu} ne donne que {lanes} lignes PCIe au port graphique ; la carte elle-même prend en charge x{max}. Tous les ports sont pareils, ce n'est pas une panne. La plupart des jeux ne perdent presque pas d'images par seconde ; cela ne se voit que lorsque la mémoire vidéo manque et que les données doivent souvent venir de la mémoire système.",
+  "以后换处理器时，Ryzen 7000 / 9000 系列能给显卡插槽完整的 16 条通道": "Si vous changez de processeur plus tard : les Ryzen 7000 / 9000 donnent les 16 lignes au port graphique",
+  "以后换处理器时，Ryzen 5000 系列能给显卡插槽完整的 16 条通道（老主板可能要先更新 BIOS）": "Si vous changez de processeur plus tard : les Ryzen 5000 donnent les 16 lignes au port graphique (une ancienne carte mère peut d'abord demander une mise à jour du BIOS)"
 }
