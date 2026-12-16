@@ -52,6 +52,9 @@ const SEC_MEMORY: &str = "a5bc1114-6f64-4ede-b863-3e83ed7c83b1";
 const SEC_MEMORY2: &str = "61ec04fc-48e6-d813-25c9-8daa44750b12";
 const SEC_PCIE: &str = "d995e954-bbc1-430f-ad91-b44dcb3c6f35";
 
+/// `Kind::Pcie` bus when the record doesn't say where
+const NOWHERE: u32 = u32::MAX;
+
 #[derive(Debug, Clone, PartialEq)]
 enum Kind {
     Boot,
@@ -103,10 +106,11 @@ fn group(evs: &[Ev], out: &mut HwErrors, apics: &HashMap<u32, String>, pci: &mut
                 (format!("cpu|{apic:?}|{code}"), "cpu", place, mca_text(*code))
             }
             Kind::Pcie { bus, dev, func, endpoint, .. } => {
-                let (me, kid) = pci(*bus, *dev, *func);
+                let (me, kid) = if *bus == NOWHERE { (None, None) } else { pci(*bus, *dev, *func) };
                 let place = match (endpoint, me, kid) {
                     (false, _, Some(k)) => tr!("{device} 所在的 PCIe 插槽", device = k),
                     (_, Some(m), _) => tr!("PCIe 设备：{device}", device = m),
+                    _ if *bus == NOWHERE => String::new(),
                     _ => tr!("PCIe 端口 {bus}:{dev}.{func}", bus = bus, dev = dev, func = func),
                 };
                 (format!("pcie|{bus}|{dev}|{func}"), "pcie", place, String::new())
@@ -209,7 +213,7 @@ fn cper(b: &[u8]) -> Option<Cper> {
     Some(Cper { severity, notify: guid(&b[80..96]), sections })
 }
 
-fn classify(level: u32, f: &HashMap<String, String>, raw: &[u8]) -> (Kind, bool) {
+fn classify(id: u32, level: u32, f: &HashMap<String, String>, raw: &[u8]) -> (Kind, bool) {
     let c = cper(raw);
     let fatal = level == 1 || level == 2 || c.as_ref().is_some_and(|c| c.severity == 1);
     if c.as_ref().is_some_and(|c| c.notify == NOTIFY_BOOT) {
@@ -232,13 +236,19 @@ fn classify(level: u32, f: &HashMap<String, String>, raw: &[u8]) -> (Kind, bool)
             return (Kind::Cpu { apic: None, code: 0 }, fatal);
         }
         if has(SEC_PCIE) {
-            return (Kind::Pcie { bus: 0, dev: 0, func: 0, endpoint: true, corr: 0, uncorr: 0 }, fatal);
+            return (Kind::Pcie { bus: NOWHERE, dev: 0, func: 0, endpoint: true, corr: 0, uncorr: 0 }, fatal);
         }
         if has(SEC_MEMORY) || has(SEC_MEMORY2) {
             return (Kind::Memory, fatal);
         }
     }
-    (Kind::Other, fatal)
+    // last, WHEA-Logger's own event IDs
+    match id {
+        17 | 20 => (Kind::Pcie { bus: NOWHERE, dev: 0, func: 0, endpoint: true, corr: 0, uncorr: 0 }, fatal),
+        18 | 19 => (Kind::Cpu { apic: None, code: 0 }, fatal),
+        47 => (Kind::Memory, fatal),
+        _ => (Kind::Other, fatal),
+    }
 }
 
 /// wevtutil /f:xml output, newest first
@@ -246,10 +256,11 @@ fn parse(xml: &str) -> Vec<Ev> {
     xml.split("<Event ")
         .skip(1)
         .map(|ev| {
+            let id = tag(ev, "EventID").and_then(|v| v.parse().ok()).unwrap_or(0);
             let level = tag(ev, "Level").and_then(|v| v.parse().ok()).unwrap_or(3);
             let f = fields(ev);
             let raw = f.get("RawData").map(|h| hex_bytes(h)).unwrap_or_default();
-            let (kind, fatal) = classify(level, &f, &raw);
+            let (kind, fatal) = classify(id, level, &f, &raw);
             let time = ev
                 .split("SystemTime='")
                 .nth(1)
@@ -477,10 +488,19 @@ mod tests {
         let f = HashMap::new();
         let raw = |n: &str, s: &str, sev: u32| hex_bytes(&record(n, s, sev));
         let other = "e8f56ffe-919c-4cc5-ba88-65abe14913bb"; // MCE notification
-        assert_eq!(classify(2, &f, &raw(other, SEC_PROC_X86, 1)), (Kind::Cpu { apic: None, code: 0 }, true));
-        assert_eq!(classify(3, &f, &raw(other, SEC_MEMORY2, 2)), (Kind::Memory, false));
-        assert_eq!(classify(3, &f, &raw(other, SEC_PCIE, 2)).0, Kind::Pcie { bus: 0, dev: 0, func: 0, endpoint: true, corr: 0, uncorr: 0 });
-        assert_eq!(classify(3, &f, &[]), (Kind::Other, false));
+        assert_eq!(classify(1, 2, &f, &raw(other, SEC_PROC_X86, 1)), (Kind::Cpu { apic: None, code: 0 }, true));
+        assert_eq!(classify(1, 3, &f, &raw(other, SEC_MEMORY2, 2)), (Kind::Memory, false));
+        let nowhere = Kind::Pcie { bus: NOWHERE, dev: 0, func: 0, endpoint: true, corr: 0, uncorr: 0 };
+        assert_eq!(classify(1, 3, &f, &raw(other, SEC_PCIE, 2)).0, nowhere);
+        assert_eq!(classify(1, 3, &f, &[]), (Kind::Other, false));
+        // neither fields nor a record: WHEA-Logger's event IDs
+        assert_eq!(classify(47, 3, &f, &[]), (Kind::Memory, false));
+        assert_eq!(classify(18, 2, &f, &[]), (Kind::Cpu { apic: None, code: 0 }, true));
+        assert_eq!(classify(17, 3, &f, &[]).0, nowhere);
+        // a PCIe error with no location is not looked up (0:0.0 would name the host bridge)
+        let mut out = HwErrors::default();
+        group(&[Ev { fatal: false, time: None, kind: nowhere }], &mut out, &HashMap::new(), &mut |_, _, _| panic!("no lookup"));
+        assert_eq!(out.groups[0].place, "");
         assert_eq!(guid(&hex_bytes("66A4613D40AB9A40A698F362D464B38F")), NOTIFY_BOOT);
     }
 
