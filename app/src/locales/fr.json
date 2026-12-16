@@ -2818,5 +2818,11 @@
   "⚠ Windows 更新重试：{message}": "⚠ Nouvelle tentative via Windows Update : {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Réparé : installé directement depuis le catalogue officiel Microsoft, l'installation se termine après le redémarrage",
   "⚠ 官方目录直接安装：{message}": "⚠ Installation directe depuis le catalogue officiel : {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tout ce qui pouvait être fait automatiquement a été essayé, sans succès. Dernier recours : Paramètres → Système → Récupération → « Résoudre les problèmes à l'aide de Windows Update ». Cela réinstalle la version actuelle de Windows en conservant vos fichiers, applications et paramètres (environ 1 heure)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tout ce qui pouvait être fait automatiquement a été essayé, sans succès. Dernier recours : Paramètres → Système → Récupération → « Résoudre les problèmes à l'aide de Windows Update ». Cela réinstalle la version actuelle de Windows en conservant vos fichiers, applications et paramètres (environ 1 heure)",
+  "点一下关闭": "Cliquer pour fermer",
+  "上次扫描已经是 {time} 的事了，正在重新检查…": "Dernière analyse : {time}. Nouvelle vérification…",
+  "上次扫描：{time}": "Dernière analyse : {time}",
+  "点一下按这一列排序": "Cliquer pour trier selon cette colonne",
+  "搜索名称、发布者或路径…": "Rechercher un nom, un éditeur ou un chemin…",
+  "没有匹配的开机启动项": "Aucun élément de démarrage correspondant"
 }

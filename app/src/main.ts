@@ -107,7 +107,8 @@ const S = {
 
   apps: null as AppScan | null, appsLoading: false, appsErr: "",
   appSel: new Set<string>(), appStatus: {} as Record<string, Status>, appResults: [] as ItemResult[],
-  installedFilter: "",
+  scannedAt: 0,
+  installedFilter: "", installedSort: "name" as "name" | "date" | "size",
 
   drv: null as DriverScan | null, drvLoading: false, drvErr: "",
   drvSel: new Set<string>(), nvidiaSel: true, drvStatus: {} as Record<string, Status>, drvResults: [] as ItemResult[], drvNote: "",
@@ -128,7 +129,7 @@ const S = {
   junkSel: new Set<string>(), junkStatus: {} as Record<string, Status>, junkResults: [] as CleanResult[],
 
   reg: null as RegIssue[] | null, regLoading: false, regErr: "",
-  st: null as StartupItem[] | null, stLoading: false, stErr: "", stWant: new Map<string, boolean>(), stStatus: {} as Record<string, Status>,
+  st: null as StartupItem[] | null, stLoading: false, stErr: "", stFilter: "", stWant: new Map<string, boolean>(), stStatus: {} as Record<string, Status>,
   stResult: null as { ok: number; failed: number; messages: string[] } | null,
   sp: {
     drives: null as SpDrive[] | null, root: "", loading: false, prog: null as SpProgress | null, err: "",
@@ -338,24 +339,47 @@ function toast(msg: string, kind: "ok" | "bad" | "" = "") {
   const el = document.createElement("div");
   el.className = `toast ${kind}`;
   el.textContent = msg;
+  el.title = t("点一下关闭");
+  el.addEventListener("click", () => el.remove());
   $("#toasts").appendChild(el);
   setTimeout(() => el.remove(), kind === "bad" ? 7000 : 4000);
 }
 
 type ModalOpts = { title: string; body: string; ok?: string; cancel?: string; extra?: string; danger?: boolean };
+/** Esc answers "cancel" (or "ok" when there is no cancel button); Tab stays inside the dialog. The
+ *  safe button has the focus first: Cancel when the action is dangerous, otherwise the main button. */
 function modal(o: ModalOpts): Promise<"ok" | "cancel" | "extra"> {
   return new Promise((resolve) => {
     const root = $("#modal-root");
-    root.innerHTML = `<div class="modal-bg"><div class="modal"><h3>${esc(o.title)}</h3><div class="body">${esc(o.body)}</div>
+    const before = document.activeElement as HTMLElement | null;
+    root.innerHTML = `<div class="modal-bg"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><h3 id="modal-title">${esc(o.title)}</h3><div class="body">${esc(o.body)}</div>
       <div class="acts">${o.extra ? `<button class="btn" data-m="extra">${esc(o.extra)}</button>` : ""}
       ${o.cancel !== "" ? `<button class="btn" data-m="cancel">${esc(o.cancel ?? t("取消"))}</button>` : ""}
       <button class="btn primary${o.danger ? " danger" : ""}" data-m="ok">${esc(o.ok ?? t("确定"))}</button></div></div></div>`;
-    root.querySelectorAll<HTMLButtonElement>("[data-m]").forEach((b) =>
-      b.addEventListener("click", () => {
-        root.innerHTML = "";
-        resolve(b.dataset.m as "ok" | "cancel" | "extra");
-      }),
-    );
+    const buttons = [...root.querySelectorAll<HTMLButtonElement>("[data-m]")];
+    const close = (answer: "ok" | "cancel" | "extra") => {
+      document.removeEventListener("keydown", keys, true);
+      root.innerHTML = "";
+      if (before?.isConnected) before.focus();
+      resolve(answer);
+    };
+    const keys = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        close(o.cancel !== "" ? "cancel" : "ok");
+      } else if (ev.key === "Tab") {
+        ev.preventDefault();
+        const i = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        buttons[(i + (ev.shiftKey ? buttons.length - 1 : 1) + buttons.length) % buttons.length].focus();
+      } else if (!(ev.key === "Enter" || ev.key === " ")) {
+        // shortcuts of the page (F5, Ctrl+1 …) wait until the dialog is answered
+        if (/^F\d+$/.test(ev.key) || ev.ctrlKey || ev.altKey) ev.preventDefault();
+        ev.stopPropagation();
+      }
+    };
+    document.addEventListener("keydown", keys, true);
+    buttons.forEach((b) => b.addEventListener("click", () => close(b.dataset.m as "ok" | "cancel" | "extra")));
+    (buttons.find((b) => b.dataset.m === (o.danger && o.cancel !== "" ? "cancel" : "ok")) ?? buttons[0]).focus();
   });
 }
 
@@ -535,6 +559,23 @@ async function scanDrivers() {
 
 /** "14:05" (24-hour clock, read the same way in every language). */
 const hhmm = (ms: number) => { const d = new Date(ms); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; };
+/** "14:05" today, "12-15 14:05" on another day */
+const whenText = (ms: number) => {
+  const d = new Date(ms);
+  return d.toDateString() === new Date().toDateString() ? hhmm(ms) : `${d.getMonth() + 1}-${d.getDate()} ${hhmm(ms)}`;
+};
+
+/** With 关闭窗口时最小化到托盘 the app can stay open for days. When the window comes back and the last
+ *  full scan is older than this, it scans again by itself (scans only read). Not while something runs,
+ *  and not while the startup page has changes the user hasn't applied yet. */
+const STALE_MS = 6 * 3600 * 1000;
+function rescanIfStale() {
+  if (!S.scannedAt || Date.now() - S.scannedAt < STALE_MS || S.busy || stPending().length) return;
+  if (S.appsLoading || S.drvLoading || S.junkLoading || S.regLoading || S.wuLoading || S.disksLoading) return;
+  toast(t("上次扫描已经是 {time} 的事了，正在重新检查…", { time: whenText(S.scannedAt) }));
+  scanAll();
+  if (!H.hwLoading) void loadHw();
+}
 
 /** Waits before scanning again after the catalog refused requests. It keeps refusing for several
  *  minutes (13900KS, 2026-12-16: still refused after 3 minutes, answered everything 6 minutes later). */
@@ -638,6 +679,7 @@ async function scanRegistry() {
 }
 
 function scanAll() {
+  S.scannedAt = Date.now();
   void scanApps();
   void scanDrivers();
   void scanWu();
@@ -1327,7 +1369,7 @@ function renderNav() {
     const [badge, cls] = groupBadge(g);
     const label = groupLabel(g);
     return `${g === "settings" ? '<div class="nav-sec"></div>' : ""}<button class="nav-item ${cur === g ? "active" : ""}" data-act="nav-group" data-group="${g}" title="${esc(label)}">
-      ${ICON[GROUP_ICON[g]]}<span class="lbl">${esc(label)}</span>${badge ? `<span class="badge ${cls}">${esc(badge)}</span>` : ""}</button>`;
+      ${ICON[GROUP_ICON[g]]}<span class="lbl">${esc(label)}</span>${badge ? `<span class="badge ${cls}${badge.length > 3 ? " long" : ""}" title="${esc(badge)}">${esc(badge)}</span>` : ""}</button>`;
   }).join("");
   $("#side-foot").innerHTML = S.sys
     ? `${esc(S.sys.computer)}<br>${esc(S.sys.is_admin ? t("管理员模式") : t("普通权限模式"))}${S.busy ? `<br><span style="color:#8fb0ff">${esc(t("正在{what}…", { what: S.busy }))}</span>` : ""}
@@ -1370,12 +1412,13 @@ function loadingBlock(text: string) {
   return `<div class="panel empty"><span class="spin" style="color:var(--brand)"></span> ${esc(text)}</div>`;
 }
 
-/** `label` is already translated; the "not scanned yet" label turns into "scanning" while loading. */
+/** `label` is already translated; while loading the card says "scanning" instead (a rescan would
+ *  otherwise show the old result's "all up to date" under the spinner). */
 function card(page: Page, title: string, value: string, label: string, loading: boolean, good: boolean) {
   return `<div class="card ${loading ? "" : good ? "good" : "attn"}" data-act="nav" data-page="${page}">
     <div class="top">${ICON[page]}${esc(title)}</div>
     <div class="num">${loading ? '<span class="spin" style="color:var(--brand)"></span>' : esc(value)}</div>
-    <div class="lbl">${esc(loading && label === t("还没扫描") ? t("正在扫描…") : label)}</div></div>`;
+    <div class="lbl">${esc(loading ? t("正在扫描…") : label)}</div></div>`;
 }
 
 function summarySentence() {
@@ -1445,7 +1488,8 @@ function pageHome() {
   <div class="hero"><div class="grow"><h1>${esc(s?.computer ?? t("正在读取电脑信息…"))}</h1>
     <div class="muted">${esc(s ? modelName(s) : "")}${s ? ` · <button class="link" data-act="nav" data-page="hardware">${esc(t("完整配置"))} ›</button>` : ""}</div><div class="chips">${chips}</div>
     <div class="summary">${esc(summarySentence())}</div></div>
-    <button class="btn primary big" data-act="scan-all" ${scanning || S.busy ? "disabled" : ""}>${scanning ? `<i class="spin"></i> ${esc(t("正在扫描…"))}` : esc(t("重新扫描全部"))}</button>
+    <div class="hero-act"><button class="btn primary big" data-act="scan-all" ${scanning || S.busy ? "disabled" : ""} title="F5">${scanning ? `<i class="spin"></i> ${esc(t("正在扫描…"))}` : esc(t("重新扫描全部"))}</button>
+      ${S.scannedAt && !scanning ? `<div class="muted small">${esc(t("上次扫描：{time}", { time: whenText(S.scannedAt) }))}</div>` : ""}</div>
   </div>
   ${attention}
   <div class="cards">
@@ -1513,9 +1557,15 @@ function installedTable() {
   if (!a) return "";
   const f = S.installedFilter.trim().toLowerCase();
   const rows = a.installed.filter((x) => !f || x.name.toLowerCase().includes(f) || x.publisher.toLowerCase().includes(f));
-  return `<div class="tbl"><table><tr><th>${esc(t("软件"))}</th><th>${esc(t("版本"))}</th><th>${esc(t("安装日期"))}</th><th>${esc(t("大小"))}</th><th>${esc(t("状态"))}</th></tr>${rows
+  // newest install / largest first; programs without a date or size go last
+  const by = S.installedSort;
+  if (by === "date") rows.sort((x, y) => (y.install_date || "").localeCompare(x.install_date || ""));
+  else if (by === "size") rows.sort((x, y) => y.size - x.size);
+  const th = (key: typeof by, label: string, cls = "") =>
+    `<th class="sortable ${cls}" data-act="inst-sort" data-id="${key}" title="${esc(t("点一下按这一列排序"))}">${esc(label)}${by === key ? (key === "name" ? " ▲" : " ▼") : ""}</th>`;
+  return `<div class="tbl"><table><tr>${th("name", t("软件"))}<th>${esc(t("版本"))}</th>${th("date", t("安装日期"), "nowrap")}${th("size", t("大小"), "nowrap")}<th>${esc(t("状态"))}</th></tr>${rows
     .map((x) => `<tr><td><div class="name">${esc(x.name)}</div><div class="meta">${esc(x.publisher)}${x.scope === "user" ? ` · ${esc(t("仅当前用户"))}` : ""}${x.bits === 32 ? ` · ${esc(t("32 位"))}` : ""}</div></td>
-      <td>${esc(x.version)}</td><td>${esc(x.install_date)}</td><td>${x.size ? fmtSize(x.size) : ""}</td>
+      <td>${esc(x.version)}</td><td class="nowrap">${esc(x.install_date)}</td><td class="nowrap">${x.size ? fmtSize(x.size) : ""}</td>
       <td>${x.update_id ? `<span class="status warn">${esc(t("有新版"))}</span>` : ""}</td></tr>`)
     .join("")}</table>${rows.length ? "" : `<div class="empty">${esc(t("没有匹配的软件"))}</div>`}</div>`;
 }
@@ -1891,11 +1941,13 @@ function pageRegistry() {
   if (!S.reg) return h + (S.regLoading ? loadingBlock(t("正在检查注册表…")) : "");
   const groups = regGroups(S.reg);
   const sel = groups.filter((g) => g.every((i) => S.regSel.has(i.id))).length;
-  h += `<div class="toolbar"><label><input type="checkbox" data-selall="registry" ${sel === groups.length && sel ? "checked" : ""}> ${esc(t("全选"))}</label>
-    <span class="muted">${esc(t("已选 {n} / {total}", { n: sel, total: groups.length }))}</span><span class="grow"></span>
+  // with nothing found there is nothing to tick, ignore or fix: only the rescan button
+  const any = groups.length > 0;
+  h += `<div class="toolbar">${any ? `<label><input type="checkbox" data-selall="registry" ${sel === groups.length && sel ? "checked" : ""}> ${esc(t("全选"))}</label>
+    <span class="muted">${esc(t("已选 {n} / {total}", { n: sel, total: groups.length }))}</span>` : ""}<span class="grow"></span>
     <button class="btn" data-act="scan-registry" ${S.regLoading || busy ? "disabled" : ""}>${S.regLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button>
-    <button class="btn" data-act="ignore-registry" ${!sel || busy ? "disabled" : ""} title="${esc(t("以后扫描不再显示这些项目"))}">${esc(t("忽略选中的"))}</button>
-    <button class="btn primary" data-act="fix-registry" ${!sel || busy ? "disabled" : ""}>${esc(t("备份并修复选中的 ({n})", { n: sel }))}</button></div>`;
+    ${any ? `<button class="btn" data-act="ignore-registry" ${!sel || busy ? "disabled" : ""} title="${esc(t("以后扫描不再显示这些项目"))}">${esc(t("忽略选中的"))}</button>
+    <button class="btn primary" data-act="fix-registry" ${!sel || busy ? "disabled" : ""}>${esc(t("备份并修复选中的 ({n})", { n: sel }))}</button>` : ""}</div>`;
   if (!S.reg.length) h += `<div class="panel empty">${esc(t("✔ 没有发现失效的注册表条目"))}</div>`;
   const cats = [...new Set(S.reg.map((i) => i.category))];
   for (const c of cats) {
@@ -2014,7 +2066,8 @@ function pageStartup() {
   if (!S.st) return h + (S.stLoading ? loadingBlock(t("正在查找开机启动项…")) : "");
   const pend = stPending().length;
   const on = S.st.filter((i) => i.enabled).length;
-  h += `<div class="toolbar"><span class="muted">${esc(t("{n} 项开机自动运行，{off} 项已关闭", { n: on, off: S.st.length - on }))}</span><span class="grow"></span>
+  h += `<div class="toolbar"><input class="search" id="stflt" placeholder="${esc(t("搜索名称、发布者或路径…"))}" value="${esc(S.stFilter)}">
+    <span class="muted">${esc(t("{n} 项开机自动运行，{off} 项已关闭", { n: on, off: S.st.length - on }))}</span><span class="grow"></span>
     <button class="btn" data-act="scan-startup" ${S.stLoading || busy ? "disabled" : ""}>${S.stLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button>
     ${pend ? `<button class="btn" data-act="startup-reset" ${busy ? "disabled" : ""}>${esc(t("放弃更改"))}</button>` : ""}
     <button class="btn primary" data-act="apply-startup" ${!pend || busy ? "disabled" : ""}>${esc(pend ? t("应用更改 ({n})", { n: pend }) : t("应用更改"))}</button></div>`;
@@ -2039,9 +2092,13 @@ function pageStartup() {
         <div class="meta ellipsis" title="${esc(i.command || i.location)}">${esc(i.publisher || t("未知发布者"))} · <span class="mono">${esc(i.command || i.location)}</span></div>${hint}</td>
       <td style="width:150px">${st ? statusHtml(st) : `<div class="meta">${state}</div>${changed ? `<span class="tag ${want ? "" : "warn"}" style="margin-left:0">${esc(want ? t("将打开") : t("将关闭"))}</span>` : ""}`}</td></tr>`;
   };
+  const q = S.stFilter.trim().toLowerCase();
+  const match = (i: StartupItem) => !q || [i.name, i.publisher, i.command, i.location].some((x) => (x ?? "").toLowerCase().includes(q));
+  const shown = S.st.filter(match);
+  if (!shown.length) h += `<div class="panel empty">${esc(t("没有匹配的开机启动项"))}</div>`;
   const groups: [string, string, StartupItem[]][] = [
-    [t("开机自动运行的程序"), t("登录 Windows 时启动的程序，包括计划任务里“登录时”或“开机时”运行的。"), S.st.filter((i) => i.kind !== "service")],
-    [t("后台服务"), t("第三方软件装的、设成自动启动的服务。Windows 自己的服务和驱动组件不在这里，不会被改动。"), S.st.filter((i) => i.kind === "service")],
+    [t("开机自动运行的程序"), t("登录 Windows 时启动的程序，包括计划任务里“登录时”或“开机时”运行的。"), shown.filter((i) => i.kind !== "service")],
+    [t("后台服务"), t("第三方软件装的、设成自动启动的服务。Windows 自己的服务和驱动组件不在这里，不会被改动。"), shown.filter((i) => i.kind === "service")],
   ];
   for (const [title, desc, items] of groups) {
     if (!items.length) continue;
@@ -2324,9 +2381,18 @@ function scheduleRender() {
   if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); });
 }
 
-const KEEP_FOCUS = ["flt", "code-q", "pflt"];
+const KEEP_FOCUS = ["flt", "code-q", "pflt", "stflt"];
+
+/** Cards, rows and links that act on a click can also be reached with Tab and used with Enter. */
+function keyboardReach(root: HTMLElement) {
+  root.querySelectorAll<HTMLElement>("[data-act]:not(button):not(a):not(input):not(select):not(label)").forEach((e) => {
+    e.tabIndex = 0;
+    e.setAttribute("role", "button");
+  });
+}
 
 function render() {
+  const again = focusKey(document.activeElement);
   renderNav();
   renderBanners();
   const main = $("#main");
@@ -2339,6 +2405,7 @@ function render() {
   const caret = (document.activeElement as HTMLInputElement | null)?.selectionStart ?? null;
   const open = new Set([...main.querySelectorAll("details[open] > summary")].map((s) => s.textContent ?? ""));
   main.innerHTML = pages[S.page]();
+  keyboardReach(main);
   // keep <details> the user opened open across re-renders
   main.querySelectorAll("details > summary").forEach((s) => {
     if (open.has(s.textContent ?? "")) (s.parentElement as HTMLDetailsElement).open = true;
@@ -2347,8 +2414,20 @@ function render() {
   if (KEEP_FOCUS.includes(focused)) {
     const f = document.getElementById(focused) as HTMLInputElement | null;
     if (f) { f.focus(); if (caret !== null) f.setSelectionRange(caret, caret); }
+  } else if (again) {
+    // a button or card focused with the keyboard keeps the focus when the page is redrawn
+    document.querySelector<HTMLElement>(again)?.focus({ preventScroll: true });
   }
   syncTaskbar();
+}
+
+/** A selector that finds the same button, switch or checkbox again after a redraw ("" = not one of ours). */
+const FOCUS_KEYS = ["act", "startup", "sel", "selall", "setting", "settingNum", "page", "group", "id"];
+function focusKey(el: Element | null): string {
+  if (!(el instanceof HTMLElement) || !el.closest("#main, #nav")) return "";
+  const keys = FOCUS_KEYS.filter((k) => el.dataset[k] !== undefined);
+  if (!keys.some((k) => FOCUS_KEYS.indexOf(k) < 6)) return "";
+  return el.tagName.toLowerCase() + keys.map((k) => `[data-${k.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase())}="${CSS.escape(el.dataset[k]!)}"]`).join("");
 }
 
 // ------------------------------------------------------------------ events
@@ -2361,6 +2440,7 @@ document.addEventListener("click", async (ev) => {
   switch (el.dataset.act) {
     case "nav": goPage(el.dataset.page as Page); break;
     case "nav-group": goPage(groupTarget(el.dataset.group as Group)); break;
+    case "inst-sort": S.installedSort = id as typeof S.installedSort; patch("installed-list", installedTable()); break;
     case "scan-all": scanAll(); break;
     case "scan-apps": void scanApps(); break;
     case "scan-drivers": void scanDrivers(); break;
@@ -2525,14 +2605,76 @@ document.addEventListener("input", (ev) => {
     if (box) box.innerHTML = installedTable();
   } else if (el.id === "code-q") {
     S.codeQuery = el.value;
+  } else if (el.id === "stflt") {
+    S.stFilter = el.value;
+    render();
   } else if (el.id === "pflt") {
     H.procFilter = el.value;
     patch("mon-body", monBody());
   }
 });
 
+/** The page's own rescan button: F5 runs it instead of reloading the window, which would throw away
+ *  every scan result and start them all again. */
+const RESCAN: Partial<Record<Page, string>> = {
+  home: "scan-all", apps: "scan-apps", drivers: "scan-drivers", winupdate: "scan-wu", disks: "scan-disks", hardware: "hw-load",
+  junk: "scan-junk", startup: "scan-startup", registry: "scan-registry",
+};
+function rescanPage() {
+  const act = RESCAN[S.page];
+  const b = act ? document.querySelector<HTMLButtonElement>(`#main [data-act="${act}"]`) : null;
+  if (b && !b.disabled) b.click();
+}
+
+/** The page's search box, if it has one. */
+const SEARCH_BOXES = ["flt", "stflt", "pflt", "code-q"];
+
 document.addEventListener("keydown", (ev) => {
-  if (ev.key === "Enter" && (ev.target as HTMLElement).id === "code-q") void lookupCode();
+  const el = ev.target as HTMLElement;
+  const typing = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement;
+  const ctrl = ev.ctrlKey && !ev.altKey && !ev.metaKey;
+  const key = ev.key.toLowerCase();
+  if (ev.key === "Enter" && el.id === "code-q") { void lookupCode(); return; }
+  // Esc in a search box empties it
+  if (ev.key === "Escape" && el instanceof HTMLInputElement && SEARCH_BOXES.includes(el.id) && el.value) {
+    el.value = "";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    return;
+  }
+  // Enter / Space on a clickable card or row works like a click
+  if ((ev.key === "Enter" || ev.key === " ") && !typing && el.dataset.act && !(el instanceof HTMLButtonElement)) {
+    ev.preventDefault();
+    el.click();
+    return;
+  }
+  if (ev.key === "F5" || (ctrl && key === "r")) {
+    ev.preventDefault();
+    if (!ev.repeat) rescanPage();
+  } else if (ctrl && key === "f") {
+    ev.preventDefault();
+    const box = SEARCH_BOXES.map((id) => document.getElementById(id) as HTMLInputElement | null).find((x) => x);
+    if (box) { box.focus(); box.select(); }
+  } else if (ctrl && /^[1-5]$/.test(ev.key)) {
+    ev.preventDefault();
+    goPage(groupTarget(GROUP_ORDER[Number(ev.key) - 1]));
+  } else if (ctrl && (ev.key === "Tab" || ev.key === "PageDown" || ev.key === "PageUp")) {
+    ev.preventDefault();
+    const pages = GROUP_PAGES[groupOf(S.page)];
+    const back = ev.key === "PageUp" || (ev.key === "Tab" && ev.shiftKey);
+    goPage(pages[(pages.indexOf(S.page) + (back ? pages.length - 1 : 1)) % pages.length]);
+  } else if ((ctrl && "pusgjhon".includes(key) && key.length === 1) || (ev.altKey && (ev.key === "ArrowLeft" || ev.key === "ArrowRight")) || ev.key === "BrowserBack" || ev.key === "BrowserForward") {
+    // browser shortcuts (print, save page, view source, history, back …) mean nothing here
+    ev.preventDefault();
+  }
+});
+
+// The browser's own right-click menu (Back, Reload, Save as, Print …) only gets in the way; text boxes
+// and selected text keep it for copy and paste.
+document.addEventListener("contextmenu", (ev) => {
+  const el = ev.target as HTMLElement;
+  if (el.closest("input, textarea") || (window.getSelection()?.toString() ?? "") !== "") return;
+  if (import.meta.env.DEV && ev.shiftKey) return; // Inspect, in a debug build
+  ev.preventDefault();
 });
 
 // ------------------------------------------------------------------ hardware info, live monitor, benchmarks, stability
@@ -2671,7 +2813,7 @@ const kv = (k: string, v: string) => (v && v !== "—" ? `<div class="kv"><span>
 /** Replace one block in place (keeps open dropdowns and focus elsewhere); full render if it isn't on screen. */
 function patch(id: string, html: string) {
   const el = document.getElementById(id);
-  if (el) el.innerHTML = html;
+  if (el) { el.innerHTML = html; keyboardReach(el); }
   else scheduleRender();
 }
 
@@ -3713,4 +3855,6 @@ function goPage(p: Page) {
   render();
   scanAll();
   void loadHw();
+  window.addEventListener("focus", rescanIfStale);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") rescanIfStale(); });
 })();

@@ -138,6 +138,7 @@ h2 { font-size: 16px; margin: 26px 0 10px; }
 /* ---------- dashboard ---------- */
 .hero { display: flex; align-items: center; gap: 20px; margin-bottom: 18px; }
 .hero .grow { flex: 1; }
+.hero-act { display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .chip { background: var(--panel); border: 1px solid var(--line); border-radius: 20px; padding: 4px 10px; font-size: 12px; color: var(--ink-2); }
 .cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
@@ -218,12 +219,13 @@ textarea.log { width: 100%; height: 280px; font-family: Consolas, monospace; fon
 
 /* ---------- modal / toast ---------- */
 .modal-bg { position: fixed; inset: 0; background: rgba(15, 22, 40, .45); display: flex; align-items: center; justify-content: center; z-index: 50; }
-.modal { background: var(--panel); border-radius: 14px; width: 480px; max-width: calc(100vw - 40px); padding: 22px 24px; box-shadow: 0 20px 60px rgba(0, 0, 0, .25); }
+.modal { background: var(--panel); border-radius: 14px; width: 480px; max-width: calc(100vw - 40px); padding: 22px 24px; box-shadow: 0 20px 60px rgba(0, 0, 0, .25);
+  max-height: calc(100vh - 40px); display: flex; flex-direction: column; }
 .modal h3 { margin: 0 0 10px; font-size: 17px; }
-.modal .body { color: var(--ink-2); line-height: 1.65; white-space: pre-wrap; }
+.modal .body { color: var(--ink-2); line-height: 1.65; white-space: pre-wrap; overflow-y: auto; min-height: 0; }
 .modal .acts { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
 #toasts { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 60; }
-.toast { background: #1d2433; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 13px; box-shadow: 0 6px 20px rgba(0, 0, 0, .2); max-width: 380px; }
+.toast { background: #1d2433; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 13px; box-shadow: 0 6px 20px rgba(0, 0, 0, .2); max-width: 380px; cursor: pointer; }
 .toast.bad { background: var(--bad); }
 .toast.ok { background: var(--ok); }
 
@@ -415,6 +417,8 @@ details.tip:not([open]) > summary { margin-bottom: 0; }
   .nav-item { justify-content: center; position: relative; }
   .nav-sec { font-size: 0; padding: 0; margin: 6px 8px; border-top: 1px solid #222c42; }
   .nav-item .badge { position: absolute; top: 2px; right: 2px; padding: 0 4px; min-width: 0; }
+  /* a size like "35.5 MB" would cover the icon: a dot instead (the text is in the tooltip) */
+  .nav-item .badge.long { font-size: 0; width: 10px; height: 10px; padding: 0; top: 6px; right: 8px; border-radius: 50%; }
 }
 
 /* fonts per language: the right CJK glyph shapes, and Latin/Cyrillic text in Segoe UI */
@@ -479,3 +483,14 @@ details.about > div { font-size: 12.5px; color: var(--ink-2); line-height: 1.6; 
   .side-admin span { display: none; }
   .gtabs button span:not(.badge) { display: none; }
 }
+
+/* keyboard focus: a clear ring, shown only when the keyboard moved it (not on mouse clicks) */
+button:focus-visible, [role="button"]:focus-visible, [tabindex]:focus-visible, summary:focus-visible, a:focus-visible,
+.switch input:focus-visible + span, input[type=checkbox]:focus-visible {
+  outline: 2px solid var(--brand); outline-offset: 2px;
+}
+.nav-item:focus-visible { outline-color: #8fb0ff; }
+.search:focus, .input:focus, select:focus { outline: 2px solid var(--brand); outline-offset: -1px; }
+td.nowrap, th.nowrap { white-space: nowrap; }
+th.sortable { cursor: pointer; user-select: none; }
+th.sortable:hover { color: var(--brand); }
