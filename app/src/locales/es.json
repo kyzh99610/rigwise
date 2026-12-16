@@ -1667,6 +1667,7 @@
   "是": "Sí",
   "否": "No",
   "RigWise {version} 启动（管理员：{admin}）": "Inicio de RigWise {version} (administrador: {admin})",
+  "启动时忽略了会改变窗口运行方式的环境变量：{names}": "Al iniciar se ignoraron variables de entorno que cambiarían cómo funciona la ventana: {names}",
   "实时时序目前只支持 Intel 12–14 代（Alder Lake / Raptor Lake）": "Por ahora, los tiempos en vivo solo son compatibles con Intel de 12.ª a 14.ª generación (Alder Lake / Raptor Lake)",
   "这颗 CPU 的内存控制器还不支持读取实时时序": "El controlador de memoria de esta CPU aún no admite la lectura de tiempos en vivo",
   "读不到内存控制器寄存器": "No se pueden leer los registros del controlador de memoria",

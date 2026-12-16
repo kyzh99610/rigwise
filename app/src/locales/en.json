@@ -1667,6 +1667,7 @@
   "是": "Yes",
   "否": "No",
   "RigWise {version} 启动（管理员：{admin}）": "RigWise {version} started (administrator: {admin})",
+  "启动时忽略了会改变窗口运行方式的环境变量：{names}": "Ignored environment variables that would change how the window runs: {names}",
   "实时时序目前只支持 Intel 12–14 代（Alder Lake / Raptor Lake）": "Live timings currently support only Intel 12th–14th gen (Alder Lake / Raptor Lake)",
   "这颗 CPU 的内存控制器还不支持读取实时时序": "Reading live timings isn't supported yet for this CPU's memory controller",
   "读不到内存控制器寄存器": "Can't read the memory controller registers",

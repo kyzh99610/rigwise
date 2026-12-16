@@ -1667,6 +1667,7 @@
   "是": "是",
   "否": "否",
   "RigWise {version} 启动（管理员：{admin}）": "RigWise {version} 啟動（管理員：{admin}）",
+  "启动时忽略了会改变窗口运行方式的环境变量：{names}": "啟動時忽略了會改變視窗執行方式的環境變數：{names}",
   "实时时序目前只支持 Intel 12–14 代（Alder Lake / Raptor Lake）": "即時時序目前只支援 Intel 12–14 代（Alder Lake / Raptor Lake）",
   "这颗 CPU 的内存控制器还不支持读取实时时序": "這顆 CPU 的記憶體控制器還不支援讀取即時時序",
   "读不到内存控制器寄存器": "讀不到記憶體控制器暫存器",

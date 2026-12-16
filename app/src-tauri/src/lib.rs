@@ -1215,8 +1215,30 @@ fn install_pawnio_for_setup() -> i32 {
     }
 }
 
+/// WebView2 takes these environment variables over what the app asks for: one opens a debugging
+/// port that any local program can use to drive the window (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`,
+/// checked 2026-12-16 on a release build), others load the browser from any folder, pick a per-user
+/// preview runtime or attach a script debugger. Any normal-rights program can put them into the
+/// user's environment (`HKCU\Environment`), which the elevated copy gets too, so they would hand it
+/// the admin window. Every `WEBVIEW2_*` variable is therefore ignored; the admin copy sets its own
+/// data folder further down.
+fn webview_overrides(names: impl Iterator<Item = std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    names.filter(|n| n.to_string_lossy().to_ascii_uppercase().starts_with("WEBVIEW2_")).collect()
+}
+
+/// Drops the variables above and returns their names (for the log, once it is set up).
+fn drop_webview_overrides() -> Vec<String> {
+    let names = webview_overrides(std::env::vars_os().map(|(k, _)| k));
+    for n in &names {
+        // SAFETY: called first thing in run(), before Tauri or any other thread starts.
+        unsafe { std::env::remove_var(n) };
+    }
+    names.iter().map(|n| n.to_string_lossy().into_owned()).collect()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let dropped_env = drop_webview_overrides();
     // The installer's PawnIO page runs `RigWise.exe --install-pawnio`: a one-shot helper without a
     // window, so it takes no part in the single-instance check below.
     let setup_helper = std::env::args().skip(1).any(|a| a == "--install-pawnio");
@@ -1248,6 +1270,9 @@ pub fn run() {
     }
     let admin = if util::is_admin() { tr!("是") } else { tr!("否") };
     util::log(&tr!("RigWise {version} 启动（管理员：{admin}）", version = env!("CARGO_PKG_VERSION"), admin));
+    if !dropped_env.is_empty() {
+        util::log(&tr!("启动时忽略了会改变窗口运行方式的环境变量：{names}", names = dropped_env.join(", ")));
+    }
     // Leftover "PawnIO in use" marker after a crash → keep ring-0 reads off until the user says so.
     ring0::startup_check();
     // the first start after RigWise updated itself: note it and remove the downloaded installer
@@ -1406,6 +1431,14 @@ mod code_tests {
         assert_eq!(super::parse_code("-2146498529"), Some(0x800F081F));
         assert_eq!(super::parse_code("2148468767"), Some(0x800F081F));
         assert_eq!(super::parse_code("hello"), None);
+    }
+
+    #[test]
+    fn webview_overrides_dropped() {
+        let names = ["PATH", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "webview2_browser_executable_folder", "WEBVIEW2_USER_DATA_FOLDER", "MY_WEBVIEW2_X", "WEBVIEW2"]
+            .map(std::ffi::OsString::from);
+        let got = super::webview_overrides(names.into_iter());
+        assert_eq!(got, ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "webview2_browser_executable_folder", "WEBVIEW2_USER_DATA_FOLDER"].map(std::ffi::OsString::from));
     }
 }
 
