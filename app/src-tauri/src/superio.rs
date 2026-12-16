@@ -668,8 +668,12 @@ fn probe(io: &Io, slot: u64) -> Result<Probe, u32> {
         return Ok(p);
     }
     io.nuvoton_exit(port);
-    if p.nuvoton_id.is_some() {
-        return Ok(p); // a Nuvoton chip we don't know: don't send it the ITE key as well
+    // A known ITE ID here means the ITE chip was already in config mode (firmware or another tool
+    // left it there; it then answers without its key, as the BIOSTAR X870E VALKYRIE's IT8625E did
+    // on 2026-12-16): probe it as ITE. Any other ID is a Nuvoton chip we don't know: don't send it
+    // the ITE key as well.
+    if p.nuvoton_id.is_some_and(|id| ite_chip(id).is_none()) {
+        return Ok(p);
     }
 
     io.ite_enter(port)?;
