@@ -501,7 +501,10 @@ struct Pick {
     hwid: String,
 }
 
-fn choose(d: &Dev, rows: &[Row], detail: &dyn Fn(&str) -> Option<Detail>, os: &Os) -> Option<Pick> {
+/// `board` = packages the board-specific search (SUBSYS ID) found. They get their own detail budget:
+/// on an older board the chip-ID search is full of newer packages for other makers' machines, which
+/// would otherwise use up every look before the one that lists this board.
+fn choose(d: &Dev, rows: &[Row], board: &HashSet<String>, detail: &dyn Fn(&str) -> Option<Detail>, os: &Os) -> Option<Pick> {
     let mut cands: Vec<&Row> = Vec::new();
     for r in rows {
         let class = r.class.to_lowercase();
@@ -514,7 +517,7 @@ fn choose(d: &Dev, rows: &[Row], detail: &dyn Fn(&str) -> Option<Detail>, os: &O
     }
     cands.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| ver_cmp(&b.version, &a.version)));
     let mut seen = HashSet::new();
-    let mut fetched = 0;
+    let (mut fetched, mut fetched_board) = (0, 0);
     for r in cands {
         // the same package is listed once per Windows version it targets
         if !seen.insert((r.title.clone(), r.size)) {
@@ -525,10 +528,11 @@ fn choose(d: &Dev, rows: &[Row], detail: &dyn Fn(&str) -> Option<Detail>, os: &O
                 break;
             }
         }
-        if fetched == MAX_DETAILS {
-            break;
+        let budget = if board.contains(&r.guid) { &mut fetched_board } else { &mut fetched };
+        if *budget == MAX_DETAILS {
+            continue;
         }
-        fetched += 1;
+        *budget += 1;
         let Some(det) = detail(&r.guid) else { continue };
         if !det.arch.to_lowercase().contains(os.arch) {
             continue;
@@ -715,8 +719,11 @@ pub fn scan(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
     let picks: Mutex<Vec<(usize, Pick)>> = Mutex::new(Vec::new());
     parallel(devs.len(), |i| {
         let d = &devs[i];
-        let rows: Vec<Row> = queries(d).iter().flat_map(|q| found.get(q).cloned().unwrap_or_default()).collect();
-        if let Some(p) = choose(d, &rows, &detail, &os) {
+        let qs = queries(d);
+        let rows: Vec<Row> = qs.iter().flat_map(|q| found.get(q).cloned().unwrap_or_default()).collect();
+        // the first query is the board-specific one when there are two
+        let board: HashSet<String> = if qs.len() > 1 { found.get(&qs[0]).map(|r| r.iter().map(|x| x.guid.clone()).collect()).unwrap_or_default() } else { HashSet::new() };
+        if let Some(p) = choose(d, &rows, &board, &detail, &os) {
             picks.lock().unwrap().push((i, p));
         }
         tick();
@@ -1226,6 +1233,76 @@ AMD.DeviceDesc24 = "AMD SPI Controller; rev 1"
 AMD = "Advanced Micro Devices, Inc"
 "#;
 
+    /// Which IDs the newest catalog packages for a chip list (env CHIPS = "PCI\\VEN_8086&DEV_15F3;…").
+    /// One request at a time.
+    #[test]
+    #[ignore]
+    fn live_catalog_chips() {
+        let client = drivers::http().unwrap();
+        let stop = AtomicBool::new(false);
+        let chips = std::env::var("CHIPS").unwrap_or_default();
+        for base in chips.split(';').filter(|x| !x.is_empty()) {
+            let Ok(h) = get(&client, &format!("{SEARCH}{}", drivers::url_encode(base)), search_complete, &stop) else {
+                println!("{base}: THROTTLED");
+                return;
+            };
+            let mut rows: Vec<Row> = parse_rows(&h).into_iter().filter(|r| r.class.to_lowercase().starts_with("drivers") && !r.products.to_lowercase().contains("server")).collect();
+            rows.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| ver_cmp(&b.version, &a.version)));
+            let mut seen = HashSet::new();
+            rows.retain(|r| seen.insert((r.title.clone(), r.version.clone())));
+            println!("== {base}: {} packages", rows.len());
+            let b = base.to_lowercase();
+            for r in rows.iter().take(5) {
+                std::thread::sleep(Duration::from_millis(700));
+                let Some(d) = get(&client, &format!("{DETAIL}{}", r.guid), detail_complete, &stop).ok().map(|h| parse_detail(&h)) else {
+                    println!("   {} {} (detail failed)", r.date, r.title);
+                    continue;
+                };
+                let mine: Vec<&String> = d.hwids.iter().filter(|i| i.starts_with(&b)).collect();
+                let subsys: Vec<&&String> = mine.iter().filter(|i| i.contains("subsys_")).collect();
+                let mut vendors: Vec<String> = subsys.iter().filter_map(|i| i.split("subsys_").nth(1).map(|x| x.get(4..8).unwrap_or("").to_string())).collect();
+                vendors.sort();
+                vendors.dedup();
+                let other: Vec<&String> = mine.iter().copied().filter(|i| !i.contains("subsys_")).collect();
+                println!(
+                    "   {} {:<24} {:>18} | {} ids: {} SUBSYS (makers {}), other {:?} | {}",
+                    r.date, d.provider.chars().take(24).collect::<String>(), d.version, mine.len(), subsys.len(), vendors.join(","), other, r.title.chars().take(55).collect::<String>()
+                );
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+
+    #[test]
+    fn board_specific_packages_get_their_own_look() {
+        let os = win(26300, "26h2");
+        // a 2023 board: Realtek LAN on the board maker's driver, matched by the board's SUBSYS ID
+        let ids = ["pci\\ven_10ec&dev_8125&subsys_86d71043&rev_05", "pci\\ven_10ec&dev_8125&subsys_86d71043", "pci\\ven_10ec&dev_8125&rev_05", "pci\\ven_10ec&dev_8125"];
+        let lan = dev(&ids, cur("10.60.0.0", "2023-03-01", "pci\\ven_10ec&dev_8125&subsys_86d71043", "oem7.inf"));
+        let row = |guid: &str, date: &str, ver: &str| Row {
+            guid: guid.into(),
+            title: format!("Realtek Net Driver Update ({ver})"),
+            products: "Windows 11 Client, version 24H2 and later, Servicing Drivers".into(),
+            class: "Drivers (Networking)".into(),
+            date: date.into(),
+            version: ver.into(),
+            size: 1,
+        };
+        // eight newer packages for laptops, then the one that lists this board
+        let mut rows: Vec<Row> = (0..8).map(|i| row(&format!("oem{i}"), &format!("2026-0{}-01", 9 - i), &format!("1125.3{}.0.0", 9 - i))).collect();
+        rows.push(row("board", "2025-05-01", "1125.20.0.0"));
+        let detail = |g: &str| -> Option<Detail> {
+            let hw = if g == "board" { "pci\\ven_10ec&dev_8125&subsys_86d71043" } else { "pci\\ven_10ec&dev_8125&subsys_0b9f1028" };
+            Some(Detail { arch: "AMD64".into(), provider: "Realtek".into(), model: "LAN".into(), version: String::new(), date: String::new(), hwids: vec![hw.into()] })
+        };
+        // without the board search the six looks go to laptop packages
+        assert!(choose(&lan, &rows, &HashSet::new(), &detail, &os).is_none());
+        let board: HashSet<String> = ["board".to_string()].into();
+        let p = choose(&lan, &rows, &board, &detail, &os).expect("the board's package");
+        assert_eq!(p.row.guid, "board");
+        assert_eq!(p.kind, "newer");
+    }
+
     #[test]
     fn packages_that_only_name_devices() {
         assert!(names_only(AMD_INF));
@@ -1412,7 +1489,7 @@ AMD = "Advanced Micro Devices, Inc"
             Some(Detail { arch: "AMD64".into(), provider: "Qualcomm".into(), model: "BT".into(), version: String::new(), date: String::new(), hwids: vec![hw.into()] })
         };
         // "a" targets 26H1 only, "c" is for another device: "b" wins
-        let p = choose(&bt, &rows, &detail, &os).expect("a pick");
+        let p = choose(&bt, &rows, &HashSet::new(), &detail, &os).expect("a pick");
         assert_eq!(p.row.guid, "b");
         assert_eq!(p.kind, "generic");
         assert_eq!(p.hwid, "usb\\vid_0489&pid_e10a");
