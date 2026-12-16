@@ -26,6 +26,7 @@ mod hw;
 mod nvml;
 mod adlx;
 mod accel;
+mod display;
 mod pdh;
 mod clock;
 mod procs;
@@ -641,7 +642,7 @@ async fn install_vendor_tool(app: AppHandle, state: State<'_, AppState>, tool: S
 
 #[tauri::command]
 fn open_settings(page: String) -> Result<(), String> {
-    const ALLOWED: &[&str] = &["windowsupdate", "windowsupdate-history", "recovery", "network-status", "dateandtime", "storagesense", "windowsupdate-options", "store-updates", "appsfeatures"];
+    const ALLOWED: &[&str] = &["windowsupdate", "windowsupdate-history", "recovery", "network-status", "dateandtime", "storagesense", "windowsupdate-options", "store-updates", "appsfeatures", "display"];
     if !ALLOWED.contains(&page.as_str()) {
         return Err(tr!("不支持的设置页"));
     }

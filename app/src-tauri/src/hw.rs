@@ -985,6 +985,8 @@ pub struct HwInfo {
     pub gpus: Vec<GpuInfo>,
     /// NPUs (AI accelerators: AMD Ryzen AI, Intel AI Boost …)
     pub npus: Vec<system::Npu>,
+    /// connected displays: connector, resolution, refresh rate and the adapter driving each
+    pub displays: Vec<crate::display::Display>,
     pub os: Os,
     /// what only the PawnIO driver can read (empty parts carry the reason)
     pub ring0: Ring0Hw,
@@ -1084,7 +1086,7 @@ pub fn info() -> HwInfo {
     let hints = FormHints { chassis: chassis_type(&sm), battery, lid, pm_mobile, mobile_cpu: cpu.mobile, mobile_memory: mobile_memory(&memory.modules) };
     (board.laptop, board.laptop_why) = laptop_verdict(&hints);
     let npus = npu_job.join().unwrap_or_default();
-    HwInfo { cpu, board, memory, gpus: gpus(), npus, os: os(), ring0 }
+    HwInfo { cpu, board, memory, gpus: gpus(), npus, displays: crate::display::displays(), os: os(), ring0 }
 }
 
 impl Module {
@@ -1265,6 +1267,12 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         line("NPU", &n.name);
         line(&tr!("驱动"), &format!("{} {} {}", n.provider, n.driver_version, n.driver_date));
         line(&tr!("硬件 ID"), &n.device_id);
+    }
+    for d in &h.displays {
+        line("", "");
+        line(&tr!("显示器"), if d.name.is_empty() { &d.connection } else { &d.name });
+        line(&tr!("分辨率"), &tr!("{w} × {h}，{hz} Hz（这个分辨率最高 {max} Hz）", w = d.width, h = d.height, hz = d.refresh, max = d.max_refresh));
+        line(&tr!("连接"), &tr!("{conn}，由 {gpu} 输出", conn = d.connection, gpu = d.gpu));
     }
     for d in disks {
         line("", "");

@@ -565,6 +565,44 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         }
     }
 
+    // ---- displays
+    let shown = |d: &crate::display::Display| if d.name.is_empty() { tr!("显示器（{conn}）", conn = d.connection) } else { d.name.clone() };
+    let card = h.gpus.iter().find(|g| crate::display::integrated(&g.name, &g.vendor) == Some(false));
+    let outside: Vec<_> = h.displays.iter().filter(|d| !d.internal && !d.indirect).collect();
+    // a desktop with a graphics card whose monitors all hang on the board's ports (laptops are wired that way on purpose)
+    if let (Some(card), false) = (card, h.board.laptop) {
+        if let Some(d) = outside.first().filter(|_| outside.iter().all(|d| crate::display::integrated(&d.gpu, &d.gpu_vendor) == Some(true))) {
+            t.push(tip(
+                "warn",
+                &tr!("显卡"),
+                &tr!("显示器接在主板的接口上，没接独立显卡"),
+                &tr!("这台电脑有独立显卡 {card}，但 {monitor} 接在主板的视频接口上，由核显 {igpu} 输出画面。游戏虽然仍可以用独立显卡计算，但画面要绕道核显，帧数会降低、延迟变高，高刷新率和 FreeSync / G-SYNC 也可能用不了。", card = card.name, monitor = shown(d), igpu = d.gpu),
+                &[&tr!("关机后把显示器的线从主板接口拔下来，插到独立显卡的接口上（机箱背面靠下、横着排的那一组）"), &tr!("如果是故意这样接的（比如只让核显负责显示），可以忽略这条")],
+            ));
+        }
+    }
+    let win11 = h.os.build.split('.').next().and_then(|b| b.parse::<u32>().ok()).is_some_and(|b| b >= 22000);
+    for d in &h.displays {
+        if let Some(max) = crate::display::refresh_headroom(d) {
+            let now = d.refresh.round() as u32;
+            t.push(tip(
+                if d.internal { "info" } else { "warn" },
+                &tr!("显示器"),
+                &tr!("{monitor} 只开了 {now} Hz，它支持 {max} Hz", monitor = shown(d), now, max),
+                &if d.internal {
+                    tr!("刷新率越高，鼠标、滚动和游戏画面越流畅。笔记本有时为了省电故意设成低刷新率，插着电源时可以调高。")
+                } else {
+                    tr!("刷新率越高，鼠标、滚动和游戏画面越流畅。新接的显示器 Windows 常常只开 60 Hz，要自己调一次。")
+                },
+                &[&if win11 {
+                    tr!("打开 设置 → 系统 → 屏幕 → 高级显示，在“选择刷新率”里选 {max} Hz", max)
+                } else {
+                    tr!("打开 设置 → 系统 → 显示 → 高级显示设置，在“刷新率”里选 {max} Hz", max)
+                }],
+            ));
+        }
+    }
+
     // ---- board / firmware
     let b = &h.board;
     if let Some(y) = bios_year(&b.bios_date) {
@@ -767,6 +805,41 @@ mod tests {
 
     fn titles(h: &crate::hw::HwInfo) -> Vec<(String, String)> {
         super::tips(h, false).into_iter().filter(|t| t.area == "CPU").map(|t| (t.level, t.title)).collect()
+    }
+
+    #[test]
+    fn display_on_the_board_and_at_60_hz() {
+        // the 8700G test PC: an HDMI display on the 780M's board port at 60 Hz, an RX 9070 XT unused for output
+        let mut h = crate::hw::HwInfo::default();
+        h.os.build = "26300.10253".into();
+        h.gpus = vec![
+            crate::hw::GpuInfo { name: "AMD Radeon 780M Graphics".into(), vendor: "AMD".into(), ..Default::default() },
+            crate::hw::GpuInfo { name: "AMD Radeon RX 9070 XT".into(), vendor: "AMD".into(), ..Default::default() },
+        ];
+        let d = crate::display::Display {
+            name: "UGREEN".into(),
+            connection: "HDMI".into(),
+            width: 1920,
+            height: 1080,
+            refresh: 60.0,
+            max_refresh: 120,
+            gpu: "AMD Radeon 780M Graphics".into(),
+            gpu_vendor: "AMD".into(),
+            ..Default::default()
+        };
+        h.displays = vec![d.clone()];
+        let t = super::tips(&h, false);
+        let board = t.iter().find(|x| x.title.contains("没接独立显卡")).expect("board-port tip");
+        assert!(board.level == "warn" && board.detail.contains("AMD Radeon RX 9070 XT") && board.detail.contains("UGREEN"));
+        let hz = t.iter().find(|x| x.area == "显示器").expect("refresh tip");
+        assert_eq!(hz.title, "UGREEN 只开了 60 Hz，它支持 120 Hz");
+        assert!(hz.how[0].contains("高级显示"));
+        // on the graphics card: no board-port tip; a laptop never gets it
+        h.displays = vec![crate::display::Display { gpu: "AMD Radeon RX 9070 XT".into(), ..d.clone() }];
+        assert!(!super::tips(&h, false).iter().any(|x| x.title.contains("没接独立显卡")));
+        h.displays = vec![d];
+        h.board.laptop = true;
+        assert!(!super::tips(&h, false).iter().any(|x| x.title.contains("没接独立显卡")));
     }
 
     #[test]
