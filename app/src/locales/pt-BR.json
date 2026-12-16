@@ -2508,5 +2508,8 @@
   "⚠ Windows 更新重试：{message}": "⚠ Nova tentativa do Windows Update: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Corrigido: instalado direto do catálogo oficial da Microsoft; será concluído depois de reiniciar",
   "⚠ 官方目录直接安装：{message}": "⚠ Instalação direta do catálogo oficial: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tudo o que podia ser feito automaticamente foi tentado e ainda não instala. Último recurso: Configurações → Sistema → Recuperação → “Corrigir problemas usando o Windows Update”, que reinstala a versão atual do Windows mantendo arquivos, aplicativos e configurações (cerca de 1 hora)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tudo o que podia ser feito automaticamente foi tentado e ainda não instala. Último recurso: Configurações → Sistema → Recuperação → “Corrigir problemas usando o Windows Update”, que reinstala a versão atual do Windows mantendo arquivos, aplicativos e configurações (cerca de 1 hora)",
+  "{provider} 在 {date} 发布了更新的 {version}，但目前只提供给其他品牌的同款芯片，这台电脑的厂商还没跟进，暂时没有能装的新版。": "A {provider} lançou a versão mais nova {version} em {date}, mas por enquanto só para o mesmo chip em equipamentos de outras marcas. O fabricante deste PC ainda não acompanhou, então por enquanto não há versão mais nova para instalar.",
+  "芯片厂商有新版、但还没开放给这台电脑的设备（厂商只把它提交给了其他品牌的同款芯片，所以这里不提供安装）：": "Dispositivos cujo fabricante do chip tem uma versão mais nova que ainda não está disponível para este PC (ele só a publicou para o mesmo chip em equipamentos de outras marcas, então não dá para instalar aqui):",
+  "{name}：现在是 {current}；{provider} 最新 {version}（{date}）": "{name}: agora {current}; a mais nova da {provider}: {version} ({date})"
 }

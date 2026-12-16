@@ -2508,5 +2508,8 @@
   "⚠ Windows 更新重试：{message}": "⚠ Windows-Update-Wiederholung: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Behoben: direkt aus dem offiziellen Microsoft-Katalog installiert, wird nach einem Neustart abgeschlossen",
   "⚠ 官方目录直接安装：{message}": "⚠ Direkte Installation aus dem offiziellen Katalog: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)",
+  "{provider} 在 {date} 发布了更新的 {version}，但目前只提供给其他品牌的同款芯片，这台电脑的厂商还没跟进，暂时没有能装的新版。": "{provider} hat am {date} die neuere Version {version} veröffentlicht, bisher aber nur für denselben Chip in Geräten anderer Hersteller. Der Hersteller dieses PCs hat noch nicht nachgezogen, daher gibt es vorerst keine neuere Version zum Installieren.",
+  "芯片厂商有新版、但还没开放给这台电脑的设备（厂商只把它提交给了其他品牌的同款芯片，所以这里不提供安装）：": "Geräte, für die der Chiphersteller eine neuere Version hat, die für diesen PC noch nicht freigegeben ist (der Hersteller hat sie nur für denselben Chip in Geräten anderer Marken eingereicht, daher hier keine Installation):",
+  "{name}：现在是 {current}；{provider} 最新 {version}（{date}）": "{name}: jetzt {current}; neueste von {provider}: {version} ({date})"
 }

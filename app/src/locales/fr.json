@@ -2508,5 +2508,8 @@
   "⚠ Windows 更新重试：{message}": "⚠ Nouvelle tentative via Windows Update : {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Réparé : installé directement depuis le catalogue officiel Microsoft, l'installation se termine après le redémarrage",
   "⚠ 官方目录直接安装：{message}": "⚠ Installation directe depuis le catalogue officiel : {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tout ce qui pouvait être fait automatiquement a été essayé, sans succès. Dernier recours : Paramètres → Système → Récupération → « Résoudre les problèmes à l'aide de Windows Update ». Cela réinstalle la version actuelle de Windows en conservant vos fichiers, applications et paramètres (environ 1 heure)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tout ce qui pouvait être fait automatiquement a été essayé, sans succès. Dernier recours : Paramètres → Système → Récupération → « Résoudre les problèmes à l'aide de Windows Update ». Cela réinstalle la version actuelle de Windows en conservant vos fichiers, applications et paramètres (environ 1 heure)",
+  "{provider} 在 {date} 发布了更新的 {version}，但目前只提供给其他品牌的同款芯片，这台电脑的厂商还没跟进，暂时没有能装的新版。": "{provider} a publié la version plus récente {version} le {date}, mais pour l'instant seulement pour la même puce dans le matériel d'autres marques. Le fabricant de ce PC n'a pas encore suivi : il n'y a donc pas de version plus récente à installer pour le moment.",
+  "芯片厂商有新版、但还没开放给这台电脑的设备（厂商只把它提交给了其他品牌的同款芯片，所以这里不提供安装）：": "Périphériques dont le fabricant de la puce a une version plus récente qui n'est pas encore proposée pour ce PC (il ne l'a déposée que pour la même puce dans le matériel d'autres marques, elle ne peut donc pas être installée ici) :",
+  "{name}：现在是 {current}；{provider} 最新 {version}（{date}）": "{name} : actuellement {current} ; la plus récente de {provider} : {version} ({date})"
 }

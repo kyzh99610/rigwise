@@ -9,7 +9,11 @@
 //!
 //! A package is offered only when Windows itself would pick it for the device (driver ranking:
 //! the more specific hardware-ID match first, then the newer date) and it is newer than the
-//! driver running now, so an install never downgrades anything. Storage controllers, NVIDIA
+//! driver running now, so an install never downgrades anything. Where the board maker stopped
+//! updating and the chip maker's newer package lists only other makers' boards, the scan says so
+//! (`CatalogScan::lagging`) instead of installing anything: Windows ranks a board-specific match
+//! above the chip's own ID (a compatible ID on PCI devices with a SUBSYS), so a forced install
+//! would be replaced by the older board driver again. Storage controllers, NVIDIA
 //! graphics (see the NVIDIA card) and firmware are left alone. Scanning only reads; installing
 //! needs the user's click, makes a restore point first (lib.rs) and checks afterwards that the
 //! device really runs the new driver, otherwise the package is removed again.
@@ -85,6 +89,19 @@ pub struct CatalogScan {
     /// lookups the catalog kept refusing (throttled): the result may be incomplete
     pub failed: usize,
     pub error: String,
+    /// devices whose chip maker published a newer driver for the same chip that lists only other
+    /// makers' hardware IDs: nothing to install, but the user learns the board maker lags behind
+    pub lagging: Vec<CatLag>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct CatLag {
+    pub instance: String,
+    pub name: String,
+    pub current: String,
+    pub provider: String,
+    pub version: String,
+    pub date: String,
 }
 
 // ------------------------------------------------------------------ this PC
@@ -133,6 +150,8 @@ struct Dev {
     class: String,
     /// lower case: hardware IDs (most specific first), then compatible IDs
     ids: Vec<String>,
+    /// how many of `ids` are hardware IDs (the rest are compatible IDs)
+    hw: usize,
     /// Device Manager problem code (28 = no driver)
     problem: u32,
     cur: Option<Current>,
@@ -219,6 +238,7 @@ fn devices() -> Vec<Dev> {
         if !worth_checking(cur.as_ref()) {
             continue;
         }
+        let n_hw = hw.len();
         let mut ids = hw;
         ids.extend(var_list(r.get("CompatibleID")).iter().map(|s| s.to_lowercase()));
         let name = var_str(r.get("Name"));
@@ -227,6 +247,7 @@ fn devices() -> Vec<Dev> {
             instance,
             class,
             ids,
+            hw: n_hw,
             problem: var_str(r.get("ConfigManagerErrorCode")).parse().unwrap_or(0),
             cur,
         });
@@ -269,8 +290,25 @@ fn queries(d: &Dev) -> Vec<String> {
         }
     }
     q.push(base.to_uppercase());
+    // ACPI: Windows lists "ACPI\VEN_AMDI&DEV_0010" first, but driver packages (and so the catalog)
+    // use the older form "ACPI\AMDI0010", which comes second
+    if first.starts_with("acpi\\ven_") {
+        if let Some(old) = d.ids.iter().take(d.hw).find(|i| i.starts_with("acpi\\") && !i.contains('&')) {
+            q.push(old.to_uppercase());
+        }
+    }
     q
 }
+
+/// Company of a driver provider, for "same chip maker": "Intel Corporation" -> "intel",
+/// "MediaTek, Inc." -> "mediatek", "Realtek Semiconductor Corp." -> "realtek".
+fn company(provider: &str) -> String {
+    provider.split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty()).unwrap_or("").to_lowercase()
+}
+
+/// The catalog shows at most this many hardware IDs per package (Intel's Wi-Fi packages list more):
+/// a list this long may be cut off before the device's ID.
+const HWID_LIST_CAP: usize = 300;
 
 // ------------------------------------------------------------------ catalog pages
 
@@ -501,7 +539,10 @@ struct Pick {
     hwid: String,
 }
 
-fn choose(d: &Dev, rows: &[Row], detail: &dyn Fn(&str) -> Option<Detail>, os: &Os) -> Option<Pick> {
+/// `hits`: packages found by searching one of the device's board-specific IDs, with that ID's
+/// position in `d.ids`. The search matches whole IDs, so such a package lists the ID even when its
+/// detail page cuts the list off (`HWID_LIST_CAP`).
+fn choose(d: &Dev, rows: &[Row], detail: &dyn Fn(&str) -> Option<Detail>, os: &Os, hits: &HashMap<String, usize>) -> (Option<Pick>, Option<CatLag>) {
     let mut cands: Vec<&Row> = Vec::new();
     for r in rows {
         let class = r.class.to_lowercase();
@@ -515,6 +556,7 @@ fn choose(d: &Dev, rows: &[Row], detail: &dyn Fn(&str) -> Option<Detail>, os: &O
     cands.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| ver_cmp(&b.version, &a.version)));
     let mut seen = HashSet::new();
     let mut fetched = 0;
+    let mut lag: Option<CatLag> = None;
     for r in cands {
         // the same package is listed once per Windows version it targets
         if !seen.insert((r.title.clone(), r.size)) {
@@ -533,20 +575,32 @@ fn choose(d: &Dev, rows: &[Row], detail: &dyn Fn(&str) -> Option<Detail>, os: &O
         if !det.arch.to_lowercase().contains(os.arch) {
             continue;
         }
-        let Some(rank) = d.ids.iter().position(|id| det.hwids.contains(id)) else { continue };
         let version = if det.version.chars().next().is_some_and(|c| c.is_ascii_digit()) { det.version.clone() } else { r.version.clone() };
         let date = if det.date.is_empty() { r.date.clone() } else { det.date.clone() };
+        let listed = d.ids.iter().position(|id| det.hwids.contains(id));
+        let cut = det.hwids.len() >= HWID_LIST_CAP;
+        let Some(rank) = listed.or_else(|| if cut { hits.get(&r.guid).copied() } else { None }) else {
+            // Newer, from the same chip maker, but only for other makers' boards (complete list):
+            // nothing to install, worth saying. The newest such package is the one to name.
+            if let Some(c) = d.cur.as_ref().filter(|c| !c.inbox() && d.problem != 28) {
+                let same = !company(&det.provider).is_empty() && company(&det.provider) == company(&c.provider);
+                if !cut && lag.is_none() && same && ver_cmp(&version, &c.version) == Ordering::Greater && (c.date.is_empty() || date > c.date) {
+                    lag = Some(CatLag { instance: d.instance.clone(), name: d.name.clone(), current: current_text(Some(c)), provider: det.provider.clone(), version, date });
+                }
+            }
+            continue;
+        };
         match verdict(d, rank, &version, &date) {
             Verdict::Offer(kind) => {
                 let hwid = d.ids[rank].clone();
                 let det = Detail { version, date, ..det };
-                return Some(Pick { row: r.clone(), det, kind, hwid });
+                return (Some(Pick { row: r.clone(), det, kind, hwid }), None);
             }
             Verdict::WorseRank => continue,
             Verdict::NotNewer => break,
         }
     }
-    None
+    (None, lag)
 }
 
 fn get_once(client: &reqwest::blocking::Client, url: &str) -> Result<String, String> {
@@ -713,14 +767,31 @@ pub fn scan(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
         d
     };
     let picks: Mutex<Vec<(usize, Pick)>> = Mutex::new(Vec::new());
+    let lags: Mutex<Vec<(usize, CatLag)>> = Mutex::new(Vec::new());
     parallel(devs.len(), |i| {
         let d = &devs[i];
-        let rows: Vec<Row> = queries(d).iter().flat_map(|q| found.get(q).cloned().unwrap_or_default()).collect();
-        if let Some(p) = choose(d, &rows, &detail, &os) {
+        let qs = queries(d);
+        let rows: Vec<Row> = qs.iter().flat_map(|q| found.get(q).cloned().unwrap_or_default()).collect();
+        let mut hits = HashMap::new();
+        for q in qs.iter().filter(|q| q.contains("SUBSYS_")) {
+            if let Some(k) = d.ids.iter().position(|id| id.eq_ignore_ascii_case(q)) {
+                for r in found.get(q).into_iter().flatten() {
+                    hits.entry(r.guid.clone()).or_insert(k);
+                }
+            }
+        }
+        let (pick, lag) = choose(d, &rows, &detail, &os, &hits);
+        if let Some(p) = pick {
             picks.lock().unwrap().push((i, p));
+        }
+        if let Some(l) = lag {
+            lags.lock().unwrap().push((i, l));
         }
         tick();
     });
+    let mut lags = lags.into_inner().unwrap_or_default();
+    lags.sort_by_key(|(i, _)| *i);
+    out.lagging = lags.into_iter().map(|(_, l)| l).collect();
     out.failed += failed_details.load(AtOrd::SeqCst);
     let mut picks = picks.into_inner().unwrap_or_default();
     picks.sort_by_key(|(i, _)| *i);
@@ -787,6 +858,9 @@ pub fn scan(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
     }
     for x in &out.drivers {
         log(&format!("  {} {} {} {} [{}] {} -> {}", x.kind, x.provider, x.model, x.version, x.date, x.guid, x.devices.iter().map(|d| format!("{} ({})", d.name, d.current)).collect::<Vec<_>>().join("; ")));
+    }
+    for l in &out.lagging {
+        log(&format!("  newer for other makers only: {} {} [{}] -> {} ({})", l.provider, l.version, l.date, l.name, l.current));
     }
     out
 }
@@ -1354,7 +1428,7 @@ AMD = "Advanced Micro Devices, Inc"
     }
 
     fn dev(ids: &[&str], cur: Option<Current>) -> Dev {
-        Dev { instance: "X".into(), name: "x".into(), class: "Net".into(), ids: ids.iter().map(|s| s.to_string()).collect(), problem: 0, cur }
+        Dev { instance: "X".into(), name: "x".into(), class: "Net".into(), ids: ids.iter().map(|s| s.to_string()).collect(), hw: ids.len(), problem: 0, cur }
     }
 
     fn cur(version: &str, date: &str, matching: &str, inf: &str) -> Option<Current> {
@@ -1412,7 +1486,7 @@ AMD = "Advanced Micro Devices, Inc"
             Some(Detail { arch: "AMD64".into(), provider: "Qualcomm".into(), model: "BT".into(), version: String::new(), date: String::new(), hwids: vec![hw.into()] })
         };
         // "a" targets 26H1 only, "c" is for another device: "b" wins
-        let p = choose(&bt, &rows, &detail, &os).expect("a pick");
+        let p = choose(&bt, &rows, &detail, &os, &HashMap::new()).0.expect("a pick");
         assert_eq!(p.row.guid, "b");
         assert_eq!(p.kind, "generic");
         assert_eq!(p.hwid, "usb\\vid_0489&pid_e10a");
@@ -1420,8 +1494,111 @@ AMD = "Advanced Micro Devices, Inc"
     }
 
     #[test]
+    fn acpi_devices_are_searched_by_the_old_id_form() {
+        // AMD I2C controller on the 8700G: driver packages list ACPI\AMDI0010
+        let mut d = dev(&["acpi\\ven_amdi&dev_0010", "acpi\\amdi0010", "*amdi0010", "acpi\\amdi0010", "amdi0010"], None);
+        d.hw = 3;
+        assert_eq!(queries(&d), vec!["ACPI\\VEN_AMDI&DEV_0010".to_string(), "ACPI\\AMDI0010".to_string()]);
+        assert_eq!(company("Intel Corporation"), "intel");
+        assert_eq!(company("MediaTek, Inc."), company("Mediatek Inc."));
+        assert_eq!(company("Realtek Semiconductor Corp."), "realtek");
+    }
+
+    fn intel_row(guid: &str, date: &str, ver: &str) -> Row {
+        Row {
+            guid: guid.into(),
+            title: format!("Intel Net Driver Update ({ver})"),
+            products: "Windows 11 Client, version 24H2 and later, Servicing Drivers".into(),
+            class: "Drivers (Networking)".into(),
+            date: date.into(),
+            version: ver.into(),
+            size: 1,
+        }
+    }
+
+    #[test]
+    fn cut_off_id_lists_and_other_makers_only() {
+        let os = win(26300, "26h2");
+        // an Intel AX200 on a board, Intel's own driver matched by the board-specific ID
+        let ids = ["pci\\ven_8086&dev_2723&subsys_00848086&rev_1a", "pci\\ven_8086&dev_2723&subsys_00848086", "pci\\ven_8086&dev_2723&rev_1a", "pci\\ven_8086&dev_2723"];
+        let mut wifi = dev(&ids, cur("23.150.0.4", "2025-06-11", "pci\\ven_8086&dev_2723&subsys_00848086", "oem7.inf"));
+        wifi.cur.as_mut().unwrap().provider = "Intel".into();
+        // the catalog shows only the first 300 of the package's IDs, none of them this card's
+        let cut: Vec<String> = (0..300).map(|i| format!("pci\\ven_8086&dev_7740&subsys_{i:04x}8086")).collect();
+        let detail = |hw: Vec<String>| move |_: &str| Some(Detail { arch: "AMD64".into(), provider: "Intel".into(), model: "Wi-Fi".into(), version: String::new(), date: String::new(), hwids: hw.clone() });
+        let rows = vec![intel_row("a", "2026-02-11", "24.20.2.1")];
+        // found by searching the card's board-specific ID: it lists that ID
+        let hits = HashMap::from([("a".to_string(), 1usize)]);
+        let (p, lag) = choose(&wifi, &rows, &detail(cut.clone()), &os, &hits);
+        let p = p.expect("a pick");
+        assert_eq!((p.kind, p.hwid.as_str(), p.det.version.as_str()), ("newer", ids[1], "24.20.2.1"));
+        assert!(lag.is_none());
+        // not found that way: unknown, so nothing (and no "other makers only" claim)
+        assert_eq!(choose(&wifi, &rows, &detail(cut), &os, &HashMap::new()).0.map(|p| p.kind), None);
+        // a complete list for another maker's card: nothing to install, but the lag is reported
+        let (p, lag) = choose(&wifi, &rows, &detail(vec!["pci\\ven_8086&dev_2723&subsys_00a08086".into()]), &os, &hits);
+        assert!(p.is_none());
+        let lag = lag.expect("a lag note");
+        assert_eq!((lag.version.as_str(), lag.date.as_str(), lag.provider.as_str()), ("24.20.2.1", "2026-02-11", "Intel"));
+    }
+
+    #[test]
     fn inf_driver_version() {
         assert_eq!(inf_version("[Version]\r\nSignature=\"$WINDOWS NT$\"\r\nDriverVer = 01/21/2026,3.1.0.1647 ; comment\r\n"), "3.1.0.1647");
+    }
+
+    /// Read-only: why each device of this PC gets (or doesn't get) a catalog driver: what it runs now,
+    /// the newest catalog packages for its IDs and where each one drops out
+    /// (cargo test --lib live_catalog_explain -- --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn live_catalog_explain() {
+        let os = os();
+        let client = drivers::http().unwrap();
+        let stop = AtomicBool::new(false);
+        // RIGWISE_EXPLAIN_SKIP: devices to skip (to continue after the catalog throttled a run),
+        // RIGWISE_EXPLAIN_TOP: candidates per device (default 4); one request a second
+        let env = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        let (skip, top) = (env("RIGWISE_EXPLAIN_SKIP", 0), env("RIGWISE_EXPLAIN_TOP", 4));
+        let pace = || std::thread::sleep(Duration::from_millis(1000));
+        // RIGWISE_EXPLAIN_ONLY: only devices whose instance ID contains this text
+        let only = std::env::var("RIGWISE_EXPLAIN_ONLY").unwrap_or_default().to_uppercase();
+        for d in devices().into_iter().filter(|d| d.instance.contains(&only)).skip(skip) {
+            let c = d.cur.as_ref();
+            println!("== {} [{}] class {} problem {}", d.name, d.instance, d.class, d.problem);
+            println!("   ids {:?}", d.ids.iter().take(6).collect::<Vec<_>>());
+            if let Some(c) = c {
+                let rank = d.ids.iter().position(|i| *i == c.matching);
+                println!("   now {} {} ({}) inf {} matching {} (rank {:?})", c.provider, c.version, c.date, c.inf, c.matching, rank);
+            }
+            let mut rows = vec![];
+            for q in queries(&d) {
+                pace();
+                let r = get(&client, &format!("{SEARCH}{}", drivers::url_encode(&q)), search_complete, &stop).map(|h| parse_rows(&h)).unwrap_or_default();
+                println!("   query {q}: {} rows", r.len());
+                rows.extend(r);
+            }
+            let mut seen = HashSet::new();
+            let mut cands: Vec<&Row> = rows.iter().filter(|r| r.class.to_lowercase().starts_with("drivers") && seen.insert((r.title.clone(), r.size))).collect();
+            cands.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| ver_cmp(&b.version, &a.version)));
+            for r in cands.iter().take(top) {
+                let fits = product_fits(&r.products, &os);
+                pace();
+                let det = get(&client, &format!("{DETAIL}{}", r.guid), detail_complete, &stop).ok().map(|h| parse_detail(&h));
+                let rank = det.as_ref().and_then(|x| d.ids.iter().position(|id| x.hwids.contains(id)));
+                let v = rank.map(|k| format!("{:?}", verdict(&d, k, &r.version, &r.date))).unwrap_or_else(|| "lists none of the device's IDs".into());
+                println!("   - {} | {} ({}) | fits {} | {} | {}", r.title, r.version, r.date, fits, r.products, v);
+                if rank.is_none() {
+                    if let Some(x) = &det {
+                        println!("       its ids: {:?}", x.hwids.iter().filter(|h| h.contains(&base_id(&d.ids[0]))).take(4).collect::<Vec<_>>());
+                    }
+                }
+            }
+            if stop.load(AtOrd::SeqCst) {
+                println!("throttled, stopping");
+                break;
+            }
+        }
     }
 
     /// Read-only: looks this PC's devices up in the catalog (cargo test --lib live_catalog -- --ignored --nocapture).
