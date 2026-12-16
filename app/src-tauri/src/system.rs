@@ -107,6 +107,9 @@ pub struct Gpu {
     pub name: String,
     pub vendor: String, // nvidia | amd | intel | other
     pub device_id: String,
+    /// PnP instance id ("PCI\VEN_10DE&DEV_2203…")
+    #[serde(skip)]
+    pub pnp: String,
     pub driver_version: String,
     pub friendly_version: String,
     pub driver_date: String,
@@ -169,6 +172,7 @@ pub fn gpus(w: &WMIConnection) -> Vec<Gpu> {
                 name: var_str(r.get("Name")),
                 vendor: vendor.into(),
                 device_id: pci_part(&pnp, "DEV_"),
+                pnp: pnp.clone(),
                 driver_version: ver,
                 friendly_version: friendly,
                 driver_date: wmi_date(&var_str(r.get("DriverDate"))),

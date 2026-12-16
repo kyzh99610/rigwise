@@ -53,11 +53,13 @@ type Check = { key: string; level: string; title: string; detail: string; fix: s
 type RepairResult = { tool: string; ok: boolean; reboot: boolean; found: string; message: string; detail: string; code: string; explain: ErrInfo | null; minutes: number };
 type Attr = { id: string; name: string; value: string; worst: string; thresh: string; raw: string; bad: boolean };
 type Tool = { label: string; url: string; note: string };
+/** PCIe link as Windows recorded it when the device started (pcie.rs) */
+type PcieLink = { generation: number; width: number; max_generation: number; max_width: number; now: string; max: string };
 type Disk = {
   index: number; model: string; serial: string; firmware: string; size: number; size_text: string; bus: string; media: string; letters: string[]; usb: boolean;
   health: string; health_text: string; life_left: number | null; temp: number | null; power_on_hours: number | null; power_cycles: number | null;
   written: number | null; read: number | null; unsafe_shutdowns: number | null; media_errors: number | null; problems: string[]; notes: string[];
-  source: string; attrs: Attr[]; tool: Tool | null;
+  source: string; attrs: Attr[]; tool: Tool | null; link: PcieLink | null; link_note: string;
 };
 type DiskScan = { disks: Disk[]; smartctl: string; admin: boolean; note: string };
 type Settings = {
@@ -1633,7 +1635,7 @@ function pageDisks() {
   if (ds.note) h += `<div class="note info">${esc(ds.note)}</div>`;
   if (!ds.disks.length) h += `<div class="panel empty">${esc(t("没有读到硬盘"))}</div>`;
   for (const d of ds.disks) {
-    const chips = [d.bus, d.media, d.size_text, d.letters.length ? t("盘符 {letters}", { letters: d.letters.join(" ") }) : "", d.usb ? t("外接") : ""].filter(Boolean);
+    const chips = [d.bus, d.link?.now ?? "", d.media, d.size_text, d.letters.length ? t("盘符 {letters}", { letters: d.letters.join(" ") }) : "", d.usb ? t("外接") : ""].filter(Boolean);
     const hours = d.power_on_hours;
     const life = d.life_left;
     h += `<div class="panel disk ${esc(d.health)}">
@@ -1641,6 +1643,7 @@ function pageDisks() {
         <div class="chips">${chips.map((c) => `<span class="chip">${esc(c)}</span>`).join("")}</div></div>
         <div class="health ${esc(d.health)}">${esc(d.health_text)}</div></div>
       ${d.problems.length ? `<ul class="problems">${d.problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : ""}
+      ${d.link_note ? `<div class="note info">${esc(d.link_note)}</div>` : ""}
       <div class="metrics">
         ${metric(t("寿命剩余"), life != null ? `${life}%` : "—", life != null ? barHtml(life) : "")}
         ${metric(t("温度"), d.temp != null ? `${d.temp}°C` : "—")}
@@ -2381,7 +2384,7 @@ type NvGpu = {
   pcie_max: string; clock_gpu_max: number | null; clock_mem_max: number | null; power_limit: number | null; power_default: number | null;
   power_min: number | null; power_max: number | null;
 };
-type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; nv: NvGpu | null };
+type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; nv: NvGpu | null; link: PcieLink | null };
 type Os = {
   name: string; version: string; build: string; installed: string; upgraded: string; uptime: string; arch: string; computer: string;
   unexpected: number; unexpected_bsod: number; unexpected_last: string; hw_errors?: HwErrors;
@@ -2632,7 +2635,7 @@ function pageHardware() {
         ${kv(t("显存"), g.vram ? fmtSize(nv?.mem_total || g.vram) : "")}
         ${kv(t("驱动版本"), esc(nv?.driver || g.driver))}
         ${kv(t("驱动日期"), esc(g.driver_date))}
-        ${nv ? kv(t("PCIe 连接"), `${esc(nv.pcie_now)}<span class="muted small">${esc(t("（最高 {max}，空闲时会自动降速）", { max: nv.pcie_max }))}</span>`) : ""}
+        ${nv ? kv(t("PCIe 连接"), `${esc(nv.pcie_now)}<span class="muted small">${esc(t("（最高 {max}，空闲时会自动降速）", { max: nv.pcie_max }))}</span>`) : g.link ? kv(t("PCIe 连接"), `${esc(g.link.now)}<span class="muted small">${esc(t("（最高 {max}）", { max: g.link.max }))}</span>`) : ""}
         ${kv("Resizable BAR", esc(rebar))}
         ${nv?.cores ? kv(t("CUDA 核心"), fx(nv.cores)) : ""}
         ${nv?.power_limit ? kv(t("功耗墙"), `${fx(nv.power_limit)} W<span class="muted small">${esc(t("（默认 {def} W，可调 {min}–{max} W）", { def: fx(nv.power_default), min: fx(nv.power_min), max: fx(nv.power_max) }))}</span>`) : ""}

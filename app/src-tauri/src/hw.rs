@@ -815,6 +815,8 @@ pub struct GpuInfo {
     pub driver: String,
     pub driver_date: String,
     pub nv: Option<nvml::NvGpu>,
+    /// PCIe link as Windows recorded it at device start (pcie.rs); NVML's live link wins for NVIDIA
+    pub link: Option<crate::pcie::Link>,
 }
 
 fn gpus() -> Vec<GpuInfo> {
@@ -862,6 +864,7 @@ fn gpus() -> Vec<GpuInfo> {
             shared: d.SharedSystemMemory as u64,
             driver: w.map(|g| if g.friendly_version.is_empty() { g.driver_version.clone() } else { tr!("{version}（{raw}）", version = g.friendly_version, raw = g.driver_version) }).unwrap_or_default(),
             driver_date: w.map(|g| g.driver_date.clone()).unwrap_or_default(),
+            link: w.and_then(|g| crate::pcie::of_device(&g.pnp)),
             name,
             nv: nvm,
         });
@@ -1265,6 +1268,8 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
                 line(&tr!("功耗墙"), &tr!("{p:.0} W（默认 {def:.0} W，可调 {min:.0}–{max:.0} W）", p, def = n.power_default.unwrap_or(0.0), min = n.power_min.unwrap_or(0.0), max = n.power_max.unwrap_or(0.0)));
             }
             line("Resizable BAR", &if n.bar1_total > 512 * 1048576 { tr!("已开启") } else { tr!("未开启") });
+        } else if let Some(l) = &g.link {
+            line(&tr!("总线"), &tr!("{now}（最高 {max}）", now = l.now, max = l.max));
         }
     }
     for d in disks {
@@ -1272,6 +1277,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         line(&tr!("硬盘"), &tr!("{model}（{bus}，{media}，{size}）", model = d.model, bus = d.bus, media = d.media, size = d.size_text));
         line(&tr!("健康"), &d.health_text);
         line(&tr!("固件"), &d.firmware);
+        if let Some(l) = &d.link {
+            line(&tr!("总线"), &tr!("{now}（最高 {max}）", now = l.now, max = l.max));
+        }
         if let Some(l) = d.life_left {
             line(&tr!("寿命剩余"), &format!("{l}%"));
         }

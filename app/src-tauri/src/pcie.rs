@@ -1,0 +1,148 @@
+//! PCIe link of a device as Windows' PCI driver recorded it when the device started
+//! (DEVPKEY_PciDevice_CurrentLinkSpeed / CurrentLinkWidth / MaxLinkSpeed / MaxLinkWidth).
+//! Read-only, no admin rights needed.
+//!
+//! "Max" is what the device supports, not what the slot supports: Windows doesn't publish the
+//! link capability of the port above it (checked on the 7950X3D / X870E test PC, 2026-12-16: the
+//! root and switch ports carry no link properties). A slower link therefore means a slower or
+//! shared slot, or a link that trained low (card not seated, riser). The values are taken when the
+//! device starts, so a GPU that slows its link at idle still shows the link it came up with (NVML
+//! reports the live one).
+use serde::Serialize;
+use windows::core::{GUID, PCWSTR};
+use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_DevNode_PropertyW, CM_Get_Parent, CM_Locate_DevNodeW, CM_LOCATE_DEVNODE_NORMAL, CR_SUCCESS};
+use windows::Win32::Devices::Properties::{DEVPROPTYPE, DEVPROP_TYPE_UINT32};
+use windows::Win32::Foundation::DEVPROPKEY;
+
+/// DEVPKEY_PciDevice_* property set
+const PCI_PROPS: GUID = GUID::from_u128(0x3ab22e31_8264_4b4e_9af5_a8d2d8e33e62);
+const BASE_CLASS: u32 = 3;
+const SUB_CLASS: u32 = 4;
+const CUR_SPEED: u32 = 9;
+const CUR_WIDTH: u32 = 10;
+const MAX_SPEED: u32 = 11;
+const MAX_WIDTH: u32 = 12;
+
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Link {
+    /// PCIe generation (1–6) and lane count the link runs at
+    pub generation: u32,
+    pub width: u32,
+    /// what the device itself supports
+    pub max_generation: u32,
+    pub max_width: u32,
+    /// "PCIe 4.0 x4"
+    pub now: String,
+    pub max: String,
+}
+
+/// Usable bandwidth of one lane in GB/s per direction (after 8b/10b, 128b/130b or FLIT encoding).
+fn lane_gbs(generation: u32) -> f64 {
+    match generation {
+        1 => 0.25,
+        2 => 0.5,
+        3 => 0.985,
+        4 => 1.969,
+        5 => 3.938,
+        6 => 7.563,
+        _ => 0.0,
+    }
+}
+
+pub fn text(generation: u32, width: u32) -> String {
+    format!("PCIe {generation}.0 x{width}")
+}
+
+impl Link {
+    pub fn new(generation: u32, width: u32, max_generation: u32, max_width: u32) -> Option<Link> {
+        let ok = |g: u32, w: u32| (1..=6).contains(&g) && matches!(w, 1 | 2 | 4 | 8 | 12 | 16 | 32);
+        (ok(generation, width) && ok(max_generation, max_width)).then(|| Link { generation, width, max_generation, max_width, now: text(generation, width), max: text(max_generation, max_width) })
+    }
+
+    /// GB/s per direction the link carries now / the device could use
+    pub fn gbs(&self) -> f64 {
+        lane_gbs(self.generation) * self.width as f64
+    }
+
+    pub fn max_gbs(&self) -> f64 {
+        lane_gbs(self.max_generation) * self.max_width as f64
+    }
+
+    pub fn below_max(&self) -> bool {
+        self.generation < self.max_generation || self.width < self.max_width
+    }
+}
+
+fn node(instance: &str) -> Option<u32> {
+    let w: Vec<u16> = instance.encode_utf16().chain(Some(0)).collect();
+    let mut n = 0u32;
+    (unsafe { CM_Locate_DevNodeW(&mut n, PCWSTR(w.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) } == CR_SUCCESS).then_some(n)
+}
+
+fn prop_u32(n: u32, pid: u32) -> Option<u32> {
+    let key = DEVPROPKEY { fmtid: PCI_PROPS, pid };
+    let mut ty = DEVPROPTYPE(0);
+    let mut buf = [0u8; 4];
+    let mut size = buf.len() as u32;
+    let r = unsafe { CM_Get_DevNode_PropertyW(n, &key, &mut ty, Some(buf.as_mut_ptr()), &mut size, 0) };
+    (r == CR_SUCCESS && ty == DEVPROP_TYPE_UINT32 && size == 4).then(|| u32::from_le_bytes(buf))
+}
+
+fn link_of(n: u32) -> Option<Link> {
+    Link::new(prop_u32(n, CUR_SPEED)?, prop_u32(n, CUR_WIDTH)?, prop_u32(n, MAX_SPEED)?, prop_u32(n, MAX_WIDTH)?)
+}
+
+/// Link of a PCI device by its instance id ("PCI\VEN_10DE&DEV_2203…").
+pub fn of_device(instance: &str) -> Option<Link> {
+    if !instance.to_ascii_uppercase().starts_with("PCI\\") {
+        return None;
+    }
+    link_of(node(instance)?)
+}
+
+/// Link of the NVMe controller a disk sits on, from the disk's instance id ("SCSI\DISK&VEN_NVME…").
+/// Only when the disk's parent is itself an NVMe controller (class 01, subclass 08): behind Intel
+/// VMD / RST or AMD RAID the parent is the RAID controller, whose link says nothing about the SSD.
+pub fn of_nvme_disk(disk_instance: &str) -> Option<Link> {
+    let d = node(disk_instance)?;
+    let mut p = 0u32;
+    if unsafe { CM_Get_Parent(&mut p, d, 0) } != CR_SUCCESS {
+        return None;
+    }
+    if prop_u32(p, BASE_CLASS) != Some(1) || prop_u32(p, SUB_CLASS) != Some(8) {
+        return None;
+    }
+    link_of(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_text_and_bandwidth() {
+        let l = Link::new(3, 4, 4, 4).unwrap();
+        assert_eq!((l.now.as_str(), l.max.as_str()), ("PCIe 3.0 x4", "PCIe 4.0 x4"));
+        assert!(l.below_max());
+        assert!((l.gbs() - 3.94).abs() < 0.01 && (l.max_gbs() - 7.876).abs() < 0.01);
+        assert!(!Link::new(4, 16, 4, 16).unwrap().below_max());
+        assert!(Link::new(4, 8, 4, 16).unwrap().below_max());
+        // what a driver reports before the link is up, or garbage
+        assert_eq!(Link::new(0, 4, 4, 4), None);
+        assert_eq!(Link::new(4, 3, 4, 4), None);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_pcie() {
+        let w = crate::system::wmi().expect("wmi");
+        for g in crate::system::gpus(&w) {
+            println!("GPU {} {} → {:?}", g.name, g.pnp, of_device(&g.pnp));
+        }
+        let o = crate::util::powershell("Get-CimInstance Win32_DiskDrive | ForEach-Object { \"$($_.Index)|$($_.Model)|$($_.PNPDeviceID)\" }", &[], std::time::Duration::from_secs(60)).unwrap();
+        for l in o.stdout.lines().filter(|l| !l.trim().is_empty()) {
+            let p: Vec<&str> = l.trim().splitn(3, '|').collect();
+            println!("disk {} {} → {:?}", p[0], p[1], of_nvme_disk(p[2]));
+        }
+    }
+}

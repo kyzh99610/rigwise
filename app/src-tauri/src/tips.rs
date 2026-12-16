@@ -293,7 +293,8 @@ fn hw_error_tips(h: &HwInfo, t: &mut Vec<Tip>, crashes: u32) {
             &tr!("处理器最近 {days} 天报告了 {n} 次硬件错误", days, n),
             &sentences(&d),
             &[
-                &tr!("先排除超频：BIOS 里取消 CPU 的手动超频、降压，恢复默认设置"),
+                // AMD boards undervolt through Curve Optimizer, which people don't call "降压"
+                &if h.cpu.vendor.contains("AMD") { tr!("BIOS 里把降压、Curve Optimizer 或超频调回默认，或减小幅度") } else { tr!("先排除超频：BIOS 里取消 CPU 的手动超频、降压，恢复默认设置") },
                 &tr!("用本软件的 CPU 稳定性测试跑 30 分钟以上，看会不会出错"),
                 &tr!("恢复默认后仍然出现、而且总在同一个核心上：处理器可能已经损坏，可以联系保修"),
             ],
@@ -325,6 +326,33 @@ fn hw_error_tips(h: &HwInfo, t: &mut Vec<Tip>, crashes: u32) {
                 &tr!("PCIe 5.0 的显卡或固态硬盘：BIOS 里把这个插槽的速度从“自动”改成 Gen 4，信号要求低很多，性能几乎不变"),
                 &tr!("显卡的话，检查供电线有没有插紧"),
             ],
+        ));
+    }
+    // errors from a part Windows doesn't name (neither CPU, memory nor PCIe)
+    let other = |fatal| he.groups.iter().filter(|g| g.kind == "other" && g.fatal == fatal).map(|g| g.count).sum::<u32>();
+    let fatal = other(true);
+    if fatal > 0 {
+        let last = he.groups.iter().find(|g| g.kind == "other" && g.fatal).map(|g| g.last.clone()).unwrap_or_default();
+        t.push(tip(
+            "warn",
+            &tr!("稳定性"),
+            &tr!("最近 30 天出现 {n} 次致命硬件错误（WHEA）", n = fatal),
+            &tr!("处理器、内存或 PCIe 设备报告了无法纠正的错误，Windows 随即蓝屏（通常是 WHEA_UNCORRECTABLE_ERROR）。最近一次在 {last}。", last),
+            &[
+                &tr!("BIOS 里取消 CPU 和内存的手动超频、降压（含 PBO / Curve Optimizer），观察一两周"),
+                &tr!("用本软件的 CPU 稳定性测试和内存稳定性测试各跑 30 分钟以上"),
+                &tr!("更新主板 BIOS；还出现的话检查电源和散热"),
+            ],
+        ));
+    }
+    let corrected = other(false);
+    if corrected > 0 {
+        t.push(tip(
+            "info",
+            &tr!("稳定性"),
+            &tr!("最近 30 天有 {n} 次已纠正的硬件错误（WHEA）", n = corrected),
+            &tr!("硬件报告了错误并已自动纠正。在事件查看器的“Windows 日志 → 系统”里筛选来源 WHEA-Logger，能看到是哪个部件。"),
+            &[&tr!("更新主板 BIOS 和芯片组驱动"), &tr!("超频或降压过的话，先恢复默认再观察")],
         ));
     }
 }
@@ -607,6 +635,24 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
 
     // ---- graphics
     for g in &h.gpus {
+        // lanes: NVML's live link for NVIDIA, the link Windows recorded at start for other cards;
+        // a laptop GPU's lane count is fixed by its design
+        let width = |s: &str| s.rsplit('x').next().and_then(|w| w.trim().parse::<u32>().ok());
+        let lanes = match &g.nv {
+            Some(nv) => width(&nv.pcie_now).zip(width(&nv.pcie_max)),
+            None => g.link.as_ref().map(|l| (l.width, l.max_width)),
+        };
+        if let (Some((now, max)), false) = (lanes, h.board.laptop) {
+            if now < max {
+                t.push(tip(
+                    "warn",
+                    &tr!("显卡"),
+                    &tr!("显卡只跑在 PCIe x{now}，它支持 x{max}", now, max),
+                    &tr!("可能插在了次要的显卡插槽、插槽没插紧，或者 M.2 硬盘占用了通道。"),
+                    &[&tr!("把显卡插到离 CPU 最近的那条长插槽"), &tr!("看主板说明书，有的 M.2 插槽会和显卡插槽共享通道")],
+                ));
+            }
+        }
         let Some(nv) = &g.nv else { continue };
         if nv.bar1_total > 0 && nv.bar1_total <= 256 * 1048576 && nv.mem_total > 2 * 1073741824 {
             if h.board.laptop {
@@ -624,19 +670,6 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                     &tr!("可调整大小 BAR（Resizable BAR）没开"),
                     &tr!("开了以后 CPU 能一次访问全部显存，很多新游戏能多 3–10% 帧数。"),
                     &[&tr!("BIOS 里关闭 CSM（兼容模式），打开 Above 4G Decoding 和 Re-Size BAR Support"), &tr!("Windows 必须是 UEFI 方式安装的（硬件信息里“固件”显示 UEFI 即可）")],
-                ));
-            }
-        }
-        let width = |s: &str| s.rsplit('x').next().and_then(|w| w.trim().parse::<u32>().ok());
-        // a laptop GPU's lane count is fixed by its design
-        if let (Some(now), Some(max), false) = (width(&nv.pcie_now), width(&nv.pcie_max), h.board.laptop) {
-            if now < max {
-                t.push(tip(
-                    "warn",
-                    &tr!("显卡"),
-                    &tr!("显卡只跑在 PCIe x{now}，它支持 x{max}", now, max),
-                    &tr!("可能插在了次要的显卡插槽、插槽没插紧，或者 M.2 硬盘占用了通道。"),
-                    &[&tr!("把显卡插到离 CPU 最近的那条长插槽"), &tr!("看主板说明书，有的 M.2 插槽会和显卡插槽共享通道")],
                 ));
             }
         }
@@ -878,6 +911,49 @@ mod tests {
 
     fn titles(h: &crate::hw::HwInfo) -> Vec<(String, String)> {
         super::tips(h, false).into_iter().filter(|t| t.area == "CPU").map(|t| (t.level, t.title)).collect()
+    }
+
+    #[test]
+    fn hardware_error_tips() {
+        use crate::whea::{ErrGroup, HwErrors};
+        let g = |kind: &'static str, fatal: bool, count: u32, place: &str, what: &str| ErrGroup { kind, fatal, count, last: "2026-12-04 08:16".into(), place: place.into(), what: what.into() };
+        // the 13900KS test PC: boot records, one parity error on P-core 2, a flaky GPU slot, fixed microcode
+        let mut h = intel(0xB7, "13th Gen Intel(R) Core(TM) i9-13900KS", "0x12F");
+        h.os.hw_errors = HwErrors {
+            days: 30,
+            boot: 8,
+            boot_last: "2026-12-13 08:13".into(),
+            groups: vec![g("pcie", false, 3, "NVIDIA GeForce RTX 5070 所在的 PCIe 插槽", "接收错误、重传超时"), g("cpu", false, 1, "P 核 2", "内部奇偶校验错误")],
+        };
+        let t = super::tips(&h, true);
+        let find = |s: &str| t.iter().find(|x| x.title.contains(s)).unwrap_or_else(|| panic!("{s}: {t:?}"));
+        assert_eq!(find("BIOS 报告了 8 次").level, "warn");
+        let cpu = find("处理器最近 30 天报告了 1 次");
+        assert!(cpu.level == "warn" && cpu.detail.contains("P 核 2") && cpu.detail.contains("缩缸"), "{cpu:?}");
+        assert!(cpu.how[0].starts_with("先排除超频"), "{cpu:?}");
+        assert_eq!(find("RTX 5070 所在的 PCIe 插槽：最近 30 天 3 次").level, "info");
+        assert_eq!(find("处理器可能之前就已受损").level, "warn");
+        // processor errors make overclock tips premature: one "find the errors first" tip instead
+        let oc: Vec<_> = t.iter().filter(|x| x.level == "oc").map(|x| x.title.as_str()).collect();
+        assert_eq!(oc, ["先查清硬件错误，再考虑超频"]);
+
+        // a flaky PCIe link alone is no reason to hold back overclock tips; 10 or more is a warning
+        h.os.hw_errors.boot = 0;
+        h.os.hw_errors.groups = vec![g("pcie", false, 12, "", "重传超时")];
+        let t = super::tips(&h, false);
+        let p = t.iter().find(|x| x.title.starts_with("PCIe 设备：最近 30 天 12 次")).expect("pcie tip");
+        assert_eq!(p.level, "warn");
+        assert!(!t.iter().any(|x| x.title.contains("仍然死机")), "{t:?}");
+
+        // AMD: the undervolt is called Curve Optimizer; errors from a part Windows doesn't name
+        let mut h = crate::hw::HwInfo::default();
+        h.cpu.vendor = "AuthenticAMD".into();
+        h.os.hw_errors = HwErrors { days: 30, groups: vec![g("cpu", false, 2, "核心 5", "缓存错误"), g("other", true, 1, "", ""), g("other", false, 4, "", "")], ..Default::default() };
+        let t = super::tips(&h, false);
+        let cpu = t.iter().find(|x| x.title.contains("处理器最近 30 天报告了 2 次")).expect("cpu tip");
+        assert!(cpu.how[0].contains("Curve Optimizer") && cpu.detail.contains("都出在同一个核心：核心 5") && !cpu.detail.contains("缩缸"), "{cpu:?}");
+        assert!(t.iter().any(|x| x.level == "warn" && x.title.contains("1 次致命硬件错误")), "{t:?}");
+        assert!(t.iter().any(|x| x.level == "info" && x.title.contains("4 次已纠正的硬件错误")), "{t:?}");
     }
 
     #[test]

@@ -45,6 +45,7 @@ mod smu;
 mod guide;
 mod catdrv;
 mod whea;
+mod pcie;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
@@ -1527,6 +1528,7 @@ mod live {
             println!("  #{} {} | {} {} | {} | {:?} | {} {} | life={:?} temp={:?} hours={:?} written={:?} src={}", d.index, d.model, d.bus, d.media, d.size_text, d.letters, d.health, d.health_text, d.life_left, d.temp, d.power_on_hours, d.written, d.source);
             for p in &d.problems { println!("     ! {p}"); }
             for n in &d.notes { println!("     - {n}"); }
+            println!("     link={:?} {}", d.link.as_ref().map(|l| (&l.now, &l.max)), d.link_note);
         }
     }
 
