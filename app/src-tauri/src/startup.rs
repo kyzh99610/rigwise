@@ -447,8 +447,36 @@ fn indirect(s: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]))
 }
 
-/// CompanyName from the file's version information ("" when there is none).
+/// Who made a program: the CompanyName in its version information, or for a Microsoft Store
+/// (MSIX) app, whose files often carry none, the publisher its package manifest names.
 pub fn company(path: &str) -> String {
+    let c = version_company(path);
+    if c.is_empty() { package_publisher(&util::expand_env(path)) } else { c }
+}
+
+/// `PublisherDisplayName` from the AppxManifest.xml of the package folder under WindowsApps that
+/// holds this file ("" elsewhere, or when the name is a resource reference).
+fn package_publisher(path: &str) -> String {
+    const DIR: &str = "\\windowsapps\\";
+    let Some(i) = path.to_ascii_lowercase().find(DIR) else { return String::new() };
+    let root = i + DIR.len();
+    let Some(pkg) = path[root..].split('\\').next().filter(|p| !p.is_empty()) else { return String::new() };
+    let Ok(xml) = std::fs::read_to_string(format!("{}{pkg}\\AppxManifest.xml", &path[..root])) else { return String::new() };
+    manifest_publisher(&xml)
+}
+
+fn manifest_publisher(xml: &str) -> String {
+    let Some((_, rest)) = xml.split_once("<PublisherDisplayName>") else { return String::new() };
+    let Some((v, _)) = rest.split_once("</PublisherDisplayName>") else { return String::new() };
+    let v = v.trim();
+    if v.starts_with("ms-resource:") {
+        return String::new();
+    }
+    v.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+/// CompanyName from the file's version information ("" when there is none).
+fn version_company(path: &str) -> String {
     let p = HSTRING::from(util::expand_env(path));
     unsafe {
         let size = GetFileVersionInfoSizeW(&p, None);
@@ -659,6 +687,16 @@ const KEEP: &[(&[&str], &str)] = &[
     ),
     (&["rtkaudu", "nahimic", "\\realtek\\audio"], tk!("声卡驱动附带的程序：关掉后声卡设置、插孔检测或音效可能不工作。")),
     (&["syntp", "etdctrl", "\\synaptics\\", "\\elantech\\"], tk!("触控板驱动附带的程序：关掉后触控板手势和设置可能不工作。")),
+    // MediaTek, Realtek and Intel Bluetooth driver services
+    (&["mtkbtsvc", "rtkbtmanserv", "ibtsiva"], tk!("蓝牙驱动附带的服务：关掉后蓝牙耳机、手柄等可能连不上或断断续续。")),
+    // Google Updater (Chrome …), Mozilla Maintenance Service
+    (&["\\google\\googleupdater\\", "googleupdate.exe", "\\mozilla maintenance service\\"], tk!("浏览器（Chrome、Firefox 等）的自动更新服务：关掉后安全更新可能会晚到。")),
+];
+
+/// Safe to turn off: nothing the user works with depends on it.
+const OPTIONAL: &[(&[&str], &str)] = &[
+    // StartAUEP (AUEPMaster.exe) and the "AMD User Experience Program Data Uploader" service (AUEPDU.exe)
+    (&["auepmaster.exe", "auepdu.exe", "amd user experience program"], tk!("AMD 用户体验计划：把使用情况统计发给 AMD。关掉不影响显卡驱动和 AMD Software。")),
 ];
 
 fn hint_for(it: &Item, hw: &Hardware) -> Option<Hint> {
@@ -675,6 +713,9 @@ fn hint_for(it: &Item, hw: &Hardware) -> Option<Hint> {
                 return Some(Hint { level: "unused".into(), text: crate::i18n::t(r.text) });
             }
         }
+    }
+    if let Some((_, text)) = OPTIONAL.iter().find(|(any, _)| any.iter().any(|w| hay.contains(w))) {
+        return Some(Hint { level: "optional".into(), text: crate::i18n::t(text) });
     }
     None
 }
@@ -858,6 +899,34 @@ mod tests {
             known: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn store_app_publisher() {
+        let xml = "<?xml version=\"1.0\"?><Package><Properties><DisplayName>Claude</DisplayName><PublisherDisplayName>Anthropic, PBC</PublisherDisplayName></Properties></Package>";
+        assert_eq!(manifest_publisher(xml), "Anthropic, PBC");
+        assert_eq!(manifest_publisher("<PublisherDisplayName>A &amp; B</PublisherDisplayName>"), "A & B");
+        assert_eq!(manifest_publisher("<PublisherDisplayName>ms-resource:Publisher</PublisherDisplayName>"), "");
+        assert_eq!(package_publisher(r"C:\Program Files\Foo\foo.exe"), "");
+    }
+
+    #[test]
+    fn amd_usage_data_and_browser_updaters() {
+        // as listed on the 8700G test PC
+        let h = hw(&["x"], &["amd"], &[]);
+        let level = |cmd: &str| hint_for(&item(cmd, "x"), &h).map(|h| h.level);
+        assert_eq!(level(r#""C:\Program Files\AMD\Performance Profile Client\AUEPMaster.exe""#).as_deref(), Some("optional"));
+        assert_eq!(level(r#""C:\Program Files\AMD\CIM\..\Performance Profile Client\AUEPDU.exe""#).as_deref(), Some("optional"));
+        assert_eq!(level(r#""C:\Program Files (x86)\Google\GoogleUpdater\160.0.8193.0\updater.exe" --system --windows-service --service=update"#).as_deref(), Some("keep"));
+        assert_eq!(level(r"C:\Program Files\AMD\CNext\CNext\\cncmd.exe startwithdelay"), None);
+    }
+
+    #[test]
+    fn bluetooth_driver_services_stay() {
+        // the MediaTek Bluetooth service on the 8700G test PC
+        let it = item(r"%SystemRoot%\System32\mtkbtsvc.exe", "MTKBTSVC");
+        let h = hint_for(&it, &hw(&["x"], &["amd"], &["0489"])).unwrap();
+        assert_eq!(h.level, "keep");
     }
 
     #[test]

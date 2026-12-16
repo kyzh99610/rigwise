@@ -864,12 +864,27 @@ fn gpus() -> Vec<GpuInfo> {
             shared: d.SharedSystemMemory as u64,
             driver: w.map(|g| if g.friendly_version.is_empty() { g.driver_version.clone() } else { tr!("{version}（{raw}）", version = g.friendly_version, raw = g.driver_version) }).unwrap_or_default(),
             driver_date: w.map(|g| g.driver_date.clone()).unwrap_or_default(),
-            link: w.and_then(|g| crate::pcie::of_device(&g.pnp)),
+            link: w.and_then(|g| gpu_link(&g.pnp, &name, vendor)),
             name,
             nv: nvm,
         });
     }
     out
+}
+
+/// PCIe link of a graphics adapter. None for integrated graphics (an internal connection, not a
+/// slot). Behind a switch on the card Windows knows only the GPU-to-switch link (always full speed):
+/// AMD's driver gives the slot link, the card's capability stays Windows'; other makers' cards get none.
+fn gpu_link(pnp: &str, name: &str, vendor: &str) -> Option<crate::pcie::Link> {
+    if crate::display::integrated(name, vendor) == Some(true) {
+        return None;
+    }
+    let l = crate::pcie::of_device(pnp)?;
+    if !crate::pcie::behind_own_switch(pnp) {
+        return Some(l);
+    }
+    let (generation, width) = if vendor == "AMD" { crate::adlx::bus_link(pnp)? } else { return None };
+    crate::pcie::Link::new(generation, width, l.max_generation, l.max_width)
 }
 
 // ------------------------------------------------------------------ OS
@@ -989,6 +1004,10 @@ pub struct HwInfo {
     pub board: Board,
     pub memory: Memory,
     pub gpus: Vec<GpuInfo>,
+    /// NPUs (AI accelerators: AMD Ryzen AI, Intel AI Boost …)
+    pub npus: Vec<system::Npu>,
+    /// connected displays: connector, resolution, refresh rate and the adapter driving each
+    pub displays: Vec<crate::display::Display>,
     pub os: Os,
     /// what only the PawnIO driver can read (empty parts carry the reason)
     pub ring0: Ring0Hw,
@@ -1063,6 +1082,8 @@ pub fn ring0_info() -> Ring0Hw {
 }
 
 pub fn info() -> HwInfo {
+    // Win32_PnPSignedDriver takes about a second: let it run while the rest is read
+    let npu_job = std::thread::spawn(|| system::wmi().map(|w| system::npus(&w)).unwrap_or_default());
     let sm = smbios();
     let ver = {
         use windows::Win32::System::SystemInformation::{GetSystemFirmwareTable, RSMB};
@@ -1085,7 +1106,8 @@ pub fn info() -> HwInfo {
     let (battery, lid, pm_mobile) = power_hints();
     let hints = FormHints { chassis: chassis_type(&sm), battery, lid, pm_mobile, mobile_cpu: cpu.mobile, mobile_memory: mobile_memory(&memory.modules) };
     (board.laptop, board.laptop_why) = laptop_verdict(&hints);
-    HwInfo { cpu, board, memory, gpus: gpus(), os: os(), ring0 }
+    let npus = npu_job.join().unwrap_or_default();
+    HwInfo { cpu, board, memory, gpus: gpus(), npus, displays: crate::display::displays(), os: os(), ring0 }
 }
 
 impl Module {
@@ -1271,6 +1293,18 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         } else if let Some(l) = &g.link {
             line(&tr!("总线"), &tr!("{now}（最高 {max}）", now = l.now, max = l.max));
         }
+    }
+    for n in &h.npus {
+        line("", "");
+        line("NPU", &n.name);
+        line(&tr!("驱动"), &format!("{} {} {}", n.provider, n.driver_version, n.driver_date));
+        line(&tr!("硬件 ID"), &n.device_id);
+    }
+    for d in &h.displays {
+        line("", "");
+        line(&tr!("显示器"), if d.name.is_empty() { &d.connection } else { &d.name });
+        line(&tr!("分辨率"), &tr!("{w} × {h}，{hz} Hz（这个分辨率最高 {max} Hz）", w = d.width, h = d.height, hz = d.refresh, max = d.max_refresh));
+        line(&tr!("连接"), &tr!("{conn}，由 {gpu} 输出", conn = d.connection, gpu = d.gpu));
     }
     for d in disks {
         line("", "");

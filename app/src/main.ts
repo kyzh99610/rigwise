@@ -1190,11 +1190,25 @@ const appCount = () => S.apps?.updates.filter((u) => !u.ignored).length ?? 0;
 const nvUpdate = () => S.drv?.gpus.find((g) => g.vendor === "nvidia" && g.update_available);
 const drvCount = () => (S.drv ? S.drv.wu_drivers.length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.length ?? 0) : 0);
 const wuCount = () => S.drv?.system_updates.length ?? 0;
-const failCount = () => S.wuHist?.failing.filter((f) => !f.store_app).length ?? 0;
+/** A driver that failed to install and that Windows Update no longer offers (the device got a newer
+ *  driver, or Windows picked a better match): nothing is left to fix. Known once the driver scan is in. */
+const staleDriverFail = (f: Failing) =>
+  !f.kb && !f.store_app && !!S.drv && !S.drv.wu_error && !S.drv.wu_drivers.some((u) => u.title.trim().toLowerCase() === f.title.trim().toLowerCase());
+const failCount = () => S.wuHist?.failing.filter((f) => !f.store_app && !staleDriverFail(f)).length ?? 0;
 const diskBad = () => S.disks?.disks.filter((d) => d.health === "bad").length ?? 0;
 const diskWarn = () => S.disks?.disks.filter((d) => d.health === "warn").length ?? 0;
 const junkTotal = () => (S.junk ? S.junk.filter((j) => j.default_on && j.available).reduce((a, b) => a + b.size, 0) : 0);
-const regCount = () => S.reg?.length ?? 0;
+/** Issues that share a key and a missing file are one row, selected and fixed together: MuiCache
+ *  keeps two values (.FriendlyAppName, .ApplicationCompany) for every program that ever ran. */
+const regGroups = (items: RegIssue[]) => {
+  const m = new Map<string, RegIssue[]>();
+  for (const i of items) {
+    const k = `${i.category}\n${i.key.toLowerCase()}\n${i.missing.toLowerCase()}`;
+    m.set(k, [...(m.get(k) ?? []), i]);
+  }
+  return [...m.values()];
+};
+const regCount = () => (S.reg ? regGroups(S.reg).length : 0);
 
 // ------------------------------------------------------------------ rendering
 function renderNav() {
@@ -1547,6 +1561,12 @@ function pageWinUpdate() {
   if (fails.length) {
     h += `<h2>${esc(t("最近装失败的更新"))}</h2>`;
     for (const f of fails) {
+      if (staleDriverFail(f)) {
+        h += `<div class="panel"><div class="name">${esc(f.title)}</div>
+          <div class="meta">${esc(f.date)} · ${esc(t("失败 {n} 次", { n: f.attempts }))} · ${esc(f.explain.code)}</div>
+          <div class="meta">${esc(t("✔ 不用处理：Windows 更新现在已经不再提供这个驱动，说明这台电脑已经有更新或更合适的驱动了。"))}</div></div>`;
+        continue;
+      }
       const canFix = !!f.kb && !f.store_app && !["na", "space", "policy", "upgrade"].includes(f.explain.family);
       const isDriver = !f.kb && !f.store_app;
       h += `<div class="panel fail"><div class="toolbar" style="margin:0 0 6px"><div class="grow"><div class="name">${esc(f.title)}</div>
@@ -1732,22 +1752,27 @@ function pageRegistry() {
     h += `<div class="note ${failed ? "warn" : "ok"}">${esc(msg)}${backup ? esc(t("。备份已保存，可以在下面还原。")) : ""}</div>`;
   }
   if (!S.reg) return h + (S.regLoading ? loadingBlock(t("正在检查注册表…")) : "");
-  const sel = S.reg.filter((i) => S.regSel.has(i.id)).length;
-  h += `<div class="toolbar"><label><input type="checkbox" data-selall="registry" ${sel === S.reg.length && sel ? "checked" : ""}> ${esc(t("全选"))}</label>
-    <span class="muted">${esc(t("已选 {n} / {total}", { n: sel, total: S.reg.length }))}</span><span class="grow"></span>
+  const groups = regGroups(S.reg);
+  const sel = groups.filter((g) => g.every((i) => S.regSel.has(i.id))).length;
+  h += `<div class="toolbar"><label><input type="checkbox" data-selall="registry" ${sel === groups.length && sel ? "checked" : ""}> ${esc(t("全选"))}</label>
+    <span class="muted">${esc(t("已选 {n} / {total}", { n: sel, total: groups.length }))}</span><span class="grow"></span>
     <button class="btn" data-act="scan-registry" ${S.regLoading || busy ? "disabled" : ""}>${S.regLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button>
     <button class="btn" data-act="ignore-registry" ${!sel || busy ? "disabled" : ""} title="${esc(t("以后扫描不再显示这些项目"))}">${esc(t("忽略选中的"))}</button>
     <button class="btn primary" data-act="fix-registry" ${!sel || busy ? "disabled" : ""}>${esc(t("备份并修复选中的 ({n})", { n: sel }))}</button></div>`;
   if (!S.reg.length) h += `<div class="panel empty">${esc(t("✔ 没有发现失效的注册表条目"))}</div>`;
   const cats = [...new Set(S.reg.map((i) => i.category))];
   for (const c of cats) {
-    const items = S.reg.filter((i) => i.category === c);
-    h += `<div class="group-title">${esc(items[0].category_name)} <span class="count">${esc(t("{n} 项", { n: items.length }))}</span></div>
+    const rows = groups.filter((g) => g[0].category === c);
+    h += `<div class="group-title">${esc(rows[0][0].category_name)} <span class="count">${esc(t("{n} 项", { n: rows.length }))}</span></div>
       <div class="tbl"><table class="fixed"><tr><th class="chk"></th><th>${esc(t("项目"))}</th><th style="width:34%">${esc(t("已不存在的路径"))}</th><th style="width:130px">${esc(t("状态"))}</th></tr>
-      ${items
-        .map((i) => `<tr><td class="chk"><input type="checkbox" data-sel="registry" data-id="${esc(i.id)}" ${S.regSel.has(i.id) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
-        <td><div class="name">${esc(i.detail)}</div><div class="meta mono">${esc(i.key)}${i.value !== null ? ` → ${esc(i.value || t("(默认)"))}` : ""}</div></td>
-        <td class="mono" style="word-break:break-all">${esc(i.missing)}</td><td>${statusHtml(S.regStatus[i.id])}</td></tr>`)
+      ${rows
+        .map((g) => {
+          const i = g[0];
+          const where = g.length > 1 ? ` → ${esc(t("{n} 个值", { n: g.length }))}` : i.value !== null ? ` → ${esc(i.value || t("(默认)"))}` : "";
+          return `<tr><td class="chk"><input type="checkbox" data-sel="registry" data-id="${esc(g.map((x) => x.id).join(","))}" ${g.every((x) => S.regSel.has(x.id)) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
+        <td><div class="name">${esc(i.detail)}</div><div class="meta mono">${esc(i.key)}${where}</div></td>
+        <td class="mono" style="word-break:break-all">${esc(i.missing)}</td><td>${statusHtml(S.regStatus[i.id])}</td></tr>`;
+        })
         .join("")}</table></div>`;
   }
   h += `<h2>${esc(t("备份与还原"))}</h2>`;
@@ -1863,7 +1888,7 @@ function pageStartup() {
       <div class="meta">${esc(t("“用不上”是按现在连着的硬件判断的；外接设备只是暂时没插的话，先别关。"))}</div></div>`;
   const KIND: Record<string, string> = { run: t("登录时运行"), folder: t("启动文件夹"), task: t("计划任务") };
   const START: Record<string, string> = { auto: t("自动"), delayed: t("自动（延迟）"), manual: t("手动"), disabled: t("已禁用") };
-  const HINT: Record<string, [string, string]> = { unused: ["info", t("用不上")], keep: ["warn", t("建议保留")], gone: ["bad", t("文件已不在")] };
+  const HINT: Record<string, [string, string]> = { unused: ["info", t("用不上")], keep: ["warn", t("建议保留")], gone: ["bad", t("文件已不在")], optional: ["", t("可以关")] };
   const row = (i: StartupItem) => {
     const want = stWant(i);
     const changed = want !== i.enabled;
@@ -2319,7 +2344,10 @@ document.addEventListener("change", (ev) => {
     if (el.dataset.sel === "nvidia") S.nvidiaSel = el.checked;
     else {
       const set = SETS[el.dataset.sel]();
-      if (el.checked) set.add(el.dataset.id!); else set.delete(el.dataset.id!);
+      // a registry row stands for all the values it groups
+      for (const id of el.dataset.sel === "registry" ? el.dataset.id!.split(",") : [el.dataset.id!]) {
+        if (el.checked) set.add(id); else set.delete(id);
+      }
     }
     render();
   } else if (el.dataset.selall) {
@@ -2424,7 +2452,9 @@ type Ring0Hw = {
   state: string; message: string; spd: Spd[]; spd_err: string; timings: LiveTimings | null; timings_err: string; power: PowerInfo | null; power_err: string;
   smu: PmInfo | null; smu_err: string;
 };
-type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; os: Os; ring0: Ring0Hw };
+type NpuInfo = { name: string; provider: string; driver_version: string; driver_date: string; device_id: string };
+type DisplayInfo = { name: string; connection: string; internal: boolean; indirect: boolean; primary: boolean; width: number; height: number; refresh: number; max_refresh: number; gpu: string; gpu_vendor: string };
+type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; ring0: Ring0Hw };
 type Tip = { level: string; area: string; title: string; detail: string; how: string[] };
 
 type Reading = { key: string; group: string; label: string; unit: string; value: number; min: number; max: number; avg: number; note: string; throttle?: number | null };
@@ -2440,7 +2470,7 @@ type AmdLive = {
   index: number; name: string; integrated: boolean; util: number | null; temp: number | null; hotspot: number | null; clock_gpu: number | null;
   clock_mem: number | null; power: number | null; board_power: number | null; fan_rpm: number | null; voltage: number | null; mem_used: number | null; mem_total: number | null;
 };
-type GpuEngines = { name: string; usage: number; engines: [string, number][]; dedicated_used: number };
+type GpuEngines = { name: string; usage: number; engines: [string, number][]; dedicated_used: number; npu: boolean };
 type SysCounts = { processes: number; threads: number; handles: number; context_switches: number; system_calls: number; queue: number; uptime: string };
 type Proc = {
   pid: number; parent: number; name: string; path: string; cpu: number; kernel: number; memory: number; commit: number; working_set: number;
@@ -2641,6 +2671,25 @@ function pageHardware() {
         ${nv?.power_limit ? kv(t("功耗墙"), `${fx(nv.power_limit)} W<span class="muted small">${esc(t("（默认 {def} W，可调 {min}–{max} W）", { def: fx(nv.power_default), min: fx(nv.power_min), max: fx(nv.power_max) }))}</span>`) : ""}
         ${nv?.clock_gpu_max ? kv(t("默认最高频率"), esc(t("核心 {gpu} MHz · 显存 {mem} MHz", { gpu: fx(nv.clock_gpu_max), mem: fx(nv.clock_mem_max) }))) : ""}
       </div>${nv?.vbios ? `<div class="meta muted">VBIOS ${esc(nv.vbios)}</div>` : ""}</div>`;
+  }
+  if (hw.npus?.length) {
+    h += `<h2>${esc(t("NPU（AI 处理器）"))}</h2>`;
+    for (const n of hw.npus)
+      h += `<div class="panel" style="margin-bottom:10px"><div class="big">${esc(n.name)}</div><div class="kv-grid">
+        ${kv(t("驱动版本"), esc(n.driver_version))}${kv(t("驱动日期"), esc(n.driver_date))}${kv(t("驱动提供者"), esc(n.provider))}</div>
+        <p class="muted small" style="margin:8px 0 0">${esc(t("专门跑 AI 的处理器，Windows 工作室效果、本地 AI 模型等会用到它。实时监控的“显卡和 NPU”里能看到它此刻的占用。"))}</p></div>`;
+  }
+  if (hw.displays?.length) {
+    h += `<h2>${esc(t("显示器"))}</h2>`;
+    for (const d of hw.displays) {
+      const low = !d.indirect && d.max_refresh >= Math.round(d.refresh) + 10;
+      h += `<div class="panel" style="margin-bottom:10px"><div class="big">${esc(d.name || t("显示器（{conn}）", { conn: d.connection }))}${d.primary && hw.displays.length > 1 ? ` <span class="chip">${esc(t("主显示器"))}</span>` : ""}</div><div class="kv-grid">
+        ${kv(t("分辨率"), d.width ? esc(`${d.width} × ${d.height}`) : "")}
+        ${kv(t("刷新率"), d.refresh ? `<span class="${low ? "warn-text" : ""}">${fx(d.refresh, d.refresh % 1 ? 2 : 0)} Hz</span>${d.max_refresh > Math.round(d.refresh) ? `<span class="muted small">${esc(t("（这个分辨率最高 {max} Hz）", { max: d.max_refresh }))}</span>` : ""}` : "")}
+        ${kv(t("接口"), esc(d.connection))}
+        ${kv(t("输出显卡"), esc(d.gpu))}</div></div>`;
+    }
+    h += `<div class="toolbar"><span class="muted small grow">${esc(t("刷新率和分辨率在 Windows 的显示设置里改。"))}</span><button class="btn sm" data-act="settings-page" data-id="display">${esc(t("打开显示设置"))}</button></div>`;
   }
 
   // board / system
@@ -2885,8 +2934,11 @@ function monOverview(s: Snapshot) {
   // Super I/O channel names and per-core DTS doesn't apply there
   const fanKeys = s.readings.filter((r) => r.key.startsWith("fan_")).map((r) => r.key);
   const ecFansOnly = fanKeys.length > 0 && fanKeys.every((k) => k.startsWith("fan_ASUS_"));
+  const foot =
+    (s.readings.some((r) => r.key.startsWith("tz_")) ? esc(t("“ACPI 温度区”是主板固件报告的温度，通常不是 CPU 核心温度。")) : "") +
+    (s.ring0 || ecFansOnly ? "" : esc(t("CPU 温度是每个核心内置的数字温度传感器（DTS）读数；风扇名称是主板芯片上的通道名，具体接在哪个插针上以主板说明书为准。")));
   h += `</table></div>${ring0Hint(s)}${s.fans_note && !s.ring0 ? `<p class="muted small">${esc(t("主板风扇转速：{note}", { note: s.fans_note }))}</p>` : ""}${s.smu_note && !s.ring0 ? `<p class="muted small">${esc(t("SMU 传感器表：{note}", { note: s.smu_note }))}</p>` : ""}
-    <p class="muted small">${esc(t("“ACPI 温度区”是主板固件报告的温度，通常不是 CPU 核心温度。"))}${s.ring0 || ecFansOnly ? "" : esc(t("CPU 温度是每个核心内置的数字温度传感器（DTS）读数；风扇名称是主板芯片上的通道名，具体接在哪个插针上以主板说明书为准。"))}</p>`;
+    ${foot ? `<p class="muted small">${foot}</p>` : ""}`;
   return h;
 }
 
@@ -3034,6 +3086,12 @@ function monGpu(s: Snapshot) {
     </div></div>`;
   }
   for (const e of s.engines) {
+    if (e.npu) {
+      h += `<div class="panel" style="margin-bottom:12px"><div class="big">${esc(e.name)} <span class="chip">NPU</span></div><div class="metrics">
+        ${metric(t("占用"), `${fx(e.usage, 0)}%`, pctBar(e.usage))}</div>
+        <p class="muted small" style="margin:8px 0 0">${esc(t("NPU 是专门跑 AI 的处理器（比如 Windows 工作室效果、本地 AI 模型）。平时 0% 是正常的，只有用到它的程序运行时才会动。"))}</p></div>`;
+      continue;
+    }
     if (s.gpus.some((g) => g.name === e.name) || s.amd.some((a) => sameGpu(a.name, e.name))) {
       h += `<div class="panel" style="margin-bottom:12px"><b>${esc(e.name)}</b> · ${esc(t("各部分占用"))}<div class="engines">${e.engines.map(([n, v]) => `<div><span>${esc(n)}</span>${pctBar(v)}<b>${fx(v, 0)}%</b></div>`).join("")}</div></div>`;
     } else {
@@ -3046,7 +3104,7 @@ function monGpu(s: Snapshot) {
   if (s.amd.length)
     h += `<p class="muted small">${esc(t("AMD 显卡的数据来自显卡驱动。热点温度是芯片上最热的一点，比核心温度高 10–20 °C 属于正常；核心频率显示 0 是没负载时自动关闭，一有负载就会起来。"))}</p>`;
   if (s.gpus.length) h += `<p class="muted small">${esc(t("“频率受限原因”告诉你显卡此刻为什么没跑到最高频率：空闲 = 没负载；功耗墙 = 达到功耗上限；温度墙 = 太热。打游戏时经常是功耗墙属于正常。"))}</p>`;
-  if (s.engines.some((e) => !s.gpus.some((g) => g.name === e.name) && !s.amd.some((a) => sameGpu(a.name, e.name))))
+  if (s.engines.some((e) => !e.npu && !s.gpus.some((g) => g.name === e.name) && !s.amd.some((a) => sameGpu(a.name, e.name))))
     h += `<p class="muted small">${esc(t("AMD / Intel 显卡这里只能显示 Windows 提供的占用和显存；温度、频率和功耗要用显卡厂商自己的软件（AMD Software、Intel 显卡控制中心）查看。"))}</p>`;
   return h || `<div class="panel empty">${esc(t("没有读到显卡数据"))}</div>`;
 }
@@ -3082,7 +3140,7 @@ function monToolbar() {
 }
 
 function pageMonitor() {
-  const tabs: [MonTab, string][] = [["overview", t("全部传感器")], ["cpu", t("处理器")], ["procs", t("进程")], ["mem", t("内存")], ["gpu", t("显卡")], ["io", t("硬盘和网络")]];
+  const tabs: [MonTab, string][] = [["overview", t("全部传感器")], ["cpu", t("处理器")], ["procs", t("进程")], ["mem", t("内存")], ["gpu", H.snap?.engines.some((e) => e.npu) ? t("显卡和 NPU") : t("显卡")], ["io", t("硬盘和网络")]];
   const logging = !!H.snap?.logging;
   return `<h1>${esc(t("实时监控"))}</h1><p class="sub">${esc(t("任务管理器 + 资源监视器 + 传感器监控：每秒刷新，记录最高、最低和平均值；可以一直记录到 CSV 文件，时间不限。"))}</p>
   <div class="toolbar"><div class="tabs">${tabs.map(([k, l]) => `<button class="${H.monTab === k ? "on" : ""}" data-act="mon-tab" data-id="${k}">${esc(l)}</button>`).join("")}</div><span class="grow"></span>

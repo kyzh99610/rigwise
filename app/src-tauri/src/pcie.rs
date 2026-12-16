@@ -8,9 +8,17 @@
 //! shared slot, or a link that trained low (card not seated, riser). The values are taken when the
 //! device starts, so a GPU that slows its link at idle still shows the link it came up with (NVML
 //! reports the live one).
+//!
+//! Some graphics cards carry a PCIe switch of their own maker between the slot and the GPU: AMD
+//! Radeon cards show up as GPU → "AMD PCI Express Downstream Switch Port" → "… Upstream Switch
+//! Port" → the CPU's root port (checked on an RX 9070 XT, 2026-12-16; reportedly the same on Navi
+//! cards since the RX 5000 series), Intel Arc cards likewise. The GPU's link is then the one to that
+//! switch, at full speed whatever the slot runs at (the RX 9070 XT showed PCIe 5.0 x16 in an 8700G
+//! that gives the slot PCIe 4.0 x8), so `behind_own_switch` tells `hw.rs` to get the slot link
+//! elsewhere (AMD: ADLX) or show none.
 use serde::Serialize;
 use windows::core::{GUID, PCWSTR};
-use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_DevNode_PropertyW, CM_Get_Parent, CM_Locate_DevNodeW, CM_LOCATE_DEVNODE_NORMAL, CR_SUCCESS};
+use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_DevNode_PropertyW, CM_Get_Device_IDW, CM_Get_Parent, CM_Locate_DevNodeW, CM_LOCATE_DEVNODE_NORMAL, CR_SUCCESS};
 use windows::Win32::Devices::Properties::{DEVPROPTYPE, DEVPROP_TYPE_UINT32};
 use windows::Win32::Foundation::DEVPROPKEY;
 
@@ -100,6 +108,43 @@ pub fn of_device(instance: &str) -> Option<Link> {
     link_of(node(instance)?)
 }
 
+fn parent(n: u32) -> Option<u32> {
+    let mut p = 0u32;
+    (unsafe { CM_Get_Parent(&mut p, n, 0) } == CR_SUCCESS).then_some(p)
+}
+
+/// "1002" from a PCI instance id "PCI\VEN_1002&DEV_…"
+fn vendor_of(n: u32) -> Option<String> {
+    let mut buf = [0u16; 512];
+    if unsafe { CM_Get_Device_IDW(n, &mut buf, 0) } != CR_SUCCESS {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let id = String::from_utf16_lossy(&buf[..len]).to_ascii_uppercase();
+    let v: String = id.strip_prefix("PCI\\VEN_")?.chars().take(4).collect();
+    (v.len() == 4).then_some(v)
+}
+
+/// PCI-to-PCI bridge (class 06, subclass 04): root, switch and chipset ports
+fn is_bridge(n: u32) -> bool {
+    prop_u32(n, BASE_CLASS) == Some(6) && prop_u32(n, SUB_CLASS) == Some(4)
+}
+
+/// The device's parent and grandparent are bridges of the device's own maker: the downstream and
+/// upstream port of a switch on the card (see the top of this file). Ports of the CPU or chipset
+/// have a different vendor ID than a graphics card (AMD's are 1022, Radeon is 1002); only used for
+/// graphics, since an Intel CPU's ports share Intel's vendor ID with Intel devices.
+pub fn behind_own_switch(instance: &str) -> bool {
+    (|| {
+        let n = node(instance)?;
+        let v = vendor_of(n)?;
+        let down = parent(n)?;
+        let up = parent(down)?;
+        Some(is_bridge(down) && is_bridge(up) && vendor_of(down)? == v && vendor_of(up)? == v)
+    })()
+    .unwrap_or(false)
+}
+
 /// Link of the NVMe controller a disk sits on, from the disk's instance id ("SCSI\DISK&VEN_NVME…").
 /// Only when the disk's parent is itself an NVMe controller (class 01, subclass 08): behind Intel
 /// VMD / RST or AMD RAID the parent is the RAID controller, whose link says nothing about the SSD.
@@ -137,7 +182,7 @@ mod tests {
     fn live_pcie() {
         let w = crate::system::wmi().expect("wmi");
         for g in crate::system::gpus(&w) {
-            println!("GPU {} {} → {:?}", g.name, g.pnp, of_device(&g.pnp));
+            println!("GPU {} {} → {:?} behind its own switch: {}", g.name, g.pnp, of_device(&g.pnp), behind_own_switch(&g.pnp));
         }
         let o = crate::util::powershell("Get-CimInstance Win32_DiskDrive | ForEach-Object { \"$($_.Index)|$($_.Model)|$($_.PNPDeviceID)\" }", &[], std::time::Duration::from_secs(60)).unwrap();
         for l in o.stdout.lines().filter(|l| !l.trim().is_empty()) {

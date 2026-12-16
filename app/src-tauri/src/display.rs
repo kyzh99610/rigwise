@@ -1,0 +1,235 @@
+//! Connected displays: which graphics adapter drives each one, the connector, the resolution and
+//! the refresh rate it runs at against the highest one its driver offers at that resolution.
+//! Read-only (QueryDisplayConfig, DisplayConfigGetDeviceInfo, EnumDisplaySettings), no admin needed.
+
+use serde::Serialize;
+use windows::core::PCWSTR;
+use windows::Win32::Devices::Display::{
+    DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS,
+};
+use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
+use windows::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE};
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Display {
+    /// the monitor's own name from its EDID ("DELL U2723QE"), empty when it gives none
+    pub name: String,
+    /// "HDMI", "DisplayPort", "内置屏幕" …
+    pub connection: String,
+    pub internal: bool,
+    /// virtual, wireless or USB display adapters: no refresh / graphics-card advice for these
+    pub indirect: bool,
+    pub primary: bool,
+    pub width: u32,
+    pub height: u32,
+    /// what it runs at now (59.94 stays 59.94)
+    pub refresh: f64,
+    /// the highest progressive refresh rate the driver offers at the current resolution
+    pub max_refresh: u32,
+    /// the graphics adapter the display is connected to
+    pub gpu: String,
+    pub gpu_vendor: String,
+}
+
+/// Whether a graphics adapter is the processor's integrated graphics. None when it can't be told
+/// from the name (virtual adapters, unknown makers).
+pub fn integrated(name: &str, vendor: &str) -> Option<bool> {
+    let n = name.to_lowercase().replace("(tm)", "").replace("(r)", "");
+    match vendor {
+        "NVIDIA" => Some(false),
+        // APUs: "AMD Radeon(TM) Graphics", "AMD Radeon 780M Graphics", "AMD Radeon(TM) RX Vega 11 Graphics";
+        // cards: "AMD Radeon RX 9070 XT", "AMD Radeon PRO W7900"
+        "AMD" => Some(n.trim_end().ends_with("graphics")),
+        // cards: "Intel(R) Arc(TM) A770 Graphics", "Intel(R) Arc(TM) B580 Graphics", "Intel(R) Arc(TM) Pro A60";
+        // integrated: "Intel(R) UHD Graphics 770", "Intel(R) Arc(TM) Graphics", "Intel(R) Arc(TM) 140V GPU (16GB)"
+        "Intel" => {
+            let after = n.split_once("arc").map(|(_, r)| r.trim_start().trim_start_matches("pro").trim_start()).unwrap_or("");
+            let mut c = after.chars();
+            let card = matches!(c.next(), Some('a' | 'b')) && c.next().is_some_and(|d| d.is_ascii_digit());
+            Some(!card && !n.contains("iris xe max"))
+        }
+        _ => None,
+    }
+}
+
+fn wide(s: &[u16]) -> String {
+    String::from_utf16_lossy(s).trim_matches(char::from(0)).trim().to_string()
+}
+
+/// LUID key -> (name, vendor) of every DXGI adapter
+fn adapters() -> Vec<((i32, u32), String, String)> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    let mut out = vec![];
+    let Ok(f) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else { return out };
+    let mut i = 0;
+    while let Ok(a) = unsafe { f.EnumAdapters1(i) } {
+        i += 1;
+        let Ok(d) = (unsafe { a.GetDesc1() }) else { continue };
+        let vendor = match d.VendorId {
+            0x10DE => "NVIDIA",
+            0x1002 | 0x1022 => "AMD",
+            0x8086 => "Intel",
+            0x5143 => "Qualcomm",
+            _ => "",
+        };
+        out.push(((d.AdapterLuid.HighPart, d.AdapterLuid.LowPart), wide(&d.Description), vendor.to_string()));
+    }
+    out
+}
+
+fn connection(tech: i32) -> (String, bool, bool) {
+    // DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY
+    match tech {
+        0 => ("VGA".into(), false, false),
+        4 => ("DVI".into(), false, false),
+        5 => ("HDMI".into(), false, false),
+        10 => ("DisplayPort".into(), false, false),
+        18 => (tr!("USB-C（DisplayPort）"), false, false),
+        6 | 11 | 13 | i32::MIN => (tr!("内置屏幕"), true, false),
+        15 => (tr!("无线投屏"), false, true),
+        16 => (tr!("USB 显示适配器"), false, true),
+        17 => (tr!("虚拟显示器"), false, true),
+        _ => (tr!("其他接口"), false, false),
+    }
+}
+
+fn devmode() -> DEVMODEW {
+    DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() }
+}
+
+/// Highest progressive refresh rate the driver lists for this width × height (only modes the
+/// monitor accepts: EnumDisplaySettings leaves the others out unless asked for raw modes).
+fn max_refresh(gdi: &[u16], width: u32, height: u32) -> u32 {
+    let mut best = 0;
+    for i in 0..2000u32 {
+        let mut m = devmode();
+        if !unsafe { EnumDisplaySettingsW(PCWSTR(gdi.as_ptr()), ENUM_DISPLAY_SETTINGS_MODE(i), &mut m) }.as_bool() {
+            break;
+        }
+        let interlaced = unsafe { m.Anonymous2.dmDisplayFlags } & 2 != 0;
+        if m.dmPelsWidth == width && m.dmPelsHeight == height && !interlaced && m.dmDisplayFrequency > 1 {
+            best = best.max(m.dmDisplayFrequency);
+        }
+    }
+    best
+}
+
+pub fn displays() -> Vec<Display> {
+    let (mut np, mut nm) = (0u32, 0u32);
+    let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = vec![];
+    let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = vec![];
+    // the configuration can change between the two calls: retry a few times
+    for _ in 0..3 {
+        if unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm) } != ERROR_SUCCESS {
+            return vec![];
+        }
+        paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+        modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+        let r = unsafe { QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None) };
+        if r == ERROR_SUCCESS {
+            break;
+        }
+        if r != ERROR_INSUFFICIENT_BUFFER {
+            return vec![];
+        }
+    }
+    paths.truncate(np as usize);
+    modes.truncate(nm as usize);
+    let gpus = adapters();
+    let mut out = vec![];
+    for p in &paths {
+        let t = &p.targetInfo;
+        let mut tn = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+        tn.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        tn.header.size = std::mem::size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32;
+        tn.header.adapterId = t.adapterId;
+        tn.header.id = t.id;
+        let named = unsafe { DisplayConfigGetDeviceInfo(&mut tn.header) } == 0;
+        let tech = if named { tn.outputTechnology.0 } else { t.outputTechnology.0 };
+        let (conn, internal, indirect) = connection(tech);
+
+        let s = &p.sourceInfo;
+        let mut sn = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+        sn.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        sn.header.size = std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+        sn.header.adapterId = s.adapterId;
+        sn.header.id = s.id;
+        let gdi_ok = unsafe { DisplayConfigGetDeviceInfo(&mut sn.header) } == 0;
+
+        let (mut width, mut height, mut primary) = (0, 0, false);
+        let idx = unsafe { s.Anonymous.modeInfoIdx } as usize;
+        if let Some(m) = modes.get(idx).filter(|m| m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
+            let sm = unsafe { m.Anonymous.sourceMode };
+            (width, height, primary) = (sm.width, sm.height, sm.position.x == 0 && sm.position.y == 0);
+        } else if gdi_ok {
+            let mut m = devmode();
+            if unsafe { EnumDisplaySettingsW(PCWSTR(sn.viewGdiDeviceName.as_ptr()), ENUM_CURRENT_SETTINGS, &mut m) }.as_bool() {
+                (width, height) = (m.dmPelsWidth, m.dmPelsHeight);
+            }
+        }
+        let refresh = if t.refreshRate.Denominator > 0 { t.refreshRate.Numerator as f64 / t.refreshRate.Denominator as f64 } else { 0.0 };
+        let max = if gdi_ok && width > 0 { max_refresh(&sn.viewGdiDeviceName, width, height) } else { 0 };
+        let key = (t.adapterId.HighPart, t.adapterId.LowPart);
+        let (gpu, gpu_vendor) = gpus.iter().find(|g| g.0 == key).map(|g| (g.1.clone(), g.2.clone())).unwrap_or_default();
+        out.push(Display {
+            name: if named { wide(&tn.monitorFriendlyDeviceName) } else { String::new() },
+            connection: conn,
+            internal,
+            indirect,
+            primary,
+            width,
+            height,
+            refresh: (refresh * 100.0).round() / 100.0,
+            max_refresh: max,
+            gpu,
+            gpu_vendor,
+        });
+    }
+    out
+}
+
+/// A refresh rate worth raising: the driver offers clearly more (60 → 75 and up) at this resolution.
+pub fn refresh_headroom(d: &Display) -> Option<u32> {
+    (!d.indirect && d.refresh > 0.0 && d.max_refresh as f64 >= d.refresh.round() + 10.0).then_some(d.max_refresh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integrated_by_name() {
+        assert_eq!(integrated("AMD Radeon 780M Graphics", "AMD"), Some(true));
+        assert_eq!(integrated("AMD Radeon(TM) Graphics", "AMD"), Some(true));
+        assert_eq!(integrated("AMD Radeon(TM) RX Vega 11 Graphics", "AMD"), Some(true));
+        assert_eq!(integrated("AMD Radeon RX 9070 XT", "AMD"), Some(false));
+        assert_eq!(integrated("AMD Radeon PRO W7900", "AMD"), Some(false));
+        assert_eq!(integrated("Intel(R) UHD Graphics 770", "Intel"), Some(true));
+        assert_eq!(integrated("Intel(R) Arc(TM) Graphics", "Intel"), Some(true));
+        assert_eq!(integrated("Intel(R) Arc(TM) 140V GPU (16GB)", "Intel"), Some(true));
+        assert_eq!(integrated("Intel(R) Arc(TM) A770 Graphics", "Intel"), Some(false));
+        assert_eq!(integrated("Intel(R) Arc(TM) B580 Graphics", "Intel"), Some(false));
+        assert_eq!(integrated("Intel(R) Arc(TM) Pro A60 Graphics", "Intel"), Some(false));
+        assert_eq!(integrated("NVIDIA GeForce RTX 4090", "NVIDIA"), Some(false));
+        assert_eq!(integrated("Parsec Virtual Display Adapter", ""), None);
+    }
+
+    #[test]
+    fn headroom() {
+        let d = |refresh: f64, max: u32| Display { refresh, max_refresh: max, ..Default::default() };
+        assert_eq!(refresh_headroom(&d(60.0, 120)), Some(120));
+        assert_eq!(refresh_headroom(&d(59.94, 144)), Some(144));
+        assert_eq!(refresh_headroom(&d(59.94, 60)), None);
+        assert_eq!(refresh_headroom(&d(144.0, 144)), None);
+        assert_eq!(refresh_headroom(&d(60.0, 0)), None);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_displays() {
+        for d in displays() {
+            println!("{d:?}");
+        }
+    }
+}

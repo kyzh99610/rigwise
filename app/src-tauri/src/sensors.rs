@@ -94,6 +94,8 @@ pub struct GpuEngines {
     pub usage: f64,
     pub engines: Vec<(String, f64)>,
     pub dedicated_used: u64,
+    /// a compute-only adapter (NPU), not a graphics card
+    pub npu: bool,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -403,7 +405,7 @@ struct Sampler {
     clocks: Arc<Mutex<HashMap<u32, u32>>>,
     disk_models: HashMap<i64, String>,
     disk_temps: HashMap<i64, Option<i64>>,
-    adapters: Vec<(String, String)>, // (luid key, name)
+    adapters: Vec<(String, String, bool)>, // (luid key, name, npu)
     tick: u64,
     start: Instant,
     last_engines: Vec<GpuEngines>,
@@ -423,32 +425,44 @@ fn same_gpu(a: &str, b: &str) -> bool {
     k(a) == k(b)
 }
 
-fn adapters() -> Vec<(String, String)> {
+/// Graphics cards (DXGI) and NPUs (compute-only adapters, which DXGI leaves out), keyed the way
+/// the "GPU Engine" counter instances name them.
+fn adapters() -> Vec<(String, String, bool)> {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
     let mut out = vec![];
-    let Ok(f) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else { return out };
-    let mut i = 0;
-    while let Ok(a) = unsafe { f.EnumAdapters1(i) } {
-        i += 1;
-        let Ok(d) = (unsafe { a.GetDesc1() }) else { continue };
-        if d.Flags & 2 != 0 {
-            continue;
+    if let Ok(f) = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() } {
+        let mut i = 0;
+        while let Ok(a) = unsafe { f.EnumAdapters1(i) } {
+            i += 1;
+            let Ok(d) = (unsafe { a.GetDesc1() }) else { continue };
+            if d.Flags & 2 != 0 {
+                continue;
+            }
+            let key = format!("0x{:08x}_0x{:08x}", d.AdapterLuid.HighPart as u32, d.AdapterLuid.LowPart);
+            let name = String::from_utf16_lossy(&d.Description).trim_matches(char::from(0)).trim().to_string();
+            out.push((key, name, false));
         }
-        let key = format!("0x{:08x}_0x{:08x}", d.AdapterLuid.HighPart as u32, d.AdapterLuid.LowPart);
-        let name = String::from_utf16_lossy(&d.Description).trim_matches(char::from(0)).trim().to_string();
-        out.push((key, name));
+    }
+    for a in crate::accel::compute_only() {
+        if !out.iter().any(|x| x.0 == a.luid) {
+            out.push((a.luid, a.name, true));
+        }
     }
     out
 }
 
 /// Only the engines people recognise; the rest (security, JPEG, optical flow …) are left out.
+/// NVIDIA and Intel write "VideoDecode", "Compute_0"; AMD writes "Video Codec 0", "Compute 1",
+/// "High Priority 3D".
 fn engine_name(t: &str) -> Option<String> {
-    let t = t.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
+    let t = t.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_' || c == ' ');
+    let t = t.strip_prefix("High Priority ").unwrap_or(t);
     Some(match t {
         "3D" | "Graphics" => tr!("3D 渲染"),
         "Copy" => tr!("复制"),
         "VideoDecode" => tr!("视频解码"),
         "VideoEncode" => tr!("视频编码"),
+        "Video Codec" => tr!("视频编解码"),
         "VideoProcessing" => tr!("视频处理"),
         "Compute" | "Cuda" => tr!("计算"),
         _ => return None,
@@ -923,7 +937,7 @@ impl Sampler {
                 self.last_engines = self
                     .adapters
                     .iter()
-                    .map(|(key, name)| {
+                    .map(|(key, name, npu)| {
                         let m = by.get(key).cloned().unwrap_or_default();
                         let mut engines: Vec<(String, f64)> = m.iter().filter_map(|(t, x)| Some((engine_name(t)?, x.min(100.0)))).collect();
                         let mut merged: Vec<(String, f64)> = vec![];
@@ -936,9 +950,11 @@ impl Sampler {
                         merged.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
                         GpuEngines {
                             name: name.clone(),
-                            usage: merged.first().map(|x| x.1).unwrap_or(0.0),
+                            // an NPU's engines may have any name: its busiest one is its load
+                            usage: if *npu { m.values().fold(0.0, |a: f64, b| a.max(*b)).min(100.0) } else { merged.first().map(|x| x.1).unwrap_or(0.0) },
                             engines: merged,
                             dedicated_used: ded.get(key).copied().unwrap_or(0.0) as u64,
+                            npu: *npu,
                         }
                     })
                     .collect();
@@ -950,6 +966,11 @@ impl Sampler {
                 continue; // NVML already covers it
             }
             // ADLX covers what it reports; Windows' counters fill in the rest
+            if e.npu {
+                let g = tr!("NPU · {name}", name = e.name);
+                self.push(&mut r, &format!("npu_{}", e.name), &g, &tr!("占用"), "%", e.usage, "");
+                continue;
+            }
             let amd = snap.amd.iter().find(|a| same_gpu(&a.name, &e.name));
             let g = tr!("显卡 · {name}", name = e.name);
             if !amd.is_some_and(|a| a.util.is_some()) {
@@ -1246,6 +1267,21 @@ mod tests {
         assert!(super::same_gpu("AMD Radeon(TM) 780M Graphics", "AMD Radeon 780M Graphics"));
         assert!(super::same_gpu("AMD Radeon RX 9070 XT", "amd radeon  RX 9070 XT"));
         assert!(!super::same_gpu("AMD Radeon RX 9070 XT", "AMD Radeon RX 9070"));
+    }
+
+    #[test]
+    fn engine_names_of_every_vendor() {
+        let n = super::engine_name;
+        assert_eq!(n("3D"), Some(tr!("3D 渲染")));
+        assert_eq!(n("High Priority 3D"), Some(tr!("3D 渲染")));
+        assert_eq!(n("Compute 0"), Some(tr!("计算")));
+        assert_eq!(n("High Priority Compute"), Some(tr!("计算")));
+        assert_eq!(n("Compute_1"), Some(tr!("计算")));
+        assert_eq!(n("Video Codec 0"), Some(tr!("视频编解码")));
+        assert_eq!(n("VideoDecode"), Some(tr!("视频解码")));
+        assert_eq!(n("Video JPEG 0"), None);
+        assert_eq!(n("Security 1"), None);
+        assert_eq!(n("Timer 0"), None);
     }
 
     #[test]
