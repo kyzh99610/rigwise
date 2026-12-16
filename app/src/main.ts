@@ -44,7 +44,7 @@ type InstallOutcome = { confirm: string | null; restore_point: string; results: 
 type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
 type CleanResult = { id: string; name: string; freed: number; freed_text: string; deleted: number; skipped: number; message: string };
 type RegIssue = { id: string; category: string; category_name: string; key: string; value: string | null; detail: string; missing: string };
-type RegFixResult = { fixed: number; failed: number; backup: string; messages: string[] };
+type RegFixResult = { fixed: number; failed: number; backup: string; messages: string[]; failed_ids: string[] };
 type RegOutcome = { confirm: string | null; restore_point: string; result: RegFixResult | null };
 type Backup = { name: string; created: string; count: number; path: string };
 type ErrInfo = { code: string; name: string; meaning: string; fix: string; steps: string[]; family: string };
@@ -875,11 +875,13 @@ async function cleanJunk() {
 
 async function fixRegistry() {
   if (!S.reg) return;
-  const ids = S.reg.filter((i) => S.regSel.has(i.id)).map((i) => i.id);
+  // counted per entry like the list (a program's MuiCache name and company are one entry)
+  const groups = regGroups(S.reg).filter((g) => g.every((i) => S.regSel.has(i.id)));
+  const ids = groups.flat().map((i) => i.id);
   if (!ids.length) return toast(t("请先勾选要修复的项目"));
   const r = await modal({
     title: t("修复注册表"),
-    body: t("将修复 {n} 个问题。\n每一项在删除前都会先导出成 .reg 备份文件，随时可以在下面“备份与还原”里一键恢复。", { n: ids.length }) + (S.settings?.restore_point && S.sys?.is_admin ? "\n" + t("另外还会先创建一个系统还原点。") : ""),
+    body: t("将修复 {n} 个问题。\n每一项在删除前都会先导出成 .reg 备份文件，随时可以在下面“备份与还原”里一键恢复。", { n: groups.length }) + (S.settings?.restore_point && S.sys?.is_admin ? "\n" + t("另外还会先创建一个系统还原点。") : ""),
     ok: t("备份并修复"),
   });
   if (r !== "ok") return;
@@ -890,8 +892,10 @@ async function fixRegistry() {
   );
   S.regStatus = {};
   if (out?.result) {
-    S.regResult = out.result;
-    const { fixed, failed } = out.result;
+    const bad = new Set(out.result.failed_ids);
+    const failed = groups.filter((g) => g.some((i) => bad.has(i.id))).length;
+    const fixed = groups.length - failed;
+    S.regResult = { ...out.result, fixed, failed };
     toast(failed ? t("已修复 {n} 项，{failed} 项失败", { n: fixed, failed }) : t("已修复 {n} 项", { n: fixed }), failed ? "bad" : "ok");
   }
   void scanRegistry();
