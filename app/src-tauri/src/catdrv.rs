@@ -276,9 +276,11 @@ fn base_id(id: &str) -> String {
     format!("{bus}\\{}", parts.join("&"))
 }
 
-/// Catalog searches for a device. The search finds every package that lists the words of the
-/// query, newest first, 25 per page: the board-specific ID (with SUBSYS) finds the board maker's
-/// packages, the base ID the chip maker's newest ones.
+/// Catalog searches for a device. The search finds the packages that list all the words of the
+/// query (a hardware ID is one word, matched whole) and shows them newest first, 25 per page: the
+/// board-specific ID (with SUBSYS) finds the board maker's packages, the base ID the chip maker's
+/// newest ones. But it returns at most 1000 matches, and not the newest 1000 (`truncated`):
+/// a cut-off search is repeated with this Windows version added (`narrow_terms`).
 fn queries(d: &Dev) -> Vec<String> {
     let Some(first) = d.ids.first() else { return vec![] };
     let base = base_id(first);
@@ -306,8 +308,24 @@ fn company(provider: &str) -> String {
     provider.split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty()).unwrap_or("").to_lowercase()
 }
 
-/// The catalog shows at most this many hardware IDs per package (Intel's Wi-Fi packages list more):
-/// a list this long may be cut off before the device's ID.
+/// Words that narrow a search to packages published for this Windows version or the one before,
+/// as the catalog's product names write them ("Windows 11 Client, version 25H2 and later",
+/// "Windows 10, Vibranium and later"). A chip maker that still publishes targets current Windows.
+fn narrow_terms(os: &Os) -> Vec<String> {
+    if os.build >= 22000 {
+        let i = WIN11.iter().rposition(|(_, b)| *b <= os.build).unwrap_or(0);
+        return WIN11[..=i].iter().rev().take(2).map(|(n, _)| n.to_uppercase()).collect();
+    }
+    if os.build >= 19041 {
+        return vec!["Vibranium".into(), "1809".into()];
+    }
+    vec!["1809".into()]
+}
+
+/// The catalog lists at most this many hardware IDs per update. A package that supports more is
+/// published as several updates with the same title and size, each with its own slice of the IDs
+/// (Intel Wi-Fi 24.90.0.3: four updates with 56 + 300 + 237 + 300 = 893 IDs, no ID twice), so
+/// `choose` looks at more than one of them. A list this long may also be the first of those slices.
 const HWID_LIST_CAP: usize = 300;
 
 // ------------------------------------------------------------------ catalog pages
@@ -543,7 +561,7 @@ struct Pick {
 /// `d.ids`. They get their own detail budget: on an older board the chip-ID search is full of newer
 /// packages for other makers' machines, which would otherwise use up every look before the one that
 /// lists this board. And the search matches whole IDs, so such a package lists the ID even when its
-/// detail page cuts the list off (`HWID_LIST_CAP`).
+/// detail page shows a full slice of IDs without it (`HWID_LIST_CAP`).
 fn choose(d: &Dev, rows: &[Row], board: &HashMap<String, usize>, detail: &dyn Fn(&str) -> Option<Detail>, os: &Os) -> (Option<Pick>, Option<CatLag>) {
     let mut cands: Vec<&Row> = Vec::new();
     for r in rows {
@@ -555,14 +573,30 @@ fn choose(d: &Dev, rows: &[Row], board: &HashMap<String, usize>, detail: &dyn Fn
             cands.push(r);
         }
     }
-    cands.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| ver_cmp(&b.version, &a.version)));
-    let mut seen = HashSet::new();
+    // newest first; of one package's updates, those the board-specific search found come first
+    cands.sort_by(|a, b| {
+        b.date
+            .cmp(&a.date)
+            .then_with(|| ver_cmp(&b.version, &a.version))
+            .then_with(|| board.contains_key(&b.guid).cmp(&board.contains_key(&a.guid)))
+    });
+    // A package (same title and size) is listed once per Windows version it targets, with the same
+    // IDs, and when it supports more IDs than one update can list, once per slice of them, with
+    // the same products (`HWID_LIST_CAP`): look at further updates of the same products until one
+    // lists the device or one repeats a list already seen.
+    let mut tried: HashMap<(String, u64), Tried> = HashMap::new();
+    let mut settled: HashSet<(String, u64)> = HashSet::new();
     let (mut fetched, mut fetched_board) = (0, 0);
-    let mut lag: Option<CatLag> = None;
-    for r in cands {
-        // the same package is listed once per Windows version it targets
-        if !seen.insert((r.title.clone(), r.size)) {
+    let mut lag: Option<(CatLag, (String, u64))> = None;
+    for r in cands.iter().copied() {
+        let pkg = (r.title.clone(), r.size);
+        if settled.contains(&pkg) {
             continue;
+        }
+        if let Some(t) = tried.get(&pkg) {
+            if t.n >= SIBLINGS || (t.products != r.products && !board.contains_key(&r.guid)) {
+                continue;
+            }
         }
         if let Some(c) = &d.cur {
             if !c.inbox() && d.problem != 28 && !c.date.is_empty() && r.date < c.date {
@@ -576,6 +610,7 @@ fn choose(d: &Dev, rows: &[Row], board: &HashMap<String, usize>, detail: &dyn Fn
         *budget += 1;
         let Some(det) = detail(&r.guid) else { continue };
         if !det.arch.to_lowercase().contains(os.arch) {
+            settled.insert(pkg);
             continue;
         }
         let version = if det.version.chars().next().is_some_and(|c| c.is_ascii_digit()) { det.version.clone() } else { r.version.clone() };
@@ -583,16 +618,27 @@ fn choose(d: &Dev, rows: &[Row], board: &HashMap<String, usize>, detail: &dyn Fn
         let listed = d.ids.iter().position(|id| det.hwids.contains(id));
         let cut = det.hwids.len() >= HWID_LIST_CAP;
         let Some(rank) = listed.or_else(|| if cut { board.get(&r.guid).copied() } else { None }) else {
+            let t = tried.entry(pkg.clone()).or_insert_with(|| Tried { products: r.products.clone(), ids: det.hwids.clone(), n: 0 });
+            if t.n > 0 && t.ids == det.hwids {
+                // the same IDs again: copies of one list, not slices
+                settled.insert(pkg.clone());
+            }
+            t.n += 1;
             // Newer, from the same chip maker, but only for other makers' boards (complete list):
             // nothing to install, worth saying. The newest such package is the one to name.
             if let Some(c) = d.cur.as_ref().filter(|c| !c.inbox() && d.problem != 28) {
                 let same = !company(&det.provider).is_empty() && company(&det.provider) == company(&c.provider);
                 if !cut && lag.is_none() && same && ver_cmp(&version, &c.version) == Ordering::Greater && (c.date.is_empty() || date > c.date) {
-                    lag = Some(CatLag { instance: d.instance.clone(), name: d.name.clone(), current: current_text(Some(c)), provider: det.provider.clone(), version, date });
+                    lag = Some((CatLag { instance: d.instance.clone(), name: d.name.clone(), current: current_text(Some(c)), provider: det.provider.clone(), version, date }, pkg));
                 }
             }
             continue;
         };
+        settled.insert(pkg.clone());
+        // another slice of the same package lists the device: it is not for other makers only
+        if lag.as_ref().is_some_and(|(_, p)| *p == pkg) {
+            lag = None;
+        }
         match verdict(d, rank, &version, &date) {
             Verdict::Offer(kind) => {
                 let hwid = d.ids[rank].clone();
@@ -603,7 +649,22 @@ fn choose(d: &Dev, rows: &[Row], board: &HashMap<String, usize>, detail: &dyn Fn
             Verdict::NotNewer => break,
         }
     }
-    (None, lag)
+    // "other makers only" needs every slice of that package: not when some went unchecked
+    let lag = lag.filter(|(_, pkg)| {
+        let slices = cands.iter().filter(|r| r.title == pkg.0 && r.size == pkg.1 && tried.get(pkg).is_some_and(|t| t.products == r.products)).count();
+        settled.contains(pkg) || tried.get(pkg).is_some_and(|t| t.n >= slices)
+    });
+    (None, lag.map(|(l, _)| l))
+}
+
+/// Updates of one package looked at, at most (see `choose`).
+const SIBLINGS: usize = 4;
+
+/// What `choose` saw of a package that didn't list the device.
+struct Tried {
+    products: String,
+    ids: Vec<String>,
+    n: usize,
 }
 
 fn get_once(client: &reqwest::blocking::Client, url: &str) -> Result<String, String> {
@@ -643,8 +704,34 @@ fn search_complete(h: &str) -> bool {
     !h.contains("searchThrottled") && h.contains("ctl00_catalogBody_searchString")
 }
 
+/// "Your search resulted in over 1000 matching updates. Only the first 1000 are returned." And
+/// they are not the newest 1000: searching an Intel Wi-Fi card's board-specific ID shows 24.40.0.4
+/// of 2026-04 as the newest while 24.90.0.3 of 2026-10 lists that ID (checked 2026-12-16).
+fn truncated(h: &str) -> bool {
+    h.contains("id=\"ctl00_catalogBody_moreResults\"")
+}
+
+/// One search, from the cache while it is fresh: the rows and whether the catalog cut them off.
+fn search(client: &reqwest::blocking::Client, q: &str, stop: &AtomicBool) -> Result<(Vec<Row>, bool), String> {
+    let cached = cache().lock().unwrap().searches.get(q).filter(|(t, ..)| t.elapsed() < SEARCH_TTL).map(|(_, r, c)| (r.clone(), *c));
+    if let Some(x) = cached {
+        return Ok(x);
+    }
+    let html = get(client, &format!("{SEARCH}{}", drivers::url_encode(q)), search_complete, stop)?;
+    let (rows, cut) = (parse_rows(&html), truncated(&html));
+    cache().lock().unwrap().searches.insert(q.to_string(), (Instant::now(), rows.clone(), cut));
+    Ok((rows, cut))
+}
+
 fn detail_complete(h: &str) -> bool {
-    h.contains("id=\"archDiv\"")
+    h.contains("id=\"archDiv\"") || withdrawn(h)
+}
+
+/// "The update requested could not be found. It may no longer be available through the Microsoft
+/// Update Catalog." The search still lists some withdrawn updates (ASUS's ATK4002 packages of 2021):
+/// a real answer, not a failed lookup, or every scan of such a PC says "try again in a few minutes".
+fn withdrawn(h: &str) -> bool {
+    h.contains("id=\"ctl00_catalogBody_thanksNoUpdate\"")
 }
 
 /// Run `f(0..n)` on a few threads.
@@ -668,7 +755,8 @@ fn parallel(n: usize, f: impl Fn(usize) + Sync) {
 /// only, so no other program can plant answers.
 #[derive(Default)]
 struct Cache {
-    searches: HashMap<String, (Instant, Vec<Row>)>,
+    /// rows, cut off at 1000 matches
+    searches: HashMap<String, (Instant, Vec<Row>, bool)>,
     /// a package's detail page never changes
     details: HashMap<String, Detail>,
     /// package GUID -> only names devices (see `names_only`)
@@ -713,34 +801,68 @@ pub fn scan(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
             }
         }
     }
-    let total = qs.len() + devs.len();
+    // every search, the narrowed ones once they are known, then every device
+    let total = AtomicUsize::new(qs.len() + devs.len());
     let done = AtomicUsize::new(0);
     let tick = || {
         let k = done.fetch_add(1, AtOrd::SeqCst) + 1;
+        let total = total.load(AtOrd::SeqCst);
         rep.progress("catalog", "search", &tr!("正在微软官方驱动目录里按硬件 ID 查找（{k}/{total}）…", k, total), Some(k as f64 * 100.0 / total.max(1) as f64));
     };
     let found: Mutex<HashMap<String, Vec<Row>>> = Mutex::new(HashMap::new());
+    let cutoff: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
     let stop = AtomicBool::new(false);
     let errors: Mutex<Vec<String>> = Mutex::new(Vec::new());
     parallel(qs.len(), |i| {
         let q = &qs[i];
-        let cached = cache().lock().unwrap().searches.get(q).filter(|(t, _)| t.elapsed() < SEARCH_TTL).map(|(_, r)| r.clone());
-        if let Some(rows) = cached {
-            found.lock().unwrap().insert(q.clone(), rows);
-        } else {
-            match get(&client, &format!("{SEARCH}{}", drivers::url_encode(q)), search_complete, &stop) {
-                Ok(html) => {
-                    let rows = parse_rows(&html);
-                    cache().lock().unwrap().searches.insert(q.clone(), (Instant::now(), rows.clone()));
-                    found.lock().unwrap().insert(q.clone(), rows);
+        match search(&client, q, &stop) {
+            Ok((rows, cut)) => {
+                if cut {
+                    cutoff.lock().unwrap().insert(q.clone());
                 }
-                Err(e) => errors.lock().unwrap().push(e),
+                found.lock().unwrap().insert(q.clone(), rows);
             }
+            Err(e) => errors.lock().unwrap().push(e),
         }
         tick();
     });
+    // A search cut off at 1000 matches may miss the newest packages: the same search again for
+    // packages published for this Windows version, and only if that finds nothing, for the one
+    // before (fewer searches: the catalog throttles bursts). Their rows count as found by the
+    // original search (a board-specific search stays board-specific).
+    let cutoff = cutoff.into_inner().unwrap_or_default();
+    let terms = narrow_terms(&os);
+    let run = |pairs: &[(String, String)]| -> Vec<(usize, Vec<Row>, bool)> {
+        total.fetch_add(pairs.len(), AtOrd::SeqCst);
+        let res: Mutex<Vec<(usize, Vec<Row>, bool)>> = Mutex::new(Vec::new());
+        parallel(pairs.len(), |i| {
+            match search(&client, &pairs[i].1, &stop) {
+                Ok((rows, cut)) => res.lock().unwrap().push((i, rows, cut)),
+                Err(e) => errors.lock().unwrap().push(e),
+            }
+            tick();
+        });
+        let mut res = res.into_inner().unwrap_or_default();
+        res.sort_by_key(|x| x.0);
+        res
+    };
+    let mut narrow: Vec<(String, String)> = qs.iter().filter(|q| cutoff.contains(*q)).filter_map(|q| terms.first().map(|t| (q.clone(), format!("{q} {t}")))).collect();
+    let first = run(&narrow);
+    let again: Vec<(String, String)> = first.iter().filter(|(_, rows, _)| rows.is_empty()).filter_map(|(i, ..)| terms.get(1).map(|t| (narrow[*i].0.clone(), format!("{} {t}", narrow[*i].0)))).collect();
+    let second = run(&again);
+    let still_cut = first.iter().chain(&second).filter(|x| x.2).count();
+    let mut found = found.into_inner().unwrap_or_default();
+    let n_first = narrow.len();
+    narrow.extend(again);
+    for (i, rows, _) in first.into_iter().chain(second.into_iter().map(|(i, r, c)| (i + n_first, r, c))) {
+        let v = found.entry(narrow[i].0.clone()).or_default();
+        for r in rows {
+            if !v.iter().any(|x| x.guid == r.guid) {
+                v.push(r);
+            }
+        }
+    }
     let errors = errors.into_inner().unwrap_or_default();
-    let found = found.into_inner().unwrap_or_default();
     out.failed = errors.len();
     if !qs.is_empty() && found.is_empty() {
         // throttled: `failed` makes the window say "try again in a few minutes"
@@ -756,16 +878,18 @@ pub fn scan(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
             return d.clone();
         }
         if let Some(d) = cache().lock().unwrap().details.get(guid) {
-            return Some(d.clone());
+            return Some(d.clone()).filter(|d| !d.hwids.is_empty());
         }
         let page = get(&client, &format!("{DETAIL}{guid}"), detail_complete, &stop);
         if page.is_err() {
             failed_details.fetch_add(1, AtOrd::SeqCst);
         }
-        let d = page.ok().map(|h| parse_detail(&h)).filter(|d| !d.hwids.is_empty());
-        if let Some(x) = &d {
+        // a withdrawn update parses to nothing and is remembered that way, like any other page
+        let parsed = page.ok().map(|h| parse_detail(&h));
+        if let Some(x) = &parsed {
             cache().lock().unwrap().details.insert(guid.to_string(), x.clone());
         }
+        let d = parsed.filter(|d| !d.hwids.is_empty());
         details.lock().unwrap().insert(guid.to_string(), d.clone());
         d
     };
@@ -856,7 +980,10 @@ pub fn scan(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
         _ => 2,
     };
     out.drivers.sort_by_key(|x| rank(x.kind));
-    log(&tr!("微软驱动目录：查了 {n} 个设备（{q} 次搜索），找到 {found} 个可安装的驱动", n = devs.len(), q = qs.len(), found = out.drivers.len()));
+    log(&tr!("微软驱动目录：查了 {n} 个设备（{q} 次搜索），找到 {found} 个可安装的驱动", n = devs.len(), q = qs.len() + narrow.len(), found = out.drivers.len()));
+    if !cutoff.is_empty() {
+        log(&format!("  {} searches cut off at 1000 matches, searched again with {:?} ({} still cut off)", cutoff.len(), terms, still_cut));
+    }
     if out.failed > 0 {
         log(&format!("  {} catalog lookups failed after retries (throttled?): {:?}", out.failed, errors.first()));
     }
@@ -1617,6 +1744,71 @@ AMD = "Advanced Micro Devices, Inc"
     }
 
     #[test]
+    fn cut_off_searches_and_narrowing_words() {
+        let page = r#"<span id="ctl00_catalogBody_searchString">x</span><div id="ctl00_catalogBody_moreResults" class="moreReults" role="status"><span id="ctl00_catalogBody_textMoreResults">Your search resulted in over 1000 matching updates.</span></div>"#;
+        assert!(truncated(page));
+        let gone = r#"<div id="ctl00_catalogBody_thanksNoUpdate" class="textTopTitlePadding"><span id="ctl00_catalogBody_textNoUpdate">The update requested could not be found.</span></div>"#;
+        assert!(detail_complete(gone) && withdrawn(gone) && !detail_complete("<html>Too many search requests</html>"));
+        assert!(parse_detail(gone).hwids.is_empty());
+        assert!(!truncated(r#"<span id="ctl00_catalogBody_searchString">x</span><div id="numberOfUpdates">1 - 4 of 4 (page 1 of 1)</div>"#));
+        let terms = |b: u32| narrow_terms(&win(b, ""));
+        assert_eq!(terms(26340), ["25H2", "24H2"]);
+        assert_eq!(terms(26200), ["25H2", "24H2"]);
+        assert_eq!(terms(26100), ["24H2", "23H2"]);
+        assert_eq!(terms(22631), ["23H2", "22H2"]);
+        assert_eq!(terms(22000), ["21H2"]);
+        assert_eq!(terms(28000), ["26H1", "25H2"]);
+        assert_eq!(terms(19045), ["Vibranium", "1809"]);
+        assert_eq!(terms(17763), ["1809"]);
+    }
+
+    /// Intel Wi-Fi 24.90.0.3 in the catalog: four updates, same title, size and products, each with
+    /// its own slice of 893 hardware IDs; only the third lists this laptop's Killer AX1675x.
+    #[test]
+    fn packages_split_into_slices_of_ids() {
+        let os = win(26340, "25h2");
+        let ids = ["pci\\ven_8086&dev_2725&subsys_16741a56&rev_1a", "pci\\ven_8086&dev_2725&subsys_16741a56", "pci\\ven_8086&dev_2725&rev_1a", "pci\\ven_8086&dev_2725"];
+        let mut wifi = dev(&ids, cur("24.40.0.4", "2026-04-12", "pci\\ven_8086&dev_2725&subsys_16741a56", "oem41.inf"));
+        wifi.cur.as_mut().unwrap().provider = "Intel".into();
+        let slice = |n: usize, k: usize| -> Vec<String> { (0..n).map(|i| format!("pci\\ven_8086&dev_7af0&subsys_{:04x}{:04x}", k, i)).collect() };
+        let mut third = slice(236, 3);
+        third.push(ids[1].into());
+        let lists: HashMap<String, Vec<String>> = HashMap::from([("s1".into(), slice(56, 1)), ("s2".into(), slice(300, 2)), ("s3".into(), third), ("s4".into(), slice(300, 4))]);
+        let looked = std::cell::RefCell::new(Vec::new());
+        let detail = |g: &str| {
+            looked.borrow_mut().push(g.to_string());
+            Some(Detail { arch: "AMD64".into(), provider: "Intel".into(), model: "Wi-Fi".into(), version: "24.90.0.3".into(), date: "2026-10-25".into(), hwids: lists.get(g).cloned().unwrap_or_default() })
+        };
+        let rows: Vec<Row> = ["s1", "s2", "s3", "s4"].iter().map(|g| intel_row(g, "2026-10-24", "24.90.0.3")).collect();
+        // found by the chip ID only: the updates are looked at one by one until one lists the card
+        let (p, lag) = choose(&wifi, &rows, &HashMap::new(), &detail, &os);
+        let p = p.expect("a pick");
+        assert_eq!((p.kind, p.row.guid.as_str(), p.hwid.as_str()), ("newer", "s3", ids[1]));
+        assert!(lag.is_none());
+        assert_eq!(*looked.borrow(), ["s1", "s2", "s3"]);
+        // the board-specific search found the third: it is the first one looked at
+        looked.borrow_mut().clear();
+        let (p, _) = choose(&wifi, &rows, &HashMap::from([("s3".to_string(), 1usize)]), &detail, &os);
+        assert_eq!(p.map(|p| p.row.guid), Some("s3".to_string()));
+        assert_eq!(*looked.borrow(), ["s3"]);
+        // more slices than are looked at, none listing the card so far: no "other makers only" claim
+        let many: Vec<Row> = (1..=6).map(|i| intel_row(&format!("t{i}"), "2026-10-24", "24.90.0.3")).collect();
+        let other = |_: &str| Some(Detail { arch: "AMD64".into(), provider: "Intel".into(), model: "Wi-Fi".into(), version: "24.90.0.3".into(), date: "2026-10-25".into(), hwids: slice(10, 9).into_iter().chain([format!("x{}", looked.borrow().len())]).collect() });
+        looked.borrow_mut().clear();
+        let (p, lag) = choose(&wifi, &many, &HashMap::new(), &|g: &str| { looked.borrow_mut().push(g.into()); other(g) }, &os);
+        assert!(p.is_none() && lag.is_none());
+        assert_eq!(looked.borrow().len(), SIBLINGS);
+        // copies of one list for other Windows versions: one look, and then it is "other makers only"
+        let copies: Vec<Row> = ["22H2", "24H2", "25H2"].iter().enumerate().map(|(i, v)| Row { products: format!("Windows 11 Client, version {v} and later, Servicing Drivers"), ..intel_row(&format!("c{i}"), "2026-10-24", "24.90.0.3") }).collect();
+        looked.borrow_mut().clear();
+        let same = |g: &str| { looked.borrow_mut().push(g.into()); Some(Detail { arch: "AMD64".into(), provider: "Intel".into(), model: "Wi-Fi".into(), version: "24.90.0.3".into(), date: "2026-10-25".into(), hwids: slice(10, 9) }) };
+        let (p, lag) = choose(&wifi, &copies, &HashMap::new(), &same, &os);
+        assert!(p.is_none());
+        assert_eq!(lag.map(|l| l.version), Some("24.90.0.3".to_string()));
+        assert_eq!(looked.borrow().len(), 1);
+    }
+
+    #[test]
     fn inf_driver_version() {
         assert_eq!(inf_version("[Version]\r\nSignature=\"$WINDOWS NT$\"\r\nDriverVer = 01/21/2026,3.1.0.1647 ; comment\r\n"), "3.1.0.1647");
     }
@@ -1637,7 +1829,12 @@ AMD = "Advanced Micro Devices, Inc"
         let pace = || std::thread::sleep(Duration::from_millis(1000));
         // RIGWISE_EXPLAIN_ONLY: only devices whose instance ID contains this text
         let only = std::env::var("RIGWISE_EXPLAIN_ONLY").unwrap_or_default().to_uppercase();
-        for d in devices().into_iter().filter(|d| d.instance.contains(&only)).skip(skip) {
+        // RIGWISE_EXPLAIN_AS="24.40.0.4,2026-04-12": pretend the devices run this driver version (date)
+        let pretend = std::env::var("RIGWISE_EXPLAIN_AS").unwrap_or_default();
+        for mut d in devices().into_iter().filter(|d| d.instance.contains(&only)).skip(skip) {
+            if let (Some((v, date)), Some(c)) = (pretend.split_once(','), d.cur.as_mut()) {
+                (c.version, c.date) = (v.into(), date.into());
+            }
             let c = d.cur.as_ref();
             println!("== {} [{}] class {} problem {}", d.name, d.instance, d.class, d.problem);
             println!("   ids {:?}", d.ids.iter().take(6).collect::<Vec<_>>());
@@ -1646,11 +1843,39 @@ AMD = "Advanced Micro Devices, Inc"
                 println!("   now {} {} ({}) inf {} matching {} (rank {:?})", c.provider, c.version, c.date, c.inf, c.matching, rank);
             }
             let mut rows = vec![];
+            let mut board = HashMap::new();
             for q in queries(&d) {
-                pace();
-                let r = get(&client, &format!("{SEARCH}{}", drivers::url_encode(&q)), search_complete, &stop).map(|h| parse_rows(&h)).unwrap_or_default();
-                println!("   query {q}: {} rows", r.len());
-                rows.extend(r);
+                // as `scan`: a cut-off search again with this Windows version, the one before only if that finds nothing
+                let terms = narrow_terms(&os);
+                let mut more = vec![q.clone()];
+                let mut k = 0;
+                while k < more.len() {
+                    let x = more[k].clone();
+                    k += 1;
+                    pace();
+                    let h = get(&client, &format!("{SEARCH}{}", drivers::url_encode(&x)), search_complete, &stop).unwrap_or_default();
+                    let r = parse_rows(&h);
+                    let newest = r.iter().map(|r| r.date.as_str()).max().unwrap_or("");
+                    println!("   query {x}: {} rows{}, newest {newest}", r.len(), if truncated(&h) { " (cut off at 1000)" } else { "" });
+                    if (k == 1 && truncated(&h)) || (k == 2 && r.is_empty()) {
+                        if let Some(t) = terms.get(k - 1) {
+                            more.push(format!("{q} {t}"));
+                        }
+                    }
+                    if let Some(k) = d.ids.iter().position(|id| id.eq_ignore_ascii_case(&q)).filter(|_| q.contains("SUBSYS_")) {
+                        for x in &r {
+                            board.entry(x.guid.clone()).or_insert(k);
+                        }
+                    }
+                    rows.extend(r);
+                }
+            }
+            if !stop.load(AtOrd::SeqCst) {
+                let (p, lag) = choose(&d, &rows, &board, &|g: &str| { pace(); get(&client, &format!("{DETAIL}{g}"), detail_complete, &stop).ok().map(|h| parse_detail(&h)) }, &os);
+                println!("   => {}", p.map(|p| format!("{} {} ({}) {} via {}", p.kind, p.det.version, p.det.date, p.row.guid, p.hwid)).unwrap_or_else(|| "nothing to offer".into()));
+                if let Some(l) = lag {
+                    println!("   => newer for other makers only: {} {} ({})", l.provider, l.version, l.date);
+                }
             }
             let mut seen = HashSet::new();
             let mut cands: Vec<&Row> = rows.iter().filter(|r| r.class.to_lowercase().starts_with("drivers") && seen.insert((r.title.clone(), r.size))).collect();
