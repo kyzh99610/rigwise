@@ -2764,5 +2764,8 @@
   "以后换处理器时，Ryzen 5000 系列能给显卡插槽完整的 16 条通道（老主板可能要先更新 BIOS）": "以後換處理器時，Ryzen 5000 系列能給顯示卡插槽完整的 16 條通道（舊主機板可能要先更新 BIOS）",
   "SoC 部分温度": "SoC 部分溫度",
   "APU 芯片里 SoC 部分（内存控制器、Infinity Fabric 等）的温度": "APU 晶片裡 SoC 部分（記憶體控制器、Infinity Fabric 等）的溫度",
-  "仅 AMD Ryzen：实时监控里多显示功耗墙（PPT / TDC / EDC）、各路供电的电压电流、Infinity Fabric 频率和每个核心的功耗。": "僅限 AMD Ryzen：即時監控會多顯示功耗牆（PPT / TDC / EDC）、各路供電的電壓與電流、Infinity Fabric 頻率和每個核心的功耗。"
+  "仅 AMD Ryzen：实时监控里多显示功耗墙（PPT / TDC / EDC）、各路供电的电压电流、Infinity Fabric 频率和每个核心的功耗。": "僅限 AMD Ryzen：即時監控會多顯示功耗牆（PPT / TDC / EDC）、各路供電的電壓與電流、Infinity Fabric 頻率和每個核心的功耗。",
+  "{provider} 在 {date} 发布了更新的 {version}，但目前只提供给其他品牌的同款芯片，这台电脑的厂商还没跟进，暂时没有能装的新版。": "{provider} 在 {date} 發布了更新的 {version}，但目前只提供給其他品牌的同款晶片，這台電腦的廠商還沒跟進，暫時沒有能裝的新版。",
+  "芯片厂商有新版、但还没开放给这台电脑的设备（厂商只把它提交给了其他品牌的同款芯片，所以这里不提供安装）：": "晶片廠商有新版、但還沒開放給這台電腦的裝置（廠商只把它提交給了其他品牌的同款晶片，所以這裡不提供安裝）：",
+  "{name}：现在是 {current}；{provider} 最新 {version}（{date}）": "{name}：現在是 {current}；{provider} 最新 {version}（{date}）"
 }

@@ -33,7 +33,9 @@ type CatalogDriver = {
   guid: string; title: string; provider: string; model: string; version: string; date: string; size: number; size_text: string;
   category: string; kind: "missing" | "generic" | "newer"; devices: CatDevice[]; hwid: string;
 };
-type CatalogScan = { drivers: CatalogDriver[]; devices: number; failed: number; error: string };
+/** A device whose chip maker has a newer driver in the catalog, but only for other makers' hardware IDs. */
+type CatLag = { instance: string; name: string; current: string; provider: string; version: string; date: string };
+type CatalogScan = { drivers: CatalogDriver[]; devices: number; failed: number; error: string; lagging: CatLag[] };
 type DriverScan = {
   wu_drivers: DriverUpdate[]; wu_error: string; system_updates: WinUpdate[]; pending_restart: string[]; gpus: GpuStatus[]; problem_devices: Problem[];
   groups: DeviceGroup[]; guides: DeviceGuide[]; vendor_links: VendorLink[]; board: string;
@@ -536,7 +538,7 @@ async function scanCatalog() {
     S.cat = await invoke<CatalogScan>("scan_catalog_drivers");
     S.catSel = new Set(S.cat.drivers.map((x) => x.guid));
   } catch (e) {
-    S.cat = { drivers: [], devices: 0, failed: 0, error: errText(e) };
+    S.cat = { drivers: [], devices: 0, failed: 0, error: errText(e), lagging: [] };
   } finally {
     S.catLoading = false;
     render();
@@ -1433,7 +1435,11 @@ function guidesHtml(list: DeviceGuide[]): string {
             <div class="meta">${esc(why)}</div></div>
             <button class="btn sm${newer ? "" : " primary"}" data-act="install-catalog" data-id="${esc(x.guid)}" ${S.busy ? "disabled" : ""}>${esc(t("直接安装"))}</button></div>`;
           })
-          .join("");
+          .join("") +
+          (S.cat?.lagging ?? [])
+            .filter((l) => g.dev_ids.includes(l.instance))
+            .map((l) => `<div class="meta">${esc(t("{provider} 在 {date} 发布了更新的 {version}，但目前只提供给其他品牌的同款芯片，这台电脑的厂商还没跟进，暂时没有能装的新版。", { provider: l.provider, date: l.date, version: l.version }))}</div>`)
+            .join("");
         return `<div class="guide ${g.level}">
           <div class="g-head"><span class="status ${cls}">${esc(text)}</span><b>${esc(g.title)}</b><span class="muted">${esc([g.kind, g.bus].filter(Boolean).join(" · "))}</span></div>
           <div class="meta">${esc(names(g.devices))}</div>
@@ -1455,7 +1461,12 @@ function catalogHtml(busy: boolean): string {
   if (!c) return h;
   if (c.error) return h + `<div class="note warn">${esc(c.error)}</div>`;
   if (c.failed) h += `<div class="note warn">${esc(t("微软目录这次限制了查询次数，有 {n} 次没查成，结果可能不全。过几分钟点“重新扫描”再查一次。", { n: c.failed }))}</div>`;
-  if (!c.drivers.length) return h + (c.failed ? "" : `<div class="panel empty">${esc(t("✔ 查了 {n} 个设备，微软官方驱动目录里没有比现在更合适的驱动", { n: c.devices }))}</div>`);
+  const lag = c.lagging?.length
+    ? `<p class="muted small" style="margin-top:10px">${esc(t("芯片厂商有新版、但还没开放给这台电脑的设备（厂商只把它提交给了其他品牌的同款芯片，所以这里不提供安装）："))}</p><ul class="g-steps">${c.lagging
+        .map((l) => `<li>${esc(t("{name}：现在是 {current}；{provider} 最新 {version}（{date}）", { name: l.name, current: l.current, provider: l.provider, version: l.version, date: l.date }))}</li>`)
+        .join("")}</ul>`
+    : "";
+  if (!c.drivers.length) return h + (c.failed ? "" : `<div class="panel empty">${esc(t("✔ 查了 {n} 个设备，微软官方驱动目录里没有比现在更合适的驱动", { n: c.devices }))}</div>`) + lag;
   const kind: Record<CatalogDriver["kind"], [string, string]> = { missing: ["bad", t("补上缺少的驱动")], generic: ["warn", t("换掉 Windows 通用驱动")], newer: ["", t("有新版本")] };
   return h + `<div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("驱动"))}</th><th>${esc(t("设备"))}</th><th>${esc(t("日期"))}</th><th>${esc(t("大小"))}</th><th style="width:250px">${esc(t("状态"))}</th></tr>
     ${c.drivers
@@ -1466,7 +1477,7 @@ function catalogHtml(busy: boolean): string {
         <td>${x.devices.map((v) => `<div>${esc(v.name)}</div><div class="meta">${esc(t("现在：{driver}", { driver: v.current }))}</div>`).join("")}</td>
         <td style="white-space:nowrap">${esc(x.date)}</td><td style="white-space:nowrap">${esc(x.size_text)}</td><td>${statusHtml(S.drvStatus[x.guid], true)}</td></tr>`;
       })
-      .join("")}</table></div>`;
+      .join("")}</table></div>${lag}`;
 }
 
 function pageDrivers() {

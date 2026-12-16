@@ -2764,5 +2764,8 @@
   "以后换处理器时，Ryzen 5000 系列能给显卡插槽完整的 16 条通道（老主板可能要先更新 BIOS）": "나중에 프로세서를 바꿀 때 Ryzen 5000 시리즈는 그래픽 슬롯에 16레인을 모두 제공합니다(오래된 메인보드는 먼저 BIOS 업데이트가 필요할 수 있음)",
   "SoC 部分温度": "SoC 부분 온도",
   "APU 芯片里 SoC 部分（内存控制器、Infinity Fabric 等）的温度": "APU 칩 안 SoC 부분(메모리 컨트롤러, Infinity Fabric 등)의 온도",
-  "仅 AMD Ryzen：实时监控里多显示功耗墙（PPT / TDC / EDC）、各路供电的电压电流、Infinity Fabric 频率和每个核心的功耗。": "AMD Ryzen 전용: 실시간 모니터에 전력 제한(PPT / TDC / EDC), 각 전원 레일의 전압과 전류, Infinity Fabric 클럭, 코어별 전력을 추가로 표시합니다."
+  "仅 AMD Ryzen：实时监控里多显示功耗墙（PPT / TDC / EDC）、各路供电的电压电流、Infinity Fabric 频率和每个核心的功耗。": "AMD Ryzen 전용: 실시간 모니터에 전력 제한(PPT / TDC / EDC), 각 전원 레일의 전압과 전류, Infinity Fabric 클럭, 코어별 전력을 추가로 표시합니다.",
+  "{provider} 在 {date} 发布了更新的 {version}，但目前只提供给其他品牌的同款芯片，这台电脑的厂商还没跟进，暂时没有能装的新版。": "{provider}이(가) {date}에 더 새로운 {version}을(를) 내놓았지만, 지금은 다른 브랜드 제품의 같은 칩용으로만 제공됩니다. 이 PC 제조사가 아직 따라오지 않아 지금 설치할 수 있는 새 버전은 없습니다.",
+  "芯片厂商有新版、但还没开放给这台电脑的设备（厂商只把它提交给了其他品牌的同款芯片，所以这里不提供安装）：": "칩 제조사에 새 버전이 있지만 이 PC에는 아직 제공되지 않는 장치(제조사가 다른 브랜드 제품의 같은 칩용으로만 제출해서 여기서는 설치할 수 없음):",
+  "{name}：现在是 {current}；{provider} 最新 {version}（{date}）": "{name}: 현재 {current}, {provider} 최신 {version}({date})"
 }

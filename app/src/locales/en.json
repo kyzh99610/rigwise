@@ -2764,5 +2764,8 @@
   "以后换处理器时，Ryzen 5000 系列能给显卡插槽完整的 16 条通道（老主板可能要先更新 BIOS）": "When you change the processor later: Ryzen 5000 series give the graphics slot all 16 lanes (older boards may need a BIOS update first)",
   "SoC 部分温度": "SoC temperature",
   "APU 芯片里 SoC 部分（内存控制器、Infinity Fabric 等）的温度": "Temperature of the APU's SoC part (memory controller, Infinity Fabric and so on)",
-  "仅 AMD Ryzen：实时监控里多显示功耗墙（PPT / TDC / EDC）、各路供电的电压电流、Infinity Fabric 频率和每个核心的功耗。": "AMD Ryzen only: the live monitor also shows the power limits (PPT / TDC / EDC), voltage and current of each supply rail, the Infinity Fabric clock and the power of each core."
+  "仅 AMD Ryzen：实时监控里多显示功耗墙（PPT / TDC / EDC）、各路供电的电压电流、Infinity Fabric 频率和每个核心的功耗。": "AMD Ryzen only: the live monitor also shows the power limits (PPT / TDC / EDC), voltage and current of each supply rail, the Infinity Fabric clock and the power of each core.",
+  "{provider} 在 {date} 发布了更新的 {version}，但目前只提供给其他品牌的同款芯片，这台电脑的厂商还没跟进，暂时没有能装的新版。": "{provider} released a newer {version} on {date}, but so far only for the same chip in other makers' hardware. This PC's maker hasn't followed yet, so there is no newer version to install for now.",
+  "芯片厂商有新版、但还没开放给这台电脑的设备（厂商只把它提交给了其他品牌的同款芯片，所以这里不提供安装）：": "Devices whose chip maker has a newer version that isn't available for this PC yet (the maker submitted it only for the same chip in other brands' hardware, so it can't be installed here):",
+  "{name}：现在是 {current}；{provider} 最新 {version}（{date}）": "{name}: now {current}; newest from {provider}: {version} ({date})"
 }
