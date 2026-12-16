@@ -182,7 +182,7 @@ struct Listing {
 }
 
 /// Size on disk of a compressed, sparse or WOF-compressed file.
-fn on_disk(path: &str) -> Option<u64> {
+pub(crate) fn on_disk(path: &str) -> Option<u64> {
     let h = HSTRING::from(format!("\\\\?\\{path}"));
     let mut high = 0u32;
     let low = unsafe { GetCompressedFileSizeW(&h, Some(&mut high)) };
