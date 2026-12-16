@@ -33,8 +33,6 @@ pub struct RegFixResult {
     pub failed: usize,
     pub backup: String,
     pub messages: Vec<String>,
-    /// ids of the items that were not fixed, so the window can count per entry like its list
-    pub failed_ids: Vec<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -479,7 +477,7 @@ fn new_backup_dir() -> Result<PathBuf, String> {
 }
 
 pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
-    let mut res = RegFixResult { fixed: 0, failed: 0, backup: String::new(), messages: vec![], failed_ids: vec![] };
+    let mut res = RegFixResult { fixed: 0, failed: 0, backup: String::new(), messages: vec![] };
     let dir = match new_backup_dir() {
         Ok(d) => d,
         Err(e) => {
@@ -488,7 +486,6 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
                 rep.send(&i.id, "error", &e);
             }
             res.failed = issues.len();
-            res.failed_ids = issues.iter().map(|i| i.id.clone()).collect();
             res.messages.push(e.clone());
             log(&tr!("注册表修复：{e}，什么都没删", e));
             return res;
@@ -507,7 +504,6 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
         };
         let Some((hive, sub)) = split_key(&i.key) else {
             res.failed += 1;
-            res.failed_ids.push(i.id.clone());
             res.messages.push(tr!("{detail}：键路径不对", detail = i.detail));
             log(&tr!("注册表修复失败：{what}：键路径不对", what));
             continue;
@@ -555,7 +551,6 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
             }
             Err((e, note)) => {
                 res.failed += 1;
-                res.failed_ids.push(i.id.clone());
                 // the OS error text inside `e` (Chinese or English Windows)
                 let denied = e.contains("拒绝访问") || e.contains("denied") || e.contains("(os error 5)"); // i18n-ignore
                 let mut msg = if denied { tr!("需要管理员权限") } else { e.clone() };
@@ -585,13 +580,6 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
     res
 }
 
-/// Number of entries as the window lists them: the values of one key that point at the same
-/// missing path (a program's MuiCache name and company, say) are one entry.
-pub fn entries(items: &[RegIssue]) -> usize {
-    let mut seen = std::collections::HashSet::new();
-    items.iter().filter(|i| seen.insert((i.category.clone(), i.key.to_lowercase(), i.missing.to_lowercase()))).count()
-}
-
 pub fn backups() -> Vec<Backup> {
     let mut v = Vec::new();
     if let Ok(rd) = fs::read_dir(backup_root()) {
@@ -601,13 +589,9 @@ pub fn backups() -> Vec<Backup> {
                 continue;
             }
             let name = e.file_name().to_string_lossy().to_string();
-            let files = fs::read_dir(&p)
+            let count = fs::read_dir(&p)
                 .map(|r| r.flatten().filter(|f| f.path().extension().map(|x| x == "reg").unwrap_or(false)).count())
                 .unwrap_or(0);
-            // per entry like the scan list (one program's values together); the .reg files of
-            // failed deletes are not in index.json and count one each; older backups count files
-            let done: Vec<RegIssue> = fs::read(p.join("index.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            let count = entries(&done) + files.saturating_sub(done.len());
             // 20261212_101530 (older backups) or 20261212_101530_123[_n]
             let created = name
                 .get(..15)
@@ -672,18 +656,6 @@ mod tests {
         assert!(matches!(check_path(r"%NOPE_VAR%\x.exe", false), PathState::Unknown));
         // 32-bit view: system32 maps to SysWOW64
         assert!(matches!(check_path(r"C:\Windows\system32\ntdll.dll", true), PathState::Exists));
-    }
-
-    #[test]
-    fn entries_like_the_list() {
-        let mui = r"HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache";
-        let v = vec![
-            issue("muicache", mui.into(), Some(r"C:\Old\a.exe.FriendlyAppName".into()), "a.exe".into(), r"C:\Old\a.exe".into()),
-            issue("muicache", mui.into(), Some(r"C:\Old\a.exe.ApplicationCompany".into()), "a.exe".into(), r"C:\old\A.exe".into()),
-            issue("muicache", mui.into(), Some(r"C:\Old\b.exe.FriendlyAppName".into()), "b.exe".into(), r"C:\Old\b.exe".into()),
-        ];
-        assert_eq!(entries(&v), 2);
-        assert_eq!(entries(&[]), 0);
     }
 
     #[test]
