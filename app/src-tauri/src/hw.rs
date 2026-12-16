@@ -1213,7 +1213,7 @@ pub struct Ring0Hw {
 /// address alone does not tell the slot: a laptop with one SO-DIMM per channel has them at 0x50
 /// (channel A) and 0x51 (channel B), where the 2-per-channel guess says "A1" / "A2" (ASUS G513QY).
 /// Sticks without a usable or unique serial keep the guess.
-fn name_spd_slots(spd: &mut [crate::spd::Spd], modules: &[Module]) {
+pub(crate) fn name_spd_slots(spd: &mut [crate::spd::Spd], modules: &[Module]) {
     for s in spd.iter_mut() {
         let serial = s.serial.trim();
         if serial.is_empty() || serial.chars().all(|c| c == '0' || c.eq_ignore_ascii_case(&'F')) {
@@ -1226,6 +1226,11 @@ fn name_spd_slots(spd: &mut [crate::spd::Spd], modules: &[Module]) {
             }
         }
     }
+}
+
+/// The memory modules as SMBIOS lists them (slot names, serial numbers).
+pub(crate) fn memory_modules() -> Vec<Module> {
+    memory(&smbios()).modules
 }
 
 /// SPD, live memory timings and CPU power limits through PawnIO (read-only). Fast when the driver
