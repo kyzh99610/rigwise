@@ -77,7 +77,16 @@ type Ring0Status = {
 };
 type Progress = { task: string; item: string; stage: string; message: string; percent: number | null };
 type Status = { stage: string; message: string; pct?: number | null };
-type Page = "home" | "apps" | "drivers" | "winupdate" | "disks" | "hardware" | "monitor" | "bench" | "repair" | "junk" | "registry" | "startup" | "settings";
+type Page = "home" | "apps" | "drivers" | "winupdate" | "disks" | "hardware" | "monitor" | "bench" | "repair" | "junk" | "space" | "registry" | "startup" | "settings";
+type SpDrive = { root: string; label: string; fs: string; total: number; free: number; system: boolean };
+type SpNote = { kind: string; text: string; action: { kind: "page" | "settings"; target: string; label: string } | null };
+type SpItem = { path: string; name: string; size: number; dir: boolean; files: number; denied: boolean; link: boolean; note: SpNote | null };
+type SpSummary = {
+  drive: SpDrive; scanned: number; files: number; dirs: number; denied: number; cloud: number; restore_points: number | null; restore_note: SpNote;
+  elapsed_ms: number; admin: boolean; notable: SpItem[]; big: SpItem[];
+};
+type SpView = { path: string; size: number; files: number; denied: boolean; own: number; own_files: number; items: SpItem[]; more: number; more_size: number; crumbs: [string, string][] };
+type SpProgress = { files: number; dirs: number; bytes: number; current: string; percent: number };
 type StartupItem = {
   id: string; kind: string; name: string; command: string; location: string; publisher: string; enabled: boolean; needs_admin: boolean;
   start: string; running: boolean; missing: boolean; hint: { level: string; text: string } | null;
@@ -117,6 +126,10 @@ const S = {
   reg: null as RegIssue[] | null, regLoading: false, regErr: "",
   st: null as StartupItem[] | null, stLoading: false, stErr: "", stWant: new Map<string, boolean>(), stStatus: {} as Record<string, Status>,
   stResult: null as { ok: number; failed: number; messages: string[] } | null,
+  sp: {
+    drives: null as SpDrive[] | null, root: "", loading: false, prog: null as SpProgress | null, err: "",
+    sum: null as SpSummary | null, view: null as SpView | null, tab: "notable" as "notable" | "tree" | "files",
+  },
   regSel: new Set<string>(), regStatus: {} as Record<string, Status>, regResult: null as RegFixResult | null, backups: [] as Backup[],
 
   log: "",
@@ -153,6 +166,7 @@ const ICON: Record<string, string> = {
   junk: svg('<path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15"/><path d="M10 11v6M14 11v6"/>'),
   registry: svg('<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z"/><path d="M17 14v6M14 17h6"/>'),
   startup: svg('<path d="M12 3v8"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/>'),
+  space: svg('<path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 2.5a9 9 0 0 1 6.5 6.5H15z"/>'),
   settings: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
 };
 
@@ -598,6 +612,45 @@ function scanAll() {
   void scanJunk();
   void scanRegistry();
   void scanStartup();
+}
+
+// ------------------------------------------------------------------ disk space
+/** First visit: list the drives and analyse the system drive straight away (it only reads). */
+async function loadSpace() {
+  try {
+    S.sp.drives = await invoke<SpDrive[]>("space_drives");
+  } catch (e) {
+    S.sp.err = errText(e);
+  }
+  const sys = S.sp.drives?.find((d) => d.system);
+  if (sys && !S.sp.sum && !S.sp.loading) return scanSpace(sys.root);
+  render();
+}
+
+async function scanSpace(root: string) {
+  Object.assign(S.sp, { loading: true, root, err: "", prog: null, sum: null, view: null, tab: "notable" });
+  render();
+  try {
+    S.sp.sum = await invoke<SpSummary>("space_scan", { root });
+    S.sp.view = await invoke<SpView>("space_children", { path: root });
+    S.sp.drives = await invoke<SpDrive[]>("space_drives");
+  } catch (e) {
+    S.sp.err = errText(e);
+  } finally {
+    S.sp.loading = false;
+    S.sp.prog = null;
+    render();
+  }
+}
+
+async function spaceOpen(path: string) {
+  try {
+    S.sp.view = await invoke<SpView>("space_children", { path });
+    S.sp.tab = "tree";
+  } catch (e) {
+    toast(errText(e), "bad");
+  }
+  render();
 }
 
 // ------------------------------------------------------------------ startup items
@@ -1156,12 +1209,13 @@ function renderNav() {
     ["bench", t("跑分与稳定性"), S.job?.task === "stress" || S.job?.task === "bench" ? "…" : "", "soft"],
     ["repair", t("系统修复"), "", ""],
     ["junk", t("垃圾清理"), S.junk && junkTotal() > 0 ? fmtSize(junkTotal()) : "", "soft"],
+    ["space", t("磁盘空间"), S.sp.loading ? "…" : "", "soft"],
     ["registry", t("注册表"), S.reg && regCount() ? String(regCount()) : "", ""],
     ["startup", t("开机启动"), stUnused() ? String(stUnused()) : "", "soft"],
     ["settings", t("设置"), "", ""],
   ];
   const section: Partial<Record<Page, string>> = { apps: t("更新"), hardware: t("硬件"), repair: t("维护"), settings: "" };
-  const order: Page[] = ["home", "apps", "drivers", "winupdate", "hardware", "monitor", "bench", "disks", "repair", "junk", "registry", "startup", "settings"];
+  const order: Page[] = ["home", "apps", "drivers", "winupdate", "hardware", "monitor", "bench", "disks", "repair", "junk", "space", "registry", "startup", "settings"];
   $("#nav").innerHTML = order
     .map((p) => items.find((x) => x[0] === p)!)
     .map(([p, label, badge, cls]) => `${p in section ? `<div class="nav-sec">${esc(section[p] ?? "")}</div>` : ""}<button class="nav-item ${S.page === p ? "active" : ""}" data-act="nav" data-page="${p}" title="${esc(label)}">
@@ -1714,6 +1768,87 @@ function pageRegistry() {
   return h;
 }
 
+// tag colour and label per note kind (labels translated where shown)
+const SP_KIND: Record<string, [string, string]> = {
+  system: ["", tk("系统文件")], clean: ["info", tk("可以清理")], user: ["", tk("你的文件")], chat: ["warn", tk("聊天记录")], game: ["", tk("游戏")],
+  vm: ["warn", tk("虚拟磁盘")], cache: ["", tk("缓存")], app: ["", tk("软件")], cloud: ["info", tk("云盘")],
+};
+
+/** One row of the space lists; `of` is what the bar compares against. */
+function spRow(i: SpItem, of: number, showPath: boolean) {
+  const k = i.note ? SP_KIND[i.note.kind] : undefined;
+  const name = i.dir && !i.link && i.path ? `<span class="sp-link" data-act="space-open" data-id="${esc(i.path)}">${esc(i.name)}</span>` : esc(i.name);
+  const tags = `${k ? `<span class="tag ${k[0]}">${esc(t(k[1]))}</span>` : ""}${i.link ? `<span class="tag">${esc(t("链接，不计大小"))}</span>` : ""}${
+    i.denied ? `<span class="tag warn" title="${esc(t("里面有文件夹没有权限读取，实际可能更大"))}">${esc(t("不完整"))}</span>` : ""}`;
+  const act = i.note?.action;
+  return `<tr><td><div class="name">${name} ${tags}</div>${showPath && i.path ? `<div class="meta mono" style="word-break:break-all">${esc(i.path)}</div>` : ""}
+      ${i.note ? `<div class="meta">${esc(i.note.text)}</div>` : ""}${act ? `<div style="margin-top:6px"><button class="btn sm" data-act="space-act" data-kind="${act.kind}" data-id="${esc(act.target)}">${esc(act.label)}</button></div>` : ""}</td>
+    <td style="width:150px"><div>${esc(fmtSize(i.size))}</div>${barHtml(of > 0 ? (i.size / of) * 100 : 0)}</td>
+    <td style="width:84px;text-align:right">${i.path && !i.link ? `<button class="btn sm" data-act="space-reveal" data-id="${esc(i.path)}" title="${esc(t("在资源管理器里显示"))}">${esc(t("打开"))}</button>` : ""}</td></tr>`;
+}
+
+function pageSpace() {
+  const sp = S.sp;
+  let h = `<h1>${esc(t("磁盘空间"))}</h1><p class="sub">${esc(t("看看硬盘空间都被什么占了，哪些能清理、该怎么清理。这里只读取，不会删除任何东西。"))}</p>`;
+  if (sp.err) h += `<div class="note bad">${esc(sp.err)}</div>`;
+  if (!sp.drives) return h + loadingBlock(t("正在读取硬盘列表…"));
+  h += `<div class="sp-drives">${sp.drives
+    .map((d) => {
+      const used = d.total - d.free;
+      const pct = d.total ? (used / d.total) * 100 : 0;
+      const cur = sp.root === d.root && (!!sp.sum || sp.loading);
+      return `<div class="panel sp-drive${cur ? " on" : ""}"><div class="name">${esc(d.root.replace(/\\$/, ""))} ${esc(d.label)}${d.system ? ` <span class="tag">${esc(t("系统盘"))}</span>` : ""}</div>
+        <div class="bar big${pct >= 90 ? " bad" : pct >= 80 ? " warn" : ""}"><i style="width:${pct.toFixed(1)}%"></i></div>
+        <div class="meta">${esc(t("已用 {used}，共 {total}，剩余 {free}", { used: fmtSize(used), total: fmtSize(d.total), free: fmtSize(d.free) }))}</div>
+        <button class="btn sm${cur ? "" : " primary"}" data-act="space-scan" data-id="${esc(d.root)}" ${sp.loading ? "disabled" : ""}>${esc(sp.sum && sp.root === d.root ? t("重新分析") : t("分析"))}</button></div>`;
+    })
+    .join("")}</div>`;
+  if (sp.loading) {
+    const p = sp.prog;
+    return h + `<div class="panel">${barHtml(p ? p.percent : null, true)}
+      <div class="meta" style="margin-top:8px">${esc(p ? t("已找到 {n} 个文件，共 {size}", { n: p.files.toLocaleString(), size: fmtSize(p.bytes) }) : t("正在分析 {drive}…", { drive: sp.root }))}</div>
+      ${p?.current ? `<div class="meta mono ellipsis">${esc(p.current)}</div>` : ""}
+      <div style="margin-top:10px"><button class="btn sm" data-act="space-cancel">${esc(t("停止"))}</button></div></div>`;
+  }
+  const s = sp.sum;
+  if (!s) return h;
+  const used = s.drive.total - s.drive.free;
+  h += `<div class="note">${esc(t("找到 {n} 个文件，共 {size}（这块硬盘已用 {used}），用时 {time}。", { n: s.files.toLocaleString(), size: fmtSize(s.scanned), used: fmtSize(used), time: fmtElapsed(s.elapsed_ms) }))}`;
+  if (used > s.scanned + 2 ** 30) h += `<div class="meta">${esc(t("已用空间比找到的文件多 {gap}：多出来的是系统还原点、没有权限读取的文件夹，以及文件系统自己的数据。", { gap: fmtSize(used - s.scanned) }))}</div>`;
+  else if (s.scanned > used + 2 ** 30) h += `<div class="meta">${esc(t("找到的比已用空间还多：有的系统文件在几个文件夹里各出现一次（硬链接），实际只占一份。"))}</div>`;
+  h += `</div>`;
+  if (s.denied && !s.admin)
+    h += `<div class="note warn">${esc(t("有 {n} 个文件夹没有权限读取，大小没算进去。以管理员身份重新打开可以看全。", { n: s.denied }))}
+      <button class="btn sm" data-act="space-admin">${esc(t("以管理员身份重新打开"))}</button></div>`;
+  if (s.cloud > 2 ** 20) h += `<div class="note info">${esc(t("还有 {size} 的文件只存在云端（OneDrive 等），没有占这块硬盘。", { size: fmtSize(s.cloud) }))}</div>`;
+  const tabs: [string, string][] = [["notable", t("值得注意")], ["tree", t("按文件夹")], ["files", t("最大的文件")]];
+  h += `<div class="toolbar"><div class="tabs">${tabs.map(([k, l]) => `<button class="${sp.tab === k ? "on" : ""}" data-act="space-tab" data-id="${k}">${esc(l)}</button>`).join("")}</div></div>`;
+  if (sp.tab === "notable") {
+    const rows = [...s.notable];
+    if (s.restore_points) rows.push({ path: "", name: t("系统还原点"), size: s.restore_points, dir: false, files: 0, denied: false, link: false, note: s.restore_note });
+    rows.sort((a, b) => b.size - a.size);
+    const cleanable = rows.filter((r) => r.note?.kind === "clean").reduce((a, r) => a + r.size, 0);
+    h += `<p class="meta" style="margin:0 0 8px">${esc(t("我们认识的大文件夹和大文件，按大小排列，并说明能不能删、该怎么清理。"))}${
+      cleanable ? " " + esc(t("其中标着“可以清理”的一共 {size}。", { size: fmtSize(cleanable) })) : ""}</p>`;
+    h += rows.length ? `<div class="tbl sp"><table class="fixed">${rows.map((r) => spRow(r, used, true)).join("")}</table></div>` : `<div class="panel empty">${esc(t("没有发现特别占地方的已知项目。可以在“按文件夹”里自己看看。"))}</div>`;
+  } else if (sp.tab === "files") {
+    h += `<p class="meta" style="margin:0 0 8px">${esc(t("这块硬盘上最大的 {n} 个文件。", { n: s.big.length }))}</p>
+      <div class="tbl sp"><table class="fixed">${s.big.map((r) => spRow(r, s.big[0]?.size ?? 0, true)).join("")}</table></div>`;
+  } else if (sp.view) {
+    const v = sp.view;
+    const last = v.crumbs.length - 1;
+    h += `<div class="sp-crumbs">${v.crumbs.map(([n, p], i) => (i === last ? `<b>${esc(n)}</b>` : `<span class="sp-link" data-act="space-open" data-id="${esc(p)}">${esc(n)}</span>`)).join(" › ")}
+      <span class="muted"> · ${esc(t("{size}，{n} 个文件", { size: fmtSize(v.size), n: v.files.toLocaleString() }))}</span></div>`;
+    const rows = v.items.map((i) => ({ size: i.size, html: spRow(i, v.size, false) }));
+    if (v.own_files)
+      rows.push({ size: v.own, html: `<tr><td><div class="name muted">${esc(t("直接放在这个文件夹里的 {n} 个文件", { n: v.own_files }))}</div></td><td style="width:150px"><div>${esc(fmtSize(v.own))}</div>${barHtml(v.size ? (v.own / v.size) * 100 : 0)}</td><td></td></tr>` });
+    rows.sort((a, b) => b.size - a.size);
+    if (v.more) rows.push({ size: 0, html: `<tr><td colspan="3" class="muted">${esc(t("还有 {n} 个更小的文件夹，共 {size}", { n: v.more, size: fmtSize(v.more_size) }))}</td></tr>` });
+    h += rows.length ? `<div class="tbl sp"><table class="fixed">${rows.map((r) => r.html).join("")}</table></div>` : `<div class="panel empty">${esc(t("这个文件夹是空的"))}</div>`;
+  }
+  return h;
+}
+
 function pageStartup() {
   const busy = !!S.busy;
   let h = `<h1>${esc(t("开机启动"))}</h1><p class="sub">${esc(t("开机时自动运行的程序和后台服务。关掉用不上的，开机更快、后台更清爽。什么都不会被删除，随时可以改回来；更改在下次开机后生效。"))}</p>`;
@@ -2041,7 +2176,7 @@ function render() {
   const main = $("#main");
   const pages: Record<Page, () => string> = {
     home: pageHome, apps: pageApps, drivers: pageDrivers, winupdate: pageWinUpdate, disks: pageDisks, hardware: pageHardware, monitor: pageMonitor, bench: pageBench, repair: pageRepair,
-    junk: pageJunk, registry: pageRegistry, startup: pageStartup, settings: pageSettings,
+    junk: pageJunk, space: pageSpace, registry: pageRegistry, startup: pageStartup, settings: pageSettings,
   };
   const scroll = main.scrollTop;
   const focused = document.activeElement?.id ?? "";
@@ -2078,6 +2213,16 @@ document.addEventListener("click", async (ev) => {
     case "scan-registry": void scanRegistry(); break;
     case "scan-startup": S.stResult = null; void scanStartup(); break;
     case "apply-startup": void applyStartup(); break;
+    case "space-scan": void scanSpace(id); break;
+    case "space-cancel": void invoke("space_cancel"); break;
+    case "space-open": void spaceOpen(id); break;
+    case "space-reveal": void invoke("space_reveal", { path: id }).catch((e) => toast(errText(e), "bad")); break;
+    case "space-tab": S.sp.tab = id as typeof S.sp.tab; render(); break;
+    case "space-act":
+      if (el.dataset.kind === "page") goPage(id as Page);
+      else void invoke("open_settings", { page: id }).catch((e) => toast(errText(e), "bad"));
+      break;
+    case "space-admin": void askAdmin(t("读取所有文件夹的大小")); break;
     case "startup-reset": S.stWant.clear(); render(); break;
     case "startup-off-unused":
       for (const i of S.st ?? []) if (i.hint?.level === "unused" && i.enabled) S.stWant.set(i.id, false);
@@ -3244,6 +3389,7 @@ function goPage(p: Page) {
   if (S.page === "hardware" && !H.hw && !H.hwLoading) void loadHw();
   if (S.page === "bench" && !H.drives.length) void loadDrives();
   if (S.page === "startup" && !S.st && !S.stLoading) void scanStartup();
+  if (S.page === "space" && !S.sp.drives) void loadSpace();
   render();
 }
 
@@ -3269,6 +3415,11 @@ function goPage(p: Page) {
       S.job.message = p.message;
     }
     scheduleRender();
+  });
+  await listen<SpProgress>("space-progress", (e) => {
+    if (!S.sp.loading) return;
+    S.sp.prog = e.payload;
+    if (S.page === "space") scheduleRender();
   });
   await listen<Snapshot>("sensors", (e) => onSensors(e.payload));
   await listen<StressStatus>("stress", (e) => onStress(e.payload));

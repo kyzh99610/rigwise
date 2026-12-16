@@ -25,7 +25,7 @@ use windows::Win32::Security::{
     GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType,
     TokenElevationTypeFull, TokenElevationTypeLimited,
 };
-use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, ResetEvent, WaitForSingleObject};
+use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess, OpenEventW, OpenProcessToken, ResetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE, SYNCHRONIZATION_SYNCHRONIZE};
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::{settings, tray, util};
@@ -233,9 +233,12 @@ fn create_quit_event() -> Result<HANDLE, String> {
         bInheritHandle: false.into(),
     };
     // manual reset: one signal reaches every running RigWise (normal and elevated)
-    let h = unsafe { CreateEventW(Some(&sa), true, false, &HSTRING::from(QUIT_EVENT)) };
+    let name = HSTRING::from(QUIT_EVENT);
+    let h = unsafe { CreateEventW(Some(&sa), true, false, &name) };
     unsafe { LocalFree(Some(HLOCAL(sd.0))) };
-    h.map_err(|e| e.message())
+    // Another copy made it already and this one has normal rights: CreateEventW asks for full
+    // access, which the DACL gives only to administrators. Waiting and resetting is all we need.
+    h.or_else(|_| unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE | EVENT_MODIFY_STATE, false, &name) }).map_err(|e| e.message())
 }
 
 /// Wait for the installer's "please quit" signal. Idle → quit like the tray's 退出 (so the

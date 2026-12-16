@@ -590,7 +590,7 @@ fn temp_path_raw() -> PathBuf {
     PathBuf::from(env("TEMP"))
 }
 
-fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
+pub fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
     unsafe {

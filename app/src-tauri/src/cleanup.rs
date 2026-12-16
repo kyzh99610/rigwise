@@ -160,6 +160,9 @@ fn targets() -> Vec<Target> {
             paths: vec![
                 PathBuf::from(format!("{local}\\CrashDumps")),
                 PathBuf::from(format!("{windir}\\Minidump")),
+                // kernel reports Windows writes when a driver hangs or resets (graphics driver
+                // timeouts write WATCHDOG dumps, often several GB)
+                PathBuf::from(format!("{windir}\\LiveKernelReports")),
             ],
             use_age: false,
             default_on: false,
