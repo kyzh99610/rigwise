@@ -2407,6 +2407,7 @@ type Cpu = {
   name: string; vendor: string; codename: string; socket: string; family: number; model: number; stepping: number; packages: number;
   cores: number; threads: number; p_cores: number; e_cores: number; base_mhz: number; max_mhz: number; bus_mhz: number;
   p_max_mhz: number; e_max_mhz: number; measured: CoreClock[]; caches: Cache[]; features: string[]; microcode: string; virtualization: string;
+  l3: L3Domain[]; x3d: X3dSched | null;
   mobile: boolean;
 };
 type Board = {
@@ -2424,6 +2425,15 @@ type NvGpu = {
   power_min: number | null; power_max: number | null;
 };
 type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; nv: NvGpu | null; link: PcieLink | null };
+/** One L3 cache and the cores sharing it (a CCD on Ryzen); `vcache` = the stacked 3D V-Cache */
+type L3Domain = { size_kb: number; lps: number[]; cores: number[]; cores_text: string; vcache: boolean };
+/** AMD's 3D V-Cache Performance Optimizer; `summary` and `apps` arrive translated */
+type X3dSched = { installed: boolean; running: boolean; summary: string; apps: string[]; game_mode: boolean; game_bar: boolean };
+const l3Text = (d: L3Domain) => {
+  const p = { cores: d.cores_text, mb: Math.round(d.size_kb / 1024) };
+  return d.vcache ? t("核心 {cores} · {mb} MB L3（3D V-Cache）", p) : t("核心 {cores} · {mb} MB L3", p);
+};
+const x3dText = (x: X3dSched) => [x.running ? x.summary : t("AMD 的 3D V-Cache 调度驱动没有运行"), ...x.apps].filter(Boolean).join(" · ");
 type Os = {
   name: string; version: string; build: string; installed: string; upgraded: string; uptime: string; arch: string; computer: string;
   unexpected: number; unexpected_bsod: number; unexpected_last: string; hw_errors?: HwErrors;
@@ -2641,6 +2651,7 @@ function pageHardware() {
       ${smuKv(hw.ring0)}
     </div>
     <div class="kv-grid">${c.caches.map((x) => kv(t("L{level} 缓存", { level: x.level }), esc(cacheText(x)))).join("")}</div>
+    ${c.l3.length > 1 || c.x3d ? `<div class="kv-grid">${c.l3.length > 1 ? c.l3.map((d, i) => kv(t("CCD {n}", { n: i + 1 }), esc(l3Text(d)))).join("") : ""}${c.x3d ? kv(t("3D V-Cache 调度"), esc(x3dText(c.x3d))) : ""}</div>` : ""}
     <p class="muted small">${esc(t("“实测”是读取那一刻真正跑出来的速度（别的程序也在用 CPU 时会低一些），不是这颗 CPU 能到的最高频率。HWiNFO 的 Core Clock 显示的是 CPU 报告的倍频 × 外频，它的“最大值”会记下极短的一瞬间，所以通常比这里高；和这里可比的是 HWiNFO 的“有效频率 (Effective Clock)”。以管理员身份运行并装了底层驱动时，“实时监控”里两种都会显示。"))}</p>
     <details><summary>${esc(t("每个核心的实测频率（{n} 个核心）", { n: perCore.size }))}</summary>
       <div class="toolbar" style="margin-top:10px"><span class="muted small grow">${esc(t("方法：把测试线程固定到每个核心上，运行一段每条指令正好 1 个时钟周期的固定指令序列，用实际完成的周期数除以时间。Windows 任务管理器在新 CPU 上显示的“速度”是估算值，常常不准，这里不用它。空闲时核心会降频，所以每次测量会有差别。"))}</span>

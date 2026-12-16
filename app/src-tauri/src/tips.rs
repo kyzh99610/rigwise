@@ -448,6 +448,29 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             None => {}
         }
     }
+    // split-cache X3D (7950X3D, 9950X3D …): AMD's driver learns that a game runs from Windows Game
+    // Mode and Xbox Game Bar; without them games may stay on the CCD without the stacked cache
+    let split_cache = c.l3.iter().any(|d| d.vcache) && c.l3.iter().any(|d| !d.vcache);
+    if let (true, Some(x)) = (split_cache, &c.x3d) {
+        if x.running && (!x.game_mode || !x.game_bar) {
+            let mut how: Vec<String> = vec![];
+            if !x.game_mode {
+                how.push(tr!("打开 Windows 设置 → 游戏 → 游戏模式，把它打开"));
+            }
+            if !x.game_bar {
+                how.push(tr!("从 Microsoft Store 重新安装 Xbox Game Bar，并保持更新"));
+            }
+            how.push(tr!("打开后进一次游戏，在「实时监控」里看：带 3D 缓存的那组核心在忙，另一组核心大多处于休眠，就说明生效了"));
+            let how: Vec<&str> = how.iter().map(|s| s.as_str()).collect();
+            t.push(tip(
+                "warn",
+                "CPU",
+                &if !x.game_mode { tr!("游戏模式关着，3D V-Cache 调度认不出游戏") } else { tr!("Xbox Game Bar 被卸载了，3D V-Cache 调度认不出游戏") },
+                &tr!("{cpu} 只有一组核心带 3D 缓存。AMD 的调度驱动靠 Windows 游戏模式和 Xbox Game Bar 发现游戏，再把游戏放到带缓存的那组核心上；少了它们，游戏可能跑在没有 3D 缓存的核心上，帧数明显偏低。", cpu = c.name),
+                &how,
+            ));
+        }
+    }
     if c.vt_off_in_bios {
         t.push(tip(
             "info",
