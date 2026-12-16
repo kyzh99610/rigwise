@@ -806,23 +806,29 @@ pub fn modules(refresh: bool) -> Result<Vec<Spd>, String> {
 /// Live DIMM temperatures (only modules that have a sensor).
 pub struct DimmTemps {
     bus: Smbus,
-    slots: Vec<(String, u8, bool)>, // label, SPD address, DDR5
+    slots: Vec<(String, String, u8, bool)>, // id (slot guessed from the address), label, SPD address, DDR5
 }
 
 impl DimmTemps {
     pub fn new() -> Result<DimmTemps, String> {
         let mods = modules(false)?;
-        let slots: Vec<(String, u8, bool)> = mods.iter().filter(|m| m.thermal_sensor).map(|m| (m.slot.clone(), m.addr, m.kind == "DDR5")).collect();
+        // labelled like 硬件信息 (the SMBIOS slot of the stick with the same serial); the id
+        // keeps the address-based guess so CSV columns and the shared memory stay the same
+        let mut named = mods.clone();
+        crate::hw::name_spd_slots(&mut named, &crate::hw::memory_modules());
+        let slots: Vec<(String, String, u8, bool)> =
+            mods.iter().zip(&named).filter(|(m, _)| m.thermal_sensor).map(|(m, n)| (m.slot.clone(), n.slot.clone(), m.addr, m.kind == "DDR5")).collect();
         if slots.is_empty() {
             return Err(tr!("内存条没有温度传感器"));
         }
         Ok(DimmTemps { bus: Smbus::open()?, slots })
     }
 
-    pub fn read(&self) -> Vec<(String, f64)> {
+    /// (id, label, °C) per module with a sensor
+    pub fn read(&self) -> Vec<(String, String, f64)> {
         let Some(_l) = BusLock::take(ring0::LOCK_SMBUS, 300) else { return vec![] };
         let mut out = vec![];
-        for (label, addr, ddr5) in &self.slots {
+        for (id, label, addr, ddr5) in &self.slots {
             let t = if *ddr5 {
                 match (self.bus.read_byte(*addr, 0x31), self.bus.read_byte(*addr, 0x32)) {
                     (Ok(lo), Ok(hi)) => {
@@ -841,7 +847,7 @@ impl DimmTemps {
                 })
             };
             if let Some(t) = t.filter(|t| *t > -20.0 && *t < 125.0) {
-                out.push((label.clone(), t));
+                out.push((id.clone(), label.clone(), t));
             }
         }
         out

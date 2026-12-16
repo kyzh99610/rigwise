@@ -278,7 +278,7 @@ struct Ring0Mon {
     state: String,
     why: String,
     last_hwm: superio::Sample,
-    last_dimms: Vec<(String, f64)>,
+    last_dimms: Vec<(String, String, f64)>,
     fan_err: String,
     dimm_err: String,
     smu_err: String,
@@ -1168,8 +1168,8 @@ impl Sampler {
             if self.tick % 5 == 1 || self.r0.last_dimms.is_empty() {
                 self.r0.last_dimms = d.read();
             }
-            for (slot, t) in self.r0.last_dimms.clone() {
-                self.push(&mut r, &format!("dimm_{slot}"), &tr!("内存"), &tr!("内存条 {slot} 温度", slot), "°C", t, "");
+            for (id, slot, t) in self.r0.last_dimms.clone() {
+                self.push(&mut r, &format!("dimm_{id}"), &tr!("内存"), &tr!("内存条 {slot} 温度", slot), "°C", t, "");
             }
         }
 
