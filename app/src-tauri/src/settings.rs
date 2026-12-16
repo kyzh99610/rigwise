@@ -41,6 +41,9 @@ pub struct Settings {
     /// Display language: "system" follows Windows, otherwise a code from `i18n::LANGS`.
     /// Empty only before the first start (then the installer's choice may count, see `i18n::init`).
     pub language: String,
+    /// Administrator accounts: ask UAC for administrator rights when the app starts ("否" still
+    /// opens it, with normal rights). Off = always start with normal rights.
+    pub ask_admin_on_start: bool,
 }
 
 impl Default for Settings {
@@ -61,6 +64,7 @@ impl Default for Settings {
             auto_update: true,
             shared_memory: false,
             language: String::new(),
+            ask_admin_on_start: true,
         }
     }
 }

@@ -3,6 +3,8 @@
 #[macro_use]
 mod i18n;
 mod tray;
+mod instance;
+mod elevation;
 mod apps;
 mod cleanup;
 mod disk;
@@ -36,10 +38,11 @@ mod msr;
 mod spd;
 mod memtiming;
 mod superio;
+mod asusfan;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use progress::Reporter;
 
@@ -105,10 +108,18 @@ async fn reboot_now() -> Result<(), String> {
 
 #[tauri::command]
 fn relaunch_admin(app: AppHandle) -> Result<(), String> {
-    let child = system::relaunch_as_admin()?;
+    // the elevated copy has to take the single-instance lock itself
+    instance::release();
+    let child = match elevation::relaunch_elevated() {
+        Ok(c) => c,
+        Err(e) => {
+            instance::reclaim();
+            return Err(e.message());
+        }
+    };
     if !cfg!(debug_assertions) {
         if let Some(h) = child {
-            std::thread::spawn(move || system::wait_and_close(h));
+            std::thread::spawn(move || elevation::wait_and_close(h));
         }
         app.exit(0);
         return Ok(());
@@ -122,7 +133,7 @@ fn relaunch_admin(app: AppHandle) -> Result<(), String> {
     tray::remove(&app);
     if let Some(h) = child {
         std::thread::spawn(move || {
-            system::wait_and_close(h);
+            elevation::wait_and_close(h);
             app.exit(0);
         });
     }
@@ -1082,11 +1093,29 @@ fn drop_own_console() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Only one copy: a second launch brings the running window to the front and quits here,
+    // before any startup work (data migration, leftover sweep, scans, PawnIO).
+    if !instance::claim() {
+        return;
+    }
     #[cfg(debug_assertions)]
     drop_own_console();
     // renamed in 0.6: bring settings, logs and registry backups over from the old data folder
     util::migrate_old_data();
     i18n::init();
+    // Administrator account: ask UAC for an elevated copy before anything else opens; "否" carries
+    // on here with normal rights (the exe itself is asInvoker, see elevation.rs). The elevated copy
+    // takes the single-instance lock itself, so let go of it during the hand-over.
+    if elevation::ask_at_start() {
+        instance::release();
+        if elevation::relaunch_at_start() {
+            return;
+        }
+        // declined: take the lock back (if another copy took it meanwhile, that one is in front now)
+        if !instance::claim() {
+            return;
+        }
+    }
     let admin = if util::is_admin() { tr!("是") } else { tr!("否") };
     util::log(&tr!("RigWise {version} 启动（管理员：{admin}）", version = env!("CARGO_PKG_VERSION"), admin));
     // Leftover "PawnIO in use" marker after a crash → keep ring-0 reads off until the user says so.
@@ -1104,7 +1133,7 @@ pub fn run() {
         unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &dir) };
     }
     // Development builds only: `--debug-port=<n>` (passed on by an admin relaunch, see
-    // system::relaunch_as_admin) or RIGWISE_DEBUG_PORT opens a local WebView2 debugging port, so a test tool can drive
+    // elevation::relaunch_elevated) or RIGWISE_DEBUG_PORT opens a local WebView2 debugging port, so a test tool can drive
     // the elevated window, which Windows keeps out of reach of normal programs. While it is open
     // any local program can control this window, so it is for supervised test runs only.
     #[allow(unused_mut)]
@@ -1201,6 +1230,9 @@ pub fn run() {
         ])
         .setup(|app| {
             tray::create(app.handle())?;
+            instance::listen(app.handle());
+            // the per-user installer asks a running RigWise to quit before it replaces it
+            elevation::listen_for_installer(app.handle().clone(), app.state::<AppState>().busy.clone());
             updater::start(app.handle().clone());
             if settings::load().shared_memory {
                 sensors::set_shared(app.handle(), true);
@@ -1221,6 +1253,7 @@ pub fn run() {
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
                 ring0::clean_exit();
+                instance::release();
             }
         });
 }

@@ -344,49 +344,6 @@ pub fn enable_system_restore() -> Result<(), String> {
     if o.stdout.trim().ends_with("OK") { Ok(()) } else { Err(o.stdout.trim().trim_start_matches("ERR:").to_string()) }
 }
 
-/// Restart this program with administrator rights.
-/// Start this exe again with administrator rights. Returns the new process (handle value; the
-/// caller closes it with `wait_and_close`) when Windows hands one back.
-pub fn relaunch_as_admin() -> Result<Option<isize>, String> {
-    use windows::core::{HSTRING, PCWSTR};
-    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let verb = HSTRING::from("runas");
-    let file = HSTRING::from(exe.as_os_str());
-    // Development builds: RIGWISE_ADMIN_DEBUG_PORT asks for a debugging port in the admin window
-    // (lib.rs). The environment doesn't cross the elevation, so it goes on the command line.
-    let params = match std::env::var("RIGWISE_ADMIN_DEBUG_PORT").ok().and_then(|p| p.parse::<u16>().ok()) {
-        Some(p) if cfg!(debug_assertions) => format!("--debug-port={p}"),
-        _ => String::new(),
-    };
-    let params = HSTRING::from(params);
-    let mut info = SHELLEXECUTEINFOW {
-        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOCLOSEPROCESS,
-        lpVerb: PCWSTR(verb.as_ptr()),
-        lpFile: PCWSTR(file.as_ptr()),
-        lpParameters: PCWSTR(params.as_ptr()),
-        nShow: SW_SHOWNORMAL.0,
-        ..Default::default()
-    };
-    match unsafe { ShellExecuteExW(&mut info) } {
-        Ok(()) => Ok((!info.hProcess.is_invalid()).then_some(info.hProcess.0 as isize)),
-        Err(_) => Err(tr!("没有获得管理员权限（可能在弹窗里点了“否”）")),
-    }
-}
-
-/// Wait until the process from `relaunch_as_admin` ends, then close its handle.
-pub fn wait_and_close(process: isize) {
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
-    let h = HANDLE(process as *mut std::ffi::c_void);
-    unsafe {
-        WaitForSingleObject(h, INFINITE);
-        let _ = CloseHandle(h);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

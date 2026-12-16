@@ -52,7 +52,7 @@ type Disk = {
 type DiskScan = { disks: Disk[]; smartctl: string; admin: boolean; note: string };
 type Settings = {
   restore_point: boolean; defender_scan: boolean; require_signature: boolean; delete_installers: boolean; nvidia_studio: boolean;
-  include_unknown: boolean; temp_min_age_hours: number; min_release_age_days: number; ignored_apps: string[]; ignored_registry: string[]; ring0: boolean; close_to_tray: boolean; auto_update: boolean; shared_memory: boolean; language: string;
+  include_unknown: boolean; temp_min_age_hours: number; min_release_age_days: number; ignored_apps: string[]; ignored_registry: string[]; ring0: boolean; close_to_tray: boolean; auto_update: boolean; shared_memory: boolean; language: string; ask_admin_on_start: boolean;
 };
 /** RigWise's own updates (updater.rs). `phase` is a stable id, `message` is translated. */
 type UpdateStatus = {
@@ -146,8 +146,12 @@ const ICON: Record<string, string> = {
 // labels are translated where shown: t(STAGE[x]), t(label)
 const STAGE: Record<string, string> = {
   wait: tk("排队中"), search: tk("确认中"), download: tk("下载中"), verify: tk("安全检查"), install: tk("安装中"), check: tk("确认版本"),
-  clean: tk("处理中"), restore: tk("还原点"), run: tk("进行中"), stop: tk("停止服务"), done: tk("完成"), error: tk("失败"), hold: tk("等你决定"),
+  clean: tk("处理中"), restore: tk("还原点"), run: tk("进行中"), stop: tk("停止服务"), done: tk("完成"), unsure: tk("已安装，待确认"), error: tk("失败"), hold: tk("等你决定"),
 };
+
+/** Stages after which an item gets no more progress events (held items wait for the user, not for us). */
+const FINISHED = new Set(["done", "unsure", "error", "hold"]);
+const finished = (st?: Status) => !!st && FINISHED.has(st.stage);
 
 // the four steps every update goes through
 const STEPS: [string, string[]][] = [
@@ -191,7 +195,7 @@ function barHtml(pct: number | null | undefined, big = false) {
 
 function statusHtml(st?: Status, steps = false) {
   if (!st) return "";
-  const cls = st.stage === "done" ? "ok" : st.stage === "error" ? "bad" : st.stage === "wait" ? "wait" : st.stage === "hold" ? "warn" : "run";
+  const cls = st.stage === "done" ? "ok" : st.stage === "error" ? "bad" : st.stage === "wait" ? "wait" : st.stage === "hold" || st.stage === "unsure" ? "warn" : "run";
   return `<span class="status ${cls}">${cls === "run" ? '<i class="spin"></i>' : ""}${esc(STAGE[st.stage] ? t(STAGE[st.stage]) : st.stage)}</span>
     ${steps && cls === "run" ? stepsHtml(st.stage) : ""}
     <div class="meta">${esc(st.message)}</div>${cls === "run" ? barHtml(st.pct) : ""}`;
@@ -264,14 +268,22 @@ async function installVendorTool(tool: string) {
   }
 }
 
+/** "等你决定" with the button that approves an update the safety checks held back. */
+function allowHtml(id: string, act: NonNullable<ItemResult["action"]>) {
+  return `<span class="status warn">${esc(t("等你决定"))}</span>
+       <button class="btn sm" style="margin-top:6px" data-act="item-allow" data-id="${esc(id)}" data-kind="${esc(act.kind)}" data-value="${esc(act.value)}">${esc(act.kind === "signer" ? t("仍然安装") : t("现在就装"))}</button>`;
+}
+
+/** The decision a held update from the last run is waiting for, if any. */
+const heldAction = (id: string) => S.appResults.find((x) => x.id === id && x.action)?.action;
+
 /** `live`: the item is queued or being installed again right now (shown instead of the old outcome). */
 function resultHtml(r: ItemResult, live?: Status) {
   const act = r.action;
   const tag = live
     ? statusHtml(live)
     : act
-    ? `<span class="status warn">${esc(t("等你决定"))}</span>
-       <button class="btn sm" style="margin-top:6px" data-act="item-allow" data-id="${esc(r.id)}" data-kind="${esc(act.kind)}" data-value="${esc(act.value)}">${esc(act.kind === "signer" ? t("仍然安装") : t("现在就装"))}</button>`
+    ? allowHtml(r.id, act)
     : !r.ok
     ? `<span class="status bad">${esc(t("失败"))}</span>`
     : r.verified
@@ -372,8 +384,8 @@ function jobStatusMap(task: string): Record<string, Status> | null {
 function jobOverall(j: Job): number | null {
   const map = jobStatusMap(j.task);
   if (j.ids.length > 1 && map) {
-    const done = j.ids.filter((i) => map[i]?.stage === "done" || map[i]?.stage === "error").length;
-    const cur = j.ids.find((i) => map[i] && map[i].stage !== "wait" && map[i].stage !== "done" && map[i].stage !== "error");
+    const done = j.ids.filter((i) => finished(map[i])).length;
+    const cur = j.ids.find((i) => map[i] && map[i].stage !== "wait" && !finished(map[i]));
     const part = cur && map[cur].pct != null ? (map[cur].pct as number) / 100 : 0;
     return ((done + part) / j.ids.length) * 100;
   }
@@ -386,8 +398,8 @@ function jobHtml() {
   const map = jobStatusMap(j.task);
   let which = "";
   if (j.ids.length > 1 && map) {
-    const idx = j.ids.findIndex((i) => map[i] && map[i].stage !== "wait" && map[i].stage !== "done" && map[i].stage !== "error");
-    const done = j.ids.filter((i) => map[i]?.stage === "done" || map[i]?.stage === "error").length;
+    const idx = j.ids.findIndex((i) => map[i] && map[i].stage !== "wait" && !finished(map[i]));
+    const done = j.ids.filter((i) => finished(map[i])).length;
     const n = idx >= 0 ? idx + 1 : Math.min(done + 1, j.ids.length);
     const name = idx >= 0 ? (j.names[j.ids[idx]] ?? "") : "";
     which = name ? t("第 {n} / {total} 项：{name}", { n, total: j.ids.length, name }) : t("第 {n} / {total} 项", { n, total: j.ids.length });
@@ -607,9 +619,23 @@ async function updateApps() {
   if (!list.length) return toast(t("请先勾选要更新的软件"));
   let body = t("将依次更新 {n} 个软件。每个软件都会：\n① 从官方地址下载安装包\n② 核对 SHA-256（必须和微软 winget 官方清单一致）、数字签名，并用 Defender 扫描\n③ 静默安装\n④ 确认版本已经更新\n⑤ 删除安装包\n\n更新时这些软件可能会被关闭，请先保存工作。", { n: list.length });
   if (!S.sys?.is_admin) body += "\n\n" + t("⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。");
-  const r = await modal({ title: t("更新软件"), body, ok: t("开始更新"), extra: S.sys?.is_admin ? undefined : t("以管理员身份重新打开") });
-  if (r === "extra") return askAdmin(t("更新软件"));
-  if (r !== "ok") return;
+  // picked again after the release-age wait held them: offer to skip the wait for exactly these versions
+  const waiting = list.filter((u) => heldAction(u.id)?.kind === "wait");
+  if (waiting.length)
+    body += "\n\n" + t("其中这些上次因为新版本发布还不满等待天数，先没装：\n{names}\n\n点“现在一起装”会跳过等待、直接装这些版本（哈希、签名、签名者、病毒扫描照常检查）；点“开始更新”的话它们继续等。", { names: waiting.map((u) => `• ${u.name} ${u.available}`).join("\n") });
+  // one extra button: the held versions the user picked again win (the banner above still offers 以管理员身份重新打开)
+  const extra = waiting.length ? t("现在一起装") : !S.sys?.is_admin ? t("以管理员身份重新打开") : undefined;
+  const r = await modal({ title: t("更新软件"), body, ok: t("开始更新"), extra });
+  if (r === "extra" && !waiting.length) return askAdmin(t("更新软件"));
+  if (r === "extra") {
+    for (const u of waiting) {
+      try {
+        await invoke("approve_install", { kind: "wait", id: u.id, value: heldAction(u.id)!.value });
+      } catch (e) {
+        return toast(errText(e), "bad");
+      }
+    }
+  } else if (r !== "ok") return;
   await runAppUpdates(list);
 }
 
@@ -1051,6 +1077,13 @@ async function loadLog() {
 }
 
 // ------------------------------------------------------------------ counts for nav + dashboard
+/** Installed version for the update list. winget writes "< 3.15.2" when the installed version is in
+ *  no manifest; the Windows "Apps" list (matched in the scan) has the real number then. */
+function installedCell(u: AppUpdate): string {
+  if (u.installed === "Unknown") return `<span class="muted">${esc(t("未知"))}</span>`;
+  const arp = /^[<>]/.test(u.installed) ? S.apps?.installed.find((a) => a.update_id === u.id)?.version : "";
+  return arp ? `<span title="winget: ${esc(u.installed)}">${esc(arp)}</span>` : esc(u.installed);
+}
 const appCount = () => S.apps?.updates.filter((u) => !u.ignored).length ?? 0;
 const nvUpdate = () => S.drv?.gpus.find((g) => g.vendor === "nvidia" && g.update_available);
 const drvCount = () => (S.drv ? S.drv.wu_drivers.length + (nvUpdate() ? 1 : 0) : 0);
@@ -1214,8 +1247,8 @@ function pageApps() {
       .map(
         (u) => `<tr><td class="chk"><input type="checkbox" data-sel="apps" data-id="${esc(u.id)}" ${S.appSel.has(u.id) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
       <td><div class="name">${esc(u.name)}</div><div class="meta">${esc(u.id)}${u.publisher ? ` · ${esc(u.publisher)}` : ""}${u.scope === "user" ? ` · ${esc(t("仅当前用户"))}` : ""}${u.source !== "winget" ? ` · ${esc(t("来源 {source}", { source: u.source }))}` : ""}</div></td>
-      <td>${u.installed === "Unknown" ? `<span class="muted">${esc(t("未知"))}</span>` : esc(u.installed)}</td><td class="ver-new">${esc(u.available)}</td>
-      <td>${statusHtml(S.appStatus[u.id], true)}</td>
+      <td>${installedCell(u)}</td><td class="ver-new">${esc(u.available)}</td>
+      <td>${S.appStatus[u.id] ? statusHtml(S.appStatus[u.id], true) : heldAction(u.id) ? allowHtml(u.id, heldAction(u.id)!) : ""}</td>
       <td><button class="btn sm" data-act="ignore-app" data-id="${esc(u.id)}" ${busy ? "disabled" : ""} title="${esc(t("以后不再提示这个软件"))}">${esc(t("忽略"))}</button></td></tr>`,
       )
       .join("")}</table></div>`;
@@ -1641,7 +1674,8 @@ function pageSettings() {
   <div class="panel">${languageSetting()}<div class="setting"><div class="grow"><div class="t">${esc(t("颜色主题"))}</div><div class="d">${esc(t("“跟随系统”会跟着 Windows 的浅色/深色模式自动切换。"))}</div></div>
     <div class="tabs">${([["system", t("跟随系统")], ["light", t("浅色")], ["dark", t("深色")]] as [Theme, string][])
       .map(([k, l]) => `<button class="${theme === k ? "on" : ""}" data-act="theme" data-id="${k}">${esc(l)}</button>`).join("")}</div></div>
-    ${toggle("close_to_tray", t("关闭窗口时缩到右下角托盘"), t("打开后点窗口的 × 不会退出，程序留在右下角（鼠标放上去能看到 CPU 占用、温度和内存）；要退出就右键托盘图标选“退出”。"))}</div>
+    ${toggle("close_to_tray", t("关闭窗口时缩到右下角托盘"), t("打开后点窗口的 × 不会退出，程序留在右下角（鼠标放上去能看到 CPU 占用、温度和内存）；要退出就右键托盘图标选“退出”。"))}
+    ${toggle("ask_admin_on_start", t("启动时请求管理员权限"), t("打开机灵时先弹出 Windows 的权限窗口：点“是”能用全部功能，点“否”也能打开，只是只能扫描。关掉后每次都直接以普通权限打开，需要时再点“以管理员身份重新打开”。标准用户账户不会弹这个窗口。"))}</div>
   ${ring0Settings()}
   ${sharedMemSettings()}
   ${updateSettings()}
@@ -2050,10 +2084,11 @@ type Cpu = {
   name: string; vendor: string; codename: string; socket: string; family: number; model: number; stepping: number; packages: number;
   cores: number; threads: number; p_cores: number; e_cores: number; base_mhz: number; max_mhz: number; bus_mhz: number;
   p_max_mhz: number; e_max_mhz: number; measured: CoreClock[]; caches: Cache[]; features: string[]; microcode: string; virtualization: string;
+  mobile: boolean;
 };
 type Board = {
   maker: string; product: string; version: string; system: string; bios_vendor: string; bios_version: string; bios_date: string;
-  firmware: string; secure_boot: string; tpm: string; smbios: string;
+  firmware: string; secure_boot: string; tpm: string; smbios: string; chassis: string; laptop: boolean; laptop_why: string;
 };
 type MemModule = {
   slot: string; size: number; kind: string; form: string; speed: number; configured: number; maker: string; part: string; rank: number;
@@ -2238,7 +2273,7 @@ function pageHardware() {
 
   h += `<h2>${esc(t("检查结果与建议"))}</h2>
     <label class="check-line"><input type="checkbox" data-act-change="oc-tips" ${H.oc ? "checked" : ""}> ${esc(t("同时显示超频 / 调优建议"))}
-      <span class="muted small">${esc(t("（按你的硬件给出常见的调整方向和经验值；不会自动改任何设置，改完一定要做稳定性测试）"))}</span></label>
+      <span class="muted small">${esc(hw.board.laptop ? t("（笔记本只给性能模式、降压和散热方面的建议；不会自动改任何设置）") : t("（按你的硬件给出常见的调整方向和经验值；不会自动改任何设置，改完一定要做稳定性测试）"))}</span></label>
     ${tipsHtml() || `<div class="panel empty">${esc(t("没有发现需要处理的问题"))}</div>`}`;
 
   // CPU
@@ -2308,6 +2343,7 @@ function pageHardware() {
   h += `<h2>${esc(t("主板和系统"))}</h2><div class="panel"><div class="kv-grid">
     ${kv(t("主板"), esc([b.maker, b.product, b.version].filter(Boolean).join(" ")))}
     ${kv(t("整机型号"), esc(b.system))}
+    ${kv(t("机器类型"), `${esc(b.laptop ? t("笔记本") : b.chassis || t("台式机 / 其他"))}${b.laptop_why && (b.laptop || !b.chassis) ? `<span class="muted small">${esc(t("（{v}）", { v: b.laptop_why }))}</span>` : ""}`)}
     ${kv("BIOS", esc(paren(`${b.bios_vendor} ${b.bios_version}`, b.bios_date)))}
     ${kv(t("启动方式"), esc(b.firmware))}
     ${kv(t("安全启动"), esc(b.secure_boot))}
@@ -2414,7 +2450,7 @@ function memRing0(r: Ring0Hw) {
   for (const list of groups.values()) {
     const x = list[0];
     const many = list.length > 1;
-    h += `<div class="panel" style="margin:8px 0;background:#fafbfd"><b>${esc(t("插槽 {slots}", { slots: list.map((y) => y.slot).join(" / ") }))}</b>${many ? `<span class="muted small">${esc(t("（{n} 根相同）", { n: list.length }))}</span>` : ""}
+    h += `<div class="panel" style="margin:8px 0;background:var(--panel-2)"><b>${esc(t("插槽 {slots}", { slots: list.map((y) => y.slot).join(" / ") }))}</b>${many ? `<span class="muted small">${esc(t("（{n} 根相同）", { n: list.length }))}</span>` : ""}
       <span class="muted small">SMBus ${list.map((y) => `0x${y.addr.toString(16).toUpperCase()}`).join(" ")}</span>
       <div class="kv-grid">
         ${kv(t("类型"), esc([x.kind, x.module_type, x.size_mb ? fmtSize(x.size_mb * 1048576) : "", x.ranks ? `${x.ranks} rank` : ""].filter(Boolean).join(" · ")))}
@@ -2502,8 +2538,12 @@ function monOverview(s: Snapshot) {
         <td>${lim ? "" : readingValue(r, r.min)}</td><td>${lim ? "" : readingValue(r, r.max)}</td><td>${lim ? "" : readingValue(r, r.avg)}</td></tr>`;
     }
   }
+  // ASUS laptop fans come from the embedded controller by name ("CPU 风扇"): the desktop note about
+  // Super I/O channel names and per-core DTS doesn't apply there
+  const fanKeys = s.readings.filter((r) => r.key.startsWith("fan_")).map((r) => r.key);
+  const ecFansOnly = fanKeys.length > 0 && fanKeys.every((k) => k.startsWith("fan_ASUS_"));
   h += `</table></div>${ring0Hint(s)}${s.fans_note && !s.ring0 ? `<p class="muted small">${esc(t("主板风扇转速：{note}", { note: s.fans_note }))}</p>` : ""}
-    <p class="muted small">${esc(t("“ACPI 温度区”是主板固件报告的温度，通常不是 CPU 核心温度。"))}${s.ring0 ? "" : esc(t("CPU 温度是每个核心内置的数字温度传感器（DTS）读数；风扇名称是主板芯片上的通道名，具体接在哪个插针上以主板说明书为准。"))}</p>`;
+    <p class="muted small">${esc(t("“ACPI 温度区”是主板固件报告的温度，通常不是 CPU 核心温度。"))}${s.ring0 || ecFansOnly ? "" : esc(t("CPU 温度是每个核心内置的数字温度传感器（DTS）读数；风扇名称是主板芯片上的通道名，具体接在哪个插针上以主板说明书为准。"))}</p>`;
   return h;
 }
 
@@ -3001,6 +3041,14 @@ function goPage(p: Page) {
   await listen<Snapshot>("sensors", (e) => onSensors(e.payload));
   await listen<StressStatus>("stress", (e) => onStress(e.payload));
   await listen<string>("tray-nav", (e) => goPage(e.payload as Page));
+  // a new installer asked RigWise to quit while a job is running (nsis/hooks.nsh)
+  await listen<string>("installer-waiting", (e) =>
+    void modal({
+      title: t("安装程序在等机灵退出"),
+      body: t("新版本的安装程序想关闭机灵，但现在正在{what}。\n等它做完后，在安装程序里点“重试”。", { what: e.payload }),
+      ok: t("知道了"),
+    }),
+  );
   await listen<UpdateStatus>("update", (e) => onUpdate(e.payload));
   // tick the elapsed-time label without re-rendering everything
   setInterval(() => {

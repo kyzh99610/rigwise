@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
-use crate::{clock, disk, msr, nvml, pdh, procs, ring0, sharedmem, spd, superio, system, util};
+use crate::{asusfan, clock, disk, msr, nvml, pdh, procs, ring0, sharedmem, spd, superio, system, util};
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Reading {
@@ -367,6 +367,10 @@ struct Sampler {
     start: Instant,
     last_engines: Vec<GpuEngines>,
     r0: Ring0Mon,
+    /// ASUS laptop fans (embedded controller, read through ASUS's WMI interface, no PawnIO)
+    asus: Option<asusfan::AsusFans>,
+    asus_tried: bool,
+    last_asus: Vec<(&'static str, u32)>,
 }
 
 fn adapters() -> Vec<(String, String)> {
@@ -481,6 +485,9 @@ impl Sampler {
             start: Instant::now(),
             last_engines: vec![],
             r0: Ring0Mon::default(),
+            asus: None,
+            asus_tried: false,
+            last_asus: vec![],
         }
     }
 
@@ -551,7 +558,14 @@ impl Sampler {
         self.r0.refresh();
         snap.ring0 = self.r0.why.clone();
         snap.ring0_state = self.r0.state.clone();
-        if self.r0.fans.is_none() {
+        if !self.asus_tried {
+            self.asus_tried = true;
+            if let Ok(f) = asusfan::AsusFans::open() {
+                util::log(&tr!("风扇转速：通过华硕笔记本的 WMI 接口读取 {n} 个风扇", n = f.count()));
+                self.asus = Some(f);
+            }
+        }
+        if self.r0.fans.is_none() && self.asus.is_none() {
             snap.fans_note = self.r0.fan_err.clone();
         }
         let cpu_now = self.r0.cpu.as_mut().map(|c| c.sample());
@@ -839,6 +853,15 @@ impl Sampler {
             let g = tr!("主板 · 风扇（{chip}）", chip = f.chip);
             for x in self.r0.last_fans.clone() {
                 self.push(&mut r, &format!("fan_{}", x.id), &g, &x.label, "RPM", x.rpm as f64, "");
+            }
+        }
+        if let Some(f) = &self.asus {
+            if self.tick % 2 == 1 || self.last_asus.is_empty() {
+                self.last_asus = f.read();
+            }
+            let g = tr!("主板 · 风扇（{chip}）", chip = "ASUS EC");
+            for (id, rpm) in self.last_asus.clone() {
+                self.push(&mut r, &format!("fan_{id}"), &g, &asusfan::fan_label(id), "RPM", rpm as f64, "");
             }
         }
         if let Some(d) = &self.r0.dimms {
