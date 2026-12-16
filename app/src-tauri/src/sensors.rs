@@ -578,12 +578,24 @@ impl Sampler {
             }
         };
         add(self, "smu_ppt", tr!("封装功耗 (PPT)"), "W", n.ppt, lim(n.ppt_limit, "W"));
+        // APUs (mobile and G-series): the three power limits laptop makers tune
+        add(self, "smu_stapm", tr!("持续功耗 (STAPM)"), "W", n.stapm, lim(n.stapm_limit, "W"));
+        add(self, "smu_ppt_fast", tr!("短时功耗 (PPT FAST)"), "W", n.ppt_fast, lim(n.ppt_fast_limit, "W"));
+        add(self, "smu_ppt_slow", tr!("长时功耗 (PPT SLOW)"), "W", n.ppt_slow, lim(n.ppt_slow_limit, "W"));
         add(self, "smu_tdc", tr!("持续电流 (TDC)"), "A", n.tdc, lim(n.tdc_limit, "A"));
         add(self, "smu_edc", tr!("峰值电流 (EDC)"), "A", n.edc, lim(n.edc_limit, "A"));
         add(self, "smu_thm", crate::i18n::t(n.thm_label), "°C", n.thm, n.thm_limit.map(|x| tr!("温度墙 {v} °C", v = format!("{x:.0}"))).unwrap_or_default());
-        add(self, "smu_iod", tr!("IO 芯片热点温度 (IOD)"), "°C", n.iod_temp, String::new());
         add(self, "smu_soc_t", tr!("SoC 部分温度"), "°C", n.soc_temp, tr!("APU 芯片里 SoC 部分（内存控制器、Infinity Fabric 等）的温度"));
-        let svi = tr!("CPU 供电芯片的遥测值（SVI3），和 HWiNFO 的 SVI3 TFN 读数同源；主板 Super I/O 量到的电压测量点不同，通常略高");
+        add(self, "smu_gfx_t", tr!("核显温度"), "°C", n.gfx_temp, String::new());
+        add(self, "smu_l3_t", tr!("L3 缓存温度"), "°C", n.l3_temp, String::new());
+        let skin = n.skin_limit.map(|x| tr!("处理器估算的机身表面温度；到 {v} °C 时它会压低持续功耗", v = format!("{x:.0}"))).unwrap_or_default();
+        add(self, "smu_skin", tr!("机身表面温度（估算）"), "°C", n.skin_temp, skin);
+        add(self, "smu_iod", tr!("IO 芯片热点温度 (IOD)"), "°C", n.iod_temp, String::new());
+        let svi = if n.svi >= 3 {
+            tr!("CPU 供电芯片的遥测值（SVI3），和 HWiNFO 的 SVI3 TFN 读数同源；主板 Super I/O 量到的电压测量点不同，通常略高")
+        } else {
+            tr!("CPU 供电芯片的遥测值（SVI2），由 SMU 按时间平均：负载时和 HWiNFO 的 SVI2 TFN 一致，空闲时更低，因为核心休眠时的低电压也算在内")
+        };
         for (k, rail, v, a, w, t) in [
             ("vdd", &n.vdd, tr!("核心电压 (VDDCR_VDD)"), tr!("核心电流"), tr!("核心供电功耗"), tr!("核心供电模块温度")),
             ("soc", &n.soc, tr!("SoC 电压 (VDDCR_SOC)"), tr!("SoC 电流"), tr!("SoC 供电功耗"), tr!("SoC 供电模块温度")),

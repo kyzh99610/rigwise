@@ -1210,8 +1210,14 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         let n = &p.now;
         let f = |x: Option<f64>, unit: &str| x.map(|v| format!("{v:.0} {unit}")).unwrap_or("?".into());
         line(&tr!("功耗墙"), &format!("PPT {} · TDC {} · EDC {}", f(n.ppt_limit, "W"), f(n.tdc_limit, "A"), f(n.edc_limit, "A")));
+        if n.stapm_limit.is_some() {
+            line(&tr!("持续 / 短时 / 长时功耗墙"), &format!("STAPM {} · PPT FAST {} · PPT SLOW {}", f(n.stapm_limit, "W"), f(n.ppt_fast_limit, "W"), f(n.ppt_slow_limit, "W")));
+        }
         if n.thm_limit.is_some() {
             line(&tr!("温度墙"), &f(n.thm_limit, "°C"));
+        }
+        if n.skin_limit.is_some() {
+            line(&tr!("机身表面温度上限"), &f(n.skin_limit, "°C"));
         }
         line(&tr!("总线频率"), &format!("FCLK {} · UCLK {} · MCLK {}", f(n.fclk, "MHz"), f(n.uclk, "MHz"), f(n.mclk, "MHz")));
         line(&tr!("SMU 固件"), &tr!("{fw}（传感器表 {table}）", fw = p.smu_fw, table = p.table_version));
