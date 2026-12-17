@@ -21,8 +21,7 @@
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
-use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -378,7 +377,7 @@ fn glob(p: &str, s: &str) -> bool {
 
 /// `offer` is newer than `current` in the parts DSA compares: a mask "X.X.O.O" compares only the
 /// first two. No driver at all ("") is older than any.
-fn newer(offer: &str, current: &str, mask: &str) -> bool {
+pub(crate) fn newer(offer: &str, current: &str, mask: &str) -> bool {
     let p = |s: &str| s.split('.').map(|x| x.trim().parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
     let (a, b) = (p(offer), p(current));
     let m: Vec<&str> = mask.split('.').collect();
@@ -480,7 +479,8 @@ pub fn install(group: &[Offer], s: &Settings, rep: &Reporter) -> ItemResult {
 
     rep.send(&item, "install", &tr!("Intel 的安装程序已经打开：请在它的窗口里按提示点完。机灵会等它结束，再确认设备用上了新驱动"));
     log(&format!("Intel install: {} {} ({}) {:?}", o.package, o.version, name, o.options));
-    let waited = match run_installer(&file, &o.options, || all_in(group), || rep.send(&item, "install", &tr!("新驱动已经装上，正在等 Intel 的安装程序关闭…"))) {
+    let lingering = || rep.send(&item, "install", &tr!("新驱动已经装上，正在等 Intel 的安装程序关闭…"));
+    let waited = match util::run_and_wait(&file, &o.options, || all_in(group), lingering, LINGER, MAX_WAIT) {
         Ok(w) => w,
         Err(e) => return fail(r, e, Some(&dir)),
     };
@@ -578,74 +578,6 @@ fn sha1_file(p: &Path) -> Result<String, String> {
         }
         h.update(&buf[..n]);
     }
-}
-
-struct Waited {
-    /// the installer and every process it started have ended
-    ended: bool,
-    /// the first process's exit code
-    code: Option<i32>,
-    timed_out: bool,
-}
-
-/// Run the installer and wait for it and everything it starts (a job object: Intel's graphics
-/// package unpacks itself and starts its real installer, then exits). Once `done` says the
-/// devices run the new driver, wait at most `LINGER` more (`lingering` is called once); never
-/// longer than `MAX_WAIT`. Nothing is killed: the user may still be looking at its window.
-fn run_installer(file: &Path, args: &[String], done: impl Fn() -> bool, lingering: impl Fn()) -> Result<Waited, String> {
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation, QueryInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION};
-
-    let job = unsafe { CreateJobObjectW(None, windows::core::PCWSTR::null()) }.map_err(|e| e.to_string())?;
-    let mut cmd = Command::new(file);
-    cmd.args(args).current_dir(file.parent().unwrap_or(Path::new("."))).env_remove("WEBVIEW2_USER_DATA_FOLDER");
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            unsafe {
-                let _ = CloseHandle(job);
-            }
-            return Err(tr!("无法启动安装程序：{e}", e));
-        }
-    };
-    let in_job = unsafe { AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())) }.is_ok();
-    let active = || {
-        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-        let ok = unsafe { QueryInformationJobObject(Some(job), JobObjectBasicAccountingInformation, &mut info as *mut _ as *mut _, std::mem::size_of_val(&info) as u32, None) }.is_ok();
-        ok && info.ActiveProcesses > 0
-    };
-    let start = Instant::now();
-    let (mut code, mut exited, mut in_since) = (None, false, None::<Instant>);
-    let w = loop {
-        if !exited {
-            if let Ok(Some(s)) = child.try_wait() {
-                exited = true;
-                code = s.code();
-            }
-        }
-        if !(if in_job { active() } else { !exited }) {
-            if !exited {
-                code = child.wait().ok().and_then(|s| s.code());
-            }
-            break Waited { ended: true, code, timed_out: false };
-        }
-        if in_since.is_none() && done() {
-            in_since = Some(Instant::now());
-            lingering();
-        }
-        if in_since.is_some_and(|t| t.elapsed() > LINGER) {
-            break Waited { ended: false, code, timed_out: false };
-        }
-        if start.elapsed() > MAX_WAIT {
-            break Waited { ended: false, code, timed_out: true };
-        }
-        std::thread::sleep(Duration::from_secs(1));
-    };
-    unsafe {
-        let _ = CloseHandle(job);
-    }
-    Ok(w)
 }
 
 // ------------------------------------------------------------------ download and cache
@@ -761,6 +693,7 @@ fn zip_text(zip: &[u8], name: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     const OS: &str = r#"{"OperatingSystems":[
       {"Name":"Windows 11 (25H2), 64-bit","DsaId":"windows-11-25h2-64","CanMatch":true,"Version":"10.0","BuildMin":26200,"BuildMax":26299,"Is64Bit":true,"IsServer":false},
@@ -945,7 +878,7 @@ mod tests {
     }
 
     /// The installer's own process ends at once and leaves a child running (as Intel's graphics
-    /// package does): `run_installer` must wait for the child too, and report the first exit code.
+    /// package does): `util::run_and_wait` must wait for the child too, and report the first exit code.
     #[test]
     #[ignore]
     fn live_intel_job_wait() {
@@ -953,14 +886,14 @@ mod tests {
         // no "" title for start: Rust quotes it as \"\" and start then looks for a program named \"
         let args: Vec<String> = ["/d", "/c", "start", "/min", "ping", "-n", "4", "127.0.0.1"].iter().map(|s| s.to_string()).collect();
         let t = Instant::now();
-        let w = run_installer(&cmd, &args, || false, || {}).unwrap();
+        let w = util::run_and_wait(&cmd, &args, || false, || {}, LINGER, MAX_WAIT).unwrap();
         let secs = t.elapsed().as_secs_f64();
         println!("ended {} code {:?} after {secs:.1} s", w.ended, w.code);
         assert!(w.ended && w.code == Some(0) && !w.timed_out);
         assert!(secs > 2.5, "waited for ping (3 s), not just for cmd");
         // `done` true at once: told once, still waits for the job to end (LINGER is far away)
         let told = std::cell::Cell::new(0);
-        let w = run_installer(&cmd, &args, || true, || told.set(told.get() + 1)).unwrap();
+        let w = util::run_and_wait(&cmd, &args, || true, || told.set(told.get() + 1), LINGER, MAX_WAIT).unwrap();
         assert!(w.ended && told.get() == 1);
     }
 

@@ -125,6 +125,8 @@ pub struct DriverScan {
     /// newer drivers in Intel's own catalog (the install command takes them from here, never
     /// from what the window sends)
     pub intel_offers: Vec<intelcat::Offer>,
+    /// a newer AMD chipset package from amd.com (amddrv.rs), same rule
+    pub amd_offers: Vec<crate::amddrv::Offer>,
 }
 
 // ------------------------------------------------------------------ device categories
@@ -543,7 +545,7 @@ fn storage_bridge(inf: &str) -> bool {
     inf.eq_ignore_ascii_case("usbstor.inf") || inf.eq_ignore_ascii_case("uaspstor.inf")
 }
 
-fn vendor_links(board: Option<(String, String, String)>, pci: &[String], usb: &[String], bridges: &[String], covered: &[String], intel: Option<&intelcat::Check>) -> Vec<VendorLink> {
+fn vendor_links(board: Option<(String, String, String)>, pci: &[String], usb: &[String], bridges: &[String], covered: &[String], intel: Option<&intelcat::Check>, amd: Option<&crate::amddrv::Check>) -> Vec<VendorLink> {
     let mut v = Vec::new();
     if let Some((label, url, model)) = board {
         v.push(VendorLink {
@@ -603,14 +605,18 @@ fn vendor_links(board: Option<(String, String, String)>, pci: &[String], usb: &[
         }
         v.push(l);
     }
-    if pci.iter().any(|x| x == "1022" || x == "1002") {
-        v.push(tool_link(
+    if pci.iter().any(|x| x == "1022" || x == "1002") || amd.is_some() {
+        let mut l = tool_link(
             vendortools::AMD_SOFTWARE,
             tr!("AMD Software（Adrenalin）"),
             tr!("检测到 AMD 平台或显卡。AMD 的最新驱动由这个官方软件检查：打开后在里面检查更新"),
             tr!("检测到 AMD 平台或显卡。AMD 不公开“最新驱动”查询，也不在 winget 里：在 AMD 官网下载“自动检测并安装”工具，它会检查芯片组和显卡驱动"),
             "https://www.amd.com/zh-cn/support/download/drivers.html",
-        ));
+        );
+        if let Some(c) = amd {
+            (l.checked, l.found) = amd_found(c);
+        }
+        v.push(l);
     }
     if (pci.iter().any(|x| x == "10EC") || usb.iter().any(|x| x == "0BDA")) && !covers("realtek") {
         v.push(link(tr!("Realtek 官方下载"), tr!("检测到 Realtek 网卡/声卡/USB 芯片。声卡建议优先用主板官网的版本"), "https://www.realtek.com/Download/Overview?menu_id=297"));
@@ -737,6 +743,27 @@ fn nvidia_status(g: &Gpu, os_build: &str, studio: bool) -> GpuStatus {
     st
 }
 
+/// The AMD card's status line and row from the chipset page (amddrv.rs).
+fn amd_found(c: &crate::amddrv::Check) -> (String, Vec<VendorFound>) {
+    let chipset = &c.chipset;
+    if !c.error.is_empty() {
+        return (tr!("这次没能读取 AMD 官网的 {chipset} 芯片组驱动页面：{e}", chipset, e = c.error), Vec::new());
+    }
+    match &c.offer {
+        Some(o) => {
+            let (current, version) = (&o.current, &o.version);
+            let text = if current.is_empty() {
+                tr!("AMD {chipset} 芯片组驱动：还没装 → {version}", chipset, version)
+            } else {
+                tr!("AMD {chipset} 芯片组驱动：{current} → {version}", chipset, current, version)
+            };
+            let package = if o.date.is_empty() { "AMD Chipset Software".to_string() } else { format!("AMD Chipset Software · {}", o.date) }; // i18n-ignore (product name)
+            (tr!("按 AMD 官网的 {chipset} 芯片组页面比对，有新版：", chipset), vec![VendorFound { text, package, url: o.page.clone(), id: o.id.clone(), can_install: o.can_install }])
+        }
+        None => (tr!("按 AMD 官网的 {chipset} 芯片组页面比对过，芯片组驱动已经是最新（{v}）", chipset, v = c.latest), Vec::new()),
+    }
+}
+
 /// The Intel card's status line and rows from the catalog comparison.
 fn intel_found(c: &intelcat::Check) -> (String, Vec<VendorFound>) {
     if !c.error.is_empty() {
@@ -843,6 +870,7 @@ pub fn scan(s: &Settings) -> DriverScan {
     }
     let board = board_link(&board_maker, &model_maker, &board_product, &system_model);
     let apps = crate::apps::installed_apps();
+    let amd = crate::amddrv::check(&board_product, &cpu, &raw, &apps);
     out.guides = crate::guide::build(&crate::guide::Ctx {
         devs: &raw,
         apps: &apps,
@@ -852,8 +880,9 @@ pub fn scan(s: &Settings) -> DriverScan {
         win11: build.parse::<u32>().map(|b| b >= 22000).unwrap_or(true),
     });
     let covered: Vec<String> = out.guides.iter().map(|g| g.key.clone()).collect();
-    out.vendor_links = vendor_links(board, &pci, &usb, &bridges, &covered, intel.as_ref());
+    out.vendor_links = vendor_links(board, &pci, &usb, &bridges, &covered, intel.as_ref(), amd.as_ref());
     out.intel_offers = intel.map(|c| c.offers).unwrap_or_default();
+    out.amd_offers = amd.and_then(|c| c.offer).into_iter().collect();
     out.pending_restart = wu::pending_restart();
     for t in crate::wufix::pending_restart_titles() {
         if !out.pending_restart.contains(&t) {
@@ -923,23 +952,33 @@ pub(crate) fn url_host(url: &str) -> String {
 }
 
 pub(crate) fn download(url: &str, dest: &Path, item: &str, rep: &Reporter) -> Result<u64, String> {
-    download_from(url, dest, item, rep, None)
+    download_from(url, dest, item, rep, None, None)
 }
 
 /// Download, but only from an address `allowed` accepts — checked again on the final address
 /// after any redirects, before a single byte is written.
 pub(crate) fn download_checked(url: &str, dest: &Path, item: &str, rep: &Reporter, allowed: fn(&str) -> bool) -> Result<u64, String> {
-    download_from(url, dest, item, rep, Some(allowed))
+    download_from(url, dest, item, rep, Some(allowed), None)
 }
 
-fn download_from(url: &str, dest: &Path, item: &str, rep: &Reporter, allowed: Option<fn(&str) -> bool>) -> Result<u64, String> {
+/// `download_checked` with a Referer header: AMD's download server sends a request without one
+/// from www.amd.com to an "incomplete download" page instead of the file.
+pub(crate) fn download_checked_ref(url: &str, dest: &Path, item: &str, rep: &Reporter, allowed: fn(&str) -> bool, referer: &str) -> Result<u64, String> {
+    download_from(url, dest, item, rep, Some(allowed), Some(referer))
+}
+
+fn download_from(url: &str, dest: &Path, item: &str, rep: &Reporter, allowed: Option<fn(&str) -> bool>, referer: Option<&str>) -> Result<u64, String> {
     if let Some(ok) = allowed {
         if !ok(url) {
             return Err(tr!("下载地址（{host}）不是官方网站，已拒绝", host = url_host(url)));
         }
     }
     let client = http()?;
-    let mut resp = client.get(url).send().map_err(|e| tr!("下载失败：{e}", e))?;
+    let mut req = client.get(url);
+    if let Some(r) = referer {
+        req = req.header(reqwest::header::REFERER, r);
+    }
+    let mut resp = req.send().map_err(|e| tr!("下载失败：{e}", e))?;
     if let Some(ok) = allowed {
         let fin = resp.url().as_str().to_string();
         if !ok(&fin) {
@@ -1194,7 +1233,7 @@ mod tests {
     fn enclosure_card_needs_a_storage_bridge() {
         let card = |usb: &[&str], bridges: &[&str]| {
             let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-            super::vendor_links(None, &[], &s(usb), &s(bridges), &[], None).iter().any(|l| l.url.is_empty())
+            super::vendor_links(None, &[], &s(usb), &s(bridges), &[], None, None).iter().any(|l| l.url.is_empty())
         };
         // the 13900KS: ASMedia's ASM1074 USB hub on the board, no enclosure
         assert!(!card(&["174C"], &[]));
