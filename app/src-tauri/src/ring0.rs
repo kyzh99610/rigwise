@@ -38,6 +38,7 @@ pub enum Mod {
     IntelMchbar,
     LpcIo,
     RyzenSmu,
+    IntelPchThermal,
 }
 
 impl Mod {
@@ -50,6 +51,7 @@ impl Mod {
             Mod::IntelMchbar => "IntelMCHBAR",
             Mod::LpcIo => "LpcIO",
             Mod::RyzenSmu => "RyzenSMU",
+            Mod::IntelPchThermal => "IntelPCHThermal",
         }
     }
     fn blob(self) -> &'static [u8] {
@@ -61,6 +63,7 @@ impl Mod {
             Mod::IntelMchbar => include_bytes!("../pawnio/IntelMCHBAR.bin"),
             Mod::LpcIo => include_bytes!("../pawnio/LpcIO.bin"),
             Mod::RyzenSmu => include_bytes!("../pawnio/RyzenSMU.bin"),
+            Mod::IntelPchThermal => include_bytes!("../pawnio/IntelPCHThermal.bin"),
         }
     }
 }

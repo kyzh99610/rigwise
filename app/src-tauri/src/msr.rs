@@ -101,6 +101,54 @@ fn first_lps() -> Vec<Lp> {
         .collect()
 }
 
+// ------------------------------------------------------------------ chipset (PCH) temperature
+
+/// The Intel chipset's own temperature sensor, through PawnIO's read-only IntelPCHThermal module
+/// (namazso/PawnIO.Modules 0.2.12): on a chipset with a supported LPC/eSPI controller (600 / 700 /
+/// 800 series: Z690 is 0x7A84) it maps the PMC's fixed PWRM window and returns the register at
+/// 0xFE000000 + 0x1560 (route 2), on older ones the legacy PCI thermal device's BAR0 (route 1). The
+/// module refuses to load on other PCs. HWiNFO shows the same sensor as "Intel PCH: PCH Temperature".
+/// Checked on the 13900KS's Z690 (2026-12-17, elevated): route 2, raw 0x23F / 0x240 (bit 9 set,
+/// bits 8:0 = 63 / 64 °C) against HWiNFO's 64 °C on the same PC.
+pub struct PchThermal {
+    m: Arc<Module>,
+}
+
+impl PchThermal {
+    pub fn open() -> Result<PchThermal, String> {
+        if ident().0 != Vendor::Intel {
+            return Err("-".into());
+        }
+        let m = ring0::module(Mod::IntelPchThermal)?;
+        let p = PchThermal { m };
+        p.read().map(|_| p).ok_or_else(|| tr!("芯片组温度读数不在合理范围内"))
+    }
+
+    pub fn read(&self) -> Option<f64> {
+        let v = self.m.call("ioctl_read_raw", &[], 2).ok()?;
+        pch_decode(v[0], v[1])
+    }
+
+    /// raw register and route, for the live test
+    #[cfg(test)]
+    pub fn raw(&self) -> Option<(u64, u64)> {
+        self.m.call("ioctl_read_raw", &[], 2).ok().map(|v| (v[0], v[1]))
+    }
+}
+
+/// Route 1 (legacy PCI thermal device, Linux intel_pch_thermal): bits 8:0 in half degrees from
+/// −50 °C. Route 2 (the PMC's thermal registers, coreboot's "thermal behind PMC", whose trip points
+/// are whole °C in 9-bit fields): bits 8:0 in °C, checked on Z690 (the half-degree decoding would
+/// give −18 °C there). Anything outside 0–125 °C is not a reading.
+pub(crate) fn pch_decode(raw: u64, route: u64) -> Option<f64> {
+    let t = match route {
+        1 => (raw & 0x1FF) as f64 / 2.0 - 50.0,
+        2 => (raw & 0x1FF) as f64,
+        _ => return None,
+    };
+    (t > 0.0 && t <= 125.0).then_some(t)
+}
+
 // ------------------------------------------------------------------ live readings
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -682,6 +730,30 @@ mod tests {
         assert_eq!(super::gt_temp(0xFF, 100.0), None);
         assert!(super::gt_temp_checked(6, 0x8D));
         assert!(!super::gt_temp_checked(6, 0xB7), "Raptor Lake: not checked yet");
+    }
+
+    #[test]
+    fn pch_temperature() {
+        assert_eq!(super::pch_decode(0xDC, 1), Some(60.0)); // (60 + 50) × 2
+        assert_eq!(super::pch_decode(0x3C, 2), Some(60.0));
+        assert_eq!(super::pch_decode(0x23F, 2), Some(63.0)); // the 13900KS's Z690, bit 9 set
+        assert_eq!(super::pch_decode(0, 2), None);
+        assert_eq!(super::pch_decode(0x3C, 0), None);
+        assert_eq!(super::pch_decode(0x1FF, 2), None);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_pch_temp() {
+        let p = match super::PchThermal::open() {
+            Ok(p) => p,
+            Err(e) => return println!("unavailable: {e}"),
+        };
+        for _ in 0..10 {
+            let (raw, route) = p.raw().unwrap_or_default();
+            println!("raw {raw:#010x} route {route} → bits 8:0 = {} (°C if PMC), legacy decode {:.1} °C, shown {:?}", raw & 0x1FF, (raw & 0x1FF) as f64 / 2.0 - 50.0, p.read());
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+        }
     }
 
     #[test]
