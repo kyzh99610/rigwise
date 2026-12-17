@@ -74,7 +74,7 @@ fn rd<T: Copy>(b: &[u8], off: usize) -> T {
     unsafe { std::ptr::read_unaligned(b.as_ptr().add(off) as *const T) }
 }
 
-fn image_path(pid: u32) -> String {
+pub(crate) fn image_path(pid: u32) -> String {
     let Ok(h) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else { return String::new() };
     let h = Owned(h);
     let mut buf = [0u16; 1024];
@@ -198,6 +198,11 @@ const CRITICAL: &[&str] = &[
     "system", "registry", "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe", "lsaiso.exe",
     "svchost.exe", "fontdrvhost.exe", "dwm.exe", "memory compression", "secure system", "lsm.exe", "sihost.exe",
 ];
+
+/// `name` in lower case, with ".exe" where it has one.
+pub fn is_critical(name: &str) -> bool {
+    CRITICAL.contains(&name)
+}
 
 pub fn kill(pid: u32, name: &str) -> Result<(), String> {
     let n = name.to_lowercase();

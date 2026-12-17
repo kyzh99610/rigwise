@@ -763,14 +763,16 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 }
             }
         }
-        let Some(nv) = &g.nv else { continue };
-        if nv.bar1_total > 0 && nv.bar1_total <= 256 * 1048576 && nv.mem_total > 2 * 1073741824 {
+        // Resizable BAR for every card maker: NVML's BAR1 for NVIDIA, the window Windows assigned otherwise
+        let vram = g.nv.as_ref().map(|n| n.mem_total).filter(|m| *m > 0).unwrap_or(g.vram);
+        if g.rebar == Some(false) && vram > 2 * 1073741824 {
+            let title = if g.vendor == "AMD" { tr!("Smart Access Memory（可调整大小 BAR）没开") } else { tr!("可调整大小 BAR（Resizable BAR）没开") };
             if h.board.laptop {
                 t.push(tip(
                     "c1feff35",
                     "info",
                     &tr!("显卡"),
-                    &tr!("可调整大小 BAR（Resizable BAR）没开"),
+                    &title,
                     &tr!("开了以后 CPU 能一次访问全部显存，很多新游戏能多 3–10% 帧数。笔记本的 BIOS 里一般没有这个开关，要靠厂商发布支持它的 BIOS 和显卡 VBIOS 更新。"),
                     &[&tr!("到{site}，看这款机型的 BIOS / VBIOS 更新说明里有没有 Resizable BAR", site = maker_site(h))],
                 ));
@@ -779,12 +781,13 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                     "c1feff35",
                     "warn",
                     &tr!("显卡"),
-                    &tr!("可调整大小 BAR（Resizable BAR）没开"),
+                    &title,
                     &tr!("开了以后 CPU 能一次访问全部显存，很多新游戏能多 3–10% 帧数。"),
                     &[&tr!("BIOS 里关闭 CSM（兼容模式），打开 Above 4G Decoding 和 Re-Size BAR Support"), &tr!("Windows 必须是 UEFI 方式安装的（硬件信息里“固件”显示 UEFI 即可）")],
                 ));
             }
         }
+        let Some(nv) = &g.nv else { continue };
         if overclock {
             // laptop GPUs report a higher maximum (Dynamic Boost) but don't let anyone raise the limit
             if let (Some(lim), Some(max), false) = (nv.power_limit, nv.power_max, h.board.laptop) {
@@ -830,6 +833,27 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 &[&tr!("关机后把显示器的线从主板接口拔下来，插到独立显卡的接口上（机箱背面靠下、横着排的那一组）"), &tr!("如果是故意这样接的（比如只让核显负责显示），可以忽略这条")],
             ));
         }
+    }
+    for b in &h.batteries {
+        // health from the battery's own fuel gauge; ignore nonsense (tiny design values, > 100 %)
+        let Some(n) = b.health.filter(|n| *n < 80.0 && b.design >= 10_000) else { continue };
+        let worn = n < 60.0;
+        let (full, design) = (b.full as f64 / 1000.0, b.design as f64 / 1000.0);
+        let replace = tr!("续航不够用、电池鼓包或机身翘起时，到{site}联系更换电池", site = maker_site(h));
+        let limit = tr!("常插着电用的话，在厂商的电脑管理软件里把充电上限设到 80% 左右（很多笔记本有这个选项），能让电池老得慢一些");
+        let report = tr!("在命令提示符里运行 powercfg /batteryreport，能看到 Windows 记下的容量变化");
+        let mut how: Vec<&str> = vec![&limit, &report];
+        if worn {
+            how.insert(0, &replace);
+        }
+        t.push(tip(
+            "5e0b7a41",
+            if worn { "warn" } else { "info" },
+            &tr!("电池"),
+            &tr!("电池只剩出厂容量的 {n:.0}%", n),
+            &tr!("现在充满是 {full:.1} Wh，出厂时是 {design:.1} Wh，续航也相应变短。锂电池会随充放电和时间老化，这是正常损耗，不是故障。", full, design),
+            &how,
+        ));
     }
     let win11 = h.os.build.split('.').next().and_then(|b| b.parse::<u32>().ok()).is_some_and(|b| b >= 22000);
     for d in &h.displays {
@@ -1110,6 +1134,36 @@ mod tests {
 
     fn titles(h: &crate::hw::HwInfo) -> Vec<(String, String)> {
         super::tips(h, false).into_iter().filter(|t| t.area == "CPU").map(|t| (t.level, t.title)).collect()
+    }
+
+    #[test]
+    fn battery_and_sam_on_the_g513qy() {
+        // ASUS ROG Strix G513QY (2026-12-17): 62.9 of 90.0 Wh; RX 6800M with SAM on (16 GB window, 12 GB)
+        let mut h = crate::hw::HwInfo::default();
+        h.board.laptop = true;
+        h.batteries = vec![crate::battery::Battery { design: 90005, full: 62948, health: Some(69.94), ..Default::default() }];
+        let mut card = crate::hw::GpuInfo { name: "AMD Radeon RX 6800M".into(), vendor: "AMD".into(), vram: 12 << 30, bar: 16 << 30, rebar: Some(true), ..Default::default() };
+        h.gpus = vec![card.clone()];
+        let t = super::tips(&h, false);
+        let b: Vec<_> = t.iter().filter(|x| x.id == "5e0b7a41").collect();
+        assert_eq!(b.len(), 1, "{t:?}");
+        assert_eq!((b[0].level.as_str(), b[0].title.as_str()), ("info", "电池只剩出厂容量的 70%"));
+        assert!(b[0].detail.starts_with("现在充满是 62.9 Wh，出厂时是 90.0 Wh"), "{}", b[0].detail);
+        assert!(!t.iter().any(|x| x.id == "c1feff35"));
+        // the same card with the classic 256 MB window: the tip under AMD's name, info level on a laptop
+        card.bar = 256 << 20;
+        card.rebar = Some(false);
+        h.gpus = vec![card];
+        let r: Vec<_> = super::tips(&h, false).into_iter().filter(|x| x.id == "c1feff35").collect();
+        assert_eq!((r[0].level.as_str(), r[0].title.as_str()), ("info", "Smart Access Memory（可调整大小 BAR）没开"));
+        // below 60 %: a warning that starts with the replacement
+        h.batteries[0].health = Some(55.0);
+        let b = super::tips(&h, false).into_iter().find(|x| x.id == "5e0b7a41").unwrap();
+        assert_eq!(b.level, "warn");
+        assert!(b.how[0].contains("更换电池"), "{:?}", b.how);
+        // a healthy battery: nothing
+        h.batteries[0].health = Some(92.0);
+        assert!(!super::tips(&h, false).iter().any(|x| x.id == "5e0b7a41"));
     }
 
     #[test]

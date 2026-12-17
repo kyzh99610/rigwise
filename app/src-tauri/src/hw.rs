@@ -759,6 +759,27 @@ pub struct Board {
     pub laptop_why: String,
 }
 
+/// What the BIOS check (bios.rs) needs from SMBIOS: type 0 version and date (MM/DD/YYYY),
+/// type 1 maker and product, type 2 maker and product (placeholders like "To be filled by O.E.M."
+/// become "").
+#[derive(Clone, Debug, Default)]
+pub struct FirmwareIds {
+    pub bios_version: String,
+    pub bios_date: String,
+    pub system_maker: String,
+    pub system_product: String,
+    pub board_maker: String,
+    pub board_product: String,
+}
+
+pub fn firmware_ids() -> FirmwareIds {
+    let sm = smbios();
+    let (bios_version, bios_date) = bios_id(&sm);
+    let (system_maker, system_product) = system_id(&sm);
+    let (board_maker, board_product) = sm.iter().find(|s| s.ty == 2).map(|x| (real(x.st(0x04)), real(x.st(0x05)))).unwrap_or_default();
+    FirmwareIds { bios_version, bios_date, system_maker, system_product, board_maker, board_product }
+}
+
 /// SMBIOS baseboard (type 2) manufacturer and product, as the firmware writes them.
 pub fn board_id() -> (String, String) {
     smbios().iter().find(|s| s.ty == 2).map(|x| (x.st(0x04), x.st(0x05))).unwrap_or_default()
@@ -1052,6 +1073,18 @@ pub struct GpuInfo {
     /// PCI bus number (None when the adapter isn't on PCI)
     #[serde(skip)]
     pub bus: Option<u32>,
+    /// the largest memory window the CPU has into the card: NVML's BAR1 for NVIDIA, otherwise the
+    /// biggest range Windows assigned (`pcie::largest_bar`); 0 = unknown or integrated graphics
+    pub bar: u64,
+    /// Resizable BAR (AMD: Smart Access Memory): `rebar_on` of `bar`; None when unknown
+    pub rebar: Option<bool>,
+}
+
+/// Resizable BAR is on when the window is larger than the classic 256 MB one (512 MB margin:
+/// the window is a power of two, all of the video memory or more when it is on). Unknown without a
+/// window size or for cards with up to 1 GB, where the classic window covers most of it anyway.
+pub fn rebar_on(bar: u64, vram: u64) -> Option<bool> {
+    (bar > 0 && vram > 1 << 30).then_some(bar > 512 << 20)
 }
 
 /// Names for a list of graphics adapters: identical cards get " #1", " #2" … numbered by PCI bus (slot
@@ -1126,6 +1159,12 @@ fn gpus() -> Vec<GpuInfo> {
             driver: w.map(|g| if g.friendly_version.is_empty() { g.driver_version.clone() } else { tr!("{version}（{raw}）", version = g.friendly_version, raw = g.driver_version) }).unwrap_or_default(),
             driver_date: w.map(|g| g.driver_date.clone()).unwrap_or_default(),
             link: w.and_then(|g| gpu_link(&g.pnp, &name, vendor)),
+            bar: match &nvm {
+                Some(n) if n.bar1_total > 0 => n.bar1_total,
+                _ if crate::display::integrated(&name, vendor) == Some(true) => 0,
+                _ => w.and_then(|g| crate::pcie::largest_bar(&g.pnp)).unwrap_or(0),
+            },
+            rebar: None,
             name,
             nv: nvm,
             bus,
@@ -1134,6 +1173,7 @@ fn gpus() -> Vec<GpuInfo> {
     let names = number_twins(&out.iter().map(|g| (g.name.clone(), g.bus)).collect::<Vec<_>>());
     for (g, n) in out.iter_mut().zip(names) {
         g.name = n;
+        g.rebar = rebar_on(g.bar, g.nv.as_ref().map(|n| n.mem_total).filter(|m| *m > 0).unwrap_or(g.vram));
     }
     // slot order (PCI bus), so "#1, #2, #3" read in order; adapters without a bus last
     out.sort_by_key(|g| (g.bus.is_none(), g.bus));
@@ -1276,6 +1316,8 @@ pub struct HwInfo {
     pub npus: Vec<system::Npu>,
     /// connected displays: connector, resolution, refresh rate and the adapter driving each
     pub displays: Vec<crate::display::Display>,
+    /// laptop batteries: design vs full-charge capacity, state (empty on desktops)
+    pub batteries: Vec<crate::battery::Battery>,
     pub os: Os,
     /// what only the PawnIO driver can read (empty parts carry the reason)
     pub ring0: Ring0Hw,
@@ -1383,7 +1425,7 @@ pub fn info() -> HwInfo {
     (board.laptop, board.laptop_why) = laptop_verdict(&hints);
     let npus = npu_job.join().unwrap_or_default();
     let bios = crate::bios::firmware(&cpu, &board, &sm);
-    HwInfo { cpu, board, memory, gpus: gpus(), npus, displays: crate::display::displays(), os: os(), ring0, bios }
+    HwInfo { cpu, board, memory, gpus: gpus(), npus, displays: crate::display::displays(), batteries: crate::battery::batteries(), os: os(), ring0, bios }
 }
 
 impl Module {
@@ -1586,9 +1628,12 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
             if let Some(p) = n.power_limit {
                 line(&tr!("功耗墙"), &tr!("{p:.0} W（默认 {def:.0} W，可调 {min:.0}–{max:.0} W）", p, def = n.power_default.unwrap_or(0.0), min = n.power_min.unwrap_or(0.0), max = n.power_max.unwrap_or(0.0)));
             }
-            line("Resizable BAR", &if n.bar1_total > 512 * 1048576 { tr!("已开启") } else { tr!("未开启") });
         } else if let Some(l) = &g.link {
             line(&tr!("总线"), &tr!("{now}（最高 {max}）", now = l.now, max = l.max));
+        }
+        if let Some(on) = g.rebar {
+            let size = crate::util::fmt_size(g.bar);
+            line("Resizable BAR", &if on { tr!("已开启（{size} 窗口）", size) } else { tr!("未开启（{size} 窗口）", size) });
         }
     }
     for n in &h.npus {
@@ -1602,6 +1647,16 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         line(&tr!("显示器"), if d.name.is_empty() { &d.connection } else { &d.name });
         line(&tr!("分辨率"), &tr!("{w} × {h}，{hz} Hz（这个分辨率最高 {max} Hz）", w = d.width, h = d.height, hz = d.refresh, max = d.max_refresh));
         line(&tr!("连接"), &tr!("{conn}，由 {gpu} 输出", conn = d.connection, gpu = d.gpu));
+    }
+    for b in &h.batteries {
+        line("", "");
+        line(&tr!("电池"), &[b.maker.as_str(), b.name.as_str(), b.chemistry_name.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · "));
+        if let Some(n) = b.health {
+            line(&tr!("容量"), &tr!("充满 {full:.1} Wh，出厂设计 {design:.1} Wh（健康度 {n:.0}%）", full = b.full as f64 / 1000.0, design = b.design as f64 / 1000.0, n));
+        }
+        if let Some(c) = b.cycles {
+            line(&tr!("充放电次数"), &c.to_string());
+        }
     }
     for d in disks {
         line("", "");
@@ -1842,6 +1897,29 @@ mod tests {
         assert!(mobile_memory(&[m(0, "LPDDR5")]));
         assert!(!mobile_memory(&[m(0x0D, "DDR4"), m(0x09, "DDR4")]));
         assert!(!mobile_memory(&[]));
+    }
+
+    #[test]
+    fn rebar_from_window_size() {
+        const MB: u64 = 1 << 20;
+        const GB: u64 = 1 << 30;
+        // RX 6800M in the ASUS G513QY (2026-12-17): the classic 256 MB window, 12 GB of video memory
+        assert_eq!(rebar_on(256 * MB, 12 * GB), Some(false));
+        // on: the window covers the video memory (a power of two, so 16 GB for 12 GB)
+        assert_eq!(rebar_on(16 * GB, 12 * GB), Some(true));
+        assert_eq!(rebar_on(8 * GB, 8 * GB), Some(true));
+        // unknown window, or a small card where 256 MB is most of it anyway
+        assert_eq!(rebar_on(0, 12 * GB), None);
+        assert_eq!(rebar_on(256 * MB, 512 * MB), None);
+    }
+
+    /// `cargo test --lib live_gpu_bars -- --ignored --nocapture`: each adapter's largest window.
+    #[test]
+    #[ignore]
+    fn live_gpu_bars() {
+        for g in gpus() {
+            println!("{}: vram {} MB, bar {} MB, rebar {:?}", g.name, g.vram >> 20, g.bar >> 20, g.rebar);
+        }
     }
 
     #[test]
