@@ -825,6 +825,38 @@ mod tests {
     fn live_bclk_aperf() {
         println!("{:?}", super::measure_bclk());
         println!("bus_mhz() now {:.4}", super::bus_mhz());
+        // per core: the clock APERF gives against the TSC, and what clock.rs's add chain makes of the
+        // same stretch by wall time and by the thread's own cycle time (interrupts excluded)
+        use crate::clock;
+        let m = super::ring0::module(super::Mod::IntelMsr).unwrap();
+        let hz = clock::tsc_hz();
+        let lps = super::first_lps();
+        std::thread::spawn(move || {
+            let rd = |r: u64| m.call1("ioctl_read_msr", &[r]).unwrap();
+            for lp in &lps {
+                if !super::on(lp) {
+                    continue;
+                }
+                let w = std::time::Instant::now();
+                while w.elapsed() < std::time::Duration::from_millis(5) {
+                    std::hint::black_box(clock::chain(2000));
+                }
+                let iters = 1_000_000u64;
+                let (r0, a0, c0, t0) = (rd(super::IA32_PERF_STATUS), rd(super::IA32_APERF), clock::thread_cycles(), clock::rdtsc());
+                std::hint::black_box(clock::chain(iters));
+                let (a1, c1, t1, r1) = (rd(super::IA32_APERF), clock::thread_cycles(), clock::rdtsc(), rd(super::IA32_PERF_STATUS));
+                let adds = (iters * clock::ADDS_PER_ITER) as f64;
+                let secs = (t1 - t0) as f64 / hz;
+                let aperf = (a1 - a0) as f64 / secs / 1e6;
+                let wall = adds / secs / 1e6;
+                let cyc = adds / ((c1 - c0) as f64 / hz) / 1e6;
+                let (x0, x1) = (r0 >> 8 & 0xFF, r1 >> 8 & 0xFF);
+                println!("core {:>2} {} ratio {x0}/{x1}: APERF {aperf:.1} MHz (bus {:.3}), chain wall {wall:.1} ({:+.2} %), chain cycles {cyc:.1} ({:+.2} %)",
+                    lp.core, lp.kind, aperf / x0.max(1) as f64, (wall / aperf - 1.0) * 100.0, (cyc / aperf - 1.0) * 100.0);
+            }
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

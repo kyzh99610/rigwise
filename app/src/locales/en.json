@@ -794,7 +794,6 @@
   "L{level} 缓存": "L{level} cache",
   "CCD {n}": "CCD {n}",
   "3D V-Cache 调度": "3D V-Cache scheduling",
-  "“实测”是读取那一刻真正跑出来的速度（别的程序也在用 CPU 时会低一些），不是这颗 CPU 能到的最高频率。HWiNFO 的 Core Clock 显示的是 CPU 报告的倍频 × 外频，它的“最大值”会记下极短的一瞬间，所以通常比这里高；和这里可比的是 HWiNFO 的“有效频率 (Effective Clock)”。以管理员身份运行并装了底层驱动时，“实时监控”里两种都会显示。": "“Measured” is the speed the cores actually ran at the moment of reading (lower when other programs are also using the CPU), not the highest clock this CPU can reach. HWiNFO's Core Clock shows the multiplier × bus clock reported by the CPU, and its “maximum” records extremely brief moments, so it's usually higher than this. The comparable value is HWiNFO's Effective Clock. When RigWise runs as administrator with the low-level driver installed, Live monitor shows both.",
   "每个核心的实测频率（{n} 个核心）": "Measured clock of each core ({n} {n|core|cores})",
   "方法：把测试线程固定到每个核心上，运行一段每条指令正好 1 个时钟周期的固定指令序列，用实际完成的周期数除以时间。Windows 任务管理器在新 CPU 上显示的“速度”是估算值，常常不准，这里不用它。空闲时核心会降频，所以每次测量会有差别。": "Method: the test thread is pinned to each core in turn and runs a fixed instruction sequence where each instruction takes exactly 1 clock cycle; the number of cycles completed is divided by the time taken. The “Speed” that Windows Task Manager shows on newer CPUs is an estimate and often inaccurate, so it isn't used here. Cores slow down when idle, so each measurement varies.",
   "测量中": "Measuring",
@@ -3452,5 +3451,6 @@
   "{mhz:.2} MHz（实测）": "{mhz:.2} MHz (measured)",
   "只有 6 代及以后的 Intel 处理器能这样测外频": "Only Intel 6th-gen and later processors can have their bus clock measured this way",
   "读不到时间戳计数器的频率": "Couldn't read the time-stamp counter's rate",
-  "测出来的数对不上（核心倍频一直在变），没法给出外频": "The measurements don't agree (the cores kept changing their multiplier), so no bus clock can be given"
+  "测出来的数对不上（核心倍频一直在变），没法给出外频": "The measurements don't agree (the cores kept changing their multiplier), so no bus clock can be given",
+  "“实测”是读取那一刻核心忙起来时真正跑出来的速度（别的程序也在用 CPU 时会低一些），不是这颗 CPU 能到的最高频率。HWiNFO 的 Core Clock 显示的是 CPU 报告的倍频 × 外频，它的“最大值”会记下极短的一瞬间，所以通常比这里高；它的“有效频率 (Effective Clock)”把核心休眠的时间也算进去，空闲时远低于这里，核心一直在忙时才和这里接近。“实时监控”里有有效频率；以管理员身份运行并装了底层驱动时，还有倍频 × 外频。": "“Measured” is the speed a core actually ran at while busy at the moment of reading (lower when other programs are also using the CPU), not the highest clock this CPU can reach. HWiNFO's Core Clock shows the multiplier × bus clock reported by the CPU, and its “maximum” records extremely brief moments, so it's usually higher than this. Its Effective Clock counts the time a core sleeps as well, so at idle it is far below this and only comes close while a core stays busy. Live monitor shows the effective clock, and the multiplier × bus clock too when RigWise runs as administrator with the low-level driver installed."
 }

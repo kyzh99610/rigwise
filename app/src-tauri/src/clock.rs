@@ -98,7 +98,7 @@ pub fn tsc_hz() -> f64 {
     })
 }
 
-const ADDS_PER_ITER: u64 = 128;
+pub(crate) const ADDS_PER_ITER: u64 = 128;
 
 /// `iters` × 128 dependent adds: exactly that many clock cycles on any modern x86 core.
 #[cfg(target_arch = "x86_64")]
@@ -129,7 +129,7 @@ pub fn chain(iters: u64) -> u64 {
     std::hint::black_box(iters)
 }
 
-fn thread_cycles() -> u64 {
+pub(crate) fn thread_cycles() -> u64 {
     let mut c = 0u64;
     unsafe {
         let _ = windows::Win32::System::WindowsProgramming::QueryThreadCycleTime(windows::Win32::System::Threading::GetCurrentThread(), &mut c);

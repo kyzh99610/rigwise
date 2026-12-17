@@ -3349,7 +3349,7 @@ function pageHardware() {
     </div>
     <div class="kv-grid">${c.caches.map((x) => kv(x.core === "P" ? t("L{level} 缓存（性能核）", { level: x.level }) : x.core === "E" ? t("L{level} 缓存（能效核）", { level: x.level }) : t("L{level} 缓存", { level: x.level }), esc(cacheText(x)))).join("")}</div>
     ${c.l3.length > 1 || c.x3d ? `<div class="kv-grid">${c.l3.length > 1 ? c.l3.map((d, i) => kv(t("CCD {n}", { n: i + 1 }), esc(l3Text(d)))).join("") : ""}${c.x3d ? kv(t("3D V-Cache 调度"), esc(x3dText(c.x3d))) : ""}</div>` : ""}
-    <p class="muted small">${esc(t("“实测”是读取那一刻真正跑出来的速度（别的程序也在用 CPU 时会低一些），不是这颗 CPU 能到的最高频率。HWiNFO 的 Core Clock 显示的是 CPU 报告的倍频 × 外频，它的“最大值”会记下极短的一瞬间，所以通常比这里高；和这里可比的是 HWiNFO 的“有效频率 (Effective Clock)”。以管理员身份运行并装了底层驱动时，“实时监控”里两种都会显示。"))}</p>
+    <p class="muted small">${esc(t("“实测”是读取那一刻核心忙起来时真正跑出来的速度（别的程序也在用 CPU 时会低一些），不是这颗 CPU 能到的最高频率。HWiNFO 的 Core Clock 显示的是 CPU 报告的倍频 × 外频，它的“最大值”会记下极短的一瞬间，所以通常比这里高；它的“有效频率 (Effective Clock)”把核心休眠的时间也算进去，空闲时远低于这里，核心一直在忙时才和这里接近。“实时监控”里有有效频率；以管理员身份运行并装了底层驱动时，还有倍频 × 外频。"))}</p>
     <details><summary>${esc(t("每个核心的实测频率（{n} 个核心）", { n: perCore.size }))}</summary>
       <div class="toolbar" style="margin-top:10px"><span class="muted small grow">${esc(t("方法：把测试线程固定到每个核心上，运行一段每条指令正好 1 个时钟周期的固定指令序列，用实际完成的周期数除以时间。Windows 任务管理器在新 CPU 上显示的“速度”是估算值，常常不准，这里不用它。空闲时核心会降频，所以每次测量会有差别。"))}</span>
         <button class="btn sm" data-act="hw-clock" ${H.clocking ? "disabled" : ""}>${H.clocking ? `<i class="spin"></i> ${esc(t("测量中"))}` : esc(t("重新测量"))}</button></div>
