@@ -598,6 +598,8 @@ struct Sampler {
     laptop_fans: Option<LaptopFans>,
     laptop_fans_tried: bool,
     last_laptop_fans: Vec<(&'static str, u32)>,
+    /// ACPI thermal zones that have read something other than the firmware placeholder (`TZ_PLACEHOLDER`)
+    tz_live: std::collections::HashSet<String>,
     /// a laptop or tablet (long-term battery)
     battery: bool,
 }
@@ -717,6 +719,19 @@ enum Emi {
     Core(u32),
 }
 
+/// 301.0 K (27.85 °C) in tenths of a kelvin: a value firmware returns from a thermal zone with no
+/// sensor behind it. ROG STRIX Z690-A GAMING WIFI D4 (2026-12-17) and GIGABYTE AERO 15 (2026-12-16)
+/// both report \_TZ.TZ00 at exactly this, unchanged for hours.
+const TZ_PLACEHOLDER: f64 = 3010.0;
+
+/// A thermal zone is shown once it has read anything but the placeholder; until then it is left out.
+fn tz_shown(live: &mut std::collections::HashSet<String>, name: &str, tenths_k: f64) -> bool {
+    if (tenths_k - TZ_PLACEHOLDER).abs() > 0.05 {
+        live.insert(name.to_string());
+    }
+    live.contains(name)
+}
+
 /// Energy-meter instance names: RAPL_Package0_PKG, _PP0 (cores), _PP1 (graphics), _Core4_CORE.
 /// Only package 0: a second socket's counters would need their own rows.
 fn emi_kind(name: &str) -> Option<Emi> {
@@ -819,6 +834,7 @@ impl Sampler {
             laptop_fans: None,
             laptop_fans_tried: false,
             last_laptop_fans: vec![],
+            tz_live: Default::default(),
             battery: crate::hw::has_battery(),
         }
     }
@@ -1364,6 +1380,9 @@ impl Sampler {
         // ---- ACPI thermal zones (what the board reports; often not the CPU itself)
         for (n, x) in q.array("tz") {
             let c = x / 10.0 - 273.15;
+            if !tz_shown(&mut self.tz_live, &n, x) {
+                continue;
+            }
             if c > 1.0 && c < 125.0 {
                 self.push(&mut r, &format!("tz_{n}"), &tr!("主板"), &tr!("ACPI 温度区 {name}", name = n), "°C", c, &tr!("主板固件报告的温度，不一定是 CPU 核心温度"));
             }
@@ -1641,6 +1660,17 @@ mod tests {
         // ten minutes later the 1-second values are gone, the minutes stay
         let h = history_at(t0 + 61 + 700, 60, &[]);
         assert!(!h.avg.contains_key("cpu_pwr"));
+    }
+
+    #[test]
+    fn thermal_zone_placeholder() {
+        let mut live = std::collections::HashSet::new();
+        // a zone stuck at 27.85 °C stays hidden
+        assert!(!super::tz_shown(&mut live, r"\_tz.tz00", 3010.0));
+        assert!(!super::tz_shown(&mut live, r"\_tz.tz00", 3010.0));
+        // a real one is shown, also when it later passes 27.85 °C
+        assert!(super::tz_shown(&mut live, r"\_tz.cpuz", 3112.0));
+        assert!(super::tz_shown(&mut live, r"\_tz.cpuz", 3010.0));
     }
 
     #[test]
