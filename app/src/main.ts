@@ -3611,12 +3611,20 @@ async function runBench(kind: "cpu" | "mem" | "disk") {
 
 async function runStress(kind: "cpu" | "mem") {
   const duration = (min: number) => (min ? t("{n} 分钟", { n: min }) : t("直到你点停止"));
+  // whether the CPU temperature can be read: this page gets samples only while the monitor or a test
+  // is shown, so right after opening it there may be none yet (it said "install PawnIO" with PawnIO
+  // running, AERO 15, 2026-12-16)
+  let cpuTemp = false;
+  if (kind === "cpu") {
+    const snap = H.snap ?? await invoke<Snapshot | null>("sensors_latest").catch(() => null);
+    cpuTemp = snap ? !snap.ring0 : (await invoke<Ring0Status>("ring0_status").catch(() => null))?.state === "ready";
+  }
   const r = await modal(kind === "cpu"
     ? {
       title: t("CPU 稳定性测试"),
       body: t("所有线程会满负载运行 {duration}{avx}，CPU 温度会升到很高，风扇会变响，这是正常的。", { duration: duration(H.stressMin), avx: H.stressAvx ? t("（AVX2 大负载，发热最大）") : "" })
         + "\n" + t("每个线程都在反复计算已知答案的题目，只要算错一次就说明不稳定。") + "\n"
-        + (H.snap && !H.snap.ring0 ? t("CPU 温度和功耗会显示在测试页面上，核心温度长时间贴着温度墙说明散热不够。") : t("现在读不到 CPU 温度（要在设置里装 PawnIO 驱动）：如果散热不好（比如风扇不转），请随时点停止。")),
+        + (cpuTemp ? t("CPU 温度和功耗会显示在测试页面上，核心温度长时间贴着温度墙说明散热不够。") : t("现在读不到 CPU 温度（要在设置里装 PawnIO 驱动）：如果散热不好（比如风扇不转），请随时点停止。")),
       ok: t("开始测试"),
     }
     : {
