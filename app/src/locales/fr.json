@@ -3398,5 +3398,10 @@
   "⚠ Windows 更新重试：{message}": "⚠ Nouvelle tentative via Windows Update : {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Réparé : installé directement depuis le catalogue officiel Microsoft, l'installation se termine après le redémarrage",
   "⚠ 官方目录直接安装：{message}": "⚠ Installation directe depuis le catalogue officiel : {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tout ce qui pouvait être fait automatiquement a été essayé, sans succès. Dernier recours : Paramètres → Système → Récupération → « Résoudre les problèmes à l'aide de Windows Update ». Cela réinstalle la version actuelle de Windows en conservant vos fichiers, applications et paramètres (environ 1 heure)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tout ce qui pouvait être fait automatiquement a été essayé, sans succès. Dernier recours : Paramètres → Système → Récupération → « Résoudre les problèmes à l'aide de Windows Update ». Cela réinstalle la version actuelle de Windows en conservant vos fichiers, applications et paramètres (environ 1 heure)",
+  "{app}：{name}（进程 {pid}）不在机灵为这个软件找到的名单里，没有动它": "{app} : {name} (processus {pid}) ne figure pas dans la liste que RigWise a trouvée pour cette application ; laissé tel quel",
+  "{name}：不在机灵找到的名单里，请重新扫描": "{name} : ne figure pas dans la liste trouvée par RigWise ; relancez l'analyse",
+  "{app}：服务 {name} 已经不在原来的进程里运行，没有动它": "{app} : le service {name} ne tourne plus dans le même processus ; laissé tel quel",
+  "机灵自己的数据文件夹权限没设置好": "Impossible de définir les autorisations du dossier de données de RigWise",
+  "读不到桌面用户的身份": "Impossible de savoir quel utilisateur possède le bureau"
 }

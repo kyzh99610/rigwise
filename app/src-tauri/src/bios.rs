@@ -538,7 +538,9 @@ pub fn esrt_system() -> Option<Esrt> {
 
 /// UEFI's LAST_ATTEMPT_STATUS codes, as the user can act on them.
 fn attempt_text(e: &Esrt) -> String {
-    if e.last_status == 0 {
+    // Windows keeps the last attempt's status until the next capsule update: a BIOS that is now at
+    // or past the version that failed (flashed later, by Windows or by hand) settled it
+    if e.last_status == 0 || (e.last_version != 0 && e.version >= e.last_version) {
         return String::new();
     }
     let why = match e.last_status {
@@ -705,6 +707,8 @@ mod tests {
     #[test]
     fn esrt_failures_say_why() {
         assert_eq!(attempt_text(&Esrt { last_status: 0, ..Default::default() }), "");
+        // a failure that a later flash settled (now at 0x4701, the failed attempt was 0x4601)
+        assert_eq!(attempt_text(&Esrt { version: 0x4701, last_version: 0x4601, last_status: 1, ..Default::default() }), "");
         let t = attempt_text(&Esrt { last_version: 402, last_status: 6, ..Default::default() });
         assert!(t.contains("402") && t.contains("没插电源"), "{t}");
     }

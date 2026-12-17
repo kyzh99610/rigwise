@@ -1229,7 +1229,15 @@ fn has_word(hay: &str, w: &str) -> bool {
 /// (the firmware device's driver version) or a package names this BIOS version; otherwise by date.
 fn firmware_state(pkgs: &[FwPkg], cur: Option<&Current>, bios_version: &str, bios_date: &str) -> (&'static str, String) {
     let Some(newest) = pkgs.first() else { return ("current", String::new()) };
-    if let Some(c) = cur.filter(|c| !c.inbox() && !c.version.is_empty()) {
+    // The firmware device's driver is the last capsule Windows installed; a BIOS flashed by hand
+    // later (EZ Flash, M-Flash) leaves it behind: the 13900KS's is ASUS's capsule 10.1.2.1720 of
+    // 2022-08-12 under BIOS 4505 of 2025-11-29. So it decides only when it isn't older than the
+    // running BIOS (two weeks' slack; a capsule's INF is dated around the BIOS's release).
+    let stale = |c: &Current| match (crate::bios::bios_date(&c.date), crate::bios::bios_date(bios_date)) {
+        (Some(d), Some(b)) => (b - d).num_days() > FW_DATE_SLACK,
+        _ => false,
+    };
+    if let Some(c) = cur.filter(|c| !c.inbox() && !c.version.is_empty() && !stale(c)) {
         let newer = ver_cmp(newest.version, &c.version) == Ordering::Greater;
         return (if newer { "newer" } else { "current" }, tr!("Windows 记录这台电脑装的是 {v} 版 BIOS 固件包", v = c.version));
     }
@@ -1770,6 +1778,12 @@ mod tests {
         let oem = |v: &str| Current { version: v.into(), inf: "oem7.inf".into(), ..Default::default() };
         assert_eq!(firmware_state(&pk, Some(&oem("1.0.0.10")), "E15M4IMS.10A", "08/20/2026").0, "newer");
         assert_eq!(firmware_state(&pk, Some(&oem("1.0.0.12")), "", "").0, "current");
+        // the same capsule, then BIOS 10C flashed by hand two months later: the stale driver
+        // version doesn't count, the BIOS code in the package's name does
+        let old = Current { version: "1.0.0.10".into(), date: "2026-08-26".into(), inf: "oem7.inf".into(), ..Default::default() };
+        assert_eq!(firmware_state(&pk, Some(&old), "E15M4IMS.10A", "08/20/2026").0, "newer");
+        let (s, why) = firmware_state(&pk, Some(&old), "E15M4IMS.10C", "10/20/2026");
+        assert_eq!(s, "current", "{why}");
         // flashed by hand (Windows' generic firmware driver): the BIOS code in the package's name
         let inbox = Current { version: "10.0.26100.4768".into(), inf: "c_firmware.inf".into(), ..Default::default() };
         let (s, why) = firmware_state(&pk, Some(&inbox), "E15M4IMS.10A", "08/20/2026");

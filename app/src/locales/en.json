@@ -3398,5 +3398,10 @@
   "⚠ Windows 更新重试：{message}": "⚠ Windows Update retry: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Fixed: installed directly from the Microsoft Update Catalog; restart to finish",
   "⚠ 官方目录直接安装：{message}": "⚠ Direct install from Microsoft Update Catalog: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)",
+  "{app}：{name}（进程 {pid}）不在机灵为这个软件找到的名单里，没有动它": "{app}: {name} (process {pid}) isn't on the list RigWise found for this app; left alone",
+  "{name}：不在机灵找到的名单里，请重新扫描": "{name}: not on the list RigWise found; scan again",
+  "{app}：服务 {name} 已经不在原来的进程里运行，没有动它": "{app}: the service {name} no longer runs in the same process; left alone",
+  "机灵自己的数据文件夹权限没设置好": "The permissions of RigWise's own data folder couldn't be set",
+  "读不到桌面用户的身份": "Couldn't read who the desktop user is"
 }

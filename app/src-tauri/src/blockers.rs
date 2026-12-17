@@ -55,6 +55,10 @@ pub struct CloseReport {
 
 /// Services stopped for an update, started again when that app's update is over: (app id, service).
 static STOPPED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+/// What `find` last offered per app id. The window sends its list back to `close`, which acts only
+/// on entries found here: the elevated app never stops a service or ends a process just because a
+/// page script named it.
+static FOUND: Mutex<Vec<(String, Vec<Blocker>)>> = Mutex::new(Vec::new());
 
 struct Owned(HANDLE);
 impl Drop for Owned {
@@ -84,64 +88,111 @@ pub fn msix_prefix(family: &str) -> Option<String> {
     Some(format!("{}\\WindowsApps\\{}_", pf.trim_end_matches('\\'), name).to_lowercase())
 }
 
-/// Processes that run an exe or have a DLL loaded from one of `dirs`, or whose program file starts
-/// with one of `prefixes` (see `msix_prefix`). RigWise itself and the untouchable ones are left out.
-pub fn find(dirs: &[PathBuf], prefixes: &[String]) -> Vec<Blocker> {
-    let mut pre: Vec<String> = dirs
-        .iter()
-        .filter(|d| !d.as_os_str().is_empty())
-        .map(|d| {
-            let mut s = d.to_string_lossy().replace('/', "\\").to_lowercase();
-            if !s.ends_with('\\') {
-                s.push('\\');
+fn dir_prefix(d: &PathBuf) -> Option<String> {
+    if d.as_os_str().is_empty() {
+        return None;
+    }
+    let mut s = d.to_string_lossy().replace('/', "\\").to_lowercase();
+    if !s.ends_with('\\') {
+        s.push('\\');
+    }
+    Some(s)
+}
+
+/// The running programs of `app` that keep its update out, remembered for `close`:
+/// - `machine_dirs` (from a machine-wide uninstall entry, which only administrators can write, or
+///   folders this code names) and `prefixes` (see `msix_prefix`): processes whose program file is
+///   there, services included, and processes with a DLL loaded from there;
+/// - `user_dirs` (a per-user entry, which any program of the user can write): only inside the
+///   user's own profile, and never a service.
+/// Left out: RigWise and every process it started (its WebView2 browser), the untouchable ones,
+/// other users' sessions, and a service whose program file isn't in a machine folder (a service
+/// that only loaded one of the app's DLLs, such as the print spooler with a printer driver).
+pub fn find(app: &str, machine_dirs: &[PathBuf], user_dirs: &[PathBuf], prefixes: &[String]) -> Vec<Blocker> {
+    let profile = dir_prefix(&PathBuf::from(util::env("USERPROFILE"))).filter(|p| p.len() > 4);
+    let mut machine: Vec<String> = machine_dirs.iter().filter_map(dir_prefix).collect();
+    machine.extend(prefixes.iter().map(|p| p.to_lowercase()));
+    let user: Vec<String> = user_dirs.iter().filter_map(dir_prefix).filter(|d| profile.as_ref().is_some_and(|p| d.starts_with(p) && d.len() > p.len())).collect();
+    let all: Vec<String> = machine.iter().chain(&user).cloned().collect();
+    let mut found = vec![];
+    if !all.is_empty() {
+        let procs = processes();
+        let me = std::process::id();
+        let mine = descendants(me, &procs);
+        let session = session_of(me);
+        let services = service_pids();
+        let wins = top_windows();
+        for (pid, _, exe) in &procs {
+            let pid = *pid;
+            if pid <= 4 || pid == me || mine.contains(&pid) || untouchable(&exe.to_lowercase()) {
+                continue;
             }
-            s
-        })
-        .collect();
-    pre.extend(prefixes.iter().map(|p| p.to_lowercase()));
-    if pre.is_empty() {
-        return vec![];
-    }
-    let me = std::process::id();
-    let mut hits = vec![];
-    for (pid, exe) in processes() {
-        if pid <= 4 || pid == me || untouchable(&exe.to_lowercase()) {
-            continue;
-        }
-        let path = crate::procs::image_path(pid).to_lowercase();
-        let hit = (!path.is_empty() && pre.iter().any(|p| path.starts_with(p))) || loads_from(pid, &pre);
-        if !hit {
-            continue;
-        }
-        if let Some(created) = created(pid) {
-            hits.push((pid, created, exe));
-        }
-    }
-    if hits.is_empty() {
-        return vec![];
-    }
-    let services = service_pids();
-    let wins = top_windows();
-    hits.into_iter()
-        .map(|(pid, created, exe)| {
-            let (service, label) = match services.get(&pid) {
+            let path = crate::procs::image_path(pid).to_lowercase();
+            let in_machine = !path.is_empty() && machine.iter().any(|p| path.starts_with(p));
+            let in_user = !path.is_empty() && user.iter().any(|p| path.starts_with(p));
+            let service = services.get(&pid);
+            let ok = match service {
+                Some(_) => in_machine,
+                None => session.is_some() && session_of(pid) == session && (in_machine || in_user || loads_from(pid, &all)),
+            };
+            if !ok {
+                continue;
+            }
+            let Some(created) = created(pid) else { continue };
+            let (service, label) = match service {
                 Some((name, display)) => (name.clone(), if display.is_empty() { name.clone() } else { display.clone() }),
                 None => {
                     let title = wins.iter().find(|(p, _, t)| *p == pid && !t.trim().is_empty()).map(|(_, _, t)| t.trim().to_string());
                     (String::new(), title.unwrap_or_else(|| exe.clone()))
                 }
             };
-            Blocker { pid, created, exe, service, label }
-        })
-        .collect()
+            found.push(Blocker { pid, created, exe: exe.clone(), service, label });
+        }
+    }
+    let mut f = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    f.retain(|(a, _)| a != app);
+    f.push((app.to_string(), found.clone()));
+    found
+}
+
+/// Every process `root` started, and theirs (by parent process id; the chain stops at a loop).
+fn descendants(root: u32, procs: &[(u32, u32, String)]) -> std::collections::HashSet<u32> {
+    let mut set = std::collections::HashSet::new();
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for (pid, parent, _) in procs {
+            if *pid != root && (*parent == root || set.contains(parent)) && set.insert(*pid) {
+                grew = true;
+            }
+        }
+    }
+    set
+}
+
+fn session_of(pid: u32) -> Option<u32> {
+    let mut s = 0u32;
+    unsafe { windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(pid, &mut s) }.ok().map(|_| s)
 }
 
 /// Close what blocks `app`'s update: stop its services, ask its windows to close, then end what
 /// is still running after the grace period. Every step is logged.
 pub fn close(app: &str, list: &[Blocker]) -> CloseReport {
     let mut rep = CloseReport::default();
-    let alive: Vec<(&Blocker, Owned)> = list.iter().filter_map(|b| still_running(b).map(|h| (b, h))).collect();
+    let offered: Vec<Blocker> = FOUND.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(a, _)| a == app).map(|(_, l)| l.clone()).unwrap_or_default();
+    let (list, foreign): (Vec<&Blocker>, Vec<&Blocker>) = list.iter().partition(|b| offered.contains(b));
+    for b in foreign {
+        util::log(&tr!("{app}：{name}（进程 {pid}）不在机灵为这个软件找到的名单里，没有动它", app, name = b.label, pid = b.pid));
+        rep.failed.push(tr!("{name}：不在机灵找到的名单里，请重新扫描", name = b.label));
+    }
+    let alive: Vec<(&Blocker, Owned)> = list.iter().filter_map(|b| still_running(b).map(|h| (*b, h))).collect();
+    let services = service_pids();
     for (b, _) in alive.iter().filter(|(b, _)| !b.service.is_empty()) {
+        // the process must still be the one that runs this service
+        if services.get(&b.pid).map(|(n, _)| n.as_str()) != Some(b.service.as_str()) {
+            util::log(&tr!("{app}：服务 {name} 已经不在原来的进程里运行，没有动它", app, name = b.label));
+            continue;
+        }
         match stop_service(&b.service) {
             Ok(()) => {
                 util::log(&tr!("{app}：已停止服务 {name}（{svc}），更新完后重新启动它", app, name = b.label, svc = b.service));
@@ -216,14 +267,15 @@ pub fn restart_services(app: &str) -> Vec<String> {
         .collect()
 }
 
-fn processes() -> Vec<(u32, String)> {
+/// (process id, parent process id, exe name)
+fn processes() -> Vec<(u32, u32, String)> {
     let mut out = vec![];
     let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else { return out };
     let snap = Owned(snap);
     let mut pe = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
     let mut more = unsafe { Process32FirstW(snap.0, &mut pe) }.is_ok();
     while more {
-        out.push((pe.th32ProcessID, wide(&pe.szExeFile)));
+        out.push((pe.th32ProcessID, pe.th32ParentProcessID, wide(&pe.szExeFile)));
         more = unsafe { Process32NextW(snap.0, &mut pe) }.is_ok();
     }
     out
@@ -357,6 +409,23 @@ mod tests {
     }
 
     #[test]
+    fn descendants_follow_the_parent_chain() {
+        let procs = vec![(10, 1, "rigwise.exe".into()), (11, 10, "msedgewebview2.exe".into()), (12, 11, "msedgewebview2.exe".into()), (13, 2, "other.exe".into()), (14, 14, "loop.exe".into())];
+        let d = super::descendants(10, &procs);
+        assert!(d.contains(&11) && d.contains(&12));
+        assert!(!d.contains(&13) && !d.contains(&14) && !d.contains(&10));
+    }
+
+    #[test]
+    fn close_acts_only_on_what_find_offered() {
+        // a list the window made up: nothing found for this app, so nothing is touched
+        let fake = super::Blocker { pid: std::process::id(), created: super::created(std::process::id()).unwrap(), exe: "x.exe".into(), service: "Spooler".into(), label: "x".into() };
+        let rep = super::close("test.not-found", &[fake]);
+        assert!(rep.closed.is_empty());
+        assert_eq!(rep.failed.len(), 1);
+    }
+
+    #[test]
     fn creation_time_survives_javascript() {
         // the window sends the list back through JavaScript numbers: exact only below 2^53
         let c = super::created(std::process::id()).unwrap();
@@ -369,7 +438,7 @@ mod tests {
     /// (e.g. OpenAI.Codex_2p2nqsd0c76g0), with services and window titles. Closes nothing.
     fn live_blockers() {
         let fam = std::env::var("RIGWISE_MSIX_FAMILY").expect("RIGWISE_MSIX_FAMILY");
-        let found = super::find(&[], &[super::msix_prefix(&fam).unwrap()]);
+        let found = super::find("live", &[], &[], &[super::msix_prefix(&fam).unwrap()]);
         for b in &found {
             println!("{b:?}");
         }

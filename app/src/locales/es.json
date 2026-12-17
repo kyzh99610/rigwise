@@ -3398,5 +3398,10 @@
   "⚠ Windows 更新重试：{message}": "⚠ Reintento de Windows Update: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Reparado: se instaló directamente desde el catálogo oficial de Microsoft; se completará al reiniciar",
   "⚠ 官方目录直接安装：{message}": "⚠ Instalación directa desde el catálogo oficial: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Se ha probado todo lo que se puede hacer automáticamente y sigue sin instalarse. Última opción: Configuración → Sistema → Recuperación → «Corregir problemas con Windows Update»; reinstala la versión actual de Windows conservando tus archivos, aplicaciones y configuración (aprox. 1 hora)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Se ha probado todo lo que se puede hacer automáticamente y sigue sin instalarse. Última opción: Configuración → Sistema → Recuperación → «Corregir problemas con Windows Update»; reinstala la versión actual de Windows conservando tus archivos, aplicaciones y configuración (aprox. 1 hora)",
+  "{app}：{name}（进程 {pid}）不在机灵为这个软件找到的名单里，没有动它": "{app}: {name} (proceso {pid}) no está en la lista que RigWise encontró para esta aplicación; no se ha tocado",
+  "{name}：不在机灵找到的名单里，请重新扫描": "{name}: no está en la lista que encontró RigWise; vuelve a analizar",
+  "{app}：服务 {name} 已经不在原来的进程里运行，没有动它": "{app}: el servicio {name} ya no se ejecuta en el mismo proceso; no se ha tocado",
+  "机灵自己的数据文件夹权限没设置好": "No se pudieron establecer los permisos de la carpeta de datos de RigWise",
+  "读不到桌面用户的身份": "No se pudo saber qué usuario tiene el escritorio"
 }

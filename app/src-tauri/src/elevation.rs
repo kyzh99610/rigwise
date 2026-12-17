@@ -223,7 +223,11 @@ unsafe fn token_user(token: HANDLE) -> Option<Vec<u8>> {
 /// user from an administrator context (0x8A15007D, APPINSTALLER_CLI_ERROR_ADMIN_CONTEXT_ACTION_PROHIBITED:
 /// GitHub CLI and uv, portable zips, on the 8700G 2026-12-17), and the app runs elevated on most
 /// PCs because it asks at start. The exit code comes from the process; the output goes through a
-/// file in the user's temp folder, since the child can't write the admin-only data folder. Err when
+/// file this process creates in the admin-only `util::private_dir()`, writable for the desktop user
+/// and nobody else, and reads through the handle it opened then. Never a file in the user's %TEMP%:
+/// a normal-rights program can point that folder (HKCU\Environment\TMP, a junction to an object
+/// manager link) at any file, and the elevated app deleting "its" file there would delete that one.
+/// Err when
 /// there is no shell to take the rights from, the shell itself is elevated (UAC off: nothing would
 /// change), it belongs to another user (a standard user who typed an administrator's password: the
 /// packages are the administrator's) or Windows refuses.
@@ -250,7 +254,8 @@ pub fn run_as_user(program: &str, args: &[String], timeout: Duration) -> Result<
     }
 
     let temp = std::env::temp_dir();
-    let out = temp.join(format!("rigwise-user-{}-{}.txt", std::process::id(), util::stamp_ms()));
+    let private = util::private_dir().ok_or_else(|| tr!("机灵自己的数据文件夹权限没设置好"))?;
+    let out = private.join(format!("user-run-{}-{}.txt", std::process::id(), util::stamp_ms()));
     let line = user_cmd_line(program, args, &out.to_string_lossy()).ok_or_else(|| tr!("命令里有命令行会误读的字符"))?;
     unsafe {
         let shell = GetShellWindow();
@@ -296,6 +301,8 @@ pub fn run_as_user(program: &str, args: &[String], timeout: Duration) -> Result<
         )
         .map_err(|e| win_err(&e))?;
         let token = Owned(p);
+        let user_sid = desktop_user.as_deref().and_then(|b| sid_text(b)).ok_or_else(|| tr!("读不到桌面用户的身份"))?;
+        let output = OutFile::create(&out, &user_sid)?;
         // the user's own environment, not ours (WEBVIEW2_USER_DATA_FOLDER, see apps.rs)
         let mut env: *mut core::ffi::c_void = std::ptr::null_mut();
         CreateEnvironmentBlock(&mut env, Some(token.0), false).map_err(|e| win_err(&e))?;
@@ -335,9 +342,81 @@ pub fn run_as_user(program: &str, args: &[String], timeout: Duration) -> Result<
         } else {
             GetExitCodeProcess(child.0, &mut code).ok().map(|_| code as i32)
         };
-        let stdout = std::fs::read(&out).map(|b| util::decode(&b)).unwrap_or_default();
-        let _ = std::fs::remove_file(&out);
+        let stdout = util::decode(&output.read());
         Ok(util::CmdOut { code, stdout, stderr: String::new(), timed_out })
+    }
+}
+
+/// A SID (bytes, as `token_user` gives them) as text ("S-1-5-…"), for an SDDL string.
+fn sid_text(sid: &[u8]) -> Option<String> {
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::PSID;
+    use windows::core::PWSTR;
+    let mut text = PWSTR::null();
+    unsafe { ConvertSidToStringSidW(PSID(sid.as_ptr() as *mut core::ffi::c_void), &mut text) }.ok()?;
+    let s = unsafe { text.to_string() }.ok();
+    unsafe { LocalFree(Some(HLOCAL(text.0 as *mut core::ffi::c_void))) };
+    s.filter(|s| s.starts_with("S-1-") && s[4..].chars().all(|c| c.is_ascii_digit() || c == '-'))
+}
+
+/// `run_as_user`'s output file: created new (never an existing name, never through a link) in the
+/// admin-only folder, SYSTEM and Administrators full control, the desktop user read and write and
+/// nothing else, so the child's `> "file"` can write it but nobody can rename, delete or replace
+/// it. The handle opened here is what gets read; dropping it deletes the file.
+struct OutFile {
+    file: std::fs::File,
+    path: std::path::PathBuf,
+}
+
+impl OutFile {
+    fn create(path: &std::path::Path, user_sid: &str) -> Result<OutFile, String> {
+        use std::os::windows::io::FromRawHandle;
+        use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+        use windows::Win32::Storage::FileSystem::{
+            CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        // 0x12019F = FILE_GENERIC_READ | FILE_GENERIC_WRITE: what cmd's "> file" opens it with
+        let sddl = HSTRING::from(format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x12019F;;;{user_sid})"));
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(&sddl, SDDL_REVISION_1, &mut sd, None) }.map_err(|e| win_err(&e))?;
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd.0,
+            bInheritHandle: false.into(),
+        };
+        let name = HSTRING::from(path.as_os_str());
+        let h = unsafe {
+            CreateFileW(
+                &name,
+                FILE_GENERIC_READ.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                Some(&sa),
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        };
+        unsafe { LocalFree(Some(HLOCAL(sd.0))) };
+        let h = h.map_err(|e| win_err(&e))?;
+        Ok(OutFile { file: unsafe { std::fs::File::from_raw_handle(h.0) }, path: path.to_path_buf() })
+    }
+
+    /// Everything the child wrote (cmd's "> file" truncates and rewrites this same file).
+    fn read(&self) -> Vec<u8> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = &self.file;
+        let mut buf = Vec::new();
+        if f.seek(SeekFrom::Start(0)).is_ok() {
+            let _ = f.take(16 << 20).read_to_end(&mut buf);
+        }
+        buf
+    }
+}
+
+impl Drop for OutFile {
+    fn drop(&mut self) {
+        // in the admin-only folder: nobody else can have put a link under this name
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -491,6 +570,29 @@ mod tests {
         let e = windows::core::Error::from_hresult(windows::core::HRESULT(0x8A15007Du32 as i32));
         assert_eq!(win_err(&e), "0x8A15007D");
         assert!(!win_err(&windows::core::Error::from_hresult(ERROR_CANCELLED.to_hresult())).starts_with("0x"));
+    }
+
+    /// run_as_user's output file: cmd's "> file" (as the user) rewrites the file this process
+    /// created, the handle reads what it wrote, and the file is gone afterwards.
+    #[test]
+    fn out_file_takes_cmd_output() {
+        let mut own = HANDLE::default();
+        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut own) }.unwrap();
+        let me = unsafe { token_user(own) }.unwrap();
+        let _ = unsafe { CloseHandle(own) };
+        let sid = sid_text(&me).unwrap();
+        assert!(sid.starts_with("S-1-5-"), "{sid}");
+        let path = std::env::temp_dir().join(format!("rigwise-outfile-test-{}.txt", std::process::id()));
+        let out = OutFile::create(&path, &sid).unwrap();
+        // a second create of the same name fails: never an existing file or a planted link
+        assert!(OutFile::create(&path, &sid).is_err());
+        let line = user_cmd_line("cmd", &["/c".into(), "echo".into(), "rigwise-ok".into()], &path.to_string_lossy()).unwrap();
+        use std::os::windows::process::CommandExt;
+        let st = std::process::Command::new("cmd.exe").raw_arg(&line["cmd.exe ".len()..]).status().unwrap();
+        assert!(st.success());
+        assert!(String::from_utf8_lossy(&out.read()).contains("rigwise-ok"));
+        drop(out);
+        assert!(!path.exists());
     }
 
     /// Elevated test runner only: the child gets the desktop's normal rights.

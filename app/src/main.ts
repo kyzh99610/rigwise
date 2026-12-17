@@ -982,7 +982,8 @@ async function closeAndRetry(id: string) {
     body: t("{name} 的旧版本还有这些程序在运行，新版本要等它们退出才能装上：\n{list}\n\n机灵会先请它们正常退出：有窗口的会收到关闭请求（没保存的内容请先保存），后台服务由 Windows 的服务管理停下。10 秒后还没退出的会被强行结束。然后重新安装 {name}，装完再把停下的后台服务启动起来。", { name: r0.name, list: lines }),
     ok: t("关闭并重试"),
   });
-  if (r !== "ok") return;
+  // the button is disabled while a job runs; one may have started while the dialog was open
+  if (r !== "ok" || S.busy) return;
   if (list.some((b) => b.service) && !S.sys?.is_admin) return askAdmin(t("停止后台服务"));
   let rep: { closed: string[]; failed: string[] };
   try {
@@ -997,6 +998,9 @@ async function closeAndRetry(id: string) {
     return toast(t("找不到这个软件的更新，请重新扫描"), "bad");
   }
   await runAppUpdates([u], true);
+  // the retry starts the services again when it runs (apps::update_one); when it couldn't run
+  // (an error before the install), nothing else would until the next restart
+  await invoke("restart_blocked_services", { id }).catch(() => undefined);
 }
 
 /** `only`: install just this catalog driver (the button on a device card); `vendorId`: just the
@@ -1865,9 +1869,10 @@ function biosHtml(): string {
   if (wuFw.length)
     h += `<div class="note warn" style="margin-top:10px">${esc(t("Windows 更新现在提供这台电脑的 BIOS 更新：{title}。在上面“Windows 更新提供的驱动”里勾选安装；装完要重启，刷写时别断电、别关机。", { title: wuFw.map((x) => x.title).join(" / ") }))}</div>`;
   else if (st?.update_available) h += `<div class="note warn" style="margin-top:10px">${esc(st.how)}</div>`;
+  else if (st?.current) h += `<div class="note ok" style="margin-top:10px">✔ ${esc(st.note)}</div>`;
+  // the maker says this is its newest: a catalog package judged by date or an old capsule loses
   else if (cf && cf.state !== "current")
     h += `<div class="note warn" style="margin-top:10px">${esc(t("微软更新目录里有更新的 BIOS：{model} {version}（{date}）。{why}", { model: cf.model || cf.title, version: cf.version, date: cf.date, why: cf.why }))}<br>${esc(t("Windows 更新现在没有推送它：到整机厂商官网下载，或在 Windows 设置的“可选更新”里找。"))} <button class="link" data-act="settings-page" data-id="windowsupdate-optionalupdates">${esc(t("打开可选更新"))}</button></div>`;
-  else if (st?.current) h += `<div class="note ok" style="margin-top:10px">✔ ${esc(st.note)}</div>`;
   else if (cf)
     h += `<div class="note ok" style="margin-top:10px">✔ ${esc(t("和微软更新目录里最新的 BIOS 一致：{model} {version}（{date}）。{why}", { model: cf.model || cf.title, version: cf.version, date: cf.date, why: cf.why }))}</div>`;
   else if (S.catLoading || S.drvLoading) h += `<div class="meta" style="margin-top:10px">${esc(t("正在查微软更新目录里有没有这台电脑的 BIOS…"))}</div>`;

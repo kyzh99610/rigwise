@@ -296,14 +296,29 @@ fn is_shared_dir(dir: &str) -> bool {
     if d.len() <= 2 {
         return true; // "C:" or empty
     }
-    ["SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData", "CommonProgramFiles", "CommonProgramFiles(x86)"]
+    let programs = format!("{}\\Programs", util::env("LOCALAPPDATA"));
+    // the per-user roots too: an entry naming %LOCALAPPDATA% itself would make every program with
+    // a file there look like part of this app
+    ["SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData", "CommonProgramFiles", "CommonProgramFiles(x86)", "USERPROFILE", "LOCALAPPDATA", "APPDATA"]
         .iter()
         .map(|v| util::env(v))
+        .chain(std::iter::once(programs))
         .filter(|v| !v.is_empty())
         .any(|v| {
             let v = norm(&v);
             d == v || (v.ends_with("\\windows") && d.starts_with(&format!("{v}\\")))
         })
+}
+
+/// The old version's running programs that keep `u`'s update out (blockers.rs). The uninstall
+/// entry's folder counts as the app's own for services only when the entry is machine-wide: a
+/// per-user entry can be written by any program of the user.
+fn find_blockers(u: &AppUpdate, arp: Option<&InstalledApp>, msix_family: &str) -> Vec<crate::blockers::Blocker> {
+    let own = arp.filter(|a| !a.dir.is_empty() && !is_shared_dir(&a.dir));
+    let mut machine: Vec<PathBuf> = own.filter(|a| a.scope == "machine").map(|a| PathBuf::from(&a.dir)).into_iter().collect();
+    machine.extend(extra_in_use_dirs(&u.id));
+    let user: Vec<PathBuf> = own.filter(|a| a.scope != "machine").map(|a| PathBuf::from(&a.dir)).into_iter().collect();
+    crate::blockers::find(&u.id, &machine, &user, &crate::blockers::msix_prefix(msix_family).into_iter().collect::<Vec<_>>())
 }
 
 /// Extra folders whose files an app's installer refuses to replace while they are loaded.
@@ -1791,7 +1806,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
         let mut dirs: Vec<PathBuf> = arp.filter(|a| !a.dir.is_empty() && !is_shared_dir(&a.dir)).map(|a| PathBuf::from(&a.dir)).into_iter().collect();
         dirs.extend(extra_in_use_dirs(&u.id));
         let users = crate::procs::using_files_in(&dirs);
-        res.blockers = crate::blockers::find(&dirs, &crate::blockers::msix_prefix(&msix_family).into_iter().collect::<Vec<_>>());
+        res.blockers = find_blockers(u, arp, &msix_family);
         let newer = msix_newer_present(&u.available, started.elapsed() + Duration::from_secs(60));
         res.message = if let Some((package, have)) = newer {
             log(&tr!("{id}：这台电脑上已经有 {package} 的较新版本 {have}", id = u.id, package, have));
@@ -1851,9 +1866,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
             } else if reboot {
                 res.checks.push(tr!("ℹ 现在显示版本 {v}，重启后才会生效", v));
             } else {
-                let mut dirs: Vec<PathBuf> = arp.filter(|a| !a.dir.is_empty() && !is_shared_dir(&a.dir)).map(|a| PathBuf::from(&a.dir)).into_iter().collect();
-                dirs.extend(extra_in_use_dirs(&u.id));
-                res.blockers = crate::blockers::find(&dirs, &crate::blockers::msix_prefix(&msix_family).into_iter().collect::<Vec<_>>());
+                res.blockers = find_blockers(u, arp, &msix_family);
                 unconfirmed = if res.blockers.is_empty() {
                     tr!("安装程序已结束，但现在显示的版本还是 {v}，没能确认已更新（可能软件正在运行，关掉它或重启后再看）", v)
                 } else {
@@ -2220,6 +2233,11 @@ mod tests {
         assert!(is_shared_dir(&format!("{}\\System32", util::env("windir"))));
         assert!(is_shared_dir(&format!("{}\\", util::env("ProgramFiles"))));
         assert!(!is_shared_dir(&format!("{}\\obs-studio", util::env("ProgramFiles"))));
+        assert!(is_shared_dir(&util::env("LOCALAPPDATA")));
+        assert!(is_shared_dir(&format!("{}\\Programs\\", util::env("LOCALAPPDATA"))));
+        assert!(is_shared_dir(&util::env("APPDATA")));
+        assert!(is_shared_dir(&util::env("USERPROFILE")));
+        assert!(!is_shared_dir(&format!("{}\\Programs\\Microsoft VS Code", util::env("LOCALAPPDATA"))));
     }
 
     #[test]
