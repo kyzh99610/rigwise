@@ -61,6 +61,8 @@ pub struct SuperIo {
     pub chip: String,
     base: u16,
     fans: Vec<(&'static str, u16)>,
+    /// the board table's header names for some of `fans`
+    fan_names: &'static [(&'static str, &'static str)],
     mon: Monitor,
     /// the board table in use ("BIOSTAR X870E VALKYRIE"), if any
     pub board: Option<String>,
@@ -416,12 +418,15 @@ struct BoardMap {
     /// SMBIOS type-2 product names, upper case
     products: &'static [&'static str],
     chip: &'static str,
-    /// voltage inputs to show: (input id, label, mul); inputs not listed are hidden
+    /// voltage inputs to show: (input id, label, mul); inputs not listed are hidden; empty = the chip's
+    /// generic list (raw pin voltages)
     volts: &'static [(&'static str, &'static str, f64)],
     /// temperature inputs to show: (input id, label, register); register 0 = where the chip's generic list
     /// has that input, otherwise a register outside it (Nuvoton's 0x497–0x4A2 are wired per board);
     /// empty = the chip's generic list
     temps: &'static [(&'static str, &'static str, u16)],
+    /// header names of fan inputs: (channel id, label); channels not listed keep the chip's name
+    fans: &'static [(&'static str, &'static str)],
 }
 
 const BOARDS: &[BoardMap] = &[
@@ -446,6 +451,7 @@ const BOARDS: &[BoardMap] = &[
             ("AVCC3", "AVCC3", 2.0),
         ],
         temps: &[("TMPIN1", "CPU", 0), ("TMPIN2", tk!("供电模块（VRM）"), 0), ("TMPIN3", tk!("主板（System）"), 0)],
+        fans: &[],
     },
     // LibreHardwareMonitor `SuperIOHardware.cs`, Model.X670E_Valkyrie (MPL-2.0, Copyright (C)
     // LibreHardwareMonitor and Contributors). Its note: "The biostar utility shows CPU MISC Voltage"
@@ -466,6 +472,7 @@ const BOARDS: &[BoardMap] = &[
             ("AVCC3", "AVCC3", 2.0),
         ],
         temps: &[("TMPIN1", "CPU", 0), ("TMPIN2", tk!("供电模块（VRM）"), 0), ("TMPIN3", tk!("主板（System）"), 0)],
+        fans: &[],
     },
     // Checked on this board (Ryzen 7 9700X, BIOS 2306, 2026-12-16) against HWiNFO 8.50 read at the same
     // moment, four rounds: Vcore, VIN8, VIN4 and VIN3 read 1.11 × the pin voltage in HWiNFO, to the last
@@ -500,6 +507,7 @@ const BOARDS: &[BoardMap] = &[
             ("VIN7", "1.8V PLL", 1.0 + 17.0 / 36.0),
         ],
         temps: &[("SYSTIN", tk!("主板（SYSTIN）"), 0), ("TSENSOR", tk!("外接温度探头（T_SENSOR）"), 0x4A2)],
+        fans: &[],
     },
     // LibreHardwareMonitor `SuperIOHardware.cs`, ROG MAXIMUS Z690 FORMULA / HERO / EXTREME GLACIAL and
     // Z790 HERO / DARK HERO (NCT6798D, MPL-2.0): +5V through 4:1, +12V through 11:1. Not checked here.
@@ -521,6 +529,29 @@ const BOARDS: &[BoardMap] = &[
             ("VIN2", "PCH", 1.0),
         ],
         temps: &[],
+        fans: &[],
+    },
+    // Fan headers only, voltages still the chip's generic list. Every ASUS Z690 / Z790 board with an
+    // NCT6798D in LibreHardwareMonitor (MAXIMUS Z690 FORMULA / HERO, Z790 DARK HERO, STRIX Z790-E II)
+    // wires SYSFAN, CPUFAN, AUXFAN0, AUXFAN1, AUXFAN2, AUXFAN3, AUXFAN4 to Chassis Fan 1, CPU Fan,
+    // Chassis Fan 2, 3, 4, a water pump and AIO Pump; it has no entry for this board. Checked on it
+    // (i9-13900KS, 2026-12-17) against HWiNFO 8.60, which names the board's headers: the four fans in
+    // use, SYSFAN / CPUFAN / AUXFAN1 / AUXFAN4 in RigWise's 2026-12-12 read (1764 / 1713 / 681 /
+    // 2596 RPM), are HWiNFO's Chassis1 / CPU / Chassis3 / AIO Pump (1689 / 1387 / 623 / 2596 RPM, the
+    // pump steady at the same speed). AUXFAN0 / 2 / 3 have nothing connected there, so they keep the
+    // chip's names.
+    BoardMap {
+        maker: "ASUS",
+        products: &["ROG STRIX Z690-A GAMING WIFI D4"],
+        chip: "NCT6798D",
+        volts: &[],
+        temps: &[],
+        fans: &[
+            ("SYSFAN", tk!("机箱风扇 1（CHA_FAN1）")),
+            ("CPUFAN", tk!("CPU 风扇（CPU_FAN）")),
+            ("AUXFAN1", tk!("机箱风扇 3（CHA_FAN3）")),
+            ("AUXFAN4", tk!("一体式水冷水泵（AIO_PUMP）")),
+        ],
     },
 ];
 
@@ -539,11 +570,13 @@ fn monitor(kind: Kind, chip: &str, board: Option<&BoardMap>) -> Monitor {
         Kind::NuvotonEc => return Monitor { gain: 0.0, volts: vec![], temps: vec![], vbat_gate: false },
     };
     if let Some(b) = board {
-        m.volts = b
-            .volts
-            .iter()
-            .filter_map(|&(id, label, mul)| m.volts.iter().find(|v| v.id == id).map(|v| VIn { label: Some(label), mul, ..*v }))
-            .collect();
+        if !b.volts.is_empty() {
+            m.volts = b
+                .volts
+                .iter()
+                .filter_map(|&(id, label, mul)| m.volts.iter().find(|v| v.id == id).map(|v| VIn { label: Some(label), mul, ..*v }))
+                .collect();
+        }
         if !b.temps.is_empty() {
             m.temps = b
                 .temps
@@ -812,7 +845,7 @@ impl SuperIo {
                     };
                     drop(_l);
                     let mon = Monitor { gain: 0.0, volts: vec![], temps: vec![], vbat_gate: false };
-                    return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, mon, board: None, ec_temps, ec_volts });
+                    return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, fan_names: &[], mon, board: None, ec_temps, ec_volts });
                 }
                 // the vendor ID in the hardware monitor confirms we talk to the right thing
                 let ok = match kind {
@@ -840,7 +873,8 @@ impl SuperIo {
                 let map = board_map(name, &maker, &product);
                 let mon = monitor(kind, name, map);
                 let board = map.map(|_| format!("{maker} {product}").trim().to_string());
-                return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, mon, board, ec_temps: vec![], ec_volts: vec![] });
+                let fan_names = map.map(|b| b.fans).unwrap_or(&[]);
+                return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, fan_names, mon, board, ec_temps: vec![], ec_volts: vec![] });
             }
             if let Some(e) = p.problem {
                 // a known chip that we may not read: don't go poking the second port as well
@@ -891,7 +925,11 @@ impl SuperIo {
                 },
             };
             if rpm > 0 && rpm < 25000 {
-                out.push(Fan { id: label.to_string(), label: fan_label(label), rpm });
+                let name = match self.fan_names.iter().find(|(id, _)| id == label) {
+                    Some((_, l)) => crate::i18n::t(l),
+                    None => fan_label(label),
+                };
+                out.push(Fan { id: label.to_string(), label: name, rpm });
             }
         }
         out
@@ -924,6 +962,23 @@ impl SuperIo {
     }
 
     /// Every NCT668x voltage channel at the pin, for the diagnostics file: (source, V).
+    /// Every voltage input at the chip pin, before the board's dividers (for the diagnostics file and
+    /// for building a board table against another tool's readings).
+    fn raw_pins(&self) -> Vec<(&'static str, f64)> {
+        let generic = match self.kind {
+            Kind::NuvotonEc => return self.ec_volts_raw(),
+            Kind::Ite => ite_generic(&self.chip),
+            Kind::Nuvoton => nuvoton_generic(&self.chip),
+        };
+        let Some(_l) = BusLock::take(ring0::LOCK_ISA, 200) else { return vec![] };
+        let io = Io(&self.m);
+        let out = generic.volts.iter().filter_map(|v| Some((v.id, (io.hwm(self.kind, self.base, v.reg).ok()? as f64 * generic.gain * 1000.0).round() / 1000.0))).collect();
+        if self.kind == Kind::Nuvoton {
+            io.nuvoton_bank0(self.base);
+        }
+        out
+    }
+
     fn ec_volts_raw(&self) -> Vec<(&'static str, f64)> {
         let Some(_l) = BusLock::take(ring0::LOCK_ISA, 200) else { return vec![] };
         let io = Io(&self.m);
@@ -988,9 +1043,7 @@ pub fn dump() -> String {
         Ok(s) => {
             let x = s.sample();
             r.push_str(&format!("chip {} board table {:?}\nfans {:?}\nvolts {:?}\ntemps {:?}\n", s.chip, s.board, x.fans, x.volts, x.temps));
-            if s.kind == Kind::NuvotonEc {
-                r.push_str(&format!("raw volts {:?}\n", s.ec_volts_raw()));
-            }
+            r.push_str(&format!("raw volts {:?}\n", s.raw_pins()));
         }
         Err(e) => r.push_str(&format!("{e}\n")),
     }
@@ -1000,6 +1053,31 @@ pub fn dump() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Needs an elevated prompt and PawnIO; a board whose firmware locks the monitor (ASUS) reads only
+    /// while another tool such as HWiNFO has cleared the lock. Prints the board's readings and every
+    /// pin voltage five times, a second apart, to line up with that tool:
+    /// cargo test --lib live_superio -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_superio() {
+        match SuperIo::open() {
+            Ok(s) => {
+                println!("chip {} board table {:?}", s.chip, s.board);
+                for _ in 0..5 {
+                    let x = s.sample();
+                    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+                    println!("{t} fans {:?}", x.fans.iter().map(|f| (&f.label, f.rpm)).collect::<Vec<_>>());
+                    println!("{t} volts {:?}", x.volts.iter().map(|v| (&v.label, v.volts)).collect::<Vec<_>>());
+                    println!("{t} temps {:?}", x.temps.iter().map(|v| (&v.label, v.celsius)).collect::<Vec<_>>());
+                    println!("{t} pins {:?}", s.raw_pins());
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            }
+            Err(e) => println!("{e}"),
+        }
+        crate::ring0::clean_exit();
+    }
 
     #[test]
     fn chips_and_rpm() {
@@ -1168,6 +1246,10 @@ mod tests {
         let v12 = m.volts.iter().find(|v| v.label == Some("+12V")).unwrap();
         assert_eq!((v12.reg, v12.mul), (0x484, 12.0));
         assert_eq!(m.temps.len(), 7); // no temperature table: the chip's own list
+        // this PC's STRIX Z690-A D4: fan header names only, every voltage input stays (raw pins)
+        let b = board_map("NCT6798D", "ASUSTeK COMPUTER INC.", "ROG STRIX Z690-A GAMING WIFI D4").expect("board table");
+        assert_eq!(monitor(Kind::Nuvoton, "NCT6798D", Some(b)).volts.len(), 16);
+        assert_eq!(b.fans.iter().find(|f| f.0 == "AUXFAN4").map(|f| f.1), Some("一体式水冷水泵（AIO_PUMP）"));
         // the X870E HERO: Vcore read 1.224 V at the pin is 1.3587 V (HWiNFO), T_SENSOR sits at 0x4A2
         let b = board_map("NCT6701D", "ASUSTeK COMPUTER INC.", "ROG CROSSHAIR X870E HERO").expect("board table");
         let m = monitor(Kind::Nuvoton, "NCT6701D", Some(b));

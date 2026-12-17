@@ -3457,5 +3457,9 @@
   "{what}：{state}": "{what}：{state}",
   "{what}：{state}。{why}": "{what}：{state}。{why}",
   "运行中最高": "執行中最高",
-  "性能核 {p} MHz，能效核 {e} MHz（机灵这次运行中实测到的最高频率）": "效能核心 {p} MHz，節能核心 {e} MHz（機靈這次執行中實測到的最高頻率）"
+  "性能核 {p} MHz，能效核 {e} MHz（机灵这次运行中实测到的最高频率）": "效能核心 {p} MHz，節能核心 {e} MHz（機靈這次執行中實測到的最高頻率）",
+  "机箱风扇 1（CHA_FAN1）": "機殼風扇 1（CHA_FAN1）",
+  "CPU 风扇（CPU_FAN）": "CPU 風扇（CPU_FAN）",
+  "机箱风扇 3（CHA_FAN3）": "機殼風扇 3（CHA_FAN3）",
+  "一体式水冷水泵（AIO_PUMP）": "一體式水冷水泵（AIO_PUMP）"
 }

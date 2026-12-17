@@ -3457,5 +3457,9 @@
   "{what}：{state}": "{what}: {state}",
   "{what}：{state}。{why}": "{what}: {state}. {why}",
   "运行中最高": "Máximo nesta sessão",
-  "性能核 {p} MHz，能效核 {e} MHz（机灵这次运行中实测到的最高频率）": "Núcleos P {p} MHz, núcleos E {e} MHz (a frequência mais alta que o RigWise mediu desde que foi aberto)"
+  "性能核 {p} MHz，能效核 {e} MHz（机灵这次运行中实测到的最高频率）": "Núcleos P {p} MHz, núcleos E {e} MHz (a frequência mais alta que o RigWise mediu desde que foi aberto)",
+  "机箱风扇 1（CHA_FAN1）": "Ventoinha do gabinete 1 (CHA_FAN1)",
+  "CPU 风扇（CPU_FAN）": "Ventoinha da CPU (CPU_FAN)",
+  "机箱风扇 3（CHA_FAN3）": "Ventoinha do gabinete 3 (CHA_FAN3)",
+  "一体式水冷水泵（AIO_PUMP）": "Bomba do water cooler AIO (AIO_PUMP)"
 }

@@ -3457,5 +3457,9 @@
   "{what}：{state}": "{what}: {state}",
   "{what}：{state}。{why}": "{what}: {state}. {why}",
   "运行中最高": "이번 실행 중 최고",
-  "性能核 {p} MHz，能效核 {e} MHz（机灵这次运行中实测到的最高频率）": "P 코어 {p}MHz, E 코어 {e}MHz(RigWise가 이번 실행 중 실측한 최고 클럭)"
+  "性能核 {p} MHz，能效核 {e} MHz（机灵这次运行中实测到的最高频率）": "P 코어 {p}MHz, E 코어 {e}MHz(RigWise가 이번 실행 중 실측한 최고 클럭)",
+  "机箱风扇 1（CHA_FAN1）": "케이스 팬 1(CHA_FAN1)",
+  "CPU 风扇（CPU_FAN）": "CPU 팬(CPU_FAN)",
+  "机箱风扇 3（CHA_FAN3）": "케이스 팬 3(CHA_FAN3)",
+  "一体式水冷水泵（AIO_PUMP）": "일체형 수랭 펌프(AIO_PUMP)"
 }
