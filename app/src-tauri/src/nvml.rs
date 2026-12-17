@@ -59,6 +59,18 @@ struct MemV2 {
 /// NVML_STRUCT_VERSION(Memory, 2): struct size | version << 24
 const MEM_V2_VERSION: u32 = std::mem::size_of::<MemV2>() as u32 | (2 << 24);
 
+/// nvmlMarginTemperature_v1_t: how many °C the card is below its highest operating temperature,
+/// nvidia-smi's "GPU Current T.Limit Temp". RTX 50 (Blackwell) cards report no hotspot temperature
+/// any more; this is the reading NVIDIA gives instead.
+#[repr(C)]
+#[derive(Default)]
+struct MarginV1 {
+    version: u32,
+    margin: i32,
+}
+/// NVML_STRUCT_VERSION(MarginTemperature, 1)
+const MARGIN_V1_VERSION: u32 = std::mem::size_of::<MarginV1>() as u32 | (1 << 24);
+
 struct Lib {
     count: unsafe extern "C" fn(*mut u32) -> i32,
     handle: unsafe extern "C" fn(u32, *mut Dev) -> i32,
@@ -90,6 +102,7 @@ struct Lib {
     /// (device, fan, out): nvmlDeviceGetFanControlPolicy_v2 and nvmlDeviceGetFanSpeed_v2
     fan_policy: Option<FnClock>,
     fan_speed: Option<FnClock>,
+    margin: Option<unsafe extern "C" fn(Dev, *mut MarginV1) -> i32>,
 }
 
 /// nvmlFanControlPolicy_t: NVML_FAN_POLICY_MANUAL (0 = the card's own temperature control)
@@ -159,6 +172,7 @@ fn load() -> Option<Lib> {
             replays: sym(lib, "nvmlDeviceGetPcieReplayCounter"),
             fan_policy: sym(lib, "nvmlDeviceGetFanControlPolicy_v2"),
             fan_speed: sym(lib, "nvmlDeviceGetFanSpeed_v2"),
+            margin: sym(lib, "nvmlDeviceGetMarginTemperature"),
         })
     }
 }
@@ -192,6 +206,13 @@ fn triple_of(f: Option<FnTriple>, d: Dev) -> Option<Triple> {
     let f = f?;
     let mut t = Triple::default();
     (unsafe { f(d, &mut t) } == 0).then_some(t)
+}
+
+/// °C below the card's highest operating temperature (negative: above it), None without the call.
+fn margin_of(l: &Lib, d: Dev) -> Option<i32> {
+    let f = l.margin?;
+    let mut m = MarginV1 { version: MARGIN_V1_VERSION, ..Default::default() };
+    (unsafe { f(d, &mut m) } == 0).then_some(m.margin)
 }
 
 /// (used, total) in bytes; the v2 call where the driver has it (R510 and later).
@@ -315,6 +336,8 @@ pub struct NvLive {
     #[serde(skip)]
     pub bus: Option<u32>,
     pub temp: Option<u32>,
+    /// °C left before the card's highest operating temperature (`margin_of`)
+    pub margin: Option<i32>,
     pub fan: Option<u32>,
     pub power: Option<f64>,
     pub power_limit: Option<f64>,
@@ -434,6 +457,7 @@ pub fn live() -> Vec<NvLive> {
                 name: str_of(l.name, d),
                 bus: bus_of(l, d),
                 temp: clock_of(l.temp, d, 0),
+                margin: margin_of(l, d),
                 fan: u32_of(l.fan, d),
                 power: u32_of(l.power, d).map(|v| v as f64 / 1000.0),
                 power_limit: u32_of(l.limit, d).map(|v| v as f64 / 1000.0),
@@ -464,6 +488,22 @@ mod tests {
     fn memory_v2_struct_version() {
         // nvml.h: sizeof(nvmlMemory_v2_t) = 40 on 64-bit, so nvmlMemory_v2 = 0x02000028
         assert_eq!(MEM_V2_VERSION, 0x0200_0028);
+        // sizeof(nvmlMarginTemperature_v1_t) = 8
+        assert_eq!(MARGIN_V1_VERSION, 0x0100_0008);
+    }
+
+    /// Read-only: the thermal margin next to nvidia-smi's "GPU Current T.Limit Temp", five times.
+    /// cargo test --lib live_nvml_margin -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_nvml_margin() {
+        for _ in 0..5 {
+            let ours: Vec<_> = live().iter().map(|g| (g.name.clone(), g.temp, g.margin)).collect();
+            let smi = std::process::Command::new("nvidia-smi").args(["-q", "-d", "TEMPERATURE"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+            let line = |k: &str| smi.lines().find(|l| l.contains(k)).map(|l| l.trim().to_string()).unwrap_or_default();
+            println!("{ours:?}  |  {}  |  {}", line("GPU Current Temp"), line("GPU Current T.Limit Temp"));
+            std::thread::sleep(std::time::Duration::from_millis(700));
+        }
     }
 
     /// Read-only: what this PC's NVIDIA card reports (compare with nvidia-smi).

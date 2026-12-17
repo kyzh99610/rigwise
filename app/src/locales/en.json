@@ -2048,6 +2048,8 @@
   "硬盘换页": "Disk paging",
   "数值长期很高说明内存不够用": "A consistently high value means you don't have enough memory",
   "显卡 · {name}": "GPU · {name}",
+  "温度余量": "Thermal headroom",
+  "离显卡的最高工作温度还差多少度（nvidia-smi 里叫 T.Limit）。RTX 50 显卡不再报告热点温度，看这个就知道还有多少余地：降到 0 时显卡会降低频率来控温": "How many degrees the card is below its maximum operating temperature (nvidia-smi calls it T.Limit). RTX 50 cards no longer report a hotspot temperature; this shows how much room is left: at 0 the card lowers its clock to hold the temperature",
   "和 nvidia-smi、Afterburner 一致，数据速率 {g:.1} Gbps。HWiNFO、GPU-Z 显示的是显存实际时钟，数字小得多": "Same as nvidia-smi and Afterburner; data rate {g:.1} Gbps. HWiNFO and GPU-Z show the memory's real clock, a much smaller number",
   "显存占用（共 {t:.0} GB）": "Video memory used ({t:.0} GB total)",
   "功耗墙 {l:.0} W": "Power limit {l:.0} W",

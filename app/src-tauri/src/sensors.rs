@@ -1230,6 +1230,10 @@ impl Sampler {
             if let Some(x) = gpu.temp {
                 self.push(&mut r, &format!("{k}_temp"), &g, &tr!("核心温度"), "°C", x as f64, "");
             }
+            if let Some(x) = gpu.margin {
+                // nvidia-smi's "GPU Current T.Limit Temp": 51–52 °C at 33 °C idle on the 13900KS's RTX 5070
+                self.push(&mut r, &format!("{k}_margin"), &g, &tr!("温度余量"), "°C", x as f64, &tr!("离显卡的最高工作温度还差多少度（nvidia-smi 里叫 T.Limit）。RTX 50 显卡不再报告热点温度，看这个就知道还有多少余地：降到 0 时显卡会降低频率来控温"));
+            }
             if let Some(x) = gpu.util_gpu {
                 self.push(&mut r, &format!("{k}_util"), &g, &tr!("占用"), "%", x as f64, "");
             }

@@ -2048,6 +2048,8 @@
   "硬盘换页": "Seitenwechsel auf Laufwerk",
   "数值长期很高说明内存不够用": "Dauerhaft hohe Werte bedeuten, dass der Arbeitsspeicher nicht ausreicht",
   "显卡 · {name}": "Grafikkarte · {name}",
+  "温度余量": "Temperaturreserve",
+  "离显卡的最高工作温度还差多少度（nvidia-smi 里叫 T.Limit）。RTX 50 显卡不再报告热点温度，看这个就知道还有多少余地：降到 0 时显卡会降低频率来控温": "Wie viele Grad die Karte unter ihrer höchsten Betriebstemperatur liegt (in nvidia-smi T.Limit). RTX-50-Karten melden keine Hotspot-Temperatur mehr; hieran sehen Sie, wie viel Spielraum bleibt: Bei 0 senkt die Karte ihren Takt, um die Temperatur zu halten",
   "和 nvidia-smi、Afterburner 一致，数据速率 {g:.1} Gbps。HWiNFO、GPU-Z 显示的是显存实际时钟，数字小得多": "Wie in nvidia-smi und Afterburner; Datenrate {g:.1} Gbit/s. HWiNFO und GPU-Z zeigen den echten Speichertakt, eine viel kleinere Zahl",
   "显存占用（共 {t:.0} GB）": "Grafikspeicher belegt (gesamt {t:.0} GB)",
   "功耗墙 {l:.0} W": "Leistungslimit {l:.0} W",
