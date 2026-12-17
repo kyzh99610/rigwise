@@ -191,6 +191,32 @@ pub(crate) fn group_name(key: &str) -> String {
     GROUPS.iter().find(|(k, _, _)| *k == key).map(|(_, v, _)| crate::i18n::t(v)).unwrap_or_else(|| tr!("其他设备"))
 }
 
+/// SMBIOS BIOS release date ("11/29/2025", the registry copy Windows keeps) as YYYY-MM-DD.
+fn bios_date(s: &str) -> Option<String> {
+    let p: Vec<u32> = s.trim().split('/').map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
+    let [m, d, y] = p[..] else { return None };
+    let y = if y < 100 { 2000 + y } else { y };
+    ((1..=12).contains(&m) && (1..=31).contains(&d) && y >= 1990).then(|| format!("{y:04}-{m:02}-{d:02}"))
+}
+
+/// The BIOS's own version and date for the firmware device that is the BIOS: ESRT type 1 ("system
+/// firmware"). Its driver is only the capsule INF the board maker shipped once, so its version and
+/// date say nothing about the BIOS flashed since. ROG STRIX Z690-A GAMING WIFI D4 (2026-12-17): ASUS
+/// INF 10.1.2.1720 of 2022-08-12, while ESRT reports 0x4505 = BIOS 4505 of 11/29/2025.
+fn system_firmware(dev_id: &str) -> Option<(String, String)> {
+    use winreg::{RegKey, enums::HKEY_LOCAL_MACHINE};
+    let guid = dev_id.strip_prefix("UEFI\\RES_")?.split('\\').next()?;
+    let hk = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let esrt = hk.open_subkey(format!(r"HARDWARE\UEFI\ESRT\{guid}")).ok()?;
+    if esrt.get_value::<u32, _>("Type").ok()? != 1 {
+        return None;
+    }
+    let bios = hk.open_subkey(r"HARDWARE\DESCRIPTION\System\BIOS").ok()?;
+    let v: String = bios.get_value("BIOSVersion").ok()?;
+    let d: String = bios.get_value("BIOSReleaseDate").ok()?;
+    Some((v.trim().to_string(), bios_date(&d)?)).filter(|(v, _)| !v.is_empty())
+}
+
 fn years_since(date: &str) -> u32 {
     let Ok(d) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") else { return 0 };
     let days = (chrono::Local::now().date_naive() - d).num_days();
@@ -330,11 +356,12 @@ fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<Stri
         }
         let vendor = ids.as_ref().and_then(|(v, _)| usb_vendor(v)).map(crate::i18n::t).unwrap_or_default();
         let id_text = ids.as_ref().map(|(v, p)| if p.is_empty() { v.clone() } else { format!("{v}:{p}") }).unwrap_or_default();
+        let (version, date) = system_firmware(&dev_id).unwrap_or_else(|| (var_str(r.get("DriverVersion")), date));
         let dev = Device {
             years: if inbox { 0 } else { years_since(&date) },
             name,
             provider,
-            version: var_str(r.get("DriverVersion")),
+            version,
             date,
             inbox,
             vendor,
@@ -936,6 +963,16 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bios_release_date() {
+        assert_eq!(bios_date("11/29/2025").as_deref(), Some("2025-11-29"));
+        assert_eq!(bios_date(" 08/12/22 ").as_deref(), Some("2022-08-12"));
+        assert_eq!(bios_date("2025-11-29"), None);
+        assert_eq!(bios_date("13/01/2025"), None);
+        // only UEFI firmware resources are looked up
+        assert_eq!(system_firmware(r"PCI\VEN_8086&DEV_7A84"), None);
+    }
+
     #[test]
     fn board_download_page() {
         let (_, url, model) = board_link("ASUSTeK COMPUTER INC.", "ASUS", "ROG STRIX Z690-A GAMING WIFI D4", "System Product Name").unwrap();
