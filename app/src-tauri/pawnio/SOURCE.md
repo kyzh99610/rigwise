@@ -25,3 +25,4 @@ RyzenSMU.bin also offers raw SMU commands and SMU register writes (`ioctl_send_s
 | IntelMCHBAR.bin | 3f82b832d99b4aac37d2a20fdb7c9baa2a3bc0488612c9019c9484eb0e8a6eae |
 | LpcIO.bin | b3896a1cab0d808fca31fe2ebcae045d59dac690da87b17c858bb8da357eb45e |
 | RyzenSMU.bin | 301d9ca397108e09f31bfbd5ac4c9bb4f352a5de68532c32db3ba7ddcde93450 |
+| IntelPCHThermal.bin | 478500ae78aebef3ae7a0b5fe4848d2d5737e8f7c5d51200c284a61c21d7865d |

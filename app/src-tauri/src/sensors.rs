@@ -474,6 +474,9 @@ struct Ring0Mon {
     fans: Option<superio::SuperIo>,
     dimms: Option<spd::DimmTemps>,
     smu: Option<smu::SmuMon>,
+    /// Intel chipset temperature
+    pch: Option<msr::PchThermal>,
+    pch_err: String,
     /// last attempt to open what is still missing
     tried: Option<Instant>,
     /// PL1/PL2 text for the power reading's note
@@ -507,7 +510,7 @@ impl Ring0Mon {
             *self = Ring0Mon::default();
         }
         if ring0::suspended().is_some() {
-            if self.cpu.is_some() || self.fans.is_some() || self.dimms.is_some() || self.smu.is_some() {
+            if self.cpu.is_some() || self.fans.is_some() || self.dimms.is_some() || self.smu.is_some() || self.pch.is_some() {
                 *self = Ring0Mon::default();
             }
             self.state = "suspended".into();
@@ -515,7 +518,7 @@ impl Ring0Mon {
             return;
         }
         if !ring0::enabled() {
-            if self.cpu.is_some() || self.fans.is_some() || self.dimms.is_some() || self.smu.is_some() {
+            if self.cpu.is_some() || self.fans.is_some() || self.dimms.is_some() || self.smu.is_some() || self.pch.is_some() {
                 *self = Ring0Mon::default();
             }
             self.state = "disabled".into();
@@ -525,7 +528,8 @@ impl Ring0Mon {
         let complete = self.cpu.is_some()
             && (self.fans.is_some() || !self.fan_err.is_empty())
             && (self.dimms.is_some() || !self.dimm_err.is_empty())
-            && (self.smu.is_some() || !self.smu_err.is_empty());
+            && (self.smu.is_some() || !self.smu_err.is_empty())
+            && (self.pch.is_some() || !self.pch_err.is_empty());
         if complete || self.tried.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
             return;
         }
@@ -568,6 +572,17 @@ impl Ring0Mon {
                 Err(e) => {
                     util::log(&tr!("内存温度：{e}", e));
                     self.dimm_err = e;
+                }
+            }
+        }
+        if self.pch.is_none() && self.pch_err.is_empty() {
+            match msr::PchThermal::open() {
+                Ok(p) => self.pch = Some(p),
+                Err(e) => {
+                    if e != "-" {
+                        util::log(&tr!("芯片组温度：{e}", e));
+                    }
+                    self.pch_err = e;
                 }
             }
         }
@@ -1411,6 +1426,9 @@ impl Sampler {
             if c > 1.0 && c < 125.0 {
                 self.push(&mut r, &format!("tz_{n}"), &tr!("主板"), &tr!("ACPI 温度区 {name}", name = n), "°C", c, &tr!("主板固件报告的温度，不一定是 CPU 核心温度"));
             }
+        }
+        if let Some(t) = self.r0.pch.as_ref().and_then(|p| p.read()) {
+            self.push(&mut r, "pch_temp", &tr!("主板"), &tr!("芯片组温度 (PCH)"), "°C", t, &tr!("Intel 芯片组自己的温度传感器，主板上管 USB、SATA、网卡等接口的那颗芯片"));
         }
 
         // ---- fans (Super I/O) and memory module temperatures (SPD hub / TSOD), through PawnIO
