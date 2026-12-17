@@ -1142,12 +1142,13 @@ fn gpu_link(pnp: &str, name: &str, vendor: &str) -> Option<crate::pcie::Link> {
     if crate::display::integrated(name, vendor) == Some(true) {
         return None;
     }
+    let lanes = crate::pcie::board_lanes(name);
     let l = crate::pcie::of_device(pnp)?;
     if !crate::pcie::behind_own_switch(pnp) {
-        return Some(l);
+        return Some(l.cap_width(lanes));
     }
     let (generation, width) = if vendor == "AMD" { crate::adlx::bus_link(pnp)? } else { return None };
-    crate::pcie::Link::new(generation, width, l.max_generation, l.max_width)
+    crate::pcie::Link::new(generation, width, l.max_generation, l.max_width).map(|l| l.cap_width(lanes))
 }
 
 // ------------------------------------------------------------------ OS
