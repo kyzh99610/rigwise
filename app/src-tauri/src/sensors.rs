@@ -1210,6 +1210,9 @@ impl Sampler {
             if let Some(x) = gpu.hotspot {
                 self.push(&mut r, &format!("{k}_hot"), &g, &tr!("热点温度"), "°C", x, &tr!("芯片上最热的一点，通常比核心温度高 10–20 °C"));
             }
+            if let Some(x) = gpu.mem_temp {
+                self.push(&mut r, &format!("{k}_mtemp"), &g, &tr!("显存温度"), "°C", x, &tr!("显存颗粒里最热的一颗"));
+            }
             if let Some(x) = gpu.util {
                 self.push(&mut r, &format!("{k}_util"), &g, &tr!("占用"), "%", x, "");
             }
@@ -1224,6 +1227,10 @@ impl Sampler {
             if let (Some(u), Some(t)) = (gpu.mem_used, gpu.mem_total) {
                 let l = if gpu.integrated { tr!("专用显存占用（共 {t:.0} GB）", t = gbf(t as f64)) } else { tr!("显存占用（共 {t:.0} GB）", t = gbf(t as f64)) };
                 self.push(&mut r, &format!("{k}_vram"), &g, &l, "GB", gbf(u as f64), "");
+            }
+            // a discrete card only spills into system memory when its own is full: shown for APUs
+            if let Some(u) = gpu.mem_shared.filter(|_| gpu.integrated) {
+                self.push(&mut r, &format!("{k}_shared"), &g, &tr!("共享 GPU 内存"), "GB", gbf(u as f64), &tr!("核显从系统内存里借用的部分，和任务管理器里显示的一致"));
             }
             if let Some(x) = gpu.board_power {
                 self.push(&mut r, &format!("{k}_tbp"), &g, &tr!("整卡功耗"), "W", x, "");

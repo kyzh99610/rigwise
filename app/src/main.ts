@@ -2782,6 +2782,7 @@ type NvLive = {
 type AmdLive = {
   index: number; name: string; integrated: boolean; util: number | null; temp: number | null; hotspot: number | null; clock_gpu: number | null;
   clock_mem: number | null; power: number | null; board_power: number | null; fan_rpm: number | null; voltage: number | null; mem_used: number | null; mem_total: number | null;
+  mem_temp: number | null; mem_shared: number | null;
 };
 type GpuEngines = { name: string; usage: number; engines: [string, number][]; dedicated_used: number; npu: boolean };
 type SysCounts = { processes: number; threads: number; handles: number; context_switches: number; system_calls: number; queue: number; uptime: string };
@@ -3168,7 +3169,13 @@ function memRing0(r: Ring0Hw) {
           <tr><td>${esc(t("写→读 (WRRD)"))}</td><td class="mono">${q(c0.wrrd)}</td></tr><tr><td>${esc(t("写→写 (WRWR)"))}</td><td class="mono">${q(c0.wrwr)}</td></tr></table></div></details>`;
       }
     }
-    h += `<p class="muted small">${esc(t("来源：{source}。单位是内存时钟周期。指令速率（1T/2T）的寄存器 Intel 没有公开，这里不显示，免得猜错。", { source: tm.source }))}</p>`;
+    // the command rate: Intel doesn't document the register; AMD DDR4 shows it in the chips (tm.gear
+    // is the GDM text there, Intel's is its memory gear); on AMD DDR5 its bit is not confirmed (the
+    // 8700G runs 1T, nothing to tell the bits apart)
+    const src = H.hw?.cpu.vendor === "GenuineIntel" ? t("来源：{source}。单位是内存时钟周期。指令速率（1T/2T）的寄存器 Intel 没有公开，这里不显示，免得猜错。", { source: tm.source })
+      : tm.gear ? t("来源：{source}。单位是内存时钟周期。", { source: tm.source })
+      : t("来源：{source}。单位是内存时钟周期。DDR5 的指令速率（1T/2T）在 AMD 内存控制器里用哪一位还没核对过，这里不显示，免得猜错。", { source: tm.source });
+    h += `<p class="muted small">${esc(src)}</p>`;
   } else {
     h += `<div class="note warn">${esc(r.timings_err || t("读不到实时时序"))}</div>`;
   }
@@ -3486,6 +3493,8 @@ function monGpu(s: Snapshot) {
       ${metric(t("核心频率"), c != null ? `${fx(c)} MHz` : "—", c === 0 ? `<div class="meta">${esc(t("空闲时关闭"))}</div>` : "")}
       ${metric(a.integrated ? t("内存频率") : t("显存频率"), mhz(a.clock_mem))}
       ${metric(a.integrated ? t("专用显存") : t("显存占用"), a.mem_used != null && a.mem_total ? `${fmtSize(a.mem_used)} / ${fmtSize(a.mem_total)}` : "—", a.mem_used != null && a.mem_total ? pctBar((a.mem_used / a.mem_total) * 100) : "")}
+      ${a.integrated && a.mem_shared != null ? metric(t("共享 GPU 内存"), fmtSize(a.mem_shared), `<div class="meta">${esc(t("从系统内存借用"))}</div>`) : ""}
+      ${a.mem_temp != null ? metric(t("显存温度"), `${fx(a.mem_temp, 0)}°C`) : ""}
       ${a.board_power != null ? metric(t("整卡功耗"), `${fx(a.board_power, 0)} W`) : ""}
       ${a.power != null ? metric(a.integrated ? t("处理器总功耗") : t("芯片功耗"), `${fx(a.power, 0)} W`, a.integrated ? `<div class="meta">${esc(t("CPU 和核显一起算"))}</div>` : "") : ""}
       ${a.fan_rpm != null ? metric(t("风扇"), `${fx(a.fan_rpm)} rpm`, a.fan_rpm === 0 ? `<div class="meta">${esc(t("低温停转"))}</div>` : "") : ""}
