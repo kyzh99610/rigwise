@@ -1699,6 +1699,7 @@ fn known_facts(cpu: &Cpu, board: &Board, gpus: &[GpuInfo], d: crate::known::Devi
         tpm_maker: d.tpm_maker,
         uefi: board.firmware == "UEFI",
         pk_test: d.pk_test,
+        me: board.me_version.clone(),
         secure_boot_on: !board.secure_boot_off && board.firmware == "UEFI",
         sb_servicing: d.sb,
         nics: d.nics,

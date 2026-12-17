@@ -34,6 +34,10 @@ pub struct Known {
     /// another tip already covers this (the Raptor Lake microcode tips): no second one
     #[serde(skip)]
     pub own_tip: bool,
+    /// an affected entry whose harm is limited (needs admin rights on this PC first): its tip is
+    /// "info", not a warning
+    #[serde(skip)]
+    pub mild: bool,
 }
 
 /// What the checks look at, gathered once per hardware scan (`facts`), so tests can feed values.
@@ -64,6 +68,8 @@ pub struct Facts {
     /// the Secure Boot platform key is a vendor test key (PKfail); None when it couldn't be read
     /// (the variable needs admin rights)
     pub pk_test: Option<bool>,
+    /// Intel ME / CSME firmware version ("16.1.38.2676"), empty when Intel's ME driver isn't there
+    pub me: String,
     /// HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot\Servicing (None: key missing)
     pub sb_servicing: Option<SbServicing>,
     pub nics: Vec<Dev>,
@@ -252,6 +258,44 @@ fn secure_boot_2023(f: &Facts) -> Known {
 /// PKfail (CVE-2024-8105, CERT/CC VU#455367): the platform key is a firmware vendor's test key whose
 /// private half has leaked, so anyone can sign what Secure Boot trusts. Only a firmware update from
 /// the board or PC maker fixes it.
+/// Intel's chipset firmware advisories for CSME 16.1 (600 / 700 series chipsets, 12th–14th gen
+/// desktops), each with the first fixed version from its "Versions Before" column: INTEL-SA-01280
+/// (2025-08-12) 16.1.38, INTEL-SA-01315 (2026-02-10) 16.1.40, INTEL-SA-01372 (2026-08-11, rev. 1.1
+/// of 2026-09-09) 16.1.42. On consumer firmware every one of them needs a local privileged user
+/// (the network ones in 01280 / 01315 are in AMT / Standard Manageability, which consumer boards
+/// don't run), so the entry is `mild`. The fix comes only from the board maker: a BIOS that names
+/// the ME version, or a separate ME update tool. Add the next advisory's row here.
+const CSME_161: &[(u32, &str)] = &[(38, "INTEL-SA-01280"), (40, "INTEL-SA-01315"), (42, "INTEL-SA-01372")];
+
+fn intel_csme(f: &Facts) -> Known {
+    let mut k = entry(
+        "5a0e7c31",
+        &tr!("主板固件"),
+        &tr!("Intel 600/700 系列芯片组的管理引擎固件（ME 16.1）：安全漏洞"),
+        &tr!("Intel（安全公告 INTEL-SA-01280 / 01315 / 01372）"),
+        "https://www.intel.com/content/www/us/en/security-center/advisory/intel-sa-01372.html",
+    );
+    k.mild = true;
+    let v: Vec<u32> = f.me.split('.').map(|x| x.trim().parse().unwrap_or(u32::MAX)).collect();
+    let [16, 1, patch, ..] = v[..] else { return k };
+    let dev = tr!("ME 固件 {v}", v = f.me.trim());
+    let (fix, newest) = CSME_161[CSME_161.len() - 1];
+    let open: Vec<&str> = CSME_161.iter().filter(|(p, _)| patch < *p).map(|(_, a)| *a).collect();
+    if open.is_empty() {
+        return k.set("fixed", dev, tr!("已包含 Intel 到 {adv} 为止公布的修复（16.1.{fix} 或更新）", adv = newest, fix), &[]);
+    }
+    k.set(
+        "bad",
+        dev,
+        tr!("Intel 在 {adv} 里公布了芯片组管理引擎（ME）固件的安全漏洞，16.1.{fix} 起才全部修复，这台电脑是 {v}。这些漏洞要先在这台电脑上拿到管理员权限才能利用，危害有限；修复只能随主板厂商的 BIOS 或 ME 固件更新一起装。", adv = open.join(" / "), fix, v = f.me.trim()),
+        &[
+            tr!("到主板官网看各版 BIOS 更新说明里写的 Intel ME 版本，刷上 ME 是 16.1.{fix} 或更新的 BIOS", fix),
+            tr!("有的主板厂商还单独提供 Intel ME 固件更新工具，也可以用它"),
+            tr!("官网还没有这么新的固件的话，等下次更新 BIOS 时一起装"),
+        ],
+    )
+}
+
 fn pkfail(f: &Facts) -> Known {
     let k = entry(
         "39e7d4a1",
@@ -778,6 +822,7 @@ const CHECKS: &[fn(&Facts) -> Known] = &[
     amd_usb_500,
     secure_boot_2023,
     pkfail,
+    intel_csme,
     rtx50_black,
     rtx50_rops,
     rx7900xtx_ref,
@@ -1048,6 +1093,24 @@ mod tests {
         assert!(test_key(b"\x30\x82..CN=DO NOT TRUST - AMI Test PK..") && !test_key(b"CN=ASUSTeK MotherBoard PK Certificate"));
         assert_eq!(pkfail(&Facts { uefi: true, pk_test: Some(true), ..Default::default() }).state, "bad");
         assert_eq!(pkfail(&Facts { uefi: true, pk_test: None, ..Default::default() }).state, "unknown");
+    }
+
+    #[test]
+    fn chipset_firmware() {
+        let me = |v: &str| intel_csme(&Facts { intel: true, me: v.into(), ..Default::default() });
+        // this PC: ASUS BIOS 4505 carries 16.1.38.2676; BIOS 4601 / 4701 16.1.40.2765
+        let k = me("16.1.38.2676");
+        assert!(k.state == "bad" && k.mild && k.detail.contains("INTEL-SA-01315 / INTEL-SA-01372") && !k.detail.contains("01280"), "{k:?}");
+        assert!(k.how[0].contains("16.1.42"), "{k:?}");
+        assert!(me("16.1.40.2765").detail.starts_with("Intel 在 INTEL-SA-01372 里"));
+        assert_eq!(me("16.1.35.2557").state, "bad");
+        assert_eq!(me("16.1.42.3001").state, "fixed");
+        assert_eq!(me("16.1.50.1000").state, "fixed");
+        // other branches and no ME driver: not this entry
+        assert_eq!(me("15.0.45.2479").state, "none");
+        assert_eq!(me("19.0.0.1854").state, "none");
+        assert_eq!(me("").state, "none");
+        assert_eq!(me("16.1").state, "none");
     }
 
     #[test]

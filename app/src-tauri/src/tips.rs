@@ -1540,11 +1540,11 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             &[&tr!("按上面“稳定性”的建议排查"), &tr!("30 天内没有新的硬件错误后，这里的超频建议会重新出现")],
         ));
     }
-    // the known-defect list: one warning per entry that this PC is affected by (the Raptor Lake
-    // microcode entry has its own tips above)
+    // the known-defect list: one warning per entry that this PC is affected by (info for a mild
+    // one; the Raptor Lake microcode entry has its own tips above)
     for k in h.known.iter().filter(|k| k.state == "bad" && !k.own_tip) {
         let detail = sentences(&[tr!("本机：{device}。", device = k.device), k.detail.clone(), tr!("来源：{source}（详见“硬件信息”页的已知问题核对）", source = k.source)]);
-        t.push(Tip { id: k.id.clone(), renew: String::new(), level: "warn".into(), area: k.area.clone(), title: k.title.clone(), detail, how: k.how.clone() });
+        t.push(Tip { id: k.id.clone(), renew: String::new(), level: if k.mild { "info" } else { "warn" }.into(), area: k.area.clone(), title: k.title.clone(), detail, how: k.how.clone() });
     }
     t
 }
