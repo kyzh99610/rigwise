@@ -3201,13 +3201,32 @@ async function loadTips() {
   render();
 }
 
+/** The live monitor keeps measuring the clocks; the read at start shares the CPU with the start-up scans
+ * and comes out low (13900KS: P-cores 5390 MHz, 5791 MHz in the monitor later). The tips name the
+ * highest clock seen, so fetch them again once a peak has risen noticeably. */
+async function refreshPeaks() {
+  if (!H.hw || H.hwLoading) return;
+  try {
+    const [p, e] = await invoke<[number, number]>("clock_peaks");
+    const c = H.hw.cpu;
+    const rose = p > (c.p_peak_mhz ?? 0) + 50 || e > (c.e_peak_mhz ?? 0) + 50;
+    c.p_peak_mhz = Math.max(c.p_peak_mhz ?? 0, p);
+    c.e_peak_mhz = Math.max(c.e_peak_mhz ?? 0, e);
+    if (rose) await loadTips();
+  } catch {
+    // keep what the page has
+  }
+}
+
 async function remeasure() {
   if (!H.hw || H.clocking) return;
+  let before: [number, number] | null = null;
   H.clocking = true;
   render();
   try {
     const m = await invoke<CoreClock[]>("measure_clocks");
     const c = H.hw.cpu;
+    before = [c.p_peak_mhz ?? 0, c.e_peak_mhz ?? 0];
     c.measured = m;
     c.max_mhz = Math.max(0, ...m.map((x) => x.mhz));
     c.p_max_mhz = Math.max(0, ...m.filter((x) => x.kind === "P").map((x) => x.mhz));
@@ -3219,6 +3238,9 @@ async function remeasure() {
   }
   H.clocking = false;
   render();
+  const c = H.hw.cpu;
+  if (before && ((c.p_peak_mhz ?? 0) > before[0] + 50 || (c.e_peak_mhz ?? 0) > before[1] + 50)) await loadTips();
+  void refreshPeaks();
 }
 
 async function exportReport() {
@@ -4307,6 +4329,7 @@ function goPage(p: Page) {
   if (from === "monitor" && S.page !== "monitor") monitorLeave();
   if (S.page === "monitor" && from !== "monitor") void monitorEnter();
   if (S.page === "hardware" && !H.hw && !H.hwLoading) void loadHw();
+  if ((S.page === "hardware" || S.page === "home") && H.hw) void refreshPeaks();
   if (S.page === "bench" && !H.drives.length) void loadDrives();
   if (S.page === "startup" && !S.st && !S.stLoading) void scanStartup();
   if (S.page === "space" && !S.sp.drives) void loadSpace();

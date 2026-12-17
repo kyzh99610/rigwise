@@ -1916,6 +1916,16 @@ pub fn vram_text(b: u64) -> String {
     if g >= 1.5 { format!("{:.0} GB", g) } else { util::fmt_size(b) }
 }
 
+/// Bring the highest clocks to what the live monitor has measured since this read: the read at start
+/// shares the CPU with the start-up scans (13900KS: P-cores 5390 MHz then, 5791 MHz in the monitor
+/// minutes later), and the tips and the report name these peaks. True when one went up.
+pub fn refresh_peaks(h: &mut HwInfo) -> bool {
+    let (p, e) = (clock::peak("P").max(h.cpu.p_peak_mhz), clock::peak("E").max(h.cpu.e_peak_mhz));
+    let up = p > h.cpu.p_peak_mhz || e > h.cpu.e_peak_mhz;
+    (h.cpu.p_peak_mhz, h.cpu.e_peak_mhz) = (p, e);
+    up
+}
+
 pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     let mut r = String::new();
     let mut line = |k: &str, v: &str| {

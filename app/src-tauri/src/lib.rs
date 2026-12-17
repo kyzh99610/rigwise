@@ -1046,12 +1046,27 @@ async fn ring0_refresh() -> Result<hw::Ring0Hw, String> {
 #[tauri::command]
 async fn hw_tips(overclock: bool) -> Result<Vec<tips::Tip>, String> {
     blocking(move || {
-        let cached = HW.lock().ok().and_then(|g| g.clone());
-        let mut h = cached.unwrap_or_else(hw::info);
+        let mut h = cached_hw();
         h.cpu_recent = sensors::recent_cpu_power();
         tips::tips(&h, overclock)
     })
     .await
+}
+
+/// The hardware read of this run (a new one if there is none yet), with the clock peaks the live monitor
+/// has measured since then.
+fn cached_hw() -> hw::HwInfo {
+    let mut g = HW.lock().unwrap_or_else(|e| e.into_inner());
+    let h = g.get_or_insert_with(hw::info);
+    hw::refresh_peaks(h);
+    h.clone()
+}
+
+/// The highest P- and E-core clocks measured since start (one value for CPUs without core types), for
+/// the hardware page to see whether its tips name an outdated peak.
+#[tauri::command]
+fn clock_peaks() -> (u32, u32) {
+    (clock::peak("P"), clock::peak("E"))
 }
 
 #[tauri::command]
@@ -1077,8 +1092,7 @@ fn desktop_dir() -> std::path::PathBuf {
 #[tauri::command]
 async fn export_report() -> Result<String, String> {
     blocking(|| {
-        let cached = HW.lock().ok().and_then(|g| g.clone());
-        let mut h = cached.unwrap_or_else(hw::info);
+        let mut h = cached_hw();
         h.cpu_recent = sensors::recent_cpu_power();
         let disks = disk::scan(&Reporter::silent("disks")).disks;
         let mut text = hw::report(&h, &disks);
@@ -1523,6 +1537,7 @@ pub fn run() {
             hw_info,
             hw_tips,
             measure_clocks,
+            clock_peaks,
             export_report,
             sensors_start,
             sensors_stop,
