@@ -596,13 +596,22 @@ pub(crate) fn url_encode(s: &str) -> String {
     o
 }
 
-pub(crate) fn http() -> Result<reqwest::blocking::Client, String> {
+fn http_builder() -> reqwest::blocking::ClientBuilder {
     reqwest::blocking::Client::builder()
         .user_agent(concat!("RigWise/", env!("CARGO_PKG_VERSION"), " (Windows)"))
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(60 * 60))
-        .build()
-        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn http() -> Result<reqwest::blocking::Client, String> {
+    http_builder().build().map_err(|e| e.to_string())
+}
+
+/// Like `http`, but every request on a new connection: the Update Catalog's servers refuse "too
+/// many search requests" one by one, and a refused page asked again on the same kept-open
+/// connection came back refused (see `catdrv::get`).
+pub(crate) fn http_unpooled() -> Result<reqwest::blocking::Client, String> {
+    http_builder().pool_max_idle_per_host(0).build().map_err(|e| e.to_string())
 }
 
 fn ver_tuple(v: &str) -> Vec<u64> {

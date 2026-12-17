@@ -680,25 +680,101 @@ fn get_once(client: &reqwest::blocking::Client, url: &str) -> Result<String, Str
 
 const THROTTLED: &str = "Too many search requests";
 
-/// GET with a short retry. The catalog answers bursts with a normal-looking "Too many search
-/// requests" page (`complete` says whether a page is a real answer) and keeps doing so for a few
-/// minutes: then `stop` is set and the remaining lookups are skipped (the next scan fetches only
-/// what is missing, the rest comes from the cache).
-fn get(client: &reqwest::blocking::Client, url: &str, complete: fn(&str) -> bool, stop: &AtomicBool) -> Result<String, String> {
-    let mut last = String::new();
-    for wait in [0u64, 3] {
-        if stop.load(AtOrd::SeqCst) {
-            return Err(THROTTLED.into());
+/// Seconds to wait before each try of one lookup the catalog refused.
+const TRIES: [u64; 5] = [0, 2, 4, 8, 16];
+/// Refused pages in a row, over all lookups of a scan, after which the catalog counts as throttled.
+const REFUSED_IN_ROW: usize = 12;
+
+/// How the catalog has been answering one scan (shared by its threads).
+#[derive(Default)]
+struct Gate {
+    /// stop asking: `REFUSED_IN_ROW` refused pages in a row
+    stop: AtomicBool,
+    in_row: AtomicUsize,
+    /// for the log: refused pages, and lookups that got through on a later try
+    refused: AtomicUsize,
+    rescued: AtomicUsize,
+    /// unit tests: no pauses
+    #[cfg(test)]
+    quick: bool,
+}
+
+impl Gate {
+    fn stopped(&self) -> bool {
+        self.stop.load(AtOrd::SeqCst)
+    }
+
+    /// Wait, but not past a stop.
+    fn nap(&self, secs: u64) {
+        #[cfg(test)]
+        if self.quick {
+            return;
         }
-        std::thread::sleep(Duration::from_secs(wait));
-        match get_once(client, url) {
-            Ok(h) if complete(&h) => return Ok(h),
-            Ok(_) => last = THROTTLED.into(),
-            Err(e) => last = e,
+        let until = std::time::Instant::now() + Duration::from_secs(secs);
+        while !self.stopped() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(200));
         }
     }
-    if last == THROTTLED {
-        stop.store(true, AtOrd::SeqCst);
+}
+
+/// The catalog's HTTP clients: `kept` reuses connections (a scan of ~130 pages took 13 s), `fresh`
+/// opens a new one for every request (37 s, every TLS handshake again), used once the catalog
+/// has refused a page (see `get`).
+struct Http {
+    kept: reqwest::blocking::Client,
+    fresh: reqwest::blocking::Client,
+}
+
+impl Http {
+    fn new() -> Result<Http, String> {
+        Ok(Http { kept: drivers::http()?, fresh: drivers::http_unpooled()? })
+    }
+}
+
+/// GET with retries. The catalog answers bursts with a normal-looking "Too many search requests"
+/// page (`complete` says whether a page is a real answer), and not from all of its servers at
+/// once: on the 13900KS (2026-12-17), new connections got that page for about half of the same
+/// searches, and a scan that stopped refused (each page tried twice on its kept-open connection)
+/// asked everything again 4 s later on new connections without a single refusal. So once a page
+/// was refused, requests go out on new connections (`Http::fresh`), a refused page is asked again
+/// with growing pauses, and the scan stops only after `REFUSED_IN_ROW` refusals in a row (the next
+/// scan fetches only what is missing, the rest comes from the cache). A network error is tried
+/// twice, as before: an offline PC shouldn't wait for every lookup.
+fn get(http: &Http, url: &str, complete: fn(&str) -> bool, gate: &Gate) -> Result<String, String> {
+    get_with(|fresh| get_once(if fresh { &http.fresh } else { &http.kept }, url), complete, gate)
+}
+
+/// `fetch(fresh)`: one request, on a new connection when `fresh`.
+fn get_with(fetch: impl Fn(bool) -> Result<String, String>, complete: fn(&str) -> bool, gate: &Gate) -> Result<String, String> {
+    let mut last = String::new();
+    for (k, wait) in TRIES.iter().enumerate() {
+        gate.nap(*wait);
+        if gate.stopped() {
+            return Err(THROTTLED.into());
+        }
+        match fetch(gate.refused.load(AtOrd::SeqCst) > 0) {
+            Ok(h) if complete(&h) => {
+                gate.in_row.store(0, AtOrd::SeqCst);
+                if k > 0 && last == THROTTLED {
+                    gate.rescued.fetch_add(1, AtOrd::SeqCst);
+                }
+                return Ok(h);
+            }
+            Ok(_) => {
+                last = THROTTLED.into();
+                gate.refused.fetch_add(1, AtOrd::SeqCst);
+                if gate.in_row.fetch_add(1, AtOrd::SeqCst) + 1 >= REFUSED_IN_ROW {
+                    gate.stop.store(true, AtOrd::SeqCst);
+                    break;
+                }
+            }
+            Err(e) => {
+                last = e;
+                if k >= 1 {
+                    break;
+                }
+            }
+        }
     }
     Err(last)
 }
@@ -715,12 +791,12 @@ fn truncated(h: &str) -> bool {
 }
 
 /// One search, from the cache while it is fresh: the rows and whether the catalog cut them off.
-fn search(client: &reqwest::blocking::Client, q: &str, stop: &AtomicBool) -> Result<(Vec<Row>, bool), String> {
+fn search(client: &Http, q: &str, gate: &Gate) -> Result<(Vec<Row>, bool), String> {
     let cached = cache().lock().unwrap().searches.get(q).filter(|(t, ..)| fresh(*t, SEARCH_TTL)).map(|(_, r, c)| (r.clone(), *c));
     if let Some(x) = cached {
         return Ok(x);
     }
-    let html = get(client, &format!("{SEARCH}{}", drivers::url_encode(q)), search_complete, stop)?;
+    let html = get(client, &format!("{SEARCH}{}", drivers::url_encode(q)), search_complete, gate)?;
     let (rows, cut) = (parse_rows(&html), truncated(&html));
     cache().lock().unwrap().searches.insert(q.to_string(), (now_secs(), rows.clone(), cut));
     Ok((rows, cut))
@@ -852,7 +928,7 @@ fn scan_all(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
     let os = os();
     let devs = devices();
     out.devices = devs.len();
-    let client = match drivers::http() {
+    let client = match Http::new() {
         Ok(c) => c,
         Err(e) => {
             out.error = e;
@@ -877,11 +953,11 @@ fn scan_all(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
     };
     let found: Mutex<HashMap<String, Vec<Row>>> = Mutex::new(HashMap::new());
     let cutoff: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
-    let stop = AtomicBool::new(false);
+    let gate = Gate::default();
     let errors: Mutex<Vec<String>> = Mutex::new(Vec::new());
     parallel(qs.len(), |i| {
         let q = &qs[i];
-        match search(&client, q, &stop) {
+        match search(&client, q, &gate) {
             Ok((rows, cut)) => {
                 if cut {
                     cutoff.lock().unwrap().insert(q.clone());
@@ -902,7 +978,7 @@ fn scan_all(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
         total.fetch_add(pairs.len(), AtOrd::SeqCst);
         let res: Mutex<Vec<(usize, Vec<Row>, bool)>> = Mutex::new(Vec::new());
         parallel(pairs.len(), |i| {
-            match search(&client, &pairs[i].1, &stop) {
+            match search(&client, &pairs[i].1, &gate) {
                 Ok((rows, cut)) => res.lock().unwrap().push((i, rows, cut)),
                 Err(e) => errors.lock().unwrap().push(e),
             }
@@ -930,10 +1006,10 @@ fn scan_all(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
     }
     let errors = errors.into_inner().unwrap_or_default();
     out.failed = errors.len();
-    out.throttled = stop.load(AtOrd::SeqCst);
+    out.throttled = gate.stopped();
     if !qs.is_empty() && found.is_empty() {
         // throttled: `failed` makes the window say "try again in a few minutes"
-        if !stop.load(AtOrd::SeqCst) {
+        if !gate.stopped() {
             out.error = tr!("连不上微软更新目录：{e}", e = errors.first().cloned().unwrap_or_default());
         }
         return out;
@@ -948,7 +1024,7 @@ fn scan_all(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
             *t = now_secs();
             return Some(d.clone()).filter(|d| !d.hwids.is_empty());
         }
-        let page = get(&client, &format!("{DETAIL}{guid}"), detail_complete, &stop);
+        let page = get(&client, &format!("{DETAIL}{guid}"), detail_complete, &gate);
         if page.is_err() {
             failed_details.fetch_add(1, AtOrd::SeqCst);
         }
@@ -989,7 +1065,7 @@ fn scan_all(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
     lags.sort_by_key(|(i, _)| *i);
     out.lagging = lags.into_iter().map(|(_, l)| l).collect();
     out.failed += failed_details.load(AtOrd::SeqCst);
-    out.throttled = stop.load(AtOrd::SeqCst);
+    out.throttled = gate.stopped();
     let mut picks = picks.into_inner().unwrap_or_default();
     picks.sort_by_key(|(i, _)| *i);
     for (i, p) in picks {
@@ -1033,7 +1109,7 @@ fn scan_all(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
         let names: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
         parallel(peek.len(), |k| {
             let d = &out.drivers[peek[k]];
-            if peek_names_only(&client, &d.guid) == Some(true) {
+            if peek_names_only(&client.kept, &d.guid) == Some(true) {
                 names.lock().unwrap().insert(d.guid.clone());
             }
         });
@@ -1053,8 +1129,12 @@ fn scan_all(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
     if !cutoff.is_empty() {
         log(&format!("  {} searches cut off at 1000 matches, searched again with {:?} ({} still cut off)", cutoff.len(), terms, still_cut));
     }
+    let refused = gate.refused.load(AtOrd::SeqCst);
+    if refused > 0 {
+        log(&format!("  the catalog refused {refused} pages (too many requests); {} lookups got through on a later try", gate.rescued.load(AtOrd::SeqCst)));
+    }
     if out.failed > 0 {
-        log(&format!("  {} catalog lookups failed after retries (throttled?): {:?}", out.failed, errors.first()));
+        log(&format!("  {} catalog lookups failed after retries{}: {:?}", out.failed, if out.throttled { " (throttled, stopped)" } else { "" }, errors.first()));
     }
     for x in &out.drivers {
         log(&format!("  {} {} {} {} [{}] {} -> {}", x.kind, x.provider, x.model, x.version, x.date, x.guid, x.devices.iter().map(|d| format!("{} ({})", d.name, d.current)).collect::<Vec<_>>().join("; ")));
@@ -1644,8 +1724,8 @@ AMD = "Advanced Micro Devices, Inc"
     #[test]
     #[ignore]
     fn live_catalog_chips() {
-        let client = drivers::http().unwrap();
-        let stop = AtomicBool::new(false);
+        let client = Http::new().unwrap();
+        let stop = Gate::default();
         let chips = std::env::var("CHIPS").unwrap_or_default();
         for base in chips.split(';').filter(|x| !x.is_empty()) {
             let Ok(h) = get(&client, &format!("{SEARCH}{}", drivers::url_encode(base)), search_complete, &stop) else {
@@ -1800,6 +1880,25 @@ AMD = "Advanced Micro Devices, Inc"
         // the throttle page is HTTP 200 without rows: not a real "no results"
         let throttled = r#"<span id="ctl00_catalogBody_searchString">"USB\VID_0489"</span><span id="ctl00_catalogBody_searchThrottled">Too many search requests. Please wait a few minutes and try again.</span>"#;
         assert!(!search_complete(throttled));
+        // a refused page is asked again; the scan goes on after it got through
+        let page = |ok: bool| if ok { r#"<span id="ctl00_catalogBody_searchString">x</span>"#.to_string() } else { throttled.to_string() };
+        let gate = Gate { quick: true, ..Default::default() };
+        let n = std::cell::Cell::new(0);
+        let r = get_with(|_| { n.set(n.get() + 1); Ok(page(n.get() == 3)) }, search_complete, &gate);
+        assert!(r.is_ok() && n.get() == 3 && !gate.stopped());
+        assert_eq!((gate.refused.load(AtOrd::SeqCst), gate.rescued.load(AtOrd::SeqCst), gate.in_row.load(AtOrd::SeqCst)), (2, 1, 0));
+        // refused every time: gives up after the last try, the scan stops after 12 in a row
+        assert!(get_with(|_| Ok(page(false)), search_complete, &gate).is_err());
+        assert!(!gate.stopped() && gate.in_row.load(AtOrd::SeqCst) == TRIES.len());
+        let n = std::cell::Cell::new(0);
+        while get_with(|_| { n.set(n.get() + 1); Ok(page(false)) }, search_complete, &gate).is_err() && !gate.stopped() {}
+        assert!(gate.stopped() && n.get() == REFUSED_IN_ROW - TRIES.len());
+        assert_eq!(get_with(|_| Ok(page(true)), search_complete, &gate), Err(THROTTLED.to_string()));
+        // a network error is tried twice, and never stops the scan
+        let gate = Gate { quick: true, ..Default::default() };
+        let n = std::cell::Cell::new(0);
+        assert!(get_with(|_| { n.set(n.get() + 1); Err("connect".into()) }, search_complete, &gate).is_err());
+        assert!(n.get() == 2 && !gate.stopped());
         assert!(search_complete(r#"<span id="ctl00_catalogBody_searchString">x</span>"#));
         assert!(detail_complete(DETAIL_HTML));
         assert_eq!(reg_date("6-3-2026"), "2026-06-03");
@@ -2028,8 +2127,8 @@ AMD = "Advanced Micro Devices, Inc"
     #[ignore]
     fn live_catalog_explain() {
         let os = os();
-        let client = drivers::http().unwrap();
-        let stop = AtomicBool::new(false);
+        let client = Http::new().unwrap();
+        let stop = Gate::default();
         // RIGWISE_EXPLAIN_SKIP: devices to skip (to continue after the catalog throttled a run),
         // RIGWISE_EXPLAIN_TOP: candidates per device (default 4); one request a second
         let env = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
@@ -2078,7 +2177,7 @@ AMD = "Advanced Micro Devices, Inc"
                     rows.extend(r);
                 }
             }
-            if !stop.load(AtOrd::SeqCst) {
+            if !stop.stopped() {
                 let (p, lag) = choose(&d, &rows, &board, &|g: &str| { pace(); get(&client, &format!("{DETAIL}{g}"), detail_complete, &stop).ok().map(|h| parse_detail(&h)) }, &os);
                 println!("   => {}", p.map(|p| format!("{} {} ({}) {} via {}", p.kind, p.det.version, p.det.date, p.row.guid, p.hwid)).unwrap_or_else(|| "nothing to offer".into()));
                 if let Some(l) = lag {
@@ -2101,7 +2200,7 @@ AMD = "Advanced Micro Devices, Inc"
                     }
                 }
             }
-            if stop.load(AtOrd::SeqCst) {
+            if stop.stopped() {
                 println!("throttled, stopping");
                 break;
             }
