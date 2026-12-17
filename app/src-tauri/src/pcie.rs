@@ -16,6 +16,12 @@
 //! switch, at full speed whatever the slot runs at (the RX 9070 XT showed PCIe 5.0 x16 in an 8700G
 //! that gives the slot PCIe 4.0 x8), so `behind_own_switch` tells `hw.rs` to get the slot link
 //! elsewhere (AMD: ADLX) or show none.
+//!
+//! Some cards report more lanes than their board connects: every RTX 5060 Ti is a PCIe 5.0 x8 card
+//! (8 lanes on the edge connector; some boards even have an x8 connector), yet its GB206 reports a
+//! x16 link capability to Windows and to NVML (checked on the 9700X workstation, 2026-12-16, all
+//! three cards). `board_lanes` caps the maximum for such cards, so an x8 link at full speed is not
+//! called a downgrade.
 use serde::Serialize;
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_DevNode_PropertyW, CM_Get_Device_IDW, CM_Get_Parent, CM_Locate_DevNodeW, CM_LOCATE_DEVNODE_NORMAL, CR_SUCCESS};
@@ -79,6 +85,43 @@ impl Link {
     pub fn below_max(&self) -> bool {
         self.generation < self.max_generation || self.width < self.max_width
     }
+
+    /// The card's real maximum when its board connects fewer lanes than the chip reports.
+    pub fn cap_width(mut self, lanes: Option<u32>) -> Link {
+        if let Some(n) = lanes.filter(|n| *n < self.max_width) {
+            self.max_width = n;
+            self.max = text(self.max_generation, n);
+        }
+        self
+    }
+}
+
+/// Lanes a desktop graphics card's board connects, for models whose specification lists fewer
+/// than 16 (the makers' published bus widths; only the RTX 5060 Ti is checked to report x16
+/// anyway). None for every other card and for laptop chips, whose lanes the laptop's design sets.
+/// Matched on whole words of the name Windows / the driver reports, so "RTX 5060" covers the
+/// 5060 Ti and "RX 6600" not the 6600M.
+pub fn board_lanes(name: &str) -> Option<u32> {
+    const CARDS: &[(&[&str], u32)] = &[
+        (&["RTX", "5060"], 8), // 5060, 5060 Ti: PCIe 5.0 x8
+        (&["RTX", "5050"], 8),
+        (&["RTX", "4060"], 8), // 4060, 4060 Ti: PCIe 4.0 x8
+        (&["RTX", "3050"], 8),
+        (&["RX", "7600"], 8), // 7600, 7600 XT
+        (&["RX", "6600"], 8), // 6600, 6600 XT
+        (&["RX", "6650"], 8),
+        (&["RX", "6500"], 4), // 6500 XT: PCIe 4.0 x4
+        (&["RX", "6400"], 4),
+        (&["B580"], 8), // Intel Arc
+        (&["B570"], 8),
+        (&["A380"], 8),
+        (&["A310"], 8),
+    ];
+    let words: Vec<&str> = name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    if words.iter().any(|w| w.eq_ignore_ascii_case("Laptop") || w.eq_ignore_ascii_case("Mobile")) {
+        return None;
+    }
+    CARDS.iter().find(|(k, _)| words.windows(k.len()).any(|w| w.iter().zip(k.iter()).all(|(a, b)| a.eq_ignore_ascii_case(b)))).map(|(_, n)| *n)
 }
 
 fn node(instance: &str) -> Option<u32> {
@@ -185,6 +228,26 @@ mod tests {
         // what a driver reports before the link is up, or garbage
         assert_eq!(Link::new(0, 4, 4, 4), None);
         assert_eq!(Link::new(4, 3, 4, 4), None);
+    }
+
+    #[test]
+    fn boards_with_fewer_lanes_than_the_chip_reports() {
+        // the 9700X workstation: Windows and NVML report x16 for every RTX 5060 Ti, an x8 card
+        assert_eq!(board_lanes("NVIDIA GeForce RTX 5060 Ti"), Some(8));
+        assert_eq!(board_lanes("NVIDIA GeForce RTX 5060 Ti #3"), Some(8));
+        assert_eq!(board_lanes("NVIDIA GeForce RTX 4060"), Some(8));
+        assert_eq!(board_lanes("AMD Radeon RX 6500 XT"), Some(4));
+        assert_eq!(board_lanes("Intel(R) Arc(TM) B580 Graphics"), Some(8));
+        assert_eq!(board_lanes("NVIDIA GeForce RTX 5070"), None);
+        assert_eq!(board_lanes("NVIDIA GeForce RTX 3050 Ti Laptop GPU"), None);
+        assert_eq!(board_lanes("AMD Radeon RX 6600M"), None);
+        assert_eq!(board_lanes("AMD Radeon RX 9070 XT"), None);
+        let l = Link::new(5, 8, 5, 16).unwrap().cap_width(board_lanes("NVIDIA GeForce RTX 5060 Ti"));
+        assert_eq!((l.max.as_str(), l.below_max()), ("PCIe 5.0 x8", false));
+        let l = Link::new(4, 4, 5, 16).unwrap().cap_width(Some(8));
+        assert_eq!((l.max.as_str(), l.below_max()), ("PCIe 5.0 x8", true));
+        // a board never raises what the chip reports
+        assert_eq!(Link::new(4, 4, 4, 4).unwrap().cap_width(Some(8)).max_width, 4);
     }
 
     #[test]

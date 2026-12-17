@@ -1132,7 +1132,7 @@ mod tests {
         let card = |n: u32, now: &str| crate::hw::GpuInfo {
             name: format!("NVIDIA GeForce RTX 5060 Ti #{n}"),
             vendor: "NVIDIA".into(),
-            nv: Some(crate::nvml::NvGpu { pcie_now: now.into(), pcie_max: "PCIe 5.0 x16".into(), ..Default::default() }),
+            nv: Some(crate::nvml::NvGpu { pcie_now: now.into(), pcie_max: "PCIe 5.0 x8".into(), ..Default::default() }),
             ..Default::default()
         };
         let igpu = crate::hw::GpuInfo { name: "AMD Radeon(TM) Graphics".into(), vendor: "AMD".into(), ..Default::default() };
@@ -1140,12 +1140,15 @@ mod tests {
         let t: Vec<_> = super::tips(&h, false).into_iter().filter(|x| x.title.contains("PCIe")).collect();
         assert_eq!(t.len(), 1, "{t:?}");
         assert_eq!((t[0].level.as_str(), t[0].title.as_str()), ("info", "3 张显卡分着用 PCIe 通道"));
-        assert_eq!(t[0].how[2], "NVIDIA GeForce RTX 5060 Ti #3：PCIe 4.0 x4（显卡支持 PCIe 5.0 x16）");
+        assert_eq!(t[0].how[2], "NVIDIA GeForce RTX 5060 Ti #3：PCIe 4.0 x4（显卡支持 PCIe 5.0 x8）");
         // a card down to x1 is worth a look
         h.gpus[3] = card(3, "PCIe 4.0 x1");
         assert_eq!(super::tips(&h, false).into_iter().find(|x| x.title.contains("PCIe")).unwrap().level, "warn");
         // every card at its full width: nothing to say
-        h.gpus = vec![card(1, "PCIe 5.0 x16"), card(2, "PCIe 5.0 x16")];
+        h.gpus = vec![card(1, "PCIe 5.0 x8"), card(2, "PCIe 5.0 x8")];
+        assert!(!super::tips(&h, false).iter().any(|x| x.title.contains("PCIe")));
+        // one RTX 5060 Ti at x8 in an x16 slot is at full speed: no "move it to the first slot"
+        h.gpus = vec![card(1, "PCIe 5.0 x8")];
         assert!(!super::tips(&h, false).iter().any(|x| x.title.contains("PCIe")));
     }
 
