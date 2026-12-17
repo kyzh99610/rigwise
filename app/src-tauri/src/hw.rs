@@ -611,6 +611,11 @@ pub fn laptop_verdict(h: &FormHints) -> (bool, String) {
     (laptop, why.join(&tr!("；")))
 }
 
+/// A long-term battery (laptop, tablet; a UPS counts as short-term).
+pub fn has_battery() -> bool {
+    power_hints().0
+}
+
 /// (long-term battery, lid switch, ACPI profile Mobile / Slate) from the power manager.
 fn power_hints() -> (bool, bool, bool) {
     use windows::Win32::System::Power::{

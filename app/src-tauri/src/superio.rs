@@ -229,6 +229,18 @@ fn ite_chip(id: u16) -> Option<(&'static str, usize)> {
     })
 }
 
+/// ITE embedded controllers that laptops put on the LPC config port instead of a Super I/O chip.
+/// The GIGABYTE AERO 15 YD's IT5571 answers the Nuvoton entry sequence on slot 1 with 0x5571
+/// (ring0-diag, 2026-12-16); the ASUS ROG Strix G513QY has an IT5571 on slot 1 as well. Their fans
+/// are read through the maker's WMI interface (asusfan.rs, gbtfan.rs), never through this port.
+fn laptop_ec(id: u16) -> Option<&'static str> {
+    match id {
+        0x5570 => Some("ITE IT5570"),
+        0x5571 => Some("ITE IT5571"),
+        _ => None,
+    }
+}
+
 const NUVOTON_FANS: [(&str, u16); 7] = [
     ("SYSFAN", 0x4C0),
     ("CPUFAN", 0x4C2),
@@ -812,7 +824,10 @@ impl SuperIo {
                 seen.push(e);
                 break;
             } else if let Some(id) = p.nuvoton_id.or(p.ite_id) {
-                seen.push(tr!("不认识的 Super I/O 芯片（ID {id}）", id = format!("{id:04X}")));
+                seen.push(match laptop_ec(id) {
+                    Some(name) => tr!("风扇接在笔记本的嵌入式控制器（{name}）上，不是 Super I/O 芯片；笔记本的风扇转速要通过厂商的接口读取，目前支持华硕和技嘉", name),
+                    None => tr!("不认识的 Super I/O 芯片（ID {id}）", id = format!("{id:04X}")),
+                });
             }
         }
         Err(if seen.is_empty() { tr!("没有找到主板的 Super I/O 芯片（有的主板把风扇接在嵌入式控制器上，这种还读不了）") } else { seen.join(&tr!("；")) })
@@ -1046,6 +1061,10 @@ mod tests {
         assert_eq!(ec_volt_label("VCC", false), Some(("+3.3V", 1.0)));
         assert_eq!(fan_label("SYS_FAN2"), "机箱风扇 2（SYS_FAN2）");
         assert_eq!(ite_chip(0x8689).map(|c| c.1), Some(6));
+        // laptop embedded controllers are named, not reported as unknown Super I/O chips
+        assert_eq!(laptop_ec(0x5571), Some("ITE IT5571"));
+        assert_eq!(ite_chip(0x5571), None);
+        assert_eq!(laptop_ec(0x8689), None);
         // fan 6 lives elsewhere on IT8625E / IT8665E; other six-fan chips keep 0x4C/0x4D
         assert_eq!(ite_fans("IT8625E", 6)[5], ("FAN6", 0x9394));
         assert_eq!(ite_fans("IT8665E", 6)[5].1, 0x9394);

@@ -66,7 +66,7 @@ type Disk = {
 type DiskScan = { disks: Disk[]; smartctl: string; admin: boolean; note: string };
 type Settings = {
   restore_point: boolean; defender_scan: boolean; require_signature: boolean; delete_installers: boolean; nvidia_studio: boolean;
-  include_unknown: boolean; temp_min_age_hours: number; release_wait: boolean; min_release_age_days: number; ignored_apps: string[]; ignored_registry: string[]; ignored_tips: string[]; ring0: boolean; close_to_tray: boolean; auto_update: boolean; shared_memory: boolean; smu_sensors: boolean; language: string; ask_admin_on_start: boolean;
+  include_unknown: boolean; temp_min_age_hours: number; release_wait: boolean; min_release_age_days: number; ignored_apps: string[]; ignored_registry: string[]; ignored_tips: string[]; ring0: boolean; close_to_tray: boolean; background_monitor: boolean; auto_update: boolean; shared_memory: boolean; smu_sensors: boolean; language: string; ask_admin_on_start: boolean;
 };
 /** RigWise's own updates (updater.rs). `phase` is a stable id, `message` is translated. */
 type UpdateStatus = {
@@ -2160,7 +2160,8 @@ function pageSettings() {
   <div class="panel">${languageSetting()}<div class="setting"><div class="grow"><div class="t">${esc(t("颜色主题"))}</div><div class="d">${esc(t("“跟随系统”会跟着 Windows 的浅色/深色模式自动切换。"))}</div></div>
     <div class="tabs">${([["system", t("跟随系统")], ["light", t("浅色")], ["dark", t("深色")]] as [Theme, string][])
       .map(([k, l]) => `<button class="${theme === k ? "on" : ""}" data-act="theme" data-id="${k}">${esc(l)}</button>`).join("")}</div></div>
-    ${toggle("close_to_tray", t("关闭窗口时缩到右下角托盘"), t("打开后点窗口的 × 不会退出，程序留在右下角（鼠标放上去能看到 CPU 占用、温度和内存）；要退出就右键托盘图标选“退出”。"))}
+    ${toggle("close_to_tray", t("关闭窗口时缩到右下角托盘"), t("打开后点窗口的 × 不会退出，程序留在右下角；要退出就右键托盘图标选“退出”。鼠标停在托盘图标上会弹出一个像任务管理器那样的小面板：CPU、内存、显卡、硬盘和网络的占用、温度和最近一分钟的曲线。"))}
+    ${toggle("background_monitor", t("在后台持续监测"), t("窗口关着、缩到托盘或在看别的页面时，也每秒测一次占用、温度和功耗，“实时监控”里的最高、最低、平均值和最近 24 小时的曲线就包括这段时间（比如玩游戏时 CPU 最热到多少度）。不会写硬盘，也不实测频率、不列进程。笔记本上后台时不读独立显卡的传感器，好让它能休眠。"))}
     ${toggle("ask_admin_on_start", t("启动时请求管理员权限"), t("打开机灵时先弹出 Windows 的权限窗口：点“是”能用全部功能，点“否”也能打开，只是只能扫描。关掉后每次都直接以普通权限打开，需要时再点“以管理员身份重新打开”。标准用户账户不会弹这个窗口。"))}</div>
   ${ring0Settings()}
   ${sharedMemSettings()}
@@ -2781,7 +2782,12 @@ type Proc = {
 type Snapshot = {
   seconds: number; readings: Reading[]; lps: LpRow[]; mem: MemBreak; disks: DiskIo[]; nets: NetIo[]; gpus: NvLive[]; amd: AmdLive[]; engines: GpuEngines[];
   sys: SysCounts; procs: Proc[] | null; logging: string; probing: boolean; ring0: string; ring0_state: string; fans_note: string; smu_note: string;
+  background: boolean;
 };
+/** Curves kept by the backend (sensors.rs `history`): 1-second slots, or 1-minute ones with their highs. */
+type History = { now: number; step: number; avg: Record<string, (number | null)[]>; max: Record<string, (number | null)[]> };
+/** How far back the dashboard's curves go: the last minute live, 10 minutes or 24 hours from the history. */
+type MonRange = 60 | 600 | 86400;
 type Drive = { letter: string; label: string; free: number; total: number };
 type DiskRow = { test: string; label: string; read_mbs: number; write_mbs: number; read_iops: number; write_iops: number; read_lat: number; write_lat: number };
 type DiskBench = { drive: string; size_mb: number; rows: DiskRow[]; cancelled: boolean };
@@ -2799,6 +2805,8 @@ const H = {
   hw: null as HwInfo | null, hwLoading: false, hwErr: "", tips: null as Tip[] | null, oc: localStorage.getItem("oc-tips") === "1",
   clocking: false, exporting: false,
   snap: null as Snapshot | null, procs: [] as Proc[], monTab: "overview" as MonTab, procSort: "cpu", procDesc: true, procFilter: "",
+  monRange: ([60, 600, 86400].includes(Number(localStorage.getItem("mon-range"))) ? Number(localStorage.getItem("mon-range")) : 60) as MonRange,
+  rangeHist: null as History | null, rangeAt: 0,
   drives: [] as Drive[], benchDrive: "", benchSize: 1024, cpuRes: null as CpuBench | null, memRes: null as MemBench | null,
   diskRes: null as DiskBench | null, benchMsg: "", benchPct: null as number | null, benchKind: "",
   stress: null as StressStatus | null, stressMin: 30, stressAvx: true, memSize: 0, memMin: 30, stressKind: "",
@@ -2808,6 +2816,7 @@ const fx = (v: number | null | undefined, d = 0) => (v == null || !isFinite(v) ?
 const mhz = (v: number | null | undefined) => (v ? `${fx(v)} MHz` : "—");
 const rate = (b: number) => (b >= 1e9 ? `${fx(b / 1e9, 2)} GB/s` : b >= 1e6 ? `${fx(b / 1e6, 1)} MB/s` : b >= 1e3 ? `${fx(b / 1e3, 0)} KB/s` : b > 0 ? `${fx(b)} B/s` : "0");
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const hmmss = (s: number) => (s >= 3600 ? `${Math.floor(s / 3600)}:${mmss(s % 3600).padStart(5, "0")}` : mmss(s));
 const kv = (k: string, v: string) => (v && v !== "—" ? `<div class="kv"><span>${esc(k)}</span><b>${v}</b></div>` : "");
 
 /** Replace one block in place (keeps open dropdowns and focus elsewhere); full render if it isn't on screen. */
@@ -3193,30 +3202,74 @@ function readingValue(r: Reading, v: number) {
   return `${fx(v, d)}${r.unit && r.unit !== "%" ? ` <span class="muted small">${esc(r.unit)}</span>` : r.unit}`;
 }
 
-/** Last 60 s of the headline readings, for the sparklines on top of the sensor table. */
-const HIST = new Map<string, number[]>();
+/** Last 60 s of the headline readings, for the sparklines on top of the sensor table (null = not measured). */
+const HIST = new Map<string, (number | null)[]>();
+const DASH_KEYS = /^(cpu_util|cpu_total|cpu_temp|cpu_tctl|cpu_pwr|mem_used|(gpu|amd)\d+_(util|temp|pwr))$/;
 function remember(s: Snapshot) {
   for (const r of s.readings) {
-    if (!/^(cpu_total|cpu_temp|cpu_tctl|cpu_pwr|mem_used|gpu\d+_(util|temp))$/.test(r.key)) continue;
-    const h = HIST.get(r.key) ?? [];
+    if (!DASH_KEYS.test(r.key)) continue;
+    const h = HIST.get(r.key) ?? Array<number | null>(60).fill(null);
     h.push(r.value);
-    if (h.length > 60) h.shift();
+    while (h.length > 60) h.shift();
     HIST.set(r.key, h);
   }
 }
 
-function spark(vals: number[], top: number) {
-  if (vals.length < 2) return `<svg class="spark" viewBox="0 0 120 30"></svg>`;
-  const max = Math.max(top, ...vals) || 1;
-  // newest point at the right edge; the line grows leftwards during the first minute
-  const pts = vals.map((v, i) => `${(120 - ((vals.length - 1 - i) / 59) * 120).toFixed(1)},${(29 - (v / max) * 27).toFixed(1)}`).join(" ");
-  return `<svg class="spark" viewBox="0 0 120 30" preserveAspectRatio="none"><polyline points="${pts}" /></svg>`;
+/** Fill the last minute from the backend: the window was hidden or another page was open meanwhile. */
+async function refillHist() {
+  try {
+    const h = await invoke<History>("sensors_history", { span: 60, keys: [] });
+    for (const [k, v] of Object.entries(h.avg)) if (DASH_KEYS.test(k)) HIST.set(k, v.slice(-60));
+  } catch { /* the live samples fill it */ }
+}
+
+/** The dashboard's 10-minute or 24-hour curves (refreshed every few seconds while shown). */
+async function loadRange() {
+  H.rangeAt = Date.now();
+  if (H.monRange === 60) {
+    H.rangeHist = null;
+    return;
+  }
+  const keys = (H.snap?.readings ?? []).map((r) => r.key).filter((k) => DASH_KEYS.test(k));
+  try {
+    H.rangeHist = await invoke<History>("sensors_history", { span: H.monRange, keys });
+  } catch {
+    H.rangeHist = null;
+  }
+  if (S.page === "monitor" && H.monTab === "overview") patch("mon-body", monBody());
+}
+
+/** A curve (null = nothing measured then, drawn as a gap); `peaks` as a light band behind it. */
+function spark(vals: (number | null)[], top: number, peaks?: (number | null)[]) {
+  const ok = (v: number | null | undefined): v is number => v != null && isFinite(v);
+  if (vals.filter(ok).length < 2) return `<svg class="spark" viewBox="0 0 120 30"></svg>`;
+  const max = Math.max(top, ...vals.filter(ok), ...(peaks ?? []).filter(ok)) || 1;
+  const X = (i: number, n: number) => (n <= 1 ? 120 : (i / (n - 1)) * 120);
+  const Y = (v: number) => 29 - (Math.max(0, v) / max) * 27;
+  const runs = (s: (number | null)[]) => {
+    const out: string[][] = [];
+    let run: string[] = [];
+    s.forEach((v, i) => {
+      if (ok(v)) run.push(`${X(i, s.length).toFixed(1)},${Y(v).toFixed(1)}`);
+      else if (run.length) { out.push(run); run = []; }
+    });
+    if (run.length) out.push(run);
+    return out;
+  };
+  let svg = "";
+  if (peaks) {
+    for (const r of runs(peaks)) if (r.length > 1) svg += `<polygon class="pk" points="${r[0].split(",")[0]},30 ${r.join(" ")} ${r[r.length - 1].split(",")[0]},30" />`;
+  }
+  for (const r of runs(vals)) if (r.length > 1) svg += `<polyline points="${r.join(" ")}" />`;
+  return `<svg class="spark" viewBox="0 0 120 30" preserveAspectRatio="none">${svg}</svg>`;
 }
 
 function monDash(s: Snapshot) {
   const rd = (k: string) => s.readings.find((x) => x.key === k);
+  const curve = (key: string) => (H.monRange === 60 || !H.rangeHist ? HIST.get(key) ?? [] : H.rangeHist.avg[key] ?? []);
+  const peaks = (key: string) => (H.monRange === 86400 ? H.rangeHist?.max[key] : undefined);
   const tile = (key: string | undefined, label: string, value: string, top: number, hot = false) =>
-    `<div class="dtile${hot ? " hot" : ""}"><div class="dl">${esc(label)}</div><div class="dv">${value}</div>${key ? spark(HIST.get(key) ?? [], top) : '<svg class="spark" viewBox="0 0 120 30"></svg>'}</div>`;
+    `<div class="dtile${hot ? " hot" : ""}"><div class="dl">${esc(label)}</div><div class="dv">${value}</div>${key ? spark(curve(key), top, peaks(key)) : '<svg class="spark" viewBox="0 0 120 30"></svg>'}</div>`;
   const tiles: string[] = [];
   const cpu = rd("cpu_util") ?? rd("cpu_total");
   if (cpu) tiles.push(tile(cpu.key, t("CPU 占用"), `${fx(cpu.value, 0)}%`, 100));
@@ -3243,7 +3296,14 @@ function monDash(s: Snapshot) {
     if (gu) tiles.push(tile(gu.key, t("{gpu}占用", { gpu: short }), `${fx(gu.value, 0)}%`, 100));
     if (gt) tiles.push(tile(gt.key, t("{gpu}温度", { gpu: short }), `${fx(gt.value, 0)} °C`, 100, gt.value >= 85));
   }
-  return `<div class="dash">${tiles.join("")}</div>`;
+  const ranges: [MonRange, string][] = [[60, t("{n} 分钟", { n: 1 })], [600, t("{n} 分钟", { n: 10 })], [86400, t("{n} 小时", { n: 24 })]];
+  const notes = [
+    H.monRange === 86400 ? t("每分钟一个点：线是平均值，浅色是这一分钟的最高值。") : "",
+    H.monRange !== 60 && !s.background ? t("后台监测已关闭，只有开着这一页的时间段有曲线（设置里可以打开）。") : "",
+  ].filter(Boolean);
+  return `<div class="dash-head"><span class="muted small">${esc(notes.join(" "))}</span><div class="tabs">${ranges
+    .map(([k, l]) => `<button class="${H.monRange === k ? "on" : ""}" data-act="mon-range" data-id="${k}">${esc(l)}</button>`).join("")}</div></div>
+  <div class="dash">${tiles.join("")}</div>`;
 }
 
 function monOverview(s: Snapshot) {
@@ -3261,10 +3321,10 @@ function monOverview(s: Snapshot) {
         <td>${lim ? "" : readingValue(r, r.min)}</td><td>${lim ? "" : readingValue(r, r.max)}</td><td>${lim ? "" : readingValue(r, r.avg)}</td></tr>`;
     }
   }
-  // ASUS laptop fans come from the embedded controller by name ("CPU 风扇"): the desktop note about
-  // Super I/O channel names and per-core DTS doesn't apply there
+  // ASUS / GIGABYTE laptop fans come from the embedded controller by name ("CPU 风扇"): the desktop
+  // note about Super I/O channel names and per-core DTS doesn't apply there
   const fanKeys = s.readings.filter((r) => r.key.startsWith("fan_")).map((r) => r.key);
-  const ecFansOnly = fanKeys.length > 0 && fanKeys.every((k) => k.startsWith("fan_ASUS_"));
+  const ecFansOnly = fanKeys.length > 0 && fanKeys.every((k) => k.startsWith("fan_ASUS_") || k.startsWith("fan_GBT_"));
   const foot =
     (s.readings.some((r) => r.key.startsWith("tz_")) ? esc(t("“ACPI 温度区”是主板固件报告的温度，通常不是 CPU 核心温度。")) : "") +
     // per-core DTS is Intel's; AMD's CPU temperature is Tctl (its own row says so)
@@ -3472,7 +3532,8 @@ function monBody() {
 
 function monToolbar() {
   const s = H.snap;
-  return `<span class="muted small">${s ? esc(t("已采集 {time}", { time: mmss(s.seconds) })) : ""}${s?.logging ? ` · <span class="rec">${esc(t("● 正在记录"))}</span> ${esc(s.logging.split("\\").pop() ?? "")}` : ""}</span>`;
+  const took = s ? (s.background ? t("已采集 {time}（包括窗口关着的时候）", { time: hmmss(s.seconds) }) : t("已采集 {time}", { time: hmmss(s.seconds) })) : "";
+  return `<span class="muted small">${esc(took)}${s?.logging ? ` · <span class="rec">${esc(t("● 正在记录"))}</span> ${esc(s.logging.split("\\").pop() ?? "")}` : ""}</span>`;
 }
 
 function pageMonitor() {
@@ -3493,6 +3554,7 @@ function onSensors(s: Snapshot) {
   if (s.procs) H.procs = s.procs;
   H.snap = s;
   remember(s);
+  if (H.monRange !== 60 && S.page === "monitor" && Date.now() - H.rangeAt > (H.monRange === 600 ? 5000 : 60000)) void loadRange();
   if (S.page === "bench") patch("stress-sensors", stressSensors());
   if (S.page !== "monitor") return;
   const main = $("#main");
@@ -3698,6 +3760,8 @@ function pageBench() {
 
 async function monitorEnter() {
   try { await invoke("sensors_start"); } catch { /* ignore */ }
+  await refillHist();
+  await loadRange();
 }
 
 function monitorLeave() {
@@ -3721,6 +3785,12 @@ async function onPcClick(act: string, el: HTMLElement) {
     }
     case "mon-tab": H.monTab = id as MonTab; render(); return true;
     case "mon-reset": void invoke("sensors_reset"); toast(t("已重置最高、最低和平均值")); return true;
+    case "mon-range":
+      H.monRange = Number(id) as MonRange;
+      localStorage.setItem("mon-range", id);
+      void loadRange();
+      patch("mon-body", monBody());
+      return true;
     case "mon-log": {
       const on = !H.snap?.logging;
       try {
@@ -3856,6 +3926,11 @@ function goPage(p: Page) {
   render();
   scanAll();
   void loadHw();
-  window.addEventListener("focus", rescanIfStale);
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") rescanIfStale(); });
+  // back from the tray or from minimized: the backend sent no samples meanwhile, its history has them
+  const back = () => {
+    rescanIfStale();
+    if (S.page === "monitor") void refillHist().then(loadRange);
+  };
+  window.addEventListener("focus", back);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") back(); });
 })();

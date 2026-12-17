@@ -400,6 +400,10 @@ details.tip:not([open]) > summary { margin-bottom: 0; }
 .dtile.hot .dv { color: var(--warn); }
 .spark { display: block; width: 100%; height: 30px; }
 .spark polyline { fill: none; stroke: var(--brand); stroke-width: 1.6; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.spark .pk { fill: var(--brand); opacity: .16; stroke: none; }
+.dtile.hot .spark .pk { fill: var(--warn); }
+.dash-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.dash-head > span { flex: 1; }
 .dtile.hot .spark polyline { stroke: var(--warn); }
 :root[data-theme="dark"] .card:hover { box-shadow: 0 4px 14px rgba(0, 0, 0, .35); }
 :root[data-theme="dark"] .tabs button.on { box-shadow: 0 1px 3px rgba(0, 0, 0, .4); }

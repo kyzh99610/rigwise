@@ -6,6 +6,13 @@ const host = process.env.TAURI_DEV_HOST;
 // https://vite.dev/config/
 export default defineConfig(() => ({
 
+  // two pages: the app, and the tray's hover panel (tray.rs opens flyout.html in its own window)
+  build: {
+    rollupOptions: {
+      input: { main: "index.html", flyout: "flyout.html" },
+    },
+  },
+
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
   // 1. prevent Vite from obscuring rust errors
