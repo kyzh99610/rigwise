@@ -3455,5 +3455,7 @@
   "“实测”是读取那一刻核心忙起来时真正跑出来的速度（别的程序也在用 CPU 时会低一些），不是这颗 CPU 能到的最高频率。HWiNFO 的 Core Clock 显示的是 CPU 报告的倍频 × 外频，它的“最大值”会记下极短的一瞬间，所以通常比这里高；它的“有效频率 (Effective Clock)”把核心休眠的时间也算进去，空闲时远低于这里，核心一直在忙时才和这里接近。“实时监控”里有有效频率；以管理员身份运行并装了底层驱动时，还有倍频 × 外频。": "«Medida» es la velocidad que alcanzó de verdad un núcleo ocupado en el momento de la lectura (más baja si otros programas también usan la CPU), no la frecuencia máxima que puede alcanzar esta CPU. El Core Clock de HWiNFO muestra el multiplicador × la frecuencia base que informa la CPU, y su «máximo» registra instantes brevísimos, así que suele ser más alto que este valor. Su Effective Clock cuenta también el tiempo en que el núcleo está en reposo, así que en reposo es muy inferior y solo se acerca mientras el núcleo sigue ocupado. El monitor en tiempo real muestra la frecuencia efectiva y, si RigWise se ejecuta como administrador con el controlador de bajo nivel instalado, también multiplicador × frecuencia base.",
   "{id} {name}（{cve}）": "{id} {name} ({cve})",
   "{what}：{state}": "{what}: {state}",
-  "{what}：{state}。{why}": "{what}: {state}. {why}"
+  "{what}：{state}。{why}": "{what}: {state}. {why}",
+  "运行中最高": "Máximo en esta sesión",
+  "性能核 {p} MHz，能效核 {e} MHz（机灵这次运行中实测到的最高频率）": "Núcleos P {p} MHz, núcleos E {e} MHz (la frecuencia más alta que RigWise ha medido desde que se abrió)"
 }

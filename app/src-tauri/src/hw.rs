@@ -1977,6 +1977,11 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         tr!("基础 {base} MHz；读取时实测 {max} MHz", base = c.base_mhz, max = c.max_mhz)
     };
     line(&tr!("频率"), &freq);
+    // hybrid CPUs: the live monitor's probe may have seen higher clocks than the read at start (fewer busy cores)
+    let (pp, ep) = (c.p_peak_mhz > c.p_max_mhz + 50, c.e_peak_mhz > c.e_max_mhz + 50);
+    if c.e_max_mhz > 0 && (pp || ep) {
+        line(&tr!("运行中最高"), &tr!("性能核 {p} MHz，能效核 {e} MHz（机灵这次运行中实测到的最高频率）", p = c.p_peak_mhz.max(c.p_max_mhz), e = c.e_peak_mhz.max(c.e_max_mhz)));
+    }
     if let Some(b) = &h.ring0.bclk {
         let what = match bclk_kind(b.mhz) {
             "spread" => tr!("{mhz:.2} MHz（实测，低于 100 MHz：开了展频）", mhz = b.mhz),
@@ -2258,6 +2263,23 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn report_names_session_peak() {
+        // 13900KS: the read at start shares the CPU with the start-up scans, the monitor saw more
+        let mut h = super::HwInfo::default();
+        h.cpu.base_mhz = 3200;
+        h.cpu.max_mhz = 5518;
+        h.cpu.p_max_mhz = 5518;
+        h.cpu.e_max_mhz = 4300;
+        h.cpu.p_peak_mhz = 5817;
+        h.cpu.e_peak_mhz = 4590;
+        let r = super::report(&h, &[]);
+        assert!(r.contains("5817") && r.contains("4590"), "{r}");
+        h.cpu.p_peak_mhz = 5540;
+        h.cpu.e_peak_mhz = 4300;
+        assert!(!super::report(&h, &[]).contains("5540"));
+    }
+
     #[test]
     fn vram_as_sold() {
         // RTX 5070: Windows 11.66 GB, NVML 11.94 GB, sold as 12 GB
