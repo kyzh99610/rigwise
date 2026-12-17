@@ -781,6 +781,7 @@
   "机器类型": "Gerätetyp",
   "笔记本": "Notebook",
   "台式机 / 其他": "Desktop / Sonstiges",
+  "Intel ME 固件": "Intel-ME-Firmware",
   "启动方式": "Startmodus",
   "安全启动": "Secure Boot",
   "系统": "System",

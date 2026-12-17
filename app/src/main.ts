@@ -2774,7 +2774,7 @@ type Cpu = {
   mobile: boolean;
 };
 type Board = {
-  maker: string; product: string; version: string; system: string; bios_vendor: string; bios_version: string; bios_date: string;
+  maker: string; product: string; version: string; system: string; bios_vendor: string; bios_version: string; bios_date: string; me_version?: string;
   firmware: string; secure_boot: string; tpm: string; smbios: string; chassis: string; laptop: boolean; laptop_why: string;
 };
 type MemModule = {
@@ -3130,6 +3130,7 @@ function pageHardware() {
     ${kv(t("整机型号"), esc(b.system))}
     ${kv(t("机器类型"), `${esc(b.laptop ? t("笔记本") : b.chassis || t("台式机 / 其他"))}${b.laptop_why && (b.laptop || !b.chassis) ? `<span class="muted small">${esc(t("（{v}）", { v: b.laptop_why }))}</span>` : ""}`)}
     ${kv("BIOS", esc(paren(`${b.bios_vendor} ${b.bios_version}`, b.bios_date)))}
+    ${b.me_version ? kv(t("Intel ME 固件"), esc(b.me_version)) : ""}
     ${kv(t("启动方式"), esc(b.firmware))}
     ${kv(t("安全启动"), esc(b.secure_boot))}
     ${kv("TPM", esc(b.tpm))}

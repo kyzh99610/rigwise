@@ -769,6 +769,8 @@ pub struct Board {
     pub bios_vendor: String,
     pub bios_version: String,
     pub bios_date: String,
+    /// Intel ME / CSME firmware ("16.1.38.2676"), empty when Intel's ME WMI provider isn't there
+    pub me_version: String,
     pub firmware: String,
     pub secure_boot: String,
     pub tpm: String,
@@ -1549,6 +1551,9 @@ pub fn info() -> HwInfo {
     }
     let cpu = cpu(&sm);
     let mut board = board(&sm, ver);
+    if cpu.vendor == "GenuineIntel" {
+        board.me_version = me_firmware();
+    }
     let (battery, lid, pm_mobile) = power_hints();
     let hints = FormHints { chassis: chassis_type(&sm), battery, lid, pm_mobile, mobile_cpu: cpu.mobile, mobile_memory: mobile_memory(&memory.modules) };
     (board.laptop, board.laptop_why) = laptop_verdict(&hints);
@@ -1558,6 +1563,23 @@ pub fn info() -> HwInfo {
     let gpu_tuners = if raised { crate::startup::gpu_tuners() } else { vec![] };
     let nv_power = if gpus.iter().any(|g| g.nv.is_some()) { nv_power_mode() } else { None };
     HwInfo { cpu, board, memory, gpus, npus, displays: crate::display::displays(), os: os(), ring0, gpu_tuners, nv_power }
+}
+
+/// Intel ME / CSME firmware version from Intel's ME WMI provider (namespace root\Intel_ME, class
+/// ME_System, FWVersion; installed with Intel's ME driver package, readable without admin rights).
+/// Board makers update the ME with their BIOS and name its version in the release notes (ASUS:
+/// "update the corresponding Intel ME to version 16.1.40.2765"), so this row is what to compare.
+/// The 13900KS's ROG STRIX Z690-A D4 with BIOS 4505: 16.1.38.2676 (2026-12-17). Windows' firmware
+/// table (ESRT) has the same build in an unnamed entry, which isn't used.
+fn me_firmware() -> String {
+    let Ok(w) = wmi::WMIConnection::with_namespace_path("ROOT\\Intel_ME") else { return String::new() };
+    let rows: Vec<std::collections::HashMap<String, wmi::Variant>> = w.raw_query("SELECT FWVersion FROM ME_System").unwrap_or_default();
+    rows.iter()
+        .find_map(|r| match r.get("FWVersion") {
+            Some(wmi::Variant::String(s)) if s.split('.').count() == 4 => Some(s.trim().to_string()),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 /// The power management mode, with one NVML sample when it keeps the card at full speed, so the tip
@@ -1725,6 +1747,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     let why = if b.laptop_why.is_empty() { tr!("固件没有说明") } else { b.laptop_why.clone() };
     line(&tr!("机器类型"), &tr!("{a}（{b}）", a = kind, b = why));
     line("BIOS", &tr!("{vendor} {version}（{date}）", vendor = b.bios_vendor, version = b.bios_version, date = b.bios_date));
+    if !b.me_version.is_empty() {
+        line(&tr!("Intel ME 固件"), &b.me_version);
+    }
     line(&tr!("启动方式"), &b.firmware);
     line(&tr!("安全启动"), &b.secure_boot);
     line("TPM", &b.tpm);
@@ -2120,6 +2145,14 @@ mod tests {
         assert!(mobile_memory(&[m(0, "LPDDR5")]));
         assert!(!mobile_memory(&[m(0x0D, "DDR4"), m(0x09, "DDR4")]));
         assert!(!mobile_memory(&[]));
+    }
+
+    /// cargo test --lib live_me_firmware -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_me_firmware() {
+        let t = std::time::Instant::now();
+        println!("ME firmware {:?} ({} ms)", super::me_firmware(), t.elapsed().as_millis());
     }
 
     #[test]

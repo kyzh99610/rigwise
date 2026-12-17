@@ -781,6 +781,7 @@
   "机器类型": "Tipo de computador",
   "笔记本": "Notebook",
   "台式机 / 其他": "Desktop / outro",
+  "Intel ME 固件": "Firmware do Intel ME",
   "启动方式": "Modo de inicialização",
   "安全启动": "Inicialização segura",
   "系统": "Sistema",

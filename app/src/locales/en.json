@@ -781,6 +781,7 @@
   "机器类型": "Machine type",
   "笔记本": "Laptop",
   "台式机 / 其他": "Desktop / other",
+  "Intel ME 固件": "Intel ME firmware",
   "启动方式": "Boot mode",
   "安全启动": "Secure Boot",
   "系统": "Operating system",
