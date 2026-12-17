@@ -584,11 +584,17 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
 fn remember_installer_language() {
     use winreg::enums::HKEY_CURRENT_USER;
     let Ok((k, _)) = winreg::RegKey::predef(HKEY_CURRENT_USER).create_subkey(i18n::INSTALLER_KEY) else { return };
+    save_installer_language(&k, i18n::nsis_id(i18n::current()));
+}
+
+/// Store NSIS language id `id` in `k` as the installer's language (a string, as NSIS writes it),
+/// unless a choice is saved there already.
+fn save_installer_language(k: &winreg::RegKey, id: u32) {
     let saved: Option<String> = k.get_value(i18n::INSTALLER_LANGUAGE).ok();
     if saved.is_some_and(|v| !v.trim().is_empty()) {
         return;
     }
-    let _ = k.set_value(i18n::INSTALLER_LANGUAGE, &i18n::nsis_id(i18n::current()).to_string());
+    let _ = k.set_value(i18n::INSTALLER_LANGUAGE, &id.to_string());
 }
 
 /// At start-up: if the last run started an update, note whether it worked and tidy up.
@@ -625,6 +631,28 @@ RUQP6AhsN1lm3R2wNPMJTWTWtPhTEIOPzZLxcWUzCKFhYrASehBgOpA86cD96P/TbPMxAcCn++1nMeNG
 trusted comment: file:RigWise_9.8.7_x64-setup.exe version:9.8.7
 NwgEbdiKdDxqWvQmpiCTAlgIN+Jlh7oVpZm6sMf6iYmgnNtR1PVJYYbKppCjRHuC1Y6/QzhlauCy7LsLWAztDA==
 ";
+
+    #[test]
+    fn installer_language_is_saved_only_when_missing() {
+        use winreg::enums::HKEY_CURRENT_USER;
+        // a scratch key, so the real installer setting is never touched
+        let path = format!(r"Software\RigWise-test-{}", std::process::id());
+        let hkcu = winreg::RegKey::predef(HKEY_CURRENT_USER);
+        let (k, _) = hkcu.create_subkey(&path).unwrap();
+        let get = || k.get_value::<String, _>(i18n::INSTALLER_LANGUAGE).ok();
+        // nothing saved (installed with /S): the app's language goes in
+        save_installer_language(&k, 2052);
+        assert_eq!(get().as_deref(), Some("2052"));
+        // a choice made in the installer stays
+        save_installer_language(&k, 1033);
+        assert_eq!(get().as_deref(), Some("2052"));
+        // an empty value counts as none
+        k.set_value(i18n::INSTALLER_LANGUAGE, &"").unwrap();
+        save_installer_language(&k, 1041);
+        assert_eq!(get().as_deref(), Some("1041"));
+        drop(k);
+        hkcu.delete_subkey_all(&path).unwrap();
+    }
 
     #[test]
     fn versions() {
