@@ -3071,5 +3071,8 @@
   "内存控制器": "controlador de memoria",
   "Infinity Fabric 互连": "interconexión Infinity Fabric",
   "PCIe 控制器": "controlador PCIe",
-  "来源：{source}。单位是内存时钟周期。DDR5 的指令速率（1T/2T）在 AMD 内存控制器里用哪一位还没核对过，这里不显示，免得猜错。": "Origen: {source}. La unidad es el ciclo de reloj de la memoria. Aún no se ha comprobado qué bit del controlador de memoria de AMD guarda la velocidad de comandos DDR5 (1T/2T), por lo que no se muestra aquí para no adivinar."
+  "来源：{source}。单位是内存时钟周期。DDR5 的指令速率（1T/2T）在 AMD 内存控制器里用哪一位还没核对过，这里不显示，免得猜错。": "Origen: {source}. La unidad es el ciclo de reloj de la memoria. Aún no se ha comprobado qué bit del controlador de memoria de AMD guarda la velocidad de comandos DDR5 (1T/2T), por lo que no se muestra aquí para no adivinar.",
+  "{name}：Windows 应用列表里已经是 {v}，winget 看到的还是旧记录，不再提示更新": "{name}: la lista de aplicaciones de Windows ya indica {v}; winget todavía ve una entrada antigua, así que ya no se ofrece la actualización",
+  "✔ 已确认：Windows 应用列表里已经是 {v}": "✔ Verificado: la lista de aplicaciones de Windows ya indica {v}",
+  "ℹ winget 读到的还是旧版本 {old} 的记录（它自己留的一份旧数据），不影响使用": "ℹ winget todavía lee una entrada antigua de {old} (una copia obsoleta propia); esto no afecta al programa"
 }
