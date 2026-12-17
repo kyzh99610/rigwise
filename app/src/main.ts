@@ -2842,7 +2842,7 @@ type Ring0Hw = {
   smu: PmInfo | null; smu_err: string;
 };
 type NpuInfo = { name: string; provider: string; driver_version: string; driver_date: string; device_id: string };
-type DisplayInfo = { name: string; connection: string; internal: boolean; indirect: boolean; primary: boolean; width: number; height: number; refresh: number; max_refresh: number; gpu: string; gpu_vendor: string };
+type DisplayInfo = { name: string; connection: string; internal: boolean; indirect: boolean; primary: boolean; width: number; height: number; refresh: number; max_refresh: number; gpu: string; gpu_vendor: string; osd_overclock?: number | null };
 type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; ring0: Ring0Hw; nv_power?: { value: number; user_set: boolean } | null };
 /** `id` is stable across languages; `renew` (tips about crashes and hardware errors) is the newest event's time. */
 type Tip = { id: string; renew: string; level: string; area: string; title: string; detail: string; how: string[] };
@@ -3115,6 +3115,7 @@ function pageHardware() {
       h += `<div class="panel" style="margin-bottom:10px"><div class="big">${esc(d.name || t("显示器（{conn}）", { conn: d.connection }))}${d.primary && hw.displays.length > 1 ? ` <span class="chip">${esc(t("主显示器"))}</span>` : ""}</div><div class="kv-grid">
         ${kv(t("分辨率"), d.width ? esc(`${d.width} × ${d.height}`) : "")}
         ${kv(t("刷新率"), d.refresh ? `<span class="${low ? "warn-text" : ""}">${fx(d.refresh, d.refresh % 1 ? 2 : 0)} Hz</span>${d.max_refresh > Math.round(d.refresh) ? `<span class="muted small">${esc(t("（这个分辨率最高 {max} Hz）", { max: d.max_refresh }))}</span>` : ""}` : "")}
+        ${d.osd_overclock ? kv(t("超频档"), esc(t("{oc} Hz（要先在显示器自己的菜单里打开）", { oc: d.osd_overclock }))) : ""}
         ${kv(t("接口"), esc(d.connection))}
         ${kv(t("输出显卡"), esc(d.gpu))}</div></div>`;
     }

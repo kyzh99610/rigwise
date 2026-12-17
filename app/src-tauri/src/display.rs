@@ -33,6 +33,8 @@ pub struct Display {
     /// the graphics adapter the display is connected to
     pub gpu: String,
     pub gpu_vendor: String,
+    /// the rate an overclock switched on in the monitor's own menu reaches (`osd_overclock`)
+    pub osd_overclock: Option<u32>,
 }
 
 /// Whether a graphics adapter is the processor's integrated graphics. None when it can't be told
@@ -188,7 +190,11 @@ pub fn displays() -> Vec<Display> {
             max_refresh: max,
             gpu,
             gpu_vendor,
+            osd_overclock: None,
         });
+    }
+    for d in &mut out {
+        d.osd_overclock = osd_overclock(d);
     }
     out
 }

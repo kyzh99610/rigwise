@@ -766,6 +766,8 @@
   "分辨率": "Auflösung",
   "刷新率": "Bildwiederholrate",
   "（这个分辨率最高 {max} Hz）": " (bei dieser Auflösung bis {max} Hz)",
+  "超频档": "Übertaktungsmodus",
+  "{oc} Hz（要先在显示器自己的菜单里打开）": "{oc} Hz (zuerst im eigenen Menü des Monitors einschalten)",
   "接口": "Anschluss",
   "输出显卡": "Ausgegeben von",
   "刷新率和分辨率在 Windows 的显示设置里改。": "Bildwiederholrate und Auflösung ändern Sie in den Anzeigeeinstellungen von Windows.",

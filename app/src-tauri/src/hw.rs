@@ -1819,6 +1819,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         line("", "");
         line(&tr!("显示器"), if d.name.is_empty() { &d.connection } else { &d.name });
         line(&tr!("分辨率"), &tr!("{w} × {h}，{hz} Hz（这个分辨率最高 {max} Hz）", w = d.width, h = d.height, hz = d.refresh, max = d.max_refresh));
+        if let Some(oc) = d.osd_overclock {
+            line(&tr!("超频档"), &tr!("{oc} Hz（要先在显示器自己的菜单里打开）", oc));
+        }
         line(&tr!("连接"), &tr!("{conn}，由 {gpu} 输出", conn = d.connection, gpu = d.gpu));
     }
     for d in disks {
