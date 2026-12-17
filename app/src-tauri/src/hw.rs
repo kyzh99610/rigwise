@@ -1078,6 +1078,12 @@ fn channel_text(sticks: usize, channels: Option<u32>) -> String {
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct GpuInfo {
     pub name: String,
+    /// "PCI\VEN_1002&DEV_744C&SUBSYS_0E3B1002&REV_C8" from DXGI's ids, for `known.rs`
+    #[serde(skip)]
+    pub pci: String,
+    /// the driver version as Windows has it ("32.0.16.2147")
+    #[serde(skip)]
+    pub driver_raw: String,
     pub vendor: String,
     pub ids: String,
     pub vram: u64,
@@ -1156,6 +1162,8 @@ fn gpus() -> Vec<GpuInfo> {
             None
         };
         out.push(GpuInfo {
+            pci: format!("PCI\\VEN_{:04X}&DEV_{:04X}&SUBSYS_{:08X}&REV_{:02X}", d.VendorId, d.DeviceId, d.SubSysId, d.Revision),
+            driver_raw: w.map(|g| g.driver_version.clone()).unwrap_or_default(),
             ids: tr!("{id} · 子系统 {sub} · 版本 {rev}",
                 id = format!("{:04X}:{:04X}", d.VendorId, d.DeviceId),
                 sub = format!("{:04X}:{:04X}", d.SubSysId & 0xFFFF, d.SubSysId >> 16),
@@ -1550,6 +1558,8 @@ pub struct HwInfo {
     /// filled in just before the tips are made (`sensors::recent_cpu_power`), not part of the scan
     #[serde(skip)]
     pub cpu_recent: Option<(f64, f64, u64)>,
+    /// the built-in list of maker-confirmed hardware and firmware defects, checked against this PC
+    pub known: Vec<crate::known::Known>,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -1629,6 +1639,8 @@ pub fn info() -> HwInfo {
     // the event-log part (restarts, blue screens, WHEA, program crashes) runs several wevtutil
     // queries: ~0.5 s on the 13900KS, read while the CPU clock probe runs
     let os_job = std::thread::spawn(os);
+    // network adapters, drive firmware and the Secure Boot servicing state for the known-defect list
+    let dev_job = std::thread::spawn(crate::known::devices);
     let sm = smbios();
     let ver = {
         use windows::Win32::System::SystemInformation::{GetSystemFirmwareTable, RSMB};
@@ -1666,7 +1678,37 @@ pub fn info() -> HwInfo {
     let nv_power = if gpus.iter().any(|g| g.nv.is_some()) { nv_power_mode() } else { None };
     let displays = crate::display::displays();
     let os = os_job.join().unwrap_or_default();
-    HwInfo { cpu, board, memory, gpus, npus, displays, os, ring0, gpu_tuners, fan_tool_running, nv_power, cpu_recent: None }
+    let known = crate::known::check(&known_facts(&cpu, &board, &gpus, dev_job.join().unwrap_or_else(|_| crate::known::Devices::default())));
+    HwInfo { cpu, board, memory, gpus, npus, displays, os, ring0, gpu_tuners, fan_tool_running, nv_power, cpu_recent: None, known }
+}
+
+fn known_facts(cpu: &Cpu, board: &Board, gpus: &[GpuInfo], d: crate::known::Devices) -> crate::known::Facts {
+    crate::known::Facts {
+        intel: cpu.vendor == "GenuineIntel",
+        amd: cpu.vendor == "AuthenticAMD",
+        family: cpu.family,
+        model: cpu.model,
+        microcode: u32::from_str_radix(cpu.microcode.trim().trim_start_matches("0x").trim_start_matches("0X"), 16).ok(),
+        mobile: cpu.mobile,
+        cpu_name: cpu.name.clone(),
+        socket: cpu.socket.clone(),
+        bios_date: crate::known::bios_date(&board.bios_date),
+        bios: format!("{} {} ({})", board.bios_vendor, board.bios_version, board.bios_date).trim().to_string(),
+        board: board.product.clone(),
+        tpm: !board.tpm_missing,
+        tpm_maker: d.tpm_maker,
+        uefi: board.firmware == "UEFI",
+        pk_test: d.pk_test,
+        secure_boot_on: !board.secure_boot_off && board.firmware == "UEFI",
+        sb_servicing: d.sb,
+        nics: d.nics,
+        disks: d.disks,
+        gpus: gpus
+            .iter()
+            .map(|g| crate::known::Card { name: g.name.clone(), pci: g.pci.clone(), nv_driver: if g.vendor == "NVIDIA" { system::nvidia_friendly(&g.driver_raw) } else { None } })
+            .collect(),
+        build: crate::disk::windows_build(),
+    }
 }
 
 /// Intel ME / CSME firmware version from Intel's ME WMI provider (namespace root\Intel_ME, class
@@ -2017,6 +2059,19 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         if let Some(w) = d.written {
             line(&tr!("已写入"), &gb(w));
         }
+    }
+    // the known-defect list: only entries this PC has hardware for
+    for k in h.known.iter().filter(|k| k.state != "none") {
+        let state = match k.state.as_str() {
+            "bad" => tr!("受影响"),
+            "unknown" => tr!("无法判断"),
+            "fixed" => tr!("已修复"),
+            _ => tr!("不受影响"),
+        };
+        line("", "");
+        line(&tr!("已知问题"), &k.title);
+        line(&tr!("本机"), &format!("{} · {state}", k.device));
+        line(&tr!("来源"), &format!("{} {}", k.source, k.url));
     }
     format!("{}\n{}\n{r}", tr!("RigWise 硬件报告"), "=".repeat(40))
 }

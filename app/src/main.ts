@@ -2843,7 +2843,9 @@ type Ring0Hw = {
 };
 type NpuInfo = { name: string; provider: string; driver_version: string; driver_date: string; device_id: string };
 type DisplayInfo = { name: string; connection: string; internal: boolean; indirect: boolean; primary: boolean; width: number; height: number; refresh: number; max_refresh: number; gpu: string; gpu_vendor: string; osd_overclock?: number | null; vrr?: { possible: boolean; on: boolean } | null; hdr?: { on: boolean; bits: number } | null };
-type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; ring0: Ring0Hw; nv_power?: { value: number; user_set: boolean; frame_cap: number; shader_cache_unlimited?: boolean; shader_cache_bytes?: number } | null };
+/** one entry of the built-in list of maker-confirmed hardware / firmware defects (known.rs) */
+type Known = { id: string; state: "bad" | "ok" | "unknown" | "none"; area: string; title: string; device: string; detail: string; how: string[]; source: string; url: string };
+type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; ring0: Ring0Hw; known?: Known[]; nv_power?: { value: number; user_set: boolean; frame_cap: number; shader_cache_unlimited?: boolean; shader_cache_bytes?: number } | null };
 /** `id` is stable across languages; `renew` (tips about crashes and hardware errors) is the newest event's time. */
 type Tip = { id: string; renew: string; level: string; area: string; title: string; detail: string; how: string[] };
 
@@ -3008,6 +3010,36 @@ function tipsHtml() {
     .join("")}</div>${hiddenHtml}`;
 }
 
+/** 已知问题核对: the built-in list checked against this PC; entries for hardware it doesn't have fold away */
+function knownHtml(hw: HwInfo) {
+  const all = hw.known ?? [];
+  if (!all.length) return "";
+  const order: Record<string, number> = { bad: 0, unknown: 1, fixed: 2, ok: 3 };
+  const cls: Record<string, string> = { bad: "warn", unknown: "info", fixed: "good", ok: "good" };
+  const label: Record<string, string> = { bad: t("受影响"), unknown: t("无法判断"), fixed: t("已修复"), ok: t("不受影响") };
+  const mine = all.filter((k) => k.state !== "none").sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9));
+  const none = all.filter((k) => k.state === "none");
+  const bad = mine.filter((k) => k.state === "bad").length;
+  const src = (k: Known) => `<button class="link" data-act="url" data-url="${esc(k.url)}">${esc(t("来源：{source}", { source: k.source }))} ›</button>`;
+  const sum = mine.length
+    ? bad
+      ? t("内置清单收录了 {n} 条厂商公开承认过的硬件和固件问题，这台电脑有其中 {m} 条涉及的硬件，{bad} 条受影响。", { n: all.length, m: mine.length, bad })
+      : t("内置清单收录了 {n} 条厂商公开承认过的硬件和固件问题，这台电脑有其中 {m} 条涉及的硬件，都不受影响或已经修复。", { n: all.length, m: mine.length })
+    : t("内置清单收录了 {n} 条厂商公开承认过的硬件和固件问题，这台电脑没有涉及的硬件。", { n: all.length });
+  return `<h2>${esc(t("已知问题核对"))}</h2>
+    <p class="muted small" style="margin:-4px 0 8px">${esc(sum)} ${esc(t("只收录厂商（或微软等）公开确认过的问题，按 Windows 报告的型号、版本号逐条比对，不联网。"))}</p>
+    ${mine.length ? `<div class="tips">${mine
+      .map((k) => `<details class="tip ${cls[k.state] ?? ""}"${k.state === "bad" ? " open" : ""}><summary class="tip-head"><span class="tag">${esc(k.area)}</span><b>${esc(k.title)}</b><span class="grow"></span><span class="lvl">${esc(label[k.state] ?? "")}</span></summary>
+        <div class="meta">${esc(t("本机：{device}", { device: k.device }))}</div>
+        ${k.detail ? `<div class="meta">${esc(k.detail)}</div>` : ""}
+        ${k.how.length ? `<ol class="how">${k.how.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>` : ""}
+        <div class="tip-foot">${src(k)}</div></details>`)
+      .join("")}</div>` : ""}
+    ${none.length ? `<details class="tips-hidden"><summary>${esc(t("本机没有涉及硬件的 {n} 条", { n: none.length }))}</summary>${none
+      .map((k) => `<div class="setting"><div class="grow"><span class="tag">${esc(k.area)}</span> ${esc(k.title)}</div>${src(k)}</div>`)
+      .join("")}</details>` : ""}`;
+}
+
 function cacheText(c: Cache) {
   // 1280 KB (Tiger Lake / Alder Lake P-core L2) is 1.25 MB, not "1.3 MB"
   const size = c.size_kb >= 1024 ? `${fx(c.size_kb / 1024, c.size_kb % 1024 === 0 ? 0 : c.size_kb % 512 === 0 ? 1 : 2)} MB` : `${c.size_kb} KB`;
@@ -3030,7 +3062,8 @@ function pageHardware() {
   h += `<h2>${esc(t("检查结果与建议"))}</h2>
     <label class="check-line"><input type="checkbox" data-act-change="oc-tips" ${H.oc ? "checked" : ""}> ${esc(t("同时显示超频 / 调优建议"))}
       <span class="muted small">${esc(hw.board.laptop ? t("（笔记本只给性能模式、降压和散热方面的建议；不会自动改任何设置）") : t("（按你的硬件给出常见的调整方向和经验值；不会自动改任何设置，改完一定要做稳定性测试）"))}</span></label>
-    ${tipsHtml() || `<div class="panel empty">${esc(t("没有发现需要处理的问题"))}</div>`}`;
+    ${tipsHtml() || `<div class="panel empty">${esc(t("没有发现需要处理的问题"))}</div>`}
+    ${knownHtml(hw)}`;
 
   // CPU
   const hybrid = c.p_cores > 0 && c.e_cores > 0;

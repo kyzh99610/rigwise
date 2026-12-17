@@ -247,15 +247,15 @@ pub fn intel_display_devices() -> Vec<String> {
 /// (the INF's device description), DriverProviderName, DriverVersion, DriverDate (as "YYYY-MM-DD"),
 /// DeviceID (the instance id).
 #[derive(Debug, Default, PartialEq)]
-struct ClassDevice {
-    name: String,
-    provider: String,
-    version: String,
-    date: String,
-    id: String,
+pub(crate) struct ClassDevice {
+    pub(crate) name: String,
+    pub(crate) provider: String,
+    pub(crate) version: String,
+    pub(crate) date: String,
+    pub(crate) id: String,
 }
 
-fn class_devices(class: &windows::core::GUID) -> Vec<ClassDevice> {
+pub(crate) fn class_devices(class: &windows::core::GUID) -> Vec<ClassDevice> {
     use windows::Win32::Devices::DeviceAndDriverInstallation as di;
     use windows::Win32::Devices::Properties as pr;
     let mut out = vec![];
