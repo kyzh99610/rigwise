@@ -1196,7 +1196,22 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             }
         }
     }
-    if b.secure_boot_off {
+    if b.secure_boot_off && h.os.vanguard && win11 {
+        // Riot: on Windows 11 Vanguard needs Secure Boot and TPM 2.0, else VAN 9003 / 9001
+        // (support-valorant.riotgames.com, "Troubleshooting the VAN 9001, VAN 9003, or VAN 9090 Error on
+        // Windows 11"); the 13900KS test PC has Vanguard installed with Secure Boot off
+        t.push(tip(
+            "c0355166",
+            "warn",
+            &tr!("主板"),
+            &tr!("安全启动没开，《无畏契约》在 Windows 11 上进不了游戏"),
+            &tr!("这台电脑装了 Riot Vanguard（《无畏契约》的反作弊）。在 Windows 11 上它要求打开安全启动（Secure Boot）和 TPM 2.0，没开时游戏会报 VAN 9003 错误。开了也能挡住一类启动阶段的恶意软件。"),
+            &[
+                &tr!("BIOS 里找到 Secure Boot，把 OS Type 设为 Windows UEFI mode，密钥选默认（Install default keys）"),
+                &tr!("改完重启，再打开游戏；还报 VAN 9003 的话，先把 BIOS 更新到最新：旧 BIOS 可能显示已开启，但通不过 Vanguard 的检查"),
+            ],
+        ));
+    } else if b.secure_boot_off {
         t.push(tip(
             "f900174f",
             "info",
@@ -1813,6 +1828,25 @@ mod tests {
         // switched on and running 180 Hz: nothing to say
         h.displays = vec![crate::display::Display { refresh: 180.0, max_refresh: 180, ..d }];
         assert!(!super::tips(&h, false).iter().any(|x| x.id == "383bc634" || x.id == "ae255a86"));
+    }
+
+    #[test]
+    fn vanguard_needs_secure_boot() {
+        // the 13900KS test PC: Windows 11, Secure Boot off, Riot Vanguard installed
+        let mut h = intel(0xB7, "13th Gen Intel(R) Core(TM) i9-13900KS", "0x12F");
+        h.board.secure_boot_off = true;
+        h.os.build = "26300.10253".into();
+        let ids = |h: &crate::hw::HwInfo| super::tips(h, false).into_iter().filter(|x| x.area == "主板").map(|x| (x.id, x.level)).collect::<Vec<_>>();
+        assert!(ids(&h).contains(&("f900174f".into(), "info".into())), "no Vanguard: the general tip");
+        h.os.vanguard = true;
+        let t = ids(&h);
+        assert!(t.contains(&("c0355166".into(), "warn".into())) && !t.iter().any(|x| x.0 == "f900174f"), "{t:?}");
+        // Windows 10: Vanguard doesn't ask for it there
+        h.os.build = "19045.6216".into();
+        assert!(ids(&h).iter().any(|x| x.0 == "f900174f"));
+        // Secure Boot on: nothing
+        h.board.secure_boot_off = false;
+        assert!(ids(&h).iter().all(|x| x.0 != "f900174f" && x.0 != "c0355166"));
     }
 
     #[test]

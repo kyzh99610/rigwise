@@ -1181,6 +1181,9 @@ pub struct Os {
     /// state on mains power, %
     pub power_plan: String,
     pub cpu_min_state: Option<u32>,
+    /// Riot Vanguard (VALORANT's anti-cheat) is installed: its kernel driver service `vgk` exists
+    #[serde(skip)]
+    pub vanguard: bool,
 }
 
 /// A blue screen as Windows wrote it into Kernel-Power 41 at the next start.
@@ -1414,6 +1417,7 @@ fn os() -> Os {
     unexpected_restarts(&mut o);
     runtime_crashes(&mut o);
     power_plan(&mut o);
+    o.vanguard = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\CurrentControlSet\Services\vgk").is_ok();
     o.hw_errors = crate::whea::scan(30);
     o
 }
