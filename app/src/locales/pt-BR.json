@@ -93,7 +93,7 @@
   "软件更新完成：成功 {ok} 个，失败 {failed} 个，{held} 个等你决定": "Atualização de programas concluída: com sucesso: {ok}, com falha: {failed}, aguardando sua decisão: {held}",
   "软件更新完成：成功 {ok} 个，失败 {failed} 个": "Atualização de programas concluída: {ok} com sucesso, {failed} com falha",
   "{name} 新安装包的签名者和已装的版本不一样。\n\n这可能只是软件公司改了名字或换了证书，也可能是官方网站被黑、安装包被人下毒。建议先去它的官方网站或新闻里确认一下。\n\n确认后只放行这一个安装包（按 SHA-256 认定），换了别的文件还会拦下来。": "O signatário do novo instalador de {name} é diferente do da versão instalada.\n\nPode ser apenas que a empresa tenha mudado de nome ou de certificado, mas também pode ser que o site oficial tenha sido invadido e o instalador adulterado. O melhor é conferir antes no site oficial ou nas notícias.\n\nDepois da sua confirmação, apenas este instalador será liberado (identificado pelo SHA-256). Se o arquivo mudar, ele será bloqueado de novo.",
-  "{name} 的这个版本发布时间还不长。\n\n官方安装包被人下毒的事，一般几天内就会被发现。现在就装会跳过这段等待，其他检查（哈希、签名、签名者、病毒扫描）照常进行。": "Esta versão de {name} foi lançada há pouco tempo.\n\nUm instalador oficial adulterado costuma ser descoberto em poucos dias. Instalar agora pula essa espera; as demais verificações (hash, assinatura, signatário, análise de vírus) continuam normalmente.",
+  "{name} {version} 发布时间还不长。\n\n官方安装包被人下毒的事，一般几天内就会被发现。现在就装会跳过这段等待，其他检查（哈希、签名、签名者、病毒扫描）照常进行。": "{name} {version} foi lançado há pouco tempo.\n\nUm instalador oficial adulterado costuma ser descoberto em poucos dias. Instalar agora pula essa espera; as demais verificações (hash, assinatura, signatário, análise de vírus) continuam normalmente.",
   "仍然安装？": "Instalar mesmo assim?",
   "现在就装？": "Instalar agora?",
   "找不到这个软件的更新，请重新扫描": "Não foi encontrada atualização para este programa. Faça uma nova verificação.",

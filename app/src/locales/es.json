@@ -93,7 +93,7 @@
   "软件更新完成：成功 {ok} 个，失败 {failed} 个，{held} 个等你决定": "Actualización de programas terminada: correctas: {ok}, fallidas: {failed}, esperando tu decisión: {held}",
   "软件更新完成：成功 {ok} 个，失败 {failed} 个": "Actualización de programas completada: {ok} correctos, {failed} con error",
   "{name} 新安装包的签名者和已装的版本不一样。\n\n这可能只是软件公司改了名字或换了证书，也可能是官方网站被黑、安装包被人下毒。建议先去它的官方网站或新闻里确认一下。\n\n确认后只放行这一个安装包（按 SHA-256 认定），换了别的文件还会拦下来。": "El firmante del nuevo instalador de {name} es distinto del de la versión instalada.\n\nPuede que la empresa simplemente haya cambiado de nombre o de certificado, pero también puede que el sitio web oficial haya sido hackeado y el instalador manipulado. Lo mejor es comprobarlo antes en su sitio web oficial o en las noticias.\n\nTras tu confirmación solo se permite este instalador (identificado por su SHA-256). Si el archivo cambia, se volverá a bloquear.",
-  "{name} 的这个版本发布时间还不长。\n\n官方安装包被人下毒的事，一般几天内就会被发现。现在就装会跳过这段等待，其他检查（哈希、签名、签名者、病毒扫描）照常进行。": "Esta versión de {name} se publicó hace poco.\n\nUn instalador oficial manipulado suele detectarse en pocos días. Si instalas ahora, te saltas esta espera; el resto de comprobaciones (hash, firma, firmante, análisis antivirus) se hacen como siempre.",
+  "{name} {version} 发布时间还不长。\n\n官方安装包被人下毒的事，一般几天内就会被发现。现在就装会跳过这段等待，其他检查（哈希、签名、签名者、病毒扫描）照常进行。": "{name} {version} se publicó hace poco.\n\nUn instalador oficial manipulado suele detectarse en pocos días. Si instalas ahora, te saltas esta espera; el resto de comprobaciones (hash, firma, firmante, análisis antivirus) se hacen como siempre.",
   "仍然安装？": "¿Instalar de todos modos?",
   "现在就装？": "¿Instalar ahora?",
   "找不到这个软件的更新，请重新扫描": "No se encuentra ninguna actualización para este programa. Vuelve a analizar.",

@@ -857,12 +857,19 @@ async function runAppUpdates(list: AppUpdate[], merge = false) {
 }
 
 /** The user's decision on an update the safety checks held back, then that one app is updated again. */
+/** winget names a program by its installed entry, often with the installed version at the end
+ * ("Antigravity 2.40.0"): drop it where the text names the new version. */
+function bareName(name: string, id: string) {
+  const v = S.apps?.updates.find((x) => x.id === id)?.installed;
+  return v && name.endsWith(` ${v}`) ? name.slice(0, -v.length - 1) : name;
+}
+
 async function allowHeldUpdate(id: string, kind: string, value: string) {
   const r0 = S.appResults.find((x) => x.id === id);
   const name = r0?.name ?? id;
   const body = kind === "signer"
     ? t("{name} 新安装包的签名者和已装的版本不一样。\n\n这可能只是软件公司改了名字或换了证书，也可能是官方网站被黑、安装包被人下毒。建议先去它的官方网站或新闻里确认一下。\n\n确认后只放行这一个安装包（按 SHA-256 认定），换了别的文件还会拦下来。", { name })
-    : t("{name} 的这个版本发布时间还不长。\n\n官方安装包被人下毒的事，一般几天内就会被发现。现在就装会跳过这段等待，其他检查（哈希、签名、签名者、病毒扫描）照常进行。", { name });
+    : t("{name} {version} 发布时间还不长。\n\n官方安装包被人下毒的事，一般几天内就会被发现。现在就装会跳过这段等待，其他检查（哈希、签名、签名者、病毒扫描）照常进行。", { name: bareName(name, id), version: value });
   const r = await modal({ title: kind === "signer" ? t("仍然安装？") : t("现在就装？"), body, ok: kind === "signer" ? t("仍然安装") : t("现在就装") });
   if (r !== "ok") return;
   try {
