@@ -324,7 +324,7 @@ fn kept(key: &str) -> bool {
     let indexed = |prefix: &str, ends: &[&str]| {
         key.strip_prefix(prefix).and_then(|r| r.split_once('_')).is_some_and(|(n, s)| n.parse::<i64>().is_ok() && ends.contains(&s))
     };
-    matches!(key, "cpu_util" | "cpu_total" | "cpu_temp" | "cpu_tctl" | "cpu_pwr" | "mem_used")
+    matches!(key, "cpu_util" | "cpu_total" | "cpu_temp" | "cpu_tctl" | "cpu_pwr" | "mem_used" | "bat_pct" | "bat_w")
         || indexed("gpu", &["util", "temp", "pwr", "vram"])
         || indexed("amd", &["util", "temp", "pwr", "tbp", "vram"])
         || indexed("disk", &["act", "r", "w"])
@@ -600,6 +600,8 @@ struct Sampler {
     last_laptop_fans: Vec<(&'static str, u32)>,
     /// a laptop or tablet (long-term battery)
     battery: bool,
+    /// battery driver readings (battery.rs), refreshed every other second
+    last_batteries: Vec<crate::battery::Battery>,
 }
 
 /// Laptop fans that the maker's firmware reports through WMI: their tachometers sit in the
@@ -820,6 +822,7 @@ impl Sampler {
             laptop_fans_tried: false,
             last_laptop_fans: vec![],
             battery: crate::hw::has_battery(),
+            last_batteries: vec![],
         }
     }
 
@@ -1399,6 +1402,25 @@ impl Sampler {
                 self.push(&mut r, &format!("fan_{id}"), &g, &LaptopFans::label(id), "RPM", rpm as f64, "");
             }
         }
+        if self.battery {
+            if self.tick % 2 == 1 || self.last_batteries.is_empty() {
+                self.last_batteries = crate::battery::batteries();
+            }
+            let g = tr!("电池");
+            let note = tr!("正数是在充电；负数是整台电脑正在从电池取电的功率，由电池自己的电量芯片测量。接着电源、没在充电时是 0");
+            for (i, b) in self.last_batteries.clone().iter().enumerate() {
+                let k = if i == 0 { "bat".to_string() } else { format!("bat{i}") };
+                if b.full > 0 {
+                    self.push(&mut r, &format!("{k}_pct"), &g, &tr!("电量"), "%", (b.remaining as f64 * 100.0 / b.full as f64).min(100.0), "");
+                }
+                if let Some(mw) = b.rate {
+                    self.push(&mut r, &format!("{k}_w"), &g, &tr!("充放电功率"), "W", mw as f64 / 1000.0, &note);
+                }
+                if b.voltage > 0 {
+                    self.push(&mut r, &format!("{k}_v"), &g, &tr!("电压"), "V", b.voltage as f64 / 1000.0, "");
+                }
+            }
+        }
         if let Some(d) = &self.r0.dimms {
             if self.tick % 5 == 1 || self.r0.last_dimms.is_empty() {
                 self.r0.last_dimms = d.read();
@@ -1608,6 +1630,7 @@ mod tests {
     #[test]
     fn curves_keep_seconds_and_minutes() {
         use super::{Reading, Snapshot, history_at, kept, record};
+        assert!(kept("bat_pct") && kept("bat_w") && !kept("bat_v"));
         assert!(kept("cpu_tctl") && kept("gpu0_temp") && kept("amd1_tbp") && kept("disk2_act") && kept("net_Wi-Fi_r") && kept("eng_Intel(R) UHD"));
         assert!(!kept("cpu_kernel") && !kept("gpu0_clk") && !kept("disk2_resp") && !kept("fan_x") && !kept("gpux_temp"));
         let snap = |v: f64| Snapshot { readings: vec![Reading { key: "cpu_pwr".into(), value: v, ..Default::default() }, Reading { key: "ctx".into(), value: v, ..Default::default() }], ..Default::default() };

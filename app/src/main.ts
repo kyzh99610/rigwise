@@ -2712,7 +2712,11 @@ type NvGpu = {
   pcie_max: string; clock_gpu_max: number | null; clock_mem_max: number | null; power_limit: number | null; power_default: number | null;
   power_min: number | null; power_max: number | null;
 };
-type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; nv: NvGpu | null; link: PcieLink | null };
+type Battery = {
+  name: string; maker: string; chemistry: string; chemistry_name: string; design: number; full: number; remaining: number;
+  health: number | null; cycles: number | null; rate: number | null; voltage: number; on_ac: boolean; charging: boolean;
+};
+type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; nv: NvGpu | null; link: PcieLink | null; bar: number; rebar: boolean | null };
 /** One L3 cache and the cores sharing it (a CCD on Ryzen); `vcache` = the stacked 3D V-Cache */
 type L3Domain = { size_kb: number; lps: number[]; cores: number[]; cores_text: string; vcache: boolean };
 /** AMD's 3D V-Cache Performance Optimizer; `summary` and `apps` arrive translated */
@@ -2766,7 +2770,7 @@ type Ring0Hw = {
 };
 type NpuInfo = { name: string; provider: string; driver_version: string; driver_date: string; device_id: string };
 type DisplayInfo = { name: string; connection: string; internal: boolean; indirect: boolean; primary: boolean; width: number; height: number; refresh: number; max_refresh: number; gpu: string; gpu_vendor: string };
-type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; ring0: Ring0Hw };
+type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; batteries: Battery[]; os: Os; ring0: Ring0Hw };
 /** `id` is stable across languages; `renew` (tips about crashes and hardware errors) is the newest event's time. */
 type Tip = { id: string; renew: string; level: string; area: string; title: string; detail: string; how: string[] };
 
@@ -3005,14 +3009,15 @@ function pageHardware() {
   h += `<h2>${esc(t("显卡"))}</h2>`;
   for (const g of hw.gpus) {
     const nv = g.nv;
-    const rebar = nv && nv.bar1_total ? (nv.bar1_total > 256 * 1048576 ? t("已开启") : t("未开启")) : "";
+    // AMD calls it Smart Access Memory; the window is the largest range the CPU has into the card
+    const rebar = g.rebar == null ? "" : `${esc(g.rebar ? t("已开启") : t("未开启"))}<span class="muted small">${esc(t("（{size} 窗口）", { size: fmtSize(g.bar) }))}</span>`;
     h += `<div class="panel" style="margin-bottom:10px"><div class="big">${esc(g.name)}</div>
       <div class="kv-grid">
         ${kv(t("显存"), g.vram ? fmtSize(nv?.mem_total || g.vram) : "")}
         ${kv(t("驱动版本"), esc(nv?.driver || g.driver))}
         ${kv(t("驱动日期"), esc(g.driver_date))}
         ${nv ? kv(t("PCIe 连接"), `${esc(nv.pcie_now)}<span class="muted small">${esc(t("（最高 {max}，空闲时会自动降速）", { max: nv.pcie_max }))}</span>`) : g.link ? kv(t("PCIe 连接"), `${esc(g.link.now)}<span class="muted small">${esc(t("（最高 {max}）", { max: g.link.max }))}</span>`) : ""}
-        ${kv("Resizable BAR", esc(rebar))}
+        ${kv(g.vendor === "AMD" ? "Resizable BAR (SAM)" : "Resizable BAR", rebar)}
         ${nv?.cores ? kv(t("CUDA 核心"), fx(nv.cores)) : ""}
         ${nv?.power_limit ? kv(t("功耗墙"), `${fx(nv.power_limit)} W<span class="muted small">${esc(t("（默认 {def} W，可调 {min}–{max} W）", { def: fx(nv.power_default), min: fx(nv.power_min), max: fx(nv.power_max) }))}</span>`) : ""}
         ${nv?.clock_gpu_max ? kv(t("默认最高频率"), esc(t("核心 {gpu} MHz · 显存 {mem} MHz", { gpu: fx(nv.clock_gpu_max), mem: fx(nv.clock_mem_max) }))) : ""}
@@ -3036,6 +3041,26 @@ function pageHardware() {
         ${kv(t("输出显卡"), esc(d.gpu))}</div></div>`;
     }
     h += `<div class="toolbar"><span class="muted small grow">${esc(t("刷新率和分辨率在 Windows 的显示设置里改。"))}</span><button class="btn sm" data-act="settings-page" data-id="display">${esc(t("打开显示设置"))}</button></div>`;
+  }
+  if (hw.batteries?.length) {
+    h += `<h2>${esc(t("电池"))}</h2>`;
+    const wh = (mwh: number) => `${fx(mwh / 1000, 1)} Wh`;
+    for (const bt of hw.batteries) {
+      const w = (mw: number) => fx(Math.abs(mw) / 1000, 1);
+      const state = bt.on_ac
+        ? bt.charging ? t("接通电源，正在充电（{w} W）", { w: w(bt.rate ?? 0) }) : t("接通电源，没在充电")
+        : bt.rate != null && bt.rate < 0 ? t("用电池，耗电 {w} W", { w: w(bt.rate) }) : t("用电池");
+      const low = bt.health != null && bt.health < 80;
+      h += `<div class="panel" style="margin-bottom:10px"><div class="big">${esc([bt.maker, bt.name].filter(Boolean).join(" ") || t("电池"))}${bt.chemistry_name ? ` <span class="chip">${esc(bt.chemistry_name)}</span>` : ""}</div><div class="kv-grid">
+        ${bt.health != null ? kv(t("健康度"), `<span class="${low ? "warn-text" : ""}">${fx(bt.health, 0)}%</span><span class="muted small">${esc(t("（已损耗 {n}%）", { n: fx(Math.max(0, 100 - bt.health), 0) }))}</span>`) : ""}
+        ${kv(t("充满容量"), bt.full ? wh(bt.full) : "")}
+        ${kv(t("出厂设计容量"), bt.design ? wh(bt.design) : "")}
+        ${kv(t("现在电量"), bt.remaining && bt.full ? `${wh(bt.remaining)}<span class="muted small">${esc(t("（{v}）", { v: `${fx(Math.min(100, (bt.remaining * 100) / bt.full), 0)}%` }))}</span>` : "")}
+        ${kv(t("充放电次数"), bt.cycles != null ? fx(bt.cycles) : "")}
+        ${kv(t("状态"), esc(state))}
+        ${kv(t("电压"), bt.voltage ? `${fx(bt.voltage / 1000, 2)} V` : "")}
+      </div><p class="muted small" style="margin:8px 0 0">${esc(t("健康度是电池现在充满能存的电和出厂设计容量之比，数据来自电池自己的电量芯片，和 Windows 电池报告（powercfg /batteryreport）一致。锂电池会慢慢老化，用两三年后 80% 左右很常见。"))}</p></div>`;
+    }
   }
 
   // board / system
