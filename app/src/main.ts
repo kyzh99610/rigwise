@@ -179,6 +179,17 @@ const fmtElapsed = (ms: number) => {
 };
 const svg = (d: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 
+/** An NVIDIA card's link: it drops to PCIe 1.1 at idle, except with "prefer maximum performance" (13900KS's
+ * RTX 5070: PCIe 4.0 the whole time in HWiNFO's log, 2026-12-17) */
+function pcieNote(nv: { pcie_max: string; pcie_slot_gen?: number | null }, maxPerf: boolean) {
+  if (nv.pcie_slot_gen) {
+    return maxPerf
+      ? t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；电源管理模式是“最高性能优先”，空闲时也不降速）", { max: nv.pcie_max, slot: nv.pcie_slot_gen })
+      : t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；空闲时会自动降速）", { max: nv.pcie_max, slot: nv.pcie_slot_gen });
+  }
+  return maxPerf ? t("（最高 {max}；电源管理模式是“最高性能优先”，空闲时也不降速）", { max: nv.pcie_max }) : t("（最高 {max}，空闲时会自动降速）", { max: nv.pcie_max });
+}
+
 /** NVIDIA's global "Power management mode" (PREFERRED_PSTATE), as NVIDIA Control Panel names it */
 function nvPowerMode(v: number) {
   if (v === 1) return `${esc(t("最高性能优先"))}<span class="muted small">${esc(t("（空闲时也不降频）"))}</span>`;
@@ -3411,7 +3422,7 @@ function pageHardware() {
         ${kv(t("驱动版本"), esc(nv?.driver || g.driver))}
         ${kv(t("驱动日期"), esc(g.driver_date))}
         ${g.chip ? kv(t("图形芯片"), esc(`${g.chip} · ${g.arch}`)) : ""}
-        ${nv ? kv(t("PCIe 连接"), `${esc(nv.pcie_now)}<span class="muted small">${esc(nv.pcie_slot_gen ? t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；空闲时会自动降速）", { max: nv.pcie_max, slot: nv.pcie_slot_gen }) : t("（最高 {max}，空闲时会自动降速）", { max: nv.pcie_max }))}</span>`) : g.link ? kv(t("PCIe 连接"), `${esc(g.link.now)}<span class="muted small">${esc(t("（最高 {max}）", { max: g.link.max }))}</span>`) : ""}
+        ${nv ? kv(t("PCIe 连接"), `${esc(nv.pcie_now)}<span class="muted small">${esc(pcieNote(nv, hw.nv_power?.value === 1))}</span>`) : g.link ? kv(t("PCIe 连接"), `${esc(g.link.now)}<span class="muted small">${esc(t("（最高 {max}）", { max: g.link.max }))}</span>`) : ""}
         ${nv?.pcie_replays ? kv(t("PCIe 数据重传"), `<span class="${nv.pcie_replays >= 100 ? "warn-text" : ""}">${esc(t("这次开机以来 {n} 次", { n: fx(nv.pcie_replays) }))}</span><span class="muted small">${esc(t("（数据出错后重发；正常的连接是 0 次）"))}</span>`) : ""}
         ${kv(g.vendor === "AMD" ? "Resizable BAR (SAM)" : "Resizable BAR", rebar)}
         ${nv?.cores ? kv(t("CUDA 核心"), fx(nv.cores)) : ""}

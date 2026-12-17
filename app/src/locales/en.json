@@ -3461,5 +3461,7 @@
   "机箱风扇 1（CHA_FAN1）": "Chassis fan 1 (CHA_FAN1)",
   "CPU 风扇（CPU_FAN）": "CPU fan (CPU_FAN)",
   "机箱风扇 3（CHA_FAN3）": "Chassis fan 3 (CHA_FAN3)",
-  "一体式水冷水泵（AIO_PUMP）": "AIO cooler pump (AIO_PUMP)"
+  "一体式水冷水泵（AIO_PUMP）": "AIO cooler pump (AIO_PUMP)",
+  "（显卡支持 {max}，插槽限制在 PCIe {slot}.0；电源管理模式是“最高性能优先”，空闲时也不降速）": " (card supports {max}, slot limited to PCIe {slot}.0; the power management mode is “Prefer maximum performance”, so it doesn't slow down when idle)",
+  "（最高 {max}；电源管理模式是“最高性能优先”，空闲时也不降速）": " (max {max}; the power management mode is “Prefer maximum performance”, so it doesn't slow down when idle)"
 }

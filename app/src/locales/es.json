@@ -3461,5 +3461,7 @@
   "机箱风扇 1（CHA_FAN1）": "Ventilador de caja 1 (CHA_FAN1)",
   "CPU 风扇（CPU_FAN）": "Ventilador de la CPU (CPU_FAN)",
   "机箱风扇 3（CHA_FAN3）": "Ventilador de caja 3 (CHA_FAN3)",
-  "一体式水冷水泵（AIO_PUMP）": "Bomba de la refrigeración líquida AIO (AIO_PUMP)"
+  "一体式水冷水泵（AIO_PUMP）": "Bomba de la refrigeración líquida AIO (AIO_PUMP)",
+  "（显卡支持 {max}，插槽限制在 PCIe {slot}.0；电源管理模式是“最高性能优先”，空闲时也不降速）": " (la tarjeta admite {max}, ranura limitada a PCIe {slot}.0; el modo de administración de energía es «Preferir rendimiento máximo», así que no baja la velocidad en reposo)",
+  "（最高 {max}；电源管理模式是“最高性能优先”，空闲时也不降速）": " (máx. {max}; el modo de administración de energía es «Preferir rendimiento máximo», así que no baja la velocidad en reposo)"
 }
