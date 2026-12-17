@@ -250,6 +250,7 @@ fn apply_smart(d: &mut Disk, v: &Value) {
                 d.notes.push(tr!("累计过热 {n} 分钟", n = t));
             }
         }
+        thermal_notes(d, n);
     }
     if let Some(table) = v.get("ata_smart_attributes").and_then(|a| a.get("table")).and_then(|t| t.as_array()) {
         let lbs = num(v, &["logical_block_size"]).unwrap_or(512).max(512) as u64;
@@ -598,7 +599,33 @@ fn le(b: &[u8], off: usize, n: usize) -> u128 {
     b[off..off + n].iter().rev().fold(0u128, |a, x| a << 8 | *x as u128)
 }
 
-/// The health log in the same shape smartctl reports it, so the same code reads both.
+/// The drive's own thermal throttling (NVMe health log bytes 216–231: "Thermal Management Temperature 1/2
+/// Transition Count" and "Total Time" in seconds; 1 = light, 2 = heavy throttling). smartctl prints them
+/// only as text, never in its JSON, so they come from Windows' NVMe driver (`nvme_value`), with or without
+/// admin rights. The 13900KS's Netac NVMe SSD 1TB: once, 40 s (2026-12-17).
+fn thermal_notes(d: &mut Disk, n: &Value) {
+    // 0xFFFFFFFF = a drive that fills unused fields with ones
+    let get = |k: &str| num(n, &[k]).filter(|&x| x > 0 && x < u32::MAX as i64).unwrap_or(0);
+    let (light, heavy) = (get("thermal_temp_1_transition_count"), get("thermal_temp_2_transition_count"));
+    let secs = get("thermal_temp_1_total_time") + get("thermal_temp_2_total_time");
+    if light + heavy == 0 {
+        return;
+    }
+    let n = light + heavy;
+    d.notes.push(if secs == 0 {
+        tr!("硬盘因为温度高自己降过 {n} 次速", n)
+    } else if secs < 120 {
+        tr!("硬盘因为温度高自己降过 {n} 次速，一共 {s} 秒", n, s = secs)
+    } else {
+        tr!("硬盘因为温度高自己降过 {n} 次速，一共 {m} 分钟", n, m = (secs + 30) / 60)
+    });
+    if heavy > 0 {
+        d.notes.push(tr!("其中 {n} 次是重度降速（速度降得更多）：可以给硬盘加散热片，或让机箱风道吹到它", n = heavy));
+    }
+}
+
+/// The health log in the same shape smartctl reports it, so the same code reads both. The thermal
+/// throttling fields are named here only: smartctl's JSON has none.
 pub fn nvme_value(b: &[u8]) -> Value {
     let k = le(b, 1, 2) as i64;
     serde_json::json!({
@@ -617,6 +644,10 @@ pub fn nvme_value(b: &[u8]) -> Value {
             "num_err_log_entries": le(b, 176, 16) as u64,
             "warning_temp_time": le(b, 192, 4) as u64,
             "critical_comp_time": le(b, 196, 4) as u64,
+            "thermal_temp_1_transition_count": le(b, 216, 4) as u64,
+            "thermal_temp_2_transition_count": le(b, 220, 4) as u64,
+            "thermal_temp_1_total_time": le(b, 224, 4) as u64,
+            "thermal_temp_2_total_time": le(b, 228, 4) as u64,
         }
     })
 }
@@ -730,6 +761,13 @@ pub fn scan(rep: &Reporter) -> DiskScan {
                 d.win_read_errors = 0;
                 apply_smart(d, &nvme_value(&log));
                 d.source = tr!("Windows NVMe 驱动（不需要 smartmontools）");
+            }
+        } else if d.source == "smartctl" && d.index >= 0 && d.bus.eq_ignore_ascii_case("NVMe") {
+            // smartctl's JSON has no thermal throttling counters
+            if let Some(v) = nvme_log(d.index).map(|l| nvme_value(&l)) {
+                if let Some(n) = v.get("nvme_smart_health_information_log") {
+                    thermal_notes(d, n);
+                }
             }
         }
         if d.temp.is_none() && d.index >= 0 {
@@ -849,6 +887,17 @@ mod tests {
         assert_eq!(super::identify_fields(&[]), (String::new(), String::new()));
     }
 
+    /// The whole disk scan as the disk page gets it: model, source, health, problems and notes per disk
+    #[test]
+    #[ignore]
+    fn live_disk_scan() {
+        let s = super::scan(&crate::progress::Reporter::silent("disks"));
+        println!("smartctl: {} · admin {}", s.smartctl, s.admin);
+        for d in &s.disks {
+            println!("{} [{}] {} · {:?} °C · source {}\n  problems {:?}\n  notes {:?}", d.model, d.bus, d.health, d.temp, d.source, d.problems, d.notes);
+        }
+    }
+
     #[test]
     #[ignore]
     fn live_nvme_native() {
@@ -903,6 +952,35 @@ mod tests {
         assert!(tool_for("JMicron Tech").is_none());
         assert_eq!(tool_for("Micron 2400 MTFDKBA512QFM").unwrap().label, "Crucial Storage Executive");
         assert_eq!(tool_for("CT1000P3PSSD8").unwrap().label, "Crucial Storage Executive");
+    }
+
+    /// The 13900KS's Netac NVMe SSD 1TB health log, bytes 192–231 as Windows' NVMe driver returned them
+    /// (2026-12-17): no time above the warning temperature, sensors 327 / 316 K, one light thermal
+    /// throttle, 40 s in total
+    #[test]
+    fn nvme_thermal_throttle() {
+        let mut b = vec![0u8; 512];
+        b[1..3].copy_from_slice(&327u16.to_le_bytes());
+        b[192..232].copy_from_slice(&[
+            0, 0, 0, 0, 0, 0, 0, 0, 0x47, 1, 0x3c, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0x28, 0, 0, 0, 0,
+            0, 0, 0,
+        ]);
+        let mut d = Disk { bus: "NVMe".into(), ..Default::default() };
+        apply_smart(&mut d, &nvme_value(&b));
+        assert_eq!(d.temp, Some(54));
+        assert_eq!(d.notes.iter().filter(|n| n.contains("降过")).count(), 1, "{:?}", d.notes);
+        assert!(d.notes.iter().any(|n| n.contains("1 次") && n.contains("40 秒")), "{:?}", d.notes);
+        // heavy throttling adds the advice; ones in unused fields count as nothing
+        b[220..224].copy_from_slice(&3u32.to_le_bytes());
+        b[228..232].copy_from_slice(&200u32.to_le_bytes());
+        let mut d = Disk::default();
+        apply_smart(&mut d, &nvme_value(&b));
+        assert!(d.notes.iter().any(|n| n.contains("4 次") && n.contains("4 分钟")), "{:?}", d.notes);
+        assert!(d.notes.iter().any(|n| n.contains("3 次是重度")), "{:?}", d.notes);
+        b[216..232].fill(0xFF);
+        let mut d = Disk::default();
+        apply_smart(&mut d, &nvme_value(&b));
+        assert!(!d.notes.iter().any(|n| n.contains("降过")), "{:?}", d.notes);
     }
     #[test]
     fn sata_problems() {
