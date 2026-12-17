@@ -3260,10 +3260,10 @@ function monOverview(s: Snapshot) {
         <td>${lim ? "" : readingValue(r, r.min)}</td><td>${lim ? "" : readingValue(r, r.max)}</td><td>${lim ? "" : readingValue(r, r.avg)}</td></tr>`;
     }
   }
-  // ASUS laptop fans come from the embedded controller by name ("CPU 风扇"): the desktop note about
-  // Super I/O channel names and per-core DTS doesn't apply there
+  // ASUS / GIGABYTE laptop fans come from the embedded controller by name ("CPU 风扇"): the desktop
+  // note about Super I/O channel names and per-core DTS doesn't apply there
   const fanKeys = s.readings.filter((r) => r.key.startsWith("fan_")).map((r) => r.key);
-  const ecFansOnly = fanKeys.length > 0 && fanKeys.every((k) => k.startsWith("fan_ASUS_"));
+  const ecFansOnly = fanKeys.length > 0 && fanKeys.every((k) => k.startsWith("fan_ASUS_") || k.startsWith("fan_GBT_"));
   const foot =
     (s.readings.some((r) => r.key.startsWith("tz_")) ? esc(t("“ACPI 温度区”是主板固件报告的温度，通常不是 CPU 核心温度。")) : "") +
     // per-core DTS is Intel's; AMD's CPU temperature is Tctl (its own row says so)

@@ -515,9 +515,11 @@ fn decode_ddr4(b: &[u8], s: &mut Spd) {
     j.rrd_s = Some(n(125.0 * g(38) + fine(119)));
     j.rrd_l = Some(n(125.0 * g(39) + fine(118)));
     j.ccd_l = Some(n(125.0 * g(40) + fine(117)));
-    j.wr = Some(n(125.0 * (((b[41] as u32 & 0xF) << 8 | b[42] as u32) as f64)));
-    j.wtr_s = Some(n(125.0 * (((b[43] as u32 & 0xF) << 8 | b[44] as u32) as f64)));
-    j.wtr_l = Some(n(125.0 * (((b[43] as u32 >> 4) << 8 | b[45] as u32) as f64)));
+    // SPD revision 1.0 has no tWR / tWTR (bytes 41–45 are 0; the AERO 15's Corsair SO-DIMMs): unknown, not 0
+    let set = |v: u32| (v > 0).then_some(v);
+    j.wr = set(n(125.0 * (((b[41] as u32 & 0xF) << 8 | b[42] as u32) as f64)));
+    j.wtr_s = set(n(125.0 * (((b[43] as u32 & 0xF) << 8 | b[44] as u32) as f64)));
+    j.wtr_l = set(n(125.0 * (((b[43] as u32 >> 4) << 8 | b[45] as u32) as f64)));
     if j.speed > 0 {
         s.jedec = Some(j);
     }
