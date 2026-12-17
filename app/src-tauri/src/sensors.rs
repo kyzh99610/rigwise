@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::{adlx, asusfan, clock, disk, msr, nvml, pdh, procs, ring0, sharedmem, smu, spd, superio, system, util};
+use crate::{adlx, asusfan, clock, disk, gbtfan, msr, nvml, pdh, procs, ring0, sharedmem, smu, spd, superio, system, util};
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Reading {
@@ -593,12 +593,56 @@ struct Sampler {
     start: Instant,
     last_engines: Vec<GpuEngines>,
     r0: Ring0Mon,
-    /// ASUS laptop fans (embedded controller, read through ASUS's WMI interface, no PawnIO)
-    asus: Option<asusfan::AsusFans>,
-    asus_tried: bool,
-    last_asus: Vec<(&'static str, u32)>,
+    /// ASUS / GIGABYTE laptop fans (embedded controller, read through the maker's WMI interface,
+    /// no PawnIO)
+    laptop_fans: Option<LaptopFans>,
+    laptop_fans_tried: bool,
+    last_laptop_fans: Vec<(&'static str, u32)>,
     /// a laptop or tablet (long-term battery)
     battery: bool,
+}
+
+/// Laptop fans that the maker's firmware reports through WMI: their tachometers sit in the
+/// embedded controller, which superio.rs can't read.
+enum LaptopFans {
+    Asus(asusfan::AsusFans),
+    Gigabyte(gbtfan::GbtFans),
+}
+
+impl LaptopFans {
+    fn open() -> Option<LaptopFans> {
+        if let Ok(f) = asusfan::AsusFans::open() {
+            util::log(&tr!("风扇转速：通过华硕笔记本的 WMI 接口读取 {n} 个风扇", n = f.count()));
+            return Some(LaptopFans::Asus(f));
+        }
+        if let Ok(f) = gbtfan::GbtFans::open() {
+            util::log(&tr!("风扇转速：通过技嘉笔记本的 WMI 接口读取 {n} 个风扇", n = f.count()));
+            return Some(LaptopFans::Gigabyte(f));
+        }
+        None
+    }
+
+    fn read(&self) -> Vec<(&'static str, u32)> {
+        match self {
+            LaptopFans::Asus(f) => f.read(),
+            LaptopFans::Gigabyte(f) => f.read(),
+        }
+    }
+
+    fn chip(&self) -> &'static str {
+        match self {
+            LaptopFans::Asus(_) => "ASUS EC",
+            LaptopFans::Gigabyte(_) => "GIGABYTE EC",
+        }
+    }
+
+    fn label(id: &str) -> String {
+        match id {
+            "GBT_CPU" => tr!("CPU 风扇"),
+            "GBT_GPU" => tr!("显卡风扇"),
+            _ => asusfan::fan_label(id),
+        }
+    }
 }
 
 /// Windows and the vendor libraries sometimes spell the same card differently ("Radeon(TM)").
@@ -762,9 +806,9 @@ impl Sampler {
             start: Instant::now(),
             last_engines: vec![],
             r0: Ring0Mon::default(),
-            asus: None,
-            asus_tried: false,
-            last_asus: vec![],
+            laptop_fans: None,
+            laptop_fans_tried: false,
+            last_laptop_fans: vec![],
             battery: crate::hw::has_battery(),
         }
     }
@@ -928,14 +972,11 @@ impl Sampler {
         self.r0.refresh();
         snap.ring0 = self.r0.why.clone();
         snap.ring0_state = self.r0.state.clone();
-        if !self.asus_tried {
-            self.asus_tried = true;
-            if let Ok(f) = asusfan::AsusFans::open() {
-                util::log(&tr!("风扇转速：通过华硕笔记本的 WMI 接口读取 {n} 个风扇", n = f.count()));
-                self.asus = Some(f);
-            }
+        if !self.laptop_fans_tried {
+            self.laptop_fans_tried = true;
+            self.laptop_fans = LaptopFans::open();
         }
-        if self.r0.fans.is_none() && self.asus.is_none() {
+        if self.r0.fans.is_none() && self.laptop_fans.is_none() {
             snap.fans_note = self.r0.fan_err.clone();
         }
         if self.r0.smu.is_none() && self.r0.smu_err != "-" {
@@ -1338,13 +1379,13 @@ impl Sampler {
                 self.push(&mut r, &format!("sio_v_{}", x.id), &g, &x.label, "V", x.volts, if x.raw { &raw_note } else { "" });
             }
         }
-        if let Some(f) = &self.asus {
-            if self.tick % 2 == 1 || self.last_asus.is_empty() {
-                self.last_asus = f.read();
+        if let Some(f) = &self.laptop_fans {
+            if self.tick % 2 == 1 || self.last_laptop_fans.is_empty() {
+                self.last_laptop_fans = f.read();
             }
-            let g = tr!("主板 · 风扇（{chip}）", chip = "ASUS EC");
-            for (id, rpm) in self.last_asus.clone() {
-                self.push(&mut r, &format!("fan_{id}"), &g, &asusfan::fan_label(id), "RPM", rpm as f64, "");
+            let g = tr!("主板 · 风扇（{chip}）", chip = f.chip());
+            for (id, rpm) in self.last_laptop_fans.clone() {
+                self.push(&mut r, &format!("fan_{id}"), &g, &LaptopFans::label(id), "RPM", rpm as f64, "");
             }
         }
         if let Some(d) = &self.r0.dimms {

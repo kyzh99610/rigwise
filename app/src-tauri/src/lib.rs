@@ -43,6 +43,7 @@ mod spd;
 mod memtiming;
 mod superio;
 mod asusfan;
+mod gbtfan;
 mod smu;
 mod guide;
 mod catdrv;

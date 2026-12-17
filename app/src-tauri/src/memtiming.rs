@@ -3,7 +3,10 @@
 //!
 //! Intel 12th–14th gen (Alder Lake / Raptor Lake): MCHBAR registers as documented in Intel's
 //! 12th/13th Gen Core datasheet volume 2 (memory controller MC0 at 0xE000, channel 1 +0x800, MC1
-//! +0x10000). AMD Zen: the UMC registers over SMN (layout as used by open-source tools). Zen 4
+//! +0x10000). Intel 11th gen mobile (Tiger Lake): the same registers with other field positions,
+//! worked out on an i7-11800H against HWiNFO (see `tgl_channel`); its memory controller changes
+//! speed and timings with the load (SAGV), so `tgl` reads under a short memory load. AMD Zen: the
+//! UMC registers over SMN (layout as used by open-source tools). Zen 4
 //! desktop (Raphael) was checked on a 7950X3D and Zen 3 mobile (Cezanne) on a 5980HX; other AMD
 //! generations are marked unverified in the UI.
 
@@ -84,7 +87,8 @@ pub fn read() -> Result<Live, String> {
     let (vendor, family, model) = ident();
     match vendor {
         Vendor::Intel if family == 6 && matches!(model, 0x97 | 0x9A | 0xB7 | 0xBA | 0xBF) => intel(),
-        Vendor::Intel => Err(tr!("实时时序目前只支持 Intel 12–14 代（Alder Lake / Raptor Lake）")),
+        Vendor::Intel if family == 6 && matches!(model, 0x8C | 0x8D) => tgl(model),
+        Vendor::Intel => Err(tr!("实时时序目前只支持 Intel 11 代笔记本处理器（Tiger Lake）和 12–14 代（Alder Lake / Raptor Lake）")),
         Vendor::Amd if (0x17..=0x1A).contains(&family) => amd(family, model),
         _ => Err(tr!("这颗 CPU 的内存控制器还不支持读取实时时序")),
     }
@@ -107,6 +111,7 @@ const TC_WRRD: u64 = 0xE014;
 const TC_WRWR: u64 = 0xE018;
 const TC_PWRDN: u64 = 0xE050;
 const TC_ODT: u64 = 0xE070;
+const SC_GS_CFG: u64 = 0xE088;
 const TC_RFTP: u64 = 0xE43C;
 
 struct Mch(std::sync::Arc<Module>);
@@ -165,24 +170,52 @@ pub fn intel_channel(pre: u64, act: u64, rdrd: u64, rdwr: u64, wrrd: u64, wrwr: 
 pub fn intel_speed(perf: Option<u64>, bios: u64, bclk_mhz: f64) -> (Option<f64>, u32) {
     let gear = 1u32 << bits(bios, 12, 13);
     let ratio = perf.map(|p| bits(p, 2, 9)).filter(|r| *r > 0).unwrap_or(bits(bios, 0, 7));
+    (qclk_rate(ratio, gear, bios, bclk_mhz), gear)
+}
+
+/// QCLK ratio × gear × reference clock (133.33 MHz unless MC_BIOS_DATA [11:8] says 100 MHz) × BCLK / 100.
+fn qclk_rate(ratio: u32, gear: u32, bios: u64, bclk_mhz: f64) -> Option<f64> {
     if ratio == 0 {
-        return (None, gear);
+        return None;
     }
     let reff = if bits(bios, 8, 11) == 0 { 133.333_333 } else { 100.0 };
     let v = ratio as f64 * gear as f64 * reff * bclk_mhz / 100.0;
-    ((400.0..12000.0).contains(&v).then_some(v.round()), gear)
+    (400.0..12000.0).contains(&v).then_some(v.round())
 }
 
-fn intel() -> Result<Live, String> {
-    let m = Mch(ring0::module(Mod::IntelMchbar)?);
-    let ic = m.d(MAD_INTER_CHANNEL).ok_or_else(|| tr!("读不到内存控制器寄存器"))?;
-    let (ddr, ddr5) = match ic & 7 {
+/// Memory type from MAD_INTER_CHANNEL [2:0]: (name, DDR5-style sub-channels).
+fn ddr_type(ic: u64) -> (&'static str, bool) {
+    match ic & 7 {
         0 => ("DDR4", false),
         1 => ("DDR5", true),
         2 => ("LPDDR5", true),
         3 => ("LPDDR4", false),
         _ => (tk!("未知"), false),
-    };
+    }
+}
+
+/// DIMM sizes (GB) and ranks from MAD_DIMM_CHn: DIMM L in [6:0] / ranks [10:9], DIMM S in
+/// [22:16] / [27:26], sizes in 0.5 GB.
+fn mad_dimms(dimm: u64) -> (Vec<f64>, Vec<u32>) {
+    let mut dimms = vec![];
+    let mut ranks = vec![];
+    if dimm == 0xFFFF_FFFF {
+        return (dimms, ranks);
+    }
+    for (size, rank) in [((0, 6), (9, 10)), ((16, 22), (26, 27))] {
+        let gb = bits(dimm, size.0, size.1) as f64 * 0.5;
+        if gb > 0.0 {
+            dimms.push(gb);
+            ranks.push(bits(dimm, rank.0, rank.1) + 1);
+        }
+    }
+    (dimms, ranks)
+}
+
+fn intel() -> Result<Live, String> {
+    let m = Mch(ring0::module(Mod::IntelMchbar)?);
+    let ic = m.d(MAD_INTER_CHANNEL).ok_or_else(|| tr!("读不到内存控制器寄存器"))?;
+    let (ddr, ddr5) = ddr_type(ic);
     let mut live = Live { source: tr!("Intel 内存控制器寄存器（MCHBAR）"), ddr: crate::i18n::t(ddr), verified: true, ..Default::default() };
     if ddr.starts_with("LP") {
         live.note = tr!("板载 LPDDR 内存的通道布局不同，实时时序暂不支持");
@@ -200,12 +233,8 @@ fn intel() -> Result<Live, String> {
         for ch in 0..(if ddr5 { 2u64 } else { 1 }) {
             let base = mc * MC1 + ch * CH1;
             let Some(dimm) = m.d(mc * MC1 + MAD_DIMM_CH0 + ch * 4) else { continue };
-            if dimm == 0xFFFF_FFFF {
-                continue;
-            }
-            let l = bits(dimm, 0, 6) as f64 * 0.5;
-            let s = bits(dimm, 16, 22) as f64 * 0.5;
-            if l == 0.0 && s == 0.0 {
+            let (dimms, ranks) = mad_dimms(dimm);
+            if dimms.is_empty() {
                 continue;
             }
             let (Some(pre), Some(odt)) = (m.q(base + TC_PRE), m.d(base + TC_ODT)) else { continue };
@@ -215,16 +244,6 @@ fn intel() -> Result<Live, String> {
                 continue;
             }
             let label = if ddr5 { tr!("控制器 {mc} · 子通道 {ch}", mc, ch) } else { tr!("控制器 {mc}（通道 {c}）", mc, c = (b'A' + mc as u8) as char) };
-            let mut dimms = vec![];
-            let mut ranks = vec![];
-            if l > 0.0 {
-                dimms.push(l);
-                ranks.push(bits(dimm, 9, 10) + 1);
-            }
-            if s > 0.0 {
-                dimms.push(s);
-                ranks.push(bits(dimm, 26, 27) + 1);
-            }
             live.channels.push(Channel { label, dimms, ranks, t });
             used[mc as usize] = true;
         }
@@ -234,6 +253,203 @@ fn intel() -> Result<Live, String> {
         return Err(tr!("内存控制器里没有读到有效的时序"));
     }
     live.uniform = live.channels.windows(2).all(|w| w[0].t == w[1].t);
+    Ok(live)
+}
+
+// ------------------------------------------------------------------ Intel Tiger Lake
+
+/// Decode one Tiger Lake channel (pure: also used by the tests). Same registers as Alder Lake,
+/// other field positions. Worked out on an i7-11800H with DDR4-3200 SO-DIMMs (2026-12-16) at its
+/// three SAGV points against HWiNFO 8.60 (tCL-tRCD-tRP-tRAS 15-15-15-36 / 19-19-19-44 /
+/// 22-22-22-53, tRFC 587 / 734 / 880); tRTP, tRRD, tFAW, tCKE, tXP and tREFI follow the JEDEC DDR4
+/// minimums in ns at all three points (tRTP 7.5 ns, tCKE 5 ns, tXP 6 ns, tREFI 7.8 µs). tCWL, tWR
+/// and the turnarounds are left out: nothing there confirmed them.
+pub fn tgl_channel(pre: u64, act: u64, odt: u64, rftp: u64, pwrdn: u64, tck_ns: Option<f64>) -> Timings {
+    let rp = bits(pre, 0, 6);
+    let ras = bits(pre, 33, 40);
+    let rfc = bits(rftp, 17, 27);
+    Timings {
+        cl: bits(odt, 16, 21),
+        rcd: bits(pre, 41, 47),
+        rp,
+        ras,
+        rc: ras + rp,
+        rtp: Some(bits(pre, 11, 16)),
+        faw: Some(bits(act, 0, 7)),
+        rrd_l: Some(bits(act, 8, 13)),
+        rrd_s: Some(bits(act, 14, 19)),
+        rfc: Some(rfc),
+        rfc_ns: tck_ns.map(|t| (rfc as f64 * t * 10.0).round() / 10.0),
+        refi: Some(bits(rftp, 0, 16)),
+        cke: Some(bits(pwrdn, 0, 6)),
+        xp: Some(bits(pwrdn, 8, 14)),
+        ..Default::default()
+    }
+}
+
+/// Gear of the SAGV point running now: SC_GS_CFG bit 31. On the i7-11800H it is set at the
+/// 2133 and 3200 points and clear at the 2666 point, as HWiNFO reports the gear; MC_BIOS_DATA
+/// keeps one value for all points.
+fn tgl_gear(gs_cfg: u64) -> u32 {
+    if gs_cfg >> 31 & 1 == 1 { 2 } else { 1 }
+}
+
+/// The QCLK ratio and, per controller, TC_PRE, TC_ACT, TC_ODT, TC_RFTP, TC_PWRDN and SC_GS_CFG:
+/// everything that changes with the SAGV point.
+type TglRegs = (u32, Vec<[u64; 6]>);
+
+/// One reading; None when the ratio changed while reading.
+fn tgl_regs(m: &Mch, mcs: &[u64]) -> Option<TglRegs> {
+    let r0 = bits(m.d(SA_PERF_STATUS)?, 2, 9);
+    let regs = mcs
+        .iter()
+        .map(|mc| {
+            let b = mc * MC1;
+            Some([m.q(b + TC_PRE)?, m.d(b + TC_ACT)?, m.d(b + TC_ODT)?, m.d(b + TC_RFTP)?, m.d(b + TC_PWRDN)?, m.d(b + SC_GS_CFG)?])
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (r0 > 0 && bits(m.d(SA_PERF_STATUS)?, 2, 9) == r0).then_some((r0, regs))
+}
+
+/// Two identical readings in a row: a point change in between would mix two points' values.
+fn tgl_stable(m: &Mch, mcs: &[u64]) -> Option<TglRegs> {
+    (0..20).find_map(|_| {
+        let a = tgl_regs(m, mcs)?;
+        (tgl_regs(m, mcs).as_ref() == Some(&a)).then_some(a)
+    })
+}
+
+/// Copies 32 MB to and fro on a helper thread until dropped. Tiger Lake's memory controller lowers
+/// the memory speed when little is going on (SAGV; on the i7-11800H it often switched every few
+/// milliseconds when idle); under this load it stayed on its top point in every sample.
+struct MemLoad {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    th: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MemLoad {
+    fn start() -> MemLoad {
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+        use std::sync::Arc;
+        let stop = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicU32::new(0));
+        let (s, d) = (stop.clone(), done.clone());
+        let th = std::thread::Builder::new()
+            .name("memtiming-load".into())
+            .spawn(move || {
+                let src = vec![1u8; 32 << 20];
+                let mut dst = vec![0u8; 32 << 20];
+                while !s.load(Relaxed) {
+                    dst.copy_from_slice(&src);
+                    std::hint::black_box(&mut dst);
+                    d.fetch_add(1, Relaxed);
+                }
+            })
+            .ok();
+        // a couple of full copies first (the first one also faults the pages in), at most 300 ms
+        let t0 = std::time::Instant::now();
+        while th.is_some() && done.load(Relaxed) < 2 && t0.elapsed() < std::time::Duration::from_millis(300) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        MemLoad { stop, th }
+    }
+}
+
+impl Drop for MemLoad {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(t) = self.th.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn tgl(model: u32) -> Result<Live, String> {
+    let m = Mch(ring0::module(Mod::IntelMchbar)?);
+    let ic = m.d(MAD_INTER_CHANNEL).ok_or_else(|| tr!("读不到内存控制器寄存器"))?;
+    let (ddr, _) = ddr_type(ic);
+    // only the i7-11800H (model 8Dh, Tiger Lake-H) was checked; 8Ch is Tiger Lake-U / Y
+    let checked = model == 0x8D;
+    let mut live = Live { source: tr!("Intel 内存控制器寄存器（MCHBAR）"), ddr: crate::i18n::t(ddr), verified: checked, ..Default::default() };
+    if ddr.starts_with("LP") {
+        live.note = tr!("板载 LPDDR 内存的通道布局不同，实时时序暂不支持");
+        return Ok(live);
+    }
+    if ddr != "DDR4" {
+        return Err(tr!("内存控制器里没有读到有效的时序"));
+    }
+    let bclk = m.d(BCLK_FREQ).map(|k| k as f64 / 1000.0).filter(|b| (80.0..130.0).contains(b));
+    live.bclk = bclk;
+    let bios = m.d(MC_BIOS_DATA).unwrap_or(0);
+    // DDR4 on Tiger Lake: one channel per controller
+    let mut mcs = vec![];
+    let mut sizes = vec![];
+    for mc in 0..2u64 {
+        let Some(dimm) = m.d(mc * MC1 + MAD_DIMM_CH0) else { continue };
+        let s = mad_dimms(dimm);
+        if !s.0.is_empty() {
+            mcs.push(mc);
+            sizes.push(s);
+        }
+    }
+    if mcs.is_empty() {
+        return Err(tr!("内存控制器里没有读到有效的时序"));
+    }
+    let speed_of = |r: &TglRegs| qclk_rate(r.0, tgl_gear(r.1[0][5]), bios, bclk.unwrap_or(100.0));
+    // the points the controller uses when idle (a short look before and after), and the top point
+    // under a short memory load
+    let mut points: Vec<f64> = vec![];
+    let look = |points: &mut Vec<f64>| {
+        for _ in 0..30 {
+            if let Some(s) = tgl_stable(&m, &mcs).as_ref().and_then(speed_of) {
+                if !points.contains(&s) {
+                    points.push(s);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    look(&mut points);
+    let top = {
+        let _load = MemLoad::start();
+        tgl_stable(&m, &mcs)
+    }
+    .ok_or_else(|| tr!("内存控制器里没有读到有效的时序"))?;
+    look(&mut points);
+    let gear = tgl_gear(top.1[0][5]);
+    live.speed = speed_of(&top);
+    live.gear = format!("Gear {gear}");
+    if let Some(s) = live.speed {
+        if !points.contains(&s) {
+            points.push(s);
+        }
+    }
+    let tck = live.speed.map(|s| 2000.0 / s);
+    for (i, mc) in mcs.iter().enumerate() {
+        let [pre, act, odt, rftp, pwrdn, _] = top.1[i];
+        let t = tgl_channel(pre, act, odt, rftp, pwrdn, tck);
+        if t.cl == 0 || t.rcd == 0 {
+            continue;
+        }
+        let (dimms, ranks) = sizes[i].clone();
+        live.channels.push(Channel { label: tr!("控制器 {mc}（通道 {c}）", mc, c = (b'A' + *mc as u8) as char), dimms, ranks, t });
+        live.controllers += 1;
+    }
+    if live.channels.is_empty() {
+        return Err(tr!("内存控制器里没有读到有效的时序"));
+    }
+    live.uniform = live.channels.windows(2).all(|w| w[0].t == w[1].t);
+    points.sort_by(f64::total_cmp);
+    let mut notes = vec![];
+    if !checked {
+        notes.push(tr!("这一代 Intel 平台的寄存器解码还没有在真机上核对过，数值仅供参考。"));
+    }
+    if points.len() > 1 {
+        let list = points.iter().map(|s| format!("{s:.0}")).collect::<Vec<_>>().join(" / ");
+        notes.push(tr!("内存控制器开着 SAGV：按负载在 {list} MT/s 之间自动切换，空闲时切换得很频繁。下面是满速那一档的时序（读取时让内存短暂忙了一下）。", list));
+    }
+    let sep = if matches!(crate::i18n::current(), "zh-CN" | "zh-TW" | "ja") { "" } else { " " };
+    live.note = notes.join(sep);
     Ok(live)
 }
 
@@ -365,6 +581,7 @@ pub fn dump() -> String {
                     for ch in 0..2u64 {
                         let b = mc * MC1 + ch * CH1;
                         regs.extend((0xE000..=0xE07C).step_by(4).map(|o: u64| b + o));
+                        regs.push(b + SC_GS_CFG);
                         regs.extend((0xE430..=0xE45C).step_by(4).map(|o: u64| b + o));
                     }
                 }
@@ -575,5 +792,153 @@ mod tests {
         assert_eq!(intel_speed(Some(30 << 2), 1 << 12 | 1 << 8, 100.0), (Some(6000.0), 2));
         // fall back to MC_BIOS_DATA's ratio
         assert_eq!(intel_speed(None, 24, 100.0), (Some(3200.0), 1));
+    }
+
+    /// Registers read on the i7-11800H (GIGABYTE AERO 15 YD, 2 × 32 GB DDR4-3200 SO-DIMM) at its
+    /// three SAGV points, 2026-12-16; the expected values are HWiNFO's (tCL-tRCD-tRP-tRAS, tRFC)
+    /// and the JEDEC DDR4 minimums in clocks (the rest).
+    #[test]
+    fn tgl_decode() {
+        // (SA_PERF_STATUS, TC_PRE, TC_ACT, TC_ODT, TC_RFTP, TC_PWRDN, SC_GS_CFG), expected
+        // (MT/s at BCLK 100, gear, CL, RCD, RP, RAS, RTP, FAW, RRD_L, RRD_S, RFC, REFI, CKE, XP)
+        let points: [((u64, u64, u64, u64, u64, u64, u64), (f64, u32, [u32; 14])); 3] = [
+            ((0x2600_0020, 0x0000_1E48_0448_400F, 0x1801_0617, 0x070F_0010, 0x0496_207C, 0x141A_0706, 0xBF00_0320), (2133.0, 2, [15, 15, 15, 36, 8, 23, 6, 4, 587, 8316, 6, 7, 0, 0])),
+            ((0x2600_0050, 0x0000_2658_0548_5013, 0x1801_481C, 0x0913_0010, 0x05BC_28A0, 0x1820_0807, 0x3FC0_0328), (2667.0, 1, [19, 19, 19, 44, 10, 28, 8, 5, 734, 10400, 7, 8, 0, 0])),
+            ((0x2000_0030, 0x0000_2C6A_0608_6016, 0x1801_8922, 0x0A16_0020, 0x06E0_30C0, 0x1B27_0A08, 0xBF80_0320), (3200.0, 2, [22, 22, 22, 53, 12, 34, 9, 6, 880, 12480, 8, 10, 0, 0])),
+        ];
+        for ((perf, pre, act, odt, rftp, pwrdn, gs), (mts, gear, e)) in points {
+            let g = tgl_gear(gs);
+            assert_eq!((qclk_rate(bits(perf, 2, 9), g, 0x39E0_0014, 100.0), g), (Some(mts), gear));
+            let t = tgl_channel(pre, act, odt, rftp, pwrdn, Some(2000.0 / mts));
+            let got = [t.cl, t.rcd, t.rp, t.ras, t.rtp.unwrap(), t.faw.unwrap(), t.rrd_l.unwrap(), t.rrd_s.unwrap(), t.rfc.unwrap(), t.refi.unwrap(), t.cke.unwrap(), t.xp.unwrap(), 0, 0];
+            assert_eq!(got, e, "{mts}");
+            assert_eq!(t.rc, t.ras + t.rp);
+            assert!(t.cwl.is_none() && t.wr.is_none() && t.rdrd.is_none());
+        }
+        // the 3200 point with the laptop's real BCLK (99.756 MHz): HWiNFO shows 1596.1 MHz
+        assert_eq!(qclk_rate(12, 2, 0x39E0_0014, 99.756), Some(3192.0));
+        // MAD_DIMM_CH0 0x40000240: one dual-rank 32 GB SO-DIMM
+        assert_eq!(mad_dimms(0x4000_0240), (vec![32.0], vec![2]));
+        assert_eq!(mad_dimms(0xFFFF_FFFF), (vec![], vec![]));
+    }
+
+    /// `read()` as the hardware page calls it, five times, with the time each took. Elevated,
+    /// PawnIO needed.
+    #[test]
+    #[ignore]
+    fn live_memtiming() {
+        for _ in 0..5 {
+            let t0 = std::time::Instant::now();
+            let r = read();
+            let ms = t0.elapsed().as_millis();
+            match r {
+                Ok(l) => println!(
+                    "{ms} ms: {} {:?} MT/s {} · {} · {:?} · note: {}",
+                    l.ddr,
+                    l.speed,
+                    l.gear,
+                    l.channels.iter().map(|c| format!("{} {:?} GB {}", c.label, c.dimms, c.t.short())).collect::<Vec<_>>().join(" | "),
+                    l.channels.first().map(|c| &c.t),
+                    l.note
+                ),
+                Err(e) => println!("{ms} ms: {e}"),
+            }
+        }
+    }
+
+    /// How the SAGV point (QCLK ratio in SA_PERF_STATUS) is spread over 1 s idle, then 1 s with
+    /// a memory-copy load on one thread, then 1 s idle again. Elevated, PawnIO needed.
+    #[test]
+    #[ignore]
+    fn live_sagv_load() {
+        let m = Mch(ring0::module(Mod::IntelMchbar).expect("IntelMCHBAR"));
+        let hist = |label: &str| {
+            let mut h = std::collections::BTreeMap::new();
+            let mut first = vec![];
+            let t0 = std::time::Instant::now();
+            while t0.elapsed().as_millis() < 1000 {
+                let r = bits(m.d(SA_PERF_STATUS).unwrap_or(0), 2, 9);
+                *h.entry(r).or_insert(0u32) += 1;
+                if first.last().map(|x: &(u128, u32)| x.1) != Some(r) && first.len() < 8 {
+                    first.push((t0.elapsed().as_micros(), r));
+                }
+                std::thread::sleep(std::time::Duration::from_micros(500));
+            }
+            println!("{label}: ratio → samples {h:?}; first changes (µs, ratio) {first:?}");
+        };
+        hist("idle");
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let s2 = stop.clone();
+        let th = std::thread::spawn(move || {
+            let src = vec![1u8; 64 << 20];
+            let mut dst = vec![0u8; 64 << 20];
+            while !s2.load(std::sync::atomic::Ordering::Relaxed) {
+                dst.copy_from_slice(&src);
+                std::hint::black_box(&dst);
+            }
+        });
+        hist("load");
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        th.join().unwrap();
+        hist("idle");
+    }
+
+    /// Reads MCHBAR ranges (`RIGWISE_MCH_RANGES`, e.g. "0xE000-0xE1FC,0x5E00-0x5E3C") twice in a
+    /// row for `RIGWISE_POLL_SECS`, keeps the snapshots where both reads agree (no SAGV switch in
+    /// between) and prints each state seen at least 3 times, with only the registers that differ
+    /// between states. Elevated, PawnIO needed.
+    #[test]
+    #[ignore]
+    fn live_mchbar_states() {
+        let m = Mch(ring0::module(Mod::IntelMchbar).expect("IntelMCHBAR"));
+        let secs: u64 = std::env::var("RIGWISE_POLL_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
+        let ranges = std::env::var("RIGWISE_MCH_RANGES").unwrap_or("0x5918-0x5918,0x5E00-0x5E3C,0xE000-0xE1FC,0xE400-0xE4FC".into());
+        let hex = |s: &str| u64::from_str_radix(s.trim().trim_start_matches("0x"), 16).expect("hex");
+        let mut regs: Vec<u64> = vec![];
+        for r in ranges.split(',') {
+            let (a, b) = r.split_once('-').expect("range a-b");
+            regs.extend((hex(a)..=hex(b)).step_by(4));
+        }
+        let read = || regs.iter().map(|o| m.d(*o).unwrap_or(0xDEAD_BEEF)).collect::<Vec<u64>>();
+        // counters and status registers change all the time: leave out registers with many values
+        let warm: Vec<Vec<u64>> = (0..300).map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            read()
+        }).collect();
+        let quiet: Vec<usize> = (0..regs.len())
+            .filter(|i| {
+                let mut v: Vec<u64> = warm.iter().map(|s| s[*i]).collect();
+                v.sort();
+                v.dedup();
+                v.len() <= 6
+            })
+            .collect();
+        let noisy: Vec<String> = (0..regs.len()).filter(|i| !quiet.contains(i)).map(|i| format!("{:#07X}", regs[i])).collect();
+        let key = |s: &Vec<u64>| quiet.iter().map(|i| s[*i]).collect::<Vec<u64>>();
+        let mut seen: Vec<(Vec<u64>, u32)> = vec![];
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        let (mut tries, mut stable) = (0, 0);
+        while std::time::Instant::now() < end {
+            tries += 1;
+            let k = key(&read());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            if k != key(&read()) {
+                continue;
+            }
+            stable += 1;
+            match seen.iter_mut().find(|(x, _)| *x == k) {
+                Some(x) => x.1 += 1,
+                None => seen.push((k, 1)),
+            }
+        }
+        seen.retain(|s| s.1 >= 3);
+        seen.sort_by_key(|s| std::cmp::Reverse(s.1));
+        println!("{tries} double reads, {stable} stable, {} states seen 3+ times; changing all the time: {}", seen.len(), noisy.join(" "));
+        println!("{:>7} {}", "count", seen.iter().map(|s| format!("{:>10}", s.1)).collect::<Vec<_>>().join(" "));
+        for (j, i) in quiet.iter().enumerate() {
+            if seen.iter().any(|s| s.0[j] != seen[0].0[j]) {
+                println!("{:#07X} {}", regs[*i], seen.iter().map(|s| format!("{:#010X}", s.0[j])).collect::<Vec<_>>().join(" "));
+            }
+        }
     }
 }

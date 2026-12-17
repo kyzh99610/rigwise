@@ -256,14 +256,18 @@ fn mem_over_rating(h: &HwInfo) -> Option<(u32, u32)> {
 
 /// (running CL, rated CL) when the live timings run a tighter CAS latency than a rating we trust.
 fn cl_tighter(h: &HwInfo) -> Option<(u32, u32)> {
-    let rated = match h.ring0.spd.iter().flat_map(|s| s.profiles.iter()).max_by_key(|p| p.speed) {
-        Some(p) => p.cl,
+    let (speed, rated) = match h.ring0.spd.iter().flat_map(|s| s.profiles.iter()).max_by_key(|p| p.speed) {
+        Some(p) => (p.speed, p.cl),
         None => match rated(h.memory.modules.first()?) {
-            (_, Some(cl), true) => cl,
+            (s, Some(cl), true) => (s, cl),
             _ => return None,
         },
     };
     let l = h.ring0.timings.as_ref().filter(|l| l.uniform)?;
+    // a slower speed runs a lower CL (a JEDEC bin, or a laptop's SAGV point below full speed)
+    if l.speed.is_some_and(|s| s + 100.0 < speed as f64) {
+        return None;
+    }
     let live = l.channels.first()?.t.cl;
     (live > 0 && live < rated).then_some((live, rated))
 }
@@ -1228,6 +1232,10 @@ mod tests {
         let t = super::tips(&h, false);
         assert!(t[0].detail.contains("时序 CL32 也比标称的 CL36 更紧"), "{:?}", t[0]);
         assert!(t.iter().any(|x| x.title.contains("超过了标称") && x.detail.contains("收紧到了 CL32")), "{t:?}");
+        // read at a slower point (a laptop's SAGV point below full speed): CL32 there proves nothing
+        h.ring0.timings.as_mut().unwrap().speed = Some(4800.0);
+        let t = super::tips(&h, false);
+        assert!(!t.iter().any(|x| x.detail.contains("CL32")), "{t:?}");
     }
 
     #[test]
