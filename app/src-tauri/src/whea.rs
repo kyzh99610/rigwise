@@ -67,7 +67,8 @@ const NOWHERE: u32 = u32::MAX;
 #[derive(Debug, Clone, PartialEq)]
 enum Kind {
     Boot,
-    Cpu { apic: Option<u32>, code: u16 },
+    /// `unit`: the AMD block that reported it (tk! key), from the record's MCA_IPID
+    Cpu { apic: Option<u32>, code: u16, unit: Option<&'static str> },
     Pcie { bus: u32, dev: u32, func: u32, endpoint: bool, corr: u32, uncorr: u32 },
     Memory,
     Other,
@@ -120,10 +121,14 @@ fn group(evs: &[Ev], out: &mut HwErrors, apics: &HashMap<u32, String>, pci: &mut
                 }
                 continue;
             }
-            Kind::Cpu { apic, code } => {
+            Kind::Cpu { apic, code, unit } => {
                 let place = apic.map(|a| apics.get(&a).cloned().unwrap_or_else(|| tr!("逻辑处理器（APIC {a}）", a))).unwrap_or_default();
+                let what = match unit {
+                    Some(u) => tr!("{what}，出在{unit}", what = mca_text(*code), unit = crate::i18n::t(u)),
+                    None => mca_text(*code),
+                };
                 // by core: both threads of one core share its caches and name
-                (format!("cpu|{place}|{code}"), "cpu", place, mca_text(*code))
+                (format!("cpu|{place}|{code}|{}", unit.unwrap_or("")), "cpu", place, what)
             }
             Kind::Pcie { bus, dev, func, endpoint, .. } => {
                 let (me, kid, kid_bus) = if *bus == NOWHERE { (None, None, None) } else { pci(*bus, *dev, *func) };
@@ -237,6 +242,49 @@ fn cper(b: &[u8]) -> Option<Cper> {
     Some(Cper { severity, notify: guid(&b[80..96]), sections })
 }
 
+/// The AMD block whose Scalable MCA bank reported the error, from MCA_IPID: HWID (bits 43:32) and
+/// McaType (bits 63:48), the pairs of Linux's `smca_hwid_mcatypes` (arch/x86/kernel/cpu/mce/amd.c).
+/// The bank number alone can't say: SMCA assigns banks per model. On AMD, Windows copies IPID into
+/// the XPF MCA section as the first extended register (WHEA_AMD_EXTENDED_REGISTERS: IPID, SYND,
+/// CONFIG, DESTAT, DEADDR, MISC1–4, RasCap). Section layout (packed): CpuVendor at 4 (2 = AMD),
+/// BankNumber 36, Status 40, ExtendedRegisterCount 64, ApicId 68, ExtendedRegisters from 72.
+/// On the 8700G test PC, four corrected errors on core 7 (bank 3, MciStat 0x9820000000010150)
+/// carry IPID 0x000300B0_200E9700: HWID 0xB0, McaType 3 = the decode unit (it holds the op cache,
+/// so the MCA code's "L0 instruction read" fits). Linux dropped its per-code descriptions of the
+/// extended error code (bits 21:16) because they differ between families, so neither is named.
+fn amd_unit(raw: &[u8]) -> Option<&'static str> {
+    if raw.len() < 128 || &raw[..4] != b"CPER" {
+        return None;
+    }
+    let u32_at = |b: &[u8], o: usize| b.get(o..o + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]));
+    let n = u16::from_le_bytes([raw[10], raw[11]]) as usize;
+    let sec = (0..n.min(32)).find_map(|i| {
+        let d = 128 + 72 * i;
+        if raw.get(d + 16..d + 32).map(guid).as_deref() != Some(SEC_XPF_MCA) {
+            return None;
+        }
+        let (off, len) = (u32_at(raw, d)? as usize, u32_at(raw, d + 4)? as usize);
+        raw.get(off..off.checked_add(len)?)
+    })?;
+    if u32_at(sec, 4)? != 2 || u32_at(sec, 64)? == 0 {
+        return None;
+    }
+    let ipid = u64::from_le_bytes(sec.get(72..80)?.try_into().ok()?);
+    Some(match ((ipid >> 32) & 0xFFF, ipid >> 48) {
+        (0xB0, 0x0 | 0x10) => tk!("加载/存储单元"),
+        (0xB0, 0x1) => tk!("取指单元"),
+        (0xB0, 0x2) => tk!("二级缓存"),
+        (0xB0, 0x3) => tk!("解码单元"),
+        (0xB0, 0x5) => tk!("执行单元"),
+        (0xB0, 0x6) => tk!("浮点单元"),
+        (0xB0, 0x7) => tk!("三级缓存"),
+        (0x96, 0x0 | 0x1) => tk!("内存控制器"),
+        (0x2E, 0x0 | 0x1 | 0x2 | 0x4) => tk!("Infinity Fabric 互连"),
+        (0x46, 0x0 | 0x1) => tk!("PCIe 控制器"),
+        _ => return None,
+    })
+}
+
 fn classify(id: u32, level: u32, f: &HashMap<String, String>, raw: &[u8]) -> (Kind, bool) {
     let c = cper(raw);
     let fatal = level == 1 || level == 2 || c.as_ref().is_some_and(|c| c.severity == 1);
@@ -246,7 +294,7 @@ fn classify(id: u32, level: u32, f: &HashMap<String, String>, raw: &[u8]) -> (Ki
     if f.contains_key("MciStat") || f.contains_key("ApicId") {
         let apic = f.get("ApicId").and_then(|v| num(v)).map(|v| v as u32);
         let code = f.get("MciStat").and_then(|v| num(v)).map(|v| v as u16).unwrap_or(0);
-        return (Kind::Cpu { apic, code }, fatal);
+        return (Kind::Cpu { apic, code, unit: amd_unit(raw) }, fatal);
     }
     if f.contains_key("Bus") && f.contains_key("Device") && f.contains_key("Function") {
         let g = |k: &str| f.get(k).and_then(|v| num(v)).unwrap_or(0) as u32;
@@ -257,7 +305,7 @@ fn classify(id: u32, level: u32, f: &HashMap<String, String>, raw: &[u8]) -> (Ki
     if let Some(c) = c {
         let has = |g: &str| c.sections.iter().any(|s| s == g);
         if has(SEC_PROC_GENERIC) || has(SEC_PROC_X86) || has(SEC_XPF_MCA) {
-            return (Kind::Cpu { apic: None, code: 0 }, fatal);
+            return (Kind::Cpu { apic: None, code: 0, unit: amd_unit(raw) }, fatal);
         }
         if has(SEC_PCIE) {
             return (Kind::Pcie { bus: NOWHERE, dev: 0, func: 0, endpoint: true, corr: 0, uncorr: 0 }, fatal);
@@ -269,7 +317,7 @@ fn classify(id: u32, level: u32, f: &HashMap<String, String>, raw: &[u8]) -> (Ki
     // last, WHEA-Logger's own event IDs
     match id {
         17 | 20 => (Kind::Pcie { bus: NOWHERE, dev: 0, func: 0, endpoint: true, corr: 0, uncorr: 0 }, fatal),
-        18 | 19 => (Kind::Cpu { apic: None, code: 0 }, fatal),
+        18 | 19 => (Kind::Cpu { apic: None, code: 0, unit: None }, fatal),
         47 => (Kind::Memory, fatal),
         _ => (Kind::Other, fatal),
     }
@@ -494,7 +542,7 @@ mod tests {
         assert_eq!(evs.len(), 4);
         assert_eq!(evs[0].kind, Kind::Pcie { bus: 0, dev: 1, func: 0, endpoint: false, corr: 0x1000, uncorr: 0 });
         assert!(!evs[0].fatal);
-        assert_eq!(evs[2].kind, Kind::Cpu { apic: Some(17), code: 5 });
+        assert_eq!(evs[2].kind, Kind::Cpu { apic: Some(17), code: 5, unit: None });
         assert_eq!((evs[3].kind.clone(), evs[3].fatal), (Kind::Boot, true));
 
         let mut out = HwErrors::default();
@@ -519,7 +567,7 @@ mod tests {
     #[test]
     fn both_threads_of_a_core_are_one_group() {
         // the 8700G test PC: corrected L0 instruction-cache errors (MciStat …0150) on APIC 14 and 15
-        let ev = |apic| Ev { fatal: false, time: None, kind: Kind::Cpu { apic: Some(apic), code: 0x150 } };
+        let ev = |apic| Ev { fatal: false, time: None, kind: Kind::Cpu { apic: Some(apic), code: 0x150, unit: None } };
         let apics = HashMap::from([(14, "核心 7".to_string()), (15, "核心 7".to_string()), (2, "核心 1".to_string())]);
         let mut out = HwErrors::default();
         group(&[ev(14), ev(15), ev(15), ev(2)], &mut out, &apics, &mut |_, _, _| panic!("no lookup"));
@@ -532,20 +580,59 @@ mod tests {
         let f = HashMap::new();
         let raw = |n: &str, s: &str, sev: u32| hex_bytes(&record(n, s, sev));
         let other = "e8f56ffe-919c-4cc5-ba88-65abe14913bb"; // MCE notification
-        assert_eq!(classify(1, 2, &f, &raw(other, SEC_PROC_X86, 1)), (Kind::Cpu { apic: None, code: 0 }, true));
+        assert_eq!(classify(1, 2, &f, &raw(other, SEC_PROC_X86, 1)), (Kind::Cpu { apic: None, code: 0, unit: None }, true));
         assert_eq!(classify(1, 3, &f, &raw(other, SEC_MEMORY2, 2)), (Kind::Memory, false));
         let nowhere = Kind::Pcie { bus: NOWHERE, dev: 0, func: 0, endpoint: true, corr: 0, uncorr: 0 };
         assert_eq!(classify(1, 3, &f, &raw(other, SEC_PCIE, 2)).0, nowhere);
         assert_eq!(classify(1, 3, &f, &[]), (Kind::Other, false));
         // neither fields nor a record: WHEA-Logger's event IDs
         assert_eq!(classify(47, 3, &f, &[]), (Kind::Memory, false));
-        assert_eq!(classify(18, 2, &f, &[]), (Kind::Cpu { apic: None, code: 0 }, true));
+        assert_eq!(classify(18, 2, &f, &[]), (Kind::Cpu { apic: None, code: 0, unit: None }, true));
         assert_eq!(classify(17, 3, &f, &[]).0, nowhere);
         // a PCIe error with no location is not looked up (0:0.0 would name the host bridge)
         let mut out = HwErrors::default();
         group(&[Ev { fatal: false, time: None, kind: nowhere }], &mut out, &HashMap::new(), &mut |_, _, _| panic!("no lookup"));
         assert_eq!(out.groups[0].place, "");
         assert_eq!(guid(&hex_bytes("66A4613D40AB9A40A698F362D464B38F")), NOTIFY_BOOT);
+    }
+
+    /// A CPER record with one XPF MCA section: the registers of the 8700G test PC's corrected errors
+    /// (core 7, bank 3), with `vendor` and `ipid` swapped in.
+    fn mca_record(vendor: u32, ipid: u64) -> Vec<u8> {
+        let mut b = hex_bytes(&record("e8f56ffe-919c-4cc5-ba88-65abe14913bb", SEC_XPF_MCA, 2));
+        b.resize(200, 0);
+        b[128..132].copy_from_slice(&200u32.to_le_bytes()); // section offset
+        b[132..136].copy_from_slice(&264u32.to_le_bytes()); // section length
+        let mut s = vec![0u8; 264];
+        s[0..4].copy_from_slice(&4u32.to_le_bytes()); // version
+        s[4..8].copy_from_slice(&vendor.to_le_bytes());
+        s[36..40].copy_from_slice(&3u32.to_le_bytes()); // bank
+        s[40..48].copy_from_slice(&0x9820_0000_0001_0150u64.to_le_bytes());
+        s[56..64].copy_from_slice(&0xD01A_0FFE_0000_0000u64.to_le_bytes()); // misc
+        s[64..68].copy_from_slice(&10u32.to_le_bytes()); // extended registers
+        s[68..72].copy_from_slice(&15u32.to_le_bytes()); // APIC
+        s[72..80].copy_from_slice(&ipid.to_le_bytes());
+        s[80..88].copy_from_slice(&0x1A00_0281u64.to_le_bytes()); // SYND
+        s[88..96].copy_from_slice(&0x23_0000_01F9u64.to_le_bytes()); // CONFIG
+        b.extend(s);
+        b
+    }
+
+    #[test]
+    fn amd_unit_from_ipid() {
+        let f = HashMap::from([("ApicId".to_string(), "15".to_string()), ("MciStat".to_string(), "0x9820000000010150".to_string())]);
+        let de = mca_record(2, 0x0003_00B0_200E_9700);
+        assert_eq!(classify(19, 3, &f, &de), (Kind::Cpu { apic: Some(15), code: 0x0150, unit: Some("解码单元") }, false));
+        assert_eq!(amd_unit(&mca_record(2, 0x0002_00B0_0000_0000)), Some("二级缓存"));
+        assert_eq!(amd_unit(&mca_record(2, 0x0000_0096_0000_0000)), Some("内存控制器"));
+        assert_eq!(amd_unit(&mca_record(1, 0x0003_00B0_200E_9700)), None, "Intel records carry no IPID");
+        assert_eq!(amd_unit(&mca_record(2, 0x0042_0123_0000_0000)), None, "unknown block");
+        assert_eq!(amd_unit(&mca_record(2, 0)), None);
+        assert_eq!(amd_unit(&de[..300]), None, "cut short");
+        let ev = Ev { fatal: false, time: None, kind: classify(19, 3, &f, &de).0 };
+        let mut out = HwErrors::default();
+        group(&[ev.clone(), ev], &mut out, &HashMap::from([(15, "核心 7".to_string())]), &mut |_, _, _| panic!("no lookup"));
+        assert_eq!((out.groups[0].place.as_str(), out.groups[0].what.as_str(), out.groups[0].count), ("核心 7", "缓存错误，出在解码单元", 2));
     }
 
     #[test]

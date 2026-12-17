@@ -101,6 +101,11 @@ pub(crate) struct Layout {
     pub ppt_slow: Option<usize>,
     pub gfx_temp: Option<usize>,
     pub l3_temp: Option<usize>,
+    /// L3 cache clock (GHz)
+    pub l3_clock: Option<usize>,
+    /// DRAM read and write bandwidth of the whole chip (GB/s)
+    pub dram_read: Option<usize>,
+    pub dram_write: Option<usize>,
     /// skin temperature tracking (STT): the SMU's estimate of the case surface temperature
     pub skin_limit: Option<usize>,
     pub skin_temp: Option<usize>,
@@ -159,6 +164,9 @@ const RAPHAEL_2CCD: Layout = Layout {
     ppt_slow: None,
     gfx_temp: None,
     l3_temp: None,
+    l3_clock: None,
+    dram_read: None,
+    dram_write: None,
     skin_limit: None,
     skin_temp: None,
 };
@@ -197,8 +205,10 @@ const RAPHAEL_1CCD: Layout = Layout {
 /// the core rail was 1.22 V, and HWiNFO has no per-core voltage on this CPU to compare (its "Core n
 /// VID" is the same rail VID for every core): not shown. The fifth cell of the
 /// SVI3 blocks (109/114) stays at 52 / 48 and HWiNFO shows no VRM temperature to compare, so it is
-/// not used. Also seen, not used: GFX temperature 19 (the 780M, already shown through ADLX), L3
-/// temperature 691, L3 clock 694 (GHz). 0x4C0006–0x4C0008 have other sizes, so their later offsets
+/// not used. L3 temperature 691 = HWiNFO "L3 Cache" (phase averages above 43.8/44.2, 43.8/43.9,
+/// 46.7/46.6, 43.4/43.4 °C; 39.5/39.6 °C over 90 s idle on 2026-12-17). Seen, not used: GFX
+/// temperature 19 (= HWiNFO "APU GFX" just as closely, but the 780M's temperature already comes
+/// through ADLX), L3 clock 694 (GHz). 0x4C0006–0x4C0008 have other sizes, so their later offsets
 /// may differ: not decoded. When no tool had read the table for a while, the second read after
 /// opening it has PPT 5 near 0 W (0.6 W and 0.0 W in two runs on 2026-12-16), climbing back over
 /// ~6 s (8 → 17 → 23 W at a steady ~45 W) while TDC and the rails stay right: see `PPT_SETTLE`.
@@ -239,7 +249,10 @@ const PHOENIX: Layout = Layout {
     ppt_slow_limit: None,
     ppt_slow: None,
     gfx_temp: None,
-    l3_temp: None,
+    l3_temp: s(691),
+    l3_clock: None,
+    dram_read: None,
+    dram_write: None,
     skin_limit: None,
     skin_temp: None,
 };
@@ -298,6 +311,9 @@ const CEZANNE: Layout = Layout {
     ppt_slow: s(5),
     gfx_temp: s(19),
     l3_temp: s(386),
+    l3_clock: None,
+    dram_read: None,
+    dram_write: None,
     skin_limit: s(22),
     skin_temp: s(23),
 };
@@ -316,9 +332,15 @@ const CEZANNE: Layout = Layout {
 /// cell tracks HWiNFO's EDC current, so the EDC value is not shown. 325 is each core's clock as
 /// ratio × 100 MHz, which this board's 105 MHz reference clock makes 5 % low (HWiNFO's "Clock"
 /// 5660 MHz, the cell 5.37 GHz): not used. 309 looks like per-core voltage but is a time average
-/// (1.25–1.30 V while HWiNFO's per-core VID reads 1.32 V): not shown. Also seen, not used: IOD
-/// average 106. 0x620205 (2 CCDs) has more per-core slots, so its offsets after the scalars differ:
-/// not decoded.
+/// (1.25–1.30 V while HWiNFO's per-core VID reads 1.32 V): not shown. A third recording (95 s:
+/// idle, one busy thread, then a memory copy) found the L3 cache temperature 448 (within 0.3 °C of
+/// HWiNFO's "L3 Cache (CCD1)"), the L3 clock 451 (GHz; 5.696 under load, HWiNFO 5695 MHz) and the
+/// DRAM read / write bandwidth 96 / 97 (GB/s; 25.4 / 15.5 during the copy, HWiNFO 25.5 / 15.4;
+/// 87 / 88 run about 0.6 / 0.05 GB/s lower, presumably without the display engine's reads, since the
+/// integrated graphics drive the screen here). Also seen, not used: IOD average 106 (a steady 0.6 °C
+/// above HWiNFO's "CPU IOD Average"), 274 (a frequency limit in GHz that never lined up with
+/// HWiNFO's "Frequency Limit - Global"). 0x620205 (2 CCDs) has more per-core slots, so its offsets
+/// after the scalars differ: not decoded.
 const GRANITE_RIDGE_1CCD: Layout = Layout {
     version: 0x0062_0105,
     size: 0x724,
@@ -356,7 +378,10 @@ const GRANITE_RIDGE_1CCD: Layout = Layout {
     ppt_slow_limit: None,
     ppt_slow: None,
     gfx_temp: None,
-    l3_temp: None,
+    l3_temp: s(448),
+    l3_clock: s(451),
+    dram_read: s(96),
+    dram_write: s(97),
     skin_limit: None,
     skin_temp: None,
 };
@@ -423,6 +448,11 @@ pub struct PmNow {
     pub ppt_slow_limit: Option<f64>,
     pub gfx_temp: Option<f64>,
     pub l3_temp: Option<f64>,
+    /// L3 cache clock in MHz
+    pub l3_clock: Option<f64>,
+    /// DRAM read and write bandwidth in GB/s
+    pub dram_read: Option<f64>,
+    pub dram_write: Option<f64>,
     pub skin_temp: Option<f64>,
     pub skin_limit: Option<f64>,
 }
@@ -485,6 +515,9 @@ pub(crate) fn decode(l: &Layout, t: &[f32], cores: usize) -> Result<PmNow, Strin
         ppt_slow_limit: within(c(l.ppt_slow_limit), 1.0, 5000.0),
         gfx_temp: within(c(l.gfx_temp), 1.0, 125.0),
         l3_temp: within(c(l.l3_temp), 1.0, 125.0),
+        l3_clock: within(c(l.l3_clock).map(|g| (g * 1000.0).round()), 100.0, 8000.0),
+        dram_read: within(c(l.dram_read), 0.0, 1000.0),
+        dram_write: within(c(l.dram_write), 0.0, 1000.0),
         skin_temp: within(c(l.skin_temp), 1.0, 100.0),
         skin_limit: within(c(l.skin_limit), 20.0, 100.0),
     };
@@ -684,7 +717,7 @@ mod tests {
         for l in LAYOUTS {
             let last = [l.core_power, l.core_volt, l.core_temp, l.core_freq, l.core_freq_eff].iter().flatten().map(|b| b + l.slots).max().unwrap_or(0);
             let rail_end = |v: Option<usize>| v.map(|i| i + if l.svi >= 3 { 3 } else { 2 });
-            let scalars = [l.ppt, l.fclk, l.mclk, l.vddp, l.iod_temp, rail_end(l.svi_vdd), rail_end(l.svi_soc), rail_end(l.svi_misc), l.l3_temp, l.skin_temp]
+            let scalars = [l.ppt, l.fclk, l.mclk, l.vddp, l.iod_temp, rail_end(l.svi_vdd), rail_end(l.svi_soc), rail_end(l.svi_misc), l.l3_temp, l.l3_clock, l.dram_read, l.dram_write, l.skin_temp]
                 .iter()
                 .flatten()
                 .max()
@@ -770,6 +803,7 @@ mod tests {
         let c0 = &n.cores[0];
         assert_eq!((r3(c0.power), r3(c0.voltage), c0.mhz, r1(c0.temp)), (Some(3.808), None, Some(1157.0), Some(53.2)));
         assert_eq!(r1(n.cores[7].temp), Some(47.8));
+        assert_eq!((n.gfx_temp, r1(n.l3_temp)), (None, Some(48.1)));
         // the Raphael layouts don't fit this table
         assert!(decode(&RAPHAEL_2CCD, &t, 8).is_err());
     }
@@ -797,6 +831,8 @@ mod tests {
         assert_eq!((r3(n.misc.volts), r1(n.misc.amps), r1(n.misc.vrm_temp)), (Some(1.1), Some(7.2), Some(49.0)));
         assert_eq!((r1(n.iod_temp), n.vddp, n.soc_temp), (Some(48.3), None, None));
         assert_eq!((n.fclk, n.uclk, n.mclk), (Some(2000.0), Some(2600.0), Some(2600.0)));
+        assert_eq!((r1(n.l3_temp), n.l3_clock), (Some(44.2), Some(5645.0)));
+        assert_eq!((r3(n.dram_read), r3(n.dram_write)), (Some(1.312), Some(0.269)));
         assert_eq!(n.cores.len(), 8);
         let c3 = &n.cores[3];
         assert_eq!((r1(c3.power), c3.voltage, c3.mhz, r1(c3.temp)), (Some(13.3), None, Some(5645.0), Some(72.1)));
@@ -876,6 +912,56 @@ mod tests {
             f.flush().unwrap();
             std::thread::sleep(std::time::Duration::from_millis(1000));
         }
+        ring0::clean_exit();
+    }
+
+    /// Does another program have the SMU copy the table? First reads the page 4 times a second
+    /// without asking for a fresh copy (RIGWISE_SMU_SECS, default 30): every change then came from
+    /// someone else's "transfer table to DRAM". Then refreshes it ourselves once a second for as
+    /// long and compares PPT with the RAPL energy counter over the same seconds.
+    /// Elevated prompt and PawnIO: cargo test --lib live_smu_others -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_smu_others() {
+        use std::time::{Duration, Instant};
+        let (m, code, version, _, _) = open_raw().expect("open the SMU table");
+        let l = layout(version).expect("a known table version");
+        let secs: u64 = std::env::var("RIGWISE_SMU_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(30);
+        let cells = l.size.div_ceil(8);
+        let cores = physical_cores();
+        let read = || {
+            let _l = BusLock::take(ring0::LOCK_PCI, 2000).expect("PCI mutex");
+            floats(&m.call("ioctl_read_pm_table", &[], cells).expect("read the table"))
+        };
+        println!("code={} version={version:#08X}", code_name(code));
+        let t0 = Instant::now();
+        let mut last = read();
+        let mut changes: Vec<(u128, Option<f64>)> = vec![];
+        while t0.elapsed() < Duration::from_secs(secs) {
+            std::thread::sleep(Duration::from_millis(250));
+            let v = read();
+            if v != last {
+                changes.push((t0.elapsed().as_millis(), decode(l, &v, cores).ok().and_then(|n| n.ppt)));
+                last = v;
+            }
+        }
+        let gaps: Vec<u128> = changes.windows(2).map(|w| w[1].0 - w[0].0).collect();
+        println!("without our refresh: {} changes in {secs} s, gaps (ms) {:?}", changes.len(), gaps);
+        println!("PPT at those changes (W): {:?}", changes.iter().map(|c| c.1.map(|p| (p * 10.0).round() / 10.0)).collect::<Vec<_>>());
+        let mut cpu = crate::msr::CpuMon::new().expect("MSR module");
+        let _ = cpu.sample();
+        let (mut ppt, mut rapl) = (vec![], vec![]);
+        for _ in 0..secs {
+            std::thread::sleep(Duration::from_millis(1000));
+            let t = read_table(&m, cells, 2000).expect("refresh and read");
+            let now = cpu.sample();
+            if let (Some(p), Some(r)) = (decode(l, &t, cores).ok().and_then(|n| n.ppt), now.package_power) {
+                ppt.push(p);
+                rapl.push(r);
+            }
+        }
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+        println!("our refresh once a second: {} pairs, PPT {:.2} W, RAPL {:.2} W, PPT - RAPL {:+.2} W", ppt.len(), mean(&ppt), mean(&rapl), mean(&ppt) - mean(&rapl));
         ring0::clean_exit();
     }
 

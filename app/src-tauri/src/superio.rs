@@ -427,15 +427,17 @@ struct BoardMap {
 const BOARDS: &[BoardMap] = &[
     // Checked on this board (Ryzen 9 7950X3D, 2026-12-13) against HWiNFO 8.60 and the CPU's own SVI3
     // telemetry: Vcore, VIN4 and VSOC read 4 % above SVI3 VDD / MISC / SOC (HWiNFO shows the same
-    // numbers), VIN2 is the 12 V rail (12.2 V through 10k/2k). VIN1 is "DIMM" as on the X670E
-    // VALKYRIE below (not checked); VIN3 and VIN5 (1.83 V, not VDDP) are unknown and hidden.
+    // numbers), VIN2 is the 12 V rail (12.2 V through 10k/2k). VIN3 and VIN5 (1.83 V, not VDDP) are
+    // unknown and hidden. So is VIN1, which LibreHardwareMonitor calls "DIMM" on the X670E VALKYRIE:
+    // DDR5 modules make VDD / VDDQ on the module (PMIC), out of the board's reach, and on this PC
+    // (G.Skill F5-6000J3040G32G running its EXPO profile, 1.40 V) VIN1 read 1.298 V, bit for bit the
+    // same as VSOC, at idle and during a memory copy (2026-12-17, 60 samples; SVI3 SOC 1.236 V).
     BoardMap {
         maker: "BIOSTAR",
         products: &["X870E VALKYRIE"],
         chip: "IT8625E",
         volts: &[
             ("VIN0", tk!("CPU 核心（Vcore）"), 1.0),
-            ("VIN1", tk!("内存（DIMM）"), 1.0),
             ("VIN2", "+12V", 6.0),
             ("VIN4", tk!("CPU MISC（VDD_MISC）"), 1.0),
             ("VIN6", tk!("CPU SoC（VSOC）"), 1.0),
@@ -767,14 +769,29 @@ fn probe(io: &Io, slot: u64) -> Result<Probe, u32> {
     Ok(p)
 }
 
+/// Why `SuperIo::open_checked` failed; `transient`: worth another try a little later (another tool
+/// held the bus or had the chip busy: HWiNFO starting in the same second made 0.7.7 give up on the
+/// board sensors for the whole session on the 9700X workstation, 2026-12-17).
+pub struct OpenErr {
+    pub text: String,
+    pub transient: bool,
+}
+
 impl SuperIo {
     pub fn open() -> Result<SuperIo, String> {
-        let m = ring0::module(Mod::LpcIo)?;
-        let _l = BusLock::take(ring0::LOCK_ISA, 2000).ok_or_else(|| tr!("Super I/O 正被其他程序占用，稍后再试"))?;
+        Self::open_checked().map_err(|e| e.text)
+    }
+
+    pub fn open_checked() -> Result<SuperIo, OpenErr> {
+        let fatal = |text: String| OpenErr { text, transient: false };
+        let busy = |text: String| OpenErr { text, transient: true };
+        let m = ring0::module(Mod::LpcIo).map_err(fatal)?;
+        let _l = BusLock::take(ring0::LOCK_ISA, 2000).ok_or_else(|| busy(tr!("Super I/O 正被其他程序占用，稍后再试")))?;
         let io = Io(&m);
         let mut seen = vec![];
+        let mut transient = false;
         for slot in 0..2 {
-            let p = probe(&io, slot).map_err(|c| tr!("读取 Super I/O 失败：{e}", e = ring0::err_text(c)))?;
+            let p = probe(&io, slot).map_err(|c| busy(tr!("读取 Super I/O 失败：{e}", e = ring0::err_text(c))))?;
             if let Some((kind, name, n, base)) = p.found {
                 if kind == Kind::NuvotonEc {
                     // no vendor ID register here: the fan config must read as something other than all 0xFF
@@ -782,6 +799,7 @@ impl SuperIo {
                     let customer = io.ec16(base, EC_CUSTOMER_ID).unwrap_or(0);
                     if cfg.iter().all(|c| *c == 0xFF) || customer == 0xFFFF {
                         seen.push(tr!("{name}：硬件监控单元没有回应", name));
+                        transient = true;
                         break;
                     }
                     let fans = ec_fans(&cfg, customer);
@@ -809,6 +827,7 @@ impl SuperIo {
                 };
                 if !ok {
                     seen.push(tr!("{name}：硬件监控单元没有回应", name));
+                    transient = true;
                     break; // a known chip on this port: leave the second port alone
                 }
                 let fans = match kind {
@@ -834,7 +853,8 @@ impl SuperIo {
                 });
             }
         }
-        Err(if seen.is_empty() { tr!("没有找到主板的 Super I/O 芯片（有的主板把风扇接在嵌入式控制器上，这种还读不了）") } else { seen.join(&tr!("；")) })
+        let text = if seen.is_empty() { tr!("没有找到主板的 Super I/O 芯片（有的主板把风扇接在嵌入式控制器上，这种还读不了）") } else { seen.join(&tr!("；")) };
+        Err(OpenErr { text, transient })
     }
 
     /// Fans, voltages and temperatures in one go (empty if another tool holds the bus).
@@ -1105,10 +1125,10 @@ mod tests {
         let got: Vec<(&str, f64)> = v.iter().map(|x| (x.id.as_str(), x.volts)).collect();
         assert_eq!(
             got,
-            [("VIN0", 1.1), ("VIN1", 1.298), ("VIN2", 12.21), ("VIN4", 1.144), ("VIN6", 1.298), ("3VSB", 3.366), ("VBAT", 3.278), ("AVCC3", 3.322)]
+            [("VIN0", 1.1), ("VIN2", 12.21), ("VIN4", 1.144), ("VIN6", 1.298), ("3VSB", 3.366), ("VBAT", 3.278), ("AVCC3", 3.322)]
         );
         assert!(v.iter().all(|x| !x.raw));
-        assert_eq!(v[2].label, "+12V");
+        assert_eq!(v[1].label, "+12V");
         let got: Vec<(&str, f64)> = t.iter().map(|x| (x.id.as_str(), x.celsius)).collect();
         assert_eq!(got, [("TMPIN1", 69.0), ("TMPIN2", 52.0), ("TMPIN3", 49.0)]);
         assert_eq!(t[0].label, "CPU");

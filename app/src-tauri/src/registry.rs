@@ -175,7 +175,7 @@ pub(crate) fn program_of(cmd: &str) -> Option<String> {
     }
 }
 
-fn check_command(cmd: &str, wow: bool) -> PathState {
+pub(crate) fn check_command(cmd: &str, wow: bool) -> PathState {
     match program_of(cmd) {
         Some(p) => check_path(&p, wow),
         None => PathState::Unknown,

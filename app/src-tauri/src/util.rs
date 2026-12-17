@@ -328,6 +328,75 @@ fn take_buf(b: &Arc<Mutex<Vec<u8>>>) -> Vec<u8> {
     std::mem::take(&mut *b.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// What `run_and_wait` saw.
+pub struct Waited {
+    /// the installer and every process it started have ended
+    pub ended: bool,
+    /// the first process's exit code
+    pub code: Option<i32>,
+    pub timed_out: bool,
+}
+
+/// Run an installer with its own window and wait for it and everything it starts (a job object:
+/// Intel's graphics package unpacks itself, starts its real installer and exits). Once `done`
+/// says the new driver is in, wait at most `linger` more (`lingering` is called once); never
+/// longer than `max_wait`. Nothing is killed: the user may still be looking at its window.
+pub fn run_and_wait(file: &Path, args: &[String], done: impl Fn() -> bool, lingering: impl Fn(), linger: Duration, max_wait: Duration) -> Result<Waited, String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation, QueryInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION};
+
+    let job = unsafe { CreateJobObjectW(None, windows::core::PCWSTR::null()) }.map_err(|e| e.to_string())?;
+    let mut cmd = Command::new(file);
+    cmd.args(args).current_dir(file.parent().unwrap_or(Path::new("."))).env_remove("WEBVIEW2_USER_DATA_FOLDER");
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            unsafe {
+                let _ = CloseHandle(job);
+            }
+            return Err(tr!("无法启动安装程序：{e}", e));
+        }
+    };
+    let in_job = unsafe { AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())) }.is_ok();
+    let active = || {
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        let ok = unsafe { QueryInformationJobObject(Some(job), JobObjectBasicAccountingInformation, &mut info as *mut _ as *mut _, std::mem::size_of_val(&info) as u32, None) }.is_ok();
+        ok && info.ActiveProcesses > 0
+    };
+    let start = Instant::now();
+    let (mut code, mut exited, mut in_since) = (None, false, None::<Instant>);
+    let w = loop {
+        if !exited {
+            if let Ok(Some(s)) = child.try_wait() {
+                exited = true;
+                code = s.code();
+            }
+        }
+        if !(if in_job { active() } else { !exited }) {
+            if !exited {
+                code = child.wait().ok().and_then(|s| s.code());
+            }
+            break Waited { ended: true, code, timed_out: false };
+        }
+        if in_since.is_none() && done() {
+            in_since = Some(Instant::now());
+            lingering();
+        }
+        if in_since.is_some_and(|t| t.elapsed() > linger) {
+            break Waited { ended: false, code, timed_out: false };
+        }
+        if start.elapsed() > max_wait {
+            break Waited { ended: false, code, timed_out: true };
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    };
+    unsafe {
+        let _ = CloseHandle(job);
+    }
+    Ok(w)
+}
+
 pub fn run_cmd(mut cmd: Command, timeout: Duration) -> Result<CmdOut, String> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1105,5 +1174,50 @@ mod stream_tests {
         assert_eq!(dir_size_older(&dir, Duration::ZERO), (50, 1));
         assert_eq!(clear_dir(&dir, Duration::ZERO), (50, 1, 0));
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// One text entry of a file's version information ("CompanyName", "ProductVersion"), trimmed;
+/// "" when the file has none. The file's own languages first, then US English / neutral.
+pub fn version_string(path: &str, key: &str) -> String {
+    use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+    use windows::core::HSTRING;
+    let p = HSTRING::from(path);
+    unsafe {
+        let size = GetFileVersionInfoSizeW(&p, None);
+        if size == 0 {
+            return String::new();
+        }
+        let mut data = vec![0u8; size as usize];
+        if GetFileVersionInfoW(&p, None, size, data.as_mut_ptr() as *mut _).is_err() {
+            return String::new();
+        }
+        let query = |sub: &str| -> Option<(*const u8, u32)> {
+            let mut ptr = std::ptr::null_mut();
+            let mut len = 0u32;
+            VerQueryValueW(data.as_ptr() as *const _, &HSTRING::from(sub), &mut ptr, &mut len)
+                .as_bool()
+                .then_some((ptr as *const u8, len))
+                .filter(|(p, l)| !p.is_null() && *l > 0)
+        };
+        let mut langs = vec![];
+        if let Some((ptr, len)) = query("\\VarFileInfo\\Translation") {
+            for i in 0..(len as usize / 4) {
+                let b = std::slice::from_raw_parts(ptr.add(i * 4), 4);
+                langs.push(format!("{:04x}{:04x}", u16::from_le_bytes([b[0], b[1]]), u16::from_le_bytes([b[2], b[3]])));
+            }
+        }
+        langs.extend(["040904b0".to_string(), "040904e4".to_string(), "000004b0".to_string()]);
+        for l in langs {
+            if let Some((ptr, len)) = query(&format!("\\StringFileInfo\\{l}\\{key}")) {
+                let w = std::slice::from_raw_parts(ptr as *const u16, len as usize);
+                let s = String::from_utf16_lossy(&w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())]);
+                let s = s.trim().to_string();
+                if !s.is_empty() {
+                    return s;
+                }
+            }
+        }
+        String::new()
     }
 }

@@ -632,7 +632,11 @@ pub fn children(path: &str) -> Result<View, String> {
 
 /// Show a folder or file of the last scan in Explorer (as the signed-in user: Explorer hands the
 /// window to the running shell). Files are only ever selected, never opened.
-pub fn reveal(path: &str) -> Result<(), String> {
+/// Shows `path` in Explorer (a file selected in its folder). Returns a note for the window when
+/// Explorer won't list the file with this user's settings: the biggest files on a system drive are
+/// usually hiberfil.sys and pagefile.sys, protected system files that a fresh Windows hides, so
+/// 打开 showed C:\ with nothing selected (AERO 15, 2026-12-16).
+pub fn reveal(path: &str) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
     if path.contains('"') {
         return Err(tr!("路径不对"));
@@ -657,7 +661,34 @@ pub fn reveal(path: &str) -> Result<(), String> {
         return Err(tr!("它已经不在了：{path}", path));
     }
     cmd.spawn().map_err(|e| tr!("打不开资源管理器：{e}", e))?;
-    Ok(())
+    if p.is_dir() {
+        return Ok(String::new());
+    }
+    use std::os::windows::fs::MetadataExt;
+    let attrs = std::fs::metadata(p).map(|m| m.file_attributes()).unwrap_or(0);
+    let adv = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced");
+    let on = |v: &str| adv.as_ref().ok().and_then(|k| k.get_value::<u32, _>(v).ok()) == Some(1);
+    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(match explorer_hides(attrs, on("Hidden"), on("ShowSuperHidden")) {
+        Some(true) => tr!("{name} 是受保护的系统文件，资源管理器默认不显示它，所以打开的文件夹里看不到。", name),
+        Some(false) => tr!("{name} 是隐藏文件，资源管理器现在不显示隐藏的项目，所以打开的文件夹里看不到它。", name),
+        None => String::new(),
+    })
+}
+
+/// Whether Explorer leaves a file with these attributes out of its folder view: Some(true) for a
+/// protected operating-system file (hidden + system; listed only with "Hidden items" on, Advanced\Hidden
+/// = 1, and "Hide protected operating system files" off, ShowSuperHidden = 1), Some(false) for a
+/// hidden file while hidden items are off, None when Explorer lists it.
+fn explorer_hides(attrs: u32, show_hidden: bool, show_super: bool) -> Option<bool> {
+    const HIDDEN: u32 = 0x2;
+    const SYSTEM: u32 = 0x4;
+    if attrs & HIDDEN == 0 {
+        return None;
+    }
+    let protected = attrs & SYSTEM != 0;
+    let listed = show_hidden && (!protected || show_super);
+    (!listed).then_some(protected)
 }
 
 /// Bytes System Restore's shadow copies use on `root` ("C:\\"). Needs administrator rights.
@@ -969,6 +1000,23 @@ fn file_note(path: &str, c: &Ctx) -> Option<Note> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_files_explorer_leaves_out() {
+        // C:\hiberfil.sys on the AERO 15: Hidden | System | Archive | NotContentIndexed
+        let hiberfil = 0x2 | 0x4 | 0x20 | 0x2000;
+        // that PC: hidden items shown, protected system files hidden (Windows' default for the latter)
+        assert_eq!(explorer_hides(hiberfil, true, false), Some(true));
+        assert_eq!(explorer_hides(hiberfil, false, false), Some(true));
+        assert_eq!(explorer_hides(hiberfil, true, true), None);
+        // "show protected files" alone doesn't list anything hidden
+        assert_eq!(explorer_hides(hiberfil, false, true), Some(true));
+        assert_eq!(explorer_hides(0x2 | 0x20, false, false), Some(false));
+        assert_eq!(explorer_hides(0x2 | 0x20, true, false), None);
+        // a system file that isn't hidden is listed
+        assert_eq!(explorer_hides(0x4 | 0x20, false, false), None);
+        assert_eq!(explorer_hides(0x20, false, false), None);
+    }
 
     fn ctx() -> Ctx {
         Ctx {

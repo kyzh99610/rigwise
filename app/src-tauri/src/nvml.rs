@@ -31,6 +31,20 @@ struct PciInfo {
     bus_id: [c_char; 32],
 }
 
+/// nvmlFanSpeedInfo_t
+#[repr(C)]
+#[derive(Default)]
+struct FanSpeedInfo {
+    version: u32,
+    fan: u32,
+    speed: u32,
+}
+/// NVML_STRUCT_VERSION(FanSpeedInfo, 1)
+const FAN_SPEED_V1: u32 = std::mem::size_of::<FanSpeedInfo>() as u32 | (1 << 24);
+type FnFanRpm = unsafe extern "C" fn(Dev, *mut FanSpeedInfo) -> i32;
+/// nvmlDeviceGetEncoderUtilization / DecoderUtilization: percent and sampling period in µs
+type FnCodec = unsafe extern "C" fn(Dev, *mut u32, *mut u32) -> i32;
+
 #[repr(C)]
 #[derive(Default)]
 struct Util {
@@ -97,7 +111,11 @@ struct Lib {
     cores: Option<FnU32>,
     reasons: Option<FnU64>,
     pci: Option<FnPci>,
-    num_fans: Option<FnU32>,
+    mem_bus: Option<FnU32>,
+    fans: Option<FnU32>,
+    fan_rpm: Option<FnFanRpm>,
+    encoder: Option<FnCodec>,
+    decoder: Option<FnCodec>,
     replays: Option<FnU32>,
     /// (device, fan, out): nvmlDeviceGetFanControlPolicy_v2 and nvmlDeviceGetFanSpeed_v2
     fan_policy: Option<FnClock>,
@@ -168,7 +186,11 @@ fn load() -> Option<Lib> {
             cores: sym(lib, "nvmlDeviceGetNumGpuCores"),
             reasons: sym(lib, "nvmlDeviceGetCurrentClocksEventReasons").or_else(|| sym(lib, "nvmlDeviceGetCurrentClocksThrottleReasons")),
             pci: sym(lib, "nvmlDeviceGetPciInfo_v3").or_else(|| sym(lib, "nvmlDeviceGetPciInfo_v2")),
-            num_fans: sym(lib, "nvmlDeviceGetNumFans"),
+            mem_bus: sym(lib, "nvmlDeviceGetMemoryBusWidth"),
+            fans: sym(lib, "nvmlDeviceGetNumFans"),
+            fan_rpm: sym(lib, "nvmlDeviceGetFanSpeedRPM"),
+            encoder: sym(lib, "nvmlDeviceGetEncoderUtilization"),
+            decoder: sym(lib, "nvmlDeviceGetDecoderUtilization"),
             replays: sym(lib, "nvmlDeviceGetPcieReplayCounter"),
             fan_policy: sym(lib, "nvmlDeviceGetFanControlPolicy_v2"),
             fan_speed: sym(lib, "nvmlDeviceGetFanSpeed_v2"),
@@ -181,6 +203,22 @@ static LIB: OnceLock<Option<Lib>> = OnceLock::new();
 
 fn lib() -> Option<&'static Lib> {
     LIB.get_or_init(load).as_ref()
+}
+
+fn codec(f: Option<FnCodec>, d: Dev) -> Option<u32> {
+    let (mut u, mut period) = (0u32, 0u32);
+    (unsafe { f?(d, &mut u, &mut period) } == 0).then_some(u)
+}
+
+/// Every fan's RPM (nvmlDeviceGetFanSpeedRPM, driver 535 and later); empty when unsupported.
+fn fan_rpm(l: &Lib, d: Dev) -> Vec<u32> {
+    let (Some(n), Some(f)) = (u32_of(l.fans, d), l.fan_rpm) else { return vec![] };
+    (0..n.min(8))
+        .map_while(|fan| {
+            let mut i = FanSpeedInfo { version: FAN_SPEED_V1, fan, speed: 0 };
+            (unsafe { f(d, &mut i) } == 0).then_some(i.speed)
+        })
+        .collect()
 }
 
 fn u32_of(f: Option<FnU32>, d: Dev) -> Option<u32> {
@@ -285,6 +323,8 @@ pub struct NvGpu {
     /// (as with a PCIe 4.0 riser cable), or a board / processor that stops there. 13900KS test PC:
     /// RTX 5070 (5.0) on a Lian Li SUP01's PCIe 4.0 riser, nvidia-smi "Device Max 5, Host Max 4".
     pub pcie_slot_gen: Option<u32>,
+    /// memory bus width in bits
+    pub mem_bus: Option<u32>,
     /// PCIe replays since the card was last reset (start of Windows, driver install): packets the card
     /// had to send again because they arrived corrupt, nvidia-smi's "Replays Since Reset". A clean
     /// link stays at 0, and it counts whether or not the board reports PCIe errors to Windows.
@@ -308,7 +348,7 @@ pub struct NvGpu {
 /// The speed of the fastest fan under manual control, None when every fan follows the card's own
 /// control (or the driver can't say).
 fn fan_manual(l: &Lib, d: Dev) -> Option<u32> {
-    let (count, policy) = (l.num_fans?, l.fan_policy?);
+    let (count, policy) = (l.fans?, l.fan_policy?);
     let mut n = 0u32;
     if unsafe { count(d, &mut n) } != 0 {
         return None;
@@ -348,6 +388,13 @@ pub struct NvLive {
     pub mem_used: Option<u64>,
     pub mem_total: Option<u64>,
     pub pcie_now: String,
+    /// video engine clock (NVENC / NVDEC)
+    pub clock_video: Option<u32>,
+    /// video encoder / decoder load in percent
+    pub encoder: Option<u32>,
+    pub decoder: Option<u32>,
+    /// RPM of each fan (0 while a zero-RPM card rests)
+    pub fan_rpm: Vec<u32>,
     /// why the clock is held back right now (power, heat, idle …)
     pub limits: Vec<String>,
 }
@@ -377,9 +424,13 @@ pub fn gpus() -> Vec<NvGpu> {
         .map(|(i, d)| {
             let (mut pmin, mut pmax) = (0u32, 0u32);
             let range = l.limit_range.map(|f| unsafe { f(d, &mut pmin, &mut pmax) } == 0).unwrap_or(false);
+            let name = str_of(l.name, d);
+            // the chip's capability, capped where the board connects fewer lanes (RTX 5060 Ti: x16 → x8)
+            let lanes = crate::pcie::board_lanes(&name, None);
+            let width_max = u32_of(l.pcie_width_max, d).map(|w| lanes.map_or(w, |n| w.min(n)));
             NvGpu {
                 index: i,
-                name: str_of(l.name, d),
+                name,
                 bus: bus_of(l, d),
                 driver: driver.clone(),
                 vbios: str_of(l.vbios, d),
@@ -387,8 +438,9 @@ pub fn gpus() -> Vec<NvGpu> {
                 mem_total: triple_of(l.mem, d).map(|m| m.total).unwrap_or(0),
                 bar1_total: triple_of(l.bar1, d).map(|m| m.total).unwrap_or(0),
                 pcie_now: pcie(u32_of(l.pcie_gen, d), u32_of(l.pcie_width, d)),
-                pcie_max: pcie(u32_of(l.pcie_gen_max, d), u32_of(l.pcie_width_max, d)),
+                pcie_max: pcie(u32_of(l.pcie_gen_max, d), width_max),
                 pcie_slot_gen: slot_gen(u32_of(l.pcie_gen_max, d), u32_of(l.pcie_gen_host, d)),
+                mem_bus: u32_of(l.mem_bus, d).filter(|b| *b > 0),
                 pcie_replays: u32_of(l.replays, d),
                 clock_gpu_max: clock_of(l.clock_max, d, 0),
                 clock_mem_max: clock_of(l.clock_max, d, 2),
@@ -468,6 +520,10 @@ pub fn live() -> Vec<NvLive> {
                 mem_used: mem.map(|m| m.0),
                 mem_total: mem.map(|m| m.1),
                 pcie_now: pcie(u32_of(l.pcie_gen, d), u32_of(l.pcie_width, d)),
+                clock_video: clock_of(l.clock, d, 3),
+                encoder: codec(l.encoder, d),
+                decoder: codec(l.decoder, d),
+                fan_rpm: fan_rpm(l, d),
                 limits: if have_bits { reasons(bits) } else { vec![] },
             }
         })
@@ -490,6 +546,8 @@ mod tests {
         assert_eq!(MEM_V2_VERSION, 0x0200_0028);
         // sizeof(nvmlMarginTemperature_v1_t) = 8
         assert_eq!(MARGIN_V1_VERSION, 0x0100_0008);
+        // nvmlFanSpeedInfo_v1 = NVML_STRUCT_VERSION(FanSpeedInfo, 1), three unsigned ints
+        assert_eq!(FAN_SPEED_V1, 0x0100_000C);
     }
 
     /// Read-only: the thermal margin next to nvidia-smi's "GPU Current T.Limit Temp", five times.

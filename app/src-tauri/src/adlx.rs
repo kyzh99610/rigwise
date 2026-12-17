@@ -83,6 +83,26 @@ const FAN: usize = 7;
 const VRAM_USED: usize = 8;
 const VOLTAGE: usize = 9;
 
+/// Newer metrics, reached by QueryInterface on the objects above (IPerformanceMonitoring2.h and 3.h).
+/// IADLXGPUMetricsSupport1 appends to IADLXGPUMetricsSupport (whose slots 13–24 are the range getters
+/// and IsSupportedGPUIntakeTemperature): IsSupportedGPUMemoryTemperature 25, its range 26,
+/// IsSupportedNPUFrequency 27, IsSupportedNPUActivityLevel 29; IADLXGPUMetricsSupport2 then
+/// IsSupportedGPUSharedMemory 31. IADLXGPUMetrics1 appends to IADLXGPUMetrics (GPUIntakeTemperature
+/// 14): GPUMemoryTemperature 15, NPUFrequency 16, NPUActivityLevel 17; IADLXGPUMetrics2 then
+/// GPUSharedMemory 18 (MB).
+///
+/// Asked on the 8700G (Adrenalin 26.11.2, ADLX 1.5): the RX 9070 XT reports its memory temperature
+/// (60 °C at idle = HWiNFO's "GPU Memory Junction Temperature", the hottest of its eight GDDR6 chips),
+/// the 780M doesn't; both report shared memory (780M 663 MB = HWiNFO's "GPU D3D Memory Dynamic" and
+/// Windows' "GPU Adapter Memory\Shared Usage"). Neither reports intake temperature, and the 780M has
+/// no NPU frequency or activity although the 8700G has an NPU (Windows' counters show its load).
+/// The memory temperature range is unsupported, so no limit is shown; the shared memory range
+/// (0–46377 MB on 64 GB) is not the 30.6 GB Windows allows (half the RAM), so no total either.
+const SUP1_MEM_TEMP: usize = 25;
+const SUP2_SHARED: usize = 31;
+const M1_MEM_TEMP: usize = 15;
+const M2_SHARED: usize = 18;
+
 /// The function in `slot` of the object's vtable.
 unsafe fn vfn<T: Copy>(o: Obj, slot: usize) -> T {
     unsafe {
@@ -129,6 +149,20 @@ unsafe fn str_of(o: Obj, slot: usize) -> String {
     unsafe { CStr::from_ptr(p) }.to_string_lossy().trim().to_string()
 }
 
+/// The object's `iid` interface (released when dropped), if it has one.
+unsafe fn query(o: Obj, iid: &str) -> Option<Own> {
+    let iid: Vec<u16> = format!("{iid}\0").encode_utf16().collect();
+    let mut out: Obj = null_mut();
+    let r = unsafe { vfn::<FnQuery>(o, QUERY_INTERFACE)(o, iid.as_ptr(), &mut out) };
+    let own = Own(out);
+    (r == ADLX_OK && !own.0.is_null()).then_some(own)
+}
+
+unsafe fn supported(o: Obj, slot: usize) -> bool {
+    let mut b = 0u8;
+    unsafe { vfn::<FnBool>(o, slot)(o, &mut b) == ADLX_OK && b != 0 }
+}
+
 /// One metric from an IADLXGPUMetrics; None if unreadable or not a sane value.
 unsafe fn metric(m: Obj, i: usize) -> Option<f64> {
     let slot = 4 + i;
@@ -149,6 +183,9 @@ struct Card {
     /// bytes; for an APU the memory the firmware sets aside for it
     vram: u64,
     has: [bool; 10],
+    /// IADLXGPUMetrics1 memory temperature, IADLXGPUMetrics2 shared memory
+    has_mem_temp: bool,
+    has_shared: bool,
     /// PnP instance id
     pnp: String,
     /// PCIe generation and lanes of the slot link
@@ -172,10 +209,10 @@ unsafe fn sym<T: Copy>(lib: HMODULE, name: &str) -> Option<T> {
 fn load() -> Option<Mutex<State>> {
     let lib = unsafe { LoadLibraryExW(&HSTRING::from("amdadlx64.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.ok()?;
     unsafe {
-        let query: unsafe extern "C" fn(*mut u64) -> i32 = sym(lib, "ADLXQueryFullVersion")?;
+        let full_version: unsafe extern "C" fn(*mut u64) -> i32 = sym(lib, "ADLXQueryFullVersion")?;
         let init: unsafe extern "C" fn(u64, *mut Obj) -> i32 = sym(lib, "ADLXInitialize")?;
         let mut ver = 0u64;
-        if query(&mut ver) != ADLX_OK {
+        if full_version(&mut ver) != ADLX_OK {
             return None;
         }
         // ask for the version the driver has: every slot used here exists in all of them.
@@ -195,18 +232,21 @@ fn load() -> Option<Mutex<State>> {
             if r != ADLX_OK || gpu.0.is_null() {
                 continue;
             }
-            let mut has = [false; 10];
+            let (mut has, mut has_mem_temp, mut has_shared) = ([false; 10], false, false);
             if let Some(sup) = get_for(perf.0, PM_SUPPORTED, gpu.0) {
                 for (k, h) in has.iter_mut().enumerate() {
-                    let mut b = 0u8;
-                    *h = vfn::<FnBool>(sup.0, 3 + k)(sup.0, &mut b) == ADLX_OK && b != 0;
+                    *h = supported(sup.0, 3 + k);
                 }
+                has_mem_temp = query(sup.0, "IADLXGPUMetricsSupport1").is_some_and(|s1| supported(s1.0, SUP1_MEM_TEMP));
+                has_shared = query(sup.0, "IADLXGPUMetricsSupport2").is_some_and(|s2| supported(s2.0, SUP2_SHARED));
             }
             cards.push(Card {
                 name: str_of(gpu.0, GPU_NAME),
                 integrated: int_of(gpu.0, GPU_TYPE) == Some(1),
                 vram: int_of(gpu.0, GPU_TOTAL_VRAM).filter(|v| *v > 0).map(|mb| mb as u64 * 1048576).unwrap_or(0),
                 has,
+                has_mem_temp,
+                has_shared,
                 pnp: str_of(gpu.0, GPU_PNP),
                 bus: bus_of(gpu.0),
                 gpu,
@@ -222,13 +262,7 @@ fn load() -> Option<Mutex<State>> {
 /// so it is the trained link, not a power-saving state. None for an APU (bus type PCI, 0 lanes) and
 /// on drivers without IADLXGPU1.
 unsafe fn bus_of(gpu: Obj) -> Option<(u32, u32)> {
-    let iid: Vec<u16> = "IADLXGPU1\0".encode_utf16().collect();
-    let mut g1: Obj = null_mut();
-    let r = unsafe { vfn::<FnQuery>(gpu, QUERY_INTERFACE)(gpu, iid.as_ptr(), &mut g1) };
-    let g1 = Own(g1);
-    if r != ADLX_OK || g1.0.is_null() {
-        return None;
-    }
+    let g1 = unsafe { query(gpu, "IADLXGPU1") }?;
     // ADLX_PCI_BUS_TYPE: 0 undefined, 1 PCI, 2 AGP, 3 PCIE, 4 PCIE_2_0 … 7 PCIE_5_0
     let generation = match unsafe { int_of(g1.0, GPU1_BUS_TYPE) }? {
         t @ 3..=7 => (t - 2) as u32,
@@ -267,6 +301,10 @@ pub struct AmdLive {
     /// bytes
     pub mem_used: Option<u64>,
     pub mem_total: Option<u64>,
+    /// °C: the hottest memory chip (discrete cards)
+    pub mem_temp: Option<f64>,
+    /// bytes of system memory the GPU uses (Task Manager's "shared GPU memory")
+    pub mem_shared: Option<u64>,
 }
 
 #[allow(dead_code)]
@@ -278,13 +316,29 @@ pub fn available() -> bool {
 #[allow(dead_code)]
 pub fn support() -> Vec<(String, Vec<&'static str>)> {
     let Some(Ok(s)) = state().map(|m| m.lock()) else { return vec![] };
-    s.cards.iter().map(|c| (c.name.clone(), METRICS.iter().zip(c.has).filter(|(_, h)| *h).map(|(m, _)| m.0).collect())).collect()
+    s.cards
+        .iter()
+        .map(|c| {
+            let mut v: Vec<&'static str> = METRICS.iter().zip(c.has).filter(|(_, h)| *h).map(|(m, _)| m.0).collect();
+            v.extend([(c.has_mem_temp, "mem_temp"), (c.has_shared, "mem_shared")].iter().filter(|x| x.0).map(|x| x.1));
+            (c.name.clone(), v)
+        })
+        .collect()
 }
 
 /// The slot link (generation, lanes) of the AMD card with this PnP instance id.
 pub fn bus_link(pnp: &str) -> Option<(u32, u32)> {
     let s = state()?.lock().ok()?;
     s.cards.iter().find(|c| c.pnp.eq_ignore_ascii_case(pnp)).and_then(|c| c.bus)
+}
+
+/// Memory size the driver gives the card with this PnP instance id, in bytes: the same number as
+/// its registry `HardwareInformation.qwMemorySize` (8700G: RX 9070 XT 16304 MB, 780M 2048 MB = the
+/// BIOS's UMA frame buffer), where DXGI's DedicatedVideoMemory leaves out what the driver keeps
+/// (15.81 / 1.90 GB). The live monitor shows this total too.
+pub fn total_vram(pnp: &str) -> Option<u64> {
+    let s = state()?.lock().ok()?;
+    s.cards.iter().find(|c| c.pnp.eq_ignore_ascii_case(pnp)).map(|c| c.vram).filter(|v| *v > 0)
 }
 
 pub fn live() -> Vec<AmdLive> {
@@ -315,6 +369,18 @@ pub fn live() -> Vec<AmdLive> {
                 // 0.87 and 1.31 V at idle while HWiNFO's GPU core voltage stayed at 0.80 V
                 v.voltage = if c.integrated { None } else { rd(VOLTAGE).map(|x| x as u32) };
                 v.mem_used = rd(VRAM_USED).map(|mb| mb as u64 * 1048576);
+                if c.has_mem_temp {
+                    if let Some(m1) = unsafe { query(m.0, "IADLXGPUMetrics1") } {
+                        let mut d = 0f64;
+                        let ok = unsafe { vfn::<FnF64>(m1.0, M1_MEM_TEMP)(m1.0, &mut d) } == ADLX_OK;
+                        v.mem_temp = (ok && d > 0.0 && d < 200.0).then_some(d);
+                    }
+                }
+                if c.has_shared {
+                    if let Some(m2) = unsafe { query(m.0, "IADLXGPUMetrics2") } {
+                        v.mem_shared = unsafe { int_of(m2.0, M2_SHARED) }.filter(|mb| *mb >= 0).map(|mb| mb as u64 * 1048576);
+                    }
+                }
             }
             v
         })
@@ -336,14 +402,29 @@ mod tests {
                 println!("{} pnp {} bus {:?}", c.name, c.pnp, c.bus);
             }
         }
-        for _ in 0..3 {
+        // RIGWISE_ADLX_READS (default 3) reads a second apart; with more than 3, one short line per
+        // read with the RAPL package power beside it (elevated with PawnIO), so an APU's GPUPower
+        // can be told from the whole chip's
+        let reads: usize = std::env::var("RIGWISE_ADLX_READS").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
+        let mut cpu = (reads > 3).then(|| crate::msr::CpuMon::new().ok()).flatten();
+        if let Some(c) = cpu.as_mut() {
+            let _ = c.sample();
+        }
+        for i in 0..reads {
             let t = std::time::Instant::now();
             let v = super::live();
-            println!("--- read in {} ms", t.elapsed().as_millis());
-            for g in v {
-                println!("{g:?}");
+            if reads > 3 {
+                let rapl = cpu.as_mut().and_then(|c| c.sample().package_power);
+                let gpus: Vec<String> = v.iter().map(|g| format!("{}: power {:?} board {:?} util {:?} clock {:?}", g.name, g.power, g.board_power, g.util, g.clock_gpu)).collect();
+                println!("{i:>3} RAPL {rapl:.1?} | {}", gpus.join(" | "));
+            } else {
+                println!("--- read in {} ms", t.elapsed().as_millis());
+                for g in v {
+                    println!("{g:?}");
+                }
             }
             std::thread::sleep(std::time::Duration::from_millis(1000));
         }
+        crate::ring0::clean_exit();
     }
 }

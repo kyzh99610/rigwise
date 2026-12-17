@@ -1090,6 +1090,13 @@ pub struct GpuInfo {
     pub shared: u64,
     pub driver: String,
     pub driver_date: String,
+    /// chip code and architecture from the PCI ID ("GB206", "Blackwell"; empty when unknown)
+    pub chip: String,
+    pub arch: String,
+    /// shader count and memory bus of AMD / Intel cards from `gpudb` (NVIDIA's come from NVML)
+    pub spec: Option<crate::gpudb::Spec>,
+    /// memory bus width in bits (NVML for NVIDIA, else `spec`)
+    pub mem_bus: Option<u32>,
     pub nv: Option<nvml::NvGpu>,
     /// PCIe link as Windows recorded it at device start (pcie.rs); NVML's live link wins for NVIDIA
     pub link: Option<crate::pcie::Link>,
@@ -1152,12 +1159,17 @@ fn gpus() -> Vec<GpuInfo> {
         let w = bus
             .and_then(|b| wmi_gpus.iter().find(|g| g.name == name && crate::pcie::bus_number(&g.pnp) == Some(b)))
             .or_else(|| wmi_gpus.iter().find(|g| g.name == name));
+        let chip = crate::gpudb::chip(d.VendorId as u16, d.DeviceId as u16);
+        let spec = if d.VendorId == 0x10DE { None } else { crate::gpudb::spec(&name, chip.as_ref(), d.DedicatedVideoMemory as u64) };
+        let lanes = crate::pcie::board_lanes(&name, chip.as_ref());
         let nvm = if d.VendorId == 0x10DE && !nv.is_empty() {
             let k = bus
                 .and_then(|b| nv.iter().position(|g| g.bus == Some(b)))
                 .or_else(|| nv.iter().position(|g| g.name == name || g.name.starts_with(&format!("{name} #"))))
                 .unwrap_or(0);
-            Some(nv.remove(k))
+            let mut g = nv.remove(k);
+            g.pcie_max = crate::pcie::cap_text(&g.pcie_max, lanes);
+            Some(g)
         } else {
             None
         };
@@ -1170,11 +1182,16 @@ fn gpus() -> Vec<GpuInfo> {
                 rev = format!("{:02X}", d.Revision)
             ),
             vendor: vendor.into(),
-            vram: d.DedicatedVideoMemory as u64,
+            // AMD: the driver's own total, as the live monitor shows it (NVIDIA: NVML's, in the UI)
+            vram: w.filter(|_| vendor == "AMD").and_then(|g| crate::adlx::total_vram(&g.pnp)).unwrap_or(d.DedicatedVideoMemory as u64),
             shared: d.SharedSystemMemory as u64,
             driver: w.map(|g| if g.friendly_version.is_empty() { g.driver_version.clone() } else { tr!("{version}（{raw}）", version = g.friendly_version, raw = g.driver_version) }).unwrap_or_default(),
             driver_date: w.map(|g| g.driver_date.clone()).unwrap_or_default(),
-            link: w.and_then(|g| gpu_link(&g.pnp, &name, vendor)),
+            link: w.and_then(|g| gpu_link(&g.pnp, &name, vendor, lanes)),
+            chip: chip.map(|c| c.code.to_string()).unwrap_or_default(),
+            arch: chip.map(|c| c.arch.to_string()).unwrap_or_default(),
+            spec,
+            mem_bus: nvm.as_ref().and_then(|n| n.mem_bus).or(spec.and_then(|s| s.bus)),
             name,
             nv: nvm,
             bus,
@@ -1193,16 +1210,16 @@ fn gpus() -> Vec<GpuInfo> {
 /// PCIe link of a graphics adapter. None for integrated graphics (an internal connection, not a
 /// slot). Behind a switch on the card Windows knows only the GPU-to-switch link (always full speed):
 /// AMD's driver gives the slot link, the card's capability stays Windows'; other makers' cards get none.
-fn gpu_link(pnp: &str, name: &str, vendor: &str) -> Option<crate::pcie::Link> {
+fn gpu_link(pnp: &str, name: &str, vendor: &str, lanes: Option<u32>) -> Option<crate::pcie::Link> {
     if crate::display::integrated(name, vendor) == Some(true) {
         return None;
     }
     let l = crate::pcie::of_device(pnp)?;
     if !crate::pcie::behind_own_switch(pnp) {
-        return Some(l);
+        return Some(l.cap_width(lanes));
     }
     let (generation, width) = if vendor == "AMD" { crate::adlx::bus_link(pnp)? } else { return None };
-    crate::pcie::Link::new(generation, width, l.max_generation, l.max_width)
+    crate::pcie::Link::new(generation, width, l.max_generation, l.max_width).map(|l| l.cap_width(lanes))
 }
 
 // ------------------------------------------------------------------ OS
@@ -1542,6 +1559,8 @@ pub struct HwInfo {
     /// connected displays: connector, resolution, refresh rate and the adapter driving each
     pub displays: Vec<crate::display::Display>,
     pub os: Os,
+    /// laptop batteries: capacity and wear (empty on desktops)
+    pub batteries: Vec<crate::battery::Battery>,
     /// what only the PawnIO driver can read (empty parts carry the reason)
     pub ring0: Ring0Hw,
     /// graphics-card tuning programs that start with Windows (`startup::gpu_tuners`); looked up only
@@ -1670,6 +1689,7 @@ pub fn info() -> HwInfo {
     let hints = FormHints { chassis: chassis_type(&sm), battery, lid, pm_mobile, mobile_cpu: cpu.mobile, mobile_memory: mobile_memory(&memory.modules) };
     (board.laptop, board.laptop_why) = laptop_verdict(&hints);
     let npus = system::npus();
+    let batteries = if battery { crate::battery::batteries() } else { vec![] };
     let gpus = gpus();
     let raised = gpus.iter().filter_map(|g| g.nv.as_ref()).any(|n| matches!((n.power_limit, n.power_default), (Some(l), Some(d)) if l > d + 5.0));
     let fan_manual = gpus.iter().filter_map(|g| g.nv.as_ref()).any(|n| n.fan_manual.is_some());
@@ -1679,7 +1699,7 @@ pub fn info() -> HwInfo {
     let displays = crate::display::displays();
     let os = os_job.join().unwrap_or_default();
     let known = crate::known::check(&known_facts(&cpu, &board, &gpus, dev_job.join().unwrap_or_else(|_| crate::known::Devices::default())));
-    HwInfo { cpu, board, memory, gpus, npus, displays, os, ring0, gpu_tuners, fan_tool_running, nv_power, cpu_recent: None, known }
+    HwInfo { cpu, board, memory, gpus, npus, displays, os, batteries, ring0, gpu_tuners, fan_tool_running, nv_power, cpu_recent: None, known }
 }
 
 fn known_facts(cpu: &Cpu, board: &Board, gpus: &[GpuInfo], d: crate::known::Devices) -> crate::known::Facts {
@@ -1925,6 +1945,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     line(&tr!("启动方式"), &b.firmware);
     line(&tr!("安全启动"), &b.secure_boot);
     line("TPM", &b.tpm);
+    for x in &h.batteries {
+        line(&tr!("电池"), &x.text);
+    }
     let m = &h.memory;
     line("", "");
     line(&tr!("内存"), &tr!("{total}，已用 {load}%，{channels}", total = gb(m.total), load = m.load, channels = m.channels));
@@ -1955,7 +1978,8 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     }
     if let Some(t) = &h.ring0.timings {
         // "6000 MT/s Gear 2 " (AMD DDR5 has no gear text)
-        let head: String = [t.speed.map(|s| format!("{s:.0} MT/s")), Some(t.gear.clone()), Some(t.cmd_rate.clone())].into_iter().flatten().filter(|s| !s.is_empty()).map(|s| s + " ").collect();
+        let cr = (!t.cmd_rate.is_empty()).then(|| tr!("指令速率 {cr}", cr = t.cmd_rate));
+        let head: String = [t.speed.map(|s| format!("{s:.0} MT/s")), Some(t.gear.clone()), cr].into_iter().flatten().filter(|s| !s.is_empty()).map(|s| s + " ").collect();
         for c in t.channels.iter().take(if t.uniform { 1 } else { usize::MAX }) {
             let x = &c.t;
             let mut parts = vec![x.short(), format!("tRC {}", x.rc)];
@@ -1978,6 +2002,19 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         line(&tr!("显存"), &vram_text(g.nv.as_ref().map(|n| n.mem_total).filter(|m| *m > 0).unwrap_or(g.vram)));
         line(&tr!("驱动"), &format!("{} {}", g.driver, g.driver_date));
         line(&tr!("硬件 ID"), &g.ids);
+        if !g.chip.is_empty() {
+            line(&tr!("图形芯片"), &format!("{} · {}", g.chip, g.arch));
+        }
+        if let Some(s) = g.spec {
+            if g.vendor == "Intel" {
+                line(&tr!("着色单元"), &tr!("{n}（{u} 个 Xe 核心）", n = s.shaders, u = s.units));
+            } else {
+                line(&tr!("流处理器"), &tr!("{n}（{u} 个计算单元）", n = s.shaders, u = s.units));
+            }
+        }
+        if let Some(b) = g.mem_bus {
+            line(&tr!("显存位宽"), &tr!("{n} 位", n = b));
+        }
         if let Some(n) = &g.nv {
             line("VBIOS", &n.vbios);
             line(

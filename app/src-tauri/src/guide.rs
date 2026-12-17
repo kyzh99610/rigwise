@@ -144,6 +144,11 @@ fn sentences(v: Vec<String>) -> String {
 /// and add-ons under the same name, and those sort first: the 13900KS has "Corsair iCUE 5 Audio
 /// Drivers v2.5.121.27" and "… VHID Drivers v3.1.108.25" before "Corsair iCUE5 Software" 5.54.46,
 /// and the card said "iCUE 2.5.121.27". So the program itself wins over such parts.
+/// `app` for other modules (amddrv.rs reads the installed AMD Chipset Software the same way).
+pub(crate) fn find_app<'a>(apps: &'a [InstalledApp], names: &[&str]) -> Option<&'a InstalledApp> {
+    app(apps, names)
+}
+
 fn app<'a>(apps: &'a [InstalledApp], names: &[&str]) -> Option<&'a InstalledApp> {
     let hits: Vec<&InstalledApp> = apps
         .iter()
@@ -444,8 +449,13 @@ const AMD_CHIPSETS: &[(&str, &str)] = &[
     ("X470", "am4"), ("B450", "am4"), ("X370", "am4"), ("B350", "am4"), ("A320", "am4"),
 ];
 
+/// AMD's driver page for a desktop chipset (`AMD_CHIPSETS`).
+pub(crate) fn amd_chipset_page(name: &str, socket: &str) -> String {
+    format!("https://www.amd.com/en/support/downloads/drivers.html/chipsets/{socket}/{}.html", name.to_ascii_lowercase())
+}
+
 /// The chipset named in a board product ("X870E VALKYRIE", "ROG STRIX B650E-F GAMING WIFI").
-fn amd_chipset_of(product: &str) -> Option<(&'static str, &'static str)> {
+pub(crate) fn amd_chipset_of(product: &str) -> Option<(&'static str, &'static str)> {
     let p = product.to_ascii_uppercase();
     let words: Vec<&str> = p.split(|c: char| !c.is_ascii_alphanumeric()).collect();
     // A board name may carry a suffix glued to the chipset ("B650M", "X570S", "B550I"); E is part of the name
@@ -499,7 +509,7 @@ fn amd_chipset(c: &Ctx) -> Option<DeviceGuide> {
     g.advice = sentences(s);
     match chipset {
         Some((name, socket)) => {
-            g.url = format!("https://www.amd.com/en/support/downloads/drivers.html/chipsets/{socket}/{}.html", name.to_ascii_lowercase());
+            g.url = amd_chipset_page(name, socket);
             g.url_label = tr!("AMD 官网：{chipset} 芯片组驱动", chipset = name);
             g.pick = tr!("在你的 Windows 版本那一栏下载芯片组驱动（Chipset Drivers）；RAID 驱动只有组了磁盘阵列才需要");
         }
@@ -718,6 +728,7 @@ mod tests {
             key_name: String::new(),
             update_id: None,
             exe: String::new(),
+            gone: false,
         }
     }
 

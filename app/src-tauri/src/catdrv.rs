@@ -172,6 +172,11 @@ fn reg_date(s: &str) -> String {
     }
 }
 
+/// The driver version a device runs now (`intelcat` checks its installs with it).
+pub(crate) fn running_version(instance: &str) -> Option<String> {
+    current_driver(instance).map(|c| c.version).filter(|v| !v.is_empty())
+}
+
 /// The driver a device runs now, from its driver key (readable without admin rights).
 fn current_driver(instance: &str) -> Option<Current> {
     let hk = RegKey::predef(HKEY_LOCAL_MACHINE);

@@ -25,7 +25,9 @@ type WinUpdate = { id: string; title: string; kb: string; size: number; size_tex
 type GpuStatus = { name: string; vendor: string; installed: string; latest: string; update_available: boolean; download_url: string; details_url: string; release_date: string; driver_name: string; note: string };
 type Device = { name: string; provider: string; version: string; date: string; years: number; inbox: boolean; vendor: string; ids: string };
 type DeviceGroup = { key: string; name: string; hint: string; devices: Device[]; updates: number };
-type VendorLink = { label: string; reason: string; url: string; tool: string; installed: boolean; version: string; can_open: boolean; can_install: boolean; search: string };
+type VendorLink = { label: string; reason: string; url: string; tool: string; installed: boolean; version: string; can_open: boolean; can_install: boolean; search: string; found: { text: string; package: string; url: string; id: string; can_install: boolean }[]; checked: string };
+type IntelOffer = { instance: string; device: string; current: string; version: string; package: string; date: string; url: string; package_id: number; can_install: boolean; size: number };
+type AmdOffer = { id: string; chipset: string; current: string; version: string; date: string; page: string; can_install: boolean };
 type DeviceGuide = {
   level: "warn" | "tip" | "info" | "ok"; key: string; kind: string; title: string; bus: string; devices: string[]; driver: string;
   generic: boolean; advice: string; pick: string; compare: string; url: string; url_label: string; search: string; dev_ids: string[];
@@ -40,7 +42,7 @@ type CatLag = { instance: string; name: string; current: string; provider: strin
 type CatalogScan = { drivers: CatalogDriver[]; devices: number; failed: number; error: string; lagging: CatLag[]; throttled: boolean };
 type DriverScan = {
   wu_drivers: DriverUpdate[]; wu_error: string; system_updates: WinUpdate[]; pending_restart: string[]; gpus: GpuStatus[]; problem_devices: Problem[];
-  groups: DeviceGroup[]; guides: DeviceGuide[]; vendor_links: VendorLink[]; board: string;
+  groups: DeviceGroup[]; guides: DeviceGuide[]; vendor_links: VendorLink[]; board: string; intel_offers: IntelOffer[]; amd_offers: AmdOffer[];
 };
 type InstallOutcome = { confirm: string | null; restore_point: string; results: ItemResult[] };
 type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
@@ -304,7 +306,23 @@ function vendorLinkHtml(v: VendorLink) {
   else if (v.can_install) btns += `<button class="btn sm primary" data-act="vendor-install" data-tool="${esc(v.tool)}" ${busy ? "disabled" : ""}>${esc(t("安装"))}</button>`;
   if (v.search) btns += ` <button class="btn sm" data-act="copy" data-text="${esc(v.search)}" title="${esc(t("在官网搜索框里粘贴这个型号"))}">${esc(t("复制型号"))}</button>`;
   if (v.url && !v.can_open) btns += ` <button class="btn sm" data-act="url" data-url="${esc(v.url)}">${esc(t("打开官网"))}</button>`;
-  return `<div class="link-card"><div class="grow"><b>${esc(v.label)}</b>${state ? ` <span class="muted small">· ${esc(state)}</span>` : ""}<div class="meta">${esc(v.reason)}</div></div>
+  // the maker's own catalog compared with this PC (Intel: intelcat.rs)
+  const found = v.checked
+    ? `<div class="meta">${v.found.length ? `<span class="status warn">${esc(t("{n} 个更新", { n: v.found.length }))}</span> ` : ""}${esc(v.checked)}</div>
+      ${v.found
+        .map((f) => {
+          // RigWise downloads, checks and starts the maker's installer (intelcat.rs, amddrv.rs)
+          const intel = f.can_install ? S.drv?.intel_offers?.find((x) => x.instance === f.id) : undefined;
+          const amd = f.can_install ? S.drv?.amd_offers?.find((x) => x.id === f.id) : undefined;
+          const item = intel ? `intel:${intel.package_id}` : amd ? amd.id : "";
+          const st = item ? statusHtml(S.drvStatus[item], true) : "";
+          const inst = item ? `<button class="btn sm primary" data-act="install-vendor" data-id="${esc(f.id)}" ${busy ? "disabled" : ""}>${esc(t("安装"))}</button> ` : "";
+          return `<div class="found-row"><div class="grow"><b class="ver-new">${esc(f.text)}</b><div class="meta">${esc(f.package)}</div>${st}</div>
+          <div class="nowrap">${inst}${f.url ? `<button class="btn sm" data-act="url" data-url="${esc(f.url)}">${esc(t("官方页面"))}</button>` : ""}</div></div>`;
+        })
+        .join("")}`
+    : "";
+  return `<div class="link-card"><div class="grow"><b>${esc(v.label)}</b>${state ? ` <span class="muted small">· ${esc(state)}</span>` : ""}<div class="meta">${esc(v.reason)}</div>${found}</div>
     <div class="nowrap">${btns}</div></div>`;
 }
 
@@ -894,12 +912,19 @@ async function runAppUpdates(list: AppUpdate[], merge = false) {
 }
 
 /** The user's decision on an update the safety checks held back, then that one app is updated again. */
+/** winget names a program by its installed entry, often with the installed version at the end
+ * ("Antigravity 2.40.0"): drop it where the text names the new version. */
+function bareName(name: string, id: string) {
+  const v = S.apps?.updates.find((x) => x.id === id)?.installed;
+  return v && name.endsWith(` ${v}`) ? name.slice(0, -v.length - 1) : name;
+}
+
 async function allowHeldUpdate(id: string, kind: string, value: string) {
   const r0 = S.appResults.find((x) => x.id === id);
   const name = r0?.name ?? id;
   const body = kind === "signer"
     ? t("{name} 新安装包的签名者和已装的版本不一样。\n\n这可能只是软件公司改了名字或换了证书，也可能是官方网站被黑、安装包被人下毒。建议先去它的官方网站或新闻里确认一下。\n\n确认后只放行这一个安装包（按 SHA-256 认定），换了别的文件还会拦下来。", { name })
-    : t("{name} 的这个版本发布时间还不长。\n\n官方安装包被人下毒的事，一般几天内就会被发现。现在就装会跳过这段等待，其他检查（哈希、签名、签名者、病毒扫描）照常进行。", { name });
+    : t("{name} {version} 发布时间还不长。\n\n官方安装包被人下毒的事，一般几天内就会被发现。现在就装会跳过这段等待，其他检查（哈希、签名、签名者、病毒扫描）照常进行。", { name: bareName(name, id), version: value });
   const r = await modal({ title: kind === "signer" ? t("仍然安装？") : t("现在就装？"), body, ok: kind === "signer" ? t("仍然安装") : t("现在就装") });
   if (r !== "ok") return;
   try {
@@ -912,37 +937,51 @@ async function allowHeldUpdate(id: string, kind: string, value: string) {
   await runAppUpdates([u], true);
 }
 
-/** `only`: install just this catalog driver (the button on a device card). */
-async function installDrivers(only?: string) {
+/** `only`: install just this catalog driver (the button on a device card); `vendorId`: just the
+ *  maker's package of a row on the Intel / AMD card (Intel: a device id, with every device the
+ *  package covers; AMD: "amd:chipset"). */
+async function installDrivers(only?: string, vendorId?: string) {
   if (!S.drv) return;
-  const list = only ? [] : S.drv.wu_drivers.filter((d) => S.drvSel.has(d.id));
+  const single = !!(only || vendorId);
+  const list = single ? [] : S.drv.wu_drivers.filter((d) => S.drvSel.has(d.id));
   const ids = list.map((d) => d.id);
   const nv = nvUpdate();
-  const nvidia = !only && !!nv && S.nvidiaSel;
-  const cat = (S.cat?.drivers ?? []).filter((x) => (only ? x.guid === only : S.catSel.has(x.guid)));
-  if (!ids.length && !nvidia && !cat.length) return toast(t("请先勾选要安装的驱动"));
+  const nvidia = !single && !!nv && S.nvidiaSel;
+  const cat = (S.cat?.drivers ?? []).filter((x) => (single ? x.guid === only : S.catSel.has(x.guid)));
+  const offers = S.drv.intel_offers ?? [];
+  const pkg = offers.find((o) => o.instance === vendorId && o.can_install)?.package_id;
+  const intel = pkg === undefined ? [] : offers.filter((o) => o.package_id === pkg && o.can_install);
+  const amd = (S.drv.amd_offers ?? []).filter((o) => o.id === vendorId && o.can_install);
+  if (!ids.length && !nvidia && !cat.length && !intel.length && !amd.length) return toast(t("请先勾选要安装的驱动"));
   if (!S.sys?.is_admin) return askAdmin(t("安装驱动"));
   const parts = [] as string[];
   if (nvidia) parts.push(t("NVIDIA 显卡驱动 {version}（从 NVIDIA 官网下载，约 1 GB）", { version: nv!.latest }));
   if (ids.length) parts.push(t("{n} 个 Windows 更新提供的驱动（微软认证）", { n: ids.length }));
   for (const x of cat) parts.push(t("{model} {version}（微软官方驱动目录，给 {devices}）", { model: x.model, version: x.version, devices: x.devices.map((d) => d.name).join(t("、")) }));
+  if (intel.length)
+    parts.push(t("{package} {version}（从 Intel 官网下载，约 {size}，给 {devices}）", { package: intel[0].package, version: intel[0].version, size: fmtSize(intel[0].size), devices: intel.map((o) => o.device).join(t("、")) }));
+  for (const o of amd) parts.push(t("AMD Chipset Software {version}（从 AMD 官网下载，{chipset} 芯片组驱动）", { version: o.version, chipset: o.chipset }));
   const notes = [S.settings?.restore_point ? t("安装前会先创建系统还原点。") : ""];
   if (nvidia || ids.length) notes.push(t("安装显卡驱动时屏幕会黑几秒，属于正常现象。"));
   if (cat.length) notes.push(t("装驱动时设备会重新启动，网络或声音可能断开几秒；装完会确认设备真的换上了新驱动。"));
   if (list.some((x) => x.older)) notes.push(t("注意：勾选的 Windows 更新驱动里有比现在用的更旧的版本，装了会降级。"));
+  if (intel.length) notes.push(t("机灵会先核对 Intel 驱动目录里的校验值、Intel 的数字签名并做病毒扫描，然后打开 Intel 自己的安装程序（Intel 不允许这些驱动静默安装），请在它的窗口里按提示点完；装完机灵会确认设备用上了新驱动。"));
+  if (amd.length) notes.push(t("机灵会先核对 AMD 的数字签名并做病毒扫描（AMD 不公布校验值），然后打开 AMD 自己的安装程序，请在它的窗口里按提示点完；装完机灵会确认装上了新版本。"));
   const r = await modal({
     title: t("安装驱动"),
     body: t("将安装：\n· {list}", { list: parts.join("\n· ") }) + "\n\n" + notes.filter(Boolean).join(/^(zh|ja)/.test(lang) ? "" : " "),
     ok: t("开始安装"),
   });
   if (r !== "ok") return;
-  const all = [...(nvidia ? ["nvidia"] : []), ...ids, ...cat.map((x) => x.guid)];
+  const all = [...(nvidia ? ["nvidia"] : []), ...ids, ...cat.map((x) => x.guid), ...(intel.length ? [`intel:${intel[0].package_id}`] : []), ...amd.map((o) => o.id)];
   const names: Record<string, string> = Object.fromEntries(list.map((d) => [d.id, d.title]));
   if (nvidia) names["nvidia"] = t("NVIDIA 驱动 {version}", { version: nv!.latest });
   for (const x of cat) names[x.guid] = `${x.model} ${x.version}`;
+  if (intel.length) names[`intel:${intel[0].package_id}`] = `${intel[0].package} ${intel[0].version}`;
+  for (const o of amd) names[o.id] = `AMD Chipset Software ${o.version}`;
   const out = await callWithRestore(
     () => startJob("drivers", t("安装驱动"), S.drvStatus, all, names),
-    (skip) => invoke<InstallOutcome>("install_drivers", { ids, nvidia, catalog: cat.map((x) => x.guid), skipRestorePoint: skip }),
+    (skip) => invoke<InstallOutcome>("install_drivers", { ids, nvidia, catalog: cat.map((x) => x.guid), intel: intel.map((o) => o.instance), amd: amd.map((o) => o.id), skipRestorePoint: skip }),
     t("安装驱动"),
   );
   S.drvStatus = {};
@@ -1322,7 +1361,9 @@ function installedCell(u: AppUpdate): string {
 }
 const appCount = () => S.apps?.updates.filter((u) => !u.ignored).length ?? 0;
 const nvUpdate = () => S.drv?.gpus.find((g) => g.vendor === "nvidia" && g.update_available);
-const drvCount = () => (S.drv ? S.drv.wu_drivers.filter((x) => !x.older).length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.length ?? 0) : 0);
+// newer drivers in a maker's own catalog (Intel) count too: RigWise shows them, the maker's tool or page installs them
+const vendorCount = () => S.drv?.vendor_links.reduce((n, v) => n + v.found.length, 0) ?? 0;
+const drvCount = () => (S.drv ? S.drv.wu_drivers.filter((x) => !x.older).length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.length ?? 0) + vendorCount() : 0);
 const wuCount = () => S.drv?.system_updates.length ?? 0;
 /** The catalog lookup was refused (throttled) or failed: "no driver to offer" is then not known. */
 const catIncomplete = () => !!S.cat && !S.catLoading && (S.cat.failed > 0 || !!S.cat.error);
@@ -1726,7 +1767,7 @@ function pageDrivers() {
     h += `<div class="panel gpu" style="margin-bottom:10px">
       ${isNvUpd ? `<input type="checkbox" data-sel="nvidia" ${S.nvidiaSel ? "checked" : ""} ${busy ? "disabled" : ""}>` : ""}
       <div class="grow"><div class="big">${esc(g.name)}</div>
-        <div class="meta">${esc(t("当前驱动 {version}", { version: g.installed || t("未知") }))}${g.latest ? ` · ${t("官方最新 {version}", { version: `<b class="${isNvUpd ? "ver-new" : ""}">${esc(g.latest)}</b>` })}` : ""}${g.release_date ? esc(t("（{v}）", { v: g.release_date })) : ""}${g.driver_name ? ` · ${esc(g.driver_name)}` : ""}</div>
+        <div class="meta">${esc(t("当前驱动 {version}", { version: g.installed || t("未知") }))}${g.latest ? ` · ${t("官方最新 {version}", { version: `<b class="${g.update_available ? "ver-new" : ""}">${esc(g.latest)}</b>` })}` : ""}${g.release_date ? esc(t("（{v}）", { v: g.release_date })) : ""}${g.driver_name ? ` · ${esc(g.driver_name)}` : ""}</div>
         <div class="meta">${esc(g.note)}</div>${isNvUpd ? statusHtml(S.drvStatus["nvidia"], true) : ""}</div>
       ${g.details_url ? `<button class="btn sm" data-act="url" data-url="${esc(g.details_url)}">${esc(t("官方页面"))}</button>` : ""}
       ${isNvUpd ? "" : g.vendor === "nvidia" && g.latest ? `<span class="status ok">${esc(t("最新"))}</span>` : ""}</div>`;
@@ -1757,7 +1798,7 @@ function pageDrivers() {
       .join("")}</table></div>`;
   if (d.guides.length) h += guidesHtml(d.guides);
   if (d.vendor_links.length)
-    h += `<h2>${esc(t("获取厂商最新版"))}</h2><p class="muted small">${esc(t("Windows 更新里的驱动经过微软认证，但不一定是最新版。NVIDIA 的最新版机灵会直接查；Intel 和 AMD 不公开最新版本号，由它们自己的官方工具检查。"))}</p>
+    h += `<h2>${esc(t("获取厂商最新版"))}</h2><p class="muted small">${esc(t("Windows 更新里的驱动经过微软认证，但不一定是最新版。NVIDIA 和 Intel 的最新版机灵会直接查（Intel 用的是它自己的驱动与支持助理读的那份目录）；AMD 不公开最新版本号，由它自己的官方软件检查。"))}</p>
       <div class="links">${d.vendor_links.map(vendorLinkHtml).join("")}</div>`;
   h += `<h2>${esc(t("设备驱动一览"))}</h2><p class="muted small">${esc(t("按类别列出这台电脑的硬件和正在用的驱动。“微软自带”表示由 Windows 自己维护，一般不需要单独更新。"))}</p>`;
   for (const g of d.groups) {
@@ -2539,7 +2580,7 @@ document.addEventListener("click", async (ev) => {
     case "space-scan": void scanSpace(id); break;
     case "space-cancel": void invoke("space_cancel"); break;
     case "space-open": void spaceOpen(id); break;
-    case "space-reveal": void invoke("space_reveal", { path: id }).catch((e) => toast(errText(e), "bad")); break;
+    case "space-reveal": void invoke<string>("space_reveal", { path: id }).then((m) => { if (m) toast(m); }).catch((e) => toast(errText(e), "bad")); break;
     case "space-tab": S.sp.tab = id as typeof S.sp.tab; render(); break;
     case "space-act":
       if (el.dataset.kind === "page") goPage(id as Page);
@@ -2555,6 +2596,7 @@ document.addEventListener("click", async (ev) => {
     case "update-apps": void updateApps(); break;
     case "install-drivers": void installDrivers(); break;
     case "install-catalog": void installDrivers(id); break;
+    case "install-vendor": void installDrivers(undefined, id); break;
     case "install-wu": void installWinUpdates(); break;
     case "wu-fix": {
       const f = S.wuHist?.failing.find((x) => x.kb === el.dataset.kb && x.title === el.dataset.title);
@@ -2787,7 +2829,7 @@ type NvGpu = {
   pcie_max: string; pcie_slot_gen: number | null; pcie_replays?: number | null; clock_gpu_max: number | null; clock_mem_max: number | null; power_limit: number | null; power_default: number | null;
   power_min: number | null; power_max: number | null; fan_manual?: number | null;
 };
-type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null };
+type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; chip: string; arch: string; spec: { shaders: number; units: number; bus: number | null } | null; mem_bus: number | null; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null };
 /** One L3 cache and the cores sharing it (a CCD on Ryzen); `vcache` = the stacked 3D V-Cache */
 type L3Domain = { size_kb: number; lps: number[]; cores: number[]; cores_text: string; vcache: boolean };
 /** AMD's 3D V-Cache Performance Optimizer; `summary` and `apps` arrive translated */
@@ -2844,8 +2886,9 @@ type Ring0Hw = {
 type NpuInfo = { name: string; provider: string; driver_version: string; driver_date: string; device_id: string };
 type DisplayInfo = { name: string; connection: string; internal: boolean; indirect: boolean; primary: boolean; width: number; height: number; refresh: number; max_refresh: number; gpu: string; gpu_vendor: string; osd_overclock?: number | null; vrr?: { possible: boolean; on: boolean } | null; hdr?: { on: boolean; bits: number } | null };
 /** one entry of the built-in list of maker-confirmed hardware / firmware defects (known.rs) */
-type Known = { id: string; state: "bad" | "ok" | "unknown" | "none"; area: string; title: string; device: string; detail: string; how: string[]; source: string; url: string };
-type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; ring0: Ring0Hw; known?: Known[]; nv_power?: { value: number; user_set: boolean; frame_cap: number; shader_cache_unlimited?: boolean; shader_cache_bytes?: number } | null };
+type Known = { id: string; state: "bad" | "fixed" | "ok" | "unknown" | "none"; area: string; title: string; device: string; detail: string; how: string[]; source: string; url: string };
+type Battery = { name: string; maker: string; chemistry: string; design: number | null; full: number | null; cycles: number | null; relative: boolean; health: number | null; no_wear_data: boolean; text: string };
+type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; batteries: Battery[]; ring0: Ring0Hw; known?: Known[]; nv_power?: { value: number; user_set: boolean; frame_cap: number; shader_cache_unlimited?: boolean; shader_cache_bytes?: number } | null };
 /** `id` is stable across languages; `renew` (tips about crashes and hardware errors) is the newest event's time. */
 type Tip = { id: string; renew: string; level: string; area: string; title: string; detail: string; how: string[] };
 
@@ -2861,6 +2904,7 @@ type NvLive = {
 type AmdLive = {
   index: number; name: string; integrated: boolean; util: number | null; temp: number | null; hotspot: number | null; clock_gpu: number | null;
   clock_mem: number | null; power: number | null; board_power: number | null; fan_rpm: number | null; voltage: number | null; mem_used: number | null; mem_total: number | null;
+  mem_temp: number | null; mem_shared: number | null;
 };
 type GpuEngines = { name: string; usage: number; engines: [string, number][]; dedicated_used: number; npu: boolean };
 type SysCounts = { processes: number; threads: number; handles: number; context_switches: number; system_calls: number; queue: number; uptime: string };
@@ -3125,10 +3169,13 @@ function pageHardware() {
         ${kv(t("显存"), g.vram ? vramSize(nv?.mem_total || g.vram) : "")}
         ${kv(t("驱动版本"), esc(nv?.driver || g.driver))}
         ${kv(t("驱动日期"), esc(g.driver_date))}
+        ${g.chip ? kv(t("图形芯片"), esc(`${g.chip} · ${g.arch}`)) : ""}
         ${nv ? kv(t("PCIe 连接"), `${esc(nv.pcie_now)}<span class="muted small">${esc(nv.pcie_slot_gen ? t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；空闲时会自动降速）", { max: nv.pcie_max, slot: nv.pcie_slot_gen }) : t("（最高 {max}，空闲时会自动降速）", { max: nv.pcie_max }))}</span>`) : g.link ? kv(t("PCIe 连接"), `${esc(g.link.now)}<span class="muted small">${esc(t("（最高 {max}）", { max: g.link.max }))}</span>`) : ""}
         ${nv?.pcie_replays ? kv(t("PCIe 数据重传"), `<span class="${nv.pcie_replays >= 100 ? "warn-text" : ""}">${esc(t("这次开机以来 {n} 次", { n: fx(nv.pcie_replays) }))}</span><span class="muted small">${esc(t("（数据出错后重发；正常的连接是 0 次）"))}</span>`) : ""}
         ${kv("Resizable BAR", esc(rebar))}
         ${nv?.cores ? kv(t("CUDA 核心"), fx(nv.cores)) : ""}
+        ${g.spec ? (g.vendor === "Intel" ? kv(t("着色单元"), esc(t("{n}（{u} 个 Xe 核心）", { n: g.spec.shaders, u: g.spec.units }))) : kv(t("流处理器"), esc(t("{n}（{u} 个计算单元）", { n: g.spec.shaders, u: g.spec.units })))) : ""}
+        ${g.mem_bus ? kv(t("显存位宽"), esc(t("{n} 位", { n: g.mem_bus }))) : ""}
         ${nv?.power_limit ? kv(t("功耗墙"), `${fx(nv.power_limit)} W<span class="muted small">${esc(t("（默认 {def} W，可调 {min}–{max} W）", { def: fx(nv.power_default), min: fx(nv.power_min), max: fx(nv.power_max) }))}</span>`) : ""}
         ${nv?.fan_manual != null ? kv(t("风扇控制"), esc(t("手动，固定在 {s}%", { s: nv.fan_manual }))) : ""}
         ${nv?.clock_gpu_max ? kv(t("默认最高频率"), esc(t("核心 {gpu} MHz · 显存 {mem} MHz", { gpu: fx(nv.clock_gpu_max), mem: fx(nv.clock_mem_max) }))) : ""}
@@ -3171,6 +3218,7 @@ function pageHardware() {
     ${kv(t("启动方式"), esc(b.firmware))}
     ${kv(t("安全启动"), esc(b.secure_boot))}
     ${kv("TPM", esc(b.tpm))}
+    ${(hw.batteries ?? []).map((x) => kv(t("电池"), `<span class="${x.health !== null && x.health < 80 ? "warn-text" : ""}">${esc(x.text)}</span>${x.maker || x.name ? `<span class="muted small">${esc(t("（{v}）", { v: [x.maker, x.name].filter(Boolean).join(" ") }))}</span>` : ""}`)).join("")}
     ${kv(t("系统"), esc(`${o.name} ${o.version}`))}
     ${kv(t("版本号"), esc(`Build ${o.build} · ${o.arch}`))}
     ${kv(t("安装日期"), esc(o.installed))}
@@ -3294,7 +3342,12 @@ function memRing0(r: Ring0Hw) {
           <tr><td>${esc(t("写→读 (WRRD)"))}</td><td class="mono">${q(c0.wrrd)}</td></tr><tr><td>${esc(t("写→写 (WRWR)"))}</td><td class="mono">${q(c0.wrwr)}</td></tr></table></div></details>`;
       }
     }
-    h += `<p class="muted small">${esc(tm.cmd_rate ? t("来源：{source}。单位是内存时钟周期。", { source: tm.source }) : t("来源：{source}。单位是内存时钟周期。这一代平台的指令速率（1T/2T）寄存器还没有核对过，这里不显示，免得猜错。", { source: tm.source }))}</p>`;
+    // the command rate is shown where its register is checked (Intel 12th–14th gen and Tiger Lake, AMD DDR4);
+    // on AMD DDR5 its bit is not confirmed (the 8700G runs 1T, nothing to tell the bits apart)
+    const src = tm.cmd_rate ? t("来源：{source}。单位是内存时钟周期。", { source: tm.source })
+      : H.hw?.cpu.vendor !== "GenuineIntel" && tm.ddr === "DDR5" ? t("来源：{source}。单位是内存时钟周期。DDR5 的指令速率（1T/2T）在 AMD 内存控制器里用哪一位还没核对过，这里不显示，免得猜错。", { source: tm.source })
+      : t("来源：{source}。单位是内存时钟周期。这一代平台的指令速率（1T/2T）寄存器还没有核对过，这里不显示，免得猜错。", { source: tm.source });
+    h += `<p class="muted small">${esc(src)}</p>`;
   } else {
     h += `<div class="note warn">${esc(r.timings_err || t("读不到实时时序"))}</div>`;
   }
@@ -3335,7 +3388,7 @@ function memRing0(r: Ring0Hw) {
 // ---------------------------------------------------------------- live monitor
 function readingValue(r: Reading, v: number) {
   if (r.key.endsWith("_lim")) return esc(r.note);
-  const d = r.unit === "GB" ? 2 : r.unit === "MB/s" || r.unit === "W" || r.unit === "%" || r.unit === "A" ? 1 : r.unit === "ms" ? 2 : r.unit === "V" ? 3 : 0;
+  const d = r.unit === "GB" || r.unit === "GB/s" ? 2 : r.unit === "MB/s" || r.unit === "W" || r.unit === "%" || r.unit === "A" ? 1 : r.unit === "ms" ? 2 : r.unit === "V" ? 3 : 0;
   return `${fx(v, d)}${r.unit && r.unit !== "%" ? ` <span class="muted small">${esc(r.unit)}</span>` : r.unit}`;
 }
 
@@ -3616,6 +3669,8 @@ function monGpu(s: Snapshot) {
       ${metric(t("核心频率"), c != null ? `${fx(c)} MHz` : "—", c === 0 ? `<div class="meta">${esc(t("空闲时关闭"))}</div>` : "")}
       ${metric(a.integrated ? t("内存频率") : t("显存频率"), mhz(a.clock_mem))}
       ${metric(a.integrated ? t("专用显存") : t("显存占用"), a.mem_used != null && a.mem_total ? `${fmtSize(a.mem_used)} / ${fmtSize(a.mem_total)}` : "—", a.mem_used != null && a.mem_total ? pctBar((a.mem_used / a.mem_total) * 100) : "")}
+      ${a.integrated && a.mem_shared != null ? metric(t("共享 GPU 内存"), fmtSize(a.mem_shared), `<div class="meta">${esc(t("从系统内存借用"))}</div>`) : ""}
+      ${a.mem_temp != null ? metric(t("显存温度"), `${fx(a.mem_temp, 0)}°C`) : ""}
       ${a.board_power != null ? metric(t("整卡功耗"), `${fx(a.board_power, 0)} W`) : ""}
       ${a.power != null ? metric(a.integrated ? t("处理器总功耗") : t("芯片功耗"), `${fx(a.power, 0)} W`, a.integrated ? `<div class="meta">${esc(t("CPU 和核显一起算"))}</div>` : "") : ""}
       ${a.fan_rpm != null ? metric(t("风扇"), `${fx(a.fan_rpm)} rpm`, a.fan_rpm === 0 ? `<div class="meta">${esc(t("低温停转"))}</div>` : "") : ""}

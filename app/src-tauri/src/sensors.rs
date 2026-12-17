@@ -468,6 +468,9 @@ pub fn release_ring0() {
     RELEASE.store(true, Ordering::Relaxed);
 }
 
+/// Attempts to open the Super I/O when it fails for a reason that may pass (30 s apart).
+const FAN_TRIES: u32 = 6;
+
 #[derive(Default)]
 struct Ring0Mon {
     cpu: Option<msr::CpuMon>,
@@ -488,6 +491,8 @@ struct Ring0Mon {
     last_hwm: superio::Sample,
     last_dimms: Vec<(String, String, f64)>,
     fan_err: String,
+    /// failed attempts to open the Super I/O
+    fan_tries: u32,
     dimm_err: String,
     smu_err: String,
     smu_fails: u32,
@@ -558,11 +563,24 @@ impl Ring0Mon {
             }
         }
         if self.fans.is_none() && self.fan_err.is_empty() {
-            match superio::SuperIo::open() {
-                Ok(f) => self.fans = Some(f),
+            match superio::SuperIo::open_checked() {
+                Ok(f) => {
+                    if self.fan_tries > 0 {
+                        util::log(&tr!("风扇转速：第 {n} 次尝试读到了 {chip}", n = self.fan_tries + 1, chip = f.chip));
+                    }
+                    self.fans = Some(f);
+                }
+                // another monitor starting at the same moment (HWiNFO, the board maker's tool) can
+                // hold the bus or switch the chip's bank: try again with the next refresh (30 s)
+                Err(e) if e.transient && self.fan_tries + 1 < FAN_TRIES => {
+                    self.fan_tries += 1;
+                    if self.fan_tries == 1 {
+                        util::log(&tr!("风扇转速：{e}（30 秒后再试）", e = e.text));
+                    }
+                }
                 Err(e) => {
-                    util::log(&tr!("风扇转速：{e}", e));
-                    self.fan_err = e;
+                    util::log(&tr!("风扇转速：{e}", e = e.text));
+                    self.fan_err = e.text;
                 }
             }
         }
@@ -944,6 +962,7 @@ impl Sampler {
         add(self, "smu_soc_t", tr!("SoC 部分温度"), "°C", n.soc_temp, tr!("APU 芯片里 SoC 部分（内存控制器、Infinity Fabric 等）的温度"));
         add(self, "smu_gfx_t", tr!("核显温度"), "°C", n.gfx_temp, String::new());
         add(self, "smu_l3_t", tr!("L3 缓存温度"), "°C", n.l3_temp, String::new());
+        add(self, "smu_l3_clk", tr!("L3 缓存频率"), "MHz", n.l3_clock, String::new());
         let skin = n.skin_limit.map(|x| tr!("处理器估算的机身表面温度；到 {v} °C 时它会压低持续功耗", v = format!("{x:.0}"))).unwrap_or_default();
         add(self, "smu_skin", tr!("机身表面温度（估算）"), "°C", n.skin_temp, skin);
         add(self, "smu_iod", tr!("IO 芯片热点温度 (IOD)"), "°C", n.iod_temp, String::new());
@@ -965,6 +984,9 @@ impl Sampler {
         add(self, "smu_fclk", tr!("Infinity Fabric 频率 (FCLK)"), "MHz", n.fclk, String::new());
         add(self, "smu_uclk", tr!("内存控制器频率 (UCLK)"), "MHz", n.uclk, String::new());
         add(self, "smu_mclk", tr!("内存频率 (MCLK)"), "MHz", n.mclk, tr!("DDR 的传输速率是它的 2 倍"));
+        let bw = tr!("整颗芯片（处理器核心、核显、外设）读写内存的速度");
+        add(self, "smu_dram_r", tr!("内存读取带宽"), "GB/s", n.dram_read, bw.clone());
+        add(self, "smu_dram_w", tr!("内存写入带宽"), "GB/s", n.dram_write, bw);
     }
 
     fn push(&mut self, out: &mut Vec<Reading>, key: &str, group: &str, label: &str, unit: &str, value: f64, note: &str) {
@@ -1123,6 +1145,9 @@ impl Sampler {
             if let Some(w) = c.gt_power {
                 self.push(&mut r, "cpu_pwr_gt", g, &tr!("核显功耗"), "W", w, "");
             }
+            if let Some(t) = c.gt_temp {
+                self.push(&mut r, "cpu_t_gt", g, &tr!("核显温度"), "°C", t, "");
+            }
             if let Some(v) = c.vid {
                 self.push(&mut r, "cpu_vid", g, &tr!("核心电压 (VID)"), "V", v, &tr!("CPU 请求的电压，和主板实际供给的 Vcore 略有差别"));
             }
@@ -1256,11 +1281,40 @@ impl Sampler {
             if let Some(x) = gpu.fan {
                 self.push(&mut r, &format!("{k}_fan"), &g, &tr!("风扇"), "%", x as f64, "");
             }
+            match gpu.fan_rpm.as_slice() {
+                [] => {}
+                [x] => self.push(&mut r, &format!("{k}_rpm"), &g, &tr!("风扇转速"), "rpm", *x as f64, ""),
+                fans => {
+                    for (i, x) in fans.iter().enumerate() {
+                        self.push(&mut r, &format!("{k}_rpm{}", i + 1), &g, &tr!("风扇 {n} 转速", n = i + 1), "rpm", *x as f64, "");
+                    }
+                }
+            }
+            if let Some(x) = gpu.clock_video {
+                self.push(&mut r, &format!("{k}_vclk"), &g, &tr!("视频引擎频率"), "MHz", x as f64, "");
+            }
+            if let Some(x) = gpu.encoder {
+                self.push(&mut r, &format!("{k}_enc"), &g, &tr!("视频编码"), "%", x as f64, "");
+            }
+            if let Some(x) = gpu.decoder {
+                self.push(&mut r, &format!("{k}_dec"), &g, &tr!("视频解码"), "%", x as f64, "");
+            }
             let why = if gpu.limits.is_empty() { tr!("没有受限") } else { gpu.limits.join(&tr!("、")) };
             self.push(&mut r, &format!("{k}_lim"), &g, &tr!("频率受限原因"), "", gpu.limits.len() as f64, &why);
         }
         snap.gpus = nv;
-        let amd = if skip_gpu { vec![] } else { adlx::live() };
+        let mut amd = if skip_gpu { vec![] } else { adlx::live() };
+        // ADLX's power for an integrated GPU is the whole chip, the same thing as the CPU package
+        // power, and on the 7950X3D's Raphael graphics (Adrenalin 26.12.1, 2026-12-17) it isn't
+        // even that much of the time: at idle 30–45 % of the reads were 0–30 W while RAPL read
+        // 66–70 W (the rest 59–65 W), and during a one-thread memory copy 24 of 25 were 0–24 W
+        // with RAPL at 73–84 W. The CPU group has the package power from RAPL or Windows' energy
+        // meter: then leave the APU's out (the dashboard falls back to it when there is none).
+        if r.iter().any(|x| x.key == "cpu_pwr") {
+            for gpu in amd.iter_mut().filter(|g| g.integrated) {
+                gpu.power = None;
+            }
+        }
         for gpu in &amd {
             let g = tr!("显卡 · {name}", name = gpu.name);
             let k = format!("amd{}", gpu.index);
@@ -1269,6 +1323,9 @@ impl Sampler {
             }
             if let Some(x) = gpu.hotspot {
                 self.push(&mut r, &format!("{k}_hot"), &g, &tr!("热点温度"), "°C", x, &tr!("芯片上最热的一点，通常比核心温度高 10–20 °C"));
+            }
+            if let Some(x) = gpu.mem_temp {
+                self.push(&mut r, &format!("{k}_mtemp"), &g, &tr!("显存温度"), "°C", x, &tr!("显存颗粒里最热的一颗"));
             }
             if let Some(x) = gpu.util {
                 self.push(&mut r, &format!("{k}_util"), &g, &tr!("占用"), "%", x, "");
@@ -1284,6 +1341,10 @@ impl Sampler {
             if let (Some(u), Some(t)) = (gpu.mem_used, gpu.mem_total) {
                 let l = if gpu.integrated { tr!("专用显存占用（共 {t:.0} GB）", t = gbf(t as f64)) } else { tr!("显存占用（共 {t:.0} GB）", t = gbf(t as f64)) };
                 self.push(&mut r, &format!("{k}_vram"), &g, &l, "GB", gbf(u as f64), "");
+            }
+            // a discrete card only spills into system memory when its own is full: shown for APUs
+            if let Some(u) = gpu.mem_shared.filter(|_| gpu.integrated) {
+                self.push(&mut r, &format!("{k}_shared"), &g, &tr!("共享 GPU 内存"), "GB", gbf(u as f64), &tr!("核显从系统内存里借用的部分，和任务管理器里显示的一致"));
             }
             if let Some(x) = gpu.board_power {
                 self.push(&mut r, &format!("{k}_tbp"), &g, &tr!("整卡功耗"), "W", x, "");
@@ -1845,7 +1906,16 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1000));
             let x = s.sample(true, false);
             let ppt = x.readings.iter().find(|r| r.key == "smu_ppt").map(|r| r.value);
-            println!("sample {} smu_ppt {:?}", i + 1, ppt);
+            // RIGWISE_LIVE_KEYS="cpu_pwr,amd0_pwr": these readings every second, and each AMD GPU's
+            // power as the snapshot carries it
+            match std::env::var("RIGWISE_LIVE_KEYS") {
+                Ok(keys) => {
+                    let v: Vec<String> = keys.split(',').map(|k| format!("{k} {:?}", x.readings.iter().find(|r| r.key == k).map(|r| (r.value * 1000.0).round() / 1000.0))).collect();
+                    let raw: Vec<String> = x.amd.iter().map(|g| format!("adlx{} {:?}", g.index, g.power)).collect();
+                    println!("sample {} {} | {}", i + 1, v.join(" "), raw.join(" "));
+                }
+                Err(_) => println!("sample {} smu_ppt {:?}", i + 1, ppt),
+            }
             snap = Some(x);
         }
         let snap = snap.unwrap();

@@ -173,6 +173,8 @@ pub struct CpuNow {
     pub package_power: Option<f64>,
     pub cores_power: Option<f64>,
     pub gt_power: Option<f64>,
+    /// Intel integrated graphics (MCHBAR PP1_TEMPERATURE), only where that register is checked
+    pub gt_temp: Option<f64>,
     pub vid: Option<f64>,
     /// active reasons the CPU is held below its maximum clock (Intel)
     pub limits: Vec<String>,
@@ -212,6 +214,8 @@ pub struct CpuMon {
     pkg: Energy,
     pp0: Energy,
     pp1: Energy,
+    /// Intel: MCHBAR module for the integrated graphics temperature (`gt_temp_checked`)
+    mch: Option<Arc<Module>>,
     // AMD
     single_die: bool,
     ccd_base: u64,
@@ -249,6 +253,23 @@ pub(crate) fn amd_single_die(family: u32, model: u32) -> bool {
 /// DDR5 memory controllers (UMC layout of Zen 4 / Rembrandt and later); same model ranges as amd_ccd.
 pub(crate) fn amd_ddr5(family: u32, model: u32) -> bool {
     matches!((family, model), (0x19, 0x10..=0x1F | 0x40..=0x4F | 0x60..=0x7F | 0xA0..=0xAF) | (0x1A, _))
+}
+
+/// MCHBAR temperatures in whole °C: package 0x5978, IA cores 0x597C, graphics 0x5980.
+const MCH_PKG_TEMPERATURE: u64 = 0x5978;
+const MCH_PP1_TEMPERATURE: u64 = 0x5980;
+
+/// Where MCHBAR 0x5980 is known to be the integrated graphics temperature. Tiger Lake-H (AERO 15,
+/// 2026-12-17): idle 46–48 °C, 55–60 °C under a WebGL load on the UHD Graphics while the IA cores
+/// stayed at 45–48 °C (0x597C), within 1 °C of HWiNFO 8.60 "CPU GT Cores (Graphics)". Other
+/// generations: compare the diagnostics file's MCHBAR 0x5978–0x5980 with HWiNFO first.
+fn gt_temp_checked(family: u32, model: u32) -> bool {
+    family == 6 && matches!(model, 0x8C | 0x8D)
+}
+
+fn gt_temp(raw: u64, tjmax: f64) -> Option<f64> {
+    let t = (raw & 0xFF) as f64;
+    (t > 0.0 && t <= tjmax + 5.0).then_some(t)
 }
 
 fn limit_names(v: u64) -> Vec<String> {
@@ -311,6 +332,7 @@ impl CpuMon {
                     pkg: Energy::new(PKG_ENERGY_STATUS),
                     pp0: Energy::new(PP0_ENERGY_STATUS),
                     pp1: Energy::new(PP1_ENERGY_STATUS),
+                    mch: if gt_temp_checked(family, model) { ring0::module(Mod::IntelMchbar).ok() } else { None },
                     single_die: false,
                     ccd_base: 0,
                     ccds: 0,
@@ -344,6 +366,7 @@ impl CpuMon {
                     pkg: Energy::new(AMD_PKG_ENERGY),
                     pp0: Energy::new(0),
                     pp1: Energy::new(0),
+                    mch: None,
                     single_die: amd_single_die(family, model),
                     ccd_base,
                     ccds,
@@ -425,6 +448,9 @@ impl CpuMon {
             n.package_power = pkg_raw.and_then(|(r, t)| self.pkg.watts(r, t, u));
             n.cores_power = pp0_raw.and_then(|(r, t)| self.pp0.watts(r, t, u));
             n.gt_power = pp1_raw.and_then(|(r, t)| self.pp1.watts(r, t, u));
+        }
+        if let Some(m) = &self.mch {
+            n.gt_temp = m.call1("ioctl_read_dword", &[MCH_PP1_TEMPERATURE]).ok().and_then(|v| gt_temp(v, n.tjmax.unwrap_or(100.0)));
         }
         n
     }
@@ -629,6 +655,13 @@ pub fn dump() -> String {
                     Ok(v) => r.push_str(&format!("MCHBAR 0x59A0 (PL MMIO) = {v:#018X}\n")),
                     Err(c) => r.push_str(&format!("MCHBAR 0x59A0 : {}\n", ring0::err_text(c))),
                 }
+                // package / IA cores / graphics temperature in °C (checked on Tiger Lake only)
+                for o in [MCH_PKG_TEMPERATURE, MCH_PKG_TEMPERATURE + 4, MCH_PP1_TEMPERATURE] {
+                    match mm.call1("ioctl_read_dword", &[o]) {
+                        Ok(v) => r.push_str(&format!("MCHBAR {o:#06X} (temperature) = {:#010X}\n", v & 0xFFFF_FFFF)),
+                        Err(c) => r.push_str(&format!("MCHBAR {o:#06X} : {}\n", ring0::err_text(c))),
+                    }
+                }
             }
             match power_info() {
                 Ok(p) => r.push_str(&format!("{p:?}\n")),
@@ -733,6 +766,18 @@ mod tests {
         assert_eq!(super::mmio_limits(1 << 63, pu), (None, None)); // lock bit only
         assert_eq!(super::mmio_limits(0x0042_FFF8_00DF_FFF8, pu), (Some(4095.0), Some(4095.0)));
         assert_eq!(super::mmio_limits(0x0000_07E8_0000_87E8, pu), (Some(253.0), None)); // PL2 not enabled
+    }
+
+    #[test]
+    fn gt_temperature() {
+        // AERO 15 (Tiger Lake-H, TjMax 100): MCHBAR 0x5980 read 0x2E idle and 0x3C under an iGPU load
+        assert_eq!(super::gt_temp(0x2E, 100.0), Some(46.0));
+        assert_eq!(super::gt_temp(0x3C, 100.0), Some(60.0));
+        // graphics switched off or register not implemented
+        assert_eq!(super::gt_temp(0, 100.0), None);
+        assert_eq!(super::gt_temp(0xFF, 100.0), None);
+        assert!(super::gt_temp_checked(6, 0x8D));
+        assert!(!super::gt_temp_checked(6, 0xB7), "Raptor Lake: not checked yet");
     }
 
     #[test]
