@@ -10,9 +10,9 @@
 //!
 //! In the same session, the global "Max Frame Rate" (FRL_FPS, 0 = off). The 13900KS has 141 FPS
 //! there, three below its XG349C's 144 Hz, the usual cap for G-SYNC; that profile also held DLSS
-//! override settings from NVIDIA App (presets, multi frame generation with a dynamic target of 141).
-//! Once the monitor's own 180 Hz overclock is switched on (tip `383bc634`), that cap would hold games
-//! at 141, so the tip says to raise it.
+//! override settings from NVIDIA App, among them frame generation in dynamic mode (NGX_DLSSG_MODE 4)
+//! with a target of 141 FPS. Once the monitor's own 180 Hz overclock is switched on (tip `383bc634`),
+//! both would hold games at 141, so the tip says to raise them.
 //!
 //! And per display, G-SYNC (variable refresh) through NvAPI_DISP_GetDisplayIdByDisplayName +
 //! NvAPI_Disp_GetVRRInfo (ids and NV_GET_VRR_INFO_V1 from NVIDIA's public nvapi headers). On the
@@ -38,6 +38,11 @@ pub const PREFER_MAX: u32 = 1;
 pub const OPTIMAL_POWER: u32 = 5;
 /// FRL_FPS_ID: "Max Frame Rate" (frames per second, 0 = off, at most 1023)
 const FRAME_RATE_LIMIT: u32 = 0x1083_5002;
+/// NGX_DLSSG_MODE_ID: DLSS frame generation override, 4 = NGX_DLSSG_MODE_DYNAMIC
+const DLSSG_MODE: u32 = 0x1030_8298;
+/// NGX_DLSSG_DYNAMIC_TARGET_FRAME_RATE_ID: the frame rate dynamic frame generation aims for
+/// (1–0xFFFFFF FPS; 0 off, 0x1000000 automatic)
+const DLSSG_TARGET: u32 = 0x10CF_4125;
 
 /// NVDRS_SETTING_V1: version, settingName (NvAPI_UnicodeString, 2048 UTF-16 units), settingId,
 /// settingType, settingLocation, isCurrentPredefined, isPredefinedValid, then the predefined and
@@ -66,6 +71,9 @@ pub struct PowerMode {
     pub user_set: bool,
     /// the global "Max Frame Rate" in FPS, 0 = off (the default)
     pub frame_cap: u32,
+    /// the frame rate DLSS dynamic frame generation aims for (NVIDIA App's DLSS override), 0 when
+    /// that override isn't in dynamic mode or the target is automatic
+    pub fg_target: u32,
     /// one NVML sample of the first NVIDIA card, taken with the setting when it is PREFER_MAX:
     /// (GPU load %, core MHz, W)
     #[serde(skip)]
@@ -99,10 +107,12 @@ unsafe fn func<T: Copy>(qi: QueryInterface, id: u32) -> Option<T> {
 /// The global power management mode and frame rate cap, or None without an NVIDIA driver. A
 /// setting the database doesn't hold (NVAPI_SETTING_NOT_FOUND) is the driver's default.
 pub fn power_mode() -> Option<PowerMode> {
-    let v = global_settings(&[PREFERRED_PSTATE, FRAME_RATE_LIMIT])?;
+    let v = global_settings(&[PREFERRED_PSTATE, FRAME_RATE_LIMIT, DLSSG_MODE, DLSSG_TARGET])?;
     let (value, user_set) = v[0].unwrap_or((OPTIMAL_POWER, false));
     let frame_cap = v[1].map(|x| x.0).filter(|&f| f <= 1023).unwrap_or(0);
-    Some(PowerMode { value, user_set, frame_cap, sample: None })
+    let dynamic = v[2].is_some_and(|x| x.0 == 4);
+    let fg_target = v[3].map(|x| x.0).filter(|&f| dynamic && (1..=0xFF_FFFF).contains(&f)).unwrap_or(0);
+    Some(PowerMode { value, user_set, frame_cap, fg_target, sample: None })
 }
 
 /// DWORD settings of the driver's current global profile, each as (value, changed from the

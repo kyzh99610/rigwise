@@ -1220,13 +1220,20 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             });
             // a global frame cap set for the native rate would hold games below the new one
             let cap = h.nv_power.map(|m| m.frame_cap).unwrap_or(0);
+            let gsync = d.vrr.is_some_and(|v| v.possible);
             if d.vrr.is_some() && cap > 0 && cap + 3 < oc {
                 let rec = oc - 3;
-                how.push(if d.vrr.is_some_and(|v| v.possible) {
+                how.push(if gsync {
                     tr!("NVIDIA 控制面板（管理 3D 设置 → 全局设置）里的“最大帧速率”现在是 {cap} FPS，游戏帧率最高只能到 {cap}：改成 {rec} 左右（比刷新率低 3，帧率始终在 G-SYNC 范围内）", cap, rec)
                 } else {
                     tr!("NVIDIA 控制面板（管理 3D 设置 → 全局设置）里的“最大帧速率”现在是 {cap} FPS，游戏帧率最高只能到 {cap}：改成 {oc} 或者关掉", cap, oc)
                 });
+            }
+            // DLSS dynamic frame generation aims for its own target, set in NVIDIA App
+            let fg = h.nv_power.map(|m| m.fg_target).unwrap_or(0);
+            if d.vrr.is_some() && fg > 0 && fg + 3 < oc {
+                let rec = if gsync { oc - 3 } else { oc };
+                how.push(tr!("NVIDIA App 里 DLSS 动态帧生成的目标帧率现在是 {fg} FPS，用帧生成的游戏也会停在 {fg}：一起改成 {rec}", fg, rec));
             }
             how.push(tr!("如果黑屏或画面闪烁，拔掉视频线再插上，在显示器菜单里把超频关掉或选低一档"));
             let how: Vec<&str> = how.iter().map(|s| s.as_str()).collect();
@@ -1936,6 +1943,10 @@ mod tests {
         h.nv_power = Some(crate::nvapi::PowerMode { frame_cap: 141, ..Default::default() });
         let t = super::tips(&h, false).into_iter().find(|x| x.id == "383bc634").expect("overclock tip");
         assert!(t.how.len() == 4 && t.how[2].contains("141") && t.how[2].contains("177"), "{t:?}");
+        // and DLSS dynamic frame generation aiming for 141 too (that PC's NVIDIA App override)
+        h.nv_power = Some(crate::nvapi::PowerMode { frame_cap: 141, fg_target: 141, ..Default::default() });
+        let t = super::tips(&h, false).into_iter().find(|x| x.id == "383bc634").expect("overclock tip");
+        assert!(t.how.len() == 5 && t.how[3].contains("DLSS") && t.how[3].contains("177"), "{t:?}");
         // a cap that already allows 180 FPS, or none: no step
         h.nv_power = Some(crate::nvapi::PowerMode { frame_cap: 177, ..Default::default() });
         assert_eq!(super::tips(&h, false).into_iter().find(|x| x.id == "383bc634").unwrap().how.len(), 3);
