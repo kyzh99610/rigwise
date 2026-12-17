@@ -2999,5 +2999,22 @@
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tout ce qui pouvait être fait automatiquement a été essayé, sans succès. Dernier recours : Paramètres → Système → Récupération → « Résoudre les problèmes à l'aide de Windows Update ». Cela réinstalle la version actuelle de Windows en conservant vos fichiers, applications et paramètres (environ 1 heure)",
   "{name}：Windows 应用列表里这条 {v} 的记录指向的文件夹和卸载程序都已经不在了（软件已经删掉，只剩记录），不提示更新。这条记录可以在“注册表清理”页清掉": "{name} : le dossier et le programme de désinstallation de son entrée {v} dans la liste des applications de Windows n'existent plus (le programme a été supprimé, seule l'entrée reste) ; aucune mise à jour n'est proposée. Vous pouvez supprimer cette entrée dans la page « Nettoyage du Registre »",
   "{name}：程序文件已经是 {v}，比 winget 提供的 {new} 还新（软件自己更新过，Windows 应用列表里还写着 {old}），不提示更新，免得装回旧版本": "{name} : les fichiers du programme sont déjà en {v}, plus récente que la {new} proposée par winget (le programme s'est mis à jour lui-même ; la liste des applications de Windows indique encore {old}) ; aucune mise à jour n'est proposée, pour ne pas réinstaller une version plus ancienne",
-  "ℹ 这个软件在 Windows 的应用列表里还有别的记录（版本 {list}），这次没有动它们": "ℹ La liste des applications de Windows contient d'autres entrées pour ce programme (version {list}) ; elles n'ont pas été modifiées"
+  "ℹ 这个软件在 Windows 的应用列表里还有别的记录（版本 {list}），这次没有动它们": "ℹ La liste des applications de Windows contient d'autres entrées pour ce programme (version {list}) ; elles n'ont pas été modifiées",
+  "显存温度": "Température de la mémoire vidéo",
+  "显存颗粒里最热的一颗": "La plus chaude des puces mémoire",
+  "共享 GPU 内存": "Mémoire GPU partagée",
+  "核显从系统内存里借用的部分，和任务管理器里显示的一致": "Mémoire système empruntée par l'iGPU ; identique au Gestionnaire des tâches",
+  "从系统内存借用": "Empruntée à la mémoire système",
+  "{what}，出在{unit}": "{what} ({unit})",
+  "加载/存储单元": "unité de chargement/stockage",
+  "取指单元": "unité de lecture des instructions",
+  "二级缓存": "cache L2",
+  "解码单元": "unité de décodage",
+  "执行单元": "unité d'exécution",
+  "浮点单元": "unité de calcul en virgule flottante",
+  "三级缓存": "cache L3",
+  "内存控制器": "contrôleur mémoire",
+  "Infinity Fabric 互连": "interconnexion Infinity Fabric",
+  "PCIe 控制器": "contrôleur PCIe",
+  "来源：{source}。单位是内存时钟周期。DDR5 的指令速率（1T/2T）在 AMD 内存控制器里用哪一位还没核对过，这里不显示，免得猜错。": "Source : {source}. Unité : cycles d'horloge mémoire. Le bit du contrôleur mémoire AMD qui contient le Command Rate DDR5 (1T/2T) n'a pas encore été vérifié : il n'est pas affiché ici pour éviter de se tromper."
 }

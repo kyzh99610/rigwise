@@ -1127,7 +1127,8 @@ fn gpus() -> Vec<GpuInfo> {
                 rev = format!("{:02X}", d.Revision)
             ),
             vendor: vendor.into(),
-            vram: d.DedicatedVideoMemory as u64,
+            // AMD: the driver's own total, as the live monitor shows it (NVIDIA: NVML's, in the UI)
+            vram: w.filter(|_| vendor == "AMD").and_then(|g| crate::adlx::total_vram(&g.pnp)).unwrap_or(d.DedicatedVideoMemory as u64),
             shared: d.SharedSystemMemory as u64,
             driver: w.map(|g| if g.friendly_version.is_empty() { g.driver_version.clone() } else { tr!("{version}（{raw}）", version = g.friendly_version, raw = g.driver_version) }).unwrap_or_default(),
             driver_date: w.map(|g| g.driver_date.clone()).unwrap_or_default(),

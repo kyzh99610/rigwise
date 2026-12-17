@@ -205,8 +205,10 @@ const RAPHAEL_1CCD: Layout = Layout {
 /// the core rail was 1.22 V, and HWiNFO has no per-core voltage on this CPU to compare (its "Core n
 /// VID" is the same rail VID for every core): not shown. The fifth cell of the
 /// SVI3 blocks (109/114) stays at 52 / 48 and HWiNFO shows no VRM temperature to compare, so it is
-/// not used. Also seen, not used: GFX temperature 19 (the 780M, already shown through ADLX), L3
-/// temperature 691, L3 clock 694 (GHz). 0x4C0006–0x4C0008 have other sizes, so their later offsets
+/// not used. L3 temperature 691 = HWiNFO "L3 Cache" (phase averages above 43.8/44.2, 43.8/43.9,
+/// 46.7/46.6, 43.4/43.4 °C; 39.5/39.6 °C over 90 s idle on 2026-12-17). Seen, not used: GFX
+/// temperature 19 (= HWiNFO "APU GFX" just as closely, but the 780M's temperature already comes
+/// through ADLX), L3 clock 694 (GHz). 0x4C0006–0x4C0008 have other sizes, so their later offsets
 /// may differ: not decoded. When no tool had read the table for a while, the second read after
 /// opening it has PPT 5 near 0 W (0.6 W and 0.0 W in two runs on 2026-12-16), climbing back over
 /// ~6 s (8 → 17 → 23 W at a steady ~45 W) while TDC and the rails stay right: see `PPT_SETTLE`.
@@ -247,7 +249,7 @@ const PHOENIX: Layout = Layout {
     ppt_slow_limit: None,
     ppt_slow: None,
     gfx_temp: None,
-    l3_temp: None,
+    l3_temp: s(691),
     l3_clock: None,
     dram_read: None,
     dram_write: None,
@@ -801,6 +803,7 @@ mod tests {
         let c0 = &n.cores[0];
         assert_eq!((r3(c0.power), r3(c0.voltage), c0.mhz, r1(c0.temp)), (Some(3.808), None, Some(1157.0), Some(53.2)));
         assert_eq!(r1(n.cores[7].temp), Some(47.8));
+        assert_eq!((n.gfx_temp, r1(n.l3_temp)), (None, Some(48.1)));
         // the Raphael layouts don't fit this table
         assert!(decode(&RAPHAEL_2CCD, &t, 8).is_err());
     }
