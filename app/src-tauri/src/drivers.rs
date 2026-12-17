@@ -267,10 +267,10 @@ const USB_VENDORS: &[(&str, &str)] = &[
     ("0A12", tk!("CSR（蓝牙适配器）")), ("8087", tk!("Intel 英特尔")), ("0CF3", "Qualcomm Atheros"), ("13D3", tk!("IMC Networks（网卡/蓝牙）")),
     ("2357", "TP-Link"), ("0BDA", tk!("Realtek 瑞昱")), ("1A86", tk!("沁恒 CH340（串口）")), ("10C4", tk!("Silicon Labs（串口）")),
     ("0403", tk!("FTDI（串口）")), ("067B", tk!("Prolific（串口）")), ("0483", "STMicroelectronics"), ("2E8A", "Raspberry Pi"),
-    ("174C", tk!("ASMedia（硬盘盒芯片）")), ("152D", tk!("JMicron（硬盘盒芯片）")), ("2109", tk!("VIA Labs（Hub 芯片）")), ("05E3", tk!("Genesys Logic（Hub/读卡器）")),
+    ("174C", tk!("ASMedia（硬盘盒/Hub 芯片）")), ("152D", tk!("JMicron（硬盘盒芯片）")), ("2109", tk!("VIA Labs（Hub 芯片）")), ("05E3", tk!("Genesys Logic（Hub/读卡器）")),
     ("04E8", tk!("Samsung 三星")), ("0781", tk!("SanDisk 闪迪")), ("1058", tk!("Western Digital 西数")), ("0BC2", tk!("Seagate 希捷")),
     ("8564", tk!("Transcend 创见")), ("090C", tk!("Silicon Motion 慧荣")), ("13FE", tk!("Phison 群联")), ("0480", tk!("Toshiba 东芝")),
-    ("125F", tk!("ADATA 威刚")), ("058F", tk!("Alcor（U盘/读卡器）")), ("0764", tk!("CyberPower（UPS）")), ("051D", tk!("APC（UPS）")),
+    ("125F", tk!("ADATA 威刚")), ("058F", tk!("Alcor（Hub/读卡器/U盘）")), ("0764", tk!("CyberPower（UPS）")), ("051D", tk!("APC（UPS）")),
     ("06DA", tk!("Phoenixtec（UPS）")), ("0665", tk!("UPS 通用控制器")), ("1395", "Sennheiser/EPOS"), ("0D8C", tk!("C-Media（USB 声卡芯片）")),
     ("1235", "Focusrite"), ("0582", "Roland"), ("1397", "Behringer"), ("0B0E", "Jabra"), ("047F", "Plantronics/Poly"),
     ("1E7D", "ROCCAT"), ("1BCF", tk!("Sunplus（摄像头/外设）")), ("0C76", tk!("JMTek（音频）")), ("30FA", tk!("通用外设")),
@@ -1037,6 +1037,7 @@ mod tests {
 
     /// Times each step of the driver scan (read-only; Windows Update and NVIDIA are asked online):
     /// cargo test --lib live_driver_scan_timing -- --ignored --nocapture
+    /// (RIGWISE_PRINT_GROUPS=1 also lists every device of the driver page's groups)
     #[test]
     #[ignore]
     fn live_driver_scan_timing() {
@@ -1058,8 +1059,16 @@ mod tests {
         let _ = crate::system::problem_devices(&w);
         lap("problem_devices", t);
         let t = Instant::now();
-        let _ = super::inventory(&w);
+        let inv = super::inventory(&w);
         lap("inventory", t);
+        if std::env::var("RIGWISE_PRINT_GROUPS").is_ok() {
+            for g in &inv.0 {
+                println!("== {} ({})", g.name, g.key);
+                for d in &g.devices {
+                    println!("   {} | {} {} {} | {} y | inbox {} | {} {}", d.name, d.provider, d.version, d.date, d.years, d.inbox, d.vendor, d.ids);
+                }
+            }
+        }
         let t = Instant::now();
         let _ = crate::apps::installed_apps();
         lap("installed_apps", t);
