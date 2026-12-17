@@ -162,6 +162,14 @@ const fmtElapsed = (ms: number) => {
 };
 const svg = (d: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 
+/** NVIDIA's global "Power management mode" (PREFERRED_PSTATE), as NVIDIA Control Panel names it */
+function nvPowerMode(v: number) {
+  if (v === 1) return `${esc(t("最高性能优先"))}<span class="muted small">${esc(t("（空闲时也不降频）"))}</span>`;
+  if (v === 5) return esc(t("正常（默认）"));
+  if (v === 0) return esc(t("自适应"));
+  return esc(t("其他（{v}）", { v }));
+}
+
 // A graphics card's memory as sold (hw::vram_text): Windows and the driver report less than the card has,
 // because the driver reserves some (RTX 5070: 11.66 / 11.94 GB of 12 GB).
 function vramSize(b: number): string {
@@ -2832,7 +2840,7 @@ type Ring0Hw = {
 };
 type NpuInfo = { name: string; provider: string; driver_version: string; driver_date: string; device_id: string };
 type DisplayInfo = { name: string; connection: string; internal: boolean; indirect: boolean; primary: boolean; width: number; height: number; refresh: number; max_refresh: number; gpu: string; gpu_vendor: string };
-type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; ring0: Ring0Hw };
+type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; ring0: Ring0Hw; nv_power?: { value: number; user_set: boolean } | null };
 /** `id` is stable across languages; `renew` (tips about crashes and hardware errors) is the newest event's time. */
 type Tip = { id: string; renew: string; level: string; area: string; title: string; detail: string; how: string[] };
 
@@ -3086,6 +3094,7 @@ function pageHardware() {
         ${nv?.cores ? kv(t("CUDA 核心"), fx(nv.cores)) : ""}
         ${nv?.power_limit ? kv(t("功耗墙"), `${fx(nv.power_limit)} W<span class="muted small">${esc(t("（默认 {def} W，可调 {min}–{max} W）", { def: fx(nv.power_default), min: fx(nv.power_min), max: fx(nv.power_max) }))}</span>`) : ""}
         ${nv?.clock_gpu_max ? kv(t("默认最高频率"), esc(t("核心 {gpu} MHz · 显存 {mem} MHz", { gpu: fx(nv.clock_gpu_max), mem: fx(nv.clock_mem_max) }))) : ""}
+        ${nv && hw.nv_power ? kv(t("电源管理模式"), nvPowerMode(hw.nv_power.value)) : ""}
       </div>${nv?.vbios ? `<div class="meta muted">VBIOS ${esc(nv.vbios)}</div>` : ""}</div>`;
   }
   if (hw.npus?.length) {

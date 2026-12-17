@@ -1032,6 +1032,26 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         }
     }
 
+    // ---- NVIDIA power management mode (one setting for every NVIDIA card)
+    if let Some(m) = h.nv_power.filter(|m| m.value == crate::nvapi::PREFER_MAX) {
+        let mut detail = tr!("NVIDIA 驱动的全局设置里，“电源管理模式”设成了“最高性能优先”：显卡没活干时也保持最高频率和电压，不会降到省电状态，白白多耗电、多发热，风扇也更难停转。玩游戏并不会因此更快：有负载时显卡本来就会升到最高频率。很多“游戏优化”教程会教人这样设。");
+        if let Some((load, mhz, w)) = m.sample.filter(|s| s.0 <= 10) {
+            detail.push_str(&tr!("刚才显卡几乎没有负载（占用 {load}%），却跑在 {mhz} MHz，功耗 {w:.0} W。", load, mhz, w));
+        }
+        t.push(tip(
+            "d2ae0fed",
+            "warn",
+            &tr!("显卡"),
+            &tr!("NVIDIA 电源管理模式是“最高性能优先”，显卡空闲时也不降频"),
+            &detail,
+            &[
+                &tr!("打开 NVIDIA 控制面板 → 管理 3D 设置 → 全局设置，把“电源管理模式”改回“正常”，点“应用”"),
+                &tr!("用 NVIDIA App 的话：图形 → 全局设置 → 电源管理模式 → 正常"),
+                &tr!("个别游戏确实需要时，只在那个游戏的“程序设置”里设成“最高性能优先”"),
+            ],
+        ));
+    }
+
     // ---- displays
     let shown = |d: &crate::display::Display| if d.name.is_empty() { tr!("显示器（{conn}）", conn = d.connection) } else { d.name.clone() };
     let card = h.gpus.iter().find(|g| crate::display::integrated(&g.name, &g.vendor) == Some(false));
@@ -1679,6 +1699,23 @@ mod tests {
 
     /// ASUS ROG Strix G513QY (the 2026-12-12 test laptop): Ryzen 9 5980HX, 2 × Kingston FURY Impact
     /// DDR4-3200 CL20 SO-DIMM, BIOS from 2021.
+    #[test]
+    fn nvidia_prefer_maximum_performance() {
+        // the 13900KS test PC (2026-12-17): global power management mode 1, card idle in P0
+        let mut h = crate::hw::HwInfo::default();
+        let find = |h: &crate::hw::HwInfo| super::tips(h, false).into_iter().find(|x| x.id == "d2ae0fed");
+        assert!(find(&h).is_none());
+        h.nv_power = Some(crate::nvapi::PowerMode { value: crate::nvapi::OPTIMAL_POWER, user_set: false, sample: None });
+        assert!(find(&h).is_none());
+        h.nv_power = Some(crate::nvapi::PowerMode { value: crate::nvapi::PREFER_MAX, user_set: true, sample: Some((0, 2572, 38.8)) });
+        let t = find(&h).expect("power mode tip");
+        assert!(t.detail.contains("占用 0%") && t.detail.contains("2572 MHz") && t.detail.contains("39 W"), "{t:?}");
+        // under load the sample says nothing about idle
+        h.nv_power = Some(crate::nvapi::PowerMode { value: crate::nvapi::PREFER_MAX, user_set: true, sample: Some((97, 2850, 248.0)) });
+        let t = find(&h).expect("power mode tip");
+        assert!(!t.detail.contains("MHz"), "{t:?}");
+    }
+
     fn g513qy() -> crate::hw::HwInfo {
         let mut h = crate::hw::HwInfo::default();
         h.cpu.vendor = "AuthenticAMD".into();

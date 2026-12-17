@@ -1404,6 +1404,9 @@ pub struct HwInfo {
     /// graphics-card tuning programs that start with Windows (`startup::gpu_tuners`); looked up only
     /// when an NVIDIA card runs a power limit above its default
     pub gpu_tuners: Vec<String>,
+    /// NVIDIA's global "Power management mode" (NVAPI driver settings, read-only); None without an
+    /// NVIDIA card
+    pub nv_power: Option<crate::nvapi::PowerMode>,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -1508,7 +1511,18 @@ pub fn info() -> HwInfo {
     let gpus = gpus();
     let raised = gpus.iter().filter_map(|g| g.nv.as_ref()).any(|n| matches!((n.power_limit, n.power_default), (Some(l), Some(d)) if l > d + 5.0));
     let gpu_tuners = if raised { crate::startup::gpu_tuners() } else { vec![] };
-    HwInfo { cpu, board, memory, gpus, npus, displays: crate::display::displays(), os: os(), ring0, gpu_tuners }
+    let nv_power = if gpus.iter().any(|g| g.nv.is_some()) { nv_power_mode() } else { None };
+    HwInfo { cpu, board, memory, gpus, npus, displays: crate::display::displays(), os: os(), ring0, gpu_tuners, nv_power }
+}
+
+/// The power management mode, with one NVML sample when it keeps the card at full speed, so the tip
+/// can show what that costs while the card has nothing to do.
+fn nv_power_mode() -> Option<crate::nvapi::PowerMode> {
+    let mut m = crate::nvapi::power_mode()?;
+    if m.value == crate::nvapi::PREFER_MAX {
+        m.sample = nvml::live().first().and_then(|g| Some((g.util_gpu?, g.clock_gpu?, g.power?)));
+    }
+    Some(m)
 }
 
 impl Module {

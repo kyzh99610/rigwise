@@ -24,6 +24,7 @@ mod wuerr;
 mod wufix;
 mod hw;
 mod nvml;
+mod nvapi;
 mod adlx;
 mod accel;
 mod display;

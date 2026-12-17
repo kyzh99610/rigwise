@@ -347,10 +347,21 @@ fn reasons(bits: u64) -> Vec<String> {
         (0x40, tk!("过热保护")),
         (0x80, tk!("电源制动")),
         (0x100, tk!("显示时钟设置")),
+        // nvidia-smi's "Board Limit" and "Reliability"; 0x400 is the only bit an RTX 5070 reports when
+        // it sits at its top clock (GPU-Z: "VRel", the highest voltage NVIDIA allows for the chip's
+        // life; checked against nvidia-smi 621.47 on the 13900KS, 2026-12-17)
+        (0x200, tk!("板卡限制")),
+        (0x400, tk!("电压上限")),
     ] {
         if bits & b != 0 {
             v.push(crate::i18n::t(t));
         }
+    }
+    // a reason newer drivers add: say there is one instead of "not limited" (0x2 application clocks,
+    // deprecated, and 0x10 SLI sync boost are left out)
+    let other = bits & !0x7FF;
+    if other != 0 {
+        v.push(tr!("其他原因（{bits}）", bits = format!("0x{other:X}")));
     }
     if v.is_empty() && bits & 0x1 != 0 {
         v.push(tr!("空闲"));
