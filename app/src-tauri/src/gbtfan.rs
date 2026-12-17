@@ -4,20 +4,23 @@
 //! Like ASUS (asusfan.rs), GIGABYTE notebooks keep the fan tachometers in their embedded controller:
 //! LPC slot 1 answers with the ITE IT5571 EC's ID (0x5571), not a Super I/O chip, so superio.rs finds
 //! no fans. The firmware's WMI class `root\WMI:GB_WMIACPI_Get` (instance `ACPI\PNP0C14\DCK_0`, the one
-//! GIGABYTE Control Center reads) has getters `getRpm1` (CPU fan) and `getRpm2` (GPU fan) that return
-//! the EC's 16-bit tachometer word with its two bytes swapped (the EC keeps it big-endian): 0xE910 =
-//! 0x10E9 = 4329 RPM. Only getters of the Get class are called; the separate `GB_WMIACPI_Set` class
-//! (fan duty, fan modes, charging) is never touched.
+//! GIGABYTE Control Center reads) has getters `getRpm1` and `getRpm2` that return the EC's 16-bit
+//! tachometer word with its two bytes swapped (the EC keeps it big-endian): 0xE910 = 0x10E9 = 4329
+//! RPM. Only getters of the Get class are called; the separate `GB_WMIACPI_Set` class (fan duty, fan
+//! modes, charging) is never touched. The fans are named "风扇 1" / "风扇 2" as Control Center names
+//! them: neither Control Center nor aeroctl (an open-source Aero tool using the same getters) says
+//! which one cools the CPU and which the graphics card.
 //!
-//! Checked on a GIGABYTE AERO 15 YD (i7-11800H, 2026-12-16): at fan duty 137 of 229 (`GetCPUFanDuty`,
-//! 60 %) the fans read 4329 / 4312 RPM, at 229 of 229 (100 %) 5297 / 5780 RPM; HWiNFO 8.60 shows no
-//! fans on that laptop.
+//! Checked on a GIGABYTE AERO 15 YD (i7-11800H, 2026-12-16): Control Center's Fan 1 / Fan 2 showed
+//! the same values at the same moments as `getRpm1` / `getRpm2` (6 readings over 16 s, 5272–5284 /
+//! 5750–5765 RPM, the same RPM steps on both sides); at fan duty 137 of 229 (`GetCPUFanDuty`, 60 %)
+//! the fans read 4329 / 4312 RPM, at 229 of 229 5297 / 5780 RPM. HWiNFO 8.60 shows no fans there.
 
 use serde::Deserialize;
 use wmi::WMIConnection;
 
 /// (WMI getter, stable id)
-const FANS: [(&str, &str); 2] = [("getRpm1", "GBT_CPU"), ("getRpm2", "GBT_GPU")];
+const FANS: [(&str, &str); 2] = [("getRpm1", "GBT_1"), ("getRpm2", "GBT_2")];
 
 #[derive(Deserialize)]
 #[allow(non_camel_case_types, non_snake_case)]
