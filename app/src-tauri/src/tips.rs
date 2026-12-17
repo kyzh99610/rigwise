@@ -573,10 +573,14 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 (false, None) => {}
             }
         }
-        let mut how = vec![match (mem_over, mem_over_cpu(h)) {
-            (Some((_, rs)), _) => tr!("先排除超频：BIOS 里把内存改回标称的 {rs} MT/s，CPU 的 PBO / 曲线优化（或降压）恢复默认，观察一两周", rs),
-            (None, Some((_, spec))) => tr!("先排除超频：BIOS 里取消 CPU 的超频和降压，内存先关掉 XMP（按处理器支持的 {spec} MT/s 以内运行），观察一两周", spec),
-            (None, None) => tr!("先排除超频：BIOS 里取消 CPU 和内存的手动超频、降压，观察一两周"),
+        // 12th–14th-gen desktop boards have a BIOS option for exactly this; the CPU tips name it too
+        let mut how = vec![match (mem_over, mem_over_cpu(h), raptor_desktop(h)) {
+            (Some((_, rs)), _, true) => tr!("先排除超频：BIOS 里选 Intel Default Settings（取消 CPU 的超频和降压），内存改回标称的 {rs} MT/s，观察一两周", rs),
+            (Some((_, rs)), _, false) => tr!("先排除超频：BIOS 里把内存改回标称的 {rs} MT/s，CPU 的 PBO / 曲线优化（或降压）恢复默认，观察一两周", rs),
+            (None, Some((_, spec)), true) => tr!("先排除超频：BIOS 里选 Intel Default Settings（取消 CPU 的超频和降压），内存先关掉 XMP（按处理器支持的 {spec} MT/s 以内运行），观察一两周", spec),
+            (None, Some((_, spec)), false) => tr!("先排除超频：BIOS 里取消 CPU 的超频和降压，内存先关掉 XMP（按处理器支持的 {spec} MT/s 以内运行），观察一两周", spec),
+            (None, None, true) => tr!("先排除超频：BIOS 里选 Intel Default Settings，取消 CPU 和内存的手动超频、降压，观察一两周"),
+            (None, None, false) => tr!("先排除超频：BIOS 里取消 CPU 和内存的手动超频、降压，观察一两周"),
         }];
         if let Some((_, d)) = gpu_raised.filter(|_| !h.board.laptop) {
             how.push(if h.gpu_tuners.is_empty() {
@@ -1503,7 +1507,8 @@ mod tests {
         let x = by(&h, "c89bbbf3").expect("xmp tip");
         assert!(x.level == "warn" && x.title.contains("3200") && x.detail.contains("插满 4 条") && x.how[0].contains("Ai Overclock Tuner"), "{x:?}");
         assert!(by(&h, "38d88195").is_none());
-        assert!(by(&h, "a795e380").expect("crash tip").how[0].contains("关掉 XMP"));
+        let crash = by(&h, "a795e380").expect("crash tip");
+        assert!(crash.how[0].contains("关掉 XMP") && crash.how[0].contains("Intel Default Settings"), "{crash:?}");
         // DDR5, or a speed within the spec: nothing new
         h.memory.modules.iter_mut().for_each(|m| (m.speed, m.configured) = (3200, 3200));
         assert!(by(&h, "c89bbbf3").is_none());
