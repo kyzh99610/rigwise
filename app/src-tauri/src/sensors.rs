@@ -443,6 +443,9 @@ pub fn release_ring0() {
     RELEASE.store(true, Ordering::Relaxed);
 }
 
+/// Attempts to open the Super I/O when it fails for a reason that may pass (30 s apart).
+const FAN_TRIES: u32 = 6;
+
 #[derive(Default)]
 struct Ring0Mon {
     cpu: Option<msr::CpuMon>,
@@ -460,6 +463,8 @@ struct Ring0Mon {
     last_hwm: superio::Sample,
     last_dimms: Vec<(String, String, f64)>,
     fan_err: String,
+    /// failed attempts to open the Super I/O
+    fan_tries: u32,
     dimm_err: String,
     smu_err: String,
     smu_fails: u32,
@@ -529,11 +534,24 @@ impl Ring0Mon {
             }
         }
         if self.fans.is_none() && self.fan_err.is_empty() {
-            match superio::SuperIo::open() {
-                Ok(f) => self.fans = Some(f),
+            match superio::SuperIo::open_checked() {
+                Ok(f) => {
+                    if self.fan_tries > 0 {
+                        util::log(&tr!("风扇转速：第 {n} 次尝试读到了 {chip}", n = self.fan_tries + 1, chip = f.chip));
+                    }
+                    self.fans = Some(f);
+                }
+                // another monitor starting at the same moment (HWiNFO, the board maker's tool) can
+                // hold the bus or switch the chip's bank: try again with the next refresh (30 s)
+                Err(e) if e.transient && self.fan_tries + 1 < FAN_TRIES => {
+                    self.fan_tries += 1;
+                    if self.fan_tries == 1 {
+                        util::log(&tr!("风扇转速：{e}（30 秒后再试）", e = e.text));
+                    }
+                }
                 Err(e) => {
-                    util::log(&tr!("风扇转速：{e}", e));
-                    self.fan_err = e;
+                    util::log(&tr!("风扇转速：{e}", e = e.text));
+                    self.fan_err = e.text;
                 }
             }
         }
@@ -904,6 +922,7 @@ impl Sampler {
         add(self, "smu_soc_t", tr!("SoC 部分温度"), "°C", n.soc_temp, tr!("APU 芯片里 SoC 部分（内存控制器、Infinity Fabric 等）的温度"));
         add(self, "smu_gfx_t", tr!("核显温度"), "°C", n.gfx_temp, String::new());
         add(self, "smu_l3_t", tr!("L3 缓存温度"), "°C", n.l3_temp, String::new());
+        add(self, "smu_l3_clk", tr!("L3 缓存频率"), "MHz", n.l3_clock, String::new());
         let skin = n.skin_limit.map(|x| tr!("处理器估算的机身表面温度；到 {v} °C 时它会压低持续功耗", v = format!("{x:.0}"))).unwrap_or_default();
         add(self, "smu_skin", tr!("机身表面温度（估算）"), "°C", n.skin_temp, skin);
         add(self, "smu_iod", tr!("IO 芯片热点温度 (IOD)"), "°C", n.iod_temp, String::new());
@@ -925,6 +944,9 @@ impl Sampler {
         add(self, "smu_fclk", tr!("Infinity Fabric 频率 (FCLK)"), "MHz", n.fclk, String::new());
         add(self, "smu_uclk", tr!("内存控制器频率 (UCLK)"), "MHz", n.uclk, String::new());
         add(self, "smu_mclk", tr!("内存频率 (MCLK)"), "MHz", n.mclk, tr!("DDR 的传输速率是它的 2 倍"));
+        let bw = tr!("整颗芯片（处理器核心、核显、外设）读写内存的速度");
+        add(self, "smu_dram_r", tr!("内存读取带宽"), "GB/s", n.dram_read, bw.clone());
+        add(self, "smu_dram_w", tr!("内存写入带宽"), "GB/s", n.dram_write, bw);
     }
 
     fn push(&mut self, out: &mut Vec<Reading>, key: &str, group: &str, label: &str, unit: &str, value: f64, note: &str) {
@@ -1211,6 +1233,24 @@ impl Sampler {
             }
             if let Some(x) = gpu.fan {
                 self.push(&mut r, &format!("{k}_fan"), &g, &tr!("风扇"), "%", x as f64, "");
+            }
+            match gpu.fan_rpm.as_slice() {
+                [] => {}
+                [x] => self.push(&mut r, &format!("{k}_rpm"), &g, &tr!("风扇转速"), "rpm", *x as f64, ""),
+                fans => {
+                    for (i, x) in fans.iter().enumerate() {
+                        self.push(&mut r, &format!("{k}_rpm{}", i + 1), &g, &tr!("风扇 {n} 转速", n = i + 1), "rpm", *x as f64, "");
+                    }
+                }
+            }
+            if let Some(x) = gpu.clock_video {
+                self.push(&mut r, &format!("{k}_vclk"), &g, &tr!("视频引擎频率"), "MHz", x as f64, "");
+            }
+            if let Some(x) = gpu.encoder {
+                self.push(&mut r, &format!("{k}_enc"), &g, &tr!("视频编码"), "%", x as f64, "");
+            }
+            if let Some(x) = gpu.decoder {
+                self.push(&mut r, &format!("{k}_dec"), &g, &tr!("视频解码"), "%", x as f64, "");
             }
             let why = if gpu.limits.is_empty() { tr!("没有受限") } else { gpu.limits.join(&tr!("、")) };
             self.push(&mut r, &format!("{k}_lim"), &g, &tr!("频率受限原因"), "", gpu.limits.len() as f64, &why);

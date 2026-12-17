@@ -2787,7 +2787,7 @@ type NvGpu = {
   pcie_max: string; pcie_slot_gen: number | null; clock_gpu_max: number | null; clock_mem_max: number | null; power_limit: number | null; power_default: number | null;
   power_min: number | null; power_max: number | null;
 };
-type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null };
+type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; chip: string; arch: string; spec: { shaders: number; units: number; bus: number | null } | null; mem_bus: number | null; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null };
 /** One L3 cache and the cores sharing it (a CCD on Ryzen); `vcache` = the stacked 3D V-Cache */
 type L3Domain = { size_kb: number; lps: number[]; cores: number[]; cores_text: string; vcache: boolean };
 /** AMD's 3D V-Cache Performance Optimizer; `summary` and `apps` arrive translated */
@@ -3092,9 +3092,12 @@ function pageHardware() {
         ${kv(t("显存"), g.vram ? vramSize(nv?.mem_total || g.vram) : "")}
         ${kv(t("驱动版本"), esc(nv?.driver || g.driver))}
         ${kv(t("驱动日期"), esc(g.driver_date))}
+        ${g.chip ? kv(t("图形芯片"), esc(`${g.chip} · ${g.arch}`)) : ""}
         ${nv ? kv(t("PCIe 连接"), `${esc(nv.pcie_now)}<span class="muted small">${esc(nv.pcie_slot_gen ? t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；空闲时会自动降速）", { max: nv.pcie_max, slot: nv.pcie_slot_gen }) : t("（最高 {max}，空闲时会自动降速）", { max: nv.pcie_max }))}</span>`) : g.link ? kv(t("PCIe 连接"), `${esc(g.link.now)}<span class="muted small">${esc(t("（最高 {max}）", { max: g.link.max }))}</span>`) : ""}
         ${kv("Resizable BAR", esc(rebar))}
         ${nv?.cores ? kv(t("CUDA 核心"), fx(nv.cores)) : ""}
+        ${g.spec ? (g.vendor === "Intel" ? kv(t("着色单元"), esc(t("{n}（{u} 个 Xe 核心）", { n: g.spec.shaders, u: g.spec.units }))) : kv(t("流处理器"), esc(t("{n}（{u} 个计算单元）", { n: g.spec.shaders, u: g.spec.units })))) : ""}
+        ${g.mem_bus ? kv(t("显存位宽"), esc(t("{n} 位", { n: g.mem_bus }))) : ""}
         ${nv?.power_limit ? kv(t("功耗墙"), `${fx(nv.power_limit)} W<span class="muted small">${esc(t("（默认 {def} W，可调 {min}–{max} W）", { def: fx(nv.power_default), min: fx(nv.power_min), max: fx(nv.power_max) }))}</span>`) : ""}
         ${nv?.clock_gpu_max ? kv(t("默认最高频率"), esc(t("核心 {gpu} MHz · 显存 {mem} MHz", { gpu: fx(nv.clock_gpu_max), mem: fx(nv.clock_mem_max) }))) : ""}
         ${nv && hw.nv_power ? kv(t("电源管理模式"), nvPowerMode(hw.nv_power.value)) : ""}
@@ -3295,7 +3298,7 @@ function memRing0(r: Ring0Hw) {
 // ---------------------------------------------------------------- live monitor
 function readingValue(r: Reading, v: number) {
   if (r.key.endsWith("_lim")) return esc(r.note);
-  const d = r.unit === "GB" ? 2 : r.unit === "MB/s" || r.unit === "W" || r.unit === "%" || r.unit === "A" ? 1 : r.unit === "ms" ? 2 : r.unit === "V" ? 3 : 0;
+  const d = r.unit === "GB" || r.unit === "GB/s" ? 2 : r.unit === "MB/s" || r.unit === "W" || r.unit === "%" || r.unit === "A" ? 1 : r.unit === "ms" ? 2 : r.unit === "V" ? 3 : 0;
   return `${fx(v, d)}${r.unit && r.unit !== "%" ? ` <span class="muted small">${esc(r.unit)}</span>` : r.unit}`;
 }
 

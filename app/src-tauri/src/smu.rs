@@ -101,6 +101,11 @@ pub(crate) struct Layout {
     pub ppt_slow: Option<usize>,
     pub gfx_temp: Option<usize>,
     pub l3_temp: Option<usize>,
+    /// L3 cache clock (GHz)
+    pub l3_clock: Option<usize>,
+    /// DRAM read and write bandwidth of the whole chip (GB/s)
+    pub dram_read: Option<usize>,
+    pub dram_write: Option<usize>,
     /// skin temperature tracking (STT): the SMU's estimate of the case surface temperature
     pub skin_limit: Option<usize>,
     pub skin_temp: Option<usize>,
@@ -159,6 +164,9 @@ const RAPHAEL_2CCD: Layout = Layout {
     ppt_slow: None,
     gfx_temp: None,
     l3_temp: None,
+    l3_clock: None,
+    dram_read: None,
+    dram_write: None,
     skin_limit: None,
     skin_temp: None,
 };
@@ -240,6 +248,9 @@ const PHOENIX: Layout = Layout {
     ppt_slow: None,
     gfx_temp: None,
     l3_temp: None,
+    l3_clock: None,
+    dram_read: None,
+    dram_write: None,
     skin_limit: None,
     skin_temp: None,
 };
@@ -298,6 +309,9 @@ const CEZANNE: Layout = Layout {
     ppt_slow: s(5),
     gfx_temp: s(19),
     l3_temp: s(386),
+    l3_clock: None,
+    dram_read: None,
+    dram_write: None,
     skin_limit: s(22),
     skin_temp: s(23),
 };
@@ -316,9 +330,15 @@ const CEZANNE: Layout = Layout {
 /// cell tracks HWiNFO's EDC current, so the EDC value is not shown. 325 is each core's clock as
 /// ratio × 100 MHz, which this board's 105 MHz reference clock makes 5 % low (HWiNFO's "Clock"
 /// 5660 MHz, the cell 5.37 GHz): not used. 309 looks like per-core voltage but is a time average
-/// (1.25–1.30 V while HWiNFO's per-core VID reads 1.32 V): not shown. Also seen, not used: IOD
-/// average 106. 0x620205 (2 CCDs) has more per-core slots, so its offsets after the scalars differ:
-/// not decoded.
+/// (1.25–1.30 V while HWiNFO's per-core VID reads 1.32 V): not shown. A third recording (95 s:
+/// idle, one busy thread, then a memory copy) found the L3 cache temperature 448 (within 0.3 °C of
+/// HWiNFO's "L3 Cache (CCD1)"), the L3 clock 451 (GHz; 5.696 under load, HWiNFO 5695 MHz) and the
+/// DRAM read / write bandwidth 96 / 97 (GB/s; 25.4 / 15.5 during the copy, HWiNFO 25.5 / 15.4;
+/// 87 / 88 run about 0.6 / 0.05 GB/s lower, presumably without the display engine's reads, since the
+/// integrated graphics drive the screen here). Also seen, not used: IOD average 106 (a steady 0.6 °C
+/// above HWiNFO's "CPU IOD Average"), 274 (a frequency limit in GHz that never lined up with
+/// HWiNFO's "Frequency Limit - Global"). 0x620205 (2 CCDs) has more per-core slots, so its offsets
+/// after the scalars differ: not decoded.
 const GRANITE_RIDGE_1CCD: Layout = Layout {
     version: 0x0062_0105,
     size: 0x724,
@@ -356,7 +376,10 @@ const GRANITE_RIDGE_1CCD: Layout = Layout {
     ppt_slow_limit: None,
     ppt_slow: None,
     gfx_temp: None,
-    l3_temp: None,
+    l3_temp: s(448),
+    l3_clock: s(451),
+    dram_read: s(96),
+    dram_write: s(97),
     skin_limit: None,
     skin_temp: None,
 };
@@ -423,6 +446,11 @@ pub struct PmNow {
     pub ppt_slow_limit: Option<f64>,
     pub gfx_temp: Option<f64>,
     pub l3_temp: Option<f64>,
+    /// L3 cache clock in MHz
+    pub l3_clock: Option<f64>,
+    /// DRAM read and write bandwidth in GB/s
+    pub dram_read: Option<f64>,
+    pub dram_write: Option<f64>,
     pub skin_temp: Option<f64>,
     pub skin_limit: Option<f64>,
 }
@@ -485,6 +513,9 @@ pub(crate) fn decode(l: &Layout, t: &[f32], cores: usize) -> Result<PmNow, Strin
         ppt_slow_limit: within(c(l.ppt_slow_limit), 1.0, 5000.0),
         gfx_temp: within(c(l.gfx_temp), 1.0, 125.0),
         l3_temp: within(c(l.l3_temp), 1.0, 125.0),
+        l3_clock: within(c(l.l3_clock).map(|g| (g * 1000.0).round()), 100.0, 8000.0),
+        dram_read: within(c(l.dram_read), 0.0, 1000.0),
+        dram_write: within(c(l.dram_write), 0.0, 1000.0),
         skin_temp: within(c(l.skin_temp), 1.0, 100.0),
         skin_limit: within(c(l.skin_limit), 20.0, 100.0),
     };
@@ -684,7 +715,7 @@ mod tests {
         for l in LAYOUTS {
             let last = [l.core_power, l.core_volt, l.core_temp, l.core_freq, l.core_freq_eff].iter().flatten().map(|b| b + l.slots).max().unwrap_or(0);
             let rail_end = |v: Option<usize>| v.map(|i| i + if l.svi >= 3 { 3 } else { 2 });
-            let scalars = [l.ppt, l.fclk, l.mclk, l.vddp, l.iod_temp, rail_end(l.svi_vdd), rail_end(l.svi_soc), rail_end(l.svi_misc), l.l3_temp, l.skin_temp]
+            let scalars = [l.ppt, l.fclk, l.mclk, l.vddp, l.iod_temp, rail_end(l.svi_vdd), rail_end(l.svi_soc), rail_end(l.svi_misc), l.l3_temp, l.l3_clock, l.dram_read, l.dram_write, l.skin_temp]
                 .iter()
                 .flatten()
                 .max()
@@ -797,6 +828,8 @@ mod tests {
         assert_eq!((r3(n.misc.volts), r1(n.misc.amps), r1(n.misc.vrm_temp)), (Some(1.1), Some(7.2), Some(49.0)));
         assert_eq!((r1(n.iod_temp), n.vddp, n.soc_temp), (Some(48.3), None, None));
         assert_eq!((n.fclk, n.uclk, n.mclk), (Some(2000.0), Some(2600.0), Some(2600.0)));
+        assert_eq!((r1(n.l3_temp), n.l3_clock), (Some(44.2), Some(5645.0)));
+        assert_eq!((r3(n.dram_read), r3(n.dram_write)), (Some(1.312), Some(0.269)));
         assert_eq!(n.cores.len(), 8);
         let c3 = &n.cores[3];
         assert_eq!((r1(c3.power), c3.voltage, c3.mhz, r1(c3.temp)), (Some(13.3), None, Some(5645.0), Some(72.1)));

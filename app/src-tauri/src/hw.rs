@@ -1037,6 +1037,13 @@ pub struct GpuInfo {
     pub shared: u64,
     pub driver: String,
     pub driver_date: String,
+    /// chip code and architecture from the PCI ID ("GB206", "Blackwell"; empty when unknown)
+    pub chip: String,
+    pub arch: String,
+    /// shader count and memory bus of AMD / Intel cards from `gpudb` (NVIDIA's come from NVML)
+    pub spec: Option<crate::gpudb::Spec>,
+    /// memory bus width in bits (NVML for NVIDIA, else `spec`)
+    pub mem_bus: Option<u32>,
     pub nv: Option<nvml::NvGpu>,
     /// PCIe link as Windows recorded it at device start (pcie.rs); NVML's live link wins for NVIDIA
     pub link: Option<crate::pcie::Link>,
@@ -1099,12 +1106,17 @@ fn gpus() -> Vec<GpuInfo> {
         let w = bus
             .and_then(|b| wmi_gpus.iter().find(|g| g.name == name && crate::pcie::bus_number(&g.pnp) == Some(b)))
             .or_else(|| wmi_gpus.iter().find(|g| g.name == name));
+        let chip = crate::gpudb::chip(d.VendorId as u16, d.DeviceId as u16);
+        let spec = if d.VendorId == 0x10DE { None } else { crate::gpudb::spec(&name, chip.as_ref(), d.DedicatedVideoMemory as u64) };
+        let lanes = crate::pcie::board_lanes(&name, chip.as_ref());
         let nvm = if d.VendorId == 0x10DE && !nv.is_empty() {
             let k = bus
                 .and_then(|b| nv.iter().position(|g| g.bus == Some(b)))
                 .or_else(|| nv.iter().position(|g| g.name == name || g.name.starts_with(&format!("{name} #"))))
                 .unwrap_or(0);
-            Some(nv.remove(k))
+            let mut g = nv.remove(k);
+            g.pcie_max = crate::pcie::cap_text(&g.pcie_max, lanes);
+            Some(g)
         } else {
             None
         };
@@ -1119,7 +1131,11 @@ fn gpus() -> Vec<GpuInfo> {
             shared: d.SharedSystemMemory as u64,
             driver: w.map(|g| if g.friendly_version.is_empty() { g.driver_version.clone() } else { tr!("{version}（{raw}）", version = g.friendly_version, raw = g.driver_version) }).unwrap_or_default(),
             driver_date: w.map(|g| g.driver_date.clone()).unwrap_or_default(),
-            link: w.and_then(|g| gpu_link(&g.pnp, &name, vendor)),
+            link: w.and_then(|g| gpu_link(&g.pnp, &name, vendor, lanes)),
+            chip: chip.map(|c| c.code.to_string()).unwrap_or_default(),
+            arch: chip.map(|c| c.arch.to_string()).unwrap_or_default(),
+            spec,
+            mem_bus: nvm.as_ref().and_then(|n| n.mem_bus).or(spec.and_then(|s| s.bus)),
             name,
             nv: nvm,
             bus,
@@ -1138,11 +1154,10 @@ fn gpus() -> Vec<GpuInfo> {
 /// PCIe link of a graphics adapter. None for integrated graphics (an internal connection, not a
 /// slot). Behind a switch on the card Windows knows only the GPU-to-switch link (always full speed):
 /// AMD's driver gives the slot link, the card's capability stays Windows'; other makers' cards get none.
-fn gpu_link(pnp: &str, name: &str, vendor: &str) -> Option<crate::pcie::Link> {
+fn gpu_link(pnp: &str, name: &str, vendor: &str, lanes: Option<u32>) -> Option<crate::pcie::Link> {
     if crate::display::integrated(name, vendor) == Some(true) {
         return None;
     }
-    let lanes = crate::pcie::board_lanes(name);
     let l = crate::pcie::of_device(pnp)?;
     if !crate::pcie::behind_own_switch(pnp) {
         return Some(l.cap_width(lanes));
@@ -1782,6 +1797,19 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         line(&tr!("显存"), &vram_text(g.nv.as_ref().map(|n| n.mem_total).filter(|m| *m > 0).unwrap_or(g.vram)));
         line(&tr!("驱动"), &format!("{} {}", g.driver, g.driver_date));
         line(&tr!("硬件 ID"), &g.ids);
+        if !g.chip.is_empty() {
+            line(&tr!("图形芯片"), &format!("{} · {}", g.chip, g.arch));
+        }
+        if let Some(s) = g.spec {
+            if g.vendor == "Intel" {
+                line(&tr!("着色单元"), &tr!("{n}（{u} 个 Xe 核心）", n = s.shaders, u = s.units));
+            } else {
+                line(&tr!("流处理器"), &tr!("{n}（{u} 个计算单元）", n = s.shaders, u = s.units));
+            }
+        }
+        if let Some(b) = g.mem_bus {
+            line(&tr!("显存位宽"), &tr!("{n} 位", n = b));
+        }
         if let Some(n) = &g.nv {
             line("VBIOS", &n.vbios);
             line(
