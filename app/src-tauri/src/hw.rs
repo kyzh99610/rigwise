@@ -1765,7 +1765,9 @@ pub fn ring0_info() -> Ring0Hw {
         Err(e) => r.power_err = e,
     }
     if crate::msr::ident().0 == crate::msr::Vendor::Intel {
-        match crate::msr::measure_bclk() {
+        // about one measurement in ten finds no three cores that held their multiplier (13900KS,
+        // 2026-12-17): one more try, about 0.4 s
+        match crate::msr::measure_bclk().or_else(|_| crate::msr::measure_bclk()) {
             Ok(v) => r.bclk = Some(v),
             Err(e) => r.bclk_err = e,
         }
