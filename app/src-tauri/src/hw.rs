@@ -1173,6 +1173,10 @@ pub struct Os {
     pub runtime_last: String,
     /// hardware errors Windows recorded in the same 30 days (WHEA)
     pub hw_errors: crate::whea::HwErrors,
+    /// the active power plan as Windows names it (in the user's language) and its minimum processor
+    /// state on mains power, %
+    pub power_plan: String,
+    pub cpu_min_state: Option<u32>,
 }
 
 /// A blue screen as Windows wrote it into Kernel-Power 41 at the next start.
@@ -1333,6 +1337,38 @@ fn runtime_crashes(o: &mut Os) {
     o.runtime_last = last.map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
 }
 
+/// The active power plan and its minimum processor state on mains power. "High performance" and
+/// "Ultimate Performance" set it to 100 %: every busy core then runs at its top clock and voltage,
+/// even under a light load. 13900KS test PC (2026-12-17, "High performance"): 6–12 % CPU load, the
+/// cores at ~160 % of the 3.2 GHz base, package 62–68 W (cores 55–60 W) by the Energy Meter counters.
+fn power_plan(o: &mut Os) {
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::System::Power::{PowerGetActiveScheme, PowerReadACValueIndex, PowerReadFriendlyName};
+    use windows::core::GUID;
+    // GUID_PROCESSOR_SETTINGS_SUBGROUP / GUID_PROCESSOR_THROTTLE_MINIMUM (winnt.h)
+    const PROCESSOR: GUID = GUID::from_u128(0x54533251_82be_4824_96c1_47b60b740d00);
+    const MIN_STATE: GUID = GUID::from_u128(0x893dee8e_2bef_41e0_89c6_b55d0929964c);
+    unsafe {
+        let mut g: *mut GUID = std::ptr::null_mut();
+        if PowerGetActiveScheme(None, &mut g).is_err() || g.is_null() {
+            return;
+        }
+        let mut v = 0u32;
+        if PowerReadACValueIndex(None, Some(g), Some(&PROCESSOR), Some(&MIN_STATE), &mut v).is_ok() {
+            o.cpu_min_state = Some(v);
+        }
+        let mut size = 0u32;
+        let _ = PowerReadFriendlyName(None, Some(g), None, None, None, &mut size);
+        if size >= 2 {
+            let mut buf = vec![0u16; size as usize / 2];
+            if PowerReadFriendlyName(None, Some(g), None, None, Some(buf.as_mut_ptr() as *mut u8), &mut size).is_ok() {
+                o.power_plan = String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(buf.len())]);
+            }
+        }
+        let _ = LocalFree(Some(HLOCAL(g as _)));
+    }
+}
+
 fn os() -> Os {
     let k = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
     let mut o = Os { arch: util::native_arch(), computer: util::env("COMPUTERNAME"), ..Default::default() };
@@ -1373,6 +1409,7 @@ fn os() -> Os {
     o.uptime = tr!("{d} 天 {h} 小时 {m} 分", d = secs / 86400, h = secs % 86400 / 3600, m = secs % 3600 / 60);
     unexpected_restarts(&mut o);
     runtime_crashes(&mut o);
+    power_plan(&mut o);
     o.hw_errors = crate::whea::scan(30);
     o
 }

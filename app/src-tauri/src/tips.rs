@@ -711,6 +711,26 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         ));
     }
 
+    // ---- power plan: a minimum processor state of 100 % ("High performance", "Ultimate Performance")
+    // keeps busy cores at their top clock and voltage even under a light load. Desktops only: laptops
+    // switch with their maker's performance modes.
+    if let (Some(n), false) = (h.os.cpu_min_state.filter(|v| *v >= 90), h.board.laptop) {
+        let plan = if h.os.power_plan.is_empty() { tr!("当前计划") } else { h.os.power_plan.clone() };
+        let raptor = raptor_desktop(h);
+        let mut detail = tr!("这样只要有一点点活（开着浏览器、聊天软件），处理器核心就升到最高频率和电压，不会按需降下来：多耗电、多发热，风扇更吵，平时用和玩游戏都几乎不会因此更快。Windows 默认的“平衡”计划按需要升降频率，有负载时一样能跑满。");
+        if raptor {
+            detail.push_str(&tr!("Intel 说 13、14 代台式机处理器的不稳定（Vmin 偏移）和空闲、轻负载时偏高的电压有关；这个设置让核心在轻负载时也保持最高频率和对应的高电压。"));
+        }
+        t.push(tip(
+            "153f5c73",
+            if raptor { "warn" } else { "info" },
+            "CPU",
+            &tr!("电源计划“{plan}”把最小处理器状态设成了 {n}%", plan, n),
+            &detail,
+            &[&tr!("按 Win+R，输入 powercfg.cpl 回车，选“平衡”"), &tr!("想保留现在的计划：点它旁边的“更改计划设置”→“更改高级电源设置”→“处理器电源管理”→“最小处理器状态”，把“接通电源”改成 5%")],
+        ));
+    }
+
     // ---- CPU power limits (read through PawnIO)
     if let Some(p) = h.ring0.power.as_ref().filter(|_| is_intel(h)) {
         let pl1 = effective_limit(p.pl1, p.pl1_on, p.mmio_pl1);
@@ -1754,6 +1774,27 @@ mod tests {
         // switched on and running 180 Hz: nothing to say
         h.displays = vec![crate::display::Display { refresh: 180.0, max_refresh: 180, ..d }];
         assert!(!super::tips(&h, false).iter().any(|x| x.id == "383bc634" || x.id == "ae255a86"));
+    }
+
+    #[test]
+    fn high_performance_power_plan() {
+        // the 13900KS test PC (2026-12-17): "High performance", minimum processor state 100 %
+        let mut h = intel(0xB7, "13th Gen Intel(R) Core(TM) i9-13900KS", "0x12F");
+        let find = |h: &crate::hw::HwInfo| super::tips(h, false).into_iter().find(|x| x.id == "153f5c73");
+        h.os.power_plan = "高性能".into();
+        h.os.cpu_min_state = Some(5);
+        assert!(find(&h).is_none());
+        h.os.cpu_min_state = Some(100);
+        let t = find(&h).expect("power plan tip");
+        assert!(t.level == "warn" && t.title.contains("“高性能”") && t.title.contains("100%") && t.detail.contains("Vmin"), "{t:?}");
+        // another desktop CPU: the same advice without the Raptor Lake part
+        h.cpu.model = 0x97;
+        h.cpu.name = "12th Gen Intel(R) Core(TM) i7-12700K".into();
+        let t = find(&h).expect("power plan tip");
+        assert!(t.level == "info" && !t.detail.contains("Vmin"), "{t:?}");
+        // laptops switch with their maker's modes
+        h.board.laptop = true;
+        assert!(find(&h).is_none());
     }
 
     fn g513qy() -> crate::hw::HwInfo {

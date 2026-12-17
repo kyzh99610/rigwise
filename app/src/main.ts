@@ -2799,6 +2799,7 @@ type Bsod = { time: string; code: number; params: number[]; name: string; bit_fl
 type Os = {
   name: string; version: string; build: string; installed: string; upgraded: string; uptime: string; arch: string; computer: string;
   unexpected: number; unexpected_bsod: number; unexpected_last: string; bsods?: Bsod[]; hw_errors?: HwErrors;
+  power_plan?: string; cpu_min_state?: number | null;
 };
 type ErrGroup = { kind: string; fatal: boolean; count: number; last: string; place: string; what: string };
 type HwErrors = { days: number; boot: number; boot_last: string; groups: ErrGroup[] };
@@ -3131,6 +3132,7 @@ function pageHardware() {
     ${kv(t("安装日期"), esc(o.installed))}
     ${o.upgraded ? kv(t("最近一次大版本升级"), esc(o.upgraded)) : ""}
     ${kv(t("已运行"), esc(o.uptime))}
+    ${o.power_plan ? kv(t("电源计划"), `${esc(o.power_plan)}${o.cpu_min_state != null ? `<span class="muted small">${esc(t("（最小处理器状态 {n}%）", { n: o.cpu_min_state }))}</span>` : ""}`) : ""}
     ${o.unexpected ? kv(t("意外重启"), `<span class="warn-text">${esc(t("最近 30 天 {n} 次", { n: o.unexpected }))}</span><span class="muted small">${esc(o.unexpected_bsod ? t("（其中蓝屏 {b} 次，最近一次 {last}）", { b: o.unexpected_bsod, last: o.unexpected_last }) : t("（都没有蓝屏，最近一次 {last}）", { last: o.unexpected_last }))}</span>`) : ""}
     ${o.bsods?.length ? kv(t("蓝屏代码"), `${esc([...new Set(o.bsods.map((b) => b.name))].join(t("、")))}${o.bsods.some((b) => b.bit_flip) ? `<span class="muted small">${esc(t("（有一次出错地址只差一个二进制位，像是硬件让数据翻转了一位）"))}</span>` : ""}`) : ""}
     ${hwErrKv(o.hw_errors)}
