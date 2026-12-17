@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{adlx, asusfan, clock, disk, gbtfan, msr, nvml, pdh, procs, ring0, sharedmem, smu, spd, superio, system, util};
 
@@ -134,6 +134,8 @@ pub struct Snapshot {
     pub fans_note: String,
     /// why the AMD SMU sensor table is missing on a Ryzen ("" when shown or not tried)
     pub smu_note: String,
+    /// measuring goes on in the background (setting `background_monitor`)
+    pub background: bool,
 }
 
 // ------------------------------------------------------------------ control
@@ -148,12 +150,24 @@ struct Ctl {
     probe: bool,
     /// publish readings in shared memory (setting `shared_memory`)
     shared: bool,
+    /// keep measuring while nothing looks (setting `background_monitor`), so min / max / average
+    /// and the history cover the time the window was closed to the tray
+    background: bool,
+    /// the tray's hover panel is on screen: send it every sample
+    flyout: bool,
+    /// the hover panel was shown lately: keep sampling until then, so the next hover is instant
+    peek_until: Option<Instant>,
 }
 
 impl Ctl {
     /// Somebody looks at or records the readings (not just the shared memory in the background).
     fn watched(&self) -> bool {
         self.want || self.log.is_some() || self.holds > 0
+    }
+
+    /// Anything at all needs samples.
+    fn needed(&self) -> bool {
+        self.watched() || self.shared || self.background || self.flyout || self.peek_until.is_some_and(|t| Instant::now() < t)
     }
 }
 
@@ -210,6 +224,28 @@ pub fn set_shared(app: &AppHandle, on: bool) {
     }
 }
 
+/// Measure in the background (setting `background_monitor`) or only while something looks.
+pub fn set_background(app: &AppHandle, on: bool) {
+    if ctl(|c| std::mem::replace(&mut c.background, on)) != on {
+        util::log(&if on { tr!("后台监测：已开启") } else { tr!("后台监测：已关闭") });
+    }
+    if on {
+        ensure_running(app);
+    }
+}
+
+/// The tray's hover panel appeared or went away. Sampling goes on for a minute after it closed,
+/// so hovering again shows current numbers at once.
+pub fn set_flyout(app: &AppHandle, visible: bool) {
+    ctl(|c| {
+        c.flyout = visible;
+        c.peek_until = Some(Instant::now() + Duration::from_secs(60));
+    });
+    if visible {
+        ensure_running(app);
+    }
+}
+
 /// Turn the live clock measurement on or off; returns the previous setting.
 pub fn set_probe(on: bool) -> bool {
     ctl(|c| std::mem::replace(&mut c.probe, on))
@@ -249,12 +285,156 @@ fn set_throttle(r: &mut [Reading], key: &str, t: Option<f64>) {
 
 static RELEASE: AtomicBool = AtomicBool::new(false);
 
-/// Latest CPU package temperature for the tray tooltip (only while the sampler runs).
-static LAST_TEMP: Mutex<Option<(f64, Instant)>> = Mutex::new(None);
+/// The newest sample (without the process list), for the tray's tooltip and hover panel.
+static LATEST: Mutex<Option<(Snapshot, Instant)>> = Mutex::new(None);
+
+/// The sample from the last few seconds, if the sampler is running.
+pub fn latest() -> Option<Snapshot> {
+    LATEST.lock().ok()?.as_ref().filter(|(_, t)| t.elapsed() < Duration::from_secs(5)).map(|(s, _)| s.clone())
+}
 
 /// CPU temperature from the last few seconds, if the sampler measured one.
 pub fn recent_cpu_temp() -> Option<f64> {
-    LAST_TEMP.lock().ok()?.filter(|(_, t)| t.elapsed() < Duration::from_secs(5)).map(|(v, _)| v)
+    let l = LATEST.lock().ok()?;
+    let (s, _) = l.as_ref().filter(|(_, t)| t.elapsed() < Duration::from_secs(5))?;
+    s.readings.iter().find(|r| r.key == "cpu_temp" || r.key == "cpu_tctl").map(|r| r.value)
+}
+
+// ------------------------------------------------------------------ history (curves)
+
+/// 1-second values kept: the last 10 minutes.
+const FINE_SECS: u64 = 600;
+/// 1-minute averages and highs kept: the last 24 hours.
+const COARSE_MINS: u64 = 1440;
+
+#[derive(Default)]
+struct Series {
+    /// (unix second, value)
+    fine: std::collections::VecDeque<(u64, f32)>,
+    /// (unix minute, average, highest)
+    coarse: std::collections::VecDeque<(u64, f32, f32)>,
+    /// the minute being filled: (minute, sum, highest, count)
+    acc: Option<(u64, f64, f32, u32)>,
+}
+
+static HIST: Mutex<Option<HashMap<String, Series>>> = Mutex::new(None);
+
+/// Readings that get a curve: the headline numbers of the dashboard and the tray panel.
+fn kept(key: &str) -> bool {
+    let indexed = |prefix: &str, ends: &[&str]| {
+        key.strip_prefix(prefix).and_then(|r| r.split_once('_')).is_some_and(|(n, s)| n.parse::<i64>().is_ok() && ends.contains(&s))
+    };
+    matches!(key, "cpu_util" | "cpu_total" | "cpu_temp" | "cpu_tctl" | "cpu_pwr" | "mem_used")
+        || indexed("gpu", &["util", "temp", "pwr", "vram"])
+        || indexed("amd", &["util", "temp", "pwr", "tbp", "vram"])
+        || indexed("disk", &["act", "r", "w"])
+        || key.starts_with("eng_")
+        || key.starts_with("npu_")
+        || (key.starts_with("net_") && (key.ends_with("_r") || key.ends_with("_s")))
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Add one sample's headline readings to the curves.
+fn record(snap: &Snapshot, now: u64) {
+    let Ok(mut g) = HIST.lock() else { return };
+    let h = g.get_or_insert_with(HashMap::new);
+    let minute = now / 60;
+    for r in snap.readings.iter().filter(|r| kept(&r.key) && r.value.is_finite()) {
+        let v = ((r.value * 100.0).round() / 100.0) as f32;
+        let s = h.entry(r.key.clone()).or_default();
+        if s.fine.back().is_some_and(|(t, _)| *t >= now) {
+            continue;
+        }
+        s.fine.push_back((now, v));
+        while s.fine.front().is_some_and(|(t, _)| t + FINE_SECS <= now) {
+            s.fine.pop_front();
+        }
+        match &mut s.acc {
+            Some((m, sum, hi, n)) if *m == minute => {
+                *sum += v as f64;
+                *hi = hi.max(v);
+                *n += 1;
+            }
+            acc => {
+                if let Some((m, sum, hi, n)) = acc.take() {
+                    s.coarse.push_back((m, ((sum / n as f64 * 100.0).round() / 100.0) as f32, hi));
+                }
+                *acc = Some((minute, v as f64, v, 1));
+            }
+        }
+        while s.coarse.front().is_some_and(|(m, _, _)| m + COARSE_MINS <= minute) {
+            s.coarse.pop_front();
+        }
+    }
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct History {
+    /// unix time of the newest slot's start
+    pub now: u64,
+    /// seconds per slot: 1 (up to 10 minutes back) or 60
+    pub step: u64,
+    /// per reading: one value per slot, oldest first (null = nothing measured then);
+    /// for 60-second slots the average
+    pub avg: HashMap<String, Vec<Option<f32>>>,
+    /// for 60-second slots: the highest value in each (empty for 1-second slots)
+    pub max: HashMap<String, Vec<Option<f32>>>,
+}
+
+/// The curves of the last `span` seconds (all headline readings, or only `keys`).
+pub fn history(span: u64, keys: &[String]) -> History {
+    history_at(unix_now(), span, keys)
+}
+
+fn history_at(now: u64, span: u64, keys: &[String]) -> History {
+    let Ok(g) = HIST.lock() else { return History::default() };
+    let Some(h) = g.as_ref() else { return History { now, step: 1, ..Default::default() } };
+    let want = |k: &str| keys.is_empty() || keys.iter().any(|x| x == k);
+    let mut out = History { now, ..Default::default() };
+    if span <= FINE_SECS {
+        out.step = 1;
+        // end at the newest sample, not at a second that may not be measured yet: the caller adds
+        // the next live samples right after it, without a gap
+        if let Some(t) = h.values().filter_map(|s| s.fine.back().map(|x| x.0)).max().filter(|t| *t <= now && t + 3 >= now) {
+            out.now = t;
+        }
+        let now = out.now;
+        let n = span.max(2);
+        let first = now + 1 - n;
+        for (k, s) in h.iter().filter(|(k, _)| want(k)) {
+            let mut v = vec![None; n as usize];
+            for (t, x) in s.fine.iter().filter(|(t, _)| *t >= first && *t <= now) {
+                v[(t - first) as usize] = Some(*x);
+            }
+            if v.iter().any(|x| x.is_some()) {
+                out.avg.insert(k.clone(), v);
+            }
+        }
+    } else {
+        out.step = 60;
+        let minute = now / 60;
+        out.now = minute * 60;
+        let n = (span / 60).clamp(2, COARSE_MINS);
+        let first = minute + 1 - n;
+        for (k, s) in h.iter().filter(|(k, _)| want(k)) {
+            let (mut a, mut m) = (vec![None; n as usize], vec![None; n as usize]);
+            let partial = s.acc.map(|(mi, sum, hi, c)| (mi, ((sum / c as f64 * 100.0).round() / 100.0) as f32, hi));
+            for (mi, avg, hi) in s.coarse.iter().copied().chain(partial) {
+                if mi >= first && mi <= minute {
+                    a[(mi - first) as usize] = Some(avg);
+                    m[(mi - first) as usize] = Some(hi);
+                }
+            }
+            if a.iter().any(|x| x.is_some()) {
+                out.avg.insert(k.clone(), a);
+                out.max.insert(k.clone(), m);
+            }
+        }
+    }
+    out
 }
 
 /// Drop every PawnIO module the sampler holds (before the driver is uninstalled or the setting is
@@ -418,6 +598,8 @@ struct Sampler {
     laptop_fans: Option<LaptopFans>,
     laptop_fans_tried: bool,
     last_laptop_fans: Vec<(&'static str, u32)>,
+    /// a laptop or tablet (long-term battery)
+    battery: bool,
 }
 
 /// Laptop fans that the maker's firmware reports through WMI: their tachometers sit in the
@@ -627,6 +809,7 @@ impl Sampler {
             laptop_fans: None,
             laptop_fans_tried: false,
             last_laptop_fans: vec![],
+            battery: crate::hw::has_battery(),
         }
     }
 
@@ -740,7 +923,9 @@ impl Sampler {
         });
     }
 
-    fn sample(&mut self, with_procs: bool) -> Snapshot {
+    /// `light`: only the background needs this sample (nobody looks): on a PC with a battery the
+    /// graphics card libraries are left out, because asking NVML / ADLX wakes a sleeping laptop GPU.
+    fn sample(&mut self, with_procs: bool, light: bool) -> Snapshot {
         self.tick += 1;
         let mut snap = Snapshot { seconds: self.start.elapsed().as_secs(), ..Default::default() };
         let mut r: Vec<Reading> = vec![];
@@ -832,9 +1017,6 @@ impl Sampler {
                     self.push(&mut r, "cpu_temp", g, &tr!("CPU 封装温度"), "°C", t, &tj);
                 }
                 set_throttle(&mut r, "cpu_temp", throttle);
-                if let Ok(mut l) = LAST_TEMP.lock() {
-                    *l = Some((t, Instant::now()));
-                }
             }
             let hybrid = c.cores.iter().any(|x| x.kind == "E");
             for (kind, label) in [("", tr!("核心温度（最高）")), ("P", tr!("性能核温度（最高）")), ("E", tr!("能效核温度（最高）"))] {
@@ -973,7 +1155,8 @@ impl Sampler {
         self.push(&mut r, "pages", g, &tr!("硬盘换页"), "/s", v("pages"), &tr!("数值长期很高说明内存不够用"));
 
         // ---- graphics
-        let nv = nvml::live();
+        let skip_gpu = light && self.battery;
+        let nv = if skip_gpu { vec![] } else { nvml::live() };
         for gpu in &nv {
             let g = tr!("显卡 · {name}", name = gpu.name);
             let k = format!("gpu{}", gpu.index);
@@ -1006,7 +1189,7 @@ impl Sampler {
             self.push(&mut r, &format!("{k}_lim"), &g, &tr!("频率受限原因"), "", gpu.limits.len() as f64, &why);
         }
         snap.gpus = nv;
-        let amd = adlx::live();
+        let amd = if skip_gpu { vec![] } else { adlx::live() };
         for gpu in &amd {
             let g = tr!("显卡 · {name}", name = gpu.name);
             let k = format!("amd{}", gpu.index);
@@ -1334,6 +1517,11 @@ fn csv_cell(s: &str) -> String {
     if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
 }
 
+/// The window is on screen (not hidden to the tray, not minimized).
+fn window_shown(app: &AppHandle, label: &str) -> bool {
+    app.get_webview_window(label).is_some_and(|w| w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false))
+}
+
 fn run(app: AppHandle) {
     let clocks = Arc::new(Mutex::new(HashMap::new()));
     let stop_probe = Arc::new(AtomicBool::new(false));
@@ -1347,7 +1535,7 @@ fn run(app: AppHandle) {
     loop {
         let t0 = Instant::now();
         let quit = ctl(|c| {
-            if !c.watched() && !c.shared {
+            if !c.needed() {
                 c.running = false;
                 true
             } else {
@@ -1361,10 +1549,12 @@ fn run(app: AppHandle) {
             s.stats.clear();
             s.start = Instant::now();
         }
-        let watched = ctl(|c| c.watched());
+        let (watched, flyout, background) = ctl(|c| (c.watched(), c.flyout, c.background));
         // the process list is only for the monitor page
-        let mut snap = s.sample(s.tick % 2 == 0 && watched);
+        let mut snap = s.sample(s.tick % 2 == 0 && watched, !watched && !flyout);
         snap.probing = ctl(|c| c.probe);
+        snap.background = background;
+        record(&snap, unix_now());
         snap.logging = ctl(|c| {
             let Some((path, f, cols)) = c.log.as_mut() else { return String::new() };
             if cols.is_empty() {
@@ -1383,8 +1573,16 @@ fn run(app: AppHandle) {
             path.to_string_lossy().to_string()
         });
         publish(&mut shared, &snap);
-        if watched {
-            let _ = app.emit("sensors", &snap);
+        // a window closed to the tray or minimized needn't redraw every second: it asks for the
+        // history when it comes back
+        if watched && window_shown(&app, "main") {
+            let _ = app.emit_to("main", "sensors", &snap);
+        }
+        if flyout {
+            let _ = app.emit_to("flyout", "sensors", &snap);
+        }
+        if let Ok(mut l) = LATEST.lock() {
+            *l = Some((Snapshot { procs: None, ..snap }, Instant::now()));
         }
         let spent = t0.elapsed();
         if spent < Duration::from_millis(1000) {
@@ -1396,6 +1594,44 @@ fn run(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn curves_keep_seconds_and_minutes() {
+        use super::{Reading, Snapshot, history_at, kept, record};
+        assert!(kept("cpu_tctl") && kept("gpu0_temp") && kept("amd1_tbp") && kept("disk2_act") && kept("net_Wi-Fi_r") && kept("eng_Intel(R) UHD"));
+        assert!(!kept("cpu_kernel") && !kept("gpu0_clk") && !kept("disk2_resp") && !kept("fan_x") && !kept("gpux_temp"));
+        let snap = |v: f64| Snapshot { readings: vec![Reading { key: "cpu_pwr".into(), value: v, ..Default::default() }, Reading { key: "ctx".into(), value: v, ..Default::default() }], ..Default::default() };
+        // minute 1000 (t = 60000…60059): 10 samples, a 5-second gap, then 2 more
+        let t0 = 60_000;
+        for i in 0..10 {
+            record(&snap(i as f64), t0 + i);
+        }
+        record(&snap(50.0), t0 + 15);
+        record(&snap(50.0), t0 + 15); // the same second twice counts once
+        record(&snap(60.0), t0 + 16);
+        let h = history_at(t0 + 16, 20, &[]);
+        assert_eq!(h.step, 1);
+        let v = &h.avg["cpu_pwr"];
+        assert_eq!(v.len(), 20);
+        assert_eq!(v[3], Some(0.0)); // t0 + 0 is slot 3 of t0-3 … t0+16
+        assert_eq!(v[12], Some(9.0));
+        assert_eq!(v[13], None); // the gap
+        assert_eq!(v[18..], [Some(50.0), Some(60.0)]);
+        assert!(!h.avg.contains_key("ctx"));
+        // next minute: the finished one becomes a 1-minute slot, the running one is included too
+        record(&snap(100.0), t0 + 61);
+        let h = history_at(t0 + 61, 3600, &["cpu_pwr".to_string()]);
+        assert_eq!(h.step, 60);
+        let (a, m) = (&h.avg["cpu_pwr"], &h.max["cpu_pwr"]);
+        assert_eq!(a.len(), 60);
+        assert_eq!(a[58], Some(12.92)); // (0+…+9 + 50 + 60) / 12 = 155 / 12
+        assert_eq!(m[58], Some(60.0));
+        assert_eq!((a[59], m[59]), (Some(100.0), Some(100.0)));
+        assert_eq!(a[57], None);
+        // ten minutes later the 1-second values are gone, the minutes stay
+        let h = history_at(t0 + 61 + 700, 60, &[]);
+        assert!(!h.avg.contains_key("cpu_pwr"));
+    }
+
     #[test]
     fn energy_meter_names() {
         use super::{Emi, emi_kind};
@@ -1431,6 +1667,42 @@ mod tests {
         assert_eq!(n("Timer 0"), None);
     }
 
+    /// CPU time one sample costs, in the background and with the monitor page open:
+    /// `cargo test --lib live_sampler_cost -- --ignored --nocapture` (with the optimised dev profile
+    /// from CLAUDE.md for numbers close to a release build)
+    #[test]
+    #[ignore]
+    fn live_sampler_cost() {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        fn cpu_ms() -> f64 {
+            let (mut a, mut b, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+            unsafe {
+                let _ = GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut k, &mut u);
+            }
+            let ms = |f: FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64 / 10_000.0;
+            ms(k) + ms(u)
+        }
+        let clocks = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let mut s = super::Sampler::new(clocks);
+        let n = 20;
+        for (name, procs, light) in [("background", false, true), ("monitor page", true, false)] {
+            for _ in 0..3 {
+                std::thread::sleep(std::time::Duration::from_millis(1000));
+                s.sample(procs, light);
+            }
+            let (c0, t0) = (cpu_ms(), std::time::Instant::now());
+            for i in 0..n {
+                std::thread::sleep(std::time::Duration::from_millis(1000));
+                let snap = s.sample(procs && i % 2 == 0, light);
+                super::record(&snap, super::unix_now());
+            }
+            let c = cpu_ms() - c0;
+            let wall = t0.elapsed().as_secs_f64() * 1000.0;
+            println!("{name}: {:.1} ms CPU per sample = {:.2} % of one logical processor", c / n as f64, c / wall * 100.0);
+        }
+    }
+
     #[test]
     #[ignore]
     fn live_sensors() {
@@ -1441,7 +1713,7 @@ mod tests {
         let mut snap = None;
         for i in 0..n {
             std::thread::sleep(std::time::Duration::from_millis(1000));
-            let x = s.sample(true);
+            let x = s.sample(true, false);
             let ppt = x.readings.iter().find(|r| r.key == "smu_ppt").map(|r| r.value);
             println!("sample {} smu_ppt {:?}", i + 1, ppt);
             snap = Some(x);
