@@ -540,14 +540,49 @@ pub fn power_info() -> Result<PowerInfo, String> {
     let m = ring0::module(Mod::IntelMsr)?;
     let rd = |r: u64| m.call1("ioctl_read_msr", &[r]).ok();
     let units = rd(RAPL_POWER_UNIT).ok_or_else(|| tr!("读不到功耗单位"))?;
-    let pu = 1.0 / (1u64 << (units & 0xF)) as f64;
-    let tu = 1.0 / (1u64 << (units >> 16 & 0xF)) as f64;
+    let regs = PowerRegs {
+        units,
+        temp_target: rd(TEMPERATURE_TARGET),
+        limit: rd(PKG_POWER_LIMIT),
+        info: rd(PKG_POWER_INFO),
+        platform: rd(PLATFORM_INFO),
+        turbo: rd(TURBO_RATIO_LIMIT),
+        e_turbo: if ident_hybrid() { rd(SECONDARY_TURBO_RATIO_LIMIT) } else { None },
+        mmio: ring0::module(Mod::IntelMchbar).ok().and_then(|mm| mm.call1("ioctl_read_qword", &[0x59A0]).ok()),
+    };
+    Ok(decode_power(&regs))
+}
+
+/// The raw registers behind `PowerInfo` (None: not readable, or not an Intel hybrid CPU for `e_turbo`).
+#[derive(Default)]
+struct PowerRegs {
+    /// RAPL_POWER_UNIT 0x606
+    units: u64,
+    /// TEMPERATURE_TARGET 0x1A2
+    temp_target: Option<u64>,
+    /// PKG_POWER_LIMIT 0x610
+    limit: Option<u64>,
+    /// PKG_POWER_INFO 0x614
+    info: Option<u64>,
+    /// PLATFORM_INFO 0xCE
+    platform: Option<u64>,
+    /// TURBO_RATIO_LIMIT 0x1AD
+    turbo: Option<u64>,
+    /// SECONDARY_TURBO_RATIO_LIMIT 0x650
+    e_turbo: Option<u64>,
+    /// MCHBAR + 0x59A0
+    mmio: Option<u64>,
+}
+
+fn decode_power(r: &PowerRegs) -> PowerInfo {
+    let pu = 1.0 / (1u64 << (r.units & 0xF)) as f64;
+    let tu = 1.0 / (1u64 << (r.units >> 16 & 0xF)) as f64;
     let mut p = PowerInfo::default();
-    if let Some(t) = rd(TEMPERATURE_TARGET) {
+    if let Some(t) = r.temp_target {
         p.tjmax = Some((t >> 16 & 0xFF) as f64);
         p.tcc_offset = Some((t >> 24 & 0x3F) as u32);
     }
-    if let Some(v) = rd(PKG_POWER_LIMIT) {
+    if let Some(v) = r.limit {
         p.pl1 = Some((v & 0x7FFF) as f64 * pu);
         p.pl1_on = v >> 15 & 1 == 1;
         p.pl2 = Some((v >> 32 & 0x7FFF) as f64 * pu);
@@ -557,26 +592,22 @@ pub fn power_info() -> Result<PowerInfo, String> {
         p.tau = Some(2f64.powi(y) * (1.0 + z / 4.0) * tu);
         p.locked = v >> 63 & 1 == 1;
     }
-    if let Some(v) = rd(PKG_POWER_INFO) {
+    if let Some(v) = r.info {
         let t = (v & 0x7FFF) as f64 * pu;
         if t > 0.0 {
             p.tdp = Some(t);
         }
     }
-    if let Some(v) = rd(PLATFORM_INFO) {
+    if let Some(v) = r.platform {
         let b = (v >> 8 & 0xFF) as u32;
         p.base_ratio = (b > 0).then_some(b);
     }
-    p.turbo_ratios = rd(TURBO_RATIO_LIMIT).map(ratio_bytes).unwrap_or_default();
-    if ident_hybrid() {
-        p.e_turbo_ratios = rd(SECONDARY_TURBO_RATIO_LIMIT).map(ratio_bytes).unwrap_or_default();
+    p.turbo_ratios = r.turbo.map(ratio_bytes).unwrap_or_default();
+    p.e_turbo_ratios = r.e_turbo.map(ratio_bytes).unwrap_or_default();
+    if let Some(v) = r.mmio {
+        (p.mmio_pl1, p.mmio_pl2) = mmio_limits(v, pu);
     }
-    if let Ok(mm) = ring0::module(Mod::IntelMchbar) {
-        if let Ok(v) = mm.call1("ioctl_read_qword", &[0x59A0]) {
-            (p.mmio_pl1, p.mmio_pl2) = mmio_limits(v, pu);
-        }
-    }
-    Ok(p)
+    p
 }
 
 /// The second set of package limits in MCHBAR+0x59A0 (same layout as MSR 0x610). A limit counts
@@ -844,6 +875,36 @@ mod tests {
 #[cfg(test)]
 mod ratio_tests {
     use super::*;
+
+    /// The 13900KS test PC's registers as its elevated diagnostics file read them (2026-12-17,
+    /// ASUS BIOS 4505): what its hardware page shows and HWiNFO agreed with.
+    #[test]
+    fn real_13900ks_registers() {
+        let p = decode_power(&PowerRegs {
+            units: 0x0000_0000_000A_0E03,
+            temp_target: Some(0x0A64_1400),
+            limit: Some(0x0042_FFF8_00DF_FFF8),
+            info: Some(0x4B0),
+            platform: Some(0x0808_0838_F181_2000),
+            turbo: Some(0x3A3A_3A3B_3B3D_3D3D),
+            e_turbo: Some(0x2B2B_2B2B_2D2E_2E2E),
+            mmio: Some(0x1_0000),
+        });
+        assert_eq!((p.tjmax, p.tcc_offset), (Some(100.0), Some(10)));
+        // the board's "no limit": PL1 = PL2 = 4095 W, both on, τ 56 s, not locked
+        assert_eq!((p.pl1, p.pl1_on, p.pl2, p.pl2_on), (Some(4095.0), true, Some(4095.0), true));
+        assert_eq!((p.tau, p.locked), (Some(56.0), false));
+        // Intel's 13900KS base power, 150 W
+        assert_eq!(p.tdp, Some(150.0));
+        assert_eq!(p.base_ratio, Some(32));
+        // above Intel's spec (6.0 GHz with TVB, E-cores 4.3 GHz): tip 4c6fcb3c
+        assert_eq!(p.turbo_ratios, vec![61, 61, 61, 59, 59, 58, 58, 58]);
+        assert_eq!(p.e_turbo_ratios, vec![46, 46, 46, 45, 43, 43, 43, 43]);
+        // the memory-mapped copy has its enable bits clear: no second limit
+        assert_eq!((p.mmio_pl1, p.mmio_pl2), (None, None));
+        // limit reasons 0xD0001000 at idle: only "max turbo limit", which isn't throttling
+        assert!(limit_names(0xD000_1000 & 0xFFFF).is_empty());
+    }
 
     #[test]
     fn turbo_ratio_bytes() {

@@ -807,6 +807,28 @@ mod tests {
         assert_eq!(amd_channel(swapped, false, None).rfc, Some(560));
     }
 
+    /// MC0's registers on the 13900KS test PC (4 × 8 GB TEAMGROUP-UD4-3600, Samsung B-die, XMP
+    /// 3600 14-15-15-35 at 1.45 V, ASUS BIOS 4505), from its elevated diagnostics file of
+    /// 2026-12-17. HWiNFO 8.60 showed 1800 MHz, 14-15-15-35, tRC 50, tRFC 630, 2T, Gear 1 there.
+    #[test]
+    fn real_13900ks_ddr4() {
+        let pre = 0x0078_8C2A_u64 << 32 | 0x0F41_800F;
+        let pwrdn = 0x3106_602A_u64 << 32 | 0x026B_0588;
+        let (speed, gear) = intel_speed(Some(0x2E00_0490), 0x79E0_0124, 100_000.0 / 1000.0);
+        assert_eq!((speed, gear), (Some(3600.0), 1));
+        let t = intel_channel(pre, 0x1804_9226, 0x0C0B_0488, 0x110E_0A0A, 0x1830_3222, 0x0B0B_0408, pwrdn, 0x0E0E_0001, 0x09D8_36D9, false, speed.map(|s| 2000.0 / s));
+        assert_eq!(t.short(), "14-15-15-35");
+        assert_eq!((t.rc, t.rfc, t.rfc_ns), (50, Some(630), Some(350.0)));
+        assert_eq!(intel_cmd_rate(0x3FC0_0028), "2T");
+        // the same as the sticks' XMP profile
+        assert_eq!((t.faw, t.rrd_s, t.rrd_l), (Some(38), Some(9), Some(9)));
+        // the rest as decoded (the BIOS's own choice; HWiNFO showed the same set on 2026-12-13)
+        assert_eq!((t.cwl, t.wr, t.rtp, t.refi, t.cke, t.xp), (Some(14), Some(24), Some(12), Some(14041), Some(8), Some(11)));
+        assert_eq!((t.rdrd, t.rdwr, t.wrrd, t.wrwr), (Some([8, 4, 11, 12]), Some([10, 10, 14, 17]), Some([34, 25, 12, 12]), Some([8, 4, 11, 11])));
+        // two single-rank 8 GB sticks on MC0
+        assert_eq!(mad_dimms(0xD010_1810), (vec![8.0, 8.0], vec![1, 1]));
+    }
+
     #[test]
     fn intel_freq() {
         // DDR4-3600 Gear 1 on the 133 MHz reference: ratio 27
