@@ -548,8 +548,11 @@ pub fn cpu(sm: &[Sm]) -> Cpu {
     }
     .as_bool();
     c.vt_off_in_bios = !hypervisor && !fw && vt;
-    c.virtualization = if hypervisor {
-        tr!("已开启（Windows 虚拟化 / 内核隔离正在使用）")
+    c.virtualization = if hypervisor && memory_integrity() == Some(true) {
+        tr!("已开启（Windows 的内存完整性（内核隔离）正在使用）")
+    } else if hypervisor {
+        // VBS without memory integrity, Hyper-V, WSL 2, the virtual machine platform …
+        tr!("已开启（Windows 的虚拟化功能正在使用）")
     } else if fw {
         tr!("已开启")
     } else if vt {
@@ -558,6 +561,14 @@ pub fn cpu(sm: &[Sm]) -> Cpu {
         tr!("不支持")
     };
     c
+}
+
+/// Memory integrity (hypervisor-protected code integrity, Windows Security's 内核隔离 / Core isolation):
+/// CODEINTEGRITY_OPTION_HVCI_KMCI_ENABLED (0x400) in the code integrity options. None when Windows
+/// doesn't answer. The 13900KS (2026-12-17): off, while VBS runs with no security service
+/// (Win32_DeviceGuard: VirtualizationBasedSecurityStatus 2, SecurityServicesRunning 0); "on" is unchecked.
+pub fn memory_integrity() -> Option<bool> {
+    crate::procs::code_integrity_options().map(|o| o & 0x400 != 0)
 }
 
 /// Mobile processors (soldered, run by the laptop maker's firmware): a BGA or AMD FP / FT / FL socket in
@@ -803,6 +814,8 @@ pub struct Board {
     pub firmware: String,
     pub secure_boot: String,
     pub tpm: String,
+    /// memory integrity (内核隔离) on / off, translated; empty when Windows doesn't say
+    pub memory_integrity: String,
     pub smbios: String,
     /// stable flags for tips.rs (the texts above are translated)
     #[serde(skip)]
@@ -915,6 +928,11 @@ fn board(sm: &[Sm], raw_ver: String) -> Board {
         Ok(_) => (tr!("已关闭"), true),
         Err(_) if b.firmware == "UEFI" => (tr!("已关闭"), true),
         Err(_) => (tr!("不支持"), false),
+    };
+    b.memory_integrity = match memory_integrity() {
+        Some(true) => tr!("已开启"),
+        Some(false) => tr!("已关闭"),
+        None => String::new(),
     };
     let tpm = system::tpm_name();
     b.tpm_missing = tpm.is_none();
@@ -2086,6 +2104,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     line(&tr!("启动方式"), &b.firmware);
     line(&tr!("安全启动"), &b.secure_boot);
     line("TPM", &b.tpm);
+    if !b.memory_integrity.is_empty() {
+        line(&tr!("内存完整性（内核隔离）"), &b.memory_integrity);
+    }
     let m = &h.memory;
     line("", "");
     line(&tr!("内存"), &tr!("{total}，已用 {load}%，{channels}", total = gb(m.total), load = m.load, channels = m.channels));

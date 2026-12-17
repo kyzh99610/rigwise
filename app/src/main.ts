@@ -3022,7 +3022,7 @@ type Cpu = {
 };
 type Board = {
   maker: string; product: string; version: string; system: string; bios_vendor: string; bios_version: string; bios_date: string; me_version?: string; agesa: string;
-  firmware: string; secure_boot: string; tpm: string; smbios: string; chassis: string; laptop: boolean; laptop_why: string;
+  firmware: string; secure_boot: string; tpm: string; memory_integrity: string; smbios: string; chassis: string; laptop: boolean; laptop_why: string;
 };
 type MemModule = {
   slot: string; size: number; kind: string; form: string; speed: number; configured: number; maker: string; part: string; rank: number;
@@ -3494,6 +3494,7 @@ function pageHardware() {
     ${kv(t("启动方式"), esc(b.firmware))}
     ${kv(t("安全启动"), esc(b.secure_boot))}
     ${kv("TPM", esc(b.tpm))}
+    ${b.memory_integrity ? kv(t("内存完整性（内核隔离）"), esc(b.memory_integrity)) : ""}
     ${kv(t("系统"), esc(`${o.name} ${o.version}`))}
     ${kv(t("版本号"), esc(`Build ${o.build} · ${o.arch}`))}
     ${kv(t("安装日期"), esc(o.installed))}
@@ -3739,7 +3740,7 @@ function monDash(s: Snapshot) {
   const cpu = rd("cpu_util") ?? rd("cpu_total");
   if (cpu) tiles.push(tile(cpu.key, t("CPU 占用"), `${fx(cpu.value, 0)}%`, 100));
   const ct = rd("cpu_temp") ?? rd("cpu_tctl");
-  tiles.push(ct ? tile(ct.key, t("CPU 温度"), `${fx(ct.value, 0)} °C`, 100, ct.value >= 90) : tile(undefined, t("CPU 温度"), `<span class="muted small">${esc(t("需要底层驱动"))}</span>`, 100));
+  tiles.push(ct ? tile(ct.key, t("CPU 温度"), `${fx(ct.value, 0)} °C`, 100, ct.value >= 90) : tile(undefined, t("CPU 温度"), `<span class="muted small">${esc(s.ring0_state === "need_admin" ? t("需要管理员权限") : t("需要底层驱动"))}</span>`, 100));
   const cp = rd("cpu_pwr");
   // without the ring-0 driver an AMD APU still reports its whole-chip power through the graphics driver
   const apu = cp ? undefined : s.amd.find((a) => a.integrated && a.power != null);

@@ -17,6 +17,16 @@ unsafe extern "system" {
 }
 
 const SYSTEM_PROCESS_INFORMATION: u32 = 5;
+const SYSTEM_CODEINTEGRITY_INFORMATION: u32 = 103;
+
+/// Windows' code integrity options (winternl.h SYSTEM_CODEINTEGRITY_INFORMATION: Length, then the
+/// CODEINTEGRITY_OPTION_* flags); readable without admin rights.
+pub(crate) fn code_integrity_options() -> Option<u32> {
+    let mut v = [8u32, 0];
+    let mut ret = 0u32;
+    let st = unsafe { NtQuerySystemInformation(SYSTEM_CODEINTEGRITY_INFORMATION, v.as_mut_ptr() as *mut _, 8, &mut ret) };
+    (st >= 0).then_some(v[1])
+}
 const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004u32 as i32;
 
 #[derive(Serialize, Clone, Debug, Default)]
