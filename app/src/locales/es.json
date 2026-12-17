@@ -3074,5 +3074,10 @@
   "来源：{source}。单位是内存时钟周期。DDR5 的指令速率（1T/2T）在 AMD 内存控制器里用哪一位还没核对过，这里不显示，免得猜错。": "Origen: {source}. La unidad es el ciclo de reloj de la memoria. Aún no se ha comprobado qué bit del controlador de memoria de AMD guarda la velocidad de comandos DDR5 (1T/2T), por lo que no se muestra aquí para no adivinar.",
   "{name}：Windows 应用列表里已经是 {v}，winget 看到的还是旧记录，不再提示更新": "{name}: la lista de aplicaciones de Windows ya indica {v}; winget todavía ve una entrada antigua, así que ya no se ofrece la actualización",
   "✔ 已确认：Windows 应用列表里已经是 {v}": "✔ Verificado: la lista de aplicaciones de Windows ya indica {v}",
-  "ℹ winget 读到的还是旧版本 {old} 的记录（它自己留的一份旧数据），不影响使用": "ℹ winget todavía lee una entrada antigua de {old} (una copia obsoleta propia); esto no afecta al programa"
+  "ℹ winget 读到的还是旧版本 {old} 的记录（它自己留的一份旧数据），不影响使用": "ℹ winget todavía lee una entrada antigua de {old} (una copia obsoleta propia); esto no afecta al programa",
+  "winget 要先卸载旧版本，可是 Windows Installer 说旧版本没有安装（1605）：旧版本在 Windows Installer 里的登记已经不完整了，常见于注册表清理工具删过 Installer 下的项。可以到软件官网下载新版本直接安装": "winget tiene que desinstalar primero la versión anterior, pero Windows Installer indica que no está instalada (1605): el registro de la versión anterior en Windows Installer está incompleto, algo frecuente cuando un limpiador del registro borró entradas de Installer. Puede descargar la nueva versión del sitio web del fabricante e instalarla directamente",
+  "旧版本在 Windows Installer 里的登记不完整，winget 卸不掉它。正在用 Windows 缓存的旧版本安装包补回登记…": "El registro de la versión anterior en Windows Installer está incompleto, así que winget no puede quitarla. Restaurando el registro con el paquete de la versión anterior que guarda Windows…",
+  "✔ 旧版本 {old} 在 Windows Installer 里的登记不完整（winget 先卸载旧版本时得到 1605），已用 Windows 缓存的安装包补回登记，再装了一次": "✔ El registro de la versión anterior {old} en Windows Installer estaba incompleto (winget obtuvo 1605 al desinstalarla primero); se restauró con el paquete que guarda Windows y la actualización se ejecutó de nuevo",
+  "{id}：补回旧版本的 Windows Installer 登记失败：{e}": "{id}: no se pudo restaurar el registro de Windows Installer de la versión anterior: {e}",
+  "⚠ 旧版本在 Windows Installer 里的登记不完整，补回登记没成功：{e}": "⚠ El registro de la versión anterior en Windows Installer está incompleto y no se pudo restaurar: {e}"
 }
