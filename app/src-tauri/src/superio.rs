@@ -427,15 +427,17 @@ struct BoardMap {
 const BOARDS: &[BoardMap] = &[
     // Checked on this board (Ryzen 9 7950X3D, 2026-12-13) against HWiNFO 8.60 and the CPU's own SVI3
     // telemetry: Vcore, VIN4 and VSOC read 4 % above SVI3 VDD / MISC / SOC (HWiNFO shows the same
-    // numbers), VIN2 is the 12 V rail (12.2 V through 10k/2k). VIN1 is "DIMM" as on the X670E
-    // VALKYRIE below (not checked); VIN3 and VIN5 (1.83 V, not VDDP) are unknown and hidden.
+    // numbers), VIN2 is the 12 V rail (12.2 V through 10k/2k). VIN3 and VIN5 (1.83 V, not VDDP) are
+    // unknown and hidden. So is VIN1, which LibreHardwareMonitor calls "DIMM" on the X670E VALKYRIE:
+    // DDR5 modules make VDD / VDDQ on the module (PMIC), out of the board's reach, and on this PC
+    // (G.Skill F5-6000J3040G32G running its EXPO profile, 1.40 V) VIN1 read 1.298 V, bit for bit the
+    // same as VSOC, at idle and during a memory copy (2026-12-17, 60 samples; SVI3 SOC 1.236 V).
     BoardMap {
         maker: "BIOSTAR",
         products: &["X870E VALKYRIE"],
         chip: "IT8625E",
         volts: &[
             ("VIN0", tk!("CPU 核心（Vcore）"), 1.0),
-            ("VIN1", tk!("内存（DIMM）"), 1.0),
             ("VIN2", "+12V", 6.0),
             ("VIN4", tk!("CPU MISC（VDD_MISC）"), 1.0),
             ("VIN6", tk!("CPU SoC（VSOC）"), 1.0),
@@ -1105,10 +1107,10 @@ mod tests {
         let got: Vec<(&str, f64)> = v.iter().map(|x| (x.id.as_str(), x.volts)).collect();
         assert_eq!(
             got,
-            [("VIN0", 1.1), ("VIN1", 1.298), ("VIN2", 12.21), ("VIN4", 1.144), ("VIN6", 1.298), ("3VSB", 3.366), ("VBAT", 3.278), ("AVCC3", 3.322)]
+            [("VIN0", 1.1), ("VIN2", 12.21), ("VIN4", 1.144), ("VIN6", 1.298), ("3VSB", 3.366), ("VBAT", 3.278), ("AVCC3", 3.322)]
         );
         assert!(v.iter().all(|x| !x.raw));
-        assert_eq!(v[2].label, "+12V");
+        assert_eq!(v[1].label, "+12V");
         let got: Vec<(&str, f64)> = t.iter().map(|x| (x.id.as_str(), x.celsius)).collect();
         assert_eq!(got, [("TMPIN1", 69.0), ("TMPIN2", 52.0), ("TMPIN3", 49.0)]);
         assert_eq!(t[0].label, "CPU");

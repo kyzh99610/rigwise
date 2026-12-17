@@ -1200,7 +1200,18 @@ impl Sampler {
             self.push(&mut r, &format!("{k}_lim"), &g, &tr!("频率受限原因"), "", gpu.limits.len() as f64, &why);
         }
         snap.gpus = nv;
-        let amd = if skip_gpu { vec![] } else { adlx::live() };
+        let mut amd = if skip_gpu { vec![] } else { adlx::live() };
+        // ADLX's power for an integrated GPU is the whole chip, the same thing as the CPU package
+        // power, and on the 7950X3D's Raphael graphics (Adrenalin 26.12.1, 2026-12-17) it isn't
+        // even that much of the time: at idle 30–45 % of the reads were 0–30 W while RAPL read
+        // 66–70 W (the rest 59–65 W), and during a one-thread memory copy 24 of 25 were 0–24 W
+        // with RAPL at 73–84 W. The CPU group has the package power from RAPL or Windows' energy
+        // meter: then leave the APU's out (the dashboard falls back to it when there is none).
+        if r.iter().any(|x| x.key == "cpu_pwr") {
+            for gpu in amd.iter_mut().filter(|g| g.integrated) {
+                gpu.power = None;
+            }
+        }
         for gpu in &amd {
             let g = tr!("显卡 · {name}", name = gpu.name);
             let k = format!("amd{}", gpu.index);
@@ -1726,7 +1737,16 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1000));
             let x = s.sample(true, false);
             let ppt = x.readings.iter().find(|r| r.key == "smu_ppt").map(|r| r.value);
-            println!("sample {} smu_ppt {:?}", i + 1, ppt);
+            // RIGWISE_LIVE_KEYS="cpu_pwr,amd0_pwr": these readings every second, and each AMD GPU's
+            // power as the snapshot carries it
+            match std::env::var("RIGWISE_LIVE_KEYS") {
+                Ok(keys) => {
+                    let v: Vec<String> = keys.split(',').map(|k| format!("{k} {:?}", x.readings.iter().find(|r| r.key == k).map(|r| (r.value * 1000.0).round() / 1000.0))).collect();
+                    let raw: Vec<String> = x.amd.iter().map(|g| format!("adlx{} {:?}", g.index, g.power)).collect();
+                    println!("sample {} {} | {}", i + 1, v.join(" "), raw.join(" "));
+                }
+                Err(_) => println!("sample {} smu_ppt {:?}", i + 1, ppt),
+            }
             snap = Some(x);
         }
         let snap = snap.unwrap();
