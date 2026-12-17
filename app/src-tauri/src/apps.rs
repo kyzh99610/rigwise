@@ -554,6 +554,30 @@ fn newer_copy_installed(u: &AppUpdate, old: &InstalledApp, apps: &[InstalledApp]
         })
 }
 
+/// The uninstall entry winget's row stands for already has the offered version, and none of that
+/// product (same name apart from version numbers) is left at the version winget reports: winget's
+/// view is out of date. winget is a packaged (MSIX) app, and what it reads from HKCU can differ
+/// from the registry itself: on the 7950X3D test PC (2026-12-17) it read Ollama's per-user entry
+/// as "Ollama version 0.40.22", InstallDate 20261212 (the copy winget had installed for RigWise on
+/// 12-12), also with reg query run inside winget's package (Invoke-CommandInDesktopPackage), while
+/// the key itself said "Ollama version 0.40.23", 20261217 after RigWise ran the 0.40.23 installer.
+/// RigWise then could not confirm the update and offered it again after every scan.
+fn registry_already_new(u: &AppUpdate, apps: &[InstalledApp]) -> Option<usize> {
+    if u.name.ends_with('…') || u.available.is_empty() || u.installed.is_empty() || winget_range(&u.installed) {
+        return None;
+    }
+    let family = name_family(&u.name);
+    if family.is_empty() {
+        return None;
+    }
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b) || same_version(a, b);
+    let cands: Vec<usize> = apps.iter().enumerate().filter(|(_, a)| name_family(&a.name) == family).map(|(i, _)| i).collect();
+    if cands.iter().any(|&i| same(&apps[i].version, &u.installed)) {
+        return None;
+    }
+    cands.into_iter().find(|&i| same(&apps[i].version, &u.available))
+}
+
 pub fn scan(settings: &Settings) -> AppScan {
     let mut installed = installed_apps();
     let (mut updates, winget_error) = match winget_updates(settings.include_unknown) {
@@ -582,6 +606,13 @@ pub fn scan(settings: &Settings) -> AppScan {
             log(&tr!("{name}：程序文件已经是 {v}，只是 Windows 应用列表里的版本号还没改，不再提示更新", name = u.name, v = u.available));
         }
         !stale
+    });
+    updates.retain(|u| {
+        let done = registry_already_new(u, &installed).is_some();
+        if done {
+            log(&tr!("{name}：Windows 应用列表里已经是 {v}，winget 看到的还是旧记录，不再提示更新", name = u.name, v = u.available));
+        }
+        !done
     });
     for u in updates.iter_mut() {
         if let Some(i) = match_arp(u, &installed) {
@@ -1443,6 +1474,10 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
                 res.verified = true;
                 res.checks.push(tr!("✔ 已确认：程序文件已经是 {v}", v = u.available));
                 res.checks.push(tr!("ℹ Windows 的应用列表里还写着 {old}（这条记录没跟着改），不影响使用", old = v));
+            } else if registry_already_new(u, &installed_apps()).is_some() {
+                res.verified = true;
+                res.checks.push(tr!("✔ 已确认：Windows 应用列表里已经是 {v}", v = u.available));
+                res.checks.push(tr!("ℹ winget 读到的还是旧版本 {old} 的记录（它自己留的一份旧数据），不影响使用", old = v));
             } else if reboot {
                 res.checks.push(tr!("ℹ 现在显示版本 {v}，重启后才会生效", v));
             } else {
@@ -1670,6 +1705,27 @@ mod tests {
         let edge = [app("e", "Microsoft Edge", "131.0.2903.112"), app("w", "Microsoft Edge WebView2 Runtime", "131.0.2903.99")];
         assert!(!newer_copy_installed(&upd("131.0.2903.112"), &edge[1], &edge));
         assert_eq!(name_family("MariaDB 12.3 (x64)"), "mariadb (x64)");
+
+        // winget's packaged view still had Ollama 0.40.22 after 0.40.23 was installed (2026-12-17)
+        let ollama = |v: &str| app("{44E83376-CE68-45EB-8FC1-393500EB558C}_is1", &format!("Ollama version {v}"), v);
+        let row = AppUpdate { name: "Ollama version 0.40.22".into(), installed: "0.40.22".into(), available: "0.40.23".into(), ..Default::default() };
+        assert_eq!(registry_already_new(&row, &[ollama("0.40.23")]), Some(0));
+        // the registry agrees with winget: a real update
+        assert_eq!(registry_already_new(&row, &[ollama("0.40.22")]), None);
+        // the old copy is still there next to the new one: left to newer_copy_installed
+        assert_eq!(registry_already_new(&row, &[ollama("0.40.23"), ollama("0.40.22")]), None);
+        // same version numbers, other product
+        let vc_row = AppUpdate {
+            name: "Microsoft Visual C++ 2015-2022 Redistributable (x64) - 14.38.33135".into(),
+            installed: "14.38.33135.0".into(),
+            available: "14.42.34433.0".into(),
+            ..Default::default()
+        };
+        assert_eq!(registry_already_new(&vc_row, &vc[..1]), None);
+        // trailing zeros and winget's version ranges
+        assert_eq!(registry_already_new(&AppUpdate { installed: "2.0".into(), available: "2.1".into(), ..row.clone() }, &[ollama("2.1.0")]), Some(0));
+        assert_eq!(registry_already_new(&AppUpdate { installed: "< 0.40.23".into(), ..row.clone() }, &[ollama("0.40.23")]), None);
+        assert_eq!(registry_already_new(&AppUpdate { name: "Ollama version 0.40…".into(), ..row.clone() }, &[ollama("0.40.23")]), None);
     }
 
     #[test]
@@ -1721,6 +1777,19 @@ mod tests {
         assert!(!installer_like("ollama app.exe", r"C:\Users\a\AppData\Local\Programs\Ollama\ollama app.exe"));
         assert!(!installer_like("Windows11InstallationAssistant.exe", r"C:\Program Files (x86)\WindowsInstallationAssistant\Windows11InstallationAssistant.exe"));
         assert!(!installer_like("conhost.exe", r"C:\Windows\System32\conhost.exe"));
+    }
+
+    /// The update list as the app's scan builds it (winget's rows after the registry checks). It
+    /// writes to the log: point LOCALAPPDATA at a scratch folder.
+    /// cargo test --lib live_app_scan -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_app_scan() {
+        let s = scan(&Settings::default());
+        println!("{} installed, winget error {:?}", s.installed.len(), s.winget_error);
+        for u in &s.updates {
+            println!("{} | {} | {} -> {}", u.id, u.name, u.installed, u.available);
+        }
     }
 
     /// An "installer" that starts another one and exits at once (like the Visual Studio bootstrapper).
