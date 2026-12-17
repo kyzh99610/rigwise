@@ -2785,7 +2785,7 @@ type Memory = { total: number; used: number; load: number; slots: number; max_ca
 type NvGpu = {
   index: number; name: string; driver: string; vbios: string; cores: number | null; mem_total: number; bar1_total: number; pcie_now: string;
   pcie_max: string; pcie_slot_gen: number | null; clock_gpu_max: number | null; clock_mem_max: number | null; power_limit: number | null; power_default: number | null;
-  power_min: number | null; power_max: number | null;
+  power_min: number | null; power_max: number | null; fan_manual?: number | null;
 };
 type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null };
 /** One L3 cache and the cores sharing it (a CCD on Ryzen); `vcache` = the stacked 3D V-Cache */
@@ -3096,6 +3096,7 @@ function pageHardware() {
         ${kv("Resizable BAR", esc(rebar))}
         ${nv?.cores ? kv(t("CUDA 核心"), fx(nv.cores)) : ""}
         ${nv?.power_limit ? kv(t("功耗墙"), `${fx(nv.power_limit)} W<span class="muted small">${esc(t("（默认 {def} W，可调 {min}–{max} W）", { def: fx(nv.power_default), min: fx(nv.power_min), max: fx(nv.power_max) }))}</span>`) : ""}
+        ${nv?.fan_manual != null ? kv(t("风扇控制"), esc(t("手动，固定在 {s}%", { s: nv.fan_manual }))) : ""}
         ${nv?.clock_gpu_max ? kv(t("默认最高频率"), esc(t("核心 {gpu} MHz · 显存 {mem} MHz", { gpu: fx(nv.clock_gpu_max), mem: fx(nv.clock_mem_max) }))) : ""}
         ${nv && hw.nv_power ? kv(t("电源管理模式"), nvPowerMode(hw.nv_power.value)) : ""}
         ${nv && hw.nv_power?.frame_cap ? kv(t("最大帧速率"), `${fx(hw.nv_power.frame_cap)} FPS<span class="muted small">${esc(t("（NVIDIA 驱动的全局设置）"))}</span>`) : ""}
@@ -3443,7 +3444,11 @@ function monOverview(s: Snapshot) {
 function ring0Hint(s: Snapshot) {
   if (!s.ring0) return "";
   const go = s.ring0_state === "need_admin" ? `<button class="btn sm" data-act="admin">${esc(t("以管理员身份重新打开"))}</button>` : ["disabled", "not_installed", "old_version", "suspended"].includes(s.ring0_state) ? `<button class="btn sm" data-act="nav" data-page="settings">${esc(t("去设置"))}</button>` : "";
-  return `<div class="note info" style="margin-top:10px">${esc(t("CPU 温度、CPU 功耗、风扇转速、内存温度：{reason}", { reason: s.ring0 }))} ${go}</div>`;
+  // CPU power may still come from Windows' energy meter (no admin rights needed): don't list it as missing then
+  const text = s.readings.some((r) => r.key === "cpu_pwr")
+    ? t("CPU 温度、风扇转速、内存温度：{reason}", { reason: s.ring0 })
+    : t("CPU 温度、CPU 功耗、风扇转速、内存温度：{reason}", { reason: s.ring0 });
+  return `<div class="note info" style="margin-top:10px">${esc(text)} ${go}</div>`;
 }
 
 function pctBar(v: number, cls = "") {

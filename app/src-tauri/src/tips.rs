@@ -1169,6 +1169,23 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         ));
     }
 
+    // ---- a graphics-card fan left under manual control with nothing running that drives it
+    if let Some((g, s)) = h.gpus.iter().filter(|_| !h.fan_tool_running).find_map(|g| g.nv.as_ref().and_then(|n| n.fan_manual.map(|s| (n, s)))) {
+        let first = if h.gpu_tuners.is_empty() {
+            tr!("重新打开你用来调显卡风扇的软件，它会重新按自己的风扇曲线控制；不想再用它控制风扇的话，在里面把风扇改回自动（Auto），再点“应用”")
+        } else {
+            tr!("重新打开 {tools}：这台电脑开机会自动启动它，但它现在没有在运行。打开后它会重新按自己的风扇曲线控制；不想再用它控制风扇的话，在里面把风扇改回自动（Auto），再点“应用”", tools = h.gpu_tuners.join(&tr!("、")))
+        };
+        t.push(tip(
+            "6095a156",
+            "warn",
+            &tr!("显卡"),
+            &tr!("显卡风扇被固定在 {s}%，变热时不会自动加快", s),
+            &tr!("NVIDIA 驱动报告 {gpu} 的风扇现在是手动控制，转速固定在 {s}%：玩游戏时显卡变热，风扇也不会加快，温度会比平时高，到上限后显卡会自动降频。现在也没有调风扇的软件在运行，这通常是这类软件（比如 MSI Afterburner 的自定义风扇曲线）退出或崩溃后留下的：它把风扇切到手动以后自己不在了，转速就一直停在最后那个值。", gpu = g.name, s),
+            &[&first, &tr!("或者重启电脑：风扇会回到显卡自己的温度控制，开机自动启动的调节软件之后再按它的设置接管"), &tr!("如果是你有意把风扇固定在这个转速，可以点“不再显示”")],
+        ));
+    }
+
     // ---- displays
     let shown = |d: &crate::display::Display| if d.name.is_empty() { tr!("显示器（{conn}）", conn = d.connection) } else { d.name.clone() };
     let card = h.gpus.iter().find(|g| crate::display::integrated(&g.name, &g.vendor) == Some(false));
@@ -1532,6 +1549,33 @@ mod tests {
         assert!(find(&h).is_none());
         assert_eq!(super::raptor_k_spec("Intel(R) Core(TM) i7-14700KF"), Some((5600, 4300)));
         assert_eq!(super::raptor_k_spec("13th Gen Intel(R) Core(TM) i9-13900K"), Some((5800, 4300)));
+    }
+
+    #[test]
+    fn fan_left_in_manual_mode() {
+        // the 13900KS test PC: MSI Afterburner's fan curve, Afterburner crashed, fans stuck at 49 %
+        let mut h = intel(0xB7, "13th Gen Intel(R) Core(TM) i9-13900KS", "0x12F");
+        let nv = crate::nvml::NvGpu { name: "NVIDIA GeForce RTX 5070".into(), fan_manual: Some(49), ..Default::default() };
+        h.gpus = vec![crate::hw::GpuInfo { name: "NVIDIA GeForce RTX 5070".into(), nv: Some(nv), ..Default::default() }];
+        let fan = |h: &crate::hw::HwInfo| super::tips(h, false).into_iter().find(|x| x.id == "6095a156");
+        let f = fan(&h).expect("fan tip");
+        assert!(f.level == "warn" && f.title.contains("49%") && f.detail.contains("RTX 5070") && f.how[0].contains("你用来调显卡风扇的软件"), "{f:?}");
+        h.gpu_tuners = vec!["MSI Afterburner".into()];
+        assert!(fan(&h).unwrap().how[0].contains("重新打开 MSI Afterburner"));
+        // the program that drives the fans is running: manual mode is its doing
+        h.fan_tool_running = true;
+        assert!(fan(&h).is_none());
+        // the card's own control
+        h.fan_tool_running = false;
+        h.gpus[0].nv.as_mut().unwrap().fan_manual = None;
+        assert!(fan(&h).is_none());
+    }
+
+    #[test]
+    fn fan_tools_by_exe_name() {
+        assert!(crate::startup::gpu_fan_tool("msiafterburner") && crate::startup::gpu_fan_tool("gputweakiii") && crate::startup::gpu_fan_tool("fancontrol"));
+        // ASUS's board fan service, Armoury Crate and iCUE don't drive NVIDIA cards' fans
+        assert!(!crate::startup::gpu_fan_tool("asusfancontrolservice") && !crate::startup::gpu_fan_tool("armourycrate") && !crate::startup::gpu_fan_tool("icue"));
     }
 
     #[test]

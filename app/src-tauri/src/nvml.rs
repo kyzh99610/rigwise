@@ -85,7 +85,14 @@ struct Lib {
     cores: Option<FnU32>,
     reasons: Option<FnU64>,
     pci: Option<FnPci>,
+    num_fans: Option<FnU32>,
+    /// (device, fan, out): nvmlDeviceGetFanControlPolicy_v2 and nvmlDeviceGetFanSpeed_v2
+    fan_policy: Option<FnClock>,
+    fan_speed: Option<FnClock>,
 }
+
+/// nvmlFanControlPolicy_t: NVML_FAN_POLICY_MANUAL (0 = the card's own temperature control)
+const FAN_POLICY_MANUAL: u32 = 1;
 
 unsafe fn sym<T: Copy>(lib: HMODULE, name: &str) -> Option<T> {
     let c = format!("{name}\0");
@@ -147,6 +154,9 @@ fn load() -> Option<Lib> {
             cores: sym(lib, "nvmlDeviceGetNumGpuCores"),
             reasons: sym(lib, "nvmlDeviceGetCurrentClocksEventReasons").or_else(|| sym(lib, "nvmlDeviceGetCurrentClocksThrottleReasons")),
             pci: sym(lib, "nvmlDeviceGetPciInfo_v3").or_else(|| sym(lib, "nvmlDeviceGetPciInfo_v2")),
+            num_fans: sym(lib, "nvmlDeviceGetNumFans"),
+            fan_policy: sym(lib, "nvmlDeviceGetFanControlPolicy_v2"),
+            fan_speed: sym(lib, "nvmlDeviceGetFanSpeed_v2"),
         })
     }
 }
@@ -259,6 +269,34 @@ pub struct NvGpu {
     pub power_default: Option<f64>,
     pub power_min: Option<f64>,
     pub power_max: Option<f64>,
+    /// the fan speed in % when a fan is under manual control instead of the card's own temperature
+    /// control. A tuning program with a custom fan curve keeps the fans in that mode and sets the
+    /// speed itself; when it ends or crashes, the last speed stays until the next restart. 13900KS
+    /// test PC (2026-12-17): MSI Afterburner's software fan curve (`SwAutoFanControl=1`), Afterburner
+    /// crashed the day before, both fans of the RTX 5070 stood at 49 % (1378 RPM) at 37 °C idle.
+    pub fan_manual: Option<u32>,
+}
+
+/// The speed of the fastest fan under manual control, None when every fan follows the card's own
+/// control (or the driver can't say).
+fn fan_manual(l: &Lib, d: Dev) -> Option<u32> {
+    let (count, policy) = (l.num_fans?, l.fan_policy?);
+    let mut n = 0u32;
+    if unsafe { count(d, &mut n) } != 0 {
+        return None;
+    }
+    (0..n.min(8))
+        .filter(|&i| {
+            let mut p = 0u32;
+            let ok = unsafe { policy(d, i, &mut p) } == 0;
+            ok && p == FAN_POLICY_MANUAL
+        })
+        .filter_map(|i| {
+            let mut s = 0u32;
+            let f = l.fan_speed?;
+            (unsafe { f(d, i, &mut s) } == 0).then_some(s)
+        })
+        .max()
 }
 
 /// One live reading.
@@ -327,6 +365,7 @@ pub fn gpus() -> Vec<NvGpu> {
                 power_default: u32_of(l.limit_default, d).map(|v| v as f64 / 1000.0),
                 power_min: range.then_some(pmin as f64 / 1000.0),
                 power_max: range.then_some(pmax as f64 / 1000.0),
+                fan_manual: fan_manual(l, d),
             }
         })
         .collect::<Vec<_>>();

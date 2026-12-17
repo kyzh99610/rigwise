@@ -166,6 +166,15 @@ pub fn gpu_tuners() -> Vec<String> {
     out
 }
 
+/// A running program (exe name, lower case, without ".exe") that can drive a graphics card's fans
+/// itself: while one runs, manual fan control is its doing. Exact names where a prefix would also
+/// catch other programs (ASUS's board service is AsusFanControlService).
+pub fn gpu_fan_tool(exe: &str) -> bool {
+    const PREFIX: [&str; 11] = ["msiafterburner", "gputweak", "precisionx", "aorus", "thundermaster", "firestorm", "argusmonitor", "xtremetuner", "igamecenter", "expertool", "speedfan"];
+    const EXACT: [&str; 3] = ["fancontrol", "nzxt cam", "tuneit"];
+    PREFIX.iter().any(|p| exe.starts_with(p)) || EXACT.contains(&exe)
+}
+
 /// The tuning program a startup entry (name + command line) belongs to.
 fn tuner_name(s: &str) -> Option<&'static str> {
     let s = s.to_lowercase();

@@ -1447,8 +1447,12 @@ pub struct HwInfo {
     /// what only the PawnIO driver can read (empty parts carry the reason)
     pub ring0: Ring0Hw,
     /// graphics-card tuning programs that start with Windows (`startup::gpu_tuners`); looked up only
-    /// when an NVIDIA card runs a power limit above its default
+    /// when an NVIDIA card runs a power limit above its default or has a fan under manual control
     pub gpu_tuners: Vec<String>,
+    /// a program that can drive the graphics card's fans is running (`startup::gpu_fan_tool`); only
+    /// looked at when a fan is under manual control
+    #[serde(skip)]
+    pub fan_tool_running: bool,
     /// NVIDIA's global "Power management mode" (NVAPI driver settings, read-only); None without an
     /// NVIDIA card
     pub nv_power: Option<crate::nvapi::PowerMode>,
@@ -1563,11 +1567,13 @@ pub fn info() -> HwInfo {
     let npus = system::npus();
     let gpus = gpus();
     let raised = gpus.iter().filter_map(|g| g.nv.as_ref()).any(|n| matches!((n.power_limit, n.power_default), (Some(l), Some(d)) if l > d + 5.0));
-    let gpu_tuners = if raised { crate::startup::gpu_tuners() } else { vec![] };
+    let fan_manual = gpus.iter().filter_map(|g| g.nv.as_ref()).any(|n| n.fan_manual.is_some());
+    let gpu_tuners = if raised || fan_manual { crate::startup::gpu_tuners() } else { vec![] };
+    let fan_tool_running = fan_manual && crate::procs::exe_names().iter().any(|e| crate::startup::gpu_fan_tool(e));
     let nv_power = if gpus.iter().any(|g| g.nv.is_some()) { nv_power_mode() } else { None };
     let displays = crate::display::displays();
     let os = os_job.join().unwrap_or_default();
-    HwInfo { cpu, board, memory, gpus, npus, displays, os, ring0, gpu_tuners, nv_power, cpu_recent: None }
+    HwInfo { cpu, board, memory, gpus, npus, displays, os, ring0, gpu_tuners, fan_tool_running, nv_power, cpu_recent: None }
 }
 
 /// Intel ME / CSME firmware version from Intel's ME WMI provider (namespace root\Intel_ME, class
@@ -1825,6 +1831,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
             }
             if let Some(p) = n.power_limit {
                 line(&tr!("功耗墙"), &tr!("{p:.0} W（默认 {def:.0} W，可调 {min:.0}–{max:.0} W）", p, def = n.power_default.unwrap_or(0.0), min = n.power_min.unwrap_or(0.0), max = n.power_max.unwrap_or(0.0)));
+            }
+            if let Some(s) = n.fan_manual {
+                line(&tr!("风扇控制"), &tr!("手动，固定在 {s}%", s));
             }
             line("Resizable BAR", &if n.bar1_total > 512 * 1048576 { tr!("已开启") } else { tr!("未开启") });
             if let Some(m) = &h.nv_power {
