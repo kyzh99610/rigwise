@@ -662,6 +662,9 @@ struct Sampler {
     battery: bool,
     /// battery driver readings (battery.rs), refreshed every other second
     last_batteries: Vec<crate::battery::Battery>,
+    /// the graphics energy counter has moved: integrated graphics switched off in the BIOS keep it at 0
+    /// (13900KS with its UHD 770 off), and then there is no 核显功耗 row
+    gt_seen: bool,
 }
 
 /// Laptop fans that the maker's firmware reports through WMI: their tachometers sit in the
@@ -898,6 +901,7 @@ impl Sampler {
             tz_live: Default::default(),
             battery: crate::hw::has_battery(),
             last_batteries: vec![],
+            gt_seen: false,
         }
     }
 
@@ -914,7 +918,10 @@ impl Sampler {
         };
         for (name, mw) in emi {
             let w = mw / 1000.0;
-            if !(w > 0.0 && w < 1000.0) {
+            let gt = emi_kind(name) == Some(Emi::Graphics);
+            self.gt_seen |= gt && w > 0.0;
+            // graphics at 0 W keeps its row once it has drawn power (idle in RC6), not before
+            if !(w > 0.0 && w < 1000.0) && !(gt && self.gt_seen && w == 0.0) {
                 continue;
             }
             match emi_kind(name) {
@@ -1147,7 +1154,10 @@ impl Sampler {
                 self.push(&mut r, "cpu_pwr_cores", g, &tr!("核心功耗"), "W", w, "");
             }
             if let Some(w) = c.gt_power {
-                self.push(&mut r, "cpu_pwr_gt", g, &tr!("核显功耗"), "W", w, "");
+                self.gt_seen |= w > 0.0;
+                if self.gt_seen {
+                    self.push(&mut r, "cpu_pwr_gt", g, &tr!("核显功耗"), "W", w, "");
+                }
             }
             if let Some(t) = c.gt_temp {
                 self.push(&mut r, "cpu_t_gt", g, &tr!("核显温度"), "°C", t, "");
