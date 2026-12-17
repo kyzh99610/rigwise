@@ -827,6 +827,16 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         if raptor {
             detail.push_str(&tr!("Intel 说 13、14 代台式机处理器的不稳定（Vmin 偏移）和空闲、轻负载时偏高的电压有关；这个设置让核心在轻负载时也保持最高频率和对应的高电压。"));
         }
+        // i9s have Thermal Velocity Boost: the top bins only while the chip is cool. 13900KS test PC
+        // (elevated diagnostics files, 8 starts 2026-12-12 … 12-17): package 62–73 °C at idle with the TVB
+        // limit bit (MSR 0x64F bit 14) set and the P-cores at ratio 54; the one start at 51 °C ran 58
+        // without it; clock.rs measures every P-core at ~5.4 GHz without admin rights
+        if vmin_affected(h) && h.cpu.name.contains("i9-") {
+            detail.push_str(&tr!("i9 还有一档“温度加速”（Thermal Velocity Boost）：处理器够凉时才额外给出最高的几档频率。核心在轻负载下也保持高电压，温度一直偏高，这几档就常常拿不到，短时间的单核任务反而跑不到最高频率。"));
+            if let Some((spec, _)) = raptor_k_spec(&h.cpu.name).filter(|(spec, _)| h.cpu.p_max_mhz > 0 && h.cpu.p_max_mhz + 300 < *spec) {
+                detail.push_str(&tr!("这台电脑读取硬件信息时，性能核实测最高只有 {p} MHz，Intel 规格是 {spec} MHz。", p = h.cpu.p_max_mhz, spec));
+            }
+        }
         // what it costs on this PC, from the live monitor's curves (only for a light load: that is
         // what the setting makes expensive)
         if let Some((load, w, m)) = h.cpu_recent.filter(|x| x.0 < 35.0) {
@@ -2151,6 +2161,13 @@ mod tests {
         let t = find(&h).expect("power plan tip");
         assert!(t.level == "warn" && t.title.contains("“高性能”") && t.title.contains("100%") && t.detail.contains("Vmin"), "{t:?}");
         assert!(!t.detail.contains("过去"), "no monitor data: no measured power");
+        // an i9 has Thermal Velocity Boost; no clock measured: no number
+        assert!(t.detail.contains("Thermal Velocity Boost") && !t.detail.contains("实测"), "{t:?}");
+        // that PC's P-cores, measured without admin rights: ~5.4 GHz against Intel's 6.0 GHz
+        h.cpu.p_max_mhz = 5434;
+        assert!(find(&h).unwrap().detail.contains("性能核实测最高只有 5434 MHz，Intel 规格是 6000 MHz"));
+        h.cpu.p_max_mhz = 5900;
+        assert!(!find(&h).unwrap().detail.contains("实测"), "close to the spec: nothing to say");
         // with the live monitor's last 10 minutes (that PC: ~25 % load, ~91 W package)
         h.cpu_recent = Some((25.4, 91.2, 10));
         assert!(find(&h).unwrap().detail.contains("过去 10 分钟里 CPU 平均只占用 25%，处理器功耗平均却有 91 W"));
@@ -2162,7 +2179,7 @@ mod tests {
         h.cpu.model = 0x97;
         h.cpu.name = "12th Gen Intel(R) Core(TM) i7-12700K".into();
         let t = find(&h).expect("power plan tip");
-        assert!(t.level == "info" && !t.detail.contains("Vmin"), "{t:?}");
+        assert!(t.level == "info" && !t.detail.contains("Vmin") && !t.detail.contains("Thermal Velocity Boost"), "{t:?}");
         // laptops switch with their maker's modes
         h.board.laptop = true;
         assert!(find(&h).is_none());
