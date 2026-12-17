@@ -23,6 +23,13 @@
 //! G-SYNC is off: with the driver's default VRR_MODE (full screen only) the display switches only
 //! while a full-screen game runs, and a G-SYNC Compatible monitor also has a per-display switch that
 //! no public setting shows. So nothing here says "turn it on". 15–20 ms per display.
+//!
+//! `live_nvapi_global_dump` lists every setting the global profile holds. On the 13900KS (2026-12-17)
+//! all 22 were changed from the driver's defaults: the five read here, G-SYNC for full screen and
+//! windowed (VRR_MODE 2), "Preferred refresh rate" = highest available, "Low latency mode" = on
+//! (maximum pre-rendered frames 1) and NVIDIA App's DLSS overrides (super resolution preset K,
+//! ray reconstruction, frame generation in dynamic mode up to 5 generated frames). None of the
+//! others costs anything with G-SYNC on and a frame cap, so they get no tip.
 
 use serde::Serialize;
 use std::ffi::c_void;
@@ -239,6 +246,65 @@ mod tests {
         let t = std::time::Instant::now();
         let m = power_mode();
         println!("power management mode: {m:?} ({} ms)", t.elapsed().as_millis());
+    }
+
+    /// Every setting the driver's current global profile holds (NvAPI_DRS_EnumSettings, read-only),
+    /// with the ones someone changed marked: what "optimisation guides" and tuning programs left.
+    /// cargo test --lib live_nvapi_global_dump -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_nvapi_global_dump() {
+        const DRS_ENUM_SETTINGS: u32 = 0xAE30_39DA;
+        type Session = *mut c_void;
+        let qi = query_interface().expect("nvapi");
+        unsafe {
+            let create: unsafe extern "C" fn(*mut Session) -> i32 = func(qi, DRS_CREATE_SESSION).unwrap();
+            let load: unsafe extern "C" fn(Session) -> i32 = func(qi, DRS_LOAD_SETTINGS).unwrap();
+            let global: unsafe extern "C" fn(Session, *mut *mut c_void) -> i32 = func(qi, DRS_GET_CURRENT_GLOBAL_PROFILE).unwrap();
+            let enumerate: unsafe extern "C" fn(Session, *mut c_void, u32, *mut u32, *mut u32) -> i32 = func(qi, DRS_ENUM_SETTINGS).unwrap();
+            let destroy: unsafe extern "C" fn(Session) -> i32 = func(qi, DRS_DESTROY_SESSION).unwrap();
+            let mut s: Session = std::ptr::null_mut();
+            assert_eq!(create(&mut s), 0);
+            assert_eq!(load(s), 0);
+            let mut profile = std::ptr::null_mut();
+            assert_eq!(global(s, &mut profile), 0);
+            // one call for all of them: asked in pages from a start index, this driver (621.47)
+            // returned the last `count` settings again once the start was past the end
+            const N: usize = 128;
+            let words = SETTING_SIZE / 4;
+            let start = 0u32;
+            {
+                let mut b = vec![0u32; words * N];
+                for i in 0..N {
+                    b[i * words] = SETTING_SIZE as u32 | (1 << 16);
+                }
+                let mut count = N as u32;
+                let r = enumerate(s, profile, start, &mut count, b.as_mut_ptr());
+                println!("status {r}, {count} settings");
+                for i in 0..count as usize {
+                    let one = &b[i * words..(i + 1) * words];
+                    let bytes: &[u8] = std::slice::from_raw_parts(one.as_ptr() as *const u8, SETTING_SIZE);
+                    let name: Vec<u16> = bytes[4..4100].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+                    let id = one[OFF_ID / 4];
+                    let kind = one[OFF_ID / 4 + 1];
+                    let location = one[OFF_ID / 4 + 2];
+                    let predefined = one[OFF_IS_PREDEFINED / 4] != 0;
+                    let predef_valid = one[OFF_IS_PREDEFINED / 4 + 1] != 0;
+                    let cur = one[OFF_CURRENT / 4];
+                    let def = one[(OFF_ID + 20) / 4];
+                    let value = if kind == 3 {
+                        let w: Vec<u16> = bytes[OFF_CURRENT..OFF_CURRENT + 4096].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+                        format!("{:?}", String::from_utf16_lossy(&w))
+                    } else {
+                        format!("{cur:#x} ({cur})")
+                    };
+                    let mark = if predefined { " " } else { "*" };
+                    let def = if predef_valid && kind == 0 { format!(" default {def:#x}") } else { String::new() };
+                    println!("{mark} {id:#010x} type {kind} loc {location} {:<48} = {value}{def}", String::from_utf16_lossy(&name));
+                }
+            }
+            destroy(s);
+        }
     }
 
     /// cargo test --lib live_nvapi_vrr -- --ignored --nocapture
