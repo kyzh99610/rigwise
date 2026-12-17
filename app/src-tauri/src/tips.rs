@@ -856,7 +856,22 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
 
     // ---- board / firmware
     let b = &h.board;
-    if let Some(y) = bios_year(&b.bios_date) {
+    // AMD's published security fixes this BIOS lacks (bios.rs: by AGESA version or BIOS date); the
+    // plain age tip below is left out then, it would say the same less precisely
+    let missing: Vec<crate::bios::Fix> = crate::bios::fixes(c, b).into_iter().filter(|f| f.state == "missing" && f.id.starts_with("AMD-")).collect();
+    if !missing.is_empty() {
+        let names = missing.iter().map(|f| format!("{} ({})", f.name, f.cve)).collect::<Vec<_>>().join(" / ");
+        let level = if missing.iter().any(|f| f.severity == "high") { "warn" } else { "info" };
+        let detail = tr!("AMD 公布的这些漏洞只有新 BIOS 能修：{names}。利用它们要先有管理员权限，但能让恶意程序藏进主板固件，重装系统也清不掉。", names);
+        let mut how = if b.laptop {
+            vec![tr!("到{site}按整机型号找最新 BIOS，看更新说明再决定", site = maker_site(h)), tr!("刷 BIOS 时插着电源，不要合盖或关机；之前改过的 BIOS 设置会恢复默认")]
+        } else {
+            vec![tr!("到主板官网下载最新 BIOS，更新说明里一般写着 AGESA 版本"), tr!("刷 BIOS 时不要断电；之前改过的 BIOS 设置会恢复默认")]
+        };
+        how.push(tr!("“驱动更新”页的 BIOS 卡片列出了每一项和 AMD 的修复版本"));
+        let how: Vec<&str> = how.iter().map(String::as_str).collect();
+        t.push(tip("f741308e", level, &tr!("主板"), &tr!("BIOS 缺少 AMD 公布的安全修复"), &detail, &how));
+    } else if let Some(y) = bios_year(&b.bios_date) {
         let now: i32 = chrono::Local::now().format("%Y").to_string().parse().unwrap_or(y);
         if now - y >= 2 {
             if b.laptop {
@@ -1389,13 +1404,41 @@ mod tests {
         let perf = t.iter().find(|x| x.title.contains("性能模式")).expect("performance-mode tip");
         assert!(perf.how[0].contains("华硕") && perf.how[0].contains("Armoury Crate"), "{:?}", perf.how);
         assert!(t.iter().any(|x| x.title.contains("散热")));
-        let bios = t.iter().find(|x| x.title.contains("BIOS 是")).expect("BIOS age tip");
+        // its 2021 BIOS predates AMD's fixes for Cezanne laptops (bios.rs): that tip replaces the age one
+        let bios = t.iter().find(|x| x.id == "f741308e").expect("BIOS fix tip");
+        assert_eq!(bios.level, "warn");
         assert!(bios.how[0].contains("华硕官网的服务支持页"), "{:?}", bios.how);
+        assert!(!t.iter().any(|x| x.id == "c4c05f1a"));
         // JEDEC 3200 at 3200 is fine, but it isn't XMP
         let mem = t.iter().find(|x| x.level == "good" && x.area == "内存").expect("memory ok");
         assert!(!mem.detail.contains("XMP"), "{}", mem.detail);
         // without the overclock switch there are no oc tips at all
         assert!(!super::tips(&h, false).iter().any(|x| x.level == "oc"));
+    }
+
+    #[test]
+    fn bios_fix_tips() {
+        // the 5950X desktop's 2021 BIOS: before AMD's fixes for Vermeer
+        let t = super::tips(&desktop_5950x(), false);
+        let fix = t.iter().find(|x| x.id == "f741308e").expect("fix tip");
+        assert_eq!(fix.level, "warn");
+        assert!(fix.detail.contains("CVE-2023-31315") && fix.detail.contains("CVE-2024-36347"), "{}", fix.detail);
+        assert!(fix.how[0].contains("主板官网"), "{:?}", fix.how);
+        assert!(!t.iter().any(|x| x.id == "c4c05f1a"));
+        // the 8700G PC: AGESA 1.3.0.1d has both
+        let mut h = desktop_5950x();
+        h.cpu.model = 0x75;
+        h.cpu.name = "AMD Ryzen 7 8700G w/ Radeon 780M Graphics".into();
+        h.board.agesa = "ComboAm5PI 1.3.0.1d".into();
+        h.board.bios_date = "09/03/2026".into();
+        assert!(!super::tips(&h, false).iter().any(|x| x.id == "f741308e" || x.id == "c4c05f1a"));
+        // only EntrySign missing (AMD rates it medium): info, not a warning
+        h.board.agesa = "ComboAm5PI 1.2.0.2b".into();
+        h.board.bios_date = "12/20/2024".into();
+        let t = super::tips(&h, false);
+        let fix = t.iter().find(|x| x.id == "f741308e").expect("fix tip");
+        assert_eq!(fix.level, "info");
+        assert!(fix.detail.contains("CVE-2024-36347") && !fix.detail.contains("CVE-2023-31315"), "{}", fix.detail);
     }
 
     #[test]

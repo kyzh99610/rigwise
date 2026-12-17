@@ -739,6 +739,9 @@ pub struct Board {
     pub bios_vendor: String,
     pub bios_version: String,
     pub bios_date: String,
+    /// AMD's platform firmware the BIOS was built with ("ComboAm5PI 1.3.0.1d"), from the SMBIOS
+    /// strings; empty when the firmware doesn't say (Intel boards, many laptops)
+    pub agesa: String,
     pub firmware: String,
     pub secure_boot: String,
     pub tpm: String,
@@ -761,6 +764,41 @@ pub fn board_id() -> (String, String) {
     smbios().iter().find(|s| s.ty == 2).map(|x| (x.st(0x04), x.st(0x05))).unwrap_or_default()
 }
 
+/// SMBIOS system (type 1) manufacturer and product, placeholders ("To be filled by O.E.M.") dropped.
+pub fn system_id(sm: &[Sm]) -> (String, String) {
+    sm.iter().find(|s| s.ty == 1).map(|x| (real(x.st(0x04)), real(x.st(0x05)))).unwrap_or_default()
+}
+
+/// SMBIOS BIOS (type 0) version and release date ("1.A3A", "09/03/2026").
+pub fn bios_id(sm: &[Sm]) -> (String, String) {
+    sm.iter().find(|s| s.ty == 0).map(|x| (x.st(0x05), x.st(0x08))).unwrap_or_default()
+}
+
+/// The AGESA string from any SMBIOS structure: MSI writes "AGESA!V9 ComboAm5PI 1.3.0.1d" into
+/// type 40 (Additional Information) on the B850M POWER; others use the OEM strings (type 11).
+fn agesa(sm: &[Sm]) -> String {
+    sm.iter().flat_map(|x| x.s.iter()).find_map(|s| agesa_text(s)).unwrap_or_default()
+}
+
+/// "AGESA!V9 ComboAm5PI 1.3.0.1d" -> "ComboAm5PI 1.3.0.1d": the program name and its version.
+pub(crate) fn agesa_text(s: &str) -> Option<String> {
+    let mut t: Vec<&str> = s.split_whitespace().collect();
+    if !t.first()?.to_ascii_uppercase().starts_with("AGESA") {
+        return None;
+    }
+    t.remove(0);
+    // "AGESA V9 …": the format marker as a word of its own
+    let marker = |x: &str| {
+        let x = x.trim_start_matches('!');
+        x.len() > 1 && x.starts_with(['V', 'v']) && x[1..].chars().all(|c| c.is_ascii_digit())
+    };
+    if t.first().is_some_and(|x| marker(x)) {
+        t.remove(0);
+    }
+    let v = t.last()?;
+    (t.len() >= 2 && v.starts_with(|c: char| c.is_ascii_digit()) && v.contains('.')).then(|| t.join(" "))
+}
+
 fn board(sm: &[Sm], raw_ver: String) -> Board {
     let chassis = chassis_kind(chassis_type(sm)).0;
     let chassis = if chassis.is_empty() { String::new() } else { crate::i18n::t(chassis) };
@@ -770,6 +808,7 @@ fn board(sm: &[Sm], raw_ver: String) -> Board {
         b.bios_version = x.st(0x05);
         b.bios_date = x.st(0x08);
     }
+    b.agesa = agesa(sm);
     if let Some(x) = sm.iter().find(|s| s.ty == 1) {
         let maker = real(x.st(0x04));
         let product = real(x.st(0x05));
@@ -1240,6 +1279,8 @@ pub struct HwInfo {
     pub os: Os,
     /// what only the PawnIO driver can read (empty parts carry the reason)
     pub ring0: Ring0Hw,
+    /// BIOS age, the published security fixes it has or lacks, firmware update state (bios.rs)
+    pub bios: crate::bios::Firmware,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -1341,7 +1382,8 @@ pub fn info() -> HwInfo {
     let hints = FormHints { chassis: chassis_type(&sm), battery, lid, pm_mobile, mobile_cpu: cpu.mobile, mobile_memory: mobile_memory(&memory.modules) };
     (board.laptop, board.laptop_why) = laptop_verdict(&hints);
     let npus = npu_job.join().unwrap_or_default();
-    HwInfo { cpu, board, memory, gpus: gpus(), npus, displays: crate::display::displays(), os: os(), ring0 }
+    let bios = crate::bios::firmware(&cpu, &board, &sm);
+    HwInfo { cpu, board, memory, gpus: gpus(), npus, displays: crate::display::displays(), os: os(), ring0, bios }
 }
 
 impl Module {
@@ -1472,6 +1514,13 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     let why = if b.laptop_why.is_empty() { tr!("固件没有说明") } else { b.laptop_why.clone() };
     line(&tr!("机器类型"), &tr!("{a}（{b}）", a = kind, b = why));
     line("BIOS", &tr!("{vendor} {version}（{date}）", vendor = b.bios_vendor, version = b.bios_version, date = b.bios_date));
+    if !b.agesa.is_empty() {
+        line("AGESA", &b.agesa);
+    }
+    for f in h.bios.fixes.iter().filter(|f| f.state != "fixed") {
+        let state = if f.state == "missing" { tr!("没有修复") } else { tr!("无法确认") };
+        line(&tr!("BIOS 安全修复"), &format!("{} {} ({}): {state}. {}", f.id, f.name, f.cve, f.why));
+    }
     line(&tr!("启动方式"), &b.firmware);
     line(&tr!("安全启动"), &b.secure_boot);
     line("TPM", &b.tpm);

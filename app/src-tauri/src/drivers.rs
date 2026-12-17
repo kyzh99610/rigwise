@@ -393,7 +393,7 @@ fn is_inbox(provider: &str) -> bool {
 }
 
 /// The board or PC maker's driver download site: (label, url, brand PC = search by system model).
-fn board_link(board_maker: &str, model_maker: &str) -> Option<(String, &'static str, bool)> {
+pub(crate) fn board_link(board_maker: &str, model_maker: &str) -> Option<(String, &'static str, bool)> {
     let b = format!("{board_maker} {model_maker}").to_lowercase();
     if b.contains("asus") {
         Some((tr!("华硕官网驱动下载（或用 ASUS DriverHub）"), "https://www.asus.com.cn/support/download-center/", false))

@@ -95,6 +95,31 @@ pub struct CatalogScan {
     /// the catalog refused more requests for now ("Too many search requests"): the window scans
     /// again a few minutes later by itself, and only what is still missing is asked for
     pub throttled: bool,
+    /// the newest BIOS package the catalog has for this PC's system firmware: shown on the BIOS
+    /// card, never installed from here
+    pub firmware: Option<FirmwareOffer>,
+}
+
+/// A system firmware (BIOS) package in the catalog for this PC's ESRT GUID.
+#[derive(Serialize, Clone, Debug)]
+pub struct FirmwareOffer {
+    /// the catalog's update ID
+    pub guid: String,
+    pub title: String,
+    pub provider: String,
+    /// the package's model text ("MS-15M4 SBIOS Ver.10C")
+    pub model: String,
+    pub version: String,
+    /// the package's driver date, YYYY-MM-DD
+    pub date: String,
+    pub size_text: String,
+    /// "newer": a newer BIOS than this PC runs; "likely": newer going by the dates only;
+    /// "current": nothing newer than this PC's BIOS
+    pub state: &'static str,
+    /// how that was decided (translated)
+    pub why: String,
+    /// how many BIOS versions for this PC the catalog has (of the newest looked at)
+    pub versions: usize,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -988,6 +1013,7 @@ fn scan_all(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
     let mut lags = lags.into_inner().unwrap_or_default();
     lags.sort_by_key(|(i, _)| *i);
     out.lagging = lags.into_iter().map(|(_, l)| l).collect();
+    out.firmware = firmware_offer(&client, &stop, &detail, &os);
     out.failed += failed_details.load(AtOrd::SeqCst);
     out.throttled = stop.load(AtOrd::SeqCst);
     let mut picks = picks.into_inner().unwrap_or_default();
@@ -1063,6 +1089,117 @@ fn scan_all(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
         log(&format!("  newer for other makers only: {} {} [{}] -> {} ({})", l.provider, l.version, l.date, l.name, l.current));
     }
     out
+}
+
+// ------------------------------------------------------------------ the BIOS
+
+/// How many of the newest catalog packages for the system firmware get a detail page: enough to
+/// find the one this PC runs among the last few releases.
+const FW_LOOKS: usize = 6;
+/// A firmware package's driver date is often some days after the date inside the BIOS itself.
+const FW_DATE_SLACK: i64 = 14;
+
+/// One BIOS package: version, driver date (YYYY-MM-DD), model text; newest first in a list.
+struct FwPkg<'a> {
+    version: &'a str,
+    date: &'a str,
+    model: &'a str,
+}
+
+/// What of the SMBIOS BIOS version a package's model text repeats: the whole version ("1.17.0")
+/// and its last part when that is 2+ characters with a digit. MSI's laptop packages name the BIOS
+/// as "MS-15M4 SBIOS Ver.10C", the code after the dot of MSI's BIOS version.
+fn bios_tokens(v: &str) -> Vec<String> {
+    let v = v.trim().to_ascii_lowercase();
+    let mut t = Vec::new();
+    if v.len() >= 3 {
+        t.push(v.clone());
+    }
+    if let Some(last) = v.split(|c: char| !c.is_ascii_alphanumeric()).filter(|x| !x.is_empty()).last() {
+        if last.len() >= 2 && last.chars().any(|c| c.is_ascii_digit()) && !t.iter().any(|x| x == last) {
+            t.push(last.to_string());
+        }
+    }
+    t
+}
+
+/// `w` (lower case) appears in `hay` as a word of its own: no letter or digit right before or after.
+fn has_word(hay: &str, w: &str) -> bool {
+    let h = hay.to_ascii_lowercase();
+    let mut start = 0;
+    while let Some(p) = h[start..].find(w) {
+        let a = start + p;
+        let b = a + w.len();
+        let before = h[..a].chars().last().is_none_or(|c| !c.is_ascii_alphanumeric());
+        let after = h[b..].chars().next().is_none_or(|c| !c.is_ascii_alphanumeric());
+        if before && after {
+            return true;
+        }
+        start = a + w.chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+/// Is the newest package newer than this PC's BIOS? Exact when Windows installed the BIOS package
+/// (the firmware device's driver version) or a package names this BIOS version; otherwise by date.
+fn firmware_state(pkgs: &[FwPkg], cur: Option<&Current>, bios_version: &str, bios_date: &str) -> (&'static str, String) {
+    let Some(newest) = pkgs.first() else { return ("current", String::new()) };
+    if let Some(c) = cur.filter(|c| !c.inbox() && !c.version.is_empty()) {
+        let newer = ver_cmp(newest.version, &c.version) == Ordering::Greater;
+        return (if newer { "newer" } else { "current" }, tr!("Windows 记录这台电脑装的是 {v} 版 BIOS 固件包", v = c.version));
+    }
+    let toks = bios_tokens(bios_version);
+    if let Some(i) = pkgs.iter().position(|p| toks.iter().any(|t| has_word(p.model, t))) {
+        return if i == 0 {
+            ("current", tr!("这台电脑的 BIOS {v} 就是目录里最新的", v = bios_version.trim()))
+        } else {
+            ("newer", tr!("这台电脑的 BIOS {v} 是目录里的 {pkg} 版，之后还有 {n} 个新版", v = bios_version.trim(), pkg = pkgs[i].version, n = i))
+        };
+    }
+    match (crate::bios::bios_date(newest.date), crate::bios::bios_date(bios_date)) {
+        (Some(p), Some(b)) if (p - b).num_days() > FW_DATE_SLACK => ("likely", tr!("按日期判断：目录里最新的固件包比这台电脑的 BIOS 晚 {n} 天", n = (p - b).num_days())),
+        (Some(_), Some(_)) => ("current", tr!("按日期判断：目录里没有比这台电脑的 BIOS 明显更新的固件包")),
+        _ => ("likely", tr!("没法和这台电脑的 BIOS 对照，请比较日期")),
+    }
+}
+
+/// The system firmware packages the catalog has for this PC's ESRT GUID, newest first. Searched by
+/// the bare GUID: a search for "UEFI\RES_{GUID}" finds nothing even for a package whose detail page
+/// lists exactly that ID (MSI laptop firmware {1822d7f8-…}: nine packages by GUID, 2026-12-17).
+/// Desktop boards are usually not there at all (MSI B850M POWER: no result for its GUID).
+fn firmware_offer(client: &reqwest::blocking::Client, stop: &AtomicBool, detail: &dyn Fn(&str) -> Option<Detail>, os: &Os) -> Option<FirmwareOffer> {
+    let e = crate::bios::esrt_system()?;
+    let (rows, _) = search(client, &e.guid, stop).ok()?;
+    let id = format!("uefi\\res_{{{}}}", e.guid);
+    let with_rev = format!("{id}&");
+    let looked: Vec<Row> = rows.into_iter().filter(|r| r.class.to_lowercase().contains("firmware") && product_fits(&r.products, os)).take(FW_LOOKS).collect();
+    let mut pkgs: Vec<(Row, Detail)> = looked
+        .into_iter()
+        .filter_map(|r| detail(&r.guid).filter(|d| d.hwids.iter().any(|h| *h == id || h.starts_with(&with_rev))).map(|d| (r, d)))
+        .collect();
+    if pkgs.is_empty() {
+        log(&format!("  BIOS: no firmware for {{{}}} in the catalog", e.guid));
+        return None;
+    }
+    pkgs.sort_by(|a, b| b.1.date.cmp(&a.1.date).then_with(|| ver_cmp(&b.1.version, &a.1.version)));
+    let (bios_version, bios_date) = crate::hw::bios_id(&crate::hw::smbios());
+    let cur = current_driver(&format!("UEFI\\RES_{{{}}}\\0", e.guid.to_ascii_uppercase()));
+    let list: Vec<FwPkg> = pkgs.iter().map(|(r, d)| FwPkg { version: &d.version, date: &d.date, model: if d.model.is_empty() { &r.title } else { &d.model } }).collect();
+    let (state, why) = firmware_state(&list, cur.as_ref(), &bios_version, &bios_date);
+    let (r, d) = &pkgs[0];
+    log(&format!("  BIOS: {} {} {} [{}] {} for {{{}}} (this PC: {bios_version} {bios_date}, {} versions looked at): {state}", d.provider, d.model, d.version, d.date, r.guid, e.guid, pkgs.len()));
+    Some(FirmwareOffer {
+        guid: r.guid.clone(),
+        title: r.title.clone(),
+        provider: d.provider.clone(),
+        model: d.model.clone(),
+        version: d.version.clone(),
+        date: d.date.clone(),
+        size_text: fmt_size(r.size),
+        state,
+        why,
+        versions: pkgs.len(),
+    })
 }
 
 // ------------------------------------------------------------------ install
@@ -1533,6 +1670,35 @@ fn offer_is_older(c: &Current, version: &str, date: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bios_against_the_catalog() {
+        use super::*;
+        // MSI laptop firmware {1822d7f8-…} in the catalog, newest first (detail pages, 2026-12-17)
+        let pk = [
+            FwPkg { version: "1.0.0.12", date: "2026-10-27", model: "MS-15M4 SBIOS Ver.10C" },
+            FwPkg { version: "1.0.0.10", date: "2026-08-26", model: "MS-15M4 SBIOS Ver.10A" },
+            FwPkg { version: "1.0.0.6", date: "2025-10-09", model: "MS-15M4 SBIOS Ver.106" },
+        ];
+        // installed through Windows Update: the firmware device's driver version decides
+        let oem = |v: &str| Current { version: v.into(), inf: "oem7.inf".into(), ..Default::default() };
+        assert_eq!(firmware_state(&pk, Some(&oem("1.0.0.10")), "E15M4IMS.10A", "08/20/2026").0, "newer");
+        assert_eq!(firmware_state(&pk, Some(&oem("1.0.0.12")), "", "").0, "current");
+        // flashed by hand (Windows' generic firmware driver): the BIOS code in the package's name
+        let inbox = Current { version: "10.0.26100.4768".into(), inf: "c_firmware.inf".into(), ..Default::default() };
+        let (s, why) = firmware_state(&pk, Some(&inbox), "E15M4IMS.10A", "08/20/2026");
+        assert_eq!(s, "newer");
+        assert!(why.contains("1.0.0.10"), "{why}");
+        assert_eq!(firmware_state(&pk, Some(&inbox), "E15M4IMS.10C", "10/20/2026").0, "current");
+        // a version no package names: by date, with two weeks' slack
+        assert_eq!(firmware_state(&pk, None, "E15M4IMS.104", "03/01/2025").0, "likely");
+        assert_eq!(firmware_state(&pk, None, "E15M4IMS.10D", "10/20/2026").0, "current");
+        assert!(has_word("MS-15M4 SBIOS Ver.10C", "10c"));
+        assert!(!has_word("MS-15M4 SBIOS Ver.10C1", "10c"));
+        assert_eq!(bios_tokens("E15M4IMS.10A"), ["e15m4ims.10a", "10a"]);
+        assert_eq!(bios_tokens("1.17.0"), ["1.17.0"]);
+        assert_eq!(bios_tokens("N3FET34W (1.34)"), ["n3fet34w (1.34)", "34"]);
+    }
+
     use super::*;
 
     #[test]
@@ -2106,6 +2272,21 @@ AMD = "Advanced Micro Devices, Inc"
                 break;
             }
         }
+    }
+
+    /// Read-only: the BIOS lookup alone, one search and up to 6 detail pages, plus one search for the
+    /// MSI laptop firmware the tests use (cargo test --lib live_catalog_firmware -- --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn live_catalog_firmware() {
+        let client = drivers::http().unwrap();
+        let stop = AtomicBool::new(false);
+        let detail = |guid: &str| -> Option<Detail> { get(&client, &format!("{DETAIL}{guid}"), detail_complete, &stop).ok().map(|h| parse_detail(&h)).filter(|d| !d.hwids.is_empty()) };
+        println!("ESRT {:?}", crate::bios::esrt_system());
+        println!("{:#?}", firmware_offer(&client, &stop, &detail, &os()));
+        let (rows, _) = search(&client, "1822d7f8-3d5a-40c2-b6fe-2f53ac7d1d66", &stop).unwrap();
+        println!("MSI MS-15M4 firmware rows by GUID: {}", rows.len());
+        assert!(rows.iter().any(|r| r.guid == "44fc82e6-3da9-4805-9878-f8be0211781f"));
     }
 
     /// Read-only: looks this PC's devices up in the catalog (cargo test --lib live_catalog -- --ignored --nocapture).
