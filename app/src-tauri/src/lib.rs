@@ -796,7 +796,7 @@ async fn space_children(path: String) -> Result<space::View, String> {
 }
 
 #[tauri::command]
-fn space_reveal(path: String) -> Result<(), String> {
+fn space_reveal(path: String) -> Result<String, String> {
     space::reveal(&path)
 }
 

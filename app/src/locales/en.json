@@ -493,6 +493,8 @@
   "里面有文件夹没有权限读取，实际可能更大": "Some folders inside can't be read (no permission), so the real size may be larger",
   "不完整": "Incomplete",
   "在资源管理器里显示": "Show in File Explorer",
+  "{name} 是受保护的系统文件，资源管理器默认不显示它，所以打开的文件夹里看不到。": "{name} is a protected system file. File Explorer hides those by default, so you won't see it in the folder that opened.",
+  "{name} 是隐藏文件，资源管理器现在不显示隐藏的项目，所以打开的文件夹里看不到它。": "{name} is a hidden file and File Explorer isn't showing hidden items right now, so you won't see it in the folder that opened.",
   "看看硬盘空间都被什么占了，哪些能清理、该怎么清理。这里只读取，不会删除任何东西。": "See what is taking up space on your drive, what can be cleaned and how. This page only reads; it never deletes anything.",
   "正在读取硬盘列表…": "Reading the disk list…",
   "系统盘": "System drive",

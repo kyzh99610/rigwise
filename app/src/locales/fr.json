@@ -493,6 +493,8 @@
   "里面有文件夹没有权限读取，实际可能更大": "Certains dossiers à l'intérieur ne peuvent pas être lus (pas d'autorisation), la taille réelle peut être plus grande",
   "不完整": "Incomplet",
   "在资源管理器里显示": "Afficher dans l'Explorateur de fichiers",
+  "{name} 是受保护的系统文件，资源管理器默认不显示它，所以打开的文件夹里看不到。": "{name} est un fichier système protégé. L'Explorateur de fichiers les masque par défaut : vous ne le verrez pas dans le dossier ouvert.",
+  "{name} 是隐藏文件，资源管理器现在不显示隐藏的项目，所以打开的文件夹里看不到它。": "{name} est un fichier caché et l'Explorateur de fichiers n'affiche pas les éléments masqués pour le moment : vous ne le verrez pas dans le dossier ouvert.",
   "看看硬盘空间都被什么占了，哪些能清理、该怎么清理。这里只读取，不会删除任何东西。": "Voyez ce qui occupe de la place sur votre disque, ce qui peut être nettoyé et comment. Cette page ne fait que lire : rien n'est supprimé.",
   "正在读取硬盘列表…": "Lecture de la liste des disques…",
   "系统盘": "Disque système",

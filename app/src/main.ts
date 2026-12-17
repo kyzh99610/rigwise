@@ -2471,7 +2471,7 @@ document.addEventListener("click", async (ev) => {
     case "space-scan": void scanSpace(id); break;
     case "space-cancel": void invoke("space_cancel"); break;
     case "space-open": void spaceOpen(id); break;
-    case "space-reveal": void invoke("space_reveal", { path: id }).catch((e) => toast(errText(e), "bad")); break;
+    case "space-reveal": void invoke<string>("space_reveal", { path: id }).then((m) => { if (m) toast(m); }).catch((e) => toast(errText(e), "bad")); break;
     case "space-tab": S.sp.tab = id as typeof S.sp.tab; render(); break;
     case "space-act":
       if (el.dataset.kind === "page") goPage(id as Page);
