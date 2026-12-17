@@ -1166,6 +1166,11 @@ pub struct Os {
     pub unexpected_last: String,
     /// the blue screens among them, newest first
     pub bsods: Vec<Bsod>,
+    /// access violations inside Windows' .NET runtime (clr.dll / coreclr.dll) in the same 30 days:
+    /// how many, the programs it ran in (newest first), local time of the newest
+    pub runtime_crashes: u32,
+    pub runtime_apps: Vec<String>,
+    pub runtime_last: String,
     /// hardware errors Windows recorded in the same 30 days (WHEA)
     pub hw_errors: crate::whea::HwErrors,
 }
@@ -1284,6 +1289,50 @@ fn unexpected_restarts(o: &mut Os) {
     o.unexpected_last = last.map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
 }
 
+/// Application Error 1000 events as wevtutil prints them (/f:xml, newest first): access violations
+/// (c0000005) inside the .NET runtime itself, as (count, programs, newest time). A program's own bug
+/// crashes that program; the runtime crashing in several programs means broken system files or
+/// hardware that corrupts data. The 13900KS test PC (2026-12-17): 25 in 30 days, nearly all at
+/// clr.dll+0x12b60/0x12b63, in mscorsvw (the .NET compiler), PowerShell, an ASUS updater part and
+/// a third-party host, while MSI Afterburner's and a game browser's own crashes don't count.
+fn parse_runtime_crashes(xml: &str) -> (u32, Vec<String>, Option<chrono::DateTime<chrono::Utc>>) {
+    let (mut n, mut apps, mut last) = (0, Vec::<String>::new(), None);
+    let field = |ev: &str, name: &str| ev.split(&format!("<Data Name='{name}'>")).nth(1).and_then(|r| r.split('<').next()).map(|v| v.trim().to_string()).unwrap_or_default();
+    for ev in xml.split("<Event ").skip(1) {
+        let module = field(ev, "ModuleName").to_lowercase();
+        if !(module == "clr.dll" || module == "coreclr.dll") || !field(ev, "ExceptionCode").eq_ignore_ascii_case("c0000005") {
+            continue;
+        }
+        n += 1;
+        let app = field(ev, "AppName");
+        if !app.is_empty() && !apps.iter().any(|a| a.eq_ignore_ascii_case(&app)) {
+            apps.push(app);
+        }
+        if last.is_none() {
+            last = ev
+                .split("SystemTime='")
+                .nth(1)
+                .and_then(|r| r.get(..19))
+                .and_then(|x| chrono::NaiveDateTime::parse_from_str(x, "%Y-%m-%dT%H:%M:%S").ok())
+                .map(|t| t.and_utc());
+        }
+    }
+    (n, apps, last)
+}
+
+/// .NET runtime crashes in the last 30 days from the Application log (no admin rights needed).
+fn runtime_crashes(o: &mut Os) {
+    let q = "/q:*[System[Provider[@Name='Application Error'] and EventID=1000 and TimeCreated[timediff(@SystemTime) <= 2592000000]]]";
+    let Ok(out) = util::run("wevtutil", &["qe", "Application", q, "/f:xml", "/rd:true", "/c:500"], std::time::Duration::from_secs(20)) else { return };
+    if !out.ok() {
+        return;
+    }
+    let (n, apps, last) = parse_runtime_crashes(&out.stdout);
+    o.runtime_crashes = n;
+    o.runtime_apps = apps;
+    o.runtime_last = last.map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
+}
+
 fn os() -> Os {
     let k = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
     let mut o = Os { arch: util::native_arch(), computer: util::env("COMPUTERNAME"), ..Default::default() };
@@ -1323,6 +1372,7 @@ fn os() -> Os {
     let secs = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
     o.uptime = tr!("{d} 天 {h} 小时 {m} 分", d = secs / 86400, h = secs % 86400 / 3600, m = secs % 3600 / 60);
     unexpected_restarts(&mut o);
+    runtime_crashes(&mut o);
     o.hw_errors = crate::whea::scan(30);
     o
 }
@@ -1768,6 +1818,27 @@ mod tests {
         assert!(super::bit_flip(0xD1, &[0xfffff80461685a40, 0x2, 0x8, 0xfffff80461605a40]));
         assert!(!super::bit_flip(0xD1, &[0xfffff80461685a40, 0x2, 0x0, 0xfffff80461605a40]));
         assert_eq!(super::stop_name(0x50), Some("PAGE_FAULT_IN_NONPAGED_AREA"));
+    }
+
+    #[test]
+    fn runtime_crash_events() {
+        let ev = |t: &str, app: &str, module: &str, code: &str| format!("<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Application Error'/><EventID>1000</EventID><TimeCreated SystemTime='{t}'/></System><EventData><Data Name='AppName'>{app}</Data><Data Name='ModuleName'>{module}</Data><Data Name='ExceptionCode'>{code}</Data><Data Name='FaultingOffset'>0000000000012b63</Data></EventData></Event>");
+        // newest first, as on the 13900KS test PC
+        let x = [
+            ev("2026-12-16T18:50:01.1Z", "MSIAfterburner.exe", "mfc140.dll", "c0000005"),
+            ev("2026-12-14T22:44:10.1Z", "mscorsvw.exe", "clr.dll", "c0000005"),
+            ev("2026-12-13T08:10:02.1Z", "mscorsvw.exe", "clr.dll", "c0000409"),
+            ev("2026-12-13T08:09:02.1Z", "mscorsvw.exe", "clr.dll", "c0000005"),
+            ev("2026-12-10T22:44:10.1Z", "powershell.exe", "clr.dll", "c0000005"),
+            ev("2026-12-02T10:00:00.1Z", "sdkbrowser.exe", "ucrtbase.dll", "c0000409"),
+            ev("2026-11-25T19:12:00.1Z", "DSAUpdateService.exe", "coreclr.dll", "c0000005"),
+        ]
+        .concat();
+        let (n, apps, last) = super::parse_runtime_crashes(&x);
+        assert_eq!(n, 4);
+        assert_eq!(apps, ["mscorsvw.exe", "powershell.exe", "DSAUpdateService.exe"]);
+        assert_eq!(last.unwrap().to_rfc3339(), "2026-12-14T22:44:10+00:00");
+        assert_eq!(super::parse_runtime_crashes(""), (0, vec![], None));
     }
 
     #[test]

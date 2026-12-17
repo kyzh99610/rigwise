@@ -579,6 +579,32 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
 
     hw_error_tips(h, &mut t, crashes);
 
+    // Windows' .NET runtime crashing in several programs: broken system files or unstable hardware
+    let rc = h.os.runtime_crashes;
+    if rc >= 3 && h.os.runtime_apps.len() >= 2 {
+        let shown: Vec<&str> = h.os.runtime_apps.iter().take(4).map(|s| s.as_str()).collect();
+        let list = shown.join(&tr!("、"));
+        let apps = if h.os.runtime_apps.len() > shown.len() { tr!("{list} 等", list) } else { list };
+        let k = h.os.runtime_apps.len();
+        let last = &h.os.runtime_last;
+        let next = if unstable {
+            tr!("修复后还会崩溃的话，多半和上面的意外重启、硬件错误是同一个原因：按那几条排查硬件")
+        } else {
+            tr!("修复后还会崩溃的话，用本软件的 CPU 稳定性测试和内存稳定性测试检查处理器和内存")
+        };
+        t.push(
+            tip(
+                "3480f51f",
+                "info",
+                &tr!("稳定性"),
+                &tr!("Windows 的 .NET 运行库最近 30 天崩溃了 {n} 次", n = rc),
+                &tr!("每次出错的都是 .NET 运行库本身，涉及 {k} 个不同的程序（{apps}），最近一次 {last}。正常的电脑上它几乎不会崩溃：要么是系统文件损坏了，要么是处理器或内存不稳定在这里露了出来。", k, apps, last),
+                &[&tr!("到本软件的「系统修复」页运行修复（DISM 和 SFC），检查并修好损坏的系统文件"), &next],
+            )
+            .renew(last),
+        );
+    }
+
     // ---- CPU safety
     if vmin_affected(h) {
         match hex(&c.microcode) {
@@ -1349,6 +1375,24 @@ mod tests {
         h.os.bsods.push(crate::hw::Bsod { bit_flip: false, ..b });
         let c = crash(&h);
         assert!(c.detail.contains("0x50 PAGE_FAULT_IN_NONPAGED_AREA（2 次）") && c.detail.contains("个别驱动出错"), "{c:?}");
+    }
+
+    #[test]
+    fn dotnet_runtime_crashes() {
+        let mut h = intel(0xB7, "13th Gen Intel(R) Core(TM) i9-13900KS", "0x12F");
+        let find = |h: &crate::hw::HwInfo| super::tips(h, false).into_iter().find(|x| x.id == "3480f51f");
+        // one program crashing in the runtime: that program's problem
+        (h.os.runtime_crashes, h.os.runtime_apps, h.os.runtime_last) = (5, vec!["powershell.exe".into()], "2026-12-16 11:50".into());
+        assert!(find(&h).is_none());
+        // the 13900KS test PC: 25 crashes in four programs, plus its unexpected restarts
+        h.os.runtime_crashes = 25;
+        h.os.runtime_apps = ["mscorsvw.exe", "powershell.exe", "Get-AppxVersion.exe", "wa_3rd_party_host_32.exe", "DSAUpdateService.exe"].map(String::from).to_vec();
+        let t = find(&h).expect("tip");
+        assert!(t.title.contains("25") && t.detail.contains("5 个不同的程序") && t.detail.contains("wa_3rd_party_host_32.exe 等") && !t.detail.contains("DSAUpdateService"), "{t:?}");
+        assert!(t.how[0].contains("「系统修复」") && t.how[1].contains("CPU 稳定性测试"), "{t:?}");
+        h.os.unexpected = 9;
+        assert!(find(&h).unwrap().how[1].contains("意外重启"));
+        assert_eq!(find(&h).unwrap().renew, "2026-12-16 11:50");
     }
 
     #[test]
