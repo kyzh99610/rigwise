@@ -103,6 +103,8 @@ pub struct DriverScan {
     pub guides: Vec<crate::guide::DeviceGuide>,
     pub vendor_links: Vec<VendorLink>,
     pub board: String,
+    /// the BIOS card (bios.rs)
+    pub bios: Option<crate::bios::BiosStatus>,
 }
 
 // ------------------------------------------------------------------ device categories
@@ -393,7 +395,7 @@ fn is_inbox(provider: &str) -> bool {
 }
 
 /// The board or PC maker's driver download site: (label, url, brand PC = search by system model).
-fn board_link(board_maker: &str, model_maker: &str) -> Option<(String, &'static str, bool)> {
+pub(crate) fn board_link(board_maker: &str, model_maker: &str) -> Option<(String, &'static str, bool)> {
     let b = format!("{board_maker} {model_maker}").to_lowercase();
     if b.contains("asus") {
         Some((tr!("华硕官网驱动下载（或用 ASUS DriverHub）"), "https://www.asus.com.cn/support/download-center/", false))
@@ -618,6 +620,8 @@ fn other_gpu_status(g: &Gpu) -> GpuStatus {
 
 pub fn scan(s: &Settings) -> DriverScan {
     let mut out = DriverScan::default();
+    // one request to the maker's site: alongside the Windows Update search, not after it
+    let bios = std::thread::spawn(crate::bios::check);
     let (mut pci, mut usb) = (Vec::new(), Vec::new());
     let (mut board_maker, mut model_maker, mut board_product, mut system_model, mut cpu) = Default::default();
     let mut raw = Vec::new();
@@ -705,6 +709,7 @@ pub fn scan(s: &Settings) -> DriverScan {
         }
     }
     out.groups.retain(|g| !g.devices.is_empty() || g.updates > 0);
+    out.bios = bios.join().ok();
     let (drivers, updates, gpus, groups) = (out.wu_drivers.len(), out.system_updates.len(), out.gpus.len(), out.groups.len());
     log(&tr!("驱动扫描：Windows 更新驱动 {drivers} 个，系统更新 {updates} 个，显卡 {gpus} 块，设备分组 {groups} 个", drivers, updates, gpus, groups));
     out

@@ -756,6 +756,35 @@ pub struct Board {
     pub laptop_why: String,
 }
 
+/// What the BIOS check (bios.rs) needs from SMBIOS: type 0 vendor, version and date (MM/DD/YYYY),
+/// type 1 maker and product, type 2 maker and product (placeholders like "To be filled by O.E.M."
+/// become "").
+#[derive(Clone, Debug, Default)]
+pub struct FirmwareIds {
+    pub bios_vendor: String,
+    pub bios_version: String,
+    pub bios_date: String,
+    pub system_maker: String,
+    pub system_product: String,
+    pub board_maker: String,
+    pub board_product: String,
+}
+
+pub fn firmware_ids() -> FirmwareIds {
+    let sm = smbios();
+    let mut f = FirmwareIds::default();
+    if let Some(x) = sm.iter().find(|s| s.ty == 0) {
+        (f.bios_vendor, f.bios_version, f.bios_date) = (x.st(0x04), x.st(0x05), x.st(0x08));
+    }
+    if let Some(x) = sm.iter().find(|s| s.ty == 1) {
+        (f.system_maker, f.system_product) = (real(x.st(0x04)), real(x.st(0x05)));
+    }
+    if let Some(x) = sm.iter().find(|s| s.ty == 2) {
+        (f.board_maker, f.board_product) = (real(x.st(0x04)), real(x.st(0x05)));
+    }
+    f
+}
+
 /// SMBIOS baseboard (type 2) manufacturer and product, as the firmware writes them.
 pub fn board_id() -> (String, String) {
     smbios().iter().find(|s| s.ty == 2).map(|x| (x.st(0x04), x.st(0x05))).unwrap_or_default()

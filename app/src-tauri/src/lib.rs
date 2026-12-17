@@ -50,6 +50,7 @@ mod catdrv;
 mod whea;
 mod pcie;
 mod battery;
+mod bios;
 mod blockers;
 
 use serde::Serialize;

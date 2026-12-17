@@ -40,7 +40,12 @@ type CatLag = { instance: string; name: string; current: string; provider: strin
 type CatalogScan = { drivers: CatalogDriver[]; devices: number; failed: number; error: string; lagging: CatLag[]; throttled: boolean };
 type DriverScan = {
   wu_drivers: DriverUpdate[]; wu_error: string; system_updates: WinUpdate[]; pending_restart: string[]; gpus: GpuStatus[]; problem_devices: Problem[];
-  groups: DeviceGroup[]; guides: DeviceGuide[]; vendor_links: VendorLink[]; board: string;
+  groups: DeviceGroup[]; guides: DeviceGuide[]; vendor_links: VendorLink[]; board: string; bios?: BiosStatus | null;
+};
+/** bios.rs: the running BIOS, the maker's newest where it can be looked up, the model's BIOS page */
+type BiosStatus = {
+  maker: string; model: string; installed: string; installed_date: string; years: number; latest: string; latest_date: string; severity: string;
+  update_available: boolean; how: string; url: string; exact: boolean; search: string; note: string;
 };
 type InstallOutcome = { confirm: string | null; restore_point: string; results: ItemResult[] };
 type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
@@ -1493,6 +1498,7 @@ function summarySentence() {
   const todo: string[] = [];
   if (appCount()) todo.push(t("{n} 个软件有新版", { n: appCount() }));
   if (drvCount()) todo.push(t("{n} 个驱动可以更新", { n: drvCount() }));
+  if (S.drv?.bios?.update_available) todo.push(t("BIOS 有新版本"));
   if (wuCount()) todo.push(t("{n} 个 Windows 更新", { n: wuCount() }));
   if (failCount()) todo.push(t("{n} 个更新装失败了", { n: failCount() }));
   if (diskBad()) todo.push(t("{n} 块硬盘有风险", { n: diskBad() }));
@@ -1535,6 +1541,7 @@ function pageHome() {
     : drvCount() ? t("个驱动可以更新")
     : S.catLoading ? t("正在扫描…")
     : catIncomplete() ? (S.catRetry.at > Date.now() ? t("微软驱动目录还在查") : t("微软驱动目录这次没查完"))
+    : S.drv.bios?.update_available ? t("驱动都是最新，BIOS 有新版本")
     : t("驱动都是最新");
   const wuLabel = !S.drv ? notScanned
     : failCount() ? t("个可装，{n} 个失败待修", { n: failCount() })
@@ -1718,6 +1725,22 @@ function catalogHtml(busy: boolean): string {
       .join("")}</table></div>${lag}`;
 }
 
+/** The BIOS card on 驱动更新. RigWise only compares versions and opens the maker's page: it never downloads or flashes a BIOS. */
+function biosHtml(b: BiosStatus) {
+  const have = b.installed_date ? t("{version}（{date}）", { version: b.installed, date: b.installed_date }) : b.installed;
+  let line = esc(t("当前 BIOS {version}", { version: have || t("未知") }));
+  if (b.years >= 2) line += ` · ${esc(t("{n} 年前的版本", { n: b.years }))}`;
+  if (b.latest)
+    line += ` · ${t("官方最新 {version}", { version: `<b class="${b.update_available ? "ver-new" : ""}">${esc(b.latest)}</b>` })}${b.latest_date ? esc(t("（{v}）", { v: b.latest_date })) : ""}${b.severity ? ` <span class="tag">${esc(b.severity)}</span>` : ""}`;
+  const state = b.update_available ? `<span class="status warn">${esc(t("有新 BIOS"))}</span>` : b.latest ? `<span class="status ok">${esc(t("最新"))}</span>` : "";
+  const btns = `${b.search ? `<button class="btn sm" data-act="copy" data-text="${esc(b.search)}" title="${esc(t("在官网搜索框里粘贴这个型号"))}">${esc(t("复制型号"))}</button>` : ""}
+    ${b.url ? `<button class="btn sm${b.update_available ? " primary" : ""}" data-act="url" data-url="${esc(b.url)}">${esc(b.exact ? t("打开 BIOS 下载页") : t("打开官网"))}</button>` : ""}`;
+  return `<h2>BIOS</h2><p class="muted small">${esc(t("机灵只核对版本、打开厂商官网，不会下载或刷写 BIOS。刷之前看更新说明；刷完后 BIOS 里改过的设置会恢复默认。"))}</p>
+    <div class="panel gpu" style="margin-bottom:10px"><div class="grow"><div class="big">${esc([b.maker, b.model].filter(Boolean).join(" "))}</div>
+      <div class="meta">${line}</div><div class="meta">${esc(b.update_available ? b.how : b.note)}</div></div>
+      ${state}<div class="nowrap">${btns}</div></div>`;
+}
+
 function pageDrivers() {
   const d = S.drv;
   const busy = !!S.busy;
@@ -1744,6 +1767,7 @@ function pageDrivers() {
       ${isNvUpd ? "" : g.vendor === "nvidia" && g.latest ? `<span class="status ok">${esc(t("最新"))}</span>` : ""}</div>`;
   }
   if (!d.gpus.length) h += `<div class="panel empty">${esc(t("没有检测到显卡"))}</div>`;
+  if (d.bios) h += biosHtml(d.bios);
   h += `<h2>${esc(t("Windows 更新提供的驱动"))}</h2>`;
   if (d.wu_error) h += `<div class="note warn">${esc(d.wu_error)}</div>`;
   else if (!d.wu_drivers.length) h += `<div class="panel empty">${esc(t("✔ Windows 更新里没有适合这台电脑的新驱动（所有设备类别都查过了）"))}</div>`;
@@ -2890,6 +2914,13 @@ const mhz = (v: number | null | undefined) => (v ? `${fx(v)} MHz` : "—");
 const rate = (b: number) => (b >= 1e9 ? `${fx(b / 1e9, 2)} GB/s` : b >= 1e6 ? `${fx(b / 1e6, 1)} MB/s` : b >= 1e3 ? `${fx(b / 1e3, 0)} KB/s` : b > 0 ? `${fx(b)} B/s` : "0");
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const hmmss = (s: number) => (s >= 3600 ? `${Math.floor(s / 3600)}:${mmss(s % 3600).padStart(5, "0")}` : mmss(s));
+/** After the BIOS row on 硬件信息: what the driver scan found (bios.rs) and the model's BIOS page. */
+function biosLink() {
+  const x = S.drv?.bios;
+  if (!x?.url) return "";
+  const tag = x.update_available ? ` <span class="tag warn">${esc(t("有新 BIOS {version}", { version: x.latest }))}</span>` : x.latest ? ` <span class="tag">${esc(t("最新"))}</span>` : "";
+  return `${tag} <button class="link" data-act="url" data-url="${esc(x.url)}">${esc(x.exact ? t("打开 BIOS 下载页") : t("打开官网"))}</button>`;
+}
 const kv = (k: string, v: string) => (v && v !== "—" ? `<div class="kv"><span>${esc(k)}</span><b>${v}</b></div>` : "");
 
 /** Replace one block in place (keeps open dropdowns and focus elsewhere); full render if it isn't on screen. */
@@ -3127,7 +3158,7 @@ function pageHardware() {
     ${kv(t("主板"), esc([b.maker, b.product, b.version].filter(Boolean).join(" ")))}
     ${kv(t("整机型号"), esc(b.system))}
     ${kv(t("机器类型"), `${esc(b.laptop ? t("笔记本") : b.chassis || t("台式机 / 其他"))}${b.laptop_why && (b.laptop || !b.chassis) ? `<span class="muted small">${esc(t("（{v}）", { v: b.laptop_why }))}</span>` : ""}`)}
-    ${kv("BIOS", esc(paren(`${b.bios_vendor} ${b.bios_version}`, b.bios_date)))}
+    ${kv("BIOS", esc(paren(`${b.bios_vendor} ${b.bios_version}`, b.bios_date)) + biosLink())}
     ${kv(t("启动方式"), esc(b.firmware))}
     ${kv(t("安全启动"), esc(b.secure_boot))}
     ${kv("TPM", esc(b.tpm))}
