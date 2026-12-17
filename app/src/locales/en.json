@@ -2856,5 +2856,8 @@
   "⚠ Windows 更新重试：{message}": "⚠ Windows Update retry: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Fixed: installed directly from the Microsoft Update Catalog; restart to finish",
   "⚠ 官方目录直接安装：{message}": "⚠ Direct install from Microsoft Update Catalog: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)",
+  "{name}：Windows 应用列表里这条 {v} 的记录指向的文件夹和卸载程序都已经不在了（软件已经删掉，只剩记录），不提示更新。这条记录可以在“注册表清理”页清掉": "{name}: the folder and the uninstaller of its {v} entry in Windows' list of installed apps are both gone (the program was removed and only the entry is left), so no update is offered. You can remove the entry on the Registry cleanup page",
+  "{name}：程序文件已经是 {v}，比 winget 提供的 {new} 还新（软件自己更新过，Windows 应用列表里还写着 {old}），不提示更新，免得装回旧版本": "{name}: the program files are already {v}, newer than the {new} that winget offers (the program updated itself; Windows' list of installed apps still says {old}), so no update is offered, to avoid installing an older version",
+  "ℹ 这个软件在 Windows 的应用列表里还有别的记录（版本 {list}），这次没有动它们": "ℹ Windows' list of installed apps has other entries for this program (version {list}); they were left as they are"
 }

@@ -1107,3 +1107,48 @@ mod stream_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+/// One text entry of a file's version information ("CompanyName", "ProductVersion"), trimmed;
+/// "" when the file has none. The file's own languages first, then US English / neutral.
+pub fn version_string(path: &str, key: &str) -> String {
+    use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+    use windows::core::HSTRING;
+    let p = HSTRING::from(path);
+    unsafe {
+        let size = GetFileVersionInfoSizeW(&p, None);
+        if size == 0 {
+            return String::new();
+        }
+        let mut data = vec![0u8; size as usize];
+        if GetFileVersionInfoW(&p, None, size, data.as_mut_ptr() as *mut _).is_err() {
+            return String::new();
+        }
+        let query = |sub: &str| -> Option<(*const u8, u32)> {
+            let mut ptr = std::ptr::null_mut();
+            let mut len = 0u32;
+            VerQueryValueW(data.as_ptr() as *const _, &HSTRING::from(sub), &mut ptr, &mut len)
+                .as_bool()
+                .then_some((ptr as *const u8, len))
+                .filter(|(p, l)| !p.is_null() && *l > 0)
+        };
+        let mut langs = vec![];
+        if let Some((ptr, len)) = query("\\VarFileInfo\\Translation") {
+            for i in 0..(len as usize / 4) {
+                let b = std::slice::from_raw_parts(ptr.add(i * 4), 4);
+                langs.push(format!("{:04x}{:04x}", u16::from_le_bytes([b[0], b[1]]), u16::from_le_bytes([b[2], b[3]])));
+            }
+        }
+        langs.extend(["040904b0".to_string(), "040904e4".to_string(), "000004b0".to_string()]);
+        for l in langs {
+            if let Some((ptr, len)) = query(&format!("\\StringFileInfo\\{l}\\{key}")) {
+                let w = std::slice::from_raw_parts(ptr as *const u16, len as usize);
+                let s = String::from_utf16_lossy(&w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())]);
+                let s = s.trim().to_string();
+                if !s.is_empty() {
+                    return s;
+                }
+            }
+        }
+        String::new()
+    }
+}

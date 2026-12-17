@@ -705,6 +705,7 @@ mod tests {
             key_name: String::new(),
             update_id: None,
             exe: String::new(),
+            gone: false,
         }
     }
 

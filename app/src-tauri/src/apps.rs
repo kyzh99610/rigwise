@@ -47,6 +47,11 @@ pub struct InstalledApp {
     /// The program's own exe (DisplayIcon, unless that is an uninstaller or setup stub), "" if none.
     #[serde(skip)]
     pub exe: String,
+    /// The entry's install folder and its uninstaller are both gone (registry.rs's rule for a dead
+    /// uninstall entry, never applied to MSI products): the program was removed, only the entry is
+    /// left. winget still counts it as installed and offers updates for it.
+    #[serde(skip)]
+    pub gone: bool,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -155,29 +160,88 @@ fn exe_version(p: &Path) -> Option<String> {
     }
 }
 
-/// Two dotted version numbers that are the same apart from trailing zeros ("3.34.8" = "3.34.8.0").
-/// Both need at least two parts and digits only, so build tags or dates never match by accident.
-fn same_version(a: &str, b: &str) -> bool {
-    let parts = |v: &str| -> Option<Vec<u64>> {
-        let mut p = v.trim().split('.').map(|x| x.parse::<u64>().ok()).collect::<Option<Vec<u64>>>()?;
-        if p.len() < 2 {
-            return None;
-        }
-        while p.len() > 1 && p.last() == Some(&0) {
-            p.pop();
-        }
-        Some(p)
-    };
-    matches!((parts(a), parts(b)), (Some(x), Some(y)) if x == y)
+/// "3.34.8.0" → [3, 34, 8]: a dotted number of at least two parts, digits only, without trailing
+/// zeros. None for anything else, so build tags or dates never compare by accident.
+fn version_parts(v: &str) -> Option<Vec<u64>> {
+    let mut p = v.trim().split('.').map(|x| x.parse::<u64>().ok()).collect::<Option<Vec<u64>>>()?;
+    if p.len() < 2 {
+        return None;
+    }
+    while p.len() > 1 && p.last() == Some(&0) {
+        p.pop();
+    }
+    Some(p)
 }
 
-/// The program's own exe already carries the version winget offers, while Windows' list of
-/// installed apps still shows the old one: the files were replaced but the uninstall entry wasn't
-/// (a program's own updater, or an installer whose registry write didn't land), and winget then
-/// offers the same update forever. Seen 2026-12-16 on the 13900KS: Cursor.exe 3.34.8 under a
-/// 3.33.34 entry.
-fn exe_has_version(app: &InstalledApp, version: &str) -> bool {
-    !app.exe.is_empty() && exe_version(Path::new(&app.exe)).is_some_and(|v| same_version(&v, version))
+/// Two dotted version numbers that are the same apart from trailing zeros ("3.34.8" = "3.34.8.0").
+fn same_version(a: &str, b: &str) -> bool {
+    matches!((version_parts(a), version_parts(b)), (Some(x), Some(y)) if x == y)
+}
+
+/// `have` is `want` or a later release in the same numbering: the same major version, and where
+/// the two first differ, `have` is larger but not wildly so. "3.35.2" ≥ "3.34.23" and
+/// "4.103.0.247714" ≥ "4.103"; but a file version with a build-number scheme (Python's
+/// 3.14.6150 = 3.14.6 build 150) is not taken as newer than 3.14.11, and 2.0 isn't compared with
+/// 1.9 at all.
+fn at_least(have: &str, want: &str) -> bool {
+    let (Some(h), Some(w)) = (version_parts(have), version_parts(want)) else { return false };
+    if h[0] != w[0] {
+        return false;
+    }
+    let mut i = 1;
+    loop {
+        match (h.get(i), w.get(i)) {
+            (_, None) => return true,
+            (None, Some(_)) => return false,
+            (Some(a), Some(b)) if a == b => i += 1,
+            (Some(&a), Some(&b)) => return a > b && a <= b * 4 + 20,
+        }
+    }
+}
+
+/// The program's own exe is already at the version winget offers, or past it, while Windows' list
+/// of installed apps still shows the old one: the files were replaced but the uninstall entry
+/// wasn't (a program's own updater, or an installer whose registry write didn't land). winget then
+/// offers the same update forever, or, once the program has updated itself past winget's newest
+/// version, an older one than is running: installing it is a downgrade, or fails. Seen 2026-12-16
+/// on the 13900KS: Cursor.exe 3.34.8 under a 3.33.34 entry, and Cursor updates itself ahead of
+/// winget. A version past the offered one hides a real update if it is wrong, so it counts only
+/// when the exe was written after the day of its entry, differs from the entry's version, and its
+/// binary version block agrees with its text one: Antigravity.exe's block says 1.107.0 (the VS
+/// Code it is built on) under a 1.21.9 entry and text (9700X workstation, 2026-12-17), so
+/// without that check an offered 1.22 would have been hidden. Returns the exe's version.
+fn files_ahead(app: &InstalledApp, version: &str) -> Option<String> {
+    if app.exe.is_empty() {
+        return None;
+    }
+    let v = exe_version(Path::new(&app.exe))?;
+    if same_version(&v, version) {
+        return Some(v);
+    }
+    let ahead = at_least(&v, version)
+        && !same_version(&v, &app.version)
+        && versions_agree(&v, &util::version_string(&app.exe, "ProductVersion"))
+        && written_after_entry(app);
+    ahead.then_some(v)
+}
+
+/// The text ProductVersion says the same as the binary one in its first three parts: Docker's
+/// text adds the build (4.101.0.247714 / 4.101.0.0), Windows' own files keep the base revision
+/// in the text (cmd.exe "10.0.26100.1" / 10.0.26100.9818). An empty or non-numeric text can't
+/// confirm it.
+fn versions_agree(fixed: &str, text: &str) -> bool {
+    match (version_parts(fixed), version_parts(text.split_whitespace().next().unwrap_or(""))) {
+        (Some(a), Some(b)) => (0..3).all(|i| a.get(i).unwrap_or(&0) == b.get(i).unwrap_or(&0)),
+        _ => false,
+    }
+}
+
+/// The program's exe was written on a later day than its uninstall entry's InstallDate: the
+/// program replaced its own files after it was installed.
+fn written_after_entry(app: &InstalledApp) -> bool {
+    let Ok(day) = chrono::NaiveDate::parse_from_str(&app.install_date, "%Y-%m-%d") else { return false };
+    let Ok(m) = fs::metadata(&app.exe).and_then(|m| m.modified()) else { return false };
+    chrono::DateTime::<chrono::Local>::from(m).date_naive() > day
 }
 
 /// 32 or 64 from a PE file's machine field.
@@ -279,6 +343,15 @@ pub fn installed_apps() -> Vec<InstalledApp> {
             // an installer that never filled in its template ("%version%", 洛克王国 launcher)
             let version = reg_str(&k, "DisplayVersion");
             let version = if version.len() > 2 && version.starts_with('%') && version.ends_with('%') { String::new() } else { version };
+            let gone = {
+                use crate::registry::{check_command, check_path, PathState};
+                let un = reg_str(&k, "UninstallString");
+                reg_u32(&k, "WindowsInstaller") != 1
+                    && !location.is_empty()
+                    && !un.to_lowercase().contains("msiexec")
+                    && matches!(check_path(&location, x86), PathState::Missing(_))
+                    && (un.is_empty() || matches!(check_command(&un, x86), PathState::Missing(_)))
+            };
             out.push(InstalledApp {
                 name,
                 version,
@@ -293,6 +366,7 @@ pub fn installed_apps() -> Vec<InstalledApp> {
                 key_name,
                 update_id: None,
                 exe,
+                gone,
             });
         }
     }
@@ -576,12 +650,31 @@ pub fn scan(settings: &Settings) -> AppScan {
         }
         !dup
     });
+    // an uninstalled program's leftover entry: an "update" would install it again, or fail when
+    // its installer looks for the old copy
     updates.retain(|u| {
-        let stale = match_arp(u, &installed).is_some_and(|i| !same_version(&installed[i].version, &u.available) && exe_has_version(&installed[i], &u.available));
-        if stale {
-            log(&tr!("{name}：程序文件已经是 {v}，只是 Windows 应用列表里的版本号还没改，不再提示更新", name = u.name, v = u.available));
+        let gone = match_arp(u, &installed).is_some_and(|i| installed[i].gone);
+        if gone {
+            log(&tr!("{name}：Windows 应用列表里这条 {v} 的记录指向的文件夹和卸载程序都已经不在了（软件已经删掉，只剩记录），不提示更新。这条记录可以在“注册表清理”页清掉", name = u.name, v = u.installed));
         }
-        !stale
+        !gone
+    });
+    updates.retain(|u| {
+        let Some(i) = match_arp(u, &installed) else { return true };
+        if same_version(&installed[i].version, &u.available) {
+            return true;
+        }
+        match files_ahead(&installed[i], &u.available) {
+            Some(v) if same_version(&v, &u.available) => {
+                log(&tr!("{name}：程序文件已经是 {v}，只是 Windows 应用列表里的版本号还没改，不再提示更新", name = u.name, v = u.available));
+                false
+            }
+            Some(v) => {
+                log(&tr!("{name}：程序文件已经是 {v}，比 winget 提供的 {new} 还新（软件自己更新过，Windows 应用列表里还写着 {old}），不提示更新，免得装回旧版本", name = u.name, v, new = u.available, old = installed[i].version));
+                false
+            }
+            None => true,
+        }
     });
     for u in updates.iter_mut() {
         if let Some(i) = match_arp(u, &installed) {
@@ -917,6 +1010,20 @@ fn version_now(id: &str, source: &str) -> Vec<(String, String, String)> {
             (f("Name"), f("Version"), f("Available"))
         })
         .collect()
+}
+
+/// Which of winget's rows for the package says whether the update landed: the new version if it
+/// is there, else the copy that was updated (still on the old version), else the first. Another
+/// entry of the same package (an old version's leftover record, Blender 5.2.1 next to 5.2.2 and
+/// 5.3.0 on the 9700X workstation) must not decide it: listed first, it made a finished update
+/// look as if it hadn't happened.
+fn judged_copy<'a>(copies: &'a [(String, String, String)], installed: &str, available: &str) -> Option<&'a (String, String, String)> {
+    let is = |v: &str, want: &str| v == want || same_version(v, want);
+    copies
+        .iter()
+        .find(|c| is(&c.1, available))
+        .or_else(|| copies.iter().find(|c| is(&c.1, installed)))
+        .or_else(|| copies.first())
 }
 
 /// winget's "< 3.15.2" / "> 2.0": the installed version isn't in any manifest, so winget only
@@ -1422,7 +1529,12 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
     let old_copy = copies.iter().find(|(_, v, _)| *v == u.installed);
     let side_by_side = copies.len() > 1 && new_copy.is_some() && old_copy.is_some();
     let old_shown = shown_old_version(u, arp);
-    match copies.iter().next().map(|(_, v, a)| (v.clone(), a.clone())) {
+    let judged = judged_copy(&copies, &u.installed, &u.available);
+    let others: Vec<&str> = copies.iter().filter(|c| Some(*c) != judged).map(|c| c.1.as_str()).collect();
+    if !side_by_side && !others.is_empty() {
+        res.checks.push(tr!("ℹ 这个软件在 Windows 的应用列表里还有别的记录（版本 {list}），这次没有动它们", list = others.join(&tr!("、"))));
+    }
+    match judged.map(|(_, v, a)| (v.clone(), a.clone())) {
         _ if side_by_side => {
             res.verified = true;
             res.checks.push(tr!("✔ 已确认：新版本 {v} 已装好", v = u.available));
@@ -1436,12 +1548,12 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
             });
         }
         Some((v, avail)) => {
-            if v == u.available || (avail.is_empty() && v != u.installed && !v.eq_ignore_ascii_case("unknown")) {
+            if v == u.available || same_version(&v, &u.available) || (avail.is_empty() && v != u.installed && !v.eq_ignore_ascii_case("unknown")) {
                 res.verified = true;
                 res.checks.push(tr!("✔ 已确认：现在的版本是 {v}", v));
-            } else if arp.is_some_and(|a| exe_has_version(a, &u.available)) {
+            } else if let Some(fv) = arp.and_then(|a| files_ahead(a, &u.available)) {
                 res.verified = true;
-                res.checks.push(tr!("✔ 已确认：程序文件已经是 {v}", v = u.available));
+                res.checks.push(tr!("✔ 已确认：程序文件已经是 {v}", v = if same_version(&fv, &u.available) { u.available.clone() } else { fv }));
                 res.checks.push(tr!("ℹ Windows 的应用列表里还写着 {old}（这条记录没跟着改），不影响使用", old = v));
             } else if reboot {
                 res.checks.push(tr!("ℹ 现在显示版本 {v}，重启后才会生效", v));
@@ -1618,6 +1730,43 @@ mod tests {
         assert!(!super::same_version("1", "1.0"));
         assert!(!super::same_version("2026-12", "2026.12"));
         assert!(!super::same_version("", ""));
+    }
+
+    #[test]
+    fn newer_in_the_same_numbering() {
+        // Cursor updated itself past winget's newest version
+        assert!(at_least("3.35.2.0", "3.34.23"));
+        assert!(at_least("3.34.23", "3.34.23.0"));
+        // Docker's file version carries a build number after the release
+        assert!(at_least("4.103.0.247714", "4.103.0"));
+        assert!(!at_least("4.101.0.247714", "4.103.0"));
+        assert!(!at_least("4.103.0", "4.103.1"));
+        // Python's file version is 3.14.6 build 150, not a version after 3.14.11
+        assert!(!at_least("3.14.6150.0", "3.14.11"));
+        // another major version may be another product; tags and dates never compare
+        assert!(!at_least("2.0.1", "1.9.0"));
+        assert!(!at_least("v1.0.57", "1.0.14"));
+        assert!(!at_least("2026-12", "2026.11"));
+        // the binary version block must say what the text one says
+        assert!(versions_agree("4.101.0.0", "4.101.0.247714"));
+        assert!(versions_agree("3.20.21.0", "3.20.21"));
+        assert!(versions_agree("10.0.26100.9818", "10.0.26100.1 (WinBuild.160101.0800)"));
+        assert!(!versions_agree("3.14.6150.0", "3.14.6"));
+        assert!(!versions_agree("1.107.0.0", "1.21.9"));
+        assert!(!versions_agree("1.107.0.0", ""));
+    }
+
+    #[test]
+    fn a_leftover_entry_does_not_decide_the_result() {
+        let row = |v: &str, a: &str| ("Blender".to_string(), v.to_string(), a.to_string());
+        // the leftover 5.2.2 entry is listed first; 5.3.0 was updated to 5.3.1
+        let after = [row("5.2.2", ""), row("5.3.1", ""), row("5.2.1", "")];
+        assert_eq!(judged_copy(&after, "5.3.0", "5.3.1").map(|c| c.1.as_str()), Some("5.3.1"));
+        // the update didn't land: the copy that was updated decides, not the leftover
+        let failed = [row("5.2.2", ""), row("5.3.0", "5.3.1")];
+        assert_eq!(judged_copy(&failed, "5.3.0", "5.3.1").map(|c| c.1.as_str()), Some("5.3.0"));
+        assert_eq!(judged_copy(&[row("5.3.1.0", "")], "5.3.0", "5.3.1").map(|c| c.1.as_str()), Some("5.3.1.0"));
+        assert_eq!(judged_copy(&[], "5.3.0", "5.3.1"), None);
         let v = super::exe_version(std::path::Path::new(r"C:\Windows\System32\cmd.exe")).expect("cmd.exe has version information");
         assert_eq!(v.split('.').count(), 4, "{v}");
     }
@@ -1655,6 +1804,7 @@ mod tests {
             exe: String::new(),
             bits: 0,
             dir: String::new(),
+            gone: false,
         };
         let upd = |available: &str| AppUpdate { available: available.into(), ..Default::default() };
         // MariaDB keeps each major version: 13.1 is in, winget still offers 13.1 for 12.3
@@ -1697,6 +1847,7 @@ mod tests {
             exe: String::new(),
             bits: 0,
             dir: String::new(),
+            gone: false,
         };
         assert!(steam_managed(&mk("Steam App 1486350")));
         assert!(!steam_managed(&mk("VRoid Studio_is1")));
@@ -1721,6 +1872,61 @@ mod tests {
         assert!(!installer_like("ollama app.exe", r"C:\Users\a\AppData\Local\Programs\Ollama\ollama app.exe"));
         assert!(!installer_like("Windows11InstallationAssistant.exe", r"C:\Program Files (x86)\WindowsInstallationAssistant\Windows11InstallationAssistant.exe"));
         assert!(!installer_like("conhost.exe", r"C:\Windows\System32\conhost.exe"));
+    }
+
+    /// What the scan would offer on this PC and why it leaves the rest out (read-only: unlike
+    /// `scan`, it records nothing in the waiting-time file).
+    /// `cargo test --lib live_app_offers -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_app_offers() {
+        let installed = installed_apps();
+        for a in installed.iter().filter(|a| a.gone) {
+            println!("leftover entry: {} {} ({}) -> {}", a.name, a.version, a.key_name, a.location);
+        }
+        let ups = winget_updates(false).expect("winget");
+        for u in &ups {
+            let arp = match_arp(u, &installed).map(|i| &installed[i]);
+            let why = match arp {
+                None => "offered (no matching entry)".to_string(),
+                Some(a) if steam_managed(a) => "hidden: Steam".into(),
+                Some(a) if newer_copy_installed(u, a, &installed) => "hidden: new version installed next to it".into(),
+                Some(a) if a.gone => "hidden: program removed, entry left".into(),
+                Some(a) if same_version(&a.version, &u.available) => "offered".into(),
+                Some(a) => match files_ahead(a, &u.available) {
+                    Some(v) => format!("hidden: program file is {v} (entry says {})", a.version),
+                    None if a.exe.is_empty() => "offered (no program exe)".into(),
+                    None => format!(
+                        "offered (exe {} / text {:?}, written after entry {}: {})",
+                        exe_version(Path::new(&a.exe)).unwrap_or_default(),
+                        util::version_string(&a.exe, "ProductVersion"),
+                        a.install_date,
+                        written_after_entry(a)
+                    ),
+                },
+            };
+            println!("{:<36} {:<14} -> {:<12} {why}", u.id, u.installed, u.available);
+        }
+    }
+
+    /// `files_ahead` against a real exe (cmd.exe) under a made-up stale entry.
+    #[test]
+    #[ignore]
+    fn live_files_ahead() {
+        let exe = format!("{}\\System32\\cmd.exe", util::env("windir"));
+        let v = exe_version(Path::new(&exe)).expect("cmd.exe version");
+        println!("cmd.exe {v} / text {:?}", util::version_string(&exe, "ProductVersion"));
+        let p = version_parts(&v).unwrap();
+        let older = format!("{}.{}.{}", p[0], p[1], p[2] - 1);
+        let newer = format!("{}.{}.{}", p[0], p[1], p[2] + 1);
+        let mk = |ver: &str, date: &str| InstalledApp { version: ver.into(), install_date: date.into(), exe: exe.clone(), ..arp("{X}", "machine") };
+        // the program updated itself past the offered version: hidden
+        assert_eq!(files_ahead(&mk("10.0.1", "2001-01-01"), &older).as_deref(), Some(v.as_str()));
+        // the offered version is newer than the files: offered
+        assert_eq!(files_ahead(&mk("10.0.1", "2001-01-01"), &newer), None);
+        // files written on or before the entry's day: no sign the program updated itself
+        assert_eq!(files_ahead(&mk("10.0.1", "2099-01-01"), &older), None);
+        assert_eq!(files_ahead(&mk("10.0.1", ""), &older), None);
     }
 
     /// An "installer" that starts another one and exits at once (like the Visual Studio bootstrapper).
@@ -1843,6 +2049,7 @@ mod tests {
             key_name: key.into(),
             update_id: None,
             exe: String::new(),
+            gone: false,
         }
     }
 
