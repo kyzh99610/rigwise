@@ -3433,5 +3433,6 @@
   "显存超频": "Memory overclock",
   "+{o} MHz（现在 {now} MHz，出厂最高 {m} MHz）": "+{o} MHz (now {now} MHz, factory maximum {m} MHz)",
   "显卡的显存也超频了：比出厂最高频率高 {o} MHz。": "The card's memory is overclocked as well: {o} MHz above its factory maximum.",
-  "（现在 {now} MHz，比出厂最高还高；是调节软件加的偏移）": "(now {now} MHz, above the factory maximum: an offset set by a tuning program)"
+  "（现在 {now} MHz，比出厂最高还高；是调节软件加的偏移）": "(now {now} MHz, above the factory maximum: an offset set by a tuning program)",
+  "（这次运行中最高 {n} MHz）": " (highest since RigWise started: {n} MHz)"
 }

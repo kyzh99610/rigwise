@@ -3005,7 +3005,7 @@ type Cache = { level: number; kind: string; size_kb: number; count: number; ways
 type Cpu = {
   name: string; vendor: string; codename: string; socket: string; family: number; model: number; stepping: number; packages: number;
   cores: number; threads: number; p_cores: number; e_cores: number; base_mhz: number; max_mhz: number; bus_mhz: number;
-  p_max_mhz: number; e_max_mhz: number; measured: CoreClock[]; caches: Cache[]; features: string[]; microcode: string; virtualization: string; igpu_off?: boolean;
+  p_max_mhz: number; e_max_mhz: number; p_peak_mhz?: number; e_peak_mhz?: number; measured: CoreClock[]; caches: Cache[]; features: string[]; microcode: string; virtualization: string; igpu_off?: boolean;
   l3: L3Domain[]; x3d: X3dSched | null;
   mobile: boolean;
 };
@@ -3144,6 +3144,10 @@ const H = {
 
 const fx = (v: number | null | undefined, d = 0) => (v == null || !isFinite(v) ? "—" : num(v, d));
 const mhz = (v: number | null | undefined) => (v ? `${fx(v)} MHz` : "—");
+// the highest measured since RigWise started (live monitor, earlier reads), which the overclock tip
+// judges by: the read itself may have run beside the start-up scans, at the all-core clock
+const peakNote = (now: number, peak: number | undefined) =>
+  peak && peak > now + 50 ? `<span class="muted small">${esc(t("（这次运行中最高 {n} MHz）", { n: fx(peak) }))}</span>` : "";
 const rate = (b: number) => (b >= 1e9 ? `${fx(b / 1e9, 2)} GB/s` : b >= 1e6 ? `${fx(b / 1e6, 1)} MB/s` : b >= 1e3 ? `${fx(b / 1e3, 0)} KB/s` : b > 0 ? `${fx(b)} B/s` : "0");
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 /** After the BIOS row on 硬件信息: what the driver scan found (bios.rs) and the model's BIOS page. */
@@ -3200,6 +3204,8 @@ async function remeasure() {
     c.max_mhz = Math.max(0, ...m.map((x) => x.mhz));
     c.p_max_mhz = Math.max(0, ...m.filter((x) => x.kind === "P").map((x) => x.mhz));
     c.e_max_mhz = Math.max(0, ...m.filter((x) => x.kind === "E").map((x) => x.mhz));
+    c.p_peak_mhz = Math.max(c.p_peak_mhz ?? 0, c.p_max_mhz);
+    c.e_peak_mhz = Math.max(c.e_peak_mhz ?? 0, c.e_max_mhz);
   } catch (e) {
     toast(errText(e), "bad");
   }
@@ -3322,8 +3328,8 @@ function pageHardware() {
     <div class="chips">${[c.codename, c.socket, t("{cores} 核 {threads} 线程", { cores: c.cores, threads: c.threads }), hybrid ? t("{p} 性能核 + {e} 能效核", { p: c.p_cores, e: c.e_cores }) : ""].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>
     <div class="kv-grid">
       ${kv(t("基础频率"), mhz(c.base_mhz))}
-      ${kv(hybrid ? t("性能核实测（读取时）") : t("实测频率（读取时）"), mhz(hybrid ? c.p_max_mhz : c.max_mhz))}
-      ${hybrid ? kv(t("能效核实测（读取时）"), mhz(c.e_max_mhz)) : ""}
+      ${kv(hybrid ? t("性能核实测（读取时）") : t("实测频率（读取时）"), mhz(hybrid ? c.p_max_mhz : c.max_mhz) + (hybrid ? peakNote(c.p_max_mhz, c.p_peak_mhz) : ""))}
+      ${hybrid ? kv(t("能效核实测（读取时）"), mhz(c.e_max_mhz) + peakNote(c.e_max_mhz, c.e_peak_mhz)) : ""}
       ${turboKv(hw.ring0, c.bus_mhz || 100, hybrid)}
       ${kv(t("外频"), c.bus_mhz ? `${c.bus_mhz} MHz` : "")}
       ${kv(t("微码版本"), esc(c.microcode))}
