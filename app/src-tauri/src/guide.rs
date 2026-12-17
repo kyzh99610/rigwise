@@ -140,11 +140,23 @@ fn sentences(v: Vec<String>) -> String {
     v.into_iter().reduce(|a, b| tr!("{first}{second}", first = a, second = b)).unwrap_or_default()
 }
 
+/// The installed program whose name contains one of `names`. A suite also installs its drivers
+/// and add-ons under the same name, and those sort first: the 13900KS has "Corsair iCUE 5 Audio
+/// Drivers v2.5.121.27" and "… VHID Drivers v3.1.108.25" before "Corsair iCUE5 Software" 5.54.46,
+/// and the card said "iCUE 2.5.121.27". So the program itself wins over such parts.
 fn app<'a>(apps: &'a [InstalledApp], names: &[&str]) -> Option<&'a InstalledApp> {
-    apps.iter().find(|a| {
+    let hits: Vec<&InstalledApp> = apps
+        .iter()
+        .filter(|a| {
+            let n = a.name.to_lowercase();
+            names.iter().any(|w| n.contains(w))
+        })
+        .collect();
+    let part = |a: &InstalledApp| {
         let n = a.name.to_lowercase();
-        names.iter().any(|w| n.contains(w))
-    })
+        ["driver", "add-on", "addon", "plugin", "plug-in", "sdk", "runtime", "redistributable"].iter().any(|w| n.contains(w)) // i18n-ignore
+    };
+    hits.iter().find(|a| !part(a)).or(hits.first()).copied()
 }
 
 fn board_target(g: &mut DeviceGuide, c: &Ctx) {
@@ -707,6 +719,32 @@ mod tests {
             update_id: None,
             exe: String::new(),
         }
+    }
+
+    /// Which installed program each peripheral card names on this PC (read-only):
+    /// cargo test --lib live_brand_apps -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_brand_apps() {
+        let apps = crate::apps::installed_apps();
+        for b in BRANDS {
+            for (n, words, _) in b.apps {
+                let all: Vec<String> = apps.iter().filter(|a| words.iter().any(|w| a.name.to_lowercase().contains(w))).map(|a| format!("{} {}", a.name, a.version)).collect();
+                if !all.is_empty() {
+                    println!("{n}: picked {:?} of {all:?}", super::app(&apps, words).map(|a| (&a.name, &a.version)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn suite_over_its_drivers() {
+        // the 13900KS's Corsair entries, in the order Windows lists them
+        let apps = [app("Corsair iCUE 5 Audio Drivers v2.5.121.27", "2.5.121.27"), app("Corsair iCUE 5 VHID Drivers v3.1.108.25", "3.1.108.25"), app("Corsair iCUE5 Software", "5.54.46")];
+        assert_eq!(super::app(&apps, &["icue"]).map(|a| a.version.as_str()), Some("5.54.46"));
+        // only a driver part installed: still found
+        assert_eq!(super::app(&apps[..1], &["icue"]).map(|a| a.version.as_str()), Some("2.5.121.27"));
+        assert!(super::app(&apps, &["synapse"]).is_none());
     }
 
     #[test]
