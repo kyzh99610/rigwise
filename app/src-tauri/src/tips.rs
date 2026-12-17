@@ -521,22 +521,37 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 None => tr!("这台电脑的内存正跑在 {cfg} MT/s，超过了标称的 {rs} MT/s。", cfg, rs),
             });
         }
-        t.push(tip(
-            "a795e380",
-            "warn",
-            &tr!("稳定性"),
-            &tr!("最近 30 天 Windows 意外重启了 {crashes} 次", crashes),
-            &sentences(&detail),
-            &[
-                &match (mem_over, mem_over_cpu(h)) {
-                    (Some((_, rs)), _) => tr!("先排除超频：BIOS 里把内存改回标称的 {rs} MT/s，CPU 的 PBO / 曲线优化（或降压）恢复默认，观察一两周", rs),
-                    (None, Some((_, spec))) => tr!("先排除超频：BIOS 里取消 CPU 的超频和降压，内存先关掉 XMP（按处理器支持的 {spec} MT/s 以内运行），观察一两周", spec),
-                    (None, None) => tr!("先排除超频：BIOS 里取消 CPU 和内存的手动超频、降压，观察一两周"),
-                },
-                &tr!("用本软件的 CPU 稳定性测试和内存稳定性测试各跑 30 分钟以上"),
-                &tr!("还会重启的话，检查电源（功率够不够、用了几年）和散热，满载时看 CPU 温度"),
-            ],
-        ).renew(last));
+        // restarts without a blue screen look like a power cut: name the power budget raised on this PC
+        // (13900KS test PC: RTX 5070 at 300 W against its 250 W default, CPU limits 4095 W; 8 of 9 restarts
+        // without a blue screen)
+        let gpu_raised = h.gpus.iter().filter_map(|g| g.nv.as_ref()).find_map(|nv| match (nv.power_limit, nv.power_default) {
+            (Some(l), Some(d)) if l > d + 5.0 => Some((l, d)),
+            _ => None,
+        });
+        let cpu_unlimited = is_intel(h)
+            && h.ring0.power.as_ref().is_some_and(|p| {
+                [effective_limit(p.pl1, p.pl1_on, p.mmio_pl1), effective_limit(p.pl2, p.pl2_on, p.mmio_pl2)].iter().any(|x| x.is_some_and(|w| w >= 4000.0))
+            });
+        if bs < crashes && !h.board.laptop {
+            match (cpu_unlimited, gpu_raised) {
+                (true, Some((l, d))) => detail.push(tr!("这台电脑的 CPU 功耗没有上限，显卡功耗墙也从出厂的 {d:.0} W 调到了 {l:.0} W：两者一起满载时整机耗电很高，电源扛不住瞬间的峰值时也会像断电一样直接重启。", d, l)),
+                (false, Some((l, d))) => detail.push(tr!("显卡功耗墙从出厂的 {d:.0} W 调到了 {l:.0} W：满载时整机耗电更高，电源扛不住瞬间的峰值时也会像断电一样直接重启。", d, l)),
+                (true, None) => detail.push(tr!("这台电脑的 CPU 功耗没有上限：满载时整机耗电很高，电源扛不住瞬间的峰值时也会像断电一样直接重启。")),
+                (false, None) => {}
+            }
+        }
+        let mut how = vec![match (mem_over, mem_over_cpu(h)) {
+            (Some((_, rs)), _) => tr!("先排除超频：BIOS 里把内存改回标称的 {rs} MT/s，CPU 的 PBO / 曲线优化（或降压）恢复默认，观察一两周", rs),
+            (None, Some((_, spec))) => tr!("先排除超频：BIOS 里取消 CPU 的超频和降压，内存先关掉 XMP（按处理器支持的 {spec} MT/s 以内运行），观察一两周", spec),
+            (None, None) => tr!("先排除超频：BIOS 里取消 CPU 和内存的手动超频、降压，观察一两周"),
+        }];
+        if let Some((_, d)) = gpu_raised.filter(|_| !h.board.laptop) {
+            how.push(tr!("排查期间把显卡功耗墙恢复成出厂的 {d:.0} W：在调过它的软件里恢复默认（比如 MSI Afterburner 或显卡厂商自己的调节工具）", d));
+        }
+        how.push(tr!("用本软件的 CPU 稳定性测试和内存稳定性测试各跑 30 分钟以上"));
+        how.push(tr!("还会重启的话，检查电源（功率够不够、用了几年）和散热，满载时看 CPU 温度"));
+        let how: Vec<&str> = how.iter().map(|s| s.as_str()).collect();
+        t.push(tip("a795e380", "warn", &tr!("稳定性"), &tr!("最近 30 天 Windows 意外重启了 {crashes} 次", crashes), &sentences(&detail), &how).renew(last));
     }
 
     hw_error_tips(h, &mut t, crashes);
@@ -1276,6 +1291,25 @@ mod tests {
         assert!(find(&h).is_none());
         assert_eq!(super::raptor_k_spec("Intel(R) Core(TM) i7-14700KF"), Some((5600, 4300)));
         assert_eq!(super::raptor_k_spec("13th Gen Intel(R) Core(TM) i9-13900K"), Some((5800, 4300)));
+    }
+
+    #[test]
+    fn restarts_without_a_blue_screen_and_a_raised_power_budget() {
+        // the 13900KS test PC: 9 restarts, 1 with a blue screen; RTX 5070 at 300 W (default 250 W)
+        let mut h = intel(0xB7, "13th Gen Intel(R) Core(TM) i9-13900KS", "0x12F");
+        (h.os.unexpected, h.os.unexpected_bsod) = (9, 1);
+        let nv = crate::nvml::NvGpu { power_limit: Some(300.0), power_default: Some(250.0), ..Default::default() };
+        h.gpus = vec![crate::hw::GpuInfo { name: "NVIDIA GeForce RTX 5070".into(), nv: Some(nv), ..Default::default() }];
+        let crash = |h: &crate::hw::HwInfo| super::tips(h, false).into_iter().find(|x| x.id == "a795e380").expect("crash tip");
+        let c = crash(&h);
+        assert!(c.detail.contains("从出厂的 250 W 调到了 300 W") && !c.detail.contains("CPU 功耗没有上限"), "{c:?}");
+        assert!(c.how[1].contains("恢复成出厂的 250 W") && c.how.len() == 4, "{c:?}");
+        // elevated: PL1 = PL2 = 4095 W as read through PawnIO
+        h.ring0.power = Some(crate::msr::PowerInfo { pl1: Some(4095.0), pl1_on: true, pl2: Some(4095.0), pl2_on: true, ..Default::default() });
+        assert!(crash(&h).detail.contains("CPU 功耗没有上限，显卡功耗墙也从出厂的 250 W"));
+        // every restart with a blue screen: a driver or software crash, not a power cut
+        h.os.unexpected_bsod = 9;
+        assert!(!crash(&h).detail.contains("像断电一样"));
     }
 
     #[test]
