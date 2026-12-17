@@ -174,6 +174,12 @@ pub fn gpu_fan_tool(exe: &str) -> bool {
     PREFIX.iter().any(|p| exe.starts_with(p)) || EXACT.contains(&exe)
 }
 
+/// A fan tool's name for people: the product name for the tuning programs `tuner_name` knows, else
+/// the exe name as it was given.
+pub fn fan_tool_name(exe: &str) -> String {
+    tuner_name(exe).map(str::to_string).unwrap_or_else(|| exe.to_string())
+}
+
 /// The tuning program a startup entry (name + command line) belongs to.
 fn tuner_name(s: &str) -> Option<&'static str> {
     let s = s.to_lowercase();

@@ -1171,17 +1171,25 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
 
     // ---- a graphics-card fan left under manual control with nothing running that drives it
     if let Some((g, s)) = h.gpus.iter().filter(|_| !h.fan_tool_running).find_map(|g| g.nv.as_ref().and_then(|n| n.fan_manual.map(|s| (n, s)))) {
-        let first = if h.gpu_tuners.is_empty() {
-            tr!("重新打开你用来调显卡风扇的软件，它会重新按自己的风扇曲线控制；不想再用它控制风扇的话，在里面把风扇改回自动（Auto），再点“应用”")
-        } else {
-            tr!("重新打开 {tools}：这台电脑开机会自动启动它，但它现在没有在运行。打开后它会重新按自己的风扇曲线控制；不想再用它控制风扇的话，在里面把风扇改回自动（Auto），再点“应用”", tools = h.gpu_tuners.join(&tr!("、")))
+        // a fan tool that crashes again and again will leave the fans stuck again: better let the card
+        // control them (the 13900KS: MSI Afterburner 4.6.7 Beta 2, 6 crashes in 30 days)
+        let crashed = h.os.fan_tool_crashes.first();
+        let first = match crashed {
+            Some(c) if c.count >= 2 && c.name == "MSI Afterburner" => tr!("MSI Afterburner 经常崩溃，靠它的风扇曲线不可靠：打开它，在设置的“风扇”页取消勾选“用户自定义的软件自动风扇控制”（英文界面：Enable user defined software automatic fan control），再点“确定”。风扇就回到显卡自己的温度控制，它以后再崩溃也不会把风扇卡住"),
+            Some(c) if c.count >= 2 => tr!("{tool} 经常崩溃，靠它的风扇曲线不可靠：打开它，关掉自定义风扇曲线，把风扇改回自动（Auto），再点“应用”。风扇就回到显卡自己的温度控制，它以后再崩溃也不会把风扇卡住", tool = c.name),
+            _ if h.gpu_tuners.is_empty() => tr!("重新打开你用来调显卡风扇的软件，它会重新按自己的风扇曲线控制；不想再用它控制风扇的话，在里面把风扇改回自动（Auto），再点“应用”"),
+            _ => tr!("重新打开 {tools}：这台电脑开机会自动启动它，但它现在没有在运行。打开后它会重新按自己的风扇曲线控制；不想再用它控制风扇的话，在里面把风扇改回自动（Auto），再点“应用”", tools = h.gpu_tuners.join(&tr!("、"))),
         };
+        let mut detail = tr!("NVIDIA 驱动报告 {gpu} 的风扇现在是手动控制，转速固定在 {s}%：玩游戏时显卡变热，风扇也不会加快，温度会比平时高，到上限后显卡会自动降频。现在也没有调风扇的软件在运行，这通常是这类软件（比如 MSI Afterburner 的自定义风扇曲线）退出或崩溃后留下的：它把风扇切到手动以后自己不在了，转速就一直停在最后那个值。", gpu = g.name, s);
+        if let Some(c) = crashed {
+            detail.push_str(&tr!("{tool} 最近 30 天崩溃了 {n} 次，最近一次在 {last}。", tool = c.name, n = c.count, last = c.last));
+        }
         t.push(tip(
             "6095a156",
             "warn",
             &tr!("显卡"),
             &tr!("显卡风扇被固定在 {s}%，变热时不会自动加快", s),
-            &tr!("NVIDIA 驱动报告 {gpu} 的风扇现在是手动控制，转速固定在 {s}%：玩游戏时显卡变热，风扇也不会加快，温度会比平时高，到上限后显卡会自动降频。现在也没有调风扇的软件在运行，这通常是这类软件（比如 MSI Afterburner 的自定义风扇曲线）退出或崩溃后留下的：它把风扇切到手动以后自己不在了，转速就一直停在最后那个值。", gpu = g.name, s),
+            &detail,
             &[&first, &tr!("或者重启电脑：风扇会回到显卡自己的温度控制，开机自动启动的调节软件之后再按它的设置接管"), &tr!("如果是你有意把风扇固定在这个转速，可以点“不再显示”")],
         ));
     }
@@ -1575,6 +1583,17 @@ mod tests {
         assert!(f.level == "warn" && f.title.contains("49%") && f.detail.contains("RTX 5070") && f.how[0].contains("你用来调显卡风扇的软件"), "{f:?}");
         h.gpu_tuners = vec!["MSI Afterburner".into()];
         assert!(fan(&h).unwrap().how[0].contains("重新打开 MSI Afterburner"));
+        // one crash: said, but reopening it is still the first step
+        h.os.fan_tool_crashes = vec![crate::hw::ToolCrash { name: "MSI Afterburner".into(), count: 1, last: "2026-12-16 00:03".into() }];
+        let f = fan(&h).unwrap();
+        assert!(f.detail.contains("崩溃了 1 次，最近一次在 2026-12-16 00:03") && f.how[0].contains("重新打开 MSI Afterburner"), "{f:?}");
+        // that PC: 6 crashes in 30 days, so let the card control its fans
+        h.os.fan_tool_crashes[0].count = 6;
+        let f = fan(&h).unwrap();
+        assert!(f.detail.contains("崩溃了 6 次") && f.how[0].contains("经常崩溃") && f.how[0].contains("Enable user defined software automatic fan control"), "{f:?}");
+        h.os.fan_tool_crashes[0].name = "FanControl".into();
+        assert!(fan(&h).unwrap().how[0].starts_with("FanControl 经常崩溃"));
+        h.os.fan_tool_crashes.clear();
         // the program that drives the fans is running: manual mode is its doing
         h.fan_tool_running = true;
         assert!(fan(&h).is_none());

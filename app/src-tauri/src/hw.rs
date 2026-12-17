@@ -1218,6 +1218,9 @@ pub struct Os {
     pub runtime_crashes: u32,
     pub runtime_apps: Vec<String>,
     pub runtime_last: String,
+    /// crashes of programs that drive graphics-card fans (`startup::gpu_fan_tool`) in the same 30
+    /// days, newest first: each leaves the fans at the speed it last set (see `NvGpu::fan_manual`)
+    pub fan_tool_crashes: Vec<ToolCrash>,
     /// hardware errors Windows recorded in the same 30 days (WHEA)
     pub hw_errors: crate::whea::HwErrors,
     /// the active power plan as Windows names it (in the user's language) and its minimum processor
@@ -1374,6 +1377,45 @@ fn parse_runtime_crashes(xml: &str) -> (u32, Vec<String>, Option<chrono::DateTim
     (n, apps, last)
 }
 
+/// A program's crashes in the Application log.
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct ToolCrash {
+    pub name: String,
+    pub count: u32,
+    /// local time of the newest
+    pub last: String,
+}
+
+/// Crashes of programs that drive graphics-card fans, from the same Application Error events,
+/// newest program first. 13900KS test PC (2026-12-17): MSI Afterburner 4.6.7 Beta 2, 6 in 30 days,
+/// always mfc140.dll+0x2af5f3 (c0000005), the newest on 2026-12-16 00:03, after which its fan curve
+/// left the RTX 5070's fans at 49 %.
+fn parse_tool_crashes(xml: &str) -> Vec<ToolCrash> {
+    let mut v: Vec<ToolCrash> = vec![];
+    for ev in xml.split("<Event ").skip(1) {
+        let app = ev.split("<Data Name='AppName'>").nth(1).and_then(|r| r.split('<').next()).unwrap_or("").trim().to_lowercase();
+        let stem = app.strip_suffix(".exe").unwrap_or(&app);
+        if !crate::startup::gpu_fan_tool(stem) {
+            continue;
+        }
+        let name = crate::startup::fan_tool_name(stem);
+        match v.iter_mut().find(|c| c.name == name) {
+            Some(c) => c.count += 1,
+            None => {
+                let last = ev
+                    .split("SystemTime='")
+                    .nth(1)
+                    .and_then(|r| r.get(..19))
+                    .and_then(|x| chrono::NaiveDateTime::parse_from_str(x, "%Y-%m-%dT%H:%M:%S").ok())
+                    .map(|t| t.and_utc().with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+                    .unwrap_or_default();
+                v.push(ToolCrash { name, count: 1, last });
+            }
+        }
+    }
+    v
+}
+
 /// .NET runtime crashes in the last 30 days from the Application log (no admin rights needed).
 fn runtime_crashes(o: &mut Os) {
     let q = "/q:*[System[Provider[@Name='Application Error'] and EventID=1000 and TimeCreated[timediff(@SystemTime) <= 2592000000]]]";
@@ -1382,6 +1424,7 @@ fn runtime_crashes(o: &mut Os) {
         return;
     }
     let (n, apps, last) = parse_runtime_crashes(&out.stdout);
+    o.fan_tool_crashes = parse_tool_crashes(&out.stdout);
     o.runtime_crashes = n;
     o.runtime_apps = apps;
     o.runtime_last = last.map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
@@ -2028,6 +2071,9 @@ mod tests {
         assert_eq!(apps, ["mscorsvw.exe", "powershell.exe", "DSAUpdateService.exe"]);
         assert_eq!(last.unwrap().to_rfc3339(), "2026-12-14T22:44:10+00:00");
         assert_eq!(super::parse_runtime_crashes(""), (0, vec![], None));
+        // the fan tools among them, newest first: MSI Afterburner's own crashes (13900KS)
+        let t = super::parse_tool_crashes(&[ev("2026-12-15T16:03:00", "MSIAfterburner.exe", "mfc140.dll", "c0000005"), ev("2026-12-14T11:33:00", "MSIAfterburner.exe", "mfc140.dll", "c0000005"), ev("2026-12-13T10:00:00", "powershell.exe", "clr.dll", "c0000005")].concat());
+        assert!(t.len() == 1 && t[0].name == "MSI Afterburner" && t[0].count == 2 && !t[0].last.is_empty(), "{t:?}");
     }
 
     #[test]
