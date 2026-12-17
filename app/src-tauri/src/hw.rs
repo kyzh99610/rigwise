@@ -1398,6 +1398,14 @@ fn gb(b: u64) -> String {
     util::fmt_size(b)
 }
 
+/// A graphics card's memory as sold: Windows (11.66 GB) and the driver (11.94 GB) report less than
+/// the 12 GB of an RTX 5070 because the driver reserves some, so sizes from 1.5 GB up are rounded
+/// to whole GB, as the live monitor does. Smaller ones (integrated graphics) stay exact.
+pub fn vram_text(b: u64) -> String {
+    let g = b as f64 / 1073741824.0;
+    if g >= 1.5 { format!("{:.0} GB", g) } else { util::fmt_size(b) }
+}
+
 pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     let mut r = String::new();
     let mut line = |k: &str, v: &str| {
@@ -1571,7 +1579,7 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     for g in &h.gpus {
         line("", "");
         line(&tr!("显卡"), &g.name);
-        line(&tr!("显存"), &gb(g.vram));
+        line(&tr!("显存"), &vram_text(g.nv.as_ref().map(|n| n.mem_total).filter(|m| *m > 0).unwrap_or(g.vram)));
         line(&tr!("驱动"), &format!("{} {}", g.driver, g.driver_date));
         line(&tr!("硬件 ID"), &g.ids);
         if let Some(n) = &g.nv {
@@ -1629,6 +1637,16 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn vram_as_sold() {
+        // RTX 5070: Windows 11.66 GB, NVML 11.94 GB, sold as 12 GB
+        assert_eq!(vram_text(12_523_143_168), "12 GB");
+        assert_eq!(vram_text(12_820_938_752), "12 GB");
+        assert_eq!(vram_text(25_769_803_776 - (400 << 20)), "24 GB");
+        // integrated graphics' small dedicated memory stays exact
+        assert_eq!(vram_text(512 << 20), crate::util::fmt_size(512 << 20));
+    }
+
     #[test]
     fn identical_cards_numbered_by_bus() {
         // the 9700X workstation: three RTX 5060 Ti that DXGI lists as bus 9, 1, 3 next to the APU's graphics

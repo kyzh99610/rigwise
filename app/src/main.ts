@@ -162,6 +162,13 @@ const fmtElapsed = (ms: number) => {
 };
 const svg = (d: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 
+// A graphics card's memory as sold (hw::vram_text): Windows and the driver report less than the card has,
+// because the driver reserves some (RTX 5070: 11.66 / 11.94 GB of 12 GB).
+function vramSize(b: number): string {
+  const g = b / 1073741824;
+  return g >= 1.5 ? `${Math.round(g)} GB` : fmtSize(b);
+}
+
 const SHIELD = svg('<path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/>');
 
 const ICON: Record<string, string> = {
@@ -3070,7 +3077,7 @@ function pageHardware() {
     const rebar = nv && nv.bar1_total ? (nv.bar1_total > 256 * 1048576 ? t("已开启") : t("未开启")) : "";
     h += `<div class="panel" style="margin-bottom:10px"><div class="big">${esc(g.name)}</div>
       <div class="kv-grid">
-        ${kv(t("显存"), g.vram ? fmtSize(nv?.mem_total || g.vram) : "")}
+        ${kv(t("显存"), g.vram ? vramSize(nv?.mem_total || g.vram) : "")}
         ${kv(t("驱动版本"), esc(nv?.driver || g.driver))}
         ${kv(t("驱动日期"), esc(g.driver_date))}
         ${nv ? kv(t("PCIe 连接"), `${esc(nv.pcie_now)}<span class="muted small">${esc(nv.pcie_slot_gen ? t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；空闲时会自动降速）", { max: nv.pcie_max, slot: nv.pcie_slot_gen }) : t("（最高 {max}，空闲时会自动降速）", { max: nv.pcie_max }))}</span>`) : g.link ? kv(t("PCIe 连接"), `${esc(g.link.now)}<span class="muted small">${esc(t("（最高 {max}）", { max: g.link.max }))}</span>`) : ""}
