@@ -2171,6 +2171,7 @@
   "不认识这个处理器厂商": "Unknown processor vendor",
   "只有 6 代及以后的 Intel 处理器能这样测外频": "Only Intel 6th-gen and later processors can have their bus clock measured this way",
   "读不到时间戳计数器的频率": "Couldn't read the time-stamp counter's rate",
+  "读不到处理器的基础倍频": "Couldn't read the processor's base multiplier",
   "测出来的数对不上（核心倍频一直在变），没法给出外频": "The measurements don't agree (the cores kept changing their multiplier), so no bus clock can be given",
   "功耗墙读取目前只支持 Intel": "Reading power limits is currently supported only on Intel",
   "读不到功耗单位": "Can't read the power units",

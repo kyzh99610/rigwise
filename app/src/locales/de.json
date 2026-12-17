@@ -2171,6 +2171,7 @@
   "不认识这个处理器厂商": "Dieser Prozessorhersteller ist unbekannt",
   "只有 6 代及以后的 Intel 处理器能这样测外频": "Nur bei Intel-Prozessoren ab der 6. Generation lässt sich der Bustakt so messen",
   "读不到时间戳计数器的频率": "Die Frequenz des Zeitstempelzählers ist nicht lesbar",
+  "读不到处理器的基础倍频": "Der Basismultiplikator des Prozessors ist nicht lesbar",
   "测出来的数对不上（核心倍频一直在变），没法给出外频": "Die Messungen passen nicht zusammen (die Kerne haben ständig den Multiplikator gewechselt), daher kein Bustakt",
   "功耗墙读取目前只支持 Intel": "Das Lesen der Leistungslimits wird derzeit nur für Intel unterstützt",
   "读不到功耗单位": "Die Leistungseinheiten sind nicht lesbar",

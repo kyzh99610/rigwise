@@ -16,6 +16,8 @@ use crate::ring0::{self, BusLock, Mod, Module};
 const IA32_PERF_STATUS: u64 = 0x198;
 /// actual clock cycles while in C0 (allowed for reading by PawnIO's IntelMSR module since 2026-01)
 const IA32_APERF: u64 = 0xE8;
+/// cycles at the base frequency while in C0 (also allowed for reading)
+const IA32_MPERF: u64 = 0xE7;
 const IA32_THERM_STATUS: u64 = 0x19C;
 const TEMPERATURE_TARGET: u64 = 0x1A2;
 const PACKAGE_THERM_STATUS: u64 = 0x1B1;
@@ -547,7 +549,8 @@ pub struct Bclk {
 /// on, the clock swings below 100 MHz and the average drops (0.5 % down-spread: about 99.75 MHz),
 /// which is what HWiNFO's "Bus Clock" shows. Windows' own counters can't tell: its MPERF ticks
 /// against the nominal 3200 MHz. Without the driver, the measured clock divided by a guessed
-/// multiplier scatters between 99.0 and 99.9 MHz on that PC (live_bclk_cores). Reads only.
+/// multiplier scatters between 99.0 and 99.9 MHz on that PC (live_bclk_cores). MPERF tells which
+/// measurements to trust (`bclk_values`). Reads only.
 pub fn measure_bclk() -> Result<Bclk, String> {
     let (vendor, family, _) = ident();
     let l15 = crate::hw::cpuid(0, 0)[0].checked_sub(0x15).map(|_| crate::hw::cpuid(0x15, 0));
@@ -560,8 +563,12 @@ pub fn measure_bclk() -> Result<Bclk, String> {
     if hz <= 0.0 {
         return Err(tr!("读不到时间戳计数器的频率"));
     }
+    let base = m.call1("ioctl_read_msr", &[PLATFORM_INFO]).map(|v| (v >> 8 & 0xFF) as f64).unwrap_or(0.0);
+    if base < 8.0 {
+        return Err(tr!("读不到处理器的基础倍频"));
+    }
     let lps = bclk_cores(&first_lps());
-    let mut v: Vec<f64> = std::thread::spawn(move || {
+    let reads: Vec<BclkRead> = std::thread::spawn(move || {
         let _keep = Affinity::save();
         let rd = |r: u64| m.call1("ioctl_read_msr", &[r]).ok();
         let mut out = vec![];
@@ -576,34 +583,67 @@ pub fn measure_bclk() -> Result<Bclk, String> {
                 while w.elapsed() < std::time::Duration::from_millis(5) {
                     std::hint::black_box(clock::chain(2000));
                 }
-                let (Some(r0), Some(a0)) = (rd(IA32_PERF_STATUS), rd(IA32_APERF)) else { continue };
+                // the same order before and after, so the three counts cover equally long stretches
+                let (Some(r0), Some(m0), Some(a0)) = (rd(IA32_PERF_STATUS), rd(IA32_MPERF), rd(IA32_APERF)) else { continue };
                 let t0 = clock::rdtsc();
                 std::hint::black_box(clock::chain(1_000_000));
-                let (Some(a1), t1) = (rd(IA32_APERF), clock::rdtsc()) else { continue };
+                let (Some(m1), Some(a1)) = (rd(IA32_MPERF), rd(IA32_APERF)) else { continue };
+                let t1 = clock::rdtsc();
                 let Some(r1) = rd(IA32_PERF_STATUS) else { continue };
-                let ratio = (r0 >> 8 & 0xFF) as f64;
-                if let Some(b) = bclk_of(ratio, (r1 >> 8 & 0xFF) as f64, a1.wrapping_sub(a0), t1.wrapping_sub(t0), hz) {
-                    out.push(b);
-                }
+                out.push(BclkRead {
+                    ratio: (r0 >> 8 & 0xFF) as f64,
+                    ratio_after: (r1 >> 8 & 0xFF) as f64,
+                    aperf: a1.wrapping_sub(a0),
+                    mperf: m1.wrapping_sub(m0),
+                    tsc: t1.wrapping_sub(t0),
+                });
             }
         }
         out
     })
     .join()
     .unwrap_or_default();
-    let b = settle_bclk(&mut v).ok_or_else(|| tr!("测出来的数对不上（核心倍频一直在变），没法给出外频"))?;
+    let b = settle_bclk(&mut bclk_values(&reads, base, hz)).ok_or_else(|| tr!("测出来的数对不上（核心倍频一直在变），没法给出外频"))?;
     MEASURED_BCLK.store((b.mhz * 1000.0).round() as u32, std::sync::atomic::Ordering::Relaxed);
     Ok(b)
 }
 
-/// One measurement: the multiplier must be the same before and after, and the result near a real bus
-/// clock (anything else: the core changed its multiplier in between).
-fn bclk_of(ratio: f64, ratio_after: f64, aperf: u64, tsc: u64, tsc_hz: f64) -> Option<f64> {
-    if ratio < 8.0 || ratio != ratio_after || tsc == 0 {
-        return None;
-    }
-    let mhz = aperf as f64 / tsc as f64 * tsc_hz / ratio / 1e6;
-    (80.0..=150.0).contains(&mhz).then_some(mhz)
+/// One core's counts over one stretch of work: the multiplier it reported before and after, and
+/// how far APERF, MPERF and the TSC moved.
+#[derive(Clone, Copy, Debug)]
+struct BclkRead {
+    ratio: f64,
+    ratio_after: f64,
+    aperf: u64,
+    mperf: u64,
+    tsc: u64,
+}
+
+/// The bus clock from each measurement that can be trusted, in MHz: APERF against the TSC divided
+/// by the multiplier. Left out:
+/// - the multiplier changed in between: different before and after, or APERF / MPERF × the base
+///   multiplier (Intel: actual against base frequency while running, i.e. the average multiplier)
+///   more than 0.1 % off it. Reading it before and after misses a change and back: on the 13900KS
+///   (2026-12-17, elevated) three E-cores of one four-core cluster dropped below 46 for part of a
+///   stretch together and agreed on 99.71 MHz, which would have read as spread spectrum, while
+///   five other runs gave 99.98–99.99 MHz; P-cores at 55 went to 58 and back (100.4–100.6).
+/// - the core stopped for a moment (APERF and MPERF both stand still then, the TSC doesn't): MPERF
+///   against the TSC more than 0.03 % below the usual value of the run (1.00421–1.00436 on every
+///   core there, P or E, whatever the multiplier).
+fn bclk_values(reads: &[BclkRead], base: f64, tsc_hz: f64) -> Vec<f64> {
+    let held: Vec<&BclkRead> = reads
+        .iter()
+        .filter(|r| r.ratio >= 8.0 && r.ratio == r.ratio_after && r.tsc > 0 && r.mperf > 0)
+        .filter(|r| (r.aperf as f64 / r.mperf as f64 * base / r.ratio - 1.0).abs() <= 1e-3)
+        .collect();
+    let mut busy: Vec<f64> = held.iter().map(|r| r.mperf as f64 / r.tsc as f64).collect();
+    busy.sort_by(|a, b| a.total_cmp(b));
+    let Some(&usual) = busy.get(busy.len() / 2) else { return vec![] };
+    held.iter()
+        .filter(|r| r.mperf as f64 / r.tsc as f64 >= usual * (1.0 - 3e-4))
+        .map(|r| r.aperf as f64 / r.tsc as f64 * tsc_hz / r.ratio / 1e6)
+        .filter(|mhz| (80.0..=150.0).contains(mhz))
+        .collect()
 }
 
 /// The cores `measure_bclk` measures: up to 8, on hybrid CPUs up to 6 of each core type. The
@@ -856,8 +896,8 @@ mod tests {
     #[test]
     #[ignore]
     fn live_bclk_aperf() {
-        // five times in a row, to see how steady the result is
-        for _ in 0..5 {
+        // ten times in a row, to see how steady the result is
+        for _ in 0..10 {
             println!("{:?}", super::measure_bclk());
         }
         println!("bus_mhz() now {:.4}", super::bus_mhz());
@@ -867,7 +907,6 @@ mod tests {
         let m = super::ring0::module(super::Mod::IntelMsr).unwrap();
         let hz = clock::tsc_hz();
         let lps = super::first_lps();
-        const MPERF: u64 = 0xE7;
         let base = m.call1("ioctl_read_msr", &[super::PLATFORM_INFO]).map(|v| (v >> 8 & 0xFF) as f64).unwrap_or(0.0);
         println!("TSC {:.4} MHz, base ratio {base}", hz / 1e6);
         std::thread::spawn(move || {
@@ -882,9 +921,9 @@ mod tests {
                         std::hint::black_box(clock::chain(2000));
                     }
                     let iters = 1_000_000u64;
-                    let (r0, m0, a0, c0, t0) = (rd(super::IA32_PERF_STATUS), rd(MPERF), rd(super::IA32_APERF), clock::thread_cycles(), clock::rdtsc());
+                    let (r0, m0, a0, c0, t0) = (rd(super::IA32_PERF_STATUS), rd(super::IA32_MPERF), rd(super::IA32_APERF), clock::thread_cycles(), clock::rdtsc());
                     std::hint::black_box(clock::chain(iters));
-                    let (a1, m1, c1, t1, r1) = (rd(super::IA32_APERF), rd(MPERF), clock::thread_cycles(), clock::rdtsc(), rd(super::IA32_PERF_STATUS));
+                    let (a1, m1, c1, t1, r1) = (rd(super::IA32_APERF), rd(super::IA32_MPERF), clock::thread_cycles(), clock::rdtsc(), rd(super::IA32_PERF_STATUS));
                     let adds = (iters * clock::ADDS_PER_ITER) as f64;
                     let secs = (t1 - t0) as f64 / hz;
                     let aperf = (a1 - a0) as f64 / secs / 1e6;
@@ -907,17 +946,73 @@ mod tests {
 
     #[test]
     fn bus_clock_from_aperf() {
-        // 13900KS: TSC 3187.2 MHz from the crystal; a core at multiplier 46 for 25 ms of TSC ticks
+        use super::{bclk_values, BclkRead};
+        // 13900KS: TSC 3187.2 MHz from the crystal, base multiplier 32; 25 ms of TSC ticks on a core
+        // reporting `ratio` before and `after` afterwards, running at multiplier `avg` on average
+        // while it ran, and running `busy` of the time
         let hz = 3_187_200_000.0;
-        let tsc = 79_680_000u64; // 25 ms
-        let at = |bclk: f64| (46.0 * bclk * 1e6 * 0.025) as u64;
-        let b = super::bclk_of(46.0, 46.0, at(100.0), tsc, hz).unwrap();
-        assert!((b - 100.0).abs() < 0.001, "{b}");
+        let tsc = 79_680_000u64;
+        let read = |ratio: f64, after: f64, avg: f64, bclk: f64, busy: f64| BclkRead {
+            ratio,
+            ratio_after: after,
+            aperf: (avg * bclk * 1e6 * 0.025 * busy) as u64,
+            mperf: (32.0 * bclk * 1e6 * 0.025 * busy) as u64,
+            tsc,
+        };
+        let one = |r: BclkRead| bclk_values(&[r], 32.0, hz);
+        let v = one(read(46.0, 46.0, 46.0, 100.0, 1.0));
+        assert!(v.len() == 1 && (v[0] - 100.0).abs() < 0.001, "{v:?}");
         // down-spread spectrum: the average runs 0.25 % slow
-        assert!((super::bclk_of(46.0, 46.0, at(99.75), tsc, hz).unwrap() - 99.75).abs() < 0.001);
-        // the multiplier changed during the measurement, or it reads 0
-        assert!(super::bclk_of(46.0, 45.0, at(100.0), tsc, hz).is_none());
-        assert!(super::bclk_of(0.0, 0.0, at(100.0), tsc, hz).is_none());
+        let v = one(read(46.0, 46.0, 46.0, 99.75, 1.0));
+        assert!(v.len() == 1 && (v[0] - 99.75).abs() < 0.001, "{v:?}");
+        // the multiplier differs before and after, or reads 0
+        assert!(one(read(46.0, 45.0, 46.0, 100.0, 1.0)).is_empty());
+        assert!(one(read(0.0, 0.0, 46.0, 100.0, 1.0)).is_empty());
+        // 46 before and after but lower in between (the 13900KS's 99.71 MHz run), or 55 → 58 → 55
+        assert!(one(read(46.0, 46.0, 45.87, 100.0, 1.0)).is_empty());
+        assert!(one(read(55.0, 55.0, 55.33, 100.0, 1.0)).is_empty());
+        // stopped for 0.2 % of the stretch: reads 99.8, left out against the cores that ran throughout
+        let v = bclk_values(&[read(46.0, 46.0, 46.0, 100.0, 1.0), read(46.0, 46.0, 46.0, 100.0, 1.0), read(46.0, 46.0, 46.0, 100.0, 0.998)], 32.0, hz);
+        assert!(v.len() == 2 && v.iter().all(|x| (x - 100.0).abs() < 0.001), "{v:?}");
+        // the 13900KS (2026-12-17, elevated, TSC 3187.115 MHz): one pass over its cores as
+        // live_bclk_aperf printed it, (multiplier before, after, MPERF / TSC, APERF / MPERF × 32)
+        let real = |ratio: f64, after: f64, mt: f64, amb: f64| {
+            let mperf = (mt * tsc as f64) as u64;
+            BclkRead { ratio, ratio_after: after, aperf: (amb / 32.0 * mperf as f64) as u64, mperf, tsc }
+        };
+        let pass = [
+            real(55.0, 54.0, 1.004304, 54.2526),
+            real(54.0, 54.0, 1.004227, 54.1041), // went up in between
+            real(54.0, 54.0, 1.004323, 54.2044),
+            real(54.0, 55.0, 1.004258, 54.4912),
+            real(55.0, 55.0, 1.004228, 54.9505),
+            real(55.0, 55.0, 1.004221, 54.9617),
+            real(55.0, 55.0, 1.004277, 54.9666),
+            real(55.0, 55.0, 1.004238, 54.9000), // dropped in between
+            real(46.0, 46.0, 1.004241, 45.9825),
+            real(46.0, 46.0, 1.004283, 45.9700),
+            real(46.0, 46.0, 1.004219, 45.9764),
+            real(46.0, 46.0, 1.004225, 45.9763),
+            real(46.0, 46.0, 1.004281, 45.9799),
+            real(46.0, 46.0, 1.004229, 45.9825),
+            real(46.0, 46.0, 1.004280, 45.9784),
+            real(46.0, 46.0, 1.004227, 45.9800),
+            real(46.0, 46.0, 1.004235, 45.9662),
+            real(46.0, 46.0, 1.004250, 45.9807),
+            real(46.0, 46.0, 1.004251, 45.9834),
+            real(46.0, 46.0, 1.003910, 45.9768), // stopped for a moment
+            real(46.0, 46.0, 1.004244, 45.9404),
+            real(46.0, 46.0, 1.004299, 45.8775),
+            real(46.0, 46.0, 1.004236, 45.9461),
+            real(46.0, 46.0, 1.004199, 45.8829),
+        ];
+        let mut v = bclk_values(&pass, 32.0, 3_187_115_000.0);
+        assert_eq!(v.len(), 14, "{v:?}");
+        let s = super::settle_bclk(&mut v).unwrap();
+        assert!(s.samples >= 10 && s.mhz > 99.96 && s.mhz < 99.98 && crate::hw::bclk_kind(s.mhz) == "", "{s:?}");
+        // three E-cores of one cluster that agreed on 99.71 MHz: none of them held 46
+        let stray = [real(46.0, 46.0, 1.00425, 45.87), real(46.0, 46.0, 1.00426, 45.871), real(46.0, 46.0, 1.00424, 45.869)];
+        assert!(bclk_values(&stray, 32.0, 3_187_115_000.0).is_empty());
         // three of five agree; an outlier from a multiplier change in between is left out
         let mut v = vec![99.98, 100.01, 97.9, 100.00, 102.3];
         let s = super::settle_bclk(&mut v).unwrap();

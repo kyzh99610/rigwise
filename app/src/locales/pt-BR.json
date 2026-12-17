@@ -2171,6 +2171,7 @@
   "不认识这个处理器厂商": "Fabricante do processador não reconhecido",
   "只有 6 代及以后的 Intel 处理器能这样测外频": "Só nos processadores Intel de 6ª geração em diante é possível medir assim a frequência base",
   "读不到时间戳计数器的频率": "Não foi possível ler a frequência do contador de data e hora",
+  "读不到处理器的基础倍频": "Não foi possível ler o multiplicador base do processador",
   "测出来的数对不上（核心倍频一直在变），没法给出外频": "As medições não batem (os núcleos mudavam o multiplicador o tempo todo), então não dá para informar a frequência base",
   "功耗墙读取目前只支持 Intel": "A leitura dos limites de potência só é compatível por enquanto com Intel",
   "读不到功耗单位": "Não foi possível ler as unidades de potência",
