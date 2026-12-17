@@ -292,9 +292,13 @@ pub fn gpus() -> Vec<NvGpu> {
         .map(|(i, d)| {
             let (mut pmin, mut pmax) = (0u32, 0u32);
             let range = l.limit_range.map(|f| unsafe { f(d, &mut pmin, &mut pmax) } == 0).unwrap_or(false);
+            let name = str_of(l.name, d);
+            // the chip's capability, capped where the board connects fewer lanes (RTX 5060 Ti: x16 → x8)
+            let lanes = crate::pcie::board_lanes(&name);
+            let width_max = u32_of(l.pcie_width_max, d).map(|w| lanes.map_or(w, |n| w.min(n)));
             NvGpu {
                 index: i,
-                name: str_of(l.name, d),
+                name,
                 bus: bus_of(l, d),
                 driver: driver.clone(),
                 vbios: str_of(l.vbios, d),
@@ -302,7 +306,7 @@ pub fn gpus() -> Vec<NvGpu> {
                 mem_total: triple_of(l.mem, d).map(|m| m.total).unwrap_or(0),
                 bar1_total: triple_of(l.bar1, d).map(|m| m.total).unwrap_or(0),
                 pcie_now: pcie(u32_of(l.pcie_gen, d), u32_of(l.pcie_width, d)),
-                pcie_max: pcie(u32_of(l.pcie_gen_max, d), u32_of(l.pcie_width_max, d)),
+                pcie_max: pcie(u32_of(l.pcie_gen_max, d), width_max),
                 clock_gpu_max: clock_of(l.clock_max, d, 0),
                 clock_mem_max: clock_of(l.clock_max, d, 2),
                 power_limit: u32_of(l.limit, d).map(|v| v as f64 / 1000.0),
