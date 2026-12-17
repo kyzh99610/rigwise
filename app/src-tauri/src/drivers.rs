@@ -320,7 +320,7 @@ pub(crate) fn is_generic(name: &str) -> bool {
 fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<String>, Vec<String>, Vec<crate::guide::RawDevice>) {
     let rows = wmi_rows(
         w,
-        "SELECT DeviceClass, DeviceName, FriendlyName, DriverProviderName, DriverVersion, DriverDate, DeviceID, InfName FROM Win32_PnPSignedDriver",
+        "SELECT DeviceClass, DeviceName, FriendlyName, DriverProviderName, DriverVersion, DriverDate, DeviceID, InfName, Signer FROM Win32_PnPSignedDriver",
     );
     let mut groups: Vec<DeviceGroup> = GROUPS
         .iter()
@@ -340,7 +340,10 @@ fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<Stri
         if name.is_empty() {
             continue;
         }
-        let inbox = is_inbox(&provider);
+        // the device advice (guide.rs) keeps the provider test; the list below also counts drivers
+        // signed as part of Windows, whatever provider their INF names
+        let raw_inbox = is_inbox(&provider);
+        let inbox = raw_inbox || windows_signed(&var_str(r.get("Signer")));
         let mut date = wmi_date(&var_str(r.get("DriverDate")));
         // Intel marks INF-only chipset drivers 1968-07-18 on purpose; inbox drivers carry 2006-06-21
         if date.as_str() < "2000" {
@@ -353,7 +356,7 @@ fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<Stri
             provider: provider.clone(),
             version: var_str(r.get("DriverVersion")),
             date: date.clone(),
-            inbox,
+            inbox: raw_inbox,
         });
         if dev_id.starts_with("PCI\\") {
             if let Some(v) = dev_id.split(['\\', '&']).find_map(|p| p.strip_prefix("VEN_")) {
@@ -455,6 +458,14 @@ fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<Stri
 }
 
 /// The driver comes with Windows. Provider names as Windows shows them, in English or the display language.
+/// Signed as part of Windows itself (a vendor's WHQL driver is signed by "Microsoft Windows Hardware
+/// Compatibility Publisher"). Catches inbox drivers whose INF names another provider: on the
+/// 13900KS, intelpmt.inf ("Intel(R) Platform Monitoring Technology Driver", 10.0.26100.9818,
+/// provider "Intel(R) Platform Monitoring Technology Device") was listed as a vendor driver.
+fn windows_signed(signer: &str) -> bool {
+    signer == "Microsoft Windows" // i18n-ignore (certificate name)
+}
+
 fn is_inbox(provider: &str) -> bool {
     provider.starts_with("Microsoft") || provider.starts_with("(Standard") || provider.starts_with("微软") || provider.starts_with("(标准") // i18n-ignore
 }
@@ -1092,6 +1103,12 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn signed_as_part_of_windows() {
+        assert!(super::windows_signed("Microsoft Windows"));
+        assert!(!super::windows_signed("Microsoft Windows Hardware Compatibility Publisher") && !super::windows_signed(""));
+    }
+
     #[test]
     fn enclosure_card_needs_a_storage_bridge() {
         let card = |usb: &[&str], bridges: &[&str]| {
