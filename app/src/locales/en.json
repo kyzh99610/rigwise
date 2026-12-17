@@ -2410,6 +2410,7 @@
   "当前计划": "the current plan",
   "这样只要有一点点活（开着浏览器、聊天软件），处理器核心就升到最高频率和电压，不会按需降下来：多耗电、多发热，风扇更吵，平时用和玩游戏都几乎不会因此更快。Windows 默认的“平衡”计划按需要升降频率，有负载时一样能跑满。": "With this setting, the slightest work (an open browser, a chat app) sends the processor cores to their top clock and voltage, and they don't come back down as needed: more power, more heat, louder fans, and hardly any speed gain in everyday use or games. Windows' default \"Balanced\" plan raises and lowers the clock as needed and still runs at full speed under load.",
   "Intel 说 13、14 代台式机处理器的不稳定（Vmin 偏移）和空闲、轻负载时偏高的电压有关；这个设置让核心在轻负载时也保持最高频率和对应的高电压。": "Intel ties the instability of 13th and 14th gen desktop processors (Vmin shift) to elevated voltage at idle and under light load; this setting keeps the cores at their top clock and the matching high voltage even under light load.",
+  "过去 {m} 分钟里 CPU 平均只占用 {load:.0}%，处理器功耗平均却有 {w:.0} W。": "Over the last {m} minutes the CPU averaged only {load:.0}% load, yet the processor drew {w:.0} W on average.",
   "电源计划“{plan}”把最小处理器状态设成了 {n}%": "Power plan \"{plan}\" sets the minimum processor state to {n}%",
   "按 Win+R，输入 powercfg.cpl 回车，选“平衡”": "Press Win+R, type powercfg.cpl, press Enter and choose \"Balanced\"",
   "想保留现在的计划：点它旁边的“更改计划设置”→“更改高级电源设置”→“处理器电源管理”→“最小处理器状态”，把“接通电源”改成 5%": "To keep the current plan: click \"Change plan settings\" next to it → \"Change advanced power settings\" → \"Processor power management\" → \"Minimum processor state\" and set \"Plugged in\" to 5%",

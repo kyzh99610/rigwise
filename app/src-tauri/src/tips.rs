@@ -794,6 +794,11 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         if raptor {
             detail.push_str(&tr!("Intel 说 13、14 代台式机处理器的不稳定（Vmin 偏移）和空闲、轻负载时偏高的电压有关；这个设置让核心在轻负载时也保持最高频率和对应的高电压。"));
         }
+        // what it costs on this PC, from the live monitor's curves (only for a light load: that is
+        // what the setting makes expensive)
+        if let Some((load, w, m)) = h.cpu_recent.filter(|x| x.0 < 35.0) {
+            detail.push_str(&tr!("过去 {m} 分钟里 CPU 平均只占用 {load:.0}%，处理器功耗平均却有 {w:.0} W。", m, load, w));
+        }
         t.push(tip(
             "153f5c73",
             if raptor { "warn" } else { "info" },
@@ -1971,6 +1976,14 @@ mod tests {
         h.os.cpu_min_state = Some(100);
         let t = find(&h).expect("power plan tip");
         assert!(t.level == "warn" && t.title.contains("“高性能”") && t.title.contains("100%") && t.detail.contains("Vmin"), "{t:?}");
+        assert!(!t.detail.contains("过去"), "no monitor data: no measured power");
+        // with the live monitor's last 10 minutes (that PC: ~25 % load, ~91 W package)
+        h.cpu_recent = Some((25.4, 91.2, 10));
+        assert!(find(&h).unwrap().detail.contains("过去 10 分钟里 CPU 平均只占用 25%，处理器功耗平均却有 91 W"));
+        // a busy PC proves nothing about light load: left out
+        h.cpu_recent = Some((60.0, 180.0, 10));
+        assert!(!find(&h).unwrap().detail.contains("过去"));
+        h.cpu_recent = None;
         // another desktop CPU: the same advice without the Raptor Lake part
         h.cpu.model = 0x97;
         h.cpu.name = "12th Gen Intel(R) Core(TM) i7-12700K".into();

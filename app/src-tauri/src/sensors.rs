@@ -384,6 +384,21 @@ pub struct History {
     pub max: HashMap<String, Vec<Option<f32>>>,
 }
 
+/// What the CPU did over the last 10 minutes of the curves: (average load as Task Manager shows it,
+/// average package power in W, minutes covered). None with less than 2 minutes of both readings
+/// (the sampler wasn't running, or nothing reads the package power on this PC).
+pub fn recent_cpu_power() -> Option<(f64, f64, u64)> {
+    cpu_power_from(&history(FINE_SECS, &["cpu_util".into(), "cpu_total".into(), "cpu_pwr".into()]))
+}
+
+fn cpu_power_from(h: &History) -> Option<(f64, f64, u64)> {
+    let load = h.avg.get("cpu_util").or_else(|| h.avg.get("cpu_total"))?;
+    let pwr = h.avg.get("cpu_pwr")?;
+    let pairs: Vec<(f64, f64)> = load.iter().zip(pwr).filter_map(|(l, p)| Some((f64::from((*l)?), f64::from((*p)?)))).collect();
+    let n = pairs.len();
+    (n >= 120).then(|| (pairs.iter().map(|x| x.0).sum::<f64>() / n as f64, pairs.iter().map(|x| x.1).sum::<f64>() / n as f64, (n as u64 + 30) / 60))
+}
+
 /// The curves of the last `span` seconds (all headline readings, or only `keys`).
 pub fn history(span: u64, keys: &[String]) -> History {
     history_at(unix_now(), span, keys)
@@ -1649,6 +1664,8 @@ mod tests {
         assert!(!h.avg.contains_key("ctx"));
         // next minute: the finished one becomes a 1-minute slot, the running one is included too
         record(&snap(100.0), t0 + 61);
+        // nothing about CPU load in these samples: no recent CPU power either
+        assert!(super::cpu_power_from(&history_at(t0 + 61, 600, &[])).is_none());
         let h = history_at(t0 + 61, 3600, &["cpu_pwr".to_string()]);
         assert_eq!(h.step, 60);
         let (a, m) = (&h.avg["cpu_pwr"], &h.max["cpu_pwr"]);

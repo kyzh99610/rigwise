@@ -982,7 +982,8 @@ async fn ring0_refresh() -> Result<hw::Ring0Hw, String> {
 async fn hw_tips(overclock: bool) -> Result<Vec<tips::Tip>, String> {
     blocking(move || {
         let cached = HW.lock().ok().and_then(|g| g.clone());
-        let h = cached.unwrap_or_else(hw::info);
+        let mut h = cached.unwrap_or_else(hw::info);
+        h.cpu_recent = sensors::recent_cpu_power();
         tips::tips(&h, overclock)
     })
     .await
@@ -1012,7 +1013,8 @@ fn desktop_dir() -> std::path::PathBuf {
 async fn export_report() -> Result<String, String> {
     blocking(|| {
         let cached = HW.lock().ok().and_then(|g| g.clone());
-        let h = cached.unwrap_or_else(hw::info);
+        let mut h = cached.unwrap_or_else(hw::info);
+        h.cpu_recent = sensors::recent_cpu_power();
         let disks = disk::scan(&Reporter::silent("disks")).disks;
         let mut text = hw::report(&h, &disks);
         // "good" tips are not suggestions: leave them out, and the heading too when nothing is left
