@@ -1067,6 +1067,9 @@ impl Sampler {
             if let Some(w) = c.gt_power {
                 self.push(&mut r, "cpu_pwr_gt", g, &tr!("核显功耗"), "W", w, "");
             }
+            if let Some(t) = c.gt_temp {
+                self.push(&mut r, "cpu_t_gt", g, &tr!("核显温度"), "°C", t, "");
+            }
             if let Some(v) = c.vid {
                 self.push(&mut r, "cpu_vid", g, &tr!("核心电压 (VID)"), "V", v, &tr!("CPU 请求的电压，和主板实际供给的 Vcore 略有差别"));
             }

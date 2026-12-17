@@ -903,6 +903,32 @@ mod tests {
     /// row for `RIGWISE_POLL_SECS`, keeps the snapshots where both reads agree (no SAGV switch in
     /// between) and prints each state seen at least 3 times, with only the registers that differ
     /// between states. Elevated, PawnIO needed.
+    /// MCHBAR dwords every 250 ms, printed with a Unix-ms time stamp whenever one changes, to line up
+    /// with an HWiNFO log: `RIGWISE_MCH_POLL=0x5978-0x5980` (default: the PCU block 0x5940–0x59FC),
+    /// `RIGWISE_POLL_SECS` (30). This found the graphics temperature at 0x5980 on Tiger Lake. Elevated, PawnIO.
+    #[test]
+    #[ignore]
+    fn live_mch_poll() {
+        let m = Mch(ring0::module(Mod::IntelMchbar).expect("IntelMCHBAR"));
+        let secs: u64 = std::env::var("RIGWISE_POLL_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(30);
+        let range = std::env::var("RIGWISE_MCH_POLL").unwrap_or("0x5940-0x59FC".into());
+        let hex = |s: &str| u64::from_str_radix(s.trim().trim_start_matches("0x"), 16).expect("hex");
+        let (a, b) = range.split_once('-').expect("a-b");
+        let regs: Vec<u64> = (hex(a)..=hex(b)).step_by(4).collect();
+        let t0 = std::time::Instant::now();
+        let mut last: Vec<u64> = vec![];
+        while t0.elapsed().as_secs() < secs {
+            let now: Vec<u64> = regs.iter().map(|o| m.d(*o).unwrap_or(0xDEAD_BEEF)).collect();
+            if now != last {
+                let ch: Vec<String> = regs.iter().zip(&now).enumerate().filter(|(i, _)| last.get(*i) != Some(&now[*i])).map(|(_, (o, v))| format!("{o:#06X}={v:08X}")).collect();
+                let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+                println!("{unix} {}", ch.join(" "));
+                last = now;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
+
     #[test]
     #[ignore]
     fn live_mchbar_states() {
