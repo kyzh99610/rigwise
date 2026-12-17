@@ -99,11 +99,27 @@ ConvertTo-Json -InputObject @($out) -Compress
     v.as_array().map(|a| a.iter().map(sig_from_json).collect()).unwrap_or_default()
 }
 
-/// "CN=NVIDIA Corporation, O=..." -> "NVIDIA Corporation"
+/// "CN=NVIDIA Corporation, O=..." -> "NVIDIA Corporation". A name with a comma is quoted
+/// (`CN="MICRO-STAR INTERNATIONAL CO., LTD.", O=…`, MSI Afterburner; `CN="NZXT, Inc."`), so the
+/// subject is split only at commas outside quotes; `""` inside quotes is one quote.
 fn cert_cn(subject: &str) -> String {
-    for part in subject.split(", ") {
-        if let Some(cn) = part.strip_prefix("CN=") {
-            return cn.trim_matches('"').to_string();
+    let mut parts = vec![String::new()];
+    let mut quoted = false;
+    for c in subject.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                parts.last_mut().unwrap().push(c);
+            }
+            ',' if !quoted => parts.push(String::new()),
+            _ => parts.last_mut().unwrap().push(c),
+        }
+    }
+    for part in &parts {
+        if let Some(cn) = part.trim().strip_prefix("CN=") {
+            let cn = cn.trim();
+            let cn = cn.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(cn);
+            return cn.replace("\"\"", "\"");
         }
     }
     subject.to_string()
@@ -203,5 +219,18 @@ mod tests {
         }
         assert_eq!(v.len(), 2);
         assert!(v.iter().all(|s| s.state == super::SigState::Valid));
+    }
+
+    #[test]
+    fn certificate_names() {
+        use super::cert_cn;
+        assert_eq!(cert_cn("CN=NVIDIA Corporation, OU=2-J, O=NVIDIA Corporation, L=Santa Clara, S=California, C=US"), "NVIDIA Corporation");
+        // a name with a comma is quoted (MSI Afterburner, NZXT CAM on the 13900KS test PC)
+        assert_eq!(cert_cn(r#"CN="MICRO-STAR INTERNATIONAL CO., LTD.", O="MICRO-STAR INTERNATIONAL CO., LTD.", L=New Taipei City, C=TW"#), "MICRO-STAR INTERNATIONAL CO., LTD.");
+        assert_eq!(cert_cn(r#"CN="NZXT, Inc.", O="NZXT, Inc.", L=City of Industry, S=California, C=US"#), "NZXT, Inc.");
+        assert_eq!(cert_cn(r#"O="A, B", CN="Say ""Hi"", Ltd.""#), r#"Say "Hi", Ltd."#);
+        // the comparison of publishers still matches names cut at the comma by the old parser
+        assert!(crate::trust::same_publisher("MICRO-STAR INTERNATIONAL CO.", "MICRO-STAR INTERNATIONAL CO., LTD."));
+        assert!(crate::trust::same_publisher("NZXT", "NZXT, Inc."));
     }
 }

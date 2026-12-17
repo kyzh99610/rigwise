@@ -15,7 +15,7 @@
 //! Samsung drive), or something better left on ("keep", e.g. remote-access tools).
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -48,8 +48,11 @@ pub struct Item {
     pub command: String,
     /// where Windows keeps it (registry key, folder, task path, service name)
     pub location: String,
-    /// company name from the program's version information
+    /// company name from the program's version information, else its valid signature's signer
     pub publisher: String,
+    /// the program file `publisher` was looked up in
+    #[serde(skip)]
+    file: Option<String>,
     /// starts automatically now
     pub enabled: bool,
     /// changing it needs administrator rights
@@ -99,6 +102,7 @@ pub fn scan() -> Vec<Item> {
     scan_folders(&mut v);
     scan_tasks(&mut v);
     scan_services(&mut v);
+    fill_signers(&mut v);
     let hw = Hardware::detect();
     for it in &mut v {
         it.hint = hint_for(it, &hw);
@@ -114,6 +118,28 @@ pub fn scan() -> Vec<Item> {
         *l = v.clone();
     }
     v
+}
+
+/// Programs with no company name in their version information get their valid Authenticode
+/// signer instead, in one PowerShell run for all of them. On the 13900KS test PC: MSI Afterburner
+/// (MICRO-STAR INTERNATIONAL CO., LTD.), ASUS's AsusUpdateCheck and Armoury Crate socket server,
+/// NZXT CAM's service and SONiX's DDR lighting service. A script run by wscript and the like has
+/// no `file` and stays without a publisher (the host's signature is Microsoft's).
+fn fill_signers(v: &mut [Item]) {
+    let idx: Vec<usize> = v.iter().enumerate().filter(|(_, i)| i.publisher.is_empty() && !i.missing && i.file.is_some()).map(|(k, _)| k).collect();
+    if idx.is_empty() {
+        return;
+    }
+    let paths: Vec<PathBuf> = idx.iter().filter_map(|&k| v[k].file.as_deref()).map(|f| PathBuf::from(util::expand_env(f))).collect();
+    let sigs = crate::verify::authenticode_many(&paths);
+    if sigs.len() != idx.len() {
+        return;
+    }
+    for (k, s) in idx.into_iter().zip(sigs) {
+        if s.state == crate::verify::SigState::Valid && !s.signer.is_empty() {
+            v[k].publisher = s.signer;
+        }
+    }
 }
 
 /// Graphics-card tuning programs that start with Windows (enabled Run entries, Startup-folder
@@ -192,6 +218,7 @@ fn scan_run(out: &mut Vec<Item>) {
                 name: name.clone(),
                 publisher: exe.as_deref().map(company).unwrap_or_default(),
                 missing: exe.as_deref().is_some_and(|e| !exists(e, wow)),
+                file: exe.clone(),
                 command: cmd,
                 location: format!(r"{}\{key}", hive_text(hive)),
                 enabled: approved(hive, sub, &name),
@@ -228,6 +255,7 @@ fn scan_folders(out: &mut Vec<Item>) {
                 name,
                 publisher: target.as_deref().map(company).unwrap_or_default(),
                 missing: target.as_deref().is_some_and(|t| !exists(t, false)),
+                file: target.clone(),
                 command: target.unwrap_or_else(|| path.to_string_lossy().to_string()),
                 location: path.to_string_lossy().to_string(),
                 enabled: approved(hive, "StartupFolder", &file),
@@ -339,6 +367,7 @@ unsafe fn task_item(t: &IRegisteredTask, sid: &str) -> Option<Item> {
             name: t.Name().ok()?.to_string(),
             publisher: exe_path.as_deref().map(company).unwrap_or_default(),
             missing: exe_path.as_deref().is_some_and(|e| !exists(e, false)),
+            file: exe_path.clone(),
             command: if args.is_empty() { exe } else { format!("{exe} {args}") },
             location: path,
             enabled: t.Enabled().map(|b| b.as_bool()).unwrap_or(false),
@@ -455,6 +484,7 @@ fn scan_services(out: &mut Vec<Item>) {
             start: start.into(),
             running: scm.is_some_and(|m| service_running(m, &name)),
             missing: !exists(&exe, false),
+            file: Some(exe),
             hint: None,
         });
     }
@@ -922,6 +952,7 @@ mod tests {
             start: String::new(),
             running: false,
             missing: false,
+            file: None,
             hint: None,
         }
     }
