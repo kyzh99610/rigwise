@@ -80,6 +80,9 @@ fn nuvoton_chip(id: u16) -> Option<(&'static str, usize)> {
     Some(match id {
         0xC913 => ("NCT6792D-A", 6),
         0xD42A => ("NCT6796D-R", 6),
+        // NCT6799D family, revision 6: HWiNFO names it NCT6701D (ASUS ROG CROSSHAIR X870E HERO, 2026-12-16);
+        // fans, voltages and temperatures sit where the NCT6799D has them
+        0xD806 => ("NCT6701D", 7),
         _ => match id & 0xFFF8 {
             0xC560..=0xC568 => ("NCT6779D", 5),
             0xC800 => ("NCT6791D", 6),
@@ -388,7 +391,7 @@ fn nuvoton_generic(chip: &str) -> Monitor {
         TIn { id: "AUXTIN2", reg: 0x494, label: None },
         TIn { id: "AUXTIN3", reg: 0x495, label: None },
     ];
-    if matches!(chip, "NCT6798D" | "NCT6799D") {
+    if matches!(chip, "NCT6798D" | "NCT6799D" | "NCT6701D") {
         temps.push(TIn { id: "TSENSOR", reg: 0x496, label: Some(tk!("外接温度探头（T_SENSOR）")) });
     }
     Monitor { gain: 0.008, volts, temps, vbat_gate: true }
@@ -403,8 +406,10 @@ struct BoardMap {
     chip: &'static str,
     /// voltage inputs to show: (input id, label, mul); inputs not listed are hidden
     volts: &'static [(&'static str, &'static str, f64)],
-    /// temperature inputs to show: (input id, label); empty = the chip's generic list
-    temps: &'static [(&'static str, &'static str)],
+    /// temperature inputs to show: (input id, label, register); register 0 = where the chip's generic list
+    /// has that input, otherwise a register outside it (Nuvoton's 0x497–0x4A2 are wired per board);
+    /// empty = the chip's generic list
+    temps: &'static [(&'static str, &'static str, u16)],
 }
 
 const BOARDS: &[BoardMap] = &[
@@ -426,7 +431,7 @@ const BOARDS: &[BoardMap] = &[
             ("VBAT", tk!("主板电池（VBAT）"), 2.0),
             ("AVCC3", "AVCC3", 2.0),
         ],
-        temps: &[("TMPIN1", "CPU"), ("TMPIN2", tk!("供电模块（VRM）")), ("TMPIN3", tk!("主板（System）"))],
+        temps: &[("TMPIN1", "CPU", 0), ("TMPIN2", tk!("供电模块（VRM）"), 0), ("TMPIN3", tk!("主板（System）"), 0)],
     },
     // LibreHardwareMonitor `SuperIOHardware.cs`, Model.X670E_Valkyrie (MPL-2.0, Copyright (C)
     // LibreHardwareMonitor and Contributors). Its note: "The biostar utility shows CPU MISC Voltage"
@@ -446,7 +451,37 @@ const BOARDS: &[BoardMap] = &[
             ("VBAT", tk!("主板电池（VBAT）"), 2.0),
             ("AVCC3", "AVCC3", 2.0),
         ],
-        temps: &[("TMPIN1", "CPU"), ("TMPIN2", tk!("供电模块（VRM）")), ("TMPIN3", tk!("主板（System）"))],
+        temps: &[("TMPIN1", "CPU", 0), ("TMPIN2", tk!("供电模块（VRM）"), 0), ("TMPIN3", tk!("主板（System）"), 0)],
+    },
+    // Checked on this board (Ryzen 7 9700X, BIOS 2306, 2026-12-16) against HWiNFO 8.50 read at the same
+    // moment, four rounds: Vcore, VIN8, VIN4 and VIN3 read 1.11 × the pin voltage in HWiNFO, to the last
+    // digit (Vcore 1.224 V → 1.3587 V), and then agree with the CPU's own SVI3 telemetry (VDD 1.365, MISC
+    // 1.10, SoC 1.25 V); +5V 4:1 and +12V 11:1 as on ASUS' Intel boards; VTT and the two Promontory 21
+    // chipsets' VDD through 1:1. VIN7 (HWiNFO "1.8V PLL", 1.24 V at the pin → 1.826 V, no clean divider)
+    // and VIN9 are hidden. Temperatures: SYSTIN = HWiNFO "Motherboard", the T_SENSOR header is 0x4A2
+    // (32 °C in both), 0x496 is HWiNFO's unnamed "Temp9"; CPUTIN copies SYSTIN and AUXTIN0–3 are hidden by
+    // HWiNFO too.
+    BoardMap {
+        maker: "ASUS",
+        products: &["ROG CROSSHAIR X870E HERO"],
+        chip: "NCT6701D",
+        volts: &[
+            ("CPUVCORE", tk!("CPU 核心（Vcore）"), 1.11),
+            ("VIN1", "+5V", 5.0),
+            ("AVSB", "AVSB", 2.0),
+            ("3VCC", tk!("+3.3V（3VCC）"), 2.0),
+            ("VIN0", "+12V", 12.0),
+            ("VIN8", tk!("CPU MISC（VDD_MISC）"), 1.11),
+            ("VIN4", tk!("CPU SoC（VSOC）"), 1.11),
+            ("3VSB", tk!("+3.3V 待机（3VSB）"), 2.0),
+            ("VBAT", tk!("主板电池（VBAT）"), 2.0),
+            ("VTT", "VTT", 2.0),
+            ("VIN5", tk!("芯片组 1 供电（VDD）"), 2.0),
+            ("VIN6", tk!("芯片组 2 供电（VDD）"), 2.0),
+            ("VIN2", tk!("芯片组待机供电"), 1.0),
+            ("VIN3", tk!("内存控制器供电（VDDIO / MC）"), 1.11),
+        ],
+        temps: &[("SYSTIN", tk!("主板（SYSTIN）"), 0), ("TSENSOR", tk!("外接温度探头（T_SENSOR）"), 0x4A2)],
     },
     // LibreHardwareMonitor `SuperIOHardware.cs`, ROG MAXIMUS Z690 FORMULA / HERO / EXTREME GLACIAL and
     // Z790 HERO / DARK HERO (NCT6798D, MPL-2.0): +5V through 4:1, +12V through 11:1. Not checked here.
@@ -492,7 +527,14 @@ fn monitor(kind: Kind, chip: &str, board: Option<&BoardMap>) -> Monitor {
             .filter_map(|&(id, label, mul)| m.volts.iter().find(|v| v.id == id).map(|v| VIn { label: Some(label), mul, ..*v }))
             .collect();
         if !b.temps.is_empty() {
-            m.temps = b.temps.iter().filter_map(|&(id, label)| m.temps.iter().find(|t| t.id == id).map(|t| TIn { label: Some(label), ..*t })).collect();
+            m.temps = b
+                .temps
+                .iter()
+                .filter_map(|&(id, label, reg)| match reg {
+                    0 => m.temps.iter().find(|t| t.id == id).map(|t| TIn { label: Some(label), ..*t }),
+                    reg => Some(TIn { id, reg, label: Some(label) }),
+                })
+                .collect();
         }
     }
     m
@@ -924,6 +966,8 @@ mod tests {
     fn chips_and_rpm() {
         assert_eq!(nuvoton_chip(0xD428).map(|c| c.0), Some("NCT6798D"));
         assert_eq!(nuvoton_chip(0xD42B).map(|c| c.0), Some("NCT6798D")); // this PC
+        assert_eq!(nuvoton_chip(0xD806).map(|c| c.0), Some("NCT6701D")); // X870E HERO
+        assert_eq!(nuvoton_chip(0xD802).map(|c| c.0), Some("NCT6799D"));
         assert_eq!(nuvoton_chip(0xD42A).map(|c| c.0), Some("NCT6796D-R"));
         assert_eq!(nuvoton_chip(0xD423).map(|c| c.0), Some("NCT6796D"));
         assert_eq!(nuvoton_chip(0xD451).map(|c| c.0), Some("NCT6797D"));
@@ -1081,5 +1125,16 @@ mod tests {
         let v12 = m.volts.iter().find(|v| v.label == Some("+12V")).unwrap();
         assert_eq!((v12.reg, v12.mul), (0x484, 12.0));
         assert_eq!(m.temps.len(), 7); // no temperature table: the chip's own list
+        // the X870E HERO: Vcore read 1.224 V at the pin is 1.3587 V (HWiNFO), T_SENSOR sits at 0x4A2
+        let b = board_map("NCT6701D", "ASUSTeK COMPUTER INC.", "ROG CROSSHAIR X870E HERO").expect("board table");
+        let m = monitor(Kind::Nuvoton, "NCT6701D", Some(b));
+        let mut r = std::collections::HashMap::new();
+        for (reg, v) in [(0x480u16, 0x99u8), (0x484, 0x7E), (0x489, 0xD2), (0x490, 43), (0x491, 43), (0x496, 26), (0x4A2, 32)] {
+            r.insert(reg, v);
+        }
+        let (v, t) = decode_monitor(&m, |g| r.get(&g).copied());
+        let volt = |id: &str| v.iter().find(|x| x.id == id).map(|x| (x.volts * 1e4).round() / 1e4);
+        assert_eq!((volt("CPUVCORE"), volt("VIN0"), volt("VTT")), (Some(1.3586), Some(12.096), Some(3.36)));
+        assert_eq!(t.iter().map(|x| (x.id.as_str(), x.celsius)).collect::<Vec<_>>(), [("SYSTIN", 43.0), ("TSENSOR", 32.0)]);
     }
 }

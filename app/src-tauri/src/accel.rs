@@ -6,9 +6,11 @@
 
 use windows::core::{s, w};
 use windows::Wdk::Graphics::Direct3D::{
-    D3DKMTCloseAdapter, D3DKMTQueryAdapterInfo, D3DKMT_ADAPTERINFO, D3DKMT_ADAPTERTYPE, D3DKMT_CLOSEADAPTER, D3DKMT_DRIVER_DESCRIPTION, D3DKMT_QUERYADAPTERINFO,
-    D3DKMT_QUERY_DEVICE_IDS, KMTQAITYPE_ADAPTERTYPE, KMTQAITYPE_DRIVER_DESCRIPTION, KMTQAITYPE_PHYSICALADAPTERDEVICEIDS, KMTQUERYADAPTERINFOTYPE,
+    D3DKMTCloseAdapter, D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo, D3DKMT_ADAPTERADDRESS, D3DKMT_ADAPTERINFO, D3DKMT_ADAPTERTYPE, D3DKMT_CLOSEADAPTER,
+    D3DKMT_DRIVER_DESCRIPTION, D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO, D3DKMT_QUERY_DEVICE_IDS, KMTQAITYPE_ADAPTERADDRESS, KMTQAITYPE_ADAPTERTYPE,
+    KMTQAITYPE_DRIVER_DESCRIPTION, KMTQAITYPE_PHYSICALADAPTERDEVICEIDS, KMTQUERYADAPTERINFOTYPE,
 };
+use windows::Win32::Foundation::LUID;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 
 /// D3DKMT_ADAPTERTYPE bit 11 (WDDM 2.6+): no display, no 3D, compute only (MCDM driver)
@@ -44,6 +46,19 @@ fn query<T: Default>(h: u32, kind: KMTQUERYADAPTERINFOTYPE, mut v: T) -> Option<
         PrivateDriverDataSize: std::mem::size_of::<T>() as u32,
     };
     (unsafe { D3DKMTQueryAdapterInfo(&mut q) }).is_ok().then_some(v)
+}
+
+/// PCI bus number of a graphics adapter (DXGI's LUID), the key that ties DXGI, NVML and Windows' device
+/// list together when several identical cards are installed. None when the adapter isn't on PCI.
+pub fn pci_bus(luid: LUID) -> Option<u32> {
+    let mut o = D3DKMT_OPENADAPTERFROMLUID { AdapterLuid: luid, hAdapter: 0 };
+    if unsafe { D3DKMTOpenAdapterFromLuid(&mut o) }.is_err() {
+        return None;
+    }
+    let a = query(o.hAdapter, KMTQAITYPE_ADAPTERADDRESS, D3DKMT_ADAPTERADDRESS::default());
+    let _ = unsafe { D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: o.hAdapter }) };
+    // 0xFFFFFFFF = not a PCI device (WARP, indirect display)
+    a.map(|a| a.BusNumber).filter(|b| *b != u32::MAX)
 }
 
 fn maker(vendor: u32) -> &'static str {

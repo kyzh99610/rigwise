@@ -19,7 +19,7 @@
 use serde::Serialize;
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_DevNode_PropertyW, CM_Get_Device_IDW, CM_Get_Parent, CM_Locate_DevNodeW, CM_LOCATE_DEVNODE_NORMAL, CR_SUCCESS};
-use windows::Win32::Devices::Properties::{DEVPROPTYPE, DEVPROP_TYPE_UINT32};
+use windows::Win32::Devices::Properties::{DEVPKEY_Device_BusNumber, DEVPROPTYPE, DEVPROP_TYPE_UINT32};
 use windows::Win32::Foundation::DEVPROPKEY;
 
 /// DEVPKEY_PciDevice_* property set
@@ -93,6 +93,16 @@ fn prop_u32(n: u32, pid: u32) -> Option<u32> {
     let mut buf = [0u8; 4];
     let mut size = buf.len() as u32;
     let r = unsafe { CM_Get_DevNode_PropertyW(n, &key, &mut ty, Some(buf.as_mut_ptr()), &mut size, 0) };
+    (r == CR_SUCCESS && ty == DEVPROP_TYPE_UINT32 && size == 4).then(|| u32::from_le_bytes(buf))
+}
+
+/// PCI bus number of a device instance ("PCI\VEN_10DE&…"), as `accel::pci_bus` gives it for a DXGI adapter.
+pub fn bus_number(instance: &str) -> Option<u32> {
+    let n = node(instance)?;
+    let mut ty = DEVPROPTYPE(0);
+    let mut buf = [0u8; 4];
+    let mut size = buf.len() as u32;
+    let r = unsafe { CM_Get_DevNode_PropertyW(n, &DEVPKEY_Device_BusNumber, &mut ty, Some(buf.as_mut_ptr()), &mut size, 0) };
     (r == CR_SUCCESS && ty == DEVPROP_TYPE_UINT32 && size == 4).then(|| u32::from_le_bytes(buf))
 }
 

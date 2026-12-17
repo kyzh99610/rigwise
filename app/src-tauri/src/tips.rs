@@ -697,15 +697,46 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
     }
 
     // ---- graphics
+    // lanes: NVML's live link for NVIDIA, the link Windows recorded at start for other cards;
+    // a laptop GPU's lane count is fixed by its design
+    let width = |s: &str| s.rsplit('x').next().and_then(|w| w.trim().parse::<u32>().ok());
+    let lanes = |g: &crate::hw::GpuInfo| match &g.nv {
+        Some(nv) => width(&nv.pcie_now).zip(width(&nv.pcie_max)),
+        None => g.link.as_ref().map(|l| (l.width, l.max_width)),
+    };
+    let link_text = |g: &crate::hw::GpuInfo| match &g.nv {
+        Some(nv) => (nv.pcie_now.clone(), nv.pcie_max.clone()),
+        None => g.link.as_ref().map(|l| (l.now.clone(), l.max.clone())).unwrap_or_default(),
+    };
+    // several cards: the board splits the processor's graphics lanes (x8/x8) and puts further slots on
+    // the chipset (often x4), so a narrower link is the design, not a badly seated card. One tip for all
+    // cards, naming each, instead of a "move it to the first slot" warning per card.
+    let cards: Vec<&crate::hw::GpuInfo> =
+        h.gpus.iter().filter(|g| crate::display::integrated(&g.name, &g.vendor) != Some(true) && lanes(g).is_some()).collect();
+    let multi = cards.len() >= 2 && !h.board.laptop;
+    if multi && cards.iter().any(|g| lanes(g).is_some_and(|(now, max)| now < max)) {
+        let narrow = cards.iter().any(|g| lanes(g).is_some_and(|(now, max)| now < max && now < 4));
+        let lines: Vec<String> = cards
+            .iter()
+            .map(|g| {
+                let (now, max) = link_text(g);
+                tr!("{name}：{now}（显卡支持 {max}）", name = g.name, now, max)
+            })
+            .collect();
+        let mut how: Vec<&str> = lines.iter().map(|s| s.as_str()).collect();
+        let check = tr!("想调整插槽前先看主板说明书里的 PCIe 通道分配表；某张卡只有 x1 或 x2 时，关机后重新插紧或换一条插槽");
+        how.push(&check);
+        t.push(tip(
+            "295e753f",
+            if narrow { "warn" } else { "info" },
+            &tr!("显卡"),
+            &tr!("{n} 张显卡分着用 PCIe 通道", n = cards.len()),
+            &tr!("装多张显卡时，主板把处理器给显卡的通道拆给两条插槽（常见各 x8），再往下的插槽一般接芯片组（常见 x4，带宽还和其他设备共用）。这是主板的设计，不是没插好。AI 推理和渲染在数据装进显存后对通道带宽不敏感；多卡训练要频繁互传数据，最慢的那条链路会拖后腿。"),
+            &how,
+        ));
+    }
     for g in &h.gpus {
-        // lanes: NVML's live link for NVIDIA, the link Windows recorded at start for other cards;
-        // a laptop GPU's lane count is fixed by its design
-        let width = |s: &str| s.rsplit('x').next().and_then(|w| w.trim().parse::<u32>().ok());
-        let lanes = match &g.nv {
-            Some(nv) => width(&nv.pcie_now).zip(width(&nv.pcie_max)),
-            None => g.link.as_ref().map(|l| (l.width, l.max_width)),
-        };
-        if let (Some((now, max)), false) = (lanes, h.board.laptop) {
+        if let (Some((now, max)), false, false) = (lanes(g), h.board.laptop, multi) {
             if now < max {
                 match apu_gpu_lanes(&h.cpu) {
                     // the processor gives the slot no more: explain instead of sending them to re-seat the card
@@ -1085,6 +1116,33 @@ mod tests {
         assert_eq!(super::apu_gpu_lanes(&h.cpu), None);
         h.gpus = vec![card(8)];
         assert_eq!(gpu(&h)[0].0, "warn");
+    }
+
+    #[test]
+    fn gpu_lanes_on_a_multi_gpu_workstation() {
+        // the 9700X / X870E HERO workstation: three RTX 5060 Ti at 5.0 x8, 5.0 x8 (CPU lanes split) and
+        // 4.0 x4 (chipset slot): one info tip naming each card, no "move it to the first slot" warnings
+        let mut h = crate::hw::HwInfo::default();
+        h.cpu.vendor = "AuthenticAMD".into();
+        h.cpu.name = "AMD Ryzen 7 9700X 8-Core Processor".into();
+        let card = |n: u32, now: &str| crate::hw::GpuInfo {
+            name: format!("NVIDIA GeForce RTX 5060 Ti #{n}"),
+            vendor: "NVIDIA".into(),
+            nv: Some(crate::nvml::NvGpu { pcie_now: now.into(), pcie_max: "PCIe 5.0 x16".into(), ..Default::default() }),
+            ..Default::default()
+        };
+        let igpu = crate::hw::GpuInfo { name: "AMD Radeon(TM) Graphics".into(), vendor: "AMD".into(), ..Default::default() };
+        h.gpus = vec![igpu, card(1, "PCIe 5.0 x8"), card(2, "PCIe 5.0 x8"), card(3, "PCIe 4.0 x4")];
+        let t: Vec<_> = super::tips(&h, false).into_iter().filter(|x| x.title.contains("PCIe")).collect();
+        assert_eq!(t.len(), 1, "{t:?}");
+        assert_eq!((t[0].level.as_str(), t[0].title.as_str()), ("info", "3 张显卡分着用 PCIe 通道"));
+        assert_eq!(t[0].how[2], "NVIDIA GeForce RTX 5060 Ti #3：PCIe 4.0 x4（显卡支持 PCIe 5.0 x16）");
+        // a card down to x1 is worth a look
+        h.gpus[3] = card(3, "PCIe 4.0 x1");
+        assert_eq!(super::tips(&h, false).into_iter().find(|x| x.title.contains("PCIe")).unwrap().level, "warn");
+        // every card at its full width: nothing to say
+        h.gpus = vec![card(1, "PCIe 5.0 x16"), card(2, "PCIe 5.0 x16")];
+        assert!(!super::tips(&h, false).iter().any(|x| x.title.contains("PCIe")));
     }
 
     #[test]

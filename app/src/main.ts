@@ -3235,7 +3235,8 @@ function monDash(s: Snapshot) {
   }
   // NVIDIA and AMD discrete cards; an AMD APU's graphics only when there is no other card
   const amdShown = s.amd.some((a) => !a.integrated) || s.gpus.length ? s.amd.filter((a) => !a.integrated) : s.amd;
-  const cards = [...s.gpus.map((g) => ({ key: `gpu${g.index}`, name: g.name })), ...amdShown.map((a) => ({ key: `amd${a.index}`, name: a.name }))].slice(0, 2);
+  // up to four cards (a multi-GPU workstation); identical cards arrive numbered " #1", " #2" … by slot
+  const cards = [...s.gpus.map((g) => ({ key: `gpu${g.index}`, name: g.name })), ...amdShown.map((a) => ({ key: `amd${a.index}`, name: a.name }))].slice(0, 4);
   for (const c of cards) {
     const gu = rd(`${c.key}_util`), gt = rd(`${c.key}_temp`);
     const short = cards.length > 1 ? gpuShort(c.name) : t("显卡");

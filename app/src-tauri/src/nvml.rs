@@ -17,6 +17,19 @@ type FnTriple = unsafe extern "C" fn(Dev, *mut Triple) -> i32;
 type FnMemV2 = unsafe extern "C" fn(Dev, *mut MemV2) -> i32;
 type FnUtil = unsafe extern "C" fn(Dev, *mut Util) -> i32;
 type FnMinMax = unsafe extern "C" fn(Dev, *mut u32, *mut u32) -> i32;
+type FnPci = unsafe extern "C" fn(Dev, *mut PciInfo) -> i32;
+
+/// nvmlPciInfo_t (same layout for _v2 and _v3)
+#[repr(C)]
+struct PciInfo {
+    bus_id_legacy: [c_char; 16],
+    domain: u32,
+    bus: u32,
+    device: u32,
+    pci_device_id: u32,
+    pci_subsystem_id: u32,
+    bus_id: [c_char; 32],
+}
 
 #[repr(C)]
 #[derive(Default)]
@@ -70,6 +83,7 @@ struct Lib {
     pcie_width_max: Option<FnU32>,
     cores: Option<FnU32>,
     reasons: Option<FnU64>,
+    pci: Option<FnPci>,
 }
 
 unsafe fn sym<T: Copy>(lib: HMODULE, name: &str) -> Option<T> {
@@ -128,6 +142,7 @@ fn load() -> Option<Lib> {
             pcie_width_max: sym(lib, "nvmlDeviceGetMaxPcieLinkWidth"),
             cores: sym(lib, "nvmlDeviceGetNumGpuCores"),
             reasons: sym(lib, "nvmlDeviceGetCurrentClocksEventReasons").or_else(|| sym(lib, "nvmlDeviceGetCurrentClocksThrottleReasons")),
+            pci: sym(lib, "nvmlDeviceGetPciInfo_v3").or_else(|| sym(lib, "nvmlDeviceGetPciInfo_v2")),
         })
     }
 }
@@ -174,6 +189,12 @@ fn mem_of(l: &Lib, d: Dev) -> Option<(u64, u64)> {
     triple_of(l.mem, d).map(|m| (m.used, m.total))
 }
 
+fn bus_of(l: &Lib, d: Dev) -> Option<u32> {
+    let f = l.pci?;
+    let mut p = PciInfo { bus_id_legacy: [0; 16], domain: 0, bus: 0, device: 0, pci_device_id: 0, pci_subsystem_id: 0, bus_id: [0; 32] };
+    (unsafe { f(d, &mut p) } == 0).then_some(p.bus)
+}
+
 fn devices(l: &Lib) -> Vec<Dev> {
     let mut n = 0u32;
     if unsafe { (l.count)(&mut n) } != 0 {
@@ -201,7 +222,11 @@ fn pcie(gen_: Option<u32>, width: Option<u32>) -> String {
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct NvGpu {
     pub index: usize,
+    /// identical cards numbered " #1", " #2" … by PCI bus
     pub name: String,
+    /// PCI bus number, to pair the card with DXGI and Windows' device list
+    #[serde(skip)]
+    pub bus: Option<u32>,
     pub driver: String,
     pub vbios: String,
     pub cores: Option<u32>,
@@ -223,7 +248,10 @@ pub struct NvGpu {
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct NvLive {
     pub index: usize,
+    /// numbered like `NvGpu::name`
     pub name: String,
+    #[serde(skip)]
+    pub bus: Option<u32>,
     pub temp: Option<u32>,
     pub fan: Option<u32>,
     pub power: Option<f64>,
@@ -258,7 +286,7 @@ pub fn gpus() -> Vec<NvGpu> {
             }
         })
         .unwrap_or_default();
-    devices(l)
+    let mut v = devices(l)
         .into_iter()
         .enumerate()
         .map(|(i, d)| {
@@ -267,6 +295,7 @@ pub fn gpus() -> Vec<NvGpu> {
             NvGpu {
                 index: i,
                 name: str_of(l.name, d),
+                bus: bus_of(l, d),
                 driver: driver.clone(),
                 vbios: str_of(l.vbios, d),
                 cores: u32_of(l.cores, d).filter(|c| *c > 0),
@@ -282,7 +311,13 @@ pub fn gpus() -> Vec<NvGpu> {
                 power_max: range.then_some(pmax as f64 / 1000.0),
             }
         })
-        .collect()
+        .collect::<Vec<_>>();
+    // identical cards get " #1", " #2" … by PCI bus, the same way `hw::gpus` numbers DXGI's names
+    let names = crate::hw::number_twins(&v.iter().map(|g| (g.name.clone(), g.bus)).collect::<Vec<_>>());
+    for (g, n) in v.iter_mut().zip(names) {
+        g.name = n;
+    }
+    v
 }
 
 fn reasons(bits: u64) -> Vec<String> {
@@ -307,7 +342,7 @@ fn reasons(bits: u64) -> Vec<String> {
 
 pub fn live() -> Vec<NvLive> {
     let Some(l) = lib() else { return vec![] };
-    devices(l)
+    let mut v = devices(l)
         .into_iter()
         .enumerate()
         .map(|(i, d)| {
@@ -321,6 +356,7 @@ pub fn live() -> Vec<NvLive> {
             NvLive {
                 index: i,
                 name: str_of(l.name, d),
+                bus: bus_of(l, d),
                 temp: clock_of(l.temp, d, 0),
                 fan: u32_of(l.fan, d),
                 power: u32_of(l.power, d).map(|v| v as f64 / 1000.0),
@@ -335,7 +371,13 @@ pub fn live() -> Vec<NvLive> {
                 limits: if have_bits { reasons(bits) } else { vec![] },
             }
         })
-        .collect()
+        .collect::<Vec<_>>();
+    // identical cards get " #1", " #2" … by PCI bus, the same way `hw::gpus` numbers DXGI's names
+    let names = crate::hw::number_twins(&v.iter().map(|g| (g.name.clone(), g.bus)).collect::<Vec<_>>());
+    for (g, n) in v.iter_mut().zip(names) {
+        g.name = n;
+    }
+    v
 }
 
 #[cfg(test)]

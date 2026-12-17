@@ -223,6 +223,18 @@ pub fn read_raw(bus: &Smbus) -> Result<Vec<Raw>, String> {
                 }
             }
         }
+        // a hub that hides its registers on another page (see `hidden_hub`), unless the bus holds
+        // DDR3/DDR4 SPDs (one board never mixes memory types)
+        if !types.iter().any(|(_, t)| matches!(t, 0x0B | 0x0C | 0x0E | 0x10)) {
+            types.retain(|(a, t)| {
+                let hub = *t == 0 && hidden_hub(bus, *a);
+                if hub {
+                    ddr5.push(*a);
+                }
+                !hub
+            });
+            ddr5.sort();
+        }
     }
     if present.is_empty() {
         return Err(tr!("SMBus 上没有找到内存条的 SPD 芯片（有的笔记本和品牌机把 SPD 藏在了别的总线上）"));
@@ -273,6 +285,28 @@ pub fn read_raw(bus: &Smbus) -> Result<Vec<Raw>, String> {
     Ok(out)
 }
 
+/// Some SPD5118 hubs answer register reads only while NVM page 0 is selected (the G.Skill
+/// F5-5200J4040A48G sticks of the 9700X workstation, 2026-12-16): left on another page, every
+/// register except MR11 reads 0, so MR0/MR1 don't identify the hub and its temperature reads 0 °C.
+/// Another monitor had left one on page 5, where XMP 3.0 lives, and HWiNFO then showed 0.0 °C for
+/// it too. Such a hub reads 0 at bytes 0–2 (no DDR3/DDR4 SPD has memory type 0) and its page (1–7)
+/// in MR11: select page 0, the hub's power-on page, and check the hub ID there. The hub is left on
+/// page 0, the only page on which its temperature can be read; anything else is put back.
+fn hidden_hub(bus: &Smbus, a: u8) -> bool {
+    if bus.spd_write_protect || bus.read_byte(a, 0).ok() != Some(0) || bus.read_byte(a, 1).ok() != Some(0) {
+        return false;
+    }
+    let Ok(page) = bus.read_byte(a, 0x0B) else { return false };
+    if !(1..=7).contains(&page) || bus.spd5118_page(a, 0).is_err() {
+        return false;
+    }
+    if bus.read_byte(a, 0).ok() == Some(0x51) && bus.read_byte(a, 1).ok() == Some(0x18) {
+        return true;
+    }
+    let _ = bus.spd5118_page(a, page);
+    false
+}
+
 fn read_ddr5(bus: &Smbus, a: u8) -> Raw {
     let mut r = Raw { addr: a, kind: "DDR5".into(), ..Default::default() };
     let Ok(mr11) = bus.read_byte(a, 0x0B) else {
@@ -287,9 +321,16 @@ fn read_ddr5(bus: &Smbus, a: u8) -> Raw {
     let can_switch = !bus.spd_write_protect;
     let mut bytes = vec![0u8; 1024];
     let mut got = vec![false; 8];
+    // the page the hub is on right now: once the loop has switched away from `cur`, reading `cur`
+    // needs a switch back too (it used to read the previous page into it whenever another tool had
+    // left the hub on a page other than 0)
+    let mut at = cur;
     for page in 0..8u8 {
-        if page != cur && (!can_switch || bus.spd5118_page(a, page).is_err()) {
-            continue;
+        if page != at {
+            if !can_switch || bus.spd5118_page(a, page).is_err() {
+                continue;
+            }
+            at = page;
         }
         if let Ok(b) = bus.read_range(a, 0x80, 128) {
             bytes[page as usize * 128..page as usize * 128 + 128].copy_from_slice(&b);
@@ -830,8 +871,10 @@ impl DimmTemps {
         let mut out = vec![];
         for (id, label, addr, ddr5) in &self.slots {
             let t = if *ddr5 {
-                match (self.bus.read_byte(*addr, 0x31), self.bus.read_byte(*addr, 0x32)) {
-                    (Ok(lo), Ok(hi)) => {
+                // MR0 first: a hub that another program left on a page other than 0 may hide its
+                // registers (see `hidden_hub`) and would read 0 °C
+                match (self.bus.read_byte(*addr, 0), self.bus.read_byte(*addr, 0x31), self.bus.read_byte(*addr, 0x32)) {
+                    (Ok(0x51), Ok(lo), Ok(hi)) => {
                         let raw = ((hi as u16) << 8 | lo as u16) >> 2 & 0x7FF;
                         let v = if raw & 0x400 != 0 { raw as i32 - 0x800 } else { raw as i32 };
                         Some(v as f64 * 0.25)
@@ -1042,3 +1085,4 @@ mod tests {
         assert_eq!(slot_name(0x53), "B2");
     }
 }
+

@@ -474,6 +474,14 @@ pub fn cpu(sm: &[Sm]) -> Cpu {
             c.base_mhz = p.w(0x16).unwrap_or(0) as u32;
         }
     }
+    // AMD has no CPUID leaf 16h and SMBIOS gives the nominal 100 MHz, but the TSC runs at the base (P0)
+    // clock, so a raised reference clock shows up as TSC / base (9700X at 105 MHz: TSC 3990, base 3800)
+    if c.vendor == "AuthenticAMD" && c.base_mhz > 0 {
+        let bus = clock::tsc_hz() / 1e6 / c.base_mhz as f64 * 100.0;
+        if (90.0..=125.0).contains(&bus) && (bus - c.bus_mhz as f64).abs() >= 1.0 {
+            c.bus_mhz = bus.round() as u32;
+        }
+    }
     c.mobile = mobile_cpu(&c.name, &c.socket);
     c.measured = clock::measure_all(15);
     c.max_mhz = c.measured.iter().map(|m| m.mhz).max().unwrap_or(0);
@@ -997,6 +1005,28 @@ pub struct GpuInfo {
     pub nv: Option<nvml::NvGpu>,
     /// PCIe link as Windows recorded it at device start (pcie.rs); NVML's live link wins for NVIDIA
     pub link: Option<crate::pcie::Link>,
+    /// PCI bus number (None when the adapter isn't on PCI)
+    #[serde(skip)]
+    pub bus: Option<u32>,
+}
+
+/// Names for a list of graphics adapters: identical cards get " #1", " #2" … numbered by PCI bus (slot
+/// order on most boards; adapters without a bus last), other names stay as they are. The hardware page
+/// (DXGI), NVML and the live monitor all number this way, so "#2" is the same card everywhere.
+pub fn number_twins(cards: &[(String, Option<u32>)]) -> Vec<String> {
+    cards
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| {
+            let twins: Vec<usize> = (0..cards.len()).filter(|j| cards[*j].0 == *name).collect();
+            if twins.len() < 2 {
+                return name.clone();
+            }
+            let key = |j: usize| (cards[j].1.is_none(), cards[j].1, j);
+            let rank = twins.iter().filter(|j| key(**j) < key(i)).count();
+            format!("{name} #{}", rank + 1)
+        })
+        .collect()
 }
 
 fn gpus() -> Vec<GpuInfo> {
@@ -1026,9 +1056,16 @@ fn gpus() -> Vec<GpuInfo> {
             0x5143 => "Qualcomm",
             _ => "",
         };
-        let w = wmi_gpus.iter().find(|g| g.name == name);
+        // identical cards share a name: pair them with Windows' device list and NVML by PCI bus
+        let bus = crate::accel::pci_bus(d.AdapterLuid);
+        let w = bus
+            .and_then(|b| wmi_gpus.iter().find(|g| g.name == name && crate::pcie::bus_number(&g.pnp) == Some(b)))
+            .or_else(|| wmi_gpus.iter().find(|g| g.name == name));
         let nvm = if d.VendorId == 0x10DE && !nv.is_empty() {
-            let k = nv.iter().position(|g| g.name == name).unwrap_or(0);
+            let k = bus
+                .and_then(|b| nv.iter().position(|g| g.bus == Some(b)))
+                .or_else(|| nv.iter().position(|g| g.name == name || g.name.starts_with(&format!("{name} #"))))
+                .unwrap_or(0);
             Some(nv.remove(k))
         } else {
             None
@@ -1047,8 +1084,15 @@ fn gpus() -> Vec<GpuInfo> {
             link: w.and_then(|g| gpu_link(&g.pnp, &name, vendor)),
             name,
             nv: nvm,
+            bus,
         });
     }
+    let names = number_twins(&out.iter().map(|g| (g.name.clone(), g.bus)).collect::<Vec<_>>());
+    for (g, n) in out.iter_mut().zip(names) {
+        g.name = n;
+    }
+    // slot order (PCI bus), so "#1, #2, #3" read in order; adapters without a bus last
+    out.sort_by_key(|g| (g.bus.is_none(), g.bus));
     out
 }
 
@@ -1529,6 +1573,16 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn identical_cards_numbered_by_bus() {
+        // the 9700X workstation: three RTX 5060 Ti that DXGI lists as bus 9, 1, 3 next to the APU's graphics
+        let c = |n: &str, b: Option<u32>| (n.to_string(), b);
+        let names = super::number_twins(&[c("RTX 5060 Ti", Some(9)), c("AMD Radeon(TM) Graphics", Some(0x7c)), c("RTX 5060 Ti", Some(1)), c("RTX 5060 Ti", Some(3))]);
+        assert_eq!(names, ["RTX 5060 Ti #3", "AMD Radeon(TM) Graphics", "RTX 5060 Ti #1", "RTX 5060 Ti #2"]);
+        // a card without a bus number goes last; different cards keep their names
+        assert_eq!(super::number_twins(&[c("A", None), c("A", Some(5)), c("B", None)]), ["A #2", "A #1", "B"]);
+    }
+
+    #[test]
     fn kernel_power_events() {
         // two events as wevtutil prints them, newest first; the older one followed a blue screen
         let x = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Kernel-Power'/><EventID>41</EventID><TimeCreated SystemTime='2026-12-13T06:24:55.0288434Z'/></System><EventData><Data Name='BugcheckCode'>0</Data><Data Name='BugcheckParameter1'>0x0</Data></EventData></Event>\
@@ -1741,6 +1795,7 @@ mod tests {
     fn live_hw() {
         let h = info();
         println!("{}", report(&h, &[]));
+        println!("base {} MHz, bus {} MHz, TSC {:.1} MHz", h.cpu.base_mhz, h.cpu.bus_mhz, crate::clock::tsc_hz() / 1e6);
         println!("{:#?}", h.gpus);
         for oc in [false, true] {
             for t in crate::tips::tips(&h, oc) {

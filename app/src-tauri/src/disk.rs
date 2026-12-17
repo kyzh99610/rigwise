@@ -375,7 +375,8 @@ fn tool_for(model: &str) -> Option<Tool> {
     if m.starts_with("wd") || m.contains("western digital") || m.contains("sandisk") {
         return tool("WD / SanDisk Dashboard", "https://www.westerndigital.com/support", tr!("西数/闪迪 SSD 的固件用官方 Dashboard 升级"));
     }
-    if m.contains("crucial") || m.starts_with("ct") && m.contains("ssd") || m.contains("micron") {
+    // "micron" as a word: USB enclosures report their JMicron bridge ("JMicron Tech") as the model
+    if m.contains("crucial") || m.starts_with("ct") && m.contains("ssd") || m.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "micron") {
         return tool("Crucial Storage Executive", "https://www.crucial.com/support/storage-executive", tr!("英睿达 SSD 的固件用 Storage Executive 升级"));
     }
     if m.contains("kingston") {
@@ -884,6 +885,10 @@ mod tests {
         assert_eq!(d.firmware, "620361WD");
         assert_eq!(tool_for(&d.model).unwrap().label, "WD / SanDisk Dashboard");
         assert!(tool_for("SAMSUNG MZVL2512HCJQ-00B00").unwrap().url.is_empty());
+        // a USB enclosure reports its JMicron bridge, not the disk inside (an HGST HDD on the 9700X workstation)
+        assert!(tool_for("JMicron Tech").is_none());
+        assert_eq!(tool_for("Micron 2400 MTFDKBA512QFM").unwrap().label, "Crucial Storage Executive");
+        assert_eq!(tool_for("CT1000P3PSSD8").unwrap().label, "Crucial Storage Executive");
     }
     #[test]
     fn sata_problems() {

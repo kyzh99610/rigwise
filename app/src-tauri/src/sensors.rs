@@ -432,7 +432,8 @@ fn same_gpu(a: &str, b: &str) -> bool {
 /// the "GPU Engine" counter instances name them.
 fn adapters() -> Vec<(String, String, bool)> {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
-    let mut out = vec![];
+    let mut out: Vec<(String, String, bool)> = vec![];
+    let mut buses = vec![];
     if let Ok(f) = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() } {
         let mut i = 0;
         while let Ok(a) = unsafe { f.EnumAdapters1(i) } {
@@ -442,9 +443,18 @@ fn adapters() -> Vec<(String, String, bool)> {
                 continue;
             }
             let key = format!("0x{:08x}_0x{:08x}", d.AdapterLuid.HighPart as u32, d.AdapterLuid.LowPart);
+            if out.iter().any(|x| x.0 == key) {
+                continue;
+            }
             let name = String::from_utf16_lossy(&d.Description).trim_matches(char::from(0)).trim().to_string();
             out.push((key, name, false));
+            buses.push(crate::accel::pci_bus(d.AdapterLuid));
         }
+    }
+    // identical cards numbered " #1", " #2" … like NVML's and the hardware page's names
+    let names = crate::hw::number_twins(&out.iter().map(|x| x.1.clone()).zip(buses).collect::<Vec<_>>());
+    for (x, n) in out.iter_mut().zip(names) {
+        x.1 = n;
     }
     for a in crate::accel::compute_only() {
         if !out.iter().any(|x| x.0 == a.luid) {
@@ -477,7 +487,7 @@ enum Emi {
     Package,
     Cores,
     Graphics,
-    /// per-core RAPL (Ryzen), by the core's first logical processor
+    /// per-core RAPL (Ryzen), by core number
     Core(u32),
 }
 
@@ -606,9 +616,10 @@ impl Sampler {
                 Some(Emi::Package) if !have_ring0 => self.push(r, "cpu_pwr", g, &tr!("CPU 封装功耗"), "W", w, &note),
                 Some(Emi::Cores) if !have_ring0 => self.push(r, "cpu_pwr_cores", g, &tr!("核心功耗"), "W", w, &note),
                 Some(Emi::Graphics) if !have_ring0 => self.push(r, "cpu_pwr_gt", g, &tr!("核显功耗"), "W", w, &note),
-                Some(Emi::Core(lp)) => {
-                    // the counter is named after the core's first logical processor
-                    let Some(core) = self.lps.iter().find(|l| l.id == lp).map(|l| l.core) else { continue };
+                Some(Emi::Core(core)) => {
+                    // the counter is named after the core's number (Windows' core order), not its first
+                    // logical processor: on the 9700X (8 cores, SMT) they are Core0..Core7, and a busy loop
+                    // pinned to LP 14 raised Core7, one on LP 6 raised Core3
                     for row in snap.lps.iter_mut().filter(|l| l.core == core && l.power.is_none()) {
                         row.power = Some(w);
                     }
