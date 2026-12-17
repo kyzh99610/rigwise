@@ -578,31 +578,52 @@ fn query(index: i64, input: &[u8], out_len: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The 512-byte NVMe SMART / health log page.
-pub fn nvme_log(index: i64) -> Option<Vec<u8>> {
+/// NVMe data through Windows' own NVMe driver (IOCTL_STORAGE_QUERY_PROPERTY, protocol-specific
+/// property; no admin rights): `kind` 1 = identify (`value` = CNS), 2 = log page (`value` = page).
+fn nvme_data(index: i64, kind: u32, value: u32, len: usize) -> Option<Vec<u8>> {
     // STORAGE_PROPERTY_QUERY (PropertyId, QueryType) + STORAGE_PROTOCOL_SPECIFIC_DATA (40 bytes) + data
-    let mut q = vec![0u8; 8 + 40 + 512];
+    let mut q = vec![0u8; 8 + 40 + len];
     let put = |q: &mut Vec<u8>, off: usize, v: u32| q[off..off + 4].copy_from_slice(&v.to_le_bytes());
     put(&mut q, 0, 50); // StorageDeviceProtocolSpecificProperty
     put(&mut q, 4, 0); // PropertyStandardQuery
     put(&mut q, 8, 3); // ProtocolTypeNvme
-    put(&mut q, 12, 2); // NVMeDataTypeLogPage
-    put(&mut q, 16, 2); // log page 02h: SMART / health information
+    put(&mut q, 12, kind); // NVMeDataTypeIdentify / NVMeDataTypeLogPage
+    put(&mut q, 16, value);
     put(&mut q, 20, 0);
     put(&mut q, 24, 40); // ProtocolDataOffset (from the start of the protocol data)
-    put(&mut q, 28, 512); // ProtocolDataLength
+    put(&mut q, 28, len as u32); // ProtocolDataLength
     let out = query(index, &q, q.len())?;
     // STORAGE_PROTOCOL_DATA_DESCRIPTOR: Version, Size, then the protocol data header
     if out.len() < 8 + 40 {
         return None;
     }
     let off = u32::from_le_bytes(out[24..28].try_into().ok()?) as usize;
-    let len = u32::from_le_bytes(out[28..32].try_into().ok()?) as usize;
+    let got = u32::from_le_bytes(out[28..32].try_into().ok()?) as usize;
     let start = 8 + off;
-    if len < 512 || out.len() < start + 512 {
+    if got < len || out.len() < start + len {
         return None;
     }
-    Some(out[start..start + 512].to_vec())
+    Some(out[start..start + len].to_vec())
+}
+
+/// The 512-byte NVMe SMART / health log page (02h).
+pub fn nvme_log(index: i64) -> Option<Vec<u8>> {
+    nvme_data(index, 2, 2, 512)
+}
+
+/// Firmware revision and serial number as the drive reports them (identify controller, CNS 1).
+/// Windows' storage module can leave FirmwareVersion empty and give the namespace's EUI-64
+/// ("0000_0000_0000_0000_…") as SerialNumber: the 13900KS's Netac NVMe SSD 1TB did both
+/// (2026-12-17), so without admin rights the firmware-defect check had nothing to compare.
+pub fn nvme_identify(index: i64) -> Option<(String, String)> {
+    nvme_data(index, 1, 1, 4096).map(|id| identify_fields(&id))
+}
+
+/// (firmware revision, serial number) from identify-controller data: SN bytes 4–23, FR 64–71,
+/// ASCII padded with spaces.
+fn identify_fields(id: &[u8]) -> (String, String) {
+    let txt = |a: usize, b: usize| id.get(a..b).map(|x| String::from_utf8_lossy(x).trim_matches(|c: char| c == ' ' || c == '\0').to_string()).unwrap_or_default();
+    (txt(64, 72), txt(4, 24))
 }
 
 fn le(b: &[u8], off: usize, n: usize) -> u128 {
@@ -654,6 +675,17 @@ pub fn scan(rep: &Reporter) -> DiskScan {
     let mut out = DiskScan { admin: util::is_admin(), ..Default::default() };
     rep.send("disks", "run", &tr!("正在读取硬盘列表…"));
     let mut disks = windows_disks();
+    // the drive's own firmware and serial: also what smartctl's output is matched by
+    for d in disks.iter_mut().filter(|d| d.index >= 0 && !d.usb && d.bus.eq_ignore_ascii_case("NVMe")) {
+        if let Some((fw, sn)) = nvme_identify(d.index) {
+            if d.firmware.is_empty() && !fw.is_empty() {
+                d.firmware = fw;
+            }
+            if !sn.is_empty() {
+                d.serial = sn;
+            }
+        }
+    }
     let exe = smartctl_path();
     if let Some(exe) = &exe {
         let exe_s = exe.to_string_lossy().to_string();
@@ -836,10 +868,22 @@ mod tests {
     }
 
     #[test]
+    fn identify_controller_fields() {
+        let mut id = vec![0u8; 4096];
+        id[4..24].copy_from_slice(b"AB1234567890XYZ     ");
+        id[24..64].copy_from_slice(&[b' '; 40]);
+        id[64..72].copy_from_slice(b"3.S.J.CU");
+        assert_eq!(super::identify_fields(&id), ("3.S.J.CU".to_string(), "AB1234567890XYZ".to_string()));
+        id[64..72].copy_from_slice(b"5B2Q    ");
+        assert_eq!(super::identify_fields(&id).0, "5B2Q");
+        assert_eq!(super::identify_fields(&[]), (String::new(), String::new()));
+    }
+
+    #[test]
     #[ignore]
     fn live_nvme_native() {
         for i in 0..4 {
-            println!("disk {i}: temp={:?} log={:?}", super::drive_temp(i), super::nvme_log(i).map(|l| super::nvme_value(&l)));
+            println!("disk {i}: temp={:?} identify={:?} log={:?}", super::drive_temp(i), super::nvme_identify(i).map(|x| x.0), super::nvme_log(i).map(|l| super::nvme_value(&l)));
         }
     }
 
