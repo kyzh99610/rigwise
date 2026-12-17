@@ -1122,7 +1122,6 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 }
             }
         }
-        let Some(nv) = &g.nv else { continue };
         // DLSS Frame Generation (RTX 40 and 50 series) needs hardware-accelerated GPU scheduling
         if g.hw_sched == Some(false) && frame_gen_card(&g.name) {
             let win11 = h.os.build.split('.').next().and_then(|b| b.parse::<u32>().ok()).is_some_and(|b| b >= 22000);
@@ -1142,13 +1141,16 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 ],
             ));
         }
-        if nv.bar1_total > 0 && nv.bar1_total <= 256 * 1048576 && nv.mem_total > 2 * 1073741824 {
+        // Resizable BAR for every card maker: NVML's BAR1 for NVIDIA, the window Windows assigned otherwise
+        let vram = g.nv.as_ref().map(|n| n.mem_total).filter(|m| *m > 0).unwrap_or(g.vram);
+        if g.rebar == Some(false) && vram > 2 * 1073741824 {
+            let title = if g.vendor == "AMD" { tr!("Smart Access Memory（可调整大小 BAR）没开") } else { tr!("可调整大小 BAR（Resizable BAR）没开") };
             if h.board.laptop {
                 t.push(tip(
                     "c1feff35",
                     "info",
                     &tr!("显卡"),
-                    &tr!("可调整大小 BAR（Resizable BAR）没开"),
+                    &title,
                     &tr!("开了以后 CPU 能一次访问全部显存，很多新游戏能多 3–10% 帧数。笔记本的 BIOS 里一般没有这个开关，要靠厂商发布支持它的 BIOS 和显卡 VBIOS 更新。"),
                     &[&tr!("到{site}，看这款机型的 BIOS / VBIOS 更新说明里有没有 Resizable BAR", site = maker_site(h))],
                 ));
@@ -1157,12 +1159,13 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                     "c1feff35",
                     "warn",
                     &tr!("显卡"),
-                    &tr!("可调整大小 BAR（Resizable BAR）没开"),
+                    &title,
                     &tr!("开了以后 CPU 能一次访问全部显存，很多新游戏能多 3–10% 帧数。"),
                     &[&tr!("BIOS 里关闭 CSM（兼容模式），打开 Above 4G Decoding 和 Re-Size BAR Support"), &tr!("Windows 必须是 UEFI 方式安装的（硬件信息里“固件”显示 UEFI 即可）")],
                 ));
             }
         }
+        let Some(nv) = &g.nv else { continue };
         if overclock {
             // laptop GPUs report a higher maximum (Dynamic Boost) but don't let anyone raise the limit
             if let (Some(lim), Some(max), false) = (nv.power_limit, nv.power_max, h.board.laptop) {
@@ -1274,6 +1277,27 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             ));
         }
     }
+    for b in &h.batteries {
+        // health from the battery's own fuel gauge; ignore nonsense (tiny design values, > 100 %)
+        let Some(n) = b.health.filter(|n| *n < 80.0 && b.design >= 10_000) else { continue };
+        let worn = n < 60.0;
+        let (full, design) = (b.full as f64 / 1000.0, b.design as f64 / 1000.0);
+        let replace = tr!("续航不够用、电池鼓包或机身翘起时，到{site}联系更换电池", site = maker_site(h));
+        let limit = tr!("常插着电用的话，在厂商的电脑管理软件里把充电上限设到 80% 左右（很多笔记本有这个选项），能让电池老得慢一些");
+        let report = tr!("在命令提示符里运行 powercfg /batteryreport，能看到 Windows 记下的容量变化");
+        let mut how: Vec<&str> = vec![&limit, &report];
+        if worn {
+            how.insert(0, &replace);
+        }
+        t.push(tip(
+            "5e0b7a41",
+            if worn { "warn" } else { "info" },
+            &tr!("电池"),
+            &tr!("电池只剩出厂容量的 {n:.0}%", n),
+            &tr!("现在充满是 {full:.1} Wh，出厂时是 {design:.1} Wh，续航也相应变短。锂电池会随充放电和时间老化，这是正常损耗，不是故障。", full, design),
+            &how,
+        ));
+    }
     let win11 = h.os.build.split('.').next().and_then(|b| b.parse::<u32>().ok()).is_some_and(|b| b >= 22000);
     for d in &h.displays {
         if let Some(max) = crate::display::refresh_headroom(d) {
@@ -1338,7 +1362,22 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
 
     // ---- board / firmware
     let b = &h.board;
-    if let Some(y) = bios_year(&b.bios_date) {
+    // AMD's published security fixes this BIOS lacks (bios.rs: by AGESA version or BIOS date); the
+    // plain age tip below is left out then, it would say the same less precisely
+    let missing: Vec<crate::bios::Fix> = crate::bios::fixes(c, b).into_iter().filter(|f| f.state == "missing" && f.id.starts_with("AMD-")).collect();
+    if !missing.is_empty() {
+        let names = missing.iter().map(|f| format!("{} ({})", f.name, f.cve)).collect::<Vec<_>>().join(" / ");
+        let level = if missing.iter().any(|f| f.severity == "high") { "warn" } else { "info" };
+        let detail = tr!("AMD 公布的这些漏洞只有新 BIOS 能修：{names}。利用它们要先有管理员权限，但能让恶意程序藏进主板固件，重装系统也清不掉。", names);
+        let mut how = if b.laptop {
+            vec![tr!("到{site}按整机型号找最新 BIOS，看更新说明再决定", site = maker_site(h)), tr!("刷 BIOS 时插着电源，不要合盖或关机；之前改过的 BIOS 设置会恢复默认")]
+        } else {
+            vec![tr!("到主板官网下载最新 BIOS，更新说明里一般写着 AGESA 版本"), tr!("刷 BIOS 时不要断电；之前改过的 BIOS 设置会恢复默认")]
+        };
+        how.push(tr!("“驱动更新”页的 BIOS 卡片列出了每一项和 AMD 的修复版本"));
+        let how: Vec<&str> = how.iter().map(String::as_str).collect();
+        t.push(tip("f741308e", level, &tr!("主板"), &tr!("BIOS 缺少 AMD 公布的安全修复"), &detail, &how));
+    } else if let Some(y) = bios_year(&b.bios_date) {
         let now: i32 = chrono::Local::now().format("%Y").to_string().parse().unwrap_or(y);
         if now - y >= 2 {
             if b.laptop {
@@ -1389,19 +1428,6 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
     }
     if b.tpm_missing {
         t.push(tip("10ba2040", "info", &tr!("主板"), &tr!("没有检测到 TPM"), &tr!("Windows 11 和一些反作弊需要 TPM 2.0，新平台的 CPU 都自带，只是 BIOS 里可能没开。"), &[&if is_intel(h) { tr!("BIOS 里打开 Intel PTT") } else { tr!("BIOS 里打开 AMD fTPM") }]));
-    }
-
-    for bat in &h.batteries {
-        if let Some(p) = bat.health.filter(|p| *p < 80.0) {
-            t.push(tip(
-                "4d7d5b35",
-                "info",
-                &tr!("电池"),
-                &tr!("电池只剩设计容量的 {p}", p = format!("{p:.0} %")),
-                &tr!("充满电能用的时间比新的时候短。电池是消耗品，用过几百次充放电循环后降到八成左右是正常老化。"),
-                &[&tr!("续航还够用就不用管"), &tr!("不够用时，找笔记本厂商的售后或授权服务点换原装电池"), &tr!("如果电池鼓包（机身变形、触控板或键盘翘起），马上停用并送修")],
-            ));
-        }
     }
 
     // ---- optional: where there's usually more headroom
@@ -1788,20 +1814,53 @@ mod tests {
     #[test]
     fn battery_wear_tip() {
         let mut h = crate::hw::HwInfo::default();
-        let worn = crate::battery::Battery { design: Some(90000), full: Some(64800), cycles: Some(520), health: Some(72.0), ..Default::default() };
-        h.batteries = vec![worn];
-        let t: Vec<_> = super::tips(&h, false).into_iter().filter(|t| t.id == "4d7d5b35").collect();
+        let worn = crate::battery::Battery { design: 90000, full: 64800, cycles: Some(520), health: Some(72.0), ..Default::default() };
+        h.batteries = vec![worn.clone()];
+        let t: Vec<_> = super::tips(&h, false).into_iter().filter(|t| t.id == "5e0b7a41").collect();
         assert_eq!(t.len(), 1);
-        assert!(t[0].title.contains("72 %"), "{}", t[0].title);
-        // the AERO 15's firmware placeholder (full == design, 0 cycles) and a healthy battery: no tip
-        let placeholder = crate::battery::Battery { design: Some(99013), full: Some(99013), no_wear_data: true, ..Default::default() };
-        let fine = crate::battery::Battery { design: Some(90000), full: Some(85000), cycles: Some(40), health: Some(94.4), ..Default::default() };
+        assert_eq!(t[0].level, "info");
+        assert!(t[0].title.contains("72%"), "{}", t[0].title);
+        h.batteries = vec![crate::battery::Battery { full: 50000, health: Some(55.6), ..worn }];
+        assert_eq!(super::tips(&h, false).iter().find(|t| t.id == "5e0b7a41").map(|t| t.level.as_str()), Some("warn"));
+        // the AERO 15's firmware placeholder (full == design, 0 cycles: no health) and a healthy battery: no tip
+        let placeholder = crate::battery::Battery { design: 99013, full: 99013, no_wear_data: true, ..Default::default() };
+        let fine = crate::battery::Battery { design: 90000, full: 85000, cycles: Some(40), health: Some(94.4), ..Default::default() };
         h.batteries = vec![placeholder, fine];
-        assert!(!super::tips(&h, false).iter().any(|t| t.id == "4d7d5b35"));
+        assert!(!super::tips(&h, false).iter().any(|t| t.id == "5e0b7a41"));
     }
 
     fn titles(h: &crate::hw::HwInfo) -> Vec<(String, String)> {
         super::tips(h, false).into_iter().filter(|t| t.area == "CPU").map(|t| (t.level, t.title)).collect()
+    }
+
+    #[test]
+    fn battery_and_sam_on_the_g513qy() {
+        // ASUS ROG Strix G513QY (2026-12-17): 62.9 of 90.0 Wh; RX 6800M with SAM on (16 GB window, 12 GB)
+        let mut h = crate::hw::HwInfo::default();
+        h.board.laptop = true;
+        h.batteries = vec![crate::battery::Battery { design: 90005, full: 62948, health: Some(69.94), ..Default::default() }];
+        let mut card = crate::hw::GpuInfo { name: "AMD Radeon RX 6800M".into(), vendor: "AMD".into(), vram: 12 << 30, bar: 16 << 30, rebar: Some(true), ..Default::default() };
+        h.gpus = vec![card.clone()];
+        let t = super::tips(&h, false);
+        let b: Vec<_> = t.iter().filter(|x| x.id == "5e0b7a41").collect();
+        assert_eq!(b.len(), 1, "{t:?}");
+        assert_eq!((b[0].level.as_str(), b[0].title.as_str()), ("info", "电池只剩出厂容量的 70%"));
+        assert!(b[0].detail.starts_with("现在充满是 62.9 Wh，出厂时是 90.0 Wh"), "{}", b[0].detail);
+        assert!(!t.iter().any(|x| x.id == "c1feff35"));
+        // the same card with the classic 256 MB window: the tip under AMD's name, info level on a laptop
+        card.bar = 256 << 20;
+        card.rebar = Some(false);
+        h.gpus = vec![card];
+        let r: Vec<_> = super::tips(&h, false).into_iter().filter(|x| x.id == "c1feff35").collect();
+        assert_eq!((r[0].level.as_str(), r[0].title.as_str()), ("info", "Smart Access Memory（可调整大小 BAR）没开"));
+        // below 60 %: a warning that starts with the replacement
+        h.batteries[0].health = Some(55.0);
+        let b = super::tips(&h, false).into_iter().find(|x| x.id == "5e0b7a41").unwrap();
+        assert_eq!(b.level, "warn");
+        assert!(b.how[0].contains("更换电池"), "{:?}", b.how);
+        // a healthy battery: nothing
+        h.batteries[0].health = Some(92.0);
+        assert!(!super::tips(&h, false).iter().any(|x| x.id == "5e0b7a41"));
     }
 
     #[test]
@@ -2295,13 +2354,41 @@ mod tests {
         let perf = t.iter().find(|x| x.title.contains("性能模式")).expect("performance-mode tip");
         assert!(perf.how[0].contains("华硕") && perf.how[0].contains("Armoury Crate"), "{:?}", perf.how);
         assert!(t.iter().any(|x| x.title.contains("散热")));
-        let bios = t.iter().find(|x| x.title.contains("BIOS 是")).expect("BIOS age tip");
+        // its 2021 BIOS predates AMD's fixes for Cezanne laptops (bios.rs): that tip replaces the age one
+        let bios = t.iter().find(|x| x.id == "f741308e").expect("BIOS fix tip");
+        assert_eq!(bios.level, "warn");
         assert!(bios.how[0].contains("华硕官网的服务支持页"), "{:?}", bios.how);
+        assert!(!t.iter().any(|x| x.id == "c4c05f1a"));
         // JEDEC 3200 at 3200 is fine, but it isn't XMP
         let mem = t.iter().find(|x| x.level == "good" && x.area == "内存").expect("memory ok");
         assert!(!mem.detail.contains("XMP"), "{}", mem.detail);
         // without the overclock switch there are no oc tips at all
         assert!(!super::tips(&h, false).iter().any(|x| x.level == "oc"));
+    }
+
+    #[test]
+    fn bios_fix_tips() {
+        // the 5950X desktop's 2021 BIOS: before AMD's fixes for Vermeer
+        let t = super::tips(&desktop_5950x(), false);
+        let fix = t.iter().find(|x| x.id == "f741308e").expect("fix tip");
+        assert_eq!(fix.level, "warn");
+        assert!(fix.detail.contains("CVE-2023-31315") && fix.detail.contains("CVE-2024-36347"), "{}", fix.detail);
+        assert!(fix.how[0].contains("主板官网"), "{:?}", fix.how);
+        assert!(!t.iter().any(|x| x.id == "c4c05f1a"));
+        // the 8700G PC: AGESA 1.3.0.1d has both
+        let mut h = desktop_5950x();
+        h.cpu.model = 0x75;
+        h.cpu.name = "AMD Ryzen 7 8700G w/ Radeon 780M Graphics".into();
+        h.board.agesa = "ComboAm5PI 1.3.0.1d".into();
+        h.board.bios_date = "09/03/2026".into();
+        assert!(!super::tips(&h, false).iter().any(|x| x.id == "f741308e" || x.id == "c4c05f1a"));
+        // only EntrySign missing (AMD rates it medium): info, not a warning
+        h.board.agesa = "ComboAm5PI 1.2.0.2b".into();
+        h.board.bios_date = "12/20/2024".into();
+        let t = super::tips(&h, false);
+        let fix = t.iter().find(|x| x.id == "f741308e").expect("fix tip");
+        assert_eq!(fix.level, "info");
+        assert!(fix.detail.contains("CVE-2024-36347") && !fix.detail.contains("CVE-2023-31315"), "{}", fix.detail);
     }
 
     #[test]

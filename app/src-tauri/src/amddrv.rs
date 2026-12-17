@@ -254,6 +254,7 @@ fn result_for(o: &Offer) -> ItemResult {
         message: String::new(),
         checks: vec![],
         action: None,
+        blockers: vec![],
     }
 }
 

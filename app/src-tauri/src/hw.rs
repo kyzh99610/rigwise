@@ -792,6 +792,9 @@ pub struct Board {
     pub bios_date: String,
     /// Intel ME / CSME firmware ("16.1.38.2676"), empty when Intel's ME WMI provider isn't there
     pub me_version: String,
+    /// AMD's platform firmware the BIOS was built with ("ComboAm5PI 1.3.0.1d"), from the SMBIOS
+    /// strings; empty when the firmware doesn't say (Intel boards, many laptops)
+    pub agesa: String,
     pub firmware: String,
     pub secure_boot: String,
     pub tpm: String,
@@ -809,9 +812,65 @@ pub struct Board {
     pub laptop_why: String,
 }
 
+/// What the BIOS check (bios.rs) needs from SMBIOS: type 0 version and date (MM/DD/YYYY),
+/// type 1 maker and product, type 2 maker and product (placeholders like "To be filled by O.E.M."
+/// become "").
+#[derive(Clone, Debug, Default)]
+pub struct FirmwareIds {
+    pub bios_version: String,
+    pub bios_date: String,
+    pub system_maker: String,
+    pub system_product: String,
+    pub board_maker: String,
+    pub board_product: String,
+}
+
+pub fn firmware_ids() -> FirmwareIds {
+    let sm = smbios();
+    let (bios_version, bios_date) = bios_id(&sm);
+    let (system_maker, system_product) = system_id(&sm);
+    let (board_maker, board_product) = sm.iter().find(|s| s.ty == 2).map(|x| (real(x.st(0x04)), real(x.st(0x05)))).unwrap_or_default();
+    FirmwareIds { bios_version, bios_date, system_maker, system_product, board_maker, board_product }
+}
+
 /// SMBIOS baseboard (type 2) manufacturer and product, as the firmware writes them.
 pub fn board_id() -> (String, String) {
     smbios().iter().find(|s| s.ty == 2).map(|x| (x.st(0x04), x.st(0x05))).unwrap_or_default()
+}
+
+/// SMBIOS system (type 1) manufacturer and product, placeholders ("To be filled by O.E.M.") dropped.
+pub fn system_id(sm: &[Sm]) -> (String, String) {
+    sm.iter().find(|s| s.ty == 1).map(|x| (real(x.st(0x04)), real(x.st(0x05)))).unwrap_or_default()
+}
+
+/// SMBIOS BIOS (type 0) version and release date ("1.A3A", "09/03/2026").
+pub fn bios_id(sm: &[Sm]) -> (String, String) {
+    sm.iter().find(|s| s.ty == 0).map(|x| (x.st(0x05), x.st(0x08))).unwrap_or_default()
+}
+
+/// The AGESA string from any SMBIOS structure: MSI writes "AGESA!V9 ComboAm5PI 1.3.0.1d" into
+/// type 40 (Additional Information) on the B850M POWER; others use the OEM strings (type 11).
+fn agesa(sm: &[Sm]) -> String {
+    sm.iter().flat_map(|x| x.s.iter()).find_map(|s| agesa_text(s)).unwrap_or_default()
+}
+
+/// "AGESA!V9 ComboAm5PI 1.3.0.1d" -> "ComboAm5PI 1.3.0.1d": the program name and its version.
+pub(crate) fn agesa_text(s: &str) -> Option<String> {
+    let mut t: Vec<&str> = s.split_whitespace().collect();
+    if !t.first()?.to_ascii_uppercase().starts_with("AGESA") {
+        return None;
+    }
+    t.remove(0);
+    // "AGESA V9 …": the format marker as a word of its own
+    let marker = |x: &str| {
+        let x = x.trim_start_matches('!');
+        x.len() > 1 && x.starts_with(['V', 'v']) && x[1..].chars().all(|c| c.is_ascii_digit())
+    };
+    if t.first().is_some_and(|x| marker(x)) {
+        t.remove(0);
+    }
+    let v = t.last()?;
+    (t.len() >= 2 && v.starts_with(|c: char| c.is_ascii_digit()) && v.contains('.')).then(|| t.join(" "))
 }
 
 fn board(sm: &[Sm], raw_ver: String) -> Board {
@@ -823,6 +882,7 @@ fn board(sm: &[Sm], raw_ver: String) -> Board {
         b.bios_version = x.st(0x05);
         b.bios_date = x.st(0x08);
     }
+    b.agesa = agesa(sm);
     if let Some(x) = sm.iter().find(|s| s.ty == 1) {
         let maker = real(x.st(0x04));
         let product = real(x.st(0x05));
@@ -1106,6 +1166,18 @@ pub struct GpuInfo {
     /// hardware-accelerated GPU scheduling: Some(on) when the card and its driver support it
     /// (`accel::hw_scheduling`); the 13900KS's RTX 5070 on driver 621.47: on (Windows' default)
     pub hw_sched: Option<bool>,
+    /// the largest memory window the CPU has into the card: NVML's BAR1 for NVIDIA, otherwise the
+    /// biggest range Windows assigned (`pcie::largest_bar`); 0 = unknown or integrated graphics
+    pub bar: u64,
+    /// Resizable BAR (AMD: Smart Access Memory): `rebar_on` of `bar`; None when unknown
+    pub rebar: Option<bool>,
+}
+
+/// Resizable BAR is on when the window is larger than the classic 256 MB one (512 MB margin:
+/// the window is a power of two, all of the video memory or more when it is on). Unknown without a
+/// window size or for cards with up to 1 GB, where the classic window covers most of it anyway.
+pub fn rebar_on(bar: u64, vram: u64) -> Option<bool> {
+    (bar > 0 && vram > 1 << 30).then_some(bar > 512 << 20)
 }
 
 /// Names for a list of graphics adapters: identical cards get " #1", " #2" … numbered by PCI bus (slot
@@ -1192,6 +1264,12 @@ fn gpus() -> Vec<GpuInfo> {
             arch: chip.map(|c| c.arch.to_string()).unwrap_or_default(),
             spec,
             mem_bus: nvm.as_ref().and_then(|n| n.mem_bus).or(spec.and_then(|s| s.bus)),
+            bar: match &nvm {
+                Some(n) if n.bar1_total > 0 => n.bar1_total,
+                _ if crate::display::integrated(&name, vendor) == Some(true) => 0,
+                _ => w.and_then(|g| crate::pcie::largest_bar(&g.pnp)).unwrap_or(0),
+            },
+            rebar: None,
             name,
             nv: nvm,
             bus,
@@ -1201,6 +1279,7 @@ fn gpus() -> Vec<GpuInfo> {
     let names = number_twins(&out.iter().map(|g| (g.name.clone(), g.bus)).collect::<Vec<_>>());
     for (g, n) in out.iter_mut().zip(names) {
         g.name = n;
+        g.rebar = rebar_on(g.bar, g.nv.as_ref().map(|n| n.mem_total).filter(|m| *m > 0).unwrap_or(g.vram));
     }
     // slot order (PCI bus), so "#1, #2, #3" read in order; adapters without a bus last
     out.sort_by_key(|g| (g.bus.is_none(), g.bus));
@@ -1558,9 +1637,9 @@ pub struct HwInfo {
     pub npus: Vec<system::Npu>,
     /// connected displays: connector, resolution, refresh rate and the adapter driving each
     pub displays: Vec<crate::display::Display>,
-    pub os: Os,
-    /// laptop batteries: capacity and wear (empty on desktops)
+    /// laptop batteries: design vs full-charge capacity, state (empty on desktops)
     pub batteries: Vec<crate::battery::Battery>,
+    pub os: Os,
     /// what only the PawnIO driver can read (empty parts carry the reason)
     pub ring0: Ring0Hw,
     /// graphics-card tuning programs that start with Windows (`startup::gpu_tuners`); looked up only
@@ -1579,6 +1658,8 @@ pub struct HwInfo {
     pub cpu_recent: Option<(f64, f64, u64)>,
     /// the built-in list of maker-confirmed hardware and firmware defects, checked against this PC
     pub known: Vec<crate::known::Known>,
+    /// BIOS age, the published security fixes it has or lacks, firmware update state (bios.rs)
+    pub bios: crate::bios::Firmware,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -1698,8 +1779,9 @@ pub fn info() -> HwInfo {
     let nv_power = if gpus.iter().any(|g| g.nv.is_some()) { nv_power_mode() } else { None };
     let displays = crate::display::displays();
     let os = os_job.join().unwrap_or_default();
+    let bios = crate::bios::firmware(&cpu, &board, &sm);
     let known = crate::known::check(&known_facts(&cpu, &board, &gpus, dev_job.join().unwrap_or_else(|_| crate::known::Devices::default())));
-    HwInfo { cpu, board, memory, gpus, npus, displays, os, batteries, ring0, gpu_tuners, fan_tool_running, nv_power, cpu_recent: None, known }
+    HwInfo { cpu, board, memory, gpus, npus, displays, os, batteries, ring0, gpu_tuners, fan_tool_running, nv_power, cpu_recent: None, known, bios }
 }
 
 fn known_facts(cpu: &Cpu, board: &Board, gpus: &[GpuInfo], d: crate::known::Devices) -> crate::known::Facts {
@@ -1942,12 +2024,16 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     if !b.me_version.is_empty() {
         line(&tr!("Intel ME 固件"), &b.me_version);
     }
+    if !b.agesa.is_empty() {
+        line("AGESA", &b.agesa);
+    }
+    for f in h.bios.fixes.iter().filter(|f| f.state != "fixed") {
+        let state = if f.state == "missing" { tr!("没有修复") } else { tr!("无法确认") };
+        line(&tr!("BIOS 安全修复"), &format!("{} {} ({}): {state}. {}", f.id, f.name, f.cve, f.why));
+    }
     line(&tr!("启动方式"), &b.firmware);
     line(&tr!("安全启动"), &b.secure_boot);
     line("TPM", &b.tpm);
-    for x in &h.batteries {
-        line(&tr!("电池"), &x.text);
-    }
     let m = &h.memory;
     line("", "");
     line(&tr!("内存"), &tr!("{total}，已用 {load}%，{channels}", total = gb(m.total), load = m.load, channels = m.channels));
@@ -2036,7 +2122,6 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
             if let Some(s) = n.fan_manual {
                 line(&tr!("风扇控制"), &tr!("手动，固定在 {s}%", s));
             }
-            line("Resizable BAR", &if n.bar1_total > 512 * 1048576 { tr!("已开启") } else { tr!("未开启") });
             if let Some(m) = &h.nv_power {
                 let mode = match m.value {
                     crate::nvapi::PREFER_MAX => format!("{}{}", tr!("最高性能优先"), tr!("（空闲时也不降频）")),
@@ -2057,6 +2142,10 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         }
         if let Some(on) = g.hw_sched {
             line(&tr!("硬件加速 GPU 计划"), &if on { tr!("已开启") } else { tr!("已关闭") });
+        }
+        if let Some(on) = g.rebar {
+            let size = crate::util::fmt_size(g.bar);
+            line("Resizable BAR", &if on { tr!("已开启（{size} 窗口）", size) } else { tr!("未开启（{size} 窗口）", size) });
         }
     }
     for n in &h.npus {
@@ -2079,6 +2168,19 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
             line("HDR", &if x.on { tr!("已开启（{n} 位色深）", n = x.bits) } else { tr!("支持，没有打开") });
         }
         line(&tr!("连接"), &tr!("{conn}，由 {gpu} 输出", conn = d.connection, gpu = d.gpu));
+    }
+    for b in &h.batteries {
+        line("", "");
+        line(&tr!("电池"), &[b.maker.as_str(), b.name.as_str(), b.chemistry_name.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · "));
+        if let Some(n) = b.health {
+            line(&tr!("容量"), &tr!("充满 {full:.1} Wh，出厂设计 {design:.1} Wh（健康度 {n:.0}%）", full = b.full as f64 / 1000.0, design = b.design as f64 / 1000.0, n));
+        }
+        if b.no_wear_data {
+            line(&tr!("容量"), &tr!("充满 {full:.1} Wh，和出厂设计一模一样、没有循环次数：可能是新电池，也可能是固件不报告电池损耗", full = b.full as f64 / 1000.0));
+        }
+        if let Some(c) = b.cycles {
+            line(&tr!("充放电次数"), &c.to_string());
+        }
     }
     for d in disks {
         line("", "");
@@ -2480,6 +2582,29 @@ mod tests {
     fn live_me_firmware() {
         let t = std::time::Instant::now();
         println!("ME firmware {:?} ({} ms)", super::me_firmware(), t.elapsed().as_millis());
+    }
+
+    #[test]
+    fn rebar_from_window_size() {
+        const MB: u64 = 1 << 20;
+        const GB: u64 = 1 << 30;
+        // RX 6800M in the ASUS G513QY (2026-12-17): the classic 256 MB window, 12 GB of video memory
+        assert_eq!(rebar_on(256 * MB, 12 * GB), Some(false));
+        // on: the window covers the video memory (a power of two, so 16 GB for 12 GB)
+        assert_eq!(rebar_on(16 * GB, 12 * GB), Some(true));
+        assert_eq!(rebar_on(8 * GB, 8 * GB), Some(true));
+        // unknown window, or a small card where 256 MB is most of it anyway
+        assert_eq!(rebar_on(0, 12 * GB), None);
+        assert_eq!(rebar_on(256 * MB, 512 * MB), None);
+    }
+
+    /// `cargo test --lib live_gpu_bars -- --ignored --nocapture`: each adapter's largest window.
+    #[test]
+    #[ignore]
+    fn live_gpu_bars() {
+        for g in gpus() {
+            println!("{}: vram {} MB, bar {} MB, rebar {:?}", g.name, g.vram >> 20, g.bar >> 20, g.rebar);
+        }
     }
 
     #[test]

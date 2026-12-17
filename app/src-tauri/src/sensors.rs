@@ -327,7 +327,7 @@ fn kept(key: &str) -> bool {
     let indexed = |prefix: &str, ends: &[&str]| {
         key.strip_prefix(prefix).and_then(|r| r.split_once('_')).is_some_and(|(n, s)| n.parse::<i64>().is_ok() && ends.contains(&s))
     };
-    matches!(key, "cpu_util" | "cpu_total" | "cpu_temp" | "cpu_tctl" | "cpu_pwr" | "mem_used")
+    matches!(key, "cpu_util" | "cpu_total" | "cpu_temp" | "cpu_tctl" | "cpu_pwr" | "mem_used" | "bat_pct" | "bat_w")
         || indexed("gpu", &["util", "temp", "pwr", "vram"])
         || indexed("amd", &["util", "temp", "pwr", "tbp", "vram"])
         || indexed("disk", &["act", "r", "w"])
@@ -660,6 +660,8 @@ struct Sampler {
     tz_live: std::collections::HashSet<String>,
     /// a laptop or tablet (long-term battery)
     battery: bool,
+    /// battery driver readings (battery.rs), refreshed every other second
+    last_batteries: Vec<crate::battery::Battery>,
 }
 
 /// Laptop fans that the maker's firmware reports through WMI: their tachometers sit in the
@@ -894,6 +896,7 @@ impl Sampler {
             last_laptop_fans: vec![],
             tz_live: Default::default(),
             battery: crate::hw::has_battery(),
+            last_batteries: vec![],
         }
     }
 
@@ -1350,8 +1353,9 @@ impl Sampler {
                 self.push(&mut r, &format!("{k}_tbp"), &g, &tr!("整卡功耗"), "W", x, "");
             }
             if let Some(x) = gpu.power {
-                // on an APU the driver reports the whole chip: it rises with CPU-only load too
-                let (l, n) = if gpu.integrated { (tr!("处理器总功耗"), tr!("整颗芯片（CPU + 核显）的功耗，不只是核显")) } else { (tr!("芯片功耗"), String::new()) };
+                // on an APU the driver reports the whole chip, so it rises with CPU-only load too: the 8700G's
+                // matched HWiNFO's CPU PPT, the 5980HX's the SMU's core + SoC rails, 7.5 W below RAPL / STAPM
+                let (l, n) = if gpu.integrated { (tr!("APU 功耗"), tr!("AMD 显卡驱动报告的整颗 APU（CPU + 核显）的功耗，CPU 忙时也会涨。各代算法不同：有的和“CPU 封装功耗”差不多，有的只算核心和 SoC 两路供电，会低几瓦到十来瓦")) } else { (tr!("芯片功耗"), String::new()) };
                 self.push(&mut r, &format!("{k}_pwr"), &g, &l, "W", x, &n);
             }
             if let Some(x) = gpu.fan_rpm {
@@ -1524,6 +1528,25 @@ impl Sampler {
             let g = tr!("主板 · 风扇（{chip}）", chip = f.chip());
             for (id, rpm) in self.last_laptop_fans.clone() {
                 self.push(&mut r, &format!("fan_{id}"), &g, &LaptopFans::label(id), "RPM", rpm as f64, "");
+            }
+        }
+        if self.battery {
+            if self.tick % 2 == 1 || self.last_batteries.is_empty() {
+                self.last_batteries = crate::battery::batteries();
+            }
+            let g = tr!("电池");
+            let note = tr!("正数是在充电；负数是整台电脑正在从电池取电的功率，由电池自己的电量芯片测量。接着电源、没在充电时是 0");
+            for (i, b) in self.last_batteries.clone().iter().enumerate() {
+                let k = if i == 0 { "bat".to_string() } else { format!("bat{i}") };
+                if b.full > 0 {
+                    self.push(&mut r, &format!("{k}_pct"), &g, &tr!("电量"), "%", (b.remaining as f64 * 100.0 / b.full as f64).min(100.0), "");
+                }
+                if let Some(mw) = b.rate {
+                    self.push(&mut r, &format!("{k}_w"), &g, &tr!("充放电功率"), "W", mw as f64 / 1000.0, &note);
+                }
+                if b.voltage > 0 {
+                    self.push(&mut r, &format!("{k}_v"), &g, &tr!("电压"), "V", b.voltage as f64 / 1000.0, "");
+                }
             }
         }
         if let Some(d) = &self.r0.dimms {
@@ -1735,6 +1758,7 @@ mod tests {
     #[test]
     fn curves_keep_seconds_and_minutes() {
         use super::{Reading, Snapshot, history_at, kept, record};
+        assert!(kept("bat_pct") && kept("bat_w") && !kept("bat_v"));
         assert!(kept("cpu_tctl") && kept("gpu0_temp") && kept("amd1_tbp") && kept("disk2_act") && kept("net_Wi-Fi_r") && kept("eng_Intel(R) UHD"));
         assert!(!kept("cpu_kernel") && !kept("gpu0_clk") && !kept("disk2_resp") && !kept("fan_x") && !kept("gpux_temp"));
         let snap = |v: f64| Snapshot { readings: vec![Reading { key: "cpu_pwr".into(), value: v, ..Default::default() }, Reading { key: "ctx".into(), value: v, ..Default::default() }], ..Default::default() };
@@ -1905,7 +1929,6 @@ mod tests {
         for i in 0..n {
             std::thread::sleep(std::time::Duration::from_millis(1000));
             let x = s.sample(true, false);
-            let ppt = x.readings.iter().find(|r| r.key == "smu_ppt").map(|r| r.value);
             // RIGWISE_LIVE_KEYS="cpu_pwr,amd0_pwr": these readings every second, and each AMD GPU's
             // power as the snapshot carries it
             match std::env::var("RIGWISE_LIVE_KEYS") {
@@ -1914,7 +1937,11 @@ mod tests {
                     let raw: Vec<String> = x.amd.iter().map(|g| format!("adlx{} {:?}", g.index, g.power)).collect();
                     println!("sample {} {} | {}", i + 1, v.join(" "), raw.join(" "));
                 }
-                Err(_) => println!("sample {} smu_ppt {:?}", i + 1, ppt),
+                Err(_) => {
+                // every power reading, to compare sources second by second (RAPL, SMU rails, ADLX, battery)
+                let w: Vec<String> = x.readings.iter().filter(|r| r.unit == "W").map(|r| format!("{} {:.1}", r.key, r.value)).collect();
+                println!("sample {} {}", i + 1, w.join(" · "));
+                }
             }
             snap = Some(x);
         }

@@ -153,6 +153,17 @@ fn mpcmdrun() -> Option<PathBuf> {
 }
 
 /// Scan one file with Microsoft Defender. A detected threat is quarantined by Defender.
+/// The progress line while Defender scans `p`. A big package takes minutes (ChatGPT's 26.1212.5555.0
+/// MSIX: about 4 minutes on the 5980HX, 2026-12-17), so say so instead of looking stuck.
+pub fn scan_message(p: &Path) -> String {
+    let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    if size >= 100 << 20 {
+        tr!("正在用 Microsoft Defender 扫描（{size}，大的安装包要几分钟）…", size = crate::util::fmt_size(size))
+    } else {
+        tr!("正在用 Microsoft Defender 扫描…")
+    }
+}
+
 pub fn defender_scan(p: &Path) -> ScanInfo {
     let Some(exe) = mpcmdrun() else {
         return ScanInfo { state: ScanState::Unavailable, detail: tr!("这台电脑上没有 Microsoft Defender") };

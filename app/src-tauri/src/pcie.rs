@@ -168,6 +168,66 @@ fn prop_u32(n: u32, pid: u32) -> Option<u32> {
     (r == CR_SUCCESS && ty == DEVPROP_TYPE_UINT32 && size == 4).then(|| u32::from_le_bytes(buf))
 }
 
+/// Size of the largest memory range Windows assigned to a device (its biggest BAR), from the
+/// allocated configuration (CfgMgr32, no admin rights needed). A graphics card gets the classic
+/// 256 MB window unless Resizable BAR (AMD: Smart Access Memory) is on; then the range covers all of
+/// its video memory. Checked on the RX 6800M in the ASUS G513QY (2026-12-17): 256 MB at
+/// 0xFC00000000, the same ranges Device Manager and Win32_DeviceMemoryAddress list.
+pub fn largest_bar(instance: &str) -> Option<u64> {
+    mem_ranges(instance).iter().map(|r| r.2).max()
+}
+
+/// (large descriptor, base, size) of every memory range assigned to a device. Ranges above 4 GB
+/// come as ResType_MemLarge, which Win32_DeviceMemoryAddress leaves out: there the RX 6800M showed
+/// only its 256 MB and 1 MB ranges, here also the 16 GB one.
+fn mem_ranges(instance: &str) -> Vec<(bool, u64, u64)> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        ALLOC_LOG_CONF, CM_Free_Log_Conf_Handle, CM_Free_Res_Des_Handle, CM_Get_First_Log_Conf, CM_Get_Next_Res_Des, CM_Get_Res_Des_Data, CM_Get_Res_Des_Data_Size, ResType_Mem,
+        ResType_MemLarge,
+    };
+    let mut out = vec![];
+    let Some(n) = node(instance) else { return out };
+    let mut conf = 0usize;
+    if unsafe { CM_Get_First_Log_Conf(Some(&mut conf), n, ALLOC_LOG_CONF) } != CR_SUCCESS {
+        return out;
+    }
+    for ty in [ResType_Mem, ResType_MemLarge] {
+        // the first call takes the configuration, the next ones the previous descriptor
+        let mut cur = conf;
+        loop {
+            let mut next = 0usize;
+            let r = unsafe { CM_Get_Next_Res_Des(&mut next, cur, ty, None, 0) };
+            if cur != conf {
+                unsafe { CM_Free_Res_Des_Handle(cur) };
+            }
+            if r != CR_SUCCESS {
+                break;
+            }
+            cur = next;
+            let mut size = 0u32;
+            if unsafe { CM_Get_Res_Des_Data_Size(&mut size, cur, 0) } != CR_SUCCESS {
+                continue;
+            }
+            let mut buf = vec![0u8; size as usize];
+            if unsafe { CM_Get_Res_Des_Data(cur, buf.as_mut_ptr().cast(), size, 0) } == CR_SUCCESS {
+                if let Some(len) = range_size(&buf) {
+                    out.push((ty == ResType_MemLarge, u64::from_le_bytes(buf[8..16].try_into().unwrap_or_default()), len));
+                }
+            }
+        }
+    }
+    unsafe { CM_Free_Log_Conf_Handle(conf) };
+    out
+}
+
+/// Length of the range in a MEM_DES / MEM_LARGE_DES header (both packed: count, type, then the
+/// allocated base and end at bytes 8 and 16).
+fn range_size(d: &[u8]) -> Option<u64> {
+    let base = u64::from_le_bytes(d.get(8..16)?.try_into().ok()?);
+    let end = u64::from_le_bytes(d.get(16..24)?.try_into().ok()?);
+    (end > base).then(|| end - base + 1)
+}
+
 /// PCI bus number of a device instance ("PCI\VEN_10DE&…"), as `accel::pci_bus` gives it for a DXGI adapter.
 pub fn bus_number(instance: &str) -> Option<u32> {
     let n = node(instance)?;
@@ -245,6 +305,30 @@ pub fn of_nvme_disk(disk_instance: &str) -> Option<Link> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `cargo test --lib live_mem_ranges -- --ignored --nocapture`: every display adapter's ranges.
+    #[test]
+    #[ignore]
+    fn live_mem_ranges() {
+        let w = crate::system::wmi().unwrap();
+        for g in crate::system::gpus(&w) {
+            println!("{} ({})", g.name, g.pnp);
+            for (large, base, size) in mem_ranges(&g.pnp) {
+                println!("  {} {base:#x} {} MB", if large { "MemLarge" } else { "Mem     " }, size >> 20);
+            }
+        }
+    }
+
+    #[test]
+    fn memory_range_size() {
+        // MEM_DES as CM_Get_Res_Des_Data returns it: count, type, base, end, flags, reserved
+        let des = |base: u64, end: u64| [1u32.to_le_bytes().to_vec(), 0u32.to_le_bytes().to_vec(), base.to_le_bytes().to_vec(), end.to_le_bytes().to_vec(), vec![0; 8]].concat();
+        // RX 6800M (ASUS G513QY, 2026-12-17): 0xFC00000000 - 0xFC0FFFFFFF
+        assert_eq!(range_size(&des(0xFC_0000_0000, 0xFC_0FFF_FFFF)), Some(256 << 20));
+        assert_eq!(range_size(&des(0x8_0000_0000, 0xB_FFFF_FFFF)), Some(16 << 30));
+        assert_eq!(range_size(&des(5, 5)), None);
+        assert_eq!(range_size(&[0u8; 20]), None);
+    }
 
     #[test]
     fn link_text_and_bandwidth() {

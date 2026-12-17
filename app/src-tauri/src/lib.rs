@@ -50,9 +50,11 @@ mod gbtfan;
 mod smu;
 mod guide;
 mod catdrv;
+mod bios;
 mod whea;
 mod pcie;
 mod battery;
+mod blockers;
 mod gpudb;
 mod gpuids;
 mod known;
@@ -315,6 +317,24 @@ fn approve_install(kind: String, id: String, value: String) -> Result<(), String
         _ => tr!("用户确认：{id} {value} 不等了，现在就装", id, value),
     });
     Ok(())
+}
+
+/// The user's click on 关闭这些程序并重试: close the old version's programs that kept an update out
+/// (blockers.rs). Stopping a service needs admin rights.
+#[tauri::command]
+async fn close_blockers(id: String, blockers: Vec<blockers::Blocker>) -> Result<blockers::CloseReport, String> {
+    if blockers.iter().any(|b| !b.service.is_empty()) && !util::is_admin() {
+        return Err("NEED_ADMIN".into());
+    }
+    let apps = blockers.iter().map(|b| b.label.as_str()).collect::<Vec<_>>().join(", ");
+    util::log(&tr!("用户确认：关闭 {id} 旧版本还在运行的程序（{apps}），然后重新安装", id, apps));
+    blocking(move || blockers::close(&id, &blockers)).await
+}
+
+/// Start the services `close_blockers` stopped, when the retry they were stopped for can't run.
+#[tauri::command]
+async fn restart_blocked_services(id: String) -> Result<Vec<String>, String> {
+    blocking(move || blockers::restart_services(&id)).await
 }
 
 #[tauri::command]
@@ -712,7 +732,7 @@ async fn install_vendor_tool(app: AppHandle, state: State<'_, AppState>, tool: S
 
 #[tauri::command]
 fn open_settings(page: String) -> Result<(), String> {
-    const ALLOWED: &[&str] = &["windowsupdate", "windowsupdate-history", "recovery", "network-status", "dateandtime", "storagesense", "windowsupdate-options", "store-updates", "appsfeatures", "display"];
+    const ALLOWED: &[&str] = &["windowsupdate", "windowsupdate-history", "recovery", "network-status", "dateandtime", "storagesense", "windowsupdate-options", "store-updates", "appsfeatures", "display", "windowsupdate-optionalupdates"];
     if !ALLOWED.contains(&page.as_str()) {
         return Err(tr!("不支持的设置页"));
     }
@@ -1381,6 +1401,8 @@ pub fn run() {
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             approve_install,
+            close_blockers,
+            restart_blocked_services,
             update_status,
             update_check,
             update_install,

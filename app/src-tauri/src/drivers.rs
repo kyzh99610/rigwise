@@ -127,6 +127,8 @@ pub struct DriverScan {
     pub intel_offers: Vec<intelcat::Offer>,
     /// a newer AMD chipset package from amd.com (amddrv.rs), same rule
     pub amd_offers: Vec<crate::amddrv::Offer>,
+    /// the BIOS card (bios.rs)
+    pub bios: Option<crate::bios::BiosStatus>,
 }
 
 // ------------------------------------------------------------------ device categories
@@ -500,11 +502,19 @@ fn placeholder_name(s: &str) -> bool {
     l.is_empty() || ["to be filled", "default string", "system product name", "base board product name", "not applicable", "n/a"].iter().any(|p| l.starts_with(p))
 }
 
+/// Brand PCs (Dell, Lenovo, HP): their sites look up the system model, not the board inside.
+/// The same makers `board_link` sends to a search by system model.
+pub(crate) fn brand_pc_maker(board_maker: &str, model_maker: &str) -> bool {
+    let b = format!("{board_maker} {model_maker}").to_lowercase();
+    !b.contains("asus") && !b.contains("micro-star") && !b.contains("msi") && !b.contains("gigabyte") && !b.contains("asrock") && !b.contains("biostar")
+        && (b.contains("dell") || b.contains("lenovo") || b.contains("hp") || b.contains("hewlett"))
+}
+
 /// The board or PC maker's driver download site: (label, url, model to type into the site's
 /// search box: the system model for brand PCs, the board product otherwise; "" when the url
 /// already opens that model's own page). Global sites, not a region's: the window's language says
 /// nothing about where the user lives, and the global pages have a language switch.
-fn board_link(board_maker: &str, model_maker: &str, board_product: &str, system_model: &str) -> Option<(String, String, String)> {
+pub(crate) fn board_link(board_maker: &str, model_maker: &str, board_product: &str, system_model: &str) -> Option<(String, String, String)> {
     let b = format!("{board_maker} {model_maker}").to_lowercase();
     let site = |label: String, url: &str, brand_pc: bool| Some((label, url.to_string(), if brand_pc { system_model } else { board_product }.to_string()));
     if b.contains("asus") {
@@ -834,6 +844,8 @@ pub fn scan(s: &Settings) -> DriverScan {
     // and needs nothing from the rest: start it first on its own thread (COM is set up per thread)
     let wu_job = std::thread::spawn(wu::scan);
     let mut out = DriverScan::default();
+    // one request to the maker's site: alongside the Windows Update search, not after it
+    let bios = std::thread::spawn(crate::bios::check);
     let (mut pci, mut usb, mut bridges) = (Vec::new(), Vec::new(), Vec::new());
     let (mut board_maker, mut model_maker, mut board_product, mut system_model, mut cpu) = Default::default();
     let mut raw = Vec::new();
@@ -926,6 +938,7 @@ pub fn scan(s: &Settings) -> DriverScan {
         }
     }
     out.groups.retain(|g| !g.devices.is_empty() || g.updates > 0);
+    out.bios = bios.join().ok();
     let (drivers, updates, gpus, groups) = (out.wu_drivers.len(), out.system_updates.len(), out.gpus.len(), out.groups.len());
     log(&tr!("驱动扫描：Windows 更新驱动 {drivers} 个，系统更新 {updates} 个，显卡 {gpus} 块，设备分组 {groups} 个", drivers, updates, gpus, groups));
     out
@@ -1049,6 +1062,7 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
         message: String::new(),
         checks: vec![],
         action: None,
+        blockers: vec![],
     };
     if !is_nvidia_version(&st.latest) {
         r.message = tr!("NVIDIA 返回的版本号格式不对（{latest}），为安全起见没有下载", latest = st.latest);
@@ -1087,7 +1101,7 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
     }
     r.checks.push(tr!("✔ 数字签名有效：{signer}", signer = sig.signer));
     if s.defender_scan {
-        rep.send(item, "verify", &tr!("正在用 Microsoft Defender 扫描…"));
+        rep.send(item, "verify", &verify::scan_message(&file));
         let scan = verify::defender_scan(&file);
         match scan.state {
             ScanState::Clean => r.checks.push(format!("✔ {}", scan.detail)),

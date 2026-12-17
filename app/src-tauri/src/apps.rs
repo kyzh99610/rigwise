@@ -97,6 +97,10 @@ pub struct ItemResult {
     /// Not installed until the user decides (see trust.rs); the window shows a button for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<ItemAction>,
+    /// Running programs of the old version that kept the update out; the window offers to close
+    /// them and try again (blockers.rs).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blockers: Vec<crate::blockers::Blocker>,
 }
 
 /// `kind` "signer": the publisher changed, `value` is the installer's SHA-256 to approve.
@@ -832,6 +836,12 @@ struct InstallerInfo {
     nested: String,
     silent: String,
     custom: String,
+    /// InstallerSwitches.Upgrade, which winget appends when it updates an installed copy. Visual
+    /// Studio's bootstrapper needs its `update`: without it, it runs `install`, finds the product
+    /// already there and quits with exit code 1 (VS Community 18.13.1 → 18.13.2, 2026-12-17).
+    upgrade: String,
+    /// PackageFamilyName of an MSIX package: its running processes are found by their folder.
+    family: String,
     scope: String,
     arch: String,
     upgrade_behavior: String,
@@ -883,6 +893,8 @@ fn read_download(dir: &Path) -> Result<InstallerInfo, String> {
         nested: ystr(&get("NestedInstallerType")).to_lowercase(),
         silent: ystr(&switches["Silent"]),
         custom: ystr(&switches["Custom"]),
+        upgrade: ystr(&switches["Upgrade"]),
+        family: ystr(&get("PackageFamilyName")),
         scope: ystr(&get("Scope")).to_lowercase(),
         arch: ystr(&get("Architecture")).to_lowercase(),
         upgrade_behavior: ystr(&get("UpgradeBehavior")),
@@ -1082,25 +1094,8 @@ fn run_installer(inst: &InstallerInfo, log_dir: &Path) -> InstallRun {
     let base_type = inst.itype.split(':').next().unwrap_or("").to_string();
     let real_type = inst.itype.split(':').nth(1).unwrap_or(&base_type).to_string();
     let log_file = log_dir.join("installer.log").to_string_lossy().to_string();
-    let mut cmd;
-    match base_type.as_str() {
-        "msi" | "wix" => {
-            let sw = if inst.silent.is_empty() { "/quiet /norestart".to_string() } else { inst.silent.clone() };
-            cmd = child_cmd("msiexec.exe");
-            cmd.raw_arg(format!("/i \"{file}\" {sw} {} /l*v \"{log_file}\"", inst.custom));
-        }
-        _ => {
-            let default_sw = match real_type.as_str() {
-                "inno" => format!("/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=\"{log_file}\""),
-                "nullsoft" => "/S".to_string(),
-                "burn" => "/quiet /norestart".to_string(),
-                _ => String::new(),
-            };
-            let sw = if inst.silent.is_empty() { default_sw } else { inst.silent.clone() };
-            cmd = child_cmd(&inst.file);
-            cmd.raw_arg(format!("{sw} {}", inst.custom).trim());
-        }
-    }
+    let mut cmd = if matches!(base_type.as_str(), "msi" | "wix") { child_cmd("msiexec.exe") } else { child_cmd(&inst.file) };
+    cmd.raw_arg(installer_args(inst, &file, &base_type, &real_type, &log_file));
     let o = match util::run_cmd(cmd, INSTALL_TIMEOUT) {
         Ok(o) => o,
         Err(e) => return InstallRun::done(false, false, e),
@@ -1120,6 +1115,29 @@ fn run_installer(inst: &InstallerInfo, log_dir: &Path) -> InstallRun {
 }
 
 /// "Installer failed with exit code: 5" (winget runs with --output-locale en-US) → 5
+/// The installer's command line for an update, as winget builds it: the silent switches (ours when
+/// the manifest has none), then the manifest's Custom and Upgrade switches.
+fn installer_args(inst: &InstallerInfo, file: &str, base_type: &str, real_type: &str, log_file: &str) -> String {
+    let msi = matches!(base_type, "msi" | "wix");
+    let default_sw = match (msi, real_type) {
+        (true, _) => "/quiet /norestart".to_string(),
+        (_, "inno") => format!("/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=\"{log_file}\""),
+        (_, "nullsoft") => "/S".to_string(),
+        (_, "burn") => "/quiet /norestart".to_string(),
+        _ => String::new(),
+    };
+    let sw = if inst.silent.is_empty() { default_sw } else { inst.silent.clone() };
+    let mut parts = vec![];
+    if msi {
+        parts.push(format!("/i \"{file}\""));
+    }
+    parts.extend([sw, inst.custom.clone(), inst.upgrade.clone()].into_iter().filter(|p| !p.trim().is_empty()));
+    if msi {
+        parts.push(format!("/l*v \"{log_file}\""));
+    }
+    parts.iter().map(|p| p.trim()).collect::<Vec<_>>().join(" ")
+}
+
 fn installer_exit_code(out: &str) -> Option<i64> {
     clean_lines(out).iter().rev().find_map(|l| {
         let i = l.find("exit code")?;
@@ -1417,7 +1435,9 @@ impl Drop for InstallWatch {
 /// still be running, so the next one would only fail with "another installation is running" (1618).
 pub fn update_one(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Reporter) -> (ItemResult, bool) {
     let mut stop_batch = false;
-    let r = update_one_inner(u, arp, s, rep, &mut stop_batch);
+    let mut r = update_one_inner(u, arp, s, rep, &mut stop_batch);
+    // services blockers.rs stopped for this retry run again, whatever the outcome
+    r.checks.extend(crate::blockers::restart_services(&u.id));
     (r, stop_batch)
 }
 
@@ -1434,6 +1454,7 @@ pub fn skipped_after_timeout(u: &AppUpdate, rep: &Reporter) -> ItemResult {
         message: msg,
         checks: vec![],
         action: None,
+        blockers: vec![],
     }
 }
 
@@ -1447,6 +1468,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
         message: String::new(),
         checks: vec![],
         action: None,
+        blockers: vec![],
     };
     let item = u.id.as_str();
     let is_winget_src = u.source.eq_ignore_ascii_case("winget");
@@ -1457,6 +1479,8 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
     let mut direct: Option<InstallerInfo> = None;
     // the manifest's installer switches, also when winget installs it (Visual Studio fix below)
     let mut manifest_switches = String::new();
+    // an MSIX package's family name, to find its running processes when the update doesn't go in
+    let mut msix_family = String::new();
     // the installer's publisher, remembered after a successful install (trust.rs)
     let mut signed_by: Option<String> = None;
     let known_version = !u.available.is_empty() && !u.available.eq_ignore_ascii_case("unknown");
@@ -1630,7 +1654,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
         }
         // (c) Defender
         if s.defender_scan {
-            rep.send(item, "verify", &tr!("正在用 Microsoft Defender 扫描…"));
+            rep.send(item, "verify", &verify::scan_message(&inst.file));
             let scan = verify::defender_scan(&inst.file);
             match scan.state {
                 ScanState::Clean => res.checks.push(format!("✔ {}", scan.detail)),
@@ -1644,6 +1668,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
             }
         }
         manifest_switches = format!("{} {}", inst.silent, inst.custom);
+        msix_family = inst.family.clone();
         match direct_install_ok(&inst, arp) {
             Ok(()) => direct = Some(inst),
             Err(why) => {
@@ -1714,7 +1739,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
                 }
             }
         }
-        if util::is_admin() && matches!(&out, Ok(o) if o.code_u32() == Some(ADMIN_CONTEXT_PROHIBITED)) {
+        if util::is_admin() && matches!(&out, Ok(o) if !o.timed_out && o.code_u32() == Some(ADMIN_CONTEXT_PROHIBITED)) {
             let m = tr!("这个软件是按“仅当前用户”装的，winget 不让以管理员身份更新它，改用普通权限运行 winget…");
             log(&tr!("{id}：{message}", id = u.id, message = m));
             rep.send(item, "install", &m);
@@ -1766,6 +1791,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
         let mut dirs: Vec<PathBuf> = arp.filter(|a| !a.dir.is_empty() && !is_shared_dir(&a.dir)).map(|a| PathBuf::from(&a.dir)).into_iter().collect();
         dirs.extend(extra_in_use_dirs(&u.id));
         let users = crate::procs::using_files_in(&dirs);
+        res.blockers = crate::blockers::find(&dirs, &crate::blockers::msix_prefix(&msix_family).into_iter().collect::<Vec<_>>());
         let newer = msix_newer_present(&u.available, started.elapsed() + Duration::from_secs(60));
         res.message = if let Some((package, have)) = newer {
             log(&tr!("{id}：这台电脑上已经有 {package} 的较新版本 {have}", id = u.id, package, have));
@@ -1825,7 +1851,16 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
             } else if reboot {
                 res.checks.push(tr!("ℹ 现在显示版本 {v}，重启后才会生效", v));
             } else {
-                unconfirmed = tr!("安装程序已结束，但现在显示的版本还是 {v}，没能确认已更新（可能软件正在运行，关掉它或重启后再看）", v);
+                let mut dirs: Vec<PathBuf> = arp.filter(|a| !a.dir.is_empty() && !is_shared_dir(&a.dir)).map(|a| PathBuf::from(&a.dir)).into_iter().collect();
+                dirs.extend(extra_in_use_dirs(&u.id));
+                res.blockers = crate::blockers::find(&dirs, &crate::blockers::msix_prefix(&msix_family).into_iter().collect::<Vec<_>>());
+                unconfirmed = if res.blockers.is_empty() {
+                    tr!("安装程序已结束，但现在显示的版本还是 {v}，没能确认已更新（可能软件正在运行，关掉它或重启后再看）", v)
+                } else {
+                    let apps = res.blockers.iter().map(crate::blockers::shown).collect::<Vec<_>>().join(&tr!("、"));
+                    log(&tr!("{id}：旧版本还在运行：{apps}", id = u.id, apps));
+                    tr!("安装程序已结束，但现在还是 {v}：旧版本的这些程序还在运行，Windows 要等它们退出才换上新版本：{apps}", v, apps)
+                };
                 res.checks.push(format!("⚠ {unconfirmed}"));
             }
         }
@@ -1844,7 +1879,9 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
         res.checks.push(tr!("ℹ 安装包保留在 {dir}", dir = work.display()));
     }
     res.ok = true;
-    if let Some(signer) = &signed_by {
+    // only once the new version is really there (or waits for the restart): when the old one is
+    // still running, the approvals stay for the retry (关闭这些程序并重试)
+    if let Some(signer) = signed_by.as_ref().filter(|_| res.verified || reboot) {
         trust::remember_publisher(&u.id, signer, &u.available);
     }
     res.message = if res.verified {
@@ -1926,7 +1963,7 @@ fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Report
         return Err(tr!("已拒绝安装：安装包应该由“{expected}”签名，实际是“{actual}”", expected = signer, actual = sig.signer));
     }
     if s.defender_scan {
-        rep.send(item, "verify", &tr!("正在用 Microsoft Defender 扫描…"));
+        rep.send(item, "verify", &verify::scan_message(&inst.file));
         let scan = verify::defender_scan(&inst.file);
         if scan.state == ScanState::Threat {
             return Err(tr!("{detail}，已拒绝安装", detail = scan.detail));
@@ -2401,6 +2438,44 @@ mod tests {
         assert!(winget_error_text(0x80190193, "0x80190193 : Forbidden (403).", "Intel.IntelExtremeTuningUtility").contains("HTTP 403"));
         assert!(winget_error_text(0x8A15007D, "", "Gyan.FFmpeg").contains("winget upgrade --id Gyan.FFmpeg -e"));
         assert!(!winget_error_text(0x8A15007D, "", "").contains("--id"));
+    }
+
+    #[test]
+    #[ignore]
+    /// INSTALLS SOFTWARE. RIGWISE_UPDATE_ID=<winget id>: scan, then update that one package through
+    /// update_one with every check, as the 更新 button does (held versions need the approval the app
+    /// stores). Used on 2026-12-17 for GitHub CLI, a "current user only" zip that winget refuses to
+    /// update from an elevated process, to check the normal-rights retry.
+    fn live_update_one() {
+        let id = std::env::var("RIGWISE_UPDATE_ID").expect("RIGWISE_UPDATE_ID");
+        let s = crate::settings::load();
+        let scan = super::scan(&s);
+        let u = scan.updates.iter().find(|u| u.id == id).expect("no update offered for that id");
+        let arp = scan.installed.iter().find(|a| a.update_id.as_deref() == Some(id.as_str()));
+        println!("{} {} -> {} (scope {:?})", u.id, u.installed, u.available, arp.map(|a| a.scope.as_str()));
+        let (r, stop) = super::update_one(u, arp, &s, &crate::progress::Reporter::silent("apps"));
+        println!("ok {} verified {} stop {stop}: {}", r.ok, r.verified, r.message);
+        for c in &r.checks {
+            println!("  {c:?}");
+        }
+        assert!(r.ok, "{}", r.message);
+    }
+
+    #[test]
+    fn installer_args_add_the_upgrade_switches() {
+        // Visual Studio Community 18.13.2's manifest (microsoft/winget-pkgs), with our --norestart
+        let vs = InstallerInfo {
+            itype: "exe".into(),
+            silent: "--quiet".into(),
+            custom: "--wait --campaign \"winget\" --norestart".into(),
+            upgrade: "update".into(),
+            ..Default::default()
+        };
+        assert_eq!(super::installer_args(&vs, "x.exe", "exe", "exe", "l.log"), "--quiet --wait --campaign \"winget\" --norestart update");
+        let inno = InstallerInfo { itype: "inno".into(), ..Default::default() };
+        assert_eq!(super::installer_args(&inno, "x.exe", "inno", "inno", "l.log"), "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=\"l.log\"");
+        let msi = InstallerInfo { itype: "msi".into(), upgrade: "REINSTALL=ALL".into(), ..Default::default() };
+        assert_eq!(super::installer_args(&msi, "a b.msi", "msi", "msi", "l.log"), "/i \"a b.msi\" /quiet /norestart REINSTALL=ALL /l*v \"l.log\"");
     }
 
     #[test]

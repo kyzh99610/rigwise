@@ -298,6 +298,9 @@ impl IInstallationCompletedCallback_Impl for NoopInDone_Impl {
 
 const JOB_TIMEOUT: Duration = Duration::from_secs(3 * 3600);
 
+/// `size` is `shown_size`: 0 when Windows' number is the sum of every express payload. The progress
+/// line then shows only the percentage (a cumulative update read "63.25 GB / 91.67 GB" after six
+/// minutes on 2026-12-17 while about 1 GB had arrived at 10 MB/s).
 fn download_with_progress(s: &IUpdateSession, coll: &IUpdateCollection, item: &str, size: u64, rep: &Reporter) -> Result<(), String> {
     unsafe {
         let d = s.CreateUpdateDownloader().map_err(err)?;
@@ -402,6 +405,7 @@ pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
         message: msg.into(),
         checks: vec![],
         action: None,
+        blockers: vec![],
     };
     let fail_all = |e: &str, results: &mut Vec<ItemResult>| {
         for id in ids {
@@ -475,7 +479,7 @@ pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
             }
             let already = u.IsDownloaded().map(|b| b.as_bool()).unwrap_or(false);
             if !already {
-                if let Err(e) = download_with_progress(&s, &one, &req, size_of(&u), rep) {
+                if let Err(e) = download_with_progress(&s, &one, &req, shown_size(size_of(&u), min_size_of(&u)), rep) {
                     r.message = e;
                     rep.send(&req, "error", &r.message);
                     results.push(r);

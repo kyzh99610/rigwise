@@ -19,7 +19,9 @@ type StagedApp = { id: string; name: string; installed: string; staged: string; 
 type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; winget_error: string };
 // action: held back until the user decides (backend trust.rs): "signer" = the publisher changed (value: installer SHA-256),
 // "wait" = newer than the waiting time (value: version)
-type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait"; value: string } };
+type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait"; value: string }; blockers?: Blocker[] };
+/** A running program of the old version that kept an update out (blockers.rs). */
+type Blocker = { pid: number; created: number; exe: string; service: string; label: string };
 type DriverUpdate = { id: string; title: string; maker: string; class: string; category: string; date: string; size: number; size_text: string; older: boolean; current: string };
 type WinUpdate = { id: string; title: string; kb: string; size: number; size_text: string; severity: string; category: string; optional: boolean; big: boolean; definitions: boolean; reboot: number };
 type GpuStatus = { name: string; vendor: string; installed: string; latest: string; update_available: boolean; download_url: string; details_url: string; release_date: string; driver_name: string; note: string };
@@ -39,10 +41,23 @@ type CatalogDriver = {
 };
 /** A device whose chip maker has a newer driver in the catalog, but only for other makers' hardware IDs. */
 type CatLag = { instance: string; name: string; current: string; provider: string; version: string; date: string };
-type CatalogScan = { drivers: CatalogDriver[]; devices: number; failed: number; error: string; lagging: CatLag[]; throttled: boolean };
+/** The newest BIOS package the catalog has for this PC's system firmware (laptops and brand PCs; desktop boards are rarely there). */
+type FirmwareOffer = { guid: string; title: string; provider: string; model: string; version: string; date: string; size_text: string; state: "newer" | "likely" | "current"; why: string; versions: number };
+type CatalogScan = { drivers: CatalogDriver[]; devices: number; failed: number; error: string; lagging: CatLag[]; throttled: boolean; firmware: FirmwareOffer | null };
+/** A published fix the processor needs from the BIOS (bios.rs) and whether this BIOS has it. */
+type BiosFix = { id: string; name: string; cve: string; severity: string; fixed_in: { what: string; date: string }[]; state: "fixed" | "missing" | "unknown"; why: string; url: string };
+type BiosFirmware = {
+  date: string; age_days: number; fixes: BiosFix[]; esrt_guid: string; esrt_version: number; last_attempt: string;
+  flash_tool: string; site_label: string; site_url: string; model: string; brand_pc: boolean;
+};
 type DriverScan = {
   wu_drivers: DriverUpdate[]; wu_error: string; system_updates: WinUpdate[]; pending_restart: string[]; gpus: GpuStatus[]; problem_devices: Problem[];
-  groups: DeviceGroup[]; guides: DeviceGuide[]; vendor_links: VendorLink[]; board: string; intel_offers: IntelOffer[]; amd_offers: AmdOffer[];
+  groups: DeviceGroup[]; guides: DeviceGuide[]; vendor_links: VendorLink[]; board: string; intel_offers: IntelOffer[]; amd_offers: AmdOffer[]; bios?: BiosStatus | null;
+};
+/** bios.rs: the running BIOS, the maker's newest where it can be looked up, the model's BIOS page */
+type BiosStatus = {
+  maker: string; model: string; installed: string; installed_date: string; years: number; latest: string; latest_date: string; severity: string;
+  update_available: boolean; current: boolean; how: string; url: string; exact: boolean; search: string; note: string;
 };
 type InstallOutcome = { confirm: string | null; restore_point: string; results: ItemResult[] };
 type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
@@ -380,9 +395,12 @@ function resultHtml(r: ItemResult, live?: Status) {
     : r.verified
       ? `<span class="status ok">${esc(t("已完成并确认"))}</span>`
       : `<span class="status warn">${esc(t("已安装，待确认"))}</span>`;
+  const close = !live && !act && r.blockers?.length
+    ? `<button class="btn sm" style="margin-top:6px" data-act="item-close" data-id="${esc(r.id)}" ${S.busy ? "disabled" : ""}>${esc(t("关闭这些程序并重试"))}</button>`
+    : "";
   return `<tr><td><div class="name">${esc(r.name)}</div><div class="meta">${esc(r.message)}${r.reboot ? ` · ${esc(t("需要重启"))}` : ""}</div>
     ${checksHtml(r.checks)}</td>
-    <td style="width:170px">${tag}</td></tr>`;
+    <td style="width:170px">${tag}${close}</td></tr>`;
 }
 
 function toast(msg: string, kind: "ok" | "bad" | "" = "") {
@@ -595,7 +613,8 @@ async function scanDrivers() {
   try {
     S.drv = await invoke<DriverScan>("scan_drivers");
     // an offer older than the driver the device runs now would be a downgrade: not ticked
-    S.drvSel = new Set(S.drv.wu_drivers.filter((d) => !d.older).map((d) => d.id));
+    // a BIOS (driver class Firmware) is never ticked by itself: flashing goes with a restart, so the user picks it
+    S.drvSel = new Set(S.drv.wu_drivers.filter((d) => !d.older && d.class.toLowerCase() !== "firmware").map((d) => d.id));
     S.wuSel = new Set(S.drv.system_updates.filter((u) => !u.optional && !u.big).map((u) => u.id));
     S.nvidiaSel = true;
   } catch (e) {
@@ -645,7 +664,7 @@ async function scanCatalog(auto = false) {
     S.cat = await invoke<CatalogScan>("scan_catalog_drivers");
     S.catSel = new Set(S.cat.drivers.map((x) => x.guid));
   } catch (e) {
-    S.cat = { drivers: [], devices: 0, failed: 0, error: errText(e), lagging: [], throttled: false };
+    S.cat = { drivers: [], devices: 0, failed: 0, error: errText(e), lagging: [], throttled: false, firmware: null };
   } finally {
     S.catLoading = false;
   }
@@ -697,19 +716,31 @@ async function scanDisks() {
   }
 }
 
-async function scanJunk() {
+/** `keepSel`: categories the last scan already offered keep the user's tick; new ones start at their default. */
+async function scanJunk(keepSel = false) {
+  const offered = new Set((S.junk ?? []).filter((j) => j.available && j.size > 0).map((j) => j.id));
+  const picked = S.junkSel;
   S.junkLoading = true;
   S.junkErr = "";
   render();
   try {
     S.junk = await invoke<JunkItem[]>("scan_junk");
-    S.junkSel = new Set(S.junk.filter((j) => j.default_on && j.available && j.size > 0).map((j) => j.id));
+    S.junkSel = new Set(
+      S.junk.filter((j) => j.available && j.size > 0 && (keepSel && offered.has(j.id) ? picked.has(j.id) : j.default_on)).map((j) => j.id),
+    );
   } catch (e) {
     S.junkErr = errText(e);
   } finally {
     S.junkLoading = false;
     render();
   }
+}
+
+/** Windows Update and driver installs fill SoftwareDistribution\Download and the Delivery Optimization
+ * cache: a junk list scanned before them showed 442 KB / 642.9 MB where the cleanup then found
+ * 645.5 MB / 2.34 GB in use (2026-12-17). Measure again if the list is already on screen. */
+function refreshJunk() {
+  if (S.junk && !S.junkLoading) void scanJunk(true);
 }
 
 async function scanRegistry() {
@@ -937,6 +968,37 @@ async function allowHeldUpdate(id: string, kind: string, value: string) {
   await runAppUpdates([u], true);
 }
 
+/** 关闭这些程序并重试: the old version's programs kept the update out (blockers.rs). Windows get a
+ *  close request, services are stopped and started again after the retry, the rest is ended after 10 s. */
+async function closeAndRetry(id: string) {
+  const r0 = S.appResults.find((x) => x.id === id);
+  const list = r0?.blockers ?? [];
+  if (!r0 || !list.length) return;
+  const lines = list
+    .map((b) => "· " + (b.service ? t("{name}（后台服务）", { name: b.label }) : b.label === b.exe ? b.exe : t("{name}（{exe}）", { name: b.label, exe: b.exe })))
+    .join("\n");
+  const r = await modal({
+    title: t("关闭这些程序并重试？"),
+    body: t("{name} 的旧版本还有这些程序在运行，新版本要等它们退出才能装上：\n{list}\n\n机灵会先请它们正常退出：有窗口的会收到关闭请求（没保存的内容请先保存），后台服务由 Windows 的服务管理停下。10 秒后还没退出的会被强行结束。然后重新安装 {name}，装完再把停下的后台服务启动起来。", { name: r0.name, list: lines }),
+    ok: t("关闭并重试"),
+  });
+  if (r !== "ok") return;
+  if (list.some((b) => b.service) && !S.sys?.is_admin) return askAdmin(t("停止后台服务"));
+  let rep: { closed: string[]; failed: string[] };
+  try {
+    rep = await invoke<{ closed: string[]; failed: string[] }>("close_blockers", { id, blockers: list });
+  } catch (e) {
+    return toast(errText(e), "bad");
+  }
+  if (rep.failed.length) toast(t("这些没能关闭：{list}", { list: rep.failed.join(t("；")) }), "bad");
+  const u = S.apps?.updates.find((x) => x.id === id);
+  if (!u) {
+    await invoke("restart_blocked_services", { id }).catch(() => undefined);
+    return toast(t("找不到这个软件的更新，请重新扫描"), "bad");
+  }
+  await runAppUpdates([u], true);
+}
+
 /** `only`: install just this catalog driver (the button on a device card); `vendorId`: just the
  *  maker's package of a row on the Intel / AMD card (Intel: a device id, with every device the
  *  package covers; AMD: "amd:chipset"). */
@@ -995,6 +1057,7 @@ async function installDrivers(only?: string, vendorId?: string) {
     const ok = out.results.filter((x) => x.ok).length;
     toast(t("驱动安装完成：成功 {ok} 个，失败 {failed} 个", { ok, failed: out.results.length - ok }), ok === out.results.length ? "ok" : "bad");
     void scanDrivers();
+    refreshJunk();
     // the hardware page shows each graphics card's driver version (it said 621.40 after the update
     // to 621.47 until 重新读取, 2026-12-16)
     if (ok && H.hw) void loadHw();
@@ -1111,6 +1174,7 @@ async function installWinUpdates() {
     toast(t("Windows 更新：成功 {ok} 个，失败 {failed} 个", { ok, failed: out.results.length - ok }), ok === out.results.length ? "ok" : "bad");
     void scanDrivers();
     void scanWu();
+    refreshJunk();
   }
   await refreshReboot();
 }
@@ -1143,6 +1207,7 @@ async function wuFix(f: Failing) {
   await refreshReboot();
   void scanWu();
   void scanDrivers();
+  refreshJunk();
 }
 
 async function catalogInstall(kb: string, title: string) {
@@ -1163,6 +1228,7 @@ async function catalogInstall(kb: string, title: string) {
   showFixResult(t("从微软目录安装 {kb}", { kb }), out);
   await refreshReboot();
   void scanWu();
+  refreshJunk();
 }
 
 // title/body are translated where shown
@@ -1520,6 +1586,7 @@ function summarySentence() {
   const todo: string[] = [];
   if (appCount()) todo.push(t("{n} 个软件有新版", { n: appCount() }));
   if (drvCount()) todo.push(t("{n} 个驱动可以更新", { n: drvCount() }));
+  if (S.drv?.bios?.update_available) todo.push(t("BIOS 有新版本"));
   if (wuCount()) todo.push(t("{n} 个 Windows 更新", { n: wuCount() }));
   if (failCount()) todo.push(t("{n} 个更新装失败了", { n: failCount() }));
   if (diskBad()) todo.push(t("{n} 块硬盘有风险", { n: diskBad() }));
@@ -1562,6 +1629,7 @@ function pageHome() {
     : drvCount() ? t("个驱动可以更新")
     : S.catLoading ? t("正在扫描…")
     : catIncomplete() ? (S.catRetry.at > Date.now() ? t("微软驱动目录还在查") : t("微软驱动目录这次没查完"))
+    : S.drv.bios?.update_available ? t("驱动都是最新，BIOS 有新版本")
     : t("驱动都是最新");
   const wuLabel = !S.drv ? notScanned
     : failCount() ? t("个可装，{n} 个失败待修", { n: failCount() })
@@ -1747,6 +1815,101 @@ function catalogHtml(busy: boolean): string {
       .join("")}</table></div>${lag}`;
 }
 
+/** The name people know a board maker by: SMBIOS has "Micro-Star International Co., Ltd.", "ASUSTeK COMPUTER INC." */
+function shortMaker(m: string): string {
+  const k = m.toLowerCase();
+  const known: [string, string][] = [["micro-star", "MSI"], ["asustek", "ASUS"], ["gigabyte", "GIGABYTE"], ["asrock", "ASRock"], ["biostar", "BIOSTAR"]];
+  return known.find(([key]) => k.includes(key))?.[1] ?? m.replace(/,?\s*(co\.,?\s*)?(ltd|inc|corp(oration)?|llc)\.?$/i, "").trim();
+}
+
+/** "2 项都已包含" / "缺 1 项" for the hardware page */
+function biosFixSummary(f: BiosFix[]): string {
+  const missing = f.filter((x) => x.state === "missing").length;
+  const unknown = f.filter((x) => x.state === "unknown").length;
+  if (missing) return `<span class="warn-text">${esc(t("缺 {n} 项", { n: missing }))}</span>`;
+  if (unknown) return esc(t("{n} 项无法确认", { n: unknown }));
+  return esc(t("{n} 项都已包含", { n: f.length }));
+}
+
+/** The BIOS card: what this PC runs (hardware scan, `HwInfo.bios`), the maker's newest where it can
+ *  be looked up (driver scan, `DriverScan.bios`: ASUS), the published fixes it should have, and
+ *  where a newer BIOS comes from (Windows Update, the Microsoft Update Catalog, or only the maker's
+ *  site). RigWise never downloads or flashes a BIOS: the card names the board's own flash tool. */
+function biosHtml(): string {
+  const hw = H.hw;
+  const st = S.drv?.bios ?? null;
+  let h = `<h2>${esc(t("BIOS（主板固件）"))}</h2>`;
+  if (!hw) return H.hwLoading ? h + loadingBlock(t("正在读取 BIOS 信息…")) : "";
+  const b = hw.board, f = hw.bios;
+  const pcMaker = b.laptop || f.brand_pc;
+  const days = f.age_days;
+  const age =
+    days < 0 ? "" : days < 60 ? t("{n} 天前发布", { n: days }) : days < 730 ? t("约 {n} 个月前发布", { n: Math.round(days / 30.4) }) : t("约 {n} 年前发布", { n: (days / 365).toFixed(1) });
+  const name = pcMaker || !b.product ? b.system || b.product : [shortMaker(b.maker), b.product].filter(Boolean).join(" ");
+  const facts = [
+    b.agesa ? `AGESA ${b.agesa}` : "",
+    hw.cpu.microcode ? t("微码 {v}", { v: hw.cpu.microcode }) : "",
+    hw.ring0.smu?.smu_fw ? t("SMU 固件 {v}", { v: hw.ring0.smu.smu_fw }) : "",
+    f.esrt_version ? t("固件版本号 {v}", { v: f.esrt_version }) : "",
+  ].filter(Boolean).join(" · ");
+  const state = st?.update_available ? ` <span class="status warn">${esc(t("有新 BIOS"))}</span>` : st?.current ? ` <span class="status ok">${esc(t("最新"))}</span>` : "";
+  const latest = st?.latest
+    ? ` · ${t("官方最新 {version}", { version: `<b class="${st.update_available ? "ver-new" : ""}">${esc(st.latest)}</b>` })}${st.latest_date ? esc(t("（{v}）", { v: st.latest_date })) : ""}${st.severity ? ` <span class="tag">${esc(st.severity)}</span>` : ""}`
+    : "";
+  h += `<div class="panel"><div class="big">${esc(name)}${state}</div>
+    <div class="meta">${esc(`BIOS ${b.bios_version} · ${f.date || b.bios_date}`)}${age ? ` · <b>${esc(age)}</b>` : ""}${latest}</div>
+    ${facts ? `<div class="meta">${esc(facts)}</div>` : ""}`;
+  // where a newer BIOS would come from
+  const wuFw = (S.drv?.wu_drivers ?? []).filter((x) => x.class.toLowerCase() === "firmware" && !x.older);
+  const cf = S.cat?.firmware ?? null;
+  if (wuFw.length)
+    h += `<div class="note warn" style="margin-top:10px">${esc(t("Windows 更新现在提供这台电脑的 BIOS 更新：{title}。在上面“Windows 更新提供的驱动”里勾选安装；装完要重启，刷写时别断电、别关机。", { title: wuFw.map((x) => x.title).join(" / ") }))}</div>`;
+  else if (st?.update_available) h += `<div class="note warn" style="margin-top:10px">${esc(st.how)}</div>`;
+  else if (cf && cf.state !== "current")
+    h += `<div class="note warn" style="margin-top:10px">${esc(t("微软更新目录里有更新的 BIOS：{model} {version}（{date}）。{why}", { model: cf.model || cf.title, version: cf.version, date: cf.date, why: cf.why }))}<br>${esc(t("Windows 更新现在没有推送它：到整机厂商官网下载，或在 Windows 设置的“可选更新”里找。"))} <button class="link" data-act="settings-page" data-id="windowsupdate-optionalupdates">${esc(t("打开可选更新"))}</button></div>`;
+  else if (st?.current) h += `<div class="note ok" style="margin-top:10px">✔ ${esc(st.note)}</div>`;
+  else if (cf)
+    h += `<div class="note ok" style="margin-top:10px">✔ ${esc(t("和微软更新目录里最新的 BIOS 一致：{model} {version}（{date}）。{why}", { model: cf.model || cf.title, version: cf.version, date: cf.date, why: cf.why }))}</div>`;
+  else if (S.catLoading || S.drvLoading) h += `<div class="meta" style="margin-top:10px">${esc(t("正在查微软更新目录里有没有这台电脑的 BIOS…"))}</div>`;
+  else
+    h += `<div class="note info" style="margin-top:10px">${esc(
+      pcMaker
+        ? t("Windows 更新和微软更新目录里都没有这台电脑的 BIOS：新版在整机厂商官网或厂商自己的更新软件里。官网列表里日期比 {date} 新的就是新版。", { date: f.date || b.bios_date })
+        : t("这块主板的 BIOS 不通过 Windows 更新发布，新版只在主板官网。打开官网找到这个型号的 BIOS 列表，日期比 {date} 新的就是新版。", { date: f.date || b.bios_date }),
+    )}${st?.note ? `<br>${esc(st.note)}` : ""}</div>`;
+  if (f.last_attempt) h += `<div class="note warn" style="margin-top:10px">${esc(f.last_attempt)}</div>`;
+  if (f.fixes.length) {
+    const lab: Record<string, [string, string]> = { fixed: ["ok", t("已包含")], missing: ["bad", t("没有")], unknown: ["warn", t("无法确认")] };
+    h += `<p class="muted small" style="margin-top:12px">${esc(t("厂商公布的、要靠新 BIOS 修复的问题，和这台电脑的 BIOS 逐项对照："))}</p>
+      <div class="tbl"><table><tr><th>${esc(t("问题"))}</th><th>${esc(t("修复它的版本"))}</th><th style="width:36%">${esc(t("这台电脑"))}</th></tr>${f.fixes
+      .map((x) => {
+        const [cls, label] = lab[x.state] ?? lab.unknown;
+        const sev = x.cve ? `${x.cve} · ${x.severity === "high" ? t("AMD 评为高危") : t("AMD 评为中危")}` : "";
+        return `<tr><td><div class="name">${esc(x.name)}</div>${sev ? `<div class="meta">${esc(sev)}</div>` : ""}${x.url ? `<button class="link" data-act="url" data-url="${esc(x.url)}">${esc(t("官方公告"))}</button>` : ""}</td>
+          <td>${x.fixed_in.map((p) => `<div class="mono">${esc(p.date ? t("{what}（{date}）", { what: p.what, date: p.date }) : p.what)}</div>`).join("")}</td>
+          <td><span class="status ${cls}">${esc(label)}</span><div class="meta">${esc(x.why)}</div></td></tr>`;
+      })
+      .join("")}</table></div>`;
+  }
+  const btns = [
+    st?.exact && st.url
+      ? `<button class="btn sm primary" data-act="url" data-url="${esc(st.url)}">${esc(t("打开 BIOS 下载页"))}</button>`
+      : f.site_url
+        ? `<button class="btn sm primary" data-act="url" data-url="${esc(f.site_url)}">${esc(pcMaker ? t("打开整机官网") : t("打开主板官网"))}</button>`
+        : "",
+    f.model ? `<button class="btn sm" data-act="copy" data-text="${esc(f.model)}" title="${esc(t("在官网搜索框里粘贴这个型号"))}">${esc(t("复制型号"))}</button>` : "",
+    b.bios_version ? `<button class="btn sm" data-act="copy" data-text="${esc(b.bios_version)}">${esc(t("复制 BIOS 版本"))}</button>` : "",
+  ].filter(Boolean);
+  if (btns.length) h += `<div class="toolbar" style="margin:12px 0 4px">${btns.join(" ")}</div>`;
+  const flash = f.flash_tool
+    ? t("机灵不会刷 BIOS。用主板自带的 {tool}：把官网下载的 BIOS 文件解压到 FAT32 格式的 U 盘，重启进 BIOS 选 {tool}。刷之前记下改过的设置（比如 EXPO / XMP），刷完会恢复默认；刷写时别断电。", { tool: f.flash_tool })
+    : pcMaker
+      ? t("机灵不会刷 BIOS。用整机厂商官网的 BIOS 更新程序或 Windows 更新：插着电源，刷写时别合盖、别关机。")
+      : t("机灵不会刷 BIOS。用主板自带的刷新工具从 U 盘刷：刷写时别断电，刷完设置会恢复默认。");
+  // with a newer version found, its own install steps (st.how) are in the note above
+  return h + (st?.update_available ? "</div>" : `<p class="muted small">${esc(flash)}</p></div>`);
+}
+
 function pageDrivers() {
   const d = S.drv;
   const busy = !!S.busy;
@@ -1788,6 +1951,7 @@ function pageDrivers() {
         <td>${statusHtml(S.drvStatus[x.id], true)}</td></tr>`)
         .join("")}</table></div>`;
   h += catalogHtml(busy);
+  h += biosHtml();
   if (d.system_updates.length)
     h += `<div class="note info" style="margin-top:14px">${esc(t("另外还有 {n} 个 Windows 系统更新。", { n: d.system_updates.length }))} <button class="link" data-act="nav" data-page="winupdate">${esc(t("去 Windows 更新页安装"))}</button></div>`;
   if (d.problem_devices.length)
@@ -1860,19 +2024,21 @@ function pageWinUpdate() {
     }
   }
 
-  // available updates
+  // available updates; search again from every state (Defender definitions come several times a day)
+  const wuRecheck = `<button class="btn" data-act="scan-drivers" ${S.drvLoading || busy ? "disabled" : ""}>${S.drvLoading ? `<i class="spin"></i> ${esc(t("检查中"))}` : esc(t("重新检查"))}</button>`;
   h += `<h2>${esc(t("可以安装的更新"))}</h2>`;
   if (!d) h += S.drvLoading ? loadingBlock(t("正在向 Windows 更新查询…")) : "";
   else if (d.wu_error) h += `<div class="note warn">${esc(d.wu_error)}</div>`;
   else if (!d.system_updates.length && d.pending_restart?.length)
     h += `<div class="panel"><div class="toolbar" style="margin:0"><div class="grow"><b>${esc(t("没有新的更新要装，但有 {n} 个已经装好的更新要重启电脑后才生效", { n: d.pending_restart.length }))}</b>
       <ul class="meta" style="margin:6px 0 0 18px">${d.pending_restart.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>
-      <button class="btn primary" data-act="reboot">${esc(t("重启电脑"))}</button></div></div>`;
-  else if (!d.system_updates.length) h += `<div class="panel empty">${esc(S.drvLoading ? t("✔ 系统已经是最新的（正在重新检查…）") : t("✔ 系统已经是最新的"))}</div>`;
+      ${wuRecheck}<button class="btn primary" data-act="reboot">${esc(t("重启电脑"))}</button></div></div>`;
+  else if (!d.system_updates.length)
+    h += `<div class="panel"><div class="toolbar" style="margin:0"><div class="grow">${esc(S.drvLoading ? t("✔ 系统已经是最新的（正在重新检查…）") : t("✔ 系统已经是最新的"))}</div>${wuRecheck}</div></div>`;
   else {
     const sel = d.system_updates.filter((u) => S.wuSel.has(u.id)).length;
     h += `<div class="toolbar"><span class="muted">${esc(t("已选 {n} / {total}（默认不选可选更新和功能更新）", { n: sel, total: d.system_updates.length }))}</span><span class="grow"></span>
-      <button class="btn" data-act="scan-drivers" ${S.drvLoading || busy ? "disabled" : ""}>${S.drvLoading ? `<i class="spin"></i> ${esc(t("检查中"))}` : esc(t("重新检查"))}</button>
+      ${wuRecheck}
       <button class="btn primary" data-act="install-wu" ${!sel || busy ? "disabled" : ""}>${esc(t("安装选中的 ({n})", { n: sel }))}</button></div>
       <div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("更新"))}</th><th style="width:100px">${esc(t("大小"))}</th><th style="width:250px">${esc(t("状态"))}</th></tr>${d.system_updates
         .map((u) => `<tr><td class="chk"><input type="checkbox" data-sel="wu" data-id="${esc(u.id)}" ${S.wuSel.has(u.id) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
@@ -2623,6 +2789,7 @@ document.addEventListener("click", async (ev) => {
       break;
     case "clear-app-results": S.appResults = []; render(); break;
     case "item-allow": void allowHeldUpdate(id, el.dataset.kind ?? "", el.dataset.value ?? ""); break;
+    case "item-close": void closeAndRetry(id); break;
     case "ignore-registry": {
       const ids = (S.reg ?? []).filter((i) => S.regSel.has(i.id)).map((i) => i.id);
       try {
@@ -2816,7 +2983,7 @@ type Cpu = {
   mobile: boolean;
 };
 type Board = {
-  maker: string; product: string; version: string; system: string; bios_vendor: string; bios_version: string; bios_date: string; me_version?: string;
+  maker: string; product: string; version: string; system: string; bios_vendor: string; bios_version: string; bios_date: string; me_version?: string; agesa: string;
   firmware: string; secure_boot: string; tpm: string; smbios: string; chassis: string; laptop: boolean; laptop_why: string;
 };
 type MemModule = {
@@ -2829,7 +2996,11 @@ type NvGpu = {
   pcie_max: string; pcie_slot_gen: number | null; pcie_replays?: number | null; clock_gpu_max: number | null; clock_mem_max: number | null; power_limit: number | null; power_default: number | null;
   power_min: number | null; power_max: number | null; fan_manual?: number | null;
 };
-type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; chip: string; arch: string; spec: { shaders: number; units: number; bus: number | null } | null; mem_bus: number | null; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null };
+type Battery = {
+  name: string; maker: string; chemistry: string; chemistry_name: string; design: number; full: number; remaining: number;
+  health: number | null; cycles: number | null; rate: number | null; voltage: number; on_ac: boolean; charging: boolean; no_wear_data: boolean;
+};
+type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; chip: string; arch: string; spec: { shaders: number; units: number; bus: number | null } | null; mem_bus: number | null; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null; bar: number; rebar: boolean | null };
 /** One L3 cache and the cores sharing it (a CCD on Ryzen); `vcache` = the stacked 3D V-Cache */
 type L3Domain = { size_kb: number; lps: number[]; cores: number[]; cores_text: string; vcache: boolean };
 /** AMD's 3D V-Cache Performance Optimizer; `summary` and `apps` arrive translated */
@@ -2887,8 +3058,7 @@ type NpuInfo = { name: string; provider: string; driver_version: string; driver_
 type DisplayInfo = { name: string; connection: string; internal: boolean; indirect: boolean; primary: boolean; width: number; height: number; refresh: number; max_refresh: number; gpu: string; gpu_vendor: string; osd_overclock?: number | null; vrr?: { possible: boolean; on: boolean } | null; hdr?: { on: boolean; bits: number } | null };
 /** one entry of the built-in list of maker-confirmed hardware / firmware defects (known.rs) */
 type Known = { id: string; state: "bad" | "fixed" | "ok" | "unknown" | "none"; area: string; title: string; device: string; detail: string; how: string[]; source: string; url: string };
-type Battery = { name: string; maker: string; chemistry: string; design: number | null; full: number | null; cycles: number | null; relative: boolean; health: number | null; no_wear_data: boolean; text: string };
-type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; batteries: Battery[]; ring0: Ring0Hw; known?: Known[]; nv_power?: { value: number; user_set: boolean; frame_cap: number; shader_cache_unlimited?: boolean; shader_cache_bytes?: number } | null };
+type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; batteries: Battery[]; ring0: Ring0Hw; known?: Known[]; bios: BiosFirmware; nv_power?: { value: number; user_set: boolean; frame_cap: number; shader_cache_unlimited?: boolean; shader_cache_bytes?: number } | null };
 /** `id` is stable across languages; `renew` (tips about crashes and hardware errors) is the newest event's time. */
 type Tip = { id: string; renew: string; level: string; area: string; title: string; detail: string; how: string[] };
 
@@ -2949,6 +3119,13 @@ const fx = (v: number | null | undefined, d = 0) => (v == null || !isFinite(v) ?
 const mhz = (v: number | null | undefined) => (v ? `${fx(v)} MHz` : "—");
 const rate = (b: number) => (b >= 1e9 ? `${fx(b / 1e9, 2)} GB/s` : b >= 1e6 ? `${fx(b / 1e6, 1)} MB/s` : b >= 1e3 ? `${fx(b / 1e3, 0)} KB/s` : b > 0 ? `${fx(b)} B/s` : "0");
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+/** After the BIOS row on 硬件信息: what the driver scan found (bios.rs) and the model's BIOS page. */
+function biosLink() {
+  const x = S.drv?.bios;
+  if (!x?.url) return "";
+  const tag = x.update_available ? ` <span class="tag warn">${esc(t("有新 BIOS {version}", { version: x.latest }))}</span>` : x.current ? ` <span class="tag">${esc(t("最新"))}</span>` : "";
+  return `${tag} <button class="link" data-act="url" data-url="${esc(x.url)}">${esc(x.exact ? t("打开 BIOS 下载页") : t("打开官网"))}</button>`;
+}
 const kv = (k: string, v: string) => (v && v !== "—" ? `<div class="kv"><span>${esc(k)}</span><b>${v}</b></div>` : "");
 
 /** Replace one block in place (keeps open dropdowns and focus elsewhere); full render if it isn't on screen. */
@@ -3163,7 +3340,8 @@ function pageHardware() {
   h += `<h2>${esc(t("显卡"))}</h2>`;
   for (const g of hw.gpus) {
     const nv = g.nv;
-    const rebar = nv && nv.bar1_total ? (nv.bar1_total > 256 * 1048576 ? t("已开启") : t("未开启")) : "";
+    // AMD calls it Smart Access Memory; the window is the largest range the CPU has into the card
+    const rebar = g.rebar == null ? "" : `${esc(g.rebar ? t("已开启") : t("未开启"))}<span class="muted small">${esc(t("（{size} 窗口）", { size: fmtSize(g.bar) }))}</span>`;
     h += `<div class="panel" style="margin-bottom:10px"><div class="big">${esc(g.name)}</div>
       <div class="kv-grid">
         ${kv(t("显存"), g.vram ? vramSize(nv?.mem_total || g.vram) : "")}
@@ -3172,7 +3350,7 @@ function pageHardware() {
         ${g.chip ? kv(t("图形芯片"), esc(`${g.chip} · ${g.arch}`)) : ""}
         ${nv ? kv(t("PCIe 连接"), `${esc(nv.pcie_now)}<span class="muted small">${esc(nv.pcie_slot_gen ? t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；空闲时会自动降速）", { max: nv.pcie_max, slot: nv.pcie_slot_gen }) : t("（最高 {max}，空闲时会自动降速）", { max: nv.pcie_max }))}</span>`) : g.link ? kv(t("PCIe 连接"), `${esc(g.link.now)}<span class="muted small">${esc(t("（最高 {max}）", { max: g.link.max }))}</span>`) : ""}
         ${nv?.pcie_replays ? kv(t("PCIe 数据重传"), `<span class="${nv.pcie_replays >= 100 ? "warn-text" : ""}">${esc(t("这次开机以来 {n} 次", { n: fx(nv.pcie_replays) }))}</span><span class="muted small">${esc(t("（数据出错后重发；正常的连接是 0 次）"))}</span>`) : ""}
-        ${kv("Resizable BAR", esc(rebar))}
+        ${kv(g.vendor === "AMD" ? "Resizable BAR (SAM)" : "Resizable BAR", rebar)}
         ${nv?.cores ? kv(t("CUDA 核心"), fx(nv.cores)) : ""}
         ${g.spec ? (g.vendor === "Intel" ? kv(t("着色单元"), esc(t("{n}（{u} 个 Xe 核心）", { n: g.spec.shaders, u: g.spec.units }))) : kv(t("流处理器"), esc(t("{n}（{u} 个计算单元）", { n: g.spec.shaders, u: g.spec.units })))) : ""}
         ${g.mem_bus ? kv(t("显存位宽"), esc(t("{n} 位", { n: g.mem_bus }))) : ""}
@@ -3207,18 +3385,40 @@ function pageHardware() {
     }
     h += `<div class="toolbar"><span class="muted small grow">${esc(t("刷新率和分辨率在 Windows 的显示设置里改。"))}</span><button class="btn sm" data-act="settings-page" data-id="display">${esc(t("打开显示设置"))}</button></div>`;
   }
+  if (hw.batteries?.length) {
+    h += `<h2>${esc(t("电池"))}</h2>`;
+    const wh = (mwh: number) => `${fx(mwh / 1000, 1)} Wh`;
+    for (const bt of hw.batteries) {
+      const w = (mw: number) => fx(Math.abs(mw) / 1000, 1);
+      const state = bt.on_ac
+        ? bt.charging ? t("接通电源，正在充电（{w} W）", { w: w(bt.rate ?? 0) }) : t("接通电源，没在充电")
+        : bt.rate != null && bt.rate < 0 ? t("用电池，耗电 {w} W", { w: w(bt.rate) }) : t("用电池");
+      const low = bt.health != null && bt.health < 80;
+      h += `<div class="panel" style="margin-bottom:10px"><div class="big">${esc([bt.maker, bt.name].filter(Boolean).join(" ") || t("电池"))}${bt.chemistry_name ? ` <span class="chip">${esc(bt.chemistry_name)}</span>` : ""}</div><div class="kv-grid">
+        ${bt.no_wear_data ? kv(t("健康度"), `<span class="muted small">${esc(t("固件报告的满电容量和设计容量一模一样、循环 0 次：可能是新电池，也可能是这台笔记本的固件不报告电池损耗"))}</span>`) : ""}
+        ${bt.health != null ? kv(t("健康度"), `<span class="${low ? "warn-text" : ""}">${fx(bt.health, 0)}%</span><span class="muted small">${esc(t("（已损耗 {n}%）", { n: fx(Math.max(0, 100 - bt.health), 0) }))}</span>`) : ""}
+        ${kv(t("充满容量"), bt.full ? wh(bt.full) : "")}
+        ${kv(t("出厂设计容量"), bt.design ? wh(bt.design) : "")}
+        ${kv(t("现在电量"), bt.remaining && bt.full ? `${wh(bt.remaining)}<span class="muted small">${esc(t("（{v}）", { v: `${fx(Math.min(100, (bt.remaining * 100) / bt.full), 0)}%` }))}</span>` : "")}
+        ${kv(t("充放电次数"), bt.cycles != null ? fx(bt.cycles) : "")}
+        ${kv(t("状态"), esc(state))}
+        ${kv(t("电压"), bt.voltage ? `${fx(bt.voltage / 1000, 2)} V` : "")}
+      </div><p class="muted small" style="margin:8px 0 0">${esc(t("健康度是电池现在充满能存的电和出厂设计容量之比，数据来自电池自己的电量芯片，和 Windows 电池报告（powercfg /batteryreport）一致。锂电池会慢慢老化，用两三年后 80% 左右很常见。"))}</p></div>`;
+    }
+  }
 
   // board / system
   h += `<h2>${esc(t("主板和系统"))}</h2><div class="panel"><div class="kv-grid">
     ${kv(t("主板"), esc([b.maker, b.product, b.version].filter(Boolean).join(" ")))}
     ${kv(t("整机型号"), esc(b.system))}
     ${kv(t("机器类型"), `${esc(b.laptop ? t("笔记本") : b.chassis || t("台式机 / 其他"))}${b.laptop_why && (b.laptop || !b.chassis) ? `<span class="muted small">${esc(t("（{v}）", { v: b.laptop_why }))}</span>` : ""}`)}
-    ${kv("BIOS", esc(paren(`${b.bios_vendor} ${b.bios_version}`, b.bios_date)))}
+    ${kv("BIOS", esc(paren(`${b.bios_vendor} ${b.bios_version}`, b.bios_date)) + biosLink())}
     ${b.me_version ? kv(t("Intel ME 固件"), esc(b.me_version)) : ""}
+    ${kv("AGESA", esc(b.agesa))}
+    ${hw.bios?.fixes.length ? kv(t("BIOS 安全修复"), `${biosFixSummary(hw.bios.fixes)} <button class="link" data-act="nav" data-page="drivers">${esc(t("看对照"))}</button>`) : ""}
     ${kv(t("启动方式"), esc(b.firmware))}
     ${kv(t("安全启动"), esc(b.secure_boot))}
     ${kv("TPM", esc(b.tpm))}
-    ${(hw.batteries ?? []).map((x) => kv(t("电池"), `<span class="${x.health !== null && x.health < 80 ? "warn-text" : ""}">${esc(x.text)}</span>${x.maker || x.name ? `<span class="muted small">${esc(t("（{v}）", { v: [x.maker, x.name].filter(Boolean).join(" ") }))}</span>` : ""}`)).join("")}
     ${kv(t("系统"), esc(`${o.name} ${o.version}`))}
     ${kv(t("版本号"), esc(`Build ${o.build} · ${o.arch}`))}
     ${kv(t("安装日期"), esc(o.installed))}
@@ -3672,7 +3872,7 @@ function monGpu(s: Snapshot) {
       ${a.integrated && a.mem_shared != null ? metric(t("共享 GPU 内存"), fmtSize(a.mem_shared), `<div class="meta">${esc(t("从系统内存借用"))}</div>`) : ""}
       ${a.mem_temp != null ? metric(t("显存温度"), `${fx(a.mem_temp, 0)}°C`) : ""}
       ${a.board_power != null ? metric(t("整卡功耗"), `${fx(a.board_power, 0)} W`) : ""}
-      ${a.power != null ? metric(a.integrated ? t("处理器总功耗") : t("芯片功耗"), `${fx(a.power, 0)} W`, a.integrated ? `<div class="meta">${esc(t("CPU 和核显一起算"))}</div>` : "") : ""}
+      ${a.power != null ? metric(a.integrated ? t("APU 功耗") : t("芯片功耗"), `${fx(a.power, 0)} W`, a.integrated ? `<div class="meta">${esc(t("CPU 和核显一起算"))}</div>` : "") : ""}
       ${a.fan_rpm != null ? metric(t("风扇"), `${fx(a.fan_rpm)} rpm`, a.fan_rpm === 0 ? `<div class="meta">${esc(t("低温停转"))}</div>` : "") : ""}
       ${a.voltage != null ? metric(t("核心电压"), `${fx(a.voltage / 1000, 3)} V`) : ""}
     </div></div>`;
