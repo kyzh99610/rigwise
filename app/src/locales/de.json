@@ -3408,5 +3408,20 @@
   "⚠ 现在读到的版本还是 {now}": "⚠ Die jetzt gelesene Version ist noch {now}",
   "安装程序结束了，但 Windows 的应用列表里还是原来的版本，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 AMD Software": "Das Installationsprogramm ist beendet, aber die App-Liste von Windows zeigt noch die alte Version; die neue ließ sich nicht bestätigen. Erneut scannen; ist es weiter die alte Version, stattdessen AMD Software verwenden",
   "正在安装 Intel 显卡驱动（不弹窗口，通常几分钟）：屏幕可能会黑一下或闪几下，这是正常的": "Der Intel-Grafiktreiber wird installiert (ohne Fenster, meist einige Minuten): Der Bildschirm kann kurz schwarz werden oder flackern, das ist normal",
-  "安装程序结束了，但设备还在用原来的驱动，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 Intel 驱动与支持助理": "Das Installationsprogramm ist beendet, aber das Gerät nutzt noch den alten Treiber; die neue Version ließ sich nicht bestätigen. Erneut scannen; ist es weiter die alte Version, stattdessen den Intel Treiber- & Support-Assistenten verwenden"
+  "安装程序结束了，但设备还在用原来的驱动，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 Intel 驱动与支持助理": "Das Installationsprogramm ist beendet, aber das Gerät nutzt noch den alten Treiber; die neue Version ließ sich nicht bestätigen. Erneut scannen; ist es weiter die alte Version, stattdessen den Intel Treiber- & Support-Assistenten verwenden",
+  "{model} {version}（这台电脑上已有的驱动，给 {devices}）": "{model} {version} (bereits auf diesem PC vorhandener Treiber, für {devices})",
+  "✔ 驱动包已经在这台电脑的驱动库里（{inf}），不用下载": "✔ Das Treiberpaket liegt bereits im Treiberspeicher dieses PCs ({inf}); kein Download nötig",
+  "安装失败（pnputil 代码 {code}）": "Installation fehlgeschlagen (pnputil-Code {code})",
+  "Windows 自己也会选它：比现在用的新，而且已经在这台电脑的驱动库里，不用下载。现在的旧版多半是别的安装程序装上去的。": "Windows würde ihn selbst wählen: Er ist neuer als der aktuelle und liegt schon im Treiberspeicher dieses PCs, es wird nichts heruntergeladen. Die ältere Version in Gebrauch hat sehr wahrscheinlich ein anderes Installationsprogramm aufgespielt.",
+  "“换用本机已有的新驱动”：这个驱动包已经在这台电脑的驱动库里，Windows 自己也会优先选它，只是设备现在用的是别的安装程序装上的旧版。不用下载。": "„Zu neuerem Treiber auf diesem PC wechseln“: Dieses Treiberpaket liegt bereits im Treiberspeicher dieses PCs, und Windows selbst bevorzugt es; das Gerät nutzt nur eine ältere Version, die ein anderes Installationsprogramm aufgespielt hat. Es wird nichts heruntergeladen.",
+  "Windows 没有换用这个驱动：它更认这台电脑上已有的 {provider} {version}（{date}）。刚加入的驱动包已删掉，电脑没有任何改动": "Windows hat nicht zu diesem Treiber gewechselt: Es bevorzugt {provider} {version} ({date}), der bereits auf diesem PC liegt. Das eben hinzugefügte Paket wurde wieder entfernt; am PC hat sich nichts geändert",
+  "换用这台电脑上已有的驱动 {model} {version}（{inf}）": "Wechsel zum bereits vorhandenen Treiber {model} {version} ({inf})",
+  "换用本机已有的新驱动": "Zu neuerem Treiber auf diesem PC wechseln",
+  "Windows 没有换用这个驱动：它更认这台电脑上已有的 {provider} {version}（{date}）。电脑没有任何改动": "Windows hat nicht zu diesem Treiber gewechselt: Es bevorzugt {provider} {version} ({date}), der bereits auf diesem PC liegt. Am PC hat sich nichts geändert",
+  "可以换用：这台电脑上已经有 {model} 的新版驱动 {version}（{date}）": "Wechsel möglich: Auf diesem PC liegt bereits ein neuerer {model}-Treiber, {version} ({date})",
+  "这个驱动包已经不在这台电脑上了，请重新扫描": "Dieses Treiberpaket ist nicht mehr auf diesem PC. Bitte erneut scannen",
+  "Windows 没有换用这个驱动（它认为现在的驱动更合适），电脑没有任何改动": "Windows hat nicht zu diesem Treiber gewechselt (es hält den aktuellen für passender). Am PC hat sich nichts geändert",
+  "已在本机": "Auf diesem PC",
+  "扫描之后驱动的情况变了，请重新扫描": "Die Treiber haben sich seit dem Scan geändert, bitte erneut scannen",
+  "如果旧版是你特意退回去的（比如新版有问题），就不要换。": "Wenn Sie absichtlich zur alten Version zurückgekehrt sind (etwa weil die neue Probleme machte), wechseln Sie nicht."
 }

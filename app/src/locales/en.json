@@ -3408,5 +3408,20 @@
   "⚠ 现在读到的版本还是 {now}": "⚠ The version read now is still {now}",
   "安装程序结束了，但 Windows 的应用列表里还是原来的版本，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 AMD Software": "The installer has ended, but Windows' list of apps still shows the old version, so the new one couldn't be confirmed. Scan again; if it's still the old version, use AMD Software instead",
   "正在安装 Intel 显卡驱动（不弹窗口，通常几分钟）：屏幕可能会黑一下或闪几下，这是正常的": "Installing the Intel graphics driver (no window, usually a few minutes): the screen may go dark or flicker a few times, which is normal",
-  "安装程序结束了，但设备还在用原来的驱动，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 Intel 驱动与支持助理": "The installer has ended, but the device still uses its old driver, so the new version couldn't be confirmed. Scan again; if it's still the old version, use Intel Driver & Support Assistant instead"
+  "安装程序结束了，但设备还在用原来的驱动，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 Intel 驱动与支持助理": "The installer has ended, but the device still uses its old driver, so the new version couldn't be confirmed. Scan again; if it's still the old version, use Intel Driver & Support Assistant instead",
+  "{model} {version}（这台电脑上已有的驱动，给 {devices}）": "{model} {version} (a driver already on this PC, for {devices})",
+  "✔ 驱动包已经在这台电脑的驱动库里（{inf}），不用下载": "✔ The driver package is already in this PC's driver store ({inf}); nothing to download",
+  "安装失败（pnputil 代码 {code}）": "Installation failed (pnputil code {code})",
+  "Windows 自己也会选它：比现在用的新，而且已经在这台电脑的驱动库里，不用下载。现在的旧版多半是别的安装程序装上去的。": "Windows would pick it itself: it is newer than the one in use and already in this PC's driver store, so nothing is downloaded. The older one in use was most likely put there by another installer.",
+  "“换用本机已有的新驱动”：这个驱动包已经在这台电脑的驱动库里，Windows 自己也会优先选它，只是设备现在用的是别的安装程序装上的旧版。不用下载。": "“Switch to a newer driver already on this PC”: this driver package is already in this PC's driver store and Windows itself prefers it; the device just runs an older one that another installer put there. Nothing is downloaded.",
+  "Windows 没有换用这个驱动：它更认这台电脑上已有的 {provider} {version}（{date}）。刚加入的驱动包已删掉，电脑没有任何改动": "Windows didn't switch to this driver: it prefers {provider} {version} ({date}), which is already on this PC. The package just added was removed again; nothing on the PC changed",
+  "换用这台电脑上已有的驱动 {model} {version}（{inf}）": "Switching to the driver already on this PC: {model} {version} ({inf})",
+  "换用本机已有的新驱动": "Switch to a newer driver already on this PC",
+  "Windows 没有换用这个驱动：它更认这台电脑上已有的 {provider} {version}（{date}）。电脑没有任何改动": "Windows didn't switch to this driver: it prefers {provider} {version} ({date}), which is already on this PC. Nothing on the PC changed",
+  "可以换用：这台电脑上已经有 {model} 的新版驱动 {version}（{date}）": "Can switch: this PC already has a newer {model} driver, {version} ({date})",
+  "这个驱动包已经不在这台电脑上了，请重新扫描": "This driver package is no longer on this PC. Please scan again",
+  "Windows 没有换用这个驱动（它认为现在的驱动更合适），电脑没有任何改动": "Windows didn't switch to this driver (it considers the current one a better fit). Nothing on the PC changed",
+  "已在本机": "On this PC",
+  "扫描之后驱动的情况变了，请重新扫描": "The drivers have changed since the scan, please scan again",
+  "如果旧版是你特意退回去的（比如新版有问题），就不要换。": "If you rolled back to the old version on purpose (for example because the new one had problems), don't switch."
 }

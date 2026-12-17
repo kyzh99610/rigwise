@@ -3408,5 +3408,20 @@
   "⚠ 现在读到的版本还是 {now}": "⚠ La version lue maintenant est toujours {now}",
   "安装程序结束了，但 Windows 的应用列表里还是原来的版本，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 AMD Software": "Le programme d'installation est terminé, mais la liste des applications de Windows indique toujours l'ancienne version : la nouvelle n'a pas pu être confirmée. Relancez l'analyse ; si c'est toujours l'ancienne version, utilisez AMD Software à la place",
   "正在安装 Intel 显卡驱动（不弹窗口，通常几分钟）：屏幕可能会黑一下或闪几下，这是正常的": "Installation du pilote graphique Intel (sans fenêtre, généralement quelques minutes) : l'écran peut devenir noir ou clignoter quelques fois, c'est normal",
-  "安装程序结束了，但设备还在用原来的驱动，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 Intel 驱动与支持助理": "Le programme d'installation est terminé, mais le périphérique utilise toujours son ancien pilote : la nouvelle version n'a pas pu être confirmée. Relancez l'analyse ; si c'est toujours l'ancienne version, utilisez Intel Driver & Support Assistant à la place"
+  "安装程序结束了，但设备还在用原来的驱动，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 Intel 驱动与支持助理": "Le programme d'installation est terminé, mais le périphérique utilise toujours son ancien pilote : la nouvelle version n'a pas pu être confirmée. Relancez l'analyse ; si c'est toujours l'ancienne version, utilisez Intel Driver & Support Assistant à la place",
+  "{model} {version}（这台电脑上已有的驱动，给 {devices}）": "{model} {version} (pilote déjà présent sur ce PC, pour {devices})",
+  "✔ 驱动包已经在这台电脑的驱动库里（{inf}），不用下载": "✔ Le paquet de pilote est déjà dans le magasin de pilotes de ce PC ({inf}) ; rien à télécharger",
+  "安装失败（pnputil 代码 {code}）": "Échec de l'installation (code pnputil {code})",
+  "Windows 自己也会选它：比现在用的新，而且已经在这台电脑的驱动库里，不用下载。现在的旧版多半是别的安装程序装上去的。": "Windows le choisirait lui-même : il est plus récent que celui utilisé et se trouve déjà dans le magasin de pilotes de ce PC, rien n'est téléchargé. L'ancienne version utilisée a très probablement été installée par un autre programme d'installation.",
+  "“换用本机已有的新驱动”：这个驱动包已经在这台电脑的驱动库里，Windows 自己也会优先选它，只是设备现在用的是别的安装程序装上的旧版。不用下载。": "« Passer au pilote plus récent déjà sur ce PC » : ce paquet de pilote est déjà dans le magasin de pilotes de ce PC et Windows lui-même le préfère ; le périphérique utilise simplement une version plus ancienne installée par un autre programme. Rien n'est téléchargé.",
+  "Windows 没有换用这个驱动：它更认这台电脑上已有的 {provider} {version}（{date}）。刚加入的驱动包已删掉，电脑没有任何改动": "Windows n'a pas adopté ce pilote : il préfère {provider} {version} ({date}), déjà présent sur ce PC. Le paquet ajouté a été supprimé ; rien n'a changé sur le PC",
+  "换用这台电脑上已有的驱动 {model} {version}（{inf}）": "Passage au pilote déjà présent sur ce PC : {model} {version} ({inf})",
+  "换用本机已有的新驱动": "Passer au pilote plus récent déjà sur ce PC",
+  "Windows 没有换用这个驱动：它更认这台电脑上已有的 {provider} {version}（{date}）。电脑没有任何改动": "Windows n'a pas adopté ce pilote : il préfère {provider} {version} ({date}), déjà présent sur ce PC. Rien n'a changé sur le PC",
+  "可以换用：这台电脑上已经有 {model} 的新版驱动 {version}（{date}）": "Changement possible : ce PC a déjà un pilote {model} plus récent, {version} ({date})",
+  "这个驱动包已经不在这台电脑上了，请重新扫描": "Ce paquet de pilote n'est plus sur ce PC. Relancez l'analyse",
+  "Windows 没有换用这个驱动（它认为现在的驱动更合适），电脑没有任何改动": "Windows n'a pas adopté ce pilote (il juge l'actuel mieux adapté). Rien n'a changé sur le PC",
+  "已在本机": "Sur ce PC",
+  "扫描之后驱动的情况变了，请重新扫描": "Les pilotes ont changé depuis l'analyse, veuillez relancer l'analyse",
+  "如果旧版是你特意退回去的（比如新版有问题），就不要换。": "Si vous êtes revenu volontairement à l'ancienne version (par exemple parce que la nouvelle posait problème), ne changez pas."
 }

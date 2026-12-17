@@ -3408,5 +3408,20 @@
   "⚠ 现在读到的版本还是 {now}": "⚠ La versión que se lee ahora sigue siendo {now}",
   "安装程序结束了，但 Windows 的应用列表里还是原来的版本，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 AMD Software": "El instalador ha terminado, pero la lista de aplicaciones de Windows sigue mostrando la versión anterior, así que no se pudo confirmar la nueva. Vuelve a analizar; si sigue siendo la anterior, usa AMD Software",
   "正在安装 Intel 显卡驱动（不弹窗口，通常几分钟）：屏幕可能会黑一下或闪几下，这是正常的": "Instalando el controlador gráfico de Intel (sin ventana, normalmente unos minutos): la pantalla puede quedarse en negro o parpadear varias veces; es normal",
-  "安装程序结束了，但设备还在用原来的驱动，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 Intel 驱动与支持助理": "El instalador ha terminado, pero el dispositivo sigue usando su controlador anterior, así que no se pudo confirmar la nueva versión. Vuelve a analizar; si sigue siendo la anterior, usa el Asistente de controladores y soporte de Intel"
+  "安装程序结束了，但设备还在用原来的驱动，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 Intel 驱动与支持助理": "El instalador ha terminado, pero el dispositivo sigue usando su controlador anterior, así que no se pudo confirmar la nueva versión. Vuelve a analizar; si sigue siendo la anterior, usa el Asistente de controladores y soporte de Intel",
+  "{model} {version}（这台电脑上已有的驱动，给 {devices}）": "{model} {version} (controlador que ya está en este equipo, para {devices})",
+  "✔ 驱动包已经在这台电脑的驱动库里（{inf}），不用下载": "✔ El paquete de controlador ya está en el almacén de controladores de este equipo ({inf}); no hay que descargar nada",
+  "安装失败（pnputil 代码 {code}）": "La instalación falló (código de pnputil {code})",
+  "Windows 自己也会选它：比现在用的新，而且已经在这台电脑的驱动库里，不用下载。现在的旧版多半是别的安装程序装上去的。": "Windows mismo lo elegiría: es más reciente que el que se usa y ya está en el almacén de controladores de este equipo, así que no se descarga nada. La versión anterior en uso probablemente la instaló otro instalador.",
+  "“换用本机已有的新驱动”：这个驱动包已经在这台电脑的驱动库里，Windows 自己也会优先选它，只是设备现在用的是别的安装程序装上的旧版。不用下载。": "«Cambiar al controlador más reciente que ya está en este equipo»: este paquete de controlador ya está en el almacén de controladores de este equipo y Windows mismo lo prefiere; el dispositivo solo usa una versión anterior que puso otro instalador. No se descarga nada.",
+  "Windows 没有换用这个驱动：它更认这台电脑上已有的 {provider} {version}（{date}）。刚加入的驱动包已删掉，电脑没有任何改动": "Windows no cambió a este controlador: prefiere {provider} {version} ({date}), que ya está en este equipo. Se quitó el paquete recién añadido; no cambió nada en el equipo",
+  "换用这台电脑上已有的驱动 {model} {version}（{inf}）": "Cambio al controlador que ya está en este equipo: {model} {version} ({inf})",
+  "换用本机已有的新驱动": "Cambiar al controlador más reciente que ya está en este equipo",
+  "Windows 没有换用这个驱动：它更认这台电脑上已有的 {provider} {version}（{date}）。电脑没有任何改动": "Windows no cambió a este controlador: prefiere {provider} {version} ({date}), que ya está en este equipo. No cambió nada en el equipo",
+  "可以换用：这台电脑上已经有 {model} 的新版驱动 {version}（{date}）": "Se puede cambiar: este equipo ya tiene un controlador {model} más reciente, {version} ({date})",
+  "这个驱动包已经不在这台电脑上了，请重新扫描": "Este paquete de controlador ya no está en este equipo. Vuelve a analizar",
+  "Windows 没有换用这个驱动（它认为现在的驱动更合适），电脑没有任何改动": "Windows no cambió a este controlador (considera más adecuado el actual). No cambió nada en el equipo",
+  "已在本机": "En este equipo",
+  "扫描之后驱动的情况变了，请重新扫描": "Los controladores han cambiado desde el análisis; vuelve a analizar",
+  "如果旧版是你特意退回去的（比如新版有问题），就不要换。": "Si volviste a la versión anterior a propósito (por ejemplo, porque la nueva daba problemas), no cambies."
 }

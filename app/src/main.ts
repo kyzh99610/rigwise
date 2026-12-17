@@ -37,7 +37,7 @@ type DeviceGuide = {
 type CatDevice = { instance: string; name: string; current: string };
 type CatalogDriver = {
   guid: string; title: string; provider: string; model: string; version: string; date: string; size: number; size_text: string;
-  category: string; kind: "missing" | "generic" | "newer"; devices: CatDevice[]; hwid: string;
+  category: string; kind: "missing" | "generic" | "newer" | "store"; devices: CatDevice[]; hwid: string;
 };
 /** A device whose chip maker has a newer driver in the catalog, but only for other makers' hardware IDs. */
 type CatLag = { instance: string; name: string; current: string; provider: string; version: string; date: string };
@@ -662,7 +662,8 @@ async function scanCatalog(auto = false) {
   render();
   try {
     S.cat = await invoke<CatalogScan>("scan_catalog_drivers");
-    S.catSel = new Set(S.cat.drivers.map((x) => x.guid));
+    // switching to a driver already on the PC is never ticked by default: the older one may have been rolled back on purpose
+    S.catSel = new Set(S.cat.drivers.filter((x) => x.kind !== "store").map((x) => x.guid));
   } catch (e) {
     S.cat = { drivers: [], devices: 0, failed: 0, error: errText(e), lagging: [], throttled: false, firmware: null };
   } finally {
@@ -1023,7 +1024,10 @@ async function installDrivers(only?: string, vendorId?: string) {
   const parts = [] as string[];
   if (nvidia) parts.push(t("NVIDIA 显卡驱动 {version}（从 NVIDIA 官网下载，约 1 GB）", { version: nv!.latest }));
   if (ids.length) parts.push(t("{n} 个 Windows 更新提供的驱动（微软认证）", { n: ids.length }));
-  for (const x of cat) parts.push(t("{model} {version}（微软官方驱动目录，给 {devices}）", { model: x.model, version: x.version, devices: x.devices.map((d) => d.name).join(t("、")) }));
+  for (const x of cat) {
+    const v = { model: x.model, version: x.version, devices: x.devices.map((d) => d.name).join(t("、")) };
+    parts.push(x.kind === "store" ? t("{model} {version}（这台电脑上已有的驱动，给 {devices}）", v) : t("{model} {version}（微软官方驱动目录，给 {devices}）", v));
+  }
   if (intel.length)
     parts.push(t("{package} {version}（从 Intel 官网下载，约 {size}，给 {devices}）", { package: intel[0].package, version: intel[0].version, size: fmtSize(intel[0].size), devices: intel.map((o) => o.device).join(t("、")) }));
   for (const o of amd) parts.push(t("AMD Chipset Software {version}（从 AMD 官网下载，{chipset} 芯片组驱动）", { version: o.version, chipset: o.chipset }));
@@ -1760,16 +1764,24 @@ function guidesHtml(list: DeviceGuide[]): string {
           .map((x) => {
             const v = { model: x.model, version: x.version, date: x.date };
             // a plain newer version of a working vendor driver is optional, the others fix something
-            const newer = x.kind === "newer";
-            const head = newer ? t("有新版本可装：微软官方驱动目录里有 {model} 的驱动 {version}（{date}）", v) : t("可以直接装：微软官方驱动目录里有 {model} 的驱动 {version}（{date}）", v);
+            const newer = x.kind === "newer" || x.kind === "store";
+            const head =
+              x.kind === "store"
+                ? t("可以换用：这台电脑上已经有 {model} 的新版驱动 {version}（{date}）", v)
+                : newer
+                  ? t("有新版本可装：微软官方驱动目录里有 {model} 的驱动 {version}（{date}）", v)
+                  : t("可以直接装：微软官方驱动目录里有 {model} 的驱动 {version}（{date}）", v);
             const why =
-              x.kind === "missing"
+              x.kind === "store"
+                ? t("Windows 自己也会选它：比现在用的新，而且已经在这台电脑的驱动库里，不用下载。现在的旧版多半是别的安装程序装上去的。")
+                : x.kind === "missing"
                 ? t("这个设备现在没有驱动。厂商提交、微软签名，按这台电脑的硬件 ID 找到的，装上就能正常用。")
                 : x.kind === "generic"
                   ? t("厂商提交、微软签名，按这台电脑的硬件 ID 找到的，比现在用的 Windows 通用驱动更合适。")
                   : t("厂商提交、微软签名，比现在装的版本新。现在的驱动能正常用，可装可不装。");
+            const rollback = x.kind === "store" ? `<div class="meta">${esc(t("如果旧版是你特意退回去的（比如新版有问题），就不要换。"))}</div>` : "";
             return `<div class="g-cat${newer ? " opt" : ""}"><div class="grow"><b>${esc(head)}</b>
-            <div class="meta">${esc(why)}</div></div>
+            <div class="meta">${esc(why)}</div>${rollback}</div>
             <button class="btn sm${newer ? "" : " primary"}" data-act="install-catalog" data-id="${esc(x.guid)}" ${S.busy ? "disabled" : ""}>${esc(t("直接安装"))}</button></div>`;
           })
           .join("") +
@@ -1806,7 +1818,12 @@ function catalogHtml(busy: boolean): string {
         .join("")}</ul>`
     : "";
   if (!c.drivers.length) return h + (c.failed ? "" : `<div class="panel empty">${esc(t("✔ 查了 {n} 个设备，微软官方驱动目录里没有比现在更合适的驱动", { n: c.devices }))}</div>`) + lag;
-  const kind: Record<CatalogDriver["kind"], [string, string]> = { missing: ["bad", t("补上缺少的驱动")], generic: ["warn", t("换掉 Windows 通用驱动")], newer: ["", t("有新版本")] };
+  const kind: Record<CatalogDriver["kind"], [string, string]> = {
+    missing: ["bad", t("补上缺少的驱动")], generic: ["warn", t("换掉 Windows 通用驱动")], newer: ["", t("有新版本")], store: ["", t("换用本机已有的新驱动")],
+  };
+  const local = c.drivers.some((x) => x.kind === "store")
+    ? `<p class="muted small" style="margin-top:10px">${esc(t("“换用本机已有的新驱动”：这个驱动包已经在这台电脑的驱动库里，Windows 自己也会优先选它，只是设备现在用的是别的安装程序装上的旧版。不用下载。"))} ${esc(t("如果旧版是你特意退回去的（比如新版有问题），就不要换。"))}</p>`
+    : "";
   return h + `<div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("驱动"))}</th><th>${esc(t("设备"))}</th><th>${esc(t("日期"))}</th><th>${esc(t("大小"))}</th><th style="width:250px">${esc(t("状态"))}</th></tr>
     ${c.drivers
       .map((x) => {
@@ -1816,7 +1833,7 @@ function catalogHtml(busy: boolean): string {
         <td>${x.devices.map((v) => `<div>${esc(v.name)}</div><div class="meta">${esc(t("现在：{driver}", { driver: v.current }))}</div>`).join("")}</td>
         <td style="white-space:nowrap">${esc(x.date)}</td><td style="white-space:nowrap">${esc(x.size_text)}</td><td>${statusHtml(S.drvStatus[x.guid], true)}</td></tr>`;
       })
-      .join("")}</table></div>${lag}`;
+      .join("")}</table></div>${local}${lag}`;
 }
 
 /** The name people know a board maker by: SMBIOS has "Micro-Star International Co., Ltd.", "ASUSTeK COMPUTER INC." */
