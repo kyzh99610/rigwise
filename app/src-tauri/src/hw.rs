@@ -830,11 +830,9 @@ fn board(sm: &[Sm], raw_ver: String) -> Board {
         Err(_) if b.firmware == "UEFI" => (tr!("已关闭"), true),
         Err(_) => (tr!("不支持"), false),
     };
-    if let Ok(w) = system::wmi() {
-        let rows = system::wmi_rows(&w, "SELECT Name FROM Win32_PnPEntity WHERE Name LIKE 'Trusted Platform Module%'");
-        b.tpm_missing = rows.is_empty();
-        b.tpm = rows.first().map(|r| system::var_str(r.get("Name"))).unwrap_or_else(|| tr!("没有检测到"));
-    }
+    let tpm = system::tpm_name();
+    b.tpm_missing = tpm.is_none();
+    b.tpm = tpm.unwrap_or_else(|| tr!("没有检测到"));
     b
 }
 
@@ -1530,8 +1528,9 @@ pub fn ring0_info() -> Ring0Hw {
 }
 
 pub fn info() -> HwInfo {
-    // Win32_PnPSignedDriver takes about a second: let it run while the rest is read
-    let npu_job = std::thread::spawn(|| system::wmi().map(|w| system::npus(&w)).unwrap_or_default());
+    // the event-log part (restarts, blue screens, WHEA, program crashes) runs several wevtutil
+    // queries: ~0.5 s on the 13900KS, read while the CPU clock probe runs
+    let os_job = std::thread::spawn(os);
     let sm = smbios();
     let ver = {
         use windows::Win32::System::SystemInformation::{GetSystemFirmwareTable, RSMB};
@@ -1557,12 +1556,14 @@ pub fn info() -> HwInfo {
     let (battery, lid, pm_mobile) = power_hints();
     let hints = FormHints { chassis: chassis_type(&sm), battery, lid, pm_mobile, mobile_cpu: cpu.mobile, mobile_memory: mobile_memory(&memory.modules) };
     (board.laptop, board.laptop_why) = laptop_verdict(&hints);
-    let npus = npu_job.join().unwrap_or_default();
+    let npus = system::npus();
     let gpus = gpus();
     let raised = gpus.iter().filter_map(|g| g.nv.as_ref()).any(|n| matches!((n.power_limit, n.power_default), (Some(l), Some(d)) if l > d + 5.0));
     let gpu_tuners = if raised { crate::startup::gpu_tuners() } else { vec![] };
     let nv_power = if gpus.iter().any(|g| g.nv.is_some()) { nv_power_mode() } else { None };
-    HwInfo { cpu, board, memory, gpus, npus, displays: crate::display::displays(), os: os(), ring0, gpu_tuners, nv_power }
+    let displays = crate::display::displays();
+    let os = os_job.join().unwrap_or_default();
+    HwInfo { cpu, board, memory, gpus, npus, displays, os, ring0, gpu_tuners, nv_power }
 }
 
 /// Intel ME / CSME firmware version from Intel's ME WMI provider (namespace root\Intel_ME, class
@@ -2145,6 +2146,58 @@ mod tests {
         assert!(mobile_memory(&[m(0, "LPDDR5")]));
         assert!(!mobile_memory(&[m(0x0D, "DDR4"), m(0x09, "DDR4")]));
         assert!(!mobile_memory(&[]));
+    }
+
+    /// cargo test --lib live_hw_timing -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_hw_timing() {
+        use std::time::Instant;
+        let lap = |name: &str, t: Instant| println!("{name:<14} {:>6} ms", t.elapsed().as_millis());
+        let all = Instant::now();
+        let t = Instant::now();
+        let sm = super::smbios();
+        lap("smbios", t);
+        let t = Instant::now();
+        let _ = super::ring0_info();
+        lap("ring0_info", t);
+        let t = Instant::now();
+        let _ = super::memory(&sm);
+        lap("memory", t);
+        let t = Instant::now();
+        let _ = super::cpu(&sm);
+        lap("cpu", t);
+        let t = Instant::now();
+        let _ = super::board(&sm, String::new());
+        lap("board", t);
+        let t = Instant::now();
+        let _ = super::me_firmware();
+        lap("me_firmware", t);
+        let t = Instant::now();
+        let _ = super::power_hints();
+        lap("power_hints", t);
+        let t = Instant::now();
+        let _ = crate::system::npus();
+        lap("npus", t);
+        let t = Instant::now();
+        let _ = super::gpus();
+        lap("gpus", t);
+        let t = Instant::now();
+        let _ = crate::startup::gpu_tuners();
+        lap("gpu_tuners", t);
+        let t = Instant::now();
+        let _ = super::nv_power_mode();
+        lap("nv_power_mode", t);
+        let t = Instant::now();
+        let _ = crate::display::displays();
+        lap("displays", t);
+        let t = Instant::now();
+        let _ = super::os();
+        lap("os", t);
+        lap("sum", all);
+        let t = Instant::now();
+        let _ = super::info();
+        lap("info()", t);
     }
 
     /// cargo test --lib live_me_firmware -- --ignored --nocapture

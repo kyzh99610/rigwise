@@ -212,22 +212,95 @@ pub struct Npu {
     pub device_id: String,
 }
 
-pub fn npus(w: &WMIConnection) -> Vec<Npu> {
-    wmi_rows(w, "SELECT DeviceName, DriverProviderName, DriverVersion, DriverDate, DeviceID FROM Win32_PnPSignedDriver WHERE DeviceClass = 'COMPUTEACCELERATOR'")
-        .iter()
-        .map(|r| {
-            let id = var_str(r.get("DeviceID"));
-            let vendor = u32::from_str_radix(&pci_part(&id, "VEN_"), 16).unwrap_or(0);
-            Npu {
-                name: crate::accel::display_name(&var_str(r.get("DeviceName")), vendor),
-                provider: var_str(r.get("DriverProviderName")),
-                driver_version: var_str(r.get("DriverVersion")),
-                driver_date: wmi_date(&var_str(r.get("DriverDate"))),
-                device_id: id,
-            }
+/// NPUs: present devices of Windows' ComputeAccelerator class. Asked from SetupAPI for that class
+/// only: the WMI query this replaced (Win32_PnPSignedDriver WHERE DeviceClass = …) walks every
+/// driver on the PC and took 1.7 s on the 13900KS, which has no NPU, out of a 2.1 s hardware read.
+pub fn npus() -> Vec<Npu> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::GUID_DEVCLASS_COMPUTEACCELERATOR;
+    class_devices(&GUID_DEVCLASS_COMPUTEACCELERATOR)
+        .into_iter()
+        .map(|d| {
+            let vendor = u32::from_str_radix(&pci_part(&d.id, "VEN_"), 16).unwrap_or(0);
+            Npu { name: crate::accel::display_name(&d.name, vendor), provider: d.provider, driver_version: d.version, driver_date: d.date, device_id: d.id }
         })
         .filter(|n| !n.name.is_empty())
         .collect()
+}
+
+/// The TPM's device name ("Trusted Platform Module 2.0"): a present device of the SecurityDevices
+/// class with that name, as the WMI query it replaced (Win32_PnPEntity WHERE Name LIKE 'Trusted
+/// Platform Module%', ~150 ms) found it.
+pub fn tpm_name() -> Option<String> {
+    // GUID_DEVCLASS_SECURITYDEVICES (devguid.h; not in the windows crate)
+    const SECURITY_DEVICES: windows::core::GUID = windows::core::GUID::from_u128(0xd94ee5d8_d189_4994_83d2_f68d7d41b0e6);
+    class_devices(&SECURITY_DEVICES).into_iter().map(|d| d.name).find(|n| n.to_ascii_lowercase().starts_with("trusted platform module"))
+}
+
+/// A present device of one setup class, with what Win32_PnPSignedDriver reports for it: DeviceName
+/// (the INF's device description), DriverProviderName, DriverVersion, DriverDate (as "YYYY-MM-DD"),
+/// DeviceID (the instance id).
+#[derive(Debug, Default, PartialEq)]
+struct ClassDevice {
+    name: String,
+    provider: String,
+    version: String,
+    date: String,
+    id: String,
+}
+
+fn class_devices(class: &windows::core::GUID) -> Vec<ClassDevice> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation as di;
+    use windows::Win32::Devices::Properties as pr;
+    let mut out = vec![];
+    unsafe {
+        let Ok(set) = di::SetupDiGetClassDevsW(Some(class), None, None, di::DIGCF_PRESENT) else { return out };
+        let raw = |d: &di::SP_DEVINFO_DATA, key: &windows::Win32::Foundation::DEVPROPKEY| -> Option<(pr::DEVPROPTYPE, Vec<u8>)> {
+            let mut ty = pr::DEVPROPTYPE(0);
+            let mut need = 0u32;
+            let _ = di::SetupDiGetDevicePropertyW(set, d, key, &mut ty, None, Some(&mut need), 0);
+            if need == 0 {
+                return None;
+            }
+            let mut b = vec![0u8; need as usize];
+            di::SetupDiGetDevicePropertyW(set, d, key, &mut ty, Some(&mut b), None, 0).ok()?;
+            Some((ty, b))
+        };
+        let text = |d: &di::SP_DEVINFO_DATA, key: &windows::Win32::Foundation::DEVPROPKEY| -> String {
+            match raw(d, key) {
+                Some((ty, b)) if ty == pr::DEVPROP_TYPE_STRING => {
+                    let w: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+                    String::from_utf16_lossy(&w).trim().to_string()
+                }
+                _ => String::new(),
+            }
+        };
+        for i in 0..256 {
+            let mut d = di::SP_DEVINFO_DATA { cbSize: std::mem::size_of::<di::SP_DEVINFO_DATA>() as u32, ..Default::default() };
+            if di::SetupDiEnumDeviceInfo(set, i, &mut d).is_err() {
+                break;
+            }
+            let date = match raw(&d, &pr::DEVPKEY_Device_DriverDate) {
+                Some((ty, b)) if ty == pr::DEVPROP_TYPE_FILETIME && b.len() == 8 => filetime_date(u64::from_le_bytes(b.try_into().unwrap_or_default())),
+                _ => String::new(),
+            };
+            out.push(ClassDevice {
+                name: text(&d, &pr::DEVPKEY_Device_DeviceDesc),
+                provider: text(&d, &pr::DEVPKEY_Device_DriverProvider),
+                version: text(&d, &pr::DEVPKEY_Device_DriverVersion),
+                date,
+                id: text(&d, &pr::DEVPKEY_Device_InstanceId),
+            });
+        }
+        let _ = di::SetupDiDestroyDeviceInfoList(set);
+    }
+    out
+}
+
+/// A FILETIME (100 ns since 1601, UTC) as "YYYY-MM-DD"; driver dates are midnight UTC.
+fn filetime_date(ft: u64) -> String {
+    const EPOCH_DIFF_S: i64 = 11_644_473_600;
+    let secs = (ft / 10_000_000) as i64 - EPOCH_DIFF_S;
+    chrono::DateTime::from_timestamp(secs, 0).map(|t| t.format("%Y-%m-%d").to_string()).unwrap_or_default()
 }
 
 /// Hardware ids Windows gives a USB device that did not answer when it was plugged in: a cable,
@@ -456,6 +529,56 @@ pub fn enable_system_restore() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    /// The SetupAPI read gives what the WMI query gave, checked on this PC's display adapters
+    /// (no NPU here): cargo test --lib live_class_devices -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_class_devices() {
+        use windows::Win32::Devices::DeviceAndDriverInstallation::{GUID_DEVCLASS_DISKDRIVE, GUID_DEVCLASS_DISPLAY, GUID_DEVCLASS_MEDIA, GUID_DEVCLASS_NET, GUID_DEVCLASS_SYSTEM};
+        let w = super::wmi().unwrap();
+        for (class, wmi_class) in [(GUID_DEVCLASS_DISPLAY, "DISPLAY"), (GUID_DEVCLASS_NET, "NET"), (GUID_DEVCLASS_DISKDRIVE, "DISKDRIVE"), (GUID_DEVCLASS_MEDIA, "MEDIA"), (GUID_DEVCLASS_SYSTEM, "SYSTEM")] {
+            let t = std::time::Instant::now();
+            let mut ours = super::class_devices(&class);
+            let ms = t.elapsed().as_millis();
+            let t = std::time::Instant::now();
+            let mut theirs: Vec<super::ClassDevice> = super::wmi_rows(&w, &format!("SELECT DeviceName, DriverProviderName, DriverVersion, DriverDate, DeviceID FROM Win32_PnPSignedDriver WHERE DeviceClass = '{wmi_class}'"))
+                .iter()
+                .map(|r| super::ClassDevice {
+                    name: super::var_str(r.get("DeviceName")),
+                    provider: super::var_str(r.get("DriverProviderName")),
+                    version: super::var_str(r.get("DriverVersion")),
+                    date: super::wmi_date(&super::var_str(r.get("DriverDate"))),
+                    id: super::var_str(r.get("DeviceID")),
+                })
+                .collect();
+            let wms = t.elapsed().as_millis();
+            ours.sort_by(|a, b| a.id.cmp(&b.id));
+            theirs.sort_by(|a, b| a.id.cmp(&b.id));
+            let same = ours.iter().filter(|d| theirs.contains(d)).count();
+            println!("{wmi_class}: SetupAPI {} devices {ms} ms, WMI {} devices {wms} ms, identical {same}", ours.len(), theirs.len());
+            for d in ours.iter().filter(|d| !theirs.contains(d)) {
+                println!("  ours only:   {d:?}");
+                if let Some(x) = theirs.iter().find(|x| x.id == d.id) {
+                    println!("  WMI has:     {x:?}");
+                }
+            }
+            for x in theirs.iter().filter(|x| !ours.iter().any(|d| d.id == x.id)) {
+                println!("  WMI only:    {x:?}");
+            }
+        }
+        println!("NPUs: {:?}", super::npus());
+        let old = super::wmi_rows(&w, "SELECT Name FROM Win32_PnPEntity WHERE Name LIKE 'Trusted Platform Module%'").first().map(|r| super::var_str(r.get("Name")));
+        println!("TPM: {:?} (WMI {:?})", super::tpm_name(), old);
+        assert_eq!(super::tpm_name(), old);
+    }
+
+    #[test]
+    fn filetime_dates() {
+        // 2025-03-14 00:00 UTC
+        assert_eq!(super::filetime_date(133_863_840_000_000_000), "2025-03-14");
+        assert_eq!(super::filetime_date(0), "1601-01-01");
+    }
     #[test]
     fn usb_link_failures() {
         assert!(super::usb_link_failure(r"USB\DEVICE_DESCRIPTOR_FAILURE"));
