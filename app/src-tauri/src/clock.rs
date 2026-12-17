@@ -75,7 +75,7 @@ pub fn logical() -> Vec<Lp> {
 }
 
 #[allow(unused_unsafe)]
-fn rdtsc() -> u64 {
+pub(crate) fn rdtsc() -> u64 {
     #[cfg(target_arch = "x86_64")]
     {
         unsafe { std::arch::x86_64::_rdtsc() }

@@ -3443,5 +3443,14 @@
   "有效频率（平均）": "Effektiver Takt (Durchschnitt)",
   "性能核有效频率（平均）": "Effektiver Takt der P-Kerne (Durchschnitt)",
   "能效核有效频率（平均）": "Effektiver Takt der E-Kerne (Durchschnitt)",
-  "每个逻辑处理器这一秒里平均跑出的频率，休眠的时间按 0 算（HWiNFO 叫 Effective Clock）。“实测频率”那几行是核心忙起来时的速度": "Der Takt, den jeder logische Prozessor in dieser Sekunde im Mittel erreicht hat, Ruhezeit als 0 gezählt (HWiNFO nennt das Effective Clock). Die Zeilen „gemessener Takt“ zeigen die Geschwindigkeit eines Kerns, während er arbeitet"
+  "每个逻辑处理器这一秒里平均跑出的频率，休眠的时间按 0 算（HWiNFO 叫 Effective Clock）。“实测频率”那几行是核心忙起来时的速度": "Der Takt, den jeder logische Prozessor in dieser Sekunde im Mittel erreicht hat, Ruhezeit als 0 gezählt (HWiNFO nennt das Effective Clock). Die Zeilen „gemessener Takt“ zeigen die Geschwindigkeit eines Kerns, während er arbeitet",
+  "（实测。低于 100 MHz，说明主板开了展频 Spread Spectrum：外频在 100 MHz 以下小幅来回摆动，用来减少电磁干扰，对性能几乎没有影响）": " (gemessen. Unter 100 MHz: Das Mainboard hat Spread Spectrum an; es lässt den Bustakt leicht unter 100 MHz pendeln, um elektromagnetische Störungen zu verringern, und kostet praktisch keine Leistung)",
+  "（实测。高于 100 MHz：外频被调高了，属于超频）": " (gemessen. Über 100 MHz: Der Bustakt wurde erhöht, das ist Übertaktung)",
+  "（实测。没有开展频，或者展频幅度很小）": " (gemessen. Spread Spectrum ist aus oder pendelt nur sehr wenig)",
+  "{mhz:.2} MHz（实测，低于 100 MHz：开了展频）": "{mhz:.2} MHz (gemessen, unter 100 MHz: Spread Spectrum an)",
+  "{mhz:.2} MHz（实测，调高了：外频超频）": "{mhz:.2} MHz (gemessen, erhöht: Bustakt übertaktet)",
+  "{mhz:.2} MHz（实测）": "{mhz:.2} MHz (gemessen)",
+  "只有 6 代及以后的 Intel 处理器能这样测外频": "Nur bei Intel-Prozessoren ab der 6. Generation lässt sich der Bustakt so messen",
+  "读不到时间戳计数器的频率": "Die Frequenz des Zeitstempelzählers ist nicht lesbar",
+  "测出来的数对不上（核心倍频一直在变），没法给出外频": "Die Messungen passen nicht zusammen (die Kerne haben ständig den Multiplikator gewechselt), daher kein Bustakt"
 }

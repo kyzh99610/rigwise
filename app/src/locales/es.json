@@ -3443,5 +3443,14 @@
   "有效频率（平均）": "Frecuencia efectiva (media)",
   "性能核有效频率（平均）": "Frecuencia efectiva de los núcleos de rendimiento (media)",
   "能效核有效频率（平均）": "Frecuencia efectiva de los núcleos de eficiencia (media)",
-  "每个逻辑处理器这一秒里平均跑出的频率，休眠的时间按 0 算（HWiNFO 叫 Effective Clock）。“实测频率”那几行是核心忙起来时的速度": "La frecuencia media de cada procesador lógico en este segundo, contando como 0 el tiempo en reposo (HWiNFO la llama Effective Clock). Las filas de «frecuencia medida» son la velocidad de un núcleo mientras trabaja"
+  "每个逻辑处理器这一秒里平均跑出的频率，休眠的时间按 0 算（HWiNFO 叫 Effective Clock）。“实测频率”那几行是核心忙起来时的速度": "La frecuencia media de cada procesador lógico en este segundo, contando como 0 el tiempo en reposo (HWiNFO la llama Effective Clock). Las filas de «frecuencia medida» son la velocidad de un núcleo mientras trabaja",
+  "（实测。低于 100 MHz，说明主板开了展频 Spread Spectrum：外频在 100 MHz 以下小幅来回摆动，用来减少电磁干扰，对性能几乎没有影响）": " (medida. Por debajo de 100 MHz: la placa tiene activado el Spread Spectrum, que hace oscilar la frecuencia base un poco por debajo de 100 MHz para reducir las interferencias electromagnéticas; apenas afecta al rendimiento)",
+  "（实测。高于 100 MHz：外频被调高了，属于超频）": " (medida. Por encima de 100 MHz: se ha subido la frecuencia base, lo que es overclock)",
+  "（实测。没有开展频，或者展频幅度很小）": " (medida. El Spread Spectrum está desactivado u oscila muy poco)",
+  "{mhz:.2} MHz（实测，低于 100 MHz：开了展频）": "{mhz:.2} MHz (medida, por debajo de 100 MHz: Spread Spectrum activado)",
+  "{mhz:.2} MHz（实测，调高了：外频超频）": "{mhz:.2} MHz (medida, subida: frecuencia base con overclock)",
+  "{mhz:.2} MHz（实测）": "{mhz:.2} MHz (medida)",
+  "只有 6 代及以后的 Intel 处理器能这样测外频": "Solo en los procesadores Intel de 6.ª generación y posteriores se puede medir así la frecuencia base",
+  "读不到时间戳计数器的频率": "No se pudo leer la frecuencia del contador de marca de tiempo",
+  "测出来的数对不上（核心倍频一直在变），没法给出外频": "Las mediciones no coinciden (los núcleos cambiaban de multiplicador sin parar), así que no se puede dar la frecuencia base"
 }

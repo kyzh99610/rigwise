@@ -1681,6 +1681,9 @@ pub struct Ring0Hw {
     /// AMD Ryzen: the SMU sensor table (PPT/TDC/EDC limits, fabric clocks, SVI3 rails)
     pub smu: Option<crate::smu::PmInfo>,
     pub smu_err: String,
+    /// Intel 6th gen and later: the bus clock as it really runs (`msr::measure_bclk`)
+    pub bclk: Option<crate::msr::Bclk>,
+    pub bclk_err: String,
 }
 
 /// Give each SPD reading the SMBIOS slot name of the stick with the same serial number. The SMBus
@@ -1709,6 +1712,19 @@ pub(crate) fn memory_modules() -> Vec<Module> {
 
 /// SPD, live memory timings and CPU power limits through PawnIO (read-only). Fast when the driver
 /// isn't there; reading every SPD takes about a second the first time, then it is cached.
+/// What a measured bus clock says: "spread" when it averages 0.15 % or more below 100 MHz (spread
+/// spectrum swings it below; 0.5 % down-spread averages about 99.75 MHz, while a board without it runs
+/// within a few hundredths of 100), "raised" above 100.5 MHz (overclocked), else "".
+pub fn bclk_kind(mhz: f64) -> &'static str {
+    if (90.0..99.85).contains(&mhz) {
+        "spread"
+    } else if mhz > 100.5 {
+        "raised"
+    } else {
+        ""
+    }
+}
+
 pub fn ring0_info() -> Ring0Hw {
     let st = crate::ring0::status();
     let mut r = Ring0Hw { state: st.state.clone(), message: st.message, ..Default::default() };
@@ -1729,6 +1745,12 @@ pub fn ring0_info() -> Ring0Hw {
     match crate::msr::power_info() {
         Ok(v) => r.power = Some(v),
         Err(e) => r.power_err = e,
+    }
+    if crate::msr::ident().0 == crate::msr::Vendor::Intel {
+        match crate::msr::measure_bclk() {
+            Ok(v) => r.bclk = Some(v),
+            Err(e) => r.bclk_err = e,
+        }
     }
     if crate::msr::ident().0 == crate::msr::Vendor::Amd {
         match crate::smu::info() {
@@ -1955,6 +1977,14 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         tr!("基础 {base} MHz；读取时实测 {max} MHz", base = c.base_mhz, max = c.max_mhz)
     };
     line(&tr!("频率"), &freq);
+    if let Some(b) = &h.ring0.bclk {
+        let what = match bclk_kind(b.mhz) {
+            "spread" => tr!("{mhz:.2} MHz（实测，低于 100 MHz：开了展频）", mhz = b.mhz),
+            "raised" => tr!("{mhz:.2} MHz（实测，调高了：外频超频）", mhz = b.mhz),
+            _ => tr!("{mhz:.2} MHz（实测）", mhz = b.mhz),
+        };
+        line(&tr!("外频"), &what);
+    }
     line(&tr!("家族/型号"), &format!("Family {:X}h · Model {:X}h · Stepping {}", c.family, c.model, c.stepping));
     line(&tr!("微码"), &c.microcode);
     line(&tr!("虚拟化"), &c.virtualization);

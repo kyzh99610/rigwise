@@ -3079,7 +3079,7 @@ type PmNow = {
 type PmInfo = { code: string; table_version: string; smu_fw: string; now: PmNow };
 type Ring0Hw = {
   state: string; message: string; spd: Spd[]; spd_err: string; timings: LiveTimings | null; timings_err: string; power: PowerInfo | null; power_err: string;
-  smu: PmInfo | null; smu_err: string;
+  smu: PmInfo | null; smu_err: string; bclk?: { mhz: number; spread: number; samples: number } | null; bclk_err?: string;
 };
 type NpuInfo = { name: string; provider: string; driver_version: string; driver_date: string; device_id: string };
 type DisplayInfo = { name: string; connection: string; internal: boolean; indirect: boolean; primary: boolean; width: number; height: number; refresh: number; max_refresh: number; gpu: string; gpu_vendor: string; osd_overclock?: number | null; vrr?: { possible: boolean; on: boolean } | null; hdr?: { on: boolean; bits: number } | null };
@@ -3144,6 +3144,14 @@ const H = {
 
 const fx = (v: number | null | undefined, d = 0) => (v == null || !isFinite(v) ? "—" : num(v, d));
 const mhz = (v: number | null | undefined) => (v ? `${fx(v)} MHz` : "—");
+// a measured bus clock (Intel with PawnIO: core cycles against the crystal-driven TSC, msr::measure_bclk);
+// the same limits as hw::bclk_kind
+const bclkNote = (mhz: number) =>
+  mhz >= 90 && mhz < 99.85
+    ? t("（实测。低于 100 MHz，说明主板开了展频 Spread Spectrum：外频在 100 MHz 以下小幅来回摆动，用来减少电磁干扰，对性能几乎没有影响）")
+    : mhz > 100.5
+      ? t("（实测。高于 100 MHz：外频被调高了，属于超频）")
+      : t("（实测。没有开展频，或者展频幅度很小）");
 // the highest measured since RigWise started (live monitor, earlier reads), which the overclock tip
 // judges by: the read itself may have run beside the start-up scans, at the all-core clock
 const peakNote = (now: number, peak: number | undefined) =>
@@ -3331,7 +3339,7 @@ function pageHardware() {
       ${kv(hybrid ? t("性能核实测（读取时）") : t("实测频率（读取时）"), mhz(hybrid ? c.p_max_mhz : c.max_mhz) + (hybrid ? peakNote(c.p_max_mhz, c.p_peak_mhz) : ""))}
       ${hybrid ? kv(t("能效核实测（读取时）"), mhz(c.e_max_mhz) + peakNote(c.e_max_mhz, c.e_peak_mhz)) : ""}
       ${turboKv(hw.ring0, c.bus_mhz || 100, hybrid)}
-      ${kv(t("外频"), c.bus_mhz ? `${c.bus_mhz} MHz` : "")}
+      ${hw.ring0.bclk ? kv(t("外频"), `${fx(hw.ring0.bclk.mhz, 2)} MHz<span class="muted small">${esc(bclkNote(hw.ring0.bclk.mhz))}</span>`) : kv(t("外频"), c.bus_mhz ? `${c.bus_mhz} MHz` : "")}
       ${kv(t("微码版本"), esc(c.microcode))}
       ${kv(t("型号编号"), `Family ${c.family.toString(16).toUpperCase()}h · Model ${c.model.toString(16).toUpperCase()}h · Stepping ${c.stepping}`)}
       ${kv(t("硬件虚拟化"), esc(c.virtualization))}

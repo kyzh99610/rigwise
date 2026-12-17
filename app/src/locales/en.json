@@ -3443,5 +3443,14 @@
   "有效频率（平均）": "Effective clock (average)",
   "性能核有效频率（平均）": "P-core effective clock (average)",
   "能效核有效频率（平均）": "E-core effective clock (average)",
-  "每个逻辑处理器这一秒里平均跑出的频率，休眠的时间按 0 算（HWiNFO 叫 Effective Clock）。“实测频率”那几行是核心忙起来时的速度": "The clock each logical processor averaged over this second, with time asleep counted as 0 (HWiNFO calls it Effective Clock). The “measured clock” rows are the speed of a core while it is busy"
+  "每个逻辑处理器这一秒里平均跑出的频率，休眠的时间按 0 算（HWiNFO 叫 Effective Clock）。“实测频率”那几行是核心忙起来时的速度": "The clock each logical processor averaged over this second, with time asleep counted as 0 (HWiNFO calls it Effective Clock). The “measured clock” rows are the speed of a core while it is busy",
+  "（实测。低于 100 MHz，说明主板开了展频 Spread Spectrum：外频在 100 MHz 以下小幅来回摆动，用来减少电磁干扰，对性能几乎没有影响）": " (measured. Below 100 MHz: the board has spread spectrum on, which swings the bus clock slightly below 100 MHz to reduce electromagnetic interference; it makes almost no difference to performance)",
+  "（实测。高于 100 MHz：外频被调高了，属于超频）": " (measured. Above 100 MHz: the bus clock has been raised, which is overclocking)",
+  "（实测。没有开展频，或者展频幅度很小）": " (measured. Spread spectrum is off, or swings very little)",
+  "{mhz:.2} MHz（实测，低于 100 MHz：开了展频）": "{mhz:.2} MHz (measured, below 100 MHz: spread spectrum on)",
+  "{mhz:.2} MHz（实测，调高了：外频超频）": "{mhz:.2} MHz (measured, raised: bus clock overclocked)",
+  "{mhz:.2} MHz（实测）": "{mhz:.2} MHz (measured)",
+  "只有 6 代及以后的 Intel 处理器能这样测外频": "Only Intel 6th-gen and later processors can have their bus clock measured this way",
+  "读不到时间戳计数器的频率": "Couldn't read the time-stamp counter's rate",
+  "测出来的数对不上（核心倍频一直在变），没法给出外频": "The measurements don't agree (the cores kept changing their multiplier), so no bus clock can be given"
 }

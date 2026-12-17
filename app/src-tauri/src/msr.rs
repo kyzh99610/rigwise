@@ -14,6 +14,8 @@ use crate::clock::{self, Lp};
 use crate::ring0::{self, BusLock, Mod, Module};
 
 const IA32_PERF_STATUS: u64 = 0x198;
+/// actual clock cycles while in C0 (allowed for reading by PawnIO's IntelMSR module since 2026-01)
+const IA32_APERF: u64 = 0xE8;
 const IA32_THERM_STATUS: u64 = 0x19C;
 const TEMPERATURE_TARGET: u64 = 0x1A2;
 const PACKAGE_THERM_STATUS: u64 = 0x1B1;
@@ -520,8 +522,105 @@ fn ident_hybrid() -> bool {
     crate::hw::cpuid(7, 0)[3] >> 15 & 1 == 1
 }
 
-/// Bus (reference) clock in MHz from CPUID.16H:ECX; 100 MHz when the CPU doesn't report it.
+/// The bus clock `measure_bclk` found, once it has run (MHz × 1000; 0 = not measured).
+static MEASURED_BCLK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Bclk {
+    /// MHz, the average over each measurement (spread spectrum lowers it)
+    pub mhz: f64,
+    /// highest minus lowest of the measurements that agreed, MHz
+    pub spread: f64,
+    pub samples: u32,
+}
+
+/// The bus (reference) clock as it really runs, not the nominal 100 MHz. On Intel since Skylake the
+/// time-stamp counter runs from the crystal (CPUID 15h: 13900KS 38.4 MHz × 166 / 2 = 3187.2 MHz,
+/// which Windows' timer agrees with to 0.2 ppm), while a core runs multiplier × bus clock. So a
+/// core's actual cycles (APERF) against the TSC while it is kept busy, divided by the multiplier it
+/// reports (IA32_PERF_STATUS [15:8]) before and after, is the bus clock itself; with spread spectrum
+/// on, the clock swings below 100 MHz and the average drops (0.5 % down-spread: about 99.75 MHz),
+/// which is what HWiNFO's "Bus Clock" shows. Windows' own counters can't tell: its MPERF ticks
+/// against the nominal 3200 MHz. Without the driver, the measured clock divided by a guessed
+/// multiplier scatters between 99.0 and 99.9 MHz on that PC (live_bclk_cores). Reads only.
+pub fn measure_bclk() -> Result<Bclk, String> {
+    let (vendor, family, _) = ident();
+    let l15 = crate::hw::cpuid(0, 0)[0].checked_sub(0x15).map(|_| crate::hw::cpuid(0x15, 0));
+    // a crystal-driven TSC: before Skylake the TSC ran from the bus clock itself
+    if vendor != Vendor::Intel || family != 6 || !l15.is_some_and(|l| l[0] > 0 && l[1] > 0) {
+        return Err(tr!("只有 6 代及以后的 Intel 处理器能这样测外频"));
+    }
+    let m = ring0::module(Mod::IntelMsr)?;
+    let hz = clock::tsc_hz();
+    if hz <= 0.0 {
+        return Err(tr!("读不到时间戳计数器的频率"));
+    }
+    let lps = first_lps();
+    let mut v: Vec<f64> = std::thread::spawn(move || {
+        let _keep = Affinity::save();
+        let rd = |r: u64| m.call1("ioctl_read_msr", &[r]).ok();
+        let mut out = vec![];
+        // one measurement on each of up to 8 cores, about 30 ms each
+        for lp in lps.iter().take(8) {
+            {
+                if !on(lp) {
+                    continue;
+                }
+                // ramp the core up, then about 25 ms of work at the clock it settles on
+                let w = std::time::Instant::now();
+                while w.elapsed() < std::time::Duration::from_millis(5) {
+                    std::hint::black_box(clock::chain(2000));
+                }
+                let (Some(r0), Some(a0)) = (rd(IA32_PERF_STATUS), rd(IA32_APERF)) else { continue };
+                let t0 = clock::rdtsc();
+                std::hint::black_box(clock::chain(1_000_000));
+                let (Some(a1), t1) = (rd(IA32_APERF), clock::rdtsc()) else { continue };
+                let Some(r1) = rd(IA32_PERF_STATUS) else { continue };
+                let ratio = (r0 >> 8 & 0xFF) as f64;
+                if let Some(b) = bclk_of(ratio, (r1 >> 8 & 0xFF) as f64, a1.wrapping_sub(a0), t1.wrapping_sub(t0), hz) {
+                    out.push(b);
+                }
+            }
+        }
+        out
+    })
+    .join()
+    .unwrap_or_default();
+    let b = settle_bclk(&mut v).ok_or_else(|| tr!("测出来的数对不上（核心倍频一直在变），没法给出外频"))?;
+    MEASURED_BCLK.store((b.mhz * 1000.0).round() as u32, std::sync::atomic::Ordering::Relaxed);
+    Ok(b)
+}
+
+/// One measurement: the multiplier must be the same before and after, and the result near a real bus
+/// clock (anything else: the core changed its multiplier in between).
+fn bclk_of(ratio: f64, ratio_after: f64, aperf: u64, tsc: u64, tsc_hz: f64) -> Option<f64> {
+    if ratio < 8.0 || ratio != ratio_after || tsc == 0 {
+        return None;
+    }
+    let mhz = aperf as f64 / tsc as f64 * tsc_hz / ratio / 1e6;
+    (80.0..=150.0).contains(&mhz).then_some(mhz)
+}
+
+/// The median of the measurements, and the ones within 0.1 MHz of it: at least three must agree.
+fn settle_bclk(v: &mut [f64]) -> Option<Bclk> {
+    v.sort_by(|a, b| a.total_cmp(b));
+    let med = *v.get(v.len() / 2)?;
+    let near: Vec<f64> = v.iter().copied().filter(|x| (x - med).abs() <= 0.1).collect();
+    if near.len() < 3 {
+        return None;
+    }
+    let mhz = near.iter().sum::<f64>() / near.len() as f64;
+    let spread = near.last()? - near.first()?;
+    Some(Bclk { mhz, spread, samples: near.len() as u32 })
+}
+
+/// Bus (reference) clock in MHz: as measured once `measure_bclk` ran, else from CPUID.16H:ECX, else
+/// 100 MHz.
 pub fn bus_mhz() -> f64 {
+    let measured = MEASURED_BCLK.load(std::sync::atomic::Ordering::Relaxed);
+    if measured > 0 {
+        return measured as f64 / 1000.0;
+    }
     let max_leaf = crate::hw::cpuid(0, 0)[0];
     let b = if max_leaf >= 0x16 { crate::hw::cpuid(0x16, 0)[2] & 0xFFFF } else { 0 };
     if (50..=200).contains(&b) { b as f64 } else { 100.0 }
@@ -633,7 +732,7 @@ pub fn dump() -> String {
             };
             // 0x601 = MSR_VR_CURRENT_CONFIG (IccMax in [12:0], 1/8 A): not shown anywhere, because it read
             // nothing on the 13900KS with VBS on; here to see what other PCs give
-            for reg in [RAPL_POWER_UNIT, PKG_POWER_LIMIT, PKG_POWER_INFO, TEMPERATURE_TARGET, PACKAGE_THERM_STATUS, PKG_ENERGY_STATUS, PP0_ENERGY_STATUS, PP1_ENERGY_STATUS, IA32_PERF_STATUS, PERF_LIMIT_REASONS, PLATFORM_INFO, TURBO_RATIO_LIMIT, SECONDARY_TURBO_RATIO_LIMIT, 0x601] {
+            for reg in [RAPL_POWER_UNIT, PKG_POWER_LIMIT, PKG_POWER_INFO, TEMPERATURE_TARGET, PACKAGE_THERM_STATUS, PKG_ENERGY_STATUS, PP0_ENERGY_STATUS, PP1_ENERGY_STATUS, IA32_PERF_STATUS, PERF_LIMIT_REASONS, PLATFORM_INFO, TURBO_RATIO_LIMIT, SECONDARY_TURBO_RATIO_LIMIT, 0x601, 0xE7, IA32_APERF] {
                 match m.call1("ioctl_read_msr", &[reg]) {
                     Ok(v) => r.push_str(&format!("MSR {reg:#05X} = {v:#018X}\n")),
                     Err(c) => r.push_str(&format!("MSR {reg:#05X} : {}\n", ring0::err_text(c))),
@@ -649,6 +748,13 @@ pub fn dump() -> String {
                 let tt = m.call1("ioctl_read_msr", &[TEMPERATURE_TARGET]).unwrap_or(0);
                 let ps = m.call1("ioctl_read_msr", &[IA32_PERF_STATUS]).unwrap_or(0);
                 r.push_str(&format!("core {:>2} {} LP{:>2}: THERM_STATUS={t:#010X} TEMP_TARGET={tt:#010X} PERF_STATUS={ps:#018X}\n", lp.core, lp.kind, lp.id));
+            }
+            // the bus clock as it runs (spread spectrum lowers it), against the TSC from CPUID 15h
+            let l15 = crate::hw::cpuid(0x15, 0);
+            r.push_str(&format!("CPUID 15h = {:?}, TSC {:.4} MHz\n", &l15[..3], clock::tsc_hz() / 1e6));
+            match measure_bclk() {
+                Ok(b) => r.push_str(&format!("measured BCLK {:.4} MHz (spread {:.4} MHz, {} samples)\n", b.mhz, b.spread, b.samples)),
+                Err(e) => r.push_str(&format!("measured BCLK : {e}\n")),
             }
             if let Ok(mm) = ring0::module(Mod::IntelMchbar) {
                 match mm.call1("ioctl_read_qword", &[0x59A0]) {
@@ -712,6 +818,35 @@ pub fn dump() -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// Elevated, with PawnIO: the bus clock measured from APERF against the TSC on up to 8 cores.
+    #[test]
+    #[ignore]
+    fn live_bclk_aperf() {
+        println!("{:?}", super::measure_bclk());
+        println!("bus_mhz() now {:.4}", super::bus_mhz());
+    }
+
+    #[test]
+    fn bus_clock_from_aperf() {
+        // 13900KS: TSC 3187.2 MHz from the crystal; a core at multiplier 46 for 25 ms of TSC ticks
+        let hz = 3_187_200_000.0;
+        let tsc = 79_680_000u64; // 25 ms
+        let at = |bclk: f64| (46.0 * bclk * 1e6 * 0.025) as u64;
+        let b = super::bclk_of(46.0, 46.0, at(100.0), tsc, hz).unwrap();
+        assert!((b - 100.0).abs() < 0.001, "{b}");
+        // down-spread spectrum: the average runs 0.25 % slow
+        assert!((super::bclk_of(46.0, 46.0, at(99.75), tsc, hz).unwrap() - 99.75).abs() < 0.001);
+        // the multiplier changed during the measurement, or it reads 0
+        assert!(super::bclk_of(46.0, 45.0, at(100.0), tsc, hz).is_none());
+        assert!(super::bclk_of(0.0, 0.0, at(100.0), tsc, hz).is_none());
+        // three of five agree; an outlier from a multiplier change in between is left out
+        let mut v = vec![99.98, 100.01, 97.9, 100.00, 102.3];
+        let s = super::settle_bclk(&mut v).unwrap();
+        assert!(s.samples == 3 && (s.mhz - 99.9967).abs() < 0.001 && (s.spread - 0.03).abs() < 1e-9, "{s:?}");
+        let mut v = vec![99.9, 97.0, 103.0];
+        assert!(super::settle_bclk(&mut v).is_none(), "no three agree");
+    }
     /// Tctl and the CCD temperatures read 20 times a second (RIGWISE_CCD_SECS, default 60), one line
     /// per read: unix ms, Tctl, CCD temperatures. The CCD sensor follows short bursts of work within
     /// milliseconds, so this shows how much a once-a-second reading depends on its moment.
