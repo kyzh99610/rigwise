@@ -456,8 +456,8 @@ impl LaptopFans {
 
     fn label(id: &str) -> String {
         match id {
-            "GBT_CPU" => tr!("CPU 风扇"),
-            "GBT_GPU" => tr!("显卡风扇"),
+            "GBT_1" => tr!("风扇 {n}", n = 1),
+            "GBT_2" => tr!("风扇 {n}", n = 2),
             _ => asusfan::fan_label(id),
         }
     }

@@ -3260,7 +3260,7 @@ function monOverview(s: Snapshot) {
         <td>${lim ? "" : readingValue(r, r.min)}</td><td>${lim ? "" : readingValue(r, r.max)}</td><td>${lim ? "" : readingValue(r, r.avg)}</td></tr>`;
     }
   }
-  // ASUS / GIGABYTE laptop fans come from the embedded controller by name ("CPU 风扇"): the desktop
+  // ASUS / GIGABYTE laptop fans come from the embedded controller by name ("CPU 风扇", "风扇 1"): the desktop
   // note about Super I/O channel names and per-core DTS doesn't apply there
   const fanKeys = s.readings.filter((r) => r.key.startsWith("fan_")).map((r) => r.key);
   const ecFansOnly = fanKeys.length > 0 && fanKeys.every((k) => k.startsWith("fan_ASUS_") || k.startsWith("fan_GBT_"));
