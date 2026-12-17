@@ -2885,5 +2885,14 @@
   "现在充满是 {full:.1} Wh，出厂时是 {design:.1} Wh，续航也相应变短。锂电池会随充放电和时间老化，这是正常损耗，不是故障。": "Una carga completa guarda ahora {full:.1} Wh; nueva guardaba {design:.1} Wh, así que la autonomía es menor en la misma proporción. Las baterías de litio envejecen con los ciclos y el tiempo: es un desgaste normal, no una avería.",
   "正数是在充电；负数是整台电脑正在从电池取电的功率，由电池自己的电量芯片测量。接着电源、没在充电时是 0": "Positivo mientras carga; negativo es la potencia que todo el equipo toma de la batería, medida por el chip medidor de la propia batería. 0 cuando está enchufado y no carga",
   "电量": "Carga",
-  "充放电功率": "Potencia de carga / descarga"
+  "充放电功率": "Potencia de carga / descarga",
+  "{id}：这个软件是按“仅当前用户”装的，winget 不肯以管理员身份更新，改用普通权限再试一次": "{id}: instalado solo para el usuario actual y winget no lo actualiza como administrador; se intenta de nuevo con permisos normales",
+  "这个软件是按“仅当前用户”装的，正在以普通权限由 winget 安装…": "Instalado solo para el usuario actual: winget lo está instalando con permisos normales…",
+  "{id}：没能以普通权限运行 winget：{e}": "{id}: no se pudo ejecutar winget con permisos normales: {e}",
+  "参数里有命令行不能原样传递的字符：{arg}": "Un argumento contiene caracteres que la línea de comandos no puede pasar sin cambios: {arg}",
+  "没有找到 Windows 桌面（资源管理器没在运行）": "No se encontró el escritorio de Windows (el Explorador no está en ejecución)",
+  "读不到桌面进程的用户": "No se pudo leer a qué usuario pertenece el proceso del escritorio",
+  "Windows 桌面属于另一个用户": "El escritorio de Windows pertenece a otro usuario",
+  "Windows 桌面本身是以管理员身份运行的": "El propio escritorio de Windows se ejecuta como administrador",
+  "没能以普通权限启动 {program}：{e}": "No se pudo iniciar {program} con permisos normales: {e}"
 }

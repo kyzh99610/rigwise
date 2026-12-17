@@ -2885,5 +2885,14 @@
   "现在充满是 {full:.1} Wh，出厂时是 {design:.1} Wh，续航也相应变短。锂电池会随充放电和时间老化，这是正常损耗，不是故障。": "Uma carga completa agora guarda {full:.1} Wh; nova, guardava {design:.1} Wh, então a autonomia cai na mesma proporção. Baterias de lítio envelhecem com os ciclos e o tempo: é desgaste normal, não defeito.",
   "正数是在充电；负数是整台电脑正在从电池取电的功率，由电池自己的电量芯片测量。接着电源、没在充电时是 0": "Positivo enquanto carrega; negativo é a potência que o computador inteiro tira da bateria, medida pelo chip medidor da própria bateria. 0 na tomada sem carregar",
   "电量": "Carga",
-  "充放电功率": "Potência de carga / descarga"
+  "充放电功率": "Potência de carga / descarga",
+  "{id}：这个软件是按“仅当前用户”装的，winget 不肯以管理员身份更新，改用普通权限再试一次": "{id}: instalado só para o usuário atual e o winget não o atualiza como administrador; tentando de novo com permissões normais",
+  "这个软件是按“仅当前用户”装的，正在以普通权限由 winget 安装…": "Instalado só para o usuário atual: o winget está instalando com permissões normais…",
+  "{id}：没能以普通权限运行 winget：{e}": "{id}: não foi possível executar o winget com permissões normais: {e}",
+  "参数里有命令行不能原样传递的字符：{arg}": "Um argumento contém caracteres que a linha de comando não consegue repassar sem alterações: {arg}",
+  "没有找到 Windows 桌面（资源管理器没在运行）": "A área de trabalho do Windows não foi encontrada (o Explorador não está em execução)",
+  "读不到桌面进程的用户": "Não foi possível ler a qual usuário pertence o processo da área de trabalho",
+  "Windows 桌面属于另一个用户": "A área de trabalho do Windows pertence a outro usuário",
+  "Windows 桌面本身是以管理员身份运行的": "A própria área de trabalho do Windows está rodando como administrador",
+  "没能以普通权限启动 {program}：{e}": "Não foi possível iniciar {program} com permissões normais: {e}"
 }

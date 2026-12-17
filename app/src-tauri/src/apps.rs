@@ -608,6 +608,10 @@ struct InstallerInfo {
     nested: String,
     silent: String,
     custom: String,
+    /// InstallerSwitches.Upgrade, which winget appends when it updates an installed copy. Visual
+    /// Studio's bootstrapper needs its `update`: without it, it runs `install`, finds the product
+    /// already there and quits with exit code 1 (VS Community 18.13.1 → 18.13.2, 2026-12-17).
+    upgrade: String,
     scope: String,
     arch: String,
     upgrade_behavior: String,
@@ -659,6 +663,7 @@ fn read_download(dir: &Path) -> Result<InstallerInfo, String> {
         nested: ystr(&get("NestedInstallerType")).to_lowercase(),
         silent: ystr(&switches["Silent"]),
         custom: ystr(&switches["Custom"]),
+        upgrade: ystr(&switches["Upgrade"]),
         scope: ystr(&get("Scope")).to_lowercase(),
         arch: ystr(&get("Architecture")).to_lowercase(),
         upgrade_behavior: ystr(&get("UpgradeBehavior")),
@@ -800,25 +805,8 @@ fn run_installer(inst: &InstallerInfo, log_dir: &Path) -> InstallRun {
     let base_type = inst.itype.split(':').next().unwrap_or("").to_string();
     let real_type = inst.itype.split(':').nth(1).unwrap_or(&base_type).to_string();
     let log_file = log_dir.join("installer.log").to_string_lossy().to_string();
-    let mut cmd;
-    match base_type.as_str() {
-        "msi" | "wix" => {
-            let sw = if inst.silent.is_empty() { "/quiet /norestart".to_string() } else { inst.silent.clone() };
-            cmd = child_cmd("msiexec.exe");
-            cmd.raw_arg(format!("/i \"{file}\" {sw} {} /l*v \"{log_file}\"", inst.custom));
-        }
-        _ => {
-            let default_sw = match real_type.as_str() {
-                "inno" => format!("/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=\"{log_file}\""),
-                "nullsoft" => "/S".to_string(),
-                "burn" => "/quiet /norestart".to_string(),
-                _ => String::new(),
-            };
-            let sw = if inst.silent.is_empty() { default_sw } else { inst.silent.clone() };
-            cmd = child_cmd(&inst.file);
-            cmd.raw_arg(format!("{sw} {}", inst.custom).trim());
-        }
-    }
+    let mut cmd = if matches!(base_type.as_str(), "msi" | "wix") { child_cmd("msiexec.exe") } else { child_cmd(&inst.file) };
+    cmd.raw_arg(installer_args(inst, &file, &base_type, &real_type, &log_file));
     let o = match util::run_cmd(cmd, INSTALL_TIMEOUT) {
         Ok(o) => o,
         Err(e) => return InstallRun::done(false, false, e),
@@ -838,6 +826,29 @@ fn run_installer(inst: &InstallerInfo, log_dir: &Path) -> InstallRun {
 }
 
 /// "Installer failed with exit code: 5" (winget runs with --output-locale en-US) → 5
+/// The installer's command line for an update, as winget builds it: the silent switches (ours when
+/// the manifest has none), then the manifest's Custom and Upgrade switches.
+fn installer_args(inst: &InstallerInfo, file: &str, base_type: &str, real_type: &str, log_file: &str) -> String {
+    let msi = matches!(base_type, "msi" | "wix");
+    let default_sw = match (msi, real_type) {
+        (true, _) => "/quiet /norestart".to_string(),
+        (_, "inno") => format!("/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=\"{log_file}\""),
+        (_, "nullsoft") => "/S".to_string(),
+        (_, "burn") => "/quiet /norestart".to_string(),
+        _ => String::new(),
+    };
+    let sw = if inst.silent.is_empty() { default_sw } else { inst.silent.clone() };
+    let mut parts = vec![];
+    if msi {
+        parts.push(format!("/i \"{file}\""));
+    }
+    parts.extend([sw, inst.custom.clone(), inst.upgrade.clone()].into_iter().filter(|p| !p.trim().is_empty()));
+    if msi {
+        parts.push(format!("/l*v \"{log_file}\""));
+    }
+    parts.iter().map(|p| p.trim()).collect::<Vec<_>>().join(" ")
+}
+
 fn installer_exit_code(out: &str) -> Option<i64> {
     clean_lines(out).iter().rev().find_map(|l| {
         let i = l.find("exit code")?;
@@ -853,6 +864,9 @@ fn http_status(code: u32) -> Option<u32> {
     Some(code & 0xFFFF).filter(|s| code & 0xFFFF_0000 == 0x8019_0000 && (100..600).contains(s))
 }
 
+/// APPINSTALLER_CLI_ERROR_INSTALLER_PROHIBITS_ELEVATION: a "current user only" package, winget run elevated.
+const WINGET_PROHIBITS_ELEVATION: u32 = 0x8A15007D;
+
 /// `id` is the package (may be empty), so a message can name the exact command.
 fn winget_error_text(code: u32, out: &str, id: &str) -> String {
     if let Some(status) = http_status(code) {
@@ -862,7 +876,7 @@ fn winget_error_text(code: u32, out: &str, id: &str) -> String {
             _ => tr!("软件厂商的下载服务器出错了（HTTP {status}），请过一段时间再试", status),
         };
     }
-    if code == 0x8A15007D && !id.is_empty() {
+    if code == WINGET_PROHIBITS_ELEVATION && !id.is_empty() {
         return tr!("这个软件是按“仅当前用户”装的，winget 不允许以管理员身份更新它。请在普通的命令行窗口（不是管理员）里运行 winget upgrade --id {id} -e 更新它", id);
     }
     if code == 0x8A150006 {
@@ -888,7 +902,7 @@ fn winget_error_text(code: u32, out: &str, id: &str) -> String {
         0x8A150113 => tk!("这台电脑不支持这个版本"),
         0x8A150114 => tk!("这个软件不支持直接升级"),
         0x8A15002B => tk!("没有找到适用的更新（可能已经是最新）"),
-        0x8A15007D => tk!("这个软件是按“仅当前用户”装的，winget 不允许以管理员身份更新它。请在普通的命令行窗口（不是管理员）里运行 winget upgrade 更新它"),
+        WINGET_PROHIBITS_ELEVATION => tk!("这个软件是按“仅当前用户”装的，winget 不允许以管理员身份更新它。请在普通的命令行窗口（不是管理员）里运行 winget upgrade 更新它"),
         0x8A150011 => tk!("下载的文件哈希和官方清单不一致，已拒绝安装"),
         _ => "",
     };
@@ -1360,7 +1374,19 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
             args.push(extra);
         }
         let refs: Vec<&str> = args.iter().map(|x| x.as_str()).collect();
-        match winget(&refs, INSTALL_TIMEOUT) {
+        let mut out = winget(&refs, INSTALL_TIMEOUT);
+        // winget won't update a "current user only" package from an elevated process: run it once
+        // more with the signed-in user's normal rights (it then installs into that user's profile,
+        // as a normal-rights winget would)
+        if util::is_admin() && matches!(&out, Ok(o) if !o.timed_out && o.code_u32() == Some(WINGET_PROHIBITS_ELEVATION)) {
+            log(&tr!("{id}：这个软件是按“仅当前用户”装的，winget 不肯以管理员身份更新，改用普通权限再试一次", id = u.id));
+            rep.send(item, "install", &tr!("这个软件是按“仅当前用户”装的，正在以普通权限由 winget 安装…"));
+            match crate::elevation::run_as_desktop_user("winget", &winget_base(&refs), INSTALL_TIMEOUT) {
+                Ok(o) => out = Ok(o),
+                Err(e) => log(&tr!("{id}：没能以普通权限运行 winget：{e}", id = u.id, e)),
+            }
+        }
+        match out {
             // winget was stopped, but the installer it started keeps running on its own
             Ok(o) if o.timed_out => InstallRun::timeout(),
             Ok(o) => {
@@ -1816,6 +1842,44 @@ mod tests {
         assert!(winget_error_text(0x80190193, "0x80190193 : Forbidden (403).", "Intel.IntelExtremeTuningUtility").contains("HTTP 403"));
         assert!(winget_error_text(0x8A15007D, "", "Gyan.FFmpeg").contains("winget upgrade --id Gyan.FFmpeg -e"));
         assert!(!winget_error_text(0x8A15007D, "", "").contains("--id"));
+    }
+
+    #[test]
+    #[ignore]
+    /// INSTALLS SOFTWARE. RIGWISE_UPDATE_ID=<winget id>: scan, then update that one package through
+    /// update_one with every check, as the 更新 button does (held versions need the approval the app
+    /// stores). Used on 2026-12-17 for GitHub CLI, a "current user only" zip that winget refuses to
+    /// update from an elevated process, to check the normal-rights retry.
+    fn live_update_one() {
+        let id = std::env::var("RIGWISE_UPDATE_ID").expect("RIGWISE_UPDATE_ID");
+        let s = crate::settings::load();
+        let scan = super::scan(&s);
+        let u = scan.updates.iter().find(|u| u.id == id).expect("no update offered for that id");
+        let arp = scan.installed.iter().find(|a| a.update_id.as_deref() == Some(id.as_str()));
+        println!("{} {} -> {} (scope {:?})", u.id, u.installed, u.available, arp.map(|a| a.scope.as_str()));
+        let (r, stop) = super::update_one(u, arp, &s, &crate::progress::Reporter::silent("apps"));
+        println!("ok {} verified {} stop {stop}: {}", r.ok, r.verified, r.message);
+        for c in &r.checks {
+            println!("  {c:?}");
+        }
+        assert!(r.ok, "{}", r.message);
+    }
+
+    #[test]
+    fn installer_args_add_the_upgrade_switches() {
+        // Visual Studio Community 18.13.2's manifest (microsoft/winget-pkgs), with our --norestart
+        let vs = InstallerInfo {
+            itype: "exe".into(),
+            silent: "--quiet".into(),
+            custom: "--wait --campaign \"winget\" --norestart".into(),
+            upgrade: "update".into(),
+            ..Default::default()
+        };
+        assert_eq!(super::installer_args(&vs, "x.exe", "exe", "exe", "l.log"), "--quiet --wait --campaign \"winget\" --norestart update");
+        let inno = InstallerInfo { itype: "inno".into(), ..Default::default() };
+        assert_eq!(super::installer_args(&inno, "x.exe", "inno", "inno", "l.log"), "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=\"l.log\"");
+        let msi = InstallerInfo { itype: "msi".into(), upgrade: "REINSTALL=ALL".into(), ..Default::default() };
+        assert_eq!(super::installer_args(&msi, "a b.msi", "msi", "msi", "l.log"), "/i \"a b.msi\" /quiet /norestart REINSTALL=ALL /l*v \"l.log\"");
     }
 
     #[test]

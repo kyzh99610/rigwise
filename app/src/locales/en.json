@@ -2885,5 +2885,14 @@
   "现在充满是 {full:.1} Wh，出厂时是 {design:.1} Wh，续航也相应变短。锂电池会随充放电和时间老化，这是正常损耗，不是故障。": "A full charge now holds {full:.1} Wh; new, it held {design:.1} Wh, so battery life is shorter by the same share. Lithium batteries age with charge cycles and time: this is normal wear, not a fault.",
   "正数是在充电；负数是整台电脑正在从电池取电的功率，由电池自己的电量芯片测量。接着电源、没在充电时是 0": "Positive while charging; negative is the power the whole computer is drawing from the battery, measured by the battery's own fuel gauge chip. 0 when plugged in and not charging",
   "电量": "Charge",
-  "充放电功率": "Charge / discharge power"
+  "充放电功率": "Charge / discharge power",
+  "{id}：这个软件是按“仅当前用户”装的，winget 不肯以管理员身份更新，改用普通权限再试一次": "{id}: installed for the current user only and winget won't update it as administrator, so trying again with normal rights",
+  "这个软件是按“仅当前用户”装的，正在以普通权限由 winget 安装…": "Installed for the current user only: winget is installing it with normal rights…",
+  "{id}：没能以普通权限运行 winget：{e}": "{id}: couldn't run winget with normal rights: {e}",
+  "参数里有命令行不能原样传递的字符：{arg}": "An argument contains characters the command line can't pass on unchanged: {arg}",
+  "没有找到 Windows 桌面（资源管理器没在运行）": "The Windows desktop wasn't found (File Explorer isn't running)",
+  "读不到桌面进程的用户": "Couldn't read which user the desktop process belongs to",
+  "Windows 桌面属于另一个用户": "The Windows desktop belongs to another user",
+  "Windows 桌面本身是以管理员身份运行的": "The Windows desktop itself is running as administrator",
+  "没能以普通权限启动 {program}：{e}": "Couldn't start {program} with normal rights: {e}"
 }

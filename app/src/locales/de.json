@@ -2885,5 +2885,14 @@
   "现在充满是 {full:.1} Wh，出厂时是 {design:.1} Wh，续航也相应变短。锂电池会随充放电和时间老化，这是正常损耗，不是故障。": "Voll geladen speichert er jetzt {full:.1} Wh, neu waren es {design:.1} Wh; die Laufzeit ist entsprechend kürzer. Lithium-Akkus altern durch Ladezyklen und Zeit: Das ist normaler Verschleiß, kein Defekt.",
   "正数是在充电；负数是整台电脑正在从电池取电的功率，由电池自己的电量芯片测量。接着电源、没在充电时是 0": "Positiv beim Laden; negativ ist die Leistung, die der ganze Computer aus dem Akku zieht, gemessen vom Ladestandschip des Akkus. 0, wenn er am Netz hängt und nicht lädt",
   "电量": "Ladung",
-  "充放电功率": "Lade-/Entladeleistung"
+  "充放电功率": "Lade-/Entladeleistung",
+  "{id}：这个软件是按“仅当前用户”装的，winget 不肯以管理员身份更新，改用普通权限再试一次": "{id}: nur für den aktuellen Benutzer installiert, und winget aktualisiert es nicht als Administrator; neuer Versuch mit normalen Rechten",
+  "这个软件是按“仅当前用户”装的，正在以普通权限由 winget 安装…": "Nur für den aktuellen Benutzer installiert: winget installiert mit normalen Rechten…",
+  "{id}：没能以普通权限运行 winget：{e}": "{id}: winget konnte nicht mit normalen Rechten gestartet werden: {e}",
+  "参数里有命令行不能原样传递的字符：{arg}": "Ein Argument enthält Zeichen, die die Befehlszeile nicht unverändert weitergeben kann: {arg}",
+  "没有找到 Windows 桌面（资源管理器没在运行）": "Der Windows-Desktop wurde nicht gefunden (der Explorer läuft nicht)",
+  "读不到桌面进程的用户": "Der Benutzer des Desktop-Prozesses ließ sich nicht lesen",
+  "Windows 桌面属于另一个用户": "Der Windows-Desktop gehört einem anderen Benutzer",
+  "Windows 桌面本身是以管理员身份运行的": "Der Windows-Desktop selbst läuft als Administrator",
+  "没能以普通权限启动 {program}：{e}": "{program} konnte nicht mit normalen Rechten gestartet werden: {e}"
 }
