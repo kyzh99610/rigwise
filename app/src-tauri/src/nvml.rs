@@ -104,6 +104,7 @@ struct Lib {
     fan_rpm: Option<FnFanRpm>,
     encoder: Option<FnCodec>,
     decoder: Option<FnCodec>,
+    replays: Option<FnU32>,
     /// (device, fan, out): nvmlDeviceGetFanControlPolicy_v2 and nvmlDeviceGetFanSpeed_v2
     fan_policy: Option<FnClock>,
     fan_speed: Option<FnClock>,
@@ -177,6 +178,7 @@ fn load() -> Option<Lib> {
             fan_rpm: sym(lib, "nvmlDeviceGetFanSpeedRPM"),
             encoder: sym(lib, "nvmlDeviceGetEncoderUtilization"),
             decoder: sym(lib, "nvmlDeviceGetDecoderUtilization"),
+            replays: sym(lib, "nvmlDeviceGetPcieReplayCounter"),
             fan_policy: sym(lib, "nvmlDeviceGetFanControlPolicy_v2"),
             fan_speed: sym(lib, "nvmlDeviceGetFanSpeed_v2"),
         })
@@ -302,6 +304,11 @@ pub struct NvGpu {
     pub pcie_slot_gen: Option<u32>,
     /// memory bus width in bits
     pub mem_bus: Option<u32>,
+    /// PCIe replays since the card was last reset (start of Windows, driver install): packets the card
+    /// had to send again because they arrived corrupt, nvidia-smi's "Replays Since Reset". A clean
+    /// link stays at 0, and it counts whether or not the board reports PCIe errors to Windows.
+    /// 13900KS test PC (2026-12-17): 0 after two days on the PCIe 4.0 riser at Gen 4, as nvidia-smi
+    pub pcie_replays: Option<u32>,
     pub clock_gpu_max: Option<u32>,
     pub clock_mem_max: Option<u32>,
     /// watts
@@ -411,6 +418,7 @@ pub fn gpus() -> Vec<NvGpu> {
                 pcie_max: pcie(u32_of(l.pcie_gen_max, d), width_max),
                 pcie_slot_gen: slot_gen(u32_of(l.pcie_gen_max, d), u32_of(l.pcie_gen_host, d)),
                 mem_bus: u32_of(l.mem_bus, d).filter(|b| *b > 0),
+                pcie_replays: u32_of(l.replays, d),
                 clock_gpu_max: clock_of(l.clock_max, d, 0),
                 clock_mem_max: clock_of(l.clock_max, d, 2),
                 power_limit: u32_of(l.limit, d).map(|v| v as f64 / 1000.0),

@@ -1981,6 +1981,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
                     None => tr!("{now}（最高 {max}）", now = n.pcie_now, max = n.pcie_max),
                 },
             );
+            if let Some(r) = n.pcie_replays {
+                line(&tr!("PCIe 数据重传"), &tr!("这次开机以来 {n} 次", n = r));
+            }
             if let Some(cores) = n.cores {
                 line(&tr!("CUDA 核心"), &cores.to_string());
             }
