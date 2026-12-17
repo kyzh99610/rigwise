@@ -768,6 +768,7 @@
   "（这个分辨率最高 {max} Hz）": " (hasta {max} Hz con esta resolución)",
   "超频档": "Modo de overclock",
   "{oc} Hz（要先在显示器自己的菜单里打开）": "{oc} Hz (actívelo primero en el menú del propio monitor)",
+  "支持，现在没有在用": "Compatible, ahora no se está usando",
   "接口": "Conexión",
   "输出显卡": "Salida de",
   "刷新率和分辨率在 Windows 的显示设置里改。": "La frecuencia de actualización y la resolución se cambian en la configuración de pantalla de Windows.",

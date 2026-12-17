@@ -35,6 +35,8 @@ pub struct Display {
     pub gpu_vendor: String,
     /// the rate an overclock switched on in the monitor's own menu reaches (`osd_overclock`)
     pub osd_overclock: Option<u32>,
+    /// G-SYNC / G-SYNC Compatible, for displays on an NVIDIA card (`nvapi::vrr`)
+    pub vrr: Option<crate::nvapi::Vrr>,
 }
 
 /// Whether a graphics adapter is the processor's integrated graphics. None when it can't be told
@@ -177,6 +179,7 @@ pub fn displays() -> Vec<Display> {
         let max = if gdi_ok && width > 0 { max_refresh(&sn.viewGdiDeviceName, width, height) } else { 0 };
         let key = (t.adapterId.HighPart, t.adapterId.LowPart);
         let (gpu, gpu_vendor) = gpus.iter().find(|g| g.0 == key).map(|g| (g.1.clone(), g.2.clone())).unwrap_or_default();
+        let vrr = if gdi_ok && gpu_vendor == "NVIDIA" && !indirect { crate::nvapi::vrr(&wide(&sn.viewGdiDeviceName)) } else { None };
         out.push(Display {
             name: if named { wide(&tn.monitorFriendlyDeviceName) } else { String::new() },
             connection: conn,
@@ -191,6 +194,7 @@ pub fn displays() -> Vec<Display> {
             gpu,
             gpu_vendor,
             osd_overclock: None,
+            vrr,
         });
     }
     for d in &mut out {

@@ -7,6 +7,16 @@
 //! on the 13900KS test PC (RTX 5070, driver 621.47, 2026-12-17) the card sat in P0 at 2565–2580 MHz,
 //! memory 14201 MHz and 39 W with 0 % load, NVML's only clock event reason being 0x400 (reliability
 //! voltage), where an idle card drops to P8.
+//!
+//! And per display, G-SYNC (variable refresh) through NvAPI_DISP_GetDisplayIdByDisplayName +
+//! NvAPI_Disp_GetVRRInfo (ids and NV_GET_VRR_INFO_V1 from NVIDIA's public nvapi headers). On the
+//! 13900KS (XG349C on DisplayPort, global "G-SYNC mode" VRR_MODE = 2, full screen and windowed,
+//! 2026-12-17) the bits read 0b10111 or 0b10010 from one second to the next: "enabled" (bit 0) and
+//! "requested" (bit 2) follow whatever program asks for variable refresh at that moment, so only
+//! "possible" (bit 1) and "display in VRR mode" (bit 4) are used. Not being in VRR mode doesn't mean
+//! G-SYNC is off: with the driver's default VRR_MODE (full screen only) the display switches only
+//! while a full-screen game runs, and a G-SYNC Compatible monitor also has a per-display switch that
+//! no public setting shows. So nothing here says "turn it on". 15–20 ms per display.
 
 use serde::Serialize;
 use std::ffi::c_void;
@@ -36,6 +46,8 @@ const DRS_LOAD_SETTINGS: u32 = 0x375D_BD6B;
 const DRS_GET_CURRENT_GLOBAL_PROFILE: u32 = 0x617B_FF9F;
 const DRS_GET_SETTING: u32 = 0x73BF_8338;
 const DRS_DESTROY_SESSION: u32 = 0xDAD9_CFF8;
+const DISP_GET_DISPLAY_ID_BY_NAME: u32 = 0xAE45_7190;
+const DISP_GET_VRR_INFO: u32 = 0xDF8F_DA57;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct PowerMode {
@@ -77,6 +89,16 @@ unsafe fn func<T: Copy>(qi: QueryInterface, id: u32) -> Option<T> {
 /// The global power management mode, or None without an NVIDIA driver. A setting the database
 /// doesn't hold (NVAPI_SETTING_NOT_FOUND) is the driver's default.
 pub fn power_mode() -> Option<PowerMode> {
+    Some(match global_setting(PREFERRED_PSTATE)? {
+        Some((value, user_set)) => PowerMode { value, user_set, sample: None },
+        None => PowerMode { value: OPTIMAL_POWER, ..Default::default() },
+    })
+}
+
+/// One DWORD setting of the driver's current global profile as (value, changed from the
+/// predefined value): Some(None) when the database doesn't hold it (the driver's default applies),
+/// None without an NVIDIA driver or on an error.
+fn global_setting(id: u32) -> Option<Option<(u32, bool)>> {
     type Session = *mut c_void;
     let qi = query_interface()?;
     unsafe {
@@ -99,9 +121,9 @@ pub fn power_mode() -> Option<PowerMode> {
             }
             let mut b = vec![0u32; SETTING_SIZE / 4];
             b[0] = SETTING_SIZE as u32 | (1 << 16);
-            match get(s, profile, PREFERRED_PSTATE, b.as_mut_ptr()) {
-                0 => Some(decode(&b)),
-                -160 => Some(PowerMode { value: OPTIMAL_POWER, ..Default::default() }),
+            match get(s, profile, id, b.as_mut_ptr()) {
+                0 => Some(Some(decode(&b))),
+                -160 => Some(None),
                 _ => None,
             }
         };
@@ -111,8 +133,43 @@ pub fn power_mode() -> Option<PowerMode> {
     }
 }
 
-fn decode(b: &[u32]) -> PowerMode {
-    PowerMode { value: b[OFF_CURRENT / 4], user_set: b[OFF_IS_PREDEFINED / 4] == 0, sample: None }
+/// Variable refresh (G-SYNC / G-SYNC Compatible) of one display, as the driver reports it
+/// (NV_GET_VRR_INFO_V1, NvAPI_Disp_GetVRRInfo, driver 525 and later).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct Vrr {
+    /// the display and the card can do it
+    pub possible: bool,
+    /// the display is in VRR mode now (G-SYNC on, and the desktop or a game uses it)
+    pub on: bool,
+}
+
+/// VRR state of the display with this GDI name ("\\.\DISPLAY1"), None when it isn't on an NVIDIA
+/// card or the driver is too old.
+pub fn vrr(gdi_name: &str) -> Option<Vrr> {
+    let qi = query_interface()?;
+    let name = std::ffi::CString::new(gdi_name).ok()?;
+    unsafe {
+        let by_name: unsafe extern "C" fn(*const i8, *mut u32) -> i32 = func(qi, DISP_GET_DISPLAY_ID_BY_NAME)?;
+        let info: unsafe extern "C" fn(u32, *mut u32) -> i32 = func(qi, DISP_GET_VRR_INFO)?;
+        let mut id = 0u32;
+        if by_name(name.as_ptr(), &mut id) != 0 {
+            return None;
+        }
+        // version, the bit fields, reservedEx[4]: 24 bytes
+        let mut b = [0u32; 6];
+        b[0] = 24 | (1 << 16);
+        (info(id, b.as_mut_ptr()) == 0).then(|| decode_vrr(b[1]))
+    }
+}
+
+/// bIsVRREnabled bit 0, bIsVRRPossible 1, bIsVRRRequested 2, bIsVRRIndicatorEnabled 3,
+/// bIsDisplayInVRRMode 4; bits 0 and 2 change with what programs ask for, see the module comment
+fn decode_vrr(bits: u32) -> Vrr {
+    Vrr { possible: bits & 2 != 0, on: bits & 16 != 0 }
+}
+
+fn decode(b: &[u32]) -> (u32, bool) {
+    (b[OFF_CURRENT / 4], b[OFF_IS_PREDEFINED / 4] == 0)
 }
 
 #[cfg(test)]
@@ -127,10 +184,19 @@ mod tests {
         let mut b = vec![0u32; SETTING_SIZE / 4];
         b[OFF_ID / 4] = PREFERRED_PSTATE;
         b[OFF_CURRENT / 4] = PREFER_MAX;
-        assert_eq!(decode(&b), PowerMode { value: PREFER_MAX, user_set: true, sample: None });
+        assert_eq!(decode(&b), (PREFER_MAX, true));
         b[OFF_IS_PREDEFINED / 4] = 1;
         b[OFF_CURRENT / 4] = OPTIMAL_POWER;
-        assert_eq!(decode(&b), PowerMode { value: OPTIMAL_POWER, user_set: false, sample: None });
+        assert_eq!(decode(&b), (OPTIMAL_POWER, false));
+    }
+
+    #[test]
+    fn vrr_bits() {
+        // the 13900KS's XG349C, two reads a second apart: same answer
+        assert_eq!(decode_vrr(0b10111), Vrr { possible: true, on: true });
+        assert_eq!(decode_vrr(0b10010), Vrr { possible: true, on: true });
+        assert_eq!(decode_vrr(0b00010), Vrr { possible: true, on: false });
+        assert_eq!(decode_vrr(0), Vrr::default());
     }
 
     /// cargo test --lib live_nvapi -- --ignored --nocapture
@@ -140,5 +206,32 @@ mod tests {
         let t = std::time::Instant::now();
         let m = power_mode();
         println!("power management mode: {m:?} ({} ms)", t.elapsed().as_millis());
+    }
+
+    /// cargo test --lib live_nvapi_vrr -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_nvapi_vrr() {
+        // VRR_MODE_ID ("Enable G-SYNC globally"), VRRREQUESTSTATE_ID, VRRFEATUREINDICATOR_ID
+        for (name, id) in [("VRR_MODE", 0x1194_F158), ("VRRREQUESTSTATE", 0x1094_F1F7), ("VRRFEATUREINDICATOR", 0x1094_F157)] {
+            println!("{name}: {:?}", global_setting(id));
+        }
+        for i in 1..=6 {
+            let n = format!("\\\\.\\DISPLAY{i}");
+            let t = std::time::Instant::now();
+            let qi = query_interface().expect("nvapi");
+            let raw = unsafe {
+                let by_name: unsafe extern "C" fn(*const i8, *mut u32) -> i32 = func(qi, DISP_GET_DISPLAY_ID_BY_NAME).unwrap();
+                let info: unsafe extern "C" fn(u32, *mut u32) -> i32 = func(qi, DISP_GET_VRR_INFO).unwrap();
+                let c = std::ffi::CString::new(n.clone()).unwrap();
+                let mut id = 0u32;
+                let r1 = by_name(c.as_ptr(), &mut id);
+                let mut b = [0u32; 6];
+                b[0] = 24 | (1 << 16);
+                let r2 = if r1 == 0 { info(id, b.as_mut_ptr()) } else { 0 };
+                (r1, id, r2, b)
+            };
+            println!("{n}: by_name {} id {:#x} info {} raw {:?} -> {:?} ({} ms)", raw.0, raw.1, raw.2, raw.3, vrr(&n), t.elapsed().as_millis());
+        }
     }
 }
