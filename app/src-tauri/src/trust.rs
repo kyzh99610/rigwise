@@ -159,6 +159,60 @@ fn arp_values(a: &InstalledApp) -> (String, String) {
     (g("DisplayIcon"), g("UninstallString"))
 }
 
+/// The .exe files an MSI product installed: the key files of its components, from its cached package
+/// (`LocalPackage` under C:\Windows\Installer, opened read-only) and MsiGetComponentPath. Many MSIs
+/// record neither an install folder nor an exe icon: GitHub CLI's entry has only
+/// "MsiExec.exe /X{…}", so the same-publisher check had no installed file to compare with (checked
+/// 2026-12-16 on the 9700X workstation: gh.exe, signed by GitHub, Inc., is found this way). At most 6.
+fn msi_exes(product: &str) -> Vec<PathBuf> {
+    use windows::core::{w, HSTRING, PWSTR};
+    use windows::Win32::System::ApplicationInstallationAndServicing::*;
+    if !(product.len() == 38 && product.starts_with('{') && product.ends_with('}')) {
+        return vec![];
+    }
+    let prod = HSTRING::from(product);
+    // one string out of an MSI call that fills a buffer and sets its length in characters
+    let text = |f: &mut dyn FnMut(PWSTR, &mut u32) -> bool| -> Option<String> {
+        let mut b = vec![0u16; 1024];
+        let mut n = b.len() as u32;
+        f(PWSTR(b.as_mut_ptr()), &mut n).then(|| String::from_utf16_lossy(&b[..(n as usize).min(b.len())]))
+    };
+    let mut out = vec![];
+    unsafe {
+        let Some(pkg) = text(&mut |p, n| MsiGetProductInfoW(&prod, INSTALLPROPERTY_LOCALPACKAGE, Some(p), Some(n)) == 0) else {
+            return out;
+        };
+        let mut db = MSIHANDLE::default();
+        if MsiOpenDatabaseW(&HSTRING::from(pkg.as_str()), MSIDBOPEN_READONLY, &mut db) != 0 {
+            return out;
+        }
+        let q = w!("SELECT `Component`.`ComponentId`, `File`.`FileName` FROM `Component`, `File` WHERE `Component`.`KeyPath` = `File`.`File`");
+        let mut view = MSIHANDLE::default();
+        if MsiDatabaseOpenViewW(db, q, &mut view) == 0 {
+            if MsiViewExecute(view, MSIHANDLE::default()) == 0 {
+                let mut rec = MSIHANDLE::default();
+                while out.len() < 6 && MsiViewFetch(view, &mut rec) == 0 {
+                    let comp = text(&mut |p, n| MsiRecordGetStringW(rec, 1, Some(p), Some(n)) == 0).unwrap_or_default();
+                    let name = text(&mut |p, n| MsiRecordGetStringW(rec, 2, Some(p), Some(n)) == 0).unwrap_or_default();
+                    MsiCloseHandle(rec);
+                    // FileName is "SHORT~1.EXE|Long name.exe" or just one of them
+                    let long = name.rsplit('|').next().unwrap_or_default().to_ascii_lowercase();
+                    if comp.is_empty() || !long.ends_with(".exe") {
+                        continue;
+                    }
+                    let c = HSTRING::from(comp.as_str());
+                    if let Some(path) = text(&mut |p, n| MsiGetComponentPathW(&prod, &c, Some(p), Some(n)) == INSTALLSTATE_LOCAL) {
+                        out.push(PathBuf::from(path));
+                    }
+                }
+            }
+            MsiCloseHandle(view);
+        }
+        MsiCloseHandle(db);
+    }
+    out
+}
+
 /// Publishers that signed the installed program's own files: its icon exe, the .exe files at the
 /// top of its install folder and its uninstaller (nothing under the Windows folder).
 fn installed_signers(a: &InstalledApp) -> Vec<String> {
@@ -189,7 +243,12 @@ fn installed_signers(a: &InstalledApp) -> Vec<String> {
         add(p);
     }
     let win = util::env("SystemRoot").to_lowercase();
-    files.retain(|p| p.is_file() && (win.is_empty() || !p.to_string_lossy().to_lowercase().starts_with(&win)));
+    let own = |p: &PathBuf| p.is_file() && (win.is_empty() || !p.to_string_lossy().to_lowercase().starts_with(&win));
+    files.retain(|p| own(p));
+    if files.is_empty() {
+        // an MSI that records no install folder and only its cached icon under C:\Windows\Installer
+        files = msi_exes(&a.key_name).into_iter().filter(|p| own(p)).collect();
+    }
     files.truncate(8);
     if files.is_empty() {
         return vec![];
@@ -417,6 +476,10 @@ mod tests {
         assert_eq!(exe_path(r"rundll32.exe C:\x.dll,Uninstall"), None);
         assert_eq!(exe_path("app.exe"), None);
         assert_eq!(exe_path(""), None);
+        // only product codes are looked up; one that isn't installed gives nothing
+        assert!(msi_exes("{bad}").is_empty());
+        assert!(msi_exes("Git_is1").is_empty());
+        assert!(msi_exes("{00000000-0000-0000-0000-000000000000}").is_empty());
     }
 
     #[test]
@@ -448,6 +511,10 @@ mod tests {
             }
         }
         assert!(shown > 0);
+        // MSI products without an install folder: their files come from the cached package
+        for a in apps.iter().filter(|a| a.location.is_empty() && a.key_name.starts_with('{') && a.key_name.len() == 38).take(12) {
+            println!("MSI {:<36} {:?} {:?}", a.name.chars().take(36).collect::<String>(), msi_exes(&a.key_name).first(), installed_signers(a));
+        }
     }
 
     /// Reads a real date from microsoft/winget-pkgs (needs the internet).

@@ -1000,10 +1000,12 @@ async function installWinUpdates() {
   const titles = list.map((u) => u.title).join("\n· ");
   const r = await modal({
     title: t("安装 Windows 更新"),
-    body: (total
-      ? t("将依次安装 {n} 个更新（最多下载 {size}）：\n· {list}\n\n全部由 Windows 更新从微软服务器下载并核对签名。", { n: list.length, size: fmtSize(total), list: titles })
-      : t("将依次安装 {n} 个更新：\n· {list}\n\n全部由 Windows 更新从微软服务器下载并核对签名。", { n: list.length, list: titles }))
-      + (S.settings?.restore_point ? t("安装前会先创建系统还原点。") : ""),
+    body: [
+      total
+        ? t("将依次安装 {n} 个更新（最多下载 {size}）：\n· {list}\n\n全部由 Windows 更新从微软服务器下载并核对签名。", { n: list.length, size: fmtSize(total), list: titles })
+        : t("将依次安装 {n} 个更新：\n· {list}\n\n全部由 Windows 更新从微软服务器下载并核对签名。", { n: list.length, list: titles }),
+      S.settings?.restore_point ? t("安装前会先创建系统还原点。") : "",
+    ].filter(Boolean).join(/^(zh|ja)/.test(lang) ? "" : " "),
     ok: t("开始安装"),
   });
   if (r !== "ok") return;
@@ -3288,7 +3290,8 @@ function monDash(s: Snapshot) {
   }
   // NVIDIA and AMD discrete cards; an AMD APU's graphics only when there is no other card
   const amdShown = s.amd.some((a) => !a.integrated) || s.gpus.length ? s.amd.filter((a) => !a.integrated) : s.amd;
-  const cards = [...s.gpus.map((g) => ({ key: `gpu${g.index}`, name: g.name })), ...amdShown.map((a) => ({ key: `amd${a.index}`, name: a.name }))].slice(0, 2);
+  // up to four cards (a multi-GPU workstation); identical cards arrive numbered " #1", " #2" … by slot
+  const cards = [...s.gpus.map((g) => ({ key: `gpu${g.index}`, name: g.name })), ...amdShown.map((a) => ({ key: `amd${a.index}`, name: a.name }))].slice(0, 4);
   for (const c of cards) {
     const gu = rd(`${c.key}_util`), gt = rd(`${c.key}_temp`);
     const short = cards.length > 1 ? gpuShort(c.name) : t("显卡");

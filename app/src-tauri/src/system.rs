@@ -181,6 +181,26 @@ pub fn gpus(w: &WMIConnection) -> Vec<Gpu> {
         .collect()
 }
 
+/// `gpus` for lists people read (overview, driver page): identical cards get " #1", " #2" … in slot
+/// (PCI bus) order, as on the hardware page, and stand together in that order. Code that matches
+/// cards by Windows' own name keeps using `gpus`.
+pub fn gpus_numbered(w: &WMIConnection) -> Vec<Gpu> {
+    let list = gpus(w);
+    let bus: Vec<Option<u32>> = list.iter().map(|g| crate::pcie::bus_number(&g.pnp)).collect();
+    let names: Vec<String> = list.iter().map(|g| g.name.clone()).collect();
+    let numbered = crate::hw::number_twins(&names.iter().cloned().zip(bus.iter().copied()).collect::<Vec<_>>());
+    twin_order(&names, &bus).into_iter().map(|i| Gpu { name: numbered[i].clone(), ..list[i].clone() }).collect()
+}
+
+/// Display order: Windows' order, except that cards sharing a name stand where the first of them
+/// is, in slot order (no bus last).
+fn twin_order(names: &[String], bus: &[Option<u32>]) -> Vec<usize> {
+    let first = |i: usize| names.iter().position(|n| *n == names[i]).unwrap_or(i);
+    let mut order: Vec<usize> = (0..names.len()).collect();
+    order.sort_by_key(|&i| (first(i), bus[i].is_none(), bus[i], i));
+    order
+}
+
 /// An NPU (device class ComputeAccelerator) and the driver it runs.
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Npu {
@@ -302,7 +322,7 @@ pub fn system_info() -> Result<SystemInfo, String> {
         memory: fmt_size(mem),
         board: format!("{} {}", g(&bb, "Manufacturer"), g(&bb, "Product")).trim().to_string(),
         bios: format!("{} {}", g(&bios, "Manufacturer"), g(&bios, "SMBIOSBIOSVersion")).trim().to_string(),
-        gpus: gpus(&w),
+        gpus: gpus_numbered(&w),
         problem_devices: problem_devices(&w),
         is_admin: util::is_admin(),
         winget: winget_version(),
@@ -445,6 +465,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn identical_cards_listed_in_slot_order() {
+        // this PC's Windows list: three RTX 5060 Ti (buses 14, 1, 2) and the iGPU (bus 124)
+        let n = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let names = n(&["RTX", "RTX", "RTX", "iGPU"]);
+        let bus = [Some(14), Some(1), Some(2), Some(124)];
+        assert_eq!(twin_order(&names, &bus), [1, 2, 0, 3]);
+        let numbered = crate::hw::number_twins(&names.iter().cloned().zip(bus).collect::<Vec<_>>());
+        assert_eq!(numbered, n(&["RTX #3", "RTX #1", "RTX #2", "iGPU"]));
+        // a card between two twins keeps its place after them; no bus goes last among its twins
+        let names = n(&["A", "B", "A"]);
+        assert_eq!(twin_order(&names, &[None, Some(3), Some(9)]), [2, 0, 1]);
+    }
     #[test]
     fn nvidia_versions() {
         assert_eq!(nvidia_friendly("32.0.15.6094").as_deref(), Some("560.94"));

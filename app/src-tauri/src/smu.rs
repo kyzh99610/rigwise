@@ -21,6 +21,7 @@
 //! - LibreHardwareMonitor RyzenSMU.cs (MPL-2.0), itself ported from leogx9r/ryzen_smu and
 //!   irusanov/SMUDebugTool: the 0x540004 entries
 //! - FlyGoat/RyzenAdj `lib/api.c` (LGPL): table size and the limit/value pairs of 0x4C0009 (Phoenix)
+//! - 0x620105 (Granite Ridge, 1 CCD) was mapped on this project's own hardware against HWiNFO
 //! Each layout says which fields were checked against HWiNFO on real hardware. A table version that
 //! is not listed is never decoded (a guessed offset would show plausible-looking wrong numbers); its
 //! raw contents still go into the diagnostics file so a layout can be added.
@@ -301,7 +302,66 @@ const CEZANNE: Layout = Layout {
     skin_temp: s(23),
 };
 
-pub(crate) const LAYOUTS: &[&Layout] = &[&RAPHAEL_2CCD, &RAPHAEL_1CCD, &PHOENIX, &CEZANNE];
+/// Zen 5 desktop (Granite Ridge), 1 CCD (9600X, 9700X, 9800X3D …), table size 0x724 (the cells
+/// after 456 stay zero). Found here, cell by cell, against HWiNFO 8.60's shared memory.
+///
+/// Checked on a Ryzen 7 9700X (ASUS ROG CROSSHAIR X870E HERO, SMU 98.84.0, 2026-12-16): two
+/// recordings of about 70 s, idle, one busy thread on core 3, then five; HWiNFO's values are about
+/// one second behind the table. PPT 2/3 (limit 142 W = the 105 W TDP setting), TDC 8/9 (110 A),
+/// EDC limit 63 (170 A), thermal limit 10 (95 °C) and the die average 11, the SVI3 blocks at
+/// 48/53/58 (VID, voltage, current, power, VRM temperature for VDDCR_VDD, VDDCR_SOC, VDD_MISC; the
+/// VRM temperatures 46 / 41.7 / 49 °C are identical to HWiNFO's), IOD hot spot 278, FCLK / UCLK /
+/// MCLK 71/75/79 (2000 / 2600 / 2600 MHz), per-core power 301, temperature 317 and effective clock
+/// 333 (GHz; core 3 under load 5.62 GHz, HWiNFO 5630 MHz), C0 residency 341 (%). As on Raphael no
+/// cell tracks HWiNFO's EDC current, so the EDC value is not shown. 325 is each core's clock as
+/// ratio × 100 MHz, which this board's 105 MHz reference clock makes 5 % low (HWiNFO's "Clock"
+/// 5660 MHz, the cell 5.37 GHz): not used. 309 looks like per-core voltage but is a time average
+/// (1.25–1.30 V while HWiNFO's per-core VID reads 1.32 V): not shown. Also seen, not used: IOD
+/// average 106. 0x620205 (2 CCDs) has more per-core slots, so its offsets after the scalars differ:
+/// not decoded.
+const GRANITE_RIDGE_1CCD: Layout = Layout {
+    version: 0x0062_0105,
+    size: 0x724,
+    checked: true,
+    slots: 8,
+    ppt_limit: s(2),
+    ppt: s(3),
+    tdc_limit: s(8),
+    tdc: s(9),
+    edc_limit: s(63),
+    edc: None,
+    thm_limit: s(10),
+    thm: s(11),
+    thm_label: tk!("晶片平均温度"),
+    svi_vdd: s(49),
+    svi_soc: s(54),
+    svi_misc: s(59),
+    svi_vrm_temp: true,
+    vddp: None,
+    iod_temp: s(278),
+    soc_temp: None,
+    fclk: s(71),
+    uclk: s(75),
+    mclk: s(79),
+    core_power: s(301),
+    core_volt: None,
+    core_temp: s(317),
+    core_freq: s(325),
+    core_freq_eff: s(333),
+    svi: 3,
+    stapm_limit: None,
+    stapm: None,
+    ppt_fast_limit: None,
+    ppt_fast: None,
+    ppt_slow_limit: None,
+    ppt_slow: None,
+    gfx_temp: None,
+    l3_temp: None,
+    skin_limit: None,
+    skin_temp: None,
+};
+
+pub(crate) const LAYOUTS: &[&Layout] = &[&RAPHAEL_2CCD, &RAPHAEL_1CCD, &PHOENIX, &CEZANNE, &GRANITE_RIDGE_1CCD];
 
 pub(crate) fn layout(version: u32) -> Option<&'static Layout> {
     LAYOUTS.iter().copied().find(|l| l.version == version)
@@ -714,6 +774,37 @@ mod tests {
         assert!(decode(&RAPHAEL_2CCD, &t, 8).is_err());
     }
 
+    /// Ryzen 7 9700X / ASUS ROG CROSSHAIR X870E HERO, one thread busy on core 3. HWiNFO 8.60, one
+    /// second later (it trails the table by about that much): CPU PPT 79.3 W, TDC 36.5 A, die
+    /// average 72.7 °C, VDDCR_VDD 1.345 V / 36.4 A / 49.0 W / VRM 46 °C, VDDCR_SOC 1.25 V / 16.6 W /
+    /// VRM 41.4 °C, MISC 7.2 A / VRM 49 °C, IOD hot spot 48.5 °C, core 3 13.5 W / 72.6 °C / 5629 MHz
+    /// effective, core 0 8.9 W / 61.3 °C.
+    #[test]
+    fn granite_ridge_9700x() {
+        let t = cells(include_str!("testdata/pm_620105_9700x.txt"));
+        assert_eq!(t.len(), 457);
+        let l = layout(0x0062_0105).unwrap();
+        let n = decode(l, &t, 8).unwrap();
+        let r1 = |v: Option<f64>| v.map(|x| (x * 10.0).round() / 10.0);
+        let r3 = |v: Option<f64>| v.map(|x| (x * 1000.0).round() / 1000.0);
+        assert!(n.checked);
+        assert_eq!((r1(n.ppt), r1(n.ppt_limit)), (Some(76.8), Some(142.0)));
+        assert_eq!((r1(n.tdc), r1(n.tdc_limit)), (Some(34.6), Some(110.0)));
+        assert_eq!((n.edc, r1(n.edc_limit)), (None, Some(170.0)));
+        assert_eq!((r1(n.thm), r1(n.thm_limit), n.thm_label), (Some(72.1), Some(95.0), "晶片平均温度"));
+        assert_eq!((r3(n.vdd.volts), r1(n.vdd.amps), r1(n.vdd.watts), r1(n.vdd.vrm_temp)), (Some(1.346), Some(34.7), Some(46.7), Some(46.0)));
+        assert_eq!((r3(n.soc.volts), r1(n.soc.amps), r1(n.soc.watts), r1(n.soc.vrm_temp)), (Some(1.25), Some(13.4), Some(16.8), Some(41.0)));
+        assert_eq!((r3(n.misc.volts), r1(n.misc.amps), r1(n.misc.vrm_temp)), (Some(1.1), Some(7.2), Some(49.0)));
+        assert_eq!((r1(n.iod_temp), n.vddp, n.soc_temp), (Some(48.3), None, None));
+        assert_eq!((n.fclk, n.uclk, n.mclk), (Some(2000.0), Some(2600.0), Some(2600.0)));
+        assert_eq!(n.cores.len(), 8);
+        let c3 = &n.cores[3];
+        assert_eq!((r1(c3.power), c3.voltage, c3.mhz, r1(c3.temp)), (Some(13.3), None, Some(5645.0), Some(72.1)));
+        assert_eq!((r1(n.cores[0].power), r1(n.cores[0].temp)), (Some(9.0), Some(61.3)));
+        // neither Raphael layout fits this table
+        assert!(decode(&RAPHAEL_1CCD, &t, 8).is_err());
+    }
+
     /// Ryzen 9 5980HX / ASUS ROG Strix G513QY, one thread busy on core 2. HWiNFO 8.60, 0.3 s
     /// earlier: CPU PPT 31.7 W (APU PPT; limit 90 W), APU STAPM 46.0 W (21.3 % of 216 W), TDC 23.0 A,
     /// EDC 126.7 A, CPU Core 80.9 °C, SoC 59.4 °C, APU GFX 58.0 °C, L3 63.1 °C, skin 35.56 °C, SVI2 core
@@ -770,8 +861,16 @@ mod tests {
         let mut f = std::fs::File::create(&path).unwrap();
         writeln!(f, "# code={} version={version:#08X} base={base:#X} smu_fw={}", code_name(code), smu_version_text(fw)).unwrap();
         for _ in 0..n {
-            let t = read_table(&m, PAGE_CELLS, 2000).unwrap();
             let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+            let t = match read_table(&m, PAGE_CELLS, 2000) {
+                Ok(t) => t,
+                Err(e) => {
+                    // a busy bus or a slow SMU under load: note it and keep recording
+                    writeln!(f, "# {ms} read failed: {e}").unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(1000));
+                    continue;
+                }
+            };
             let hex: Vec<String> = t.iter().map(|v| format!("{:08X}", v.to_bits())).collect();
             writeln!(f, "{ms} {}", hex.join(" ")).unwrap();
             f.flush().unwrap();
