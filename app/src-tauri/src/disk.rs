@@ -808,7 +808,12 @@ pub fn scan(rep: &Reporter) -> DiskScan {
         d.tool = tool_for(&d.model);
     }
     disks.sort_by_key(|d| (d.index < 0, d.index));
-    out.note = if exe.is_none() {
+    // NVMe drives come complete from Windows' own driver: with only those (13900KS: one Netac NVMe
+    // drive), neither smartmontools nor admin rights would add anything to the page
+    let all_read = !disks.is_empty() && disks.iter().all(|d| d.source != "Windows");
+    out.note = if all_read {
+        String::new()
+    } else if exe.is_none() {
         tr!("安装 smartmontools（开源的硬盘检测工具）后能看到寿命、写入量、错误记录，还能读移动硬盘盒里的 SSD")
     } else if !out.admin {
         tr!("以管理员身份运行才能读取详细的 SMART 数据")

@@ -2138,7 +2138,7 @@ function pageDisks() {
   if (!ds) return h + (S.disksLoading ? loadingBlock(t("正在读取硬盘信息…")) : "");
   h += `<div class="toolbar"><span class="muted">${ds.smartctl ? `smartmontools ${esc(ds.smartctl)}` : esc(t("未安装 smartmontools"))} · ${esc(ds.admin ? t("管理员模式") : t("普通权限"))}</span><span class="grow"></span>
     ${!ds.smartctl ? `<button class="btn" data-act="install-smartctl" ${busy ? "disabled" : ""}>${esc(t("安装 smartmontools"))}</button>` : ""}
-    ${!ds.admin ? `<button class="btn" data-act="admin">${esc(t("以管理员身份重新打开"))}</button>` : ""}
+    ${!ds.admin && ds.note ? `<button class="btn" data-act="admin">${esc(t("以管理员身份重新打开"))}</button>` : ""}
     <button class="btn" data-act="scan-disks" ${S.disksLoading || busy ? "disabled" : ""}>${S.disksLoading ? `<i class="spin"></i> ${esc(t("检查中"))}` : esc(t("重新检查"))}</button></div>`;
   if (ds.note) h += `<div class="note info">${esc(ds.note)}</div>`;
   if (!ds.disks.length) h += `<div class="panel empty">${esc(t("没有读到硬盘"))}</div>`;
