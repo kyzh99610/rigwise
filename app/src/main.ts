@@ -860,11 +860,15 @@ async function runAppUpdates(list: AppUpdate[], merge = false) {
   } catch (e) {
     toast(errText(e), "bad");
   } finally {
-    await endJob();
+    // endJob starts the apps queued meanwhile (on a timer that can fire while it still awaits), so
+    // settle this job's rows and decide about the rescan before it: clearing them afterwards wiped
+    // the queued batch's "排队中" rows back to 现在就装, and the app scan then ran in the middle of
+    // that batch (2026-12-17, 0.7.7)
+    const queued = appQueue.length > 0;
     S.appStatus = Object.fromEntries(appQueue.map((u) => [u.id, S.appStatus[u.id]]).filter(([, st]) => st));
+    await endJob();
     await refreshReboot();
-    if (appQueue.length) runQueuedApps();
-    else void scanApps();
+    if (!queued) void scanApps();
   }
 }
 
