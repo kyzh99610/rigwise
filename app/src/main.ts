@@ -2784,7 +2784,7 @@ type MemModule = {
 type Memory = { total: number; used: number; load: number; slots: number; max_capacity: number; modules: MemModule[]; channels: string };
 type NvGpu = {
   index: number; name: string; driver: string; vbios: string; cores: number | null; mem_total: number; bar1_total: number; pcie_now: string;
-  pcie_max: string; pcie_slot_gen: number | null; clock_gpu_max: number | null; clock_mem_max: number | null; power_limit: number | null; power_default: number | null;
+  pcie_max: string; pcie_slot_gen: number | null; pcie_replays?: number | null; clock_gpu_max: number | null; clock_mem_max: number | null; power_limit: number | null; power_default: number | null;
   power_min: number | null; power_max: number | null; fan_manual?: number | null;
 };
 type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null };
@@ -3094,6 +3094,7 @@ function pageHardware() {
         ${kv(t("驱动版本"), esc(nv?.driver || g.driver))}
         ${kv(t("驱动日期"), esc(g.driver_date))}
         ${nv ? kv(t("PCIe 连接"), `${esc(nv.pcie_now)}<span class="muted small">${esc(nv.pcie_slot_gen ? t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；空闲时会自动降速）", { max: nv.pcie_max, slot: nv.pcie_slot_gen }) : t("（最高 {max}，空闲时会自动降速）", { max: nv.pcie_max }))}</span>`) : g.link ? kv(t("PCIe 连接"), `${esc(g.link.now)}<span class="muted small">${esc(t("（最高 {max}）", { max: g.link.max }))}</span>`) : ""}
+        ${nv?.pcie_replays ? kv(t("PCIe 数据重传"), `<span class="${nv.pcie_replays >= 100 ? "warn-text" : ""}">${esc(t("这次开机以来 {n} 次", { n: fx(nv.pcie_replays) }))}</span><span class="muted small">${esc(t("（数据出错后重发；正常的连接是 0 次）"))}</span>`) : ""}
         ${kv("Resizable BAR", esc(rebar))}
         ${nv?.cores ? kv(t("CUDA 核心"), fx(nv.cores)) : ""}
         ${nv?.power_limit ? kv(t("功耗墙"), `${fx(nv.power_limit)} W<span class="muted small">${esc(t("（默认 {def} W，可调 {min}–{max} W）", { def: fx(nv.power_default), min: fx(nv.power_min), max: fx(nv.power_max) }))}</span>`) : ""}

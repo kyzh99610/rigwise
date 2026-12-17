@@ -456,10 +456,10 @@ fn hw_error_tips(h: &HwInfo, t: &mut Vec<Tip>, crashes: u32) {
         let place = if g.place.is_empty() { tr!("PCIe 设备") } else { g.place.clone() };
         // an NVIDIA card behind this port whose slot already runs below the card's generation (set to
         // Gen 4 in the BIOS, as a PCIe 4.0 riser cable needs): don't tell them to set what is set
-        let held = g
-            .dev_bus
-            .and_then(|b| h.gpus.iter().filter_map(|x| x.nv.as_ref()).find(|nv| nv.bus == Some(b)))
-            .and_then(|nv| Some((nv.pcie_slot_gen?, pcie_gen(&nv.pcie_max)?)));
+        let nv_behind = g.dev_bus.and_then(|b| h.gpus.iter().filter_map(|x| x.nv.as_ref()).find(|nv| nv.bus == Some(b)));
+        let held = nv_behind.and_then(|nv| Some((nv.pcie_slot_gen?, pcie_gen(&nv.pcie_max)?)));
+        // the card's own count of resent packets since this start: 0 confirms the link is clean now
+        let clean_now = nv_behind.is_some_and(|nv| nv.pcie_replays == Some(0));
         // the card behind the port is known: name its power cables instead of "for a graphics card"
         let card_behind = held.is_some()
             || g.dev_bus.is_some_and(|b| h.gpus.iter().any(|x| x.bus == Some(b) || x.nv.as_ref().is_some_and(|nv| nv.bus == Some(b))));
@@ -472,7 +472,11 @@ fn hw_error_tips(h: &HwInfo, t: &mut Vec<Tip>, crashes: u32) {
                 [&s1, &s2, ""]
             }
             Some((slot, card)) => {
-                s1 = tr!("这个插槽现在限制在 PCIe {slot}.0（显卡支持 {card}.0），这次开机以来没再出错。如果是出错之后才改成 PCIe {slot}.0 的，问题就已经解决了，不用再改 BIOS", slot, card);
+                s1 = if clean_now {
+                    tr!("这个插槽现在限制在 PCIe {slot}.0（显卡支持 {card}.0），这次开机以来没再出错，显卡驱动记录的数据重传也是 0 次。如果是出错之后才改成 PCIe {slot}.0 的，问题就已经解决了，不用再改 BIOS", slot, card)
+                } else {
+                    tr!("这个插槽现在限制在 PCIe {slot}.0（显卡支持 {card}.0），这次开机以来没再出错。如果是出错之后才改成 PCIe {slot}.0 的，问题就已经解决了，不用再改 BIOS", slot, card)
+                };
                 s2 = tr!("以后还出现的话：关机断电后把显卡重新插紧；竖装用了转接线的话，把转接线两头都重新插紧，或者换一根转接线");
                 s3 = cable;
                 [&s1, &s2, &s3]
@@ -498,6 +502,35 @@ fn hw_error_tips(h: &HwInfo, t: &mut Vec<Tip>, crashes: u32) {
             &how,
         ).renew(&g.last));
     }
+    // an NVIDIA card resending many packets since this start, with no PCIe error Windows recorded for
+    // it this start: many boards never report corrected PCIe errors to Windows, the card counts anyway.
+    // 100 is a round number chosen here, not measured: a clean link stays at 0.
+    for g in &h.gpus {
+        let Some(nv) = g.nv.as_ref() else { continue };
+        let Some(n) = nv.pcie_replays.filter(|n| *n >= 100) else { continue };
+        if he.groups.iter().any(|e| e.kind == "pcie" && e.since_boot && e.dev_bus.is_some() && e.dev_bus == nv.bus) {
+            continue;
+        }
+        let held = nv.pcie_slot_gen.is_some();
+        let speed = if held {
+            tr!("插槽已经限制在 PCIe {slot}.0，还是要重发，多半是接触问题。", slot = nv.pcie_slot_gen.unwrap_or(0))
+        } else {
+            tr!("PCIe 5.0 的显卡：BIOS 里把显卡插槽的速度从“自动”改成 Gen 4，信号要求低很多，性能几乎不变。竖装用的转接线很多只支持 PCIe 4.0（不少机箱自带的就是），这时一定要改")
+        };
+        let mut how = vec![tr!("关机断电后把显卡重新插紧；竖装用了转接线的话，把转接线两头都重新插紧，还不行就换一根转接线，或者先把显卡直插在主板上试试")];
+        if !held && pcie_gen(&nv.pcie_max).is_some_and(|x| x >= 5) {
+            how.push(speed.clone());
+        }
+        how.push(tr!("检查显卡的供电线，两头都要插到底"));
+        let detail = if held {
+            format!("{}{}", tr!("显卡和主板之间传的数据出错时要重发一次，NVIDIA 驱动记下了这次开机以来重发的次数。正常的连接是 0 次；偶尔几次不影响使用，很多的话说明显卡和主板之间的信号不稳，会导致卡顿、黑屏或掉驱动。"), speed)
+        } else {
+            tr!("显卡和主板之间传的数据出错时要重发一次，NVIDIA 驱动记下了这次开机以来重发的次数。正常的连接是 0 次；偶尔几次不影响使用，很多的话说明显卡和主板之间的信号不稳，会导致卡顿、黑屏或掉驱动。")
+        };
+        let how: Vec<&str> = how.iter().map(|s| s.as_str()).collect();
+        t.push(tip("e4b2569f", "info", &tr!("稳定性"), &tr!("{gpu} 的 PCIe 连接这次开机以来重传了 {n} 次", gpu = g.name, n), &detail, &how));
+    }
+
     // errors from a part Windows doesn't name (neither CPU, memory nor PCIe)
     let other = |fatal| he.groups.iter().filter(|g| g.kind == "other" && g.fatal == fatal).map(|g| g.count).sum::<u32>();
     let fatal = other(true);
@@ -1580,6 +1613,22 @@ mod tests {
     }
 
     #[test]
+    fn pcie_replays_without_whea() {
+        // a PCIe 5.0 card straight in an "auto" slot, many resends, nothing in Windows' error log
+        let mut h = crate::hw::HwInfo::default();
+        let nv = crate::nvml::NvGpu { bus: Some(1), pcie_max: "PCIe 5.0 x16".into(), pcie_replays: Some(250), ..Default::default() };
+        h.gpus = vec![crate::hw::GpuInfo { name: "NVIDIA GeForce RTX 5080".into(), nv: Some(nv), ..Default::default() }];
+        let find = |h: &crate::hw::HwInfo| super::tips(h, false).into_iter().find(|x| x.id == "e4b2569f");
+        let r = find(&h).expect("replay tip");
+        assert!(r.level == "info" && r.how.len() == 3 && r.how[1].contains("改成 Gen 4") && !r.detail.contains("已经限制"), "{r:?}");
+        // a PCIe 4.0 card: no Gen 4 advice; a few resends: nothing
+        h.gpus[0].nv.as_mut().unwrap().pcie_max = "PCIe 4.0 x16".into();
+        assert_eq!(find(&h).expect("replay tip").how.len(), 2);
+        h.gpus[0].nv.as_mut().unwrap().pcie_replays = Some(12);
+        assert!(find(&h).is_none());
+    }
+
+    #[test]
     fn unlimited_shader_cache() {
         // the 13900KS test PC: unlimited, 28.5 GB, 27.5 GB not used for 30 days
         let mut h = intel(0xB7, "13th Gen Intel(R) Core(TM) i9-13900KS", "0x12F");
@@ -1847,10 +1896,24 @@ mod tests {
         assert!(old.how[0].contains("PCIe 4.0（显卡支持 5.0）") && !old.how.iter().any(|x| x.contains("改成 Gen 4")), "{old:?}");
         assert_eq!(old.how[2], "检查显卡的供电线，两头都要插到底");
         assert_eq!(old.level, "info", "errors from before this start, the slot held at 4.0 now");
+        assert!(!old.how[0].contains("重传也是 0 次"), "no replay count read: {old:?}");
+        // the card's own replay counter at 0 (as on the 13900KS after two days): said as confirmation
+        h.gpus[0].nv.as_mut().unwrap().pcie_replays = Some(0);
+        assert!(slot(&h).how[0].contains("显卡驱动记录的数据重传也是 0 次"), "{:?}", slot(&h));
+        // many resends since this start, but the errors Windows has are older: the replay tip shows too
+        h.gpus[0].nv.as_mut().unwrap().pcie_replays = Some(5000);
+        let t = super::tips(&h, false);
+        let r = t.iter().find(|x| x.id == "e4b2569f").expect("replay tip");
+        assert!(r.title == "NVIDIA GeForce RTX 5070 的 PCIe 连接这次开机以来重传了 5000 次" && r.detail.contains("已经限制在 PCIe 4.0") && r.how.len() == 2, "{r:?}");
+        h.gpus[0].nv.as_mut().unwrap().pcie_replays = Some(0);
         // errors at the speed in use now: the riser or the seating, not the speed setting
         h.os.hw_errors.groups[0].since_boot = true;
         let now = slot(&h);
         assert!(now.how[0].contains("已经是 PCIe 4.0") && now.how[0].contains("转接线") && now.level == "warn", "{now:?}");
+        // errors this start on that card: the error tip says it, no second tip about resends
+        h.gpus[0].nv.as_mut().unwrap().pcie_replays = Some(5000);
+        assert!(!super::tips(&h, false).iter().any(|x| x.id == "e4b2569f"));
+        h.gpus[0].nv.as_mut().unwrap().pcie_replays = Some(0);
         // a device that isn't that card gets the usual advice
         h.os.hw_errors.groups[0].dev_bus = Some(2);
         let other = slot(&h);
