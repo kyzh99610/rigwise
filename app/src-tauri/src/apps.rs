@@ -800,6 +800,64 @@ fn is_guid_key(name: &str) -> bool {
         && parts.iter().zip([8, 4, 4, 4, 12]).all(|(p, n)| p.len() == n && p.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
+/// "{BCCBDF6A-9448-4838-944B-2CB9539D572E}" → "A6FDBCCB8449838449B4C29B35D975E2": how Windows
+/// Installer names a product's keys under ...\Installer\Products.
+fn packed_guid(guid: &str) -> Option<String> {
+    if !is_guid_key(guid) {
+        return None;
+    }
+    let h: Vec<char> = guid.trim_matches(['{', '}']).chars().filter(|c| *c != '-').map(|c| c.to_ascii_uppercase()).collect();
+    let mut out: String = h[0..8].iter().rev().chain(h[8..12].iter().rev()).chain(h[12..16].iter().rev()).collect();
+    for pair in h[16..32].chunks(2) {
+        out.push(pair[1]);
+        out.push(pair[0]);
+    }
+    Some(out)
+}
+
+/// A machine-wide MSI product whose registration is half gone: Windows Installer still keeps its
+/// install data and cached package (UserData\S-1-5-18), but the published product key under
+/// Classes\Installer\Products is missing, so it answers "not installed" (1605) to an uninstall
+/// and winget can't remove the old version before installing the new one. Seen 2026-12-17 on
+/// the 9700X workstation: Blender 5.3.0 and 5.2.2 (8 of 140 machine-wide products, most of them
+/// leftovers of removed programs). Returns the cached package, only from Windows' own
+/// administrator-only Installer folder.
+fn broken_msi_cache(arp: &InstalledApp) -> Option<PathBuf> {
+    if arp.scope != "machine" {
+        return None;
+    }
+    let packed = packed_guid(&arp.key_name)?;
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    if hklm.open_subkey_with_flags(format!(r"SOFTWARE\Classes\Installer\Products\{packed}"), KEY_READ).is_ok() {
+        return None;
+    }
+    let props = hklm
+        .open_subkey_with_flags(format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\S-1-5-18\Products\{packed}\InstallProperties"), KEY_READ)
+        .ok()?;
+    let pkg = PathBuf::from(reg_str(&props, "LocalPackage"));
+    let cache = PathBuf::from(util::env("windir")).join("Installer");
+    let in_cache = pkg.parent().is_some_and(|d| d.to_string_lossy().eq_ignore_ascii_case(&cache.to_string_lossy()));
+    let is_msi = pkg.extension().is_some_and(|e| e.eq_ignore_ascii_case("msi"));
+    (in_cache && is_msi && pkg.is_file()).then_some(pkg)
+}
+
+/// Install the product again from its cached package, which publishes its registration again
+/// (files of the same version are left as they are). Checked by hand on Blender 5.3.0 first: the
+/// product state went from 2 to 5 and winget's update to 5.3.1 then went through.
+fn reregister_msi(pkg: &Path, log_dir: &Path) -> Result<(), String> {
+    let log_file = log_dir.join("reregister.log");
+    let mut cmd = child_cmd("msiexec.exe");
+    cmd.raw_arg(format!("/i \"{}\" ALLUSERS=1 /qn /norestart /l*v \"{}\"", pkg.display(), log_file.display()));
+    let o = util::run_cmd(cmd, INSTALL_TIMEOUT)?;
+    if o.timed_out {
+        return Err(crate::i18n::t(TIMEOUT_MSG));
+    }
+    match o.code.unwrap_or(-1) as i64 {
+        0 | 3010 | 1641 => Ok(()),
+        code => Err(msi_code_text(code).unwrap_or_else(|| tr!("安装程序返回错误代码 {code}", code))),
+    }
+}
+
 /// Is it safe to run the verified installer ourselves (instead of letting winget download it again)?
 fn direct_install_ok(inst: &InstallerInfo, arp: Option<&InstalledApp>) -> Result<(), String> {
     let arp = arp.ok_or_else(|| tr!("没能对应到已安装的记录"))?;
@@ -952,6 +1010,9 @@ fn winget_error_text(code: u32, out: &str, id: &str) -> String {
             404 | 410 => tr!("软件厂商的下载地址已经失效（HTTP {status}）。等 winget 清单更新后再试，或者到厂商官网下载", status),
             _ => tr!("软件厂商的下载服务器出错了（HTTP {status}），请过一段时间再试", status),
         };
+    }
+    if code == 0x8A150030 && out.contains("1605") {
+        return tr!("winget 要先卸载旧版本，可是 Windows Installer 说旧版本没有安装（1605）：旧版本在 Windows Installer 里的登记已经不完整了，常见于注册表清理工具删过 Installer 下的项。可以到软件官网下载新版本直接安装");
     }
     if code == 0x8A15007D && !id.is_empty() {
         return tr!("这个软件是按“仅当前用户”装的，winget 不允许以管理员身份更新它。请在普通的命令行窗口（不是管理员）里运行 winget upgrade --id {id} -e 更新它", id);
@@ -1465,7 +1526,28 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
             args.push(extra);
         }
         let refs: Vec<&str> = args.iter().map(|x| x.as_str()).collect();
-        match winget(&refs, INSTALL_TIMEOUT) {
+        let mut out = winget(&refs, INSTALL_TIMEOUT);
+        // winget removes the old version first (UpgradeBehavior uninstallPrevious) and Windows
+        // Installer answers 1605, "not installed": the old version's registration is half gone.
+        // Publish it again from Windows' own cached package, then try once more.
+        let old_unknown = out.as_ref().is_ok_and(|o| !o.timed_out && o.code_u32() == Some(0x8A150030) && o.stdout.contains("1605"));
+        if let Some(pkg) = arp.filter(|_| old_unknown).and_then(broken_msi_cache) {
+            rep.send(item, "install", &tr!("旧版本在 Windows Installer 里的登记不完整，winget 卸不掉它。正在用 Windows 缓存的旧版本安装包补回登记…"));
+            match reregister_msi(&pkg, &work) {
+                Ok(()) => {
+                    let m = tr!("✔ 旧版本 {old} 在 Windows Installer 里的登记不完整（winget 先卸载旧版本时得到 1605），已用 Windows 缓存的安装包补回登记，再装了一次", old = shown_old_version(u, arp));
+                    log(&tr!("{id}：{message}", id = u.id, message = m));
+                    res.checks.push(m);
+                    rep.send(item, "install", &installing);
+                    out = winget(&refs, INSTALL_TIMEOUT);
+                }
+                Err(e) => {
+                    log(&tr!("{id}：补回旧版本的 Windows Installer 登记失败：{e}", id = u.id, e = e.clone()));
+                    res.checks.push(tr!("⚠ 旧版本在 Windows Installer 里的登记不完整，补回登记没成功：{e}", e));
+                }
+            }
+        }
+        match out {
             // winget was stopped, but the installer it started keeps running on its own
             Ok(o) if o.timed_out => InstallRun::timeout(),
             Ok(o) => {
@@ -1907,6 +1989,18 @@ mod tests {
         }
     }
 
+    /// Installed machine-wide MSI products whose registration is half gone (read-only).
+    /// `cargo test --lib live_broken_msi -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_broken_msi() {
+        for a in installed_apps() {
+            if let Some(pkg) = broken_msi_cache(&a) {
+                println!("{} {} {} -> {}", a.name, a.version, a.key_name, pkg.display());
+            }
+        }
+    }
+
     /// `files_ahead` against a real exe (cmd.exe) under a made-up stale entry.
     #[test]
     #[ignore]
@@ -2102,6 +2196,9 @@ mod tests {
     fn direct_install_type_must_match() {
         let guid = "{23170F69-40C1-2702-2409-000001000000}";
         assert!(is_guid_key(guid));
+        assert_eq!(packed_guid("{BCCBDF6A-9448-4838-944B-2CB9539D572E}").as_deref(), Some("A6FDBCCB8449838449B4C29B35D975E2"));
+        assert_eq!(packed_guid("{89f38cab-6a94-4b76-9839-0af9118c1e8e}").as_deref(), Some("BAC83F9849A667B48993A09F11C8E1E8"));
+        assert_eq!(packed_guid("7-Zip"), None);
         assert!(!is_guid_key("7-Zip"));
         assert!(!is_guid_key("{23170F69-40C1-2702-2409-000001000000}_is1"));
         let msi = InstallerInfo { itype: "msi".into(), scope: "user".into(), ..Default::default() };

@@ -2859,5 +2859,10 @@
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "能自動做的都試過了，還是裝不上。最後一招：設定 → 系統 → 復原 →「使用 Windows 更新修復問題」，它會重新安裝目前版本的 Windows，保留檔案、應用程式和設定（約 1 小時）",
   "{name}：Windows 应用列表里这条 {v} 的记录指向的文件夹和卸载程序都已经不在了（软件已经删掉，只剩记录），不提示更新。这条记录可以在“注册表清理”页清掉": "{name}：Windows 應用程式清單裡這筆 {v} 的記錄所指的資料夾和解除安裝程式都已經不在了（軟體已經刪掉，只剩記錄），不提示更新。這筆記錄可以在「登錄檔清理」頁清掉",
   "{name}：程序文件已经是 {v}，比 winget 提供的 {new} 还新（软件自己更新过，Windows 应用列表里还写着 {old}），不提示更新，免得装回旧版本": "{name}：程式檔案已經是 {v}，比 winget 提供的 {new} 還新（軟體自己更新過，Windows 應用程式清單裡還寫著 {old}），不提示更新，免得裝回舊版本",
-  "ℹ 这个软件在 Windows 的应用列表里还有别的记录（版本 {list}），这次没有动它们": "ℹ 這個軟體在 Windows 的應用程式清單裡還有別的記錄（版本 {list}），這次沒有動它們"
+  "ℹ 这个软件在 Windows 的应用列表里还有别的记录（版本 {list}），这次没有动它们": "ℹ 這個軟體在 Windows 的應用程式清單裡還有別的記錄（版本 {list}），這次沒有動它們",
+  "winget 要先卸载旧版本，可是 Windows Installer 说旧版本没有安装（1605）：旧版本在 Windows Installer 里的登记已经不完整了，常见于注册表清理工具删过 Installer 下的项。可以到软件官网下载新版本直接安装": "winget 要先解除安裝舊版本，可是 Windows Installer 說舊版本沒有安裝（1605）：舊版本在 Windows Installer 裡的登記已經不完整了，常見於登錄檔清理工具刪過 Installer 下的項目。可以到軟體官網下載新版本直接安裝",
+  "旧版本在 Windows Installer 里的登记不完整，winget 卸不掉它。正在用 Windows 缓存的旧版本安装包补回登记…": "舊版本在 Windows Installer 裡的登記不完整，winget 移除不了它。正在用 Windows 快取的舊版本安裝套件補回登記…",
+  "✔ 旧版本 {old} 在 Windows Installer 里的登记不完整（winget 先卸载旧版本时得到 1605），已用 Windows 缓存的安装包补回登记，再装了一次": "✔ 舊版本 {old} 在 Windows Installer 裡的登記不完整（winget 先解除安裝舊版本時得到 1605），已用 Windows 快取的安裝套件補回登記，再裝了一次",
+  "{id}：补回旧版本的 Windows Installer 登记失败：{e}": "{id}：補回舊版本的 Windows Installer 登記失敗：{e}",
+  "⚠ 旧版本在 Windows Installer 里的登记不完整，补回登记没成功：{e}": "⚠ 舊版本在 Windows Installer 裡的登記不完整，補回登記沒成功：{e}"
 }
