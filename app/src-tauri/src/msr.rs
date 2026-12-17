@@ -578,6 +578,24 @@ pub fn dump() -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Tctl and the CCD temperatures read 20 times a second (RIGWISE_CCD_SECS, default 60), one line
+    /// per read: unix ms, Tctl, CCD temperatures. The CCD sensor follows short bursts of work within
+    /// milliseconds, so this shows how much a once-a-second reading depends on its moment.
+    #[test]
+    #[ignore]
+    fn live_ccd_rate() {
+        let secs: u64 = std::env::var("RIGWISE_CCD_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+        let mut m = super::CpuMon::new().expect("PawnIO and an AMD or Intel CPU");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        while std::time::Instant::now() < end {
+            let n = m.sample();
+            let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+            let ccds: Vec<String> = n.ccds.iter().map(|c| format!("{c:.3}")).collect();
+            println!("{ms} {:.3} {}", n.tctl.unwrap_or(f64::NAN), ccds.join(" "));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
     #[test]
     fn energy_wraps() {
         let mut e = super::Energy::new(0);

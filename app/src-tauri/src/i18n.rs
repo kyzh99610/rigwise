@@ -360,6 +360,16 @@ pub fn translations() -> HashMap<String, String> {
 mod tests {
     use super::*;
 
+    /// What the self-update does before it starts the installer: save the window's language for
+    /// the installer when none is saved (HKCU, this account).
+    #[test]
+    #[ignore]
+    fn live_keep_installer_language() {
+        println!("before: {:?}", installer_language());
+        keep_installer_language();
+        println!("after: {:?}", installer_language());
+    }
+
     #[test]
     fn installer_language_ids_round_trip() {
         for (code, _, _) in LANGS {
