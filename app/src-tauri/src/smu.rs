@@ -915,6 +915,56 @@ mod tests {
         ring0::clean_exit();
     }
 
+    /// Does another program have the SMU copy the table? First reads the page 4 times a second
+    /// without asking for a fresh copy (RIGWISE_SMU_SECS, default 30): every change then came from
+    /// someone else's "transfer table to DRAM". Then refreshes it ourselves once a second for as
+    /// long and compares PPT with the RAPL energy counter over the same seconds.
+    /// Elevated prompt and PawnIO: cargo test --lib live_smu_others -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_smu_others() {
+        use std::time::{Duration, Instant};
+        let (m, code, version, _, _) = open_raw().expect("open the SMU table");
+        let l = layout(version).expect("a known table version");
+        let secs: u64 = std::env::var("RIGWISE_SMU_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(30);
+        let cells = l.size.div_ceil(8);
+        let cores = physical_cores();
+        let read = || {
+            let _l = BusLock::take(ring0::LOCK_PCI, 2000).expect("PCI mutex");
+            floats(&m.call("ioctl_read_pm_table", &[], cells).expect("read the table"))
+        };
+        println!("code={} version={version:#08X}", code_name(code));
+        let t0 = Instant::now();
+        let mut last = read();
+        let mut changes: Vec<(u128, Option<f64>)> = vec![];
+        while t0.elapsed() < Duration::from_secs(secs) {
+            std::thread::sleep(Duration::from_millis(250));
+            let v = read();
+            if v != last {
+                changes.push((t0.elapsed().as_millis(), decode(l, &v, cores).ok().and_then(|n| n.ppt)));
+                last = v;
+            }
+        }
+        let gaps: Vec<u128> = changes.windows(2).map(|w| w[1].0 - w[0].0).collect();
+        println!("without our refresh: {} changes in {secs} s, gaps (ms) {:?}", changes.len(), gaps);
+        println!("PPT at those changes (W): {:?}", changes.iter().map(|c| c.1.map(|p| (p * 10.0).round() / 10.0)).collect::<Vec<_>>());
+        let mut cpu = crate::msr::CpuMon::new().expect("MSR module");
+        let _ = cpu.sample();
+        let (mut ppt, mut rapl) = (vec![], vec![]);
+        for _ in 0..secs {
+            std::thread::sleep(Duration::from_millis(1000));
+            let t = read_table(&m, cells, 2000).expect("refresh and read");
+            let now = cpu.sample();
+            if let (Some(p), Some(r)) = (decode(l, &t, cores).ok().and_then(|n| n.ppt), now.package_power) {
+                ppt.push(p);
+                rapl.push(r);
+            }
+        }
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+        println!("our refresh once a second: {} pairs, PPT {:.2} W, RAPL {:.2} W, PPT - RAPL {:+.2} W", ppt.len(), mean(&ppt), mean(&rapl), mean(&ppt) - mean(&rapl));
+        ring0::clean_exit();
+    }
+
     /// Needs an elevated prompt and PawnIO: cargo test --lib live_smu -- --ignored --nocapture
     /// Reads the table once a second (RIGWISE_SMU_READS times, default 8) and prints every non-zero
     /// cell with a timestamp, decoded too when the layout is known, so the cells of a new table

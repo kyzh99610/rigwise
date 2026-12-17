@@ -402,14 +402,29 @@ mod tests {
                 println!("{} pnp {} bus {:?}", c.name, c.pnp, c.bus);
             }
         }
-        for _ in 0..3 {
+        // RIGWISE_ADLX_READS (default 3) reads a second apart; with more than 3, one short line per
+        // read with the RAPL package power beside it (elevated with PawnIO), so an APU's GPUPower
+        // can be told from the whole chip's
+        let reads: usize = std::env::var("RIGWISE_ADLX_READS").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
+        let mut cpu = (reads > 3).then(|| crate::msr::CpuMon::new().ok()).flatten();
+        if let Some(c) = cpu.as_mut() {
+            let _ = c.sample();
+        }
+        for i in 0..reads {
             let t = std::time::Instant::now();
             let v = super::live();
-            println!("--- read in {} ms", t.elapsed().as_millis());
-            for g in v {
-                println!("{g:?}");
+            if reads > 3 {
+                let rapl = cpu.as_mut().and_then(|c| c.sample().package_power);
+                let gpus: Vec<String> = v.iter().map(|g| format!("{}: power {:?} board {:?} util {:?} clock {:?}", g.name, g.power, g.board_power, g.util, g.clock_gpu)).collect();
+                println!("{i:>3} RAPL {rapl:.1?} | {}", gpus.join(" | "));
+            } else {
+                println!("--- read in {} ms", t.elapsed().as_millis());
+                for g in v {
+                    println!("{g:?}");
+                }
             }
             std::thread::sleep(std::time::Duration::from_millis(1000));
         }
+        crate::ring0::clean_exit();
     }
 }
