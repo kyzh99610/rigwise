@@ -2903,7 +2903,6 @@ const fx = (v: number | null | undefined, d = 0) => (v == null || !isFinite(v) ?
 const mhz = (v: number | null | undefined) => (v ? `${fx(v)} MHz` : "—");
 const rate = (b: number) => (b >= 1e9 ? `${fx(b / 1e9, 2)} GB/s` : b >= 1e6 ? `${fx(b / 1e6, 1)} MB/s` : b >= 1e3 ? `${fx(b / 1e3, 0)} KB/s` : b > 0 ? `${fx(b)} B/s` : "0");
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
-const hmmss = (s: number) => (s >= 3600 ? `${Math.floor(s / 3600)}:${mmss(s % 3600).padStart(5, "0")}` : mmss(s));
 const kv = (k: string, v: string) => (v && v !== "—" ? `<div class="kv"><span>${esc(k)}</span><b>${v}</b></div>` : "");
 
 /** Replace one block in place (keeps open dropdowns and focus elsewhere); full render if it isn't on screen. */
@@ -3641,7 +3640,8 @@ function monBody() {
 
 function monToolbar() {
   const s = H.snap;
-  const took = s ? (s.background ? t("已采集 {time}（包括窗口关着的时候）", { time: hmmss(s.seconds) }) : t("已采集 {time}", { time: hmmss(s.seconds) })) : "";
+  // "9 小时 30 分", not "9:30:48": a duration written like a clock read as the time it was taken
+  const took = s ? (s.background ? t("已采集 {time}（包括窗口关着的时候）", { time: fmtElapsed(s.seconds * 1000) }) : t("已采集 {time}", { time: fmtElapsed(s.seconds * 1000) })) : "";
   return `<span class="muted small">${esc(took)}${s?.logging ? ` · <span class="rec">${esc(t("● 正在记录"))}</span> ${esc(s.logging.split("\\").pop() ?? "")}` : ""}</span>`;
 }
 
