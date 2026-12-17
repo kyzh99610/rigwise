@@ -732,6 +732,7 @@
   "（最高 {max}，空闲时会自动降速）": " (max {max}; slows down automatically when idle)",
   "（最高 {max}）": " (max {max})",
   "CUDA 核心": "CUDA cores",
+  "图形芯片": "GPU chip",
   "功耗墙": "Power limit",
   "（默认 {def} W，可调 {min}–{max} W）": " (default {def} W, adjustable {min}–{max} W)",
   "默认最高频率": "Default max clock",

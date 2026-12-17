@@ -732,6 +732,7 @@
   "（最高 {max}，空闲时会自动降速）": " (máx. {max}; se reduce automáticamente en reposo)",
   "（最高 {max}）": " (máx. {max})",
   "CUDA 核心": "Núcleos CUDA",
+  "图形芯片": "Chip gráfico",
   "功耗墙": "Límite de potencia",
   "（默认 {def} W，可调 {min}–{max} W）": " (predeterminado {def} W, ajustable {min}–{max} W)",
   "默认最高频率": "Frecuencia máx. predeterminada",

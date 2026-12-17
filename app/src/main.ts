@@ -2712,7 +2712,7 @@ type NvGpu = {
   pcie_max: string; clock_gpu_max: number | null; clock_mem_max: number | null; power_limit: number | null; power_default: number | null;
   power_min: number | null; power_max: number | null;
 };
-type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; nv: NvGpu | null; link: PcieLink | null };
+type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; chip: string; arch: string; nv: NvGpu | null; link: PcieLink | null };
 /** One L3 cache and the cores sharing it (a CCD on Ryzen); `vcache` = the stacked 3D V-Cache */
 type L3Domain = { size_kb: number; lps: number[]; cores: number[]; cores_text: string; vcache: boolean };
 /** AMD's 3D V-Cache Performance Optimizer; `summary` and `apps` arrive translated */
@@ -3011,6 +3011,7 @@ function pageHardware() {
         ${kv(t("显存"), g.vram ? fmtSize(nv?.mem_total || g.vram) : "")}
         ${kv(t("驱动版本"), esc(nv?.driver || g.driver))}
         ${kv(t("驱动日期"), esc(g.driver_date))}
+        ${g.chip ? kv(t("图形芯片"), esc(`${g.chip} · ${g.arch}`)) : ""}
         ${nv ? kv(t("PCIe 连接"), `${esc(nv.pcie_now)}<span class="muted small">${esc(t("（最高 {max}，空闲时会自动降速）", { max: nv.pcie_max }))}</span>`) : g.link ? kv(t("PCIe 连接"), `${esc(g.link.now)}<span class="muted small">${esc(t("（最高 {max}）", { max: g.link.max }))}</span>`) : ""}
         ${kv("Resizable BAR", esc(rebar))}
         ${nv?.cores ? kv(t("CUDA 核心"), fx(nv.cores)) : ""}

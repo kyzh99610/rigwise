@@ -49,6 +49,8 @@ mod guide;
 mod catdrv;
 mod whea;
 mod pcie;
+mod gpudb;
+mod gpuids;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};

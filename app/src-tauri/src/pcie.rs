@@ -96,12 +96,35 @@ impl Link {
     }
 }
 
+/// "PCIe 5.0 x16" with the width capped at `lanes` (NVML's maximum is kept as text).
+pub fn cap_text(text: &str, lanes: Option<u32>) -> String {
+    match (text.rsplit_once(" x"), lanes) {
+        (Some((head, w)), Some(n)) if w.parse::<u32>().is_ok_and(|w| w > n) => format!("{head} x{n}"),
+        _ => text.to_string(),
+    }
+}
+
 /// Lanes a desktop graphics card's board connects, for models whose specification lists fewer
 /// than 16 (the makers' published bus widths; only the RTX 5060 Ti is checked to report x16
 /// anyway). None for every other card and for laptop chips, whose lanes the laptop's design sets.
-/// Matched on whole words of the name Windows / the driver reports, so "RTX 5060" covers the
-/// 5060 Ti and "RX 6600" not the 6600M.
-pub fn board_lanes(name: &str) -> Option<u32> {
+/// By chip (`gpudb`) where every card on that chip has the narrower bus, else on whole words of
+/// the name Windows / the driver reports, so "RTX 5060" covers the 5060 Ti and "RX 6600" not the
+/// 6600M.
+pub fn board_lanes(name: &str, chip: Option<&crate::gpudb::Chip>) -> Option<u32> {
+    // GA106 (RTX 3060 x16, RTX 3050 x8) and Intel's DG2 (A770/A750/A580 x16, A380/A310 x8) differ
+    // per card and go by name
+    const CHIPS: &[(&str, u32)] = &[
+        ("GB206", 8), // RTX 5060 Ti, 5060
+        ("GB207", 8), // RTX 5050
+        ("AD106", 8), // RTX 4060 Ti
+        ("AD107", 8), // RTX 4060
+        ("GA107", 8), // RTX 3050 6 GB
+        ("Navi 14", 8), // RX 5500 XT, 5500, 5300
+        ("Navi 23", 8), // RX 6600, 6600 XT, 6650 XT
+        ("Navi 24", 4), // RX 6500 XT, 6400, 6300
+        ("Navi 33", 8), // RX 7600, 7600 XT
+        ("Battlemage G21", 8), // Arc B580, B570
+    ];
     const CARDS: &[(&[&str], u32)] = &[
         (&["RTX", "5060"], 8), // 5060, 5060 Ti: PCIe 5.0 x8
         (&["RTX", "5050"], 8),
@@ -112,14 +135,20 @@ pub fn board_lanes(name: &str) -> Option<u32> {
         (&["RX", "6650"], 8),
         (&["RX", "6500"], 4), // 6500 XT: PCIe 4.0 x4
         (&["RX", "6400"], 4),
+        (&["RX", "6300"], 4),
+        (&["RX", "5500"], 8), // 5500, 5500 XT
+        (&["RX", "5300"], 8),
         (&["B580"], 8), // Intel Arc
         (&["B570"], 8),
         (&["A380"], 8),
         (&["A310"], 8),
     ];
     let words: Vec<&str> = name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    if words.iter().any(|w| w.eq_ignore_ascii_case("Laptop") || w.eq_ignore_ascii_case("Mobile")) {
+    if words.iter().any(|w| w.eq_ignore_ascii_case("Laptop") || w.eq_ignore_ascii_case("Mobile")) || chip.is_some_and(|c| c.mobile) {
         return None;
+    }
+    if let Some(n) = chip.and_then(|c| CHIPS.iter().find(|(k, _)| *k == c.code)) {
+        return Some(n.1);
     }
     CARDS.iter().find(|(k, _)| words.windows(k.len()).any(|w| w.iter().zip(k.iter()).all(|(a, b)| a.eq_ignore_ascii_case(b)))).map(|(_, n)| *n)
 }
@@ -233,19 +262,29 @@ mod tests {
     #[test]
     fn boards_with_fewer_lanes_than_the_chip_reports() {
         // the 9700X workstation: Windows and NVML report x16 for every RTX 5060 Ti, an x8 card
-        assert_eq!(board_lanes("NVIDIA GeForce RTX 5060 Ti"), Some(8));
-        assert_eq!(board_lanes("NVIDIA GeForce RTX 5060 Ti #3"), Some(8));
-        assert_eq!(board_lanes("NVIDIA GeForce RTX 4060"), Some(8));
-        assert_eq!(board_lanes("AMD Radeon RX 6500 XT"), Some(4));
-        assert_eq!(board_lanes("Intel(R) Arc(TM) B580 Graphics"), Some(8));
-        assert_eq!(board_lanes("NVIDIA GeForce RTX 5070"), None);
-        assert_eq!(board_lanes("NVIDIA GeForce RTX 3050 Ti Laptop GPU"), None);
-        assert_eq!(board_lanes("AMD Radeon RX 6600M"), None);
-        assert_eq!(board_lanes("AMD Radeon RX 9070 XT"), None);
-        let l = Link::new(5, 8, 5, 16).unwrap().cap_width(board_lanes("NVIDIA GeForce RTX 5060 Ti"));
+        assert_eq!(board_lanes("NVIDIA GeForce RTX 5060 Ti", None), Some(8));
+        assert_eq!(board_lanes("NVIDIA GeForce RTX 5060 Ti #3", None), Some(8));
+        assert_eq!(board_lanes("NVIDIA GeForce RTX 4060", None), Some(8));
+        assert_eq!(board_lanes("AMD Radeon RX 6500 XT", None), Some(4));
+        assert_eq!(board_lanes("Intel(R) Arc(TM) B580 Graphics", None), Some(8));
+        assert_eq!(board_lanes("NVIDIA GeForce RTX 5070", None), None);
+        assert_eq!(board_lanes("NVIDIA GeForce RTX 3050 Ti Laptop GPU", None), None);
+        assert_eq!(board_lanes("AMD Radeon RX 6600M", None), None);
+        assert_eq!(board_lanes("AMD Radeon RX 9070 XT", None), None);
+        // by chip: an RX 5500 XT on Navi 14, an RX 7650 GRE on Navi 33 that the name table doesn't know
+        let chip = |v, d| crate::gpudb::chip(v, d);
+        assert_eq!(board_lanes("AMD Radeon RX 5500 XT", chip(0x1002, 0x7340).as_ref()), Some(8));
+        assert_eq!(board_lanes("AMD Radeon RX 7650 GRE", chip(0x1002, 0x7480).as_ref()), Some(8));
+        assert_eq!(board_lanes("AMD Radeon RX 9070 XT", chip(0x1002, 0x7550).as_ref()), None);
+        // a notebook chip never gets a desktop board's lanes
+        assert_eq!(board_lanes("NVIDIA GeForce RTX 2080", chip(0x10DE, 0x1E90).as_ref()), None);
+        let l = Link::new(5, 8, 5, 16).unwrap().cap_width(board_lanes("NVIDIA GeForce RTX 5060 Ti", None));
         assert_eq!((l.max.as_str(), l.below_max()), ("PCIe 5.0 x8", false));
         let l = Link::new(4, 4, 5, 16).unwrap().cap_width(Some(8));
         assert_eq!((l.max.as_str(), l.below_max()), ("PCIe 5.0 x8", true));
+        assert_eq!(cap_text("PCIe 5.0 x16", Some(8)), "PCIe 5.0 x8");
+        assert_eq!(cap_text("PCIe 1.1 x16", Some(8)), "PCIe 1.1 x8");
+        assert_eq!((cap_text("PCIe 4.0 x4", Some(8)), cap_text("PCIe 5.0 x16", None), cap_text("", Some(8))), ("PCIe 4.0 x4".into(), "PCIe 5.0 x16".into(), String::new()));
         // a board never raises what the chip reports
         assert_eq!(Link::new(4, 4, 4, 4).unwrap().cap_width(Some(8)).max_width, 4);
     }

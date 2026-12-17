@@ -294,7 +294,7 @@ pub fn gpus() -> Vec<NvGpu> {
             let range = l.limit_range.map(|f| unsafe { f(d, &mut pmin, &mut pmax) } == 0).unwrap_or(false);
             let name = str_of(l.name, d);
             // the chip's capability, capped where the board connects fewer lanes (RTX 5060 Ti: x16 → x8)
-            let lanes = crate::pcie::board_lanes(&name);
+            let lanes = crate::pcie::board_lanes(&name, None);
             let width_max = u32_of(l.pcie_width_max, d).map(|w| lanes.map_or(w, |n| w.min(n)));
             NvGpu {
                 index: i,
