@@ -3528,7 +3528,7 @@ function monGpu(s: Snapshot) {
       ${metric(a.integrated ? t("内存频率") : t("显存频率"), mhz(a.clock_mem))}
       ${metric(a.integrated ? t("专用显存") : t("显存占用"), a.mem_used != null && a.mem_total ? `${fmtSize(a.mem_used)} / ${fmtSize(a.mem_total)}` : "—", a.mem_used != null && a.mem_total ? pctBar((a.mem_used / a.mem_total) * 100) : "")}
       ${a.board_power != null ? metric(t("整卡功耗"), `${fx(a.board_power, 0)} W`) : ""}
-      ${a.power != null ? metric(a.integrated ? t("处理器总功耗") : t("芯片功耗"), `${fx(a.power, 0)} W`, a.integrated ? `<div class="meta">${esc(t("CPU 和核显一起算"))}</div>` : "") : ""}
+      ${a.power != null ? metric(a.integrated ? t("APU 功耗") : t("芯片功耗"), `${fx(a.power, 0)} W`, a.integrated ? `<div class="meta">${esc(t("CPU 和核显一起算"))}</div>` : "") : ""}
       ${a.fan_rpm != null ? metric(t("风扇"), `${fx(a.fan_rpm)} rpm`, a.fan_rpm === 0 ? `<div class="meta">${esc(t("低温停转"))}</div>` : "") : ""}
       ${a.voltage != null ? metric(t("核心电压"), `${fx(a.voltage / 1000, 3)} V`) : ""}
     </div></div>`;

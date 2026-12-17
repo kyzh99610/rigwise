@@ -1232,8 +1232,9 @@ impl Sampler {
                 self.push(&mut r, &format!("{k}_tbp"), &g, &tr!("整卡功耗"), "W", x, "");
             }
             if let Some(x) = gpu.power {
-                // on an APU the driver reports the whole chip: it rises with CPU-only load too
-                let (l, n) = if gpu.integrated { (tr!("处理器总功耗"), tr!("整颗芯片（CPU + 核显）的功耗，不只是核显")) } else { (tr!("芯片功耗"), String::new()) };
+                // on an APU the driver reports the whole chip, so it rises with CPU-only load too: the 8700G's
+                // matched HWiNFO's CPU PPT, the 5980HX's the SMU's core + SoC rails, 7.5 W below RAPL / STAPM
+                let (l, n) = if gpu.integrated { (tr!("APU 功耗"), tr!("AMD 显卡驱动报告的整颗 APU（CPU + 核显）的功耗，CPU 忙时也会涨。各代算法不同：有的和“CPU 封装功耗”差不多，有的只算核心和 SoC 两路供电，会低几瓦到十来瓦")) } else { (tr!("芯片功耗"), String::new()) };
                 self.push(&mut r, &format!("{k}_pwr"), &g, &l, "W", x, &n);
             }
             if let Some(x) = gpu.fan_rpm {
@@ -1748,8 +1749,9 @@ mod tests {
         for i in 0..n {
             std::thread::sleep(std::time::Duration::from_millis(1000));
             let x = s.sample(true, false);
-            let ppt = x.readings.iter().find(|r| r.key == "smu_ppt").map(|r| r.value);
-            println!("sample {} smu_ppt {:?}", i + 1, ppt);
+            // every power reading, to compare sources second by second (RAPL, SMU rails, ADLX, battery)
+            let w: Vec<String> = x.readings.iter().filter(|r| r.unit == "W").map(|r| format!("{} {:.1}", r.key, r.value)).collect();
+            println!("sample {} {}", i + 1, w.join(" · "));
             snap = Some(x);
         }
         let snap = snap.unwrap();
