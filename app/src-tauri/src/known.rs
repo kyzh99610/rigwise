@@ -264,8 +264,18 @@ fn secure_boot_2023(f: &Facts) -> Known {
 /// of 2026-09-09) 16.1.42. On consumer firmware every one of them needs a local privileged user
 /// (the network ones in 01280 / 01315 are in AMT / Standard Manageability, which consumer boards
 /// don't run), so the entry is `mild`. The fix comes only from the board maker: a BIOS that names
-/// the ME version, or a separate ME update tool. Add the next advisory's row here.
-const CSME_161: &[(u32, &str)] = &[(38, "INTEL-SA-01280"), (40, "INTEL-SA-01315"), (42, "INTEL-SA-01372")];
+/// the ME version, or a separate ME update tool. Add the next advisory's row here (first fixed
+/// 16.1 patch, advisory, its date); the BIOS card (`bios::fixes`) lists them one by one.
+pub(crate) const CSME_161: &[(u32, &str, &str)] = &[(38, "INTEL-SA-01280", "2025-08-12"), (40, "INTEL-SA-01315", "2026-02-10"), (42, "INTEL-SA-01372", "2026-08-11")];
+
+/// The patch number of an ME 16.1 firmware version ("16.1.38.2676" -> 38).
+pub(crate) fn csme_161_patch(me: &str) -> Option<u32> {
+    let v: Vec<u32> = me.trim().split('.').map(|x| x.trim().parse().unwrap_or(u32::MAX)).collect();
+    match v[..] {
+        [16, 1, patch, ..] if patch != u32::MAX => Some(patch),
+        _ => None,
+    }
+}
 
 fn intel_csme(f: &Facts) -> Known {
     let mut k = entry(
@@ -276,11 +286,10 @@ fn intel_csme(f: &Facts) -> Known {
         "https://www.intel.com/content/www/us/en/security-center/advisory/intel-sa-01372.html",
     );
     k.mild = true;
-    let v: Vec<u32> = f.me.split('.').map(|x| x.trim().parse().unwrap_or(u32::MAX)).collect();
-    let [16, 1, patch, ..] = v[..] else { return k };
+    let Some(patch) = csme_161_patch(&f.me) else { return k };
     let dev = tr!("ME 固件 {v}", v = f.me.trim());
-    let (fix, newest) = CSME_161[CSME_161.len() - 1];
-    let open: Vec<&str> = CSME_161.iter().filter(|(p, _)| patch < *p).map(|(_, a)| *a).collect();
+    let (fix, newest, _) = CSME_161[CSME_161.len() - 1];
+    let open: Vec<&str> = CSME_161.iter().filter(|(p, ..)| patch < *p).map(|(_, a, _)| *a).collect();
     if open.is_empty() {
         return k.set("fixed", dev, tr!("已包含 Intel 到 {adv} 为止公布的修复（16.1.{fix} 或更新）", adv = newest, fix), &[]);
     }

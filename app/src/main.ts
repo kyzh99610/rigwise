@@ -1845,9 +1845,14 @@ function shortMaker(m: string): string {
 
 /** "2 项都已包含" / "缺 1 项" for the hardware page */
 function biosFixSummary(f: BiosFix[]): string {
-  const missing = f.filter((x) => x.state === "missing").length;
+  const missing = f.filter((x) => x.state === "missing");
   const unknown = f.filter((x) => x.state === "unknown").length;
-  if (missing) return `<span class="warn-text">${esc(t("缺 {n} 项", { n: missing }))}</span>`;
+  // rated fixes (AMD's bulletins, Intel's Vmin shift) in warning colour; Intel's newer microcode and
+  // ME advisories (local admin first) plainly
+  if (missing.length) {
+    const text = esc(t("缺 {n} 项", { n: missing.length }));
+    return missing.some((x) => x.severity) ? `<span class="warn-text">${text}</span>` : text;
+  }
   if (unknown) return esc(t("{n} 项无法确认", { n: unknown }));
   return esc(t("{n} 项都已包含", { n: f.length }));
 }
@@ -1905,8 +1910,8 @@ function biosHtml(): string {
     h += `<p class="muted small" style="margin-top:12px">${esc(t("厂商公布的、要靠新 BIOS 修复的问题，和这台电脑的 BIOS 逐项对照："))}</p>
       <div class="tbl"><table><tr><th>${esc(t("问题"))}</th><th>${esc(t("修复它的版本"))}</th><th style="width:36%">${esc(t("这台电脑"))}</th></tr>${f.fixes
       .map((x) => {
-        const [cls, label] = lab[x.state] ?? lab.unknown;
-        const sev = x.cve ? `${x.cve} · ${x.severity === "high" ? t("AMD 评为高危") : t("AMD 评为中危")}` : "";
+        const [cls, label] = x.state === "missing" && !x.severity ? ["warn", lab.missing[1]] : (lab[x.state] ?? lab.unknown);
+        const sev = x.cve ? `${x.cve} · ${x.severity === "high" ? t("AMD 评为高危") : t("AMD 评为中危")}` : x.id.startsWith("INTEL-SA-") ? x.id : "";
         return `<tr><td><div class="name">${esc(x.name)}</div>${sev ? `<div class="meta">${esc(sev)}</div>` : ""}${x.url ? `<button class="link" data-act="url" data-url="${esc(x.url)}">${esc(t("官方公告"))}</button>` : ""}</td>
           <td>${x.fixed_in.map((p) => `<div class="mono">${esc(p.date ? t("{what}（{date}）", { what: p.what, date: p.date }) : p.what)}</div>`).join("")}</td>
           <td><span class="status ${cls}">${esc(label)}</span><div class="meta">${esc(x.why)}</div></td></tr>`;

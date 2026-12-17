@@ -202,6 +202,11 @@ const INTEL_UCODE: &[(u32, u32, u32, u32, u32, u32)] = &[
     (6, 0x8D, 1, 0x58, 2026, 2),
 ];
 
+/// The newest microcode Intel has published for a CPU signature: (revision, year, month).
+pub(crate) fn newest_intel_microcode(family: u32, model: u32, stepping: u32) -> Option<(u32, u32, u32)> {
+    INTEL_UCODE.iter().find(|r| (r.0, r.1, r.2) == (family, model, stepping)).map(|r| (r.3, r.4, r.5))
+}
+
 /// (newest revision, year, month) when this PC runs older Intel microcode than Intel has published.
 fn newer_microcode(h: &HwInfo) -> Option<(u32, u32, u32)> {
     if !is_intel(h) {
@@ -209,7 +214,7 @@ fn newer_microcode(h: &HwInfo) -> Option<(u32, u32, u32)> {
     }
     let c = &h.cpu;
     let running = hex(&c.microcode)?;
-    let &(.., new, y, m) = INTEL_UCODE.iter().find(|r| (r.0, r.1, r.2) == (c.family, c.model, c.stepping))?;
+    let (new, y, m) = newest_intel_microcode(c.family, c.model, c.stepping)?;
     (running < new).then_some((new, y, m))
 }
 

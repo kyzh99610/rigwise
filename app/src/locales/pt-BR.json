@@ -3423,5 +3423,11 @@
   "Windows 没有换用这个驱动（它认为现在的驱动更合适），电脑没有任何改动": "O Windows não trocou para este driver (considera o atual mais adequado). Nada mudou no PC",
   "已在本机": "Neste PC",
   "扫描之后驱动的情况变了，请重新扫描": "Os drivers mudaram desde a verificação; verifique de novo",
-  "如果旧版是你特意退回去的（比如新版有问题），就不要换。": "Se você voltou para a versão antiga de propósito (por exemplo, porque a nova dava problemas), não troque."
+  "如果旧版是你特意退回去的（比如新版有问题），就不要换。": "Se você voltou para a versão antiga de propósito (por exemplo, porque a nova dava problemas), não troque.",
+  "微码 {mc} 不低于 Intel 发布的最新版": "O microcódigo {mc} não é mais antigo que o mais recente da Intel",
+  "这台电脑的微码是 {mc}": "O microcódigo deste PC é {mc}",
+  "Intel 最新微码里的安全和稳定性修复": "Correções de segurança e estabilidade no microcódigo mais recente da Intel",
+  "ME 固件 {v} 已包含": "O firmware ME {v} já inclui",
+  "ME 固件是 {v}：修复随主板厂商的 BIOS 或 ME 更新工具提供": "O firmware ME é {v}: a correção vem com o BIOS ou a ferramenta de atualização ME do fabricante da placa-mãe",
+  "Intel 管理引擎（ME）固件安全漏洞": "Vulnerabilidades no firmware Intel Management Engine (ME)"
 }

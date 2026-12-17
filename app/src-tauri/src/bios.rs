@@ -502,6 +502,48 @@ pub fn fixes(cpu: &Cpu, board: &Board) -> Vec<Fix> {
             url: String::new(),
         });
     }
+    if cpu.vendor.contains("Intel") {
+        // the newest microcode Intel has published for this CPU (tips.rs's table): only a BIOS
+        // brings it, and board makers' notes rarely say so
+        if let (Some(running), Some((new, y, m))) = (hex(&cpu.microcode), crate::tips::newest_intel_microcode(cpu.family, cpu.model, cpu.stepping)) {
+            let (state, why) = if running >= new {
+                ("fixed", tr!("微码 {mc} 不低于 Intel 发布的最新版", mc = cpu.microcode))
+            } else {
+                ("missing", tr!("这台电脑的微码是 {mc}", mc = cpu.microcode))
+            };
+            out.push(Fix {
+                id: "INTEL-UCODE".into(),
+                name: tr!("Intel 最新微码里的安全和稳定性修复"),
+                cve: String::new(),
+                severity: String::new(),
+                fixed_in: vec![FixedIn { what: tr!("微码 {mc}", mc = format!("0x{new:X}")), date: format!("{y}-{m:02}") }],
+                state: state.into(),
+                why,
+                url: "https://github.com/intel/Intel-Linux-Processor-Microcode-Data-Files/blob/main/releasenote.md".into(),
+            });
+        }
+        // Intel's ME 16.1 advisories (600 / 700 series chipsets, known.rs's table): fixed by the
+        // board maker's BIOS or ME update; every one needs local admin rights first, so no rating
+        if let Some(patch) = crate::known::csme_161_patch(&board.me_version) {
+            for &(fix, adv, date) in crate::known::CSME_161 {
+                let (state, why) = if patch >= fix {
+                    ("fixed", tr!("ME 固件 {v} 已包含", v = board.me_version.trim()))
+                } else {
+                    ("missing", tr!("ME 固件是 {v}：修复随主板厂商的 BIOS 或 ME 更新工具提供", v = board.me_version.trim()))
+                };
+                out.push(Fix {
+                    id: adv.into(),
+                    name: tr!("Intel 管理引擎（ME）固件安全漏洞"),
+                    cve: String::new(),
+                    severity: String::new(),
+                    fixed_in: vec![FixedIn { what: format!("ME 16.1.{fix}"), date: date.into() }],
+                    state: state.into(),
+                    why,
+                    url: format!("https://www.intel.com/content/www/us/en/security-center/advisory/{}.html", adv.to_ascii_lowercase()),
+                });
+            }
+        }
+    }
     out
 }
 
@@ -700,6 +742,21 @@ mod tests {
         assert_eq!(states(&fixes(&i, &board("", "01/01/2025"))), [("INTEL-VMIN", "fixed")]);
         i.mobile = true;
         assert!(fixes(&i, &board("", "01/01/2025")).is_empty());
+        // the 13900KS: B0 stepping 1, microcode 0x12F, ME 16.1.38.2676 (ASUS BIOS 4505)
+        let ks = Cpu { vendor: "GenuineIntel".into(), family: 6, model: 0xB7, stepping: 1, microcode: "0x12F".into(), ..Default::default() };
+        let mut b = board("", "11/29/2025");
+        b.me_version = "16.1.38.2676".into();
+        let f = fixes(&ks, &b);
+        assert_eq!(states(&f), [("INTEL-VMIN", "fixed"), ("INTEL-UCODE", "missing"), ("INTEL-SA-01280", "fixed"), ("INTEL-SA-01315", "missing"), ("INTEL-SA-01372", "missing")]);
+        assert_eq!(f[1].fixed_in[0].what, "微码 0x137");
+        assert_eq!(f[4].fixed_in[0].what, "ME 16.1.42");
+        // ASUS 4601 / 4701 carry ME 16.1.40.2765; no ME 16.1 (or none readable): no ME rows
+        b.me_version = "16.1.40.2765".into();
+        assert_eq!(states(&fixes(&ks, &b))[3..], [("INTEL-SA-01315", "fixed"), ("INTEL-SA-01372", "missing")]);
+        b.me_version = "15.0.45.2552".into();
+        assert_eq!(fixes(&ks, &b).len(), 2);
+        b.me_version.clear();
+        assert_eq!(fixes(&ks, &b).len(), 2);
         // a model the bulletins don't list
         assert!(fixes(&amd(0x1A, 0x99, false), &board("", "01/01/2025")).is_empty());
     }
