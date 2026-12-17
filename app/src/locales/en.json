@@ -1904,6 +1904,8 @@
   "上次使用时电脑没有正常关机，这次先关闭了底层读取。确认没问题后可以在设置页重新开启。": "Your PC didn't shut down properly the last time RigWise was used, so low-level reading is off for now. Once you're sure everything is fine, you can turn it back on in Settings.",
   "功耗墙 PL1 {pl1} / PL2 {pl2}": "Power limits PL1 {pl1} / PL2 {pl2}",
   "风扇转速：{e}": "Fan speeds: {e}",
+  "风扇转速：{e}（30 秒后再试）": "Fan speeds: {e} (trying again in 30 seconds)",
+  "风扇转速：第 {n} 次尝试读到了 {chip}": "Fan speeds: {chip} read on attempt {n}",
   "内存温度：{e}": "Memory temperature: {e}",
   "没有打开（设置 → 底层驱动 → 读取 AMD SMU 传感器表）": "Off (Settings → Low-level driver → Read the AMD SMU sensor table)",
   "PCI 总线正被其他程序占用": "The PCI bus is in use by another program",

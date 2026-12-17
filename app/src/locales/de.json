@@ -1904,6 +1904,8 @@
   "上次使用时电脑没有正常关机，这次先关闭了底层读取。确认没问题后可以在设置页重新开启。": "Der PC wurde bei der letzten Nutzung nicht ordnungsgemäß heruntergefahren, daher wurde der Low-Level-Zugriff diesmal deaktiviert. Wenn alles in Ordnung ist, können Sie ihn in den Einstellungen wieder aktivieren.",
   "功耗墙 PL1 {pl1} / PL2 {pl2}": "Leistungslimit PL1 {pl1} / PL2 {pl2}",
   "风扇转速：{e}": "Lüfterdrehzahl: {e}",
+  "风扇转速：{e}（30 秒后再试）": "Lüfterdrehzahlen: {e} (neuer Versuch in 30 Sekunden)",
+  "风扇转速：第 {n} 次尝试读到了 {chip}": "Lüfterdrehzahlen: {chip} beim {n}. Versuch gelesen",
   "内存温度：{e}": "Speichertemperatur: {e}",
   "没有打开（设置 → 底层驱动 → 读取 AMD SMU 传感器表）": "Aus (Einstellungen → Low-Level-Treiber → AMD-SMU-Sensortabelle lesen)",
   "PCI 总线正被其他程序占用": "Der PCI-Bus wird gerade von einem anderen Programm verwendet",

@@ -1904,6 +1904,8 @@
   "上次使用时电脑没有正常关机，这次先关闭了底层读取。确认没问题后可以在设置页重新开启。": "L'ordinateur ne s'est pas arrêté normalement lors de la dernière utilisation : la lecture bas niveau a été désactivée cette fois. Une fois que vous êtes sûr qu'il n'y a pas de problème, vous pouvez la réactiver dans les paramètres.",
   "功耗墙 PL1 {pl1} / PL2 {pl2}": "Limites de puissance PL1 {pl1} / PL2 {pl2}",
   "风扇转速：{e}": "Vitesse des ventilateurs : {e}",
+  "风扇转速：{e}（30 秒后再试）": "Vitesse des ventilateurs : {e} (nouvel essai dans 30 secondes)",
+  "风扇转速：第 {n} 次尝试读到了 {chip}": "Vitesse des ventilateurs : {chip} lu à la tentative {n}",
   "内存温度：{e}": "Température de la mémoire : {e}",
   "没有打开（设置 → 底层驱动 → 读取 AMD SMU 传感器表）": "Désactivé (Paramètres → Pilote bas niveau → Lire la table de capteurs SMU d'AMD)",
   "PCI 总线正被其他程序占用": "Le bus PCI est utilisé par un autre programme",

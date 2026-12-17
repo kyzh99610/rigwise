@@ -443,6 +443,9 @@ pub fn release_ring0() {
     RELEASE.store(true, Ordering::Relaxed);
 }
 
+/// Attempts to open the Super I/O when it fails for a reason that may pass (30 s apart).
+const FAN_TRIES: u32 = 6;
+
 #[derive(Default)]
 struct Ring0Mon {
     cpu: Option<msr::CpuMon>,
@@ -460,6 +463,8 @@ struct Ring0Mon {
     last_hwm: superio::Sample,
     last_dimms: Vec<(String, String, f64)>,
     fan_err: String,
+    /// failed attempts to open the Super I/O
+    fan_tries: u32,
     dimm_err: String,
     smu_err: String,
     smu_fails: u32,
@@ -529,11 +534,24 @@ impl Ring0Mon {
             }
         }
         if self.fans.is_none() && self.fan_err.is_empty() {
-            match superio::SuperIo::open() {
-                Ok(f) => self.fans = Some(f),
+            match superio::SuperIo::open_checked() {
+                Ok(f) => {
+                    if self.fan_tries > 0 {
+                        util::log(&tr!("风扇转速：第 {n} 次尝试读到了 {chip}", n = self.fan_tries + 1, chip = f.chip));
+                    }
+                    self.fans = Some(f);
+                }
+                // another monitor starting at the same moment (HWiNFO, the board maker's tool) can
+                // hold the bus or switch the chip's bank: try again with the next refresh (30 s)
+                Err(e) if e.transient && self.fan_tries + 1 < FAN_TRIES => {
+                    self.fan_tries += 1;
+                    if self.fan_tries == 1 {
+                        util::log(&tr!("风扇转速：{e}（30 秒后再试）", e = e.text));
+                    }
+                }
                 Err(e) => {
-                    util::log(&tr!("风扇转速：{e}", e));
-                    self.fan_err = e;
+                    util::log(&tr!("风扇转速：{e}", e = e.text));
+                    self.fan_err = e.text;
                 }
             }
         }

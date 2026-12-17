@@ -767,14 +767,29 @@ fn probe(io: &Io, slot: u64) -> Result<Probe, u32> {
     Ok(p)
 }
 
+/// Why `SuperIo::open_checked` failed; `transient`: worth another try a little later (another tool
+/// held the bus or had the chip busy: HWiNFO starting in the same second made 0.7.7 give up on the
+/// board sensors for the whole session on the 9700X workstation, 2026-12-17).
+pub struct OpenErr {
+    pub text: String,
+    pub transient: bool,
+}
+
 impl SuperIo {
     pub fn open() -> Result<SuperIo, String> {
-        let m = ring0::module(Mod::LpcIo)?;
-        let _l = BusLock::take(ring0::LOCK_ISA, 2000).ok_or_else(|| tr!("Super I/O 正被其他程序占用，稍后再试"))?;
+        Self::open_checked().map_err(|e| e.text)
+    }
+
+    pub fn open_checked() -> Result<SuperIo, OpenErr> {
+        let fatal = |text: String| OpenErr { text, transient: false };
+        let busy = |text: String| OpenErr { text, transient: true };
+        let m = ring0::module(Mod::LpcIo).map_err(fatal)?;
+        let _l = BusLock::take(ring0::LOCK_ISA, 2000).ok_or_else(|| busy(tr!("Super I/O 正被其他程序占用，稍后再试")))?;
         let io = Io(&m);
         let mut seen = vec![];
+        let mut transient = false;
         for slot in 0..2 {
-            let p = probe(&io, slot).map_err(|c| tr!("读取 Super I/O 失败：{e}", e = ring0::err_text(c)))?;
+            let p = probe(&io, slot).map_err(|c| busy(tr!("读取 Super I/O 失败：{e}", e = ring0::err_text(c))))?;
             if let Some((kind, name, n, base)) = p.found {
                 if kind == Kind::NuvotonEc {
                     // no vendor ID register here: the fan config must read as something other than all 0xFF
@@ -782,6 +797,7 @@ impl SuperIo {
                     let customer = io.ec16(base, EC_CUSTOMER_ID).unwrap_or(0);
                     if cfg.iter().all(|c| *c == 0xFF) || customer == 0xFFFF {
                         seen.push(tr!("{name}：硬件监控单元没有回应", name));
+                        transient = true;
                         break;
                     }
                     let fans = ec_fans(&cfg, customer);
@@ -809,6 +825,7 @@ impl SuperIo {
                 };
                 if !ok {
                     seen.push(tr!("{name}：硬件监控单元没有回应", name));
+                    transient = true;
                     break; // a known chip on this port: leave the second port alone
                 }
                 let fans = match kind {
@@ -834,7 +851,8 @@ impl SuperIo {
                 });
             }
         }
-        Err(if seen.is_empty() { tr!("没有找到主板的 Super I/O 芯片（有的主板把风扇接在嵌入式控制器上，这种还读不了）") } else { seen.join(&tr!("；")) })
+        let text = if seen.is_empty() { tr!("没有找到主板的 Super I/O 芯片（有的主板把风扇接在嵌入式控制器上，这种还读不了）") } else { seen.join(&tr!("；")) };
+        Err(OpenErr { text, transient })
     }
 
     /// Fans, voltages and temperatures in one go (empty if another tool holds the bus).
