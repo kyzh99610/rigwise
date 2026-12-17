@@ -542,7 +542,8 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         }
         // restarts without a blue screen look like a power cut: name the power budget raised on this PC
         // (13900KS test PC: RTX 5070 at 300 W against its 250 W default, CPU limits 4095 W; 8 of 9 restarts
-        // without a blue screen)
+        // without a blue screen). The steps say which values to set: MSI Afterburner's Reset applies the card
+        // profile's [Defaults], which on that PC hold power limit 120 %, core +184 and memory +200 MHz.
         let gpu_raised = h.gpus.iter().filter_map(|g| g.nv.as_ref()).find_map(|nv| match (nv.power_limit, nv.power_default) {
             (Some(l), Some(d)) if l > d + 5.0 => Some((l, d)),
             _ => None,
@@ -566,9 +567,9 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         }];
         if let Some((_, d)) = gpu_raised.filter(|_| !h.board.laptop) {
             how.push(if h.gpu_tuners.is_empty() {
-                tr!("排查期间把显卡功耗墙恢复成出厂的 {d:.0} W：在调过它的软件里恢复默认（比如 MSI Afterburner 或显卡厂商自己的调节工具）", d)
+                tr!("排查期间把显卡功耗墙恢复成出厂的 {d:.0} W：在调过它的软件里（比如 MSI Afterburner 或显卡厂商自己的调节工具）把功耗墙（Power Limit）拖回 100%，核心和显存频率的偏移改回 0，再点“应用”", d)
             } else {
-                tr!("排查期间把显卡功耗墙恢复成出厂的 {d:.0} W：这台电脑开机会自动启动 {tools}，功耗墙多半是在它里面调的。在里面点“重置”恢复默认；它设了开机时套用超频的话，重启后还会再调高，可以在本软件的「开机启动」页先把它关掉", d, tools = h.gpu_tuners.join(&tr!("、")))
+                tr!("排查期间把显卡功耗墙恢复成出厂的 {d:.0} W：这台电脑开机会自动启动 {tools}，功耗墙多半是在它里面调的。在里面把功耗墙（Power Limit）拖回 100%，核心和显存频率的偏移改回 0，再点“应用”。别指望“重置”按钮：它恢复的是软件自己记下的数值，可能本身就带着超频。它设了开机时套用超频的话，重启后还会再调高，可以在本软件的「开机启动」页先把它关掉", d, tools = h.gpu_tuners.join(&tr!("、")))
             });
         }
         how.push(tr!("用本软件的 CPU 稳定性测试和内存稳定性测试各跑 30 分钟以上"));
@@ -1352,11 +1353,11 @@ mod tests {
         let crash = |h: &crate::hw::HwInfo| super::tips(h, false).into_iter().find(|x| x.id == "a795e380").expect("crash tip");
         let c = crash(&h);
         assert!(c.detail.contains("从出厂的 250 W 调到了 300 W") && !c.detail.contains("CPU 功耗没有上限"), "{c:?}");
-        assert!(c.how[1].contains("恢复成出厂的 250 W") && c.how[1].contains("比如 MSI Afterburner") && c.how.len() == 4, "{c:?}");
+        assert!(c.how[1].contains("恢复成出厂的 250 W") && c.how[1].contains("比如 MSI Afterburner") && c.how[1].contains("拖回 100%") && c.how.len() == 4, "{c:?}");
         // the tuning program that starts with Windows on that PC is named
         h.gpu_tuners = vec!["MSI Afterburner".into()];
         let c = crash(&h);
-        assert!(c.how[1].contains("自动启动 MSI Afterburner") && c.how[1].contains("开机启动"), "{c:?}");
+        assert!(c.how[1].contains("别指望“重置”按钮") && c.how[1].contains("自动启动 MSI Afterburner") && c.how[1].contains("开机启动"), "{c:?}");
         // elevated: PL1 = PL2 = 4095 W as read through PawnIO
         h.ring0.power = Some(crate::msr::PowerInfo { pl1: Some(4095.0), pl1_on: true, pl2: Some(4095.0), pl2_on: true, ..Default::default() });
         assert!(crash(&h).detail.contains("CPU 功耗没有上限，显卡功耗墙也从出厂的 250 W"));
