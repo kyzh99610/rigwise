@@ -192,6 +192,7 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--brand); cu
 .note { border-radius: 10px; padding: 10px 14px; font-size: 13px; margin: 0 0 14px; line-height: 1.6; }
 .note.info { background: var(--brand-soft); color: var(--info-ink); }
 .note.warn { background: var(--warn-soft); color: var(--warn-ink); }
+.tbl + .note { margin-top: 12px; }
 .note.bad { background: var(--bad-soft); color: var(--bad-ink); }
 .note.ok { background: var(--ok-soft); color: var(--ok-ink); }
 .empty { padding: 26px; text-align: center; color: var(--muted); }

@@ -58,7 +58,8 @@ pub struct DeviceGuide {
 pub struct Board {
     pub label: String,
     pub url: String,
-    /// board product (DIY) or system model (brand PCs), for the site's search box
+    /// board product (DIY) or system model (brand PCs), for the site's search box; "" when `url`
+    /// already opens that model's own page
     pub model: String,
 }
 

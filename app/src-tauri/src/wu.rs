@@ -18,6 +18,9 @@ use crate::util::fmt_size;
 
 /// Windows Update classification "Upgrades" (feature updates).
 const UPGRADES_CATEGORY: &str = "3689bdc8-b205-4af4-8d4a-a63924c5e9d5";
+/// Windows Update classification "Definition Updates" (Defender's security intelligence: Windows
+/// installs these by itself several times a day; checked 2026-12-17 on KB2267602).
+const DEFINITIONS_CATEGORY: &str = "e0789628-ce08-4437-be74-2495b842f43b";
 
 #[derive(Serialize, Clone, Debug)]
 pub struct DriverUpdate {
@@ -43,6 +46,11 @@ pub struct WinUpdate {
     pub category: String,
     pub optional: bool,
     pub big: bool, // feature update / OS upgrade
+    /// Defender definitions: Windows installs them by itself anyway
+    pub definitions: bool,
+    /// Windows' own guess before installing (InstallationBehavior.RebootBehavior): 0 never needs a
+    /// restart, 1 always does, 2 may ask for one (cumulative updates usually say 2)
+    pub reboot: u8,
 }
 
 pub fn com_init() {
@@ -145,7 +153,7 @@ fn shown_size(max: u64, min: u64) -> u64 {
 }
 
 /// Translation key; shown with `i18n::t`.
-const SIZE_ON_DEMAND: &str = tk!("按需下载");
+const SIZE_ON_DEMAND: &str = tk!("大小不定");
 
 /// Updates that are installed but only take effect after a restart (what Windows Settings shows as
 /// "Pending restart"). Searches the local Windows Update database only, so it is quick.
@@ -210,6 +218,7 @@ pub fn scan() -> Result<(Vec<DriverUpdate>, Vec<WinUpdate>), String> {
                 // feature updates / OS upgrades carry the "Upgrades" classification: its id is the same
                 // in every Windows language (names and titles are not)
                 let mut big = false;
+                let mut definitions = false;
                 if let Ok(cats) = u.Categories() {
                     let n = cats.Count().unwrap_or(0);
                     // show the classification ("Definition Updates", "Update Rollups" …), not whichever
@@ -219,6 +228,7 @@ pub fn scan() -> Result<(Vec<DriverUpdate>, Vec<WinUpdate>), String> {
                         let Ok(c) = cats.get_Item(j) else { continue };
                         let cid = c.CategoryID().map(|b| b.to_string()).unwrap_or_default();
                         big |= cid.eq_ignore_ascii_case(UPGRADES_CATEGORY);
+                        definitions |= cid.eq_ignore_ascii_case(DEFINITIONS_CATEGORY);
                         let name = c.Name().map(|b| b.to_string()).unwrap_or_default();
                         if first.is_empty() {
                             first = name.clone();
@@ -244,6 +254,8 @@ pub fn scan() -> Result<(Vec<DriverUpdate>, Vec<WinUpdate>), String> {
                     category,
                     optional: u.cast::<IUpdate3>().and_then(|u3| u3.BrowseOnly()).map(|b| b.as_bool()).unwrap_or(false),
                     big,
+                    definitions,
+                    reboot: u.InstallationBehavior().and_then(|b| b.RebootBehavior()).map(|r| r.0.clamp(0, 2) as u8).unwrap_or(2),
                 });
             }
         }

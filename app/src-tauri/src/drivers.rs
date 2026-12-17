@@ -392,25 +392,42 @@ fn is_inbox(provider: &str) -> bool {
     provider.starts_with("Microsoft") || provider.starts_with("(Standard") || provider.starts_with("微软") || provider.starts_with("(标准") // i18n-ignore
 }
 
-/// The board or PC maker's driver download site: (label, url, brand PC = search by system model).
-fn board_link(board_maker: &str, model_maker: &str) -> Option<(String, &'static str, bool)> {
+/// Board names firmware leaves unset.
+fn placeholder_name(s: &str) -> bool {
+    let l = s.trim().to_lowercase();
+    l.is_empty() || ["to be filled", "default string", "system product name", "base board product name", "not applicable", "n/a"].iter().any(|p| l.starts_with(p))
+}
+
+/// The board or PC maker's driver download site: (label, url, model to type into the site's
+/// search box: the system model for brand PCs, the board product otherwise; "" when the url
+/// already opens that model's own page). Global sites, not a region's: the window's language says
+/// nothing about where the user lives, and the global pages have a language switch.
+fn board_link(board_maker: &str, model_maker: &str, board_product: &str, system_model: &str) -> Option<(String, String, String)> {
     let b = format!("{board_maker} {model_maker}").to_lowercase();
+    let site = |label: String, url: &str, brand_pc: bool| Some((label, url.to_string(), if brand_pc { system_model } else { board_product }.to_string()));
     if b.contains("asus") {
-        Some((tr!("华硕官网驱动下载（或用 ASUS DriverHub）"), "https://www.asus.com.cn/support/download-center/", false))
+        // the board's (or ASUS laptop's) own download page by the board product Windows reports:
+        // "ROG STRIX Z690-A GAMING WIFI D4" and the 5980HX laptop's "G513QY" open their pages
+        // (checked 2026-12-17); a name ASUS doesn't know opens an empty page with "Find Another Model"
+        let label = tr!("华硕官网驱动下载（或用 ASUS DriverHub）");
+        if placeholder_name(board_product) {
+            return site(label, "https://www.asus.com/support/download-center/", false);
+        }
+        Some((label, format!("https://www.asus.com/supportonly/{}/helpdesk_download/", url_encode(board_product.trim())), String::new()))
     } else if b.contains("micro-star") || b.contains("msi") {
-        Some((tr!("微星官网驱动下载（或用 MSI Center）"), "https://www.msi.cn/support/download", false))
+        site(tr!("微星官网驱动下载（或用 MSI Center）"), "https://www.msi.com/support/download", false)
     } else if b.contains("gigabyte") {
-        Some((tr!("技嘉官网驱动下载"), "https://www.gigabyte.cn/Support", false))
+        site(tr!("技嘉官网驱动下载"), "https://www.gigabyte.com/Support", false)
     } else if b.contains("asrock") {
-        Some((tr!("华擎官网驱动下载"), "https://www.asrock.com/support/index.asp", false))
+        site(tr!("华擎官网驱动下载"), "https://www.asrock.com/support/index.asp", false)
     } else if b.contains("biostar") {
-        Some((tr!("映泰官网驱动下载"), "https://www.biostar.com.tw/app/en/support/download.php", false))
+        site(tr!("映泰官网驱动下载"), "https://www.biostar.com.tw/app/en/support/download.php", false)
     } else if b.contains("dell") {
-        Some((tr!("Dell 官网驱动（或用 SupportAssist）"), "https://www.dell.com/support/home/", true))
+        site(tr!("Dell 官网驱动（或用 SupportAssist）"), "https://www.dell.com/support/home/", true)
     } else if b.contains("lenovo") {
-        Some((tr!("联想官网驱动（或用 Lenovo Vantage）"), "https://pcsupport.lenovo.com/", true))
+        site(tr!("联想官网驱动（或用 Lenovo Vantage）"), "https://pcsupport.lenovo.com/", true)
     } else if b.contains("hp") || b.contains("hewlett") {
-        Some((tr!("惠普官网驱动（或用 HP Support Assistant）"), "https://support.hp.com/cn-zh/drivers", true))
+        site(tr!("惠普官网驱动（或用 HP Support Assistant）"), "https://support.hp.com/drivers", true)
     } else {
         None
     }
@@ -418,7 +435,7 @@ fn board_link(board_maker: &str, model_maker: &str) -> Option<(String, &'static 
 
 /// Official vendor tools / support pages for the newest drivers that Windows Update may not carry yet.
 /// `covered` = keys of the device guides; their generic links are left out.
-fn vendor_links(board: Option<(String, &str, String)>, pci: &[String], usb: &[String], covered: &[String]) -> Vec<VendorLink> {
+fn vendor_links(board: Option<(String, String, String)>, pci: &[String], usb: &[String], covered: &[String]) -> Vec<VendorLink> {
     let mut v = Vec::new();
     if let Some((label, url, model)) = board {
         v.push(VendorLink {
@@ -647,15 +664,12 @@ pub fn scan(s: &Settings) -> DriverScan {
             cpu = var_str(r.get("Name")).trim().to_string();
         }
     }
-    let board = board_link(&board_maker, &model_maker).map(|(label, url, brand_pc)| {
-        let model = if brand_pc { system_model.clone() } else { board_product.clone() };
-        (label, url, model)
-    });
+    let board = board_link(&board_maker, &model_maker, &board_product, &system_model);
     let apps = crate::apps::installed_apps();
     out.guides = crate::guide::build(&crate::guide::Ctx {
         devs: &raw,
         apps: &apps,
-        board: board.clone().map(|(label, url, model)| crate::guide::Board { label, url: url.into(), model }),
+        board: board.clone().map(|(label, url, model)| crate::guide::Board { label, url, model }),
         board_product,
         cpu,
         win11: build.parse::<u32>().map(|b| b >= 22000).unwrap_or(true),
@@ -922,6 +936,27 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn board_download_page() {
+        let (_, url, model) = board_link("ASUSTeK COMPUTER INC.", "ASUS", "ROG STRIX Z690-A GAMING WIFI D4", "System Product Name").unwrap();
+        assert_eq!(url, "https://www.asus.com/supportonly/ROG%20STRIX%20Z690-A%20GAMING%20WIFI%20D4/helpdesk_download/");
+        assert_eq!(model, "");
+        let (_, url, model) = board_link("ASUSTeK COMPUTER INC.", "ASUSTeK COMPUTER INC.", "G513QY", "ROG Strix G513QY_G513QY").unwrap();
+        assert_eq!((url.as_str(), model.as_str()), ("https://www.asus.com/supportonly/G513QY/helpdesk_download/", ""));
+        let (_, url, model) = board_link("ASUSTeK COMPUTER INC.", "", "To be filled by O.E.M.", "").unwrap();
+        assert_eq!((url.as_str(), model.as_str()), ("https://www.asus.com/support/download-center/", "To be filled by O.E.M."));
+        let (_, url, model) = board_link("Micro-Star International Co., Ltd.", "Micro-Star International Co., Ltd.", "B850M POWER (MS-7E83)", "MS-7E83").unwrap();
+        assert_eq!((url.as_str(), model.as_str()), ("https://www.msi.com/support/download", "B850M POWER (MS-7E83)"));
+        let (_, url, model) = board_link("LENOVO", "LENOVO", "3724", "ThinkPad X1 Carbon").unwrap();
+        assert_eq!((url.as_str(), model.as_str()), ("https://pcsupport.lenovo.com/", "ThinkPad X1 Carbon"));
+        assert!(board_link("Unknown", "Unknown", "X", "Y").is_none());
+        // no regional site (".cn", "cn-zh") in any link
+        for m in ["ASUS", "MSI", "GIGABYTE", "ASRock", "BIOSTAR", "Dell", "LENOVO", "HP"] {
+            let (_, url, _) = board_link(m, m, "To be filled by O.E.M.", "").unwrap();
+            assert!(!url.contains(".cn") && !url.contains("cn-zh"), "{url}");
+        }
+    }
+
     #[test]
     fn nvidia_url_check() {
         assert!(is_nvidia_url("https://us.download.nvidia.com/Windows/621.47/x.exe"));

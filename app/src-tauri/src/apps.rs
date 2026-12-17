@@ -65,7 +65,19 @@ pub struct AppUpdate {
 pub struct AppScan {
     pub installed: Vec<InstalledApp>,
     pub updates: Vec<AppUpdate>,
+    /// Apps whose own updater already put a version at least as new as winget's on the PC, which
+    /// Windows switches to when the app is closed (`staged_newer`). Not offered, not counted.
+    pub staged: Vec<StagedApp>,
     pub winget_error: String,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct StagedApp {
+    pub id: String,
+    pub name: String,
+    pub installed: String,
+    pub staged: String,
+    pub available: String,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -554,6 +566,86 @@ fn newer_copy_installed(u: &AppUpdate, old: &InstalledApp, apps: &[InstalledApp]
         })
 }
 
+/// Windows' list of every MSIX / Store package on the PC, also those staged but not in use yet;
+/// readable without admin rights. Each subkey is a package full name with a `Path` value.
+const MSIX_REPOSITORY: &str = r"SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\PackageRepository\Packages";
+
+struct MsixPackage {
+    family: String,
+    version: String,
+    dir: String,
+}
+
+fn msix_packages() -> Vec<MsixPackage> {
+    let Ok(k) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(MSIX_REPOSITORY) else { return vec![] };
+    k.enum_keys()
+        .flatten()
+        .filter_map(|full| {
+            let (family, version) = msix_family(&full)?;
+            let dir = k.open_subkey(&full).map(|s| reg_str(&s, "Path")).unwrap_or_default();
+            Some(MsixPackage { family, version, dir })
+        })
+        .collect()
+}
+
+/// "OpenAI.Codex_26.1212.2500.0_x64__2p2nqsd0c76g0" → ("OpenAI.Codex_2p2nqsd0c76g0", "26.1212.2500.0").
+/// A full name is name_version_architecture_resourceid_publisherid; names have no "_".
+fn msix_family(full: &str) -> Option<(String, String)> {
+    let p: Vec<&str> = full.split('_').collect();
+    if p.len() != 5 || p[0].is_empty() || p[1].is_empty() || p[4].is_empty() {
+        return None;
+    }
+    Some((format!("{}_{}", p[0], p[4]), p[1].to_string()))
+}
+
+/// The package's own name (`<Properties><DisplayName>` in its AppxManifest.xml); "" when it is a
+/// resource reference or can't be read.
+fn msix_display_name(dir: &str) -> String {
+    let Ok(x) = fs::read_to_string(Path::new(dir).join("AppxManifest.xml")) else { return String::new() };
+    let Some(i) = x.find("<DisplayName>") else { return String::new() };
+    let rest = &x[i + "<DisplayName>".len()..];
+    let n = rest.find("</DisplayName>").map(|j| rest[..j].trim()).unwrap_or("");
+    if n.starts_with("ms-resource:") {
+        return String::new();
+    }
+    n.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+fn version_order(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    let parts = |v: &str| v.trim().split('.').map(|x| x.parse::<u64>().ok()).collect::<Option<Vec<u64>>>();
+    let (mut x, mut y) = (parts(a)?, parts(b)?);
+    let n = x.len().max(y.len());
+    x.resize(n, 0);
+    y.resize(n, 0);
+    Some(x.cmp(&y))
+}
+
+/// An MSIX app that updates itself: its updater downloads the next version while the app runs, and
+/// Windows switches to it only when the app is closed. Until then winget still sees the old version
+/// and may offer one that is newer than that but older than the downloaded one, which Windows then
+/// refuses (winget reports only 0x80070002 "file not found"). ChatGPT on the 13900KS, 2026-12-17:
+/// 26.1212.2500.0 in use, 26.1212.5555.0 downloaded the day before, winget offered 26.1212.4238.0.
+/// Returns the downloaded version when one of the same package (same name as winget shows, same
+/// version in use) is at least as new as winget's.
+fn staged_newer(u: &AppUpdate, pkgs: &[MsixPackage], name_of: impl Fn(&str) -> String) -> Option<String> {
+    use std::cmp::Ordering::*;
+    let trunc = u.name.ends_with('…');
+    let want = u.name.trim_end_matches('…').trim().to_lowercase();
+    if want.is_empty() {
+        return None;
+    }
+    pkgs.iter().filter(|cur| same_version(&cur.version, &u.installed)).find_map(|cur| {
+        let newest = pkgs
+            .iter()
+            .filter(|p| p.family == cur.family)
+            .filter(|p| version_order(&p.version, &u.installed) == Some(Greater) && matches!(version_order(&p.version, &u.available), Some(Greater | Equal)))
+            .max_by(|a, b| version_order(&a.version, &b.version).unwrap_or(Equal))?;
+        let n = name_of(&cur.dir).to_lowercase();
+        let same = !n.is_empty() && if trunc { n.starts_with(&want) } else { n == want };
+        same.then(|| newest.version.clone())
+    })
+}
+
 pub fn scan(settings: &Settings) -> AppScan {
     let mut installed = installed_apps();
     let (mut updates, winget_error) = match winget_updates(settings.include_unknown) {
@@ -583,6 +675,16 @@ pub fn scan(settings: &Settings) -> AppScan {
         }
         !stale
     });
+    let msix = msix_packages();
+    let mut staged = Vec::new();
+    updates.retain(|u| match staged_newer(u, &msix, msix_display_name) {
+        Some(v) => {
+            log(&tr!("{name}：自己已经下载好 {staged}，Windows 等它关掉后换上；winget 的 {v} 不比它新，不再提示", name = u.name, staged = v, v = u.available));
+            staged.push(StagedApp { id: u.id.clone(), name: u.name.clone(), installed: u.installed.clone(), staged: v, available: u.available.clone() });
+            false
+        }
+        None => true,
+    });
     for u in updates.iter_mut() {
         if let Some(i) = match_arp(u, &installed) {
             installed[i].update_id = Some(u.id.clone());
@@ -593,7 +695,7 @@ pub fn scan(settings: &Settings) -> AppScan {
     }
     trust::note_offered(&updates);
     log(&tr!("软件扫描：已安装 {installed} 个，可更新 {n} 个", installed = installed.len(), n = updates.len()));
-    AppScan { installed, updates, winget_error }
+    AppScan { installed, updates, staged, winget_error }
 }
 
 // ------------------------------------------------------------------ update pipeline
@@ -854,6 +956,35 @@ fn http_status(code: u32) -> Option<u32> {
 }
 
 /// `id` is the package (may be empty), so a message can name the exact command.
+/// An MSIX update Windows refused because a newer version of the same package is already on the PC:
+/// (package name, that version). ChatGPT's own updater had put 26.1212.5555.0 there (not yet in use,
+/// so winget still saw 26.1212.2500.0 and offered 26.1212.4238.0); winget then only reports
+/// 0x80070002 "file not found", with or without admin rights (13900KS, 2026-12-17). Windows' AppX
+/// deployment log has it as event 735, whose fields don't depend on the display language.
+fn msix_newer_present(version: &str, within: Duration) -> Option<(String, String)> {
+    let q = format!("/q:*[System[EventID=735 and TimeCreated[timediff(@SystemTime) <= {}]]]", within.as_millis());
+    let out = util::run("wevtutil", &["qe", "Microsoft-Windows-AppXDeploymentServer/Operational", &q, "/f:xml", "/rd:true", "/c:20"], Duration::from_secs(20)).ok()?;
+    if !out.ok() {
+        return None;
+    }
+    msix_newer_in(&out.stdout, version)
+}
+
+/// Event 735 records as wevtutil prints them: the first whose refused version is `version`.
+fn msix_newer_in(xml: &str, version: &str) -> Option<(String, String)> {
+    let field = |ev: &str, name: &str| -> Option<String> {
+        let start = [format!("<Data Name='{name}'>"), format!("<Data Name=\"{name}\">")].into_iter().find_map(|k| ev.find(&k).map(|i| i + k.len()))?;
+        let len = ev[start..].find("</Data>")?;
+        Some(ev[start..start + len].trim().to_string())
+    };
+    xml.split("</Event>").find_map(|ev| {
+        if field(ev, "PackageVersion")? != version {
+            return None;
+        }
+        Some((field(ev, "PackageName")?, field(ev, "PackageVersion2")?))
+    })
+}
+
 fn winget_error_text(code: u32, out: &str, id: &str) -> String {
     if let Some(status) = http_status(code) {
         return match status {
@@ -1400,7 +1531,11 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
         let mut dirs: Vec<PathBuf> = arp.filter(|a| !a.dir.is_empty() && !is_shared_dir(&a.dir)).map(|a| PathBuf::from(&a.dir)).into_iter().collect();
         dirs.extend(extra_in_use_dirs(&u.id));
         let users = crate::procs::using_files_in(&dirs);
-        res.message = if users.is_empty() {
+        let newer = msix_newer_present(&u.available, started.elapsed() + Duration::from_secs(60));
+        res.message = if let Some((package, have)) = newer {
+            log(&tr!("{id}：这台电脑上已经有 {package} 的较新版本 {have}", id = u.id, package, have));
+            tr!("没有装：这台电脑上已经有更新的版本 {have}（多半是 {name} 自己下载好、还没换上的更新），Windows 不让装回旧一点的 {v}。关掉 {name} 再打开，它就会换上新版本。", have, name = u.name, v = u.available)
+        } else if users.is_empty() {
             tr!("安装失败：{msg}", msg)
         } else {
             log(&tr!("{id}：这些程序正在使用它的文件：{apps}", id = u.id, apps = users.join(", ")));
@@ -1608,6 +1743,72 @@ fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Report
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn msix_refused_for_a_newer_copy() {
+        // wevtutil's XML of the ChatGPT case (13900KS, 2026-12-17), one older event for another package
+        let xml = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><EventID>735</EventID></System><EventData><Data Name='PackageName'>OpenAI.Codex</Data><Data Name='PackageVersion'>26.1212.4238.0</Data><Data Name='PackageVersion2'>26.1212.5555.0</Data></EventData></Event>\
+                   <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><EventID>735</EventID></System><EventData><Data Name='PackageName'>Other.App</Data><Data Name='PackageVersion'>1.0.0.0</Data><Data Name='PackageVersion2'>2.0.0.0</Data></EventData></Event>";
+        assert_eq!(super::msix_newer_in(xml, "26.1212.4238.0"), Some(("OpenAI.Codex".into(), "26.1212.5555.0".into())));
+        assert_eq!(super::msix_newer_in(xml, "1.0.0.0"), Some(("Other.App".into(), "2.0.0.0".into())));
+        assert_eq!(super::msix_newer_in(xml, "26.1212.2500.0"), None);
+        assert_eq!(super::msix_newer_in("", "1.0"), None);
+    }
+
+    #[test]
+    fn msix_downloaded_by_the_app_itself() {
+        use super::{msix_family, staged_newer, AppUpdate, MsixPackage};
+        assert_eq!(msix_family("OpenAI.Codex_26.1212.2500.0_x64__2p2nqsd0c76g0"), Some(("OpenAI.Codex_2p2nqsd0c76g0".into(), "26.1212.2500.0".into())));
+        assert_eq!(msix_family("Microsoft.VCLibs.140.00_14.0.33519.0_x64__8wekyb3d8bbwe").map(|f| f.0), Some("Microsoft.VCLibs.140.00_8wekyb3d8bbwe".into()));
+        assert_eq!(msix_family("not a package"), None);
+        let pkg = |full: &str, dir: &str| {
+            let (family, version) = msix_family(full).unwrap();
+            MsixPackage { family, version, dir: dir.into() }
+        };
+        // the 13900KS on 2026-12-17
+        let pkgs = vec![
+            pkg("OpenAI.Codex_26.1212.2500.0_x64__2p2nqsd0c76g0", "codex2500"),
+            pkg("OpenAI.Codex_26.1212.5555.0_x64__2p2nqsd0c76g0", "codex5555"),
+            pkg("Other.App_26.1212.2500.0_x64__abc", "other"),
+        ];
+        let names = |dir: &str| match dir {
+            "codex2500" | "codex5555" => "ChatGPT".to_string(),
+            "other" => "Other".to_string(),
+            _ => String::new(),
+        };
+        let up = |name: &str, installed: &str, available: &str| AppUpdate { id: "OpenAI.ChatGPT".into(), name: name.into(), installed: installed.into(), available: available.into(), source: "winget".into(), ..Default::default() };
+        assert_eq!(staged_newer(&up("ChatGPT", "26.1212.2500.0", "26.1212.4238.0"), &pkgs, names), Some("26.1212.5555.0".into()));
+        assert_eq!(staged_newer(&up("ChatG…", "26.1212.2500.0", "26.1212.5555.0"), &pkgs, names), Some("26.1212.5555.0".into()));
+        // winget has a newer one than the download: offer it
+        assert_eq!(staged_newer(&up("ChatGPT", "26.1212.2500.0", "26.1213.100.0"), &pkgs, names), None);
+        // another program that happens to have the same version
+        assert_eq!(staged_newer(&up("Something Else", "26.1212.2500.0", "26.1212.4238.0"), &pkgs, names), None);
+        // nothing downloaded
+        assert_eq!(staged_newer(&up("ChatGPT", "26.1212.2500.0", "26.1212.4238.0"), &pkgs[..1], names), None);
+        // a name Windows only has as a resource reference: no guess
+        assert_eq!(staged_newer(&up("ChatGPT", "26.1212.2500.0", "26.1212.4238.0"), &pkgs, |_: &str| String::new()), None);
+    }
+
+    /// Lists MSIX packages that have a second, newer copy on this PC (no admin rights needed).
+    #[test]
+    #[ignore]
+    fn live_msix_staged() {
+        let pkgs = super::msix_packages();
+        println!("{} packages", pkgs.len());
+        for p in &pkgs {
+            if pkgs.iter().any(|q| q.family == p.family && super::version_order(&q.version, &p.version) == Some(std::cmp::Ordering::Greater)) {
+                println!("{} {} {:?} {}", p.family, p.version, super::msix_display_name(&p.dir), p.dir);
+            }
+        }
+    }
+
+    /// Reads the AppX deployment log (no admin rights needed) for a refused version.
+    #[test]
+    #[ignore]
+    fn live_msix_newer() {
+        let v = std::env::var("RIGWISE_MSIX_VERSION").unwrap_or_else(|_| "26.1212.4238.0".into());
+        println!("{:?}", super::msix_newer_present(&v, std::time::Duration::from_secs(86400)));
+    }
+
     #[test]
     fn stale_uninstall_entry() {
         assert!(super::same_version("3.34.8", "3.34.8.0"));

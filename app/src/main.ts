@@ -14,12 +14,14 @@ type SysInfo = {
 };
 type AppUpdate = { id: string; name: string; installed: string; available: string; source: string; publisher: string; scope: string; ignored: boolean };
 type InstalledApp = { name: string; version: string; publisher: string; location: string; install_date: string; size: number; scope: string; x86: boolean; bits: number; dir: string; key_name: string; update_id: string | null };
-type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; winget_error: string };
+// staged: apps whose own updater already downloaded a version at least as new as winget's (switched to when the app is closed)
+type StagedApp = { id: string; name: string; installed: string; staged: string; available: string };
+type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; winget_error: string };
 // action: held back until the user decides (backend trust.rs): "signer" = the publisher changed (value: installer SHA-256),
 // "wait" = newer than the waiting time (value: version)
 type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait"; value: string } };
 type DriverUpdate = { id: string; title: string; maker: string; class: string; category: string; date: string; size: number; size_text: string; older: boolean; current: string };
-type WinUpdate = { id: string; title: string; kb: string; size: number; size_text: string; severity: string; category: string; optional: boolean; big: boolean };
+type WinUpdate = { id: string; title: string; kb: string; size: number; size_text: string; severity: string; category: string; optional: boolean; big: boolean; definitions: boolean; reboot: number };
 type GpuStatus = { name: string; vendor: string; installed: string; latest: string; update_available: boolean; download_url: string; details_url: string; release_date: string; driver_name: string; note: string };
 type Device = { name: string; provider: string; version: string; date: string; years: number; inbox: boolean; vendor: string; ids: string };
 type DeviceGroup = { key: string; name: string; hint: string; devices: Device[]; updates: number };
@@ -221,6 +223,19 @@ function stepsHtml(stage: string) {
   const at = stage === "done" ? STEPS.length : STEPS.findIndex(([, st]) => st.includes(stage));
   if (at < 0) return "";
   return `<div class="steps">${STEPS.map(([label], i) => `<span class="${i < at ? "did" : i === at ? "now" : ""}">${esc(t(label))}</span>`).join("")}</div>`;
+}
+
+/* Every redraw builds new spinners and sliding bars, and a new element starts its animation from the
+   beginning: during a download with frequent progress the bar jumped back to the left several times
+   a second (13900KS, 2026-12-17). A new one starts at the phase the wall clock gives instead
+   (animation-delay = −(now mod period)), so it carries on where the replaced one was. The periods
+   match styles.css (.spin .7s, .bar.indet 1.3s). */
+function keepAnimationPhase(root: ParentNode) {
+  const now = Date.now();
+  root.querySelectorAll<HTMLElement>(".spin:not([data-ph]), .bar.indet > i:not([data-ph])").forEach((e) => {
+    e.style.animationDelay = `-${now % (e.classList.contains("spin") ? 700 : 1300)}ms`;
+    e.dataset.ph = "";
+  });
 }
 
 function barHtml(pct: number | null | undefined, big = false) {
@@ -848,10 +863,15 @@ async function runAppUpdates(list: AppUpdate[], merge = false) {
   } catch (e) {
     toast(errText(e), "bad");
   } finally {
-    await endJob();
+    // Only the apps released while this ran keep a status ("排队中"); they start next. Decide both
+    // before endJob: endJob starts the queue on a timer, and its await lets that timer run first,
+    // which used to empty appQueue before this line read it, so the apps now installing showed
+    // "现在就装" again and a rescan ran in the middle of their install (13900KS, 2026-12-17).
+    const next = appQueue.length > 0;
     S.appStatus = Object.fromEntries(appQueue.map((u) => [u.id, S.appStatus[u.id]]).filter(([, st]) => st));
+    await endJob();
     await refreshReboot();
-    if (appQueue.length) runQueuedApps();
+    if (next) runQueuedApps();
     else void scanApps();
   }
 }
@@ -1012,6 +1032,10 @@ async function installWinUpdates() {
       total
         ? t("将依次安装 {n} 个更新（最多下载 {size}）：\n· {list}\n\n全部由 Windows 更新从微软服务器下载并核对签名。", { n: list.length, size: fmtSize(total), list: titles })
         : t("将依次安装 {n} 个更新：\n· {list}\n\n全部由 Windows 更新从微软服务器下载并核对签名。", { n: list.length, list: titles }),
+      // Windows' own guess before installing: 1 always needs a restart, 2 may ask for one
+      list.some((u) => u.reboot === 1)
+        ? t("其中有的装完要重启电脑才生效，机灵不会自己重启。")
+        : list.some((u) => u.reboot === 2) ? t("其中有的装完可能要重启电脑才生效，机灵不会自己重启。") : "",
       S.settings?.restore_point ? t("安装前会先创建系统还原点。") : "",
     ].filter(Boolean).join(/^(zh|ja)/.test(lang) ? "" : " "),
     ok: t("开始安装"),
@@ -1416,6 +1440,7 @@ function renderBanners() {
     h += `<div class="banner warn"><span class="grow">${esc(t("这台电脑没有 winget，没法检查软件更新。请在 Microsoft Store 安装“应用安装程序 (App Installer)”。"))}</span>
       <button class="btn sm" data-act="url" data-url="ms-windows-store://pdp/?productid=9NBLGGH4NNS1">${esc(t("打开 Store"))}</button></div>`;
   $("#banners").innerHTML = h;
+  keepAnimationPhase($("#banners"));
 }
 
 function loadingBlock(text: string) {
@@ -1551,6 +1576,8 @@ function pageApps() {
       <td><button class="btn sm" data-act="ignore-app" data-id="${esc(u.id)}" ${busy ? "disabled" : ""} title="${esc(t("以后不再提示这个软件"))}">${esc(t("忽略"))}</button></td></tr>`,
       )
       .join("")}</table></div>`;
+  for (const x of a.staged ?? [])
+    h += `<div class="note info">${esc(t("{name} 已经自己下载好新版本 {staged}（现在用的还是 {installed}）：关掉 {name}，也看看右下角托盘，再打开就会换上。winget 上的 {available} 不比它新，所以没有列在上面。", { name: x.name, staged: x.staged, installed: x.installed, available: x.available }))}</div>`;
   if (ign.length)
     h += `<details><summary>${esc(t("已忽略的软件（{n}）", { n: ign.length }))}</summary><div class="tbl"><table>${ign
       .map((u) => `<tr><td>${esc(u.name)} <span class="muted small">${esc(u.installed)} → ${esc(u.available)}</span></td>
@@ -1792,8 +1819,10 @@ function pageWinUpdate() {
       <div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("更新"))}</th><th style="width:100px">${esc(t("大小"))}</th><th style="width:250px">${esc(t("状态"))}</th></tr>${d.system_updates
         .map((u) => `<tr><td class="chk"><input type="checkbox" data-sel="wu" data-id="${esc(u.id)}" ${S.wuSel.has(u.id) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
           <td><div class="name">${esc(u.title)}</div><div class="meta">${esc(u.kb)}${u.category ? ` · ${esc(u.category)}` : ""}
-            ${u.optional ? ` <span class="tag">${esc(t("可选"))}</span>` : ""}${u.big ? ` <span class="tag warn">${esc(t("功能更新（大版本）"))}</span>` : ""}${u.severity ? ` <span class="tag bad">${esc(u.severity)}</span>` : ""}</div></td>
-          <td${u.size ? "" : ` title="${esc(t("Windows 只下载这台电脑需要的部分，事先报不出准确大小"))}"`}>${esc(u.size_text)}</td><td>${statusHtml(S.wuStatus[u.id], true)}</td></tr>`)
+            ${u.optional ? ` <span class="tag">${esc(t("可选"))}</span>` : ""}${u.big ? ` <span class="tag warn">${esc(t("功能更新（大版本）"))}</span>` : ""}${u.severity ? ` <span class="tag bad">${esc(u.severity)}</span>` : ""}
+            ${u.reboot === 1 ? ` <span class="tag warn">${esc(t("装完要重启"))}</span>` : u.reboot === 2 ? ` <span class="tag warn">${esc(t("可能要重启"))}</span>` : ` <span class="tag">${esc(t("不用重启"))}</span>`}</div>
+            ${u.definitions ? `<div class="meta">${esc(t("Defender 的病毒库：Windows 每天会自己装几次，这里装只是提前装上，不装也没关系。"))}</div>` : ""}</td>
+          <td${u.size ? "" : ` title="${esc(t("Windows 只下载这台电脑缺的部分，事先报不出准确大小：它报的是所有可能用到的文件加起来（病毒库更新约 1.6 GB），实际下载通常小得多。"))}"`}>${esc(u.size_text)}</td><td>${statusHtml(S.wuStatus[u.id], true)}</td></tr>`)
         .join("")}</table></div>`;
   }
 
@@ -2392,6 +2421,32 @@ function scheduleRender() {
   if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); });
 }
 
+/* While a mouse button is down the page is not redrawn. A redraw between press and release replaces
+   the pressed button, and then Chromium sends no click at all: during a background scan, whose
+   progress redraws the page several times a second, "现在就装" needed a second click (13900KS,
+   2026-12-17; reproduced with DevTools input: 0 of 3 clicks arrived with a redraw in between). The
+   redraw happens right after the click has been handled. A press held for over 2 s (a drag, or a
+   release the page never saw) stops holding redraws back. */
+let pressedAt = 0;
+let redrawLater = false;
+function holdRedraw(): boolean {
+  if (pressedAt && Date.now() - pressedAt < 2000) {
+    redrawLater = true;
+    return true;
+  }
+  return false;
+}
+function pointerReleased() {
+  if (!pressedAt) return;
+  pressedAt = 0;
+  // the click event follows this one in the same task: redraw after it
+  if (redrawLater) setTimeout(() => { if (redrawLater) render(); }, 0);
+}
+document.addEventListener("pointerdown", () => { pressedAt = Date.now(); }, true);
+document.addEventListener("pointerup", pointerReleased, true);
+document.addEventListener("pointercancel", pointerReleased, true);
+window.addEventListener("blur", pointerReleased);
+
 const KEEP_FOCUS = ["flt", "code-q", "pflt", "stflt"];
 
 /** Cards, rows and links that act on a click can also be reached with Tab and used with Enter. */
@@ -2403,6 +2458,8 @@ function keyboardReach(root: HTMLElement) {
 }
 
 function render() {
+  if (holdRedraw()) return;
+  redrawLater = false;
   const again = focusKey(document.activeElement);
   renderNav();
   renderBanners();
@@ -2429,6 +2486,7 @@ function render() {
     // a button or card focused with the keyboard keeps the focus when the page is redrawn
     document.querySelector<HTMLElement>(again)?.focus({ preventScroll: true });
   }
+  keepAnimationPhase(document);
   syncTaskbar();
 }
 
@@ -2831,8 +2889,10 @@ const kv = (k: string, v: string) => (v && v !== "—" ? `<div class="kv"><span>
 
 /** Replace one block in place (keeps open dropdowns and focus elsewhere); full render if it isn't on screen. */
 function patch(id: string, html: string) {
+  // a held mouse button: the full redraw after the click brings this part up to date too
+  if (holdRedraw()) return;
   const el = document.getElementById(id);
-  if (el) { el.innerHTML = html; keyboardReach(el); }
+  if (el) { el.innerHTML = html; keyboardReach(el); keepAnimationPhase(el); }
   else scheduleRender();
 }
 
