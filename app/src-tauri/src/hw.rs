@@ -1270,6 +1270,9 @@ pub struct HwInfo {
     pub os: Os,
     /// what only the PawnIO driver can read (empty parts carry the reason)
     pub ring0: Ring0Hw,
+    /// graphics-card tuning programs that start with Windows (`startup::gpu_tuners`); looked up only
+    /// when an NVIDIA card runs a power limit above its default
+    pub gpu_tuners: Vec<String>,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -1371,7 +1374,10 @@ pub fn info() -> HwInfo {
     let hints = FormHints { chassis: chassis_type(&sm), battery, lid, pm_mobile, mobile_cpu: cpu.mobile, mobile_memory: mobile_memory(&memory.modules) };
     (board.laptop, board.laptop_why) = laptop_verdict(&hints);
     let npus = npu_job.join().unwrap_or_default();
-    HwInfo { cpu, board, memory, gpus: gpus(), npus, displays: crate::display::displays(), os: os(), ring0 }
+    let gpus = gpus();
+    let raised = gpus.iter().filter_map(|g| g.nv.as_ref()).any(|n| matches!((n.power_limit, n.power_default), (Some(l), Some(d)) if l > d + 5.0));
+    let gpu_tuners = if raised { crate::startup::gpu_tuners() } else { vec![] };
+    HwInfo { cpu, board, memory, gpus, npus, displays: crate::display::displays(), os: os(), ring0, gpu_tuners }
 }
 
 impl Module {

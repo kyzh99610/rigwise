@@ -116,6 +116,41 @@ pub fn scan() -> Vec<Item> {
     v
 }
 
+/// Graphics-card tuning programs that start with Windows (enabled Run entries, Startup-folder
+/// shortcuts and scheduled tasks, not services), by product name. Such a program can put a raised
+/// power limit or clock offsets back after every restart. On the 13900KS test PC: MSI Afterburner's
+/// logon task "\MSIAfterburner" (`MSIAfterburner.exe /s`), while GPU Tweak III and NVIDIA App
+/// were installed but not started this way.
+pub fn gpu_tuners() -> Vec<String> {
+    let mut v = Vec::new();
+    scan_run(&mut v);
+    scan_folders(&mut v);
+    scan_tasks(&mut v);
+    let mut out: Vec<String> = vec![];
+    for it in v.iter().filter(|i| i.enabled && !i.missing) {
+        if let Some(n) = tuner_name(&format!("{} {}", it.name, it.command)) {
+            if !out.iter().any(|x| x == n) {
+                out.push(n.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The tuning program a startup entry (name + command line) belongs to.
+fn tuner_name(s: &str) -> Option<&'static str> {
+    let s = s.to_lowercase();
+    const TUNERS: [(&[&str], &str); 6] = [
+        (&["msiafterburner", "msi afterburner"], "MSI Afterburner"),
+        (&["gputweak", "gpu tweak"], "ASUS GPU Tweak"),
+        (&["precisionx", "precision x1"], "EVGA Precision X1"),
+        (&["aorusengine", "aorus engine"], "GIGABYTE AORUS Engine"),
+        (&["thundermaster"], "ThunderMaster"),
+        (&["zotac firestorm", "firestorm.exe"], "ZOTAC FireStorm"),
+    ];
+    TUNERS.iter().find(|(k, _)| k.iter().any(|w| s.contains(w))).map(|(_, n)| *n)
+}
+
 /// (id tag, hive, Run key, StartupApproved subkey, 32-bit view)
 fn run_sources() -> [(&'static str, winreg::HKEY, &'static str, &'static str, bool); 3] {
     [
@@ -995,8 +1030,18 @@ mod tests {
 
     /// Lists this PC's startup items with hints (read-only).
     #[test]
+    fn tuning_programs() {
+        assert_eq!(super::tuner_name(r#"MSIAfterburner "C:\Program Files (x86)\MSI Afterburner\MSIAfterburner.exe" /s"#), Some("MSI Afterburner"));
+        assert_eq!(super::tuner_name(r"GPU Tweak III C:\Program Files\ASUS\GPU TweakIII\GPUTweakIII.exe"), Some("ASUS GPU Tweak"));
+        assert_eq!(super::tuner_name(r"Steam C:\Program Files (x86)\Steam\steam.exe -silent"), None);
+        assert_eq!(super::tuner_name("RTSS RTSS.exe"), None);
+    }
+
+    #[test]
     #[ignore]
     fn live_startup_scan() {
+        let t = std::time::Instant::now();
+        println!("GPU tuning programs that start with Windows: {:?} in {:?}", super::gpu_tuners(), t.elapsed());
         let t = std::time::Instant::now();
         let v = scan();
         println!("{} items in {:?}", v.len(), t.elapsed());
