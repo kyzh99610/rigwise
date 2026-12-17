@@ -178,6 +178,41 @@ fn vmin_affected(h: &HwInfo) -> bool {
     is_intel(h) && h.cpu.family == 6 && h.cpu.model == 0xB7 && !h.cpu.mobile
 }
 
+/// The newest microcode Intel has published for a CPU (family, model, stepping → revision, year,
+/// month), from Intel's own repository github.com/intel/Intel-Linux-Processor-Microcode-Data-Files
+/// (releasenote.md, read 2026-12-17; the release date is the Linux package's). Windows gets it only
+/// through a BIOS update (the board maker's notes usually say just "improved security"), so this is
+/// what a newer BIOS can bring. The 13900KS test PC runs 0x12F from ASUS BIOS 4505 (2025-12); ASUS
+/// had 4601 (2026-09) and 4701 (2026-11) out by then. Add rows from the same file.
+const INTEL_UCODE: &[(u32, u32, u32, u32, u32, u32)] = &[
+    // 13th/14th gen desktop and HX on the Raptor Lake die: 0x12F 2025-05, 0x132 2025-11, 0x133 2026-02 (INTEL-SA-01396), 0x137 2026-08
+    (6, 0xB7, 1, 0x137, 2026, 8),
+    // 13th/14th gen i5 / i3 on Alder Lake dies (C0, H0)
+    (6, 0xBF, 2, 0x3E, 2026, 2),
+    (6, 0xBF, 5, 0x3E, 2026, 2),
+    // 13th gen mobile H / P / U
+    (6, 0xBA, 2, 0x6136, 2026, 11),
+    (6, 0xBA, 3, 0x6136, 2026, 11),
+    // 12th gen desktop and mobile
+    (6, 0x97, 2, 0x3E, 2026, 2),
+    (6, 0x97, 5, 0x3E, 2026, 2),
+    (6, 0x9A, 3, 0x43B, 2026, 2),
+    (6, 0x9A, 4, 0x43B, 2026, 2),
+    // 11th gen mobile H (the AERO 15's i7-11800H)
+    (6, 0x8D, 1, 0x58, 2026, 2),
+];
+
+/// (newest revision, year, month) when this PC runs older Intel microcode than Intel has published.
+fn newer_microcode(h: &HwInfo) -> Option<(u32, u32, u32)> {
+    if !is_intel(h) {
+        return None;
+    }
+    let c = &h.cpu;
+    let running = hex(&c.microcode)?;
+    let &(.., new, y, m) = INTEL_UCODE.iter().find(|r| (r.0, r.1, r.2) == (c.family, c.model, c.stepping))?;
+    (running < new).then_some((new, y, m))
+}
+
 /// Intel's highest turbo (Thermal Velocity Boost, else Turbo Boost Max 3.0: one or two cores, when
 /// cool) and the E-cores' max turbo, MHz, from the specification pages on intel.com (read
 /// 2026-12-17). Unlocked Raptor Lake desktop chips only: the others can't be set higher.
@@ -664,6 +699,27 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             Some(_) => t.push(tip("0a6f3e6a", "good", "CPU", &tr!("微码 {mc} 已包含 Intel 的缩缸修复", mc = c.microcode), &tr!("13/14 代的电压问题在这个微码里已经修好。"), &[])),
             None => {}
         }
+    }
+    // a microcode older than 0x12F already has its BIOS warning above
+    if let Some((new, y, m)) = newer_microcode(h).filter(|_| !(vmin_affected(h) && hex(&c.microcode).is_some_and(|v| v < 0x12F))) {
+        let new = format!("0x{new:X}");
+        let mut d = vec![tr!("微码是处理器自己的固件，跟着 BIOS 一起更新。Intel 在 {y} 年 {m} 月发布了 {new}，修了一些安全漏洞和处理器本身的问题。", y, m, new = new.as_str())];
+        if vmin_affected(h) {
+            d.push(tr!("缩缸（Vmin Shift）的修复在 0x12F 里已经有了。"));
+        }
+        let find = if h.board.laptop || c.mobile {
+            tr!("到{site}按整机型号找 {y} 年 {m} 月以后发布的 BIOS", site = maker_site(h), y, m)
+        } else {
+            tr!("到主板官网找 {y} 年 {m} 月以后发布的 BIOS（更新说明里一般只写“提升安全性”，不写微码版本）", y, m)
+        };
+        t.push(tip(
+            "48fb4f25",
+            "info",
+            "CPU",
+            &tr!("Intel 已发布更新的微码 {new}，这台电脑还是 {mc}", new = new.as_str(), mc = c.microcode),
+            &sentences(&d),
+            &[&find, &tr!("刷 BIOS 时不要断电；之前改过的 BIOS 设置（XMP、超频）会恢复默认，要重新设置。刷完后这里会显示新的微码版本")],
+        ));
     }
     if let Some(o) = over_spec(h) {
         let ghz = |m: u32| format!("{:.1}", m as f64 / 1000.0);
@@ -1782,6 +1838,40 @@ mod tests {
         h.ring0.timings.as_mut().unwrap().speed = Some(4800.0);
         let t = super::tips(&h, false);
         assert!(!t.iter().any(|x| x.detail.contains("CL32")), "{t:?}");
+    }
+
+    #[test]
+    fn newer_intel_microcode() {
+        let has = |h: &crate::hw::HwInfo| super::tips(h, false).into_iter().find(|t| t.id == "48fb4f25");
+        // the 13900KS test PC: 0x12F from BIOS 4505, Intel's newest is 0x137
+        let mut h = intel(0xB7, "13th Gen Intel(R) Core(TM) i9-13900KS", "0x12F");
+        h.cpu.stepping = 1;
+        let t = has(&h).expect("tip");
+        assert!(t.title.contains("0x137") && t.title.contains("0x12F"), "{}", t.title);
+        assert!(t.detail.contains("0x12F") && t.how[0].contains("主板官网"), "{} / {:?}", t.detail, t.how);
+        h.cpu.microcode = "0x137".into();
+        assert!(has(&h).is_none());
+        // older than 0x12F: the Vmin warning says to update the BIOS already
+        h.cpu.microcode = "0x129".into();
+        assert!(has(&h).is_none());
+        // an i5 on the Alder Lake die: the Vmin sentence doesn't apply
+        let mut i5 = intel(0xBF, "13th Gen Intel(R) Core(TM) i5-13400", "0x3A");
+        i5.cpu.stepping = 2;
+        let t = has(&i5).expect("tip");
+        assert!(t.title.contains("0x3E") && !t.detail.contains("Vmin"), "{} / {}", t.title, t.detail);
+        // a laptop goes to its maker's site
+        let mut l = intel(0x8D, "11th Gen Intel(R) Core(TM) i7-11800H @ 2.30GHz", "0x50");
+        l.cpu.stepping = 1;
+        l.cpu.mobile = true;
+        assert!(!has(&l).expect("tip").how[0].contains("主板官网"));
+        // a stepping or chip not in Intel's table, or AMD
+        h.cpu.microcode = "0x12F".into();
+        h.cpu.stepping = 2;
+        assert!(has(&h).is_none());
+        let mut amd = intel(0xB7, "AMD", "0x12F");
+        amd.cpu.vendor = "AuthenticAMD".into();
+        amd.cpu.stepping = 1;
+        assert!(has(&amd).is_none());
     }
 
     #[test]
