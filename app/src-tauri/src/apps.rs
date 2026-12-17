@@ -653,11 +653,9 @@ pub fn scan(settings: &Settings) -> AppScan {
     // an uninstalled program's leftover entry: an "update" would install it again, or fail when
     // its installer looks for the old copy
     updates.retain(|u| {
-        let gone = match_arp(u, &installed).is_some_and(|i| installed[i].gone);
-        if gone {
-            log(&tr!("{name}：Windows 应用列表里这条 {v} 的记录指向的文件夹和卸载程序都已经不在了（软件已经删掉，只剩记录），不提示更新。这条记录可以在“注册表清理”页清掉", name = u.name, v = u.installed));
-        }
-        !gone
+        let Some(a) = match_arp(u, &installed).map(|i| &installed[i]).filter(|a| a.gone) else { return true };
+        log(&tr!("{name}：Windows 应用列表里这条 {v} 的记录指向的文件夹和卸载程序都已经不在了（软件已经删掉，只剩记录），不提示更新。这条记录可以在“注册表清理”页清掉", name = u.name, v = shown_old_version(u, Some(a))));
+        false
     });
     updates.retain(|u| {
         let Some(i) = match_arp(u, &installed) else { return true };
