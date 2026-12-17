@@ -217,6 +217,38 @@ fn system_firmware(dev_id: &str) -> Option<(String, String)> {
     Some((v.trim().to_string(), bios_date(&d)?)).filter(|(v, _)| !v.is_empty())
 }
 
+/// A service's ImagePath as a file: "\\SystemRoot\\…", "System32\\…" (relative to the Windows
+/// folder), "\\??\\C:\\…", or empty (a kernel driver then defaults to System32\\drivers\\<name>.sys).
+fn image_file(image: &str, service: &str) -> PathBuf {
+    let root = util::env("SystemRoot");
+    let root = if root.is_empty() { r"C:\Windows".to_string() } else { root };
+    let img = image.trim().trim_matches('"');
+    let img = img.strip_prefix(r"\??\").unwrap_or(img);
+    let low = img.to_lowercase();
+    if img.is_empty() {
+        PathBuf::from(&root).join("System32").join("drivers").join(format!("{service}.sys"))
+    } else if let Some(rest) = low.strip_prefix(r"\systemroot\") {
+        PathBuf::from(&root).join(&img[img.len() - rest.len()..])
+    } else if low.starts_with(r"system32\") {
+        PathBuf::from(&root).join(img)
+    } else {
+        PathBuf::from(util::expand_env(img))
+    }
+}
+
+/// The device runs Windows' own driver file although its INF comes from someone else: the package
+/// only names the device (ROG STRIX Z690-A D4: an Alcor Micro INF of 2013 for a "Generic USB Hub" that
+/// runs Microsoft's UsbHub3.sys). Its date then says nothing about the code in use.
+fn runs_windows_driver(dev_id: &str) -> bool {
+    use winreg::{RegKey, enums::HKEY_LOCAL_MACHINE};
+    let hk = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let Ok(dev) = hk.open_subkey(format!(r"SYSTEM\CurrentControlSet\Enum\{dev_id}")) else { return false };
+    let Ok(service) = dev.get_value::<String, _>("Service") else { return false };
+    let image: String = hk.open_subkey(format!(r"SYSTEM\CurrentControlSet\Services\{service}")).and_then(|k| k.get_value("ImagePath")).unwrap_or_default();
+    let file = image_file(&image, &service);
+    file.is_file() && crate::startup::company(&file.to_string_lossy()).to_lowercase().contains("microsoft")
+}
+
 fn years_since(date: &str) -> u32 {
     let Ok(d) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") else { return 0 };
     let days = (chrono::Local::now().date_naive() - d).num_days();
@@ -357,8 +389,9 @@ fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<Stri
         let vendor = ids.as_ref().and_then(|(v, _)| usb_vendor(v)).map(crate::i18n::t).unwrap_or_default();
         let id_text = ids.as_ref().map(|(v, p)| if p.is_empty() { v.clone() } else { format!("{v}:{p}") }).unwrap_or_default();
         let (version, date) = system_firmware(&dev_id).unwrap_or_else(|| (var_str(r.get("DriverVersion")), date));
+        let age = if inbox { 0 } else { years_since(&date) };
         let dev = Device {
-            years: if inbox { 0 } else { years_since(&date) },
+            years: if age >= 3 && runs_windows_driver(&dev_id) { 0 } else { age },
             name,
             provider,
             version,
@@ -971,6 +1004,11 @@ mod tests {
         assert_eq!(bios_date("13/01/2025"), None);
         // only UEFI firmware resources are looked up
         assert_eq!(system_firmware(r"PCI\VEN_8086&DEV_7A84"), None);
+        let w = |p: &Path| p.to_string_lossy().to_lowercase();
+        assert!(w(&image_file(r"\SystemRoot\System32\drivers\UsbHub3.sys", "USBHUB3")).ends_with(r"\windows\system32\drivers\usbhub3.sys"));
+        assert!(w(&image_file(r"System32\drivers\IntelPMT.sys", "IntelPMT")).ends_with(r"\windows\system32\drivers\intelpmt.sys"));
+        assert!(w(&image_file("", "SmbIch")).ends_with(r"\windows\system32\drivers\smbich.sys"));
+        assert_eq!(w(&image_file(r"\??\C:\Tools\x.sys", "x")), r"c:\tools\x.sys");
     }
 
     #[test]
