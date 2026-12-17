@@ -453,16 +453,32 @@ fn entry_old_enough(p: &Path, min_age: Duration, dir: bool) -> bool {
     }
 }
 
-/// Could `p` be deleted right now? Opening it for DELETE with full sharing fails exactly when
-/// `clear_dir` can't remove it either: another program holds it open without FILE_SHARE_DELETE (a
-/// log it is writing) or the permissions forbid it. A read-only file still counts: `clear_dir`
-/// clears that flag first.
+/// Could `p` be deleted right now? Opening it for DELETE with full sharing fails when another
+/// program holds it open without FILE_SHARE_DELETE (a log it is writing) or the permissions forbid
+/// it. A program image that some process has loaded still opens for DELETE, but Windows refuses to
+/// delete it; opening it for writing fails with a sharing violation, so that is the second probe
+/// (2026-12-16 on the AERO 15: two INS_*.TMP files in %TEMP%, loaded into NVIDIA Container, Task
+/// Manager, Runtime Broker and Intel Graphics Software, showed up as junk again after every clean).
+/// Only a sharing violation counts there: a read-only file (`clear_dir` clears that flag first) or
+/// one whose permissions allow deleting but not writing gets "access denied" and still counts. A
+/// file someone has open with delete sharing but without write sharing is left out too, although
+/// the clean would delete it: better to show a little less than will be freed than junk that stays.
 fn deletable(p: &Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
     const DELETE: u32 = 0x0001_0000;
+    const FILE_WRITE_DATA: u32 = 0x2;
     const FILE_SHARE_ALL: u32 = 0x7; // read | write | delete
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    fs::OpenOptions::new().access_mode(DELETE).share_mode(FILE_SHARE_ALL).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(p).is_ok()
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    // OPEN_EXISTING without truncation: nothing about the file changes
+    let open = |access| fs::OpenOptions::new().access_mode(access).share_mode(FILE_SHARE_ALL).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(p);
+    if open(DELETE).is_err() {
+        return false;
+    }
+    match open(DELETE | FILE_WRITE_DATA) {
+        Ok(_) => true,
+        Err(e) => e.raw_os_error() != Some(ERROR_SHARING_VIOLATION),
+    }
 }
 
 /// Size of files under `p` that are at least `min_age` old (folders created more recently are
@@ -1047,6 +1063,47 @@ mod stream_tests {
         drop(held);
         assert!(deletable(&a));
         assert_eq!(dir_size_older(&dir, Duration::ZERO), (100, 1));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loaded_program_images_are_not_counted_as_junk() {
+        use windows::core::HSTRING;
+        use windows::Win32::Foundation::FreeLibrary;
+        use windows::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_AS_IMAGE_RESOURCE};
+        let dir = std::env::temp_dir().join(format!("rigwise-imagetest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("INS_test.TMP");
+        let sys = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        fs::copy(Path::new(&sys).join(r"System32\msimg32.dll"), &f).unwrap();
+        let len = fs::metadata(&f).unwrap().len();
+        assert_eq!(dir_size_older(&dir, Duration::ZERO), (len, 1));
+        // mapped as a program image (no code runs), like a DLL loaded into other programs: it
+        // still opens for DELETE, but Windows won't delete it
+        let m = unsafe { LoadLibraryExW(&HSTRING::from(f.as_os_str()), None, LOAD_LIBRARY_AS_IMAGE_RESOURCE) }.unwrap();
+        assert!(!deletable(&f));
+        assert_eq!(dir_size_older(&dir, Duration::ZERO), (0, 0));
+        assert_eq!(clear_dir(&dir, Duration::ZERO), (0, 0, 1));
+        unsafe { FreeLibrary(m) }.unwrap();
+        assert!(deletable(&f));
+        assert_eq!(dir_size_older(&dir, Duration::ZERO), (len, 1));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_only_files_still_count_as_junk() {
+        let dir = std::env::temp_dir().join(format!("rigwise-rotest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("ro.tmp");
+        fs::write(&f, [0u8; 50]).unwrap();
+        let mut perm = fs::metadata(&f).unwrap().permissions();
+        perm.set_readonly(true);
+        fs::set_permissions(&f, perm).unwrap();
+        assert!(deletable(&f));
+        assert_eq!(dir_size_older(&dir, Duration::ZERO), (50, 1));
+        assert_eq!(clear_dir(&dir, Duration::ZERO), (50, 1, 0));
         let _ = fs::remove_dir_all(&dir);
     }
 }
