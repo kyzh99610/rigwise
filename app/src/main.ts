@@ -2787,9 +2787,10 @@ const l3Text = (d: L3Domain) => {
   return d.vcache ? t("核心 {cores} · {mb} MB L3（3D V-Cache）", p) : t("核心 {cores} · {mb} MB L3", p);
 };
 const x3dText = (x: X3dSched) => [x.running ? x.summary : t("AMD 的 3D V-Cache 调度驱动没有运行"), ...x.apps].filter(Boolean).join(" · ");
+type Bsod = { time: string; code: number; params: number[]; name: string; bit_flip: boolean };
 type Os = {
   name: string; version: string; build: string; installed: string; upgraded: string; uptime: string; arch: string; computer: string;
-  unexpected: number; unexpected_bsod: number; unexpected_last: string; hw_errors?: HwErrors;
+  unexpected: number; unexpected_bsod: number; unexpected_last: string; bsods?: Bsod[]; hw_errors?: HwErrors;
 };
 type ErrGroup = { kind: string; fatal: boolean; count: number; last: string; place: string; what: string };
 type HwErrors = { days: number; boot: number; boot_last: string; groups: ErrGroup[] };
@@ -3122,6 +3123,7 @@ function pageHardware() {
     ${o.upgraded ? kv(t("最近一次大版本升级"), esc(o.upgraded)) : ""}
     ${kv(t("已运行"), esc(o.uptime))}
     ${o.unexpected ? kv(t("意外重启"), `<span class="warn-text">${esc(t("最近 30 天 {n} 次", { n: o.unexpected }))}</span><span class="muted small">${esc(o.unexpected_bsod ? t("（其中蓝屏 {b} 次，最近一次 {last}）", { b: o.unexpected_bsod, last: o.unexpected_last }) : t("（都没有蓝屏，最近一次 {last}）", { last: o.unexpected_last }))}</span>`) : ""}
+    ${o.bsods?.length ? kv(t("蓝屏代码"), `${esc([...new Set(o.bsods.map((b) => b.name))].join(t("、")))}${o.bsods.some((b) => b.bit_flip) ? `<span class="muted small">${esc(t("（有一次出错地址只差一个二进制位，像是硬件让数据翻转了一位）"))}</span>` : ""}`) : ""}
     ${hwErrKv(o.hw_errors)}
   </div></div>`;
   return h;

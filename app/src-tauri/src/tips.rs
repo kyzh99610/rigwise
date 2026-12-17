@@ -507,10 +507,29 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         } else {
             tr!("其中 {bs} 次重启前出现了蓝屏。", bs)
         });
+        // stop codes, most frequent first ("0x50 PAGE_FAULT_IN_NONPAGED_AREA" or "… (2 次)")
+        let mut codes: Vec<(&str, usize)> = vec![];
+        for b in &h.os.bsods {
+            match codes.iter_mut().find(|c| c.0 == b.name) {
+                Some(c) => c.1 += 1,
+                None => codes.push((&b.name, 1)),
+            }
+        }
+        codes.sort_by(|a, b| b.1.cmp(&a.1));
+        if !codes.is_empty() {
+            let list = codes.iter().map(|(n, k)| if *k > 1 { tr!("{code}（{k} 次）", code = n, k) } else { n.to_string() }).collect::<Vec<_>>().join(&tr!("、"));
+            detail.push(tr!("蓝屏代码：{list}。", list));
+        }
+        let flips: Vec<&crate::hw::Bsod> = h.os.bsods.iter().filter(|b| b.bit_flip).collect();
+        if let Some(f) = flips.first() {
+            detail.push(tr!("{time} 那次蓝屏，处理器要执行的地址和它正在执行的指令地址只差一个二进制位：这是数据在处理器或内存里翻转了一位的典型特征，指向硬件不稳定（超频、降压、供电或处理器受损），而不是哪个驱动写错了。", time = f.time));
+        }
+        // every blue screen looks like hardware: no "a driver" among the causes
+        let driver_suspect = bs > 0 && flips.len() < h.os.bsods.len().max(bs as usize);
         if he.boot > 0 {
             detail.push(tr!("开机时 BIOS 还报告了 {n} 次上次的致命硬件错误：问题出在处理器、内存或主板这一层，Windows 和驱动来不及记录。", n = he.boot));
         }
-        detail.push(if bs == 0 {
+        detail.push(if !driver_suspect {
             tr!("常见原因：超频或降压不稳定、电源功率不够或老化、过热保护。")
         } else {
             tr!("常见原因：超频或降压不稳定、电源功率不够或老化、过热保护、个别驱动出错。")
@@ -1318,6 +1337,18 @@ mod tests {
         // every restart with a blue screen: a driver or software crash, not a power cut
         h.os.unexpected_bsod = 9;
         assert!(!crash(&h).detail.contains("像断电一样"));
+        // its one real blue screen: 0x50 fetching an address one bit away from the instruction
+        h.os.unexpected_bsod = 1;
+        let b = crate::hw::Bsod { time: "2026-12-15 04:41".into(), code: 0x50, name: "0x50 PAGE_FAULT_IN_NONPAGED_AREA".into(), bit_flip: true, ..Default::default() };
+        h.os.bsods = vec![b.clone()];
+        let c = crash(&h);
+        assert!(c.detail.contains("蓝屏代码：0x50 PAGE_FAULT_IN_NONPAGED_AREA。") && c.detail.contains("2026-12-15 04:41 那次蓝屏") && c.detail.contains("翻转了一位"), "{c:?}");
+        assert!(!c.detail.contains("个别驱动出错"), "{c:?}");
+        // two of the same code, one of them not a flip: counted, and a driver stays a suspect
+        h.os.unexpected_bsod = 2;
+        h.os.bsods.push(crate::hw::Bsod { bit_flip: false, ..b });
+        let c = crash(&h);
+        assert!(c.detail.contains("0x50 PAGE_FAULT_IN_NONPAGED_AREA（2 次）") && c.detail.contains("个别驱动出错"), "{c:?}");
     }
 
     #[test]

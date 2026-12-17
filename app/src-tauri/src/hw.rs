@@ -1164,30 +1164,101 @@ pub struct Os {
     pub unexpected: u32,
     pub unexpected_bsod: u32,
     pub unexpected_last: String,
+    /// the blue screens among them, newest first
+    pub bsods: Vec<Bsod>,
     /// hardware errors Windows recorded in the same 30 days (WHEA)
     pub hw_errors: crate::whea::HwErrors,
 }
 
+/// A blue screen as Windows wrote it into Kernel-Power 41 at the next start.
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Bsod {
+    /// local time
+    pub time: String,
+    pub code: u64,
+    pub params: [u64; 4],
+    /// "0x50 PAGE_FAULT_IN_NONPAGED_AREA"
+    pub name: String,
+    /// see `bit_flip`
+    pub bit_flip: bool,
+}
+
+/// Stop codes by name (the ones blue screens on desktop PCs mostly show).
+fn stop_name(code: u64) -> Option<&'static str> {
+    Some(match code {
+        0x0A => "IRQL_NOT_LESS_OR_EQUAL",
+        0x18 => "REFERENCE_BY_POINTER",
+        0x19 => "BAD_POOL_HEADER",
+        0x1A => "MEMORY_MANAGEMENT",
+        0x1E => "KMODE_EXCEPTION_NOT_HANDLED",
+        0x3B => "SYSTEM_SERVICE_EXCEPTION",
+        0x4E => "PFN_LIST_CORRUPT",
+        0x50 => "PAGE_FAULT_IN_NONPAGED_AREA",
+        0x7E => "SYSTEM_THREAD_EXCEPTION_NOT_HANDLED",
+        0x7F => "UNEXPECTED_KERNEL_MODE_TRAP",
+        0x9F => "DRIVER_POWER_STATE_FAILURE",
+        0xC2 => "BAD_POOL_CALLER",
+        0xD1 => "DRIVER_IRQL_NOT_LESS_OR_EQUAL",
+        0xEF => "CRITICAL_PROCESS_DIED",
+        0xFC => "ATTEMPTED_EXECUTE_OF_NOEXECUTE_MEMORY",
+        0x101 => "CLOCK_WATCHDOG_TIMEOUT",
+        0x109 => "CRITICAL_STRUCTURE_CORRUPTION",
+        0x116 => "VIDEO_TDR_FAILURE",
+        0x124 => "WHEA_UNCORRECTABLE_ERROR",
+        0x133 => "DPC_WATCHDOG_VIOLATION",
+        0x139 => "KERNEL_SECURITY_CHECK_FAILURE",
+        0x13A => "KERNEL_MODE_HEAP_CORRUPTION",
+        0x154 => "UNEXPECTED_STORE_EXCEPTION",
+        0x1A1 => "WIN32K_CALLOUT_WATCHDOG_BUGCHECK",
+        _ => return None,
+    })
+}
+
+/// The processor faulted fetching an instruction at an address one bit away from the instruction
+/// it was running: something flipped a bit of the instruction pointer (unstable or damaged CPU or
+/// memory), no driver jumps there. Only stop codes that give both addresses and the kind of access
+/// (Microsoft's bug check reference): 0x50 (address, access with 0x10 = execute, instruction
+/// address), 0x0A / 0xD1 (address, IRQL, access with bit 3 = execute, instruction address). A fetch
+/// faults at the instruction itself, or a few bytes on when it crosses into the next page, so a
+/// difference of 4 KB or more can't be a real fetch. The 13900KS test PC's one blue screen
+/// (2026-12-15): 0x50, 0xfffff80761685a40 fetched by 0xfffff807e1685a40, which differ in bit 31.
+fn bit_flip(code: u64, p: &[u64; 4]) -> bool {
+    let (addr, ip) = match code {
+        0x50 if p[1] & 0x10 != 0 => (p[0], p[2]),
+        0x0A | 0xD1 if p[2] & 0x8 != 0 => (p[0], p[3]),
+        _ => return false,
+    };
+    let d = addr ^ ip;
+    ip != 0 && d.count_ones() == 1 && d >= 0x1000
+}
+
 /// Kernel-Power 41 events as wevtutil prints them (/f:xml, newest first): (count, how many had a
-/// blue screen first, time of the newest).
-fn parse_kp41(xml: &str) -> (u32, u32, Option<chrono::DateTime<chrono::Utc>>) {
-    let (mut n, mut bsod, mut last) = (0, 0, None);
+/// blue screen first, time of the newest, the blue screens: time, stop code, parameters).
+type Stop = (chrono::DateTime<chrono::Utc>, u64, [u64; 4]);
+fn parse_kp41(xml: &str) -> (u32, u32, Option<chrono::DateTime<chrono::Utc>>, Vec<Stop>) {
+    let (mut n, mut bsod, mut last, mut stops) = (0, 0, None, vec![]);
+    let field = |ev: &str, name: &str| ev.split(&format!("<Data Name='{name}'>")).nth(1).and_then(|r| r.split('<').next()).map(|v| v.trim().to_string());
     for ev in xml.split("<Event ").skip(1) {
         n += 1;
-        let code = ev.split("<Data Name='BugcheckCode'>").nth(1).and_then(|r| r.split('<').next()).and_then(|v| v.trim().parse::<u64>().ok());
-        if code.is_some_and(|c| c != 0) {
+        let time = ev
+            .split("SystemTime='")
+            .nth(1)
+            .and_then(|r| r.get(..19))
+            .and_then(|x| chrono::NaiveDateTime::parse_from_str(x, "%Y-%m-%dT%H:%M:%S").ok())
+            .map(|t| t.and_utc());
+        let code = field(ev, "BugcheckCode").and_then(|v| v.parse::<u64>().ok());
+        if let Some(c) = code.filter(|c| *c != 0) {
             bsod += 1;
+            let hex = |k: usize| field(ev, &format!("BugcheckParameter{k}")).and_then(|v| u64::from_str_radix(v.trim_start_matches("0x").trim_start_matches("0X"), 16).ok()).unwrap_or(0);
+            if let Some(t) = time {
+                stops.push((t, c, [hex(1), hex(2), hex(3), hex(4)]));
+            }
         }
         if last.is_none() {
-            last = ev
-                .split("SystemTime='")
-                .nth(1)
-                .and_then(|r| r.get(..19))
-                .and_then(|x| chrono::NaiveDateTime::parse_from_str(x, "%Y-%m-%dT%H:%M:%S").ok())
-                .map(|t| t.and_utc());
+            last = time;
         }
     }
-    (n, bsod, last)
+    (n, bsod, last, stops)
 }
 
 /// Unclean restarts in the last 30 days from the System log (readable without admin rights).
@@ -1197,9 +1268,19 @@ fn unexpected_restarts(o: &mut Os) {
     if !out.ok() {
         return;
     }
-    let (n, bsod, last) = parse_kp41(&out.stdout);
+    let (n, bsod, last, stops) = parse_kp41(&out.stdout);
     o.unexpected = n;
     o.unexpected_bsod = bsod;
+    o.bsods = stops
+        .into_iter()
+        .map(|(t, code, params)| Bsod {
+            time: t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string(),
+            code,
+            params,
+            name: stop_name(code).map(|n| format!("0x{code:X} {n}")).unwrap_or_else(|| format!("0x{code:X}")),
+            bit_flip: bit_flip(code, &params),
+        })
+        .collect();
     o.unexpected_last = last.map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
 }
 
@@ -1432,6 +1513,11 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
                 last = h.os.unexpected_last
             ),
         );
+        for b in &h.os.bsods {
+            let params = b.params.iter().map(|p| format!("0x{p:x}")).collect::<Vec<_>>().join(", ");
+            let flip = if b.bit_flip { tr!("；出错地址和正在执行的指令地址只差一个二进制位，像是硬件让数据翻转了一位") } else { String::new() };
+            line(&tr!("蓝屏"), &format!("{} {} ({params}){flip}", b.time, b.name));
+        }
     }
     let he = &h.os.hw_errors;
     if he.boot > 0 {
@@ -1662,10 +1748,26 @@ mod tests {
         // two events as wevtutil prints them, newest first; the older one followed a blue screen
         let x = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Kernel-Power'/><EventID>41</EventID><TimeCreated SystemTime='2026-12-13T06:24:55.0288434Z'/></System><EventData><Data Name='BugcheckCode'>0</Data><Data Name='BugcheckParameter1'>0x0</Data></EventData></Event>\
                  <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><TimeCreated SystemTime='2026-12-11T21:12:50.8707857Z'/></System><EventData><Data Name='BugcheckCode'>278</Data></EventData></Event>";
-        let (n, bsod, last) = super::parse_kp41(x);
+        let (n, bsod, last, stops) = super::parse_kp41(x);
         assert_eq!((n, bsod), (2, 1));
         assert_eq!(last.unwrap().to_rfc3339(), "2026-12-13T06:24:55+00:00");
-        assert_eq!(super::parse_kp41(""), (0, 0, None));
+        assert_eq!(stops.iter().map(|s| (s.1, s.2)).collect::<Vec<_>>(), [(0x116, [0, 0, 0, 0])]);
+        assert_eq!(super::parse_kp41(""), (0, 0, None, vec![]));
+        // the 13900KS test PC's blue screen of 2026-12-15 (the event's own parameter format)
+        let x = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><TimeCreated SystemTime='2026-12-15T11:41:20.1234567Z'/></System><EventData><Data Name='BugcheckCode'>80</Data><Data Name='BugcheckParameter1'>0xfffff80761685a40</Data><Data Name='BugcheckParameter2'>0x10</Data><Data Name='BugcheckParameter3'>0xfffff807e1685a40</Data><Data Name='BugcheckParameter4'>0x2</Data></EventData></Event>";
+        let (_, _, _, stops) = super::parse_kp41(x);
+        assert_eq!(stops[0].1, 0x50);
+        assert_eq!(stops[0].2, [0xfffff80761685a40, 0x10, 0xfffff807e1685a40, 0x2]);
+        assert!(super::bit_flip(0x50, &stops[0].2));
+        // a read (not a fetch), the same address, or a few bytes on across a page: no bit flip
+        assert!(!super::bit_flip(0x50, &[0xfffff80761685a40, 0x0, 0xfffff807e1685a40, 0x2]));
+        assert!(!super::bit_flip(0x50, &[0xfffff807e1685a40, 0x10, 0xfffff807e1685a40, 0x2]));
+        assert!(!super::bit_flip(0x50, &[0xfffff807e1686000, 0x10, 0xfffff807e1685ff8, 0x2]));
+        assert!(!super::bit_flip(0x50, &[0xfffff807e1685a48, 0x10, 0xfffff807e1685a40, 0x2]));
+        // 0xD1 executing at a flipped address; 0xD1 reading data is not judged
+        assert!(super::bit_flip(0xD1, &[0xfffff80461685a40, 0x2, 0x8, 0xfffff80461605a40]));
+        assert!(!super::bit_flip(0xD1, &[0xfffff80461685a40, 0x2, 0x0, 0xfffff80461605a40]));
+        assert_eq!(super::stop_name(0x50), Some("PAGE_FAULT_IN_NONPAGED_AREA"));
     }
 
     #[test]
