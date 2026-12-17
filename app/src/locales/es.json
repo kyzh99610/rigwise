@@ -1487,7 +1487,6 @@
   "没有获得管理员权限（可能在弹窗里点了“否”）": "No se obtuvieron permisos de administrador (puede que hayas hecho clic en «No» en el cuadro de diálogo)",
   "没能以管理员身份重新打开：{e}": "No se pudo reabrir como administrador: {e}",
   "设置里关掉了“启动时请求管理员权限”，以普通权限打开": "«Pedir permisos de administrador al iniciar» está desactivado en la configuración; se abre con permisos normales",
-  "启动时请求管理员权限：在 Windows 弹窗里点了“否”，以普通权限打开（只能扫描）": "Permisos de administrador al iniciar: se eligió «No» en la ventana de Windows; se abre con permisos normales (solo análisis)",
   "启动时请求管理员权限没成功（{e}），以普通权限打开": "No se pudieron pedir los permisos de administrador al iniciar ({e}); se abre con permisos normales",
   "没能创建给安装程序用的退出信号（{e}）：升级时需要先手动退出机灵": "No se pudo crear la señal de cierre para el instalador ({e}): cierra RigWise a mano antes de actualizar",
   "安装程序要求退出机灵：已退出": "El instalador pidió cerrar RigWise: cerrado",
@@ -2856,5 +2855,12 @@
   "⚠ Windows 更新重试：{message}": "⚠ Reintento de Windows Update: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Reparado: se instaló directamente desde el catálogo oficial de Microsoft; se completará al reiniciar",
   "⚠ 官方目录直接安装：{message}": "⚠ Instalación directa desde el catálogo oficial: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Se ha probado todo lo que se puede hacer automáticamente y sigue sin instalarse. Última opción: Configuración → Sistema → Recuperación → «Corregir problemas con Windows Update»; reinstala la versión actual de Windows conservando tus archivos, aplicaciones y configuración (aprox. 1 hora)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Se ha probado todo lo que se puede hacer automáticamente y sigue sin instalarse. Última opción: Configuración → Sistema → Recuperación → «Corregir problemas con Windows Update»; reinstala la versión actual de Windows conservando tus archivos, aplicaciones y configuración (aprox. 1 hora)",
+  "启动时请求管理员权限：在 Windows 弹窗里点了“否”，以普通权限打开（需要管理员权限的操作会再问）": "Permisos de administrador al iniciar: se eligió «No» en la ventana de Windows; se abre con permisos normales (lo que necesite permisos de administrador los volverá a pedir)",
+  "这个软件是按“仅当前用户”装的，winget 不让以管理员身份更新它，改用普通权限运行 winget…": "Este programa se instaló solo para el usuario actual y winget no lo actualiza con permisos de administrador: se ejecuta winget con permisos normales…",
+  "ℹ 这个软件是按“仅当前用户”装的，已改用普通权限运行 winget 更新它": "ℹ Este programa se instaló solo para el usuario actual, así que se ejecutó winget con permisos normales para actualizarlo",
+  "{id}：没能改用普通权限运行 winget：{e}": "{id}: no se pudo ejecutar winget con permisos normales: {e}",
+  "命令里有命令行会误读的字符": "el comando contiene caracteres que la línea de comandos interpretaría mal",
+  "找不到桌面（资源管理器没有运行）": "no se encuentra el escritorio (el Explorador de archivos no se está ejecutando)",
+  "桌面本身就以管理员身份运行": "el propio escritorio se ejecuta con permisos de administrador"
 }
