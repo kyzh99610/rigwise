@@ -17,7 +17,8 @@
 //! opened without write or delete sharing and checked again through that handle, so nothing can
 //! swap it in between; the started installer keeps it mapped after that. The installer runs in
 //! passive update mode (`/P /UPDATE /R`: progress window only, keeps the user's shortcut choices,
-//! starts RigWise again when done).
+//! starts RigWise again when done); `i18n::keep_installer_language` makes sure it has a language
+//! saved, or it would stop at its language question.
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -552,6 +553,7 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
         let marker = serde_json::json!({ "from": env!("CARGO_PKG_VERSION"), "to": r.version });
         let _ = fs::write(util::data_dir().join(PENDING_FILE), marker.to_string());
         log(&tr!("开始安装机灵 {version}（用户点了“重启并更新”）", version = r.version));
+        crate::i18n::keep_installer_language();
         std::process::Command::new(&r.path)
             .args(["/P", "/UPDATE", "/R"])
             .env_remove("WEBVIEW2_USER_DATA_FOLDER")

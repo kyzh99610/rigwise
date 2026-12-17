@@ -1000,10 +1000,12 @@ async function installWinUpdates() {
   const titles = list.map((u) => u.title).join("\n· ");
   const r = await modal({
     title: t("安装 Windows 更新"),
-    body: (total
-      ? t("将依次安装 {n} 个更新（最多下载 {size}）：\n· {list}\n\n全部由 Windows 更新从微软服务器下载并核对签名。", { n: list.length, size: fmtSize(total), list: titles })
-      : t("将依次安装 {n} 个更新：\n· {list}\n\n全部由 Windows 更新从微软服务器下载并核对签名。", { n: list.length, list: titles }))
-      + (S.settings?.restore_point ? t("安装前会先创建系统还原点。") : ""),
+    body: [
+      total
+        ? t("将依次安装 {n} 个更新（最多下载 {size}）：\n· {list}\n\n全部由 Windows 更新从微软服务器下载并核对签名。", { n: list.length, size: fmtSize(total), list: titles })
+        : t("将依次安装 {n} 个更新：\n· {list}\n\n全部由 Windows 更新从微软服务器下载并核对签名。", { n: list.length, list: titles }),
+      S.settings?.restore_point ? t("安装前会先创建系统还原点。") : "",
+    ].filter(Boolean).join(/^(zh|ja)/.test(lang) ? "" : " "),
     ok: t("开始安装"),
   });
   if (r !== "ok") return;

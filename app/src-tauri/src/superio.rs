@@ -469,8 +469,11 @@ const BOARDS: &[BoardMap] = &[
     // moment, four rounds: Vcore, VIN8, VIN4 and VIN3 read 1.11 × the pin voltage in HWiNFO, to the last
     // digit (Vcore 1.224 V → 1.3587 V), and then agree with the CPU's own SVI3 telemetry (VDD 1.365, MISC
     // 1.10, SoC 1.25 V); +5V 4:1 and +12V 11:1 as on ASUS' Intel boards; VTT and the two Promontory 21
-    // chipsets' VDD through 1:1. VIN7 (HWiNFO "1.8V PLL", 1.24 V at the pin → 1.826 V, no clean divider)
-    // and VIN9 are hidden. Temperatures: SYSTIN = HWiNFO "Motherboard", the T_SENSOR header is 0x4A2
+    // chipsets' VDD through 1:1. VIN7 is the 1.8V PLL rail through 17:36, as LibreHardwareMonitor has it
+    // for the sister board ROG CROSSHAIR X870E APEX (same chip, and the same wiring as found here for
+    // every other rail): 1.24 V at the pin → 1.8256 V, HWiNFO 1.8262 V (2026-12-16, 75 paired samples; the
+    // rail never moved, so this is one point). VIN9 is hidden. Temperatures: SYSTIN = HWiNFO "Motherboard",
+    // the T_SENSOR header is 0x4A2
     // (32 °C in both), 0x496 is HWiNFO's unnamed "Temp9"; CPUTIN copies SYSTIN and AUXTIN0–3 are hidden by
     // HWiNFO too.
     BoardMap {
@@ -492,6 +495,7 @@ const BOARDS: &[BoardMap] = &[
             ("VIN6", tk!("芯片组 2 供电（VDD）"), 2.0),
             ("VIN2", tk!("芯片组待机供电"), 1.0),
             ("VIN3", tk!("内存控制器供电（VDDIO / MC）"), 1.11),
+            ("VIN7", "1.8V PLL", 1.0 + 17.0 / 36.0),
         ],
         temps: &[("SYSTIN", tk!("主板（SYSTIN）"), 0), ("TSENSOR", tk!("外接温度探头（T_SENSOR）"), 0x4A2)],
     },
@@ -1148,12 +1152,14 @@ mod tests {
         let b = board_map("NCT6701D", "ASUSTeK COMPUTER INC.", "ROG CROSSHAIR X870E HERO").expect("board table");
         let m = monitor(Kind::Nuvoton, "NCT6701D", Some(b));
         let mut r = std::collections::HashMap::new();
-        for (reg, v) in [(0x480u16, 0x99u8), (0x484, 0x7E), (0x489, 0xD2), (0x490, 43), (0x491, 43), (0x496, 26), (0x4A2, 32)] {
+        for (reg, v) in [(0x480u16, 0x99u8), (0x484, 0x7E), (0x489, 0xD2), (0x48E, 0x9B), (0x490, 43), (0x491, 43), (0x496, 26), (0x4A2, 32)] {
             r.insert(reg, v);
         }
         let (v, t) = decode_monitor(&m, |g| r.get(&g).copied());
         let volt = |id: &str| v.iter().find(|x| x.id == id).map(|x| (x.volts * 1e4).round() / 1e4);
         assert_eq!((volt("CPUVCORE"), volt("VIN0"), volt("VTT")), (Some(1.3586), Some(12.096), Some(3.36)));
+        assert_eq!(volt("VIN7"), Some(1.8256)); // 1.8V PLL: 1.24 V at the pin, HWiNFO 1.8262 V
+        assert!(volt("VIN9").is_none());
         assert_eq!(t.iter().map(|x| (x.id.as_str(), x.celsius)).collect::<Vec<_>>(), [("SYSTIN", 43.0), ("TSENSOR", 32.0)]);
     }
 }

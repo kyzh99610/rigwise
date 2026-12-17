@@ -623,7 +623,7 @@ pub fn scan(s: &Settings) -> DriverScan {
     let mut raw = Vec::new();
     let mut build = String::new();
     if let Ok(w) = system::wmi() {
-        let gpus = system::gpus(&w);
+        let gpus = system::gpus_numbered(&w);
         build = system::os_build();
         for g in &gpus {
             out.gpus.push(if g.vendor == "nvidia" { nvidia_status(g, &build, s.nvidia_studio) } else { other_gpu_status(g) });
