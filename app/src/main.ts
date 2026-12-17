@@ -2751,7 +2751,7 @@ type Timings = {
   refi: number | null; cke: number | null; xp: number | null; rdrd: number[] | null; rdwr: number[] | null; wrrd: number[] | null; wrwr: number[] | null;
 };
 type MemChannel = { label: string; dimms: number[]; ranks: number[]; t: Timings };
-type LiveTimings = { source: string; ddr: string; speed: number | null; gear: string; bclk: number | null; channels: MemChannel[]; uniform: boolean; verified: boolean; note: string };
+type LiveTimings = { source: string; ddr: string; speed: number | null; gear: string; cmd_rate: string; bclk: number | null; channels: MemChannel[]; uniform: boolean; verified: boolean; note: string };
 type PowerInfo = {
   tjmax: number | null; tcc_offset: number | null; pl1: number | null; pl1_on: boolean; pl2: number | null; pl2_on: boolean; tau: number | null;
   locked: boolean; tdp: number | null; mmio_pl1: number | null; mmio_pl2: number | null;
@@ -3160,7 +3160,7 @@ function memRing0(r: Ring0Hw) {
   h += `<h3 style="margin:16px 0 6px">${esc(t("实时时序"))}<span class="muted small">${esc(t("（内存控制器此刻真正在用的数值）"))}</span></h3>`;
   if (tm) {
     const chs = tm.uniform ? tm.channels.slice(0, 1) : tm.channels;
-    h += `<div class="chips">${[tm.ddr, tm.speed ? `${fx(tm.speed)} MT/s` : "", tm.gear, tm.bclk ? t("外频 {n} MHz", { n: fx(tm.bclk, 2) }) : "", tm.uniform && tm.channels.length > 1 ? t("{n} 个通道时序相同", { n: tm.channels.length }) : ""].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>`;
+    h += `<div class="chips">${[tm.ddr, tm.speed ? `${fx(tm.speed)} MT/s` : "", tm.gear, tm.cmd_rate ? t("指令速率 {cr}", { cr: tm.cmd_rate }) : "", tm.bclk ? t("外频 {n} MHz", { n: fx(tm.bclk, 2) }) : "", tm.uniform && tm.channels.length > 1 ? t("{n} 个通道时序相同", { n: tm.channels.length }) : ""].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>`;
     if (tm.note) h += `<div class="note warn" style="margin-top:8px">${esc(tm.note)}</div>`;
     if (chs.length) {
       const rows = chs.map((c) => timingRows(c.t));
@@ -3175,7 +3175,7 @@ function memRing0(r: Ring0Hw) {
           <tr><td>${esc(t("写→读 (WRRD)"))}</td><td class="mono">${q(c0.wrrd)}</td></tr><tr><td>${esc(t("写→写 (WRWR)"))}</td><td class="mono">${q(c0.wrwr)}</td></tr></table></div></details>`;
       }
     }
-    h += `<p class="muted small">${esc(t("来源：{source}。单位是内存时钟周期。指令速率（1T/2T）的寄存器 Intel 没有公开，这里不显示，免得猜错。", { source: tm.source }))}</p>`;
+    h += `<p class="muted small">${esc(tm.cmd_rate ? t("来源：{source}。单位是内存时钟周期。", { source: tm.source }) : t("来源：{source}。单位是内存时钟周期。指令速率（1T/2T）的寄存器在这个平台上还没有核对过，这里不显示，免得猜错。", { source: tm.source }))}</p>`;
   } else {
     h += `<div class="note warn">${esc(r.timings_err || t("读不到实时时序"))}</div>`;
   }

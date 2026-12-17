@@ -67,8 +67,10 @@ pub struct Live {
     pub ddr: String,
     /// data rate the controller runs at, MT/s
     pub speed: Option<f64>,
-    /// "Gear 1" / "Gear 2" / "Gear 4" (Intel) or "UCLK = MEMCLK" (AMD)
+    /// "Gear 1" / "Gear 2" / "Gear 4" (Intel) or "GDM 开" (AMD)
     pub gear: String,
+    /// command rate "1T" / "2T"; empty where the register isn't confirmed for this platform
+    pub cmd_rate: String,
     pub bclk: Option<f64>,
     pub channels: Vec<Channel>,
     /// populated memory channels (Intel: controllers with DIMMs; AMD: UMCs), for "单通道 / 双通道"
@@ -298,6 +300,17 @@ fn tgl_gear(gs_cfg: u64) -> u32 {
 /// everything that changes with the SAGV point.
 type TglRegs = (u32, Vec<[u64; 6]>);
 
+/// Command rate of the SAGV point running now: SC_GS_CFG [4:3] (0 = 1T, 1 = 2T). On the i7-11800H
+/// it matched HWiNFO at all three points (2133 1T, 2666 2T, 3200 1T); other values (3T / N:1 in
+/// later datasheets) were never seen, so they show nothing.
+fn tgl_cmd_rate(gs_cfg: u64) -> &'static str {
+    match bits(gs_cfg, 3, 4) {
+        0 => "1T",
+        1 => "2T",
+        _ => "",
+    }
+}
+
 /// One reading; None when the ratio changed while reading.
 fn tgl_regs(m: &Mch, mcs: &[u64]) -> Option<TglRegs> {
     let r0 = bits(m.d(SA_PERF_STATUS)?, 2, 9);
@@ -419,6 +432,7 @@ fn tgl(model: u32) -> Result<Live, String> {
     let gear = tgl_gear(top.1[0][5]);
     live.speed = speed_of(&top);
     live.gear = format!("Gear {gear}");
+    live.cmd_rate = tgl_cmd_rate(top.1[0][5]).to_string();
     if let Some(s) = live.speed {
         if !points.contains(&s) {
             points.push(s);
@@ -455,18 +469,18 @@ fn tgl(model: u32) -> Result<Live, String> {
 
 // ------------------------------------------------------------------ AMD
 
-/// Data rate (MT/s) and the GDM / command-rate text from UMC register 0x200 (pure: also used by the tests).
-pub fn amd_speed(cfg: u32, ddr5: bool) -> (Option<f64>, String) {
+/// Data rate (MT/s), the GDM text and the command rate from UMC register 0x200 (pure: also used by the tests).
+pub fn amd_speed(cfg: u32, ddr5: bool) -> (Option<f64>, String, String) {
     if ddr5 {
         // Zen 4: MEMCLK in MHz in [15:0] (0x0BB8 = 3000 → DDR5-6000; checked on a 7950X3D). The GDM /
         // command-rate bits are not confirmed for this layout, so they are not shown.
         let s = (cfg & 0xFFFF) as f64 * 2.0;
-        ((3000.0..12000.0).contains(&s).then_some(s), String::new())
+        ((3000.0..12000.0).contains(&s).then_some(s), String::new(), String::new())
     } else {
         // Zen 2/3: MEMCLK ratio × 33.3 MHz; GDM bit 11, 2T command rate bit 10 (as ZenTimings reads them)
         let s = (cfg & 0x7F) as f64 * 200.0 / 3.0;
         let cr = if cfg >> 10 & 1 == 1 { "2T" } else { "1T" };
-        ((1000.0..6000.0).contains(&s).then_some(s.round()), if cfg >> 11 & 1 == 1 { tr!("GDM 开 · {cr}", cr) } else { tr!("GDM 关 · {cr}", cr) })
+        ((1000.0..6000.0).contains(&s).then_some(s.round()), if cfg >> 11 & 1 == 1 { tr!("GDM 开") } else { tr!("GDM 关") }, cr.to_string())
     }
 }
 
@@ -547,7 +561,7 @@ fn amd(family: u32, model: u32) -> Result<Live, String> {
             continue;
         }
         if live.channels.is_empty() {
-            (live.speed, live.gear) = amd_speed(rd(base + 0x200).unwrap_or(0), ddr5);
+            (live.speed, live.gear, live.cmd_rate) = amd_speed(rd(base + 0x200).unwrap_or(0), ddr5);
         }
         let t = amd_channel(|o| rd(base + o).unwrap_or(0), ddr5, live.speed.map(|s| 2000.0 / s));
         if t.cl == 0 {
@@ -709,7 +723,7 @@ mod tests {
 
     #[test]
     fn amd_phoenix_decode() {
-        let (speed, _) = amd_speed(phoenix_umc(0x200), true);
+        let (speed, _, _) = amd_speed(phoenix_umc(0x200), true);
         assert_eq!(speed, Some(6000.0));
         let t = amd_channel(phoenix_umc, true, speed.map(|s| 2000.0 / s));
         assert_eq!(t.short(), "32-38-38-96");
@@ -720,9 +734,9 @@ mod tests {
 
     #[test]
     fn amd_zen4_decode() {
-        let (speed, gear) = amd_speed(raphael_umc(0x200), true);
+        let (speed, gear, cr) = amd_speed(raphael_umc(0x200), true);
         assert_eq!(speed, Some(6000.0));
-        assert_eq!(gear, "");
+        assert_eq!((gear.as_str(), cr.as_str()), ("", ""));
         let t = amd_channel(raphael_umc, true, speed.map(|s| 2000.0 / s));
         assert_eq!(t.short(), "30-40-40-96");
         assert_eq!(t.rcd_wr, None); // write RCD 40 = read RCD
@@ -760,8 +774,8 @@ mod tests {
 
     #[test]
     fn amd_zen3_decode() {
-        let (speed, gear) = amd_speed(cezanne_umc(0x200), false);
-        assert_eq!((speed, gear.as_str()), (Some(3200.0), "GDM 开 · 1T"));
+        let (speed, gear, cr) = amd_speed(cezanne_umc(0x200), false);
+        assert_eq!((speed, gear.as_str(), cr.as_str()), (Some(3200.0), "GDM 开", "1T"));
         let t = amd_channel(cezanne_umc, false, speed.map(|s| 2000.0 / s));
         assert_eq!(t.short(), "20-22-22-42");
         assert_eq!(t.rcd_wr, None);
@@ -800,7 +814,8 @@ mod tests {
     #[test]
     fn tgl_decode() {
         // (SA_PERF_STATUS, TC_PRE, TC_ACT, TC_ODT, TC_RFTP, TC_PWRDN, SC_GS_CFG), expected
-        // (MT/s at BCLK 100, gear, CL, RCD, RP, RAS, RTP, FAW, RRD_L, RRD_S, RFC, REFI, CKE, XP)
+        // (MT/s at BCLK 100, gear, CL, RCD, RP, RAS, RTP, FAW, RRD_L, RRD_S, RFC, REFI, CKE, XP);
+        // HWiNFO's command rate at the three points: 1T, 2T, 1T
         let points: [((u64, u64, u64, u64, u64, u64, u64), (f64, u32, [u32; 14])); 3] = [
             ((0x2600_0020, 0x0000_1E48_0448_400F, 0x1801_0617, 0x070F_0010, 0x0496_207C, 0x141A_0706, 0xBF00_0320), (2133.0, 2, [15, 15, 15, 36, 8, 23, 6, 4, 587, 8316, 6, 7, 0, 0])),
             ((0x2600_0050, 0x0000_2658_0548_5013, 0x1801_481C, 0x0913_0010, 0x05BC_28A0, 0x1820_0807, 0x3FC0_0328), (2667.0, 1, [19, 19, 19, 44, 10, 28, 8, 5, 734, 10400, 7, 8, 0, 0])),
@@ -808,6 +823,7 @@ mod tests {
         ];
         for ((perf, pre, act, odt, rftp, pwrdn, gs), (mts, gear, e)) in points {
             let g = tgl_gear(gs);
+            assert_eq!(tgl_cmd_rate(gs), if mts == 2667.0 { "2T" } else { "1T" }, "{mts}");
             assert_eq!((qclk_rate(bits(perf, 2, 9), g, 0x39E0_0014, 100.0), g), (Some(mts), gear));
             let t = tgl_channel(pre, act, odt, rftp, pwrdn, Some(2000.0 / mts));
             let got = [t.cl, t.rcd, t.rp, t.ras, t.rtp.unwrap(), t.faw.unwrap(), t.rrd_l.unwrap(), t.rrd_s.unwrap(), t.rfc.unwrap(), t.refi.unwrap(), t.cke.unwrap(), t.xp.unwrap(), 0, 0];
