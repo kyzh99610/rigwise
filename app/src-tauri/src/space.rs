@@ -730,6 +730,8 @@ struct Ctx {
     local: String,
     roaming: String,
     temp: Vec<String>,
+    /// the junk cleaner's minimum age for temp files (setting `temp_min_age_hours`)
+    temp_hours: u32,
     user_dirs: Vec<String>,
     downloads: String,
     documents: String,
@@ -763,6 +765,7 @@ impl Ctx {
             pdata: env("ProgramData"),
             roaming: env("APPDATA"),
             temp,
+            temp_hours: crate::settings::load().temp_min_age_hours,
             user_dirs: [kf(&FOLDERID_Desktop), documents.clone(), kf(&FOLDERID_Pictures), kf(&FOLDERID_Videos), kf(&FOLDERID_Music)]
                 .into_iter()
                 .filter(|s| !s.is_empty())
@@ -827,7 +830,13 @@ fn dir_note(path: &str, c: &Ctx) -> Option<(Note, bool)> {
         return stop(junk(tr!("系统或程序出错时留下的内存转储，排查蓝屏和崩溃时有用。不需要的话，可以在“垃圾清理”里的“崩溃转储文件”删除。")));
     }
     if at(&c.windir, "temp") || c.temp.iter().any(|t| is(t)) {
-        return stop(junk(tr!("临时文件：程序运行时留下的，大多已经没用了。可以在“垃圾清理”里清理（正在用的会自动跳过）。")));
+        // the junk page counts only what is older than the setting: on the 13900KS 17.9 GB here against
+        // 185 MB there, nearly all of it a running program's working folder
+        return stop(junk(if c.temp_hours > 0 {
+            tr!("临时文件：程序运行时留下的，大多已经没用了。可以在“垃圾清理”里清理：正在用的，和最近 {h} 小时内改过的（多半还在用），都会跳过，所以那边算出来的可能比这里小得多。", h = c.temp_hours)
+        } else {
+            tr!("临时文件：程序运行时留下的，大多已经没用了。可以在“垃圾清理”里清理（正在用的会自动跳过）。")
+        }));
     }
     // the system drive's root
     if at(&c.sys, "windows.old") {
@@ -1029,11 +1038,21 @@ mod tests {
             local: "c:\\users\\me\\appdata\\local".into(),
             roaming: "c:\\users\\me\\appdata\\roaming".into(),
             temp: vec!["c:\\users\\me\\appdata\\local\\temp".into()],
+            temp_hours: 24,
             user_dirs: vec!["c:\\users\\me\\documents".into(), "c:\\users\\me\\desktop".into()],
             downloads: "c:\\users\\me\\downloads".into(),
             documents: "c:\\users\\me\\documents".into(),
             onedrive: vec!["c:\\users\\me\\onedrive".into()],
         }
+    }
+
+    #[test]
+    fn temp_note_names_the_age_rule() {
+        let (n, _) = dir_note("c:\\users\\me\\appdata\\local\\temp", &ctx()).unwrap();
+        assert!(n.text.contains("24 小时"), "{}", n.text);
+        let c = Ctx { temp_hours: 0, ..ctx() };
+        let (n, _) = dir_note("c:\\windows\\temp", &c).unwrap();
+        assert!(!n.text.contains("小时"), "{}", n.text);
     }
 
     fn kind(path: &str) -> Option<(&'static str, bool)> {
