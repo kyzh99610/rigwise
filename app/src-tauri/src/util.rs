@@ -337,18 +337,34 @@ pub struct Waited {
     pub timed_out: bool,
 }
 
-/// Run an installer with its own window and wait for it and everything it starts (a job object:
-/// Intel's graphics package unpacks itself, starts its real installer and exits). Once `done`
-/// says the new driver is in, wait at most `linger` more (`lingering` is called once); never
-/// longer than `max_wait`. Nothing is killed: the user may still be looking at its window.
+/// Run an installer and wait for it and everything it starts (a job object: Intel's graphics
+/// package unpacks itself, starts its real installer and exits). Once `done` says the new driver is
+/// in, wait at most `linger` more (`lingering` is called once); never longer than `max_wait`.
+/// Nothing is killed: the user may still be looking at its window.
+///
+/// The installer starts suspended and joins the job before it runs a single instruction (otherwise
+/// an unpacker that starts its child and exits at once escapes the wait), and its TEMP / TMP are a
+/// new folder next to the file: in the elevated app that is the admin-only downloads folder, where
+/// a normal-rights program can't swap what a self-extractor unpacks into the user's %TEMP% before
+/// it runs (Intel's 32.0.101.7092 unpacked into %TEMP%\RarSFX0, AERO 15, 2026-12-17).
 pub fn run_and_wait(file: &Path, args: &[String], done: impl Fn() -> bool, lingering: impl Fn(), linger: Duration, max_wait: Duration) -> Result<Waited, String> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation, QueryInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION};
+    use windows::Win32::System::Threading::CREATE_SUSPENDED;
 
+    let dir = file.parent().unwrap_or(Path::new("."));
+    let temp = dir.join("tmp");
+    let _ = fs::remove_dir_all(&temp);
+    fs::create_dir_all(&temp).map_err(|e| tr!("无法启动安装程序：{e}", e))?;
     let job = unsafe { CreateJobObjectW(None, windows::core::PCWSTR::null()) }.map_err(|e| e.to_string())?;
     let mut cmd = Command::new(file);
-    cmd.args(args).current_dir(file.parent().unwrap_or(Path::new("."))).env_remove("WEBVIEW2_USER_DATA_FOLDER");
+    cmd.args(args)
+        .current_dir(dir)
+        .env_remove("WEBVIEW2_USER_DATA_FOLDER")
+        .env("TEMP", &temp)
+        .env("TMP", &temp)
+        .creation_flags(CREATE_SUSPENDED.0);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -359,6 +375,13 @@ pub fn run_and_wait(file: &Path, args: &[String], done: impl Fn() -> bool, linge
         }
     };
     let in_job = unsafe { AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())) }.is_ok();
+    if !resume_threads(child.id()) {
+        let _ = child.kill();
+        unsafe {
+            let _ = CloseHandle(job);
+        }
+        return Err(tr!("无法启动安装程序：{e}", e = "ResumeThread"));
+    }
     let active = || {
         let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
         let ok = unsafe { QueryInformationJobObject(Some(job), JobObjectBasicAccountingInformation, &mut info as *mut _ as *mut _, std::mem::size_of_val(&info) as u32, None) }.is_ok();
@@ -395,6 +418,28 @@ pub fn run_and_wait(file: &Path, args: &[String], done: impl Fn() -> bool, linge
         let _ = CloseHandle(job);
     }
     Ok(w)
+}
+
+/// Let a process started with CREATE_SUSPENDED run: resume its threads (it has one).
+fn resume_threads(pid: u32) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, THREADENTRY32, TH32CS_SNAPTHREAD, Thread32First, Thread32Next};
+    use windows::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }) else { return false };
+    let mut te = THREADENTRY32 { dwSize: std::mem::size_of::<THREADENTRY32>() as u32, ..Default::default() };
+    let mut more = unsafe { Thread32First(snap, &mut te) }.is_ok();
+    let mut resumed = false;
+    while more {
+        if te.th32OwnerProcessID == pid {
+            if let Ok(t) = unsafe { OpenThread(THREAD_SUSPEND_RESUME, false, te.th32ThreadID) } {
+                resumed |= unsafe { ResumeThread(t) } != u32::MAX;
+                let _ = unsafe { CloseHandle(t) };
+            }
+        }
+        more = unsafe { Thread32Next(snap, &mut te) }.is_ok();
+    }
+    let _ = unsafe { CloseHandle(snap) };
+    resumed
 }
 
 pub fn run_cmd(mut cmd: Command, timeout: Duration) -> Result<CmdOut, String> {

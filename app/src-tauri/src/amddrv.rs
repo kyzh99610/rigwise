@@ -177,7 +177,8 @@ fn parse_chipset_page(html: &str) -> Option<PageInfo> {
     let version = best?;
     let text = plain_text(html);
     let at = text.find(&format!("Revision Number {version} "))?; // i18n-ignore (AMD's page)
-    let after = &text[at..text.len().min(at + 200)];
+    // by characters: a byte offset could land inside a multi-byte character of the page's text
+    let after: String = text[at..].chars().take(200).collect();
     let date = after
         .find("Release Date ") // i18n-ignore (AMD's page)
         .map(|i| after[i + 13..].chars().take(10).collect::<String>())
@@ -289,6 +290,10 @@ pub fn install(o: &Offer, s: &Settings, rep: &Reporter) -> ItemResult {
     if !o.can_install || !installable(&o.file_url, &o.version) {
         return fail(r, tr!("这个安装包机灵不能直接安装"), None);
     }
+    // the elevated app runs this file: only from the admin-only downloads folder
+    if util::private_dir().is_none() {
+        return fail(r, tr!("机灵的下载文件夹权限没设置好，为了安全不运行下载的安装程序"), None);
+    }
     // the version was checked to be four numbers: safe in a folder name
     let dir = sub_dir("downloads").join(format!("amd_chipset_{}", o.version));
     let _ = std::fs::create_dir_all(&dir);
@@ -330,11 +335,16 @@ pub fn install(o: &Offer, s: &Settings, rep: &Reporter) -> ItemResult {
         r.message = tr!("已更新到 {v}", v = o.version);
     } else if waited.timed_out {
         r.message = tr!("AMD 的安装程序 2 小时还没结束，机灵不再等它；装完后重新扫描就能看到结果");
-    } else if matches!(code, Some(0) | Some(3010) | Some(1641)) {
+    } else if matches!(code, Some(3010) | Some(1641)) {
+        // the installer says a restart finishes it
         r.ok = true;
         r.reboot = true;
         r.checks.push(tr!("ℹ 现在读到的版本是 {now}，重启后再确认", now));
         r.message = tr!("安装程序已完成，重启电脑后生效");
+    } else if code == Some(0) {
+        // exit 0 alone proves nothing (cancelled on its last page, nothing to do): not confirmed
+        r.checks.push(tr!("⚠ 现在读到的版本还是 {now}", now));
+        r.message = tr!("安装程序结束了，但 Windows 的应用列表里还是原来的版本，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 AMD Software");
     } else if matches!(code, Some(1602) | Some(1223)) {
         r.message = tr!("安装被取消了");
     } else {

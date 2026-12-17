@@ -3403,5 +3403,10 @@
   "{name}：不在机灵找到的名单里，请重新扫描": "{name}: no está en la lista que encontró RigWise; vuelve a analizar",
   "{app}：服务 {name} 已经不在原来的进程里运行，没有动它": "{app}: el servicio {name} ya no se ejecuta en el mismo proceso; no se ha tocado",
   "机灵自己的数据文件夹权限没设置好": "No se pudieron establecer los permisos de la carpeta de datos de RigWise",
-  "读不到桌面用户的身份": "No se pudo saber qué usuario tiene el escritorio"
+  "读不到桌面用户的身份": "No se pudo saber qué usuario tiene el escritorio",
+  "机灵的下载文件夹权限没设置好，为了安全不运行下载的安装程序": "No se pudieron establecer los permisos de la carpeta de descargas de RigWise; por seguridad no se ejecuta ningún instalador descargado",
+  "⚠ 现在读到的版本还是 {now}": "⚠ La versión que se lee ahora sigue siendo {now}",
+  "安装程序结束了，但 Windows 的应用列表里还是原来的版本，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 AMD Software": "El instalador ha terminado, pero la lista de aplicaciones de Windows sigue mostrando la versión anterior, así que no se pudo confirmar la nueva. Vuelve a analizar; si sigue siendo la anterior, usa AMD Software",
+  "正在安装 Intel 显卡驱动（不弹窗口，通常几分钟）：屏幕可能会黑一下或闪几下，这是正常的": "Instalando el controlador gráfico de Intel (sin ventana, normalmente unos minutos): la pantalla puede quedarse en negro o parpadear varias veces; es normal",
+  "安装程序结束了，但设备还在用原来的驱动，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 Intel 驱动与支持助理": "El instalador ha terminado, pero el dispositivo sigue usando su controlador anterior, así que no se pudo confirmar la nueva versión. Vuelve a analizar; si sigue siendo la anterior, usa el Asistente de controladores y soporte de Intel"
 }

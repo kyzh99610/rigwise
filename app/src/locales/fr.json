@@ -3403,5 +3403,10 @@
   "{name}：不在机灵找到的名单里，请重新扫描": "{name} : ne figure pas dans la liste trouvée par RigWise ; relancez l'analyse",
   "{app}：服务 {name} 已经不在原来的进程里运行，没有动它": "{app} : le service {name} ne tourne plus dans le même processus ; laissé tel quel",
   "机灵自己的数据文件夹权限没设置好": "Impossible de définir les autorisations du dossier de données de RigWise",
-  "读不到桌面用户的身份": "Impossible de savoir quel utilisateur possède le bureau"
+  "读不到桌面用户的身份": "Impossible de savoir quel utilisateur possède le bureau",
+  "机灵的下载文件夹权限没设置好，为了安全不运行下载的安装程序": "Impossible de définir les autorisations du dossier de téléchargements de RigWise : par sécurité, aucun programme d'installation téléchargé n'est lancé",
+  "⚠ 现在读到的版本还是 {now}": "⚠ La version lue maintenant est toujours {now}",
+  "安装程序结束了，但 Windows 的应用列表里还是原来的版本，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 AMD Software": "Le programme d'installation est terminé, mais la liste des applications de Windows indique toujours l'ancienne version : la nouvelle n'a pas pu être confirmée. Relancez l'analyse ; si c'est toujours l'ancienne version, utilisez AMD Software à la place",
+  "正在安装 Intel 显卡驱动（不弹窗口，通常几分钟）：屏幕可能会黑一下或闪几下，这是正常的": "Installation du pilote graphique Intel (sans fenêtre, généralement quelques minutes) : l'écran peut devenir noir ou clignoter quelques fois, c'est normal",
+  "安装程序结束了，但设备还在用原来的驱动，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 Intel 驱动与支持助理": "Le programme d'installation est terminé, mais le périphérique utilise toujours son ancien pilote : la nouvelle version n'a pas pu être confirmée. Relancez l'analyse ; si c'est toujours l'ancienne version, utilisez Intel Driver & Support Assistant à la place"
 }

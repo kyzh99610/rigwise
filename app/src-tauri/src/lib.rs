@@ -1327,9 +1327,66 @@ fn drop_webview_overrides() -> Vec<String> {
     names.iter().map(|n| n.to_string_lossy().into_owned()).collect()
 }
 
+/// PowerShell 7 puts its own module folders first in `PSModulePath`, and every program started from
+/// a pwsh window inherits them. Windows PowerShell 5.1, which RigWise's own commands and vendor
+/// installers run, then loads pwsh's Microsoft.PowerShell.Utility and has no `Get-FileHash`: on
+/// 2026-12-17 (AERO 15, debug app started from pwsh) Intel's gfx_win_101.7095.exe, whose wrapper
+/// script hashes the 215 files it unpacked, stopped with "the file integrity check failed" (exit
+/// 1001) for that reason alone (reproduced: with pwsh's path 215 of 215 hashes missing, without it
+/// a match). pwsh drops its folders itself when it starts powershell.exe; RigWise does the same at
+/// start for everything it runs, and only those: `<Program Files>\PowerShell\…` (the install, its
+/// `7\Modules`), the Microsoft Store copy (`WindowsApps\Microsoft.PowerShell…`) and the user's
+/// `<Documents>\PowerShell\Modules`; any other folder, even one named PowerShell, stays.
+/// Returns the cleaned value when anything was dropped.
+fn windows_powershell_module_path(v: &str, program_files: &[String], documents: &str) -> Option<String> {
+    let norm = |p: &str| p.trim().trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase();
+    let pf: Vec<String> = program_files.iter().map(|p| norm(p)).filter(|p| p.len() > 3).map(|p| format!("{p}\\powershell\\")).collect();
+    let docs = norm(documents);
+    let pwsh = |p: &str| {
+        let p = norm(p);
+        pf.iter().any(|f| p.starts_with(f.as_str()))
+            || p.contains("\\windowsapps\\microsoft.powershell")
+            || (docs.len() > 3 && p == format!("{docs}\\powershell\\modules"))
+    };
+    let all: Vec<&str> = v.split(';').filter(|p| !p.trim().is_empty()).collect();
+    let kept: Vec<&str> = all.iter().copied().filter(|p| !pwsh(p)).collect();
+    (kept.len() != all.len()).then(|| kept.join(";"))
+}
+
+/// The user's Documents folder (redirected to OneDrive or elsewhere, as pwsh finds it).
+fn documents_dir() -> String {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Documents, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    match unsafe { SHGetKnownFolderPath(&FOLDERID_Documents, KF_FLAG_DEFAULT, None) } {
+        Ok(p) => {
+            let s = unsafe { p.to_string() }.unwrap_or_default();
+            unsafe { CoTaskMemFree(Some(p.0 as *const core::ffi::c_void)) };
+            s
+        }
+        Err(_) => format!("{}\\Documents", util::env("USERPROFILE")),
+    }
+}
+
+/// Applies the above to this process (and so to everything it starts); returns the old value.
+fn clean_ps_module_path() -> Option<String> {
+    let old = std::env::var("PSModulePath").ok()?;
+    let pf: Vec<String> = ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"].iter().map(|v| util::env(v)).collect();
+    let new = windows_powershell_module_path(&old, &pf, &documents_dir())?;
+    // SAFETY: called first thing in run(), before Tauri or any other thread starts.
+    unsafe {
+        if new.is_empty() {
+            std::env::remove_var("PSModulePath");
+        } else {
+            std::env::set_var("PSModulePath", &new);
+        }
+    }
+    Some(old)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let dropped_env = drop_webview_overrides();
+    let pwsh_modules = clean_ps_module_path();
     // The installer's PawnIO page runs `RigWise.exe --install-pawnio`: a one-shot helper without a
     // window, so it takes no part in the single-instance check below.
     let setup_helper = std::env::args().skip(1).any(|a| a == "--install-pawnio");
@@ -1363,6 +1420,9 @@ pub fn run() {
     util::log(&tr!("RigWise {version} 启动（管理员：{admin}）", version = env!("CARGO_PKG_VERSION"), admin));
     if !dropped_env.is_empty() {
         util::log(&tr!("启动时忽略了会改变窗口运行方式的环境变量：{names}", names = dropped_env.join(", ")));
+    }
+    if let Some(old) = pwsh_modules {
+        util::log(&format!("PSModulePath without PowerShell 7's folders (was: {old})"));
     }
     // Leftover "PawnIO in use" marker after a crash → keep ring-0 reads off until the user says so.
     ring0::startup_check();
@@ -1538,6 +1598,22 @@ mod code_tests {
         assert_eq!(super::parse_code("-2146498529"), Some(0x800F081F));
         assert_eq!(super::parse_code("2148468767"), Some(0x800F081F));
         assert_eq!(super::parse_code("hello"), None);
+    }
+
+    #[test]
+    fn pwsh_module_folders_dropped() {
+        let pf = [r"C:\Program Files".to_string(), r"C:\Program Files (x86)".to_string()];
+        let docs = r"C:\Users\a\OneDrive\Documents";
+        let pwsh = r"C:\Users\a\OneDrive\Documents\PowerShell\Modules;C:\Program Files\PowerShell\Modules;c:\program files\windowsapps\microsoft.powershell_7.7.1.0_x64__8wekyb3d8bbwe\Modules;C:\Program Files\PowerShell\7\Modules;C:\Program Files\WindowsPowerShell\Modules;C:\WINDOWS\system32\WindowsPowerShell\v1.0\Modules";
+        assert_eq!(
+            super::windows_powershell_module_path(pwsh, &pf, docs).as_deref(),
+            Some(r"C:\Program Files\WindowsPowerShell\Modules;C:\WINDOWS\system32\WindowsPowerShell\v1.0\Modules")
+        );
+        // Windows PowerShell's own value, another program's module folder, and a folder that is only
+        // named PowerShell stay as they are
+        let other = r"C:\Program Files\WindowsPowerShell\Modules;C:\WINDOWS\system32\WindowsPowerShell\v1.0\Modules;C:\Tools\PSModules;D:\Work\PowerShell\Modules";
+        assert_eq!(super::windows_powershell_module_path(other, &pf, docs), None);
+        assert_eq!(super::windows_powershell_module_path(r"C:\Program Files\PowerShell\7\Modules", &pf, docs).as_deref(), Some(""));
     }
 
     #[test]

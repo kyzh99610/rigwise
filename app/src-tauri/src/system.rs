@@ -491,6 +491,23 @@ fn device_needs_restart() -> bool {
     })
 }
 
+/// This one device waits for a restart: DN_NEED_RESTART, or problem code 14 (CM_PROB_NEED_RESTART,
+/// "Windows needs to restart before this device works"). How an installer that ended without the
+/// device on the new driver tells "restart first" from "it didn't take".
+pub fn device_waits_for_restart(instance: &str) -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_DEVNODE_STATUS_FLAGS, CM_Get_DevNode_Status, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_PROB, CR_SUCCESS, DN_NEED_RESTART,
+    };
+    let mut node = 0u32;
+    if unsafe { CM_Locate_DevNodeW(&mut node, &HSTRING::from(instance), CM_LOCATE_DEVNODE_NORMAL) } != CR_SUCCESS {
+        return false;
+    }
+    let (mut status, mut problem) = (CM_DEVNODE_STATUS_FLAGS(0), CM_PROB(0));
+    let ok = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, node, 0) } == CR_SUCCESS;
+    ok && (status.0 & DN_NEED_RESTART.0 != 0 || problem.0 == 14)
+}
+
 pub fn reboot_now() -> Result<(), String> {
     log(&tr!("用户选择立即重启"));
     // the comment Windows shows in its restart notice

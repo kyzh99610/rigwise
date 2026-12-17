@@ -67,9 +67,13 @@ pub struct Offer {
     /// SHA-1 of the file, lower case
     #[serde(skip)]
     pub sha1: String,
-    /// the catalog's installer arguments ("--nouninstall")
+    /// what RigWise passes to the installer (`silent_args`): "-s" for the graphics package, nothing
+    /// for the others, which run with Intel's own window as in DSA
     #[serde(skip)]
     pub options: Vec<String>,
+    /// runs without a window (`silent_args` knows its switch)
+    #[serde(skip)]
+    pub silent: bool,
 }
 
 #[derive(Debug, Default)]
@@ -168,6 +172,10 @@ struct PcDev {
     /// hardware and compatible IDs, upper case
     ids: Vec<String>,
     version: String,
+    /// the running driver's date, YYYY-MM-DD ("" unknown)
+    date: String,
+    /// device class Display: compared by Intel's build number (`newer_for`)
+    display: bool,
 }
 
 /// Newer Intel drivers for this PC. `raw` = the signed-driver rows of the device inventory (for
@@ -224,8 +232,11 @@ fn pc_devices(raw: &[RawDevice]) -> Vec<PcDev> {
             }
             let d = raw.iter().find(|d| d.dev_id == instance);
             let name = d.map(|d| d.name.clone()).unwrap_or_else(|| var_str(r.get("Name")));
-            let version = pretend(&name).unwrap_or_else(|| d.map(|d| d.version.clone()).unwrap_or_default());
-            Some(PcDev { instance, name, ids, version })
+            let faked = pretend(&name);
+            let date = if faked.is_some() { String::new() } else { d.map(|d| d.date.clone()).unwrap_or_default() };
+            let version = faked.unwrap_or_else(|| d.map(|d| d.version.clone()).unwrap_or_default());
+            let display = d.is_some_and(|d| d.class == "DISPLAY");
+            Some(PcDev { instance, name, ids, version, date, display })
         })
         .collect()
 }
@@ -276,8 +287,9 @@ fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev]) -> Vec
             continue;
         }
         let file = for_os.iter().find(|f| installable(f)).copied();
-        let options = install_options(&p.install_options);
-        let can_install = file.is_some() && options.is_some();
+        let can_install = file.is_some();
+        let (options, silent) = file.map(|f| silent_args(&f.url)).unwrap_or_default();
+        let pkg_date: String = p.display_release_date.chars().take(10).collect();
         for c in &p.components {
             if c.detection_type != "Default" {
                 continue;
@@ -293,7 +305,7 @@ fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev]) -> Vec
                 if !c.detection_values.iter().any(|v| d.ids.iter().any(|id| id_matches(&v.to_uppercase(), id))) {
                     continue;
                 }
-                if !newer(&version, &d.version, &c.version_comparison_mask) {
+                if !newer_for(d, &version, &c.version_comparison_mask, &pkg_date) {
                     continue;
                 }
                 let o = Offer {
@@ -302,14 +314,15 @@ fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev]) -> Vec
                     current: d.version.clone(),
                     version: version.clone(),
                     package: p.name.clone(),
-                    date: p.display_release_date.chars().take(10).collect(),
+                    date: pkg_date.clone(),
                     url: p.url.clone(),
                     package_id: p.id,
                     can_install,
                     size: file.map(|f| f.size).unwrap_or_default(),
                     file_url: file.map(|f| f.url.clone()).unwrap_or_default(),
                     sha1: file.map(|f| f.hash.to_ascii_lowercase()).unwrap_or_default(),
-                    options: options.clone().unwrap_or_default(),
+                    options: options.clone(),
+                    silent,
                 };
                 match best.iter_mut().find(|b| b.instance == o.instance) {
                     Some(b) if newer(&o.version, &b.version, "") => *b = o,
@@ -334,19 +347,41 @@ fn installable(f: &PkgFile) -> bool {
         && f.hash.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// Installer files come from Intel's download mirror only, over https (every installer file in
+/// the catalog of 2026-12 is there; DSA downloads from it too).
 fn is_intel_url(url: &str) -> bool {
-    crate::drivers::https_host_in(url, &["intel.com"])
+    crate::drivers::https_host_in(url, &["downloadmirror.intel.com"])
 }
 
-/// The catalog's installer arguments ("--nouninstall", "/quiet /norestart"), each a plain switch;
-/// None when any is something else (a path, a quote, a value), so nothing odd reaches a command line.
-fn install_options(s: &str) -> Option<Vec<String>> {
-    let ok = |t: &str| {
-        let body = t.strip_prefix("--").or_else(|| t.strip_prefix('-')).or_else(|| t.strip_prefix('/')).unwrap_or_default();
-        body.starts_with(|c: char| c.is_ascii_alphabetic()) && body.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-    };
-    let v: Vec<String> = s.split_whitespace().map(str::to_string).collect();
-    v.iter().all(|t| ok(t)).then_some(v)
+/// The arguments RigWise runs a package's installer with, and whether it runs without a window.
+/// Only Intel's graphics package is run silently: gfx_win_<version>.exe -s (Intel support article
+/// 000006773; a self-extractor whose Installer.exe logs it as the "silent" argument), installed
+/// that way through the window on the AERO 15 (2026-12-17: 32.0.101.7092 → 7095, exit 0, no
+/// restart). Everything else runs as DSA runs it, with Intel's own window and no arguments (DSA's
+/// log: "Starting exe in shell with parameters: (none)"); the catalog's InstallOptions
+/// ("--nouninstall") are for its silent mode, which Intel marks not allowed for every package.
+fn silent_args(url: &str) -> (Vec<String>, bool) {
+    let name = url.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
+    if name.starts_with("gfx_win_") && name.ends_with(".exe") {
+        (vec!["-s".to_string()], true)
+    } else {
+        (vec![], false)
+    }
+}
+
+/// Graphics drivers: Intel's build is the last two parts (32.0.101.7095 = 101.7095; the first
+/// part follows the Windows driver model), so 32.0.101.5590 is not newer than 31.0.101.5594; and a
+/// package dated before the running driver never counts (no downgrade by version scheme). Other
+/// devices: all parts under the component's mask, as DSA compares.
+fn newer_for(d: &PcDev, offer: &str, mask: &str, pkg_date: &str) -> bool {
+    if !d.display {
+        return newer(offer, &d.version, mask);
+    }
+    let build = |v: &str| v.split('.').skip(2).collect::<Vec<_>>().join(".");
+    if !d.version.is_empty() && !newer(&build(offer), &build(&d.version), "") {
+        return false;
+    }
+    d.date.is_empty() || pkg_date.len() < 10 || pkg_date >= d.date.as_str()
 }
 
 /// A detection value ("VEN_8086&DEV_2723&SUBSYS_*8086", "VID_8087&PID_0026") against one of the
@@ -471,6 +506,10 @@ pub fn install(group: &[Offer], s: &Settings, rep: &Reporter) -> ItemResult {
     if !o.can_install || !is_intel_url(&o.file_url) || o.sha1.len() != 40 || name.is_empty() || group.iter().any(|g| g.package_id != o.package_id) {
         return fail(r, tr!("这个安装包机灵不能直接安装"), None);
     }
+    // the elevated app runs this file: only from the admin-only downloads folder
+    if util::private_dir().is_none() {
+        return fail(r, tr!("机灵的下载文件夹权限没设置好，为了安全不运行下载的安装程序"), None);
+    }
     let dir = sub_dir("downloads").join(format!("intel_{}", o.package_id));
     let _ = std::fs::create_dir_all(&dir);
     let file = match prepare(o, &dir, s.defender_scan, &item, rep, &mut r.checks) {
@@ -478,7 +517,11 @@ pub fn install(group: &[Offer], s: &Settings, rep: &Reporter) -> ItemResult {
         Err(e) => return fail(r, e, Some(&dir)),
     };
 
-    rep.send(&item, "install", &tr!("Intel 的安装程序已经打开：请在它的窗口里按提示点完。机灵会等它结束，再确认设备用上了新驱动"));
+    if o.silent {
+        rep.send(&item, "install", &tr!("正在安装 Intel 显卡驱动（不弹窗口，通常几分钟）：屏幕可能会黑一下或闪几下，这是正常的"));
+    } else {
+        rep.send(&item, "install", &tr!("Intel 的安装程序已经打开：请在它的窗口里按提示点完。机灵会等它结束，再确认设备用上了新驱动"));
+    }
     log(&format!("Intel install: {} {} ({}) {:?}", o.package, o.version, name, o.options));
     let lingering = || rep.send(&item, "install", &tr!("新驱动已经装上，正在等 Intel 的安装程序关闭…"));
     let waited = match util::run_and_wait(&file, &o.options, || all_in(group), lingering, LINGER, MAX_WAIT) {
@@ -507,13 +550,18 @@ pub fn install(group: &[Offer], s: &Settings, rep: &Reporter) -> ItemResult {
         r.message = tr!("已更新到 {v}", v = o.version);
     } else if waited.timed_out {
         r.message = tr!("Intel 的安装程序 2 小时还没结束，机灵不再等它；装完后重新扫描就能看到结果");
-    } else if matches!(code, Some(0) | Some(3010) | Some(1641)) {
+    } else if matches!(code, Some(3010) | Some(1641)) || (code == Some(0) && group.iter().any(|g| system::device_waits_for_restart(&g.instance))) {
+        // the installer says so (3010 / 1641), or the device itself waits for a restart
         r.ok = true;
         r.reboot = true;
         r.checks.push(tr!("ℹ 现在读到的版本是 {now}，重启后再确认", now = now.join(", ")));
         r.message = tr!("安装程序已完成，重启电脑后生效");
     } else if matches!(code, Some(1602) | Some(1223)) {
         r.message = tr!("安装被取消了");
+    } else if code == Some(0) {
+        // exit 0 alone proves nothing: the unpacker's code, or an installer that found nothing to do
+        r.checks.push(tr!("⚠ 现在读到的版本还是 {now}", now = now.join(", ")));
+        r.message = tr!("安装程序结束了，但设备还在用原来的驱动，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 Intel 驱动与支持助理");
     } else {
         let msg = match code {
             Some(c) => tr!("安装没有完成（Intel 安装程序返回 {c}）", c),
@@ -625,9 +673,9 @@ fn fetch() -> Result<Cache, String> {
     if !r.status().is_success() {
         return Err(format!("HTTP {}", r.status().as_u16()));
     }
-    let host = r.url().host_str().unwrap_or_default().to_ascii_lowercase();
-    if host != "intel.com" && !host.ends_with(".intel.com") {
-        return Err(tr!("下载地址被转到了 Intel 以外的网站：{host}", host));
+    // after redirects: still https, still Intel
+    if !crate::drivers::https_host_in(r.url().as_str(), &["intel.com"]) {
+        return Err(tr!("下载地址被转到了 Intel 以外的网站：{host}", host = crate::drivers::url_host(r.url().as_str())));
     }
     let hash = r.headers().get("X-DSA-Hash").and_then(|v| v.to_str().ok()).map(|s| s.trim().to_ascii_lowercase());
     let mut body = Vec::new();
@@ -724,7 +772,28 @@ mod tests {
       {"Id":2,"Name":"Broken","Components":"not a list"}]"#;
 
     fn dev(name: &str, version: &str, ids: &[&str]) -> PcDev {
-        PcDev { instance: format!("{}\\1", ids[0]), name: name.into(), ids: ids.iter().map(|s| s.to_string()).collect(), version: version.into() }
+        PcDev {
+            instance: format!("{}\\1", ids[0]),
+            name: name.into(),
+            ids: ids.iter().map(|s| s.to_string()).collect(),
+            version: version.into(),
+            date: String::new(),
+            display: name.contains("Graphics"),
+        }
+    }
+
+    #[test]
+    fn graphics_by_build_and_date() {
+        let mut g = dev("Intel(R) UHD Graphics", "31.0.101.5594", &[r"PCI\VEN_8086&DEV_9A60"]);
+        // a higher driver-model part with an older build is not newer
+        assert!(!newer_for(&g, "32.0.101.5590", "", "2026-12-04"));
+        assert!(newer_for(&g, "32.0.101.7095", "", "2026-12-04"));
+        // a package dated before the running driver never counts
+        g.date = "2026-12-10".into();
+        assert!(!newer_for(&g, "32.0.101.7095", "", "2026-12-04"));
+        // not graphics: every part, as before
+        let w = dev("Intel(R) Wi-Fi 6E AX210 160MHz", "24.80.0.4", &[r"PCI\VEN_8086&DEV_2725"]);
+        assert!(newer_for(&w, "24.90.0.3", "", ""));
     }
 
     #[test]
@@ -768,7 +837,7 @@ mod tests {
         assert!(o[0].can_install && o[0].package_id == 934571 && o[0].size == 775606216);
         assert_eq!(o[0].file_url, "https://downloadmirror.intel.com/934571/gfx_win_101.7095.exe");
         assert_eq!(o[0].sha1, "8a8774930ee56965d365df6f9734b00b46578ea7");
-        assert_eq!(o[0].options, vec!["--nouninstall".to_string()]);
+        assert_eq!((o[0].options.clone(), o[0].silent), (vec!["-s".to_string()], true));
         assert!(!o[1].can_install && !o[2].can_install);
         // installed already, or newer: nothing
         let igpu = dev("Intel(R) UHD Graphics", "32.0.101.7095", &[r"PCI\VEN_8086&DEV_9A60"]);
@@ -812,13 +881,12 @@ mod tests {
         assert!(!installable(&f("https://downloadmirror.intel.com/1/a%20b.exe", h)));
         assert!(!installable(&f("https://downloadmirror.intel.com/1/BT.exe", "")), "no hash");
         assert!(!installable(&f("https://downloadmirror.intel.com/1/BT.exe", &h[1..])));
-        assert_eq!(install_options(""), Some(vec![]));
-        assert_eq!(install_options("--nouninstall"), Some(vec!["--nouninstall".into()]));
-        assert_eq!(install_options(" /quiet  /norestart "), Some(vec!["/quiet".into(), "/norestart".into()]));
-        assert_eq!(install_options("-s -overwrite"), Some(vec!["-s".into(), "-overwrite".into()]));
-        for bad in [r"-s C:\x", "--log=a.txt", "-o\"&calc", "--", "-", "/9", "-s;del"] {
-            assert_eq!(install_options(bad), None, "{bad}");
-        }
+        // only Intel's download mirror, only https
+        assert!(!installable(&f("https://www.intel.com/1/BT.exe", h)), "other Intel host");
+        assert!(!installable(&f("http://downloadmirror.intel.com/1/BT.exe", h)), "http");
+        assert!(!installable(&f("https://downloadmirror.intel.com.evil.example/1/BT.exe", h)));
+        assert_eq!(silent_args("https://downloadmirror.intel.com/934571/gfx_win_101.7095.exe"), (vec!["-s".to_string()], true));
+        assert_eq!(silent_args("https://downloadmirror.intel.com/1/WiFi-24.90.0.3-Driver64-Win10-Win11.exe"), (vec![], false));
         assert_eq!(item_id(934571), "intel:934571");
     }
 
@@ -883,19 +951,28 @@ mod tests {
     #[test]
     #[ignore]
     fn live_intel_job_wait() {
-        let cmd = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+        // run_and_wait makes a tmp folder next to the file, as for a download: a copy of cmd.exe
+        let dir = std::env::temp_dir().join(format!("rigwise-jobwait-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cmd = dir.join("cmd.exe");
+        std::fs::copy(std::path::PathBuf::from(std::env::var("SystemRoot").unwrap()).join(r"System32\cmd.exe"), &cmd).unwrap();
         // no "" title for start: Rust quotes it as \"\" and start then looks for a program named \"
-        let args: Vec<String> = ["/d", "/c", "start", "/min", "ping", "-n", "4", "127.0.0.1"].iter().map(|s| s.to_string()).collect();
+        let args: Vec<String> = ["/d", "/c", "echo", "%TEMP%>temp.txt", "&", "start", "/min", "ping", "-n", "4", "127.0.0.1"].iter().map(|s| s.to_string()).collect();
         let t = Instant::now();
         let w = util::run_and_wait(&cmd, &args, || false, || {}, LINGER, MAX_WAIT).unwrap();
         let secs = t.elapsed().as_secs_f64();
         println!("ended {} code {:?} after {secs:.1} s", w.ended, w.code);
         assert!(w.ended && w.code == Some(0) && !w.timed_out);
         assert!(secs > 2.5, "waited for ping (3 s), not just for cmd");
+        // the installer's TEMP is the new folder next to it, not the user's %TEMP%
+        let temp = std::fs::read_to_string(dir.join("temp.txt")).unwrap();
+        println!("child TEMP = {}", temp.trim());
+        assert_eq!(temp.trim().to_lowercase(), dir.join("tmp").to_string_lossy().to_lowercase());
         // `done` true at once: told once, still waits for the job to end (LINGER is far away)
         let told = std::cell::Cell::new(0);
         let w = util::run_and_wait(&cmd, &args, || true, || told.set(told.get() + 1), LINGER, MAX_WAIT).unwrap();
         assert!(w.ended && told.get() == 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Downloads one package of Intel's catalog (RIGWISE_INTEL_PKG, default 932855 = the Wi-Fi
@@ -918,7 +995,7 @@ mod tests {
             size: f.size,
             file_url: f.url.clone(),
             sha1: f.hash.to_ascii_lowercase(),
-            options: install_options(&p.install_options).expect("options"),
+            options: silent_args(&f.url).0,
             ..Default::default()
         };
         let dir = std::env::temp_dir().join(format!("rigwise-intel-{id}"));
