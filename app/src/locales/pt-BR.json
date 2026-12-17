@@ -1788,6 +1788,7 @@
   "平均温度限制": "Limite de temperatura média",
   "驻留状态调节": "Regulação por estado de residência",
   "睿频切换限制": "Limite de transição de turbo",
+  "温度加速暂停（偏热时不给最高几档频率）": "Impulso por temperatura pausado (sem os degraus mais altos enquanto está quente)",
   "读不到处理器拓扑": "Não foi possível ler a topologia do processador",
   "没法把线程固定到各个核心上": "Não foi possível fixar threads em cada núcleo",
   "只支持锐龙（Zen）系列处理器": "Compatível apenas com processadores Ryzen (Zen)",

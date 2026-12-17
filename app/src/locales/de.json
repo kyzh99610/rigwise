@@ -1788,6 +1788,7 @@
   "平均温度限制": "Limit der Durchschnittstemperatur",
   "驻留状态调节": "Residency-State-Regulierung",
   "睿频切换限制": "Turbo-Übergangslimit",
+  "温度加速暂停（偏热时不给最高几档频率）": "Temperatur-Boost pausiert (oberste Taktstufen nur bei kühlem Prozessor)",
   "读不到处理器拓扑": "Die Prozessortopologie ist nicht lesbar",
   "没法把线程固定到各个核心上": "Threads können nicht an einzelne Kerne gebunden werden",
   "只支持锐龙（Zen）系列处理器": "Nur Prozessoren der Ryzen-Serie (Zen) werden unterstützt",

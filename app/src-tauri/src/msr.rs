@@ -237,6 +237,11 @@ fn limit_names(v: u64) -> Vec<String> {
         (5, tk!("平均温度限制")),
         (4, tk!("驻留状态调节")),
         (13, tk!("睿频切换限制")),
+        // Thermal Velocity Boost (i9): the top bins only while the chip is cool. Not a throttle below
+        // the turbo table, but on the 13900KS (2026-12-17, live_tvb_watch) it took the P-cores from
+        // ratio 58–60 to 54–55 whenever the package was above ~60 °C, while this row said "not
+        // limited". Bit 12 (max turbo limit: at the table's ratio) stays hidden.
+        (14, tk!("温度加速暂停（偏热时不给最高几档频率）")),
     ] {
         if v >> bit & 1 == 1 {
             out.push(crate::i18n::t(name));
@@ -686,6 +691,9 @@ mod tests {
         assert_eq!(n.len(), 2);
         assert!(n[0].contains("温度墙"));
         assert!(n[1].contains("PL1"));
+        // the 13900KS warm and idle: 0x5000 = max turbo limit (hidden) + Thermal Velocity Boost
+        assert_eq!(super::limit_names(0x5000), vec!["温度加速暂停（偏热时不给最高几档频率）".to_string()]);
+        assert!(super::limit_names(0x1000).is_empty());
         assert!(super::limit_names(0).is_empty());
     }
 
