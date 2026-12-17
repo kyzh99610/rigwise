@@ -649,19 +649,31 @@ async function scanDisks() {
   }
 }
 
-async function scanJunk() {
+/** `keepSel`: categories the last scan already offered keep the user's tick; new ones start at their default. */
+async function scanJunk(keepSel = false) {
+  const offered = new Set((S.junk ?? []).filter((j) => j.available && j.size > 0).map((j) => j.id));
+  const picked = S.junkSel;
   S.junkLoading = true;
   S.junkErr = "";
   render();
   try {
     S.junk = await invoke<JunkItem[]>("scan_junk");
-    S.junkSel = new Set(S.junk.filter((j) => j.default_on && j.available && j.size > 0).map((j) => j.id));
+    S.junkSel = new Set(
+      S.junk.filter((j) => j.available && j.size > 0 && (keepSel && offered.has(j.id) ? picked.has(j.id) : j.default_on)).map((j) => j.id),
+    );
   } catch (e) {
     S.junkErr = errText(e);
   } finally {
     S.junkLoading = false;
     render();
   }
+}
+
+/** Windows Update and driver installs fill SoftwareDistribution\Download and the Delivery Optimization
+ * cache: a junk list scanned before them showed 442 KB / 642.9 MB where the cleanup then found
+ * 645.5 MB / 2.34 GB in use (2026-12-17). Measure again if the list is already on screen. */
+function refreshJunk() {
+  if (S.junk && !S.junkLoading) void scanJunk(true);
 }
 
 async function scanRegistry() {
@@ -919,6 +931,7 @@ async function installDrivers(only?: string) {
     const ok = out.results.filter((x) => x.ok).length;
     toast(t("驱动安装完成：成功 {ok} 个，失败 {failed} 个", { ok, failed: out.results.length - ok }), ok === out.results.length ? "ok" : "bad");
     void scanDrivers();
+    refreshJunk();
     // the hardware page shows each graphics card's driver version (it said 621.40 after the update
     // to 621.47 until 重新读取, 2026-12-16)
     if (ok && H.hw) void loadHw();
@@ -1031,6 +1044,7 @@ async function installWinUpdates() {
     toast(t("Windows 更新：成功 {ok} 个，失败 {failed} 个", { ok, failed: out.results.length - ok }), ok === out.results.length ? "ok" : "bad");
     void scanDrivers();
     void scanWu();
+    refreshJunk();
   }
   await refreshReboot();
 }
@@ -1063,6 +1077,7 @@ async function wuFix(f: Failing) {
   await refreshReboot();
   void scanWu();
   void scanDrivers();
+  refreshJunk();
 }
 
 async function catalogInstall(kb: string, title: string) {
@@ -1083,6 +1098,7 @@ async function catalogInstall(kb: string, title: string) {
   showFixResult(t("从微软目录安装 {kb}", { kb }), out);
   await refreshReboot();
   void scanWu();
+  refreshJunk();
 }
 
 // title/body are translated where shown
