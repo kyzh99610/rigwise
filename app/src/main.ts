@@ -2132,7 +2132,7 @@ function pageStartup() {
       <div class="meta">${esc(t("“用不上”是按现在连着的硬件判断的；外接设备只是暂时没插的话，先别关。"))}</div></div>`;
   const KIND: Record<string, string> = { run: t("登录时运行"), folder: t("启动文件夹"), task: t("计划任务") };
   const START: Record<string, string> = { auto: t("自动"), delayed: t("自动（延迟）"), manual: t("手动"), disabled: t("已禁用") };
-  const HINT: Record<string, [string, string]> = { unused: ["info", t("用不上")], keep: ["warn", t("建议保留")], gone: ["bad", t("文件已不在")], optional: ["", t("可以关")] };
+  const HINT: Record<string, [string, string]> = { unused: ["info", t("用不上")], keep: ["warn", t("建议保留")], gone: ["bad", t("文件已不在")], crash: ["bad", t("崩溃过")], optional: ["", t("可以关")] };
   const row = (i: StartupItem) => {
     const want = stWant(i);
     const changed = want !== i.enabled;

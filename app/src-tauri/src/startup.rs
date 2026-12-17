@@ -53,6 +53,9 @@ pub struct Item {
     /// the program file `publisher` was looked up in
     #[serde(skip)]
     file: Option<String>,
+    /// it crashed: a task whose last run ended in a crash, a service Windows saw end unexpectedly
+    #[serde(skip)]
+    crash: Option<Crash>,
     /// starts automatically now
     pub enabled: bool,
     /// changing it needs administrator rights
@@ -110,7 +113,7 @@ pub fn scan() -> Vec<Item> {
     // hints first (most useful at the top), then by name
     let rank = |i: &Item| match i.hint.as_ref().map(|h| h.level.as_str()) {
         Some("unused") => 0,
-        Some("gone") => 1,
+        Some("gone") | Some("crash") => 1,
         _ => 2,
     };
     v.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
@@ -219,6 +222,7 @@ fn scan_run(out: &mut Vec<Item>) {
                 publisher: exe.as_deref().map(company).unwrap_or_default(),
                 missing: exe.as_deref().is_some_and(|e| !exists(e, wow)),
                 file: exe.clone(),
+                crash: None,
                 command: cmd,
                 location: format!(r"{}\{key}", hive_text(hive)),
                 enabled: approved(hive, sub, &name),
@@ -256,6 +260,7 @@ fn scan_folders(out: &mut Vec<Item>) {
                 publisher: target.as_deref().map(company).unwrap_or_default(),
                 missing: target.as_deref().is_some_and(|t| !exists(t, false)),
                 file: target.clone(),
+                crash: None,
                 command: target.unwrap_or_else(|| path.to_string_lossy().to_string()),
                 location: path.to_string_lossy().to_string(),
                 enabled: approved(hive, "StartupFolder", &file),
@@ -368,6 +373,7 @@ unsafe fn task_item(t: &IRegisteredTask, sid: &str) -> Option<Item> {
             publisher: exe_path.as_deref().map(company).unwrap_or_default(),
             missing: exe_path.as_deref().is_some_and(|e| !exists(e, false)),
             file: exe_path.clone(),
+            crash: task_crash(t),
             command: if args.is_empty() { exe } else { format!("{exe} {args}") },
             location: path,
             enabled: t.Enabled().map(|b| b.as_bool()).unwrap_or(false),
@@ -377,6 +383,75 @@ unsafe fn task_item(t: &IRegisteredTask, sid: &str) -> Option<Item> {
             hint: None,
         })
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Crash {
+    /// tasks: the exit code of the crash (0xC0000005 …); services: none
+    code: Option<u32>,
+    /// services: how many times in the last 30 days; tasks: 1
+    count: u32,
+    /// local time: when the task last started, when the service last ended
+    time: String,
+}
+
+/// Exit codes of a process that crashed: access violation, illegal instruction, stack overflow,
+/// heap corruption, stack buffer overrun (/GS, also abort()), fail fast.
+const CRASH_CODES: [u32; 6] = [0xC000_0005, 0xC000_001D, 0xC000_00FD, 0xC000_0374, 0xC000_0409, 0xC000_0602];
+
+/// A task whose last run ended in a crash. MSI Afterburner's logon task on the 13900KS test PC
+/// (2026-12-17): started 12-15 04:41, LastTaskResult 0xC0000005 (it crashed 12-16 00:03).
+unsafe fn task_crash(t: &IRegisteredTask) -> Option<Crash> {
+    let code = unsafe { t.LastTaskResult() }.ok()? as u32;
+    if !CRASH_CODES.contains(&code) {
+        return None;
+    }
+    let time = unsafe { t.LastRunTime() }.ok().and_then(ole_date).unwrap_or_default();
+    Some(Crash { code: Some(code), count: 1, time })
+}
+
+/// An OLE automation date (days since 1899-12-30, local time) as "2026-12-15 04:41".
+fn ole_date(d: f64) -> Option<String> {
+    if d <= 0.0 {
+        return None;
+    }
+    let base = chrono::NaiveDate::from_ymd_opt(1899, 12, 30)?.and_hms_opt(0, 0, 0)?;
+    let t = base + chrono::Duration::milliseconds((d * 86_400_000.0).round() as i64);
+    Some(t.format("%Y-%m-%d %H:%M").to_string())
+}
+
+/// Services Windows saw end unexpectedly (Service Control Manager 7031 / 7034) in the last 30 days,
+/// by lowercase service key name: how many times, the newest local time.
+fn service_crashes() -> std::collections::HashMap<String, Crash> {
+    let q = "/q:*[System[Provider[@Name='Service Control Manager'] and (EventID=7031 or EventID=7034) and TimeCreated[timediff(@SystemTime) <= 2592000000]]]";
+    match util::run("wevtutil", &["qe", "System", q, "/f:xml", "/rd:true", "/c:500"], std::time::Duration::from_secs(20)) {
+        Ok(out) if out.ok() => parse_service_crashes(&out.stdout),
+        _ => Default::default(),
+    }
+}
+
+/// The events as wevtutil prints them (newest first). The service's key name is in the binary data
+/// (UTF-16): param1 is its display name, in whatever language Windows logged it.
+fn parse_service_crashes(xml: &str) -> std::collections::HashMap<String, Crash> {
+    let mut m: std::collections::HashMap<String, Crash> = Default::default();
+    for ev in xml.split("<Event ").skip(1) {
+        let Some(hex) = ev.split("<Binary>").nth(1).and_then(|r| r.split("</Binary>").next()) else { continue };
+        let bytes: Vec<u8> = (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()).collect();
+        let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|u| *u != 0).collect();
+        let name = String::from_utf16_lossy(&units).trim().to_lowercase();
+        if name.is_empty() {
+            continue;
+        }
+        let time = ev
+            .split("SystemTime='")
+            .nth(1)
+            .and_then(|r| r.split('\'').next())
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_default();
+        m.entry(name).and_modify(|c| c.count += 1).or_insert(Crash { code: None, count: 1, time });
+    }
+    m
 }
 
 /// The SID of the user this process runs as ("S-1-5-21-…"), "" if it can't be read.
@@ -434,6 +509,7 @@ const SERVICES: &str = r"SYSTEM\CurrentControlSet\Services";
 fn scan_services(out: &mut Vec<Item>) {
     let Ok(root) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(SERVICES) else { return };
     let journal = Journal::load();
+    let crashes = service_crashes();
     let scm = unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) }.ok();
     for name in root.enum_keys().flatten() {
         let Ok(k) = root.open_subkey(&name) else { continue };
@@ -485,6 +561,8 @@ fn scan_services(out: &mut Vec<Item>) {
             running: scm.is_some_and(|m| service_running(m, &name)),
             missing: !exists(&exe, false),
             file: Some(exe),
+            // one stop alone happens when an installer ends the service during an update
+            crash: crashes.get(&name.to_lowercase()).filter(|c| c.count >= 2).cloned(),
             hint: None,
         });
     }
@@ -772,6 +850,13 @@ fn hint_for(it: &Item, hw: &Hardware) -> Option<Hint> {
     if it.missing {
         return Some(Hint { level: "gone".into(), text: tr!("程序文件已经不在了，这一项开机时不会运行。") });
     }
+    if let Some(c) = &it.crash {
+        let text = match c.code {
+            Some(code) => tr!("上次 {time} 启动后程序崩溃退出了（错误代码 {code}），现在多半没在运行。可以更新或重新安装它；用不上的话可以关掉。", time = c.time, code = format!("0x{code:08X}")),
+            None => tr!("最近 30 天 Windows 记录到它意外停止了 {n} 次，最近一次 {time}。经常这样的话，更新或重新安装它；用不上的话可以关掉。", n = c.count, time = c.time),
+        };
+        return Some(Hint { level: "crash".into(), text });
+    }
     if hw.known {
         if let Some(r) = UNUSED.iter().find(|r| r.any.iter().any(|w| hay.contains(w)) && !r.not.iter().any(|w| hay.contains(w))) {
             if !(r.has)(hw) {
@@ -953,8 +1038,36 @@ mod tests {
             running: false,
             missing: false,
             file: None,
+            crash: None,
             hint: None,
         }
+    }
+
+    #[test]
+    fn crashes() {
+        // two 7034 events as wevtutil prints them on the 13900KS test PC (2026-12-17), newest first
+        let ev = |time: &str, name: &str| {
+            let hex: String = name.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).map(|b| format!("{b:02X}")).collect();
+            format!("<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Service Control Manager'/><EventID Qualifiers='49152'>7034</EventID><TimeCreated SystemTime='{time}'/></System><EventData><Data Name='param1'>{name}</Data><Data Name='param2'>1</Data><Binary>{hex}</Binary></EventData></Event>")
+        };
+        let xml = [ev("2026-12-12T05:46:34.1851044Z", "CMigrationService"), ev("2026-12-10T10:22:26.0544603Z", "AsusFanControlService"), ev("2026-12-09T08:00:00.0000000Z", "AsusFanControlService")].concat();
+        let m = parse_service_crashes(&xml);
+        let fan = &m["asusfancontrolservice"];
+        assert_eq!(fan.count, 2);
+        assert!(fan.time.starts_with("2026-12-10"), "{fan:?}");
+        assert_eq!(m["cmigrationservice"].count, 1);
+        // OLE date: 2026-12-15 04:41 local
+        assert_eq!(ole_date(46371.0 + (4.0 * 60.0 + 41.0) / 1440.0).as_deref(), Some("2026-12-15 04:41"));
+        assert_eq!(ole_date(0.0), None);
+        // the hints
+        let h = hw(&[], &[], &[]);
+        let mut it = item("C:\\Program Files (x86)\\MSI Afterburner\\MSIAfterburner.exe /s", "\\MSIAfterburner");
+        it.crash = Some(Crash { code: Some(0xC000_0005), count: 1, time: "2026-12-15 04:41".into() });
+        let x = hint_for(&it, &h).expect("crash hint");
+        assert!(x.level == "crash" && x.text.contains("0xC0000005") && x.text.contains("2026-12-15 04:41"), "{x:?}");
+        it.crash = Some(Crash { code: None, count: 2, time: "2026-12-10 03:22".into() });
+        let x = hint_for(&it, &h).expect("crash hint");
+        assert!(x.text.contains("2 次"), "{x:?}");
     }
 
     fn hw(disks: &[&str], gpus: &[&str], usb: &[&str]) -> Hardware {
