@@ -38,6 +38,9 @@ pub struct Settings {
     pub ring0: bool,
     /// Closing the window hides it to the notification-area icon instead of quitting.
     pub close_to_tray: bool,
+    /// Keep measuring the sensors while the live monitor isn't open (window closed to the tray,
+    /// another page): min / max / average and the curves cover that time too (sensors.rs).
+    pub background_monitor: bool,
     /// Check GitHub for new RigWise versions and download them in the background (installing
     /// still needs a click), see updater.rs.
     pub auto_update: bool,
@@ -71,6 +74,7 @@ impl Default for Settings {
             ignored_tips: vec![],
             ring0: true,
             close_to_tray: false,
+            background_monitor: true,
             auto_update: true,
             shared_memory: false,
             smu_sensors: true,

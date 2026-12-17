@@ -1,0 +1,65 @@
+/* The tray's hover panel (flyout.html): a small window like Task Manager's performance list. */
+:root {
+  --panel: #ffffff;
+  --ink: #1d2433;
+  --muted: #6b7489;
+  --line: #e4e8f0;
+  --box: #f6f8fb;
+  --warn: #c27400;
+  --cpu: #2f6bff;
+  --mem: #8b5cf6;
+  --gpu: #0d9488;
+  --disk: #1a9d5b;
+  --net: #d9771f;
+  --npu: #c026d3;
+  color-scheme: light;
+  font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--panel);
+}
+:root[data-theme="dark"] {
+  --panel: #1b2232;
+  --ink: #e6eaf2;
+  --muted: #98a2b8;
+  --line: #2c3548;
+  --box: #151b28;
+  --warn: #f0a63a;
+  --cpu: #5b8cff;
+  --mem: #a78bfa;
+  --gpu: #2dd4bf;
+  --disk: #34c77b;
+  --net: #f59e4b;
+  --npu: #e879f9;
+  color-scheme: dark;
+}
+:root:lang(ja) { font-family: "Segoe UI", "Yu Gothic UI", "Meiryo UI", sans-serif; }
+:root:lang(ko) { font-family: "Segoe UI", "Malgun Gothic", sans-serif; }
+:root:lang(zh-TW) { font-family: "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", sans-serif; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; overflow: hidden; user-select: none; cursor: default; }
+#fly { padding: 10px 12px 8px; }
+.top { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.top b { font-size: 13px; }
+.top span { margin-left: auto; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.row { display: grid; grid-template-columns: 64px 1fr; gap: 10px; align-items: center; padding: 5px 0; }
+.row + .row { border-top: 1px solid var(--line); }
+.gbox { height: 38px; border: 1px solid var(--c); background: var(--box); border-radius: 3px; overflow: hidden; }
+.gbox svg { display: block; width: 100%; height: 100%; }
+.gbox .area { fill: var(--c); opacity: .18; stroke: none; }
+.gbox .line { fill: none; stroke: var(--c); stroke-width: 1.4; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.gbox .line2 { fill: none; stroke: var(--c); stroke-width: 1.2; stroke-dasharray: 3 2; vector-effect: non-scaling-stroke; opacity: .8; }
+.txt { min-width: 0; }
+.name { display: flex; gap: 6px; align-items: baseline; }
+.name b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.name em { margin-left: auto; font-style: normal; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sub { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.hot { color: var(--warn); }
+.foot { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+.wait { color: var(--muted); padding: 14px 0 10px; }
+.c-cpu { --c: var(--cpu); }
+.c-mem { --c: var(--mem); }
+.c-gpu { --c: var(--gpu); }
+.c-disk { --c: var(--disk); }
+.c-net { --c: var(--net); }
+.c-npu { --c: var(--npu); }

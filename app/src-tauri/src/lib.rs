@@ -141,6 +141,9 @@ fn relaunch_admin(app: AppHandle) -> Result<(), String> {
         let _ = w.hide();
     }
     tray::remove(&app);
+    // the admin window measures for itself
+    sensors::stop();
+    sensors::set_background(&app, false);
     if let Some(h) = child {
         std::thread::spawn(move || {
             elevation::wait_and_close(h);
@@ -204,6 +207,7 @@ fn save_settings(app: AppHandle, settings: settings::Settings) -> Result<(), Str
     }
     i18n::apply(&settings.language);
     sensors::set_shared(&app, settings.shared_memory);
+    sensors::set_background(&app, settings.background_monitor);
     Ok(())
 }
 
@@ -231,6 +235,10 @@ fn set_language(app: tauri::AppHandle, language: String) -> Result<(), String> {
     settings::save(&s)?;
     i18n::apply(&s.language);
     tray::refresh(&app);
+    // the hover panel is made again, in the new language, on the next hover
+    if let Some(w) = app.get_webview_window(tray::FLYOUT) {
+        let _ = w.destroy();
+    }
     util::log(&format!("language: {} -> {}", s.language, i18n::current()));
     Ok(())
 }
@@ -1033,6 +1041,24 @@ fn sensors_stop() {
     sensors::stop();
 }
 
+/// The newest sample without the process list (null when nothing measured in the last seconds).
+#[tauri::command]
+fn sensors_latest() -> Option<sensors::Snapshot> {
+    sensors::latest()
+}
+
+/// Curves of the last `span` seconds: 1-second slots up to 10 minutes, else 1-minute ones.
+#[tauri::command]
+fn sensors_history(span: u64, keys: Vec<String>) -> sensors::History {
+    sensors::history(span, &keys)
+}
+
+/// The tray panel laid itself out: give its window that height and put it above the icon.
+#[tauri::command]
+fn flyout_fit(app: AppHandle, height: f64) {
+    tray::fit(&app, height);
+}
+
 #[tauri::command]
 fn sensors_reset() {
     sensors::reset();
@@ -1370,6 +1396,9 @@ pub fn run() {
             sensors_start,
             sensors_stop,
             sensors_reset,
+            sensors_latest,
+            sensors_history,
+            flyout_fit,
             sensors_probe,
             sensors_log,
             open_sensor_logs,
@@ -1396,18 +1425,29 @@ pub fn run() {
             // the installer asks a running RigWise to quit before it replaces it
             elevation::listen_for_installer(app.handle().clone(), app.state::<AppState>().busy.clone());
             updater::start(app.handle().clone());
-            if settings::load().shared_memory {
+            let s = settings::load();
+            if s.shared_memory {
                 sensors::set_shared(app.handle(), true);
+            }
+            if s.background_monitor {
+                sensors::set_background(app.handle(), true);
             }
             Ok(())
         })
         .on_window_event(|w, e| {
-            // "close to tray" setting: hide instead of quitting (the tray menu has 退出)
-            if let tauri::WindowEvent::CloseRequested { api, .. } = e {
-                if settings::load().close_to_tray {
+            if w.label() != "main" {
+                return;
+            }
+            match e {
+                // "close to tray" setting: hide instead of quitting (the tray menu has 退出)
+                tauri::WindowEvent::CloseRequested { api, .. } if settings::load().close_to_tray => {
                     api.prevent_close();
                     let _ = w.hide();
                 }
+                // the tray's hidden hover panel is a window too: without this the app would stay
+                // in the background after the main window closed
+                tauri::WindowEvent::Destroyed => w.app_handle().exit(0),
+                _ => {}
             }
         })
         .build(context)
