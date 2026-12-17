@@ -549,6 +549,15 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
 
 #[cfg(test)]
 mod tests {
+
+    /// The junk scan as the junk page gets it (read-only): cargo test --lib live_junk_scan -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_junk_scan() {
+        for j in super::scan(&crate::settings::load()) {
+            println!("{:<16} {:>10} {:>7} files  known {} available {}  {}  {}", j.id, j.size_text, j.files, j.size_known, j.available, j.name, j.note);
+        }
+    }
     use super::*;
 
     /// A preallocated download like Delivery Optimization's: the file is big, the disk use small.
