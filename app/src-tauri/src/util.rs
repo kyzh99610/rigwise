@@ -453,8 +453,39 @@ fn entry_old_enough(p: &Path, min_age: Duration, dir: bool) -> bool {
     }
 }
 
+/// Could `p` be deleted right now? Opening it for DELETE with full sharing fails when another
+/// program holds it open without FILE_SHARE_DELETE (a log it is writing) or the permissions forbid
+/// it. A program image that some process has loaded still opens for DELETE, but Windows refuses to
+/// delete it; opening it for writing fails with a sharing violation, so that is the second probe
+/// (2026-12-16 on the AERO 15: two INS_*.TMP files in %TEMP%, loaded into NVIDIA Container, Task
+/// Manager, Runtime Broker and Intel Graphics Software, showed up as junk again after every clean).
+/// Only a sharing violation counts there: a read-only file (`clear_dir` clears that flag first) or
+/// one whose permissions allow deleting but not writing gets "access denied" and still counts. A
+/// file someone has open with delete sharing but without write sharing is left out too, although
+/// the clean would delete it: better to show a little less than will be freed than junk that stays.
+fn deletable(p: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x0001_0000;
+    const FILE_WRITE_DATA: u32 = 0x2;
+    const FILE_SHARE_ALL: u32 = 0x7; // read | write | delete
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    // OPEN_EXISTING without truncation: nothing about the file changes
+    let open = |access| fs::OpenOptions::new().access_mode(access).share_mode(FILE_SHARE_ALL).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(p);
+    if open(DELETE).is_err() {
+        return false;
+    }
+    match open(DELETE | FILE_WRITE_DATA) {
+        Ok(_) => true,
+        Err(e) => e.raw_os_error() != Some(ERROR_SHARING_VIOLATION),
+    }
+}
+
 /// Size of files under `p` that are at least `min_age` old (folders created more recently are
-/// left out entirely, the same way `clear_dir` leaves them alone).
+/// left out entirely, the same way `clear_dir` leaves them alone). Files that can't be deleted
+/// right now are left out too: the clean skips them, and counting them showed the same size
+/// again after every clean (2026-12-16 on the AERO 15: Word's 64 MB of diagnostic logs in %TEMP%,
+/// open while Word runs, came back as "70.2 MB to clean" right after cleaning).
 pub fn dir_size_older(p: &Path, min_age: Duration) -> (u64, u64) {
     let mut total = 0u64;
     let mut files = 0u64;
@@ -472,7 +503,7 @@ pub fn dir_size_older(p: &Path, min_age: Duration) -> (u64, u64) {
             total += s;
             files += n;
         } else if let Ok(m) = e.metadata() {
-            if old_enough(&m, min_age) {
+            if old_enough(&m, min_age) && deletable(&e.path()) {
                 total += m.len();
                 files += 1;
             }
@@ -745,7 +776,12 @@ fn emit_lines(all: &[u8], pos: &mut usize, mode: &mut Option<bool>, last: bool, 
 
 /// Like `run_cmd`, but every output line is passed to `on_line` while the program runs.
 /// Handles UTF-16 output (sfc.exe writes UTF-16 when its output is redirected).
-pub fn run_stream(mut cmd: Command, timeout: Duration, mut on_line: impl FnMut(&str)) -> Result<CmdOut, String> {
+pub fn run_stream(cmd: Command, timeout: Duration, on_line: impl FnMut(&str)) -> Result<CmdOut, String> {
+    run_stream_ticked(cmd, timeout, on_line, || {})
+}
+
+/// `run_stream` that also calls `on_tick` about every 250 ms, output or not.
+pub fn run_stream_ticked(mut cmd: Command, timeout: Duration, mut on_line: impl FnMut(&str), mut on_tick: impl FnMut()) -> Result<CmdOut, String> {
     use std::sync::mpsc::{channel, RecvTimeoutError};
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -775,6 +811,7 @@ pub fn run_stream(mut cmd: Command, timeout: Duration, mut on_line: impl FnMut(&
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
+        on_tick();
         if exited.is_none() {
             match child.try_wait() {
                 Ok(Some(s)) => {
@@ -906,6 +943,17 @@ mod stream_tests {
         let _ = fs::remove_dir_all(&root);
     }
     #[test]
+    fn ticks_while_the_program_is_quiet() {
+        // one line, then ~2 s without output (DISM at 62 %): on_tick must keep coming
+        let mut cmd = Command::new(format!("{}\\System32\\cmd.exe", windir()));
+        cmd.args(["/c", "echo 62.3% & ping -n 3 127.0.0.1 >nul"]);
+        let (lines, ticks) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let out = run_stream_ticked(cmd, Duration::from_secs(30), |l| if percent_in(l).is_some() { lines.set(lines.get() + 1) }, || ticks.set(ticks.get() + 1)).unwrap();
+        assert!(!out.timed_out);
+        assert_eq!(lines.get(), 1);
+        assert!(ticks.get() >= 5, "only {} ticks", ticks.get());
+    }
+    #[test]
     fn percents() {
         assert_eq!(percent_in("[=====                      10.0%                          ]"), Some(10.0));
         assert_eq!(percent_in("Verification 45% complete."), Some(45.0));
@@ -994,5 +1042,68 @@ mod stream_tests {
         assert!(m.modified().unwrap() < SystemTime::now() - Duration::from_secs(86400));
         assert!(!old_enough(&m, Duration::from_secs(3600)));
         assert!(old_enough(&m, Duration::ZERO));
+    }
+
+    #[test]
+    fn open_files_are_not_counted_as_junk() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("rigwise-locktest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.log"), dir.join("b.tmp"));
+        fs::write(&a, [0u8; 100]).unwrap();
+        fs::write(&b, [0u8; 10]).unwrap();
+        assert_eq!(dir_size_older(&dir, Duration::ZERO), (110, 2));
+        // a program writing a log: read + write sharing, no delete sharing
+        let held = fs::OpenOptions::new().write(true).share_mode(0x1 | 0x2).open(&a).unwrap();
+        assert!(!deletable(&a));
+        assert_eq!(dir_size_older(&dir, Duration::ZERO), (10, 1));
+        // and clear_dir skips exactly that file
+        assert_eq!(clear_dir(&dir, Duration::ZERO), (10, 1, 1));
+        drop(held);
+        assert!(deletable(&a));
+        assert_eq!(dir_size_older(&dir, Duration::ZERO), (100, 1));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loaded_program_images_are_not_counted_as_junk() {
+        use windows::core::HSTRING;
+        use windows::Win32::Foundation::FreeLibrary;
+        use windows::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_AS_IMAGE_RESOURCE};
+        let dir = std::env::temp_dir().join(format!("rigwise-imagetest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("INS_test.TMP");
+        let sys = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        fs::copy(Path::new(&sys).join(r"System32\msimg32.dll"), &f).unwrap();
+        let len = fs::metadata(&f).unwrap().len();
+        assert_eq!(dir_size_older(&dir, Duration::ZERO), (len, 1));
+        // mapped as a program image (no code runs), like a DLL loaded into other programs: it
+        // still opens for DELETE, but Windows won't delete it
+        let m = unsafe { LoadLibraryExW(&HSTRING::from(f.as_os_str()), None, LOAD_LIBRARY_AS_IMAGE_RESOURCE) }.unwrap();
+        assert!(!deletable(&f));
+        assert_eq!(dir_size_older(&dir, Duration::ZERO), (0, 0));
+        assert_eq!(clear_dir(&dir, Duration::ZERO), (0, 0, 1));
+        unsafe { FreeLibrary(m) }.unwrap();
+        assert!(deletable(&f));
+        assert_eq!(dir_size_older(&dir, Duration::ZERO), (len, 1));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_only_files_still_count_as_junk() {
+        let dir = std::env::temp_dir().join(format!("rigwise-rotest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("ro.tmp");
+        fs::write(&f, [0u8; 50]).unwrap();
+        let mut perm = fs::metadata(&f).unwrap().permissions();
+        perm.set_readonly(true);
+        fs::set_permissions(&f, perm).unwrap();
+        assert!(deletable(&f));
+        assert_eq!(dir_size_older(&dir, Duration::ZERO), (50, 1));
+        assert_eq!(clear_dir(&dir, Duration::ZERO), (50, 1, 0));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

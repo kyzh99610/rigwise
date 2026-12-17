@@ -274,23 +274,32 @@ fn installer_id(lang: &str) -> u32 {
 fn installer_language() -> Option<&'static str> {
     use winreg::enums::HKEY_CURRENT_USER;
     let k = winreg::RegKey::predef(HKEY_CURRENT_USER).open_subkey(INSTALLER_KEY).ok()?;
-    let v: String = k.get_value(INSTALLER_VALUE).ok()?;
-    Some(from_installer_id(v.trim().parse::<u32>().ok()?))
+    saved_installer_id(&k).map(from_installer_id)
+}
+
+fn saved_installer_id(k: &winreg::RegKey) -> Option<u32> {
+    k.get_value::<String, _>(INSTALLER_VALUE).ok()?.trim().parse().ok()
 }
 
 /// Before the self-update runs the installer: if the installer has no language saved, save the one
 /// this window shows. Tauri's installer asks for a language even in passive mode (`/P`) when none is
 /// saved, and only an installer that reached its last page saves one, so after a silent install
 /// (`/S`, as scripts and package managers run it) the update waited on that question, with RigWise
-/// already closed (checked on the 9700X workstation, 2026-12-16: 0.7.5 installed with /S, the update
-/// to 0.7.6 stood at "Installer Language" until someone clicked OK). An existing choice is kept.
+/// already closed (checked on the 9700X workstation and the AERO 15, 2026-12-16: 0.7.5 installed with
+/// /S, the update to 0.7.6 stood at "Installer Language" until someone clicked OK). An existing
+/// choice is kept.
 pub fn keep_installer_language() {
     use winreg::enums::HKEY_CURRENT_USER;
-    if installer_language().is_some() {
-        return;
-    }
     let Ok((k, _)) = winreg::RegKey::predef(HKEY_CURRENT_USER).create_subkey(INSTALLER_KEY) else { return };
-    let _ = k.set_value(INSTALLER_VALUE, &installer_id(current()).to_string());
+    keep_language_in(&k, installer_id(current()));
+}
+
+/// Store NSIS language id `id` in `k` as the installer's language (a string, as NSIS writes it),
+/// unless a language id is saved there already (an empty or unreadable value counts as none).
+fn keep_language_in(k: &winreg::RegKey, id: u32) {
+    if saved_installer_id(k).is_none() {
+        let _ = k.set_value(INSTALLER_VALUE, &id.to_string());
+    }
 }
 
 /// Someone used RigWise (or KaiUpdater) on this PC before languages existed: they read the app in Chinese.
@@ -368,6 +377,28 @@ mod tests {
         println!("before: {:?}", installer_language());
         keep_installer_language();
         println!("after: {:?}", installer_language());
+    }
+
+    #[test]
+    fn installer_language_is_saved_only_when_missing() {
+        use winreg::enums::HKEY_CURRENT_USER;
+        // a scratch key, so the real installer setting is never touched
+        let path = format!(r"Software\RigWise-test-{}", std::process::id());
+        let hkcu = winreg::RegKey::predef(HKEY_CURRENT_USER);
+        let (k, _) = hkcu.create_subkey(&path).unwrap();
+        let get = || k.get_value::<String, _>(INSTALLER_VALUE).ok();
+        // nothing saved (installed with /S): the app's language goes in
+        keep_language_in(&k, 2052);
+        assert_eq!(get().as_deref(), Some("2052"));
+        // a choice made in the installer stays
+        keep_language_in(&k, 1033);
+        assert_eq!(get().as_deref(), Some("2052"));
+        // an empty value counts as none
+        k.set_value(INSTALLER_VALUE, &"").unwrap();
+        keep_language_in(&k, 1041);
+        assert_eq!(get().as_deref(), Some("1041"));
+        drop(k);
+        hkcu.delete_subkey_all(&path).unwrap();
     }
 
     #[test]

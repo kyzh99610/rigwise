@@ -498,7 +498,7 @@ fn winget_updates(include_unknown: bool) -> Result<Vec<AppUpdate>, String> {
     if ups.is_empty() && !o.ok() && !o.stdout.contains("No installed package") && o.code_u32() != Some(0x8A15002B) {
         log(&format!("winget upgrade exit {:?}: {} {}", o.code, o.stdout, o.stderr));
         let out = if o.stdout.trim().is_empty() { &o.stderr } else { &o.stdout };
-        return Err(tr!("没能查询软件更新：{e}", e = winget_error_text(o.code_u32().unwrap_or(0), out)));
+        return Err(tr!("没能查询软件更新：{e}", e = winget_error_text(o.code_u32().unwrap_or(0), out, "")));
     }
     Ok(ups)
 }
@@ -845,7 +845,26 @@ fn installer_exit_code(out: &str) -> Option<i64> {
     })
 }
 
-fn winget_error_text(code: u32, out: &str) -> String {
+/// winget reports an HTTP error of the download server as 0x8019xxxx with the status in the low
+/// bits (HTTP_E_STATUS_*: 0x80190193 = 403). Seen 2026-12-16 on the AERO 15: Intel's download
+/// mirror answered winget's download of Intel XTU 7.14.2.69 with 403, and all the user got was
+/// "winget error 0x80190193: 0x80190193 : Forbidden (403)".
+fn http_status(code: u32) -> Option<u32> {
+    Some(code & 0xFFFF).filter(|s| code & 0xFFFF_0000 == 0x8019_0000 && (100..600).contains(s))
+}
+
+/// `id` is the package (may be empty), so a message can name the exact command.
+fn winget_error_text(code: u32, out: &str, id: &str) -> String {
+    if let Some(status) = http_status(code) {
+        return match status {
+            401 | 403 => tr!("软件厂商的下载服务器拒绝了这次下载（HTTP {status}）。winget 清单里的官方下载地址暂时下载不了，问题在厂商那边：过一段时间再试，或者到厂商官网下载", status),
+            404 | 410 => tr!("软件厂商的下载地址已经失效（HTTP {status}）。等 winget 清单更新后再试，或者到厂商官网下载", status),
+            _ => tr!("软件厂商的下载服务器出错了（HTTP {status}），请过一段时间再试", status),
+        };
+    }
+    if code == 0x8A15007D && !id.is_empty() {
+        return tr!("这个软件是按“仅当前用户”装的，winget 不允许以管理员身份更新它。请在普通的命令行窗口（不是管理员）里运行 winget upgrade --id {id} -e 更新它", id);
+    }
     if code == 0x8A150006 {
         // Seen 2026-12-12: Git's installer refused because Git Bash processes were running, and
         // all the user got was the raw code. The reason itself is only in the installer's own log.
@@ -1177,7 +1196,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
             }
             Ok(o) => {
                 let code = o.code_u32().unwrap_or(0);
-                res.message = tr!("下载失败：{e}", e = winget_error_text(code, &o.stdout));
+                res.message = tr!("下载失败：{e}", e = winget_error_text(code, &o.stdout, &u.id));
                 rep.send(item, "error", &res.message);
                 let _ = fs::remove_dir_all(&work);
                 return res;
@@ -1349,7 +1368,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
                 match code {
                     0 => InstallRun::done(true, false, tr!("winget 安装完成")),
                     0x8A150109 | 0x8A15010B => InstallRun::done(true, true, tr!("安装完成，需要重启电脑")),
-                    _ => InstallRun::done(false, false, winget_error_text(code, &o.stdout)),
+                    _ => InstallRun::done(false, false, winget_error_text(code, &o.stdout, &u.id)),
                 }
             }
             Err(e) => InstallRun::done(false, false, e),
@@ -1500,7 +1519,7 @@ fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Report
     let dir = work.to_string_lossy().to_string();
     let o = winget(&["download", "--id", id, "-e", "--source", "winget", "-d", &dir, "--accept-package-agreements"], WINGET_TIMEOUT)?;
     if !o.ok() {
-        return Err(tr!("下载失败：{e}", e = winget_error_text(o.code_u32().unwrap_or(0), &o.stdout)));
+        return Err(tr!("下载失败：{e}", e = winget_error_text(o.code_u32().unwrap_or(0), &o.stdout, id)));
     }
     let inst = read_download(work)?;
     // the waiting time, as for updates (trust.rs)
@@ -1557,7 +1576,7 @@ fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Report
             Ok(o) => match o.code_u32().unwrap_or(1) {
                 0 => InstallRun::done(true, false, tr!("winget 安装完成")),
                 0x8A150109 | 0x8A15010B => InstallRun::done(true, true, tr!("安装完成，需要重启电脑")),
-                code => InstallRun::done(false, false, winget_error_text(code, &o.stdout)),
+                code => InstallRun::done(false, false, winget_error_text(code, &o.stdout, id)),
             },
             Err(e) => InstallRun::done(false, false, e),
         }
@@ -1786,10 +1805,17 @@ mod tests {
     #[test]
     fn installer_failed_text() {
         let out = "Found Git [Git.Git] Version 2.56.1.2\r\nStarting package install...\r\n  ██████ 100%\rInstaller failed with exit code: 5\r\n";
-        let t = winget_error_text(0x8A150006, out);
+        let t = winget_error_text(0x8A150006, out, "");
         assert!(t.contains("退出码 5") && t.contains("正在运行"), "{t}");
-        assert!(!winget_error_text(0x8A150006, "").contains("退出码"));
-        assert_eq!(winget_error_text(0x8A150105, ""), "磁盘空间不足");
+        assert!(!winget_error_text(0x8A150006, "", "").contains("退出码"));
+        assert_eq!(winget_error_text(0x8A150105, "", ""), "磁盘空间不足");
+        assert_eq!(http_status(0x80190193), Some(403));
+        assert_eq!(http_status(0x80190194), Some(404));
+        assert_eq!(http_status(0x8A150008), None);
+        assert_eq!(http_status(0x80190000), None);
+        assert!(winget_error_text(0x80190193, "0x80190193 : Forbidden (403).", "Intel.IntelExtremeTuningUtility").contains("HTTP 403"));
+        assert!(winget_error_text(0x8A15007D, "", "Gyan.FFmpeg").contains("winget upgrade --id Gyan.FFmpeg -e"));
+        assert!(!winget_error_text(0x8A15007D, "", "").contains("--id"));
     }
 
     #[test]

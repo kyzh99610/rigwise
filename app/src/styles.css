@@ -164,7 +164,9 @@ td.chk, th.chk { width: 34px; }
 table.fixed { table-layout: fixed; }
 td.mono, td .mono { word-break: break-all; }
 td .name { font-weight: 600; }
-td .meta { color: var(--muted); font-size: 12px; margin-top: 2px; word-break: break-all; }
+/* overflow-wrap, not word-break: break-all, which split English words anywhere ("release d"); long
+   IDs and paths without spaces still wrap */
+td .meta { color: var(--muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
 .ver-new { color: var(--ok); font-weight: 600; }
 .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; }
 input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--brand); cursor: pointer; }
