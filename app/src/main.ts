@@ -3212,7 +3212,7 @@ function memRing0(r: Ring0Hw) {
 // ---------------------------------------------------------------- live monitor
 function readingValue(r: Reading, v: number) {
   if (r.key.endsWith("_lim")) return esc(r.note);
-  const d = r.unit === "GB" ? 2 : r.unit === "MB/s" || r.unit === "W" || r.unit === "%" || r.unit === "A" ? 1 : r.unit === "ms" ? 2 : r.unit === "V" ? 3 : 0;
+  const d = r.unit === "GB" || r.unit === "GB/s" ? 2 : r.unit === "MB/s" || r.unit === "W" || r.unit === "%" || r.unit === "A" ? 1 : r.unit === "ms" ? 2 : r.unit === "V" ? 3 : 0;
   return `${fx(v, d)}${r.unit && r.unit !== "%" ? ` <span class="muted small">${esc(r.unit)}</span>` : r.unit}`;
 }
 

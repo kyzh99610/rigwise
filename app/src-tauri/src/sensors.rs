@@ -888,6 +888,7 @@ impl Sampler {
         add(self, "smu_soc_t", tr!("SoC 部分温度"), "°C", n.soc_temp, tr!("APU 芯片里 SoC 部分（内存控制器、Infinity Fabric 等）的温度"));
         add(self, "smu_gfx_t", tr!("核显温度"), "°C", n.gfx_temp, String::new());
         add(self, "smu_l3_t", tr!("L3 缓存温度"), "°C", n.l3_temp, String::new());
+        add(self, "smu_l3_clk", tr!("L3 缓存频率"), "MHz", n.l3_clock, String::new());
         let skin = n.skin_limit.map(|x| tr!("处理器估算的机身表面温度；到 {v} °C 时它会压低持续功耗", v = format!("{x:.0}"))).unwrap_or_default();
         add(self, "smu_skin", tr!("机身表面温度（估算）"), "°C", n.skin_temp, skin);
         add(self, "smu_iod", tr!("IO 芯片热点温度 (IOD)"), "°C", n.iod_temp, String::new());
@@ -909,6 +910,9 @@ impl Sampler {
         add(self, "smu_fclk", tr!("Infinity Fabric 频率 (FCLK)"), "MHz", n.fclk, String::new());
         add(self, "smu_uclk", tr!("内存控制器频率 (UCLK)"), "MHz", n.uclk, String::new());
         add(self, "smu_mclk", tr!("内存频率 (MCLK)"), "MHz", n.mclk, tr!("DDR 的传输速率是它的 2 倍"));
+        let bw = tr!("整颗芯片（处理器核心、核显、外设）读写内存的速度");
+        add(self, "smu_dram_r", tr!("内存读取带宽"), "GB/s", n.dram_read, bw.clone());
+        add(self, "smu_dram_w", tr!("内存写入带宽"), "GB/s", n.dram_write, bw);
     }
 
     fn push(&mut self, out: &mut Vec<Reading>, key: &str, group: &str, label: &str, unit: &str, value: f64, note: &str) {
