@@ -656,6 +656,47 @@ mod tests {
         println!("{:#?}", m.sample());
         println!("{:#?}", super::power_info());
     }
+
+    /// Read-only, idle: RIGWISE_TVB_SECS (default 30) seconds, twice a second, the package
+    /// temperature, each P-core's ratio and temperature, the highest E-core ratio and the raw limit
+    /// reasons (0x64F: bit 12 max turbo limit, bit 14 Thermal Velocity Boost, high word = log), then
+    /// per package temperature the average highest P-core ratio. Written for the 13900KS on the
+    /// "High performance" plan, whose P-cores sat at ratio 54 with the TVB bit at 62–73 °C.
+    #[test]
+    #[ignore]
+    fn live_tvb_watch() {
+        let mut m = match super::CpuMon::new() {
+            Ok(m) => m,
+            Err(e) => return println!("unavailable: {e}"),
+        };
+        let secs: u64 = std::env::var("RIGWISE_TVB_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(30);
+        // package °C → (samples, sum of the highest P-core ratio, samples with the TVB bit)
+        let mut by_temp = std::collections::BTreeMap::<i64, (u32, u32, u32)>::new();
+        for i in 0..secs * 2 {
+            let s = m.sample();
+            let raw = m.msr(super::PERF_LIMIT_REASONS).unwrap_or(0);
+            let p: Vec<u32> = s.cores.iter().filter(|c| c.kind == "P").map(|c| c.ratio).collect();
+            let pt: Vec<i64> = s.cores.iter().filter(|c| c.kind == "P").map(|c| c.temp as i64).collect();
+            let e = s.cores.iter().filter(|c| c.kind == "E").map(|c| c.ratio).max();
+            let pkg = s.package_temp.unwrap_or(0.0);
+            println!(
+                "{:>5.1}s pkg {pkg:>3.0} °C  P {p:?}  P °C {pt:?}  E max {e:?}  64F {:#06x} log {:#06x}  pkg {:?} W  VID {:?}",
+                i as f64 / 2.0,
+                raw & 0xFFFF,
+                raw >> 16 & 0xFFFF,
+                s.package_power.map(|w| w.round()),
+                s.vid
+            );
+            let x = by_temp.entry(pkg as i64).or_default();
+            x.0 += 1;
+            x.1 += p.iter().max().copied().unwrap_or(0);
+            x.2 += (raw >> 14 & 1) as u32;
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        for (t, (n, sum, tvb)) in by_temp {
+            println!("pkg {t} °C: {n} samples, highest P-core ratio {:.1} on average, TVB bit in {tvb}", sum as f64 / n as f64);
+        }
+    }
 }
 
 #[cfg(test)]
