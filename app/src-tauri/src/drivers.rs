@@ -102,6 +102,10 @@ pub struct VendorFound {
     pub package: String,
     /// the maker's download page for it
     pub url: String,
+    /// the device's PnP instance id (Intel: the install button sends it)
+    pub id: String,
+    /// RigWise can download and install it itself
+    pub can_install: bool,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -118,6 +122,9 @@ pub struct DriverScan {
     pub guides: Vec<crate::guide::DeviceGuide>,
     pub vendor_links: Vec<VendorLink>,
     pub board: String,
+    /// newer drivers in Intel's own catalog (the install command takes them from here, never
+    /// from what the window sends)
+    pub intel_offers: Vec<intelcat::Offer>,
 }
 
 // ------------------------------------------------------------------ device categories
@@ -587,8 +594,8 @@ fn vendor_links(board: Option<(String, String, String)>, pci: &[String], usb: &[
         let mut l = tool_link(
             vendortools::INTEL_DSA,
             tr!("Intel 驱动与支持助理"),
-            tr!("检测到 Intel 硬件（芯片组 / 核显 / 无线网卡 / 蓝牙 / 管理引擎）。机灵按 Intel 官方驱动目录（这个工具用的同一份）比对版本；要装新版，打开这个工具，或者点“官方页面”从 Intel 下载"),
-            tr!("检测到 Intel 硬件（芯片组 / 核显 / 无线网卡 / 蓝牙 / 管理引擎）。机灵按 Intel 官方驱动目录（这个工具用的同一份）比对版本；要装新版，点“官方页面”从 Intel 下载，或者装上这个工具：从 winget 官方源安装，机灵会核对哈希和 Intel 的数字签名"),
+            tr!("检测到 Intel 硬件（芯片组 / 核显 / 无线网卡 / 蓝牙 / 管理引擎）。机灵按 Intel 官方驱动目录（这个工具用的同一份）比对版本，有新版时点“安装”：机灵从 Intel 官网下载，核对校验值和 Intel 的数字签名后打开 Intel 的安装程序。也可以打开这个工具"),
+            tr!("检测到 Intel 硬件（芯片组 / 核显 / 无线网卡 / 蓝牙 / 管理引擎）。机灵按 Intel 官方驱动目录（这个工具用的同一份）比对版本，有新版时点“安装”：机灵从 Intel 官网下载，核对校验值和 Intel 的数字签名后打开 Intel 的安装程序。也可以装上这个工具：从 winget 官方源安装，机灵会核对哈希和 Intel 的数字签名"),
             "https://www.intel.cn/content/www/cn/zh/support/detect.html",
         );
         if let Some(c) = intel {
@@ -744,6 +751,8 @@ fn intel_found(c: &intelcat::Check) -> (String, Vec<VendorFound>) {
                 text: if current.is_empty() { tr!("{device}：还没装驱动 → {version}", device, version) } else { tr!("{device}：{current} → {version}", device, current, version) },
                 package: if o.date.is_empty() { o.package.clone() } else { format!("{} · {}", o.package, o.date) },
                 url: o.url.clone(),
+                id: o.instance.clone(),
+                can_install: o.can_install,
             }
         })
         .collect();
@@ -770,7 +779,11 @@ fn other_gpu_status(g: &Gpu, intel: Option<&intelcat::Check>) -> GpuStatus {
         match c.offers.iter().find(|o| !pnp.is_empty() && o.instance == pnp) {
             Some(o) => {
                 (latest, date, update_available, page) = (o.version.clone(), o.date.clone(), true, o.url.clone());
-                note = tr!("Intel 官方驱动目录里有新版：用 Intel 驱动与支持助理安装，或者点“官方页面”从 Intel 下载安装");
+                note = if o.can_install {
+                    tr!("Intel 官方驱动目录里有新版：在下面“Intel 驱动与支持助理”卡片里点“安装”，机灵从 Intel 官网下载、核对后打开 Intel 的安装程序")
+                } else {
+                    tr!("Intel 官方驱动目录里有新版：用 Intel 驱动与支持助理安装，或者点“官方页面”从 Intel 下载安装")
+                };
             }
             None => note = tr!("Intel 官方驱动目录（{date} 版）里没有比这个更新的版本", date = c.data_date),
         }
@@ -840,6 +853,7 @@ pub fn scan(s: &Settings) -> DriverScan {
     });
     let covered: Vec<String> = out.guides.iter().map(|g| g.key.clone()).collect();
     out.vendor_links = vendor_links(board, &pci, &usb, &bridges, &covered, intel.as_ref());
+    out.intel_offers = intel.map(|c| c.offers).unwrap_or_default();
     out.pending_restart = wu::pending_restart();
     for t in crate::wufix::pending_restart_titles() {
         if !out.pending_restart.contains(&t) {

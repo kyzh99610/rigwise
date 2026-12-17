@@ -391,6 +391,7 @@ async fn install_drivers(
     ids: Vec<String>,
     nvidia: bool,
     catalog: Option<Vec<String>>,
+    intel: Option<Vec<String>>,
     skip_restore_point: bool,
 ) -> Result<InstallOutcome, String> {
     need_admin()?;
@@ -403,6 +404,15 @@ async fn install_drivers(
         catalog.iter().filter_map(|g| c.drivers.iter().find(|d| &d.guid == g).cloned()).collect()
     };
     let cat_cache = state.catalog.clone();
+    // Intel packages from the last scan's offers, by device; one entry per package
+    let intel = intel.unwrap_or_default();
+    let mut intel_groups: Vec<Vec<intelcat::Offer>> = Vec::new();
+    for o in scan.intel_offers.iter().filter(|o| o.can_install && intel.contains(&o.instance)) {
+        match intel_groups.iter_mut().find(|g| g[0].package_id == o.package_id) {
+            Some(g) => g.push(o.clone()),
+            None => intel_groups.push(vec![o.clone()]),
+        }
+    }
     blocking(move || {
         let _g = guard;
         let _awake = util::KeepAwake::new();
@@ -416,8 +426,15 @@ async fn install_drivers(
                 None => todo.push(d),
             }
         }
+        let mut intel_todo = Vec::new();
+        for g in intel_groups {
+            match intelcat::already_installed(&g) {
+                Some(r) => results.push(r),
+                None => intel_todo.push(g),
+            }
+        }
         let mut rp_msg = String::new();
-        if s.restore_point && !skip_restore_point && (nvidia || !ids.is_empty() || !todo.is_empty()) {
+        if s.restore_point && !skip_restore_point && (nvidia || !ids.is_empty() || !todo.is_empty() || !intel_todo.is_empty()) {
             rep.send("restore", "restore", &tr!("正在创建系统还原点（万一新驱动有问题可以退回）…"));
             let rp = system::create_restore_point(&tr!("RigWise 安装驱动之前"));
             if !rp.ok {
@@ -436,6 +453,10 @@ async fn install_drivers(
         for d in &todo {
             util::log(&tr!("从微软驱动目录安装 {model} {version}（{guid}）", model = d.model, version = d.version, guid = d.guid));
             results.push(catdrv::install(d, &s, &rep));
+        }
+        for g in &intel_todo {
+            util::log(&tr!("从 Intel 官网安装 {package} {version}", package = g[0].package, version = g[0].version));
+            results.push(intelcat::install(g, &s, &rep));
         }
         // installed: no longer on offer, even before the next scan
         if let Ok(mut c) = cat_cache.lock() {

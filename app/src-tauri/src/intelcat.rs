@@ -6,18 +6,33 @@
 //! (DSA's Windows version ids by build). It compares them with this PC's devices, so the newest
 //! Intel drivers show without DSA. The zip also holds DSA's rule DLLs: never written to disk,
 //! never loaded, so DSA's extra rules (OEM blocks, choosing between graphics driver lines) are
-//! not applied. Read-only: installing stays with DSA or Intel's download page.
-//! The maintainer asked for this on 2026-12-17; before, RigWise only opened DSA.
+//! not applied. The maintainer asked for this on 2026-12-17; before, RigWise only opened DSA.
+//!
+//! Installing (`install`, on the user's click, under the one-click vendor driver rule): the
+//! package's file for this Windows, only an .exe on an https intel.com address, downloaded into
+//! the admin-only downloads folder, its size and SHA-1 equal to the catalog's (the catalog came
+//! over HTTPS with its own hash), signed by Intel Corporation, scanned by Defender, after a
+//! restore point. Intel marks nearly every package "AllowSilentInstallation": false (DSA, too,
+//! shows Intel's installer window), so the installer runs with its own window and the catalog's
+//! `InstallOptions`, and RigWise waits for it and every process it starts (a job object: the
+//! graphics package unpacks and starts its real installer), then reads the device's driver
+//! version. Zip packages (Intel LAN, old graphics) stay with the download page.
 
 use std::collections::HashSet;
 use std::io::Read;
-use std::time::Duration;
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::apps::ItemResult;
 use crate::guide::RawDevice;
-use crate::system::{var_list, var_str, wmi, wmi_rows};
-use crate::util::{self, log};
+use crate::progress::Reporter;
+use crate::settings::Settings;
+use crate::system::{self, var_list, var_str, wmi, wmi_rows};
+use crate::util::{self, fmt_size, log, sub_dir};
+use crate::verify::{self, ScanState, SigState};
 
 const DATA_URL: &str = "https://dsadata.intel.com/data/en";
 const CACHE_FILE: &str = "intel-catalog.json";
@@ -29,7 +44,7 @@ const MAX_ZIP: usize = 8 << 20;
 const MAX_ENTRY: usize = 32 << 20;
 
 /// A newer Intel driver for one of this PC's devices.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
 pub struct Offer {
     /// PnP instance id, upper case
     pub instance: String,
@@ -42,6 +57,20 @@ pub struct Offer {
     pub date: String,
     /// Intel's download page for the package
     pub url: String,
+    /// Intel's id for the package; offers of one package are installed together
+    pub package_id: u64,
+    /// RigWise can download and run it (`installable`); otherwise only the page
+    pub can_install: bool,
+    /// download size in bytes (0 = unknown)
+    pub size: u64,
+    #[serde(skip)]
+    pub file_url: String,
+    /// SHA-1 of the file, lower case
+    #[serde(skip)]
+    pub sha1: String,
+    /// the catalog's installer arguments ("--nouninstall")
+    #[serde(skip)]
+    pub options: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -61,6 +90,10 @@ fn nd<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<
 #[derive(Deserialize, Default, Debug)]
 #[serde(rename_all = "PascalCase", default)]
 struct Package {
+    #[serde(deserialize_with = "nd")]
+    id: u64,
+    #[serde(deserialize_with = "nd")]
+    install_options: String,
     #[serde(deserialize_with = "nd")]
     version: String,
     #[serde(deserialize_with = "nd")]
@@ -103,6 +136,13 @@ struct Component {
 struct PkgFile {
     #[serde(deserialize_with = "nd")]
     operating_systems: Vec<String>,
+    #[serde(deserialize_with = "nd")]
+    url: String,
+    /// SHA-1, hex
+    #[serde(deserialize_with = "nd")]
+    hash: String,
+    #[serde(deserialize_with = "nd")]
+    size: u64,
 }
 
 #[derive(Deserialize, Default, Debug)]
@@ -185,9 +225,22 @@ fn pc_devices(raw: &[RawDevice]) -> Vec<PcDev> {
             }
             let d = raw.iter().find(|d| d.dev_id == instance);
             let name = d.map(|d| d.name.clone()).unwrap_or_else(|| var_str(r.get("Name")));
-            Some(PcDev { instance, name, ids, version: d.map(|d| d.version.clone()).unwrap_or_default() })
+            let version = pretend(&name).unwrap_or_else(|| d.map(|d| d.version.clone()).unwrap_or_default());
+            Some(PcDev { instance, name, ids, version })
         })
         .collect()
+}
+
+/// Debug builds only, for trying the install button on a PC whose drivers are current:
+/// RIGWISE_INTEL_PRETEND="AX201=24.80.0.4" makes a device whose name contains "AX201" look as if
+/// it ran 24.80.0.4. Release builds never read it.
+fn pretend(name: &str) -> Option<String> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let v = std::env::var("RIGWISE_INTEL_PRETEND").ok()?;
+    let (part, version) = v.split_once('=')?;
+    (!part.is_empty() && name.contains(part)).then(|| version.to_string())
 }
 
 /// DSA's ids for this Windows ("windows-11-26h2-64") plus the general ones that stand for it
@@ -219,9 +272,13 @@ fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev]) -> Vec
         if p.is_beta || p.intel_system_only || !p.board_numbers.is_empty() || !p.model_numbers.is_empty() || p.name.starts_with("Historical") {
             continue;
         }
-        if !p.files.iter().any(|f| f.operating_systems.iter().any(|o| os.contains(o))) {
+        let for_os: Vec<&PkgFile> = p.files.iter().filter(|f| f.operating_systems.iter().any(|o| os.contains(o))).collect();
+        if for_os.is_empty() {
             continue;
         }
+        let file = for_os.iter().find(|f| installable(f)).copied();
+        let options = install_options(&p.install_options);
+        let can_install = file.is_some() && options.is_some();
         for c in &p.components {
             if c.detection_type != "Default" {
                 continue;
@@ -248,6 +305,12 @@ fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev]) -> Vec
                     package: p.name.clone(),
                     date: p.display_release_date.chars().take(10).collect(),
                     url: p.url.clone(),
+                    package_id: p.id,
+                    can_install,
+                    size: file.map(|f| f.size).unwrap_or_default(),
+                    file_url: file.map(|f| f.url.clone()).unwrap_or_default(),
+                    sha1: file.map(|f| f.hash.to_ascii_lowercase()).unwrap_or_default(),
+                    options: options.clone().unwrap_or_default(),
                 };
                 match best.iter_mut().find(|b| b.instance == o.instance) {
                     Some(b) if newer(&o.version, &b.version, "") => *b = o,
@@ -258,6 +321,33 @@ fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev]) -> Vec
         }
     }
     best
+}
+
+/// A file RigWise downloads and runs: an .exe on an https intel.com address with a SHA-1 and a
+/// plain file name. Zips (Intel LAN, old graphics) and MSIs are left to the download page.
+fn installable(f: &PkgFile) -> bool {
+    let name = f.url.rsplit('/').next().unwrap_or_default();
+    is_intel_url(&f.url)
+        && name.len() > 4
+        && name.to_ascii_lowercase().ends_with(".exe")
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        && f.hash.len() == 40
+        && f.hash.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn is_intel_url(url: &str) -> bool {
+    crate::drivers::https_host_in(url, &["intel.com"])
+}
+
+/// The catalog's installer arguments ("--nouninstall", "/quiet /norestart"), each a plain switch;
+/// None when any is something else (a path, a quote, a value), so nothing odd reaches a command line.
+fn install_options(s: &str) -> Option<Vec<String>> {
+    let ok = |t: &str| {
+        let body = t.strip_prefix("--").or_else(|| t.strip_prefix('-')).or_else(|| t.strip_prefix('/')).unwrap_or_default();
+        body.starts_with(|c: char| c.is_ascii_alphabetic()) && body.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    let v: Vec<String> = s.split_whitespace().map(str::to_string).collect();
+    v.iter().all(|t| ok(t)).then_some(v)
 }
 
 /// A detection value ("VEN_8086&DEV_2723&SUBSYS_*8086", "VID_8087&PID_0026") against one of the
@@ -310,6 +400,252 @@ fn leading_version(s: &str) -> String {
     let v: String = s.trim().chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
     let v = v.trim_end_matches('.');
     if v.contains('.') { v.to_string() } else { String::new() }
+}
+
+// ------------------------------------------------------------------ install
+
+/// The certificate name Intel signs its driver installers with, compared exactly (the Wi-Fi,
+/// Bluetooth and graphics packages of 2026-12, read from their signature blocks; DSA's too).
+const INTEL_SIGNER: &str = "Intel Corporation";
+/// How long to wait for Intel's installer once the devices run the new driver (its last page,
+/// extras such as Intel Graphics Software), and for the installer at all.
+const LINGER: Duration = Duration::from_secs(10 * 60);
+const MAX_WAIT: Duration = Duration::from_secs(2 * 3600);
+
+/// The item id of a package in the install progress and results.
+pub fn item_id(package_id: u64) -> String {
+    format!("intel:{package_id}")
+}
+
+fn result_for(o: &Offer) -> ItemResult {
+    ItemResult {
+        id: item_id(o.package_id),
+        name: format!("{} {}", o.package, o.version),
+        ok: false,
+        verified: false,
+        reboot: false,
+        message: String::new(),
+        checks: vec![],
+        action: None,
+    }
+}
+
+fn running(o: &Offer) -> String {
+    crate::catdrv::running_version(&o.instance).unwrap_or_default()
+}
+
+/// Every device of the group runs the offered version or a newer one.
+fn all_in(group: &[Offer]) -> bool {
+    !group.is_empty()
+        && group.iter().all(|o| {
+            let v = running(o);
+            !v.is_empty() && !newer(&o.version, &v, "")
+        })
+}
+
+/// Already done (another tool, or an earlier click): nothing to download.
+pub fn already_installed(group: &[Offer]) -> Option<ItemResult> {
+    all_in(group).then(|| {
+        let mut r = result_for(&group[0]);
+        r.ok = true;
+        r.verified = true;
+        r.message = tr!("已经装好了，设备已经在用这个版本");
+        r
+    })
+}
+
+/// Download, check and run one Intel package; `group` = the offers of that package (one per device).
+pub fn install(group: &[Offer], s: &Settings, rep: &Reporter) -> ItemResult {
+    let Some(o) = group.first() else { return result_for(&Offer::default()) };
+    let mut r = result_for(o);
+    let item = r.id.clone();
+    let fail = |mut r: ItemResult, msg: String, dir: Option<&Path>| -> ItemResult {
+        if let Some(d) = dir {
+            let _ = std::fs::remove_dir_all(d);
+        }
+        r.message = tr!("{msg}。可以改用 Intel 驱动与支持助理，或者点“官方页面”从 Intel 下载", msg);
+        rep.send(&item, "error", &r.message);
+        r
+    };
+    let name = o.file_url.rsplit('/').next().unwrap_or_default();
+    if !o.can_install || !is_intel_url(&o.file_url) || o.sha1.len() != 40 || name.is_empty() || group.iter().any(|g| g.package_id != o.package_id) {
+        return fail(r, tr!("这个安装包机灵不能直接安装"), None);
+    }
+    let dir = sub_dir("downloads").join(format!("intel_{}", o.package_id));
+    let _ = std::fs::create_dir_all(&dir);
+    let file = match prepare(o, &dir, s.defender_scan, &item, rep, &mut r.checks) {
+        Ok(f) => f,
+        Err(e) => return fail(r, e, Some(&dir)),
+    };
+
+    rep.send(&item, "install", &tr!("Intel 的安装程序已经打开：请在它的窗口里按提示点完。机灵会等它结束，再确认设备用上了新驱动"));
+    log(&format!("Intel install: {} {} ({}) {:?}", o.package, o.version, name, o.options));
+    let waited = match run_installer(&file, &o.options, || all_in(group), || rep.send(&item, "install", &tr!("新驱动已经装上，正在等 Intel 的安装程序关闭…"))) {
+        Ok(w) => w,
+        Err(e) => return fail(r, e, Some(&dir)),
+    };
+    // Windows may switch the device over a few seconds after the installer ends
+    if waited.ended && !all_in(group) {
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_secs(2));
+            if all_in(group) {
+                break;
+            }
+        }
+    }
+    let code = waited.code;
+    log(&format!("Intel install: exit {code:?}, ended {}, timed out {}", waited.ended, waited.timed_out));
+    r.reboot = matches!(code, Some(3010) | Some(1641));
+    let now: Vec<String> = group.iter().map(running).collect();
+    if all_in(group) {
+        r.ok = true;
+        r.verified = true;
+        for (g, v) in group.iter().zip(&now) {
+            r.checks.push(tr!("✔ 已确认：{device} 现在用的是 {v}", device = g.device, v));
+        }
+        r.message = tr!("已更新到 {v}", v = o.version);
+    } else if waited.timed_out {
+        r.message = tr!("Intel 的安装程序 2 小时还没结束，机灵不再等它；装完后重新扫描就能看到结果");
+    } else if matches!(code, Some(0) | Some(3010) | Some(1641)) {
+        r.ok = true;
+        r.reboot = true;
+        r.checks.push(tr!("ℹ 现在读到的版本是 {now}，重启后再确认", now = now.join(", ")));
+        r.message = tr!("安装程序已完成，重启电脑后生效");
+    } else if matches!(code, Some(1602) | Some(1223)) {
+        r.message = tr!("安装被取消了");
+    } else {
+        let msg = match code {
+            Some(c) => tr!("安装没有完成（Intel 安装程序返回 {c}）", c),
+            None => tr!("Intel 安装程序异常退出"),
+        };
+        return fail(r, msg, waited.ended.then_some(dir.as_path()));
+    }
+    // the installer still open (its last page, an app it started) keeps its folder
+    if s.delete_installers && waited.ended {
+        let _ = std::fs::remove_dir_all(&dir);
+        r.checks.push(tr!("✔ 安装包已删除"));
+    }
+    if r.ok && r.reboot {
+        system::mark_reboot_needed(&tr!("Intel 驱动更新"));
+    }
+    rep.send(&item, if r.ok { "done" } else { "error" }, &r.message);
+    r
+}
+
+/// Download the package into `dir` and check it: the catalog's size and SHA-1, Intel's
+/// signature, Defender (`defender`). Err = refused, with the reason.
+fn prepare(o: &Offer, dir: &Path, defender: bool, item: &str, rep: &Reporter, checks: &mut Vec<String>) -> Result<std::path::PathBuf, String> {
+    let name = o.file_url.rsplit('/').next().unwrap_or_default();
+    let file = dir.join(util::safe_name(name));
+    let size = if o.size > 0 { fmt_size(o.size) } else { "?".into() };
+    rep.send(item, "download", &tr!("正在从 Intel 官网下载 {name}（{size}）…", name = o.package, size));
+    let got = crate::drivers::download_checked(&o.file_url, &file, item, rep, is_intel_url)?;
+    checks.push(tr!("✔ 从 Intel 官方服务器下载：{host}", host = crate::drivers::url_host(&o.file_url)));
+    if o.size > 0 && got != o.size {
+        return Err(tr!("下载的文件大小和 Intel 驱动目录里写的不一样，已拒绝安装"));
+    }
+    rep.send(item, "verify", &tr!("正在核对校验值、数字签名和病毒扫描…"));
+    if sha1_file(&file)? != o.sha1 {
+        return Err(tr!("下载的文件和 Intel 驱动目录里的校验值不符，已拒绝安装"));
+    }
+    checks.push(tr!("✔ 和 Intel 驱动目录里的校验值一致（SHA-1）"));
+    let sig = verify::authenticode(&file);
+    if sig.state != SigState::Valid || sig.signer != INTEL_SIGNER {
+        return Err(tr!("签名检查没通过（{signer} {detail}），已拒绝安装", signer = sig.signer, detail = sig.detail));
+    }
+    checks.push(tr!("✔ 数字签名有效：{signer}", signer = sig.signer));
+    if defender {
+        rep.send(item, "verify", &tr!("正在用 Microsoft Defender 扫描…"));
+        let scan = verify::defender_scan(&file);
+        match scan.state {
+            ScanState::Clean => checks.push(format!("✔ {}", scan.detail)),
+            ScanState::Threat => return Err(tr!("{detail}，已拒绝安装", detail = scan.detail)),
+            ScanState::Unavailable => checks.push(format!("⚠ {}", scan.detail)),
+        }
+    }
+    Ok(file)
+}
+
+fn sha1_file(p: &Path) -> Result<String, String> {
+    use sha1::{Digest, Sha1};
+    let mut f = std::fs::File::open(p).map_err(|e| e.to_string())?;
+    let mut h = Sha1::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Ok(hex::encode(h.finalize()));
+        }
+        h.update(&buf[..n]);
+    }
+}
+
+struct Waited {
+    /// the installer and every process it started have ended
+    ended: bool,
+    /// the first process's exit code
+    code: Option<i32>,
+    timed_out: bool,
+}
+
+/// Run the installer and wait for it and everything it starts (a job object: Intel's graphics
+/// package unpacks itself and starts its real installer, then exits). Once `done` says the
+/// devices run the new driver, wait at most `LINGER` more (`lingering` is called once); never
+/// longer than `MAX_WAIT`. Nothing is killed: the user may still be looking at its window.
+fn run_installer(file: &Path, args: &[String], done: impl Fn() -> bool, lingering: impl Fn()) -> Result<Waited, String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation, QueryInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION};
+
+    let job = unsafe { CreateJobObjectW(None, windows::core::PCWSTR::null()) }.map_err(|e| e.to_string())?;
+    let mut cmd = Command::new(file);
+    cmd.args(args).current_dir(file.parent().unwrap_or(Path::new("."))).env_remove("WEBVIEW2_USER_DATA_FOLDER");
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            unsafe {
+                let _ = CloseHandle(job);
+            }
+            return Err(tr!("无法启动安装程序：{e}", e));
+        }
+    };
+    let in_job = unsafe { AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())) }.is_ok();
+    let active = || {
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        let ok = unsafe { QueryInformationJobObject(Some(job), JobObjectBasicAccountingInformation, &mut info as *mut _ as *mut _, std::mem::size_of_val(&info) as u32, None) }.is_ok();
+        ok && info.ActiveProcesses > 0
+    };
+    let start = Instant::now();
+    let (mut code, mut exited, mut in_since) = (None, false, None::<Instant>);
+    let w = loop {
+        if !exited {
+            if let Ok(Some(s)) = child.try_wait() {
+                exited = true;
+                code = s.code();
+            }
+        }
+        if !(if in_job { active() } else { !exited }) {
+            if !exited {
+                code = child.wait().ok().and_then(|s| s.code());
+            }
+            break Waited { ended: true, code, timed_out: false };
+        }
+        if in_since.is_none() && done() {
+            in_since = Some(Instant::now());
+            lingering();
+        }
+        if in_since.is_some_and(|t| t.elapsed() > LINGER) {
+            break Waited { ended: false, code, timed_out: false };
+        }
+        if start.elapsed() > MAX_WAIT {
+            break Waited { ended: false, code, timed_out: true };
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    };
+    unsafe {
+        let _ = CloseHandle(job);
+    }
+    Ok(w)
 }
 
 // ------------------------------------------------------------------ download and cache
@@ -438,7 +774,9 @@ mod tests {
     const PKGS: &str = r#"[
       {"Id":934571,"Version":"32.0.101.7095","DisplayReleaseDate":"2026-12-04T00:00:00Z","Name":"Intel® 11th – 14th Gen Processor Graphics - Windows*","Url":"https://www.intel.com/content/www/us/en/download/864990/934571/intel-11th-14th-gen-processor-graphics-windows.html","IsBeta":false,"IntelSystemOnly":false,"BoardNumbers":[],"ModelNumbers":[],
        "Components":[{"Category":"Graphics","Version":"32.0.101.7095","VersionComparisonMask":null,"DetectionType":"Default","DetectionValues":["VEN_8086&DEV_4626","VEN_8086&DEV_9A60"],"OperatingSystemOverrides":[]}],
-       "Files":[{"OperatingSystems":["windows-10-22h2-64","windows-11-24h2-64","windows-11-25h2-64","windows-11-26h2-64"],"Size":775606216,"Url":"https://downloadmirror.intel.com/934571/gfx_win_101.7095.exe"}]},
+       "InstallOptions":"--nouninstall","AllowSilentInstallation":false,
+       "Files":[{"OperatingSystems":["windows-10-22h2-32"],"Size":1,"Url":"https://downloadmirror.intel.com/934571/gfx_win32.exe","Hash":"0000000000000000000000000000000000000000"},
+                {"OperatingSystems":["windows-10-22h2-64","windows-11-24h2-64","windows-11-25h2-64","windows-11-26h2-64"],"Size":775606216,"Url":"https://downloadmirror.intel.com/934571/gfx_win_101.7095.exe","Hash":"8A8774930EE56965D365DF6F9734B00B46578EA7"}]},
       {"Id":932855,"Version":"24.90.0","DisplayReleaseDate":"2026-12-08T00:00:00Z","Name":"Intel® Wireless Wi-Fi Drivers for Windows® 10 and Windows 11*","Url":"https://www.intel.com/wifi.html","IsBeta":false,"IntelSystemOnly":false,"BoardNumbers":null,"ModelNumbers":null,
        "Components":[{"Category":"Wireless","Version":"24.90.0.3","DetectionType":"Default","DetectionValues":["VEN_8086&DEV_2725&SUBSYS_*8086"],"OperatingSystemOverrides":["windows-11-25h2-64","windows-11-26h2-64"]}],
        "Files":[{"OperatingSystems":["windows-11-64"]}]},
@@ -492,6 +830,12 @@ mod tests {
             "the LAN component is only for 24H2, the beta is skipped"
         );
         assert_eq!(o[0].date, "2026-12-04");
+        // the graphics package: its 64-bit file, Intel's options; the Wi-Fi one has no file address
+        assert!(o[0].can_install && o[0].package_id == 934571 && o[0].size == 775606216);
+        assert_eq!(o[0].file_url, "https://downloadmirror.intel.com/934571/gfx_win_101.7095.exe");
+        assert_eq!(o[0].sha1, "8a8774930ee56965d365df6f9734b00b46578ea7");
+        assert_eq!(o[0].options, vec!["--nouninstall".to_string()]);
+        assert!(!o[1].can_install && !o[2].can_install);
         // installed already, or newer: nothing
         let igpu = dev("Intel(R) UHD Graphics", "32.0.101.7095", &[r"PCI\VEN_8086&DEV_9A60"]);
         assert!(offers(&pkgs, &oses, 26300, &[igpu]).is_empty());
@@ -518,6 +862,30 @@ mod tests {
         assert!(!id_matches("VEN_8086&DEV_9A6", r"PCI\VEN_8086&DEV_9A60"));
         assert!(id_matches(r"{1392777D-8FD5-4F17-B1BD-A03F96DBFF19}\INTEL_ICPS", r"{1392777D-8FD5-4F17-B1BD-A03F96DBFF19}\INTEL_ICPS"));
         assert!(glob("A*B*C", "AxxBxxC") && !glob("A*B*C", "AxxCxxB") && !glob("AB*BA", "ABA"));
+    }
+
+    #[test]
+    fn install_checks() {
+        let f = |url: &str, hash: &str| PkgFile { operating_systems: vec![], url: url.into(), hash: hash.into(), size: 1 };
+        let h = "3f009f14d11a183253b28c8d0c6d7d9807acb8c7";
+        assert!(installable(&f("https://downloadmirror.intel.com/932829/BT-24.90.0-64UWD-Win10-Win11.exe", h)));
+        assert!(installable(&f("https://downloadmirror.intel.com/932829/BT.EXE", &h.to_uppercase())));
+        assert!(!installable(&f("http://downloadmirror.intel.com/932829/BT.exe", h)), "plain HTTP");
+        assert!(!installable(&f("https://downloadmirror.intel.com.example.net/BT.exe", h)));
+        assert!(!installable(&f("https://example.net/intel.com/BT.exe", h)));
+        assert!(!installable(&f("https://downloadmirror.intel.com/931390/Wired_driver_31.3_x64.zip", h)), "zip");
+        assert!(!installable(&f("https://downloadmirror.intel.com/739868/IntelArcControlFull.msi", h)), "msi");
+        assert!(!installable(&f("https://downloadmirror.intel.com/1/a%20b.exe", h)));
+        assert!(!installable(&f("https://downloadmirror.intel.com/1/BT.exe", "")), "no hash");
+        assert!(!installable(&f("https://downloadmirror.intel.com/1/BT.exe", &h[1..])));
+        assert_eq!(install_options(""), Some(vec![]));
+        assert_eq!(install_options("--nouninstall"), Some(vec!["--nouninstall".into()]));
+        assert_eq!(install_options(" /quiet  /norestart "), Some(vec!["/quiet".into(), "/norestart".into()]));
+        assert_eq!(install_options("-s -overwrite"), Some(vec!["-s".into(), "-overwrite".into()]));
+        for bad in [r"-s C:\x", "--log=a.txt", "-o\"&calc", "--", "-", "/9", "-s;del"] {
+            assert_eq!(install_options(bad), None, "{bad}");
+        }
+        assert_eq!(item_id(934571), "intel:934571");
     }
 
     #[test]
@@ -574,6 +942,62 @@ mod tests {
         broken[37] ^= 0xFF; // inside the stored "hello" (local header 30 + name 5)
         assert!(zip_text(&broken, "a.txt").is_err(), "CRC mismatch");
         assert!(zip_text(b"not a zip", "a.txt").is_err());
+    }
+
+    /// The installer's own process ends at once and leaves a child running (as Intel's graphics
+    /// package does): `run_installer` must wait for the child too, and report the first exit code.
+    #[test]
+    #[ignore]
+    fn live_intel_job_wait() {
+        let cmd = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+        // no "" title for start: Rust quotes it as \"\" and start then looks for a program named \"
+        let args: Vec<String> = ["/d", "/c", "start", "/min", "ping", "-n", "4", "127.0.0.1"].iter().map(|s| s.to_string()).collect();
+        let t = Instant::now();
+        let w = run_installer(&cmd, &args, || false, || {}).unwrap();
+        let secs = t.elapsed().as_secs_f64();
+        println!("ended {} code {:?} after {secs:.1} s", w.ended, w.code);
+        assert!(w.ended && w.code == Some(0) && !w.timed_out);
+        assert!(secs > 2.5, "waited for ping (3 s), not just for cmd");
+        // `done` true at once: told once, still waits for the job to end (LINGER is far away)
+        let told = std::cell::Cell::new(0);
+        let w = run_installer(&cmd, &args, || true, || told.set(told.get() + 1)).unwrap();
+        assert!(w.ended && told.get() == 1);
+    }
+
+    /// Downloads one package of Intel's catalog (RIGWISE_INTEL_PKG, default 932855 = the Wi-Fi
+    /// package, ~66 MB) into a temp folder and runs every check `install` runs before it starts
+    /// the installer: size, SHA-1, Intel's signature, Defender. Nothing is installed.
+    #[test]
+    #[ignore]
+    fn live_intel_prepare() {
+        let id: u64 = std::env::var("RIGWISE_INTEL_PKG").ok().and_then(|v| v.parse().ok()).unwrap_or(932855);
+        let c = fetch().expect("fetch");
+        let (pkgs, oses) = (parse_packages(&c.software), parse_os(&c.os));
+        let os = os_ids(&oses, crate::system::os_build().parse().unwrap_or(0));
+        let p = pkgs.iter().find(|p| p.id == id).expect("package");
+        let f = p.files.iter().find(|f| f.operating_systems.iter().any(|o| os.contains(o)) && installable(f)).expect("an installable file for this Windows");
+        let o = Offer {
+            package: p.name.clone(),
+            version: p.version.clone(),
+            package_id: p.id,
+            can_install: true,
+            size: f.size,
+            file_url: f.url.clone(),
+            sha1: f.hash.to_ascii_lowercase(),
+            options: install_options(&p.install_options).expect("options"),
+            ..Default::default()
+        };
+        let dir = std::env::temp_dir().join(format!("rigwise-intel-{id}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut checks = vec![];
+        let t = Instant::now();
+        let r = prepare(&o, &dir, true, "test", &Reporter::silent("intel"), &mut checks);
+        println!("{} ({}) · {} · options {:?} · {:.1} s", p.name, f.url, fmt_size(f.size), o.options, t.elapsed().as_secs_f64());
+        for c in &checks {
+            println!("  {c}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        r.expect("prepare");
     }
 
     /// Fetches Intel's catalog (no cache) and lists what it offers this PC; compare with what DSA

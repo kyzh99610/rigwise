@@ -25,7 +25,8 @@ type WinUpdate = { id: string; title: string; kb: string; size: number; size_tex
 type GpuStatus = { name: string; vendor: string; installed: string; latest: string; update_available: boolean; download_url: string; details_url: string; release_date: string; driver_name: string; note: string };
 type Device = { name: string; provider: string; version: string; date: string; years: number; inbox: boolean; vendor: string; ids: string };
 type DeviceGroup = { key: string; name: string; hint: string; devices: Device[]; updates: number };
-type VendorLink = { label: string; reason: string; url: string; tool: string; installed: boolean; version: string; can_open: boolean; can_install: boolean; search: string; found: { text: string; package: string; url: string }[]; checked: string };
+type VendorLink = { label: string; reason: string; url: string; tool: string; installed: boolean; version: string; can_open: boolean; can_install: boolean; search: string; found: { text: string; package: string; url: string; id: string; can_install: boolean }[]; checked: string };
+type IntelOffer = { instance: string; device: string; current: string; version: string; package: string; date: string; url: string; package_id: number; can_install: boolean; size: number };
 type DeviceGuide = {
   level: "warn" | "tip" | "info" | "ok"; key: string; kind: string; title: string; bus: string; devices: string[]; driver: string;
   generic: boolean; advice: string; pick: string; compare: string; url: string; url_label: string; search: string; dev_ids: string[];
@@ -40,7 +41,7 @@ type CatLag = { instance: string; name: string; current: string; provider: strin
 type CatalogScan = { drivers: CatalogDriver[]; devices: number; failed: number; error: string; lagging: CatLag[]; throttled: boolean };
 type DriverScan = {
   wu_drivers: DriverUpdate[]; wu_error: string; system_updates: WinUpdate[]; pending_restart: string[]; gpus: GpuStatus[]; problem_devices: Problem[];
-  groups: DeviceGroup[]; guides: DeviceGuide[]; vendor_links: VendorLink[]; board: string;
+  groups: DeviceGroup[]; guides: DeviceGuide[]; vendor_links: VendorLink[]; board: string; intel_offers: IntelOffer[];
 };
 type InstallOutcome = { confirm: string | null; restore_point: string; results: ItemResult[] };
 type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
@@ -308,8 +309,14 @@ function vendorLinkHtml(v: VendorLink) {
   const found = v.checked
     ? `<div class="meta">${v.found.length ? `<span class="status warn">${esc(t("{n} 个更新", { n: v.found.length }))}</span> ` : ""}${esc(v.checked)}</div>
       ${v.found
-        .map((f) => `<div class="found-row"><div class="grow"><b class="ver-new">${esc(f.text)}</b><div class="meta">${esc(f.package)}</div></div>
-          ${f.url ? `<button class="btn sm" data-act="url" data-url="${esc(f.url)}">${esc(t("官方页面"))}</button>` : ""}</div>`)
+        .map((f) => {
+          // Intel: RigWise downloads, checks and starts Intel's installer (intelcat.rs)
+          const o = f.can_install ? S.drv?.intel_offers?.find((x) => x.instance === f.id) : undefined;
+          const st = o ? statusHtml(S.drvStatus[`intel:${o.package_id}`], true) : "";
+          const inst = o ? `<button class="btn sm primary" data-act="install-intel" data-id="${esc(f.id)}" ${busy ? "disabled" : ""}>${esc(t("安装"))}</button> ` : "";
+          return `<div class="found-row"><div class="grow"><b class="ver-new">${esc(f.text)}</b><div class="meta">${esc(f.package)}</div>${st}</div>
+          <div class="nowrap">${inst}${f.url ? `<button class="btn sm" data-act="url" data-url="${esc(f.url)}">${esc(t("官方页面"))}</button>` : ""}</div></div>`;
+        })
         .join("")}`
     : "";
   return `<div class="link-card"><div class="grow"><b>${esc(v.label)}</b>${state ? ` <span class="muted small">· ${esc(state)}</span>` : ""}<div class="meta">${esc(v.reason)}</div>${found}</div>
@@ -927,37 +934,46 @@ async function allowHeldUpdate(id: string, kind: string, value: string) {
   await runAppUpdates([u], true);
 }
 
-/** `only`: install just this catalog driver (the button on a device card). */
-async function installDrivers(only?: string) {
+/** `only`: install just this catalog driver (the button on a device card); `intelDev`: just the
+ *  Intel package for this device (the button on the Intel card, with every device it covers). */
+async function installDrivers(only?: string, intelDev?: string) {
   if (!S.drv) return;
-  const list = only ? [] : S.drv.wu_drivers.filter((d) => S.drvSel.has(d.id));
+  const single = !!(only || intelDev);
+  const list = single ? [] : S.drv.wu_drivers.filter((d) => S.drvSel.has(d.id));
   const ids = list.map((d) => d.id);
   const nv = nvUpdate();
-  const nvidia = !only && !!nv && S.nvidiaSel;
-  const cat = (S.cat?.drivers ?? []).filter((x) => (only ? x.guid === only : S.catSel.has(x.guid)));
-  if (!ids.length && !nvidia && !cat.length) return toast(t("请先勾选要安装的驱动"));
+  const nvidia = !single && !!nv && S.nvidiaSel;
+  const cat = (S.cat?.drivers ?? []).filter((x) => (single ? x.guid === only : S.catSel.has(x.guid)));
+  const offers = S.drv.intel_offers ?? [];
+  const pkg = offers.find((o) => o.instance === intelDev && o.can_install)?.package_id;
+  const intel = pkg === undefined ? [] : offers.filter((o) => o.package_id === pkg && o.can_install);
+  if (!ids.length && !nvidia && !cat.length && !intel.length) return toast(t("请先勾选要安装的驱动"));
   if (!S.sys?.is_admin) return askAdmin(t("安装驱动"));
   const parts = [] as string[];
   if (nvidia) parts.push(t("NVIDIA 显卡驱动 {version}（从 NVIDIA 官网下载，约 1 GB）", { version: nv!.latest }));
   if (ids.length) parts.push(t("{n} 个 Windows 更新提供的驱动（微软认证）", { n: ids.length }));
   for (const x of cat) parts.push(t("{model} {version}（微软官方驱动目录，给 {devices}）", { model: x.model, version: x.version, devices: x.devices.map((d) => d.name).join(t("、")) }));
+  if (intel.length)
+    parts.push(t("{package} {version}（从 Intel 官网下载，约 {size}，给 {devices}）", { package: intel[0].package, version: intel[0].version, size: fmtSize(intel[0].size), devices: intel.map((o) => o.device).join(t("、")) }));
   const notes = [S.settings?.restore_point ? t("安装前会先创建系统还原点。") : ""];
   if (nvidia || ids.length) notes.push(t("安装显卡驱动时屏幕会黑几秒，属于正常现象。"));
   if (cat.length) notes.push(t("装驱动时设备会重新启动，网络或声音可能断开几秒；装完会确认设备真的换上了新驱动。"));
   if (list.some((x) => x.older)) notes.push(t("注意：勾选的 Windows 更新驱动里有比现在用的更旧的版本，装了会降级。"));
+  if (intel.length) notes.push(t("机灵会先核对 Intel 驱动目录里的校验值、Intel 的数字签名并做病毒扫描，然后打开 Intel 自己的安装程序（Intel 不允许这些驱动静默安装），请在它的窗口里按提示点完；装完机灵会确认设备用上了新驱动。"));
   const r = await modal({
     title: t("安装驱动"),
     body: t("将安装：\n· {list}", { list: parts.join("\n· ") }) + "\n\n" + notes.filter(Boolean).join(/^(zh|ja)/.test(lang) ? "" : " "),
     ok: t("开始安装"),
   });
   if (r !== "ok") return;
-  const all = [...(nvidia ? ["nvidia"] : []), ...ids, ...cat.map((x) => x.guid)];
+  const all = [...(nvidia ? ["nvidia"] : []), ...ids, ...cat.map((x) => x.guid), ...(intel.length ? [`intel:${intel[0].package_id}`] : [])];
   const names: Record<string, string> = Object.fromEntries(list.map((d) => [d.id, d.title]));
   if (nvidia) names["nvidia"] = t("NVIDIA 驱动 {version}", { version: nv!.latest });
   for (const x of cat) names[x.guid] = `${x.model} ${x.version}`;
+  if (intel.length) names[`intel:${intel[0].package_id}`] = `${intel[0].package} ${intel[0].version}`;
   const out = await callWithRestore(
     () => startJob("drivers", t("安装驱动"), S.drvStatus, all, names),
-    (skip) => invoke<InstallOutcome>("install_drivers", { ids, nvidia, catalog: cat.map((x) => x.guid), skipRestorePoint: skip }),
+    (skip) => invoke<InstallOutcome>("install_drivers", { ids, nvidia, catalog: cat.map((x) => x.guid), intel: intel.map((o) => o.instance), skipRestorePoint: skip }),
     t("安装驱动"),
   );
   S.drvStatus = {};
@@ -2572,6 +2588,7 @@ document.addEventListener("click", async (ev) => {
     case "update-apps": void updateApps(); break;
     case "install-drivers": void installDrivers(); break;
     case "install-catalog": void installDrivers(id); break;
+    case "install-intel": void installDrivers(undefined, id); break;
     case "install-wu": void installWinUpdates(); break;
     case "wu-fix": {
       const f = S.wuHist?.failing.find((x) => x.kb === el.dataset.kb && x.title === el.dataset.title);
