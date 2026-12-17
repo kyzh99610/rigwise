@@ -43,6 +43,11 @@ impl Tip {
 }
 
 /// The newest of these "YYYY-MM-DD HH:MM" times (they sort as text).
+/// 5 from "PCIe 5.0 x16"
+fn pcie_gen(link: &str) -> Option<u32> {
+    link.strip_prefix("PCIe ")?.split('.').next()?.parse().ok()
+}
+
 fn newest<'a>(times: impl IntoIterator<Item = &'a str>) -> String {
     times.into_iter().max().unwrap_or("").to_string()
 }
@@ -164,6 +169,58 @@ fn vmin_affected(h: &HwInfo) -> bool {
     is_intel(h) && h.cpu.family == 6 && h.cpu.model == 0xB7 && !h.cpu.mobile
 }
 
+/// Intel's highest turbo (Thermal Velocity Boost, else Turbo Boost Max 3.0: one or two cores, when
+/// cool) and the E-cores' max turbo, MHz, from the specification pages on intel.com (read
+/// 2026-12-17). Unlocked Raptor Lake desktop chips only: the others can't be set higher.
+fn raptor_k_spec(name: &str) -> Option<(u32, u32)> {
+    let model = name.split_whitespace().find_map(|w| ["i9-", "i7-", "i5-"].iter().find_map(|p| w.strip_prefix(p)))?;
+    Some(match model {
+        "13900KS" => (6000, 4300),
+        "13900K" | "13900KF" => (5800, 4300),
+        "13700K" | "13700KF" => (5400, 4200),
+        "13600K" | "13600KF" => (5100, 3900),
+        "14900KS" => (6200, 4500),
+        "14900K" | "14900KF" => (6000, 4400),
+        "14700K" | "14700KF" => (5600, 4300),
+        "14600K" | "14600KF" => (5300, 4000),
+        _ => return None,
+    })
+}
+
+/// A Raptor Lake K chip set to run faster than Intel's specification, MHz.
+struct OverSpec {
+    spec_p: u32,
+    spec_e: u32,
+    p: u32,
+    e: u32,
+    p_over: bool,
+    e_over: bool,
+    /// from the BIOS's ratio limits, not measured
+    set: bool,
+}
+
+/// The ratio limits (MSR 0x1AD / 0x650) need the elevated app with PawnIO; otherwise the clocks
+/// clock.rs measured, with one bin of margin. 13900KS test PC (2026-12-17): 61 / 46 against Intel's
+/// 6.0 / 4.3 GHz; measured without admin rights, E-cores 4590 MHz and P-cores 5390 MHz.
+fn over_spec(h: &HwInfo) -> Option<OverSpec> {
+    if !raptor_desktop(h) {
+        return None;
+    }
+    let (spec_p, spec_e) = raptor_k_spec(&h.cpu.name)?;
+    let limits = h.ring0.power.as_ref().map(|pw| {
+        let top = |v: &[u32]| v.iter().max().copied().unwrap_or(0) * 100;
+        (top(&pw.turbo_ratios), top(&pw.e_turbo_ratios))
+    });
+    let o = match limits {
+        Some((p, e)) if p > 0 && e > 0 => OverSpec { spec_p, spec_e, p, e, p_over: p > spec_p, e_over: e > spec_e, set: true },
+        _ => {
+            let (p, e) = (h.cpu.p_max_mhz, h.cpu.e_max_mhz);
+            OverSpec { spec_p, spec_e, p, e, p_over: p > spec_p + 80, e_over: e > spec_e + 80, set: false }
+        }
+    };
+    (o.p_over || o.e_over).then_some(o)
+}
+
 /// A desktop board whose BIOS has the usual CPU and memory tuning menus. Laptops and machines built
 /// around a mobile (BGA) CPU run the maker's firmware, which normally hides all of that.
 fn tunable(h: &HwInfo) -> bool {
@@ -254,6 +311,21 @@ fn mem_over_rating(h: &HwInfo) -> Option<(u32, u32)> {
     (trusted && rs > 0 && cfg > rs + 100).then_some((cfg, rs))
 }
 
+/// The fastest memory the processor officially supports, MT/s, where known: 12th–14th gen desktop
+/// Core with DDR4, 3200 (intel.com, e.g. i9-13900KS "Up to DDR4 3200 MT/s", read 2026-12-17).
+fn cpu_mem_spec(h: &HwInfo) -> Option<u32> {
+    let ddr4 = h.memory.modules.first().is_some_and(|m| m.kind == "DDR4");
+    (is_intel(h) && h.cpu.family == 6 && matches!(h.cpu.model, 0x97 | 0xB7 | 0xBF) && !h.cpu.mobile && ddr4).then_some(3200)
+}
+
+/// (running speed, the processor's official maximum) when the memory runs faster than the
+/// processor is specified for, typically an XMP profile: 13900KS test PC, 4 × 8 GB DDR4-3600 XMP.
+fn mem_over_cpu(h: &HwInfo) -> Option<(u32, u32)> {
+    let spec = cpu_mem_spec(h)?;
+    let cfg = h.memory.modules.iter().map(|x| x.configured).filter(|x| *x > 0).min()?;
+    (cfg > spec + 100).then_some((cfg, spec))
+}
+
 /// (running CL, rated CL) when the live timings run a tighter CAS latency than a rating we trust.
 fn cl_tighter(h: &HwInfo) -> Option<(u32, u32)> {
     let (speed, rated) = match h.ring0.spd.iter().flat_map(|s| s.profiles.iter()).max_by_key(|p| p.speed) {
@@ -338,9 +410,36 @@ fn hw_error_tips(h: &HwInfo, t: &mut Vec<Tip>, crashes: u32) {
     }
     for g in he.groups.iter().filter(|g| g.kind == "pcie") {
         let place = if g.place.is_empty() { tr!("PCIe 设备") } else { g.place.clone() };
+        // an NVIDIA card behind this port whose slot already runs below the card's generation (set to
+        // Gen 4 in the BIOS, as a PCIe 4.0 riser cable needs): don't tell them to set what is set
+        let held = g
+            .dev_bus
+            .and_then(|b| h.gpus.iter().filter_map(|x| x.nv.as_ref()).find(|nv| nv.bus == Some(b)))
+            .and_then(|nv| Some((nv.pcie_slot_gen?, pcie_gen(&nv.pcie_max)?)));
+        let (s1, s2, s3);
+        let how: [&str; 3] = match held {
+            Some((slot, _)) if g.since_boot => {
+                s1 = tr!("这次开机以来插槽已经是 PCIe {slot}.0，还是出了错，多半是接触问题：关机断电后把显卡重新插紧；竖装用了转接线的话，把转接线两头都重新插紧，还出错就换一根转接线，或者先把显卡直插在主板上试试", slot);
+                s2 = tr!("显卡的话，检查供电线有没有插紧");
+                [&s1, &s2, ""]
+            }
+            Some((slot, card)) => {
+                s1 = tr!("这个插槽现在限制在 PCIe {slot}.0（显卡支持 {card}.0），这次开机以来没再出错。如果是出错之后才改成 PCIe {slot}.0 的，问题就已经解决了，不用再改 BIOS", slot, card);
+                s2 = tr!("以后还出现的话：关机断电后把显卡重新插紧；竖装用了转接线的话，把转接线两头都重新插紧，或者换一根转接线");
+                s3 = tr!("显卡的话，检查供电线有没有插紧");
+                [&s1, &s2, &s3]
+            }
+            None => {
+                s1 = tr!("关机断电后把这个设备重新插紧；显卡竖装用了 PCIe 延长线的话，先换回直插试试");
+                s2 = tr!("PCIe 5.0 的显卡或固态硬盘：BIOS 里把这个插槽的速度从“自动”改成 Gen 4，信号要求低很多，性能几乎不变。竖装显卡用的转接线很多只支持 PCIe 4.0（不少机箱自带的就是），这时一定要改");
+                s3 = tr!("显卡的话，检查供电线有没有插紧");
+                [&s1, &s2, &s3]
+            }
+        };
+        let how: Vec<&str> = how.into_iter().filter(|x| !x.is_empty()).collect();
         t.push(tip(
             "f9142408",
-            if g.fatal || g.count >= 10 { "warn" } else { "info" },
+            if g.fatal || (g.count >= 10 && !(held.is_some() && !g.since_boot)) { "warn" } else { "info" },
             &tr!("稳定性"),
             &tr!("{place}：最近 {days} 天 {n} 次传输错误", place, days, n = g.count),
             &if g.fatal {
@@ -348,11 +447,7 @@ fn hw_error_tips(h: &HwInfo, t: &mut Vec<Tip>, crashes: u32) {
             } else {
                 tr!("设备和主板之间的信号不够稳定，出错的数据已经自动重发（{what}，最近一次 {last}）。偶尔几次不影响使用；经常出现会导致卡顿、黑屏、掉驱动甚至死机。", what = g.what, last = g.last)
             },
-            &[
-                &tr!("关机断电后把这个设备重新插紧；显卡竖装用了 PCIe 延长线的话，先换回直插试试"),
-                &tr!("PCIe 5.0 的显卡或固态硬盘：BIOS 里把这个插槽的速度从“自动”改成 Gen 4，信号要求低很多，性能几乎不变"),
-                &tr!("显卡的话，检查供电线有没有插紧"),
-            ],
+            &how,
         ).renew(&g.last));
     }
     // errors from a part Windows doesn't name (neither CPU, memory nor PCIe)
@@ -433,9 +528,10 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             &tr!("最近 30 天 Windows 意外重启了 {crashes} 次", crashes),
             &sentences(&detail),
             &[
-                &match mem_over {
-                    Some((_, rs)) => tr!("先排除超频：BIOS 里把内存改回标称的 {rs} MT/s，CPU 的 PBO / 曲线优化（或降压）恢复默认，观察一两周", rs),
-                    None => tr!("先排除超频：BIOS 里取消 CPU 和内存的手动超频、降压，观察一两周"),
+                &match (mem_over, mem_over_cpu(h)) {
+                    (Some((_, rs)), _) => tr!("先排除超频：BIOS 里把内存改回标称的 {rs} MT/s，CPU 的 PBO / 曲线优化（或降压）恢复默认，观察一两周", rs),
+                    (None, Some((_, spec))) => tr!("先排除超频：BIOS 里取消 CPU 的超频和降压，内存先关掉 XMP（按处理器支持的 {spec} MT/s 以内运行），观察一两周", spec),
+                    (None, None) => tr!("先排除超频：BIOS 里取消 CPU 和内存的手动超频、降压，观察一两周"),
                 },
                 &tr!("用本软件的 CPU 稳定性测试和内存稳定性测试各跑 30 分钟以上"),
                 &tr!("还会重启的话，检查电源（功率够不够、用了几年）和散热，满载时看 CPU 温度"),
@@ -470,7 +566,13 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 "warn",
                 "CPU",
                 &tr!("微码已经修复，但仍然死机：处理器可能之前就已受损"),
-                &tr!("这台电脑的微码 {mc} 已包含 Intel 的缩缸修复，但最近仍有意外重启或处理器错误。微码只能防止继续损坏，已经受损的处理器修不回来。", mc = c.microcode),
+                &{
+                    let mut d = vec![tr!("这台电脑的微码 {mc} 已包含 Intel 的缩缸修复，但最近仍有意外重启或处理器错误。微码只能防止继续损坏，已经受损的处理器修不回来。", mc = c.microcode)];
+                    if over_spec(h).is_some() {
+                        d.push(tr!("不过它现在被设成比 Intel 规格跑得更快，死机也可能只是超频不稳定：先恢复默认再下结论。"));
+                    }
+                    sentences(&d)
+                },
                 &[
                     &tr!("先在 BIOS 里选 Intel 默认设置（Intel Default Settings），取消超频和降压，观察一两周"),
                     &tr!("还会死机的话，用 Intel 处理器诊断工具（Intel Processor Diagnostic Tool）和本软件的 CPU 稳定性测试检查"),
@@ -480,6 +582,34 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             Some(_) => t.push(tip("0a6f3e6a", "good", "CPU", &tr!("微码 {mc} 已包含 Intel 的缩缸修复", mc = c.microcode), &tr!("13/14 代的电压问题在这个微码里已经修好。"), &[])),
             None => {}
         }
+    }
+    if let Some(o) = over_spec(h) {
+        let ghz = |m: u32| format!("{:.1}", m as f64 / 1000.0);
+        let (p, e, sp, se) = (o.p, o.e, o.spec_p, o.spec_e);
+        let what = match (o.set, o.p_over, o.e_over) {
+            (true, true, true) => tr!("BIOS 里设的上限是性能核 {p} GHz、能效核 {e} GHz，Intel 规格最高是 {sp} GHz 和 {se} GHz（最高睿频只给一两个核心、温度够低时）。", p = ghz(p), e = ghz(e), sp = ghz(sp), se = ghz(se)),
+            (true, true, false) => tr!("BIOS 里给性能核设的上限是 {p} GHz，Intel 规格最高是 {sp} GHz（只给一两个核心、温度够低时）。", p = ghz(p), sp = ghz(sp)),
+            (true, _, _) => tr!("BIOS 里给能效核设的上限是 {e} GHz，Intel 规格最高是 {se} GHz。", e = ghz(e), se = ghz(se)),
+            (false, true, true) => tr!("读取硬件信息时实测性能核跑到 {p} MHz、能效核 {e} MHz，Intel 规格最高是 {sp} MHz 和 {se} MHz（最高睿频只给一两个核心、温度够低时）。", p, e, sp, se),
+            (false, true, false) => tr!("读取硬件信息时实测性能核跑到 {p} MHz，Intel 规格最高是 {sp} MHz（只给一两个核心、温度够低时）。", p, sp),
+            (false, _, _) => tr!("读取硬件信息时实测能效核跑到 {e} MHz，Intel 规格最高是 {se} MHz。", e, se),
+        };
+        let why = if vmin_affected(h) {
+            tr!("这是 BIOS 里的超频设置（手动倍频、AI 超频或“多核增强”）。频率越高要的电压越高，13/14 代处理器在高电压下更容易缩缸；出现死机、闪退时要先排除它。")
+        } else {
+            tr!("这是 BIOS 里的超频设置（手动倍频、AI 超频或“多核增强”）。频率越高要的电压越高，发热和老化也越快；出现死机、闪退时要先排除它。")
+        };
+        t.push(tip(
+            "4c6fcb3c",
+            "warn",
+            "CPU",
+            &tr!("处理器频率被调到了 Intel 规格以上"),
+            &sentences(&[what, why]),
+            &[
+                &tr!("BIOS 里选 Intel Default Settings，或把性能核、能效核倍频（Performance / Efficient Core Ratio）改回 Auto，并关掉多核增强（华硕叫 ASUS MultiCore Enhancement，选 Disabled）"),
+                &tr!("想保留超频的话，至少保证散热跟得上，并留意本软件关于意外重启和硬件错误的提示"),
+            ],
+        ));
     }
     // split-cache X3D (7950X3D, 9950X3D …): AMD's driver learns that a game runs from Windows Game
     // Mode and Xbox Game Bar; without them games may stay on the CCD without the stacked cache
@@ -624,8 +754,31 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 &[&tr!("用本软件的内存稳定性测试跑 30 分钟以上，确认没有错误"), &tr!("出现不稳定时，BIOS 里先把内存改回标称速度（选 EXPO / XMP 的 Profile 1）再观察")],
             ));
         } else if cfg > 0 && rs > 0 && cfg >= rs.saturating_sub(100) && rs > if kind == "DDR5" { 4800 } else { 2666 } {
-            let detail = if tunable(h) { tr!("XMP / EXPO 已生效。") } else { String::new() };
-            t.push(tip("38d88195", "good", &tr!("内存"), &tr!("内存已经跑在标称速度 {cfg} MT/s", cfg), &detail, &[]));
+            match mem_over_cpu(h) {
+                // XMP is fine on its own, but on an unstable PC it is one of the suspects
+                Some((_, spec)) if unstable => {
+                    let mut d = vec![tr!("XMP 是内存厂家标的超频设置：内存条本身能跑这个速度，能不能稳定还要看处理器的内存控制器和主板。")];
+                    if mods.len() == 4 {
+                        d.push(tr!("插满 4 条（每个通道 2 条）时，内存控制器的负担更重。"));
+                    }
+                    d.push(tr!("这台电脑最近有意外重启或硬件错误，要把它算进怀疑对象。"));
+                    t.push(tip(
+                        "c89bbbf3",
+                        "warn",
+                        &tr!("内存"),
+                        &tr!("内存按 XMP 跑在 {cfg} MT/s，超过处理器官方支持的 {spec} MT/s", cfg, spec),
+                        &sentences(&d),
+                        &[
+                            &if h.board.maker.to_uppercase().contains("ASUS") { tr!("BIOS 里先关掉 XMP（华硕：Ai Overclock Tuner 选 Auto），观察一两周") } else { tr!("BIOS 里先关掉 XMP，观察一两周") },
+                            &tr!("不再死机就是内存超频的问题：可以重新打开 XMP 后手动降一档频率，再用本软件的内存稳定性测试确认"),
+                        ],
+                    ));
+                }
+                _ => {
+                    let detail = if tunable(h) { tr!("XMP / EXPO 已生效。") } else { String::new() };
+                    t.push(tip("38d88195", "good", &tr!("内存"), &tr!("内存已经跑在标称速度 {cfg} MT/s", cfg), &detail, &[]));
+                }
+            }
         }
         let n = mods.len();
         if n == 1 && h.board.laptop && mods[0].soldered() {
@@ -1093,6 +1246,57 @@ mod tests {
         h
     }
 
+    #[test]
+    fn turbo_above_intel_spec() {
+        use crate::msr::PowerInfo;
+        let find = |h: &crate::hw::HwInfo| super::tips(h, false).into_iter().find(|x| x.id == "4c6fcb3c");
+        // the 13900KS test PC, not elevated: clock.rs measured the E-cores at 4590 MHz (spec 4.3 GHz)
+        let mut h = intel(0xB7, "13th Gen Intel(R) Core(TM) i9-13900KS", "0x12F");
+        h.cpu.p_max_mhz = 5390;
+        h.cpu.e_max_mhz = 4590;
+        let t = find(&h).expect("measured above spec");
+        assert!(t.level == "warn" && t.detail.contains("能效核跑到 4590 MHz") && t.detail.contains("4300 MHz") && !t.detail.contains("5390") && t.detail.contains("缩缸"), "{t:?}");
+        // elevated: the BIOS's ratio limits (MSR 0x1AD / 0x650 on 2026-12-17) win over the measurement
+        h.ring0.power = Some(PowerInfo { turbo_ratios: vec![61, 61, 61, 59, 59, 58, 58, 58], e_turbo_ratios: vec![46, 46, 46, 45, 43, 43, 43, 43], ..Default::default() });
+        let t = find(&h).expect("BIOS ratios above spec");
+        assert!(t.detail.contains("6.1 GHz") && t.detail.contains("4.6 GHz") && t.detail.contains("6.0 GHz") && t.detail.contains("4.3 GHz"), "{t:?}");
+        h.ring0.power = Some(PowerInfo { turbo_ratios: vec![60, 60, 56, 56, 56, 56, 56, 56], e_turbo_ratios: vec![43; 8], ..Default::default() });
+        assert!(find(&h).is_none(), "stock ratios");
+        // the crash tip no longer blames a damaged chip alone when it is overclocked
+        h.os.unexpected = 3;
+        let crash = |h: &crate::hw::HwInfo| super::tips(h, false).into_iter().find(|x| x.id == "6c58effb").expect("crash tip").detail;
+        assert!(!crash(&h).contains("超频不稳定"));
+        h.ring0.power = None;
+        assert!(crash(&h).contains("超频不稳定"));
+        // within one bin of the spec, a locked chip, 14th-gen names
+        h.cpu.e_max_mhz = 4320;
+        assert!(find(&h).is_none());
+        let mut h = intel(0xB7, "13th Gen Intel(R) Core(TM) i9-13900", "0x12F");
+        h.cpu.e_max_mhz = 4600;
+        assert!(find(&h).is_none());
+        assert_eq!(super::raptor_k_spec("Intel(R) Core(TM) i7-14700KF"), Some((5600, 4300)));
+        assert_eq!(super::raptor_k_spec("13th Gen Intel(R) Core(TM) i9-13900K"), Some((5800, 4300)));
+    }
+
+    #[test]
+    fn xmp_above_the_processors_memory_spec() {
+        // the 13900KS test PC: 4 × 8 GB DDR4-3600 XMP (Intel: up to DDR4 3200), 9 unexpected restarts
+        let mut h = intel(0xB7, "13th Gen Intel(R) Core(TM) i9-13900KS", "0x12F");
+        h.board.maker = "ASUSTeK COMPUTER INC.".into();
+        let m = crate::hw::Module { kind: "DDR4".into(), speed: 3600, configured: 3600, ..Default::default() };
+        h.memory.modules = vec![m.clone(), m.clone(), m.clone(), m];
+        let by = |h: &crate::hw::HwInfo, id: &str| super::tips(h, false).into_iter().find(|x| x.id == id);
+        assert!(by(&h, "38d88195").is_some() && by(&h, "c89bbbf3").is_none(), "stable: XMP is just working");
+        h.os.unexpected = 9;
+        let x = by(&h, "c89bbbf3").expect("xmp tip");
+        assert!(x.level == "warn" && x.title.contains("3200") && x.detail.contains("插满 4 条") && x.how[0].contains("Ai Overclock Tuner"), "{x:?}");
+        assert!(by(&h, "38d88195").is_none());
+        assert!(by(&h, "a795e380").expect("crash tip").how[0].contains("关掉 XMP"));
+        // DDR5, or a speed within the spec: nothing new
+        h.memory.modules.iter_mut().for_each(|m| (m.speed, m.configured) = (3200, 3200));
+        assert!(by(&h, "c89bbbf3").is_none());
+    }
+
     fn titles(h: &crate::hw::HwInfo) -> Vec<(String, String)> {
         super::tips(h, false).into_iter().filter(|t| t.area == "CPU").map(|t| (t.level, t.title)).collect()
     }
@@ -1187,7 +1391,7 @@ mod tests {
     #[test]
     fn hardware_error_tips() {
         use crate::whea::{ErrGroup, HwErrors};
-        let g = |kind: &'static str, fatal: bool, count: u32, place: &str, what: &str| ErrGroup { kind, fatal, count, last: "2026-12-04 08:16".into(), place: place.into(), what: what.into() };
+        let g = |kind: &'static str, fatal: bool, count: u32, place: &str, what: &str| ErrGroup { kind, fatal, count, last: "2026-12-04 08:16".into(), place: place.into(), what: what.into(), ..Default::default() };
         // the 13900KS test PC: boot records, one parity error on P-core 2, a flaky GPU slot, fixed microcode
         let mut h = intel(0xB7, "13th Gen Intel(R) Core(TM) i9-13900KS", "0x12F");
         h.os.hw_errors = HwErrors {
@@ -1221,6 +1425,25 @@ mod tests {
         let p = t.iter().find(|x| x.title.starts_with("PCIe 设备：最近 30 天 12 次")).expect("pcie tip");
         assert_eq!(p.level, "warn");
         assert!(!t.iter().any(|x| x.title.contains("仍然死机")), "{t:?}");
+
+        // the 13900KS's RTX 5070 (PCIe 5.0) on the Lian Li SUP01's PCIe 4.0 riser, the slot set to Gen 4:
+        // no "set it to Gen 4" advice for a slot that already is
+        let nv = crate::nvml::NvGpu { bus: Some(1), pcie_max: "PCIe 5.0 x16".into(), pcie_slot_gen: Some(4), ..Default::default() };
+        h.gpus = vec![crate::hw::GpuInfo { name: "NVIDIA GeForce RTX 5070".into(), nv: Some(nv), ..Default::default() }];
+        h.os.hw_errors.groups = vec![g("pcie", false, 12, "NVIDIA GeForce RTX 5070 所在的 PCIe 插槽", "重传超时")];
+        h.os.hw_errors.groups[0].dev_bus = Some(1);
+        let slot = |h: &crate::hw::HwInfo| super::tips(h, false).into_iter().find(|x| x.id == "f9142408").expect("pcie tip");
+        let old = slot(&h);
+        assert!(old.how[0].contains("PCIe 4.0（显卡支持 5.0）") && !old.how.iter().any(|x| x.contains("改成 Gen 4")), "{old:?}");
+        assert_eq!(old.level, "info", "errors from before this start, the slot held at 4.0 now");
+        // errors at the speed in use now: the riser or the seating, not the speed setting
+        h.os.hw_errors.groups[0].since_boot = true;
+        let now = slot(&h);
+        assert!(now.how[0].contains("已经是 PCIe 4.0") && now.how[0].contains("转接线") && now.level == "warn", "{now:?}");
+        // a device that isn't that card gets the usual advice
+        h.os.hw_errors.groups[0].dev_bus = Some(2);
+        assert!(slot(&h).how[1].contains("改成 Gen 4"));
+        assert_eq!(super::pcie_gen("PCIe 1.1 x8"), Some(1));
 
         // AMD: the undervolt is called Curve Optimizer; errors from a part Windows doesn't name
         let mut h = crate::hw::HwInfo::default();

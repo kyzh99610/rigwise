@@ -35,6 +35,15 @@ pub struct ErrGroup {
     pub place: String,
     /// what, translated ("内部奇偶校验错误", "重传超时" …)
     pub what: String,
+    /// PCIe: the bus of the device the error is about (the one behind the port), to match it with a
+    /// graphics card
+    #[serde(skip)]
+    pub dev_bus: Option<u32>,
+    /// the newest error happened after Windows last started, i.e. with the link settings in use now
+    #[serde(skip)]
+    pub since_boot: bool,
+    #[serde(skip)]
+    pub(crate) newest: Option<DateTime<Utc>>,
 }
 
 impl HwErrors {
@@ -83,6 +92,11 @@ pub fn scan(days: u32) -> HwErrors {
     let evs = parse(&o.stdout);
     let apics = if evs.iter().any(|e| matches!(e.kind, Kind::Cpu { apic: Some(_), .. })) { apic_names() } else { HashMap::new() };
     group(&evs, &mut out, &apics, &mut |b, d, f| pci_names(b, d, f));
+    let up = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+    let boot = Utc::now() - chrono::Duration::milliseconds(up as i64);
+    for g in &mut out.groups {
+        g.since_boot = g.newest.is_some_and(|t| t >= boot);
+    }
     out
 }
 
@@ -90,9 +104,14 @@ fn local(t: Option<DateTime<Utc>>) -> String {
     t.map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
 }
 
-fn group(evs: &[Ev], out: &mut HwErrors, apics: &HashMap<u32, String>, pci: &mut dyn FnMut(u32, u32, u32) -> (Option<String>, Option<String>)) {
+/// What `pci_names` finds at a bus/device/function: its name, the first device behind it (for a
+/// port) and that device's bus.
+type PciNames = (Option<String>, Option<String>, Option<u32>);
+
+fn group(evs: &[Ev], out: &mut HwErrors, apics: &HashMap<u32, String>, pci: &mut dyn FnMut(u32, u32, u32) -> PciNames) {
     let mut by: Vec<(String, ErrGroup, Option<DateTime<Utc>>, u32, u32)> = vec![]; // key, group, newest, PCIe bits
     for e in evs {
+        let mut dev_bus = None;
         let (key, kind, place, what): (String, &'static str, String, String) = match &e.kind {
             Kind::Boot => {
                 out.boot += 1;
@@ -107,7 +126,10 @@ fn group(evs: &[Ev], out: &mut HwErrors, apics: &HashMap<u32, String>, pci: &mut
                 (format!("cpu|{place}|{code}"), "cpu", place, mca_text(*code))
             }
             Kind::Pcie { bus, dev, func, endpoint, .. } => {
-                let (me, kid) = if *bus == NOWHERE { (None, None) } else { pci(*bus, *dev, *func) };
+                let (me, kid, kid_bus) = if *bus == NOWHERE { (None, None, None) } else { pci(*bus, *dev, *func) };
+                if *bus != NOWHERE {
+                    dev_bus = if *endpoint { Some(*bus) } else { kid_bus };
+                }
                 let place = match (endpoint, me, kid) {
                     (false, _, Some(k)) => tr!("{device} 所在的 PCIe 插槽", device = k),
                     (_, Some(m), _) => tr!("PCIe 设备：{device}", device = m),
@@ -133,11 +155,12 @@ fn group(evs: &[Ev], out: &mut HwErrors, apics: &HashMap<u32, String>, pci: &mut
                     x.2 = e.time;
                 }
             }
-            None => by.push((key, ErrGroup { kind, fatal: e.fatal, count: 1, last: String::new(), place, what }, e.time, corr, uncorr)),
+            None => by.push((key, ErrGroup { kind, fatal: e.fatal, count: 1, place, what, dev_bus, ..Default::default() }, e.time, corr, uncorr)),
         }
     }
     for (_, mut g, newest, corr, uncorr) in by {
         g.last = local(newest);
+        g.newest = newest;
         if g.kind == "pcie" {
             g.what = pcie_text(corr, uncorr);
         }
@@ -387,8 +410,9 @@ fn name_cores(ids: &[(u32, crate::clock::Lp)]) -> HashMap<u32, String> {
         .collect()
 }
 
-/// The PCI device at bus/device/function and the first device behind it (for a port), by name.
-fn pci_names(bus: u32, dev: u32, func: u32) -> (Option<String>, Option<String>) {
+/// The PCI device at bus/device/function and the first device behind it (for a port), by name, and
+/// the bus that device is on.
+fn pci_names(bus: u32, dev: u32, func: u32) -> PciNames {
     use windows::Win32::Devices::DeviceAndDriverInstallation as di;
     let node_name = |inst: u32| -> Option<String> {
         for prop in [di::CM_DRP_FRIENDLYNAME, di::CM_DRP_DEVICEDESC] {
@@ -405,12 +429,12 @@ fn pci_names(bus: u32, dev: u32, func: u32) -> (Option<String>, Option<String>) 
         None
     };
     unsafe {
-        let Ok(set) = di::SetupDiGetClassDevsW(None, windows::core::w!("PCI"), None, di::DIGCF_PRESENT | di::DIGCF_ALLCLASSES) else { return (None, None) };
+        let Ok(set) = di::SetupDiGetClassDevsW(None, windows::core::w!("PCI"), None, di::DIGCF_PRESENT | di::DIGCF_ALLCLASSES) else { return (None, None, None) };
         let reg = |d: &di::SP_DEVINFO_DATA, p: di::SETUP_DI_REGISTRY_PROPERTY| -> Option<u32> {
             let mut b = [0u8; 4];
             di::SetupDiGetDeviceRegistryPropertyW(set, d, p, None, Some(&mut b), None).ok().map(|_| u32::from_le_bytes(b))
         };
-        let mut found = (None, None);
+        let mut found = (None, None, None);
         for i in 0..2048 {
             let mut d = di::SP_DEVINFO_DATA { cbSize: std::mem::size_of::<di::SP_DEVINFO_DATA>() as u32, ..Default::default() };
             if di::SetupDiEnumDeviceInfo(set, i, &mut d).is_err() {
@@ -418,8 +442,15 @@ fn pci_names(bus: u32, dev: u32, func: u32) -> (Option<String>, Option<String>) 
             }
             if reg(&d, di::SPDRP_BUSNUMBER) == Some(bus) && reg(&d, di::SPDRP_ADDRESS) == Some(dev << 16 | func) {
                 let mut child = 0u32;
-                let kid = (di::CM_Get_Child(&mut child, d.DevInst, 0) == di::CR_SUCCESS).then(|| node_name(child)).flatten();
-                found = (node_name(d.DevInst), kid);
+                let has_kid = di::CM_Get_Child(&mut child, d.DevInst, 0) == di::CR_SUCCESS;
+                let kid_bus = has_kid
+                    .then(|| {
+                        let mut b = 0u32;
+                        let mut len = 4u32;
+                        (di::CM_Get_DevNode_Registry_PropertyW(child, di::CM_DRP_BUSNUMBER, None, Some(&mut b as *mut u32 as *mut _), &mut len, 0) == di::CR_SUCCESS).then_some(b)
+                    })
+                    .flatten();
+                found = (node_name(d.DevInst), has_kid.then(|| node_name(child)).flatten(), kid_bus);
                 break;
             }
         }
@@ -470,7 +501,7 @@ mod tests {
         let apics = HashMap::from([(17, "P 核 2".to_string())]);
         group(&evs, &mut out, &apics, &mut |b, d, f| {
             assert_eq!((b, d, f), (0, 1, 0));
-            (Some("PCI Express Root Port".into()), Some("NVIDIA GeForce RTX 5070".into()))
+            (Some("PCI Express Root Port".into()), Some("NVIDIA GeForce RTX 5070".into()), Some(1))
         });
         assert_eq!(out.boot, 1);
         assert!(!out.boot_last.is_empty());
@@ -478,6 +509,7 @@ mod tests {
         let p = &out.groups[0];
         assert_eq!((p.kind, p.count, p.fatal), ("pcie", 2, false));
         assert!(p.place.contains("RTX 5070"), "{}", p.place);
+        assert_eq!(p.dev_bus, Some(1));
         assert!(p.what.contains("重传超时") && p.what.contains("接收错误"), "{}", p.what);
         let c = &out.groups[1];
         assert_eq!((c.kind, c.place.as_str(), c.what.as_str()), ("cpu", "P 核 2", "内部奇偶校验错误"));

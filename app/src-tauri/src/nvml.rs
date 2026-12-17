@@ -80,6 +80,7 @@ struct Lib {
     pcie_gen: Option<FnU32>,
     pcie_width: Option<FnU32>,
     pcie_gen_max: Option<FnU32>,
+    pcie_gen_host: Option<FnU32>,
     pcie_width_max: Option<FnU32>,
     cores: Option<FnU32>,
     reasons: Option<FnU64>,
@@ -138,7 +139,10 @@ fn load() -> Option<Lib> {
             bar1: sym(lib, "nvmlDeviceGetBAR1MemoryInfo"),
             pcie_gen: sym(lib, "nvmlDeviceGetCurrPcieLinkGeneration"),
             pcie_width: sym(lib, "nvmlDeviceGetCurrPcieLinkWidth"),
+            // the card's own maximum; "Max" is the lower of the card's and the slot's (nvidia-smi's
+            // "Device Max" / "Max")
             pcie_gen_max: sym(lib, "nvmlDeviceGetGpuMaxPcieLinkGeneration").or_else(|| sym(lib, "nvmlDeviceGetMaxPcieLinkGeneration")),
+            pcie_gen_host: sym(lib, "nvmlDeviceGetMaxPcieLinkGeneration"),
             pcie_width_max: sym(lib, "nvmlDeviceGetMaxPcieLinkWidth"),
             cores: sym(lib, "nvmlDeviceGetNumGpuCores"),
             reasons: sym(lib, "nvmlDeviceGetCurrentClocksEventReasons").or_else(|| sym(lib, "nvmlDeviceGetCurrentClocksThrottleReasons")),
@@ -208,6 +212,14 @@ fn devices(l: &Lib) -> Vec<Dev> {
         .collect()
 }
 
+/// The slot's limit when it is below the card's own maximum generation.
+fn slot_gen(card: Option<u32>, both: Option<u32>) -> Option<u32> {
+    match (card, both) {
+        (Some(c), Some(b)) if b > 0 && b < c => Some(b),
+        _ => None,
+    }
+}
+
 fn pcie(gen_: Option<u32>, width: Option<u32>) -> String {
     match (gen_, width) {
         (Some(g), Some(w)) if g > 0 => format!("PCIe {} x{w}", match g {
@@ -234,7 +246,12 @@ pub struct NvGpu {
     /// BAR1 aperture; much larger than 256 MB means Resizable BAR is on
     pub bar1_total: u64,
     pub pcie_now: String,
+    /// what the card supports
     pub pcie_max: String,
+    /// the generation the slot allows, only when lower than the card's: a slot set to Gen 4 in the BIOS
+    /// (as with a PCIe 4.0 riser cable), or a board / processor that stops there. 13900KS test PC:
+    /// RTX 5070 (5.0) on a Lian Li SUP01's PCIe 4.0 riser, nvidia-smi "Device Max 5, Host Max 4".
+    pub pcie_slot_gen: Option<u32>,
     pub clock_gpu_max: Option<u32>,
     pub clock_mem_max: Option<u32>,
     /// watts
@@ -303,6 +320,7 @@ pub fn gpus() -> Vec<NvGpu> {
                 bar1_total: triple_of(l.bar1, d).map(|m| m.total).unwrap_or(0),
                 pcie_now: pcie(u32_of(l.pcie_gen, d), u32_of(l.pcie_width, d)),
                 pcie_max: pcie(u32_of(l.pcie_gen_max, d), u32_of(l.pcie_width_max, d)),
+                pcie_slot_gen: slot_gen(u32_of(l.pcie_gen_max, d), u32_of(l.pcie_gen_host, d)),
                 clock_gpu_max: clock_of(l.clock_max, d, 0),
                 clock_mem_max: clock_of(l.clock_max, d, 2),
                 power_limit: u32_of(l.limit, d).map(|v| v as f64 / 1000.0),

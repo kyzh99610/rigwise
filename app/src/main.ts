@@ -2423,7 +2423,7 @@ function scheduleRender() {
 
 /* While a mouse button is down the page is not redrawn. A redraw between press and release replaces
    the pressed button, and then Chromium sends no click at all: during a background scan, whose
-   progress redraws the page several times a second, "现在就装" needed a second click (13900KS,
+   progress redraws the page several times a second, the "install now" button needed a second click (13900KS,
    2026-12-17; reproduced with DevTools input: 0 of 3 clicks arrived with a redraw in between). The
    redraw happens right after the click has been handled. A press held for over 2 s (a drag, or a
    release the page never saw) stops holding redraws back. */
@@ -2748,7 +2748,7 @@ document.addEventListener("contextmenu", (ev) => {
 
 // ------------------------------------------------------------------ hardware info, live monitor, benchmarks, stability
 type CoreClock = { id: number; core: number; kind: string; mhz: number };
-type Cache = { level: number; kind: string; size_kb: number; count: number; ways: number; line: number };
+type Cache = { level: number; kind: string; size_kb: number; count: number; ways: number; line: number; core?: string; shared_by?: number };
 type Cpu = {
   name: string; vendor: string; codename: string; socket: string; family: number; model: number; stepping: number; packages: number;
   cores: number; threads: number; p_cores: number; e_cores: number; base_mhz: number; max_mhz: number; bus_mhz: number;
@@ -2767,7 +2767,7 @@ type MemModule = {
 type Memory = { total: number; used: number; load: number; slots: number; max_capacity: number; modules: MemModule[]; channels: string };
 type NvGpu = {
   index: number; name: string; driver: string; vbios: string; cores: number | null; mem_total: number; bar1_total: number; pcie_now: string;
-  pcie_max: string; clock_gpu_max: number | null; clock_mem_max: number | null; power_limit: number | null; power_default: number | null;
+  pcie_max: string; pcie_slot_gen: number | null; clock_gpu_max: number | null; clock_mem_max: number | null; power_limit: number | null; power_default: number | null;
   power_min: number | null; power_max: number | null;
 };
 type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; nv: NvGpu | null; link: PcieLink | null };
@@ -2993,7 +2993,9 @@ function tipsHtml() {
 function cacheText(c: Cache) {
   // 1280 KB (Tiger Lake / Alder Lake P-core L2) is 1.25 MB, not "1.3 MB"
   const size = c.size_kb >= 1024 ? `${fx(c.size_kb / 1024, c.size_kb % 1024 === 0 ? 0 : c.size_kb % 512 === 0 ? 1 : 2)} MB` : `${c.size_kb} KB`;
-  return `${c.kind} ${size}${c.count > 1 ? ` × ${c.count}` : ""}${c.ways ? t("（{n} 路）", { n: c.ways }) : ""}`;
+  const shared = (c.shared_by ?? 0) > 1 && c.level < 3;
+  const ways = c.ways ? (shared ? t("（{n} 路，每 {k} 个核心共用一份）", { n: c.ways, k: c.shared_by ?? 0 }) : t("（{n} 路）", { n: c.ways })) : shared ? t("（每 {k} 个核心共用一份）", { k: c.shared_by ?? 0 }) : "";
+  return `${c.kind} ${size}${c.count > 1 ? ` × ${c.count}` : ""}${ways}`;
 }
 
 function pageHardware() {
@@ -3031,7 +3033,7 @@ function pageHardware() {
       ${powerKv(hw.ring0)}
       ${smuKv(hw.ring0)}
     </div>
-    <div class="kv-grid">${c.caches.map((x) => kv(t("L{level} 缓存", { level: x.level }), esc(cacheText(x)))).join("")}</div>
+    <div class="kv-grid">${c.caches.map((x) => kv(x.core === "P" ? t("L{level} 缓存（性能核）", { level: x.level }) : x.core === "E" ? t("L{level} 缓存（能效核）", { level: x.level }) : t("L{level} 缓存", { level: x.level }), esc(cacheText(x)))).join("")}</div>
     ${c.l3.length > 1 || c.x3d ? `<div class="kv-grid">${c.l3.length > 1 ? c.l3.map((d, i) => kv(t("CCD {n}", { n: i + 1 }), esc(l3Text(d)))).join("") : ""}${c.x3d ? kv(t("3D V-Cache 调度"), esc(x3dText(c.x3d))) : ""}</div>` : ""}
     <p class="muted small">${esc(t("“实测”是读取那一刻真正跑出来的速度（别的程序也在用 CPU 时会低一些），不是这颗 CPU 能到的最高频率。HWiNFO 的 Core Clock 显示的是 CPU 报告的倍频 × 外频，它的“最大值”会记下极短的一瞬间，所以通常比这里高；和这里可比的是 HWiNFO 的“有效频率 (Effective Clock)”。以管理员身份运行并装了底层驱动时，“实时监控”里两种都会显示。"))}</p>
     <details><summary>${esc(t("每个核心的实测频率（{n} 个核心）", { n: perCore.size }))}</summary>
@@ -3071,7 +3073,7 @@ function pageHardware() {
         ${kv(t("显存"), g.vram ? fmtSize(nv?.mem_total || g.vram) : "")}
         ${kv(t("驱动版本"), esc(nv?.driver || g.driver))}
         ${kv(t("驱动日期"), esc(g.driver_date))}
-        ${nv ? kv(t("PCIe 连接"), `${esc(nv.pcie_now)}<span class="muted small">${esc(t("（最高 {max}，空闲时会自动降速）", { max: nv.pcie_max }))}</span>`) : g.link ? kv(t("PCIe 连接"), `${esc(g.link.now)}<span class="muted small">${esc(t("（最高 {max}）", { max: g.link.max }))}</span>`) : ""}
+        ${nv ? kv(t("PCIe 连接"), `${esc(nv.pcie_now)}<span class="muted small">${esc(nv.pcie_slot_gen ? t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；空闲时会自动降速）", { max: nv.pcie_max, slot: nv.pcie_slot_gen }) : t("（最高 {max}，空闲时会自动降速）", { max: nv.pcie_max }))}</span>`) : g.link ? kv(t("PCIe 连接"), `${esc(g.link.now)}<span class="muted small">${esc(t("（最高 {max}）", { max: g.link.max }))}</span>`) : ""}
         ${kv("Resizable BAR", esc(rebar))}
         ${nv?.cores ? kv(t("CUDA 核心"), fx(nv.cores)) : ""}
         ${nv?.power_limit ? kv(t("功耗墙"), `${fx(nv.power_limit)} W<span class="muted small">${esc(t("（默认 {def} W，可调 {min}–{max} W）", { def: fx(nv.power_default), min: fx(nv.power_min), max: fx(nv.power_max) }))}</span>`) : ""}

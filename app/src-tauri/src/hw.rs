@@ -39,6 +39,10 @@ pub struct Cache {
     pub count: u32,
     pub ways: u8,
     pub line: u16,
+    /// hybrid CPUs, L1 / L2: "P" or "E" for the core type it belongs to, else ""
+    pub core: String,
+    /// cores sharing one of them (Raptor Lake's E-core L2: 4), 0 when unknown
+    pub shared_by: u32,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -196,7 +200,12 @@ fn topology(cpu: &mut Cpu) {
     let base = buf.as_ptr() as *const u8;
     let mut off = 0usize;
     let mut classes: Vec<(u8, u32)> = vec![]; // (efficiency class, threads in that core)
-    let mut caches: BTreeMap<(u8, i32, u32, u8, u16), u32> = BTreeMap::new();
+    let mut core_of: std::collections::HashMap<u32, usize> = std::collections::HashMap::new(); // logical processor → core
+    let mut cache_lps: Vec<((u8, i32, u32, u8, u16), Vec<u32>)> = vec![];
+    // GroupCount is 0 before Windows 11 / Server 2022: then only the first mask is filled
+    let lps_of = |masks: &[windows::Win32::System::SystemInformation::GROUP_AFFINITY]| -> Vec<u32> {
+        masks.iter().flat_map(|m| (0..64u32).filter(move |b| m.Mask >> b & 1 == 1).map(move |b| m.Group as u32 * 64 + b)).collect()
+    };
     while off + 8 <= len as usize {
         let rec = unsafe { &*(base.add(off) as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) };
         if rec.Size == 0 {
@@ -206,10 +215,14 @@ fn topology(cpu: &mut Cpu) {
             let pr = unsafe { &rec.Anonymous.Processor };
             let masks = unsafe { std::slice::from_raw_parts(pr.GroupMask.as_ptr(), pr.GroupCount.max(1) as usize) };
             let t: u32 = masks.iter().map(|m| m.Mask.count_ones()).sum();
+            for lp in lps_of(masks) {
+                core_of.insert(lp, classes.len());
+            }
             classes.push((pr.EfficiencyClass, t));
         } else if rec.Relationship == RelationCache {
             let c = unsafe { &rec.Anonymous.Cache };
-            *caches.entry((c.Level, c.Type.0, c.CacheSize, c.Associativity, c.LineSize)).or_default() += 1;
+            let masks = unsafe { std::slice::from_raw_parts(c.Anonymous.GroupMasks.as_ptr(), c.GroupCount.max(1) as usize) };
+            cache_lps.push(((c.Level, c.Type.0, c.CacheSize, c.Associativity, c.LineSize), lps_of(masks)));
         } else if rec.Relationship == RelationProcessorPackage {
             cpu.packages += 1;
         }
@@ -218,19 +231,36 @@ fn topology(cpu: &mut Cpu) {
     cpu.cores = classes.len() as u32;
     cpu.threads = classes.iter().map(|c| c.1).sum();
     let top = classes.iter().map(|c| c.0).max().unwrap_or(0);
-    if classes.iter().any(|c| c.0 != top) {
+    let hybrid = classes.iter().any(|c| c.0 != top);
+    if hybrid {
         cpu.p_cores = classes.iter().filter(|c| c.0 == top).count() as u32;
         cpu.e_cores = cpu.cores - cpu.p_cores;
     }
+    // by level, type, then P before E (13900KS: L2 2 MB × 8 on the P-cores, 4 MB × 4 shared by four E-cores each)
+    let mut caches: BTreeMap<(u8, i32, u8, u32, u8, u16, u32), u32> = BTreeMap::new();
+    for ((level, ty, size, ways, line), lps) in cache_lps {
+        let mut cores: Vec<usize> = lps.iter().filter_map(|l| core_of.get(l).copied()).collect();
+        cores.sort_unstable();
+        cores.dedup();
+        let kind = match cores.iter().map(|&i| classes[i].0 == top).collect::<std::collections::BTreeSet<bool>>().into_iter().collect::<Vec<_>>()[..] {
+            _ if !hybrid || level >= 3 => 0,
+            [true] => 1,
+            [false] => 2,
+            _ => 0,
+        };
+        *caches.entry((level, ty, kind, size, ways, line, cores.len() as u32)).or_default() += 1;
+    }
     cpu.caches = caches
         .into_iter()
-        .map(|((level, ty, size, ways, line), count)| Cache {
+        .map(|((level, ty, kind, size, ways, line, shared_by), count)| Cache {
             level,
             kind: if ty == CacheData.0 { tr!("数据") } else if ty == CacheInstruction.0 { tr!("指令") } else { tr!("统一") },
             size_kb: size / 1024,
             count,
             ways,
             line,
+            core: ["", "P", "E"][kind as usize].into(),
+            shared_by,
         })
         .collect();
 }
@@ -1419,7 +1449,17 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     line(&tr!("虚拟化"), &c.virtualization);
     line(&tr!("指令集"), &c.features.join(" "));
     for k in &c.caches {
-        line(&tr!("L{level} {kind}缓存", level = k.level, kind = k.kind), &tr!("{size} KB × {count}（{ways} 路，{bytes} 字节行）", size = k.size_kb, count = k.count, ways = k.ways, bytes = k.line));
+        let name = match k.core.as_str() {
+            "P" => tr!("L{level} {kind}缓存（性能核）", level = k.level, kind = k.kind),
+            "E" => tr!("L{level} {kind}缓存（能效核）", level = k.level, kind = k.kind),
+            _ => tr!("L{level} {kind}缓存", level = k.level, kind = k.kind),
+        };
+        let size = if k.shared_by > 1 && k.level < 3 {
+            tr!("{size} KB × {count}（{ways} 路，{bytes} 字节行，每 {n} 个核心共用一份）", size = k.size_kb, count = k.count, ways = k.ways, bytes = k.line, n = k.shared_by)
+        } else {
+            tr!("{size} KB × {count}（{ways} 路，{bytes} 字节行）", size = k.size_kb, count = k.count, ways = k.ways, bytes = k.line)
+        };
+        line(&name, &size);
     }
     if c.l3.len() > 1 {
         for (i, d) in c.l3.iter().enumerate() {
@@ -1530,7 +1570,13 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         line(&tr!("硬件 ID"), &g.ids);
         if let Some(n) = &g.nv {
             line("VBIOS", &n.vbios);
-            line(&tr!("总线"), &tr!("{now}（最高 {max}）", now = n.pcie_now, max = n.pcie_max));
+            line(
+                &tr!("总线"),
+                &match n.pcie_slot_gen {
+                    Some(slot) => tr!("{now}（显卡支持 {max}，插槽限制在 PCIe {slot}.0）", now = n.pcie_now, max = n.pcie_max, slot),
+                    None => tr!("{now}（最高 {max}）", now = n.pcie_now, max = n.pcie_max),
+                },
+            );
             if let Some(cores) = n.cores {
                 line(&tr!("CUDA 核心"), &cores.to_string());
             }
