@@ -1200,6 +1200,22 @@ impl Sampler {
             }
         }
         self.push(&mut r, "parked", g, &tr!("休眠中的逻辑处理器 (Parked)"), "", snap.lps.iter().filter(|l| l.parked).count() as f64, "");
+        // hybrid Intel: the load of each core type, like the CCD pair below. Windows puts the window in
+        // front on the P-cores; a game that runs slowly with its P-core load low and the E-core load
+        // high was moved onto the E-cores (a window in the background, a power plan or a tool's
+        // affinity). The min / max / average columns keep that for the session.
+        if hybrid {
+            for (kind, label, label_parked) in [("P", tr!("性能核负载"), tr!("性能核休眠的逻辑处理器")), ("E", tr!("能效核负载"), tr!("能效核休眠的逻辑处理器"))] {
+                let rows: Vec<&LpRow> = snap.lps.iter().filter(|l| l.kind == kind).collect();
+                if rows.is_empty() {
+                    continue;
+                }
+                let load = rows.iter().map(|l| l.usage).sum::<f64>() / rows.len() as f64;
+                let k = kind.to_lowercase();
+                self.push(&mut r, &format!("{k}core_load"), g, &label, "%", load, &tr!("{n} 个逻辑处理器的平均占用", n = rows.len()));
+                self.push(&mut r, &format!("{k}core_parked"), g, &label_parked, "", rows.iter().filter(|l| l.parked).count() as f64, "");
+            }
+        }
         // one row pair per CCD (L3 domain): on a split-cache X3D this shows whether a game runs on
         // the cache CCD while the other one is parked
         if self.l3.len() > 1 {

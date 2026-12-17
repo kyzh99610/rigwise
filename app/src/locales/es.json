@@ -3434,5 +3434,10 @@
   "+{o} MHz（现在 {now} MHz，出厂最高 {m} MHz）": "+{o} MHz (ahora {now} MHz, máximo de fábrica {m} MHz)",
   "显卡的显存也超频了：比出厂最高频率高 {o} MHz。": "La memoria de la tarjeta también está overclockeada: {o} MHz por encima de su máximo de fábrica.",
   "（现在 {now} MHz，比出厂最高还高；是调节软件加的偏移）": "(ahora {now} MHz, por encima del máximo de fábrica: un desfase puesto por un programa de ajuste)",
-  "（这次运行中最高 {n} MHz）": " (el más alto desde que se inició RigWise: {n} MHz)"
+  "（这次运行中最高 {n} MHz）": " (el más alto desde que se inició RigWise: {n} MHz)",
+  "性能核负载": "Carga de los núcleos P",
+  "能效核负载": "Carga de los núcleos E",
+  "性能核休眠的逻辑处理器": "Procesadores lógicos aparcados de los núcleos P",
+  "能效核休眠的逻辑处理器": "Procesadores lógicos aparcados de los núcleos E",
+  "{n} 个逻辑处理器的平均占用": "Uso medio de {n} {n|procesador lógico|procesadores lógicos}"
 }
