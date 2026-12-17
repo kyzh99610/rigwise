@@ -788,6 +788,7 @@
   "机器类型": "Tipo de equipo",
   "笔记本": "Portátil",
   "台式机 / 其他": "Sobremesa / otro",
+  "Intel ME 固件": "Firmware de Intel ME",
   "启动方式": "Modo de arranque",
   "安全启动": "Arranque seguro",
   "电池": "Batería",
