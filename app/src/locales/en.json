@@ -1775,6 +1775,7 @@
   "平均温度限制": "Running average thermal limit",
   "驻留状态调节": "Residency state regulation",
   "睿频切换限制": "Turbo transition attenuation",
+  "温度加速暂停（偏热时不给最高几档频率）": "Temperature boost paused (top bins withheld while warm)",
   "读不到处理器拓扑": "Can't read the processor topology",
   "没法把线程固定到各个核心上": "Can't pin threads to individual cores",
   "只支持锐龙（Zen）系列处理器": "Only Ryzen (Zen) series processors are supported",
