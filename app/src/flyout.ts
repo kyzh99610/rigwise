@@ -8,7 +8,7 @@ import { t, num, initI18n } from "./i18n";
 
 type Reading = { key: string; label: string; unit: string; value: number; min: number; max: number; avg: number; throttle?: number | null };
 type DiskIo = { index: number; name: string; letters: string; read: number; write: number; active: number; temp: number | null };
-type NetIo = { name: string; recv: number; sent: number; link: number };
+type NetIo = { name: string; label?: string; recv: number; sent: number; link: number };
 type NvLive = { index: number; name: string; mem_used: number | null; mem_total: number | null };
 type AmdLive = { index: number; name: string; integrated: boolean; power: number | null; mem_used: number | null; mem_total: number | null };
 type GpuEngines = { name: string; usage: number; dedicated_used: number; npu: boolean };
@@ -168,7 +168,7 @@ function rows(s: Snapshot): Row[] {
   const nets = [...s.nets].sort((a, b) => traffic(b.name) - traffic(a.name) || b.recv + b.sent - (a.recv + a.sent));
   for (const n of nets.filter((x, i) => i === 0 || traffic(x.name) > 0).slice(0, 2)) {
     out.push({
-      cls: "c-net", name: n.name.replace(/\((TM|R)\)|™|®/gi, ""), value: "",
+      cls: "c-net", name: (n.label || n.name).replace(/\((TM|R)\)|™|®/gi, ""), value: "",
       sub: t("收 {down}，发 {up}", { down: bits(n.recv), up: bits(n.sent) }),
       // MB/s curves; at least 1 Mbps high, so an idle line stays at the bottom
       series: [H(`net_${n.name}_r`), H(`net_${n.name}_s`)], top: 0.125,

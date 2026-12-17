@@ -82,7 +82,10 @@ pub struct DiskIo {
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct NetIo {
+    /// PDH's instance name: the key of the network curves (`net_<name>_r`)
     pub name: String,
+    /// the adapter's name as Windows shows it (`net_label`)
+    pub label: String,
     pub recv: f64,
     pub sent: f64,
     pub link: f64,
@@ -382,6 +385,13 @@ pub struct History {
     pub avg: HashMap<String, Vec<Option<f32>>>,
     /// for 60-second slots: the highest value in each (empty for 1-second slots)
     pub max: HashMap<String, Vec<Option<f32>>>,
+}
+
+/// A network adapter's name from its PDH instance name: PDH writes "(" and ")" as "[" and "]"
+/// ("Intel[R] Wi-Fi 6 AX201 160MHz" on the 13900KS, "vEthernet [Default Switch]" for Hyper-V's).
+/// It also turns "#", "/" and "\" into "_", which can't be told from a real "_" and stays.
+fn net_label(instance: &str) -> String {
+    instance.replace('[', "(").replace(']', ")")
 }
 
 /// What the CPU did over the last 10 minutes of the curves: (average load as Task Manager shows it,
@@ -1385,8 +1395,8 @@ impl Sampler {
         let mut nets: Vec<&String> = nb.iter().filter(|(n, b)| **b > 0.0 && !n.to_lowercase().contains("isatap")).map(|x| x.0).collect();
         nets.sort();
         for n in nets {
-            let x = NetIo { name: n.clone(), recv: nr.get(n).copied().unwrap_or(0.0), sent: ns.get(n).copied().unwrap_or(0.0), link: nb[n] };
-            let g = tr!("网络 · {name}", name = n);
+            let x = NetIo { name: n.clone(), label: net_label(n), recv: nr.get(n).copied().unwrap_or(0.0), sent: ns.get(n).copied().unwrap_or(0.0), link: nb[n] };
+            let g = tr!("网络 · {name}", name = x.label);
             self.push(&mut r, &format!("net_{n}_r"), &g, &tr!("下载"), "MB/s", x.recv / 1e6, "");
             self.push(&mut r, &format!("net_{n}_s"), &g, &tr!("上传"), "MB/s", x.sent / 1e6, "");
             snap.nets.push(x);
@@ -1666,6 +1676,8 @@ mod tests {
         record(&snap(100.0), t0 + 61);
         // nothing about CPU load in these samples: no recent CPU power either
         assert!(super::cpu_power_from(&history_at(t0 + 61, 600, &[])).is_none());
+        assert_eq!(super::net_label("Intel[R] Wi-Fi 6 AX201 160MHz"), "Intel(R) Wi-Fi 6 AX201 160MHz");
+        assert_eq!(super::net_label("vEthernet [Default Switch]"), "vEthernet (Default Switch)");
         let h = history_at(t0 + 61, 3600, &["cpu_pwr".to_string()]);
         assert_eq!(h.step, 60);
         let (a, m) = (&h.avg["cpu_pwr"], &h.max["cpu_pwr"]);

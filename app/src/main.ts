@@ -2851,7 +2851,7 @@ type Reading = { key: string; group: string; label: string; unit: string; value:
 type LpRow = { id: number; core: number; kind: string; usage: number; kernel: number; user: number; interrupt: number; dpc: number; interrupts_s: number; parked: boolean; mhz: number | null; temp: number | null; ratio_mhz: number | null; power: number | null; volt: number | null };
 type MemBreak = { total: number; in_use: number; modified: number; standby: number; free: number; commit: number; commit_limit: number; cache: number; paged_pool: number; nonpaged_pool: number };
 type DiskIo = { index: number; name: string; letters: string; read: number; write: number; active: number; resp_ms: number; queue: number; temp: number | null };
-type NetIo = { name: string; recv: number; sent: number; link: number };
+type NetIo = { name: string; label?: string; recv: number; sent: number; link: number };
 type NvLive = {
   index: number; name: string; temp: number | null; fan: number | null; power: number | null; power_limit: number | null; clock_gpu: number | null;
   clock_mem: number | null; util_gpu: number | null; util_mem: number | null; mem_used: number | null; mem_total: number | null; pcie_now: string; limits: string[];
@@ -3614,7 +3614,7 @@ function monIo(s: Snapshot) {
   </table></div>
   <p class="muted small">${esc(t("平均响应长期超过 50 ms、忙碌时间一直 100%，说明硬盘是系统卡顿的瓶颈。"))}</p>
   <h2>${esc(t("网络"))}</h2><div class="tbl"><table><tr><th>${esc(t("网卡"))}</th><th>${esc(t("下载"))}</th><th>${esc(t("上传"))}</th><th>${esc(t("连接速度"))}</th></tr>
-    ${s.nets.map((n) => `<tr><td>${esc(n.name)}</td><td>${rate(n.recv)}</td><td>${rate(n.sent)}</td><td>${n.link >= 1e9 ? `${fx(n.link / 1e9, 1)} Gbps` : `${fx(n.link / 1e6)} Mbps`}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">${esc(t("没有已连接的网卡"))}</td></tr>`}
+    ${s.nets.map((n) => `<tr><td>${esc(n.label || n.name)}</td><td>${rate(n.recv)}</td><td>${rate(n.sent)}</td><td>${n.link >= 1e9 ? `${fx(n.link / 1e9, 1)} Gbps` : `${fx(n.link / 1e6)} Mbps`}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">${esc(t("没有已连接的网卡"))}</td></tr>`}
   </table></div>`;
 }
 
