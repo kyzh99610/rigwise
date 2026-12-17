@@ -1043,6 +1043,9 @@ pub struct GpuInfo {
     /// PCI bus number (None when the adapter isn't on PCI)
     #[serde(skip)]
     pub bus: Option<u32>,
+    /// hardware-accelerated GPU scheduling: Some(on) when the card and its driver support it
+    /// (`accel::hw_scheduling`); the 13900KS's RTX 5070 on driver 621.47: on (Windows' default)
+    pub hw_sched: Option<bool>,
 }
 
 /// Names for a list of graphics adapters: identical cards get " #1", " #2" … numbered by PCI bus (slot
@@ -1120,6 +1123,7 @@ fn gpus() -> Vec<GpuInfo> {
             name,
             nv: nvm,
             bus,
+            hw_sched: crate::accel::hw_scheduling(d.AdapterLuid),
         });
     }
     let names = number_twins(&out.iter().map(|g| (g.name.clone(), g.bus)).collect::<Vec<_>>());

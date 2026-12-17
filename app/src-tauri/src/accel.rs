@@ -8,7 +8,7 @@ use windows::core::{s, w};
 use windows::Wdk::Graphics::Direct3D::{
     D3DKMTCloseAdapter, D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo, D3DKMT_ADAPTERADDRESS, D3DKMT_ADAPTERINFO, D3DKMT_ADAPTERTYPE, D3DKMT_CLOSEADAPTER,
     D3DKMT_DRIVER_DESCRIPTION, D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO, D3DKMT_QUERY_DEVICE_IDS, KMTQAITYPE_ADAPTERADDRESS, KMTQAITYPE_ADAPTERTYPE,
-    KMTQAITYPE_DRIVER_DESCRIPTION, KMTQAITYPE_PHYSICALADAPTERDEVICEIDS, KMTQUERYADAPTERINFOTYPE,
+    KMTQAITYPE_DRIVER_DESCRIPTION, KMTQAITYPE_PHYSICALADAPTERDEVICEIDS, KMTQAITYPE_WDDM_2_7_CAPS, KMTQUERYADAPTERINFOTYPE, D3DKMT_WDDM_2_7_CAPS,
 };
 use windows::Win32::Foundation::LUID;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
@@ -46,6 +46,23 @@ fn query<T: Default>(h: u32, kind: KMTQUERYADAPTERINFOTYPE, mut v: T) -> Option<
         PrivateDriverDataSize: std::mem::size_of::<T>() as u32,
     };
     (unsafe { D3DKMTQueryAdapterInfo(&mut q) }).is_ok().then_some(v)
+}
+
+/// Hardware-accelerated GPU scheduling (WDDM 2.7 caps): Some(on) when the adapter and its driver
+/// support it, None when they don't (or the query fails). Windows' setting is the "HwSchMode" value
+/// under HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers (none = Windows' default), but
+/// this reads what the graphics kernel actually uses, which only changes after a restart. NVIDIA's
+/// DLSS Frame Generation needs it on.
+pub fn hw_scheduling(luid: LUID) -> Option<bool> {
+    let mut o = D3DKMT_OPENADAPTERFROMLUID { AdapterLuid: luid, hAdapter: 0 };
+    if unsafe { D3DKMTOpenAdapterFromLuid(&mut o) }.is_err() {
+        return None;
+    }
+    let caps = query(o.hAdapter, KMTQAITYPE_WDDM_2_7_CAPS, D3DKMT_WDDM_2_7_CAPS::default());
+    let _ = unsafe { D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: o.hAdapter }) };
+    // bit 0 HwSchSupported, bit 1 HwSchEnabled, bit 2 HwSchEnabledByDefault
+    let v = unsafe { caps?.Anonymous.Value };
+    (v & 1 != 0).then_some(v & 2 != 0)
 }
 
 /// PCI bus number of a graphics adapter (DXGI's LUID), the key that ties DXGI, NVML and Windows' device
@@ -135,6 +152,15 @@ mod tests {
     #[test]
     #[ignore]
     fn live_accel() {
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+        let f: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.unwrap();
+        let mut i = 0;
+        while let Ok(a) = unsafe { f.EnumAdapters1(i) } {
+            i += 1;
+            let d = unsafe { a.GetDesc1() }.unwrap();
+            let name = String::from_utf16_lossy(&d.Description).trim_matches(char::from(0)).to_string();
+            println!("{name}: hardware GPU scheduling {:?}", hw_scheduling(d.AdapterLuid));
+        }
         println!("EnumAdapters3 present: {}", enum_fn().is_some());
         for a in compute_only() {
             println!("{a:?}");

@@ -157,6 +157,15 @@ fn is_intel(h: &HwInfo) -> bool {
 }
 
 /// Raptor Lake-HX laptop chips (i9-13980HX …) share these CPUID models with the desktop parts.
+/// NVIDIA cards with DLSS Frame Generation: GeForce RTX 40 and 50 series, desktop and laptop.
+fn frame_gen_card(name: &str) -> bool {
+    let n = name.to_uppercase();
+    n.split("RTX ").skip(1).any(|r| {
+        let d: String = r.chars().take_while(|c| c.is_ascii_digit()).collect();
+        d.len() == 4 && (d.starts_with('4') || d.starts_with('5'))
+    })
+}
+
 fn raptor_desktop(h: &HwInfo) -> bool {
     is_intel(h) && h.cpu.family == 6 && matches!(h.cpu.model, 0xB7 | 0xBF) && !h.cpu.mobile
 }
@@ -1002,6 +1011,25 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             }
         }
         let Some(nv) = &g.nv else { continue };
+        // DLSS Frame Generation (RTX 40 and 50 series) needs hardware-accelerated GPU scheduling
+        if g.hw_sched == Some(false) && frame_gen_card(&g.name) {
+            let win11 = h.os.build.split('.').next().and_then(|b| b.parse::<u32>().ok()).is_some_and(|b| b >= 22000);
+            t.push(tip(
+                "97d9e165",
+                "warn",
+                &tr!("显卡"),
+                &tr!("“硬件加速 GPU 计划”没开，{name} 用不了 DLSS 帧生成", name = g.name),
+                &tr!("NVIDIA 的 DLSS 帧生成要求打开 Windows 的“硬件加速 GPU 计划”，没开的话游戏里这个选项是灰的。打开后由显卡自己安排任务，一般还能稍微降低延迟。"),
+                &[
+                    &if win11 {
+                        tr!("打开 设置 → 系统 → 屏幕 → 显示卡 → 高级图形设置（有的版本叫“更改默认图形设置”），打开“硬件加速 GPU 计划”")
+                    } else {
+                        tr!("打开 设置 → 系统 → 显示 → 图形设置，打开“硬件加速 GPU 计划”")
+                    },
+                    &tr!("重启电脑后才生效"),
+                ],
+            ));
+        }
         if nv.bar1_total > 0 && nv.bar1_total <= 256 * 1048576 && nv.mem_total > 2 * 1073741824 {
             if h.board.laptop {
                 t.push(tip(
@@ -1795,6 +1823,28 @@ mod tests {
         // laptops switch with their maker's modes
         h.board.laptop = true;
         assert!(find(&h).is_none());
+    }
+
+    #[test]
+    fn frame_generation_needs_hardware_scheduling() {
+        assert!(super::frame_gen_card("NVIDIA GeForce RTX 5070"));
+        assert!(super::frame_gen_card("NVIDIA GeForce RTX 4060 Laptop GPU"));
+        assert!(super::frame_gen_card("NVIDIA GeForce RTX 5060 Ti #2"));
+        assert!(!super::frame_gen_card("NVIDIA GeForce RTX 3080 Laptop GPU"));
+        assert!(!super::frame_gen_card("NVIDIA GeForce RTX 2070 SUPER"));
+        assert!(!super::frame_gen_card("NVIDIA RTX A4000"));
+        // the 13900KS's RTX 5070: on (Windows' default), so no tip; off would get one
+        let mut h = crate::hw::HwInfo::default();
+        h.os.build = "26300.10253".into();
+        let card = crate::hw::GpuInfo { name: "NVIDIA GeForce RTX 5070".into(), vendor: "NVIDIA".into(), nv: Some(Default::default()), hw_sched: Some(true), ..Default::default() };
+        h.gpus = vec![card.clone()];
+        assert!(!super::tips(&h, false).iter().any(|x| x.id == "97d9e165"));
+        h.gpus = vec![crate::hw::GpuInfo { hw_sched: Some(false), ..card.clone() }];
+        let t = super::tips(&h, false).into_iter().find(|x| x.id == "97d9e165").expect("scheduling tip");
+        assert!(t.title.contains("RTX 5070") && t.how[0].contains("高级图形设置"), "{t:?}");
+        // an RTX 3080 has no frame generation to lose
+        h.gpus = vec![crate::hw::GpuInfo { name: "NVIDIA GeForce RTX 3080".into(), hw_sched: Some(false), ..card }];
+        assert!(!super::tips(&h, false).iter().any(|x| x.id == "97d9e165"));
     }
 
     fn g513qy() -> crate::hw::HwInfo {
