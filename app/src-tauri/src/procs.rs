@@ -227,6 +227,24 @@ pub fn kill(pid: u32, name: &str) -> Result<(), String> {
     unsafe { TerminateProcess(h.0, 1) }.map_err(|e| tr!("结束失败：{e}", e))
 }
 
+/// The exe names of all running processes, lower case, without ".exe" (names only, so elevated and
+/// protected processes are listed too).
+pub fn exe_names() -> Vec<String> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    let mut names = vec![];
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else { return names };
+    let snap = Owned(snap);
+    let mut pe = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut more = unsafe { Process32FirstW(snap.0, &mut pe) }.is_ok();
+    while more {
+        let w = &pe.szExeFile;
+        let exe = String::from_utf16_lossy(&w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())]).to_lowercase();
+        names.push(exe.strip_suffix(".exe").unwrap_or(&exe).to_string());
+        more = unsafe { Process32NextW(snap.0, &mut pe) }.is_ok();
+    }
+    names
+}
+
 /// Running programs (exe name without ".exe") that run an exe or have a DLL loaded from one of
 /// `dirs`: an installer that has to replace those files fails while they are loaded. Processes we
 /// may not open (protected ones, or elevated ones when we are not) are not seen. Our own process
@@ -284,6 +302,13 @@ pub fn using_files_in(dirs: &[std::path::PathBuf]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn running_exe_names() {
+        let me = std::env::current_exe().unwrap();
+        let stem = me.file_stem().unwrap().to_string_lossy().to_lowercase();
+        assert!(super::exe_names().contains(&stem));
+    }
+
     #[test]
     fn programs_using_a_folder() {
         assert!(super::using_files_in(&[]).is_empty());
