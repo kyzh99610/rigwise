@@ -1609,6 +1609,10 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         line(&tr!("最近一次大版本升级"), &h.os.upgraded);
     }
     line(&tr!("已运行"), &h.os.uptime);
+    if !h.os.power_plan.is_empty() {
+        let min = h.os.cpu_min_state.map(|n| tr!("（最小处理器状态 {n}%）", n)).unwrap_or_default();
+        line(&tr!("电源计划"), &format!("{}{min}", h.os.power_plan));
+    }
     if h.os.unexpected > 0 {
         line(
             &tr!("意外重启"),
@@ -1789,8 +1793,20 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
                 line(&tr!("功耗墙"), &tr!("{p:.0} W（默认 {def:.0} W，可调 {min:.0}–{max:.0} W）", p, def = n.power_default.unwrap_or(0.0), min = n.power_min.unwrap_or(0.0), max = n.power_max.unwrap_or(0.0)));
             }
             line("Resizable BAR", &if n.bar1_total > 512 * 1048576 { tr!("已开启") } else { tr!("未开启") });
+            if let Some(m) = &h.nv_power {
+                let mode = match m.value {
+                    crate::nvapi::PREFER_MAX => format!("{}{}", tr!("最高性能优先"), tr!("（空闲时也不降频）")),
+                    crate::nvapi::OPTIMAL_POWER => tr!("正常（默认）"),
+                    0 => tr!("自适应"),
+                    v => tr!("其他（{v}）", v),
+                };
+                line(&tr!("电源管理模式"), &mode);
+            }
         } else if let Some(l) = &g.link {
             line(&tr!("总线"), &tr!("{now}（最高 {max}）", now = l.now, max = l.max));
+        }
+        if let Some(on) = g.hw_sched {
+            line(&tr!("硬件加速 GPU 计划"), &if on { tr!("已开启") } else { tr!("已关闭") });
         }
     }
     for n in &h.npus {
