@@ -17,6 +17,9 @@ pub struct Display {
     pub name: String,
     /// "HDMI", "DisplayPort", "内置屏幕" …
     pub connection: String,
+    /// DisplayPort, also through USB-C (compare this, not the translated `connection`)
+    #[serde(skip)]
+    pub displayport: bool,
     pub internal: bool,
     /// virtual, wireless or USB display adapters: no refresh / graphics-card advice for these
     pub indirect: bool,
@@ -175,6 +178,7 @@ pub fn displays() -> Vec<Display> {
         out.push(Display {
             name: if named { wide(&tn.monitorFriendlyDeviceName) } else { String::new() },
             connection: conn,
+            displayport: tech == 10 || tech == 18,
             internal,
             indirect,
             primary,
@@ -194,9 +198,35 @@ pub fn refresh_headroom(d: &Display) -> Option<u32> {
     (!d.indirect && d.refresh > 0.0 && d.max_refresh as f64 >= d.refresh.round() + 10.0).then_some(d.max_refresh)
 }
 
+/// Monitors whose top refresh rate is an overclock switched on in their own on-screen menu: until it
+/// is on, the monitor's EDID stops at the lower rate and Windows never offers the higher one.
+/// (EDID name, width, height, native Hz, overclocked Hz). Add a model only from its maker's spec page.
+/// XG349C, checked on the 13900KS (2026-12-17): EDID range limits 48–144 Hz and one DisplayID timing,
+/// 3440 × 1440 at 143.85 Hz; ASUS lists 180 Hz "(Above 144Hz)" as overclocking.
+const OSD_OVERCLOCK: &[(&str, u32, u32, u32, u32)] = &[("XG349C", 3440, 1440, 144, 180)];
+
+/// The rate a monitor reaches once overclocking is on in its own menu, while it is still off.
+pub fn osd_overclock(d: &Display) -> Option<u32> {
+    let &(_, w, h, native, oc) = OSD_OVERCLOCK.iter().find(|m| d.name.trim().eq_ignore_ascii_case(m.0))?;
+    (!d.indirect && d.width == w && d.height == h && d.max_refresh > 0 && d.max_refresh <= native).then_some(oc)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overclock_in_the_monitors_menu() {
+        // the 13900KS test PC's XG349C with overclocking off
+        let d = Display { name: "XG349C".into(), connection: "DisplayPort".into(), displayport: true, width: 3440, height: 1440, refresh: 143.85, max_refresh: 144, ..Default::default() };
+        assert_eq!(osd_overclock(&d), Some(180));
+        // switched on: the driver offers 180 Hz (or a step in between)
+        assert_eq!(osd_overclock(&Display { max_refresh: 180, ..d.clone() }), None);
+        assert_eq!(osd_overclock(&Display { max_refresh: 165, ..d.clone() }), None);
+        // another resolution, another monitor
+        assert_eq!(osd_overclock(&Display { width: 2560, height: 1080, max_refresh: 60, ..d.clone() }), None);
+        assert_eq!(osd_overclock(&Display { name: "XG349C2".into(), ..d }), None);
+    }
 
     #[test]
     fn integrated_by_name() {

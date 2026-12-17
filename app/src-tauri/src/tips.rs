@@ -1090,6 +1090,28 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 }],
             ));
         }
+        if let Some(oc) = crate::display::osd_overclock(d) {
+            let native = d.max_refresh;
+            let mut how = vec![tr!("用显示器背面的摇杆打开它自己的菜单，在“游戏”（Gaming）一类的菜单里找“超频”（Overclocking），打开后选 {oc} Hz", oc)];
+            if !d.displayport {
+                how.push(tr!("超频档要用 DisplayPort 线连到显卡，HDMI 带不动"));
+            }
+            how.push(if win11 {
+                tr!("然后打开 设置 → 系统 → 屏幕 → 高级显示，在“选择刷新率”里选 {oc} Hz", oc)
+            } else {
+                tr!("然后打开 设置 → 系统 → 显示 → 高级显示设置，在“刷新率”里选 {oc} Hz", oc)
+            });
+            how.push(tr!("如果黑屏或画面闪烁，拔掉视频线再插上，在显示器菜单里把超频关掉或选低一档"));
+            let how: Vec<&str> = how.iter().map(|s| s.as_str()).collect();
+            t.push(tip(
+                "383bc634",
+                "info",
+                &tr!("显示器"),
+                &tr!("{monitor} 在它自己的菜单里打开超频后能到 {oc} Hz", monitor = shown(d), oc),
+                &tr!("这台显示器的 {oc} Hz 是厂商支持的超频档，要先在显示器自己的菜单里打开，Windows 才会列出来。现在 Windows 最高只给到 {native} Hz，说明这个开关还没开。", oc, native),
+                &how,
+            ));
+        }
     }
 
     // ---- board / firmware
@@ -1714,6 +1736,24 @@ mod tests {
         h.nv_power = Some(crate::nvapi::PowerMode { value: crate::nvapi::PREFER_MAX, user_set: true, sample: Some((97, 2850, 248.0)) });
         let t = find(&h).expect("power mode tip");
         assert!(!t.detail.contains("MHz"), "{t:?}");
+    }
+
+    #[test]
+    fn monitor_overclock_switch() {
+        // the 13900KS test PC: XG349C on DisplayPort at 143.85 Hz, overclocking off in its menu
+        let mut h = crate::hw::HwInfo::default();
+        h.os.build = "26300.10253".into();
+        let d = crate::display::Display { name: "XG349C".into(), connection: "DisplayPort".into(), displayport: true, width: 3440, height: 1440, refresh: 143.85, max_refresh: 144, ..Default::default() };
+        h.displays = vec![d.clone()];
+        let t = super::tips(&h, false).into_iter().find(|x| x.id == "383bc634").expect("overclock tip");
+        assert!(t.title.contains("180 Hz") && t.detail.contains("144 Hz") && t.how.len() == 3, "{t:?}");
+        // over HDMI it also says to use DisplayPort
+        h.displays = vec![crate::display::Display { connection: "HDMI".into(), displayport: false, ..d.clone() }];
+        let t = super::tips(&h, false).into_iter().find(|x| x.id == "383bc634").expect("overclock tip");
+        assert!(t.how.len() == 4 && t.how[1].contains("DisplayPort"), "{t:?}");
+        // switched on and running 180 Hz: nothing to say
+        h.displays = vec![crate::display::Display { refresh: 180.0, max_refresh: 180, ..d }];
+        assert!(!super::tips(&h, false).iter().any(|x| x.id == "383bc634" || x.id == "ae255a86"));
     }
 
     fn g513qy() -> crate::hw::HwInfo {
