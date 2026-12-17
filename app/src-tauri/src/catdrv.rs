@@ -1383,6 +1383,7 @@ pub fn already_installed(d: &CatalogDriver) -> Option<ItemResult> {
         message: tr!("已经装好了，设备已经在用这个版本"),
         checks: vec![],
         action: None,
+        blockers: vec![],
     })
 }
 
@@ -1398,6 +1399,7 @@ pub fn install(d: &CatalogDriver, s: &Settings, rep: &Reporter) -> ItemResult {
         message: String::new(),
         checks: vec![],
         action: None,
+        blockers: vec![],
     };
     let Some((dir, files)) = prepare(d, s, rep, &mut r) else { return r };
     let fail = |r: &mut ItemResult, msg: String| {
@@ -2135,7 +2137,7 @@ AMD = "Advanced Micro Devices, Inc"
         let rep = Reporter::silent("catdrv");
         let s = crate::settings::load();
         for d in scan(&[], &rep).drivers {
-            let mut r = ItemResult { id: d.guid.clone(), name: d.model.clone(), ok: false, verified: false, reboot: false, message: String::new(), checks: vec![], action: None };
+            let mut r = ItemResult { id: d.guid.clone(), name: d.model.clone(), ok: false, verified: false, reboot: false, message: String::new(), checks: vec![], action: None, blockers: vec![] };
             let got = prepare(&d, &s, &rep, &mut r);
             println!("{} {} -> {}", d.model, d.version, if got.is_some() { "ready to install" } else { "refused" });
             for c in &r.checks {

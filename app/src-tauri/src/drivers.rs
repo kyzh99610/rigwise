@@ -818,6 +818,7 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
         message: String::new(),
         checks: vec![],
         action: None,
+        blockers: vec![],
     };
     if !is_nvidia_version(&st.latest) {
         r.message = tr!("NVIDIA 返回的版本号格式不对（{latest}），为安全起见没有下载", latest = st.latest);
@@ -856,7 +857,7 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
     }
     r.checks.push(tr!("✔ 数字签名有效：{signer}", signer = sig.signer));
     if s.defender_scan {
-        rep.send(item, "verify", &tr!("正在用 Microsoft Defender 扫描…"));
+        rep.send(item, "verify", &verify::scan_message(&file));
         let scan = verify::defender_scan(&file);
         match scan.state {
             ScanState::Clean => r.checks.push(format!("✔ {}", scan.detail)),

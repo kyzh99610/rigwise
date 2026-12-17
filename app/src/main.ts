@@ -17,7 +17,9 @@ type InstalledApp = { name: string; version: string; publisher: string; location
 type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; winget_error: string };
 // action: held back until the user decides (backend trust.rs): "signer" = the publisher changed (value: installer SHA-256),
 // "wait" = newer than the waiting time (value: version)
-type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait"; value: string } };
+type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait"; value: string }; blockers?: Blocker[] };
+/** A running program of the old version that kept an update out (blockers.rs). */
+type Blocker = { pid: number; created: number; exe: string; service: string; label: string };
 type DriverUpdate = { id: string; title: string; maker: string; class: string; category: string; date: string; size: number; size_text: string; older: boolean; current: string };
 type WinUpdate = { id: string; title: string; kb: string; size: number; size_text: string; severity: string; category: string; optional: boolean; big: boolean };
 type GpuStatus = { name: string; vendor: string; installed: string; latest: string; update_available: boolean; download_url: string; details_url: string; release_date: string; driver_name: string; note: string };
@@ -332,9 +334,12 @@ function resultHtml(r: ItemResult, live?: Status) {
     : r.verified
       ? `<span class="status ok">${esc(t("已完成并确认"))}</span>`
       : `<span class="status warn">${esc(t("已安装，待确认"))}</span>`;
+  const close = !live && !act && r.blockers?.length
+    ? `<button class="btn sm" style="margin-top:6px" data-act="item-close" data-id="${esc(r.id)}" ${S.busy ? "disabled" : ""}>${esc(t("关闭这些程序并重试"))}</button>`
+    : "";
   return `<tr><td><div class="name">${esc(r.name)}</div><div class="meta">${esc(r.message)}${r.reboot ? ` · ${esc(t("需要重启"))}` : ""}</div>
     ${checksHtml(r.checks)}</td>
-    <td style="width:170px">${tag}</td></tr>`;
+    <td style="width:170px">${tag}${close}</td></tr>`;
 }
 
 function toast(msg: string, kind: "ok" | "bad" | "" = "") {
@@ -888,6 +893,37 @@ async function allowHeldUpdate(id: string, kind: string, value: string) {
   }
   const u = S.apps?.updates.find((x) => x.id === id);
   if (!u) return toast(t("找不到这个软件的更新，请重新扫描"), "bad");
+  await runAppUpdates([u], true);
+}
+
+/** 关闭这些程序并重试: the old version's programs kept the update out (blockers.rs). Windows get a
+ *  close request, services are stopped and started again after the retry, the rest is ended after 10 s. */
+async function closeAndRetry(id: string) {
+  const r0 = S.appResults.find((x) => x.id === id);
+  const list = r0?.blockers ?? [];
+  if (!r0 || !list.length) return;
+  const lines = list
+    .map((b) => "· " + (b.service ? t("{name}（后台服务）", { name: b.label }) : b.label === b.exe ? b.exe : t("{name}（{exe}）", { name: b.label, exe: b.exe })))
+    .join("\n");
+  const r = await modal({
+    title: t("关闭这些程序并重试？"),
+    body: t("{name} 的旧版本还有这些程序在运行，新版本要等它们退出才能装上：\n{list}\n\n机灵会先请它们正常退出：有窗口的会收到关闭请求（没保存的内容请先保存），后台服务由 Windows 的服务管理停下。10 秒后还没退出的会被强行结束。然后重新安装 {name}，装完再把停下的后台服务启动起来。", { name: r0.name, list: lines }),
+    ok: t("关闭并重试"),
+  });
+  if (r !== "ok") return;
+  if (list.some((b) => b.service) && !S.sys?.is_admin) return askAdmin(t("停止后台服务"));
+  let rep: { closed: string[]; failed: string[] };
+  try {
+    rep = await invoke<{ closed: string[]; failed: string[] }>("close_blockers", { id, blockers: list });
+  } catch (e) {
+    return toast(errText(e), "bad");
+  }
+  if (rep.failed.length) toast(t("这些没能关闭：{list}", { list: rep.failed.join(t("；")) }), "bad");
+  const u = S.apps?.updates.find((x) => x.id === id);
+  if (!u) {
+    await invoke("restart_blocked_services", { id }).catch(() => undefined);
+    return toast(t("找不到这个软件的更新，请重新扫描"), "bad");
+  }
   await runAppUpdates([u], true);
 }
 
@@ -1795,19 +1831,21 @@ function pageWinUpdate() {
     }
   }
 
-  // available updates
+  // available updates; search again from every state (Defender definitions come several times a day)
+  const wuRecheck = `<button class="btn" data-act="scan-drivers" ${S.drvLoading || busy ? "disabled" : ""}>${S.drvLoading ? `<i class="spin"></i> ${esc(t("检查中"))}` : esc(t("重新检查"))}</button>`;
   h += `<h2>${esc(t("可以安装的更新"))}</h2>`;
   if (!d) h += S.drvLoading ? loadingBlock(t("正在向 Windows 更新查询…")) : "";
   else if (d.wu_error) h += `<div class="note warn">${esc(d.wu_error)}</div>`;
   else if (!d.system_updates.length && d.pending_restart?.length)
     h += `<div class="panel"><div class="toolbar" style="margin:0"><div class="grow"><b>${esc(t("没有新的更新要装，但有 {n} 个已经装好的更新要重启电脑后才生效", { n: d.pending_restart.length }))}</b>
       <ul class="meta" style="margin:6px 0 0 18px">${d.pending_restart.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>
-      <button class="btn primary" data-act="reboot">${esc(t("重启电脑"))}</button></div></div>`;
-  else if (!d.system_updates.length) h += `<div class="panel empty">${esc(S.drvLoading ? t("✔ 系统已经是最新的（正在重新检查…）") : t("✔ 系统已经是最新的"))}</div>`;
+      ${wuRecheck}<button class="btn primary" data-act="reboot">${esc(t("重启电脑"))}</button></div></div>`;
+  else if (!d.system_updates.length)
+    h += `<div class="panel"><div class="toolbar" style="margin:0"><div class="grow">${esc(S.drvLoading ? t("✔ 系统已经是最新的（正在重新检查…）") : t("✔ 系统已经是最新的"))}</div>${wuRecheck}</div></div>`;
   else {
     const sel = d.system_updates.filter((u) => S.wuSel.has(u.id)).length;
     h += `<div class="toolbar"><span class="muted">${esc(t("已选 {n} / {total}（默认不选可选更新和功能更新）", { n: sel, total: d.system_updates.length }))}</span><span class="grow"></span>
-      <button class="btn" data-act="scan-drivers" ${S.drvLoading || busy ? "disabled" : ""}>${S.drvLoading ? `<i class="spin"></i> ${esc(t("检查中"))}` : esc(t("重新检查"))}</button>
+      ${wuRecheck}
       <button class="btn primary" data-act="install-wu" ${!sel || busy ? "disabled" : ""}>${esc(t("安装选中的 ({n})", { n: sel }))}</button></div>
       <div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("更新"))}</th><th style="width:100px">${esc(t("大小"))}</th><th style="width:250px">${esc(t("状态"))}</th></tr>${d.system_updates
         .map((u) => `<tr><td class="chk"><input type="checkbox" data-sel="wu" data-id="${esc(u.id)}" ${S.wuSel.has(u.id) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
@@ -2526,6 +2564,7 @@ document.addEventListener("click", async (ev) => {
       break;
     case "clear-app-results": S.appResults = []; render(); break;
     case "item-allow": void allowHeldUpdate(id, el.dataset.kind ?? "", el.dataset.value ?? ""); break;
+    case "item-close": void closeAndRetry(id); break;
     case "ignore-registry": {
       const ids = (S.reg ?? []).filter((i) => S.regSel.has(i.id)).map((i) => i.id);
       try {

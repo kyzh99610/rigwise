@@ -80,6 +80,10 @@ pub struct ItemResult {
     /// Not installed until the user decides (see trust.rs); the window shows a button for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<ItemAction>,
+    /// Running programs of the old version that kept the update out; the window offers to close
+    /// them and try again (blockers.rs).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blockers: Vec<crate::blockers::Blocker>,
 }
 
 /// `kind` "signer": the publisher changed, `value` is the installer's SHA-256 to approve.
@@ -612,6 +616,8 @@ struct InstallerInfo {
     /// Studio's bootstrapper needs its `update`: without it, it runs `install`, finds the product
     /// already there and quits with exit code 1 (VS Community 18.13.1 → 18.13.2, 2026-12-17).
     upgrade: String,
+    /// PackageFamilyName of an MSIX package: its running processes are found by their folder.
+    family: String,
     scope: String,
     arch: String,
     upgrade_behavior: String,
@@ -664,6 +670,7 @@ fn read_download(dir: &Path) -> Result<InstallerInfo, String> {
         silent: ystr(&switches["Silent"]),
         custom: ystr(&switches["Custom"]),
         upgrade: ystr(&switches["Upgrade"]),
+        family: ystr(&get("PackageFamilyName")),
         scope: ystr(&get("Scope")).to_lowercase(),
         arch: ystr(&get("Architecture")).to_lowercase(),
         upgrade_behavior: ystr(&get("UpgradeBehavior")),
@@ -1098,7 +1105,9 @@ impl Drop for InstallWatch {
 /// still be running, so the next one would only fail with "another installation is running" (1618).
 pub fn update_one(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Reporter) -> (ItemResult, bool) {
     let mut stop_batch = false;
-    let r = update_one_inner(u, arp, s, rep, &mut stop_batch);
+    let mut r = update_one_inner(u, arp, s, rep, &mut stop_batch);
+    // services blockers.rs stopped for this retry run again, whatever the outcome
+    r.checks.extend(crate::blockers::restart_services(&u.id));
     (r, stop_batch)
 }
 
@@ -1115,6 +1124,7 @@ pub fn skipped_after_timeout(u: &AppUpdate, rep: &Reporter) -> ItemResult {
         message: msg,
         checks: vec![],
         action: None,
+        blockers: vec![],
     }
 }
 
@@ -1128,6 +1138,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
         message: String::new(),
         checks: vec![],
         action: None,
+        blockers: vec![],
     };
     let item = u.id.as_str();
     let is_winget_src = u.source.eq_ignore_ascii_case("winget");
@@ -1138,6 +1149,8 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
     let mut direct: Option<InstallerInfo> = None;
     // the manifest's installer switches, also when winget installs it (Visual Studio fix below)
     let mut manifest_switches = String::new();
+    // an MSIX package's family name, to find its running processes when the update doesn't go in
+    let mut msix_family = String::new();
     // the installer's publisher, remembered after a successful install (trust.rs)
     let mut signed_by: Option<String> = None;
     let known_version = !u.available.is_empty() && !u.available.eq_ignore_ascii_case("unknown");
@@ -1311,7 +1324,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
         }
         // (c) Defender
         if s.defender_scan {
-            rep.send(item, "verify", &tr!("正在用 Microsoft Defender 扫描…"));
+            rep.send(item, "verify", &verify::scan_message(&inst.file));
             let scan = verify::defender_scan(&inst.file);
             match scan.state {
                 ScanState::Clean => res.checks.push(format!("✔ {}", scan.detail)),
@@ -1325,6 +1338,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
             }
         }
         manifest_switches = format!("{} {}", inst.silent, inst.custom);
+        msix_family = inst.family.clone();
         match direct_install_ok(&inst, arp) {
             Ok(()) => direct = Some(inst),
             Err(why) => {
@@ -1426,6 +1440,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
         let mut dirs: Vec<PathBuf> = arp.filter(|a| !a.dir.is_empty() && !is_shared_dir(&a.dir)).map(|a| PathBuf::from(&a.dir)).into_iter().collect();
         dirs.extend(extra_in_use_dirs(&u.id));
         let users = crate::procs::using_files_in(&dirs);
+        res.blockers = crate::blockers::find(&dirs, &crate::blockers::msix_prefix(&msix_family).into_iter().collect::<Vec<_>>());
         res.message = if users.is_empty() {
             tr!("安装失败：{msg}", msg)
         } else {
@@ -1472,7 +1487,16 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
             } else if reboot {
                 res.checks.push(tr!("ℹ 现在显示版本 {v}，重启后才会生效", v));
             } else {
-                unconfirmed = tr!("安装程序已结束，但现在显示的版本还是 {v}，没能确认已更新（可能软件正在运行，关掉它或重启后再看）", v);
+                let mut dirs: Vec<PathBuf> = arp.filter(|a| !a.dir.is_empty() && !is_shared_dir(&a.dir)).map(|a| PathBuf::from(&a.dir)).into_iter().collect();
+                dirs.extend(extra_in_use_dirs(&u.id));
+                res.blockers = crate::blockers::find(&dirs, &crate::blockers::msix_prefix(&msix_family).into_iter().collect::<Vec<_>>());
+                unconfirmed = if res.blockers.is_empty() {
+                    tr!("安装程序已结束，但现在显示的版本还是 {v}，没能确认已更新（可能软件正在运行，关掉它或重启后再看）", v)
+                } else {
+                    let apps = res.blockers.iter().map(crate::blockers::shown).collect::<Vec<_>>().join(&tr!("、"));
+                    log(&tr!("{id}：旧版本还在运行：{apps}", id = u.id, apps));
+                    tr!("安装程序已结束，但现在还是 {v}：旧版本的这些程序还在运行，Windows 要等它们退出才换上新版本：{apps}", v, apps)
+                };
                 res.checks.push(format!("⚠ {unconfirmed}"));
             }
         }
@@ -1491,7 +1515,9 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
         res.checks.push(tr!("ℹ 安装包保留在 {dir}", dir = work.display()));
     }
     res.ok = true;
-    if let Some(signer) = &signed_by {
+    // only once the new version is really there (or waits for the restart): when the old one is
+    // still running, the approvals stay for the retry (关闭这些程序并重试)
+    if let Some(signer) = signed_by.as_ref().filter(|_| res.verified || reboot) {
         trust::remember_publisher(&u.id, signer, &u.available);
     }
     res.message = if res.verified {
@@ -1573,7 +1599,7 @@ fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Report
         return Err(tr!("已拒绝安装：安装包应该由“{expected}”签名，实际是“{actual}”", expected = signer, actual = sig.signer));
     }
     if s.defender_scan {
-        rep.send(item, "verify", &tr!("正在用 Microsoft Defender 扫描…"));
+        rep.send(item, "verify", &verify::scan_message(&inst.file));
         let scan = verify::defender_scan(&inst.file);
         if scan.state == ScanState::Threat {
             return Err(tr!("{detail}，已拒绝安装", detail = scan.detail));
