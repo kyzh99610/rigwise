@@ -1169,6 +1169,26 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         ));
     }
 
+    // ---- NVIDIA's shader cache without a size limit: old entries are never dropped
+    if let Some(m) = h.nv_power.filter(|m| m.shader_cache_unlimited && m.shader_cache_bytes >= 10 << 30) {
+        let size = crate::util::fmt_size(m.shader_cache_bytes);
+        let mut detail = tr!("NVIDIA 驱动的全局设置里，“着色器缓存大小”设成了“无限制”（很多“游戏优化”教程会教人这样设）。着色器缓存能让游戏少卡顿，但没有上限时旧的缓存不会被清掉，只会越积越多：%LOCALAPPDATA%\\NVIDIA\\DXCache 现在占了 {size}。", size);
+        if m.shader_cache_stale >= 1 << 30 {
+            detail.push_str(&tr!("其中 {stale} 已经超过 30 天没有更新过，多半是更新驱动以前、或者已经不玩的游戏留下的。", stale = crate::util::fmt_size(m.shader_cache_stale)));
+        }
+        t.push(tip(
+            "fe8fb8bf",
+            "info",
+            &tr!("显卡"),
+            &tr!("NVIDIA 着色器缓存没有大小上限，已经占了 {size}", size),
+            &detail,
+            &[
+                &tr!("打开 NVIDIA 控制面板 → 管理 3D 设置 → 全局设置，把“着色器缓存大小”改回“驱动程序默认值”（或者 10 GB），点“应用”"),
+                &tr!("想马上腾出空间：关掉所有游戏，在文件资源管理器的地址栏输入 %LOCALAPPDATA%\\NVIDIA\\DXCache 回车，删掉里面的文件。缓存会自动重建，之后每个游戏第一次打开时会稍微卡一会儿"),
+            ],
+        ));
+    }
+
     // ---- a graphics-card fan left under manual control with nothing running that drives it
     if let Some((g, s)) = h.gpus.iter().filter(|_| !h.fan_tool_running).find_map(|g| g.nv.as_ref().and_then(|n| n.fan_manual.map(|s| (n, s)))) {
         // a fan tool that crashes again and again will leave the fans stuck again: better let the card
@@ -1557,6 +1577,23 @@ mod tests {
         assert!(find(&h).is_none());
         assert_eq!(super::raptor_k_spec("Intel(R) Core(TM) i7-14700KF"), Some((5600, 4300)));
         assert_eq!(super::raptor_k_spec("13th Gen Intel(R) Core(TM) i9-13900K"), Some((5800, 4300)));
+    }
+
+    #[test]
+    fn unlimited_shader_cache() {
+        // the 13900KS test PC: unlimited, 28.5 GB, 27.5 GB not used for 30 days
+        let mut h = intel(0xB7, "13th Gen Intel(R) Core(TM) i9-13900KS", "0x12F");
+        let gb = |x: f64| (x * 1073741824.0) as u64;
+        h.nv_power = Some(crate::nvapi::PowerMode { value: 5, shader_cache_unlimited: true, shader_cache_bytes: gb(28.5), shader_cache_stale: gb(27.5), ..Default::default() });
+        let find = |h: &crate::hw::HwInfo| super::tips(h, false).into_iter().find(|x| x.id == "fe8fb8bf");
+        let c = find(&h).expect("shader cache tip");
+        assert!(c.title.contains("28.50 GB") && c.detail.contains("其中 27.50 GB") && c.detail.contains(r"%LOCALAPPDATA%\NVIDIA\DXCache") && c.how.len() == 2, "{c:?}");
+        // small, or with a size limit: nothing to say
+        h.nv_power.as_mut().unwrap().shader_cache_bytes = gb(4.0);
+        assert!(find(&h).is_none());
+        h.nv_power.as_mut().unwrap().shader_cache_bytes = gb(28.5);
+        h.nv_power.as_mut().unwrap().shader_cache_unlimited = false;
+        assert!(find(&h).is_none());
     }
 
     #[test]

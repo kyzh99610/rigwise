@@ -2843,7 +2843,7 @@ type Ring0Hw = {
 };
 type NpuInfo = { name: string; provider: string; driver_version: string; driver_date: string; device_id: string };
 type DisplayInfo = { name: string; connection: string; internal: boolean; indirect: boolean; primary: boolean; width: number; height: number; refresh: number; max_refresh: number; gpu: string; gpu_vendor: string; osd_overclock?: number | null; vrr?: { possible: boolean; on: boolean } | null; hdr?: { on: boolean; bits: number } | null };
-type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; ring0: Ring0Hw; nv_power?: { value: number; user_set: boolean; frame_cap: number } | null };
+type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; ring0: Ring0Hw; nv_power?: { value: number; user_set: boolean; frame_cap: number; shader_cache_unlimited?: boolean; shader_cache_bytes?: number } | null };
 /** `id` is stable across languages; `renew` (tips about crashes and hardware errors) is the newest event's time. */
 type Tip = { id: string; renew: string; level: string; area: string; title: string; detail: string; how: string[] };
 
@@ -3100,6 +3100,7 @@ function pageHardware() {
         ${nv?.clock_gpu_max ? kv(t("默认最高频率"), esc(t("核心 {gpu} MHz · 显存 {mem} MHz", { gpu: fx(nv.clock_gpu_max), mem: fx(nv.clock_mem_max) }))) : ""}
         ${nv && hw.nv_power ? kv(t("电源管理模式"), nvPowerMode(hw.nv_power.value)) : ""}
         ${nv && hw.nv_power?.frame_cap ? kv(t("最大帧速率"), `${fx(hw.nv_power.frame_cap)} FPS<span class="muted small">${esc(t("（NVIDIA 驱动的全局设置）"))}</span>`) : ""}
+        ${nv && hw.nv_power?.shader_cache_unlimited ? kv(t("着色器缓存大小"), esc(t("无限制（已占 {size}）", { size: fmtSize(hw.nv_power.shader_cache_bytes ?? 0) }))) : ""}
         ${g.hw_sched != null ? kv(t("硬件加速 GPU 计划"), g.hw_sched ? esc(t("已开启")) : `<span class="warn-text">${esc(t("已关闭"))}</span>`) : ""}
       </div>${nv?.vbios ? `<div class="meta muted">VBIOS ${esc(nv.vbios)}</div>` : ""}</div>`;
   }

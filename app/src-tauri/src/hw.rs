@@ -1669,7 +1669,29 @@ fn nv_power_mode() -> Option<crate::nvapi::PowerMode> {
     if m.value == crate::nvapi::PREFER_MAX {
         m.sample = nvml::live().first().and_then(|g| Some((g.util_gpu?, g.clock_gpu?, g.power?)));
     }
+    if m.shader_cache_unlimited {
+        (m.shader_cache_bytes, m.shader_cache_stale) = nv_shader_cache();
+    }
     Some(m)
+}
+
+/// The NVIDIA shader caches' size and the part not written for 30 days (bytes): the files in
+/// %LOCALAPPDATA%\NVIDIA\DXCache and GLCache (not sparse; checked on the 13900KS, on-disk size
+/// equal to the length).
+fn nv_shader_cache() -> (u64, u64) {
+    let Some(local) = util::known_folder(&windows::Win32::UI::Shell::FOLDERID_LocalAppData) else { return (0, 0) };
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 86400);
+    let (mut all, mut stale) = (0, 0);
+    for dir in ["DXCache", "GLCache"] {
+        let Ok(rd) = std::fs::read_dir(local.join("NVIDIA").join(dir)) else { continue };
+        for md in rd.flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()) {
+            all += md.len();
+            if md.modified().is_ok_and(|t| t < old) {
+                stale += md.len();
+            }
+        }
+    }
+    (all, stale)
 }
 
 impl Module {
@@ -1915,6 +1937,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
                 line(&tr!("电源管理模式"), &mode);
                 if m.frame_cap > 0 {
                     line(&tr!("最大帧速率"), &format!("{} FPS", m.frame_cap));
+                }
+                if m.shader_cache_unlimited {
+                    line(&tr!("着色器缓存大小"), &tr!("无限制（已占 {size}）", size = util::fmt_size(m.shader_cache_bytes)));
                 }
             }
         } else if let Some(l) = &g.link {

@@ -40,6 +40,8 @@ pub const OPTIMAL_POWER: u32 = 5;
 const FRAME_RATE_LIMIT: u32 = 0x1083_5002;
 /// NGX_DLSSG_MODE_ID: DLSS frame generation override, 4 = NGX_DLSSG_MODE_DYNAMIC
 const DLSSG_MODE: u32 = 0x1030_8298;
+/// PS_SHADERDISKCACHE_MAX_SIZE_ID: "Shader Cache Size" (MB), 0xFFFFFFFF = unlimited
+const SHADER_CACHE_MAX: u32 = 0x00AC_8497;
 /// NGX_DLSSG_DYNAMIC_TARGET_FRAME_RATE_ID: the frame rate dynamic frame generation aims for
 /// (1–0xFFFFFF FPS; 0 off, 0x1000000 automatic)
 const DLSSG_TARGET: u32 = 0x10CF_4125;
@@ -74,6 +76,13 @@ pub struct PowerMode {
     /// the frame rate DLSS dynamic frame generation aims for (NVIDIA App's DLSS override), 0 when
     /// that override isn't in dynamic mode or the target is automatic
     pub fg_target: u32,
+    /// "Shader Cache Size" is "Unlimited": the cache in %LOCALAPPDATA%\NVIDIA\DXCache then never
+    /// drops old entries. 13900KS test PC (2026-12-17): unlimited, 28.5 GB, 27.5 GB of it not written
+    /// for over 30 days (from before the current driver), with 151 GB left on the 1 TB system drive
+    pub shader_cache_unlimited: bool,
+    /// with `shader_cache_unlimited`: the cache's size, and the part not written for 30 days (bytes)
+    pub shader_cache_bytes: u64,
+    pub shader_cache_stale: u64,
     /// one NVML sample of the first NVIDIA card, taken with the setting when it is PREFER_MAX:
     /// (GPU load %, core MHz, W)
     #[serde(skip)]
@@ -107,12 +116,13 @@ unsafe fn func<T: Copy>(qi: QueryInterface, id: u32) -> Option<T> {
 /// The global power management mode and frame rate cap, or None without an NVIDIA driver. A
 /// setting the database doesn't hold (NVAPI_SETTING_NOT_FOUND) is the driver's default.
 pub fn power_mode() -> Option<PowerMode> {
-    let v = global_settings(&[PREFERRED_PSTATE, FRAME_RATE_LIMIT, DLSSG_MODE, DLSSG_TARGET])?;
+    let v = global_settings(&[PREFERRED_PSTATE, FRAME_RATE_LIMIT, DLSSG_MODE, DLSSG_TARGET, SHADER_CACHE_MAX])?;
     let (value, user_set) = v[0].unwrap_or((OPTIMAL_POWER, false));
     let frame_cap = v[1].map(|x| x.0).filter(|&f| f <= 1023).unwrap_or(0);
     let dynamic = v[2].is_some_and(|x| x.0 == 4);
     let fg_target = v[3].map(|x| x.0).filter(|&f| dynamic && (1..=0xFF_FFFF).contains(&f)).unwrap_or(0);
-    Some(PowerMode { value, user_set, frame_cap, fg_target, sample: None })
+    let shader_cache_unlimited = v[4].is_some_and(|x| x.0 == u32::MAX);
+    Some(PowerMode { value, user_set, frame_cap, fg_target, shader_cache_unlimited, ..Default::default() })
 }
 
 /// DWORD settings of the driver's current global profile, each as (value, changed from the
