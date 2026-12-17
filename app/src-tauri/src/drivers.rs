@@ -703,6 +703,9 @@ fn other_gpu_status(g: &Gpu) -> GpuStatus {
 }
 
 pub fn scan(s: &Settings) -> DriverScan {
+    // Windows Update's online search is most of the scan (9.0 of 11.1 s on the 13900KS, 2026-12-17)
+    // and needs nothing from the rest: start it first on its own thread (COM is set up per thread)
+    let wu_job = std::thread::spawn(wu::scan);
     let mut out = DriverScan::default();
     let (mut pci, mut usb) = (Vec::new(), Vec::new());
     let (mut board_maker, mut model_maker, mut board_product, mut system_model, mut cpu) = Default::default();
@@ -751,7 +754,7 @@ pub fn scan(s: &Settings) -> DriverScan {
             out.pending_restart.push(t);
         }
     }
-    match wu::scan() {
+    match wu_job.join().unwrap_or_else(|_| Err(tr!("Windows 更新出错 {code}", code = "-"))) {
         Ok((d, sys)) => {
             let offers: Vec<(String, String, String, String)> = d.iter().map(|x| (x.hwid.clone(), x.title.clone(), x.date.clone(), x.class.clone())).collect();
             let running = crate::catdrv::newer_running(&offers);
@@ -1004,6 +1007,64 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
 
 #[cfg(test)]
 mod tests {
+    /// cargo test --lib live_driver_scan_total -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_driver_scan_total() {
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let r = super::scan(&crate::settings::Settings::default());
+            println!("scan {:>6} ms (wu drivers {}, system {}, error {:?})", t.elapsed().as_millis(), r.wu_drivers.len(), r.system_updates.len(), r.wu_error);
+        }
+    }
+
+    /// Times each step of the driver scan (read-only; Windows Update and NVIDIA are asked online):
+    /// cargo test --lib live_driver_scan_timing -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_driver_scan_timing() {
+        use std::time::Instant;
+        let lap = |name: &str, t: Instant| println!("{name:<18} {:>6} ms", t.elapsed().as_millis());
+        let t = Instant::now();
+        let w = crate::system::wmi().unwrap();
+        lap("wmi connect", t);
+        let t = Instant::now();
+        let gpus = crate::system::gpus_numbered(&w);
+        lap("gpus", t);
+        let build = crate::system::os_build();
+        let t = Instant::now();
+        for g in gpus.iter().filter(|g| g.vendor == "nvidia") {
+            let _ = super::nvidia_status(g, &build, false);
+        }
+        lap("nvidia_status", t);
+        let t = Instant::now();
+        let _ = crate::system::problem_devices(&w);
+        lap("problem_devices", t);
+        let t = Instant::now();
+        let _ = super::inventory(&w);
+        lap("inventory", t);
+        let t = Instant::now();
+        let _ = crate::apps::installed_apps();
+        lap("installed_apps", t);
+        let t = Instant::now();
+        let _ = crate::wu::pending_restart();
+        let _ = crate::wufix::pending_restart_titles();
+        lap("pending_restart", t);
+        let t = Instant::now();
+        let r = crate::wu::scan();
+        lap("wu::scan", t);
+        if let Ok((d, _)) = &r {
+            let offers: Vec<(String, String, String, String)> = d.iter().map(|x| (x.hwid.clone(), x.title.clone(), x.date.clone(), x.class.clone())).collect();
+            let t = Instant::now();
+            let _ = crate::catdrv::newer_running(&offers);
+            lap("newer_running", t);
+        }
+        let t = Instant::now();
+        let r = super::scan(&crate::settings::Settings::default());
+        lap("scan() total", t);
+        println!("wu drivers {} / system updates {} / pending restart {} / groups {} / error {:?}", r.wu_drivers.len(), r.system_updates.len(), r.pending_restart.len(), r.groups.len(), r.wu_error);
+    }
+
     use super::*;
     #[test]
     fn bios_release_date() {
