@@ -70,6 +70,9 @@ pub struct Cpu {
     /// highest clock measured on a performance / efficiency core (see clock.rs)
     pub p_max_mhz: u32,
     pub e_max_mhz: u32,
+    /// the same, highest since RigWise started (`clock::peak`): what the tips judge by
+    pub p_peak_mhz: u32,
+    pub e_peak_mhz: u32,
     pub measured: Vec<clock::CoreClock>,
     pub caches: Vec<Cache>,
     pub features: Vec<String>,
@@ -538,6 +541,8 @@ pub fn cpu(sm: &[Sm]) -> Cpu {
     c.max_mhz = c.measured.iter().map(|m| m.mhz).max().unwrap_or(0);
     c.p_max_mhz = c.measured.iter().filter(|m| m.kind == "P").map(|m| m.mhz).max().unwrap_or(0);
     c.e_max_mhz = c.measured.iter().filter(|m| m.kind == "E").map(|m| m.mhz).max().unwrap_or(0);
+    c.p_peak_mhz = clock::peak("P").max(c.p_max_mhz);
+    c.e_peak_mhz = clock::peak("E").max(c.e_max_mhz);
     let fw = unsafe {
         windows::Win32::System::Threading::IsProcessorFeaturePresent(windows::Win32::System::Threading::PF_VIRT_FIRMWARE_ENABLED)
     }

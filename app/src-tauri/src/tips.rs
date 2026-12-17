@@ -263,7 +263,8 @@ fn over_spec(h: &HwInfo) -> Option<OverSpec> {
     let o = match limits {
         Some((p, e)) if p > 0 && e > 0 => OverSpec { spec_p, spec_e, p, e, p_over: p > spec_p, e_over: e > spec_e, set: true },
         _ => {
-            let (p, e) = (h.cpu.p_max_mhz, h.cpu.e_max_mhz);
+            // the highest seen since start: one read during busy start-up scans shows the all-core ratio
+            let (p, e) = (h.cpu.p_max_mhz.max(h.cpu.p_peak_mhz), h.cpu.e_max_mhz.max(h.cpu.e_peak_mhz));
             OverSpec { spec_p, spec_e, p, e, p_over: p > spec_p + 80, e_over: e > spec_e + 80, set: false }
         }
     };
@@ -766,9 +767,9 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             (true, true, true) => tr!("BIOS 里设的上限是性能核 {p} GHz、能效核 {e} GHz，Intel 规格最高是 {sp} GHz 和 {se} GHz（最高睿频只给一两个核心、温度够低时）。", p = ghz(p), e = ghz(e), sp = ghz(sp), se = ghz(se)),
             (true, true, false) => tr!("BIOS 里给性能核设的上限是 {p} GHz，Intel 规格最高是 {sp} GHz（只给一两个核心、温度够低时）。", p = ghz(p), sp = ghz(sp)),
             (true, _, _) => tr!("BIOS 里给能效核设的上限是 {e} GHz，Intel 规格最高是 {se} GHz。", e = ghz(e), se = ghz(se)),
-            (false, true, true) => tr!("读取硬件信息时实测性能核跑到 {p} MHz、能效核 {e} MHz，Intel 规格最高是 {sp} MHz 和 {se} MHz（最高睿频只给一两个核心、温度够低时）。", p, e, sp, se),
-            (false, true, false) => tr!("读取硬件信息时实测性能核跑到 {p} MHz，Intel 规格最高是 {sp} MHz（只给一两个核心、温度够低时）。", p, sp),
-            (false, _, _) => tr!("读取硬件信息时实测能效核跑到 {e} MHz，Intel 规格最高是 {se} MHz。", e, se),
+            (false, true, true) => tr!("机灵实测性能核最高跑到 {p} MHz、能效核 {e} MHz，Intel 规格最高是 {sp} MHz 和 {se} MHz（最高睿频只给一两个核心、温度够低时）。", p, e, sp, se),
+            (false, true, false) => tr!("机灵实测性能核最高跑到 {p} MHz，Intel 规格最高是 {sp} MHz（只给一两个核心、温度够低时）。", p, sp),
+            (false, _, _) => tr!("机灵实测能效核最高跑到 {e} MHz，Intel 规格最高是 {se} MHz。", e, se),
         };
         let why = if vmin_affected(h) {
             tr!("这是 BIOS 里的超频设置（手动倍频、AI 超频或“多核增强”）。频率越高要的电压越高，13/14 代处理器在高电压下更容易缩缸；出现死机、闪退时要先排除它。")
@@ -838,8 +839,10 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         // without it; clock.rs measures every P-core at ~5.4 GHz without admin rights
         if vmin_affected(h) && h.cpu.name.contains("i9-") {
             detail.push_str(&tr!("i9 还有一档“温度加速”（Thermal Velocity Boost）：处理器够凉时才额外给出最高的几档频率。核心在轻负载下也保持高电压，温度一直偏高，这几档就常常拿不到，短时间的单核任务反而跑不到最高频率。"));
-            if let Some((spec, _)) = raptor_k_spec(&h.cpu.name).filter(|(spec, _)| h.cpu.p_max_mhz > 0 && h.cpu.p_max_mhz + 300 < *spec) {
-                detail.push_str(&tr!("这台电脑读取硬件信息时，性能核实测最高只有 {p} MHz，Intel 规格是 {spec} MHz。", p = h.cpu.p_max_mhz, spec));
+            // the highest seen since start, so a read during busy start-up scans doesn't understate it
+            let p = h.cpu.p_max_mhz.max(h.cpu.p_peak_mhz);
+            if let Some((spec, _)) = raptor_k_spec(&h.cpu.name).filter(|(spec, _)| p > 0 && p + 300 < *spec) {
+                detail.push_str(&tr!("机灵在这台电脑上实测性能核最高只有 {p} MHz，Intel 规格是 {spec} MHz。", p, spec));
             }
         }
         // what it costs on this PC, from the live monitor's curves (only for a light load: that is
@@ -1649,7 +1652,15 @@ mod tests {
         h.cpu.p_max_mhz = 5390;
         h.cpu.e_max_mhz = 4590;
         let t = find(&h).expect("measured above spec");
-        assert!(t.level == "warn" && t.detail.contains("能效核跑到 4590 MHz") && t.detail.contains("4300 MHz") && !t.detail.contains("5390") && t.detail.contains("缩缸"), "{t:?}");
+        assert!(t.level == "warn" && t.detail.contains("能效核最高跑到 4590 MHz") && t.detail.contains("4300 MHz") && !t.detail.contains("5390") && t.detail.contains("缩缸"), "{t:?}");
+        // the read at start ran beside the start-up scans (E-cores at the all-core 4.3 GHz), the
+        // live monitor or a rescan saw 4.6 GHz since: the session's peak decides
+        h.cpu.e_max_mhz = 4300;
+        h.cpu.e_peak_mhz = 4590;
+        assert!(find(&h).expect("peak above spec").detail.contains("能效核最高跑到 4590 MHz"));
+        h.cpu.e_peak_mhz = 4300;
+        assert!(find(&h).is_none(), "never seen above the all-core clock");
+        h.cpu.e_max_mhz = 4590;
         // elevated: the BIOS's ratio limits (MSR 0x1AD / 0x650 on 2026-12-17) win over the measurement
         h.ring0.power = Some(PowerInfo { turbo_ratios: vec![61, 61, 61, 59, 59, 58, 58, 58], e_turbo_ratios: vec![46, 46, 46, 45, 43, 43, 43, 43], ..Default::default() });
         let t = find(&h).expect("BIOS ratios above spec");
@@ -2266,9 +2277,14 @@ mod tests {
         assert!(t.detail.contains("Thermal Velocity Boost") && !t.detail.contains("实测"), "{t:?}");
         // that PC's P-cores, measured without admin rights: ~5.4 GHz against Intel's 6.0 GHz
         h.cpu.p_max_mhz = 5434;
-        assert!(find(&h).unwrap().detail.contains("性能核实测最高只有 5434 MHz，Intel 规格是 6000 MHz"));
+        assert!(find(&h).unwrap().detail.contains("实测性能核最高只有 5434 MHz，Intel 规格是 6000 MHz"));
         h.cpu.p_max_mhz = 5900;
         assert!(!find(&h).unwrap().detail.contains("实测"), "close to the spec: nothing to say");
+        // a cool moment since start reached 5836 MHz (TVB): "only 5434" would be untrue
+        h.cpu.p_max_mhz = 5434;
+        h.cpu.p_peak_mhz = 5836;
+        assert!(!find(&h).unwrap().detail.contains("实测"));
+        h.cpu.p_peak_mhz = 0;
         // with the live monitor's last 10 minutes (that PC: ~25 % load, ~91 W package)
         h.cpu_recent = Some((25.4, 91.2, 10));
         assert!(find(&h).unwrap().detail.contains("过去 10 分钟里 CPU 平均只占用 25%，处理器功耗平均却有 91 W"));

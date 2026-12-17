@@ -185,6 +185,29 @@ pub struct CoreClock {
     pub mhz: u32,
 }
 
+/// The highest clock measured per core type ("P", "E", "" on CPUs with one type) since RigWise
+/// started, by the hardware read and the live monitor. One read alone says little about the top
+/// clocks: the board picks the turbo ratio by how many cores are busy, and the hardware read at
+/// start shares the CPU with the start-up scans (13900KS, 2026-12-17, not elevated: E-cores 4.3 GHz,
+/// the all-core ratio, while the scans ran; 4.6 GHz, the 1–3-core ratio, when idle; P-cores
+/// 5377 / 5464 MHz).
+static PEAK: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
+
+/// Notes a measured clock for `peak`.
+pub fn note_peak(kind: &str, mhz: u32) {
+    if let Ok(mut p) = PEAK.lock() {
+        match p.iter_mut().find(|(k, _)| k == kind) {
+            Some((_, m)) => *m = (*m).max(mhz),
+            None => p.push((kind.to_string(), mhz)),
+        }
+    }
+}
+
+/// The highest clock measured on this core type since start (0: none yet).
+pub fn peak(kind: &str) -> u32 {
+    PEAK.lock().ok().and_then(|p| p.iter().find(|(k, _)| k == kind).map(|(_, m)| *m)).unwrap_or(0)
+}
+
 /// Measure every logical processor in turn (about 15 ms each).
 pub fn measure_all(ms: u64) -> Vec<CoreClock> {
     let lps = logical();
@@ -199,6 +222,7 @@ pub fn measure_all(ms: u64) -> Vec<CoreClock> {
                     return None;
                 }
                 let m = probe(ms)?;
+                note_peak(&lp.kind, m.round() as u32);
                 Some(CoreClock { id: lp.id, core: lp.core, kind: lp.kind.clone(), mhz: m.round() as u32 })
             })
             .collect()

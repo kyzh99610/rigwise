@@ -1605,6 +1605,7 @@ fn probe_loop(stop: Arc<AtomicBool>, out: Arc<Mutex<HashMap<u32, u32>>>) {
                 }
                 if clock::pin(lp) {
                     if let Some(m) = clock::probe(4) {
+                        clock::note_peak(&lp.kind, m.round() as u32);
                         if let Ok(mut o) = out.lock() {
                             o.insert(lp.core, m.round() as u32);
                         }
