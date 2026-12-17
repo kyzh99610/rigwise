@@ -981,7 +981,9 @@ fn memory(sm: &[Sm]) -> Memory {
             ..Default::default()
         });
     }
-    let names = slot_names(&m.modules.iter().map(|x| x.slot.clone()).zip(banks).collect::<Vec<_>>());
+    let locators = m.modules.iter().map(|x| x.slot.clone()).zip(banks).collect::<Vec<_>>();
+    let channels = if m.modules.iter().all(|x| matches!(x.form_factor, 0x09 | 0x0D)) { smbios_channels(&locators) } else { None };
+    let names = slot_names(&locators);
     for (x, name) in m.modules.iter_mut().zip(names) {
         x.slot = name;
         if let (s, cl, true) = crate::tips::rated(x) {
@@ -989,8 +991,31 @@ fn memory(sm: &[Sm]) -> Memory {
             x.rated_cl = cl;
         }
     }
-    m.channels = channel_text(m.modules.len(), None);
+    m.channels = channel_text(m.modules.len(), channels);
     m
+}
+
+/// How many memory channels the sticks sit on, from the SMBIOS slot names (device locator, bank
+/// locator) when every stick names its channel: Intel 12th gen and later "Controller0-ChannelA-DIMM0"
+/// (DDR4: one channel per controller; the 13900KS's 4 × 8 GB are Controller0/1-ChannelA-DIMM0/1, two
+/// channels, as its memory controller reports), older Intel "ChannelA-DIMM0", AMD "P0 CHANNEL A" in
+/// the bank locator. None when a stick names none (the PawnIO live timings can still tell).
+fn smbios_channels(raw: &[(String, String)]) -> Option<u32> {
+    let mut seen: Vec<(u32, char)> = vec![];
+    for (slot, bank) in raw {
+        let up = format!("{slot} {bank}").to_uppercase();
+        let controller = up.find("CONTROLLER").and_then(|i| up[i + 10..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok()).unwrap_or(0);
+        let i = up.find("CHANNEL")?;
+        let mut rest = up[i + 7..].chars().skip_while(|c| matches!(c, ' ' | '-' | '_'));
+        let letter = rest.next().filter(|c| ('A'..='H').contains(c))?;
+        if rest.next().is_some_and(|c| c.is_ascii_alphabetic()) {
+            return None;
+        }
+        if !seen.contains(&(controller, letter)) {
+            seen.push((controller, letter));
+        }
+    }
+    (!seen.is_empty()).then_some(seen.len() as u32)
 }
 
 /// SMBIOS slot names (device locator, bank locator), made unique: some boards call every slot
@@ -1013,8 +1038,9 @@ fn slot_names(raw: &[(String, String)]) -> Vec<String> {
         .collect()
 }
 
-/// "2 条（双通道）": the channel count comes from the memory controller (PawnIO live timings);
-/// without it only the stick count is known (two sticks can sit on one channel).
+/// "2 条（双通道）": the channel count comes from the memory controller (PawnIO live timings) or the
+/// SMBIOS slot names (`smbios_channels`); without either only the stick count is known (two sticks
+/// can sit on one channel).
 fn channel_text(sticks: usize, channels: Option<u32>) -> String {
     match (sticks, channels) {
         (0, _) => String::new(),
@@ -2079,6 +2105,25 @@ mod tests {
         assert_eq!(mem_maker("029E0000"), "Corsair 海盗船");
         assert_eq!(mem_maker("Kingston"), "Kingston");
         assert_eq!(real("To Be Filled By O.E.M.".into()), "");
+    }
+
+    #[test]
+    fn channels_from_slot_names() {
+        let c = |v: &[(&str, &str)]| smbios_channels(&v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>());
+        // the 13900KS's ROG STRIX Z690-A D4: 4 × DDR4, two per controller
+        let z690 = [("Controller0-ChannelA-DIMM0", "BANK 0"), ("Controller0-ChannelA-DIMM1", "BANK 0"), ("Controller1-ChannelA-DIMM0", "BANK 0"), ("Controller1-ChannelA-DIMM1", "BANK 0")];
+        assert_eq!(c(&z690), Some(2));
+        // two sticks on one controller: one channel
+        assert_eq!(c(&z690[..2]), Some(1));
+        assert_eq!(c(&[("ChannelA-DIMM0", "BANK 0"), ("ChannelB-DIMM0", "BANK 2")]), Some(2));
+        // BIOSTAR X870E VALKYRIE: the channel only in the bank locator
+        assert_eq!(c(&[("DIMM 1", "P0 CHANNEL A"), ("DIMM 1", "P0 CHANNEL B")]), Some(2));
+        // no channel named, or not a channel letter
+        assert_eq!(c(&[("DIMM0", "BANK 0"), ("DIMM0", "BANK 2")]), None);
+        assert_eq!(c(&[("DIMM_A1", "BANK 0"), ("ChannelA-DIMM0", "BANK 0")]), None);
+        assert_eq!(c(&[("CHANNEL ALPHA", "")]), None);
+        assert_eq!(c(&[]), None);
+        assert_eq!(channel_text(4, c(&z690)), "4 条（双通道）");
     }
 
     #[test]
