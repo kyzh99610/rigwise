@@ -667,8 +667,24 @@ pub(crate) fn url_encode(s: &str) -> String {
     o
 }
 
+/// Redirects as reqwest follows them (at most 10), except from HTTPS to plain HTTP: only the final
+/// address is checked against a maker's domains, and a plain-HTTP step in between could be sent
+/// anywhere on the way, e.g. to another (older) installer the same maker signed.
+pub(crate) fn https_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|a| {
+        if a.previous().len() >= 10 {
+            a.error("too many redirects")
+        } else if a.url().scheme() != "https" && a.previous().iter().any(|u| u.scheme() == "https") {
+            a.error("redirected from HTTPS to plain HTTP")
+        } else {
+            a.follow()
+        }
+    })
+}
+
 fn http_builder() -> reqwest::blocking::ClientBuilder {
     reqwest::blocking::Client::builder()
+        .redirect(https_redirects())
         .user_agent(concat!("RigWise/", env!("CARGO_PKG_VERSION"), " (Windows)"))
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(60 * 60))

@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPMODULE,
     TH32CS_SNAPMODULE32, TH32CS_SNAPPROCESS,
@@ -185,12 +185,29 @@ pub fn close(app: &str, list: &[Blocker]) -> CloseReport {
         util::log(&tr!("{app}：{name}（进程 {pid}）不在机灵为这个软件找到的名单里，没有动它", app, name = b.label, pid = b.pid));
         rep.failed.push(tr!("{name}：不在机灵找到的名单里，请重新扫描", name = b.label));
     }
-    let alive: Vec<(&Blocker, Owned)> = list.iter().filter_map(|b| still_running(b).map(|h| (*b, h))).collect();
+    let mut alive: Vec<(&Blocker, Owned)> = vec![];
+    let mut gone: Vec<&Blocker> = vec![];
+    for b in list {
+        match state(b) {
+            State::Running(h) => alive.push((b, h)),
+            State::Gone => gone.push(b),
+            State::Unknown => {
+                util::log(&tr!("{app}：查不到 {name}（进程 {pid}）现在的状态，没有动它", app, name = b.label, pid = b.pid));
+                rep.failed.push(tr!("{name}：查不到它现在的状态，请重新扫描", name = b.label));
+            }
+        }
+    }
     let services = service_pids();
+    // a service that didn't stop is never ended by force: the service manager refused (other
+    // services depend on it) or it is still shutting down (a database flushing to disk), and a
+    // service ended by force wouldn't be started again after the update
+    let mut kept: Vec<u32> = vec![];
     for (b, _) in alive.iter().filter(|(b, _)| !b.service.is_empty()) {
         // the process must still be the one that runs this service
         if services.get(&b.pid).map(|(n, _)| n.as_str()) != Some(b.service.as_str()) {
             util::log(&tr!("{app}：服务 {name} 已经不在原来的进程里运行，没有动它", app, name = b.label));
+            rep.failed.push(tr!("{name}：已经不在原来的进程里运行，请重新扫描", name = b.label));
+            kept.push(b.pid);
             continue;
         }
         match stop_service(&b.service) {
@@ -198,9 +215,14 @@ pub fn close(app: &str, list: &[Blocker]) -> CloseReport {
                 util::log(&tr!("{app}：已停止服务 {name}（{svc}），更新完后重新启动它", app, name = b.label, svc = b.service));
                 STOPPED.lock().unwrap_or_else(|e| e.into_inner()).push((app.to_string(), b.service.clone()));
             }
-            Err(e) => util::log(&tr!("{app}：服务 {name} 没能停下：{e}", app, name = b.label, e)),
+            Err(e) => {
+                util::log(&tr!("{app}：服务 {name} 没能停下：{e}", app, name = b.label, e));
+                rep.failed.push(tr!("{name}：后台服务没能停下，没有强行结束它（{e}）", name = b.label, e));
+                kept.push(b.pid);
+            }
         }
     }
+    alive.retain(|(b, _)| !kept.contains(&b.pid));
     let wins = top_windows();
     for (b, _) in alive.iter().filter(|(b, _)| b.service.is_empty()) {
         let mine: Vec<_> = wins.iter().filter(|(p, ..)| *p == b.pid).collect();
@@ -231,7 +253,7 @@ pub fn close(app: &str, list: &[Blocker]) -> CloseReport {
         }
     }
     // already gone before we got to it
-    for b in list.iter().filter(|b| !alive.iter().any(|(a, _)| a.pid == b.pid)) {
+    for b in gone {
         util::log(&tr!("{app}：{name} 已经不在运行了", app, name = b.label));
         rep.closed.push(b.label.clone());
     }
@@ -312,12 +334,30 @@ fn created(pid: u32) -> Option<u64> {
 }
 
 /// A handle to wait on, if the process is still the one that was found.
-fn still_running(b: &Blocker) -> Option<Owned> {
-    let h = Owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, b.pid) }.ok()?);
-    if times(h.0)? != b.created || unsafe { WaitForSingleObject(h.0, 0) } == WAIT_OBJECT_0 {
-        return None;
+enum State {
+    /// still the process `find` saw, with a handle that keeps its id from being reused
+    Running(Owned),
+    Gone,
+    /// couldn't be opened or read: not "closed", not to be touched
+    Unknown,
+}
+
+fn state(b: &Blocker) -> State {
+    let h = match unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, b.pid) } {
+        Ok(h) => Owned(h),
+        // no process with this id any more
+        Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => return State::Gone,
+        Err(_) => return State::Unknown,
+    };
+    if unsafe { WaitForSingleObject(h.0, 0) } == WAIT_OBJECT_0 {
+        return State::Gone;
     }
-    Some(h)
+    match times(h.0) {
+        Some(t) if t == b.created => State::Running(h),
+        // the id belongs to a newer process: the one `find` saw has exited
+        Some(_) => State::Gone,
+        None => State::Unknown,
+    }
 }
 
 /// Running services by process id: pid → (service name, display name).

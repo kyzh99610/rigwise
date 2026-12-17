@@ -2688,12 +2688,16 @@ function scheduleRender() {
    progress redraws the page several times a second, the "install now" button needed a second click (13900KS,
    2026-12-17; reproduced with DevTools input: 0 of 3 clicks arrived with a redraw in between). The
    redraw happens right after the click has been handled. A press held for over 2 s (a drag, or a
-   release the page never saw) stops holding redraws back. */
+   release the page never saw: a <select>'s own list, a scroll bar, a release outside the window)
+   stops holding redraws back, and the redraw held back until then happens at that moment. */
 let pressedAt = 0;
 let redrawLater = false;
+let redrawTimer = 0;
 function holdRedraw(): boolean {
-  if (pressedAt && Date.now() - pressedAt < 2000) {
+  const held = pressedAt ? Date.now() - pressedAt : Infinity;
+  if (held < 2000) {
     redrawLater = true;
+    if (!redrawTimer) redrawTimer = window.setTimeout(() => { redrawTimer = 0; if (redrawLater) render(); }, 2000 - held + 20);
     return true;
   }
   return false;

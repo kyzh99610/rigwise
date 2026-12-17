@@ -3472,5 +3472,13 @@
   "修好了：已从微软官方目录直接安装，重启后完成": "Réparé : installé directement depuis le catalogue officiel Microsoft, l'installation se termine après le redémarrage",
   "⚠ 官方目录直接安装：{message}": "⚠ Installation directe depuis le catalogue officiel : {message}",
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tout ce qui pouvait être fait automatiquement a été essayé, sans succès. Dernier recours : Paramètres → Système → Récupération → « Résoudre les problèmes à l'aide de Windows Update ». Cela réinstalle la version actuelle de Windows en conservant vos fichiers, applications et paramètres (environ 1 heure)",
-  "临时文件：程序运行时留下的，大多已经没用了。可以在“垃圾清理”里清理：正在用的，和最近 {h} 小时内改过的（多半还在用），都会跳过，所以那边算出来的可能比这里小得多。": "Fichiers temporaires laissés par les programmes en cours d'exécution ; la plupart ne servent plus. Nettoyables dans « Nettoyage » : les fichiers en cours d'utilisation et ceux modifiés dans les dernières {h} {h|heure|heures} (sans doute encore utilisés) sont ignorés, la taille y est donc parfois bien plus petite qu'ici."
+  "临时文件：程序运行时留下的，大多已经没用了。可以在“垃圾清理”里清理：正在用的，和最近 {h} 小时内改过的（多半还在用），都会跳过，所以那边算出来的可能比这里小得多。": "Fichiers temporaires laissés par les programmes en cours d'exécution ; la plupart ne servent plus. Nettoyables dans « Nettoyage » : les fichiers en cours d'utilisation et ceux modifiés dans les dernières {h} {h|heure|heures} (sans doute encore utilisés) sont ignorés, la taille y est donc parfois bien plus petite qu'ici.",
+  "{app}：查不到 {name}（进程 {pid}）现在的状态，没有动它": "{app} : impossible de vérifier l'état actuel de {name} (processus {pid}) ; laissé tel quel",
+  "{name}：查不到它现在的状态，请重新扫描": "{name} : impossible de vérifier son état actuel ; relancez l'analyse",
+  "{name}：已经不在原来的进程里运行，请重新扫描": "{name} : ne s'exécute plus dans le même processus ; relancez l'analyse",
+  "{name}：后台服务没能停下，没有强行结束它（{e}）": "{name} : le service d'arrière-plan ne s'est pas arrêté, il n'a donc pas été fermé de force ({e})",
+  "读不到 {dir} 的权限": "Impossible de lire les autorisations de {dir}",
+  "{dir} 不是机灵自己建的，也挪不开：{e}": "{dir} n'a pas été créé par RigWise et ne peut pas être mis de côté : {e}",
+  "{dir} 不是只有管理员能改的文件夹（可能是别的程序抢先建的），已经删掉重建": "{dir} pouvait être modifié par d'autres que les administrateurs (un autre programme l'a peut-être créé avant) ; supprimé et recréé",
+  "读不了文件夹：{e}": "Impossible de lire le dossier : {e}"
 }

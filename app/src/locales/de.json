@@ -3472,5 +3472,13 @@
   "修好了：已从微软官方目录直接安装，重启后完成": "Behoben: direkt aus dem offiziellen Microsoft-Katalog installiert, wird nach einem Neustart abgeschlossen",
   "⚠ 官方目录直接安装：{message}": "⚠ Direkte Installation aus dem offiziellen Katalog: {message}",
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)",
-  "临时文件：程序运行时留下的，大多已经没用了。可以在“垃圾清理”里清理：正在用的，和最近 {h} 小时内改过的（多半还在用），都会跳过，所以那边算出来的可能比这里小得多。": "Temporäre Dateien, die Programme beim Laufen hinterlassen; die meisten werden nicht mehr gebraucht. Unter „Bereinigung“ löschbar: Dateien in Benutzung und in den letzten {h} {h|Stunde|Stunden} geänderte Dateien (wahrscheinlich noch in Benutzung) werden übersprungen, daher kann die Größe dort viel kleiner sein als hier."
+  "临时文件：程序运行时留下的，大多已经没用了。可以在“垃圾清理”里清理：正在用的，和最近 {h} 小时内改过的（多半还在用），都会跳过，所以那边算出来的可能比这里小得多。": "Temporäre Dateien, die Programme beim Laufen hinterlassen; die meisten werden nicht mehr gebraucht. Unter „Bereinigung“ löschbar: Dateien in Benutzung und in den letzten {h} {h|Stunde|Stunden} geänderte Dateien (wahrscheinlich noch in Benutzung) werden übersprungen, daher kann die Größe dort viel kleiner sein als hier.",
+  "{app}：查不到 {name}（进程 {pid}）现在的状态，没有动它": "{app}: Der aktuelle Zustand von {name} (Prozess {pid}) ließ sich nicht prüfen; nicht angefasst",
+  "{name}：查不到它现在的状态，请重新扫描": "{name}: Der aktuelle Zustand ließ sich nicht prüfen; bitte erneut scannen",
+  "{name}：已经不在原来的进程里运行，请重新扫描": "{name}: läuft nicht mehr im selben Prozess; bitte erneut scannen",
+  "{name}：后台服务没能停下，没有强行结束它（{e}）": "{name}: Der Hintergrunddienst hat nicht angehalten und wurde deshalb nicht zwangsweise beendet ({e})",
+  "读不到 {dir} 的权限": "Die Berechtigungen von {dir} sind nicht lesbar",
+  "{dir} 不是机灵自己建的，也挪不开：{e}": "{dir} wurde nicht von RigWise angelegt und lässt sich nicht beiseiteschieben: {e}",
+  "{dir} 不是只有管理员能改的文件夹（可能是别的程序抢先建的），已经删掉重建": "{dir} konnte nicht nur von Administratoren geändert werden (vielleicht hat ein anderes Programm ihn zuerst angelegt); gelöscht und neu angelegt",
+  "读不了文件夹：{e}": "Der Ordner ist nicht lesbar: {e}"
 }

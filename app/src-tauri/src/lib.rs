@@ -1385,6 +1385,61 @@ fn documents_dir() -> String {
     }
 }
 
+/// The folders Windows itself lives in, from the system rather than from environment variables. A
+/// user's variables in `HKCU\Environment` (writable by any program with normal rights) override the
+/// system's and reach the elevated copy too: `ProgramData` pointed elsewhere moved the admin-only
+/// folder and Defender's MpCmdRun.exe to a folder that program owns, `windir` / `SystemRoot`
+/// moved expand.exe, Dism and sfc (the "SilentCleanup" trick). So run() sets them back first,
+/// for RigWise and everything it starts. Returns the names that differed.
+fn fix_system_paths() -> Vec<String> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetSystemWindowsDirectoryW};
+    use windows::Win32::UI::Shell::{
+        FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesCommon, FOLDERID_ProgramFilesCommonX86, FOLDERID_ProgramFilesX86,
+        KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
+    };
+    let dir = |f: unsafe fn(Option<&mut [u16]>) -> u32| {
+        let mut b = [0u16; 260];
+        let n = unsafe { f(Some(&mut b)) } as usize;
+        (n > 0 && n < b.len()).then(|| String::from_utf16_lossy(&b[..n]))
+    };
+    let (Some(win), Some(sys)) = (dir(GetSystemWindowsDirectoryW), dir(GetSystemDirectoryW)) else { return vec![] };
+    let mut changed = vec![];
+    let mut set = |name: &str, value: &str| {
+        if value.len() > 2 && std::env::var(name).ok().as_deref() != Some(value) {
+            // SAFETY: called first thing in run(), before Tauri or any other thread starts.
+            unsafe { std::env::set_var(name, value) };
+            changed.push(name.to_string());
+        }
+    };
+    // first, because the known folders below are stored as %SystemDrive%\… and expanded with them
+    set("SystemDrive", &win[..2]);
+    set("SystemRoot", &win);
+    set("windir", &win);
+    set("ComSpec", &format!("{sys}\\cmd.exe"));
+    let known = |id| match unsafe { SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None) } {
+        Ok(p) => {
+            let s = unsafe { p.to_string() }.unwrap_or_default();
+            unsafe { CoTaskMemFree(Some(p.0 as *const core::ffi::c_void)) };
+            s
+        }
+        Err(_) => String::new(),
+    };
+    for (id, names) in [
+        (&FOLDERID_ProgramData, &["ProgramData", "ALLUSERSPROFILE"][..]),
+        (&FOLDERID_ProgramFiles, &["ProgramFiles", "ProgramW6432"]),
+        (&FOLDERID_ProgramFilesX86, &["ProgramFiles(x86)"]),
+        (&FOLDERID_ProgramFilesCommon, &["CommonProgramFiles", "CommonProgramW6432"]),
+        (&FOLDERID_ProgramFilesCommonX86, &["CommonProgramFiles(x86)"]),
+    ] {
+        let v = known(id);
+        for n in names {
+            set(n, &v);
+        }
+    }
+    changed
+}
+
 /// Applies the above to this process (and so to everything it starts); returns the old value.
 fn clean_ps_module_path() -> Option<String> {
     let old = std::env::var("PSModulePath").ok()?;
@@ -1404,6 +1459,7 @@ fn clean_ps_module_path() -> Option<String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let dropped_env = drop_webview_overrides();
+    let system_paths = fix_system_paths();
     let pwsh_modules = clean_ps_module_path();
     // The installer's PawnIO page runs `RigWise.exe --install-pawnio`: a one-shot helper without a
     // window, so it takes no part in the single-instance check below.
@@ -1438,6 +1494,9 @@ pub fn run() {
     util::log(&tr!("RigWise {version} 启动（管理员：{admin}）", version = env!("CARGO_PKG_VERSION"), admin));
     if !dropped_env.is_empty() {
         util::log(&tr!("启动时忽略了会改变窗口运行方式的环境变量：{names}", names = dropped_env.join(", ")));
+    }
+    if !system_paths.is_empty() {
+        util::log(&format!("Environment variables set back to Windows' own folders: {}", system_paths.join(", ")));
     }
     if let Some(old) = pwsh_modules {
         util::log(&format!("PSModulePath without PowerShell 7's folders (was: {old})"));
@@ -1647,6 +1706,21 @@ mod code_tests {
 #[cfg(test)]
 mod live {
     use super::*;
+
+    /// What `fix_system_paths` sets on this PC, and that it changes nothing when the variables are
+    /// right. Changes this test process's environment: run on its own.
+    #[test]
+    #[ignore]
+    fn live_system_paths() {
+        println!("first run changed {:?}", fix_system_paths());
+        for n in ["SystemDrive", "SystemRoot", "windir", "ComSpec", "ProgramData", "ALLUSERSPROFILE", "ProgramFiles", "ProgramW6432", "ProgramFiles(x86)", "CommonProgramFiles", "CommonProgramW6432", "CommonProgramFiles(x86)"] {
+            println!("{n} = {}", util::env(n));
+        }
+        // SAFETY: the test runs on its own (see above)
+        unsafe { std::env::set_var("ProgramData", "C:\\Users\\Public\\fake") };
+        assert_eq!(fix_system_paths(), ["ProgramData"]);
+        assert!(fix_system_paths().is_empty());
+    }
 
     /// A debug build started on its own console (the admin relaunch) frees it at start; starting
     /// child processes must still work afterwards. Opens and closes one console window.

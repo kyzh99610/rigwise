@@ -247,12 +247,17 @@ fn secure_boot_2023(f: &Facts) -> Known {
     if let Some(e) = sb.error.filter(|e| *e != 0) {
         d.push(tr!("上次更换出错（错误码 {code}），多半是主板固件不接受。", code = format!("0x{e:X}")));
     }
-    if sb.confidence.to_ascii_lowercase().contains("paused") || sb.error.is_some_and(|e| e != 0) {
+    let refused = sb.confidence.to_ascii_lowercase().contains("paused") || sb.error.is_some_and(|e| e != 0);
+    if refused {
         how.push(tr!("到主板官网更新 BIOS：微软对这种情况的建议是先装主板厂商的新固件"));
     } else {
         how.push(tr!("主板厂商的新 BIOS 也常带有 2023 版证书，可以顺便看看主板官网"));
     }
-    k.set("bad", dev, sentences(&d), &how)
+    let mut k = k.set("bad", dev, sentences(&d), &how);
+    // Windows Update brings the new certificates to most PCs by itself, in stages, so while it is
+    // still Microsoft's turn the tip is information; a warning once the update failed or paused
+    k.mild = !refused;
+    k
 }
 
 /// PKfail (CVE-2024-8105, CERT/CC VU#455367): the platform key is a firmware vendor's test key whose
@@ -1103,7 +1108,9 @@ mod tests {
         assert_eq!(k.state, "bad");
         assert!(k.detail.contains("0x80070015") && k.how.len() == 2, "{k:?}");
         // no Servicing key: not started
-        assert_eq!(secure_boot_2023(&Facts { uefi: true, secure_boot_on: true, ..Default::default() }).state, "bad");
+        let k = secure_boot_2023(&Facts { uefi: true, secure_boot_on: true, ..Default::default() });
+        assert!(k.state == "bad" && k.mild, "not started yet, nothing failed: information");
+        assert!(!secure_boot_2023(&pc(true, "NotStarted", Some(0x8007_0015), "Temporarily Paused")).mild, "refused: a warning");
         assert_eq!(secure_boot_2023(&Facts::default()).state, "none");
         // PKfail
         assert!(test_key(b"\x30\x82..CN=DO NOT TRUST - AMI Test PK..") && !test_key(b"CN=ASUSTeK MotherBoard PK Certificate"));

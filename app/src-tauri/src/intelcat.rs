@@ -523,6 +523,9 @@ pub fn install(group: &[Offer], s: &Settings, rep: &Reporter) -> ItemResult {
         rep.send(&item, "install", &tr!("Intel 的安装程序已经打开：请在它的窗口里按提示点完。机灵会等它结束，再确认设备用上了新驱动"));
     }
     log(&format!("Intel install: {} {} ({}) {:?}", o.package, o.version, name, o.options));
+    // a device already waiting for a restart (a driver installed earlier in this run) says nothing
+    // about what Intel's installer does
+    let waited_before: Vec<bool> = group.iter().map(|g| system::device_waits_for_restart(&g.instance)).collect();
     let lingering = || rep.send(&item, "install", &tr!("新驱动已经装上，正在等 Intel 的安装程序关闭…"));
     let waited = match util::run_and_wait(&file, &o.options, || all_in(group), lingering, LINGER, MAX_WAIT) {
         Ok(w) => w,
@@ -550,7 +553,7 @@ pub fn install(group: &[Offer], s: &Settings, rep: &Reporter) -> ItemResult {
         r.message = tr!("已更新到 {v}", v = o.version);
     } else if waited.timed_out {
         r.message = tr!("Intel 的安装程序 2 小时还没结束，机灵不再等它；装完后重新扫描就能看到结果");
-    } else if matches!(code, Some(3010) | Some(1641)) || (code == Some(0) && group.iter().any(|g| system::device_waits_for_restart(&g.instance))) {
+    } else if matches!(code, Some(3010) | Some(1641)) || (code == Some(0) && group.iter().zip(&waited_before).any(|(g, before)| !before && system::device_waits_for_restart(&g.instance))) {
         // the installer says so (3010 / 1641), or the device itself waits for a restart
         r.ok = true;
         r.reboot = true;

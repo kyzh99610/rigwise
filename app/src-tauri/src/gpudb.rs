@@ -22,6 +22,14 @@ pub fn chip(vendor: u16, device: u16) -> Option<Chip> {
     Some(Chip { code, arch: arch(code)?, mobile })
 }
 
+/// Whether a card with this chip (`chip(..).code`) can use Resizable BAR at all, so that "it is off"
+/// is worth telling: NVIDIA from Ampere (RTX 30), AMD from RDNA 2 (RX 6000, Smart Access Memory),
+/// every Intel Arc. Turing (RTX 20, GTX 16), Pascal and older, AMD's RX 5000 and older and
+/// integrated graphics can't, and an unknown chip says nothing.
+pub fn rebar_capable(code: &str) -> bool {
+    ["GA1", "AD1", "GB2", "Navi 2", "Navi 3", "Navi 4", "DG2", "Battlemage"].iter().any(|p| code.starts_with(p))
+}
+
 fn arch(code: &str) -> Option<&'static str> {
     const ARCH: &[(&str, &str)] = &[
         ("TU1", "Turing"),

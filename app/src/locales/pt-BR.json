@@ -3472,5 +3472,13 @@
   "修好了：已从微软官方目录直接安装，重启后完成": "Corrigido: instalado direto do catálogo oficial da Microsoft; será concluído depois de reiniciar",
   "⚠ 官方目录直接安装：{message}": "⚠ Instalação direta do catálogo oficial: {message}",
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tudo o que podia ser feito automaticamente foi tentado e ainda não instala. Último recurso: Configurações → Sistema → Recuperação → “Corrigir problemas usando o Windows Update”, que reinstala a versão atual do Windows mantendo arquivos, aplicativos e configurações (cerca de 1 hora)",
-  "临时文件：程序运行时留下的，大多已经没用了。可以在“垃圾清理”里清理：正在用的，和最近 {h} 小时内改过的（多半还在用），都会跳过，所以那边算出来的可能比这里小得多。": "Arquivos temporários deixados pelos programas enquanto rodam; a maioria não serve mais. Limpe-os em “Limpeza de arquivos”: os que estão em uso e os alterados nas últimas {h} {h|hora|horas} (provavelmente ainda em uso) são pulados, então o tamanho lá pode ser bem menor que aqui."
+  "临时文件：程序运行时留下的，大多已经没用了。可以在“垃圾清理”里清理：正在用的，和最近 {h} 小时内改过的（多半还在用），都会跳过，所以那边算出来的可能比这里小得多。": "Arquivos temporários deixados pelos programas enquanto rodam; a maioria não serve mais. Limpe-os em “Limpeza de arquivos”: os que estão em uso e os alterados nas últimas {h} {h|hora|horas} (provavelmente ainda em uso) são pulados, então o tamanho lá pode ser bem menor que aqui.",
+  "{app}：查不到 {name}（进程 {pid}）现在的状态，没有动它": "{app}: não foi possível verificar o estado atual de {name} (processo {pid}); não foi mexido",
+  "{name}：查不到它现在的状态，请重新扫描": "{name}: não foi possível verificar o estado atual; verifique novamente",
+  "{name}：已经不在原来的进程里运行，请重新扫描": "{name}: não está mais em execução no mesmo processo; verifique novamente",
+  "{name}：后台服务没能停下，没有强行结束它（{e}）": "{name}: o serviço em segundo plano não parou, então não foi encerrado à força ({e})",
+  "读不到 {dir} 的权限": "Não é possível ler as permissões de {dir}",
+  "{dir} 不是机灵自己建的，也挪不开：{e}": "{dir} não foi criada pelo RigWise e não pode ser movida: {e}",
+  "{dir} 不是只有管理员能改的文件夹（可能是别的程序抢先建的），已经删掉重建": "{dir} podia ser alterada por outros, não só por administradores (talvez outro programa a tenha criado antes); excluída e criada de novo",
+  "读不了文件夹：{e}": "Não é possível ler a pasta: {e}"
 }

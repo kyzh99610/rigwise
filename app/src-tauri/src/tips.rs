@@ -1155,7 +1155,8 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         }
         // Resizable BAR for every card maker: NVML's BAR1 for NVIDIA, the window Windows assigned otherwise
         let vram = g.nv.as_ref().map(|n| n.mem_total).filter(|m| *m > 0).unwrap_or(g.vram);
-        if g.rebar == Some(false) && vram > 2 * 1073741824 {
+        // only cards that can use it: an RTX 20 or RX 5000 card always shows the 256 MB window
+        if g.rebar == Some(false) && vram > 2 * 1073741824 && crate::gpudb::rebar_capable(&g.chip) {
             let title = if g.vendor == "AMD" { tr!("Smart Access Memory（可调整大小 BAR）没开") } else { tr!("可调整大小 BAR（Resizable BAR）没开") };
             if h.board.laptop {
                 t.push(tip(
@@ -1863,7 +1864,7 @@ mod tests {
         let mut h = crate::hw::HwInfo::default();
         h.board.laptop = true;
         h.batteries = vec![crate::battery::Battery { design: 90005, full: 62948, health: Some(69.94), ..Default::default() }];
-        let mut card = crate::hw::GpuInfo { name: "AMD Radeon RX 6800M".into(), vendor: "AMD".into(), vram: 12 << 30, bar: 16 << 30, rebar: Some(true), ..Default::default() };
+        let mut card = crate::hw::GpuInfo { name: "AMD Radeon RX 6800M".into(), vendor: "AMD".into(), chip: "Navi 22".into(), vram: 12 << 30, bar: 16 << 30, rebar: Some(true), ..Default::default() };
         h.gpus = vec![card.clone()];
         let t = super::tips(&h, false);
         let b: Vec<_> = t.iter().filter(|x| x.id == "5e0b7a41").collect();
@@ -1874,9 +1875,15 @@ mod tests {
         // the same card with the classic 256 MB window: the tip under AMD's name, info level on a laptop
         card.bar = 256 << 20;
         card.rebar = Some(false);
-        h.gpus = vec![card];
+        h.gpus = vec![card.clone()];
         let r: Vec<_> = super::tips(&h, false).into_iter().filter(|x| x.id == "c1feff35").collect();
         assert_eq!((r[0].level.as_str(), r[0].title.as_str()), ("info", "Smart Access Memory（可调整大小 BAR）没开"));
+        // cards that can't use it, or an unknown chip: nothing to switch on
+        for chip in ["Navi 10", "TU106", "", "Raphael"] {
+            card.chip = chip.into();
+            h.gpus = vec![card.clone()];
+            assert!(!super::tips(&h, false).iter().any(|x| x.id == "c1feff35"), "{chip}");
+        }
         // below 60 %: a warning that starts with the replacement
         h.batteries[0].health = Some(55.0);
         let b = super::tips(&h, false).into_iter().find(|x| x.id == "5e0b7a41").unwrap();

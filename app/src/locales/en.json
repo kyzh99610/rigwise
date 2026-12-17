@@ -3472,5 +3472,13 @@
   "修好了：已从微软官方目录直接安装，重启后完成": "Fixed: installed directly from the Microsoft Update Catalog; restart to finish",
   "⚠ 官方目录直接安装：{message}": "⚠ Direct install from Microsoft Update Catalog: {message}",
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)",
-  "临时文件：程序运行时留下的，大多已经没用了。可以在“垃圾清理”里清理：正在用的，和最近 {h} 小时内改过的（多半还在用），都会跳过，所以那边算出来的可能比这里小得多。": "Temporary files left by programs as they run; most are no longer needed. Clean them under Junk cleanup: files in use, and files changed in the last {h} {h|hour|hours} (probably still in use), are skipped, so the size there can be far smaller than here."
+  "临时文件：程序运行时留下的，大多已经没用了。可以在“垃圾清理”里清理：正在用的，和最近 {h} 小时内改过的（多半还在用），都会跳过，所以那边算出来的可能比这里小得多。": "Temporary files left by programs as they run; most are no longer needed. Clean them under Junk cleanup: files in use, and files changed in the last {h} {h|hour|hours} (probably still in use), are skipped, so the size there can be far smaller than here.",
+  "{app}：查不到 {name}（进程 {pid}）现在的状态，没有动它": "{app}: couldn't check the current state of {name} (process {pid}); left alone",
+  "{name}：查不到它现在的状态，请重新扫描": "{name}: couldn't check its current state; scan again",
+  "{name}：已经不在原来的进程里运行，请重新扫描": "{name}: no longer runs in the same process; scan again",
+  "{name}：后台服务没能停下，没有强行结束它（{e}）": "{name}: the background service didn't stop, so it wasn't ended by force ({e})",
+  "读不到 {dir} 的权限": "Can't read the permissions of {dir}",
+  "{dir} 不是机灵自己建的，也挪不开：{e}": "{dir} wasn't created by RigWise and can't be moved aside: {e}",
+  "{dir} 不是只有管理员能改的文件夹（可能是别的程序抢先建的），已经删掉重建": "{dir} could be changed by others, not only administrators (another program may have created it first); deleted and created again",
+  "读不了文件夹：{e}": "Can't read the folder: {e}"
 }

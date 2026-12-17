@@ -146,7 +146,7 @@ fn admin_downloads_dir() -> PathBuf {
     let base = program_data_base();
     let d = base.join("downloads");
     if !DOWNLOADS_SECURED.load(Ordering::SeqCst) || !d.is_dir() {
-        match secure_dir(&base).and_then(|_| secure_dir(&d)) {
+        match secure_base(&base).and_then(|_| secure_dir(&d)) {
             Ok(()) => DOWNLOADS_SECURED.store(true, Ordering::SeqCst),
             Err(e) => log(&tr!("下载文件夹 {dir} 的权限没设置好：{e}", dir = d.display(), e)),
         }
@@ -156,6 +156,132 @@ fn admin_downloads_dir() -> PathBuf {
 
 fn is_link(p: &Path) -> bool {
     fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+}
+
+/// `secure_dir` for %ProgramData%\RigWise itself. A program with normal rights can create folders
+/// in %ProgramData%, so if it made this one before RigWise first ran elevated (or put something in
+/// it while it wasn't locked yet), it owns the folder or what is inside, and keeps the right to
+/// change them after `secure_dir` has locked the folder itself: an installer swapped between its
+/// checks and its start, a forged cache or approval. So a folder that isn't admin-only already is
+/// moved aside and deleted with everything in it (caches, downloads and approvals, which only cost
+/// a new lookup or a new click), and a folder made just now is emptied once it is locked.
+fn secure_base(base: &Path) -> Result<(), String> {
+    let unsafe_now = !is_link(base) && base.is_dir() && {
+        // can't read its permissions: neither trust it nor throw away what is in it
+        let s = sddl_of(base).ok_or_else(|| tr!("读不到 {dir} 的权限", dir = base.display()))?;
+        !admin_only_sddl(&s)
+    };
+    if unsafe_now {
+        let ms = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let aside = base.with_file_name(format!("RigWise.untrusted-{ms}"));
+        fs::rename(base, &aside).map_err(|e| tr!("{dir} 不是机灵自己建的，也挪不开：{e}", dir = base.display(), e))?;
+        let _ = fs::remove_dir_all(&aside);
+        log(&tr!("{dir} 不是只有管理员能改的文件夹（可能是别的程序抢先建的），已经删掉重建", dir = base.display()));
+    }
+    let fresh = !base.exists();
+    secure_dir(base)?;
+    if fresh {
+        for e in fs::read_dir(base).map_err(|e| tr!("读不了文件夹：{e}", e))?.flatten() {
+            let p = e.path();
+            // remove_dir_all removes a link itself, never what it points to
+            let gone = if e.file_type().is_ok_and(|t| t.is_dir()) { fs::remove_dir_all(&p) } else { fs::remove_file(&p) };
+            gone.map_err(|e| tr!("{dir} 不是机灵自己建的，也挪不开：{e}", dir = p.display(), e))?;
+        }
+    }
+    Ok(())
+}
+
+/// The owner and permissions of a file or folder as SDDL text ("O:BAD:PAI(A;OICI;FA;;;SY)…").
+fn sddl_of(p: &Path) -> Option<String> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+    };
+    use windows::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+    use windows::core::{HSTRING, PWSTR};
+    let info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    let name = HSTRING::from(p.as_os_str());
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    let r = unsafe { GetNamedSecurityInfoW(&name, SE_FILE_OBJECT, info, None, None, None, None, &mut sd) };
+    if r.is_err() {
+        return None;
+    }
+    let mut text = PWSTR::null();
+    let ok = unsafe { ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, info, &mut text, None) };
+    unsafe { LocalFree(Some(HLOCAL(sd.0))) };
+    ok.ok()?;
+    let s = unsafe { text.to_string() }.ok();
+    unsafe { LocalFree(Some(HLOCAL(text.0 as *mut core::ffi::c_void))) };
+    s
+}
+
+/// Whether SDDL text describes something only SYSTEM and Administrators can change: owned by one of
+/// them, and every allow entry for anyone else read-only (Explorer's "Continue" button adds a read
+/// entry for the user who clicked it). Unknown rights count as write.
+fn admin_only_sddl(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("O:") else { return false };
+    let Some(d) = rest.find("D:") else { return false };
+    if !matches!(&rest[..d], "BA" | "SY" | "S-1-5-32-544" | "S-1-5-18") {
+        return false;
+    }
+    let dacl = &rest[d + 2..];
+    let Some(open) = dacl.find('(') else { return false };
+    let aces = &dacl[open..];
+    aces.trim_start_matches('(').trim_end_matches(')').split(")(").all(|ace| {
+        let f: Vec<&str> = ace.split(';').collect();
+        if f.len() < 6 {
+            return false;
+        }
+        let admin = matches!(f[5], "BA" | "SY" | "S-1-5-32-544" | "S-1-5-18");
+        match f[0] {
+            "D" => true,
+            "A" => admin || sddl_rights(f[2]).is_some_and(|r| r & WRITE_RIGHTS == 0),
+            _ => false,
+        }
+    })
+}
+
+/// Any of these lets a holder change a file or folder, its contents or its permissions: write /
+/// add file (0x2), append / add folder (0x4), write extended attributes (0x10), delete child
+/// (0x40), write attributes (0x100), DELETE, WRITE_DAC, WRITE_OWNER, GENERIC_ALL, GENERIC_WRITE.
+const WRITE_RIGHTS: u32 = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000;
+
+/// The access mask of an SDDL rights field: hex ("0x1200a9") or two-letter codes ("FR", "DCLCRPCR").
+fn sddl_rights(r: &str) -> Option<u32> {
+    if let Some(h) = r.strip_prefix("0x").or_else(|| r.strip_prefix("0X")) {
+        return u32::from_str_radix(h, 16).ok();
+    }
+    if r.len() % 2 != 0 {
+        return None;
+    }
+    let mut mask = 0u32;
+    for i in (0..r.len()).step_by(2) {
+        mask |= match r.get(i..i + 2)? {
+            "FA" => 0x1F01FF,
+            "FR" => 0x120089,
+            "FW" => 0x120116,
+            "FX" => 0x1200A0,
+            "GA" => 0x10000000,
+            "GR" => 0x80000000,
+            "GW" => 0x40000000,
+            "GX" => 0x20000000,
+            "RC" => 0x20000,
+            "SD" => 0x10000,
+            "WD" => 0x40000,
+            "WO" => 0x80000,
+            "CC" => 0x1,
+            "DC" => 0x2,
+            "LC" => 0x4,
+            "SW" => 0x8,
+            "RP" => 0x10,
+            "WP" => 0x20,
+            "DT" => 0x40,
+            "LO" => 0x80,
+            "CR" => 0x100,
+            _ => return None,
+        };
+    }
+    Some(mask)
 }
 
 /// Create `p` (if needed) and make it a folder only SYSTEM and Administrators can use:
@@ -483,8 +609,15 @@ pub fn run_cmd(mut cmd: Command, timeout: Duration) -> Result<CmdOut, String> {
 /// Run a PowerShell script. Output is forced to UTF-8. Extra values are passed as
 /// environment variables (KU_ARG0, KU_ARG1, ...) so paths never need quoting.
 pub fn powershell(script: &str, args: &[&str], timeout: Duration) -> Result<CmdOut, String> {
+    // Windows PowerShell puts the user's own Documents\WindowsPowerShell\Modules first in its module
+    // path at start, whatever PSModulePath says, and loads a cmdlet's module from the first folder
+    // that has one: a module planted there by a program with normal rights ran in the elevated app
+    // and answered Get-AuthenticodeSignature for it (checked 2026-12-17 with a stand-in module).
+    // So before any cmdlet the script looks only in Windows' own and Program Files' module folders,
+    // both from the system's API, not from environment variables.
     let full = format!(
-        "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8;{script}"
+        "$env:PSModulePath=[IO.Path]::Combine([Environment]::SystemDirectory,'WindowsPowerShell\\v1.0\\Modules')+';'+[IO.Path]::Combine([Environment]::GetFolderPath('ProgramFiles'),'WindowsPowerShell\\Modules');\
+         $ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8;{script}"
     );
     let mut cmd = Command::new("powershell.exe");
     cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &full]);
@@ -1038,6 +1171,39 @@ pub fn native_arch() -> String {
 #[cfg(test)]
 mod stream_tests {
     use super::*;
+
+    #[test]
+    fn admin_only_folder() {
+        // what secure_dir leaves: owner Administrators, SYSTEM and Administrators only
+        assert!(admin_only_sddl("O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"));
+        // plus the read entry Explorer's "Continue" adds for the user who clicked it
+        assert!(admin_only_sddl("O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;S-1-5-21-1-2-3-1001)"));
+        // made by a program with normal rights: the user owns it
+        assert!(!admin_only_sddl("O:S-1-5-21-1-2-3-1001D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"));
+        // never locked: what %ProgramData% hands down (Users may add files and folders)
+        assert!(!admin_only_sddl(
+            "O:BAD:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIIOID;GA;;;CO)(A;OICIID;0x1200a9;;;BU)(A;CIID;DCLCRPCR;;;BU)"
+        ));
+        // someone else may write, change permissions or take ownership
+        assert!(!admin_only_sddl("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;FW;;;AU)"));
+        assert!(!admin_only_sddl("O:BAD:P(A;OICI;FA;;;BA)(A;;WD;;;S-1-5-21-1-2-3-1001)"));
+        assert!(!admin_only_sddl("O:BAD:P(A;OICI;FA;;;BA)(A;;XX;;;WD)"));
+        // a deny entry only takes rights away
+        assert!(admin_only_sddl("O:SYD:P(D;;FA;;;WD)(A;OICI;FA;;;BA)"));
+        assert!(!admin_only_sddl(""));
+        assert!(!admin_only_sddl("O:BA"));
+        assert_eq!(sddl_rights("DCLCRPCR"), Some(0x2 | 0x4 | 0x10 | 0x100));
+        assert_eq!(sddl_rights("0x1200a9"), Some(0x1200a9));
+        assert_eq!(sddl_rights("FRX"), None);
+    }
+
+    /// The folder this test runs in belongs to the user, so it isn't admin-only.
+    #[test]
+    fn temp_folder_is_not_admin_only() {
+        let s = sddl_of(&std::env::temp_dir()).expect("SDDL of %TEMP%");
+        assert!(s.starts_with("O:"), "{s}");
+        assert!(!admin_only_sddl(&s), "{s}");
+    }
 
     #[test]
     fn copy_tree_keeps_existing_files() {
