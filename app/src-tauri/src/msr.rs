@@ -263,10 +263,15 @@ const MCH_PP1_TEMPERATURE: u64 = 0x5980;
 
 /// Where MCHBAR 0x5980 is known to be the integrated graphics temperature. Tiger Lake-H (AERO 15,
 /// 2026-12-17): idle 46–48 °C, 55–60 °C under a WebGL load on the UHD Graphics while the IA cores
-/// stayed at 45–48 °C (0x597C), within 1 °C of HWiNFO 8.60 "CPU GT Cores (Graphics)". Other
-/// generations: compare the diagnostics file's MCHBAR 0x5978–0x5980 with HWiNFO first.
+/// stayed at 45–48 °C (0x597C), within 1 °C of HWiNFO 8.60 "CPU GT Cores (Graphics)". Raptor Lake
+/// (13900KS, 2026-12-17, elevated, `live_mch_poll` every 250 ms for 12 s): 0x5980 read 42–44 °C
+/// while HWiNFO 8.60's "CPU GT Cores (Graphics)" showed 42–46 °C, with the package at 56–75 °C;
+/// there 0x5978 and 0x597C both follow the package. That board switches the iGPU off (no graphics
+/// load to try), and the sensor still reads, so the monitor shows it only when Windows has the
+/// integrated graphics (`system::intel_igpu_present`). Other generations: compare the diagnostics
+/// file's MCHBAR 0x5978–0x5980 with HWiNFO first.
 fn gt_temp_checked(family: u32, model: u32) -> bool {
-    family == 6 && matches!(model, 0x8C | 0x8D)
+    family == 6 && matches!(model, 0x8C | 0x8D | 0xB7)
 }
 
 fn gt_temp(raw: u64, tjmax: f64) -> Option<f64> {
@@ -334,7 +339,7 @@ impl CpuMon {
                     pkg: Energy::new(PKG_ENERGY_STATUS),
                     pp0: Energy::new(PP0_ENERGY_STATUS),
                     pp1: Energy::new(PP1_ENERGY_STATUS),
-                    mch: if gt_temp_checked(family, model) { ring0::module(Mod::IntelMchbar).ok() } else { None },
+                    mch: if gt_temp_checked(family, model) && crate::system::intel_igpu_present() { ring0::module(Mod::IntelMchbar).ok() } else { None },
                     single_die: false,
                     ccd_base: 0,
                     ccds: 0,
@@ -555,13 +560,13 @@ pub fn measure_bclk() -> Result<Bclk, String> {
     if hz <= 0.0 {
         return Err(tr!("读不到时间戳计数器的频率"));
     }
-    let lps = first_lps();
+    let lps = bclk_cores(&first_lps());
     let mut v: Vec<f64> = std::thread::spawn(move || {
         let _keep = Affinity::save();
         let rd = |r: u64| m.call1("ioctl_read_msr", &[r]).ok();
         let mut out = vec![];
-        // one measurement on each of up to 8 cores, about 30 ms each
-        for lp in lps.iter().take(8) {
+        // one measurement on each core, about 30 ms each
+        for lp in &lps {
             {
                 if !on(lp) {
                     continue;
@@ -601,11 +606,39 @@ fn bclk_of(ratio: f64, ratio_after: f64, aperf: u64, tsc: u64, tsc_hz: f64) -> O
     (80.0..=150.0).contains(&mhz).then_some(mhz)
 }
 
-/// The median of the measurements, and the ones within 0.1 MHz of it: at least three must agree.
+/// The cores `measure_bclk` measures: up to 8, on hybrid CPUs up to 6 of each core type. The
+/// 13900KS's P-cores change their multiplier (54–58: Thermal Velocity Boost and the number of busy
+/// cores) within most 25-ms windows, so the first 8 cores, all P-cores there, rarely gave three
+/// measurements that agreed; its E-cores hold 46.
+fn bclk_cores(lps: &[Lp]) -> Vec<Lp> {
+    if lps.iter().any(|l| !l.kind.is_empty()) {
+        let mut out: Vec<Lp> = lps.iter().filter(|l| l.kind == "P").take(6).cloned().collect();
+        out.extend(lps.iter().filter(|l| l.kind != "P").take(6).cloned());
+        out
+    } else {
+        lps.iter().take(8).cloned().collect()
+    }
+}
+
+/// The measurements that agree: the most of them within 0.05 MHz of each other, at least three. A
+/// core that changes its multiplier in between, or idles for a moment, reads off to either side and
+/// the values scatter, while the cores that held their multiplier land in one narrow band. On a tie
+/// the higher band: a core reads low far more often than high (a raised multiplier is mostly caught
+/// by reading it before and after). 13900KS (2026-12-17, elevated, HWiNFO 8.60 showing 100.000):
+/// P-cores 99.80 / 99.88 / 100.61 with the rest changing their multiplier, E-cores 99.58–100.00 with
+/// seven of them between 99.96 and 100.00; the median ± 0.1 MHz this replaced saw only P-cores there
+/// and gave up.
 fn settle_bclk(v: &mut [f64]) -> Option<Bclk> {
+    const BAND: f64 = 0.05;
     v.sort_by(|a, b| a.total_cmp(b));
-    let med = *v.get(v.len() / 2)?;
-    let near: Vec<f64> = v.iter().copied().filter(|x| (x - med).abs() <= 0.1).collect();
+    let mut best = (0, 0);
+    for i in 0..v.len() {
+        let end = i + v[i..].iter().take_while(|x| **x - v[i] <= BAND).count();
+        if end - i >= best.1 - best.0 {
+            best = (i, end);
+        }
+    }
+    let near = &v[best.0..best.1];
     if near.len() < 3 {
         return None;
     }
@@ -761,7 +794,7 @@ pub fn dump() -> String {
                     Ok(v) => r.push_str(&format!("MCHBAR 0x59A0 (PL MMIO) = {v:#018X}\n")),
                     Err(c) => r.push_str(&format!("MCHBAR 0x59A0 : {}\n", ring0::err_text(c))),
                 }
-                // package / IA cores / graphics temperature in °C (checked on Tiger Lake only)
+                // package / IA cores / graphics temperature in °C (checked on Tiger Lake and Raptor Lake)
                 for o in [MCH_PKG_TEMPERATURE, MCH_PKG_TEMPERATURE + 4, MCH_PP1_TEMPERATURE] {
                     match mm.call1("ioctl_read_dword", &[o]) {
                         Ok(v) => r.push_str(&format!("MCHBAR {o:#06X} (temperature) = {:#010X}\n", v & 0xFFFF_FFFF)),
@@ -823,7 +856,10 @@ mod tests {
     #[test]
     #[ignore]
     fn live_bclk_aperf() {
-        println!("{:?}", super::measure_bclk());
+        // five times in a row, to see how steady the result is
+        for _ in 0..5 {
+            println!("{:?}", super::measure_bclk());
+        }
         println!("bus_mhz() now {:.4}", super::bus_mhz());
         // per core: the clock APERF gives against the TSC, and what clock.rs's add chain makes of the
         // same stretch by wall time and by the thread's own cycle time (interrupts excluded)
@@ -831,28 +867,38 @@ mod tests {
         let m = super::ring0::module(super::Mod::IntelMsr).unwrap();
         let hz = clock::tsc_hz();
         let lps = super::first_lps();
+        const MPERF: u64 = 0xE7;
+        let base = m.call1("ioctl_read_msr", &[super::PLATFORM_INFO]).map(|v| (v >> 8 & 0xFF) as f64).unwrap_or(0.0);
+        println!("TSC {:.4} MHz, base ratio {base}", hz / 1e6);
         std::thread::spawn(move || {
             let rd = |r: u64| m.call1("ioctl_read_msr", &[r]).unwrap();
-            for lp in &lps {
-                if !super::on(lp) {
-                    continue;
+            for round in 0..3 {
+                for lp in &lps {
+                    if !super::on(lp) {
+                        continue;
+                    }
+                    let w = std::time::Instant::now();
+                    while w.elapsed() < std::time::Duration::from_millis(5) {
+                        std::hint::black_box(clock::chain(2000));
+                    }
+                    let iters = 1_000_000u64;
+                    let (r0, m0, a0, c0, t0) = (rd(super::IA32_PERF_STATUS), rd(MPERF), rd(super::IA32_APERF), clock::thread_cycles(), clock::rdtsc());
+                    std::hint::black_box(clock::chain(iters));
+                    let (a1, m1, c1, t1, r1) = (rd(super::IA32_APERF), rd(MPERF), clock::thread_cycles(), clock::rdtsc(), rd(super::IA32_PERF_STATUS));
+                    let adds = (iters * clock::ADDS_PER_ITER) as f64;
+                    let secs = (t1 - t0) as f64 / hz;
+                    let aperf = (a1 - a0) as f64 / secs / 1e6;
+                    let wall = adds / secs / 1e6;
+                    let cyc = adds / ((c1 - c0) as f64 / hz) / 1e6;
+                    let (x0, x1) = (r0 >> 8 & 0xFF, r1 >> 8 & 0xFF);
+                    // MPERF against the TSC: 1.0 if it counts at the TSC's rate, base × 100 MHz / TSC
+                    // (1.00402 on the 13900KS) if at the nominal base clock; APERF / MPERF × base is the
+                    // average multiplier while in C0 if MPERF runs from the same bus clock
+                    let (dm, da, dt) = ((m1 - m0) as f64, (a1 - a0) as f64, (t1 - t0) as f64);
+                    println!("r{round} core {:>2} {} ratio {x0}/{x1}: APERF {aperf:.1} MHz (bus {:.3}), M/T {:.6}, A/M×base {:.4}, A/M×TSC/ratio {:.3}, chain wall {:+.2} %, chain cycles {cyc:.1} ({:+.2} %)",
+                        lp.core, lp.kind, aperf / x0.max(1) as f64, dm / dt, da / dm * base, da / dm * hz / 1e6 / x0.max(1) as f64,
+                        (wall / aperf - 1.0) * 100.0, (cyc / aperf - 1.0) * 100.0);
                 }
-                let w = std::time::Instant::now();
-                while w.elapsed() < std::time::Duration::from_millis(5) {
-                    std::hint::black_box(clock::chain(2000));
-                }
-                let iters = 1_000_000u64;
-                let (r0, a0, c0, t0) = (rd(super::IA32_PERF_STATUS), rd(super::IA32_APERF), clock::thread_cycles(), clock::rdtsc());
-                std::hint::black_box(clock::chain(iters));
-                let (a1, c1, t1, r1) = (rd(super::IA32_APERF), clock::thread_cycles(), clock::rdtsc(), rd(super::IA32_PERF_STATUS));
-                let adds = (iters * clock::ADDS_PER_ITER) as f64;
-                let secs = (t1 - t0) as f64 / hz;
-                let aperf = (a1 - a0) as f64 / secs / 1e6;
-                let wall = adds / secs / 1e6;
-                let cyc = adds / ((c1 - c0) as f64 / hz) / 1e6;
-                let (x0, x1) = (r0 >> 8 & 0xFF, r1 >> 8 & 0xFF);
-                println!("core {:>2} {} ratio {x0}/{x1}: APERF {aperf:.1} MHz (bus {:.3}), chain wall {wall:.1} ({:+.2} %), chain cycles {cyc:.1} ({:+.2} %)",
-                    lp.core, lp.kind, aperf / x0.max(1) as f64, (wall / aperf - 1.0) * 100.0, (cyc / aperf - 1.0) * 100.0);
             }
         })
         .join()
@@ -878,6 +924,33 @@ mod tests {
         assert!(s.samples == 3 && (s.mhz - 99.9967).abs() < 0.001 && (s.spread - 0.03).abs() < 1e-9, "{s:?}");
         let mut v = vec![99.9, 97.0, 103.0];
         assert!(super::settle_bclk(&mut v).is_none(), "no three agree");
+        // the 13900KS (2026-12-17, elevated): the P-cores that held their multiplier, then the E-cores
+        let p = [99.804, 99.878, 100.606];
+        let e = [99.989, 99.962, 99.937, 99.990, 99.999, 99.984, 99.901, 99.749, 99.879, 99.987, 99.634, 99.809, 99.994, 99.578, 99.801, 99.833];
+        assert!(super::settle_bclk(&mut p.to_vec()).is_none(), "P-cores alone, as before");
+        let mut v: Vec<f64> = p.iter().chain(&e).copied().collect();
+        let s = super::settle_bclk(&mut v).unwrap();
+        assert!(s.samples == 7 && (s.mhz - 99.986).abs() < 0.001 && (s.spread - 0.037).abs() < 1e-9, "{s:?}");
+        assert_eq!(crate::hw::bclk_kind(s.mhz), "", "no spread spectrum, as HWiNFO says");
+        // what the hardware read measures there: the first 6 P-cores and the first 6 E-cores
+        let mut v: Vec<f64> = [99.804, 99.878].iter().chain(&e[..6]).copied().collect();
+        let s = super::settle_bclk(&mut v).unwrap();
+        assert!(s.samples == 5 && (s.mhz - 99.985).abs() < 0.001, "{s:?}");
+        // a down-spread board: the band sits at 99.75 and the stray reads stay out
+        let mut v = vec![99.751, 99.748, 99.62, 99.753, 99.40, 100.2];
+        let s = super::settle_bclk(&mut v).unwrap();
+        assert!(s.samples == 3 && (s.mhz - 99.7507).abs() < 0.001 && crate::hw::bclk_kind(s.mhz) == "spread", "{s:?}");
+    }
+
+    #[test]
+    fn bclk_cores_take_both_types() {
+        let lp = |core: u32, kind: &str| crate::clock::Lp { id: core, group: 0, bit: core as u8, core, kind: kind.into() };
+        // 13900KS: 8 P-cores, then 16 E-cores
+        let hybrid: Vec<_> = (0..24).map(|c| lp(c, if c < 8 { "P" } else { "E" })).collect();
+        let picked: Vec<String> = super::bclk_cores(&hybrid).iter().map(|l| format!("{}{}", l.kind, l.core)).collect();
+        assert_eq!(picked, ["P0", "P1", "P2", "P3", "P4", "P5", "E8", "E9", "E10", "E11", "E12", "E13"]);
+        let plain: Vec<_> = (0..16).map(|c| lp(c, "")).collect();
+        assert_eq!(super::bclk_cores(&plain).len(), 8);
     }
     /// Tctl and the CCD temperatures read 20 times a second (RIGWISE_CCD_SECS, default 60), one line
     /// per read: unix ms, Tctl, CCD temperatures. The CCD sensor follows short bursts of work within
@@ -944,7 +1017,10 @@ mod tests {
         assert_eq!(super::gt_temp(0, 100.0), None);
         assert_eq!(super::gt_temp(0xFF, 100.0), None);
         assert!(super::gt_temp_checked(6, 0x8D));
-        assert!(!super::gt_temp_checked(6, 0xB7), "Raptor Lake: not checked yet");
+        // 13900KS: 0x2A–0x2C against HWiNFO's 42–46 °C
+        assert!(super::gt_temp_checked(6, 0xB7));
+        assert_eq!(super::gt_temp(0x2B, 100.0), Some(43.0));
+        assert!(!super::gt_temp_checked(6, 0x97), "Alder Lake: not checked yet");
     }
 
     #[test]

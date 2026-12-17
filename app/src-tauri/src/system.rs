@@ -243,6 +243,13 @@ pub fn intel_display_devices() -> Vec<String> {
     class_devices(&GUID_DEVCLASS_DISPLAY).into_iter().filter(|d| d.id.to_ascii_uppercase().starts_with("PCI\\VEN_8086&")).map(|d| d.name).collect()
 }
 
+/// Whether Windows has the processor's Intel integrated graphics (an Intel display device that
+/// `display::integrated` calls integrated): ASUS boards switch it off in the BIOS by default when a
+/// graphics card is in, the 13900KS's among them.
+pub fn intel_igpu_present() -> bool {
+    intel_display_devices().iter().any(|n| crate::display::integrated(n, "Intel") == Some(true))
+}
+
 /// A present device of one setup class, with what Win32_PnPSignedDriver reports for it: DeviceName
 /// (the INF's device description), DriverProviderName, DriverVersion, DriverDate (as "YYYY-MM-DD"),
 /// DeviceID (the instance id).

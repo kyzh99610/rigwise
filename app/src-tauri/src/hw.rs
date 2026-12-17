@@ -1805,7 +1805,7 @@ pub fn info() -> HwInfo {
     }
     let mut cpu = cpu(&sm);
     if cpu.vendor == "GenuineIntel" && intel_desktop_igpu(&cpu.name, cpu.model, cpu.mobile) {
-        cpu.igpu_off = !system::intel_display_devices().iter().any(|n| crate::display::integrated(n, "Intel") == Some(true));
+        cpu.igpu_off = !system::intel_igpu_present();
     }
     let mut board = board(&sm, ver);
     if cpu.vendor == "GenuineIntel" {
