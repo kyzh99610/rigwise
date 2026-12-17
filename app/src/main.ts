@@ -25,7 +25,7 @@ type WinUpdate = { id: string; title: string; kb: string; size: number; size_tex
 type GpuStatus = { name: string; vendor: string; installed: string; latest: string; update_available: boolean; download_url: string; details_url: string; release_date: string; driver_name: string; note: string };
 type Device = { name: string; provider: string; version: string; date: string; years: number; inbox: boolean; vendor: string; ids: string };
 type DeviceGroup = { key: string; name: string; hint: string; devices: Device[]; updates: number };
-type VendorLink = { label: string; reason: string; url: string; tool: string; installed: boolean; version: string; can_open: boolean; can_install: boolean; search: string };
+type VendorLink = { label: string; reason: string; url: string; tool: string; installed: boolean; version: string; can_open: boolean; can_install: boolean; search: string; found: { text: string; package: string; url: string }[]; checked: string };
 type DeviceGuide = {
   level: "warn" | "tip" | "info" | "ok"; key: string; kind: string; title: string; bus: string; devices: string[]; driver: string;
   generic: boolean; advice: string; pick: string; compare: string; url: string; url_label: string; search: string; dev_ids: string[];
@@ -304,7 +304,15 @@ function vendorLinkHtml(v: VendorLink) {
   else if (v.can_install) btns += `<button class="btn sm primary" data-act="vendor-install" data-tool="${esc(v.tool)}" ${busy ? "disabled" : ""}>${esc(t("安装"))}</button>`;
   if (v.search) btns += ` <button class="btn sm" data-act="copy" data-text="${esc(v.search)}" title="${esc(t("在官网搜索框里粘贴这个型号"))}">${esc(t("复制型号"))}</button>`;
   if (v.url && !v.can_open) btns += ` <button class="btn sm" data-act="url" data-url="${esc(v.url)}">${esc(t("打开官网"))}</button>`;
-  return `<div class="link-card"><div class="grow"><b>${esc(v.label)}</b>${state ? ` <span class="muted small">· ${esc(state)}</span>` : ""}<div class="meta">${esc(v.reason)}</div></div>
+  // the maker's own catalog compared with this PC (Intel: intelcat.rs)
+  const found = v.checked
+    ? `<div class="meta">${v.found.length ? `<span class="status warn">${esc(t("{n} 个更新", { n: v.found.length }))}</span> ` : ""}${esc(v.checked)}</div>
+      ${v.found
+        .map((f) => `<div class="found-row"><div class="grow"><b class="ver-new">${esc(f.text)}</b><div class="meta">${esc(f.package)}</div></div>
+          ${f.url ? `<button class="btn sm" data-act="url" data-url="${esc(f.url)}">${esc(t("官方页面"))}</button>` : ""}</div>`)
+        .join("")}`
+    : "";
+  return `<div class="link-card"><div class="grow"><b>${esc(v.label)}</b>${state ? ` <span class="muted small">· ${esc(state)}</span>` : ""}<div class="meta">${esc(v.reason)}</div>${found}</div>
     <div class="nowrap">${btns}</div></div>`;
 }
 
@@ -1329,7 +1337,9 @@ function installedCell(u: AppUpdate): string {
 }
 const appCount = () => S.apps?.updates.filter((u) => !u.ignored).length ?? 0;
 const nvUpdate = () => S.drv?.gpus.find((g) => g.vendor === "nvidia" && g.update_available);
-const drvCount = () => (S.drv ? S.drv.wu_drivers.filter((x) => !x.older).length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.length ?? 0) : 0);
+// newer drivers in a maker's own catalog (Intel) count too: RigWise shows them, the maker's tool or page installs them
+const vendorCount = () => S.drv?.vendor_links.reduce((n, v) => n + v.found.length, 0) ?? 0;
+const drvCount = () => (S.drv ? S.drv.wu_drivers.filter((x) => !x.older).length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.length ?? 0) + vendorCount() : 0);
 const wuCount = () => S.drv?.system_updates.length ?? 0;
 /** The catalog lookup was refused (throttled) or failed: "no driver to offer" is then not known. */
 const catIncomplete = () => !!S.cat && !S.catLoading && (S.cat.failed > 0 || !!S.cat.error);
@@ -1733,7 +1743,7 @@ function pageDrivers() {
     h += `<div class="panel gpu" style="margin-bottom:10px">
       ${isNvUpd ? `<input type="checkbox" data-sel="nvidia" ${S.nvidiaSel ? "checked" : ""} ${busy ? "disabled" : ""}>` : ""}
       <div class="grow"><div class="big">${esc(g.name)}</div>
-        <div class="meta">${esc(t("当前驱动 {version}", { version: g.installed || t("未知") }))}${g.latest ? ` · ${t("官方最新 {version}", { version: `<b class="${isNvUpd ? "ver-new" : ""}">${esc(g.latest)}</b>` })}` : ""}${g.release_date ? esc(t("（{v}）", { v: g.release_date })) : ""}${g.driver_name ? ` · ${esc(g.driver_name)}` : ""}</div>
+        <div class="meta">${esc(t("当前驱动 {version}", { version: g.installed || t("未知") }))}${g.latest ? ` · ${t("官方最新 {version}", { version: `<b class="${g.update_available ? "ver-new" : ""}">${esc(g.latest)}</b>` })}` : ""}${g.release_date ? esc(t("（{v}）", { v: g.release_date })) : ""}${g.driver_name ? ` · ${esc(g.driver_name)}` : ""}</div>
         <div class="meta">${esc(g.note)}</div>${isNvUpd ? statusHtml(S.drvStatus["nvidia"], true) : ""}</div>
       ${g.details_url ? `<button class="btn sm" data-act="url" data-url="${esc(g.details_url)}">${esc(t("官方页面"))}</button>` : ""}
       ${isNvUpd ? "" : g.vendor === "nvidia" && g.latest ? `<span class="status ok">${esc(t("最新"))}</span>` : ""}</div>`;
@@ -1764,7 +1774,7 @@ function pageDrivers() {
       .join("")}</table></div>`;
   if (d.guides.length) h += guidesHtml(d.guides);
   if (d.vendor_links.length)
-    h += `<h2>${esc(t("获取厂商最新版"))}</h2><p class="muted small">${esc(t("Windows 更新里的驱动经过微软认证，但不一定是最新版。NVIDIA 的最新版机灵会直接查；Intel 和 AMD 不公开最新版本号，由它们自己的官方工具检查。"))}</p>
+    h += `<h2>${esc(t("获取厂商最新版"))}</h2><p class="muted small">${esc(t("Windows 更新里的驱动经过微软认证，但不一定是最新版。NVIDIA 和 Intel 的最新版机灵会直接查（Intel 用的是它自己的驱动与支持助理读的那份目录）；AMD 不公开最新版本号，由它自己的官方软件检查。"))}</p>
       <div class="links">${d.vendor_links.map(vendorLinkHtml).join("")}</div>`;
   h += `<h2>${esc(t("设备驱动一览"))}</h2><p class="muted small">${esc(t("按类别列出这台电脑的硬件和正在用的驱动。“微软自带”表示由 Windows 自己维护，一般不需要单独更新。"))}</p>`;
   for (const g of d.groups) {

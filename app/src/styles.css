@@ -269,6 +269,8 @@ details.grp .tbl { margin-bottom: 12px; }
 .guide .g-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .link-card .grow, .tool .grow, .check-row .grow, .tool-line .grow { flex: 1; min-width: 0; }
 .link-card .nowrap { display: flex; gap: 6px; flex-shrink: 0; }
+.link-card .found-row { display: flex; gap: 10px; align-items: center; margin-top: 6px; }
+.link-card .found-row .grow { flex: 1; min-width: 0; }
 .err-info { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; line-height: 1.7; margin-top: 8px; }
 .fix-steps { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .panel.fail { border-left: 4px solid var(--bad); margin-bottom: 10px; }

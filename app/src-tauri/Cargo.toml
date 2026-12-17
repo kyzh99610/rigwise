@@ -34,6 +34,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["blocking"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_UpdateAgent", "Win32_System_Ole", "Win32_System_Variant", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_Security", "Win32_System_Threading", "Win32_System_Registry", "Win32_Globalization", "Win32_System_WindowsProgramming", "Win32_UI_WindowsAndMessaging", "Win32_System_Power", "Win32_System_Shutdown", "Win32_System_Ioctl", "Win32_System_IO", "Win32_System_SystemInformation", "Win32_System_Performance", "Win32_Graphics_Dxgi", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_ToolHelp", "Win32_Networking_WinHttp", "Win32_System_Console", "Win32_Security_Authorization", "Win32_System_TaskScheduler", "Win32_System_Services", "Wdk_Graphics_Direct3D", "Win32_Devices_Display", "Win32_Graphics_Gdi", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Environment"] }
 windows-core = "0.62"
 sha1 = "0.11"
+flate2 = "1"
 minisign-verify = "0.3.2"
 
 

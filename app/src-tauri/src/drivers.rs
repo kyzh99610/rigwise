@@ -13,6 +13,7 @@ use crate::apps::ItemResult;
 use crate::progress::Reporter;
 use crate::settings::Settings;
 use crate::system::{self, var_str, wmi_date, wmi_rows, Gpu, ProblemDevice};
+use crate::intelcat;
 use crate::vendortools;
 use crate::util::{self, fmt_size, log, sub_dir};
 use crate::verify::{self, ScanState, SigState};
@@ -73,7 +74,7 @@ pub struct DeviceGroup {
     pub updates: usize,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, Default)]
 pub struct VendorLink {
     pub label: String,
     pub reason: String,
@@ -87,6 +88,20 @@ pub struct VendorLink {
     pub can_install: bool,
     /// model to type into the site's search box ("" = none)
     pub search: String,
+    /// Newer drivers for this maker's devices (Intel: from its own driver catalog, `intelcat`).
+    pub found: Vec<VendorFound>,
+    /// What that lookup says ("" = no lookup).
+    pub checked: String,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct VendorFound {
+    /// "Intel(R) UHD Graphics：32.0.101.7092 → 32.0.101.7095"
+    pub text: String,
+    /// package name and release date
+    pub package: String,
+    /// the maker's download page for it
+    pub url: String,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -512,7 +527,8 @@ fn board_link(board_maker: &str, model_maker: &str, board_product: &str, system_
 }
 
 /// Official vendor tools / support pages for the newest drivers that Windows Update may not carry yet.
-/// `covered` = keys of the device guides; their generic links are left out.
+/// `covered` = keys of the device guides; their generic links are left out. `intel` = the
+/// comparison with Intel's own driver catalog (`intelcat`), when this PC has Intel devices.
 /// Windows' own USB mass-storage drivers: what an enclosure's bridge chip runs on. A USB hub chip
 /// of the same maker doesn't count: the 13900KS's board has an ASMedia ASM1074 hub (VID 174C,
 /// usbhub3.inf) and no enclosure, and got the enclosure-firmware card.
@@ -520,7 +536,7 @@ fn storage_bridge(inf: &str) -> bool {
     inf.eq_ignore_ascii_case("usbstor.inf") || inf.eq_ignore_ascii_case("uaspstor.inf")
 }
 
-fn vendor_links(board: Option<(String, String, String)>, pci: &[String], usb: &[String], bridges: &[String], covered: &[String]) -> Vec<VendorLink> {
+fn vendor_links(board: Option<(String, String, String)>, pci: &[String], usb: &[String], bridges: &[String], covered: &[String], intel: Option<&intelcat::Check>) -> Vec<VendorLink> {
     let mut v = Vec::new();
     if let Some((label, url, model)) = board {
         v.push(VendorLink {
@@ -533,6 +549,7 @@ fn vendor_links(board: Option<(String, String, String)>, pci: &[String], usb: &[
             can_open: false,
             can_install: false,
             search: model,
+            ..Default::default()
         });
     }
     let covers = |k: &str| covered.iter().any(|c| c == k || c.starts_with(&format!("{k}:")));
@@ -546,8 +563,9 @@ fn vendor_links(board: Option<(String, String, String)>, pci: &[String], usb: &[
         can_open: false,
         can_install: false,
         search: String::new(),
+        ..Default::default()
     };
-    // Intel and AMD check for their newest drivers in their own tools (no public lookup like NVIDIA's)
+    // AMD checks for its newest drivers in its own tool only; Intel's tool reads a catalog RigWise reads too (intelcat)
     let apps = if pci.iter().any(|x| x == "8086" || x == "1022" || x == "1002") { crate::apps::installed_apps() } else { Vec::new() };
     let tool_link = |tool: &str, label: String, found: String, missing: String, url: &str| {
         let st = vendortools::state(tool, &apps);
@@ -562,16 +580,21 @@ fn vendor_links(board: Option<(String, String, String)>, pci: &[String], usb: &[
             can_open: st.can_open,
             can_install: !have && vendortools::can_install(tool),
             search: String::new(),
+            ..Default::default()
         }
     };
     if pci.iter().any(|x| x == "8086") {
-        v.push(tool_link(
+        let mut l = tool_link(
             vendortools::INTEL_DSA,
             tr!("Intel 驱动与支持助理"),
-            tr!("检测到 Intel 硬件（芯片组 / 核显 / 无线网卡 / 蓝牙 / 管理引擎）。Intel 的最新驱动由这个官方工具检查：打开后它会扫描这台电脑，列出可以更新的驱动"),
-            tr!("检测到 Intel 硬件（芯片组 / 核显 / 无线网卡 / 蓝牙 / 管理引擎）。Intel 不公开“最新驱动”查询，最新版要用它自己的这个工具检查。可以从 winget 官方源安装，机灵会核对哈希和 Intel 的数字签名"),
+            tr!("检测到 Intel 硬件（芯片组 / 核显 / 无线网卡 / 蓝牙 / 管理引擎）。机灵按 Intel 官方驱动目录（这个工具用的同一份）比对版本；要装新版，打开这个工具，或者点“官方页面”从 Intel 下载"),
+            tr!("检测到 Intel 硬件（芯片组 / 核显 / 无线网卡 / 蓝牙 / 管理引擎）。机灵按 Intel 官方驱动目录（这个工具用的同一份）比对版本；要装新版，点“官方页面”从 Intel 下载，或者装上这个工具：从 winget 官方源安装，机灵会核对哈希和 Intel 的数字签名"),
             "https://www.intel.cn/content/www/cn/zh/support/detect.html",
-        ));
+        );
+        if let Some(c) = intel {
+            (l.checked, l.found) = intel_found(c);
+        }
+        v.push(l);
     }
     if pci.iter().any(|x| x == "1022" || x == "1002") {
         v.push(tool_link(
@@ -707,21 +730,60 @@ fn nvidia_status(g: &Gpu, os_build: &str, studio: bool) -> GpuStatus {
     st
 }
 
-fn other_gpu_status(g: &Gpu) -> GpuStatus {
-    let (note, page) = match g.vendor.as_str() {
-        "amd" => (tr!("AMD 显卡：Windows 更新会提供微软认证的驱动；最新版用 AMD 官方的 Adrenalin 软件获取"), "https://www.amd.com/zh-cn/support/download/drivers.html"),
-        "intel" => (tr!("Intel 显卡/核显：Windows 更新会提供微软认证的驱动；最新版用 Intel 驱动与支持助理获取"), "https://www.intel.cn/content/www/cn/zh/support/detect.html"),
-        _ => (tr!("这块显示设备的驱动由 Windows 更新负责"), ""),
+/// The Intel card's status line and rows from the catalog comparison.
+fn intel_found(c: &intelcat::Check) -> (String, Vec<VendorFound>) {
+    if !c.error.is_empty() {
+        return (tr!("这次没能读取 Intel 官方驱动目录：{e}", e = c.error), Vec::new());
+    }
+    let found: Vec<VendorFound> = c
+        .offers
+        .iter()
+        .map(|o| {
+            let (device, current, version) = (&o.device, &o.current, &o.version);
+            VendorFound {
+                text: if current.is_empty() { tr!("{device}：还没装驱动 → {version}", device, version) } else { tr!("{device}：{current} → {version}", device, current, version) },
+                package: if o.date.is_empty() { o.package.clone() } else { format!("{} · {}", o.package, o.date) },
+                url: o.url.clone(),
+            }
+        })
+        .collect();
+    let date = &c.data_date;
+    let checked = if found.is_empty() {
+        tr!("按 Intel 官方驱动目录（{date} 版）比对过，没有比现在用的更新的驱动", date)
+    } else {
+        tr!("按 Intel 官方驱动目录（{date} 版）比对，这些有新版：", date)
     };
+    (checked, found)
+}
+
+/// `intel` = the comparison with Intel's driver catalog: a newer driver it lists for this Intel
+/// GPU shows as the latest version, with Intel's download page.
+fn other_gpu_status(g: &Gpu, intel: Option<&intelcat::Check>) -> GpuStatus {
+    let (mut note, mut page) = match g.vendor.as_str() {
+        "amd" => (tr!("AMD 显卡：Windows 更新会提供微软认证的驱动；最新版用 AMD 官方的 Adrenalin 软件获取"), "https://www.amd.com/zh-cn/support/download/drivers.html".to_string()),
+        "intel" => (tr!("Intel 显卡/核显：Windows 更新会提供微软认证的驱动；最新版用 Intel 驱动与支持助理获取"), "https://www.intel.cn/content/www/cn/zh/support/detect.html".to_string()),
+        _ => (tr!("这块显示设备的驱动由 Windows 更新负责"), String::new()),
+    };
+    let (mut latest, mut date, mut update_available) = (String::new(), g.driver_date.clone(), false);
+    if let Some(c) = intel.filter(|c| g.vendor == "intel" && c.error.is_empty()) {
+        let pnp = g.pnp.to_uppercase();
+        match c.offers.iter().find(|o| !pnp.is_empty() && o.instance == pnp) {
+            Some(o) => {
+                (latest, date, update_available, page) = (o.version.clone(), o.date.clone(), true, o.url.clone());
+                note = tr!("Intel 官方驱动目录里有新版：用 Intel 驱动与支持助理安装，或者点“官方页面”从 Intel 下载安装");
+            }
+            None => note = tr!("Intel 官方驱动目录（{date} 版）里没有比这个更新的版本", date = c.data_date),
+        }
+    }
     GpuStatus {
         name: g.name.clone(),
         vendor: g.vendor.clone(),
         installed: if g.friendly_version.is_empty() { g.driver_version.clone() } else { format!("{} · {}", g.friendly_version, g.driver_version) },
-        latest: String::new(),
-        update_available: false,
+        latest,
+        update_available,
         download_url: String::new(),
-        details_url: page.into(),
-        release_date: g.driver_date.clone(),
+        details_url: page,
+        release_date: date,
         driver_name: String::new(),
         note,
     }
@@ -736,12 +798,10 @@ pub fn scan(s: &Settings) -> DriverScan {
     let (mut board_maker, mut model_maker, mut board_product, mut system_model, mut cpu) = Default::default();
     let mut raw = Vec::new();
     let mut build = String::new();
+    let mut intel = None;
     if let Ok(w) = system::wmi() {
         let gpus = system::gpus_numbered(&w);
         build = system::os_build();
-        for g in &gpus {
-            out.gpus.push(if g.vendor == "nvidia" { nvidia_status(g, &build, s.nvidia_studio) } else { other_gpu_status(g) });
-        }
         out.problem_devices = system::problem_devices(&w);
         let (groups, p, u, b, r) = inventory(&w);
         out.groups = groups;
@@ -749,6 +809,12 @@ pub fn scan(s: &Settings) -> DriverScan {
         usb = u;
         bridges = b;
         raw = r;
+        if pci.iter().any(|x| x == "8086") || usb.iter().any(|x| x.eq_ignore_ascii_case("8087")) {
+            intel = Some(intelcat::check(&raw, build.parse().unwrap_or(0)));
+        }
+        for g in &gpus {
+            out.gpus.push(if g.vendor == "nvidia" { nvidia_status(g, &build, s.nvidia_studio) } else { other_gpu_status(g, intel.as_ref()) });
+        }
         if let Some(r) = wmi_rows(&w, "SELECT Manufacturer, Product FROM Win32_BaseBoard").into_iter().next() {
             board_maker = var_str(r.get("Manufacturer"));
             board_product = var_str(r.get("Product"));
@@ -773,7 +839,7 @@ pub fn scan(s: &Settings) -> DriverScan {
         win11: build.parse::<u32>().map(|b| b >= 22000).unwrap_or(true),
     });
     let covered: Vec<String> = out.guides.iter().map(|g| g.key.clone()).collect();
-    out.vendor_links = vendor_links(board, &pci, &usb, &bridges, &covered);
+    out.vendor_links = vendor_links(board, &pci, &usb, &bridges, &covered, intel.as_ref());
     out.pending_restart = wu::pending_restart();
     for t in crate::wufix::pending_restart_titles() {
         if !out.pending_restart.contains(&t) {
@@ -1103,6 +1169,7 @@ mod tests {
     }
 
     use super::*;
+
     #[test]
     fn signed_as_part_of_windows() {
         assert!(super::windows_signed("Microsoft Windows"));
@@ -1113,7 +1180,7 @@ mod tests {
     fn enclosure_card_needs_a_storage_bridge() {
         let card = |usb: &[&str], bridges: &[&str]| {
             let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-            super::vendor_links(None, &[], &s(usb), &s(bridges), &[]).iter().any(|l| l.url.is_empty())
+            super::vendor_links(None, &[], &s(usb), &s(bridges), &[], None).iter().any(|l| l.url.is_empty())
         };
         // the 13900KS: ASMedia's ASM1074 USB hub on the board, no enclosure
         assert!(!card(&["174C"], &[]));
