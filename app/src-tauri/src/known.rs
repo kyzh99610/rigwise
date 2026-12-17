@@ -287,7 +287,7 @@ fn intel_csme(f: &Facts) -> Known {
     k.set(
         "bad",
         dev,
-        tr!("Intel 在 {adv} 里公布了芯片组管理引擎（ME）固件的安全漏洞，16.1.{fix} 起才全部修复，这台电脑是 {v}。这些漏洞要先在这台电脑上拿到管理员权限才能利用，危害有限；修复只能随主板厂商的 BIOS 或 ME 固件更新一起装。", adv = open.join(" / "), fix, v = f.me.trim()),
+        tr!("Intel 在 {adv} 里公布了芯片组管理引擎（ME）固件的安全漏洞，16.1.{fix} 起才全部修复。这些漏洞要先在这台电脑上拿到管理员权限才能利用，危害有限；修复只能随主板厂商的 BIOS 或 ME 固件更新一起装。", adv = open.join(" / "), fix),
         &[
             tr!("到主板官网看各版 BIOS 更新说明里写的 Intel ME 版本，刷上 ME 是 16.1.{fix} 或更新的 BIOS", fix),
             tr!("有的主板厂商还单独提供 Intel ME 固件更新工具，也可以用它"),
@@ -737,7 +737,7 @@ fn intel_i225_v1(f: &Facts) -> Known {
             "bad",
             dev,
             tr!("这是 I225 的第一版芯片。Intel 确认它和部分交换机、路由器连在 2.5G 速率时会丢包，速度掉到 1–10 Mbps；第二版起的芯片已经修复，旧芯片只能绕开。"),
-            &[tr!("把 Intel 网卡驱动更新到最新（1.0.0.30 以上的驱动配合主板厂商的网卡固件 NVM 1.38 以上，出问题时会自动降到 1 Gbps）"), tr!("或者在设备管理器 → 这块网卡 → 属性 → 高级 → 速度和双工模式，固定为 1.0 Gbps 全双工"), tr!("一定要用 2.5G 的话，只能换一块网卡（比如 PCIe 网卡）")],
+            &[tr!("把 Intel 网卡驱动更新到最新（1.0.0.30 以上的驱动配合主板厂商的网卡固件 NVM 1.38 以上，出问题时会自动降到 1 Gbps）"), tr!("或者在设备管理器 → 这块网卡 → 属性 → 高级 → 速度和双工，固定为 1.0 Gbps 全双工"), tr!("一定要用 2.5G 的话，只能换一块网卡（比如 PCIe 网卡）")],
         )
     } else {
         k.set("ok", dev, tr!("这是 I225 的第 {v} 版芯片，Intel 说这个问题在第 2 版起已经修复。", v = rev), &[])
@@ -749,6 +749,13 @@ fn intel_i225_v1(f: &Facts) -> Known {
 /// 2.22 from the board maker plus driver 2.1.3.15 (Windows 11 line) / 1.1.4.42 (Windows 10 line),
 /// after which EEE can be on again (Intel, 2023-12-04). The NVM version isn't readable here, so a
 /// current driver counts as fixed with that caveat in the text.
+///
+/// The Device Manager names in both entries' steps ("Speed & Duplex" → "1.0 Gbps Full Duplex",
+/// "Energy Efficient Ethernet") are Intel's own, from the [Strings.*] tables of its I225 / I226
+/// INF (2.1.5.15, read on the 13900KS 2026-12-17): zh-CN 速度和双工 / 1.0 Gbps 全双工 / 节能以太网,
+/// and so on for zh-TW, de, es, fr, it, ja, ko, pt-BR; it has no Russian table, so Russian Windows
+/// shows the English names and the Russian text keeps them. The EEE setting (*EEE) is only in the
+/// INF's I226 install sections: an I225 has none, which is why only the I226 entry mentions it.
 fn intel_i226_drops(f: &Facts) -> Known {
     let k = entry(
         "b31f6c92",
