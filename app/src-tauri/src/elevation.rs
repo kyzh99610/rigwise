@@ -165,7 +165,170 @@ pub fn relaunch_elevated() -> Result<Option<isize>, RelaunchError> {
     match unsafe { ShellExecuteExW(&mut info) } {
         Ok(()) => Ok((!info.hProcess.is_invalid()).then_some(info.hProcess.0 as isize)),
         Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Err(RelaunchError::Cancelled),
-        Err(e) => Err(RelaunchError::Other(e.message())),
+        Err(e) => Err(RelaunchError::Other(win_err(&e))),
+    }
+}
+
+/// Windows' text for an error, or its code when Windows has none (the start-up prompt ended without
+/// "否" once logged "启动时请求管理员权限没成功（）").
+fn win_err(e: &windows::core::Error) -> String {
+    let m = e.message();
+    if m.trim().is_empty() { format!("{:#010X}", e.code().0 as u32) } else { m }
+}
+
+/// An argument `run_as_user` can pass through `cmd /c`: nothing cmd would read as syntax.
+fn cmd_safe(a: &str) -> bool {
+    !a.is_empty() && !a.contains(['&', '|', '<', '>', '^', '%', '!', '"', '\r', '\n'])
+}
+
+/// `program args > "out" 2>&1` for `cmd /d /s /c "…"` (/s: cmd takes off the outer quotes and
+/// leaves the rest as it is). None if a part holds a character cmd would read as syntax: winget
+/// IDs and versions never do. Pure: also used by the tests.
+fn user_cmd_line(program: &str, args: &[String], out: &str) -> Option<String> {
+    if !(cmd_safe(program) && cmd_safe(out) && args.iter().all(|a| cmd_safe(a))) {
+        return None;
+    }
+    let q = |a: &str| if a.contains([' ', '\t']) { format!("\"{a}\"") } else { a.to_string() };
+    let words: Vec<String> = std::iter::once(program).chain(args.iter().map(|a| a.as_str())).map(q).collect();
+    Some(format!("cmd.exe /d /s /c \"{} > \"{out}\" 2>&1\"", words.join(" ")))
+}
+
+/// The user SID of a token, as bytes (to compare two tokens).
+unsafe fn token_user(token: HANDLE) -> Option<Vec<u8>> {
+    use windows::Win32::Security::{GetLengthSid, TOKEN_USER, TokenUser};
+    let mut len = 0u32;
+    let _ = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut len) };
+    if len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+    unsafe { GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr() as *mut core::ffi::c_void), len, &mut len) }.ok()?;
+    let sid = unsafe { (*(buf.as_ptr() as *const TOKEN_USER)).User.Sid };
+    let n = unsafe { GetLengthSid(sid) } as usize;
+    Some(unsafe { std::slice::from_raw_parts(sid.0 as *const u8, n) }.to_vec())
+}
+
+/// Run `program` with the signed-in user's normal rights from this elevated process, hidden, and
+/// wait up to `timeout`. The rights are those of the desktop shell (Explorer), which every program
+/// the user starts gets. Needed because winget won't change a package installed for the current
+/// user from an administrator context (0x8A15007D, APPINSTALLER_CLI_ERROR_ADMIN_CONTEXT_ACTION_PROHIBITED:
+/// GitHub CLI and uv, portable zips, on the 8700G 2026-12-17), and the app runs elevated on most
+/// PCs because it asks at start. The exit code comes from the process; the output goes through a
+/// file in the user's temp folder, since the child can't write the admin-only data folder. Err when
+/// there is no shell to take the rights from, the shell itself is elevated (UAC off: nothing would
+/// change), it belongs to another user (a standard user who typed an administrator's password: the
+/// packages are the administrator's) or Windows refuses.
+pub fn run_as_user(program: &str, args: &[String], timeout: Duration) -> Result<util::CmdOut, String> {
+    use windows::Win32::Security::{
+        DuplicateTokenEx, SecurityImpersonation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
+        TOKEN_ELEVATION, TokenElevation, TokenPrimary,
+    };
+    use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+    use windows::Win32::System::Threading::{
+        CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT, CreateProcessWithTokenW, GetExitCodeProcess, LOGON_WITH_PROFILE, OpenProcess,
+        PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESHOWWINDOW, STARTUPINFOW, TerminateProcess,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId, SW_HIDE};
+    use windows::core::PWSTR;
+
+    struct Owned(HANDLE);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                let _ = unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+
+    let temp = std::env::temp_dir();
+    let out = temp.join(format!("rigwise-user-{}-{}.txt", std::process::id(), util::stamp_ms()));
+    let line = user_cmd_line(program, args, &out.to_string_lossy()).ok_or_else(|| tr!("命令里有命令行会误读的字符"))?;
+    unsafe {
+        let shell = GetShellWindow();
+        let mut pid = 0u32;
+        if !shell.is_invalid() {
+            GetWindowThreadProcessId(shell, Some(&mut pid));
+        }
+        if pid == 0 {
+            return Err(tr!("找不到桌面（资源管理器没有运行）"));
+        }
+        let process = Owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map_err(|e| win_err(&e))?);
+        let mut t = HANDLE::default();
+        OpenProcessToken(process.0, TOKEN_DUPLICATE | TOKEN_QUERY, &mut t).map_err(|e| win_err(&e))?;
+        let shell_token = Owned(t);
+        let mut el = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        GetTokenInformation(
+            shell_token.0,
+            TokenElevation,
+            Some(&mut el as *mut TOKEN_ELEVATION as *mut core::ffi::c_void),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )
+        .map_err(|e| win_err(&e))?;
+        if el.TokenIsElevated != 0 {
+            return Err(tr!("桌面本身就以管理员身份运行"));
+        }
+        let mut own = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut own).map_err(|e| win_err(&e))?;
+        let own = Owned(own);
+        let (me, desktop_user) = (token_user(own.0), token_user(shell_token.0));
+        if me.is_none() || me != desktop_user {
+            return Err(tr!("桌面属于另一个用户"));
+        }
+        let mut p = HANDLE::default();
+        DuplicateTokenEx(
+            shell_token.0,
+            TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID,
+            None,
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut p,
+        )
+        .map_err(|e| win_err(&e))?;
+        let token = Owned(p);
+        // the user's own environment, not ours (WEBVIEW2_USER_DATA_FOLDER, see apps.rs)
+        let mut env: *mut core::ffi::c_void = std::ptr::null_mut();
+        CreateEnvironmentBlock(&mut env, Some(token.0), false).map_err(|e| win_err(&e))?;
+        let mut desktop: Vec<u16> = "winsta0\\default\0".encode_utf16().collect();
+        let si = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            lpDesktop: PWSTR(desktop.as_mut_ptr()),
+            dwFlags: STARTF_USESHOWWINDOW,
+            wShowWindow: SW_HIDE.0 as u16,
+            ..Default::default()
+        };
+        let mut cmdline: Vec<u16> = format!("{line}\0").encode_utf16().collect();
+        let dir = HSTRING::from(temp.as_os_str());
+        let mut pi = PROCESS_INFORMATION::default();
+        let started = CreateProcessWithTokenW(
+            token.0,
+            LOGON_WITH_PROFILE,
+            PCWSTR::null(),
+            Some(PWSTR(cmdline.as_mut_ptr())),
+            CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_CONSOLE,
+            Some(env as *const core::ffi::c_void),
+            PCWSTR(dir.as_ptr()),
+            &si,
+            &mut pi,
+        );
+        let _ = DestroyEnvironmentBlock(env);
+        started.map_err(|e| win_err(&e))?;
+        let child = Owned(pi.hProcess);
+        let _thread = Owned(pi.hThread);
+        let ms = u32::try_from(timeout.as_millis()).unwrap_or(INFINITE - 1).min(INFINITE - 1);
+        let timed_out = WaitForSingleObject(child.0, ms) != WAIT_OBJECT_0;
+        let mut code = 0u32;
+        let code = if timed_out {
+            // like util::run_cmd: winget is let go, an installer it started keeps running
+            let _ = TerminateProcess(child.0, 1);
+            None
+        } else {
+            GetExitCodeProcess(child.0, &mut code).ok().map(|_| code as i32)
+        };
+        let stdout = std::fs::read(&out).map(|b| util::decode(&b)).unwrap_or_default();
+        let _ = std::fs::remove_file(&out);
+        Ok(util::CmdOut { code, stdout, stderr: String::new(), timed_out })
     }
 }
 
@@ -202,7 +365,7 @@ pub fn relaunch_at_start() -> bool {
             true
         }
         Err(RelaunchError::Cancelled) => {
-            util::log(&tr!("启动时请求管理员权限：在 Windows 弹窗里点了“否”，以普通权限打开（只能扫描）"));
+            util::log(&tr!("启动时请求管理员权限：在 Windows 弹窗里点了“否”，以普通权限打开（需要管理员权限的操作会再问）"));
             false
         }
         Err(RelaunchError::Other(e)) => {
@@ -296,6 +459,42 @@ mod tests {
         assert_eq!(relaunch_params(&[]), RELAUNCHED_ARG);
         let a = [OsString::from("x y"), OsString::from(RELAUNCHED_ARG)];
         assert_eq!(relaunch_params(&a), format!("\"x y\" {RELAUNCHED_ARG}"));
+    }
+
+    #[test]
+    fn user_command_line() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            user_cmd_line("winget", &a(&["upgrade", "--id", "astral-sh.uv", "-e", "--version", "0.13.17"]), r"C:\Users\A B\Temp\o.txt").as_deref(),
+            Some(r#"cmd.exe /d /s /c "winget upgrade --id astral-sh.uv -e --version 0.13.17 > "C:\Users\A B\Temp\o.txt" 2>&1""#)
+        );
+        assert_eq!(user_cmd_line("winget", &a(&["--custom", "--wait --norestart"]), "o").as_deref(), Some(r#"cmd.exe /d /s /c "winget --custom "--wait --norestart" > "o" 2>&1""#));
+        // anything cmd would read as syntax is refused, not escaped
+        for bad in ["a&b", "a|b", "a>b", "%PATH%", "a^b", "say \"hi\"", "!x!", ""] {
+            assert!(user_cmd_line("winget", &a(&[bad]), "o").is_none(), "{bad}");
+        }
+        assert!(user_cmd_line("winget", &[], "C:\\100%\\o").is_none());
+    }
+
+    #[test]
+    fn error_without_text_shows_code() {
+        // winget's codes have no system text
+        let e = windows::core::Error::from_hresult(windows::core::HRESULT(0x8A15007Du32 as i32));
+        assert_eq!(win_err(&e), "0x8A15007D");
+        assert!(!win_err(&windows::core::Error::from_hresult(ERROR_CANCELLED.to_hresult())).starts_with("0x"));
+    }
+
+    /// Elevated test runner only: the child gets the desktop's normal rights.
+    #[test]
+    #[ignore]
+    fn live_run_as_user() {
+        let o = run_as_user("whoami", &["/groups".to_string()], Duration::from_secs(30)).expect("run_as_user");
+        println!("code {:?} timed_out {}\n{}", o.code, o.timed_out, o.stdout);
+        assert_eq!(o.code, Some(0));
+        assert!(o.stdout.contains("Medium Mandatory Level") || o.stdout.contains("S-1-16-8192"), "{}", o.stdout);
+        let o = run_as_user("winget", &["--version".to_string()], Duration::from_secs(60)).expect("winget");
+        println!("winget {:?}: {}", o.code, o.stdout.trim());
+        assert_eq!(o.code, Some(0));
     }
 
     #[test]

@@ -1550,7 +1550,6 @@
   "没有获得管理员权限（可能在弹窗里点了“否”）": "Es wurden keine Administratorrechte erteilt (vielleicht wurde im Fenster „Nein“ gewählt)",
   "没能以管理员身份重新打开：{e}": "Neustart als Administrator nicht möglich: {e}",
   "设置里关掉了“启动时请求管理员权限”，以普通权限打开": "„Beim Start Administratorrechte anfordern“ ist in den Einstellungen aus; Start mit normalen Rechten",
-  "启动时请求管理员权限：在 Windows 弹窗里点了“否”，以普通权限打开（只能扫描）": "Administratorrechte beim Start: In der Windows-Abfrage wurde „Nein“ gewählt; Start mit normalen Rechten (nur Scannen)",
   "启动时请求管理员权限没成功（{e}），以普通权限打开": "Anfordern der Administratorrechte beim Start fehlgeschlagen ({e}); Start mit normalen Rechten",
   "没能创建给安装程序用的退出信号（{e}）：升级时需要先手动退出机灵": "Das Beendigungssignal für das Installationsprogramm konnte nicht erstellt werden ({e}): Vor einem Upgrade RigWise von Hand beenden",
   "安装程序要求退出机灵：已退出": "Das Installationsprogramm hat RigWise zum Beenden aufgefordert: beendet",
@@ -3079,5 +3078,13 @@
   "旧版本在 Windows Installer 里的登记不完整，winget 卸不掉它。正在用 Windows 缓存的旧版本安装包补回登记…": "Die Registrierung der alten Version bei Windows Installer ist unvollständig, deshalb kann winget sie nicht entfernen. Die Registrierung wird aus dem von Windows aufbewahrten Paket der alten Version wiederhergestellt …",
   "✔ 旧版本 {old} 在 Windows Installer 里的登记不完整（winget 先卸载旧版本时得到 1605），已用 Windows 缓存的安装包补回登记，再装了一次": "✔ Die Registrierung der alten Version {old} bei Windows Installer war unvollständig (winget erhielt beim vorherigen Deinstallieren 1605); sie wurde aus dem von Windows aufbewahrten Paket wiederhergestellt und das Update erneut ausgeführt",
   "{id}：补回旧版本的 Windows Installer 登记失败：{e}": "{id}: Die Windows-Installer-Registrierung der alten Version konnte nicht wiederhergestellt werden: {e}",
-  "⚠ 旧版本在 Windows Installer 里的登记不完整，补回登记没成功：{e}": "⚠ Die Registrierung der alten Version bei Windows Installer ist unvollständig, und die Wiederherstellung hat nicht funktioniert: {e}"
+  "⚠ 旧版本在 Windows Installer 里的登记不完整，补回登记没成功：{e}": "⚠ Die Registrierung der alten Version bei Windows Installer ist unvollständig, und die Wiederherstellung hat nicht funktioniert: {e}",
+  "启动时请求管理员权限：在 Windows 弹窗里点了“否”，以普通权限打开（需要管理员权限的操作会再问）": "Administratorrechte beim Start: In der Windows-Abfrage wurde „Nein“ gewählt; Start mit normalen Rechten (wofür Administratorrechte nötig sind, wird erneut gefragt)",
+  "这个软件是按“仅当前用户”装的，winget 不让以管理员身份更新它，改用普通权限运行 winget…": "Dieses Programm wurde nur für den aktuellen Benutzer installiert, und winget aktualisiert es nicht mit Administratorrechten: winget wird stattdessen mit normalen Rechten ausgeführt…",
+  "ℹ 这个软件是按“仅当前用户”装的，已改用普通权限运行 winget 更新它": "ℹ Dieses Programm wurde nur für den aktuellen Benutzer installiert; winget wurde zum Aktualisieren mit normalen Rechten ausgeführt",
+  "{id}：没能改用普通权限运行 winget：{e}": "{id}: winget konnte nicht mit normalen Rechten ausgeführt werden: {e}",
+  "命令里有命令行会误读的字符": "der Befehl enthält Zeichen, die die Befehlszeile falsch deuten würde",
+  "找不到桌面（资源管理器没有运行）": "kein Desktop gefunden (der Explorer läuft nicht)",
+  "桌面本身就以管理员身份运行": "der Desktop selbst läuft mit Administratorrechten",
+  "桌面属于另一个用户": "der Desktop gehört einem anderen Benutzer"
 }

@@ -1135,6 +1135,11 @@ fn http_status(code: u32) -> Option<u32> {
     Some(code & 0xFFFF).filter(|s| code & 0xFFFF_0000 == 0x8019_0000 && (100..600).contains(s))
 }
 
+/// APPINSTALLER_CLI_ERROR_ADMIN_CONTEXT_ACTION_PROHIBITED: winget won't change a package installed
+/// for the current user from an administrator context (GitHub CLI and uv, portable zips, on the
+/// 8700G 2026-12-17). The update then runs winget again with the user's normal rights.
+const ADMIN_CONTEXT_PROHIBITED: u32 = 0x8A15007D;
+
 /// `id` is the package (may be empty), so a message can name the exact command.
 /// An MSIX update Windows refused because a newer version of the same package is already on the PC:
 /// (package name, that version). ChatGPT's own updater had put 26.1212.5555.0 there (not yet in use,
@@ -1176,7 +1181,7 @@ fn winget_error_text(code: u32, out: &str, id: &str) -> String {
     if code == 0x8A150030 && out.contains("1605") {
         return tr!("winget 要先卸载旧版本，可是 Windows Installer 说旧版本没有安装（1605）：旧版本在 Windows Installer 里的登记已经不完整了，常见于注册表清理工具删过 Installer 下的项。可以到软件官网下载新版本直接安装");
     }
-    if code == 0x8A15007D && !id.is_empty() {
+    if code == ADMIN_CONTEXT_PROHIBITED && !id.is_empty() {
         return tr!("这个软件是按“仅当前用户”装的，winget 不允许以管理员身份更新它。请在普通的命令行窗口（不是管理员）里运行 winget upgrade --id {id} -e 更新它", id);
     }
     if code == 0x8A150006 {
@@ -1202,7 +1207,7 @@ fn winget_error_text(code: u32, out: &str, id: &str) -> String {
         0x8A150113 => tk!("这台电脑不支持这个版本"),
         0x8A150114 => tk!("这个软件不支持直接升级"),
         0x8A15002B => tk!("没有找到适用的更新（可能已经是最新）"),
-        0x8A15007D => tk!("这个软件是按“仅当前用户”装的，winget 不允许以管理员身份更新它。请在普通的命令行窗口（不是管理员）里运行 winget upgrade 更新它"),
+        ADMIN_CONTEXT_PROHIBITED => tk!("这个软件是按“仅当前用户”装的，winget 不允许以管理员身份更新它。请在普通的命令行窗口（不是管理员）里运行 winget upgrade 更新它"),
         0x8A150011 => tk!("下载的文件哈希和官方清单不一致，已拒绝安装"),
         _ => "",
     };
@@ -1707,6 +1712,18 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
                     log(&tr!("{id}：补回旧版本的 Windows Installer 登记失败：{e}", id = u.id, e = e.clone()));
                     res.checks.push(tr!("⚠ 旧版本在 Windows Installer 里的登记不完整，补回登记没成功：{e}", e));
                 }
+            }
+        }
+        if util::is_admin() && matches!(&out, Ok(o) if o.code_u32() == Some(ADMIN_CONTEXT_PROHIBITED)) {
+            let m = tr!("这个软件是按“仅当前用户”装的，winget 不让以管理员身份更新它，改用普通权限运行 winget…");
+            log(&tr!("{id}：{message}", id = u.id, message = m));
+            rep.send(item, "install", &m);
+            match crate::elevation::run_as_user("winget", &winget_base(&refs), INSTALL_TIMEOUT) {
+                Ok(o) => {
+                    res.checks.push(tr!("ℹ 这个软件是按“仅当前用户”装的，已改用普通权限运行 winget 更新它"));
+                    out = Ok(o);
+                }
+                Err(e) => log(&tr!("{id}：没能改用普通权限运行 winget：{e}", id = u.id, e)),
             }
         }
         match out {

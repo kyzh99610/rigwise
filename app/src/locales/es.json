@@ -1550,7 +1550,6 @@
   "没有获得管理员权限（可能在弹窗里点了“否”）": "No se obtuvieron permisos de administrador (puede que hayas hecho clic en «No» en el cuadro de diálogo)",
   "没能以管理员身份重新打开：{e}": "No se pudo reabrir como administrador: {e}",
   "设置里关掉了“启动时请求管理员权限”，以普通权限打开": "«Pedir permisos de administrador al iniciar» está desactivado en la configuración; se abre con permisos normales",
-  "启动时请求管理员权限：在 Windows 弹窗里点了“否”，以普通权限打开（只能扫描）": "Permisos de administrador al iniciar: se eligió «No» en la ventana de Windows; se abre con permisos normales (solo análisis)",
   "启动时请求管理员权限没成功（{e}），以普通权限打开": "No se pudieron pedir los permisos de administrador al iniciar ({e}); se abre con permisos normales",
   "没能创建给安装程序用的退出信号（{e}）：升级时需要先手动退出机灵": "No se pudo crear la señal de cierre para el instalador ({e}): cierra RigWise a mano antes de actualizar",
   "安装程序要求退出机灵：已退出": "El instalador pidió cerrar RigWise: cerrado",
@@ -3079,5 +3078,13 @@
   "旧版本在 Windows Installer 里的登记不完整，winget 卸不掉它。正在用 Windows 缓存的旧版本安装包补回登记…": "El registro de la versión anterior en Windows Installer está incompleto, así que winget no puede quitarla. Restaurando el registro con el paquete de la versión anterior que guarda Windows…",
   "✔ 旧版本 {old} 在 Windows Installer 里的登记不完整（winget 先卸载旧版本时得到 1605），已用 Windows 缓存的安装包补回登记，再装了一次": "✔ El registro de la versión anterior {old} en Windows Installer estaba incompleto (winget obtuvo 1605 al desinstalarla primero); se restauró con el paquete que guarda Windows y la actualización se ejecutó de nuevo",
   "{id}：补回旧版本的 Windows Installer 登记失败：{e}": "{id}: no se pudo restaurar el registro de Windows Installer de la versión anterior: {e}",
-  "⚠ 旧版本在 Windows Installer 里的登记不完整，补回登记没成功：{e}": "⚠ El registro de la versión anterior en Windows Installer está incompleto y no se pudo restaurar: {e}"
+  "⚠ 旧版本在 Windows Installer 里的登记不完整，补回登记没成功：{e}": "⚠ El registro de la versión anterior en Windows Installer está incompleto y no se pudo restaurar: {e}",
+  "启动时请求管理员权限：在 Windows 弹窗里点了“否”，以普通权限打开（需要管理员权限的操作会再问）": "Permisos de administrador al iniciar: se eligió «No» en la ventana de Windows; se abre con permisos normales (lo que necesite permisos de administrador los volverá a pedir)",
+  "这个软件是按“仅当前用户”装的，winget 不让以管理员身份更新它，改用普通权限运行 winget…": "Este programa se instaló solo para el usuario actual y winget no lo actualiza con permisos de administrador: se ejecuta winget con permisos normales…",
+  "ℹ 这个软件是按“仅当前用户”装的，已改用普通权限运行 winget 更新它": "ℹ Este programa se instaló solo para el usuario actual, así que se ejecutó winget con permisos normales para actualizarlo",
+  "{id}：没能改用普通权限运行 winget：{e}": "{id}: no se pudo ejecutar winget con permisos normales: {e}",
+  "命令里有命令行会误读的字符": "el comando contiene caracteres que la línea de comandos interpretaría mal",
+  "找不到桌面（资源管理器没有运行）": "no se encuentra el escritorio (el Explorador de archivos no se está ejecutando)",
+  "桌面本身就以管理员身份运行": "el propio escritorio se ejecuta con permisos de administrador",
+  "桌面属于另一个用户": "el escritorio pertenece a otro usuario"
 }

@@ -1550,7 +1550,6 @@
   "没有获得管理员权限（可能在弹窗里点了“否”）": "Droits d'administrateur non obtenus (vous avez peut-être cliqué sur « Non » dans la fenêtre)",
   "没能以管理员身份重新打开：{e}": "Impossible de rouvrir en tant qu'administrateur : {e}",
   "设置里关掉了“启动时请求管理员权限”，以普通权限打开": "« Demander les droits d'administrateur au démarrage » est désactivé dans les paramètres ; ouverture avec les droits normaux",
-  "启动时请求管理员权限：在 Windows 弹窗里点了“否”，以普通权限打开（只能扫描）": "Droits d'administrateur au démarrage : « Non » a été choisi dans la fenêtre de Windows ; ouverture avec les droits normaux (analyse seulement)",
   "启动时请求管理员权限没成功（{e}），以普通权限打开": "La demande des droits d'administrateur au démarrage a échoué ({e}) ; ouverture avec les droits normaux",
   "没能创建给安装程序用的退出信号（{e}）：升级时需要先手动退出机灵": "Impossible de créer le signal de fermeture pour le programme d'installation ({e}) : fermez RigWise vous-même avant une mise à niveau",
   "安装程序要求退出机灵：已退出": "Le programme d'installation a demandé la fermeture de RigWise : fermé",
@@ -3079,5 +3078,13 @@
   "旧版本在 Windows Installer 里的登记不完整，winget 卸不掉它。正在用 Windows 缓存的旧版本安装包补回登记…": "L'inscription de l'ancienne version dans Windows Installer est incomplète, winget ne peut donc pas la supprimer. Restauration de l'inscription à partir du package de l'ancienne version conservé par Windows…",
   "✔ 旧版本 {old} 在 Windows Installer 里的登记不完整（winget 先卸载旧版本时得到 1605），已用 Windows 缓存的安装包补回登记，再装了一次": "✔ L'inscription de l'ancienne version {old} dans Windows Installer était incomplète (winget a reçu 1605 en la désinstallant d'abord) ; elle a été restaurée à partir du package conservé par Windows, puis la mise à jour a été relancée",
   "{id}：补回旧版本的 Windows Installer 登记失败：{e}": "{id} : échec de la restauration de l'inscription Windows Installer de l'ancienne version : {e}",
-  "⚠ 旧版本在 Windows Installer 里的登记不完整，补回登记没成功：{e}": "⚠ L'inscription de l'ancienne version dans Windows Installer est incomplète, et sa restauration a échoué : {e}"
+  "⚠ 旧版本在 Windows Installer 里的登记不完整，补回登记没成功：{e}": "⚠ L'inscription de l'ancienne version dans Windows Installer est incomplète, et sa restauration a échoué : {e}",
+  "启动时请求管理员权限：在 Windows 弹窗里点了“否”，以普通权限打开（需要管理员权限的操作会再问）": "Droits d'administrateur au démarrage : « Non » a été choisi dans la fenêtre de Windows ; ouverture avec les droits normaux (ce qui demande les droits d'administrateur les redemandera)",
+  "这个软件是按“仅当前用户”装的，winget 不让以管理员身份更新它，改用普通权限运行 winget…": "Ce logiciel a été installé pour l'utilisateur actuel uniquement, et winget refuse de le mettre à jour avec les droits d'administrateur : winget est lancé avec les droits normaux…",
+  "ℹ 这个软件是按“仅当前用户”装的，已改用普通权限运行 winget 更新它": "ℹ Ce logiciel a été installé pour l'utilisateur actuel uniquement : winget a été lancé avec les droits normaux pour le mettre à jour",
+  "{id}：没能改用普通权限运行 winget：{e}": "{id} : impossible de lancer winget avec les droits normaux : {e}",
+  "命令里有命令行会误读的字符": "la commande contient des caractères que la ligne de commande interpréterait mal",
+  "找不到桌面（资源管理器没有运行）": "bureau introuvable (l'Explorateur de fichiers ne tourne pas)",
+  "桌面本身就以管理员身份运行": "le bureau lui-même tourne avec les droits d'administrateur",
+  "桌面属于另一个用户": "le bureau appartient à un autre utilisateur"
 }
