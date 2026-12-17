@@ -2491,6 +2491,10 @@ function onUpdate(u: UpdateStatus) {
   if (S.page === "settings") scheduleRender();
 }
 
+/** The author and the official home page, named on the About section and in the hardware report. */
+const AUTHOR = "kyzh99610";
+const HOME = "https://github.com/kyzh99610/rigwise";
+
 function updateSettings() {
   const u = S.update;
   const s = S.settings;
@@ -2511,9 +2515,13 @@ function updateSettings() {
     if (u.notes && (u.phase === "ready" || u.phase === "manual" || u.phase === "downloading" || u.phase === "verifying"))
       h += `<details><summary>${esc(t("机灵 {version} 更新了什么", { version: u.version }))}</summary><pre class="out">${esc(u.notes)}</pre></details>`;
   }
+  // who made it and where the genuine installer comes from: copies sold or re-hosted elsewhere
+  h += `<div class="setting"><div class="grow"><div class="t">${esc(t("作者：{author}", { author: AUTHOR }))}</div>
+    <div class="d">${esc(t("机灵是免费的开源软件（GPL-3.0），官方安装包只在 {url} 发布。如果你是花钱买到的，那是被人拿去卖了；别的网站上的安装包也可能被人改过。请从官方发布页免费下载。", { url: HOME.replace("https://", "") }))}</div></div>
+    <button class="btn sm" data-act="url" data-url="${HOME}/releases">${esc(t("官方发布页"))}</button></div>`;
   h += `<div class="setting"><div class="grow"><div class="d">${esc(t("机灵不收集个人信息。它连接哪些服务器、什么时候连接，见隐私说明。"))}</div></div>
-    <button class="btn sm" data-act="url" data-url="https://github.com/kyzh99610/rigwise/blob/main/PRIVACY.md">${esc(t("隐私说明"))}</button>
-    <button class="btn sm" data-act="url" data-url="https://github.com/kyzh99610/rigwise">${esc(t("源代码"))}</button></div>`;
+    <button class="btn sm" data-act="url" data-url="${HOME}/blob/main/PRIVACY.md">${esc(t("隐私说明"))}</button>
+    <button class="btn sm" data-act="url" data-url="${HOME}">${esc(t("源代码"))}</button></div>`;
   return h + `</div>`;
 }
 

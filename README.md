@@ -52,6 +52,8 @@ CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风�
 
 安装包目前没有购买代码签名证书，第一次运行时 Windows 可能提示“Windows 已保护你的电脑”：点“更多信息”→“仍要运行”即可。可以用发布页上写的 SHA-256 核对下载的文件没有被改过（PowerShell：`Get-FileHash RigWise_*.exe`）。从 0.6 之后的版本起，安装包由 GitHub 从源代码自动打包，并附有 GitHub 签发的来源证明：装了 [GitHub CLI](https://cli.github.com/) 的话，运行 `gh attestation verify RigWise_x.y.z_x64-setup.exe -R kyzh99610/rigwise`，通过就说明它确实出自这个仓库、没被改过。只从这个仓库的发布页或 winget 下载，其他网站上的安装包可能被人改过。
 
+**机灵完全免费。** 它由 [kyzh99610](https://github.com/kyzh99610) 开发，官方安装包只在 [github.com/kyzh99610/rigwise](https://github.com/kyzh99610/rigwise/releases) 发布。如果有人向你收费，或者在别的网站提供“破解版”“专业版”，那不是官方的，可能被改过。
+
 装好以后，机灵会自己检查新版本（每 6 小时一次，可在 设置 → 关于和更新 关掉）。新版本在后台下载，下载完先核对机灵自己的更新签名、SHA-256 和数字签名，再用 Defender 扫描；你点“重启并更新”才会安装，装好后自动重新打开。想自己核对的话，每个发布都附有 `.minisig` 签名文件，可以用 [minisign](https://jedisct1.github.io/minisign/) 检查：`minisign -Vm RigWise_x.y.z_x64-setup.exe -P RWS6gOSXM8wrejgwu8cYtQ+wJCjUZfxsN8CBlzrkcTWd+wP8kAZWSR3D`。
 
 ### 代码签名政策
@@ -120,7 +122,7 @@ Download `RigWise_x.y.z_x64-setup.exe` from [Releases](../../releases) (Windows 
 
 ### Author
 
-Built, tested on real hardware and released by [kyzh99610](https://github.com/kyzh99610). Sensor readings, memory timings, updates and cleanup are checked on several PCs, among them an i9-13900KS (ROG STRIX Z690-A D4, RTX 5070) and a Ryzen 9 7950X3D (BIOSTAR X870E VALKYRIE), and compared with tools such as HWiNFO and nvidia-smi.
+Built, tested on real hardware and released by [kyzh99610](https://github.com/kyzh99610). RigWise is free: the only official installers are on [this repository's releases page](https://github.com/kyzh99610/rigwise/releases). If someone charged you for it, or offers a "pro" or "cracked" edition elsewhere, it isn't the official one and may have been modified. Sensor readings, memory timings, updates and cleanup are checked on several PCs, among them an i9-13900KS (ROG STRIX Z690-A D4, RTX 5070) and a Ryzen 9 7950X3D (BIOSTAR X870E VALKYRIE), and compared with tools such as HWiNFO and nvidia-smi.
 
 ### Code signing policy
 

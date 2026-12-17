@@ -3480,5 +3480,10 @@
   "读不到 {dir} 的权限": "No se pueden leer los permisos de {dir}",
   "{dir} 不是机灵自己建的，也挪不开：{e}": "{dir} no lo creó RigWise y no se puede apartar: {e}",
   "{dir} 不是只有管理员能改的文件夹（可能是别的程序抢先建的），已经删掉重建": "{dir} podía ser modificada por otros, no solo por administradores (quizá otro programa la creó antes); se eliminó y se volvió a crear",
-  "读不了文件夹：{e}": "No se puede leer la carpeta: {e}"
+  "读不了文件夹：{e}": "No se puede leer la carpeta: {e}",
+  "作者：{author}": "Autor: {author}",
+  "机灵是免费的开源软件（GPL-3.0），官方安装包只在 {url} 发布。如果你是花钱买到的，那是被人拿去卖了；别的网站上的安装包也可能被人改过。请从官方发布页免费下载。": "RigWise es software libre y de código abierto (GPL-3.0); los instaladores oficiales solo se publican en {url}. Si pagó por él, alguien lo está revendiendo; los instaladores de otros sitios también pueden estar modificados. Descárguelo gratis desde la página oficial de versiones.",
+  "官方发布页": "Página oficial de versiones",
+  "生成工具": "Generado con",
+  "机灵 RigWise {version}（作者 {author}，免费开源：{url}）": "RigWise {version} (de {author}, gratuito y de código abierto: {url})"
 }

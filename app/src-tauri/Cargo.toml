@@ -1,10 +1,11 @@
 [package]
 name = "rigwise"
-version = "0.8.0"
+version = "0.8.1"
 description = "机灵 RigWise: open-source PC maintenance and hardware toolkit for Windows"
-authors = ["RigWise contributors"]
+authors = ["kyzh99610 (https://github.com/kyzh99610)"]
 edition = "2024"
 license = "GPL-3.0-or-later"
+repository = "https://github.com/kyzh99610/rigwise"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
