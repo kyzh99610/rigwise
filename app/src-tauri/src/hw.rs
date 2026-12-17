@@ -2064,8 +2064,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     }
     for f in h.bios.fixes.iter().filter(|f| f.state != "fixed") {
         let state = if f.state == "missing" { tr!("没有修复") } else { tr!("无法确认") };
-        let cve = if f.cve.is_empty() { String::new() } else { format!(" ({})", f.cve) };
-        line(&tr!("BIOS 安全修复"), &format!("{} {}{cve}: {state}. {}", f.id, f.name, f.why));
+        let what = if f.cve.is_empty() { format!("{} {}", f.id, f.name) } else { tr!("{id} {name}（{cve}）", id = f.id, name = f.name, cve = f.cve) };
+        let text = if f.why.is_empty() { tr!("{what}：{state}", what, state) } else { tr!("{what}：{state}。{why}", what, state, why = f.why) };
+        line(&tr!("BIOS 安全修复"), &text);
     }
     line(&tr!("启动方式"), &b.firmware);
     line(&tr!("安全启动"), &b.secure_boot);
