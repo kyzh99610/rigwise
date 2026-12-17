@@ -2856,5 +2856,18 @@
   "⚠ Windows 更新重试：{message}": "⚠ Reintento de Windows Update: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Reparado: se instaló directamente desde el catálogo oficial de Microsoft; se completará al reiniciar",
   "⚠ 官方目录直接安装：{message}": "⚠ Instalación directa desde el catálogo oficial: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Se ha probado todo lo que se puede hacer automáticamente y sigue sin instalarse. Última opción: Configuración → Sistema → Recuperación → «Corregir problemas con Windows Update»; reinstala la versión actual de Windows conservando tus archivos, aplicaciones y configuración (aprox. 1 hora)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Se ha probado todo lo que se puede hacer automáticamente y sigue sin instalarse. Última opción: Configuración → Sistema → Recuperación → «Corregir problemas con Windows Update»; reinstala la versión actual de Windows conservando tus archivos, aplicaciones y configuración (aprox. 1 hora)",
+  "{model} {version}（这台电脑上已有的驱动，给 {devices}）": "{model} {version} (controlador que ya está en este equipo, para {devices})",
+  "可以换用：这台电脑上已经有 {model} 的新版驱动 {version}（{date}）": "Se puede cambiar: este equipo ya tiene un controlador {model} más reciente, {version} ({date})",
+  "Windows 自己也会选它：比现在用的新，而且已经在这台电脑的驱动库里，不用下载。现在的旧版多半是别的安装程序装上去的。": "Windows mismo lo elegiría: es más reciente que el que se usa y ya está en el almacén de controladores de este equipo, así que no se descarga nada. La versión anterior en uso probablemente la instaló otro instalador.",
+  "换用本机已有的新驱动": "Cambiar al controlador más reciente que ya está en este equipo",
+  "“换用本机已有的新驱动”：这个驱动包已经在这台电脑的驱动库里，Windows 自己也会优先选它，只是设备现在用的是别的安装程序装上的旧版。不用下载。": "«Cambiar al controlador más reciente que ya está en este equipo»: este paquete de controlador ya está en el almacén de controladores de este equipo y Windows mismo lo prefiere; el dispositivo solo usa una versión anterior que puso otro instalador. No se descarga nada.",
+  "已在本机": "En este equipo",
+  "这个驱动包已经不在这台电脑上了，请重新扫描": "Este paquete de controlador ya no está en este equipo. Vuelve a analizar",
+  "✔ 驱动包已经在这台电脑的驱动库里（{inf}），不用下载": "✔ El paquete de controlador ya está en el almacén de controladores de este equipo ({inf}); no hay que descargar nada",
+  "Windows 没有换用这个驱动：它更认这台电脑上已有的 {provider} {version}（{date}）。电脑没有任何改动": "Windows no cambió a este controlador: prefiere {provider} {version} ({date}), que ya está en este equipo. No cambió nada en el equipo",
+  "Windows 没有换用这个驱动：它更认这台电脑上已有的 {provider} {version}（{date}）。刚加入的驱动包已删掉，电脑没有任何改动": "Windows no cambió a este controlador: prefiere {provider} {version} ({date}), que ya está en este equipo. Se quitó el paquete recién añadido; no cambió nada en el equipo",
+  "Windows 没有换用这个驱动（它认为现在的驱动更合适），电脑没有任何改动": "Windows no cambió a este controlador (considera más adecuado el actual). No cambió nada en el equipo",
+  "安装失败（pnputil 代码 {code}）": "La instalación falló (código de pnputil {code})",
+  "换用这台电脑上已有的驱动 {model} {version}（{inf}）": "Cambio al controlador que ya está en este equipo: {model} {version} ({inf})"
 }

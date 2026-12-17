@@ -2856,5 +2856,18 @@
   "⚠ Windows 更新重试：{message}": "⚠ Nova tentativa do Windows Update: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Corrigido: instalado direto do catálogo oficial da Microsoft; será concluído depois de reiniciar",
   "⚠ 官方目录直接安装：{message}": "⚠ Instalação direta do catálogo oficial: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tudo o que podia ser feito automaticamente foi tentado e ainda não instala. Último recurso: Configurações → Sistema → Recuperação → “Corrigir problemas usando o Windows Update”, que reinstala a versão atual do Windows mantendo arquivos, aplicativos e configurações (cerca de 1 hora)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tudo o que podia ser feito automaticamente foi tentado e ainda não instala. Último recurso: Configurações → Sistema → Recuperação → “Corrigir problemas usando o Windows Update”, que reinstala a versão atual do Windows mantendo arquivos, aplicativos e configurações (cerca de 1 hora)",
+  "{model} {version}（这台电脑上已有的驱动，给 {devices}）": "{model} {version} (driver que já está neste PC, para {devices})",
+  "可以换用：这台电脑上已经有 {model} 的新版驱动 {version}（{date}）": "Dá para trocar: este PC já tem um driver {model} mais novo, {version} ({date})",
+  "Windows 自己也会选它：比现在用的新，而且已经在这台电脑的驱动库里，不用下载。现在的旧版多半是别的安装程序装上去的。": "O próprio Windows o escolheria: é mais novo que o atual e já está no repositório de drivers deste PC, então nada é baixado. A versão antiga em uso provavelmente foi instalada por outro instalador.",
+  "换用本机已有的新驱动": "Trocar para o driver mais novo que já está neste PC",
+  "“换用本机已有的新驱动”：这个驱动包已经在这台电脑的驱动库里，Windows 自己也会优先选它，只是设备现在用的是别的安装程序装上的旧版。不用下载。": "“Trocar para o driver mais novo que já está neste PC”: este pacote de driver já está no repositório de drivers deste PC e o próprio Windows o prefere; o dispositivo só está usando uma versão antiga que outro instalador colocou. Nada é baixado.",
+  "已在本机": "Neste PC",
+  "这个驱动包已经不在这台电脑上了，请重新扫描": "Este pacote de driver não está mais neste PC. Verifique de novo",
+  "✔ 驱动包已经在这台电脑的驱动库里（{inf}），不用下载": "✔ O pacote de driver já está no repositório de drivers deste PC ({inf}); nada a baixar",
+  "Windows 没有换用这个驱动：它更认这台电脑上已有的 {provider} {version}（{date}）。电脑没有任何改动": "O Windows não trocou para este driver: ele prefere {provider} {version} ({date}), que já está neste PC. Nada mudou no PC",
+  "Windows 没有换用这个驱动：它更认这台电脑上已有的 {provider} {version}（{date}）。刚加入的驱动包已删掉，电脑没有任何改动": "O Windows não trocou para este driver: ele prefere {provider} {version} ({date}), que já está neste PC. O pacote recém-adicionado foi removido; nada mudou no PC",
+  "Windows 没有换用这个驱动（它认为现在的驱动更合适），电脑没有任何改动": "O Windows não trocou para este driver (considera o atual mais adequado). Nada mudou no PC",
+  "安装失败（pnputil 代码 {code}）": "A instalação falhou (código do pnputil {code})",
+  "换用这台电脑上已有的驱动 {model} {version}（{inf}）": "Trocando para o driver que já está neste PC: {model} {version} ({inf})"
 }

@@ -74,7 +74,9 @@ pub struct CatalogDriver {
     pub size: u64,
     pub size_text: String,
     pub category: String,
-    /// "missing" (the device has no driver), "generic" (replaces Windows' generic driver), "newer"
+    /// "missing" (the device has no driver), "generic" (replaces Windows' generic driver), "newer",
+    /// "store" (a better driver already on this PC that the device doesn't run: `guid` is
+    /// "store:oem16.inf", nothing to download)
     pub kind: &'static str,
     pub devices: Vec<CatDevice>,
     /// the hardware ID (lower case) the package lists for these devices
@@ -992,11 +994,23 @@ fn scan_all(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
     out.throttled = stop.load(AtOrd::SeqCst);
     let mut picks = picks.into_inner().unwrap_or_default();
     picks.sort_by_key(|(i, _)| *i);
+    // the drivers already on this PC, as Windows ranks them, per device (read once, ~40 ms each)
+    let mut stores: HashMap<usize, Option<Vec<StoreDrv>>> = HashMap::new();
+    let mut store_of = |i: usize| stores.entry(i).or_insert_with(|| store_drivers(&devs[i].instance, &devs[i].ids)).clone();
+    // already in Windows Update's list (same update, or the same version under another ID)
+    let in_wu = |guid: &str, provider: &str, version: &str| {
+        let first_word = provider.split_whitespace().next().unwrap_or("").to_lowercase();
+        wu.iter().any(|(id, title)| id.eq_ignore_ascii_case(guid) || (title.contains(version) && title.to_lowercase().contains(&first_word)))
+    };
     for (i, p) in picks {
         let d = &devs[i];
-        // already in Windows Update's list (same update, or the same version under another ID)
-        let first_word = p.det.provider.split_whitespace().next().unwrap_or("").to_lowercase();
-        if wu.iter().any(|(id, title)| id.eq_ignore_ascii_case(&p.row.guid) || (title.contains(&p.det.version) && title.to_lowercase().contains(&first_word))) {
+        if in_wu(&p.row.guid, &p.det.provider, &p.det.version) {
+            continue;
+        }
+        // Windows picks among the drivers on this PC and the new one: a better one already here
+        // keeps the package from ever being installed (pnputil answers "no better matching driver")
+        if let Some(b) = store_of(i).as_deref().and_then(|st| outranked(st, &d.ids, &p.hwid, &p.det.provider, &p.det.version, &p.det.date)) {
+            log(&format!("  skipped {} {} {} [{}] ({}) for {}: Windows ranks {} {} {} [{}] on this PC above it", p.det.provider, p.det.model, p.det.version, p.det.date, p.row.guid, d.name, b.inf, b.provider, b.version, b.date));
             continue;
         }
         let dev = CatDevice { instance: d.instance.clone(), name: d.name.clone(), current: current_text(d.cur.as_ref().filter(|_| d.problem != 28)) };
@@ -1026,8 +1040,42 @@ fn scan_all(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
             hwid: p.hwid.clone(),
         });
     }
+    // A better vendor driver already on this PC that a device doesn't run: an installer put an
+    // older one on it (AMD Software's own HDMI audio driver, see `StoreDrv`). Windows would pick it
+    // again; nothing to download. Graphics drivers stay with their maker's software.
+    for (i, d) in devs.iter().enumerate() {
+        let Some(c) = d.cur.as_ref().filter(|_| d.problem != 28) else { continue };
+        if d.class.eq_ignore_ascii_case("display") || out.drivers.iter().any(|x| x.devices.iter().any(|y| y.instance == d.instance)) {
+            continue;
+        }
+        let Some(store) = store_of(i) else { continue };
+        let Some(b) = switch_to(&store, c) else { continue };
+        if in_wu("", &b.provider, &b.version) {
+            continue;
+        }
+        let guid = format!("store:{}", b.inf);
+        let dev = CatDevice { instance: d.instance.clone(), name: d.name.clone(), current: current_text(Some(c)) };
+        if let Some(x) = out.drivers.iter_mut().find(|x| x.guid == guid) {
+            x.devices.push(dev);
+            continue;
+        }
+        out.drivers.push(CatalogDriver {
+            guid,
+            title: b.desc.clone(),
+            provider: b.provider.clone(),
+            model: if b.desc.is_empty() { d.name.clone() } else { b.desc.clone() },
+            version: b.version.clone(),
+            date: b.date.clone(),
+            size: 0,
+            size_text: tr!("已在本机"),
+            category: drivers::category(&d.class, &d.name).map(drivers::group_name).unwrap_or_else(|| tr!("其他设备")),
+            kind: "store",
+            devices: vec![dev],
+            hwid: d.ids.get(b.pos).cloned().unwrap_or_default(),
+        });
+    }
     // a package that only names devices changes nothing for a device that already has a driver
-    let peek: Vec<usize> = (0..out.drivers.len()).filter(|&i| out.drivers[i].kind != "missing" && out.drivers[i].size <= PEEK_MAX).collect();
+    let peek: Vec<usize> = (0..out.drivers.len()).filter(|&i| !matches!(out.drivers[i].kind, "missing" | "store") && out.drivers[i].size <= PEEK_MAX).collect();
     if !peek.is_empty() {
         rep.progress("catalog", "search", &tr!("正在检查找到的驱动包里有什么…"), None);
         let names: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
@@ -1063,6 +1111,163 @@ fn scan_all(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
         log(&format!("  newer for other makers only: {} {} [{}] -> {} ({})", l.provider, l.version, l.date, l.name, l.current));
     }
     out
+}
+
+// ------------------------------------------------------------------ drivers already on this PC
+
+/// A driver package already on this PC (the driver store or Windows' own INF folder) that fits a
+/// device, as Windows itself ranks it. Windows installs the best of these and of any package added
+/// now: the lowest rank (signature, the INF's feature score, how specific the matching ID is),
+/// then the newest date, then the highest version (`win_cmp`). An installer may still have put a
+/// worse one on the device (AMD Software 26.12.1 put its own HDMI audio driver 10.0.1.41 of
+/// 2025-05-26 on the 8700G's two HDMI audio devices over the store's 10.0.1.42 of 2026-10-05).
+#[derive(Clone, Debug, PartialEq)]
+struct StoreDrv {
+    /// "oem16.inf" (a package in the driver store) or "hdaudio.inf" (Windows' own), lower case
+    inf: String,
+    /// the driver's name for the device ("AMD High Definition Audio Device")
+    desc: String,
+    provider: String,
+    version: String,
+    /// YYYY-MM-DD
+    date: String,
+    /// Windows' driver rank, 0xSSGGTHHH: lower is better
+    rank: u32,
+    /// position in the device's ID list of the most specific ID the package lists (usize::MAX: none)
+    pos: usize,
+}
+
+impl StoreDrv {
+    fn inbox(&self) -> bool {
+        !self.inf.starts_with("oem")
+    }
+}
+
+/// Windows' choice between two drivers for a device: `Less` = it picks `a`.
+fn win_cmp(a: &StoreDrv, b: &StoreDrv) -> Ordering {
+    a.rank.cmp(&b.rank).then_with(|| b.date.cmp(&a.date)).then_with(|| ver_cmp(&b.version, &a.version))
+}
+
+/// FILETIME (100 ns since 1601, UTC) -> "YYYY-MM-DD"; empty for 0.
+fn ft_date(ft: u64) -> String {
+    if ft == 0 {
+        return String::new();
+    }
+    // days since 1970-01-01, then Howard Hinnant's civil_from_days
+    let z = (ft / 864_000_000_000) as i64 - 134_774 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// The drivers on this PC that fit a device, as Windows ranks them (SetupDiBuildDriverInfoList
+/// reads the driver store's index and changes nothing; it needs no admin rights). `ids` = the
+/// device's IDs (lower case) for `StoreDrv::pos`. None when Windows can't say.
+fn store_drivers(instance: &str, ids: &[String]) -> Option<Vec<StoreDrv>> {
+    use std::mem::{offset_of, size_of};
+    use windows::core::HSTRING;
+    use windows::Win32::Devices::DeviceAndDriverInstallation as di;
+    let wstr = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]);
+    unsafe {
+        let set = di::SetupDiCreateDeviceInfoList(None, None).ok()?;
+        let mut dev = di::SP_DEVINFO_DATA { cbSize: size_of::<di::SP_DEVINFO_DATA>() as u32, ..Default::default() };
+        let mut out = None;
+        if di::SetupDiOpenDeviceInfoW(set, &HSTRING::from(instance), None, 0, Some(&mut dev)).is_ok()
+            && di::SetupDiBuildDriverInfoList(set, Some(&mut dev), di::SPDIT_COMPATDRIVER).is_ok()
+        {
+            let mut v = Vec::new();
+            for i in 0.. {
+                let mut d = di::SP_DRVINFO_DATA_V2_W { cbSize: size_of::<di::SP_DRVINFO_DATA_V2_W>() as u32, ..Default::default() };
+                if di::SetupDiEnumDriverInfoW(set, Some(&dev), di::SPDIT_COMPATDRIVER, i, &mut d).is_err() {
+                    break;
+                }
+                let mut p = di::SP_DRVINSTALL_PARAMS { cbSize: size_of::<di::SP_DRVINSTALL_PARAMS>() as u32, ..Default::default() };
+                // a driver Windows marked bad is never picked
+                if di::SetupDiGetDriverInstallParamsW(set, Some(&dev), &d, &mut p).is_err() || p.Flags.0 & di::DNF_BAD_DRIVER.0 != 0 {
+                    continue;
+                }
+                let mut need = 0u32;
+                let _ = di::SetupDiGetDriverInfoDetailW(set, Some(&dev), &d, None, 0, Some(&mut need));
+                let len = (need as usize).max(size_of::<di::SP_DRVINFO_DETAIL_DATA_W>());
+                let mut buf = vec![0u64; len.div_ceil(8)];
+                let det = buf.as_mut_ptr() as *mut di::SP_DRVINFO_DETAIL_DATA_W;
+                (*det).cbSize = size_of::<di::SP_DRVINFO_DETAIL_DATA_W>() as u32;
+                if di::SetupDiGetDriverInfoDetailW(set, Some(&dev), &d, Some(det), len as u32, None).is_err() {
+                    continue;
+                }
+                // the INF's hardware ID and compatible IDs for this model line, NUL-separated
+                let start = offset_of!(di::SP_DRVINFO_DETAIL_DATA_W, HardwareID);
+                let all = std::slice::from_raw_parts((buf.as_ptr() as *const u8).add(start) as *const u16, (len - start) / 2);
+                let listed: Vec<String> = String::from_utf16_lossy(all).split('\0').filter(|s| !s.is_empty()).map(str::to_lowercase).collect();
+                let inf = wstr(&(*det).InfFileName);
+                let v4 = d.DriverVersion;
+                v.push(StoreDrv {
+                    inf: inf.rsplit('\\').next().unwrap_or(&inf).to_lowercase(),
+                    desc: wstr(&d.Description),
+                    provider: wstr(&d.ProviderName),
+                    version: format!("{}.{}.{}.{}", v4 >> 48, (v4 >> 32) & 0xFFFF, (v4 >> 16) & 0xFFFF, v4 & 0xFFFF),
+                    date: ft_date(((d.DriverDate.dwHighDateTime as u64) << 32) | d.DriverDate.dwLowDateTime as u64),
+                    rank: p.Rank,
+                    pos: ids.iter().position(|id| listed.contains(id)).unwrap_or(usize::MAX),
+                });
+            }
+            out = Some(v);
+        }
+        let _ = di::SetupDiDestroyDriverInfoList(set, Some(&dev), di::SPDIT_COMPATDRIVER);
+        let _ = di::SetupDiDestroyDeviceInfoList(set);
+        out
+    }
+}
+
+/// The driver on this PC that Windows would pick over a catalog package for a device. The
+/// package's rank is Windows' own when the driver store holds it already (same version and date),
+/// otherwise that of the same maker's package on this PC that matches through the same ID
+/// (`hwid`); with neither, the rank is unknown and the package counts as not outranked.
+fn outranked<'a>(store: &'a [StoreDrv], ids: &[String], hwid: &str, provider: &str, version: &str, date: &str) -> Option<&'a StoreDrv> {
+    let best = store.iter().min_by(|a, b| win_cmp(a, b))?;
+    let same = store.iter().filter(|s| ver_cmp(&s.version, version) == Ordering::Equal && s.date == date).map(|s| s.rank).min();
+    let rank = match same {
+        Some(r) => r,
+        None => {
+            let pos = ids.iter().position(|i| i == hwid)?;
+            let maker = company(provider);
+            store.iter().filter(|s| s.pos == pos && !maker.is_empty() && company(&s.provider) == maker).map(|s| s.rank).min()?
+        }
+    };
+    let pkg = StoreDrv { inf: String::new(), desc: String::new(), provider: provider.into(), version: version.into(), date: date.into(), rank, pos: usize::MAX };
+    (win_cmp(best, &pkg) == Ordering::Less).then_some(best)
+}
+
+/// A vendor driver on this PC that Windows ranks first for a device although the device runs
+/// another, older one (`cur.inf`, which must be on the list too): worth switching to, nothing to
+/// download.
+fn switch_to<'a>(store: &'a [StoreDrv], cur: &Current) -> Option<&'a StoreDrv> {
+    let best = store.iter().min_by(|a, b| win_cmp(a, b))?;
+    let running = store.iter().find(|s| s.inf == cur.inf)?;
+    let newer = ver_cmp(&best.version, &cur.version) == Ordering::Greater && (cur.date.is_empty() || best.date >= cur.date);
+    (!best.inbox() && best.inf != running.inf && win_cmp(best, running) == Ordering::Less && newer).then_some(best)
+}
+
+/// Where the driver store keeps a package ("oem16.inf" ->
+/// C:\Windows\System32\DriverStore\FileRepository\atihdwt6.inf_amd64_…\atihdwt6.inf).
+fn store_path(inf: &str) -> Option<String> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::Devices::DeviceAndDriverInstallation as di;
+    let n = inf.strip_prefix("oem")?.strip_suffix(".inf")?;
+    if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut buf = vec![0u16; 1024];
+    let mut need = 0u32;
+    unsafe { di::SetupGetInfDriverStoreLocationW(&HSTRING::from(inf), None, PCWSTR::null(), &mut buf, Some(&mut need)) }.ok()?;
+    let p = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]);
+    (!p.is_empty() && Path::new(&p).is_file()).then_some(p)
 }
 
 // ------------------------------------------------------------------ install
@@ -1399,20 +1604,32 @@ pub fn install(d: &CatalogDriver, s: &Settings, rep: &Reporter) -> ItemResult {
         checks: vec![],
         action: None,
     };
-    let Some((dir, files)) = prepare(d, s, rep, &mut r) else { return r };
     let fail = |r: &mut ItemResult, msg: String| {
         rep.send(&r.id, "error", &msg);
         r.message = msg;
     };
-    let cleanup = |dir: &Path| {
-        if s.delete_installers {
+    // a driver already in the driver store is installed from there: nothing to download or check
+    let (dir, inf_arg) = if d.kind == "store" {
+        let inf = d.guid.trim_start_matches("store:");
+        let Some(path) = store_path(inf) else {
+            fail(&mut r, tr!("这个驱动包已经不在这台电脑上了，请重新扫描"));
+            return r;
+        };
+        r.checks.push(tr!("✔ 驱动包已经在这台电脑的驱动库里（{inf}），不用下载", inf));
+        (None, path)
+    } else {
+        let Some((dir, files)) = prepare(d, s, rep, &mut r) else { return r };
+        (Some(dir), format!("{}\\*.inf", files.display()))
+    };
+    let cleanup = |dir: &Option<PathBuf>| {
+        if let Some(dir) = dir.as_deref().filter(|_| s.delete_installers) {
             let _ = fs::remove_dir_all(dir);
         }
     };
     let before = oem_infs();
     rep.send(&item, "install", &tr!("正在安装驱动（设备会重新启动，网络或声音可能断开几秒）…"));
-    let pattern = format!("{}\\*.inf", files.display());
-    let o = match util::run("pnputil.exe", &["/add-driver", &pattern, "/subdirs", "/install"], Duration::from_secs(900)) {
+    let args: &[&str] = if dir.is_some() { &["/add-driver", &inf_arg, "/subdirs", "/install"] } else { &["/add-driver", &inf_arg, "/install"] };
+    let o = match util::run("pnputil.exe", args, Duration::from_secs(900)) {
         Ok(o) => o,
         Err(e) => {
             fail(&mut r, e);
@@ -1448,18 +1665,31 @@ pub fn install(d: &CatalogDriver, s: &Settings, rep: &Reporter) -> ItemResult {
         system::mark_reboot_needed(&r.name);
         rep.send(&item, "done", &r.message);
     } else {
-        // nothing changed: take the package out of the driver store again
+        // nothing changed: take a package this call added out of the driver store again (none when
+        // the store held it already: pnputil then adds nothing)
         for inf in &added {
             let _ = util::run("pnputil.exe", &["/delete-driver", inf], Duration::from_secs(120));
         }
-        let msg = if code == 0 || code == 259 {
-            tr!("Windows 没有换用这个驱动（它认为现在的驱动更合适），刚加入的驱动包已删掉，电脑没有任何改动")
-        } else {
-            tr!("安装失败（pnputil 代码 {code}），刚加入的驱动包已删掉", code)
+        // what Windows keeps picking instead, when that is another driver on this PC
+        let other = d.devices.first().and_then(|x| {
+            let cur = current_driver(&x.instance)?;
+            let st = store_drivers(&x.instance, &[])?;
+            let best = st.iter().min_by(|a, b| win_cmp(a, b))?;
+            let same = ver_cmp(&best.version, &d.version) == Ordering::Equal && best.date == d.date;
+            (best.inf != cur.inf && !same).then(|| best.clone())
+        });
+        let declined = code == 0 || code == 259;
+        let msg = match (declined, other, added.is_empty()) {
+            (true, Some(b), true) => tr!("Windows 没有换用这个驱动：它更认这台电脑上已有的 {provider} {version}（{date}）。电脑没有任何改动", provider = b.provider, version = b.version, date = b.date),
+            (true, Some(b), false) => tr!("Windows 没有换用这个驱动：它更认这台电脑上已有的 {provider} {version}（{date}）。刚加入的驱动包已删掉，电脑没有任何改动", provider = b.provider, version = b.version, date = b.date),
+            (true, None, true) => tr!("Windows 没有换用这个驱动（它认为现在的驱动更合适），电脑没有任何改动"),
+            (true, None, false) => tr!("Windows 没有换用这个驱动（它认为现在的驱动更合适），刚加入的驱动包已删掉，电脑没有任何改动"),
+            (false, _, true) => tr!("安装失败（pnputil 代码 {code}）", code),
+            (false, _, false) => tr!("安装失败（pnputil 代码 {code}），刚加入的驱动包已删掉", code),
         };
         fail(&mut r, msg);
     }
-    if r.ok && s.delete_installers {
+    if r.ok && dir.is_some() && s.delete_installers {
         r.checks.push(tr!("✔ 下载的安装包已删除"));
     }
     cleanup(&dir);
@@ -1534,6 +1764,77 @@ fn offer_is_older(c: &Current, version: &str, date: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sd(inf: &str, provider: &str, version: &str, date: &str, rank: u32, pos: usize) -> StoreDrv {
+        StoreDrv { inf: inf.into(), desc: String::new(), provider: provider.into(), version: version.into(), date: date.into(), rank, pos }
+    }
+
+    /// The 8700G's HDMI audio devices on 2026-12-17, as SetupDi ranked them (setupapi.dev.log
+    /// agreed: oem16 "Selected", oem126 "Outranked | Installed").
+    fn hdmi_audio() -> Vec<StoreDrv> {
+        let amd = "Advanced Micro Devices";
+        vec![
+            sd("hdaudio.inf", "Microsoft", "10.0.26100.9818", "2026-10-25", 0x00FF300C, 14),
+            sd("oem16.inf", amd, "10.0.1.42", "2026-10-05", 0x00FF0000, 0),
+            sd("oem97.inf", amd, "10.0.1.42", "2025-11-04", 0x00FF0000, 0),
+            sd("oem126.inf", amd, "10.0.1.41", "2025-05-26", 0x00FF0000, 0),
+        ]
+    }
+
+    #[test]
+    fn windows_driver_order() {
+        let st = hdmi_audio();
+        let best = st.iter().min_by(|a, b| win_cmp(a, b)).unwrap();
+        assert_eq!(best.inf, "oem16.inf");
+        // rank first: a newer driver that matches only a compatible ID loses
+        assert_eq!(win_cmp(&st[1], &st[0]), Ordering::Less);
+        // same rank and date: the higher version
+        let a = sd("oem1.inf", "X", "1.2.0.0", "2026-01-01", 0x00FF0001, 1);
+        let b = sd("oem2.inf", "X", "1.10.0.0", "2026-01-01", 0x00FF0001, 1);
+        assert_eq!(win_cmp(&b, &a), Ordering::Less);
+        assert_eq!(ft_date(0), "");
+        // 2025-11-04 00:00 UTC and 2026-10-05 00:00 UTC as FILETIME
+        assert_eq!(ft_date(134_066_880_000_000_000), "2025-11-04");
+        assert_eq!(ft_date(134_356_320_000_000_000 + 863_999_999_999), "2026-10-05");
+        assert_eq!(ft_date(125_911_584_000_000_000), "2000-01-01");
+    }
+
+    #[test]
+    fn catalog_package_outranked_by_store() {
+        let st = hdmi_audio();
+        let ids: Vec<String> = vec!["hdaudio\\func_01&ven_1002&dev_aa01&subsys_00aa0100&rev_1008".into(), "hdaudio\\func_01&ven_1002&dev_aa01&subsys_00aa0100".into()];
+        let amd = "Advanced Micro Devices";
+        // the catalog's 10.0.1.42 of 2025-11-04 is oem97 already: oem16 wins
+        assert_eq!(outranked(&st, &ids, &ids[0], amd, "10.0.1.42", "2025-11-04").map(|b| b.inf.as_str()), Some("oem16.inf"));
+        // not in the store, same maker and ID as oem16: its rank, an older date
+        assert_eq!(outranked(&st, &ids, &ids[0], amd, "10.0.1.42", "2026-01-15").map(|b| b.inf.as_str()), Some("oem16.inf"));
+        // newer than everything on this PC: offered
+        assert_eq!(outranked(&st, &ids, &ids[0], amd, "10.0.1.43", "2026-11-20"), None);
+        // the store's best itself: nothing ranks above it
+        assert_eq!(outranked(&st, &ids, &ids[0], amd, "10.0.1.42", "2026-10-05"), None);
+        // unknown rank (another maker, nothing in the store matching that way): not dropped
+        assert_eq!(outranked(&st, &ids, &ids[1], "Realtek", "6.0.9999.1", "2025-01-01"), None);
+        assert_eq!(outranked(&[], &ids, &ids[0], amd, "10.0.1.42", "2025-11-04"), None);
+    }
+
+    #[test]
+    fn switch_to_better_store_driver() {
+        let st = hdmi_audio();
+        let cur = |inf: &str, version: &str, date: &str| Current { version: version.into(), date: date.into(), provider: "Advanced Micro Devices".into(), matching: String::new(), inf: inf.into() };
+        // AMD Software put its 10.0.1.41 on the device: back to the store's best
+        assert_eq!(switch_to(&st, &cur("oem126.inf", "10.0.1.41", "2025-05-26")).map(|b| b.inf.as_str()), Some("oem16.inf"));
+        // already runs the best
+        assert_eq!(switch_to(&st, &cur("oem16.inf", "10.0.1.42", "2026-10-05")), None);
+        // same version, older date (oem97): not "newer", left alone
+        assert_eq!(switch_to(&st, &cur("oem97.inf", "10.0.1.42", "2025-11-04")), None);
+        // the running driver isn't on the list: unknown, left alone
+        assert_eq!(switch_to(&st, &cur("oem55.inf", "10.0.1.30", "2024-01-01")), None);
+        // Windows' own driver ranked first is never a switch target
+        let inbox = vec![sd("hdaudio.inf", "Microsoft", "10.0.26100.9818", "2026-10-25", 0x00FF0000, 0), sd("oem126.inf", "Advanced Micro Devices", "10.0.1.41", "2025-05-26", 0x00FF0001, 1)];
+        assert_eq!(switch_to(&inbox, &cur("oem126.inf", "10.0.1.41", "2025-05-26")), None);
+        assert_eq!(store_path("oem16.inf;x"), None);
+        assert_eq!(store_path("..\\oem1.inf"), None);
+    }
 
     #[test]
     fn cache_file_round_trip() {
@@ -2106,6 +2407,33 @@ AMD = "Advanced Micro Devices, Inc"
                 break;
             }
         }
+    }
+
+    /// Read-only: what Windows ranks first among the drivers on this PC for each device the catalog
+    /// scan looks at, and which device would get a "switch to the better driver on this PC" offer.
+    #[test]
+    #[ignore]
+    fn live_store_drivers() {
+        let t = std::time::Instant::now();
+        let devs = devices();
+        for d in &devs {
+            let Some(store) = store_drivers(&d.instance, &d.ids) else {
+                println!("{} ({}): no list", d.name, d.instance);
+                continue;
+            };
+            let best = store.iter().min_by(|a, b| win_cmp(a, b));
+            let cur = d.cur.as_ref().map(|c| format!("{} {} [{}]", c.inf, c.version, c.date)).unwrap_or_default();
+            println!("{} | runs {} | {} drivers, best {:?}", d.name, cur, store.len(), best.map(|b| format!("{} {} {} [{}] rank {:08X} pos {}", b.inf, b.provider, b.version, b.date, b.rank, b.pos)));
+            if let Some(s) = d.cur.as_ref().and_then(|c| switch_to(&store, c)) {
+                println!("   -> switch to {} {} {} [{}]", s.inf, s.provider, s.version, s.date);
+            }
+            if d.name.contains("High Definition Audio") {
+                for s in &store {
+                    println!("   {} {} {} [{}] rank {:08X} pos {}", s.inf, s.provider, s.version, s.date, s.rank, s.pos);
+                }
+            }
+        }
+        println!("{} devices in {:?}", devs.len(), t.elapsed());
     }
 
     /// Read-only: looks this PC's devices up in the catalog (cargo test --lib live_catalog -- --ignored --nocapture).

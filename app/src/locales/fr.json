@@ -2856,5 +2856,18 @@
   "⚠ Windows 更新重试：{message}": "⚠ Nouvelle tentative via Windows Update : {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Réparé : installé directement depuis le catalogue officiel Microsoft, l'installation se termine après le redémarrage",
   "⚠ 官方目录直接安装：{message}": "⚠ Installation directe depuis le catalogue officiel : {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tout ce qui pouvait être fait automatiquement a été essayé, sans succès. Dernier recours : Paramètres → Système → Récupération → « Résoudre les problèmes à l'aide de Windows Update ». Cela réinstalle la version actuelle de Windows en conservant vos fichiers, applications et paramètres (environ 1 heure)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tout ce qui pouvait être fait automatiquement a été essayé, sans succès. Dernier recours : Paramètres → Système → Récupération → « Résoudre les problèmes à l'aide de Windows Update ». Cela réinstalle la version actuelle de Windows en conservant vos fichiers, applications et paramètres (environ 1 heure)",
+  "{model} {version}（这台电脑上已有的驱动，给 {devices}）": "{model} {version} (pilote déjà présent sur ce PC, pour {devices})",
+  "可以换用：这台电脑上已经有 {model} 的新版驱动 {version}（{date}）": "Changement possible : ce PC a déjà un pilote {model} plus récent, {version} ({date})",
+  "Windows 自己也会选它：比现在用的新，而且已经在这台电脑的驱动库里，不用下载。现在的旧版多半是别的安装程序装上去的。": "Windows le choisirait lui-même : il est plus récent que celui utilisé et se trouve déjà dans le magasin de pilotes de ce PC, rien n'est téléchargé. L'ancienne version utilisée a très probablement été installée par un autre programme d'installation.",
+  "换用本机已有的新驱动": "Passer au pilote plus récent déjà sur ce PC",
+  "“换用本机已有的新驱动”：这个驱动包已经在这台电脑的驱动库里，Windows 自己也会优先选它，只是设备现在用的是别的安装程序装上的旧版。不用下载。": "« Passer au pilote plus récent déjà sur ce PC » : ce paquet de pilote est déjà dans le magasin de pilotes de ce PC et Windows lui-même le préfère ; le périphérique utilise simplement une version plus ancienne installée par un autre programme. Rien n'est téléchargé.",
+  "已在本机": "Sur ce PC",
+  "这个驱动包已经不在这台电脑上了，请重新扫描": "Ce paquet de pilote n'est plus sur ce PC. Relancez l'analyse",
+  "✔ 驱动包已经在这台电脑的驱动库里（{inf}），不用下载": "✔ Le paquet de pilote est déjà dans le magasin de pilotes de ce PC ({inf}) ; rien à télécharger",
+  "Windows 没有换用这个驱动：它更认这台电脑上已有的 {provider} {version}（{date}）。电脑没有任何改动": "Windows n'a pas adopté ce pilote : il préfère {provider} {version} ({date}), déjà présent sur ce PC. Rien n'a changé sur le PC",
+  "Windows 没有换用这个驱动：它更认这台电脑上已有的 {provider} {version}（{date}）。刚加入的驱动包已删掉，电脑没有任何改动": "Windows n'a pas adopté ce pilote : il préfère {provider} {version} ({date}), déjà présent sur ce PC. Le paquet ajouté a été supprimé ; rien n'a changé sur le PC",
+  "Windows 没有换用这个驱动（它认为现在的驱动更合适），电脑没有任何改动": "Windows n'a pas adopté ce pilote (il juge l'actuel mieux adapté). Rien n'a changé sur le PC",
+  "安装失败（pnputil 代码 {code}）": "Échec de l'installation (code pnputil {code})",
+  "换用这台电脑上已有的驱动 {model} {version}（{inf}）": "Passage au pilote déjà présent sur ce PC : {model} {version} ({inf})"
 }

@@ -429,7 +429,11 @@ async fn install_drivers(
             results.extend(wu::install(&ids, "Driver", &rep));
         }
         for d in &todo {
-            util::log(&tr!("从微软驱动目录安装 {model} {version}（{guid}）", model = d.model, version = d.version, guid = d.guid));
+            if d.kind == "store" {
+                util::log(&tr!("换用这台电脑上已有的驱动 {model} {version}（{inf}）", model = d.model, version = d.version, inf = d.guid.trim_start_matches("store:")));
+            } else {
+                util::log(&tr!("从微软驱动目录安装 {model} {version}（{guid}）", model = d.model, version = d.version, guid = d.guid));
+            }
             results.push(catdrv::install(d, &s, &rep));
         }
         // installed: no longer on offer, even before the next scan

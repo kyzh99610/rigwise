@@ -2856,5 +2856,18 @@
   "⚠ Windows 更新重试：{message}": "⚠ Windows-Update-Wiederholung: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Behoben: direkt aus dem offiziellen Microsoft-Katalog installiert, wird nach einem Neustart abgeschlossen",
   "⚠ 官方目录直接安装：{message}": "⚠ Direkte Installation aus dem offiziellen Katalog: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)",
+  "{model} {version}（这台电脑上已有的驱动，给 {devices}）": "{model} {version} (bereits auf diesem PC vorhandener Treiber, für {devices})",
+  "可以换用：这台电脑上已经有 {model} 的新版驱动 {version}（{date}）": "Wechsel möglich: Auf diesem PC liegt bereits ein neuerer {model}-Treiber, {version} ({date})",
+  "Windows 自己也会选它：比现在用的新，而且已经在这台电脑的驱动库里，不用下载。现在的旧版多半是别的安装程序装上去的。": "Windows würde ihn selbst wählen: Er ist neuer als der aktuelle und liegt schon im Treiberspeicher dieses PCs, es wird nichts heruntergeladen. Die ältere Version in Gebrauch hat sehr wahrscheinlich ein anderes Installationsprogramm aufgespielt.",
+  "换用本机已有的新驱动": "Zu neuerem Treiber auf diesem PC wechseln",
+  "“换用本机已有的新驱动”：这个驱动包已经在这台电脑的驱动库里，Windows 自己也会优先选它，只是设备现在用的是别的安装程序装上的旧版。不用下载。": "„Zu neuerem Treiber auf diesem PC wechseln“: Dieses Treiberpaket liegt bereits im Treiberspeicher dieses PCs, und Windows selbst bevorzugt es; das Gerät nutzt nur eine ältere Version, die ein anderes Installationsprogramm aufgespielt hat. Es wird nichts heruntergeladen.",
+  "已在本机": "Auf diesem PC",
+  "这个驱动包已经不在这台电脑上了，请重新扫描": "Dieses Treiberpaket ist nicht mehr auf diesem PC. Bitte erneut scannen",
+  "✔ 驱动包已经在这台电脑的驱动库里（{inf}），不用下载": "✔ Das Treiberpaket liegt bereits im Treiberspeicher dieses PCs ({inf}); kein Download nötig",
+  "Windows 没有换用这个驱动：它更认这台电脑上已有的 {provider} {version}（{date}）。电脑没有任何改动": "Windows hat nicht zu diesem Treiber gewechselt: Es bevorzugt {provider} {version} ({date}), der bereits auf diesem PC liegt. Am PC hat sich nichts geändert",
+  "Windows 没有换用这个驱动：它更认这台电脑上已有的 {provider} {version}（{date}）。刚加入的驱动包已删掉，电脑没有任何改动": "Windows hat nicht zu diesem Treiber gewechselt: Es bevorzugt {provider} {version} ({date}), der bereits auf diesem PC liegt. Das eben hinzugefügte Paket wurde wieder entfernt; am PC hat sich nichts geändert",
+  "Windows 没有换用这个驱动（它认为现在的驱动更合适），电脑没有任何改动": "Windows hat nicht zu diesem Treiber gewechselt (es hält den aktuellen für passender). Am PC hat sich nichts geändert",
+  "安装失败（pnputil 代码 {code}）": "Installation fehlgeschlagen (pnputil-Code {code})",
+  "换用这台电脑上已有的驱动 {model} {version}（{inf}）": "Wechsel zum bereits vorhandenen Treiber {model} {version} ({inf})"
 }
