@@ -946,6 +946,12 @@ fn dir_note(path: &str, c: &Ctx) -> Option<(Note, bool)> {
     if ["nvidia\\dxcache", "nvidia\\glcache", "amd\\dxcache", "amd\\glcache", "d3dscache", "intel\\shadercache"].iter().any(|r| at(&c.local, r)) {
         return stop(note("cache", tr!("显卡的着色器缓存：让游戏加载更快，删了会自动重建（下次进游戏可能稍微卡一下）。占得太多的话，可以在显卡驱动的设置里调小“着色器缓存大小”（NVIDIA 控制面板 → 管理 3D 设置；AMD Software 里也可以重置）。"), None));
     }
+    // AMD User Experience Program ("Performance Profile Client", installed with AMD Software): usage logs
+    // and the packages it uploads. 13900KS test PC (2026-12-17): 648 MB, 632 MB of it sdkusage.csv,
+    // last written months after AMD Software left the PC (its two hidden MSI entries stayed)
+    if at(&c.local, "amd\\ppc") {
+        return stop(note("cache", tr!("AMD 用户体验计划（AMD 显卡软件附带的使用情况统计）存在本地的记录文件，可能越积越大。删掉不影响显卡、驱动和 AMD 软件。"), None));
+    }
     if at(&c.roaming, "apple computer\\mobilesync\\backup") || at(&c.profile, "apple\\mobilesync\\backup") {
         return stop(note("user", tr!("iPhone / iPad 的本地备份。不需要的旧备份可以在“Apple 设备”应用或 iTunes 里删除。"), None));
     }
@@ -1051,6 +1057,7 @@ mod tests {
         assert_eq!(kind(r"C:\Users\me\AppData\Local\Packages\CanonicalGroupLimited.Ubuntu_79rhkp1fndgsc"), Some(("vm", false)));
         assert_eq!(kind(r"C:\Users\me\AppData\Local\Temp"), Some(("clean", false)));
         assert_eq!(kind(r"C:\Users\me\OneDrive"), Some(("cloud", true)));
+        assert_eq!(kind(r"C:\Users\me\AppData\Local\AMD\PPC"), Some(("cache", false)));
         assert_eq!(kind(r"C:\Users\me\Videos\Holiday"), None);
         assert_eq!(kind(r"C:\Windows\System32"), None);
     }
