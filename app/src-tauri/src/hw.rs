@@ -1868,6 +1868,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
                     v => tr!("其他（{v}）", v),
                 };
                 line(&tr!("电源管理模式"), &mode);
+                if m.frame_cap > 0 {
+                    line(&tr!("最大帧速率"), &format!("{} FPS", m.frame_cap));
+                }
             }
         } else if let Some(l) = &g.link {
             line(&tr!("总线"), &tr!("{now}（最高 {max}）", now = l.now, max = l.max));
