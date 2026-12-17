@@ -2712,7 +2712,7 @@ type NvGpu = {
   pcie_max: string; clock_gpu_max: number | null; clock_mem_max: number | null; power_limit: number | null; power_default: number | null;
   power_min: number | null; power_max: number | null;
 };
-type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; chip: string; arch: string; nv: NvGpu | null; link: PcieLink | null };
+type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; chip: string; arch: string; spec: { shaders: number; units: number; bus: number | null } | null; mem_bus: number | null; nv: NvGpu | null; link: PcieLink | null };
 /** One L3 cache and the cores sharing it (a CCD on Ryzen); `vcache` = the stacked 3D V-Cache */
 type L3Domain = { size_kb: number; lps: number[]; cores: number[]; cores_text: string; vcache: boolean };
 /** AMD's 3D V-Cache Performance Optimizer; `summary` and `apps` arrive translated */
@@ -3015,6 +3015,8 @@ function pageHardware() {
         ${nv ? kv(t("PCIe 连接"), `${esc(nv.pcie_now)}<span class="muted small">${esc(t("（最高 {max}，空闲时会自动降速）", { max: nv.pcie_max }))}</span>`) : g.link ? kv(t("PCIe 连接"), `${esc(g.link.now)}<span class="muted small">${esc(t("（最高 {max}）", { max: g.link.max }))}</span>`) : ""}
         ${kv("Resizable BAR", esc(rebar))}
         ${nv?.cores ? kv(t("CUDA 核心"), fx(nv.cores)) : ""}
+        ${g.spec ? (g.vendor === "Intel" ? kv(t("着色单元"), esc(t("{n}（{u} 个 Xe 核心）", { n: g.spec.shaders, u: g.spec.units }))) : kv(t("流处理器"), esc(t("{n}（{u} 个计算单元）", { n: g.spec.shaders, u: g.spec.units })))) : ""}
+        ${g.mem_bus ? kv(t("显存位宽"), esc(t("{n} 位", { n: g.mem_bus }))) : ""}
         ${nv?.power_limit ? kv(t("功耗墙"), `${fx(nv.power_limit)} W<span class="muted small">${esc(t("（默认 {def} W，可调 {min}–{max} W）", { def: fx(nv.power_default), min: fx(nv.power_min), max: fx(nv.power_max) }))}</span>`) : ""}
         ${nv?.clock_gpu_max ? kv(t("默认最高频率"), esc(t("核心 {gpu} MHz · 显存 {mem} MHz", { gpu: fx(nv.clock_gpu_max), mem: fx(nv.clock_mem_max) }))) : ""}
       </div>${nv?.vbios ? `<div class="meta muted">VBIOS ${esc(nv.vbios)}</div>` : ""}</div>`;

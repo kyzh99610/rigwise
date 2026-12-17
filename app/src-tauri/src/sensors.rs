@@ -1196,6 +1196,24 @@ impl Sampler {
             if let Some(x) = gpu.fan {
                 self.push(&mut r, &format!("{k}_fan"), &g, &tr!("风扇"), "%", x as f64, "");
             }
+            match gpu.fan_rpm.as_slice() {
+                [] => {}
+                [x] => self.push(&mut r, &format!("{k}_rpm"), &g, &tr!("风扇转速"), "rpm", *x as f64, ""),
+                fans => {
+                    for (i, x) in fans.iter().enumerate() {
+                        self.push(&mut r, &format!("{k}_rpm{}", i + 1), &g, &tr!("风扇 {n} 转速", n = i + 1), "rpm", *x as f64, "");
+                    }
+                }
+            }
+            if let Some(x) = gpu.clock_video {
+                self.push(&mut r, &format!("{k}_vclk"), &g, &tr!("视频引擎频率"), "MHz", x as f64, "");
+            }
+            if let Some(x) = gpu.encoder {
+                self.push(&mut r, &format!("{k}_enc"), &g, &tr!("视频编码"), "%", x as f64, "");
+            }
+            if let Some(x) = gpu.decoder {
+                self.push(&mut r, &format!("{k}_dec"), &g, &tr!("视频解码"), "%", x as f64, "");
+            }
             let why = if gpu.limits.is_empty() { tr!("没有受限") } else { gpu.limits.join(&tr!("、")) };
             self.push(&mut r, &format!("{k}_lim"), &g, &tr!("频率受限原因"), "", gpu.limits.len() as f64, &why);
         }

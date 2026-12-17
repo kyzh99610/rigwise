@@ -4,15 +4,16 @@
 
 pci.ids is maintained by the PCI ID Project (https://pci-ids.ucw.cz/) and may be distributed under
 the GNU GPL 2.0 or later or the 3-clause BSD licence. Only the chip code of discrete graphics chips
-from NVIDIA (Turing and later), AMD (Navi) and Intel (Arc) is kept: the model name comes from the
-driver, the lane counts from `pcie::board_lanes`.
+from NVIDIA (Turing and later), AMD (Navi) and Intel (Arc) is kept, plus AMD's integrated Radeon
+graphics of Ryzen processors since Renoir (only entries pci.ids names "[Radeon …]"): the model name
+comes from the driver, the lane counts from `pcie::board_lanes`.
 """
 import re
 import sys
 
 KEEP = {
     "10de": r"(?P<chip>(?:GB2|AD1|GA1|TU1)\d\d)(?P<m>M?)\b",
-    "1002": r"(?P<chip>Navi \d\d)\b",
+    "1002": r"(?P<chip>Navi \d\d)\b|(?P<apu>Granite Ridge|Raphael|Mendocino|Rembrandt|Phoenix\d?|HawkPoint\d?|Strix Halo|Strix|Krackan\d?|Renoir|Cezanne)\b(?= \[Radeon)",
     "8086": r"(?P<chip>DG2|Battlemage G\d\d)\b",
 }
 SKIP = re.compile(r"Audio|USB|HDMI|Switch|Port|SRIOV|MxGPU|Controller|UCSI|Serial|Engineering Sample", re.I)
@@ -35,7 +36,8 @@ for line in open(src, encoding="utf-8", errors="replace"):
     if not m or SKIP.search(name):
         continue
     model = re.search(r"\[(.*)\]", name)
-    rows.append((int(vendor, 16), int(dev, 16), m.group("chip"), bool(m.groupdict().get("m")), model.group(1) if model else ""))
+    chip = m.group("chip") or m.groupdict().get("apu")
+    rows.append((int(vendor, 16), int(dev, 16), chip, bool(m.groupdict().get("m")), model.group(1) if model else ""))
 
 rows.sort()
 with open(dst, "w", encoding="utf-8", newline="\r\n") as f:

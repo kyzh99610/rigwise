@@ -4,6 +4,20 @@
 
 /// (vendor, device, chip code, mobile chip, pci.ids model names)
 pub const CHIPS: &[(u16, u16, &str, bool, &str)] = &[
+    (0x1002, 0x1114, "Krackan", false, "Radeon 840M / 860M Graphics"),
+    (0x1002, 0x13C0, "Granite Ridge", false, "Radeon 610M"),
+    (0x1002, 0x1506, "Mendocino", false, "Radeon 610M"),
+    (0x1002, 0x150E, "Strix", false, "Radeon 880M / 890M"),
+    (0x1002, 0x1586, "Strix Halo", false, "Radeon Graphics / Radeon 8050S Graphics / Radeon 8060S Graphics"),
+    (0x1002, 0x15BF, "Phoenix1", false, "Radeon 740M / 760M / 780M Graphics"),
+    (0x1002, 0x15C8, "Phoenix2", false, "Radeon 740M Graphics"),
+    (0x1002, 0x1636, "Renoir", false, "Radeon Vega Series / Radeon Vega Mobile Series"),
+    (0x1002, 0x1638, "Cezanne", false, "Radeon Vega Series / Radeon Vega Mobile Series"),
+    (0x1002, 0x164E, "Raphael", false, "Radeon 610M"),
+    (0x1002, 0x1681, "Rembrandt", false, "Radeon 660M / 680M"),
+    (0x1002, 0x1900, "HawkPoint1", false, "Radeon 760M / 780M Graphics"),
+    (0x1002, 0x1901, "HawkPoint2", false, "Radeon 740M Graphics"),
+    (0x1002, 0x1902, "Krackan2", false, "Radeon 820M / 840M Graphics"),
     (0x1002, 0x7310, "Navi 10", false, "Radeon Pro W5700X"),
     (0x1002, 0x7312, "Navi 10", false, "Radeon Pro W5700"),
     (0x1002, 0x7319, "Navi 10", false, "Radeon Pro 5700 XT"),

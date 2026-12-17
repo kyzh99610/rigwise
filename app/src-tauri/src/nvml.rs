@@ -31,6 +31,20 @@ struct PciInfo {
     bus_id: [c_char; 32],
 }
 
+/// nvmlFanSpeedInfo_t
+#[repr(C)]
+#[derive(Default)]
+struct FanSpeedInfo {
+    version: u32,
+    fan: u32,
+    speed: u32,
+}
+/// NVML_STRUCT_VERSION(FanSpeedInfo, 1)
+const FAN_SPEED_V1: u32 = std::mem::size_of::<FanSpeedInfo>() as u32 | (1 << 24);
+type FnFanRpm = unsafe extern "C" fn(Dev, *mut FanSpeedInfo) -> i32;
+/// nvmlDeviceGetEncoderUtilization / DecoderUtilization: percent and sampling period in µs
+type FnCodec = unsafe extern "C" fn(Dev, *mut u32, *mut u32) -> i32;
+
 #[repr(C)]
 #[derive(Default)]
 struct Util {
@@ -84,6 +98,11 @@ struct Lib {
     cores: Option<FnU32>,
     reasons: Option<FnU64>,
     pci: Option<FnPci>,
+    mem_bus: Option<FnU32>,
+    fans: Option<FnU32>,
+    fan_rpm: Option<FnFanRpm>,
+    encoder: Option<FnCodec>,
+    decoder: Option<FnCodec>,
 }
 
 unsafe fn sym<T: Copy>(lib: HMODULE, name: &str) -> Option<T> {
@@ -143,6 +162,11 @@ fn load() -> Option<Lib> {
             cores: sym(lib, "nvmlDeviceGetNumGpuCores"),
             reasons: sym(lib, "nvmlDeviceGetCurrentClocksEventReasons").or_else(|| sym(lib, "nvmlDeviceGetCurrentClocksThrottleReasons")),
             pci: sym(lib, "nvmlDeviceGetPciInfo_v3").or_else(|| sym(lib, "nvmlDeviceGetPciInfo_v2")),
+            mem_bus: sym(lib, "nvmlDeviceGetMemoryBusWidth"),
+            fans: sym(lib, "nvmlDeviceGetNumFans"),
+            fan_rpm: sym(lib, "nvmlDeviceGetFanSpeedRPM"),
+            encoder: sym(lib, "nvmlDeviceGetEncoderUtilization"),
+            decoder: sym(lib, "nvmlDeviceGetDecoderUtilization"),
         })
     }
 }
@@ -151,6 +175,22 @@ static LIB: OnceLock<Option<Lib>> = OnceLock::new();
 
 fn lib() -> Option<&'static Lib> {
     LIB.get_or_init(load).as_ref()
+}
+
+fn codec(f: Option<FnCodec>, d: Dev) -> Option<u32> {
+    let (mut u, mut period) = (0u32, 0u32);
+    (unsafe { f?(d, &mut u, &mut period) } == 0).then_some(u)
+}
+
+/// Every fan's RPM (nvmlDeviceGetFanSpeedRPM, driver 535 and later); empty when unsupported.
+fn fan_rpm(l: &Lib, d: Dev) -> Vec<u32> {
+    let (Some(n), Some(f)) = (u32_of(l.fans, d), l.fan_rpm) else { return vec![] };
+    (0..n.min(8))
+        .map_while(|fan| {
+            let mut i = FanSpeedInfo { version: FAN_SPEED_V1, fan, speed: 0 };
+            (unsafe { f(d, &mut i) } == 0).then_some(i.speed)
+        })
+        .collect()
 }
 
 fn u32_of(f: Option<FnU32>, d: Dev) -> Option<u32> {
@@ -235,6 +275,8 @@ pub struct NvGpu {
     pub bar1_total: u64,
     pub pcie_now: String,
     pub pcie_max: String,
+    /// memory bus width in bits
+    pub mem_bus: Option<u32>,
     pub clock_gpu_max: Option<u32>,
     pub clock_mem_max: Option<u32>,
     /// watts
@@ -263,6 +305,13 @@ pub struct NvLive {
     pub mem_used: Option<u64>,
     pub mem_total: Option<u64>,
     pub pcie_now: String,
+    /// video engine clock (NVENC / NVDEC)
+    pub clock_video: Option<u32>,
+    /// video encoder / decoder load in percent
+    pub encoder: Option<u32>,
+    pub decoder: Option<u32>,
+    /// RPM of each fan (0 while a zero-RPM card rests)
+    pub fan_rpm: Vec<u32>,
     /// why the clock is held back right now (power, heat, idle …)
     pub limits: Vec<String>,
 }
@@ -307,6 +356,7 @@ pub fn gpus() -> Vec<NvGpu> {
                 bar1_total: triple_of(l.bar1, d).map(|m| m.total).unwrap_or(0),
                 pcie_now: pcie(u32_of(l.pcie_gen, d), u32_of(l.pcie_width, d)),
                 pcie_max: pcie(u32_of(l.pcie_gen_max, d), width_max),
+                mem_bus: u32_of(l.mem_bus, d).filter(|b| *b > 0),
                 clock_gpu_max: clock_of(l.clock_max, d, 0),
                 clock_mem_max: clock_of(l.clock_max, d, 2),
                 power_limit: u32_of(l.limit, d).map(|v| v as f64 / 1000.0),
@@ -372,6 +422,10 @@ pub fn live() -> Vec<NvLive> {
                 mem_used: mem.map(|m| m.0),
                 mem_total: mem.map(|m| m.1),
                 pcie_now: pcie(u32_of(l.pcie_gen, d), u32_of(l.pcie_width, d)),
+                clock_video: clock_of(l.clock, d, 3),
+                encoder: codec(l.encoder, d),
+                decoder: codec(l.decoder, d),
+                fan_rpm: fan_rpm(l, d),
                 limits: if have_bits { reasons(bits) } else { vec![] },
             }
         })
@@ -392,6 +446,8 @@ mod tests {
     fn memory_v2_struct_version() {
         // nvml.h: sizeof(nvmlMemory_v2_t) = 40 on 64-bit, so nvmlMemory_v2 = 0x02000028
         assert_eq!(MEM_V2_VERSION, 0x0200_0028);
+        // nvmlFanSpeedInfo_v1 = NVML_STRUCT_VERSION(FanSpeedInfo, 1), three unsigned ints
+        assert_eq!(FAN_SPEED_V1, 0x0100_000C);
     }
 
     /// Read-only: what this PC's NVIDIA card reports (compare with nvidia-smi).

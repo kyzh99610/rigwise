@@ -1010,6 +1010,10 @@ pub struct GpuInfo {
     /// chip code and architecture from the PCI ID ("GB206", "Blackwell"; empty when unknown)
     pub chip: String,
     pub arch: String,
+    /// shader count and memory bus of AMD / Intel cards from `gpudb` (NVIDIA's come from NVML)
+    pub spec: Option<crate::gpudb::Spec>,
+    /// memory bus width in bits (NVML for NVIDIA, else `spec`)
+    pub mem_bus: Option<u32>,
     pub nv: Option<nvml::NvGpu>,
     /// PCIe link as Windows recorded it at device start (pcie.rs); NVML's live link wins for NVIDIA
     pub link: Option<crate::pcie::Link>,
@@ -1070,6 +1074,7 @@ fn gpus() -> Vec<GpuInfo> {
             .and_then(|b| wmi_gpus.iter().find(|g| g.name == name && crate::pcie::bus_number(&g.pnp) == Some(b)))
             .or_else(|| wmi_gpus.iter().find(|g| g.name == name));
         let chip = crate::gpudb::chip(d.VendorId as u16, d.DeviceId as u16);
+        let spec = if d.VendorId == 0x10DE { None } else { crate::gpudb::spec(&name, chip.as_ref(), d.DedicatedVideoMemory as u64) };
         let lanes = crate::pcie::board_lanes(&name, chip.as_ref());
         let nvm = if d.VendorId == 0x10DE && !nv.is_empty() {
             let k = bus
@@ -1096,6 +1101,8 @@ fn gpus() -> Vec<GpuInfo> {
             link: w.and_then(|g| gpu_link(&g.pnp, &name, vendor, lanes)),
             chip: chip.map(|c| c.code.to_string()).unwrap_or_default(),
             arch: chip.map(|c| c.arch.to_string()).unwrap_or_default(),
+            spec,
+            mem_bus: nvm.as_ref().and_then(|n| n.mem_bus).or(spec.and_then(|s| s.bus)),
             name,
             nv: nvm,
             bus,
@@ -1539,6 +1546,16 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         line(&tr!("硬件 ID"), &g.ids);
         if !g.chip.is_empty() {
             line(&tr!("图形芯片"), &format!("{} · {}", g.chip, g.arch));
+        }
+        if let Some(s) = g.spec {
+            if g.vendor == "Intel" {
+                line(&tr!("着色单元"), &tr!("{n}（{u} 个 Xe 核心）", n = s.shaders, u = s.units));
+            } else {
+                line(&tr!("流处理器"), &tr!("{n}（{u} 个计算单元）", n = s.shaders, u = s.units));
+            }
+        }
+        if let Some(b) = g.mem_bus {
+            line(&tr!("显存位宽"), &tr!("{n} 位", n = b));
         }
         if let Some(n) = &g.nv {
             line("VBIOS", &n.vbios);
