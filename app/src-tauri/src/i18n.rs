@@ -234,12 +234,20 @@ pub fn apply(setting: &str) {
     *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = resolve(setting);
 }
 
+/// Where the installer keeps its language choice (Tauri's MUI_LANGDLL_REGISTRY_*, under HKCU).
+pub const INSTALLER_KEY: &str = r"Software\RigWise contributors\RigWise";
+pub const INSTALLER_LANGUAGE: &str = "Installer Language";
+
 /// NSIS language id the installer saved (HKCU\Software\RigWise contributors\RigWise, "Installer Language").
 fn installer_language() -> Option<&'static str> {
     use winreg::enums::HKEY_CURRENT_USER;
-    let k = winreg::RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Software\RigWise contributors\RigWise").ok()?;
-    let v: String = k.get_value("Installer Language").ok()?;
-    Some(match v.trim().parse::<u32>().ok()? {
+    let k = winreg::RegKey::predef(HKEY_CURRENT_USER).open_subkey(INSTALLER_KEY).ok()?;
+    let v: String = k.get_value(INSTALLER_LANGUAGE).ok()?;
+    Some(lang_of_nsis_id(v.trim().parse::<u32>().ok()?))
+}
+
+fn lang_of_nsis_id(id: u32) -> &'static str {
+    match id {
         2052 | 4100 => "zh-CN",
         1028 | 3076 | 5124 => "zh-TW",
         1041 => "ja",
@@ -250,7 +258,23 @@ fn installer_language() -> Option<&'static str> {
         1046 | 2070 => "pt-BR",
         1049 => "ru",
         _ => "en",
-    })
+    }
+}
+
+/// The installer's language id (NSIS LANGID, as in nsis/hooks.nsh) for one of `LANGS`.
+pub fn nsis_id(lang: &str) -> u32 {
+    match lang {
+        "zh-CN" => 2052,
+        "zh-TW" => 1028,
+        "ja" => 1041,
+        "ko" => 1042,
+        "de" => 1031,
+        "fr" => 1036,
+        "es" => 1034,
+        "pt-BR" => 1046,
+        "ru" => 1049,
+        _ => 1033,
+    }
 }
 
 /// Someone used RigWise (or KaiUpdater) on this PC before languages existed: they read the app in Chinese.
@@ -319,6 +343,13 @@ pub fn translations() -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installer_language_ids_round_trip() {
+        for (code, _, _) in LANGS {
+            assert_eq!(lang_of_nsis_id(nsis_id(code)), *code);
+        }
+    }
 
     #[test]
     fn render_placeholders_and_plurals() {

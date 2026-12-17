@@ -453,8 +453,23 @@ fn entry_old_enough(p: &Path, min_age: Duration, dir: bool) -> bool {
     }
 }
 
+/// Could `p` be deleted right now? Opening it for DELETE with full sharing fails exactly when
+/// `clear_dir` can't remove it either: another program holds it open without FILE_SHARE_DELETE (a
+/// log it is writing) or the permissions forbid it. A read-only file still counts: `clear_dir`
+/// clears that flag first.
+fn deletable(p: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x0001_0000;
+    const FILE_SHARE_ALL: u32 = 0x7; // read | write | delete
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    fs::OpenOptions::new().access_mode(DELETE).share_mode(FILE_SHARE_ALL).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(p).is_ok()
+}
+
 /// Size of files under `p` that are at least `min_age` old (folders created more recently are
-/// left out entirely, the same way `clear_dir` leaves them alone).
+/// left out entirely, the same way `clear_dir` leaves them alone). Files that can't be deleted
+/// right now are left out too: the clean skips them, and counting them showed the same size
+/// again after every clean (2026-12-16 on the AERO 15: Word's 64 MB of diagnostic logs in %TEMP%,
+/// open while Word runs, came back as "70.2 MB to clean" right after cleaning).
 pub fn dir_size_older(p: &Path, min_age: Duration) -> (u64, u64) {
     let mut total = 0u64;
     let mut files = 0u64;
@@ -472,7 +487,7 @@ pub fn dir_size_older(p: &Path, min_age: Duration) -> (u64, u64) {
             total += s;
             files += n;
         } else if let Ok(m) = e.metadata() {
-            if old_enough(&m, min_age) {
+            if old_enough(&m, min_age) && deletable(&e.path()) {
                 total += m.len();
                 files += 1;
             }
@@ -745,7 +760,12 @@ fn emit_lines(all: &[u8], pos: &mut usize, mode: &mut Option<bool>, last: bool, 
 
 /// Like `run_cmd`, but every output line is passed to `on_line` while the program runs.
 /// Handles UTF-16 output (sfc.exe writes UTF-16 when its output is redirected).
-pub fn run_stream(mut cmd: Command, timeout: Duration, mut on_line: impl FnMut(&str)) -> Result<CmdOut, String> {
+pub fn run_stream(cmd: Command, timeout: Duration, on_line: impl FnMut(&str)) -> Result<CmdOut, String> {
+    run_stream_ticked(cmd, timeout, on_line, || {})
+}
+
+/// `run_stream` that also calls `on_tick` about every 250 ms, output or not.
+pub fn run_stream_ticked(mut cmd: Command, timeout: Duration, mut on_line: impl FnMut(&str), mut on_tick: impl FnMut()) -> Result<CmdOut, String> {
     use std::sync::mpsc::{channel, RecvTimeoutError};
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -775,6 +795,7 @@ pub fn run_stream(mut cmd: Command, timeout: Duration, mut on_line: impl FnMut(&
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
+        on_tick();
         if exited.is_none() {
             match child.try_wait() {
                 Ok(Some(s)) => {
@@ -906,6 +927,17 @@ mod stream_tests {
         let _ = fs::remove_dir_all(&root);
     }
     #[test]
+    fn ticks_while_the_program_is_quiet() {
+        // one line, then ~2 s without output (DISM at 62 %): on_tick must keep coming
+        let mut cmd = Command::new(format!("{}\\System32\\cmd.exe", windir()));
+        cmd.args(["/c", "echo 62.3% & ping -n 3 127.0.0.1 >nul"]);
+        let (lines, ticks) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let out = run_stream_ticked(cmd, Duration::from_secs(30), |l| if percent_in(l).is_some() { lines.set(lines.get() + 1) }, || ticks.set(ticks.get() + 1)).unwrap();
+        assert!(!out.timed_out);
+        assert_eq!(lines.get(), 1);
+        assert!(ticks.get() >= 5, "only {} ticks", ticks.get());
+    }
+    #[test]
     fn percents() {
         assert_eq!(percent_in("[=====                      10.0%                          ]"), Some(10.0));
         assert_eq!(percent_in("Verification 45% complete."), Some(45.0));
@@ -994,5 +1026,27 @@ mod stream_tests {
         assert!(m.modified().unwrap() < SystemTime::now() - Duration::from_secs(86400));
         assert!(!old_enough(&m, Duration::from_secs(3600)));
         assert!(old_enough(&m, Duration::ZERO));
+    }
+
+    #[test]
+    fn open_files_are_not_counted_as_junk() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("rigwise-locktest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.log"), dir.join("b.tmp"));
+        fs::write(&a, [0u8; 100]).unwrap();
+        fs::write(&b, [0u8; 10]).unwrap();
+        assert_eq!(dir_size_older(&dir, Duration::ZERO), (110, 2));
+        // a program writing a log: read + write sharing, no delete sharing
+        let held = fs::OpenOptions::new().write(true).share_mode(0x1 | 0x2).open(&a).unwrap();
+        assert!(!deletable(&a));
+        assert_eq!(dir_size_older(&dir, Duration::ZERO), (10, 1));
+        // and clear_dir skips exactly that file
+        assert_eq!(clear_dir(&dir, Duration::ZERO), (10, 1, 1));
+        drop(held);
+        assert!(deletable(&a));
+        assert_eq!(dir_size_older(&dir, Duration::ZERO), (100, 1));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,6 +1,7 @@
 //! Built-in Windows repair tools with live progress: DISM (component store) and SFC (system files).
 
 use serde::Serialize;
+use std::cell::Cell;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,11 @@ fn elapsed_text(start: Instant) -> String {
     let s = start.elapsed().as_secs();
     if s < 60 { tr!("已用 {s} 秒", s) } else { tr!("已用 {m} 分 {s} 秒", m = s / 60, s = s % 60) }
 }
+
+/// How often the last progress line is sent again while the tool prints nothing. DISM sits at 62 %
+/// or 84 % for minutes; without this the elapsed time in its line stood still ("已用 2 分 36 秒" next
+/// to the job's own "已用 5 分 25 秒", AERO 15, 2026-12-16).
+const RESEND: Duration = Duration::from_secs(5);
 
 /// Last few meaningful lines, for the "details" box.
 fn tail(text: &str, n: usize) -> String {
@@ -73,16 +79,29 @@ pub fn dism(kind: &str, rep: &Reporter) -> RepairResult {
     rep.send(item, "run", &start_text);
     let mut cmd = Command::new(format!("{}\\System32\\Dism.exe", util::windir()));
     cmd.args(["/Online", "/Cleanup-Image", arg, "/English"]);
-    let mut last = -1.0f64;
-    let rep2 = rep.clone();
-    let out = util::run_stream(cmd, Duration::from_secs(timeout_min * 60), |line| {
-        if let Some(p) = percent_in(line) {
-            if (p - last).abs() >= 0.1 {
-                last = p;
-                rep2.percent(item, "run", &progress_text(p, elapsed_text(start)), p);
+    let last = Cell::new(-1.0f64);
+    let sent = Cell::new(Instant::now());
+    let show = |p: f64| {
+        rep.percent(item, "run", &progress_text(p, elapsed_text(start)), p);
+        sent.set(Instant::now());
+    };
+    let out = util::run_stream_ticked(
+        cmd,
+        Duration::from_secs(timeout_min * 60),
+        |line| {
+            if let Some(p) = percent_in(line) {
+                if (p - last.get()).abs() >= 0.1 {
+                    last.set(p);
+                    show(p);
+                }
             }
-        }
-    });
+        },
+        || {
+            if last.get() >= 0.0 && sent.get().elapsed() >= RESEND {
+                show(last.get());
+            }
+        },
+    );
     let mut r = RepairResult {
         tool: item.into(),
         ok: false,
@@ -170,16 +189,29 @@ pub fn sfc(rep: &Reporter) -> RepairResult {
         c.arg("/scannow");
         c
     };
-    let mut last = -1.0f64;
-    let rep2 = rep.clone();
-    let out = util::run_stream(cmd, Duration::from_secs(120 * 60), |line| {
-        if let Some(p) = percent_in(line) {
-            if (p - last).abs() >= 1.0 {
-                last = p;
-                rep2.percent(item, "run", &tr!("正在检查系统文件 {p:.0}%（{elapsed}，通常 5–15 分钟）", p, elapsed = elapsed_text(start)), p);
+    let last = Cell::new(-1.0f64);
+    let sent = Cell::new(Instant::now());
+    let show = |p: f64| {
+        rep.percent(item, "run", &tr!("正在检查系统文件 {p:.0}%（{elapsed}，通常 5–15 分钟）", p, elapsed = elapsed_text(start)), p);
+        sent.set(Instant::now());
+    };
+    let out = util::run_stream_ticked(
+        cmd,
+        Duration::from_secs(120 * 60),
+        |line| {
+            if let Some(p) = percent_in(line) {
+                if (p - last.get()).abs() >= 1.0 {
+                    last.set(p);
+                    show(p);
+                }
             }
-        }
-    });
+        },
+        || {
+            if last.get() >= 0.0 && sent.get().elapsed() >= RESEND {
+                show(last.get());
+            }
+        },
+    );
     let mut r = RepairResult {
         tool: item.into(),
         ok: false,

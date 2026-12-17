@@ -131,6 +131,8 @@ const S = {
   reg: null as RegIssue[] | null, regLoading: false, regErr: "",
   st: null as StartupItem[] | null, stLoading: false, stErr: "", stFilter: "", stWant: new Map<string, boolean>(), stStatus: {} as Record<string, Status>,
   stResult: null as { ok: number; failed: number; messages: string[] } | null,
+  // startup changes make one restore point per app run (startup::restore_point_due)
+  stRestoreDone: false,
   sp: {
     drives: null as SpDrive[] | null, root: "", loading: false, prog: null as SpProgress | null, err: "",
     sum: null as SpSummary | null, view: null as SpView | null, tab: "notable" as "notable" | "tree" | "files",
@@ -760,7 +762,7 @@ async function applyStartup() {
     (off.some((i) => i.kind === "service")
       ? t("下次开机后生效，现在正在运行的程序不受影响，随时可以在这里改回来。服务会改成“手动”：开机不再自动运行，需要时程序仍然可以启动它。")
       : t("下次开机后生效，现在正在运行的程序不受影响，随时可以在这里改回来。")) +
-      (S.settings?.restore_point && S.sys?.is_admin ? "\n" + t("另外还会先创建一个系统还原点。") : ""),
+      (S.settings?.restore_point && S.sys?.is_admin && !S.stRestoreDone ? "\n" + t("另外还会先创建一个系统还原点。") : ""),
   ];
   const r = await modal({ title: t("更改开机启动"), body: parts.filter(Boolean).join("\n\n"), ok: t("应用") });
   if (r !== "ok") return;
@@ -773,6 +775,7 @@ async function applyStartup() {
   );
   S.stStatus = {};
   if (out) {
+    if (S.sys?.is_admin) S.stRestoreDone = true;
     const failed = out.results.filter((x) => !x.ok);
     S.stResult = { ok: out.results.length - failed.length, failed: failed.length, messages: failed.map((x) => t("{name}：{e}", { name: x.name, e: x.message })) };
     toast(failed.length ? t("已更改 {n} 项，{failed} 项失败", { n: S.stResult.ok, failed: failed.length }) : t("已更改 {n} 项，下次开机生效", { n: S.stResult.ok }), failed.length ? "bad" : "ok");
@@ -916,6 +919,9 @@ async function installDrivers(only?: string) {
     const ok = out.results.filter((x) => x.ok).length;
     toast(t("驱动安装完成：成功 {ok} 个，失败 {failed} 个", { ok, failed: out.results.length - ok }), ok === out.results.length ? "ok" : "bad");
     void scanDrivers();
+    // the hardware page shows each graphics card's driver version (it said 621.40 after the update
+    // to 621.47 until 重新读取, 2026-12-16)
+    if (ok && H.hw) void loadHw();
   }
   await refreshReboot();
 }
@@ -981,6 +987,8 @@ async function restoreBackup(name: string) {
   startJob("registry", t("还原注册表"), null, []);
   try {
     toast(await invoke<string>("restore_reg_backup", { name }), "ok");
+    // the "fixed n items" banner of the last fix no longer describes the list
+    S.regResult = null;
   } catch (e) {
     toast(errText(e), "bad");
   } finally {
@@ -1003,7 +1011,8 @@ async function installWinUpdates() {
     body: (total
       ? t("将依次安装 {n} 个更新（最多下载 {size}）：\n· {list}\n\n全部由 Windows 更新从微软服务器下载并核对签名。", { n: list.length, size: fmtSize(total), list: titles })
       : t("将依次安装 {n} 个更新：\n· {list}\n\n全部由 Windows 更新从微软服务器下载并核对签名。", { n: list.length, list: titles }))
-      + (S.settings?.restore_point ? t("安装前会先创建系统还原点。") : ""),
+      // two sentences: Chinese and Japanese join them directly, other languages need a space
+      + (S.settings?.restore_point ? (/^(zh|ja)/.test(lang) ? "" : " ") + t("安装前会先创建系统还原点。") : ""),
     ok: t("开始安装"),
   });
   if (r !== "ok") return;
@@ -2921,7 +2930,8 @@ function tipsHtml() {
 }
 
 function cacheText(c: Cache) {
-  const size = c.size_kb >= 1024 ? `${fx(c.size_kb / 1024, c.size_kb % 1024 ? 1 : 0)} MB` : `${c.size_kb} KB`;
+  // 1280 KB (Tiger Lake / Alder Lake P-core L2) is 1.25 MB, not "1.3 MB"
+  const size = c.size_kb >= 1024 ? `${fx(c.size_kb / 1024, c.size_kb % 1024 === 0 ? 0 : c.size_kb % 512 === 0 ? 1 : 2)} MB` : `${c.size_kb} KB`;
   return `${c.kind} ${size}${c.count > 1 ? ` × ${c.count}` : ""}${c.ways ? t("（{n} 路）", { n: c.ways }) : ""}`;
 }
 

@@ -29,6 +29,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
+use crate::i18n;
 use crate::settings;
 use crate::util::{self, log};
 use crate::verify::{self, SigState};
@@ -552,6 +553,7 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
         let marker = serde_json::json!({ "from": env!("CARGO_PKG_VERSION"), "to": r.version });
         let _ = fs::write(util::data_dir().join(PENDING_FILE), marker.to_string());
         log(&tr!("开始安装机灵 {version}（用户点了“重启并更新”）", version = r.version));
+        remember_installer_language();
         std::process::Command::new(&r.path)
             .args(["/P", "/UPDATE", "/R"])
             .env_remove("WEBVIEW2_USER_DATA_FOLDER")
@@ -573,6 +575,20 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
         app.exit(0);
     });
     Ok(())
+}
+
+/// Tauri's installer asks for its language in every mode but silent (/S), even in passive update
+/// mode, unless a choice is saved under HKCU, and it saves one only when its window closes. So a copy
+/// that was installed with /S got the "Installer Language" box at its first update, and the update
+/// waited there for a click (AERO 15, 0.7.5 → 0.7.6, 2026-12-16). Save the language the app shows.
+fn remember_installer_language() {
+    use winreg::enums::HKEY_CURRENT_USER;
+    let Ok((k, _)) = winreg::RegKey::predef(HKEY_CURRENT_USER).create_subkey(i18n::INSTALLER_KEY) else { return };
+    let saved: Option<String> = k.get_value(i18n::INSTALLER_LANGUAGE).ok();
+    if saved.is_some_and(|v| !v.trim().is_empty()) {
+        return;
+    }
+    let _ = k.set_value(i18n::INSTALLER_LANGUAGE, &i18n::nsis_id(i18n::current()).to_string());
 }
 
 /// At start-up: if the last run started an update, note whether it worked and tidy up.
