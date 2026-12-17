@@ -388,6 +388,7 @@ async fn install_drivers(
     ids: Vec<String>,
     nvidia: bool,
     catalog: Option<Vec<String>>,
+    intel: Option<Vec<String>>,
     skip_restore_point: bool,
 ) -> Result<InstallOutcome, String> {
     need_admin()?;
@@ -399,6 +400,15 @@ async fn install_drivers(
         let c = state.catalog.lock().map_err(|_| tr!("内部错误"))?;
         catalog.iter().filter_map(|g| c.drivers.iter().find(|d| &d.guid == g).cloned()).collect()
     };
+    // Intel packages: only those the last driver scan offered and RigWise can install, per package
+    let intel = intel.unwrap_or_default();
+    let mut intel_pkgs: Vec<Vec<intelcat::Offer>> = Vec::new();
+    for id in intel.iter().filter(|id| !id.is_empty()) {
+        let offers: Vec<intelcat::Offer> = scan.intel.iter().filter(|o| &o.install_id == id).cloned().collect();
+        if !offers.is_empty() && !intel_pkgs.iter().any(|p| p[0].install_id == *id) {
+            intel_pkgs.push(offers);
+        }
+    }
     let cat_cache = state.catalog.clone();
     blocking(move || {
         let _g = guard;
@@ -414,7 +424,7 @@ async fn install_drivers(
             }
         }
         let mut rp_msg = String::new();
-        if s.restore_point && !skip_restore_point && (nvidia || !ids.is_empty() || !todo.is_empty()) {
+        if s.restore_point && !skip_restore_point && (nvidia || !ids.is_empty() || !todo.is_empty() || !intel_pkgs.is_empty()) {
             rep.send("restore", "restore", &tr!("正在创建系统还原点（万一新驱动有问题可以退回）…"));
             let rp = system::create_restore_point(&tr!("RigWise 安装驱动之前"));
             if !rp.ok {
@@ -426,6 +436,10 @@ async fn install_drivers(
             if let Some(g) = scan.gpus.iter().find(|g| g.vendor == "nvidia" && g.update_available) {
                 results.push(drivers::install_nvidia(g, &s, &rep));
             }
+        }
+        for p in &intel_pkgs {
+            util::log(&tr!("从 Intel 官方驱动目录安装 {package} {version}", package = p[0].package, version = p[0].version));
+            results.push(intelcat::install(p, &s, &rep));
         }
         if !ids.is_empty() {
             results.extend(wu::install(&ids, "Driver", &rep));

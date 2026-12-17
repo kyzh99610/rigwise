@@ -49,6 +49,8 @@ pub struct GpuStatus {
     pub release_date: String,
     pub driver_name: String,
     pub note: String,
+    /// Intel: the catalog package RigWise can install for this GPU ("" = none)
+    pub install_id: String,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -102,6 +104,8 @@ pub struct VendorFound {
     pub package: String,
     /// the maker's download page for it
     pub url: String,
+    /// RigWise can install it itself: the id `install_drivers` takes ("" = it can't)
+    pub install_id: String,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -118,6 +122,8 @@ pub struct DriverScan {
     pub guides: Vec<crate::guide::DeviceGuide>,
     pub vendor_links: Vec<VendorLink>,
     pub board: String,
+    /// newer drivers in Intel's catalog (intelcat), what `install_drivers` picks Intel packages from
+    pub intel: Vec<intelcat::Offer>,
 }
 
 // ------------------------------------------------------------------ device categories
@@ -567,6 +573,7 @@ fn nvidia_status(g: &Gpu, os_build: &str, studio: bool) -> GpuStatus {
         release_date: String::new(),
         driver_name: String::new(),
         note: String::new(),
+        install_id: String::new(),
     };
     let q = serde_json::json!({
         "dIDa": [format!("{}_10DE", g.device_id)],
@@ -633,6 +640,7 @@ fn intel_found(c: &intelcat::Check) -> (String, Vec<VendorFound>) {
                 text: if current.is_empty() { tr!("{device}：还没装驱动 → {version}", device, version) } else { tr!("{device}：{current} → {version}", device, current, version) },
                 package: if o.date.is_empty() { o.package.clone() } else { format!("{} · {}", o.package, o.date) },
                 url: o.url.clone(),
+                install_id: o.install_id.clone(),
             }
         })
         .collect();
@@ -653,13 +661,17 @@ fn other_gpu_status(g: &Gpu, intel: Option<&intelcat::Check>) -> GpuStatus {
         "intel" => (tr!("Intel 显卡/核显：Windows 更新会提供微软认证的驱动；最新版用 Intel 驱动与支持助理获取"), "https://www.intel.cn/content/www/cn/zh/support/detect.html".to_string()),
         _ => (tr!("这块显示设备的驱动由 Windows 更新负责"), String::new()),
     };
-    let (mut latest, mut date, mut update_available) = (String::new(), g.driver_date.clone(), false);
+    let (mut latest, mut date, mut update_available, mut install_id) = (String::new(), g.driver_date.clone(), false, String::new());
     if let Some(c) = intel.filter(|c| g.vendor == "intel" && c.error.is_empty()) {
         let pnp = g.pnp.to_uppercase();
         match c.offers.iter().find(|o| !pnp.is_empty() && o.instance == pnp) {
             Some(o) => {
-                (latest, date, update_available, page) = (o.version.clone(), o.date.clone(), true, o.url.clone());
-                note = tr!("Intel 官方驱动目录里有新版：用 Intel 驱动与支持助理安装，或者点“官方页面”从 Intel 下载安装");
+                (latest, date, update_available, page, install_id) = (o.version.clone(), o.date.clone(), true, o.url.clone(), o.install_id.clone());
+                note = if install_id.is_empty() {
+                    tr!("Intel 官方驱动目录里有新版：用 Intel 驱动与支持助理安装，或者点“官方页面”从 Intel 下载安装")
+                } else {
+                    tr!("Intel 官方驱动目录里有新版：勾选后机灵从 Intel 官网下载，核对哈希和 Intel 的数字签名后安装")
+                };
             }
             None => note = tr!("Intel 官方驱动目录（{date} 版）里没有比这个更新的版本", date = c.data_date),
         }
@@ -675,6 +687,7 @@ fn other_gpu_status(g: &Gpu, intel: Option<&intelcat::Check>) -> GpuStatus {
         release_date: date,
         driver_name: String::new(),
         note,
+        install_id,
     }
 }
 
@@ -728,6 +741,7 @@ pub fn scan(s: &Settings) -> DriverScan {
     });
     let covered: Vec<String> = out.guides.iter().map(|g| g.key.clone()).collect();
     out.vendor_links = vendor_links(board, &pci, &usb, &covered, intel.as_ref());
+    out.intel = intel.map(|c| c.offers).unwrap_or_default();
     out.pending_restart = wu::pending_restart();
     for t in crate::wufix::pending_restart_titles() {
         if !out.pending_restart.contains(&t) {

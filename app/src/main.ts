@@ -20,10 +20,11 @@ type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; winget_error: 
 type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait"; value: string } };
 type DriverUpdate = { id: string; title: string; maker: string; class: string; category: string; date: string; size: number; size_text: string; older: boolean; current: string };
 type WinUpdate = { id: string; title: string; kb: string; size: number; size_text: string; severity: string; category: string; optional: boolean; big: boolean };
-type GpuStatus = { name: string; vendor: string; installed: string; latest: string; update_available: boolean; download_url: string; details_url: string; release_date: string; driver_name: string; note: string };
+type GpuStatus = { name: string; vendor: string; installed: string; latest: string; update_available: boolean; download_url: string; details_url: string; release_date: string; driver_name: string; note: string; install_id: string };
 type Device = { name: string; provider: string; version: string; date: string; years: number; inbox: boolean; vendor: string; ids: string };
 type DeviceGroup = { key: string; name: string; hint: string; devices: Device[]; updates: number };
-type VendorLink = { label: string; reason: string; url: string; tool: string; installed: boolean; version: string; can_open: boolean; can_install: boolean; search: string; found: { text: string; package: string; url: string }[]; checked: string };
+type VendorLink = { label: string; reason: string; url: string; tool: string; installed: boolean; version: string; can_open: boolean; can_install: boolean; search: string; found: { text: string; package: string; url: string; install_id: string }[]; checked: string };
+type IntelOffer = { instance: string; device: string; current: string; version: string; package: string; date: string; url: string; install_id: string; size: number };
 type DeviceGuide = {
   level: "warn" | "tip" | "info" | "ok"; key: string; kind: string; title: string; bus: string; devices: string[]; driver: string;
   generic: boolean; advice: string; pick: string; compare: string; url: string; url_label: string; search: string; dev_ids: string[];
@@ -38,7 +39,7 @@ type CatLag = { instance: string; name: string; current: string; provider: strin
 type CatalogScan = { drivers: CatalogDriver[]; devices: number; failed: number; error: string; lagging: CatLag[]; throttled: boolean };
 type DriverScan = {
   wu_drivers: DriverUpdate[]; wu_error: string; system_updates: WinUpdate[]; pending_restart: string[]; gpus: GpuStatus[]; problem_devices: Problem[];
-  groups: DeviceGroup[]; guides: DeviceGuide[]; vendor_links: VendorLink[]; board: string;
+  groups: DeviceGroup[]; guides: DeviceGuide[]; vendor_links: VendorLink[]; board: string; intel: IntelOffer[];
 };
 type InstallOutcome = { confirm: string | null; restore_point: string; results: ItemResult[] };
 type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
@@ -111,7 +112,7 @@ const S = {
   installedFilter: "", installedSort: "name" as "name" | "date" | "size",
 
   drv: null as DriverScan | null, drvLoading: false, drvErr: "",
-  drvSel: new Set<string>(), nvidiaSel: true, drvStatus: {} as Record<string, Status>, drvResults: [] as ItemResult[], drvNote: "",
+  drvSel: new Set<string>(), nvidiaSel: true, intelSel: new Set<string>(), drvStatus: {} as Record<string, Status>, drvResults: [] as ItemResult[], drvNote: "",
   cat: null as CatalogScan | null, catLoading: false, catMsg: "", catSel: new Set<string>(),
   // the catalog said "too many requests": scan again by itself later (what it answered is cached)
   catRetry: { n: 0, at: 0, timer: 0 },
@@ -279,6 +280,7 @@ function vendorLinkHtml(v: VendorLink) {
     ? `<div class="meta">${v.found.length ? `<span class="status warn">${esc(t("{n} 个更新", { n: v.found.length }))}</span> ` : ""}${esc(v.checked)}</div>
       ${v.found
         .map((f) => `<div class="found-row"><div class="grow"><b class="ver-new">${esc(f.text)}</b><div class="meta">${esc(f.package)}</div></div>
+          ${f.install_id ? `<button class="btn sm primary" data-act="install-catalog" data-id="${esc(f.install_id)}" ${busy ? "disabled" : ""}>${esc(t("直接安装"))}</button>` : ""}
           ${f.url ? `<button class="btn sm" data-act="url" data-url="${esc(f.url)}">${esc(t("官方页面"))}</button>` : ""}</div>`)
         .join("")}`
     : "";
@@ -558,6 +560,8 @@ async function scanDrivers() {
     S.drvSel = new Set(S.drv.wu_drivers.filter((d) => !d.older).map((d) => d.id));
     S.wuSel = new Set(S.drv.system_updates.filter((u) => !u.optional && !u.big).map((u) => u.id));
     S.nvidiaSel = true;
+    // Intel packages RigWise installs itself (intelcat.rs): ticked like the NVIDIA driver
+    S.intelSel = new Set(S.drv.intel.map((o) => o.install_id).filter(Boolean));
   } catch (e) {
     S.drvErr = errText(e);
   } finally {
@@ -898,14 +902,17 @@ async function installDrivers(only?: string) {
   const nv = nvUpdate();
   const nvidia = !only && !!nv && S.nvidiaSel;
   const cat = (S.cat?.drivers ?? []).filter((x) => (only ? x.guid === only : S.catSel.has(x.guid)));
-  if (!ids.length && !nvidia && !cat.length) return toast(t("请先勾选要安装的驱动"));
+  const intelOffers = intelPackages().filter((o) => (only ? o.install_id === only : S.intelSel.has(o.install_id)));
+  const intel = intelOffers.map((o) => o.install_id);
+  if (!ids.length && !nvidia && !cat.length && !intel.length) return toast(t("请先勾选要安装的驱动"));
   if (!S.sys?.is_admin) return askAdmin(t("安装驱动"));
   const parts = [] as string[];
   if (nvidia) parts.push(t("NVIDIA 显卡驱动 {version}（从 NVIDIA 官网下载，约 1 GB）", { version: nv!.latest }));
+  for (const o of intelOffers) parts.push(t("{package} {version}（从 Intel 官网下载，约 {size}，核对哈希和 Intel 的数字签名）", { package: o.package, version: o.version, size: fmtSize(o.size) }));
   if (ids.length) parts.push(t("{n} 个 Windows 更新提供的驱动（微软认证）", { n: ids.length }));
   for (const x of cat) parts.push(t("{model} {version}（微软官方驱动目录，给 {devices}）", { model: x.model, version: x.version, devices: x.devices.map((d) => d.name).join(t("、")) }));
   const notes = [S.settings?.restore_point ? t("安装前会先创建系统还原点。") : ""];
-  if (nvidia || ids.length) notes.push(t("安装显卡驱动时屏幕会黑几秒，属于正常现象。"));
+  if (nvidia || ids.length || intel.length) notes.push(t("安装显卡驱动时屏幕会黑几秒，属于正常现象。"));
   if (cat.length) notes.push(t("装驱动时设备会重新启动，网络或声音可能断开几秒；装完会确认设备真的换上了新驱动。"));
   if (list.some((x) => x.older)) notes.push(t("注意：勾选的 Windows 更新驱动里有比现在用的更旧的版本，装了会降级。"));
   const r = await modal({
@@ -914,13 +921,14 @@ async function installDrivers(only?: string) {
     ok: t("开始安装"),
   });
   if (r !== "ok") return;
-  const all = [...(nvidia ? ["nvidia"] : []), ...ids, ...cat.map((x) => x.guid)];
+  const all = [...(nvidia ? ["nvidia"] : []), ...intel, ...ids, ...cat.map((x) => x.guid)];
   const names: Record<string, string> = Object.fromEntries(list.map((d) => [d.id, d.title]));
   if (nvidia) names["nvidia"] = t("NVIDIA 驱动 {version}", { version: nv!.latest });
   for (const x of cat) names[x.guid] = `${x.model} ${x.version}`;
+  for (const o of intelOffers) names[o.install_id] = `${o.package} ${o.version}`;
   const out = await callWithRestore(
     () => startJob("drivers", t("安装驱动"), S.drvStatus, all, names),
-    (skip) => invoke<InstallOutcome>("install_drivers", { ids, nvidia, catalog: cat.map((x) => x.guid), skipRestorePoint: skip }),
+    (skip) => invoke<InstallOutcome>("install_drivers", { ids, nvidia, catalog: cat.map((x) => x.guid), intel, skipRestorePoint: skip }),
     t("安装驱动"),
   );
   S.drvStatus = {};
@@ -930,7 +938,10 @@ async function installDrivers(only?: string) {
     // installed catalog drivers leave the list and the device cards now, not after the rescan
     const done = new Set(out.results.filter((x) => x.ok).map((x) => x.id));
     if (S.cat) S.cat = { ...S.cat, drivers: S.cat.drivers.filter((x) => !done.has(x.guid)) };
-    for (const g of done) S.catSel.delete(g);
+    for (const g of done) {
+      S.catSel.delete(g);
+      S.intelSel.delete(g);
+    }
     const ok = out.results.filter((x) => x.ok).length;
     toast(t("驱动安装完成：成功 {ok} 个，失败 {failed} 个", { ok, failed: out.results.length - ok }), ok === out.results.length ? "ok" : "bad");
     void scanDrivers();
@@ -1297,6 +1308,8 @@ function installedCell(u: AppUpdate): string {
 const appCount = () => S.apps?.updates.filter((u) => !u.ignored).length ?? 0;
 const nvUpdate = () => S.drv?.gpus.find((g) => g.vendor === "nvidia" && g.update_available);
 // newer drivers in a maker's own catalog (Intel) count too: RigWise shows them, the maker's tool or page installs them
+/** One entry per Intel package RigWise can install (several devices may share one). */
+const intelPackages = () => (S.drv?.intel ?? []).filter((o, i, a) => o.install_id && a.findIndex((x) => x.install_id === o.install_id) === i);
 const vendorCount = () => S.drv?.vendor_links.reduce((n, v) => n + v.found.length, 0) ?? 0;
 const drvCount = () => (S.drv ? S.drv.wu_drivers.filter((x) => !x.older).length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.length ?? 0) + vendorCount() : 0);
 const wuCount = () => S.drv?.system_updates.length ?? 0;
@@ -1682,25 +1695,27 @@ function catalogHtml(busy: boolean): string {
 function pageDrivers() {
   const d = S.drv;
   const busy = !!S.busy;
-  let h = `${head(t("驱动更新"), t("驱动只从官方渠道获取，安装前会创建系统还原点。"), t("网卡、无线网卡、蓝牙、声卡、芯片组、Intel ME、USB、核显、外设……驱动只从官方渠道获取：Windows 更新和微软官方驱动目录（按这台电脑的硬件 ID 匹配、微软 WHQL 签名），以及 NVIDIA 官网（核对 NVIDIA 数字签名）。安装前会创建系统还原点。"))}`;
+  let h = `${head(t("驱动更新"), t("驱动只从官方渠道获取，安装前会创建系统还原点。"), t("网卡、无线网卡、蓝牙、声卡、芯片组、Intel ME、USB、核显、外设……驱动只从官方渠道获取：Windows 更新和微软官方驱动目录（按这台电脑的硬件 ID 匹配、微软 WHQL 签名），以及 NVIDIA 官网（核对 NVIDIA 数字签名）和 Intel 官网（核对 Intel 驱动目录里的哈希和 Intel 数字签名）。安装前会创建系统还原点。"))}`;
   if (S.drvErr) h += `<div class="note bad">${esc(S.drvErr)}</div>`;
   if (S.drvNote) h += `<div class="note ok">✔ ${esc(S.drvNote)}</div>`;
   if (S.drvResults.length)
     h += `<h2>${esc(t("本次安装结果"))}</h2><div class="tbl"><table>${[...S.drvResults].sort((a, b) => resultOrder(a) - resultOrder(b)).map((r) => resultHtml(r)).join("")}</table></div>`;
   if (!d) return h + (S.drvLoading ? loadingBlock(t("正在向 Windows 更新和 NVIDIA 查询，并清点所有设备（约 10–60 秒）…")) : "");
   const nv = nvUpdate();
-  const sel = d.wu_drivers.filter((x) => S.drvSel.has(x.id)).length + (nv && S.nvidiaSel ? 1 : 0) + (S.cat?.drivers.filter((x) => S.catSel.has(x.guid)).length ?? 0);
+  const sel = d.wu_drivers.filter((x) => S.drvSel.has(x.id)).length + (nv && S.nvidiaSel ? 1 : 0) + intelPackages().filter((o) => S.intelSel.has(o.install_id)).length + (S.cat?.drivers.filter((x) => S.catSel.has(x.guid)).length ?? 0);
   h += `<div class="toolbar"><span class="muted">${esc(d.board)}</span><span class="grow"></span>
     <button class="btn" data-act="scan-drivers" ${S.drvLoading || busy ? "disabled" : ""}>${S.drvLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button>
     <button class="btn primary" data-act="install-drivers" ${!sel || busy ? "disabled" : ""}>${esc(t("安装选中的驱动 ({n})", { n: sel }))}</button></div>`;
   h += `<h2>${esc(t("显卡"))}</h2>`;
   for (const g of d.gpus) {
     const isNvUpd = g.vendor === "nvidia" && g.update_available;
+    const iid = g.install_id;
     h += `<div class="panel gpu" style="margin-bottom:10px">
       ${isNvUpd ? `<input type="checkbox" data-sel="nvidia" ${S.nvidiaSel ? "checked" : ""} ${busy ? "disabled" : ""}>` : ""}
+      ${iid ? `<input type="checkbox" data-sel="intel" data-id="${esc(iid)}" ${S.intelSel.has(iid) ? "checked" : ""} ${busy ? "disabled" : ""}>` : ""}
       <div class="grow"><div class="big">${esc(g.name)}</div>
         <div class="meta">${esc(t("当前驱动 {version}", { version: g.installed || t("未知") }))}${g.latest ? ` · ${t("官方最新 {version}", { version: `<b class="${g.update_available ? "ver-new" : ""}">${esc(g.latest)}</b>` })}` : ""}${g.release_date ? esc(t("（{v}）", { v: g.release_date })) : ""}${g.driver_name ? ` · ${esc(g.driver_name)}` : ""}</div>
-        <div class="meta">${esc(g.note)}</div>${isNvUpd ? statusHtml(S.drvStatus["nvidia"], true) : ""}</div>
+        <div class="meta">${esc(g.note)}</div>${isNvUpd ? statusHtml(S.drvStatus["nvidia"], true) : iid ? statusHtml(S.drvStatus[iid], true) : ""}</div>
       ${g.details_url ? `<button class="btn sm" data-act="url" data-url="${esc(g.details_url)}">${esc(t("官方页面"))}</button>` : ""}
       ${isNvUpd ? "" : g.vendor === "nvidia" && g.latest ? `<span class="status ok">${esc(t("最新"))}</span>` : ""}</div>`;
   }
@@ -2459,7 +2474,7 @@ function focusKey(el: Element | null): string {
 }
 
 // ------------------------------------------------------------------ events
-const SETS: Record<string, () => Set<string>> = { apps: () => S.appSel, drivers: () => S.drvSel, catalog: () => S.catSel, junk: () => S.junkSel, registry: () => S.regSel, wu: () => S.wuSel };
+const SETS: Record<string, () => Set<string>> = { apps: () => S.appSel, drivers: () => S.drvSel, catalog: () => S.catSel, intel: () => S.intelSel, junk: () => S.junkSel, registry: () => S.regSel, wu: () => S.wuSel };
 
 document.addEventListener("click", async (ev) => {
   const el = (ev.target as HTMLElement).closest("[data-act]") as HTMLElement | null;

@@ -189,6 +189,11 @@ fn current_driver(instance: &str) -> Option<Current> {
     (!c.version.is_empty() || !c.inf.is_empty()).then_some(c)
 }
 
+/// The version of the driver a device runs now (None = no driver or unreadable).
+pub(crate) fn driver_version(instance: &str) -> Option<String> {
+    current_driver(instance).map(|c| c.version).filter(|v| !v.is_empty())
+}
+
 /// Devices worth a lookup: real hardware on PCI / USB / HD Audio / ACPI / I²C HID.
 fn wanted(instance: &str, class: &str, hw: &[String]) -> bool {
     const BUSES: &[&str] = &["PCI\\", "USB\\", "HDAUDIO\\", "INTELAUDIO\\", "ACPI\\", "HID\\"];
