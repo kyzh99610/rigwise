@@ -1471,6 +1471,10 @@ pub struct HwInfo {
     /// NVIDIA's global "Power management mode" (NVAPI driver settings, read-only); None without an
     /// NVIDIA card
     pub nv_power: Option<crate::nvapi::PowerMode>,
+    /// the live monitor's last 10 minutes: (average load %, average CPU package power W, minutes),
+    /// filled in just before the tips are made (`sensors::recent_cpu_power`), not part of the scan
+    #[serde(skip)]
+    pub cpu_recent: Option<(f64, f64, u64)>,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -1583,7 +1587,7 @@ pub fn info() -> HwInfo {
     let nv_power = if gpus.iter().any(|g| g.nv.is_some()) { nv_power_mode() } else { None };
     let displays = crate::display::displays();
     let os = os_job.join().unwrap_or_default();
-    HwInfo { cpu, board, memory, gpus, npus, displays, os, batteries, ring0, gpu_tuners, nv_power }
+    HwInfo { cpu, board, memory, gpus, npus, displays, os, batteries, ring0, gpu_tuners, nv_power, cpu_recent: None }
 }
 
 /// Intel ME / CSME firmware version from Intel's ME WMI provider (namespace root\Intel_ME, class
