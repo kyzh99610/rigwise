@@ -3429,5 +3429,9 @@
   "⚠ Windows 更新重试：{message}": "⚠ Windows Update retry: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Fixed: installed directly from the Microsoft Update Catalog; restart to finish",
   "⚠ 官方目录直接安装：{message}": "⚠ Direct install from Microsoft Update Catalog: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)",
+  "显存超频": "Memory overclock",
+  "+{o} MHz（现在 {now} MHz，出厂最高 {m} MHz）": "+{o} MHz (now {now} MHz, factory maximum {m} MHz)",
+  "显卡的显存也超频了：比出厂最高频率高 {o} MHz。": "The card's memory is overclocked as well: {o} MHz above its factory maximum.",
+  "（现在 {now} MHz，比出厂最高还高；是调节软件加的偏移）": "(now {now} MHz, above the factory maximum: an offset set by a tuning program)"
 }

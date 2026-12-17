@@ -226,6 +226,15 @@ fn u32_of(f: Option<FnU32>, d: Dev) -> Option<u32> {
     let mut v = 0u32;
     (unsafe { f(d, &mut v) } == 0).then_some(v)
 }
+/// The memory overclock in MHz from the running and the maximum memory clock (see `NvGpu.mem_oc`);
+/// 20 MHz of slack for rounding.
+fn mem_oc(now: Option<u32>, max: Option<u32>) -> Option<u32> {
+    match (now, max) {
+        (Some(n), Some(m)) if m > 0 && n > m + 20 => Some(n - m),
+        _ => None,
+    }
+}
+
 fn clock_of(f: Option<FnClock>, d: Dev, kind: u32) -> Option<u32> {
     let f = f?;
     let mut v = 0u32;
@@ -332,6 +341,13 @@ pub struct NvGpu {
     pub pcie_replays: Option<u32>,
     pub clock_gpu_max: Option<u32>,
     pub clock_mem_max: Option<u32>,
+    /// MHz the memory runs above the card's own maximum memory clock: an offset a tuning program
+    /// set, which neither NVML (`nvmlDeviceGetClockOffsets` 0, the VF-offset calls NOT_SUPPORTED)
+    /// nor NVAPI's P-state table reports. The maximum excludes offsets, and the memory clock is fixed
+    /// per P-state, so a running clock above it has nothing else to come from; idle cards (P8) run
+    /// far below it and show nothing. 13900KS test PC (2026-12-17): the RTX 5070 at 14201 MHz in P0
+    /// against its 14001 MHz maximum = +200 MHz, the memory offset in MSI Afterburner's profile.
+    pub mem_oc: Option<u32>,
     /// watts
     pub power_limit: Option<f64>,
     pub power_default: Option<f64>,
@@ -444,6 +460,7 @@ pub fn gpus() -> Vec<NvGpu> {
                 pcie_replays: u32_of(l.replays, d),
                 clock_gpu_max: clock_of(l.clock_max, d, 0),
                 clock_mem_max: clock_of(l.clock_max, d, 2),
+                mem_oc: mem_oc(clock_of(l.clock, d, 2), clock_of(l.clock_max, d, 2)),
                 power_limit: u32_of(l.limit, d).map(|v| v as f64 / 1000.0),
                 power_default: u32_of(l.limit_default, d).map(|v| v as f64 / 1000.0),
                 power_min: range.then_some(pmin as f64 / 1000.0),
@@ -539,6 +556,18 @@ pub fn live() -> Vec<NvLive> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_overclock_from_clocks() {
+        // the 13900KS's RTX 5070 in P0 with Afterburner's +200 MHz
+        assert_eq!(mem_oc(Some(14201), Some(14001)), Some(200));
+        // no offset, rounding, idle (P8), nothing read
+        assert_eq!(mem_oc(Some(14001), Some(14001)), None);
+        assert_eq!(mem_oc(Some(14011), Some(14001)), None);
+        assert_eq!(mem_oc(Some(405), Some(14001)), None);
+        assert_eq!(mem_oc(None, Some(14001)), None);
+        assert_eq!(mem_oc(Some(14201), Some(0)), None);
+    }
 
     #[test]
     fn memory_v2_struct_version() {

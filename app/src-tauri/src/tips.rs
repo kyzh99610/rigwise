@@ -646,6 +646,10 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 (true, None) => detail.push(tr!("这台电脑的 CPU 功耗没有上限：满载时整机耗电很高，电源扛不住瞬间的峰值时也会像断电一样直接重启。")),
                 (false, None) => {}
             }
+            // the step below says to set the offsets back to 0: name the one that can be seen
+            if let Some(o) = gpu_raised.and(h.gpus.iter().filter_map(|g| g.nv.as_ref()).find_map(|nv| nv.mem_oc)) {
+                detail.push(tr!("显卡的显存也超频了：比出厂最高频率高 {o} MHz。", o));
+            }
         }
         // 12th–14th-gen desktop boards have a BIOS option for exactly this; the CPU tips name it too
         let mut how = vec![match (mem_over, mem_over_cpu(h), raptor_desktop(h)) {
@@ -1765,6 +1769,10 @@ mod tests {
         let c = crash(&h);
         assert!(c.detail.contains("从出厂的 250 W 调到了 300 W") && !c.detail.contains("CPU 功耗没有上限"), "{c:?}");
         assert!(c.how[1].contains("恢复成出厂的 250 W") && c.how[1].contains("比如 MSI Afterburner") && c.how[1].contains("拖回 100%") && c.how.len() == 4, "{c:?}");
+        assert!(!c.detail.contains("显存也超频"), "{c:?}");
+        // its memory at 14201 MHz against the 14001 MHz maximum
+        h.gpus[0].nv.as_mut().unwrap().mem_oc = Some(200);
+        assert!(crash(&h).detail.contains("显卡的显存也超频了：比出厂最高频率高 200 MHz。"));
         // the tuning program that starts with Windows on that PC is named
         h.gpu_tuners = vec!["MSI Afterburner".into()];
         let c = crash(&h);

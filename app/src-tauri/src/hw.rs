@@ -2128,6 +2128,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
             if let Some(s) = n.fan_manual {
                 line(&tr!("风扇控制"), &tr!("手动，固定在 {s}%", s));
             }
+            if let (Some(o), Some(m)) = (n.mem_oc, n.clock_mem_max) {
+                line(&tr!("显存超频"), &tr!("+{o} MHz（现在 {now} MHz，出厂最高 {m} MHz）", o, now = m + o, m));
+            }
             if let Some(m) = &h.nv_power {
                 let mode = match m.value {
                     crate::nvapi::PREFER_MAX => format!("{}{}", tr!("最高性能优先"), tr!("（空闲时也不降频）")),

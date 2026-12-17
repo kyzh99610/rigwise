@@ -3020,7 +3020,7 @@ type MemModule = {
 type Memory = { total: number; used: number; load: number; slots: number; max_capacity: number; modules: MemModule[]; channels: string };
 type NvGpu = {
   index: number; name: string; driver: string; vbios: string; cores: number | null; mem_total: number; bar1_total: number; pcie_now: string;
-  pcie_max: string; pcie_slot_gen: number | null; pcie_replays?: number | null; clock_gpu_max: number | null; clock_mem_max: number | null; power_limit: number | null; power_default: number | null;
+  pcie_max: string; pcie_slot_gen: number | null; pcie_replays?: number | null; clock_gpu_max: number | null; clock_mem_max: number | null; mem_oc?: number | null; power_limit: number | null; power_default: number | null;
   power_min: number | null; power_max: number | null; fan_manual?: number | null;
 };
 type Battery = {
@@ -3384,6 +3384,7 @@ function pageHardware() {
         ${nv?.power_limit ? kv(t("功耗墙"), `${fx(nv.power_limit)} W<span class="muted small">${esc(t("（默认 {def} W，可调 {min}–{max} W）", { def: fx(nv.power_default), min: fx(nv.power_min), max: fx(nv.power_max) }))}</span>`) : ""}
         ${nv?.fan_manual != null ? kv(t("风扇控制"), esc(t("手动，固定在 {s}%", { s: nv.fan_manual }))) : ""}
         ${nv?.clock_gpu_max ? kv(t("默认最高频率"), esc(t("核心 {gpu} MHz · 显存 {mem} MHz", { gpu: fx(nv.clock_gpu_max), mem: fx(nv.clock_mem_max) }))) : ""}
+        ${nv?.mem_oc && nv.clock_mem_max ? kv(t("显存超频"), `<span class="warn-text">+${fx(nv.mem_oc)} MHz</span><span class="muted small">${esc(t("（现在 {now} MHz，比出厂最高还高；是调节软件加的偏移）", { now: fx(nv.clock_mem_max + nv.mem_oc) }))}</span>`) : ""}
         ${nv && hw.nv_power ? kv(t("电源管理模式"), nvPowerMode(hw.nv_power.value)) : ""}
         ${nv && hw.nv_power?.frame_cap ? kv(t("最大帧速率"), `${fx(hw.nv_power.frame_cap)} FPS<span class="muted small">${esc(t("（NVIDIA 驱动的全局设置）"))}</span>`) : ""}
         ${nv && hw.nv_power?.shader_cache_unlimited ? kv(t("着色器缓存大小"), esc(t("无限制（已占 {size}）", { size: fmtSize(hw.nv_power.shader_cache_bytes ?? 0) }))) : ""}
