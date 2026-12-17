@@ -1863,6 +1863,12 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         if let Some(oc) = d.osd_overclock {
             line(&tr!("超频档"), &tr!("{oc} Hz（要先在显示器自己的菜单里打开）", oc));
         }
+        if let Some(v) = d.vrr.filter(|v| v.possible) {
+            line("G-SYNC", &if v.on { tr!("已开启") } else { tr!("支持，现在没有在用") });
+        }
+        if let Some(x) = d.hdr {
+            line("HDR", &if x.on { tr!("已开启（{n} 位色深）", n = x.bits) } else { tr!("支持，没有打开") });
+        }
         line(&tr!("连接"), &tr!("{conn}，由 {gpu} 输出", conn = d.connection, gpu = d.gpu));
     }
     for d in disks {
