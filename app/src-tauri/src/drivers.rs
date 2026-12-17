@@ -314,10 +314,13 @@ pub(crate) fn is_generic(name: &str) -> bool {
     GENERIC.iter().any(|g| n.contains(g))
 }
 
-fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<String>, Vec<crate::guide::RawDevice>) {
+/// The device groups, PCI vendor IDs, USB vendor IDs, USB vendor IDs of storage bridges (devices
+/// on Windows' USB mass-storage drivers, usbstor.inf / uaspstor.inf) and the raw device list.
+#[allow(clippy::type_complexity)]
+fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<String>, Vec<String>, Vec<crate::guide::RawDevice>) {
     let rows = wmi_rows(
         w,
-        "SELECT DeviceClass, DeviceName, FriendlyName, DriverProviderName, DriverVersion, DriverDate, DeviceID FROM Win32_PnPSignedDriver",
+        "SELECT DeviceClass, DeviceName, FriendlyName, DriverProviderName, DriverVersion, DriverDate, DeviceID, InfName FROM Win32_PnPSignedDriver",
     );
     let mut groups: Vec<DeviceGroup> = GROUPS
         .iter()
@@ -325,6 +328,7 @@ fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<Stri
         .collect();
     let mut pci = Vec::new();
     let mut usb = Vec::new();
+    let mut bridges = Vec::new();
     let mut raw = Vec::new();
     for r in &rows {
         let friendly = var_str(r.get("FriendlyName"));
@@ -359,6 +363,9 @@ fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<Stri
         let ids = usb_ids(&dev_id);
         if let Some((v, _)) = &ids {
             usb.push(v.clone());
+            if storage_bridge(&var_str(r.get("InfName"))) {
+                bridges.push(v.clone());
+            }
         }
         let Some(cat) = category(&class, &name) else { continue };
         if cat == "chipset" && inbox {
@@ -444,7 +451,7 @@ fn inventory(w: &wmi::WMIConnection) -> (Vec<DeviceGroup>, Vec<String>, Vec<Stri
     pci.dedup();
     usb.sort();
     usb.dedup();
-    (groups, pci, usb, raw)
+    (groups, pci, usb, bridges, raw)
 }
 
 /// The driver comes with Windows. Provider names as Windows shows them, in English or the display language.
@@ -495,7 +502,14 @@ fn board_link(board_maker: &str, model_maker: &str, board_product: &str, system_
 
 /// Official vendor tools / support pages for the newest drivers that Windows Update may not carry yet.
 /// `covered` = keys of the device guides; their generic links are left out.
-fn vendor_links(board: Option<(String, String, String)>, pci: &[String], usb: &[String], covered: &[String]) -> Vec<VendorLink> {
+/// Windows' own USB mass-storage drivers: what an enclosure's bridge chip runs on. A USB hub chip
+/// of the same maker doesn't count: the 13900KS's board has an ASMedia ASM1074 hub (VID 174C,
+/// usbhub3.inf) and no enclosure, and got the enclosure-firmware card.
+fn storage_bridge(inf: &str) -> bool {
+    inf.eq_ignore_ascii_case("usbstor.inf") || inf.eq_ignore_ascii_case("uaspstor.inf")
+}
+
+fn vendor_links(board: Option<(String, String, String)>, pci: &[String], usb: &[String], bridges: &[String], covered: &[String]) -> Vec<VendorLink> {
     let mut v = Vec::new();
     if let Some((label, url, model)) = board {
         v.push(VendorLink {
@@ -576,7 +590,7 @@ fn vendor_links(board: Option<(String, String, String)>, pci: &[String], usb: &[
     if has_usb("1E71") {
         v.push(link("NZXT CAM".into(), tr!("检测到 NZXT 设备（水冷/灯光/风扇控制器）"), "https://nzxt.com/software/cam"));
     }
-    if has_usb("174C") || has_usb("152D") {
+    if bridges.iter().any(|v| v == "174C" || v == "152D") {
         v.push(link(tr!("硬盘盒芯片固件"), tr!("检测到 ASMedia/JMicron 硬盘盒芯片。固件请到硬盘盒品牌官网找；没有掉盘/断流等问题不建议刷"), ""));
     }
     v
@@ -707,7 +721,7 @@ pub fn scan(s: &Settings) -> DriverScan {
     // and needs nothing from the rest: start it first on its own thread (COM is set up per thread)
     let wu_job = std::thread::spawn(wu::scan);
     let mut out = DriverScan::default();
-    let (mut pci, mut usb) = (Vec::new(), Vec::new());
+    let (mut pci, mut usb, mut bridges) = (Vec::new(), Vec::new(), Vec::new());
     let (mut board_maker, mut model_maker, mut board_product, mut system_model, mut cpu) = Default::default();
     let mut raw = Vec::new();
     let mut build = String::new();
@@ -718,10 +732,11 @@ pub fn scan(s: &Settings) -> DriverScan {
             out.gpus.push(if g.vendor == "nvidia" { nvidia_status(g, &build, s.nvidia_studio) } else { other_gpu_status(g) });
         }
         out.problem_devices = system::problem_devices(&w);
-        let (groups, p, u, r) = inventory(&w);
+        let (groups, p, u, b, r) = inventory(&w);
         out.groups = groups;
         pci = p;
         usb = u;
+        bridges = b;
         raw = r;
         if let Some(r) = wmi_rows(&w, "SELECT Manufacturer, Product FROM Win32_BaseBoard").into_iter().next() {
             board_maker = var_str(r.get("Manufacturer"));
@@ -747,7 +762,7 @@ pub fn scan(s: &Settings) -> DriverScan {
         win11: build.parse::<u32>().map(|b| b >= 22000).unwrap_or(true),
     });
     let covered: Vec<String> = out.guides.iter().map(|g| g.key.clone()).collect();
-    out.vendor_links = vendor_links(board, &pci, &usb, &covered);
+    out.vendor_links = vendor_links(board, &pci, &usb, &bridges, &covered);
     out.pending_restart = wu::pending_restart();
     for t in crate::wufix::pending_restart_titles() {
         if !out.pending_restart.contains(&t) {
@@ -1011,10 +1026,12 @@ mod tests {
     #[test]
     #[ignore]
     fn live_driver_scan_total() {
-        for _ in 0..3 {
+        let n: usize = std::env::var("RIGWISE_LIVE_SAMPLES").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
+        for _ in 0..n {
             let t = std::time::Instant::now();
             let r = super::scan(&crate::settings::Settings::default());
             println!("scan {:>6} ms (wu drivers {}, system {}, error {:?})", t.elapsed().as_millis(), r.wu_drivers.len(), r.system_updates.len(), r.wu_error);
+            println!("  vendor links: {:?}", r.vendor_links.iter().map(|l| l.label.as_str()).collect::<Vec<_>>());
         }
     }
 
@@ -1066,6 +1083,19 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn enclosure_card_needs_a_storage_bridge() {
+        let card = |usb: &[&str], bridges: &[&str]| {
+            let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+            super::vendor_links(None, &[], &s(usb), &s(bridges), &[]).iter().any(|l| l.url.is_empty())
+        };
+        // the 13900KS: ASMedia's ASM1074 USB hub on the board, no enclosure
+        assert!(!card(&["174C"], &[]));
+        // a JMicron or ASMedia bridge on usbstor / uaspstor
+        assert!(card(&["152D"], &["152D"]) && card(&["174C"], &["174C"]));
+        assert!(super::storage_bridge("UASPStor.inf") && super::storage_bridge("usbstor.inf") && !super::storage_bridge("usbhub3.inf"));
+    }
+
     #[test]
     fn bios_release_date() {
         assert_eq!(bios_date("11/29/2025").as_deref(), Some("2025-11-29"));
