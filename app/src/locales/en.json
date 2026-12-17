@@ -769,6 +769,8 @@
   "超频档": "Overclock mode",
   "{oc} Hz（要先在显示器自己的菜单里打开）": "{oc} Hz (switch it on in the monitor's own menu first)",
   "支持，现在没有在用": "Supported, not in use right now",
+  "已开启（{n} 位色深）": "On ({n}-bit colour)",
+  "支持，没有打开": "Supported, not turned on",
   "接口": "Connection",
   "输出显卡": "Driven by",
   "刷新率和分辨率在 Windows 的显示设置里改。": "Refresh rate and resolution are changed in Windows' display settings.",

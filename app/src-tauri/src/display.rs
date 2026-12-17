@@ -37,6 +37,45 @@ pub struct Display {
     pub osd_overclock: Option<u32>,
     /// G-SYNC / G-SYNC Compatible, for displays on an NVIDIA card (`nvapi::vrr`)
     pub vrr: Option<crate::nvapi::Vrr>,
+    /// only for displays that support HDR
+    pub hdr: Option<Hdr>,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hdr {
+    /// Windows shows the desktop in HDR now (Settings → Display → Use HDR)
+    pub on: bool,
+    /// bits per colour channel of the signal to the display (8, 10, 12)
+    pub bits: u32,
+}
+
+/// HDR of one display target. Windows 11 24H2 and later: DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2
+/// (type 15, wingdi.h of SDK 10.0.26100: header, flags with highDynamicRangeSupported in bit 4,
+/// colorEncoding, bitsPerColorChannel, activeColorMode 2 = HDR); there "advanced colour" also
+/// covers SDR wide colour and Auto Color Management. Older Windows: the first version (type 9),
+/// where advanced colour means HDR unless wideColorEnforced (bit 2) says it is wide colour on SDR.
+/// The 13900KS's XG349C (DisplayHDR 400, DisplayPort, HDR on, 2026-12-17): flags 0b01110011,
+/// 10 bits, mode 2; the first version 0b00000011, 10 bits.
+fn hdr(adapter: windows::Win32::Foundation::LUID, id: u32) -> Option<Hdr> {
+    use windows::Win32::Devices::Display::DISPLAYCONFIG_DEVICE_INFO_HEADER;
+    let ask = |ty: u32, words: usize| {
+        let mut b = vec![0u32; words];
+        (b[0], b[1], b[2], b[3], b[4]) = (ty, (words * 4) as u32, adapter.LowPart, adapter.HighPart as u32, id);
+        (unsafe { DisplayConfigGetDeviceInfo(b.as_mut_ptr() as *mut DISPLAYCONFIG_DEVICE_INFO_HEADER) } == 0).then_some(b)
+    };
+    if let Some(b) = ask(15, 9) {
+        return decode_hdr2(b[5], b[7], b[8]);
+    }
+    let b = ask(9, 8)?;
+    decode_hdr1(b[5], b[7])
+}
+
+fn decode_hdr2(flags: u32, bits: u32, mode: u32) -> Option<Hdr> {
+    (flags & 1 << 4 != 0).then_some(Hdr { on: mode == 2, bits })
+}
+
+fn decode_hdr1(flags: u32, bits: u32) -> Option<Hdr> {
+    (flags & 1 != 0 && flags & 1 << 2 == 0).then_some(Hdr { on: flags & 2 != 0, bits })
 }
 
 /// Whether a graphics adapter is the processor's integrated graphics. None when it can't be told
@@ -180,6 +219,7 @@ pub fn displays() -> Vec<Display> {
         let key = (t.adapterId.HighPart, t.adapterId.LowPart);
         let (gpu, gpu_vendor) = gpus.iter().find(|g| g.0 == key).map(|g| (g.1.clone(), g.2.clone())).unwrap_or_default();
         let vrr = if gdi_ok && gpu_vendor == "NVIDIA" && !indirect { crate::nvapi::vrr(&wide(&sn.viewGdiDeviceName)) } else { None };
+        let hdr = if indirect { None } else { hdr(t.adapterId, t.id) };
         out.push(Display {
             name: if named { wide(&tn.monitorFriendlyDeviceName) } else { String::new() },
             connection: conn,
@@ -195,6 +235,7 @@ pub fn displays() -> Vec<Display> {
             gpu_vendor,
             osd_overclock: None,
             vrr,
+            hdr,
         });
     }
     for d in &mut out {
@@ -224,6 +265,43 @@ pub fn osd_overclock(d: &Display) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// cargo test --lib live_display_color -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_display_color() {
+        use windows::Win32::Devices::Display::DISPLAYCONFIG_DEVICE_INFO_HEADER;
+        let (mut np, mut nm) = (0u32, 0u32);
+        let _ = unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm) };
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+        let _ = unsafe { QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None) };
+        for p in paths.iter().take(np as usize) {
+            let t = &p.targetInfo;
+            for (ty, words) in [(9i32, 8usize), (15, 9)] {
+                let mut b = vec![0u32; words];
+                b[0] = ty as u32;
+                b[1] = (words * 4) as u32;
+                b[2] = t.adapterId.LowPart;
+                b[3] = t.adapterId.HighPart as u32;
+                b[4] = t.id;
+                let r = unsafe { DisplayConfigGetDeviceInfo(b.as_mut_ptr() as *mut DISPLAYCONFIG_DEVICE_INFO_HEADER) };
+                println!("target {} type {ty}: result {r} flags {:#010b} encoding {} bits {} {}", t.id, b[5], b[6], b[7], if ty == 15 { format!("mode {}", b[8]) } else { String::new() });
+            }
+        }
+    }
+
+    #[test]
+    fn hdr_flags() {
+        // the 13900KS's XG349C with HDR on, both versions
+        assert_eq!(decode_hdr2(0b0111_0011, 10, 2), Some(Hdr { on: true, bits: 10 }));
+        assert_eq!(decode_hdr1(0b0000_0011, 10), Some(Hdr { on: true, bits: 10 }));
+        // HDR off; an SDR monitor with Auto Color Management (wide colour only); no advanced colour
+        assert_eq!(decode_hdr2(0b0101_0001, 8, 0), Some(Hdr { on: false, bits: 8 }));
+        assert_eq!(decode_hdr2(0b0100_0011, 8, 1), None);
+        assert_eq!(decode_hdr1(0b0000_0111, 8), None);
+        assert_eq!(decode_hdr1(0, 8), None);
+    }
 
     #[test]
     fn overclock_in_the_monitors_menu() {
