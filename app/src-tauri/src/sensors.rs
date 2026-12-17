@@ -813,6 +813,7 @@ impl Sampler {
             for (k, c) in [
                 ("lp_time", "% Processor Time"),
                 ("lp_util", "% Processor Utility"),
+                ("lp_freq", "Processor Frequency"),
                 ("lp_priv", "% Privileged Time"),
                 ("lp_user", "% User Time"),
                 ("lp_int", "% Interrupt Time"),
@@ -1175,6 +1176,33 @@ impl Sampler {
         if q_has_util {
             self.push(&mut r, "cpu_util", g, &tr!("总占用（任务管理器口径）"), "%", total("lp_util").min(100.0),
                 &tr!("任务管理器显示的是这个数：按 CPU 实际频率折算，睿频时比上一行高，降频时低"));
+        }
+        // HWiNFO's "effective clock": the cycles a logical processor ran in one second, sleep counted as
+        // 0, i.e. nominal clock × % Processor Utility (Windows takes it from APERF / MPERF, which tick
+        // against the nominal clock; no admin rights). 13900KS, 2026-12-17: nominal 3200 MHz on every
+        // logical processor, an E-core at 143.72 % performance = 4599 MHz = multiplier 46.
+        if q_has_util {
+            let (util, freq) = (arr("lp_util"), arr("lp_freq"));
+            let lps: Vec<(u32, String)> = self.lps.iter().map(|l| (l.id, l.kind.clone())).collect();
+            let eff = |kind: Option<&str>| {
+                let v: Vec<f64> = lps
+                    .iter()
+                    .filter(|(_, k)| kind.is_none_or(|want| k.as_str() == want))
+                    .filter_map(|(id, _)| Some(freq.get(id).filter(|f| **f > 0.0)? * util.get(id)?.clamp(0.0, 1000.0) / 100.0))
+                    .collect();
+                (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
+            };
+            let note = tr!("每个逻辑处理器这一秒里平均跑出的频率，休眠的时间按 0 算（HWiNFO 叫 Effective Clock）。“实测频率”那几行是核心忙起来时的速度");
+            if let Some(e) = eff(None) {
+                self.push(&mut r, "eff_avg", g, &tr!("有效频率（平均）"), "MHz", e, &note);
+            }
+            if lps.iter().any(|(_, k)| k == "E") {
+                for (kind, label) in [("P", tr!("性能核有效频率（平均）")), ("E", tr!("能效核有效频率（平均）"))] {
+                    if let Some(e) = eff(Some(kind)) {
+                        self.push(&mut r, &format!("eff{kind}_avg"), g, &label, "MHz", e, "");
+                    }
+                }
+            }
         }
         self.push(&mut r, "cpu_kernel", g, &tr!("内核态（系统和驱动）"), "%", total("lp_priv").min(100.0), "");
         self.push(&mut r, "cpu_user", g, &tr!("用户态（程序）"), "%", total("lp_user").min(100.0), "");

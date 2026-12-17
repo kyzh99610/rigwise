@@ -233,6 +233,67 @@ pub fn measure_all(ms: u64) -> Vec<CoreClock> {
 
 #[cfg(test)]
 mod tests {
+    /// How precisely the TSC rate is known: Windows' timer (QPC) against the TSC over 2 s, and what
+    /// CPUID reports. A bus clock with spread spectrum runs ~0.25 % slow on average; whether that shows
+    /// here depends on whether Windows (or Hyper-V under VBS) calibrated QPC against an independent
+    /// timer or took the CPU's nominal rate.
+    /// Each core's clock measured against the TSC (crystal-based on Intel 6th gen and later, so a bus
+    /// clock with spread spectrum shows), divided by the nearest whole multiplier.
+    #[test]
+    #[ignore]
+    fn live_bclk_cores() {
+        let lps = super::logical();
+        let mut seen = vec![];
+        let firsts: Vec<super::Lp> = lps.into_iter().filter(|l| { let n = !seen.contains(&l.core); seen.push(l.core); n }).collect();
+        let hz = super::tsc_hz();
+        std::thread::spawn(move || {
+            for round in 0..3 {
+                let mut line = format!("round {round}:");
+                for lp in &firsts {
+                    if !super::pin(lp) { continue; }
+                    let w = std::time::Instant::now();
+                    while w.elapsed() < std::time::Duration::from_millis(5) { std::hint::black_box(super::chain(2000)); }
+                    let iters = 200_000u64;
+                    let (c0, t0) = (super::thread_cycles(), std::time::Instant::now());
+                    std::hint::black_box(super::chain(iters));
+                    let (c1, wall) = (super::thread_cycles(), t0.elapsed().as_secs_f64());
+                    let adds = (iters * super::ADDS_PER_ITER) as f64;
+                    let by_cycles = adds / ((c1 - c0) as f64 / hz) / 1e6;
+                    let by_wall = adds / wall / 1e6;
+                    let r = (by_cycles / 100.0).round();
+                    line.push_str(&format!(" {}{}:{:.1}/{:.1}={:.3}", lp.kind, lp.core, by_cycles, by_wall, by_cycles / r));
+                }
+                println!("{line}");
+            }
+        }).join().unwrap();
+    }
+
+    #[test]
+    #[ignore]
+    fn live_bclk() {
+        use windows::Win32::System::Performance::QueryPerformanceFrequency;
+        let mut f = 0i64;
+        unsafe {
+            let _ = QueryPerformanceFrequency(&mut f);
+        }
+        println!("QPF {f} Hz, hypervisor bit {}", crate::hw::cpuid(1, 0)[2] >> 31 & 1);
+        let l15 = crate::hw::cpuid(0x15, 0);
+        let l16 = crate::hw::cpuid(0x16, 0);
+        println!("CPUID 15h: EAX {} EBX {} ECX {} Hz; 16h: {:?}", l15[0], l15[1], l15[2], &l16[..3]);
+        if l15[0] > 0 && l15[2] > 0 {
+            println!("  nominal TSC from 15h: {:.6} MHz", l15[2] as f64 * l15[1] as f64 / l15[0] as f64 / 1e6);
+        }
+        for _ in 0..4 {
+            let t = std::time::Instant::now();
+            let c = super::rdtsc();
+            std::thread::sleep(std::time::Duration::from_millis(2000));
+            let (c2, e) = (super::rdtsc(), t.elapsed().as_secs_f64());
+            let mhz = (c2 - c) as f64 / e / 1e6;
+            let ratio = (mhz / 100.0).round();
+            println!("TSC {mhz:.6} MHz -> ratio {ratio} -> bus {:.4} MHz", mhz / ratio);
+        }
+    }
+
     #[test]
     #[ignore]
     fn live_cross_check() {

@@ -3439,5 +3439,9 @@
   "能效核负载": "E-core load",
   "性能核休眠的逻辑处理器": "P-core parked logical processors",
   "能效核休眠的逻辑处理器": "E-core parked logical processors",
-  "{n} 个逻辑处理器的平均占用": "Average usage of {n} {n|logical processor|logical processors}"
+  "{n} 个逻辑处理器的平均占用": "Average usage of {n} {n|logical processor|logical processors}",
+  "有效频率（平均）": "Effective clock (average)",
+  "性能核有效频率（平均）": "P-core effective clock (average)",
+  "能效核有效频率（平均）": "E-core effective clock (average)",
+  "每个逻辑处理器这一秒里平均跑出的频率，休眠的时间按 0 算（HWiNFO 叫 Effective Clock）。“实测频率”那几行是核心忙起来时的速度": "The clock each logical processor averaged over this second, with time asleep counted as 0 (HWiNFO calls it Effective Clock). The “measured clock” rows are the speed of a core while it is busy"
 }

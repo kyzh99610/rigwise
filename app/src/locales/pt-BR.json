@@ -3439,5 +3439,9 @@
   "能效核负载": "Carga dos núcleos E",
   "性能核休眠的逻辑处理器": "Processadores lógicos estacionados dos núcleos P",
   "能效核休眠的逻辑处理器": "Processadores lógicos estacionados dos núcleos E",
-  "{n} 个逻辑处理器的平均占用": "Uso médio de {n} {n|processador lógico|processadores lógicos}"
+  "{n} 个逻辑处理器的平均占用": "Uso médio de {n} {n|processador lógico|processadores lógicos}",
+  "有效频率（平均）": "Frequência efetiva (média)",
+  "性能核有效频率（平均）": "Frequência efetiva dos núcleos de desempenho (média)",
+  "能效核有效频率（平均）": "Frequência efetiva dos núcleos de eficiência (média)",
+  "每个逻辑处理器这一秒里平均跑出的频率，休眠的时间按 0 算（HWiNFO 叫 Effective Clock）。“实测频率”那几行是核心忙起来时的速度": "A frequência média de cada processador lógico neste segundo, contando como 0 o tempo em repouso (o HWiNFO chama de Effective Clock). As linhas de “frequência medida” são a velocidade de um núcleo enquanto trabalha"
 }
