@@ -894,6 +894,19 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         t.push(tip("10ba2040", "info", &tr!("主板"), &tr!("没有检测到 TPM"), &tr!("Windows 11 和一些反作弊需要 TPM 2.0，新平台的 CPU 都自带，只是 BIOS 里可能没开。"), &[&if is_intel(h) { tr!("BIOS 里打开 Intel PTT") } else { tr!("BIOS 里打开 AMD fTPM") }]));
     }
 
+    for bat in &h.batteries {
+        if let Some(p) = bat.health.filter(|p| *p < 80.0) {
+            t.push(tip(
+                "4d7d5b35",
+                "info",
+                &tr!("电池"),
+                &tr!("电池只剩设计容量的 {p}", p = format!("{p:.0} %")),
+                &tr!("充满电能用的时间比新的时候短。电池是消耗品，用过几百次充放电循环后降到八成左右是正常老化。"),
+                &[&tr!("续航还够用就不用管"), &tr!("不够用时，找笔记本厂商的售后或授权服务点换原装电池"), &tr!("如果电池鼓包（机身变形、触控板或键盘翘起），马上停用并送修")],
+            ));
+        }
+    }
+
     // ---- optional: where there's usually more headroom
     if overclock {
         if b.laptop {
@@ -1091,6 +1104,21 @@ mod tests {
         h.cpu.name = name.into();
         h.cpu.microcode = microcode.into();
         h
+    }
+
+    #[test]
+    fn battery_wear_tip() {
+        let mut h = crate::hw::HwInfo::default();
+        let worn = crate::battery::Battery { design: Some(90000), full: Some(64800), cycles: Some(520), health: Some(72.0), ..Default::default() };
+        h.batteries = vec![worn];
+        let t: Vec<_> = super::tips(&h, false).into_iter().filter(|t| t.id == "4d7d5b35").collect();
+        assert_eq!(t.len(), 1);
+        assert!(t[0].title.contains("72 %"), "{}", t[0].title);
+        // the AERO 15's firmware placeholder (full == design, 0 cycles) and a healthy battery: no tip
+        let placeholder = crate::battery::Battery { design: Some(99013), full: Some(99013), no_wear_data: true, ..Default::default() };
+        let fine = crate::battery::Battery { design: Some(90000), full: Some(85000), cycles: Some(40), health: Some(94.4), ..Default::default() };
+        h.batteries = vec![placeholder, fine];
+        assert!(!super::tips(&h, false).iter().any(|t| t.id == "4d7d5b35"));
     }
 
     fn titles(h: &crate::hw::HwInfo) -> Vec<(String, String)> {

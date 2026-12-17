@@ -1238,6 +1238,8 @@ pub struct HwInfo {
     /// connected displays: connector, resolution, refresh rate and the adapter driving each
     pub displays: Vec<crate::display::Display>,
     pub os: Os,
+    /// laptop batteries: capacity and wear (empty on desktops)
+    pub batteries: Vec<crate::battery::Battery>,
     /// what only the PawnIO driver can read (empty parts carry the reason)
     pub ring0: Ring0Hw,
 }
@@ -1341,7 +1343,8 @@ pub fn info() -> HwInfo {
     let hints = FormHints { chassis: chassis_type(&sm), battery, lid, pm_mobile, mobile_cpu: cpu.mobile, mobile_memory: mobile_memory(&memory.modules) };
     (board.laptop, board.laptop_why) = laptop_verdict(&hints);
     let npus = npu_job.join().unwrap_or_default();
-    HwInfo { cpu, board, memory, gpus: gpus(), npus, displays: crate::display::displays(), os: os(), ring0 }
+    let batteries = if battery { crate::battery::batteries() } else { vec![] };
+    HwInfo { cpu, board, memory, gpus: gpus(), npus, displays: crate::display::displays(), os: os(), batteries, ring0 }
 }
 
 impl Module {
@@ -1475,6 +1478,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     line(&tr!("启动方式"), &b.firmware);
     line(&tr!("安全启动"), &b.secure_boot);
     line("TPM", &b.tpm);
+    for x in &h.batteries {
+        line(&tr!("电池"), &x.text);
+    }
     let m = &h.memory;
     line("", "");
     line(&tr!("内存"), &tr!("{total}，已用 {load}%，{channels}", total = gb(m.total), load = m.load, channels = m.channels));

@@ -2773,7 +2773,8 @@ type Ring0Hw = {
 };
 type NpuInfo = { name: string; provider: string; driver_version: string; driver_date: string; device_id: string };
 type DisplayInfo = { name: string; connection: string; internal: boolean; indirect: boolean; primary: boolean; width: number; height: number; refresh: number; max_refresh: number; gpu: string; gpu_vendor: string };
-type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; ring0: Ring0Hw };
+type Battery = { name: string; maker: string; chemistry: string; design: number | null; full: number | null; cycles: number | null; relative: boolean; health: number | null; no_wear_data: boolean; text: string };
+type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; batteries: Battery[]; ring0: Ring0Hw };
 /** `id` is stable across languages; `renew` (tips about crashes and hardware errors) is the newest event's time. */
 type Tip = { id: string; renew: string; level: string; area: string; title: string; detail: string; how: string[] };
 
@@ -3054,6 +3055,7 @@ function pageHardware() {
     ${kv(t("启动方式"), esc(b.firmware))}
     ${kv(t("安全启动"), esc(b.secure_boot))}
     ${kv("TPM", esc(b.tpm))}
+    ${(hw.batteries ?? []).map((x) => kv(t("电池"), `<span class="${x.health !== null && x.health < 80 ? "warn-text" : ""}">${esc(x.text)}</span>${x.maker || x.name ? `<span class="muted small">${esc(t("（{v}）", { v: [x.maker, x.name].filter(Boolean).join(" ") }))}</span>` : ""}`)).join("")}
     ${kv(t("系统"), esc(`${o.name} ${o.version}`))}
     ${kv(t("版本号"), esc(`Build ${o.build} · ${o.arch}`))}
     ${kv(t("安装日期"), esc(o.installed))}
