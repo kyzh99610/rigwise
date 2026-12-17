@@ -641,9 +641,14 @@ fn peripherals(c: &Ctx) -> Vec<DeviceGuide> {
     let mut out = Vec::new();
     for b in BRANDS {
         let mut names: Vec<String> = Vec::new();
+        let mut unnamed = false;
         for d in c.devs {
             let Some((vid, _)) = crate::drivers::usb_ids(&d.dev_id) else { continue };
-            if vid != b.vid || crate::drivers::is_generic(&d.name) {
+            if vid != b.vid {
+                continue;
+            }
+            if crate::drivers::is_generic(&d.name) {
+                unnamed = true;
                 continue;
             }
             let low = d.name.to_lowercase();
@@ -658,11 +663,18 @@ fn peripherals(c: &Ctx) -> Vec<DeviceGuide> {
                 names.push(d.name.clone());
             }
         }
-        if names.is_empty() {
-            continue;
+        // Gear that names itself only in its brand's app shows Windows' generic names alone (the
+        // 13900KS's NZXT device, 1E71:2124: "USB Composite Device", "HID Keyboard Device" …): the card
+        // still says whether the app is installed. Not for a vendor ID shared by several brands.
+        let placeholder = names.is_empty();
+        if placeholder {
+            if !unnamed || !b.name_has.is_empty() {
+                continue;
+            }
+            names.push(tr!("{brand} 的 USB 设备（Windows 只显示通用名称）", brand = crate::i18n::t(b.brand)));
         }
-        // Logitech: offer the app that fits the gear (both when mixed)
-        let wanted: Vec<_> = if b.vid == "046D" {
+        // Logitech: offer the app that fits the gear (both when mixed or when the names don't tell)
+        let wanted: Vec<_> = if b.vid == "046D" && !placeholder {
             let gaming = names.iter().any(|n| logitech_gaming(n));
             let office = names.iter().any(|n| !logitech_gaming(n));
             b.apps.iter().filter(|(n, _, _)| (gaming && n.contains("G HUB")) || (office && n.contains("Options"))).collect()
@@ -824,6 +836,29 @@ mod tests {
         assert_eq!(razer.devices, ["Razer Viper Mini Signature Edition", "Razer Kraken V3 Pro"]);
         let bt = &g[1];
         assert!(bt.advice.contains("Qualcomm FastConnect 7800"));
+    }
+
+    #[test]
+    fn brand_gear_with_generic_names() {
+        // the 13900KS's NZXT device and NZXT CAM, 2026-12-17
+        let devs = vec![
+            dev("USB", "USB Composite Device", r"USB\VID_1E71&PID_2124\640F", true),
+            dev("KEYBOARD", "HID Keyboard Device", r"HID\VID_1E71&PID_2124&MI_00&COL02\8", true),
+            dev("MOUSE", "HID-compliant mouse", r"HID\VID_1E71&PID_2124&MI_00&COL01\8", true),
+            // Logitech with generic names only: both apps, as nothing tells gaming gear from office gear
+            dev("USB", "USB Composite Device", r"USB\VID_046D&PID_C547\5", true),
+            // a shared vendor ID needs a name to tell the brand
+            dev("HIDCLASS", "HID-compliant vendor-defined device", r"HID\VID_0CF2&PID_A200\7", true),
+        ];
+        let apps = vec![app("NZXT CAM 4.76.9", "4.76.9")];
+        let c = Ctx { devs: &devs, apps: &apps, board: None, board_product: String::new(), cpu: String::new(), win11: true };
+        let g = build(&c);
+        let nzxt = g.iter().find(|x| x.key == "usb:1E71").expect("NZXT card");
+        assert_eq!((nzxt.level, nzxt.driver.as_str()), ("ok", "已装 NZXT CAM 4.76.9"));
+        assert_eq!(nzxt.devices.len(), 1);
+        let logi = g.iter().find(|x| x.key == "usb:046D").expect("Logitech card");
+        assert!(logi.driver.contains("Logitech G HUB") && logi.driver.contains("Logi Options+"), "{}", logi.driver);
+        assert!(!g.iter().any(|x| x.key == "usb:0CF2"));
     }
 
     #[test]

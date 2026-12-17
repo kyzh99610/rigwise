@@ -2000,7 +2000,7 @@ function pageDrivers() {
       .join("")}</table></div>`;
   if (d.guides.length) h += guidesHtml(d.guides);
   if (d.vendor_links.length)
-    h += `<h2>${esc(t("获取厂商最新版"))}</h2><p class="muted small">${esc(t("Windows 更新里的驱动经过微软认证，但不一定是最新版。NVIDIA 和 Intel 的最新版机灵会直接查（Intel 用的是它自己的驱动与支持助理读的那份目录）；AMD 不公开最新版本号，由它自己的官方软件检查。"))}</p>
+    h += `<h2>${esc(t("获取厂商最新版"))}</h2><p class="muted small">${esc(t("Windows 更新里的驱动经过微软认证，但不一定是最新版。NVIDIA 和 Intel 的最新版机灵会直接查（Intel 用的是它自己的驱动与支持助理读的那份目录）；AMD 芯片组驱动按 amd.com 上这块主板芯片组的下载页比对，AMD 显卡驱动由 AMD 自己的官方软件检查。"))}</p>
       <div class="links">${d.vendor_links.map(vendorLinkHtml).join("")}</div>`;
   h += `<h2>${esc(t("设备驱动一览"))}</h2><p class="muted small">${esc(t("按类别列出这台电脑的硬件和正在用的驱动。“微软自带”表示由 Windows 自己维护，一般不需要单独更新。"))}</p>`;
   for (const g of d.groups) {
