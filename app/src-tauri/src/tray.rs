@@ -6,7 +6,8 @@
 //! ("flyout", `flyout.html`) that never takes the focus or the mouse. It is made on the first hover
 //! and only hidden afterwards. The icon's own tooltip (CPU load, temperature, memory) is cleared
 //! while the panel shows, and stays for keyboard and screen-reader users, and as the fallback when
-//! the panel can't be made.
+//! the panel can't be made. The hover ends when tray-icon reports Leave or when `watch` sees the
+//! cursor off the icon, whichever comes first.
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -17,7 +18,7 @@ use windows::Win32::Foundation::{FILETIME, HWND, POINT, RECT};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GetAncestor, GetClientRect, GetWindowRect, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
+    GA_ROOT, GetAncestor, GetClientRect, GetCursorPos, GetWindowRect, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
     WindowFromPoint,
 };
 
@@ -30,18 +31,61 @@ const FLYOUT_W: f64 = 300.0;
 /// How long the cursor rests on the icon before the panel shows.
 const HOVER_DELAY: Duration = Duration::from_millis(300);
 
+/// How often `watch` compares the cursor with the icon while a hover lasts.
+const WATCH_EVERY: Duration = Duration::from_millis(100);
+
 #[derive(Default)]
 struct Hover {
     /// the cursor is on the icon
     inside: bool,
-    /// bumped on every enter and leave, so a late show from an earlier hover is dropped
+    /// a click put the panel away: it stays away until the cursor leaves the icon
+    quiet: bool,
+    /// bumped on every enter, leave and click, so a late show from an earlier hover is dropped
     turn: u64,
+    /// bumped when a hover starts, so the `watch` of an earlier one ends nothing
+    visit: u64,
     /// the icon's rectangle in physical pixels: left, top, right, bottom
     rect: Option<(i32, i32, i32, i32)>,
     /// the panel was shown during this hover
     shown: bool,
     /// the panel window couldn't be made: keep the text tooltip instead
     broken: bool,
+}
+
+impl Hover {
+    /// The cursor is on the icon: start a hover unless one is going on. Returns the new hover's
+    /// `visit`.
+    fn arrive(&mut self, rect: (i32, i32, i32, i32)) -> Option<u64> {
+        self.rect = Some(rect);
+        if self.inside {
+            return None;
+        }
+        self.inside = true;
+        self.quiet = false;
+        self.shown = false;
+        self.turn += 1;
+        self.visit += 1;
+        Some(self.visit)
+    }
+
+    /// A click: no panel until the cursor leaves. Returns whether the panel was shown.
+    fn put_away(&mut self) -> bool {
+        self.quiet = true;
+        self.turn += 1;
+        std::mem::take(&mut self.shown)
+    }
+
+    /// The cursor left the icon. With `visit`, only if that hover is still going on. Returns
+    /// whether the panel was shown, or None when nothing ended.
+    fn end(&mut self, visit: Option<u64>) -> Option<bool> {
+        if visit.is_some_and(|v| v != self.visit || !self.inside) {
+            return None;
+        }
+        self.inside = false;
+        self.quiet = false;
+        self.turn += 1;
+        Some(std::mem::take(&mut self.shown))
+    }
 }
 
 static HOVER: Mutex<Option<Hover>> = Mutex::new(None);
@@ -90,16 +134,26 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .on_tray_icon_event(|tray, e| {
             let app = tray.app_handle();
             match e {
-                TrayIconEvent::Click { button, button_state, .. } => {
-                    // a click (left: open the window, right: the menu) puts the panel away
-                    leave(app);
+                TrayIconEvent::Click { button, button_state, rect, .. } => {
+                    // a click (left: open the window, right: the menu) puts the panel away until
+                    // the cursor leaves the icon
+                    arrive(app, rect);
+                    if hover(Hover::put_away) {
+                        sensors::set_flyout(app, false);
+                    }
+                    hide_flyout(app);
                     if button == MouseButton::Left && button_state == MouseButtonState::Up {
                         show(app);
                     }
                 }
-                TrayIconEvent::Enter { rect, .. } => enter(app, rect),
-                TrayIconEvent::Move { rect, .. } => hover(|h| h.rect = Some(phys(rect))),
-                TrayIconEvent::Leave { .. } => leave(app),
+                // tray-icon sends Enter once until its own Leave: when `watch` ended the hover
+                // first, the next one starts with a Move
+                TrayIconEvent::Enter { rect, .. } | TrayIconEvent::Move { rect, .. } => {
+                    if arrive(app, rect) {
+                        enter(app);
+                    }
+                }
+                TrayIconEvent::Leave { .. } => leave(app, None),
                 _ => {}
             }
         });
@@ -127,16 +181,50 @@ fn phys(r: tauri::Rect) -> (i32, i32, i32, i32) {
     (p.x, p.y, p.x + s.width, p.y + s.height)
 }
 
-/// The cursor came onto the icon: show the panel if it stays a moment.
-fn enter(app: &AppHandle, rect: tauri::Rect) {
-    let turn = hover(|h| {
-        h.inside = true;
-        h.turn += 1;
-        h.rect = Some(phys(rect));
-        h.shown = false;
-        (!h.broken).then_some(h.turn)
+/// The cursor is on the icon: start a hover and its `watch` unless one is going on. True if it did.
+fn arrive(app: &AppHandle, rect: tauri::Rect) -> bool {
+    let Some(visit) = hover(|h| h.arrive(phys(rect))) else { return false };
+    watch(app.clone(), visit);
+    true
+}
+
+/// tray-icon reports Leave from a timer that it starts on the second mouse move over the icon. A
+/// hover that brings only one (the hidden-icons popup closing under the cursor, a quick pass) never
+/// got a Leave, and the panel, always on top, stayed until the next hover. So while a hover lasts,
+/// the cursor is compared with the icon here too.
+fn watch(app: AppHandle, visit: u64) {
+    std::thread::spawn(move || {
+        let mut away = 0;
+        loop {
+            std::thread::sleep(WATCH_EVERY);
+            if !hover(|h| h.inside && h.visit == visit) {
+                return;
+            }
+            // twice in a row, so one failed look-up doesn't end a hover
+            away = if on_icon(&app) { 0 } else { away + 1 };
+            if away >= 2 {
+                leave(&app, Some(visit));
+                return;
+            }
+        }
     });
-    let Some(turn) = turn else { return };
+}
+
+/// Whether the cursor is on the icon now; false when either can't be found (a locked screen, the
+/// icon in the closed hidden-icons popup), as in tray-icon's own check.
+fn on_icon(app: &AppHandle) -> bool {
+    let mut p = POINT::default();
+    if unsafe { GetCursorPos(&mut p) }.is_err() {
+        return false;
+    }
+    let Some(r) = app.tray_by_id(TRAY_ID).and_then(|t| t.rect().ok().flatten()) else { return false };
+    let (l, t, r, b) = phys(r);
+    (l..r).contains(&p.x) && (t..b).contains(&p.y)
+}
+
+/// A hover started: show the panel if the cursor stays a moment.
+fn enter(app: &AppHandle) {
+    let Some(turn) = hover(|h| (!h.broken).then_some(h.turn)) else { return };
     // the panel says it all; Windows' own tooltip would cover part of it
     if let Some(t) = app.tray_by_id(TRAY_ID) {
         let _ = t.set_tooltip(None::<&str>);
@@ -151,12 +239,10 @@ fn enter(app: &AppHandle, rect: tauri::Rect) {
     });
 }
 
-fn leave(app: &AppHandle) {
-    let shown = hover(|h| {
-        h.inside = false;
-        h.turn += 1;
-        std::mem::take(&mut h.shown)
-    });
+/// The cursor left the icon: hide the panel. With `visit` (from `watch`), only if that hover is
+/// still going on.
+fn leave(app: &AppHandle, visit: Option<u64>) {
+    let Some(shown) = hover(|h| h.end(visit)) else { return };
     hide_flyout(app);
     if shown {
         sensors::set_flyout(app, false);
@@ -307,7 +393,8 @@ fn tooltip_loop(app: AppHandle) {
     loop {
         std::thread::sleep(Duration::from_secs(2));
         let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
-        if hover(|h| h.inside && !h.broken) {
+        // while the panel may show (it says it all); again after a click put it away
+        if hover(|h| h.inside && !h.quiet && !h.broken) {
             continue;
         }
         let mut lines = vec![tr!("机灵 RigWise")];
@@ -330,7 +417,45 @@ fn tooltip_loop(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::flyout_pos;
+    use super::{Hover, flyout_pos};
+
+    const ICON: (i32, i32, i32, i32) = (2963, 2040, 3043, 2160);
+
+    #[test]
+    fn a_hover_ends_once_whoever_sees_the_cursor_leave() {
+        let mut h = Hover::default();
+        let v = h.arrive(ICON).expect("a hover starts");
+        // more moves on the icon: the same hover
+        assert_eq!(h.arrive(ICON), None);
+        h.shown = true;
+        // `watch` saw the cursor leave: the panel goes
+        assert_eq!(h.end(Some(v)), Some(true));
+        assert!(!h.inside);
+        // tray-icon's own Leave afterwards changes nothing that matters
+        assert_eq!(h.end(None), Some(false));
+        // tray-icon still thinks the cursor is on the icon, so the next hover starts with a Move
+        let w = h.arrive(ICON).expect("a new hover");
+        assert_ne!(v, w);
+        // the old hover's watch must not end the new one
+        assert_eq!(h.end(Some(v)), None);
+        assert!(h.inside);
+    }
+
+    #[test]
+    fn a_click_keeps_the_panel_away_until_the_cursor_leaves() {
+        let mut h = Hover::default();
+        h.arrive(ICON);
+        h.shown = true;
+        let turn = h.turn;
+        assert!(h.put_away());
+        // a show that was waiting for the hover delay is dropped, and moves don't start a hover
+        assert_ne!(h.turn, turn);
+        assert_eq!(h.arrive(ICON), None);
+        assert!(h.quiet && h.inside);
+        h.end(None);
+        assert!(!h.quiet);
+        assert!(h.arrive(ICON).is_some());
+    }
 
     #[test]
     fn panel_sits_next_to_the_taskbar() {

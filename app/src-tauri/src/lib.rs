@@ -50,6 +50,7 @@ mod guide;
 mod catdrv;
 mod whea;
 mod pcie;
+mod battery;
 mod gpudb;
 mod gpuids;
 
@@ -799,7 +800,7 @@ async fn space_children(path: String) -> Result<space::View, String> {
 }
 
 #[tauri::command]
-fn space_reveal(path: String) -> Result<(), String> {
+fn space_reveal(path: String) -> Result<String, String> {
     space::reveal(&path)
 }
 

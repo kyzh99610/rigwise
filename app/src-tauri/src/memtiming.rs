@@ -67,7 +67,7 @@ pub struct Live {
     pub ddr: String,
     /// data rate the controller runs at, MT/s
     pub speed: Option<f64>,
-    /// "Gear 1" / "Gear 2" / "Gear 4" (Intel) or "UCLK = MEMCLK" (AMD)
+    /// "Gear 1" / "Gear 2" / "Gear 4" (Intel) or "GDM 开" (AMD)
     pub gear: String,
     /// command rate "1T" / "2T" / "3T" / "N:1"; empty where the register isn't known (AMD DDR5)
     pub cmd_rate: String,
@@ -744,9 +744,8 @@ mod tests {
     #[test]
     fn amd_zen4_decode() {
         let (speed, gear, cr) = amd_speed(raphael_umc(0x200), true);
-        assert_eq!(cr, "");
         assert_eq!(speed, Some(6000.0));
-        assert_eq!(gear, "");
+        assert_eq!((gear.as_str(), cr.as_str()), ("", ""));
         let t = amd_channel(raphael_umc, true, speed.map(|s| 2000.0 / s));
         assert_eq!(t.short(), "30-40-40-96");
         assert_eq!(t.rcd_wr, None); // write RCD 40 = read RCD
@@ -824,7 +823,8 @@ mod tests {
     #[test]
     fn tgl_decode() {
         // (SA_PERF_STATUS, TC_PRE, TC_ACT, TC_ODT, TC_RFTP, TC_PWRDN, SC_GS_CFG), expected
-        // (MT/s at BCLK 100, gear, CL, RCD, RP, RAS, RTP, FAW, RRD_L, RRD_S, RFC, REFI, CKE, XP)
+        // (MT/s at BCLK 100, gear, CL, RCD, RP, RAS, RTP, FAW, RRD_L, RRD_S, RFC, REFI, CKE, XP);
+        // HWiNFO's command rate at the three points: 1T, 2T, 1T
         let points: [((u64, u64, u64, u64, u64, u64, u64), (f64, u32, [u32; 14])); 3] = [
             ((0x2600_0020, 0x0000_1E48_0448_400F, 0x1801_0617, 0x070F_0010, 0x0496_207C, 0x141A_0706, 0xBF00_0320), (2133.0, 2, [15, 15, 15, 36, 8, 23, 6, 4, 587, 8316, 6, 7, 0, 0])),
             ((0x2600_0050, 0x0000_2658_0548_5013, 0x1801_481C, 0x0913_0010, 0x05BC_28A0, 0x1820_0807, 0x3FC0_0328), (2667.0, 1, [19, 19, 19, 44, 10, 28, 8, 5, 734, 10400, 7, 8, 0, 0])),
@@ -916,6 +916,32 @@ mod tests {
     /// row for `RIGWISE_POLL_SECS`, keeps the snapshots where both reads agree (no SAGV switch in
     /// between) and prints each state seen at least 3 times, with only the registers that differ
     /// between states. Elevated, PawnIO needed.
+    /// MCHBAR dwords every 250 ms, printed with a Unix-ms time stamp whenever one changes, to line up
+    /// with an HWiNFO log: `RIGWISE_MCH_POLL=0x5978-0x5980` (default: the PCU block 0x5940–0x59FC),
+    /// `RIGWISE_POLL_SECS` (30). This found the graphics temperature at 0x5980 on Tiger Lake. Elevated, PawnIO.
+    #[test]
+    #[ignore]
+    fn live_mch_poll() {
+        let m = Mch(ring0::module(Mod::IntelMchbar).expect("IntelMCHBAR"));
+        let secs: u64 = std::env::var("RIGWISE_POLL_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(30);
+        let range = std::env::var("RIGWISE_MCH_POLL").unwrap_or("0x5940-0x59FC".into());
+        let hex = |s: &str| u64::from_str_radix(s.trim().trim_start_matches("0x"), 16).expect("hex");
+        let (a, b) = range.split_once('-').expect("a-b");
+        let regs: Vec<u64> = (hex(a)..=hex(b)).step_by(4).collect();
+        let t0 = std::time::Instant::now();
+        let mut last: Vec<u64> = vec![];
+        while t0.elapsed().as_secs() < secs {
+            let now: Vec<u64> = regs.iter().map(|o| m.d(*o).unwrap_or(0xDEAD_BEEF)).collect();
+            if now != last {
+                let ch: Vec<String> = regs.iter().zip(&now).enumerate().filter(|(i, _)| last.get(*i) != Some(&now[*i])).map(|(_, (o, v))| format!("{o:#06X}={v:08X}")).collect();
+                let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+                println!("{unix} {}", ch.join(" "));
+                last = now;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
+
     #[test]
     #[ignore]
     fn live_mchbar_states() {

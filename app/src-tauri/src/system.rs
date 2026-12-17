@@ -367,7 +367,7 @@ pub fn reboot_pending() -> bool {
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending",
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired",
     ];
-    if keys.iter().any(|k| hklm.open_subkey(k).is_ok()) {
+    if keys.iter().any(|k| hklm.open_subkey(k).is_ok()) || device_needs_restart() {
         return true;
     }
     if let Ok(txt) = fs::read_to_string(flag_file()) {
@@ -380,12 +380,72 @@ pub fn reboot_pending() -> bool {
     false
 }
 
+/// A driver that only takes effect after a restart leaves DN_NEED_RESTART on its device ("restart
+/// required" in Device Manager), whichever tool installed it (our Update Catalog install, Intel DSA,
+/// pnputil). Windows Update's markers above don't cover that, and our own flag file lives in this
+/// user's data folder: two Intel drivers on the AERO 15 waited for a restart that a RigWise with
+/// another data folder didn't know about (2026-12-16).
+fn device_needs_restart() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_DEVNODE_STATUS_FLAGS, CM_GETIDLIST_FILTER_PRESENT, CM_Get_DevNode_Status, CM_Get_Device_ID_ListW, CM_Get_Device_ID_List_SizeW,
+        CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_PROB, CR_SUCCESS, DN_NEED_RESTART,
+    };
+    let mut len = 0u32;
+    if unsafe { CM_Get_Device_ID_List_SizeW(&mut len, PCWSTR::null(), CM_GETIDLIST_FILTER_PRESENT) } != CR_SUCCESS || len == 0 {
+        return false;
+    }
+    let mut ids = vec![0u16; len as usize];
+    if unsafe { CM_Get_Device_ID_ListW(PCWSTR::null(), &mut ids, CM_GETIDLIST_FILTER_PRESENT) } != CR_SUCCESS {
+        return false;
+    }
+    ids.split(|&c| c == 0).filter(|id| !id.is_empty()).any(|id| {
+        let id: Vec<u16> = id.iter().copied().chain([0]).collect();
+        let mut node = 0u32;
+        if unsafe { CM_Locate_DevNodeW(&mut node, PCWSTR(id.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) } != CR_SUCCESS {
+            return false;
+        }
+        let (mut status, mut problem) = (CM_DEVNODE_STATUS_FLAGS(0), CM_PROB(0));
+        let ok = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, node, 0) } == CR_SUCCESS;
+        ok && status.0 & DN_NEED_RESTART.0 != 0
+    })
+}
+
 pub fn reboot_now() -> Result<(), String> {
     log(&tr!("用户选择立即重启"));
     // the comment Windows shows in its restart notice
     let comment = tr!("RigWise：为了完成更新，电脑将在 15 秒后重启。");
-    let o = util::run("shutdown.exe", &["/r", "/t", "15", "/c", &comment], Duration::from_secs(20))?;
-    if o.ok() { Ok(()) } else { Err(tr!("重启命令失败：{out}{err}", out = o.stdout, err = o.stderr)) }
+    restart(&comment, 15).map_err(|e| tr!("重启命令失败：{out}{err}", out = e.message(), err = String::new()))
+}
+
+/// Restart in `secs` seconds without forcing programs closed. Not `shutdown /r /t 15`: any delay
+/// there implies /f, which closes programs with unsaved work without asking; here Windows lets them
+/// ask to save, and a program that holds the restart up is shown to the user.
+fn restart(comment: &str, secs: u32) -> windows::core::Result<()> {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
+    use windows::Win32::Security::{
+        AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, SE_SHUTDOWN_NAME, TOKEN_ADJUST_PRIVILEGES,
+        TOKEN_PRIVILEGES, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Shutdown::{
+        InitiateSystemShutdownExW, SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_APPLICATION, SHTDN_REASON_MINOR_INSTALLATION,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        // every user holds the shutdown privilege, but it starts disabled
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token)?;
+        let mut luid = LUID::default();
+        let enabled = LookupPrivilegeValueW(None, SE_SHUTDOWN_NAME, &mut luid).and_then(|_| {
+            let tp = TOKEN_PRIVILEGES { PrivilegeCount: 1, Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }] };
+            AdjustTokenPrivileges(token, false, Some(&tp), 0, None, None)
+        });
+        let _ = CloseHandle(token);
+        enabled?;
+        let reason = SHTDN_REASON_MAJOR_APPLICATION | SHTDN_REASON_MINOR_INSTALLATION | SHTDN_REASON_FLAG_PLANNED;
+        InitiateSystemShutdownExW(None, &HSTRING::from(comment), secs, false, true, reason)
+    }
 }
 
 // ------------------------------------------------------------------ restore points
@@ -456,6 +516,13 @@ pub fn enable_system_restore() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    /// Read-only: whether a device waits for a restart, and the whole verdict.
+    #[test]
+    #[ignore]
+    fn live_device_restart() {
+        println!("device needs restart: {} / reboot pending: {}", super::device_needs_restart(), super::reboot_pending());
+    }
+
     #[test]
     fn usb_link_failures() {
         assert!(super::usb_link_failure(r"USB\DEVICE_DESCRIPTOR_FAILURE"));

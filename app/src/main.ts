@@ -894,12 +894,19 @@ async function runAppUpdates(list: AppUpdate[], merge = false) {
 }
 
 /** The user's decision on an update the safety checks held back, then that one app is updated again. */
+/** winget names a program by its installed entry, often with the installed version at the end
+ * ("Antigravity 2.40.0"): drop it where the text names the new version. */
+function bareName(name: string, id: string) {
+  const v = S.apps?.updates.find((x) => x.id === id)?.installed;
+  return v && name.endsWith(` ${v}`) ? name.slice(0, -v.length - 1) : name;
+}
+
 async function allowHeldUpdate(id: string, kind: string, value: string) {
   const r0 = S.appResults.find((x) => x.id === id);
   const name = r0?.name ?? id;
   const body = kind === "signer"
     ? t("{name} 新安装包的签名者和已装的版本不一样。\n\n这可能只是软件公司改了名字或换了证书，也可能是官方网站被黑、安装包被人下毒。建议先去它的官方网站或新闻里确认一下。\n\n确认后只放行这一个安装包（按 SHA-256 认定），换了别的文件还会拦下来。", { name })
-    : t("{name} 的这个版本发布时间还不长。\n\n官方安装包被人下毒的事，一般几天内就会被发现。现在就装会跳过这段等待，其他检查（哈希、签名、签名者、病毒扫描）照常进行。", { name });
+    : t("{name} {version} 发布时间还不长。\n\n官方安装包被人下毒的事，一般几天内就会被发现。现在就装会跳过这段等待，其他检查（哈希、签名、签名者、病毒扫描）照常进行。", { name: bareName(name, id), version: value });
   const r = await modal({ title: kind === "signer" ? t("仍然安装？") : t("现在就装？"), body, ok: kind === "signer" ? t("仍然安装") : t("现在就装") });
   if (r !== "ok") return;
   try {
@@ -2539,7 +2546,7 @@ document.addEventListener("click", async (ev) => {
     case "space-scan": void scanSpace(id); break;
     case "space-cancel": void invoke("space_cancel"); break;
     case "space-open": void spaceOpen(id); break;
-    case "space-reveal": void invoke("space_reveal", { path: id }).catch((e) => toast(errText(e), "bad")); break;
+    case "space-reveal": void invoke<string>("space_reveal", { path: id }).then((m) => { if (m) toast(m); }).catch((e) => toast(errText(e), "bad")); break;
     case "space-tab": S.sp.tab = id as typeof S.sp.tab; render(); break;
     case "space-act":
       if (el.dataset.kind === "page") goPage(id as Page);
@@ -2843,7 +2850,8 @@ type Ring0Hw = {
 };
 type NpuInfo = { name: string; provider: string; driver_version: string; driver_date: string; device_id: string };
 type DisplayInfo = { name: string; connection: string; internal: boolean; indirect: boolean; primary: boolean; width: number; height: number; refresh: number; max_refresh: number; gpu: string; gpu_vendor: string; osd_overclock?: number | null };
-type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; ring0: Ring0Hw; nv_power?: { value: number; user_set: boolean } | null };
+type Battery = { name: string; maker: string; chemistry: string; design: number | null; full: number | null; cycles: number | null; relative: boolean; health: number | null; no_wear_data: boolean; text: string };
+type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; batteries: Battery[]; ring0: Ring0Hw; nv_power?: { value: number; user_set: boolean } | null };
 /** `id` is stable across languages; `renew` (tips about crashes and hardware errors) is the newest event's time. */
 type Tip = { id: string; renew: string; level: string; area: string; title: string; detail: string; how: string[] };
 
@@ -3134,6 +3142,7 @@ function pageHardware() {
     ${kv(t("启动方式"), esc(b.firmware))}
     ${kv(t("安全启动"), esc(b.secure_boot))}
     ${kv("TPM", esc(b.tpm))}
+    ${(hw.batteries ?? []).map((x) => kv(t("电池"), `<span class="${x.health !== null && x.health < 80 ? "warn-text" : ""}">${esc(x.text)}</span>${x.maker || x.name ? `<span class="muted small">${esc(t("（{v}）", { v: [x.maker, x.name].filter(Boolean).join(" ") }))}</span>` : ""}`)).join("")}
     ${kv(t("系统"), esc(`${o.name} ${o.version}`))}
     ${kv(t("版本号"), esc(`Build ${o.build} · ${o.arch}`))}
     ${kv(t("安装日期"), esc(o.installed))}

@@ -1460,6 +1460,8 @@ pub struct HwInfo {
     /// connected displays: connector, resolution, refresh rate and the adapter driving each
     pub displays: Vec<crate::display::Display>,
     pub os: Os,
+    /// laptop batteries: capacity and wear (empty on desktops)
+    pub batteries: Vec<crate::battery::Battery>,
     /// what only the PawnIO driver can read (empty parts carry the reason)
     pub ring0: Ring0Hw,
     /// graphics-card tuning programs that start with Windows (`startup::gpu_tuners`); looked up only
@@ -1569,11 +1571,12 @@ pub fn info() -> HwInfo {
     let hints = FormHints { chassis: chassis_type(&sm), battery, lid, pm_mobile, mobile_cpu: cpu.mobile, mobile_memory: mobile_memory(&memory.modules) };
     (board.laptop, board.laptop_why) = laptop_verdict(&hints);
     let npus = npu_job.join().unwrap_or_default();
+    let batteries = if battery { crate::battery::batteries() } else { vec![] };
     let gpus = gpus();
     let raised = gpus.iter().filter_map(|g| g.nv.as_ref()).any(|n| matches!((n.power_limit, n.power_default), (Some(l), Some(d)) if l > d + 5.0));
     let gpu_tuners = if raised { crate::startup::gpu_tuners() } else { vec![] };
     let nv_power = if gpus.iter().any(|g| g.nv.is_some()) { nv_power_mode() } else { None };
-    HwInfo { cpu, board, memory, gpus, npus, displays: crate::display::displays(), os: os(), ring0, gpu_tuners, nv_power }
+    HwInfo { cpu, board, memory, gpus, npus, displays: crate::display::displays(), os: os(), batteries, ring0, gpu_tuners, nv_power }
 }
 
 /// The power management mode, with one NVML sample when it keeps the card at full speed, so the tip
@@ -1744,6 +1747,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     line(&tr!("启动方式"), &b.firmware);
     line(&tr!("安全启动"), &b.secure_boot);
     line("TPM", &b.tpm);
+    for x in &h.batteries {
+        line(&tr!("电池"), &x.text);
+    }
     let m = &h.memory;
     line("", "");
     line(&tr!("内存"), &tr!("{total}，已用 {load}%，{channels}", total = gb(m.total), load = m.load, channels = m.channels));
@@ -1774,7 +1780,8 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     }
     if let Some(t) = &h.ring0.timings {
         // "6000 MT/s Gear 2 " (AMD DDR5 has no gear text)
-        let head: String = [t.speed.map(|s| format!("{s:.0} MT/s")), Some(t.gear.clone()), Some(t.cmd_rate.clone())].into_iter().flatten().filter(|s| !s.is_empty()).map(|s| s + " ").collect();
+        let cr = (!t.cmd_rate.is_empty()).then(|| tr!("指令速率 {cr}", cr = t.cmd_rate));
+        let head: String = [t.speed.map(|s| format!("{s:.0} MT/s")), Some(t.gear.clone()), cr].into_iter().flatten().filter(|s| !s.is_empty()).map(|s| s + " ").collect();
         for c in t.channels.iter().take(if t.uniform { 1 } else { usize::MAX }) {
             let x = &c.t;
             let mut parts = vec![x.short(), format!("tRC {}", x.rc)];
