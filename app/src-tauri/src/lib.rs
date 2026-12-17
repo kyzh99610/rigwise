@@ -1279,9 +1279,44 @@ fn drop_webview_overrides() -> Vec<String> {
     names.iter().map(|n| n.to_string_lossy().into_owned()).collect()
 }
 
+/// PowerShell 7 puts its own module folders first in `PSModulePath`, and every program started from
+/// a pwsh window inherits them. Windows PowerShell 5.1, which RigWise's own commands and vendor
+/// installers run, then loads pwsh's Microsoft.PowerShell.Utility and has no `Get-FileHash`: on
+/// 2026-12-17 (AERO 15, debug app started from pwsh) Intel's gfx_win_101.7095.exe, whose wrapper
+/// script hashes the 215 files it unpacked, stopped with "the file integrity check failed" for that
+/// reason alone (reproduced: with pwsh's path 215 of 215 hashes missing, without it a match).
+/// pwsh drops its folders itself when it starts powershell.exe; RigWise does the same at start for
+/// everything it runs. Returns the cleaned value when anything was dropped.
+fn windows_powershell_module_path(v: &str) -> Option<String> {
+    let pwsh = |p: &str| {
+        p.split(['\\', '/']).any(|s| {
+            let s = s.to_ascii_lowercase();
+            s == "powershell" || s.starts_with("microsoft.powershell_")
+        })
+    };
+    let kept: Vec<&str> = v.split(';').filter(|p| !p.trim().is_empty() && !pwsh(p.trim())).collect();
+    (kept.len() != v.split(';').filter(|p| !p.trim().is_empty()).count()).then(|| kept.join(";"))
+}
+
+/// Applies the above to this process (and so to everything it starts); returns the old value.
+fn clean_ps_module_path() -> Option<String> {
+    let old = std::env::var("PSModulePath").ok()?;
+    let new = windows_powershell_module_path(&old)?;
+    // SAFETY: called first thing in run(), before Tauri or any other thread starts.
+    unsafe {
+        if new.is_empty() {
+            std::env::remove_var("PSModulePath");
+        } else {
+            std::env::set_var("PSModulePath", &new);
+        }
+    }
+    Some(old)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let dropped_env = drop_webview_overrides();
+    let pwsh_modules = clean_ps_module_path();
     // The installer's PawnIO page runs `RigWise.exe --install-pawnio`: a one-shot helper without a
     // window, so it takes no part in the single-instance check below.
     let setup_helper = std::env::args().skip(1).any(|a| a == "--install-pawnio");
@@ -1315,6 +1350,9 @@ pub fn run() {
     util::log(&tr!("RigWise {version} 启动（管理员：{admin}）", version = env!("CARGO_PKG_VERSION"), admin));
     if !dropped_env.is_empty() {
         util::log(&tr!("启动时忽略了会改变窗口运行方式的环境变量：{names}", names = dropped_env.join(", ")));
+    }
+    if let Some(old) = pwsh_modules {
+        util::log(&format!("PSModulePath without PowerShell 7's folders (was: {old})"));
     }
     // Leftover "PawnIO in use" marker after a crash → keep ring-0 reads off until the user says so.
     ring0::startup_check();
@@ -1488,6 +1526,18 @@ mod code_tests {
         assert_eq!(super::parse_code("-2146498529"), Some(0x800F081F));
         assert_eq!(super::parse_code("2148468767"), Some(0x800F081F));
         assert_eq!(super::parse_code("hello"), None);
+    }
+
+    #[test]
+    fn pwsh_module_folders_dropped() {
+        let pwsh = r"C:\Users\a\OneDrive\Documents\PowerShell\Modules;C:\Program Files\PowerShell\Modules;c:\program files\windowsapps\microsoft.powershell_7.7.1.0_x64__8wekyb3d8bbwe\Modules;C:\Program Files\PowerShell\7\Modules;C:\Program Files\WindowsPowerShell\Modules;C:\WINDOWS\system32\WindowsPowerShell\v1.0\Modules";
+        assert_eq!(
+            super::windows_powershell_module_path(pwsh).as_deref(),
+            Some(r"C:\Program Files\WindowsPowerShell\Modules;C:\WINDOWS\system32\WindowsPowerShell\v1.0\Modules")
+        );
+        // Windows PowerShell's own value (and a module folder of some other program) stays as it is
+        assert_eq!(super::windows_powershell_module_path(r"C:\Program Files\WindowsPowerShell\Modules;C:\WINDOWS\system32\WindowsPowerShell\v1.0\Modules;C:\Tools\PSModules"), None);
+        assert_eq!(super::windows_powershell_module_path(r"C:\Program Files\PowerShell\7\Modules").as_deref(), Some(""));
     }
 
     #[test]
