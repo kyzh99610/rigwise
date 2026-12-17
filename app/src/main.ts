@@ -779,6 +779,8 @@ async function scanStartup() {
 const stWant = (i: StartupItem) => S.stWant.get(i.id) ?? i.enabled;
 const stPending = () => (S.st ?? []).filter((i) => stWant(i) !== i.enabled);
 const stUnused = () => (S.st ?? []).filter((i) => i.hint?.level === "unused" && i.enabled).length;
+/** items that start with Windows and crashed (a task's last run, a service stopping again and again) */
+const stCrashed = () => (S.st ?? []).filter((i) => i.hint?.level === "crash" && i.enabled).length;
 
 async function applyStartup() {
   const ch = stPending();
@@ -1385,7 +1387,7 @@ function pageBadge(p: Page): [string, string] {
     case "junk": return [S.junk && junkTotal() > 0 ? fmtSize(junkTotal()) : "", "soft"];
     case "space": return [S.sp.loading ? "…" : "", "soft"];
     case "registry": return [S.reg && regCount() ? String(regCount()) : "", "soft"];
-    case "startup": return [stUnused() ? String(stUnused()) : "", "soft"];
+    case "startup": return [stUnused() + stCrashed() ? String(stUnused() + stCrashed()) : "", "soft"];
     default: return ["", ""];
   }
 }
@@ -1549,7 +1551,7 @@ function pageHome() {
     ${card("hardware", t("硬件检查"), H.tips ? String(warns.length) : "—", H.tips ? (warns.length ? t("条建议处理") : t("没有发现问题")) : notScanned, H.hwLoading, warns.length === 0)}
     ${card("disks", t("硬盘健康"), diskNum, S.disks ? (diskBad() || diskWarn() ? t("点进去看详情") : t("没有发现问题")) : notScanned, S.disksLoading, !diskBad() && !diskWarn())}
     ${card("junk", t("垃圾清理"), S.junk ? fmtSize(junkTotal()) : "—", S.junk ? t("可以安全清理") : notScanned, S.junkLoading, junkTotal() < 100 * 1048576)}
-    ${card("startup", t("开机启动"), S.st ? String(stUnused()) : "—", S.st ? (stUnused() ? t("项可能用不上") : t("没有用不上的")) : notScanned, S.stLoading, stUnused() === 0)}
+    ${card("startup", t("开机启动"), S.st ? String(stUnused() || stCrashed()) : "—", S.st ? (stUnused() ? t("项可能用不上") : stCrashed() ? t("项崩溃过") : t("没有用不上的")) : notScanned, S.stLoading, stUnused() + stCrashed() === 0)}
     ${card("registry", t("注册表"), S.reg ? String(regCount()) : "—", S.reg ? (regCount() ? t("个失效条目") : t("没有发现问题")) : notScanned, S.regLoading, regCount() === 0)}
   </div>
   ${problems.length ? `<h2>${esc(t("有问题的设备"))}</h2><div class="note warn">${esc(problems.some((p) => p.driver_may_help) ? t("设备管理器里有 {n} 个设备工作不正常，去“驱动更新”页看看能不能装上驱动。", { n: problems.length }) : t("设备管理器里有 {n} 个设备工作不正常，原因和处理办法见下表。", { n: problems.length }))}</div>
