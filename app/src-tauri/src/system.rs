@@ -236,6 +236,13 @@ pub fn tpm_name() -> Option<String> {
     class_devices(&SECURITY_DEVICES).into_iter().map(|d| d.name).find(|n| n.to_ascii_lowercase().starts_with("trusted platform module"))
 }
 
+/// Names of the present Display-class devices made by Intel (PCI vendor 8086), devices switched off
+/// in Device Manager included: an integrated GPU the BIOS has switched off isn't on the bus at all.
+pub fn intel_display_devices() -> Vec<String> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::GUID_DEVCLASS_DISPLAY;
+    class_devices(&GUID_DEVCLASS_DISPLAY).into_iter().filter(|d| d.id.to_ascii_uppercase().starts_with("PCI\\VEN_8086&")).map(|d| d.name).collect()
+}
+
 /// A present device of one setup class, with what Win32_PnPSignedDriver reports for it: DeviceName
 /// (the INF's device description), DriverProviderName, DriverVersion, DriverDate (as "YYYY-MM-DD"),
 /// DeviceID (the instance id).

@@ -2776,7 +2776,7 @@ type Cache = { level: number; kind: string; size_kb: number; count: number; ways
 type Cpu = {
   name: string; vendor: string; codename: string; socket: string; family: number; model: number; stepping: number; packages: number;
   cores: number; threads: number; p_cores: number; e_cores: number; base_mhz: number; max_mhz: number; bus_mhz: number;
-  p_max_mhz: number; e_max_mhz: number; measured: CoreClock[]; caches: Cache[]; features: string[]; microcode: string; virtualization: string;
+  p_max_mhz: number; e_max_mhz: number; measured: CoreClock[]; caches: Cache[]; features: string[]; microcode: string; virtualization: string; igpu_off?: boolean;
   l3: L3Domain[]; x3d: X3dSched | null;
   mobile: boolean;
 };
@@ -3058,6 +3058,7 @@ function pageHardware() {
       ${kv(t("微码版本"), esc(c.microcode))}
       ${kv(t("型号编号"), `Family ${c.family.toString(16).toUpperCase()}h · Model ${c.model.toString(16).toUpperCase()}h · Stepping ${c.stepping}`)}
       ${kv(t("硬件虚拟化"), esc(c.virtualization))}
+      ${c.igpu_off ? kv(t("核显"), `${esc(t("已在 BIOS 里关闭"))}<span class="muted small">${esc(t("（这颗处理器自带核显。插了独立显卡时，很多主板默认关掉它；要用的话在 BIOS 里打开 iGPU Multi-Monitor 或类似选项）"))}</span>`) : ""}
       ${powerKv(hw.ring0)}
       ${smuKv(hw.ring0)}
     </div>

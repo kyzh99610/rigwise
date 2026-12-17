@@ -80,6 +80,27 @@ pub struct Cpu {
     pub vt_off_in_bios: bool,
     /// mobile (soldered BGA) processor, see `mobile_cpu`
     pub mobile: bool,
+    /// an Intel desktop processor with integrated graphics (`intel_desktop_igpu`) that Windows
+    /// doesn't see: switched off in the BIOS, which most boards do by default once a graphics card is
+    /// in. 13900KS test PC: its UHD 770 is off (no Intel display device, present or not)
+    pub igpu_off: bool,
+}
+
+/// Intel desktop Core processors from Skylake to Arrow Lake (CPUID family 6 models 5Eh, 9Eh, A5h, A7h,
+/// 97h, B7h, BFh, C6h) that have integrated graphics: every model whose suffix has no F
+/// ("i9-13900KS", "i5-12400", "Core Ultra 7 265K" yes; "i7-13700KF", "i5-10400F" no). Mobile chips and
+/// other names (Xeon, Pentium) give false.
+fn intel_desktop_igpu(name: &str, model: u32, mobile: bool) -> bool {
+    if mobile || !name.contains("Core") || !matches!(model, 0x5E | 0x9E | 0xA5 | 0xA7 | 0x97 | 0xB7 | 0xBF | 0xC6) {
+        return false;
+    }
+    name.split_whitespace()
+        .map(|w| w.rsplit('-').next().unwrap_or(w))
+        .find_map(|w| {
+            let digits = w.chars().take_while(|c| c.is_ascii_digit()).count();
+            (digits >= 3).then(|| !w[digits..].chars().take_while(|c| c.is_ascii_alphabetic()).any(|c| c.eq_ignore_ascii_case(&'f')))
+        })
+        .unwrap_or(false)
 }
 
 /// Well-known code names (family, model); unknown ones stay empty rather than guessed.
@@ -1644,7 +1665,10 @@ pub fn info() -> HwInfo {
     if let Some(c) = ring0.timings.as_ref().map(|t| t.controllers).filter(|c| *c > 0) {
         memory.channels = channel_text(memory.modules.len(), Some(c));
     }
-    let cpu = cpu(&sm);
+    let mut cpu = cpu(&sm);
+    if cpu.vendor == "GenuineIntel" && intel_desktop_igpu(&cpu.name, cpu.model, cpu.mobile) {
+        cpu.igpu_off = !system::intel_display_devices().iter().any(|n| crate::display::integrated(n, "Intel") == Some(true));
+    }
     let mut board = board(&sm, ver);
     if cpu.vendor == "GenuineIntel" {
         board.me_version = me_firmware();
@@ -1804,6 +1828,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     line(&tr!("家族/型号"), &format!("Family {:X}h · Model {:X}h · Stepping {}", c.family, c.model, c.stepping));
     line(&tr!("微码"), &c.microcode);
     line(&tr!("虚拟化"), &c.virtualization);
+    if c.igpu_off {
+        line(&tr!("核显"), &tr!("已在 BIOS 里关闭"));
+    }
     line(&tr!("指令集"), &c.features.join(" "));
     for k in &c.caches {
         let name = match k.core.as_str() {
@@ -2225,6 +2252,25 @@ mod tests {
         let mut one = [s(0x50, "A1", "1111AAAA")];
         name_spd_slots(&mut one, &[m("DIMM 0", "1111AAAA"), m("DIMM 1", "1111AAAA")]);
         assert_eq!(one[0].slot, "A1");
+    }
+
+    #[test]
+    fn intel_igpu_by_model() {
+        for (name, model, has) in [
+            ("13th Gen Intel(R) Core(TM) i9-13900KS", 0xB7, true), // the test PC
+            ("13th Gen Intel(R) Core(TM) i7-13700KF", 0xB7, false),
+            ("12th Gen Intel(R) Core(TM) i5-12400F", 0x97, false),
+            ("12th Gen Intel(R) Core(TM) i5-12400", 0x97, true),
+            ("Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz", 0xA5, false),
+            ("Intel(R) Core(TM) i9-9900KS CPU @ 4.00GHz", 0x9E, true),
+            ("Intel(R) Core(TM) Ultra 7 265K", 0xC6, true),
+            ("Intel(R) Core(TM) Ultra 7 265KF", 0xC6, false),
+            ("Intel(R) Core(TM) i9-10980XE CPU @ 3.00GHz", 0x55, false), // HEDT: none
+            ("Intel(R) Xeon(R) E-2288G CPU @ 3.70GHz", 0x9E, false),
+        ] {
+            assert_eq!(intel_desktop_igpu(name, model, false), has, "{name}");
+        }
+        assert!(!intel_desktop_igpu("11th Gen Intel(R) Core(TM) i7-11800H @ 2.30GHz", 0x8D, true));
     }
 
     #[test]
