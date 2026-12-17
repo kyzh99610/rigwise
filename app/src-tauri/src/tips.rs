@@ -1213,6 +1213,16 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             } else {
                 tr!("然后打开 设置 → 系统 → 显示 → 高级显示设置，在“刷新率”里选 {oc} Hz", oc)
             });
+            // a global frame cap set for the native rate would hold games below the new one
+            let cap = h.nv_power.map(|m| m.frame_cap).unwrap_or(0);
+            if d.vrr.is_some() && cap > 0 && cap + 3 < oc {
+                let rec = oc - 3;
+                how.push(if d.vrr.is_some_and(|v| v.possible) {
+                    tr!("NVIDIA 控制面板（管理 3D 设置 → 全局设置）里的“最大帧速率”现在是 {cap} FPS，游戏帧率最高只能到 {cap}：改成 {rec} 左右（比刷新率低 3，帧率始终在 G-SYNC 范围内）", cap, rec)
+                } else {
+                    tr!("NVIDIA 控制面板（管理 3D 设置 → 全局设置）里的“最大帧速率”现在是 {cap} FPS，游戏帧率最高只能到 {cap}：改成 {oc} 或者关掉", cap, oc)
+                });
+            }
             how.push(tr!("如果黑屏或画面闪烁，拔掉视频线再插上，在显示器菜单里把超频关掉或选低一档"));
             let how: Vec<&str> = how.iter().map(|s| s.as_str()).collect();
             t.push(tip(
@@ -1891,13 +1901,13 @@ mod tests {
         let mut h = crate::hw::HwInfo::default();
         let find = |h: &crate::hw::HwInfo| super::tips(h, false).into_iter().find(|x| x.id == "d2ae0fed");
         assert!(find(&h).is_none());
-        h.nv_power = Some(crate::nvapi::PowerMode { value: crate::nvapi::OPTIMAL_POWER, user_set: false, sample: None });
+        h.nv_power = Some(crate::nvapi::PowerMode { value: crate::nvapi::OPTIMAL_POWER, user_set: false, sample: None, ..Default::default() });
         assert!(find(&h).is_none());
-        h.nv_power = Some(crate::nvapi::PowerMode { value: crate::nvapi::PREFER_MAX, user_set: true, sample: Some((0, 2572, 38.8)) });
+        h.nv_power = Some(crate::nvapi::PowerMode { value: crate::nvapi::PREFER_MAX, user_set: true, sample: Some((0, 2572, 38.8)), ..Default::default() });
         let t = find(&h).expect("power mode tip");
         assert!(t.detail.contains("占用 0%") && t.detail.contains("2572 MHz") && t.detail.contains("39 W"), "{t:?}");
         // under load the sample says nothing about idle
-        h.nv_power = Some(crate::nvapi::PowerMode { value: crate::nvapi::PREFER_MAX, user_set: true, sample: Some((97, 2850, 248.0)) });
+        h.nv_power = Some(crate::nvapi::PowerMode { value: crate::nvapi::PREFER_MAX, user_set: true, sample: Some((97, 2850, 248.0)), ..Default::default() });
         let t = find(&h).expect("power mode tip");
         assert!(!t.detail.contains("MHz"), "{t:?}");
     }
@@ -1915,6 +1925,17 @@ mod tests {
         h.displays = vec![crate::display::Display { connection: "HDMI".into(), displayport: false, ..d.clone() }];
         let t = super::tips(&h, false).into_iter().find(|x| x.id == "383bc634").expect("overclock tip");
         assert!(t.how.len() == 4 && t.how[1].contains("DisplayPort"), "{t:?}");
+        // with NVIDIA's global frame cap set for 144 Hz (141 FPS, as on that PC) and G-SYNC
+        let vrr = Some(crate::nvapi::Vrr { possible: true, on: true });
+        h.displays = vec![crate::display::Display { vrr, ..d.clone() }];
+        h.nv_power = Some(crate::nvapi::PowerMode { frame_cap: 141, ..Default::default() });
+        let t = super::tips(&h, false).into_iter().find(|x| x.id == "383bc634").expect("overclock tip");
+        assert!(t.how.len() == 4 && t.how[2].contains("141") && t.how[2].contains("177"), "{t:?}");
+        // a cap that already allows 180 FPS, or none: no step
+        h.nv_power = Some(crate::nvapi::PowerMode { frame_cap: 177, ..Default::default() });
+        assert_eq!(super::tips(&h, false).into_iter().find(|x| x.id == "383bc634").unwrap().how.len(), 3);
+        h.nv_power = Some(crate::nvapi::PowerMode::default());
+        assert_eq!(super::tips(&h, false).into_iter().find(|x| x.id == "383bc634").unwrap().how.len(), 3);
         // switched on and running 180 Hz: nothing to say
         h.displays = vec![crate::display::Display { refresh: 180.0, max_refresh: 180, ..d }];
         assert!(!super::tips(&h, false).iter().any(|x| x.id == "383bc634" || x.id == "ae255a86"));

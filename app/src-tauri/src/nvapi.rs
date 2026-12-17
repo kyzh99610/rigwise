@@ -8,6 +8,12 @@
 //! memory 14201 MHz and 39 W with 0 % load, NVML's only clock event reason being 0x400 (reliability
 //! voltage), where an idle card drops to P8.
 //!
+//! In the same session, the global "Max Frame Rate" (FRL_FPS, 0 = off). The 13900KS has 141 FPS
+//! there, three below its XG349C's 144 Hz, the usual cap for G-SYNC; that profile also held DLSS
+//! override settings from NVIDIA App (presets, multi frame generation with a dynamic target of 141).
+//! Once the monitor's own 180 Hz overclock is switched on (tip `383bc634`), that cap would hold games
+//! at 141, so the tip says to raise it.
+//!
 //! And per display, G-SYNC (variable refresh) through NvAPI_DISP_GetDisplayIdByDisplayName +
 //! NvAPI_Disp_GetVRRInfo (ids and NV_GET_VRR_INFO_V1 from NVIDIA's public nvapi headers). On the
 //! 13900KS (XG349C on DisplayPort, global "G-SYNC mode" VRR_MODE = 2, full screen and windowed,
@@ -30,6 +36,8 @@ const PREFERRED_PSTATE: u32 = 0x1057_EB71;
 pub const PREFER_MAX: u32 = 1;
 /// PREFERRED_PSTATE_OPTIMAL_POWER: the driver's default, shown as "Normal" by current drivers
 pub const OPTIMAL_POWER: u32 = 5;
+/// FRL_FPS_ID: "Max Frame Rate" (frames per second, 0 = off, at most 1023)
+const FRAME_RATE_LIMIT: u32 = 0x1083_5002;
 
 /// NVDRS_SETTING_V1: version, settingName (NvAPI_UnicodeString, 2048 UTF-16 units), settingId,
 /// settingType, settingLocation, isCurrentPredefined, isPredefinedValid, then the predefined and
@@ -56,6 +64,8 @@ pub struct PowerMode {
     pub value: u32,
     /// someone changed it (the user, or a tuning or "optimizer" program); false = the driver's default
     pub user_set: bool,
+    /// the global "Max Frame Rate" in FPS, 0 = off (the default)
+    pub frame_cap: u32,
     /// one NVML sample of the first NVIDIA card, taken with the setting when it is PREFER_MAX:
     /// (GPU load %, core MHz, W)
     #[serde(skip)]
@@ -86,19 +96,19 @@ unsafe fn func<T: Copy>(qi: QueryInterface, id: u32) -> Option<T> {
     (!p.is_null()).then(|| unsafe { std::mem::transmute_copy(&p) })
 }
 
-/// The global power management mode, or None without an NVIDIA driver. A setting the database
-/// doesn't hold (NVAPI_SETTING_NOT_FOUND) is the driver's default.
+/// The global power management mode and frame rate cap, or None without an NVIDIA driver. A
+/// setting the database doesn't hold (NVAPI_SETTING_NOT_FOUND) is the driver's default.
 pub fn power_mode() -> Option<PowerMode> {
-    Some(match global_setting(PREFERRED_PSTATE)? {
-        Some((value, user_set)) => PowerMode { value, user_set, sample: None },
-        None => PowerMode { value: OPTIMAL_POWER, ..Default::default() },
-    })
+    let v = global_settings(&[PREFERRED_PSTATE, FRAME_RATE_LIMIT])?;
+    let (value, user_set) = v[0].unwrap_or((OPTIMAL_POWER, false));
+    let frame_cap = v[1].map(|x| x.0).filter(|&f| f <= 1023).unwrap_or(0);
+    Some(PowerMode { value, user_set, frame_cap, sample: None })
 }
 
-/// One DWORD setting of the driver's current global profile as (value, changed from the
-/// predefined value): Some(None) when the database doesn't hold it (the driver's default applies),
-/// None without an NVIDIA driver or on an error.
-fn global_setting(id: u32) -> Option<Option<(u32, bool)>> {
+/// DWORD settings of the driver's current global profile, each as (value, changed from the
+/// predefined value), read in one session: None for one the database doesn't hold (the driver's
+/// default applies); None for all without an NVIDIA driver or on an error.
+fn global_settings(ids: &[u32]) -> Option<Vec<Option<(u32, bool)>>> {
     type Session = *mut c_void;
     let qi = query_interface()?;
     unsafe {
@@ -119,13 +129,17 @@ fn global_setting(id: u32) -> Option<Option<(u32, bool)>> {
             if global(s, &mut profile) != 0 {
                 return None;
             }
-            let mut b = vec![0u32; SETTING_SIZE / 4];
-            b[0] = SETTING_SIZE as u32 | (1 << 16);
-            match get(s, profile, id, b.as_mut_ptr()) {
-                0 => Some(Some(decode(&b))),
-                -160 => Some(None),
-                _ => None,
+            let mut out = Vec::new();
+            for &id in ids {
+                let mut b = vec![0u32; SETTING_SIZE / 4];
+                b[0] = SETTING_SIZE as u32 | (1 << 16);
+                out.push(match get(s, profile, id, b.as_mut_ptr()) {
+                    0 => Some(decode(&b)),
+                    -160 => None,
+                    _ => return None,
+                });
             }
+            Some(out)
         };
         let r = read();
         destroy(s);
@@ -175,7 +189,6 @@ fn decode(b: &[u32]) -> (u32, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn setting_layout() {
         // sizeof(NVDRS_SETTING_V1) = 0x3020 in nvapi.h; the current value starts at 8220
@@ -214,7 +227,7 @@ mod tests {
     fn live_nvapi_vrr() {
         // VRR_MODE_ID ("Enable G-SYNC globally"), VRRREQUESTSTATE_ID, VRRFEATUREINDICATOR_ID
         for (name, id) in [("VRR_MODE", 0x1194_F158), ("VRRREQUESTSTATE", 0x1094_F1F7), ("VRRFEATUREINDICATOR", 0x1094_F157)] {
-            println!("{name}: {:?}", global_setting(id));
+            println!("{name}: {:?}", global_settings(&[id]));
         }
         for i in 1..=6 {
             let n = format!("\\\\.\\DISPLAY{i}");
