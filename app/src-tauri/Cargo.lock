@@ -2864,6 +2864,7 @@ name = "rigwise"
 version = "0.7.7"
 dependencies = [
  "chrono",
+ "flate2",
  "hex",
  "minisign-verify",
  "reqwest",

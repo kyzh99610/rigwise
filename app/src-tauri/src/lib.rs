@@ -9,6 +9,7 @@ mod apps;
 mod cleanup;
 mod disk;
 mod drivers;
+mod intelcat;
 mod vendortools;
 mod progress;
 mod registry;
