@@ -574,7 +574,9 @@ pub fn dump() -> String {
                 Ok(m) => m,
                 Err(e) => return r + &e + "\n",
             };
-            for reg in [RAPL_POWER_UNIT, PKG_POWER_LIMIT, PKG_POWER_INFO, TEMPERATURE_TARGET, PACKAGE_THERM_STATUS, PKG_ENERGY_STATUS, PP0_ENERGY_STATUS, PP1_ENERGY_STATUS, IA32_PERF_STATUS, PERF_LIMIT_REASONS, PLATFORM_INFO, TURBO_RATIO_LIMIT, SECONDARY_TURBO_RATIO_LIMIT] {
+            // 0x601 = MSR_VR_CURRENT_CONFIG (IccMax in [12:0], 1/8 A): not shown anywhere, because it read
+            // nothing on the 13900KS with VBS on; here to see what other PCs give
+            for reg in [RAPL_POWER_UNIT, PKG_POWER_LIMIT, PKG_POWER_INFO, TEMPERATURE_TARGET, PACKAGE_THERM_STATUS, PKG_ENERGY_STATUS, PP0_ENERGY_STATUS, PP1_ENERGY_STATUS, IA32_PERF_STATUS, PERF_LIMIT_REASONS, PLATFORM_INFO, TURBO_RATIO_LIMIT, SECONDARY_TURBO_RATIO_LIMIT, 0x601] {
                 match m.call1("ioctl_read_msr", &[reg]) {
                     Ok(v) => r.push_str(&format!("MSR {reg:#05X} = {v:#018X}\n")),
                     Err(c) => r.push_str(&format!("MSR {reg:#05X} : {}\n", ring0::err_text(c))),
@@ -600,6 +602,21 @@ pub fn dump() -> String {
             match power_info() {
                 Ok(p) => r.push_str(&format!("{p:?}\n")),
                 Err(e) => r.push_str(&format!("power_info: {e}\n")),
+            }
+            // chipset temperature: which way the module reads it (route 1 PCI device / 2 PMC), the
+            // LPC/eSPI or thermal device ID and address it found, and the raw register
+            match ring0::module(Mod::IntelPchThermal) {
+                Ok(p) => {
+                    match p.call("ioctl_identity", &[], 5) {
+                        Ok(v) => r.push_str(&format!("PCH thermal: route {} id {:#010X} pci {:#X} mmio {:#X} size {:#X}\n", v[0], v[1], v[2], v[3], v[4])),
+                        Err(c) => r.push_str(&format!("PCH thermal identity: {}\n", ring0::err_text(c))),
+                    }
+                    match p.call("ioctl_read_raw", &[], 2) {
+                        Ok(v) => r.push_str(&format!("PCH thermal raw {:#010X} route {} → {:?} °C\n", v[0], v[1], pch_decode(v[0], v[1]))),
+                        Err(c) => r.push_str(&format!("PCH thermal raw: {}\n", ring0::err_text(c))),
+                    }
+                }
+                Err(e) => r.push_str(&format!("PCH thermal: {e}\n")),
             }
         }
         Vendor::Amd => {

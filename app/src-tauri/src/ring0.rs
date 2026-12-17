@@ -923,7 +923,7 @@ mod tests {
 
     #[test]
     fn modules_embedded() {
-        for m in [super::Mod::IntelMsr, super::Mod::AmdFam17, super::Mod::SmbusI801, super::Mod::SmbusPiix4, super::Mod::IntelMchbar, super::Mod::LpcIo, super::Mod::RyzenSmu] {
+        for m in [super::Mod::IntelMsr, super::Mod::AmdFam17, super::Mod::SmbusI801, super::Mod::SmbusPiix4, super::Mod::IntelMchbar, super::Mod::LpcIo, super::Mod::RyzenSmu, super::Mod::IntelPchThermal] {
             assert!(m.blob().len() > 1000, "{}", m.name());
         }
     }
