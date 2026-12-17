@@ -2862,5 +2862,6 @@
   "{id}：没能改用普通权限运行 winget：{e}": "{id}: couldn't run winget with normal rights: {e}",
   "命令里有命令行会误读的字符": "the command contains characters the command line would misread",
   "找不到桌面（资源管理器没有运行）": "no desktop found (File Explorer isn't running)",
-  "桌面本身就以管理员身份运行": "the desktop itself runs with administrator rights"
+  "桌面本身就以管理员身份运行": "the desktop itself runs with administrator rights",
+  "桌面属于另一个用户": "the desktop belongs to another user"
 }

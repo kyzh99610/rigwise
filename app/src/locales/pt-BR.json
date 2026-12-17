@@ -2862,5 +2862,6 @@
   "{id}：没能改用普通权限运行 winget：{e}": "{id}: não foi possível executar o winget com privilégios normais: {e}",
   "命令里有命令行会误读的字符": "o comando contém caracteres que a linha de comando interpretaria errado",
   "找不到桌面（资源管理器没有运行）": "área de trabalho não encontrada (o Explorador de Arquivos não está em execução)",
-  "桌面本身就以管理员身份运行": "a própria área de trabalho está sendo executada com privilégios de administrador"
+  "桌面本身就以管理员身份运行": "a própria área de trabalho está sendo executada com privilégios de administrador",
+  "桌面属于另一个用户": "a área de trabalho pertence a outro usuário"
 }

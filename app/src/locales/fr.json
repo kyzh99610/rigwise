@@ -2862,5 +2862,6 @@
   "{id}：没能改用普通权限运行 winget：{e}": "{id} : impossible de lancer winget avec les droits normaux : {e}",
   "命令里有命令行会误读的字符": "la commande contient des caractères que la ligne de commande interpréterait mal",
   "找不到桌面（资源管理器没有运行）": "bureau introuvable (l'Explorateur de fichiers ne tourne pas)",
-  "桌面本身就以管理员身份运行": "le bureau lui-même tourne avec les droits d'administrateur"
+  "桌面本身就以管理员身份运行": "le bureau lui-même tourne avec les droits d'administrateur",
+  "桌面属于另一个用户": "le bureau appartient à un autre utilisateur"
 }

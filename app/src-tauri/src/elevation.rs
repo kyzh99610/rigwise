@@ -193,6 +193,21 @@ fn user_cmd_line(program: &str, args: &[String], out: &str) -> Option<String> {
     Some(format!("cmd.exe /d /s /c \"{} > \"{out}\" 2>&1\"", words.join(" ")))
 }
 
+/// The user SID of a token, as bytes (to compare two tokens).
+unsafe fn token_user(token: HANDLE) -> Option<Vec<u8>> {
+    use windows::Win32::Security::{GetLengthSid, TOKEN_USER, TokenUser};
+    let mut len = 0u32;
+    let _ = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut len) };
+    if len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+    unsafe { GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr() as *mut core::ffi::c_void), len, &mut len) }.ok()?;
+    let sid = unsafe { (*(buf.as_ptr() as *const TOKEN_USER)).User.Sid };
+    let n = unsafe { GetLengthSid(sid) } as usize;
+    Some(unsafe { std::slice::from_raw_parts(sid.0 as *const u8, n) }.to_vec())
+}
+
 /// Run `program` with the signed-in user's normal rights from this elevated process, hidden, and
 /// wait up to `timeout`. The rights are those of the desktop shell (Explorer), which every program
 /// the user starts gets. Needed because winget won't change a package installed for the current
@@ -201,7 +216,8 @@ fn user_cmd_line(program: &str, args: &[String], out: &str) -> Option<String> {
 /// PCs because it asks at start. The exit code comes from the process; the output goes through a
 /// file in the user's temp folder, since the child can't write the admin-only data folder. Err when
 /// there is no shell to take the rights from, the shell itself is elevated (UAC off: nothing would
-/// change) or Windows refuses.
+/// change), it belongs to another user (a standard user who typed an administrator's password: the
+/// packages are the administrator's) or Windows refuses.
 pub fn run_as_user(program: &str, args: &[String], timeout: Duration) -> Result<util::CmdOut, String> {
     use windows::Win32::Security::{
         DuplicateTokenEx, SecurityImpersonation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
@@ -252,6 +268,13 @@ pub fn run_as_user(program: &str, args: &[String], timeout: Duration) -> Result<
         .map_err(|e| win_err(&e))?;
         if el.TokenIsElevated != 0 {
             return Err(tr!("桌面本身就以管理员身份运行"));
+        }
+        let mut own = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut own).map_err(|e| win_err(&e))?;
+        let own = Owned(own);
+        let (me, desktop_user) = (token_user(own.0), token_user(shell_token.0));
+        if me.is_none() || me != desktop_user {
+            return Err(tr!("桌面属于另一个用户"));
         }
         let mut p = HANDLE::default();
         DuplicateTokenEx(
