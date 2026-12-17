@@ -136,8 +136,6 @@ fn relaunch_params(args: &[OsString]) -> String {
 /// users are asked for an administrator's password). Returns once the user has answered, with the
 /// new process (handle value; give it to `wait_and_close` or `close`) when Windows hands one back.
 pub fn relaunch_elevated() -> Result<Option<isize>, RelaunchError> {
-    use windows::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let exe = std::env::current_exe().map_err(|e| RelaunchError::Other(e.to_string()))?;
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
     // Development builds: RIGWISE_ADMIN_DEBUG_PORT asks for a debugging port in the admin window
@@ -148,9 +146,20 @@ pub fn relaunch_elevated() -> Result<Option<isize>, RelaunchError> {
             args.push(format!("--debug-port={p}").into());
         }
     }
-    let file = HSTRING::from(exe.as_os_str());
-    let params = HSTRING::from(relaunch_params(&args));
-    let dir = std::env::current_dir().ok().map(|d| HSTRING::from(d.as_os_str()));
+    run_as_admin(exe.as_os_str(), &relaunch_params(&args), std::env::current_dir().ok().as_deref())
+}
+
+/// Start `file` with administrator rights the way Explorer's "以管理员身份运行" does (UAC prompt;
+/// standard users are asked for an administrator's password; no prompt when this process is
+/// elevated already). Our environment doesn't cross the elevation. Returns once the user has
+/// answered, with the new process (handle value; give it to `wait_and_close` or `close`) when
+/// Windows hands one back.
+pub fn run_as_admin(file: &std::ffi::OsStr, params: &str, dir: Option<&std::path::Path>) -> Result<Option<isize>, RelaunchError> {
+    use windows::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let file = HSTRING::from(file);
+    let params = HSTRING::from(params);
+    let dir = dir.map(|d| HSTRING::from(d.as_os_str()));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         // NOASYNC: the caller may exit right after this returns
@@ -306,6 +315,25 @@ mod tests {
             Elevation::Limited => assert!(!util::is_admin()),
             Elevation::Default => {}
         }
+    }
+
+    /// `cargo test --lib live_run_as_admin -- --ignored` in an elevated shell (skipped otherwise,
+    /// so it never shows a UAC prompt): the file, its parameters and the folder reach the program.
+    #[test]
+    #[ignore]
+    fn live_run_as_admin() {
+        if !util::is_admin() {
+            eprintln!("not elevated: skipped (it would show a UAC prompt)");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rigwise-runas-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cmd = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+        let h = run_as_admin(cmd.as_os_str(), "/c echo ran> \"a b.txt\"", Some(&dir)).unwrap().expect("a process handle");
+        wait_and_close(h);
+        let out = std::fs::read_to_string(dir.join("a b.txt")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(out.trim(), "ran");
     }
 
     #[test]

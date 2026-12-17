@@ -18,7 +18,9 @@
 //! swap it in between; the started installer keeps it mapped after that. The installer runs in
 //! passive update mode (`/P /UPDATE /R`: progress window only, keeps the user's shortcut choices,
 //! starts RigWise again when done); `i18n::keep_installer_language` makes sure it has a language
-//! saved, or it would stop at its language question.
+//! saved, or it would stop at its language question. A copy running with normal rights starts it
+//! through UAC (`elevation::run_as_admin`): the per-machine installer needs administrator rights,
+//! and CreateProcess refuses it with error 740 (seen with 0.7.6 → 0.7.7 on 2026-12-17).
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -530,6 +532,9 @@ fn install_supported() -> Result<(), String> {
     }
 }
 
+/// Passive update mode: progress window only, keeps the user's choices, restarts RigWise.
+const INSTALLER_ARGS: [&str; 3] = ["/P", "/UPDATE", "/R"];
+
 /// Check the downloaded installer once more through a handle that keeps others from changing it,
 /// start it in passive update mode, then quit (the installer starts RigWise again).
 pub fn install(app: &AppHandle) -> Result<(), String> {
@@ -554,11 +559,24 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
         let _ = fs::write(util::data_dir().join(PENDING_FILE), marker.to_string());
         log(&tr!("开始安装机灵 {version}（用户点了“重启并更新”）", version = r.version));
         crate::i18n::keep_installer_language();
-        std::process::Command::new(&r.path)
-            .args(["/P", "/UPDATE", "/R"])
-            .env_remove("WEBVIEW2_USER_DATA_FOLDER")
-            .spawn()
-            .map_err(|e| tr!("启动安装程序失败：{e}", e))?;
+        if util::is_admin() {
+            std::process::Command::new(&r.path)
+                .args(INSTALLER_ARGS)
+                .env_remove("WEBVIEW2_USER_DATA_FOLDER")
+                .spawn()
+                .map_err(|e| tr!("启动安装程序失败：{e}", e))?;
+        } else {
+            // The per-machine installer (0.6.5 on) needs administrator rights, and CreateProcess
+            // refuses it from a normal-rights copy (error 740: after "否" at start, with
+            // ask_admin_on_start off, or on a standard account), so ask Windows the UAC way.
+            match crate::elevation::run_as_admin(r.path.as_os_str(), &INSTALLER_ARGS.join(" "), None) {
+                Ok(child) => child.into_iter().for_each(crate::elevation::close),
+                Err(crate::elevation::RelaunchError::Cancelled) => {
+                    return Err(tr!("安装更新需要管理员权限，Windows 询问时没有点“是”，这次没有安装"));
+                }
+                Err(crate::elevation::RelaunchError::Other(e)) => return Err(tr!("启动安装程序失败：{e}", e)),
+            }
+        }
         drop(f); // the running installer has its file mapped now
         Ok(())
     })();
