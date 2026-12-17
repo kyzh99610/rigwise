@@ -1545,7 +1545,7 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     }
     if let Some(t) = &h.ring0.timings {
         // "6000 MT/s Gear 2 " (AMD DDR5 has no gear text)
-        let head: String = [t.speed.map(|s| format!("{s:.0} MT/s")), Some(t.gear.clone())].into_iter().flatten().filter(|s| !s.is_empty()).map(|s| s + " ").collect();
+        let head: String = [t.speed.map(|s| format!("{s:.0} MT/s")), Some(t.gear.clone()), Some(t.cmd_rate.clone())].into_iter().flatten().filter(|s| !s.is_empty()).map(|s| s + " ").collect();
         for c in t.channels.iter().take(if t.uniform { 1 } else { usize::MAX }) {
             let x = &c.t;
             let mut parts = vec![x.short(), format!("tRC {}", x.rc)];

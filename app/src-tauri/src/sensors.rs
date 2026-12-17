@@ -1714,6 +1714,44 @@ mod tests {
         }
     }
 
+    /// Read-only, elevated with PawnIO: Windows' Energy Meter counters next to our MSR RAPL readings,
+    /// once a second (RIGWISE_LIVE_SAMPLES, default 20), and the mean ratio per rail.
+    /// `cargo test --lib live_emi_vs_msr -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_emi_vs_msr() {
+        let mut cpu = match crate::msr::CpuMon::new() {
+            Ok(c) => c,
+            Err(e) => return println!("no ring 0: {e}"),
+        };
+        let mut q = crate::pdh::Query::new().expect("pdh");
+        q.add("emi", r"\Energy Meter(*)\Power");
+        q.collect();
+        cpu.sample();
+        let n: usize = std::env::var("RIGWISE_LIVE_SAMPLES").ok().and_then(|v| v.parse().ok()).unwrap_or(20).max(1);
+        let mut sums = std::collections::BTreeMap::<&str, (f64, f64, u32)>::new();
+        for i in 0..n {
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            // both cover the same second: PDH's rate and the MSR energy delta since the last call
+            q.collect();
+            let c = cpu.sample();
+            let emi = q.array("emi");
+            let w = |inst: &str| emi.iter().find(|(k, _)| k.eq_ignore_ascii_case(inst)).map(|(_, mw)| mw / 1000.0);
+            let rows = [("PKG", w("RAPL_Package0_PKG"), c.package_power), ("PP0", w("RAPL_Package0_PP0"), c.cores_power), ("PP1", w("RAPL_Package0_PP1"), c.gt_power)];
+            let line: Vec<String> = rows.iter().map(|(k, e, m)| format!("{k} emi {e:.2?} msr {m:.2?}")).collect();
+            println!("{:>2}: {} | DRAM emi {:.2?} | all {:?}", i + 1, line.join(" | "), w("RAPL_Package0_DRAM"), emi.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>());
+            for (k, e, m) in rows {
+                if let (Some(e), Some(m)) = (e, m) {
+                    let x = sums.entry(k).or_default();
+                    (x.0, x.1, x.2) = (x.0 + e, x.1 + m, x.2 + 1);
+                }
+            }
+        }
+        for (k, (e, m, n)) in sums {
+            println!("{k}: emi {:.2} W, msr {:.2} W, ratio {:.4} over {n}", e / n as f64, m / n as f64, if m > 0.0 { e / m } else { f64::NAN });
+        }
+    }
+
     #[test]
     #[ignore]
     fn live_sensors() {

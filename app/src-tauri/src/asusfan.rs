@@ -56,7 +56,10 @@ pub struct AsusFans {
 }
 
 impl AsusFans {
-    /// Err on every PC without the ASUS ATK WMI interface (all non-ASUS machines, ASUS desktops).
+    /// Err on every PC without the ASUS ATK WMI interface (all non-ASUS machines) and where it reports
+    /// no fan: an ASUS desktop can have the class too (ROG STRIX Z690-A GAMING WIFI D4: AsusAtkWmi_WMNB
+    /// is there, but the elevated app's live monitor never found a fan through it, 2026-12-17; its fans
+    /// sit on the Nuvoton Super I/O).
     pub fn open() -> Result<AsusFans, String> {
         let con = WMIConnection::with_namespace_path("ROOT\\WMI").map_err(|e| e.to_string())?;
         let list: Vec<AsusAtkWmi_WMNB> = con.query().map_err(|e| e.to_string())?;
@@ -103,6 +106,17 @@ mod tests {
     #[test]
     #[ignore]
     fn live_asus_fans() {
+        // the raw answers first, also on a PC where open() finds no fans (ASUS desktops have the class too)
+        if let Ok(con) = wmi::WMIConnection::with_namespace_path("ROOT\\WMI") {
+            let list: Vec<super::AsusAtkWmi_WMNB> = con.query().unwrap_or_default();
+            println!("AsusAtkWmi_WMNB instances: {}", list.len());
+            if let Some(p) = list.first() {
+                for (dev, id) in super::FANS {
+                    let r = con.exec_instance_method::<super::AsusAtkWmi_WMNB, super::DstsOut>(&p.__Path, "DSTS", super::DstsIn { Device_ID: dev });
+                    println!("DSTS {dev:#010x} ({id}): {:?}", r.map(|o| format!("{:#010x}", o.device_status)));
+                }
+            }
+        }
         match super::AsusFans::open() {
             Ok(f) => {
                 for _ in 0..3 {
