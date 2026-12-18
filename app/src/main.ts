@@ -2340,7 +2340,7 @@ function biosHtml(): string {
 function pageDrivers() {
   const d = S.drv;
   const busy = !!S.busy;
-  let h = `${head(t("驱动更新"), t("驱动只从官方渠道获取，安装前会创建系统还原点。"), t("网卡、无线网卡、蓝牙、声卡、芯片组、Intel ME、USB、核显、外设……驱动只从官方渠道获取：Windows 更新和微软官方驱动目录（按这台电脑的硬件 ID 匹配、微软 WHQL 签名），以及 NVIDIA 官网（核对 NVIDIA 数字签名）。安装前会创建系统还原点。"))}`;
+  let h = `${head(t("驱动更新"), t("驱动只从官方渠道获取，安装前会创建系统还原点。"), t("网卡、无线网卡、蓝牙、声卡、芯片组、Intel ME、USB、核显、外设……驱动只从官方渠道获取：Windows 更新和微软官方驱动目录（按这台电脑的硬件 ID 匹配、微软 WHQL 签名），以及 NVIDIA、Intel、AMD 官网（核对厂商的数字签名）。安装前会创建系统还原点。"))}`;
   if (S.drvErr) h += errNote(S.drvErr, "scan-drivers");
   if (S.drvNote) h += `<div class="note ok">✔ ${esc(S.drvNote)}</div>`;
   if (S.drvResults.length)
@@ -2841,7 +2841,7 @@ function pageSettings() {
   const hoursInput = `<input class="num-input" type="number" min="0" max="720" data-setting-num="temp_min_age_hours" value="${s.temp_min_age_hours}">`;
   return `${head(t("设置"), t("设置保存在这台电脑上（每台电脑各自一份）。"))}
   <div class="panel">
-    ${toggle("restore_point", t("安装驱动、系统更新，修复注册表之前创建系统还原点"), t("万一出问题，可以用 Windows 的“系统还原”退回到操作之前。"))}
+    ${toggle("restore_point", t("安装驱动、系统更新或修复注册表之前创建系统还原点"), t("万一出问题，可以用 Windows 的“系统还原”退回到操作之前。"))}
     ${toggle("defender_scan", t("安装前用 Microsoft Defender 扫描安装包"), t("多花几秒钟，额外确认安装包没有病毒。"))}
     ${toggle("require_signature", t("只安装有数字签名的安装包（严格模式）"), t("少数正规的开源软件（比如 7-Zip）没有数字签名，打开后它们会被跳过。不管开不开，哈希都必须和官方清单一致。"))}
     <div class="setting"><div class="grow"><div class="t">${esc(t("新版本发布满几天才更新"))}</div><div class="d">${esc(t("官方网站被黑、安装包被人下毒，一般几小时到几天内就会被发现并撤下。等几天再装能避开这段时间；关掉就是有新版本马上装。不管开不开，签名者变了的安装包都会先拦下来问你。"))}</div></div>
@@ -3928,7 +3928,7 @@ function pageHardware() {
     ${kv(t("已运行"), esc(o.uptime))}
     ${o.power_plan ? kv(t("电源计划"), `${esc(o.power_plan)}${o.cpu_min_state != null ? `<span class="muted small">${esc(t("（最小处理器状态 {n}%）", { n: o.cpu_min_state }))}</span>` : ""}`) : ""}
     ${o.unexpected ? kv(t("意外重启"), `<span class="warn-text">${esc(t("最近 30 天 {n} 次", { n: o.unexpected }))}</span><span class="muted small">${esc(o.unexpected_bsod ? t("（其中蓝屏 {b} 次，最近一次 {last}）", { b: o.unexpected_bsod, last: o.unexpected_last }) : t("（都没有蓝屏，最近一次 {last}）", { last: o.unexpected_last }))}</span>`) : ""}
-    ${o.bsods?.length ? kv(t("蓝屏代码"), `${esc([...new Set(o.bsods.map((b) => b.name))].join(t("、")))}${o.bsods.some((b) => b.bit_flip) ? `<span class="muted small">${esc(t("（有一次出错地址只差一个二进制位，像是硬件让数据翻转了一位）"))}</span>` : ""}`) : ""}
+    ${o.bsods?.length ? kv(t("蓝屏代码"), `${esc([...new Set(o.bsods.map((b) => b.name))].join(t("、")))}${o.bsods.some((b) => b.bit_flip) ? `<span class="muted small">${esc(t("（有一次出错地址和指令地址只差一个二进制位，像是硬件让数据翻转了一位）"))}</span>` : ""}`) : ""}
     ${hwErrKv(o.hw_errors)}
   </div></div>`;
   return h;

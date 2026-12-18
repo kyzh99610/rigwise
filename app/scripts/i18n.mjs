@@ -152,20 +152,50 @@ if (args[0] === "--import") {
 
 // ---- translation quality checks (the Rust test locale_files_consistent checks the first two too)
 const PLURAL_FORMS = { en: 2, de: 2, fr: 2, es: 2, "pt-BR": 2, ru: 3, ja: 1, ko: 1, "zh-TW": 1 };
-function placeholders(s) {
-  const out = new Set();
-  for (const m of s.replace(/\{\{|\}\}/g, "").matchAll(/\{([^{}]*)\}/g)) out.add(m[1].split(/[:|]/)[0]);
-  return [...out].sort().join(",");
+// Read a text the way i18n.rs `render` and i18n.ts `t()` do: `{{` / `}}` are literal braces,
+// `{name}`, `{name:.N}` and `{name|form|form…}` are placeholders, and a plural form may hold
+// placeholders of its own. Returns the names used and every plural's form count.
+function scan(s, out = { names: new Set(), plurals: [] }) {
+  for (let i = 0; i < s.length; i++) {
+    if ((s[i] === "{" || s[i] === "}") && s[i + 1] === s[i]) { i++; continue; }
+    if (s[i] !== "{") continue;
+    let depth = 0, j = i;
+    for (; j < s.length; j++) {
+      if (s[j] === "{") depth++;
+      else if (s[j] === "}" && --depth === 0) break;
+    }
+    if (j >= s.length) break;
+    const inner = s.slice(i + 1, j);
+    const name = inner.match(/^[A-Za-z_]\w*/)?.[0];
+    if (name) {
+      out.names.add(name);
+      const rest = inner.slice(name.length);
+      if (rest.startsWith("|")) {
+        const forms = [];
+        let d = 0, start = 1;
+        for (let x = 1; x <= rest.length; x++) {
+          const c = rest[x];
+          if (c === "{") d++;
+          else if (c === "}") d--;
+          else if ((c === "|" && d === 0) || x === rest.length) { forms.push(rest.slice(start, x)); start = x + 1; }
+        }
+        out.plurals.push({ name, forms: forms.length });
+        for (const f of forms) scan(f, out);
+      }
+    }
+    i = j;
+  }
+  return out;
 }
+const placeholders = (s) => [...scan(s).names].sort().join(",");
 const tags = (s) => (s.match(/<[^<>]+>/g) ?? []).sort().join("");
 function problems(l, k, v) {
   const p = [];
   if (placeholders(k) !== placeholders(v)) p.push(`placeholders ${placeholders(k) || "-"} vs ${placeholders(v) || "-"}`);
   if (tags(k) !== tags(v)) p.push("HTML tags differ");
-  for (const m of v.matchAll(/\{(\w+)\|([^{}]*)\}/g)) {
-    const forms = m[2].split("|").length;
+  for (const { name, forms } of scan(v).plurals) {
     const want = PLURAL_FORMS[l] ?? 2;
-    if (forms !== want) p.push(`{${m[1]}|…} has ${forms} forms, ${l} needs ${want}`);
+    if (forms !== want) p.push(`{${name}|…} has ${forms} forms, ${l} needs ${want}`);
   }
   return p;
 }

@@ -130,7 +130,43 @@ fn plural_index(lang: &str, n: f64) -> usize {
     }
 }
 
-/// Fill `{name}`, `{name:.N}` and `{name|form|form…}` from `args`; `{{` / `}}` are literal braces.
+/// Index of the '}' that closes the '{' at the start of `s`, counting nested braces.
+fn closing_brace(s: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, c) in s.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// A plural's forms, split at the '|' that are not inside a nested placeholder.
+fn split_forms(s: &str) -> Vec<&str> {
+    let (mut out, mut depth, mut start) = (vec![], 0usize, 0);
+    for (i, c) in s.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            '|' if depth == 0 => {
+                out.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&s[start..]);
+    out
+}
+
+/// Fill `{name}`, `{name:.N}` and `{name|form|form…}` from `args` (a form may hold placeholders); `{{` / `}}` are literal braces.
 fn render(lang: &str, tpl: &str, args: &[(&str, &dyn Display)]) -> String {
     let mut out = String::with_capacity(tpl.len() + 16);
     let mut rest = tpl;
@@ -147,17 +183,18 @@ fn render(lang: &str, tpl: &str, args: &[(&str, &dyn Display)]) -> String {
             rest = &tail[1..];
             continue;
         }
-        let Some(end) = tail.find('}') else {
+        // the matching '}': a plural form may hold placeholders of its own, as in {n|once|{n} times}
+        let Some(end) = closing_brace(tail) else {
             out.push_str(tail);
             return out;
         };
         let inner = &tail[1..end];
         rest = &tail[end + 1..];
-        let (name, spec) = match inner.find([':', '|']) {
+        let (name, spec) = match inner.find([':', '|', '{']) {
             Some(p) => (&inner[..p], &inner[p..]),
             None => (inner, ""),
         };
-        let Some((_, v)) = args.iter().find(|(k, _)| *k == name) else {
+        let Some((_, v)) = args.iter().find(|(k, _)| *k == name).filter(|_| !spec.starts_with('{')) else {
             // not a placeholder we know: keep it as written
             out.push('{');
             out.push_str(inner);
@@ -165,10 +202,10 @@ fn render(lang: &str, tpl: &str, args: &[(&str, &dyn Display)]) -> String {
             continue;
         };
         if let Some(forms) = spec.strip_prefix('|') {
-            let forms: Vec<&str> = forms.split('|').collect();
+            let forms = split_forms(forms);
             let n: f64 = v.to_string().trim().parse().unwrap_or(0.0);
             let idx = plural_index(lang, n).min(forms.len().saturating_sub(1));
-            out.push_str(forms[idx]);
+            out.push_str(&render(lang, forms[idx], args));
         } else if let Some(p) = spec.strip_prefix(":.").and_then(|p| p.parse::<usize>().ok()) {
             let _ = write!(out, "{:.*}", p, v);
         } else {
@@ -420,6 +457,12 @@ mod tests {
         assert_eq!(render("en", "{v:.1} GB", &[("v", &2.345f64)]), "2.3 GB");
         assert_eq!(render("en", "{{x}} {unknown} {e}", &[("e", &"err")]), "{x} {unknown} err");
         assert_eq!(render("en", "a } b", &[]), "a } b");
+        // a plural form with a placeholder of its own
+        let de = |k: i32| render("de", "{n|einmal|{n}-mal} am {t}", &[("n", &k), ("t", &"Mo")]);
+        assert_eq!((de(1), de(4)), ("einmal am Mo".into(), "4-mal am Mo".into()));
+        let ru = |k: i32| render("ru", "{n|{n} раз|{n} раза|{n} раз}", &[("n", &k)]);
+        assert_eq!((ru(1), ru(3), ru(5)), ("1 раз".into(), "3 раза".into(), "5 раз".into()));
+        assert_eq!(render("en", "{x{y}} {n|a|b", &[("n", &2)]), "{x{y}} {n|a|b");
     }
 
     #[test]

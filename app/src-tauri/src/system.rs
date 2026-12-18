@@ -518,7 +518,7 @@ pub fn device_waits_for_restart(instance: &str) -> bool {
 pub fn reboot_now() -> Result<(), String> {
     log(&tr!("用户选择立即重启"));
     // the comment Windows shows in its restart notice
-    let comment = tr!("RigWise：为了完成更新，电脑将在 15 秒后重启。");
+    let comment = tr!("机灵：为了完成更新，电脑将在 15 秒后重启。");
     restart(&comment, 15).map_err(|e| tr!("重启命令失败：{out}{err}", out = e.message(), err = String::new()))
 }
 

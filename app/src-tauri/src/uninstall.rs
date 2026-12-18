@@ -187,7 +187,7 @@ pub fn uninstall(t: &Target, rep: &Reporter) -> Result<String, String> {
     let (hive, path) = entry_key(t);
     let k = RegKey::predef(hive).open_subkey_with_flags(&path, winreg::enums::KEY_READ).map_err(|_| tr!("找不到这个软件了，请重新扫描"))?;
     let p = plan(&apps::reg_str(&k, "UninstallString"), apps::reg_u32(&k, "WindowsInstaller") == 1, &t.key_name)
-        .ok_or_else(|| tr!("找不到 {name} 的卸载程序，可能已经被删掉了。这条残留记录可以在“注册表清理”页清掉", name))?;
+        .ok_or_else(|| tr!("找不到 {name} 的卸载程序，可能已经被删掉了。这条残留记录可以在“注册表”页清掉", name))?;
     let admin = util::is_admin();
     let user_entry = t.scope == "user";
     if !user_entry && !admin {

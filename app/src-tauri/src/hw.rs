@@ -2304,7 +2304,7 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         line(&tr!("本机"), &format!("{} · {state}", k.device));
         line(&tr!("来源"), &format!("{} {}", k.source, k.url));
     }
-    format!("{}\n{}\n{r}", tr!("RigWise 硬件报告"), "=".repeat(40))
+    format!("{}\n{}\n{r}", tr!("机灵 RigWise 硬件报告"), "=".repeat(40))
 }
 
 #[cfg(test)]
