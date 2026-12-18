@@ -4,7 +4,7 @@
 
 很多同类工具的好功能都放在付费版里，或者分散在五六个不同的软件里。RigWise 把常用的部分重新独立实现了一遍，用 GPL-3.0 开源，任何人都可以免费使用、检查和改进。
 
-> 界面目前是简体中文。English summary below.
+> 界面支持 10 种语言（见下面的“多语言”）。English summary below.
 
 ![实时监控（深色模式）](docs/screenshot-monitor.png)
 
@@ -12,16 +12,16 @@
 
 | 模块 | 能做什么 |
 |---|---|
-| 软件更新 | 通过 winget 检查已装软件的官方新版本，勾选后一键静默更新；安装包会核对哈希，可选只装有数字签名的 |
-| 驱动更新 | 通过 Windows Update 查找经过微软认证（WHQL）的驱动；NVIDIA 显卡直接和官网最新版比较；列出网卡、声卡、蓝牙、芯片组等设备的驱动年龄 |
+| 软件更新 | 通过 winget 检查已装软件的官方新版本，勾选后一键静默更新；显示下载进度，可以边装边下、随时停止；安装包要过五关检查（见“安全原则”） |
+| 驱动更新 | 通过 Windows Update 和微软更新目录，按设备的硬件 ID 查找经过微软认证的驱动；Intel、AMD（芯片组）、NVIDIA 的驱动直接和厂商官网的最新版比较，点一下就能下载安装（核对厂商签名，装前建还原点）；海盗船、罗技、NZXT 等外设的配套软件可以直接更新或安装；BIOS 有新版本或缺少厂商公布的安全修复时提醒（不会刷 BIOS）；列出网卡、声卡、蓝牙、芯片组等设备的驱动年龄 |
 | Windows 更新 | 安装系统更新；更新失败时解释错误代码，并按“从轻到重”给出修复步骤（重置组件、DISM 修复、从微软更新目录下载安装） |
-| 系统修复 | DISM 和 SFC，带实时进度和结果说明 |
+| 系统修复 | DISM 和 SFC，带实时进度和结果说明；死机或断电后，找出当时正在写、现在只剩零字节的坏文件，告诉你该重装哪个软件（管理员模式） |
 | 硬盘健康 | 读取 SMART / NVMe 健康数据（不装额外软件也能读 NVMe），给出寿命和风险提示 |
-| 垃圾清理 | 临时文件、更新缓存、旧安装包、显卡驱动残留；被占用的文件自动跳过 |
+| 垃圾清理 | 临时文件、更新缓存、旧安装包、显卡驱动残留；浏览器网页缓存可选（默认不勾，不碰登录状态、记录、书签和密码）；被占用的文件自动跳过 |
 | 注册表 | 只清理指向已不存在文件的条目，每一项删除前都导出 `.reg` 备份，可以一键还原 |
 | 磁盘空间 | 看清硬盘空间被什么占了：按文件夹逐层查看、最大的文件，并用大白话说明 WinSxS、休眠文件、Windows.old、微信文件、游戏库、WSL 虚拟磁盘等是什么、能不能删、该去哪里清理（只读取，不删除任何东西） |
 | 开机启动 | 列出开机自动运行的程序、计划任务和第三方服务，可以关掉不需要的（随时能改回来）；会提示哪些是给这台电脑上没有的硬件用的，比如没有三星硬盘时的 Samsung Magician |
-| 硬件信息 | CPU（实测每个核心的真实频率）、缓存、内存条、主板、显卡；检查 BIOS 设置和常见问题，可选给出超频 / 降压建议（只给建议，不改任何设置） |
+| 硬件信息 | CPU（实测每个核心的真实频率）、缓存、内存条、主板、显卡；检查 BIOS 设置和常见问题；核对厂商公开确认过的硬件和固件问题（比如 13、14 代酷睿的 Vmin 问题、出过问题的 SSD 固件）；可选给出超频 / 降压建议（只给建议，不改任何设置） |
 | 实时监控 | 每个逻辑处理器的占用、内核态 / 用户态 / 中断 / DPC、休眠状态；进程列表（普通权限也能看全）；内存构成；显卡（NVIDIA 和 AMD 显卡、AMD 核显可看温度、频率、功耗和风扇）；硬盘和网络；最高 / 最低 / 平均值；可无限时长记录到 CSV；可选把读数通过共享内存提供给桌面小部件和脚本（[格式说明](docs/shared-memory.md)） |
 | 跑分 | 硬盘顺序 / 随机读写（多种队列深度）、内存带宽和延迟、CPU 单核 / 多核 |
 | 稳定性测试 | CPU 满载并逐题校验计算结果（能抓出超频或降压后算错的核心）、Windows 内的内存检测、Windows 内存诊断入口 |
@@ -38,7 +38,7 @@ CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风�
 
 - 扫描只读取信息，不改动任何东西；安装、清理、修复都要你点确认。
 - 安装驱动、系统更新、修改注册表之前先创建系统还原点。
-- 只从官方来源下载：winget 官方源、Windows Update、微软更新目录、NVIDIA 官网。
+- 只从官方来源下载：winget 官方源、Windows Update、微软更新目录、Intel / AMD / NVIDIA 官网。
 - 官方网站也可能被黑、安装包被人下毒，所以软件更新的安装包要过五关：SHA-256 和微软 winget 官方清单一致；数字签名有效；**签名者和已装的版本相同**；**新版本发布满 3 天**（设置里可改）；Defender 扫描。签名者对不上或者刚发布的，都会先拦下来问你。
 - 每一步操作都记录在 `%LOCALAPPDATA%\RigWise\logs`。
 
@@ -109,9 +109,9 @@ RigWise 与文中提到的任何商业软件或硬件厂商都没有关联，相
 
 **RigWise** is a free, open-source (GPL-3.0) all-in-one PC maintenance and hardware toolkit for Windows 10/11:
 
-- **Updates:** software via winget, WHQL drivers via Windows Update, NVIDIA drivers checked against nvidia.com, and Windows Update with error explanations and a repair ladder.
-- **Cleanup and repair:** junk cleanup, a disk space analyser (what takes the space, folder by folder and the largest files, with plain explanations of known items such as WinSxS, the hibernation file, Windows.old, WeChat files, game libraries and WSL disks, and where to clean them; read-only), a cautious registry cleaner that backs up every key to `.reg` before deleting it, a startup manager (programs, scheduled tasks and third-party services; every change can be switched back, and it points out tools for hardware the PC doesn't have, such as Samsung Magician without a Samsung drive), and DISM/SFC.
-- **Hardware:** detailed hardware info with real measured per-core clocks, SMART/NVMe drive health, and a live monitor (per-logical-processor load, kernel/DPC time, processes, memory, GPU, disk, network, CSV logging), optionally shared with other programs through [shared memory](docs/shared-memory.md).
+- **Updates:** software via winget (with download progress, installing one app while the next downloads), certified drivers via Windows Update and the Microsoft Update Catalog (searched by exact hardware ID), Intel, AMD chipset and NVIDIA drivers checked against the makers' own sites and installed in one click (maker's signature checked, restore point first), the companion apps of peripherals (Corsair, Logitech, NZXT …) updated or installed from their cards, a BIOS notice (RigWise never flashes a BIOS), and Windows Update with error explanations and a repair ladder.
+- **Cleanup and repair:** junk cleanup (browser caches optional and never ticked by default; sign-ins, history, bookmarks and passwords are never touched), a disk space analyser (what takes the space, folder by folder and the largest files, with plain explanations of known items such as WinSxS, the hibernation file, Windows.old, WeChat files, game libraries and WSL disks, and where to clean them; read-only), a cautious registry cleaner that backs up every key to `.reg` before deleting it, a startup manager (programs, scheduled tasks and third-party services; every change can be switched back, and it points out tools for hardware the PC doesn't have, such as Samsung Magician without a Samsung drive), DISM/SFC, and after a freeze or power cut a check for files that were being written and now hold only zero bytes.
+- **Hardware:** detailed hardware info with real measured per-core clocks, a check against hardware and firmware defects the makers have publicly confirmed (such as Intel's 13th/14th-gen Vmin shift or faulty SSD firmware), SMART/NVMe drive health, and a live monitor (per-logical-processor load, kernel/DPC time, processes, memory, GPU, disk, network, CSV logging), optionally shared with other programs through [shared memory](docs/shared-memory.md).
 - **Testing:** disk, memory and CPU benchmarks, plus stability tests (verified CPU burn-in and an in-Windows memory test).
 
 The optional low-level sensors (CPU temperature and power, power limits, SPD and live memory timings, fan speeds) use the signed, open-source PawnIO driver. It is downloaded from its official release only after you confirm, and it is used read-only.
