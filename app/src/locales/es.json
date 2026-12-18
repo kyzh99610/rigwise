@@ -3485,5 +3485,6 @@
   "机灵是免费的开源软件（GPL-3.0），官方安装包只在 {url} 发布。如果你是花钱买到的，那是被人拿去卖了；别的网站上的安装包也可能被人改过。请从官方发布页免费下载。": "RigWise es software libre y de código abierto (GPL-3.0); los instaladores oficiales solo se publican en {url}. Si pagó por él, alguien lo está revendiendo; los instaladores de otros sitios también pueden estar modificados. Descárguelo gratis desde la página oficial de versiones.",
   "官方发布页": "Página oficial de versiones",
   "生成工具": "Generado con",
-  "机灵 RigWise {version}（作者 {author}，免费开源：{url}）": "RigWise {version} (de {author}, gratuito y de código abierto: {url})"
+  "机灵 RigWise {version}（作者 {author}，免费开源：{url}）": "RigWise {version} (de {author}, gratuito y de código abierto: {url})",
+  "“硬件加速 GPU 计划”没开，{n} 张显卡都用不了 DLSS 帧生成": "«Programación de GPU acelerada por hardware» está desactivada, así que ninguna de las {n} tarjetas gráficas puede usar DLSS Frame Generation"
 }

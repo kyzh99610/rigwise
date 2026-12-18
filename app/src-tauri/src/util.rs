@@ -329,6 +329,34 @@ pub fn windir() -> String {
     if s.is_empty() { format!("{}\\Windows", system_drive()) } else { s }
 }
 
+/// Replace a state file so that a freeze or power loss leaves either the old or the new content:
+/// write a temp file next to it, flush it to disk, then rename it over the old one. Without the
+/// flush, NTFS can make the rename (and the new size) permanent before the data: after a hard freeze
+/// on the 9700X workstation (2026-12-17) install-trust.json was 1650 zero bytes, and every
+/// waiting-time approval in it was gone.
+pub fn write_atomic(path: &Path, data: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".tmp");
+    let tmp = path.with_file_name(name);
+    let done = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(data.as_ref())?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, path)
+    })();
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// Flush a file another program just wrote (reg.exe export) to disk, so a backup is really on
+/// disk before the change it protects is made.
+pub fn flush_file(path: &Path) -> std::io::Result<()> {
+    OpenOptions::new().write(true).open(path)?.sync_all()
+}
+
 /// Append one line to today's log file.
 pub fn log(msg: &str) {
     let now = chrono::Local::now();
@@ -1171,6 +1199,24 @@ pub fn native_arch() -> String {
 #[cfg(test)]
 mod stream_tests {
     use super::*;
+
+    #[test]
+    fn state_files_are_replaced_whole() {
+        let dir = std::env::temp_dir().join(format!("rigwise-atomic-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("install-trust.json");
+        write_atomic(&p, "{\"a\":1}").unwrap();
+        write_atomic(&p, "{\"b\":2}").unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "{\"b\":2}");
+        assert!(!dir.join("install-trust.json.tmp").exists());
+        flush_file(&p).unwrap();
+        // a folder that doesn't exist: an error, and no temp file left behind
+        let q = dir.join("missing").join("x.json");
+        assert!(write_atomic(&q, "x").is_err());
+        assert!(!dir.join("missing").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn admin_only_folder() {

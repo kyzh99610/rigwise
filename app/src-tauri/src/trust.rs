@@ -72,10 +72,7 @@ fn load<T: for<'de> Deserialize<'de> + Default>(p: &Path) -> T {
 
 fn save<T: Serialize>(p: &Path, v: &T) {
     if let Ok(s) = serde_json::to_string_pretty(v) {
-        let tmp = p.with_extension("tmp");
-        if fs::write(&tmp, s).is_ok() {
-            let _ = fs::rename(&tmp, p);
-        }
+        let _ = util::write_atomic(p, s);
     }
 }
 

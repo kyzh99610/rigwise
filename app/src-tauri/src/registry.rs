@@ -452,7 +452,7 @@ fn write_reg_file(path: &Path, body: &str) -> Result<(), String> {
     for u in text.encode_utf16() {
         bytes.extend_from_slice(&u.to_le_bytes());
     }
-    fs::write(path, bytes).map_err(|e| tr!("写备份失败：{e}", e))
+    util::write_atomic(path, bytes).map_err(|e| tr!("写备份失败：{e}", e))
 }
 
 fn backup_root() -> PathBuf {
@@ -537,7 +537,8 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
                     // back up the whole key with reg.exe (handles every value type and sub-key)
                     let f = file.to_string_lossy().to_string();
                     let o = util::run("reg.exe", &["export", &i.key, &f, "/y"], Duration::from_secs(60)).map_err(|e| (e, None))?;
-                    if !o.ok() || !file.exists() {
+                    // the backup must be on disk before the key goes, also if the PC freezes right after
+                    if !o.ok() || !file.exists() || util::flush_file(&file).is_err() {
                         return Err((tr!("备份失败，为安全起见没有删除"), None));
                     }
                     let (parent, leaf) = sub.rsplit_once('\\').ok_or_else(|| (tr!("键路径不对"), None))?;
@@ -591,7 +592,7 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
     // counted per row, like the button that started it: MuiCache's two values of one program are one item
     res.failed = failed_rows.len();
     res.fixed = row_count(issues) - res.failed;
-    let _ = fs::write(dir.join("index.json"), serde_json::to_string_pretty(&done).unwrap_or_default());
+    let _ = util::write_atomic(&dir.join("index.json"), serde_json::to_string_pretty(&done).unwrap_or_default());
     if kept == 0 {
         // nothing was deleted, so there is nothing to restore
         let _ = fs::remove_dir_all(&dir);

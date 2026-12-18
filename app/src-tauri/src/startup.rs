@@ -865,7 +865,8 @@ impl Journal {
     }
     fn save(&self) -> Result<(), String> {
         let s = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(Self::path(), s).map_err(|e| e.to_string())
+        // the previous start types live only here: a freeze must not leave the file zero-filled
+        util::write_atomic(&Self::path(), s).map_err(|e| e.to_string())
     }
 }
 

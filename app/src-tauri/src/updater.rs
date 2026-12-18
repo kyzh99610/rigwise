@@ -556,7 +556,7 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
         verify_bytes(&data, &r.sig, &r.version, &r.sha256, PUBLIC_KEY)?;
         check_authenticode(&verify::authenticode(&r.path), running_exe_signature().as_ref())?;
         let marker = serde_json::json!({ "from": env!("CARGO_PKG_VERSION"), "to": r.version });
-        let _ = fs::write(util::data_dir().join(PENDING_FILE), marker.to_string());
+        let _ = util::write_atomic(&util::data_dir().join(PENDING_FILE), marker.to_string());
         log(&tr!("开始安装机灵 {version}（用户点了“重启并更新”）", version = r.version));
         crate::i18n::keep_installer_language();
         if util::is_admin() {

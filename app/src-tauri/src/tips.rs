@@ -1134,25 +1134,6 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 }
             }
         }
-        // DLSS Frame Generation (RTX 40 and 50 series) needs hardware-accelerated GPU scheduling
-        if g.hw_sched == Some(false) && frame_gen_card(&g.name) {
-            let win11 = h.os.build.split('.').next().and_then(|b| b.parse::<u32>().ok()).is_some_and(|b| b >= 22000);
-            t.push(tip(
-                "97d9e165",
-                "warn",
-                &tr!("显卡"),
-                &tr!("“硬件加速 GPU 计划”没开，{name} 用不了 DLSS 帧生成", name = g.name),
-                &tr!("NVIDIA 的 DLSS 帧生成要求打开 Windows 的“硬件加速 GPU 计划”，没开的话游戏里这个选项是灰的。打开后由显卡自己安排任务，一般还能稍微降低延迟。"),
-                &[
-                    &if win11 {
-                        tr!("打开 设置 → 系统 → 屏幕 → 显示卡 → 高级图形设置（有的版本叫“更改默认图形设置”），打开“硬件加速 GPU 计划”")
-                    } else {
-                        tr!("打开 设置 → 系统 → 显示 → 图形设置，打开“硬件加速 GPU 计划”")
-                    },
-                    &tr!("重启电脑后才生效"),
-                ],
-            ));
-        }
         // Resizable BAR for every card maker: NVML's BAR1 for NVIDIA, the window Windows assigned otherwise
         let vram = g.nv.as_ref().map(|n| n.mem_total).filter(|m| *m > 0).unwrap_or(g.vram);
         // only cards that can use it: an RTX 20 or RX 5000 card always shows the 256 MB window
@@ -1206,6 +1187,31 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 ],
             ));
         }
+    }
+    // DLSS Frame Generation (RTX 40 and 50 series) needs hardware-accelerated GPU scheduling. That is one
+    // Windows setting for all cards, so one tip: the three RTX 5060 Ti of the 9700X workstation got three.
+    let no_sched: Vec<&str> = h.gpus.iter().filter(|g| g.hw_sched == Some(false) && frame_gen_card(&g.name)).map(|g| g.name.as_str()).collect();
+    if !no_sched.is_empty() {
+        let win11 = h.os.build.split('.').next().and_then(|b| b.parse::<u32>().ok()).is_some_and(|b| b >= 22000);
+        let title = match no_sched.as_slice() {
+            [name] => tr!("“硬件加速 GPU 计划”没开，{name} 用不了 DLSS 帧生成", name = *name),
+            _ => tr!("“硬件加速 GPU 计划”没开，{n} 张显卡都用不了 DLSS 帧生成", n = no_sched.len()),
+        };
+        t.push(tip(
+            "97d9e165",
+            "warn",
+            &tr!("显卡"),
+            &title,
+            &tr!("NVIDIA 的 DLSS 帧生成要求打开 Windows 的“硬件加速 GPU 计划”，没开的话游戏里这个选项是灰的。打开后由显卡自己安排任务，一般还能稍微降低延迟。"),
+            &[
+                &if win11 {
+                    tr!("打开 设置 → 系统 → 屏幕 → 显示卡 → 高级图形设置（有的版本叫“更改默认图形设置”），打开“硬件加速 GPU 计划”")
+                } else {
+                    tr!("打开 设置 → 系统 → 显示 → 图形设置，打开“硬件加速 GPU 计划”")
+                },
+                &tr!("重启电脑后才生效"),
+            ],
+        ));
     }
 
     // ---- NVIDIA power management mode (one setting for every NVIDIA card)
@@ -2334,6 +2340,12 @@ mod tests {
         h.gpus = vec![crate::hw::GpuInfo { hw_sched: Some(false), ..card.clone() }];
         let t = super::tips(&h, false).into_iter().find(|x| x.id == "97d9e165").expect("scheduling tip");
         assert!(t.title.contains("RTX 5070") && t.how[0].contains("高级图形设置"), "{t:?}");
+        // the 9700X workstation's three RTX 5060 Ti: one tip for the one Windows setting, not three
+        let ti = |n: u32| crate::hw::GpuInfo { name: format!("NVIDIA GeForce RTX 5060 Ti #{n}"), hw_sched: Some(false), ..card.clone() };
+        h.gpus = vec![ti(1), ti(2), ti(3)];
+        let all: Vec<_> = super::tips(&h, false).into_iter().filter(|x| x.id == "97d9e165").collect();
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert!(all[0].title.contains('3') && !all[0].title.contains("#1"), "{:?}", all[0]);
         // an RTX 3080 has no frame generation to lose
         h.gpus = vec![crate::hw::GpuInfo { name: "NVIDIA GeForce RTX 3080".into(), hw_sched: Some(false), ..card }];
         assert!(!super::tips(&h, false).iter().any(|x| x.id == "97d9e165"));

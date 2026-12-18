@@ -656,7 +656,7 @@ fn load() -> Result<Cache, String> {
     match fetch() {
         Ok(c) => {
             if let (Some(p), Ok(s)) = (cache_path(), serde_json::to_string(&c)) {
-                let _ = std::fs::write(p, s);
+                let _ = crate::util::write_atomic(&p, s);
             }
             Ok(c)
         }

@@ -275,7 +275,7 @@ fn do_kept() -> HashSet<String> {
 
 fn save_do_kept(left: &[(PathBuf, u64, u64)]) {
     let txt: String = left.iter().map(|f| do_key(f) + "\n").collect();
-    let _ = if txt.is_empty() { std::fs::remove_file(do_kept_file()) } else { std::fs::write(do_kept_file(), txt) };
+    let _ = if txt.is_empty() { std::fs::remove_file(do_kept_file()) } else { util::write_atomic(&do_kept_file(), txt) };
 }
 
 /// Can every existing folder of this target be listed? Without admin rights Windows\Temp, the
