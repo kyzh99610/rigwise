@@ -113,10 +113,8 @@ pub fn load() -> Settings {
 pub fn save(s: &Settings) -> Result<(), String> {
     let p = data_dir().join("settings.json");
     let txt = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
-    // write to a temp file first so a crash never leaves a half-written settings file
-    let tmp = p.with_extension("json.tmp");
-    fs::write(&tmp, txt).map_err(|e| tr!("保存设置失败：{e}", e))?;
-    fs::rename(&tmp, &p).map_err(|e| tr!("保存设置失败：{e}", e))
+    // a crash never leaves a half-written (or zero-filled) settings file
+    crate::util::write_atomic(&p, txt).map_err(|e| tr!("保存设置失败：{e}", e))
 }
 
 #[cfg(test)]

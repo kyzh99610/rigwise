@@ -931,10 +931,7 @@ fn save_cache() {
             Err(_) => return,
         }
     };
-    let tmp = path.with_extension("json.tmp");
-    if fs::write(&tmp, text).is_ok() && fs::rename(&tmp, &path).is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
+    let _ = util::write_atomic(&path, text);
 }
 
 fn current_text(c: Option<&Current>) -> String {

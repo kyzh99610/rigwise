@@ -493,7 +493,7 @@ pub fn startup_check() {
             Some(Some(_)) => tr!("从 {from} 起本软件在用 PawnIO 读取硬件，之后电脑没有正常关机（死机、断电或强制重启）。为安全起见，这次启动先关闭了所有底层读取（CPU 温度和功耗、内存 SPD 和时序、风扇）。", from),
             _ => tr!("从 {from} 起本软件在用 PawnIO 读取硬件，之后电脑重启过，但查不到当时是不是正常关机。为安全起见，这次启动先关闭了所有底层读取（CPU 温度和功耗、内存 SPD 和时序、风扇）。", from),
         };
-        let _ = std::fs::write(suspend_file(), &reason);
+        let _ = util::write_atomic(&suspend_file(), &reason);
         util::log(&tr!("PawnIO 安全保护：{reason}", reason));
         set_suspended(Some(reason));
     }

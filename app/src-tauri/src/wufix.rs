@@ -621,12 +621,12 @@ pub fn clear_policy(rep: &Reporter) -> Result<Vec<String>, String> {
     let full_key = format!(r"HKEY_LOCAL_MACHINE\{POLICY_SUBKEY}");
     let file = dir.join(format!("0001_{POLICY_CATEGORY}.reg"));
     let exported = util::run("reg.exe", &["export", &full_key, &file.to_string_lossy(), "/y"], Duration::from_secs(30));
-    if !matches!(&exported, Ok(o) if o.ok()) || !file.exists() {
+    if !matches!(&exported, Ok(o) if o.ok()) || !file.exists() || util::flush_file(&file).is_err() {
         let _ = fs::remove_dir_all(&dir);
         return Err(tr!("备份失败，没有做任何改动"));
     }
     let index = serde_json::to_string_pretty(&vec![policy_backup_entry(&full_key)]).unwrap_or_default();
-    let _ = fs::write(dir.join("index.json"), index);
+    let _ = util::write_atomic(&dir.join("index.json"), index);
     if let Err(e) = RegKey::predef(HKEY_LOCAL_MACHINE).delete_subkey_all(POLICY_SUBKEY) {
         // a failed tree delete may have removed part of it: keep the backup
         log(&tr!("清除 Windows 更新策略失败：{e}，备份在 {dir}", e, dir = dir.display()));

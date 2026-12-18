@@ -442,7 +442,7 @@ fn flag_file() -> std::path::PathBuf {
 
 /// Remember that something we installed needs a restart (cleared automatically after the next boot).
 pub fn mark_reboot_needed(reason: &str) {
-    let _ = fs::write(flag_file(), format!("{}\n{}", boot_id(), reason));
+    let _ = crate::util::write_atomic(&flag_file(), format!("{}\n{}", boot_id(), reason));
     log(&tr!("需要重启：{reason}", reason));
 }
 
