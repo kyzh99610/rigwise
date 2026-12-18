@@ -60,6 +60,7 @@ mod blockers;
 mod gpudb;
 mod gpuids;
 mod known;
+mod crashfiles;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
@@ -969,6 +970,35 @@ fn space_reveal(path: String) -> Result<String, String> {
     space::reveal(&path)
 }
 
+// ------------------------------------------------------------------ files an unexpected shutdown left empty
+
+/// Checks the unexpected shutdowns of the last 30 days not checked yet (read-only, elevated only)
+/// and reports files they left holding only zero bytes.
+#[tauri::command]
+async fn crash_files() -> Result<crashfiles::Report, String> {
+    blocking(crashfiles::check).await
+}
+
+#[tauri::command]
+async fn crash_files_delete(state: State<'_, AppState>, paths: Vec<String>) -> Result<crashfiles::Deleted, String> {
+    let guard = begin(&state, tr!("删除损坏的文件"))?;
+    blocking(move || {
+        let _g = guard;
+        crashfiles::delete(&paths)
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn crash_files_dismiss(boot_ms: i64) -> Result<(), String> {
+    blocking(move || crashfiles::dismiss(boot_ms)).await?
+}
+
+#[tauri::command]
+fn crash_files_reveal(path: String) -> Result<String, String> {
+    crashfiles::reveal(&path)
+}
+
 // ------------------------------------------------------------------ startup items
 
 #[tauri::command]
@@ -1672,6 +1702,10 @@ pub fn run() {
             space_cancel,
             space_children,
             space_reveal,
+            crash_files,
+            crash_files_delete,
+            crash_files_dismiss,
+            crash_files_reveal,
             get_language_info,
             get_translations,
             set_language,

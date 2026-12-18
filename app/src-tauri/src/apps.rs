@@ -308,7 +308,7 @@ fn app_is_x86(a: &InstalledApp) -> bool {
 /// Folders many programs load files from (a drive root, Windows, Program Files, ProgramData itself):
 /// an old uninstall entry may name one of those as the app's folder, and then every running
 /// program would look like it is "using its files".
-fn is_shared_dir(dir: &str) -> bool {
+pub(crate) fn is_shared_dir(dir: &str) -> bool {
     let norm = |s: &str| s.trim().trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase();
     let d = norm(dir);
     if d.len() <= 2 {

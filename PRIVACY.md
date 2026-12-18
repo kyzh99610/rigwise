@@ -11,12 +11,17 @@
 | 什么时候 | 连接到哪里 | 对方能看到什么 |
 |---|---|---|
 | 检查机灵自己的新版本（默认自动，每 6 小时一次；可在 设置 → 关于和更新 关掉） | api.github.com、github.com | 你的 IP 地址和机灵的版本号 |
-| 检查和安装软件更新 | winget 官方源（微软），安装包所在的软件官网；api.github.com（查新版本是哪天进入微软官方清单的，会发送软件 ID 和版本号） | 你的 IP 地址，你要更新的软件和版本 |
-| 检查和安装驱动、Windows 更新 | Windows Update、微软更新目录（catalog.update.microsoft.com）、NVIDIA（gfwsl.geforce.com 查最新驱动，download.nvidia.com 下载） | 你的 IP 地址；Windows Update 和 NVIDIA 会看到显卡等硬件的型号 ID |
+| 检查和安装软件更新（也包括驱动页外设卡片上的配套软件） | winget 官方源（微软），安装包所在的软件官网；api.github.com（查新版本是哪天进入微软官方清单的，会发送软件 ID 和版本号） | 你的 IP 地址，你要更新的软件和版本 |
+| 检查和安装驱动、Windows 更新 | Windows Update；微软更新目录（catalog.update.microsoft.com，用设备的硬件 ID 搜索）；NVIDIA（gfwsl.geforce.com 查最新驱动，download.nvidia.com 下载） | 你的 IP 地址；微软和 NVIDIA 会看到显卡等硬件的型号 ID |
+| 检查和安装 Intel 驱动和软件（电脑里有 Intel 硬件时） | dsadata.intel.com（Intel 驱动助手 DSA 自己用的驱动目录，整份下载，不发送硬件信息）、downloadmirror.intel.com（下载你点了安装的驱动） | 你的 IP 地址；下载时 Intel 会知道是哪个驱动包 |
+| 检查和安装 AMD 芯片组驱动（AMD 主板） | www.amd.com 上你主板芯片组的驱动页面、drivers.amd.com（下载你点了安装的驱动） | 你的 IP 地址，你的主板用的是哪种芯片组 |
+| 检查 BIOS 有没有新版本（华硕主板和笔记本） | www.asus.com 的支持网站接口 | 你的 IP 地址，主板或笔记本的型号 |
 | 安装可选组件（PawnIO、smartmontools） | github.com（PawnIO 官方发布页）、winget 官方源 | 你的 IP 地址 |
 | 你点开的网页链接（厂商官网、支持页面） | 在你的浏览器里打开 | 由那个网站决定 |
 
-这些服务各有自己的隐私政策：[GitHub](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement)、[Microsoft](https://privacy.microsoft.com/privacystatement)、[NVIDIA](https://www.nvidia.com/privacy-policy/)。
+下载的安装包在运行前会交给 Windows 自带的 Microsoft Defender 扫描；Defender 会不会向微软的云端查询，取决于你在“Windows 安全中心”里的设置，和机灵无关。
+
+这些服务各有自己的隐私政策：[GitHub](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement)、[Microsoft](https://privacy.microsoft.com/privacystatement)、[NVIDIA](https://www.nvidia.com/privacy-policy/)、[Intel](https://www.intel.com/content/www/us/en/privacy/intel-privacy-notice.html)、[AMD](https://www.amd.com/en/legal/privacy.html)、[ASUS](https://www.asus.com/terms_of_use_notice_privacy_policy/privacy_policy/)。
 
 保存在这台电脑上的数据（设置、日志、注册表备份、安装记录）都在 `%LOCALAPPDATA%\RigWise` 和 `%ProgramData%\RigWise`，不会上传。导出的硬件报告只保存在你的桌面上。卸载机灵后可以直接删除这两个文件夹。
 
@@ -29,11 +34,16 @@ It connects to the network only for the features below. Apart from the automatic
 | When | Where | What the other side sees |
 |---|---|---|
 | Checking for a new RigWise version (automatic every 6 hours by default; turn it off in Settings → About and updates) | api.github.com, github.com | Your IP address and the RigWise version |
-| Checking and installing software updates | The official winget source (Microsoft) and the publisher's download server; api.github.com (the date a version entered Microsoft's winget catalog: sends the package ID and version) | Your IP address and the programs and versions you update |
-| Checking and installing drivers and Windows updates | Windows Update, the Microsoft Update Catalog (catalog.update.microsoft.com), NVIDIA (gfwsl.geforce.com for the latest driver, download.nvidia.com) | Your IP address; Windows Update and NVIDIA see hardware IDs such as your graphics card model |
+| Checking and installing software updates (also the apps on the driver page's peripheral cards) | The official winget source (Microsoft) and the publisher's download server; api.github.com (the date a version entered Microsoft's winget catalog: sends the package ID and version) | Your IP address and the programs and versions you update |
+| Checking and installing drivers and Windows updates | Windows Update; the Microsoft Update Catalog (catalog.update.microsoft.com, searched by your devices' hardware IDs); NVIDIA (gfwsl.geforce.com for the latest driver, download.nvidia.com) | Your IP address; Microsoft and NVIDIA see hardware IDs such as your graphics card model |
+| Checking and installing Intel drivers and software (on PCs with Intel hardware) | dsadata.intel.com (the driver catalog Intel Driver & Support Assistant itself uses, downloaded whole, no hardware details sent), downloadmirror.intel.com (the drivers you choose to install) | Your IP address; Intel sees which driver package you download |
+| Checking and installing AMD chipset drivers (AMD motherboards) | Your chipset's driver page on www.amd.com, drivers.amd.com (the driver you choose to install) | Your IP address and your motherboard's chipset |
+| Checking for a newer BIOS (ASUS motherboards and laptops) | The support-site interface on www.asus.com | Your IP address and the motherboard or laptop model |
 | Installing optional components (PawnIO, smartmontools) | github.com (PawnIO's official releases), the official winget source | Your IP address |
 | Links you open (vendor and support pages) | Open in your browser | Up to that website |
 
-These services have their own privacy policies: [GitHub](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement), [Microsoft](https://privacy.microsoft.com/privacystatement), [NVIDIA](https://www.nvidia.com/privacy-policy/).
+Downloaded installers are scanned with Windows' own Microsoft Defender before they run; whether Defender checks with Microsoft's cloud depends on your settings in Windows Security, not on RigWise.
+
+These services have their own privacy policies: [GitHub](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement), [Microsoft](https://privacy.microsoft.com/privacystatement), [NVIDIA](https://www.nvidia.com/privacy-policy/), [Intel](https://www.intel.com/content/www/us/en/privacy/intel-privacy-notice.html), [AMD](https://www.amd.com/en/legal/privacy.html), [ASUS](https://www.asus.com/terms_of_use_notice_privacy_policy/privacy_policy/).
 
 Data kept on your PC (settings, logs, registry backups, install records) stays in `%LOCALAPPDATA%\RigWise` and `%ProgramData%\RigWise` and is never uploaded. An exported hardware report is saved only to your desktop. After uninstalling RigWise you can delete both folders.
