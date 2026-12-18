@@ -3668,5 +3668,11 @@
   "细粒度刷新（刷新次数加倍、每次更短）时的停工时间": "Stall time per refresh in fine-granularity refresh (twice as many refreshes, each shorter)",
   "只刷新一个 bank（同 bank 刷新）时的停工时间，其他 bank 照常工作": "Stall time when only one bank is refreshed (same-bank refresh); the other banks keep working",
   "退出省电模式到可以发命令": "From leaving power-saving mode until commands can be sent",
-  "进入省电模式后到停止发命令之间要等的时间": "Wait between entering power-saving mode and no longer sending commands"
+  "进入省电模式后到停止发命令之间要等的时间": "Wait between entering power-saving mode and no longer sending commands",
+  "SPD 写的颗粒版本 {rev}-die（0x{hex}）": "die revision in the SPD: {rev}-die (0x{hex})",
+  "SPD 写的颗粒是 {maker} {rev}-die（{die}），能超多少还要看具体这批颗粒，只能逐步试。": "The SPD names the chips {maker} {rev}-die ({die}); how far they overclock still depends on the batch, so only step-by-step trying tells.",
+  "颗粒版本": "Die revision",
+  "{rev}-die（SPD 记录 0x{hex}）": "{rev}-die (SPD byte 0x{hex})",
+  "SPD 记录 0x{hex}，不是版本字母": "SPD byte 0x{hex}, not a revision letter",
+  "颗粒版本是内存条厂商写进 SPD 的“DRAM Stepping”字节，按字母读（0x41 = A），HWiNFO 显示的也是它。这一项是选填的，偶尔也有厂商写错；没写的内存条就不显示。": "The die revision is the \"DRAM Stepping\" byte the module maker writes into the SPD, read as a letter (0x41 = A); HWiNFO shows the same byte. Filling it in is optional and makers sometimes get it wrong; sticks that leave it empty show nothing here."
 }

@@ -3668,5 +3668,11 @@
   "细粒度刷新（刷新次数加倍、每次更短）时的停工时间": "Tiempo de parada por refresco en el modo de granularidad fina (el doble de refrescos, cada uno más corto)",
   "只刷新一个 bank（同 bank 刷新）时的停工时间，其他 bank 照常工作": "Tiempo de parada cuando solo se refresca un banco (refresco del mismo banco); los demás bancos siguen trabajando",
   "退出省电模式到可以发命令": "Desde que sale del modo de ahorro de energía hasta que se pueden enviar comandos",
-  "进入省电模式后到停止发命令之间要等的时间": "Espera entre la entrada en el modo de ahorro de energía y el fin del envío de comandos"
+  "进入省电模式后到停止发命令之间要等的时间": "Espera entre la entrada en el modo de ahorro de energía y el fin del envío de comandos",
+  "SPD 写的颗粒版本 {rev}-die（0x{hex}）": "revisión de die en el SPD: {rev}-die (0x{hex})",
+  "SPD 写的颗粒是 {maker} {rev}-die（{die}），能超多少还要看具体这批颗粒，只能逐步试。": "El SPD indica chips {maker} {rev}-die ({die}); aun así, el margen de overclock depende del lote y solo se averigua probando poco a poco.",
+  "颗粒版本": "Revisión de die",
+  "{rev}-die（SPD 记录 0x{hex}）": "{rev}-die (byte SPD 0x{hex})",
+  "SPD 记录 0x{hex}，不是版本字母": "byte SPD 0x{hex}, no es una letra de revisión",
+  "颗粒版本是内存条厂商写进 SPD 的“DRAM Stepping”字节，按字母读（0x41 = A），HWiNFO 显示的也是它。这一项是选填的，偶尔也有厂商写错；没写的内存条就不显示。": "La revisión de die es el byte «DRAM Stepping» que el fabricante del módulo escribe en el SPD, leído como letra (0x41 = A); HWiNFO muestra el mismo byte. Rellenarlo es opcional y a veces el fabricante se equivoca; los módulos que lo dejan vacío no muestran nada aquí."
 }
