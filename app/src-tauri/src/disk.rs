@@ -12,6 +12,7 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::guide::BrandApp;
 use crate::progress::Reporter;
 use crate::util::{self, fmt_size, log};
 
@@ -31,6 +32,9 @@ pub struct Tool {
     pub label: String,
     pub url: String,
     pub note: String,
+    /// the tool's installed version and how to install or update it (guide.rs, as on the
+    /// peripheral cards); None for a drive whose maker has no tool for it
+    pub app: Option<crate::guide::GuideApp>,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -461,35 +465,79 @@ fn verdict(d: &mut Disk) {
     }
 }
 
+/// The SSD makers' own tools, for firmware updates (disk cards), with what a first install from
+/// RigWise needs (guide.rs `install`). Packages checked 2026-12-17 (`winget search`, both
+/// sources): Samsung Magician is only in the Microsoft Store (XPDDT99J9GKB5C); the others only in
+/// winget-pkgs; SanDisk's Dashboard (which also serves WD's SSDs since the 2025 split) in neither.
+/// Samsung's own download page (semiconductor.samsung.com/consumer-storage/support/tools/) offered
+/// Magician 7.1.1.820 that day while the Store had 9.0.1.950 and the app updated itself to
+/// 9.1.0.230, so its link is the Store's page. Signers read from the installers winget downloaded
+/// (Get-AuthenticodeSignature, 2026-12-17): Samsung's Store installer, Kingston SSD Manager
+/// 1.5.6.5, SK hynix Drive Manager 3.2.0, SeaTools 5.3.1. No 安装 button for two: Micron's server
+/// answers programs with a "Request Rejected" page instead of Storage Executive (so winget's hash
+/// never matches), and winget's address for the Solidigm Storage Tool answered 404.
+pub(crate) const SSD_APPS: &[BrandApp] = &[
+    BrandApp {
+        name: "Samsung Magician",
+        words: &["samsung magician"],
+        url: "https://apps.microsoft.com/detail/XPDDT99J9GKB5C",
+        winget: &["XPDDT99J9GKB5C"],
+        signer: "Samsung Electronics Co., Ltd.",
+    },
+    BrandApp {
+        name: "WD / SanDisk Dashboard",
+        // SanDisk's 5.x entry is named just "Dashboard", under the key "Sandisk Dashboard"
+        words: &["sandisk dashboard", "ssd dashboard", "wd dashboard", "western digital dashboard"],
+        url: "https://www.sandisk.com/support/software",
+        winget: &[],
+        signer: "",
+    },
+    BrandApp { name: "Crucial Storage Executive", words: &["storage executive"], url: "https://www.crucial.com/support/storage-executive", winget: &["Crucial.StorageExecutive"], signer: "" },
+    BrandApp { name: "Kingston SSD Manager", words: &["kingston ssd manager"], url: "https://www.kingston.com/en/support/technical/ssdmanager", winget: &["Kingston.SSDManager"], signer: "Kingston Technology Company, Inc" },
+    BrandApp { name: "Solidigm Storage Tool", words: &["solidigm", "storage tool"], url: "https://www.solidigm.com/support-page/drivers-downloads.html", winget: &["Solidigm.StorageTool"], signer: "" },
+    BrandApp { name: "SK hynix Drive Manager", words: &["drive manager"], url: "https://ssd.skhynix.com/download/", winget: &["SKHynix.DriverManager"], signer: "SK hynix Inc." },
+    BrandApp { name: "Seagate SeaTools", words: &["seatools"], url: "https://www.seagate.com/support/downloads/seatools/", winget: &["Seagate.SeaTools"], signer: "SEAGATE TECHNOLOGY LLC" },
+];
+
 fn tool_for(model: &str) -> Option<Tool> {
     let m = model.to_lowercase();
-    let tool = |label: &str, url: &str, note: String| Some(Tool { label: label.into(), url: url.into(), note });
+    let tool = |app: &str, note: String| {
+        let a = SSD_APPS.iter().find(|a| a.name == app);
+        Some(Tool { label: app.into(), url: a.map(|a| a.url).unwrap_or_default().into(), note, app: None })
+    };
     if m.starts_with("samsung mz") || m.starts_with("mz") {
-        return tool("", "", tr!("这是三星 OEM 盘（整机原装，如 PM9A1/PM981），Samsung Magician 不支持。固件只能用整机厂商发布的版本，不要刷零售版（如 980 PRO）的固件"));
+        return tool("", tr!("这是三星 OEM 盘（整机原装，如 PM9A1/PM981），Samsung Magician 不支持。固件只能用整机厂商发布的版本，不要刷零售版（如 980 PRO）的固件"));
     }
     if m.contains("samsung") {
-        return tool("Samsung Magician", "https://semiconductor.samsung.com/consumer-storage/support/tools/", tr!("三星零售 SSD 和移动固态硬盘的固件用 Samsung Magician 升级"));
+        return tool("Samsung Magician", tr!("三星零售 SSD 和移动固态硬盘的固件用 Samsung Magician 升级。新版 Magician 在微软商店发布，三星官网工具页上的下载可能是旧版"));
     }
     if m.starts_with("wd") || m.contains("western digital") || m.contains("sandisk") {
-        return tool("WD / SanDisk Dashboard", "https://www.westerndigital.com/support", tr!("西数/闪迪 SSD 的固件用官方 Dashboard 升级"));
+        return tool("WD / SanDisk Dashboard", tr!("西数/闪迪 SSD 的固件用官方 Dashboard 升级，西数和闪迪拆分后由闪迪（Sandisk）发布"));
     }
     // "micron" as a word: USB enclosures report their JMicron bridge ("JMicron Tech") as the model
     if m.contains("crucial") || m.starts_with("ct") && m.contains("ssd") || m.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "micron") {
-        return tool("Crucial Storage Executive", "https://www.crucial.com/support/storage-executive", tr!("英睿达 SSD 的固件用 Storage Executive 升级"));
+        return tool("Crucial Storage Executive", tr!("英睿达 SSD 的固件用 Storage Executive 升级"));
     }
     if m.contains("kingston") {
-        return tool("Kingston SSD Manager", "https://www.kingston.com/en/support/technical/ssdmanager", tr!("金士顿 SSD 的固件用 SSD Manager 升级"));
+        return tool("Kingston SSD Manager", tr!("金士顿 SSD 的固件用 SSD Manager 升级"));
     }
     if m.contains("solidigm") || m.contains("intel ssd") || m.starts_with("intel") {
-        return tool("Solidigm Storage Tool", "https://www.solidigm.com/support-page/drivers-downloads.html", tr!("Intel/Solidigm SSD 的固件用 Solidigm Storage Tool 升级"));
+        return tool("Solidigm Storage Tool", tr!("Intel/Solidigm SSD 的固件用 Solidigm Storage Tool 升级"));
     }
     if m.contains("sk hynix") || m.starts_with("hfs") || m.contains("platinum p41") {
-        return tool("SK hynix Drive Manager", "https://ssd.skhynix.com/download/", tr!("SK 海力士零售 SSD 的固件用 Drive Manager 升级（OEM 盘请用整机厂商的固件）"));
+        return tool("SK hynix Drive Manager", tr!("SK 海力士零售 SSD 的固件用 Drive Manager 升级（OEM 盘请用整机厂商的固件）"));
     }
     if m.starts_with("st") && m.chars().nth(2).map(|c| c.is_ascii_digit()).unwrap_or(false) || m.contains("seagate") {
-        return tool("Seagate SeaTools", "https://www.seagate.com/support/downloads/seatools/", tr!("希捷硬盘/SSD 的检测和固件工具"));
+        return tool("Seagate SeaTools", tr!("希捷硬盘/SSD 的检测和固件工具"));
     }
     None
+}
+
+/// The tool's installed version and its 安装 / update line, from the uninstall entries.
+fn fill_tool_app(t: &mut Tool, installed: &[crate::apps::InstalledApp]) {
+    if let Some(a) = SSD_APPS.iter().find(|a| a.name == t.label) {
+        t.app = Some(crate::guide::guide_app(a, crate::guide::find_app(installed, a.words)));
+    }
 }
 
 // ------------------------------------------------------------------ Windows inventory
@@ -879,6 +927,8 @@ pub fn scan(rep: &Reporter) -> DiskScan {
     let mut hist: History = hist_file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let before = serde_json::to_vec(&hist).unwrap_or_default();
     let now = chrono::Utc::now().timestamp_millis();
+    // read once, only when a disk has a maker tool
+    let mut installed: Option<Vec<crate::apps::InstalledApp>> = None;
     for d in disks.iter_mut() {
         d.size_text = if d.size > 0 { fmt_size(d.size) } else { String::new() };
         if d.bus.is_empty() && d.usb {
@@ -919,6 +969,9 @@ pub fn scan(rep: &Reporter) -> DiskScan {
             });
         }
         d.tool = tool_for(&d.model);
+        if let Some(t) = d.tool.as_mut() {
+            fill_tool_app(t, installed.get_or_insert_with(crate::apps::installed_apps));
+        }
     }
     hist.retain(|_, m| {
         m.retain(|_, s| now - s.last < HISTORY_KEEP_DAYS * DAY_MS);
@@ -1024,7 +1077,7 @@ mod tests {
         let s = super::scan(&crate::progress::Reporter::silent("disks"));
         println!("smartctl: {} · admin {}", s.smartctl, s.admin);
         for d in &s.disks {
-            println!("{} [{}] {} · {:?} °C · source {}\n  problems {:?}\n  notes {:?}", d.model, d.bus, d.health, d.temp, d.source, d.problems, d.notes);
+            println!("{} [{}] {} · {:?} °C · source {}\n  problems {:?}\n  notes {:?}\n  tool {:?}", d.model, d.bus, d.health, d.temp, d.source, d.problems, d.notes, d.tool.as_ref().map(|t| (&t.label, &t.url, &t.app)));
         }
     }
 

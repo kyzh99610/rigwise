@@ -100,7 +100,7 @@ pub fn install(tool: &str, s: &Settings, rep: &Reporter) -> Result<String, Strin
     if state(tool, &apps::installed_apps()).installed.is_some() {
         return Ok(tr!("{name} 已经装好了", name));
     }
-    apps::install_new(DSA_WINGET_ID, &name, DSA_SIGNER, s, rep, tool)
+    apps::install_new(&[DSA_WINGET_ID], &name, DSA_SIGNER, s, rep, tool)
 }
 
 #[cfg(test)]

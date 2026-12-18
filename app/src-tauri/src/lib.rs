@@ -844,12 +844,14 @@ async fn uninstall_app(app: AppHandle, state: State<'_, AppState>, target: unins
 
 /// 安装 on a peripheral card (guide.rs): a brand app with a checked signer that isn't installed yet.
 #[tauri::command]
-async fn install_peripheral_app(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<String, String> {
+async fn install_peripheral_app(app: AppHandle, state: State<'_, AppState>, id: String, task: Option<String>) -> Result<String, String> {
+    // progress goes to the page that started it: the driver page's peripheral cards or the disk cards
+    let task = if task.as_deref() == Some("disks") { "disks" } else { "drivers" };
     let guard = begin(&state, tr!("安装外设配套软件"))?;
     blocking(move || {
         let _g = guard;
         let _awake = util::KeepAwake::new();
-        guide::install(&id, &settings::load(), &Reporter::new(&app, "drivers"))
+        guide::install(&id, &settings::load(), &Reporter::new(&app, task))
     })
     .await?
 }

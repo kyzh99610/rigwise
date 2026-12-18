@@ -1291,6 +1291,7 @@ fn hash_mismatch_text(id: &str, version: &str) -> String {
             tr!("没有安装：厂商在 {date} 换掉了官方下载地址上的文件，winget 记录的还是原来那个文件的校验值，所以对不上。这个下载地址不带版本号，多半是厂商在原地放上了新版本，不像被篡改；不过机灵只装和 winget 官方记录一致的文件。等 winget 更新记录后再试（一般要几天），或者去厂商官网下载", date)
         }
         trust::HashMismatch::Unversioned => tr!("没有安装：下载的文件和 winget 官方记录的校验值对不上。这个软件的下载地址不带版本号，厂商在原地换上新版本后，winget 的记录要过几天才跟得上，多半是这种情况；不过机灵只装和官方记录一致的文件。过几天再试，或者去厂商官网下载"),
+        trust::HashMismatch::Rejected => tr!("没有安装：厂商的下载服务器拒绝了自动下载，给 winget 的是一个拒绝访问的网页而不是安装包，所以校验值对不上。这个软件没法通过 winget 安装或更新，请去厂商官网下载"),
         trust::HashMismatch::Unknown => tr!("下载失败：{e}", e = winget_error_text(HASH_MISMATCH, "", id)),
     }
 }
@@ -2275,13 +2276,62 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
 
 // ------------------------------------------------------------------ first install of a vendor tool
 
-/// Install a program that isn't installed yet from the official winget source (vendortools.rs),
-/// with the update checks: the waiting time, SHA-256 against the manifest, a valid signature by
-/// `signer` (pinned: there is no installed copy to compare with), and Defender.
-pub fn install_new(id: &str, name: &str, signer: &str, s: &Settings, rep: &Reporter, item: &str) -> Result<String, String> {
+/// Which winget source a package id belongs to. winget-pkgs identifiers always have a dot
+/// (Publisher.Name, required by the manifest schema); Microsoft Store product ids never do
+/// (XPDDT99J9GKB5C, 9NBLGGH4NNS1).
+pub fn winget_source(id: &str) -> &'static str {
+    if id.contains('.') {
+        "winget"
+    } else {
+        "msstore"
+    }
+}
+
+/// The newest version a source lists for a package (`winget show`), None when it can't say.
+fn listed_version(id: &str) -> Option<String> {
+    let o = winget(&["show", "--id", id, "-e", "--source", winget_source(id)], Duration::from_secs(120)).ok()?;
+    if !o.ok() {
+        return None;
+    }
+    let v = o.stdout.lines().find_map(|l| l.trim().strip_prefix("Version:"))?.trim().to_string();
+    (!v.is_empty() && !v.eq_ignore_ascii_case("unknown")).then_some(v)
+}
+
+/// Of several packages of one program, the one whose source lists the newest version: a maker may
+/// publish to winget and to the Microsoft Store, and one of them may lag. Samsung Magician on
+/// 2026-12-17: Samsung's own download page offered 7.1.1.820, the Store 9.0.1.950. Packages
+/// whose version can't be read count last; ties keep the given order.
+fn newest_package(found: &[(String, Option<String>)]) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for (i, (_, v)) in found.iter().enumerate() {
+        let Some(v) = v else { continue };
+        let better = match best.and_then(|b| found[b].1.as_deref()) {
+            None => true,
+            Some(b) => version_order(v, b) == Some(std::cmp::Ordering::Greater),
+        };
+        if better {
+            best = Some(i);
+        }
+    }
+    best.or((!found.is_empty()).then_some(0))
+}
+
+/// Install a program that isn't on this PC yet, from whichever of `ids` (winget or Microsoft Store
+/// packages of the same program, vendortools.rs and guide.rs) lists the newest version, with the
+/// update checks: the waiting time, SHA-256 against the manifest, a valid signature by `signer`
+/// (pinned: there is no installed copy to compare with), and Defender.
+pub fn install_new(ids: &[&str], name: &str, signer: &str, s: &Settings, rep: &Reporter, item: &str) -> Result<String, String> {
     if util::private_dir().is_none() {
         return Err(tr!("机灵的下载文件夹权限没设置好，为了安全不运行下载的安装程序"));
     }
+    let id = if ids.len() > 1 {
+        rep.send(item, "search", &tr!("正在比较各个官方来源的最新版本…"));
+        let found: Vec<(String, Option<String>)> = ids.iter().map(|id| (id.to_string(), listed_version(id))).collect();
+        log(&format!("install_new {name}: {found:?}"));
+        newest_package(&found).map(|i| ids[i]).ok_or_else(|| tr!("找不到可以安装的版本"))?
+    } else {
+        ids.first().copied().ok_or_else(|| tr!("找不到可以安装的版本"))?
+    };
     let work = sub_dir("downloads").join(format!("{}_{}", util::safe_name(id), util::stamp()));
     let _ = fs::create_dir_all(&work);
     let mut keep = false;
@@ -2304,18 +2354,29 @@ pub fn install_new(id: &str, name: &str, signer: &str, s: &Settings, rep: &Repor
 }
 
 #[allow(clippy::too_many_arguments)]
-fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Reporter, item: &str, work: &Path, keep: &mut bool) -> Result<String, String> {
+/// Download a new program's installer into `work` and check it: waiting time (winget packages),
+/// SHA-256 against the manifest, a valid signature by `signer`, Defender.
+fn fetch_checked(id: &str, signer: &str, s: &Settings, rep: &Reporter, item: &str, work: &Path) -> Result<(InstallerInfo, verify::SigInfo), String> {
     rep.send(item, "download", &tr!("正在从官方地址下载安装包…"));
     let dir = work.to_string_lossy().to_string();
+    let source = winget_source(id);
     // in the pseudo console, for the MB done / total line (as for updates)
-    let args: Vec<String> = ["download", "--id", id, "-e", "--source", "winget", "-d", &dir, "--accept-package-agreements"].iter().map(|x| x.to_string()).collect();
+    let args: Vec<String> = ["download", "--id", id, "-e", "--source", source, "-d", &dir, "--accept-package-agreements"].iter().map(|x| x.to_string()).collect();
     let o = winget_download(&args, item, rep, &|| false)?;
     if !o.ok() {
+        // the maker replaced the file at an unversioned address and winget's record lags behind
+        // (Crucial.StorageExecutive 11.11.112025.00 on 2026-12-17): say so, as for updates
+        if o.code_u32() == Some(HASH_MISMATCH) && source == "winget" {
+            if let Some(v) = listed_version(id) {
+                return Err(hash_mismatch_text(id, &v));
+            }
+        }
         return Err(tr!("下载失败：{e}", e = winget_error_text(o.code_u32().unwrap_or(0), &o.stdout, id)));
     }
     let inst = read_download(work)?;
-    // the waiting time, as for updates (trust.rs)
-    if s.release_wait_days() > 0 && !inst.version.is_empty() {
+    // the waiting time, as for updates (trust.rs); like updates, not for Microsoft Store packages,
+    // which the Store reviews and which have no winget-pkgs history to date them by
+    if source == "winget" && s.release_wait_days() > 0 && !inst.version.is_empty() {
         let (hours, _) = trust::release_age_hours(id, &inst.version);
         let days = s.release_wait_days();
         if let Some(left) = trust::days_left(hours, days) {
@@ -2345,7 +2406,12 @@ fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Report
             return Err(tr!("{detail}，已拒绝安装", detail = scan.detail));
         }
     }
+    Ok((inst, sig))
+}
 
+fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Reporter, item: &str, work: &Path, keep: &mut bool) -> Result<String, String> {
+    let (inst, sig) = fetch_checked(id, signer, s, rep, item, work)?;
+    let source = winget_source(id);
     rep.send(item, "install", &tr!("正在安装（静默，不会弹窗）…"));
     let base = inst.itype.split(':').next().unwrap_or("");
     // run the file we checked; without admin rights winget installs it (it asks for permission
@@ -2359,8 +2425,9 @@ fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Report
     let mut run = if direct {
         run_installer(&inst, work)
     } else {
-        let mut args = vec!["install", "--id", id, "-e", "--source", "winget", "--silent", "--accept-package-agreements"];
-        if !inst.version.is_empty() {
+        let mut args = vec!["install", "--id", id, "-e", "--source", source, "--silent", "--accept-package-agreements"];
+        // the Store lists one version per package and has no --version
+        if source == "winget" && !inst.version.is_empty() {
             args.extend(["--version", inst.version.as_str()]);
         }
         match winget(&args, INSTALL_TIMEOUT) {
@@ -2400,6 +2467,44 @@ fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Report
 
 #[cfg(test)]
 mod tests {
+    /// A first install's download and checks, without installing (read-only apart from the
+    /// download, which is deleted): RIGWISE_NEW="<package id>=<signer>", default the Store's
+    /// Samsung Magician. cargo test --lib live_new_app_checks -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_new_app_checks() {
+        let spec = std::env::var("RIGWISE_NEW").unwrap_or_else(|_| "XPDDT99J9GKB5C=Samsung Electronics Co., Ltd.".into());
+        let (id, signer) = spec.split_once('=').expect("id=signer");
+        let s = crate::settings::Settings::default();
+        let rep = crate::progress::Reporter::silent("apps");
+        let work = super::sub_dir("downloads").join(format!("live_new_{}", crate::util::stamp()));
+        std::fs::create_dir_all(&work).unwrap();
+        let r = super::fetch_checked(id, signer, &s, &rep, id, &work);
+        match &r {
+            Ok((i, sig)) => println!("{id}: {} {} · {} · sha256 ok · signer {:?} · silent {:?}", i.version, i.itype, i.file.display(), sig.signer, i.silent),
+            Err(e) => println!("{id}: {e}"),
+        }
+        let _ = std::fs::remove_dir_all(&work);
+        assert!(r.is_ok());
+    }
+
+    #[test]
+    fn newest_of_several_sources() {
+        use super::{newest_package, winget_source};
+        assert_eq!(winget_source("Samsung.Magician"), "winget");
+        assert_eq!(winget_source("XPDDT99J9GKB5C"), "msstore");
+        assert_eq!(winget_source("9NBLGGH4NNS1"), "msstore");
+        let p = |v: &[(&str, Option<&str>)]| newest_package(&v.iter().map(|(i, v)| (i.to_string(), v.map(|x| x.to_string()))).collect::<Vec<_>>());
+        // the Store's newer version wins over an older winget one, in either order
+        assert_eq!(p(&[("Samsung.Magician", Some("7.1.1.820")), ("XPDDT99J9GKB5C", Some("9.0.1.950"))]), Some(1));
+        assert_eq!(p(&[("XPDDT99J9GKB5C", Some("9.0.1.950")), ("Samsung.Magician", Some("7.1.1.820"))]), Some(0));
+        // a source that couldn't be asked counts last; the same version keeps the given order
+        assert_eq!(p(&[("A.B", None), ("XPAAAAAAAAAAAA", Some("1.0"))]), Some(1));
+        assert_eq!(p(&[("A.B", Some("2.0.0")), ("XPAAAAAAAAAAAA", Some("2.0"))]), Some(0));
+        assert_eq!(p(&[("A.B", None), ("C.D", None)]), Some(0));
+        assert_eq!(p(&[]), None);
+    }
+
     #[test]
     fn install_date_only_real_days() {
         assert_eq!(super::install_date("20261217"), "2026-12-17");
