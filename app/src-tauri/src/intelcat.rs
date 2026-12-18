@@ -4,7 +4,10 @@
 //! software-configurations.json (every package DSA offers: the hardware IDs each driver is for,
 //! the driver version it installs, the Windows versions, Intel's download page) and os.json
 //! (DSA's Windows version ids by build). It compares them with this PC's devices, so the newest
-//! Intel drivers show without DSA. The zip also holds DSA's rule DLLs: never written to disk,
+//! Intel drivers show without DSA. Intel software already on the PC is matched the same way: a
+//! component with `DetectionType` "Guid" names the MSI UpgradeCode of the installed product (DSA's
+//! own result for the Killer Performance Suite names {a523549e-…}, the UpgradeCode of "Killer
+//! Performance Driver Suite UWD"; `installed_by_guid`). The zip also holds DSA's rule DLLs: never written to disk,
 //! never loaded, so DSA's extra rules (OEM blocks, choosing between graphics driver lines) are
 //! not applied. The maintainer asked for this on 2026-12-17; before, RigWise only opened DSA.
 //!
@@ -74,6 +77,19 @@ pub struct Offer {
     /// runs without a window (`silent_args` knows its switch)
     #[serde(skip)]
     pub silent: bool,
+    /// Intel software found by its MSI UpgradeCode, not a device: `instance` is "MSI:{GUID}" and
+    /// `device` the installed product's name
+    pub software: bool,
+}
+
+/// `Offer.instance` of Intel software: "MSI:" + the catalog's GUID in braces, upper case.
+const SOFTWARE_PREFIX: &str = "MSI:";
+
+/// An installed product that one of the catalog's "Guid" components names.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Installed {
+    name: String,
+    version: String,
 }
 
 #[derive(Debug, Default)]
@@ -191,7 +207,7 @@ pub fn check(raw: &[RawDevice], build: u32) -> Check {
     let pkgs = parse_packages(&cat.software);
     let oses = parse_os(&cat.os);
     let devs = pc_devices(raw);
-    let offers = offers(&pkgs, &oses, build, &devs);
+    let offers = offers(&pkgs, &oses, build, &devs, &installed_by_guid);
     log(&format!(
         "Intel catalog ({}, {} packages): {} device(s) checked, {} newer: {}",
         cat.created,
@@ -274,10 +290,16 @@ fn os_ids(oses: &[OsEntry], build: u32) -> HashSet<String> {
 /// The newest catalog driver per device that is newer than the one it runs. A package counts when
 /// it isn't a beta, isn't only for Intel's own boards or for listed board / model numbers, has a
 /// file for this Windows, and one of its components lists one of the device's IDs, is for this
-/// Windows and is newer under its version mask.
-fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev]) -> Vec<Offer> {
+/// Windows and is newer under its version mask. A "Guid" component does the same for Intel
+/// software already installed (`sw` finds it by the GUID); it never offers software that isn't.
+fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev], sw: &dyn Fn(&str) -> Option<Installed>) -> Vec<Offer> {
     let os = os_ids(oses, build);
     let mut best: Vec<Offer> = Vec::new();
+    let keep = |best: &mut Vec<Offer>, o: Offer| match best.iter_mut().find(|b| b.instance == o.instance) {
+        Some(b) if newer(&o.version, &b.version, "") => *b = o,
+        Some(_) => {}
+        None => best.push(o),
+    };
     for p in pkgs {
         if p.is_beta || p.intel_system_only || !p.board_numbers.is_empty() || !p.model_numbers.is_empty() || p.name.starts_with("Historical") {
             continue;
@@ -290,8 +312,26 @@ fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev]) -> Vec
         let can_install = file.is_some();
         let (options, silent) = file.map(|f| silent_args(&f.url)).unwrap_or_default();
         let pkg_date: String = p.display_release_date.chars().take(10).collect();
+        let offer = |instance: String, device: String, current: String, version: String, software: bool| Offer {
+            instance,
+            device,
+            current,
+            version,
+            package: p.name.clone(),
+            date: pkg_date.clone(),
+            url: p.url.clone(),
+            package_id: p.id,
+            can_install,
+            size: file.map(|f| f.size).unwrap_or_default(),
+            file_url: file.map(|f| f.url.clone()).unwrap_or_default(),
+            sha1: file.map(|f| f.hash.to_ascii_lowercase()).unwrap_or_default(),
+            options: options.clone(),
+            silent,
+            software,
+        };
         for c in &p.components {
-            if c.detection_type != "Default" {
+            let by_guid = c.detection_type.eq_ignore_ascii_case("Guid");
+            if c.detection_type != "Default" && !by_guid {
                 continue;
             }
             if !c.operating_system_overrides.is_empty() && !c.operating_system_overrides.iter().any(|o| os.contains(o)) {
@@ -301,6 +341,17 @@ fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev]) -> Vec
             if version.is_empty() {
                 continue;
             }
+            if by_guid {
+                for key in c.detection_values.iter().filter_map(|v| guid_key(v)) {
+                    let Some(i) = sw(&key) else { continue };
+                    if i.version.is_empty() || !newer(&version, &i.version, &c.version_comparison_mask) {
+                        continue;
+                    }
+                    let name = if i.name.is_empty() { p.name.clone() } else { i.name };
+                    keep(&mut best, offer(format!("{SOFTWARE_PREFIX}{key}"), name, i.version, version.clone(), true));
+                }
+                continue;
+            }
             for d in devs {
                 if !c.detection_values.iter().any(|v| d.ids.iter().any(|id| id_matches(&v.to_uppercase(), id))) {
                     continue;
@@ -308,31 +359,53 @@ fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev]) -> Vec
                 if !newer_for(d, &version, &c.version_comparison_mask, &pkg_date) {
                     continue;
                 }
-                let o = Offer {
-                    instance: d.instance.clone(),
-                    device: d.name.clone(),
-                    current: d.version.clone(),
-                    version: version.clone(),
-                    package: p.name.clone(),
-                    date: pkg_date.clone(),
-                    url: p.url.clone(),
-                    package_id: p.id,
-                    can_install,
-                    size: file.map(|f| f.size).unwrap_or_default(),
-                    file_url: file.map(|f| f.url.clone()).unwrap_or_default(),
-                    sha1: file.map(|f| f.hash.to_ascii_lowercase()).unwrap_or_default(),
-                    options: options.clone(),
-                    silent,
-                };
-                match best.iter_mut().find(|b| b.instance == o.instance) {
-                    Some(b) if newer(&o.version, &b.version, "") => *b = o,
-                    Some(_) => {}
-                    None => best.push(o),
-                }
+                keep(&mut best, offer(d.instance.clone(), d.name.clone(), d.version.clone(), version.clone(), false));
             }
         }
     }
     best
+}
+
+/// A catalog GUID ("A523549E-6218-494F-AFD9-67122B3DA898", with or without braces, any case) as
+/// "{A523549E-…}"; None for anything else.
+fn guid_key(v: &str) -> Option<String> {
+    let k = format!("{{{}}}", v.trim().trim_matches(['{', '}']).to_ascii_uppercase());
+    crate::apps::is_guid_key(&k).then_some(k)
+}
+
+/// The installed product a catalog GUID names, read from the registry (no admin needed): first as
+/// a machine-wide MSI UpgradeCode (Classes\Installer\UpgradeCodes lists the products installed
+/// under it; the newest one counts), else as a product code / uninstall entry name. Per-user MSI
+/// installs are not looked at: Intel's packages install per machine.
+fn installed_by_guid(key: &str) -> Option<Installed> {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+    use winreg::RegKey;
+    let reg_str = crate::apps::reg_str;
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let packed = crate::apps::packed_guid(key)?;
+    let mut best: Option<Installed> = None;
+    if let Ok(up) = hklm.open_subkey_with_flags(format!(r"SOFTWARE\Classes\Installer\UpgradeCodes\{packed}"), KEY_READ | KEY_WOW64_64KEY) {
+        for (product, _) in up.enum_values().flatten() {
+            let Ok(props) = hklm.open_subkey_with_flags(
+                format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\S-1-5-18\Products\{product}\InstallProperties"),
+                KEY_READ | KEY_WOW64_64KEY,
+            ) else {
+                continue;
+            };
+            let i = Installed { name: reg_str(&props, "DisplayName"), version: reg_str(&props, "DisplayVersion") };
+            if !i.version.is_empty() && best.as_ref().is_none_or(|b| newer(&i.version, &b.version, "")) {
+                best = Some(i);
+            }
+        }
+    }
+    if best.is_some() {
+        return best;
+    }
+    [KEY_WOW64_64KEY, KEY_WOW64_32KEY].into_iter().find_map(|view| {
+        let k = hklm.open_subkey_with_flags(format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{key}"), KEY_READ | view).ok()?;
+        let i = Installed { name: reg_str(&k, "DisplayName"), version: reg_str(&k, "DisplayVersion") };
+        (!i.version.is_empty()).then_some(i)
+    })
 }
 
 /// A file RigWise downloads and runs: an .exe on an https intel.com address with a SHA-1 and a
@@ -466,8 +539,12 @@ fn result_for(o: &Offer) -> ItemResult {
     }
 }
 
+/// The version the device runs now, or for Intel software the installed product's version.
 fn running(o: &Offer) -> String {
-    crate::catdrv::running_version(&o.instance).unwrap_or_default()
+    match o.instance.strip_prefix(SOFTWARE_PREFIX) {
+        Some(key) => installed_by_guid(key).map(|i| i.version).unwrap_or_default(),
+        None => crate::catdrv::running_version(&o.instance).unwrap_or_default(),
+    }
 }
 
 /// Every device of the group runs the offered version or a newer one.
@@ -518,8 +595,11 @@ pub fn install(group: &[Offer], s: &Settings, rep: &Reporter) -> ItemResult {
         Err(e) => return fail(r, e, Some(&dir)),
     };
 
+    let software = group.iter().all(|g| g.software);
     if o.silent {
         rep.send(&item, "install", &tr!("正在安装 Intel 显卡驱动（不弹窗口，通常几分钟）：屏幕可能会黑一下或闪几下，这是正常的"));
+    } else if software {
+        rep.send(&item, "install", &tr!("Intel 的安装程序已经打开：请在它的窗口里按提示点完。机灵会等它结束，再确认装上了新版本"));
     } else {
         rep.send(&item, "install", &tr!("Intel 的安装程序已经打开：请在它的窗口里按提示点完。机灵会等它结束，再确认设备用上了新驱动"));
     }
@@ -565,7 +645,11 @@ pub fn install(group: &[Offer], s: &Settings, rep: &Reporter) -> ItemResult {
     } else if code == Some(0) {
         // exit 0 alone proves nothing: the unpacker's code, or an installer that found nothing to do
         r.checks.push(tr!("⚠ 现在读到的版本还是 {now}", now = now.join(", ")));
-        r.message = tr!("安装程序结束了，但设备还在用原来的驱动，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 Intel 驱动与支持助理");
+        r.message = if software {
+            tr!("安装程序结束了，但装的还是原来的版本，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 Intel 驱动与支持助理")
+        } else {
+            tr!("安装程序结束了，但设备还在用原来的驱动，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 Intel 驱动与支持助理")
+        };
     } else {
         let msg = match code {
             Some(c) => tr!("安装没有完成（Intel 安装程序返回 {c}）", c),
@@ -823,7 +907,7 @@ mod tests {
         let killer = dev("Killer Wi-Fi 6E AX1675x", "24.80.0.4", &[r"PCI\VEN_8086&DEV_2725&SUBSYS_16721A56"]);
         let lan = dev("Intel(R) Ethernet Controller I226-V", "2.1.5.7", &[r"PCI\VEN_8086&DEV_125C&SUBSYS_88671043"]);
         let npu = dev("Intel(R) AI Boost", "", &[r"PCI\VEN_8086&DEV_7D1D&SUBSYS_00000000", r"PCI\VEN_8086&DEV_7D1D"]);
-        let o = offers(&pkgs, &oses, 26300, &[igpu, wifi, killer, lan, npu]);
+        let o = offers(&pkgs, &oses, 26300, &[igpu, wifi, killer, lan, npu], &|_| None);
         let got: Vec<(&str, &str, &str)> = o.iter().map(|o| (o.device.as_str(), o.current.as_str(), o.version.as_str())).collect();
         assert_eq!(
             got,
@@ -845,11 +929,49 @@ mod tests {
         assert!(!o[1].can_install && !o[2].can_install);
         // installed already, or newer: nothing
         let igpu = dev("Intel(R) UHD Graphics", "32.0.101.7095", &[r"PCI\VEN_8086&DEV_9A60"]);
-        assert!(offers(&pkgs, &oses, 26300, &[igpu]).is_empty());
+        assert!(offers(&pkgs, &oses, 26300, &[igpu], &|_| None).is_empty());
         // Windows 10 22H2: the graphics package has a file for it, the Wi-Fi one doesn't
         let igpu = dev("Intel(R) UHD Graphics", "32.0.101.7092", &[r"PCI\VEN_8086&DEV_9A60"]);
         let wifi = dev("Wi-Fi", "1.0", &[r"PCI\VEN_8086&DEV_2725&SUBSYS_00248086"]);
-        assert_eq!(offers(&pkgs, &oses, 19045, &[igpu, wifi]).len(), 1);
+        assert_eq!(offers(&pkgs, &oses, 19045, &[igpu, wifi], &|_| None).len(), 1);
+    }
+
+    /// Intel software by its MSI UpgradeCode: the Killer Performance Suite of the 2026-12-14
+    /// catalog (cut down) against the G513QY's "Killer Performance Driver Suite UWD" 50.26.915.
+    #[test]
+    fn software_by_upgrade_code() {
+        let pkgs = parse_packages(
+            r#"[{"Id":933045,"Version":"50.26.1103.2762","DisplayReleaseDate":"2026-12-08T00:00:00Z","Name":"Intel® Killer™ Performance Suite","Url":"https://www.intel.com/killer.html","BoardNumbers":[],"ModelNumbers":[],
+              "Components":[{"Category":"OtherDownloads","Version":"50.26.1103","DetectionType":"Guid","DetectionValues":["A523549E-6218-494F-AFD9-67122B3DA898"],"OperatingSystemOverrides":["windows-11-26h2-64"]},
+                            {"Category":"Wireless","Version":"24.90.0.3","DetectionType":"Default","DetectionValues":["VEN_8086&DEV_2725&SUBSYS_*1A56"],"OperatingSystemOverrides":["windows-11-26h2-64"]}],
+              "Files":[{"OperatingSystems":["windows-11-26h2-64"],"Size":203518232,"Url":"https://downloadmirror.intel.com/933045/KillerPerformanceSuite_50.26.1103.2762_UWD_x64.exe","Hash":"1EF06A4C46BE64EABF1FE3D745D5560EB6B21F58"}]},
+             {"Id":918134,"Version":"8.1.54","Name":"Intel® Processor Identification Utility","Components":[{"Category":"OtherDownloads","Version":null,"DetectionType":"Guid","DetectionValues":["{d8c2af0c-121f-43d4-ac10-68841fba086c}"]}],
+              "Files":[{"OperatingSystems":["windows-11-64"],"Url":"https://downloadmirror.intel.com/918134/Intel_Processor_Identification_Utility_v8.1.54.exe","Hash":"0000000000000000000000000000000000000000"}]},
+             {"Id":927220,"Version":"26.08.100.3","Name":"Intel® Platform Performance Package","Components":[{"Category":"OtherDownloads","DetectionType":"Custom","DetectionValues":["IPPPBUNDLE"]}],"Files":[{"OperatingSystems":["windows-11-64"]}]}]"#,
+        );
+        let oses = parse_os(OS);
+        let killer = "{A523549E-6218-494F-AFD9-67122B3DA898}";
+        let piu = "{D8C2AF0C-121F-43D4-AC10-68841FBA086C}";
+        let installed = |v: &'static str| move |k: &str| (k == killer).then(|| Installed { name: "Killer Performance Driver Suite UWD".into(), version: v.into() });
+        // the Wi-Fi driver is current: only the software is offered
+        let wifi = dev("Killer(R) Wi-Fi 6E AX1675x 160MHz", "24.90.0.3", &[r"PCI\VEN_8086&DEV_2725&SUBSYS_16741A56&REV_1A", r"PCI\VEN_8086&DEV_2725&SUBSYS_16741A56"]);
+        let o = offers(&pkgs, &oses, 26340, std::slice::from_ref(&wifi), &installed("50.26.915"));
+        assert_eq!(o.len(), 1);
+        assert_eq!((o[0].instance.as_str(), o[0].device.as_str(), o[0].current.as_str(), o[0].version.as_str()), ("MSI:{A523549E-6218-494F-AFD9-67122B3DA898}", "Killer Performance Driver Suite UWD", "50.26.915", "50.26.1103"));
+        assert!(o[0].software && o[0].can_install && o[0].package_id == 933045 && o[0].sha1 == "1ef06a4c46be64eabf1fe3d745d5560eb6b21f58");
+        // installed at that version or later, or not installed at all: nothing
+        assert!(offers(&pkgs, &oses, 26340, std::slice::from_ref(&wifi), &installed("50.26.1103")).is_empty());
+        assert!(offers(&pkgs, &oses, 26340, std::slice::from_ref(&wifi), &installed("50.26.1103.2762")).is_empty());
+        assert!(offers(&pkgs, &oses, 26340, std::slice::from_ref(&wifi), &|_| None).is_empty());
+        // an older Wi-Fi driver too: one offer per item, both from the one package
+        let old = dev("Killer(R) Wi-Fi 6E AX1675x 160MHz", "24.80.0.4", &wifi.ids.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+        let o = offers(&pkgs, &oses, 26340, &[old], &installed("50.26.915"));
+        assert_eq!(o.iter().map(|o| (o.software, o.package_id)).collect::<Vec<_>>(), vec![(true, 933045), (false, 933045)]);
+        // a GUID in braces and lower case; no component version: the package's; "Custom" ignored
+        let o = offers(&pkgs, &oses, 26340, &[], &|k: &str| (k == piu).then(|| Installed { name: String::new(), version: "8.0.40".into() }));
+        assert_eq!(o.iter().map(|o| (o.device.as_str(), o.version.as_str())).collect::<Vec<_>>(), vec![("Intel® Processor Identification Utility", "8.1.54")]);
+        assert_eq!(guid_key("a523549e-6218-494f-afd9-67122b3da898").as_deref(), Some(killer));
+        assert_eq!(guid_key("IPPPBUNDLE"), None);
     }
 
     #[test]
@@ -1051,7 +1173,16 @@ mod tests {
                 }
             }
         }
-        for o in offers(&pkgs, &oses, build, &devs) {
+        for p in &pkgs {
+            for comp in p.components.iter().filter(|c| c.detection_type.eq_ignore_ascii_case("Guid")) {
+                for key in comp.detection_values.iter().filter_map(|v| guid_key(v)) {
+                    if let Some(i) = installed_by_guid(&key) {
+                        println!("  software {} [{}] {key} — {} {}", i.name, i.version, p.name, comp.version);
+                    }
+                }
+            }
+        }
+        for o in offers(&pkgs, &oses, build, &devs, &installed_by_guid) {
             println!("OFFER {} {} -> {} ({}, {}) {}", o.device, o.current, o.version, o.package, o.date, o.url);
         }
     }

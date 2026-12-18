@@ -28,7 +28,7 @@ type GpuStatus = { name: string; vendor: string; installed: string; latest: stri
 type Device = { name: string; provider: string; version: string; date: string; years: number; inbox: boolean; vendor: string; ids: string };
 type DeviceGroup = { key: string; name: string; hint: string; devices: Device[]; updates: number };
 type VendorLink = { label: string; reason: string; url: string; tool: string; installed: boolean; version: string; can_open: boolean; can_install: boolean; search: string; found: { text: string; package: string; url: string; id: string; can_install: boolean }[]; checked: string };
-type IntelOffer = { instance: string; device: string; current: string; version: string; package: string; date: string; url: string; package_id: number; can_install: boolean; size: number };
+type IntelOffer = { instance: string; device: string; current: string; version: string; package: string; date: string; url: string; package_id: number; can_install: boolean; size: number; software?: boolean };
 type AmdOffer = { id: string; chipset: string; current: string; version: string; date: string; page: string; can_install: boolean };
 type DeviceGuide = {
   level: "warn" | "tip" | "info" | "ok"; key: string; kind: string; title: string; bus: string; devices: string[]; driver: string;
@@ -646,7 +646,7 @@ async function scanDrivers() {
     S.guideDone = {};
     // an offer older than the driver the device runs now would be a downgrade: not ticked
     // a BIOS (driver class Firmware) is never ticked by itself: flashing goes with a restart, so the user picks it
-    S.drvSel = new Set(S.drv.wu_drivers.filter((d) => !d.older && d.class.toLowerCase() !== "firmware").map((d) => d.id));
+    S.drvSel = new Set(S.drv.wu_drivers.filter((d) => !d.older && !isFirmware(d)).map((d) => d.id));
     S.wuSel = new Set(S.drv.system_updates.filter((u) => !u.optional && !u.big).map((u) => u.id));
     S.nvidiaSel = true;
   } catch (e) {
@@ -1124,7 +1124,9 @@ async function installDrivers(only?: string, vendorId?: string) {
   if (nvidia || ids.length) notes.push(t("安装显卡驱动时屏幕会黑几秒，属于正常现象。"));
   if (cat.length) notes.push(t("装驱动时设备会重新启动，网络或声音可能断开几秒；装完会确认设备真的换上了新驱动。"));
   if (list.some((x) => x.older)) notes.push(t("注意：勾选的 Windows 更新驱动里有比现在用的更旧的版本，装了会降级。"));
-  if (intel.length) notes.push(t("机灵会先核对 Intel 驱动目录里的校验值、Intel 的数字签名并做病毒扫描，然后打开 Intel 自己的安装程序（Intel 不允许这些驱动静默安装），请在它的窗口里按提示点完；装完机灵会确认设备用上了新驱动。"));
+  // Intel software already installed (intelcat.rs: matched by its MSI UpgradeCode), not a device's driver
+  if (intel.length && intel.every((o) => o.software)) notes.push(t("机灵会先核对 Intel 驱动目录里的校验值、Intel 的数字签名并做病毒扫描，然后打开 Intel 自己的安装程序，请在它的窗口里按提示点完；装完机灵会确认装上了新版本。"));
+  else if (intel.length) notes.push(t("机灵会先核对 Intel 驱动目录里的校验值、Intel 的数字签名并做病毒扫描，然后打开 Intel 自己的安装程序（Intel 不允许这些驱动静默安装），请在它的窗口里按提示点完；装完机灵会确认设备用上了新驱动。"));
   if (amd.length) notes.push(t("机灵会先核对 AMD 的数字签名并做病毒扫描（AMD 不公布校验值），然后打开 AMD 自己的安装程序，请在它的窗口里按提示点完；装完机灵会确认装上了新版本。"));
   const r = await modal({
     title: t("安装驱动"),
@@ -1526,7 +1528,13 @@ const appCount = () => S.apps?.updates.filter((u) => !u.ignored).length ?? 0;
 const nvUpdate = () => S.drv?.gpus.find((g) => g.vendor === "nvidia" && g.update_available);
 // newer drivers in a maker's own catalog (Intel) count too: RigWise shows them, the maker's tool or page installs them
 const vendorCount = () => S.drv?.vendor_links.reduce((n, v) => n + v.found.length, 0) ?? 0;
-const drvCount = () => (S.drv ? S.drv.wu_drivers.filter((x) => !x.older).length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.length ?? 0) + vendorCount() : 0);
+/** A BIOS that Windows Update offers as a driver of class Firmware: listed and installable, but never
+ *  ticked by itself and not counted as a driver update (no badge): flashing a BIOS is the user's call,
+ *  like the BIOS card's notice, which never counted either. */
+const isFirmware = (x: { class: string }) => x.class.toLowerCase() === "firmware";
+const drvCount = () => (S.drv ? S.drv.wu_drivers.filter((x) => !x.older && !isFirmware(x)).length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.length ?? 0) + vendorCount() : 0);
+/** a newer BIOS: from the maker's site (bios.rs) or offered by Windows Update */
+const biosNew = () => !!S.drv && (!!S.drv.bios?.update_available || S.drv.wu_drivers.some((x) => isFirmware(x) && !x.older));
 const wuCount = () => S.drv?.system_updates.length ?? 0;
 /** The catalog lookup was refused (throttled) or failed: "no driver to offer" is then not known. */
 const catIncomplete = () => !!S.cat && !S.catLoading && (S.cat.failed > 0 || !!S.cat.error);
@@ -1683,7 +1691,7 @@ function summarySentence() {
   const todo: string[] = [];
   if (appCount()) todo.push(t("{n} 个软件有新版", { n: appCount() }));
   if (drvCount()) todo.push(t("{n} 个驱动可以更新", { n: drvCount() }));
-  if (S.drv?.bios?.update_available) todo.push(t("BIOS 有新版本"));
+  if (biosNew()) todo.push(t("BIOS 有新版本"));
   if (wuCount()) todo.push(t("{n} 个 Windows 更新", { n: wuCount() }));
   if (failCount()) todo.push(t("{n} 个更新装失败了", { n: failCount() }));
   if (diskBad()) todo.push(t("{n} 块硬盘有风险", { n: diskBad() }));
@@ -1726,7 +1734,7 @@ function pageHome() {
     : drvCount() ? t("个驱动可以更新")
     : S.catLoading ? t("正在扫描…")
     : catIncomplete() ? (S.catRetry.at > Date.now() ? t("微软驱动目录还在查") : t("微软驱动目录这次没查完"))
-    : S.drv.bios?.update_available ? t("驱动都是最新，BIOS 有新版本")
+    : biosNew() ? t("驱动都是最新，BIOS 有新版本")
     : t("驱动都是最新");
   const wuLabel = !S.drv ? notScanned
     : failCount() ? t("个可装，{n} 个失败待修", { n: failCount() })
@@ -2040,7 +2048,7 @@ function biosHtml(): string {
     <div class="meta">${esc(`BIOS ${b.bios_version} · ${f.date || b.bios_date}`)}${age ? ` · <b>${esc(age)}</b>` : ""}${latest}</div>
     ${facts ? `<div class="meta">${esc(facts)}</div>` : ""}`;
   // where a newer BIOS would come from
-  const wuFw = (S.drv?.wu_drivers ?? []).filter((x) => x.class.toLowerCase() === "firmware" && !x.older);
+  const wuFw = (S.drv?.wu_drivers ?? []).filter((x) => isFirmware(x) && !x.older);
   const cf = S.cat?.firmware ?? null;
   if (wuFw.length)
     h += `<div class="note warn" style="margin-top:10px">${esc(t("Windows 更新现在提供这台电脑的 BIOS 更新：{title}。在上面“Windows 更新提供的驱动”里勾选安装；装完要重启，刷写时别断电、别关机。", { title: wuFw.map((x) => x.title).join(" / ") }))}</div>`;
@@ -2136,7 +2144,11 @@ function pageDrivers() {
         .map((x) => `<tr><td class="chk"><input type="checkbox" data-sel="drivers" data-id="${esc(x.id)}" ${S.drvSel.has(x.id) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
         <td><div class="name">${esc(x.title)}</div><div class="meta">${esc(x.maker)}</div>${
           x.older
-            ? `<span class="tag warn" style="margin-left:0">${esc(t("比现在用的旧"))}</span><div class="meta">${esc(t("这个设备现在用的是 {current}，比 Windows 更新推荐的这一版新。Windows 更新优先推荐写着这台电脑型号的版本，哪怕它更旧；装了反而会降级，不建议装。", { current: x.current }))}</div>`
+            ? `<span class="tag warn" style="margin-left:0">${esc(t("比现在用的旧"))}</span><div class="meta">${esc(
+                x.class.toLowerCase() === "extension"
+                  ? t("这个设备已经装了同一个扩展的新版：{current}。这一版更旧，只是厂商给它换了扩展编号，Windows 更新才把它当成还没装的扩展一直推荐；装上后新旧两版会同时装在这个设备上，不建议装。", { current: x.current })
+                  : t("这个设备现在用的是 {current}，比 Windows 更新推荐的这一版新。Windows 更新优先推荐写着这台电脑型号的版本，哪怕它更旧；装了反而会降级，不建议装。", { current: x.current }),
+              )}</div>`
             : ""
         }</td><td style="white-space:nowrap">${esc(x.category)}</td><td style="white-space:nowrap">${esc(x.date)}</td><td style="white-space:nowrap">${esc(x.size_text)}</td>
         <td>${statusHtml(S.drvStatus[x.id], true)}</td></tr>`)
