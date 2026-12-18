@@ -919,7 +919,7 @@ pub fn scan(s: &Settings) -> DriverScan {
     }
     match wu_job.join().unwrap_or_else(|_| Err(tr!("Windows 更新出错 {code}", code = "-"))) {
         Ok((d, sys)) => {
-            let offers: Vec<(String, String, String, String)> = d.iter().map(|x| (x.hwid.clone(), x.title.clone(), x.date.clone(), x.class.clone())).collect();
+            let offers: Vec<crate::catdrv::Offered> = d.iter().map(crate::catdrv::Offered::of).collect();
             let running = crate::catdrv::newer_running(&offers);
             out.wu_drivers = d
                 .into_iter()
@@ -1192,6 +1192,9 @@ mod tests {
             let t = std::time::Instant::now();
             let r = super::scan(&crate::settings::Settings::default());
             println!("scan {:>6} ms (wu drivers {}, system {}, error {:?})", t.elapsed().as_millis(), r.wu_drivers.len(), r.system_updates.len(), r.wu_error);
+            for d in &r.wu_drivers {
+                println!("  {} [{}] older: {} {}", d.title, d.class, d.older, d.current);
+            }
             println!("  vendor links: {:?}", r.vendor_links.iter().map(|l| l.label.as_str()).collect::<Vec<_>>());
         }
     }
@@ -1241,7 +1244,7 @@ mod tests {
         let r = crate::wu::scan();
         lap("wu::scan", t);
         if let Ok((d, _)) = &r {
-            let offers: Vec<(String, String, String, String)> = d.iter().map(|x| (x.hwid.clone(), x.title.clone(), x.date.clone(), x.class.clone())).collect();
+            let offers: Vec<crate::catdrv::Offered> = d.iter().map(crate::catdrv::Offered::of).collect();
             let t = Instant::now();
             let _ = crate::catdrv::newer_running(&offers);
             lap("newer_running", t);

@@ -2071,7 +2071,11 @@ function pageDrivers() {
         .map((x) => `<tr><td class="chk"><input type="checkbox" data-sel="drivers" data-id="${esc(x.id)}" ${S.drvSel.has(x.id) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
         <td><div class="name">${esc(x.title)}</div><div class="meta">${esc(x.maker)}</div>${
           x.older
-            ? `<span class="tag warn" style="margin-left:0">${esc(t("比现在用的旧"))}</span><div class="meta">${esc(t("这个设备现在用的是 {current}，比 Windows 更新推荐的这一版新。Windows 更新优先推荐写着这台电脑型号的版本，哪怕它更旧；装了反而会降级，不建议装。", { current: x.current }))}</div>`
+            ? `<span class="tag warn" style="margin-left:0">${esc(t("比现在用的旧"))}</span><div class="meta">${esc(
+                x.class.toLowerCase() === "extension"
+                  ? t("这个设备已经装了同一个扩展的新版：{current}。这一版更旧，只是厂商给它换了扩展编号，Windows 更新才把它当成还没装的扩展一直推荐；装上后新旧两版会同时装在这个设备上，不建议装。", { current: x.current })
+                  : t("这个设备现在用的是 {current}，比 Windows 更新推荐的这一版新。Windows 更新优先推荐写着这台电脑型号的版本，哪怕它更旧；装了反而会降级，不建议装。", { current: x.current }),
+              )}</div>`
             : ""
         }</td><td style="white-space:nowrap">${esc(x.category)}</td><td style="white-space:nowrap">${esc(x.date)}</td><td style="white-space:nowrap">${esc(x.size_text)}</td>
         <td>${statusHtml(S.drvStatus[x.id], true)}</td></tr>`)

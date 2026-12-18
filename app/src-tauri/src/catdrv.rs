@@ -1975,8 +1975,8 @@ pub fn install(d: &CatalogDriver, s: &Settings, rep: &Reporter) -> ItemResult {
 /// offering the board maker's older package. For each offer (hardware ID, title, INF date, class):
 /// the newer driver that every device it is for runs now, or None when the offer may be an
 /// improvement (or anything is unknown). Reads only.
-pub fn newer_running(offers: &[(String, String, String, String)]) -> Vec<Option<String>> {
-    if offers.iter().all(|o| o.0.is_empty()) {
+pub fn newer_running(offers: &[Offered]) -> Vec<Option<String>> {
+    if offers.iter().all(|o| o.hwid.is_empty()) {
         return vec![None; offers.len()];
     }
     let Ok(w) = wmi() else { return vec![None; offers.len()] };
@@ -1989,31 +1989,135 @@ pub fn newer_running(offers: &[(String, String, String, String)]) -> Vec<Option<
             (var_str(r.get("DeviceID")), ids, var_str(r.get("PNPClass")).to_lowercase())
         })
         .collect();
-    offers.iter().map(|(hwid, title, date, class)| older_than_running(&devs, hwid, title, date, class)).collect()
+    offers.iter().map(|o| older_than_running(&devs, o, &device_extensions)).collect()
 }
 
-fn older_than_running(devs: &[(String, Vec<String>, String)], hwid: &str, title: &str, date: &str, class: &str) -> Option<String> {
-    let h = hwid.to_lowercase();
+/// What `newer_running` needs of a Windows Update driver offer.
+#[derive(Clone, Debug, Default)]
+pub struct Offered {
+    /// the hardware ID it is offered for
+    pub hwid: String,
+    pub title: String,
+    /// INF date, YYYY-MM-DD
+    pub date: String,
+    pub class: String,
+    /// the INF's name for the device or extension (Windows Update's DriverModel)
+    pub model: String,
+}
+
+impl Offered {
+    pub fn of(x: &crate::wu::DriverUpdate) -> Self {
+        Offered { hwid: x.hwid.clone(), title: x.title.clone(), date: x.date.clone(), class: x.class.clone(), model: x.model.clone() }
+    }
+}
+
+/// `exts` lists a device instance's extension drivers with their names (`device_extensions`).
+fn older_than_running(devs: &[(String, Vec<String>, String)], o: &Offered, exts: &dyn Fn(&str) -> Vec<(String, Current)>) -> Option<String> {
+    let h = o.hwid.to_lowercase();
     if h.is_empty() {
         return None;
     }
     let matching: Vec<&(String, Vec<String>, String)> = devs.iter().filter(|(_, ids, _)| ids.contains(&h)).collect();
-    // an extension or software-component package (another class) adds to the device's driver and
-    // never replaces it: its version says nothing about the device's own driver
-    let cls = class.to_lowercase();
-    if matching.is_empty() || matching.iter().any(|(_, _, c)| cls.is_empty() || *c != cls) {
+    if matching.is_empty() {
         return None;
     }
-    let offer = version_in(title);
+    let cls = o.class.to_lowercase();
+    let offer = version_in(&o.title);
+    if cls == "extension" {
+        // An extension adds to the device's driver and never replaces it, so it is compared with the
+        // extension of the same name the device runs (same INF name for the device, any extension
+        // ID): Intel's "Intel® PROSet/Wireless WiFi Software extension" (PieExtension.INF) changed
+        // its ExtensionId between 22.1210.0.2 (2023-02-13, {22d79503-…}) and 24.1090.0.3
+        // (2026-10-13, {4d3c822d-…}; the Killer suite installs it), so on the G513QY's AX1675x
+        // (2026-12-17) Windows Update offered the 2023 one as an extension not yet installed;
+        // installing it would have put both versions on the card.
+        let model = o.model.trim();
+        if model.is_empty() {
+            return None;
+        }
+        let mut shown = None;
+        for (inst, _, _) in matching {
+            let e = exts(inst);
+            let c = e.iter().filter(|(n, _)| n.trim().eq_ignore_ascii_case(model)).map(|(_, c)| c).find(|c| offer_is_older(c, &offer, &o.date))?;
+            shown.get_or_insert_with(|| current_text(Some(c)));
+        }
+        return shown;
+    }
+    // a software-component package (another class) adds to the device's driver and never replaces
+    // it: its version says nothing about the device's own driver
+    if matching.iter().any(|(_, _, c)| cls.is_empty() || *c != cls) {
+        return None;
+    }
     let mut shown = None;
     for (inst, _, _) in matching {
         let c = current_driver(inst)?;
-        if !offer_is_older(&c, &offer, date) {
+        if !offer_is_older(&c, &offer, &o.date) {
             return None;
         }
         shown.get_or_insert_with(|| current_text(Some(&c)));
     }
     shown
+}
+
+/// The extension INFs Windows applied to a device, each with the name its INF gives the device
+/// (DEVPKEY_Device_ExtendedConfigurationIds, then Windows' driver database under
+/// `HKLM\SYSTEM\DriverDatabase`, which everyone may read: no admin rights needed).
+fn device_extensions(instance: &str) -> Vec<(String, Current)> {
+    use windows::core::HSTRING;
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_DevNode_PropertyW, CM_Locate_DevNodeW, CM_LOCATE_DEVNODE_NORMAL, CR_SUCCESS};
+    use windows::Win32::Devices::Properties::{DEVPKEY_Device_ExtendedConfigurationIds, DEVPROPTYPE, DEVPROP_TYPE_STRING_LIST};
+    let mut node = 0u32;
+    if unsafe { CM_Locate_DevNodeW(&mut node, &HSTRING::from(instance), CM_LOCATE_DEVNODE_NORMAL) } != CR_SUCCESS {
+        return Vec::new();
+    }
+    let mut ty = DEVPROPTYPE(0);
+    let mut size = 0u32;
+    let _ = unsafe { CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_ExtendedConfigurationIds, &mut ty, None, &mut size, 0) };
+    if size < 2 {
+        return Vec::new();
+    }
+    let mut buf = vec![0u8; size as usize];
+    if unsafe { CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_ExtendedConfigurationIds, &mut ty, Some(buf.as_mut_ptr()), &mut size, 0) } != CR_SUCCESS || ty != DEVPROP_TYPE_STRING_LIST {
+        return Vec::new();
+    }
+    let w: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    String::from_utf16_lossy(&w)
+        .split('\0')
+        .filter_map(parse_ext_config)
+        .filter_map(|c| {
+            let (name, provider) = ext_name(&c.inf, &c.matching)?;
+            Some((name, Current { provider, matching: c.matching.to_lowercase(), ..c }))
+        })
+        .collect()
+}
+
+/// One entry of DEVPKEY_Device_ExtendedConfigurationIds: "oem141.inf:PCI\VEN_8086&DEV_2725,
+/// CUSTOMIZATION_EXTENSION_INSTALL,10/13/2026,24.1090.0.3" (INF, hardware ID, section, date,
+/// version). `matching` keeps the hardware ID's case, which the driver database's key needs.
+fn parse_ext_config(s: &str) -> Option<Current> {
+    let (inf, rest) = s.trim().split_once(':')?;
+    let f: Vec<&str> = rest.split(',').map(str::trim).collect();
+    let [hwid, _section, date, version] = f.as_slice() else { return None };
+    if !inf.to_lowercase().ends_with(".inf") || hwid.is_empty() {
+        return None;
+    }
+    Some(Current { version: version.to_string(), date: reg_date(date), provider: String::new(), matching: hwid.to_string(), inf: inf.to_lowercase() })
+}
+
+/// (name, provider) the extension INF gives the device with this hardware ID, from Windows' driver
+/// database: DriverInfFiles\oemNN.inf → the active package → Descriptors\<ID> "Description",
+/// "%key%" looked up under the package's Strings.
+fn ext_name(inf: &str, hwid: &str) -> Option<(String, String)> {
+    let db = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\DriverDatabase").ok()?;
+    let pkg: String = db.open_subkey(format!(r"DriverInfFiles\{inf}")).ok()?.get_value("Active").ok()?;
+    let p = db.open_subkey(format!(r"DriverPackages\{pkg}")).ok()?;
+    let provider: String = p.get_value("Provider").unwrap_or_default();
+    let desc: String = p.open_subkey(format!(r"Descriptors\{hwid}")).ok()?.get_value("Description").ok()?;
+    let name = match desc.trim().strip_prefix('%').and_then(|d| d.strip_suffix('%')) {
+        Some(key) => p.open_subkey("Strings").ok()?.get_value::<String, _>(key).ok()?,
+        None => desc,
+    };
+    (!name.trim().is_empty()).then_some((name, provider))
 }
 
 /// Is an offer (version from its title, may be empty; INF date YYYY-MM-DD) older than the vendor
@@ -2188,11 +2292,42 @@ mod tests {
             ("PCI\\X\\1".to_string(), vec!["pci\\ven_8086&dev_2725".to_string()], "net".to_string()),
             ("PCI\\X\\2".to_string(), vec!["pci\\ven_8086&dev_2725".to_string()], "net".to_string()),
         ];
+        let o = |hwid: &str, title: &str, date: &str, class: &str, model: &str| Offered { hwid: hwid.into(), title: title.into(), date: date.into(), class: class.into(), model: model.into() };
+        let none = |_: &str| Vec::new();
         // made-up instances have no driver key, so nothing is known and nothing is marked
-        assert_eq!(older_than_running(&devs, "PCI\\VEN_8086&DEV_2725", "Intel - Net - 1.0.0.1", "2001-01-01", "Net"), None);
-        // another class (an extension package) or an unknown ID is never marked
-        assert_eq!(older_than_running(&devs, "pci\\ven_8086&dev_2725", "Intel - Extension - 1.0.0.1", "2001-01-01", "Extension"), None);
-        assert_eq!(older_than_running(&devs, "pci\\ven_ffff&dev_ffff", "x - Net - 1.0.0.1", "2001-01-01", "Net"), None);
+        assert_eq!(older_than_running(&devs, &o("PCI\\VEN_8086&DEV_2725", "Intel - Net - 1.0.0.1", "2001-01-01", "Net", ""), &none), None);
+        // a software component or an unknown ID is never marked; an extension without extensions on the device neither
+        assert_eq!(older_than_running(&devs, &o("pci\\ven_8086&dev_2725", "Intel - SoftwareComponent - 1.0.0.1", "2001-01-01", "SoftwareComponent", ""), &none), None);
+        assert_eq!(older_than_running(&devs, &o("pci\\ven_8086&dev_2725", "Intel - Extension - 1.0.0.1", "2001-01-01", "Extension", "x"), &none), None);
+        assert_eq!(older_than_running(&devs, &o("pci\\ven_ffff&dev_ffff", "x - Net - 1.0.0.1", "2001-01-01", "Net", ""), &none), None);
+    }
+
+    #[test]
+    fn older_extension_offer() {
+        // the G513QY's AX1675x (2026-12-17): the Killer suite's Intel PROSet/Wireless WiFi Software
+        // extension 24.1090.0.3 (oem141), Windows Update's 22.1210.0.2 of 2023 under another ExtensionId
+        let entry = "oem141.inf:PCI\\VEN_8086&DEV_2725,CUSTOMIZATION_EXTENSION_INSTALL,10/13/2026,24.1090.0.3";
+        let c = parse_ext_config(entry).unwrap();
+        assert_eq!((c.inf.as_str(), c.matching.as_str(), c.date.as_str(), c.version.as_str()), ("oem141.inf", "PCI\\VEN_8086&DEV_2725", "2026-10-13", "24.1090.0.3"));
+        assert!(parse_ext_config("PCI\\VEN_8086&DEV_2725,X,10/13/2026,1.0").is_none());
+        assert!(parse_ext_config("oem1.inf:PCI\\X,X,10/13/2026").is_none());
+        let pie = "Intel® PROSet/Wireless WiFi Software extension";
+        let killer = Current { version: "50.26.1103.276".into(), date: "2026-11-03".into(), provider: "Intel Corporation".into(), inf: "oem183.inf".into(), ..Default::default() };
+        let running = Current { provider: "Intel Corporation".into(), ..c };
+        let exts = |_: &str| vec![("Killer Network Extension".to_string(), killer.clone()), (pie.to_string(), running.clone())];
+        let devs = vec![("PCI\\VEN_8086&DEV_2725\\4&1".to_string(), vec!["pci\\ven_8086&dev_2725&subsys_16741a56".to_string(), "pci\\ven_8086&dev_2725".to_string()], "net".to_string())];
+        let o = |title: &str, date: &str, model: &str| Offered { hwid: "pci\\ven_8086&dev_2725".into(), title: title.into(), date: date.into(), class: "Extension".into(), model: model.into() };
+        let shown = older_than_running(&devs, &o("Intel Corporation - Extension - 22.1210.0.2", "2023-02-13", pie), &exts);
+        assert_eq!(shown.as_deref(), Some("Intel Corporation · 24.1090.0.3（2026-10-13）"));
+        // the name is compared without case
+        assert!(older_than_running(&devs, &o("Intel Corporation - Extension - 22.1210.0.2", "2023-02-13", &pie.to_uppercase()), &exts).is_some());
+        // a newer one, another extension's name, or no name: not marked
+        assert_eq!(older_than_running(&devs, &o("Intel Corporation - Extension - 24.2000.0.1", "2026-12-01", pie), &exts), None);
+        assert_eq!(older_than_running(&devs, &o("Intel Corporation - Extension - 22.1210.0.2", "2023-02-13", "Intel® Bluetooth extension"), &exts), None);
+        assert_eq!(older_than_running(&devs, &o("Intel Corporation - Extension - 22.1210.0.2", "2023-02-13", ""), &exts), None);
+        // Windows' own extension INF (not oemNN) never counts
+        let inbox = |_: &str| vec![(pie.to_string(), Current { inf: "netext.inf".into(), ..running.clone() })];
+        assert_eq!(older_than_running(&devs, &o("Intel Corporation - Extension - 22.1210.0.2", "2023-02-13", pie), &inbox), None);
     }
 
     /// Read-only: made-up Windows Update offers for the first network adapter here that runs a
@@ -2207,7 +2342,7 @@ mod tests {
             .expect("a network adapter on a vendor driver");
         let c = d.cur.clone().unwrap();
         let id = d.ids.iter().find(|i| i.contains("&dev_") && !i.contains("subsys")).cloned().unwrap_or_else(|| d.ids[0].clone());
-        let o = |id: &str, title: &str, date: &str, class: &str| (id.to_string(), title.to_string(), date.to_string(), class.to_string());
+        let o = |id: &str, title: &str, date: &str, class: &str| Offered { hwid: id.into(), title: title.into(), date: date.into(), class: class.into(), model: String::new() };
         let offers = vec![
             o(&id, "Vendor - Net - 0.0.0.1", "2001-01-01", "Net"),
             o(&id, "Vendor - Net - 99999.0.0.1", "2099-01-01", "Net"),
@@ -2217,6 +2352,31 @@ mod tests {
         let r = newer_running(&offers);
         println!("{} runs {} {} ({}), offers for {id}: {:?}", d.name, c.provider, c.version, c.date, r);
         assert!(r[0].is_some() && r[1].is_none() && r[2].is_none() && r[3].is_none());
+    }
+
+    /// Read-only: every device's extension drivers with the names Windows' driver database gives
+    /// them, and whether an old copy of each (version 0.0.0.1, 2001) would count as older
+    /// (cargo test --lib live_device_extensions -- --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn live_device_extensions() {
+        let mut found = 0;
+        for d in devices() {
+            let e = device_extensions(&d.instance);
+            if e.is_empty() {
+                continue;
+            }
+            println!("{} [{}]", d.name, d.instance);
+            for (name, c) in &e {
+                found += 1;
+                let o = Offered { hwid: c.matching.clone(), title: "x - Extension - 0.0.0.1".into(), date: "2001-01-01".into(), class: "Extension".into(), model: name.clone() };
+                let devs = vec![(d.instance.clone(), vec![c.matching.clone()], d.class.to_lowercase())];
+                let older = older_than_running(&devs, &o, &device_extensions);
+                println!("  {name} | {} {} ({}) {} | old copy marked: {older:?}", c.provider, c.version, c.date, c.inf);
+                assert!(older.is_some() || c.inbox(), "{name}");
+            }
+        }
+        assert!(found > 0, "no device with an extension driver here");
     }
 
     /// AMDInterface.inf 2.0.0.29 (catalog 7b552c09-…), shortened
