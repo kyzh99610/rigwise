@@ -539,7 +539,8 @@ pub fn amd_channel(g: impl Fn(u64) -> u32, ddr5: bool, tck_ns: Option<f64>) -> T
     // SCL [29:24], 0x228 RDWR [12:8] / WRRD [3:0], 0x254 tCKE [28:24] / tXP [5:0]. On the 5980HX the
     // fields of this block that JEDEC fixes read as JEDEC sets them (0x22C tZQoper 512 / tZQCS 128,
     // 0x234 tMOD 24 / tMRD 8, 0x238 tDLLK 1024 / tXS 576 = tRFC + 10 ns, tXP 10 = 6 ns at DDR4-3200),
-    // so the layout holds there; the turnarounds themselves had no other tool to compare with.
+    // so the layout holds there. HWiNFO 8.60's Memory Timings window showed the same turnarounds and
+    // tCKE / tXP on both channels (2026-12-18), with RDWR and WRRD one value repeated in every column.
     let (amd_turn, cke, xp) = if ddr5 {
         (None, None, None)
     } else {
@@ -890,7 +891,8 @@ mod tests {
         assert_eq!(t.faw, Some(34));
         assert_eq!((t.rfc, t.rfc_ns), (Some(560), Some(350.0)));
         assert_eq!(t.refi, Some(12480)); // 7.8 µs at 1600 MHz
-        // turnarounds (AMD's own values at DDR4-3200 auto) and power-down exit: tXP 10 = JEDEC's 6 ns
+        // turnarounds and power-down exit, as HWiNFO 8.60 showed them (tRDRD_sc / _sg / _dr / _dd
+        // 1 / 5 / 4 / 4 = SC / SCL / SD / DD); tXP 10 = JEDEC's 6 ns
         assert_eq!(t.amd_turn, Some(AmdTurn { rdrd: [5, 1, 4, 4], wrwr: [5, 1, 6, 6], rdwr: 9, wrrd: 2 }));
         assert_eq!((t.cke, t.xp), (Some(9), Some(10)));
         assert!(t.rdrd.is_none());
