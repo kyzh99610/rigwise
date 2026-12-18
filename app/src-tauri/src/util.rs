@@ -575,7 +575,7 @@ pub fn run_and_wait(file: &Path, args: &[String], done: impl Fn() -> bool, linge
 }
 
 /// Let a process started with CREATE_SUSPENDED run: resume its threads (it has one).
-fn resume_threads(pid: u32) -> bool {
+pub(crate) fn resume_threads(pid: u32) -> bool {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, THREADENTRY32, TH32CS_SNAPTHREAD, Thread32First, Thread32Next};
     use windows::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};

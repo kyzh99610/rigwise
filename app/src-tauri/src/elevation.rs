@@ -217,46 +217,27 @@ unsafe fn token_user(token: HANDLE) -> Option<Vec<u8>> {
     Some(unsafe { std::slice::from_raw_parts(sid.0 as *const u8, n) }.to_vec())
 }
 
-/// Run `program` with the signed-in user's normal rights from this elevated process, hidden, and
-/// wait up to `timeout`. The rights are those of the desktop shell (Explorer), which every program
-/// the user starts gets. Needed because winget won't change a package installed for the current
-/// user from an administrator context (0x8A15007D, APPINSTALLER_CLI_ERROR_ADMIN_CONTEXT_ACTION_PROHIBITED:
-/// GitHub CLI and uv, portable zips, on the 8700G 2026-12-17), and the app runs elevated on most
-/// PCs because it asks at start. The exit code comes from the process; the output goes through a
-/// file this process creates in the admin-only `util::private_dir()`, writable for the desktop user
-/// and nobody else, and reads through the handle it opened then. Never a file in the user's %TEMP%:
-/// a normal-rights program can point that folder (HKCU\Environment\TMP, a junction to an object
-/// manager link) at any file, and the elevated app deleting "its" file there would delete that one.
-/// Err when
-/// there is no shell to take the rights from, the shell itself is elevated (UAC off: nothing would
-/// change), it belongs to another user (a standard user who typed an administrator's password: the
-/// packages are the administrator's) or Windows refuses.
-pub fn run_as_user(program: &str, args: &[String], timeout: Duration) -> Result<util::CmdOut, String> {
+/// A handle that is closed when dropped.
+pub struct Owned(pub HANDLE);
+impl Drop for Owned {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+/// The signed-in user's normal-rights token, taken from the desktop shell (Explorer) as a primary
+/// token for CreateProcessWithTokenW, and that user's SID (bytes). Only when Explorer belongs to
+/// the same user as this process and isn't elevated: a standard user who typed an administrator's
+/// password runs us as that administrator, and the desktop's token then belongs to someone else.
+fn desktop_token() -> Result<(Owned, Vec<u8>), String> {
     use windows::Win32::Security::{
         DuplicateTokenEx, SecurityImpersonation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
         TOKEN_ELEVATION, TokenElevation, TokenPrimary,
     };
-    use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
-    use windows::Win32::System::Threading::{
-        CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT, CreateProcessWithTokenW, GetExitCodeProcess, LOGON_WITH_PROFILE, OpenProcess,
-        PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESHOWWINDOW, STARTUPINFOW, TerminateProcess,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId, SW_HIDE};
-    use windows::core::PWSTR;
-
-    struct Owned(HANDLE);
-    impl Drop for Owned {
-        fn drop(&mut self) {
-            if !self.0.is_invalid() {
-                let _ = unsafe { CloseHandle(self.0) };
-            }
-        }
-    }
-
-    let temp = std::env::temp_dir();
-    let private = util::private_dir().ok_or_else(|| tr!("机灵自己的数据文件夹权限没设置好"))?;
-    let out = private.join(format!("user-run-{}-{}.txt", std::process::id(), util::stamp_ms()));
-    let line = user_cmd_line(program, args, &out.to_string_lossy()).ok_or_else(|| tr!("命令里有命令行会误读的字符"))?;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
     unsafe {
         let shell = GetShellWindow();
         let mut pid = 0u32;
@@ -301,7 +282,73 @@ pub fn run_as_user(program: &str, args: &[String], timeout: Duration) -> Result<
         )
         .map_err(|e| win_err(&e))?;
         let token = Owned(p);
-        let user_sid = desktop_user.as_deref().and_then(|b| sid_text(b)).ok_or_else(|| tr!("读不到桌面用户的身份"))?;
+        Ok((token, desktop_user.unwrap_or_default()))
+    }
+}
+
+/// Start a program with the signed-in user's normal rights (see `desktop_token`), its window shown,
+/// suspended: the caller puts it in a job object and resumes `thread`. `line` is the whole command
+/// line, passed to CreateProcessWithTokenW as it is (no cmd in between). The user's own environment.
+pub fn spawn_as_user_suspended(line: &str, dir: &std::path::Path) -> Result<(Owned, Owned), String> {
+    use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+    use windows::Win32::System::Threading::{CreateProcessWithTokenW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, LOGON_WITH_PROFILE, PROCESS_INFORMATION, STARTUPINFOW};
+    use windows::core::PWSTR;
+    let (token, _) = desktop_token()?;
+    unsafe {
+        let mut env: *mut core::ffi::c_void = std::ptr::null_mut();
+        CreateEnvironmentBlock(&mut env, Some(token.0), false).map_err(|e| win_err(&e))?;
+        let mut desktop: Vec<u16> = "winsta0\\default\0".encode_utf16().collect();
+        let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, lpDesktop: PWSTR(desktop.as_mut_ptr()), ..Default::default() };
+        let mut cmdline: Vec<u16> = format!("{line}\0").encode_utf16().collect();
+        let d = HSTRING::from(dir.as_os_str());
+        let mut pi = PROCESS_INFORMATION::default();
+        let started = CreateProcessWithTokenW(
+            token.0,
+            LOGON_WITH_PROFILE,
+            PCWSTR::null(),
+            Some(PWSTR(cmdline.as_mut_ptr())),
+            CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
+            Some(env as *const core::ffi::c_void),
+            PCWSTR(d.as_ptr()),
+            &si,
+            &mut pi,
+        );
+        let _ = DestroyEnvironmentBlock(env);
+        started.map_err(|e| win_err(&e))?;
+        Ok((Owned(pi.hProcess), Owned(pi.hThread)))
+    }
+}
+
+/// Run `program` with the signed-in user's normal rights from this elevated process, hidden, and
+/// wait up to `timeout`. The rights are those of the desktop shell (Explorer), which every program
+/// the user starts gets. Needed because winget won't change a package installed for the current
+/// user from an administrator context (0x8A15007D, APPINSTALLER_CLI_ERROR_ADMIN_CONTEXT_ACTION_PROHIBITED:
+/// GitHub CLI and uv, portable zips, on the 8700G 2026-12-17), and the app runs elevated on most
+/// PCs because it asks at start. The exit code comes from the process; the output goes through a
+/// file this process creates in the admin-only `util::private_dir()`, writable for the desktop user
+/// and nobody else, and reads through the handle it opened then. Never a file in the user's %TEMP%:
+/// a normal-rights program can point that folder (HKCU\Environment\TMP, a junction to an object
+/// manager link) at any file, and the elevated app deleting "its" file there would delete that one.
+/// Err when
+/// there is no shell to take the rights from, the shell itself is elevated (UAC off: nothing would
+/// change), it belongs to another user (a standard user who typed an administrator's password: the
+/// packages are the administrator's) or Windows refuses.
+pub fn run_as_user(program: &str, args: &[String], timeout: Duration) -> Result<util::CmdOut, String> {
+    use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+    use windows::Win32::System::Threading::{
+        CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT, CreateProcessWithTokenW, GetExitCodeProcess, LOGON_WITH_PROFILE, PROCESS_INFORMATION,
+        STARTF_USESHOWWINDOW, STARTUPINFOW, TerminateProcess,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    use windows::core::PWSTR;
+
+    let temp = std::env::temp_dir();
+    let private = util::private_dir().ok_or_else(|| tr!("机灵自己的数据文件夹权限没设置好"))?;
+    let out = private.join(format!("user-run-{}-{}.txt", std::process::id(), util::stamp_ms()));
+    let line = user_cmd_line(program, args, &out.to_string_lossy()).ok_or_else(|| tr!("命令里有命令行会误读的字符"))?;
+    let (token, desktop_user) = desktop_token()?;
+    unsafe {
+        let user_sid = sid_text(&desktop_user).ok_or_else(|| tr!("读不到桌面用户的身份"))?;
         let output = OutFile::create(&out, &user_sid)?;
         // the user's own environment, not ours (WEBVIEW2_USER_DATA_FOLDER, see apps.rs)
         let mut env: *mut core::ffi::c_void = std::ptr::null_mut();

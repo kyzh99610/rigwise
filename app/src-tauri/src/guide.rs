@@ -817,6 +817,7 @@ mod tests {
             key_name: String::new(),
             update_id: None,
             exe: String::new(),
+            removable: true,
             gone: false,
         }
     }

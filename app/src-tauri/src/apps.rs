@@ -22,8 +22,8 @@ use crate::trust::{self, SignerCheck};
 use crate::util::{self, log, sub_dir};
 use crate::verify::{self, ScanState, SigState};
 
-const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
-const UNINSTALL_WOW: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
+pub(crate) const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+pub(crate) const UNINSTALL_WOW: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
 const WINGET_TIMEOUT: Duration = Duration::from_secs(600);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(1800);
 
@@ -48,6 +48,9 @@ pub struct InstalledApp {
     /// The program's own exe (DisplayIcon, unless that is an uninstaller or setup stub), "" if none.
     #[serde(skip)]
     pub exe: String,
+    /// 卸载 can run its uninstaller (uninstall.rs): it has one (or is an MSI product), Windows
+    /// doesn't mark it NoRemove, it isn't gone, and it isn't RigWise or the WebView2 runtime.
+    pub removable: bool,
     /// The entry's install folder and its uninstaller are both gone (registry.rs's rule for a dead
     /// uninstall entry, never applied to MSI products): the program was removed, only the entry is
     /// left. winget still counts it as installed and offers updates for it.
@@ -121,7 +124,7 @@ pub(crate) fn reg_str(k: &RegKey, name: &str) -> String {
     k.get_value::<String, _>(name).map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
-fn reg_u32(k: &RegKey, name: &str) -> u32 {
+pub(crate) fn reg_u32(k: &RegKey, name: &str) -> u32 {
     k.get_value::<u32, _>(name).unwrap_or(0)
 }
 
@@ -393,6 +396,10 @@ pub fn installed_apps() -> Vec<InstalledApp> {
                     && matches!(check_path(&location, x86), PathState::Missing(_))
                     && (un.is_empty() || matches!(check_command(&un, x86), PathState::Missing(_)))
             };
+            let removable = !gone
+                && reg_u32(&k, "NoRemove") != 1
+                && !crate::uninstall::protected(&name)
+                && (!reg_str(&k, "UninstallString").trim().is_empty() || (reg_u32(&k, "WindowsInstaller") == 1 && is_guid_key(&key_name)));
             out.push(InstalledApp {
                 name,
                 version,
@@ -407,6 +414,7 @@ pub fn installed_apps() -> Vec<InstalledApp> {
                 key_name,
                 update_id: None,
                 exe,
+                removable,
                 gone,
             });
         }
@@ -2506,6 +2514,7 @@ mod tests {
             exe: String::new(),
             bits: 0,
             dir: String::new(),
+            removable: true,
             gone: false,
         };
         let upd = |available: &str| AppUpdate { available: available.into(), ..Default::default() };
@@ -2575,6 +2584,7 @@ mod tests {
             exe: String::new(),
             bits: 0,
             dir: String::new(),
+            removable: true,
             gone: false,
         };
         assert!(steam_managed(&mk("Steam App 1486350")));
@@ -2890,6 +2900,7 @@ mod tests {
             key_name: key.into(),
             update_id: None,
             exe: String::new(),
+            removable: true,
             gone: false,
         }
     }

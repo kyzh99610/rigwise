@@ -13,7 +13,7 @@ type SysInfo = {
   gpus: Gpu[]; problem_devices: Problem[]; is_admin: boolean; winget: string | null; reboot_pending: boolean; arch: string;
 };
 type AppUpdate = { id: string; name: string; installed: string; available: string; source: string; publisher: string; scope: string; ignored: boolean };
-type InstalledApp = { name: string; version: string; publisher: string; location: string; install_date: string; size: number; scope: string; x86: boolean; bits: number; dir: string; key_name: string; update_id: string | null };
+type InstalledApp = { name: string; version: string; publisher: string; location: string; install_date: string; size: number; scope: string; x86: boolean; bits: number; dir: string; key_name: string; update_id: string | null; removable: boolean };
 // staged: apps whose own updater already downloaded a version at least as new as winget's (switched to when the app is closed)
 type StagedApp = { id: string; name: string; installed: string; staged: string; available: string };
 type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; winget_error: string };
@@ -136,6 +136,8 @@ const S = {
   appSel: new Set<string>(), appStatus: {} as Record<string, Status>, appResults: [] as ItemResult[],
   /** what 安装 on a peripheral card did, by winget id, until the next driver scan shows it */
   guideDone: {} as Record<string, { ok: boolean; message: string }>,
+  // 卸载 on the installed list: the last outcome per entry (instId); a removed entry leaves the list
+  uninstDone: {} as Record<string, { ok: boolean; message: string }>,
   scannedAt: 0,
   installedFilter: "", installedSort: "name" as "name" | "date" | "size",
 
@@ -1907,11 +1909,59 @@ function installedTable() {
   else if (by === "size") rows.sort((x, y) => y.size - x.size);
   const th = (key: typeof by, label: string, cls = "") =>
     `<th class="sortable ${cls}" data-act="inst-sort" data-id="${key}" title="${esc(t("点一下按这一列排序"))}">${esc(label)}${by === key ? (key === "name" ? " ▲" : " ▼") : ""}</th>`;
-  return `<div class="tbl"><table><tr>${th("name", t("软件"))}<th>${esc(t("版本"))}</th>${th("date", t("安装日期"), "nowrap")}${th("size", t("大小"), "nowrap")}<th>${esc(t("状态"))}</th></tr>${rows
+  return `<div class="tbl"><table><tr>${th("name", t("软件"))}<th>${esc(t("版本"))}</th>${th("date", t("安装日期"), "nowrap")}${th("size", t("大小"), "nowrap")}<th>${esc(t("状态"))}</th><th></th></tr>${rows
     .map((x) => `<tr><td><div class="name">${esc(x.name)}</div><div class="meta">${esc(x.publisher)}${x.scope === "user" ? ` · ${esc(t("仅当前用户"))}` : ""}${x.bits === 32 ? ` · ${esc(t("32 位"))}` : ""}</div></td>
       <td>${esc(x.version)}</td><td class="nowrap">${esc(x.install_date)}</td><td class="nowrap">${x.size ? fmtSize(x.size) : ""}</td>
-      <td>${x.update_id ? `<span class="status warn">${esc(t("有新版"))}</span>` : ""}</td></tr>`)
+      <td>${uninstStatus(x)}</td><td class="nowrap">${uninstButton(x)}</td></tr>`)
     .join("")}</table>${rows.length ? "" : `<div class="empty">${esc(t("没有匹配的软件"))}</div>`}</div>`;
+}
+
+/** One entry of the installed list: the same name can be installed per machine and per user. */
+function instId(x: InstalledApp) {
+  return `${x.scope}|${x.x86 ? 1 : 0}|${x.key_name}`;
+}
+
+function uninstStatus(x: InstalledApp) {
+  const id = instId(x);
+  if (S.job?.task === "uninstall" && S.job.ids.includes(id)) return `<span class="status run">${esc(t("正在卸载"))}</span><div class="meta">${esc(S.job.message)}</div>`;
+  const done = S.uninstDone[id];
+  if (done) return `<span class="status ${done.ok ? "ok" : "bad"}">${esc(done.ok ? t("完成") : t("没卸掉"))}</span><div class="meta">${esc(done.message)}</div>`;
+  return x.update_id ? `<span class="status warn">${esc(t("有新版"))}</span>` : "";
+}
+
+function uninstButton(x: InstalledApp) {
+  if (!x.removable) return "";
+  return `<button class="btn sm" data-act="uninstall-app" data-id="${esc(instId(x))}" ${S.busy ? "disabled" : ""}>${esc(t("卸载"))}</button>`;
+}
+
+/** Runtimes, drivers and their parts: other programs or devices may need them. */
+const SHARED_PART = /visual c\+\+|redistributable|\.net|runtime|directx|vulkan|physx|driver|chipset|运行库|运行时|驱动|芯片组/i;
+
+/** 卸载 on the installed list: the program's own uninstaller, with its own window (uninstall.rs). */
+async function uninstallApp(id: string) {
+  const x = S.apps?.installed.find((a) => instId(a) === id);
+  if (!x) return toast(t("找不到这个软件了，请重新扫描"), "bad");
+  if (x.scope !== "user" && !S.sys?.is_admin) return askAdmin(t("卸载软件"));
+  const name = x.name;
+  const shared = SHARED_PART.test(name);
+  const body = [
+    t("会打开 {name} 自己的卸载程序。请在它的窗口里按提示操作（有的会问要不要保留设置或存档），机灵会等它结束，再确认 {name} 已经从这台电脑上移除。", { name }),
+    t("卸载前请先关掉 {name}，保存好工作。", { name }),
+    shared ? t("⚠ {name} 看起来是运行库或驱动的一部分，别的软件或硬件可能要用它，卸掉以后它们可能打不开或不能用。不确定的话就别卸。", { name }) : "",
+  ].filter(Boolean).join("\n\n");
+  if ((await modal({ title: t("卸载 {name}", { name }), body, ok: t("卸载"), danger: shared })) !== "ok") return;
+  startJob("uninstall", t("卸载 {name}", { name }), null, [id], { [id]: name });
+  try {
+    const msg = await invoke<string>("uninstall_app", { target: { key_name: x.key_name, scope: x.scope, x86: x.x86 } });
+    S.uninstDone[id] = { ok: true, message: msg };
+    toast(msg, "ok");
+  } catch (e) {
+    if (errText(e) === "NEED_ADMIN") void askAdmin(t("卸载软件"));
+    else S.uninstDone[id] = { ok: false, message: errText(e) };
+  } finally {
+    await endJob();
+    void scanApps();
+  }
 }
 
 /** A brand app on a peripheral card: its update from the last software scan (same checks as the
@@ -3055,6 +3105,7 @@ document.addEventListener("click", async (ev) => {
     case "install-catalog": void installDrivers(id); break;
     case "guide-update": void updateFromCard(id, el.dataset.name); break;
     case "guide-install": void installFromCard(id, el.dataset.name ?? id); break;
+    case "uninstall-app": void uninstallApp(id); break;
     case "install-vendor": void installDrivers(undefined, id); break;
     case "install-wu": void installWinUpdates(); break;
     case "wu-fix": {
