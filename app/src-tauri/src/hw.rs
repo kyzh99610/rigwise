@@ -2101,7 +2101,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     if let Some(p) = &h.ring0.smu {
         let n = &p.now;
         let f = |x: Option<f64>, unit: &str| x.map(|v| format!("{v:.0} {unit}")).unwrap_or("?".into());
-        line(&tr!("功耗墙"), &format!("PPT {} · TDC {} · EDC {}", f(n.ppt_limit, "W"), f(n.tdc_limit, "A"), f(n.edc_limit, "A")));
+        // a mobile chip's table (Dragon Range) has STAPM / fast / slow PPT instead of one PPT
+        let ppt = if n.ppt_limit.is_some() || n.stapm_limit.is_none() { format!("PPT {} · ", f(n.ppt_limit, "W")) } else { String::new() };
+        line(&tr!("功耗墙"), &format!("{ppt}TDC {} · EDC {}", f(n.tdc_limit, "A"), f(n.edc_limit, "A")));
         if n.stapm_limit.is_some() {
             line(&tr!("持续 / 短时 / 长时功耗墙"), &format!("STAPM {} · PPT FAST {} · PPT SLOW {}", f(n.stapm_limit, "W"), f(n.ppt_fast_limit, "W"), f(n.ppt_slow_limit, "W")));
         }

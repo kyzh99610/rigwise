@@ -1013,7 +1013,7 @@ impl Sampler {
             }
         };
         add(self, "smu_ppt", tr!("封装功耗 (PPT)"), "W", n.ppt, lim(n.ppt_limit, "W"));
-        // APUs (mobile and G-series): the three power limits laptop makers tune
+        // mobile chips and APUs: the three power limits laptop makers tune
         add(self, "smu_stapm", tr!("持续功耗 (STAPM)"), "W", n.stapm, lim(n.stapm_limit, "W"));
         add(self, "smu_ppt_fast", tr!("短时功耗 (PPT FAST)"), "W", n.ppt_fast, lim(n.ppt_fast_limit, "W"));
         add(self, "smu_ppt_slow", tr!("长时功耗 (PPT SLOW)"), "W", n.ppt_slow, lim(n.ppt_slow_limit, "W"));
@@ -1022,8 +1022,16 @@ impl Sampler {
         add(self, "smu_thm", crate::i18n::t(n.thm_label), "°C", n.thm, n.thm_limit.map(|x| tr!("温度墙 {v} °C", v = format!("{x:.0}"))).unwrap_or_default());
         add(self, "smu_soc_t", tr!("SoC 部分温度"), "°C", n.soc_temp, tr!("APU 芯片里 SoC 部分（内存控制器、Infinity Fabric 等）的温度"));
         add(self, "smu_gfx_t", tr!("核显温度"), "°C", n.gfx_temp, String::new());
-        add(self, "smu_l3_t", tr!("L3 缓存温度"), "°C", n.l3_temp, String::new());
-        add(self, "smu_l3_clk", tr!("L3 缓存频率"), "MHz", n.l3_clock, String::new());
+        if n.l3_temp_ccd2.is_some() || n.l3_clock_ccd2.is_some() {
+            // 2-CCD chips that report each CCD's L3 (Dragon Range)
+            add(self, "smu_l3_t", tr!("L3 缓存温度（CCD {n}）", n = 1), "°C", n.l3_temp, String::new());
+            add(self, "smu_l3_t2", tr!("L3 缓存温度（CCD {n}）", n = 2), "°C", n.l3_temp_ccd2, String::new());
+            add(self, "smu_l3_clk", tr!("L3 缓存频率（CCD {n}）", n = 1), "MHz", n.l3_clock, String::new());
+            add(self, "smu_l3_clk2", tr!("L3 缓存频率（CCD {n}）", n = 2), "MHz", n.l3_clock_ccd2, String::new());
+        } else {
+            add(self, "smu_l3_t", tr!("L3 缓存温度"), "°C", n.l3_temp, String::new());
+            add(self, "smu_l3_clk", tr!("L3 缓存频率"), "MHz", n.l3_clock, String::new());
+        }
         let skin = n.skin_limit.map(|x| tr!("处理器估算的机身表面温度；到 {v} °C 时它会压低持续功耗", v = format!("{x:.0}"))).unwrap_or_default();
         add(self, "smu_skin", tr!("机身表面温度（估算）"), "°C", n.skin_temp, skin);
         add(self, "smu_iod", tr!("IO 芯片热点温度 (IOD)"), "°C", n.iod_temp, String::new());

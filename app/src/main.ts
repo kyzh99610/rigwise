@@ -4032,7 +4032,11 @@ function smuKv(r: Ring0Hw) {
   const u = (x: number | null, unit: string, d = 0) => (x == null ? "—" : `${fx(x, d)} ${unit}`);
   const unverified = n.checked ? "" : `<span class="muted small">${esc(t("（这一代处理器的表格布局还没在真机上核对过，数值仅供参考）"))}</span>`;
   const ratio = n.uclk && n.mclk ? (Math.abs(n.uclk - n.mclk) < 5 ? "1:1" : Math.abs(n.uclk * 2 - n.mclk) < 10 ? "1:2" : "") : "";
-  return `${kv(t("功耗墙 PPT / TDC / EDC"), `${esc(u(n.ppt_limit, "W"))} / ${esc(u(n.tdc_limit, "A"))} / ${esc(u(n.edc_limit, "A"))}${n.ppt_limit != null && n.ppt_limit >= 1000 ? `<span class="muted small">${esc(t("（1000 W 是 PBO 设为“主板限制”时的写法，等于不限）"))}</span>` : ""}${unverified}`)}
+  // a mobile chip's table (Dragon Range) has STAPM / fast / slow PPT, shown on the next row, instead of one PPT
+  const limits = n.ppt_limit == null && n.stapm_limit != null
+    ? kv(t("电流墙 TDC / EDC"), `${esc(u(n.tdc_limit, "A"))} / ${esc(u(n.edc_limit, "A"))}${unverified}`)
+    : kv(t("功耗墙 PPT / TDC / EDC"), `${esc(u(n.ppt_limit, "W"))} / ${esc(u(n.tdc_limit, "A"))} / ${esc(u(n.edc_limit, "A"))}${n.ppt_limit != null && n.ppt_limit >= 1000 ? `<span class="muted small">${esc(t("（1000 W 是 PBO 设为“主板限制”时的写法，等于不限）"))}</span>` : ""}${unverified}`);
+  return `${limits}
     ${n.stapm_limit != null ? kv(t("持续 / 短时 / 长时功耗墙"), `STAPM ${esc(u(n.stapm_limit, "W"))} · PPT FAST ${esc(u(n.ppt_fast_limit, "W"))} · PPT SLOW ${esc(u(n.ppt_slow_limit, "W"))}`) : ""}
     ${kv(t("温度墙"), n.thm_limit != null ? `${fx(n.thm_limit)} °C` : "")}
     ${kv(t("机身表面温度上限"), n.skin_limit != null ? `${fx(n.skin_limit)} °C` : "")}
