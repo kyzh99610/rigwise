@@ -60,6 +60,17 @@ struct Target {
     needs_admin: bool,
     /// Why this target must not be cleaned on this PC (shown as the note), None = fine.
     blocked: Option<String>,
+    /// fills `{browser}` in name and description ("" for the others)
+    brand: &'static str,
+}
+
+impl Target {
+    fn name(&self) -> String {
+        crate::i18n::t(self.name).replace("{browser}", self.brand)
+    }
+    fn desc(&self) -> String {
+        crate::i18n::t(self.desc).replace("{browser}", self.brand)
+    }
 }
 
 fn targets() -> Vec<Target> {
@@ -72,7 +83,7 @@ fn targets() -> Vec<Target> {
         Ok(p) => (vec![p], None),
         Err(why) => (vec![], Some(why)),
     };
-    vec![
+    let mut v = vec![
         Target {
             id: "user_temp",
             name: tk!("你的临时文件"),
@@ -82,6 +93,7 @@ fn targets() -> Vec<Target> {
             default_on: true,
             needs_admin: false,
             blocked: temp_blocked,
+            brand: "",
         },
         Target {
             id: "win_temp",
@@ -92,6 +104,7 @@ fn targets() -> Vec<Target> {
             default_on: true,
             needs_admin: true,
             blocked: None,
+            brand: "",
         },
         Target {
             id: "wu_cache",
@@ -102,6 +115,7 @@ fn targets() -> Vec<Target> {
             default_on: true,
             needs_admin: true,
             blocked: None,
+            brand: "",
         },
         Target {
             id: "delivery_opt",
@@ -114,6 +128,7 @@ fn targets() -> Vec<Target> {
             default_on: true,
             needs_admin: true,
             blocked: None,
+            brand: "",
         },
         Target {
             id: "gpu_leftovers",
@@ -128,6 +143,7 @@ fn targets() -> Vec<Target> {
             default_on: true,
             needs_admin: false,
             blocked: None,
+            brand: "",
         },
         Target {
             id: "error_reports",
@@ -143,6 +159,7 @@ fn targets() -> Vec<Target> {
             default_on: true,
             needs_admin: false,
             blocked: None,
+            brand: "",
         },
         Target {
             id: "thumbnails",
@@ -153,6 +170,7 @@ fn targets() -> Vec<Target> {
             default_on: false,
             needs_admin: false,
             blocked: None,
+            brand: "",
         },
         Target {
             id: "crash_dumps",
@@ -169,6 +187,7 @@ fn targets() -> Vec<Target> {
             default_on: false,
             needs_admin: true,
             blocked: None,
+            brand: "",
         },
         Target {
             id: "ku_downloads",
@@ -180,8 +199,79 @@ fn targets() -> Vec<Target> {
             default_on: true,
             needs_admin: false,
             blocked: None,
+            brand: "",
         },
-    ]
+    ];
+    v.extend(browser_targets(&local, &util::env("APPDATA"), &crate::procs::exe_names()));
+    v
+}
+
+/// The web caches of the browsers in this user's profile, one target per browser. Only caches:
+/// cookies (sign-ins), history, bookmarks, passwords and site data stay, unlike cleaners that sign
+/// people out of every site. A browser that is running keeps its cache files open and may be
+/// writing them, so its cache is left alone until it is closed (checked again when cleaning).
+/// Never ticked by default and so never counted in the junk badge or the overview's total (the
+/// maintainer, a heavy browser user, asked for that on 2026-12-17: an empty cache makes every site
+/// slow once). Chrome held 1.11 GB of cache on the 13900KS that day.
+fn browser_targets(local: &str, roaming: &str, running: &[String]) -> Vec<Target> {
+    // Chromium browsers: every profile folder (it has a Preferences file) keeps these caches, and
+    // the User Data folder the shader caches shared by all profiles
+    const PROFILE: &[&str] = &["Cache", "Code Cache", "GPUCache", "DawnWebGPUCache", "DawnGraphiteCache"];
+    const SHARED: &[&str] = &["ShaderCache", "GrShaderCache", "GraphiteDawnCache"];
+    let chromium = |user_data: PathBuf| -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = SHARED.iter().map(|d| user_data.join(d)).collect();
+        if let Ok(rd) = std::fs::read_dir(&user_data) {
+            for e in rd.flatten() {
+                let dir = e.path();
+                if e.file_type().is_ok_and(|t| t.is_dir()) && dir.join("Preferences").is_file() {
+                    out.extend(PROFILE.iter().map(|d| dir.join(d)));
+                }
+            }
+        }
+        out
+    };
+    let firefox = || -> Vec<PathBuf> {
+        let Ok(rd) = std::fs::read_dir(format!("{local}\\Mozilla\\Firefox\\Profiles")) else { return vec![] };
+        rd.flatten().map(|e| e.path().join("cache2")).collect()
+    };
+    let opera = || -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for p in ["Opera Stable", "Opera GX Stable"] {
+            out.push(PathBuf::from(format!("{local}\\Opera Software\\{p}\\Cache")));
+            for d in ["Code Cache", "GPUCache"] {
+                out.push(PathBuf::from(format!("{roaming}\\Opera Software\\{p}\\{d}")));
+            }
+        }
+        out
+    };
+    let list: [(&'static str, &'static str, &'static str, Vec<PathBuf>); 6] = [
+        ("browser_chrome", "Chrome", "chrome", chromium(PathBuf::from(format!("{local}\\Google\\Chrome\\User Data")))),
+        ("browser_edge", "Edge", "msedge", chromium(PathBuf::from(format!("{local}\\Microsoft\\Edge\\User Data")))),
+        ("browser_brave", "Brave", "brave", chromium(PathBuf::from(format!("{local}\\BraveSoftware\\Brave-Browser\\User Data")))),
+        ("browser_vivaldi", "Vivaldi", "vivaldi", chromium(PathBuf::from(format!("{local}\\Vivaldi\\User Data")))),
+        ("browser_opera", "Opera", "opera", opera()),
+        ("browser_firefox", "Firefox", "firefox", firefox()),
+    ];
+    list.into_iter()
+        .filter_map(|(id, brand, exe, paths)| {
+            let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_dir()).collect();
+            if paths.is_empty() {
+                return None;
+            }
+            let blocked = running.iter().any(|n| n == exe).then(|| tr!("{browser} 正在运行：关掉它以后才能清它的缓存（有的浏览器关了窗口还会在后台运行，看看右下角托盘）", browser = brand));
+            Some(Target {
+                id,
+                name: tk!("{browser} 网页缓存"),
+                desc: tk!("{browser} 存下来的网页图片、脚本等缓存。删了以后每个网站第一次打开会慢一些，所以默认不勾；登录状态、浏览记录、书签和密码都不会动"),
+                paths,
+                use_age: false,
+                default_on: false,
+                needs_admin: false,
+                blocked,
+                brand,
+            })
+        })
+        .collect()
 }
 
 fn is_thumb(name: &str) -> bool {
@@ -346,8 +436,8 @@ pub fn scan(s: &Settings) -> Vec<JunkItem> {
         let known = admin || !t.needs_admin || readable(&t);
         out.push(JunkItem {
             id: t.id.into(),
-            name: crate::i18n::t(t.name),
-            desc: crate::i18n::t(t.desc),
+            name: t.name(),
+            desc: t.desc(),
             size,
             size_text: if known { fmt_size(size) } else { "—".into() },
             files,
@@ -431,7 +521,7 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
         let mut r = CleanResult { id: id.clone(), name: id.clone(), freed: 0, freed_text: String::new(), deleted: 0, skipped: 0, message: String::new() };
         rep.send(id, "clean", &tr!("正在清理…"));
         if let Some(t) = all.iter().find(|t| t.id == id) {
-            r.name = crate::i18n::t(t.name);
+            r.name = t.name();
             if let Some(why) = &t.blocked {
                 r.message = tr!("已跳过：{why}", why);
                 log(&tr!("清理 {name}：{msg}", name = r.name, msg = r.message));
@@ -549,6 +639,38 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
 
 #[cfg(test)]
 mod tests {
+
+    /// Browser caches: only cache folders of real profiles, nothing for a browser that isn't there,
+    /// and a running browser is left alone.
+    #[test]
+    fn browser_caches_only() {
+        let root = std::env::temp_dir().join(format!("rigwise_browser_{}", std::process::id()));
+        let local = root.join("Local");
+        let roaming = root.join("Roaming");
+        let ud = local.join("Google\\Chrome\\User Data");
+        for d in ["Default\\Cache\\Cache_Data", "Default\\Code Cache", "Default\\Network", "Profile 1\\GPUCache", "Crashpad\\Cache", "GrShaderCache"] {
+            std::fs::create_dir_all(ud.join(d)).unwrap();
+        }
+        std::fs::write(ud.join("Default\\Preferences"), "{}").unwrap();
+        std::fs::write(ud.join("Profile 1\\Preferences"), "{}").unwrap();
+        std::fs::create_dir_all(local.join("Mozilla\\Firefox\\Profiles\\ab12.default-release\\cache2")).unwrap();
+        let (l, r) = (local.to_string_lossy().to_string(), roaming.to_string_lossy().to_string());
+        let t = super::browser_targets(&l, &r, &[]);
+        assert_eq!(t.iter().map(|t| t.id).collect::<Vec<_>>(), vec!["browser_chrome", "browser_firefox"]);
+        let rel: Vec<String> = t[0].paths.iter().map(|p| p.strip_prefix(&ud).unwrap().to_string_lossy().to_string()).collect();
+        let mut rel = rel;
+        rel.sort();
+        // cookies, history and the like (Network, the profile's own files) and other folders named Cache
+        // outside a profile (Crashpad) are never listed
+        assert_eq!(rel, vec!["Default\\Cache", "Default\\Code Cache", "GrShaderCache", "Profile 1\\GPUCache"]);
+        // never ticked by default (so never in the badge), no admin rights needed
+        assert!(t.iter().all(|t| t.blocked.is_none() && !t.default_on && !t.needs_admin));
+        assert_eq!(t[0].name(), crate::i18n::t("{browser} 网页缓存").replace("{browser}", "Chrome"));
+        // Chrome running: blocked, Firefox not
+        let t = super::browser_targets(&l, &r, &["chrome".to_string(), "explorer".to_string()]);
+        assert!(t[0].blocked.is_some() && t[1].blocked.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// The junk scan as the junk page gets it (read-only): cargo test --lib live_junk_scan -- --ignored --nocapture
     #[test]

@@ -757,6 +757,26 @@ mod tests {
         assert_eq!(b, raw);
     }
 
+    /// Read-only: what the 注册表清理 page would list on this PC, per category, with the missing
+    /// path that makes each entry dead (cargo test --lib live_registry_scan -- --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn live_registry_scan() {
+        let t = std::time::Instant::now();
+        let issues = scan(&Settings::default());
+        println!("{} issues in {} ms", issues.len(), t.elapsed().as_millis());
+        for (cat, _) in CATEGORIES {
+            let mine: Vec<&RegIssue> = issues.iter().filter(|i| i.category == *cat).collect();
+            if mine.is_empty() {
+                continue;
+            }
+            println!("== {cat}: {}", mine.len());
+            for i in mine {
+                println!("  {} | {} | {} | missing {}", i.key, i.value.as_deref().unwrap_or("(key)"), i.detail, i.missing);
+            }
+        }
+    }
+
     /// Real round trip through `reg import`, the way 还原 works: a throwaway key under HKCU only.
     #[test]
     #[ignore]
