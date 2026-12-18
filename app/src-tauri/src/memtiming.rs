@@ -162,6 +162,8 @@ pub fn intel_channel(pre: u64, act: u64, rdrd: u64, rdwr: u64, wrrd: u64, wrwr: 
         refi: Some(bits(rftp, 0, 17)),
         cke: Some(bits(pwrdn, 0, 6)),
         xp: Some(bits(pwrdn, 7, 13)),
+        // sg / dg / dr / dd as in the 12th / 13th-gen datasheet vol. 2 (RDRD bit 7 is an LPDDR switch); on DDR4 the
+        // unused channel's registers (+0x800) keep the reset value 4 in every one of these fields
         rdrd: turn(rdrd, [(0, 6), (8, 14), (16, 23), (24, 31)]),
         rdwr: turn(rdwr, [(0, 7), (8, 15), (16, 23), (24, 31)]),
         wrrd: turn(wrrd, [(0, 8), (9, 17), (18, 24), (25, 31)]),
@@ -864,7 +866,8 @@ mod tests {
         assert_eq!(intel_cmd_rate(0x3FC0_0028), "2T");
         // the same as the sticks' XMP profile
         assert_eq!((t.faw, t.rrd_s, t.rrd_l), (Some(38), Some(9), Some(9)));
-        // the rest as decoded (the BIOS's own choice; HWiNFO showed the same set on 2026-12-13)
+        // the rest as HWiNFO 8.60's Memory Timings window showed them on 2026-12-18 (tWRPRE 42, tRDPRE 12, tWR 24 …), and
+        // the 16 turnarounds in its Same / Different Bank Group and Same / Different DIMM columns
         assert_eq!((t.cwl, t.wr, t.rtp, t.refi, t.cke, t.xp), (Some(14), Some(24), Some(12), Some(14041), Some(8), Some(11)));
         assert_eq!((t.rdrd, t.rdwr, t.wrrd, t.wrwr), (Some([8, 4, 11, 12]), Some([10, 10, 14, 17]), Some([34, 25, 12, 12]), Some([8, 4, 11, 11])));
         // two single-rank 8 GB sticks on MC0
