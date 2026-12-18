@@ -3259,6 +3259,7 @@
   "✔ Windows 更新确认已安装": "✔ Windows Update confirms it's installed",
   "✔ 安装包由 Windows 更新自动清理": "✔ Windows Update cleans up the installation files automatically",
   "安装完成，重启电脑后生效": "Installed. Restart your PC for it to take effect",
+  "已经装好了：Windows 更新显示它在这之前就装上了": "Already installed: Windows Update shows it was installed before this",
   "Windows 更新里已经没有这一项了（可能刚装好、被新版本取代，或这台电脑不适用）": "Windows Update no longer offers this update (it may have just been installed, been replaced by a newer version, or not apply to this PC)",
   "先用 DISM 修复组件存储，再重试安装；还不行就从微软官方目录下载完整安装包，用 DISM 直接装": "Repair the component store with DISM first, then retry the installation; if it still fails, download the full package from the Microsoft Update Catalog and install it directly with DISM",
   "安装这个更新需要的源文件在系统里找不到（组件存储缺文件或损坏）": "The source files needed to install this update can't be found on the system (the component store is missing files or is corrupted)",

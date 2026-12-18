@@ -3259,6 +3259,7 @@
   "✔ Windows 更新确认已安装": "✔ Windows Update confirma que está instalado",
   "✔ 安装包由 Windows 更新自动清理": "✔ Windows Update limpia el instalador automáticamente",
   "安装完成，重启电脑后生效": "Instalación completada; surtirá efecto al reiniciar el equipo",
+  "已经装好了：Windows 更新显示它在这之前就装上了": "Ya instalada: Windows Update indica que se instaló antes",
   "Windows 更新里已经没有这一项了（可能刚装好、被新版本取代，或这台电脑不适用）": "Este elemento ya no está en Windows Update (puede que se acabe de instalar, que lo haya reemplazado una versión más nueva o que no sea aplicable a este equipo)",
   "先用 DISM 修复组件存储，再重试安装；还不行就从微软官方目录下载完整安装包，用 DISM 直接装": "Repara primero el almacén de componentes con DISM y vuelve a intentar la instalación; si no funciona, descarga el paquete completo del catálogo oficial de Microsoft e instálalo directamente con DISM",
   "安装这个更新需要的源文件在系统里找不到（组件存储缺文件或损坏）": "No se encuentran en el sistema los archivos de origen que necesita esta actualización (faltan archivos o está dañado el almacén de componentes)",
