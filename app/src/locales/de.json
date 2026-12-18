@@ -2266,6 +2266,7 @@
   "主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过；其他 Ryzen 7000 型号没有逐一验证": "Die Haupt-Timings wurden auf einem Ryzen 9 7950X3D mit den EXPO-Werten der Speichermodule abgeglichen; andere Ryzen-7000-Modelle wurden nicht einzeln geprüft",
   "主要时序已在 Ryzen 9 5980HX 上和内存条的 SPD 数值核对过；其他 Ryzen 5000 型号没有逐一验证": "Die Haupt-Timings wurden auf einem Ryzen 9 5980HX mit den SPD-Werten der Speichermodule abgeglichen; andere Ryzen-5000-Modelle wurden nicht einzeln geprüft",
   "主要时序已在 Ryzen 7 8700G 上和 HWiNFO 逐项核对过；其他 Ryzen 8000G 型号没有逐一验证": "Die Haupt-Timings wurden auf einem Ryzen 7 8700G einzeln mit HWiNFO abgeglichen; andere Ryzen-8000G-Modelle wurden nicht einzeln geprüft",
+  "主要时序已在 Ryzen 7 9700X 上和 HWiNFO 逐项核对过；其他 Ryzen 9000 型号没有逐一验证": "Die Haupt-Timings wurden auf einem Ryzen 7 9700X einzeln mit HWiNFO abgeglichen; andere Ryzen-9000-Modelle wurden nicht einzeln geprüft",
   "这一代 AMD 平台的寄存器解码还没有在真机上核对过，数值仅供参考": "Die Registerdekodierung dieser AMD-Plattform wurde noch nicht an echter Hardware geprüft; die Werte dienen nur als Anhaltspunkt",
   "芯片组温度读数不在合理范围内": "Der Chipsatz-Temperaturwert liegt außerhalb eines plausiblen Bereichs",
   "温度墙（过热降频）": "Temperaturlimit (Drosselung bei Überhitzung)",
