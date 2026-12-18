@@ -1281,6 +1281,12 @@ fn sensors_latest() -> Option<sensors::Snapshot> {
     sensors::latest()
 }
 
+/// Memory in use now, as Task Manager counts it: [in use, total] in bytes (the hardware page's 已用).
+#[tauri::command]
+fn memory_in_use() -> Option<(u64, u64)> {
+    sensors::memory_now()
+}
+
 /// Curves of the last `span` seconds: 1-second slots up to 10 minutes, else 1-minute ones.
 #[tauri::command]
 fn sensors_history(span: u64, keys: Vec<String>) -> sensors::History {
@@ -1771,6 +1777,7 @@ pub fn run() {
             sensors_stop,
             sensors_reset,
             sensors_latest,
+            memory_in_use,
             sensors_history,
             flyout_fit,
             sensors_probe,

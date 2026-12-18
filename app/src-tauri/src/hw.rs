@@ -1037,6 +1037,11 @@ fn memory(sm: &[Sm]) -> Memory {
         m.used = st.ullTotalPhys - st.ullAvailPhys;
         m.load = st.dwMemoryLoad;
     }
+    // as Task Manager counts it (the window then keeps it current, `memory_in_use`)
+    if let Some((in_use, total)) = crate::sensors::memory_now() {
+        m.used = in_use;
+        m.load = ((in_use as f64 / total as f64) * 100.0).round() as u32;
+    }
     for a in sm.iter().filter(|s| s.ty == 16) {
         // use 3 = system memory
         if a.b(0x05) != Some(3) {
@@ -1677,10 +1682,11 @@ pub struct HwInfo {
     /// graphics-card tuning programs that start with Windows (`startup::gpu_tuners`); looked up only
     /// when an NVIDIA card runs a power limit above its default or has a fan under manual control
     pub gpu_tuners: Vec<String>,
-    /// a program that can drive the graphics card's fans is running (`startup::gpu_fan_tool`); only
-    /// looked at when a fan is under manual control
-    #[serde(skip)]
-    pub fan_tool_running: bool,
+    /// the running program that can drive the graphics card's fans (`startup::gpu_fan_tool`, named by
+    /// `startup::fan_tool_name`); only looked for when a fan is under manual control. With one running,
+    /// manual mode is its fan curve at work and the speed follows the temperature: the hardware page
+    /// said "fixed at 53 %" on the 13900KS (2026-12-18) while MSI Afterburner's curve ran (42 % at 35 °C)
+    pub fan_tool: Option<String>,
     /// NVIDIA's global "Power management mode" (NVAPI driver settings, read-only); None without an
     /// NVIDIA card
     pub nv_power: Option<crate::nvapi::PowerMode>,
@@ -1831,13 +1837,13 @@ pub fn info() -> HwInfo {
     let raised = gpus.iter().filter_map(|g| g.nv.as_ref()).any(|n| matches!((n.power_limit, n.power_default), (Some(l), Some(d)) if l > d + 5.0));
     let fan_manual = gpus.iter().filter_map(|g| g.nv.as_ref()).any(|n| n.fan_manual.is_some());
     let gpu_tuners = if raised || fan_manual { crate::startup::gpu_tuners() } else { vec![] };
-    let fan_tool_running = fan_manual && crate::procs::exe_names().iter().any(|e| crate::startup::gpu_fan_tool(e));
+    let fan_tool = if fan_manual { crate::procs::exe_names().iter().find(|e| crate::startup::gpu_fan_tool(e)).map(|e| crate::startup::fan_tool_name(e)) } else { None };
     let nv_power = if gpus.iter().any(|g| g.nv.is_some()) { nv_power_mode() } else { None };
     let displays = crate::display::displays();
     let os = os_job.join().unwrap_or_default();
     let bios = crate::bios::firmware(&cpu, &board, &sm);
     let known = crate::known::check(&known_facts(&cpu, &board, &gpus, dev_job.join().unwrap_or_else(|_| crate::known::Devices::default())));
-    HwInfo { cpu, board, memory, gpus, npus, displays, os, batteries, ring0, gpu_tuners, fan_tool_running, nv_power, cpu_recent: None, known, bios }
+    HwInfo { cpu, board, memory, gpus, npus, displays, os, batteries, ring0, gpu_tuners, fan_tool, nv_power, cpu_recent: None, known, bios }
 }
 
 fn known_facts(cpu: &Cpu, board: &Board, gpus: &[GpuInfo], d: crate::known::Devices) -> crate::known::Facts {
@@ -2208,7 +2214,11 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
                 line(&tr!("功耗墙"), &tr!("{p:.0} W（默认 {def:.0} W，可调 {min:.0}–{max:.0} W）", p, def = n.power_default.unwrap_or(0.0), min = n.power_min.unwrap_or(0.0), max = n.power_max.unwrap_or(0.0)));
             }
             if let Some(s) = n.fan_manual {
-                line(&tr!("风扇控制"), &tr!("手动，固定在 {s}%", s));
+                let text = match &h.fan_tool {
+                    Some(tool) => tr!("由 {tool} 按它的风扇曲线控制（读取时 {s}%）", tool, s),
+                    None => tr!("手动，固定在 {s}%", s),
+                };
+                line(&tr!("风扇控制"), &text);
             }
             if let (Some(o), Some(m)) = (n.mem_oc, n.clock_mem_max) {
                 line(&tr!("显存超频"), &tr!("+{o} MHz（现在 {now} MHz，出厂最高 {m} MHz）", o, now = m + o, m));

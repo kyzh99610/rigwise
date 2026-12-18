@@ -919,6 +919,7 @@
   "（默认 {def} W，可调 {min}–{max} W）": " (default {def} W, adjustable {min}–{max} W)",
   "风扇控制": "Fan control",
   "手动，固定在 {s}%": "Manual, fixed at {s}%",
+  "由 {tool} 按它的风扇曲线控制（读取时 {s}%）": "{tool} runs it by its fan curve ({s}% when read)",
   "默认最高频率": "Default max clock",
   "核心 {gpu} MHz · 显存 {mem} MHz": "Core {gpu} MHz · memory {mem} MHz",
   "显存超频": "Memory overclock",

@@ -294,6 +294,23 @@ static RELEASE: AtomicBool = AtomicBool::new(false);
 static LATEST: Mutex<Option<(Snapshot, Instant)>> = Mutex::new(None);
 
 /// The sample from the last few seconds, if the sampler is running.
+/// Memory in use the way Task Manager counts it (total − available − modified), read now:
+/// (in use, total) in bytes. GlobalMemoryStatusEx's load also counts modified pages not yet
+/// written out: on the 13900KS (2026-12-18) the hardware page said 76 % from that, read at start
+/// while the scans ran, and never changed, while Task Manager showed 22.0 / 31.7 GB (69 %).
+pub fn memory_now() -> Option<(u64, u64)> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut q = pdh::Query::new()?;
+    if !q.add("avail", r"\Memory\Available Bytes") || !q.add("modified", r"\Memory\Modified Page List Bytes") || !q.collect() {
+        return None;
+    }
+    let mut st = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    unsafe { GlobalMemoryStatusEx(&mut st) }.ok()?;
+    let total = st.ullTotalPhys;
+    let in_use = total.saturating_sub(q.value("avail")? as u64).saturating_sub(q.value("modified")? as u64);
+    (total > 0).then_some((in_use, total))
+}
+
 pub fn latest() -> Option<Snapshot> {
     LATEST.lock().ok()?.as_ref().filter(|(_, t)| t.elapsed() < Duration::from_secs(5)).map(|(s, _)| s.clone())
 }
@@ -1832,6 +1849,18 @@ fn run(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    /// Memory in use as Task Manager counts it, five times a second apart, to hold against Task
+    /// Manager's Memory line: cargo test --lib live_memory_now -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_memory_now() {
+        for _ in 0..5 {
+            let (used, total) = super::memory_now().expect("memory");
+            println!("{:.1} / {:.1} GB ({:.0} %)", used as f64 / 1073741824.0, total as f64 / 1073741824.0, used as f64 * 100.0 / total as f64);
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
+
     #[test]
     fn curves_keep_seconds_and_minutes() {
         use super::{Reading, Snapshot, history_at, kept, record};

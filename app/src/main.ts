@@ -3532,7 +3532,7 @@ type NpuInfo = { name: string; provider: string; driver_version: string; driver_
 type DisplayInfo = { name: string; connection: string; internal: boolean; indirect: boolean; primary: boolean; width: number; height: number; refresh: number; max_refresh: number; gpu: string; gpu_vendor: string; osd_overclock?: number | null; vrr?: { possible: boolean; on: boolean } | null; hdr?: { on: boolean; bits: number } | null };
 /** one entry of the built-in list of maker-confirmed hardware / firmware defects (known.rs) */
 type Known = { id: string; state: "bad" | "fixed" | "ok" | "unknown" | "none"; area: string; title: string; device: string; detail: string; how: string[]; source: string; url: string };
-type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; batteries: Battery[]; ring0: Ring0Hw; known?: Known[]; bios: BiosFirmware; nv_power?: { value: number; user_set: boolean; frame_cap: number; shader_cache_unlimited?: boolean; shader_cache_bytes?: number } | null };
+type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; batteries: Battery[]; ring0: Ring0Hw; known?: Known[]; bios: BiosFirmware; fan_tool?: string | null; nv_power?: { value: number; user_set: boolean; frame_cap: number; shader_cache_unlimited?: boolean; shader_cache_bytes?: number } | null };
 /** `id` is stable across languages; `renew` (tips about crashes and hardware errors) is the newest event's time. */
 type Tip = { id: string; renew: string; level: string; area: string; title: string; detail: string; how: string[] };
 
@@ -3581,6 +3581,8 @@ type MonTab = "overview" | "cpu" | "procs" | "mem" | "gpu" | "io";
 const H = {
   hw: null as HwInfo | null, hwLoading: false, hwErr: "", tips: null as Tip[] | null, oc: localStorage.getItem("oc-tips") === "1",
   clocking: false, exporting: false,
+  /** memory in use now, % (Task Manager's count), kept current while the hardware page is shown */
+  memLoad: null as number | null,
   snap: null as Snapshot | null, procs: [] as Proc[], monTab: "overview" as MonTab, procSort: "cpu", procDesc: true, procFilter: "",
   monRange: ([60, 600, 86400].includes(Number(localStorage.getItem("mon-range"))) ? Number(localStorage.getItem("mon-range")) : 60) as MonRange,
   rangeHist: null as History | null, rangeAt: 0,
@@ -3831,7 +3833,7 @@ function pageHardware() {
   const used = m.modules.length;
   h += `<h2>${esc(t("内存"))}</h2><div class="panel">
     <div class="big">${fmtSize(m.total)} ${esc(m.modules[0]?.kind ?? "")}</div>
-    <div class="chips">${[m.channels, m.slots ? t("插槽 {used}/{total}", { used, total: m.slots }) : "", m.max_capacity ? t("主板最大支持 {size}", { size: fmtSize(m.max_capacity) }) : "", t("已用 {n}%", { n: m.load })].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>
+    <div class="chips">${[m.channels, m.slots ? t("插槽 {used}/{total}", { used, total: m.slots }) : "", m.max_capacity ? t("主板最大支持 {size}", { size: fmtSize(m.max_capacity) }) : ""].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}<span class="chip" id="hw-mem-load" title="${esc(`${fmtSize(m.used)} / ${fmtSize(m.total)}`)}">${esc(t("已用 {n}%", { n: H.memLoad ?? m.load }))}</span></div>
     ${used ? `<div class="tbl" style="margin-top:12px"><table><tr><th>${esc(t("插槽"))}</th><th>${esc(t("容量"))}</th><th>${esc(t("品牌 / 型号"))}</th><th>${esc(t("标称速度"))}</th><th>${esc(t("正在运行"))}</th><th>${esc(t("额定时序"))}</th><th>Rank</th></tr>
       ${m.modules.map((x) => {
         // the backend already settled the rating (part number first: some boards echo the running speed in SMBIOS)
@@ -3865,7 +3867,7 @@ function pageHardware() {
         ${g.spec ? (g.vendor === "Intel" ? kv(t("着色单元"), esc(t("{n}（{u} 个 Xe 核心）", { n: g.spec.shaders, u: g.spec.units }))) : kv(t("流处理器"), esc(t("{n}（{u} 个计算单元）", { n: g.spec.shaders, u: g.spec.units })))) : ""}
         ${g.mem_bus ? kv(t("显存位宽"), esc(t("{n} 位", { n: g.mem_bus }))) : ""}
         ${nv?.power_limit ? kv(t("功耗墙"), `${fx(nv.power_limit)} W<span class="muted small">${esc(t("（默认 {def} W，可调 {min}–{max} W）", { def: fx(nv.power_default), min: fx(nv.power_min), max: fx(nv.power_max) }))}</span>`) : ""}
-        ${nv?.fan_manual != null ? kv(t("风扇控制"), esc(t("手动，固定在 {s}%", { s: nv.fan_manual }))) : ""}
+        ${nv?.fan_manual != null ? kv(t("风扇控制"), esc(hw.fan_tool ? t("由 {tool} 按它的风扇曲线控制（读取时 {s}%）", { tool: hw.fan_tool, s: nv.fan_manual }) : t("手动，固定在 {s}%", { s: nv.fan_manual }))) : ""}
         ${nv?.clock_gpu_max ? kv(t("默认最高频率"), esc(t("核心 {gpu} MHz · 显存 {mem} MHz", { gpu: fx(nv.clock_gpu_max), mem: fx(nv.clock_mem_max) }))) : ""}
         ${nv?.mem_oc && nv.clock_mem_max ? kv(t("显存超频"), `<span class="warn-text">+${fx(nv.mem_oc)} MHz</span><span class="muted small">${esc(t("（现在 {now} MHz，比出厂最高还高；是调节软件加的偏移）", { now: fx(nv.clock_mem_max + nv.mem_oc) }))}</span>`) : ""}
         ${nv && hw.nv_power ? kv(t("电源管理模式"), nvPowerMode(hw.nv_power.value)) : ""}
@@ -4827,9 +4829,20 @@ function goPage(p: Page) {
   );
   await listen<UpdateStatus>("update", (e) => onUpdate(e.payload));
   // tick the elapsed-time label without re-rendering everything
+  let tick = 0;
   setInterval(() => {
     const el = document.getElementById("job-elapsed");
     if (el && S.job) el.textContent = t("已用 {time}", { time: fmtElapsed(Date.now() - S.job.start) });
+    // the hardware page's memory in use, as Task Manager counts it, every 2 s while it is shown
+    const mem = document.getElementById("hw-mem-load");
+    if (mem && ++tick % 2 === 0 && !document.hidden) {
+      void invoke<[number, number] | null>("memory_in_use").then((r) => {
+        if (!r || !r[1]) return;
+        H.memLoad = Math.round((r[0] / r[1]) * 100);
+        mem.textContent = t("已用 {n}%", { n: H.memLoad });
+        mem.title = `${fmtSize(r[0])} / ${fmtSize(r[1])}`;
+      }).catch(() => {});
+    }
   }, 1000);
   try { appVersion = await getVersion(); renderNav(); } catch { /* shown empty */ }
   try { S.settings = await invoke<Settings>("get_settings"); } catch { /* defaults stay */ }

@@ -919,6 +919,7 @@
   "（默认 {def} W，可调 {min}–{max} W）": " (par défaut {def} W, réglable de {min} à {max} W)",
   "风扇控制": "Contrôle des ventilateurs",
   "手动，固定在 {s}%": "Manuel, fixé à {s} %",
+  "由 {tool} 按它的风扇曲线控制（读取时 {s}%）": "{tool} le pilote selon sa courbe de ventilation ({s} % à la lecture)",
   "默认最高频率": "Fréquence max. par défaut",
   "核心 {gpu} MHz · 显存 {mem} MHz": "GPU {gpu} MHz · mémoire {mem} MHz",
   "显存超频": "Overclocking de la mémoire",

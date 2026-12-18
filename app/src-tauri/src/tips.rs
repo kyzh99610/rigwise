@@ -1281,7 +1281,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
     }
 
     // ---- a graphics-card fan left under manual control with nothing running that drives it
-    if let Some((g, s)) = h.gpus.iter().filter(|_| !h.fan_tool_running).find_map(|g| g.nv.as_ref().and_then(|n| n.fan_manual.map(|s| (n, s)))) {
+    if let Some((g, s)) = h.gpus.iter().filter(|_| h.fan_tool.is_none()).find_map(|g| g.nv.as_ref().and_then(|n| n.fan_manual.map(|s| (n, s)))) {
         // a fan tool that crashes again and again will leave the fans stuck again: better let the card
         // control them (the 13900KS: MSI Afterburner 4.6.7 Beta 2, 6 crashes in 30 days)
         let crashed = h.os.fan_tool_crashes.first();
@@ -1784,10 +1784,10 @@ mod tests {
         assert!(fan(&h).unwrap().how[0].starts_with("FanControl 经常崩溃"));
         h.os.fan_tool_crashes.clear();
         // the program that drives the fans is running: manual mode is its doing
-        h.fan_tool_running = true;
+        h.fan_tool = Some("MSI Afterburner".into());
         assert!(fan(&h).is_none());
         // the card's own control
-        h.fan_tool_running = false;
+        h.fan_tool = None;
         h.gpus[0].nv.as_mut().unwrap().fan_manual = None;
         assert!(fan(&h).is_none());
     }
