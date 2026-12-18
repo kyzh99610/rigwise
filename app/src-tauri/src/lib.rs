@@ -813,6 +813,18 @@ async fn install_vendor_tool(app: AppHandle, state: State<'_, AppState>, tool: S
     .await?
 }
 
+/// 安装 on a peripheral card (guide.rs): a brand app with a checked signer that isn't installed yet.
+#[tauri::command]
+async fn install_peripheral_app(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<String, String> {
+    let guard = begin(&state, tr!("安装外设配套软件"))?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        guide::install(&id, &settings::load(), &Reporter::new(&app, "drivers"))
+    })
+    .await?
+}
+
 #[tauri::command]
 fn open_settings(page: String) -> Result<(), String> {
     const ALLOWED: &[&str] = &["windowsupdate", "windowsupdate-history", "recovery", "network-status", "dateandtime", "storagesense", "windowsupdate-options", "store-updates", "appsfeatures", "display", "windowsupdate-optionalupdates"];
@@ -1682,6 +1694,7 @@ pub fn run() {
             install_smartctl,
             open_vendor_tool,
             install_vendor_tool,
+            install_peripheral_app,
             rescan_devices,
             open_settings,
             hw_info,
