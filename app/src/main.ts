@@ -65,6 +65,9 @@ type BiosStatus = {
 };
 type InstallOutcome = { confirm: string | null; restore_point: string; results: ItemResult[] };
 type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
+type CrashFile = { path: string; size: number; kind: "program" | "regen" | "other"; program: string };
+/** files an unexpected shutdown left holding only zero bytes (crashfiles.rs) */
+type CrashFiles = { crash: { boot_ms: number; files: CrashFile[]; unreadable: number } | null; time: string; need_admin: boolean };
 type CleanResult = { id: string; name: string; freed: number; freed_text: string; deleted: number; skipped: number; message: string };
 type RegIssue = { id: string; category: string; category_name: string; key: string; value: string | null; detail: string; missing: string };
 type RegFixResult = { fixed: number; failed: number; backup: string; messages: string[] };
@@ -127,6 +130,7 @@ const S = {
   busy: null as string | null,
   job: null as Job | null,
   rebootPending: false,
+  crash: null as CrashFiles | null,
 
   apps: null as AppScan | null, appsLoading: false, appsErr: "",
   appSel: new Set<string>(), appStatus: {} as Record<string, Status>, appResults: [] as ItemResult[],
@@ -801,6 +805,76 @@ function scanAll() {
   void scanJunk();
   void scanRegistry();
   void scanStartup();
+  void loadCrashFiles();
+}
+
+// ------------------------------------------------------------------ files an unexpected shutdown left empty
+async function loadCrashFiles() {
+  try {
+    S.crash = await invoke<CrashFiles>("crash_files");
+  } catch {
+    S.crash = null;
+  }
+  render();
+}
+
+const crashCount = () => S.crash?.crash?.files.length ?? 0;
+
+async function crashDelete() {
+  const files = S.crash?.crash?.files.filter((f) => f.kind === "regen") ?? [];
+  if (!files.length) return;
+  const list = files.slice(0, 12).map((f) => f.path).join("\n· ") + (files.length > 12 ? "\n· …" : "");
+  const r = await modal({
+    title: t("删除损坏的临时文件"),
+    body: t("将删除 {n} 个只剩零字节的临时文件、缓存和日志：\n· {list}\n\n只删除和检查时完全一样的文件；正在被使用的会跳过。", { n: files.length, list }),
+    ok: t("删除"),
+  });
+  if (r !== "ok") return;
+  try {
+    const d = await invoke<{ deleted: number; skipped: number }>("crash_files_delete", { paths: files.map((f) => f.path) });
+    toast(d.skipped ? t("删掉了 {n} 个文件，{m} 个没删（正在被使用，或者已经变了）", { n: d.deleted, m: d.skipped }) : t("删掉了 {n} 个文件", { n: d.deleted }), "ok");
+  } catch (e) {
+    toast(errText(e), "bad");
+  }
+  await loadCrashFiles();
+}
+
+async function crashDismiss(bootMs: number) {
+  try {
+    await invoke("crash_files_dismiss", { bootMs });
+  } catch (e) {
+    toast(errText(e), "bad");
+  }
+  await loadCrashFiles();
+}
+
+/** The overview's list of files the last unexpected shutdown left empty, grouped by what to do. */
+function crashFilesHtml() {
+  const c = S.crash;
+  if (c?.need_admin)
+    return `<div class="note warn">${esc(t("这台电脑上次是意外关机的（死机、断电或强制重启）。以管理员身份重新打开机灵，它就能检查关机时正在写的文件有没有坏。"))}
+      <button class="link" data-act="crash-admin">${esc(t("以管理员身份重新打开"))}</button></div>`;
+  const k = c?.crash;
+  if (!c || !k || !k.files.length) return "";
+  const rows = (fs: CrashFile[]) => `<div class="tbl"><table>${fs
+    .map((f) => `<tr><td class="mono">${esc(f.path)}</td><td style="width:90px">${esc(fmtSize(f.size))}</td>
+      <td style="width:80px"><button class="btn sm ghost" data-act="crash-show" data-id="${esc(f.path)}">${esc(t("显示"))}</button></td></tr>`)
+    .join("")}</table></div>`;
+  const item = (title: string, meta: string, fs: CrashFile[], act = "") => `<div class="hw-alert"><span class="dot warn"></span><div class="grow"><b>${esc(title)}</b>
+      <div class="meta">${esc(meta)}</div><details><summary class="muted small">${esc(t("看是哪些文件"))}</summary>${rows(fs)}</details></div>${act}</div>`;
+  const programs = new Map<string, CrashFile[]>();
+  for (const f of k.files.filter((f) => f.kind === "program")) programs.set(f.program, [...(programs.get(f.program) ?? []), f]);
+  const other = k.files.filter((f) => f.kind === "other");
+  const regen = k.files.filter((f) => f.kind === "regen");
+  const items = [
+    ...[...programs].map(([name, fs]) => item(t("{program}：{n} 个程序文件坏了", { program: name, n: fs.length }), t("重新安装 {program} 就能修好：用它的官方安装包覆盖安装一遍。在那之前它可能打不开，或者用到这些文件时出错。", { program: name }), fs)),
+    other.length ? item(t("{n} 个其他文件的内容没了", { n: other.length }), t("设置、数据或快捷方式。有备份的话从备份恢复；属于某个软件的，重新安装或重新设置那个软件。"), other) : "",
+    regen.length ? item(t("{n} 个临时文件、缓存和日志", { n: regen.length }), t("删掉就行，程序用到时会重新生成。"), regen, `<button class="btn sm" data-act="crash-del" ${S.busy ? "disabled" : ""}>${esc(t("删除"))}</button>`) : "",
+  ].join("");
+  return `<h2>${esc(t("意外关机时损坏的文件"))}</h2>
+    <div class="note warn">${esc(t("{time} 意外关机时，有 {n} 个正在写的文件只剩零字节：Windows 记下了它们的大小，内容却还没来得及写到硬盘上。", { time: c.time, n: k.files.length }))}</div>
+    <div class="attn-list">${items}</div>
+    <p><button class="link" data-act="crash-dismiss" data-id="${k.boot_ms}">${esc(t("我知道了，不再显示"))}</button></p>`;
 }
 
 // ------------------------------------------------------------------ disk space
@@ -1690,6 +1764,7 @@ function summarySentence() {
   else if (diskWarn()) todo.push(t("{n} 块硬盘需要注意", { n: diskWarn() }));
   if (junkTotal() > 500 * 1048576) todo.push(t("{size} 垃圾可以清", { size: fmtSize(junkTotal()) }));
   if (hwWarn()) todo.push(t("{n} 条硬件建议", { n: hwWarn() }));
+  if (crashCount()) todo.push(t("{n} 个文件在意外关机时损坏", { n: crashCount() }));
   if (!todo.length && S.catLoading) return t("正在微软官方驱动目录里按硬件 ID 查找…");
   if (!todo.length && catIncomplete()) return t("没发现要处理的事；微软驱动目录这次没查完，驱动是不是最新还不确定。");
   if (!todo.length) return t("一切正常：软件、驱动、系统更新都是最新的，硬盘也健康。");
@@ -1750,6 +1825,7 @@ function pageHome() {
       ${S.scannedAt && !scanning ? `<div class="muted small">${esc(t("上次扫描：{time}", { time: whenText(S.scannedAt) }))}</div>` : ""}</div>
   </div>
   ${attention}
+  ${crashFilesHtml()}
   <div class="cards">
     ${card("apps", t("软件更新"), S.apps ? String(appCount()) : "—", S.apps ? (appCount() ? t("个软件有官方新版") : t("所有软件都是最新")) : notScanned, S.appsLoading, appCount() === 0)}
     ${card("drivers", t("驱动更新"), S.drv ? String(drvCount()) : "—", drvLabel, S.drvLoading || (S.catLoading && !drvCount()), drvCount() === 0 && !catIncomplete())}
@@ -2988,6 +3064,10 @@ document.addEventListener("click", async (ev) => {
     case "ignore-app": void setIgnored(id, true); break;
     case "unignore-app": void setIgnored(id, false); break;
     case "tip-hide": void setTipHidden(id, true); break;
+    case "crash-show": void invoke<string>("crash_files_reveal", { path: id }).then((m) => { if (m) toast(m); }).catch((e) => toast(errText(e), "bad")); break;
+    case "crash-del": void crashDelete(); break;
+    case "crash-dismiss": void crashDismiss(Number(id)); break;
+    case "crash-admin": void askAdmin(t("检查意外关机时损坏的文件")); break;
     case "tip-show": void setTipHidden(id, false); break;
     case "clear-tip-ignore":
       if (S.settings) { S.settings.ignored_tips = []; await saveSettings(); render(); }
