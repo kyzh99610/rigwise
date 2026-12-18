@@ -272,6 +272,9 @@ const STEPS: [string, string[]][] = [
 ];
 
 let appVersion = "";
+/** A settings section to bring into view (`settings-at`): kept for 3 s, because the PawnIO and shared
+ *  memory parts above 关于和更新 grow when their state arrives; dropped when the user scrolls. */
+let settingsAnchor: { id: string; until: number } | null = null;
 
 // ---------------------------------------------------------------- theme (light / dark / follow Windows)
 type Theme = "system" | "light" | "dark";
@@ -1787,7 +1790,7 @@ function renderNav() {
     : "";
   // the running version, which opens 设置 (关于和更新 is there)
   if (appVersion) {
-    $("#side-foot").insertAdjacentHTML("beforeend", `<button class="side-ver" data-act="nav-group" data-group="settings" title="${esc(t("关于和更新"))}">${esc(t("版本 {version}", { version: appVersion }))}${S.update?.phase === "ready" ? ` · <span class="side-new">${esc(t("有新版本"))}</span>` : ""}</button>`);
+    $("#side-foot").insertAdjacentHTML("beforeend", `<button class="side-ver" data-act="settings-at" data-id="set-about" title="${esc(t("关于和更新"))}">${esc(t("版本 {version}", { version: appVersion }))}${S.update?.phase === "ready" ? ` · <span class="side-new">${esc(t("有新版本"))}</span>` : ""}</button>`);
   }
 }
 
@@ -2921,7 +2924,7 @@ const HOME = "https://github.com/kyzh99610/rigwise";
 function updateSettings() {
   const u = S.update;
   const s = S.settings;
-  let h = `<h2>${esc(t("关于和更新"))}</h2><div class="panel">`;
+  let h = `<h2 id="set-about">${esc(t("关于和更新"))}</h2><div class="panel">`;
   if (s) h += toggle("auto_update", t("自动检查并下载新版本"), t("每 6 小时到 GitHub 查一次。下载好后先核对机灵的更新签名、SHA-256 和数字签名，再用 Defender 扫描；你点“重启并更新”才会安装，装好后自动重新打开。"));
   if (u) {
     const working = u.phase === "checking" || u.phase === "downloading" || u.phase === "verifying";
@@ -3028,7 +3031,7 @@ const R0_NOTE: Record<string, string> = { ready: "ok", not_installed: "info", ne
 function ring0Settings() {
   const r = S.r0;
   const busy = !!S.busy;
-  let h = `<h2>${esc(t("底层驱动（PawnIO）"))}</h2><div class="panel">`;
+  let h = `<h2 id="set-pawnio">${esc(t("底层驱动（PawnIO）"))}</h2><div class="panel">`;
   if (!r) return h + (S.r0Err ? `<div class="note bad">${esc(S.r0Err)}</div>` : `<div class="muted">${esc(t("正在检查…"))}</div>`) + `</div>`;
   h += `<div class="note ${R0_NOTE[r.state] ?? "info"}">${esc(r.message)}</div>
     <p class="meta">${t("CPU 温度和实时功耗、内存条 SPD 里的时序表、内存控制器正在跑的实时时序、主板风扇转速，Windows 不允许普通程序读取，需要一个签名过的内核驱动。 这里用的是 <b>PawnIO</b>：开源（GPL-2.0），有微软签名，作者 namazso，LibreHardwareMonitor、Fan Control 等开源监控软件也在用它。 它不会被 Windows Defender 和“易受攻击的驱动程序阻止列表”拦截（老的 WinRing0 会）。")}</p>
@@ -3176,6 +3179,10 @@ function render() {
     if (open.has(s.textContent ?? "")) (s.parentElement as HTMLDetailsElement).open = true;
   });
   main.scrollTop = scroll;
+  if (settingsAnchor) {
+    if (S.page === "settings" && Date.now() < settingsAnchor.until) document.getElementById(settingsAnchor.id)?.scrollIntoView({ block: "start" });
+    else settingsAnchor = null;
+  }
   if (KEEP_FOCUS.includes(focused)) {
     const f = document.getElementById(focused) as HTMLInputElement | null;
     if (f) { f.focus(); if (caret !== null) f.setSelectionRange(caret, caret); }
@@ -3206,6 +3213,12 @@ document.addEventListener("click", async (ev) => {
   switch (el.dataset.act) {
     case "nav": goPage(el.dataset.page as Page); break;
     case "nav-group": goPage(groupTarget(el.dataset.group as Group)); break;
+    // a section of the settings page (the sidebar's version line: 关于和更新; the PawnIO buttons)
+    case "settings-at":
+      settingsAnchor = { id, until: Date.now() + 3000 };
+      $("#main").addEventListener("wheel", () => { settingsAnchor = null; }, { once: true, passive: true });
+      goPage("settings");
+      break;
     case "inst-sort": S.installedSort = id as typeof S.installedSort; patch("installed-list", installedTable()); break;
     case "scan-all": scanAll(); break;
     case "scan-apps": void scanApps(); break;
@@ -4079,7 +4092,7 @@ function amdTurnHtml(tm: LiveTimings) {
 function memRing0(r: Ring0Hw) {
   if (r.state !== "ready") {
     return `<div class="note info" style="margin:12px 0 0">${t("内存条 SPD 里的完整时序表（JEDEC / XMP / EXPO）、内存颗粒厂，以及内存控制器正在跑的<b>实时时序</b>（tCL-tRCD-tRP-tRAS、tRFC、Gear 模式）都要通过 PawnIO 驱动读取。")}${esc(r.message)}
-      <div style="margin-top:6px"><button class="btn sm" data-act="nav" data-page="settings">${esc(r.state === "not_installed" ? t("去设置页安装") : t("去设置页"))}</button></div></div>`;
+      <div style="margin-top:6px"><button class="btn sm" data-act="settings-at" data-id="set-pawnio">${esc(r.state === "not_installed" ? t("去设置页安装") : t("去设置页"))}</button></div></div>`;
   }
   let h = "";
   // live timings
@@ -4291,7 +4304,7 @@ function monOverview(s: Snapshot) {
 /** Why CPU temperature / power / fans aren't shown (empty when they are). */
 function ring0Hint(s: Snapshot) {
   if (!s.ring0) return "";
-  const go = s.ring0_state === "need_admin" ? `<button class="btn sm" data-act="admin">${esc(t("以管理员身份重新打开"))}</button>` : ["disabled", "not_installed", "old_version", "suspended"].includes(s.ring0_state) ? `<button class="btn sm" data-act="nav" data-page="settings">${esc(t("去设置"))}</button>` : "";
+  const go = s.ring0_state === "need_admin" ? `<button class="btn sm" data-act="admin">${esc(t("以管理员身份重新打开"))}</button>` : ["disabled", "not_installed", "old_version", "suspended"].includes(s.ring0_state) ? `<button class="btn sm" data-act="settings-at" data-id="set-pawnio">${esc(t("去设置"))}</button>` : "";
   // CPU power may still come from Windows' energy meter (no admin rights needed): don't list it as missing then
   const text = s.readings.some((r) => r.key === "cpu_pwr")
     ? t("CPU 温度、风扇转速、内存温度：{reason}", { reason: s.ring0 })
