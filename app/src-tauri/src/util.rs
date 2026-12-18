@@ -173,7 +173,8 @@ fn secure_base(base: &Path) -> Result<(), String> {
     };
     if unsafe_now {
         let ms = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-        let aside = base.with_file_name(format!("RigWise.untrusted-{ms}"));
+        let name = base.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let aside = base.with_file_name(format!("{name}.untrusted-{ms}"));
         fs::rename(base, &aside).map_err(|e| tr!("{dir} 不是机灵自己建的，也挪不开：{e}", dir = base.display(), e))?;
         let _ = fs::remove_dir_all(&aside);
         log(&tr!("{dir} 不是只有管理员能改的文件夹（可能是别的程序抢先建的），已经删掉重建", dir = base.display()));
@@ -189,6 +190,22 @@ fn secure_base(base: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A folder an elevated installer unpacks into on its own (NVIDIA's `%SystemDrive%\NVIDIA`): made
+/// only SYSTEM and Administrators can change it before the installer runs, by `secure_base`'s rule
+/// (a folder that isn't admin-only yet is moved aside and deleted). Elevated app only.
+pub fn secure_scratch(p: &Path) -> Result<(), String> {
+    if !is_admin() {
+        return Err(tr!("需要管理员权限"));
+    }
+    secure_base(p)
+}
+
+/// Only SYSTEM, Administrators and TrustedInstaller can change this file or folder (its own
+/// permissions; what they pass down to new files doesn't count). None = unreadable.
+pub fn admin_only(p: &Path) -> Option<bool> {
+    sddl_of(p).map(|s| admin_only_sddl_as(&s, true))
 }
 
 /// The owner and permissions of a file or folder as SDDL text ("O:BAD:PAI(A;OICI;FA;;;SY)…").
@@ -219,9 +236,20 @@ fn sddl_of(p: &Path) -> Option<String> {
 /// them, and every allow entry for anyone else read-only (Explorer's "Continue" button adds a read
 /// entry for the user who clicked it). Unknown rights count as write.
 fn admin_only_sddl(s: &str) -> bool {
+    admin_only_sddl_as(s, false)
+}
+
+/// NT SERVICE\TrustedInstaller, which owns Windows' own folders (System32 …).
+const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+
+/// `admin_only_sddl`; with `this_only`, entries that only pass down to things created inside later
+/// (inherit-only, "IO") are left out: what counts is who can change this file or folder now. A
+/// folder RigWise is going to use itself (`secure_base`) is checked with them.
+fn admin_only_sddl_as(s: &str, this_only: bool) -> bool {
+    let admin_sid = |x: &str| matches!(x, "BA" | "SY" | "S-1-5-32-544" | "S-1-5-18" | TRUSTED_INSTALLER);
     let Some(rest) = s.strip_prefix("O:") else { return false };
     let Some(d) = rest.find("D:") else { return false };
-    if !matches!(&rest[..d], "BA" | "SY" | "S-1-5-32-544" | "S-1-5-18") {
+    if !admin_sid(&rest[..d]) {
         return false;
     }
     let dacl = &rest[d + 2..];
@@ -232,7 +260,10 @@ fn admin_only_sddl(s: &str) -> bool {
         if f.len() < 6 {
             return false;
         }
-        let admin = matches!(f[5], "BA" | "SY" | "S-1-5-32-544" | "S-1-5-18");
+        let admin = admin_sid(f[5]);
+        if this_only && f[1].contains("IO") {
+            return true;
+        }
         match f[0] {
             "D" => true,
             "A" => admin || sddl_rights(f[2]).is_some_and(|r| r & WRITE_RIGHTS == 0),
@@ -791,6 +822,20 @@ pub fn dir_size_older(p: &Path, min_age: Duration) -> (u64, u64) {
 /// Files, folders and links younger than `min_age` are left alone (see `old_enough`).
 /// Returns (bytes freed, files deleted, files skipped).
 pub fn clear_dir(p: &Path, min_age: Duration) -> (u64, u64, u64) {
+    // The elevated app deletes here, and most targets sit where a normal-rights program can make
+    // folders (%TEMP%, C:\AMD, a browser's cache). A target, or a folder in it, swapped for a
+    // junction between the scan and the delete would send an admin delete anywhere. So the target
+    // itself must not be a link, and every file and folder is deleted through a handle opened on
+    // the entry itself (never through a link) whose real path is checked to be inside the target.
+    if is_link(p) {
+        log(&format!("clean: {} is a link or junction, left alone", p.display()));
+        return (0, 0, 0);
+    }
+    let Some(root) = open_entry(p, FILE_READ_ATTRIBUTES).and_then(|f| final_path(&f)) else { return (0, 0, 0) };
+    clear_in(p, &root, min_age)
+}
+
+fn clear_in(p: &Path, root: &str, min_age: Duration) -> (u64, u64, u64) {
     let (mut freed, mut deleted, mut skipped) = (0u64, 0u64, 0u64);
     let Ok(rd) = fs::read_dir(p) else { return (0, 0, 0) };
     for e in rd.flatten() {
@@ -801,9 +846,7 @@ pub fn clear_dir(p: &Path, min_age: Duration) -> (u64, u64, u64) {
             if !entry_old_enough(&path, min_age, false) {
                 continue;
             }
-            if fs::remove_dir(&path).is_err() {
-                let _ = fs::remove_file(&path);
-            }
+            delete_inside(&path, root, false);
             continue;
         }
         if ft.is_dir() {
@@ -812,26 +855,22 @@ pub fn clear_dir(p: &Path, min_age: Duration) -> (u64, u64, u64) {
             if !entry_old_enough(&path, min_age, true) {
                 continue;
             }
-            let (f, d, s) = clear_dir(&path, min_age);
+            // it may have been swapped for a link since it was listed: only go into a real folder
+            // that is still inside the target
+            if is_link(&path) || !open_entry(&path, FILE_READ_ATTRIBUTES).and_then(|f| final_path(&f)).is_some_and(|f| inside(&f, root)) {
+                continue;
+            }
+            let (f, d, s) = clear_in(&path, root, min_age);
             freed += f;
             deleted += d;
             skipped += s;
-            let _ = fs::remove_dir(&path); // only succeeds when now empty
+            delete_inside(&path, root, false); // only succeeds when now empty
         } else if let Ok(m) = e.metadata() {
             if !old_enough(&m, min_age) {
                 continue;
             }
-            let len = m.len();
-            let mut ok = fs::remove_file(&path).is_ok();
-            if !ok && m.permissions().readonly() {
-                let mut perm = m.permissions();
-                #[allow(clippy::permissions_set_readonly_false)]
-                perm.set_readonly(false);
-                let _ = fs::set_permissions(&path, perm);
-                ok = fs::remove_file(&path).is_ok();
-            }
-            if ok {
-                freed += len;
+            if delete_inside(&path, root, m.permissions().readonly()) {
+                freed += m.len();
                 deleted += 1;
             } else {
                 skipped += 1;
@@ -839,6 +878,77 @@ pub fn clear_dir(p: &Path, min_age: Duration) -> (u64, u64, u64) {
         }
     }
     (freed, deleted, skipped)
+}
+
+const DELETE: u32 = 0x0001_0000;
+const FILE_READ_ATTRIBUTES: u32 = 0x80;
+const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+
+/// Open a file or folder itself with `access`, never what a link or junction there points to.
+/// Any sharing, so this never stands in a program's way.
+fn open_entry(p: &Path, access: u32) -> Option<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_ALL: u32 = 0x7;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    fs::OpenOptions::new()
+        .access_mode(access)
+        .share_mode(FILE_SHARE_ALL)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(p)
+        .ok()
+}
+
+/// The real path of an open file ("\\?\C:\Users\…"), lower case, links resolved.
+fn final_path(f: &fs::File) -> Option<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED, GETFINALPATHNAMEBYHANDLE_FLAGS, VOLUME_NAME_DOS};
+    let mut buf = vec![0u16; 1024];
+    for _ in 0..2 {
+        let n = unsafe { GetFinalPathNameByHandleW(HANDLE(f.as_raw_handle()), &mut buf, GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | VOLUME_NAME_DOS.0)) } as usize;
+        if n == 0 {
+            return None;
+        }
+        if n < buf.len() {
+            return Some(String::from_utf16_lossy(&buf[..n]).to_lowercase());
+        }
+        buf.resize(n + 1, 0);
+    }
+    None
+}
+
+fn inside(path: &str, root: &str) -> bool {
+    path.len() > root.len() && path.starts_with(root) && path[root.len()..].starts_with('\\')
+}
+
+/// Delete one file, empty folder or link through a handle on that entry, only when its real path
+/// is inside `root` (a `final_path`). `readonly`: clear the read-only flag first.
+fn delete_inside(p: &Path, root: &str, readonly: bool) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FileBasicInfo, FileDispositionInfo, SetFileInformationByHandle, FILE_ATTRIBUTE_READONLY, FILE_BASIC_INFO, FILE_DISPOSITION_INFO,
+        GetFileInformationByHandleEx,
+    };
+    let access = DELETE | FILE_READ_ATTRIBUTES | if readonly { FILE_WRITE_ATTRIBUTES } else { 0 };
+    let Some(f) = open_entry(p, access) else { return false };
+    if !final_path(&f).is_some_and(|fp| inside(&fp, root)) {
+        log(&format!("clean: {} now leads outside the folder being cleaned, left alone", p.display()));
+        return false;
+    }
+    let h = HANDLE(f.as_raw_handle());
+    if readonly {
+        let mut b = FILE_BASIC_INFO::default();
+        let size = std::mem::size_of::<FILE_BASIC_INFO>() as u32;
+        if unsafe { GetFileInformationByHandleEx(h, FileBasicInfo, &mut b as *mut _ as *mut _, size) }.is_ok() {
+            b.FileAttributes &= !FILE_ATTRIBUTE_READONLY.0;
+            let _ = unsafe { SetFileInformationByHandle(h, FileBasicInfo, &b as *const _ as *const _, size) };
+        }
+    }
+    let d = FILE_DISPOSITION_INFO { DeleteFile: true.into() };
+    // the name goes when the handle closes (and with it any other open with delete sharing)
+    unsafe { SetFileInformationByHandle(h, FileDispositionInfo, &d as *const _ as *const _, std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) }.is_ok()
 }
 
 /// Make a string safe to use as a folder name.
@@ -1236,6 +1346,14 @@ mod stream_tests {
         assert!(!admin_only_sddl("O:BAD:P(A;OICI;FA;;;BA)(A;;XX;;;WD)"));
         // a deny entry only takes rights away
         assert!(admin_only_sddl("O:SYD:P(D;;FA;;;WD)(A;OICI;FA;;;BA)"));
+        // System32 as Windows ships it: TrustedInstaller owns it, CREATOR OWNER's full control and
+        // the users' rights on new files pass down only (IO), which counts for an existing file's
+        // folder but not for a folder RigWise is going to fill
+        let sys32 = "O:S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464D:PAI(A;;0x1301bf;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)(A;OICIIO;GA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)(A;;0x1301bf;;;SY)(A;OICIIO;GA;;;SY)(A;;0x1301bf;;;BA)(A;OICIIO;GA;;;BA)(A;;0x1200a9;;;BU)(A;OICIIO;GXGR;;;BU)(A;OICIIO;GA;;;CO)(A;;0x1200a9;;;AC)(A;OICIIO;GXGR;;;AC)";
+        assert!(admin_only_sddl_as(sys32, true));
+        assert!(!admin_only_sddl_as(sys32, false));
+        // users may add files to the folder itself: never
+        assert!(!admin_only_sddl_as("O:BAD:AI(A;;FA;;;BA)(A;;0x1301bf;;;BU)", true));
         assert!(!admin_only_sddl(""));
         assert!(!admin_only_sddl("O:BA"));
         assert_eq!(sddl_rights("DCLCRPCR"), Some(0x2 | 0x4 | 0x10 | 0x100));

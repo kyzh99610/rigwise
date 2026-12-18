@@ -384,7 +384,8 @@ fn scan_help(out: &mut Vec<RegIssue>) {
     }
 }
 
-pub fn scan(s: &Settings) -> Vec<RegIssue> {
+/// Every issue of every category, as found right now.
+fn find_all() -> Vec<RegIssue> {
     let mut out = Vec::new();
     scan_uninstall(&mut out);
     scan_startup(&mut out);
@@ -393,6 +394,11 @@ pub fn scan(s: &Settings) -> Vec<RegIssue> {
     scan_mui(&mut out);
     scan_fonts(&mut out);
     scan_help(&mut out);
+    out
+}
+
+pub fn scan(s: &Settings) -> Vec<RegIssue> {
+    let mut out = find_all();
     out.retain(|i| !s.ignored_registry.contains(&i.id));
     out.sort_by(|a, b| a.category.cmp(&b.category).then(a.detail.to_lowercase().cmp(&b.detail.to_lowercase())));
     out.dedup_by(|a, b| a.id == b.id);
@@ -455,14 +461,34 @@ fn write_reg_file(path: &Path, body: &str) -> Result<(), String> {
     util::write_atomic(path, bytes).map_err(|e| tr!("写备份失败：{e}", e))
 }
 
-fn backup_root() -> PathBuf {
+/// Where new backups go: the admin-only `%ProgramData%\RigWise` when elevated, because restoring
+/// runs `reg import` with the app's rights and a .reg file planted in a folder a normal-rights
+/// program can write would then change HKLM; the user's data folder otherwise. None = the
+/// admin-only folder couldn't be secured: nothing is deleted.
+fn backup_root() -> Option<PathBuf> {
+    util::private_dir().map(|d| d.join("backups").join("registry"))
+}
+
+/// The user's data folder: backups of a normal-rights copy, and of versions before 0.8.4 also when
+/// elevated. The elevated app restores these only with the desktop user's normal rights.
+fn user_backup_root() -> PathBuf {
     sub_dir("backups").join("registry")
+}
+
+/// The backup folders to list: (root, restored with the app's own rights).
+fn backup_roots() -> Vec<(PathBuf, bool)> {
+    let user = user_backup_root();
+    match backup_root() {
+        Some(p) if p != user => vec![(p, true), (user, false)],
+        Some(p) => vec![(p, true)],
+        None => vec![(user, !util::is_admin())],
+    }
 }
 
 /// A new, empty backup folder named after the time (with milliseconds). `create_dir` fails if
 /// the folder already exists, so two runs can never write into the same folder.
 fn new_backup_dir() -> Result<PathBuf, String> {
-    let root = backup_root();
+    let root = backup_root().ok_or_else(|| tr!("机灵自己的数据文件夹权限没设置好，为了安全没有改注册表"))?;
     fs::create_dir_all(&root).map_err(|e| tr!("建不了备份文件夹：{e}", e))?;
     let base = util::stamp_ms();
     for n in 0..1000 {
@@ -509,12 +535,22 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
         }
     };
     res.backup = dir.to_string_lossy().to_string();
+    // checked again right before anything goes: a program reinstalled since the scan has its files
+    // back, and its entries are no longer about something gone
+    let still: HashSet<String> = find_all().into_iter().map(|i| i.id).collect();
     let mut done: Vec<RegIssue> = Vec::new();
     // rows (as the window shows them) with at least one value that could not be fixed
     let mut failed_rows = HashSet::new();
     // .reg files that must stay: every item whose delete was attempted (done or failed)
     let mut kept = 0usize;
     for (n, i) in issues.iter().enumerate() {
+        if !still.contains(&i.id) {
+            let msg = tr!("扫描之后情况变了（文件又出现了，或这一项已经不在了），没有改动");
+            res.messages.push(tr!("{detail}：{msg}", detail = i.detail, msg));
+            rep.send(&i.id, "error", &msg);
+            failed_rows.insert(row_key(i));
+            continue;
+        }
         rep.send(&i.id, "clean", &tr!("正在备份并修复…"));
         let what = match i.value.as_deref() {
             None => tr!("键 {key}", key = i.key),
@@ -603,8 +639,9 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
 }
 
 pub fn backups() -> Vec<Backup> {
-    let mut v = Vec::new();
-    if let Ok(rd) = fs::read_dir(backup_root()) {
+    let mut v: Vec<Backup> = Vec::new();
+    for (root, _) in backup_roots() {
+        let Ok(rd) = fs::read_dir(&root) else { continue };
         for e in rd.flatten() {
             let p = e.path();
             if !p.is_dir() {
@@ -622,6 +659,10 @@ pub fn backups() -> Vec<Backup> {
                 .and_then(|t| chrono::NaiveDateTime::parse_from_str(t, "%Y%m%d_%H%M%S").ok())
                 .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
                 .unwrap_or_else(|| name.clone());
+            // the same name in both folders: the first (admin-only) one is the one restored
+            if v.iter().any(|b| b.name == name) {
+                continue;
+            }
             v.push(Backup { name, created, count, path: p.to_string_lossy().to_string() });
         }
     }
@@ -633,7 +674,11 @@ pub fn restore(name: &str) -> Result<String, String> {
     if name.contains("..") || name.contains('\\') || name.contains('/') {
         return Err(tr!("备份名不对"));
     }
-    let dir = backup_root().join(name);
+    let (dir, own_rights) = backup_roots()
+        .into_iter()
+        .map(|(root, own)| (root.join(name), own))
+        .find(|(d, _)| d.is_dir())
+        .ok_or_else(|| tr!("找不到这个备份"))?;
     let mut files: Vec<PathBuf> = fs::read_dir(&dir)
         .map_err(|_| tr!("找不到这个备份"))?
         .flatten()
@@ -644,7 +689,14 @@ pub fn restore(name: &str) -> Result<String, String> {
     let (mut ok, mut bad) = (0, 0);
     for f in &files {
         let fs_ = f.to_string_lossy().to_string();
-        match util::run("reg.exe", &["import", &fs_], Duration::from_secs(60)) {
+        let o = if own_rights {
+            util::run("reg.exe", &["import", &fs_], Duration::from_secs(60))
+        } else {
+            // a backup in the user's own folder, which any normal-rights program can change: it is
+            // imported with that user's normal rights, never elevated (HKLM keys can't come back then)
+            crate::elevation::run_as_user("reg.exe", &["import".to_string(), fs_.clone()], Duration::from_secs(60))
+        };
+        match o {
             Ok(o) if o.ok() => ok += 1,
             _ => bad += 1,
         }
@@ -652,6 +704,8 @@ pub fn restore(name: &str) -> Result<String, String> {
     log(&tr!("注册表还原 {name}：成功 {ok}，失败 {bad}", name, ok, bad));
     if bad == 0 {
         Ok(tr!("已还原 {n} 项", n = backup_rows(&dir).unwrap_or(ok)))
+    } else if !own_rights {
+        Err(tr!("还原了 {ok} 项，{bad} 项失败：这个备份放在普通程序也能改的文件夹里（旧版本或普通权限时做的），为了安全只用普通权限还原，HKLM 的项还原不了", ok, bad))
     } else {
         Err(tr!("还原了 {ok} 项，{bad} 项失败（HKLM 的项需要管理员权限）", ok, bad))
     }

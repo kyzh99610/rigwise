@@ -369,7 +369,10 @@ fn catalog_date(id: &str, version: &str) -> Option<DateTime<Utc>> {
         return None;
     }
     let v: serde_json::Value = r.json().ok()?;
-    let s = v.as_array()?.last()?["commit"]["committer"]["date"].as_str()?.to_string();
+    // the newest commit that touched this version's manifests (GitHub lists newest first): a later
+    // commit that changed the installer's hash (an unversioned vendor URL, Logitech) starts the wait
+    // again for the new file
+    let s = v.as_array()?.first()?["commit"]["committer"]["date"].as_str()?.to_string();
     let t = parse_time(&s)?;
     let _g = LOCK.lock();
     let f = dates_file();

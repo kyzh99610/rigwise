@@ -25,7 +25,7 @@ use crate::verify::{self, ScanState, SigState};
 pub(crate) const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 pub(crate) const UNINSTALL_WOW: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
 const WINGET_TIMEOUT: Duration = Duration::from_secs(600);
-const INSTALL_TIMEOUT: Duration = Duration::from_secs(1800);
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(3600);
 
 #[derive(Serialize, Clone, Debug)]
 pub struct InstalledApp {
@@ -459,7 +459,8 @@ fn parse_tables(raw: &str) -> Vec<(bool, Vec<HashMap<String, String>>)> {
         if !is_sep(&lines[i]) {
             continue;
         }
-        let between = lines[last_end..i.saturating_sub(1)].join(" ").to_lowercase();
+        // two separator lines in a row put `last_end` past `i - 1`
+        let between = lines[last_end.min(i - 1)..i - 1].join(" ").to_lowercase();
         let explicit = between.contains("explicit");
         let header = &lines[i - 1];
         let mut starts = vec![0usize];
@@ -1200,7 +1201,7 @@ impl InstallRun {
     }
 }
 
-const TIMEOUT_MSG: &str = tk!("安装超时：30 分钟还没装完，已停止等待。安装程序可能还在后台运行");
+const TIMEOUT_MSG: &str = tk!("安装超时：1 小时还没装完，机灵不再等它了。安装程序可能还在后台运行，也可能已经被结束，这个软件可能没装好。请重启电脑后重新扫描");
 
 /// Run the installer we downloaded and checked.
 fn run_installer(inst: &InstallerInfo, log_dir: &Path) -> InstallRun {
@@ -1210,6 +1211,13 @@ fn run_installer(inst: &InstallerInfo, log_dir: &Path) -> InstallRun {
     let log_file = log_dir.join("installer.log").to_string_lossy().to_string();
     let mut cmd = if matches!(base_type.as_str(), "msi" | "wix") { child_cmd("msiexec.exe") } else { child_cmd(&inst.file) };
     cmd.raw_arg(installer_args(inst, &file, &base_type, &real_type, &log_file));
+    // NSIS and Inno unpack their plug-in DLLs into %TEMP% and load them: the user's %TEMP% is
+    // writable by every normal-rights program, so the elevated installer gets a TEMP of its own in
+    // the (admin-only when elevated) work folder
+    let temp = log_dir.join("tmp");
+    if fs::create_dir_all(&temp).is_ok() {
+        cmd.env("TEMP", &temp).env("TMP", &temp);
+    }
     let o = match util::run_cmd(cmd, INSTALL_TIMEOUT) {
         Ok(o) => o,
         Err(e) => return InstallRun::done(false, false, e),
@@ -1783,6 +1791,12 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
     let item = u.id.as_str();
     let is_winget_src = u.source.eq_ignore_ascii_case("winget");
     let work = sub_dir("downloads").join(format!("{}_{}", util::safe_name(&u.id), util::stamp()));
+    // the elevated app runs what it checked from here: only from the admin-only downloads folder
+    if util::private_dir().is_none() {
+        res.message = tr!("机灵的下载文件夹权限没设置好，为了安全不运行下载的安装程序");
+        rep.send(item, "error", &res.message);
+        return Prepared::done(res, work);
+    }
     let _ = fs::create_dir_all(&work);
     let stop = || abort() || stop_requested(&u.id);
     if stop() {
@@ -1853,7 +1867,8 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
         }
         let run_dl = |a: &Vec<String>| winget_download(a, item, rep, &stop);
         let mut dl = run_dl(&with_scope);
-        if dl.as_ref().map(|o| !o.ok()).unwrap_or(true) && arp.is_some() && !stop() {
+        // a download that stalled isn't tried again without the selectors: it would only stall again
+        if dl.as_ref().map(|o| !o.ok() && !o.timed_out).unwrap_or(true) && arp.is_some() && !stop() {
             let _ = fs::remove_dir_all(&work);
             let _ = fs::create_dir_all(&work);
             dl = run_dl(&args);
@@ -1865,11 +1880,17 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
             Ok(o) if o.ok() => {
                 res.checks.push(tr!("✔ 已从官方地址下载，winget 已核对哈希"));
             }
+            Ok(o) if o.timed_out => {
+                res.message = tr!("下载失败：{n} 分钟没有任何进展，已停止。可能是网络断了或很慢，请稍后再试", n = WINGET_TIMEOUT.as_secs() / 60);
+                rep.send(item, "error", &res.message);
+                remove_winget_temp(&u.id);
+                return Prepared::done(res, work);
+            }
             Ok(o) => {
                 let code = o.code_u32().unwrap_or(0);
                 res.message = tr!("下载失败：{e}", e = winget_error_text(code, &o.stdout, &u.id));
                 rep.send(item, "error", &res.message);
-                let _ = fs::remove_dir_all(&work);
+                remove_winget_temp(&u.id);
                 return Prepared::done(res, work);
             }
             Err(e) => {
@@ -1948,7 +1969,10 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
                     if trust::signer_approved(&u.id, &hash) {
                         res.checks.push(tr!("⚠ 签名者和以前不同（以前是“{old}”），你已确认可以安装这个安装包", old));
                     } else {
-                        res.message = if actual.is_empty() {
+                        res.message = if actual.is_empty() && sig.state == SigState::Unknown {
+                            // Windows couldn't say (a check that failed, or a certificate it doesn't trust)
+                            tr!("已拒绝安装：没法确认新安装包的数字签名（{detail}），也就没法和已装版本的“{old}”比对", detail = sig.detail, old)
+                        } else if actual.is_empty() {
                             tr!("已拒绝安装：已装的版本有“{old}”的数字签名，新安装包却没有有效签名。官方网站被黑、安装包被下毒时常见这种情况", old)
                         } else {
                             tr!("已拒绝安装：签名者变了，已装的版本是“{old}”，新安装包是“{new}”。官方网站被黑、安装包被下毒时常见这种情况", old, new = actual)
@@ -2235,6 +2259,9 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
 /// with the update checks: the waiting time, SHA-256 against the manifest, a valid signature by
 /// `signer` (pinned: there is no installed copy to compare with), and Defender.
 pub fn install_new(id: &str, name: &str, signer: &str, s: &Settings, rep: &Reporter, item: &str) -> Result<String, String> {
+    if util::private_dir().is_none() {
+        return Err(tr!("机灵的下载文件夹权限没设置好，为了安全不运行下载的安装程序"));
+    }
     let work = sub_dir("downloads").join(format!("{}_{}", util::safe_name(id), util::stamp()));
     let _ = fs::create_dir_all(&work);
     let mut keep = false;

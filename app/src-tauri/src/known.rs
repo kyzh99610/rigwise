@@ -148,7 +148,12 @@ fn pci_is(id: &str, ven_dev: &str) -> bool {
 pub fn bios_date(s: &str) -> Option<(u32, u32, u32)> {
     let p: Vec<u32> = s.trim().split('/').map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
     let [m, d, y] = p[..] else { return None };
-    let y = if y < 100 { 2000 + y } else { y };
+    // SMBIOS before 2.3 allowed two digits: "12/31/99" is 1999
+    let y = match y {
+        0..=79 => 2000 + y,
+        80..=99 => 1900 + y,
+        _ => y,
+    };
     ((1..=12).contains(&m) && (1..=31).contains(&d) && y >= 1990).then_some((y, m, d))
 }
 
@@ -430,6 +435,10 @@ fn amd_am5_soc(f: &Facts) -> Known {
 /// The GeForce RTX 50 model number in a card name ("NVIDIA GeForce RTX 5070 Ti" → "5070 TI").
 fn rtx50(name: &str) -> Option<String> {
     let n = name.to_uppercase();
+    // "NVIDIA RTX 5000 Ada Generation" is a workstation card of the Ada generation
+    if !n.contains("GEFORCE") {
+        return None;
+    }
     let r = n.split("RTX ").nth(1)?;
     let digits: String = r.chars().take_while(|c| c.is_ascii_digit()).collect();
     if digits.len() != 4 || !digits.starts_with('5') {

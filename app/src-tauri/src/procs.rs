@@ -229,15 +229,16 @@ pub fn kill(pid: u32, name: &str) -> Result<(), String> {
     // (Windows reuses process numbers), and check the deny-list against the real name.
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
-    if unsafe { QueryFullProcessImageNameW(h.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }.is_ok() {
-        let path = String::from_utf16_lossy(&buf[..len as usize]);
-        let real = path.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
-        if CRITICAL.contains(&real.as_str()) {
-            return Err(tr!("{name} 是 Windows 运行必需的系统进程，结束它会导致蓝屏或注销，已拦下", name = real));
-        }
-        if real != n {
-            return Err(tr!("{name} 已经退出了，这个进程编号现在属于 {real}。没有结束任何程序，请等列表刷新后再试", name, real));
-        }
+    // a name that can't be read can't be checked against the deny-list: end nothing
+    unsafe { QueryFullProcessImageNameW(h.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }
+        .map_err(|_| tr!("读不到这个进程的程序名，为了安全没有结束它"))?;
+    let path = String::from_utf16_lossy(&buf[..len as usize]);
+    let real = path.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
+    if CRITICAL.contains(&real.as_str()) {
+        return Err(tr!("{name} 是 Windows 运行必需的系统进程，结束它会导致蓝屏或注销，已拦下", name = real));
+    }
+    if real != n {
+        return Err(tr!("{name} 已经退出了，这个进程编号现在属于 {real}。没有结束任何程序，请等列表刷新后再试", name, real));
     }
     unsafe { TerminateProcess(h.0, 1) }.map_err(|e| tr!("结束失败：{e}", e))
 }

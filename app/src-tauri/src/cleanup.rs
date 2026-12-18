@@ -303,8 +303,12 @@ fn measure(t: &Target, min_age: Duration) -> (u64, u64) {
             do_files(p).iter().filter(|f| !kept.contains(&do_key(f))).fold((0, 0), |a, f| (a.0 + f.2, a.1 + 1))
         } else if t.use_age {
             util::dir_size_older(p, min_age)
-        } else {
+        } else if t.id == "wu_cache" {
+            // the clean stops Windows Update first, which frees what its service holds open
             util::dir_size(p)
+        } else {
+            // files a running program holds open are skipped by the clean, so they don't count
+            util::dir_size_older(p, Duration::ZERO)
         };
         total.0 += s;
         total.1 += n;
@@ -494,16 +498,22 @@ pub fn scan(s: &Settings) -> Vec<JunkItem> {
     out
 }
 
-fn stop_services(names: &[&str]) {
+/// Stop the services that are running among `names`; returns those (to start them again after).
+fn stop_services(names: &[&str]) -> Vec<String> {
     let list = names.join(",");
-    let _ = util::powershell(
-        "foreach ($n in $env:KU_ARG0.Split(',')) { Stop-Service -Name $n -Force -ErrorAction SilentlyContinue }",
+    let o = util::powershell(
+        "foreach ($n in $env:KU_ARG0.Split(',')) { $s = Get-Service -Name $n -ErrorAction SilentlyContinue; if ($s -and $s.Status -ne 'Stopped') { Stop-Service -Name $n -Force -ErrorAction SilentlyContinue; $n } }",
         &[&list],
         Duration::from_secs(120),
     );
+    let ran: Vec<String> = o.map(|o| o.stdout.lines().map(|l| l.trim().to_string()).filter(|l| names.contains(&l.as_str())).collect()).unwrap_or_default();
+    ran
 }
 
-fn start_services(names: &[&str]) {
+fn start_services(names: &[String]) {
+    if names.is_empty() {
+        return;
+    }
     let list = names.join(",");
     let _ = util::powershell(
         "foreach ($n in $env:KU_ARG0.Split(',')) { Start-Service -Name $n -ErrorAction SilentlyContinue }",
@@ -550,9 +560,8 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
                     r.message = tr!("剩下的 {size} 是 Windows 还在用的文件（例如 Windows 更新或微软商店暂停中、还没下完的下载），Windows 不让删，删了也会重新下载", size = util::fmt_size(after));
                 }
             } else {
-                if t.id == "wu_cache" {
-                    stop_services(&["wuauserv", "bits", "dosvc"]);
-                }
+                // only the services that ran are started again afterwards
+                let stopped = if t.id == "wu_cache" { stop_services(&["wuauserv", "bits", "dosvc"]) } else { Vec::new() };
                 let age = if t.use_age { min_age } else { Duration::ZERO };
                 for p in &t.paths {
                     if !p.exists() {
@@ -588,9 +597,7 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
                         }
                     }
                 }
-                if t.id == "wu_cache" {
-                    start_services(&["wuauserv", "bits", "dosvc"]);
-                }
+                start_services(&stopped);
             }
         } else if id == "recycle_bin" {
             use windows::core::PCWSTR;

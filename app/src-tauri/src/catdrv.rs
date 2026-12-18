@@ -548,7 +548,7 @@ fn product_fits(products: &str, os: &Os) -> bool {
     })
 }
 
-fn ver_cmp(a: &str, b: &str) -> Ordering {
+pub(crate) fn ver_cmp(a: &str, b: &str) -> Ordering {
     let p = |s: &str| s.split('.').map(|x| x.trim().parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
     let (x, y) = (p(a), p(b));
     for i in 0..x.len().max(y.len()) {
@@ -1727,6 +1727,11 @@ fn prepare(d: &CatalogDriver, s: &Settings, rep: &Reporter, r: &mut ItemResult) 
         fail(r, tr!("内部错误"));
         return None;
     }
+    // the elevated app installs what it checked from here: only from the admin-only downloads folder
+    if util::private_dir().is_none() {
+        fail(r, tr!("机灵的下载文件夹权限没设置好，为了安全不运行下载的安装程序"));
+        return None;
+    }
     rep.send(&item, "search", &tr!("正在向微软更新目录要下载地址…"));
     let client = match drivers::http() {
         Ok(c) => c,
@@ -1924,12 +1929,29 @@ pub fn install(d: &CatalogDriver, s: &Settings, rep: &Reporter) -> ItemResult {
         for x in &switched {
             r.checks.push(tr!("✔ {device} 现在用的是 {provider} {version}", device = x.name, provider = d.provider, version = d.version));
         }
-        r.message = if r.reboot { tr!("已装好，重启电脑后完全生效") } else { tr!("已装好，设备已经在用新驱动") };
+        // a device of the same model that didn't switch (and isn't waiting for a restart) is named
+        let left: Vec<&CatDevice> = d
+            .devices
+            .iter()
+            .filter(|x| !switched.iter().any(|y| y.instance == x.instance) && !system::device_waits_for_restart(&x.instance))
+            .collect();
+        for x in &left {
+            r.checks.push(tr!("⚠ {device} 还在用原来的驱动", device = x.name));
+        }
+        r.message = if !left.is_empty() {
+            tr!("部分装好：{done}/{all} 个设备换上了新驱动", done = switched.len(), all = d.devices.len())
+        } else if r.reboot {
+            tr!("已装好，重启电脑后完全生效")
+        } else {
+            tr!("已装好，设备已经在用新驱动")
+        };
         if r.reboot {
             system::mark_reboot_needed(&r.name);
         }
         rep.send(&item, "done", &r.message);
-    } else if code == 3010 {
+    } else if code == 3010 && d.devices.iter().any(|x| system::device_waits_for_restart(&x.instance)) {
+        // 3010 alone also comes when pnputil only added the package to the store: a device must
+        // actually be waiting for the restart
         r.ok = true;
         r.reboot = true;
         r.message = tr!("已装好，重启电脑后生效");
@@ -1949,7 +1971,7 @@ pub fn install(d: &CatalogDriver, s: &Settings, rep: &Reporter) -> ItemResult {
             let same = ver_cmp(&best.version, &d.version) == Ordering::Equal && best.date == d.date;
             (best.inf != cur.inf && !same).then(|| best.clone())
         });
-        let declined = code == 0 || code == 259;
+        let declined = code == 0 || code == 259 || code == 3010;
         let msg = match (declined, other, added.is_empty()) {
             (true, Some(b), true) => tr!("Windows 没有换用这个驱动：它更认这台电脑上已有的 {provider} {version}（{date}）。电脑没有任何改动", provider = b.provider, version = b.version, date = b.date),
             (true, Some(b), false) => tr!("Windows 没有换用这个驱动：它更认这台电脑上已有的 {provider} {version}（{date}）。刚加入的驱动包已删掉，电脑没有任何改动", provider = b.provider, version = b.version, date = b.date),
@@ -1989,7 +2011,26 @@ pub fn newer_running(offers: &[Offered]) -> Vec<Option<String>> {
             (var_str(r.get("DeviceID")), ids, var_str(r.get("PNPClass")).to_lowercase())
         })
         .collect();
-    offers.iter().map(|o| older_than_running(&devs, o, &device_extensions)).collect()
+    // a BIOS capsule is judged against the BIOS that runs, not only the firmware device's driver
+    let bios = if offers.iter().any(is_firmware) { crate::hw::bios_id(&crate::hw::smbios()).1 } else { String::new() };
+    offers
+        .iter()
+        .map(|o| if is_firmware(o) { firmware_older(o, &bios) } else { None }.or_else(|| older_than_running(&devs, o, &device_extensions)))
+        .collect()
+}
+
+fn is_firmware(o: &Offered) -> bool {
+    o.class.eq_ignore_ascii_case("firmware")
+}
+
+/// A BIOS capsule Windows Update offers, against the BIOS that runs now (SMBIOS date). The firmware
+/// device's driver is only the last capsule Windows installed: a BIOS flashed by hand later leaves
+/// it behind (the 13900KS: capsule 10.1.2.1720 of 2022-08-12 under BIOS 4505 of 2025-11-29), so an
+/// offer newer than that driver can still be older than the BIOS. A capsule's INF is dated around
+/// its BIOS's release, so one dated more than `FW_DATE_SLACK` days before the running BIOS is older.
+fn firmware_older(o: &Offered, bios_date: &str) -> Option<String> {
+    let (offer, bios) = (crate::bios::bios_date(&o.date)?, crate::bios::bios_date(bios_date)?);
+    ((bios - offer).num_days() > FW_DATE_SLACK).then(|| tr!("这台电脑正在用的 BIOS（{date}）", date = bios.format("%Y-%m-%d").to_string()))
 }
 
 /// What `newer_running` needs of a Windows Update driver offer.
@@ -2294,6 +2335,13 @@ mod tests {
         ];
         let o = |hwid: &str, title: &str, date: &str, class: &str, model: &str| Offered { hwid: hwid.into(), title: title.into(), date: date.into(), class: class.into(), model: model.into() };
         let none = |_: &str| Vec::new();
+        // a BIOS capsule against the running BIOS's date (SMBIOS form), two weeks' slack
+        let fw = |date: &str| o("UEFI\\RES_{X}", "ASUSTeK - Firmware - 10.1.2.1800", date, "Firmware", "");
+        assert!(firmware_older(&fw("2023-03-01"), "11/29/2025").is_some());
+        assert!(firmware_older(&fw("2025-11-20"), "11/29/2025").is_none());
+        assert!(firmware_older(&fw("2026-11-17"), "11/29/2025").is_none());
+        assert!(firmware_older(&fw(""), "11/29/2025").is_none());
+        assert!(firmware_older(&fw("2023-03-01"), "").is_none());
         // made-up instances have no driver key, so nothing is known and nothing is marked
         assert_eq!(older_than_running(&devs, &o("PCI\\VEN_8086&DEV_2725", "Intel - Net - 1.0.0.1", "2001-01-01", "Net", ""), &none), None);
         // a software component or an unknown ID is never marked; an extension without extensions on the device neither

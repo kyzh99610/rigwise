@@ -807,6 +807,11 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
         return r;
     }
     let item = kb.clone();
+    // the elevated app runs what it checked from here: only from the admin-only downloads folder
+    if util::private_dir().is_none() {
+        fail(&mut r, tr!("机灵的下载文件夹权限没设置好，为了安全不运行下载的安装程序"));
+        return r;
+    }
     rep.send(&item, "search", &tr!("正在微软官方更新目录（catalog.update.microsoft.com）查找 {kb}…", kb));
     let client = match drivers::http() {
         Ok(c) => c,
@@ -827,6 +832,11 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
             return r;
         }
     };
+    // the catalog answers bursts (right after a driver scan) with a page that has no results
+    if html.contains("searchThrottled") {
+        fail(&mut r, tr!("微软更新目录暂时拒绝了查询（短时间内查得太多），请过几分钟再试"));
+        return r;
+    }
     let os = os_info();
     let rev = revision_of(wu_title);
     let mut hits: Vec<(i32, CatalogHit)> = parse_catalog_search(&html)
@@ -884,6 +894,12 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
         let msg = if n > 1 { tr!("正在从微软服务器下载 第 {k}/{n} 个文件 {name}…", k, n, name) } else { tr!("正在从微软服务器下载 {name}…", name) };
         rep.send(&item, "download", &msg);
         let expected = sha1_in_name(&name);
+        // the file name carries the catalog's SHA-1; without one there is nothing to check it against
+        if expected.is_none() {
+            fail(&mut r, tr!("{name} 的文件名里没有微软目录的校验值，没法核对，已拒绝安装", name));
+            cleanup(&dir);
+            return r;
+        }
         let have = dest.exists() && expected.as_ref().map(|e| verify::sha1_file(&dest).ok().as_ref() == Some(e)).unwrap_or(false);
         if !have {
             if let Err(e) = drivers::download_checked(u, &dest, &item, rep, is_microsoft_url) {

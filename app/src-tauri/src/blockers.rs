@@ -240,11 +240,19 @@ pub fn close(app: &str, list: &[Blocker]) -> CloseReport {
         }
     }
     let deadline = Instant::now() + GRACE;
+    let mut hosts: Option<HashMap<u32, (String, String)>> = None;
     for (b, h) in &alive {
         let left = deadline.saturating_duration_since(Instant::now()).as_millis() as u32;
         if unsafe { WaitForSingleObject(h.0, left) } == WAIT_OBJECT_0 {
             util::log(&tr!("{app}：{name} 已退出", app, name = b.label));
             rep.closed.push(b.label.clone());
+            continue;
+        }
+        // a process that still runs a service (one host can run several, and only the one we
+        // stopped would be started again) is never ended by force
+        if hosts.get_or_insert_with(service_pids).contains_key(&b.pid) {
+            util::log(&tr!("{app}：{name} 里还有后台服务在运行，没有强行结束它", app, name = b.label));
+            rep.failed.push(tr!("{name}：里面还有别的后台服务在运行，没有强行结束它", name = b.label));
             continue;
         }
         match crate::procs::kill(b.pid, &b.exe.to_lowercase()) {

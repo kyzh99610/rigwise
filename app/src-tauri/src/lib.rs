@@ -124,13 +124,23 @@ async fn reboot_pending() -> Result<bool, String> {
     blocking(system::reboot_pending).await
 }
 
+/// Refused while an install, a clean or a repair runs: a restart or a relaunch would cut it off.
+fn idle(state: &AppState) -> Result<(), String> {
+    match state.busy.lock().map_err(|_| tr!("内部错误"))?.as_ref() {
+        Some(cur) => Err(tr!("正在{cur}，请等它完成再操作", cur)),
+        None => Ok(()),
+    }
+}
+
 #[tauri::command]
-async fn reboot_now() -> Result<(), String> {
+async fn reboot_now(state: State<'_, AppState>) -> Result<(), String> {
+    idle(&state)?;
     blocking(system::reboot_now).await?
 }
 
 #[tauri::command]
-fn relaunch_admin(app: AppHandle) -> Result<(), String> {
+fn relaunch_admin(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    idle(&state)?;
     // the elevated copy has to take the single-instance lock itself
     instance::release();
     let child = match elevation::relaunch_elevated() {
@@ -325,13 +335,19 @@ fn approve_install(kind: String, id: String, value: String) -> Result<(), String
 /// The user's click on 关闭这些程序并重试: close the old version's programs that kept an update out
 /// (blockers.rs). Stopping a service needs admin rights.
 #[tauri::command]
-async fn close_blockers(id: String, blockers: Vec<blockers::Blocker>) -> Result<blockers::CloseReport, String> {
+async fn close_blockers(state: State<'_, AppState>, id: String, blockers: Vec<blockers::Blocker>) -> Result<blockers::CloseReport, String> {
     if blockers.iter().any(|b| !b.service.is_empty()) && !util::is_admin() {
         return Err("NEED_ADMIN".into());
     }
+    // a job of its own: nothing else starts while programs are being closed
+    let guard = begin(&state, tr!("关闭占用的程序"))?;
     let apps = blockers.iter().map(|b| b.label.as_str()).collect::<Vec<_>>().join(", ");
     util::log(&tr!("用户确认：关闭 {id} 旧版本还在运行的程序（{apps}），然后重新安装", id, apps));
-    blocking(move || blockers::close(&id, &blockers)).await
+    blocking(move || {
+        let _g = guard;
+        blockers::close(&id, &blockers)
+    })
+    .await
 }
 
 /// Start the services `close_blockers` stopped, when the retry they were stopped for can't run.

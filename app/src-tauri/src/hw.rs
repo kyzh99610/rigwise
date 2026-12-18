@@ -1258,13 +1258,17 @@ fn gpus() -> Vec<GpuInfo> {
         let spec = if d.VendorId == 0x10DE { None } else { crate::gpudb::spec(&name, chip.as_ref(), d.DedicatedVideoMemory as u64) };
         let lanes = crate::pcie::board_lanes(&name, chip.as_ref());
         let nvm = if d.VendorId == 0x10DE && !nv.is_empty() {
+            // by bus, then by name; the only card left only when there is just one: never another
+            // card's readings
             let k = bus
                 .and_then(|b| nv.iter().position(|g| g.bus == Some(b)))
                 .or_else(|| nv.iter().position(|g| g.name == name || g.name.starts_with(&format!("{name} #"))))
-                .unwrap_or(0);
-            let mut g = nv.remove(k);
-            g.pcie_max = crate::pcie::cap_text(&g.pcie_max, lanes);
-            Some(g)
+                .or_else(|| (nv.len() == 1).then_some(0));
+            k.map(|k| {
+                let mut g = nv.remove(k);
+                g.pcie_max = crate::pcie::cap_text(&g.pcie_max, lanes);
+                g
+            })
         } else {
             None
         };
@@ -1432,6 +1436,11 @@ fn parse_kp41(xml: &str) -> (u32, u32, Option<chrono::DateTime<chrono::Utc>>, Ve
     let (mut n, mut bsod, mut last, mut stops) = (0, 0, None, vec![]);
     let field = |ev: &str, name: &str| ev.split(&format!("<Data Name='{name}'>")).nth(1).and_then(|r| r.split('<').next()).map(|v| v.trim().to_string());
     for ev in xml.split("<Event ").skip(1) {
+        // power lost while the PC slept (a laptop's battery ran flat, the plug pulled): not a crash
+        let slept = field(ev, "SleepInProgress").is_some_and(|v| v != "0") && field(ev, "BugcheckCode").is_none_or(|v| v == "0");
+        if slept {
+            continue;
+        }
         n += 1;
         let time = ev
             .split("SystemTime='")

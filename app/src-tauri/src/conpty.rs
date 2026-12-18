@@ -180,6 +180,24 @@ impl Drop for Pty {
 /// Run `program args` in a pseudo console. `on_text` gets the plain text of each piece of output as
 /// it comes; `cancel` is asked about four times a second and ends the program (and anything it
 /// started) when it says yes. The program is killed after `timeout`.
+/// `program` with a folder as it is; a bare name from the folders on PATH (absolute ones only),
+/// with ".exe" added when it has no extension. App Execution Aliases (winget) are reparse points
+/// that can't be followed, so only the entry itself must exist.
+fn resolve(program: &str) -> Option<std::path::PathBuf> {
+    let p = std::path::Path::new(program);
+    if p.components().count() > 1 {
+        return Some(p.to_path_buf());
+    }
+    let name = if p.extension().is_some() { program.to_string() } else { format!("{program}.exe") };
+    std::env::var_os("PATH")?
+        .to_string_lossy()
+        .split(';')
+        .map(|d| std::path::PathBuf::from(d.trim().trim_matches('"')))
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join(&name))
+        .find(|f| std::fs::symlink_metadata(f).is_ok())
+}
+
 pub fn run(program: &str, args: &[String], timeout: Duration, mut on_text: impl FnMut(&str), cancel: impl Fn() -> bool) -> Result<ConOut, String> {
     let (in_read, in_write) = std::io::pipe().map_err(|e| e.to_string())?;
     let (mut out_read, out_write) = std::io::pipe().map_err(|e| e.to_string())?;
@@ -221,10 +239,14 @@ pub fn run(program: &str, args: &[String], timeout: Duration, mut on_text: impl 
     let mut line: Vec<u16> = std::iter::once(quote(program)).chain(args.iter().map(|a| quote(a))).collect::<Vec<_>>().join(" ").encode_utf16().collect();
     line.push(0);
     let env = env_block();
+    // CreateProcessW without an application name looks in the current folder first: find the
+    // program on PATH ourselves, the way Rust's Command does
+    let exe = resolve(program).ok_or_else(|| tr!("无法启动 {program}：{e}", program, e = "PATH"))?;
+    let exe_w = windows::core::HSTRING::from(exe.as_os_str());
     let mut pi = PROCESS_INFORMATION::default();
     let made = unsafe {
         CreateProcessW(
-            None,
+            &exe_w,
             Some(PWSTR(line.as_mut_ptr())),
             None,
             None,
@@ -264,7 +286,9 @@ pub fn run(program: &str, args: &[String], timeout: Duration, mut on_text: impl 
             }
         }
     });
-    let start = Instant::now();
+    // `timeout` counts from the program's last output: a big download that keeps drawing its
+    // progress bar may take as long as it needs
+    let mut last_output = Instant::now();
     let mut text = String::new();
     let mut pending: Vec<u8> = Vec::new();
     let (mut timed_out, mut cancelled) = (false, false);
@@ -293,13 +317,16 @@ pub fn run(program: &str, args: &[String], timeout: Duration, mut on_text: impl 
             break;
         }
         match rx.recv_timeout(Duration::from_millis(250)) {
-            Ok(b) => take(b, &mut pending, &mut text),
+            Ok(b) => {
+                last_output = Instant::now();
+                take(b, &mut pending, &mut text)
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {}
         }
         if cancel() {
             cancelled = true;
-        } else if start.elapsed() > timeout {
+        } else if last_output.elapsed() > timeout {
             timed_out = true;
         }
         if cancelled || timed_out {

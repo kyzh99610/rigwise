@@ -507,7 +507,8 @@ const REGEN_EXT: &[&str] = &["tmp", "temp", "log", "etl", "pf", "pma", "dmp", "o
 /// Sorts a damaged file: ("regen" | "program" | "other", program name). `apps` are install
 /// folders (lower case, ending in a backslash) with the program's name, the longest first.
 fn classify(path: &str, apps: &[(String, String)], program_roots: &[String]) -> (&'static str, String) {
-    let lower = path.to_lowercase();
+    // ASCII lower case keeps every byte where it was, so `path` can be sliced at `lower`'s offsets
+    let lower = path.to_ascii_lowercase();
     let mut parts: Vec<&str> = lower.split('\\').collect();
     let name = parts.pop().unwrap_or("");
     let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
@@ -531,14 +532,14 @@ fn classify(path: &str, apps: &[(String, String)], program_roots: &[String]) -> 
 fn program_roots() -> Vec<String> {
     let mut v: Vec<String> = ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"].iter().map(|k| util::env(k)).collect();
     v.push(format!("{}\\Programs", util::env("LOCALAPPDATA")));
-    v.into_iter().filter(|r| r.len() > 3).map(|r| format!("{}\\", r.trim_end_matches('\\').to_lowercase())).collect()
+    v.into_iter().filter(|r| r.len() > 3).map(|r| format!("{}\\", r.trim_end_matches('\\').to_ascii_lowercase())).collect()
 }
 
 fn app_dirs() -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = crate::apps::installed_apps()
         .into_iter()
         .filter(|a| !a.dir.is_empty() && !crate::apps::is_shared_dir(&a.dir))
-        .map(|a| (format!("{}\\", a.dir.trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase()), a.name))
+        .map(|a| (format!("{}\\", a.dir.trim_end_matches(['\\', '/']).replace('/', "\\").to_ascii_lowercase()), a.name))
         .collect();
     v.sort_by_key(|(d, _)| std::cmp::Reverse(d.len()));
     v

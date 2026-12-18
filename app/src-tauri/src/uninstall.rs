@@ -193,8 +193,16 @@ pub fn uninstall(t: &Target, rep: &Reporter) -> Result<String, String> {
     if !user_entry && !admin {
         return Err("NEED_ADMIN".into());
     }
+    // a machine-wide entry runs its uninstaller elevated only when no normal-rights program could
+    // have swapped that exe or put a DLL beside it; one in a folder users can write (Steam's, whose
+    // games all uninstall through steam.exe) runs with the user's normal rights instead
+    let dir = p.exe.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+    let exposed = admin && !user_entry && !(util::admin_only(&p.exe) == Some(true) && util::admin_only(&dir) == Some(true));
+    if exposed {
+        log(&tr!("卸载 {name}：卸载程序 {exe} 所在的文件夹普通程序也能改，只用普通权限运行它", name, exe = p.exe.display().to_string()));
+    }
     // a per-user entry runs with the user's normal rights (see the module comment)
-    let as_user = user_entry && admin;
+    let as_user = (user_entry && admin) || exposed;
     let temp = if admin && !as_user {
         let base = util::private_dir().ok_or_else(|| tr!("机灵自己的数据文件夹权限没设置好"))?;
         let d = base.join(format!("uninstall-{}", util::stamp_ms()));
@@ -210,7 +218,9 @@ pub fn uninstall(t: &Target, rep: &Reporter) -> Result<String, String> {
         let _ = std::fs::remove_dir_all(d);
     }
     let (ended, code) = r.map_err(|e| {
-        if as_user {
+        if exposed {
+            tr!("{name} 的卸载程序放在普通程序也能改动的文件夹里（{dir}），为了安全机灵只用普通权限运行它，但它没能启动（它可能要管理员权限）：{e}。可以在 Windows 设置 → 应用 → 安装的应用 里卸载它", name, dir = dir.display().to_string(), e)
+        } else if as_user {
             tr!("{name} 是只给你这个账户装的软件，要用普通权限卸载，但没能启动：{e}。可以在 Windows 设置 → 应用 → 安装的应用 里卸载它", name, e)
         } else {
             e
@@ -270,5 +280,21 @@ mod tests {
         // what can't be uninstalled here
         assert!(protected("Microsoft Edge WebView2 Runtime") && protected("RigWise") && protected("机灵 RigWise"));
         assert!(!protected("RigWiser Tools") && !protected("Google Chrome"));
+    }
+
+    /// Which machine-wide uninstallers on this PC the elevated app would run (their exe and folder
+    /// admin-only): `cargo test --lib live_uninstall_admin_only -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_uninstall_admin_only() {
+        use winreg::RegKey;
+        for a in apps::installed_apps().iter().filter(|a| a.removable && a.scope == "machine") {
+            let t = Target { key_name: a.key_name.clone(), scope: a.scope.clone(), x86: a.x86 };
+            let (hive, path) = entry_key(&t);
+            let Ok(k) = RegKey::predef(hive).open_subkey(&path) else { continue };
+            let Some(p) = plan(&apps::reg_str(&k, "UninstallString"), apps::reg_u32(&k, "WindowsInstaller") == 1, &t.key_name) else { continue };
+            let dir = p.exe.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+            println!("{:<5} {:<5} {} · {}", format!("{:?}", util::admin_only(&p.exe)), format!("{:?}", util::admin_only(&dir)), a.name, p.exe.display());
+        }
     }
 }
