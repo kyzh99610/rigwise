@@ -3519,9 +3519,12 @@ type Timings = {
   cl: number; rcd: number; rcd_wr: number | null; rp: number; ras: number; rc: number; cwl: number | null; wr: number | null; rtp: number | null;
   faw: number | null; rrd_s: number | null; rrd_l: number | null; wtr_s: number | null; wtr_l: number | null; rfc: number | null; rfc_ns: number | null;
   refi: number | null; cke: number | null; xp: number | null; rdrd: number[] | null; rdwr: number[] | null; wrrd: number[] | null; wrwr: number[] | null;
+  amd_turn: AmdTurn | null;
 };
+/** AMD turnarounds: read→read / write→write as [SCL, SC, SD, DD], read→write / write→read one value each */
+type AmdTurn = { rdrd: number[]; wrwr: number[]; rdwr: number; wrrd: number };
 type MemChannel = { label: string; dimms: number[]; ranks: number[]; t: Timings };
-type LiveTimings = { source: string; ddr: string; speed: number | null; gear: string; cmd_rate: string; bclk: number | null; channels: MemChannel[]; uniform: boolean; verified: boolean; note: string };
+type LiveTimings = { source: string; ddr: string; speed: number | null; gear: string; cmd_rate: string; bclk: number | null; channels: MemChannel[]; uniform: boolean; verified: boolean; note: string; pstate: number | null };
 type PowerInfo = {
   tjmax: number | null; tcc_offset: number | null; pl1: number | null; pl1_on: boolean; pl2: number | null; pl2_on: boolean; tau: number | null;
   locked: boolean; tdp: number | null; mmio_pl1: number | null; mmio_pl2: number | null;
@@ -4047,6 +4050,32 @@ function timingRows(tm: Timings) {
   return rows.filter((r) => r[1] !== "—");
 }
 
+/** AMD's turnarounds, which count differently from Intel's. The BIOS trains each memory controller on its
+ *  own, so a value can differ between them (the 9700X: read→write 19 on UMC 0, 20 on UMC 1); such a cell
+ *  shows one value per controller. The main timings stay one table when only these differ. */
+function amdTurnHtml(tm: LiveTimings) {
+  const chs = tm.channels.filter((c) => c.t.amd_turn);
+  if (!chs.length) return "";
+  const turns = chs.map((c) => c.t.amd_turn!);
+  let differ = false;
+  const v = (f: (a: AmdTurn) => number) => {
+    const xs = turns.map(f);
+    if (xs.every((x) => x === xs[0])) return `${xs[0]}`;
+    differ = true;
+    return xs.join(" / ");
+  };
+  const tags = ["SCL", "SC", "SD", "DD"];
+  const cols = [t("同 bank group"), t("不同 bank group"), t("同一条内存的另一个 rank"), t("不同内存条")];
+  const row = (label: string, f: (a: AmdTurn) => number[]) => `<tr><td>${esc(label)}</td>${tags.map((_, i) => `<td class="mono">${v((a) => f(a)[i])}</td>`).join("")}</tr>`;
+  const body = `${row(t("读→读 (RDRD)"), (a) => a.rdrd)}${row(t("写→写 (WRWR)"), (a) => a.wrwr)}
+    <tr><td>${esc(t("读→写 (RDWR)"))}</td><td class="mono" colspan="4">${v((a) => a.rdwr)}</td></tr>
+    <tr><td>${esc(t("写→读 (WRRD)"))}</td><td class="mono" colspan="4">${v((a) => a.wrrd)}</td></tr>`;
+  return `<details><summary>${esc(t("换向时序（turnaround）"))}</summary><div class="tbl" style="margin-top:8px"><table>
+    <tr><th></th>${cols.map((c, i) => `<th>${esc(c)} <span class="mono muted">${tags[i]}</span></th>`).join("")}</tr>${body}</table></div>
+    <p class="muted small">${esc(t("AMD 内存控制器的换向时序计法和 Intel 不同，数字不能直接和 Intel 平台的比较。读→写、写→读各只有一个值，所有情况共用。列名旁边的 SCL / SC / SD / DD 是 ZenTimings 里的叫法（如 tRDRDSCL）。"))}</p>
+    ${differ ? `<p class="muted small">${esc(t("写着几个数字的格子是各个内存控制器（{list}）的值：BIOS 训练内存时给它们定得不一样。", { list: chs.map((c) => c.label).join(" / ") }))}</p>` : ""}</details>`;
+}
+
 function memRing0(r: Ring0Hw) {
   if (r.state !== "ready") {
     return `<div class="note info" style="margin:12px 0 0">${t("内存条 SPD 里的完整时序表（JEDEC / XMP / EXPO）、内存颗粒厂，以及内存控制器正在跑的<b>实时时序</b>（tCL-tRCD-tRP-tRAS、tRFC、Gear 模式）都要通过 PawnIO 驱动读取。")}${esc(r.message)}
@@ -4058,7 +4087,7 @@ function memRing0(r: Ring0Hw) {
   h += `<h3 style="margin:16px 0 6px">${esc(t("实时时序"))}<span class="muted small">${esc(t("（内存控制器此刻真正在用的数值）"))}</span></h3>`;
   if (tm) {
     const chs = tm.uniform ? tm.channels.slice(0, 1) : tm.channels;
-    h += `<div class="chips">${[tm.ddr, tm.speed ? `${fx(tm.speed)} MT/s` : "", tm.gear, tm.cmd_rate ? t("指令速率 {cr}", { cr: tm.cmd_rate }) : "", tm.bclk ? t("外频 {n} MHz", { n: fx(tm.bclk, 2) }) : "", tm.uniform && tm.channels.length > 1 ? t("{n} 个通道时序相同", { n: tm.channels.length }) : ""].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>`;
+    h += `<div class="chips">${[tm.ddr, tm.speed ? `${fx(tm.speed)} MT/s` : "", tm.gear, tm.cmd_rate ? t("指令速率 {cr}", { cr: tm.cmd_rate }) : "", tm.bclk ? t("外频 {n} MHz", { n: fx(tm.bclk, 2) }) : "", tm.pstate ? t("内存控制器 P-state {n}", { n: tm.pstate }) : "", tm.uniform && tm.channels.length > 1 ? t("{n} 个通道时序相同", { n: tm.channels.length }) : ""].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>`;
     // a layout checked on real hardware says so in blue; an unchecked one warns in yellow
     if (tm.note) h += `<div class="note ${tm.verified ? "info" : "warn"}" style="margin-top:8px">${esc(tm.note)}</div>`;
     if (chs.length) {
@@ -4073,11 +4102,10 @@ function memRing0(r: Ring0Hw) {
           <tr><td>${esc(t("读→读 (RDRD)"))}</td><td class="mono">${q(c0.rdrd)}</td></tr><tr><td>${esc(t("读→写 (RDWR)"))}</td><td class="mono">${q(c0.rdwr)}</td></tr>
           <tr><td>${esc(t("写→读 (WRRD)"))}</td><td class="mono">${q(c0.wrrd)}</td></tr><tr><td>${esc(t("写→写 (WRWR)"))}</td><td class="mono">${q(c0.wrwr)}</td></tr></table></div></details>`;
       }
+      h += amdTurnHtml(tm);
     }
-    // the command rate is shown where its register is checked (Intel 12th–14th gen and Tiger Lake, AMD DDR4);
-    // on AMD DDR5 its bit is not confirmed (the 8700G runs 1T, nothing to tell the bits apart)
+    // the command rate is shown where its register is checked (Intel 12th–14th gen and Tiger Lake, AMD)
     const src = tm.cmd_rate ? t("来源：{source}。单位是内存时钟周期。", { source: tm.source })
-      : H.hw?.cpu.vendor !== "GenuineIntel" && tm.ddr === "DDR5" ? t("来源：{source}。单位是内存时钟周期。DDR5 的指令速率（1T/2T）在 AMD 内存控制器里用哪一位还没核对过，这里不显示，免得猜错。", { source: tm.source })
       : t("来源：{source}。单位是内存时钟周期。这一代平台的指令速率（1T/2T）寄存器还没有核对过，这里不显示，免得猜错。", { source: tm.source });
     h += `<p class="muted small">${esc(src)}</p>`;
   } else {

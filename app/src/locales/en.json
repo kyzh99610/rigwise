@@ -1053,7 +1053,6 @@
   "写→读 (WRRD)": "Write→read (WRRD)",
   "写→写 (WRWR)": "Write→write (WRWR)",
   "来源：{source}。单位是内存时钟周期。": "Source: {source}. Values are in memory clock cycles.",
-  "来源：{source}。单位是内存时钟周期。DDR5 的指令速率（1T/2T）在 AMD 内存控制器里用哪一位还没核对过，这里不显示，免得猜错。": "Source: {source}. Values are in memory clock cycles. Which bit of AMD's memory controller holds the DDR5 command rate (1T/2T) hasn't been confirmed yet, so it isn't shown here rather than risk guessing wrong.",
   "来源：{source}。单位是内存时钟周期。这一代平台的指令速率（1T/2T）寄存器还没有核对过，这里不显示，免得猜错。": "Source: {source}. Values are in memory clock cycles. The command rate (1T/2T) register hasn't been checked for this platform generation yet, so it isn't shown here rather than risk guessing wrong.",
   "读不到实时时序": "Can't read live timings",
   "内存条 SPD": "Memory module SPD",
@@ -3645,5 +3644,12 @@
   "西数/闪迪 SSD 的固件用官方 Dashboard 升级，西数和闪迪拆分后由闪迪（Sandisk）发布": "Update WD/SanDisk SSD firmware with the official Dashboard, published by Sandisk since WD and SanDisk split",
   "其余 {size} 留给了硬件（固件、核显等），任务管理器里叫“为硬件保留的内存”": "The other {size} is kept for the hardware (firmware, integrated graphics and the like); Task Manager calls it “Hardware reserved”",
   "Windows 可用 {size}": "Windows can use {size}",
-  "{installed}（Windows 可用 {usable}）": "{installed} (Windows can use {usable})"
+  "{installed}（Windows 可用 {usable}）": "{installed} (Windows can use {usable})",
+  "同 bank group": "Same bank group",
+  "不同 bank group": "Different bank group",
+  "同一条内存的另一个 rank": "Other rank, same module",
+  "不同内存条": "Different module",
+  "AMD 内存控制器的换向时序计法和 Intel 不同，数字不能直接和 Intel 平台的比较。读→写、写→读各只有一个值，所有情况共用。列名旁边的 SCL / SC / SD / DD 是 ZenTimings 里的叫法（如 tRDRDSCL）。": "AMD's memory controller counts turnarounds differently from Intel's, so these numbers can't be compared with an Intel platform's. Read→write and write→read have one value each, used in every case. SCL / SC / SD / DD next to the column names are ZenTimings' names (as in tRDRDSCL).",
+  "写着几个数字的格子是各个内存控制器（{list}）的值：BIOS 训练内存时给它们定得不一样。": "Cells with several numbers show each memory controller's value ({list}): the BIOS set them differently when it trained the memory.",
+  "内存控制器 P-state {n}": "Memory controller P-state {n}"
 }

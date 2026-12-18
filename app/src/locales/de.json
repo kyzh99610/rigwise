@@ -1053,7 +1053,6 @@
   "写→读 (WRRD)": "Schreiben→Lesen (WRRD)",
   "写→写 (WRWR)": "Schreiben→Schreiben (WRWR)",
   "来源：{source}。单位是内存时钟周期。": "Quelle: {source}. Einheit sind Speichertaktzyklen.",
-  "来源：{source}。单位是内存时钟周期。DDR5 的指令速率（1T/2T）在 AMD 内存控制器里用哪一位还没核对过，这里不显示，免得猜错。": "Quelle: {source}. Einheit sind Speichertaktzyklen. In welchem Bit des AMD-Speichercontrollers die DDR5-Command-Rate (1T/2T) steht, ist noch nicht geprüft; sie wird hier nicht angezeigt, um nichts Falsches zu raten.",
   "来源：{source}。单位是内存时钟周期。这一代平台的指令速率（1T/2T）寄存器还没有核对过，这里不显示，免得猜错。": "Quelle: {source}. Einheit sind Speichertaktzyklen. Das Register für die Command Rate (1T/2T) ist für diese Plattformgeneration noch nicht geprüft; sie wird hier nicht angezeigt, um nichts Falsches zu raten.",
   "读不到实时时序": "Echtzeit-Timings nicht lesbar",
   "内存条 SPD": "SPD der Speichermodule",
@@ -3645,5 +3644,12 @@
   "西数/闪迪 SSD 的固件用官方 Dashboard 升级，西数和闪迪拆分后由闪迪（Sandisk）发布": "Die Firmware von WD-/SanDisk-SSDs aktualisieren Sie mit dem offiziellen Dashboard, das seit der Aufspaltung von WD und SanDisk von Sandisk veröffentlicht wird",
   "其余 {size} 留给了硬件（固件、核显等），任务管理器里叫“为硬件保留的内存”": "Die übrigen {size} hält die Hardware zurück (Firmware, integrierte Grafik usw.); der Task-Manager nennt das „Für Hardware reserviert“",
   "Windows 可用 {size}": "Für Windows nutzbar: {size}",
-  "{installed}（Windows 可用 {usable}）": "{installed} (für Windows nutzbar: {usable})"
+  "{installed}（Windows 可用 {usable}）": "{installed} (für Windows nutzbar: {usable})",
+  "同 bank group": "Gleiche Bank Group",
+  "不同 bank group": "Andere Bank Group",
+  "同一条内存的另一个 rank": "Anderer Rank, gleiches Modul",
+  "不同内存条": "Anderes Speichermodul",
+  "AMD 内存控制器的换向时序计法和 Intel 不同，数字不能直接和 Intel 平台的比较。读→写、写→读各只有一个值，所有情况共用。列名旁边的 SCL / SC / SD / DD 是 ZenTimings 里的叫法（如 tRDRDSCL）。": "Der AMD-Speichercontroller zählt die Umschaltzeiten anders als Intel, daher lassen sich diese Zahlen nicht mit denen einer Intel-Plattform vergleichen. Lesen→Schreiben und Schreiben→Lesen haben je nur einen Wert, der für alle Fälle gilt. SCL / SC / SD / DD neben den Spaltennamen sind die Bezeichnungen aus ZenTimings (wie in tRDRDSCL).",
+  "写着几个数字的格子是各个内存控制器（{list}）的值：BIOS 训练内存时给它们定得不一样。": "Felder mit mehreren Zahlen zeigen den Wert jedes Speichercontrollers ({list}): Das BIOS hat sie beim Training des Speichers unterschiedlich festgelegt.",
+  "内存控制器 P-state {n}": "Speichercontroller P-State {n}"
 }
