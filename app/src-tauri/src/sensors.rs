@@ -1389,7 +1389,7 @@ impl Sampler {
                 self.push(&mut r, &format!("{k}_mclk"), &g, &tr!("显存频率"), "MHz", x as f64, &note);
             }
             if let (Some(u), Some(t)) = (gpu.mem_used, gpu.mem_total) {
-                self.push(&mut r, &format!("{k}_vram"), &g, &tr!("显存占用（共 {t:.0} GB）", t = gbf(t as f64)), "GB", gbf(u as f64), "");
+                self.push(&mut r, &format!("{k}_vram"), &g, &vram_label(false, gbf(t as f64)), "GB", gbf(u as f64), "");
             }
             if let Some(x) = gpu.power {
                 let lim = gpu.power_limit.map(|l| tr!("功耗墙 {l:.0} W", l)).unwrap_or_default();
@@ -1456,8 +1456,7 @@ impl Sampler {
                 self.push(&mut r, &format!("{k}_mclk"), &g, &l, "MHz", x as f64, "");
             }
             if let (Some(u), Some(t)) = (gpu.mem_used, gpu.mem_total) {
-                let l = if gpu.integrated { tr!("专用显存占用（共 {t:.0} GB）", t = gbf(t as f64)) } else { tr!("显存占用（共 {t:.0} GB）", t = gbf(t as f64)) };
-                self.push(&mut r, &format!("{k}_vram"), &g, &l, "GB", gbf(u as f64), "");
+                self.push(&mut r, &format!("{k}_vram"), &g, &vram_label(gpu.integrated, gbf(t as f64)), "GB", gbf(u as f64), "");
             }
             // a discrete card only spills into system memory when its own is full: shown for APUs
             if let Some(u) = gpu.mem_shared.filter(|_| gpu.integrated) {
@@ -1866,6 +1865,17 @@ fn run(app: AppHandle) {
         }
     }
     stop_probe.store(true, Ordering::Relaxed);
+}
+
+/// The video memory row's name with the total: whole GB from 10 GB up, one decimal below, so an
+/// integrated GPU's 512 MB frame buffer (Radeon 610M, BD790i) doesn't read "0 GB total".
+fn vram_label(integrated: bool, total_gb: f64) -> String {
+    match (integrated, total_gb >= 10.0) {
+        (true, true) => tr!("专用显存占用（共 {t:.0} GB）", t = total_gb),
+        (true, false) => tr!("专用显存占用（共 {t:.1} GB）", t = total_gb),
+        (false, true) => tr!("显存占用（共 {t:.0} GB）", t = total_gb),
+        (false, false) => tr!("显存占用（共 {t:.1} GB）", t = total_gb),
+    }
 }
 
 #[cfg(test)]
