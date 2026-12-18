@@ -470,6 +470,12 @@ pub fn release_ring0() {
     RELEASE.store(true, Ordering::Relaxed);
 }
 
+/// The CPU power reading's note: the power limits, made at each sample so it follows the language.
+fn pl_note(pl1: Option<f64>, pl2: Option<f64>) -> String {
+    let w = |x: Option<f64>| x.map(|v| if v >= 4000.0 { tr!("不限") } else { format!("{v:.0} W") }).unwrap_or("?".into());
+    tr!("功耗墙 PL1 {pl1} / PL2 {pl2}", pl1 = w(pl1), pl2 = w(pl2))
+}
+
 /// Attempts to open the Super I/O when it fails for a reason that may pass (30 s apart).
 const FAN_TRIES: u32 = 6;
 
@@ -484,8 +490,10 @@ struct Ring0Mon {
     pch_err: String,
     /// last attempt to open what is still missing
     tried: Option<Instant>,
-    /// PL1/PL2 text for the power reading's note
-    pl_note: String,
+    /// PL1 / PL2 for the power reading's note (W; None = unknown)
+    pl: Option<(Option<f64>, Option<f64>)>,
+    /// the language the kept texts (`why`, the `*_err` notes) are in
+    lang: &'static str,
     /// TCC activation offset: the CPU throttles this many °C below TjMax
     tcc: f64,
     state: String,
@@ -515,6 +523,19 @@ impl Ring0Mon {
     fn refresh(&mut self) {
         if RELEASE.swap(false, Ordering::Relaxed) {
             *self = Ring0Mon::default();
+        }
+        // the texts kept from earlier refreshes are in the language of that moment; after a
+        // language switch (the window reloads, this thread runs on) find them again
+        let lang = crate::i18n::current();
+        if self.lang != lang {
+            if !self.lang.is_empty() {
+                for e in [&mut self.fan_err, &mut self.dimm_err, &mut self.pch_err, &mut self.smu_err, &mut self.why] {
+                    e.clear();
+                }
+                self.tried = None;
+                self.fan_tries = 0;
+            }
+            self.lang = lang;
         }
         if ring0::suspended().is_some() {
             if self.cpu.is_some() || self.fans.is_some() || self.dimms.is_some() || self.smu.is_some() || self.pch.is_some() {
@@ -553,8 +574,7 @@ impl Ring0Mon {
                     self.cpu = Some(c);
                     self.why.clear();
                     if let Ok(p) = msr::power_info() {
-                        let w = |x: Option<f64>| x.map(|v| if v >= 4000.0 { tr!("不限") } else { format!("{v:.0} W") }).unwrap_or("?".into());
-                        self.pl_note = tr!("功耗墙 PL1 {pl1} / PL2 {pl2}", pl1 = w(p.pl1), pl2 = w(p.pl2));
+                        self.pl = Some((p.pl1, p.pl2));
                         self.tcc = p.tcc_offset.unwrap_or(0) as f64;
                     }
                 }
@@ -1149,7 +1169,7 @@ impl Sampler {
                 }
             }
             if let Some(w) = c.package_power {
-                let note = self.r0.pl_note.clone();
+                let note = self.r0.pl.map(|(pl1, pl2)| pl_note(pl1, pl2)).unwrap_or_default();
                 self.push(&mut r, "cpu_pwr", g, &tr!("CPU 封装功耗"), "W", w, &note);
             }
             if let Some(w) = c.cores_power {

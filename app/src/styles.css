@@ -72,7 +72,7 @@ button { font: inherit; }
 
 /* ---------- sidebar ---------- */
 #side {
-  width: 220px; flex: none; background: var(--side); color: var(--side-ink);
+  width: 236px; flex: none; background: var(--side); color: var(--side-ink);
   display: flex; flex-direction: column; padding: 18px 12px;
 }
 .brand { display: flex; gap: 10px; align-items: center; padding: 4px 8px 22px; color: #fff; }
@@ -93,6 +93,8 @@ button { font: inherit; }
   cursor: pointer; color: var(--side-ink); border: 0; background: none; text-align: left; width: 100%;
 }
 .nav-item svg { width: 18px; height: 18px; flex: none; }
+/* a long label next to a wide badge ("Mantenimiento" + "5.48 GB") ends in "…"; the button's title has it whole */
+.nav-item .lbl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav-item:hover { background: #1d2740; color: #fff; }
 .nav-item.active { background: var(--brand); color: #fff; }
 .nav-item .badge {

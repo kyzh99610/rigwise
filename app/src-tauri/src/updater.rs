@@ -94,8 +94,23 @@ fn initial() -> Status {
 }
 
 pub fn status() -> Status {
-    let mut g = STATUS.lock().unwrap_or_else(|e| e.into_inner());
-    g.get_or_insert_with(initial).clone()
+    let s = STATUS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(initial).clone();
+    localized(s)
+}
+
+/// The texts of a settled state in the language of the moment: `message` was made when the state
+/// was reached, and after a language switch the window reloads while this status stays. (A
+/// failure's message is the error itself and stays as it was.)
+fn localized(mut s: Status) -> Status {
+    let version = s.version.clone();
+    match s.phase.as_str() {
+        "up_to_date" => s.message = tr!("已经是最新版本"),
+        "ready" => s.message = tr!("新版本 {version} 已下载好并通过检查，点“重启并更新”就能装上", version),
+        "manual" => s.message = tr!("新版本 {version} 已发布，但它没有机灵的更新签名，不能自动安装。请到发布页手动下载。", version),
+        _ => {}
+    }
+    s.cannot_install = install_supported().err().unwrap_or_default();
+    s
 }
 
 fn set(app: Option<&AppHandle>, f: impl FnOnce(&mut Status)) {
@@ -106,7 +121,7 @@ fn set(app: Option<&AppHandle>, f: impl FnOnce(&mut Status)) {
         s.clone()
     };
     if let Some(app) = app {
-        let _ = app.emit("update", &s);
+        let _ = app.emit("update", &localized(s));
     }
 }
 
@@ -422,6 +437,7 @@ fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
     if ready_already {
         set(app, |s| {
             s.phase = "ready".into();
+            s.version = version.clone();
             s.message = tr!("新版本 {version} 已下载好并通过检查，点“重启并更新”就能装上", version);
             s.checked = now();
         });

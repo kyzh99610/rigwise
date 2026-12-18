@@ -182,6 +182,13 @@ const esc = (v: unknown) =>
   String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 const fmtSize = (b: number) =>
   b >= 1099511627776 ? `${(b / 1099511627776).toFixed(2)} TB` : b >= 1073741824 ? `${(b / 1073741824).toFixed(2)} GB` : b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : b > 0 ? `${Math.max(1, Math.round(b / 1024))} KB` : "0";
+/** A size in two significant digits ("7.1 GB", "13 GB") for the narrow sidebar badge. */
+const shortSize = (b: number) => {
+  const [unit, name] = b >= 1099511627776 ? [1099511627776, "TB"] : b >= 1073741824 ? [1073741824, "GB"] : b >= 1048576 ? [1048576, "MB"] : [0, ""];
+  if (!unit) return fmtSize(b);
+  const v = b / unit;
+  return `${v < 9.95 ? v.toFixed(1) : Math.round(v)} ${name}`;
+};
 const errText = (e: unknown) => String(e).replace(/^Error:\s*/, "");
 /** "a（b）" with the language's own brackets (not escaped). */
 const paren = (a: unknown, b: unknown) => t("{a}（{b}）", { a, b });
@@ -1734,7 +1741,10 @@ function groupBadge(g: Group): [string, string] {
     const busy = pageBadge("bench")[0] || pageBadge("monitor")[0];
     return [busy, "soft"];
   }
-  if (g === "care") return pageBadge("junk")[0] ? pageBadge("junk") : pageBadge("space");
+  if (g === "care") {
+    const [junk, cls] = pageBadge("junk");
+    return junk ? [shortSize(junkTotal()), cls] : pageBadge("space");
+  }
   return ["", ""];
 }
 
