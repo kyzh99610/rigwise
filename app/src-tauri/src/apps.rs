@@ -256,6 +256,17 @@ fn versions_agree(fixed: &str, text: &str) -> bool {
     }
 }
 
+/// An uninstall entry's InstallDate (YYYYMMDD) as YYYY-MM-DD, or empty when it isn't a real date:
+/// Discord's installer wrote "20242416" (G513QY, 2026-12-17), which the list showed as 2024-24-16
+/// and sorted as the newest install.
+fn install_date(raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.len() != 8 || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return String::new();
+    }
+    chrono::NaiveDate::parse_from_str(raw, "%Y%m%d").map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default()
+}
+
 /// The program's exe was written on a later day than its uninstall entry's InstallDate: the
 /// program replaced its own files after it was installed.
 fn written_after_entry(app: &InstalledApp) -> bool {
@@ -358,12 +369,7 @@ pub fn installed_apps() -> Vec<InstalledApp> {
             if rt.contains("update") || rt.contains("hotfix") || rt.contains("service pack") {
                 continue;
             }
-            let date = reg_str(&k, "InstallDate");
-            let install_date = if date.len() == 8 && date.chars().all(|c| c.is_ascii_digit()) {
-                format!("{}-{}-{}", &date[0..4], &date[4..6], &date[6..8])
-            } else {
-                String::new()
-            };
+            let install_date = install_date(&reg_str(&k, "InstallDate"));
             let location = reg_str(&k, "InstallLocation").trim_matches('"').to_string();
             let icon = program_exe(&reg_str(&k, "DisplayIcon"));
             let uninst = program_exe(&reg_str(&k, "UninstallString"));
@@ -2339,6 +2345,17 @@ fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Report
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn install_date_only_real_days() {
+        assert_eq!(super::install_date("20261217"), "2026-12-17");
+        assert_eq!(super::install_date(" 20240229 "), "2024-02-29");
+        assert_eq!(super::install_date("20242416"), ""); // Discord's entry on the G513QY
+        assert_eq!(super::install_date("20230229"), "");
+        assert_eq!(super::install_date("2026121"), "");
+        assert_eq!(super::install_date("2026-12-17"), "");
+        assert_eq!(super::install_date(""), "");
+    }
+
     #[test]
     fn msix_refused_for_a_newer_copy() {
         // wevtutil's XML of the ChatGPT case (13900KS, 2026-12-17), one older event for another package
