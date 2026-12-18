@@ -141,6 +141,9 @@ pub fn intel_channel(pre: u64, act: u64, rdrd: u64, rdwr: u64, wrrd: u64, wrwr: 
     let half_burst = if ddr5 { 8 } else { 4 };
     let rfc = bits(rftp, 18, 30);
     let wr = wrpre.checked_sub(cwl + half_burst).filter(|w| *w > 0 && *w < 200);
+    // tWTR has no field of its own: WR→RD holds tCWL + half the burst + tWTR + 2 (DDR4-3600 on the 13900KS:
+    // 34 / 25 → tWTR_L / tWTR_S 14 / 5, what HWiNFO 8.60's Memory Timings window showed); unchecked on DDR5
+    let wtr = |turn: u32| (!ddr5).then(|| turn.checked_sub(cwl + half_burst + 2)).flatten().filter(|w| *w > 0 && *w < 64);
     let turn = |v: u64, f: [(u32, u32); 4]| Some([bits(v, f[0].0, f[0].1), bits(v, f[1].0, f[1].1), bits(v, f[2].0, f[2].1), bits(v, f[3].0, f[3].1)]);
     Timings {
         cl,
@@ -155,8 +158,8 @@ pub fn intel_channel(pre: u64, act: u64, rdrd: u64, rdwr: u64, wrrd: u64, wrwr: 
         faw: Some(bits(act, 0, 8)),
         rrd_s: Some(bits(act, 15, 21)),
         rrd_l: Some(bits(act, 9, 14)),
-        wtr_s: None,
-        wtr_l: None,
+        wtr_s: wtr(bits(wrrd, 9, 17)),
+        wtr_l: wtr(bits(wrrd, 0, 8)),
         rfc: Some(rfc),
         rfc_ns: tck_ns.map(|t| (rfc as f64 * t * 10.0).round() / 10.0),
         refi: Some(bits(rftp, 0, 17)),
@@ -870,6 +873,7 @@ mod tests {
         // the 16 turnarounds in its Same / Different Bank Group and Same / Different DIMM columns
         assert_eq!((t.cwl, t.wr, t.rtp, t.refi, t.cke, t.xp), (Some(14), Some(24), Some(12), Some(14041), Some(8), Some(11)));
         assert_eq!((t.rdrd, t.rdwr, t.wrrd, t.wrwr), (Some([8, 4, 11, 12]), Some([10, 10, 14, 17]), Some([34, 25, 12, 12]), Some([8, 4, 11, 11])));
+        assert_eq!((t.wtr_s, t.wtr_l), (Some(5), Some(14)));
         // two single-rank 8 GB sticks on MC0
         assert_eq!(mad_dimms(0xD010_1810), (vec![8.0, 8.0], vec![1, 1]));
     }
