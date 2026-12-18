@@ -1245,6 +1245,7 @@ async fn export_report() -> Result<String, String> {
     blocking(|| {
         let mut h = cached_hw();
         h.cpu_recent = sensors::recent_cpu_power();
+        hw::refresh_memory(&mut h.memory);
         let disks = disk::scan(&Reporter::silent("disks")).disks;
         let mut text = hw::report(&h, &disks);
         // "good" tips are not suggestions: leave them out, and the heading too when nothing is left

@@ -3641,5 +3641,8 @@
   "正在比较各个官方来源的最新版本…": "各公式ソースの最新バージョンを比較しています…",
   "找不到可以安装的版本": "インストールできるバージョンが見つかりません",
   "三星零售 SSD 和移动固态硬盘的固件用 Samsung Magician 升级。新版 Magician 在微软商店发布，三星官网工具页上的下载可能是旧版": "Samsung の市販 SSD とポータブル SSD のファームウェアは、Samsung Magician で更新します。新しい Magician は Microsoft Store で公開されており、Samsung 公式サイトのツールページのダウンロードは古いバージョンのことがあります",
-  "西数/闪迪 SSD 的固件用官方 Dashboard 升级，西数和闪迪拆分后由闪迪（Sandisk）发布": "WD／SanDisk の SSD のファームウェアは公式の Dashboard で更新します。WD と SanDisk の分社後は Sandisk が公開しています"
+  "西数/闪迪 SSD 的固件用官方 Dashboard 升级，西数和闪迪拆分后由闪迪（Sandisk）发布": "WD／SanDisk の SSD のファームウェアは公式の Dashboard で更新します。WD と SanDisk の分社後は Sandisk が公開しています",
+  "其余 {size} 留给了硬件（固件、核显等），任务管理器里叫“为硬件保留的内存”": "残りの {size} はハードウェア（ファームウェア、内蔵 GPU など）用に確保されています。タスク マネージャーでは「ハードウェア予約済み」と表示されます",
+  "Windows 可用 {size}": "Windows で使用可能 {size}",
+  "{installed}（Windows 可用 {usable}）": "{installed}（Windows で使用可能 {usable}）"
 }

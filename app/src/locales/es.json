@@ -3641,5 +3641,8 @@
   "正在比较各个官方来源的最新版本…": "Comparando las versiones más recientes de cada origen oficial…",
   "找不到可以安装的版本": "No se encontró ninguna versión para instalar",
   "三星零售 SSD 和移动固态硬盘的固件用 Samsung Magician 升级。新版 Magician 在微软商店发布，三星官网工具页上的下载可能是旧版": "El firmware de los SSD y SSD portátiles retail de Samsung se actualiza con Samsung Magician. Las versiones nuevas de Magician se publican en Microsoft Store; la descarga de la página de herramientas de Samsung puede ser una versión anterior",
-  "西数/闪迪 SSD 的固件用官方 Dashboard 升级，西数和闪迪拆分后由闪迪（Sandisk）发布": "El firmware de los SSD de WD/SanDisk se actualiza con el Dashboard oficial, que publica Sandisk desde la separación de WD y SanDisk"
+  "西数/闪迪 SSD 的固件用官方 Dashboard 升级，西数和闪迪拆分后由闪迪（Sandisk）发布": "El firmware de los SSD de WD/SanDisk se actualiza con el Dashboard oficial, que publica Sandisk desde la separación de WD y SanDisk",
+  "其余 {size} 留给了硬件（固件、核显等），任务管理器里叫“为硬件保留的内存”": "Los {size} restantes quedan para el hardware (firmware, gráficos integrados, etc.); el Administrador de tareas lo llama «Reservada para hardware»",
+  "Windows 可用 {size}": "Disponible para Windows: {size}",
+  "{installed}（Windows 可用 {usable}）": "{installed} (disponible para Windows: {usable})"
 }

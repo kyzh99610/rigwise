@@ -182,6 +182,12 @@ const esc = (v: unknown) =>
   String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 const fmtSize = (b: number) =>
   b >= 1099511627776 ? `${(b / 1099511627776).toFixed(2)} TB` : b >= 1073741824 ? `${(b / 1073741824).toFixed(2)} GB` : b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : b > 0 ? `${Math.max(1, Math.round(b / 1024))} KB` : "0";
+/** A memory capacity: whole gigabytes as such ("8 GB", "128 GB", as Task Manager and the sticks' labels
+ *  say), anything else like fmtSize. */
+const capSize = (b: number) => {
+  const g = b / 1073741824;
+  return g >= 1 && Math.abs(g - Math.round(g)) < 0.005 ? `${Math.round(g)} GB` : fmtSize(b);
+};
 /** A size in two significant digits ("7.1 GB", "13 GB") for the narrow sidebar badge. */
 const shortSize = (b: number) => {
   const [unit, name] = b >= 1099511627776 ? [1099511627776, "TB"] : b >= 1073741824 ? [1073741824, "GB"] : b >= 1048576 ? [1048576, "MB"] : [0, ""];
@@ -1876,11 +1882,18 @@ function modelName(s: SysInfo) {
   return code.length >= 4 && b.length > m.length && b.toUpperCase().includes(code.toUpperCase()) ? b : m;
 }
 
+/** The memory sticks' capacity once the hardware read is in ("32 GB", as Task Manager's heading
+ *  says); the system info has only what Windows gets of it (31.75 GB). */
+function memSticks() {
+  const n = H.hw?.memory.modules.reduce((sum, x) => sum + x.size, 0) ?? 0;
+  return n ? capSize(n) : "";
+}
+
 function pageHome() {
   const s = S.sys;
   const scanning = S.appsLoading || S.drvLoading || S.junkLoading || S.regLoading || S.wuLoading || S.disksLoading;
   const chips = s
-    ? [s.os && paren(s.os, s.os_build), s.cpu, s.memory && t("内存 {size}", { size: s.memory }), ...s.gpus.map((g) => `${g.name} · ${g.friendly_version || g.driver_version}`)]
+    ? [s.os && paren(s.os, s.os_build), s.cpu, (memSticks() || s.memory) && t("内存 {size}", { size: memSticks() || s.memory }), ...s.gpus.map((g) => `${g.name} · ${g.friendly_version || g.driver_version}`)]
         .filter(Boolean)
         .map((c) => `<span class="chip">${esc(c)}</span>`)
         .join("")
@@ -3831,16 +3844,20 @@ function pageHardware() {
 
   // memory
   const used = m.modules.length;
+  // the sticks' capacity, as Task Manager's heading says it; Windows gets a little less (the rest is
+  // reserved for the hardware: firmware, integrated graphics), which Task Manager shows as "31.7 GB"
+  const installed = m.modules.reduce((s, x) => s + x.size, 0);
+  const usable = installed > m.total + 1048576 ? m.total : 0;
   h += `<h2>${esc(t("内存"))}</h2><div class="panel">
-    <div class="big">${fmtSize(m.total)} ${esc(m.modules[0]?.kind ?? "")}</div>
-    <div class="chips">${[m.channels, m.slots ? t("插槽 {used}/{total}", { used, total: m.slots }) : "", m.max_capacity ? t("主板最大支持 {size}", { size: fmtSize(m.max_capacity) }) : ""].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}<span class="chip" id="hw-mem-load" title="${esc(`${fmtSize(m.used)} / ${fmtSize(m.total)}`)}">${esc(t("已用 {n}%", { n: H.memLoad ?? m.load }))}</span></div>
+    <div class="big">${installed ? capSize(installed) : fmtSize(m.total)} ${esc(m.modules[0]?.kind ?? "")}</div>
+    <div class="chips">${[m.channels, m.slots ? t("插槽 {used}/{total}", { used, total: m.slots }) : "", m.max_capacity ? t("主板最大支持 {size}", { size: capSize(m.max_capacity) }) : ""].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}${usable ? `<span class="chip" title="${esc(t("其余 {size} 留给了硬件（固件、核显等），任务管理器里叫“为硬件保留的内存”", { size: fmtSize(installed - usable) }))}">${esc(t("Windows 可用 {size}", { size: fmtSize(usable) }))}</span>` : ""}<span class="chip" id="hw-mem-load" title="${esc(`${fmtSize(m.used)} / ${fmtSize(m.total)}`)}">${esc(t("已用 {n}%", { n: H.memLoad ?? m.load }))}</span></div>
     ${used ? `<div class="tbl" style="margin-top:12px"><table><tr><th>${esc(t("插槽"))}</th><th>${esc(t("容量"))}</th><th>${esc(t("品牌 / 型号"))}</th><th>${esc(t("标称速度"))}</th><th>${esc(t("正在运行"))}</th><th>${esc(t("额定时序"))}</th><th>Rank</th></tr>
       ${m.modules.map((x) => {
         // the backend already settled the rating (part number first: some boards echo the running speed in SMBIOS)
         const rated = x.rated_speed || x.speed;
         const slow = x.configured && rated > x.configured + 100;
         const over = x.rated_speed && x.configured > x.rated_speed + 100; // only with a known rating
-        return `<tr><td>${esc(x.slot)}</td><td>${fmtSize(x.size)}</td><td><div class="name">${esc(x.maker || "—")}</div><div class="meta mono">${esc(x.part)}</div></td>
+        return `<tr><td>${esc(x.slot)}</td><td>${capSize(x.size)}</td><td><div class="name">${esc(x.maker || "—")}</div><div class="meta mono">${esc(x.part)}</div></td>
         <td>${rated ? `${fx(rated)} MT/s` : "—"}${x.rated_speed ? `<div class="meta">${esc(t("型号推算"))}</div>` : ""}</td>
         <td class="${slow ? "warn-text" : ""}">${x.configured ? `${fx(x.configured)} MT/s` : "—"}<div class="meta">${x.configured ? esc(over ? t("实际时钟 {n} MHz，高于标称（超频）", { n: fx(x.configured / 2) }) : t("实际时钟 {n} MHz", { n: fx(x.configured / 2) })) : ""}</div></td>
         <td>${x.rated_cl ? `CL${x.rated_cl}` : "—"}</td><td>${x.rank ? esc(`${x.rank === 1 ? t("单面") : x.rank === 2 ? t("双面") : x.rank} (${x.rank}R)`) : "—"}</td></tr>`;

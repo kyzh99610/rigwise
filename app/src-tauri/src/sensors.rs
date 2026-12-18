@@ -317,9 +317,20 @@ pub fn latest() -> Option<Snapshot> {
 
 /// CPU temperature from the last few seconds, if the sampler measured one.
 pub fn recent_cpu_temp() -> Option<f64> {
+    recent(&["cpu_temp", "cpu_tctl"])
+}
+
+/// The CPU load of the last sample if it is at most 5 s old: Task Manager's figure (`% Processor
+/// Utility`) when Windows has it, else the share of time not idle.
+pub fn recent_cpu_load() -> Option<f64> {
+    recent(&["cpu_util"]).or_else(|| recent(&["cpu_total"]))
+}
+
+/// The first of `keys` in the last sample, if that sample is at most 5 s old.
+fn recent(keys: &[&str]) -> Option<f64> {
     let l = LATEST.lock().ok()?;
     let (s, _) = l.as_ref().filter(|(_, t)| t.elapsed() < Duration::from_secs(5))?;
-    s.readings.iter().find(|r| r.key == "cpu_temp" || r.key == "cpu_tctl").map(|r| r.value)
+    s.readings.iter().find(|r| keys.contains(&r.key.as_str())).map(|r| r.value)
 }
 
 // ------------------------------------------------------------------ history (curves)
@@ -1336,7 +1347,9 @@ impl Sampler {
         };
         let gbf = |b: f64| b / 1073741824.0;
         let g = &tr!("内存");
-        self.push(&mut r, "mem_used", g, &tr!("已用"), "GB", gbf(total_mem as f64 - v("avail")), "");
+        // in use as Task Manager counts it: modified pages waiting to be written out are neither in use
+        // nor available (`memory_now`)
+        self.push(&mut r, "mem_used", g, &tr!("已用"), "GB", gbf(snap.mem.in_use as f64), "");
         self.push(&mut r, "mem_commit", g, &tr!("已提交（含页面文件）"), "GB", gbf(v("commit")), "");
         self.push(&mut r, "mem_standby", g, &tr!("备用（缓存，随时可让出）"), "GB", gbf(standby as f64), "");
         self.push(&mut r, "faults", g, &tr!("页面错误"), "/s", v("faults"), "");

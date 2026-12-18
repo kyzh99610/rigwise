@@ -1038,10 +1038,7 @@ fn memory(sm: &[Sm]) -> Memory {
         m.load = st.dwMemoryLoad;
     }
     // as Task Manager counts it (the window then keeps it current, `memory_in_use`)
-    if let Some((in_use, total)) = crate::sensors::memory_now() {
-        m.used = in_use;
-        m.load = ((in_use as f64 / total as f64) * 100.0).round() as u32;
-    }
+    refresh_memory(&mut m);
     for a in sm.iter().filter(|s| s.ty == 16) {
         // use 3 = system memory
         if a.b(0x05) != Some(3) {
@@ -1943,6 +1940,12 @@ fn gb(b: u64) -> String {
     util::fmt_size(b)
 }
 
+/// A memory capacity: whole gigabytes as such ("32 GB", as the sticks' labels and Task Manager say).
+fn cap_size(b: u64) -> String {
+    let g = b as f64 / 1073741824.0;
+    if g >= 1.0 && (g - g.round()).abs() < 0.005 { format!("{} GB", g.round()) } else { gb(b) }
+}
+
 /// A graphics card's memory as sold: Windows (11.66 GB) and the driver (11.94 GB) report less than
 /// the 12 GB of an RTX 5070 because the driver reserves some, so sizes from 1.5 GB up are rounded
 /// to whole GB, as the live monitor does. Smaller ones (integrated graphics) stay exact.
@@ -1954,6 +1957,15 @@ pub fn vram_text(b: u64) -> String {
 /// Bring the highest clocks to what the live monitor has measured since this read: the read at start
 /// shares the CPU with the start-up scans (13900KS: P-cores 5390 MHz then, 5791 MHz in the monitor
 /// minutes later), and the tips and the report name these peaks. True when one went up.
+/// Memory in use now, as Task Manager counts it (`sensors::memory_now`): the hardware read is
+/// cached from the start, and the report names the figure.
+pub fn refresh_memory(m: &mut Memory) {
+    if let Some((in_use, total)) = crate::sensors::memory_now() {
+        m.used = in_use;
+        m.load = ((in_use as f64 / total as f64) * 100.0).round() as u32;
+    }
+}
+
 pub fn refresh_peaks(h: &mut HwInfo) -> bool {
     let (p, e) = (clock::peak("P").max(h.cpu.p_peak_mhz), clock::peak("E").max(h.cpu.e_peak_mhz));
     let up = p > h.cpu.p_peak_mhz || e > h.cpu.e_peak_mhz;
@@ -2130,7 +2142,16 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     }
     let m = &h.memory;
     line("", "");
-    line(&tr!("内存"), &tr!("{total}，已用 {load}%，{channels}", total = gb(m.total), load = m.load, channels = m.channels));
+    // the sticks' capacity, and what Windows gets of it when the hardware keeps some back
+    let installed: u64 = m.modules.iter().map(|x| x.size).sum();
+    let total = if installed > m.total + 1048576 {
+        tr!("{installed}（Windows 可用 {usable}）", installed = cap_size(installed), usable = gb(m.total))
+    } else if installed > 0 {
+        cap_size(installed)
+    } else {
+        gb(m.total)
+    };
+    line(&tr!("内存"), &tr!("{total}，已用 {load}%，{channels}", total, load = m.load, channels = m.channels));
     for x in &m.modules {
         let cl = x.rated_cl.map(|c| format!(" CL{c}")).unwrap_or_default();
         line(
@@ -2319,6 +2340,14 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn capacities_in_whole_gigabytes() {
+        let g = 1073741824u64;
+        assert_eq!(super::cap_size(32 * g), "32 GB");
+        assert_eq!(super::cap_size(128 * g), "128 GB");
+        assert_eq!(super::cap_size(32 * g - 256 * 1048576), "31.75 GB"); // what Windows gets of 32 GB
+    }
+
     #[test]
     fn report_names_session_peak() {
         // 13900KS: the read at start shares the CPU with the start-up scans, the monitor saw more

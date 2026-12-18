@@ -3641,5 +3641,8 @@
   "正在比较各个官方来源的最新版本…": "正在比較各個官方來源的最新版本…",
   "找不到可以安装的版本": "找不到可以安裝的版本",
   "三星零售 SSD 和移动固态硬盘的固件用 Samsung Magician 升级。新版 Magician 在微软商店发布，三星官网工具页上的下载可能是旧版": "三星零售 SSD 和外接式固態硬碟的韌體用 Samsung Magician 升級。新版 Magician 在 Microsoft Store 發布，三星官網工具頁上的下載可能是舊版",
-  "西数/闪迪 SSD 的固件用官方 Dashboard 升级，西数和闪迪拆分后由闪迪（Sandisk）发布": "威騰（WD）和 SanDisk SSD 的韌體用官方 Dashboard 升級，WD 和 SanDisk 分拆後由 SanDisk 發布"
+  "西数/闪迪 SSD 的固件用官方 Dashboard 升级，西数和闪迪拆分后由闪迪（Sandisk）发布": "威騰（WD）和 SanDisk SSD 的韌體用官方 Dashboard 升級，WD 和 SanDisk 分拆後由 SanDisk 發布",
+  "其余 {size} 留给了硬件（固件、核显等），任务管理器里叫“为硬件保留的内存”": "其餘 {size} 留給了硬體（韌體、內顯等），工作管理員裡叫「硬體保留」",
+  "Windows 可用 {size}": "Windows 可用 {size}",
+  "{installed}（Windows 可用 {usable}）": "{installed}（Windows 可用 {usable}）"
 }

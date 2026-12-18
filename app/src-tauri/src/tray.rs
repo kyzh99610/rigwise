@@ -381,10 +381,14 @@ impl CpuLoad {
     }
 }
 
+/// Memory in use and total, GB: Task Manager's figure (`sensors::memory_now`), else total − available.
 fn memory() -> Option<(f64, f64)> {
+    let gb = |b: u64| b as f64 / 1073741824.0;
+    if let Some((used, total)) = sensors::memory_now() {
+        return Some((gb(used), gb(total)));
+    }
     let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     unsafe { GlobalMemoryStatusEx(&mut m) }.ok()?;
-    let gb = |b: u64| b as f64 / 1073741824.0;
     Some((gb(m.ullTotalPhys - m.ullAvailPhys), gb(m.ullTotalPhys)))
 }
 
@@ -399,7 +403,11 @@ fn tooltip_loop(app: AppHandle) {
         }
         let mut lines = vec![tr!("机灵 RigWise")];
         let mut c = String::new();
-        if let Some(p) = cpu.next() {
+        // the sampler's figure when it runs (Task Manager's, as the panel and the monitor show it);
+        // the idle-time share otherwise. Ask for the next idle-time value either way, so a fallback
+        // after the sampler stops is a fresh 2-s value.
+        let idle_share = cpu.next();
+        if let Some(p) = sensors::recent_cpu_load().or(idle_share) {
             c = format!("CPU {p:.0}%");
         }
         if let Some(t) = sensors::recent_cpu_temp() {
