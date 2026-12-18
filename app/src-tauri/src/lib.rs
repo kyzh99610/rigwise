@@ -1509,8 +1509,18 @@ pub fn run() {
     std::thread::spawn(|| bench::sweep_leftovers(&list_drives().into_iter().map(|d| d.letter).collect::<Vec<_>>()));
     // An elevated and a normal window cannot share one WebView2 data folder (the elevated window
     // comes up blank while the other one is still around), so the admin instance gets its own.
-    if util::is_admin() {
-        let dir = util::data_dir().join("webview-admin");
+    // A development build runs beside the installed app, and WebView2 refuses a data folder that
+    // another process has open with other browser arguments (the debugging port below): the
+    // elevated development copy quit at once while the installed 0.8.1 ran elevated (13900KS,
+    // 2026-12-17). So development builds keep folders of their own.
+    let webview_dir = match (util::is_admin(), cfg!(debug_assertions)) {
+        (true, false) => Some("webview-admin"),
+        (true, true) => Some("webview-admin-dev"),
+        (false, true) => Some("webview-dev"),
+        (false, false) => None,
+    };
+    if let Some(name) = webview_dir {
+        let dir = util::data_dir().join(name);
         let _ = std::fs::create_dir_all(&dir);
         // SAFETY: still single-threaded here, before Tauri or any worker thread starts.
         unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &dir) };
