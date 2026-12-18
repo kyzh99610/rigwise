@@ -1998,6 +1998,16 @@ function biosHtml(): string {
           <td><span class="status ${cls}">${esc(label)}</span><div class="meta">${esc(x.why)}</div></td></tr>`;
       })
       .join("")}</table></div>`;
+    // AMD's fixes come with the AGESA, which makers often keep in later BIOS versions (bios.rs)
+    if (f.fixes.some((x) => x.id.startsWith("AMD-") && x.state === "missing")) {
+      if (wuFw.length || st?.update_available || (cf && cf.state !== "current"))
+        h += `<div class="note info" style="margin-top:10px">${esc(
+          b.agesa
+            ? t("新 BIOS 不一定带上面缺的修复：AMD 的修复在 AGESA 里，厂商的新 BIOS 不一定换了 AGESA。看更新说明里写的 AGESA 版本；刷完后机灵会按新 BIOS 的 AGESA 版本再核对一次。")
+            : t("新 BIOS 不一定带上面缺的修复：AMD 的修复在 AGESA 里，厂商的新 BIOS 不一定换了 AGESA。这台电脑的 BIOS 不报 AGESA 版本，刷完后机灵只能按日期判断，日期新不代表修复在里面：以厂商更新说明里写的 AGESA 版本为准。"),
+        )}</div>`;
+      else if (st?.current) h += `<div class="note warn" style="margin-top:10px">${esc(t("这已经是厂商官网最新的 BIOS，上面缺的修复它还没有：只能等厂商出新版，也可以问问厂商客服。"))}</div>`;
+    }
   }
   const btns = [
     st?.exact && st.url

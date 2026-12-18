@@ -1381,9 +1381,13 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
     if !missing.is_empty() {
         let names = missing.iter().map(|f| format!("{} ({})", f.name, f.cve)).collect::<Vec<_>>().join(" / ");
         let level = if missing.iter().any(|f| f.severity == "high") { "warn" } else { "info" };
-        let detail = tr!("AMD 公布的这些漏洞只有新 BIOS 能修：{names}。利用它们要先有管理员权限，但能让恶意程序藏进主板固件，重装系统也清不掉。", names);
+        let detail = tr!("AMD 公布的这些漏洞只有换上 AMD 修复版 AGESA 的 BIOS 才能修：{names}。利用它们要先有管理员权限，但能让恶意程序藏进主板固件，重装系统也清不掉。", names);
         let mut how = if b.laptop {
-            vec![tr!("到{site}按整机型号找最新 BIOS，看更新说明再决定", site = maker_site(h)), tr!("刷 BIOS 时插着电源，不要合盖或关机；之前改过的 BIOS 设置会恢复默认")]
+            // laptop makers often keep the AGESA in later BIOS versions (bios.rs: the G513QY's 335)
+            vec![
+                tr!("到{site}按整机型号找最新 BIOS。笔记本厂商的新 BIOS 不一定换了 AGESA，修复可能还不在里面：看更新说明再决定", site = maker_site(h)),
+                tr!("刷 BIOS 时插着电源，不要合盖或关机；之前改过的 BIOS 设置会恢复默认"),
+            ]
         } else {
             vec![tr!("到主板官网下载最新 BIOS，更新说明里一般写着 AGESA 版本"), tr!("刷 BIOS 时不要断电；之前改过的 BIOS 设置会恢复默认")]
         };
