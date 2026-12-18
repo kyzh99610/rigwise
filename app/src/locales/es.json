@@ -1053,7 +1053,6 @@
   "写→读 (WRRD)": "Escritura → lectura (WRRD)",
   "写→写 (WRWR)": "Escritura → escritura (WRWR)",
   "来源：{source}。单位是内存时钟周期。": "Origen: {source}. La unidad es el ciclo de reloj de la memoria.",
-  "来源：{source}。单位是内存时钟周期。DDR5 的指令速率（1T/2T）在 AMD 内存控制器里用哪一位还没核对过，这里不显示，免得猜错。": "Origen: {source}. La unidad es el ciclo de reloj de la memoria. Aún no se ha comprobado qué bit del controlador de memoria de AMD guarda la velocidad de comandos DDR5 (1T/2T), por lo que no se muestra aquí para no adivinar.",
   "来源：{source}。单位是内存时钟周期。这一代平台的指令速率（1T/2T）寄存器还没有核对过，这里不显示，免得猜错。": "Origen: {source}. La unidad es el ciclo de reloj de la memoria. El registro de la velocidad de comandos (1T/2T) aún no se ha comprobado para esta generación de plataforma, por lo que no se muestra aquí para no adivinar.",
   "读不到实时时序": "No se pueden leer los tiempos en vivo",
   "内存条 SPD": "SPD de los módulos de memoria",
@@ -3645,5 +3644,16 @@
   "西数/闪迪 SSD 的固件用官方 Dashboard 升级，西数和闪迪拆分后由闪迪（Sandisk）发布": "El firmware de los SSD de WD/SanDisk se actualiza con el Dashboard oficial, que publica Sandisk desde la separación de WD y SanDisk",
   "其余 {size} 留给了硬件（固件、核显等），任务管理器里叫“为硬件保留的内存”": "Los {size} restantes quedan para el hardware (firmware, gráficos integrados, etc.); el Administrador de tareas lo llama «Reservada para hardware»",
   "Windows 可用 {size}": "Disponible para Windows: {size}",
-  "{installed}（Windows 可用 {usable}）": "{installed} (disponible para Windows: {usable})"
+  "{installed}（Windows 可用 {usable}）": "{installed} (disponible para Windows: {usable})",
+  "同 bank group": "Mismo grupo de bancos",
+  "不同 bank group": "Distinto grupo de bancos",
+  "同一条内存的另一个 rank": "Otro rank del mismo módulo",
+  "不同内存条": "Distinto módulo de memoria",
+  "AMD 内存控制器的换向时序计法和 Intel 不同，数字不能直接和 Intel 平台的比较。读→写、写→读各只有一个值，所有情况共用。列名旁边的 SCL / SC / SD / DD 是 ZenTimings 里的叫法（如 tRDRDSCL）。": "El controlador de memoria de AMD cuenta los tiempos de cambio de sentido de otra forma que Intel, así que estos números no se pueden comparar con los de una plataforma Intel. Lectura → escritura y escritura → lectura tienen un solo valor cada uno, que se usa en todos los casos. SCL / SC / SD / DD junto a los nombres de las columnas son los nombres que usa ZenTimings (como en tRDRDSCL).",
+  "写着几个数字的格子是各个内存控制器（{list}）的值：BIOS 训练内存时给它们定得不一样。": "Las celdas con varios números muestran el valor de cada controlador de memoria ({list}): la BIOS les asignó valores distintos al entrenar la memoria.",
+  "内存控制器 P-state {n}": "P-state {n} del controlador de memoria",
+  "细粒度刷新（刷新次数加倍、每次更短）时的停工时间": "Tiempo de parada por refresco en el modo de granularidad fina (el doble de refrescos, cada uno más corto)",
+  "只刷新一个 bank（同 bank 刷新）时的停工时间，其他 bank 照常工作": "Tiempo de parada cuando solo se refresca un banco (refresco del mismo banco); los demás bancos siguen trabajando",
+  "退出省电模式到可以发命令": "Desde que sale del modo de ahorro de energía hasta que se pueden enviar comandos",
+  "进入省电模式后到停止发命令之间要等的时间": "Espera entre la entrada en el modo de ahorro de energía y el fin del envío de comandos"
 }

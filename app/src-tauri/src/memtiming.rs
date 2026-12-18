@@ -38,11 +38,30 @@ pub struct Timings {
     pub refi: Option<u32>,
     pub cke: Option<u32>,
     pub xp: Option<u32>,
+    /// AMD: refresh cycle time in the 2× fine-granularity mode (DDR4 also 4×) and of a same-bank
+    /// refresh (DDR5), and the command-pass-disable delay after power-down entry
+    pub rfc2: Option<u32>,
+    pub rfc4: Option<u32>,
+    pub rfcsb: Option<u32>,
+    pub cpded: Option<u32>,
     /// turnarounds: [same bank group, different bank group, different rank, different DIMM]
     pub rdrd: Option<[u32; 4]>,
     pub rdwr: Option<[u32; 4]>,
     pub wrrd: Option<[u32; 4]>,
     pub wrwr: Option<[u32; 4]>,
+    /// AMD's turnarounds, which count differently from Intel's (so they get a table of their own)
+    pub amd_turn: Option<AmdTurn>,
+}
+
+/// AMD UMC turnarounds as ZenStates-Core / ZenTimings read them (UMC 0x220 / 0x224 / 0x228):
+/// read→read and write→write as [same bank group (SCL), other bank group (SC), other rank of the
+/// same DIMM (SD), other DIMM (DD)]; read→write and write→read are one value each.
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct AmdTurn {
+    pub rdrd: [u32; 4],
+    pub wrwr: [u32; 4],
+    pub rdwr: u32,
+    pub wrrd: u32,
 }
 
 impl Timings {
@@ -70,7 +89,7 @@ pub struct Live {
     pub speed: Option<f64>,
     /// "Gear 1" / "Gear 2" / "Gear 4" (Intel) or "GDM 开" (AMD)
     pub gear: String,
-    /// command rate "1T" / "2T" / "3T" / "N:1"; empty where the register isn't known (AMD DDR5)
+    /// command rate "1T" / "2T" / "3T" / "N:1"; empty where the register isn't known
     pub cmd_rate: String,
     pub bclk: Option<f64>,
     pub channels: Vec<Channel>,
@@ -80,6 +99,8 @@ pub struct Live {
     pub uniform: bool,
     pub verified: bool,
     pub note: String,
+    /// AMD DDR5: the memory P-state whose timing registers were read, when not 0
+    pub pstate: Option<u64>,
 }
 
 fn bits(v: u64, lo: u32, hi: u32) -> u32 {
@@ -171,6 +192,7 @@ pub fn intel_channel(pre: u64, act: u64, rdrd: u64, rdwr: u64, wrrd: u64, wrwr: 
         rdwr: turn(rdwr, [(0, 7), (8, 15), (16, 23), (24, 31)]),
         wrrd: turn(wrrd, [(0, 8), (9, 17), (18, 24), (25, 31)]),
         wrwr: turn(wrwr, [(0, 6), (8, 14), (16, 22), (24, 31)]),
+        ..Default::default()
     }
 }
 
@@ -487,10 +509,13 @@ fn tgl(model: u32) -> Result<Live, String> {
 /// the tests).
 pub fn amd_speed(cfg: u32, ddr5: bool) -> (Option<f64>, String, String) {
     if ddr5 {
-        // Zen 4: MEMCLK in MHz in [15:0] (0x0BB8 = 3000 → DDR5-6000; checked on a 7950X3D). The GDM /
-        // command-rate bits are not confirmed for this layout, so they are not shown.
+        // Zen 4 / 5: MEMCLK in MHz in [15:0] (0x0BB8 = 3000 → DDR5-6000; checked on a 7950X3D), 2T
+        // command rate bit 17, GDM bit 18 (ZenStates-Core's DDR5Dictionary). 1T with bit 17 clear is
+        // what HWiNFO showed on the 8700G and the 9700X; no 2T set-up was there to try the other way.
         let s = (cfg & 0xFFFF) as f64 * 2.0;
-        ((3000.0..12000.0).contains(&s).then_some(s), String::new(), String::new())
+        let cr = if cfg >> 17 & 1 == 1 { "2T" } else { "1T" };
+        let gdm = if cfg >> 18 & 1 == 1 { tr!("GDM 开") } else { tr!("GDM 关") };
+        ((3000.0..12000.0).contains(&s).then_some(s), gdm, cr.into())
     } else {
         // Zen 2/3: MEMCLK ratio × 33.3 MHz; GDM bit 11, 2T command rate bit 10 (as ZenTimings reads them)
         let s = (cfg & 0x7F) as f64 * 200.0 / 3.0;
@@ -513,12 +538,42 @@ pub fn amd_channel(g: impl Fn(u64) -> u32, ddr5: bool, tck_ns: Option<f64>) -> T
     let (t1, t2, t3, t4, t5) = (r(0x204), r(0x208), r(0x20C), r(0x210), r(0x214));
     let wr = r(0x218);
     let nz = |v: u32| Some(v).filter(|v| *v > 0);
-    let rfc = if ddr5 {
-        Some(bits(r(0x268), 0, 15)).filter(|v| *v > 0 && *v < 0xFFFF)
-    } else {
-        [r(0x260), r(0x264)].into_iter().find(|v| *v != 0 && *v != 0x2106_0138).and_then(|v| nz(bits(v, 0, 10)))
+    // DDR5 keeps tRFC / tRFC2 (0x260 + 4 × CS) and tRFCsb (0x2C0 + 4 × CS) once per chip select:
+    // the first enabled chip select's (CSEnable = bit 0 of BaseAddr 0x000 + 4 × CS or BaseAddrSec
+    // 0x010 + 4 × CS) with a value, else the first that isn't the reset value, as ZenStates-Core
+    // picks them. The 9700X's sticks sit in each channel's second slot: CS 2 / 3 enabled, tRFC in
+    // 0x268, tRFCsb in 0x2C8 (494, as HWiNFO shows); 0x260 holds the reset value 0x00C00138.
+    let cs_on = |cs: u64| (r(cs * 4) | r(0x10 + cs * 4)) & 1 == 1;
+    let per_cs = |at: u64, val: &dyn Fn(u64) -> u64, unset: &dyn Fn(u64) -> bool| {
+        let v: Vec<u64> = (0..4).map(|cs| val(r(at + cs * 4))).collect();
+        (0..4u64).find(|cs| v[*cs as usize] != 0 && cs_on(*cs)).map(|cs| v[cs as usize]).or_else(|| v.iter().copied().find(|x| !unset(*x)))
     };
-    let refi = if ddr5 { None } else { Some(bits(r(0x230), 0, 15)).filter(|v| *v > 0 && *v < 0xFFFF) };
+    let (rfc, rfc2, rfc4, rfcsb) = if ddr5 {
+        let reg = per_cs(0x260, &|x| x, &|x| x == 0 || x == 0x00C0_0138);
+        let f = |lo, hi| reg.map(|v| bits(v, lo, hi)).filter(|v| *v > 0 && *v < 0xFFFF);
+        let sb = per_cs(0x2C0, &|x| x & 0x7FF, &|x| x == 0).and_then(|v| nz(v as u32));
+        (f(0, 15), f(16, 31), None, sb)
+    } else {
+        // DDR4: tRFC / tRFC2 / tRFC4 in [10:0] / [21:11] / [31:22] (the 5980HX: 560 / 416 / 256, its SPD's values)
+        let reg = [r(0x260), r(0x264)].into_iter().find(|v| *v != 0 && *v != 0x2106_0138);
+        let f = |lo, hi| reg.and_then(|v| nz(bits(v, lo, hi)));
+        (f(0, 10), f(11, 21), f(22, 31), None)
+    };
+    // power-down: tCKE [28:24] (DDR5 has no CKE pin: 0 there, as HWiNFO leaves it empty), tCPDED
+    // [20:16] (DDR4 [19:16]), tXP [5:0] (ZenStates-Core; the 9700X: 13 / 20 as HWiNFO shows)
+    let pd = r(0x254);
+    // tREFI is 0x230 [15:0] on both (DDR5 per ZenStates-Core: 10126 at 5200 on the 9700X = 3.9 µs, JEDEC's)
+    let refi = Some(bits(r(0x230), 0, 15)).filter(|v| *v > 0 && *v < 0xFFFF);
+    // turnarounds: DDR5 widens read→read SCL, write→write SD and read→write (ZenStates-Core's
+    // DDR4 / DDR5 dictionaries); the 9700X's values are HWiNFO's (tRDRD 6 / 1 / 12 / 12, tWRWR
+    // 19 / 1 / 10 / 10, tRDWR 19, tWRRD 8)
+    let (rr, ww, rw) = (r(0x220), r(0x224), r(0x228));
+    let amd_turn = (rr != 0 || ww != 0 || rw != 0).then(|| AmdTurn {
+        rdrd: [bits(rr, 24, if ddr5 { 29 } else { 27 }), bits(rr, 16, 19), bits(rr, 8, 11), bits(rr, 0, 3)],
+        wrwr: [bits(ww, 24, 29), bits(ww, 16, 19), bits(ww, 8, if ddr5 { 13 } else { 11 }), bits(ww, 0, 3)],
+        rdwr: bits(rw, 8, if ddr5 { 13 } else { 12 }),
+        wrrd: bits(rw, 0, 3),
+    });
     Timings {
         cl: bits(t1, 0, 5),
         ras: bits(t1, 8, 14),
@@ -537,7 +592,28 @@ pub fn amd_channel(g: impl Fn(u64) -> u32, ddr5: bool, tck_ns: Option<f64>) -> T
         rfc,
         rfc_ns: rfc.zip(tck_ns).map(|(c, t)| (c as f64 * t * 10.0).round() / 10.0),
         refi,
+        rfc2,
+        rfc4,
+        rfcsb,
+        cke: nz(bits(pd, 24, 28)).filter(|_| !ddr5),
+        xp: nz(bits(pd, 0, 5)),
+        cpded: nz(bits(pd, 16, if ddr5 { 20 } else { 19 })),
+        amd_turn,
         ..Default::default()
+    }
+}
+
+/// The offset of the timing registers the controller runs now. On DDR5 the registers 0x200–0x2DF
+/// exist once per memory P-state, 0x100 apart, and DebugMisc 0xD6C [2:0] names the running one;
+/// a set counts only when its memory clock isn't 0 (ZenStates-Core `Ddr5Timings.MapRegisterAddress`).
+/// Pure: `g` reads at an offset from the UMC base.
+pub fn amd_pstate_offset(g: impl Fn(u64) -> Option<u32>, ddr5: bool) -> u64 {
+    if !ddr5 {
+        return 0;
+    }
+    match g(0xD6C).map(|v| (v & 7) as u64) {
+        Some(p @ 1..=3) if g(0x200 + p * 0x100).is_some_and(|c| c & 0xFFFF != 0) => p * 0x100,
+        _ => 0,
     }
 }
 
@@ -572,14 +648,20 @@ fn amd(family: u32, model: u32) -> Result<Live, String> {
     live.note = checked.unwrap_or_else(|| tr!("这一代 AMD 平台的寄存器解码还没有在真机上核对过，数值仅供参考"));
     for n in 0..amd_umcs(family, model) {
         let base = 0x50000 + n * 0x100000;
-        let Some(t1) = rd(base + 0x204) else { continue };
+        let off = amd_pstate_offset(|o| rd(base + o), ddr5);
+        if off != 0 {
+            live.pstate = Some(off / 0x100);
+        }
+        // the chip-select registers below 0x200 exist once; only 0x200–0x2DF follow the memory P-state
+        let at = move |o: u64| base + if (0x200..0x2E0).contains(&o) { o + off } else { o };
+        let Some(t1) = rd(at(0x204)) else { continue };
         if t1 == 0 || t1 == 0xFFFF_FFFF {
             continue;
         }
         if live.channels.is_empty() {
-            (live.speed, live.gear, live.cmd_rate) = amd_speed(rd(base + 0x200).unwrap_or(0), ddr5);
+            (live.speed, live.gear, live.cmd_rate) = amd_speed(rd(at(0x200)).unwrap_or(0), ddr5);
         }
-        let t = amd_channel(|o| rd(base + o).unwrap_or(0), ddr5, live.speed.map(|s| 2000.0 / s));
+        let t = amd_channel(|o| rd(at(o)).unwrap_or(0), ddr5, live.speed.map(|s| 2000.0 / s));
         if t.cl == 0 {
             continue;
         }
@@ -589,7 +671,10 @@ fn amd(family: u32, model: u32) -> Result<Live, String> {
     if live.channels.is_empty() {
         return Err(tr!("内存控制器里没有读到有效的时序"));
     }
-    live.uniform = live.channels.windows(2).all(|w| w[0].t == w[1].t);
+    // the BIOS trains each UMC's turnarounds on its own (the 9700X: read→write 19 on UMC 0, 20 on
+    // UMC 1), so they don't split the main table; the window shows each UMC's value where they differ
+    let main = |t: &Timings| Timings { amd_turn: None, ..t.clone() };
+    live.uniform = live.channels.windows(2).all(|w| main(&w[0].t) == main(&w[1].t));
     Ok(live)
 }
 
@@ -631,7 +716,7 @@ pub fn dump() -> String {
                     return r;
                 };
                 for n in 0..2u64 {
-                    for o in (0x200..=0x2A0u64).step_by(4).chain([0xDF0u64, 0xD00, 0x000, 0x020, 0x030, 0x080]) {
+                    for o in (0x200..=0x2FCu64).step_by(4).chain([0x000, 0x004, 0x008, 0x00C, 0x010, 0x014, 0x018, 0x01C, 0x020, 0x030, 0x080, 0xD00, 0xD6C, 0xDF0]) {
                         let a = 0x50000 + n * 0x100000 + o;
                         match m.call1("ioctl_read_smn", &[a]) {
                             Ok(v) => r.push_str(&format!("SMN {a:#08X} = {v:#010X}\n")),
@@ -752,7 +837,7 @@ mod tests {
     fn amd_zen4_decode() {
         let (speed, gear, cr) = amd_speed(raphael_umc(0x200), true);
         assert_eq!(speed, Some(6000.0));
-        assert_eq!((gear.as_str(), cr.as_str()), ("", ""));
+        assert_eq!((gear.as_str(), cr.as_str()), ("GDM 开", "1T"));
         let t = amd_channel(raphael_umc, true, speed.map(|s| 2000.0 / s));
         assert_eq!(t.short(), "30-40-40-96");
         assert_eq!(t.rcd_wr, None); // write RCD 40 = read RCD
@@ -767,12 +852,41 @@ mod tests {
         assert_eq!(t.faw, Some(32));
         assert_eq!(t.rfc, Some(884));
         assert_eq!(t.rfc_ns, Some(294.7));
+        assert_eq!(t.rfc2, Some(480)); // EXPO's tRFC2 160 ns
+    }
+
+    #[test]
+    fn amd_refresh_per_chip_select() {
+        // DDR5: the first enabled chip select with a value wins, even over an earlier set register
+        let g = |o: u64| match o {
+            0x004 => 1,                   // CS 1 enabled
+            0x260 => 0x0100_0200,         // CS 0, not enabled: left alone
+            0x264 => 0x0123_0456,
+            0x2C0 => 0x0000_0100,
+            0x2C4 => 0x004E_0099,         // [10:0] only
+            _ => 0,
+        };
+        let t = amd_channel(g, true, None);
+        assert_eq!((t.rfc, t.rfc2, t.rfcsb), (Some(0x456), Some(0x123), Some(0x99)));
+        // chip selects unreadable or none enabled: the first register that isn't the reset value
+        let h = |o: u64| match o {
+            0x260 => 0x00C0_0138,
+            0x264 => 0x0123_0456,
+            0x2C8 => 0x0000_0077,
+            _ => 0,
+        };
+        let t = amd_channel(h, true, None);
+        assert_eq!((t.rfc, t.rfc2, t.rfcsb), (Some(0x456), Some(0x123), Some(0x77)));
+        // DDR4 has tCKE, and tCPDED is one bit narrower
+        let d4 = amd_channel(|o| if o == 0x254 { 0x0A1F_0005 } else { 0 }, false, None);
+        assert_eq!((d4.cke, d4.cpded, d4.xp), (Some(0xA), Some(0xF), Some(5)));
     }
 
     /// UMC 0 on a Ryzen 7 9700X (Granite Ridge, family 1Ah model 44h; ASUS ROG CROSSHAIR X870E HERO,
     /// 2 × G.Skill F5-5200J4040A48G at 5200), ring0-diag 2026-12-18. HWiNFO 8.60's memory page showed
     /// the same 40-40-40-83, tRC 125, tRFC 1065, tRTP 20, tWR 78, tRRD_L / tRRD_S 13 / 8 and tFAW 32
-    /// (and 1T, which isn't decoded for DDR5).
+    /// and 1T, plus the turnarounds tRDRD 1 (SC) / 6 (SCL) / 12 / 12, tWRWR 1 / 19 / 10 / 10, tRDWR 19
+    /// and tWRRD 8.
     fn granite_ridge_umc(o: u64) -> u32 {
         match o {
             0x200 => 0x80050A28,
@@ -783,8 +897,22 @@ mod tests {
             0x214 => 0x001A0726,
             0x218 => 0x0000004E,
             0x21C => 0x00000002,
+            0x220 => 0x06010C0C,
+            0x224 => 0x13010A0A,
+            0x228 => 0x00001308,
+            0x230 => 0x00C0278E,
+            0x254 => 0x000D0D14,
             0x260 => 0x00C00138,
+            0x264 => 0x00C00138,
             0x268 => 0x023C0429,
+            0x26C => 0x023C0429,
+            0x2C8 => 0x004E01EE,
+            0x2CC => 0x004E01EE,
+            // chip selects 2 / 3 enabled (BaseAddr / BaseAddrSec bit 0): the sticks sit in the second slots
+            0x008 => 0x00000001,
+            0x00C => 0x00000401,
+            0x018 => 0x08000001,
+            0x01C => 0x08000401,
             _ => 0,
         }
     }
@@ -793,7 +921,7 @@ mod tests {
     fn amd_zen5_decode() {
         let (speed, gear, cr) = amd_speed(granite_ridge_umc(0x200), true);
         assert_eq!(speed, Some(5200.0));
-        assert_eq!((gear.as_str(), cr.as_str()), ("", ""));
+        assert_eq!((gear.as_str(), cr.as_str()), ("GDM 开", "1T"));
         let t = amd_channel(granite_ridge_umc, true, speed.map(|s| 2000.0 / s));
         assert_eq!(t.short(), "40-40-40-83");
         assert_eq!(t.rcd_wr, None);
@@ -807,6 +935,41 @@ mod tests {
         // not on HWiNFO's page; JEDEC at tCK 0.385 ns: tCWL = CL − 2, tWTR_S 2.5 ns → 7, tWTR_L 10 ns → 26
         assert_eq!(t.cwl, Some(38));
         assert_eq!((t.wtr_s, t.wtr_l), (Some(7), Some(26)));
+        assert_eq!(t.refi, Some(10126)); // 3.9 µs
+        // HWiNFO 8.60's Memory Timings window: tRFC2 572, tRFCsb 494, tCPDED 13, tXP 20, tCKE empty
+        assert_eq!((t.rfc2, t.rfc4, t.rfcsb), (Some(572), None, Some(494)));
+        assert_eq!((t.cpded, t.xp, t.cke), (Some(13), Some(20), None));
+        assert_eq!(t.amd_turn, Some(AmdTurn { rdrd: [6, 1, 12, 12], wrwr: [19, 1, 10, 10], rdwr: 19, wrrd: 8 }));
+        assert_eq!(t.rdrd, None); // Intel's table stays empty
+    }
+
+    #[test]
+    fn amd_turn_widths() {
+        // DDR4 reads read→read SCL [27:24], write→write SD [11:8] and read→write [12:8]; DDR5 two bits more
+        let g = |o: u64| match o {
+            0x220 => 0x3F00_0000,
+            0x224 => 0x0000_3F00,
+            0x228 => 0x0000_3F00,
+            _ => 0,
+        };
+        let d4 = amd_channel(g, false, None).amd_turn.unwrap();
+        let d5 = amd_channel(g, true, None).amd_turn.unwrap();
+        assert_eq!((d4.rdrd[0], d4.wrwr[2], d4.rdwr), (0xF, 0xF, 0x1F));
+        assert_eq!((d5.rdrd[0], d5.wrwr[2], d5.rdwr), (0x3F, 0x3F, 0x3F));
+        assert_eq!(amd_channel(|_| 0, true, None).amd_turn, None);
+    }
+
+    #[test]
+    fn amd_pstate_sets() {
+        // P-state 0 (the 9700X: DebugMisc reads 0) or DDR4: the base set
+        assert_eq!(amd_pstate_offset(|o| Some(if o == 0x200 { 0x0A28 } else { 0 }), true), 0);
+        assert_eq!(amd_pstate_offset(|o| Some(if o == 0xD6C { 2 } else { 0x0A28 }), false), 0);
+        // P-state 2 with a programmed set at 0x400
+        assert_eq!(amd_pstate_offset(|o| Some(if o == 0xD6C { 2 } else { 0x0A28 }), true), 0x200);
+        // a set with memory clock 0, an out-of-range state or an unreadable register: the base set
+        assert_eq!(amd_pstate_offset(|o| Some(if o == 0xD6C { 1 } else { 0 }), true), 0);
+        assert_eq!(amd_pstate_offset(|o| Some(if o == 0xD6C { 5 } else { 0x0A28 }), true), 0);
+        assert_eq!(amd_pstate_offset(|_| None, true), 0);
     }
 
     /// UMC 0 registers read on a Ryzen 9 5980HX (Cezanne) with 2 × Kingston KF3200C20S4/16G
@@ -844,6 +1007,7 @@ mod tests {
         assert_eq!((t.rrd_s, t.rrd_l), (Some(7), Some(9)));
         assert_eq!(t.faw, Some(34));
         assert_eq!((t.rfc, t.rfc_ns), (Some(560), Some(350.0)));
+        assert_eq!((t.rfc2, t.rfc4, t.rfcsb), (Some(416), Some(256), None));
         assert_eq!(t.refi, Some(12480)); // 7.8 µs at 1600 MHz
         // tRFC in 0x264 when 0x260 holds the unused default
         let swapped = |o: u64| match o {
