@@ -1753,6 +1753,7 @@ function renderNav() {
     return `<button class="nav-item ${S.page === p ? "active" : ""}" data-act="nav" data-page="${p}" title="${esc(label)}">
       ${ICON[p]}<span class="lbl">${esc(label)}</span>${badge ? `<span class="badge ${cls}${badge.length > 3 ? " long" : ""}" title="${esc(badge)}">${esc(badge)}</span>` : ""}</button>`;
   };
+  $("#nav").classList.toggle("full", navStyle === "full");
   $("#nav").innerHTML = navStyle === "full" ? GROUP_ORDER.map((g) => {
     const pages = GROUP_PAGES[g];
     // a group of several pages gets its name above them; 设置 its separator line
@@ -2029,6 +2030,10 @@ async function uninstallApp(id: string) {
     const msg = await invoke<string>("uninstall_app", { target: { key_name: x.key_name, scope: x.scope, x86: x.x86 } });
     S.uninstDone[id] = { ok: true, message: msg };
     toast(msg, "ok");
+    // what the uninstaller left behind (dead "Open with" / MuiCache entries, a task or Run entry
+    // whose program is gone) shows on the registry and startup pages without a manual rescan
+    void scanRegistry();
+    if (!stPending().length) void scanStartup();
   } catch (e) {
     if (errText(e) === "NEED_ADMIN") void askAdmin(t("卸载软件"));
     else S.uninstDone[id] = { ok: false, message: errText(e) };
