@@ -3651,5 +3651,9 @@
   "不同内存条": "Barrette différente",
   "AMD 内存控制器的换向时序计法和 Intel 不同，数字不能直接和 Intel 平台的比较。读→写、写→读各只有一个值，所有情况共用。列名旁边的 SCL / SC / SD / DD 是 ZenTimings 里的叫法（如 tRDRDSCL）。": "Le contrôleur mémoire d'AMD compte les timings de changement de sens autrement qu'Intel : ces nombres ne se comparent pas avec ceux d'une plateforme Intel. Lecture → écriture et écriture → lecture n'ont qu'une valeur chacune, valable dans tous les cas. SCL / SC / SD / DD à côté des noms de colonnes sont les noms utilisés par ZenTimings (comme dans tRDRDSCL).",
   "写着几个数字的格子是各个内存控制器（{list}）的值：BIOS 训练内存时给它们定得不一样。": "Les cases à plusieurs nombres donnent la valeur de chaque contrôleur mémoire ({list}) : le BIOS les a réglées différemment lors de l'entraînement de la mémoire.",
-  "内存控制器 P-state {n}": "P-state {n} du contrôleur mémoire"
+  "内存控制器 P-state {n}": "P-state {n} du contrôleur mémoire",
+  "细粒度刷新（刷新次数加倍、每次更短）时的停工时间": "Temps d'arrêt par rafraîchissement en mode granularité fine (deux fois plus de rafraîchissements, chacun plus court)",
+  "只刷新一个 bank（同 bank 刷新）时的停工时间，其他 bank 照常工作": "Temps d'arrêt quand une seule bank est rafraîchie (rafraîchissement same-bank) ; les autres banks continuent de travailler",
+  "退出省电模式到可以发命令": "De la sortie du mode économie d'énergie jusqu'à ce que des commandes puissent être envoyées",
+  "进入省电模式后到停止发命令之间要等的时间": "Attente entre l'entrée en mode économie d'énergie et l'arrêt de l'envoi de commandes"
 }

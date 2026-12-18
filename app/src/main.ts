@@ -3531,7 +3531,8 @@ type Spd = {
 type Timings = {
   cl: number; rcd: number; rcd_wr: number | null; rp: number; ras: number; rc: number; cwl: number | null; wr: number | null; rtp: number | null;
   faw: number | null; rrd_s: number | null; rrd_l: number | null; wtr_s: number | null; wtr_l: number | null; rfc: number | null; rfc_ns: number | null;
-  refi: number | null; cke: number | null; xp: number | null; rdrd: number[] | null; rdwr: number[] | null; wrrd: number[] | null; wrwr: number[] | null;
+  refi: number | null; cke: number | null; xp: number | null;
+  rfc2: number | null; rfc4: number | null; rfcsb: number | null; cpded: number | null; rdrd: number[] | null; rdwr: number[] | null; wrrd: number[] | null; wrwr: number[] | null;
   amd_turn: AmdTurn | null;
 };
 /** AMD turnarounds: read→read / write→write as [SCL, SC, SD, DD], read→write / write→read one value each */
@@ -4057,8 +4058,13 @@ function timingRows(tm: Timings) {
     ["tWTR_S / tWTR_L", tm.wtr_s != null ? `${tm.wtr_s} / ${tm.wtr_l}` : "—", t("写转读")],
     ["tFAW", n(tm.faw), t("4 次开行的时间窗口")],
     ["tRFC", tm.rfc != null ? (tm.rfc_ns ? paren(tm.rfc, `${fx(tm.rfc_ns)} ns`) : `${tm.rfc}`) : "—", t("刷新时整条内存停工的时间，越短越好")],
+    // AMD: the fine-granularity (DDR4 also 4×) and same-bank refresh times
+    [tm.rfc4 != null ? "tRFC2 / tRFC4" : "tRFC2", tm.rfc2 != null ? `${tm.rfc2}${tm.rfc4 != null ? ` / ${tm.rfc4}` : ""}` : "—", t("细粒度刷新（刷新次数加倍、每次更短）时的停工时间")],
+    ["tRFCsb", n(tm.rfcsb), t("只刷新一个 bank（同 bank 刷新）时的停工时间，其他 bank 照常工作")],
     ["tREFI", n(tm.refi), t("多久刷新一次，越长越好（但太长内存热了会出错）")],
-    ["tCKE / tXP", tm.cke != null ? `${tm.cke} / ${tm.xp}` : "—", t("省电模式进出")],
+    // DDR5 has no CKE pin, so AMD DDR5 shows tXP alone
+    tm.cke != null ? ["tCKE / tXP", `${tm.cke} / ${tm.xp}`, t("省电模式进出")] : ["tXP", n(tm.xp), t("退出省电模式到可以发命令")],
+    ["tCPDED", n(tm.cpded), t("进入省电模式后到停止发命令之间要等的时间")],
   ];
   return rows.filter((r) => r[1] !== "—");
 }

@@ -3651,5 +3651,9 @@
   "不同内存条": "Different module",
   "AMD 内存控制器的换向时序计法和 Intel 不同，数字不能直接和 Intel 平台的比较。读→写、写→读各只有一个值，所有情况共用。列名旁边的 SCL / SC / SD / DD 是 ZenTimings 里的叫法（如 tRDRDSCL）。": "AMD's memory controller counts turnarounds differently from Intel's, so these numbers can't be compared with an Intel platform's. Read→write and write→read have one value each, used in every case. SCL / SC / SD / DD next to the column names are ZenTimings' names (as in tRDRDSCL).",
   "写着几个数字的格子是各个内存控制器（{list}）的值：BIOS 训练内存时给它们定得不一样。": "Cells with several numbers show each memory controller's value ({list}): the BIOS set them differently when it trained the memory.",
-  "内存控制器 P-state {n}": "Memory controller P-state {n}"
+  "内存控制器 P-state {n}": "Memory controller P-state {n}",
+  "细粒度刷新（刷新次数加倍、每次更短）时的停工时间": "Stall time per refresh in fine-granularity refresh (twice as many refreshes, each shorter)",
+  "只刷新一个 bank（同 bank 刷新）时的停工时间，其他 bank 照常工作": "Stall time when only one bank is refreshed (same-bank refresh); the other banks keep working",
+  "退出省电模式到可以发命令": "From leaving power-saving mode until commands can be sent",
+  "进入省电模式后到停止发命令之间要等的时间": "Wait between entering power-saving mode and no longer sending commands"
 }
