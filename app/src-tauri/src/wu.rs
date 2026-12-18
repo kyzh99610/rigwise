@@ -514,13 +514,57 @@ pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
         }
     }
     for (i, id) in ids.iter().enumerate() {
-        if !found.contains(&i) {
-            let msg = crate::i18n::t(NOT_OFFERED);
-            rep.send(id, "error", &msg);
-            results.push(blank(id, &msg));
+        if found.contains(&i) {
+            continue;
+        }
+        // Gone from the search, often because it got installed in the meantime: Defender fetches
+        // its own definitions several times a day (8700G PC, 2026-12-17: the scan at 17:44 offered
+        // KB2267602 1.467.51.0, which Defender had run since 12:32; at 18:07 Windows Update listed
+        // that update as installed). That is no failure, and the row gets the update's title
+        // instead of its id.
+        match local_state(&s, id) {
+            Some((title, true)) => {
+                let msg = tr!("已经装好了：Windows 更新显示它在这之前就装上了");
+                rep.send(id, "done", &msg);
+                let name = if title.is_empty() { id.clone() } else { title };
+                results.push(ItemResult { name, ok: true, verified: true, checks: vec![tr!("✔ Windows 更新确认已安装")], ..blank(id, &msg) });
+            }
+            state => {
+                let msg = crate::i18n::t(NOT_OFFERED);
+                rep.send(id, "error", &msg);
+                let mut r = blank(id, &msg);
+                if let Some((title, _)) = state.filter(|(t, _)| !t.is_empty()) {
+                    r.name = title;
+                }
+                results.push(r);
+            }
         }
     }
     results
+}
+
+/// A Windows Update id ("8776e302-3055-41eb-888f-7ba2d557980c"), checked before it goes into a
+/// search criterion.
+fn is_update_id(s: &str) -> bool {
+    s.len() == 36 && s.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() })
+}
+
+/// What the local Windows Update database knows about one update: its title and whether it is
+/// installed. No server request, so it takes under a second (an online search by id: 25 s).
+fn local_state(s: &IUpdateSession, id: &str) -> Option<(String, bool)> {
+    if !is_update_id(id) {
+        return None;
+    }
+    unsafe {
+        let searcher = s.CreateUpdateSearcher().ok()?;
+        let _ = searcher.SetOnline(VARIANT_FALSE);
+        let ups = searcher.Search(&BSTR::from(format!("UpdateID='{id}'"))).ok()?.Updates().ok()?;
+        if ups.Count().unwrap_or(0) < 1 {
+            return None;
+        }
+        let u = ups.get_Item(0).ok()?;
+        Some((u.Title().map(|b| b.to_string()).unwrap_or_default(), u.IsInstalled().map(|b| b.as_bool()).unwrap_or(false)))
+    }
 }
 
 /// Translation key; shown with `i18n::t`.
@@ -528,6 +572,27 @@ pub const NOT_OFFERED: &str = tk!("Windows 更新里已经没有这一项了（�
 
 #[cfg(test)]
 mod tests {
+    /// What the local Windows Update database says about the update in RIGWISE_WU_ID (title,
+    /// installed): read-only, no server request.
+    #[test]
+    #[ignore]
+    fn live_wu_local_state() {
+        let id = std::env::var("RIGWISE_WU_ID").expect("RIGWISE_WU_ID");
+        let s = super::session().expect("session");
+        let t = std::time::Instant::now();
+        println!("{id}: {:?} in {} ms", super::local_state(&s, &id), t.elapsed().as_millis());
+    }
+
+    #[test]
+    fn update_ids() {
+        use super::is_update_id;
+        assert!(is_update_id("8776e302-3055-41eb-888f-7ba2d557980c"));
+        assert!(!is_update_id("KB2267602"));
+        assert!(!is_update_id("8776e302-3055-41eb-888f-7ba2d557980c' or IsInstalled=0 or UpdateID='x"));
+        assert!(!is_update_id("8776e302x3055-41eb-888f-7ba2d557980c"));
+        assert!(!is_update_id("8776e302-3055-41eb-888f-7ba2d557980g"));
+    }
+
     #[test]
     fn shown_sizes() {
         use super::shown_size;
