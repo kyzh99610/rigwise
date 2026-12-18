@@ -1849,7 +1849,7 @@ function guideAppHtml(a: GuideApp): string {
   if (u)
     return `<div class="g-cat opt"><div class="grow"><b>${esc(t("有新版本：{name} {old} → {new}", { name: a.name, old: u.installed, new: u.available }))}</b>
       <div class="meta">${esc(t("从 winget 官方源下载，和“软件更新”页一样核对哈希、数字签名和签名者，并用 Defender 扫描。"))}</div></div>
-      <button class="btn sm primary" data-act="guide-update" data-id="${esc(u.id)}" ${S.busy ? "disabled" : ""}>${esc(t("更新"))}</button></div>`;
+      <button class="btn sm primary" data-act="guide-update" data-id="${esc(u.id)}" data-name="${esc(a.name)}" ${S.busy ? "disabled" : ""}>${esc(t("更新"))}</button></div>`;
   if (!a.version && a.can_install)
     return `<div class="g-cat opt"><div class="grow"><b>${esc(t("可以直接安装 {name}", { name: a.name }))}</b>
       <div class="meta">${esc(t("从 winget 官方源下载，确认是厂商的数字签名并用 Defender 扫描后安装。"))}</div></div>
@@ -1860,10 +1860,11 @@ function guideAppHtml(a: GuideApp): string {
 }
 
 /** 更新 on a peripheral card: the same update as on the software update page. */
-async function updateFromCard(id: string) {
+async function updateFromCard(id: string, cardName?: string) {
   const u = S.apps?.updates.find((x) => x.id === id);
   if (!u) return toast(t("找不到这个软件的更新，请重新扫描"), "bad");
-  const name = bareName(u.name, u.id);
+  // the card's own name for it ("iCUE"), not winget's package name
+  const name = cardName || bareName(u.name, u.id);
   let body = t("把 {name} 从 {old} 更新到 {new}。和“软件更新”页一样：从官方地址下载，核对 SHA-256、数字签名和签名者，用 Defender 扫描，静默安装，再确认版本。\n\n更新时它可能会被关闭，请先保存工作。", { name, old: u.installed, new: u.available });
   if (!S.sys?.is_admin) body += "\n\n" + t("⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。");
   if ((await modal({ title: t("更新 {name}", { name }), body, ok: t("开始更新") })) !== "ok") return;
@@ -2964,7 +2965,7 @@ document.addEventListener("click", async (ev) => {
     case "update-apps": void updateApps(); break;
     case "install-drivers": void installDrivers(); break;
     case "install-catalog": void installDrivers(id); break;
-    case "guide-update": void updateFromCard(id); break;
+    case "guide-update": void updateFromCard(id, el.dataset.name); break;
     case "guide-install": void installFromCard(id, el.dataset.name ?? id); break;
     case "install-vendor": void installDrivers(undefined, id); break;
     case "install-wu": void installWinUpdates(); break;
