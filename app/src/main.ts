@@ -2115,9 +2115,10 @@ async function installFromCard(id: string, name: string, from: string, src: stri
   const after = disk ? "\n\n" + t("装好后打开它检查一次更新：厂商自己发布的新版有时比 winget 和微软商店来得早。") : "";
   const r = await modal({ title: t("安装 {name}", { name }), body: `${what}\n\n${how}${after}`, ok: t("安装") });
   if (r !== "ok") return;
-  startJob(disk ? "disks" : "drivers", t("安装 {name}", { name }), null, [id]);
+  const task = disk ? "disks" : "drivers";
+  startJob(task, t("安装 {name}", { name }), null, [id]);
   try {
-    const m = await invoke<string>("install_peripheral_app", { id });
+    const m = await invoke<string>("install_peripheral_app", { id, task });
     S.guideDone[id] = { ok: true, message: m };
     toast(m, "ok");
   } catch (e) {
