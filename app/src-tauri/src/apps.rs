@@ -1279,6 +1279,21 @@ fn http_status(code: u32) -> Option<u32> {
 /// for the current user from an administrator context (GitHub CLI and uv, portable zips, on the
 /// 8700G 2026-12-17). The update then runs winget again with the user's normal rights.
 const ADMIN_CONTEXT_PROHIBITED: u32 = 0x8A15007D;
+/// APPINSTALLER_CLI_ERROR_INSTALLER_HASH_MISMATCH
+const HASH_MISMATCH: u32 = 0x8A150011;
+
+/// What to say when winget refused a download whose hash didn't match its manifest: often the
+/// maker put a new version at an address without a version number (trust::hash_mismatch).
+fn hash_mismatch_text(id: &str, version: &str) -> String {
+    match trust::hash_mismatch(id, version) {
+        trust::HashMismatch::Replaced(t) => {
+            let date = t.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string();
+            tr!("没有安装：厂商在 {date} 换掉了官方下载地址上的文件，winget 记录的还是原来那个文件的校验值，所以对不上。这个下载地址不带版本号，多半是厂商在原地放上了新版本，不像被篡改；不过机灵只装和 winget 官方记录一致的文件。等 winget 更新记录后再试（一般要几天），或者去厂商官网下载", date)
+        }
+        trust::HashMismatch::Unversioned => tr!("没有安装：下载的文件和 winget 官方记录的校验值对不上。这个软件的下载地址不带版本号，厂商在原地换上新版本后，winget 的记录要过几天才跟得上，多半是这种情况；不过机灵只装和官方记录一致的文件。过几天再试，或者去厂商官网下载"),
+        trust::HashMismatch::Unknown => tr!("下载失败：{e}", e = winget_error_text(HASH_MISMATCH, "", id)),
+    }
+}
 
 /// `id` is the package (may be empty), so a message can name the exact command.
 /// An MSIX update Windows refused because a newer version of the same package is already on the PC:
@@ -1351,7 +1366,7 @@ fn winget_error_text(code: u32, out: &str, id: &str) -> String {
         0x8A150114 => tk!("这个软件不支持直接升级"),
         0x8A15002B => tk!("没有找到适用的更新（可能已经是最新）"),
         ADMIN_CONTEXT_PROHIBITED => tk!("这个软件是按“仅当前用户”装的，winget 不允许以管理员身份更新它。请在普通的命令行窗口（不是管理员）里运行 winget upgrade 更新它"),
-        0x8A150011 => tk!("下载的文件哈希和官方清单不一致，已拒绝安装"),
+        HASH_MISMATCH => tk!("下载的文件哈希和官方清单不一致，已拒绝安装"),
         _ => "",
     };
     if !t.is_empty() {
@@ -1888,7 +1903,11 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
             }
             Ok(o) => {
                 let code = o.code_u32().unwrap_or(0);
-                res.message = tr!("下载失败：{e}", e = winget_error_text(code, &o.stdout, &u.id));
+                res.message = if code == HASH_MISMATCH && known_version {
+                    hash_mismatch_text(&u.id, &u.available)
+                } else {
+                    tr!("下载失败：{e}", e = winget_error_text(code, &o.stdout, &u.id))
+                };
                 rep.send(item, "error", &res.message);
                 remove_winget_temp(&u.id);
                 return Prepared::done(res, work);
@@ -2112,6 +2131,7 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
                 match code {
                     0 => InstallRun::done(true, false, tr!("winget 安装完成")),
                     0x8A150109 | 0x8A15010B => InstallRun::done(true, true, tr!("安装完成，需要重启电脑")),
+                    HASH_MISMATCH if !u.available.is_empty() && !u.available.eq_ignore_ascii_case("unknown") => InstallRun::done(false, false, hash_mismatch_text(&u.id, &u.available)),
                     _ => InstallRun::done(false, false, winget_error_text(code, &o.stdout, &u.id)),
                 }
             }

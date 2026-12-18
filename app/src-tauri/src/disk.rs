@@ -6,7 +6,8 @@
 //! enclosures the right "bridge" mode is found by trying the known ones (ASMedia, JMicron,
 //! Realtek NVMe bridges and SATA bridges).
 
-use serde::Serialize;
+use chrono::TimeZone;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -71,6 +72,17 @@ pub struct Disk {
     /// PnP instance id of the disk (Win32_DiskDrive.PNPDeviceID)
     #[serde(skip)]
     pub pnp: String,
+    /// bad sectors and read errors as counted; `settle` turns them into problems
+    #[serde(skip)]
+    pub counts: Vec<ErrCount>,
+}
+
+/// A count of bad sectors or read errors (SMART 5 / 197 / 198, NVMe media errors, Windows'
+/// ReadErrorsUncorrected). Drives never lower these, so `settle` compares them with earlier scans.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ErrCount {
+    key: &'static str,
+    value: i64,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -242,7 +254,8 @@ fn apply_smart(d: &mut Disk, v: &Value) {
         }
         if let Some(me) = d.media_errors {
             if me > 0 {
-                d.problems.push(tr!("发现 {n} 次无法纠正的数据错误（Media Errors），建议尽快备份", n = me));
+                d.counts.retain(|c| c.key != "nvme_media");
+                d.counts.push(ErrCount { key: "nvme_media", value: me });
             }
         }
         if let Some(t) = num(n, &["warning_temp_time"]) {
@@ -262,16 +275,14 @@ fn apply_smart(d: &mut Disk, v: &Value) {
             let failed = text(a, &["when_failed"]);
             let mut bad = failed == "now";
             match id {
-                5 if raw > 0 => {
-                    d.problems.push(tr!("已经有 {n} 个坏扇区被替换（重映射扇区）", n = raw));
-                    bad = true;
-                }
-                197 if raw > 0 => {
-                    d.problems.push(tr!("有 {n} 个扇区读不稳、等待处理（待映射扇区），建议尽快备份", n = raw));
-                    bad = true;
-                }
-                198 if raw > 0 => {
-                    d.problems.push(tr!("有 {n} 个扇区无法纠正", n = raw));
+                5 | 197 | 198 if raw > 0 => {
+                    let key = match id {
+                        5 => "ata5",
+                        197 => "ata197",
+                        _ => "ata198",
+                    };
+                    d.counts.retain(|c| c.key != key);
+                    d.counts.push(ErrCount { key, value: raw });
                     bad = true;
                 }
                 199 if raw > 0 => {
@@ -336,6 +347,92 @@ fn apply_smart(d: &mut Disk, v: &Value) {
             d.problems.push(tr!("写入寿命几乎用完（剩 {l}%），尽快换盘", l));
         }
     }
+}
+
+// ------------------------------------------------------------------ error counts over time
+
+/// A bad-sector or read-error count that hasn't changed for this many days since RigWise first
+/// saw it is an old record: 注意 instead of 有风险. Drives never lower these counts, so one old
+/// event kept a disk "at risk" for good: the 9700X workstation's TEAM T253E2001T kept Windows'
+/// 1 uncorrectable read and SMART's 1 reallocated / 1 pending sector after a read of the whole
+/// disk found every sector readable (2026-12-17). A week is a round number, not a measured one.
+const SETTLED_DAYS: i64 = 7;
+const DAY_MS: i64 = 24 * 3600 * 1000;
+/// counts of a drive not seen for this long are forgotten
+const HISTORY_KEEP_DAYS: i64 = 365;
+const HISTORY_FILE: &str = "disk-errors.json";
+static HISTORY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// One count of one drive: its value, since when it has had that value, when it was last seen
+/// (Unix ms). Kept in `util::private_dir()` (admin-only when elevated).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+struct Seen {
+    value: i64,
+    since: i64,
+    last: i64,
+}
+/// "model|serial" → count key → Seen
+type History = std::collections::BTreeMap<String, std::collections::BTreeMap<String, Seen>>;
+
+fn disk_key(d: &Disk) -> Option<String> {
+    let sn = d.serial.trim();
+    (!sn.is_empty()).then(|| format!("{}|{}", d.model.trim(), sn))
+}
+
+fn count_text(c: &ErrCount) -> String {
+    let n = c.value;
+    match c.key {
+        "ata5" => tr!("已经有 {n} 个坏扇区被替换（重映射扇区）", n),
+        "ata197" => tr!("有 {n} 个扇区读不稳、等待处理（待映射扇区），建议尽快备份", n),
+        "ata198" => tr!("有 {n} 个扇区无法纠正", n),
+        "nvme_media" => tr!("发现 {n} 次无法纠正的数据错误（Media Errors），建议尽快备份", n),
+        _ => tr!("Windows 记录到 {n} 次无法纠正的读取错误", n),
+    }
+}
+
+fn settled_text(c: &ErrCount, date: &str) -> String {
+    let n = c.value;
+    match c.key {
+        "ata5" => tr!("有 {n} 个坏扇区已被替换（重映射扇区），{date} 以来没有增加", n, date),
+        "ata197" => tr!("有 {n} 个扇区等待处理（待映射扇区），{date} 以来没有增加", n, date),
+        "ata198" => tr!("有 {n} 个扇区无法纠正，{date} 以来没有增加", n, date),
+        "nvme_media" => tr!("发现过 {n} 次无法纠正的数据错误（Media Errors），{date} 以来没有增加", n, date),
+        _ => tr!("Windows 记录过 {n} 次无法纠正的读取错误，{date} 以来没有增加", n, date),
+    }
+}
+
+/// Moves `d.counts` into `d.problems`, except when every count has had its value for
+/// SETTLED_DAYS or more: then they come back as texts for a 注意 card. `seen` is this drive's
+/// history (None: no serial to tell it apart, so every count counts as new) and is updated.
+fn settle(d: &mut Disk, mut seen: Option<&mut std::collections::BTreeMap<String, Seen>>, now: i64) -> Vec<String> {
+    let counts = std::mem::take(&mut d.counts);
+    let mut since = Vec::with_capacity(counts.len());
+    for c in &counts {
+        let t = match seen.as_deref_mut() {
+            Some(m) => {
+                let e = m.entry(c.key.to_string()).or_insert(Seen { value: c.value, since: now, last: now });
+                if e.value != c.value {
+                    *e = Seen { value: c.value, since: now, last: now };
+                }
+                e.last = now;
+                e.since
+            }
+            None => now,
+        };
+        since.push(t);
+    }
+    if !counts.is_empty() && since.iter().all(|t| now - t >= SETTLED_DAYS * DAY_MS) {
+        return counts
+            .iter()
+            .zip(&since)
+            .map(|(c, t)| {
+                let date = chrono::Local.timestamp_millis_opt(*t).single().map(|x| x.format("%Y-%m-%d").to_string()).unwrap_or_default();
+                settled_text(c, &date)
+            })
+            .collect();
+    }
+    d.problems.extend(counts.iter().map(count_text));
+    vec![]
 }
 
 fn verdict(d: &mut Disk) {
@@ -745,6 +842,7 @@ pub fn scan(rep: &Reporter) -> DiskScan {
                 let d = &mut disks[p];
                 // smartctl's numbers replace Windows' rougher ones
                 d.win_read_errors = 0;
+                d.counts.clear();
                 apply_smart(d, &v);
                 d.source = if d.usb && t != "nvme" && t != "ata" {
                     tr!("smartctl（USB 桥接模式 {t}）", t)
@@ -759,6 +857,7 @@ pub fn scan(rep: &Reporter) -> DiskScan {
         if d.source == "Windows" && d.index >= 0 && d.bus.eq_ignore_ascii_case("NVMe") {
             if let Some(log) = nvme_log(d.index) {
                 d.win_read_errors = 0;
+                d.counts.clear();
                 apply_smart(d, &nvme_value(&log));
                 d.source = tr!("Windows NVMe 驱动（不需要 smartmontools）");
             }
@@ -775,14 +874,21 @@ pub fn scan(rep: &Reporter) -> DiskScan {
         }
     }
     let build = windows_build();
+    let _g = HISTORY_LOCK.lock();
+    let hist_file = util::private_dir().map(|p| p.join(HISTORY_FILE));
+    let mut hist: History = hist_file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let before = serde_json::to_vec(&hist).unwrap_or_default();
+    let now = chrono::Utc::now().timestamp_millis();
     for d in disks.iter_mut() {
         d.size_text = if d.size > 0 { fmt_size(d.size) } else { String::new() };
         if d.bus.is_empty() && d.usb {
             d.bus = "USB".into();
         }
         if d.win_read_errors > 0 {
-            d.problems.push(tr!("Windows 记录到 {n} 次无法纠正的读取错误", n = d.win_read_errors));
+            d.counts.push(ErrCount { key: "win_read", value: d.win_read_errors });
         }
+        let seen = disk_key(d).map(|k| hist.entry(k).or_default());
+        let old = settle(d, seen, now);
         match firmware_issue(&d.model, &d.firmware, d.size, build) {
             Some((true, p)) => d.problems.push(p),
             Some((false, n)) => d.notes.push(n),
@@ -792,7 +898,14 @@ pub fn scan(rep: &Reporter) -> DiskScan {
             d.link = crate::pcie::of_nvme_disk(&d.pnp);
             d.link_note = d.link.as_ref().map(link_note).unwrap_or_default();
         }
+        if !old.is_empty() && d.problems.is_empty() {
+            d.health = "warn".into();
+        }
         verdict(d);
+        if !old.is_empty() {
+            d.problems.splice(0..0, old);
+            d.notes.push(tr!("这些是硬盘自己的累计记录，不会清零。只要数字不再变大，就不用急着换盘；重要数据记得备份，数字一变大就该换了"));
+        }
         if d.source == "Windows" && d.health == "good" && d.life_left.is_none() {
             d.notes.push(tr!("这是 Windows 的基本判断；寿命、写入量、错误记录需要管理员权限 + smartmontools 才能读到"));
         }
@@ -807,6 +920,18 @@ pub fn scan(rep: &Reporter) -> DiskScan {
         }
         d.tool = tool_for(&d.model);
     }
+    hist.retain(|_, m| {
+        m.retain(|_, s| now - s.last < HISTORY_KEEP_DAYS * DAY_MS);
+        !m.is_empty()
+    });
+    if let Some(f) = &hist_file {
+        if serde_json::to_vec(&hist).unwrap_or_default() != before {
+            if let Err(e) = util::write_atomic(f, &serde_json::to_vec_pretty(&hist).unwrap_or_default()) {
+                log(&tr!("没能保存硬盘错误记录：{e}", e));
+            }
+        }
+    }
+    drop(_g);
     disks.sort_by_key(|d| (d.index < 0, d.index));
     // NVMe drives come complete from Windows' own driver: with only those (13900KS: one Netac NVMe
     // drive), neither smartmontools nor admin rights would add anything to the page
@@ -999,9 +1124,58 @@ mod tests {
         .unwrap();
         let mut d = Disk::default();
         apply_smart(&mut d, &v);
+        assert!(settle(&mut d, None, 0).is_empty());
         verdict(&mut d);
         assert_eq!(d.health, "bad");
         assert_eq!(d.media, "HDD");
+        assert!(d.problems.iter().any(|p| p.contains("8 个坏扇区")), "{:?}", d.problems);
         assert!(d.notes.iter().any(|n| n.contains("接口传输出错过 3 次")));
+    }
+    #[test]
+    fn old_error_counts_settle() {
+        let day = DAY_MS;
+        let disk = |counts: &[(&'static str, i64)]| Disk { counts: counts.iter().map(|&(key, value)| ErrCount { key, value }).collect(), ..Default::default() };
+        let mut hist = std::collections::BTreeMap::new();
+        // first seen: at risk, whatever its age
+        let mut d = disk(&[("win_read", 1), ("ata5", 1)]);
+        assert!(settle(&mut d, Some(&mut hist), 0).is_empty());
+        assert_eq!(d.problems.len(), 2);
+        // the same a day later: still new
+        let mut d = disk(&[("win_read", 1), ("ata5", 1)]);
+        assert!(settle(&mut d, Some(&mut hist), day).is_empty());
+        // unchanged for a week: an old record, every count named with the date it was first seen
+        let mut d = disk(&[("win_read", 1), ("ata5", 1)]);
+        let old = settle(&mut d, Some(&mut hist), 7 * day);
+        assert_eq!(old.len(), 2, "{old:?}");
+        assert!(d.problems.is_empty());
+        assert!(old[0].contains("以来没有增加"), "{old:?}");
+        // one count grows: at risk again, and that count starts over
+        let mut d = disk(&[("win_read", 1), ("ata5", 2)]);
+        assert!(settle(&mut d, Some(&mut hist), 8 * day).is_empty());
+        assert_eq!(d.problems.len(), 2);
+        assert_eq!(hist["ata5"].since, 8 * day);
+        assert_eq!(hist["win_read"].since, 0);
+        let mut d = disk(&[("win_read", 1), ("ata5", 2)]);
+        assert_eq!(settle(&mut d, Some(&mut hist), 15 * day).len(), 2);
+        // a drive without a serial has no history
+        let mut d = disk(&[("win_read", 1)]);
+        assert!(settle(&mut d, None, 100 * day).is_empty());
+        // no counts, nothing to say
+        let mut d = Disk::default();
+        assert!(settle(&mut d, Some(&mut hist), 100 * day).is_empty());
+        assert!(d.problems.is_empty());
+        // the card: 注意 with the old records first
+        let mut d = disk(&[("win_read", 1)]);
+        let mut h2 = std::collections::BTreeMap::new();
+        settle(&mut d, Some(&mut h2), 0);
+        let mut d = disk(&[("win_read", 1)]);
+        d.media = "SSD".into();
+        d.temp = Some(30);
+        let old = settle(&mut d, Some(&mut h2), 30 * day);
+        if !old.is_empty() && d.problems.is_empty() {
+            d.health = "warn".into();
+        }
+        verdict(&mut d);
+        assert_eq!(d.health, "warn");
     }
 }

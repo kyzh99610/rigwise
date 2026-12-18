@@ -3619,5 +3619,14 @@
   "⚠ Windows 更新重试：{message}": "⚠ Windows Update retry: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Fixed: installed directly from the Microsoft Update Catalog; restart to finish",
   "⚠ 官方目录直接安装：{message}": "⚠ Direct install from Microsoft Update Catalog: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)",
+  "没有安装：厂商在 {date} 换掉了官方下载地址上的文件，winget 记录的还是原来那个文件的校验值，所以对不上。这个下载地址不带版本号，多半是厂商在原地放上了新版本，不像被篡改；不过机灵只装和 winget 官方记录一致的文件。等 winget 更新记录后再试（一般要几天），或者去厂商官网下载": "Not installed: on {date} the maker replaced the file at its official download address, but winget still has the old file's checksum, so the two don't match. The address carries no version number, so the maker most likely put a new version in the same place; it doesn't look like tampering. Still, RigWise only installs files that match winget's official record. Try again once winget updates its record (usually a few days), or download it from the maker's website",
+  "没有安装：下载的文件和 winget 官方记录的校验值对不上。这个软件的下载地址不带版本号，厂商在原地换上新版本后，winget 的记录要过几天才跟得上，多半是这种情况；不过机灵只装和官方记录一致的文件。过几天再试，或者去厂商官网下载": "Not installed: the downloaded file doesn't match the checksum in winget's official record. This app's download address carries no version number, and after a maker puts a new version at the same address, winget's record takes a few days to catch up; that is most likely what happened. Still, RigWise only installs files that match the official record. Try again in a few days, or download it from the maker's website",
+  "有 {n} 个坏扇区已被替换（重映射扇区），{date} 以来没有增加": "{n} bad {n|sector has|sectors have} been replaced (reallocated sectors), no increase since {date}",
+  "有 {n} 个扇区等待处理（待映射扇区），{date} 以来没有增加": "{n} {n|sector is|sectors are} waiting to be handled (pending sectors), no increase since {date}",
+  "有 {n} 个扇区无法纠正，{date} 以来没有增加": "{n} uncorrectable {n|sector|sectors}, no increase since {date}",
+  "发现过 {n} 次无法纠正的数据错误（Media Errors），{date} 以来没有增加": "{n} uncorrectable data {n|error|errors} (Media Errors) found, no increase since {date}",
+  "Windows 记录过 {n} 次无法纠正的读取错误，{date} 以来没有增加": "Windows recorded {n} uncorrectable read {n|error|errors}, no increase since {date}",
+  "这些是硬盘自己的累计记录，不会清零。只要数字不再变大，就不用急着换盘；重要数据记得备份，数字一变大就该换了": "These are the drive's own running totals and never reset. As long as the numbers stop growing, there's no rush to replace the drive; keep backups of important data, and replace it once a number grows",
+  "没能保存硬盘错误记录：{e}": "Couldn't save the disk error record: {e}"
 }

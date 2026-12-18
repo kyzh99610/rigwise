@@ -303,6 +303,7 @@ tr.changed td { background: color-mix(in srgb, var(--brand-soft) 50%, transparen
 .health { font-size: 15px; font-weight: 700; padding: 6px 14px; border-radius: 20px; background: var(--track); color: var(--muted); white-space: nowrap; }
 .health.good { background: var(--ok-soft); color: var(--ok); } .health.warn { background: var(--warn-soft); color: var(--warn); } .health.bad { background: var(--bad-soft); color: var(--bad); }
 .problems { margin: 10px 0 0; padding-left: 18px; color: var(--bad); line-height: 1.7; }
+.disk.warn .problems { color: var(--warn); }
 .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 12px 0 8px; }
 .metric { background: var(--panel-2); border-radius: 10px; padding: 8px 12px; }
 .metric .ml { font-size: 12px; color: var(--muted); }
