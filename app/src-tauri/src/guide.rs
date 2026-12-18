@@ -458,11 +458,12 @@ pub(crate) fn amd_chipset_page(name: &str, socket: &str) -> String {
 pub(crate) fn amd_chipset_of(product: &str) -> Option<(&'static str, &'static str)> {
     let p = product.to_ascii_uppercase();
     let words: Vec<&str> = p.split(|c: char| !c.is_ascii_alphanumeric()).collect();
-    // A board name may carry a suffix glued to the chipset ("B650M", "X570S", "B550I"); E is part of the name
+    // A board name may carry letters glued to the chipset: a suffix ("B650M", "X570S", "B550I") or the
+    // whole model, as MSI writes the B850M POWER into SMBIOS ("B850MPOWER (MS-7E83)", 8700G PC,
+    // 2026-12-17). Digits after the name make it another number, not this chipset. The E chipsets come
+    // first in AMD_CHIPSETS, so "X870E…" is the X870E, not an X870 with an "E…" suffix.
     AMD_CHIPSETS.iter().copied().find(|(name, _)| {
-        words.iter().any(|w| {
-            w == name || (w.starts_with(name) && w.len() == name.len() + 1 && !w.ends_with('E') && w[name.len()..].chars().all(|c| c.is_ascii_alphabetic()))
-        })
+        words.iter().any(|w| w.strip_prefix(name).is_some_and(|rest| rest.chars().all(|c| c.is_ascii_alphabetic())))
     })
 }
 
@@ -797,6 +798,12 @@ mod tests {
         assert_eq!(amd_chipset_of("B650M PRO RS WIFI"), Some(("B650", "am5")));
         assert_eq!(amd_chipset_of("MAG X570S TOMAHAWK MAX WIFI (MS-7D54)"), Some(("X570", "am4")));
         assert_eq!(amd_chipset_of("TUF GAMING B550-PLUS"), Some(("B550", "am4")));
+        // MSI writes some models without spaces (8700G PC: SMBIOS type 2 "B850MPOWER")
+        assert_eq!(amd_chipset_of("B850MPOWER (MS-7E83)"), Some(("B850", "am5")));
+        assert_eq!(amd_chipset_of("X870EVALKYRIE"), Some(("X870E", "am5")));
+        assert_eq!(amd_chipset_of("B650EAORUS"), Some(("B650E", "am5")));
+        // another number that starts like a chipset is not one
+        assert_eq!(amd_chipset_of("B6502"), None);
         assert_eq!(amd_chipset_of("0RH3KX"), None);
         assert_eq!(amd_chipset_of("ROG STRIX Z690-A GAMING WIFI D4"), None);
     }

@@ -365,10 +365,10 @@ fn amd_ftpm_stutter(f: &Facts) -> Known {
     }
 }
 
-/// The board's chipset is one of AMD's 500 series (X570 / B550 / A520), from the product name.
+/// The board's chipset is one of AMD's 500 series (X570 / B550 / A520), from the product name
+/// (`guide::amd_chipset_of`, which also reads names written without spaces, "B550MPRO").
 fn amd_500_board(f: &Facts) -> bool {
-    let p = f.board.to_ascii_uppercase();
-    p.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| ["X570", "B550", "A520"].iter().any(|c| w == *c || (w.starts_with(c) && w.len() <= c.len() + 1)))
+    crate::guide::amd_chipset_of(&f.board).is_some_and(|(c, _)| ["X570", "B550", "A520"].contains(&c))
 }
 
 /// AMD (official r/Amd posts, Feb / Mar 2021): USB dropouts, USB 2.0 audio crackling and USB / PCIe
@@ -1079,6 +1079,8 @@ mod tests {
         assert_eq!(amd_usb_500(&am4("MAG B550M MORTAR (MS-7C94)", (2021, 5, 1))).state, "unknown");
         assert_eq!(amd_usb_500(&am4("X570 AORUS ELITE", (2022, 1, 1))).state, "fixed");
         assert_eq!(amd_usb_500(&am4("B450 TOMAHAWK MAX", (2021, 1, 15))).state, "none");
+        // a model written without spaces still names its chipset
+        assert_eq!(amd_usb_500(&am4("B550MPRO-VDH (MS-7C95)", (2021, 1, 15))).state, "bad");
         // a board that writes "CPU 1" as the socket: the model decides
         assert_eq!(amd_usb_500(&Facts { socket: "CPU 1".into(), ..am4("B550 AORUS PRO", (2021, 1, 15)) }).state, "bad");
         // AM5 SoC voltage cap from 2023-04-28; SMBIOS socket text empty: the CPU model decides
