@@ -11,7 +11,7 @@
 | 什么时候 | 连接到哪里 | 对方能看到什么 |
 |---|---|---|
 | 检查机灵自己的新版本（默认自动，每 6 小时一次；可在 设置 → 关于和更新 关掉） | api.github.com、github.com | 你的 IP 地址和机灵的版本号 |
-| 检查和安装软件更新（也包括驱动页外设卡片上的配套软件） | winget 官方源（微软），安装包所在的软件官网；api.github.com（查新版本是哪天进入微软官方清单的，会发送软件 ID 和版本号） | 你的 IP 地址，你要更新的软件和版本 |
+| 检查和安装软件更新（也包括驱动页外设卡片上的配套软件） | winget 官方源（微软），安装包所在的软件官网；api.github.com（查新版本是哪天进入微软官方清单的，会发送软件 ID 和版本号）；下载的文件和官方记录的校验值对不上时，还会从 raw.githubusercontent.com 读这个版本的官方清单，并向软件官网问一下安装包最后修改的日期（不下载文件） | 你的 IP 地址，你要更新的软件和版本 |
 | 检查和安装驱动、Windows 更新 | Windows Update；微软更新目录（catalog.update.microsoft.com，用设备的硬件 ID 搜索）；NVIDIA（gfwsl.geforce.com 查最新驱动，download.nvidia.com 下载） | 你的 IP 地址；微软和 NVIDIA 会看到显卡等硬件的型号 ID |
 | 检查和安装 Intel 驱动和软件（电脑里有 Intel 硬件时） | dsadata.intel.com（Intel 驱动助手 DSA 自己用的驱动目录，整份下载，不发送硬件信息）、downloadmirror.intel.com（下载你点了安装的驱动） | 你的 IP 地址；下载时 Intel 会知道是哪个驱动包 |
 | 检查和安装 AMD 芯片组驱动（AMD 主板） | www.amd.com 上你主板芯片组的驱动页面、drivers.amd.com（下载你点了安装的驱动） | 你的 IP 地址，你的主板用的是哪种芯片组 |
@@ -34,7 +34,7 @@ It connects to the network only for the features below. Apart from the automatic
 | When | Where | What the other side sees |
 |---|---|---|
 | Checking for a new RigWise version (automatic every 6 hours by default; turn it off in Settings → About and updates) | api.github.com, github.com | Your IP address and the RigWise version |
-| Checking and installing software updates (also the apps on the driver page's peripheral cards) | The official winget source (Microsoft) and the publisher's download server; api.github.com (the date a version entered Microsoft's winget catalog: sends the package ID and version) | Your IP address and the programs and versions you update |
+| Checking and installing software updates (also the apps on the driver page's peripheral cards) | The official winget source (Microsoft) and the publisher's download server; api.github.com (the date a version entered Microsoft's winget catalog: sends the package ID and version); when a download doesn't match the catalog's checksum, also raw.githubusercontent.com (that version's catalog manifest) and the publisher's server (only the installer's last-modified date, nothing is downloaded) | Your IP address and the programs and versions you update |
 | Checking and installing drivers and Windows updates | Windows Update; the Microsoft Update Catalog (catalog.update.microsoft.com, searched by your devices' hardware IDs); NVIDIA (gfwsl.geforce.com for the latest driver, download.nvidia.com) | Your IP address; Microsoft and NVIDIA see hardware IDs such as your graphics card model |
 | Checking and installing Intel drivers and software (on PCs with Intel hardware) | dsadata.intel.com (the driver catalog Intel Driver & Support Assistant itself uses, downloaded whole, no hardware details sent), downloadmirror.intel.com (the drivers you choose to install) | Your IP address; Intel sees which driver package you download |
 | Checking and installing AMD chipset drivers (AMD motherboards) | Your chipset's driver page on www.amd.com, drivers.amd.com (the driver you choose to install) | Your IP address and your motherboard's chipset |
