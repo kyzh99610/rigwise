@@ -220,7 +220,7 @@ pub fn kill(pid: u32, name: &str) -> Result<(), String> {
         return Err(tr!("{name} 是 Windows 运行必需的系统进程，结束它会导致蓝屏或注销，已拦下", name));
     }
     if pid == std::process::id() {
-        return Err(tr!("不能结束 RigWise 自己"));
+        return Err(tr!("不能结束机灵自己"));
     }
     let h = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
         .map_err(|_| tr!("没有权限结束这个进程（可能需要以管理员身份运行）"))?;

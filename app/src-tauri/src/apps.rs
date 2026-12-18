@@ -888,7 +888,7 @@ pub fn scan(settings: &Settings) -> AppScan {
     // its installer looks for the old copy
     updates.retain(|u| {
         let Some(a) = match_arp(u, &installed).map(|i| &installed[i]).filter(|a| a.gone) else { return true };
-        log(&tr!("{name}：Windows 应用列表里这条 {v} 的记录指向的文件夹和卸载程序都已经不在了（软件已经删掉，只剩记录），不提示更新。这条记录可以在“注册表清理”页清掉", name = u.name, v = shown_old_version(u, Some(a))));
+        log(&tr!("{name}：Windows 应用列表里这条 {v} 的记录指向的文件夹和卸载程序都已经不在了（软件已经删掉，只剩记录），不提示更新。这条记录可以在“注册表”页清掉", name = u.name, v = shown_old_version(u, Some(a))));
         false
     });
     updates.retain(|u| {
@@ -1956,9 +1956,9 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
             // self-signed certificate comes back as "UnknownError", not as "NotSigned")
             SigState::NotSigned | SigState::Unknown if s.require_signature => {
                 res.message = if sig.state == SigState::NotSigned {
-                    tr!("安装包没有数字签名（设置里开了“只装有签名的”），已跳过")
+                    tr!("安装包没有数字签名（设置里开了“只安装有数字签名的安装包”），已跳过")
                 } else {
-                    tr!("安装包的数字签名没法确认有效（{detail}）。设置里开了“只装有签名的”，已跳过", detail = sig.detail)
+                    tr!("安装包的数字签名没法确认有效（{detail}）。设置里开了“只安装有数字签名的安装包”，已跳过", detail = sig.detail)
                 };
                 rep.send(item, "error", &res.message);
                 let _ = fs::remove_dir_all(&work);

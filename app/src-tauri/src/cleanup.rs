@@ -191,7 +191,7 @@ fn targets() -> Vec<Target> {
         },
         Target {
             id: "ku_downloads",
-            name: tk!("RigWise 下载残留"),
+            name: tk!("机灵的下载残留"),
             desc: tk!("本程序下载后没删掉的安装包（比如安装中途失败的）"),
             // %LOCALAPPDATA% (normal rights) and %ProgramData% (elevated app)
             paths: util::download_dirs(),

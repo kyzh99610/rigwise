@@ -261,7 +261,9 @@ pub fn set_logging(app: &AppHandle, on: bool) -> Result<String, String> {
         return Ok(p.map(|p| p.to_string_lossy().to_string()).unwrap_or_default());
     }
     let dir = util::sub_dir("sensor-logs");
-    let path = dir.join(format!("监控记录_{}.csv", chrono::Local::now().format("%Y%m%d_%H%M%S"))); // i18n-ignore (file name)
+    // the file name in the window's language: no path separators or other characters Windows refuses
+    let stem: String = tr!("监控记录").chars().map(|c| if r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect();
+    let path = dir.join(format!("{stem}_{}.csv", chrono::Local::now().format("%Y%m%d_%H%M%S")));
     let f = File::create(&path).map_err(|e| tr!("创建记录文件失败：{e}", e))?;
     ctl(|c| c.log = Some((path.clone(), f, vec![])));
     start(app);

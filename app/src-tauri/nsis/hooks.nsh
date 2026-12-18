@@ -329,13 +329,13 @@ Function RigWisePawnIOText
       ${Break}
     ${Case} 1034 ; Spanish
       StrCpy $PawnIOHead "Componentes opcionales"
-      StrCpy $PawnIOSub "Elija qué instalar junto con ${PRODUCTNAME}."
+      StrCpy $PawnIOSub "Elige qué instalar junto con ${PRODUCTNAME}."
       StrCpy $PawnIOBoxText "Controlador de acceso al hardware PawnIO"
-      StrCpy $PawnIOText "Lee la temperatura y el consumo de la CPU, el SPD y las latencias actuales de la memoria, y la velocidad de los ventiladores. ${PRODUCTNAME} funciona también sin él.$\r$\n$\r$\nPawnIO es un controlador de kernel de código abierto y firmado, creado por namazso. Si lo marca, el instalador lo descarga de su página oficial de versiones (github.com/namazso/PawnIO.Setup), comprueba su SHA-256 y su firma y luego lo instala (requiere Internet). ${PRODUCTNAME} solo lo usa para leer el hardware y no cambia ninguna configuración.$\r$\n$\r$\nTambién puede instalarlo o quitarlo más tarde en Configuración."
+      StrCpy $PawnIOText "Lee la temperatura y el consumo de la CPU, el SPD y las latencias actuales de la memoria, y la velocidad de los ventiladores. ${PRODUCTNAME} funciona también sin él.$\r$\n$\r$\nPawnIO es un controlador de kernel de código abierto y firmado, creado por namazso. Si lo marcas, el instalador lo descarga de su página oficial de versiones (github.com/namazso/PawnIO.Setup), comprueba su SHA-256 y su firma y luego lo instala (requiere Internet). ${PRODUCTNAME} solo lo usa para leer el hardware y no cambia ninguna configuración.$\r$\n$\r$\nTambién puedes instalarlo o quitarlo más tarde en Configuración."
       StrCpy $PawnIOBusy "Instalando el controlador PawnIO…"
       StrCpy $PawnIOBusySub "Descargando y comprobando el instalador oficial; suele tardar menos de un minuto"
       StrCpy $PawnIOReboot "El controlador PawnIO está instalado y funcionará después de reiniciar."
-      StrCpy $PawnIOFail "No se pudo instalar el controlador PawnIO (¿sin conexión a Internet?).$\r$\n$\r$\n${PRODUCTNAME} sí está instalado. Puede instalar PawnIO más tarde en Configuración; el registro de actividad de ${PRODUCTNAME} tiene los detalles."
+      StrCpy $PawnIOFail "No se pudo instalar el controlador PawnIO (¿sin conexión a Internet?).$\r$\n$\r$\n${PRODUCTNAME} sí está instalado. Puedes instalar PawnIO más tarde en Configuración; el registro de actividad de ${PRODUCTNAME} tiene los detalles."
       ${Break}
     ${Case} 1046 ; PortugueseBR
       StrCpy $PawnIOHead "Componentes opcionais"

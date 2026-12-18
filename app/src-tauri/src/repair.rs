@@ -144,7 +144,7 @@ pub fn dism(kind: &str, rep: &Reporter) -> RepairResult {
                 .into();
                 r.message = match (kind, r.found.as_str()) {
                     ("check" | "scan", "none") => tr!("组件存储完好，没有发现损坏"),
-                    ("check" | "scan", "repairable") => tr!("发现组件存储有损坏，可以修复（点“修复系统映像”）"),
+                    ("check" | "scan", "repairable") => tr!("发现组件存储有损坏，可以修复（点“修复系统映像（DISM）”）"),
                     (_, "unfixable") => tr!("组件存储损坏且无法自动修复，建议用“重装当前 Windows（保留文件和应用）”"),
                     ("restore", "fixed") => tr!("发现损坏并已修复好"),
                     ("restore", _) => tr!("修复完成，系统映像完好"),

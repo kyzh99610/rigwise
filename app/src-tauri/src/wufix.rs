@@ -630,13 +630,13 @@ pub fn clear_policy(rep: &Reporter) -> Result<Vec<String>, String> {
     if let Err(e) = RegKey::predef(HKEY_LOCAL_MACHINE).delete_subkey_all(POLICY_SUBKEY) {
         // a failed tree delete may have removed part of it: keep the backup
         log(&tr!("清除 Windows 更新策略失败：{e}，备份在 {dir}", e, dir = dir.display()));
-        return Err(tr!("清除失败：{e}。原来的策略已备份，可以在“注册表清理”页的“备份与还原”里点“还原”恢复", e));
+        return Err(tr!("清除失败：{e}。原来的策略已备份，可以在“注册表”页的“备份与还原”里点“还原”恢复", e));
     }
     log(&tr!("已清除 Windows 更新策略，备份在 {dir}", dir = dir.display()));
     let _ = util::powershell("Restart-Service wuauserv -Force", &[], Duration::from_secs(60));
     rep.send("policy", "done", &tr!("已清除"));
     Ok(vec![
-        tr!("✔ 原来的策略已备份到 {dir}。要恢复：在“注册表清理”页的“备份与还原”里点“还原”", dir = dir.display()),
+        tr!("✔ 原来的策略已备份到 {dir}。要恢复：在“注册表”页的“备份与还原”里点“还原”", dir = dir.display()),
         tr!("✔ Windows 更新策略已清除，更新服务已重启"),
     ])
 }

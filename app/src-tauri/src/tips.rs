@@ -956,7 +956,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                     }
                 },
                 &[
-                    &if is_intel(h) { tr!("进 BIOS，找到 XMP（华硕叫 AI Overclock Tuner → XMP I） 选项，选 Profile 1") } else { tr!("进 BIOS，找到 EXPO / DOCP 选项，选 Profile 1") },
+                    &if is_intel(h) { tr!("进 BIOS，找到 XMP（华硕叫 Ai Overclock Tuner → XMP I）选项，选 Profile 1") } else { tr!("进 BIOS，找到 EXPO / DOCP 选项，选 Profile 1") },
                     &tr!("保存重启后，用本软件的内存稳定性测试跑 30 分钟以上，确认没有错误"),
                 ],
             ));
@@ -1093,7 +1093,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             }
         }
         for x in h.ring0.spd.iter().filter(|x| !x.chip_guess.is_empty()).take(1) {
-            t.push(tip("e296cbcd", "info", &tr!("内存"), &tr!("内存颗粒：{chip}", chip = x.chip_guess), &tr!("从内存条 SPD 里读到的颗粒厂是 {maker}（{die}），这是根据颗粒厂、容量和 XMP 时序推测的，不是 100% 确定。", maker = x.dram_maker, die = x.die), &[]));
+            t.push(tip("e296cbcd", "info", &tr!("内存"), &tr!("内存颗粒：{chip}", chip = x.chip_guess), &tr!("从内存条 SPD 里读到的颗粒厂是 {maker}（{die}）；具体是哪种颗粒是根据颗粒厂、容量和 XMP 时序推测的，不是 100% 确定。", maker = x.dram_maker, die = x.die), &[]));
         }
     }
 
@@ -1181,7 +1181,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                     &tr!("显卡"),
                     &title,
                     &tr!("开了以后 CPU 能一次访问全部显存，很多新游戏能多 3–10% 帧数。"),
-                    &[&tr!("BIOS 里关闭 CSM（兼容模式），打开 Above 4G Decoding 和 Re-Size BAR Support"), &tr!("Windows 必须是 UEFI 方式安装的（硬件信息里“固件”显示 UEFI 即可）")],
+                    &[&tr!("BIOS 里关闭 CSM（兼容模式），打开 Above 4G Decoding 和 Re-Size BAR Support"), &tr!("Windows 必须是 UEFI 方式安装的（硬件信息里“启动方式”显示 UEFI 即可）")],
                 ));
             }
         }

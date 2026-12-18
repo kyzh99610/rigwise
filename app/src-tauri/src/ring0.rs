@@ -628,7 +628,7 @@ pub fn status() -> Status {
         "not_installed" => tr!("没有安装 PawnIO 驱动。CPU 温度和功耗、内存 SPD 和实时时序、主板风扇转速都需要它。"),
         "need_admin" => tr!("PawnIO 已安装，但只有以管理员身份运行时才能使用（Windows 规定）。"),
         "stopped" => tr!("PawnIO 已安装但没有运行，通常重启一次电脑就好；仍不行的话重新安装。"),
-        "old_version" => tr!("PawnIO {v} 版本太旧，内置的模块需要 2.1 或更新的版本。请先在 Windows 设置 → 应用里卸载旧版，再点安装。", v = s.version),
+        "old_version" => tr!("PawnIO {v} 版本太旧，内置的模块需要 2.1 或更新的版本。请先在 Windows 设置 → 应用里卸载旧版，再点“下载并安装 PawnIO”。", v = s.version),
         "disabled" => tr!("PawnIO 已安装，但你在设置里关闭了底层驱动功能。"),
         "suspended" => format!(
             "{}\n{}",

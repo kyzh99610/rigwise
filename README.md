@@ -12,7 +12,7 @@
 
 | 模块 | 能做什么 |
 |---|---|
-| 软件更新 | 通过 winget 检查已装软件的官方新版本，勾选后一键静默更新；显示下载进度，可以边装边下、随时停止；安装包要过五关检查（见“安全原则”） |
+| 软件更新 | 通过 winget 检查已装软件的官方新版本，勾选后一键静默更新；显示下载进度，可以边装边下、随时停止；安装包要过五关检查（见“安全原则”）；已安装软件列表里可以直接卸载（运行软件自己的卸载程序，卸完确认已经移除，残留交给注册表和开机启动页） |
 | 驱动更新 | 通过 Windows Update 和微软更新目录，按设备的硬件 ID 查找经过微软认证的驱动；Intel、AMD（芯片组）、NVIDIA 的驱动直接和厂商官网的最新版比较，点一下就能下载安装（核对厂商签名，装前建还原点）；海盗船、罗技、NZXT 等外设的配套软件可以直接更新或安装；BIOS 有新版本或缺少厂商公布的安全修复时提醒（不会刷 BIOS）；列出网卡、声卡、蓝牙、芯片组等设备的驱动年龄 |
 | Windows 更新 | 安装系统更新；更新失败时解释错误代码，并按“从轻到重”给出修复步骤（重置组件、DISM 修复、从微软更新目录下载安装） |
 | 系统修复 | DISM 和 SFC，带实时进度和结果说明；死机或断电后，找出当时正在写、现在只剩零字节的坏文件，告诉你该重装哪个软件（管理员模式） |
@@ -58,7 +58,7 @@ CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风�
 
 ### 代码签名政策
 
-我们正在申请 SignPath Foundation 的免费开源代码签名，0.6.x 及之前的版本还没有代码签名。签名生效后：Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)。只有这个仓库的源代码在 GitHub Actions 上自动打出来的文件才会被签名，每次签名都要维护者手动批准。提交者、审核者和批准者：[kyzh99610](https://github.com/kyzh99610)（仓库所有者）。
+我们正在申请 SignPath Foundation 的免费开源代码签名，目前发布的版本都还没有代码签名。签名生效后：Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)。只有这个仓库的源代码在 GitHub Actions 上自动打出来的文件才会被签名，每次签名都要维护者手动批准。提交者、审核者和批准者：[kyzh99610](https://github.com/kyzh99610)（仓库所有者）。
 
 ### 隐私
 
@@ -109,7 +109,7 @@ RigWise 与文中提到的任何商业软件或硬件厂商都没有关联，相
 
 **RigWise** is a free, open-source (GPL-3.0) all-in-one PC maintenance and hardware toolkit for Windows 10/11:
 
-- **Updates:** software via winget (with download progress, installing one app while the next downloads), certified drivers via Windows Update and the Microsoft Update Catalog (searched by exact hardware ID), Intel, AMD chipset and NVIDIA drivers checked against the makers' own sites and installed in one click (maker's signature checked, restore point first), the companion apps of peripherals (Corsair, Logitech, NZXT …) updated or installed from their cards, a BIOS notice (RigWise never flashes a BIOS), and Windows Update with error explanations and a repair ladder.
+- **Updates:** software via winget (with download progress, installing one app while the next downloads; programs can also be uninstalled from the installed list with their own uninstaller), certified drivers via Windows Update and the Microsoft Update Catalog (searched by exact hardware ID), Intel, AMD chipset and NVIDIA drivers checked against the makers' own sites and installed in one click (maker's signature checked, restore point first), the companion apps of peripherals (Corsair, Logitech, NZXT …) updated or installed from their cards, a BIOS notice (RigWise never flashes a BIOS), and Windows Update with error explanations and a repair ladder.
 - **Cleanup and repair:** junk cleanup (browser caches optional and never ticked by default; sign-ins, history, bookmarks and passwords are never touched), a disk space analyser (what takes the space, folder by folder and the largest files, with plain explanations of known items such as WinSxS, the hibernation file, Windows.old, WeChat files, game libraries and WSL disks, and where to clean them; read-only), a cautious registry cleaner that backs up every key to `.reg` before deleting it, a startup manager (programs, scheduled tasks and third-party services; every change can be switched back, and it points out tools for hardware the PC doesn't have, such as Samsung Magician without a Samsung drive), DISM/SFC, and after a freeze or power cut a check for files that were being written and now hold only zero bytes.
 - **Hardware:** detailed hardware info with real measured per-core clocks, a check against hardware and firmware defects the makers have publicly confirmed (such as Intel's 13th/14th-gen Vmin shift or faulty SSD firmware), SMART/NVMe drive health, and a live monitor (per-logical-processor load, kernel/DPC time, processes, memory, GPU, disk, network, CSV logging), optionally shared with other programs through [shared memory](docs/shared-memory.md).
 - **Testing:** disk, memory and CPU benchmarks, plus stability tests (verified CPU burn-in and an in-Windows memory test).
@@ -126,7 +126,7 @@ Built, tested on real hardware and released by [kyzh99610](https://github.com/ky
 
 ### Code signing policy
 
-We have applied for free open-source code signing from SignPath Foundation; releases up to 0.6.x are not code-signed yet. Once it is in place: Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+We have applied for free open-source code signing from SignPath Foundation; current releases are not code-signed yet. Once it is in place: Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
 - Only files built automatically by GitHub Actions from this repository's source code are signed, and every signing request is approved by hand.
 - Committers and reviewers: [kyzh99610](https://github.com/kyzh99610) (repository owner)

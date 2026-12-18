@@ -43,22 +43,29 @@ function pluralIndex(n: number): number {
   }
 }
 
-/** Translate text (written in Chinese), filling `{name}` placeholders from `vars`. */
-export function t(key: string, vars?: Record<string, unknown>): string {
-  const tpl = dict[key] || key;
-  if (!tpl.includes("{") && !tpl.includes("}")) return tpl;
-  return tpl.replace(/\{\{|\}\}|\{([A-Za-z_][\w]*)(?::\.(\d+)|((?:\|[^|{}]*)+))?\}/g, (m, name?: string, prec?: string, forms?: string) => {
+/** `{name}`, `{name:.N}`, or `{name|form|form…}` whose forms may hold plain placeholders: {n|once|{n} times} */
+const PLACEHOLDER = /\{\{|\}\}|\{([A-Za-z_][\w]*)(?::\.(\d+)|((?:\|(?:[^|{}]|\{[A-Za-z_][\w]*(?::\.\d+)?\})*)+))?\}/g;
+
+function fill(tpl: string, vars?: Record<string, unknown>): string {
+  return tpl.replace(PLACEHOLDER, (m, name?: string, prec?: string, forms?: string) => {
     if (m === "{{") return "{";
     if (m === "}}") return "}";
     if (!name || !vars || !(name in vars)) return m;
     const v = vars[name];
     if (forms) {
       const list = forms.slice(1).split("|");
-      return list[Math.min(pluralIndex(Number(v) || 0), list.length - 1)];
+      return fill(list[Math.min(pluralIndex(Number(v) || 0), list.length - 1)], vars);
     }
     if (prec !== undefined && typeof v === "number") return v.toFixed(Number(prec));
     return String(v);
   });
+}
+
+/** Translate text (written in Chinese), filling `{name}` placeholders from `vars`. */
+export function t(key: string, vars?: Record<string, unknown>): string {
+  const tpl = dict[key] || key;
+  if (!tpl.includes("{") && !tpl.includes("}")) return tpl;
+  return fill(tpl, vars);
 }
 
 /** Mark text for translation without translating it here. */

@@ -690,7 +690,7 @@ async fn wu_action(app: AppHandle, state: State<'_, AppState>, action: String) -
                 Ok(m) if !m.is_empty() => checks.push(format!("✔ {m}")),
                 Ok(_) => {}
                 Err(m) => {
-                    return Err(tr!("{m}。为了安全，这次什么都没有改。可以先开启 Windows 的“系统还原”再试，或在“设置”里关掉“创建系统还原点”后再试", m));
+                    return Err(tr!("{m}。为了安全，这次什么都没有改。可以先开启 Windows 的“系统还原”再试，或在“设置”里关掉“安装驱动、系统更新或修复注册表之前创建系统还原点”后再试", m));
                 }
             }
         }
