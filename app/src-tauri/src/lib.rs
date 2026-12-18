@@ -50,6 +50,7 @@ mod asusfan;
 mod gbtfan;
 mod smu;
 mod guide;
+mod uninstall;
 mod catdrv;
 mod bios;
 mod whea;
@@ -809,6 +810,17 @@ async fn install_vendor_tool(app: AppHandle, state: State<'_, AppState>, tool: S
     blocking(move || {
         let _g = guard;
         vendortools::install(&tool, &settings::load(), &Reporter::new(&app, "drivers"))
+    })
+    .await?
+}
+
+/// 卸载 on the installed-programs list: the program's own uninstaller with its window (uninstall.rs).
+#[tauri::command]
+async fn uninstall_app(app: AppHandle, state: State<'_, AppState>, target: uninstall::Target) -> Result<String, String> {
+    let guard = begin(&state, tr!("卸载软件"))?;
+    blocking(move || {
+        let _g = guard;
+        uninstall::uninstall(&target, &Reporter::new(&app, "apps"))
     })
     .await?
 }
@@ -1695,6 +1707,7 @@ pub fn run() {
             open_vendor_tool,
             install_vendor_tool,
             install_peripheral_app,
+            uninstall_app,
             rescan_devices,
             open_settings,
             hw_info,
