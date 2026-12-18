@@ -295,22 +295,45 @@ fn intel() -> Result<Live, String> {
 /// other field positions. Worked out on an i7-11800H with DDR4-3200 SO-DIMMs (2026-12-16) at its
 /// three SAGV points against HWiNFO 8.60 (tCL-tRCD-tRP-tRAS 15-15-15-36 / 19-19-19-44 /
 /// 22-22-22-53, tRFC 587 / 734 / 880); tRTP, tRRD, tFAW, tCKE, tXP and tREFI follow the JEDEC DDR4
-/// minimums in ns at all three points (tRTP 7.5 ns, tCKE 5 ns, tXP 6 ns, tREFI 7.8 µs). tCWL, tWR
-/// and the turnarounds are left out: nothing there confirmed them.
-pub fn tgl_channel(pre: u64, act: u64, odt: u64, rftp: u64, pwrdn: u64, tck_ns: Option<f64>) -> Timings {
+/// minimums in ns at all three points (tRTP 7.5 ns, tCKE 5 ns, tXP 6 ns, tREFI 7.8 µs).
+///
+/// tCWL, tWR and the turnarounds (2026-12-18, HWiNFO 8.60's Memory Timings window, System Summary →
+/// Memory Timings, at the 2666 and 3200 points): `turn` = TC_RDRD / TC_RDWR / TC_WRRD / TC_WRWR,
+/// one byte each for same bank group, different bank group, different rank and different DIMM
+/// (Alder Lake's TC_WRRD has 9-bit fields; here 0x0C0C1C23 is 35 / 28 / 12 / 12 as HWiNFO shows).
+/// tCWL is TC_ODT [31:23] (18 at 2666, 20 at 3200; bit 23 was 0 at all three points, so "[31:24] × 2"
+/// reads the same), tWRPRE TC_PRE [29:21] (42 / 48), and tWR = tWRPRE − tCWL − 4 as on Alder Lake:
+/// 20 / 24, i.e. 15 ns, also at the 2133 point (34 − 14 − 4 = 16). HWiNFO's window keeps tRC, tWR
+/// and tWTR from its first read when it is opened again at another point, so compare at the point
+/// HWiNFO started at. tWTR has no field of its own, as on Alder Lake: tWRRD = tCWL + 4 + tWTR + 2,
+/// so tWTR_S / tWTR_L = 4 / 11 at 2666 and 4 / 14 at 3200, what HWiNFO showed.
+pub fn tgl_channel(pre: u64, act: u64, turn: [u64; 4], odt: u64, rftp: u64, pwrdn: u64, tck_ns: Option<f64>) -> Timings {
     let rp = bits(pre, 0, 6);
     let ras = bits(pre, 33, 40);
     let rfc = bits(rftp, 17, 27);
+    let cwl = bits(odt, 23, 31);
+    let wr = bits(pre, 21, 29).checked_sub(cwl + 4).filter(|w| *w > 0 && *w < 200);
+    let bytes = |v: u64| (v != 0).then(|| [bits(v, 0, 7), bits(v, 8, 15), bits(v, 16, 23), bits(v, 24, 31)]);
+    // DDR4 only on this path (`tgl` refuses anything else)
+    let wtr = |turn: u32| (cwl > 0).then(|| turn.checked_sub(cwl + 4 + 2)).flatten().filter(|w| *w > 0 && *w < 64);
     Timings {
         cl: bits(odt, 16, 21),
         rcd: bits(pre, 41, 47),
         rp,
         ras,
         rc: ras + rp,
+        cwl: (cwl > 0).then_some(cwl),
+        wr: wr.filter(|_| cwl > 0),
+        rdrd: bytes(turn[0]),
+        rdwr: bytes(turn[1]),
+        wrrd: bytes(turn[2]),
+        wrwr: bytes(turn[3]),
         rtp: Some(bits(pre, 11, 16)),
         faw: Some(bits(act, 0, 7)),
         rrd_l: Some(bits(act, 8, 13)),
         rrd_s: Some(bits(act, 14, 19)),
+        wtr_s: wtr(bits(turn[2], 8, 15)),
+        wtr_l: wtr(bits(turn[2], 0, 7)),
         rfc: Some(rfc),
         rfc_ns: tck_ns.map(|t| (rfc as f64 * t * 10.0).round() / 10.0),
         refi: Some(bits(rftp, 0, 16)),
@@ -343,9 +366,10 @@ fn tgl_gear(gs_cfg: u64) -> u32 {
     if gs_cfg >> 31 & 1 == 1 { 2 } else { 1 }
 }
 
-/// The QCLK ratio and, per controller, TC_PRE, TC_ACT, TC_ODT, TC_RFTP, TC_PWRDN and SC_GS_CFG:
-/// everything that changes with the SAGV point.
-type TglRegs = (u32, Vec<[u64; 6]>);
+/// The QCLK ratio and, per controller, TC_PRE, TC_ACT, TC_ODT, TC_RFTP, TC_PWRDN, SC_GS_CFG and the
+/// four turnaround registers TC_RDRD / TC_RDWR / TC_WRRD / TC_WRWR: everything that changes with the
+/// SAGV point.
+type TglRegs = (u32, Vec<[u64; 10]>);
 
 /// One reading; None when the ratio changed while reading.
 fn tgl_regs(m: &Mch, mcs: &[u64]) -> Option<TglRegs> {
@@ -354,7 +378,18 @@ fn tgl_regs(m: &Mch, mcs: &[u64]) -> Option<TglRegs> {
         .iter()
         .map(|mc| {
             let b = mc * MC1;
-            Some([m.q(b + TC_PRE)?, m.d(b + TC_ACT)?, m.d(b + TC_ODT)?, m.d(b + TC_RFTP)?, m.d(b + TC_PWRDN)?, m.d(b + SC_GS_CFG)?])
+            Some([
+                m.q(b + TC_PRE)?,
+                m.d(b + TC_ACT)?,
+                m.d(b + TC_ODT)?,
+                m.d(b + TC_RFTP)?,
+                m.d(b + TC_PWRDN)?,
+                m.d(b + SC_GS_CFG)?,
+                m.d(b + TC_RDRD)?,
+                m.d(b + TC_RDWR)?,
+                m.d(b + TC_WRRD)?,
+                m.d(b + TC_WRWR)?,
+            ])
         })
         .collect::<Option<Vec<_>>>()?;
     (r0 > 0 && bits(m.d(SA_PERF_STATUS)?, 2, 9) == r0).then_some((r0, regs))
@@ -476,8 +511,8 @@ fn tgl(model: u32) -> Result<Live, String> {
     }
     let tck = live.speed.map(|s| 2000.0 / s);
     for (i, mc) in mcs.iter().enumerate() {
-        let [pre, act, odt, rftp, pwrdn, _] = top.1[i];
-        let t = tgl_channel(pre, act, odt, rftp, pwrdn, tck);
+        let [pre, act, odt, rftp, pwrdn, _, rdrd, rdwr, wrrd, wrwr] = top.1[i];
+        let t = tgl_channel(pre, act, [rdrd, rdwr, wrrd, wrwr], odt, rftp, pwrdn, tck);
         if t.cl == 0 || t.rcd == 0 {
             continue;
         }
@@ -1065,16 +1100,32 @@ mod tests {
             ((0x2600_0050, 0x0000_2658_0548_5013, 0x1801_481C, 0x0913_0010, 0x05BC_28A0, 0x1820_0807, 0x3FC0_0328), (2667.0, 1, [19, 19, 19, 44, 10, 28, 8, 5, 734, 10400, 7, 8, 0, 0])),
             ((0x2000_0030, 0x0000_2C6A_0608_6016, 0x1801_8922, 0x0A16_0020, 0x06E0_30C0, 0x1B27_0A08, 0xBF80_0320), (3200.0, 2, [22, 22, 22, 53, 12, 34, 9, 6, 880, 12480, 8, 10, 0, 0])),
         ];
-        for (((perf, pre, act, odt, rftp, pwrdn, gs), (mts, gear, e)), cr) in points.into_iter().zip(["1T", "2T", "1T"]) {
+        // TC_RDRD / TC_RDWR / TC_WRRD / TC_WRWR at the same points (2026-12-18, both controllers
+        // alike), expected tCWL, tWR and the turnarounds [same / different bank group, different rank,
+        // different DIMM]: HWiNFO's Memory Timings window at 2666 and 3200; at 2133 the JEDEC tWR
+        // (15 ns) and the upper CWL
+        type Turn = [u32; 4];
+        let turns: [([u64; 4], (u32, u32, Turn, Turn, Turn, Turn)); 3] = [
+            ([0x0A0A_0406, 0x0A0A_0A0A, 0x0C0C_181E, 0x0C0C_0406], (14, 16, [6, 4, 10, 10], [10, 10, 10, 10], [30, 24, 12, 12], [6, 4, 12, 12])),
+            ([0x0E0E_0408, 0x0A0A_0A0A, 0x0C0C_1C23, 0x0909_0408], (18, 20, [8, 4, 14, 14], [10, 10, 10, 10], [35, 28, 12, 12], [8, 4, 9, 9])),
+            ([0x0A0A_0408, 0x0C0C_0C0C, 0x0C0C_1E28, 0x0C0C_0408], (20, 24, [8, 4, 10, 10], [12, 12, 12, 12], [40, 30, 12, 12], [8, 4, 12, 12])),
+        ];
+        // tWTR_S / tWTR_L = tWRRD − tCWL − 4 − 2: HWiNFO 4 / 11 at 2666 and 4 / 14 at 3200
+        let wtrs = [(4, 10), (4, 11), (4, 14)];
+        for (((((perf, pre, act, odt, rftp, pwrdn, gs), (mts, gear, e)), cr), (turn, (cwl, wr, rdrd, rdwr, wrrd, wrwr))), (wtr_s, wtr_l)) in points.into_iter().zip(["1T", "2T", "1T"]).zip(turns).zip(wtrs) {
             assert_eq!(intel_cmd_rate(gs), cr);
             let g = tgl_gear(gs);
             assert_eq!((qclk_rate(bits(perf, 2, 9), g, 0x39E0_0014, 100.0), g), (Some(mts), gear));
-            let t = tgl_channel(pre, act, odt, rftp, pwrdn, Some(2000.0 / mts));
+            let t = tgl_channel(pre, act, turn, odt, rftp, pwrdn, Some(2000.0 / mts));
             let got = [t.cl, t.rcd, t.rp, t.ras, t.rtp.unwrap(), t.faw.unwrap(), t.rrd_l.unwrap(), t.rrd_s.unwrap(), t.rfc.unwrap(), t.refi.unwrap(), t.cke.unwrap(), t.xp.unwrap(), 0, 0];
             assert_eq!(got, e, "{mts}");
             assert_eq!(t.rc, t.ras + t.rp);
-            assert!(t.cwl.is_none() && t.wr.is_none() && t.rdrd.is_none());
+            assert_eq!((t.cwl, t.wr), (Some(cwl), Some(wr)), "{mts}");
+            assert_eq!((t.rdrd, t.rdwr, t.wrrd, t.wrwr), (Some(rdrd), Some(rdwr), Some(wrrd), Some(wrwr)), "{mts}");
+            assert_eq!((t.wtr_s, t.wtr_l), (Some(wtr_s), Some(wtr_l)), "{mts}");
         }
+        // an unreadable turnaround register (0) shows nothing rather than four zeros
+        assert_eq!(tgl_channel(0x0000_2C6A_0608_6016, 0, [0; 4], 0x0A16_0020, 0, 0, None).rdrd, None);
         // i9-13900KS, 4 × 8 GB DDR4-3600 XMP (2 per channel), both controllers: 2N, Gear 1
         assert_eq!((intel_cmd_rate(0x3FC0_0028), tgl_gear(0x3FC0_0028)), ("2T".to_string(), 1));
         assert_eq!(intel_cmd_rate(0x18), "N:1");
