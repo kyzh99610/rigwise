@@ -169,8 +169,9 @@ fn app<'a>(apps: &'a [InstalledApp], names: &[&str]) -> Option<&'a InstalledApp>
     let hits: Vec<&InstalledApp> = apps
         .iter()
         .filter(|a| {
-            let n = a.name.to_lowercase();
-            names.iter().any(|w| n.contains(w))
+            // the key name too: SanDisk's Dashboard is "Dashboard" under the key "Sandisk Dashboard"
+            let (n, k) = (a.name.to_lowercase(), a.key_name.to_lowercase());
+            names.iter().any(|w| n.contains(w) || k.contains(w))
         })
         .collect();
     let part = |a: &InstalledApp| {
@@ -623,17 +624,31 @@ struct Brand {
     apps: &'static [BrandApp],
 }
 
-struct BrandApp {
-    name: &'static str,
-    /// lower-case words in its uninstall entry
-    words: &'static [&'static str],
+/// A maker's program a card names: peripheral apps here, SSD tools in disk.rs (`SSD_APPS`).
+pub(crate) struct BrandApp {
+    pub(crate) name: &'static str,
+    /// lower-case words in its uninstall entry's name or registry key name
+    pub(crate) words: &'static [&'static str],
     /// official download page
-    url: &'static str,
-    /// winget packages that track the installed app, the current product first ("" = none)
-    winget: &'static [&'static str],
+    pub(crate) url: &'static str,
+    /// packages that track the installed app, the current product first; winget-pkgs ids or
+    /// Microsoft Store product ids (`apps::winget_source`). A first install takes whichever lists
+    /// the newest version (`apps::install_new`)
+    pub(crate) winget: &'static [&'static str],
     /// the installer's Authenticode signer, checked by hand, for a first install without an
     /// installed copy to compare with (`install`); empty = no 安装 button, the link only
-    signer: &'static str,
+    pub(crate) signer: &'static str,
+}
+
+/// The card's line for one app: its installed version and whether 安装 is offered.
+pub(crate) fn guide_app(a: &BrandApp, installed: Option<&InstalledApp>) -> GuideApp {
+    let version = installed.map(|i| i.version.clone()).unwrap_or_default();
+    GuideApp {
+        name: a.name.into(),
+        winget: a.winget.iter().map(|x| x.to_string()).collect(),
+        can_install: version.is_empty() && !a.winget.is_empty() && !a.signer.is_empty(),
+        version,
+    }
 }
 
 /// winget ids checked 2026-12-17 (`winget search`). Signers read from the installed program's files
@@ -741,18 +756,7 @@ fn peripherals(c: &Ctx) -> Vec<DeviceGuide> {
         let target = wanted.iter().copied().find(|a| !installed.iter().any(|(i, _)| *i == a.name)).unwrap_or(wanted[0]);
         let app_name = target.name;
         g.url = target.url.into();
-        g.apps = wanted
-            .iter()
-            .map(|a| {
-                let version = installed.iter().find(|(n, _)| *n == a.name).map(|(_, i)| i.version.clone()).unwrap_or_default();
-                GuideApp {
-                    name: a.name.into(),
-                    winget: a.winget.iter().map(|x| x.to_string()).collect(),
-                    can_install: version.is_empty() && !a.winget.is_empty() && !a.signer.is_empty(),
-                    version,
-                }
-            })
-            .collect();
+        g.apps = wanted.iter().map(|a| guide_app(a, installed.iter().find(|(n, _)| *n == a.name).map(|(_, i)| *i))).collect();
         g.url_label = tr!("{app} 官方下载", app = app_name);
         if installed.is_empty() {
             let apps = wanted.iter().map(|a| a.name).collect::<Vec<_>>().join(" / ");
@@ -771,19 +775,21 @@ fn peripherals(c: &Ctx) -> Vec<DeviceGuide> {
     out
 }
 
-/// 安装 on a peripheral card: the brand app whose first winget package is `id`, when it has a checked
-/// signer and isn't installed yet; with the update checks (`apps::install_new`: waiting time,
-/// SHA-256 against the manifest, the pinned signer, Defender).
+/// 安装 on a peripheral card or a disk card: the brand app or SSD tool whose first package is `id`,
+/// when it has a checked signer and isn't installed yet; from whichever of its packages lists the
+/// newest version, with the update checks (`apps::install_new`: waiting time, SHA-256 against the
+/// manifest, the pinned signer, Defender).
 pub fn install(id: &str, s: &crate::settings::Settings, rep: &crate::progress::Reporter) -> Result<String, String> {
     let a = BRANDS
         .iter()
         .flat_map(|b| b.apps)
+        .chain(crate::disk::SSD_APPS)
         .find(|a| a.winget.first() == Some(&id) && !a.signer.is_empty())
         .ok_or_else(|| tr!("这个软件请从厂商官网下载"))?;
     if let Some(i) = app(&crate::apps::installed_apps(), a.words) {
         return Ok(tr!("{name} 已经装好了（{v}）", name = a.name, v = i.version));
     }
-    crate::apps::install_new(id, a.name, a.signer, s, rep, id)
+    crate::apps::install_new(a.winget, a.name, a.signer, s, rep, id)
 }
 
 #[cfg(test)]

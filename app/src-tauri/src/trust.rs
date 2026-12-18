@@ -394,6 +394,10 @@ pub enum HashMismatch {
     Replaced(DateTime<Utc>),
     /// the address names no version
     Unversioned,
+    /// the maker's server answers programs with a web page instead of the file (bot protection):
+    /// Micron's assets.micron.com gave winget a 269-byte "Request Rejected" page for Crucial
+    /// Storage Executive (2026-12-17), so that package can't be installed through winget at all
+    Rejected,
     /// the address names the version, or the manifest couldn't be read
     Unknown,
 }
@@ -420,10 +424,17 @@ pub fn hash_mismatch(id: &str, version: &str) -> HashMismatch {
             }
         }
     }
-    if urls.is_empty() || urls.iter().any(|u| names_version(u, version)) {
+    if urls.is_empty() {
         return HashMismatch::Unknown;
     }
-    let changed = urls.iter().filter(|u| u.starts_with("https://")).find_map(|u| last_modified(&client, u));
+    let seen: Vec<(bool, Option<DateTime<Utc>>)> = urls.iter().filter(|u| u.starts_with("https://")).filter_map(|u| probe(&client, u)).collect();
+    if seen.iter().any(|(page, _)| *page) {
+        return HashMismatch::Rejected;
+    }
+    if urls.iter().any(|u| names_version(u, version)) {
+        return HashMismatch::Unknown;
+    }
+    let changed = seen.iter().find_map(|(_, t)| *t);
     match (changed, catalog_date(id, version)) {
         (Some(t), Some(added)) if t > added + chrono::Duration::days(1) => HashMismatch::Replaced(t),
         _ => HashMismatch::Unversioned,
@@ -466,14 +477,15 @@ fn names_version(url: &str, version: &str) -> bool {
 }
 
 /// When the server says the file last changed (HEAD, else the first byte of a GET).
-fn last_modified(client: &reqwest::blocking::Client, url: &str) -> Option<DateTime<Utc>> {
-    let r = client.head(url).send().ok().filter(|r| r.status().is_success());
-    let r = match r {
-        Some(r) => r,
-        None => client.get(url).header("Range", "bytes=0-0").send().ok().filter(|r| r.status().is_success())?,
-    };
-    let lm = r.headers().get("last-modified")?.to_str().ok()?;
-    DateTime::parse_from_rfc2822(lm).ok().map(|t| t.with_timezone(&Utc))
+/// What an installer address serves a program now, from the headers of a one-byte request (what a
+/// download sees first): whether it is a web page (text/…, which no installer is served as) and
+/// its Last-Modified time. None when the request fails.
+fn probe(client: &reqwest::blocking::Client, url: &str) -> Option<(bool, Option<DateTime<Utc>>)> {
+    let r = client.get(url).header("Range", "bytes=0-0").send().ok().filter(|r| r.status().is_success())?;
+    let header = |name: &str| r.headers().get(name).and_then(|v| v.to_str().ok()).map(|v| v.trim().to_ascii_lowercase());
+    let page = header("content-type").is_some_and(|t| t.starts_with("text/"));
+    let changed = r.headers().get("last-modified").and_then(|v| v.to_str().ok()).and_then(|v| DateTime::parse_from_rfc2822(v).ok()).map(|t| t.with_timezone(&Utc));
+    Some((page, changed))
 }
 
 /// Remember when each offered version was first seen (the fallback for the waiting time).

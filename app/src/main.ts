@@ -80,7 +80,7 @@ type WuHistory = { items: HistoryItem[]; failing: Failing[]; error: string };
 type Check = { key: string; level: string; title: string; detail: string; fix: string };
 type RepairResult = { tool: string; ok: boolean; reboot: boolean; found: string; message: string; detail: string; code: string; explain: ErrInfo | null; minutes: number };
 type Attr = { id: string; name: string; value: string; worst: string; thresh: string; raw: string; bad: boolean };
-type Tool = { label: string; url: string; note: string };
+type Tool = { label: string; url: string; note: string; app: GuideApp | null };
 /** PCIe link as Windows recorded it when the device started (pcie.rs) */
 type PcieLink = { generation: number; width: number; max_generation: number; max_width: number; now: string; max: string };
 type Disk = {
@@ -1964,10 +1964,18 @@ async function uninstallApp(id: string) {
   }
 }
 
-/** A brand app on a peripheral card: its update from the last software scan (same checks as the
- *  update page), 安装 when it isn't there, or what keeps it current. */
-function guideAppHtml(a: GuideApp): string {
+/** Where a card app's packages come from: winget-pkgs ids always have a dot, Microsoft Store
+ *  product ids never do (apps.rs `winget_source`). */
+function appSource(ids: string[]): "winget" | "msstore" | "mixed" {
+  const store = ids.filter((id) => !id.includes(".")).length;
+  return store === 0 ? "winget" : store === ids.length ? "msstore" : "mixed";
+}
+
+/** A maker's app on a peripheral card or an SSD tool on a disk card: its update from the last
+ *  software scan (same checks as the update page), 安装 when it isn't there, or what keeps it current. */
+function guideAppHtml(a: GuideApp, from: "guide" | "disk" = "guide"): string {
   const ids = a.winget;
+  const src = appSource(ids);
   const running = S.job && ids.some((id) => S.job!.ids.includes(id));
   if (running) {
     const st = ids.map((id) => S.appStatus[id]).find(Boolean);
@@ -1982,12 +1990,18 @@ function guideAppHtml(a: GuideApp): string {
   const u = S.apps?.updates.find((x) => ids.includes(x.id) && !x.ignored);
   if (u)
     return `<div class="g-cat opt"><div class="grow"><b>${esc(t("有新版本：{name} {old} → {new}", { name: a.name, old: u.installed, new: u.available }))}</b>
-      <div class="meta">${esc(t("从 winget 官方源下载，和“软件更新”页一样核对哈希、数字签名和签名者，并用 Defender 扫描。"))}</div></div>
+      <div class="meta">${esc(u.source === "msstore" ? t("从微软商店下载安装，和“软件更新”页一样。") : t("从 winget 官方源下载，和“软件更新”页一样核对哈希、数字签名和签名者，并用 Defender 扫描。"))}</div></div>
       <button class="btn sm primary" data-act="guide-update" data-id="${esc(u.id)}" data-name="${esc(a.name)}" ${S.busy ? "disabled" : ""}>${esc(t("更新"))}</button></div>`;
-  if (!a.version && a.can_install)
+  if (!a.version && a.can_install) {
+    const how = {
+      winget: t("从 winget 官方源下载，确认是厂商的数字签名并用 Defender 扫描后安装。"),
+      msstore: t("从微软商店下载，确认是厂商的数字签名并用 Defender 扫描后安装。"),
+      mixed: t("比较 winget 官方源和微软商店里的版本，从最新的那边下载，确认是厂商的数字签名并用 Defender 扫描后安装。"),
+    }[src];
     return `<div class="g-cat opt"><div class="grow"><b>${esc(t("可以直接安装 {name}", { name: a.name }))}</b>
-      <div class="meta">${esc(t("从 winget 官方源下载，确认是厂商的数字签名并用 Defender 扫描后安装。"))}</div></div>
-      <button class="btn sm" data-act="guide-install" data-id="${esc(ids[0])}" data-name="${esc(a.name)}" ${S.busy ? "disabled" : ""}>${esc(t("安装"))}</button></div>`;
+      <div class="meta">${esc(how)}</div></div>
+      <button class="btn sm" data-act="guide-install" data-id="${esc(ids[0])}" data-name="${esc(a.name)}" data-from="${from}" data-src="${src}" ${S.busy ? "disabled" : ""}>${esc(t("安装"))}</button></div>`;
+  }
   if (a.version && !ids.length) return `<div class="meta">${esc(t("{app} 只能由它自己更新：winget 里没有能对上已装版本的安装包，机灵没法替它更新。", { app: a.name }))}</div>`;
   if (a.version && S.apps) return `<div class="meta">${esc(t("机灵的“软件更新”也会检查 {app} 的新版本，现在没有更新的。", { app: a.name }))}</div>`;
   return "";
@@ -2006,15 +2020,23 @@ async function updateFromCard(id: string, cardName?: string) {
   if (go?.length) await runAppUpdates(go);
 }
 
-/** 安装 on a peripheral card: the brand's app from winget, signer pinned in guide.rs. */
-async function installFromCard(id: string, name: string) {
-  const r = await modal({
-    title: t("安装 {name}", { name }),
-    body: t("{name} 是厂商的官方软件，用来调这些设备的灯光、按键、风扇和升级设备固件，装好后会在后台运行。\n\n机灵从 winget 官方源下载它，核对 SHA-256、确认是厂商的数字签名、用 Defender 扫描，然后安装。新版本发布还不满设置的等待天数时先不装。", { name }),
-    ok: t("安装"),
-  });
+/** 安装 on a peripheral card or a disk card: the maker's app from winget or the Microsoft Store
+ *  (whichever lists the newest version), signer pinned in guide.rs / disk.rs. */
+async function installFromCard(id: string, name: string, from: string, src: string) {
+  const disk = from === "disk";
+  const what = disk
+    ? t("{name} 是硬盘厂商的官方工具，用来查看硬盘健康和升级硬盘固件。", { name })
+    : t("{name} 是厂商的官方软件，用来调这些设备的灯光、按键、风扇和升级设备固件，装好后会在后台运行。", { name });
+  const how =
+    src === "msstore"
+      ? t("机灵从微软商店下载它，核对 SHA-256、确认是厂商的数字签名、用 Defender 扫描，然后安装。")
+      : src === "mixed"
+        ? t("机灵比较 winget 官方源和微软商店里的版本，从最新的那边下载，核对 SHA-256、确认是厂商的数字签名、用 Defender 扫描，然后安装。")
+        : t("机灵从 winget 官方源下载它，核对 SHA-256、确认是厂商的数字签名、用 Defender 扫描，然后安装。新版本发布还不满设置的等待天数时先不装。");
+  const after = disk ? "\n\n" + t("装好后打开它检查一次更新：厂商自己发布的新版有时比 winget 和微软商店来得早。") : "";
+  const r = await modal({ title: t("安装 {name}", { name }), body: `${what}\n\n${how}${after}`, ok: t("安装") });
   if (r !== "ok") return;
-  startJob("drivers", t("安装 {name}", { name }), null, [id]);
+  startJob(disk ? "disks" : "drivers", t("安装 {name}", { name }), null, [id]);
   try {
     const m = await invoke<string>("install_peripheral_app", { id });
     S.guideDone[id] = { ok: true, message: m };
@@ -2024,7 +2046,7 @@ async function installFromCard(id: string, name: string) {
     toast(errText(e), "bad");
   } finally {
     await endJob();
-    void scanDrivers();
+    void (disk ? scanDisks() : scanDrivers());
   }
 }
 
@@ -2081,7 +2103,7 @@ function guidesHtml(list: DeviceGuide[]): string {
           <div class="meta">${esc(names(g.devices))}</div>
           ${g.driver ? `<div class="meta">${esc(t("现在：{driver}", { driver: g.driver }))}${g.generic ? ` <span class="tag warn">${esc(t("Windows 通用驱动"))}</span>` : ""}</div>` : ""}
           ${cat}
-          ${(g.apps ?? []).map(guideAppHtml).join("")}
+          ${(g.apps ?? []).map((a) => guideAppHtml(a)).join("")}
           <p>${esc(g.advice)}</p>
           ${steps.length ? `<ul class="g-steps">${steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
           ${g.url || g.search ? `<div class="g-actions">${g.url ? `<button class="btn sm" data-act="url" data-url="${esc(g.url)}">${esc(g.url_label || t("打开官网"))}</button>` : ""}
@@ -2454,6 +2476,7 @@ function pageDisks() {
       </div>
       ${d.notes.length ? `<div class="meta">${d.notes.map(esc).join(" · ")}</div>` : ""}
       ${d.tool ? `<div class="tool-line"><span class="grow">${esc(d.tool.note)}</span>${d.tool.url ? `<button class="btn sm" data-act="url" data-url="${esc(d.tool.url)}">${esc(d.tool.label)}</button>` : ""}</div>` : ""}
+      ${d.tool?.app ? guideAppHtml(d.tool.app, "disk") : ""}
       <div class="meta muted">${esc(t("数据来源：{source}", { source: d.source || "—" }))}${d.serial ? ` · ${esc(t("序列号 {serial}", { serial: d.serial }))}` : ""}</div>
       ${d.attrs.length ? `<details><summary>${esc(t("SMART 详细属性（{n} 项）", { n: d.attrs.length }))}</summary><div class="tbl"><table><tr><th>ID</th><th>${esc(t("属性"))}</th><th>${esc(t("当前"))}</th><th>${esc(t("最差"))}</th><th>${esc(t("阈值"))}</th><th>${esc(t("原始值"))}</th></tr>${d.attrs
         .map((a) => `<tr class="${a.bad ? "bad-row" : ""}"><td>${esc(a.id)}</td><td>${esc(a.name)}</td><td>${esc(a.value)}</td><td>${esc(a.worst)}</td><td>${esc(a.thresh)}</td><td class="mono">${esc(a.raw)}</td></tr>`)
@@ -3104,7 +3127,7 @@ document.addEventListener("click", async (ev) => {
     case "install-drivers": void installDrivers(); break;
     case "install-catalog": void installDrivers(id); break;
     case "guide-update": void updateFromCard(id, el.dataset.name); break;
-    case "guide-install": void installFromCard(id, el.dataset.name ?? id); break;
+    case "guide-install": void installFromCard(id, el.dataset.name ?? id, el.dataset.from ?? "guide", el.dataset.src ?? "winget"); break;
     case "uninstall-app": void uninstallApp(id); break;
     case "install-vendor": void installDrivers(undefined, id); break;
     case "install-wu": void installWinUpdates(); break;
