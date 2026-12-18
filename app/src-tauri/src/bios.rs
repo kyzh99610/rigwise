@@ -22,8 +22,10 @@
 //! shows the age, the comparison by date and opens the maker's site.
 
 use chrono::NaiveDate;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::Duration;
 use winreg::RegKey;
 use winreg::enums::HKEY_LOCAL_MACHINE;
@@ -432,9 +434,16 @@ fn date(s: &str) -> Option<NaiveDate> {
 /// Does this BIOS have the fix? `agesa` is `Board.agesa` ("ComboAm5PI 1.3.0.1d", may be empty).
 /// By version when the BIOS's AGESA belongs to a branch AMD lists, or to a newer branch than all of
 /// them (and the BIOS is no older than the fix); otherwise by date, where only "older than the fix"
-/// is certain.
-fn judge(pis: &[Pi], agesa: &str, bios: Option<NaiveDate>) -> (&'static str, String) {
+/// is certain. `seen` is the earliest BIOS this PC ran with the same AGESA string (`agesa_seen`):
+/// when that one predates the fix, a newer BIOS that kept the AGESA version lacks it too.
+fn judge(pis: &[Pi], agesa: &str, bios: Option<NaiveDate>, seen: Option<&Seen>) -> (&'static str, String) {
     let earliest = pis.iter().filter_map(|p| date(p.date)).min();
+    // an earlier BIOS with this very AGESA version: the AMD code in it is at least that old
+    let first = seen.filter(|_| !agesa.trim().is_empty()).and_then(|s| date(&s.date).map(|d| (d, s))).filter(|(d, _)| bios.is_none_or(|b| *d < b));
+    let dated = match (bios, first) {
+        (Some(b), Some((f, _))) => Some(b.min(f)),
+        (b, f) => b.or(f.map(|(d, _)| d)),
+    };
     if let Some((prog, ver)) = agesa.trim().rsplit_once(' ') {
         if let Some(have) = pi_version(ver) {
             let same: Vec<(&Pi, ([u32; 3], u32, String))> = pis.iter().filter(|p| program_key(p.program) == program_key(prog)).filter_map(|p| pi_version(p.version).map(|v| (p, v))).collect();
@@ -446,9 +455,15 @@ fn judge(pis: &[Pi], agesa: &str, bios: Option<NaiveDate>) -> (&'static str, Str
                     ("missing", tr!("AGESA {have} 低于 AMD 的修复版 {fix}", have = ver, fix = p.version))
                 };
             }
-            if !same.is_empty() && same.iter().all(|(_, v)| v.0 < have.0) && bios.zip(earliest).is_some_and(|(b, e)| b >= e) {
+            if !same.is_empty() && same.iter().all(|(_, v)| v.0 < have.0) && dated.zip(earliest).is_some_and(|(b, e)| b >= e) {
                 return ("fixed", tr!("AGESA {have} 是 AMD 修复版之后的新分支", have = ver));
             }
+        }
+    }
+    if let (Some((f, s)), Some(e)) = (first, earliest) {
+        if f < e {
+            let (agesa, date, bios, fixed) = (agesa.trim(), f.format("%Y-%m-%d"), &s.bios, e.format("%Y-%m-%d"));
+            return ("missing", tr!("AGESA {agesa} 早在 {date} 的 BIOS {bios} 里就有了，那时 AMD 还没发布修复（{fixed}）。这个 BIOS 没换 AGESA 版本，所以也没有这个修复", agesa, date, bios, fixed));
         }
     }
     match (bios, earliest) {
@@ -463,14 +478,75 @@ fn hex(s: &str) -> Option<u32> {
     u32::from_str_radix(s.trim().trim_start_matches("0x").trim_start_matches("0X"), 16).ok()
 }
 
+// ------------------------------------------------------------------ AGESA versions this PC ran
+//
+// One AGESA version string is one release of AMD's firmware code. Board and laptop makers often
+// ship later BIOS versions without a newer AGESA (the G513QY's BIOS 331 of 2023-02 and 335 of
+// 2025-12 both carry CezannePI-FP6 1.0.0.3c, read from ASUS's two image files), and such a BIOS
+// is dated after AMD's fix without containing it, so the date alone can only say "can't confirm".
+// `agesa-seen.json` remembers, per AGESA string, the oldest BIOS this PC ran it with; a BIOS that
+// kept a version which already ran before AMD released a fix lacks that fix too. It only works on
+// PCs whose BIOS names its AGESA (MSI's SMBIOS type 40 and others); that G513QY names none in
+// SMBIOS, ACPI tables or UEFI variables. In `util::private_dir()`: an elevated run trusts only its
+// admin-only copy.
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Seen {
+    /// the BIOS date, YYYY-MM-DD
+    pub date: String,
+    /// that BIOS's version string
+    pub bios: String,
+}
+
+const SEEN_FILE: &str = "agesa-seen.json";
+
+fn load_seen(p: &Path) -> BTreeMap<String, Seen> {
+    std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Note this BIOS under its AGESA string when it is the oldest one seen with it.
+fn remember_in(p: &Path, agesa: &str, bios: &str, date: Option<NaiveDate>) {
+    let (key, Some(date)) = (agesa.trim(), date) else { return };
+    if key.is_empty() {
+        return;
+    }
+    let mut all = load_seen(p);
+    let day = date.format("%Y-%m-%d").to_string();
+    // the dates are YYYY-MM-DD, so they sort as text
+    if all.get(key).is_some_and(|s| s.date <= day) {
+        return;
+    }
+    all.insert(key.to_string(), Seen { date: day, bios: bios.trim().to_string() });
+    if let Ok(text) = serde_json::to_vec_pretty(&all) {
+        let _ = std::fs::write(p, text);
+    }
+}
+
+fn seen_path() -> Option<std::path::PathBuf> {
+    // unit tests judge by the arguments alone, never by what this PC has seen
+    if cfg!(test) {
+        return None;
+    }
+    util::private_dir().map(|d| d.join(SEEN_FILE))
+}
+
+/// The oldest BIOS this PC ran with this AGESA version.
+fn agesa_seen(agesa: &str) -> Option<Seen> {
+    load_seen(&seen_path()?).remove(agesa.trim())
+}
+
 /// The fixes this processor needs from its BIOS, and whether this BIOS has them.
 pub fn fixes(cpu: &Cpu, board: &Board) -> Vec<Fix> {
+    fixes_seen(cpu, board, agesa_seen(&board.agesa).as_ref())
+}
+
+fn fixes_seen(cpu: &Cpu, board: &Board, seen: Option<&Seen>) -> Vec<Fix> {
     let mut out = Vec::new();
     let bios = bios_date(&board.bios_date);
     if cpu.vendor.contains("AMD") {
         for b in BULLETINS {
             let Some(row) = b.rows.iter().find(|r| r.mobile == cpu.mobile && r.cpus.contains(&(cpu.family, cpu.model))) else { continue };
-            let (state, why) = judge(row.pis, &board.agesa, bios);
+            let (state, why) = judge(row.pis, &board.agesa, bios, seen);
             out.push(Fix {
                 id: b.id.into(),
                 name: crate::i18n::t(b.name),
@@ -619,6 +695,11 @@ fn flash_tool(board: &Board) -> &'static str {
 
 pub fn firmware(cpu: &Cpu, board: &Board, sm: &[Sm]) -> Firmware {
     let d = bios_date(&board.bios_date);
+    if cpu.vendor.contains("AMD") {
+        if let Some(p) = seen_path() {
+            remember_in(&p, &board.agesa, &board.bios_version, d);
+        }
+    }
     let esrt = esrt_system().unwrap_or_default();
     let (sys_maker, sys_model) = crate::hw::system_id(sm);
     let brand_pc = crate::drivers::brand_pc_maker(&board.maker, &sys_maker);
@@ -707,6 +788,49 @@ mod tests {
         assert_eq!(states(&fixes(&granite, &board("ComboAm5PI 1.3.0.0", "05/01/2025"))), [("AMD-SB-7033", "fixed")]);
         // a newer branch but a BIOS from before the fix: not trusted
         assert_eq!(states(&fixes(&granite, &board("ComboAm5PI 1.3.0.0", "01/01/2025"))), [("AMD-SB-7033", "missing")]);
+        // a later BIOS that kept an AGESA this PC already ran before the fix: not trusted either
+        let seen = Seen { date: "2024-12-01".into(), bios: "1.A0".into() };
+        assert_eq!(states(&fixes_seen(&granite, &board("ComboAm5PI 1.3.0.0", "05/01/2025"), Some(&seen))), [("AMD-SB-7033", "missing")]);
+    }
+
+    #[test]
+    fn a_kept_agesa_keeps_the_missing_fix() {
+        // ROG Strix G513QY (Ryzen 9 5980HX): BIOS 335 of 2025-12-24 still carries the AGESA that 331
+        // of 2023-02-24 had, older than both of AMD's fixes for Cezanne FP6
+        let cezanne = amd(0x19, 0x50, true);
+        let b335 = board("CezannePI-FP6 1.0.0.3c", "12/24/2025");
+        // by its date alone the newer BIOS can't be judged
+        assert_eq!(states(&fixes_seen(&cezanne, &b335, None)), [("AMD-SB-7014", "unknown"), ("AMD-SB-7033", "unknown")]);
+        let seen = Seen { date: "2023-02-24".into(), bios: "G513QY.331".into() };
+        let f = fixes_seen(&cezanne, &b335, Some(&seen));
+        assert_eq!(states(&f), [("AMD-SB-7014", "missing"), ("AMD-SB-7033", "missing")]);
+        assert!(f[0].why.contains("1.0.0.3c") && f[0].why.contains("G513QY.331") && f[0].why.contains("2023-02-24"), "{}", f[0].why);
+        // first seen with this very BIOS, or only after the fix: nothing more is known
+        let same = Seen { date: "2025-12-24".into(), bios: "G513QY.335".into() };
+        assert_eq!(states(&fixes_seen(&cezanne, &b335, Some(&same))), [("AMD-SB-7014", "unknown"), ("AMD-SB-7033", "unknown")]);
+        let later = Seen { date: "2025-03-01".into(), bios: "G513QY.333".into() };
+        assert_eq!(states(&fixes_seen(&cezanne, &b335, Some(&later))), [("AMD-SB-7014", "unknown"), ("AMD-SB-7033", "unknown")]);
+        // the AGESA version itself still decides on a branch AMD lists
+        let phoenix = amd(0x19, 0x75, false);
+        let f = fixes_seen(&phoenix, &board("ComboAm5PI 1.2.0.2b", "03/01/2025"), Some(&Seen { date: "2024-01-01".into(), bios: "x".into() }));
+        assert_eq!(states(&f), [("AMD-SB-7014", "fixed"), ("AMD-SB-7033", "missing")]);
+    }
+
+    #[test]
+    fn remembers_the_oldest_bios_per_agesa() {
+        let p = std::env::temp_dir().join(format!("rigwise-agesa-seen-{}-{}.json", std::process::id(), chrono::Utc::now().timestamp_micros()));
+        let day = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
+        remember_in(&p, "CezannePI-FP6 1.0.0.3c", "G513QY.331", day("2023-02-24"));
+        // a later BIOS with the same AGESA doesn't replace the older one, an older one does
+        remember_in(&p, "CezannePI-FP6 1.0.0.3c", "G513QY.335", day("2025-12-24"));
+        assert_eq!(load_seen(&p).get("CezannePI-FP6 1.0.0.3c"), Some(&Seen { date: "2023-02-24".into(), bios: "G513QY.331".into() }));
+        remember_in(&p, " CezannePI-FP6 1.0.0.3c ", "G513QY.318", day("2022-06-01"));
+        assert_eq!(load_seen(&p).get("CezannePI-FP6 1.0.0.3c").map(|s| s.bios.as_str()), Some("G513QY.318"));
+        // nothing to remember without an AGESA string or a date
+        remember_in(&p, "", "X", day("2020-01-01"));
+        remember_in(&p, "ComboAm5PI 1.3.0.1d", "1.A3A", None);
+        assert_eq!(load_seen(&p).len(), 1);
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]
