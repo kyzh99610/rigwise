@@ -1049,7 +1049,9 @@ mod tests {
     /// Does another program have the SMU copy the table? First reads the page 4 times a second
     /// without asking for a fresh copy (RIGWISE_SMU_SECS, default 30): every change then came from
     /// someone else's "transfer table to DRAM". Then refreshes it ourselves once a second for as
-    /// long and compares PPT with the RAPL energy counter over the same seconds.
+    /// long and compares PPT with the RAPL energy counter over the same seconds (fast PPT where the
+    /// table has no plain PPT, as on Dragon Range), printing the first 10 s one by one: after a pause
+    /// Phoenix's PPT climbs from near 0 (`PPT_SETTLE`).
     /// Elevated prompt and PawnIO: cargo test --lib live_smu_others -- --ignored --nocapture
     #[test]
     #[ignore]
@@ -1072,7 +1074,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(250));
             let v = read();
             if v != last {
-                changes.push((t0.elapsed().as_millis(), decode(l, &v, cores).ok().and_then(|n| n.ppt)));
+                changes.push((t0.elapsed().as_millis(), decode(l, &v, cores).ok().and_then(|n| n.ppt.or(n.ppt_fast))));
                 last = v;
             }
         }
@@ -1082,11 +1084,18 @@ mod tests {
         let mut cpu = crate::msr::CpuMon::new().expect("MSR module");
         let _ = cpu.sample();
         let (mut ppt, mut rapl) = (vec![], vec![]);
-        for _ in 0..secs {
+        let r1 = |x: Option<f64>| x.map(|v| (v * 10.0).round() / 10.0);
+        for i in 0..secs {
             std::thread::sleep(Duration::from_millis(1000));
             let t = read_table(&m, cells, 2000).expect("refresh and read");
             let now = cpu.sample();
-            if let (Some(p), Some(r)) = (decode(l, &t, cores).ok().and_then(|n| n.ppt), now.package_power) {
+            let n = decode(l, &t, cores).ok();
+            if i < 10 {
+                if let Some(n) = &n {
+                    println!("  {:2} s: PPT {:?} STAPM {:?} fast {:?} slow {:?} TDC {:?} A, RAPL {:?} W", i + 1, r1(n.ppt), r1(n.stapm), r1(n.ppt_fast), r1(n.ppt_slow), r1(n.tdc), r1(now.package_power));
+                }
+            }
+            if let (Some(p), Some(r)) = (n.and_then(|n| n.ppt.or(n.ppt_fast)), now.package_power) {
                 ppt.push(p);
                 rapl.push(r);
             }

@@ -687,6 +687,39 @@ mod tests {
         }
     }
 
+    /// Which writes are slow: sequential 1 MB writes at several queue depths, in an order that tells
+    /// "the first write test after the file was written" apart from "queue depth 8". Writes about
+    /// 3 s at each step to a 1 GB file on RIGWISE_DISK (default A:), then deletes it.
+    /// cargo test --lib live_disk_write_order -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_disk_write_order() {
+        let drive = std::env::var("RIGWISE_DISK").unwrap_or_else(|_| "A:".into());
+        let size = 1u64 << 30;
+        let dir = super::bench_dir(&drive);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.bin");
+        {
+            use windows::Win32::Storage::FileSystem::WriteFile;
+            let f = super::open(&path, false, true).unwrap();
+            let mut b = super::Aligned::new(1 << 20).unwrap();
+            let mut rng = super::Rng(42);
+            for c in b.slice().chunks_mut(8) {
+                c.copy_from_slice(&rng.next().to_le_bytes());
+            }
+            for _ in 0..(size >> 20) {
+                unsafe { WriteFile(f.0, Some(b.slice()), None, None) }.unwrap();
+            }
+        }
+        for (qd, write) in [(8, false), (8, true), (8, true), (1, true), (8, true), (2, true), (4, true), (16, true), (8, true)] {
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            let (bytes, ops, s, lat) = super::run_io(&path, write, 1 << 20, qd, false, size, std::time::Duration::from_secs(3)).unwrap();
+            println!("{} Q{qd:<2} {:>8.0} MB/s  avg {:>7.0} us", if write { "write" } else { "read " }, bytes as f64 / s / 1e6, lat / ops.max(1) as f64);
+        }
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
     #[test]
     #[ignore]
     fn live_disk_bench() {

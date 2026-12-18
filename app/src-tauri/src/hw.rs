@@ -154,6 +154,13 @@ fn codename(vendor: &str, family: u32, model: u32) -> &'static str {
     ""
 }
 
+/// A mobile chip that shares its family and model with a desktop one: Dragon Range (Ryzen 7045HX,
+/// socket FL1) is Raphael's silicon, family 19h model 61h, so only the socket or the name tells them
+/// apart (the BD790i's Ryzen 9 7945HX showed "Raphael"; HWiNFO and the SMU say Dragon Range).
+fn mobile_codename(vendor: &str, family: u32, model: u32, mobile: bool) -> Option<&'static str> {
+    (mobile && vendor.contains("AMD") && (family, model) == (0x19, 0x61)).then_some("Dragon Range (Zen 4)")
+}
+
 fn features(vendor: &str) -> (Vec<String>, bool, bool) {
     let max = cpuid(0, 0)[0];
     let l1 = cpuid(1, 0);
@@ -537,6 +544,9 @@ pub fn cpu(sm: &[Sm]) -> Cpu {
         }
     }
     c.mobile = mobile_cpu(&c.name, &c.socket);
+    if let Some(n) = mobile_codename(&c.vendor, c.family, c.model, c.mobile) {
+        c.codename = crate::i18n::t(n);
+    }
     c.measured = clock::measure_all(15);
     c.max_mhz = c.measured.iter().map(|m| m.mhz).max().unwrap_or(0);
     c.p_max_mhz = c.measured.iter().filter(|m| m.kind == "P").map(|m| m.mhz).max().unwrap_or(0);
@@ -2584,6 +2594,14 @@ mod tests {
             assert_eq!(intel_desktop_igpu(name, model, false), has, "{name}");
         }
         assert!(!intel_desktop_igpu("11th Gen Intel(R) Core(TM) i7-11800H @ 2.30GHz", 0x8D, true));
+    }
+
+    #[test]
+    fn dragon_range_is_not_raphael() {
+        assert_eq!(codename("AuthenticAMD", 0x19, 0x61), "Raphael (Zen 4)");
+        assert_eq!(mobile_codename("AuthenticAMD", 0x19, 0x61, mobile_cpu("AMD Ryzen 9 7945HX with Radeon Graphics", "FL1")), Some("Dragon Range (Zen 4)"));
+        assert_eq!(mobile_codename("AuthenticAMD", 0x19, 0x61, mobile_cpu("AMD Ryzen 9 7950X3D 16-Core Processor", "AM5")), None);
+        assert_eq!(mobile_codename("AuthenticAMD", 0x19, 0x75, true), None);
     }
 
     #[test]
