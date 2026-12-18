@@ -109,6 +109,15 @@ fn dir_prefix(d: &PathBuf) -> Option<String> {
 /// other users' sessions, and a service whose program file isn't in a machine folder (a service
 /// that only loaded one of the app's DLLs, such as the print spooler with a printer driver).
 pub fn find(app: &str, machine_dirs: &[PathBuf], user_dirs: &[PathBuf], prefixes: &[String]) -> Vec<Blocker> {
+    let found = search(machine_dirs, user_dirs, prefixes);
+    let mut f = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    f.retain(|(a, _)| a != app);
+    f.push((app.to_string(), found.clone()));
+    found
+}
+
+/// `find` without remembering the list for `close`: what is running now, to name before an update.
+pub fn search(machine_dirs: &[PathBuf], user_dirs: &[PathBuf], prefixes: &[String]) -> Vec<Blocker> {
     let profile = dir_prefix(&PathBuf::from(util::env("USERPROFILE"))).filter(|p| p.len() > 4);
     let mut machine: Vec<String> = machine_dirs.iter().filter_map(dir_prefix).collect();
     machine.extend(prefixes.iter().map(|p| p.to_lowercase()));
@@ -149,9 +158,6 @@ pub fn find(app: &str, machine_dirs: &[PathBuf], user_dirs: &[PathBuf], prefixes
             found.push(Blocker { pid, created, exe: exe.clone(), service, label });
         }
     }
-    let mut f = FOUND.lock().unwrap_or_else(|e| e.into_inner());
-    f.retain(|(a, _)| a != app);
-    f.push((app.to_string(), found.clone()));
     found
 }
 

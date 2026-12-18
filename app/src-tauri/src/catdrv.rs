@@ -1849,6 +1849,7 @@ pub fn already_installed(d: &CatalogDriver) -> Option<ItemResult> {
         checks: vec![],
         action: None,
         blockers: vec![],
+        cancelled: false,
     })
 }
 
@@ -1865,6 +1866,7 @@ pub fn install(d: &CatalogDriver, s: &Settings, rep: &Reporter) -> ItemResult {
         checks: vec![],
         action: None,
         blockers: vec![],
+        cancelled: false,
     };
     let fail = |r: &mut ItemResult, msg: String| {
         rep.send(&r.id, "error", &msg);
@@ -2808,7 +2810,7 @@ AMD = "Advanced Micro Devices, Inc"
         let rep = Reporter::silent("catdrv");
         let s = crate::settings::load();
         for d in scan(&[], &rep).drivers {
-            let mut r = ItemResult { id: d.guid.clone(), name: d.model.clone(), ok: false, verified: false, reboot: false, message: String::new(), checks: vec![], action: None, blockers: vec![] };
+            let mut r = ItemResult { id: d.guid.clone(), name: d.model.clone(), ok: false, verified: false, reboot: false, message: String::new(), checks: vec![], action: None, blockers: vec![], cancelled: false };
             let got = prepare(&d, &s, &rep, &mut r);
             println!("{} {} -> {}", d.model, d.version, if got.is_some() { "ready to install" } else { "refused" });
             for c in &r.checks {

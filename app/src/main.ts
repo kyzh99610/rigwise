@@ -19,7 +19,7 @@ type StagedApp = { id: string; name: string; installed: string; staged: string; 
 type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; winget_error: string };
 // action: held back until the user decides (backend trust.rs): "signer" = the publisher changed (value: installer SHA-256),
 // "wait" = newer than the waiting time (value: version)
-type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait"; value: string }; blockers?: Blocker[] };
+type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait"; value: string }; blockers?: Blocker[]; cancelled?: boolean };
 /** A running program of the old version that kept an update out (blockers.rs). */
 type Blocker = { pid: number; created: number; exe: string; service: string; label: string };
 type DriverUpdate = { id: string; title: string; maker: string; class: string; category: string; date: string; size: number; size_text: string; older: boolean; current: string };
@@ -227,11 +227,11 @@ const ICON: Record<string, string> = {
 // labels are translated where shown: t(STAGE[x]), t(label)
 const STAGE: Record<string, string> = {
   wait: tk("排队中"), search: tk("确认中"), download: tk("下载中"), verify: tk("安全检查"), install: tk("安装中"), check: tk("确认版本"),
-  clean: tk("处理中"), restore: tk("还原点"), run: tk("进行中"), stop: tk("停止服务"), done: tk("完成"), unsure: tk("已安装，待确认"), error: tk("失败"), hold: tk("等你决定"),
+  clean: tk("处理中"), restore: tk("还原点"), run: tk("进行中"), stop: tk("停止服务"), done: tk("完成"), unsure: tk("已安装，待确认"), error: tk("失败"), hold: tk("等你决定"), cancelled: tk("已停止"),
 };
 
 /** Stages after which an item gets no more progress events (held items wait for the user, not for us). */
-const FINISHED = new Set(["done", "unsure", "error", "hold"]);
+const FINISHED = new Set(["done", "unsure", "error", "hold", "cancelled"]);
 const finished = (st?: Status) => !!st && FINISHED.has(st.stage);
 
 // the four steps every update goes through
@@ -289,7 +289,7 @@ function barHtml(pct: number | null | undefined, big = false) {
 
 function statusHtml(st?: Status, steps = false) {
   if (!st) return "";
-  const cls = st.stage === "done" ? "ok" : st.stage === "error" ? "bad" : st.stage === "wait" ? "wait" : st.stage === "hold" || st.stage === "unsure" ? "warn" : "run";
+  const cls = st.stage === "done" ? "ok" : st.stage === "error" ? "bad" : st.stage === "wait" || st.stage === "cancelled" ? "wait" : st.stage === "hold" || st.stage === "unsure" ? "warn" : "run";
   return `<span class="status ${cls}">${cls === "run" ? '<i class="spin"></i>' : ""}${esc(STAGE[st.stage] ? t(STAGE[st.stage]) : st.stage)}</span>
     ${steps && cls === "run" ? stepsHtml(st.stage) : ""}
     <div class="meta">${esc(st.message)}</div>${cls === "run" ? barHtml(st.pct) : ""}`;
@@ -311,15 +311,22 @@ function checksHtml(checks: string[]) {
 
 /** Held for the user's decision first, then failures, then the rest. */
 function resultOrder(r: ItemResult) {
-  return r.action ? 0 : !r.ok ? 1 : 2;
+  return r.action ? 0 : r.cancelled ? 3 : !r.ok ? 1 : 2;
 }
 
-/** One sentence for the top of a results list. */
-function resultSummary(res: ItemResult[]) {
+/** Counts for a results list: stopped ones (停止) are neither done nor failed. */
+function resultCounts(res: ItemResult[]) {
   const held = res.filter((x) => x.action).length;
+  const stopped = res.filter((x) => x.cancelled).length;
   const ok = res.filter((x) => x.ok).length;
-  const failed = res.length - ok - held;
-  return held ? t("成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", { ok, failed, held }) : t("成功 {ok} 个，失败 {failed} 个", { ok, failed });
+  return { ok, held, stopped, failed: res.length - ok - held - stopped };
+}
+
+/** One sentence for the top of a results list (two when some were stopped). */
+function resultSummary(res: ItemResult[]) {
+  const { ok, held, stopped, failed } = resultCounts(res);
+  const s = held ? t("成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", { ok, failed, held }) : t("成功 {ok} 个，失败 {failed} 个", { ok, failed });
+  return stopped ? `${s} ${t("另有 {n} 个被你停止了，没有安装。", { n: stopped })}` : s;
 }
 
 /** A card under 获取厂商最新版: a vendor's own driver tool (open / install) or an official page. */
@@ -401,6 +408,8 @@ function resultHtml(r: ItemResult, live?: Status) {
     ? statusHtml(live)
     : act
     ? allowHtml(r.id, act)
+    : r.cancelled
+    ? `<span class="status wait">${esc(t("已停止"))}</span>`
     : !r.ok
     ? `<span class="status bad">${esc(t("失败"))}</span>`
     : r.verified
@@ -900,7 +909,32 @@ async function updateApps() {
       }
     }
   } else if (r !== "ok") return;
-  await runAppUpdates(list);
+  const go = await confirmInUse(list);
+  if (go?.length) await runAppUpdates(go);
+}
+
+/** Names the programs of `list` that are running now, which the installers would close (Windows
+ *  Installer closes them without asking in silent mode: the Node.js update ended every node.exe,
+ *  also other programs' ones). Returns the apps to update; null = cancelled. */
+async function confirmInUse(list: AppUpdate[]): Promise<AppUpdate[] | null> {
+  let found: { id: string; programs: string[] }[];
+  try {
+    found = await invoke<{ id: string; programs: string[] }[]>("apps_in_use", { ids: list.map((u) => u.id) });
+  } catch {
+    return list; // can't tell: go on as before
+  }
+  if (!found.length) return list;
+  const lines = found
+    .map((f) => t("• {name}：{programs}", { name: bareName(list.find((u) => u.id === f.id)?.name ?? f.id, f.id), programs: f.programs.join(t("、")) }))
+    .join("\n");
+  const others = list.filter((u) => !found.some((f) => f.id === u.id));
+  const r = await modal({
+    title: t("这些软件正在运行"),
+    body: t("更新时，安装程序会把下面这些正在运行的程序关掉，没保存的内容会丢：\n{list}\n\n有的可能是别的软件在后台用着的，关掉后它们也会中断。可以先保存好、自己关掉，再点“关闭并更新”。", { list: lines }),
+    ok: t("关闭并更新"),
+    extra: others.length ? t("只更新其他的（{n} 个）", { n: others.length }) : undefined,
+  });
+  return r === "ok" ? list : r === "extra" ? others : null;
 }
 
 /** Apps the user released ("现在就装" / "仍然安装") while another job was running; they start after it. */
@@ -932,12 +966,11 @@ async function runAppUpdates(list: AppUpdate[], merge = false) {
     } else {
       S.appResults = res;
     }
-    const ok = res.filter((x) => x.ok).length;
-    const held = res.filter((x) => x.action).length;
-    const failed = res.length - ok - held;
-    toast(held
+    const { ok, held, stopped, failed } = resultCounts(res);
+    const msg = held
       ? t("软件更新完成：成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", { ok, failed, held })
-      : t("软件更新完成：成功 {ok} 个，失败 {failed} 个", { ok, failed }), failed ? "bad" : held ? "" : "ok");
+      : t("软件更新完成：成功 {ok} 个，失败 {failed} 个", { ok, failed });
+    toast(stopped ? `${msg} ${t("另有 {n} 个被你停止了，没有安装。", { n: stopped })}` : msg, failed ? "bad" : held ? "" : "ok");
   } catch (e) {
     toast(errText(e), "bad");
   } finally {
@@ -977,7 +1010,40 @@ async function allowHeldUpdate(id: string, kind: string, value: string) {
   }
   const u = S.apps?.updates.find((x) => x.id === id);
   if (!u) return toast(t("找不到这个软件的更新，请重新扫描"), "bad");
-  await runAppUpdates([u], true);
+  if ((await confirmInUse([u]))?.length) await runAppUpdates([u], true);
+}
+
+/** 停止 for an app of the running batch or the queue, before its installer starts. A download stops
+ *  at once and what was downloaded is deleted; an installer that has started runs to the end. */
+async function stopApp(id: string) {
+  const qi = appQueue.findIndex((q) => q.id === id);
+  if (qi >= 0) {
+    appQueue.splice(qi, 1);
+    delete S.appStatus[id];
+    return render();
+  }
+  if (S.job?.task !== "apps" || !S.job.ids.includes(id) || finished(S.appStatus[id])) return;
+  let ok: boolean;
+  try {
+    ok = await invoke<boolean>("stop_app_update", { id });
+  } catch (e) {
+    return toast(errText(e), "bad");
+  }
+  if (!ok) return toast(t("已经开始安装了，没法停止，请等它装完"), "bad");
+  // the backend says so too once winget has ended (a queued one when its turn comes)
+  if (!finished(S.appStatus[id])) S.appStatus[id] = { stage: "cancelled", message: t("已停止，没有安装") };
+  render();
+}
+
+/** The last cell of an update row: 停止 while it is queued, downloading or checked, 忽略 otherwise. */
+function appRowAction(u: AppUpdate, busy: boolean) {
+  const st = S.appStatus[u.id];
+  if (st && !finished(st)) {
+    const installing = st.stage === "install" || st.stage === "check";
+    const tip = installing ? t("已经在安装了：安装程序被中途打断可能把软件弄坏，所以不能停止") : t("不装这个了：正在下载的会马上停下，已下载的部分会删掉");
+    return `<span title="${esc(tip)}"><button class="btn sm" data-act="stop-app" data-id="${esc(u.id)}" ${installing ? "disabled" : ""}>${esc(t("停止"))}</button></span>`;
+  }
+  return `<button class="btn sm" data-act="ignore-app" data-id="${esc(u.id)}" ${busy ? "disabled" : ""} title="${esc(t("以后不再提示这个软件"))}">${esc(t("忽略"))}</button>`;
 }
 
 /** 关闭这些程序并重试: the old version's programs kept the update out (blockers.rs). Windows get a
@@ -1711,14 +1777,14 @@ function pageApps() {
     <button class="btn primary" data-act="update-apps" ${!sel || busy ? "disabled" : ""}>${esc(t("更新选中的 ({n})", { n: sel }))}</button></div>`;
   if (!ups.length) h += `<div class="panel empty">${esc(t("✔ 所有能从官方源更新的软件都已经是最新版"))}</div>`;
   else
-    h += `<div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("软件"))}</th><th>${esc(t("当前版本"))}</th><th>${esc(t("最新版本"))}</th><th style="width:250px">${esc(t("状态"))}</th><th style="width:60px"></th></tr>
+    h += `<div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("软件"))}</th><th>${esc(t("当前版本"))}</th><th>${esc(t("最新版本"))}</th><th style="width:250px">${esc(t("状态"))}</th><th style="width:70px"></th></tr>
     ${ups
       .map(
         (u) => `<tr><td class="chk"><input type="checkbox" data-sel="apps" data-id="${esc(u.id)}" ${S.appSel.has(u.id) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
       <td><div class="name">${esc(u.name)}</div><div class="meta">${esc(u.id)}${u.publisher ? ` · ${esc(u.publisher)}` : ""}${u.scope === "user" ? ` · ${esc(t("仅当前用户"))}` : ""}${u.source !== "winget" ? ` · ${esc(t("来源 {source}", { source: u.source }))}` : ""}</div></td>
       <td>${installedCell(u)}</td><td class="ver-new">${esc(u.available)}</td>
       <td>${S.appStatus[u.id] ? statusHtml(S.appStatus[u.id], true) : heldFor(u) ? allowHtml(u.id, heldFor(u)!) : ""}</td>
-      <td><button class="btn sm" data-act="ignore-app" data-id="${esc(u.id)}" ${busy ? "disabled" : ""} title="${esc(t("以后不再提示这个软件"))}">${esc(t("忽略"))}</button></td></tr>`,
+      <td>${appRowAction(u, busy)}</td></tr>`,
       )
       .join("")}</table></div>`;
   for (const x of a.staged ?? [])
@@ -2840,6 +2906,7 @@ document.addEventListener("click", async (ev) => {
     case "clear-app-results": S.appResults = []; render(); break;
     case "item-allow": void allowHeldUpdate(id, el.dataset.kind ?? "", el.dataset.value ?? ""); break;
     case "item-close": void closeAndRetry(id); break;
+    case "stop-app": void stopApp(id); break;
     case "ignore-registry": {
       const ids = (S.reg ?? []).filter((i) => S.regSel.has(i.id)).map((i) => i.id);
       try {
@@ -4374,7 +4441,9 @@ function goPage(p: Page) {
     }
     if (p.task === "disks") S.diskMsg = p.message;
     if (p.task === "catdrv") S.catMsg = p.message;
-    if (S.job && S.job.task === p.task) {
+    // apps download ahead while one installs: the job line stays with the install
+    const ahead = p.task === "apps" && S.job?.item !== p.item && ["install", "check"].includes(S.job?.stage ?? "") && ["search", "download", "verify"].includes(p.stage);
+    if (S.job && S.job.task === p.task && !ahead) {
       const same = S.job.item === p.item && S.job.stage === p.stage;
       S.job.pct = p.percent ?? (same ? S.job.pct : null);
       S.job.item = p.item;

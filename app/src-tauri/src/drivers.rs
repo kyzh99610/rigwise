@@ -1079,6 +1079,7 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
         checks: vec![],
         action: None,
         blockers: vec![],
+        cancelled: false,
     };
     if !is_nvidia_version(&st.latest) {
         r.message = tr!("NVIDIA 返回的版本号格式不对（{latest}），为安全起见没有下载", latest = st.latest);

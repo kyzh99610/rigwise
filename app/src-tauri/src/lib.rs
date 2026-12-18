@@ -13,6 +13,7 @@ mod intelcat;
 mod amddrv;
 mod vendortools;
 mod progress;
+mod conpty;
 mod registry;
 mod settings;
 mod system;
@@ -346,22 +347,100 @@ async fn update_apps(app: AppHandle, state: State<'_, AppState>, ids: Vec<String
         let _awake = util::KeepAwake::new();
         let s = settings::load();
         let rep = Reporter::new(&app, "apps");
-        let mut out = Vec::new();
         util::log(&tr!("开始更新 {n} 个软件", n = ids.len()));
+        apps::clear_stops(&ids);
+        let items: Vec<(apps::AppUpdate, Option<apps::InstalledApp>)> = ids
+            .iter()
+            .filter_map(|id| {
+                let u = scan.updates.iter().find(|u| &u.id == id)?.clone();
+                let arp = scan.installed.iter().find(|a| a.update_id.as_deref() == Some(id.as_str())).cloned();
+                Some((u, arp))
+            })
+            .collect();
+        // Downloads and checks run ahead on their own thread while one app installs: the channel
+        // holds one finished download and the thread works on the next, so at most two wait.
+        // Installs stay one at a time, in the order picked.
+        let abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::sync_channel::<apps::Prepared>(1);
+        let ahead = {
+            let (items, s, rep, abort) = (items.clone(), s.clone(), rep.clone(), abort.clone());
+            std::thread::spawn(move || {
+                for (u, arp) in &items {
+                    if abort.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    let p = apps::prepare(u, arp.as_ref(), &s, &rep, &|| abort.load(std::sync::atomic::Ordering::Relaxed));
+                    if let Err(e) = tx.send(p) {
+                        e.0.discard();
+                        break;
+                    }
+                }
+            })
+        };
+        let mut out = Vec::new();
         // After a timeout the old installer may still be running: don't start the next one.
         let mut stopped = false;
-        for id in &ids {
-            let Some(u) = scan.updates.iter().find(|u| &u.id == id) else { continue };
+        for (u, arp) in &items {
             if stopped {
                 out.push(apps::skipped_after_timeout(u, &rep));
                 continue;
             }
-            let arp = scan.installed.iter().find(|a| a.update_id.as_deref() == Some(id.as_str()));
-            let (r, stop) = apps::update_one(u, arp, &s, &rep);
+            let Ok(p) = rx.recv() else {
+                out.push(apps::skipped_after_timeout(u, &rep));
+                continue;
+            };
+            let (r, stop) = apps::install(u, arp.as_ref(), &s, &rep, p);
             out.push(r);
             stopped = stop;
+            if stop {
+                abort.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
         }
+        // what was downloaded for the apps that were skipped
+        for p in rx.iter() {
+            p.discard();
+        }
+        let _ = ahead.join();
+        apps::clear_stops(&ids);
         out
+    })
+    .await
+}
+
+/// 停止 for one app of the running batch: true when it will not be installed, false when its
+/// installer has already started (that one runs to the end).
+#[tauri::command]
+fn stop_app_update(id: String) -> bool {
+    let ok = apps::request_stop(&id);
+    util::log(&if ok { tr!("用户停止了 {id} 的更新", id) } else { tr!("{id} 已经开始安装，没法停止", id) });
+    ok
+}
+
+/// The installed versions' running programs, which the installers would close, per app.
+#[derive(Serialize)]
+struct InUse {
+    id: String,
+    programs: Vec<String>,
+}
+
+#[tauri::command]
+async fn apps_in_use(state: State<'_, AppState>, ids: Vec<String>) -> Result<Vec<InUse>, String> {
+    let scan = state.apps.lock().map_err(|_| tr!("内部错误"))?.clone();
+    blocking(move || {
+        ids.iter()
+            .filter_map(|id| {
+                let u = scan.updates.iter().find(|u| &u.id == id)?;
+                let arp = scan.installed.iter().find(|a| a.update_id.as_deref() == Some(id.as_str()));
+                let mut programs: Vec<String> = vec![];
+                for b in apps::running_programs(u, arp) {
+                    let name = blockers::shown(&b);
+                    if !programs.contains(&name) {
+                        programs.push(name);
+                    }
+                }
+                (!programs.is_empty()).then(|| InUse { id: id.clone(), programs })
+            })
+            .collect()
     })
     .await
 }
@@ -1577,6 +1656,8 @@ pub fn run() {
             ignore_registry,
             scan_apps,
             update_apps,
+            stop_app_update,
+            apps_in_use,
             scan_drivers,
             install_drivers,
             scan_catalog_drivers,

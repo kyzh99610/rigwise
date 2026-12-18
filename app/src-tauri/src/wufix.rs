@@ -796,6 +796,7 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
         checks: vec![],
         action: None,
         blockers: vec![],
+        cancelled: false,
     };
     let fail = |r: &mut ItemResult, msg: String| {
         rep.send(&r.id, "error", &msg);
@@ -1002,6 +1003,7 @@ pub fn fix_update(kb: &str, title: &str, code: u32, s: &Settings, rep: &Reporter
         checks: vec![tr!("ℹ 错误 {code}：{meaning}", code = e.code, meaning = e.meaning)],
         action: None,
         blockers: vec![],
+        cancelled: false,
     };
     let done = |r: &mut ItemResult, msg: String, ok: bool| {
         rep.send(&r.id, if ok { "done" } else { "error" }, &msg);

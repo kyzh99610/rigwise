@@ -15,6 +15,7 @@ use unicode_width::UnicodeWidthChar;
 use winreg::enums::*;
 use winreg::RegKey;
 
+use crate::conpty;
 use crate::progress::Reporter;
 use crate::settings::Settings;
 use crate::trust::{self, SignerCheck};
@@ -101,6 +102,9 @@ pub struct ItemResult {
     /// them and try again (blockers.rs).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub blockers: Vec<crate::blockers::Blocker>,
+    /// The user stopped it (停止) before its installer started: nothing was installed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
 }
 
 /// `kind` "signer": the publisher changed, `value` is the installer's SHA-256 to approve.
@@ -763,6 +767,23 @@ fn registry_already_new(u: &AppUpdate, apps: &[InstalledApp]) -> Option<usize> {
     cands.into_iter().find(|&i| same(&apps[i].version, &u.available))
 }
 
+/// Debug builds only, for trying the update page's download progress, 停止 and the overlap of
+/// downloads and installs on a PC with few updates: RIGWISE_APPS_PRETEND="VideoLAN.VLC;…" lists
+/// these winget packages first as updates even though they aren't installed. Their download and
+/// checks run for real; the install step only gets winget's "no installed package" and installs
+/// nothing. Release builds never read it.
+fn pretend_updates() -> Vec<AppUpdate> {
+    if !cfg!(debug_assertions) {
+        return vec![];
+    }
+    let Ok(v) = std::env::var("RIGWISE_APPS_PRETEND") else { return vec![] };
+    v.split(';')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| AppUpdate { id: id.into(), name: id.into(), installed: "0".into(), available: String::new(), source: "winget".into(), ..Default::default() })
+        .collect()
+}
+
 pub fn scan(settings: &Settings) -> AppScan {
     let mut installed = installed_apps();
     let (mut updates, winget_error) = match winget_updates(settings.include_unknown) {
@@ -809,6 +830,7 @@ pub fn scan(settings: &Settings) -> AppScan {
             None => true,
         }
     });
+    updates.splice(0..0, pretend_updates());
     let msix = msix_packages();
     let mut staged = Vec::new();
     updates.retain(|u| match staged_newer(u, &msix, msix_display_name) {
@@ -1445,15 +1467,188 @@ impl Drop for InstallWatch {
     }
 }
 
-/// Update one package. Every step is reported to the window and the log.
-/// The bool is true when the rest of the batch must not run: the installer timed out and may
-/// still be running, so the next one would only fail with "another installation is running" (1618).
+/// What `prepare` leaves for `install`: the downloaded and checked installer, or the final result
+/// when there is nothing to install (held, refused, failed or stopped).
+pub struct Prepared {
+    res: ItemResult,
+    work: PathBuf,
+    direct: Option<InstallerInfo>,
+    manifest_switches: String,
+    msix_family: String,
+    signed_by: Option<String>,
+    finished: bool,
+}
+
+impl Prepared {
+    /// `res` is final; the download isn't needed any more.
+    fn done(res: ItemResult, work: PathBuf) -> Self {
+        let _ = fs::remove_dir_all(&work);
+        Prepared { res, work, direct: None, manifest_switches: String::new(), msix_family: String::new(), signed_by: None, finished: true }
+    }
+
+    /// The user stopped it: delete what was downloaded, also winget's half-done file.
+    fn stopped(res: ItemResult, work: PathBuf, rep: &Reporter) -> Self {
+        let res = stopped_result(res, rep);
+        remove_winget_temp(&res.id);
+        Prepared::done(res, work)
+    }
+
+    /// Not installed after all (the batch stopped after a timeout): delete the download.
+    pub fn discard(self) {
+        let _ = fs::remove_dir_all(&self.work);
+        if !self.finished {
+            remove_winget_temp(&self.res.id);
+        }
+    }
+}
+
+fn stopped_result(mut res: ItemResult, rep: &Reporter) -> ItemResult {
+    res.ok = false;
+    res.verified = false;
+    res.cancelled = true;
+    res.action = None;
+    res.message = tr!("已停止，没有安装");
+    log(&tr!("{id}：{message}", id = res.id, message = res.message));
+    rep.send(&res.id, "cancelled", &res.message);
+    res
+}
+
+// ------------------------------------------------------------------ stopping an update (停止)
+
+/// The updates the user stopped, and the ones whose installer has started: those can't be stopped
+/// any more (an installer cut off half-way can leave the program broken).
+#[derive(Default)]
+struct Stops {
+    stop: std::collections::HashSet<String>,
+    installing: std::collections::HashSet<String>,
+}
+
+static STOPS: std::sync::LazyLock<Mutex<Stops>> = std::sync::LazyLock::new(Default::default);
+
+fn stops() -> std::sync::MutexGuard<'static, Stops> {
+    STOPS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The user's 停止 for `id`'s update. False when its installer is already running.
+pub fn request_stop(id: &str) -> bool {
+    let mut s = stops();
+    if s.installing.contains(id) {
+        return false;
+    }
+    s.stop.insert(id.to_string());
+    true
+}
+
+fn stop_requested(id: &str) -> bool {
+    stops().stop.contains(id)
+}
+
+/// Mark `id` as installing (no 停止 from now on); false when the user stopped it first.
+fn begin_install(id: &str) -> bool {
+    let mut s = stops();
+    if s.stop.contains(id) {
+        return false;
+    }
+    s.installing.insert(id.to_string());
+    true
+}
+
+/// Forget a batch's stop requests (at its start and end).
+pub fn clear_stops(ids: &[String]) {
+    let mut s = stops();
+    for id in ids {
+        s.stop.remove(id);
+        s.installing.remove(id);
+    }
+}
+
+/// `winget download` in a pseudo console: winget draws its progress bar ("12.0 MB / 63.4 MB") only
+/// there (conpty.rs). Each change goes to the window, at most about twice a second. `stop` ends
+/// winget (and the download) at once.
+fn winget_download(args: &[String], item: &str, rep: &Reporter, stop: &dyn Fn() -> bool) -> Result<util::CmdOut, String> {
+    let refs: Vec<&str> = args.iter().map(|x| x.as_str()).collect();
+    let full = winget_base(&refs);
+    let mut tail = String::new();
+    // winget may first refresh its own source with a progress bar of its own: count from the
+    // "Downloading <installer URL>" line on
+    let mut installer = false;
+    let mut last: Option<(u64, u64)> = None;
+    let mut last_pct = -100.0f64;
+    let mut sent = Instant::now();
+    let on_text = |piece: &str| {
+        tail.push_str(piece);
+        if tail.len() > 4096 {
+            let mut cut = tail.len() - 1024;
+            while !tail.is_char_boundary(cut) {
+                cut += 1;
+            }
+            tail.drain(..cut);
+        }
+        if !installer {
+            match tail.rfind("Downloading ") { // i18n-ignore
+                Some(i) => {
+                    tail.drain(..i);
+                    installer = true;
+                }
+                None => return,
+            }
+        }
+        let Some((done, all)) = conpty::parse_progress(&tail) else { return };
+        let pct = done as f64 * 100.0 / all as f64;
+        if last == Some((done, all)) || (pct - last_pct < 1.0 && sent.elapsed() < Duration::from_millis(500) && done < all) {
+            return;
+        }
+        rep.progress(item, "download", &tr!("正在下载：{done} / {all}", done = util::fmt_size(done), all = util::fmt_size(all)), Some(pct));
+        last = Some((done, all));
+        last_pct = pct;
+        sent = Instant::now();
+    };
+    match conpty::run("winget", &full, WINGET_TIMEOUT, on_text, stop) {
+        Ok(o) => Ok(util::CmdOut { code: o.code, stdout: o.text, stderr: String::new(), timed_out: o.timed_out }),
+        // no pseudo console (Windows 10 before 1809): without progress
+        Err(e) => {
+            log(&tr!("{id}：没能在伪控制台里运行 winget（{e}），改用普通方式，不显示下载进度", id = item, e));
+            winget(&refs, WINGET_TIMEOUT)
+        }
+    }
+}
+
+/// Update one package: `prepare`, then `install` (the window's batches run the two overlapped,
+/// lib.rs `update_apps`). The bool is true when the rest of the batch must not run: the installer
+/// timed out and may still be running, so the next one would only fail with "another installation
+/// is running" (1618).
+#[cfg(test)]
 pub fn update_one(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Reporter) -> (ItemResult, bool) {
+    let p = prepare(u, arp, s, rep, &|| false);
+    install(u, arp, s, rep, p)
+}
+
+/// Steps 3–5: install what `prepare` left, confirm the new version, delete the installer. The bool
+/// is true when the rest of the batch must not run (see `update_one`).
+pub fn install(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Reporter, p: Prepared) -> (ItemResult, bool) {
     let mut stop_batch = false;
-    let mut r = update_one_inner(u, arp, s, rep, &mut stop_batch);
+    let mut r = if p.finished {
+        p.res
+    } else if !begin_install(&u.id) {
+        let Prepared { res, work, .. } = p;
+        Prepared::stopped(res, work, rep).res
+    } else {
+        install_inner(u, arp, s, rep, p, &mut stop_batch)
+    };
     // services blockers.rs stopped for this retry run again, whatever the outcome
     r.checks.extend(crate::blockers::restart_services(&u.id));
     (r, stop_batch)
+}
+
+/// The installed version's programs that are running now: an installer closes them without
+/// asking (Windows Installer's Restart Manager does in silent mode: Node.js 26.15.1 ended every
+/// node.exe on the 13900KS, 2026-12-17), so the window names them before an update starts.
+pub fn running_programs(u: &AppUpdate, arp: Option<&InstalledApp>) -> Vec<crate::blockers::Blocker> {
+    let own = arp.filter(|a| !a.dir.is_empty() && !is_shared_dir(&a.dir));
+    let mut machine: Vec<PathBuf> = own.filter(|a| a.scope == "machine").map(|a| PathBuf::from(&a.dir)).into_iter().collect();
+    machine.extend(extra_in_use_dirs(&u.id));
+    let user: Vec<PathBuf> = own.filter(|a| a.scope != "machine").map(|a| PathBuf::from(&a.dir)).into_iter().collect();
+    crate::blockers::search(&machine, &user, &[])
 }
 
 /// Result for a package that was not attempted because an earlier one timed out.
@@ -1470,10 +1665,14 @@ pub fn skipped_after_timeout(u: &AppUpdate, rep: &Reporter) -> ItemResult {
         checks: vec![],
         action: None,
         blockers: vec![],
+        cancelled: false,
     }
 }
 
-fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Reporter, stop_batch: &mut bool) -> ItemResult {
+/// Steps 1 and 2 of an update: the waiting time, the download and every check of the installer.
+/// Runs ahead of `install` for the next apps in a batch while one installs. `abort` ends it early
+/// (the batch stopped); so does the user's 停止 for this app (`request_stop`).
+pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Reporter, abort: &dyn Fn() -> bool) -> Prepared {
     let mut res = ItemResult {
         id: u.id.clone(),
         name: u.name.clone(),
@@ -1484,11 +1683,16 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
         checks: vec![],
         action: None,
         blockers: vec![],
+        cancelled: false,
     };
     let item = u.id.as_str();
     let is_winget_src = u.source.eq_ignore_ascii_case("winget");
     let work = sub_dir("downloads").join(format!("{}_{}", util::safe_name(&u.id), util::stamp()));
     let _ = fs::create_dir_all(&work);
+    let stop = || abort() || stop_requested(&u.id);
+    if stop() {
+        return Prepared::stopped(res, work, rep);
+    }
 
     // 1+2. download and check (winget source only; Microsoft Store apps are checked by the Store)
     let mut direct: Option<InstallerInfo> = None;
@@ -1523,7 +1727,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
                 log(&tr!("{id}：{message}", id = u.id, message = res.message));
                 rep.send(item, "hold", &res.message);
                 let _ = fs::remove_dir_all(&work);
-                return res;
+                return Prepared::done(res, work);
             }
             res.checks.push(if from_catalog {
                 tr!("✔ 这个版本进入微软 winget 官方清单已经 {days} 天", days = hours / 24)
@@ -1552,15 +1756,15 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
                 with_scope.push("x86".into());
             }
         }
-        let run_dl = |a: &Vec<String>| {
-            let refs: Vec<&str> = a.iter().map(|x| x.as_str()).collect();
-            winget(&refs, WINGET_TIMEOUT)
-        };
+        let run_dl = |a: &Vec<String>| winget_download(a, item, rep, &stop);
         let mut dl = run_dl(&with_scope);
-        if dl.as_ref().map(|o| !o.ok()).unwrap_or(true) && arp.is_some() {
+        if dl.as_ref().map(|o| !o.ok()).unwrap_or(true) && arp.is_some() && !stop() {
             let _ = fs::remove_dir_all(&work);
             let _ = fs::create_dir_all(&work);
             dl = run_dl(&args);
+        }
+        if stop() {
+            return Prepared::stopped(res, work, rep);
         }
         match dl {
             Ok(o) if o.ok() => {
@@ -1571,12 +1775,12 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
                 res.message = tr!("下载失败：{e}", e = winget_error_text(code, &o.stdout, &u.id));
                 rep.send(item, "error", &res.message);
                 let _ = fs::remove_dir_all(&work);
-                return res;
+                return Prepared::done(res, work);
             }
             Err(e) => {
                 res.message = e;
                 rep.send(item, "error", &res.message);
-                return res;
+                return Prepared::done(res, work);
             }
         }
 
@@ -1587,7 +1791,7 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
                 res.message = e;
                 rep.send(item, "error", &res.message);
                 let _ = fs::remove_dir_all(&work);
-                return res;
+                return Prepared::done(res, work);
             }
         };
         // (a) SHA-256 against the official manifest
@@ -1600,13 +1804,13 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
                 res.message = tr!("安装包哈希和官方清单不一致（{hash}），已拒绝安装", hash = &h[..12.min(h.len())]);
                 rep.send(item, "error", &res.message);
                 let _ = fs::remove_dir_all(&work);
-                return res;
+                return Prepared::done(res, work);
             }
             Err(e) => {
                 res.message = e;
                 rep.send(item, "error", &res.message);
                 let _ = fs::remove_dir_all(&work);
-                return res;
+                return Prepared::done(res, work);
             }
         };
         // (b) digital signature
@@ -1623,14 +1827,14 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
                 };
                 rep.send(item, "error", &res.message);
                 let _ = fs::remove_dir_all(&work);
-                return res;
+                return Prepared::done(res, work);
             }
             SigState::NotSigned => res.checks.push(tr!("⚠ 安装包没有数字签名（但哈希与官方清单一致）")),
             SigState::Bad => {
                 res.message = tr!("数字签名无效（{detail}），可能被篡改，已拒绝安装", detail = sig.detail);
                 rep.send(item, "error", &res.message);
                 let _ = fs::remove_dir_all(&work);
-                return res;
+                return Prepared::done(res, work);
             }
             SigState::Unknown if !sig.signer.is_empty() => {
                 res.checks.push(tr!("⚠ 数字签名没法确认有效（签名者 {signer}：{detail}），但哈希与官方清单一致", signer = sig.signer, detail = sig.detail))
@@ -1659,13 +1863,16 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
                         log(&tr!("{id}：{message}", id = u.id, message = res.message));
                         rep.send(item, "error", &res.message);
                         let _ = fs::remove_dir_all(&work);
-                        return res;
+                        return Prepared::done(res, work);
                     }
                 }
             }
             if sig.state == SigState::Valid {
                 signed_by = Some(sig.signer.clone());
             }
+        }
+        if stop() {
+            return Prepared::stopped(res, work, rep);
         }
         // (c) Defender
         if s.defender_scan {
@@ -1677,10 +1884,13 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
                     res.message = tr!("{detail}，已拒绝安装", detail = scan.detail);
                     rep.send(item, "error", &res.message);
                     let _ = fs::remove_dir_all(&work);
-                    return res;
+                    return Prepared::done(res, work);
                 }
                 ScanState::Unavailable => res.checks.push(format!("⚠ {}", scan.detail)),
             }
+        }
+        if stop() {
+            return Prepared::stopped(res, work, rep);
         }
         manifest_switches = format!("{} {}", inst.silent, inst.custom);
         msix_family = inst.family.clone();
@@ -1692,7 +1902,16 @@ fn update_one_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep
             }
         }
     }
+    if stop() {
+        return Prepared::stopped(res, work, rep);
+    }
+    Prepared { res, work, direct, manifest_switches, msix_family, signed_by, finished: false }
+}
 
+fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Reporter, p: Prepared, stop_batch: &mut bool) -> ItemResult {
+    let Prepared { mut res, work, mut direct, manifest_switches, msix_family, signed_by, .. } = p;
+    let item = u.id.as_str();
+    let is_winget_src = u.source.eq_ignore_ascii_case("winget");
     // 3. install
     if is_vs_installer(&u.id) {
         if let Some(i) = direct.as_mut() {
@@ -2477,6 +2696,39 @@ mod tests {
             println!("  {c:?}");
         }
         assert!(r.ok, "{}", r.message);
+    }
+
+    /// `prepare` for a package that isn't installed (VLC by default, `RIGWISE_PREPARE_ID`):
+    /// download with progress through the pseudo console, then every check, nothing installed.
+    /// With `RIGWISE_PREPARE_STOP=<seconds>` it is stopped after that time, as 停止 does, and the
+    /// half-done download must be gone.
+    /// `cargo test --lib live_prepare -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_prepare() {
+        let id = std::env::var("RIGWISE_PREPARE_ID").unwrap_or_else(|_| "VideoLAN.VLC".into());
+        let stop_after = std::env::var("RIGWISE_PREPARE_STOP").ok().and_then(|v| v.parse::<f64>().ok());
+        let mut s = crate::settings::load();
+        // a fixed old version needs no waiting time; the newest may not be old enough
+        s.release_wait = false;
+        let u = AppUpdate { id: id.clone(), name: id.clone(), installed: "0".into(), available: String::new(), source: "winget".into(), ..Default::default() };
+        let t0 = Instant::now();
+        let p = prepare(&u, None, &s, &crate::progress::Reporter::silent("apps"), &|| stop_after.is_some_and(|t| t0.elapsed().as_secs_f64() > t));
+        println!("{:.1}s finished {} cancelled {}: {}", t0.elapsed().as_secs_f64(), p.finished, p.res.cancelled, p.res.message);
+        for c in &p.res.checks {
+            println!("  {c:?}");
+        }
+        let temp = PathBuf::from(util::env("TEMP")).join("WinGet");
+        let left: Vec<String> = fs::read_dir(&temp).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| is_temp_dir_of(n, &id)).collect()).unwrap_or_default();
+        println!("winget temp folders left: {left:?}");
+        if stop_after.is_some() {
+            assert!(p.finished && p.res.cancelled, "not stopped");
+            assert!(!p.work.exists(), "download folder left");
+        } else {
+            assert!(!p.finished, "{}", p.res.message);
+            assert!(p.work.exists());
+        }
+        p.discard();
     }
 
     #[test]

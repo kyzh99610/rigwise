@@ -406,6 +406,7 @@ pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
         checks: vec![],
         action: None,
         blockers: vec![],
+        cancelled: false,
     };
     let fail_all = |e: &str, results: &mut Vec<ItemResult>| {
         for id in ids {
