@@ -223,6 +223,19 @@ pub fn read_raw(bus: &Smbus) -> Result<Vec<Raw>, String> {
                 }
             }
         }
+        // DDR4 EE1004 left on page 1 by another program: bytes 256–258 are reserved and read 0, so
+        // the sticks looked like "unknown type 0x00" and lost their temperature sensor too (AERO 15,
+        // 2026-12-17: every SPD byte 0–2 read 0 with the page-address probe at 0x36 unanswered,
+        // while the same sticks had read as DDR4 on page 0 earlier that day). Select page 0, the
+        // power-on page that the BIOS and other tools expect, and look again; the DDR4 read below then
+        // leaves it there. Before `hidden_hub`, which would otherwise read these sticks' MR11.
+        if ddr5.is_empty() && types.iter().any(|(_, t)| *t == 0) && bus.ee1004_current() == Some(1) && bus.ee1004_page(0).is_ok() {
+            for (a, t) in types.iter_mut() {
+                if *t == 0 {
+                    *t = bus.read_byte(*a, 2).unwrap_or(0);
+                }
+            }
+        }
         // a hub that hides its registers on another page (see `hidden_hub`), unless the bus holds
         // DDR3/DDR4 SPDs (one board never mixes memory types)
         if !types.iter().any(|(_, t)| matches!(t, 0x0B | 0x0C | 0x0E | 0x10)) {

@@ -180,8 +180,12 @@ const fmtElapsed = (ms: number) => {
 const svg = (d: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 
 /** An NVIDIA card's link: it drops to PCIe 1.1 at idle, except with "prefer maximum performance" (13900KS's
- * RTX 5070: PCIe 4.0 the whole time in HWiNFO's log, 2026-12-17) */
-function pcieNote(nv: { pcie_max: string; pcie_slot_gen?: number | null }, maxPerf: boolean) {
+ * RTX 5070: PCIe 4.0 the whole time in HWiNFO's log, 2026-12-17). That setting holds the link only while
+ * the card is in use: a laptop's GPU that drives no display still drops to 1.1 (AERO 15, RTX 3080 Laptop
+ * behind the UHD Graphics, 2026-12-17: PCIe 1.1 with the setting on), so the note follows the reading. */
+function pcieNote(nv: { pcie_now: string; pcie_max: string; pcie_slot_gen?: number | null }, setting: boolean) {
+  // nvml.rs writes "PCIe 1.1 x16" for a link at generation 1 (not translated)
+  const maxPerf = setting && !nv.pcie_now.startsWith("PCIe 1.1");
   if (nv.pcie_slot_gen) {
     return maxPerf
       ? t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；电源管理模式是“最高性能优先”，空闲时也不降速）", { max: nv.pcie_max, slot: nv.pcie_slot_gen })
