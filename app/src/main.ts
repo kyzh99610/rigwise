@@ -33,7 +33,11 @@ type AmdOffer = { id: string; chipset: string; current: string; version: string;
 type DeviceGuide = {
   level: "warn" | "tip" | "info" | "ok"; key: string; kind: string; title: string; bus: string; devices: string[]; driver: string;
   generic: boolean; advice: string; pick: string; compare: string; url: string; url_label: string; search: string; dev_ids: string[];
+  /** peripheral cards: the brand's apps (guide.rs GuideApp) */
+  apps?: GuideApp[];
 };
+/** winget: packages that track the app, the current product first; version "" = not installed */
+type GuideApp = { name: string; winget: string[]; version: string; can_install: boolean };
 type CatDevice = { instance: string; name: string; current: string };
 type CatalogDriver = {
   guid: string; title: string; provider: string; model: string; version: string; date: string; size: number; size_text: string;
@@ -126,6 +130,8 @@ const S = {
 
   apps: null as AppScan | null, appsLoading: false, appsErr: "",
   appSel: new Set<string>(), appStatus: {} as Record<string, Status>, appResults: [] as ItemResult[],
+  /** what 安装 on a peripheral card did, by winget id, until the next driver scan shows it */
+  guideDone: {} as Record<string, { ok: boolean; message: string }>,
   scannedAt: 0,
   installedFilter: "", installedSort: "name" as "name" | "date" | "size",
 
@@ -636,6 +642,8 @@ async function scanDrivers() {
   render();
   try {
     S.drv = await invoke<DriverScan>("scan_drivers");
+    // the cards now show what was installed from them
+    S.guideDone = {};
     // an offer older than the driver the device runs now would be a downgrade: not ticked
     // a BIOS (driver class Firmware) is never ticked by itself: flashing goes with a restart, so the user picks it
     S.drvSel = new Set(S.drv.wu_drivers.filter((d) => !d.older && !isFirmware(d)).map((d) => d.id));
@@ -1830,6 +1838,70 @@ function installedTable() {
     .join("")}</table>${rows.length ? "" : `<div class="empty">${esc(t("没有匹配的软件"))}</div>`}</div>`;
 }
 
+/** A brand app on a peripheral card: its update from the last software scan (same checks as the
+ *  update page), 安装 when it isn't there, or what keeps it current. */
+function guideAppHtml(a: GuideApp): string {
+  const ids = a.winget;
+  const running = S.job && ids.some((id) => S.job!.ids.includes(id));
+  if (running) {
+    const st = ids.map((id) => S.appStatus[id]).find(Boolean);
+    return `<div class="g-cat"><div class="grow"><b>${esc(a.name)}</b><div class="meta">${esc(st?.message || S.job!.message)}</div></div></div>`;
+  }
+  const done = ids.map((id) => S.guideDone[id] ?? S.appResults.find((r) => r.id === id)).find(Boolean);
+  if (done) {
+    const ok = done.ok;
+    return `<div class="g-cat"><div class="grow"><b>${esc(a.name)}</b> <span class="status ${ok ? "ok" : "bad"}">${esc(ok ? t("完成") : t("没装好"))}</span>
+      <div class="meta">${esc(done.message)}</div></div></div>`;
+  }
+  const u = S.apps?.updates.find((x) => ids.includes(x.id) && !x.ignored);
+  if (u)
+    return `<div class="g-cat opt"><div class="grow"><b>${esc(t("有新版本：{name} {old} → {new}", { name: a.name, old: u.installed, new: u.available }))}</b>
+      <div class="meta">${esc(t("从 winget 官方源下载，和“软件更新”页一样核对哈希、数字签名和签名者，并用 Defender 扫描。"))}</div></div>
+      <button class="btn sm primary" data-act="guide-update" data-id="${esc(u.id)}" data-name="${esc(a.name)}" ${S.busy ? "disabled" : ""}>${esc(t("更新"))}</button></div>`;
+  if (!a.version && a.can_install)
+    return `<div class="g-cat opt"><div class="grow"><b>${esc(t("可以直接安装 {name}", { name: a.name }))}</b>
+      <div class="meta">${esc(t("从 winget 官方源下载，确认是厂商的数字签名并用 Defender 扫描后安装。"))}</div></div>
+      <button class="btn sm" data-act="guide-install" data-id="${esc(ids[0])}" data-name="${esc(a.name)}" ${S.busy ? "disabled" : ""}>${esc(t("安装"))}</button></div>`;
+  if (a.version && !ids.length) return `<div class="meta">${esc(t("{app} 只能由它自己更新：winget 里没有能对上已装版本的安装包，机灵没法替它更新。", { app: a.name }))}</div>`;
+  if (a.version && S.apps) return `<div class="meta">${esc(t("机灵的“软件更新”也会检查 {app} 的新版本，现在没有更新的。", { app: a.name }))}</div>`;
+  return "";
+}
+
+/** 更新 on a peripheral card: the same update as on the software update page. */
+async function updateFromCard(id: string, cardName?: string) {
+  const u = S.apps?.updates.find((x) => x.id === id);
+  if (!u) return toast(t("找不到这个软件的更新，请重新扫描"), "bad");
+  // the card's own name for it ("iCUE"), not winget's package name
+  const name = cardName || bareName(u.name, u.id);
+  let body = t("把 {name} 从 {old} 更新到 {new}。和“软件更新”页一样：从官方地址下载，核对 SHA-256、数字签名和签名者，用 Defender 扫描，静默安装，再确认版本。\n\n更新时它可能会被关闭，请先保存工作。", { name, old: u.installed, new: u.available });
+  if (!S.sys?.is_admin) body += "\n\n" + t("⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。");
+  if ((await modal({ title: t("更新 {name}", { name }), body, ok: t("开始更新") })) !== "ok") return;
+  const go = await confirmInUse([u]);
+  if (go?.length) await runAppUpdates(go);
+}
+
+/** 安装 on a peripheral card: the brand's app from winget, signer pinned in guide.rs. */
+async function installFromCard(id: string, name: string) {
+  const r = await modal({
+    title: t("安装 {name}", { name }),
+    body: t("{name} 是厂商的官方软件，用来调这些设备的灯光、按键、风扇和升级设备固件，装好后会在后台运行。\n\n机灵从 winget 官方源下载它，核对 SHA-256、确认是厂商的数字签名、用 Defender 扫描，然后安装。新版本发布还不满设置的等待天数时先不装。", { name }),
+    ok: t("安装"),
+  });
+  if (r !== "ok") return;
+  startJob("drivers", t("安装 {name}", { name }), null, [id]);
+  try {
+    const m = await invoke<string>("install_peripheral_app", { id });
+    S.guideDone[id] = { ok: true, message: m };
+    toast(m, "ok");
+  } catch (e) {
+    S.guideDone[id] = { ok: false, message: errText(e) };
+    toast(errText(e), "bad");
+  } finally {
+    await endJob();
+    void scanDrivers();
+  }
+}
+
 function guidesHtml(list: DeviceGuide[]): string {
   const label: Record<DeviceGuide["level"], [string, string]> = {
     warn: ["bad", t("建议尽快处理")],
@@ -1883,6 +1955,7 @@ function guidesHtml(list: DeviceGuide[]): string {
           <div class="meta">${esc(names(g.devices))}</div>
           ${g.driver ? `<div class="meta">${esc(t("现在：{driver}", { driver: g.driver }))}${g.generic ? ` <span class="tag warn">${esc(t("Windows 通用驱动"))}</span>` : ""}</div>` : ""}
           ${cat}
+          ${(g.apps ?? []).map(guideAppHtml).join("")}
           <p>${esc(g.advice)}</p>
           ${steps.length ? `<ul class="g-steps">${steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
           ${g.url || g.search ? `<div class="g-actions">${g.url ? `<button class="btn sm" data-act="url" data-url="${esc(g.url)}">${esc(g.url_label || t("打开官网"))}</button>` : ""}
@@ -2904,6 +2977,8 @@ document.addEventListener("click", async (ev) => {
     case "update-apps": void updateApps(); break;
     case "install-drivers": void installDrivers(); break;
     case "install-catalog": void installDrivers(id); break;
+    case "guide-update": void updateFromCard(id, el.dataset.name); break;
+    case "guide-install": void installFromCard(id, el.dataset.name ?? id); break;
     case "install-vendor": void installDrivers(undefined, id); break;
     case "install-wu": void installWinUpdates(); break;
     case "wu-fix": {

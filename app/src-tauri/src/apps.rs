@@ -2246,7 +2246,9 @@ pub fn install_new(id: &str, name: &str, signer: &str, s: &Settings, rep: &Repor
 fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Reporter, item: &str, work: &Path, keep: &mut bool) -> Result<String, String> {
     rep.send(item, "download", &tr!("正在从官方地址下载安装包…"));
     let dir = work.to_string_lossy().to_string();
-    let o = winget(&["download", "--id", id, "-e", "--source", "winget", "-d", &dir, "--accept-package-agreements"], WINGET_TIMEOUT)?;
+    // in the pseudo console, for the MB done / total line (as for updates)
+    let args: Vec<String> = ["download", "--id", id, "-e", "--source", "winget", "-d", &dir, "--accept-package-agreements"].iter().map(|x| x.to_string()).collect();
+    let o = winget_download(&args, item, rep, &|| false)?;
     if !o.ok() {
         return Err(tr!("下载失败：{e}", e = winget_error_text(o.code_u32().unwrap_or(0), &o.stdout, id)));
     }

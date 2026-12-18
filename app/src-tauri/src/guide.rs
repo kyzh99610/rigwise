@@ -51,6 +51,21 @@ pub struct DeviceGuide {
     pub url_label: String,
     /// text to type into the site's search box (board / notebook model), copyable in the UI
     pub search: String,
+    /// peripheral cards: the brand's apps, so the window can offer their update or install
+    pub apps: Vec<GuideApp>,
+}
+
+/// A brand app a peripheral card names (`peripherals`).
+#[derive(Serialize, Clone, Debug)]
+pub struct GuideApp {
+    pub name: String,
+    /// winget packages that track this app, the current product first: the window shows an update
+    /// when the last software scan offers one of them (apps.rs, with all its checks)
+    pub winget: Vec<String>,
+    /// installed version, "" when not installed
+    pub version: String,
+    /// 安装 is offered: not installed, a winget package and a checked signer (`install`)
+    pub can_install: bool,
 }
 
 /// The board or notebook maker's support site.
@@ -115,6 +130,7 @@ fn guide(level: &'static str, key: String, kind: String, title: String) -> Devic
         url: String::new(),
         url_label: String::new(),
         search: String::new(),
+        apps: vec![],
     }
 }
 
@@ -604,9 +620,31 @@ struct Brand {
     brand: &'static str,
     /// lower-case words a device name must contain (for a VID shared by several brands)
     name_has: &'static [&'static str],
-    /// (app name, lower-case words in its uninstall entry, official download page)
-    apps: &'static [(&'static str, &'static [&'static str], &'static str)],
+    apps: &'static [BrandApp],
 }
+
+struct BrandApp {
+    name: &'static str,
+    /// lower-case words in its uninstall entry
+    words: &'static [&'static str],
+    /// official download page
+    url: &'static str,
+    /// winget packages that track the installed app, the current product first ("" = none)
+    winget: &'static [&'static str],
+    /// the installer's Authenticode signer, checked by hand, for a first install without an
+    /// installed copy to compare with (`install`); empty = no 安装 button, the link only
+    signer: &'static str,
+}
+
+/// winget ids checked 2026-12-17 (`winget search`). Signers read from the installed program's files
+/// on the 13900KS (iCUE 5.54.46: "Corsair Memory, Inc.", NZXT CAM 4.76.9: "NZXT, Inc.") and from the
+/// certificate at the end of the installers winget's manifests name (lghub_installer.exe and
+/// logioptionsplus_installer.exe: "Logitech Inc"; SteelSeriesGG125.0.0Setup.exe: "GN Hearing A/S",
+/// the GN group that owns SteelSeries). L-Connect 3 comes as a zip, which carries no signature to
+/// check, so it gets the link only.
+/// Razer: winget's RazerInc.RazerInstaller.Synapse4 is Razer's installer, numbered 2.6.0.890
+/// while the installed Synapse 4 says 4.0.896, so winget can't tell whether it is current; Synapse
+/// updates itself through Razer Central.
 
 const BRANDS: &[Brand] = &[
     Brand {
@@ -614,20 +652,31 @@ const BRANDS: &[Brand] = &[
         brand: tk!("Logitech 罗技"),
         name_has: &[],
         apps: &[
-            ("Logitech G HUB", &["logitech g hub"], "https://www.logitechg.com/innovation/g-hub.html"),
-            ("Logi Options+", &["logi options+", "logioptionsplus", "logitech options"], "https://www.logitech.com/software/logi-options-plus.html"),
+            BrandApp { name: "Logitech G HUB", words: &["logitech g hub"], url: "https://www.logitechg.com/innovation/g-hub.html", winget: &["Logitech.GHUB"], signer: "Logitech Inc" },
+            BrandApp {
+                name: "Logi Options+",
+                words: &["logi options+", "logioptionsplus", "logitech options"],
+                url: "https://www.logitech.com/software/logi-options-plus.html",
+                winget: &["Logitech.OptionsPlus"],
+                signer: "Logitech Inc",
+            },
         ],
     },
-    Brand { vid: "1532", brand: tk!("Razer 雷蛇"), name_has: &[], apps: &[("Razer Synapse", &["razer synapse"], "https://www.razer.com/synapse-4")] },
-    Brand { vid: "1B1C", brand: tk!("Corsair 海盗船"), name_has: &[], apps: &[("iCUE", &["icue"], "https://www.corsair.com/us/en/s/downloads")] },
-    Brand { vid: "1038", brand: tk!("SteelSeries 赛睿"), name_has: &[], apps: &[("SteelSeries GG", &["steelseries gg"], "https://steelseries.com/gg")] },
-    Brand { vid: "1E71", brand: "NZXT", name_has: &[], apps: &[("NZXT CAM", &["nzxt cam"], "https://nzxt.com/software/cam")] },
+    Brand { vid: "1532", brand: tk!("Razer 雷蛇"), name_has: &[], apps: &[BrandApp { name: "Razer Synapse", words: &["razer synapse"], url: "https://www.razer.com/synapse-4", winget: &[], signer: "" }] },
+    Brand {
+        vid: "1B1C",
+        brand: tk!("Corsair 海盗船"),
+        name_has: &[],
+        apps: &[BrandApp { name: "iCUE", words: &["icue"], url: "https://www.corsair.com/us/en/s/downloads", winget: &["Corsair.iCUE.5", "Corsair.iCUE.4", "Corsair.iCUE.3"], signer: "Corsair Memory, Inc." }],
+    },
+    Brand { vid: "1038", brand: tk!("SteelSeries 赛睿"), name_has: &[], apps: &[BrandApp { name: "SteelSeries GG", words: &["steelseries gg"], url: "https://steelseries.com/gg", winget: &["SteelSeries.GG"], signer: "GN Hearing A/S" }] },
+    Brand { vid: "1E71", brand: "NZXT", name_has: &[], apps: &[BrandApp { name: "NZXT CAM", words: &["nzxt cam"], url: "https://nzxt.com/software/cam", winget: &["NZXT.CAM"], signer: "NZXT, Inc." }] },
     // ENE's VID, used by Lian Li's fan / Strimer controllers (and others): go by the name
     Brand {
         vid: "0CF2",
         brand: tk!("Lian Li 联力"),
         name_has: &["lianli", "lian li", "lian-li", "strimer", "uni fan"],
-        apps: &[("L-Connect 3", &["l-connect"], "https://lian-li.com/l-connect3/")],
+        apps: &[BrandApp { name: "L-Connect 3", words: &["l-connect"], url: "https://lian-li.com/l-connect3/", winget: &["LianLi.LConnect3"], signer: "" }],
     },
 ];
 
@@ -678,23 +727,35 @@ fn peripherals(c: &Ctx) -> Vec<DeviceGuide> {
         let wanted: Vec<_> = if b.vid == "046D" && !placeholder {
             let gaming = names.iter().any(|n| logitech_gaming(n));
             let office = names.iter().any(|n| !logitech_gaming(n));
-            b.apps.iter().filter(|(n, _, _)| (gaming && n.contains("G HUB")) || (office && n.contains("Options"))).collect()
+            b.apps.iter().filter(|a| (gaming && a.name.contains("G HUB")) || (office && a.name.contains("Options"))).collect()
         } else {
             b.apps.iter().collect()
         };
         let brand = crate::i18n::t(b.brand);
-        let installed: Vec<(&str, &InstalledApp)> = wanted.iter().filter_map(|(n, words, _)| app(c.apps, words).map(|a| (*n, a))).collect();
+        let installed: Vec<(&str, &InstalledApp)> = wanted.iter().filter_map(|a| app(c.apps, a.words).map(|i| (a.name, i))).collect();
         let level = if installed.len() == wanted.len() { "ok" } else { "info" };
         let mut g = guide(level, format!("usb:{}", b.vid), tr!("外设配套软件"), brand.clone());
         g.bus = "USB".into();
         g.devices = names;
         // link the app that is still missing, else the first one
-        let target = wanted.iter().copied().find(|a| !installed.iter().any(|(i, _)| *i == a.0)).unwrap_or(wanted[0]);
-        let app_name = target.0;
-        g.url = target.2.into();
+        let target = wanted.iter().copied().find(|a| !installed.iter().any(|(i, _)| *i == a.name)).unwrap_or(wanted[0]);
+        let app_name = target.name;
+        g.url = target.url.into();
+        g.apps = wanted
+            .iter()
+            .map(|a| {
+                let version = installed.iter().find(|(n, _)| *n == a.name).map(|(_, i)| i.version.clone()).unwrap_or_default();
+                GuideApp {
+                    name: a.name.into(),
+                    winget: a.winget.iter().map(|x| x.to_string()).collect(),
+                    can_install: version.is_empty() && !a.winget.is_empty() && !a.signer.is_empty(),
+                    version,
+                }
+            })
+            .collect();
         g.url_label = tr!("{app} 官方下载", app = app_name);
         if installed.is_empty() {
-            let apps = wanted.iter().map(|(n, _, _)| *n).collect::<Vec<_>>().join(" / ");
+            let apps = wanted.iter().map(|a| a.name).collect::<Vec<_>>().join(" / ");
             g.driver = tr!("没装 {app}", app = apps);
             g.advice = tr!("这些设备不装软件也能正常用。想调灯光、按键、风扇、音效，或者升级设备固件，再装官方的 {app}", app = apps);
         } else {
@@ -708,6 +769,21 @@ fn peripherals(c: &Ctx) -> Vec<DeviceGuide> {
         out.push(g);
     }
     out
+}
+
+/// 安装 on a peripheral card: the brand app whose first winget package is `id`, when it has a checked
+/// signer and isn't installed yet; with the update checks (`apps::install_new`: waiting time,
+/// SHA-256 against the manifest, the pinned signer, Defender).
+pub fn install(id: &str, s: &crate::settings::Settings, rep: &crate::progress::Reporter) -> Result<String, String> {
+    let a = BRANDS
+        .iter()
+        .flat_map(|b| b.apps)
+        .find(|a| a.winget.first() == Some(&id) && !a.signer.is_empty())
+        .ok_or_else(|| tr!("这个软件请从厂商官网下载"))?;
+    if let Some(i) = app(&crate::apps::installed_apps(), a.words) {
+        return Ok(tr!("{name} 已经装好了（{v}）", name = a.name, v = i.version));
+    }
+    crate::apps::install_new(id, a.name, a.signer, s, rep, id)
 }
 
 #[cfg(test)]
@@ -752,7 +828,8 @@ mod tests {
     fn live_brand_apps() {
         let apps = crate::apps::installed_apps();
         for b in BRANDS {
-            for (n, words, _) in b.apps {
+            for ba in b.apps {
+                let (n, words) = (ba.name, ba.words);
                 let all: Vec<String> = apps.iter().filter(|a| words.iter().any(|w| a.name.to_lowercase().contains(w))).map(|a| format!("{} {}", a.name, a.version)).collect();
                 if !all.is_empty() {
                     println!("{n}: picked {:?} of {all:?}", super::app(&apps, words).map(|a| (&a.name, &a.version)));
@@ -866,6 +943,35 @@ mod tests {
         let logi = g.iter().find(|x| x.key == "usb:046D").expect("Logitech card");
         assert!(logi.driver.contains("Logitech G HUB") && logi.driver.contains("Logi Options+"), "{}", logi.driver);
         assert!(!g.iter().any(|x| x.key == "usb:0CF2"));
+    }
+
+    #[test]
+    fn brand_apps_for_update_and_install() {
+        // the 13900KS's Razer mouse, Corsair headset and NZXT device (2026-12-17), iCUE not installed here
+        let devs = vec![
+            dev("MOUSE", "Razer DeathAdder V4 Pro", r"USB\VID_1532&PID_00D0\5", false),
+            dev("MEDIA", "CORSAIR VIRTUOSO MAX WIRELESS Gaming Headset", r"USB\VID_1B1C&PID_0A8F\6", false),
+            dev("USB", "USB Composite Device", r"USB\VID_1E71&PID_2124\640F", true),
+        ];
+        let apps = vec![app("Razer Synapse", "4.0.896"), app("NZXT CAM 4.76.9", "4.76.9")];
+        let c = Ctx { devs: &devs, apps: &apps, board: None, board_product: String::new(), cpu: String::new(), win11: true };
+        let g = build(&c);
+        let card = |key: &str| g.iter().find(|x| x.key == key).unwrap_or_else(|| panic!("{key}")).apps.clone();
+        // Razer: installed, but no winget package that tracks Synapse
+        let razer = card("usb:1532");
+        assert_eq!((razer[0].version.as_str(), razer[0].winget.len(), razer[0].can_install), ("4.0.896", 0, false));
+        // Corsair: not installed, iCUE 5 first, signer checked: 安装
+        let corsair = card("usb:1B1C");
+        assert_eq!((corsair[0].version.as_str(), corsair[0].winget[0].as_str(), corsair[0].can_install), ("", "Corsair.iCUE.5", true));
+        // NZXT: installed, so an update only
+        let nzxt = card("usb:1E71");
+        assert_eq!((nzxt[0].version.as_str(), nzxt[0].winget[0].as_str(), nzxt[0].can_install), ("4.76.9", "NZXT.CAM", false));
+        // every 安装 target names a signer and is the first package of its app
+        for b in BRANDS {
+            for a in b.apps {
+                assert!(a.signer.is_empty() || !a.winget.is_empty(), "{}", a.name);
+            }
+        }
     }
 
     #[test]
