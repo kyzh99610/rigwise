@@ -519,14 +519,29 @@ fn name_columns(names: &mut [String]) {
     }
 }
 
+/// Set once winget has refused `--output-locale`: App Installer 1.29.290 (a Windows 11 PC with a
+/// Ryzen 9 7945HX, 2026-12-18) doesn't know the option and rejects the whole command with
+/// 0x8A150002 ("Argument name was not recognized for the current command: '--output-locale'"), so
+/// every scan reported no updates. Later calls leave it out; the table headers may then come in the
+/// display language, which `name_columns` handles.
+static NO_OUTPUT_LOCALE: AtomicBool = AtomicBool::new(false);
+
+/// winget's APPINSTALLER_CLI_ERROR_INVALID_CL_ARGUMENTS
+const WINGET_BAD_ARGS: u32 = 0x8A150002;
+
 fn winget_base(args: &[&str]) -> Vec<String> {
     let mut v: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    v.extend(
-        ["--accept-source-agreements", "--disable-interactivity", "--output-locale", "en-US"]
-            .iter()
-            .map(|s| s.to_string()),
-    );
+    v.extend(["--accept-source-agreements", "--disable-interactivity"].iter().map(|s| s.to_string()));
+    if !NO_OUTPUT_LOCALE.load(Ordering::Relaxed) {
+        v.extend(["--output-locale", "en-US"].iter().map(|s| s.to_string()));
+    }
     v
+}
+
+/// Whether winget refused the command because it doesn't know `--output-locale`: the option's name
+/// is quoted as typed in the message whatever the display language.
+fn refused_output_locale(o: &util::CmdOut) -> bool {
+    !o.timed_out && o.code_u32() == Some(WINGET_BAD_ARGS) && (o.stdout.contains("--output-locale") || o.stderr.contains("--output-locale"))
 }
 
 /// The elevated app points WebView2 at its own data folder through this variable. Installers we
@@ -541,13 +556,16 @@ fn child_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
 }
 
 fn winget(args: &[&str], timeout: Duration) -> Result<util::CmdOut, String> {
-    let v = winget_base(args);
     let run = || {
         let mut cmd = child_cmd("winget");
-        cmd.args(&v);
+        cmd.args(winget_base(args));
         util::run_cmd(cmd, timeout).map_err(|_| tr!("这台电脑上没有 winget。请在 Microsoft Store 里安装或更新“应用安装程序 (App Installer)”。"))
     };
-    let o = run()?;
+    let mut o = run()?;
+    if refused_output_locale(&o) && !NO_OUTPUT_LOCALE.swap(true, Ordering::Relaxed) {
+        log(&tr!("这个版本的 winget 不认识 --output-locale 参数，去掉它再试一次"));
+        o = run()?;
+    }
     if !o.timed_out && o.code_u32() == Some(WINGET_DATA_CORRUPT) {
         let n = clear_zeroed_winget_cache();
         if n > 0 {
@@ -682,7 +700,7 @@ fn winget_updates(include_unknown: bool) -> Result<Vec<AppUpdate>, String> {
     }
     // winget failed and printed no table: say so instead of "everything is up to date".
     // Not errors: "no applicable upgrade" and "no installed package matched".
-    if ups.is_empty() && !o.ok() && !o.stdout.contains("No installed package") && o.code_u32() != Some(0x8A15002B) {
+    if ups.is_empty() && !o.ok() && !o.stdout.contains("No installed package") && o.code_u32() != Some(UPDATE_NOT_APPLICABLE) {
         log(&format!("winget upgrade exit {:?}: {} {}", o.code, o.stdout, o.stderr));
         let out = if o.stdout.trim().is_empty() { &o.stderr } else { &o.stdout };
         return Err(tr!("没能查询软件更新：{e}", e = winget_error_text(o.code_u32().unwrap_or(0), out, "")));
@@ -764,19 +782,29 @@ fn msix_packages() -> Vec<MsixPackage> {
 }
 
 /// "OpenAI.Codex_26.1212.2500.0_x64__2p2nqsd0c76g0" → ("OpenAI.Codex_2p2nqsd0c76g0", "26.1212.2500.0").
-/// A full name is name_version_architecture_resourceid_publisherid; names have no "_".
+/// A full name is name_version_architecture_resourceid_publisherid; names have no "_". A bundle
+/// (resource id "~") is left out: its version is the bundle's own, not the app's. The Store's
+/// PowerShell on the BD790i (2026-12-18) has the bundle Microsoft.PowerShell_2026.811.2337.0_neutral_~_…
+/// beside the package 7.6.5.0 it installed, which read as a newer copy waiting for PowerShell to close.
 fn msix_family(full: &str) -> Option<(String, String)> {
     let p: Vec<&str> = full.split('_').collect();
-    if p.len() != 5 || p[0].is_empty() || p[1].is_empty() || p[4].is_empty() {
+    if p.len() != 5 || p[0].is_empty() || p[1].is_empty() || p[4].is_empty() || p[3] == "~" {
         return None;
     }
     Some((format!("{}_{}", p[0], p[4]), p[1].to_string()))
 }
 
 /// The package's own name (`<Properties><DisplayName>` in its AppxManifest.xml); "" when it is a
-/// resource reference or can't be read.
+/// resource reference or can't be read, and for a framework package: Windows never "switches to a
+/// newer copy when it is closed" there. A framework another account or the system has staged is
+/// simply not this user's yet: the BD790i (2026-12-18) has Microsoft.WindowsAppRuntime.2 2.7.2.0
+/// staged for SYSTEM and 2.4.0.0 installed for the user, and the update page told the user to
+/// close "WindowsAppRuntime.2" and open it again.
 fn msix_display_name(dir: &str) -> String {
     let Ok(x) = fs::read_to_string(Path::new(dir).join("AppxManifest.xml")) else { return String::new() };
+    if x.contains("<Framework>true</Framework>") {
+        return String::new();
+    }
     let Some(i) = x.find("<DisplayName>") else { return String::new() };
     let rest = &x[i + "<DisplayName>".len()..];
     let n = rest.find("</DisplayName>").map(|j| rest[..j].trim()).unwrap_or("");
@@ -1119,6 +1147,17 @@ fn reregister_msi(pkg: &Path, log_dir: &Path) -> Result<(), String> {
 }
 
 /// Is it safe to run the verified installer ourselves (instead of letting winget download it again)?
+/// winget's "no applicable update" (APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE)
+const UPDATE_NOT_APPLICABLE: u32 = 0x8A15002B;
+
+/// The download is of the other installer kind than the installed copy (an MSI against an entry
+/// that isn't one, or the reverse) and doesn't carry its product code: run directly it would
+/// install beside the old version, and winget refuses the upgrade.
+fn installer_kind_changed(inst: &InstallerInfo, arp: &InstalledApp) -> bool {
+    let base = inst.itype.split(':').next().unwrap_or("");
+    !inst.product_codes.iter().any(|c| c.eq_ignore_ascii_case(&arp.key_name)) && is_guid_key(&arp.key_name) != matches!(base, "msi" | "wix")
+}
+
 fn direct_install_ok(inst: &InstallerInfo, arp: Option<&InstalledApp>) -> Result<(), String> {
     let arp = arp.ok_or_else(|| tr!("没能对应到已安装的记录"))?;
     let base_type = inst.itype.split(':').next().unwrap_or("");
@@ -1365,7 +1404,7 @@ fn winget_error_text(code: u32, out: &str, id: &str) -> String {
         0x8A15010F => tk!("被系统策略阻止"),
         0x8A150113 => tk!("这台电脑不支持这个版本"),
         0x8A150114 => tk!("这个软件不支持直接升级"),
-        0x8A15002B => tk!("没有找到适用的更新（可能已经是最新）"),
+        UPDATE_NOT_APPLICABLE => tk!("没有找到适用的更新（可能已经是最新）"),
         ADMIN_CONTEXT_PROHIBITED => tk!("这个软件是按“仅当前用户”装的，winget 不允许以管理员身份更新它。请在普通的命令行窗口（不是管理员）里运行 winget upgrade 更新它"),
         HASH_MISMATCH => tk!("下载的文件哈希和官方清单不一致，已拒绝安装"),
         _ => "",
@@ -1580,6 +1619,8 @@ pub struct Prepared {
     manifest_switches: String,
     msix_family: String,
     signed_by: Option<String>,
+    /// the download's installer type when the installed copy came from the other kind (MSI vs. not)
+    kind_change: Option<String>,
     finished: bool,
 }
 
@@ -1587,7 +1628,7 @@ impl Prepared {
     /// `res` is final; the download isn't needed any more.
     fn done(res: ItemResult, work: PathBuf) -> Self {
         let _ = fs::remove_dir_all(&work);
-        Prepared { res, work, direct: None, manifest_switches: String::new(), msix_family: String::new(), signed_by: None, finished: true }
+        Prepared { res, work, direct: None, manifest_switches: String::new(), msix_family: String::new(), signed_by: None, kind_change: None, finished: true }
     }
 
     /// The user stopped it: delete what was downloaded, also winget's half-done file.
@@ -1827,6 +1868,7 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
     let mut msix_family = String::new();
     // the installer's publisher, remembered after a successful install (trust.rs)
     let mut signed_by: Option<String> = None;
+    let mut kind_change: Option<String> = None;
     let known_version = !u.available.is_empty() && !u.available.eq_ignore_ascii_case("unknown");
     if is_winget_src && known_version && s.release_wait_days() > 0 {
         // waiting time for new versions (trust.rs)
@@ -2033,6 +2075,7 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
         }
         manifest_switches = format!("{} {}", inst.silent, inst.custom);
         msix_family = inst.family.clone();
+        kind_change = arp.filter(|a| installer_kind_changed(&inst, a)).map(|_| inst.itype.clone());
         match direct_install_ok(&inst, arp) {
             Ok(()) => direct = Some(inst),
             Err(why) => {
@@ -2044,11 +2087,11 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
     if stop() {
         return Prepared::stopped(res, work, rep);
     }
-    Prepared { res, work, direct, manifest_switches, msix_family, signed_by, finished: false }
+    Prepared { res, work, direct, manifest_switches, msix_family, signed_by, kind_change, finished: false }
 }
 
 fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Reporter, p: Prepared, stop_batch: &mut bool) -> ItemResult {
-    let Prepared { mut res, work, mut direct, manifest_switches, msix_family, signed_by, .. } = p;
+    let Prepared { mut res, work, mut direct, manifest_switches, msix_family, signed_by, kind_change, .. } = p;
     let item = u.id.as_str();
     let is_winget_src = u.source.eq_ignore_ascii_case("winget");
     // 3. install
@@ -2133,6 +2176,21 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
                     0 => InstallRun::done(true, false, tr!("winget 安装完成")),
                     0x8A150109 | 0x8A15010B => InstallRun::done(true, true, tr!("安装完成，需要重启电脑")),
                     HASH_MISMATCH if !u.available.is_empty() && !u.available.eq_ignore_ascii_case("unknown") => InstallRun::done(false, false, hash_mismatch_text(&u.id, &u.available)),
+                    // winget never upgrades across installer technologies: its list offers the
+                    // version, its upgrade answers "no applicable update" (Audacity 3.7.8, Inno →
+                    // 4.0.2, an MSI; BD790i, 2026-12-18)
+                    UPDATE_NOT_APPLICABLE if kind_change.is_some() => InstallRun::done(
+                        false,
+                        false,
+                        tr!(
+                            "{name} 的新版本 {v} 换成了另一种安装包（{t}），和已装的 {old} 不是同一种，winget 没法把旧版直接升级上去。要换新版，请先卸载旧版（下面“这台电脑上的全部软件”列表里的“卸载”按钮），再从官网下载新版安装",
+                            // "Audacity 3.7.8": the entry's name carries the old version
+                            name = u.name.strip_suffix(&format!(" {}", u.installed)).unwrap_or(&u.name),
+                            v = u.available,
+                            t = kind_change.clone().unwrap_or_default(),
+                            old = shown_old_version(u, arp)
+                        ),
+                    ),
                     _ => InstallRun::done(false, false, winget_error_text(code, &o.stdout, &u.id)),
                 }
             }
@@ -2533,6 +2591,8 @@ mod tests {
         assert_eq!(msix_family("OpenAI.Codex_26.1212.2500.0_x64__2p2nqsd0c76g0"), Some(("OpenAI.Codex_2p2nqsd0c76g0".into(), "26.1212.2500.0".into())));
         assert_eq!(msix_family("Microsoft.VCLibs.140.00_14.0.33519.0_x64__8wekyb3d8bbwe").map(|f| f.0), Some("Microsoft.VCLibs.140.00_8wekyb3d8bbwe".into()));
         assert_eq!(msix_family("not a package"), None);
+        // a bundle's version isn't the app's (BD790i, 2026-12-18)
+        assert_eq!(msix_family("Microsoft.PowerShell_2026.811.2337.0_neutral_~_8wekyb3d8bbwe"), None);
         let pkg = |full: &str, dir: &str| {
             let (family, version) = msix_family(full).unwrap();
             MsixPackage { family, version, dir: dir.into() }
@@ -2559,6 +2619,15 @@ mod tests {
         assert_eq!(staged_newer(&up("ChatGPT", "26.1212.2500.0", "26.1212.4238.0"), &pkgs[..1], names), None);
         // a name Windows only has as a resource reference: no guess
         assert_eq!(staged_newer(&up("ChatGPT", "26.1212.2500.0", "26.1212.4238.0"), &pkgs, |_: &str| String::new()), None);
+        // a framework package has no name to match, so a staged copy of it is never "waiting for a restart"
+        let dir = std::env::temp_dir().join(format!("rigwise-msix-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = |framework: &str| format!("<Package><Properties><DisplayName>WindowsAppRuntime.2</DisplayName><Framework>{framework}</Framework></Properties></Package>");
+        std::fs::write(dir.join("AppxManifest.xml"), manifest("true")).unwrap();
+        assert_eq!(super::msix_display_name(dir.to_str().unwrap()), "");
+        std::fs::write(dir.join("AppxManifest.xml"), manifest("false")).unwrap();
+        assert_eq!(super::msix_display_name(dir.to_str().unwrap()), "WindowsAppRuntime.2");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Lists MSIX packages that have a second, newer copy on this PC (no admin rights needed).

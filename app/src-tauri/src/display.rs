@@ -84,9 +84,19 @@ pub fn integrated(name: &str, vendor: &str) -> Option<bool> {
     let n = name.to_lowercase().replace("(tm)", "").replace("(r)", "");
     match vendor {
         "NVIDIA" => Some(false),
-        // APUs: "AMD Radeon(TM) Graphics", "AMD Radeon 780M Graphics", "AMD Radeon(TM) RX Vega 11 Graphics";
-        // cards: "AMD Radeon RX 9070 XT", "AMD Radeon PRO W7900"
-        "AMD" => Some(n.trim_end().ends_with("graphics")),
+        // APUs: "AMD Radeon(TM) Graphics", "AMD Radeon 780M Graphics", "AMD Radeon(TM) RX Vega 11 Graphics",
+        // and without "Graphics" "AMD Radeon(TM) 610M" (7945HX, Adrenalin 26.8.1) or "AMD Radeon 8060S";
+        // cards: "AMD Radeon RX 9070 XT", "AMD Radeon RX 6800M", "AMD Radeon PRO W7900", "AMD Radeon Pro W6600M"
+        "AMD" => {
+            let words: Vec<&str> = n.split_whitespace().collect();
+            let card_word = words.iter().any(|w| *w == "rx" || *w == "pro" || *w == "firepro");
+            // the integrated model number: three or four digits and M (mobile APU) or S (Strix Halo)
+            let apu_model = words.last().is_some_and(|w| {
+                let (digits, suffix) = w.split_at(w.len().saturating_sub(1));
+                matches!(suffix, "m" | "s") && (3..=4).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+            });
+            Some(words.last() == Some(&"graphics") || (apu_model && !card_word))
+        }
         // cards: "Intel(R) Arc(TM) A770 Graphics", "Intel(R) Arc(TM) B580 Graphics", "Intel(R) Arc(TM) Pro A60";
         // integrated: "Intel(R) UHD Graphics 770", "Intel(R) Arc(TM) Graphics", "Intel(R) Arc(TM) 140V GPU (16GB)"
         "Intel" => {
@@ -323,6 +333,13 @@ mod tests {
         assert_eq!(integrated("AMD Radeon(TM) RX Vega 11 Graphics", "AMD"), Some(true));
         assert_eq!(integrated("AMD Radeon RX 9070 XT", "AMD"), Some(false));
         assert_eq!(integrated("AMD Radeon PRO W7900", "AMD"), Some(false));
+        // APU graphics named without "Graphics" (the 7945HX's 610M on Adrenalin 26.8.1)
+        assert_eq!(integrated("AMD Radeon(TM) 610M", "AMD"), Some(true));
+        assert_eq!(integrated("AMD Radeon 680M", "AMD"), Some(true));
+        assert_eq!(integrated("AMD Radeon 8060S", "AMD"), Some(true));
+        assert_eq!(integrated("AMD Radeon RX 6800M", "AMD"), Some(false));
+        assert_eq!(integrated("AMD Radeon Pro W6600M", "AMD"), Some(false));
+        assert_eq!(integrated("AMD Radeon 530", "AMD"), Some(false));
         assert_eq!(integrated("Intel(R) UHD Graphics 770", "Intel"), Some(true));
         assert_eq!(integrated("Intel(R) Arc(TM) Graphics", "Intel"), Some(true));
         assert_eq!(integrated("Intel(R) Arc(TM) 140V GPU (16GB)", "Intel"), Some(true));

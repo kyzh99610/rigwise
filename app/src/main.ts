@@ -1253,7 +1253,8 @@ async function installDrivers(only?: string, vendorId?: string) {
     parts.push(t("{package} {version}（从 Intel 官网下载，约 {size}，给 {devices}）", { package: intel[0].package, version: intel[0].version, size: fmtSize(intel[0].size), devices: intel.map((o) => o.device).join(t("、")) }));
   for (const o of amd) parts.push(t("AMD Chipset Software {version}（从 AMD 官网下载，{chipset} 芯片组驱动）", { version: o.version, chipset: o.chipset }));
   const notes = [S.settings?.restore_point ? t("安装前会先创建系统还原点。") : ""];
-  if (nvidia || ids.length) notes.push(t("安装显卡驱动时屏幕会黑几秒，属于正常现象。"));
+  // only when a graphics driver is in the batch (Windows Update's class "Display")
+  if (nvidia || list.some((x) => x.class.toLowerCase() === "display")) notes.push(t("安装显卡驱动时屏幕会黑几秒，属于正常现象。"));
   if (cat.length) notes.push(t("装驱动时设备会重新启动，网络或声音可能断开几秒；装完会确认设备真的换上了新驱动。"));
   if (list.some((x) => x.older)) notes.push(t("注意：勾选的 Windows 更新驱动里有比现在用的更旧的版本，装了会降级。"));
   if (list.some(isFirmware)) notes.push(t("勾选的更新里有主板 BIOS（固件）：装完要重启，Windows 会在重启时刷写 BIOS，期间可能黑屏好几分钟、重启几次，千万别断电、别关机；笔记本请插上电源。"));
@@ -1681,6 +1682,9 @@ const failCount = () => S.wuHist?.failing.filter((f) => !f.store_app && !staleDr
 const diskBad = () => S.disks?.disks.filter((d) => d.health === "bad").length ?? 0;
 const diskWarn = () => S.disks?.disks.filter((d) => d.health === "warn").length ?? 0;
 const junkTotal = () => (S.junk ? S.junk.filter((j) => j.default_on && j.available).reduce((a, b) => a + b.size, 0) : 0);
+// items whose size only an administrator can read (Windows\Temp and the like without admin rights): the overview
+// must not call that "nothing to clean"
+const junkUnknown = () => (S.junk ? S.junk.filter((j) => !j.size_known).length : 0);
 /** Issues that share a key and a missing file are one row, selected and fixed together: MuiCache
  *  keeps two values (.FriendlyAppName, .ApplicationCompany) for every program that ever ran. */
 const regGroups = (items: RegIssue[]) => {
@@ -1864,7 +1868,7 @@ function summarySentence() {
   if (junkTotal() > 500 * 1048576) todo.push(t("{size} 垃圾可以清", { size: fmtSize(junkTotal()) }));
   if (hwWarn()) todo.push(t("{n} 条硬件建议", { n: hwWarn() }));
   if (crashCount()) todo.push(t("{n} 个文件在意外关机时损坏", { n: crashCount() }));
-  const failed = [S.appsErr && t("软件更新"), S.drvErr && t("驱动和系统更新"), S.disksErr && t("硬盘健康"), S.junkErr && t("垃圾清理"), S.regErr && t("注册表"), S.stErr && t("开机启动"), H.hwErr && t("硬件检查")].filter(Boolean);
+  const failed = [(S.appsErr || (S.apps?.winget_error && !appCount())) && t("软件更新"), S.drvErr && t("驱动和系统更新"), S.disksErr && t("硬盘健康"), S.junkErr && t("垃圾清理"), S.regErr && t("注册表"), S.stErr && t("开机启动"), H.hwErr && t("硬件检查")].filter(Boolean);
   if (failed.length) todo.push(t("{list} 没扫描成功", { list: failed.join(t("、")) }));
   if (!todo.length && S.catLoading) return t("正在微软官方驱动目录里按硬件 ID 查找…");
   if (!todo.length && catIncomplete()) return t("没发现要处理的事；微软驱动目录这次没查完，驱动是不是最新还不确定。");
@@ -1914,6 +1918,9 @@ function pageHome() {
     : catIncomplete() ? (S.catRetry.at > Date.now() ? t("微软驱动目录还在查") : t("微软驱动目录这次没查完"))
     : biosNew() ? t("驱动都是最新，BIOS 有新版本")
     : t("驱动都是最新");
+  // winget answered with an error and found nothing: "all up to date" would be a guess (winget
+  // 1.29.290 refused --output-locale on a 7945HX PC, and the card said so while 29 updates waited)
+  const appsFailed = !!S.apps?.winget_error && appCount() === 0;
   const wuLabel = !S.drv ? notScanned
     : failCount() ? t("个可装，{n} 个失败待修", { n: failCount() })
     : wuCount() ? t("个更新可以安装")
@@ -1938,12 +1945,12 @@ function pageHome() {
   ${attention}
   ${crashFilesHtml()}
   <div class="cards">
-    ${cardOr(S.appsErr, "apps", t("软件更新"), S.apps ? String(appCount()) : "—", S.apps ? (appCount() ? t("个软件有官方新版") : t("所有软件都是最新")) : notScanned, S.appsLoading, appCount() === 0)}
+    ${cardOr(S.appsErr, "apps", t("软件更新"), S.apps && !appsFailed ? String(appCount()) : "—", S.apps ? (appsFailed ? t("点进去看详情") : appCount() ? t("个软件有官方新版") : t("所有软件都是最新")) : notScanned, S.appsLoading, appCount() === 0 && !appsFailed)}
     ${cardOr(S.drvErr, "drivers", t("驱动更新"), S.drv ? String(drvCount()) : "—", drvLabel, S.drvLoading || (S.catLoading && !drvCount()), drvCount() === 0 && !catIncomplete())}
     ${cardOr(S.drvErr, "winupdate", t("Windows 更新"), S.drv ? String(wuCount()) : "—", wuLabel, S.drvLoading, wuCount() === 0 && failCount() === 0 && !S.drv?.pending_restart?.length)}
     ${cardOr(H.hwErr, "hardware", t("硬件检查"), H.tips ? String(warns.length) : "—", H.tips ? (warns.length ? t("条建议处理") : t("没有发现问题")) : notScanned, H.hwLoading, warns.length === 0)}
     ${cardOr(S.disksErr, "disks", t("硬盘健康"), diskNum, S.disks ? (diskBad() || diskWarn() ? t("点进去看详情") : diskUnknown > 0 ? t("{n} 块读不到健康数据", { n: diskUnknown }) : t("没有发现问题")) : notScanned, S.disksLoading, !diskBad() && !diskWarn())}
-    ${cardOr(S.junkErr, "junk", t("垃圾清理"), S.junk ? fmtSize(junkTotal()) : "—", S.junk ? (junkTotal() > 0 ? t("可以安全清理") : t("没有要清理的")) : notScanned, S.junkLoading, junkTotal() < 100 * 1048576)}
+    ${cardOr(S.junkErr, "junk", t("垃圾清理"), S.junk ? fmtSize(junkTotal()) : "—", S.junk ? (junkTotal() > 0 ? t("可以安全清理") : junkUnknown() ? t("{n} 项要管理员权限才能统计", { n: junkUnknown() }) : t("没有要清理的")) : notScanned, S.junkLoading, junkTotal() < 100 * 1048576 && !junkUnknown())}
     ${cardOr(S.stErr, "startup", t("开机启动"), S.st ? String(stUnused() + stCrashed()) : "—", S.st ? (stUnused() && stCrashed() ? t("项用不上或崩溃过") : stUnused() ? t("项可能用不上") : stCrashed() ? t("项崩溃过") : t("没有用不上的")) : notScanned, S.stLoading, stUnused() + stCrashed() === 0)}
     ${cardOr(S.regErr, "registry", t("注册表"), S.reg ? String(regCount()) : "—", S.reg ? (regCount() ? t("个失效条目") : t("没有发现问题")) : notScanned, S.regLoading, regCount() === 0)}
   </div>

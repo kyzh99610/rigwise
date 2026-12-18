@@ -943,16 +943,27 @@ fn current_text(c: Option<&Current>) -> String {
     }
 }
 
-/// Look up every device in the catalog. `wu` = Windows Update's driver offers (update ID, title),
-/// which are not listed twice. What the catalog answered is kept (`Cache`), also when it stopped
+/// A Windows Update driver offer, as the catalog scan compares packages with it.
+#[derive(Clone, Debug, Default)]
+pub struct WuOffer {
+    pub id: String,
+    pub title: String,
+    /// the hardware ID it is offered for, lower case
+    pub hwid: String,
+    /// older than the driver the device runs (not ticked, not installed)
+    pub older: bool,
+}
+
+/// Look up every device in the catalog. `wu` = Windows Update's driver offers, which are not
+/// listed twice. What the catalog answered is kept (`Cache`), also when it stopped
 /// answering part-way.
-pub fn scan(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
+pub fn scan(wu: &[WuOffer], rep: &Reporter) -> CatalogScan {
     let out = scan_all(wu, rep);
     save_cache();
     out
 }
 
-fn scan_all(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
+fn scan_all(wu: &[WuOffer], rep: &Reporter) -> CatalogScan {
     let mut out = CatalogScan::default();
     let os = os();
     let devs = devices();
@@ -1108,7 +1119,7 @@ fn scan_all(wu: &[(String, String)], rep: &Reporter) -> CatalogScan {
     let in_wu = |guid: &str, provider: &str, version: &str| wu_has(wu, guid, provider, version);
     for (i, p) in picks {
         let d = &devs[i];
-        if in_wu(&p.row.guid, &p.det.provider, &p.det.version) {
+        if in_wu(&p.row.guid, &p.det.provider, &p.det.version) || wu_covers(wu, &d.ids, &p.det.version) {
             continue;
         }
         // Windows picks among the drivers on this PC and the new one: a better one already here
@@ -1423,9 +1434,20 @@ fn store_drivers(instance: &str, ids: &[String]) -> Option<Vec<StoreDrv>> {
 }
 
 /// Already in Windows Update's list: the same update, or the same version under another ID.
-fn wu_has(wu: &[(String, String)], guid: &str, provider: &str, version: &str) -> bool {
+fn wu_has(wu: &[WuOffer], guid: &str, provider: &str, version: &str) -> bool {
     let first_word = provider.split_whitespace().next().unwrap_or("").to_lowercase();
-    wu.iter().any(|(id, title)| id.eq_ignore_ascii_case(guid) || (title.contains(version) && title.to_lowercase().contains(&first_word)))
+    wu.iter().any(|o| o.id.eq_ignore_ascii_case(guid) || (o.title.contains(version) && o.title.to_lowercase().contains(&first_word)))
+}
+
+/// Windows Update offers the device (hardware or compatible IDs `ids`, lower case) a driver at
+/// least as new as the package's `version`. Both ticked, Windows Update's goes in first and Windows
+/// then keeps it: on the BD790i (2026-12-18) Intel Bluetooth 24.90.0.3 came from Windows Update and
+/// the catalog's 24.80.0.2 for the same card failed with "Windows didn't switch to this driver".
+fn wu_covers(wu: &[WuOffer], ids: &[String], version: &str) -> bool {
+    wu.iter().any(|o| {
+        let v = version_in(&o.title);
+        !o.older && !o.hwid.is_empty() && ids.contains(&o.hwid) && !v.is_empty() && ver_cmp(&v, version) != Ordering::Less
+    })
 }
 
 /// The driver on this PC that Windows would pick over a catalog package for a device, judged only
@@ -2179,6 +2201,18 @@ fn offer_is_older(c: &Current, version: &str, date: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn windows_update_covers_older_catalog_package() {
+        use super::*;
+        let bt = |older| WuOffer { id: "03133b93".into(), title: "Intel Corporation Bluetooth Driver Update (24.90.0.3)".into(), hwid: r"usb\vid_8087&pid_0032&rev_0000".into(), older };
+        let ids = vec![r"usb\vid_8087&pid_0032&rev_0000".to_string(), r"usb\vid_8087&pid_0032".to_string()];
+        assert!(wu_covers(&[bt(false)], &ids, "24.80.0.2"));
+        assert!(wu_covers(&[bt(false)], &ids, "24.90.0.3"));
+        assert!(!wu_covers(&[bt(false)], &ids, "24.100.0.1"));
+        assert!(!wu_covers(&[bt(true)], &ids, "24.80.0.2"));
+        assert!(!wu_covers(&[bt(false)], &[r"usb\vid_8087&pid_0033".to_string()], "24.80.0.2"));
+    }
+
     #[test]
     fn bios_against_the_catalog() {
         use super::*;

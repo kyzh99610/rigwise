@@ -538,12 +538,14 @@ pub fn release_age_hours(id: &str, version: &str) -> (i64, bool) {
 }
 
 /// Whole days still to wait (rounded up), or None when the version is old enough.
+/// Days still to wait, rounded to the nearest day and at least 1 (the messages say "about"): 25
+/// hours left read "about 2 days" when this rounded up (VS Code at 47 of 72 hours, BD790i, 2026-12-18).
 pub fn days_left(age_hours: i64, min_days: u32) -> Option<i64> {
     let need = min_days as i64 * 24;
     if min_days == 0 || age_hours >= need {
         None
     } else {
-        Some((need - age_hours + 23) / 24)
+        Some(((need - age_hours + 12) / 24).max(1))
     }
 }
 
@@ -627,6 +629,9 @@ mod tests {
         assert_eq!(catalog_path("X.Y", "Unknown"), None);
         assert_eq!(days_left(10, 3), Some(3));
         assert_eq!(days_left(49, 3), Some(1));
+        assert_eq!(days_left(47, 3), Some(1));
+        assert_eq!(days_left(30, 3), Some(2));
+        assert_eq!(days_left(71, 3), Some(1));
         assert_eq!(days_left(72, 3), None);
         assert_eq!(days_left(0, 0), None);
     }

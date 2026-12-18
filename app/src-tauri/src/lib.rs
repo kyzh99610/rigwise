@@ -491,7 +491,14 @@ async fn scan_drivers(state: State<'_, AppState>) -> Result<drivers::DriverScan,
 /// Windows Update offers are not listed twice).
 #[tauri::command]
 async fn scan_catalog_drivers(app: AppHandle, state: State<'_, AppState>) -> Result<catdrv::CatalogScan, String> {
-    let wu: Vec<(String, String)> = state.drivers.lock().map_err(|_| tr!("内部错误"))?.wu_drivers.iter().map(|d| (d.id.clone(), d.title.clone())).collect();
+    let wu: Vec<catdrv::WuOffer> = state
+        .drivers
+        .lock()
+        .map_err(|_| tr!("内部错误"))?
+        .wu_drivers
+        .iter()
+        .map(|d| catdrv::WuOffer { id: d.id.clone(), title: d.title.clone(), hwid: d.hwid.to_lowercase(), older: d.older })
+        .collect();
     let cache = state.catalog.clone();
     blocking(move || {
         let r = catdrv::scan(&wu, &Reporter::new(&app, "catdrv"));
@@ -577,7 +584,11 @@ async fn install_drivers(
             }
         }
         if !ids.is_empty() {
+            // a graphics driver from Windows Update replaces the driver under NVIDIA's libraries too
+            let display = scan.wu_drivers.iter().any(|d| ids.contains(&d.id) && d.class.eq_ignore_ascii_case("Display"));
+            let swap = display.then(nvml::close_for_driver_swap);
             results.extend(wu::install(&ids, "Driver", &rep));
+            drop(swap);
         }
         for d in &todo {
             if d.kind == "store" {

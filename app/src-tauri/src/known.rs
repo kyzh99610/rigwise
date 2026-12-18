@@ -823,9 +823,11 @@ fn intel_fragattacks(f: &Facts) -> Known {
         ("9560", "22.30.0.11"), ("9462", "22.30.0.11"), ("9461", "22.30.0.11"), ("9260", "22.30.0.11"),
         ("8265", "20.70.21.2"), ("8260", "20.70.21.2"), ("7265", "19.51.33.1"), ("3165", "19.51.33.1"), ("3168", "19.51.33.1"),
     ];
+    // Killer cards add a letter to Intel's model: "Killer(R) Wi-Fi 6E AX1675x 160MHz", "AX1650i", "1550s"
+    let model_word = |w: &str, m: &str| w == m || w.strip_prefix(m).is_some_and(|r| matches!(r, "X" | "I" | "S" | "W"));
     let hit = f.nics.iter().filter(|d| pci_is(&d.id, "VEN_8086")).find_map(|d| {
         let n = d.name.to_ascii_uppercase();
-        MODELS.iter().find(|(m, _)| n.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == *m)).map(|&(_, fix)| (d, fix))
+        MODELS.iter().find(|(m, _)| n.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| model_word(w, m))).map(|&(_, fix)| (d, fix))
     });
     let Some((d, fix)) = hit else { return k };
     if d.driver.is_empty() {
@@ -1058,6 +1060,10 @@ mod tests {
         assert_eq!(wifi("Intel(R) Dual Band Wireless-AC 8265", "20.70.16.4"), "bad");
         // a BE200 isn't in the advisory
         assert_eq!(wifi("Intel(R) Wi-Fi 7 BE200 320MHz", "23.60.0.7"), "none");
+        // Killer names carry a letter after Intel's model (BD790i, 2026-12-18: 24.60.0.3)
+        assert_eq!(wifi("Killer(R) Wi-Fi 6E AX1675x 160MHz Wireless Network Adapter (210NGW)", "24.60.0.3"), "fixed");
+        assert_eq!(wifi("Killer(R) Wi-Fi 6 AX1650i 160MHz Wireless Network Adapter (201NGW)", "22.10.0.7"), "bad");
+        assert_eq!(wifi("Killer(R) Wireless-AC 1550s Wireless Network Adapter (9560NGW)", "22.30.0.11"), "fixed");
         assert!(ver_lt("2.1.3.3", "2.1.3.15") && !ver_lt("2.1.3.15", "2.1.3.15") && !ver_lt("24.90.0.3", "22.30.0.11"));
     }
 

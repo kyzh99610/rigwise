@@ -3,8 +3,8 @@
 
 use serde::Serialize;
 use std::ffi::{c_char, c_void};
-use std::sync::OnceLock;
-use windows::Win32::Foundation::HMODULE;
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
+use windows::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32, LOAD_WITH_ALTERED_SEARCH_PATH};
 use windows::core::{HSTRING, PCSTR};
 
@@ -86,6 +86,9 @@ struct MarginV1 {
 const MARGIN_V1_VERSION: u32 = std::mem::size_of::<MarginV1>() as u32 | (1 << 24);
 
 struct Lib {
+    /// the loaded nvml.dll (an HMODULE), freed after nvmlShutdown when the driver is replaced
+    module: usize,
+    shutdown: Option<unsafe extern "C" fn() -> i32>,
     count: unsafe extern "C" fn(*mut u32) -> i32,
     handle: unsafe extern "C" fn(u32, *mut Dev) -> i32,
     driver: Option<unsafe extern "C" fn(*mut c_char, u32) -> i32>,
@@ -154,11 +157,15 @@ fn load() -> Option<Lib> {
         })
         .ok()?;
     unsafe {
-        let init: unsafe extern "C" fn() -> i32 = sym(lib, "nvmlInit_v2")?;
-        if init() != 0 {
+        let init = sym::<unsafe extern "C" fn() -> i32>(lib, "nvmlInit_v2");
+        if init.is_none_or(|f| f() != 0) {
+            // freed, so the first read after a driver install loads the new driver's copy
+            let _ = FreeLibrary(lib);
             return None;
         }
         Some(Lib {
+            module: lib.0 as usize,
+            shutdown: sym(lib, "nvmlShutdown"),
             count: sym(lib, "nvmlDeviceGetCount_v2")?,
             handle: sym(lib, "nvmlDeviceGetHandleByIndex_v2")?,
             driver: sym(lib, "nvmlSystemGetDriverVersion"),
@@ -199,10 +206,66 @@ fn load() -> Option<Lib> {
     }
 }
 
-static LIB: OnceLock<Option<Lib>> = OnceLock::new();
+struct State {
+    lib: Option<Lib>,
+    /// load() ran since the start or the last driver swap
+    tried: bool,
+}
 
-fn lib() -> Option<&'static Lib> {
-    LIB.get_or_init(load).as_ref()
+static STATE: RwLock<State> = RwLock::new(State { lib: None, tried: false });
+
+pub(crate) fn try_read<T>(l: &RwLock<T>) -> Option<RwLockReadGuard<'_, T>> {
+    match l.try_read() {
+        Ok(g) => Some(g),
+        Err(TryLockError::Poisoned(p)) => Some(p.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
+pub(crate) fn try_write<T>(l: &RwLock<T>) -> Option<RwLockWriteGuard<'_, T>> {
+    match l.try_write() {
+        Ok(g) => Some(g),
+        Err(TryLockError::Poisoned(p)) => Some(p.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
+/// Runs `f` with the loaded library: None without one, and at once (never waiting) while
+/// `DriverSwap` holds it closed.
+fn with_lib<R>(f: impl FnOnce(&Lib) -> R) -> Option<R> {
+    if !try_read(&STATE)?.tried {
+        let mut g = try_write(&STATE)?;
+        if !g.tried {
+            g.lib = load();
+            g.tried = true;
+        }
+    }
+    try_read(&STATE)?.lib.as_ref().map(f)
+}
+
+/// Keeps NVIDIA's libraries (nvml.dll, nvapi64.dll) shut while its driver is replaced. The
+/// installer swaps the driver under the loaded copies, and a call into them at that moment ended
+/// RigWise: BD790i with an RTX 4080, 616.56 → 621.47 (2026-12-18), access violation in the old
+/// nvml.dll 2.5 minutes into the install, from the background monitor's once-a-second read (the
+/// installer finished on its own). Taking it waits for calls in progress, then shuts both
+/// libraries down and unloads them; while it is held every read returns nothing at once, and the
+/// first read after it is dropped loads the new driver's copies.
+pub struct DriverSwap {
+    _nvml: RwLockWriteGuard<'static, State>,
+    _nvapi: crate::nvapi::Closed,
+}
+
+pub fn close_for_driver_swap() -> DriverSwap {
+    let mut g = STATE.write().unwrap_or_else(|p| p.into_inner());
+    if let Some(l) = g.lib.take() {
+        // freed only after a clean shutdown: NVML's own threads must have stopped
+        if l.shutdown.is_some_and(|f| unsafe { f() } == 0) {
+            let _ = unsafe { FreeLibrary(HMODULE(l.module as *mut c_void)) };
+        }
+    }
+    g.tried = false;
+    crate::util::log(&tr!("NVIDIA 驱动更换期间，先停止读取显卡传感器（NVML / NVAPI）"));
+    DriverSwap { _nvml: g, _nvapi: crate::nvapi::close() }
 }
 
 fn codec(f: Option<FnCodec>, d: Dev) -> Option<u32> {
@@ -417,11 +480,14 @@ pub struct NvLive {
 
 #[allow(dead_code)]
 pub fn available() -> bool {
-    lib().is_some()
+    with_lib(|_| ()).is_some()
 }
 
 pub fn gpus() -> Vec<NvGpu> {
-    let Some(l) = lib() else { return vec![] };
+    with_lib(gpus_of).unwrap_or_default()
+}
+
+fn gpus_of(l: &Lib) -> Vec<NvGpu> {
     let driver = l
         .driver
         .map(|f| {
@@ -509,7 +575,10 @@ fn reasons(bits: u64) -> Vec<String> {
 }
 
 pub fn live() -> Vec<NvLive> {
-    let Some(l) = lib() else { return vec![] };
+    with_lib(live_of).unwrap_or_default()
+}
+
+fn live_of(l: &Lib) -> Vec<NvLive> {
     let mut v = devices(l)
         .into_iter()
         .enumerate()
@@ -593,13 +662,53 @@ mod tests {
         }
     }
 
+    /// Read-only: closes NVML and NVAPI as for a driver install while another thread keeps reading
+    /// every 10 ms, then reads again with freshly loaded copies.
+    /// cargo test --lib live_driver_swap -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_driver_swap() {
+        let first = live();
+        assert!(!first.is_empty(), "no NVIDIA card");
+        assert!(crate::nvapi::power_mode().is_some());
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let (mut got, mut none) = (0, 0);
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    if live().is_empty() { none += 1 } else { got += 1 }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                (got, none)
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let t = std::time::Instant::now();
+        let swap = close_for_driver_swap();
+        println!("closed after {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        assert!(live().is_empty() && gpus().is_empty() && crate::nvapi::power_mode().is_none());
+        println!("reads while closed return in {:?}", t.elapsed());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        drop(swap);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        println!("reader (with data, empty): {:?}", reader.join().unwrap());
+        let again = live();
+        println!("before {:?} °C, after {:?} °C, power mode {:?}", first[0].temp, again.first().and_then(|g| g.temp), crate::nvapi::power_mode().map(|m| m.value));
+        assert!(!again.is_empty() && crate::nvapi::power_mode().is_some());
+    }
+
     /// Read-only: what this PC's NVIDIA card reports (compare with nvidia-smi).
     #[test]
     #[ignore]
     fn live_nvml_memory() {
-        let l = lib().expect("nvml");
-        for d in devices(l) {
-            println!("v2/v1 (used, total) = {:?} / {:?}", mem_of(l, d), triple_of(l.mem, d).map(|m| (m.used, m.total)));
-        }
+        with_lib(|l| {
+            for d in devices(l) {
+                println!("v2/v1 (used, total) = {:?} / {:?}", mem_of(l, d), triple_of(l.mem, d).map(|m| (m.used, m.total)));
+            }
+        })
+        .expect("nvml");
     }
 }

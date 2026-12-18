@@ -9,7 +9,11 @@
     <security>
       <requestedPrivileges>
         <!-- Start with the user's own rights. On admin accounts the app asks UAC itself at start
-             (src/elevation.rs), so clicking "否" still opens it in normal-rights (scan-only) mode. -->
+             (src/elevation.rs), so answering No still opens it in normal-rights (scan-only) mode.
+             Keep this file ASCII: tauri-build inlines it into resource.rc, and rc.exe re-encodes
+             non-ASCII text in the build PC's ANSI code page, so on a GBK (936) PC the embedded
+             manifest stops being valid UTF-8 and every exe and test binary fails to start
+             (os error 14001, "side-by-side configuration is incorrect"). -->
         <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>
