@@ -1022,7 +1022,10 @@ pub fn dump() -> String {
                                 .chain(0x621..0x62C)
                                 .chain([0x804F])
                                 .collect(),
-                            Kind::Ite => (0x00..0x60u16).chain(0x80..0x84).chain(0x93..0x95).collect(),
+                            // the whole environment controller, as LibreHardwareMonitor's report lists it: the
+                            // fan control registers (0x13–0x17 modes, 0x60–0x7F / 0x90–0xAF SmartGuardian
+                            // curves and duties) say what the board's fan software or BIOS set up
+                            Kind::Ite => (0x00..0x100u16).collect(),
                             Kind::NuvotonEc => vec![],
                         };
                         let line: Vec<String> = regs.iter().map(|g| format!("{g:03X}={}", io.hwm(kind, base, *g).map(|v| format!("{v:02X}")).unwrap_or("--".into()))).collect();
@@ -1076,6 +1079,14 @@ mod tests {
             }
             Err(e) => println!("{e}"),
         }
+        crate::ring0::clean_exit();
+    }
+
+    /// The diagnostics file's Super I/O part, elevated: cargo test --lib live_superio_dump -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_superio_dump() {
+        println!("{}", dump());
         crate::ring0::clean_exit();
     }
 
