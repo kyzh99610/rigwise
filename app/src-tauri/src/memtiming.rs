@@ -7,8 +7,9 @@
 //! worked out on an i7-11800H against HWiNFO (see `tgl_channel`); its memory controller changes
 //! speed and timings with the load (SAGV), so `tgl` reads under a short memory load. AMD Zen: the
 //! UMC registers over SMN (layout as used by open-source tools). Zen 4
-//! desktop (Raphael) was checked on a 7950X3D and Zen 3 mobile (Cezanne) on a 5980HX; other AMD
-//! generations are marked unverified in the UI.
+//! desktop (Raphael) was checked on a 7950X3D, Zen 4 APU (Phoenix) on an 8700G, Zen 3 mobile
+//! (Cezanne) on a 5980HX and Zen 5 desktop (Granite Ridge) on a 9700X; other AMD generations are
+//! marked unverified in the UI.
 
 use serde::Serialize;
 
@@ -553,16 +554,17 @@ fn amd(family: u32, model: u32) -> Result<Live, String> {
     let mut live = Live { source: tr!("AMD 内存控制器（UMC，经 SMN 读取）"), ddr: if ddr5 { "DDR5" } else { "DDR4" }.into(), verified: false, ..Default::default() };
     // checked on real hardware: Raphael (Ryzen 7000 desktop, model 60h–6Fh) against the modules'
     // EXPO values, Cezanne (Ryzen 5000 mobile, 50h–5Fh) against SPD, Phoenix (Ryzen 7 8700G, 75h)
-    // against HWiNFO; Hawk Point (78h–7Fh) has the same Zen 4 UMC
-    live.note = if family == 0x19 && (0x60..=0x6F).contains(&model) {
-        tr!("主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过；其他 Ryzen 7000 型号没有逐一验证")
-    } else if family == 0x19 && (0x50..=0x5F).contains(&model) {
-        tr!("主要时序已在 Ryzen 9 5980HX 上和内存条的 SPD 数值核对过；其他 Ryzen 5000 型号没有逐一验证")
-    } else if family == 0x19 && (0x74..=0x7F).contains(&model) {
-        tr!("主要时序已在 Ryzen 7 8700G 上和 HWiNFO 逐项核对过；其他 Ryzen 8000G 型号没有逐一验证")
-    } else {
-        tr!("这一代 AMD 平台的寄存器解码还没有在真机上核对过，数值仅供参考")
+    // against HWiNFO; Hawk Point (78h–7Fh) has the same Zen 4 UMC; Granite Ridge (Ryzen 9000
+    // desktop, family 1Ah model 40h–4Fh) on a 9700X against HWiNFO's memory page
+    let checked = match (family, model) {
+        (0x19, 0x60..=0x6F) => Some(tr!("主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过；其他 Ryzen 7000 型号没有逐一验证")),
+        (0x19, 0x50..=0x5F) => Some(tr!("主要时序已在 Ryzen 9 5980HX 上和内存条的 SPD 数值核对过；其他 Ryzen 5000 型号没有逐一验证")),
+        (0x19, 0x74..=0x7F) => Some(tr!("主要时序已在 Ryzen 7 8700G 上和 HWiNFO 逐项核对过；其他 Ryzen 8000G 型号没有逐一验证")),
+        (0x1A, 0x40..=0x4F) => Some(tr!("主要时序已在 Ryzen 7 9700X 上和 HWiNFO 逐项核对过；其他 Ryzen 9000 型号没有逐一验证")),
+        _ => None,
     };
+    live.verified = checked.is_some();
+    live.note = checked.unwrap_or_else(|| tr!("这一代 AMD 平台的寄存器解码还没有在真机上核对过，数值仅供参考"));
     for n in 0..amd_umcs(family, model) {
         let base = 0x50000 + n * 0x100000;
         let Some(t1) = rd(base + 0x204) else { continue };
@@ -760,6 +762,46 @@ mod tests {
         assert_eq!(t.faw, Some(32));
         assert_eq!(t.rfc, Some(884));
         assert_eq!(t.rfc_ns, Some(294.7));
+    }
+
+    /// UMC 0 on a Ryzen 7 9700X (Granite Ridge, family 1Ah model 44h; ASUS ROG CROSSHAIR X870E HERO,
+    /// 2 × G.Skill F5-5200J4040A48G at 5200), ring0-diag 2026-12-18. HWiNFO 8.60's memory page showed
+    /// the same 40-40-40-83, tRC 125, tRFC 1065, tRTP 20, tWR 78, tRRD_L / tRRD_S 13 / 8 and tFAW 32
+    /// (and 1T, which isn't decoded for DDR5).
+    fn granite_ridge_umc(o: u64) -> u32 {
+        match o {
+            0x200 => 0x80050A28,
+            0x204 => 0x28285328,
+            0x208 => 0x0028007D,
+            0x20C => 0x14000D08,
+            0x210 => 0x00000020,
+            0x214 => 0x001A0726,
+            0x218 => 0x0000004E,
+            0x21C => 0x00000002,
+            0x260 => 0x00C00138,
+            0x268 => 0x023C0429,
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn amd_zen5_decode() {
+        let (speed, gear, cr) = amd_speed(granite_ridge_umc(0x200), true);
+        assert_eq!(speed, Some(5200.0));
+        assert_eq!((gear.as_str(), cr.as_str()), ("", ""));
+        let t = amd_channel(granite_ridge_umc, true, speed.map(|s| 2000.0 / s));
+        assert_eq!(t.short(), "40-40-40-83");
+        assert_eq!(t.rcd_wr, None);
+        assert_eq!(t.rc, 125);
+        assert_eq!(t.rtp, Some(20));
+        assert_eq!(t.wr, Some(78));
+        assert_eq!((t.rrd_s, t.rrd_l), (Some(8), Some(13)));
+        assert_eq!(t.faw, Some(32));
+        assert_eq!(t.rfc, Some(1065));
+        assert_eq!(t.rfc_ns, Some(409.6));
+        // not on HWiNFO's page; JEDEC at tCK 0.385 ns: tCWL = CL − 2, tWTR_S 2.5 ns → 7, tWTR_L 10 ns → 26
+        assert_eq!(t.cwl, Some(38));
+        assert_eq!((t.wtr_s, t.wtr_l), (Some(7), Some(26)));
     }
 
     /// UMC 0 registers read on a Ryzen 9 5980HX (Cezanne) with 2 × Kingston KF3200C20S4/16G

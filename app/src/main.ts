@@ -4072,7 +4072,8 @@ function memRing0(r: Ring0Hw) {
   if (tm) {
     const chs = tm.uniform ? tm.channels.slice(0, 1) : tm.channels;
     h += `<div class="chips">${[tm.ddr, tm.speed ? `${fx(tm.speed)} MT/s` : "", tm.gear, tm.cmd_rate ? t("指令速率 {cr}", { cr: tm.cmd_rate }) : "", tm.bclk ? t("外频 {n} MHz", { n: fx(tm.bclk, 2) }) : "", tm.uniform && tm.channels.length > 1 ? t("{n} 个通道时序相同", { n: tm.channels.length }) : ""].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>`;
-    if (tm.note) h += `<div class="note warn" style="margin-top:8px">${esc(tm.note)}</div>`;
+    // a layout checked on real hardware says so in blue; an unchecked one warns in yellow
+    if (tm.note) h += `<div class="note ${tm.verified ? "info" : "warn"}" style="margin-top:8px">${esc(tm.note)}</div>`;
     if (chs.length) {
       const rows = chs.map((c) => timingRows(c.t));
       h += `<div class="tbl" style="margin-top:8px"><table><tr><th>${esc(t("时序"))}</th>${chs.map((c) => `<th>${esc(tm.uniform ? t("数值") : c.label)}</th>`).join("")}<th>${esc(t("是什么"))}</th></tr>
