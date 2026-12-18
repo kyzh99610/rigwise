@@ -3525,7 +3525,7 @@ type SpdProfile = {
 };
 type Spd = {
   addr: number; slot: string; kind: string; module_type: string; size_mb: number; ranks: number; die: string; maker: string; part: string; serial: string;
-  date: string; dram_maker: string; dram_stepping: string; chip_guess: string; jedec: SpdProfile | null; profiles: SpdProfile[]; thermal_sensor: boolean;
+  date: string; dram_maker: string; dram_stepping: string; die_rev: string; chip_guess: string; jedec: SpdProfile | null; profiles: SpdProfile[]; thermal_sensor: boolean;
   crc_ok: boolean | null; note: string;
 };
 type Timings = {
@@ -4137,7 +4137,7 @@ function memRing0(r: Ring0Hw) {
   // identical sticks (same part and same tables) share one card
   const groups = new Map<string, Spd[]>();
   for (const x of r.spd) {
-    const key = JSON.stringify([x.kind, x.maker, x.part, x.dram_maker, x.die, x.size_mb, x.jedec, x.profiles, x.note, x.crc_ok]);
+    const key = JSON.stringify([x.kind, x.maker, x.part, x.dram_maker, x.die, x.dram_stepping, x.size_mb, x.jedec, x.profiles, x.note, x.crc_ok]);
     groups.set(key, [...(groups.get(key) ?? []), x]);
   }
   for (const list of groups.values()) {
@@ -4149,6 +4149,7 @@ function memRing0(r: Ring0Hw) {
         ${kv(t("类型"), esc([x.kind, x.module_type, x.size_mb ? fmtSize(x.size_mb * 1048576) : "", x.ranks ? t("{n} rank", { n: x.ranks }) : ""].filter(Boolean).join(" · ")))}
         ${kv(t("型号"), esc([x.maker, x.part].filter(Boolean).join(" ")))}
         ${kv(t("内存颗粒"), esc([x.dram_maker, x.die].filter(Boolean).join(" · ")))}
+        ${kv(t("颗粒版本"), x.die_rev ? esc(t("{rev}-die（SPD 记录 0x{hex}）", { rev: x.die_rev, hex: x.dram_stepping })) : x.dram_stepping ? esc(t("SPD 记录 0x{hex}，不是版本字母", { hex: x.dram_stepping })) : "")}
         ${kv(t("生产日期"), esc([...new Set(list.map((y) => y.date))].join(" / ")))}
         ${kv(t("序列号"), esc(list.map((y) => y.serial).filter((v) => v && v !== "00000000").join(" / ")))}
         ${kv(t("温度传感器"), x.thermal_sensor ? esc(t("有（实时监控页可看内存温度）")) : "")}
@@ -4161,6 +4162,7 @@ function memRing0(r: Ring0Hw) {
     </div>`;
   }
   if (r.spd.length) h += `<p class="muted small">${esc(t("JEDEC 是标准默认值（不开 XMP 时用的）；XMP / EXPO 是厂家标的超频档。时序按 JEDEC 规定的方法从纳秒换算成周期。"))}</p>`;
+  if (r.spd.some((x) => x.dram_stepping)) h += `<p class="muted small">${esc(t("颗粒版本是内存条厂商写进 SPD 的“DRAM Stepping”字节，按字母读（0x41 = A），HWiNFO 显示的也是它。这一项是选填的，偶尔也有厂商写错；没写的内存条就不显示。"))}</p>`;
   return h;
 }
 

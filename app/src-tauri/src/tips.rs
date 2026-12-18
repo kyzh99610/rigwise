@@ -1647,6 +1647,9 @@ fn chip_text(h: &HwInfo) -> String {
     if let Some(x) = r.spd.iter().find(|x| !x.chip_guess.is_empty()) {
         return tr!("从 SPD 推测颗粒：{chip}。", chip = x.chip_guess);
     }
+    if let Some(x) = r.spd.iter().find(|x| !x.dram_maker.is_empty() && !x.die_rev.is_empty()) {
+        return tr!("SPD 写的颗粒是 {maker} {rev}-die（{die}），能超多少还要看具体这批颗粒，只能逐步试。", maker = x.dram_maker, rev = x.die_rev, die = x.die);
+    }
     if let Some(x) = r.spd.iter().find(|x| !x.dram_maker.is_empty()) {
         return tr!("SPD 显示颗粒厂是 {maker}（{die}），具体型号读不出来，能超多少只能逐步试。", maker = x.dram_maker, die = x.die);
     }

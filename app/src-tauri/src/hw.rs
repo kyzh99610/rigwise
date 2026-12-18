@@ -2172,6 +2172,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         let mut v = vec![format!("{} {}", x.kind, x.part)];
         if !x.dram_maker.is_empty() {
             v.push(if x.die.is_empty() { tr!("颗粒 {maker}", maker = x.dram_maker) } else { tr!("颗粒 {maker} {die}", maker = x.dram_maker, die = x.die) });
+            if !x.die_rev.is_empty() {
+                v.push(tr!("SPD 写的颗粒版本 {rev}-die（0x{hex}）", rev = x.die_rev, hex = x.dram_stepping));
+            }
         }
         v.extend(x.jedec.iter().map(prof));
         v.extend(x.profiles.iter().map(prof));

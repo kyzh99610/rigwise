@@ -3655,5 +3655,11 @@
   "细粒度刷新（刷新次数加倍、每次更短）时的停工时间": "Stillstandszeit pro Refresh im Fine-Granularity-Modus (doppelt so viele, dafür kürzere Refreshes)",
   "只刷新一个 bank（同 bank 刷新）时的停工时间，其他 bank 照常工作": "Stillstandszeit, wenn nur eine Bank aufgefrischt wird (Same-Bank-Refresh); die übrigen Banks arbeiten weiter",
   "退出省电模式到可以发命令": "Vom Verlassen des Energiesparmodus, bis wieder Befehle gesendet werden können",
-  "进入省电模式后到停止发命令之间要等的时间": "Wartezeit zwischen dem Eintritt in den Energiesparmodus und dem Ende der Befehle"
+  "进入省电模式后到停止发命令之间要等的时间": "Wartezeit zwischen dem Eintritt in den Energiesparmodus und dem Ende der Befehle",
+  "SPD 写的颗粒版本 {rev}-die（0x{hex}）": "Die-Revision laut SPD: {rev}-Die (0x{hex})",
+  "SPD 写的颗粒是 {maker} {rev}-die（{die}），能超多少还要看具体这批颗粒，只能逐步试。": "Das SPD nennt die Chips {maker} {rev}-Die ({die}); wie weit sie sich übertakten lassen, hängt trotzdem von der Charge ab und lässt sich nur schrittweise ausprobieren.",
+  "颗粒版本": "Die-Revision",
+  "{rev}-die（SPD 记录 0x{hex}）": "{rev}-Die (SPD-Byte 0x{hex})",
+  "SPD 记录 0x{hex}，不是版本字母": "SPD-Byte 0x{hex}, kein Revisionsbuchstabe",
+  "颗粒版本是内存条厂商写进 SPD 的“DRAM Stepping”字节，按字母读（0x41 = A），HWiNFO 显示的也是它。这一项是选填的，偶尔也有厂商写错；没写的内存条就不显示。": "Die Die-Revision ist das Byte „DRAM Stepping“, das der Modulhersteller ins SPD schreibt, als Buchstabe gelesen (0x41 = A); HWiNFO zeigt dasselbe Byte. Der Eintrag ist freiwillig und manchmal falsch; Module ohne Eintrag zeigen hier nichts."
 }
