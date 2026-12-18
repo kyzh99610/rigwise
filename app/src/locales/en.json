@@ -3486,5 +3486,7 @@
   "官方发布页": "Official releases page",
   "生成工具": "Made with",
   "机灵 RigWise {version}（作者 {author}，免费开源：{url}）": "RigWise {version} (by {author}, free and open source: {url})",
-  "“硬件加速 GPU 计划”没开，{n} 张显卡都用不了 DLSS 帧生成": "\"Hardware-accelerated GPU scheduling\" is off, so none of the {n} graphics cards can use DLSS Frame Generation"
+  "“硬件加速 GPU 计划”没开，{n} 张显卡都用不了 DLSS 帧生成": "\"Hardware-accelerated GPU scheduling\" is off, so none of the {n} graphics cards can use DLSS Frame Generation",
+  "winget 的下载缓存里有 {n} 个文件只剩零字节（多半是死机或断电时正在写），已删掉，再试一次": "{n|1 file|{n} files} in winget's download cache held nothing but zero bytes (most likely being written during a freeze or power loss); deleted them and trying again",
+  "winget 说它的软件源数据坏了或者被改过（0x8A15003F）。常见于死机或断电之后，winget 的缓存里留下了坏文件；机灵已经清理过一遍还是不行。可以以管理员身份打开命令行，运行 winget source reset --force，然后再试": "winget says its source data is corrupted or has been tampered with (0x8A15003F). This usually happens after a freeze or power loss leaves a broken file in winget's cache; RigWise already cleaned it once and it still fails. Open a command prompt as administrator, run winget source reset --force, then try again"
 }

@@ -3486,5 +3486,7 @@
   "官方发布页": "Página oficial de versiones",
   "生成工具": "Generado con",
   "机灵 RigWise {version}（作者 {author}，免费开源：{url}）": "RigWise {version} (de {author}, gratuito y de código abierto: {url})",
-  "“硬件加速 GPU 计划”没开，{n} 张显卡都用不了 DLSS 帧生成": "«Programación de GPU acelerada por hardware» está desactivada, así que ninguna de las {n} tarjetas gráficas puede usar DLSS Frame Generation"
+  "“硬件加速 GPU 计划”没开，{n} 张显卡都用不了 DLSS 帧生成": "«Programación de GPU acelerada por hardware» está desactivada, así que ninguna de las {n} tarjetas gráficas puede usar DLSS Frame Generation",
+  "winget 的下载缓存里有 {n} 个文件只剩零字节（多半是死机或断电时正在写），已删掉，再试一次": "Archivos con solo bytes nulos en la caché de descargas de winget: {n} (probablemente se estaban escribiendo durante un bloqueo o un corte de luz); eliminados, se vuelve a intentar",
+  "winget 说它的软件源数据坏了或者被改过（0x8A15003F）。常见于死机或断电之后，winget 的缓存里留下了坏文件；机灵已经清理过一遍还是不行。可以以管理员身份打开命令行，运行 winget source reset --force，然后再试": "winget indica que los datos de su origen están dañados o fueron alterados (0x8A15003F). Suele ocurrir cuando un bloqueo o un corte de luz deja un archivo dañado en la caché de winget; RigWise ya la limpió una vez y sigue fallando. Abra un símbolo del sistema como administrador, ejecute winget source reset --force y vuelva a intentarlo"
 }

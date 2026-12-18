@@ -523,9 +523,72 @@ fn child_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
 
 fn winget(args: &[&str], timeout: Duration) -> Result<util::CmdOut, String> {
     let v = winget_base(args);
-    let mut cmd = child_cmd("winget");
-    cmd.args(&v);
-    util::run_cmd(cmd, timeout).map_err(|_| tr!("这台电脑上没有 winget。请在 Microsoft Store 里安装或更新“应用安装程序 (App Installer)”。"))
+    let run = || {
+        let mut cmd = child_cmd("winget");
+        cmd.args(&v);
+        util::run_cmd(cmd, timeout).map_err(|_| tr!("这台电脑上没有 winget。请在 Microsoft Store 里安装或更新“应用安装程序 (App Installer)”。"))
+    };
+    let o = run()?;
+    if !o.timed_out && o.code_u32() == Some(WINGET_DATA_CORRUPT) {
+        let n = clear_zeroed_winget_cache();
+        if n > 0 {
+            log(&tr!("winget 的下载缓存里有 {n} 个文件只剩零字节（多半是死机或断电时正在写），已删掉，再试一次", n));
+            return run();
+        }
+    }
+    Ok(o)
+}
+
+/// winget's "The source data is corrupted or tampered": a cached manifest or version file doesn't
+/// match the hash in the source index.
+const WINGET_DATA_CORRUPT: u32 = 0x8A15003F;
+
+/// Delete files in winget's own download caches that are nothing but zero bytes: what a freeze or
+/// power loss leaves of a file winget was writing. winget keeps serving such a copy from its cache
+/// and answers 0x8A15003F for that package from then on, and `winget source update` doesn't help.
+/// Seen on the 9700X workstation (2026-12-17) after a freeze: Cursor's manifest `3c09[1]` and its
+/// `versionData.mszyml` in winget's WinINet cache were 4491 and 13744 zero bytes. Returns how many
+/// files were deleted.
+fn clear_zeroed_winget_cache() -> usize {
+    let local = PathBuf::from(util::env("LOCALAPPDATA"));
+    let roots = [
+        local.join(r"Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\AC\INetCache"),
+        PathBuf::from(util::env("TEMP")).join(r"WinGet\cache"),
+    ];
+    roots.iter().map(|r| clear_zeroed_in(r, 8)).sum()
+}
+
+fn clear_zeroed_in(dir: &Path, depth: u32) -> usize {
+    let Ok(rd) = fs::read_dir(dir) else { return 0 };
+    let mut n = 0;
+    for e in rd.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        let p = e.path();
+        if ft.is_dir() && depth > 0 {
+            n += clear_zeroed_in(&p, depth - 1);
+        } else if ft.is_file() && only_zero_bytes(&p) && fs::remove_file(&p).is_ok() {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// A non-empty file of at most 512 MB that holds nothing but zero bytes (reads until the first other byte).
+fn only_zero_bytes(p: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = fs::File::open(p) else { return false };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if len == 0 || len > 512 << 20 {
+        return false;
+    }
+    let mut buf = vec![0u8; 64 << 10];
+    loop {
+        match f.read(&mut buf) {
+            Ok(0) => return true,
+            Ok(k) if buf[..k].iter().all(|b| *b == 0) => {}
+            _ => return false,
+        }
+    }
 }
 
 /// Full package IDs from `winget export` (used when the table cut an ID short with "…").
@@ -1210,6 +1273,9 @@ fn winget_error_text(code: u32, out: &str, id: &str) -> String {
             404 | 410 => tr!("软件厂商的下载地址已经失效（HTTP {status}）。等 winget 清单更新后再试，或者到厂商官网下载", status),
             _ => tr!("软件厂商的下载服务器出错了（HTTP {status}），请过一段时间再试", status),
         };
+    }
+    if code == WINGET_DATA_CORRUPT {
+        return tr!("winget 说它的软件源数据坏了或者被改过（0x8A15003F）。常见于死机或断电之后，winget 的缓存里留下了坏文件；机灵已经清理过一遍还是不行。可以以管理员身份打开命令行，运行 winget source reset --force，然后再试");
     }
     if code == 0x8A150030 && out.contains("1605") {
         return tr!("winget 要先卸载旧版本，可是 Windows Installer 说旧版本没有安装（1605）：旧版本在 Windows Installer 里的登记已经不完整了，常见于注册表清理工具删过 Installer 下的项。可以到软件官网下载新版本直接安装");
@@ -2316,6 +2382,23 @@ mod tests {
             };
             println!("{:<36} {:<14} -> {:<12} {why}", u.id, u.installed, u.available);
         }
+    }
+
+    #[test]
+    fn zero_filled_cache_files_go() {
+        let dir = std::env::temp_dir().join(format!("rigwise-wgcache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("11HD3VK8")).unwrap();
+        fs::write(dir.join("11HD3VK8").join("3c09[1]"), vec![0u8; 4491]).unwrap();
+        fs::write(dir.join("11HD3VK8").join("4357[1]"), b"PackageIdentifier: Microsoft.VisualStudioCode\n").unwrap();
+        let mut late = vec![0u8; 200_000];
+        late[199_999] = 1;
+        fs::write(dir.join("late.bin"), late).unwrap();
+        fs::write(dir.join("empty.txt"), b"").unwrap();
+        assert_eq!(clear_zeroed_in(&dir, 8), 1);
+        assert!(!dir.join("11HD3VK8").join("3c09[1]").exists());
+        assert!(dir.join("11HD3VK8").join("4357[1]").exists() && dir.join("late.bin").exists() && dir.join("empty.txt").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Installed machine-wide MSI products whose registration is half gone (read-only).
