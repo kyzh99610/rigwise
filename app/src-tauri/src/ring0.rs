@@ -176,6 +176,7 @@ impl Module {
             buf[FN_NAME_LEN + i * 8..FN_NAME_LEN + i * 8 + 8].copy_from_slice(&v.to_le_bytes());
         }
         let mut out = vec![0u8; out_cells * 8];
+        touch_active();
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let got = ioctl(&self.h, IOCTL_EXEC, &buf, &mut out)?;
         if got != out.len() {
@@ -275,8 +276,23 @@ pub fn close_all() {
 // EventLog 6008 in the System log), or that cannot be checked, all ring-0 reads stay off
 // ("suspended") until the user turns them back on in 设置. `ring0-suspended.txt` keeps the
 // suspension across restarts of the app.
+//
+// The file also says when this process last called the driver (`last`, refreshed at most once a
+// minute by every call). Windows writes a "still alive" stamp once a minute (TimeStampInterval) and
+// reports the last one in EventLog 6008 at the next start, so a crash that came long after the last
+// call is not blamed on PawnIO. On the 7950X3D test PC (2026-12-17) two elevated test runs had left
+// their files at 00:59 and 01:07 without cleaning up; the PC hung at 10:04 with RigWise idle and
+// ring 0 off, and the next start blamed "PawnIO in use since 00:59".
 
 static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// When the marker was first written and last refreshed (Unix seconds).
+static SINCE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static LAST_TOUCH: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// How often a call refreshes `last` in the marker.
+const HEARTBEAT_SECS: i64 = 60;
+/// A crash this long after the last call is not blamed on PawnIO: one heartbeat, plus Windows'
+/// one-minute alive stamp, plus margin.
+const BLAME_WINDOW_SECS: i64 = 5 * 60;
 static SUSPENDED: Mutex<Option<String>> = Mutex::new(None);
 
 fn active_file(pid: u32) -> PathBuf {
@@ -291,21 +307,40 @@ fn boot_time() -> i64 {
     chrono::Utc::now().timestamp() - (unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000) as i64
 }
 
-fn mark_active() {
+fn write_marker(since: i64, last: i64) -> std::io::Result<()> {
     use std::io::Write;
-    if ACTIVE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    let pid = std::process::id();
+    let text = format!("boot={}\nsince={since}\nlast={last}\npid={pid}\n", boot_time());
+    let mut f = std::fs::File::create(active_file(pid))?;
+    f.write_all(text.as_bytes())?;
+    f.sync_all()
+}
+
+fn mark_active() {
+    use std::sync::atomic::Ordering;
+    if ACTIVE.swap(true, Ordering::SeqCst) {
         return;
     }
-    let pid = std::process::id();
-    let text = format!("boot={}\nsince={}\npid={pid}\n", boot_time(), chrono::Utc::now().timestamp());
-    let r = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(active_file(pid))?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()
-    })();
-    if let Err(e) = r {
+    let now = chrono::Utc::now().timestamp();
+    SINCE.store(now, Ordering::SeqCst);
+    LAST_TOUCH.store(now, Ordering::SeqCst);
+    if let Err(e) = write_marker(now, now) {
         util::log(&tr!("PawnIO：写安全标记失败：{e}", e));
     }
+}
+
+/// A driver call is about to run: refresh `last` in the marker if it is a minute old.
+fn touch_active() {
+    use std::sync::atomic::Ordering;
+    if !ACTIVE.load(Ordering::SeqCst) {
+        return;
+    }
+    let now = chrono::Utc::now().timestamp();
+    let prev = LAST_TOUCH.load(Ordering::SeqCst);
+    if now - prev < HEARTBEAT_SECS || LAST_TOUCH.compare_exchange(prev, now, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+        return;
+    }
+    let _ = write_marker(SINCE.load(Ordering::SeqCst), now);
 }
 
 fn clear_active() {
@@ -367,6 +402,34 @@ fn unexpected_shutdown_since(since: chrono::DateTime<chrono::Utc>) -> Option<Opt
     Some(parse_event_time(&out.stdout))
 }
 
+/// When Windows last stamped itself alive before the first unexpected shutdown after `since`
+/// (EventLog 6008), None if there is no such event or it can't be read.
+fn last_alive_after(since: chrono::DateTime<chrono::Utc>) -> Option<chrono::DateTime<chrono::Utc>> {
+    let q = format!(
+        "/q:*[System[Provider[@Name='EventLog'] and EventID=6008 and TimeCreated[@SystemTime>='{}']]]",
+        since.format("%Y-%m-%dT%H:%M:%S%.3fZ")
+    );
+    let out = util::run("wevtutil", &["qe", "System", &q, "/c:1", "/f:xml"], Duration::from_secs(20)).ok()?;
+    if !out.ok() {
+        return None;
+    }
+    parse_last_alive(&out.stdout)
+}
+
+/// EventLog 6008's binary data: the last alive stamp as two SYSTEMTIMEs, local time first, then UTC
+/// (on this PC, UTC−7: 0A00 0400 0800 = 10:04:08 local, 1100 0400 0800 = 17:04:08 UTC).
+fn parse_last_alive(xml: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let hex = xml.split("<Binary>").nth(1)?.split("</Binary>").next()?.trim();
+    let bytes: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()).collect::<Option<_>>()?;
+    let w = |i: usize| -> Option<u32> { Some(u16::from_le_bytes([*bytes.get(16 + 2 * i)?, *bytes.get(17 + 2 * i)?]) as u32) };
+    chrono::NaiveDate::from_ymd_opt(w(0)? as i32, w(1)?, w(3)?)?.and_hms_milli_opt(w(4)?, w(5)?, w(6)?, w(7)?).map(|t| t.and_utc())
+}
+
+/// Did the PC stay up well after the last driver call? Then a later crash is not PawnIO's.
+fn ran_on_after(last: chrono::DateTime<chrono::Utc>, alive: chrono::DateTime<chrono::Utc>) -> bool {
+    (alive - last).num_seconds() > BLAME_WINDOW_SECS
+}
+
 /// "" → None; an event's XML → Some(local time of the event, or "" if it has none).
 fn parse_event_time(xml: &str) -> Option<String> {
     let xml = xml.trim();
@@ -411,6 +474,16 @@ pub fn startup_check() {
         let check = since.and_then(unexpected_shutdown_since);
         if check == Some(None) {
             util::log(&tr!("PawnIO：上次关机/重启时本软件还开着，Windows 是正常关机的，继续使用底层驱动"));
+            continue;
+        }
+        // files from before `last` existed say nothing about when the driver was last called
+        let last = field("last").and_then(|s| chrono::DateTime::from_timestamp(s, 0));
+        if let Some((last, alive)) = last.zip(since.and_then(last_alive_after)).filter(|(l, a)| ran_on_after(*l, *a)) {
+            util::log(&tr!(
+                "PawnIO：本软件最后一次读取底层硬件是 {last}，电脑到 {alive} 还在正常运行，之后才没有正常关机，和底层读取无关，继续使用底层驱动",
+                last = local_text(last),
+                alive = local_text(alive)
+            ));
             continue;
         }
         let from = since.map(local_text).unwrap_or_else(|| "?".into());
@@ -911,6 +984,23 @@ mod tests {
     }
 
     #[test]
+    fn last_alive_stamp() {
+        // EventLog 6008 on the 7950X3D test PC after the 2026-12-17 hang ("10:04:08 AM", UTC−7)
+        let x = "<Event><System><Provider Name='EventLog'/><EventID Qualifiers='32768'>6008</EventID><TimeCreated SystemTime='2026-12-18T01:02:50.4813618Z'/></System><EventData><Data>10:04:08 AM</Data><Data>12/17/2026</Data><Data></Data><Data></Data><Data>57614</Data><Data></Data><Data></Data><Binary>EA070C00040011000A00040008004402EA070C00040011001100040008004402600900003C000000010000006009000001000000B00400000000000000000000</Binary></EventData></Event>";
+        let alive = super::parse_last_alive(x).unwrap();
+        assert_eq!(alive.to_rfc3339(), "2026-12-17T17:04:08.580+00:00");
+        assert_eq!(super::parse_last_alive("<Event/>"), None);
+        assert_eq!(super::parse_last_alive("<Binary>EA070C00</Binary>"), None);
+        assert_eq!(super::parse_last_alive("<Binary>zz070C00040011000A00040008004402EA070C00040011001100040008004402</Binary>"), None);
+        // a test run's last call at 01:07 local: the hang 9 hours later is not PawnIO's
+        let last = chrono::DateTime::parse_from_rfc3339("2026-12-17T01:07:11-07:00").unwrap().to_utc();
+        assert!(super::ran_on_after(last, alive));
+        // a call a minute or two before the last stamp: the driver may have been involved
+        assert!(!super::ran_on_after(alive - chrono::Duration::seconds(110), alive));
+        assert!(!super::ran_on_after(alive + chrono::Duration::seconds(30), alive));
+    }
+
+    #[test]
     fn codes() {
         // CTL_CODE(41394, fn, METHOD_BUFFERED, FILE_ANY_ACCESS)
         let ctl = |f: u32| (41394u32 << 16) | (f << 2);
@@ -926,6 +1016,42 @@ mod tests {
         for m in [super::Mod::IntelMsr, super::Mod::AmdFam17, super::Mod::SmbusI801, super::Mod::SmbusPiix4, super::Mod::IntelMchbar, super::Mod::LpcIo, super::Mod::RyzenSmu, super::Mod::IntelPchThermal] {
             assert!(m.blob().len() > 1000, "{}", m.name());
         }
+    }
+
+    /// The crash guard against this PC's own System log: a leftover marker from an earlier boot with
+    /// its first and last driver call at RIGWISE_GUARD_SINCE / RIGWISE_GUARD_LAST (Unix seconds),
+    /// then the start-up check. Writes into the data folder: point LOCALAPPDATA at a scratch folder.
+    #[test]
+    #[ignore]
+    fn live_crash_guard() {
+        let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<i64>().ok()).expect(k);
+        let (since, last) = (env("RIGWISE_GUARD_SINCE"), env("RIGWISE_GUARD_LAST"));
+        let pid = 4_000_000_000u32;
+        std::fs::create_dir_all(crate::util::data_dir()).unwrap();
+        let text = format!("boot={}\nsince={since}\nlast={last}\npid={pid}\n", super::boot_time() - 86_400);
+        std::fs::write(super::active_file(pid), text).unwrap();
+        let _ = std::fs::remove_file(super::suspend_file());
+        super::set_suspended(None);
+        super::startup_check();
+        println!("suspended: {:?}", super::suspended());
+        let _ = std::fs::remove_file(super::suspend_file());
+    }
+
+    /// The marker's `last` follows the calls: reads the AMD Tctl register every 5 s for 70 s and
+    /// prints the marker before and after. Elevated, PawnIO, an AMD CPU; LOCALAPPDATA at a scratch folder.
+    #[test]
+    #[ignore]
+    fn live_crash_guard_heartbeat() {
+        let m = super::module(super::Mod::AmdFam17).expect("AMDFamily17 module");
+        let marker = || std::fs::read_to_string(super::active_file(std::process::id())).unwrap_or_default().replace('\n', " ");
+        println!("start: {}", marker());
+        for _ in 0..14 {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            let _ = m.call1("ioctl_read_smn", &[0x59800]);
+        }
+        println!("after 70 s: {}", marker());
+        super::clean_exit();
+        println!("after clean exit, file there: {}", super::active_file(std::process::id()).exists());
     }
 
     /// Needs an elevated prompt and PawnIO installed: cargo test --lib live_ring0 -- --ignored --nocapture
