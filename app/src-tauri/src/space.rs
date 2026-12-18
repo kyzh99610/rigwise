@@ -637,7 +637,6 @@ pub fn children(path: &str) -> Result<View, String> {
 /// usually hiberfil.sys and pagefile.sys, protected system files that a fresh Windows hides, so
 /// 打开 showed C:\ with nothing selected (AERO 15, 2026-12-16).
 pub fn reveal(path: &str) -> Result<String, String> {
-    use std::os::windows::process::CommandExt;
     if path.contains('"') {
         return Err(tr!("路径不对"));
     }
@@ -648,6 +647,17 @@ pub fn reveal(path: &str) -> Result<String, String> {
     };
     if !known {
         return Err(tr!("上次分析的结果里没有这个位置：{path}", path));
+    }
+    show_in_explorer(path)
+}
+
+/// Shows a folder or file in Explorer (a file selected in its folder, never opened); the note for
+/// a file Explorer hides with this user's settings, see `reveal`. Callers check the path is one
+/// they listed.
+pub fn show_in_explorer(path: &str) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    if path.contains('"') {
+        return Err(tr!("路径不对"));
     }
     let p = std::path::Path::new(path);
     let mut cmd = std::process::Command::new("explorer.exe");
