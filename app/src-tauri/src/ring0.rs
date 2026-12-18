@@ -479,11 +479,8 @@ pub fn startup_check() {
         // files from before `last` existed say nothing about when the driver was last called
         let last = field("last").and_then(|s| chrono::DateTime::from_timestamp(s, 0));
         if let Some((last, alive)) = last.zip(since.and_then(last_alive_after)).filter(|(l, a)| ran_on_after(*l, *a)) {
-            util::log(&tr!(
-                "PawnIO：本软件最后一次读取底层硬件是 {last}，电脑到 {alive} 还在正常运行，之后才没有正常关机，和底层读取无关，继续使用底层驱动",
-                last = local_text(last),
-                alive = local_text(alive)
-            ));
+            let (last, alive) = (local_text(last), local_text(alive));
+            util::log(&tr!("PawnIO：本软件最后一次读取底层硬件是 {last}，电脑到 {alive} 还在正常运行，之后才没有正常关机，和底层读取无关，继续使用底层驱动", last, alive));
             continue;
         }
         let from = since.map(local_text).unwrap_or_else(|| "?".into());

@@ -1641,7 +1641,7 @@ fn winget_download(args: &[String], item: &str, rep: &Reporter, stop: &dyn Fn() 
     let mut last: Option<(u64, u64)> = None;
     let mut last_pct = -100.0f64;
     let mut sent = Instant::now();
-    let on_text = |piece: &str| {
+    let mut on_text = |piece: &str| {
         tail.push_str(piece);
         if tail.len() > 4096 {
             let mut cut = tail.len() - 1024;
@@ -1669,12 +1669,27 @@ fn winget_download(args: &[String], item: &str, rep: &Reporter, stop: &dyn Fn() 
         last_pct = pct;
         sent = Instant::now();
     };
-    match conpty::run("winget", &full, WINGET_TIMEOUT, on_text, stop) {
-        Ok(o) => Ok(util::CmdOut { code: o.code, stdout: o.text, stderr: String::new(), timed_out: o.timed_out }),
-        // no pseudo console (Windows 10 before 1809): without progress
-        Err(e) => {
-            log(&tr!("{id}：没能在伪控制台里运行 winget（{e}），改用普通方式，不显示下载进度", id = item, e));
-            winget(&refs, WINGET_TIMEOUT)
+    let mut cleared = false;
+    loop {
+        match conpty::run("winget", &full, WINGET_TIMEOUT, &mut on_text, stop) {
+            Ok(o) => {
+                let out = util::CmdOut { code: o.code, stdout: o.text, stderr: String::new(), timed_out: o.timed_out };
+                // a zero-filled manifest in winget's cache, as in `winget()`: once
+                if !cleared && !out.timed_out && out.code_u32() == Some(WINGET_DATA_CORRUPT) {
+                    cleared = true;
+                    let n = clear_zeroed_winget_cache();
+                    if n > 0 {
+                        log(&tr!("winget 的下载缓存里有 {n} 个文件只剩零字节（多半是死机或断电时正在写），已删掉，再试一次", n));
+                        continue;
+                    }
+                }
+                return Ok(out);
+            }
+            // no pseudo console (Windows 10 before 1809): without progress
+            Err(e) => {
+                log(&tr!("{id}：没能在伪控制台里运行 winget（{e}），改用普通方式，不显示下载进度", id = item, e));
+                return winget(&refs, WINGET_TIMEOUT);
+            }
         }
     }
 }

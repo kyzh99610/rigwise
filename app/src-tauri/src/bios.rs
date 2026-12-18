@@ -518,7 +518,8 @@ fn remember_in(p: &Path, agesa: &str, bios: &str, date: Option<NaiveDate>) {
     }
     all.insert(key.to_string(), Seen { date: day, bios: bios.trim().to_string() });
     if let Ok(text) = serde_json::to_vec_pretty(&all) {
-        let _ = std::fs::write(p, text);
+        // a freeze must not leave it zero-filled
+        let _ = util::write_atomic(p, text);
     }
 }
 
