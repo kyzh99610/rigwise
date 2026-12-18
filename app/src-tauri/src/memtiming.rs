@@ -601,7 +601,9 @@ pub fn amd_channel(g: impl Fn(u64) -> u32, ddr5: bool, tck_ns: Option<f64>) -> T
     let refi = Some(bits(r(0x230), 0, 15)).filter(|v| *v > 0 && *v < 0xFFFF);
     // turnarounds: DDR5 widens read→read SCL, write→write SD and read→write (ZenStates-Core's
     // DDR4 / DDR5 dictionaries); the 9700X's values are HWiNFO's (tRDRD 6 / 1 / 12 / 12, tWRWR
-    // 19 / 1 / 10 / 10, tRDWR 19, tWRRD 8)
+    // 19 / 1 / 10 / 10, tRDWR 19, tWRRD 8). DDR4 on the 5980HX: HWiNFO showed the same turnarounds and
+    // tCKE / tXP / tCPDED on both channels, and the fields JEDEC fixes in this block read as JEDEC sets
+    // them (0x22C tZQoper 512 / tZQCS 128, 0x234 tMOD 24 / tMRD 8, 0x238 tDLLK 1024 / tXS = tRFC + 10 ns)
     let (rr, ww, rw) = (r(0x220), r(0x224), r(0x228));
     let amd_turn = (rr != 0 || ww != 0 || rw != 0).then(|| AmdTurn {
         rdrd: [bits(rr, 24, if ddr5 { 29 } else { 27 }), bits(rr, 16, 19), bits(rr, 8, 11), bits(rr, 0, 3)],
@@ -1019,7 +1021,15 @@ mod tests {
             0x214 => 0x000C0412,
             0x218 => 0x00000018,
             0x21C => 0x00000800,
+            // the same values in every ring0-diag file of that PC (2026-12-12 … 12-18), both UMCs
+            0x220 => 0x45010404,
+            0x224 => 0x45010606,
+            0x228 => 0x01000902,
+            0x22C => 0x0C420080,
             0x230 => 0x000030C0,
+            0x234 => 0x18101808,
+            0x238 => 0x04000240,
+            0x254 => 0x0904000A,
             0x260 => 0x400D0230,
             0x264 => 0x21060138,
             _ => 0,
@@ -1044,6 +1054,16 @@ mod tests {
         assert_eq!((t.rfc, t.rfc_ns), (Some(560), Some(350.0)));
         assert_eq!((t.rfc2, t.rfc4, t.rfcsb), (Some(416), Some(256), None));
         assert_eq!(t.refi, Some(12480)); // 7.8 µs at 1600 MHz
+        // turnarounds and power-down exit, as HWiNFO 8.60 showed them (tRDRD_sc / _sg / _dr / _dd
+        // 1 / 5 / 4 / 4 = SC / SCL / SD / DD); tXP 10 = JEDEC's 6 ns
+        assert_eq!(t.amd_turn, Some(AmdTurn { rdrd: [5, 1, 4, 4], wrwr: [5, 1, 6, 6], rdwr: 9, wrrd: 2 }));
+        assert_eq!((t.cke, t.xp), (Some(9), Some(10)));
+        assert!(t.rdrd.is_none());
+        // the fields JEDEC fixes in the same register block, which confirm the layout on this chip
+        let f = |o: u64, lo: u32, hi: u32| bits(cezanne_umc(o) as u64, lo, hi);
+        assert_eq!((f(0x22C, 8, 19), f(0x22C, 0, 7)), (512, 128)); // tZQoper, tZQCS
+        assert_eq!((f(0x234, 8, 13), f(0x234, 0, 5), f(0x234, 24, 29), f(0x234, 16, 21)), (24, 8, 24, 16)); // tMOD, tMRD, tMOD_PDA, tMRD_PDA
+        assert_eq!((f(0x238, 16, 26), f(0x238, 0, 10)), (1024, 576)); // tDLLK, tXS = (350 + 10) ns / 0.625 ns
         // tRFC in 0x264 when 0x260 holds the unused default
         let swapped = |o: u64| match o {
             0x260 => 0x21060138,
