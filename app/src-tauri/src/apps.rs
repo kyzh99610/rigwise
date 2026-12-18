@@ -2353,7 +2353,6 @@ pub fn install_new(ids: &[&str], name: &str, signer: &str, s: &Settings, rep: &R
     r
 }
 
-#[allow(clippy::too_many_arguments)]
 /// Download a new program's installer into `work` and check it: waiting time (winget packages),
 /// SHA-256 against the manifest, a valid signature by `signer`, Defender.
 fn fetch_checked(id: &str, signer: &str, s: &Settings, rep: &Reporter, item: &str, work: &Path) -> Result<(InstallerInfo, verify::SigInfo), String> {
@@ -2409,6 +2408,7 @@ fn fetch_checked(id: &str, signer: &str, s: &Settings, rep: &Reporter, item: &st
     Ok((inst, sig))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Reporter, item: &str, work: &Path, keep: &mut bool) -> Result<String, String> {
     let (inst, sig) = fetch_checked(id, signer, s, rep, item, work)?;
     let source = winget_source(id);
