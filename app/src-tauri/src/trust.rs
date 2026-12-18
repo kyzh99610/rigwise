@@ -379,6 +379,103 @@ fn catalog_date(id: &str, version: &str) -> Option<DateTime<Utc>> {
     Some(t)
 }
 
+// ------------------------------------------------------------------ a maker's replaced file
+
+/// Why winget refused a download whose SHA-256 didn't match the manifest (0x8A150011), as far
+/// as can be told without the file: winget deletes it ("Installer hash does not match; this cannot
+/// be overridden when running as admin"). Found 2026-12-17: ASUS put DisplayWidget Center 1.5.4 at
+/// the same address as 1.5.3 (…/DisplayWidgetCenter.zip, Last-Modified 2026-12-11), winget-pkgs
+/// still had 1.5.3's hash from 2026-11-13, and the new file was signed by ASUSTeK like the
+/// installed copy: nothing was wrong but the record. Logitech's addresses work the same way.
+#[derive(Debug, PartialEq)]
+pub enum HashMismatch {
+    /// the address names no version, and the maker's server says the file changed then, after
+    /// the version entered winget-pkgs
+    Replaced(DateTime<Utc>),
+    /// the address names no version
+    Unversioned,
+    /// the address names the version, or the manifest couldn't be read
+    Unknown,
+}
+
+pub fn hash_mismatch(id: &str, version: &str) -> HashMismatch {
+    let Some(path) = catalog_path(id, version) else { return HashMismatch::Unknown };
+    let Ok(client) = reqwest::blocking::Client::builder()
+        .user_agent(concat!("RigWise/", env!("CARGO_PKG_VERSION"), " (Windows)"))
+        .redirect(crate::drivers::https_redirects())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build()
+    else {
+        return HashMismatch::Unknown;
+    };
+    // the installer manifest, or a singleton manifest in older folders
+    let mut urls = vec![];
+    for name in [format!("{id}.installer.yaml"), format!("{id}.yaml")] {
+        let u = format!("https://raw.githubusercontent.com/microsoft/winget-pkgs/master/{path}/{name}");
+        if let Ok(r) = client.get(&u).send() {
+            if r.status().is_success() {
+                urls = installer_urls(&r.text().unwrap_or_default());
+                break;
+            }
+        }
+    }
+    if urls.is_empty() || urls.iter().any(|u| names_version(u, version)) {
+        return HashMismatch::Unknown;
+    }
+    let changed = urls.iter().filter(|u| u.starts_with("https://")).find_map(|u| last_modified(&client, u));
+    match (changed, catalog_date(id, version)) {
+        (Some(t), Some(added)) if t > added + chrono::Duration::days(1) => HashMismatch::Replaced(t),
+        _ => HashMismatch::Unversioned,
+    }
+}
+
+/// Every InstallerUrl of a winget manifest (the manifest-wide one and each installer's).
+fn installer_urls(yaml: &str) -> Vec<String> {
+    let Ok(v) = serde_yaml::from_str::<serde_yaml::Value>(yaml) else { return vec![] };
+    let mut out: Vec<String> = vec![];
+    let mut add = |x: &serde_yaml::Value| {
+        if let Some(u) = x.get("InstallerUrl").and_then(|u| u.as_str()) {
+            if !out.iter().any(|o| o == u) {
+                out.push(u.to_string());
+            }
+        }
+    };
+    add(&v);
+    if let Some(list) = v.get("Installers").and_then(|l| l.as_sequence()) {
+        list.iter().for_each(&mut add);
+    }
+    out
+}
+
+/// Whether a download address carries the version: "Git-2.56.1.2-64-bit.exe", "v1_5_3", "153".
+fn names_version(url: &str, version: &str) -> bool {
+    let u = url.to_ascii_lowercase();
+    let v = version.trim().to_ascii_lowercase();
+    let mut forms = vec![v.clone(), v.replace('.', "_"), v.replace('.', "-")];
+    let mut short = v.as_str();
+    while short.matches('.').count() > 1 && short.ends_with(".0") {
+        short = &short[..short.len() - 2];
+        forms.push(short.to_string());
+    }
+    let compact = v.replace('.', "");
+    if compact.len() >= 3 {
+        forms.push(compact);
+    }
+    forms.iter().filter(|f| f.len() >= 2).any(|f| u.contains(f.as_str()))
+}
+
+/// When the server says the file last changed (HEAD, else the first byte of a GET).
+fn last_modified(client: &reqwest::blocking::Client, url: &str) -> Option<DateTime<Utc>> {
+    let r = client.head(url).send().ok().filter(|r| r.status().is_success());
+    let r = match r {
+        Some(r) => r,
+        None => client.get(url).header("Range", "bytes=0-0").send().ok().filter(|r| r.status().is_success())?,
+    };
+    let lm = r.headers().get("last-modified")?.to_str().ok()?;
+    DateTime::parse_from_rfc2822(lm).ok().map(|t| t.with_timezone(&Utc))
+}
+
 /// Remember when each offered version was first seen (the fallback for the waiting time).
 pub fn note_offered(updates: &[AppUpdate]) {
     let _g = LOCK.lock();
@@ -436,6 +533,30 @@ pub fn days_left(age_hours: i64, min_days: u32) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn replaced_file_addresses() {
+        let yaml = "PackageIdentifier: Asus.DisplayWidgetCenter\nPackageVersion: 1.5.3\nInstallerType: zip\nInstallers:\n- Architecture: x64\n  InstallerUrl: https://dlcdnets.asus.com/pub/ASUS/LCD%20Monitors/App/DisplayWidgetCenter/DisplayWidgetCenter.zip\n  InstallerSha256: CB2C86C5C23712387797B9FEF9730C18F1DC7F3BCAA4551B912B4CB6A7C4D98D\nManifestType: installer\nManifestVersion: 1.10.0\n";
+        let urls = installer_urls(yaml);
+        assert_eq!(urls, vec!["https://dlcdnets.asus.com/pub/ASUS/LCD%20Monitors/App/DisplayWidgetCenter/DisplayWidgetCenter.zip".to_string()]);
+        assert!(!names_version(&urls[0], "1.5.3"));
+        assert!(names_version("https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/Git-2.56.1.2-64-bit.exe", "2.56.1.2"));
+        assert!(names_version("https://example.com/app_1_5_3_setup.exe", "1.5.3"));
+        assert!(names_version("https://example.com/app-24.1-x64.msi", "24.1.0.0"));
+        assert!(names_version("https://example.com/setup153.exe", "1.5.3"));
+        assert!(!names_version("https://download01.logi.com/web/ftp/pub/techsupport/gaming/lghub_installer.exe", "2026.11.123456"));
+        // manifest-wide address plus a per-installer one
+        let yaml2 = "InstallerUrl: https://a.example/x.exe\nInstallers:\n- Architecture: x86\n- Architecture: x64\n  InstallerUrl: https://a.example/y.exe\n";
+        assert_eq!(installer_urls(yaml2).len(), 2);
+        assert!(installer_urls("not: [yaml").is_empty());
+    }
+    #[test]
+    #[ignore]
+    fn live_hash_mismatch() {
+        // RIGWISE_HM="Asus.DisplayWidgetCenter=1.5.3"
+        let arg = std::env::var("RIGWISE_HM").unwrap_or_else(|_| "Asus.DisplayWidgetCenter=1.5.3".into());
+        let (id, v) = arg.split_once('=').unwrap();
+        println!("{id} {v}: {:?}", hash_mismatch(id, v));
+    }
     use super::*;
 
     #[test]
