@@ -117,7 +117,7 @@ pub struct ItemAction {
 
 // ------------------------------------------------------------------ installed software (registry)
 
-fn reg_str(k: &RegKey, name: &str) -> String {
+pub(crate) fn reg_str(k: &RegKey, name: &str) -> String {
     k.get_value::<String, _>(name).map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
@@ -1038,7 +1038,7 @@ fn read_download(dir: &Path) -> Result<InstallerInfo, String> {
 }
 
 /// "{8-4-4-4-12 hex}" — how Windows Installer names a product's uninstall entry.
-fn is_guid_key(name: &str) -> bool {
+pub(crate) fn is_guid_key(name: &str) -> bool {
     let Some(inner) = name.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else { return false };
     let parts: Vec<&str> = inner.split('-').collect();
     parts.len() == 5
@@ -1047,7 +1047,7 @@ fn is_guid_key(name: &str) -> bool {
 
 /// "{BCCBDF6A-9448-4838-944B-2CB9539D572E}" → "A6FDBCCB8449838449B4C29B35D975E2": how Windows
 /// Installer names a product's keys under ...\Installer\Products.
-fn packed_guid(guid: &str) -> Option<String> {
+pub(crate) fn packed_guid(guid: &str) -> Option<String> {
     if !is_guid_key(guid) {
         return None;
     }
