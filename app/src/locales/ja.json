@@ -3645,5 +3645,7 @@
   "西数/闪迪 SSD 的固件用官方 Dashboard 升级，西数和闪迪拆分后由闪迪（Sandisk）发布": "WD／SanDisk の SSD のファームウェアは公式の Dashboard で更新します。WD と SanDisk の分社後は Sandisk が公開しています",
   "其余 {size} 留给了硬件（固件、核显等），任务管理器里叫“为硬件保留的内存”": "残りの {size} はハードウェア（ファームウェア、内蔵 GPU など）用に確保されています。タスク マネージャーでは「ハードウェア予約済み」と表示されます",
   "Windows 可用 {size}": "Windows で使用可能 {size}",
-  "{installed}（Windows 可用 {usable}）": "{installed}（Windows で使用可能 {usable}）"
+  "{installed}（Windows 可用 {usable}）": "{installed}（Windows で使用可能 {usable}）",
+  "同一 rank、同一 bank group / 同一 rank、不同 bank group / 同一条内存的另一个 rank / 另一条内存": "同一ランク・同一バンク グループ／同一ランク・異なるバンク グループ／同じメモリ モジュールの別ランク／別のメモリ モジュール",
+  "这些是 AMD 内存控制器自己的数值，名称和 ZenTimings 里的一样；AMD 的记法和 Intel 不同，两边的数不能直接比较。每个通道只插一条单 rank 内存时，SD 和 DD 两项用不上。": "これらは AMD メモリ コントローラー独自の値で、名前は ZenTimings と同じです。AMD は Intel と数え方が違うため、数値を直接比べることはできません。各チャネルにシングルランクのメモリ モジュールが 1 枚だけの場合、SD と DD は使われません。"
 }

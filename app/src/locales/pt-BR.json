@@ -3645,5 +3645,7 @@
   "西数/闪迪 SSD 的固件用官方 Dashboard 升级，西数和闪迪拆分后由闪迪（Sandisk）发布": "O firmware de SSDs WD/SanDisk é atualizado com o Dashboard oficial, publicado pela Sandisk desde a separação entre WD e SanDisk",
   "其余 {size} 留给了硬件（固件、核显等），任务管理器里叫“为硬件保留的内存”": "Os outros {size} ficam reservados para o hardware (firmware, gráficos integrados etc.); o Gerenciador de Tarefas chama isso de “Reservado para hardware”",
   "Windows 可用 {size}": "Disponível para o Windows: {size}",
-  "{installed}（Windows 可用 {usable}）": "{installed} (disponível para o Windows: {usable})"
+  "{installed}（Windows 可用 {usable}）": "{installed} (disponível para o Windows: {usable})",
+  "同一 rank、同一 bank group / 同一 rank、不同 bank group / 同一条内存的另一个 rank / 另一条内存": "Mesmo rank e mesmo bank group / mesmo rank, bank group diferente / outro rank do mesmo módulo / outro módulo",
+  "这些是 AMD 内存控制器自己的数值，名称和 ZenTimings 里的一样；AMD 的记法和 Intel 不同，两边的数不能直接比较。每个通道只插一条单 rank 内存时，SD 和 DD 两项用不上。": "São os valores próprios do controlador de memória da AMD, com os mesmos nomes do ZenTimings. A AMD conta de forma diferente da Intel, então os números não podem ser comparados diretamente. Com um único módulo single rank por canal, SD e DD nunca são usados."
 }

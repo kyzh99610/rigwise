@@ -3532,6 +3532,7 @@ type Timings = {
   cl: number; rcd: number; rcd_wr: number | null; rp: number; ras: number; rc: number; cwl: number | null; wr: number | null; rtp: number | null;
   faw: number | null; rrd_s: number | null; rrd_l: number | null; wtr_s: number | null; wtr_l: number | null; rfc: number | null; rfc_ns: number | null;
   refi: number | null; cke: number | null; xp: number | null; rdrd: number[] | null; rdwr: number[] | null; wrrd: number[] | null; wrwr: number[] | null;
+  amd_turn: { rdrd: number[]; wrwr: number[]; rdwr: number; wrrd: number } | null;
 };
 type MemChannel = { label: string; dimms: number[]; ranks: number[]; t: Timings };
 type LiveTimings = { source: string; ddr: string; speed: number | null; gear: string; cmd_rate: string; bclk: number | null; channels: MemChannel[]; uniform: boolean; verified: boolean; note: string };
@@ -4085,6 +4086,17 @@ function memRing0(r: Ring0Hw) {
         h += `<details><summary>${esc(t("换向时序（turnaround）"))}</summary><div class="tbl" style="margin-top:8px"><table><tr><th></th><th>${esc(t("同 bank group / 不同 bank group / 不同 rank / 不同内存条"))}</th></tr>
           <tr><td>${esc(t("读→读 (RDRD)"))}</td><td class="mono">${q(c0.rdrd)}</td></tr><tr><td>${esc(t("读→写 (RDWR)"))}</td><td class="mono">${q(c0.rdwr)}</td></tr>
           <tr><td>${esc(t("写→读 (WRRD)"))}</td><td class="mono">${q(c0.wrrd)}</td></tr><tr><td>${esc(t("写→写 (WRWR)"))}</td><td class="mono">${q(c0.wrwr)}</td></tr></table></div></details>`;
+      } else if (c0.amd_turn) {
+        // AMD keeps one read→write and one write→read value and counts its own way, so its
+        // turnarounds go under AMD's register names rather than Intel's four columns
+        const a = c0.amd_turn;
+        const four = t("同一 rank、同一 bank group / 同一 rank、不同 bank group / 同一条内存的另一个 rank / 另一条内存");
+        const row = (what: string, names: string, v: string, meta: string) =>
+          `<tr><td>${esc(what)}<div class="mono muted small">${names}</div></td><td class="mono">${esc(v)}</td><td class="meta">${esc(meta)}</td></tr>`;
+        h += `<details><summary>${esc(t("换向时序（turnaround）"))}</summary><div class="tbl" style="margin-top:8px"><table><tr><th>${esc(t("时序"))}</th><th>${esc(t("数值"))}</th><th>${esc(t("是什么"))}</th></tr>
+          ${row(t("读→读 (RDRD)"), "tRDRDSCL / SC / SD / DD", a.rdrd.join(" / "), four)}${row(t("写→写 (WRWR)"), "tWRWRSCL / SC / SD / DD", a.wrwr.join(" / "), four)}
+          ${row(t("读→写 (RDWR)"), "tRDWR", String(a.rdwr), "")}${row(t("写→读 (WRRD)"), "tWRRD", String(a.wrrd), "")}</table></div>
+          <p class="muted small">${esc(t("这些是 AMD 内存控制器自己的数值，名称和 ZenTimings 里的一样；AMD 的记法和 Intel 不同，两边的数不能直接比较。每个通道只插一条单 rank 内存时，SD 和 DD 两项用不上。"))}</p></details>`;
       }
     }
     // the command rate is shown where its register is checked (Intel 12th–14th gen and Tiger Lake, AMD DDR4);

@@ -3645,5 +3645,7 @@
   "西数/闪迪 SSD 的固件用官方 Dashboard 升级，西数和闪迪拆分后由闪迪（Sandisk）发布": "威騰（WD）和 SanDisk SSD 的韌體用官方 Dashboard 升級，WD 和 SanDisk 分拆後由 SanDisk 發布",
   "其余 {size} 留给了硬件（固件、核显等），任务管理器里叫“为硬件保留的内存”": "其餘 {size} 留給了硬體（韌體、內顯等），工作管理員裡叫「硬體保留」",
   "Windows 可用 {size}": "Windows 可用 {size}",
-  "{installed}（Windows 可用 {usable}）": "{installed}（Windows 可用 {usable}）"
+  "{installed}（Windows 可用 {usable}）": "{installed}（Windows 可用 {usable}）",
+  "同一 rank、同一 bank group / 同一 rank、不同 bank group / 同一条内存的另一个 rank / 另一条内存": "同一 rank、同一 bank group / 同一 rank、不同 bank group / 同一條記憶體模組的另一個 rank / 另一條記憶體模組",
+  "这些是 AMD 内存控制器自己的数值，名称和 ZenTimings 里的一样；AMD 的记法和 Intel 不同，两边的数不能直接比较。每个通道只插一条单 rank 内存时，SD 和 DD 两项用不上。": "這些是 AMD 記憶體控制器自己的數值，名稱和 ZenTimings 裡的一樣；AMD 的記法和 Intel 不同，兩邊的數字不能直接比較。每個通道只插一條單 rank 記憶體模組時，SD 和 DD 兩項用不到。"
 }

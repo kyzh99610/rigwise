@@ -3645,5 +3645,7 @@
   "西数/闪迪 SSD 的固件用官方 Dashboard 升级，西数和闪迪拆分后由闪迪（Sandisk）发布": "WD/SanDisk SSD의 펌웨어는 공식 Dashboard로 업그레이드합니다. WD와 SanDisk가 분리된 뒤로는 Sandisk가 배포합니다",
   "其余 {size} 留给了硬件（固件、核显等），任务管理器里叫“为硬件保留的内存”": "나머지 {size}는 하드웨어(펌웨어, 내장 그래픽 등)용으로 예약되어 있습니다. 작업 관리자에서는 '하드웨어 예약'이라고 표시합니다",
   "Windows 可用 {size}": "Windows 사용 가능 {size}",
-  "{installed}（Windows 可用 {usable}）": "{installed} (Windows 사용 가능 {usable})"
+  "{installed}（Windows 可用 {usable}）": "{installed} (Windows 사용 가능 {usable})",
+  "同一 rank、同一 bank group / 同一 rank、不同 bank group / 同一条内存的另一个 rank / 另一条内存": "같은 랭크·같은 뱅크 그룹 / 같은 랭크·다른 뱅크 그룹 / 같은 메모리 모듈의 다른 랭크 / 다른 메모리 모듈",
+  "这些是 AMD 内存控制器自己的数值，名称和 ZenTimings 里的一样；AMD 的记法和 Intel 不同，两边的数不能直接比较。每个通道只插一条单 rank 内存时，SD 和 DD 两项用不上。": "AMD 메모리 컨트롤러 고유의 값이며, 이름은 ZenTimings와 같습니다. AMD는 Intel과 세는 방식이 달라 두 값을 직접 비교할 수 없습니다. 채널마다 싱글 랭크 메모리 모듈이 하나뿐이면 SD와 DD는 쓰이지 않습니다."
 }
