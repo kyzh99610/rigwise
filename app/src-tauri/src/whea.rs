@@ -420,7 +420,8 @@ fn apic_names() -> HashMap<u32, String> {
             #[cfg(target_arch = "x86_64")]
             let apic = {
                 use std::arch::x86_64::{__cpuid, __cpuid_count};
-                if __cpuid(0).eax >= 0xB {
+                // leaf 0xB is valid only when its first level reports processors (EBX[15:0])
+                if __cpuid(0).eax >= 0xB && __cpuid_count(0xB, 0).ebx & 0xFFFF != 0 {
                     __cpuid_count(0xB, 0).edx
                 } else {
                     __cpuid(1).ebx >> 24

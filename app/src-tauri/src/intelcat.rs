@@ -80,6 +80,10 @@ pub struct Offer {
     /// Intel software found by its MSI UpgradeCode, not a device: `instance` is "MSI:{GUID}" and
     /// `device` the installed product's name
     pub software: bool,
+    /// the parts of a version the scan compared (`newer`'s mask): the install check must compare
+    /// the same way ("O.O.X.X" = Intel's graphics build only)
+    #[serde(skip)]
+    pub mask: String,
 }
 
 /// `Offer.instance` of Intel software: "MSI:" + the catalog's GUID in braces, upper case.
@@ -312,7 +316,7 @@ fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev], sw: &d
         let can_install = file.is_some();
         let (options, silent) = file.map(|f| silent_args(&f.url)).unwrap_or_default();
         let pkg_date: String = p.display_release_date.chars().take(10).collect();
-        let offer = |instance: String, device: String, current: String, version: String, software: bool| Offer {
+        let offer = |instance: String, device: String, current: String, version: String, software: bool, mask: String| Offer {
             instance,
             device,
             current,
@@ -328,6 +332,7 @@ fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev], sw: &d
             options: options.clone(),
             silent,
             software,
+            mask,
         };
         for c in &p.components {
             let by_guid = c.detection_type.eq_ignore_ascii_case("Guid");
@@ -348,7 +353,7 @@ fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev], sw: &d
                         continue;
                     }
                     let name = if i.name.is_empty() { p.name.clone() } else { i.name };
-                    keep(&mut best, offer(format!("{SOFTWARE_PREFIX}{key}"), name, i.version, version.clone(), true));
+                    keep(&mut best, offer(format!("{SOFTWARE_PREFIX}{key}"), name, i.version, version.clone(), true, c.version_comparison_mask.clone()));
                 }
                 continue;
             }
@@ -359,7 +364,8 @@ fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev], sw: &d
                 if !newer_for(d, &version, &c.version_comparison_mask, &pkg_date) {
                     continue;
                 }
-                keep(&mut best, offer(d.instance.clone(), d.name.clone(), d.version.clone(), version.clone(), false));
+                let mask = if d.display { GRAPHICS_MASK.to_string() } else { c.version_comparison_mask.clone() };
+                keep(&mut best, offer(d.instance.clone(), d.name.clone(), d.version.clone(), version.clone(), false, mask));
             }
         }
     }
@@ -547,14 +553,17 @@ fn running(o: &Offer) -> String {
     }
 }
 
-/// Every device of the group runs the offered version or a newer one.
+/// Every device of the group runs the offered version or a newer one, compared as the scan did.
 fn all_in(group: &[Offer]) -> bool {
     !group.is_empty()
         && group.iter().all(|o| {
             let v = running(o);
-            !v.is_empty() && !newer(&o.version, &v, "")
+            !v.is_empty() && !newer(&o.version, &v, &o.mask)
         })
 }
+
+/// Intel graphics: only the build (the last two parts) is compared (`newer_for`).
+const GRAPHICS_MASK: &str = "O.O.X.X";
 
 /// Already done (another tool, or an earlier click): nothing to download.
 pub fn already_installed(group: &[Offer]) -> Option<ItemResult> {
@@ -771,7 +780,9 @@ fn fetch() -> Result<Cache, String> {
     if body.len() > MAX_ZIP {
         return Err(tr!("Intel 的驱动目录文件格式变了，读不了"));
     }
-    if let Some(h) = hash {
+    // without Intel's hash there is nothing to check the zip against: use the cached copy instead
+    let Some(h) = hash else { return Err(tr!("Intel 没有给出驱动目录的校验值，没法核对")) };
+    {
         use sha1::{Digest, Sha1};
         if hex::encode(Sha1::digest(&body)) != h {
             return Err(tr!("下载的驱动目录和 Intel 给的校验值不符"));

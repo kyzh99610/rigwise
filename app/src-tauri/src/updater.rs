@@ -383,11 +383,16 @@ pub fn check(app: Option<&AppHandle>) {
     });
     if let Err(e) = check_inner(app) {
         log(&tr!("检查机灵新版本失败：{e}", e));
-        set(app, |s| {
-            s.phase = "failed".into();
-            s.message = e;
-            s.checked = now();
-        });
+        // a new version already downloaded and checked stays ready: a check that failed later
+        // (offline for a while) must not hide the 重启并更新 button
+        let ready = READY.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|r| r.path.is_file());
+        if !ready {
+            set(app, |s| {
+                s.phase = "failed".into();
+                s.message = e;
+                s.checked = now();
+            });
+        }
     }
 }
 
@@ -584,8 +589,16 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
         log(&tr!("没能安装机灵 {version}：{e}", version = r.version, e));
         if r.path.is_file() {
             *READY.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+            return Err(e);
         }
-        return Err(e);
+        // the file is gone (the junk cleaner's 机灵下载残留, for one): download it again
+        set(Some(app), |s| {
+            s.phase = "checking".into();
+            s.percent = 0.0;
+        });
+        let a = app.clone();
+        std::thread::spawn(move || check(Some(&a)));
+        return Err(tr!("下载好的新版本安装包已经不在了（可能被清理掉了），正在重新下载，好了会再提示你"));
     }
     let app = app.clone();
     std::thread::spawn(move || {

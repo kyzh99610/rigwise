@@ -424,7 +424,11 @@ fn pi_version(v: &str) -> Option<([u32; 3], u32, String)> {
 /// SMBIOS "09/03/2026" (or already "2026-09-03") -> a date.
 pub fn bios_date(s: &str) -> Option<NaiveDate> {
     let s = s.trim();
-    NaiveDate::parse_from_str(s, "%m/%d/%Y").or_else(|_| NaiveDate::parse_from_str(s, "%Y-%m-%d")).ok()
+    // chrono's %Y takes "26" as the year 26: two-digit years go through known::bios_date
+    match crate::known::bios_date(s) {
+        Some((y, m, d)) => NaiveDate::from_ymd_opt(y as i32, m, d),
+        None => NaiveDate::parse_from_str(s, "%Y-%m-%d").ok(),
+    }
 }
 
 fn date(s: &str) -> Option<NaiveDate> {

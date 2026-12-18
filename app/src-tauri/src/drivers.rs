@@ -219,10 +219,7 @@ pub(crate) fn group_name(key: &str) -> String {
 
 /// SMBIOS BIOS release date ("11/29/2025", the registry copy Windows keeps) as YYYY-MM-DD.
 fn bios_date(s: &str) -> Option<String> {
-    let p: Vec<u32> = s.trim().split('/').map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
-    let [m, d, y] = p[..] else { return None };
-    let y = if y < 100 { 2000 + y } else { y };
-    ((1..=12).contains(&m) && (1..=31).contains(&d) && y >= 1990).then(|| format!("{y:04}-{m:02}-{d:02}"))
+    crate::known::bios_date(s).map(|(y, m, d)| format!("{y:04}-{m:02}-{d:02}"))
 }
 
 /// The BIOS's own version and date for the firmware device that is the BIOS: ESRT type 1 ("system
@@ -1091,6 +1088,12 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
         rep.send(item, "error", &r.message);
         return r;
     }
+    // the elevated app runs this file: only from the admin-only downloads folder
+    if util::private_dir().is_none() {
+        r.message = tr!("机灵的下载文件夹权限没设置好，为了安全不运行下载的安装程序");
+        rep.send(item, "error", &r.message);
+        return r;
+    }
     let dir = sub_dir("downloads").join(format!("nvidia_{}", st.latest));
     let _ = fs::create_dir_all(&dir);
     let fname = reqwest::Url::parse(&st.download_url)
@@ -1133,12 +1136,26 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
     }
 
     rep.send(item, "install", &tr!("正在安装显卡驱动（屏幕会黑几秒，属于正常现象，通常 3–8 分钟）…"));
+    // NVIDIA's self-extractor unpacks into %SystemDrive%\NVIDIA\DisplayDriver\<version>, and a
+    // folder made under C:\ lets every signed-in user change what is in it: a normal-rights program
+    // could swap setup.exe or a DLL between unpacking and the elevated run. So that folder is made
+    // admin-only first (one that isn't is moved aside and deleted: it only holds old unpacked
+    // drivers), and TEMP / TMP point into the admin-only downloads folder.
+    let unpack = PathBuf::from(format!("{}\\NVIDIA", util::system_drive()));
+    if let Err(e) = util::secure_scratch(&unpack) {
+        r.message = tr!("没能把 NVIDIA 的解压文件夹 {dir} 设成只有管理员能改，为了安全没有安装：{e}", dir = unpack.display(), e);
+        rep.send(item, "error", &r.message);
+        let _ = fs::remove_dir_all(&dir);
+        return r;
+    }
+    let temp = dir.join("tmp");
+    let _ = fs::create_dir_all(&temp);
     let mut cmd = Command::new(&file);
-    cmd.args(["-s", "-noreboot", "-noeula"]);
+    cmd.args(["-s", "-noreboot", "-noeula"]).env("TEMP", &temp).env("TMP", &temp);
     // our elevated window's WebView2 folder setting must not leak into the installer
     cmd.env_remove("WEBVIEW2_USER_DATA_FOLDER");
     let o = util::run_cmd(cmd, Duration::from_secs(45 * 60));
-    let (ok, reboot, msg) = match o {
+    let (mut ok, reboot, msg) = match o {
         Ok(o) if o.timed_out => (false, false, tr!("安装 45 分钟没结束，已停止")),
         Ok(o) => match o.code {
             Some(0) => (true, false, tr!("安装程序已完成")),
@@ -1148,21 +1165,36 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
         },
         Err(e) => (false, false, e),
     };
+    let mut msg = msg;
     r.reboot = reboot;
     if ok {
         rep.send(item, "check", &tr!("正在确认新驱动版本…"));
-        std::thread::sleep(Duration::from_secs(3));
-        let now = system::wmi()
-            .ok()
-            .map(|w| system::gpus(&w))
-            .and_then(|g| g.into_iter().find(|x| x.vendor == "nvidia").map(|x| x.friendly_version))
-            .unwrap_or_default();
+        // the card restarts with the new driver before the installer exits; give Windows a moment
+        let read = || {
+            system::wmi()
+                .ok()
+                .map(|w| system::gpus(&w))
+                .and_then(|g| g.into_iter().find(|x| x.vendor == "nvidia").map(|x| x.friendly_version))
+                .unwrap_or_default()
+        };
+        let mut now = String::new();
+        for _ in 0..6 {
+            std::thread::sleep(Duration::from_secs(5));
+            now = read();
+            if now == st.latest {
+                break;
+            }
+        }
         if now == st.latest {
             r.verified = true;
             r.checks.push(tr!("✔ 已确认：显卡驱动现在是 {now}", now));
-        } else {
+        } else if reboot || system::reboot_pending() {
             r.checks.push(tr!("ℹ 现在读到的版本是 {now}，重启后再确认", now));
             r.reboot = true;
+        } else {
+            // exit 0 alone is not proof: the card still runs the old driver and nothing waits for a restart
+            ok = false;
+            msg = tr!("安装程序结束了，但显卡还在用 {now}，没能确认装上了 {v}", now, v = st.latest);
         }
     }
     if s.delete_installers {

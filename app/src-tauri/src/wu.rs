@@ -385,7 +385,9 @@ fn install_with_progress(s: &IUpdateSession, coll: &IUpdateCollection, item: &st
         let res = i.EndInstall(&job).map_err(err)?;
         let code = res.ResultCode().unwrap_or(orcFailed);
         let reboot = res.RebootRequired().map(|b| b.as_bool()).unwrap_or(false);
-        if code == orcSucceeded || code == orcSucceededWithErrors {
+        // "succeeded with errors" is about the whole job: the update itself must have gone in
+        let own = res.GetUpdateResult(0).and_then(|u| u.ResultCode()).unwrap_or(code);
+        if code == orcSucceeded || (code == orcSucceededWithErrors && own == orcSucceeded) {
             Ok(reboot)
         } else {
             let per_update = res.GetUpdateResult(0).and_then(|u| u.HResult()).unwrap_or(0) as u32;
@@ -450,7 +452,7 @@ pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
             let title = u.Title().map(|b| b.to_string()).unwrap_or_default();
             let kbs = kbs_of(&u);
             let hit = ids.iter().position(|x| {
-                *x == uid || (x.starts_with("KB") && (kbs.contains(x) || title.contains(x.as_str())))
+                *x == uid || (x.starts_with("KB") && (kbs.contains(x) || has_kb(&title, x)))
             });
             if let Some(pos) = hit {
                 if found.insert(pos) {
@@ -612,4 +614,9 @@ mod tests {
         assert_eq!(shown_size(3 * GB, 2 * GB), 3 * GB);
         assert_eq!(shown_size(40 * GB, 500 * MB), 0);
     }
+}
+
+/// The title names exactly this KB ("KB504308" doesn't match "KB5043080").
+fn has_kb(title: &str, kb: &str) -> bool {
+    title.match_indices(kb).any(|(i, _)| !title[i + kb.len()..].starts_with(|c: char| c.is_ascii_digit()))
 }

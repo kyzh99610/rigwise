@@ -56,6 +56,10 @@ fn newest<'a>(times: impl IntoIterator<Item = &'a str>) -> String {
 
 /// Rated (XMP / EXPO) speed and CAS latency from a module's part number, for the common brands.
 pub fn decode_part(part: &str) -> Option<(u32, Option<u32>)> {
+    // the slices below count bytes: a part number with other characters is no brand's format
+    if !part.is_ascii() {
+        return None;
+    }
     let p = part.trim().to_uppercase();
     let digits = |s: &str, n: usize| -> Option<u32> { (s.len() >= n && s[..n].chars().all(|c| c.is_ascii_digit())).then(|| s[..n].parse().ok()).flatten() };
     let speed_ok = |s: u32| (1600..=12000).contains(&s);
@@ -160,7 +164,8 @@ fn is_intel(h: &HwInfo) -> bool {
 /// NVIDIA cards with DLSS Frame Generation: GeForce RTX 40 and 50 series, desktop and laptop.
 fn frame_gen_card(name: &str) -> bool {
     let n = name.to_uppercase();
-    n.split("RTX ").skip(1).any(|r| {
+    // workstation cards ("RTX 4000 Ada Generation", "RTX 5000 Ada") carry the same digits
+    n.contains("GEFORCE") && n.split("RTX ").skip(1).any(|r| {
         let d: String = r.chars().take_while(|c| c.is_ascii_digit()).collect();
         d.len() == 4 && (d.starts_with('4') || d.starts_with('5'))
     })
@@ -929,9 +934,13 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 &[&tr!("少数游戏本的 BIOS 或厂商控制软件里有内存超频开关，有的话可以打开，开完跑一轮内存稳定性测试")],
             ));
         } else if cfg > 0 && rs > cfg + 100 {
+            // a warning only with an XMP / EXPO rating (part number or SPD): SMBIOS "Speed" alone may
+            // be the module's JEDEC speed, which a platform that supports less (DDR5-5600 sticks on
+            // a 4800 platform) runs below without any profile to switch on
+            let trusted = from_part || spd_best.is_some();
             t.push(tip(
                 "3c72adcd",
-                "warn",
+                if trusted { "warn" } else { "info" },
                 &tr!("内存"),
                 &tr!("内存只跑在 {cfg} MT/s，标称能到 {rs} MT/s", cfg, rs),
                 &{
@@ -943,7 +952,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                     } else if spd_best.is_some() {
                         tr!("内存条的 SPD 里标的速度是 {rs}{cl}，但现在按保守默认值运行，少了约 {pct}% 的带宽。这通常是 BIOS 里没开 {profile}。", rs, cl, pct, profile)
                     } else {
-                        tr!("内存条标的速度是 {rs}{cl}，但现在按保守默认值运行，少了约 {pct}% 的带宽。这通常是 BIOS 里没开 {profile}。", rs, cl, pct, profile)
+                        tr!("内存条报告的最高速度是 {rs}{cl}，现在跑在 {cfg}，少了约 {pct}% 的带宽。可能是 BIOS 里没开 {profile}，也可能是处理器或主板只支持到现在这个速度。", rs, cl, cfg, pct, profile)
                     }
                 },
                 &[
@@ -999,8 +1008,25 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             }
         }
         let n = mods.len();
-        if n == 1 && h.board.laptop && mods[0].soldered() {
+        // Intel N-series (Alder Lake-N, Twin Lake) has one memory channel by design
+        let one_channel_cpu = h.cpu.name.to_ascii_uppercase().split(|c: char| c.is_whitespace() || c == '-').any(|w| {
+            matches!(w, "N50" | "N95" | "N97" | "N100" | "N150" | "N200" | "N250" | "N300" | "N305" | "N350" | "N355")
+        });
+        if n == 1 && one_channel_cpu {
+            // nothing to add: the processor has a single channel
+        } else if n == 1 && h.board.laptop && mods[0].soldered() {
             t.push(tip("a5c19af3", "info", &tr!("内存"), &tr!("内存是单通道的"), &tr!("这台笔记本的内存焊在主板上，带宽只有双通道的一半，游戏帧数和核显性能会受影响。"), &[]));
+        } else if n == 1 && (mods[0].soldered() || (h.cpu.mobile && !h.board.laptop)) {
+            // a mini PC (laptop processor, desktop case): often one slot only, or soldered memory;
+            // worth knowing, not a fault
+            t.push(tip(
+                "a5c19af3",
+                "info",
+                &tr!("内存"),
+                &tr!("内存是单通道的"),
+                &tr!("只有一根内存条（或一组焊在主板上的内存），带宽只有双通道的一半，游戏帧数和核显性能会受影响。迷你主机和品牌机常常只有一个内存插槽。"),
+                &[&tr!("看说明书或拆开后盖，有空的内存插槽就加一根同频率、同容量的内存条")],
+            ));
         } else if n == 1 {
             let how: Vec<String> = if h.board.laptop {
                 vec![tr!("先看这台笔记本有没有空的内存插槽（有的机型只有一个）"), tr!("有空槽就加一根同频率、同容量的 SO-DIMM 内存条")]
@@ -1424,6 +1450,10 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             }
         }
     }
+    // booted the legacy way: Secure Boot needs a GPT system disk and UEFI boot first, otherwise
+    // the PC no longer starts Windows once it is switched on
+    let legacy = !b.firmware.is_empty() && b.firmware != "UEFI";
+    let legacy_step = tr!("这台电脑现在是用传统 BIOS（Legacy / CSM）方式启动的，直接打开安全启动会进不了系统：先备份重要文件，用 Windows 自带的 MBR2GPT 把系统盘转成 GPT，再在 BIOS 里关掉 CSM、改成 UEFI 启动，然后才能开安全启动");
     if b.secure_boot_off && h.os.vanguard && win11 {
         // Riot: on Windows 11 Vanguard needs Secure Boot and TPM 2.0, else VAN 9003 / 9001
         // (support-valorant.riotgames.com, "Troubleshooting the VAN 9001, VAN 9003, or VAN 9090 Error on
@@ -1435,7 +1465,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             &tr!("安全启动没开，《无畏契约》在 Windows 11 上进不了游戏"),
             &tr!("这台电脑装了 Riot Vanguard（《无畏契约》的反作弊）。在 Windows 11 上它要求打开安全启动（Secure Boot）和 TPM 2.0，没开时游戏会报 VAN 9003 错误。开了也能挡住一类启动阶段的恶意软件。"),
             &[
-                &tr!("BIOS 里找到 Secure Boot，把 OS Type 设为 Windows UEFI mode，密钥选默认（Install default keys）"),
+                &if legacy { legacy_step.clone() } else { tr!("BIOS 里找到 Secure Boot，把 OS Type 设为 Windows UEFI mode，密钥选默认（Install default keys）") },
                 &tr!("改完重启，再打开游戏；还报 VAN 9003 的话，先把 BIOS 更新到最新：旧 BIOS 可能显示已开启，但通不过 Vanguard 的检查"),
             ],
         ));
@@ -1446,7 +1476,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             &tr!("主板"),
             &tr!("安全启动（Secure Boot）没开"),
             &tr!("部分网游的反作弊（如《无畏契约》《战地 6》）要求开启，开了也能挡住一类启动阶段的恶意软件。"),
-            &[&tr!("BIOS 里找到 Secure Boot，把 OS Type 设为 Windows UEFI mode，密钥选默认（Install default keys）")],
+            &[&if legacy { legacy_step.clone() } else { tr!("BIOS 里找到 Secure Boot，把 OS Type 设为 Windows UEFI mode，密钥选默认（Install default keys）") }],
         ));
     }
     if b.tpm_missing {
@@ -2463,6 +2493,10 @@ mod tests {
         assert!(!m.how.iter().any(|s| s.contains("Profile 1")), "{:?}", m.how);
         h.board.laptop = false;
         h.cpu.mobile = false;
+        let m = super::tips(&h, false).into_iter().find(|x| x.title.contains("2666")).unwrap();
+        // the rating is SMBIOS's (the part number isn't decoded): the platform may be the limit
+        assert_eq!(m.level, "info");
+        h.memory.modules = vec![ddr4("F4-3600C16D-16GTZNC", "DIMM", 3600, 2666), ddr4("F4-3600C16D-16GTZNC", "DIMM", 3600, 2666)];
         let m = super::tips(&h, false).into_iter().find(|x| x.title.contains("2666")).unwrap();
         assert_eq!(m.level, "warn");
     }

@@ -226,9 +226,11 @@ fn installable(url: &str, version: &str) -> bool {
 }
 
 /// The installed AMD Chipset Software version, straight from the uninstall entries (cheap enough
-/// to ask every few seconds while AMD's installer runs).
+/// to ask every few seconds while AMD's installer runs): the highest, in case an old entry was
+/// left behind beside the new one.
 fn installed_version() -> String {
     let hk = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let mut best = String::new();
     for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
         let Ok(root) = hk.open_subkey_with_flags(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", KEY_READ | view) else { continue };
         for name in root.enum_keys().flatten() {
@@ -236,13 +238,13 @@ fn installed_version() -> String {
             let display: String = k.get_value("DisplayName").unwrap_or_default();
             if display.to_ascii_lowercase().starts_with("amd chipset software") {
                 let v: String = k.get_value("DisplayVersion").unwrap_or_default();
-                if !v.is_empty() {
-                    return v;
+                if !v.is_empty() && (best.is_empty() || crate::catdrv::ver_cmp(&v, &best) == std::cmp::Ordering::Greater) {
+                    best = v;
                 }
             }
         }
     }
-    String::new()
+    best
 }
 
 fn result_for(o: &Offer) -> ItemResult {

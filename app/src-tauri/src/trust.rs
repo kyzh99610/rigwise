@@ -340,8 +340,9 @@ fn parse_time(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s).ok().map(|t| t.with_timezone(&Utc))
 }
 
-/// When `version` of `id` was added to Microsoft's winget catalogue (the oldest commit in its
-/// folder of microsoft/winget-pkgs). Cached: the date never changes.
+/// When `version` of `id` last changed in Microsoft's winget catalogue (the newest commit in its
+/// folder of microsoft/winget-pkgs, usually the one that added it). Cached once read, so a change
+/// to the manifest after the first lookup isn't seen.
 fn catalog_date(id: &str, version: &str) -> Option<DateTime<Utc>> {
     let k = key(id, version);
     if let Some(t) = load::<Dates>(&dates_file()).catalog.get(&k).and_then(|s| parse_time(s)) {
@@ -369,7 +370,10 @@ fn catalog_date(id: &str, version: &str) -> Option<DateTime<Utc>> {
         return None;
     }
     let v: serde_json::Value = r.json().ok()?;
-    let s = v.as_array()?.last()?["commit"]["committer"]["date"].as_str()?.to_string();
+    // the newest commit that touched this version's manifests (GitHub lists newest first): a later
+    // commit that changed the installer's hash (an unversioned vendor URL, Logitech) starts the wait
+    // again for the new file
+    let s = v.as_array()?.first()?["commit"]["committer"]["date"].as_str()?.to_string();
     let t = parse_time(&s)?;
     let _g = LOCK.lock();
     let f = dates_file();
