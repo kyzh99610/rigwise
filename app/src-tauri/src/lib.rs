@@ -821,7 +821,7 @@ async fn uninstall_app(app: AppHandle, state: State<'_, AppState>, target: unins
     let guard = begin(&state, tr!("卸载软件"))?;
     blocking(move || {
         let _g = guard;
-        uninstall::uninstall(&target, &Reporter::new(&app, "apps"))
+        uninstall::uninstall(&target, &Reporter::new(&app, "uninstall"))
     })
     .await?
 }
