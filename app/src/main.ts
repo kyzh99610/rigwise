@@ -98,6 +98,8 @@ type Settings = {
 type UpdateStatus = {
   current: string; phase: "idle" | "checking" | "up_to_date" | "downloading" | "verifying" | "ready" | "manual" | "failed";
   version: string; notes: string; page: string; percent: number; message: string; checked: string; updated_to: string; cannot_install: string;
+  /** a check runs now (with a download ready, `phase` stays "ready" meanwhile) */
+  checking?: boolean;
 };
 type Ring0Status = {
   state: string; installed: boolean; version: string; driver_version: string; admin: boolean; enabled: boolean; message: string;
@@ -2927,10 +2929,11 @@ function updateSettings() {
   let h = `<h2 id="set-about">${esc(t("关于和更新"))}</h2><div class="panel">`;
   if (s) h += toggle("auto_update", t("自动检查并下载新版本"), t("每 6 小时到 GitHub 查一次。下载好后先核对机灵的更新签名、SHA-256 和数字签名，再用 Defender 扫描；你点“重启并更新”才会安装，装好后自动重新打开。"));
   if (u) {
-    const working = u.phase === "checking" || u.phase === "downloading" || u.phase === "verifying";
+    const working = u.phase === "checking" || u.phase === "downloading" || u.phase === "verifying" || !!u.checking;
     const head = t("机灵 RigWise {version}", { version: u.current });
     let btn = `<button class="btn sm" data-act="update-check" ${working ? "disabled" : ""}>${working ? `<span class="spin"></span> ` : ""}${esc(t("检查更新"))}</button>`;
-    if (u.phase === "ready" && !u.cannot_install) btn = `<button class="btn sm primary" data-act="update-install">${esc(t("重启并更新"))}</button>`;
+    // 检查更新 stays next to 重启并更新: a copy left open for days may hold a version that has been replaced since
+    if (u.phase === "ready" && !u.cannot_install) btn += `<button class="btn sm primary" data-act="update-install">${esc(t("重启并更新"))}</button>`;
     if (u.phase === "manual") btn = `<button class="btn sm primary" data-act="url" data-url="${esc(u.page)}">${esc(t("打开发布页"))}</button>`;
     const when = u.checked ? t("上次检查：{time}", { time: u.checked }) : "";
     h += `<div class="setting"><div class="grow"><div class="t">${esc(head)}</div><div class="d">${esc(when || t("还没有检查过"))}</div></div>${btn}</div>`;
@@ -2952,7 +2955,11 @@ function updateSettings() {
 }
 
 async function checkUpdate() {
-  if (S.update) { S.update.phase = "checking"; S.update.message = t("正在检查新版本…"); render(); }
+  if (S.update) {
+    if (S.update.phase === "ready") S.update.checking = true;
+    else { S.update.phase = "checking"; S.update.message = t("正在检查新版本…"); }
+    render();
+  }
   try {
     S.update = await invoke<UpdateStatus>("update_check");
   } catch (e) {
@@ -2980,8 +2987,14 @@ async function installUpdate() {
   if (r === "extra") { await showUpdateNotes(); return void installUpdate(); }
   if (r !== "ok") return;
   try {
-    await invoke("update_install");
-    toast(t("正在启动安装程序…"));
+    // before it installs, the backend asks GitHub once more: a still newer version is downloaded instead
+    const later = await invoke<string | null>("update_install");
+    if (later) {
+      toast(later);
+      try { S.update = await invoke<UpdateStatus>("update_status"); } catch { /* the "update" event follows */ }
+      renderBanners();
+      if (S.page === "settings") render();
+    } else toast(t("正在启动安装程序…"));
   } catch (e) {
     toast(errText(e), "bad");
     try { S.update = await invoke<UpdateStatus>("update_status"); } catch { /* keep */ }
@@ -3500,7 +3513,7 @@ type Battery = {
   name: string; maker: string; chemistry: string; chemistry_name: string; design: number; full: number; remaining: number;
   health: number | null; cycles: number | null; rate: number | null; voltage: number; on_ac: boolean; charging: boolean; no_wear_data: boolean;
 };
-type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; chip: string; arch: string; spec: { shaders: number; units: number; bus: number | null } | null; mem_bus: number | null; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null; bar: number; rebar: boolean | null };
+type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; chip: string; arch: string; spec: { shaders: number; units: number; bus: number | null } | null; mem_bus: number | null; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null; bar: number; rebar: boolean | null; integrated?: boolean };
 /** One L3 cache and the cores sharing it (a CCD on Ryzen); `vcache` = the stacked 3D V-Cache */
 type L3Domain = { size_kb: number; lps: number[]; cores: number[]; cores_text: string; vcache: boolean };
 /** AMD's 3D V-Cache Performance Optimizer; `summary` and `apps` arrive translated */
@@ -3865,9 +3878,15 @@ function pageHardware() {
   // reserved for the hardware: firmware, integrated graphics), which Task Manager shows as "31.7 GB"
   const installed = m.modules.reduce((s, x) => s + x.size, 0);
   const usable = installed > m.total + 1048576 ? m.total : 0;
+  // most of it is often the integrated graphics' memory, which the BIOS takes from the sticks (the
+  // 8700G's 780M: 2 GB of the 2.71 GB that 64 GB leaves out)
+  const igpu = hw.gpus.find((g) => g.integrated && g.vram > 0 && g.vram <= installed - usable);
+  const reserved = !usable ? "" : igpu
+    ? t("其余 {size} 留给了硬件，任务管理器里叫“为硬件保留的内存”。其中 {vram} 是 BIOS 划给核显 {gpu} 的显存，大小在 BIOS 里设置", { size: fmtSize(installed - usable), vram: vramSize(igpu.vram), gpu: igpu.name })
+    : t("其余 {size} 留给了硬件（固件、核显等），任务管理器里叫“为硬件保留的内存”", { size: fmtSize(installed - usable) });
   h += `<h2>${esc(t("内存"))}</h2><div class="panel">
     <div class="big">${installed ? capSize(installed) : fmtSize(m.total)} ${esc(m.modules[0]?.kind ?? "")}</div>
-    <div class="chips">${[m.channels, m.slots ? t("插槽 {used}/{total}", { used, total: m.slots }) : "", m.max_capacity ? t("主板最大支持 {size}", { size: capSize(m.max_capacity) }) : ""].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}${usable ? `<span class="chip" title="${esc(t("其余 {size} 留给了硬件（固件、核显等），任务管理器里叫“为硬件保留的内存”", { size: fmtSize(installed - usable) }))}">${esc(t("Windows 可用 {size}", { size: fmtSize(usable) }))}</span>` : ""}<span class="chip" id="hw-mem-load" title="${esc(`${fmtSize(m.used)} / ${fmtSize(m.total)}`)}">${esc(t("已用 {n}%", { n: H.memLoad ?? m.load }))}</span></div>
+    <div class="chips">${[m.channels, m.slots ? t("插槽 {used}/{total}", { used, total: m.slots }) : "", m.max_capacity ? t("主板最大支持 {size}", { size: capSize(m.max_capacity) }) : ""].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}${usable ? `<span class="chip" title="${esc(reserved)}">${esc(t("Windows 可用 {size}", { size: fmtSize(usable) }))}</span>` : ""}<span class="chip" id="hw-mem-load" title="${esc(`${fmtSize(m.used)} / ${fmtSize(m.total)}`)}">${esc(t("已用 {n}%", { n: H.memLoad ?? m.load }))}</span></div>
     ${used ? `<div class="tbl" style="margin-top:12px"><table><tr><th>${esc(t("插槽"))}</th><th>${esc(t("容量"))}</th><th>${esc(t("品牌 / 型号"))}</th><th>${esc(t("标称速度"))}</th><th>${esc(t("正在运行"))}</th><th>${esc(t("额定时序"))}</th><th>Rank</th></tr>
       ${m.modules.map((x) => {
         // the backend already settled the rating (part number first: some boards echo the running speed in SMBIOS)
@@ -3890,7 +3909,7 @@ function pageHardware() {
     const rebar = g.rebar == null ? "" : `${esc(g.rebar ? t("已开启") : t("未开启"))}<span class="muted small">${esc(t("（{size} 窗口）", { size: fmtSize(g.bar) }))}</span>`;
     h += `<div class="panel" style="margin-bottom:10px"><div class="big">${esc(g.name)}</div>
       <div class="kv-grid">
-        ${kv(t("显存"), g.vram ? vramSize(nv?.mem_total || g.vram) : "")}
+        ${kv(t("显存"), g.vram ? `${vramSize(nv?.mem_total || g.vram)}${g.integrated ? `<span class="muted small">${esc(t("（BIOS 从内存里划出来的）"))}</span>` : ""}` : "")}
         ${kv(t("驱动版本"), esc(nv?.driver || g.driver))}
         ${kv(t("驱动日期"), esc(g.driver_date))}
         ${g.chip ? kv(t("图形芯片"), esc(`${g.chip} · ${g.arch}`)) : ""}
@@ -4062,7 +4081,8 @@ function timingRows(tm: Timings) {
     [tm.rfc4 != null ? "tRFC2 / tRFC4" : "tRFC2", tm.rfc2 != null ? `${tm.rfc2}${tm.rfc4 != null ? ` / ${tm.rfc4}` : ""}` : "—", t("细粒度刷新（刷新次数加倍、每次更短）时的停工时间")],
     ["tRFCsb", n(tm.rfcsb), t("只刷新一个 bank（同 bank 刷新）时的停工时间，其他 bank 照常工作")],
     ["tREFI", n(tm.refi), t("多久刷新一次，越长越好（但太长内存热了会出错）")],
-    // DDR5 has no CKE pin, so AMD DDR5 shows tXP alone
+    // tCKE only when the controller holds one: DDR5 has no CKE pin, yet the 8700G's BIOS sets 6 (as HWiNFO
+    // shows) while the 9700X's field is 0
     tm.cke != null ? ["tCKE / tXP", `${tm.cke} / ${tm.xp}`, t("省电模式进出")] : ["tXP", n(tm.xp), t("退出省电模式到可以发命令")],
     ["tCPDED", n(tm.cpded), t("进入省电模式后到停止发命令之间要等的时间")],
   ];
@@ -4257,8 +4277,11 @@ function monDash(s: Snapshot) {
     const total = s.mem.total / 1073741824;
     tiles.push(tile("mem_used", t("内存"), `${fx(mu.value, 1)} <span class="muted small">/ ${fx(total, 0)} GB</span>`, total, total > 0 && mu.value / total > 0.9));
   }
-  // NVIDIA and AMD discrete cards; an AMD APU's graphics only when there is no other card
-  const amdShown = s.amd.some((a) => !a.integrated) || s.gpus.length ? s.amd.filter((a) => !a.integrated) : s.amd;
+  // NVIDIA and AMD discrete cards; an AMD APU's graphics only when there is no other card or when a display
+  // hangs on it: the 8700G test PC's only monitor is on the 780M, which does the desktop's work while the
+  // RX 9070 XT idles at 0 %, and the tiles showed only the idle card
+  const drives = (name: string) => H.hw?.displays?.some((d) => !d.indirect && sameGpu(d.gpu, name)) ?? false;
+  const amdShown = s.amd.some((a) => !a.integrated) || s.gpus.length ? [...s.amd.filter((a) => !a.integrated), ...s.amd.filter((a) => a.integrated && drives(a.name))] : s.amd;
   // up to four cards (a multi-GPU workstation); identical cards arrive numbered " #1", " #2" … by slot
   const cards = [...s.gpus.map((g) => ({ key: `gpu${g.index}`, name: g.name })), ...amdShown.map((a) => ({ key: `amd${a.index}`, name: a.name }))].slice(0, 4);
   for (const c of cards) {

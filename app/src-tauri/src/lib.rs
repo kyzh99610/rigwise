@@ -193,7 +193,7 @@ async fn update_check(app: AppHandle) -> Result<updater::Status, String> {
 }
 
 #[tauri::command]
-async fn update_install(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+async fn update_install(app: AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
     if let Some(cur) = state.busy.lock().ok().and_then(|b| b.clone()) {
         return Err(tr!("正在{cur}，请等它完成再操作", cur));
     }

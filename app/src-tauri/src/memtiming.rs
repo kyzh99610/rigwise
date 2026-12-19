@@ -594,14 +594,17 @@ pub fn amd_channel(g: impl Fn(u64) -> u32, ddr5: bool, tck_ns: Option<f64>) -> T
         let f = |lo, hi| reg.and_then(|v| nz(bits(v, lo, hi)));
         (f(0, 10), f(11, 21), f(22, 31), None)
     };
-    // power-down: tCKE [28:24] (DDR5 has no CKE pin: 0 there, as HWiNFO leaves it empty), tCPDED
-    // [20:16] (DDR4 [19:16]), tXP [5:0] (ZenStates-Core; the 9700X: 13 / 20 as HWiNFO shows)
+    // power-down: tCKE [28:24], tCPDED [20:16] (DDR4 [19:16]), tXP [5:0] (ZenStates-Core; the 9700X:
+    // 13 / 20 as HWiNFO shows). DDR5 has no CKE pin, yet the 8700G's BIOS puts 6 in the tCKE field
+    // and HWiNFO shows tCKE 6 there; the 9700X's field is 0 and HWiNFO leaves it empty, so it shows
+    // when it isn't 0 (Phoenix 0x060F0D17: tCKE 6, tCPDED 15, tXP 23, 2026-12-18)
     let pd = r(0x254);
     // tREFI is 0x230 [15:0] on both (DDR5 per ZenStates-Core: 10126 at 5200 on the 9700X = 3.9 µs, JEDEC's)
     let refi = Some(bits(r(0x230), 0, 15)).filter(|v| *v > 0 && *v < 0xFFFF);
     // turnarounds: DDR5 widens read→read SCL, write→write SD and read→write (ZenStates-Core's
     // DDR4 / DDR5 dictionaries); the 9700X's values are HWiNFO's (tRDRD 6 / 1 / 12 / 12, tWRWR
-    // 19 / 1 / 10 / 10, tRDWR 19, tWRRD 8). DDR4 on the 5980HX: HWiNFO showed the same turnarounds and
+    // 19 / 1 / 10 / 10, tRDWR 19, tWRRD 8), and so are the 8700G's (Phoenix, dual-rank DDR5-6000:
+    // tRDRD 8 / 1 / 14 / 14, tWRWR 23 / 1 / 13 / 13, tRDWR 22, tWRRD 6 on both UMCs). DDR4 on the 5980HX: HWiNFO showed the same turnarounds and
     // tCKE / tXP / tCPDED on both channels, and the fields JEDEC fixes in this block read as JEDEC sets
     // them (0x22C tZQoper 512 / tZQCS 128, 0x234 tMOD 24 / tMRD 8, 0x238 tDLLK 1024 / tXS = tRFC + 10 ns)
     let (rr, ww, rw) = (r(0x220), r(0x224), r(0x228));
@@ -632,7 +635,7 @@ pub fn amd_channel(g: impl Fn(u64) -> u32, ddr5: bool, tck_ns: Option<f64>) -> T
         rfc2,
         rfc4,
         rfcsb,
-        cke: nz(bits(pd, 24, 28)).filter(|_| !ddr5),
+        cke: nz(bits(pd, 24, 28)),
         xp: nz(bits(pd, 0, 5)),
         cpded: nz(bits(pd, 16, if ddr5 { 20 } else { 19 })),
         amd_turn,
@@ -643,12 +646,13 @@ pub fn amd_channel(g: impl Fn(u64) -> u32, ddr5: bool, tck_ns: Option<f64>) -> T
 /// The offset of the timing registers the controller runs now. On DDR5 the registers 0x200–0x2DF
 /// exist once per memory P-state, 0x100 apart, and DebugMisc 0xD6C [2:0] names the running one;
 /// a set counts only when its memory clock isn't 0 (ZenStates-Core `Ddr5Timings.MapRegisterAddress`).
-/// Pure: `g` reads at an offset from the UMC base.
+/// Phoenix (8700G) has no such register: 0xD6C reads 0xFFFFFFFF in both UMCs, and the base set is
+/// the one HWiNFO shows. Pure: `g` reads at an offset from the UMC base.
 pub fn amd_pstate_offset(g: impl Fn(u64) -> Option<u32>, ddr5: bool) -> u64 {
     if !ddr5 {
         return 0;
     }
-    match g(0xD6C).map(|v| (v & 7) as u64) {
+    match g(0xD6C).filter(|v| *v != 0xFFFF_FFFF).map(|v| (v & 7) as u64) {
         Some(p @ 1..=3) if g(0x200 + p * 0x100).is_some_and(|c| c & 0xFFFF != 0) => p * 0x100,
         _ => 0,
     }
@@ -841,10 +845,15 @@ mod tests {
         assert_eq!(amd_umcs(0x19, 0x11), 4); // EPYC Genoa: unchanged
     }
 
-    /// UMC 0 on a Ryzen 7 8700G (MSI B850M POWER, 2 × KF556C36-32 set to 6000 by hand), ring0-diag
-    /// 2026-12-13: same layout as Raphael; HWiNFO showed the same 32-38-38-96, tRC 134, tRFC 480.
+    /// UMC 0 on a Ryzen 7 8700G (MSI B850M POWER, 2 × KF556C36-32 dual-rank in A2 / B2, set to 6000
+    /// by hand), ring0-diag 2026-12-18 (UMC 1 reads the same): same layout as Raphael. HWiNFO 8.60's
+    /// Memory Timings window (MC #0 and MC #1) showed the same 32-38-38-96, tRC 134, tCWL 30, tWR 90,
+    /// tWTR 8 / 30, tRFC / tRFC2 / tRFCsb 480 / 480 / 390, tREFI 11677, tCKE 6, tCPDED 15, tXP 23,
+    /// CR 1 and the turnarounds asserted below.
     fn phoenix_umc(o: u64) -> u32 {
         match o {
+            0x008 => 0x00000001, // CS 2 enabled
+            0x00C => 0x00000201, // CS 3 enabled
             0x200 => 0xC0C50BB8,
             0x204 => 0x26266020,
             0x208 => 0x00260086,
@@ -853,21 +862,40 @@ mod tests {
             0x214 => 0x001E081E,
             0x218 => 0x0000005A,
             0x21C => 0x00000002,
+            0x220 => 0x08010E0E,
+            0x224 => 0x17010D0D,
+            0x228 => 0x01001606,
+            0x230 => 0x00002D9D,
+            0x254 => 0x060F0D17,
             0x260 => 0x00C00138,
+            0x264 => 0x00C00138,
             0x268 => 0x01E001E0,
+            0x26C => 0x01E001E0,
+            0x2C8 => 0x005A0186,
+            0x2CC => 0x005A0186,
+            0xD6C => 0xFFFFFFFF, // no DebugMisc on Phoenix
             _ => 0,
         }
     }
 
     #[test]
     fn amd_phoenix_decode() {
-        let (speed, _, _) = amd_speed(phoenix_umc(0x200), true);
+        let (speed, gdm, cr) = amd_speed(phoenix_umc(0x200), true);
         assert_eq!(speed, Some(6000.0));
+        // CR 1T as HWiNFO shows; HWiNFO doesn't show GDM, so bit 18's "on" is unconfirmed here
+        assert_eq!((gdm.as_str(), cr.as_str()), ("GDM 开", "1T"));
+        assert_eq!(amd_pstate_offset(|o| Some(phoenix_umc(o)), true), 0);
         let t = amd_channel(phoenix_umc, true, speed.map(|s| 2000.0 / s));
         assert_eq!(t.short(), "32-38-38-96");
         assert_eq!(t.rc, 134); // tRAS + tRP
+        assert_eq!((t.cwl, t.wr, t.wtr_s, t.wtr_l), (Some(30), Some(90), Some(8), Some(30)));
         assert_eq!(t.rfc, Some(480));
         assert_eq!(t.rfc_ns, Some(160.0));
+        assert_eq!((t.rfc2, t.rfcsb, t.refi), (Some(480), Some(390), Some(11677)));
+        assert_eq!((t.cke, t.cpded, t.xp), (Some(6), Some(15), Some(23)));
+        // HWiNFO: same chipselect 1, same bank group 8 / 23, "different bank group" (AMD's SD) 14 / 13,
+        // different DIMM 14 / 13; read→write 22 and write→read 6 in every column
+        assert_eq!(t.amd_turn, Some(AmdTurn { rdrd: [8, 1, 14, 14], wrwr: [23, 1, 13, 13], rdwr: 22, wrrd: 6 }));
     }
 
     #[test]
@@ -1007,6 +1035,8 @@ mod tests {
         assert_eq!(amd_pstate_offset(|o| Some(if o == 0xD6C { 1 } else { 0 }), true), 0);
         assert_eq!(amd_pstate_offset(|o| Some(if o == 0xD6C { 5 } else { 0x0A28 }), true), 0);
         assert_eq!(amd_pstate_offset(|_| None, true), 0);
+        // Phoenix: the register reads all ones (7 would be out of range anyway; say it outright)
+        assert_eq!(amd_pstate_offset(|o| Some(if o == 0xD6C { 0xFFFF_FFFF } else { 0x0A28 }), true), 0);
     }
 
     /// UMC 0 registers read on a Ryzen 9 5980HX (Cezanne) with 2 × Kingston KF3200C20S4/16G
