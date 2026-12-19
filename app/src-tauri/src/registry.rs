@@ -837,7 +837,12 @@ pub fn restore(name: &str) -> Result<String, String> {
             let risky: Vec<crate::leftovers::RegProgram> = crate::leftovers::programs_in_reg(f).into_iter().filter(|p| !crate::leftovers::reg_program_safe(p)).collect();
             if !risky.is_empty() {
                 bad += 1;
+                // one note per key: App Paths names its program and its Path folders
+                let mut seen = std::collections::HashSet::new();
                 for p in risky {
+                    if !seen.insert(p.name.to_lowercase()) {
+                        continue;
+                    }
                     let (name, image) = (p.name, p.program);
                     notes.push(if p.kind == "service" {
                         tr!("服务 {name} 没有还原：它的程序 {image} 所在的文件夹已经不在了，或者普通程序也能改，用管理员权限把它建回去会让放到那里的任何程序以系统权限运行", name, image)
