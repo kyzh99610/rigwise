@@ -3676,5 +3676,20 @@
   "颗粒版本": "Révision de die",
   "{rev}-die（SPD 记录 0x{hex}）": "{rev}-die (octet SPD 0x{hex})",
   "SPD 记录 0x{hex}，不是版本字母": "octet SPD 0x{hex}, pas une lettre de révision",
-  "颗粒版本是内存条厂商写进 SPD 的“DRAM Stepping”字节，按字母读（0x41 = A），HWiNFO 显示的也是它。这一项是选填的，偶尔也有厂商写错；没写的内存条就不显示。": "La révision de die est l'octet « DRAM Stepping » que le fabricant du module écrit dans le SPD, lu comme une lettre (0x41 = A) ; HWiNFO affiche le même octet. Ce champ est facultatif et parfois mal rempli ; les barrettes qui le laissent vide n'affichent rien ici."
+  "颗粒版本是内存条厂商写进 SPD 的“DRAM Stepping”字节，按字母读（0x41 = A），HWiNFO 显示的也是它。这一项是选填的，偶尔也有厂商写错；没写的内存条就不显示。": "La révision de die est l'octet « DRAM Stepping » que le fabricant du module écrit dans le SPD, lu comme une lettre (0x41 = A) ; HWiNFO affiche le même octet. Ce champ est facultatif et parfois mal rempli ; les barrettes qui le laissent vide n'affichent rien ici.",
+  "RigWise 通过 winget 查软件更新。其中 {n} 个软件 winget 没有对应的包，RigWise 查不到它们的新版本：它们由游戏平台、驱动页或软件自己负责更新，状态一栏写着各自怎么更新，鼠标停在上面能看到详细说明。": "RigWise cherche les mises à jour des logiciels via winget. Pour {n} de ces programmes, winget n'a aucun paquet : RigWise ne voit donc pas leurs nouvelles versions. Une plateforme de jeux, la page des pilotes ou le programme lui-même les tient à jour. La colonne d'état indique lequel ; laissez le pointeur dessus pour les détails.",
+  "显示全部软件": "Afficher tous les programmes",
+  "只看这些软件": "N'afficher que ceux-ci",
+  "由 {via} 更新": "Mis à jour par {via}",
+  "这是 {via} 装的游戏或组件，由 {via} 负责更新，RigWise 不管。": "Un jeu ou un composant installé par {via}. C'est {via} qui le tient à jour, pas RigWise.",
+  "随 Windows 更新": "Mis à jour avec Windows",
+  "这是 Windows 的组件，通过“Windows 更新”保持最新，winget 不管它。": "Un composant de Windows. Windows Update le tient à jour ; winget ne s'en occupe pas.",
+  "去驱动页查": "Voir la page des pilotes",
+  "这是驱动或驱动附带的软件，winget 不管它们。到“驱动更新”页检查（NVIDIA、Intel、AMD 的都能查到），那里没有的，看厂商官网。": "Un pilote ou un logiciel fourni avec un pilote ; winget ne s'en occupe pas. Vérifiez la page Pilotes (elle trouve les mises à jour NVIDIA, Intel et AMD) ; pour le reste, voyez le site du fabricant.",
+  "自己更新": "Se met à jour seul",
+  "这个软件自己检查更新，winget 没有它的包，所以 RigWise 查不到它的新版本。打开它，或者点一下右下角托盘里它的图标，它就会检查。": "Ce programme cherche lui-même ses mises à jour. winget n'a pas de paquet pour lui, donc RigWise ne voit pas ses nouvelles versions. Ouvrez-le, ou cliquez sur son icône dans la zone de notification, et il vérifiera.",
+  "查不到更新": "Mises à jour non vérifiées",
+  "winget 没有这个软件的包，RigWise 查不到它的新版本。请用它自己的“检查更新”，或者去官网下载。": "winget n'a pas de paquet pour ce programme, donc RigWise ne voit pas ses nouvelles versions. Utilisez sa propre recherche de mises à jour, ou téléchargez-le sur son site.",
+  "{name}：winget 的完整列表里没对上它（有不止一个软件包可能是它），按名字单独查到 {id}": "{name} : non associé dans la liste complète de winget (plusieurs paquets pourraient correspondre) ; {id} trouvé en cherchant son nom",
+  "软件扫描：winget 没对上的软件 {marked} 个，按名字又查到 {found} 个，其中有新版的 {n} 个；剩下 {left} 个查不到更新": "Analyse des logiciels : {marked} programmes non associés par winget, {found} trouvés par leur nom, dont {n} avec une nouvelle version ; {left} restent sans vérification des mises à jour"
 }

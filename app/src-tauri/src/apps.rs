@@ -27,7 +27,7 @@ pub(crate) const UNINSTALL_WOW: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\
 const WINGET_TIMEOUT: Duration = Duration::from_secs(600);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(3600);
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, Default)]
 pub struct InstalledApp {
     pub name: String,
     pub version: String,
@@ -56,6 +56,16 @@ pub struct InstalledApp {
     /// left. winget still counts it as installed and offers updates for it.
     #[serde(skip)]
     pub gone: bool,
+    /// winget has no package for it, so RigWise can't see its updates (`mark_unmatched`): how it
+    /// gets them instead, "launcher" (a game platform, named in `via`), "driver" (the driver page),
+    /// "self" (it updates itself) or "other". "" when winget tracks it or its list failed.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub no_update: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub via: String,
+    /// Installed by Squirrel (UninstallString "…\Update.exe --uninstall"), which updates the app itself.
+    #[serde(skip)]
+    pub squirrel: bool,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -416,6 +426,11 @@ pub fn installed_apps() -> Vec<InstalledApp> {
                 exe,
                 removable,
                 gone,
+                squirrel: {
+                    let un = reg_str(&k, "UninstallString").to_lowercase();
+                    un.contains("\\update.exe") && un.contains("--uninstall")
+                },
+                ..Default::default()
             });
         }
     }
@@ -562,8 +577,12 @@ fn winget(args: &[&str], timeout: Duration) -> Result<util::CmdOut, String> {
         util::run_cmd(cmd, timeout).map_err(|_| tr!("这台电脑上没有 winget。请在 Microsoft Store 里安装或更新“应用安装程序 (App Installer)”。"))
     };
     let mut o = run()?;
-    if refused_output_locale(&o) && !NO_OUTPUT_LOCALE.swap(true, Ordering::Relaxed) {
-        log(&tr!("这个版本的 winget 不认识 --output-locale 参数，去掉它再试一次"));
+    // every call that was refused tries again: calls run side by side (the scan's `winget list`
+    // and `winget upgrade`), and the one that didn't flip the flag used to give up
+    if refused_output_locale(&o) {
+        if !NO_OUTPUT_LOCALE.swap(true, Ordering::Relaxed) {
+            log(&tr!("这个版本的 winget 不认识 --output-locale 参数，去掉它再试一次"));
+        }
         o = run()?;
     }
     if !o.timed_out && o.code_u32() == Some(WINGET_DATA_CORRUPT) {
@@ -706,6 +725,233 @@ fn winget_updates(include_unknown: bool) -> Result<Vec<AppUpdate>, String> {
         return Err(tr!("没能查询软件更新：{e}", e = winget_error_text(o.code_u32().unwrap_or(0), out, "")));
     }
     Ok(ups)
+}
+
+// ------------------------------------------------------------------ programs winget has no package for
+
+/// One row of `winget list`.
+#[derive(Debug, Clone, Default)]
+struct ListRow {
+    name: String,
+    id: String,
+    version: String,
+    available: String,
+    source: String,
+}
+
+fn list_rows(raw: &str) -> Vec<ListRow> {
+    let get = |r: &HashMap<String, String>, k: &str| r.get(k).cloned().unwrap_or_default();
+    parse_tables(raw)
+        .into_iter()
+        .flat_map(|(_, rows)| rows)
+        .filter(|r| !get(r, "Id").is_empty())
+        .map(|r| ListRow { name: get(&r, "Name"), id: get(&r, "Id"), version: get(&r, "Version"), available: get(&r, "Available"), source: get(&r, "Source") })
+        .collect()
+}
+
+/// winget's APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND: a `winget list` query matched nothing.
+const WINGET_NO_MATCH: u32 = 0x8A150014;
+
+/// `winget list`, everything installed, or with `name` only what that name matches. None when
+/// winget failed or timed out.
+fn winget_list(name: Option<&str>) -> Option<Vec<ListRow>> {
+    let mut args = vec!["list"];
+    if let Some(n) = name {
+        args.extend(["--name", n]);
+    }
+    let o = winget(&args, Duration::from_secs(180)).ok()?;
+    if o.timed_out {
+        log(&format!("winget list {name:?} timed out"));
+        return None;
+    }
+    if !o.ok() && o.code_u32() == Some(WINGET_NO_MATCH) {
+        return Some(Vec::new());
+    }
+    let rows = list_rows(&o.stdout);
+    if !o.ok() {
+        log(&format!("winget list {name:?} exit {:#x?}, {} rows: {} {}", o.code_u32(), rows.len(), o.stdout.chars().rev().take(300).collect::<String>().chars().rev().collect::<String>(), o.stderr));
+    }
+    (o.ok() || !rows.is_empty()).then_some(rows)
+}
+
+/// The uninstall entry behind a `winget list` id like "ARP\Machine\X86\Afterburner", which is
+/// how winget lists a program it matched no package to: (scope, 32-bit registry view, key name).
+fn arp_id(id: &str) -> Option<(&'static str, bool, &str)> {
+    let mut p = id.splitn(4, '\\');
+    if !p.next()?.eq_ignore_ascii_case("ARP") {
+        return None;
+    }
+    let scope = match p.next()?.to_ascii_lowercase().as_str() {
+        "machine" => "machine",
+        "user" => "user",
+        _ => return None,
+    };
+    let x86 = p.next()?.eq_ignore_ascii_case("x86");
+    let key = p.next()?;
+    (!key.is_empty()).then_some((scope, x86, key))
+}
+
+/// The game platform that installs and updates this program, by its folder or publisher.
+fn launcher_of(a: &InstalledApp) -> Option<&'static str> {
+    let dir = format!("{}\\", a.dir.to_lowercase().replace('/', "\\"));
+    let publisher = a.publisher.to_lowercase();
+    let name = a.name.to_lowercase();
+    if steam_managed(a) || dir.contains("\\steamapps\\") {
+        Some("Steam")
+    } else if dir.contains("\\epic games\\") && !name.starts_with("epic games") {
+        Some("Epic Games Launcher")
+    } else if publisher.contains("riot games") && name != "riot client" {
+        Some("Riot Client")
+    } else if publisher.contains("blizzard") && name != "battle.net" {
+        Some("Battle.net")
+    } else if (publisher.contains("electronic arts") || dir.contains("\\ea games\\")) && name != "ea app" {
+        Some("EA app")
+    } else if dir.contains("\\ubisoft game launcher\\games\\") {
+        Some("Ubisoft Connect")
+    } else if dir.contains("\\gog galaxy\\games\\") {
+        Some("GOG Galaxy")
+    } else if dir.contains("\\wegameapps\\") {
+        Some("WeGame")
+    } else {
+        None
+    }
+}
+
+/// Programs that check for their own updates and that winget doesn't track (lower case, matched as
+/// the whole name or its start before a space). NVIDIA App updated itself only when its tray icon
+/// was clicked (BD790i, 2026-12-18).
+const SELF_UPDATING: &[&str] = &["rigwise", "nvidia app", "razer synapse", "riot client", "battle.net", "ea app", "ubisoft connect", "gog galaxy", "microsoft visual studio installer"];
+
+/// Parts of Windows that Windows Update keeps current (Update Health Tools is KB4023057).
+const WINDOWS_PARTS: &[&str] = &["microsoft update health tools"];
+
+/// A driver or the software that comes with one: the driver page checks NVIDIA's, Intel's and
+/// AMD's (graphics, chipset, Killer Wi-Fi suite, Bluetooth).
+fn driver_part(a: &InstalledApp) -> bool {
+    let n = a.name.to_lowercase();
+    ["driver", "驱动", "chipset", "physx", "frameview"].iter().any(|w| n.contains(w)) // i18n-ignore
+        || ["amd software", "amd radeon software", "amd install manager", "intel(r) wireless bluetooth", "intel® killer", "intel(r) killer", "killer performance", "nvidia control panel", "nvidia hd audio"]
+            .iter()
+            .any(|p| n.starts_with(p))
+}
+
+/// How a program winget has no package for gets its updates: ("launcher", platform), ("self", ""),
+/// ("windows", ""), ("driver", "") or ("other", "").
+fn update_route(a: &InstalledApp) -> (&'static str, &'static str) {
+    let n = a.name.to_lowercase();
+    if let Some(l) = launcher_of(a) {
+        ("launcher", l)
+    } else if WINDOWS_PARTS.iter().any(|w| n.starts_with(w)) {
+        ("windows", "")
+    } else if a.squirrel || SELF_UPDATING.iter().any(|s| n == *s || n.starts_with(&format!("{s} "))) {
+        ("self", "")
+    } else if driver_part(a) {
+        ("driver", "")
+    } else {
+        ("other", "")
+    }
+}
+
+/// Mark the installed programs that `winget list` shows by their uninstall entry instead of a
+/// package id (winget matched no package to them), with how they get their updates. Returns how
+/// many were marked.
+fn mark_unmatched(installed: &mut [InstalledApp], rows: &[ListRow]) -> usize {
+    let mut n = 0;
+    for (scope, x86, key) in rows.iter().filter_map(|r| arp_id(&r.id)) {
+        let cut = key.ends_with('…');
+        let key = key.trim_end_matches('…');
+        let fits = |a: &InstalledApp| a.scope == scope && if cut { a.key_name.to_lowercase().starts_with(&key.to_lowercase()) } else { a.key_name.eq_ignore_ascii_case(key) };
+        let cands: Vec<usize> = (0..installed.len()).filter(|&i| fits(&installed[i])).collect();
+        let pick = match cands.as_slice() {
+            [i] => Some(*i),
+            many => many.iter().copied().find(|&i| installed[i].x86 == x86),
+        };
+        if let Some(i) = pick.filter(|&i| installed[i].no_update.is_empty()) {
+            let (kind, via) = update_route(&installed[i]);
+            installed[i].no_update = kind.into();
+            installed[i].via = via.into();
+            n += 1;
+        }
+    }
+    n
+}
+
+/// How long "winget has no package by that name either" is believed (`resolve_unmatched`).
+const UNMATCHED_DAYS: i64 = 3;
+
+fn unmatched_key(a: &InstalledApp) -> String {
+    format!("{}|{}|{}|{}", a.scope, a.x86 as u8, a.key_name.to_lowercase(), a.version)
+}
+
+/// winget leaves an installed program unmatched in its full listing when more than one of its
+/// packages could be it (its log: "Found multiple matches for installed package"): Discord's entry
+/// fits Discord.Discord and Discord.Discord.arm64, MSI Afterburner's Guru3D.Afterburner and its
+/// Beta. So `winget upgrade` never offered Discord 1.0.9274 over the installed 1.0.9224 (BD790i,
+/// 2026-12-18, with or without --include-unknown), while `winget list --name Discord` matched it
+/// and showed the new version. So each unmatched program that may have a package (not a game
+/// platform's, not a driver) is looked up by its name without version numbers ("MSI Afterburner";
+/// the whole "MSI Afterburner 4.6.6" matches nothing), four at a time, 0.6–3.5 s each; a row from
+/// the winget source with the same name counts. Store rows don't: the Store matched NVIDIA App
+/// to its own listing, which has no version to compare. Programs found nowhere are remembered for
+/// `UNMATCHED_DAYS` (per version, in the private folder). Runs beside `winget upgrade`, so it adds
+/// next to nothing to the scan (16 lookups in 11 s on the BD790i, the upgrade query takes longer).
+/// Returns the updates found this way.
+fn resolve_unmatched(installed: &mut [InstalledApp]) -> Vec<AppUpdate> {
+    use std::sync::atomic::AtomicUsize;
+    let file = util::private_dir().map(|d| d.join("winget-unmatched.json"));
+    let mut cache: HashMap<String, String> = file.as_ref().and_then(|f| fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let now = chrono::Utc::now();
+    let before = cache.len();
+    cache.retain(|_, t| chrono::DateTime::parse_from_rfc3339(t).is_ok_and(|t| now.signed_duration_since(t) < chrono::Duration::days(UNMATCHED_DAYS)));
+    let mut changed = cache.len() != before;
+    let todo: Vec<(usize, String)> = installed
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| matches!(a.no_update.as_str(), "self" | "other") && !a.gone && !cache.contains_key(&unmatched_key(a)))
+        .map(|(i, a)| (i, name_family(&a.name)))
+        .filter(|(_, q)| q.chars().count() >= 2)
+        .collect();
+    let next = AtomicUsize::new(0);
+    let found: Mutex<Vec<(usize, Option<Vec<ListRow>>)>> = Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..todo.len().min(4) {
+            s.spawn(|| loop {
+                let k = next.fetch_add(1, Ordering::Relaxed);
+                let Some((i, q)) = todo.get(k) else { break };
+                let rows = winget_list(Some(q));
+                found.lock().unwrap().push((*i, rows));
+            });
+        }
+    });
+    let mut ups = Vec::new();
+    for (i, rows) in found.into_inner().unwrap() {
+        let Some(rows) = rows else { continue };
+        let a = &installed[i];
+        let same_name = |r: &ListRow| {
+            let n = r.name.trim_end_matches('…').trim();
+            if r.name.ends_with('…') { a.name.to_lowercase().starts_with(&n.to_lowercase()) } else { a.name.eq_ignore_ascii_case(n) }
+        };
+        let hits: Vec<&ListRow> = rows.iter().filter(|r| r.source.eq_ignore_ascii_case("winget") && !r.id.ends_with('…') && same_name(r)).collect();
+        let hit = if hits.len() == 1 { Some(hits[0]) } else { hits.into_iter().find(|r| r.version == a.version) };
+        let Some(r) = hit else {
+            cache.insert(unmatched_key(a), now.to_rfc3339());
+            changed = true;
+            continue;
+        };
+        log(&tr!("{name}：winget 的完整列表里没对上它（有不止一个软件包可能是它），按名字单独查到 {id}", name = a.name, id = r.id));
+        if !r.available.is_empty() && !r.available.eq_ignore_ascii_case("unknown") && !ups.iter().any(|u: &AppUpdate| u.id.eq_ignore_ascii_case(&r.id)) {
+            ups.push(AppUpdate { id: r.id.clone(), name: r.name.clone(), installed: r.version.clone(), available: r.available.clone(), source: "winget".into(), ..Default::default() });
+        }
+        let a = &mut installed[i];
+        a.no_update.clear();
+        a.via.clear();
+    }
+    if changed {
+        if let Some(f) = &file {
+            let _ = util::write_atomic(f, serde_json::to_vec_pretty(&cache).unwrap_or_default());
+        }
+    }
+    ups
 }
 
 /// Which registry entry does this winget row belong to?
@@ -892,10 +1138,29 @@ fn pretend_updates() -> Vec<AppUpdate> {
 
 pub fn scan(settings: &Settings) -> AppScan {
     let mut installed = installed_apps();
-    let (mut updates, winget_error) = match winget_updates(settings.include_unknown) {
+    // which programs winget has no package for, and a lookup by name for those it couldn't
+    // match (`resolve_unmatched`), beside the upgrade query
+    let (upgrades, side) = std::thread::scope(|s| {
+        let inst = &mut installed;
+        let side = s.spawn(move || {
+            let rows = winget_list(None)?;
+            let marked = mark_unmatched(inst, &rows);
+            Some((marked, resolve_unmatched(inst)))
+        });
+        (winget_updates(settings.include_unknown), side.join().ok().flatten())
+    });
+    let (mut updates, winget_error) = match upgrades {
         Ok(u) => (u, String::new()),
         Err(e) => (vec![], e),
     };
+    if let Some((marked, extra)) = side {
+        let left = installed.iter().filter(|a| !a.no_update.is_empty()).count();
+        log(&tr!("软件扫描：winget 没对上的软件 {marked} 个，按名字又查到 {found} 个，其中有新版的 {n} 个；剩下 {left} 个查不到更新", marked, found = marked - left, n = extra.len(), left));
+        if winget_error.is_empty() {
+            let extra: Vec<AppUpdate> = extra.into_iter().filter(|e| !updates.iter().any(|u| u.id.eq_ignore_ascii_case(&e.id))).collect();
+            updates.extend(extra);
+        }
+    }
     // winget matches Steam games and apps to its own standalone package by name; installing
     // that fails ("No applicable installer found") and isn't what the user has anyway
     updates.retain(|u| {
@@ -2737,6 +3002,7 @@ mod tests {
             dir: String::new(),
             removable: true,
             gone: false,
+            ..Default::default()
         };
         let upd = |available: &str| AppUpdate { available: available.into(), ..Default::default() };
         // MariaDB keeps each major version: 13.1 is in, winget still offers 13.1 for 12.3
@@ -2807,6 +3073,7 @@ mod tests {
             dir: String::new(),
             removable: true,
             gone: false,
+            ..Default::default()
         };
         assert!(steam_managed(&mk("Steam App 1486350")));
         assert!(!steam_managed(&mk("VRoid Studio_is1")));
@@ -2883,6 +3150,66 @@ mod tests {
         assert!(!dir.join("11HD3VK8").join("3c09[1]").exists());
         assert!(dir.join("11HD3VK8").join("4357[1]").exists() && dir.join("late.bin").exists() && dir.join("empty.txt").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unmatched_entries_get_a_route() {
+        assert_eq!(arp_id(r"ARP\Machine\X86\Afterburner"), Some(("machine", true, "Afterburner")));
+        assert_eq!(arp_id(r"ARP\User\X64\Riot Game Riot_Client."), Some(("user", false, "Riot Game Riot_Client.")));
+        assert_eq!(arp_id(r"MSIX\AnthropicPBC.Claude_19.39161.1.0_x64__fnn82j28hfe8t"), None);
+        assert_eq!(arp_id("Guru3D.Afterburner"), None);
+        let mk = |key: &str, name: &str, publisher: &str, dir: &str| InstalledApp {
+            name: name.into(),
+            publisher: publisher.into(),
+            dir: dir.into(),
+            ..arp(key, "machine")
+        };
+        let mut apps = vec![
+            mk("Afterburner", "MSI Afterburner 4.6.6", "MSI Co., LTD", r"C:\Program Files (x86)\MSI Afterburner"),
+            mk("{B2FE1952-0186-46C3-BAEC-A80AA35AC5B8}_Display.NvApp", "NVIDIA App 11.0.9.603", "NVIDIA Corporation", ""),
+            mk("{B2FE1952-0186-46C3-BAEC-A80AA35AC5B8}_Display.Driver", "NVIDIA Graphics Driver 621.47", "NVIDIA Corporation", ""),
+            mk("Steam App 294100", "RimWorld", "Ludeon Studios", r"D:\SteamLibrary\steamapps\common\RimWorld"),
+            mk("League of Legends", "League of Legends", "Riot Games, Inc", r"C:\Riot Games\League of Legends"),
+            mk("Discord", "Discord", "Discord Inc.", ""),
+            mk("Git_is1", "Git", "The Git Development Community", ""),
+        ];
+        apps[5].scope = "user".into();
+        apps[5].squirrel = true;
+        let rows: Vec<ListRow> = [
+            r"ARP\Machine\X86\Afterburner",
+            r"ARP\Machine\X64\{B2FE1952-0186-46C3-BAEC-A80AA35AC5B8}_Display.NvApp",
+            r"ARP\Machine\X64\{B2FE1952-0186-46C3-BAEC-A80AA35AC5B8}_Display.Dr…",
+            r"ARP\Machine\X64\Steam App 294100",
+            r"ARP\Machine\X64\League of Legends",
+            r"ARP\User\X64\Discord",
+            "Git.Git",
+        ]
+        .iter()
+        .map(|id| ListRow { id: id.to_string(), ..Default::default() })
+        .collect();
+        assert_eq!(mark_unmatched(&mut apps, &rows), 6);
+        let got: Vec<(&str, &str)> = apps.iter().map(|a| (a.no_update.as_str(), a.via.as_str())).collect();
+        assert_eq!(got, [("other", ""), ("self", ""), ("driver", ""), ("launcher", "Steam"), ("launcher", "Riot Client"), ("self", ""), ("", "")]);
+    }
+
+    /// Which installed programs winget has no package for, how each gets its updates, and what the
+    /// lookup by name finds. Changes nothing but the scan's own record of programs winget has no
+    /// package for by name either (`winget-unmatched.json`, as a scan writes it).
+    /// `cargo test --lib live_unmatched -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_unmatched() {
+        let mut installed = installed_apps();
+        let t = Instant::now();
+        let rows = winget_list(None).expect("winget list");
+        println!("winget list: {} rows in {:.1} s, {} cut short", rows.len(), t.elapsed().as_secs_f64(), rows.iter().filter(|r| r.id.ends_with('…') || r.name.ends_with('…')).count());
+        let marked = mark_unmatched(&mut installed, &rows);
+        let t = Instant::now();
+        let ups = resolve_unmatched(&mut installed);
+        println!("marked {marked}, lookups took {:.1} s, updates found: {:?}", t.elapsed().as_secs_f64(), ups.iter().map(|u| format!("{} {} -> {}", u.id, u.installed, u.available)).collect::<Vec<_>>());
+        for a in installed.iter().filter(|a| !a.no_update.is_empty()) {
+            println!("{:<9} {:<20} {} {}", a.no_update, a.via, a.name, a.version);
+        }
     }
 
     /// Installed machine-wide MSI products whose registration is half gone (read-only).
@@ -3123,6 +3450,7 @@ mod tests {
             exe: String::new(),
             removable: true,
             gone: false,
+            ..Default::default()
         }
     }
 

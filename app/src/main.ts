@@ -13,7 +13,7 @@ type SysInfo = {
   gpus: Gpu[]; problem_devices: Problem[]; is_admin: boolean; winget: string | null; reboot_pending: boolean; arch: string;
 };
 type AppUpdate = { id: string; name: string; installed: string; available: string; source: string; publisher: string; scope: string; ignored: boolean };
-type InstalledApp = { name: string; version: string; publisher: string; location: string; install_date: string; size: number; scope: string; x86: boolean; bits: number; dir: string; key_name: string; update_id: string | null; removable: boolean };
+type InstalledApp = { name: string; version: string; publisher: string; location: string; install_date: string; size: number; scope: string; x86: boolean; bits: number; dir: string; key_name: string; update_id: string | null; removable: boolean; no_update?: "launcher" | "windows" | "driver" | "self" | "other"; via?: string };
 // staged: apps whose own updater already downloaded a version at least as new as winget's (switched to when the app is closed)
 type StagedApp = { id: string; name: string; installed: string; staged: string; available: string };
 type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; winget_error: string };
@@ -139,7 +139,7 @@ const S = {
   // 卸载 on the installed list: the last outcome per entry (instId); a removed entry leaves the list
   uninstDone: {} as Record<string, { ok: boolean; message: string }>,
   scannedAt: 0,
-  installedFilter: "", installedSort: "name" as "name" | "date" | "size",
+  installedFilter: "", installedSort: "name" as "name" | "date" | "size", installedUntracked: false,
 
   drv: null as DriverScan | null, drvLoading: false, drvErr: "",
   drvSel: new Set<string>(), nvidiaSel: true, drvStatus: {} as Record<string, Status>, drvResults: [] as ItemResult[], drvNote: "",
@@ -2000,8 +2000,12 @@ function pageApps() {
       .map((u) => `<tr><td>${esc(u.name)} <span class="muted small">${esc(u.installed)} → ${esc(u.available)}</span></td>
         <td style="width:100px"><button class="btn sm" data-act="unignore-app" data-id="${esc(u.id)}">${esc(t("取消忽略"))}</button></td></tr>`)
       .join("")}</table></div></details>`;
-  h += `<h2>${esc(t("这台电脑上的全部软件（{n}）", { n: a.installed.length }))}</h2>
-    <div class="toolbar"><input class="search" id="flt" placeholder="${esc(t("搜索软件名或发行商…"))}" value="${esc(S.installedFilter)}"></div>
+  h += `<h2>${esc(t("这台电脑上的全部软件（{n}）", { n: a.installed.length }))}</h2>`;
+  const untracked = a.installed.filter((x) => x.no_update).length;
+  if (untracked)
+    h += `<div class="note info">${esc(t("RigWise 通过 winget 查软件更新。其中 {n} 个软件 winget 没有对应的包，RigWise 查不到它们的新版本：它们由游戏平台、驱动页或软件自己负责更新，状态一栏写着各自怎么更新，鼠标停在上面能看到详细说明。", { n: untracked }))}
+      <button class="btn sm" data-act="inst-untracked">${esc(S.installedUntracked ? t("显示全部软件") : t("只看这些软件"))}</button></div>`;
+  h += `<div class="toolbar"><input class="search" id="flt" placeholder="${esc(t("搜索软件名或发行商…"))}" value="${esc(S.installedFilter)}"></div>
     <div id="installed-list">${installedTable()}</div>`;
   return h;
 }
@@ -2010,7 +2014,7 @@ function installedTable() {
   const a = S.apps;
   if (!a) return "";
   const f = S.installedFilter.trim().toLowerCase();
-  const rows = a.installed.filter((x) => !f || x.name.toLowerCase().includes(f) || x.publisher.toLowerCase().includes(f));
+  const rows = a.installed.filter((x) => (!f || x.name.toLowerCase().includes(f) || x.publisher.toLowerCase().includes(f)) && (!S.installedUntracked || x.no_update));
   // newest install / largest first; programs without a date or size go last
   const by = S.installedSort;
   if (by === "date") rows.sort((x, y) => (y.install_date || "").localeCompare(x.install_date || ""));
@@ -2034,7 +2038,20 @@ function uninstStatus(x: InstalledApp) {
   if (S.job?.task === "uninstall" && S.job.ids.includes(id)) return `<span class="status run">${esc(t("正在卸载"))}</span><div class="meta">${esc(S.job.message)}</div>`;
   const done = S.uninstDone[id];
   if (done) return `<span class="status ${done.ok ? "ok" : "bad"}">${esc(done.ok ? t("完成") : t("没卸掉"))}</span><div class="meta">${esc(done.message)}</div>`;
-  return x.update_id ? `<span class="status warn">${esc(t("有新版"))}</span>` : "";
+  if (x.update_id) return `<span class="status warn">${esc(t("有新版"))}</span>`;
+  return x.no_update ? untrackedTag(x) : "";
+}
+
+/** A program winget has no package for: how it gets its updates instead (apps.rs `update_route`). */
+function untrackedTag(x: InstalledApp) {
+  const via = x.via ?? "";
+  const [label, why] =
+    x.no_update === "launcher" ? [t("由 {via} 更新", { via }), t("这是 {via} 装的游戏或组件，由 {via} 负责更新，RigWise 不管。", { via })]
+    : x.no_update === "windows" ? [t("随 Windows 更新"), t("这是 Windows 的组件，通过“Windows 更新”保持最新，winget 不管它。")]
+    : x.no_update === "driver" ? [t("去驱动页查"), t("这是驱动或驱动附带的软件，winget 不管它们。到“驱动更新”页检查（NVIDIA、Intel、AMD 的都能查到），那里没有的，看厂商官网。")]
+    : x.no_update === "self" ? [t("自己更新"), t("这个软件自己检查更新，winget 没有它的包，所以 RigWise 查不到它的新版本。打开它，或者点一下右下角托盘里它的图标，它就会检查。")]
+    : [t("查不到更新"), t("winget 没有这个软件的包，RigWise 查不到它的新版本。请用它自己的“检查更新”，或者去官网下载。")];
+  return `<span class="status wait" title="${esc(why)}">${esc(label)}</span>`;
 }
 
 function uninstButton(x: InstalledApp) {
@@ -3227,6 +3244,7 @@ document.addEventListener("click", async (ev) => {
       goPage("settings");
       break;
     case "inst-sort": S.installedSort = id as typeof S.installedSort; patch("installed-list", installedTable()); break;
+    case "inst-untracked": S.installedUntracked = !S.installedUntracked; render(); break;
     case "scan-all": scanAll(); break;
     case "scan-apps": void scanApps(); break;
     case "scan-drivers": void scanDrivers(); break;

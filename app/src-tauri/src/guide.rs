@@ -825,6 +825,7 @@ mod tests {
             exe: String::new(),
             removable: true,
             gone: false,
+            ..Default::default()
         }
     }
 
