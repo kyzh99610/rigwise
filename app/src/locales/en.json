@@ -3786,5 +3786,8 @@
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)",
   "winget 刚启动就退出了（0x8A150001，没有任何输出），多半是和同时启动的另一个 winget 撞上了同一个日志文件名，再运行一次": "winget exited right after starting (0x8A150001, no output at all), most likely because another winget started at the same moment and took the same log file name; running it once more",
   "winget 刚启动就退出了（0x8A150001，没有任何输出），机灵已经重新运行过一次，还是这样。多半是另一个 winget 正好同时启动，稍等一下再试": "winget exited right after starting (0x8A150001, no output at all), and did the same when RigWise ran it once more. Most likely another winget was starting at the same moment: wait a little and try again",
-  "winget 错误 0x{code}": "winget error 0x{code}"
+  "winget 错误 0x{code}": "winget error 0x{code}",
+  "这块主板的 BIOS 不写出 AGESA 版本。按 {maker} 的 BIOS 更新说明，BIOS {since} 起带 {pi}，上面的对照按这个版本判断。": "This board's BIOS doesn't report its AGESA version. By {maker}'s BIOS release notes, BIOS {since} and later carry {pi}; the comparison above uses that version.",
+  "AGESA {v}（按 BIOS 更新说明）": "AGESA {v} (from the BIOS release notes)",
+  "{v}（按 BIOS 更新说明）": "{v} (from the BIOS release notes)"
 }

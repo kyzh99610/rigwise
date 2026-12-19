@@ -56,7 +56,7 @@ type CatalogScan = { drivers: CatalogDriver[]; devices: number; failed: number; 
 /** A published fix the processor needs from the BIOS (bios.rs) and whether this BIOS has it. */
 type BiosFix = { id: string; name: string; cve: string; severity: string; fixed_in: { what: string; date: string }[]; state: "fixed" | "missing" | "unknown"; why: string; url: string };
 type BiosFirmware = {
-  date: string; age_days: number; fixes: BiosFix[]; esrt_guid: string; esrt_version: number; last_attempt: string;
+  date: string; age_days: number; fixes: BiosFix[]; esrt_guid: string; esrt_version: number; last_attempt: string; agesa_noted?: string; agesa_noted_by?: string;
   flash_tool: string; site_label: string; site_url: string; model: string; brand_pc: boolean;
 };
 type DriverScan = {
@@ -2441,7 +2441,7 @@ function biosHtml(): string {
   const product = f.model && b.product && !f.model.includes(b.product) ? `${f.model} (${b.product})` : b.product;
   const name = pcMaker || !b.product ? b.system || b.product : [shortMaker(b.maker), product].filter(Boolean).join(" ");
   const facts = [
-    b.agesa ? `AGESA ${b.agesa}` : "",
+    b.agesa ? `AGESA ${b.agesa}` : f.agesa_noted ? t("AGESA {v}（按 BIOS 更新说明）", { v: f.agesa_noted }) : "",
     hw.cpu.microcode ? t("微码 {v}", { v: hw.cpu.microcode }) : "",
     hw.ring0.smu?.smu_fw ? t("SMU 固件 {v}", { v: hw.ring0.smu.smu_fw }) : "",
     f.esrt_version ? t("固件版本号 {v}", { v: f.esrt_version }) : "",
@@ -2485,6 +2485,7 @@ function biosHtml(): string {
           <td><span class="status ${cls}">${esc(label)}</span><div class="meta">${esc(x.why)}</div></td></tr>`;
       })
       .join("")}</table></div>`;
+    if (f.agesa_noted_by) h += `<p class="muted small" style="margin-top:6px">${esc(f.agesa_noted_by)}</p>`;
     // AMD's fixes come with the AGESA, which makers often keep in later BIOS versions (bios.rs)
     if (f.fixes.some((x) => x.id.startsWith("AMD-") && x.state === "missing")) {
       if (wuFw.length || st?.update_available || (cf && cf.state !== "current"))
@@ -4144,7 +4145,7 @@ function pageHardware() {
     ${kv(t("机器类型"), `${esc(b.laptop ? t("笔记本") : b.chassis || t("台式机 / 其他"))}${b.laptop_why && (b.laptop || !b.chassis) ? `<span class="muted small">${esc(t("（{v}）", { v: b.laptop_why }))}</span>` : ""}`)}
     ${kv("BIOS", esc(paren(`${b.bios_vendor} ${b.bios_version}`, b.bios_date)) + biosLink())}
     ${b.me_version ? kv(t("Intel ME 固件"), esc(b.me_version)) : ""}
-    ${kv("AGESA", esc(b.agesa))}
+    ${kv("AGESA", esc(b.agesa || (hw.bios?.agesa_noted ? t("{v}（按 BIOS 更新说明）", { v: hw.bios.agesa_noted }) : "")))}
     ${hw.bios?.fixes.length ? kv(t("BIOS 安全修复"), `${biosFixSummary(hw.bios.fixes)} <button class="link" data-act="nav" data-page="drivers">${esc(t("看对照"))}</button>`) : ""}
     ${kv(t("启动方式"), esc(b.firmware))}
     ${kv(t("安全启动"), esc(b.secure_boot))}

@@ -3786,5 +3786,8 @@
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)",
   "winget 刚启动就退出了（0x8A150001，没有任何输出），多半是和同时启动的另一个 winget 撞上了同一个日志文件名，再运行一次": "winget wurde direkt nach dem Start beendet (0x8A150001, keinerlei Ausgabe), wahrscheinlich weil im selben Moment ein anderes winget startete und denselben Protokolldateinamen belegte; es wird noch einmal ausgeführt",
   "winget 刚启动就退出了（0x8A150001，没有任何输出），机灵已经重新运行过一次，还是这样。多半是另一个 winget 正好同时启动，稍等一下再试": "winget wurde direkt nach dem Start beendet (0x8A150001, keinerlei Ausgabe), auch als RigWise es noch einmal ausführte. Wahrscheinlich startete im selben Moment ein anderes winget: kurz warten und erneut versuchen",
-  "winget 错误 0x{code}": "winget-Fehler 0x{code}"
+  "winget 错误 0x{code}": "winget-Fehler 0x{code}",
+  "这块主板的 BIOS 不写出 AGESA 版本。按 {maker} 的 BIOS 更新说明，BIOS {since} 起带 {pi}，上面的对照按这个版本判断。": "Das BIOS dieser Hauptplatine meldet keine AGESA-Version. Laut den BIOS-Versionshinweisen von {maker} enthält BIOS {since} und neuer {pi}; der Abgleich oben richtet sich nach dieser Version.",
+  "AGESA {v}（按 BIOS 更新说明）": "AGESA {v} (laut BIOS-Versionshinweisen)",
+  "{v}（按 BIOS 更新说明）": "{v} (laut BIOS-Versionshinweisen)"
 }
