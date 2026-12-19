@@ -146,7 +146,7 @@ const S = {
   /** what 安装 on a peripheral card did, by winget id, until the next driver scan shows it */
   guideDone: {} as Record<string, { ok: boolean; message: string }>,
   // 卸载 on the installed list: the last outcome per entry (instId); a removed entry leaves the list
-  uninstDone: {} as Record<string, { ok: boolean; message: string }>,
+  uninstDone: {} as Record<string, { ok: boolean; message: string; left?: boolean }>,
   scannedAt: 0,
   installedFilter: "", installedSort: "name" as "name" | "date" | "size", installedUntracked: false,
 
@@ -2110,7 +2110,7 @@ function installedTable() {
 }
 
 /** One entry of the installed list: the same name can be installed per machine and per user. */
-function instId(x: InstalledApp) {
+function instId(x: Pick<InstalledApp, "scope" | "x86" | "key_name">) {
   return `${x.scope}|${x.x86 ? 1 : 0}|${x.key_name}`;
 }
 
@@ -2118,6 +2118,7 @@ function uninstStatus(x: InstalledApp) {
   const id = instId(x);
   if (S.job?.task === "uninstall" && S.job.ids.includes(id)) return `<span class="status run">${esc(t("正在卸载"))}</span><div class="meta">${esc(S.job.message)}</div>`;
   const done = S.uninstDone[id];
+  if (done?.left) return `<span class="status warn">${esc(t("还在"))}</span><div class="meta">${esc(done.message)}</div>`;
   if (done) return `<span class="status ${done.ok ? "ok" : "bad"}">${esc(done.ok ? t("完成") : t("没卸掉"))}</span><div class="meta">${esc(done.message)}</div>`;
   if (x.update_id) return `<span class="status warn">${esc(t("有新版"))}</span>`;
   const major = majorFor(x);
@@ -2209,9 +2210,12 @@ async function uninstallApp(id: string) {
   if ((await modal({ title: t("卸载 {name}", { name }), body, ok: t("卸载"), danger: shared })) !== "ok") return;
   startJob("uninstall", t("卸载 {name}", { name }), null, [id], { [id]: name });
   try {
-    const msg = await invoke<string>("uninstall_app", { target: { key_name: x.key_name, scope: x.scope, x86: x.x86 } });
-    S.uninstDone[id] = { ok: true, message: msg };
-    toast(msg, "ok");
+    const r = await invoke<{ message: string; remaining: { key_name: string; scope: string; x86: boolean }[] }>("uninstall_app", { target: { key_name: x.key_name, scope: x.scope, x86: x.x86 } });
+    S.uninstDone[id] = { ok: true, message: r.message };
+    // the entry is gone but another of the same name stays (uninstall.rs `same_name`): the one
+    // removed may only have been a side record, so the program itself may still be there
+    for (const o of r.remaining) S.uninstDone[instId(o)] = { ok: false, left: true, message: t("刚才卸载的是另一条同名记录，这一条还在：程序本身可能就是它") };
+    toast(r.message, r.remaining.length ? "" : "ok");
     // what the uninstaller left behind (dead "Open with" / MuiCache entries, a task or Run entry
     // whose program is gone) shows on the registry and startup pages without a manual rescan
     void scanRegistry();

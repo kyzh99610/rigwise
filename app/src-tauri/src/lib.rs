@@ -875,7 +875,7 @@ async fn install_vendor_tool(app: AppHandle, state: State<'_, AppState>, tool: S
 
 /// 卸载 on the installed-programs list: the program's own uninstaller with its window (uninstall.rs).
 #[tauri::command]
-async fn uninstall_app(app: AppHandle, state: State<'_, AppState>, target: uninstall::Target) -> Result<String, String> {
+async fn uninstall_app(app: AppHandle, state: State<'_, AppState>, target: uninstall::Target) -> Result<uninstall::Uninstalled, String> {
     let guard = begin(&state, tr!("卸载软件"))?;
     blocking(move || {
         let _g = guard;

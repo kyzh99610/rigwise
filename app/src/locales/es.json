@@ -3793,5 +3793,9 @@
   "{name}：新版本 {staged} 已经装好，开着的还是 {running}，关掉再打开后换上": "{name}: la nueva versión {staged} está instalada, el navegador abierto sigue en {running}; cambia al cerrarlo y volver a abrirlo",
   "ℹ {name} 还开着，用的仍是旧版本 {old}：新版本 {v} 已经放在旁边，关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”）才会换上": "ℹ {name} sigue abierto y ejecuta la versión anterior {old}: la nueva versión {v} ya está al lado y entra en uso cuando cierres todas las ventanas de {name} y lo vuelvas a abrir (o pulses «Reiniciar» en su página «Información»)",
   "已更新到 {v}，关掉 {name} 再打开后生效": "Actualizado a {v}; cierra {name} y vuelve a abrirlo para usarla",
-  "{name} 的新版本 {staged} 已经装好，但开着的还是 {running}：关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”），才会用上新版本。": "La nueva versión {staged} de {name} está instalada, pero el navegador abierto sigue en {running}: cierra todas las ventanas de {name} y vuelve a abrirlo (o pulsa «Reiniciar» en su página «Información») para usar la nueva versión."
+  "{name} 的新版本 {staged} 已经装好，但开着的还是 {running}：关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”），才会用上新版本。": "La nueva versión {staged} de {name} está instalada, pero el navegador abierto sigue en {running}: cierra todas las ventanas de {name} y vuelve a abrirlo (o pulsa «Reiniciar» en su página «Información») para usar la nueva versión.",
+  "还在": "Sigue aquí",
+  "刚才卸载的是另一条同名记录，这一条还在：程序本身可能就是它": "Lo que se acaba de desinstalar era otra entrada con este nombre; esta sigue aquí y puede ser el propio programa",
+  "卸载 {name}：卸载程序 {exe} 所在的文件夹普通程序也能改，改用 Windows Installer 卸载它指向的安装包 {code}": "Desinstalar {name}: los programas sin permisos de administrador pueden cambiar la carpeta de su desinstalador {exe}, así que Windows Installer desinstala en su lugar el paquete al que apunta, {code}",
+  "{name} 的这条安装记录已经删掉了，但已安装列表里还有 {others}：刚才那条可能只是附带的记录，程序本身还在。要卸载它，请再卸载列表里剩下的那一条": "Esta entrada de {name} se ha eliminado, pero la lista de programas instalados aún tiene {others}: la entrada eliminada quizá era solo un registro adicional y el programa sigue ahí. Para desinstalarlo, desinstala también la entrada que queda en la lista"
 }

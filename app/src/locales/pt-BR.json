@@ -3793,5 +3793,9 @@
   "{name}：新版本 {staged} 已经装好，开着的还是 {running}，关掉再打开后换上": "{name}: a nova versão {staged} está instalada, o navegador aberto ainda roda a {running}; ela entra em uso ao fechar e abrir de novo",
   "ℹ {name} 还开着，用的仍是旧版本 {old}：新版本 {v} 已经放在旁边，关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”）才会换上": "ℹ {name} ainda está aberto e roda a versão antiga {old}: a nova versão {v} já está ao lado e entra em uso quando você fechar todas as janelas do {name} e abri-lo de novo (ou clicar em \"Reiniciar\" na página \"Sobre\")",
   "已更新到 {v}，关掉 {name} 再打开后生效": "Atualizado para {v}; feche o {name} e abra de novo para usá-la",
-  "{name} 的新版本 {staged} 已经装好，但开着的还是 {running}：关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”），才会用上新版本。": "A nova versão {staged} do {name} está instalada, mas o navegador aberto ainda roda a {running}: feche todas as janelas do {name} e abra de novo (ou clique em \"Reiniciar\" na página \"Sobre\") para usar a nova versão."
+  "{name} 的新版本 {staged} 已经装好，但开着的还是 {running}：关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”），才会用上新版本。": "A nova versão {staged} do {name} está instalada, mas o navegador aberto ainda roda a {running}: feche todas as janelas do {name} e abra de novo (ou clique em \"Reiniciar\" na página \"Sobre\") para usar a nova versão.",
+  "还在": "Ainda está aqui",
+  "刚才卸载的是另一条同名记录，这一条还在：程序本身可能就是它": "O que acabou de ser desinstalado era outra entrada com este nome; esta ainda está aqui e pode ser o próprio programa",
+  "卸载 {name}：卸载程序 {exe} 所在的文件夹普通程序也能改，改用 Windows Installer 卸载它指向的安装包 {code}": "Desinstalar {name}: programas sem direitos de administrador podem alterar a pasta do desinstalador {exe}, então o Windows Installer desinstala o pacote para o qual ele aponta, {code}",
+  "{name} 的这条安装记录已经删掉了，但已安装列表里还有 {others}：刚才那条可能只是附带的记录，程序本身还在。要卸载它，请再卸载列表里剩下的那一条": "Esta entrada de {name} foi removida, mas a lista de programas instalados ainda tem {others}: a entrada removida talvez fosse só um registro adicional, e o próprio programa ainda está aí. Para desinstalá-lo, desinstale também a entrada que ficou na lista"
 }
