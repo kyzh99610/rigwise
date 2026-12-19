@@ -18,7 +18,9 @@ type InstalledApp = { name: string; version: string; publisher: string; location
 type StagedApp = { id: string; name: string; installed: string; staged: string; available: string };
 // unchanged: offers whose installer ran before and left the program at its version (winget's number isn't the program's)
 type UnchangedApp = { id: string; name: string; available: string; installed: string; date: string };
-type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; unchanged?: UnchangedApp[]; winget_error: string };
+/** apps.rs `NewMajor`: a newer major version winget keeps as its own package (Python 3.15 next to 3.14). */
+type NewMajor = { id: string; family: string; name: string; version: string; series: string; old_series: string; old_name: string; old_version: string; scope: string; x86: boolean; key_name: string };
+type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; unchanged?: UnchangedApp[]; new_majors?: NewMajor[]; winget_error: string };
 // action: held back until the user decides (backend trust.rs): "signer" = the publisher changed (value: installer SHA-256),
 // "wait" = newer than the waiting time (value: version)
 type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait" | "replace"; value: string; same_kind?: string }; blockers?: Blocker[]; cancelled?: boolean };
@@ -2065,6 +2067,7 @@ function pageApps() {
       .join("")}</table></div>`;
   for (const x of a.unchanged ?? [])
     h += `<div class="note info">${esc(t("{name}：winget 写着有新版本 {available}，但 {date} 装过一次以后还是 {installed}：它的安装程序装上的总是厂商现在的版本，也就是已经装着的这个，winget 的版本号不是这个软件自己的。所以没有列在上面，winget 的版本号变了会再提示。", { name: x.name, available: x.available, date: x.date, installed: x.installed }))}</div>`;
+  for (const m of a.new_majors ?? []) h += newMajorHtml(m);
   for (const x of a.staged ?? [])
     h += `<div class="note info">${esc(t("{name} 已经自己下载好新版本 {staged}（现在用的还是 {installed}）：关掉 {name}，也看看右下角托盘，再打开就会换上。winget 上的 {available} 不比它新，所以没有列在上面。", { name: x.name, staged: x.staged, installed: x.installed, available: x.available }))}</div>`;
   if (ign.length)
@@ -2111,7 +2114,49 @@ function uninstStatus(x: InstalledApp) {
   const done = S.uninstDone[id];
   if (done) return `<span class="status ${done.ok ? "ok" : "bad"}">${esc(done.ok ? t("完成") : t("没卸掉"))}</span><div class="meta">${esc(done.message)}</div>`;
   if (x.update_id) return `<span class="status warn">${esc(t("有新版"))}</span>`;
+  const major = majorFor(x);
+  if (major) return `<span class="status warn" title="${esc(t("新的大版本 {name} 已经出了。它要另外安装，旧版本会保留：看页面上方的提示。", { name: major.name }))}">${esc(t("{name} 已出", { name: major.name }))}</span>`;
   return x.no_update ? untrackedTag(x) : "";
+}
+
+/** The newer major version offered for this entry (apps.rs `NewMajor`), if any. */
+function majorFor(x: InstalledApp) {
+  return S.apps?.new_majors?.find((m) => m.key_name === x.key_name && m.scope === x.scope && m.x86 === x.x86);
+}
+
+/** A newer major version winget keeps as its own package: never in the update list, so said here
+ *  with 另装 (apps.rs `new_majors`; Python only). */
+function newMajorHtml(m: NewMajor) {
+  const st = S.appStatus[m.id];
+  const text = t("{name} 已经出了（最新 {version}）。winget 把 {family} 的每个大版本当成单独的软件，所以它不会出现在上面的更新列表里。另装以后，现在的 {old} 会保留，两个版本可以并排使用。", { name: m.name, version: m.version, family: m.family, old: m.old_name });
+  return `<div class="note info">${esc(text)}
+    <button class="btn sm" data-act="install-major" data-id="${esc(m.id)}" ${S.busy ? "disabled" : ""}>${esc(t("另装 {name}", { name: m.name }))}</button>
+    ${st ? `<div>${statusHtml(st, true)}</div>` : ""}</div>`;
+}
+
+/** 另装 on a newer major version: install_new's checks, the old version stays (apps.rs `install_major`). */
+async function installMajor(id: string) {
+  const m = S.apps?.new_majors?.find((x) => x.id === id);
+  if (!m) return toast(t("找不到这个软件了，请重新扫描"), "bad");
+  const v = { name: m.name, version: m.version, family: m.family, old: m.old_name, series: m.series, old_series: m.old_series };
+  const body = [
+    t("机灵从 winget 官方源下载 {family} {version}，核对 SHA-256、确认是 {family} 官方的数字签名、用 Defender 扫描，然后静默安装。新版本发布还不满设置的等待天数时先不装。", v),
+    t("现在的 {old} 不会被替换，两个版本并排装着。", v),
+    m.family === "Python" ? t("Python 官方的安装包会把新版本放到命令行路径的最前面：装好以后，命令行里的 python 和 pip 就是 {series} 了。要用旧版本，输入 py -{old_series}。用 pip 装过的库要在 {series} 里再装一次。", v) : "",
+    t("确认新版本好用以后，可以在下面的列表里卸载旧版本，也可以一直留着。"),
+    S.sys?.is_admin ? "" : t("⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。"),
+  ].filter(Boolean).join("\n\n");
+  if ((await modal({ title: t("另装 {name}", { name: m.name }), body, ok: t("另装") })) !== "ok") return;
+  startJob("apps", t("安装 {name}", { name: m.name }), S.appStatus, [m.id], { [m.id]: m.name });
+  try {
+    toast(await invoke<string>("install_new_major", { id }), "ok");
+  } catch (e) {
+    S.appStatus[m.id] = { stage: "error", message: errText(e) };
+    toast(errText(e), "bad");
+  } finally {
+    await endJob();
+    void scanApps();
+  }
 }
 
 /** A driver package whose device runs another driver version than the entry says (apps.rs
@@ -3381,6 +3426,7 @@ document.addEventListener("click", async (ev) => {
     case "guide-update": void updateFromCard(id, el.dataset.name); break;
     case "guide-install": void installFromCard(id, el.dataset.name ?? id, el.dataset.from ?? "guide", el.dataset.src ?? "winget"); break;
     case "uninstall-app": void uninstallApp(id); break;
+    case "install-major": void installMajor(id); break;
     case "install-vendor": void installDrivers(undefined, id); break;
     case "install-wu": void installWinUpdates(); break;
     case "wu-fix": {

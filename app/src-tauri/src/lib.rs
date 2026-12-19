@@ -898,6 +898,20 @@ async fn install_peripheral_app(app: AppHandle, state: State<'_, AppState>, id: 
     .await?
 }
 
+/// 另装 on the software page: a newer major version of an installed program that winget keeps as
+/// its own package (apps.rs `NewMajor`, Python), only one the last scan offered.
+#[tauri::command]
+async fn install_new_major(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<String, String> {
+    let m = state.apps.lock().map_err(|_| tr!("内部错误"))?.new_majors.iter().find(|m| m.id == id).cloned().ok_or_else(|| tr!("找不到这个软件了，请重新扫描"))?;
+    let guard = begin(&state, tr!("安装软件"))?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        apps::install_major(&m, &settings::load(), &Reporter::new(&app, "apps"))
+    })
+    .await?
+}
+
 #[tauri::command]
 fn open_settings(page: String) -> Result<(), String> {
     const ALLOWED: &[&str] = &["windowsupdate", "windowsupdate-history", "recovery", "network-status", "dateandtime", "storagesense", "windowsupdate-options", "store-updates", "appsfeatures", "display", "windowsupdate-optionalupdates"];
@@ -1809,6 +1823,7 @@ pub fn run() {
             open_vendor_tool,
             install_vendor_tool,
             install_peripheral_app,
+            install_new_major,
             uninstall_app,
             rescan_devices,
             open_settings,

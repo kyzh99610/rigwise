@@ -98,6 +98,9 @@ pub struct AppScan {
     pub staged: Vec<StagedApp>,
     /// Offers an earlier install showed to change nothing (`take_unchanged`). Not offered, not counted.
     pub unchanged: Vec<UnchangedApp>,
+    /// Newer major versions of installed programs that winget keeps as their own packages
+    /// (`new_majors`): never offered as updates, shown with 另装.
+    pub new_majors: Vec<NewMajor>,
     pub winget_error: String,
 }
 
@@ -1014,6 +1017,172 @@ fn resolve_unmatched(installed: &mut [InstalledApp]) -> Vec<AppUpdate> {
     ups
 }
 
+// ------------------------------------------------------------------ newer major versions
+
+/// A program whose every major version is its own winget package, installed next to the others
+/// (Python.Python.3.14, Python.Python.3.15 …): winget offers only the patches of the series that
+/// is installed, never the next series, so the scan looks for that one itself (`new_majors`).
+/// Python 3.15.3 had been out since 2026-12-08 while every scan on the 13900KS offered nothing
+/// over the installed 3.14.11 (2026-12-18). Only programs listed here: for most other
+/// per-version families another version is no upgrade (.NET and Visual C++ runtimes: programs
+/// need the very one they were built for) or needs more than an install (MariaDB, PostgreSQL:
+/// the data has to be migrated).
+struct MajorFamily {
+    /// the package ids without the series: "Python.Python." + "3.15"
+    prefix: &'static str,
+    name: &'static str,
+    /// the installer's signer, pinned (install_new's rule), read from python-3.15.3-amd64.exe
+    signer: &'static str,
+}
+
+const MAJOR_FAMILIES: &[MajorFamily] = &[MajorFamily { prefix: "Python.Python.", name: "Python", signer: "Python Software Foundation" }];
+
+/// A newer major version of an installed program (`MajorFamily`) that isn't installed yet.
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct NewMajor {
+    /// its package, "Python.Python.3.15"
+    pub id: String,
+    /// "Python"
+    pub family: String,
+    /// "Python 3.15"
+    pub name: String,
+    /// winget's newest version of it, "3.15.3"
+    pub version: String,
+    pub series: String,
+    /// the newest series installed, "3.14", and its uninstall entry (the window's row: name,
+    /// version, scope, registry view, key name)
+    pub old_series: String,
+    pub old_name: String,
+    pub old_version: String,
+    pub scope: String,
+    pub x86: bool,
+    pub key_name: String,
+    /// where to install the new one: "machine", "user", or "" for winget's choice
+    #[serde(skip)]
+    pub install_scope: String,
+}
+
+/// The series of a family's package id ("3.15" of "Python.Python.3.15"): digits and dots only, so
+/// a truncated id ("Python.Python.3.1…") or another package that starts the same doesn't count.
+fn family_series<'a>(f: &MajorFamily, id: &'a str) -> Option<&'a str> {
+    let head = id.get(..f.prefix.len())?;
+    if !head.eq_ignore_ascii_case(f.prefix) {
+        return None;
+    }
+    let s = &id[f.prefix.len()..];
+    let parts: Vec<&str> = s.split('.').collect();
+    (parts.len() >= 2 && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))).then_some(s)
+}
+
+/// A release, not a preview: "3.15.3", not "3.16.0a2" or "3.16.0rc1".
+fn final_release(v: &str) -> bool {
+    let v = v.trim();
+    !v.is_empty() && v.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// The uninstall entry `winget list` shows in a row: same name (a name winget cut short with "…"
+/// by its start), the one at the row's version when the name is there twice.
+fn entry_of<'a>(installed: &'a [InstalledApp], r: &ListRow) -> Option<&'a InstalledApp> {
+    let cut = r.name.ends_with('…');
+    let want = r.name.trim_end_matches('…').trim().to_lowercase();
+    if want.is_empty() {
+        return None;
+    }
+    let same: Vec<&InstalledApp> = installed.iter().filter(|a| if cut { a.name.to_lowercase().starts_with(&want) } else { a.name.to_lowercase() == want }).collect();
+    if same.len() == 1 {
+        return Some(same[0]);
+    }
+    same.into_iter().find(|a| a.version == r.version)
+}
+
+/// The newer series of family `f`, from `winget list` (`listed`, what is installed) and `winget
+/// search --id <prefix>` (`searched`, every series winget has): the newest series with a final
+/// release, when it is newer than every series installed.
+fn new_major_of(f: &MajorFamily, installed: &[InstalledApp], listed: &[ListRow], searched: &[ListRow]) -> Option<NewMajor> {
+    fn newest<'a>(rows: impl Iterator<Item = (&'a str, &'a ListRow)>) -> Option<(&'a str, &'a ListRow)> {
+        rows.max_by(|a, b| version_order(a.0, b.0).unwrap_or(std::cmp::Ordering::Equal))
+    }
+    let (have, row) = newest(listed.iter().filter_map(|r| family_series(f, &r.id).map(|s| (s, r))))?;
+    let (best, offer) = newest(searched.iter().filter(|r| final_release(&r.version)).filter_map(|r| family_series(f, &r.id).map(|s| (s, r))))?;
+    if version_order(best, have) != Some(std::cmp::Ordering::Greater) {
+        return None;
+    }
+    let entry = entry_of(installed, row);
+    Some(NewMajor {
+        id: offer.id.clone(),
+        family: f.name.into(),
+        name: format!("{} {best}", f.name),
+        version: offer.version.trim().to_string(),
+        series: best.into(),
+        old_series: have.into(),
+        old_name: entry.map_or_else(|| row.name.clone(), |a| a.name.clone()),
+        old_version: entry.map_or_else(|| row.version.clone(), |a| a.version.clone()),
+        scope: entry.map(|a| a.scope.clone()).unwrap_or_default(),
+        x86: entry.is_some_and(|a| a.x86),
+        key_name: entry.map(|a| a.key_name.clone()).unwrap_or_default(),
+        install_scope: String::new(),
+    })
+}
+
+/// `winget search --id <text>` in the winget source: every package whose id contains it.
+fn winget_search_id(text: &str) -> Option<Vec<ListRow>> {
+    let o = winget(&["search", "--id", text, "--source", "winget"], Duration::from_secs(120)).ok()?;
+    if o.timed_out {
+        log(&format!("winget search --id {text} timed out"));
+        return None;
+    }
+    if !o.ok() && o.code_u32() == Some(WINGET_NO_MATCH) {
+        return Some(Vec::new());
+    }
+    let rows = list_rows(&o.stdout);
+    (o.ok() || !rows.is_empty()).then_some(rows)
+}
+
+/// Where a Python series is installed, from Python's own registration (PEP 514:
+/// `SOFTWARE\Python\PythonCore\<series>`, under HKLM = for all users, HKCU = for this user).
+/// The uninstall entry can't tell: Python's all-users installer files its bundle under HKCU
+/// (13900KS, 2026-12-18: "Python 3.14.11 (64-bit)" under HKCU, its files in Program
+/// Files\Python314, the series registered under HKLM). "" when the series isn't registered.
+fn python_scope(series: &str) -> &'static str {
+    let key = format!(r"SOFTWARE\Python\PythonCore\{series}");
+    if RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(&key, KEY_READ | KEY_WOW64_64KEY).is_ok() {
+        "machine"
+    } else if RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(&key, KEY_READ).is_ok() {
+        "user"
+    } else {
+        ""
+    }
+}
+
+/// The newer major versions of installed programs (`MajorFamily`); one `winget search` per family
+/// that has a series installed (about 2 s, beside the upgrade query).
+fn new_majors(installed: &[InstalledApp], listed: &[ListRow]) -> Vec<NewMajor> {
+    let mut out = Vec::new();
+    for f in MAJOR_FAMILIES {
+        if !listed.iter().any(|r| family_series(f, &r.id).is_some()) {
+            continue;
+        }
+        let Some(searched) = winget_search_id(f.prefix) else { continue };
+        if let Some(mut m) = new_major_of(f, installed, listed, &searched) {
+            m.install_scope = if f.prefix == "Python.Python." { python_scope(&m.old_series).into() } else { m.scope.clone() };
+            log(&tr!("{name} 已经出了（{v}），winget 把每个大版本当成单独的软件，不会当成 {old} 的更新提示", name = m.name, v = m.version, old = m.old_name));
+            out.push(m);
+        }
+    }
+    out
+}
+
+/// 另装 on a newer major version (`NewMajor`): install_new's checks with the family's pinned
+/// signer, in the scope the installed series has; then the series must be registered.
+pub fn install_major(m: &NewMajor, s: &Settings, rep: &Reporter) -> Result<String, String> {
+    let f = MAJOR_FAMILIES.iter().find(|f| family_series(f, &m.id) == Some(m.series.as_str())).ok_or_else(|| tr!("找不到可以安装的版本"))?;
+    let msg = install_new_scoped(&[m.id.as_str()], &m.name, f.signer, &m.install_scope, s, rep, &m.id)?;
+    if f.prefix == "Python.Python." && python_scope(&m.series).is_empty() {
+        return Err(tr!("{name} 的安装程序已经运行完，但还找不到 {name} 的注册信息。请重新扫描看看", name = m.name));
+    }
+    Ok(msg)
+}
+
 /// Which registry entry does this winget row belong to?
 fn match_arp(u: &AppUpdate, apps: &[InstalledApp]) -> Option<usize> {
     let trunc = u.name.ends_with('…');
@@ -1206,7 +1375,8 @@ pub fn scan(settings: &Settings) -> AppScan {
             let rows = winget_list(None)?;
             let marked = mark_unmatched(inst, &rows);
             fill_driver_versions(inst);
-            Some((marked, resolve_unmatched(inst)))
+            let extra = resolve_unmatched(inst);
+            Some((marked, extra, new_majors(inst, &rows)))
         });
         (winget_updates(settings.include_unknown), side.join().ok().flatten())
     });
@@ -1215,7 +1385,9 @@ pub fn scan(settings: &Settings) -> AppScan {
         Err(e) => (vec![], e),
     };
     let unchanged = if winget_error.is_empty() { take_unchanged(&mut updates) } else { vec![] };
-    if let Some((marked, extra)) = side {
+    let mut majors = Vec::new();
+    if let Some((marked, extra, m)) = side {
+        majors = m;
         let left = installed.iter().filter(|a| !a.no_update.is_empty()).count();
         log(&tr!("软件扫描：winget 没对上的软件 {marked} 个，按名字又查到 {found} 个，其中有新版的 {n} 个；剩下 {left} 个查不到更新", marked, found = marked - left, n = extra.len(), left));
         if winget_error.is_empty() {
@@ -1291,7 +1463,7 @@ pub fn scan(settings: &Settings) -> AppScan {
     }
     trust::note_offered(&updates);
     log(&tr!("软件扫描：已安装 {installed} 个，可更新 {n} 个", installed = installed.len(), n = updates.len()));
-    AppScan { installed, updates, staged, unchanged, winget_error }
+    AppScan { installed, updates, staged, unchanged, new_majors: majors, winget_error }
 }
 
 /// Whether an installer address carries the version or its first parts: Audacity's
@@ -2913,7 +3085,7 @@ pub fn replace(u: &AppUpdate, arp: &InstalledApp, s: &Settings, rep: &Reporter) 
     let work = sub_dir("downloads").join(format!("{}_{}", util::safe_name(&u.id), util::stamp()));
     let _ = fs::create_dir_all(&work);
     let approved = trust::new_version_approved(&u.id, &u.available);
-    let (inst, sig) = match fetch_checked(&u.id, Some(&u.available), &signers, approved, s, rep, item, &work) {
+    let (inst, sig) = match fetch_checked(&u.id, Some(&u.available), "", &signers, approved, s, rep, item, &work) {
         Ok(x) => x,
         Err(e) => {
             let _ = fs::remove_dir_all(&work);
@@ -3029,6 +3201,13 @@ fn newest_package(found: &[(String, Option<String>)]) -> Option<usize> {
 /// update checks: the waiting time, SHA-256 against the manifest, a valid signature by `signer`
 /// (pinned: there is no installed copy to compare with), and Defender.
 pub fn install_new(ids: &[&str], name: &str, signer: &str, s: &Settings, rep: &Reporter, item: &str) -> Result<String, String> {
+    install_new_scoped(ids, name, signer, "", s, rep, item)
+}
+
+/// `install_new` in a given scope ("machine" / "user"; "" = winget's choice, which is the per-user
+/// installer even in the elevated app when a package has both: Python's).
+#[allow(clippy::too_many_arguments)]
+fn install_new_scoped(ids: &[&str], name: &str, signer: &str, scope: &str, s: &Settings, rep: &Reporter, item: &str) -> Result<String, String> {
     if util::private_dir().is_none() {
         return Err(tr!("机灵的下载文件夹权限没设置好，为了安全不运行下载的安装程序"));
     }
@@ -3043,7 +3222,7 @@ pub fn install_new(ids: &[&str], name: &str, signer: &str, s: &Settings, rep: &R
     let work = sub_dir("downloads").join(format!("{}_{}", util::safe_name(id), util::stamp()));
     let _ = fs::create_dir_all(&work);
     let mut keep = false;
-    let r = install_new_in(id, name, signer, s, rep, item, &work, &mut keep);
+    let r = install_new_in(id, name, signer, scope, s, rep, item, &work, &mut keep);
     if !keep && (s.delete_installers || r.is_err()) {
         let _ = fs::remove_dir_all(&work);
         remove_winget_temp(id);
@@ -3063,9 +3242,10 @@ pub fn install_new(ids: &[&str], name: &str, signer: &str, s: &Settings, rep: &R
 
 /// Download a program's installer into `work` and check it: waiting time (winget packages, unless
 /// the user approved this version), SHA-256 against the manifest, a valid signature by one of
-/// `signers`, Defender. `version`: that version instead of winget's newest.
+/// `signers`, Defender. `version`: that version instead of winget's newest; `scope`: the installer
+/// for that scope ("machine" / "user"), "" for winget's choice.
 #[allow(clippy::too_many_arguments)]
-fn fetch_checked(id: &str, version: Option<&str>, signers: &[String], approved: bool, s: &Settings, rep: &Reporter, item: &str, work: &Path) -> Result<(InstallerInfo, verify::SigInfo), String> {
+fn fetch_checked(id: &str, version: Option<&str>, scope: &str, signers: &[String], approved: bool, s: &Settings, rep: &Reporter, item: &str, work: &Path) -> Result<(InstallerInfo, verify::SigInfo), String> {
     rep.send(item, "download", &tr!("正在从官方地址下载安装包…"));
     let dir = work.to_string_lossy().to_string();
     let source = winget_source(id);
@@ -3075,6 +3255,10 @@ fn fetch_checked(id: &str, version: Option<&str>, signers: &[String], approved: 
     if let Some(v) = version.filter(|_| source == "winget") {
         args.push("--version".into());
         args.push(v.to_string());
+    }
+    if matches!(scope, "machine" | "user") && source == "winget" {
+        args.push("--scope".into());
+        args.push(scope.to_string());
     }
     let o = winget_download(&args, item, rep, &|| false)?;
     if !o.ok() {
@@ -3124,8 +3308,8 @@ fn fetch_checked(id: &str, version: Option<&str>, signers: &[String], approved: 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Reporter, item: &str, work: &Path, keep: &mut bool) -> Result<String, String> {
-    let (inst, sig) = fetch_checked(id, None, &[signer.to_string()], false, s, rep, item, work)?;
+fn install_new_in(id: &str, name: &str, signer: &str, scope: &str, s: &Settings, rep: &Reporter, item: &str, work: &Path, keep: &mut bool) -> Result<String, String> {
+    let (inst, sig) = fetch_checked(id, None, scope, &[signer.to_string()], false, s, rep, item, work)?;
     let reboot = install_checked(id, &inst, rep, item, work, keep)?;
     trust::remember_publisher(id, &sig.signer, &inst.version);
     if reboot {
@@ -3193,7 +3377,8 @@ fn install_checked(id: &str, inst: &InstallerInfo, rep: &Reporter, item: &str, w
 mod tests {
     /// A first install's download and checks, without installing (read-only apart from the
     /// download, which is deleted): RIGWISE_NEW="<package id>=<signer>", default the Store's
-    /// Samsung Magician. cargo test --lib live_new_app_checks -- --ignored --nocapture
+    /// Samsung Magician; RIGWISE_NEW_SCOPE=machine|user picks that scope's installer.
+    /// cargo test --lib live_new_app_checks -- --ignored --nocapture
     #[test]
     #[ignore]
     fn live_new_app_checks() {
@@ -3203,7 +3388,8 @@ mod tests {
         let rep = crate::progress::Reporter::silent("apps");
         let work = super::sub_dir("downloads").join(format!("live_new_{}", crate::util::stamp()));
         std::fs::create_dir_all(&work).unwrap();
-        let r = super::fetch_checked(id, None, &[signer.to_string()], false, &s, &rep, id, &work);
+        let scope = std::env::var("RIGWISE_NEW_SCOPE").unwrap_or_default();
+        let r = super::fetch_checked(id, None, &scope, &[signer.to_string()], false, &s, &rep, id, &work);
         match &r {
             Ok((i, sig)) => println!("{id}: {} {} · {} · sha256 ok · signer {:?} · silent {:?}", i.version, i.itype, i.file.display(), sig.signer, i.silent),
             Err(e) => println!("{id}: {e}"),
@@ -3638,6 +3824,62 @@ mod tests {
         assert_eq!(mark_unmatched(&mut apps, &rows), 6);
         let got: Vec<(&str, &str)> = apps.iter().map(|a| (a.no_update.as_str(), a.via.as_str())).collect();
         assert_eq!(got, [("other", ""), ("self", ""), ("driver", ""), ("launcher", "Steam"), ("launcher", "Riot Client"), ("self", ""), ("", "")]);
+    }
+
+    /// The 13900KS on 2026-12-18: Python 3.14.11 installed, winget's search listing 3.1 … 3.15.
+    #[test]
+    fn python_new_major() {
+        let f = &MAJOR_FAMILIES[0];
+        let row = |name: &str, id: &str, version: &str| ListRow { name: name.into(), id: id.into(), version: version.into(), ..Default::default() };
+        assert_eq!(family_series(f, "Python.Python.3.15"), Some("3.15"));
+        assert_eq!(family_series(f, "python.python.3.9"), Some("3.9"));
+        assert_eq!(family_series(f, "Python.Python.3.1…"), None);
+        assert_eq!(family_series(f, "Python.PythonInstallManager"), None);
+        assert_eq!(family_series(f, "Python.Launcher"), None);
+        assert!(final_release("3.15.3") && !final_release("3.16.0a2") && !final_release("3.16.0rc1") && !final_release(""));
+        let mut py = arp("{d1f21dba-55b1-4fea-9050-3934c955fe10}", "user");
+        py.name = "Python 3.14.11 (64-bit)".into();
+        py.version = "3.14.11150.0".into();
+        let mut launcher = arp("{D1B258C8-2ADB-4A29-BE7D-CB07C1B92EE5}", "machine");
+        launcher.name = "Python Launcher".into();
+        let installed = vec![launcher, py];
+        let listed = vec![
+            row("Python 3.14.11 (64-bit)", "Python.Python.3.14", "3.14.11"),
+            row("Python Install Manager", "Python.PythonInstallManager", "26.5.240.0"),
+            row("Python Launcher", "Python.Launcher", "3.15.3"),
+        ];
+        let mut searched: Vec<ListRow> = ["3.13|3.13.17", "3.14|3.14.11", "3.1|3.1.4", "3.9|3.9.13", "3.15|3.15.3"]
+            .iter()
+            .map(|x| x.split_once('|').unwrap())
+            .map(|(s, v)| row(&format!("Python {s}"), &format!("Python.Python.{s}"), v))
+            .collect();
+        let m = new_major_of(f, &installed, &listed, &searched).expect("3.15 is newer");
+        assert_eq!((m.id.as_str(), m.name.as_str(), m.version.as_str(), m.old_series.as_str()), ("Python.Python.3.15", "Python 3.15", "3.15.3", "3.14"));
+        assert_eq!((m.old_name.as_str(), m.scope.as_str(), m.key_name.as_str()), ("Python 3.14.11 (64-bit)", "user", "{d1f21dba-55b1-4fea-9050-3934c955fe10}"));
+        // a preview of the next series doesn't count, the newest release still does
+        searched.push(row("Python 3.16", "Python.Python.3.16", "3.16.0a2"));
+        assert_eq!(new_major_of(f, &installed, &listed, &searched).map(|m| m.series), Some("3.15".into()));
+        // 3.15 installed too: nothing to offer, also not for the older 3.14
+        let mut both = listed.clone();
+        both.push(row("Python 3.15.3 (64-bit)", "Python.Python.3.15", "3.15.3"));
+        assert!(new_major_of(f, &installed, &both, &searched).is_none());
+        // no Python installed: nothing
+        assert!(new_major_of(f, &installed, &listed[1..], &searched).is_none());
+    }
+
+    /// The newer major versions a scan would show on this PC (`new_majors`), read-only.
+    /// `cargo test --lib live_new_majors -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_new_majors() {
+        let installed = installed_apps();
+        let rows = winget_list(None).expect("winget list");
+        let t = Instant::now();
+        let found = new_majors(&installed, &rows);
+        println!("{} in {:?}", found.len(), t.elapsed());
+        for m in &found {
+            println!("{} {} ({}) over {} {} · entry {} {} · install scope {:?}", m.name, m.version, m.id, m.old_name, m.old_version, m.scope, m.key_name, m.install_scope);
+        }
     }
 
     /// Which installed programs winget has no package for, how each gets its updates, and what the
