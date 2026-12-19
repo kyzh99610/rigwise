@@ -8,7 +8,7 @@
 //! speed and timings with the load (SAGV), so `tgl` reads under a short memory load. AMD Zen: the
 //! UMC registers over SMN (layout as used by open-source tools). Zen 4
 //! desktop (Raphael) was checked on a 7950X3D, Zen 4 APU (Phoenix) on an 8700G, Zen 3 mobile
-//! (Cezanne) on a 5980HX and Zen 5 desktop (Granite Ridge) on a 9700X; other AMD generations are
+//! (Cezanne) on a 5980HX and Zen 5 desktop (Granite Ridge) on a 9700X and a 9950X; other AMD generations are
 //! marked unverified in the UI.
 
 use serde::Serialize;
@@ -678,12 +678,17 @@ fn amd(family: u32, model: u32) -> Result<Live, String> {
     // EXPO values, Dragon Range (Ryzen 7045HX, the same model 61h) on a 7945HX against HWiNFO's
     // Memory Timings window, every timing and the turnarounds on both controllers, Cezanne (Ryzen 5000 mobile, 50h–5Fh) against SPD, Phoenix (Ryzen 7 8700G, 75h)
     // against HWiNFO; Hawk Point (78h–7Fh) has the same Zen 4 UMC; Granite Ridge (Ryzen 9000
-    // desktop, family 1Ah model 40h–4Fh) on a 9700X against HWiNFO's memory page
+    // desktop, family 1Ah model 40h–4Fh) on a 9700X against HWiNFO's memory page, and on a 9950X
+    // (2 CCDs, ASUS ROG CROSSHAIR X870E APEX, BIOS 2103, DDR5-6200 GDM on, 2026-12-19) every timing
+    // and turnaround against HWiNFO 8.44's Memory Timings window and text report, on both UMCs
+    // (MC#0 CH#0 / CH#1, MC#1 CH#0): identical, UMC 0 = UMC 1 there. HWiNFO's tWTP (59) is tWR + 11
+    // again (tWR 48, tCWL 26): the third PC where that holds, with tCWL 38, 38 and now 26, so it does
+    // not depend on tCWL; still not shown, since the formula is HWiNFO's and nowhere documented
     let checked = match (family, model) {
         (0x19, 0x60..=0x6F) => Some(tr!("主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过，全部时序（包括换向时序）已在 Ryzen 9 7945HX 上和 HWiNFO 逐项核对过；其他 Ryzen 7000 型号没有逐一验证")),
         (0x19, 0x50..=0x5F) => Some(tr!("主要时序已在 Ryzen 9 5980HX 上和内存条的 SPD 数值核对过；其他 Ryzen 5000 型号没有逐一验证")),
         (0x19, 0x74..=0x7F) => Some(tr!("主要时序已在 Ryzen 7 8700G 上和 HWiNFO 逐项核对过；其他 Ryzen 8000G 型号没有逐一验证")),
-        (0x1A, 0x40..=0x4F) => Some(tr!("主要时序已在 Ryzen 7 9700X 上和 HWiNFO 逐项核对过；其他 Ryzen 9000 型号没有逐一验证")),
+        (0x1A, 0x40..=0x4F) => Some(tr!("主要时序已在 Ryzen 7 9700X 上、全部时序（包括换向时序）已在 Ryzen 9 9950X 上和 HWiNFO 逐项核对过；其他 Ryzen 9000 型号没有逐一验证")),
         _ => None,
     };
     live.verified = checked.is_some();
