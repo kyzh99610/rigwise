@@ -3793,5 +3793,9 @@
   "{name}：新版本 {staged} 已经装好，开着的还是 {running}，关掉再打开后换上": "{name}: a nova versão {staged} está instalada, o navegador aberto ainda roda a {running}; ela entra em uso ao fechar e abrir de novo",
   "ℹ {name} 还开着，用的仍是旧版本 {old}：新版本 {v} 已经放在旁边，关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”）才会换上": "ℹ {name} ainda está aberto e roda a versão antiga {old}: a nova versão {v} já está ao lado e entra em uso quando você fechar todas as janelas do {name} e abri-lo de novo (ou clicar em \"Reiniciar\" na página \"Sobre\")",
   "已更新到 {v}，关掉 {name} 再打开后生效": "Atualizado para {v}; feche o {name} e abra de novo para usá-la",
-  "{name} 的新版本 {staged} 已经装好，但开着的还是 {running}：关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”），才会用上新版本。": "A nova versão {staged} do {name} está instalada, mas o navegador aberto ainda roda a {running}: feche todas as janelas do {name} e abra de novo (ou clique em \"Reiniciar\" na página \"Sobre\") para usar a nova versão."
+  "{name} 的新版本 {staged} 已经装好，但开着的还是 {running}：关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”），才会用上新版本。": "A nova versão {staged} do {name} está instalada, mas o navegador aberto ainda roda a {running}: feche todas as janelas do {name} e abra de novo (ou clique em \"Reiniciar\" na página \"Sobre\") para usar a nova versão.",
+  "卸载 {name}：{dir} 里还剩 {n} 个文件（{size}），重启电脑时会删掉": "Desinstalando {name}: arquivos restantes em {dir}: {n} ({size}), serão excluídos na próxima reinicialização",
+  "卸载 {name}：{dir} 里还剩 {n} 个文件（{size}）": "Desinstalando {name}: arquivos restantes em {dir}: {n} ({size})",
+  "{name} 已经卸载。它的文件夹 {dir} 里还剩 {n} 个文件（{size}），卸载程序已经安排在重启电脑时删掉它们。": "{name} foi desinstalado. Arquivos restantes na pasta {dir}: {n} ({size}); o desinstalador agendou a exclusão deles para quando o PC reiniciar.",
+  "{name} 已经卸载，但它的文件夹 {dir} 里还剩 {n} 个文件（{size}）。这是它的卸载程序没有删掉的，机灵不会替它删；用不着的话可以在资源管理器里删掉。": "{name} foi desinstalado, mas ainda há arquivos na pasta {dir}: {n} ({size}). O desinstalador dele não os excluiu, e o RigWise não vai excluí-los no lugar dele; se não precisar deles, você pode excluí-los no Explorador de Arquivos."
 }

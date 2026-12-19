@@ -3793,5 +3793,9 @@
   "{name}：新版本 {staged} 已经装好，开着的还是 {running}，关掉再打开后换上": "{name}: la nueva versión {staged} está instalada, el navegador abierto sigue en {running}; cambia al cerrarlo y volver a abrirlo",
   "ℹ {name} 还开着，用的仍是旧版本 {old}：新版本 {v} 已经放在旁边，关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”）才会换上": "ℹ {name} sigue abierto y ejecuta la versión anterior {old}: la nueva versión {v} ya está al lado y entra en uso cuando cierres todas las ventanas de {name} y lo vuelvas a abrir (o pulses «Reiniciar» en su página «Información»)",
   "已更新到 {v}，关掉 {name} 再打开后生效": "Actualizado a {v}; cierra {name} y vuelve a abrirlo para usarla",
-  "{name} 的新版本 {staged} 已经装好，但开着的还是 {running}：关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”），才会用上新版本。": "La nueva versión {staged} de {name} está instalada, pero el navegador abierto sigue en {running}: cierra todas las ventanas de {name} y vuelve a abrirlo (o pulsa «Reiniciar» en su página «Información») para usar la nueva versión."
+  "{name} 的新版本 {staged} 已经装好，但开着的还是 {running}：关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”），才会用上新版本。": "La nueva versión {staged} de {name} está instalada, pero el navegador abierto sigue en {running}: cierra todas las ventanas de {name} y vuelve a abrirlo (o pulsa «Reiniciar» en su página «Información») para usar la nueva versión.",
+  "卸载 {name}：{dir} 里还剩 {n} 个文件（{size}），重启电脑时会删掉": "Desinstalando {name}: archivos restantes en {dir}: {n} ({size}), se eliminarán en el próximo reinicio",
+  "卸载 {name}：{dir} 里还剩 {n} 个文件（{size}）": "Desinstalando {name}: archivos restantes en {dir}: {n} ({size})",
+  "{name} 已经卸载。它的文件夹 {dir} 里还剩 {n} 个文件（{size}），卸载程序已经安排在重启电脑时删掉它们。": "{name} se ha desinstalado. Archivos restantes en su carpeta {dir}: {n} ({size}); el desinstalador ha programado su eliminación al reiniciar el equipo.",
+  "{name} 已经卸载，但它的文件夹 {dir} 里还剩 {n} 个文件（{size}）。这是它的卸载程序没有删掉的，机灵不会替它删；用不着的话可以在资源管理器里删掉。": "{name} se ha desinstalado, pero quedan archivos en su carpeta {dir}: {n} ({size}). Su desinstalador no los eliminó y RigWise no lo hará en su lugar; si no se necesitan, se pueden eliminar en el Explorador de archivos."
 }
