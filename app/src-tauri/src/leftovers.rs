@@ -1723,6 +1723,15 @@ mod tests {
     }
 
     /// A throwaway program in %LOCALAPPDATA%, its HKCU registrations, and `find` on it.
+    /// Whether the signed-in user may change the task at `path` (as `Finder::tasks` decides); false
+    /// when it can't be read.
+    fn task_writable(path: &str) -> bool {
+        use windows::core::BSTR;
+        let Ok(svc) = crate::startup::task_service() else { return false };
+        let sddl = unsafe { svc.GetFolder(&BSTR::from("\\")).and_then(|f| f.GetTask(&BSTR::from(path))).and_then(|t| t.GetSecurityDescriptor(4)) };
+        sddl.is_ok_and(|d| crate::startup::user_can_write(&d.to_string(), &crate::startup::current_sid()))
+    }
+
     #[test]
     fn finds_a_removed_programs_leftovers() {
         let la = util::env("LOCALAPPDATA");
@@ -1788,6 +1797,10 @@ mod tests {
         let r = Removed { name: tag.clone(), scope: "user".into(), dirs: vec![install.clone()], exe: format!("{tag}.exe"), when: "2026-12-19 01:12".into(), ..Default::default() };
         let inst = Installed::default();
         let found = find(&r, &inst);
+        // whether the user may change the task: the signed-in user owns the task file on the 13900KS
+        // (FA through CREATOR OWNER), Administrators on GitHub's build machine (an elevated runner,
+        // the user gets read only), and a per-user program's task counts only in the first case
+        let writable = task_writable(&both);
         let has = |kind: &str, path_end: &str| found.iter().any(|x| x.kind == kind && x.path.to_lowercase().ends_with(&path_end.to_lowercase()));
         // cleanup before asserting
         let _ = hkcu.delete_subkey_all(&cls);
@@ -1821,8 +1834,8 @@ mod tests {
         // only the parts of a key shaped unlike a program's own ProgID, and not ticked
         assert!(!has("key", &format!(r"\{tag}Shared")));
         assert!(found.iter().any(|x| x.path.to_lowercase().ends_with(&format!(r"\{tag}shared\shell\open").to_lowercase()) && !x.default_on && x.why == "shared"));
-        // a task runs only things in the places, or it stays
-        assert!(found.iter().any(|x| x.kind == "task" && x.path == both));
+        // a task runs only things in the places, or it stays (and only when the user may change it)
+        assert_eq!(found.iter().any(|x| x.kind == "task" && x.path == both), writable);
         assert!(!found.iter().any(|x| x.kind == "task" && x.path == half));
         // ticked: what the install folder names; not ticked: what only the folders beside it (named
         // like the program) name, which may be another program's
@@ -1831,7 +1844,9 @@ mod tests {
         assert_eq!(on(&format!(r"\CLSID\{clsid}")), Some(false));
         assert_eq!(on(&format!(r"\{tag}Updater.Update")), Some(false));
         assert_eq!(on(&format!(r"Software\{tag}Updater")), Some(false));
-        assert_eq!(found.iter().find(|x| x.kind == "task" && x.path == both).map(|x| x.default_on), Some(false), "one action is in the updater folder beside it");
+        if writable {
+            assert_eq!(found.iter().find(|x| x.kind == "task" && x.path == both).map(|x| x.default_on), Some(false), "one action is in the updater folder beside it");
+        }
     }
 
     #[test]
