@@ -75,6 +75,19 @@ pub struct InstalledApp {
     pub driver_version: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub driver_date: String,
+    /// The uninstall entry is under HKCU (`scope` "user"), but the program is installed for all
+    /// users: Python's all-users installer files its bundle's entry under HKCU (13900KS,
+    /// 2026-12-18: "Python 3.14.11 (64-bit)" and "Python 3.15.3 (64-bit)", both in Program Files).
+    /// `scope` stays the entry's hive (what the uninstaller runs as, which entry it is); the
+    /// label and the installer an update downloads follow `install_scope`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub all_users: bool,
+}
+
+/// Which installer fits an installed program: "machine" / "user", by where it is installed
+/// rather than by where its uninstall entry is (see `InstalledApp::all_users`).
+fn install_scope(a: &InstalledApp) -> &str {
+    if a.all_users { "machine" } else { &a.scope }
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -472,7 +485,40 @@ pub fn installed_apps() -> Vec<InstalledApp> {
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.version.cmp(&b.version)));
     out.dedup_by(|a, b| a.name == b.name && a.version == b.version && a.scope == b.scope);
+    for a in out.iter_mut().filter(|a| a.scope == "user") {
+        a.all_users = python_series(a).is_some_and(|key| matches!(python_registered(&key), (true, false)));
+    }
     out
+}
+
+/// The PEP 514 key of a Python uninstall entry: "Python 3.14.11 (64-bit)" by the Python Software
+/// Foundation → "3.14", "(32-bit)" → "3.14-32".
+fn python_series(a: &InstalledApp) -> Option<String> {
+    if !a.publisher.eq_ignore_ascii_case("Python Software Foundation") {
+        return None;
+    }
+    let rest = a.name.strip_prefix("Python ")?;
+    let (version, bits) = rest.split_once(' ')?;
+    let suffix = match bits {
+        "(64-bit)" => "",
+        "(32-bit)" => "-32",
+        _ => return None,
+    };
+    let mut parts = version.split('.');
+    let (major, minor) = (parts.next()?, parts.next()?);
+    let digits = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit());
+    (digits(major) && digits(minor)).then(|| format!("{major}.{minor}{suffix}"))
+}
+
+/// Whether a Python series is registered for all users (HKLM) and for this user (HKCU), by
+/// Python's own registration (PEP 514: `SOFTWARE\Python\PythonCore\<key>`; a 32-bit Python
+/// for all users is in the 32-bit view).
+fn python_registered(key: &str) -> (bool, bool) {
+    let path = format!(r"SOFTWARE\Python\PythonCore\{key}");
+    let view = if key.ends_with("-32") { KEY_WOW64_32KEY } else { KEY_WOW64_64KEY };
+    let machine = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(&path, KEY_READ | view).is_ok();
+    let user = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(&path, KEY_READ).is_ok();
+    (machine, user)
 }
 
 // ------------------------------------------------------------------ winget table parsing
@@ -1144,13 +1190,10 @@ fn winget_search_id(text: &str) -> Option<Vec<ListRow>> {
 /// (13900KS, 2026-12-18: "Python 3.14.11 (64-bit)" under HKCU, its files in Program
 /// Files\Python314, the series registered under HKLM). "" when the series isn't registered.
 fn python_scope(series: &str) -> &'static str {
-    let key = format!(r"SOFTWARE\Python\PythonCore\{series}");
-    if RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(&key, KEY_READ | KEY_WOW64_64KEY).is_ok() {
-        "machine"
-    } else if RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(&key, KEY_READ).is_ok() {
-        "user"
-    } else {
-        ""
+    match python_registered(series) {
+        (true, _) => "machine",
+        (false, true) => "user",
+        _ => "",
     }
 }
 
@@ -1457,7 +1500,7 @@ pub fn scan(settings: &Settings) -> AppScan {
         if let Some(i) = match_arp(u, &installed) {
             installed[i].update_id = Some(u.id.clone());
             u.publisher = installed[i].publisher.clone();
-            u.scope = installed[i].scope.clone();
+            u.scope = install_scope(&installed[i]).to_string();
         }
         u.ignored = settings.ignored_apps.iter().any(|x| x.eq_ignore_ascii_case(&u.id));
     }
@@ -1738,7 +1781,7 @@ fn direct_install_ok(inst: &InstallerInfo, arp: Option<&InstalledApp>) -> Result
     if inst.elevation.eq_ignore_ascii_case("elevationProhibited") {
         return Err(tr!("这个安装包不允许以管理员身份运行，交给 winget 处理"));
     }
-    if arp.scope == "machine" && !util::is_admin() {
+    if install_scope(arp) == "machine" && !util::is_admin() {
         // Without admin rights a full-machine installer fails (error 740) or, when silent, cannot
         // ask for permission. winget raises the Windows permission prompt itself.
         return Err(tr!("全机安装的软件需要管理员权限"));
@@ -1758,10 +1801,10 @@ fn direct_install_ok(inst: &InstallerInfo, arp: Option<&InstalledApp>) -> Result
         if !pc_match {
             return Err(tr!("无法确认安装范围（用户/全机）"));
         }
-    } else if inst.scope != arp.scope {
-        return Err(tr!("下载到的是 {new} 版，已装的是 {old} 版", new = inst.scope, old = arp.scope));
+    } else if inst.scope != install_scope(arp) {
+        return Err(tr!("下载到的是 {new} 版，已装的是 {old} 版", new = inst.scope, old = install_scope(arp)));
     }
-    if arp.scope == "machine" && !pc_match {
+    if install_scope(arp) == "machine" && !pc_match {
         let inst_x86 = inst.arch == "x86";
         if inst_x86 != app_is_x86(arp) {
             return Err(tr!("位数（32/64 位）可能不一致"));
@@ -2525,8 +2568,8 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
         let mut with_scope = args.clone();
         if let Some(a) = arp {
             with_scope.push("--scope".into());
-            with_scope.push(a.scope.clone());
-            if a.scope == "machine" && app_is_x86(a) {
+            with_scope.push(install_scope(a).to_string());
+            if install_scope(a) == "machine" && app_is_x86(a) {
                 with_scope.push("--architecture".into());
                 with_scope.push("x86".into());
             }
@@ -2713,7 +2756,7 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
     }
     let installing = if direct.is_some() {
         tr!("正在安装（静默，不会弹窗）…")
-    } else if !util::is_admin() && arp.map_or(true, |a| a.scope == "machine") {
+    } else if !util::is_admin() && arp.map_or(true, |a| install_scope(a) == "machine") {
         // winget starts a full-machine installer that asks for permission itself. With our window
         // in the background, Windows only flashes that prompt in the taskbar.
         tr!("正在由 winget 安装：Windows 可能会弹出权限确认，请点“是”（没看到的话，看看任务栏里有没有闪烁的图标）…")
@@ -3828,6 +3871,24 @@ mod tests {
 
     /// The 13900KS on 2026-12-18: Python 3.14.11 installed, winget's search listing 3.1 … 3.15.
     #[test]
+    fn python_series_from_entry() {
+        let app = |name: &str, publisher: &str| InstalledApp { name: name.into(), publisher: publisher.into(), ..Default::default() };
+        let psf = "Python Software Foundation";
+        assert_eq!(python_series(&app("Python 3.14.11 (64-bit)", psf)).as_deref(), Some("3.14"));
+        assert_eq!(python_series(&app("Python 3.15.3 (32-bit)", psf)).as_deref(), Some("3.15-32"));
+        // the bundle's parts, other makers' "Python" entries and the launcher are not series
+        assert_eq!(python_series(&app("Python 3.14.11 Core Interpreter (64-bit)", psf)), None);
+        assert_eq!(python_series(&app("Python 3.14.11 (64-bit)", "Anaconda, Inc.")), None);
+        assert_eq!(python_series(&app("Python Launcher", psf)), None);
+        assert_eq!(python_series(&app("Python 3 (64-bit)", psf)), None);
+        let mut a = app("Python 3.14.11 (64-bit)", psf);
+        a.scope = "user".into();
+        assert_eq!(install_scope(&a), "user");
+        a.all_users = true;
+        assert_eq!(install_scope(&a), "machine");
+    }
+
+    #[test]
     fn python_new_major() {
         let f = &MAJOR_FAMILIES[0];
         let row = |name: &str, id: &str, version: &str| ListRow { name: name.into(), id: id.into(), version: version.into(), ..Default::default() };
@@ -3873,6 +3934,9 @@ mod tests {
     #[ignore]
     fn live_new_majors() {
         let installed = installed_apps();
+        for a in installed.iter().filter(|a| python_series(a).is_some()) {
+            println!("{} · entry {} · installed for {}", a.name, a.scope, install_scope(a));
+        }
         let rows = winget_list(None).expect("winget list");
         let t = Instant::now();
         let found = new_majors(&installed, &rows);
