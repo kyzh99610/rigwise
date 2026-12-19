@@ -52,6 +52,12 @@ pub struct Failing {
     pub explain: ErrInfo,
     /// a Microsoft Store app (updated through the Store, not with KB packages)
     pub store_app: bool,
+    /// Windows' servicing stack took the package after the failure and only waits for a restart to
+    /// finish it (Setup log, `cbs_after`): nothing to repair, restart the PC
+    pub restart_pending: bool,
+    /// the failure's time (Unix seconds, UTC), to compare with the Setup log
+    #[serde(skip)]
+    pub when: i64,
 }
 
 /// "9WZDNCRFJBH4-Microsoft.Windows.Photos" -> Store app
@@ -203,7 +209,31 @@ pub fn history() -> WuHistory {
             attempts,
             explain: ex,
             store_app: is_store_app(&it.title),
+            restart_pending: false,
+            when: ((d - 25569.0) * 86400.0).round() as i64,
         });
+    }
+    // Windows Update may record a failure for a KB that its servicing stack took anyway and finished
+    // later: drop those, and say "restart" for the ones that only wait for it.
+    if out.failing.iter().any(|f| !f.kb.is_empty() && !f.store_app) {
+        if let Some(events) = servicing_log() {
+            out.failing.retain_mut(|f| {
+                if f.kb.is_empty() || f.store_app {
+                    return true;
+                }
+                match cbs_after(&events, &f.kb, f.when) {
+                    Some(Cbs::Installed(at)) => {
+                        log(&format!("Windows Update: {} failed at {} ({}), but Windows' servicing stack installed it at {at}", f.kb, f.date, f.explain.code));
+                        false
+                    }
+                    Some(Cbs::NeedsRestart) => {
+                        f.restart_pending = true;
+                        true
+                    }
+                    None => true,
+                }
+            });
+        }
     }
     // Windows Update keeps Store-app records forever: drop the ones for apps that are no longer
     // installed, or that were updated after the failure (the Store retried on its own).
@@ -246,6 +276,87 @@ fn store_failure_current(title: &str, date: &str, pkgs: &[(String, String)]) -> 
         }
     }
     found
+}
+
+/// What Windows' servicing stack (CBS) did with a package after Windows Update recorded a failure.
+#[derive(Debug, Clone, PartialEq)]
+enum Cbs {
+    /// installed, at this local time ("YYYY-MM-DD HH:MM")
+    Installed(String),
+    /// waits for a restart to become installed
+    NeedsRestart,
+}
+
+/// One Microsoft-Windows-Servicing event of the Setup log.
+#[derive(Debug, Clone, PartialEq)]
+struct ServicingEvent {
+    id: u32,
+    /// Unix seconds, UTC
+    time: i64,
+    package: String,
+    state: u32,
+    error: u32,
+}
+
+/// CBS's "Installed" state in these events (`IntendedPackageStateTextized` says "Installed").
+const CBS_INSTALLED: u32 = 5112;
+
+/// The servicing stack's package changes of the last 61 days (Setup log; read by everyone).
+fn servicing_log() -> Option<Vec<ServicingEvent>> {
+    let q = "/q:*[System[Provider[@Name='Microsoft-Windows-Servicing'] and (EventID=2 or EventID=4) and TimeCreated[timediff(@SystemTime) <= 5270400000]]]";
+    let out = util::run("wevtutil", &["qe", "Setup", q, "/f:xml", "/rd:true", "/c:3000"], std::time::Duration::from_secs(20)).ok()?;
+    out.ok().then(|| servicing_events(&out.stdout))
+}
+
+/// Events as wevtutil prints them (/f:xml). Event 2 = the package reached `IntendedPackageState`
+/// (with `ErrorCode`), event 4 = it needs a restart to get there; these fields don't depend on the
+/// display language, unlike the message text.
+fn servicing_events(xml: &str) -> Vec<ServicingEvent> {
+    let tag = |ev: &str, name: &str| -> Option<String> {
+        let open = format!("<{name}>");
+        let start = ev.find(&open)? + open.len();
+        let len = ev[start..].find(&format!("</{name}>"))?;
+        Some(ev[start..start + len].trim().to_string())
+    };
+    let hex_or_dec = |s: &str| -> Option<u32> {
+        match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+            Some(h) => u32::from_str_radix(h, 16).ok(),
+            None => s.parse().ok(),
+        }
+    };
+    xml.split("</Event>")
+        .filter_map(|ev| {
+            let at = ev.find("SystemTime=")? + "SystemTime=".len();
+            let quote = ev[at..].chars().next()?;
+            let end = ev[at + 1..].find(quote)?;
+            let time = chrono::DateTime::parse_from_rfc3339(&ev[at + 1..at + 1 + end]).ok()?.timestamp();
+            Some(ServicingEvent {
+                id: tag(ev, "EventID")?.parse().ok()?,
+                time,
+                package: tag(ev, "PackageIdentifier")?,
+                state: tag(ev, "IntendedPackageState")?.parse().ok()?,
+                error: hex_or_dec(&tag(ev, "ErrorCode")?)?,
+            })
+        })
+        .collect()
+}
+
+/// The servicing stack's newest word on `kb` after a failure at `after` (Unix seconds): installed
+/// (event 2, Installed, no error) or waiting for a restart (event 4). Anything else (a failure, a
+/// removal) leaves Windows Update's failure as it is. Seen on the BD790i (2026-12-18): Windows
+/// Update recorded 0x8024202A for the .NET Framework update KB5137282 at 11:56, a second after
+/// the servicing stack had staged it; the Setup log then says "a reboot is necessary" (17:12) and
+/// "Installed" (17:16, at the restart), and Windows Update's history never got a success entry.
+fn cbs_after(events: &[ServicingEvent], kb: &str, after: i64) -> Option<Cbs> {
+    let newest = events.iter().filter(|e| e.time >= after && e.package.eq_ignore_ascii_case(kb)).max_by_key(|e| e.time)?;
+    match (newest.id, newest.state, newest.error) {
+        (2, CBS_INSTALLED, 0) => {
+            let local = chrono::DateTime::from_timestamp(newest.time, 0)?.with_timezone(&chrono::Local);
+            Some(Cbs::Installed(local.format("%Y-%m-%d %H:%M").to_string()))
+        }
+        (4, CBS_INSTALLED, _) => Some(Cbs::NeedsRestart),
+        _ => None,
+    }
 }
 
 // ------------------------------------------------------------------ health check
@@ -1152,6 +1263,55 @@ mod tests {
         assert!(!store_failure_current("9WZDNCRFJBH4-Microsoft.Windows.Photos", "2026-11-19 00:02", &pkgs));
         assert!(!store_failure_current("9WZDNCRFHWKN-MICROSOFT.WINDOWSSOUNDRECORDER", "2026-11-24 00:02", &pkgs));
         assert!(!is_store_app("2026-12 Update (KB5143899) (26300.10253)"));
+    }
+    /// The Setup log of the BD790i (2026-12-18) as wevtutil prints it, trimmed: KB5137282 failed in
+    /// Windows Update at 11:56:06 local (18:56:06 UTC), then waited for a restart and was installed.
+    const SETUP_XML: &str = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Servicing' Guid='{bd12f3b8-fc40-4a61-a307-b7a013a069c1}'/><EventID>2</EventID><Version>0</Version><Level>0</Level><Task>1</Task><Opcode>0</Opcode><Keywords>0x8000000000000000</Keywords><TimeCreated SystemTime='2026-12-19T00:16:18.7952529Z'/><EventRecordID>11672</EventRecordID><Correlation/><Execution ProcessID='3112' ThreadID='4128'/><Channel>Setup</Channel><Computer>7945HX4080</Computer><Security UserID='S-1-5-18'/></System><UserData><CbsPackageChangeState xmlns='http://manifests.microsoft.com/win/2004/08/windows/setup_provider'><PackageIdentifier>KB5137282</PackageIdentifier><IntendedPackageState>5112</IntendedPackageState><IntendedPackageStateTextized>Installed</IntendedPackageStateTextized><ErrorCode>0x0</ErrorCode><Client>UpdateAgentLCU</Client></CbsPackageChangeState></UserData></Event>\
+<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Servicing' Guid='{bd12f3b8-fc40-4a61-a307-b7a013a069c1}'/><EventID>4</EventID><Version>0</Version><Level>0</Level><Task>1</Task><Opcode>0</Opcode><Keywords>0x8000000000000000</Keywords><TimeCreated SystemTime='2026-12-19T00:12:13.7171075Z'/><EventRecordID>11671</EventRecordID><Correlation/><Execution ProcessID='10072' ThreadID='31552'/><Channel>Setup</Channel><Computer>7945HX4080</Computer><Security UserID='S-1-5-18'/></System><UserData><CbsPackageChangeState xmlns='http://manifests.microsoft.com/win/2004/08/windows/setup_provider'><PackageIdentifier>KB5137282</PackageIdentifier><IntendedPackageState>5112</IntendedPackageState><IntendedPackageStateTextized>Installed</IntendedPackageStateTextized><ErrorCode>0x0</ErrorCode><Client>UpdateAgentLCU</Client></CbsPackageChangeState></UserData></Event>\
+<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Servicing' Guid='{bd12f3b8-fc40-4a61-a307-b7a013a069c1}'/><EventID>2</EventID><Version>0</Version><Level>0</Level><Task>1</Task><Opcode>0</Opcode><Keywords>0x8000000000000000</Keywords><TimeCreated SystemTime='2026-12-18T18:55:50.0201404Z'/><EventRecordID>11647</EventRecordID><Correlation/><Execution ProcessID='24524' ThreadID='24532'/><Channel>Setup</Channel><Computer>7945HX4080</Computer><Security UserID='S-1-5-18'/></System><UserData><CbsPackageChangeState xmlns='http://manifests.microsoft.com/win/2004/08/windows/setup_provider'><PackageIdentifier>KB5137282</PackageIdentifier><IntendedPackageState>5064</IntendedPackageState><IntendedPackageStateTextized>Staged</IntendedPackageStateTextized><ErrorCode>0x0</ErrorCode><Client>UpdateAgentLCU</Client></CbsPackageChangeState></UserData></Event>";
+    #[test]
+    fn failure_the_servicing_stack_finished() {
+        let ev = servicing_events(SETUP_XML);
+        assert_eq!(ev.len(), 3);
+        assert_eq!((ev[0].id, ev[0].package.as_str(), ev[0].state, ev[0].error), (2, "KB5137282", CBS_INSTALLED, 0));
+        assert_eq!(ev[1].id, 4);
+        assert_eq!(ev[2].state, 5064);
+        let failed = chrono::DateTime::parse_from_rfc3339("2026-12-18T18:56:06Z").unwrap().timestamp();
+        // installed at the restart: the failure is settled (the time is shown in this PC's zone)
+        assert!(matches!(cbs_after(&ev, "kb5137282", failed), Some(Cbs::Installed(_))));
+        // between the "reboot is necessary" event and the restart it only waits for the restart
+        let before_restart: Vec<ServicingEvent> = ev.iter().filter(|e| e.id != 2 || e.state != CBS_INSTALLED).cloned().collect();
+        assert_eq!(cbs_after(&before_restart, "KB5137282", failed), Some(Cbs::NeedsRestart));
+        // right after the failure only the earlier "Staged" event exists: still a failure
+        let at_failure: Vec<ServicingEvent> = ev.iter().filter(|e| e.state == 5064).cloned().collect();
+        assert_eq!(cbs_after(&at_failure, "KB5137282", failed), None);
+        // another package, or events from before the failure, say nothing
+        assert_eq!(cbs_after(&ev, "KB5143579", failed), None);
+        let later = chrono::DateTime::parse_from_rfc3339("2026-12-19T01:00:00Z").unwrap().timestamp();
+        assert_eq!(cbs_after(&ev, "KB5137282", later), None);
+        // a failed change (error code) leaves Windows Update's failure as it is
+        let mut bad = ev.clone();
+        bad[0].error = 0x800f0922;
+        assert_eq!(cbs_after(&bad, "KB5137282", failed), None);
+        assert!(servicing_events("").is_empty());
+    }
+    /// What the Windows Update page lists as failed on this PC, and what the Setup log says about
+    /// each KB (read-only). `cargo test --lib live_wu_failing -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_wu_failing() {
+        let t = std::time::Instant::now();
+        let h = history();
+        println!("history: {} entries, error {:?}, {} ms", h.items.len(), h.error, t.elapsed().as_millis());
+        for f in &h.failing {
+            println!("failing: {} | {} | {} | store {} | restart_pending {}", f.title, f.date, f.explain.code, f.store_app, f.restart_pending);
+        }
+        let t = std::time::Instant::now();
+        let ev = servicing_log().unwrap_or_default();
+        println!("Setup log: {} servicing events, {} ms", ev.len(), t.elapsed().as_millis());
+        for it in h.items.iter().filter(|i| !i.kb.is_empty() && !i.ok).take(10) {
+            println!("{} {} {:?}", it.date, it.kb, ev.iter().filter(|e| e.package.eq_ignore_ascii_case(&it.kb)).map(|e| (e.id, e.state)).collect::<Vec<_>>());
+        }
     }
     #[test]
     fn catalog_parsing_and_choice() {

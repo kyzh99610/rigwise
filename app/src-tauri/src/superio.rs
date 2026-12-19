@@ -210,6 +210,7 @@ fn ec_temp(hi: u8, lo: u8) -> Option<f64> {
 /// ITE chips with 16-bit fan counters.
 fn ite_chip(id: u16) -> Option<(&'static str, usize)> {
     Some(match id {
+        0x8613 => ("IT8613E", 5),
         0x8620 => ("IT8620E", 5),
         0x8625 => ("IT8625E", 6),
         0x8628 => ("IT8628E", 5),
@@ -264,6 +265,10 @@ fn ite_fans(chip: &str, n: usize) -> Vec<(&'static str, u16)> {
     let mut v = ITE_FANS[..n].to_vec();
     if matches!(chip, "IT8625E" | "IT8665E") && n >= 6 {
         v[5].1 = ITE_FAN6_ALT;
+    }
+    // IT8613E has no fan 1 (Linux it87: "No fan1"; its tachometer inputs are fans 2–5)
+    if chip == "IT8613E" {
+        v.retain(|f| f.0 != "FAN1");
     }
     v
 }
@@ -347,6 +352,10 @@ const ITE_VIN: [(&str, u16); 10] = [
 /// Voltage inputs stop at AVCC3 and temperatures at 0x2E, where some chips overlap the two lists.
 fn ite_monitor(chip: &str) -> (f64, usize, usize) {
     match chip {
+        // HWiNFO 8.60 on a Minisforum BD790i (2026-12-18): VBAT 3.205 V, AVCC3 3.248 V, VIN2 2.006 V,
+        // VIN5 1.755 V = 147 / 149 / 184 / 161 steps of 10.9 mV (×2 for VBAT and AVCC3), as RigWise read
+        // them; 11 or 12 mV give 3.23 / 3.53 V for VBAT
+        "IT8613E" => (0.0109, 10, 3),
         "IT8625E" => (0.011, 10, 3),
         "IT8792E" | "IT87952E" => (0.011, 9, 3),
         "IT8655E" | "IT8665E" => (0.0109, 9, 6),
@@ -363,6 +372,8 @@ fn ite_generic(chip: &str) -> Monitor {
     let (gain, nv, nt) = ite_monitor(chip);
     let volts = ITE_VIN[..nv]
         .iter()
+        // IT8613E has no VIN3 pin (Linux it87 skips in3 there)
+        .filter(|&&(id, _)| !(chip == "IT8613E" && id == "VIN3"))
         .map(|&(id, reg)| match id {
             "3VSB" => VIn { id, reg, label: Some(tk!("+3.3V 待机（3VSB）")), mul: 2.0 },
             "VBAT" => VIn { id, reg, label: Some(tk!("主板电池（VBAT）")), mul: 2.0 },
@@ -430,6 +441,31 @@ struct BoardMap {
 }
 
 const BOARDS: &[BoardMap] = &[
+    // Minisforum BD790i (Ryzen 9 7945HX; SMBIOS board "Meigao Innovation Technology (Shen Zhen) Co.,
+    // Ltd" DRFXI, system "Micro Computer (HK) Tech Limited"), checked against HWiNFO 8.60 on 2026-12-18:
+    // HWiNFO names fans 2–5 System2 / System / CPU / SSD (1149 / 1767 / 2191 / 2848 RPM in both) and
+    // TMPIN1–3 System1 / System2 / CPU (TMPIN3 follows Tctl: 80 °C in both). VIN0 is HWiNFO's Vcore
+    // (1.319 V, 3 % above the CPU's SVI3 VDD 1.284 V, like the X870E VALKYRIE below). VIN1 (HWiNFO
+    // "Vccp2", 1.09 V), VIN2 (its "+3.3V", shown at 2.006 V without a divider), VIN4, VIN5 and VIN6
+    // (not listed by HWiNFO) are unknown and hidden.
+    BoardMap {
+        maker: "MEIGAO",
+        products: &["DRFXI"],
+        chip: "IT8613E",
+        volts: &[
+            ("VIN0", tk!("CPU 核心（Vcore）"), 1.0),
+            ("3VSB", tk!("+3.3V 待机（3VSB）"), 2.0),
+            ("VBAT", tk!("主板电池（VBAT）"), 2.0),
+            ("AVCC3", "AVCC3", 2.0),
+        ],
+        temps: &[("TMPIN1", tk!("主板 1（System1）"), 0), ("TMPIN2", tk!("主板 2（System2）"), 0), ("TMPIN3", "CPU", 0)],
+        fans: &[
+            ("FAN2", tk!("系统风扇 2（System2）")),
+            ("FAN3", tk!("系统风扇（System）")),
+            ("FAN4", tk!("CPU 风扇（CPU）")),
+            ("FAN5", tk!("SSD 风扇（SSD）")),
+        ],
+    },
     // Checked on this board (Ryzen 9 7950X3D, 2026-12-13) against HWiNFO 8.60 and the CPU's own SVI3
     // telemetry: Vcore, VIN4 and VSOC read 4 % above SVI3 VDD / MISC / SOC (HWiNFO shows the same
     // numbers), VIN2 is the 12 V rail (12.2 V through 10k/2k). VIN3 and VIN5 (1.83 V, not VDDP) are
@@ -1183,6 +1219,12 @@ mod tests {
         assert_eq!(ite_fans("IT8665E", 6)[5].1, 0x9394);
         assert_eq!(ite_fans("IT8689E", 6)[5].1, 0x4C4D);
         assert_eq!(ite_fans("IT8628E", 5).len(), 5);
+        // IT8613E (Minisforum BD790i): fans 2–5 only, no VIN3, 12 mV steps
+        assert_eq!(ite_chip(0x8613), Some(("IT8613E", 5)));
+        assert_eq!(ite_fans("IT8613E", 5).iter().map(|f| f.0).collect::<Vec<_>>(), ["FAN2", "FAN3", "FAN4", "FAN5"]);
+        let m = ite_generic("IT8613E");
+        assert!(m.volts.iter().all(|v| v.id != "VIN3") && m.volts.len() == 9 && m.gain == 0.0109);
+        assert!(board_map("IT8613E", "Meigao Innovation Technology (Shen Zhen) Co., Ltd", "DRFXI").is_some());
         assert_eq!(ite_fans("IT8625E", 6)[..5], ITE_FANS[..5]);
         // the old IT8625E reading: 0x4C/0x4D = 5F/40 → count 0x405F → a bogus 40 RPM
         assert_eq!(ite_rpm(0x405F), 40);

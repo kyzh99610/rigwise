@@ -21,7 +21,9 @@
 //! - LibreHardwareMonitor RyzenSMU.cs (MPL-2.0), itself ported from leogx9r/ryzen_smu and
 //!   irusanov/SMUDebugTool: the 0x540004 entries
 //! - FlyGoat/RyzenAdj `lib/api.c` (LGPL): table size and the limit/value pairs of 0x4C0009 (Phoenix)
-//! - 0x620105 (Granite Ridge, 1 CCD) was mapped on this project's own hardware against HWiNFO
+//! - 0x620105 (Granite Ridge, 1 CCD) and 0x540208 (Dragon Range) were mapped on this project's own
+//!   hardware against HWiNFO
+//!
 //! Each layout says which fields were checked against HWiNFO on real hardware. A table version that
 //! is not listed is never decoded (a guessed offset would show plausible-looking wrong numbers); its
 //! raw contents still go into the diagnostics file so a layout can be added.
@@ -103,6 +105,10 @@ pub(crate) struct Layout {
     pub l3_temp: Option<usize>,
     /// L3 cache clock (GHz)
     pub l3_clock: Option<usize>,
+    /// the same two for the second CCD's L3 (2-CCD tables that keep one per CCD; `l3_temp` /
+    /// `l3_clock` are then CCD 1's)
+    pub l3_temp_ccd2: Option<usize>,
+    pub l3_clock_ccd2: Option<usize>,
     /// DRAM read and write bandwidth of the whole chip (GB/s)
     pub dram_read: Option<usize>,
     pub dram_write: Option<usize>,
@@ -165,6 +171,8 @@ const RAPHAEL_2CCD: Layout = Layout {
     gfx_temp: None,
     l3_temp: None,
     l3_clock: None,
+    l3_temp_ccd2: None,
+    l3_clock_ccd2: None,
     dram_read: None,
     dram_write: None,
     skin_limit: None,
@@ -251,6 +259,8 @@ const PHOENIX: Layout = Layout {
     gfx_temp: None,
     l3_temp: s(691),
     l3_clock: None,
+    l3_temp_ccd2: None,
+    l3_clock_ccd2: None,
     dram_read: None,
     dram_write: None,
     skin_limit: None,
@@ -312,6 +322,8 @@ const CEZANNE: Layout = Layout {
     gfx_temp: s(19),
     l3_temp: s(386),
     l3_clock: None,
+    l3_temp_ccd2: None,
+    l3_clock_ccd2: None,
     dram_read: None,
     dram_write: None,
     skin_limit: s(22),
@@ -380,13 +392,87 @@ const GRANITE_RIDGE_1CCD: Layout = Layout {
     gfx_temp: None,
     l3_temp: s(448),
     l3_clock: s(451),
+    l3_temp_ccd2: None,
+    l3_clock_ccd2: None,
     dram_read: s(96),
     dram_write: s(97),
     skin_limit: None,
     skin_temp: None,
 };
 
-pub(crate) const LAYOUTS: &[&Layout] = &[&RAPHAEL_2CCD, &RAPHAEL_1CCD, &PHOENIX, &CEZANNE, &GRANITE_RIDGE_1CCD];
+/// Zen 4 mobile with 2 CCDs (Dragon Range: Ryzen 9 7945HX / 7940HX / 7845HX …), table size 0x8D0
+/// (every cell after 563 stays the same from read to read). Mapped on a Ryzen 9 7945HX /
+/// Minisforum BD790i (SMU 84.108.50, 2026-12-18) against HWiNFO 8.60's shared memory: two
+/// recordings (80 s: idle, one busy thread, four; 95 s: one busy thread on core 9, 14 and 5 in turn,
+/// then a memory copy), compared per HWiNFO poll and as phase averages. From the EDC limit on the
+/// scalars sit one cell after Raphael's 0x540004, the per-core arrays five cells after. Like a laptop chip it reports
+/// STAPM 0/1 (limit 100 W; HWiNFO's "APU STAPM Limit" percentage within 0.01), fast PPT 2/3 and slow
+/// PPT 4/5 (98 W each; phase averages of HWiNFO's percentages within 0.1 and 0.2) and no plain PPT:
+/// HWiNFO shows these three, so `ppt` stays empty. Also matched: TDC 8/9 (108 A), EDC limit 62
+/// (160 A), thermal limit 10/11 (100 °C and the die average), the SVI3 blocks at 48/53/58 (VDD, SOC,
+/// MISC voltage, current, power, VRM temperature; SoC and MISC to the last digit, VDD current and
+/// power within 3 % on average, the two programs refreshing the table at different moments), IOD hot
+/// spot 212, FCLK/UCLK/MCLK 71/75/79 (nominal 2000/3000/3000 MHz; HWiNFO's 1996.4/2994.6 use its
+/// measured 99.82 MHz reference clock), the L3 temperatures 544/545 (CCD 1/2, within 0.05 °C) and
+/// clocks 548/549 (GHz, within 0.3 %), DRAM read / write bandwidth 96/97 (GB/s; 11.5 / 20 during the
+/// copy, as HWiNFO; 87/88 read within 0.1 of them), per-core power 298, temperature 330 and
+/// effective clock 362 (GHz; core 9 under load 5.08 GHz, HWiNFO's busy thread 5063 MHz); 378 is C0
+/// residency (%). Not used: 6 (98, its value cell 7 always 0); the EDC value (63 moves in HWiNFO's
+/// 0.25 A steps but doesn't follow its "CPU EDC": phase averages 56–70 A against 66–73 A); 314
+/// (per-core voltage averaged with sleep: 0.85–0.9 V for idle cores whose VID is 1.25 V); 346
+/// (per-core clock while active, used only to tell fused-off slots); 269 (a steady 0.947 V, perhaps
+/// VDDP, which HWiNFO doesn't show here); 99 (3 °C above HWiNFO's "CPU IOD Average"); 546/547
+/// (within 10 MHz of 548/549). HWiNFO's "CPU Package Power" reads about 2 W above the fast PPT
+/// value. The 1-CCD Dragon Range chips (7645HX, 7745HX) presumably use another table version: not
+/// decoded.
+const DRAGON_RANGE: Layout = Layout {
+    version: 0x0054_0208,
+    size: 0x8D0,
+    checked: true,
+    slots: 16,
+    ppt_limit: None,
+    ppt: None,
+    tdc_limit: s(8),
+    tdc: s(9),
+    edc_limit: s(62),
+    edc: None,
+    thm_limit: s(10),
+    thm: s(11),
+    thm_label: tk!("晶片平均温度"),
+    svi_vdd: s(48),
+    svi_soc: s(53),
+    svi_misc: s(58),
+    svi_vrm_temp: true,
+    vddp: None,
+    iod_temp: s(212),
+    soc_temp: None,
+    fclk: s(71),
+    uclk: s(75),
+    mclk: s(79),
+    core_power: s(298),
+    core_volt: None,
+    core_temp: s(330),
+    core_freq: s(346),
+    core_freq_eff: s(362),
+    svi: 3,
+    stapm_limit: s(0),
+    stapm: s(1),
+    ppt_fast_limit: s(2),
+    ppt_fast: s(3),
+    ppt_slow_limit: s(4),
+    ppt_slow: s(5),
+    gfx_temp: None,
+    l3_temp: s(544),
+    l3_clock: s(548),
+    l3_temp_ccd2: s(545),
+    l3_clock_ccd2: s(549),
+    dram_read: s(96),
+    dram_write: s(97),
+    skin_limit: None,
+    skin_temp: None,
+};
+
+pub(crate) const LAYOUTS: &[&Layout] = &[&RAPHAEL_2CCD, &RAPHAEL_1CCD, &PHOENIX, &CEZANNE, &GRANITE_RIDGE_1CCD, &DRAGON_RANGE];
 
 pub(crate) fn layout(version: u32) -> Option<&'static Layout> {
     LAYOUTS.iter().copied().find(|l| l.version == version)
@@ -450,6 +536,9 @@ pub struct PmNow {
     pub l3_temp: Option<f64>,
     /// L3 cache clock in MHz
     pub l3_clock: Option<f64>,
+    /// the second CCD's L3 (2-CCD tables that keep one per CCD; the two above are then CCD 1's)
+    pub l3_temp_ccd2: Option<f64>,
+    pub l3_clock_ccd2: Option<f64>,
     /// DRAM read and write bandwidth in GB/s
     pub dram_read: Option<f64>,
     pub dram_write: Option<f64>,
@@ -516,6 +605,8 @@ pub(crate) fn decode(l: &Layout, t: &[f32], cores: usize) -> Result<PmNow, Strin
         gfx_temp: within(c(l.gfx_temp), 1.0, 125.0),
         l3_temp: within(c(l.l3_temp), 1.0, 125.0),
         l3_clock: within(c(l.l3_clock).map(|g| (g * 1000.0).round()), 100.0, 8000.0),
+        l3_temp_ccd2: within(c(l.l3_temp_ccd2), 1.0, 125.0),
+        l3_clock_ccd2: within(c(l.l3_clock_ccd2).map(|g| (g * 1000.0).round()), 100.0, 8000.0),
         dram_read: within(c(l.dram_read), 0.0, 1000.0),
         dram_write: within(c(l.dram_write), 0.0, 1000.0),
         skin_temp: within(c(l.skin_temp), 1.0, 100.0),
@@ -717,7 +808,7 @@ mod tests {
         for l in LAYOUTS {
             let last = [l.core_power, l.core_volt, l.core_temp, l.core_freq, l.core_freq_eff].iter().flatten().map(|b| b + l.slots).max().unwrap_or(0);
             let rail_end = |v: Option<usize>| v.map(|i| i + if l.svi >= 3 { 3 } else { 2 });
-            let scalars = [l.ppt, l.fclk, l.mclk, l.vddp, l.iod_temp, rail_end(l.svi_vdd), rail_end(l.svi_soc), rail_end(l.svi_misc), l.l3_temp, l.l3_clock, l.dram_read, l.dram_write, l.skin_temp]
+            let scalars = [l.ppt, l.fclk, l.mclk, l.vddp, l.iod_temp, rail_end(l.svi_vdd), rail_end(l.svi_soc), rail_end(l.svi_misc), l.l3_temp, l.l3_clock, l.l3_temp_ccd2, l.l3_clock_ccd2, l.dram_read, l.dram_write, l.skin_temp]
                 .iter()
                 .flatten()
                 .max()
@@ -876,6 +967,46 @@ mod tests {
         assert!(decode(&RAPHAEL_2CCD, &t, 8).is_err());
     }
 
+    /// Ryzen 9 7945HX / Minisforum BD790i, one thread busy on core 9. HWiNFO 8.60 in the same second:
+    /// APU STAPM 86.25 % of 100 W, PPT FAST 87.4 % and PPT SLOW 88.0 % of 98 W, TDC 42.0 A, EDC
+    /// limit 160 A, die average 79.3 °C, VDDCR_VDD 1.285 V / 42.0 A / 54.0 W / VRM 53.0 °C, VDDCR_SOC
+    /// 1.180 V / 14.37 A / 16.96 W / VRM 48.3 °C, MISC 1.100 V / 8.43 A / VRM 51.0 °C, IOD hot spot
+    /// 64.5 °C, L3 55.3 / 53.9 °C at 5525 / 5084 MHz, DRAM 1.05 / 0.48 GB/s, core 9 9.09 W / 79.3 °C /
+    /// 5063 MHz effective (busy thread), core 0 4.04 W / 62.8 °C, core 15 1.40 W / 56.7 °C.
+    #[test]
+    fn dragon_range_7945hx() {
+        let t = cells(include_str!("testdata/pm_540208_7945hx.txt"));
+        assert_eq!(t.len(), 564);
+        let l = layout(0x0054_0208).unwrap();
+        let n = decode(l, &t, 16).unwrap();
+        let r1 = |v: Option<f64>| v.map(|x| (x * 10.0).round() / 10.0);
+        let r3 = |v: Option<f64>| v.map(|x| (x * 1000.0).round() / 1000.0);
+        assert!(n.checked);
+        assert_eq!((n.ppt, n.ppt_limit), (None, None));
+        assert_eq!((r1(n.stapm), r1(n.stapm_limit)), (Some(86.3), Some(100.0)));
+        assert_eq!((r1(n.ppt_fast), r1(n.ppt_fast_limit)), (Some(85.7), Some(98.0)));
+        assert_eq!((r1(n.ppt_slow), r1(n.ppt_slow_limit)), (Some(86.2), Some(98.0)));
+        assert_eq!((r1(n.tdc), r1(n.tdc_limit)), (Some(42.0), Some(108.0)));
+        assert_eq!((n.edc, r1(n.edc_limit)), (None, Some(160.0)));
+        assert_eq!((r1(n.thm), r1(n.thm_limit), n.thm_label), (Some(79.2), Some(100.0), "晶片平均温度"));
+        assert_eq!((r3(n.vdd.volts), r1(n.vdd.amps), r1(n.vdd.watts), r1(n.vdd.vrm_temp)), (Some(1.288), Some(42.9), Some(55.2), Some(53.0)));
+        assert_eq!((r3(n.soc.volts), r1(n.soc.amps), r1(n.soc.watts), r1(n.soc.vrm_temp)), (Some(1.18), Some(14.4), Some(17.0), Some(48.4)));
+        assert_eq!((r3(n.misc.volts), r1(n.misc.amps), r1(n.misc.vrm_temp)), (Some(1.1), Some(8.4), Some(51.0)));
+        assert_eq!((r1(n.iod_temp), n.vddp, n.soc_temp), (Some(63.7), None, None));
+        assert_eq!((n.fclk, n.uclk, n.mclk), (Some(2000.0), Some(3000.0), Some(3000.0)));
+        assert_eq!((r1(n.l3_temp), n.l3_clock), (Some(55.1), Some(5531.0)));
+        assert_eq!((r1(n.l3_temp_ccd2), n.l3_clock_ccd2), (Some(53.8), Some(5084.0)));
+        assert_eq!((r3(n.dram_read), r3(n.dram_write)), (Some(1.619), Some(0.811)));
+        assert_eq!(n.cores.len(), 16);
+        let c9 = &n.cores[9];
+        assert_eq!((r1(c9.power), c9.voltage, c9.mhz, r1(c9.temp)), (Some(9.1), None, Some(5082.0), Some(79.2)));
+        assert_eq!((r1(n.cores[0].power), r1(n.cores[0].temp)), (Some(4.0), Some(61.5)));
+        assert_eq!((r1(n.cores[15].power), r1(n.cores[15].temp)), (Some(1.7), Some(56.9)));
+        // the Raphael table is longer, and Granite Ridge's SoC voltage cell (54) holds the SoC current here
+        assert!(decode(&RAPHAEL_2CCD, &t, 16).is_err());
+        assert!(decode(&GRANITE_RIDGE_1CCD, &t, 16).is_err());
+    }
+
     #[test]
     fn refuses_garbage() {
         let t = vec![0.0f32; 0x948 / 4];
@@ -918,7 +1049,9 @@ mod tests {
     /// Does another program have the SMU copy the table? First reads the page 4 times a second
     /// without asking for a fresh copy (RIGWISE_SMU_SECS, default 30): every change then came from
     /// someone else's "transfer table to DRAM". Then refreshes it ourselves once a second for as
-    /// long and compares PPT with the RAPL energy counter over the same seconds.
+    /// long and compares PPT with the RAPL energy counter over the same seconds (fast PPT where the
+    /// table has no plain PPT, as on Dragon Range), printing the first 10 s one by one: after a pause
+    /// Phoenix's PPT climbs from near 0 (`PPT_SETTLE`).
     /// Elevated prompt and PawnIO: cargo test --lib live_smu_others -- --ignored --nocapture
     #[test]
     #[ignore]
@@ -941,7 +1074,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(250));
             let v = read();
             if v != last {
-                changes.push((t0.elapsed().as_millis(), decode(l, &v, cores).ok().and_then(|n| n.ppt)));
+                changes.push((t0.elapsed().as_millis(), decode(l, &v, cores).ok().and_then(|n| n.ppt.or(n.ppt_fast))));
                 last = v;
             }
         }
@@ -951,11 +1084,18 @@ mod tests {
         let mut cpu = crate::msr::CpuMon::new().expect("MSR module");
         let _ = cpu.sample();
         let (mut ppt, mut rapl) = (vec![], vec![]);
-        for _ in 0..secs {
+        let r1 = |x: Option<f64>| x.map(|v| (v * 10.0).round() / 10.0);
+        for i in 0..secs {
             std::thread::sleep(Duration::from_millis(1000));
             let t = read_table(&m, cells, 2000).expect("refresh and read");
             let now = cpu.sample();
-            if let (Some(p), Some(r)) = (decode(l, &t, cores).ok().and_then(|n| n.ppt), now.package_power) {
+            let n = decode(l, &t, cores).ok();
+            if i < 10 {
+                if let Some(n) = &n {
+                    println!("  {:2} s: PPT {:?} STAPM {:?} fast {:?} slow {:?} TDC {:?} A, RAPL {:?} W", i + 1, r1(n.ppt), r1(n.stapm), r1(n.ppt_fast), r1(n.ppt_slow), r1(n.tdc), r1(now.package_power));
+                }
+            }
+            if let (Some(p), Some(r)) = (n.and_then(|n| n.ppt.or(n.ppt_fast)), now.package_power) {
                 ppt.push(p);
                 rapl.push(r);
             }

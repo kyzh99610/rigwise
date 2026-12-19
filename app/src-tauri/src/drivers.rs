@@ -35,6 +35,9 @@ pub struct DriverUpdate {
     /// it would downgrade: not ticked, not counted.
     pub older: bool,
     pub current: String,
+    /// the hardware ID it is offered for (lower case), for the catalog scan
+    #[serde(skip)]
+    pub hwid: String,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -155,6 +158,30 @@ pub const GROUPS: &[(&str, &str, &str)] = &[
 
 fn has(s: &str, words: &[&str]) -> bool {
     words.iter().any(|w| s.contains(w))
+}
+
+/// The group of the device a Windows Update driver is offered for. Windows Update gives many drivers
+/// the class "OtherHardware": on the BD790i (2026-12-18) Intel's Bluetooth driver 24.90.0.3 and
+/// ASUS's mouse driver landed in 其他 and made that group say "2 个更新" beside the PSP and the TPM.
+/// The hardware ID the offer is for names the device itself; the class decides only when no present
+/// device has that ID.
+fn wu_group(x: &wu::DriverUpdate, raw: &[crate::guide::RawDevice]) -> &'static str {
+    let hw = x.hwid.to_uppercase();
+    let dev = if hw.is_empty() { None } else { raw.iter().find(|d| hwid_matches(&d.dev_id, &hw)) };
+    dev.and_then(|d| category(&d.class, &d.name)).or_else(|| category(&x.class, &x.title)).unwrap_or("other")
+}
+
+/// Device instance `dev_id` ("USB\VID_8087&PID_0032\5&…", upper case) has hardware ID `hwid` (upper
+/// case): same bus, and the "&" parts of one are all in the other ("PCI\VEN_8086&DEV_15F3&REV_03"
+/// against an instance that also names SUBSYS_…).
+fn hwid_matches(dev_id: &str, hwid: &str) -> bool {
+    let split = |s: &str| -> Option<(String, Vec<String>)> {
+        let mut p = s.split('\\');
+        let (bus, id) = (p.next()?, p.next()?);
+        (!bus.is_empty() && !id.is_empty()).then(|| (bus.to_string(), id.split('&').map(str::to_string).collect()))
+    };
+    let (Some((b1, a)), Some((b2, b))) = (split(dev_id), split(hwid)) else { return false };
+    b1 == b2 && (a.iter().all(|x| b.contains(x)) || b.iter().all(|x| a.contains(x)))
 }
 
 /// Which group a device (or a Windows Update driver) belongs to. None = not worth showing.
@@ -531,6 +558,12 @@ pub(crate) fn board_link(board_maker: &str, model_maker: &str, board_product: &s
         site(tr!("华擎官网驱动下载"), "https://www.asrock.com/support/index.asp", false)
     } else if b.contains("biostar") {
         site(tr!("映泰官网驱动下载"), "https://www.biostar.com.tw/app/en/support/download.php", false)
+    } else if b.contains("meigao") || b.contains("minisforum") || b.contains("micro computer (hk)") {
+        // Minisforum (铭凡): the board names the company that makes it (Meigao Innovation Technology
+        // (Shen Zhen)) and the system Minisforum's Hong Kong company ("Micro Computer (HK) Tech
+        // Limited", model "DeskMini Series"). Its "Drivers & Downloads" page lists files by product
+        // name, while the board product is the project code, so the code becomes the name
+        Some((tr!("铭凡官网驱动和 BIOS 下载"), "https://www.minisforum.com/pages/product-info".to_string(), minisforum_model(board_product)))
     } else if b.contains("dell") {
         site(tr!("Dell 官网驱动（或用 SupportAssist）"), "https://www.dell.com/support/home/", true)
     } else if b.contains("lenovo") {
@@ -539,6 +572,16 @@ pub(crate) fn board_link(board_maker: &str, model_maker: &str, board_product: &s
         site(tr!("惠普官网驱动（或用 HP Support Assistant）"), "https://support.hp.com/drivers", true)
     } else {
         None
+    }
+}
+
+/// The product name Minisforum's download page uses for a board that reports its project code:
+/// the BD790i reports "DRFXI" (Minisforum BD790i, 2026-12-18; its BIOS files are named
+/// DRFXI_<version>_<date>, one BIOS for DRFXI and DRFXL). Other codes stay as they are.
+fn minisforum_model(board_product: &str) -> String {
+    match board_product.trim().to_ascii_uppercase().as_str() {
+        "DRFXI" => "BD790i".to_string(),
+        _ => board_product.trim().to_string(),
     }
 }
 
@@ -914,10 +957,12 @@ pub fn scan(s: &Settings) -> DriverScan {
             out.pending_restart.push(t);
         }
     }
+    let mut wu_keys: Vec<&'static str> = vec![];
     match wu_job.join().unwrap_or_else(|_| Err(tr!("Windows 更新出错 {code}", code = "-"))) {
         Ok((d, sys)) => {
             let offers: Vec<crate::catdrv::Offered> = d.iter().map(crate::catdrv::Offered::of).collect();
             let running = crate::catdrv::newer_running(&offers);
+            wu_keys = d.iter().map(|x| wu_group(x, &raw)).collect();
             out.wu_drivers = d
                 .into_iter()
                 .zip(running)
@@ -926,7 +971,8 @@ pub fn scan(s: &Settings) -> DriverScan {
                         log(&format!("  Windows Update offers {} for {} ({}) but the device runs {c}: marked as older", x.title, x.hwid, x.date));
                     }
                     DriverUpdate {
-                        category: group_name(category(&x.class, &x.title).unwrap_or("other")),
+                        category: group_name(wu_group(&x, &raw)),
+                        hwid: x.hwid,
                         id: x.id,
                         title: x.title,
                         maker: x.maker,
@@ -944,9 +990,8 @@ pub fn scan(s: &Settings) -> DriverScan {
         Err(e) => out.wu_error = e,
     }
     // count updates per group so the inventory can say "1 个更新"
-    for d in out.wu_drivers.iter().filter(|d| !d.older) {
-        let key = category(&d.class, &d.title).unwrap_or("other");
-        if let Some(g) = out.groups.iter_mut().find(|g| g.key == key) {
+    for (_, key) in out.wu_drivers.iter().zip(&wu_keys).filter(|(d, _)| !d.older) {
+        if let Some(g) = out.groups.iter_mut().find(|g| g.key == *key) {
             g.updates += 1;
         }
     }
@@ -1154,7 +1199,9 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
     cmd.args(["-s", "-noreboot", "-noeula"]).env("TEMP", &temp).env("TMP", &temp);
     // our elevated window's WebView2 folder setting must not leak into the installer
     cmd.env_remove("WEBVIEW2_USER_DATA_FOLDER");
+    let swap = crate::nvml::close_for_driver_swap();
     let o = util::run_cmd(cmd, Duration::from_secs(45 * 60));
+    drop(swap);
     let (mut ok, reboot, msg) = match o {
         Ok(o) if o.timed_out => (false, false, tr!("安装 45 分钟没结束，已停止")),
         Ok(o) => match o.code {
@@ -1215,6 +1262,21 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wu_driver_finds_its_device() {
+        use super::hwid_matches;
+        let bt = r"USB\VID_8087&PID_0032\5&2B6C4A3F&0&10";
+        assert!(hwid_matches(bt, r"USB\VID_8087&PID_0032"));
+        assert!(hwid_matches(bt, r"USB\VID_8087&PID_0032&REV_0000"));
+        assert!(!hwid_matches(bt, r"USB\VID_8087&PID_0033"));
+        assert!(!hwid_matches(bt, r"HID\VID_8087&PID_0032"));
+        let nic = r"PCI\VEN_8086&DEV_15F3&SUBSYS_87D21043&REV_03\6&1A2B3C&0&0010";
+        assert!(hwid_matches(nic, r"PCI\VEN_8086&DEV_15F3&REV_03"));
+        assert!(hwid_matches(nic, r"PCI\VEN_8086&DEV_15F3&SUBSYS_87D21043"));
+        assert!(!hwid_matches(nic, r"PCI\VEN_8086&DEV_15F3&REV_02"));
+        assert!(!hwid_matches("ROOT", r"PCI\VEN_8086"));
+    }
+
     /// cargo test --lib live_driver_scan_total -- --ignored --nocapture
     #[test]
     #[ignore]
@@ -1336,6 +1398,9 @@ mod tests {
         assert_eq!((url.as_str(), model.as_str()), ("https://www.msi.com/support/download", "B850M POWER (MS-7E83)"));
         let (_, url, model) = board_link("LENOVO", "LENOVO", "3724", "ThinkPad X1 Carbon").unwrap();
         assert_eq!((url.as_str(), model.as_str()), ("https://pcsupport.lenovo.com/", "ThinkPad X1 Carbon"));
+        // Minisforum BD790i (2026-12-18): company names and the project code, not "Minisforum BD790i"
+        let (_, url, model) = board_link("Meigao Innovation Technology (Shen Zhen) Co., Ltd", "Micro Computer (HK) Tech Limited", "DRFXI", "DeskMini Series").unwrap();
+        assert_eq!((url.as_str(), model.as_str()), ("https://www.minisforum.com/pages/product-info", "BD790i"));
         assert!(board_link("Unknown", "Unknown", "X", "Y").is_none());
         // no regional site (".cn", "cn-zh") in any link
         for m in ["ASUS", "MSI", "GIGABYTE", "ASRock", "BIOSTAR", "Dell", "LENOVO", "HP"] {

@@ -357,7 +357,13 @@ async fn restart_blocked_services(id: String) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-async fn update_apps(app: AppHandle, state: State<'_, AppState>, ids: Vec<String>) -> Result<Vec<apps::ItemResult>, String> {
+/// `close`: the apps whose running programs the user agreed to close (关闭并更新); their own
+/// services are stopped before their installer starts (apps::install).
+/// `pin`: (id, version) to install instead of winget's newest, only a version a result offered
+/// (apps::pinned_version: Audacity 3.7.9 when 4.0.2 changed installer kind).
+async fn update_apps(app: AppHandle, state: State<'_, AppState>, ids: Vec<String>, close: Option<Vec<String>>, pin: Option<Vec<(String, String)>>) -> Result<Vec<apps::ItemResult>, String> {
+    let close = close.unwrap_or_default();
+    let pin: Vec<(String, String)> = pin.unwrap_or_default().into_iter().filter(|(id, v)| apps::pinned_version(id, v)).collect();
     let guard = begin(&state, tr!("更新软件"))?;
     let scan = state.apps.lock().map_err(|_| tr!("内部错误"))?.clone();
     blocking(move || {
@@ -370,7 +376,10 @@ async fn update_apps(app: AppHandle, state: State<'_, AppState>, ids: Vec<String
         let items: Vec<(apps::AppUpdate, Option<apps::InstalledApp>)> = ids
             .iter()
             .filter_map(|id| {
-                let u = scan.updates.iter().find(|u| &u.id == id)?.clone();
+                let mut u = scan.updates.iter().find(|u| &u.id == id)?.clone();
+                if let Some((_, v)) = pin.iter().find(|(i, _)| i == id) {
+                    u.available = v.clone();
+                }
                 let arp = scan.installed.iter().find(|a| a.update_id.as_deref() == Some(id.as_str())).cloned();
                 Some((u, arp))
             })
@@ -407,7 +416,7 @@ async fn update_apps(app: AppHandle, state: State<'_, AppState>, ids: Vec<String
                 out.push(apps::skipped_after_timeout(u, &rep));
                 continue;
             };
-            let (r, stop) = apps::install(u, arp.as_ref(), &s, &rep, p);
+            let (r, stop) = apps::install(u, arp.as_ref(), &s, &rep, p, close.iter().any(|c| c == &u.id));
             out.push(r);
             stopped = stop;
             if stop {
@@ -423,6 +432,28 @@ async fn update_apps(app: AppHandle, state: State<'_, AppState>, ids: Vec<String
         out
     })
     .await
+}
+
+/// 卸载旧版并装上新版 on an update result (apps::replace).
+#[tauri::command]
+async fn replace_app(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<apps::ItemResult, String> {
+    if !util::is_admin() {
+        return Err("NEED_ADMIN".into());
+    }
+    let guard = begin(&state, tr!("卸载旧版并装上新版"))?;
+    let scan = state.apps.lock().map_err(|_| tr!("内部错误"))?.clone();
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        let u = scan.updates.iter().find(|u| u.id == id).cloned().ok_or_else(|| tr!("找不到这个软件的更新，请重新扫描"))?;
+        let arp = scan.installed.iter().find(|a| a.update_id.as_deref() == Some(id.as_str())).cloned().ok_or_else(|| tr!("没能对应到已安装的记录，请重新扫描"))?;
+        let r = apps::replace(&u, &arp, &settings::load(), &Reporter::new(&app, "apps"));
+        if r.message == "NEED_ADMIN" {
+            return Err(r.message);
+        }
+        Ok(r)
+    })
+    .await?
 }
 
 /// 停止 for one app of the running batch: true when it will not be installed, false when its
@@ -491,7 +522,14 @@ async fn scan_drivers(state: State<'_, AppState>) -> Result<drivers::DriverScan,
 /// Windows Update offers are not listed twice).
 #[tauri::command]
 async fn scan_catalog_drivers(app: AppHandle, state: State<'_, AppState>) -> Result<catdrv::CatalogScan, String> {
-    let wu: Vec<(String, String)> = state.drivers.lock().map_err(|_| tr!("内部错误"))?.wu_drivers.iter().map(|d| (d.id.clone(), d.title.clone())).collect();
+    let wu: Vec<catdrv::WuOffer> = state
+        .drivers
+        .lock()
+        .map_err(|_| tr!("内部错误"))?
+        .wu_drivers
+        .iter()
+        .map(|d| catdrv::WuOffer { id: d.id.clone(), title: d.title.clone(), hwid: d.hwid.to_lowercase(), older: d.older })
+        .collect();
     let cache = state.catalog.clone();
     blocking(move || {
         let r = catdrv::scan(&wu, &Reporter::new(&app, "catdrv"));
@@ -577,7 +615,11 @@ async fn install_drivers(
             }
         }
         if !ids.is_empty() {
+            // a graphics driver from Windows Update replaces the driver under NVIDIA's libraries too
+            let display = scan.wu_drivers.iter().any(|d| ids.contains(&d.id) && d.class.eq_ignore_ascii_case("Display"));
+            let swap = display.then(nvml::close_for_driver_swap);
             results.extend(wu::install(&ids, "Driver", &rep));
+            drop(swap);
         }
         for d in &todo {
             if d.kind == "store" {
@@ -1739,6 +1781,7 @@ pub fn run() {
             ignore_registry,
             scan_apps,
             update_apps,
+            replace_app,
             stop_app_update,
             apps_in_use,
             scan_drivers,

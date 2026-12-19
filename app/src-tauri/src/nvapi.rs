@@ -33,7 +33,9 @@
 
 use serde::Serialize;
 use std::ffi::c_void;
-use std::sync::OnceLock;
+use std::sync::{RwLock, RwLockWriteGuard};
+use crate::nvml::{try_read, try_write};
+use windows::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::core::{HSTRING, PCSTR};
 
@@ -63,6 +65,7 @@ const OFF_CURRENT: usize = OFF_ID + 20 + 4100;
 
 // nvapi_QueryInterface ids (nvapi.h interface table)
 const INITIALIZE: u32 = 0x0150_E828;
+const UNLOAD: u32 = 0xD22B_DD7E;
 const DRS_CREATE_SESSION: u32 = 0x0694_D52E;
 const DRS_LOAD_SETTINGS: u32 = 0x375D_BD6B;
 const DRS_GET_CURRENT_GLOBAL_PROFILE: u32 = 0x617B_FF9F;
@@ -98,20 +101,76 @@ pub struct PowerMode {
 
 type QueryInterface = unsafe extern "C" fn(u32) -> *mut c_void;
 
-fn query_interface() -> Option<QueryInterface> {
-    static QI: OnceLock<Option<usize>> = OnceLock::new();
-    let p = (*QI.get_or_init(|| unsafe {
+struct Api {
+    /// nvapi_QueryInterface and the loaded nvapi64.dll (an HMODULE), 0 when not loaded
+    qi: usize,
+    module: usize,
+    /// loading was tried since the start or the last driver swap
+    tried: bool,
+}
+
+static API: RwLock<Api> = RwLock::new(Api { qi: 0, module: 0, tried: false });
+
+fn load_api() -> Option<(usize, usize)> {
+    unsafe {
         let lib = LoadLibraryExW(&HSTRING::from("nvapi64.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
-        let f = GetProcAddress(lib, PCSTR(b"nvapi_QueryInterface\0".as_ptr()))?;
-        let qi: QueryInterface = std::mem::transmute_copy(&f);
-        let init = qi(INITIALIZE);
-        if init.is_null() {
-            return None;
+        let loaded = || {
+            let f = GetProcAddress(lib, PCSTR(b"nvapi_QueryInterface\0".as_ptr()))?;
+            let qi: QueryInterface = std::mem::transmute_copy(&f);
+            let init = qi(INITIALIZE);
+            if init.is_null() {
+                return None;
+            }
+            let init: unsafe extern "C" fn() -> i32 = std::mem::transmute(init);
+            (init() == 0).then_some(f as usize)
+        };
+        match loaded() {
+            Some(qi) => Some((qi, lib.0 as usize)),
+            None => {
+                let _ = FreeLibrary(lib);
+                None
+            }
         }
-        let init: unsafe extern "C" fn() -> i32 = std::mem::transmute(init);
-        (init() == 0).then_some(f as usize)
-    }))?;
-    Some(unsafe { std::mem::transmute::<usize, QueryInterface>(p) })
+    }
+}
+
+/// Runs `f` with nvapi_QueryInterface: None without NVIDIA's driver, and at once (never waiting)
+/// while `nvml::DriverSwap` holds NVAPI closed.
+fn with_qi<R>(f: impl FnOnce(QueryInterface) -> Option<R>) -> Option<R> {
+    if !try_read(&API)?.tried {
+        let mut g = try_write(&API)?;
+        if !g.tried {
+            (g.qi, g.module) = load_api().unwrap_or((0, 0));
+            g.tried = true;
+        }
+    }
+    let g = try_read(&API)?;
+    if g.qi == 0 {
+        return None;
+    }
+    f(unsafe { std::mem::transmute::<usize, QueryInterface>(g.qi) })
+}
+
+/// NVAPI unloaded and kept closed while the NVIDIA driver is replaced (`nvml::close_for_driver_swap`).
+pub(crate) struct Closed(#[allow(dead_code)] RwLockWriteGuard<'static, Api>);
+
+pub(crate) fn close() -> Closed {
+    let mut g = API.write().unwrap_or_else(|p| p.into_inner());
+    if g.qi != 0 {
+        let qi = unsafe { std::mem::transmute::<usize, QueryInterface>(g.qi) };
+        // NvAPI_Unload pairs with NvAPI_Initialize; the module is freed only after it succeeded
+        let unload: Option<unsafe extern "C" fn() -> i32> = unsafe { func(qi, UNLOAD) };
+        if unload.is_some_and(|f| unsafe { f() } == 0) {
+            let _ = unsafe { FreeLibrary(HMODULE(g.module as *mut c_void)) };
+        }
+    }
+    (g.qi, g.module, g.tried) = (0, 0, false);
+    Closed(g)
+}
+
+#[cfg(test)]
+fn query_interface() -> Option<QueryInterface> {
+    with_qi(Some)
 }
 
 /// One NVAPI function by its interface id, as the function type `T`.
@@ -136,8 +195,11 @@ pub fn power_mode() -> Option<PowerMode> {
 /// predefined value), read in one session: None for one the database doesn't hold (the driver's
 /// default applies); None for all without an NVIDIA driver or on an error.
 fn global_settings(ids: &[u32]) -> Option<Vec<Option<(u32, bool)>>> {
+    with_qi(|qi| global_settings_with(qi, ids))
+}
+
+fn global_settings_with(qi: QueryInterface, ids: &[u32]) -> Option<Vec<Option<(u32, bool)>>> {
     type Session = *mut c_void;
-    let qi = query_interface()?;
     unsafe {
         let create: unsafe extern "C" fn(*mut Session) -> i32 = func(qi, DRS_CREATE_SESSION)?;
         let load: unsafe extern "C" fn(Session) -> i32 = func(qi, DRS_LOAD_SETTINGS)?;
@@ -187,7 +249,10 @@ pub struct Vrr {
 /// VRR state of the display with this GDI name ("\\.\DISPLAY1"), None when it isn't on an NVIDIA
 /// card or the driver is too old.
 pub fn vrr(gdi_name: &str) -> Option<Vrr> {
-    let qi = query_interface()?;
+    with_qi(|qi| vrr_with(qi, gdi_name))
+}
+
+fn vrr_with(qi: QueryInterface, gdi_name: &str) -> Option<Vrr> {
     let name = std::ffi::CString::new(gdi_name).ok()?;
     unsafe {
         let by_name: unsafe extern "C" fn(*const i8, *mut u32) -> i32 = func(qi, DISP_GET_DISPLAY_ID_BY_NAME)?;

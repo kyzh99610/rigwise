@@ -1013,7 +1013,7 @@ impl Sampler {
             }
         };
         add(self, "smu_ppt", tr!("封装功耗 (PPT)"), "W", n.ppt, lim(n.ppt_limit, "W"));
-        // APUs (mobile and G-series): the three power limits laptop makers tune
+        // mobile chips and APUs: the three power limits laptop makers tune
         add(self, "smu_stapm", tr!("持续功耗 (STAPM)"), "W", n.stapm, lim(n.stapm_limit, "W"));
         add(self, "smu_ppt_fast", tr!("短时功耗 (PPT FAST)"), "W", n.ppt_fast, lim(n.ppt_fast_limit, "W"));
         add(self, "smu_ppt_slow", tr!("长时功耗 (PPT SLOW)"), "W", n.ppt_slow, lim(n.ppt_slow_limit, "W"));
@@ -1022,8 +1022,16 @@ impl Sampler {
         add(self, "smu_thm", crate::i18n::t(n.thm_label), "°C", n.thm, n.thm_limit.map(|x| tr!("温度墙 {v} °C", v = format!("{x:.0}"))).unwrap_or_default());
         add(self, "smu_soc_t", tr!("SoC 部分温度"), "°C", n.soc_temp, tr!("APU 芯片里 SoC 部分（内存控制器、Infinity Fabric 等）的温度"));
         add(self, "smu_gfx_t", tr!("核显温度"), "°C", n.gfx_temp, String::new());
-        add(self, "smu_l3_t", tr!("L3 缓存温度"), "°C", n.l3_temp, String::new());
-        add(self, "smu_l3_clk", tr!("L3 缓存频率"), "MHz", n.l3_clock, String::new());
+        if n.l3_temp_ccd2.is_some() || n.l3_clock_ccd2.is_some() {
+            // 2-CCD chips that report each CCD's L3 (Dragon Range)
+            add(self, "smu_l3_t", tr!("L3 缓存温度（CCD {n}）", n = 1), "°C", n.l3_temp, String::new());
+            add(self, "smu_l3_t2", tr!("L3 缓存温度（CCD {n}）", n = 2), "°C", n.l3_temp_ccd2, String::new());
+            add(self, "smu_l3_clk", tr!("L3 缓存频率（CCD {n}）", n = 1), "MHz", n.l3_clock, String::new());
+            add(self, "smu_l3_clk2", tr!("L3 缓存频率（CCD {n}）", n = 2), "MHz", n.l3_clock_ccd2, String::new());
+        } else {
+            add(self, "smu_l3_t", tr!("L3 缓存温度"), "°C", n.l3_temp, String::new());
+            add(self, "smu_l3_clk", tr!("L3 缓存频率"), "MHz", n.l3_clock, String::new());
+        }
         let skin = n.skin_limit.map(|x| tr!("处理器估算的机身表面温度；到 {v} °C 时它会压低持续功耗", v = format!("{x:.0}"))).unwrap_or_default();
         add(self, "smu_skin", tr!("机身表面温度（估算）"), "°C", n.skin_temp, skin);
         add(self, "smu_iod", tr!("IO 芯片热点温度 (IOD)"), "°C", n.iod_temp, String::new());
@@ -1381,7 +1389,7 @@ impl Sampler {
                 self.push(&mut r, &format!("{k}_mclk"), &g, &tr!("显存频率"), "MHz", x as f64, &note);
             }
             if let (Some(u), Some(t)) = (gpu.mem_used, gpu.mem_total) {
-                self.push(&mut r, &format!("{k}_vram"), &g, &tr!("显存占用（共 {t:.0} GB）", t = gbf(t as f64)), "GB", gbf(u as f64), "");
+                self.push(&mut r, &format!("{k}_vram"), &g, &vram_label(false, gbf(t as f64)), "GB", gbf(u as f64), "");
             }
             if let Some(x) = gpu.power {
                 let lim = gpu.power_limit.map(|l| tr!("功耗墙 {l:.0} W", l)).unwrap_or_default();
@@ -1448,8 +1456,7 @@ impl Sampler {
                 self.push(&mut r, &format!("{k}_mclk"), &g, &l, "MHz", x as f64, "");
             }
             if let (Some(u), Some(t)) = (gpu.mem_used, gpu.mem_total) {
-                let l = if gpu.integrated { tr!("专用显存占用（共 {t:.0} GB）", t = gbf(t as f64)) } else { tr!("显存占用（共 {t:.0} GB）", t = gbf(t as f64)) };
-                self.push(&mut r, &format!("{k}_vram"), &g, &l, "GB", gbf(u as f64), "");
+                self.push(&mut r, &format!("{k}_vram"), &g, &vram_label(gpu.integrated, gbf(t as f64)), "GB", gbf(u as f64), "");
             }
             // a discrete card only spills into system memory when its own is full: shown for APUs
             if let Some(u) = gpu.mem_shared.filter(|_| gpu.integrated) {
@@ -1858,6 +1865,17 @@ fn run(app: AppHandle) {
         }
     }
     stop_probe.store(true, Ordering::Relaxed);
+}
+
+/// The video memory row's name with the total: whole GB from 10 GB up, one decimal below, so an
+/// integrated GPU's 512 MB frame buffer (Radeon 610M, BD790i) doesn't read "0 GB total".
+fn vram_label(integrated: bool, total_gb: f64) -> String {
+    match (integrated, total_gb >= 10.0) {
+        (true, true) => tr!("专用显存占用（共 {t:.0} GB）", t = total_gb),
+        (true, false) => tr!("专用显存占用（共 {t:.1} GB）", t = total_gb),
+        (false, true) => tr!("显存占用（共 {t:.0} GB）", t = total_gb),
+        (false, false) => tr!("显存占用（共 {t:.1} GB）", t = total_gb),
+    }
 }
 
 #[cfg(test)]

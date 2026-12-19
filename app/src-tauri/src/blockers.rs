@@ -291,9 +291,14 @@ pub fn restart_services(app: &str) -> Vec<String> {
     names
         .iter()
         .map(|n| match start_service(n) {
-            Ok(()) => {
+            Ok(true) => {
                 util::log(&tr!("{app}：已重新启动服务 {name}", app, name = n));
                 tr!("✔ 已重新启动之前停下的服务 {name}", name = n)
+            }
+            // the installer removed it (a new version without it, or one that failed half-way)
+            Ok(false) => {
+                util::log(&tr!("{app}：服务 {name} 已经不在了，没有重新启动", app, name = n));
+                tr!("⚠ 之前停下的服务 {name} 已经不在了（安装程序删掉了它），没法再启动", name = n)
             }
             Err(e) => {
                 util::log(&tr!("{app}：服务 {name} 没能重新启动：{e}", app, name = n, e));
@@ -441,12 +446,19 @@ fn stop_service(name: &str) -> Result<(), String> {
     Err(tr!("{s} 秒内没有停下来", s = SERVICE_STOP_WAIT.as_secs()))
 }
 
-fn start_service(name: &str) -> Result<(), String> {
-    let (_scm, h) = open_service(name, SERVICE_START | SERVICE_QUERY_STATUS)?;
+/// Start a service: Ok(false) when it doesn't exist any more.
+fn start_service(name: &str) -> Result<bool, String> {
+    let scm = Sc(unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) }.map_err(|e| e.message())?);
+    let h = match unsafe { OpenServiceW(scm.0, &HSTRING::from(name), SERVICE_START | SERVICE_QUERY_STATUS) } {
+        Ok(h) => Sc(h),
+        // ERROR_SERVICE_DOES_NOT_EXIST
+        Err(e) if e.code().0 as u32 == 0x8007_0424 => return Ok(false),
+        Err(e) => return Err(e.message()),
+    };
     match unsafe { StartServiceW(h.0, None) } {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(true),
         // ERROR_SERVICE_ALREADY_RUNNING: the update's own installer started it
-        Err(e) if e.code().0 as u32 == 0x8007_0420 => Ok(()),
+        Err(e) if e.code().0 as u32 == 0x8007_0420 => Ok(true),
         Err(e) => Err(e.message()),
     }
 }

@@ -263,11 +263,24 @@ pub(crate) struct ClassDevice {
 }
 
 pub(crate) fn class_devices(class: &windows::core::GUID) -> Vec<ClassDevice> {
+    devices(Some(class))
+}
+
+/// Every present device of every class, the same way.
+pub(crate) fn all_devices() -> Vec<ClassDevice> {
+    devices(None)
+}
+
+fn devices(class: Option<&windows::core::GUID>) -> Vec<ClassDevice> {
     use windows::Win32::Devices::DeviceAndDriverInstallation as di;
     use windows::Win32::Devices::Properties as pr;
     let mut out = vec![];
     unsafe {
-        let Ok(set) = di::SetupDiGetClassDevsW(Some(class), None, None, di::DIGCF_PRESENT) else { return out };
+        let set = match class {
+            Some(c) => di::SetupDiGetClassDevsW(Some(c), None, None, di::DIGCF_PRESENT),
+            None => di::SetupDiGetClassDevsW(None, None, None, di::DIGCF_PRESENT | di::DIGCF_ALLCLASSES),
+        };
+        let Ok(set) = set else { return out };
         let raw = |d: &di::SP_DEVINFO_DATA, key: &windows::Win32::Foundation::DEVPROPKEY| -> Option<(pr::DEVPROPTYPE, Vec<u8>)> {
             let mut ty = pr::DEVPROPTYPE(0);
             let mut need = 0u32;
@@ -288,7 +301,7 @@ pub(crate) fn class_devices(class: &windows::core::GUID) -> Vec<ClassDevice> {
                 _ => String::new(),
             }
         };
-        for i in 0..256 {
+        for i in 0..4096 {
             let mut d = di::SP_DEVINFO_DATA { cbSize: std::mem::size_of::<di::SP_DEVINFO_DATA>() as u32, ..Default::default() };
             if di::SetupDiEnumDeviceInfo(set, i, &mut d).is_err() {
                 break;

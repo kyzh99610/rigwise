@@ -97,7 +97,11 @@ pub fn check() -> BiosStatus {
             Some((_, url, search)) => {
                 // the ASUS model page opens on its driver tab; the BIOS tab is next to it
                 s.url = url.replace("/helpdesk_download/", "/helpdesk_bios/");
-                s.search = if search.is_empty() { String::new() } else { s.model.clone() };
+                s.search = search.clone();
+                // a project code the maker's page doesn't use (Minisforum "DRFXI" = BD790i)
+                if !search.is_empty() && !s.model.contains(search.as_str()) {
+                    s.model = format!("{search} ({})", s.model);
+                }
             }
             None => s.note = tr!("认不出主板厂商，请到主板或整机厂商的官网按型号找 BIOS"),
         }
@@ -709,7 +713,8 @@ pub fn firmware(cpu: &Cpu, board: &Board, sm: &[Sm]) -> Firmware {
     let (sys_maker, sys_model) = crate::hw::system_id(sm);
     let brand_pc = crate::drivers::brand_pc_maker(&board.maker, &sys_maker);
     let (site_label, site_url, model) = match crate::drivers::board_link(&board.maker, &sys_maker, &board.product, &sys_model) {
-        Some((label, url, _)) => (label, url.replace("/helpdesk_download/", "/helpdesk_bios/"), if brand_pc { sys_model } else { board.product.clone() }),
+        // the model the maker's page knows: the board product, or the name for a project code (Minisforum)
+        Some((label, url, search)) => (label, url.replace("/helpdesk_download/", "/helpdesk_bios/"), if brand_pc { sys_model } else if search.is_empty() { board.product.clone() } else { search }),
         None => Default::default(),
     };
     Firmware {

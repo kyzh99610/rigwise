@@ -2,7 +2,7 @@
 //! download -> verify (SHA-256 vs. the official manifest, signature, Defender) -> install
 //! -> confirm the new version -> delete the installer.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::os::windows::process::CommandExt;
@@ -27,7 +27,7 @@ pub(crate) const UNINSTALL_WOW: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\
 const WINGET_TIMEOUT: Duration = Duration::from_secs(600);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(3600);
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, Default)]
 pub struct InstalledApp {
     pub name: String,
     pub version: String,
@@ -56,6 +56,25 @@ pub struct InstalledApp {
     /// left. winget still counts it as installed and offers updates for it.
     #[serde(skip)]
     pub gone: bool,
+    /// winget has no package for it, so RigWise can't see its updates (`mark_unmatched`): how it
+    /// gets them instead, "launcher" (a game platform, named in `via`), "driver" (the driver page),
+    /// "self" (it updates itself) or "other". "" when winget tracks it or its list failed.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub no_update: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub via: String,
+    /// Installed by Squirrel (UninstallString "…\Update.exe --uninstall"), which updates the app itself.
+    #[serde(skip)]
+    pub squirrel: bool,
+    /// For a driver package (`no_update` "driver"): the version and date of the driver a device of
+    /// the same name runs now, when it isn't the entry's version (`fill_driver_versions`). Another
+    /// package or Windows Update may have updated the driver since, and the entry keeps its own
+    /// old version and install date: on the BD790i (2026-12-18) "Intel(R) Wireless Bluetooth(R)"
+    /// said 24.40.0.3, installed 2026-05-01, while the device ran 24.90.0.3 from the Killer suite.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub driver_version: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub driver_date: String,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -77,7 +96,27 @@ pub struct AppScan {
     /// Apps whose own updater already put a version at least as new as winget's on the PC, which
     /// Windows switches to when the app is closed (`staged_newer`). Not offered, not counted.
     pub staged: Vec<StagedApp>,
+    /// Offers an earlier install showed to change nothing (`take_unchanged`). Not offered, not counted.
+    pub unchanged: Vec<UnchangedApp>,
     pub winget_error: String,
+}
+
+/// An update whose installer ran to the end, from an address without a version number, and left
+/// the program at the version it had: winget's version number isn't the program's, so installing
+/// it again changes nothing. Google Play Games: winget lists 160.0.8193.0 (the version of Google's
+/// installer), and that installer always puts the newest Play Games on the PC, 26.12.154.2, which
+/// was already there (BD790i, 2026-12-18). Kept in `unchanged-updates.json` and not offered again
+/// while winget lists that same version.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct UnchangedApp {
+    pub id: String,
+    pub name: String,
+    /// winget's version, which the installer didn't bring
+    pub available: String,
+    /// what the program showed after the installer ran
+    pub installed: String,
+    /// when that was (local date)
+    pub date: String,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -116,6 +155,10 @@ pub struct ItemResult {
 pub struct ItemAction {
     pub kind: String,
     pub value: String,
+    /// With "replace": the newest version that comes in the installed copy's kind of installer, a
+    /// normal update (Audacity 3.7.9 beside 4.0.2; `same_kind_version`). Empty when there is none.
+    #[serde(default)]
+    pub same_kind: String,
 }
 
 // ------------------------------------------------------------------ installed software (registry)
@@ -416,6 +459,11 @@ pub fn installed_apps() -> Vec<InstalledApp> {
                 exe,
                 removable,
                 gone,
+                squirrel: {
+                    let un = reg_str(&k, "UninstallString").to_lowercase();
+                    un.contains("\\update.exe") && un.contains("--uninstall")
+                },
+                ..Default::default()
             });
         }
     }
@@ -519,14 +567,29 @@ fn name_columns(names: &mut [String]) {
     }
 }
 
+/// Set once winget has refused `--output-locale`: App Installer 1.29.290 (a Windows 11 PC with a
+/// Ryzen 9 7945HX, 2026-12-18) doesn't know the option and rejects the whole command with
+/// 0x8A150002 ("Argument name was not recognized for the current command: '--output-locale'"), so
+/// every scan reported no updates. Later calls leave it out; the table headers may then come in the
+/// display language, which `name_columns` handles.
+static NO_OUTPUT_LOCALE: AtomicBool = AtomicBool::new(false);
+
+/// winget's APPINSTALLER_CLI_ERROR_INVALID_CL_ARGUMENTS
+const WINGET_BAD_ARGS: u32 = 0x8A150002;
+
 fn winget_base(args: &[&str]) -> Vec<String> {
     let mut v: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    v.extend(
-        ["--accept-source-agreements", "--disable-interactivity", "--output-locale", "en-US"]
-            .iter()
-            .map(|s| s.to_string()),
-    );
+    v.extend(["--accept-source-agreements", "--disable-interactivity"].iter().map(|s| s.to_string()));
+    if !NO_OUTPUT_LOCALE.load(Ordering::Relaxed) {
+        v.extend(["--output-locale", "en-US"].iter().map(|s| s.to_string()));
+    }
     v
+}
+
+/// Whether winget refused the command because it doesn't know `--output-locale`: the option's name
+/// is quoted as typed in the message whatever the display language.
+fn refused_output_locale(o: &util::CmdOut) -> bool {
+    !o.timed_out && o.code_u32() == Some(WINGET_BAD_ARGS) && (o.stdout.contains("--output-locale") || o.stderr.contains("--output-locale"))
 }
 
 /// The elevated app points WebView2 at its own data folder through this variable. Installers we
@@ -541,13 +604,20 @@ fn child_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
 }
 
 fn winget(args: &[&str], timeout: Duration) -> Result<util::CmdOut, String> {
-    let v = winget_base(args);
     let run = || {
         let mut cmd = child_cmd("winget");
-        cmd.args(&v);
+        cmd.args(winget_base(args));
         util::run_cmd(cmd, timeout).map_err(|_| tr!("这台电脑上没有 winget。请在 Microsoft Store 里安装或更新“应用安装程序 (App Installer)”。"))
     };
-    let o = run()?;
+    let mut o = run()?;
+    // every call that was refused tries again: calls run side by side (the scan's `winget list`
+    // and `winget upgrade`), and the one that didn't flip the flag used to give up
+    if refused_output_locale(&o) {
+        if !NO_OUTPUT_LOCALE.swap(true, Ordering::Relaxed) {
+            log(&tr!("这个版本的 winget 不认识 --output-locale 参数，去掉它再试一次"));
+        }
+        o = run()?;
+    }
     if !o.timed_out && o.code_u32() == Some(WINGET_DATA_CORRUPT) {
         let n = clear_zeroed_winget_cache();
         if n > 0 {
@@ -682,12 +752,266 @@ fn winget_updates(include_unknown: bool) -> Result<Vec<AppUpdate>, String> {
     }
     // winget failed and printed no table: say so instead of "everything is up to date".
     // Not errors: "no applicable upgrade" and "no installed package matched".
-    if ups.is_empty() && !o.ok() && !o.stdout.contains("No installed package") && o.code_u32() != Some(0x8A15002B) {
+    if ups.is_empty() && !o.ok() && !o.stdout.contains("No installed package") && o.code_u32() != Some(UPDATE_NOT_APPLICABLE) {
         log(&format!("winget upgrade exit {:?}: {} {}", o.code, o.stdout, o.stderr));
         let out = if o.stdout.trim().is_empty() { &o.stderr } else { &o.stdout };
         return Err(tr!("没能查询软件更新：{e}", e = winget_error_text(o.code_u32().unwrap_or(0), out, "")));
     }
     Ok(ups)
+}
+
+// ------------------------------------------------------------------ programs winget has no package for
+
+/// One row of `winget list`.
+#[derive(Debug, Clone, Default)]
+struct ListRow {
+    name: String,
+    id: String,
+    version: String,
+    available: String,
+    source: String,
+}
+
+fn list_rows(raw: &str) -> Vec<ListRow> {
+    let get = |r: &HashMap<String, String>, k: &str| r.get(k).cloned().unwrap_or_default();
+    parse_tables(raw)
+        .into_iter()
+        .flat_map(|(_, rows)| rows)
+        .filter(|r| !get(r, "Id").is_empty())
+        .map(|r| ListRow { name: get(&r, "Name"), id: get(&r, "Id"), version: get(&r, "Version"), available: get(&r, "Available"), source: get(&r, "Source") })
+        .collect()
+}
+
+/// winget's APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND: a `winget list` query matched nothing.
+const WINGET_NO_MATCH: u32 = 0x8A150014;
+
+/// `winget list`, everything installed, or with `name` only what that name matches. None when
+/// winget failed or timed out.
+fn winget_list(name: Option<&str>) -> Option<Vec<ListRow>> {
+    let mut args = vec!["list"];
+    if let Some(n) = name {
+        args.extend(["--name", n]);
+    }
+    let o = winget(&args, Duration::from_secs(180)).ok()?;
+    if o.timed_out {
+        log(&format!("winget list {name:?} timed out"));
+        return None;
+    }
+    if !o.ok() && o.code_u32() == Some(WINGET_NO_MATCH) {
+        return Some(Vec::new());
+    }
+    let rows = list_rows(&o.stdout);
+    if !o.ok() {
+        log(&format!("winget list {name:?} exit {:#x?}, {} rows: {} {}", o.code_u32(), rows.len(), o.stdout.chars().rev().take(300).collect::<String>().chars().rev().collect::<String>(), o.stderr));
+    }
+    (o.ok() || !rows.is_empty()).then_some(rows)
+}
+
+/// The uninstall entry behind a `winget list` id like "ARP\Machine\X86\Afterburner", which is
+/// how winget lists a program it matched no package to: (scope, 32-bit registry view, key name).
+fn arp_id(id: &str) -> Option<(&'static str, bool, &str)> {
+    let mut p = id.splitn(4, '\\');
+    if !p.next()?.eq_ignore_ascii_case("ARP") {
+        return None;
+    }
+    let scope = match p.next()?.to_ascii_lowercase().as_str() {
+        "machine" => "machine",
+        "user" => "user",
+        _ => return None,
+    };
+    let x86 = p.next()?.eq_ignore_ascii_case("x86");
+    let key = p.next()?;
+    (!key.is_empty()).then_some((scope, x86, key))
+}
+
+/// The game platform that installs and updates this program, by its folder or publisher.
+fn launcher_of(a: &InstalledApp) -> Option<&'static str> {
+    let dir = format!("{}\\", a.dir.to_lowercase().replace('/', "\\"));
+    let publisher = a.publisher.to_lowercase();
+    let name = a.name.to_lowercase();
+    if steam_managed(a) || dir.contains("\\steamapps\\") {
+        Some("Steam")
+    } else if dir.contains("\\epic games\\") && !name.starts_with("epic games") {
+        Some("Epic Games Launcher")
+    } else if publisher.contains("riot games") && name != "riot client" {
+        Some("Riot Client")
+    } else if publisher.contains("blizzard") && name != "battle.net" {
+        Some("Battle.net")
+    } else if (publisher.contains("electronic arts") || dir.contains("\\ea games\\")) && name != "ea app" {
+        Some("EA app")
+    } else if dir.contains("\\ubisoft game launcher\\games\\") {
+        Some("Ubisoft Connect")
+    } else if dir.contains("\\gog galaxy\\games\\") {
+        Some("GOG Galaxy")
+    } else if dir.contains("\\wegameapps\\") {
+        Some("WeGame")
+    } else {
+        None
+    }
+}
+
+/// Programs that check for their own updates and that winget doesn't track (lower case, matched as
+/// the whole name or its start before a space). NVIDIA App updated itself only when its tray icon
+/// was clicked (BD790i, 2026-12-18).
+const SELF_UPDATING: &[&str] = &["rigwise", "nvidia app", "razer synapse", "riot client", "battle.net", "ea app", "ubisoft connect", "gog galaxy", "microsoft visual studio installer"];
+
+/// Parts of Windows that Windows Update keeps current (Update Health Tools is KB4023057).
+const WINDOWS_PARTS: &[&str] = &["microsoft update health tools"];
+
+/// A driver or the software that comes with one: the driver page checks NVIDIA's, Intel's and
+/// AMD's (graphics, chipset, Killer Wi-Fi suite, Bluetooth).
+fn driver_part(a: &InstalledApp) -> bool {
+    let n = a.name.to_lowercase();
+    ["driver", "驱动", "chipset", "physx", "frameview"].iter().any(|w| n.contains(w)) // i18n-ignore
+        || ["amd software", "amd radeon software", "amd install manager", "intel(r) wireless bluetooth", "intel® killer", "intel(r) killer", "killer performance", "nvidia control panel", "nvidia hd audio"]
+            .iter()
+            .any(|p| n.starts_with(p))
+}
+
+/// How a program winget has no package for gets its updates: ("launcher", platform), ("self", ""),
+/// ("windows", ""), ("driver", "") or ("other", "").
+fn update_route(a: &InstalledApp) -> (&'static str, &'static str) {
+    let n = a.name.to_lowercase();
+    if let Some(l) = launcher_of(a) {
+        ("launcher", l)
+    } else if WINDOWS_PARTS.iter().any(|w| n.starts_with(w)) {
+        ("windows", "")
+    } else if a.squirrel || SELF_UPDATING.iter().any(|s| n == *s || n.starts_with(&format!("{s} "))) {
+        ("self", "")
+    } else if driver_part(a) {
+        ("driver", "")
+    } else {
+        ("other", "")
+    }
+}
+
+/// A device or program name without trademark signs, spaces and case: "Intel® Wireless
+/// Bluetooth®" and "Intel(R) Wireless Bluetooth(R)" compare equal.
+fn plain_name(s: &str) -> String {
+    let l = s.to_lowercase().replace("(r)", "").replace("(tm)", "");
+    l.chars().filter(|c| !matches!(c, '®' | '™' | '©') && !c.is_whitespace()).collect()
+}
+
+/// Give each driver package (`no_update` "driver") the driver a present device of exactly its
+/// name runs, when that isn't the entry's version (see `InstalledApp::driver_version`).
+fn fill_driver_versions(installed: &mut [InstalledApp]) {
+    if !installed.iter().any(|a| a.no_update == "driver") {
+        return;
+    }
+    let devices = crate::system::all_devices();
+    for a in installed.iter_mut().filter(|a| a.no_update == "driver") {
+        let name = plain_name(&a.name);
+        let mut same = devices.iter().filter(|d| !d.version.is_empty() && plain_name(&d.name) == name);
+        let Some(d) = same.next() else { continue };
+        // devices of one name on different drivers: nothing to say for sure
+        if same.any(|o| o.version != d.version) || d.version == a.version {
+            continue;
+        }
+        a.driver_version = d.version.clone();
+        a.driver_date = d.date.clone();
+    }
+}
+
+/// Mark the installed programs that `winget list` shows by their uninstall entry instead of a
+/// package id (winget matched no package to them), with how they get their updates. Returns how
+/// many were marked.
+fn mark_unmatched(installed: &mut [InstalledApp], rows: &[ListRow]) -> usize {
+    let mut n = 0;
+    for (scope, x86, key) in rows.iter().filter_map(|r| arp_id(&r.id)) {
+        let cut = key.ends_with('…');
+        let key = key.trim_end_matches('…');
+        let fits = |a: &InstalledApp| a.scope == scope && if cut { a.key_name.to_lowercase().starts_with(&key.to_lowercase()) } else { a.key_name.eq_ignore_ascii_case(key) };
+        let cands: Vec<usize> = (0..installed.len()).filter(|&i| fits(&installed[i])).collect();
+        let pick = match cands.as_slice() {
+            [i] => Some(*i),
+            many => many.iter().copied().find(|&i| installed[i].x86 == x86),
+        };
+        if let Some(i) = pick.filter(|&i| installed[i].no_update.is_empty()) {
+            let (kind, via) = update_route(&installed[i]);
+            installed[i].no_update = kind.into();
+            installed[i].via = via.into();
+            n += 1;
+        }
+    }
+    n
+}
+
+/// How long "winget has no package by that name either" is believed (`resolve_unmatched`).
+const UNMATCHED_DAYS: i64 = 3;
+
+fn unmatched_key(a: &InstalledApp) -> String {
+    format!("{}|{}|{}|{}", a.scope, a.x86 as u8, a.key_name.to_lowercase(), a.version)
+}
+
+/// winget leaves an installed program unmatched in its full listing when more than one of its
+/// packages could be it (its log: "Found multiple matches for installed package"): Discord's entry
+/// fits Discord.Discord and Discord.Discord.arm64, MSI Afterburner's Guru3D.Afterburner and its
+/// Beta. So `winget upgrade` never offered Discord 1.0.9274 over the installed 1.0.9224 (BD790i,
+/// 2026-12-18, with or without --include-unknown), while `winget list --name Discord` matched it
+/// and showed the new version. So each unmatched program that may have a package (not a game
+/// platform's, not a driver) is looked up by its name without version numbers ("MSI Afterburner";
+/// the whole "MSI Afterburner 4.6.6" matches nothing), four at a time, 0.6–3.5 s each; a row from
+/// the winget source with the same name counts. Store rows don't: the Store matched NVIDIA App
+/// to its own listing, which has no version to compare. Programs found nowhere are remembered for
+/// `UNMATCHED_DAYS` (per version, in the private folder). Runs beside `winget upgrade`, so it adds
+/// next to nothing to the scan (16 lookups in 11 s on the BD790i, the upgrade query takes longer).
+/// Returns the updates found this way.
+fn resolve_unmatched(installed: &mut [InstalledApp]) -> Vec<AppUpdate> {
+    use std::sync::atomic::AtomicUsize;
+    let file = util::private_dir().map(|d| d.join("winget-unmatched.json"));
+    let mut cache: HashMap<String, String> = file.as_ref().and_then(|f| fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let now = chrono::Utc::now();
+    let before = cache.len();
+    cache.retain(|_, t| chrono::DateTime::parse_from_rfc3339(t).is_ok_and(|t| now.signed_duration_since(t) < chrono::Duration::days(UNMATCHED_DAYS)));
+    let mut changed = cache.len() != before;
+    let todo: Vec<(usize, String)> = installed
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| matches!(a.no_update.as_str(), "self" | "other") && !a.gone && !cache.contains_key(&unmatched_key(a)))
+        .map(|(i, a)| (i, name_family(&a.name)))
+        .filter(|(_, q)| q.chars().count() >= 2)
+        .collect();
+    let next = AtomicUsize::new(0);
+    let found: Mutex<Vec<(usize, Option<Vec<ListRow>>)>> = Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..todo.len().min(4) {
+            s.spawn(|| loop {
+                let k = next.fetch_add(1, Ordering::Relaxed);
+                let Some((i, q)) = todo.get(k) else { break };
+                let rows = winget_list(Some(q));
+                found.lock().unwrap().push((*i, rows));
+            });
+        }
+    });
+    let mut ups = Vec::new();
+    for (i, rows) in found.into_inner().unwrap() {
+        let Some(rows) = rows else { continue };
+        let a = &installed[i];
+        let same_name = |r: &ListRow| {
+            let n = r.name.trim_end_matches('…').trim();
+            if r.name.ends_with('…') { a.name.to_lowercase().starts_with(&n.to_lowercase()) } else { a.name.eq_ignore_ascii_case(n) }
+        };
+        let hits: Vec<&ListRow> = rows.iter().filter(|r| r.source.eq_ignore_ascii_case("winget") && !r.id.ends_with('…') && same_name(r)).collect();
+        let hit = if hits.len() == 1 { Some(hits[0]) } else { hits.into_iter().find(|r| r.version == a.version) };
+        let Some(r) = hit else {
+            cache.insert(unmatched_key(a), now.to_rfc3339());
+            changed = true;
+            continue;
+        };
+        log(&tr!("{name}：winget 的完整列表里没对上它（有不止一个软件包可能是它），按名字单独查到 {id}", name = a.name, id = r.id));
+        if !r.available.is_empty() && !r.available.eq_ignore_ascii_case("unknown") && !ups.iter().any(|u: &AppUpdate| u.id.eq_ignore_ascii_case(&r.id)) {
+            ups.push(AppUpdate { id: r.id.clone(), name: r.name.clone(), installed: r.version.clone(), available: r.available.clone(), source: "winget".into(), ..Default::default() });
+        }
+        let a = &mut installed[i];
+        a.no_update.clear();
+        a.via.clear();
+    }
+    if changed {
+        if let Some(f) = &file {
+            let _ = util::write_atomic(f, serde_json::to_vec_pretty(&cache).unwrap_or_default());
+        }
+    }
+    ups
 }
 
 /// Which registry entry does this winget row belong to?
@@ -764,19 +1088,29 @@ fn msix_packages() -> Vec<MsixPackage> {
 }
 
 /// "OpenAI.Codex_26.1212.2500.0_x64__2p2nqsd0c76g0" → ("OpenAI.Codex_2p2nqsd0c76g0", "26.1212.2500.0").
-/// A full name is name_version_architecture_resourceid_publisherid; names have no "_".
+/// A full name is name_version_architecture_resourceid_publisherid; names have no "_". A bundle
+/// (resource id "~") is left out: its version is the bundle's own, not the app's. The Store's
+/// PowerShell on the BD790i (2026-12-18) has the bundle Microsoft.PowerShell_2026.811.2337.0_neutral_~_…
+/// beside the package 7.6.5.0 it installed, which read as a newer copy waiting for PowerShell to close.
 fn msix_family(full: &str) -> Option<(String, String)> {
     let p: Vec<&str> = full.split('_').collect();
-    if p.len() != 5 || p[0].is_empty() || p[1].is_empty() || p[4].is_empty() {
+    if p.len() != 5 || p[0].is_empty() || p[1].is_empty() || p[4].is_empty() || p[3] == "~" {
         return None;
     }
     Some((format!("{}_{}", p[0], p[4]), p[1].to_string()))
 }
 
 /// The package's own name (`<Properties><DisplayName>` in its AppxManifest.xml); "" when it is a
-/// resource reference or can't be read.
+/// resource reference or can't be read, and for a framework package: Windows never "switches to a
+/// newer copy when it is closed" there. A framework another account or the system has staged is
+/// simply not this user's yet: the BD790i (2026-12-18) has Microsoft.WindowsAppRuntime.2 2.7.2.0
+/// staged for SYSTEM and 2.4.0.0 installed for the user, and the update page told the user to
+/// close "WindowsAppRuntime.2" and open it again.
 fn msix_display_name(dir: &str) -> String {
     let Ok(x) = fs::read_to_string(Path::new(dir).join("AppxManifest.xml")) else { return String::new() };
+    if x.contains("<Framework>true</Framework>") {
+        return String::new();
+    }
     let Some(i) = x.find("<DisplayName>") else { return String::new() };
     let rest = &x[i + "<DisplayName>".len()..];
     let n = rest.find("</DisplayName>").map(|j| rest[..j].trim()).unwrap_or("");
@@ -864,10 +1198,31 @@ fn pretend_updates() -> Vec<AppUpdate> {
 
 pub fn scan(settings: &Settings) -> AppScan {
     let mut installed = installed_apps();
-    let (mut updates, winget_error) = match winget_updates(settings.include_unknown) {
+    // which programs winget has no package for, and a lookup by name for those it couldn't
+    // match (`resolve_unmatched`), beside the upgrade query
+    let (upgrades, side) = std::thread::scope(|s| {
+        let inst = &mut installed;
+        let side = s.spawn(move || {
+            let rows = winget_list(None)?;
+            let marked = mark_unmatched(inst, &rows);
+            fill_driver_versions(inst);
+            Some((marked, resolve_unmatched(inst)))
+        });
+        (winget_updates(settings.include_unknown), side.join().ok().flatten())
+    });
+    let (mut updates, winget_error) = match upgrades {
         Ok(u) => (u, String::new()),
         Err(e) => (vec![], e),
     };
+    let unchanged = if winget_error.is_empty() { take_unchanged(&mut updates) } else { vec![] };
+    if let Some((marked, extra)) = side {
+        let left = installed.iter().filter(|a| !a.no_update.is_empty()).count();
+        log(&tr!("软件扫描：winget 没对上的软件 {marked} 个，按名字又查到 {found} 个，其中有新版的 {n} 个；剩下 {left} 个查不到更新", marked, found = marked - left, n = extra.len(), left));
+        if winget_error.is_empty() {
+            let extra: Vec<AppUpdate> = extra.into_iter().filter(|e| !updates.iter().any(|u| u.id.eq_ignore_ascii_case(&e.id))).collect();
+            updates.extend(extra);
+        }
+    }
     // winget matches Steam games and apps to its own standalone package by name; installing
     // that fails ("No applicable installer found") and isn't what the user has anyway
     updates.retain(|u| {
@@ -936,7 +1291,68 @@ pub fn scan(settings: &Settings) -> AppScan {
     }
     trust::note_offered(&updates);
     log(&tr!("软件扫描：已安装 {installed} 个，可更新 {n} 个", installed = installed.len(), n = updates.len()));
-    AppScan { installed, updates, staged, winget_error }
+    AppScan { installed, updates, staged, unchanged, winget_error }
+}
+
+/// Whether an installer address carries the version or its first parts: Audacity's
+/// "audacity-win-4.0.2-x86_64.msi" for winget's 4.0.2.263060742. Erring towards "yes" only means
+/// an install that changed nothing is reported as unconfirmed instead of remembered.
+fn url_names_version(url: &str, version: &str) -> bool {
+    let parts: Vec<&str> = version.trim().split('.').collect();
+    (2..=parts.len()).rev().map(|n| parts[..n].join(".")).filter(|v| v.len() >= 3).any(|v| trust::names_version(url, &v))
+}
+
+fn unchanged_file() -> PathBuf {
+    util::trust_dir().join("unchanged-updates.json")
+}
+
+static UNCHANGED_LOCK: Mutex<()> = Mutex::new(());
+
+fn unchanged_list() -> Vec<UnchangedApp> {
+    fs::read_to_string(unchanged_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn save_unchanged(list: &[UnchangedApp]) {
+    if let Ok(t) = serde_json::to_string_pretty(list) {
+        let _ = util::write_atomic(&unchanged_file(), t);
+    }
+}
+
+/// Remember that installing `u` left the program at `now` (see `UnchangedApp`).
+fn remember_unchanged(u: &AppUpdate, now: &str) {
+    let _g = UNCHANGED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut list = unchanged_list();
+    list.retain(|x| !x.id.eq_ignore_ascii_case(&u.id));
+    let name = u.name.strip_suffix(&format!(" {}", u.installed)).unwrap_or(&u.name).to_string();
+    list.push(UnchangedApp { id: u.id.clone(), name, available: u.available.clone(), installed: now.to_string(), date: chrono::Local::now().format("%Y-%m-%d").to_string() });
+    save_unchanged(&list);
+}
+
+/// Take the offers out of `updates` that an earlier install showed to change nothing, and forget
+/// the remembered ones winget no longer lists at that version (it moved on, or the program is
+/// gone): a new version number may be a real update.
+fn take_unchanged(updates: &mut Vec<AppUpdate>) -> Vec<UnchangedApp> {
+    let _g = UNCHANGED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let list = unchanged_list();
+    if list.is_empty() {
+        return vec![];
+    }
+    let (out, keep) = split_unchanged(updates, &list);
+    if keep.len() != list.len() {
+        save_unchanged(&keep);
+    }
+    out
+}
+
+/// `take_unchanged` without the file: (offers taken out, entries to keep).
+fn split_unchanged(updates: &mut Vec<AppUpdate>, list: &[UnchangedApp]) -> (Vec<UnchangedApp>, Vec<UnchangedApp>) {
+    let keep: Vec<UnchangedApp> = list.iter().filter(|x| updates.iter().any(|u| u.id.eq_ignore_ascii_case(&x.id) && u.available == x.available)).cloned().collect();
+    updates.retain(|u| {
+        let Some(x) = keep.iter().find(|x| x.id.eq_ignore_ascii_case(&u.id)) else { return true };
+        log(&tr!("{name}：winget 的 {v} 之前装过一次（{date}），装完还是 {now}，不再提示这个版本", name = x.name.clone(), v = x.available.clone(), date = x.date.clone(), now = x.installed.clone()));
+        false
+    });
+    (keep.clone(), keep)
 }
 
 // ------------------------------------------------------------------ update pipeline
@@ -964,6 +1380,8 @@ struct InstallerInfo {
     success_codes: Vec<i64>,
     reboot_codes: Vec<i64>,
     product_codes: Vec<String>,
+    /// InstallerUrl: the address winget downloaded it from.
+    url: String,
 }
 
 fn ystr(v: &serde_yaml::Value) -> String {
@@ -1014,6 +1432,7 @@ fn read_download(dir: &Path) -> Result<InstallerInfo, String> {
         arch: ystr(&get("Architecture")).to_lowercase(),
         upgrade_behavior: ystr(&get("UpgradeBehavior")),
         elevation: ystr(&get("ElevationRequirement")),
+        url: ystr(&get("InstallerUrl")),
         ..Default::default()
     };
     if let Some(seq) = get("InstallerSuccessCodes").as_sequence() {
@@ -1119,6 +1538,17 @@ fn reregister_msi(pkg: &Path, log_dir: &Path) -> Result<(), String> {
 }
 
 /// Is it safe to run the verified installer ourselves (instead of letting winget download it again)?
+/// winget's "no applicable update" (APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE)
+const UPDATE_NOT_APPLICABLE: u32 = 0x8A15002B;
+
+/// The download is of the other installer kind than the installed copy (an MSI against an entry
+/// that isn't one, or the reverse) and doesn't carry its product code: run directly it would
+/// install beside the old version, and winget refuses the upgrade.
+fn installer_kind_changed(inst: &InstallerInfo, arp: &InstalledApp) -> bool {
+    let base = inst.itype.split(':').next().unwrap_or("");
+    !inst.product_codes.iter().any(|c| c.eq_ignore_ascii_case(&arp.key_name)) && is_guid_key(&arp.key_name) != matches!(base, "msi" | "wix")
+}
+
 fn direct_install_ok(inst: &InstallerInfo, arp: Option<&InstalledApp>) -> Result<(), String> {
     let arp = arp.ok_or_else(|| tr!("没能对应到已安装的记录"))?;
     let base_type = inst.itype.split(':').next().unwrap_or("");
@@ -1296,6 +1726,20 @@ fn hash_mismatch_text(id: &str, version: &str) -> String {
     }
 }
 
+/// `hash_mismatch_text`, plus, for a program that brings its own updater, that opening it gets the
+/// new version without winget: WeMod (Squirrel), whose maker replaced the file at the unversioned
+/// address on 2026-12-17 while winget's manifest still had the old file's hash (BD790i, 2026-12-18).
+fn hash_mismatch_for(u: &AppUpdate, arp: Option<&InstalledApp>) -> String {
+    let text = hash_mismatch_text(&u.id, &u.available);
+    match arp.filter(|a| a.squirrel) {
+        Some(a) => {
+            let name = a.name.strip_suffix(&format!(" {}", a.version)).unwrap_or(&a.name);
+            tr!("{text}。{name} 带着自己的更新程序：打开 {name}，它会自己下载新版本，关掉再打开一次就换上了，不用等 winget", text, name)
+        }
+        None => text,
+    }
+}
+
 /// `id` is the package (may be empty), so a message can name the exact command.
 /// An MSIX update Windows refused because a newer version of the same package is already on the PC:
 /// (package name, that version). ChatGPT's own updater had put 26.1212.5555.0 there (not yet in use,
@@ -1365,7 +1809,7 @@ fn winget_error_text(code: u32, out: &str, id: &str) -> String {
         0x8A15010F => tk!("被系统策略阻止"),
         0x8A150113 => tk!("这台电脑不支持这个版本"),
         0x8A150114 => tk!("这个软件不支持直接升级"),
-        0x8A15002B => tk!("没有找到适用的更新（可能已经是最新）"),
+        UPDATE_NOT_APPLICABLE => tk!("没有找到适用的更新（可能已经是最新）"),
         ADMIN_CONTEXT_PROHIBITED => tk!("这个软件是按“仅当前用户”装的，winget 不允许以管理员身份更新它。请在普通的命令行窗口（不是管理员）里运行 winget upgrade 更新它"),
         HASH_MISMATCH => tk!("下载的文件哈希和官方清单不一致，已拒绝安装"),
         _ => "",
@@ -1580,6 +2024,10 @@ pub struct Prepared {
     manifest_switches: String,
     msix_family: String,
     signed_by: Option<String>,
+    /// the download's installer type when the installed copy came from the other kind (MSI vs. not)
+    kind_change: Option<String>,
+    /// the download's address carries no version number (Google's tagged installer, an "/latest" link)
+    unversioned: bool,
     finished: bool,
 }
 
@@ -1587,7 +2035,7 @@ impl Prepared {
     /// `res` is final; the download isn't needed any more.
     fn done(res: ItemResult, work: PathBuf) -> Self {
         let _ = fs::remove_dir_all(&work);
-        Prepared { res, work, direct: None, manifest_switches: String::new(), msix_family: String::new(), signed_by: None, finished: true }
+        Prepared { res, work, direct: None, manifest_switches: String::new(), msix_family: String::new(), signed_by: None, kind_change: None, unversioned: false, finished: true }
     }
 
     /// The user stopped it: delete what was downloaded, also winget's half-done file.
@@ -1739,12 +2187,14 @@ fn winget_download(args: &[String], item: &str, rep: &Reporter, stop: &dyn Fn() 
 #[cfg(test)]
 pub fn update_one(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Reporter) -> (ItemResult, bool) {
     let p = prepare(u, arp, s, rep, &|| false);
-    install(u, arp, s, rep, p)
+    install(u, arp, s, rep, p, false)
 }
 
 /// Steps 3–5: install what `prepare` left, confirm the new version, delete the installer. The bool
 /// is true when the rest of the batch must not run (see `update_one`).
-pub fn install(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Reporter, p: Prepared) -> (ItemResult, bool) {
+/// `close`: the user agreed to close the installed version's running programs (关闭并更新), so its
+/// own services are stopped before the installer starts (`stop_own_services`).
+pub fn install(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Reporter, p: Prepared, close: bool) -> (ItemResult, bool) {
     let mut stop_batch = false;
     let mut r = if p.finished {
         p.res
@@ -1752,7 +2202,10 @@ pub fn install(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
         let Prepared { res, work, .. } = p;
         Prepared::stopped(res, work, rep).res
     } else {
-        install_inner(u, arp, s, rep, p, &mut stop_batch)
+        let stopped = if close { stop_own_services(u, arp, &p.msix_family, rep) } else { vec![] };
+        let mut r = install_inner(u, arp, s, rep, p, &mut stop_batch);
+        r.checks.splice(0..0, stopped);
+        r
     };
     // services blockers.rs stopped for this retry run again, whatever the outcome
     r.checks.extend(crate::blockers::restart_services(&u.id));
@@ -1768,6 +2221,29 @@ pub fn running_programs(u: &AppUpdate, arp: Option<&InstalledApp>) -> Vec<crate:
     machine.extend(extra_in_use_dirs(&u.id));
     let user: Vec<PathBuf> = own.filter(|a| a.scope != "machine").map(|a| PathBuf::from(&a.dir)).into_iter().collect();
     crate::blockers::search(&machine, &user, &[])
+}
+
+/// The installed version's Windows services, stopped through the service manager (and their
+/// processes waited for) right before its installer starts, once the user agreed to close its
+/// programs (关闭并更新). An installer that removes its service itself may otherwise race the
+/// service's process: NZXT CAM 4.75.4's uninstaller, which the 4.76.9 installer runs first, deletes
+/// CAMService with `service.exe uninstall` and then moves the program folder away while the
+/// service's process is still ending; that fails (exit code 2), and every retry then stops at
+/// `service.exe uninstall`, which fails for the service that is now gone (BD790i, 2026-12-18).
+/// `install` starts the stopped services again afterwards, unless the new version's installer
+/// already did or removed them (blockers::restart_services). Programs with windows are left to the
+/// installer as before. Check lines for the result.
+fn stop_own_services(u: &AppUpdate, arp: Option<&InstalledApp>, msix_family: &str, rep: &Reporter) -> Vec<String> {
+    let services: Vec<crate::blockers::Blocker> = find_blockers(u, arp, msix_family).into_iter().filter(|b| !b.service.is_empty()).collect();
+    if services.is_empty() {
+        return vec![];
+    }
+    let names = services.iter().map(|b| b.label.clone()).collect::<Vec<_>>().join(&tr!("、"));
+    rep.send(&u.id, "install", &tr!("正在停止它的后台服务（{names}），停好再安装…", names = names.clone()));
+    let r = crate::blockers::close(&u.id, &services);
+    let mut out: Vec<String> = r.closed.iter().map(|n| tr!("✔ 安装前已停止它的后台服务 {name}", name = n)).collect();
+    out.extend(r.failed.iter().map(|f| tr!("⚠ 安装前没能停止后台服务：{why}", why = f)));
+    out
 }
 
 /// Result for a package that was not attempted because an earlier one timed out.
@@ -1827,6 +2303,8 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
     let mut msix_family = String::new();
     // the installer's publisher, remembered after a successful install (trust.rs)
     let mut signed_by: Option<String> = None;
+    let mut kind_change: Option<String> = None;
+    let mut unversioned = false;
     let known_version = !u.available.is_empty() && !u.available.eq_ignore_ascii_case("unknown");
     if is_winget_src && known_version && s.release_wait_days() > 0 {
         // waiting time for new versions (trust.rs)
@@ -1848,7 +2326,7 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
                     tr!("ℹ 查不到它进入官方清单的时间，按这台电脑第一次发现它的时间算")
                 });
                 res.checks.push(tr!("ℹ 官方网站被黑、安装包被人下毒的事，一般几小时到几天内就会被发现并撤下。等几天再装，能避开这段最危险的时间。不想等可以点“现在就装”"));
-                res.action = Some(ItemAction { kind: "wait".into(), value: u.available.clone() });
+                res.action = Some(ItemAction { kind: "wait".into(), value: u.available.clone(), same_kind: String::new() });
                 log(&tr!("{id}：{message}", id = u.id, message = res.message));
                 rep.send(item, "hold", &res.message);
                 let _ = fs::remove_dir_all(&work);
@@ -1905,7 +2383,7 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
             Ok(o) => {
                 let code = o.code_u32().unwrap_or(0);
                 res.message = if code == HASH_MISMATCH && known_version {
-                    hash_mismatch_text(&u.id, &u.available)
+                    hash_mismatch_for(u, arp)
                 } else {
                     tr!("下载失败：{e}", e = winget_error_text(code, &o.stdout, &u.id))
                 };
@@ -1998,7 +2476,7 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
                             tr!("已拒绝安装：签名者变了，已装的版本是“{old}”，新安装包是“{new}”。官方网站被黑、安装包被下毒时常见这种情况", old, new = actual)
                         };
                         res.checks.push(tr!("ℹ 也可能只是软件公司改了名字或换了证书。如果你在它的官方网站上确认过，可以点“仍然安装”（只对这一个安装包有效）"));
-                        res.action = Some(ItemAction { kind: "signer".into(), value: hash.clone() });
+                        res.action = Some(ItemAction { kind: "signer".into(), value: hash.clone(), same_kind: String::new() });
                         log(&tr!("{id}：{message}", id = u.id, message = res.message));
                         rep.send(item, "error", &res.message);
                         let _ = fs::remove_dir_all(&work);
@@ -2033,6 +2511,8 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
         }
         manifest_switches = format!("{} {}", inst.silent, inst.custom);
         msix_family = inst.family.clone();
+        kind_change = arp.filter(|a| installer_kind_changed(&inst, a)).map(|_| inst.itype.clone());
+        unversioned = !inst.url.is_empty() && !url_names_version(&inst.url, &inst.version);
         match direct_install_ok(&inst, arp) {
             Ok(()) => direct = Some(inst),
             Err(why) => {
@@ -2044,13 +2524,14 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
     if stop() {
         return Prepared::stopped(res, work, rep);
     }
-    Prepared { res, work, direct, manifest_switches, msix_family, signed_by, finished: false }
+    Prepared { res, work, direct, manifest_switches, msix_family, signed_by, kind_change, unversioned, finished: false }
 }
 
 fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Reporter, p: Prepared, stop_batch: &mut bool) -> ItemResult {
-    let Prepared { mut res, work, mut direct, manifest_switches, msix_family, signed_by, .. } = p;
+    let Prepared { mut res, work, mut direct, manifest_switches, msix_family, signed_by, kind_change, unversioned, .. } = p;
     let item = u.id.as_str();
     let is_winget_src = u.source.eq_ignore_ascii_case("winget");
+    let mut offer_replace = false;
     // 3. install
     if is_vs_installer(&u.id) {
         if let Some(i) = direct.as_mut() {
@@ -2132,7 +2613,36 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
                 match code {
                     0 => InstallRun::done(true, false, tr!("winget 安装完成")),
                     0x8A150109 | 0x8A15010B => InstallRun::done(true, true, tr!("安装完成，需要重启电脑")),
-                    HASH_MISMATCH if !u.available.is_empty() && !u.available.eq_ignore_ascii_case("unknown") => InstallRun::done(false, false, hash_mismatch_text(&u.id, &u.available)),
+                    HASH_MISMATCH if !u.available.is_empty() && !u.available.eq_ignore_ascii_case("unknown") => InstallRun::done(false, false, hash_mismatch_for(u, arp)),
+                    // winget never upgrades across installer technologies: its list offers the
+                    // version, its upgrade answers "no applicable update" (Audacity 3.7.8, Inno →
+                    // 4.0.2, an MSI; BD790i, 2026-12-18)
+                    UPDATE_NOT_APPLICABLE if kind_change.is_some() => {
+                        // the button 卸载旧版并装上新版 (`replace`), for this version only
+                        offer_replace = arp.is_some() && is_winget_src;
+                        InstallRun::done(
+                            false,
+                            false,
+                            if offer_replace {
+                                tr!(
+                                    "{name} 的新版本 {v} 换成了另一种安装包（{t}），和已装的 {old} 不是同一种，winget 没法把旧版直接升级上去。可以点“卸载旧版并装上新版”：机灵先下载新版本、做完全部检查，再打开旧版本自己的卸载程序，卸掉以后装上新版本",
+                                    // "Audacity 3.7.8": the entry's name carries the old version
+                                    name = u.name.strip_suffix(&format!(" {}", u.installed)).unwrap_or(&u.name),
+                                    v = u.available,
+                                    t = kind_change.clone().unwrap_or_default(),
+                                    old = shown_old_version(u, arp)
+                                )
+                            } else {
+                                tr!(
+                                    "{name} 的新版本 {v} 换成了另一种安装包（{t}），和已装的 {old} 不是同一种，winget 没法把旧版直接升级上去。要换新版，请先卸载旧版（下面“这台电脑上的全部软件”列表里的“卸载”按钮），再从官网下载新版安装",
+                                    name = u.name.strip_suffix(&format!(" {}", u.installed)).unwrap_or(&u.name),
+                                    v = u.available,
+                                    t = kind_change.clone().unwrap_or_default(),
+                                    old = shown_old_version(u, arp)
+                                )
+                            },
+                        )
+                    }
                     _ => InstallRun::done(false, false, winget_error_text(code, &o.stdout, &u.id)),
                 }
             }
@@ -2161,6 +2671,26 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
     }
     let (ok, reboot, msg) = (run.ok, run.reboot, run.message);
     res.reboot = reboot;
+    if !ok && offer_replace {
+        offer_replacing(&u.id, &u.available);
+        let same_kind = arp.and_then(|a| same_kind_version(u, a)).unwrap_or_default();
+        if !same_kind.is_empty() {
+            offer_version(&u.id, &same_kind);
+        }
+        res.message = if same_kind.is_empty() {
+            msg
+        } else {
+            tr!("{msg}。也可以先不换：{v} 还是原来那种安装包，可以直接更新上去", msg, v = same_kind.clone())
+        };
+        res.action = Some(ItemAction { kind: "replace".into(), value: u.available.clone(), same_kind });
+        log(&tr!("{id}：{message}", id = u.id, message = res.message));
+        rep.send(item, "error", &res.message);
+        if s.delete_installers {
+            let _ = fs::remove_dir_all(&work);
+        }
+        remove_winget_temp(&u.id);
+        return res;
+    }
     if !ok {
         let mut dirs: Vec<PathBuf> = arp.filter(|a| !a.dir.is_empty() && !is_shared_dir(&a.dir)).map(|a| PathBuf::from(&a.dir)).into_iter().collect();
         dirs.extend(extra_in_use_dirs(&u.id));
@@ -2226,7 +2756,15 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
                 res.checks.push(tr!("ℹ 现在显示版本 {v}，重启后才会生效", v));
             } else {
                 res.blockers = find_blockers(u, arp, &msix_family);
-                unconfirmed = if res.blockers.is_empty() {
+                // the installer from an address without a version ran to the end and the program
+                // kept its version: what it serves is what is already here (see `UnchangedApp`).
+                // Not Visual Studio, whose installer may still be finishing in the background.
+                let unchanged = res.blockers.is_empty() && unversioned && same_version(&v, &u.installed) && !is_vs_installer(&u.id);
+                unconfirmed = if unchanged {
+                    remember_unchanged(u, &v);
+                    log(&tr!("{id}：安装程序从不带版本号的地址下载，装完版本没变（{v}），以后不再提示 winget 的 {new}", id = u.id, v = v.clone(), new = u.available));
+                    tr!("安装程序已经运行完，版本还是 {v}：它的下载地址不带版本号，装上的总是厂商现在的版本，也就是这台电脑上已经有的这个。winget 写的 {new} 多半不是这个软件自己的版本号（比如是安装器的）。以后不再提示这个版本，winget 的版本号变了再提示", v, new = u.available)
+                } else if res.blockers.is_empty() {
                     tr!("安装程序已结束，但现在显示的版本还是 {v}，没能确认已更新（可能软件正在运行，关掉它或重启后再看）", v)
                 } else {
                     let apps = res.blockers.iter().map(crate::blockers::shown).collect::<Vec<_>>().join(&tr!("、"));
@@ -2270,6 +2808,176 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
         crate::system::mark_reboot_needed(&tr!("{name} 更新", name = u.name));
     }
     // "unsure" = installed, but the new version did not show up (yet): amber in the list, like the result table
+    rep.send(item, if res.verified { "done" } else { "unsure" }, &res.message);
+    res
+}
+
+// ------------------------------------------------------------------ replacing an old version
+
+/// (id, version) pairs an update result offered 卸载旧版并装上新版 for: `replace` acts only on these,
+/// not on whatever a page script names.
+static REPLACEABLE: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// (id, version) pairs a result offered as a pinned update instead of winget's newest version
+/// (`same_kind_version`): lib.rs `update_apps` pins only these.
+static PINNABLE: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn offer_version(id: &str, version: &str) {
+    let mut l = PINNABLE.lock().unwrap_or_else(|e| e.into_inner());
+    l.retain(|(i, _)| !i.eq_ignore_ascii_case(id));
+    l.push((id.to_string(), version.to_string()));
+}
+
+/// The version to install for `id` instead of winget's newest, when a result offered it.
+pub fn pinned_version(id: &str, version: &str) -> bool {
+    PINNABLE.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(i, v)| i.eq_ignore_ascii_case(id) && v == version)
+}
+
+/// The newest version after the installed one that still comes in the installed copy's kind of
+/// installer (MSI or not), for when winget's newest changed kind and can't go over it. Audacity:
+/// 4.0.2 is an MSI, 3.7.8 was installed with Inno Setup, and 3.7.9, the patch MuseHub offered,
+/// is Inno again (BD790i, 2026-12-18). Looks at up to 6 versions with `winget show`.
+fn same_kind_version(u: &AppUpdate, arp: &InstalledApp) -> Option<String> {
+    let o = winget(&["show", "--id", &u.id, "-e", "--source", "winget", "--versions"], Duration::from_secs(120)).ok().filter(|o| o.ok())?;
+    let versions = versions_listed(&o.stdout);
+    let arp_msi = is_guid_key(&arp.key_name);
+    for v in versions.iter().filter(|v| **v != u.available && version_order(v, &u.installed) == Some(std::cmp::Ordering::Greater)).take(6) {
+        let Ok(s) = winget(&["show", "--id", &u.id, "-e", "--source", "winget", "--version", v], Duration::from_secs(120)) else { continue };
+        let Some(t) = s.stdout.lines().find_map(|l| l.trim().strip_prefix("Installer Type:")).map(|t| t.trim().to_ascii_lowercase()) else { continue };
+        if matches!(t.as_str(), "msi" | "wix") == arp_msi {
+            log(&tr!("{id}：{v} 还是原来那种安装包（{t}），可以直接更新", id = u.id, v = v.clone(), t));
+            return Some(v.clone());
+        }
+    }
+    None
+}
+
+/// The versions under `winget show --versions`' dashed line, newest first.
+fn versions_listed(out: &str) -> Vec<String> {
+    out.lines()
+        .skip_while(|l| !l.trim_start().starts_with("---"))
+        .skip(1)
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty() && l.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .collect()
+}
+
+fn offer_replacing(id: &str, version: &str) {
+    let mut l = REPLACEABLE.lock().unwrap_or_else(|e| e.into_inner());
+    l.retain(|(i, _)| !i.eq_ignore_ascii_case(id));
+    l.push((id.to_string(), version.to_string()));
+}
+
+/// 卸载旧版并装上新版, for an update winget can't apply because the new version comes in another
+/// kind of installer: Audacity 3.7.8 (Inno Setup) → 4.0.2 (an MSI), BD790i, 2026-12-18. In order:
+/// the new installer is downloaded and checked like any update (the waiting time unless approved,
+/// the manifest's SHA-256, signed by the installed copy's publisher, Defender) and must still be of
+/// the other kind; then the old version's own uninstaller runs with its window (uninstall.rs, with
+/// its rules for entries and folders a normal-rights program could change); only when its entry is
+/// gone does the checked installer run. Nothing is installed when the uninstall is cancelled or
+/// fails, so the old version stays usable.
+pub fn replace(u: &AppUpdate, arp: &InstalledApp, s: &Settings, rep: &Reporter) -> ItemResult {
+    let mut res = ItemResult {
+        id: u.id.clone(),
+        name: u.name.clone(),
+        ok: false,
+        verified: false,
+        reboot: false,
+        message: String::new(),
+        checks: vec![],
+        action: None,
+        blockers: vec![],
+        cancelled: false,
+    };
+    let item = u.id.as_str();
+    let name = u.name.strip_suffix(&format!(" {}", u.installed)).unwrap_or(&u.name).to_string();
+    let old = shown_old_version(u, Some(arp));
+    let fail = |mut res: ItemResult, msg: String| {
+        log(&tr!("{id}：{message}", id = u.id, message = msg.clone()));
+        rep.send(item, "error", &msg);
+        res.message = msg;
+        res
+    };
+    let offered = REPLACEABLE.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(i, v)| i.eq_ignore_ascii_case(&u.id) && *v == u.available);
+    if !offered || !u.source.eq_ignore_ascii_case("winget") {
+        return fail(res, tr!("这个软件现在不能这样替换，请重新扫描后再试"));
+    }
+    if util::private_dir().is_none() {
+        return fail(res, tr!("机灵的下载文件夹权限没设置好，为了安全不运行下载的安装程序"));
+    }
+    let signers = trust::expected_signers(&u.id, Some(arp));
+    if signers.is_empty() {
+        return fail(res, tr!("没有替换：已装的 {old} 的程序文件没有有效的数字签名，没法确认新安装包出自同一个厂商。旧版本没有动；要换新版，请自己卸载旧版，再从官网下载新版安装", old));
+    }
+    log(&tr!("{id}：卸载旧版 {old} 并装上新版 {v}", id = u.id, old = old.clone(), v = u.available));
+    let work = sub_dir("downloads").join(format!("{}_{}", util::safe_name(&u.id), util::stamp()));
+    let _ = fs::create_dir_all(&work);
+    let approved = trust::new_version_approved(&u.id, &u.available);
+    let (inst, sig) = match fetch_checked(&u.id, Some(&u.available), &signers, approved, s, rep, item, &work) {
+        Ok(x) => x,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&work);
+            remove_winget_temp(&u.id);
+            return fail(res, tr!("{e}。旧版本没有动", e));
+        }
+    };
+    if !installer_kind_changed(&inst, arp) {
+        let _ = fs::remove_dir_all(&work);
+        return fail(res, tr!("没有替换：下载到的 {v} 和已装的是同一种安装包，可以直接更新，不用先卸载。请重新扫描后再更新", v = inst.version));
+    }
+    res.checks.push(tr!("✔ 新版本 {v} 已下载并检查过：官方哈希、{signer} 的数字签名、病毒扫描", v = inst.version, signer = sig.signer));
+
+    let target = crate::uninstall::Target { key_name: arp.key_name.clone(), scope: arp.scope.clone(), x86: arp.x86 };
+    match crate::uninstall::uninstall_as(&target, rep, item) {
+        Ok(m) if !crate::uninstall::entry_exists(&target) => res.checks.push(format!("✔ {m}")),
+        Ok(m) => {
+            let _ = fs::remove_dir_all(&work);
+            return fail(res, tr!("{m}。新版本先没有装：重启电脑后再更新", m));
+        }
+        Err(e) if e == "NEED_ADMIN" => {
+            let _ = fs::remove_dir_all(&work);
+            return fail(res, e);
+        }
+        Err(e) => {
+            let _ = fs::remove_dir_all(&work);
+            return fail(res, tr!("没有装新版本：{e}。旧版本还在，可以照常用", e));
+        }
+    }
+
+    let mut keep = false;
+    match install_checked(&u.id, &inst, rep, item, &work, &mut keep) {
+        Ok(reboot) => res.reboot = reboot,
+        Err(e) => {
+            if !keep {
+                let _ = fs::remove_dir_all(&work);
+            }
+            return fail(res, tr!("旧版本 {old} 已经卸载，但新版本没装上：{e}。请从 {name} 的官网下载新版本安装", old, e, name));
+        }
+    }
+    trust::remember_publisher(&u.id, &sig.signer, &inst.version);
+    REPLACEABLE.lock().unwrap_or_else(|e| e.into_inner()).retain(|(i, _)| !i.eq_ignore_ascii_case(&u.id));
+    rep.send(item, "check", &tr!("正在确认新版本是否装好…"));
+    let copies = version_now(&u.id, &u.source);
+    res.verified = copies.iter().any(|(_, v, _)| same_version(v, &u.available));
+    if !res.verified && !copies.is_empty() {
+        let list: Vec<&str> = copies.iter().map(|c| c.1.as_str()).collect();
+        res.checks.push(tr!("⚠ Windows 的应用列表里现在是 {list}", list = list.join(&tr!("、"))));
+    }
+    if s.delete_installers {
+        let _ = fs::remove_dir_all(&work);
+        remove_winget_temp(&u.id);
+        res.checks.push(tr!("✔ 安装包已删除"));
+    }
+    if res.reboot {
+        crate::system::mark_reboot_needed(&tr!("{name} 更新", name = u.name));
+    }
+    res.ok = true;
+    res.message = if res.verified {
+        tr!("已卸载旧版本 {old}，装上了 {v}", old, v = u.available)
+    } else {
+        tr!("已卸载旧版本 {old}，新版本的安装程序也已结束，但还没在应用列表里看到 {v}，没法确认", old, v = u.available)
+    };
+    log(&tr!("{id}：{message}", id = u.id, message = res.message.clone()));
     rep.send(item, if res.verified { "done" } else { "unsure" }, &res.message);
     res
 }
@@ -2353,14 +3061,21 @@ pub fn install_new(ids: &[&str], name: &str, signer: &str, s: &Settings, rep: &R
     r
 }
 
-/// Download a new program's installer into `work` and check it: waiting time (winget packages),
-/// SHA-256 against the manifest, a valid signature by `signer`, Defender.
-fn fetch_checked(id: &str, signer: &str, s: &Settings, rep: &Reporter, item: &str, work: &Path) -> Result<(InstallerInfo, verify::SigInfo), String> {
+/// Download a program's installer into `work` and check it: waiting time (winget packages, unless
+/// the user approved this version), SHA-256 against the manifest, a valid signature by one of
+/// `signers`, Defender. `version`: that version instead of winget's newest.
+#[allow(clippy::too_many_arguments)]
+fn fetch_checked(id: &str, version: Option<&str>, signers: &[String], approved: bool, s: &Settings, rep: &Reporter, item: &str, work: &Path) -> Result<(InstallerInfo, verify::SigInfo), String> {
     rep.send(item, "download", &tr!("正在从官方地址下载安装包…"));
     let dir = work.to_string_lossy().to_string();
     let source = winget_source(id);
+    let expected = signers.join(" / ");
     // in the pseudo console, for the MB done / total line (as for updates)
-    let args: Vec<String> = ["download", "--id", id, "-e", "--source", source, "-d", &dir, "--accept-package-agreements"].iter().map(|x| x.to_string()).collect();
+    let mut args: Vec<String> = ["download", "--id", id, "-e", "--source", source, "-d", &dir, "--accept-package-agreements"].iter().map(|x| x.to_string()).collect();
+    if let Some(v) = version.filter(|_| source == "winget") {
+        args.push("--version".into());
+        args.push(v.to_string());
+    }
     let o = winget_download(&args, item, rep, &|| false)?;
     if !o.ok() {
         // the maker replaced the file at an unversioned address and winget's record lags behind
@@ -2375,7 +3090,7 @@ fn fetch_checked(id: &str, signer: &str, s: &Settings, rep: &Reporter, item: &st
     let inst = read_download(work)?;
     // the waiting time, as for updates (trust.rs); like updates, not for Microsoft Store packages,
     // which the Store reviews and which have no winget-pkgs history to date them by
-    if source == "winget" && s.release_wait_days() > 0 && !inst.version.is_empty() {
+    if source == "winget" && s.release_wait_days() > 0 && !inst.version.is_empty() && !approved {
         let (hours, _) = trust::release_age_hours(id, &inst.version);
         let days = s.release_wait_days();
         if let Some(left) = trust::days_left(hours, days) {
@@ -2393,10 +3108,10 @@ fn fetch_checked(id: &str, signer: &str, s: &Settings, rep: &Reporter, item: &st
     }
     let sig = verify::authenticode(&inst.file);
     if sig.state != SigState::Valid {
-        return Err(tr!("已拒绝安装：安装包没有有效的数字签名（应该由“{expected}”签名）", expected = signer));
+        return Err(tr!("已拒绝安装：安装包没有有效的数字签名（应该由“{expected}”签名）", expected = expected.clone()));
     }
-    if !trust::same_publisher(&sig.signer, signer) {
-        return Err(tr!("已拒绝安装：安装包应该由“{expected}”签名，实际是“{actual}”", expected = signer, actual = sig.signer));
+    if !signers.iter().any(|x| trust::same_publisher(&sig.signer, x)) {
+        return Err(tr!("已拒绝安装：安装包应该由“{expected}”签名，实际是“{actual}”", expected, actual = sig.signer));
     }
     if s.defender_scan {
         rep.send(item, "verify", &verify::scan_message(&inst.file));
@@ -2410,7 +3125,22 @@ fn fetch_checked(id: &str, signer: &str, s: &Settings, rep: &Reporter, item: &st
 
 #[allow(clippy::too_many_arguments)]
 fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Reporter, item: &str, work: &Path, keep: &mut bool) -> Result<String, String> {
-    let (inst, sig) = fetch_checked(id, signer, s, rep, item, work)?;
+    let (inst, sig) = fetch_checked(id, None, &[signer.to_string()], false, s, rep, item, work)?;
+    let reboot = install_checked(id, &inst, rep, item, work, keep)?;
+    trust::remember_publisher(id, &sig.signer, &inst.version);
+    if reboot {
+        crate::system::mark_reboot_needed(&tr!("{name} 安装", name));
+        Ok(tr!("{name} 已安装，需要重启电脑", name))
+    } else {
+        Ok(tr!("{name} 已安装", name))
+    }
+}
+
+/// Install a downloaded and checked installer (`fetch_checked`): run that file when the elevated
+/// app can, else through winget (which asks for permission itself and checks the same manifest
+/// hash again). Ok(true) = a restart finishes it. A timeout sets `keep` (the installer may still
+/// be using the files).
+fn install_checked(id: &str, inst: &InstallerInfo, rep: &Reporter, item: &str, work: &Path, keep: &mut bool) -> Result<bool, String> {
     let source = winget_source(id);
     rep.send(item, "install", &tr!("正在安装（静默，不会弹窗）…"));
     let base = inst.itype.split(':').next().unwrap_or("");
@@ -2456,13 +3186,7 @@ fn install_new_in(id: &str, name: &str, signer: &str, s: &Settings, rep: &Report
     if !run.ok {
         return Err(tr!("安装失败：{msg}", msg = run.message));
     }
-    trust::remember_publisher(id, &sig.signer, &inst.version);
-    if run.reboot {
-        crate::system::mark_reboot_needed(&tr!("{name} 安装", name));
-        Ok(tr!("{name} 已安装，需要重启电脑", name))
-    } else {
-        Ok(tr!("{name} 已安装", name))
-    }
+    Ok(run.reboot)
 }
 
 #[cfg(test)]
@@ -2479,13 +3203,60 @@ mod tests {
         let rep = crate::progress::Reporter::silent("apps");
         let work = super::sub_dir("downloads").join(format!("live_new_{}", crate::util::stamp()));
         std::fs::create_dir_all(&work).unwrap();
-        let r = super::fetch_checked(id, signer, &s, &rep, id, &work);
+        let r = super::fetch_checked(id, None, &[signer.to_string()], false, &s, &rep, id, &work);
         match &r {
             Ok((i, sig)) => println!("{id}: {} {} · {} · sha256 ok · signer {:?} · silent {:?}", i.version, i.itype, i.file.display(), sig.signer, i.silent),
             Err(e) => println!("{id}: {e}"),
         }
         let _ = std::fs::remove_dir_all(&work);
         assert!(r.is_ok());
+    }
+
+    /// Google Play Games (BD790i, 2026-12-18): winget lists 160.0.8193.0, the installer's version,
+    /// and its installer leaves 26.12.154.2. The remembered offer is dropped while winget lists that
+    /// version; a new number from winget is offered again and the memory of it forgotten.
+    #[test]
+    fn unchanged_offer_stays_hidden_until_winget_moves_on() {
+        let gpg = |v: &str| AppUpdate { id: "Google.PlayGames.Beta".into(), name: "Google Play Games".into(), installed: "26.12.154.2".into(), available: v.into(), source: "winget".into(), ..Default::default() };
+        let other = AppUpdate { id: "Git.Git".into(), available: "2.56.1.2".into(), ..Default::default() };
+        let mem = vec![UnchangedApp { id: "google.playgames.beta".into(), name: "Google Play Games".into(), available: "160.0.8193.0".into(), installed: "26.12.154.2".into(), date: "2026-12-18".into() }];
+
+        let mut ups = vec![gpg("160.0.8193.0"), other.clone()];
+        let (out, keep) = split_unchanged(&mut ups, &mem);
+        assert_eq!(ups.len(), 1);
+        assert_eq!(ups[0].id, "Git.Git");
+        assert_eq!(out.len(), 1);
+        assert_eq!(keep.len(), 1);
+
+        let mut ups = vec![gpg("161.0.1.0"), other];
+        let (out, keep) = split_unchanged(&mut ups, &mem);
+        assert_eq!(ups.len(), 2, "a new version from winget is offered");
+        assert!(out.is_empty() && keep.is_empty(), "and the old memory is dropped");
+    }
+
+    #[test]
+    fn versions_from_winget_show() {
+        let out = "Found Audacity [Audacity.Audacity]\r\nVersion\r\n---------------\r\n4.0.2.263060742\r\n4.0.2\r\n3.7.9\r\n3.7.8\r\n";
+        assert_eq!(versions_listed(out), vec!["4.0.2.263060742", "4.0.2", "3.7.9", "3.7.8"]);
+        assert!(versions_listed("No package found matching input criteria.").is_empty());
+    }
+
+    /// An installer address with the version in it is not "unversioned"; Google's tagged one is.
+    #[test]
+    fn trademark_signs_dont_count() {
+        assert_eq!(plain_name("Intel® Wireless Bluetooth®"), plain_name("Intel(R) Wireless Bluetooth(R)"));
+        assert_eq!(plain_name("Intel(R) Wireless Bluetooth(R)"), "intelwirelessbluetooth");
+        assert_ne!(plain_name("Intel(R) Wireless Bluetooth(R)"), plain_name("Intel(R) Wi-Fi 6E AX211 160MHz"));
+    }
+
+    #[test]
+    fn unversioned_installer_addresses() {
+        let gpg = "https://dl.google.com/tag/s/appguid%3D%7B47B07D71-505D-4665-AFD4-4972A30C6530%7D%26appname%3DGPG%26needsadmin%3Dtrue%26ap%3Dbeta/play/games/Install-GooglePlayGames.exe";
+        assert!(!url_names_version(gpg, "160.0.8193.0"));
+        assert!(url_names_version("https://github.com/audacity/audacity/releases/download/Audacity-4.0.2/audacity-win-4.0.2-x86_64.msi", "4.0.2.263060742"));
+        assert!(url_names_version("https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/Git-2.56.1.2-64-bit.exe", "2.56.1.2"));
+        // WeMod's address names no version either
+        assert!(!url_names_version("https://api.wemod.com/client/channels/stable/download", "12.77.0"));
     }
 
     #[test]
@@ -2533,6 +3304,8 @@ mod tests {
         assert_eq!(msix_family("OpenAI.Codex_26.1212.2500.0_x64__2p2nqsd0c76g0"), Some(("OpenAI.Codex_2p2nqsd0c76g0".into(), "26.1212.2500.0".into())));
         assert_eq!(msix_family("Microsoft.VCLibs.140.00_14.0.33519.0_x64__8wekyb3d8bbwe").map(|f| f.0), Some("Microsoft.VCLibs.140.00_8wekyb3d8bbwe".into()));
         assert_eq!(msix_family("not a package"), None);
+        // a bundle's version isn't the app's (BD790i, 2026-12-18)
+        assert_eq!(msix_family("Microsoft.PowerShell_2026.811.2337.0_neutral_~_8wekyb3d8bbwe"), None);
         let pkg = |full: &str, dir: &str| {
             let (family, version) = msix_family(full).unwrap();
             MsixPackage { family, version, dir: dir.into() }
@@ -2559,6 +3332,15 @@ mod tests {
         assert_eq!(staged_newer(&up("ChatGPT", "26.1212.2500.0", "26.1212.4238.0"), &pkgs[..1], names), None);
         // a name Windows only has as a resource reference: no guess
         assert_eq!(staged_newer(&up("ChatGPT", "26.1212.2500.0", "26.1212.4238.0"), &pkgs, |_: &str| String::new()), None);
+        // a framework package has no name to match, so a staged copy of it is never "waiting for a restart"
+        let dir = std::env::temp_dir().join(format!("rigwise-msix-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = |framework: &str| format!("<Package><Properties><DisplayName>WindowsAppRuntime.2</DisplayName><Framework>{framework}</Framework></Properties></Package>");
+        std::fs::write(dir.join("AppxManifest.xml"), manifest("true")).unwrap();
+        assert_eq!(super::msix_display_name(dir.to_str().unwrap()), "");
+        std::fs::write(dir.join("AppxManifest.xml"), manifest("false")).unwrap();
+        assert_eq!(super::msix_display_name(dir.to_str().unwrap()), "WindowsAppRuntime.2");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Lists MSIX packages that have a second, newer copy on this PC (no admin rights needed).
@@ -2668,6 +3450,7 @@ mod tests {
             dir: String::new(),
             removable: true,
             gone: false,
+            ..Default::default()
         };
         let upd = |available: &str| AppUpdate { available: available.into(), ..Default::default() };
         // MariaDB keeps each major version: 13.1 is in, winget still offers 13.1 for 12.3
@@ -2738,6 +3521,7 @@ mod tests {
             dir: String::new(),
             removable: true,
             gone: false,
+            ..Default::default()
         };
         assert!(steam_managed(&mk("Steam App 1486350")));
         assert!(!steam_managed(&mk("VRoid Studio_is1")));
@@ -2814,6 +3598,66 @@ mod tests {
         assert!(!dir.join("11HD3VK8").join("3c09[1]").exists());
         assert!(dir.join("11HD3VK8").join("4357[1]").exists() && dir.join("late.bin").exists() && dir.join("empty.txt").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unmatched_entries_get_a_route() {
+        assert_eq!(arp_id(r"ARP\Machine\X86\Afterburner"), Some(("machine", true, "Afterburner")));
+        assert_eq!(arp_id(r"ARP\User\X64\Riot Game Riot_Client."), Some(("user", false, "Riot Game Riot_Client.")));
+        assert_eq!(arp_id(r"MSIX\AnthropicPBC.Claude_19.39161.1.0_x64__fnn82j28hfe8t"), None);
+        assert_eq!(arp_id("Guru3D.Afterburner"), None);
+        let mk = |key: &str, name: &str, publisher: &str, dir: &str| InstalledApp {
+            name: name.into(),
+            publisher: publisher.into(),
+            dir: dir.into(),
+            ..arp(key, "machine")
+        };
+        let mut apps = vec![
+            mk("Afterburner", "MSI Afterburner 4.6.6", "MSI Co., LTD", r"C:\Program Files (x86)\MSI Afterburner"),
+            mk("{B2FE1952-0186-46C3-BAEC-A80AA35AC5B8}_Display.NvApp", "NVIDIA App 11.0.9.603", "NVIDIA Corporation", ""),
+            mk("{B2FE1952-0186-46C3-BAEC-A80AA35AC5B8}_Display.Driver", "NVIDIA Graphics Driver 621.47", "NVIDIA Corporation", ""),
+            mk("Steam App 294100", "RimWorld", "Ludeon Studios", r"D:\SteamLibrary\steamapps\common\RimWorld"),
+            mk("League of Legends", "League of Legends", "Riot Games, Inc", r"C:\Riot Games\League of Legends"),
+            mk("Discord", "Discord", "Discord Inc.", ""),
+            mk("Git_is1", "Git", "The Git Development Community", ""),
+        ];
+        apps[5].scope = "user".into();
+        apps[5].squirrel = true;
+        let rows: Vec<ListRow> = [
+            r"ARP\Machine\X86\Afterburner",
+            r"ARP\Machine\X64\{B2FE1952-0186-46C3-BAEC-A80AA35AC5B8}_Display.NvApp",
+            r"ARP\Machine\X64\{B2FE1952-0186-46C3-BAEC-A80AA35AC5B8}_Display.Dr…",
+            r"ARP\Machine\X64\Steam App 294100",
+            r"ARP\Machine\X64\League of Legends",
+            r"ARP\User\X64\Discord",
+            "Git.Git",
+        ]
+        .iter()
+        .map(|id| ListRow { id: id.to_string(), ..Default::default() })
+        .collect();
+        assert_eq!(mark_unmatched(&mut apps, &rows), 6);
+        let got: Vec<(&str, &str)> = apps.iter().map(|a| (a.no_update.as_str(), a.via.as_str())).collect();
+        assert_eq!(got, [("other", ""), ("self", ""), ("driver", ""), ("launcher", "Steam"), ("launcher", "Riot Client"), ("self", ""), ("", "")]);
+    }
+
+    /// Which installed programs winget has no package for, how each gets its updates, and what the
+    /// lookup by name finds. Changes nothing but the scan's own record of programs winget has no
+    /// package for by name either (`winget-unmatched.json`, as a scan writes it).
+    /// `cargo test --lib live_unmatched -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_unmatched() {
+        let mut installed = installed_apps();
+        let t = Instant::now();
+        let rows = winget_list(None).expect("winget list");
+        println!("winget list: {} rows in {:.1} s, {} cut short", rows.len(), t.elapsed().as_secs_f64(), rows.iter().filter(|r| r.id.ends_with('…') || r.name.ends_with('…')).count());
+        let marked = mark_unmatched(&mut installed, &rows);
+        let t = Instant::now();
+        let ups = resolve_unmatched(&mut installed);
+        println!("marked {marked}, lookups took {:.1} s, updates found: {:?}", t.elapsed().as_secs_f64(), ups.iter().map(|u| format!("{} {} -> {}", u.id, u.installed, u.available)).collect::<Vec<_>>());
+        for a in installed.iter().filter(|a| !a.no_update.is_empty()) {
+            println!("{:<9} {:<20} {} {}", a.no_update, a.via, a.name, a.version);
+        }
     }
 
     /// Installed machine-wide MSI products whose registration is half gone (read-only).
@@ -3054,6 +3898,7 @@ mod tests {
             exe: String::new(),
             removable: true,
             gone: false,
+            ..Default::default()
         }
     }
 
