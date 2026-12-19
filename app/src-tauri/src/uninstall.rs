@@ -18,6 +18,9 @@
 //!   nothing is ever killed.
 //! - Never offered: entries Windows marks NoRemove, RigWise itself and the WebView2 runtime (the
 //!   window RigWise and many other programs draw in).
+//! - What the uninstaller left for Windows to delete at the next restart (files in use, its own
+//!   folders) is named in the result, and so is a queued folder that will stay because files
+//!   nobody queued are still in it (`at_restart`).
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -101,30 +104,6 @@ fn leftover(dir: &Path, pending: &HashSet<String>) -> Option<Leftover> {
         }
     }
     (files > 0).then(|| Leftover { dir: dir.display().to_string(), files, size, at_restart: all_pending })
-}
-
-/// Files Windows deletes at the next restart: PendingFileRenameOperations pairs (source, target)
-/// with an empty target, lower case. A source may start with "*1" / "*2" before its "\??\" (seen
-/// on Windows 11 26340; CCleaner's uninstaller queued its last files there, 2026-12-19).
-fn pending_deletes() -> HashSet<String> {
-    let key = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\CurrentControlSet\Control\Session Manager");
-    let Ok(raw) = key.and_then(|k| k.get_raw_value("PendingFileRenameOperations")) else { return HashSet::new() };
-    let words: Vec<u16> = raw.bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
-    parse_pending(&String::from_utf16_lossy(&words))
-}
-
-/// `pending_deletes` from the value's text (entries separated by NUL, empty targets kept).
-fn parse_pending(text: &str) -> HashSet<String> {
-    let items: Vec<&str> = text.split('\0').collect();
-    items
-        .chunks(2)
-        .filter(|p| p.get(1).is_none_or(|t| t.is_empty()))
-        .filter_map(|p| {
-            let s = p[0].strip_prefix('*').map(|r| r.trim_start_matches(|c: char| c.is_ascii_digit())).unwrap_or(p[0]);
-            let s = s.strip_prefix(r"\??\").unwrap_or(s);
-            (!s.is_empty()).then(|| s.to_lowercase())
-        })
-        .collect()
 }
 
 /// Shows a folder a leftover note named in Explorer.
@@ -329,7 +308,9 @@ pub fn uninstall_as(t: &Target, rep: &Reporter, item: &str) -> Result<Done, Stri
     };
     log(&tr!("卸载 {name}：{exe} {args}", name, exe = p.exe.display().to_string(), args = p.args.clone()));
     rep.send(item, "install", &tr!("{name} 的卸载程序已经打开：请在它的窗口里按提示操作，机灵会等它结束", name));
+    let queued_before = pending_deletes();
     let r = run_wait(&p, as_user, temp.as_deref());
+    let queued_after = pending_deletes();
     if let Some(d) = &temp {
         let _ = std::fs::remove_dir_all(d);
     }
@@ -354,9 +335,21 @@ pub fn uninstall_as(t: &Target, rep: &Reporter, item: &str) -> Result<Done, Stri
     } else {
         tr!("卸载程序已经结束，但 {name} 还在已安装列表里：可能是在它的窗口里取消了，或者要重启电脑后才能删完", name)
     };
+    let done = gone || matches!(code, Some(3010) | Some(1641));
+    let msg = if done {
+        let skip: Vec<PathBuf> = [Some(PathBuf::from(util::windir())), util::private_dir()].into_iter().flatten().collect();
+        let left = at_restart(&queued_before, &queued_after, &skip);
+        if !left.paths.is_empty() {
+            let shown: Vec<String> = left.paths.iter().take(30).map(|p| p.display().to_string()).collect();
+            log(&tr!("卸载 {name}：卸载程序排进了下次重启时删除的清单：{paths}", name, paths = shown.join(" | ")));
+        }
+        restart_note(msg, &left)
+    } else {
+        msg
+    };
     log(&tr!("卸载 {name}：{msg}（返回 {code}）", name, msg = msg.clone(), code = code.map(|c| c.to_string()).unwrap_or_else(|| "-".into())));
-    if gone || matches!(code, Some(3010) | Some(1641)) {
-        let leftover = if gone { own.as_deref().and_then(|d| leftover(d, &pending_deletes())) } else { None };
+    if done {
+        let leftover = if gone { own.as_deref().and_then(|d| leftover(d, &queued_after.iter().map(|s| s.to_lowercase()).collect())) } else { None };
         if let Some(l) = &leftover {
             let (dir, n, size) = (l.dir.clone(), l.files, util::fmt_size(l.size));
             log(&if l.at_restart {
@@ -375,6 +368,162 @@ pub fn uninstall_as(t: &Target, rep: &Reporter, item: &str) -> Result<Done, Stri
     }
 }
 
+// ------------------------------------------------------------------ deletes left for the restart
+
+const SESSION_MANAGER: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager";
+
+/// The paths a PendingFileRenameOperations value deletes at the next restart. The value is a
+/// REG_MULTI_SZ of pairs (source, destination); an empty destination means delete (MoveFileEx
+/// with MOVEFILE_DELAY_UNTIL_REBOOT and no new name), a destination means rename, which is left
+/// out here. Destinations are empty strings inside the list, so it is split by hand: reading it
+/// as an ordinary multi-string drops them and pairs the rest wrongly. Sources are NT paths
+/// ("\??\C:\…"); on Windows 11 26300 most also start with "*1" or "*2" (seen on the 8700G,
+/// meaning not documented).
+fn parse_pending(data: &[u16]) -> Vec<String> {
+    let text = String::from_utf16_lossy(data);
+    let mut parts = text.split('\0');
+    let mut out = Vec::new();
+    while let (Some(src), Some(dst)) = (parts.next(), parts.next()) {
+        if src.is_empty() {
+            break; // the list's terminating empty string
+        }
+        if dst.is_empty() {
+            let s = src.strip_prefix('*').map(|r| r.trim_start_matches(|c: char| c.is_ascii_digit())).unwrap_or(src);
+            out.push(s.strip_prefix(r"\??\").unwrap_or(s).to_string());
+        }
+    }
+    out
+}
+
+/// Everything Windows deletes at the next restart, from both values Session Manager reads.
+/// Everyone may read that key, so this works with normal rights too.
+fn pending_deletes() -> Vec<String> {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+    let Ok(k) = winreg::RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(SESSION_MANAGER, KEY_READ) else {
+        return Vec::new();
+    };
+    ["PendingFileRenameOperations", "PendingFileRenameOperations2"]
+        .iter()
+        .filter_map(|v| k.get_raw_value(v).ok())
+        .flat_map(|r| parse_pending(&r.bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<u16>>()))
+        .collect()
+}
+
+/// What an uninstaller left for the next restart.
+#[derive(Debug, Default, PartialEq)]
+struct AtRestart {
+    /// The new entries of the delete list, each once.
+    paths: Vec<PathBuf>,
+    /// Files among them that are still there now, and their size.
+    files: usize,
+    bytes: u64,
+    /// Folders among them.
+    dirs: usize,
+    /// The outermost queued folders that will stay, with the size of the files in them that
+    /// nothing queued: Windows deletes a folder at restart only when it is empty (MoveFileEx's
+    /// documentation), and CCleaner 7's uninstaller queued C:\ProgramData\Piriform and its
+    /// folders but not the 12 MB of logs in Icarus\Logs (8700G, 2026-12-19).
+    stays: Vec<(PathBuf, u64)>,
+}
+
+fn lower(p: &Path) -> String {
+    p.to_string_lossy().to_lowercase()
+}
+
+/// `p` is `dir` or inside it (case-insensitive, whole components).
+fn inside(p: &str, dir: &str) -> bool {
+    let dir = dir.trim_end_matches('\\');
+    p == dir || p.strip_prefix(dir).is_some_and(|r| r.starts_with('\\'))
+}
+
+/// Entries added to the delete list while the uninstaller ran (`before` / `after`), measured now.
+/// Left out: Windows' own folders and RigWise's private one (`skip`: driver store, temp files of
+/// Windows itself, the uninstaller's TEMP) and Windows Installer's rollback files in X:\Config.Msi.
+fn at_restart(before: &[String], after: &[String], skip: &[PathBuf]) -> AtRestart {
+    let old: HashSet<String> = before.iter().map(|s| s.to_lowercase()).collect();
+    let skip: Vec<String> = skip.iter().map(|p| lower(p)).collect();
+    let mut seen = HashSet::new();
+    let paths: Vec<PathBuf> = after
+        .iter()
+        .filter(|s| {
+            let l = s.to_lowercase();
+            let msi = l.get(1..).is_some_and(|r| inside(r, ":\\config.msi"));
+            !old.contains(&l) && !msi && !skip.iter().any(|d| inside(&l, d)) && seen.insert(l)
+        })
+        .map(PathBuf::from)
+        .collect();
+    let queued: HashSet<String> = paths.iter().map(|p| lower(p)).collect();
+    let mut r = AtRestart { paths, ..Default::default() };
+    let mut staying: Vec<(PathBuf, u64)> = Vec::new();
+    for p in &r.paths {
+        let Ok(m) = std::fs::symlink_metadata(p) else { continue }; // gone already
+        if m.is_dir() {
+            r.dirs += 1;
+            if let Some(bytes) = not_queued(p, &queued) {
+                staying.push((p.clone(), bytes));
+            }
+        } else {
+            r.files += 1;
+            r.bytes += m.len();
+        }
+    }
+    r.stays = staying
+        .iter()
+        .filter(|(p, _)| !staying.iter().any(|(q, _)| q != p && inside(&lower(p), &lower(q))))
+        .cloned()
+        .collect();
+    r
+}
+
+/// Some(size of the files nothing queued) when `dir` holds anything that isn't on the delete
+/// list, so it can't be deleted at the restart; None when everything in it is queued (or it can't
+/// be read: then nothing is claimed). Links are not followed; at most 50 000 entries are looked at.
+fn not_queued(dir: &Path, queued: &HashSet<String>) -> Option<u64> {
+    let (mut left, mut bytes, mut n) = (false, 0u64, 0usize);
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            n += 1;
+            if n > 50_000 {
+                return left.then_some(bytes);
+            }
+            let p = e.path();
+            let Ok(ft) = e.file_type() else { continue };
+            let mine = queued.contains(&lower(&p));
+            if !mine {
+                left = true;
+            }
+            if ft.is_dir() && !ft.is_symlink() {
+                stack.push(p);
+            } else if !mine {
+                bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+            }
+        }
+    }
+    left.then_some(bytes)
+}
+
+/// The uninstall result with what waits for the restart.
+fn restart_note(msg: String, r: &AtRestart) -> String {
+    let mut msg = msg;
+    if r.files > 0 {
+        msg = tr!("{msg}。卸载程序还安排了 {n} 个文件（{size}）在下次重启电脑时删除", msg, n = r.files, size = util::fmt_size(r.bytes));
+    } else if r.dirs > 0 {
+        msg = tr!("{msg}。卸载程序还安排了 {n} 个文件夹在下次重启电脑时删除", msg, n = r.dirs);
+    }
+    if let Some((dir, _)) = r.stays.first() {
+        let size = util::fmt_size(r.stays.iter().map(|(_, b)| b).sum());
+        let dir = dir.display().to_string();
+        msg = if r.stays.len() == 1 {
+            tr!("{msg}。不过重启后 {dir} 还会留下 {size}：卸载程序没有安排删除里面的这些文件，不空的文件夹 Windows 也不会删，可以手动删掉", msg, dir, size)
+        } else {
+            tr!("{msg}。不过重启后 {dir} 等 {n} 个文件夹还会留下 {size}：卸载程序没有安排删除里面的这些文件，不空的文件夹 Windows 也不会删，可以手动删掉", msg, dir, n = r.stays.len(), size)
+        };
+    }
+    msg
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,12 +533,12 @@ mod tests {
     #[test]
     fn pending_deletes_parse() {
         let v = "*1\\??\\C:\\Program Files\\Common Files\\Piriform\\Icarus\\piriform-ccl\\icarus.exe.to_delete.1797665569\0\0\\??\\C:\\old.dll\0!\\??\\C:\\new.dll\0*2\\??\\C:\\WINDOWS\\SystemTemp\\error_codes.json\0\0";
-        let p = parse_pending(v);
+        let words: Vec<u16> = v.encode_utf16().collect();
+        let p: HashSet<String> = parse_pending(&words).iter().map(|s| s.to_lowercase()).collect();
         assert!(p.contains(r"c:\program files\common files\piriform\icarus\piriform-ccl\icarus.exe.to_delete.1797665569"));
         assert!(p.contains(r"c:\windows\systemtemp\error_codes.json"));
         assert!(!p.contains(r"c:\old.dll"), "a rename is no delete");
         assert_eq!(p.len(), 2);
-        assert!(parse_pending("").is_empty());
     }
 
     #[test]
@@ -484,6 +633,100 @@ mod tests {
         std::fs::remove_file(&exe).unwrap();
         assert!(std::fs::remove_dir(&app).is_ok(), "its own folder is free once it has ended");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The 8700G's list right after CCleaner 7's uninstaller (2026-12-19, shortened): "*1" / "*2"
+    /// in front, empty destinations, a rename, and the list's two closing NULs.
+    #[test]
+    fn pending_list() {
+        let entries = [
+            r"*1\??\C:\Program Files\Google\Chrome\Temp\4972_1463304406\old_chrome.exe",
+            "",
+            r"*2\??\C:\WINDOWS\SystemTemp\error_codes.json",
+            "",
+            r"\??\C:\Tools\new.dll",
+            r"!\??\C:\Tools\old.dll",
+            r"*1\??\C:\ProgramData\Piriform\Icarus\settings\proxy.ini",
+            "",
+            r"*1\??\C:\Program Files\Piriform",
+            "",
+        ];
+        let mut data: Vec<u16> = entries.iter().flat_map(|e| e.encode_utf16().chain([0])).collect();
+        data.push(0);
+        assert_eq!(
+            parse_pending(&data),
+            [
+                r"C:\Program Files\Google\Chrome\Temp\4972_1463304406\old_chrome.exe",
+                r"C:\WINDOWS\SystemTemp\error_codes.json",
+                r"C:\ProgramData\Piriform\Icarus\settings\proxy.ini",
+                r"C:\Program Files\Piriform",
+            ]
+        );
+        assert!(parse_pending(&[]).is_empty() && parse_pending(&[0, 0]).is_empty());
+    }
+
+    /// CCleaner 7's leftovers rebuilt in a temp folder: the queued files count, a fully queued tree
+    /// goes, and the folder whose logs nobody queued stays with their size.
+    #[test]
+    fn restart_leftovers() {
+        let root = std::env::temp_dir().join(format!("rigwise pending {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let pd = root.join("ProgramData").join("Piriform");
+        let cf = root.join("Common Files").join("Piriform");
+        let pf = root.join("Program Files").join("Piriform");
+        for d in [pd.join(r"Icarus\settings"), pd.join(r"Icarus\Logs\.private"), cf.join(r"Icarus\piriform-ccl"), pf.clone()] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(pd.join(r"Icarus\pending_trash_delete.dat"), vec![1u8; 1110]).unwrap();
+        std::fs::write(pd.join(r"Icarus\settings\proxy.ini"), vec![1u8; 278]).unwrap();
+        std::fs::write(pd.join(r"Icarus\Logs\icarus.log"), vec![1u8; 5000]).unwrap();
+        std::fs::write(pd.join(r"Icarus\Logs\sui.log"), vec![1u8; 300]).unwrap();
+        std::fs::write(cf.join(r"Icarus\piriform-ccl\icarus.exe.to_delete.1"), vec![1u8; 2000]).unwrap();
+        let s = |p: PathBuf| p.display().to_string();
+        let before = vec![r"C:\Program Files\Google\Chrome\Temp".to_string()];
+        let mut after = before.clone();
+        after.extend([
+            s(cf.join(r"Icarus\piriform-ccl\icarus.exe.to_delete.1")),
+            s(cf.join(r"Icarus\piriform-ccl")),
+            s(pd.join(r"Icarus\pending_trash_delete.dat")),
+            s(pd.join(r"Icarus\settings\proxy.ini")),
+            s(pd.join(r"Icarus\settings")),
+            s(pd.join("Icarus")),
+            s(pd.clone()),
+            s(cf.join(r"Icarus\piriform-ccl\icarus.exe.to_delete.1")).to_uppercase(), // queued twice
+            s(cf.join("Icarus")),
+            s(cf.clone()),
+            s(pf.clone()),
+            r"C:\Config.Msi\16704cb0.rbf".into(),
+            s(std::env::temp_dir().join("rigwise-skipped.tmp")),
+        ]);
+        let r = at_restart(&before, &after, &[std::env::temp_dir().join("rigwise-skipped.tmp")]);
+        assert_eq!(r.paths.len(), 10);
+        assert_eq!((r.files, r.bytes, r.dirs), (3, 1110 + 278 + 2000, 7));
+        assert_eq!(r.stays, vec![(pd.clone(), 5300)]);
+        let msg = restart_note("CCleaner 7 已经卸载".into(), &r);
+        assert!(msg.contains("3 个文件（3 KB）") && msg.contains(&pd.display().to_string()) && msg.contains("5 KB"), "{msg}");
+        // nothing new: the result stays as it was
+        assert_eq!(restart_note("x".into(), &at_restart(&after, &after, &[])), "x");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What Windows will delete at the next restart on this PC, and what of it would stay:
+    /// `cargo test --lib live_pending_deletes -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_pending_deletes() {
+        let all = pending_deletes();
+        let skip: Vec<PathBuf> = [Some(PathBuf::from(util::windir())), util::private_dir()].into_iter().flatten().collect();
+        let r = at_restart(&[], &all, &skip);
+        println!("{} entries, {} outside Windows: {} files ({}), {} folders", all.len(), r.paths.len(), r.files, util::fmt_size(r.bytes), r.dirs);
+        for p in &r.paths {
+            println!("  {}", p.display());
+        }
+        for (d, b) in &r.stays {
+            println!("stays: {} ({})", d.display(), util::fmt_size(*b));
+        }
+        println!("{}", restart_note("<已经卸载>".into(), &r));
     }
 
     /// Which machine-wide uninstallers on this PC the elevated app would run (their exe and folder
