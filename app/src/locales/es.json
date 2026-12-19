@@ -3900,5 +3900,9 @@
   "服务 {name} 没有还原：它的程序 {image} 所在的文件夹已经不在了，或者普通程序也能改，用管理员权限把它建回去会让放到那里的任何程序以系统权限运行": "El servicio {name} no se restauró: la carpeta de su programa {image} ya no existe o la pueden cambiar programas normales. Recrearlo con permisos de administrador permitiría que cualquier programa puesto ahí se ejecute con permisos del sistema",
   "还原了 {ok} 项，{bad} 项没有还原。{notes}": "Se {ok|restauró|restauraron} {ok}, {bad} no. {notes}",
   "{path} 有 {size}，放不进回收站：机灵不会以管理员身份把它直接永久删除，用不着的话请在资源管理器里自己删掉": "{path} ocupa {size} y no cabe en la Papelera de reciclaje: RigWise no lo eliminará de forma permanente con permisos de administrador. Si no lo necesitas, elimínalo tú mismo en el Explorador de archivos",
-  "{key} 普通程序也能改，或者里面有注册表链接：机灵不以管理员身份删它": "Los programas normales pueden modificar {key}, o contiene un vínculo del registro: RigWise no lo eliminará con permisos de administrador"
+  "{key} 普通程序也能改，或者里面有注册表链接：机灵不以管理员身份删它": "Los programas normales pueden modificar {key}, o contiene un vínculo del registro: RigWise no lo eliminará con permisos de administrador",
+  "不在常见的软件文件夹里": "no está en una carpeta de programas habitual",
+  "这个软件装在下载、桌面这类不常见的地方，那个文件夹里可能还有别的东西，所以它和指向它的项默认都不勾。": "Este programa estaba instalado en un sitio poco habitual, como Descargas o el escritorio. Esa carpeta puede contener otras cosas, así que ni ella ni lo que apunta a ella se marca por defecto.",
+  "注册表项 {key} 没有还原：它指向的 {program} 所在的文件夹已经不在了，或者普通程序也能改，用管理员权限把它建回去会让有管理员权限的程序加载或启动放到那里的任何程序": "La clave del registro {key} no se restauró: la carpeta de {program}, al que apunta, ya no existe o la pueden cambiar programas normales. Recrearla con permisos de administrador haría que programas con esos permisos carguen o inicien cualquier programa puesto ahí",
+  "如果那个文件夹在回收站里，先把它还原回去，再在这里还原一次。": "Si esa carpeta está en la Papelera de reciclaje, restáurala primero y luego vuelve a restaurar aquí."
 }

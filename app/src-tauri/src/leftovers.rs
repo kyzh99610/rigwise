@@ -30,11 +30,17 @@
 //! icon is there (or whose CLSID is a removed one), "Open with" and association-toast values naming
 //! those ProgIDs, App Paths, Run values and their StartupApproved switches, default-program
 //! registrations, MuiCache names, `Software\<folder name>` keys, scheduled tasks, shortcuts, and
-//! (machine-wide programs only) services; a task only when every action runs from there. What only
-//! the places beside the program's own folders name is listed unticked (`why` "beside"), and a key
-//! of Windows' own (http, https, mailto, htmlfile …, `WINDOWS_CLASSES`) or one holding more than a
-//! ProgID's usual values and subkeys (`own_shape`) is never deleted whole: only its `shell\<verb>`,
-//! `DefaultIcon`, `Application` or `CLSID` subkey that points there, unticked (`why` "shared").
+//! (machine-wide programs only) services; a task only when every action runs from there. Paths are
+//! read as Windows reads their text (`target_of`: `..` resolved, a stream name never inside). What
+//! only the places beside the program's own folders name is listed unticked (`why` "beside"), and so
+//! is the program's own folder outside the usual roots with everything pointing into it (`why`
+//! "odd": Downloads, the desktop, C:\Tools). A key of Windows' own (http, https, mailto, htmlfile …,
+//! `WINDOWS_CLASSES`), one holding more than a ProgID's usual values and subkeys (`own_shape`) or
+//! one whose verb or CLSID names a COM class that isn't one of the removed ones (a verb with only
+//! `DelegateExecute` runs that class) is never deleted whole: only its `shell\<verb>`, `DefaultIcon`,
+//! `Application` or `CLSID` subkey that points there, unticked (`why` "shared"), and a verb naming
+//! another program's handler is kept. An interface goes only when its proxy is a removed class or
+//! one of Windows' own (`system_class`): otherwise another program registered it too.
 //! A per-user program's leftovers are looked for in the
 //! user's own folders, HKCU and tasks the user may change only: its entry was writable by any
 //! program of the user, so it must not be able to aim the elevated app at machine-wide places.
@@ -51,10 +57,12 @@
 //! that neither they nor the item is a link and that the item's real path is the listed one
 //! (`recycle_checked`). Everything is looked for again right before it goes: only what is still
 //! found and was ticked in the window is touched, after one restore point that the backend decides
-//! on (`clean`'s callback). A restore by the elevated app brings a task or service back only when
-//! the folder of the program it runs exists and is admin-only (`admin_folder`); otherwise a task is
-//! recreated with the desktop user's rights (which fails for a SYSTEM task) and a service is left
-//! out, and the result says so: its folder may be in the Recycle Bin and could be planted again.
+//! on (`clean`'s callback). A restore by the elevated app brings a task back, or imports a .reg file
+//! with an HKLM service, COM server, type library or App Paths entry (`programs_in_reg`), only when
+//! the folder of the program it runs or loads exists and is admin-only (`admin_folder`); otherwise
+//! a task is recreated with the desktop user's rights (which fails for a SYSTEM task) and the .reg
+//! file is left out, and the result says so: the folder may be in the Recycle Bin and could be put
+//! back with other files in it, so the note says to restore it from there first.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -116,8 +124,10 @@ pub struct Leftover {
     /// ticked when the window shows it: what the program's own folders name, nothing found only
     /// through the folders beside them, never a Windows or shared key's part
     pub default_on: bool,
-    /// why it isn't ticked: "beside" (found only through a folder beside the program's that carries
-    /// its name, which may be another program's), "shared" (part of a Windows or shared key), ""
+    /// why it isn't ticked (`WHY`): "odd" (the program's own folder is not in a usual place such as
+    /// Program Files or %LOCALAPPDATA%: Downloads, the desktop, C:\Tools), "beside" (found only
+    /// through a folder beside the program's that carries its name, which may be another
+    /// program's), "shared" (part of a Windows or shared key), ""
     pub why: String,
     /// needs administrator rights: HKLM, services, files outside the user's profile, tasks the user can't change
     pub admin: bool,
@@ -237,39 +247,25 @@ fn norm(p: &str) -> String {
 /// A folder or file path as Windows resolves it, for comparing: environment variables expanded,
 /// short 8.3 names turned into long ones (`C:\PROGRA~1` is Program Files) and no trailing
 /// backslash. None for a relative path, a `.` or `..` part ("C:\Program Files\Foo\.." would pass
-/// every check as a folder of its own and recycle Program Files) and a short name that can't be
-/// expanded because that part no longer exists.
+/// every check as a folder of its own and recycle Program Files), a `:` after the drive (an NTFS
+/// stream name: "C:\Program Files\Foo::$INDEX_ALLOCATION" opens the folder Foo itself) and a short
+/// name that can't be expanded because that part no longer exists.
 fn canon(p: &str) -> Option<String> {
-    use windows::Win32::Storage::FileSystem::{GetFullPathNameW, GetLongPathNameW};
+    use windows::Win32::Storage::FileSystem::GetLongPathNameW;
     use windows::core::HSTRING;
     let s = util::expand_env(p.trim().trim_matches('"')).trim().trim_matches('"').replace('/', "\\");
     let s = s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
     let b = s.as_bytes();
-    if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' || s.split('\\').any(|c| c == "." || c == "..") {
+    if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' || s[2..].contains(':') || s.split('\\').any(|c| c == "." || c == "..") {
         return None;
     }
-    let call = |f: &dyn Fn(&mut [u16]) -> u32| -> Option<String> {
-        let mut buf = vec![0u16; 1024];
-        for _ in 0..2 {
-            let n = f(&mut buf) as usize;
-            if n == 0 {
-                return None;
-            }
-            if n < buf.len() {
-                return Some(String::from_utf16_lossy(&buf[..n]));
-            }
-            buf.resize(n + 1, 0);
-        }
-        None
-    };
-    // GetFullPathNameW only works on the text: trailing dots and spaces go, as Windows drops them
-    let full = call(&|buf| unsafe { GetFullPathNameW(&HSTRING::from(s.as_str()), Some(buf), None) })?;
+    let full = full_path(&s)?;
     let full = full.trim_end_matches('\\').to_string();
     // the longest part that exists gets its long names; what is gone must not be a short name
     let mut head = full.clone();
     let mut tail: Vec<String> = Vec::new();
     loop {
-        if let Some(long) = call(&|buf| unsafe { GetLongPathNameW(&HSTRING::from(head.as_str()), Some(buf)) }) {
+        if let Some(long) = wide_call(&|buf| unsafe { GetLongPathNameW(&HSTRING::from(head.as_str()), Some(buf)) }) {
             let mut out = long.trim_end_matches('\\').to_string();
             for part in tail.iter().rev() {
                 out.push('\\');
@@ -289,6 +285,30 @@ fn canon(p: &str) -> Option<String> {
         }
         head = parent.to_string();
     }
+}
+
+/// A UTF-16 Windows call that fills a buffer and returns the length, or the size it needs.
+fn wide_call(f: &dyn Fn(&mut [u16]) -> u32) -> Option<String> {
+    let mut buf = vec![0u16; 1024];
+    for _ in 0..2 {
+        let n = f(&mut buf) as usize;
+        if n == 0 {
+            return None;
+        }
+        if n < buf.len() {
+            return Some(String::from_utf16_lossy(&buf[..n]));
+        }
+        buf.resize(n + 1, 0);
+    }
+    None
+}
+
+/// GetFullPathNameW: Windows' own reading of a path's text, without touching the disk: `.` and `..`
+/// resolved, trailing dots and spaces dropped, forward slashes turned around.
+fn full_path(s: &str) -> Option<String> {
+    use windows::Win32::Storage::FileSystem::GetFullPathNameW;
+    use windows::core::HSTRING;
+    wide_call(&|buf| unsafe { GetFullPathNameW(&HSTRING::from(s), Some(buf), None) })
 }
 
 /// "PROGRA~1": a tilde followed by a digit, as in the short names Windows makes.
@@ -335,7 +355,9 @@ fn is_link(p: &Path) -> bool {
     fs::symlink_metadata(p).map(|m| m.file_attributes() & 0x400 != 0).unwrap_or(true)
 }
 
-/// A file path in a command line, an icon reference ("C:\x\a.exe,0") or a plain path, normalized.
+/// A file path in a command line, an icon reference ("C:\x\a.exe,0") or a plain path, normalized
+/// as Windows reads its text (`full_path`): "C:\Program Files\Foo\..\Bar\x.exe" is in Bar, not in
+/// Foo. None for a path with a `:` after the drive (a stream name), which is never inside anything.
 fn target_of(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -351,7 +373,13 @@ fn target_of(raw: &str) -> Option<String> {
         let s = s.trim().trim_matches('"');
         s.contains(":\\").then(|| s.to_string())
     })?;
-    Some(norm(&p))
+    let p = p.trim().trim_matches('"').replace('/', "\\");
+    let p = p.strip_prefix(r"\\?\").or_else(|| p.strip_prefix(r"\??\")).unwrap_or(&p).to_string();
+    let b = p.as_bytes();
+    if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || p[2..].contains(':') {
+        return None;
+    }
+    Some(norm(&full_path(&p)?))
 }
 
 /// The program's places: own folders (from its entry) and folders beside them that carry its name.
@@ -360,6 +388,28 @@ struct Place {
     norm: String,
     shown: String,
     own: bool,
+    /// under one of the usual roots (`roots`): an own folder elsewhere (Downloads, the desktop,
+    /// C:\Tools) is listed unticked, and so is what points into it
+    std: bool,
+}
+
+/// Why an item isn't ticked, from best to worst: 0 the program's own folder in a usual place,
+/// 1 its own folder somewhere else ("odd"), 2 only a folder beside it that carries its name
+/// ("beside"), 3 a part of a Windows or shared key ("shared"). Only 0 is ticked.
+const WHY: [&str; 4] = ["", "odd", "beside", "shared"];
+
+fn lvl_of(why: &str) -> u8 {
+    WHY.iter().position(|w| *w == why).unwrap_or(2) as u8
+}
+
+impl Place {
+    fn lvl(&self) -> u8 {
+        match (self.own, self.std) {
+            (true, true) => 0,
+            (true, false) => 1,
+            _ => 2,
+        }
+    }
 }
 
 /// What is installed now: folders (normalized) and names (lower case) that must never count as leftovers.
@@ -484,6 +534,7 @@ fn places(r: &Removed, inst: &Installed) -> Vec<Place> {
     let user = r.scope != "machine";
     let allowed: Vec<String> = if user { user_roots.clone() } else { user_roots.iter().chain(machine_roots.iter()).cloned().collect() };
     let is_root = |d: &str| user_roots.iter().chain(machine_roots.iter()).any(|x| norm(x) == d);
+    let std_root = |n: &str| user_roots.iter().chain(machine_roots.iter()).any(|x| under(n, &norm(x)));
     let mut out: Vec<Place> = Vec::new();
     let install = if r.install.is_empty() { None } else { own_dir(&r.install).map(|i| norm(&i)) };
     for d in &r.dirs {
@@ -500,7 +551,8 @@ fn places(r: &Removed, inst: &Installed) -> Vec<Place> {
         if user && !in_profile(&n) {
             continue;
         }
-        out.push(Place { norm: n, shown, own: true });
+        let std = std_root(&n);
+        out.push(Place { norm: n, shown, own: true, std });
     }
     let own: Vec<Place> = out.clone();
     for p in &own {
@@ -529,7 +581,7 @@ fn places(r: &Removed, inst: &Installed) -> Vec<Place> {
                 if !path.is_dir() || is_link(&path) || apps::is_shared_dir(&shown) || is_root(&n) || inst.owns(&n) || out.iter().any(|x| x.norm == n) {
                     continue;
                 }
-                out.push(Place { norm: n, shown, own: false });
+                out.push(Place { norm: n, shown, own: false, std: true });
             }
         }
         // Vendor\Product: the same two folders under the other roots (settings in %APPDATA%\Vendor\Product)
@@ -542,7 +594,7 @@ fn places(r: &Removed, inst: &Installed) -> Vec<Place> {
                     let shown = path.to_string_lossy().to_string();
                     let n = norm(&shown);
                     if path.is_dir() && !is_link(&path) && !inst.owns(&n) && !out.iter().any(|x| x.norm == n) {
-                        out.push(Place { norm: n, shown, own: false });
+                        out.push(Place { norm: n, shown, own: false, std: true });
                     }
                 }
             }
@@ -557,15 +609,14 @@ struct Finder<'a> {
     places: &'a [Place],
     out: Vec<Leftover>,
     /// ProgIDs (lower case) that go whole, and whether only the program's own folders named them
-    progids: HashMap<String, bool>,
-    clsids: HashMap<String, bool>,
+    progids: HashMap<String, u8>,
+    clsids: HashMap<String, u8>,
 }
 
-/// A path that points into the places, and whether only into the program's own folders (not the
-/// folders beside them that only carry its name).
+/// A path that points into the places, and how sure it is the program's (`WHY`).
 struct Hit {
     path: String,
-    own: bool,
+    lvl: u8,
 }
 
 const HKCU_NAME: &str = "HKEY_CURRENT_USER";
@@ -611,6 +662,34 @@ const SHARED_KEYS: &[&str] = &[
     "mozilla", "apple inc.", "oracle", "odbc", "khronos", "realtek", "logitech", "asus", "msi", "gigabyte", "valve", "adobe", "programs",
 ];
 
+/// Windows' own marshalers, which most programs' interfaces name as their proxy: PSOAInterface
+/// (the type-library marshaler) and PSDispatch.
+const STANDARD_PROXIES: &[&str] = &["{00020424-0000-0000-c000-000000000046}", "{00020420-0000-0000-c000-000000000046}"];
+
+/// A COM class of Windows itself: a standard marshaler, or one whose server is in System32 or
+/// SysWOW64 (looked up in this Classes root, else HKLM's).
+fn system_class(root: &RegKey, clsid: &str) -> bool {
+    if STANDARD_PROXIES.contains(&clsid) {
+        return true;
+    }
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let win = norm(&util::windir());
+    let sys = [format!(r"{win}\system32"), format!(r"{win}\syswow64")];
+    [open(root, &format!(r"CLSID\{clsid}\InprocServer32")), open(&hklm, &format!(r"SOFTWARE\Classes\CLSID\{clsid}\InprocServer32"))]
+        .into_iter()
+        .flatten()
+        .map(|k| sv(&k, ""))
+        .find(|v| !v.trim().is_empty())
+        .is_some_and(|v| {
+            let v = v.trim().trim_matches('"');
+            // a bare file name is loaded from System32 for a class of Windows' own
+            if !v.contains('\\') {
+                return true;
+            }
+            target_of(v).is_some_and(|t| sys.iter().any(|s| under(&t, s)))
+        })
+}
+
 fn open(h: &RegKey, path: &str) -> Option<RegKey> {
     h.open_subkey_with_flags(path, KEY_READ).ok()
 }
@@ -631,50 +710,50 @@ impl<'a> Finder<'a> {
     fn inside(&self, raw: &str) -> Option<Hit> {
         let t = target_of(raw)?;
         let mut hit = false;
-        let mut own = false;
+        let mut lvl = u8::MAX;
         for p in self.places.iter().filter(|p| under(&t, &p.norm)) {
             hit = true;
-            own |= p.own;
+            lvl = lvl.min(p.lvl());
         }
-        hit.then_some(Hit { path: t, own })
+        hit.then_some(Hit { path: t, lvl })
     }
 
     /// Every path given points into the places (and there is at least one): the first, else None;
-    /// own only when every one is in the program's own folders.
+    /// the level of the least sure one.
     fn all_inside(&self, raws: &[String]) -> Option<Hit> {
         let raws: Vec<&String> = raws.iter().filter(|r| !r.trim().is_empty()).collect();
         if raws.is_empty() {
             return None;
         }
         let mut first: Option<String> = None;
-        let mut own = true;
+        let mut lvl = 0;
         for r in raws {
             let h = self.inside(r)?;
-            own &= h.own;
+            lvl = lvl.max(h.lvl);
             first.get_or_insert(h.path);
         }
-        first.map(|path| Hit { path, own })
+        first.map(|path| Hit { path, lvl })
     }
 
-    /// `on`: ticked when the window shows it. Only what the program's own folders name is: a folder
+    /// `lvl` (`WHY`): only what the program's own folders in a usual place name is ticked: a folder
     /// beside them that only carries its name may be another program's.
-    fn push(&mut self, kind: &str, group: &str, path: String, value: Option<String>, target: String, admin: bool, on: bool) {
+    fn push(&mut self, kind: &str, group: &str, path: String, value: Option<String>, target: String, admin: bool, lvl: u8) {
         let id = hash(&format!("{kind}|{group}|{path}|{}", value.as_deref().unwrap_or("")));
         if self.out.iter().any(|x| x.id == id) {
             return;
         }
-        let why = if on { "" } else { "beside" };
-        self.out.push(Leftover { id, kind: kind.into(), group: group.into(), path, value, target, size: 0, files: 0, default_on: on, why: why.into(), admin });
+        let why = WHY[(lvl as usize).min(WHY.len() - 1)];
+        self.out.push(Leftover { id, kind: kind.into(), group: group.into(), path, value, target, size: 0, files: 0, default_on: lvl == 0, why: why.into(), admin });
     }
 
-    fn key(&mut self, group: &str, full: String, target: String, on: bool) {
+    fn key(&mut self, group: &str, full: String, target: String, lvl: u8) {
         let admin = full.starts_with(HKLM_NAME);
-        self.push("key", group, full, None, target, admin, on);
+        self.push("key", group, full, None, target, admin, lvl);
     }
 
-    fn value(&mut self, group: &str, full: String, name: String, target: String, on: bool) {
+    fn value(&mut self, group: &str, full: String, name: String, target: String, lvl: u8) {
         let admin = full.starts_with(HKLM_NAME);
-        self.push("value", group, full, Some(name), target, admin, on);
+        self.push("value", group, full, Some(name), target, admin, lvl);
     }
 
     /// Everything under one hive's Classes: COM servers, type libraries, interfaces, ProgIDs.
@@ -687,13 +766,13 @@ impl<'a> Finder<'a> {
                 let Some(k) = open(&cr, &g) else { continue };
                 let servers: Vec<String> = ["InprocServer32", "LocalServer32"].iter().filter_map(|s| open(&k, s)).map(|s| sv(&s, "")).collect();
                 if let Some(h) = self.all_inside(&servers) {
-                    self.clsids.insert(g.to_lowercase(), h.own);
-                    self.key("com", format!(r"{hname}\{classes}\{clsid_root}\{g}"), h.path, h.own);
+                    self.clsids.insert(g.to_lowercase(), h.lvl);
+                    self.key("com", format!(r"{hname}\{classes}\{clsid_root}\{g}"), h.path, h.lvl);
                 }
             }
         }
         // type libraries: every registered file of every version and language in the places
-        let mut typelibs: HashMap<String, bool> = HashMap::new();
+        let mut typelibs: HashMap<String, u8> = HashMap::new();
         if let Some(tr) = open(&root, "TypeLib") {
             for g in subkeys(&tr).into_iter().filter(|g| g.starts_with('{')) {
                 let Some(k) = open(&tr, &g) else { continue };
@@ -710,19 +789,22 @@ impl<'a> Finder<'a> {
                     }
                 }
                 if let Some(h) = self.all_inside(&files) {
-                    typelibs.insert(g.to_lowercase(), h.own);
-                    self.key("com", format!(r"{hname}\{classes}\TypeLib\{g}"), h.path, h.own);
+                    typelibs.insert(g.to_lowercase(), h.lvl);
+                    self.key("com", format!(r"{hname}\{classes}\TypeLib\{g}"), h.path, h.lvl);
                 }
             }
         }
-        // interfaces described by those type libraries
+        // interfaces described by those type libraries, unless their proxy is another program's
+        // class: then another program registered the same interface
         if !typelibs.is_empty() {
             for iface_root in ["Interface", r"WOW6432Node\Interface"] {
                 let Some(ir) = open(&root, iface_root) else { continue };
                 for g in subkeys(&ir).into_iter().filter(|g| g.starts_with('{')) {
                     let Some(tl) = open(&ir, &format!(r"{g}\TypeLib")) else { continue };
                     let lib = sv(&tl, "").to_lowercase();
-                    if let Some(&own) = typelibs.get(&lib) {
+                    let Some(&own) = typelibs.get(&lib) else { continue };
+                    let proxies: Vec<String> = ["ProxyStubClsid32", "ProxyStubClsid"].iter().filter_map(|n| open(&ir, &format!(r"{g}\{n}"))).map(|k| sv(&k, "").trim().to_lowercase()).filter(|c| !c.is_empty()).collect();
+                    if proxies.iter().all(|c| self.clsids.contains_key(c) || system_class(&root, c)) {
                         self.key("com", format!(r"{hname}\{classes}\{iface_root}\{g}"), lib, own);
                     }
                 }
@@ -734,7 +816,7 @@ impl<'a> Finder<'a> {
             let a = sv(k, "AppUserModelId");
             if a.is_empty() { open(k, "Application").map(|x| sv(&x, "AppUserModelId")).unwrap_or_default() } else { a }
         };
-        let mut aumids: HashMap<String, bool> = HashMap::new();
+        let mut aumids: HashMap<String, u8> = HashMap::new();
         // (name, its AppUserModelId): keys with no command, icon or class left at all
         let mut husks: Vec<(String, String)> = Vec::new();
         for n in names.iter().filter(|n| !n.starts_with('.') && !NOT_PROGIDS.contains(&n.to_lowercase().as_str())) {
@@ -762,21 +844,28 @@ impl<'a> Finder<'a> {
                 classes_named.push(sv(&c, ""));
             }
             let has_paths = paths.iter().any(|p| !p.trim().is_empty());
+            // a verb that only names a COM handler (DelegateExecute) or the key's CLSID points
+            // neither at the program nor anywhere else by path: it counts as the program's only when
+            // that class is one of the removed ones, and as another program's otherwise
+            let named: Vec<String> = classes_named.iter().map(|c| c.trim().to_lowercase()).filter(|c| !c.is_empty()).collect();
+            let known: Vec<u8> = named.iter().filter_map(|c| self.clsids.get(c).copied()).collect();
+            let foreign = known.len() < named.len();
+            let class_lvl = known.iter().copied().max().unwrap_or(0);
             let target = if has_paths {
-                self.all_inside(&paths)
+                self.all_inside(&paths).map(|h| Hit { lvl: h.lvl.max(class_lvl), ..h })
             } else {
-                classes_named.iter().map(|c| c.to_lowercase()).find_map(|c| self.clsids.get(&c).map(|&own| Hit { path: c, own }))
+                named.iter().find(|c| self.clsids.contains_key(*c)).map(|c| Hit { path: c.clone(), lvl: class_lvl })
             };
             let lower = n.to_lowercase();
             if let Some(t) = target {
                 let full = format!(r"{hname}\{classes}\{n}");
-                if !windows_class(&lower) && own_shape(&k) {
-                    self.progids.insert(lower, t.own);
+                if !windows_class(&lower) && own_shape(&k) && !foreign {
+                    self.progids.insert(lower, t.lvl);
                     let a = aumid_of(&k);
                     if !a.is_empty() {
-                        aumids.insert(a.to_lowercase(), t.own);
+                        aumids.insert(a.to_lowercase(), t.lvl);
                     }
-                    self.key("assoc", full, t.path, t.own);
+                    self.key("assoc", full, t.path, t.lvl);
                 } else {
                     self.parts_of(&k, &full);
                 }
@@ -790,10 +879,10 @@ impl<'a> Finder<'a> {
         for (n, a) in husks {
             let l = n.to_lowercase();
             let by_app = if a.is_empty() { None } else { aumids.get(&a.to_lowercase()).copied() };
-            let family: Vec<bool> = self.progids.iter().filter(|(p, _)| p.strip_prefix(&l).is_some_and(|rest| rest.starts_with('.'))).map(|(_, &o)| o).collect();
+            let family: Vec<u8> = self.progids.iter().filter(|(p, _)| p.strip_prefix(&l).is_some_and(|rest| rest.starts_with('.'))).map(|(_, &o)| o).collect();
             let (why, own) = match by_app {
                 Some(own) => (a, own),
-                None if !family.is_empty() => (l.clone(), family.iter().all(|&o| o)),
+                None if !family.is_empty() => (l.clone(), family.iter().copied().max().unwrap_or(2)),
                 None => continue,
             };
             self.progids.insert(l, own);
@@ -835,7 +924,12 @@ impl<'a> Finder<'a> {
             let mut delegate = String::new();
             if let Some(c) = open(&v, "command") {
                 paths.push(sv(&c, ""));
-                delegate = sv(&c, "DelegateExecute").to_lowercase();
+                delegate = sv(&c, "DelegateExecute").trim().to_lowercase();
+            }
+            // Windows runs the handler a verb names before its command line: another program's
+            // handler keeps the verb
+            if !delegate.is_empty() && !self.clsids.contains_key(&delegate) {
+                continue;
             }
             let hit = self.all_inside(&paths).map(|h| h.path).or_else(|| self.clsids.contains_key(&delegate).then(|| delegate.clone()));
             if let Some(t) = hit {
@@ -845,17 +939,12 @@ impl<'a> Finder<'a> {
     }
 
     fn shared_part(&mut self, full: String, target: String) {
-        let id = hash(&format!("key|assoc|{full}|"));
-        self.key("assoc", full, target, false);
-        if let Some(x) = self.out.iter_mut().find(|x| x.id == id) {
-            x.why = "shared".into();
-        }
+        self.key("assoc", full, target, 3);
     }
 
     /// Per-hive places outside Classes: App Paths, Run and its StartupApproved switches, default
-    /// programs, settings keys. `place_names`: the places' last parts, and whether that place is one
-    /// of the program's own folders.
-    fn software(&mut self, hive: &RegKey, hname: &str, soft: &str, r: &Removed, place_names: &[(String, bool)], inst: &Installed) {
+    /// programs, settings keys. `place_names`: the places' last parts and their levels (`WHY`).
+    fn software(&mut self, hive: &RegKey, hname: &str, soft: &str, r: &Removed, place_names: &[(String, u8)], inst: &Installed) {
         let cv = format!(r"{soft}\Microsoft\Windows\CurrentVersion");
         // App Paths
         if let Some(ap) = open(hive, &format!(r"{cv}\App Paths")) {
@@ -864,7 +953,7 @@ impl<'a> Finder<'a> {
                 let exe = sv(&k, "");
                 let t = if exe.trim().is_empty() { self.inside(&sv(&k, "Path")) } else { self.inside(&exe) };
                 if let Some(t) = t {
-                    self.key("assoc", format!(r"{hname}\{cv}\App Paths\{n}"), t.path, t.own);
+                    self.key("assoc", format!(r"{hname}\{cv}\App Paths\{n}"), t.path, t.lvl);
                 }
             }
         }
@@ -874,26 +963,26 @@ impl<'a> Finder<'a> {
             runs.push(format!(r"{soft}\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"));
             runs.push(format!(r"{soft}\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce"));
         }
-        let mut gone_names: HashMap<String, bool> = HashMap::new();
+        let mut gone_names: HashMap<String, u8> = HashMap::new();
         let mut all_names: HashSet<String> = HashSet::new();
         for run in &runs {
             let Some(k) = open(hive, run) else { continue };
             for v in values(&k) {
                 all_names.insert(v.to_lowercase());
                 if let Some(t) = self.inside(&sv(&k, &v)) {
-                    gone_names.insert(v.to_lowercase(), t.own);
-                    self.value("startup", format!(r"{hname}\{run}"), v, t.path, t.own);
+                    gone_names.insert(v.to_lowercase(), t.lvl);
+                    self.value("startup", format!(r"{hname}\{run}"), v, t.path, t.lvl);
                 }
             }
         }
         // their Task Manager switches, and switches left without a Run value that carry the program's
         // exe name (its own) or a place's name
         let stem = Path::new(&r.exe).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let named = |v: &str| -> Option<bool> {
+        let named = |v: &str| -> Option<u8> {
             if v.is_empty() {
                 None
             } else if v == stem {
-                Some(true)
+                Some(0)
             } else {
                 place_names.iter().find(|(p, _)| p == v).map(|(_, o)| *o)
             }
@@ -928,7 +1017,7 @@ impl<'a> Finder<'a> {
                         paths.push(sv(&i, ""));
                     }
                     if let Some(t) = self.all_inside(&paths) {
-                        self.key("assoc", format!(r"{hname}\{clients}\{ty}\{n}"), t.path, t.own);
+                        self.key("assoc", format!(r"{hname}\{clients}\{ty}\{n}"), t.path, t.lvl);
                     }
                 }
             }
@@ -953,7 +1042,7 @@ impl<'a> Finder<'a> {
         if let Some(k) = open(hive, &reg_apps) {
             for v in values(&k) {
                 let target = format!(r"{hname}\{}", sv(&k, &v).trim_matches('\\')).to_lowercase();
-                let hit = self.out.iter().find(|x| x.kind == "key" && under(&target, &x.path.to_lowercase())).map(|x| x.default_on);
+                let hit = self.out.iter().find(|x| x.kind == "key" && under(&target, &x.path.to_lowercase())).map(|x| lvl_of(&x.why));
                 if let Some(own) = hit {
                     self.value("assoc", format!(r"{hname}\{reg_apps}"), v.clone(), target, own);
                 }
@@ -974,7 +1063,7 @@ impl<'a> Finder<'a> {
                     continue;
                 }
                 if let Some(t) = self.inside(&format!("\"{file}\"")) {
-                    self.value("settings", format!(r"{HKCU_NAME}\{mui}"), v, t.path, t.own);
+                    self.value("settings", format!(r"{HKCU_NAME}\{mui}"), v, t.path, t.lvl);
                 }
             }
         }
@@ -1059,7 +1148,7 @@ impl<'a> Finder<'a> {
                         continue;
                     }
                     let Ok(path) = t.Path() else { continue };
-                    self.push("task", "task", path.to_string(), None, hit.path, !writable, hit.own);
+                    self.push("task", "task", path.to_string(), None, hit.path, !writable, hit.lvl);
                 }
             }
         }
@@ -1090,7 +1179,7 @@ impl<'a> Finder<'a> {
                         let Some(t) = crate::startup::shortcut_target(&p).and_then(|t| self.inside(&format!("\"{t}\""))) else { continue };
                         let shown = p.to_string_lossy().to_string();
                         let admin = !in_profile(&shown);
-                        self.push("shortcut", "shortcut", shown, None, t.path, admin, t.own);
+                        self.push("shortcut", "shortcut", shown, None, t.path, admin, t.lvl);
                     }
                 }
             }
@@ -1104,7 +1193,7 @@ impl<'a> Finder<'a> {
             let Some(k) = open(&root, &n) else { continue };
             let img = sv(&k, "ImagePath");
             if let Some(t) = self.inside(&img) {
-                self.push("service", "service", n, None, t.path, true, t.own);
+                self.push("service", "service", n, None, t.path, true, t.lvl);
             }
         }
     }
@@ -1116,8 +1205,6 @@ fn find(r: &Removed, inst: &Installed) -> Vec<Leftover> {
     if pl.is_empty() {
         return vec![];
     }
-    let (user_roots, machine_roots) = roots();
-    let std_root = |n: &str| user_roots.iter().chain(machine_roots.iter()).any(|x| under(n, &norm(x)));
     let mut f = Finder { places: &pl, out: Vec::new(), progids: HashMap::new(), clsids: HashMap::new() };
     let machine = r.scope == "machine";
     // the folders themselves
@@ -1129,15 +1216,15 @@ fn find(r: &Removed, inst: &Installed) -> Vec<Leftover> {
         let (size, files) = util::dir_size(path);
         let id = hash(&format!("folder|folder|{}|", p.shown));
         let admin = !in_profile(&p.shown);
-        let why = if p.own { "" } else { "beside" };
-        f.out.push(Leftover { id, kind: "folder".into(), group: "folder".into(), path: p.shown.clone(), value: None, target: String::new(), size, files, default_on: p.own && std_root(&p.norm), why: why.into(), admin });
+        let lvl = p.lvl();
+        f.out.push(Leftover { id, kind: "folder".into(), group: "folder".into(), path: p.shown.clone(), value: None, target: String::new(), size, files, default_on: lvl == 0, why: WHY[lvl as usize].into(), admin });
     }
     f.shortcuts(machine);
     f.tasks(!machine);
     if machine {
         f.services();
     }
-    let place_names: Vec<(String, bool)> = pl.iter().map(|p| (leaf(&p.norm).to_string(), p.own)).filter(|(n, _)| !n.is_empty()).collect();
+    let place_names: Vec<(String, u8)> = pl.iter().map(|p| (leaf(&p.norm).to_string(), p.lvl())).filter(|(n, _)| !n.is_empty()).collect();
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     f.classes(&hkcu, HKCU_NAME, r"Software\Classes");
     if machine {
@@ -1637,45 +1724,67 @@ pub(crate) fn restore_tasks(dir: &Path, own_rights: bool) -> (usize, usize, Vec<
     (ok, bad, notes)
 }
 
-/// The services a .reg backup would bring back, with their ImagePath: keys right under
-/// `HKEY_LOCAL_MACHINE\SYSTEM\<control set>\Services`. Reads reg.exe's export format (UTF-16;
-/// ImagePath as a string or as `hex(2):` UTF-16 bytes over continued lines).
-pub(crate) fn services_in_reg(file: &Path) -> Vec<(String, String)> {
-    let Some(text) = read_task_xml(file) else { return vec![] };
-    let mut out: Vec<(String, String)> = Vec::new();
-    let mut current: Option<String> = None;
-    let mut lines = text.lines().peekable();
+/// A program (or folder) that an HKLM key in a .reg backup would let elevated code run or load.
+#[derive(Debug, PartialEq)]
+pub(crate) struct RegProgram {
+    /// "service", "com", "typelib", "apppath" or "apppath-folder" (App Paths' `Path`: folders a
+    /// program started through it searches for its DLLs)
+    pub kind: &'static str,
+    /// the service's name, else the key
+    pub name: String,
+    /// the program, or for "apppath-folder" the folder, environment variables expanded
+    pub program: String,
+}
+
+/// Every string value of a .reg file in reg.exe's export format (UTF-16; REG_SZ as a quoted string,
+/// REG_EXPAND_SZ as `hex(2):` UTF-16 bytes over continued lines): (key, value name in lower case,
+/// "" for the default, value).
+fn reg_strings(text: &str) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut lines = text.lines();
     while let Some(line) = lines.next() {
         let line = line.trim_end();
         if let Some(k) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            let parts: Vec<&str> = k.split('\\').collect();
-            let svc = parts.len() == 5
-                && parts[0].eq_ignore_ascii_case("HKEY_LOCAL_MACHINE")
-                && parts[1].eq_ignore_ascii_case("SYSTEM")
-                && (parts[2].eq_ignore_ascii_case("CurrentControlSet") || parts[2].to_ascii_lowercase().starts_with("controlset"))
-                && parts[3].eq_ignore_ascii_case("Services");
-            current = svc.then(|| parts[4].to_string());
+            current = k.to_string();
             continue;
         }
-        let Some(name) = &current else { continue };
-        let low = line.to_ascii_lowercase();
-        let Some(v) = low.starts_with("\"imagepath\"=").then(|| &line["\"imagepath\"=".len()..]) else { continue };
-        let image = if let Some(rest) = v.strip_prefix("hex(2):") {
-            let mut hex = rest.trim_end_matches('\\').to_string();
-            let mut more = rest.ends_with('\\');
+        // the name: @ or a quoted string with \" and \\ in it
+        let (name, rest) = if let Some(r) = line.strip_prefix("@=") {
+            (String::new(), r)
+        } else if let Some(r) = line.strip_prefix('"') {
+            let mut name = String::new();
+            let mut chars = r.char_indices();
+            let mut end = None;
+            while let Some((i, c)) = chars.next() {
+                match c {
+                    '\\' => name.extend(chars.next().map(|(_, c)| c)),
+                    '"' => {
+                        end = Some(i);
+                        break;
+                    }
+                    c => name.push(c),
+                }
+            }
+            let Some(rest) = end.and_then(|e| r[e + 1..].strip_prefix('=')) else { continue };
+            (name.to_lowercase(), rest)
+        } else {
+            continue;
+        };
+        let value = if let Some(hex) = rest.strip_prefix("hex(2):") {
+            let mut all = hex.trim_end_matches('\\').to_string();
+            let mut more = hex.ends_with('\\');
             while more {
                 let Some(next) = lines.next() else { break };
                 let next = next.trim();
                 more = next.ends_with('\\');
-                hex.push(',');
-                hex.push_str(next.trim_end_matches('\\'));
+                all.push(',');
+                all.push_str(next.trim_end_matches('\\'));
             }
-            let bytes: Vec<u8> = hex.split(',').filter_map(|h| u8::from_str_radix(h.trim(), 16).ok()).collect();
+            let bytes: Vec<u8> = all.split(',').filter_map(|h| u8::from_str_radix(h.trim(), 16).ok()).collect();
             let u: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
             String::from_utf16_lossy(&u).trim_end_matches('\0').to_string()
-        } else {
-            let inner = v.trim();
-            let inner = inner.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(inner);
+        } else if let Some(inner) = rest.trim().strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
             let mut out = String::new();
             let mut chars = inner.chars();
             while let Some(c) = chars.next() {
@@ -1685,10 +1794,100 @@ pub(crate) fn services_in_reg(file: &Path) -> Vec<(String, String)> {
                 }
             }
             out
+        } else {
+            // a dword, binary or multi-string value: never a program here
+            let mut more = rest.ends_with('\\');
+            while more {
+                more = lines.next().is_some_and(|n| n.trim_end().ends_with('\\'));
+            }
+            continue;
         };
-        out.push((name.clone(), util::expand_env(&image)));
+        out.push((current.clone(), name, value));
     }
     out
+}
+
+/// The programs an elevated `reg import` of this backup would let SYSTEM or administrators' programs
+/// run or load: services' ImagePath, COM servers (InprocServer32, LocalServer32, InprocHandler32),
+/// type library files, App Paths' program and its `Path` folders, all under HKLM. Keys under HKCU
+/// are left out: elevated programs don't take COM classes or App Paths from the user's hive.
+pub(crate) fn programs_in_reg(file: &Path) -> Vec<RegProgram> {
+    let Some(text) = read_task_xml(file) else { return vec![] };
+    let mut out = Vec::new();
+    for (key, name, value) in reg_strings(&text) {
+        let parts: Vec<String> = key.split('\\').map(|p| p.to_ascii_lowercase()).collect();
+        if parts.first().map(String::as_str) != Some("hkey_local_machine") {
+            continue;
+        }
+        let v = util::expand_env(&value);
+        let push = |out: &mut Vec<RegProgram>, kind: &'static str, n: String, program: String| out.push(RegProgram { kind, name: n, program });
+        // HKLM\SYSTEM\<control set>\Services\<name>
+        if parts.len() == 5 && parts[1] == "system" && (parts[2] == "currentcontrolset" || parts[2].starts_with("controlset")) && parts[3] == "services" {
+            if name == "imagepath" {
+                push(&mut out, "service", key.rsplit('\\').next().unwrap_or("").to_string(), v);
+            }
+            continue;
+        }
+        if parts.len() < 3 || parts[1] != "software" {
+            continue;
+        }
+        // HKLM\SOFTWARE[\WOW6432Node]\Classes[\WOW6432Node]\…
+        let mut i = 2;
+        if parts.get(i).map(String::as_str) == Some("wow6432node") {
+            i += 1;
+        }
+        if parts.get(i).map(String::as_str) == Some("classes") {
+            i += 1;
+            if parts.get(i).map(String::as_str) == Some("wow6432node") {
+                i += 1;
+            }
+            let rest = &parts[i.min(parts.len())..];
+            let server = ["inprocserver32", "localserver32", "inprochandler32"];
+            if rest.len() == 3 && rest[0] == "clsid" && server.contains(&rest[2].as_str()) && name.is_empty() {
+                push(&mut out, "com", key.clone(), v);
+            } else if rest.len() == 5 && rest[0] == "typelib" && ["win32", "win64", "win16", "arm64"].contains(&rest[4].as_str()) && name.is_empty() {
+                // "C:\x\a.dll\2": a type library kept as resource 2 of a.dll
+                let file = match v.rsplit_once('\\') {
+                    Some((f, n)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => f.to_string(),
+                    _ => v,
+                };
+                push(&mut out, "typelib", key.clone(), file);
+            }
+            continue;
+        }
+        // HKLM\SOFTWARE[\WOW6432Node]\Microsoft\Windows\CurrentVersion\App Paths\<exe>
+        let rest = &parts[i.min(parts.len())..];
+        if rest.len() == 5 && rest[0] == "microsoft" && rest[1] == "windows" && rest[2] == "currentversion" && rest[3] == "app paths" {
+            if name.is_empty() {
+                push(&mut out, "apppath", key.clone(), v);
+            } else if name == "path" {
+                for d in v.split(';').map(str::trim).filter(|d| !d.is_empty()) {
+                    push(&mut out, "apppath-folder", key.clone(), d.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The folder an elevated import must find admin-only for this program (`admin_folder`): the
+/// program's folder, or the folder itself for App Paths' `Path`. None for a bare file name, which
+/// Windows looks for in its own folders.
+pub(crate) fn reg_program_folder(p: &RegProgram) -> Option<String> {
+    if p.kind == "apppath-folder" {
+        return Some(p.program.trim().trim_matches('"').trim_end_matches('\\').to_string());
+    }
+    program_folder(&p.program)
+}
+
+/// Whether restoring this program's key with administrator rights is safe: its folder exists and
+/// only administrators can change it. A bare file name ("combase.dll") is.
+pub(crate) fn reg_program_safe(p: &RegProgram) -> bool {
+    let bare = {
+        let t = p.program.trim().trim_matches('"');
+        !t.is_empty() && !t.contains('\\') && !t.contains('/') && p.kind != "apppath-folder"
+    };
+    bare || reg_program_folder(p).is_some_and(|d| admin_folder(&d))
 }
 
 #[cfg(test)]
@@ -2079,10 +2278,156 @@ mod tests {
         let mut b = vec![0xFF, 0xFE];
         text.encode_utf16().for_each(|u| b.extend_from_slice(&u.to_le_bytes()));
         fs::write(&f, b).unwrap();
-        let got = services_in_reg(&f);
+        let got: Vec<(String, String)> = programs_in_reg(&f).into_iter().filter(|p| p.kind == "service").map(|p| (p.name, p.program)).collect();
         let _ = fs::remove_file(&f);
         assert_eq!(got, vec![("Gone".to_string(), r#""C:\Gone\s.exe""#.to_string()), ("Plain".to_string(), r#""C:\Plain Dir\p.exe" -k"#.to_string())]);
         assert!(!program_folder(&got[0].1).is_some_and(|d| admin_folder(&d)));
+    }
+
+    /// The other HKLM keys an elevated import would let administrators' programs load or start:
+    /// COM servers, type libraries (with a resource number), App Paths and its Path folders. HKCU
+    /// keys and values that are no strings don't count.
+    #[test]
+    fn com_typelib_and_app_paths_in_a_backup() {
+        let win = util::windir();
+        let text = [
+            "Windows Registry Editor Version 5.00",
+            "",
+            r"[HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{11111111-2222-3333-4444-555555555555}\InprocServer32]",
+            r#"@="C:\\Users\\Public\\x\\srv.dll""#,
+            r#""ThreadingModel"="Both""#,
+            r"[HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Classes\CLSID\{11111111-2222-3333-4444-555555555556}\LocalServer32]",
+            r#"@="\"C:\\Program Files\\Y\\y.exe\" -Embedding""#,
+            r"[HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{11111111-2222-3333-4444-555555555557}\InprocServer32]",
+            r#"@="combase.dll""#,
+            r"[HKEY_LOCAL_MACHINE\SOFTWARE\Classes\TypeLib\{AAAAAAAA-2222-3333-4444-555555555555}\1.0\0\win64]",
+            r#"@="C:\\Users\\Public\\x\\srv.dll\\2""#,
+            r"[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\x.exe]",
+            r#"@="C:\\Users\\Public\\x\\x.exe""#,
+            r#""Path"="C:\\Users\\Public\\x;C:\\Program Files\\Y""#,
+            r#""Flags"=dword:00000001"#,
+            r#""Bin"=hex:01,02,\"#,
+            "  03,04",
+            r"[HKEY_CURRENT_USER\Software\Classes\CLSID\{11111111-2222-3333-4444-555555555558}\InprocServer32]",
+            r#"@="C:\\Users\\Public\\x\\user.dll""#,
+            "",
+        ]
+        .join("\r\n");
+        let f = std::env::temp_dir().join(format!("rw-com-{}.reg", std::process::id()));
+        let mut b = vec![0xFF, 0xFE];
+        text.encode_utf16().for_each(|u| b.extend_from_slice(&u.to_le_bytes()));
+        fs::write(&f, b).unwrap();
+        let got = programs_in_reg(&f);
+        let _ = fs::remove_file(&f);
+        let kinds: Vec<(&str, &str)> = got.iter().map(|p| (p.kind, p.program.as_str())).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("com", r"C:\Users\Public\x\srv.dll"),
+                ("com", r#""C:\Program Files\Y\y.exe" -Embedding"#),
+                ("com", "combase.dll"),
+                ("typelib", r"C:\Users\Public\x\srv.dll"),
+                ("apppath", r"C:\Users\Public\x\x.exe"),
+                ("apppath-folder", r"C:\Users\Public\x"),
+                ("apppath-folder", r"C:\Program Files\Y"),
+            ]
+        );
+        // only administrators may change Program Files' folders, everyone C:\Users\Public; a bare
+        // name is Windows' own; a folder that isn't there never passes
+        let safe: Vec<bool> = got.iter().map(reg_program_safe).collect();
+        assert_eq!(safe, vec![false, false, true, false, false, false, false], "{got:?}");
+        let sys = RegProgram { kind: "com", name: String::new(), program: format!(r"{win}\System32\combase.dll") };
+        assert!(reg_program_safe(&sys));
+        let pf = RegProgram { kind: "apppath-folder", name: String::new(), program: util::env("ProgramFiles") };
+        assert!(reg_program_safe(&pf));
+        let pd = RegProgram { kind: "apppath-folder", name: String::new(), program: util::env("ProgramData") };
+        assert!(!reg_program_safe(&pd), "normal programs may add files right in ProgramData");
+    }
+
+    /// What a path really names: `..` resolved before comparing, a stream name never inside.
+    #[test]
+    fn dots_and_streams_in_paths() {
+        assert_eq!(target_of(r"C:\Program Files\Foo\..\Bar\x.exe").as_deref(), Some(r"c:\program files\bar\x.exe"));
+        assert_eq!(target_of(r#""C:\Program Files\Foo\.\x.exe" /s"#).as_deref(), Some(r"c:\program files\foo\x.exe"));
+        assert_eq!(target_of(r"C:\Program Files\Foo\x.exe:evil"), None);
+        assert_eq!(target_of(r"\\?\C:\Program Files\Foo\..\Bar\x.exe").as_deref(), Some(r"c:\program files\bar\x.exe"));
+        assert!(canon(r"C:\Program Files\Foo::$INDEX_ALLOCATION").is_none());
+        assert!(canon(r"C:\Windows:stream").is_none());
+        assert!(canon(r"C:\Windows").is_some());
+    }
+
+    /// A ProgID whose verb names another program's COM handler, an interface whose proxy is another
+    /// program's class: shared, never taken whole or listed.
+    #[test]
+    fn delegates_and_proxies_of_other_programs() {
+        let tag = format!("RwDeleg{}", std::process::id());
+        let la = util::env("LOCALAPPDATA");
+        let dir = format!(r"{la}\Programs\{tag}");
+        fs::create_dir_all(&dir).unwrap();
+        let exe = format!(r"{dir}\{tag}.exe");
+        fs::write(&exe, b"x").unwrap();
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let classes = r"Software\Classes";
+        let (cmd, _) = hkcu.create_subkey(format!(r"{classes}\{tag}.Doc\shell\open\command")).unwrap();
+        cmd.set_value("", &format!("\"{exe}\" \"%1\"")).unwrap();
+        // a verb that only names Windows' own "Open with" handler: another program's class
+        let (pv, _) = hkcu.create_subkey(format!(r"{classes}\{tag}.Doc\shell\print\command")).unwrap();
+        pv.set_value("DelegateExecute", &"{e44e9428-bdbc-4987-a099-40dc8fd255e7}").unwrap();
+        // its own ProgID, all paths in its folder, beside it
+        let (own, _) = hkcu.create_subkey(format!(r"{classes}\{tag}.Own\shell\open\command")).unwrap();
+        own.set_value("", &format!("\"{exe}\"")).unwrap();
+        // a type library in its folder and two interfaces it describes: one with the standard
+        // marshaler, one whose proxy is a class of another program
+        let lib = "{0b5e7a10-0000-4000-8000-000000000001}";
+        let (tl, _) = hkcu.create_subkey(format!(r"{classes}\TypeLib\{lib}\1.0\0\win64")).unwrap();
+        tl.set_value("", &format!(r"{dir}\{tag}.tlb")).unwrap();
+        let mine = "{0b5e7a10-0000-4000-8000-000000000002}";
+        let theirs = "{0b5e7a10-0000-4000-8000-000000000003}";
+        for (iid, proxy) in [(mine, STANDARD_PROXIES[0]), (theirs, "{0b5e7a10-0000-4000-8000-0000000000ff}")] {
+            let (k, _) = hkcu.create_subkey(format!(r"{classes}\Interface\{iid}\TypeLib")).unwrap();
+            k.set_value("", &lib).unwrap();
+            let (p, _) = hkcu.create_subkey(format!(r"{classes}\Interface\{iid}\ProxyStubClsid32")).unwrap();
+            p.set_value("", &proxy).unwrap();
+        }
+        let r = Removed { name: tag.clone(), scope: "user".into(), dirs: vec![dir.clone()], install: dir.clone(), when: "x".into(), ..Default::default() };
+        let found = find(&r, &Installed::default());
+        let cleanup = || {
+            for k in [format!(r"{classes}\{tag}.Doc"), format!(r"{classes}\{tag}.Own"), format!(r"{classes}\TypeLib\{lib}"), format!(r"{classes}\Interface\{mine}"), format!(r"{classes}\Interface\{theirs}")] {
+                let _ = hkcu.delete_subkey_all(&k);
+            }
+            let _ = fs::remove_dir_all(&dir);
+        };
+        cleanup();
+        let has = |end: &str| found.iter().find(|x| x.path.to_lowercase().ends_with(&end.to_lowercase()));
+        assert!(has(&format!(r"\{tag}.Own")).is_some_and(|x| x.default_on), "{found:#?}");
+        assert!(has(&format!(r"\{tag}.Doc")).is_none(), "a key with another program's handler went whole: {found:#?}");
+        assert!(has(&format!(r"\{tag}.Doc\shell\open")).is_some_and(|x| x.why == "shared" && !x.default_on), "{found:#?}");
+        assert!(has(&format!(r"\{tag}.Doc\shell\print")).is_none());
+        assert!(has(&format!(r"\Interface\{mine}")).is_some());
+        assert!(has(&format!(r"\Interface\{theirs}")).is_none(), "{found:#?}");
+    }
+
+    /// The program's own folder outside the usual places (C:\Tools …): the folder and what points
+    /// into it are listed, none ticked.
+    #[test]
+    fn own_folder_in_an_odd_place() {
+        let tag = format!("RwOdd{}", std::process::id());
+        let dir = format!(r"{}\Downloads\{tag}", util::env("USERPROFILE"));
+        fs::create_dir_all(&dir).unwrap();
+        let exe = format!(r"{dir}\{tag}.exe");
+        fs::write(&exe, b"x").unwrap();
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let run = r"Software\Microsoft\Windows\CurrentVersion\Run";
+        let (rk, _) = hkcu.create_subkey(run).unwrap();
+        rk.set_value(&tag, &format!("\"{exe}\" /tray")).unwrap();
+        let r = Removed { name: tag.clone(), scope: "user".into(), dirs: vec![dir.clone()], install: dir.clone(), exe: format!("{tag}.exe"), when: "x".into(), ..Default::default() };
+        let found = find(&r, &Installed::default());
+        let _ = rk.delete_value(&tag);
+        let _ = fs::remove_dir_all(&dir);
+        let folder = found.iter().find(|x| x.kind == "folder").expect("the folder");
+        assert!(!folder.default_on && folder.why == "odd", "{folder:?}");
+        let value = found.iter().find(|x| x.value.as_deref() == Some(tag.as_str())).expect("the Run value");
+        assert!(!value.default_on && value.why == "odd", "{value:?}");
     }
 
     #[test]

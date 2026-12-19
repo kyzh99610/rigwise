@@ -3900,5 +3900,9 @@
   "服务 {name} 没有还原：它的程序 {image} 所在的文件夹已经不在了，或者普通程序也能改，用管理员权限把它建回去会让放到那里的任何程序以系统权限运行": "Der Dienst {name} wurde nicht wiederhergestellt: Der Ordner seines Programms {image} ist weg oder kann von normalen Programmen geändert werden. Mit Administratorrechten wiederhergestellt, würde jedes dort abgelegte Programm mit Systemrechten laufen",
   "还原了 {ok} 项，{bad} 项没有还原。{notes}": "{ok} wiederhergestellt, {bad} nicht wiederhergestellt. {notes}",
   "{path} 有 {size}，放不进回收站：机灵不会以管理员身份把它直接永久删除，用不着的话请在资源管理器里自己删掉": "{path} ist {size} groß und passt nicht in den Papierkorb: RigWise löscht es nicht mit Administratorrechten endgültig. Wenn Sie es nicht brauchen, löschen Sie es selbst im Explorer",
-  "{key} 普通程序也能改，或者里面有注册表链接：机灵不以管理员身份删它": "{key} kann auch von normalen Programmen geändert werden oder enthält eine Registrierungsverknüpfung: RigWise löscht es nicht mit Administratorrechten"
+  "{key} 普通程序也能改，或者里面有注册表链接：机灵不以管理员身份删它": "{key} kann auch von normalen Programmen geändert werden oder enthält eine Registrierungsverknüpfung: RigWise löscht es nicht mit Administratorrechten",
+  "不在常见的软件文件夹里": "nicht in einem üblichen Programmordner",
+  "这个软件装在下载、桌面这类不常见的地方，那个文件夹里可能还有别的东西，所以它和指向它的项默认都不勾。": "Dieses Programm war an einem ungewöhnlichen Ort installiert, etwa unter Downloads oder auf dem Desktop. In dem Ordner kann noch anderes liegen, deshalb sind weder er noch was auf ihn zeigt standardmäßig angehakt.",
+  "注册表项 {key} 没有还原：它指向的 {program} 所在的文件夹已经不在了，或者普通程序也能改，用管理员权限把它建回去会让有管理员权限的程序加载或启动放到那里的任何程序": "Der Registrierungsschlüssel {key} wurde nicht wiederhergestellt: Der Ordner von {program}, auf das er zeigt, ist weg oder kann von normalen Programmen geändert werden. Mit Administratorrechten wiederhergestellt, würden Programme mit Administratorrechten jedes dort abgelegte Programm laden oder starten",
+  "如果那个文件夹在回收站里，先把它还原回去，再在这里还原一次。": "Wenn der Ordner im Papierkorb liegt, stellen Sie ihn zuerst wieder her und stellen Sie dann hier noch einmal wieder her."
 }

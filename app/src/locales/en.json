@@ -3900,5 +3900,9 @@
   "服务 {name} 没有还原：它的程序 {image} 所在的文件夹已经不在了，或者普通程序也能改，用管理员权限把它建回去会让放到那里的任何程序以系统权限运行": "Service {name} was not restored: the folder of its program {image} is gone or can be changed by normal programs. Recreating it with administrator rights would let any program placed there run with system rights",
   "还原了 {ok} 项，{bad} 项没有还原。{notes}": "Restored {ok} {ok|item|items}, {bad} not restored. {notes}",
   "{path} 有 {size}，放不进回收站：机灵不会以管理员身份把它直接永久删除，用不着的话请在资源管理器里自己删掉": "{path} is {size}, too big for the Recycle Bin: RigWise won't delete it permanently with administrator rights. If you don't need it, delete it yourself in File Explorer",
-  "{key} 普通程序也能改，或者里面有注册表链接：机灵不以管理员身份删它": "Normal programs can change {key}, or it contains a registry link: RigWise won't delete it with administrator rights"
+  "{key} 普通程序也能改，或者里面有注册表链接：机灵不以管理员身份删它": "Normal programs can change {key}, or it contains a registry link: RigWise won't delete it with administrator rights",
+  "不在常见的软件文件夹里": "not in a usual program folder",
+  "这个软件装在下载、桌面这类不常见的地方，那个文件夹里可能还有别的东西，所以它和指向它的项默认都不勾。": "This program was installed in an unusual place such as Downloads or the desktop. That folder may hold other things, so neither it nor what points into it is ticked by default.",
+  "注册表项 {key} 没有还原：它指向的 {program} 所在的文件夹已经不在了，或者普通程序也能改，用管理员权限把它建回去会让有管理员权限的程序加载或启动放到那里的任何程序": "Registry key {key} was not restored: the folder of {program}, which it points to, is gone or can be changed by normal programs. Recreating it with administrator rights would let programs with administrator rights load or start any program placed there",
+  "如果那个文件夹在回收站里，先把它还原回去，再在这里还原一次。": "If that folder is in the Recycle Bin, restore it first, then restore here again."
 }

@@ -86,7 +86,7 @@ type Backup = { name: string; created: string; count: number; path: string };
 type Leftover = {
   id: string; kind: "folder" | "shortcut" | "task" | "service" | "key" | "value";
   group: "folder" | "shortcut" | "task" | "service" | "startup" | "assoc" | "com" | "settings";
-  path: string; value: string | null; target: string; size: number; files: number; default_on: boolean; why: "" | "beside" | "shared"; admin: boolean;
+  path: string; value: string | null; target: string; size: number; files: number; default_on: boolean; why: "" | "odd" | "beside" | "shared"; admin: boolean;
 };
 type LeftoverSet = { key: string; name: string; when: string; items: Leftover[] };
 type LeftoverResult = { done: number; failed: number; recycled: number; backup: string; messages: string[]; left: number };
@@ -2228,7 +2228,9 @@ function leftLine(i: Leftover) {
       ? ` <span class="tag" title="${esc(t("这个键不只属于这个软件（比如 Windows 自己的 http 协议），所以只删掉指向它的那一部分。默认不勾。"))}">${esc(t("Windows 或共用的项"))}</span>`
       : i.why === "beside" && i.kind !== "folder"
         ? ` <span class="tag" title="${esc(t("它指向软件文件夹旁边一个和软件同名的文件夹，那个文件夹也可能属于别的软件，所以默认不勾。"))}">${esc(t("只在同名文件夹里找到"))}</span>`
-        : "";
+        : i.why === "odd"
+          ? ` <span class="tag" title="${esc(t("这个软件装在下载、桌面这类不常见的地方，那个文件夹里可能还有别的东西，所以它和指向它的项默认都不勾。"))}">${esc(t("不在常见的软件文件夹里"))}</span>`
+          : "";
   return `<div class="mono small" style="word-break:break-all">${esc(where)}${esc(size)}${why}${i.admin ? ` <span class="tag">${esc(t("要管理员权限"))}</span>` : ""}${st ? ` ${statusHtml(st)}` : ""}</div>`;
 }
 

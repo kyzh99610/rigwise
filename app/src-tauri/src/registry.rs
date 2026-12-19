@@ -824,20 +824,28 @@ pub fn restore(name: &str) -> Result<String, String> {
     let (mut ok, mut bad) = (0, 0);
     let mut notes: Vec<String> = Vec::new();
     let elevated = own_rights && util::is_admin();
+    // a key held back because of its program's folder
+    let mut held = false;
     for f in &files {
         let fs_ = f.to_string_lossy().to_string();
-        // a service the elevated app imports runs its ImagePath as SYSTEM: only when that program's
-        // folder is there and only administrators can change it (leftovers.rs `admin_folder`)
+        // a service the elevated app imports runs its ImagePath as SYSTEM, and HKLM's COM servers,
+        // type libraries and App Paths are what elevated programs load and start: only when that
+        // program's folder is there and only administrators can change it (leftovers.rs
+        // `admin_folder`); the folder may be in the Recycle Bin, where it could be put back with
+        // other files in it
         if elevated {
-            let risky: Vec<(String, String)> = crate::leftovers::services_in_reg(f)
-                .into_iter()
-                .filter(|(_, image)| !crate::leftovers::program_folder(image).is_some_and(|d| crate::leftovers::admin_folder(&d)))
-                .collect();
+            let risky: Vec<crate::leftovers::RegProgram> = crate::leftovers::programs_in_reg(f).into_iter().filter(|p| !crate::leftovers::reg_program_safe(p)).collect();
             if !risky.is_empty() {
                 bad += 1;
-                for (name, image) in risky {
-                    notes.push(tr!("服务 {name} 没有还原：它的程序 {image} 所在的文件夹已经不在了，或者普通程序也能改，用管理员权限把它建回去会让放到那里的任何程序以系统权限运行", name, image));
+                for p in risky {
+                    let (name, image) = (p.name, p.program);
+                    notes.push(if p.kind == "service" {
+                        tr!("服务 {name} 没有还原：它的程序 {image} 所在的文件夹已经不在了，或者普通程序也能改，用管理员权限把它建回去会让放到那里的任何程序以系统权限运行", name, image)
+                    } else {
+                        tr!("注册表项 {key} 没有还原：它指向的 {program} 所在的文件夹已经不在了，或者普通程序也能改，用管理员权限把它建回去会让有管理员权限的程序加载或启动放到那里的任何程序", key = name, program = image)
+                    });
                 }
+                held = true;
                 continue;
             }
         }
@@ -857,7 +865,11 @@ pub fn restore(name: &str) -> Result<String, String> {
     let (tok, tbad, tnotes) = crate::leftovers::restore_tasks(&dir, own_rights);
     ok += tok;
     bad += tbad;
+    held |= !tnotes.is_empty();
     notes.extend(tnotes);
+    if held {
+        notes.push(tr!("如果那个文件夹在回收站里，先把它还原回去，再在这里还原一次。"));
+    }
     log(&tr!("注册表还原 {name}：成功 {ok}，失败 {bad}", name, ok, bad));
     for n in &notes {
         log(n);

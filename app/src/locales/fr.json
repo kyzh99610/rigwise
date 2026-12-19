@@ -3900,5 +3900,9 @@
   "服务 {name} 没有还原：它的程序 {image} 所在的文件夹已经不在了，或者普通程序也能改，用管理员权限把它建回去会让放到那里的任何程序以系统权限运行": "Le service {name} n'a pas été restauré : le dossier de son programme {image} n'existe plus ou peut être modifié par des programmes ordinaires. Le recréer avec les droits d'administrateur permettrait à n'importe quel programme placé là de s'exécuter avec les droits système",
   "还原了 {ok} 项，{bad} 项没有还原。{notes}": "{ok} {ok|élément restauré|éléments restaurés}, {bad} non {bad|restauré|restaurés}. {notes}",
   "{path} 有 {size}，放不进回收站：机灵不会以管理员身份把它直接永久删除，用不着的话请在资源管理器里自己删掉": "{path} fait {size} et ne tient pas dans la Corbeille : RigWise ne le supprimera pas définitivement avec les droits d’administrateur. Si vous n’en avez pas besoin, supprimez-le vous-même dans l’Explorateur de fichiers",
-  "{key} 普通程序也能改，或者里面有注册表链接：机灵不以管理员身份删它": "Les programmes ordinaires peuvent modifier {key}, ou elle contient un lien de registre : RigWise ne la supprime pas avec les droits d’administrateur"
+  "{key} 普通程序也能改，或者里面有注册表链接：机灵不以管理员身份删它": "Les programmes ordinaires peuvent modifier {key}, ou elle contient un lien de registre : RigWise ne la supprime pas avec les droits d’administrateur",
+  "不在常见的软件文件夹里": "pas dans un dossier de programmes habituel",
+  "这个软件装在下载、桌面这类不常见的地方，那个文件夹里可能还有别的东西，所以它和指向它的项默认都不勾。": "Ce programme était installé à un endroit inhabituel, comme Téléchargements ou le Bureau. Ce dossier peut contenir d'autres choses : ni lui ni ce qui pointe vers lui n'est coché par défaut.",
+  "注册表项 {key} 没有还原：它指向的 {program} 所在的文件夹已经不在了，或者普通程序也能改，用管理员权限把它建回去会让有管理员权限的程序加载或启动放到那里的任何程序": "La clé de registre {key} n'a pas été restaurée : le dossier de {program}, vers lequel elle pointe, n'existe plus ou peut être modifié par des programmes ordinaires. La recréer avec les droits d'administrateur ferait charger ou lancer par des programmes administrateurs n'importe quel programme placé là",
+  "如果那个文件夹在回收站里，先把它还原回去，再在这里还原一次。": "Si ce dossier est dans la Corbeille, restaurez-le d'abord, puis restaurez de nouveau ici."
 }
