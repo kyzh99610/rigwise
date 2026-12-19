@@ -292,6 +292,11 @@ pub struct Firmware {
     pub model: String,
     /// a brand PC (Dell, Lenovo, HP): its BIOS comes from the PC maker, like a laptop's
     pub brand_pc: bool,
+    /// the AGESA the maker's BIOS release notes name for this BIOS ("DragonRangeFL1 1.0.0.3h"),
+    /// when the BIOS itself writes none where Windows can read it (`NOTED_AGESA`); otherwise empty
+    pub agesa_noted: String,
+    /// where that comes from (translated); empty with `agesa_noted`
+    pub agesa_noted_by: String,
 }
 
 // ------------------------------------------------------------------ AMD's bulletins
@@ -439,6 +444,42 @@ fn date(s: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
 }
 
+/// AGESA versions a maker's own BIOS release notes name, for boards whose BIOS writes none where
+/// Windows can read it (SMBIOS, ACPI): the fixes are then judged by that version instead of by
+/// date. Only from the maker's notes, never guessed; `steps` newest first: from BIOS version on, PI.
+struct NotedAgesa {
+    /// lower-case parts of the SMBIOS baseboard maker, any one matches
+    makers: &'static [&'static str],
+    /// SMBIOS baseboard product, exactly
+    product: &'static str,
+    /// the maker's name as the window shows it
+    maker: &'static str,
+    program: &'static str,
+    steps: &'static [(&'static str, &'static str)],
+}
+
+const NOTED_AGESA: &[NotedAgesa] = &[
+    // Minisforum BD790i (project code DRFXI): Release_Note.txt in Minisforum's DRFXI_1.17_260828A.7z
+    // (read 2026-12-18) lists every BIOS from 0.02 to 1.17 and a PI update only at 1.06
+    // ("Update PI1.0.0.3d") and 1.13 ("Update PI 1.0.0.3h", 2025-09-28); the BIOS reports no AGESA
+    // string, and the image keeps it compressed (no plain "AGESA!V9" in DRFXI.BIN)
+    NotedAgesa { makers: &["meigao", "minisforum", "micro computer (hk)"], product: "DRFXI", maker: "Minisforum", program: "DragonRangeFL1", steps: &[("1.13", "1.0.0.3h"), ("1.06", "1.0.0.3d")] },
+];
+
+/// "1.15" -> [1, 15]; None unless every part is a number.
+fn bios_number(v: &str) -> Option<Vec<u32>> {
+    v.trim().split('.').map(|p| p.parse().ok()).collect()
+}
+
+/// The AGESA this board's BIOS carries by its maker's release notes: (PI string, BIOS version it
+/// came with, maker). None for other boards, unknown BIOS versions and ones older than every step.
+fn noted_agesa(board: &Board) -> Option<(String, &'static str, &'static str)> {
+    let maker = board.maker.to_ascii_lowercase();
+    let n = NOTED_AGESA.iter().find(|n| board.product.trim() == n.product && n.makers.iter().any(|m| maker.contains(m)))?;
+    let have = bios_number(&board.bios_version)?;
+    n.steps.iter().find(|(from, _)| bios_number(from).is_some_and(|f| have >= f)).map(|(from, pi)| (format!("{} {}", n.program, pi), *from, n.maker))
+}
+
 /// Does this BIOS have the fix? `agesa` is `Board.agesa` ("ComboAm5PI 1.3.0.1d", may be empty).
 /// By version when the BIOS's AGESA belongs to a branch AMD lists, or to a newer branch than all of
 /// them (and the BIOS is no older than the fix); otherwise by date, where only "older than the fix"
@@ -553,9 +594,11 @@ fn fixes_seen(cpu: &Cpu, board: &Board, seen: Option<&Seen>) -> Vec<Fix> {
     let mut out = Vec::new();
     let bios = bios_date(&board.bios_date);
     if cpu.vendor.contains("AMD") {
+        let noted = if board.agesa.trim().is_empty() { noted_agesa(board).map(|n| n.0) } else { None };
+        let agesa = noted.as_deref().unwrap_or(&board.agesa);
         for b in BULLETINS {
             let Some(row) = b.rows.iter().find(|r| r.mobile == cpu.mobile && r.cpus.contains(&(cpu.family, cpu.model))) else { continue };
-            let (state, why) = judge(row.pis, &board.agesa, bios, seen);
+            let (state, why) = judge(row.pis, agesa, bios, seen);
             out.push(Fix {
                 id: b.id.into(),
                 name: crate::i18n::t(b.name),
@@ -729,6 +772,18 @@ pub fn firmware(cpu: &Cpu, board: &Board, sm: &[Sm]) -> Firmware {
         site_url,
         model,
         brand_pc,
+        ..noted_fields(cpu, board)
+    }
+}
+
+fn noted_fields(cpu: &Cpu, board: &Board) -> Firmware {
+    match noted_agesa(board).filter(|_| cpu.vendor.contains("AMD") && board.agesa.trim().is_empty()) {
+        Some((pi, since, maker)) => Firmware {
+            agesa_noted_by: tr!("这块主板的 BIOS 不写出 AGESA 版本。按 {maker} 的 BIOS 更新说明，BIOS {since} 起带 {pi}，上面的对照按这个版本判断。", maker, since, pi = pi.as_str()),
+            agesa_noted: pi,
+            ..Default::default()
+        },
+        None => Firmware::default(),
     }
 }
 
@@ -746,6 +801,30 @@ mod tests {
 
     fn states(f: &[Fix]) -> Vec<(&str, &str)> {
         f.iter().map(|x| (x.id.as_str(), x.state.as_str())).collect()
+    }
+
+    #[test]
+    fn minisforum_notes_name_the_agesa() {
+        let b = |v: &str| Board { maker: "Meigao Innovation Technology (Shen Zhen) Co., Ltd".into(), product: "DRFXI".into(), bios_version: v.into(), bios_date: "01/05/2026".into(), ..Default::default() };
+        let cpu = amd(0x19, 0x61, true);
+        assert_eq!(noted_agesa(&b("1.15")).map(|n| (n.0, n.1)), Some(("DragonRangeFL1 1.0.0.3h".to_string(), "1.13")));
+        assert_eq!(noted_agesa(&b("1.12")).map(|n| n.0), Some("DragonRangeFL1 1.0.0.3d".to_string()));
+        assert_eq!(noted_agesa(&b("1.05")), None);
+        assert_eq!(noted_agesa(&b("1.0")), None);
+        // BIOS 1.15 carries PI 1.0.0.3h: both Dragon Range fixes (3e, 3g) by version, not "can't confirm"
+        let f = fixes_seen(&cpu, &b("1.15"), None);
+        assert_eq!(f.len(), 2);
+        assert!(f.iter().all(|x| x.state == "fixed"), "{f:?}");
+        // 1.12 kept 1.0.0.3d from 1.06 although it is dated after AMD's Sinkclose fix
+        let mut old = b("1.12");
+        old.bios_date = "02/13/2025".into();
+        assert!(fixes_seen(&cpu, &old, None).iter().all(|x| x.state == "missing"));
+        // a BIOS that names its own AGESA wins, and other boards get nothing
+        let mut own = b("1.15");
+        own.agesa = "DragonRangeFL1 1.0.0.3d".into();
+        assert!(fixes_seen(&cpu, &own, None).iter().all(|x| x.state == "missing"));
+        let other = Board { maker: "ASUSTeK COMPUTER INC.".into(), product: "DRFXI".into(), bios_version: "1.15".into(), ..Default::default() };
+        assert_eq!(noted_agesa(&other), None);
     }
 
     #[test]

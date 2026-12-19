@@ -2139,6 +2139,8 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     }
     if !b.agesa.is_empty() {
         line("AGESA", &b.agesa);
+    } else if !h.bios.agesa_noted.is_empty() {
+        line("AGESA", &tr!("{v}（按 BIOS 更新说明）", v = h.bios.agesa_noted));
     }
     for f in h.bios.fixes.iter().filter(|f| f.state != "fixed") {
         let state = if f.state == "missing" { tr!("没有修复") } else { tr!("无法确认") };

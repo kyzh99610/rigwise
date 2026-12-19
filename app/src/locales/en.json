@@ -3730,5 +3730,8 @@
   "驱动 {v}（{date}）": "Driver {v} ({date})",
   "驱动 {v}": "Driver {v}",
   "这一行的版本号和安装日期是当初那个安装包的。设备现在用的驱动后来被别的安装包或 Windows 更新换过，以这个为准。": "The version and install date in this row are those of the original installer package. The driver the device uses now was replaced later by another package or by Windows Update; this one is what counts.",
-  "主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过，全部时序（包括换向时序）已在 Ryzen 9 7945HX 上和 HWiNFO 逐项核对过；其他 Ryzen 7000 型号没有逐一验证": "Primary timings were checked against the module's EXPO values on a Ryzen 9 7950X3D, and every timing (turnarounds included) against HWiNFO on a Ryzen 9 7945HX; other Ryzen 7000 models haven't been individually verified"
+  "主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过，全部时序（包括换向时序）已在 Ryzen 9 7945HX 上和 HWiNFO 逐项核对过；其他 Ryzen 7000 型号没有逐一验证": "Primary timings were checked against the module's EXPO values on a Ryzen 9 7950X3D, and every timing (turnarounds included) against HWiNFO on a Ryzen 9 7945HX; other Ryzen 7000 models haven't been individually verified",
+  "这块主板的 BIOS 不写出 AGESA 版本。按 {maker} 的 BIOS 更新说明，BIOS {since} 起带 {pi}，上面的对照按这个版本判断。": "This board's BIOS doesn't report its AGESA version. By {maker}'s BIOS release notes, BIOS {since} and later carry {pi}; the comparison above uses that version.",
+  "AGESA {v}（按 BIOS 更新说明）": "AGESA {v} (from the BIOS release notes)",
+  "{v}（按 BIOS 更新说明）": "{v} (from the BIOS release notes)"
 }
