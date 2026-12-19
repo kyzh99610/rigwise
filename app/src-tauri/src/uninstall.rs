@@ -394,7 +394,7 @@ fn uninstall_report(t: &Target, rep: &Reporter, item: &str) -> Result<Uninstalle
             .filter_map(|r| now.iter().find(|a| a.key_name == r.key_name && a.scope == r.scope && a.x86 == r.x86))
             .map(|a| if a.version.is_empty() { a.name.clone() } else { format!("{} {}", a.name, a.version) })
             .collect();
-        tr!("{name} 的这条安装记录已经删掉了，但已安装列表里还有 {others}：刚才那条可能只是附带的记录，程序本身还在。要卸载它，请再卸载列表里剩下的那一条", name, others = others.join("、"))
+        tr!("{name} 的这条安装记录已经删掉了，但已安装列表里还有 {others}：刚才那条可能只是附带的记录，程序本身还在。要卸载它，请再卸载列表里剩下的那一条", name, others = others.join(&tr!("、")))
     } else if gone {
         tr!("{name} 已经卸载", name)
     } else if !ended {
