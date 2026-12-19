@@ -3691,5 +3691,10 @@
   "查不到更新": "Sin comprobación de actualizaciones",
   "winget 没有这个软件的包，RigWise 查不到它的新版本。请用它自己的“检查更新”，或者去官网下载。": "winget no tiene paquete para este programa, así que RigWise no ve sus versiones nuevas. Usa su propia búsqueda de actualizaciones o descárgalo de su web.",
   "{name}：winget 的完整列表里没对上它（有不止一个软件包可能是它），按名字单独查到 {id}": "{name}: no coincide en la lista completa de winget (más de un paquete podría ser él); se encontró {id} buscando su nombre",
-  "软件扫描：winget 没对上的软件 {marked} 个，按名字又查到 {found} 个，其中有新版的 {n} 个；剩下 {left} 个查不到更新": "Análisis de software: {marked} programas sin coincidencia en winget, {found} encontrados por nombre, {n} de ellos con versión nueva; quedan {left} sin comprobación de actualizaciones"
+  "软件扫描：winget 没对上的软件 {marked} 个，按名字又查到 {found} 个，其中有新版的 {n} 个；剩下 {left} 个查不到更新": "Análisis de software: {marked} programas sin coincidencia en winget, {found} encontrados por nombre, {n} de ellos con versión nueva; quedan {left} sin comprobación de actualizaciones",
+  "Windows 更新记成了失败，可是系统随后还是接手了这个更新，只等重启电脑就装好。不用修复，重启一次就行。": "Windows Update registró esta actualización como fallida, pero después Windows se hizo cargo de ella y solo necesita un reinicio para terminarla. No hay nada que reparar: basta con reiniciar una vez.",
+  "Windows 更新的安装处理部分报的错，微软没有公开这个代码的含义。见过的情况：更新其实已经交给系统，重启电脑后就装好了": "Un error de la parte de Windows Update que entrega una actualización a su instalador; Microsoft no ha publicado qué significa este código. Visto hasta ahora: la actualización ya se había entregado a Windows y quedó instalada con el siguiente reinicio",
+  "先重启电脑，再检查一次更新：这个更新不在列表里了就是已经装好；还在的话再重置更新组件后重试": "Reinicie primero el PC y vuelva a buscar actualizaciones: si ya no aparece en la lista, está instalada; si sigue ahí, restablezca los componentes de actualización y vuelva a intentarlo",
+  "Windows 更新的安装处理部分出错": "Error en la parte de Windows Update que entrega las actualizaciones a sus instaladores",
+  "先重启电脑再重试；不行再重置更新组件，或者从官方目录直接装": "Reinicie primero el PC y vuelva a intentarlo; si no basta, restablezca los componentes de actualización o instálela directamente desde el catálogo oficial"
 }

@@ -3691,5 +3691,10 @@
   "查不到更新": "Mises à jour non vérifiées",
   "winget 没有这个软件的包，RigWise 查不到它的新版本。请用它自己的“检查更新”，或者去官网下载。": "winget n'a pas de paquet pour ce programme, donc RigWise ne voit pas ses nouvelles versions. Utilisez sa propre recherche de mises à jour, ou téléchargez-le sur son site.",
   "{name}：winget 的完整列表里没对上它（有不止一个软件包可能是它），按名字单独查到 {id}": "{name} : non associé dans la liste complète de winget (plusieurs paquets pourraient correspondre) ; {id} trouvé en cherchant son nom",
-  "软件扫描：winget 没对上的软件 {marked} 个，按名字又查到 {found} 个，其中有新版的 {n} 个；剩下 {left} 个查不到更新": "Analyse des logiciels : {marked} programmes non associés par winget, {found} trouvés par leur nom, dont {n} avec une nouvelle version ; {left} restent sans vérification des mises à jour"
+  "软件扫描：winget 没对上的软件 {marked} 个，按名字又查到 {found} 个，其中有新版的 {n} 个；剩下 {left} 个查不到更新": "Analyse des logiciels : {marked} programmes non associés par winget, {found} trouvés par leur nom, dont {n} avec une nouvelle version ; {left} restent sans vérification des mises à jour",
+  "Windows 更新记成了失败，可是系统随后还是接手了这个更新，只等重启电脑就装好。不用修复，重启一次就行。": "Windows Update a enregistré cette mise à jour comme ayant échoué, mais Windows l'a ensuite prise en charge et n'attend plus qu'un redémarrage pour la terminer. Rien à réparer : redémarrez simplement une fois.",
+  "Windows 更新的安装处理部分报的错，微软没有公开这个代码的含义。见过的情况：更新其实已经交给系统，重启电脑后就装好了": "Une erreur de la partie de Windows Update qui transmet une mise à jour à son programme d'installation ; Microsoft n'a pas publié la signification de ce code. Constaté jusqu'ici : la mise à jour avait en fait déjà été confiée à Windows et a été installée au redémarrage suivant",
+  "先重启电脑，再检查一次更新：这个更新不在列表里了就是已经装好；还在的话再重置更新组件后重试": "Redémarrez d'abord le PC, puis recherchez à nouveau les mises à jour : si elle n'est plus dans la liste, elle est installée ; si elle y est encore, réinitialisez les composants de mise à jour et réessayez",
+  "Windows 更新的安装处理部分出错": "Erreur dans la partie de Windows Update qui transmet les mises à jour à leur programme d'installation",
+  "先重启电脑再重试；不行再重置更新组件，或者从官方目录直接装": "Redémarrez d'abord le PC et réessayez ; si cela ne suffit pas, réinitialisez les composants de mise à jour ou installez-la directement depuis le catalogue officiel"
 }

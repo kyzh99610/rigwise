@@ -3691,5 +3691,10 @@
   "查不到更新": "No update check",
   "winget 没有这个软件的包，RigWise 查不到它的新版本。请用它自己的“检查更新”，或者去官网下载。": "winget has no package for this program, so RigWise can't see its new versions. Use its own \"check for updates\", or download it from its website.",
   "{name}：winget 的完整列表里没对上它（有不止一个软件包可能是它），按名字单独查到 {id}": "{name}: not matched in winget's full list (more than one package could be it); found {id} by looking up its name",
-  "软件扫描：winget 没对上的软件 {marked} 个，按名字又查到 {found} 个，其中有新版的 {n} 个；剩下 {left} 个查不到更新": "Software scan: {marked} programs not matched by winget, {found} found by name, {n} of them with a new version; {left} left without an update check"
+  "软件扫描：winget 没对上的软件 {marked} 个，按名字又查到 {found} 个，其中有新版的 {n} 个；剩下 {left} 个查不到更新": "Software scan: {marked} programs not matched by winget, {found} found by name, {n} of them with a new version; {left} left without an update check",
+  "Windows 更新记成了失败，可是系统随后还是接手了这个更新，只等重启电脑就装好。不用修复，重启一次就行。": "Windows Update recorded this as failed, but Windows took over the update afterwards and only needs a restart to finish it. Nothing to repair: just restart once.",
+  "Windows 更新的安装处理部分报的错，微软没有公开这个代码的含义。见过的情况：更新其实已经交给系统，重启电脑后就装好了": "An error from the part of Windows Update that hands an update to its installer; Microsoft hasn't published what this code means. Seen so far: the update had in fact been handed to Windows and was installed by the next restart",
+  "先重启电脑，再检查一次更新：这个更新不在列表里了就是已经装好；还在的话再重置更新组件后重试": "Restart the PC first, then check for updates again: if the update is no longer listed, it is installed; if it still is, reset the update components and try again",
+  "Windows 更新的安装处理部分出错": "Error in the part of Windows Update that hands updates to their installers",
+  "先重启电脑再重试；不行再重置更新组件，或者从官方目录直接装": "Restart the PC first and try again; if that doesn't help, reset the update components or install it straight from the official catalog"
 }
