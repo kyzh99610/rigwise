@@ -558,6 +558,12 @@ pub(crate) fn board_link(board_maker: &str, model_maker: &str, board_product: &s
         site(tr!("华擎官网驱动下载"), "https://www.asrock.com/support/index.asp", false)
     } else if b.contains("biostar") {
         site(tr!("映泰官网驱动下载"), "https://www.biostar.com.tw/app/en/support/download.php", false)
+    } else if b.contains("meigao") || b.contains("minisforum") || b.contains("micro computer (hk)") {
+        // Minisforum (铭凡): the board names the company that makes it (Meigao Innovation Technology
+        // (Shen Zhen)) and the system Minisforum's Hong Kong company ("Micro Computer (HK) Tech
+        // Limited", model "DeskMini Series"). Its "Drivers & Downloads" page lists files by product
+        // name, while the board product is the project code, so the code becomes the name
+        Some((tr!("铭凡官网驱动和 BIOS 下载"), "https://www.minisforum.com/pages/product-info".to_string(), minisforum_model(board_product)))
     } else if b.contains("dell") {
         site(tr!("Dell 官网驱动（或用 SupportAssist）"), "https://www.dell.com/support/home/", true)
     } else if b.contains("lenovo") {
@@ -566,6 +572,16 @@ pub(crate) fn board_link(board_maker: &str, model_maker: &str, board_product: &s
         site(tr!("惠普官网驱动（或用 HP Support Assistant）"), "https://support.hp.com/drivers", true)
     } else {
         None
+    }
+}
+
+/// The product name Minisforum's download page uses for a board that reports its project code:
+/// the BD790i reports "DRFXI" (Minisforum BD790i, 2026-12-18; its BIOS files are named
+/// DRFXI_<version>_<date>, one BIOS for DRFXI and DRFXL). Other codes stay as they are.
+fn minisforum_model(board_product: &str) -> String {
+    match board_product.trim().to_ascii_uppercase().as_str() {
+        "DRFXI" => "BD790i".to_string(),
+        _ => board_product.trim().to_string(),
     }
 }
 
@@ -1382,6 +1398,9 @@ mod tests {
         assert_eq!((url.as_str(), model.as_str()), ("https://www.msi.com/support/download", "B850M POWER (MS-7E83)"));
         let (_, url, model) = board_link("LENOVO", "LENOVO", "3724", "ThinkPad X1 Carbon").unwrap();
         assert_eq!((url.as_str(), model.as_str()), ("https://pcsupport.lenovo.com/", "ThinkPad X1 Carbon"));
+        // Minisforum BD790i (2026-12-18): company names and the project code, not "Minisforum BD790i"
+        let (_, url, model) = board_link("Meigao Innovation Technology (Shen Zhen) Co., Ltd", "Micro Computer (HK) Tech Limited", "DRFXI", "DeskMini Series").unwrap();
+        assert_eq!((url.as_str(), model.as_str()), ("https://www.minisforum.com/pages/product-info", "BD790i"));
         assert!(board_link("Unknown", "Unknown", "X", "Y").is_none());
         // no regional site (".cn", "cn-zh") in any link
         for m in ["ASUS", "MSI", "GIGABYTE", "ASRock", "BIOSTAR", "Dell", "LENOVO", "HP"] {

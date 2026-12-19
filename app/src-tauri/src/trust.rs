@@ -464,7 +464,7 @@ fn installer_urls(yaml: &str) -> Vec<String> {
 }
 
 /// Whether a download address carries the version: "Git-2.56.1.2-64-bit.exe", "v1_5_3", "153".
-fn names_version(url: &str, version: &str) -> bool {
+pub(crate) fn names_version(url: &str, version: &str) -> bool {
     let u = url.to_ascii_lowercase();
     let v = version.trim().to_ascii_lowercase();
     let mut forms = vec![v.clone(), v.replace('.', "_"), v.replace('.', "-")];

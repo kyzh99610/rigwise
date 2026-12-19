@@ -102,7 +102,7 @@ fn entry_key(t: &Target) -> (winreg::HKEY, String) {
     (hive, format!(r"{base}\{}", t.key_name))
 }
 
-fn entry_exists(t: &Target) -> bool {
+pub(crate) fn entry_exists(t: &Target) -> bool {
     let (hive, path) = entry_key(t);
     winreg::RegKey::predef(hive).open_subkey_with_flags(path, winreg::enums::KEY_READ).is_ok()
 }
@@ -174,6 +174,11 @@ fn run_wait(p: &Plan, as_user: bool, temp: Option<&Path>) -> Result<(bool, Optio
 
 /// Uninstall one program of the installed list with its own uninstaller (see the module comment).
 pub fn uninstall(t: &Target, rep: &Reporter) -> Result<String, String> {
+    uninstall_as(t, rep, &t.key_name)
+}
+
+/// `uninstall`, with its progress reported under `item` (the update row of 卸载旧版并装上新版).
+pub fn uninstall_as(t: &Target, rep: &Reporter, item: &str) -> Result<String, String> {
     use winreg::RegKey;
     let list = apps::installed_apps();
     let app = list
@@ -212,7 +217,7 @@ pub fn uninstall(t: &Target, rep: &Reporter) -> Result<String, String> {
         None
     };
     log(&tr!("卸载 {name}：{exe} {args}", name, exe = p.exe.display().to_string(), args = p.args.clone()));
-    rep.send(&t.key_name, "install", &tr!("{name} 的卸载程序已经打开：请在它的窗口里按提示操作，机灵会等它结束", name));
+    rep.send(item, "install", &tr!("{name} 的卸载程序已经打开：请在它的窗口里按提示操作，机灵会等它结束", name));
     let r = run_wait(&p, as_user, temp.as_deref());
     if let Some(d) = &temp {
         let _ = std::fs::remove_dir_all(d);

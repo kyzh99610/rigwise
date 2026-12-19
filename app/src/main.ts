@@ -16,10 +16,12 @@ type AppUpdate = { id: string; name: string; installed: string; available: strin
 type InstalledApp = { name: string; version: string; publisher: string; location: string; install_date: string; size: number; scope: string; x86: boolean; bits: number; dir: string; key_name: string; update_id: string | null; removable: boolean; no_update?: "launcher" | "windows" | "driver" | "self" | "other"; via?: string };
 // staged: apps whose own updater already downloaded a version at least as new as winget's (switched to when the app is closed)
 type StagedApp = { id: string; name: string; installed: string; staged: string; available: string };
-type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; winget_error: string };
+// unchanged: offers whose installer ran before and left the program at its version (winget's number isn't the program's)
+type UnchangedApp = { id: string; name: string; available: string; installed: string; date: string };
+type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; unchanged?: UnchangedApp[]; winget_error: string };
 // action: held back until the user decides (backend trust.rs): "signer" = the publisher changed (value: installer SHA-256),
 // "wait" = newer than the waiting time (value: version)
-type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait"; value: string }; blockers?: Blocker[]; cancelled?: boolean };
+type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait" | "replace"; value: string; same_kind?: string }; blockers?: Blocker[]; cancelled?: boolean };
 /** A running program of the old version that kept an update out (blockers.rs). */
 type Blocker = { pid: number; created: number; exe: string; service: string; label: string };
 type DriverUpdate = { id: string; title: string; maker: string; class: string; category: string; date: string; size: number; size_text: string; older: boolean; current: string };
@@ -424,7 +426,10 @@ async function installVendorTool(tool: string) {
 /** "等你决定" with the button that approves an update the safety checks held back. */
 function allowHtml(id: string, act: NonNullable<ItemResult["action"]>) {
   return `<span class="status warn">${esc(t("等你决定"))}</span>
-       <button class="btn sm" style="margin-top:6px" data-act="item-allow" data-id="${esc(id)}" data-kind="${esc(act.kind)}" data-value="${esc(act.value)}">${esc(act.kind === "signer" ? t("仍然安装") : t("现在就装"))}</button>`;
+       <button class="btn sm" style="margin-top:6px" data-act="item-allow" data-id="${esc(id)}" data-kind="${esc(act.kind)}" data-value="${esc(act.value)}">${esc(act.kind === "signer" ? t("仍然安装") : act.kind === "replace" ? t("卸载旧版并装上新版") : t("现在就装"))}</button>${
+         act.kind === "replace" && act.same_kind
+           ? `<button class="btn sm" style="margin-top:6px" data-act="item-pin" data-id="${esc(id)}" data-value="${esc(act.same_kind)}">${esc(t("先更新到 {v}", { v: act.same_kind }))}</button>`
+           : ""}`;
 }
 
 /** The decision a held update from the last run is waiting for, if any. */
@@ -433,7 +438,7 @@ const heldAction = (id: string) => S.appResults.find((x) => x.id === id && x.act
  *  so after a rescan offers a newer one the old approval would not cover it. */
 const heldFor = (u: AppUpdate) => {
   const a = heldAction(u.id);
-  return a && (a.kind !== "wait" || a.value === u.available) ? a : undefined;
+  return a && (a.kind === "signer" || a.value === u.available) ? a : undefined;
 };
 
 /** `live`: the item is queued or being installed again right now (shown instead of the old outcome). */
@@ -1073,7 +1078,23 @@ async function confirmInUse(list: AppUpdate[]): Promise<AppUpdate[] | null> {
     ok: t("关闭并更新"),
     extra: others.length ? t("只更新其他的（{n} 个）", { n: others.length }) : undefined,
   });
+  if (r === "ok") for (const f of found) closeOk.add(f.id);
   return r === "ok" ? list : r === "extra" ? others : null;
+}
+
+/** Apps whose running programs the user agreed to close (关闭并更新): their own services are stopped
+ *  before their installer starts (apps.rs `stop_own_services`). Used up when they run. */
+const closeOk = new Set<string>();
+/** Apps to update to a version a result offered instead of winget's newest (apps.rs `same_kind_version`). */
+const pinned = new Map<string, string>();
+
+/** 先更新到 …: the newest version in the installed kind of installer, instead of the one that changed kind. */
+async function pinUpdate(id: string, version: string) {
+  const u = S.apps?.updates.find((x) => x.id === id);
+  if (!u) return toast(t("找不到这个软件的更新，请重新扫描"), "bad");
+  if (!(await confirmInUse([u]))?.length) return;
+  pinned.set(id, version);
+  await runAppUpdates([u], true);
 }
 
 /** Apps the user released ("现在就装" / "仍然安装") while another job was running; they start after it. */
@@ -1098,7 +1119,13 @@ async function runAppUpdates(list: AppUpdate[], merge = false) {
   const ids = list.map((u) => u.id);
   startJob("apps", t("更新软件"), S.appStatus, ids, Object.fromEntries(list.map((u) => [u.id, u.name])));
   try {
-    const res = await invoke<ItemResult[]>("update_apps", { ids });
+    const close = ids.filter((id) => closeOk.has(id));
+    const pin = ids.filter((id) => pinned.has(id)).map((id) => [id, pinned.get(id)!]);
+    for (const id of ids) {
+      closeOk.delete(id);
+      pinned.delete(id);
+    }
+    const res = await invoke<ItemResult[]>("update_apps", { ids, close, pin });
     if (merge) {
       const fresh = new Map(res.map((r) => [r.id, r]));
       S.appResults = [...S.appResults.map((r) => fresh.get(r.id) ?? r), ...res.filter((r) => !S.appResults.some((x) => x.id === r.id))];
@@ -1135,6 +1162,7 @@ function bareName(name: string, id: string) {
 }
 
 async function allowHeldUpdate(id: string, kind: string, value: string) {
+  if (kind === "replace") return replaceApp(id);
   const r0 = S.appResults.find((x) => x.id === id);
   const name = r0?.name ?? id;
   const body = kind === "signer"
@@ -1150,6 +1178,38 @@ async function allowHeldUpdate(id: string, kind: string, value: string) {
   const u = S.apps?.updates.find((x) => x.id === id);
   if (!u) return toast(t("找不到这个软件的更新，请重新扫描"), "bad");
   if ((await confirmInUse([u]))?.length) await runAppUpdates([u], true);
+}
+
+/** 卸载旧版并装上新版: the new version comes in another kind of installer, which winget won't put
+ *  over the old one (apps.rs `replace`). */
+async function replaceApp(id: string) {
+  const u = S.apps?.updates.find((x) => x.id === id);
+  if (!u) return toast(t("找不到这个软件的更新，请重新扫描"), "bad");
+  if (!S.sys?.is_admin) return askAdmin(t("卸载旧版并装上新版"));
+  const name = bareName(u.name, id);
+  const r = await modal({
+    title: t("卸载旧版并装上新版？"),
+    body: t("{name} {v} 换成了另一种安装包，没法在旧版 {old} 上直接升级。机灵会：\n\n1. 先下载 {v}，做完全部检查（官方哈希、和已装版本同一个厂商的数字签名、病毒扫描）；\n2. 都通过后，打开旧版自己的卸载程序：请在它的窗口里按提示卸载（设置一般会保留，有的卸载程序会问你）；\n3. 旧版卸掉以后，装上新版。\n\n旧版没卸掉（取消了或失败了）就不装新版，旧版照常能用。请先关掉 {name}，保存好工作。", { name, v: u.available, old: u.installed }),
+    ok: t("卸载旧版并装上新版"),
+  });
+  if (r !== "ok" || S.busy) return;
+  startJob("apps", t("卸载旧版并装上新版"), S.appStatus, [id], { [id]: u.name });
+  try {
+    const res = await invoke<ItemResult>("replace_app", { id });
+    S.appResults = [...S.appResults.filter((x) => x.id !== id), res];
+    toast(res.message, res.ok ? (res.verified ? "ok" : "") : "bad");
+  } catch (e) {
+    if (errText(e) === "NEED_ADMIN") void askAdmin(t("卸载旧版并装上新版"));
+    else toast(errText(e), "bad");
+  } finally {
+    delete S.appStatus[id];
+    await endJob();
+    await refreshReboot();
+    void scanApps();
+    // what the old version's uninstaller left behind shows on the registry and startup pages
+    void scanRegistry();
+    if (!stPending().length) void scanStartup();
+  }
 }
 
 /** 停止 for an app of the running batch or the queue, before its installer starts. A download stops
@@ -1993,6 +2053,8 @@ function pageApps() {
       <td>${appRowAction(u, busy)}</td></tr>`,
       )
       .join("")}</table></div>`;
+  for (const x of a.unchanged ?? [])
+    h += `<div class="note info">${esc(t("{name}：winget 写着有新版本 {available}，但 {date} 装过一次以后还是 {installed}：它的安装程序装上的总是厂商现在的版本，也就是已经装着的这个，winget 的版本号不是这个软件自己的。所以没有列在上面，winget 的版本号变了会再提示。", { name: x.name, available: x.available, date: x.date, installed: x.installed }))}</div>`;
   for (const x of a.staged ?? [])
     h += `<div class="note info">${esc(t("{name} 已经自己下载好新版本 {staged}（现在用的还是 {installed}）：关掉 {name}，也看看右下角托盘，再打开就会换上。winget 上的 {available} 不比它新，所以没有列在上面。", { name: x.name, staged: x.staged, installed: x.installed, available: x.available }))}</div>`;
   if (ign.length)
@@ -2279,7 +2341,7 @@ function catalogHtml(busy: boolean): string {
 /** The name people know a board maker by: SMBIOS has "Micro-Star International Co., Ltd.", "ASUSTeK COMPUTER INC." */
 function shortMaker(m: string): string {
   const k = m.toLowerCase();
-  const known: [string, string][] = [["micro-star", "MSI"], ["asustek", "ASUS"], ["gigabyte", "GIGABYTE"], ["asrock", "ASRock"], ["biostar", "BIOSTAR"]];
+  const known: [string, string][] = [["micro-star", "MSI"], ["asustek", "ASUS"], ["gigabyte", "GIGABYTE"], ["asrock", "ASRock"], ["biostar", "BIOSTAR"], ["meigao", "Minisforum"]];
   return known.find(([key]) => k.includes(key))?.[1] ?? m.replace(/,?\s*(co\.,?\s*)?(ltd|inc|corp(oration)?|llc)\.?$/i, "").trim();
 }
 
@@ -2311,7 +2373,9 @@ function biosHtml(): string {
   const days = f.age_days;
   const age =
     days < 0 ? "" : days < 60 ? t("{n} 天前发布", { n: days }) : days < 730 ? t("约 {n} 个月前发布", { n: Math.round(days / 30.4) }) : t("约 {n} 年前发布", { n: (days / 365).toFixed(1) });
-  const name = pcMaker || !b.product ? b.system || b.product : [shortMaker(b.maker), b.product].filter(Boolean).join(" ");
+  // a board that reports a project code gets the maker's product name first (Minisforum "DRFXI" = BD790i)
+  const product = f.model && b.product && !f.model.includes(b.product) ? `${f.model} (${b.product})` : b.product;
+  const name = pcMaker || !b.product ? b.system || b.product : [shortMaker(b.maker), product].filter(Boolean).join(" ");
   const facts = [
     b.agesa ? `AGESA ${b.agesa}` : "",
     hw.cpu.microcode ? t("微码 {v}", { v: hw.cpu.microcode }) : "",
@@ -3318,6 +3382,7 @@ document.addEventListener("click", async (ev) => {
       break;
     case "clear-app-results": S.appResults = []; render(); break;
     case "item-allow": void allowHeldUpdate(id, el.dataset.kind ?? "", el.dataset.value ?? ""); break;
+    case "item-pin": void pinUpdate(id, el.dataset.value ?? ""); break;
     case "item-close": void closeAndRetry(id); break;
     case "stop-app": void stopApp(id); break;
     case "ignore-registry": {
