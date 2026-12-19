@@ -95,6 +95,8 @@ pub struct Card {
     pub pci: String,
     /// NVIDIA's driver version ("621.47")
     pub nv_driver: Option<String>,
+    /// the ROP count GPU-Z shows for this card, while it runs (`gpuz::card`)
+    pub rops: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -479,8 +481,9 @@ fn rtx50_black(f: &Facts) -> Known {
 
 /// NVIDIA's statement to the press (Feb 2025): under 0.5 % of RTX 5090 / 5090 D / 5070 Ti (later
 /// also 5080) desktop cards shipped with fewer ROPs, ~4 % slower; the board maker replaces them.
-/// No documented NVML / NVAPI call gives the ROP count, so a listed card is "unknown" with how to
-/// check in GPU-Z; laptops weren't affected according to NVIDIA.
+/// No documented NVML / NVAPI call gives the ROP count, so a listed card is decided by the count GPU-Z
+/// publishes while it runs (`gpuz.rs`; 96 on the 9950X PC's MSI RTX 5070 Ti, 2026-12-19), else it is
+/// "unknown" with how to check in GPU-Z; laptops weren't affected according to NVIDIA.
 fn rtx50_rops(f: &Facts) -> Known {
     let k = entry(
         "8b26f0e4",
@@ -496,12 +499,21 @@ fn rtx50_rops(f: &Facts) -> Known {
             "5080" => 112,
             _ => 96,
         };
-        return k.set(
-            "unknown",
-            g.name.clone(),
-            tr!("NVIDIA 确认不到 0.5% 的这几款显卡出厂就少了 ROP 单元，可以找显卡厂商换货。本软件读不到 ROP 数量：用 GPU-Z 看“ROPs/TMUs”一栏，这张卡应该是 {rops}，比它少就联系卖家或显卡厂商。", rops),
-            &[],
-        );
+        return match g.rops {
+            Some(n) if n >= rops => k.set("ok", g.name.clone(), tr!("GPU-Z 读到这张卡有 {n} 个 ROP，是完整的数量（{rops}）", n, rops), &[]),
+            Some(n) => k.set(
+                "bad",
+                g.name.clone(),
+                tr!("GPU-Z 读到这张卡只有 {n} 个 ROP，这款卡应该是 {rops}：就是 NVIDIA 确认的缺 ROP 的那批，性能低约 4%。", n, rops),
+                &[tr!("联系卖家或显卡厂商换货，告诉他们 GPU-Z 的“ROPs/TMUs”一栏只有 {n}（应为 {rops}）", n, rops)],
+            ),
+            None => k.set(
+                "unknown",
+                g.name.clone(),
+                tr!("NVIDIA 确认不到 0.5% 的这几款显卡出厂就少了 ROP 单元，可以找显卡厂商换货。本软件自己读不到 ROP 数量：开着 GPU-Z 时点“重新读取”，就会读 GPU-Z 显示的数量；也可以在 GPU-Z 看“ROPs/TMUs”一栏，这张卡应该是 {rops}，比它少就联系卖家或显卡厂商。", rops),
+                &[],
+            ),
+        };
     }
     match desktop.first() {
         Some((g, _)) => k.set("ok", g.name.clone(), tr!("NVIDIA 公布的受影响型号里没有这张卡"), &[]),
@@ -1155,7 +1167,7 @@ mod tests {
 
     #[test]
     fn graphics() {
-        let card = |name: &str, pci: &str, drv: Option<&str>| Facts { gpus: vec![Card { name: name.into(), pci: pci.into(), nv_driver: drv.map(String::from) }], ..Default::default() };
+        let card = |name: &str, pci: &str, drv: Option<&str>| Facts { gpus: vec![Card { name: name.into(), pci: pci.into(), nv_driver: drv.map(String::from), rops: None }], ..Default::default() };
         // this PC: RTX 5070 on 621.47
         let pc = card("NVIDIA GeForce RTX 5070", r"PCI\VEN_10DE&DEV_2F04&SUBSYS_51701462&REV_A1", Some("621.47"));
         assert_eq!(rtx50_black(&pc).state, "fixed");
@@ -1165,6 +1177,11 @@ mod tests {
         assert_eq!(rtx50_black(&card("NVIDIA GeForce RTX 4090", "", Some("572.16"))).state, "none");
         let k = rtx50_rops(&card("NVIDIA GeForce RTX 5070 Ti", "", Some("621.47")));
         assert!(k.state == "unknown" && k.detail.contains("96"), "{k:?}");
+        // with GPU-Z's count: the 9950X PC's card has all 96, a short card is a defect
+        let ti = |rops| Facts { gpus: vec![Card { rops: Some(rops), ..card("NVIDIA GeForce RTX 5070 Ti", "", Some("621.47")).gpus[0].clone() }], ..Default::default() };
+        assert_eq!(rtx50_rops(&ti(96)).state, "ok");
+        let short = rtx50_rops(&ti(88));
+        assert!(short.state == "bad" && short.detail.contains("88") && short.detail.contains("96"), "{short:?}");
         assert!(rtx50_rops(&card("NVIDIA GeForce RTX 5090 D", "", None)).detail.contains("176"));
         assert_eq!(rtx50_rops(&card("NVIDIA GeForce RTX 5080 Laptop GPU", "", None)).state, "none");
         assert_eq!(rtx50(&"NVIDIA GeForce RTX 5060 Ti #2".to_string()).as_deref(), Some("5060 TI"));

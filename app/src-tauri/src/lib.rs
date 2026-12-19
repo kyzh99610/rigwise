@@ -60,6 +60,7 @@ mod battery;
 mod blockers;
 mod gpudb;
 mod gpuids;
+mod gpuz;
 mod known;
 mod crashfiles;
 
