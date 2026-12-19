@@ -2264,7 +2264,6 @@
   "GDM 关": "GDM désactivé",
   "PCI 配置空间正被其他监控程序占用，稍后再试": "L'espace de configuration PCI est utilisé par un autre programme de surveillance : réessayez dans un instant",
   "AMD 内存控制器（UMC，经 SMN 读取）": "Contrôleur mémoire AMD (UMC, lu via SMN)",
-  "主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过；其他 Ryzen 7000 型号没有逐一验证": "Les timings principaux ont été vérifiés sur un Ryzen 9 7950X3D par rapport aux valeurs EXPO des barrettes ; les autres modèles Ryzen 7000 n'ont pas été vérifiés un par un",
   "主要时序已在 Ryzen 9 5980HX 上和内存条的 SPD 数值核对过；其他 Ryzen 5000 型号没有逐一验证": "Les timings principaux ont été vérifiés sur un Ryzen 9 5980HX par rapport aux valeurs SPD des barrettes ; les autres modèles Ryzen 5000 n'ont pas été vérifiés un par un",
   "主要时序已在 Ryzen 7 8700G 上和 HWiNFO 逐项核对过；其他 Ryzen 8000G 型号没有逐一验证": "Les timings principaux ont été vérifiés un par un avec HWiNFO sur un Ryzen 7 8700G ; les autres modèles Ryzen 8000G n'ont pas été vérifiés un par un",
   "主要时序已在 Ryzen 7 9700X 上和 HWiNFO 逐项核对过；其他 Ryzen 9000 型号没有逐一验证": "Les timings principaux ont été vérifiés un par un avec HWiNFO sur un Ryzen 7 9700X ; les autres modèles Ryzen 9000 n'ont pas été vérifiés un par un",
@@ -3730,5 +3729,6 @@
   "铭凡官网驱动和 BIOS 下载": "Téléchargement de pilotes et du BIOS sur le site de Minisforum",
   "驱动 {v}（{date}）": "Pilote {v} ({date})",
   "驱动 {v}": "Pilote {v}",
-  "这一行的版本号和安装日期是当初那个安装包的。设备现在用的驱动后来被别的安装包或 Windows 更新换过，以这个为准。": "La version et la date d'installation de cette ligne sont celles du paquet d'installation d'origine. Le pilote que le périphérique utilise maintenant a été remplacé depuis par un autre paquet ou par Windows Update ; c'est celui-ci qui compte."
+  "这一行的版本号和安装日期是当初那个安装包的。设备现在用的驱动后来被别的安装包或 Windows 更新换过，以这个为准。": "La version et la date d'installation de cette ligne sont celles du paquet d'installation d'origine. Le pilote que le périphérique utilise maintenant a été remplacé depuis par un autre paquet ou par Windows Update ; c'est celui-ci qui compte.",
+  "主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过，全部时序（包括换向时序）已在 Ryzen 9 7945HX 上和 HWiNFO 逐项核对过；其他 Ryzen 7000 型号没有逐一验证": "Les timings principaux ont été vérifiés sur un Ryzen 9 7950X3D par rapport aux valeurs EXPO des barrettes, et tous les timings (turnarounds compris) par rapport à HWiNFO sur un Ryzen 9 7945HX ; les autres modèles Ryzen 7000 n'ont pas été vérifiés un par un"
 }
