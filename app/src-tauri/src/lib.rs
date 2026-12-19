@@ -2,6 +2,7 @@
 
 #[macro_use]
 mod i18n;
+mod crashlog;
 mod tray;
 mod instance;
 mod elevation;
@@ -1687,6 +1688,7 @@ pub fn run() {
     drop_own_console();
     // renamed in 0.6: bring settings, logs and registry backups over from the old data folder
     util::migrate_old_data();
+    crashlog::install();
     i18n::init();
     if setup_helper {
         std::process::exit(install_pawnio_for_setup());

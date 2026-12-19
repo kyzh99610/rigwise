@@ -199,6 +199,20 @@ fn browser_waiting_in(entry: &(&str, &str, &str, &str)) -> Option<RelaunchApp> {
     })
 }
 
+/// The exe of the Chromium browser behind winget package `id`, if it is installed in its usual folder.
+/// For trust.rs: Edge's MSI, the only uninstall entry Edge has on the 9950X / X870E APEX (winget installed
+/// it, 2026-12-19), names no folder and no exe and its cached package holds no files at all (the setup is
+/// embedded), so the same-publisher check had nothing to compare with.
+pub fn browser_exe(id: &str) -> Option<PathBuf> {
+    let mut bases: Vec<String> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].iter().map(|k| util::env(k)).filter(|b| !b.is_empty()).collect();
+    bases.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    CHROMIUM_BROWSERS
+        .iter()
+        .filter(|e| e.0.eq_ignore_ascii_case(id))
+        .flat_map(|e| bases.iter().map(move |b| Path::new(b).join(e.2).join(e.3)))
+        .find(|p| p.is_file())
+}
+
 /// The browser behind winget package `id`, if its new version waits for it to be opened again.
 fn browser_waits(id: &str) -> Option<RelaunchApp> {
     CHROMIUM_BROWSERS.iter().filter(|e| e.0.eq_ignore_ascii_case(id)).find_map(browser_waiting_in)

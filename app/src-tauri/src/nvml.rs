@@ -159,7 +159,8 @@ fn load() -> Option<Lib> {
     unsafe {
         let init = sym::<unsafe extern "C" fn() -> i32>(lib, "nvmlInit_v2");
         if init.is_none_or(|f| f() != 0) {
-            // freed, so the first read after a driver install loads the new driver's copy
+            // freed; NVIDIA's loader stays mapped anyway once it has loaded a driver's nvml.dll
+            // (see `DriverSwap`)
             let _ = FreeLibrary(lib);
             return None;
         }
@@ -248,8 +249,14 @@ fn with_lib<R>(f: impl FnOnce(&Lib) -> R) -> Option<R> {
 /// RigWise: BD790i with an RTX 4080, 616.56 → 621.47 (2026-12-18), access violation in the old
 /// nvml.dll 2.5 minutes into the install, from the background monitor's once-a-second read (the
 /// installer finished on its own). Taking it waits for calls in progress, then shuts both
-/// libraries down and unloads them; while it is held every read returns nothing at once, and the
-/// first read after it is dropped loads the new driver's copies.
+/// libraries down; while it is held every read returns nothing at once. NVAPI is unloaded and the
+/// first read after the swap loads the new driver's copy. NVML is not: System32's nvml.dll is
+/// NVIDIA's loader (the driver's nvml_loader.dll), which loads the running driver's nvml.dll from
+/// the DriverStore on its first init, and neither leaves the process after nvmlShutdown and
+/// FreeLibrary, so after the swap NVML initializes the old driver's copy again. That copy works
+/// against the new driver: 616.56's nvml.dll under 621.47, init 0 and one device (Ryzen 9 9950X /
+/// RTX 5070 Ti, 2026-12-19, where the old copy was still loaded when RigWise crashed 16 s after the
+/// install, cause not found: see crashlog.rs).
 pub struct DriverSwap {
     _nvml: RwLockWriteGuard<'static, State>,
     _nvapi: crate::nvapi::Closed,

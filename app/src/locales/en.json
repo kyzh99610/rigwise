@@ -1399,6 +1399,8 @@
   "⚠ AMD 安装管理器 20 分钟还没装完，机灵不再等它；它装完后可能要重启电脑": "⚠ AMD Install Manager hasn't finished after 20 minutes; RigWise stops waiting for it. It may need a restart once it is done",
   "ℹ AMD 安装管理器接着装的驱动要重启电脑才能生效": "ℹ A driver AMD Install Manager installed afterwards needs a restart to take effect",
   "已更新到 {v}；AMD 安装管理器接着装的驱动要重启电脑才能完成": "Updated to {v}; a driver AMD Install Manager installed afterwards needs a restart to finish",
+  "ℹ 这些设备要重启电脑后才用上新驱动：{devices}": "ℹ These devices use their new driver only after a restart: {devices}",
+  "已更新到 {v}，重启电脑后新驱动才生效": "Updated to {v}; the new drivers take effect after a restart",
   "AMD 显卡驱动更新": "AMD graphics driver update",
   "正在从 AMD 官网下载 {name}（约 {size}）…": "Downloading {name} from amd.com (about {size})…",
   "下载的文件大小（{got}）和 AMD 官网页面上写的（{page} MB）不一样，已拒绝安装": "The downloaded file's size ({got}) differs from what AMD's page says ({page} MB), so the installation was refused",
