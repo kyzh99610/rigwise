@@ -2,6 +2,7 @@
 
 #[macro_use]
 mod i18n;
+mod crashlog;
 mod tray;
 mod instance;
 mod elevation;
@@ -59,8 +60,10 @@ mod battery;
 mod blockers;
 mod gpudb;
 mod gpuids;
+mod gpuz;
 mod known;
 mod crashfiles;
+mod leftovers;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
@@ -875,13 +878,69 @@ async fn install_vendor_tool(app: AppHandle, state: State<'_, AppState>, tool: S
 
 /// 卸载 on the installed-programs list: the program's own uninstaller with its window (uninstall.rs).
 #[tauri::command]
-async fn uninstall_app(app: AppHandle, state: State<'_, AppState>, target: uninstall::Target) -> Result<String, String> {
+async fn uninstall_app(app: AppHandle, state: State<'_, AppState>, target: uninstall::Target) -> Result<uninstall::Uninstalled, String> {
     let guard = begin(&state, tr!("卸载软件"))?;
     blocking(move || {
         let _g = guard;
         uninstall::uninstall(&target, &Reporter::new(&app, "uninstall"))
     })
     .await?
+}
+
+/// 卸载残留 on the 卸载软件 page: what the programs RigWise uninstalled left behind (leftovers.rs).
+#[tauri::command]
+async fn scan_leftovers() -> Result<Vec<leftovers::LeftoverSet>, String> {
+    blocking(leftovers::scan).await
+}
+
+#[derive(Serialize)]
+struct LeftoverOutcome {
+    confirm: Option<String>,
+    restore_point: String,
+    result: Option<leftovers::CleanResult>,
+}
+
+/// Remove the ticked leftovers of one program. Registry items, tasks and services get a restore
+/// point first, as the registry page does (`registry`: the window says whether any are ticked).
+#[tauri::command]
+async fn clean_leftovers(app: AppHandle, state: State<'_, AppState>, key: String, ids: Vec<String>, skip_restore_point: bool) -> Result<LeftoverOutcome, String> {
+    let guard = begin(&state, tr!("清理卸载残留"))?;
+    blocking(move || {
+        let _g = guard;
+        let s = settings::load();
+        let rep = Reporter::new(&app, "leftovers");
+        let mut rp_msg = String::new();
+        let mut confirm: Option<String> = None;
+        // asked by `clean` only when what is still found includes registry items, tasks or services
+        let res = leftovers::clean(&key, &ids, &rep, &mut || {
+            if !s.restore_point || skip_restore_point {
+                return true;
+            }
+            if !util::is_admin() {
+                confirm = Some(tr!("现在是普通权限，没法创建系统还原点。每一项注册表删除前都会先导出 .reg 备份（可以在“注册表”页还原），文件夹会移到回收站。仍然继续吗？（以管理员身份重新打开就能同时创建还原点）"));
+                return false;
+            }
+            rep.send("restore", "restore", &tr!("正在创建系统还原点…"));
+            let rp = system::create_restore_point(&tr!("RigWise 清理卸载残留之前"));
+            if !rp.ok {
+                confirm = Some(rp.message);
+                return false;
+            }
+            rp_msg = rp.message;
+            true
+        })?;
+        Ok(match res {
+            Some(r) => LeftoverOutcome { confirm: None, restore_point: rp_msg, result: Some(r) },
+            None => LeftoverOutcome { confirm, restore_point: String::new(), result: None },
+        })
+    })
+    .await?
+}
+
+/// 不用了 on a program's leftovers: stop looking for them.
+#[tauri::command]
+fn forget_leftovers(key: String) {
+    leftovers::forget(&key);
 }
 
 /// 安装 on a peripheral card (guide.rs): a brand app with a checked signer that isn't installed yet.
@@ -1071,6 +1130,12 @@ async fn crash_files_dismiss(boot_ms: i64) -> Result<(), String> {
 #[tauri::command]
 fn crash_files_reveal(path: String) -> Result<String, String> {
     crashfiles::reveal(&path)
+}
+
+/// 显示 on a leftover note after an uninstall: the program folder the uninstaller didn't empty.
+#[tauri::command]
+fn uninstall_reveal(path: String) -> Result<String, String> {
+    uninstall::reveal(&path)
 }
 
 // ------------------------------------------------------------------ startup items
@@ -1678,6 +1743,12 @@ pub fn run() {
     // The installer's PawnIO page runs `RigWise.exe --install-pawnio`: a one-shot helper without a
     // window, so it takes no part in the single-instance check below.
     let setup_helper = std::env::args().skip(1).any(|a| a == "--install-pawnio");
+    // The elevated app moves files in the user's profile to the Recycle Bin through a normal-rights
+    // copy of itself (leftovers.rs): one-shot, no window, no single-instance check either.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--recycle") {
+        std::process::exit(leftovers::recycle_helper(args.get(i + 1)));
+    }
     // Only one copy: a second launch brings the running window to the front and quits here,
     // before any startup work (data migration, leftover sweep, scans, PawnIO).
     if !setup_helper && !instance::claim() {
@@ -1687,6 +1758,7 @@ pub fn run() {
     drop_own_console();
     // renamed in 0.6: bring settings, logs and registry backups over from the old data folder
     util::migrate_old_data();
+    crashlog::install();
     i18n::init();
     if setup_helper {
         std::process::exit(install_pawnio_for_setup());
@@ -1787,6 +1859,7 @@ pub fn run() {
             crash_files_delete,
             crash_files_dismiss,
             crash_files_reveal,
+            uninstall_reveal,
             get_language_info,
             get_translations,
             set_language,
@@ -1825,6 +1898,9 @@ pub fn run() {
             install_peripheral_app,
             install_new_major,
             uninstall_app,
+            scan_leftovers,
+            clean_leftovers,
+            forget_leftovers,
             rescan_devices,
             open_settings,
             hw_info,
@@ -2050,7 +2126,7 @@ mod live {
         for d in &r.wu_drivers { println!("  DRV [{}] {} | {} | {} | {} | {} | older={} {}", d.category, d.title, d.maker, d.class, d.date, d.size_text, d.older, d.current); }
         for s in &r.system_updates { println!("  SYS {} | {} | {} | opt={} big={} | {}", s.title, s.kb, s.size_text, s.optional, s.big, s.category); }
         for g in &r.gpus { println!("  GPU {} | {} | installed={} latest={} upd={} | {} | {}", g.name, g.vendor, g.installed, g.latest, g.update_available, g.note, g.download_url); }
-        for p in &r.problem_devices { println!("  PROBLEM {} code={} {}", p.name, p.code, p.meaning); }
+        for p in &r.problem_devices { println!("  PROBLEM {} code={} {} {}", p.name, p.code, p.meaning, p.usb_place); }
         for g in &r.groups {
             println!("  GROUP {} ({} devices, {} updates)", g.name, g.devices.len(), g.updates);
             for d in &g.devices { println!("     - {} | {} | {} | {} | {}y inbox={}", d.name, d.provider, d.version, d.date, d.years, d.inbox); }

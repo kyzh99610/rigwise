@@ -1858,6 +1858,9 @@ pub fn info() -> HwInfo {
 }
 
 fn known_facts(cpu: &Cpu, board: &Board, gpus: &[GpuInfo], d: crate::known::Devices) -> crate::known::Facts {
+    // GPU-Z's ROP count for the card it shows, while it runs; not used when two cards share its ids
+    let gz = crate::gpuz::card();
+    let rops_of = |pci: &str| gz.as_ref().filter(|c| c.matches(pci) && gpus.iter().filter(|o| c.matches(&o.pci)).count() == 1).and_then(|c| c.rops);
     crate::known::Facts {
         intel: cpu.vendor == "GenuineIntel",
         amd: cpu.vendor == "AuthenticAMD",
@@ -1881,7 +1884,12 @@ fn known_facts(cpu: &Cpu, board: &Board, gpus: &[GpuInfo], d: crate::known::Devi
         disks: d.disks,
         gpus: gpus
             .iter()
-            .map(|g| crate::known::Card { name: g.name.clone(), pci: g.pci.clone(), nv_driver: if g.vendor == "NVIDIA" { system::nvidia_friendly(&g.driver_raw) } else { None } })
+            .map(|g| crate::known::Card {
+                name: g.name.clone(),
+                pci: g.pci.clone(),
+                nv_driver: if g.vendor == "NVIDIA" { system::nvidia_friendly(&g.driver_raw) } else { None },
+                rops: rops_of(&g.pci),
+            })
             .collect(),
         build: crate::disk::windows_build(),
     }

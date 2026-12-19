@@ -1,8 +1,9 @@
 //! 卸载 on the installed-programs list (软件更新 page): the program's own uninstaller, with its
 //! window, the way Windows' Installed apps page runs it, then a check that the entry is gone.
-//! Nothing is removed silently and nothing is removed by RigWise itself: the uninstaller asks
-//! its own questions, the user may cancel it, and leftovers it misses (an uninstall entry
-//! pointing at nothing) are for the registry page, with its .reg backup.
+//! Nothing is removed silently: the uninstaller asks its own questions and the user may cancel it.
+//! What it leaves behind (data folders, its updater, tasks, file types, COM registrations …) is
+//! remembered and listed as 卸载残留 (leftovers.rs), removed only on the user's click, with a .reg
+//! backup and the Recycle Bin.
 //!
 //! - MSI products run `msiexec /X{ProductCode}` from System32 (Windows Installer's own question
 //!   and restore point), whatever their UninstallString says (/I opens the repair dialog).
@@ -12,6 +13,7 @@
 //! - The elevated app gives an uninstaller a fresh TEMP in its admin-only folder: NSIS and Inno
 //!   uninstallers copy themselves to %TEMP% and run that copy, which a normal-rights program could
 //!   swap in the user's own %TEMP%.
+//! - Every uninstaller starts in System32, not in its own folder, which it could then not delete.
 //! - The uninstaller joins a job object before it runs and RigWise waits until every process it
 //!   started has ended (the NSIS copy outlives the uninstaller that started it), at most 2 h;
 //!   nothing is ever killed.
@@ -20,10 +22,18 @@
 //! - What the uninstaller left for Windows to delete at the next restart (files in use, its own
 //!   folders) is named in the result, and so is a queued folder that will stay because files
 //!   nobody queued are still in it (`at_restart`).
+//! - A wrapper that only hands the uninstall to an MSI product (Advanced Installer's "… /x {code}")
+//!   but sits in a folder normal-rights programs can change is replaced by `msiexec /X{code}` when
+//!   Windows Installer has that product installed for the machine (`msi_instead`).
+//! - An entry gone while another entry of the same name stays is reported with that entry
+//!   (`Uninstalled.remaining`): the one removed may have been a side record (ASUS Armoury Crate's
+//!   InstallShield "GameFirst" record, whose uninstaller removes only itself, 9700X workstation,
+//!   2026-12-19).
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::apps;
@@ -31,11 +41,78 @@ use crate::progress::Reporter;
 use crate::util::{self, log};
 
 /// What the window asks to uninstall: one entry of the installed list, as it showed it.
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 pub struct Target {
     pub key_name: String,
     pub scope: String,
     pub x86: bool,
+}
+
+/// Files an uninstaller left in the program's own folder (the entry's InstallLocation, else the
+/// uninstaller's folder). MathWorks' uninstaller runs from MATLAB's `bin\win64` and leaves itself
+/// and its components there: R2025b kept 3981 files, 644 MB, with its entry gone (5980HX laptop,
+/// 2026-12-19). RigWise deletes none of it: the window names the folder and offers 显示.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Leftover {
+    pub dir: String,
+    pub files: u64,
+    pub size: u64,
+    /// every one of them is queued for deletion at the next restart (PendingFileRenameOperations)
+    pub at_restart: bool,
+}
+
+/// Folders a leftover note named, the only ones `reveal` opens.
+static NOTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// A folder worth a leftover note: the program's own, never a shared one (Program Files, Windows,
+/// the profile …) or an installer's cache (an MSI product's or InstallShield's, which Windows and
+/// other products use too).
+fn own_dir(dir: &str) -> Option<PathBuf> {
+    let d = util::expand_env(dir.trim().trim_matches('"'));
+    let d = d.trim().trim_end_matches(['\\', '/']);
+    let p = PathBuf::from(d);
+    let low = format!("{}\\", d.replace('/', "\\").to_lowercase());
+    let cache = ["\\package cache\\", "\\installshield installation information\\", "\\windows\\installer\\"];
+    (p.is_absolute() && !apps::is_shared_dir(d) && !cache.iter().any(|c| low.contains(c))).then_some(p)
+}
+
+/// At most this many files are counted; a folder with more gets no note (its count would be wrong).
+const LEFTOVER_MAX_FILES: u64 = 200_000;
+
+/// What is left in `dir` (files and their size; links and junctions not followed). None when it
+/// holds no file (empty folders are left alone silently: Copilot leaves three) or too many to count.
+fn leftover(dir: &Path, pending: &HashSet<String>) -> Option<Leftover> {
+    let (mut files, mut size, mut all_pending) = (0u64, 0u64, true);
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(e.path());
+                continue;
+            }
+            files += 1;
+            if files > LEFTOVER_MAX_FILES {
+                return None;
+            }
+            size += e.metadata().map(|m| m.len()).unwrap_or(0);
+            all_pending &= pending.contains(&e.path().to_string_lossy().to_lowercase());
+        }
+    }
+    (files > 0).then(|| Leftover { dir: dir.display().to_string(), files, size, at_restart: all_pending })
+}
+
+/// Shows a folder a leftover note named in Explorer.
+pub fn reveal(path: &str) -> Result<String, String> {
+    let known = NOTED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|d| d == path);
+    if !known {
+        return Err(tr!("请重新检查后再操作"));
+    }
+    crate::space::show_in_explorer(path)
 }
 
 /// How an uninstaller is started: the exe and the rest of the command line as written.
@@ -44,6 +121,16 @@ pub(crate) struct Plan {
     pub exe: PathBuf,
     pub args: String,
     pub msi: bool,
+}
+
+/// The result of an uninstall whose entry is gone: what the window shows, and the entries of the
+/// same name that are still installed (empty normally).
+#[derive(Serialize, Clone, Debug)]
+pub struct Uninstalled {
+    pub message: String,
+    pub remaining: Vec<Target>,
+    /// files the uninstaller left in the program's own folder
+    pub leftover: Option<Leftover>,
 }
 
 /// Programs that must not be uninstalled from here (compared by DisplayName).
@@ -61,7 +148,7 @@ fn product_code(s: &str) -> Option<String> {
 /// for an MSI product. None when there is nothing to run.
 pub(crate) fn plan(uninstall: &str, windows_installer: bool, key_name: &str) -> Option<Plan> {
     let sys32 = PathBuf::from(util::windir()).join("System32");
-    let msi = |code: String| Plan { exe: sys32.join("msiexec.exe"), args: format!("/X{code}"), msi: true };
+    let msi = msiexec_x;
     if windows_installer && apps::is_guid_key(key_name) {
         return Some(msi(key_name.to_uppercase()));
     }
@@ -71,6 +158,45 @@ pub(crate) fn plan(uninstall: &str, windows_installer: bool, key_name: &str) -> 
         return product_code(&args).map(msi);
     }
     Some(Plan { exe, args, msi: false })
+}
+
+/// Windows Installer's own uninstall of a product: System32's msiexec, /X with the product code.
+fn msiexec_x(code: String) -> Plan {
+    Plan { exe: PathBuf::from(util::windir()).join("System32").join("msiexec.exe"), args: format!("/X{code}"), msi: true }
+}
+
+/// Whether Windows Installer has the product installed for the whole machine: it says so
+/// (MsiQueryProductStateW) and the product has its own uninstall entry under HKLM.
+fn machine_msi(code: &str) -> bool {
+    use windows::Win32::System::ApplicationInstallationAndServicing::{MsiQueryProductStateW, INSTALLSTATE_DEFAULT};
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+    if unsafe { MsiQueryProductStateW(&windows::core::HSTRING::from(code)) } != INSTALLSTATE_DEFAULT {
+        return false;
+    }
+    let hklm = winreg::RegKey::predef(HKEY_LOCAL_MACHINE);
+    [apps::UNINSTALL, apps::UNINSTALL_WOW]
+        .iter()
+        .any(|base| hklm.open_subkey_with_flags(format!(r"{base}\{code}"), KEY_READ).is_ok_and(|k| apps::reg_u32(&k, "WindowsInstaller") == 1))
+}
+
+/// For an uninstaller RigWise won't run elevated (its folder is one normal-rights programs can
+/// change): msiexec for the MSI product its command names, when that product is installed for
+/// the machine. Advanced Installer keeps its wrapper in %ProgramData%\Caphyon, where Users may
+/// write, and the wrapper only hands "/x {code}" to Windows Installer (ASUS GameFirst 6.2.15.0,
+/// whose MSI writes that entry itself, 9700X workstation, 2026-12-19).
+fn msi_instead(p: &Plan, installed: impl Fn(&str) -> bool) -> Option<Plan> {
+    let code = product_code(&p.args)?;
+    installed(&code).then(|| msiexec_x(code))
+}
+
+/// The other entries of the installed list with the name of the one just removed (trademark
+/// signs, spaces and case aside), as the window keys them.
+fn same_name(list: &[apps::InstalledApp], name: &str, removed: &Target) -> Vec<Target> {
+    let want = apps::plain_name(name);
+    list.iter()
+        .filter(|a| apps::plain_name(&a.name) == want && !(a.key_name == removed.key_name && a.scope == removed.scope && a.x86 == removed.x86))
+        .map(|a| Target { key_name: a.key_name.clone(), scope: a.scope.clone(), x86: a.x86 })
+        .collect()
 }
 
 /// Exe and arguments of a command line. A quoted exe ends at its quote; an unquoted one at the
@@ -120,7 +246,12 @@ fn run_wait(p: &Plan, as_user: bool, temp: Option<&Path>) -> Result<(bool, Optio
     use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation, QueryInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION};
     use windows::Win32::System::Threading::{GetExitCodeProcess, ResumeThread, CREATE_SUSPENDED};
 
-    let dir = p.exe.parent().unwrap_or(Path::new("."));
+    // started in System32, never in its own folder: a process's working folder can't be deleted
+    // while it runs, so Copilot 159's uninstaller (Chromium's setup.exe) deleted every file, could
+    // not delete its empty Installer folder, which its own first process was waiting in, and ended
+    // with 20 (UNINSTALL_FAILED), leaving Copilot\Application\159.0.4402.55\Installer behind
+    let sys32 = PathBuf::from(util::windir()).join("System32");
+    let dir = sys32.as_path();
     let job = unsafe { CreateJobObjectW(None, windows::core::PCWSTR::null()) }.map_err(|e| e.to_string())?;
     let job = crate::elevation::Owned(job);
     // the first process, for its exit code: started with the user's token, or by Command
@@ -177,12 +308,16 @@ fn run_wait(p: &Plan, as_user: bool, temp: Option<&Path>) -> Result<(bool, Optio
 }
 
 /// Uninstall one program of the installed list with its own uninstaller (see the module comment).
-pub fn uninstall(t: &Target, rep: &Reporter) -> Result<String, String> {
-    uninstall_as(t, rep, &t.key_name)
+pub fn uninstall(t: &Target, rep: &Reporter) -> Result<Uninstalled, String> {
+    uninstall_report(t, rep, &t.key_name)
 }
 
 /// `uninstall`, with its progress reported under `item` (the update row of 卸载旧版并装上新版).
 pub fn uninstall_as(t: &Target, rep: &Reporter, item: &str) -> Result<String, String> {
+    uninstall_report(t, rep, item).map(|u| u.message)
+}
+
+fn uninstall_report(t: &Target, rep: &Reporter, item: &str) -> Result<Uninstalled, String> {
     use winreg::RegKey;
     let list = apps::installed_apps();
     let app = list
@@ -190,6 +325,8 @@ pub fn uninstall_as(t: &Target, rep: &Reporter, item: &str) -> Result<String, St
         .find(|a| a.key_name == t.key_name && a.scope == t.scope && a.x86 == t.x86)
         .ok_or_else(|| tr!("找不到这个软件了，请重新扫描"))?;
     let name = app.name.clone();
+    // the program's folder, read now: the entry is gone afterwards
+    let own = own_dir(&app.dir);
     if !app.removable {
         return Err(tr!("{name} 不能在这里卸载", name));
     }
@@ -206,7 +343,17 @@ pub fn uninstall_as(t: &Target, rep: &Reporter, item: &str) -> Result<String, St
     // have swapped that exe or put a DLL beside it; one in a folder users can write (Steam's, whose
     // games all uninstall through steam.exe) runs with the user's normal rights instead
     let dir = p.exe.parent().map(|d| d.to_path_buf()).unwrap_or_default();
-    let exposed = admin && !user_entry && !(util::admin_only(&p.exe) == Some(true) && util::admin_only(&dir) == Some(true));
+    let mut exposed = admin && !user_entry && !(util::admin_only(&p.exe) == Some(true) && util::admin_only(&dir) == Some(true));
+    // a wrapper that only hands the uninstall to an installed MSI product: Windows Installer does
+    // it from its own admin-only cache instead, elevated
+    let p = match if exposed { msi_instead(&p, machine_msi) } else { None } {
+        Some(m) => {
+            log(&tr!("卸载 {name}：卸载程序 {exe} 所在的文件夹普通程序也能改，改用 Windows Installer 卸载它指向的安装包 {code}", name, exe = p.exe.display().to_string(), code = m.args.trim_start_matches("/X").to_string()));
+            exposed = false;
+            m
+        }
+        None => p,
+    };
     if exposed {
         log(&tr!("卸载 {name}：卸载程序 {exe} 所在的文件夹普通程序也能改，只用普通权限运行它", name, exe = p.exe.display().to_string()));
     }
@@ -240,7 +387,21 @@ pub fn uninstall_as(t: &Target, rep: &Reporter, item: &str) -> Result<String, St
         }
     })?;
     let gone = !entry_exists(t);
-    let msg = if gone {
+    let now = if gone { apps::installed_apps() } else { vec![] };
+    let remaining = same_name(&now, &name, t);
+    if gone && remaining.is_empty() {
+        // what its own uninstaller left behind is looked for on the 卸载软件 page (leftovers.rs); not
+        // when only a side record went and the program stays (GameFirst): its folder is no leftover
+        crate::leftovers::remember(app, (!p.msi).then_some(p.exe.as_path()));
+    }
+    let msg = if !remaining.is_empty() {
+        let others: Vec<String> = remaining
+            .iter()
+            .filter_map(|r| now.iter().find(|a| a.key_name == r.key_name && a.scope == r.scope && a.x86 == r.x86))
+            .map(|a| if a.version.is_empty() { a.name.clone() } else { format!("{} {}", a.name, a.version) })
+            .collect();
+        tr!("{name} 的这条安装记录已经删掉了，但已安装列表里还有 {others}：刚才那条可能只是附带的记录，程序本身还在。要卸载它，请再卸载列表里剩下的那一条", name, others = others.join(&tr!("、")))
+    } else if gone {
         tr!("{name} 已经卸载", name)
     } else if !ended {
         tr!("等了 2 小时卸载程序还没结束，机灵不再等了。{name} 还在已安装列表里", name)
@@ -265,7 +426,30 @@ pub fn uninstall_as(t: &Target, rep: &Reporter, item: &str) -> Result<String, St
     };
     log(&tr!("卸载 {name}：{msg}（返回 {code}）", name, msg = msg.clone(), code = code.map(|c| c.to_string()).unwrap_or_else(|| "-".into())));
     if done {
-        Ok(msg)
+        // a side record removed while the program stays (`remaining`), or a folder another entry
+        // still uses, is no leftover of an uninstalled program
+        let in_use = |d: &Path| {
+            let dl = lower(d);
+            now.iter().filter_map(|a| own_dir(&a.dir)).any(|o| inside(&lower(&o), &dl) || inside(&dl, &lower(&o)))
+        };
+        let leftover = if gone && remaining.is_empty() {
+            own.as_deref().filter(|d| !in_use(d)).and_then(|d| leftover(d, &queued_after.iter().map(|s| s.to_lowercase()).collect()))
+        } else {
+            None
+        };
+        if let Some(l) = &leftover {
+            let (dir, n, size) = (l.dir.clone(), l.files, util::fmt_size(l.size));
+            log(&if l.at_restart {
+                tr!("卸载 {name}：{dir} 里还剩 {n} 个文件（{size}），重启电脑时会删掉", name, dir, n, size)
+            } else {
+                tr!("卸载 {name}：{dir} 里还剩 {n} 个文件（{size}）", name, dir, n, size)
+            });
+            let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
+            if !noted.contains(&l.dir) {
+                noted.push(l.dir.clone());
+            }
+        }
+        Ok(Uninstalled { message: msg, remaining, leftover })
     } else {
         Err(msg)
     }
@@ -431,6 +615,49 @@ fn restart_note(msg: String, r: &AtRestart) -> String {
 mod tests {
     use super::*;
 
+    /// PendingFileRenameOperations as Windows 11 26340 writes it (CCleaner's uninstaller queued
+    /// these, 2026-12-19): deletes have an empty target, a rename a "!\??\" one.
+    #[test]
+    fn pending_deletes_parse() {
+        let v = "*1\\??\\C:\\Program Files\\Common Files\\Piriform\\Icarus\\piriform-ccl\\icarus.exe.to_delete.1797665569\0\0\\??\\C:\\old.dll\0!\\??\\C:\\new.dll\0*2\\??\\C:\\WINDOWS\\SystemTemp\\error_codes.json\0\0";
+        let words: Vec<u16> = v.encode_utf16().collect();
+        let p: HashSet<String> = parse_pending(&words).iter().map(|s| s.to_lowercase()).collect();
+        assert!(p.contains(r"c:\program files\common files\piriform\icarus\piriform-ccl\icarus.exe.to_delete.1797665569"));
+        assert!(p.contains(r"c:\windows\systemtemp\error_codes.json"));
+        assert!(!p.contains(r"c:\old.dll"), "a rename is no delete");
+        assert_eq!(p.len(), 2);
+    }
+
+    #[test]
+    fn leftover_folder() {
+        let pf = util::env("ProgramFiles");
+        assert!(own_dir(&format!(r"{pf}\MATLAB\R2025b")).is_some());
+        assert!(own_dir(r#""C:\Program Files\Tencent\Weixin""#).is_some(), "quoted, as WeChat writes it");
+        assert!(own_dir(&pf).is_none(), "Program Files itself");
+        assert!(own_dir(&format!(r"{pf}\")).is_none());
+        assert!(own_dir(&format!(r"{}\System32", util::windir())).is_none());
+        assert!(own_dir(r"C:\ProgramData\Package Cache\{45e335f3-c807-43b8-9ed1-43666cfcf939}").is_none());
+        assert!(own_dir(r"C:\Program Files (x86)\InstallShield Installation Information\{e6b22324-e9fb-44d0-90db-c5448717f39f}").is_none());
+        assert!(own_dir("").is_none());
+        assert!(own_dir("relative\\dir").is_none());
+
+        let d = std::env::temp_dir().join(format!("rigwise leftover {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("bin").join("win64")).unwrap();
+        std::fs::create_dir_all(d.join("empty")).unwrap();
+        assert_eq!(leftover(&d, &HashSet::new()), None, "only empty folders: no note");
+        std::fs::write(d.join("bin").join("win64").join("a.dll"), [0u8; 1000]).unwrap();
+        std::fs::write(d.join("VersionInfo.xml"), [0u8; 24]).unwrap();
+        let l = leftover(&d, &HashSet::new()).unwrap();
+        assert_eq!((l.files, l.size, l.at_restart), (2, 1024, false));
+        // all of them queued for the restart; one of them only is not enough
+        let one: HashSet<String> = [d.join("VersionInfo.xml").to_string_lossy().to_lowercase()].into();
+        assert!(!leftover(&d, &one).unwrap().at_restart);
+        let both: HashSet<String> = [d.join("VersionInfo.xml"), d.join("bin").join("win64").join("a.dll")].iter().map(|p| p.to_string_lossy().to_lowercase()).collect();
+        assert!(leftover(&d, &both).unwrap().at_restart);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn uninstall_commands() {
         let sys32 = PathBuf::from(util::windir()).join("System32");
@@ -458,9 +685,48 @@ mod tests {
         assert_eq!(plan(r"tools\uninst.exe", false, "x"), None);
         assert_eq!(plan("", false, "x"), None);
         let _ = std::fs::remove_dir_all(&dir);
+        // a wrapper that names an installed MSI product is replaced by msiexec; one naming a
+        // product that isn't installed, or no product at all, is not
+        let gf = "{0601300D-0BF1-4698-AC22-BEEF7DE78072}";
+        let wrapper = Plan { exe: PathBuf::from(r"C:\ProgramData\Caphyon\Advanced Installer\x\GameFirst Installer.exe"), args: format!("/x {} AI_UNINSTALLER_CTP=1", gf.to_lowercase()), msi: false };
+        assert_eq!(msi_instead(&wrapper, |c| c == gf), Some(Plan { exe: msiexec.clone(), args: format!("/X{gf}"), msi: true }));
+        assert_eq!(msi_instead(&wrapper, |_| false), None);
+        assert_eq!(msi_instead(&Plan { args: "-uninstall".into(), ..wrapper }, |_| true), None);
         // what can't be uninstalled here
         assert!(protected("Microsoft Edge WebView2 Runtime") && protected("RigWise") && protected("机灵 RigWise"));
         assert!(!protected("RigWiser Tools") && !protected("Google Chrome"));
+    }
+
+    /// A folder that is a running process's working folder can't be deleted (what left Copilot's
+    /// empty Installer folder behind), and an uninstaller now starts in System32 instead of its own.
+    #[test]
+    fn uninstaller_starts_outside_its_folder() {
+        let root = std::env::temp_dir().join(format!("rigwise-uninstall-cwd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = root.join("App").join("Installer");
+        std::fs::create_dir_all(&app).unwrap();
+        let sys32 = PathBuf::from(util::windir()).join("System32");
+        let exe = app.join("setup.exe");
+        std::fs::copy(sys32.join("cmd.exe"), &exe).unwrap();
+        // the cause: an empty folder that a running process works in can't be deleted
+        let held = root.join("held");
+        std::fs::create_dir(&held).unwrap();
+        let mut c = std::process::Command::new(&exe).args(["/c", "ping -n 4 127.0.0.1 >nul"]).current_dir(&held).spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let deleted = std::fs::remove_dir(&held).is_ok();
+        let _ = c.kill();
+        let _ = c.wait();
+        assert!(!deleted, "a running process's working folder was deleted");
+        // the fix: run_wait starts it in System32, so it writes System32 as its working folder
+        let out = root.join("cwd.txt");
+        let p = Plan { exe: exe.clone(), args: format!("/c cd > \"{}\"", out.display()), msi: false };
+        let (ended, code) = run_wait(&p, false, None).unwrap();
+        assert!(ended && code == Some(0), "{ended} {code:?}");
+        let cwd = std::fs::read_to_string(&out).unwrap();
+        assert!(cwd.trim().eq_ignore_ascii_case(&sys32.display().to_string()), "{cwd}");
+        std::fs::remove_file(&exe).unwrap();
+        assert!(std::fs::remove_dir(&app).is_ok(), "its own folder is free once it has ended");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The 8700G's list right after CCleaner 7's uninstaller (2026-12-19, shortened): "*1" / "*2"
@@ -557,6 +823,17 @@ mod tests {
         println!("{}", restart_note("<已经卸载>".into(), &r));
     }
 
+    #[test]
+    fn same_name_entries_left() {
+        let app = |name: &str, key: &str, x86: bool| apps::InstalledApp { name: name.into(), key_name: key.into(), scope: "machine".into(), x86, ..Default::default() };
+        let removed = Target { key_name: "{8f934059-8838-449d-b4d3-3938c49fa7fd}".into(), scope: "machine".into(), x86: true };
+        let list = vec![app("GameFirst", "GameFirst 6.2.15.0", true), app("GameFirst VI", "gfvi", true), app("Armoury Crate", "ac", false), app("GameFirst", &removed.key_name, true)];
+        assert_eq!(same_name(&list, "GameFirst", &removed), vec![Target { key_name: "GameFirst 6.2.15.0".into(), scope: "machine".into(), x86: true }]);
+        // trademark signs and case don't count; a lone entry leaves nothing
+        assert_eq!(same_name(&[app("intel® Wireless Bluetooth®", "a", false)], "Intel(R) Wireless Bluetooth(R)", &removed).len(), 1);
+        assert!(same_name(&list, "Armoury Crate Lite", &removed).is_empty());
+    }
+
     /// Which machine-wide uninstallers on this PC the elevated app would run (their exe and folder
     /// admin-only): `cargo test --lib live_uninstall_admin_only -- --ignored --nocapture`.
     #[test]
@@ -570,6 +847,11 @@ mod tests {
             let Some(p) = plan(&apps::reg_str(&k, "UninstallString"), apps::reg_u32(&k, "WindowsInstaller") == 1, &t.key_name) else { continue };
             let dir = p.exe.parent().map(|d| d.to_path_buf()).unwrap_or_default();
             println!("{:<5} {:<5} {} · {}", format!("{:?}", util::admin_only(&p.exe)), format!("{:?}", util::admin_only(&dir)), a.name, p.exe.display());
+            if !(util::admin_only(&p.exe) == Some(true) && util::admin_only(&dir) == Some(true)) {
+                if let Some(m) = msi_instead(&p, machine_msi) {
+                    println!("            → {} {}", m.exe.display(), m.args);
+                }
+            }
         }
     }
 }

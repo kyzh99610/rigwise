@@ -135,6 +135,10 @@ pub struct UnchangedApp {
     pub installed: String,
     /// when that was (local date)
     pub date: String,
+    /// "google": not remembered from an install but seen at once (`take_google_updater`): winget's
+    /// version is the Google updater's on this PC, which keeps the program at `installed`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -197,6 +201,20 @@ fn browser_waiting_in(entry: &(&str, &str, &str, &str)) -> Option<RelaunchApp> {
         let (running, staged) = staged_beside(&Path::new(b).join(folder), exe, exe_version)?;
         Some(RelaunchApp { id: id.into(), name: name.into(), running, staged })
     })
+}
+
+/// The exe of the Chromium browser behind winget package `id`, if it is installed in its usual folder.
+/// For trust.rs: Edge's MSI, the only uninstall entry Edge has on the 9950X / X870E APEX (winget installed
+/// it, 2026-12-19), names no folder and no exe and its cached package holds no files at all (the setup is
+/// embedded), so the same-publisher check had nothing to compare with.
+pub fn browser_exe(id: &str) -> Option<PathBuf> {
+    let mut bases: Vec<String> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].iter().map(|k| util::env(k)).filter(|b| !b.is_empty()).collect();
+    bases.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    CHROMIUM_BROWSERS
+        .iter()
+        .filter(|e| e.0.eq_ignore_ascii_case(id))
+        .flat_map(|e| bases.iter().map(move |b| Path::new(b).join(e.2).join(e.3)))
+        .find(|p| p.is_file())
 }
 
 /// The browser behind winget package `id`, if its new version waits for it to be opened again.
@@ -474,6 +492,79 @@ fn extra_in_use_dirs(id: &str) -> Vec<PathBuf> {
         }
         _ => vec![],
     }
+}
+
+/// Every uninstall entry's install folder and the folders of its uninstaller and its icon, hidden
+/// entries too, shared folders left out: what leftovers.rs must never take for a removed
+/// program's. Unlike `program_exe`, installer caches count: an installed product may run its
+/// uninstaller from one (Intel ME Components: `ProgramData\Intel Package Cache {1CEAC85D-…}`).
+/// (entry key name, folder)
+pub(crate) fn entry_dirs() -> Vec<(String, String)> {
+    let path_of = |v: &str| -> Option<String> {
+        let v = v.trim();
+        let p = if let Some(rest) = v.strip_prefix('"') {
+            rest.split('"').next().unwrap_or("").to_string()
+        } else {
+            let low = v.to_ascii_lowercase();
+            let end = low.find(".exe").map(|i| i + 4).unwrap_or(v.len());
+            v[..end].to_string()
+        };
+        // an icon reference "C:\x\a.exe,0"
+        let p = match p.rsplit_once(',') {
+            Some((a, b)) if b.trim().trim_start_matches('-').chars().all(|c| c.is_ascii_digit()) => a.to_string(),
+            _ => p,
+        };
+        let p = util::expand_env(p.trim());
+        let pb = PathBuf::from(&p);
+        if !pb.is_absolute() {
+            return None;
+        }
+        pb.parent().map(|d| d.to_string_lossy().to_string())
+    };
+    let mut out = Vec::new();
+    for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        for path in [UNINSTALL, UNINSTALL_WOW] {
+            let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ) else { continue };
+            for key_name in root.enum_keys().flatten() {
+                let Ok(k) = root.open_subkey_with_flags(&key_name, KEY_READ) else { continue };
+                let dir = reg_str(&k, "InstallLocation").trim_matches('"').to_string();
+                let found = [Some(dir).filter(|d| !d.trim().is_empty()), path_of(&reg_str(&k, "UninstallString")), path_of(&reg_str(&k, "DisplayIcon"))];
+                for d in found.into_iter().flatten() {
+                    if !is_shared_dir(&d) {
+                        out.push((key_name.clone(), d));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Install folders of the uninstall entries `installed_apps` leaves out (SystemComponent, child
+/// entries, updates): a bundle's hidden MSI often names the real folder, e.g. Intel DSA's MSI
+/// "C:\Program Files (x86)\Intel\Driver and Support Assistant\" while its visible bundle entry names none.
+pub(crate) fn hidden_install_dirs() -> Vec<String> {
+    let mut out = Vec::new();
+    for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        for path in [UNINSTALL, UNINSTALL_WOW] {
+            let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ) else { continue };
+            for key_name in root.enum_keys().flatten() {
+                let Ok(k) = root.open_subkey_with_flags(&key_name, KEY_READ) else { continue };
+                let rt = reg_str(&k, "ReleaseType").to_lowercase();
+                let hidden = reg_str(&k, "DisplayName").is_empty()
+                    || reg_u32(&k, "SystemComponent") == 1
+                    || !reg_str(&k, "ParentKeyName").is_empty()
+                    || rt.contains("update")
+                    || rt.contains("hotfix")
+                    || rt.contains("service pack");
+                let dir = reg_str(&k, "InstallLocation").trim_matches('"').to_string();
+                if hidden && !dir.is_empty() && !is_shared_dir(&dir) {
+                    out.push(dir);
+                }
+            }
+        }
+    }
+    out
 }
 
 pub fn installed_apps() -> Vec<InstalledApp> {
@@ -1057,7 +1148,7 @@ fn update_route(a: &InstalledApp) -> (&'static str, &'static str) {
 
 /// A device or program name without trademark signs, spaces and case: "Intel® Wireless
 /// Bluetooth®" and "Intel(R) Wireless Bluetooth(R)" compare equal.
-fn plain_name(s: &str) -> String {
+pub(crate) fn plain_name(s: &str) -> String {
     let l = s.to_lowercase().replace("(r)", "").replace("(tm)", "");
     l.chars().filter(|c| !matches!(c, '®' | '™' | '©') && !c.is_whitespace()).collect()
 }
@@ -1548,7 +1639,10 @@ pub fn scan(settings: &Settings) -> AppScan {
         Ok(u) => (u, String::new()),
         Err(e) => (vec![], e),
     };
-    let unchanged = if winget_error.is_empty() { take_unchanged(&mut updates) } else { vec![] };
+    let mut unchanged = if winget_error.is_empty() { take_unchanged(&mut updates) } else { vec![] };
+    if winget_error.is_empty() {
+        unchanged.extend(take_google_updater(&mut updates));
+    }
     let mut majors = Vec::new();
     if let Some((marked, extra, m)) = side {
         majors = m;
@@ -1664,7 +1758,7 @@ fn remember_unchanged(u: &AppUpdate, now: &str) {
     let mut list = unchanged_list();
     list.retain(|x| !x.id.eq_ignore_ascii_case(&u.id));
     let name = u.name.strip_suffix(&format!(" {}", u.installed)).unwrap_or(&u.name).to_string();
-    list.push(UnchangedApp { id: u.id.clone(), name, available: u.available.clone(), installed: now.to_string(), date: chrono::Local::now().format("%Y-%m-%d").to_string() });
+    list.push(UnchangedApp { id: u.id.clone(), name, available: u.available.clone(), installed: now.to_string(), date: chrono::Local::now().format("%Y-%m-%d").to_string(), kind: String::new() });
     save_unchanged(&list);
 }
 
@@ -1693,6 +1787,79 @@ fn split_unchanged(updates: &mut Vec<AppUpdate>, list: &[UnchangedApp]) -> (Vec<
         false
     });
     (keep.clone(), keep)
+}
+
+/// Versions of Google's updater on this PC: the version folders of GoogleUpdater (and of the old
+/// Google Update) machine-wide and for this user, e.g. "160.0.8193.0".
+fn google_updater_versions() -> Vec<String> {
+    let mut out = Vec::new();
+    for base in [util::env("ProgramFiles(x86)"), util::env("ProgramFiles"), util::env("LOCALAPPDATA")] {
+        if base.is_empty() {
+            continue;
+        }
+        for sub in ["GoogleUpdater", "Update"] {
+            let Ok(rd) = fs::read_dir(Path::new(&base).join("Google").join(sub)) else { continue };
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if e.path().is_dir() && n.split('.').count() >= 3 && n.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) {
+                    out.push(n);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The versions Google's updater has its apps registered at (`Clients\{app id}\pv`, machine-wide
+/// and per user): the versions it keeps current itself.
+fn google_registered_versions() -> Vec<String> {
+    let mut out = Vec::new();
+    for (hive, path) in [
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Google\Update\Clients"),
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Google\Update\Clients"),
+        (HKEY_CURRENT_USER, r"Software\Google\Update\Clients"),
+    ] {
+        let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ) else { continue };
+        for k in root.enum_keys().flatten() {
+            if let Ok(c) = root.open_subkey_with_flags(&k, KEY_READ) {
+                let pv = reg_str(&c, "pv");
+                if !pv.is_empty() {
+                    out.push(pv);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Offers whose "new version" is the version of Google's updater on this PC, for a program that
+/// updater keeps current itself (registered at exactly the installed version). winget's
+/// Google.PlayGames lists 160.0.8193.0, which is GoogleUpdater's version (its folder
+/// `Google\GoogleUpdater\160.0.8193.0`, service "GoogleUpdaterService160.0.8193.0"), while Play
+/// Games is 26.12.154.2, registered as `pv` 26.12.154.2 under its app id, and its installer only asks
+/// the updater for the current Play Games (BD790i, 2026-12-19: installed twice, nothing changed;
+/// the updater's own check said "noupdate"). Seen without installing anything, unlike `take_unchanged`.
+fn take_google_updater(updates: &mut Vec<AppUpdate>) -> Vec<UnchangedApp> {
+    if !updates.iter().any(|u| u.id.to_ascii_lowercase().starts_with("google.")) {
+        return vec![];
+    }
+    split_google_updater(updates, &google_updater_versions(), &google_registered_versions())
+}
+
+fn split_google_updater(updates: &mut Vec<AppUpdate>, updater: &[String], registered: &[String]) -> Vec<UnchangedApp> {
+    let mut out = Vec::new();
+    updates.retain(|u| {
+        let ours = u.id.to_ascii_lowercase().starts_with("google.")
+            && updater.iter().any(|v| same_version(v, &u.available))
+            && registered.iter().any(|v| same_version(v, &u.installed));
+        if ours {
+            let name = u.name.strip_suffix(&format!(" {}", u.installed)).unwrap_or(&u.name).to_string();
+            log(&tr!("{name}：winget 的 {v} 是 Google 更新程序自己的版本号，{name} 由它自动更新，登记的版本 {now} 就是装着的，不提示", name = name.clone(), v = u.available.clone(), now = u.installed.clone()));
+            out.push(UnchangedApp { id: u.id.clone(), name, available: u.available.clone(), installed: u.installed.clone(), date: String::new(), kind: "google".into() });
+        }
+        !ours
+    });
+    out
 }
 
 // ------------------------------------------------------------------ update pipeline
@@ -3599,10 +3766,31 @@ mod tests {
     /// and its installer leaves 26.12.154.2. The remembered offer is dropped while winget lists that
     /// version; a new number from winget is offered again and the memory of it forgotten.
     #[test]
+    fn google_updater_version_is_not_an_update() {
+        let up = |id: &str, installed: &str, available: &str| AppUpdate { id: id.into(), name: "Google Play Games".into(), installed: installed.into(), available: available.into(), ..Default::default() };
+        let updater = vec!["160.0.8193.0".to_string()];
+        let registered = vec!["26.12.154.2".to_string(), "143.0.7499.170".to_string()];
+        // BD790i, 2026-12-19
+        let mut ups = vec![up("Google.PlayGames.Beta", "26.12.154.2", "160.0.8193.0"), up("Google.Chrome", "143.0.7499.170", "143.0.7499.193")];
+        let out = split_google_updater(&mut ups, &updater, &registered);
+        assert_eq!(out.len(), 1);
+        assert_eq!((out[0].kind.as_str(), out[0].installed.as_str()), ("google", "26.12.154.2"));
+        // a real Chrome update stays
+        assert_eq!(ups.len(), 1);
+        assert_eq!(ups[0].id, "Google.Chrome");
+        // the updater's version for a program it doesn't keep at that version: an offer as usual
+        let mut ups = vec![up("Google.PlayGames.Beta", "26.8.237.1", "160.0.8193.0")];
+        assert!(split_google_updater(&mut ups, &updater, &registered).is_empty());
+        // not a Google package
+        let mut ups = vec![up("Other.App", "26.12.154.2", "160.0.8193.0")];
+        assert!(split_google_updater(&mut ups, &updater, &registered).is_empty());
+    }
+
+    #[test]
     fn unchanged_offer_stays_hidden_until_winget_moves_on() {
         let gpg = |v: &str| AppUpdate { id: "Google.PlayGames.Beta".into(), name: "Google Play Games".into(), installed: "26.12.154.2".into(), available: v.into(), source: "winget".into(), ..Default::default() };
         let other = AppUpdate { id: "Git.Git".into(), available: "2.56.1.2".into(), ..Default::default() };
-        let mem = vec![UnchangedApp { id: "google.playgames.beta".into(), name: "Google Play Games".into(), available: "160.0.8193.0".into(), installed: "26.12.154.2".into(), date: "2026-12-18".into() }];
+        let mem = vec![UnchangedApp { id: "google.playgames.beta".into(), name: "Google Play Games".into(), available: "160.0.8193.0".into(), installed: "26.12.154.2".into(), date: "2026-12-18".into(), kind: String::new() }];
 
         let mut ups = vec![gpg("160.0.8193.0"), other.clone()];
         let (out, keep) = split_unchanged(&mut ups, &mem);
@@ -4201,6 +4389,9 @@ mod tests {
         println!("{} installed, winget error {:?}", s.installed.len(), s.winget_error);
         for u in &s.updates {
             println!("{} | {} | {} -> {}", u.id, u.name, u.installed, u.available);
+        }
+        for x in &s.unchanged {
+            println!("not offered ({}): {} | {} | {} -> {}", if x.kind.is_empty() { "installed once" } else { &x.kind }, x.id, x.name, x.installed, x.available);
         }
     }
 

@@ -246,6 +246,26 @@ const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-185329
 /// (inherit-only, "IO") are left out: what counts is who can change this file or folder now. A
 /// folder RigWise is going to use itself (`secure_base`) is checked with them.
 fn admin_only_sddl_as(s: &str, this_only: bool) -> bool {
+    admin_only_with(s, this_only, false)
+}
+
+/// `admin_only_sddl_as` for a registry key (SDDL of its owner and DACL, inherit-only entries left
+/// out): set value, create sub-key, DELETE, WRITE_DAC, WRITE_OWNER, GENERIC_ALL / GENERIC_WRITE
+/// count as changing it (`KEY_WRITE_RIGHTS`). Ignored: TERMINAL SERVER USER (S-1-5-13), to which Windows'
+/// own Uninstall key gives write rights and which is only in the tokens of the old Terminal Server
+/// install-compatibility mode (none of the 13900KS's, 2026-12-19), and CREATOR OWNER / GROUP, which
+/// stand for the creator only when an entry is passed down and never match anyone in an access
+/// check (HKLM\SOFTWARE gives CREATOR OWNER full control on itself).
+pub fn admin_only_key_sddl(s: &str) -> bool {
+    admin_only_with(s, true, true)
+}
+
+/// Set value, create sub-key, DELETE, WRITE_DAC, WRITE_OWNER, GENERIC_ALL, GENERIC_WRITE. Not
+/// KEY_CREATE_LINK (0x20): Windows Installer's uninstall entries give it to Everyone and Windows'
+/// own COM classes to Users ("CCSWRPWPRC"), but a link is a new sub-key, which takes create sub-key.
+const KEY_WRITE_RIGHTS: u32 = 0x2 | 0x4 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000;
+
+fn admin_only_with(s: &str, this_only: bool, key: bool) -> bool {
     let admin_sid = |x: &str| matches!(x, "BA" | "SY" | "S-1-5-32-544" | "S-1-5-18" | TRUSTED_INSTALLER);
     let Some(rest) = s.strip_prefix("O:") else { return false };
     let Some(d) = rest.find("D:") else { return false };
@@ -260,13 +280,20 @@ fn admin_only_sddl_as(s: &str, this_only: bool) -> bool {
         if f.len() < 6 {
             return false;
         }
-        let admin = admin_sid(f[5]);
+        let admin = admin_sid(f[5]) || (key && matches!(f[5], "S-1-5-13" | "CO" | "CG"));
         if this_only && f[1].contains("IO") {
             return true;
         }
+        let write = if key { KEY_WRITE_RIGHTS } else { WRITE_RIGHTS };
+        // "XA" / "XD" are conditional ("callback") entries: they apply only while their condition
+        // holds, so an allow grants at most what a plain one would and a deny only takes rights
+        // away. Copilot's installer puts one on its folder (read and run for Users while the
+        // Microsoft 365 app asks), which made RigWise run its uninstaller with normal rights
+        // (5980HX laptop and AERO 15, 2026-12-19; Edge's folder
+        // in Program Files (x86)\Microsoft has one too)
         match f[0] {
-            "D" => true,
-            "A" => admin || sddl_rights(f[2]).is_some_and(|r| r & WRITE_RIGHTS == 0),
+            "D" | "XD" => true,
+            "A" | "XA" => admin || sddl_rights_as(f[2], key).is_some_and(|r| r & write == 0),
             _ => false,
         }
     })
@@ -278,7 +305,21 @@ fn admin_only_sddl_as(s: &str, this_only: bool) -> bool {
 const WRITE_RIGHTS: u32 = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000;
 
 /// The access mask of an SDDL rights field: hex ("0x1200a9") or two-letter codes ("FR", "DCLCRPCR").
+#[cfg(test)]
 fn sddl_rights(r: &str) -> Option<u32> {
+    sddl_rights_as(r, false)
+}
+
+/// `sddl_rights`; with `key`, also the registry codes KA / KR / KW / KX.
+fn sddl_rights_as(r: &str, key: bool) -> Option<u32> {
+    if key {
+        match r {
+            "KA" => return Some(0xF003F),
+            "KR" | "KX" => return Some(0x20019),
+            "KW" => return Some(0x20006),
+            _ => {}
+        }
+    }
     if let Some(h) = r.strip_prefix("0x").or_else(|| r.strip_prefix("0X")) {
         return u32::from_str_radix(h, 16).ok();
     }
@@ -951,7 +992,7 @@ fn open_entry(p: &Path, access: u32) -> Option<fs::File> {
 }
 
 /// The real path of an open file ("\\?\C:\Users\…"), lower case, links resolved.
-fn final_path(f: &fs::File) -> Option<String> {
+pub(crate) fn final_path(f: &fs::File) -> Option<String> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED, GETFINALPATHNAMEBYHANDLE_FLAGS, VOLUME_NAME_DOS};
@@ -1361,6 +1402,28 @@ pub fn native_arch() -> String {
 mod stream_tests {
     use super::*;
 
+    /// Registry keys of the 13900KS (2026-12-19, owner and DACL as RegGetKeySecurity gives them).
+    #[test]
+    fn admin_only_registry_keys() {
+        // Windows' Uninstall key: TERMINAL SERVER USER may write, nobody signed in has that SID
+        let uninstall = "O:SYD:PAI(A;CIIO;GA;;;CO)(A;CIIO;SDGWGR;;;S-1-5-13)(A;;CCDCLCSWRPSDRC;;;S-1-5-13)(A;;KA;;;SY)(A;CIIO;GA;;;SY)(A;CIIO;GA;;;BA)(A;;KA;;;BA)(A;CIIO;GR;;;BU)(A;;KR;;;BU)(A;;KR;;;AC)(A;CIIO;GR;;;AC)";
+        assert!(admin_only_key_sddl(uninstall));
+        // HKLM\SOFTWARE\ASUS: inherited, Users read
+        assert!(admin_only_key_sddl("O:BAD:AI(A;CIID;KR;;;BU)(A;CIID;KA;;;BA)(A;CIID;KA;;;SY)(A;CIIOID;KA;;;CO)(A;CIID;KR;;;AC)"));
+        // an old program's key with full control for Users (Steam's HKLM key), or write, or create
+        // sub-key alone
+        assert!(!admin_only_key_sddl("O:BAD:AI(A;;KA;;;BU)(A;CIID;KR;;;BU)(A;CIID;KA;;;BA)"));
+        assert!(!admin_only_key_sddl("O:BAD:(A;;KW;;;BU)(A;;KA;;;BA)"));
+        assert!(!admin_only_key_sddl("O:BAD:(A;;LC;;;BU)(A;;KA;;;BA)"));
+        // an MSI product's uninstall entry: Everyone reads and may "create link", no sub-keys
+        assert!(admin_only_key_sddl("O:BAD:AI(A;OICI;CCSWRPWPRC;;;WD)(A;OICI;KA;;;SY)(A;OICI;KA;;;BA)(A;ID;KR;;;BU)(A;ID;KA;;;BA)(A;ID;CCDCLCSWRPSDRC;;;S-1-5-13)"));
+        assert!(!admin_only_key_sddl("O:BUD:(A;;KA;;;BA)"));
+        // HKLM\SOFTWARE: CREATOR OWNER full control on the key itself, which matches nobody
+        assert!(admin_only_key_sddl("O:BAD:PAI(A;CI;KA;;;CO)(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;CI;KR;;;BU)(A;CI;KR;;;AC)"));
+        // KR counts as reading for a key; for a file the same 0x10 bit would be "write attributes"
+        assert!(admin_only_key_sddl("O:BAD:(A;;KA;;;BA)(A;;KR;;;WD)"));
+    }
+
     /// Every installer gets a folder of its own, and one no longer than a folder in the user's own
     /// %TEMP% (Antigravity's update broke on a long one, see `installer_temp`).
     #[test]
@@ -1412,6 +1475,14 @@ mod stream_tests {
         assert!(!admin_only_sddl("O:BAD:P(A;OICI;FA;;;BA)(A;;XX;;;WD)"));
         // a deny entry only takes rights away
         assert!(admin_only_sddl("O:SYD:P(D;;FA;;;WD)(A;OICI;FA;;;BA)"));
+        // Copilot's Installer folder (5980HX laptop, 2026-12-19): read-only entries for Users,
+        // AppContainer capabilities and a conditional one for the Microsoft 365 app
+        let copilot = r#"O:SYD:AI(A;ID;0x1200a9;;;S-1-15-3-1024-3635283841-2530182609-996808640-1887759898-3848208603-3313616867-983405619-2501854204)(A;OICIIOID;GXGR;;;S-1-15-3-1024-3635283841-2530182609-996808640-1887759898-3848208603-3313616867-983405619-2501854204)(A;ID;FA;;;SY)(A;OICIIOID;GA;;;SY)(A;OICIID;0x1200a9;;;RC)(XA;OICIID;0x1200a9;;;BU;(WIN://SYSAPPID Contains "Microsoft.MicrosoftOfficeHub_8wekyb3d8bbwe"))(A;OICIID;0x1200a9;;;S-1-15-3-930279079-3258969966-1203931420-3379063298-1496040207-3203565093-3038441310)(A;OICIID;FR;;;BU)(A;OICIID;0x1200a9;;;S-1-15-3-1024-3424233489-972189580-2057154623-747635277-1604371224-316187997-3786583170-1043257646)(A;OICIID;0x1200a9;;;S-1-15-3-1024-2302894289-466761758-1166120688-1039016420-2430351297-4240214049-4028510897-3317428798)(A;OICIID;0x1200a9;;;AC)(A;ID;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)(A;CIIOID;GA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)(A;ID;FA;;;BA)(A;OICIIOID;GA;;;BA)(A;ID;0x1200a9;;;BU)(A;OICIIOID;GXGR;;;BU)(A;OICIIOID;GA;;;CO)(A;OICIIOID;GXGR;;;AC)(A;ID;0x1200a9;;;S-1-15-2-2)(A;OICIIOID;GXGR;;;S-1-15-2-2)"#;
+        assert!(admin_only_sddl_as(copilot, true));
+        // a conditional entry that lets Users write counts like a plain one; a conditional deny
+        // only takes rights away
+        assert!(!admin_only_sddl(r#"O:BAD:P(A;;FA;;;BA)(XA;;0x1301bf;;;BU;(WIN://SYSAPPID Contains "x"))"#));
+        assert!(admin_only_sddl(r#"O:BAD:P(XD;;FA;;;WD;(Member_of {SID(BU)}))(A;;FA;;;BA)"#));
         // System32 as Windows ships it: TrustedInstaller owns it, CREATOR OWNER's full control and
         // the users' rights on new files pass down only (IO), which counts for an existing file's
         // folder but not for a folder RigWise is going to fill
@@ -1420,6 +1491,14 @@ mod stream_tests {
         assert!(!admin_only_sddl_as(sys32, false));
         // users may add files to the folder itself: never
         assert!(!admin_only_sddl_as("O:BAD:AI(A;;FA;;;BA)(A;;0x1301bf;;;BU)", true));
+        // Copilot 159's Installer folder in Program Files (x86)\Microsoft (AERO 15, 2026-12-19):
+        // Users read and run it, one of those entries only for a Store app (XA, with a condition);
+        // owner and permissions only, as sddl_of reads them
+        let copilot_aero15 = r#"O:SYD:AI(A;ID;0x1200a9;;;S-1-15-3-1024-3635283841-2530182609-996808640-1887759898-3848208603-3313616867-983405619-2501854204)(A;OICIIOID;GXGR;;;S-1-15-3-1024-3635283841-2530182609-996808640-1887759898-3848208603-3313616867-983405619-2501854204)(A;ID;FA;;;SY)(A;OICIIOID;GA;;;SY)(A;OICIID;0x1200a9;;;RC)(XA;OICIID;0x1200a9;;;BU;(WIN://SYSAPPID Contains "Microsoft.MicrosoftOfficeHub_8wekyb3d8bbwe"))(A;OICIID;0x1200a9;;;S-1-15-3-930279079-3258969966-1203931420-3379063298-1496040207-3203565093-3038441310)(A;OICIID;FR;;;BU)(A;OICIID;0x1200a9;;;AC)(A;ID;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)(A;CIIOID;GA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)(A;ID;FA;;;BA)(A;OICIIOID;GA;;;BA)(A;ID;0x1200a9;;;BU)(A;OICIIOID;GXGR;;;BU)(A;OICIIOID;GA;;;CO)(A;OICIIOID;GXGR;;;AC)(A;ID;0x1200a9;;;S-1-15-2-2)(A;OICIIOID;GXGR;;;S-1-15-2-2)"#;
+        assert!(admin_only_sddl_as(copilot_aero15, true));
+        // a conditional entry that lets someone write counts, whatever its condition
+        assert!(!admin_only_sddl_as(r#"O:BAD:P(A;;FA;;;BA)(XA;;FA;;;BU;(WIN://SYSAPPID Contains "x"))"#, true));
+        assert!(admin_only_sddl_as("O:BAD:P(XD;;FA;;;WD;(Member_of {SID(BU)}))(A;;FA;;;BA)", true));
         assert!(!admin_only_sddl(""));
         assert!(!admin_only_sddl("O:BA"));
         assert_eq!(sddl_rights("DCLCRPCR"), Some(0x2 | 0x4 | 0x10 | 0x100));

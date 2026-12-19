@@ -131,6 +131,9 @@ pub struct ProblemDevice {
     pub hardware_id: String,
     /// A driver could fix it (false for a USB device that never answered: a cable / port problem).
     pub driver_may_help: bool,
+    /// For a USB device: which hub port it is plugged into and what else is on that hub, ready to
+    /// show (`usb_place_text`); empty for other devices.
+    pub usb_place: String,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -380,29 +383,223 @@ fn problem_meaning(code: u32) -> String {
 }
 
 pub fn problem_devices(w: &WMIConnection) -> Vec<ProblemDevice> {
-    wmi_rows(
+    #[allow(unused_mut)]
+    let mut out: Vec<ProblemDevice> = wmi_rows(
         w,
-        "SELECT Name, ConfigManagerErrorCode, HardwareID FROM Win32_PnPEntity WHERE ConfigManagerErrorCode <> 0 AND ConfigManagerErrorCode <> 22 AND ConfigManagerErrorCode <> 45",
+        "SELECT Name, ConfigManagerErrorCode, HardwareID, PNPDeviceID FROM Win32_PnPEntity WHERE ConfigManagerErrorCode <> 0 AND ConfigManagerErrorCode <> 22 AND ConfigManagerErrorCode <> 45",
     )
     .iter()
     .map(|r| {
         let code: u32 = var_str(r.get("ConfigManagerErrorCode")).parse().unwrap_or(0);
         let name = var_str(r.get("Name"));
         let hardware_id = var_list(r.get("HardwareID")).into_iter().next().unwrap_or_default();
-        let usb = usb_link_failure(&hardware_id);
-        ProblemDevice {
-            name: if name.is_empty() { tr!("未知设备") } else { name },
-            code,
-            meaning: if usb {
-                tr!("USB 设备没有正常应答，装驱动解决不了：拔下重插，换个 USB 口或数据线（机箱前面板的口改插主板后面的），还不行就是设备或线坏了")
-            } else {
-                problem_meaning(code)
-            },
-            hardware_id,
-            driver_may_help: !usb,
-        }
+        problem_device(name, code, hardware_id, &var_str(r.get("PNPDeviceID")))
     })
-    .collect()
+    .collect();
+    // debug builds only: show a working device as if it had failed, to try the window's text
+    #[cfg(debug_assertions)]
+    if let Ok(id) = std::env::var("RIGWISE_PROBLEM_PRETEND") {
+        out.push(problem_device(format!("{id} (RIGWISE_PROBLEM_PRETEND)"), 43, r"USB\PORT_RESET_FAILURE".into(), &id));
+    }
+    out
+}
+
+fn problem_device(name: String, code: u32, hardware_id: String, instance: &str) -> ProblemDevice {
+    let usb = usb_link_failure(&hardware_id);
+    ProblemDevice {
+        name: if name.is_empty() { tr!("未知设备") } else { name },
+        code,
+        meaning: if usb {
+            tr!("USB 设备没有正常应答，装驱动解决不了：拔下重插，换个 USB 口或数据线（机箱前面板的口改插主板后面的），还不行就是设备或线坏了")
+        } else {
+            problem_meaning(code)
+        },
+        hardware_id,
+        driver_may_help: !usb,
+        usb_place: usb_place(instance)
+            .map(|mut p| {
+                // only a failed device is named after its port: for others the date is just when it was set up
+                if !usb {
+                    p.since.clear();
+                }
+                usb_place_text(&p)
+            })
+            .unwrap_or_default(),
+    }
+}
+
+/// Where a USB device is plugged in. Windows calls a device that failed before it said who it is
+/// only "Unknown USB Device (Port Reset Failed)", VID_0000, so the hub port and what else is on that
+/// hub are all there is to find the plug by. Seen on the Ryzen 9 9950X / X870E APEX (2026-12-19):
+/// port 3 of the 4-port hub ("USB2.1 Hub", 18DC:0B05) in an ROG Throne Qi headset stand, beside the
+/// stand's own parts (ports 1 and 2) and an ROG BALTEUS Qi mousepad (port 4), whose second plug, a
+/// pass-through lead, sat in port 3 with a Keychron M5 mouse at its end; Windows had recorded the same
+/// failure on that port since the day it was installed (2026-03-28).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UsbPlace {
+    /// The hub port (CM_DRP_ADDRESS of the device on the hub; USB ports count from 1).
+    pub port: u32,
+    /// The hub is the root hub of one of the PC's own USB controllers: a socket on the board or the case.
+    pub root: bool,
+    /// The hub's name as it reports itself ("USB2.1 Hub"), for a root hub its controller's name.
+    pub hub: String,
+    /// (port, name) of the other devices on that hub, by port.
+    pub neighbours: Vec<(u32, String)>,
+    /// "YYYY-MM-DD" when Windows first set up this device instance, if more than a day ago. Windows
+    /// names a failed device after its port ("USB\VID_0000&PID_0001\<hub>&<port>"), so for one that
+    /// failed this is the first time the same failure happened on this port.
+    pub since: String,
+}
+
+/// The hub port a present USB device (or one of its interfaces, or a HID collection under it) is
+/// plugged into, read through CfgMgr32 (no admin rights). None for anything that isn't on a USB hub.
+pub fn usb_place(instance: &str) -> Option<UsbPlace> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_Child, CM_Get_Parent, CM_Get_Sibling, CM_DRP_ADDRESS, CR_SUCCESS};
+    let up = instance.to_ascii_uppercase();
+    if !up.starts_with(r"USB\") && !up.starts_with(r"HID\") {
+        return None;
+    }
+    let parent = |n: u32| {
+        let mut p = 0u32;
+        (unsafe { CM_Get_Parent(&mut p, n, 0) } == CR_SUCCESS).then_some(p)
+    };
+    // climb from the interface or HID collection to the device that sits on the hub
+    let mut node = devnode(instance)?;
+    let hub = loop {
+        let p = parent(node)?;
+        if usb_hub(p) {
+            break p;
+        }
+        if !node_id(p).to_ascii_uppercase().starts_with(r"USB\") {
+            return None;
+        }
+        node = p;
+    };
+    let port = node_u32(node, CM_DRP_ADDRESS)?;
+    let root = node_id(hub).to_ascii_uppercase().starts_with(r"USB\ROOT_HUB");
+    // a controller's bus name is only its PCI class ("Universal Serial Bus (USB) Controller")
+    let hub_name = if root { parent(hub).map(win_name).unwrap_or_default() } else { node_name(hub) };
+    let mut neighbours = vec![];
+    let mut kid = 0u32;
+    let mut ok = unsafe { CM_Get_Child(&mut kid, hub, 0) } == CR_SUCCESS;
+    while ok && neighbours.len() < 32 {
+        if kid != node {
+            if let Some(p) = node_u32(kid, CM_DRP_ADDRESS) {
+                neighbours.push((p, node_name(kid)));
+            }
+        }
+        let cur = kid;
+        ok = unsafe { CM_Get_Sibling(&mut kid, cur, 0) } == CR_SUCCESS;
+    }
+    neighbours.sort();
+    let since = first_install(node)
+        .filter(|ft| {
+            let now = (chrono::Utc::now().timestamp() + 11_644_473_600) as u64 * 10_000_000;
+            now.saturating_sub(*ft) > 24 * 3600 * 10_000_000
+        })
+        .map(filetime_date)
+        .unwrap_or_default();
+    Some(UsbPlace { port, root, hub: hub_name, neighbours, since })
+}
+
+/// The ready text for the problem table and the report.
+fn usb_place_text(p: &UsbPlace) -> String {
+    let mut s = if p.root {
+        tr!("插在电脑自己的 USB 控制器（{hub}）的 {port} 号口上，也就是主板或机箱上的某个 USB 口。", hub = p.hub, port = p.port)
+    } else {
+        tr!("插在一个 USB 集线器（{hub}）的 {port} 号口上。", hub = p.hub, port = p.port)
+    };
+    let list = p.neighbours.iter().map(|(n, name)| tr!("{port} 号口 {name}", port = n, name)).collect::<Vec<_>>().join(&tr!("、"));
+    s += &match (p.root, list.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => tr!("同一个控制器上还有：{list}。", list),
+        (false, true) => tr!("这个集线器上没有别的设备。"),
+        (false, false) => tr!("同一个集线器上还有：{list}。显示器、键盘、耳机架、鼠标垫这类带 USB 口的设备里常装着这样的集线器，直通线也算：去看这些设备上插着什么。", list),
+    };
+    if !p.since.is_empty() {
+        s += &tr!("Windows 从 {date} 起就在这个口上记录到过同样的问题，不是新出现的。", date = p.since);
+    }
+    s
+}
+
+fn devnode(instance: &str) -> Option<u32> {
+    use windows::core::HSTRING;
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_SUCCESS};
+    let mut n = 0u32;
+    (unsafe { CM_Locate_DevNodeW(&mut n, &HSTRING::from(instance), CM_LOCATE_DEVNODE_NORMAL) } == CR_SUCCESS).then_some(n)
+}
+
+fn node_id(n: u32) -> String {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_Device_IDW, CR_SUCCESS};
+    let mut buf = [0u16; 400];
+    if unsafe { CM_Get_Device_IDW(n, &mut buf, 0) } != CR_SUCCESS {
+        return String::new();
+    }
+    let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+fn node_u32(n: u32, prop: u32) -> Option<u32> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_DevNode_Registry_PropertyW, CR_SUCCESS};
+    let mut v = 0u32;
+    let mut len = 4u32;
+    (unsafe { CM_Get_DevNode_Registry_PropertyW(n, prop, None, Some(&mut v as *mut u32 as *mut _), &mut len, 0) } == CR_SUCCESS && len == 4).then_some(v)
+}
+
+fn node_text(n: u32, prop: u32) -> String {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_DevNode_Registry_PropertyW, CR_SUCCESS};
+    let mut buf = [0u16; 256];
+    let mut len = (buf.len() * 2) as u32;
+    if unsafe { CM_Get_DevNode_Registry_PropertyW(n, prop, None, Some(buf.as_mut_ptr() as *mut _), &mut len, 0) } != CR_SUCCESS {
+        return String::new();
+    }
+    let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end]).trim().to_string()
+}
+
+/// A hub: a root hub, or a device on Windows' hub driver (USBHUB3, the USB 2 stack's usbhub).
+fn usb_hub(n: u32) -> bool {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::CM_DRP_SERVICE;
+    let svc = node_text(n, CM_DRP_SERVICE);
+    node_id(n).to_ascii_uppercase().starts_with(r"USB\ROOT_HUB") || svc.eq_ignore_ascii_case("USBHUB3") || svc.eq_ignore_ascii_case("usbhub")
+}
+
+/// What the device calls itself on the bus ("ROG BALTEUS Qi"), else Windows' name ("USB Input Device").
+fn node_name(n: u32) -> String {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_DevNode_PropertyW, CR_SUCCESS};
+    use windows::Win32::Devices::Properties::{DEVPKEY_Device_BusReportedDeviceDesc, DEVPROPTYPE, DEVPROP_TYPE_STRING};
+    let mut ty = DEVPROPTYPE(0);
+    let mut buf = [0u16; 256];
+    let mut size = (buf.len() * 2) as u32;
+    if unsafe { CM_Get_DevNode_PropertyW(n, &DEVPKEY_Device_BusReportedDeviceDesc, &mut ty, Some(buf.as_mut_ptr() as *mut u8), &mut size, 0) } == CR_SUCCESS
+        && ty == DEVPROP_TYPE_STRING
+    {
+        let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+        let s = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    win_name(n)
+}
+
+/// Windows' name for a device: its friendly name, else the driver's description.
+fn win_name(n: u32) -> String {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_DRP_DEVICEDESC, CM_DRP_FRIENDLYNAME};
+    [CM_DRP_FRIENDLYNAME, CM_DRP_DEVICEDESC].into_iter().map(|p| node_text(n, p)).find(|s| !s.is_empty()).unwrap_or_default()
+}
+
+/// DEVPKEY_Device_FirstInstallDate as a FILETIME.
+fn first_install(n: u32) -> Option<u64> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_DevNode_PropertyW, CR_SUCCESS};
+    use windows::Win32::Devices::Properties::{DEVPKEY_Device_FirstInstallDate, DEVPROPTYPE, DEVPROP_TYPE_FILETIME};
+    let mut ty = DEVPROPTYPE(0);
+    let mut buf = [0u8; 8];
+    let mut size = 8u32;
+    (unsafe { CM_Get_DevNode_PropertyW(n, &DEVPKEY_Device_FirstInstallDate, &mut ty, Some(buf.as_mut_ptr()), &mut size, 0) } == CR_SUCCESS
+        && ty == DEVPROP_TYPE_FILETIME
+        && size == 8)
+        .then(|| u64::from_le_bytes(buf))
 }
 
 pub fn winget_version() -> Option<String> {
@@ -475,7 +672,7 @@ pub fn reboot_pending() -> bool {
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending",
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired",
     ];
-    if keys.iter().any(|k| hklm.open_subkey(k).is_ok()) || device_needs_restart() {
+    if keys.iter().any(|k| hklm.open_subkey(k).is_ok()) || !devices_waiting_for_restart().is_empty() {
         return true;
     }
     if let Ok(txt) = fs::read_to_string(flag_file()) {
@@ -492,31 +689,56 @@ pub fn reboot_pending() -> bool {
 /// required" in Device Manager), whichever tool installed it (our Update Catalog install, Intel DSA,
 /// pnputil). Windows Update's markers above don't cover that, and our own flag file lives in this
 /// user's data folder: two Intel drivers on the AERO 15 waited for a restart that a RigWise with
-/// another data folder didn't know about (2026-12-16).
-fn device_needs_restart() -> bool {
+/// another data folder didn't know about (2026-12-16). Present devices with DN_NEED_RESTART or problem
+/// code 14 (as `device_waits_for_restart`), as (instance id, name). An installer's result names the
+/// ones it left waiting: AMD's chipset MSI schedules no restart and exits 0, yet the PSP and I²C drivers
+/// it put on (5.53.0.0, 1.2.0.134) waited for one (Ryzen 9 9950X / X870E APEX, 2026-12-19).
+pub fn devices_waiting_for_restart() -> Vec<(String, String)> {
     use windows::core::PCWSTR;
     use windows::Win32::Devices::DeviceAndDriverInstallation::{
-        CM_DEVNODE_STATUS_FLAGS, CM_GETIDLIST_FILTER_PRESENT, CM_Get_DevNode_Status, CM_Get_Device_ID_ListW, CM_Get_Device_ID_List_SizeW,
-        CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_PROB, CR_SUCCESS, DN_NEED_RESTART,
+        CM_DEVNODE_STATUS_FLAGS, CM_DRP_DEVICEDESC, CM_DRP_FRIENDLYNAME, CM_GETIDLIST_FILTER_PRESENT, CM_Get_DevNode_Registry_PropertyW,
+        CM_Get_DevNode_Status, CM_Get_Device_ID_ListW, CM_Get_Device_ID_List_SizeW, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_PROB,
+        CR_SUCCESS, DN_NEED_RESTART,
     };
     let mut len = 0u32;
     if unsafe { CM_Get_Device_ID_List_SizeW(&mut len, PCWSTR::null(), CM_GETIDLIST_FILTER_PRESENT) } != CR_SUCCESS || len == 0 {
-        return false;
+        return vec![];
     }
     let mut ids = vec![0u16; len as usize];
     if unsafe { CM_Get_Device_ID_ListW(PCWSTR::null(), &mut ids, CM_GETIDLIST_FILTER_PRESENT) } != CR_SUCCESS {
-        return false;
+        return vec![];
     }
-    ids.split(|&c| c == 0).filter(|id| !id.is_empty()).any(|id| {
-        let id: Vec<u16> = id.iter().copied().chain([0]).collect();
-        let mut node = 0u32;
-        if unsafe { CM_Locate_DevNodeW(&mut node, PCWSTR(id.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) } != CR_SUCCESS {
-            return false;
+    let name_of = |node: u32| -> String {
+        for prop in [CM_DRP_FRIENDLYNAME, CM_DRP_DEVICEDESC] {
+            let mut buf = [0u16; 256];
+            let mut len = (buf.len() * 2) as u32;
+            if unsafe { CM_Get_DevNode_Registry_PropertyW(node, prop, None, Some(buf.as_mut_ptr() as *mut _), &mut len, 0) } == CR_SUCCESS {
+                let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+                let s = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+                if !s.is_empty() {
+                    return s;
+                }
+            }
         }
-        let (mut status, mut problem) = (CM_DEVNODE_STATUS_FLAGS(0), CM_PROB(0));
-        let ok = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, node, 0) } == CR_SUCCESS;
-        ok && status.0 & DN_NEED_RESTART.0 != 0
-    })
+        String::new()
+    };
+    ids.split(|&c| c == 0)
+        .filter(|id| !id.is_empty())
+        .filter_map(|id| {
+            let id0: Vec<u16> = id.iter().copied().chain([0]).collect();
+            let mut node = 0u32;
+            if unsafe { CM_Locate_DevNodeW(&mut node, PCWSTR(id0.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) } != CR_SUCCESS {
+                return None;
+            }
+            let (mut status, mut problem) = (CM_DEVNODE_STATUS_FLAGS(0), CM_PROB(0));
+            let ok = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, node, 0) } == CR_SUCCESS;
+            let id = String::from_utf16_lossy(id);
+            (ok && (status.0 & DN_NEED_RESTART.0 != 0 || problem.0 == 14)).then(|| {
+                let name = name_of(node);
+                (id.clone(), if name.is_empty() { id } else { name })
+            })
+        })
+        .collect()
 }
 
 /// This one device waits for a restart: DN_NEED_RESTART, or problem code 14 (CM_PROB_NEED_RESTART,
@@ -645,7 +867,49 @@ mod tests {
     #[test]
     #[ignore]
     fn live_device_restart() {
-        println!("device needs restart: {} / reboot pending: {}", super::device_needs_restart(), super::reboot_pending());
+        println!("devices waiting for a restart: {:?} / reboot pending: {}", super::devices_waiting_for_restart(), super::reboot_pending());
+    }
+
+    /// The 9950X PC's failed port (2026-12-19): the headset stand's hub, the mousepad's pass-through.
+    #[test]
+    fn usb_place_names_port_and_neighbours() {
+        let p = super::UsbPlace {
+            port: 3,
+            root: false,
+            hub: "USB2.1 Hub".into(),
+            neighbours: vec![(1, "GHS80".into()), (2, "ROG Throne Qi GUNDAM LTD".into()), (4, "ROG BALTEUS Qi".into())],
+            since: "2026-03-28".into(),
+        };
+        let s = super::usb_place_text(&p);
+        assert!(s.starts_with("插在一个 USB 集线器（USB2.1 Hub）的 3 号口上。"), "{s}");
+        assert!(s.contains("同一个集线器上还有：1 号口 GHS80、2 号口 ROG Throne Qi GUNDAM LTD、4 号口 ROG BALTEUS Qi。"), "{s}");
+        assert!(s.contains("直通线也算"), "{s}");
+        assert!(s.ends_with("Windows 从 2026-03-28 起就在这个口上记录到过同样的问题，不是新出现的。"), "{s}");
+        let alone = super::UsbPlace { neighbours: vec![], since: String::new(), ..p.clone() };
+        assert_eq!(super::usb_place_text(&alone), "插在一个 USB 集线器（USB2.1 Hub）的 3 号口上。这个集线器上没有别的设备。");
+        let board = super::UsbPlace { root: true, hub: "AMD USB 3.10 eXtensible Host Controller".into(), port: 9, neighbours: vec![], since: String::new() };
+        assert_eq!(super::usb_place_text(&board), "插在电脑自己的 USB 控制器（AMD USB 3.10 eXtensible Host Controller）的 9 号口上，也就是主板或机箱上的某个 USB 口。");
+    }
+
+    /// Read-only: where each problem device and each present USB device sits.
+    /// cargo test --lib live_usb_place -- --ignored --nocapture (RIGWISE_USB_INSTANCE=<id> for one more)
+    #[test]
+    #[ignore]
+    fn live_usb_place() {
+        let w = super::wmi().unwrap();
+        for p in super::problem_devices(&w) {
+            println!("PROBLEM {} code {} | {}", p.name, p.code, p.usb_place);
+        }
+        let t = std::time::Instant::now();
+        let mut ids: Vec<String> = super::wmi_rows(&w, "SELECT PNPDeviceID FROM Win32_PnPEntity WHERE PNPDeviceID LIKE 'USB\\\\VID%' OR PNPDeviceID LIKE 'HID\\\\VID%'")
+            .iter()
+            .map(|r| super::var_str(r.get("PNPDeviceID")))
+            .collect();
+        ids.extend(std::env::var("RIGWISE_USB_INSTANCE").ok());
+        for id in &ids {
+            println!("{id}\n   {:?}", super::usb_place(id));
+        }
+        println!("{} devices in {} ms", ids.len(), t.elapsed().as_millis());
     }
 
     /// The SetupAPI read gives what the WMI query gave, checked on this PC's display adapters
