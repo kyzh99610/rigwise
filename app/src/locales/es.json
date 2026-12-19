@@ -3822,5 +3822,12 @@
   "还在": "Sigue aquí",
   "刚才卸载的是另一条同名记录，这一条还在：程序本身可能就是它": "Lo que se acaba de desinstalar era otra entrada con este nombre; esta sigue aquí y puede ser el propio programa",
   "卸载 {name}：卸载程序 {exe} 所在的文件夹普通程序也能改，改用 Windows Installer 卸载它指向的安装包 {code}": "Desinstalar {name}: los programas sin permisos de administrador pueden cambiar la carpeta de su desinstalador {exe}, así que Windows Installer desinstala en su lugar el paquete al que apunta, {code}",
-  "{name} 的这条安装记录已经删掉了，但已安装列表里还有 {others}：刚才那条可能只是附带的记录，程序本身还在。要卸载它，请再卸载列表里剩下的那一条": "Esta entrada de {name} se ha eliminado, pero la lista de programas instalados aún tiene {others}: la entrada eliminada quizá era solo un registro adicional y el programa sigue ahí. Para desinstalarlo, desinstala también la entrada que queda en la lista"
+  "{name} 的这条安装记录已经删掉了，但已安装列表里还有 {others}：刚才那条可能只是附带的记录，程序本身还在。要卸载它，请再卸载列表里剩下的那一条": "Esta entrada de {name} se ha eliminado, pero la lista de programas instalados aún tiene {others}: la entrada eliminada quizá era solo un registro adicional y el programa sigue ahí. Para desinstalarlo, desinstala también la entrada que queda en la lista",
+  "插在电脑自己的 USB 控制器（{hub}）的 {port} 号口上，也就是主板或机箱上的某个 USB 口。": "Conectado al puerto {port} de uno de los controladores USB del propio PC ({hub}), es decir, un puerto USB de la placa base o de la caja.",
+  "插在一个 USB 集线器（{hub}）的 {port} 号口上。": "Conectado al puerto {port} de un hub USB ({hub}).",
+  "{port} 号口 {name}": "puerto {port} {name}",
+  "同一个控制器上还有：{list}。": "En el mismo controlador también hay: {list}.",
+  "这个集线器上没有别的设备。": "No hay nada más en este hub.",
+  "同一个集线器上还有：{list}。显示器、键盘、耳机架、鼠标垫这类带 USB 口的设备里常装着这样的集线器，直通线也算：去看这些设备上插着什么。": "En el mismo hub también hay: {list}. Este tipo de hub suele ir dentro de dispositivos con puertos USB, como monitores, teclados, soportes para auriculares y alfombrillas, y un cable de paso también cuenta: mira qué hay conectado a esos dispositivos.",
+  "Windows 从 {date} 起就在这个口上记录到过同样的问题，不是新出现的。": "Windows registra el mismo problema en este puerto desde el {date}; no es nuevo."
 }

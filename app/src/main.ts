@@ -7,7 +7,7 @@ import { t, tk, num, lang, langInfo, initI18n } from "./i18n";
 
 // ------------------------------------------------------------------ types (mirror the Rust structs)
 type Gpu = { name: string; vendor: string; device_id: string; driver_version: string; friendly_version: string; driver_date: string };
-type Problem = { name: string; code: number; meaning: string; hardware_id: string; driver_may_help: boolean };
+type Problem = { name: string; code: number; meaning: string; hardware_id: string; driver_may_help: boolean; usb_place: string };
 type SysInfo = {
   computer: string; model: string; os: string; os_build: string; cpu: string; memory: string; board: string; bios: string;
   gpus: Gpu[]; problem_devices: Problem[]; is_admin: boolean; winget: string | null; reboot_pending: boolean; arch: string;
@@ -1922,6 +1922,12 @@ function errNote(msg: string, act: string) {
   return `<div class="note bad err-note"><span class="grow">${esc(msg)}</span><button class="btn sm" data-act="${act}" ${S.busy ? "disabled" : ""}>${esc(t("重试"))}</button></div>`;
 }
 
+/** One row of a problem-device table; a USB device also says which hub port it is in and what else is on that hub. */
+function problemRow(p: Problem) {
+  const place = p.usb_place ? `<div class="muted small">${esc(p.usb_place)}</div>` : "";
+  return `<tr><td>${esc(p.name)}</td><td>${esc(t("{meaning}（代码 {code}）", { meaning: p.meaning, code: p.code }))}${place}</td><td class="mono">${esc(p.hardware_id)}</td></tr>`;
+}
+
 /** An overview card whose scan failed: never the old result or "no problems". */
 function cardOr(err: string, page: Page, title: string, value: string, label: string, loading: boolean, good: boolean) {
   return err && !loading ? card(page, title, "!", t("扫描出错，点进去重试"), false, false) : card(page, title, value, label, loading, good);
@@ -2036,7 +2042,7 @@ function pageHome() {
   </div>
   ${problems.length ? `<h2>${esc(t("有问题的设备"))}</h2><div class="note warn">${esc(problems.some((p) => p.driver_may_help) ? t("设备管理器里有 {n} 个设备工作不正常，去“驱动更新”页看看能不能装上驱动。", { n: problems.length }) : t("设备管理器里有 {n} 个设备工作不正常，原因和处理办法见下表。", { n: problems.length }))}</div>
      <div class="tbl"><table><tr><th>${esc(t("设备"))}</th><th>${esc(t("问题"))}</th><th>${esc(t("硬件 ID"))}</th></tr>${problems
-       .map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(t("{meaning}（代码 {code}）", { meaning: p.meaning, code: p.code }))}</td><td class="mono">${esc(p.hardware_id)}</td></tr>`)
+       .map(problemRow)
        .join("")}</table></div>` : ""}
   ${s ? "" : loadingBlock(t("正在读取硬件信息…"))}
   <p class="muted small" style="margin-top:16px">${esc(t("扫描只读取信息，不会改动任何东西。安装、清理、修复都要你点确认才会执行，每一步都记在日志里。"))}</p>`;
@@ -2595,7 +2601,7 @@ function pageDrivers() {
     h += `<h2>${esc(t("有问题的设备"))}</h2><div class="toolbar"><span class="muted">${esc(t("没装驱动的设备，先“重新检测硬件”再重新扫描，Windows 更新常常能找到驱动。"))}</span><span class="grow"></span>
       <button class="btn sm" data-act="rescan-devices" ${busy ? "disabled" : ""}>${esc(t("重新检测硬件"))}</button></div>
       <div class="tbl"><table><tr><th>${esc(t("设备"))}</th><th>${esc(t("问题"))}</th><th>${esc(t("硬件 ID"))}</th></tr>${d.problem_devices
-      .map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(t("{meaning}（代码 {code}）", { meaning: p.meaning, code: p.code }))}</td><td class="mono">${esc(p.hardware_id)}</td></tr>`)
+      .map(problemRow)
       .join("")}</table></div>`;
   if (d.guides.length) h += guidesHtml(d.guides);
   if (d.vendor_links.length)

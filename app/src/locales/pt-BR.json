@@ -3822,5 +3822,12 @@
   "还在": "Ainda está aqui",
   "刚才卸载的是另一条同名记录，这一条还在：程序本身可能就是它": "O que acabou de ser desinstalado era outra entrada com este nome; esta ainda está aqui e pode ser o próprio programa",
   "卸载 {name}：卸载程序 {exe} 所在的文件夹普通程序也能改，改用 Windows Installer 卸载它指向的安装包 {code}": "Desinstalar {name}: programas sem direitos de administrador podem alterar a pasta do desinstalador {exe}, então o Windows Installer desinstala o pacote para o qual ele aponta, {code}",
-  "{name} 的这条安装记录已经删掉了，但已安装列表里还有 {others}：刚才那条可能只是附带的记录，程序本身还在。要卸载它，请再卸载列表里剩下的那一条": "Esta entrada de {name} foi removida, mas a lista de programas instalados ainda tem {others}: a entrada removida talvez fosse só um registro adicional, e o próprio programa ainda está aí. Para desinstalá-lo, desinstale também a entrada que ficou na lista"
+  "{name} 的这条安装记录已经删掉了，但已安装列表里还有 {others}：刚才那条可能只是附带的记录，程序本身还在。要卸载它，请再卸载列表里剩下的那一条": "Esta entrada de {name} foi removida, mas a lista de programas instalados ainda tem {others}: a entrada removida talvez fosse só um registro adicional, e o próprio programa ainda está aí. Para desinstalá-lo, desinstale também a entrada que ficou na lista",
+  "插在电脑自己的 USB 控制器（{hub}）的 {port} 号口上，也就是主板或机箱上的某个 USB 口。": "Conectado à porta {port} de um dos controladores USB do próprio PC ({hub}), ou seja, uma porta USB da placa-mãe ou do gabinete.",
+  "插在一个 USB 集线器（{hub}）的 {port} 号口上。": "Conectado à porta {port} de um hub USB ({hub}).",
+  "{port} 号口 {name}": "porta {port} {name}",
+  "同一个控制器上还有：{list}。": "No mesmo controlador também há: {list}.",
+  "这个集线器上没有别的设备。": "Não há mais nada neste hub.",
+  "同一个集线器上还有：{list}。显示器、键盘、耳机架、鼠标垫这类带 USB 口的设备里常装着这样的集线器，直通线也算：去看这些设备上插着什么。": "No mesmo hub também há: {list}. Hubs assim costumam ficar dentro de dispositivos com portas USB, como monitores, teclados, suportes de headset e mousepads, e um cabo de passagem também conta: veja o que está conectado a esses dispositivos.",
+  "Windows 从 {date} 起就在这个口上记录到过同样的问题，不是新出现的。": "O Windows registra o mesmo problema nesta porta desde {date}; não é novo."
 }

@@ -3822,5 +3822,12 @@
   "还在": "Toujours là",
   "刚才卸载的是另一条同名记录，这一条还在：程序本身可能就是它": "Ce qui vient d'être désinstallé était une autre entrée portant ce nom ; celle-ci est toujours là et pourrait être le programme lui-même",
   "卸载 {name}：卸载程序 {exe} 所在的文件夹普通程序也能改，改用 Windows Installer 卸载它指向的安装包 {code}": "Désinstaller {name} : des programmes sans droits d'administrateur peuvent modifier le dossier de son programme de désinstallation {exe}, c'est donc Windows Installer qui désinstalle le paquet vers lequel il pointe, {code}",
-  "{name} 的这条安装记录已经删掉了，但已安装列表里还有 {others}：刚才那条可能只是附带的记录，程序本身还在。要卸载它，请再卸载列表里剩下的那一条": "Cette entrée de {name} a été supprimée, mais la liste des programmes installés contient encore {others} : l'entrée supprimée n'était peut-être qu'un enregistrement annexe, et le programme lui-même est toujours là. Pour le désinstaller, désinstallez aussi l'entrée restante de la liste"
+  "{name} 的这条安装记录已经删掉了，但已安装列表里还有 {others}：刚才那条可能只是附带的记录，程序本身还在。要卸载它，请再卸载列表里剩下的那一条": "Cette entrée de {name} a été supprimée, mais la liste des programmes installés contient encore {others} : l'entrée supprimée n'était peut-être qu'un enregistrement annexe, et le programme lui-même est toujours là. Pour le désinstaller, désinstallez aussi l'entrée restante de la liste",
+  "插在电脑自己的 USB 控制器（{hub}）的 {port} 号口上，也就是主板或机箱上的某个 USB 口。": "Branché sur le port {port} d'un des contrôleurs USB du PC ({hub}), donc sur un port USB de la carte mère ou du boîtier.",
+  "插在一个 USB 集线器（{hub}）的 {port} 号口上。": "Branché sur le port {port} d'un hub USB ({hub}).",
+  "{port} 号口 {name}": "port {port} {name}",
+  "同一个控制器上还有：{list}。": "Également sur le même contrôleur : {list}.",
+  "这个集线器上没有别的设备。": "Rien d'autre n'est branché sur ce hub.",
+  "同一个集线器上还有：{list}。显示器、键盘、耳机架、鼠标垫这类带 USB 口的设备里常装着这样的集线器，直通线也算：去看这些设备上插着什么。": "Également sur le même hub : {list}. Ce genre de hub est souvent intégré à des appareils dotés de ports USB, comme les écrans, claviers, supports de casque et tapis de souris, et un câble de passage compte aussi : regardez ce qui est branché sur ces appareils.",
+  "Windows 从 {date} 起就在这个口上记录到过同样的问题，不是新出现的。": "Windows enregistre le même problème sur ce port depuis le {date} ; il n'est pas nouveau."
 }

@@ -3822,5 +3822,12 @@
   "还在": "Noch da",
   "刚才卸载的是另一条同名记录，这一条还在：程序本身可能就是它": "Entfernt wurde gerade ein anderer Eintrag mit diesem Namen; dieser hier ist noch da und könnte das Programm selbst sein",
   "卸载 {name}：卸载程序 {exe} 所在的文件夹普通程序也能改，改用 Windows Installer 卸载它指向的安装包 {code}": "{name} deinstallieren: Den Ordner seines Deinstallationsprogramms {exe} können auch Programme ohne Administratorrechte ändern, deshalb deinstalliert stattdessen Windows Installer das Paket, auf das es verweist, {code}",
-  "{name} 的这条安装记录已经删掉了，但已安装列表里还有 {others}：刚才那条可能只是附带的记录，程序本身还在。要卸载它，请再卸载列表里剩下的那一条": "Dieser Eintrag von {name} wurde entfernt, aber in der Liste der installierten Programme steht noch {others}: Der eben entfernte Eintrag war vielleicht nur ein Nebeneintrag, und das Programm selbst ist noch da. Um es zu deinstallieren, deinstallieren Sie auch den verbliebenen Eintrag in der Liste"
+  "{name} 的这条安装记录已经删掉了，但已安装列表里还有 {others}：刚才那条可能只是附带的记录，程序本身还在。要卸载它，请再卸载列表里剩下的那一条": "Dieser Eintrag von {name} wurde entfernt, aber in der Liste der installierten Programme steht noch {others}: Der eben entfernte Eintrag war vielleicht nur ein Nebeneintrag, und das Programm selbst ist noch da. Um es zu deinstallieren, deinstallieren Sie auch den verbliebenen Eintrag in der Liste",
+  "插在电脑自己的 USB 控制器（{hub}）的 {port} 号口上，也就是主板或机箱上的某个 USB 口。": "Steckt an Anschluss {port} eines der USB-Controller des PCs ({hub}), also an einem USB-Anschluss am Mainboard oder am Gehäuse.",
+  "插在一个 USB 集线器（{hub}）的 {port} 号口上。": "Steckt an Anschluss {port} eines USB-Hubs ({hub}).",
+  "{port} 号口 {name}": "Anschluss {port} {name}",
+  "同一个控制器上还有：{list}。": "Am selben Controller außerdem: {list}.",
+  "这个集线器上没有别的设备。": "An diesem Hub hängt sonst nichts.",
+  "同一个集线器上还有：{list}。显示器、键盘、耳机架、鼠标垫这类带 USB 口的设备里常装着这样的集线器，直通线也算：去看这些设备上插着什么。": "Am selben Hub außerdem: {list}. Solche Hubs stecken oft in Geräten mit USB-Anschlüssen wie Monitoren, Tastaturen, Headset-Ständern und Mauspads, auch ein Durchschleifkabel zählt: Sehen Sie nach, was an diesen Geräten steckt.",
+  "Windows 从 {date} 起就在这个口上记录到过同样的问题，不是新出现的。": "Windows verzeichnet dasselbe Problem an diesem Anschluss seit {date}; es ist nicht neu."
 }

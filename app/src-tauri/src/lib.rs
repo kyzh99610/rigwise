@@ -2060,7 +2060,7 @@ mod live {
         for d in &r.wu_drivers { println!("  DRV [{}] {} | {} | {} | {} | {} | older={} {}", d.category, d.title, d.maker, d.class, d.date, d.size_text, d.older, d.current); }
         for s in &r.system_updates { println!("  SYS {} | {} | {} | opt={} big={} | {}", s.title, s.kb, s.size_text, s.optional, s.big, s.category); }
         for g in &r.gpus { println!("  GPU {} | {} | installed={} latest={} upd={} | {} | {}", g.name, g.vendor, g.installed, g.latest, g.update_available, g.note, g.download_url); }
-        for p in &r.problem_devices { println!("  PROBLEM {} code={} {}", p.name, p.code, p.meaning); }
+        for p in &r.problem_devices { println!("  PROBLEM {} code={} {} {}", p.name, p.code, p.meaning, p.usb_place); }
         for g in &r.groups {
             println!("  GROUP {} ({} devices, {} updates)", g.name, g.devices.len(), g.updates);
             for d in &g.devices { println!("     - {} | {} | {} | {} | {}y inbox={}", d.name, d.provider, d.version, d.date, d.years, d.inbox); }

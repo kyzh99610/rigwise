@@ -3822,5 +3822,12 @@
   "还在": "Still here",
   "刚才卸载的是另一条同名记录，这一条还在：程序本身可能就是它": "What was just uninstalled was another entry with this name; this one is still here and may be the program itself",
   "卸载 {name}：卸载程序 {exe} 所在的文件夹普通程序也能改，改用 Windows Installer 卸载它指向的安装包 {code}": "Uninstall {name}: normal-rights programs can change the folder of its uninstaller {exe}, so Windows Installer uninstalls the package it points to, {code}, instead",
-  "{name} 的这条安装记录已经删掉了，但已安装列表里还有 {others}：刚才那条可能只是附带的记录，程序本身还在。要卸载它，请再卸载列表里剩下的那一条": "This entry of {name} has been removed, but the installed list still has {others}: the entry just removed may only have been a side record, and the program itself is still there. To uninstall it, uninstall the remaining entry in the list too"
+  "{name} 的这条安装记录已经删掉了，但已安装列表里还有 {others}：刚才那条可能只是附带的记录，程序本身还在。要卸载它，请再卸载列表里剩下的那一条": "This entry of {name} has been removed, but the installed list still has {others}: the entry just removed may only have been a side record, and the program itself is still there. To uninstall it, uninstall the remaining entry in the list too",
+  "插在电脑自己的 USB 控制器（{hub}）的 {port} 号口上，也就是主板或机箱上的某个 USB 口。": "Plugged into port {port} of one of the PC's own USB controllers ({hub}), so a USB port on the motherboard or the case.",
+  "插在一个 USB 集线器（{hub}）的 {port} 号口上。": "Plugged into port {port} of a USB hub ({hub}).",
+  "{port} 号口 {name}": "port {port} {name}",
+  "同一个控制器上还有：{list}。": "Also on the same controller: {list}.",
+  "这个集线器上没有别的设备。": "Nothing else is on this hub.",
+  "同一个集线器上还有：{list}。显示器、键盘、耳机架、鼠标垫这类带 USB 口的设备里常装着这样的集线器，直通线也算：去看这些设备上插着什么。": "Also on the same hub: {list}. Hubs like this are often built into devices with USB ports, such as monitors, keyboards, headset stands and mouse pads, and a pass-through cable counts too: check what is plugged into those devices.",
+  "Windows 从 {date} 起就在这个口上记录到过同样的问题，不是新出现的。": "Windows has recorded the same problem on this port since {date}; it isn't new."
 }
