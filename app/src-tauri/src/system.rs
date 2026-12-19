@@ -406,7 +406,7 @@ pub fn problem_devices(w: &WMIConnection) -> Vec<ProblemDevice> {
 }
 
 pub fn winget_version() -> Option<String> {
-    let o = util::run("winget", &["--version"], Duration::from_secs(30)).ok()?;
+    let o = crate::apps::winget_retry(|| util::run("winget", &["--version"], Duration::from_secs(30))).ok()?;
     let v = o.stdout.trim().to_string();
     if o.ok() && !v.is_empty() { Some(v) } else { None }
 }
