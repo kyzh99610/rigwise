@@ -1067,6 +1067,9 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let key = format!(r"HKEY_CURRENT_USER\{sub}");
         let resolved = real_key(&key);
+        // Windows makes the link when it loads the user's classes hive at sign-in; a machine whose
+        // test user has none (a build server's service account) keeps the key as it is
+        let linked = KeyOnItself::open(windows::Win32::System::Registry::HKEY_CURRENT_USER, r"Software\Classes").is_some_and(|k| k.is_link());
         let value = issue("mui_cache", key.clone(), Some(r"C:\nowhere\x.exe.FriendlyAppName".into()), String::new(), String::new());
         let (vfile, kfile) = (dir.join("0001_value.reg"), dir.join("0002_key.reg"));
         let by_value = backup_and_delete(&value, HKEY_CURRENT_USER, &sub, &vfile);
@@ -1085,7 +1088,11 @@ mod tests {
         assert!(by_value.is_ok(), "{by_value:?}");
         assert!(by_key.is_ok(), "{by_key:?}");
         assert!(value_gone && key_gone);
-        assert!(resolved.starts_with(r"HKEY_USERS\S-1-5-") && resolved.contains(r"_Classes\RigWiseClassesTest"), "{resolved}");
+        if linked {
+            assert!(resolved.starts_with(r"HKEY_USERS\S-1-5-") && resolved.contains(r"_Classes\RigWiseClassesTest"), "{resolved}");
+        } else {
+            assert_eq!(resolved, key);
+        }
         assert!(header.contains(&format!("[{resolved}]")), "{header}");
         assert!(imported);
         assert_eq!(back_value.unwrap(), "x");
