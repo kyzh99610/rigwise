@@ -924,6 +924,9 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         }
         let cfg = mods.iter().map(|x| x.configured).filter(|x| *x > 0).min().unwrap_or(0);
         let kind = mods[0].kind.clone();
+        // the modules' JEDEC speed (no profile) from the SPD: running above it means a profile or a
+        // hand-set speed is on, only not the fastest one, which is no "conservative default"
+        let jedec = h.ring0.spd.iter().filter_map(|s| s.jedec.as_ref().map(|p| p.speed)).max().unwrap_or(0);
         if cfg > 0 && rs > cfg + 100 && !tunable(h) {
             t.push(tip(
                 "30013e92",
@@ -933,6 +936,48 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 &tr!("笔记本和迷你主机的 BIOS 大多没有 XMP / EXPO 选项，内存按 JEDEC 标准速度运行是正常的。"),
                 &[&tr!("少数游戏本的 BIOS 或厂商控制软件里有内存超频开关，有的话可以打开，开完跑一轮内存稳定性测试")],
             ));
+        } else if cfg > 0 && rs > cfg + 100 && jedec > 0 && cfg > jedec + 100 {
+            // 9950X / X870E APEX (2026-12-19): a DDR5-7200 kit (XMP 7200 and 6000, JEDEC 5600) set to 6200
+            // by hand was told "conservative defaults, EXPO is off"
+            let profile = if is_intel(h) { "XMP".to_string() } else { tr!("EXPO / XMP（DOCP）") };
+            // Ryzen 7000 / 9000 DDR5: up to about 6400 the memory controller keeps the memory's clock
+            // (UCLK = MEMCLK); the SMU table says which mode runs
+            let ryzen_ddr5 = !is_intel(h) && kind == "DDR5" && (6000..=6400).contains(&cfg);
+            let clocks = h.ring0.smu.as_ref().and_then(|s| s.now.uclk.zip(s.now.mclk));
+            let half = clocks.is_some_and(|(u, m)| u + 1.0 < m);
+            if ryzen_ddr5 && half {
+                let (u, m) = clocks.unwrap_or_default();
+                t.push(tip(
+                    "8e3d51c7",
+                    "info",
+                    &tr!("内存"),
+                    &tr!("内存跑在 {cfg} MT/s，但内存控制器只跑一半频率（2:1）", cfg),
+                    &tr!("UCLK {uclk} MHz，MEMCLK {mclk} MHz。锐龙 7000 / 9000 在 6400 MT/s 以内多数能让两者同频（1:1），延迟更低；2:1 时同样的速度反而更慢。", uclk = u.round(), mclk = m.round()),
+                    &[&tr!("BIOS 里找到 UCLK DIV1 MODE（华硕在 Ai Tweaker 里），选 UCLK=MEMCLK"), &tr!("保存重启后，用本软件的内存稳定性测试跑 30 分钟以上，确认没有错误")],
+                ));
+            } else if ryzen_ddr5 {
+                let one = match clocks {
+                    Some((_, m)) => tr!("现在 UCLK = MEMCLK = {mclk} MHz（1:1）。", mclk = m.round()),
+                    None => String::new(),
+                };
+                t.push(tip(
+                    "8e3d51c7",
+                    "good",
+                    &tr!("内存"),
+                    &tr!("内存跑在 {cfg} MT/s（标称 {rs}）：正好是锐龙的甜点速度", cfg, rs),
+                    &format!("{}{}", tr!("现在的速度高于 JEDEC 默认的 {jedec}，说明 BIOS 里已经开了 {profile} 或手动设了速度。锐龙 7000 / 9000 的内存控制器在 6000–6400 能和内存同频，再往上通常要切到 2:1，延迟反而变高，所以低于标称的 {rs} 不算浪费。", jedec, profile, rs), one),
+                    &[],
+                ));
+            } else {
+                t.push(tip(
+                    "6b0f2a94",
+                    "info",
+                    &tr!("内存"),
+                    &tr!("内存跑在 {cfg} MT/s，低于标称的 {rs} MT/s", cfg, rs),
+                    &tr!("现在的速度高于 JEDEC 默认的 {jedec}，说明 BIOS 里开了较慢的预设（比如 {profile} 的 Profile 2）或手动设了速度，不是没开 {profile}。如果是为了稳定特意降的，保持就好。", jedec, profile),
+                    &[&tr!("想跑到标称速度：BIOS 里选 {profile} 的 Profile 1", profile), &tr!("保存重启后，用本软件的内存稳定性测试跑 30 分钟以上，确认没有错误")],
+                ));
+            }
         } else if cfg > 0 && rs > cfg + 100 {
             // a warning only with an XMP / EXPO rating (part number or SPD): SMBIOS "Speed" alone may
             // be the module's JEDEC speed, which a platform that supports less (DDR5-5600 sticks on
@@ -1149,13 +1194,25 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                         &tr!("{cpu} 只给显卡插槽 {lanes} 条 PCIe 通道，显卡本身支持 x{max}。插在哪个插槽都一样，不是故障。对多数游戏的帧数影响很小，显存不够用、要经常从内存搬数据时才明显。", cpu = h.cpu.name, lanes = cap, max),
                         &[&if am5 { tr!("以后换处理器时，Ryzen 7000 / 9000 系列能给显卡插槽完整的 16 条通道") } else { tr!("以后换处理器时，Ryzen 5000 系列能给显卡插槽完整的 16 条通道（老主板可能要先更新 BIOS）") }],
                     )),
+                    // 9950X / X870E APEX (2026-12-19): an RTX 5070 Ti at PCIe 4.0 x2 of 5.0 x16, slot held at
+                    // Gen 4; a riser cable is the usual suspect then, which the old text never named
                     _ => t.push(tip(
                         "f36870df",
                         "warn",
                         &tr!("显卡"),
                         &tr!("显卡只跑在 PCIe x{now}，它支持 x{max}", now, max),
-                        &tr!("可能插在了次要的显卡插槽、插槽没插紧，或者 M.2 硬盘占用了通道。"),
-                        &[&tr!("把显卡插到离 CPU 最近的那条长插槽"), &tr!("看主板说明书，有的 M.2 插槽会和显卡插槽共享通道")],
+                        &{
+                            let mut d = vec![tr!("可能插在了次要的显卡插槽、显卡或转接线接触不好，或者 M.2 硬盘占用了通道。")];
+                            if now < 4 && max >= 8 {
+                                d.push(tr!("只剩 x{now} 多半是接触问题：和 M.2 共享通道一般只会让显卡降到 x8。", now));
+                            }
+                            sentences(&d)
+                        },
+                        &[
+                            &tr!("把显卡插到离 CPU 最近的那条长插槽"),
+                            &tr!("关机断电后把显卡重新插紧；竖装用了转接线的话，把转接线两头都重新插紧，还不行就换一根转接线，或者先把显卡直插在主板上试试"),
+                            &tr!("看主板说明书，有的 M.2 插槽会和显卡插槽共享通道"),
+                        ],
                     )),
                 }
             }
@@ -1563,9 +1620,13 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                     // already above the rating: don't suggest another +200 as if it ran at stock
                     let apu = c.name.to_uppercase().contains("RADEON");
                     let sweet = !is_intel(h) && mem_over.is_some_and(|(cfg, _)| cfg >= 6000);
+                    // a faster kit set to the Ryzen sweet spot (9950X: DDR5-7200 at 6200): +200 would leave it
+                    let now = m.modules.iter().map(|x| x.configured).filter(|x| *x > 0).min().unwrap_or(0);
+                    let held_sweet = !is_intel(h) && mem_over.is_none() && (6000..=6400).contains(&now) && rs > now + 100;
                     let first = match mem_over {
                         Some((cfg, _)) if sweet => tr!("先用内存稳定性测试确认现在的 {cfg} MT/s 稳定；已经在甜点范围，想再提升优先收紧 tRFC 等时序", cfg),
                         Some((cfg, _)) => tr!("先用内存稳定性测试确认现在的 {cfg} MT/s 稳定，再每次 +200 MT/s 或把 tRFC 往下收", cfg),
+                        None if held_sweet => tr!("先用内存稳定性测试确认现在的 {cfg} MT/s 稳定；已经在甜点范围，想再提升优先收紧 tRFC 等时序", cfg = now),
                         None => tr!("先确认 XMP / EXPO 稳定，再每次 +200 MT/s 或把 tRFC 往下收"),
                     };
                     t.push(tip(
@@ -1575,6 +1636,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                         &match mem_over {
                             Some((cfg, _)) if sweet => tr!("DDR5 已经超频到 {cfg} MT/s（标称 {rs}）：再往上主要靠收时序", cfg, rs),
                             Some((cfg, _)) => tr!("DDR5 已经超频到 {cfg} MT/s（标称 {rs}）", cfg, rs),
+                            None if held_sweet => tr!("DDR5 跑在甜点速度 {cfg} MT/s（标称 {rs}）：再往上主要靠收时序", cfg = now, rs),
                             None => tr!("DDR5 {rs}{cl}：频率和时序都还有空间", rs, cl = rcl.map(|c| format!(" CL{c}")).unwrap_or_default()),
                         },
                         &if is_intel(h) {
@@ -2130,6 +2192,59 @@ mod tests {
         h.memory.modules = vec![m.clone(), m];
         let t = super::tips(&h, false);
         assert!(!t.iter().any(|x| x.title.contains("超过了标称")), "{t:?}");
+    }
+
+    #[test]
+    fn faster_kit_held_at_the_ryzen_sweet_spot() {
+        // the 9950X / X870E APEX: 2 × Team Group UD5-7200 (XMP 7200, JEDEC 5600) set to 6200, UCLK = MCLK
+        let m = crate::hw::Module { kind: "DDR5".into(), part: "UD5-7200".into(), speed: 7200, configured: 6200, ..Default::default() };
+        let mut h = crate::hw::HwInfo::default();
+        h.cpu.vendor = "AuthenticAMD".into();
+        h.cpu.name = "AMD Ryzen 9 9950X 16-Core Processor".into();
+        h.memory.modules = vec![m.clone(), m];
+        let p = |speed, cl| crate::spd::Profile { speed, cl, ..Default::default() };
+        let spd = crate::spd::Spd { kind: "DDR5".into(), jedec: Some(p(5600, 46)), profiles: vec![p(7200, 34), p(6000, 30)], ..Default::default() };
+        h.ring0.spd = vec![spd.clone(), spd];
+        let now = crate::smu::PmNow { uclk: Some(3100.0), mclk: Some(3100.0), ..Default::default() };
+        h.ring0.smu = Some(crate::smu::PmInfo { now, ..Default::default() });
+        let mem = |h: &crate::hw::HwInfo| super::tips(h, true).into_iter().filter(|t| t.area == "内存").collect::<Vec<_>>();
+        let t = mem(&h);
+        assert!(!t.iter().any(|x| x.id == "3c72adcd"), "{t:?}");
+        let s = t.iter().find(|x| x.id == "8e3d51c7").expect("sweet-spot tip");
+        assert!(s.level == "good" && s.detail.contains("5600") && s.detail.contains("3100 MHz（1:1）"), "{s:?}");
+        let oc = t.iter().find(|x| x.id == "c90caf9a").expect("DDR5 oc tip");
+        assert!(oc.title.contains("甜点速度 6200") && !oc.how[0].contains("+200"), "{oc:?}");
+        // the controller at half the memory clock: say how to get 1:1 back
+        h.ring0.smu.as_mut().unwrap().now.uclk = Some(1550.0);
+        let s = mem(&h).into_iter().find(|x| x.id == "8e3d51c7").unwrap();
+        assert!(s.level == "info" && s.how[0].contains("UCLK DIV1 MODE"), "{s:?}");
+        // below the sweet spot, still above JEDEC: a slower preset or a hand-set speed, not "EXPO off"
+        for x in &mut h.memory.modules {
+            x.configured = 5800;
+        }
+        let t = mem(&h);
+        assert!(t.iter().any(|x| x.id == "6b0f2a94" && x.level == "info") && !t.iter().any(|x| x.id == "3c72adcd"), "{t:?}");
+        // at JEDEC: the old warning
+        for x in &mut h.memory.modules {
+            x.configured = 5600;
+        }
+        assert!(mem(&h).iter().any(|x| x.id == "3c72adcd" && x.level == "warn"));
+    }
+
+    #[test]
+    fn gpu_at_two_lanes() {
+        // the same PC's RTX 5070 Ti at PCIe 4.0 x2 of 5.0 x16
+        let mut h = crate::hw::HwInfo::default();
+        h.cpu.vendor = "AuthenticAMD".into();
+        h.cpu.name = "AMD Ryzen 9 9950X 16-Core Processor".into();
+        let nv = crate::nvml::NvGpu { bus: Some(1), pcie_now: "PCIe 4.0 x2".into(), pcie_max: "PCIe 5.0 x16".into(), pcie_slot_gen: Some(4), pcie_replays: Some(0), ..Default::default() };
+        h.gpus = vec![crate::hw::GpuInfo { name: "NVIDIA GeForce RTX 5070 Ti".into(), vendor: "NVIDIA".into(), nv: Some(nv), ..Default::default() }];
+        let t = super::tips(&h, false).into_iter().find(|x| x.id == "f36870df").expect("lane tip");
+        assert!(t.detail.contains("x2 多半是接触问题") && t.how.iter().any(|s| s.contains("转接线")), "{t:?}");
+        // x8 of x16: no contact claim
+        h.gpus[0].nv.as_mut().unwrap().pcie_now = "PCIe 5.0 x8".into();
+        let t = super::tips(&h, false).into_iter().find(|x| x.id == "f36870df").expect("lane tip");
+        assert!(!t.detail.contains("接触问题"), "{t:?}");
     }
 
     #[test]

@@ -475,7 +475,7 @@ pub fn reboot_pending() -> bool {
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending",
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired",
     ];
-    if keys.iter().any(|k| hklm.open_subkey(k).is_ok()) || device_needs_restart() {
+    if keys.iter().any(|k| hklm.open_subkey(k).is_ok()) || !devices_waiting_for_restart().is_empty() {
         return true;
     }
     if let Ok(txt) = fs::read_to_string(flag_file()) {
@@ -492,31 +492,56 @@ pub fn reboot_pending() -> bool {
 /// required" in Device Manager), whichever tool installed it (our Update Catalog install, Intel DSA,
 /// pnputil). Windows Update's markers above don't cover that, and our own flag file lives in this
 /// user's data folder: two Intel drivers on the AERO 15 waited for a restart that a RigWise with
-/// another data folder didn't know about (2026-12-16).
-fn device_needs_restart() -> bool {
+/// another data folder didn't know about (2026-12-16). Present devices with DN_NEED_RESTART or problem
+/// code 14 (as `device_waits_for_restart`), as (instance id, name). An installer's result names the
+/// ones it left waiting: AMD's chipset MSI schedules no restart and exits 0, yet the PSP and I²C drivers
+/// it put on (5.53.0.0, 1.2.0.134) waited for one (Ryzen 9 9950X / X870E APEX, 2026-12-19).
+pub fn devices_waiting_for_restart() -> Vec<(String, String)> {
     use windows::core::PCWSTR;
     use windows::Win32::Devices::DeviceAndDriverInstallation::{
-        CM_DEVNODE_STATUS_FLAGS, CM_GETIDLIST_FILTER_PRESENT, CM_Get_DevNode_Status, CM_Get_Device_ID_ListW, CM_Get_Device_ID_List_SizeW,
-        CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_PROB, CR_SUCCESS, DN_NEED_RESTART,
+        CM_DEVNODE_STATUS_FLAGS, CM_DRP_DEVICEDESC, CM_DRP_FRIENDLYNAME, CM_GETIDLIST_FILTER_PRESENT, CM_Get_DevNode_Registry_PropertyW,
+        CM_Get_DevNode_Status, CM_Get_Device_ID_ListW, CM_Get_Device_ID_List_SizeW, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_PROB,
+        CR_SUCCESS, DN_NEED_RESTART,
     };
     let mut len = 0u32;
     if unsafe { CM_Get_Device_ID_List_SizeW(&mut len, PCWSTR::null(), CM_GETIDLIST_FILTER_PRESENT) } != CR_SUCCESS || len == 0 {
-        return false;
+        return vec![];
     }
     let mut ids = vec![0u16; len as usize];
     if unsafe { CM_Get_Device_ID_ListW(PCWSTR::null(), &mut ids, CM_GETIDLIST_FILTER_PRESENT) } != CR_SUCCESS {
-        return false;
+        return vec![];
     }
-    ids.split(|&c| c == 0).filter(|id| !id.is_empty()).any(|id| {
-        let id: Vec<u16> = id.iter().copied().chain([0]).collect();
-        let mut node = 0u32;
-        if unsafe { CM_Locate_DevNodeW(&mut node, PCWSTR(id.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) } != CR_SUCCESS {
-            return false;
+    let name_of = |node: u32| -> String {
+        for prop in [CM_DRP_FRIENDLYNAME, CM_DRP_DEVICEDESC] {
+            let mut buf = [0u16; 256];
+            let mut len = (buf.len() * 2) as u32;
+            if unsafe { CM_Get_DevNode_Registry_PropertyW(node, prop, None, Some(buf.as_mut_ptr() as *mut _), &mut len, 0) } == CR_SUCCESS {
+                let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+                let s = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+                if !s.is_empty() {
+                    return s;
+                }
+            }
         }
-        let (mut status, mut problem) = (CM_DEVNODE_STATUS_FLAGS(0), CM_PROB(0));
-        let ok = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, node, 0) } == CR_SUCCESS;
-        ok && status.0 & DN_NEED_RESTART.0 != 0
-    })
+        String::new()
+    };
+    ids.split(|&c| c == 0)
+        .filter(|id| !id.is_empty())
+        .filter_map(|id| {
+            let id0: Vec<u16> = id.iter().copied().chain([0]).collect();
+            let mut node = 0u32;
+            if unsafe { CM_Locate_DevNodeW(&mut node, PCWSTR(id0.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) } != CR_SUCCESS {
+                return None;
+            }
+            let (mut status, mut problem) = (CM_DEVNODE_STATUS_FLAGS(0), CM_PROB(0));
+            let ok = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, node, 0) } == CR_SUCCESS;
+            let id = String::from_utf16_lossy(id);
+            (ok && (status.0 & DN_NEED_RESTART.0 != 0 || problem.0 == 14)).then(|| {
+                let name = name_of(node);
+                (id.clone(), if name.is_empty() { id } else { name })
+            })
+        })
+        .collect()
 }
 
 /// This one device waits for a restart: DN_NEED_RESTART, or problem code 14 (CM_PROB_NEED_RESTART,
@@ -645,7 +670,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_device_restart() {
-        println!("device needs restart: {} / reboot pending: {}", super::device_needs_restart(), super::reboot_pending());
+        println!("devices waiting for a restart: {:?} / reboot pending: {}", super::devices_waiting_for_restart(), super::reboot_pending());
     }
 
     /// The SetupAPI read gives what the WMI query gave, checked on this PC's display adapters

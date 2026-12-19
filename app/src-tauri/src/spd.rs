@@ -763,6 +763,10 @@ fn decode_ddr5(b: &[u8], s: &mut Spd) {
         let bus = (8u32 << (b[235] & 3)) as f64;
         s.ranks = ranks;
         s.size_mb = (dens * 1024.0 / 8.0 * dies * sub * bus / width as f64 * ranks as f64) as u64;
+        // A mismatch can be the module's own data: both Team Group UD5-7200 (SK hynix 24 Gb, made
+        // 2023 week 40) on the 9950X / X870E APEX store CRC 0xF209, which fits bytes 0–509 with byte 127
+        // at 0x00, and byte 127 reads 0xFF there in RigWise and in CPU-Z 2.17's SPD dump alike
+        // (2026-12-19; every timing still matched HWiNFO). Not a misread, so the warning stays.
         s.crc_ok = Some(crc16(&b[..510]) == u16::from_le_bytes([b[510], b[511]]));
         s.maker = jedec_maker(b[512], b[513]);
         if b[515] != 0 && b[515] != 0xFF {

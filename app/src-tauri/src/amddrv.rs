@@ -352,8 +352,19 @@ pub fn install(o: &Offer, s: &Settings, rep: &Reporter) -> ItemResult {
     if let Err(e) = prepare(o, &file, s.defender_scan, rep, &mut r.checks) {
         return fail(r, e, Some(&dir));
     }
+    // The package unpacks into C:\AMD\Chipset_Software as well and runs AMD_Chipset_Drivers.exe
+    // from there elevated, so a normal-rights program could swap it in between: made admin-only
+    // first, as for Adrenalin. On the 9950X / X870E APEX (2026-12-19) C:\AMD gave Authenticated
+    // Users Modify (inherited from C:\) while 8.11.26.148 ran from it.
+    let unpack = unpack_dir();
+    if let Err(e) = util::secure_scratch(&unpack) {
+        return fail(r, tr!("没能把 AMD 的解压文件夹 {dir} 设成只有管理员能改，为了安全没有安装：{e}", dir = unpack.display(), e), Some(&dir));
+    }
+    r.checks.push(tr!("✔ AMD 的解压文件夹 {dir} 已设成只有管理员能改", dir = unpack.display()));
 
     let before = installed_version();
+    // devices already waiting for a restart say nothing about this install
+    let waiting_before: Vec<String> = system::devices_waiting_for_restart().into_iter().map(|(id, _)| id).collect();
     rep.send(item, "install", &tr!("AMD 的安装程序已经打开：请在它的窗口里按提示点完。机灵会等它结束，再确认装上了新版本"));
     log(&format!("AMD chipset install: {} -> {}", before, o.version));
     // the uninstall entries are read every few seconds, not every second
@@ -405,6 +416,21 @@ pub fn install(o: &Offer, s: &Settings, rep: &Reporter) -> ItemResult {
         };
         return fail(r, msg, waited.ended.then_some(dir.as_path()));
     }
+    // AMD's MSI schedules no restart (ScheduleReboot skipped, MSI result 0, AMD's window then exited
+    // 2), yet drivers it puts on may only take effect after one: 8.11.26.148 left the PSP 5.53.0.0 and
+    // I²C 1.2.0.134 drivers waiting on the 9950X / X870E APEX (2026-12-19), and the result said nothing.
+    if r.ok && !r.reboot {
+        let mut waiting: Vec<String> =
+            system::devices_waiting_for_restart().into_iter().filter(|(id, _)| !waiting_before.contains(id)).map(|(_, name)| name).collect();
+        waiting.sort();
+        waiting.dedup();
+        if !waiting.is_empty() {
+            r.reboot = true;
+            r.checks.push(tr!("ℹ 这些设备要重启电脑后才用上新驱动：{devices}", devices = waiting.join(", ")));
+            r.message = tr!("已更新到 {v}，重启电脑后新驱动才生效", v = o.version);
+        }
+    }
+    log(&format!("AMD chipset install: restart {}", r.reboot));
     if s.delete_installers && waited.ended {
         let _ = std::fs::remove_dir_all(&dir);
         r.checks.push(tr!("✔ 安装包已删除"));

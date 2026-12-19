@@ -4060,14 +4060,23 @@ function pageHardware() {
     <div class="chips">${[m.channels, m.slots ? t("插槽 {used}/{total}", { used, total: m.slots }) : "", m.max_capacity ? t("主板最大支持 {size}", { size: capSize(m.max_capacity) }) : ""].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}${usable ? `<span class="chip" title="${esc(reserved)}">${esc(t("Windows 可用 {size}", { size: fmtSize(usable) }))}</span>` : ""}<span class="chip" id="hw-mem-load" title="${esc(`${fmtSize(m.used)} / ${fmtSize(m.total)}`)}">${esc(t("已用 {n}%", { n: H.memLoad ?? m.load }))}</span></div>
     ${used ? `<div class="tbl" style="margin-top:12px"><table><tr><th>${esc(t("插槽"))}</th><th>${esc(t("容量"))}</th><th>${esc(t("品牌 / 型号"))}</th><th>${esc(t("标称速度"))}</th><th>${esc(t("正在运行"))}</th><th>${esc(t("额定时序"))}</th><th>Rank</th></tr>
       ${m.modules.map((x) => {
-        // the backend already settled the rating (part number first: some boards echo the running speed in SMBIOS)
-        const rated = x.rated_speed || x.speed;
-        const slow = x.configured && rated > x.configured + 100;
-        const over = x.rated_speed && x.configured > x.rated_speed + 100; // only with a known rating
+        // the stick's own SPD (same slot, matched by serial in hw::ring0_info) is the rating when it was read,
+        // as tips.rs takes it; else the backend's (part number first: some boards echo the running speed in SMBIOS).
+        // 9950X / X870E APEX (2026-12-19): "UD5-7200" gave no CL, so the column said "—" above an SPD table with XMP 34
+        const spd = hw.ring0.spd.find((s) => s.slot === x.slot);
+        const sp = spd?.profiles.reduce<SpdProfile | null>((a, p) => (!a || p.speed > a.speed ? p : a), null);
+        const rated = sp?.speed || x.rated_speed || x.speed;
+        const ratedCl = sp?.cl || x.rated_cl;
+        const known = sp?.speed || x.rated_speed;
+        // amber only at the defaults: above the SPD's JEDEC speed a profile or a hand-set speed runs (tips.rs's rule)
+        const jedec = spd?.jedec?.speed ?? 0;
+        const slow = x.configured && rated > x.configured + 100 && !(jedec && x.configured > jedec + 100);
+        const over = known && x.configured > known + 100; // only with a known rating
+        const from = sp ? "SPD" : x.rated_speed ? t("型号推算") : "";
         return `<tr><td>${esc(x.slot)}</td><td>${capSize(x.size)}</td><td><div class="name">${esc(x.maker || "—")}</div><div class="meta mono">${esc(x.part)}</div></td>
-        <td>${rated ? `${fx(rated)} MT/s` : "—"}${x.rated_speed ? `<div class="meta">${esc(t("型号推算"))}</div>` : ""}</td>
+        <td>${rated ? `${fx(rated)} MT/s` : "—"}${from ? `<div class="meta">${esc(from)}</div>` : ""}</td>
         <td class="${slow ? "warn-text" : ""}">${x.configured ? `${fx(x.configured)} MT/s` : "—"}<div class="meta">${x.configured ? esc(over ? t("实际时钟 {n} MHz，高于标称（超频）", { n: fx(x.configured / 2) }) : t("实际时钟 {n} MHz", { n: fx(x.configured / 2) })) : ""}</div></td>
-        <td>${x.rated_cl ? `CL${x.rated_cl}` : "—"}</td><td>${x.rank ? esc(`${x.rank === 1 ? t("单面") : x.rank === 2 ? t("双面") : x.rank} (${x.rank}R)`) : "—"}</td></tr>`;
+        <td>${ratedCl ? `CL${ratedCl}` : "—"}${sp ? `<div class="meta">${esc(sp.name)}</div>` : ""}</td><td>${x.rank ? esc(`${x.rank === 1 ? t("单面") : x.rank === 2 ? t("双面") : x.rank} (${x.rank}R)`) : "—"}</td></tr>`;
       }).join("")}</table></div>` : ""}
     ${memRing0(hw.ring0)}
   </div>`;
