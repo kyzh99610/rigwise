@@ -17,7 +17,7 @@ type InstalledApp = { name: string; version: string; publisher: string; location
 // staged: apps whose own updater already downloaded a version at least as new as winget's (switched to when the app is closed)
 type StagedApp = { id: string; name: string; installed: string; staged: string; available: string };
 // unchanged: offers whose installer ran before and left the program at its version (winget's number isn't the program's)
-type UnchangedApp = { id: string; name: string; available: string; installed: string; date: string };
+type UnchangedApp = { id: string; name: string; available: string; installed: string; date: string; kind?: "google" };
 type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; unchanged?: UnchangedApp[]; winget_error: string };
 // action: held back until the user decides (backend trust.rs): "signer" = the publisher changed (value: installer SHA-256),
 // "wait" = newer than the waiting time (value: version)
@@ -75,6 +75,15 @@ type RegIssue = { id: string; category: string; category_name: string; key: stri
 type RegFixResult = { fixed: number; failed: number; backup: string; messages: string[] };
 type RegOutcome = { confirm: string | null; restore_point: string; result: RegFixResult | null };
 type Backup = { name: string; created: string; count: number; path: string };
+/** What a program RigWise uninstalled left behind (leftovers.rs). */
+type Leftover = {
+  id: string; kind: "folder" | "shortcut" | "task" | "service" | "key" | "value";
+  group: "folder" | "shortcut" | "task" | "service" | "startup" | "assoc" | "com" | "settings";
+  path: string; value: string | null; target: string; size: number; files: number; default_on: boolean; admin: boolean;
+};
+type LeftoverSet = { key: string; name: string; when: string; items: Leftover[] };
+type LeftoverResult = { done: number; failed: number; recycled: number; backup: string; messages: string[]; left: number };
+type LeftoverOutcome = { confirm: string | null; restore_point: string; result: LeftoverResult | null };
 type ErrInfo = { code: string; name: string; meaning: string; fix: string; steps: string[]; family: string };
 type HistoryItem = { title: string; kb: string; date: string; ok: boolean; result: string; code: string; operation: string };
 type Failing = { kb: string; title: string; date: string; attempts: number; explain: ErrInfo; store_app: boolean; restart_pending: boolean };
@@ -107,7 +116,7 @@ type Ring0Status = {
 };
 type Progress = { task: string; item: string; stage: string; message: string; percent: number | null };
 type Status = { stage: string; message: string; pct?: number | null };
-type Page = "home" | "apps" | "drivers" | "winupdate" | "disks" | "hardware" | "monitor" | "bench" | "repair" | "junk" | "space" | "registry" | "startup" | "settings";
+type Page = "home" | "apps" | "drivers" | "winupdate" | "disks" | "hardware" | "monitor" | "bench" | "repair" | "junk" | "space" | "uninstall" | "registry" | "startup" | "settings";
 type SpDrive = { root: string; label: string; fs: string; total: number; free: number; system: boolean };
 type SpNote = { kind: string; text: string; action: { kind: "page" | "settings"; target: string; label: string } | null };
 type SpItem = { path: string; name: string; size: number; dir: boolean; files: number; denied: boolean; link: boolean; note: SpNote | null };
@@ -142,6 +151,9 @@ const S = {
   uninstDone: {} as Record<string, { ok: boolean; message: string }>,
   scannedAt: 0,
   installedFilter: "", installedSort: "name" as "name" | "date" | "size", installedUntracked: false,
+  // 卸载残留 (卸载软件 page)
+  left: null as LeftoverSet[] | null, leftLoading: false, leftErr: "", leftSel: new Set<string>(), leftStatus: {} as Record<string, Status>,
+  leftResult: {} as Record<string, LeftoverResult>,
 
   drv: null as DriverScan | null, drvLoading: false, drvErr: "",
   drvSel: new Set<string>(), nvidiaSel: true, drvStatus: {} as Record<string, Status>, drvResults: [] as ItemResult[], drvNote: "",
@@ -251,6 +263,7 @@ const ICON: Record<string, string> = {
   junk: svg('<path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15"/><path d="M10 11v6M14 11v6"/>'),
   registry: svg('<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z"/><path d="M17 14v6M14 17h6"/>'),
   startup: svg('<path d="M12 3v8"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/>'),
+  uninstall: svg('<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/>'),
   space: svg('<path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 2.5a9 9 0 0 1 6.5 6.5H15z"/>'),
   settings: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
 };
@@ -590,7 +603,7 @@ async function endJob() {
 }
 
 function jobStatusMap(task: string): Record<string, Status> | null {
-  return ({ apps: S.appStatus, drivers: S.drvStatus, junk: S.junkStatus, registry: S.regStatus, startup: S.stStatus, winupdate: S.wuStatus, wufix: S.fixStatus, repair: S.repStatus } as Record<string, Record<string, Status>>)[task] ?? null;
+  return ({ apps: S.appStatus, drivers: S.drvStatus, junk: S.junkStatus, registry: S.regStatus, leftovers: S.leftStatus, startup: S.stStatus, winupdate: S.wuStatus, wufix: S.fixStatus, repair: S.repStatus } as Record<string, Record<string, Status>>)[task] ?? null;
 }
 
 /** Overall progress 0–100 (null = unknown). */
@@ -1413,6 +1426,74 @@ async function fixRegistry() {
   void scanRegistry();
 }
 
+async function scanLeftovers() {
+  if (S.leftLoading) return;
+  S.leftLoading = true;
+  S.leftErr = "";
+  render();
+  try {
+    const sets = await invoke<LeftoverSet[]>("scan_leftovers");
+    // a new look ticks what is ticked by default; what the user changed on items still listed stays
+    const known = new Set((S.left ?? []).flatMap((x) => x.items.map((i) => i.id)));
+    for (const i of sets.flatMap((x) => x.items)) if (!known.has(i.id) && i.default_on) S.leftSel.add(i.id);
+    S.left = sets;
+  } catch (e) {
+    S.leftErr = errText(e);
+  } finally {
+    S.leftLoading = false;
+    render();
+  }
+}
+
+async function cleanLeftovers(key: string) {
+  const set = S.left?.find((x) => x.key === key);
+  if (!set) return;
+  const picked = set.items.filter((i) => S.leftSel.has(i.id));
+  if (!picked.length) return toast(t("请先勾选要清理的项目"));
+  if (picked.some((i) => i.admin) && !S.sys?.is_admin) return askAdmin(t("清理卸载残留"));
+  const files = picked.filter((i) => i.kind === "folder" || i.kind === "shortcut");
+  const reg = picked.length - files.length;
+  const big = files.reduce((n, i) => n + i.size, 0);
+  const body = [
+    t("清理 {name} 留下的 {n} 项。", { name: set.name, n: picked.length }),
+    files.length ? t("{n} 个文件夹或快捷方式（{size}）移到回收站，需要时还能从回收站找回。", { n: files.length, size: fmtSize(big) }) : "",
+    reg ? t("{n} 项注册表项、计划任务或服务先导出备份再删除，可以在“注册表”页的“备份与还原”里恢复。", { n: reg }) : "",
+    reg && S.settings?.restore_point && S.sys?.is_admin ? t("另外还会先创建一个系统还原点。") : "",
+  ].filter(Boolean).join("\n\n");
+  if ((await modal({ title: t("清理卸载残留"), body, ok: t("清理") })) !== "ok") return;
+  const ids = picked.map((i) => i.id);
+  const out = await callWithRestore(
+    () => startJob("leftovers", t("清理卸载残留"), S.leftStatus, ids),
+    (skip) => invoke<LeftoverOutcome>("clean_leftovers", { key, ids, registry: reg > 0, skipRestorePoint: skip }),
+    t("清理卸载残留"),
+  );
+  if (out?.result) {
+    S.leftResult[key] = out.result;
+    const { done, failed } = out.result;
+    toast(failed ? t("清理了 {n} 项，{failed} 项没清掉", { n: done, failed }) : t("清理了 {n} 项", { n: done }), failed ? "bad" : "ok");
+  }
+  S.leftStatus = {};
+  void scanLeftovers();
+  // what changed shows on the startup and registry pages too
+  if (!stPending().length) void scanStartup();
+  void scanRegistry();
+}
+
+async function forgetLeftovers(key: string) {
+  const set = S.left?.find((x) => x.key === key);
+  if (!set) return;
+  const body = set.items.length
+    ? t("以后不再找 {name} 的残留，这 {n} 项就留在电脑上。", { name: set.name, n: set.items.length })
+    : t("不再显示 {name}。", { name: set.name });
+  if ((await modal({ title: t("不用了"), body, ok: t("不用了") })) !== "ok") return;
+  try {
+    await invoke("forget_leftovers", { key });
+  } catch (e) {
+    toast(errText(e), "bad");
+  }
+  void scanLeftovers();
+}
+
 async function restoreBackup(name: string) {
   const b = S.backups.find((x) => x.name === name);
   const r = await modal({ title: t("还原注册表"), body: t("把 {when} 那次修复的 {n} 项全部恢复回去？", { when: b?.created ?? name, n: b?.count ?? "" }), ok: t("还原") });
@@ -1756,6 +1837,8 @@ const regGroups = (items: RegIssue[]) => {
   return [...m.values()];
 };
 const regCount = () => (S.reg ? regGroups(S.reg).length : 0);
+/** programs with leftovers to look at */
+const leftCount = () => (S.left ?? []).filter((x) => x.items.length).length;
 
 // ------------------------------------------------------------------ rendering
 /** The sidebar has five entries; pages that belong together share one entry and switch with tabs. */
@@ -1764,7 +1847,7 @@ const GROUP_PAGES: Record<Group, Page[]> = {
   home: ["home"],
   updates: ["apps", "drivers", "winupdate"],
   hw: ["hardware", "disks", "monitor", "bench"],
-  care: ["junk", "space", "startup", "registry", "repair"],
+  care: ["junk", "space", "uninstall", "startup", "registry", "repair"],
   settings: ["settings"],
 };
 const GROUP_ORDER: Group[] = ["home", "updates", "hw", "care", "settings"];
@@ -1777,7 +1860,7 @@ const lastTab: Partial<Record<Group, Page>> = {};
 const pageLabel = (p: Page) =>
   ({
     home: t("总览"), apps: t("软件更新"), drivers: t("驱动更新"), winupdate: t("Windows 更新"), disks: t("硬盘健康"), hardware: t("硬件信息"), monitor: t("实时监控"),
-    bench: t("跑分与稳定性"), repair: t("系统修复"), junk: t("垃圾清理"), space: t("磁盘空间"), registry: t("注册表"), startup: t("开机启动"), settings: t("设置"),
+    bench: t("跑分与稳定性"), repair: t("系统修复"), junk: t("垃圾清理"), space: t("磁盘空间"), uninstall: t("卸载软件"), registry: t("注册表"), startup: t("开机启动"), settings: t("设置"),
   })[p];
 /** What the settings remember for a hidden tip: a tip about events comes back after a newer event. */
 const tipKey = (x: Tip) => (x.renew ? `${x.id}@${x.renew}` : x.id);
@@ -1798,6 +1881,7 @@ function pageBadge(p: Page): [string, string] {
     case "junk": return [S.junk && junkTotal() > 0 ? fmtSize(junkTotal()) : "", "soft"];
     case "space": return [S.sp.loading ? "…" : "", "soft"];
     case "registry": return [S.reg && regCount() ? String(regCount()) : "", "soft"];
+    case "uninstall": return [leftCount() ? String(leftCount()) : "", "soft"];
     case "startup": return [stUnused() + stCrashed() ? String(stUnused() + stCrashed()) : "", "soft"];
     default: return ["", ""];
   }
@@ -2054,7 +2138,9 @@ function pageApps() {
       )
       .join("")}</table></div>`;
   for (const x of a.unchanged ?? [])
-    h += `<div class="note info">${esc(t("{name}：winget 写着有新版本 {available}，但 {date} 装过一次以后还是 {installed}：它的安装程序装上的总是厂商现在的版本，也就是已经装着的这个，winget 的版本号不是这个软件自己的。所以没有列在上面，winget 的版本号变了会再提示。", { name: x.name, available: x.available, date: x.date, installed: x.installed }))}</div>`;
+    h += `<div class="note info">${esc(x.kind === "google"
+      ? t("{name}：winget 写着有新版本 {available}，但这是 Google 更新程序（这台电脑上装着的就是 {available}）自己的版本号，不是 {name} 的。{name} 由 Google 更新程序自动保持最新，它登记的版本 {installed} 就是装着的这个。所以没有列在上面。", { name: x.name, available: x.available, installed: x.installed })
+      : t("{name}：winget 写着有新版本 {available}，但 {date} 装过一次以后还是 {installed}：它的安装程序装上的总是厂商现在的版本，也就是已经装着的这个，winget 的版本号不是这个软件自己的。所以没有列在上面，winget 的版本号变了会再提示。", { name: x.name, available: x.available, date: x.date, installed: x.installed }))}</div>`;
   for (const x of a.staged ?? [])
     h += `<div class="note info">${esc(t("{name} 已经自己下载好新版本 {staged}（现在用的还是 {installed}）：关掉 {name}，也看看右下角托盘，再打开就会换上。winget 上的 {available} 不比它新，所以没有列在上面。", { name: x.name, staged: x.staged, installed: x.installed, available: x.available }))}</div>`;
   if (ign.length)
@@ -2062,13 +2148,96 @@ function pageApps() {
       .map((u) => `<tr><td>${esc(u.name)} <span class="muted small">${esc(u.installed)} → ${esc(u.available)}</span></td>
         <td style="width:100px"><button class="btn sm" data-act="unignore-app" data-id="${esc(u.id)}">${esc(t("取消忽略"))}</button></td></tr>`)
       .join("")}</table></div></details>`;
+  // the full list, search and 卸载 are on their own page (维护 → 卸载软件)
+  const untracked = a.installed.filter((x) => x.no_update).length;
+  h += `<h2>${esc(t("这台电脑上的全部软件（{n}）", { n: a.installed.length }))}</h2>
+    <p class="muted">${esc(t("全部软件的列表、搜索和卸载在“卸载软件”页。"))} <button class="link" data-act="nav" data-page="uninstall">${esc(t("打开“卸载软件”"))}</button></p>`;
+  if (untracked)
+    h += `<div class="note info">${esc(t("RigWise 通过 winget 查软件更新。其中 {n} 个软件 winget 没有对应的包，RigWise 查不到它们的新版本：它们由游戏平台、驱动页或软件自己负责更新，状态一栏写着各自怎么更新，鼠标停在上面能看到详细说明。", { n: untracked }))}
+      <button class="btn sm" data-act="inst-untracked-go">${esc(t("只看这些软件"))}</button></div>`;
+  return h;
+}
+
+/** 卸载软件 (维护): every installed program with its own uninstaller, and what the ones RigWise
+ *  uninstalled left behind (leftovers.rs). */
+function pageUninstall() {
+  const a = S.apps;
+  const busy = !!S.busy;
+  let h = head(
+    t("卸载软件"),
+    t("用软件自己的卸载程序卸载，再把它留下的东西找出来：数据文件夹、开机启动项、计划任务、文件关联、COM 注册等。"),
+    t("卸载时机灵打开软件自己的卸载程序，和 Windows 设置里的“安装的应用”一样。很多卸载程序会留下东西：数据和缓存文件夹、自带的更新程序、开机启动项和计划任务、文件类型和网址协议、COM 组件注册、设置。机灵记住经它卸载的软件（90 天），只把明确指向这个软件文件夹的东西列为残留。注册表项删除前先导出 .reg 备份（可以在“注册表”页还原），计划任务先导出，文件夹和快捷方式移到回收站。软件文件夹旁边的数据文件夹默认不勾：里面可能有你的设置、存档或下载的东西。"),
+  );
+  h += leftoversHtml(busy);
+  if (!a) return h + (S.appsLoading ? loadingBlock(t("正在读取这台电脑上的软件…")) : S.appsErr ? errNote(S.appsErr, "scan-apps") : "");
   h += `<h2>${esc(t("这台电脑上的全部软件（{n}）", { n: a.installed.length }))}</h2>`;
   const untracked = a.installed.filter((x) => x.no_update).length;
   if (untracked)
     h += `<div class="note info">${esc(t("RigWise 通过 winget 查软件更新。其中 {n} 个软件 winget 没有对应的包，RigWise 查不到它们的新版本：它们由游戏平台、驱动页或软件自己负责更新，状态一栏写着各自怎么更新，鼠标停在上面能看到详细说明。", { n: untracked }))}
       <button class="btn sm" data-act="inst-untracked">${esc(S.installedUntracked ? t("显示全部软件") : t("只看这些软件"))}</button></div>`;
-  h += `<div class="toolbar"><input class="search" id="flt" placeholder="${esc(t("搜索软件名、发行商或安装文件夹…"))}" value="${esc(S.installedFilter)}"></div>
+  h += `<div class="toolbar"><input class="search" id="flt" placeholder="${esc(t("搜索软件名、发行商或安装文件夹…"))}" value="${esc(S.installedFilter)}"><span class="grow"></span>
+    <button class="btn" data-act="scan-uninstall" ${S.appsLoading || S.leftLoading || busy ? "disabled" : ""}>${S.appsLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button></div>
     <div id="installed-list">${installedTable()}</div>`;
+  return h;
+}
+
+/** The window's groups of leftovers (leftovers.rs `group`), in this order; names translated where shown. */
+const LEFT_GROUPS: [Leftover["group"], string][] = [
+  ["folder", tk("文件夹")], ["shortcut", tk("快捷方式")], ["task", tk("计划任务")], ["service", tk("服务")], ["startup", tk("开机启动项")],
+  ["assoc", tk("文件关联、网址协议和默认程序")], ["com", tk("COM 组件注册")], ["settings", tk("设置和程序名称缓存")],
+];
+
+/** One leftover in plain words: a folder or file by its path, a registry value by key and name. */
+function leftLine(i: Leftover) {
+  const where = i.value !== null ? `${i.path} → ${i.value || t("(默认)")}` : i.path;
+  const size = i.kind === "folder" ? ` · ${fmtSize(i.size)} · ${t("{n} 个文件", { n: i.files })}` : "";
+  const st = S.leftStatus[i.id];
+  return `<div class="mono small" style="word-break:break-all">${esc(where)}${esc(size)}${i.admin ? ` <span class="tag">${esc(t("要管理员权限"))}</span>` : ""}${st ? ` ${statusHtml(st)}` : ""}</div>`;
+}
+
+function leftoversHtml(busy: boolean) {
+  if (S.leftErr) return errNote(S.leftErr, "scan-leftovers");
+  if (!S.left) return S.leftLoading ? loadingBlock(t("正在查找卸载残留…")) : "";
+  if (!S.left.length) return "";
+  let h = `<h2>${esc(t("卸载残留"))}</h2>`;
+  for (const set of S.left) {
+    const res = S.leftResult[set.key];
+    const picked = set.items.filter((i) => S.leftSel.has(i.id));
+    h += `<div class="panel" style="margin-bottom:12px"><div class="toolbar" style="margin-top:0"><div class="grow"><b>${esc(set.name)}</b>
+      <span class="muted"> · ${esc(t("{when} 卸载", { when: set.when }))}${set.items.length ? ` · ${esc(t("找到 {n} 项", { n: set.items.length }))}` : ""}</span></div>
+      <button class="btn sm" data-act="forget-leftovers" data-id="${esc(set.key)}" ${busy ? "disabled" : ""} title="${esc(t("以后不再找这个软件的残留"))}">${esc(t("不用了"))}</button>
+      ${set.items.length ? `<button class="btn sm primary" data-act="clean-leftovers" data-id="${esc(set.key)}" ${!picked.length || busy ? "disabled" : ""}>${esc(t("清理选中的 ({n})", { n: picked.length }))}</button>` : ""}</div>`;
+    if (res) {
+      const msg = res.failed
+        ? t("清理了 {n} 项，{failed} 项没清掉：{errors}", { n: res.done, failed: res.failed, errors: res.messages.slice(0, 3).join(t("；")) })
+        : t("清理了 {n} 项", { n: res.done });
+      const extra = [res.recycled ? t("文件夹和快捷方式在回收站里，还能找回。") : "", res.backup ? t("注册表项和计划任务的备份在“注册表”页，可以还原。") : ""].filter(Boolean).join(" ");
+      h += `<div class="note ${res.failed ? "warn" : "ok"}">${esc(msg)}${extra ? ` ${esc(extra)}` : ""}</div>`;
+    }
+    if (!set.items.length) {
+      h += `<div class="muted">${esc(res ? t("已经清理干净了。") : t("没有找到残留：它的卸载程序清理干净了。"))}</div></div>`;
+      continue;
+    }
+    for (const [g, label] of LEFT_GROUPS) {
+      const items = set.items.filter((i) => i.group === g);
+      if (!items.length) continue;
+      const on = items.filter((i) => S.leftSel.has(i.id)).length;
+      const ids = items.map((i) => i.id).join(",");
+      const size = items.reduce((n, i) => n + i.size, 0);
+      const box = (idList: string, checked: boolean) => `<input type="checkbox" data-sel="leftovers" data-id="${esc(idList)}" ${checked ? "checked" : ""} ${busy ? "disabled" : ""}>`;
+      h += `<div class="group-title"><label>${box(ids, on === items.length)} ${esc(t(label))}</label> <span class="count">${esc(t("{n} 项", { n: items.length }))}${size ? ` · ${esc(fmtSize(size))}` : ""}</span></div>`;
+      if (g === "folder") {
+        h += `<div class="meta" style="margin:0 0 6px 26px">${esc(t("会移到回收站。软件文件夹旁边的数据文件夹默认不勾：里面可能有它的设置、缓存、存档或下载的东西，确定不要了再勾。"))}</div>`;
+      }
+      // folders, shortcuts, tasks and services one by one; registry entries as one row per group
+      if (["folder", "shortcut", "task", "service"].includes(g)) {
+        for (const i of items) h += `<label class="left-row" style="display:flex;gap:8px;margin:2px 0 2px 26px">${box(i.id, S.leftSel.has(i.id))}<span>${leftLine(i)}</span></label>`;
+      } else {
+        h += `<details style="margin:0 0 6px 26px"><summary class="muted small">${esc(t("查看这 {n} 项", { n: items.length }))}</summary>${items.map(leftLine).join("")}</details>`;
+      }
+    }
+    h += `</div>`;
+  }
   return h;
 }
 
@@ -2158,6 +2327,7 @@ async function uninstallApp(id: string) {
     // whose program is gone) shows on the registry and startup pages without a manual rescan
     void scanRegistry();
     if (!stPending().length) void scanStartup();
+    void scanLeftovers();
   } catch (e) {
     if (errText(e) === "NEED_ADMIN") void askAdmin(t("卸载软件"));
     else S.uninstDone[id] = { ok: false, message: errText(e) };
@@ -3277,7 +3447,7 @@ function render() {
   const main = $("#main");
   const pages: Record<Page, () => string> = {
     home: pageHome, apps: pageApps, drivers: pageDrivers, winupdate: pageWinUpdate, disks: pageDisks, hardware: pageHardware, monitor: pageMonitor, bench: pageBench, repair: pageRepair,
-    junk: pageJunk, space: pageSpace, registry: pageRegistry, startup: pageStartup, settings: pageSettings,
+    junk: pageJunk, space: pageSpace, uninstall: pageUninstall, registry: pageRegistry, startup: pageStartup, settings: pageSettings,
   };
   const scroll = main.scrollTop;
   const focused = document.activeElement?.id ?? "";
@@ -3315,7 +3485,7 @@ function focusKey(el: Element | null): string {
 }
 
 // ------------------------------------------------------------------ events
-const SETS: Record<string, () => Set<string>> = { apps: () => S.appSel, drivers: () => S.drvSel, catalog: () => S.catSel, junk: () => S.junkSel, registry: () => S.regSel, wu: () => S.wuSel };
+const SETS: Record<string, () => Set<string>> = { apps: () => S.appSel, drivers: () => S.drvSel, catalog: () => S.catSel, junk: () => S.junkSel, registry: () => S.regSel, wu: () => S.wuSel, leftovers: () => S.leftSel };
 
 document.addEventListener("click", async (ev) => {
   const el = (ev.target as HTMLElement).closest("[data-act]") as HTMLElement | null;
@@ -3323,6 +3493,11 @@ document.addEventListener("click", async (ev) => {
   const id = el.dataset.id ?? "";
   switch (el.dataset.act) {
     case "nav": goPage(el.dataset.page as Page); break;
+    case "scan-uninstall": void scanApps(); void scanLeftovers(); break;
+    case "scan-leftovers": void scanLeftovers(); break;
+    case "clean-leftovers": void cleanLeftovers(id); break;
+    case "forget-leftovers": void forgetLeftovers(id); break;
+    case "inst-untracked-go": S.installedUntracked = true; S.installedFilter = ""; goPage("uninstall"); break;
     case "nav-group": goPage(groupTarget(el.dataset.group as Group)); break;
     // a section of the settings page (the sidebar's version line: 关于和更新; the PawnIO buttons)
     case "settings-at":
@@ -3478,8 +3653,8 @@ document.addEventListener("change", (ev) => {
     if (el.dataset.sel === "nvidia") S.nvidiaSel = el.checked;
     else {
       const set = SETS[el.dataset.sel]();
-      // a registry row stands for all the values it groups
-      for (const id of el.dataset.sel === "registry" ? el.dataset.id!.split(",") : [el.dataset.id!]) {
+      // a registry row stands for all the values it groups, a leftover group for its items
+      for (const id of el.dataset.sel === "registry" || el.dataset.sel === "leftovers" ? el.dataset.id!.split(",") : [el.dataset.id!]) {
         if (el.checked) set.add(id); else set.delete(id);
       }
     }
@@ -3527,7 +3702,7 @@ document.addEventListener("input", (ev) => {
  *  every scan result and start them all again. */
 const RESCAN: Partial<Record<Page, string>> = {
   home: "scan-all", apps: "scan-apps", drivers: "scan-drivers", winupdate: "recheck-wu", disks: "scan-disks", hardware: "hw-load",
-  junk: "scan-junk", startup: "scan-startup", registry: "scan-registry",
+  junk: "scan-junk", startup: "scan-startup", registry: "scan-registry", uninstall: "scan-uninstall",
 };
 function rescanPage() {
   const act = RESCAN[S.page];
@@ -4967,6 +5142,7 @@ function goPage(p: Page) {
   if ((S.page === "hardware" || S.page === "home") && H.hw) void refreshPeaks();
   if (S.page === "bench" && !H.drives.length) void loadDrives();
   if (S.page === "startup" && !S.st && !S.stLoading) void scanStartup();
+  if (S.page === "uninstall" && !S.left && !S.leftLoading) void scanLeftovers();
   if (S.page === "space" && !S.sp.drives) void loadSpace();
   render();
 }

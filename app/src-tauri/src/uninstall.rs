@@ -1,8 +1,9 @@
 //! 卸载 on the installed-programs list (软件更新 page): the program's own uninstaller, with its
 //! window, the way Windows' Installed apps page runs it, then a check that the entry is gone.
-//! Nothing is removed silently and nothing is removed by RigWise itself: the uninstaller asks
-//! its own questions, the user may cancel it, and leftovers it misses (an uninstall entry
-//! pointing at nothing) are for the registry page, with its .reg backup.
+//! Nothing is removed silently: the uninstaller asks its own questions and the user may cancel it.
+//! What it leaves behind (data folders, its updater, tasks, file types, COM registrations …) is
+//! remembered and listed as 卸载残留 (leftovers.rs), removed only on the user's click, with a .reg
+//! backup and the Recycle Bin.
 //!
 //! - MSI products run `msiexec /X{ProductCode}` from System32 (Windows Installer's own question
 //!   and restore point), whatever their UninstallString says (/I opens the repair dialog).
@@ -232,6 +233,10 @@ pub fn uninstall_as(t: &Target, rep: &Reporter, item: &str) -> Result<String, St
         }
     })?;
     let gone = !entry_exists(t);
+    if gone {
+        // what its own uninstaller left behind is looked for on the 卸载软件 page (leftovers.rs)
+        crate::leftovers::remember(app, (!p.msi).then_some(p.exe.as_path()));
+    }
     let msg = if gone {
         tr!("{name} 已经卸载", name)
     } else if !ended {

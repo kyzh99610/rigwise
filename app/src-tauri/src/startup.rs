@@ -380,7 +380,7 @@ fn scan_folders(out: &mut Vec<Item>) {
 }
 
 /// The program a .lnk file points at.
-fn shortcut_target(lnk: &Path) -> Option<String> {
+pub(crate) fn shortcut_target(lnk: &Path) -> Option<String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -395,7 +395,7 @@ fn shortcut_target(lnk: &Path) -> Option<String> {
 
 // ------------------------------------------------------------------ scheduled tasks
 
-fn task_service() -> Result<ITaskService, String> {
+pub(crate) fn task_service() -> Result<ITaskService, String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let s: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER).map_err(|e| e.message())?;
@@ -562,7 +562,7 @@ fn parse_service_crashes(xml: &str) -> std::collections::HashMap<String, Crash> 
 }
 
 /// The SID of the user this process runs as ("S-1-5-21-…"), "" if it can't be read.
-fn current_sid() -> String {
+pub(crate) fn current_sid() -> String {
     unsafe {
         let mut tok = HANDLE::default();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok).is_err() {
@@ -589,7 +589,7 @@ fn current_sid() -> String {
 
 /// Whether an allow entry in the DACL (SDDL) lets this user (or every user) write. Admin entries
 /// don't count: without elevation they don't apply.
-fn user_can_write(sddl: &str, sid: &str) -> bool {
+pub(crate) fn user_can_write(sddl: &str, sid: &str) -> bool {
     let Some(dacl) = sddl.split("D:").nth(1) else { return false };
     dacl.split('(').skip(1).filter_map(|a| a.split(')').next()).any(|ace| {
         let f: Vec<&str> = ace.split(';').collect();

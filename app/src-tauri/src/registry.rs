@@ -408,7 +408,7 @@ pub fn scan(s: &Settings) -> Vec<RegIssue> {
 
 // ------------------------------------------------------------------ backup + fix + restore
 
-fn split_key(full: &str) -> Option<(winreg::HKEY, String)> {
+pub(crate) fn split_key(full: &str) -> Option<(winreg::HKEY, String)> {
     let (h, rest) = full.split_once('\\')?;
     let hive = match h {
         "HKEY_LOCAL_MACHINE" => HKEY_LOCAL_MACHINE,
@@ -487,7 +487,7 @@ fn backup_roots() -> Vec<(PathBuf, bool)> {
 
 /// A new, empty backup folder named after the time (with milliseconds). `create_dir` fails if
 /// the folder already exists, so two runs can never write into the same folder.
-fn new_backup_dir() -> Result<PathBuf, String> {
+pub(crate) fn new_backup_dir() -> Result<PathBuf, String> {
     let root = backup_root().ok_or_else(|| tr!("机灵自己的数据文件夹权限没设置好，为了安全没有改注册表"))?;
     fs::create_dir_all(&root).map_err(|e| tr!("建不了备份文件夹：{e}", e))?;
     let base = util::stamp_ms();
@@ -517,6 +517,45 @@ fn row_count<'a>(issues: impl IntoIterator<Item = &'a RegIssue>) -> usize {
 fn backup_rows(dir: &Path) -> Option<usize> {
     let v: Vec<RegIssue> = serde_json::from_str(&fs::read_to_string(dir.join("index.json")).ok()?).ok()?;
     (!v.is_empty()).then(|| row_count(&v))
+}
+
+/// Back up a whole key with reg.exe (every value type and sub-key) and make sure the file is on
+/// disk before anything is deleted, also if the PC freezes right after.
+pub(crate) fn export_key(key: &str, file: &Path) -> Result<(), String> {
+    let f = file.to_string_lossy().to_string();
+    let o = util::run("reg.exe", &["export", key, &f, "/y"], Duration::from_secs(60))?;
+    if !o.ok() || !file.exists() || util::flush_file(file).is_err() {
+        return Err(tr!("备份失败，为安全起见没有删除"));
+    }
+    Ok(())
+}
+
+/// Back up one item into `file` (a whole key with reg.exe, a value as a .reg line), flush the backup
+/// to disk, then delete it. Err((message, None)) = nothing was deleted; Err((message, Some(note))) = a
+/// delete was attempted, so the backup must stay (the note is marked with `tk!`, translated when shown).
+pub(crate) fn backup_and_delete(i: &RegIssue, hive: winreg::HKEY, sub: &str, file: &Path) -> Result<(), (String, Option<&'static str>)> {
+    match &i.value {
+        None => {
+            export_key(&i.key, file).map_err(|e| (e, None))?;
+            let (parent, leaf) = sub.rsplit_once('\\').ok_or_else(|| (tr!("键路径不对"), None))?;
+            let p = RegKey::predef(hive)
+                .open_subkey_with_flags(parent, KEY_ALL_ACCESS)
+                .map_err(|e| (tr!("打不开上级键：{e}", e), None))?;
+            // RegDeleteTreeW is not atomic: a failure can leave the key half deleted
+            p.delete_subkey_all(leaf).map_err(|e| (tr!("删除失败：{e}", e), Some(tk!("可能删了一部分，备份已保留，可以还原"))))
+        }
+        Some(vname) => {
+            if vname.contains(['\r', '\n', '\0']) {
+                return Err((tr!("值的名字里有换行符，备份不了，为安全起见没有删除"), None));
+            }
+            let k = RegKey::predef(hive)
+                .open_subkey_with_flags(sub, KEY_ALL_ACCESS)
+                .map_err(|e| (tr!("打不开键：{e}", e), None))?;
+            let v = k.get_raw_value(vname).map_err(|e| (tr!("读不到值：{e}", e), None))?;
+            write_reg_file(file, &format!("[{}]\r\n{}\r\n", i.key, reg_line(vname, &v))).map_err(|e| (e, None))?;
+            k.delete_value(vname).map_err(|e| (tr!("删除失败：{e}", e), Some(tk!("备份已保留，可以还原"))))
+        }
+    }
 }
 
 pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
@@ -565,38 +604,7 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
         };
         let fname = format!("{:04}_{}.reg", n + 1, i.category);
         let file = dir.join(&fname);
-        // Err((message, None)) = nothing was deleted; Err((message, Some(note))) = a delete was
-        // attempted, so the backup must stay (the note is marked with `tk!`, translated when shown)
-        let outcome: Result<(), (String, Option<&str>)> = (|| {
-            match &i.value {
-                None => {
-                    // back up the whole key with reg.exe (handles every value type and sub-key)
-                    let f = file.to_string_lossy().to_string();
-                    let o = util::run("reg.exe", &["export", &i.key, &f, "/y"], Duration::from_secs(60)).map_err(|e| (e, None))?;
-                    // the backup must be on disk before the key goes, also if the PC freezes right after
-                    if !o.ok() || !file.exists() || util::flush_file(&file).is_err() {
-                        return Err((tr!("备份失败，为安全起见没有删除"), None));
-                    }
-                    let (parent, leaf) = sub.rsplit_once('\\').ok_or_else(|| (tr!("键路径不对"), None))?;
-                    let p = RegKey::predef(hive)
-                        .open_subkey_with_flags(parent, KEY_ALL_ACCESS)
-                        .map_err(|e| (tr!("打不开上级键：{e}", e), None))?;
-                    // RegDeleteTreeW is not atomic: a failure can leave the key half deleted
-                    p.delete_subkey_all(leaf).map_err(|e| (tr!("删除失败：{e}", e), Some(tk!("可能删了一部分，备份已保留，可以还原"))))
-                }
-                Some(vname) => {
-                    if vname.contains(['\r', '\n', '\0']) {
-                        return Err((tr!("值的名字里有换行符，备份不了，为安全起见没有删除"), None));
-                    }
-                    let k = RegKey::predef(hive)
-                        .open_subkey_with_flags(&sub, KEY_ALL_ACCESS)
-                        .map_err(|e| (tr!("打不开键：{e}", e), None))?;
-                    let v = k.get_raw_value(vname).map_err(|e| (tr!("读不到值：{e}", e), None))?;
-                    write_reg_file(&file, &format!("[{}]\r\n{}\r\n", i.key, reg_line(vname, &v))).map_err(|e| (e, None))?;
-                    k.delete_value(vname).map_err(|e| (tr!("删除失败：{e}", e), Some(tk!("备份已保留，可以还原"))))
-                }
-            }
-        })();
+        let outcome = backup_and_delete(i, hive, &sub, &file);
         match outcome {
             Ok(()) => {
                 kept += 1;
@@ -701,6 +709,10 @@ pub fn restore(name: &str) -> Result<String, String> {
             _ => bad += 1,
         }
     }
+    // scheduled tasks the 卸载残留 cleanup exported before deleting them (leftovers.rs)
+    let (tok, tbad) = crate::leftovers::restore_tasks(&dir, own_rights);
+    ok += tok;
+    bad += tbad;
     log(&tr!("注册表还原 {name}：成功 {ok}，失败 {bad}", name, ok, bad));
     if bad == 0 {
         Ok(tr!("已还原 {n} 项", n = backup_rows(&dir).unwrap_or(ok)))
