@@ -603,11 +603,65 @@ fn child_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
     c
 }
 
+/// winget names its log after the millisecond it starts (`DiagOutputDir\WinGet-2026-12-18-23-42-25.724.log`)
+/// and lets no other process write to it while it runs, and a winget that can't open its log exits
+/// at once with 0x8A150001 ("internal error"), printing nothing and writing no log. So of two
+/// wingets whose clocks read the same millisecond, the second one fails like that. A batch starts
+/// the next app's download while one installs: on the 9700X workstation (2026-12-18) GitHub Copilot
+/// CLI's `winget upgrade` and VS Code's `winget download` started in the same second, Copilot got
+/// 0x8A150001 with no output and left no log, and the same command a few minutes later went on
+/// normally. Both halves checked there: a running winget's log refuses a writer whatever sharing it
+/// asks for, and with the next seconds' log names held open winget exited 0x8A150001 in 59 ms
+/// with no output. So winget starts are spaced out (`winget_start_gap`), and a winget that ended so
+/// (`winget_never_ran`) runs once more.
+const WINGET_NO_LOG: u32 = 0x8A150001;
+
+/// The least time between two winget starts. The log name's millisecond is read inside the new
+/// process, so starts this far apart don't land on the same one unless one process starts far slower.
+const WINGET_START_GAP: Duration = Duration::from_millis(50);
+
+/// Wait until `WINGET_START_GAP` has passed since the last winget this app started.
+fn winget_start_gap() {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(wait) = last.and_then(|t| WINGET_START_GAP.checked_sub(t.elapsed())) {
+        std::thread::sleep(wait);
+    }
+    *last = Some(Instant::now());
+}
+
+/// winget stopped before it did anything: 0x8A150001 within seconds and not a word of output (a
+/// spinner is no word), see `WINGET_NO_LOG`.
+fn winget_never_ran(code: Option<u32>, out: &str, took: Duration) -> bool {
+    code == Some(WINGET_NO_LOG) && took < Duration::from_secs(10) && !out.chars().any(char::is_alphanumeric)
+}
+
+fn log_winget_never_ran() {
+    log(&tr!("winget 刚启动就退出了（0x8A150001，没有任何输出），多半是和同时启动的另一个 winget 撞上了同一个日志文件名，再运行一次"));
+}
+
+/// Start winget through `start` after `winget_start_gap`, and once more when it stopped before
+/// doing anything (`winget_never_ran`).
+pub(crate) fn winget_retry(start: impl Fn() -> Result<util::CmdOut, String>) -> Result<util::CmdOut, String> {
+    winget_start_gap();
+    let t = Instant::now();
+    let o = start()?;
+    if o.timed_out || !winget_never_ran(o.code_u32(), &format!("{}{}", o.stdout, o.stderr), t.elapsed()) {
+        return Ok(o);
+    }
+    log_winget_never_ran();
+    std::thread::sleep(Duration::from_millis(300));
+    winget_start_gap();
+    start()
+}
+
 fn winget(args: &[&str], timeout: Duration) -> Result<util::CmdOut, String> {
     let run = || {
-        let mut cmd = child_cmd("winget");
-        cmd.args(winget_base(args));
-        util::run_cmd(cmd, timeout).map_err(|_| tr!("这台电脑上没有 winget。请在 Microsoft Store 里安装或更新“应用安装程序 (App Installer)”。"))
+        winget_retry(|| {
+            let mut cmd = child_cmd("winget");
+            cmd.args(winget_base(args));
+            util::run_cmd(cmd, timeout).map_err(|_| tr!("这台电脑上没有 winget。请在 Microsoft Store 里安装或更新“应用安装程序 (App Installer)”。"))
+        })
     };
     let mut o = run()?;
     // every call that was refused tries again: calls run side by side (the scan's `winget list`
@@ -685,9 +739,11 @@ fn export_ids() -> Vec<String> {
     let tmp = util::data_dir().join("winget_export.json");
     let _ = fs::remove_file(&tmp);
     let p = tmp.to_string_lossy().to_string();
-    let mut cmd = child_cmd("winget");
-    cmd.args(["export", "-o", &p, "--accept-source-agreements", "--disable-interactivity"]);
-    let _ = util::run_cmd(cmd, WINGET_TIMEOUT);
+    let _ = winget_retry(|| {
+        let mut cmd = child_cmd("winget");
+        cmd.args(["export", "-o", &p, "--accept-source-agreements", "--disable-interactivity"]);
+        util::run_cmd(cmd, WINGET_TIMEOUT)
+    });
     let txt = fs::read_to_string(&tmp).unwrap_or_default();
     let _ = fs::remove_file(&tmp);
     let v: serde_json::Value = serde_json::from_str(txt.trim_start_matches('\u{feff}')).unwrap_or_default();
@@ -1787,6 +1843,9 @@ fn winget_error_text(code: u32, out: &str, id: &str) -> String {
     if code == ADMIN_CONTEXT_PROHIBITED && !id.is_empty() {
         return tr!("这个软件是按“仅当前用户”装的，winget 不允许以管理员身份更新它。请在普通的命令行窗口（不是管理员）里运行 winget upgrade --id {id} -e 更新它", id);
     }
+    if winget_never_ran(Some(code), out, Duration::ZERO) {
+        return tr!("winget 刚启动就退出了（0x8A150001，没有任何输出），机灵已经重新运行过一次，还是这样。多半是另一个 winget 正好同时启动，稍等一下再试");
+    }
     if code == 0x8A150006 {
         // Seen 2026-12-12: Git's installer refused because Git Bash processes were running, and
         // all the user got was the raw code. The reason itself is only in the installer's own log.
@@ -1822,6 +1881,9 @@ fn winget_error_text(code: u32, out: &str, id: &str) -> String {
         .rev()
         .find(|l| !l.trim().is_empty())
         .unwrap_or_default();
+    if last.trim().is_empty() {
+        return tr!("winget 错误 0x{code}", code = format!("{code:08X}"));
+    }
     tr!("winget 错误 0x{code}：{last}", code = format!("{code:08X}"), last = last.trim())
 }
 
@@ -2156,10 +2218,20 @@ fn winget_download(args: &[String], item: &str, rep: &Reporter, stop: &dyn Fn() 
         sent = Instant::now();
     };
     let mut cleared = false;
+    let mut again = false;
     loop {
+        winget_start_gap();
+        let started = Instant::now();
         match conpty::run("winget", &full, WINGET_TIMEOUT, &mut on_text, stop) {
             Ok(o) => {
                 let out = util::CmdOut { code: o.code, stdout: o.text, stderr: String::new(), timed_out: o.timed_out };
+                // started in the same millisecond as another winget, as in `winget()`: once
+                if !again && !out.timed_out && winget_never_ran(out.code_u32(), &out.stdout, started.elapsed()) {
+                    again = true;
+                    log_winget_never_ran();
+                    std::thread::sleep(Duration::from_millis(300));
+                    continue;
+                }
                 // a zero-filled manifest in winget's cache, as in `winget()`: once
                 if !cleared && !out.timed_out && out.code_u32() == Some(WINGET_DATA_CORRUPT) {
                     cleared = true;
@@ -2597,7 +2669,7 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
             let m = tr!("这个软件是按“仅当前用户”装的，winget 不让以管理员身份更新它，改用普通权限运行 winget…");
             log(&tr!("{id}：{message}", id = u.id, message = m));
             rep.send(item, "install", &m);
-            match crate::elevation::run_as_user("winget", &winget_base(&refs), INSTALL_TIMEOUT) {
+            match winget_retry(|| crate::elevation::run_as_user("winget", &winget_base(&refs), INSTALL_TIMEOUT)) {
                 Ok(o) => {
                     res.checks.push(tr!("ℹ 这个软件是按“仅当前用户”装的，已改用普通权限运行 winget 更新它"));
                     out = Ok(o);
@@ -3969,5 +4041,49 @@ mod tests {
         // a product-code match settles it
         let inno_pc = InstallerInfo { product_codes: vec![guid.into()], ..inno };
         assert!(direct_install_ok(&inno_pc, Some(&arp(guid, "user"))).is_ok());
+    }
+
+    #[test]
+    fn winget_that_never_ran() {
+        use super::{winget_error_text, winget_never_ran, winget_retry, WINGET_NO_LOG};
+        use std::time::Duration;
+        let quick = Duration::from_millis(60);
+        // what the 9700X workstation got (2026-12-18): the code, nothing printed
+        assert!(winget_never_ran(Some(WINGET_NO_LOG), "", quick));
+        assert!(winget_never_ran(Some(WINGET_NO_LOG), "\r - \r \\ \r", quick));
+        assert!(!winget_never_ran(Some(WINGET_NO_LOG), "Found GitHub Copilot CLI [GitHub.Copilot]", quick));
+        assert!(!winget_never_ran(Some(WINGET_NO_LOG), "", Duration::from_secs(30)));
+        assert!(!winget_never_ran(Some(0x8A15007D), "", quick));
+        assert!(!winget_never_ran(None, "", quick));
+        assert!(!winget_error_text(WINGET_NO_LOG, "", "GitHub.Copilot").contains("0x8A150001："));
+        assert!(winget_error_text(0x8A15FFFF, "", "x").ends_with("8A15FFFF"));
+        assert!(winget_error_text(0x8A15FFFF, "boom\n", "x").ends_with("boom"));
+
+        let out = |code: u32, text: &str| crate::util::CmdOut { code: Some(code as i32), stdout: text.into(), stderr: String::new(), timed_out: false };
+        // runs once more after such an exit, and the starts are spaced out
+        let calls = std::cell::Cell::new(0);
+        let t = std::time::Instant::now();
+        let o = winget_retry(|| {
+            calls.set(calls.get() + 1);
+            Ok(if calls.get() == 1 { out(WINGET_NO_LOG, "") } else { out(0, "ok") })
+        })
+        .unwrap();
+        assert_eq!((calls.get(), o.code_u32()), (2, Some(0)));
+        assert!(t.elapsed() >= Duration::from_millis(300));
+        // only once, and never after a real answer
+        calls.set(0);
+        assert_eq!(winget_retry(|| { calls.set(calls.get() + 1); Ok(out(WINGET_NO_LOG, "")) }).unwrap().code_u32(), Some(WINGET_NO_LOG));
+        assert_eq!(calls.get(), 2);
+        calls.set(0);
+        assert_eq!(winget_retry(|| { calls.set(calls.get() + 1); Ok(out(0x8A15007D, "The requested operation is not permitted")) }).unwrap().code_u32(), Some(0x8A15007D));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn winget_starts_spaced() {
+        let t = std::time::Instant::now();
+        super::winget_start_gap();
+        super::winget_start_gap();
+        assert!(t.elapsed() >= super::WINGET_START_GAP);
     }
 }
