@@ -3806,5 +3806,9 @@
   "⚠ Windows 更新重试：{message}": "⚠ Reintento de Windows Update: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Reparado: se instaló directamente desde el catálogo oficial de Microsoft; se completará al reiniciar",
   "⚠ 官方目录直接安装：{message}": "⚠ Instalación directa desde el catálogo oficial: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Se ha probado todo lo que se puede hacer automáticamente y sigue sin instalarse. Última opción: Configuración → Sistema → Recuperación → «Corregir problemas con Windows Update»; reinstala la versión actual de Windows conservando tus archivos, aplicaciones y configuración (aprox. 1 hora)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Se ha probado todo lo que se puede hacer automáticamente y sigue sin instalarse. Última opción: Configuración → Sistema → Recuperación → «Corregir problemas con Windows Update»; reinstala la versión actual de Windows conservando tus archivos, aplicaciones y configuración (aprox. 1 hora)",
+  "卸载 {name}：{dir} 里还剩 {n} 个文件（{size}），重启电脑时会删掉": "Desinstalando {name}: archivos restantes en {dir}: {n} ({size}), se eliminarán en el próximo reinicio",
+  "卸载 {name}：{dir} 里还剩 {n} 个文件（{size}）": "Desinstalando {name}: archivos restantes en {dir}: {n} ({size})",
+  "{name} 已经卸载。它的文件夹 {dir} 里还剩 {n} 个文件（{size}），卸载程序已经安排在重启电脑时删掉它们。": "{name} se ha desinstalado. Archivos restantes en su carpeta {dir}: {n} ({size}); el desinstalador ha programado su eliminación al reiniciar el equipo.",
+  "{name} 已经卸载，但它的文件夹 {dir} 里还剩 {n} 个文件（{size}）。这是它的卸载程序没有删掉的，机灵不会替它删；用不着的话可以在资源管理器里删掉。": "{name} se ha desinstalado, pero quedan archivos en su carpeta {dir}: {n} ({size}). Su desinstalador no los eliminó y RigWise no lo hará en su lugar; si no se necesitan, se pueden eliminar en el Explorador de archivos."
 }

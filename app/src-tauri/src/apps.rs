@@ -3312,8 +3312,9 @@ pub fn replace(u: &AppUpdate, arp: &InstalledApp, s: &Settings, rep: &Reporter) 
 
     let target = crate::uninstall::Target { key_name: arp.key_name.clone(), scope: arp.scope.clone(), x86: arp.x86 };
     match crate::uninstall::uninstall_as(&target, rep, item) {
-        Ok(m) if !crate::uninstall::entry_exists(&target) => res.checks.push(format!("✔ {m}")),
-        Ok(m) => {
+        Ok(d) if !crate::uninstall::entry_exists(&target) => res.checks.push(format!("✔ {}", d.message)),
+        Ok(d) => {
+            let m = d.message;
             let _ = fs::remove_dir_all(&work);
             return fail(res, tr!("{m}。新版本先没有装：重启电脑后再更新", m));
         }

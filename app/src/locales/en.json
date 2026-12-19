@@ -3806,5 +3806,9 @@
   "⚠ Windows 更新重试：{message}": "⚠ Windows Update retry: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Fixed: installed directly from the Microsoft Update Catalog; restart to finish",
   "⚠ 官方目录直接安装：{message}": "⚠ Direct install from Microsoft Update Catalog: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)",
+  "卸载 {name}：{dir} 里还剩 {n} 个文件（{size}），重启电脑时会删掉": "Uninstalling {name}: {n} {n|file|files} ({size}) left in {dir}, to be deleted at the next restart",
+  "卸载 {name}：{dir} 里还剩 {n} 个文件（{size}）": "Uninstalling {name}: {n} {n|file|files} ({size}) left in {dir}",
+  "{name} 已经卸载。它的文件夹 {dir} 里还剩 {n} 个文件（{size}），卸载程序已经安排在重启电脑时删掉它们。": "{name} has been uninstalled. Its folder {dir} still holds {n} {n|file|files} ({size}), which the uninstaller has scheduled for deletion when the PC restarts.",
+  "{name} 已经卸载，但它的文件夹 {dir} 里还剩 {n} 个文件（{size}）。这是它的卸载程序没有删掉的，机灵不会替它删；用不着的话可以在资源管理器里删掉。": "{name} has been uninstalled, but its folder {dir} still holds {n} {n|file|files} ({size}). Its uninstaller left them there, and RigWise won't delete them for it; if you don't need them, you can delete them in File Explorer."
 }

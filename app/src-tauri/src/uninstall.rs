@@ -19,8 +19,10 @@
 //! - Never offered: entries Windows marks NoRemove, RigWise itself and the WebView2 runtime (the
 //!   window RigWise and many other programs draw in).
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::apps;
@@ -33,6 +35,105 @@ pub struct Target {
     pub key_name: String,
     pub scope: String,
     pub x86: bool,
+}
+
+/// What an uninstall ended with, for the window.
+#[derive(Serialize, Debug)]
+pub struct Done {
+    pub message: String,
+    /// files the uninstaller left in the program's own folder
+    pub leftover: Option<Leftover>,
+}
+
+/// Files an uninstaller left in the program's own folder (the entry's InstallLocation, else the
+/// uninstaller's folder). MathWorks' uninstaller runs from MATLAB's `bin\win64` and leaves itself
+/// and its components there: R2025b kept 3981 files, 644 MB, with its entry gone (5980HX laptop,
+/// 2026-12-19). RigWise deletes none of it: the window names the folder and offers 显示.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Leftover {
+    pub dir: String,
+    pub files: u64,
+    pub size: u64,
+    /// every one of them is queued for deletion at the next restart (PendingFileRenameOperations)
+    pub at_restart: bool,
+}
+
+/// Folders a leftover note named, the only ones `reveal` opens.
+static NOTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// A folder worth a leftover note: the program's own, never a shared one (Program Files, Windows,
+/// the profile …) or an installer's cache (an MSI product's or InstallShield's, which Windows and
+/// other products use too).
+fn own_dir(dir: &str) -> Option<PathBuf> {
+    let d = util::expand_env(dir.trim().trim_matches('"'));
+    let d = d.trim().trim_end_matches(['\\', '/']);
+    let p = PathBuf::from(d);
+    let low = format!("{}\\", d.replace('/', "\\").to_lowercase());
+    let cache = ["\\package cache\\", "\\installshield installation information\\", "\\windows\\installer\\"];
+    (p.is_absolute() && !apps::is_shared_dir(d) && !cache.iter().any(|c| low.contains(c))).then_some(p)
+}
+
+/// At most this many files are counted; a folder with more gets no note (its count would be wrong).
+const LEFTOVER_MAX_FILES: u64 = 200_000;
+
+/// What is left in `dir` (files and their size; links and junctions not followed). None when it
+/// holds no file (empty folders are left alone silently: Copilot leaves three) or too many to count.
+fn leftover(dir: &Path, pending: &HashSet<String>) -> Option<Leftover> {
+    let (mut files, mut size, mut all_pending) = (0u64, 0u64, true);
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(e.path());
+                continue;
+            }
+            files += 1;
+            if files > LEFTOVER_MAX_FILES {
+                return None;
+            }
+            size += e.metadata().map(|m| m.len()).unwrap_or(0);
+            all_pending &= pending.contains(&e.path().to_string_lossy().to_lowercase());
+        }
+    }
+    (files > 0).then(|| Leftover { dir: dir.display().to_string(), files, size, at_restart: all_pending })
+}
+
+/// Files Windows deletes at the next restart: PendingFileRenameOperations pairs (source, target)
+/// with an empty target, lower case. A source may start with "*1" / "*2" before its "\??\" (seen
+/// on Windows 11 26340; CCleaner's uninstaller queued its last files there, 2026-12-19).
+fn pending_deletes() -> HashSet<String> {
+    let key = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\CurrentControlSet\Control\Session Manager");
+    let Ok(raw) = key.and_then(|k| k.get_raw_value("PendingFileRenameOperations")) else { return HashSet::new() };
+    let words: Vec<u16> = raw.bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    parse_pending(&String::from_utf16_lossy(&words))
+}
+
+/// `pending_deletes` from the value's text (entries separated by NUL, empty targets kept).
+fn parse_pending(text: &str) -> HashSet<String> {
+    let items: Vec<&str> = text.split('\0').collect();
+    items
+        .chunks(2)
+        .filter(|p| p.get(1).is_none_or(|t| t.is_empty()))
+        .filter_map(|p| {
+            let s = p[0].strip_prefix('*').map(|r| r.trim_start_matches(|c: char| c.is_ascii_digit())).unwrap_or(p[0]);
+            let s = s.strip_prefix(r"\??\").unwrap_or(s);
+            (!s.is_empty()).then(|| s.to_lowercase())
+        })
+        .collect()
+}
+
+/// Shows a folder a leftover note named in Explorer.
+pub fn reveal(path: &str) -> Result<String, String> {
+    let known = NOTED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|d| d == path);
+    if !known {
+        return Err(tr!("请重新检查后再操作"));
+    }
+    crate::space::show_in_explorer(path)
 }
 
 /// How an uninstaller is started: the exe and the rest of the command line as written.
@@ -179,12 +280,12 @@ fn run_wait(p: &Plan, as_user: bool, temp: Option<&Path>) -> Result<(bool, Optio
 }
 
 /// Uninstall one program of the installed list with its own uninstaller (see the module comment).
-pub fn uninstall(t: &Target, rep: &Reporter) -> Result<String, String> {
+pub fn uninstall(t: &Target, rep: &Reporter) -> Result<Done, String> {
     uninstall_as(t, rep, &t.key_name)
 }
 
 /// `uninstall`, with its progress reported under `item` (the update row of 卸载旧版并装上新版).
-pub fn uninstall_as(t: &Target, rep: &Reporter, item: &str) -> Result<String, String> {
+pub fn uninstall_as(t: &Target, rep: &Reporter, item: &str) -> Result<Done, String> {
     use winreg::RegKey;
     let list = apps::installed_apps();
     let app = list
@@ -192,6 +293,8 @@ pub fn uninstall_as(t: &Target, rep: &Reporter, item: &str) -> Result<String, St
         .find(|a| a.key_name == t.key_name && a.scope == t.scope && a.x86 == t.x86)
         .ok_or_else(|| tr!("找不到这个软件了，请重新扫描"))?;
     let name = app.name.clone();
+    // the program's folder, read now: the entry is gone afterwards
+    let own = own_dir(&app.dir);
     if !app.removable {
         return Err(tr!("{name} 不能在这里卸载", name));
     }
@@ -253,7 +356,20 @@ pub fn uninstall_as(t: &Target, rep: &Reporter, item: &str) -> Result<String, St
     };
     log(&tr!("卸载 {name}：{msg}（返回 {code}）", name, msg = msg.clone(), code = code.map(|c| c.to_string()).unwrap_or_else(|| "-".into())));
     if gone || matches!(code, Some(3010) | Some(1641)) {
-        Ok(msg)
+        let leftover = if gone { own.as_deref().and_then(|d| leftover(d, &pending_deletes())) } else { None };
+        if let Some(l) = &leftover {
+            let (dir, n, size) = (l.dir.clone(), l.files, util::fmt_size(l.size));
+            log(&if l.at_restart {
+                tr!("卸载 {name}：{dir} 里还剩 {n} 个文件（{size}），重启电脑时会删掉", name, dir, n, size)
+            } else {
+                tr!("卸载 {name}：{dir} 里还剩 {n} 个文件（{size}）", name, dir, n, size)
+            });
+            let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
+            if !noted.contains(&l.dir) {
+                noted.push(l.dir.clone());
+            }
+        }
+        Ok(Done { message: msg, leftover })
     } else {
         Err(msg)
     }
@@ -262,6 +378,49 @@ pub fn uninstall_as(t: &Target, rep: &Reporter, item: &str) -> Result<String, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PendingFileRenameOperations as Windows 11 26340 writes it (CCleaner's uninstaller queued
+    /// these, 2026-12-19): deletes have an empty target, a rename a "!\??\" one.
+    #[test]
+    fn pending_deletes_parse() {
+        let v = "*1\\??\\C:\\Program Files\\Common Files\\Piriform\\Icarus\\piriform-ccl\\icarus.exe.to_delete.1797665569\0\0\\??\\C:\\old.dll\0!\\??\\C:\\new.dll\0*2\\??\\C:\\WINDOWS\\SystemTemp\\error_codes.json\0\0";
+        let p = parse_pending(v);
+        assert!(p.contains(r"c:\program files\common files\piriform\icarus\piriform-ccl\icarus.exe.to_delete.1797665569"));
+        assert!(p.contains(r"c:\windows\systemtemp\error_codes.json"));
+        assert!(!p.contains(r"c:\old.dll"), "a rename is no delete");
+        assert_eq!(p.len(), 2);
+        assert!(parse_pending("").is_empty());
+    }
+
+    #[test]
+    fn leftover_folder() {
+        let pf = util::env("ProgramFiles");
+        assert!(own_dir(&format!(r"{pf}\MATLAB\R2025b")).is_some());
+        assert!(own_dir(r#""C:\Program Files\Tencent\Weixin""#).is_some(), "quoted, as WeChat writes it");
+        assert!(own_dir(&pf).is_none(), "Program Files itself");
+        assert!(own_dir(&format!(r"{pf}\")).is_none());
+        assert!(own_dir(&format!(r"{}\System32", util::windir())).is_none());
+        assert!(own_dir(r"C:\ProgramData\Package Cache\{45e335f3-c807-43b8-9ed1-43666cfcf939}").is_none());
+        assert!(own_dir(r"C:\Program Files (x86)\InstallShield Installation Information\{e6b22324-e9fb-44d0-90db-c5448717f39f}").is_none());
+        assert!(own_dir("").is_none());
+        assert!(own_dir("relative\\dir").is_none());
+
+        let d = std::env::temp_dir().join(format!("rigwise leftover {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("bin").join("win64")).unwrap();
+        std::fs::create_dir_all(d.join("empty")).unwrap();
+        assert_eq!(leftover(&d, &HashSet::new()), None, "only empty folders: no note");
+        std::fs::write(d.join("bin").join("win64").join("a.dll"), [0u8; 1000]).unwrap();
+        std::fs::write(d.join("VersionInfo.xml"), [0u8; 24]).unwrap();
+        let l = leftover(&d, &HashSet::new()).unwrap();
+        assert_eq!((l.files, l.size, l.at_restart), (2, 1024, false));
+        // all of them queued for the restart; one of them only is not enough
+        let one: HashSet<String> = [d.join("VersionInfo.xml").to_string_lossy().to_lowercase()].into();
+        assert!(!leftover(&d, &one).unwrap().at_restart);
+        let both: HashSet<String> = [d.join("VersionInfo.xml"), d.join("bin").join("win64").join("a.dll")].iter().map(|p| p.to_string_lossy().to_lowercase()).collect();
+        assert!(leftover(&d, &both).unwrap().at_restart);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn uninstall_commands() {
