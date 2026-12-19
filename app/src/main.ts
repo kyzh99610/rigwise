@@ -98,6 +98,8 @@ type Settings = {
 type UpdateStatus = {
   current: string; phase: "idle" | "checking" | "up_to_date" | "downloading" | "verifying" | "ready" | "manual" | "failed";
   version: string; notes: string; page: string; percent: number; message: string; checked: string; updated_to: string; cannot_install: string;
+  /** a check runs now (with a download ready, `phase` stays "ready" meanwhile) */
+  checking?: boolean;
 };
 type Ring0Status = {
   state: string; installed: boolean; version: string; driver_version: string; admin: boolean; enabled: boolean; message: string;
@@ -2927,10 +2929,11 @@ function updateSettings() {
   let h = `<h2 id="set-about">${esc(t("关于和更新"))}</h2><div class="panel">`;
   if (s) h += toggle("auto_update", t("自动检查并下载新版本"), t("每 6 小时到 GitHub 查一次。下载好后先核对机灵的更新签名、SHA-256 和数字签名，再用 Defender 扫描；你点“重启并更新”才会安装，装好后自动重新打开。"));
   if (u) {
-    const working = u.phase === "checking" || u.phase === "downloading" || u.phase === "verifying";
+    const working = u.phase === "checking" || u.phase === "downloading" || u.phase === "verifying" || !!u.checking;
     const head = t("机灵 RigWise {version}", { version: u.current });
     let btn = `<button class="btn sm" data-act="update-check" ${working ? "disabled" : ""}>${working ? `<span class="spin"></span> ` : ""}${esc(t("检查更新"))}</button>`;
-    if (u.phase === "ready" && !u.cannot_install) btn = `<button class="btn sm primary" data-act="update-install">${esc(t("重启并更新"))}</button>`;
+    // 检查更新 stays next to 重启并更新: a copy left open for days may hold a version that has been replaced since
+    if (u.phase === "ready" && !u.cannot_install) btn += `<button class="btn sm primary" data-act="update-install">${esc(t("重启并更新"))}</button>`;
     if (u.phase === "manual") btn = `<button class="btn sm primary" data-act="url" data-url="${esc(u.page)}">${esc(t("打开发布页"))}</button>`;
     const when = u.checked ? t("上次检查：{time}", { time: u.checked }) : "";
     h += `<div class="setting"><div class="grow"><div class="t">${esc(head)}</div><div class="d">${esc(when || t("还没有检查过"))}</div></div>${btn}</div>`;
@@ -2952,7 +2955,11 @@ function updateSettings() {
 }
 
 async function checkUpdate() {
-  if (S.update) { S.update.phase = "checking"; S.update.message = t("正在检查新版本…"); render(); }
+  if (S.update) {
+    if (S.update.phase === "ready") S.update.checking = true;
+    else { S.update.phase = "checking"; S.update.message = t("正在检查新版本…"); }
+    render();
+  }
   try {
     S.update = await invoke<UpdateStatus>("update_check");
   } catch (e) {
@@ -2980,8 +2987,14 @@ async function installUpdate() {
   if (r === "extra") { await showUpdateNotes(); return void installUpdate(); }
   if (r !== "ok") return;
   try {
-    await invoke("update_install");
-    toast(t("正在启动安装程序…"));
+    // before it installs, the backend asks GitHub once more: a still newer version is downloaded instead
+    const later = await invoke<string | null>("update_install");
+    if (later) {
+      toast(later);
+      try { S.update = await invoke<UpdateStatus>("update_status"); } catch { /* the "update" event follows */ }
+      renderBanners();
+      if (S.page === "settings") render();
+    } else toast(t("正在启动安装程序…"));
   } catch (e) {
     toast(errText(e), "bad");
     try { S.update = await invoke<UpdateStatus>("update_status"); } catch { /* keep */ }
