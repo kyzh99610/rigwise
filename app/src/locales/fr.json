@@ -3661,5 +3661,10 @@
   "颗粒版本": "Révision de die",
   "{rev}-die（SPD 记录 0x{hex}）": "{rev}-die (octet SPD 0x{hex})",
   "SPD 记录 0x{hex}，不是版本字母": "octet SPD 0x{hex}, pas une lettre de révision",
-  "颗粒版本是内存条厂商写进 SPD 的“DRAM Stepping”字节，按字母读（0x41 = A），HWiNFO 显示的也是它。这一项是选填的，偶尔也有厂商写错；没写的内存条就不显示。": "La révision de die est l'octet « DRAM Stepping » que le fabricant du module écrit dans le SPD, lu comme une lettre (0x41 = A) ; HWiNFO affiche le même octet. Ce champ est facultatif et parfois mal rempli ; les barrettes qui le laissent vide n'affichent rien ici."
+  "颗粒版本是内存条厂商写进 SPD 的“DRAM Stepping”字节，按字母读（0x41 = A），HWiNFO 显示的也是它。这一项是选填的，偶尔也有厂商写错；没写的内存条就不显示。": "La révision de die est l'octet « DRAM Stepping » que le fabricant du module écrit dans le SPD, lu comme une lettre (0x41 = A) ; HWiNFO affiche le même octet. Ce champ est facultatif et parfois mal rempli ; les barrettes qui le laissent vide n'affichent rien ici.",
+  "Windows 更新记成了失败，可是系统随后还是接手了这个更新，只等重启电脑就装好。不用修复，重启一次就行。": "Windows Update a enregistré cette mise à jour comme ayant échoué, mais Windows l'a ensuite prise en charge et n'attend plus qu'un redémarrage pour la terminer. Rien à réparer : redémarrez simplement une fois.",
+  "Windows 更新的安装处理部分报的错，微软没有公开这个代码的含义。见过的情况：更新其实已经交给系统，重启电脑后就装好了": "Une erreur de la partie de Windows Update qui transmet une mise à jour à son programme d'installation ; Microsoft n'a pas publié la signification de ce code. Constaté jusqu'ici : la mise à jour avait en fait déjà été confiée à Windows et a été installée au redémarrage suivant",
+  "先重启电脑，再检查一次更新：这个更新不在列表里了就是已经装好；还在的话再重置更新组件后重试": "Redémarrez d'abord le PC, puis recherchez à nouveau les mises à jour : si elle n'est plus dans la liste, elle est installée ; si elle y est encore, réinitialisez les composants de mise à jour et réessayez",
+  "Windows 更新的安装处理部分出错": "Erreur dans la partie de Windows Update qui transmet les mises à jour à leur programme d'installation",
+  "先重启电脑再重试；不行再重置更新组件，或者从官方目录直接装": "Redémarrez d'abord le PC et réessayez ; si cela ne suffit pas, réinitialisez les composants de mise à jour ou installez-la directement depuis le catalogue officiel"
 }

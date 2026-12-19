@@ -3661,5 +3661,10 @@
   "颗粒版本": "Revisão do die",
   "{rev}-die（SPD 记录 0x{hex}）": "{rev}-die (byte do SPD 0x{hex})",
   "SPD 记录 0x{hex}，不是版本字母": "byte do SPD 0x{hex}, não é uma letra de revisão",
-  "颗粒版本是内存条厂商写进 SPD 的“DRAM Stepping”字节，按字母读（0x41 = A），HWiNFO 显示的也是它。这一项是选填的，偶尔也有厂商写错；没写的内存条就不显示。": "A revisão do die é o byte \"DRAM Stepping\" que o fabricante do módulo grava no SPD, lido como letra (0x41 = A); o HWiNFO mostra o mesmo byte. O preenchimento é opcional e às vezes o fabricante erra; módulos que o deixam vazio não mostram nada aqui."
+  "颗粒版本是内存条厂商写进 SPD 的“DRAM Stepping”字节，按字母读（0x41 = A），HWiNFO 显示的也是它。这一项是选填的，偶尔也有厂商写错；没写的内存条就不显示。": "A revisão do die é o byte \"DRAM Stepping\" que o fabricante do módulo grava no SPD, lido como letra (0x41 = A); o HWiNFO mostra o mesmo byte. O preenchimento é opcional e às vezes o fabricante erra; módulos que o deixam vazio não mostram nada aqui.",
+  "Windows 更新记成了失败，可是系统随后还是接手了这个更新，只等重启电脑就装好。不用修复，重启一次就行。": "O Windows Update registrou esta atualização como falha, mas depois o Windows assumiu a atualização e só precisa de uma reinicialização para concluí-la. Nada a reparar: basta reiniciar uma vez.",
+  "Windows 更新的安装处理部分报的错，微软没有公开这个代码的含义。见过的情况：更新其实已经交给系统，重启电脑后就装好了": "Um erro da parte do Windows Update que entrega uma atualização ao instalador dela; a Microsoft não publicou o significado deste código. Visto até agora: a atualização já tinha sido entregue ao Windows e foi instalada na reinicialização seguinte",
+  "先重启电脑，再检查一次更新：这个更新不在列表里了就是已经装好；还在的话再重置更新组件后重试": "Reinicie o PC primeiro e procure atualizações de novo: se ela não estiver mais na lista, está instalada; se ainda estiver, redefina os componentes de atualização e tente de novo",
+  "Windows 更新的安装处理部分出错": "Erro na parte do Windows Update que entrega as atualizações aos instaladores delas",
+  "先重启电脑再重试；不行再重置更新组件，或者从官方目录直接装": "Reinicie o PC primeiro e tente de novo; se não resolver, redefina os componentes de atualização ou instale direto do catálogo oficial"
 }

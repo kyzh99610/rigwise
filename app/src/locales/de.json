@@ -3661,5 +3661,10 @@
   "颗粒版本": "Die-Revision",
   "{rev}-die（SPD 记录 0x{hex}）": "{rev}-Die (SPD-Byte 0x{hex})",
   "SPD 记录 0x{hex}，不是版本字母": "SPD-Byte 0x{hex}, kein Revisionsbuchstabe",
-  "颗粒版本是内存条厂商写进 SPD 的“DRAM Stepping”字节，按字母读（0x41 = A），HWiNFO 显示的也是它。这一项是选填的，偶尔也有厂商写错；没写的内存条就不显示。": "Die Die-Revision ist das Byte „DRAM Stepping“, das der Modulhersteller ins SPD schreibt, als Buchstabe gelesen (0x41 = A); HWiNFO zeigt dasselbe Byte. Der Eintrag ist freiwillig und manchmal falsch; Module ohne Eintrag zeigen hier nichts."
+  "颗粒版本是内存条厂商写进 SPD 的“DRAM Stepping”字节，按字母读（0x41 = A），HWiNFO 显示的也是它。这一项是选填的，偶尔也有厂商写错；没写的内存条就不显示。": "Die Die-Revision ist das Byte „DRAM Stepping“, das der Modulhersteller ins SPD schreibt, als Buchstabe gelesen (0x41 = A); HWiNFO zeigt dasselbe Byte. Der Eintrag ist freiwillig und manchmal falsch; Module ohne Eintrag zeigen hier nichts.",
+  "Windows 更新记成了失败，可是系统随后还是接手了这个更新，只等重启电脑就装好。不用修复，重启一次就行。": "Windows Update hat dieses Update als fehlgeschlagen eingetragen, aber Windows hat es danach doch übernommen und braucht nur noch einen Neustart, um es abzuschließen. Nichts zu reparieren: einfach einmal neu starten.",
+  "Windows 更新的安装处理部分报的错，微软没有公开这个代码的含义。见过的情况：更新其实已经交给系统，重启电脑后就装好了": "Ein Fehler des Teils von Windows Update, der ein Update an sein Installationsprogramm übergibt; Microsoft hat die Bedeutung dieses Codes nicht veröffentlicht. Bisher beobachtet: Das Update war in Wirklichkeit schon an Windows übergeben und wurde beim nächsten Neustart installiert",
+  "先重启电脑，再检查一次更新：这个更新不在列表里了就是已经装好；还在的话再重置更新组件后重试": "Starten Sie den PC zuerst neu und suchen Sie dann erneut nach Updates: Steht das Update nicht mehr in der Liste, ist es installiert; steht es noch dort, setzen Sie die Update-Komponenten zurück und versuchen Sie es erneut",
+  "Windows 更新的安装处理部分出错": "Fehler im Teil von Windows Update, der Updates an ihre Installationsprogramme übergibt",
+  "先重启电脑再重试；不行再重置更新组件，或者从官方目录直接装": "Starten Sie den PC zuerst neu und versuchen Sie es erneut; hilft das nicht, setzen Sie die Update-Komponenten zurück oder installieren Sie das Update direkt aus dem offiziellen Katalog"
 }

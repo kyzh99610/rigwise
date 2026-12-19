@@ -55,6 +55,10 @@ const TABLE: &[E] = &[
     E(0x8024200D, "WU_E_UH_NEEDANOTHERDOWNLOAD", tk!("还需要再下载一部分（要先装前置更新）"), tk!("先装其他可用更新再重试"), &["retry"], "cache"),
     E(0x80242016, "WU_E_UH_POSTREBOOTUNEXPECTEDSTATE", tk!("重启后更新的状态不对"), tk!("修复组件存储后重试"), &["dism", "retry", "catalog"], "store"),
     E(0x80242014, "WU_E_UH_POSTREBOOTSTILLPENDING", tk!("更新已经装了一半，要重启电脑才能完成"), tk!("重启电脑（重启时会显示“正在处理更新”，别关机）"), &["reboot"], "reboot"),
+    // Not in wuerror.h (SDK 10.0.26100 ends at 0x80242026) nor on Microsoft Learn. BD790i,
+    // 2026-12-18: recorded for the .NET Framework update KB5137282 a second after the servicing
+    // stack had staged it, which then waited for the restart and was installed by it (Setup log).
+    E(0x8024202A, "", tk!("Windows 更新的安装处理部分报的错，微软没有公开这个代码的含义。见过的情况：更新其实已经交给系统，重启电脑后就装好了"), tk!("先重启电脑，再检查一次更新：这个更新不在列表里了就是已经装好；还在的话再重置更新组件后重试"), &["reboot", "reset", "retry", "catalog"], "reboot"),
     E(0x80248007, "WU_E_DS_NODATA", tk!("更新数据库里缺数据"), tk!("重置更新组件后重试"), &["reset", "retry"], "cache"),
     E(0x8024000B, "WU_E_CALL_CANCELLED", tk!("操作被取消了"), tk!("直接重试"), &["retry"], "other"),
     E(0x800704C7, "ERROR_CANCELLED", tk!("操作被取消了"), tk!("直接重试"), &["retry"], "other"),
@@ -124,6 +128,9 @@ pub fn explain(code: u32) -> ErrInfo {
     let (meaning, fix, st, family): (&str, &str, &[&str], &str) = match code >> 16 {
         _ if code >> 8 == 0x80072E || code >> 8 == 0x80072F => (tk!("网络连接出错"), tk!("检查网络、代理和电脑时间后重试"), &["network", "time", "retry"], "network"),
         0x800F => (tk!("系统组件安装（CBS）出错，多半是组件存储有问题"), STORE_FIX, &["dism", "retry", "catalog", "recovery"], "store"),
+        // wuerror.h: 0x80242xxx are the update handler's errors (WU_E_UH_*), the part that hands a
+        // downloaded update to its installer; several of them are about a restart still pending
+        0x8024 if code >> 12 == 0x80242 => (tk!("Windows 更新的安装处理部分出错"), tk!("先重启电脑再重试；不行再重置更新组件，或者从官方目录直接装"), &["reboot", "reset", "retry", "catalog"], "cache"),
         0x8024 => (tk!("Windows 更新程序本身出错"), tk!("重置更新组件后重试"), &["reset", "retry", "catalog"], "cache"),
         0x8007 if (code & 0xFFFF) >= 0x36B0 && (code & 0xFFFF) <= 0x3800 => (tk!("系统组件（SxS）出错"), STORE_FIX, &["dism", "sfc", "retry", "catalog"], "store"),
         0x8007 => (tk!("Windows 系统错误"), tk!("重启后重试；不行再重置更新组件、修复组件存储"), &["reboot", "reset", "dism", "retry"], "other"),
@@ -158,6 +165,9 @@ mod tests {
         assert_eq!(explain(0x80070070).family, "space");
         assert_eq!(explain(0x800F0999).family, "store");
         assert_eq!(explain(0x8024ABCD).family, "cache");
+        assert_eq!(explain(0x8024202A).steps[0], "reboot");
+        assert_eq!(explain(0x80242FAB).steps[0], "reboot");
+        assert_eq!(explain(0x80243FAB).steps[0], "reset");
         assert_eq!(explain(0x80072EFF).family, "network");
         // every step key is one the window knows
         let known = ["reboot", "retry", "reset", "dism", "sfc", "cleanup", "catalog", "space", "network", "time", "services", "policy", "recovery", "drivers", "antivirus"];

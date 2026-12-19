@@ -75,7 +75,7 @@ type RegOutcome = { confirm: string | null; restore_point: string; result: RegFi
 type Backup = { name: string; created: string; count: number; path: string };
 type ErrInfo = { code: string; name: string; meaning: string; fix: string; steps: string[]; family: string };
 type HistoryItem = { title: string; kb: string; date: string; ok: boolean; result: string; code: string; operation: string };
-type Failing = { kb: string; title: string; date: string; attempts: number; explain: ErrInfo; store_app: boolean };
+type Failing = { kb: string; title: string; date: string; attempts: number; explain: ErrInfo; store_app: boolean; restart_pending: boolean };
 type WuHistory = { items: HistoryItem[]; failing: Failing[]; error: string };
 type Check = { key: string; level: string; title: string; detail: string; fix: string };
 type RepairResult = { tool: string; ok: boolean; reboot: boolean; found: string; message: string; detail: string; code: string; explain: ErrInfo | null; minutes: number };
@@ -1677,7 +1677,7 @@ const catIncomplete = () => !!S.cat && !S.catLoading && (S.cat.failed > 0 || !!S
  *  driver, or Windows picked a better match): nothing is left to fix. Known once the driver scan is in. */
 const staleDriverFail = (f: Failing) =>
   !f.kb && !f.store_app && !!S.drv && !S.drv.wu_error && !S.drv.wu_drivers.some((u) => u.title.trim().toLowerCase() === f.title.trim().toLowerCase());
-const failCount = () => S.wuHist?.failing.filter((f) => !f.store_app && !staleDriverFail(f)).length ?? 0;
+const failCount = () => S.wuHist?.failing.filter((f) => !f.store_app && !f.restart_pending && !staleDriverFail(f)).length ?? 0;
 const diskBad = () => S.disks?.disks.filter((d) => d.health === "bad").length ?? 0;
 const diskWarn = () => S.disks?.disks.filter((d) => d.health === "warn").length ?? 0;
 const junkTotal = () => (S.junk ? S.junk.filter((j) => j.default_on && j.available).reduce((a, b) => a + b.size, 0) : 0);
@@ -2470,6 +2470,14 @@ function pageWinUpdate() {
           <div class="meta">${esc(t("✔ 不用处理：Windows 更新现在已经不再提供这个驱动，说明这台电脑已经有更新或更合适的驱动了。"))}</div></div>`;
         continue;
       }
+      if (f.restart_pending) {
+        // Windows Update recorded a failure, but the servicing stack took the package and waits for a restart
+        h += `<div class="panel"><div class="toolbar" style="margin:0"><div class="grow"><div class="name">${esc(f.title)}</div>
+          <div class="meta">${esc(f.date)} · ${esc(f.explain.code)}</div>
+          <div class="meta">${esc(t("Windows 更新记成了失败，可是系统随后还是接手了这个更新，只等重启电脑就装好。不用修复，重启一次就行。"))}</div></div>
+          <button class="btn sm" data-act="reboot" ${busy ? "disabled" : ""}>${esc(t("重启电脑"))}</button></div></div>`;
+        continue;
+      }
       const canFix = !!f.kb && !f.store_app && !["na", "space", "policy", "upgrade"].includes(f.explain.family);
       const isDriver = !f.kb && !f.store_app;
       h += `<div class="panel fail"><div class="toolbar" style="margin:0 0 6px"><div class="grow"><div class="name">${esc(f.title)}</div>
@@ -2482,10 +2490,12 @@ function pageWinUpdate() {
   }
 
   // available updates; search again from every state (Defender definitions come several times a day)
-  const wuRecheck = `<button class="btn" data-act="scan-drivers" ${S.drvLoading || busy ? "disabled" : ""}>${S.drvLoading ? `<i class="spin"></i> ${esc(t("检查中"))}` : esc(t("重新检查"))}</button>`;
+  // also reads the history again: the Store retries a failed app update by itself (BD790i, 2026-12-18:
+  // App Installer failed at 12:01, the Store installed it at 18:59, the list read at 18:57 kept the failure)
+  const wuRecheck = `<button class="btn" data-act="recheck-wu" ${S.drvLoading || S.wuLoading || busy ? "disabled" : ""}>${S.drvLoading || S.wuLoading ? `<i class="spin"></i> ${esc(t("检查中"))}` : esc(t("重新检查"))}</button>`;
   h += `<h2>${esc(t("可以安装的更新"))}</h2>`;
   if (!d) h += S.drvLoading ? loadingBlock(t("正在向 Windows 更新查询…")) : "";
-  else if (d.wu_error) h += `<div class="note warn">${esc(d.wu_error)}</div>`;
+  else if (d.wu_error) h += `<div class="note warn"><div class="toolbar" style="margin:0"><div class="grow">${esc(d.wu_error)}</div>${wuRecheck}</div></div>`;
   else if (!d.system_updates.length && d.pending_restart?.length)
     h += `<div class="panel"><div class="toolbar" style="margin:0"><div class="grow"><b>${esc(t("没有新的更新要装，但有 {n} 个已经装好的更新要重启电脑后才生效", { n: d.pending_restart.length }))}</b>
       <ul class="meta" style="margin:6px 0 0 18px">${d.pending_restart.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>
@@ -3224,6 +3234,7 @@ document.addEventListener("click", async (ev) => {
     case "scan-apps": void scanApps(); break;
     case "scan-drivers": void scanDrivers(); break;
     case "scan-wu": void scanWu(); break;
+    case "recheck-wu": void scanDrivers(); void scanWu(); break;
     case "scan-disks": void scanDisks(); break;
     case "scan-junk": void scanJunk(); break;
     case "scan-registry": void scanRegistry(); break;
@@ -3412,7 +3423,7 @@ document.addEventListener("input", (ev) => {
 /** The page's own rescan button: F5 runs it instead of reloading the window, which would throw away
  *  every scan result and start them all again. */
 const RESCAN: Partial<Record<Page, string>> = {
-  home: "scan-all", apps: "scan-apps", drivers: "scan-drivers", winupdate: "scan-wu", disks: "scan-disks", hardware: "hw-load",
+  home: "scan-all", apps: "scan-apps", drivers: "scan-drivers", winupdate: "recheck-wu", disks: "scan-disks", hardware: "hw-load",
   junk: "scan-junk", startup: "scan-startup", registry: "scan-registry",
 };
 function rescanPage() {

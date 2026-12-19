@@ -3661,5 +3661,10 @@
   "颗粒版本": "Revisión de die",
   "{rev}-die（SPD 记录 0x{hex}）": "{rev}-die (byte SPD 0x{hex})",
   "SPD 记录 0x{hex}，不是版本字母": "byte SPD 0x{hex}, no es una letra de revisión",
-  "颗粒版本是内存条厂商写进 SPD 的“DRAM Stepping”字节，按字母读（0x41 = A），HWiNFO 显示的也是它。这一项是选填的，偶尔也有厂商写错；没写的内存条就不显示。": "La revisión de die es el byte «DRAM Stepping» que el fabricante del módulo escribe en el SPD, leído como letra (0x41 = A); HWiNFO muestra el mismo byte. Rellenarlo es opcional y a veces el fabricante se equivoca; los módulos que lo dejan vacío no muestran nada aquí."
+  "颗粒版本是内存条厂商写进 SPD 的“DRAM Stepping”字节，按字母读（0x41 = A），HWiNFO 显示的也是它。这一项是选填的，偶尔也有厂商写错；没写的内存条就不显示。": "La revisión de die es el byte «DRAM Stepping» que el fabricante del módulo escribe en el SPD, leído como letra (0x41 = A); HWiNFO muestra el mismo byte. Rellenarlo es opcional y a veces el fabricante se equivoca; los módulos que lo dejan vacío no muestran nada aquí.",
+  "Windows 更新记成了失败，可是系统随后还是接手了这个更新，只等重启电脑就装好。不用修复，重启一次就行。": "Windows Update registró esta actualización como fallida, pero después Windows se hizo cargo de ella y solo necesita un reinicio para terminarla. No hay nada que reparar: basta con reiniciar una vez.",
+  "Windows 更新的安装处理部分报的错，微软没有公开这个代码的含义。见过的情况：更新其实已经交给系统，重启电脑后就装好了": "Un error de la parte de Windows Update que entrega una actualización a su instalador; Microsoft no ha publicado qué significa este código. Visto hasta ahora: la actualización ya se había entregado a Windows y quedó instalada con el siguiente reinicio",
+  "先重启电脑，再检查一次更新：这个更新不在列表里了就是已经装好；还在的话再重置更新组件后重试": "Reinicie primero el PC y vuelva a buscar actualizaciones: si ya no aparece en la lista, está instalada; si sigue ahí, restablezca los componentes de actualización y vuelva a intentarlo",
+  "Windows 更新的安装处理部分出错": "Error en la parte de Windows Update que entrega las actualizaciones a sus instaladores",
+  "先重启电脑再重试；不行再重置更新组件，或者从官方目录直接装": "Reinicie primero el PC y vuelva a intentarlo; si no basta, restablezca los componentes de actualización o instálela directamente desde el catálogo oficial"
 }
