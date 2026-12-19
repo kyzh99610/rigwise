@@ -3727,5 +3727,8 @@
   "先更新到 {v}": "Update to {v} for now",
   "{msg}。也可以先不换：{v} 还是原来那种安装包，可以直接更新上去": "{msg}. Or don't switch yet: {v} still comes in the old kind of installer and can be installed as a normal update",
   "{id}：{v} 还是原来那种安装包（{t}），可以直接更新": "{id}: {v} still comes in the old kind of installer ({t}) and can be updated directly",
-  "铭凡官网驱动和 BIOS 下载": "Minisforum driver and BIOS downloads"
+  "铭凡官网驱动和 BIOS 下载": "Minisforum driver and BIOS downloads",
+  "驱动 {v}（{date}）": "Driver {v} ({date})",
+  "驱动 {v}": "Driver {v}",
+  "这一行的版本号和安装日期是当初那个安装包的。设备现在用的驱动后来被别的安装包或 Windows 更新换过，以这个为准。": "The version and install date in this row are those of the original installer package. The driver the device uses now was replaced later by another package or by Windows Update; this one is what counts."
 }

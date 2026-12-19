@@ -13,7 +13,7 @@ type SysInfo = {
   gpus: Gpu[]; problem_devices: Problem[]; is_admin: boolean; winget: string | null; reboot_pending: boolean; arch: string;
 };
 type AppUpdate = { id: string; name: string; installed: string; available: string; source: string; publisher: string; scope: string; ignored: boolean };
-type InstalledApp = { name: string; version: string; publisher: string; location: string; install_date: string; size: number; scope: string; x86: boolean; bits: number; dir: string; key_name: string; update_id: string | null; removable: boolean; no_update?: "launcher" | "windows" | "driver" | "self" | "other"; via?: string };
+type InstalledApp = { name: string; version: string; publisher: string; location: string; install_date: string; size: number; scope: string; x86: boolean; bits: number; dir: string; key_name: string; update_id: string | null; removable: boolean; no_update?: "launcher" | "windows" | "driver" | "self" | "other"; via?: string; driver_version?: string; driver_date?: string };
 // staged: apps whose own updater already downloaded a version at least as new as winget's (switched to when the app is closed)
 type StagedApp = { id: string; name: string; installed: string; staged: string; available: string };
 // unchanged: offers whose installer ran before and left the program at its version (winget's number isn't the program's)
@@ -2085,7 +2085,7 @@ function installedTable() {
     `<th class="sortable ${cls}" data-act="inst-sort" data-id="${key}" title="${esc(t("点一下按这一列排序"))}">${esc(label)}${by === key ? (key === "name" ? " ▲" : " ▼") : ""}</th>`;
   return `<div class="tbl"><table><tr>${th("name", t("软件"))}<th>${esc(t("版本"))}</th>${th("date", t("安装日期"), "nowrap")}${th("size", t("大小"), "nowrap")}<th>${esc(t("状态"))}</th><th></th></tr>${rows
     .map((x) => `<tr><td><div class="name">${esc(x.name)}</div><div class="meta">${esc(x.publisher)}${x.scope === "user" ? ` · ${esc(t("仅当前用户"))}` : ""}${x.bits === 32 ? ` · ${esc(t("32 位"))}` : ""}</div></td>
-      <td>${esc(x.version)}</td><td class="nowrap">${esc(x.install_date)}</td><td class="nowrap">${x.size ? fmtSize(x.size) : ""}</td>
+      <td>${esc(x.version)}${driverNow(x)}</td><td class="nowrap">${esc(x.install_date)}</td><td class="nowrap">${x.size ? fmtSize(x.size) : ""}</td>
       <td>${uninstStatus(x)}</td><td class="nowrap">${uninstButton(x)}</td></tr>`)
     .join("")}</table>${rows.length ? "" : `<div class="empty">${esc(t("没有匹配的软件"))}</div>`}</div>`;
 }
@@ -2102,6 +2102,15 @@ function uninstStatus(x: InstalledApp) {
   if (done) return `<span class="status ${done.ok ? "ok" : "bad"}">${esc(done.ok ? t("完成") : t("没卸掉"))}</span><div class="meta">${esc(done.message)}</div>`;
   if (x.update_id) return `<span class="status warn">${esc(t("有新版"))}</span>`;
   return x.no_update ? untrackedTag(x) : "";
+}
+
+/** A driver package whose device runs another driver version than the entry says (apps.rs
+ *  `fill_driver_versions`): the entry keeps the package's version and install date. */
+function driverNow(x: InstalledApp) {
+  if (!x.driver_version) return "";
+  const v = x.driver_date ? t("驱动 {v}（{date}）", { v: x.driver_version, date: x.driver_date }) : t("驱动 {v}", { v: x.driver_version });
+  const why = t("这一行的版本号和安装日期是当初那个安装包的。设备现在用的驱动后来被别的安装包或 Windows 更新换过，以这个为准。");
+  return `<div class="meta" title="${esc(why)}">${esc(v)}</div>`;
 }
 
 /** A program winget has no package for: how it gets its updates instead (apps.rs `update_route`). */

@@ -66,6 +66,15 @@ pub struct InstalledApp {
     /// Installed by Squirrel (UninstallString "…\Update.exe --uninstall"), which updates the app itself.
     #[serde(skip)]
     pub squirrel: bool,
+    /// For a driver package (`no_update` "driver"): the version and date of the driver a device of
+    /// the same name runs now, when it isn't the entry's version (`fill_driver_versions`). Another
+    /// package or Windows Update may have updated the driver since, and the entry keeps its own
+    /// old version and install date: on the BD790i (2026-12-18) "Intel(R) Wireless Bluetooth(R)"
+    /// said 24.40.0.3, installed 2026-05-01, while the device ran 24.90.0.3 from the Killer suite.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub driver_version: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub driver_date: String,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -876,6 +885,33 @@ fn update_route(a: &InstalledApp) -> (&'static str, &'static str) {
     }
 }
 
+/// A device or program name without trademark signs, spaces and case: "Intel® Wireless
+/// Bluetooth®" and "Intel(R) Wireless Bluetooth(R)" compare equal.
+fn plain_name(s: &str) -> String {
+    let l = s.to_lowercase().replace("(r)", "").replace("(tm)", "");
+    l.chars().filter(|c| !matches!(c, '®' | '™' | '©') && !c.is_whitespace()).collect()
+}
+
+/// Give each driver package (`no_update` "driver") the driver a present device of exactly its
+/// name runs, when that isn't the entry's version (see `InstalledApp::driver_version`).
+fn fill_driver_versions(installed: &mut [InstalledApp]) {
+    if !installed.iter().any(|a| a.no_update == "driver") {
+        return;
+    }
+    let devices = crate::system::all_devices();
+    for a in installed.iter_mut().filter(|a| a.no_update == "driver") {
+        let name = plain_name(&a.name);
+        let mut same = devices.iter().filter(|d| !d.version.is_empty() && plain_name(&d.name) == name);
+        let Some(d) = same.next() else { continue };
+        // devices of one name on different drivers: nothing to say for sure
+        if same.any(|o| o.version != d.version) || d.version == a.version {
+            continue;
+        }
+        a.driver_version = d.version.clone();
+        a.driver_date = d.date.clone();
+    }
+}
+
 /// Mark the installed programs that `winget list` shows by their uninstall entry instead of a
 /// package id (winget matched no package to them), with how they get their updates. Returns how
 /// many were marked.
@@ -1169,6 +1205,7 @@ pub fn scan(settings: &Settings) -> AppScan {
         let side = s.spawn(move || {
             let rows = winget_list(None)?;
             let marked = mark_unmatched(inst, &rows);
+            fill_driver_versions(inst);
             Some((marked, resolve_unmatched(inst)))
         });
         (winget_updates(settings.include_unknown), side.join().ok().flatten())
@@ -3205,6 +3242,13 @@ mod tests {
     }
 
     /// An installer address with the version in it is not "unversioned"; Google's tagged one is.
+    #[test]
+    fn trademark_signs_dont_count() {
+        assert_eq!(plain_name("Intel® Wireless Bluetooth®"), plain_name("Intel(R) Wireless Bluetooth(R)"));
+        assert_eq!(plain_name("Intel(R) Wireless Bluetooth(R)"), "intelwirelessbluetooth");
+        assert_ne!(plain_name("Intel(R) Wireless Bluetooth(R)"), plain_name("Intel(R) Wi-Fi 6E AX211 160MHz"));
+    }
+
     #[test]
     fn unversioned_installer_addresses() {
         let gpg = "https://dl.google.com/tag/s/appguid%3D%7B47B07D71-505D-4665-AFD4-4972A30C6530%7D%26appname%3DGPG%26needsadmin%3Dtrue%26ap%3Dbeta/play/games/Install-GooglePlayGames.exe";
