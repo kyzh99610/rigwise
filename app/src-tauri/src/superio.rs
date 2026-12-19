@@ -440,6 +440,25 @@ struct BoardMap {
     fans: &'static [(&'static str, &'static str)],
 }
 
+/// The ROG CROSSHAIR X870E boards' NCT6701D rails (HERO and APEX, both checked; see their entries).
+const CROSSHAIR_X870E_VOLTS: &[(&str, &str, f64)] = &[
+    ("CPUVCORE", tk!("CPU 核心（Vcore）"), 1.11),
+    ("VIN1", "+5V", 5.0),
+    ("AVSB", "AVSB", 2.0),
+    ("3VCC", tk!("+3.3V（3VCC）"), 2.0),
+    ("VIN0", "+12V", 12.0),
+    ("VIN8", tk!("CPU MISC（VDD_MISC）"), 1.11),
+    ("VIN4", tk!("CPU SoC（VSOC）"), 1.11),
+    ("3VSB", tk!("+3.3V 待机（3VSB）"), 2.0),
+    ("VBAT", tk!("主板电池（VBAT）"), 2.0),
+    ("VTT", "VTT", 2.0),
+    ("VIN5", tk!("芯片组 1 供电（VDD）"), 2.0),
+    ("VIN6", tk!("芯片组 2 供电（VDD）"), 2.0),
+    ("VIN2", tk!("芯片组待机供电"), 1.0),
+    ("VIN3", tk!("内存控制器供电（VDDIO / MC）"), 1.11),
+    ("VIN7", "1.8V PLL", 1.0 + 17.0 / 36.0),
+];
+
 const BOARDS: &[BoardMap] = &[
     // Minisforum BD790i (Ryzen 9 7945HX; SMBIOS board "Meigao Innovation Technology (Shen Zhen) Co.,
     // Ltd" DRFXI, system "Micro Computer (HK) Tech Limited"), checked against HWiNFO 8.60 on 2026-12-18:
@@ -525,25 +544,27 @@ const BOARDS: &[BoardMap] = &[
         maker: "ASUS",
         products: &["ROG CROSSHAIR X870E HERO"],
         chip: "NCT6701D",
-        volts: &[
-            ("CPUVCORE", tk!("CPU 核心（Vcore）"), 1.11),
-            ("VIN1", "+5V", 5.0),
-            ("AVSB", "AVSB", 2.0),
-            ("3VCC", tk!("+3.3V（3VCC）"), 2.0),
-            ("VIN0", "+12V", 12.0),
-            ("VIN8", tk!("CPU MISC（VDD_MISC）"), 1.11),
-            ("VIN4", tk!("CPU SoC（VSOC）"), 1.11),
-            ("3VSB", tk!("+3.3V 待机（3VSB）"), 2.0),
-            ("VBAT", tk!("主板电池（VBAT）"), 2.0),
-            ("VTT", "VTT", 2.0),
-            ("VIN5", tk!("芯片组 1 供电（VDD）"), 2.0),
-            ("VIN6", tk!("芯片组 2 供电（VDD）"), 2.0),
-            ("VIN2", tk!("芯片组待机供电"), 1.0),
-            ("VIN3", tk!("内存控制器供电（VDDIO / MC）"), 1.11),
-            ("VIN7", "1.8V PLL", 1.0 + 17.0 / 36.0),
-        ],
+        volts: CROSSHAIR_X870E_VOLTS,
         temps: &[("SYSTIN", tk!("主板（SYSTIN）"), 0), ("TSENSOR", tk!("外接温度探头（T_SENSOR）"), 0x4A2)],
         fans: &[],
+    },
+    // Checked on this board (Ryzen 9 9950X, BIOS 2103, 2026-12-19) against HWiNFO 8.44 read at the same
+    // time: every rail HWiNFO names sits on the HERO's input with the HERO's divider (CPUVCORE 1.152 V at
+    // the pin, VIN8 0.992, VIN4 1.064, VIN3 1.256 → Vcore / VMISC / CPU SOC / CPU VDDIO / MC through
+    // 1.11; VIN1 1.016 → +5V 5.08; VIN0 1.0 → +12V 12; VIN5 / VIN6 0.528 → Chipset0 / 1 VDD 1.056; VIN2
+    // = CHIPSET Standby 1.048; VIN7 1.232 → 1.8V PLL 1.8144; VTT 1.672 → 3.344), so it shares the
+    // table. SYSTIN = HWiNFO "Motherboard" (41 °C in both); 0x496 is HWiNFO's unnamed "Temp9" again and
+    // stays hidden; nothing was plugged into a T_SENSOR header, so 0x4A2 (the HERO's) is unchecked.
+    // Fans in use: CPUFAN = HWiNFO "CPU" (1366 / 1373 RPM), AUXFAN1 = its "Chassis3/XF" (3284 / 3325).
+    // The firmware locks the monitor I/O space (0x28 bit 4) as on other ASUS boards: these readings were
+    // taken while HWiNFO, with its LPC access on, had cleared the lock; without it RigWise reads nothing.
+    BoardMap {
+        maker: "ASUS",
+        products: &["ROG CROSSHAIR X870E APEX"],
+        chip: "NCT6701D",
+        volts: CROSSHAIR_X870E_VOLTS,
+        temps: &[("SYSTIN", tk!("主板（SYSTIN）"), 0), ("TSENSOR", tk!("外接温度探头（T_SENSOR）"), 0x4A2)],
+        fans: &[("CPUFAN", tk!("CPU 风扇（CPU_FAN）")), ("AUXFAN1", tk!("机箱风扇 3（CHA_FAN3）"))],
     },
     // LibreHardwareMonitor `SuperIOHardware.cs`, ROG MAXIMUS Z690 FORMULA / HERO / EXTREME GLACIAL and
     // Z790 HERO / DARK HERO (NCT6798D, MPL-2.0): +5V through 4:1, +12V through 11:1. Not checked here.
@@ -1316,5 +1337,19 @@ mod tests {
         assert_eq!(volt("VIN7"), Some(1.8256)); // 1.8V PLL: 1.24 V at the pin, HWiNFO 1.8262 V
         assert!(volt("VIN9").is_none());
         assert_eq!(t.iter().map(|x| (x.id.as_str(), x.celsius)).collect::<Vec<_>>(), [("SYSTIN", 43.0), ("TSENSOR", 32.0)]);
+        // the X870E APEX (2026-12-19): the HERO's rails, CPUFAN / AUXFAN1 named as HWiNFO names them
+        let b = board_map("NCT6701D", "ASUSTeK COMPUTER INC.", "ROG CROSSHAIR X870E APEX").expect("board table");
+        let m = monitor(Kind::Nuvoton, "NCT6701D", Some(b));
+        let mut r = std::collections::HashMap::new();
+        // pins: Vcore 1.152, VIN1 1.016, VIN0 1.0, VIN8 0.992, VIN4 1.064, VIN3 1.256, VIN7 1.232 V
+        for (reg, v) in [(0x480u16, 144u8), (0x481, 127), (0x484, 125), (0x485, 124), (0x486, 133), (0x48D, 157), (0x48E, 154), (0x490, 41)] {
+            r.insert(reg, v);
+        }
+        let (v, t) = decode_monitor(&m, |g| r.get(&g).copied());
+        let volt = |id: &str| v.iter().find(|x| x.id == id).map(|x| (x.volts * 1e4).round() / 1e4);
+        // HWiNFO: +5V 5.08, +12V 12, VMISC 1.1011, 1.8V PLL 1.8144 (0.6 mV above 17:36, as on the HERO)
+        assert_eq!((volt("VIN1"), volt("VIN0"), volt("VIN8"), volt("VIN7")), (Some(5.08), Some(12.0), Some(1.1011), Some(1.8138)));
+        assert_eq!(t.iter().map(|x| (x.id.as_str(), x.celsius)).collect::<Vec<_>>(), [("SYSTIN", 41.0)]);
+        assert_eq!(b.fans.iter().map(|f| f.0).collect::<Vec<_>>(), ["CPUFAN", "AUXFAN1"]);
     }
 }

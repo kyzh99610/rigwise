@@ -13,6 +13,8 @@ type SysInfo = {
   gpus: Gpu[]; problem_devices: Problem[]; is_admin: boolean; winget: string | null; reboot_pending: boolean; arch: string;
 };
 type AppUpdate = { id: string; name: string; installed: string; available: string; source: string; publisher: string; scope: string; ignored: boolean };
+/** Files an uninstaller left in the program's own folder (uninstall.rs `Leftover`), with the program's name. */
+type UninstLeft = { name: string; dir: string; files: number; size: number; at_restart: boolean };
 type InstalledApp = { name: string; version: string; publisher: string; location: string; install_date: string; size: number; scope: string; x86: boolean; bits: number; dir: string; key_name: string; update_id: string | null; removable: boolean; no_update?: "launcher" | "windows" | "driver" | "self" | "other"; via?: string; driver_version?: string; driver_date?: string; all_users?: boolean };
 // staged: apps whose own updater already downloaded a version at least as new as winget's (switched to when the app is closed)
 type StagedApp = { id: string; name: string; installed: string; staged: string; available: string };
@@ -155,7 +157,9 @@ const S = {
   /** what 安装 on a peripheral card did, by winget id, until the next driver scan shows it */
   guideDone: {} as Record<string, { ok: boolean; message: string }>,
   // 卸载 on the installed list: the last outcome per entry (instId); a removed entry leaves the list
-  uninstDone: {} as Record<string, { ok: boolean; message: string }>,
+  uninstDone: {} as Record<string, { ok: boolean; message: string; left?: boolean }>,
+  /** program folders an uninstall left files in: a note above the list until 知道了 */
+  uninstLeft: [] as UninstLeft[],
   scannedAt: 0,
   installedFilter: "", installedSort: "name" as "name" | "date" | "size", installedUntracked: false,
   // 卸载残留 (卸载软件 page)
@@ -2187,6 +2191,7 @@ function pageUninstall() {
     t("用软件自己的卸载程序卸载，再把它留下的东西找出来：数据文件夹、开机启动项、计划任务、文件关联、COM 注册等。"),
     t("卸载时机灵打开软件自己的卸载程序，和 Windows 设置里的“安装的应用”一样。很多卸载程序会留下东西：数据和缓存文件夹、自带的更新程序、开机启动项和计划任务、文件类型和网址协议、COM 组件注册、设置。机灵记住经它卸载的软件（90 天），只把明确指向这个软件文件夹的东西列为残留。注册表项删除前先导出 .reg 备份（可以在“注册表”页还原），计划任务先导出，文件夹和快捷方式移到回收站。软件文件夹旁边的数据文件夹默认不勾：里面可能有你的设置、存档或下载的东西。"),
   );
+  h += S.uninstLeft.map(uninstLeftHtml).join("");
   h += leftoversHtml(busy);
   if (!a) return h + (S.appsLoading ? loadingBlock(t("正在读取这台电脑上的软件…")) : S.appsErr ? errNote(S.appsErr, "scan-apps") : "");
   h += `<h2>${esc(t("这台电脑上的全部软件（{n}）", { n: a.installed.length }))}</h2>`;
@@ -2282,7 +2287,7 @@ function installedTable() {
 }
 
 /** One entry of the installed list: the same name can be installed per machine and per user. */
-function instId(x: InstalledApp) {
+function instId(x: Pick<InstalledApp, "scope" | "x86" | "key_name">) {
   return `${x.scope}|${x.x86 ? 1 : 0}|${x.key_name}`;
 }
 
@@ -2290,6 +2295,7 @@ function uninstStatus(x: InstalledApp) {
   const id = instId(x);
   if (S.job?.task === "uninstall" && S.job.ids.includes(id)) return `<span class="status run">${esc(t("正在卸载"))}</span><div class="meta">${esc(S.job.message)}</div>`;
   const done = S.uninstDone[id];
+  if (done?.left) return `<span class="status warn">${esc(t("还在"))}</span><div class="meta">${esc(done.message)}</div>`;
   if (done) return `<span class="status ${done.ok ? "ok" : "bad"}">${esc(done.ok ? t("完成") : t("没卸掉"))}</span><div class="meta">${esc(done.message)}</div>`;
   if (x.update_id) return `<span class="status warn">${esc(t("有新版"))}</span>`;
   const major = majorFor(x);
@@ -2381,9 +2387,13 @@ async function uninstallApp(id: string) {
   if ((await modal({ title: t("卸载 {name}", { name }), body, ok: t("卸载"), danger: shared })) !== "ok") return;
   startJob("uninstall", t("卸载 {name}", { name }), null, [id], { [id]: name });
   try {
-    const msg = await invoke<string>("uninstall_app", { target: { key_name: x.key_name, scope: x.scope, x86: x.x86 } });
-    S.uninstDone[id] = { ok: true, message: msg };
-    toast(msg, "ok");
+    const r = await invoke<{ message: string; remaining: { key_name: string; scope: string; x86: boolean }[]; leftover: Omit<UninstLeft, "name"> | null }>("uninstall_app", { target: { key_name: x.key_name, scope: x.scope, x86: x.x86 } });
+    S.uninstDone[id] = { ok: true, message: r.message };
+    // the entry is gone but another of the same name stays (uninstall.rs `same_name`): the one
+    // removed may only have been a side record, so the program itself may still be there
+    for (const o of r.remaining) S.uninstDone[instId(o)] = { ok: false, left: true, message: t("刚才卸载的是另一条同名记录，这一条还在：程序本身可能就是它") };
+    toast(r.message, r.remaining.length ? "" : "ok");
+    if (r.leftover) S.uninstLeft = [...S.uninstLeft.filter((l) => l.dir !== r.leftover!.dir), { name, ...r.leftover }];
     // what the uninstaller left behind (dead "Open with" / MuiCache entries, a task or Run entry
     // whose program is gone) shows on the registry and startup pages without a manual rescan
     void scanRegistry();
@@ -2396,6 +2406,22 @@ async function uninstallApp(id: string) {
     await endJob();
     void scanApps();
   }
+}
+
+/** A program folder an uninstall left files in (uninstall.rs `Leftover`); when the 卸载残留 card
+ *  below lists that folder, the note points there instead of saying RigWise won't delete it. */
+function uninstLeftHtml(l: UninstLeft) {
+  const v = { name: l.name, dir: l.dir, n: l.files, size: fmtSize(l.size) };
+  const norm = (p: string) => p.replace(/[\\/]+$/, "").toLowerCase();
+  const inCard = (S.left ?? []).some((x) => x.items.some((i) => i.kind === "folder" && norm(i.path) === norm(l.dir)));
+  const text = l.at_restart
+    ? t("{name} 已经卸载。它的文件夹 {dir} 里还剩 {n} 个文件（{size}），卸载程序已经安排在重启电脑时删掉它们。", v)
+    : inCard
+      ? t("{name} 已经卸载，但它的文件夹 {dir} 里还剩 {n} 个文件（{size}），是它的卸载程序没有删掉的。下面“卸载残留”里列出了这个文件夹，用不着的话可以在那里清理（移到回收站）。", v)
+      : t("{name} 已经卸载，但它的文件夹 {dir} 里还剩 {n} 个文件（{size}）。这是它的卸载程序没有删掉的，机灵不会替它删；用不着的话可以在资源管理器里删掉。", v);
+  return `<div class="note ${l.at_restart ? "info" : "warn"}">${esc(text)}
+    <button class="btn sm" data-act="uninst-left-show" data-id="${esc(l.dir)}">${esc(t("显示"))}</button>
+    <button class="btn sm" data-act="uninst-left-ok" data-id="${esc(l.dir)}">${esc(t("知道了"))}</button></div>`;
 }
 
 /** Where a card app's packages come from: winget-pkgs ids always have a dot, Microsoft Store
@@ -3633,6 +3659,8 @@ document.addEventListener("click", async (ev) => {
     case "ignore-app": void setIgnored(id, true); break;
     case "unignore-app": void setIgnored(id, false); break;
     case "tip-hide": void setTipHidden(id, true); break;
+    case "uninst-left-show": void invoke<string>("uninstall_reveal", { path: id }).then((m) => { if (m) toast(m); }).catch((e) => toast(errText(e), "bad")); break;
+    case "uninst-left-ok": S.uninstLeft = S.uninstLeft.filter((l) => l.dir !== id); render(); break;
     case "crash-show": void invoke<string>("crash_files_reveal", { path: id }).then((m) => { if (m) toast(m); }).catch((e) => toast(errText(e), "bad")); break;
     case "crash-del": void crashDelete(); break;
     case "crash-dismiss": void crashDismiss(Number(id)); break;
@@ -4238,14 +4266,23 @@ function pageHardware() {
     <div class="chips">${[m.channels, m.slots ? t("插槽 {used}/{total}", { used, total: m.slots }) : "", m.max_capacity ? t("主板最大支持 {size}", { size: capSize(m.max_capacity) }) : ""].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}${usable ? `<span class="chip" title="${esc(reserved)}">${esc(t("Windows 可用 {size}", { size: fmtSize(usable) }))}</span>` : ""}<span class="chip" id="hw-mem-load" title="${esc(`${fmtSize(m.used)} / ${fmtSize(m.total)}`)}">${esc(t("已用 {n}%", { n: H.memLoad ?? m.load }))}</span></div>
     ${used ? `<div class="tbl" style="margin-top:12px"><table><tr><th>${esc(t("插槽"))}</th><th>${esc(t("容量"))}</th><th>${esc(t("品牌 / 型号"))}</th><th>${esc(t("标称速度"))}</th><th>${esc(t("正在运行"))}</th><th>${esc(t("额定时序"))}</th><th>Rank</th></tr>
       ${m.modules.map((x) => {
-        // the backend already settled the rating (part number first: some boards echo the running speed in SMBIOS)
-        const rated = x.rated_speed || x.speed;
-        const slow = x.configured && rated > x.configured + 100;
-        const over = x.rated_speed && x.configured > x.rated_speed + 100; // only with a known rating
+        // the stick's own SPD (same slot, matched by serial in hw::ring0_info) is the rating when it was read,
+        // as tips.rs takes it; else the backend's (part number first: some boards echo the running speed in SMBIOS).
+        // 9950X / X870E APEX (2026-12-19): "UD5-7200" gave no CL, so the column said "—" above an SPD table with XMP 34
+        const spd = hw.ring0.spd.find((s) => s.slot === x.slot);
+        const sp = spd?.profiles.reduce<SpdProfile | null>((a, p) => (!a || p.speed > a.speed ? p : a), null);
+        const rated = sp?.speed || x.rated_speed || x.speed;
+        const ratedCl = sp?.cl || x.rated_cl;
+        const known = sp?.speed || x.rated_speed;
+        // amber only at the defaults: above the SPD's JEDEC speed a profile or a hand-set speed runs (tips.rs's rule)
+        const jedec = spd?.jedec?.speed ?? 0;
+        const slow = x.configured && rated > x.configured + 100 && !(jedec && x.configured > jedec + 100);
+        const over = known && x.configured > known + 100; // only with a known rating
+        const from = sp ? "SPD" : x.rated_speed ? t("型号推算") : "";
         return `<tr><td>${esc(x.slot)}</td><td>${capSize(x.size)}</td><td><div class="name">${esc(x.maker || "—")}</div><div class="meta mono">${esc(x.part)}</div></td>
-        <td>${rated ? `${fx(rated)} MT/s` : "—"}${x.rated_speed ? `<div class="meta">${esc(t("型号推算"))}</div>` : ""}</td>
+        <td>${rated ? `${fx(rated)} MT/s` : "—"}${from ? `<div class="meta">${esc(from)}</div>` : ""}</td>
         <td class="${slow ? "warn-text" : ""}">${x.configured ? `${fx(x.configured)} MT/s` : "—"}<div class="meta">${x.configured ? esc(over ? t("实际时钟 {n} MHz，高于标称（超频）", { n: fx(x.configured / 2) }) : t("实际时钟 {n} MHz", { n: fx(x.configured / 2) })) : ""}</div></td>
-        <td>${x.rated_cl ? `CL${x.rated_cl}` : "—"}</td><td>${x.rank ? esc(`${x.rank === 1 ? t("单面") : x.rank === 2 ? t("双面") : x.rank} (${x.rank}R)`) : "—"}</td></tr>`;
+        <td>${ratedCl ? `CL${ratedCl}` : "—"}${sp ? `<div class="meta">${esc(sp.name)}</div>` : ""}</td><td>${x.rank ? esc(`${x.rank === 1 ? t("单面") : x.rank === 2 ? t("双面") : x.rank} (${x.rank}R)`) : "—"}</td></tr>`;
       }).join("")}</table></div>` : ""}
     ${memRing0(hw.ring0)}
   </div>`;

@@ -352,7 +352,7 @@ const CEZANNE: Layout = Layout {
 /// integrated graphics drive the screen here). Also seen, not used: IOD average 106 (a steady 0.6 °C
 /// above HWiNFO's "CPU IOD Average"), 274 (a frequency limit in GHz that never lined up with
 /// HWiNFO's "Frequency Limit - Global"). 0x620205 (2 CCDs) has more per-core slots, so its offsets
-/// after the scalars differ: not decoded.
+/// after the scalars differ: `GRANITE_RIDGE_2CCD`.
 const GRANITE_RIDGE_1CCD: Layout = Layout {
     version: 0x0062_0105,
     size: 0x724,
@@ -394,6 +394,81 @@ const GRANITE_RIDGE_1CCD: Layout = Layout {
     l3_clock: s(451),
     l3_temp_ccd2: None,
     l3_clock_ccd2: None,
+    dram_read: s(96),
+    dram_write: s(97),
+    skin_limit: None,
+    skin_temp: None,
+};
+
+/// Zen 5 desktop (Granite Ridge), 2 CCDs (9900X, 9950X, 9950X3D …), table size 0x994 (cell 612 is
+/// the last one that changes; what follows stays the same from read to read). Mapped on a Ryzen 9
+/// 9950X / ASUS ROG CROSSHAIR X870E APEX (BIOS 2103, SMU 98.84.0, 2026-12-19) against HWiNFO 8.44's
+/// shared memory, which trails the table by about a second: three recordings (100 s idle and
+/// unpinned load; 130 s with one busy thread on core 3, 6, 9 and 12 in turn, 20 s each; 55 s with a
+/// 38 GB/s memory copy), compared per HWiNFO poll and as phase averages. The scalars sit where the
+/// 1-CCD table has them: PPT limit 2 (1000 W, PBO), TDC 8/9 (1000 A), EDC limit 63 (1000 A), thermal
+/// limit 10/11 (95 °C and the die average), the SVI3 blocks at 48/53/58 (VRM temperatures 59 / 52 /
+/// 58 °C identical to HWiNFO's, SoC and MISC voltage to the last digit), IOD hot spot 278, FCLK /
+/// UCLK / MCLK 71/75/79 (2066.67 / 3100 / 3100 MHz, DDR5-6200), DRAM read / write bandwidth 96/97
+/// (GB/s; 40.3 / 39.2 during the copy, HWiNFO 40.2 / 39.3). The per-core arrays have 16 slots: power
+/// 301, a voltage averaged with sleep 317 (not used, as on the 1-CCD table), temperature 333 (the
+/// busy core within 0.5–1.5 % of HWiNFO's "CoreN (CCDx)" over each recording), clock as ratio × 100
+/// MHz 349, effective clock 365 (GHz), C0 residency 381, CC6 residency 397; the busy cores 3, 6, 9,
+/// 12 moved exactly their own slot (power 304/307/310/313, temperature 336/339/342/345). L3 cache
+/// temperature 595/596 and clock 601/602 (GHz) per CCD (within 0.2–0.5 % of HWiNFO's two "L3 Cache"
+/// rows); 599/600 are the L3 clocks as ratio × 100 MHz. PPT is 3, the cell beside the limit, as on
+/// the 1-CCD table: against the package energy counter (RAPL, `live_smu_others`, 20 paired seconds)
+/// it reads +0.01 W at idle and −0.76 W with core 3 busy (97.2 / 102.2 W). HWiNFO's "CPU PPT" and
+/// "CPU Package Power" show 277 instead (phase averages 91.5 / 97.9 / 98.7 / 102.2 / 100.8 W against
+/// 92.9 / 98.0 / 100.3 / 103.3 / 101.5 for 277 and 93.4 / 102.5 / 103.5 / 102.5 / 100.8 for 3, which
+/// runs up to 4.5 W above HWiNFO while a CCD 1 core is busy); 277 against RAPL: −0.73 W idle, +1.23 W
+/// with core 3 busy, so the two differ by about 1 % and 3 is kept. HWiNFO's "CPU TDC" likewise reads
+/// 1–3 A below 9 (and below the VDD rail's current 50, which 9 follows within 0.5 A) while a CCD 1
+/// core is busy: 9 kept. No cell tracks
+/// HWiNFO's "CPU EDC". Seen, not used: IOD average 106 (1.3 °C above HWiNFO's), 274 (a frequency
+/// limit in GHz, within 0.35 % of HWiNFO's "Frequency Limit - Global" here), 609/610 (5.9 / 5.65
+/// GHz, presumably each CCD's top clock), 589–594, 603–606, 611/612 unknown.
+const GRANITE_RIDGE_2CCD: Layout = Layout {
+    version: 0x0062_0205,
+    size: 0x994,
+    checked: true,
+    slots: 16,
+    ppt_limit: s(2),
+    ppt: s(3),
+    tdc_limit: s(8),
+    tdc: s(9),
+    edc_limit: s(63),
+    edc: None,
+    thm_limit: s(10),
+    thm: s(11),
+    thm_label: tk!("晶片平均温度"),
+    svi_vdd: s(49),
+    svi_soc: s(54),
+    svi_misc: s(59),
+    svi_vrm_temp: true,
+    vddp: None,
+    iod_temp: s(278),
+    soc_temp: None,
+    fclk: s(71),
+    uclk: s(75),
+    mclk: s(79),
+    core_power: s(301),
+    core_volt: None,
+    core_temp: s(333),
+    core_freq: s(349),
+    core_freq_eff: s(365),
+    svi: 3,
+    stapm_limit: None,
+    stapm: None,
+    ppt_fast_limit: None,
+    ppt_fast: None,
+    ppt_slow_limit: None,
+    ppt_slow: None,
+    gfx_temp: None,
+    l3_temp: s(595),
+    l3_clock: s(601),
+    l3_temp_ccd2: s(596),
+    l3_clock_ccd2: s(602),
     dram_read: s(96),
     dram_write: s(97),
     skin_limit: None,
@@ -472,7 +547,7 @@ const DRAGON_RANGE: Layout = Layout {
     skin_temp: None,
 };
 
-pub(crate) const LAYOUTS: &[&Layout] = &[&RAPHAEL_2CCD, &RAPHAEL_1CCD, &PHOENIX, &CEZANNE, &GRANITE_RIDGE_1CCD, &DRAGON_RANGE];
+pub(crate) const LAYOUTS: &[&Layout] = &[&RAPHAEL_2CCD, &RAPHAEL_1CCD, &PHOENIX, &CEZANNE, &GRANITE_RIDGE_1CCD, &GRANITE_RIDGE_2CCD, &DRAGON_RANGE];
 
 pub(crate) fn layout(version: u32) -> Option<&'static Layout> {
     LAYOUTS.iter().copied().find(|l| l.version == version)
@@ -930,6 +1005,46 @@ mod tests {
         assert_eq!((r1(n.cores[0].power), r1(n.cores[0].temp)), (Some(9.0), Some(61.3)));
         // neither Raphael layout fits this table
         assert!(decode(&RAPHAEL_1CCD, &t, 8).is_err());
+    }
+
+    /// Ryzen 9 9950X / ASUS ROG CROSSHAIR X870E APEX, one thread busy on core 3. HWiNFO 8.44, one
+    /// second later: CPU PPT 97.7 W and CPU Package Power 96.0 W (both follow cell 277, 95.8 W here;
+    /// see the layout), TDC 50.3 A, die average 88.9 °C,
+    /// VDDCR_VDD 1.320 V / VRM 59 °C, VDDCR_SOC 1.200 V / 13.36 A / 16.03 W / VRM 52 °C, MISC 1.100 V
+    /// / 7.66 A / VRM 58 °C, IOD hot spot 63.25 °C, L3 58.2 / 53.8 °C at 5433 / 5241 MHz, DRAM 2.56 /
+    /// 1.49 GB/s, core 3 15.28 W / 88.9 °C / 5427 MHz effective (busy thread), core 0 4.49 W / 61.0 °C,
+    /// core 15 2.46 W / 53.9 °C.
+    #[test]
+    fn granite_ridge_9950x() {
+        let t = cells(include_str!("testdata/pm_620205_9950x.txt"));
+        assert_eq!(t.len(), 613);
+        let l = layout(0x0062_0205).unwrap();
+        let n = decode(l, &t, 16).unwrap();
+        let r1 = |v: Option<f64>| v.map(|x| (x * 10.0).round() / 10.0);
+        let r3 = |v: Option<f64>| v.map(|x| (x * 1000.0).round() / 1000.0);
+        assert!(n.checked);
+        assert_eq!((r1(n.ppt), r1(n.ppt_limit)), (Some(102.0), Some(1000.0)));
+        assert_eq!((r1(n.tdc), r1(n.tdc_limit)), (Some(53.2), Some(1000.0)));
+        assert_eq!((n.edc, r1(n.edc_limit)), (None, Some(1000.0)));
+        assert_eq!((r1(n.thm), r1(n.thm_limit), n.thm_label), (Some(88.5), Some(95.0), "晶片平均温度"));
+        assert_eq!((r3(n.vdd.volts), r1(n.vdd.amps), r1(n.vdd.watts), r1(n.vdd.vrm_temp)), (Some(1.319), Some(52.2), Some(68.8), Some(59.0)));
+        assert_eq!((r3(n.soc.volts), r1(n.soc.amps), r1(n.soc.watts), r1(n.soc.vrm_temp)), (Some(1.2), Some(13.6), Some(16.4), Some(52.0)));
+        assert_eq!((r3(n.misc.volts), r1(n.misc.amps), r1(n.misc.vrm_temp)), (Some(1.1), Some(7.7), Some(58.0)));
+        assert_eq!((r1(n.iod_temp), n.vddp, n.soc_temp), (Some(63.2), None, None));
+        assert_eq!((n.fclk.map(f64::round), n.uclk, n.mclk), (Some(2067.0), Some(3100.0), Some(3100.0)));
+        assert_eq!((r1(n.l3_temp), n.l3_clock), (Some(57.8), Some(5431.0)));
+        assert_eq!((r1(n.l3_temp_ccd2), n.l3_clock_ccd2), (Some(53.6), Some(5245.0)));
+        assert_eq!((r3(n.dram_read), r3(n.dram_write)), (Some(3.255), Some(2.627)));
+        assert_eq!(n.cores.len(), 16);
+        let c3 = &n.cores[3];
+        assert_eq!((r1(c3.power), c3.voltage, c3.mhz, r1(c3.temp)), (Some(15.3), None, Some(5431.0), Some(88.6)));
+        assert_eq!((r1(n.cores[0].power), r1(n.cores[0].temp)), (Some(5.1), Some(61.9)));
+        assert_eq!((r1(n.cores[15].power), r1(n.cores[15].temp)), (Some(2.4), Some(53.8)));
+        // the 1-CCD layout (8 slots) gives 16 cores no per-core values, and 8 cores don't fit 16 slots
+        assert!(decode(&GRANITE_RIDGE_1CCD, &t, 16).unwrap().cores.is_empty());
+        assert!(decode(l, &t, 8).unwrap().cores.is_empty());
+        // the shorter tables are refused for length, not decoded
+        assert!(decode(l, &t[..457], 16).is_err());
     }
 
     /// Ryzen 9 5980HX / ASUS ROG Strix G513QY, one thread busy on core 2. HWiNFO 8.60, 0.3 s

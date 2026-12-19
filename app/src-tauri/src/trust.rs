@@ -247,11 +247,16 @@ fn installed_signers(a: &InstalledApp) -> Vec<String> {
         files = msi_exes(&a.key_name).into_iter().filter(|p| own(p)).collect();
     }
     files.truncate(8);
+    signers_of(&files)
+}
+
+/// The distinct publishers whose valid signatures are on `files`.
+fn signers_of(files: &[PathBuf]) -> Vec<String> {
     if files.is_empty() {
         return vec![];
     }
     let mut out: Vec<String> = Vec::new();
-    for s in verify::authenticode_many(&files) {
+    for s in verify::authenticode_many(files) {
         if s.state == SigState::Valid && !s.signer.is_empty() && !out.iter().any(|x| same_publisher(x, &s.signer)) {
             out.push(s.signer);
         }
@@ -269,7 +274,14 @@ pub fn expected_signers(id: &str, arp: Option<&InstalledApp>) -> Vec<String> {
         }
     }
     if let Some(a) = arp {
-        for s in installed_signers(a) {
+        let mut found = installed_signers(a);
+        if found.is_empty() {
+            // a Chromium browser's MSI entry (Edge's) names none of the browser's files: its own exe
+            if let Some(exe) = crate::apps::browser_exe(id) {
+                found = signers_of(&[exe]);
+            }
+        }
+        for s in found {
             if !v.iter().any(|x| same_publisher(x, &s)) {
                 v.push(s);
             }
@@ -653,6 +665,19 @@ mod tests {
         // MSI products without an install folder: their files come from the cached package
         for a in apps.iter().filter(|a| a.location.is_empty() && a.key_name.starts_with('{') && a.key_name.len() == 38).take(12) {
             println!("MSI {:<36} {:?} {:?}", a.name.chars().take(36).collect::<String>(), msi_exes(&a.key_name).first(), installed_signers(a));
+        }
+        // Edge's MSI entry holds no files: the browser's own exe stands in (9950X / X870E APEX)
+        if let Some(edge) = apps.iter().find(|a| a.name.starts_with("Microsoft Edge") && !a.name.contains("WebView")) {
+            let exe = crate::apps::browser_exe("Microsoft.Edge");
+            // the exe alone, apart from a publisher remembered after an earlier install
+            let from_exe = exe.as_ref().map(|p| signers_of(std::slice::from_ref(p))).unwrap_or_default();
+            println!(
+                "Microsoft.Edge ({}): entry files {:?}, exe {exe:?} {from_exe:?}, expected {:?}",
+                edge.key_name,
+                installed_signers(edge),
+                expected_signers("Microsoft.Edge", Some(edge))
+            );
+            assert!(from_exe.iter().any(|s| s.contains("Microsoft")), "Edge's publisher not found");
         }
     }
 
