@@ -470,7 +470,8 @@ details.tip:not([open]) > summary { margin-bottom: 0; }
 #nav.full .nav-item { padding: 7px 12px; font-size: 14px; }
 #nav.full .nav-item svg { width: 17px; height: 17px; }
 #nav.full .nav-sec { padding: 10px 12px 3px; }
-@media (max-width: 1000px) { #nav.full .nav-sec { padding: 0; } }
+/* the narrow window (icons only) at its 600 px minimum height: every icon fits without scrolling */
+@media (max-width: 1000px) { #nav.full .nav-sec { padding: 0; } #nav.full .nav-item { padding-top: 6px; padding-bottom: 6px; } }
 .side-admin {
   display: flex; align-items: center; gap: 6px; width: 100%; margin-top: 10px; background: #1d2740; color: #c8d6ff;
   border: 1px solid #2d3a5a; border-radius: 9px; padding: 7px 9px; cursor: pointer; font-size: 12px; text-align: left; line-height: 1.3;

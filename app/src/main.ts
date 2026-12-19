@@ -285,9 +285,11 @@ let settingsAnchor: { id: string; until: number } | null = null;
 
 // ---------------------------------------------------------------- theme (light / dark / follow Windows)
 type Theme = "system" | "light" | "dark";
-/** Sidebar: "simple" = the five groups with tabs on the page; "full" = every page listed, by group. */
+/** Sidebar: "simple" = the five groups with tabs on the page; "full" = every page listed, by group.
+ *  "full" is the default since 0.8.11 (the owner's choice, 2026-12-19); only a saved "simple" keeps the
+ *  short sidebar (saved when someone picked it in 设置). */
 type NavStyle = "simple" | "full";
-let navStyle: NavStyle = localStorage.getItem("nav-style") === "full" ? "full" : "simple";
+let navStyle: NavStyle = localStorage.getItem("nav-style") === "simple" ? "simple" : "full";
 let theme: Theme = (["system", "light", "dark"].includes(localStorage.getItem("theme") ?? "") ? localStorage.getItem("theme") : "system") as Theme;
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
 async function applyTheme() {
