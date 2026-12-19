@@ -60,13 +60,21 @@ pub fn wmi_date(s: &str) -> String {
 /// The AMD Software version people know ("Adrenalin 26.11.2"), from the display driver's own
 /// registry key: Enum\<device>\Driver names its key under Control\Class. Readable without admin.
 fn amd_friendly(pnp: &str) -> String {
+    let (edition, ver) = amd_software(pnp);
+    amd_friendly_text(&edition, &ver)
+}
+
+/// The display driver key's RadeonSoftwareEdition and RadeonSoftwareVersion ("26.8.1"), empty when
+/// missing. Cheap: read again every second or so while AMD's installer runs (amddrv.rs).
+pub(crate) fn amd_software(pnp: &str) -> (String, String) {
     use winreg::RegKey;
     use winreg::enums::HKEY_LOCAL_MACHINE;
     let lm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    let Ok(dev) = lm.open_subkey(format!(r"SYSTEM\CurrentControlSet\Enum\{pnp}")) else { return String::new() };
-    let Ok(drv) = dev.get_value::<String, _>("Driver") else { return String::new() };
-    let Ok(k) = lm.open_subkey(format!(r"SYSTEM\CurrentControlSet\Control\Class\{drv}")) else { return String::new() };
-    amd_friendly_text(&k.get_value::<String, _>("RadeonSoftwareEdition").unwrap_or_default(), &k.get_value::<String, _>("RadeonSoftwareVersion").unwrap_or_default())
+    let Ok(dev) = lm.open_subkey(format!(r"SYSTEM\CurrentControlSet\Enum\{pnp}")) else { return Default::default() };
+    let Ok(drv) = dev.get_value::<String, _>("Driver") else { return Default::default() };
+    let Ok(k) = lm.open_subkey(format!(r"SYSTEM\CurrentControlSet\Control\Class\{drv}")) else { return Default::default() };
+    let get = |n: &str| k.get_value::<String, _>(n).unwrap_or_default().trim().to_string();
+    (get("RadeonSoftwareEdition"), get("RadeonSoftwareVersion"))
 }
 
 /// "AMD Software: Adrenalin Edition" + "26.11.2" → "Adrenalin 26.11.2"
@@ -398,7 +406,7 @@ pub fn problem_devices(w: &WMIConnection) -> Vec<ProblemDevice> {
 }
 
 pub fn winget_version() -> Option<String> {
-    let o = util::run("winget", &["--version"], Duration::from_secs(30)).ok()?;
+    let o = crate::apps::winget_retry(|| util::run("winget", &["--version"], Duration::from_secs(30))).ok()?;
     let v = o.stdout.trim().to_string();
     if o.ok() && !v.is_empty() { Some(v) } else { None }
 }

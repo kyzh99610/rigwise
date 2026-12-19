@@ -513,6 +513,51 @@ fn take_buf(b: &Arc<Mutex<Vec<u8>>>) -> Vec<u8> {
     std::mem::take(&mut *b.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// A new, empty TEMP for an installer or uninstaller RigWise runs. Elevated: a short folder in the
+/// admin-only %ProgramData%\RigWise (`t\<hex>`, about 30 characters), because NSIS and Inno unpack
+/// plug-in DLLs into %TEMP% and load them, and the user's %TEMP% is writable by every normal-rights
+/// program. With normal rights the user's own %TEMP% (`rw<hex>` in it) is no less trusted.
+/// `fallback` only when neither can be made (its old contents are removed first).
+///
+/// Short because installers move whole program folders through it. Antigravity 2.42's
+/// electron-builder setup runs the old version's uninstaller with `--updated`, which first renames
+/// every file of the install folder into %TEMP%\nsXXXX.tmp\old-install, and when one rename fails it
+/// moves everything back and quits with exit code 2: "Failed to uninstall old application files.
+/// Please try running the installer again.: 2", a message box even with /S. Under the old TEMP
+/// (downloads\Google.Antigravity_20261218_235000\tmp, 46 characters longer than
+/// %LOCALAPPDATA%\Programs\antigravity) 20 of its files went past MAX_PATH; under the user's own
+/// %TEMP% none would (AERO 15, 2026-12-18). This folder is shorter than a usual %TEMP%.
+///
+/// Folders under `t` older than two days are deleted here: a caller leaves its folder behind when it
+/// stopped waiting while the installer may still be running.
+pub fn installer_temp(fallback: &Path) -> PathBuf {
+    let admin = is_admin();
+    let base = if admin { private_dir().map(|b| b.join("t")) } else { Some(std::env::temp_dir()) };
+    if let Some(base) = base.filter(|b| fs::create_dir_all(b).is_ok()) {
+        if admin {
+            let old = Duration::from_secs(2 * 24 * 3600);
+            for e in fs::read_dir(&base).into_iter().flatten().flatten() {
+                let stale = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > old);
+                if stale {
+                    let _ = fs::remove_dir_all(e.path());
+                }
+            }
+        }
+        let ms = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        let seed = ms ^ ((std::process::id() as u64) << 12);
+        for i in 0..64u64 {
+            let d = base.join(format!("{}{:x}", if admin { "" } else { "rw" }, (seed + i) & 0xF_FFFF));
+            // create_dir, not create_dir_all: a folder that already exists belongs to someone else
+            if fs::create_dir(&d).is_ok() {
+                return d;
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(fallback);
+    let _ = fs::create_dir_all(fallback);
+    fallback.to_path_buf()
+}
+
 /// What `run_and_wait` saw.
 pub struct Waited {
     /// the installer and every process it started have ended
@@ -529,9 +574,10 @@ pub struct Waited {
 ///
 /// The installer starts suspended and joins the job before it runs a single instruction (otherwise
 /// an unpacker that starts its child and exits at once escapes the wait), and its TEMP / TMP are a
-/// new folder next to the file: in the elevated app that is the admin-only downloads folder, where
-/// a normal-rights program can't swap what a self-extractor unpacks into the user's %TEMP% before
-/// it runs (Intel's 32.0.101.7092 unpacked into %TEMP%\RarSFX0, AERO 15, 2026-12-17).
+/// new folder from `installer_temp`: in the elevated app a short one in the admin-only
+/// %ProgramData%\RigWise, where a normal-rights program can't swap what a self-extractor unpacks
+/// into the user's %TEMP% before it runs (Intel's 32.0.101.7092 unpacked into %TEMP%\RarSFX0,
+/// AERO 15, 2026-12-17). It is deleted once everything in the job has ended.
 pub fn run_and_wait(file: &Path, args: &[String], done: impl Fn() -> bool, lingering: impl Fn(), linger: Duration, max_wait: Duration) -> Result<Waited, String> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -539,9 +585,10 @@ pub fn run_and_wait(file: &Path, args: &[String], done: impl Fn() -> bool, linge
     use windows::Win32::System::Threading::CREATE_SUSPENDED;
 
     let dir = file.parent().unwrap_or(Path::new("."));
-    let temp = dir.join("tmp");
-    let _ = fs::remove_dir_all(&temp);
-    fs::create_dir_all(&temp).map_err(|e| tr!("无法启动安装程序：{e}", e))?;
+    let temp = installer_temp(&dir.join("tmp"));
+    if !temp.is_dir() {
+        return Err(tr!("无法启动安装程序：{e}", e = temp.display().to_string()));
+    }
     let job = unsafe { CreateJobObjectW(None, windows::core::PCWSTR::null()) }.map_err(|e| e.to_string())?;
     let mut cmd = Command::new(file);
     cmd.args(args)
@@ -601,6 +648,10 @@ pub fn run_and_wait(file: &Path, args: &[String], done: impl Fn() -> bool, linge
     };
     unsafe {
         let _ = CloseHandle(job);
+    }
+    // a folder an installer we stopped waiting for may still use stays (`installer_temp` sweeps it later)
+    if w.ended {
+        let _ = fs::remove_dir_all(&temp);
     }
     Ok(w)
 }
@@ -1309,6 +1360,21 @@ pub fn native_arch() -> String {
 #[cfg(test)]
 mod stream_tests {
     use super::*;
+
+    /// Every installer gets a folder of its own, and one no longer than a folder in the user's own
+    /// %TEMP% (Antigravity's update broke on a long one, see `installer_temp`).
+    #[test]
+    fn installer_temp_is_new_and_short() {
+        let fb = std::env::temp_dir().join(format!("rigwise-fallback-{}", std::process::id()));
+        let (a, b) = (installer_temp(&fb), installer_temp(&fb));
+        assert!(a.is_dir() && b.is_dir() && a != b, "{} / {}", a.display(), b.display());
+        if a != fb {
+            assert!(a.as_os_str().len() <= std::env::temp_dir().join("rw00000").as_os_str().len(), "{}", a.display());
+        }
+        for d in [&a, &b, &fb] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
 
     #[test]
     fn state_files_are_replaced_whole() {

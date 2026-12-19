@@ -1007,11 +1007,13 @@ pub fn scan(rep: &Reporter) -> DiskScan {
 /// Install smartmontools from its official winget package.
 pub fn install_smartctl(rep: &Reporter) -> Result<String, String> {
     rep.send("smartctl", "install", &tr!("正在通过 winget 安装 smartmontools（官方开源包）…"));
-    let o = util::run(
-        "winget",
-        &["install", "--id", "smartmontools.smartmontools", "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"],
-        Duration::from_secs(15 * 60),
-    )?;
+    let o = crate::apps::winget_retry(|| {
+        util::run(
+            "winget",
+            &["install", "--id", "smartmontools.smartmontools", "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"],
+            Duration::from_secs(15 * 60),
+        )
+    })?;
     if smartctl_path().is_some() {
         let msg = tr!("smartmontools 已安装");
         rep.send("smartctl", "done", &msg);

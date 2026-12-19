@@ -14,7 +14,7 @@
 | 检查和安装软件更新（也包括驱动页外设卡片上的配套软件和硬盘页上的硬盘厂商工具） | winget 官方源和微软商店（都是微软的），安装包所在的软件官网；api.github.com（查新版本是哪天进入微软官方清单的，会发送软件 ID 和版本号）；下载的文件和官方记录的校验值对不上时，还会从 raw.githubusercontent.com 读这个版本的官方清单，并向软件官网要安装包的第一个字节，看它最后修改的日期、给的是不是网页（不下载整个文件） | 你的 IP 地址，你要更新的软件和版本 |
 | 检查和安装驱动、Windows 更新 | Windows Update；微软更新目录（catalog.update.microsoft.com，用设备的硬件 ID 搜索）；NVIDIA（gfwsl.geforce.com 查最新驱动，download.nvidia.com 下载） | 你的 IP 地址；微软和 NVIDIA 会看到显卡等硬件的型号 ID |
 | 检查和安装 Intel 驱动和软件（电脑里有 Intel 硬件时） | dsadata.intel.com（Intel 驱动助手 DSA 自己用的驱动目录，整份下载，不发送硬件信息）、downloadmirror.intel.com（下载你点了安装的驱动） | 你的 IP 地址；下载时 Intel 会知道是哪个驱动包 |
-| 检查和安装 AMD 芯片组驱动（AMD 主板） | www.amd.com 上你主板芯片组的驱动页面、drivers.amd.com（下载你点了安装的驱动） | 你的 IP 地址，你的主板用的是哪种芯片组 |
+| 检查和安装 AMD 芯片组和显卡驱动（AMD 主板、AMD 显卡或核显） | www.amd.com 上你主板芯片组的驱动页面和你的显卡（核显按处理器）的驱动页面、drivers.amd.com（下载你点了安装的驱动） | 你的 IP 地址，你的主板芯片组、显卡或处理器型号 |
 | 检查 BIOS 有没有新版本（华硕主板和笔记本） | www.asus.com 的支持网站接口 | 你的 IP 地址，主板或笔记本的型号 |
 | 安装可选组件（PawnIO、smartmontools） | github.com（PawnIO 官方发布页）、winget 官方源 | 你的 IP 地址 |
 | 你点开的网页链接（厂商官网、支持页面） | 在你的浏览器里打开 | 由那个网站决定 |
@@ -37,7 +37,7 @@ It connects to the network only for the features below. Apart from the automatic
 | Checking and installing software updates (also the apps on the driver page's peripheral cards and the drive makers' tools on the disk page) | The official winget source and the Microsoft Store (both Microsoft) and the publisher's download server; api.github.com (the date a version entered Microsoft's winget catalog: sends the package ID and version); when a download doesn't match the catalog's checksum, also raw.githubusercontent.com (that version's catalog manifest) and the publisher's server (the installer's first byte, for its last-modified date and whether a web page comes back instead; the file itself isn't downloaded) | Your IP address and the programs and versions you update |
 | Checking and installing drivers and Windows updates | Windows Update; the Microsoft Update Catalog (catalog.update.microsoft.com, searched by your devices' hardware IDs); NVIDIA (gfwsl.geforce.com for the latest driver, download.nvidia.com) | Your IP address; Microsoft and NVIDIA see hardware IDs such as your graphics card model |
 | Checking and installing Intel drivers and software (on PCs with Intel hardware) | dsadata.intel.com (the driver catalog Intel Driver & Support Assistant itself uses, downloaded whole, no hardware details sent), downloadmirror.intel.com (the drivers you choose to install) | Your IP address; Intel sees which driver package you download |
-| Checking and installing AMD chipset drivers (AMD motherboards) | Your chipset's driver page on www.amd.com, drivers.amd.com (the driver you choose to install) | Your IP address and your motherboard's chipset |
+| Checking and installing AMD chipset and graphics drivers (AMD motherboards, AMD graphics cards or integrated graphics) | Your chipset's driver page and your graphics card's (for integrated graphics, your processor's) driver page on www.amd.com, drivers.amd.com (the driver you choose to install) | Your IP address and your motherboard's chipset, graphics card or processor model |
 | Checking for a newer BIOS (ASUS motherboards and laptops) | The support-site interface on www.asus.com | Your IP address and the motherboard or laptop model |
 | Installing optional components (PawnIO, smartmontools) | github.com (PawnIO's official releases), the official winget source | Your IP address |
 | Links you open (vendor and support pages) | Open in your browser | Up to that website |

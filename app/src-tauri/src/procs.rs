@@ -14,6 +14,52 @@ use windows::core::PWSTR;
 #[link(name = "ntdll", kind = "raw-dylib")]
 unsafe extern "system" {
     fn NtQuerySystemInformation(class: u32, info: *mut core::ffi::c_void, len: u32, ret: *mut u32) -> i32;
+    fn NtQueryInformationProcess(process: HANDLE, class: u32, info: *mut core::ffi::c_void, len: u32, ret: *mut u32) -> i32;
+}
+
+/// PROCESSINFOCLASS ProcessCommandLineInformation (Windows 8.1+): a UNICODE_STRING followed by the text.
+const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
+
+/// A process's command line ("" when it can't be opened: protected, or elevated while we aren't).
+pub(crate) fn command_line(pid: u32) -> String {
+    let Ok(h) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else { return String::new() };
+    let h = Owned(h);
+    let mut buf = vec![0u64; 512]; // 4 KB, u64 for the pointer's alignment
+    let mut ret = 0u32;
+    let mut st = unsafe { NtQueryInformationProcess(h.0, PROCESS_COMMAND_LINE_INFORMATION, buf.as_mut_ptr() as *mut _, (buf.len() * 8) as u32, &mut ret) };
+    if st == STATUS_INFO_LENGTH_MISMATCH && ret as usize <= 1 << 20 {
+        buf = vec![0u64; (ret as usize).div_ceil(8)];
+        st = unsafe { NtQueryInformationProcess(h.0, PROCESS_COMMAND_LINE_INFORMATION, buf.as_mut_ptr() as *mut _, (buf.len() * 8) as u32, &mut ret) };
+    }
+    if st < 0 {
+        return String::new();
+    }
+    // UNICODE_STRING { Length: u16 (bytes), MaximumLength: u16, Buffer: *const u16 }
+    let len = (buf[0] & 0xFFFF) as usize / 2;
+    let ptr = buf[1] as *const u16;
+    let start = buf.as_ptr() as usize;
+    let end = start + buf.len() * 8;
+    // the text sits in our own buffer, right after the header; refuse anything else
+    if len == 0 || (ptr as usize) < start || ptr as usize + len * 2 > end {
+        return String::new();
+    }
+    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
+/// (process id, exe name) of every running process.
+pub(crate) fn list() -> Vec<(u32, String)> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    let mut out = vec![];
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else { return out };
+    let snap = Owned(snap);
+    let mut pe = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut more = unsafe { Process32FirstW(snap.0, &mut pe) }.is_ok();
+    while more {
+        let w = &pe.szExeFile;
+        out.push((pe.th32ProcessID, String::from_utf16_lossy(&w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())])));
+        more = unsafe { Process32NextW(snap.0, &mut pe) }.is_ok();
+    }
+    out
 }
 
 const SYSTEM_PROCESS_INFORMATION: u32 = 5;
@@ -323,6 +369,18 @@ mod tests {
         let me = std::env::current_exe().unwrap();
         let stem = me.file_stem().unwrap().to_string_lossy().to_lowercase();
         assert!(super::exe_names().contains(&stem));
+    }
+
+    #[test]
+    fn command_lines() {
+        // a child with a known command line
+        let mut c = std::process::Command::new(r"C:\Windows\System32\PING.EXE").args(["-n", "5", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let line = super::command_line(c.id());
+        let _ = c.kill();
+        assert!(line.to_lowercase().contains("ping.exe") && line.ends_with("-n 5 127.0.0.1"), "{line:?}");
+        assert!(super::list().iter().any(|(pid, _)| *pid == std::process::id()));
+        assert_eq!(super::command_line(u32::MAX - 3), "");
     }
 
     #[test]

@@ -70,6 +70,8 @@ pub struct Status {
     pub updated_to: String,
     /// Empty if this copy can install updates, otherwise why not (development build, not the installed copy).
     pub cannot_install: String,
+    /// A check runs now; with a version already downloaded `phase` stays "ready" meanwhile.
+    pub checking: bool,
 }
 
 struct Ready {
@@ -77,11 +79,16 @@ struct Ready {
     path: PathBuf,
     sig: String,
     sha256: String,
+    notes: String,
 }
 
 static STATUS: Mutex<Option<Status>> = Mutex::new(None);
 static READY: Mutex<Option<Ready>> = Mutex::new(None);
 static RUNNING: AtomicBool = AtomicBool::new(false);
+/// The still newer version 重启并更新 last went to download instead of installing. A later click that
+/// finds it again (its download or its checks failed, and the window went back to the one that is
+/// here) installs the downloaded version, instead of fetching the same failing file on every click.
+static DEFERRED_TO: Mutex<Option<String>> = Mutex::new(None);
 
 fn initial() -> Status {
     Status {
@@ -281,10 +288,14 @@ fn parse_release(v: &serde_json::Value) -> Result<Release, String> {
 }
 
 fn latest_release() -> Result<Option<Release>, String> {
+    latest_release_within(Duration::from_secs(30))
+}
+
+fn latest_release_within(timeout: Duration) -> Result<Option<Release>, String> {
     let resp = http()?
         .get(RELEASES_API)
         .header("Accept", "application/vnd.github+json")
-        .timeout(Duration::from_secs(30))
+        .timeout(timeout)
         .send()
         .map_err(|e| tr!("连接 GitHub 失败：{e}", e))?;
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
@@ -359,14 +370,14 @@ fn download(app: Option<&AppHandle>, a: &Asset, dest: &Path, version: &str) -> R
     Ok(())
 }
 
-/// Remove downloaded updates (all, or all but `keep`), in every downloads folder we can reach.
-fn remove_downloads(keep: Option<&str>) {
+/// Remove downloaded updates (all but the file names in `keep`), in every downloads folder we can reach.
+fn remove_downloads(keep: &[&str]) {
     for d in util::download_dirs() {
         let dir = d.join(UPDATE_DIR);
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if keep.is_some_and(|k| name == k) {
+            if keep.contains(&name.as_str()) {
                 continue;
             }
             let _ = fs::remove_file(e.path());
@@ -385,30 +396,64 @@ pub fn check(app: Option<&AppHandle>) {
     struct Done;
     impl Drop for Done {
         fn drop(&mut self) {
+            set(None, |s| s.checking = false);
             RUNNING.store(false, Ordering::SeqCst);
         }
     }
     let _done = Done;
     set(app, |s| {
+        s.checking = true;
         if s.phase != "ready" {
             s.phase = "checking".into();
             s.percent = 0.0;
         }
         s.message = tr!("正在检查新版本…");
     });
-    if let Err(e) = check_inner(app) {
+    let result = check_inner(app);
+    if let Err(e) = &result {
         log(&tr!("检查机灵新版本失败：{e}", e));
         // a new version already downloaded and checked stays ready: a check that failed later
-        // (offline for a while) must not hide the 重启并更新 button
-        let ready = READY.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|r| r.path.is_file());
-        if !ready {
+        // (offline for a while), or the download of a still newer one, must not take away the
+        // 重启并更新 button of the one that is here
+        if !back_to_ready(app) {
             set(app, |s| {
                 s.phase = "failed".into();
-                s.message = e;
+                s.message = e.clone();
                 s.checked = now();
             });
         }
     }
+    set(app, |s| s.checking = false);
+}
+
+/// Show the downloaded and checked version as ready again (after a check that failed on the way),
+/// if its file is still there.
+fn back_to_ready(app: Option<&AppHandle>) -> bool {
+    let ready = READY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|r| r.path.is_file())
+        .map(|r| (r.version.clone(), r.notes.clone()));
+    let Some((version, notes)) = ready else { return false };
+    set(app, |s| {
+        s.phase = "ready".into();
+        s.percent = 100.0;
+        s.message = tr!("新版本 {version} 已下载好并通过检查，点“重启并更新”就能装上", version = version.clone());
+        s.version = version;
+        s.notes = notes;
+    });
+    true
+}
+
+/// The file name of the version downloaded and checked, if there is one.
+fn ready_file() -> Option<String> {
+    READY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|r| r.path.file_name())
+        .map(|n| n.to_string_lossy().to_string())
 }
 
 fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
@@ -416,7 +461,7 @@ fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
     let rel = match latest_release()? {
         Some(r) if newer(&r.version, current) => r,
         found => {
-            remove_downloads(None);
+            remove_downloads(&[]);
             *READY.lock().unwrap_or_else(|e| e.into_inner()) = None;
             set(app, |s| {
                 s.phase = "up_to_date".into();
@@ -457,7 +502,10 @@ fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
     };
     let sig = fetch_signature(sig_asset)?;
     let name = file_name(&version);
-    remove_downloads(Some(&name));
+    // a version found while an older one is ready (a copy left open for days) replaces it, but the
+    // older one stays installable until the newer one has passed every check
+    let older = ready_file();
+    remove_downloads(&[Some(name.as_str()), older.as_deref()].into_iter().flatten().collect::<Vec<_>>());
     let dir = util::sub_dir("downloads").join(UPDATE_DIR);
     fs::create_dir_all(&dir).map_err(|e| tr!("建不了文件夹：{e}", e))?;
     let path = dir.join(&name);
@@ -500,7 +548,8 @@ fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
         }
     }
     *READY.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some(Ready { version: version.clone(), path, sig, sha256: installer.sha256.clone() });
+        Some(Ready { version: version.clone(), path, sig, sha256: installer.sha256.clone(), notes: rel.notes.clone() });
+    remove_downloads(&[&name]);
     set(app, |s| {
         s.phase = "ready".into();
         s.percent = 100.0;
@@ -556,12 +605,44 @@ fn install_supported() -> Result<(), String> {
 /// Passive update mode: progress window only, keeps the user's choices, restarts RigWise.
 const INSTALLER_ARGS: [&str; 3] = ["/P", "/UPDATE", "/R"];
 
+/// A release newer than `ready` (the version downloaded and checked), looked up right before it
+/// is installed. Err when GitHub can't be asked; the caller then installs what it has.
+fn newer_than(ready: &str, timeout: Duration) -> Result<Option<String>, String> {
+    Ok(latest_release_within(timeout)?.map(|r| r.version).filter(|v| newer(v, ready)))
+}
+
 /// Check the downloaded installer once more through a handle that keeps others from changing it,
 /// start it in passive update mode, then quit (the installer starts RigWise again).
-pub fn install(app: &AppHandle) -> Result<(), String> {
+///
+/// First it asks GitHub once more whether a still newer version is out: the window offers
+/// 重启并更新 for as long as a download is ready, so a copy left open could install a version that
+/// has been replaced since (the 8700G's 0.8.3 held 0.8.5 while 0.8.6–0.8.8 came out, and the user
+/// went through two restarts and two UAC prompts). Then nothing is installed and `Ok(Some(text))`
+/// says that the newer one is being downloaded.
+pub fn install(app: &AppHandle) -> Result<Option<String>, String> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_SHARE_READ: u32 = 0x1;
     install_supported()?;
+    if RUNNING.load(Ordering::SeqCst) {
+        return Ok(Some(tr!("正在检查新版本，等它完成后再点“重启并更新”")));
+    }
+    let ready_version = READY.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| r.version.clone());
+    if let Some(have) = ready_version {
+        match newer_than(&have, Duration::from_secs(8)) {
+            Ok(Some(version)) if DEFERRED_TO.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(version.as_str()) => {
+                log(&tr!("更新的机灵 {version} 刚才没下载成功或没通过检查，这次安装已下载的 {have}", version, have));
+            }
+            Ok(Some(version)) => {
+                *DEFERRED_TO.lock().unwrap_or_else(|e| e.into_inner()) = Some(version.clone());
+                log(&tr!("点“重启并更新”时发现更新的机灵 {version}（已下载的是 {have}），先下载它", version = version.clone(), have));
+                let a = app.clone();
+                std::thread::spawn(move || check(Some(&a)));
+                return Ok(Some(tr!("GitHub 上已经有更新的机灵 {version}，正在下载它，下载好并通过检查后再点“重启并更新”", version)));
+            }
+            Ok(None) => {}
+            Err(e) => log(&tr!("安装前没能确认最新版本（{e}），安装已下载的 {version}", e, version = have)),
+        }
+    }
     let ready = READY.lock().unwrap_or_else(|e| e.into_inner()).take();
     let Some(r) = ready else {
         return Err(tr!("还没有下载好的新版本"));
@@ -621,7 +702,7 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(300)); // let the window get the answer first
         app.exit(0);
     });
-    Ok(())
+    Ok(None)
 }
 
 /// At start-up: if the last run started an update, note whether it worked and tidy up.
@@ -639,7 +720,7 @@ pub fn after_start() {
     let current = env!("CARGO_PKG_VERSION");
     if to == current {
         log(&tr!("已更新到机灵 {version}", version = to));
-        remove_downloads(None);
+        remove_downloads(&[]);
         set(None, |s| s.updated_to = to);
     } else {
         log(&tr!("上次的更新（到 {to}）没有装成，现在仍是 {current}", to, current));
@@ -788,5 +869,42 @@ NwgEbdiKdDxqWvQmpiCTAlgIN+Jlh7oVpZm6sMf6iYmgnNtR1PVJYYbKppCjRHuC1Y6/QzhlauCy7LsL
             Ok(None) => println!("no published release"),
             Err(e) => panic!("{e}"),
         }
+    }
+
+    /// A check that fails on the way (offline, or the download of a still newer version) leaves the
+    /// version already downloaded installable, with its own notes; once its file is gone it can't.
+    #[test]
+    fn failed_check_keeps_ready() {
+        let dir = std::env::temp_dir().join(format!("rigwise-ready-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(file_name("9.8.5"));
+        fs::write(&path, TEST_FILE).unwrap();
+        *READY.lock().unwrap() =
+            Some(Ready { version: "9.8.5".into(), path: path.clone(), sig: TEST_SIG.into(), sha256: String::new(), notes: "notes 9.8.5".into() });
+        set(None, |s| {
+            s.phase = "downloading".into();
+            s.version = "9.8.7".into();
+            s.notes = "notes 9.8.7".into();
+            s.percent = 40.0;
+        });
+        assert!(back_to_ready(None));
+        let s = status();
+        assert_eq!((s.phase.as_str(), s.version.as_str(), s.notes.as_str(), s.percent), ("ready", "9.8.5", "notes 9.8.5", 100.0));
+        assert_eq!(ready_file(), Some(file_name("9.8.5")));
+        fs::remove_file(&path).unwrap();
+        assert!(!back_to_ready(None));
+        *READY.lock().unwrap() = None;
+        let _ = fs::remove_dir(&dir);
+    }
+
+    /// `cargo test --lib live_newer_than -- --ignored --nocapture`: what 重启并更新 finds on GitHub
+    /// before it installs, with an old and with the newest version downloaded (two API requests).
+    #[test]
+    #[ignore]
+    fn live_newer_than() {
+        let latest = latest_release().unwrap().expect("a published release").version;
+        assert_eq!(newer_than("0.0.1", Duration::from_secs(8)).unwrap(), Some(latest.clone()));
+        assert_eq!(newer_than(&latest, Duration::from_secs(8)).unwrap(), None);
+        println!("latest {latest}: offered over 0.0.1, nothing over itself");
     }
 }

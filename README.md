@@ -12,9 +12,9 @@
 
 | 模块 | 能做什么 |
 |---|---|
-| 软件更新 | 通过 winget 检查已装软件的官方新版本，勾选后一键静默更新；显示下载进度，可以边装边下、随时停止；安装包要过五关检查（见“安全原则”）；已安装软件列表里可以直接卸载（运行软件自己的卸载程序，卸完确认已经移除，残留交给注册表和开机启动页） |
-| 驱动更新 | 通过 Windows Update 和微软更新目录，按设备的硬件 ID 查找经过微软认证的驱动；Intel、AMD（芯片组）、NVIDIA 的驱动直接和厂商官网的最新版比较，点一下就能下载安装（核对厂商签名，装前建还原点）；海盗船、罗技、NZXT 等外设的配套软件可以直接更新或安装；BIOS 有新版本或缺少厂商公布的安全修复时提醒（不会刷 BIOS）；列出网卡、声卡、蓝牙、芯片组等设备的驱动年龄 |
-| Windows 更新 | 安装系统更新；更新失败时解释错误代码，并按“从轻到重”给出修复步骤（重置组件、DISM 修复、从微软更新目录下载安装） |
+| 软件更新 | 通过 winget 检查已装软件的官方新版本，勾选后一键静默更新；显示下载进度，可以边装边下、随时停止；安装包要过五关检查（见“安全原则”）；已安装软件列表里可以直接卸载（运行软件自己的卸载程序，卸完确认已经移除，残留交给注册表和开机启动页）；winget 管不到的软件会标出它靠什么更新（游戏平台、驱动页、软件自己）；新版换了安装包种类的软件可以卸旧装新 |
+| 驱动更新 | 通过 Windows Update 和微软更新目录，按设备的硬件 ID 查找经过微软认证的驱动；Intel、AMD（芯片组和显卡）、NVIDIA 的驱动直接和厂商官网的最新版比较，点一下就能下载安装（核对厂商签名，装前建还原点）；海盗船、罗技、NZXT 等外设的配套软件可以直接更新或安装；BIOS 有新版本或缺少厂商公布的安全修复时提醒（不会刷 BIOS）；列出网卡、声卡、蓝牙、芯片组等设备的驱动年龄 |
+| Windows 更新 | 安装系统更新；更新失败时解释错误代码，并按“从轻到重”给出修复步骤（重置组件、DISM 修复、从微软更新目录下载安装）；系统随后其实已经装好的失败记录会自动去掉 |
 | 系统修复 | DISM 和 SFC，带实时进度和结果说明；死机或断电后，找出当时正在写、现在只剩零字节的坏文件，告诉你该重装哪个软件（管理员模式） |
 | 硬盘健康 | 读取 SMART / NVMe 健康数据（不装额外软件也能读 NVMe），给出寿命和风险提示 |
 | 垃圾清理 | 临时文件、更新缓存、旧安装包、显卡驱动残留；浏览器网页缓存可选（默认不勾，不碰登录状态、记录、书签和密码）；被占用的文件自动跳过 |
@@ -109,7 +109,7 @@ RigWise 与文中提到的任何商业软件或硬件厂商都没有关联，相
 
 **RigWise** is a free, open-source (GPL-3.0) all-in-one PC maintenance and hardware toolkit for Windows 10/11:
 
-- **Updates:** software via winget (with download progress, installing one app while the next downloads; programs can also be uninstalled from the installed list with their own uninstaller), certified drivers via Windows Update and the Microsoft Update Catalog (searched by exact hardware ID), Intel, AMD chipset and NVIDIA drivers checked against the makers' own sites and installed in one click (maker's signature checked, restore point first), the companion apps of peripherals (Corsair, Logitech, NZXT …) updated or installed from their cards, a BIOS notice (RigWise never flashes a BIOS), and Windows Update with error explanations and a repair ladder.
+- **Updates:** software via winget (with download progress, installing one app while the next downloads; programs can also be uninstalled from the installed list with their own uninstaller; programs winget doesn't track are labelled with how they get their updates, and an app whose new version comes in another kind of installer can be replaced), certified drivers via Windows Update and the Microsoft Update Catalog (searched by exact hardware ID), Intel, AMD (chipset and graphics) and NVIDIA drivers checked against the makers' own sites and installed in one click (maker's signature checked, restore point first), the companion apps of peripherals (Corsair, Logitech, NZXT …) updated or installed from their cards, a BIOS notice (RigWise never flashes a BIOS), and Windows Update with error explanations and a repair ladder.
 - **Cleanup and repair:** junk cleanup (browser caches optional and never ticked by default; sign-ins, history, bookmarks and passwords are never touched), a disk space analyser (what takes the space, folder by folder and the largest files, with plain explanations of known items such as WinSxS, the hibernation file, Windows.old, WeChat files, game libraries and WSL disks, and where to clean them; read-only), a cautious registry cleaner that backs up every key to `.reg` before deleting it, a startup manager (programs, scheduled tasks and third-party services; every change can be switched back, and it points out tools for hardware the PC doesn't have, such as Samsung Magician without a Samsung drive), DISM/SFC, and after a freeze or power cut a check for files that were being written and now hold only zero bytes.
 - **Hardware:** detailed hardware info with real measured per-core clocks, a check against hardware and firmware defects the makers have publicly confirmed (such as Intel's 13th/14th-gen Vmin shift or faulty SSD firmware), SMART/NVMe drive health, and a live monitor (per-logical-processor load, kernel/DPC time, processes, memory, GPU, disk, network, CSV logging), optionally shared with other programs through [shared memory](docs/shared-memory.md).
 - **Testing:** disk, memory and CPU benchmarks, plus stability tests (verified CPU burn-in and an in-Windows memory test).

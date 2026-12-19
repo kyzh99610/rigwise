@@ -194,7 +194,7 @@ async fn update_check(app: AppHandle) -> Result<updater::Status, String> {
 }
 
 #[tauri::command]
-async fn update_install(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+async fn update_install(app: AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
     if let Some(cur) = state.busy.lock().ok().and_then(|b| b.clone()) {
         return Err(tr!("正在{cur}，请等它完成再操作", cur));
     }
@@ -635,7 +635,7 @@ async fn install_drivers(
             results.push(intelcat::install(g, &s, &rep));
         }
         for o in &amd_todo {
-            util::log(&tr!("从 AMD 官网安装 AMD Chipset Software {version}", version = o.version));
+            util::log(&tr!("从 AMD 官网安装 {package}", package = amddrv::package_name(o)));
             results.push(amddrv::install(o, &s, &rep));
         }
         // installed: no longer on offer, even before the next scan
@@ -945,6 +945,20 @@ async fn install_peripheral_app(app: AppHandle, state: State<'_, AppState>, id: 
         let _g = guard;
         let _awake = util::KeepAwake::new();
         guide::install(&id, &settings::load(), &Reporter::new(&app, task))
+    })
+    .await?
+}
+
+/// 另装 on the software page: a newer major version of an installed program that winget keeps as
+/// its own package (apps.rs `NewMajor`, Python), only one the last scan offered.
+#[tauri::command]
+async fn install_new_major(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<String, String> {
+    let m = state.apps.lock().map_err(|_| tr!("内部错误"))?.new_majors.iter().find(|m| m.id == id).cloned().ok_or_else(|| tr!("找不到这个软件了，请重新扫描"))?;
+    let guard = begin(&state, tr!("安装软件"))?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        apps::install_major(&m, &settings::load(), &Reporter::new(&app, "apps"))
     })
     .await?
 }
@@ -1866,6 +1880,7 @@ pub fn run() {
             open_vendor_tool,
             install_vendor_tool,
             install_peripheral_app,
+            install_new_major,
             uninstall_app,
             scan_leftovers,
             clean_leftovers,

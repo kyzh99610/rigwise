@@ -13,12 +13,16 @@ type SysInfo = {
   gpus: Gpu[]; problem_devices: Problem[]; is_admin: boolean; winget: string | null; reboot_pending: boolean; arch: string;
 };
 type AppUpdate = { id: string; name: string; installed: string; available: string; source: string; publisher: string; scope: string; ignored: boolean };
-type InstalledApp = { name: string; version: string; publisher: string; location: string; install_date: string; size: number; scope: string; x86: boolean; bits: number; dir: string; key_name: string; update_id: string | null; removable: boolean; no_update?: "launcher" | "windows" | "driver" | "self" | "other"; via?: string; driver_version?: string; driver_date?: string };
+type InstalledApp = { name: string; version: string; publisher: string; location: string; install_date: string; size: number; scope: string; x86: boolean; bits: number; dir: string; key_name: string; update_id: string | null; removable: boolean; no_update?: "launcher" | "windows" | "driver" | "self" | "other"; via?: string; driver_version?: string; driver_date?: string; all_users?: boolean };
 // staged: apps whose own updater already downloaded a version at least as new as winget's (switched to when the app is closed)
 type StagedApp = { id: string; name: string; installed: string; staged: string; available: string };
 // unchanged: offers whose installer ran before and left the program at its version (winget's number isn't the program's)
 type UnchangedApp = { id: string; name: string; available: string; installed: string; date: string; kind?: "google" };
-type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; unchanged?: UnchangedApp[]; winget_error: string };
+/** apps.rs `NewMajor`: a newer major version winget keeps as its own package (Python 3.15 next to 3.14). */
+type NewMajor = { id: string; family: string; name: string; version: string; series: string; old_series: string; old_name: string; old_version: string; scope: string; x86: boolean; key_name: string };
+// relaunch: browsers whose new version is installed but runs only once they are opened again
+type RelaunchApp = { id: string; name: string; running: string; staged: string };
+type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; relaunch?: RelaunchApp[]; unchanged?: UnchangedApp[]; new_majors?: NewMajor[]; winget_error: string };
 // action: held back until the user decides (backend trust.rs): "signer" = the publisher changed (value: installer SHA-256),
 // "wait" = newer than the waiting time (value: version)
 type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait" | "replace"; value: string; same_kind?: string }; blockers?: Blocker[]; cancelled?: boolean };
@@ -31,7 +35,8 @@ type Device = { name: string; provider: string; version: string; date: string; y
 type DeviceGroup = { key: string; name: string; hint: string; devices: Device[]; updates: number };
 type VendorLink = { label: string; reason: string; url: string; tool: string; installed: boolean; version: string; can_open: boolean; can_install: boolean; search: string; found: { text: string; package: string; url: string; id: string; can_install: boolean }[]; checked: string };
 type IntelOffer = { instance: string; device: string; current: string; version: string; package: string; date: string; url: string; package_id: number; can_install: boolean; size: number; software?: boolean };
-type AmdOffer = { id: string; chipset: string; current: string; version: string; date: string; page: string; can_install: boolean };
+/** amddrv.rs: the chipset software ("amd:chipset") or the graphics driver ("amd:adrenalin"). */
+type AmdOffer = { id: string; kind: "chipset" | "adrenalin"; chipset: string; devices: string[]; current: string; version: string; date: string; size_mb: number; page: string; can_install: boolean };
 type DeviceGuide = {
   level: "warn" | "tip" | "info" | "ok"; key: string; kind: string; title: string; bus: string; devices: string[]; driver: string;
   generic: boolean; advice: string; pick: string; compare: string; url: string; url_label: string; search: string; dev_ids: string[];
@@ -109,6 +114,8 @@ type Settings = {
 type UpdateStatus = {
   current: string; phase: "idle" | "checking" | "up_to_date" | "downloading" | "verifying" | "ready" | "manual" | "failed";
   version: string; notes: string; page: string; percent: number; message: string; checked: string; updated_to: string; cannot_install: string;
+  /** a check runs now (with a download ready, `phase` stays "ready" meanwhile) */
+  checking?: boolean;
 };
 type Ring0Status = {
   state: string; installed: boolean; version: string; driver_version: string; admin: boolean; enabled: boolean; message: string;
@@ -293,9 +300,11 @@ let settingsAnchor: { id: string; until: number } | null = null;
 
 // ---------------------------------------------------------------- theme (light / dark / follow Windows)
 type Theme = "system" | "light" | "dark";
-/** Sidebar: "simple" = the five groups with tabs on the page; "full" = every page listed, by group. */
+/** Sidebar: "simple" = the five groups with tabs on the page; "full" = every page listed, by group.
+ *  "full" is the default since 0.8.11 (the owner's choice, 2026-12-19); only a saved "simple" keeps the
+ *  short sidebar (saved when someone picked it in 设置). */
 type NavStyle = "simple" | "full";
-let navStyle: NavStyle = localStorage.getItem("nav-style") === "full" ? "full" : "simple";
+let navStyle: NavStyle = localStorage.getItem("nav-style") === "simple" ? "simple" : "full";
 let theme: Theme = (["system", "light", "dark"].includes(localStorage.getItem("theme") ?? "") ? localStorage.getItem("theme") : "system") as Theme;
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
 async function applyTheme() {
@@ -389,9 +398,9 @@ function vendorLinkHtml(v: VendorLink) {
   else if (v.can_install) btns += `<button class="btn sm primary" data-act="vendor-install" data-tool="${esc(v.tool)}" ${busy ? "disabled" : ""}>${esc(t("安装"))}</button>`;
   if (v.search) btns += ` <button class="btn sm" data-act="copy" data-text="${esc(v.search)}" title="${esc(t("在官网搜索框里粘贴这个型号"))}">${esc(t("复制型号"))}</button>`;
   if (v.url && !v.can_open) btns += ` <button class="btn sm" data-act="url" data-url="${esc(v.url)}">${esc(t("打开官网"))}</button>`;
-  // the maker's own catalog compared with this PC (Intel: intelcat.rs)
+  // the maker's own catalog compared with this PC (Intel: intelcat.rs; AMD: one line per page, amddrv.rs)
   const found = v.checked
-    ? `<div class="meta">${v.found.length ? `<span class="status warn">${esc(t("{n} 个更新", { n: v.found.length }))}</span> ` : ""}${esc(v.checked)}</div>
+    ? `<div class="meta">${v.found.length ? `<span class="status warn">${esc(t("{n} 个更新", { n: v.found.length }))}</span> ` : ""}${v.checked.split("\n").map(esc).join("<br>")}</div>
       ${v.found
         .map((f) => {
           // RigWise downloads, checks and starts the maker's installer (intelcat.rs, amddrv.rs)
@@ -1324,10 +1333,16 @@ async function installDrivers(only?: string, vendorId?: string) {
   }
   if (intel.length)
     parts.push(t("{package} {version}（从 Intel 官网下载，约 {size}，给 {devices}）", { package: intel[0].package, version: intel[0].version, size: fmtSize(intel[0].size), devices: intel.map((o) => o.device).join(t("、")) }));
-  for (const o of amd) parts.push(t("AMD Chipset Software {version}（从 AMD 官网下载，{chipset} 芯片组驱动）", { version: o.version, chipset: o.chipset }));
+  for (const o of amd)
+    parts.push(
+      o.kind === "adrenalin"
+        ? t("AMD Software: Adrenalin Edition {version}（从 AMD 官网下载，约 {size}，给 {devices}）", { version: o.version, size: o.size_mb ? fmtSize(o.size_mb * 1048576) : "?", devices: o.devices.join(t("、")) })
+        : t("AMD Chipset Software {version}（从 AMD 官网下载，{chipset} 芯片组驱动）", { version: o.version, chipset: o.chipset }),
+    );
+  const amdGfx = amd.some((o) => o.kind === "adrenalin");
   const notes = [S.settings?.restore_point ? t("安装前会先创建系统还原点。") : ""];
-  // only when a graphics driver is in the batch (Windows Update's class "Display")
-  if (nvidia || list.some((x) => x.class.toLowerCase() === "display")) notes.push(t("安装显卡驱动时屏幕会黑几秒，属于正常现象。"));
+  // only when a graphics driver is in the batch (NVIDIA's, AMD's Adrenalin, Windows Update's class "Display")
+  if (nvidia || amdGfx || list.some((x) => x.class.toLowerCase() === "display")) notes.push(t("安装显卡驱动时屏幕会黑几秒，属于正常现象。"));
   if (cat.length) notes.push(t("装驱动时设备会重新启动，网络或声音可能断开几秒；装完会确认设备真的换上了新驱动。"));
   if (list.some((x) => x.older)) notes.push(t("注意：勾选的 Windows 更新驱动里有比现在用的更旧的版本，装了会降级。"));
   if (list.some(isFirmware)) notes.push(t("勾选的更新里有主板 BIOS（固件）：装完要重启，Windows 会在重启时刷写 BIOS，期间可能黑屏好几分钟、重启几次，千万别断电、别关机；笔记本请插上电源。"));
@@ -1335,6 +1350,7 @@ async function installDrivers(only?: string, vendorId?: string) {
   if (intel.length && intel.every((o) => o.software)) notes.push(t("机灵会先核对 Intel 驱动目录里的校验值、Intel 的数字签名并做病毒扫描，然后打开 Intel 自己的安装程序，请在它的窗口里按提示点完；装完机灵会确认装上了新版本。"));
   else if (intel.length) notes.push(t("机灵会先核对 Intel 驱动目录里的校验值、Intel 的数字签名并做病毒扫描，然后打开 Intel 自己的安装程序（Intel 不允许这些驱动静默安装），请在它的窗口里按提示点完；装完机灵会确认设备用上了新驱动。"));
   if (amd.length) notes.push(t("机灵会先核对 AMD 的数字签名并做病毒扫描（AMD 不公布校验值），然后打开 AMD 自己的安装程序，请在它的窗口里按提示点完；装完机灵会确认装上了新版本。"));
+  if (amdGfx) notes.push(t("AMD 的安装程序会先问解压到哪里：用默认的 {dir} 就行，机灵会先把它设成只有管理员能改。笔记本和一体机：AMD 建议优先用电脑厂商提供的驱动，装了 AMD 官网的版本有问题时再装回厂商的。", { dir: "C:\\AMD" }));
   const r = await modal({
     title: t("安装驱动"),
     body: t("将安装：\n· {list}", { list: parts.join("\n· ") }) + "\n\n" + notes.filter(Boolean).join(/^(zh|ja)/.test(lang) ? "" : " "),
@@ -1347,7 +1363,7 @@ async function installDrivers(only?: string, vendorId?: string) {
   if (nvidia) names["nvidia"] = t("NVIDIA 驱动 {version}", { version: nv!.latest });
   for (const x of cat) names[x.guid] = `${x.model} ${x.version}`;
   if (intel.length) names[`intel:${intel[0].package_id}`] = `${intel[0].package} ${intel[0].version}`;
-  for (const o of amd) names[o.id] = `AMD Chipset Software ${o.version}`;
+  for (const o of amd) names[o.id] = o.kind === "adrenalin" ? `AMD Software: Adrenalin Edition ${o.version}` : `AMD Chipset Software ${o.version}`;
   const out = await callWithRestore(
     () => startJob("drivers", t("安装驱动"), S.drvStatus, all, names),
     (skip) => invoke<InstallOutcome>("install_drivers", { ids, nvidia, catalog: cat.map((x) => x.guid), intel: intel.map((o) => o.instance), amd: amd.map((o) => o.id), skipRestorePoint: skip }),
@@ -2141,6 +2157,9 @@ function pageApps() {
     h += `<div class="note info">${esc(x.kind === "google"
       ? t("{name}：winget 写着有新版本 {available}，但这是 Google 更新程序（这台电脑上装着的就是 {available}）自己的版本号，不是 {name} 的。{name} 由 Google 更新程序自动保持最新，它登记的版本 {installed} 就是装着的这个。所以没有列在上面。", { name: x.name, available: x.available, installed: x.installed })
       : t("{name}：winget 写着有新版本 {available}，但 {date} 装过一次以后还是 {installed}：它的安装程序装上的总是厂商现在的版本，也就是已经装着的这个，winget 的版本号不是这个软件自己的。所以没有列在上面，winget 的版本号变了会再提示。", { name: x.name, available: x.available, date: x.date, installed: x.installed }))}</div>`;
+  for (const m of a.new_majors ?? []) h += newMajorHtml(m);
+  for (const x of a.relaunch ?? [])
+    h += `<div class="note info">${esc(t("{name} 的新版本 {staged} 已经装好，但开着的还是 {running}：关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”），才会用上新版本。", { name: x.name, staged: x.staged, running: x.running }))}</div>`;
   for (const x of a.staged ?? [])
     h += `<div class="note info">${esc(t("{name} 已经自己下载好新版本 {staged}（现在用的还是 {installed}）：关掉 {name}，也看看右下角托盘，再打开就会换上。winget 上的 {available} 不比它新，所以没有列在上面。", { name: x.name, staged: x.staged, installed: x.installed, available: x.available }))}</div>`;
   if (ign.length)
@@ -2256,7 +2275,7 @@ function installedTable() {
   const th = (key: typeof by, label: string, cls = "") =>
     `<th class="sortable ${cls}" data-act="inst-sort" data-id="${key}" title="${esc(t("点一下按这一列排序"))}">${esc(label)}${by === key ? (key === "name" ? " ▲" : " ▼") : ""}</th>`;
   return `<div class="tbl"><table><tr>${th("name", t("软件"))}<th>${esc(t("版本"))}</th>${th("date", t("安装日期"), "nowrap")}${th("size", t("大小"), "nowrap")}<th>${esc(t("状态"))}</th><th></th></tr>${rows
-    .map((x) => `<tr><td><div class="name">${esc(x.name)}</div><div class="meta">${esc(x.publisher)}${x.scope === "user" ? ` · ${esc(t("仅当前用户"))}` : ""}${x.bits === 32 ? ` · ${esc(t("32 位"))}` : ""}</div></td>
+    .map((x) => `<tr><td><div class="name">${esc(x.name)}</div><div class="meta">${esc(x.publisher)}${x.scope === "user" && !x.all_users ? ` · ${esc(t("仅当前用户"))}` : ""}${x.bits === 32 ? ` · ${esc(t("32 位"))}` : ""}</div></td>
       <td>${esc(x.version)}${driverNow(x)}</td><td class="nowrap">${esc(x.install_date)}</td><td class="nowrap">${x.size ? fmtSize(x.size) : ""}</td>
       <td>${uninstStatus(x)}</td><td class="nowrap">${uninstButton(x)}</td></tr>`)
     .join("")}</table>${rows.length ? "" : `<div class="empty">${esc(t("没有匹配的软件"))}</div>`}</div>`;
@@ -2273,7 +2292,49 @@ function uninstStatus(x: InstalledApp) {
   const done = S.uninstDone[id];
   if (done) return `<span class="status ${done.ok ? "ok" : "bad"}">${esc(done.ok ? t("完成") : t("没卸掉"))}</span><div class="meta">${esc(done.message)}</div>`;
   if (x.update_id) return `<span class="status warn">${esc(t("有新版"))}</span>`;
+  const major = majorFor(x);
+  if (major) return `<span class="status warn" title="${esc(t("新的大版本 {name} 已经出了。它要另外安装，旧版本会保留：看页面上方的提示。", { name: major.name }))}">${esc(t("{name} 已出", { name: major.name }))}</span>`;
   return x.no_update ? untrackedTag(x) : "";
+}
+
+/** The newer major version offered for this entry (apps.rs `NewMajor`), if any. */
+function majorFor(x: InstalledApp) {
+  return S.apps?.new_majors?.find((m) => m.key_name === x.key_name && m.scope === x.scope && m.x86 === x.x86);
+}
+
+/** A newer major version winget keeps as its own package: never in the update list, so said here
+ *  with 另装 (apps.rs `new_majors`; Python only). */
+function newMajorHtml(m: NewMajor) {
+  const st = S.appStatus[m.id];
+  const text = t("{name} 已经出了（最新 {version}）。winget 把 {family} 的每个大版本当成单独的软件，所以它不会出现在上面的更新列表里。另装以后，现在的 {old} 会保留，两个版本可以并排使用。", { name: m.name, version: m.version, family: m.family, old: m.old_name });
+  return `<div class="note info">${esc(text)}
+    <button class="btn sm" data-act="install-major" data-id="${esc(m.id)}" ${S.busy ? "disabled" : ""}>${esc(t("另装 {name}", { name: m.name }))}</button>
+    ${st ? `<div>${statusHtml(st, true)}</div>` : ""}</div>`;
+}
+
+/** 另装 on a newer major version: install_new's checks, the old version stays (apps.rs `install_major`). */
+async function installMajor(id: string) {
+  const m = S.apps?.new_majors?.find((x) => x.id === id);
+  if (!m) return toast(t("找不到这个软件了，请重新扫描"), "bad");
+  const v = { name: m.name, version: m.version, family: m.family, old: m.old_name, series: m.series, old_series: m.old_series };
+  const body = [
+    t("机灵从 winget 官方源下载 {family} {version}，核对 SHA-256、确认是 {family} 官方的数字签名、用 Defender 扫描，然后静默安装。新版本发布还不满设置的等待天数时先不装。", v),
+    t("现在的 {old} 不会被替换，两个版本并排装着。", v),
+    m.family === "Python" ? t("Python 官方的安装包会把新版本放到命令行路径的最前面：装好以后，命令行里的 python 和 pip 就是 {series} 了。要用旧版本，输入 py -{old_series}。用 pip 装过的库要在 {series} 里再装一次。", v) : "",
+    t("确认新版本好用以后，可以在下面的列表里卸载旧版本，也可以一直留着。"),
+    S.sys?.is_admin ? "" : t("⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。"),
+  ].filter(Boolean).join("\n\n");
+  if ((await modal({ title: t("另装 {name}", { name: m.name }), body, ok: t("另装") })) !== "ok") return;
+  startJob("apps", t("安装 {name}", { name: m.name }), S.appStatus, [m.id], { [m.id]: m.name });
+  try {
+    toast(await invoke<string>("install_new_major", { id }), "ok");
+  } catch (e) {
+    S.appStatus[m.id] = { stage: "error", message: errText(e) };
+    toast(errText(e), "bad");
+  } finally {
+    await endJob();
+    void scanApps();
+  }
 }
 
 /** A driver package whose device runs another driver version than the entry says (apps.rs
@@ -2690,7 +2751,7 @@ function pageDrivers() {
       .join("")}</table></div>`;
   if (d.guides.length) h += guidesHtml(d.guides);
   if (d.vendor_links.length)
-    h += `<h2>${esc(t("获取厂商最新版"))}</h2><p class="muted small">${esc(t("Windows 更新里的驱动经过微软认证，但不一定是最新版。NVIDIA 和 Intel 的最新版机灵会直接查（Intel 用的是它自己的驱动与支持助理读的那份目录）；AMD 芯片组驱动按 amd.com 上这块主板芯片组的下载页比对，AMD 显卡驱动由 AMD 自己的官方软件检查。"))}</p>
+    h += `<h2>${esc(t("获取厂商最新版"))}</h2><p class="muted small">${esc(t("Windows 更新里的驱动经过微软认证，但不一定是最新版。NVIDIA 和 Intel 的最新版机灵会直接查（Intel 用的是它自己的驱动与支持助理读的那份目录）；AMD 芯片组驱动按 amd.com 上这块主板芯片组的下载页比对，AMD 显卡驱动按 amd.com 上这块显卡（核显按处理器）的驱动页比对。"))}</p>
       <div class="links">${d.vendor_links.map(vendorLinkHtml).join("")}</div>`;
   h += `<h2>${esc(t("设备驱动一览"))}</h2><p class="muted small">${esc(t("按类别列出这台电脑的硬件和正在用的驱动。“微软自带”表示由 Windows 自己维护，一般不需要单独更新。"))}</p>`;
   for (const g of d.groups) {
@@ -3208,10 +3269,11 @@ function updateSettings() {
   let h = `<h2 id="set-about">${esc(t("关于和更新"))}</h2><div class="panel">`;
   if (s) h += toggle("auto_update", t("自动检查并下载新版本"), t("每 6 小时到 GitHub 查一次。下载好后先核对机灵的更新签名、SHA-256 和数字签名，再用 Defender 扫描；你点“重启并更新”才会安装，装好后自动重新打开。"));
   if (u) {
-    const working = u.phase === "checking" || u.phase === "downloading" || u.phase === "verifying";
+    const working = u.phase === "checking" || u.phase === "downloading" || u.phase === "verifying" || !!u.checking;
     const head = t("机灵 RigWise {version}", { version: u.current });
     let btn = `<button class="btn sm" data-act="update-check" ${working ? "disabled" : ""}>${working ? `<span class="spin"></span> ` : ""}${esc(t("检查更新"))}</button>`;
-    if (u.phase === "ready" && !u.cannot_install) btn = `<button class="btn sm primary" data-act="update-install">${esc(t("重启并更新"))}</button>`;
+    // 检查更新 stays next to 重启并更新: a copy left open for days may hold a version that has been replaced since
+    if (u.phase === "ready" && !u.cannot_install) btn += `<button class="btn sm primary" data-act="update-install">${esc(t("重启并更新"))}</button>`;
     if (u.phase === "manual") btn = `<button class="btn sm primary" data-act="url" data-url="${esc(u.page)}">${esc(t("打开发布页"))}</button>`;
     const when = u.checked ? t("上次检查：{time}", { time: u.checked }) : "";
     h += `<div class="setting"><div class="grow"><div class="t">${esc(head)}</div><div class="d">${esc(when || t("还没有检查过"))}</div></div>${btn}</div>`;
@@ -3233,7 +3295,11 @@ function updateSettings() {
 }
 
 async function checkUpdate() {
-  if (S.update) { S.update.phase = "checking"; S.update.message = t("正在检查新版本…"); render(); }
+  if (S.update) {
+    if (S.update.phase === "ready") S.update.checking = true;
+    else { S.update.phase = "checking"; S.update.message = t("正在检查新版本…"); }
+    render();
+  }
   try {
     S.update = await invoke<UpdateStatus>("update_check");
   } catch (e) {
@@ -3261,8 +3327,14 @@ async function installUpdate() {
   if (r === "extra") { await showUpdateNotes(); return void installUpdate(); }
   if (r !== "ok") return;
   try {
-    await invoke("update_install");
-    toast(t("正在启动安装程序…"));
+    // before it installs, the backend asks GitHub once more: a still newer version is downloaded instead
+    const later = await invoke<string | null>("update_install");
+    if (later) {
+      toast(later);
+      try { S.update = await invoke<UpdateStatus>("update_status"); } catch { /* the "update" event follows */ }
+      renderBanners();
+      if (S.page === "settings") render();
+    } else toast(t("正在启动安装程序…"));
   } catch (e) {
     toast(errText(e), "bad");
     try { S.update = await invoke<UpdateStatus>("update_status"); } catch { /* keep */ }
@@ -3539,6 +3611,7 @@ document.addEventListener("click", async (ev) => {
     case "guide-update": void updateFromCard(id, el.dataset.name); break;
     case "guide-install": void installFromCard(id, el.dataset.name ?? id, el.dataset.from ?? "guide", el.dataset.src ?? "winget"); break;
     case "uninstall-app": void uninstallApp(id); break;
+    case "install-major": void installMajor(id); break;
     case "install-vendor": void installDrivers(undefined, id); break;
     case "install-wu": void installWinUpdates(); break;
     case "wu-fix": {
@@ -3789,7 +3862,7 @@ type Battery = {
   name: string; maker: string; chemistry: string; chemistry_name: string; design: number; full: number; remaining: number;
   health: number | null; cycles: number | null; rate: number | null; voltage: number; on_ac: boolean; charging: boolean; no_wear_data: boolean;
 };
-type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; chip: string; arch: string; spec: { shaders: number; units: number; bus: number | null } | null; mem_bus: number | null; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null; bar: number; rebar: boolean | null };
+type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; chip: string; arch: string; spec: { shaders: number; units: number; bus: number | null } | null; mem_bus: number | null; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null; bar: number; rebar: boolean | null; integrated?: boolean };
 /** One L3 cache and the cores sharing it (a CCD on Ryzen); `vcache` = the stacked 3D V-Cache */
 type L3Domain = { size_kb: number; lps: number[]; cores: number[]; cores_text: string; vcache: boolean };
 /** AMD's 3D V-Cache Performance Optimizer; `summary` and `apps` arrive translated */
@@ -4154,9 +4227,15 @@ function pageHardware() {
   // reserved for the hardware: firmware, integrated graphics), which Task Manager shows as "31.7 GB"
   const installed = m.modules.reduce((s, x) => s + x.size, 0);
   const usable = installed > m.total + 1048576 ? m.total : 0;
+  // most of it is often the integrated graphics' memory, which the BIOS takes from the sticks (the
+  // 8700G's 780M: 2 GB of the 2.71 GB that 64 GB leaves out)
+  const igpu = hw.gpus.find((g) => g.integrated && g.vram > 0 && g.vram <= installed - usable);
+  const reserved = !usable ? "" : igpu
+    ? t("其余 {size} 留给了硬件，任务管理器里叫“为硬件保留的内存”。其中 {vram} 是 BIOS 划给核显 {gpu} 的显存，大小在 BIOS 里设置", { size: fmtSize(installed - usable), vram: vramSize(igpu.vram), gpu: igpu.name })
+    : t("其余 {size} 留给了硬件（固件、核显等），任务管理器里叫“为硬件保留的内存”", { size: fmtSize(installed - usable) });
   h += `<h2>${esc(t("内存"))}</h2><div class="panel">
     <div class="big">${installed ? capSize(installed) : fmtSize(m.total)} ${esc(m.modules[0]?.kind ?? "")}</div>
-    <div class="chips">${[m.channels, m.slots ? t("插槽 {used}/{total}", { used, total: m.slots }) : "", m.max_capacity ? t("主板最大支持 {size}", { size: capSize(m.max_capacity) }) : ""].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}${usable ? `<span class="chip" title="${esc(t("其余 {size} 留给了硬件（固件、核显等），任务管理器里叫“为硬件保留的内存”", { size: fmtSize(installed - usable) }))}">${esc(t("Windows 可用 {size}", { size: fmtSize(usable) }))}</span>` : ""}<span class="chip" id="hw-mem-load" title="${esc(`${fmtSize(m.used)} / ${fmtSize(m.total)}`)}">${esc(t("已用 {n}%", { n: H.memLoad ?? m.load }))}</span></div>
+    <div class="chips">${[m.channels, m.slots ? t("插槽 {used}/{total}", { used, total: m.slots }) : "", m.max_capacity ? t("主板最大支持 {size}", { size: capSize(m.max_capacity) }) : ""].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}${usable ? `<span class="chip" title="${esc(reserved)}">${esc(t("Windows 可用 {size}", { size: fmtSize(usable) }))}</span>` : ""}<span class="chip" id="hw-mem-load" title="${esc(`${fmtSize(m.used)} / ${fmtSize(m.total)}`)}">${esc(t("已用 {n}%", { n: H.memLoad ?? m.load }))}</span></div>
     ${used ? `<div class="tbl" style="margin-top:12px"><table><tr><th>${esc(t("插槽"))}</th><th>${esc(t("容量"))}</th><th>${esc(t("品牌 / 型号"))}</th><th>${esc(t("标称速度"))}</th><th>${esc(t("正在运行"))}</th><th>${esc(t("额定时序"))}</th><th>Rank</th></tr>
       ${m.modules.map((x) => {
         // the backend already settled the rating (part number first: some boards echo the running speed in SMBIOS)
@@ -4179,7 +4258,7 @@ function pageHardware() {
     const rebar = g.rebar == null ? "" : `${esc(g.rebar ? t("已开启") : t("未开启"))}<span class="muted small">${esc(t("（{size} 窗口）", { size: fmtSize(g.bar) }))}</span>`;
     h += `<div class="panel" style="margin-bottom:10px"><div class="big">${esc(g.name)}</div>
       <div class="kv-grid">
-        ${kv(t("显存"), g.vram ? vramSize(nv?.mem_total || g.vram) : "")}
+        ${kv(t("显存"), g.vram ? `${vramSize(nv?.mem_total || g.vram)}${g.integrated ? `<span class="muted small">${esc(t("（BIOS 从内存里划出来的）"))}</span>` : ""}` : "")}
         ${kv(t("驱动版本"), esc(nv?.driver || g.driver))}
         ${kv(t("驱动日期"), esc(g.driver_date))}
         ${g.chip ? kv(t("图形芯片"), esc(`${g.chip} · ${g.arch}`)) : ""}
@@ -4355,7 +4434,8 @@ function timingRows(tm: Timings) {
     [tm.rfc4 != null ? "tRFC2 / tRFC4" : "tRFC2", tm.rfc2 != null ? `${tm.rfc2}${tm.rfc4 != null ? ` / ${tm.rfc4}` : ""}` : "—", t("细粒度刷新（刷新次数加倍、每次更短）时的停工时间")],
     ["tRFCsb", n(tm.rfcsb), t("只刷新一个 bank（同 bank 刷新）时的停工时间，其他 bank 照常工作")],
     ["tREFI", n(tm.refi), t("多久刷新一次，越长越好（但太长内存热了会出错）")],
-    // DDR5 has no CKE pin, so AMD DDR5 shows tXP alone
+    // tCKE only when the controller holds one: DDR5 has no CKE pin, yet the 8700G's BIOS sets 6 (as HWiNFO
+    // shows) while the 9700X's field is 0
     tm.cke != null ? ["tCKE / tXP", `${tm.cke} / ${tm.xp}`, t("省电模式进出")] : ["tXP", n(tm.xp), t("退出省电模式到可以发命令")],
     ["tCPDED", n(tm.cpded), t("进入省电模式后到停止发命令之间要等的时间")],
   ];
@@ -4550,8 +4630,11 @@ function monDash(s: Snapshot) {
     const total = s.mem.total / 1073741824;
     tiles.push(tile("mem_used", t("内存"), `${fx(mu.value, 1)} <span class="muted small">/ ${fx(total, 0)} GB</span>`, total, total > 0 && mu.value / total > 0.9));
   }
-  // NVIDIA and AMD discrete cards; an AMD APU's graphics only when there is no other card
-  const amdShown = s.amd.some((a) => !a.integrated) || s.gpus.length ? s.amd.filter((a) => !a.integrated) : s.amd;
+  // NVIDIA and AMD discrete cards; an AMD APU's graphics only when there is no other card or when a display
+  // hangs on it: the 8700G test PC's only monitor is on the 780M, which does the desktop's work while the
+  // RX 9070 XT idles at 0 %, and the tiles showed only the idle card
+  const drives = (name: string) => H.hw?.displays?.some((d) => !d.indirect && sameGpu(d.gpu, name)) ?? false;
+  const amdShown = s.amd.some((a) => !a.integrated) || s.gpus.length ? [...s.amd.filter((a) => !a.integrated), ...s.amd.filter((a) => a.integrated && drives(a.name))] : s.amd;
   // up to four cards (a multi-GPU workstation); identical cards arrive numbered " #1", " #2" … by slot
   const cards = [...s.gpus.map((g) => ({ key: `gpu${g.index}`, name: g.name })), ...amdShown.map((a) => ({ key: `amd${a.index}`, name: a.name }))].slice(0, 4);
   for (const c of cards) {

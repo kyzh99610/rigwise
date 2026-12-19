@@ -1206,6 +1206,9 @@ pub struct GpuInfo {
     pub bar: u64,
     /// Resizable BAR (AMD: Smart Access Memory): `rebar_on` of `bar`; None when unknown
     pub rebar: Option<bool>,
+    /// integrated graphics (`display::integrated`): its `vram` is what the BIOS takes from system
+    /// memory (the 8700G's 780M: 2 GB of the 64 GB, so Windows gets 61.29 GB)
+    pub integrated: bool,
 }
 
 /// Resizable BAR is on when the window is larger than the classic 256 MB one (512 MB margin:
@@ -1309,6 +1312,7 @@ fn gpus() -> Vec<GpuInfo> {
                 _ => w.and_then(|g| crate::pcie::largest_bar(&g.pnp)).unwrap_or(0),
             },
             rebar: None,
+            integrated: crate::display::integrated(&name, vendor) == Some(true),
             name,
             nv: nvm,
             bus,
