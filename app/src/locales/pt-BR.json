@@ -3689,5 +3689,11 @@
   "这块显卡的驱动里没有 AMD Software 的版本号（可能是 Windows 更新装的），机灵没法和 AMD 官网比对": "O driver desta placa de vídeo não tem versão do AMD Software (talvez tenha sido instalado pelo Windows Update), então o RigWise não consegue comparar com amd.com",
   "已经是 AMD 官网上最新的 WHQL 驱动": "Já é o driver WHQL mais recente de amd.com",
   "从 AMD 官网安装 {package}": "Instalando {package} de amd.com",
-  "检测到 AMD 显卡。机灵按 AMD 官网的驱动页面比对显卡驱动（DIY 主板还有芯片组驱动），有新版时点“安装”：机灵从 AMD 官网下载，核对 AMD 的数字签名并做病毒扫描，然后打开 AMD 的安装程序": "Placa de vídeo AMD detectada. O RigWise compara o driver de vídeo (e, em placas-mãe DIY, o driver do chipset) com as páginas de drivers da AMD. Se houver uma versão mais nova, clique em “Instalação”: o RigWise baixa de amd.com, confere a assinatura digital da AMD e verifica vírus, depois abre o instalador da AMD"
+  "检测到 AMD 显卡。机灵按 AMD 官网的驱动页面比对显卡驱动（DIY 主板还有芯片组驱动），有新版时点“安装”：机灵从 AMD 官网下载，核对 AMD 的数字签名并做病毒扫描，然后打开 AMD 的安装程序": "Placa de vídeo AMD detectada. O RigWise compara o driver de vídeo (e, em placas-mãe DIY, o driver do chipset) com as páginas de drivers da AMD. Se houver uma versão mais nova, clique em “Instalação”: o RigWise baixa de amd.com, confere a assinatura digital da AMD e verifica vírus, depois abre o instalador da AMD",
+  "显卡驱动已经装好；AMD 安装管理器正在接着装别的（常见的是芯片组软件），机灵等它装完再看要不要重启…": "O driver gráfico já foi instalado; o AMD Install Manager está instalando outra coisa agora (geralmente o software do chipset). O RigWise espera terminar e depois verifica se é preciso reiniciar…",
+  "ℹ AMD 安装管理器接着自己装上了 AMD Chipset Software {v}": "ℹ Depois, o AMD Install Manager instalou sozinho o AMD Chipset Software {v}",
+  "ℹ AMD 安装管理器接着自己把 AMD Chipset Software 从 {old} 更新到了 {v}": "ℹ Depois, o AMD Install Manager atualizou sozinho o AMD Chipset Software de {old} para {v}",
+  "⚠ AMD 安装管理器 20 分钟还没装完，机灵不再等它；它装完后可能要重启电脑": "⚠ O AMD Install Manager não terminou em 20 minutos; o RigWise para de esperar. Depois de terminar, pode ser preciso reiniciar",
+  "ℹ AMD 安装管理器接着装的驱动要重启电脑才能生效": "ℹ Um driver que o AMD Install Manager instalou depois só funciona após reiniciar o PC",
+  "已更新到 {v}；AMD 安装管理器接着装的驱动要重启电脑才能完成": "Atualizado para {v}; um driver que o AMD Install Manager instalou depois precisa reiniciar para concluir"
 }

@@ -3689,5 +3689,11 @@
   "这块显卡的驱动里没有 AMD Software 的版本号（可能是 Windows 更新装的），机灵没法和 AMD 官网比对": "Der Treiber dieser Grafik hat keine AMD-Software-Version (vielleicht von Windows Update installiert), daher kann RigWise ihn nicht mit amd.com vergleichen",
   "已经是 AMD 官网上最新的 WHQL 驱动": "Bereits der neueste WHQL-Treiber von amd.com",
   "从 AMD 官网安装 {package}": "{package} wird von amd.com installiert",
-  "检测到 AMD 显卡。机灵按 AMD 官网的驱动页面比对显卡驱动（DIY 主板还有芯片组驱动），有新版时点“安装”：机灵从 AMD 官网下载，核对 AMD 的数字签名并做病毒扫描，然后打开 AMD 的安装程序": "AMD-Grafik erkannt. RigWise vergleicht den Grafiktreiber (auf Selbstbau-Mainboards auch den Chipsatztreiber) mit AMDs Treiberseiten. Gibt es eine neuere Version, klicken Sie auf „Installation“: RigWise lädt sie von amd.com herunter, prüft AMDs digitale Signatur, scannt auf Viren und öffnet dann AMDs Installationsprogramm"
+  "检测到 AMD 显卡。机灵按 AMD 官网的驱动页面比对显卡驱动（DIY 主板还有芯片组驱动），有新版时点“安装”：机灵从 AMD 官网下载，核对 AMD 的数字签名并做病毒扫描，然后打开 AMD 的安装程序": "AMD-Grafik erkannt. RigWise vergleicht den Grafiktreiber (auf Selbstbau-Mainboards auch den Chipsatztreiber) mit AMDs Treiberseiten. Gibt es eine neuere Version, klicken Sie auf „Installation“: RigWise lädt sie von amd.com herunter, prüft AMDs digitale Signatur, scannt auf Viren und öffnet dann AMDs Installationsprogramm",
+  "显卡驱动已经装好；AMD 安装管理器正在接着装别的（常见的是芯片组软件），机灵等它装完再看要不要重启…": "Der Grafiktreiber ist installiert; AMD Install Manager installiert jetzt noch etwas anderes (meist die Chipsatz-Software). RigWise wartet, bis er fertig ist, und prüft dann, ob ein Neustart nötig ist…",
+  "ℹ AMD 安装管理器接着自己装上了 AMD Chipset Software {v}": "ℹ AMD Install Manager hat danach von sich aus AMD Chipset Software {v} installiert",
+  "ℹ AMD 安装管理器接着自己把 AMD Chipset Software 从 {old} 更新到了 {v}": "ℹ AMD Install Manager hat danach von sich aus AMD Chipset Software von {old} auf {v} aktualisiert",
+  "⚠ AMD 安装管理器 20 分钟还没装完，机灵不再等它；它装完后可能要重启电脑": "⚠ AMD Install Manager ist nach 20 Minuten nicht fertig; RigWise wartet nicht länger. Danach kann ein Neustart nötig sein",
+  "ℹ AMD 安装管理器接着装的驱动要重启电脑才能生效": "ℹ Ein Treiber, den AMD Install Manager danach installiert hat, wird erst nach einem Neustart wirksam",
+  "已更新到 {v}；AMD 安装管理器接着装的驱动要重启电脑才能完成": "Auf {v} aktualisiert; ein Treiber, den AMD Install Manager danach installiert hat, braucht einen Neustart"
 }

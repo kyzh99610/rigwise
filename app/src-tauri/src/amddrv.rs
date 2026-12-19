@@ -716,6 +716,64 @@ fn unpack_dir() -> PathBuf {
     PathBuf::from(format!("{}\\AMD", util::system_drive()))
 }
 
+/// How long to look for AMD Install Manager's own follow-up once AMD's installer has ended, and
+/// how long to wait for it at most. On the BD790i (2026-12-18) it started 12 s before the installer
+/// ended and took 94 s.
+const FOLLOWUP_APPEAR: Duration = Duration::from_secs(30);
+const FOLLOWUP_MAX: Duration = Duration::from_secs(20 * 60);
+
+/// A process of AMD's that is still installing after the installer RigWise started has ended:
+/// AMD Install Manager running `-InstallUpdates` (not its resident `-ForShowProgress` tray
+/// instance), or anything running from AMD's unpack folder. Adrenalin 26.12.1 puts on AMD Install
+/// Manager, whose first check (19:58, as SYSTEM through its scheduled task) found AMD Chipset Software
+/// 8.08.12.551 older than 8.11.26.148, and whose `-InstallUpdates -Auto` (20:02:32, as SYSTEM, so
+/// outside the installer's job object) downloaded AMDChipsetInstaller.exe into C:\AMD\
+/// AMDSoftwareInstaller_DIME_Chipset and installed it until 20:04:06; the installer RigWise waited
+/// for had ended at 20:02:44, and the PSP driver 5.53 it brought waited for a restart nobody was told
+/// about (BD790i, AMD Install Manager 25.10.26338.1522).
+/// `unpack`: count what runs from the unpack folder too (not while AMD's installer itself is still
+/// open on its last page: it runs from there).
+fn amd_followup(procs: &[(u32, String)], unpack: bool) -> Option<String> {
+    let dir = format!("{}\\", unpack_dir().display()).to_lowercase();
+    procs.iter().find_map(|(pid, exe)| {
+        if *pid == std::process::id() || *pid == 0 {
+            return None;
+        }
+        let low = exe.to_lowercase();
+        if low == "amdinstallmanager.exe" && crate::procs::command_line(*pid).to_lowercase().contains("-installupdates") {
+            return Some(exe.clone());
+        }
+        (unpack && crate::procs::image_path(*pid).to_lowercase().starts_with(&dir)).then(|| exe.clone())
+    })
+}
+
+/// Wait for AMD's follow-up installs (`amd_followup`): look for one for `FOLLOWUP_APPEAR`, then wait
+/// while one runs (gone in three looks in a row), at most `FOLLOWUP_MAX`. (seen one, still running)
+fn wait_amd_followup(rep: &Reporter, unpack: bool) -> (bool, bool) {
+    let start = Instant::now();
+    let (mut seen, mut idle) = (false, 0);
+    loop {
+        match amd_followup(&crate::procs::list(), unpack) {
+            Some(exe) => {
+                if !seen {
+                    log(&format!("AMD Adrenalin install: AMD's {exe} is still installing after the installer ended"));
+                    rep.send(GFX_ITEM, "install", &tr!("显卡驱动已经装好；AMD 安装管理器正在接着装别的（常见的是芯片组软件），机灵等它装完再看要不要重启…"));
+                }
+                seen = true;
+                idle = 0;
+            }
+            None => idle += 1,
+        }
+        if (seen && idle >= 3) || (!seen && start.elapsed() > FOLLOWUP_APPEAR) {
+            return (seen, false);
+        }
+        if start.elapsed() > FOLLOWUP_MAX {
+            return (seen, true);
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
 /// Download, check and run AMD's Adrenalin package for this PC's AMD graphics.
 fn install_gfx(o: &Offer, s: &Settings, rep: &Reporter) -> ItemResult {
     let mut r = result_for(o);
@@ -754,6 +812,9 @@ fn install_gfx(o: &Offer, s: &Settings, rep: &Reporter) -> ItemResult {
     let before: Vec<String> = o.instances.iter().map(|p| gfx_running(p)).collect();
     // a device already waiting for a restart says nothing about what AMD's installer does
     let waited_before: Vec<bool> = o.instances.iter().map(|p| system::device_waits_for_restart(p)).collect();
+    // what AMD Install Manager may change after the installer (`amd_followup`)
+    let chipset_before = installed_version();
+    let pending_before = system::reboot_pending();
     rep.send(item, "install", &tr!("AMD 的安装程序已经打开：请在它的窗口里按提示点完，解压位置用默认的 {dir} 就行。装显卡驱动时屏幕会黑几秒；机灵会等它结束，再确认显卡用上了新驱动", dir = unpack.display()));
     log(&format!("AMD Adrenalin install: {before:?} -> {} ({name})", o.version));
     let tick = std::cell::Cell::new(0u32);
@@ -777,6 +838,7 @@ fn install_gfx(o: &Offer, s: &Settings, rep: &Reporter) -> ItemResult {
     }
     let code = waited.code;
     log(&format!("AMD Adrenalin install: exit {code:?}, ended {}, timed out {}", waited.ended, waited.timed_out));
+    let (followed, still) = if waited.timed_out { (false, false) } else { wait_amd_followup(rep, waited.ended) };
     r.reboot = matches!(code, Some(3010) | Some(1641));
     let now: Vec<String> = o.instances.iter().map(|p| gfx_running(p)).collect();
     if gfx_all_in(o) {
@@ -807,6 +869,24 @@ fn install_gfx(o: &Offer, s: &Settings, rep: &Reporter) -> ItemResult {
         };
         return fail(r, msg, waited.ended.then_some(dir.as_path()));
     }
+    // AMD Install Manager's own installs after the installer: say what changed and whether a restart is due
+    let chipset_now = installed_version();
+    if chipset_now != chipset_before && !chipset_now.is_empty() {
+        r.checks.push(if chipset_before.is_empty() {
+            tr!("ℹ AMD 安装管理器接着自己装上了 AMD Chipset Software {v}", v = chipset_now)
+        } else {
+            tr!("ℹ AMD 安装管理器接着自己把 AMD Chipset Software 从 {old} 更新到了 {v}", old = chipset_before, v = chipset_now)
+        });
+    }
+    if still {
+        r.checks.push(tr!("⚠ AMD 安装管理器 20 分钟还没装完，机灵不再等它；它装完后可能要重启电脑"));
+    }
+    if r.ok && !r.reboot && followed && !pending_before && system::reboot_pending() {
+        r.reboot = true;
+        r.checks.push(tr!("ℹ AMD 安装管理器接着装的驱动要重启电脑才能生效"));
+        r.message = tr!("已更新到 {v}；AMD 安装管理器接着装的驱动要重启电脑才能完成", v = o.version);
+    }
+    log(&format!("AMD Adrenalin install: follow-up seen {followed}, still running {still}, chipset {chipset_before:?} -> {chipset_now:?}, restart {}", r.reboot));
     // the installer still open (its last page) keeps its folder
     if s.delete_installers && waited.ended {
         let _ = std::fs::remove_dir_all(&dir);
@@ -967,6 +1047,43 @@ mod tests {
 
     /// Reads this PC's AMD graphics pages (RIGWISE_AMD_GFX="<GPU name>|<CPU name>" for another
     /// model's), then downloads the Adrenalin package the first one links to into a temp folder and
+    /// AMD Install Manager counts as installing by its command line: a stand-in (cmd.exe copied under
+    /// that name into a temp folder) started with "-InstallUpdates -Auto", as AMD's own was.
+    #[test]
+    fn followup_by_command_line() {
+        let dir = std::env::temp_dir().join(format!("rigwise-amd-followup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("AMDInstallManager.exe");
+        std::fs::copy(r"C:\Windows\System32\cmd.exe", &exe).unwrap();
+        let mut c = std::process::Command::new(&exe)
+            .args(["/d", "/c", "ping -n 3 127.0.0.1 >nul & rem -InstallUpdates -Auto"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        let seen = amd_followup(&crate::procs::list(), false);
+        let _ = c.kill();
+        let _ = c.wait();
+        std::thread::sleep(Duration::from_millis(200));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(seen.as_deref(), Some("AMDInstallManager.exe"));
+    }
+
+    /// What `wait_amd_followup` sees on this PC now (read-only): AMD Install Manager's processes with
+    /// their command lines, and whether anything of AMD's counts as still installing.
+    /// cargo test --lib live_amd_followup -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_amd_followup() {
+        let procs = crate::procs::list();
+        for (pid, exe) in procs.iter().filter(|(_, e)| e.eq_ignore_ascii_case("AMDInstallManager.exe")) {
+            println!("{pid} {exe}: {:?}", crate::procs::command_line(*pid));
+        }
+        let t = Instant::now();
+        println!("installing now: {:?} (with the unpack folder), {:?} (without), {} ms", amd_followup(&procs, true), amd_followup(&procs, false), t.elapsed().as_millis());
+        println!("AMD Chipset Software {:?}, restart pending {}", installed_version(), system::reboot_pending());
+    }
+
     /// runs every check `install` runs before it starts the installer: the page's size, AMD's
     /// signature, Defender. Nothing is installed. RIGWISE_AMD_GFX_READ_ONLY=1 skips the download.
     /// cargo test --lib live_amd_adrenalin_prepare -- --ignored --nocapture

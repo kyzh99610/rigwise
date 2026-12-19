@@ -3689,5 +3689,11 @@
   "这块显卡的驱动里没有 AMD Software 的版本号（可能是 Windows 更新装的），机灵没法和 AMD 官网比对": "This graphics device's driver has no AMD Software version (perhaps Windows Update installed it), so RigWise can't compare it with amd.com",
   "已经是 AMD 官网上最新的 WHQL 驱动": "Already on the latest WHQL driver on amd.com",
   "从 AMD 官网安装 {package}": "Installing {package} from amd.com",
-  "检测到 AMD 显卡。机灵按 AMD 官网的驱动页面比对显卡驱动（DIY 主板还有芯片组驱动），有新版时点“安装”：机灵从 AMD 官网下载，核对 AMD 的数字签名并做病毒扫描，然后打开 AMD 的安装程序": "AMD graphics found. RigWise compares the graphics driver (and, on DIY boards, the chipset driver) against AMD's driver pages. When there is a newer version, click “Install”: RigWise downloads it from amd.com, checks AMD's digital signature and scans it for viruses, then opens AMD's installer"
+  "检测到 AMD 显卡。机灵按 AMD 官网的驱动页面比对显卡驱动（DIY 主板还有芯片组驱动），有新版时点“安装”：机灵从 AMD 官网下载，核对 AMD 的数字签名并做病毒扫描，然后打开 AMD 的安装程序": "AMD graphics found. RigWise compares the graphics driver (and, on DIY boards, the chipset driver) against AMD's driver pages. When there is a newer version, click “Install”: RigWise downloads it from amd.com, checks AMD's digital signature and scans it for viruses, then opens AMD's installer",
+  "显卡驱动已经装好；AMD 安装管理器正在接着装别的（常见的是芯片组软件），机灵等它装完再看要不要重启…": "The graphics driver is in; AMD Install Manager is now installing something else (usually the chipset software). RigWise waits for it to finish, then checks whether a restart is needed…",
+  "ℹ AMD 安装管理器接着自己装上了 AMD Chipset Software {v}": "ℹ AMD Install Manager then installed AMD Chipset Software {v} by itself",
+  "ℹ AMD 安装管理器接着自己把 AMD Chipset Software 从 {old} 更新到了 {v}": "ℹ AMD Install Manager then updated AMD Chipset Software from {old} to {v} by itself",
+  "⚠ AMD 安装管理器 20 分钟还没装完，机灵不再等它；它装完后可能要重启电脑": "⚠ AMD Install Manager hasn't finished after 20 minutes; RigWise stops waiting for it. It may need a restart once it is done",
+  "ℹ AMD 安装管理器接着装的驱动要重启电脑才能生效": "ℹ A driver AMD Install Manager installed afterwards needs a restart to take effect",
+  "已更新到 {v}；AMD 安装管理器接着装的驱动要重启电脑才能完成": "Updated to {v}; a driver AMD Install Manager installed afterwards needs a restart to finish"
 }
