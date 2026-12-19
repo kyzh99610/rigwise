@@ -1302,8 +1302,7 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
         let _ = fs::remove_dir_all(&dir);
         return r;
     }
-    let temp = dir.join("tmp");
-    let _ = fs::create_dir_all(&temp);
+    let temp = util::installer_temp(&dir.join("tmp"));
     let mut cmd = Command::new(&file);
     cmd.args(["-s", "-noreboot", "-noeula"]).env("TEMP", &temp).env("TMP", &temp);
     // our elevated window's WebView2 folder setting must not leak into the installer
@@ -1311,6 +1310,9 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
     let swap = crate::nvml::close_for_driver_swap();
     let o = util::run_cmd(cmd, Duration::from_secs(45 * 60));
     drop(swap);
+    if !matches!(&o, Ok(o) if o.timed_out) {
+        let _ = fs::remove_dir_all(&temp);
+    }
     let (mut ok, reboot, msg) = match o {
         Ok(o) if o.timed_out => (false, false, tr!("安装 45 分钟没结束，已停止")),
         Ok(o) => match o.code {

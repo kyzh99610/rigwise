@@ -1101,10 +1101,14 @@ mod tests {
         println!("ended {} code {:?} after {secs:.1} s", w.ended, w.code);
         assert!(w.ended && w.code == Some(0) && !w.timed_out);
         assert!(secs > 2.5, "waited for ping (3 s), not just for cmd");
-        // the installer's TEMP is the new folder next to it, not the user's %TEMP%
+        // the installer's TEMP is a new short folder (`util::installer_temp`), not the user's
+        // %TEMP%, and it is gone once everything in the job has ended
         let temp = std::fs::read_to_string(dir.join("temp.txt")).unwrap();
-        println!("child TEMP = {}", temp.trim());
-        assert_eq!(temp.trim().to_lowercase(), dir.join("tmp").to_string_lossy().to_lowercase());
+        let temp = std::path::PathBuf::from(temp.trim());
+        println!("child TEMP = {}", temp.display());
+        assert_ne!(temp, std::env::temp_dir());
+        assert!(temp.as_os_str().len() <= std::env::temp_dir().as_os_str().len() + 8, "{}", temp.display());
+        assert!(!temp.exists(), "removed after the run");
         // `done` true at once: told once, still waits for the job to end (LINGER is far away)
         let told = std::cell::Cell::new(0);
         let w = util::run_and_wait(&cmd, &args, || true, || told.set(told.get() + 1), LINGER, MAX_WAIT).unwrap();
