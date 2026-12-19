@@ -13,6 +13,8 @@ type SysInfo = {
   gpus: Gpu[]; problem_devices: Problem[]; is_admin: boolean; winget: string | null; reboot_pending: boolean; arch: string;
 };
 type AppUpdate = { id: string; name: string; installed: string; available: string; source: string; publisher: string; scope: string; ignored: boolean };
+/** Files an uninstaller left in the program's own folder (uninstall.rs `Leftover`), with the program's name. */
+type UninstLeft = { name: string; dir: string; files: number; size: number; at_restart: boolean };
 type InstalledApp = { name: string; version: string; publisher: string; location: string; install_date: string; size: number; scope: string; x86: boolean; bits: number; dir: string; key_name: string; update_id: string | null; removable: boolean; no_update?: "launcher" | "windows" | "driver" | "self" | "other"; via?: string; driver_version?: string; driver_date?: string; all_users?: boolean };
 // staged: apps whose own updater already downloaded a version at least as new as winget's (switched to when the app is closed)
 type StagedApp = { id: string; name: string; installed: string; staged: string; available: string };
@@ -146,7 +148,9 @@ const S = {
   /** what 安装 on a peripheral card did, by winget id, until the next driver scan shows it */
   guideDone: {} as Record<string, { ok: boolean; message: string }>,
   // 卸载 on the installed list: the last outcome per entry (instId); a removed entry leaves the list
-  uninstDone: {} as Record<string, { ok: boolean; message: string }>,
+  uninstDone: {} as Record<string, { ok: boolean; message: string; left?: boolean }>,
+  /** program folders an uninstall left files in: a note above the list until 知道了 */
+  uninstLeft: [] as UninstLeft[],
   scannedAt: 0,
   installedFilter: "", installedSort: "name" as "name" | "date" | "size", installedUntracked: false,
 
@@ -2082,6 +2086,7 @@ function pageApps() {
         <td style="width:100px"><button class="btn sm" data-act="unignore-app" data-id="${esc(u.id)}">${esc(t("取消忽略"))}</button></td></tr>`)
       .join("")}</table></div></details>`;
   h += `<h2>${esc(t("这台电脑上的全部软件（{n}）", { n: a.installed.length }))}</h2>`;
+  h += S.uninstLeft.map(uninstLeftHtml).join("");
   const untracked = a.installed.filter((x) => x.no_update).length;
   if (untracked)
     h += `<div class="note info">${esc(t("RigWise 通过 winget 查软件更新。其中 {n} 个软件 winget 没有对应的包，RigWise 查不到它们的新版本：它们由游戏平台、驱动页或软件自己负责更新，状态一栏写着各自怎么更新，鼠标停在上面能看到详细说明。", { n: untracked }))}
@@ -2110,7 +2115,7 @@ function installedTable() {
 }
 
 /** One entry of the installed list: the same name can be installed per machine and per user. */
-function instId(x: InstalledApp) {
+function instId(x: Pick<InstalledApp, "scope" | "x86" | "key_name">) {
   return `${x.scope}|${x.x86 ? 1 : 0}|${x.key_name}`;
 }
 
@@ -2118,6 +2123,7 @@ function uninstStatus(x: InstalledApp) {
   const id = instId(x);
   if (S.job?.task === "uninstall" && S.job.ids.includes(id)) return `<span class="status run">${esc(t("正在卸载"))}</span><div class="meta">${esc(S.job.message)}</div>`;
   const done = S.uninstDone[id];
+  if (done?.left) return `<span class="status warn">${esc(t("还在"))}</span><div class="meta">${esc(done.message)}</div>`;
   if (done) return `<span class="status ${done.ok ? "ok" : "bad"}">${esc(done.ok ? t("完成") : t("没卸掉"))}</span><div class="meta">${esc(done.message)}</div>`;
   if (x.update_id) return `<span class="status warn">${esc(t("有新版"))}</span>`;
   const major = majorFor(x);
@@ -2209,9 +2215,13 @@ async function uninstallApp(id: string) {
   if ((await modal({ title: t("卸载 {name}", { name }), body, ok: t("卸载"), danger: shared })) !== "ok") return;
   startJob("uninstall", t("卸载 {name}", { name }), null, [id], { [id]: name });
   try {
-    const msg = await invoke<string>("uninstall_app", { target: { key_name: x.key_name, scope: x.scope, x86: x.x86 } });
-    S.uninstDone[id] = { ok: true, message: msg };
-    toast(msg, "ok");
+    const r = await invoke<{ message: string; remaining: { key_name: string; scope: string; x86: boolean }[]; leftover: Omit<UninstLeft, "name"> | null }>("uninstall_app", { target: { key_name: x.key_name, scope: x.scope, x86: x.x86 } });
+    S.uninstDone[id] = { ok: true, message: r.message };
+    // the entry is gone but another of the same name stays (uninstall.rs `same_name`): the one
+    // removed may only have been a side record, so the program itself may still be there
+    for (const o of r.remaining) S.uninstDone[instId(o)] = { ok: false, left: true, message: t("刚才卸载的是另一条同名记录，这一条还在：程序本身可能就是它") };
+    toast(r.message, r.remaining.length ? "" : "ok");
+    if (r.leftover) S.uninstLeft = [...S.uninstLeft.filter((l) => l.dir !== r.leftover!.dir), { name, ...r.leftover }];
     // what the uninstaller left behind (dead "Open with" / MuiCache entries, a task or Run entry
     // whose program is gone) shows on the registry and startup pages without a manual rescan
     void scanRegistry();
@@ -2223,6 +2233,17 @@ async function uninstallApp(id: string) {
     await endJob();
     void scanApps();
   }
+}
+
+/** A program folder an uninstall left files in: RigWise deletes none of them (uninstall.rs `Leftover`). */
+function uninstLeftHtml(l: UninstLeft) {
+  const v = { name: l.name, dir: l.dir, n: l.files, size: fmtSize(l.size) };
+  const text = l.at_restart
+    ? t("{name} 已经卸载。它的文件夹 {dir} 里还剩 {n} 个文件（{size}），卸载程序已经安排在重启电脑时删掉它们。", v)
+    : t("{name} 已经卸载，但它的文件夹 {dir} 里还剩 {n} 个文件（{size}）。这是它的卸载程序没有删掉的，机灵不会替它删；用不着的话可以在资源管理器里删掉。", v);
+  return `<div class="note ${l.at_restart ? "info" : "warn"}">${esc(text)}
+    <button class="btn sm" data-act="uninst-left-show" data-id="${esc(l.dir)}">${esc(t("显示"))}</button>
+    <button class="btn sm" data-act="uninst-left-ok" data-id="${esc(l.dir)}">${esc(t("知道了"))}</button></div>`;
 }
 
 /** Where a card app's packages come from: winget-pkgs ids always have a dot, Microsoft Store
@@ -3455,6 +3476,8 @@ document.addEventListener("click", async (ev) => {
     case "ignore-app": void setIgnored(id, true); break;
     case "unignore-app": void setIgnored(id, false); break;
     case "tip-hide": void setTipHidden(id, true); break;
+    case "uninst-left-show": void invoke<string>("uninstall_reveal", { path: id }).then((m) => { if (m) toast(m); }).catch((e) => toast(errText(e), "bad")); break;
+    case "uninst-left-ok": S.uninstLeft = S.uninstLeft.filter((l) => l.dir !== id); render(); break;
     case "crash-show": void invoke<string>("crash_files_reveal", { path: id }).then((m) => { if (m) toast(m); }).catch((e) => toast(errText(e), "bad")); break;
     case "crash-del": void crashDelete(); break;
     case "crash-dismiss": void crashDismiss(Number(id)); break;

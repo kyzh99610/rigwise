@@ -3412,6 +3412,11 @@
   "{name} 的卸载程序放在普通程序也能改动的文件夹里（{dir}），为了安全机灵只用普通权限运行它，但它没能启动（它可能要管理员权限）：{e}。可以在 Windows 设置 → 应用 → 安装的应用 里卸载它": "O desinstalador de {name} está numa pasta que programas comuns podem alterar ({dir}), então por segurança o RigWise o executa só com permissões normais, mas ele não conseguiu iniciar (talvez precise de privilégios de administrador): {e}. Você pode desinstalá-lo em Configurações do Windows → Aplicativos → Aplicativos instalados",
   "{name} 是只给你这个账户装的软件，要用普通权限卸载，但没能启动：{e}。可以在 Windows 设置 → 应用 → 安装的应用 里卸载它": "O {name} está instalado só para a sua conta, então precisa ser desinstalado com permissões normais, mas isso não pôde ser iniciado: {e}. Você pode desinstalá-lo em Configurações do Windows → Aplicativos → Aplicativos instalados",
   "{name} 已经卸载": "{name} foi desinstalado",
+  "卸载 {name}：卸载程序排进了下次重启时删除的清单：{paths}": "Desinstalar {name}: o desinstalador colocou isto na lista para excluir na próxima reinicialização: {paths}",
+  "{msg}。卸载程序还安排了 {n} 个文件（{size}）在下次重启电脑时删除": "{msg}. O desinstalador também deixou {n} {n|arquivo|arquivos} ({size}) para serem excluídos na próxima vez que o PC reiniciar",
+  "{msg}。卸载程序还安排了 {n} 个文件夹在下次重启电脑时删除": "{msg}. O desinstalador também deixou {n} {n|pasta|pastas} para serem excluídas na próxima vez que o PC reiniciar",
+  "{msg}。不过重启后 {dir} 还会留下 {size}：卸载程序没有安排删除里面的这些文件，不空的文件夹 Windows 也不会删，可以手动删掉": "{msg}. Mas depois de reiniciar, {dir} ainda vai ter {size}: o desinstalador não deixou esses arquivos para serem excluídos, e o Windows não exclui uma pasta que não está vazia. Você pode excluí-los manualmente",
+  "{msg}。不过重启后 {dir} 等 {n} 个文件夹还会留下 {size}：卸载程序没有安排删除里面的这些文件，不空的文件夹 Windows 也不会删，可以手动删掉": "{msg}. Mas depois de reiniciar, {n} pastas, entre elas {dir}, ainda vão ter {size}: o desinstalador não deixou esses arquivos para serem excluídos, e o Windows não exclui uma pasta que não está vazia. Você pode excluí-los manualmente",
   "等了 2 小时卸载程序还没结束，机灵不再等了。{name} 还在已安装列表里": "O desinstalador ainda não tinha terminado depois de 2 horas, então o RigWise parou de esperar. O {name} continua na lista de programas instalados",
   "卸载已取消，{name} 还在": "Desinstalação cancelada; o {name} continua instalado",
   "{name} 要重启电脑后才能卸载干净": "O {name} precisa reiniciar o PC para terminar a desinstalação",
@@ -3809,5 +3814,13 @@
   "⚠ Windows 更新重试：{message}": "⚠ Nova tentativa do Windows Update: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Corrigido: instalado direto do catálogo oficial da Microsoft; será concluído depois de reiniciar",
   "⚠ 官方目录直接安装：{message}": "⚠ Instalação direta do catálogo oficial: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tudo o que podia ser feito automaticamente foi tentado e ainda não instala. Último recurso: Configurações → Sistema → Recuperação → “Corrigir problemas usando o Windows Update”, que reinstala a versão atual do Windows mantendo arquivos, aplicativos e configurações (cerca de 1 hora)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tudo o que podia ser feito automaticamente foi tentado e ainda não instala. Último recurso: Configurações → Sistema → Recuperação → “Corrigir problemas usando o Windows Update”, que reinstala a versão atual do Windows mantendo arquivos, aplicativos e configurações (cerca de 1 hora)",
+  "卸载 {name}：{dir} 里还剩 {n} 个文件（{size}），重启电脑时会删掉": "Desinstalando {name}: arquivos restantes em {dir}: {n} ({size}), serão excluídos na próxima reinicialização",
+  "卸载 {name}：{dir} 里还剩 {n} 个文件（{size}）": "Desinstalando {name}: arquivos restantes em {dir}: {n} ({size})",
+  "{name} 已经卸载。它的文件夹 {dir} 里还剩 {n} 个文件（{size}），卸载程序已经安排在重启电脑时删掉它们。": "{name} foi desinstalado. Arquivos restantes na pasta {dir}: {n} ({size}); o desinstalador agendou a exclusão deles para quando o PC reiniciar.",
+  "{name} 已经卸载，但它的文件夹 {dir} 里还剩 {n} 个文件（{size}）。这是它的卸载程序没有删掉的，机灵不会替它删；用不着的话可以在资源管理器里删掉。": "{name} foi desinstalado, mas ainda há arquivos na pasta {dir}: {n} ({size}). O desinstalador dele não os excluiu, e o RigWise não vai excluí-los no lugar dele; se não precisar deles, você pode excluí-los no Explorador de Arquivos.",
+  "还在": "Ainda está aqui",
+  "刚才卸载的是另一条同名记录，这一条还在：程序本身可能就是它": "O que acabou de ser desinstalado era outra entrada com este nome; esta ainda está aqui e pode ser o próprio programa",
+  "卸载 {name}：卸载程序 {exe} 所在的文件夹普通程序也能改，改用 Windows Installer 卸载它指向的安装包 {code}": "Desinstalar {name}: programas sem direitos de administrador podem alterar a pasta do desinstalador {exe}, então o Windows Installer desinstala o pacote para o qual ele aponta, {code}",
+  "{name} 的这条安装记录已经删掉了，但已安装列表里还有 {others}：刚才那条可能只是附带的记录，程序本身还在。要卸载它，请再卸载列表里剩下的那一条": "Esta entrada de {name} foi removida, mas a lista de programas instalados ainda tem {others}: a entrada removida talvez fosse só um registro adicional, e o próprio programa ainda está aí. Para desinstalá-lo, desinstale também a entrada que ficou na lista"
 }

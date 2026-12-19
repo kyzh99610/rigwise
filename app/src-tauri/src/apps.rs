@@ -1071,7 +1071,7 @@ fn update_route(a: &InstalledApp) -> (&'static str, &'static str) {
 
 /// A device or program name without trademark signs, spaces and case: "Intel® Wireless
 /// Bluetooth®" and "Intel(R) Wireless Bluetooth(R)" compare equal.
-fn plain_name(s: &str) -> String {
+pub(crate) fn plain_name(s: &str) -> String {
     let l = s.to_lowercase().replace("(r)", "").replace("(tm)", "");
     l.chars().filter(|c| !matches!(c, '®' | '™' | '©') && !c.is_whitespace()).collect()
 }
