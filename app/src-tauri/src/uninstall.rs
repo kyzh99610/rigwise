@@ -12,6 +12,7 @@
 //! - The elevated app gives an uninstaller a fresh TEMP in its admin-only folder: NSIS and Inno
 //!   uninstallers copy themselves to %TEMP% and run that copy, which a normal-rights program could
 //!   swap in the user's own %TEMP%.
+//! - Every uninstaller starts in System32, not in its own folder, which it could then not delete.
 //! - The uninstaller joins a job object before it runs and RigWise waits until every process it
 //!   started has ended (the NSIS copy outlives the uninstaller that started it), at most 2 h;
 //!   nothing is ever killed.
@@ -116,7 +117,12 @@ fn run_wait(p: &Plan, as_user: bool, temp: Option<&Path>) -> Result<(bool, Optio
     use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation, QueryInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION};
     use windows::Win32::System::Threading::{GetExitCodeProcess, ResumeThread, CREATE_SUSPENDED};
 
-    let dir = p.exe.parent().unwrap_or(Path::new("."));
+    // started in System32, never in its own folder: a process's working folder can't be deleted
+    // while it runs, so Copilot 159's uninstaller (Chromium's setup.exe) deleted every file, could
+    // not delete its empty Installer folder, which its own first process was waiting in, and ended
+    // with 20 (UNINSTALL_FAILED), leaving Copilot\Application\159.0.4402.55\Installer behind
+    let sys32 = PathBuf::from(util::windir()).join("System32");
+    let dir = sys32.as_path();
     let job = unsafe { CreateJobObjectW(None, windows::core::PCWSTR::null()) }.map_err(|e| e.to_string())?;
     let job = crate::elevation::Owned(job);
     // the first process, for its exit code: started with the user's token, or by Command
@@ -287,6 +293,38 @@ mod tests {
         // what can't be uninstalled here
         assert!(protected("Microsoft Edge WebView2 Runtime") && protected("RigWise") && protected("机灵 RigWise"));
         assert!(!protected("RigWiser Tools") && !protected("Google Chrome"));
+    }
+
+    /// A folder that is a running process's working folder can't be deleted (what left Copilot's
+    /// empty Installer folder behind), and an uninstaller now starts in System32 instead of its own.
+    #[test]
+    fn uninstaller_starts_outside_its_folder() {
+        let root = std::env::temp_dir().join(format!("rigwise-uninstall-cwd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = root.join("App").join("Installer");
+        std::fs::create_dir_all(&app).unwrap();
+        let sys32 = PathBuf::from(util::windir()).join("System32");
+        let exe = app.join("setup.exe");
+        std::fs::copy(sys32.join("cmd.exe"), &exe).unwrap();
+        // the cause: an empty folder that a running process works in can't be deleted
+        let held = root.join("held");
+        std::fs::create_dir(&held).unwrap();
+        let mut c = std::process::Command::new(&exe).args(["/c", "ping -n 4 127.0.0.1 >nul"]).current_dir(&held).spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let deleted = std::fs::remove_dir(&held).is_ok();
+        let _ = c.kill();
+        let _ = c.wait();
+        assert!(!deleted, "a running process's working folder was deleted");
+        // the fix: run_wait starts it in System32, so it writes System32 as its working folder
+        let out = root.join("cwd.txt");
+        let p = Plan { exe: exe.clone(), args: format!("/c cd > \"{}\"", out.display()), msi: false };
+        let (ended, code) = run_wait(&p, false, None).unwrap();
+        assert!(ended && code == Some(0), "{ended} {code:?}");
+        let cwd = std::fs::read_to_string(&out).unwrap();
+        assert!(cwd.trim().eq_ignore_ascii_case(&sys32.display().to_string()), "{cwd}");
+        std::fs::remove_file(&exe).unwrap();
+        assert!(std::fs::remove_dir(&app).is_ok(), "its own folder is free once it has ended");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Which machine-wide uninstallers on this PC the elevated app would run (their exe and folder

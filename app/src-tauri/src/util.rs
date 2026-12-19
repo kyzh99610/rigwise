@@ -264,9 +264,12 @@ fn admin_only_sddl_as(s: &str, this_only: bool) -> bool {
         if this_only && f[1].contains("IO") {
             return true;
         }
+        // XA / XD: allow / deny with a condition (Program Files (x86)\Microsoft\Edge and Copilot give
+        // Users a read entry limited to one Store app); a condition only narrows an entry, so its
+        // rights count as if it always applied
         match f[0] {
-            "D" => true,
-            "A" => admin || sddl_rights(f[2]).is_some_and(|r| r & WRITE_RIGHTS == 0),
+            "D" | "XD" => true,
+            "A" | "XA" => admin || sddl_rights(f[2]).is_some_and(|r| r & WRITE_RIGHTS == 0),
             _ => false,
         }
     })
@@ -1420,6 +1423,14 @@ mod stream_tests {
         assert!(!admin_only_sddl_as(sys32, false));
         // users may add files to the folder itself: never
         assert!(!admin_only_sddl_as("O:BAD:AI(A;;FA;;;BA)(A;;0x1301bf;;;BU)", true));
+        // Copilot 159's Installer folder in Program Files (x86)\Microsoft (AERO 15, 2026-12-19):
+        // Users read and run it, one of those entries only for a Store app (XA, with a condition);
+        // owner and permissions only, as sddl_of reads them
+        let copilot = r#"O:SYD:AI(A;ID;0x1200a9;;;S-1-15-3-1024-3635283841-2530182609-996808640-1887759898-3848208603-3313616867-983405619-2501854204)(A;OICIIOID;GXGR;;;S-1-15-3-1024-3635283841-2530182609-996808640-1887759898-3848208603-3313616867-983405619-2501854204)(A;ID;FA;;;SY)(A;OICIIOID;GA;;;SY)(A;OICIID;0x1200a9;;;RC)(XA;OICIID;0x1200a9;;;BU;(WIN://SYSAPPID Contains "Microsoft.MicrosoftOfficeHub_8wekyb3d8bbwe"))(A;OICIID;0x1200a9;;;S-1-15-3-930279079-3258969966-1203931420-3379063298-1496040207-3203565093-3038441310)(A;OICIID;FR;;;BU)(A;OICIID;0x1200a9;;;AC)(A;ID;FA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)(A;CIIOID;GA;;;S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464)(A;ID;FA;;;BA)(A;OICIIOID;GA;;;BA)(A;ID;0x1200a9;;;BU)(A;OICIIOID;GXGR;;;BU)(A;OICIIOID;GA;;;CO)(A;OICIIOID;GXGR;;;AC)(A;ID;0x1200a9;;;S-1-15-2-2)(A;OICIIOID;GXGR;;;S-1-15-2-2)"#;
+        assert!(admin_only_sddl_as(copilot, true));
+        // a conditional entry that lets someone write counts, whatever its condition
+        assert!(!admin_only_sddl_as(r#"O:BAD:P(A;;FA;;;BA)(XA;;FA;;;BU;(WIN://SYSAPPID Contains "x"))"#, true));
+        assert!(admin_only_sddl_as("O:BAD:P(XD;;FA;;;WD;(Member_of {SID(BU)}))(A;;FA;;;BA)", true));
         assert!(!admin_only_sddl(""));
         assert!(!admin_only_sddl("O:BA"));
         assert_eq!(sddl_rights("DCLCRPCR"), Some(0x2 | 0x4 | 0x10 | 0x100));
