@@ -2264,7 +2264,6 @@
   "GDM 关": "GDM off",
   "PCI 配置空间正被其他监控程序占用，稍后再试": "PCI configuration space is in use by another monitoring program. Try again later",
   "AMD 内存控制器（UMC，经 SMN 读取）": "AMD memory controller (UMC, read via SMN)",
-  "主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过；其他 Ryzen 7000 型号没有逐一验证": "Primary timings were checked against the module's EXPO values on a Ryzen 9 7950X3D; other Ryzen 7000 models haven't been individually verified",
   "主要时序已在 Ryzen 9 5980HX 上和内存条的 SPD 数值核对过；其他 Ryzen 5000 型号没有逐一验证": "Primary timings were checked against the module's SPD values on a Ryzen 9 5980HX; other Ryzen 5000 models haven't been individually verified",
   "主要时序已在 Ryzen 7 8700G 上和 HWiNFO 逐项核对过；其他 Ryzen 8000G 型号没有逐一验证": "Primary timings were checked one by one against HWiNFO on a Ryzen 7 8700G; other Ryzen 8000G models haven't been individually verified",
   "主要时序已在 Ryzen 7 9700X 上和 HWiNFO 逐项核对过；其他 Ryzen 9000 型号没有逐一验证": "Primary timings were checked one by one against HWiNFO on a Ryzen 7 9700X; other Ryzen 9000 models haven't been individually verified",
@@ -3771,5 +3770,6 @@
   "⚠ AMD 安装管理器 20 分钟还没装完，机灵不再等它；它装完后可能要重启电脑": "⚠ AMD Install Manager hasn't finished after 20 minutes; RigWise stops waiting for it. It may need a restart once it is done",
   "ℹ AMD 安装管理器接着装的驱动要重启电脑才能生效": "ℹ A driver AMD Install Manager installed afterwards needs a restart to take effect",
   "已更新到 {v}；AMD 安装管理器接着装的驱动要重启电脑才能完成": "Updated to {v}; a driver AMD Install Manager installed afterwards needs a restart to finish",
-  "Windows 更新里的驱动经过微软认证，但不一定是最新版。NVIDIA 和 Intel 的最新版机灵会直接查（Intel 用的是它自己的驱动与支持助理读的那份目录）；AMD 芯片组驱动按 amd.com 上这块主板芯片组的下载页比对，AMD 显卡驱动按 amd.com 上这块显卡（核显按处理器）的驱动页比对。": "Drivers from Windows Update are certified by Microsoft but not always the newest. RigWise checks NVIDIA's and Intel's newest versions itself (for Intel, the same catalog its Driver & Support Assistant reads); AMD chipset drivers are compared with the download page for this board's chipset on amd.com, and AMD graphics drivers with this graphics card's driver page on amd.com (integrated graphics: the processor's page)."
+  "Windows 更新里的驱动经过微软认证，但不一定是最新版。NVIDIA 和 Intel 的最新版机灵会直接查（Intel 用的是它自己的驱动与支持助理读的那份目录）；AMD 芯片组驱动按 amd.com 上这块主板芯片组的下载页比对，AMD 显卡驱动按 amd.com 上这块显卡（核显按处理器）的驱动页比对。": "Drivers from Windows Update are certified by Microsoft but not always the newest. RigWise checks NVIDIA's and Intel's newest versions itself (for Intel, the same catalog its Driver & Support Assistant reads); AMD chipset drivers are compared with the download page for this board's chipset on amd.com, and AMD graphics drivers with this graphics card's driver page on amd.com (integrated graphics: the processor's page).",
+  "主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过，全部时序（包括换向时序）已在 Ryzen 9 7945HX 上和 HWiNFO 逐项核对过；其他 Ryzen 7000 型号没有逐一验证": "Primary timings were checked against the module's EXPO values on a Ryzen 9 7950X3D, and every timing (turnarounds included) against HWiNFO on a Ryzen 9 7945HX; other Ryzen 7000 models haven't been individually verified"
 }

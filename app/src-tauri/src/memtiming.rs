@@ -675,11 +675,12 @@ fn amd(family: u32, model: u32) -> Result<Live, String> {
     let ddr5 = crate::msr::amd_ddr5(family, model);
     let mut live = Live { source: tr!("AMD 内存控制器（UMC，经 SMN 读取）"), ddr: if ddr5 { "DDR5" } else { "DDR4" }.into(), verified: false, ..Default::default() };
     // checked on real hardware: Raphael (Ryzen 7000 desktop, model 60h–6Fh) against the modules'
-    // EXPO values, Cezanne (Ryzen 5000 mobile, 50h–5Fh) against SPD, Phoenix (Ryzen 7 8700G, 75h)
+    // EXPO values, Dragon Range (Ryzen 7045HX, the same model 61h) on a 7945HX against HWiNFO's
+    // Memory Timings window, every timing and the turnarounds on both controllers, Cezanne (Ryzen 5000 mobile, 50h–5Fh) against SPD, Phoenix (Ryzen 7 8700G, 75h)
     // against HWiNFO; Hawk Point (78h–7Fh) has the same Zen 4 UMC; Granite Ridge (Ryzen 9000
     // desktop, family 1Ah model 40h–4Fh) on a 9700X against HWiNFO's memory page
     let checked = match (family, model) {
-        (0x19, 0x60..=0x6F) => Some(tr!("主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过；其他 Ryzen 7000 型号没有逐一验证")),
+        (0x19, 0x60..=0x6F) => Some(tr!("主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过，全部时序（包括换向时序）已在 Ryzen 9 7945HX 上和 HWiNFO 逐项核对过；其他 Ryzen 7000 型号没有逐一验证")),
         (0x19, 0x50..=0x5F) => Some(tr!("主要时序已在 Ryzen 9 5980HX 上和内存条的 SPD 数值核对过；其他 Ryzen 5000 型号没有逐一验证")),
         (0x19, 0x74..=0x7F) => Some(tr!("主要时序已在 Ryzen 7 8700G 上和 HWiNFO 逐项核对过；其他 Ryzen 8000G 型号没有逐一验证")),
         (0x1A, 0x40..=0x4F) => Some(tr!("主要时序已在 Ryzen 7 9700X 上和 HWiNFO 逐项核对过；其他 Ryzen 9000 型号没有逐一验证")),
