@@ -118,7 +118,7 @@ type SpSummary = {
 type SpView = { path: string; size: number; files: number; denied: boolean; own: number; own_files: number; items: SpItem[]; more: number; more_size: number; crumbs: [string, string][] };
 type SpProgress = { files: number; dirs: number; bytes: number; current: string; percent: number };
 type StartupItem = {
-  id: string; kind: string; name: string; command: string; location: string; publisher: string; enabled: boolean; needs_admin: boolean;
+  id: string; kind: string; name: string; command: string; location: string; publisher: string; program?: string; enabled: boolean; needs_admin: boolean;
   start: string; running: boolean; missing: boolean; hint: { level: string; text: string } | null;
 };
 type StartupOutcome = { confirm: string | null; restore_point: string; results: { id: string; name: string; ok: boolean; message: string }[] };
@@ -2067,7 +2067,7 @@ function pageApps() {
   if (untracked)
     h += `<div class="note info">${esc(t("RigWise 通过 winget 查软件更新。其中 {n} 个软件 winget 没有对应的包，RigWise 查不到它们的新版本：它们由游戏平台、驱动页或软件自己负责更新，状态一栏写着各自怎么更新，鼠标停在上面能看到详细说明。", { n: untracked }))}
       <button class="btn sm" data-act="inst-untracked">${esc(S.installedUntracked ? t("显示全部软件") : t("只看这些软件"))}</button></div>`;
-  h += `<div class="toolbar"><input class="search" id="flt" placeholder="${esc(t("搜索软件名或发行商…"))}" value="${esc(S.installedFilter)}"></div>
+  h += `<div class="toolbar"><input class="search" id="flt" placeholder="${esc(t("搜索软件名、发行商或安装文件夹…"))}" value="${esc(S.installedFilter)}"></div>
     <div id="installed-list">${installedTable()}</div>`;
   return h;
 }
@@ -2076,7 +2076,10 @@ function installedTable() {
   const a = S.apps;
   if (!a) return "";
   const f = S.installedFilter.trim().toLowerCase();
-  const rows = a.installed.filter((x) => (!f || x.name.toLowerCase().includes(f) || x.publisher.toLowerCase().includes(f)) && (!S.installedUntracked || x.no_update));
+  // the install folder's name too: "quark" finds 夸克 (%LOCALAPPDATA%\Programs\Quark)
+  const leaf = (p?: string) => (p ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop()!.toLowerCase();
+  const hit = (x: InstalledApp) => [x.name, x.publisher].some((v) => v.toLowerCase().includes(f)) || leaf(x.dir).includes(f);
+  const rows = a.installed.filter((x) => (!f || hit(x)) && (!S.installedUntracked || x.no_update));
   // newest install / largest first; programs without a date or size go last
   const by = S.installedSort;
   if (by === "date") rows.sort((x, y) => (y.install_date || "").localeCompare(x.install_date || ""));
@@ -2918,11 +2921,11 @@ function pageStartup() {
     const st = S.stStatus[i.id];
     return `<tr class="${changed ? "changed" : ""}"><td style="width:58px"><label class="switch" title="${esc(want ? t("开机自动运行") : t("已关闭"))}"><input type="checkbox" data-startup="${esc(i.id)}" ${want ? "checked" : ""} ${busy ? "disabled" : ""}><span></span></label></td>
       <td><div class="name">${esc(i.name)}${KIND[i.kind] ? ` <span class="tag">${esc(KIND[i.kind])}</span>` : ""}${i.needs_admin && !S.sys?.is_admin ? ` <span class="tag">${esc(t("需要管理员"))}</span>` : ""}</div>
-        <div class="meta ellipsis" title="${esc(i.command || i.location)}">${esc(i.publisher || t("未知发布者"))} · <span class="mono">${esc(i.command || i.location)}</span></div>${hint}</td>
+        <div class="meta ellipsis" title="${esc(i.command || i.location)}">${i.program ? `${esc(t("属于 {p}", { p: i.program }))} · ` : ""}${esc(i.publisher || t("未知发布者"))} · <span class="mono">${esc(i.command || i.location)}</span></div>${hint}</td>
       <td style="width:150px">${st ? statusHtml(st) : `<div class="meta">${state}</div>${changed ? `<span class="tag ${want ? "" : "warn"}" style="margin-left:0">${esc(want ? t("将打开") : t("将关闭"))}</span>` : ""}`}</td></tr>`;
   };
   const q = S.stFilter.trim().toLowerCase();
-  const match = (i: StartupItem) => !q || [i.name, i.publisher, i.command, i.location].some((x) => (x ?? "").toLowerCase().includes(q));
+  const match = (i: StartupItem) => !q || [i.name, i.publisher, i.program, i.command, i.location].some((x) => (x ?? "").toLowerCase().includes(q));
   const shown = S.st.filter(match);
   if (!shown.length) h += `<div class="panel empty">${esc(t("没有匹配的开机启动项"))}</div>`;
   const groups: [string, string, StartupItem[]][] = [

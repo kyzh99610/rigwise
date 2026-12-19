@@ -381,7 +381,6 @@
   "已忽略的软件（{n}）": "Ignorierte Programme ({n})",
   "取消忽略": "Nicht mehr ignorieren",
   "这台电脑上的全部软件（{n}）": "Alle Programme auf diesem PC ({n})",
-  "搜索软件名或发行商…": "Programmname oder Herausgeber suchen…",
   "点一下按这一列排序": "Klicken, um nach dieser Spalte zu sortieren",
   "版本": "Version",
   "安装日期": "Installiert am",
@@ -3733,5 +3732,7 @@
   "主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过，全部时序（包括换向时序）已在 Ryzen 9 7945HX 上和 HWiNFO 逐项核对过；其他 Ryzen 7000 型号没有逐一验证": "Die Haupt-Timings wurden auf einem Ryzen 9 7950X3D mit den EXPO-Werten der Speichermodule abgeglichen, alle Timings (einschließlich Turnarounds) auf einem Ryzen 9 7945HX mit HWiNFO; andere Ryzen-7000-Modelle wurden nicht einzeln geprüft",
   "这块主板的 BIOS 不写出 AGESA 版本。按 {maker} 的 BIOS 更新说明，BIOS {since} 起带 {pi}，上面的对照按这个版本判断。": "Das BIOS dieser Hauptplatine meldet keine AGESA-Version. Laut den BIOS-Versionshinweisen von {maker} enthält BIOS {since} und neuer {pi}; der Abgleich oben richtet sich nach dieser Version.",
   "AGESA {v}（按 BIOS 更新说明）": "AGESA {v} (laut BIOS-Versionshinweisen)",
-  "{v}（按 BIOS 更新说明）": "{v} (laut BIOS-Versionshinweisen)"
+  "{v}（按 BIOS 更新说明）": "{v} (laut BIOS-Versionshinweisen)",
+  "搜索软件名、发行商或安装文件夹…": "Nach Name, Herausgeber oder Installationsordner suchen…",
+  "属于 {p}": "Gehört zu {p}"
 }

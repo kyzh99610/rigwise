@@ -49,6 +49,8 @@ pub struct Item {
     pub location: String,
     /// company name from the program's version information, else its valid signature's signer
     pub publisher: String,
+    /// the installed program it belongs to (uninstall entry's name), empty when none fits
+    pub program: String,
     /// the program file `publisher` was looked up in
     #[serde(skip)]
     file: Option<String>,
@@ -105,6 +107,7 @@ pub fn scan() -> Vec<Item> {
     scan_tasks(&mut v);
     scan_services(&mut v);
     fill_signers(&mut v);
+    fill_programs(&mut v);
     let hw = Hardware::detect();
     for it in &mut v {
         it.hint = hint_for(it, &hw);
@@ -128,7 +131,7 @@ pub fn scan() -> Vec<Item> {
 /// NZXT CAM's service and SONiX's DDR lighting service. A script run by wscript and the like has
 /// no `file` and stays without a publisher (the host's signature is Microsoft's).
 fn fill_signers(v: &mut [Item]) {
-    let idx: Vec<usize> = v.iter().enumerate().filter(|(_, i)| i.publisher.is_empty() && !i.missing && i.file.is_some()).map(|(k, _)| k).collect();
+    let idx: Vec<usize> = v.iter().enumerate().filter(|(_, i)| (i.publisher.is_empty() || placeholder_company(&i.publisher)) && !i.missing && i.file.is_some()).map(|(k, _)| k).collect();
     if idx.is_empty() {
         return;
     }
@@ -142,6 +145,93 @@ fn fill_signers(v: &mut [Item]) {
             v[k].publisher = s.signer;
         }
     }
+}
+
+/// "The Chromium Authors": the company name in Chromium's source, which browsers and updaters built
+/// on it often keep, so it names nobody. Quark (BD790i, 2026-12-19): quark.exe says "The Quark
+/// Authors", its updater "The Chromium Authors", both signed by ALIBABA (CHINA) NETWORK TECHNOLOGY
+/// CO.,LTD.; `fill_signers` shows that signer instead (the placeholder stays when there is none).
+fn placeholder_company(c: &str) -> bool {
+    let c = c.trim().to_ascii_lowercase();
+    c.starts_with("the ") && c.ends_with(" authors")
+}
+
+/// Lower case, backslashes, no quotes or trailing separator.
+fn norm_path(p: &str) -> String {
+    p.trim().trim_matches('"').replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+/// An uninstall entry's install folder, for `program_for`.
+struct Owner {
+    /// as `norm_path` gives it
+    dir: String,
+    /// the entry's name; empty for an entry the programs list hides (it claims its files for nobody)
+    name: String,
+    /// another entry's folder lies inside it (a vendor folder such as "Program Files (x86)\Intel",
+    /// or Steam's with its games): it claims only the files directly in it
+    shared: bool,
+}
+
+/// Which installed program each item belongs to, from the uninstall entries' folders, so an item
+/// named only by its registry value ("quark") or a vendor's updater says whose it is.
+fn fill_programs(v: &mut [Item]) {
+    if v.iter().all(|i| i.file.is_none()) {
+        return;
+    }
+    let mut owners: Vec<Owner> = crate::apps::installed_apps()
+        .into_iter()
+        .filter(|a| !a.dir.is_empty() && !crate::apps::is_shared_dir(&a.dir))
+        .map(|a| Owner { dir: norm_path(&a.dir), name: a.name, shared: false })
+        .chain(crate::apps::hidden_install_dirs().iter().map(|d| Owner { dir: norm_path(d), name: String::new(), shared: false }))
+        .collect();
+    mark_shared(&mut owners);
+    let local = util::env("LOCALAPPDATA");
+    let roots: Vec<String> = [local.clone(), format!("{local}\\Programs"), util::env("APPDATA"), util::env("ProgramFiles"), util::env("ProgramFiles(x86)"), util::env("ProgramData")]
+        .iter()
+        .filter(|r| r.len() > 3 && !r.starts_with('\\'))
+        .map(|r| norm_path(r))
+        .collect();
+    for it in v.iter_mut() {
+        if let Some(f) = it.file.as_deref() {
+            it.program = program_for(&norm_path(&util::expand_env(f)), &owners, &roots).unwrap_or_default();
+        }
+    }
+}
+
+fn mark_shared(owners: &mut [Owner]) {
+    let dirs: Vec<String> = owners.iter().map(|o| o.dir.clone()).collect();
+    for o in owners.iter_mut() {
+        let inner = format!("{}\\", o.dir);
+        o.shared = dirs.iter().any(|d| d.starts_with(&inner));
+    }
+}
+
+/// The program whose folder holds `file` (the most specific folder; a shared folder only for files
+/// directly in it; a hidden entry's folder for nobody); else, for a program's own helper in a
+/// folder beside it, the one program whose (not shared) folder sits directly under one of `roots`
+/// and whose folder name (5 characters or more) starts the name of the folder `file` sits in under
+/// a root: Quark is %LOCALAPPDATA%\Programs\Quark and its updater %LOCALAPPDATA%\QuarkUpdater\….
+/// All paths as `norm_path` gives them.
+fn program_for(file: &str, owners: &[Owner], roots: &[String]) -> Option<String> {
+    let holder = owners
+        .iter()
+        .filter(|o| file.strip_prefix(&format!("{}\\", o.dir)).is_some_and(|rest| !o.shared || !rest.contains('\\')))
+        .max_by_key(|o| o.dir.len());
+    if let Some(o) = holder {
+        return (!o.name.is_empty()).then(|| o.name.clone());
+    }
+    // the part below the deepest root ("quarkupdater\…" below %LOCALAPPDATA%, "quark" below its Programs)
+    let under = |p: &str| roots.iter().filter_map(|r| p.strip_prefix(&format!("{r}\\"))).min_by_key(|rest| rest.len()).map(str::to_string);
+    let top = under(file)?.split('\\').next().filter(|t| !t.is_empty())?.to_string();
+    let mut names: Vec<&String> = owners
+        .iter()
+        .filter(|o| !o.name.is_empty() && !o.shared)
+        .filter(|o| under(&o.dir).is_some_and(|rest| !rest.contains('\\') && rest.chars().count() >= 5 && top.starts_with(&rest)))
+        .map(|o| &o.name)
+        .collect();
+    names.sort();
+    names.dedup();
+    (names.len() == 1).then(|| names[0].clone())
 }
 
 /// Graphics-card tuning programs that start with Windows (enabled Run entries, Startup-folder
@@ -236,6 +326,7 @@ fn scan_run(out: &mut Vec<Item>) {
                 publisher: exe.as_deref().map(company).unwrap_or_default(),
                 missing: exe.as_deref().is_some_and(|e| !exists(e, wow)),
                 file: exe.clone(),
+                program: String::new(),
                 crash: None,
                 command: cmd,
                 location: format!(r"{}\{key}", hive_text(hive)),
@@ -274,6 +365,7 @@ fn scan_folders(out: &mut Vec<Item>) {
                 publisher: target.as_deref().map(company).unwrap_or_default(),
                 missing: target.as_deref().is_some_and(|t| !exists(t, false)),
                 file: target.clone(),
+                program: String::new(),
                 crash: None,
                 command: target.unwrap_or_else(|| path.to_string_lossy().to_string()),
                 location: path.to_string_lossy().to_string(),
@@ -387,6 +479,7 @@ unsafe fn task_item(t: &IRegisteredTask, sid: &str) -> Option<Item> {
             publisher: exe_path.as_deref().map(company).unwrap_or_default(),
             missing: exe_path.as_deref().is_some_and(|e| !exists(e, false)),
             file: exe_path.clone(),
+            program: String::new(),
             crash: task_crash(t),
             command: if args.is_empty() { exe } else { format!("{exe} {args}") },
             location: path,
@@ -575,6 +668,7 @@ fn scan_services(out: &mut Vec<Item>) {
             running: scm.is_some_and(|m| service_running(m, &name)),
             missing: !exists(&exe, false),
             file: Some(exe),
+            program: String::new(),
             // one stop alone happens when an installer ends the service during an update
             crash: crashes.get(&name.to_lowercase()).filter(|c| c.count >= 2).cloned(),
             hint: None,
@@ -1003,6 +1097,47 @@ fn set_service(name: &str, enable: bool) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn chromium_placeholder_names_nobody() {
+        assert!(placeholder_company("The Chromium Authors"));
+        assert!(placeholder_company("The Quark Authors"));
+        assert!(!placeholder_company("Google LLC"));
+        assert!(!placeholder_company("Authors Inc."));
+    }
+
+    #[test]
+    fn startup_items_find_their_program() {
+        let roots: Vec<String> = [r"C:\Users\u\AppData\Local", r"C:\Users\u\AppData\Local\Programs", r"C:\Program Files", r"C:\Program Files (x86)"].iter().map(|r| norm_path(r)).collect();
+        let own = |d: &str, n: &str| Owner { dir: norm_path(d), name: n.to_string(), shared: false };
+        let mut owners = vec![
+            own(r"C:\Users\u\AppData\Local\Programs\Quark", "夸克"),
+            own(r"C:\Program Files\NVIDIA Corporation\NVIDIA App", "NVIDIA App"),
+            own(r"C:\Program Files\Git\", "Git"),
+            // BD790i: Intel's Bluetooth package names the vendor folder, DSA's visible entry none,
+            // its hidden MSI the real one
+            own(r"C:\Program Files (x86)\Intel\", "Intel(R) Wireless Bluetooth(R)"),
+            own(r"C:\Program Files (x86)\Intel\Driver and Support Assistant\", ""),
+            own(r"C:\Program Files (x86)\Steam", "Steam"),
+            own(r"C:\Program Files (x86)\Steam\steamapps\common\Some Game", "Some Game"),
+        ];
+        mark_shared(&mut owners);
+        let f = |p: &str| program_for(&norm_path(p), &owners, &roots);
+        assert_eq!(f(r"C:\Users\u\AppData\Local\Programs\Quark\quark.exe").as_deref(), Some("夸克"));
+        // its updater beside it
+        assert_eq!(f(r"C:\Users\u\AppData\Local\QuarkUpdater\QuarkUpdater\1.0.0.23\updater.exe").as_deref(), Some("夸克"));
+        assert_eq!(f(r"C:\Program Files\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe").as_deref(), Some("NVIDIA App"));
+        assert_eq!(f(r"C:\Program Files\Git\cmd\git.exe").as_deref(), Some("Git"));
+        assert_eq!(f(r"C:\Program Files (x86)\Intel\Driver and Support Assistant\x86\DSAService.exe"), None);
+        assert_eq!(f(r"C:\Program Files (x86)\Intel\Other Tool\tool.exe"), None);
+        assert_eq!(f(r"C:\Program Files (x86)\IntelligentThing\x.exe"), None);
+        assert_eq!(f(r"C:\Program Files (x86)\Steam\steam.exe").as_deref(), Some("Steam"));
+        assert_eq!(f(r"C:\Program Files (x86)\Steam\steamapps\common\Some Game\game.exe").as_deref(), Some("Some Game"));
+        // a vendor folder isn't the program's, and short folder names don't match by prefix
+        assert_eq!(f(r"C:\Program Files\NVIDIA Corporation\NvContainer\nvcontainer.exe"), None);
+        assert_eq!(f(r"C:\Program Files\GitHub CLI\gh.exe"), None);
+        assert_eq!(f(r"D:\Tools\quark.exe"), None);
+    }
+
     fn item(command: &str, location: &str) -> Item {
         Item {
             id: "x".into(),
@@ -1017,6 +1152,7 @@ mod tests {
             running: false,
             missing: false,
             file: None,
+            program: String::new(),
             crash: None,
             hint: None,
         }
@@ -1171,12 +1307,13 @@ mod tests {
         println!("{:?}", Hardware::detect());
         for i in &v {
             println!(
-                "{:7} {:5} {:8} {:40} | {:30} | {}",
+                "{:7} {:5} {:8} {:40} | {:30} | [{}] {}",
                 i.kind,
                 if i.enabled { "on" } else { "off" },
                 i.start,
                 i.name,
                 i.publisher,
+                i.program,
                 i.hint.as_ref().map(|h| format!("[{}] {}", h.level, h.text)).unwrap_or_default()
             );
         }

@@ -381,7 +381,6 @@
   "已忽略的软件（{n}）": "Ignored apps ({n})",
   "取消忽略": "Stop ignoring",
   "这台电脑上的全部软件（{n}）": "All apps on this PC ({n})",
-  "搜索软件名或发行商…": "Search by app name or publisher…",
   "点一下按这一列排序": "Click to sort by this column",
   "版本": "Version",
   "安装日期": "Install date",
@@ -3733,5 +3732,7 @@
   "主要时序已在 Ryzen 9 7950X3D 上和内存条的 EXPO 数值核对过，全部时序（包括换向时序）已在 Ryzen 9 7945HX 上和 HWiNFO 逐项核对过；其他 Ryzen 7000 型号没有逐一验证": "Primary timings were checked against the module's EXPO values on a Ryzen 9 7950X3D, and every timing (turnarounds included) against HWiNFO on a Ryzen 9 7945HX; other Ryzen 7000 models haven't been individually verified",
   "这块主板的 BIOS 不写出 AGESA 版本。按 {maker} 的 BIOS 更新说明，BIOS {since} 起带 {pi}，上面的对照按这个版本判断。": "This board's BIOS doesn't report its AGESA version. By {maker}'s BIOS release notes, BIOS {since} and later carry {pi}; the comparison above uses that version.",
   "AGESA {v}（按 BIOS 更新说明）": "AGESA {v} (from the BIOS release notes)",
-  "{v}（按 BIOS 更新说明）": "{v} (from the BIOS release notes)"
+  "{v}（按 BIOS 更新说明）": "{v} (from the BIOS release notes)",
+  "搜索软件名、发行商或安装文件夹…": "Search by name, publisher or install folder…",
+  "属于 {p}": "Part of {p}"
 }

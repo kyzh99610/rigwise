@@ -395,6 +395,33 @@ fn extra_in_use_dirs(id: &str) -> Vec<PathBuf> {
     }
 }
 
+/// Install folders of the uninstall entries `installed_apps` leaves out (SystemComponent, child
+/// entries, updates): a bundle's hidden MSI often names the real folder, e.g. Intel DSA's MSI
+/// "C:\Program Files (x86)\Intel\Driver and Support Assistant\" while its visible bundle entry names none.
+pub(crate) fn hidden_install_dirs() -> Vec<String> {
+    let mut out = Vec::new();
+    for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        for path in [UNINSTALL, UNINSTALL_WOW] {
+            let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ) else { continue };
+            for key_name in root.enum_keys().flatten() {
+                let Ok(k) = root.open_subkey_with_flags(&key_name, KEY_READ) else { continue };
+                let rt = reg_str(&k, "ReleaseType").to_lowercase();
+                let hidden = reg_str(&k, "DisplayName").is_empty()
+                    || reg_u32(&k, "SystemComponent") == 1
+                    || !reg_str(&k, "ParentKeyName").is_empty()
+                    || rt.contains("update")
+                    || rt.contains("hotfix")
+                    || rt.contains("service pack");
+                let dir = reg_str(&k, "InstallLocation").trim_matches('"').to_string();
+                if hidden && !dir.is_empty() && !is_shared_dir(&dir) {
+                    out.push(dir);
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn installed_apps() -> Vec<InstalledApp> {
     let roots = [
         (HKEY_LOCAL_MACHINE, UNINSTALL, "machine", false),
