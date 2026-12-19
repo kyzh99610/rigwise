@@ -3789,5 +3789,9 @@
   "winget 错误 0x{code}": "Error de winget 0x{code}",
   "这块主板的 BIOS 不写出 AGESA 版本。按 {maker} 的 BIOS 更新说明，BIOS {since} 起带 {pi}，上面的对照按这个版本判断。": "El BIOS de esta placa base no indica su versión de AGESA. Según las notas de versión del BIOS de {maker}, el BIOS {since} y posteriores incluyen {pi}; la comparación de arriba se basa en esa versión.",
   "AGESA {v}（按 BIOS 更新说明）": "AGESA {v} (según las notas de versión del BIOS)",
-  "{v}（按 BIOS 更新说明）": "{v} (según las notas de versión del BIOS)"
+  "{v}（按 BIOS 更新说明）": "{v} (según las notas de versión del BIOS)",
+  "{name}：新版本 {staged} 已经装好，开着的还是 {running}，关掉再打开后换上": "{name}: la nueva versión {staged} está instalada, el navegador abierto sigue en {running}; cambia al cerrarlo y volver a abrirlo",
+  "ℹ {name} 还开着，用的仍是旧版本 {old}：新版本 {v} 已经放在旁边，关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”）才会换上": "ℹ {name} sigue abierto y ejecuta la versión anterior {old}: la nueva versión {v} ya está al lado y entra en uso cuando cierres todas las ventanas de {name} y lo vuelvas a abrir (o pulses «Reiniciar» en su página «Información»)",
+  "已更新到 {v}，关掉 {name} 再打开后生效": "Actualizado a {v}; cierra {name} y vuelve a abrirlo para usarla",
+  "{name} 的新版本 {staged} 已经装好，但开着的还是 {running}：关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”），才会用上新版本。": "La nueva versión {staged} de {name} está instalada, pero el navegador abierto sigue en {running}: cierra todas las ventanas de {name} y vuelve a abrirlo (o pulsa «Reiniciar» en su página «Información») para usar la nueva versión."
 }
