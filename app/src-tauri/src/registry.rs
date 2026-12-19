@@ -408,7 +408,7 @@ pub fn scan(s: &Settings) -> Vec<RegIssue> {
 
 // ------------------------------------------------------------------ backup + fix + restore
 
-fn split_key(full: &str) -> Option<(winreg::HKEY, String)> {
+pub(crate) fn split_key(full: &str) -> Option<(winreg::HKEY, String)> {
     let (h, rest) = full.split_once('\\')?;
     let hive = match h {
         "HKEY_LOCAL_MACHINE" => HKEY_LOCAL_MACHINE,
@@ -487,7 +487,7 @@ fn backup_roots() -> Vec<(PathBuf, bool)> {
 
 /// A new, empty backup folder named after the time (with milliseconds). `create_dir` fails if
 /// the folder already exists, so two runs can never write into the same folder.
-fn new_backup_dir() -> Result<PathBuf, String> {
+pub(crate) fn new_backup_dir() -> Result<PathBuf, String> {
     let root = backup_root().ok_or_else(|| tr!("机灵自己的数据文件夹权限没设置好，为了安全没有改注册表"))?;
     fs::create_dir_all(&root).map_err(|e| tr!("建不了备份文件夹：{e}", e))?;
     let base = util::stamp_ms();
@@ -517,6 +517,172 @@ fn row_count<'a>(issues: impl IntoIterator<Item = &'a RegIssue>) -> usize {
 fn backup_rows(dir: &Path) -> Option<usize> {
     let v: Vec<RegIssue> = serde_json::from_str(&fs::read_to_string(dir.join("index.json")).ok()?).ok()?;
     (!v.is_empty()).then(|| row_count(&v))
+}
+
+/// Back up a whole key with reg.exe (every value type and sub-key) and make sure the file is on
+/// disk before anything is deleted, also if the PC freezes right after.
+pub(crate) fn export_key(key: &str, file: &Path) -> Result<(), String> {
+    let f = file.to_string_lossy().to_string();
+    let o = util::run("reg.exe", &["export", key, &f, "/y"], Duration::from_secs(60))?;
+    if !o.ok() || !file.exists() || util::flush_file(file).is_err() {
+        return Err(tr!("备份失败，为安全起见没有删除"));
+    }
+    Ok(())
+}
+
+/// A key opened on itself (REG_OPTION_OPEN_LINK: a registry link is opened, not followed).
+struct KeyOnItself(windows::Win32::System::Registry::HKEY);
+
+impl Drop for KeyOnItself {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::System::Registry::RegCloseKey(self.0);
+        }
+    }
+}
+
+impl KeyOnItself {
+    fn open(parent: windows::Win32::System::Registry::HKEY, sub: &str) -> Option<KeyOnItself> {
+        use windows::Win32::System::Registry::{HKEY, KEY_READ, REG_OPTION_OPEN_LINK, RegOpenKeyExW};
+        let mut h = HKEY::default();
+        let r = unsafe { RegOpenKeyExW(parent, &windows::core::HSTRING::from(sub), Some(REG_OPTION_OPEN_LINK.0), KEY_READ, &mut h) };
+        r.is_ok().then_some(KeyOnItself(h))
+    }
+
+    /// A registry link holds its target in the value SymbolicLinkValue, of type REG_LINK.
+    fn is_link(&self) -> bool {
+        use windows::Win32::System::Registry::{REG_LINK, REG_VALUE_TYPE, RegQueryValueExW};
+        let mut ty = REG_VALUE_TYPE(0);
+        let mut size = 0u32;
+        let r = unsafe { RegQueryValueExW(self.0, windows::core::w!("SymbolicLinkValue"), None, Some(&mut ty), None, Some(&mut size)) };
+        r.is_ok() && ty == REG_LINK
+    }
+
+    /// Only SYSTEM, Administrators and TrustedInstaller can change it (`util::admin_only_key_sddl`).
+    fn admin_only(&self) -> bool {
+        use windows::Win32::Foundation::{HLOCAL, LocalFree};
+        use windows::Win32::Security::Authorization::{ConvertSecurityDescriptorToStringSecurityDescriptorW, SDDL_REVISION_1};
+        use windows::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+        use windows::Win32::System::Registry::RegGetKeySecurity;
+        use windows::core::PWSTR;
+        let info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+        let mut len = 0u32;
+        let _ = unsafe { RegGetKeySecurity(self.0, info, None, &mut len) };
+        if len == 0 || len > 1 << 20 {
+            return false;
+        }
+        let mut buf = vec![0u8; len as usize];
+        let sd = PSECURITY_DESCRIPTOR(buf.as_mut_ptr() as *mut _);
+        if unsafe { RegGetKeySecurity(self.0, info, Some(sd), &mut len) }.is_err() {
+            return false;
+        }
+        let mut text = PWSTR::null();
+        if unsafe { ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, info, &mut text, None) }.is_err() {
+            return false;
+        }
+        let s = unsafe { text.to_string() }.unwrap_or_default();
+        unsafe { LocalFree(Some(HLOCAL(text.0 as *mut core::ffi::c_void))) };
+        util::admin_only_key_sddl(&s)
+    }
+
+    /// Every key below this one is no link and, with `machine`, admin-only; at most `left` keys.
+    fn tree_ok(&self, machine: bool, left: &mut usize) -> bool {
+        use windows::Win32::System::Registry::RegEnumKeyExW;
+        let mut i = 0u32;
+        loop {
+            let mut name = [0u16; 256];
+            let mut n = name.len() as u32;
+            let r = unsafe { RegEnumKeyExW(self.0, i, Some(windows::core::PWSTR(name.as_mut_ptr())), &mut n, None, None, None, None) };
+            if r == windows::Win32::Foundation::ERROR_NO_MORE_ITEMS {
+                return true;
+            }
+            if r.is_err() || *left == 0 {
+                return false;
+            }
+            *left -= 1;
+            let child = String::from_utf16_lossy(&name[..n as usize]);
+            let Some(k) = KeyOnItself::open(self.0, &child) else { return false };
+            if k.is_link() || (machine && !k.admin_only()) || !k.tree_ok(machine, left) {
+                return false;
+            }
+            i += 1;
+        }
+    }
+}
+
+/// The elevated app deletes with its own rights, and RegDeleteTreeW, like every open of a key path,
+/// follows a registry link. In a key a normal-rights program may change (old programs give Users
+/// full control of their HKLM key), that program could add a link to HKLM\SYSTEM\…\Services, and
+/// deleting the key would empty that instead; the .reg backup wouldn't bring it back (review of the
+/// leftovers cleaning, 2026-12-19). So before an elevated delete every key on the way, opened on
+/// itself, and for a whole key every key below it, must be no link, and under HKEY_LOCAL_MACHINE
+/// changeable by SYSTEM, Administrators and TrustedInstaller only: then nobody else can put a link
+/// there between this check and the delete. Other hives are checked for links only.
+pub(crate) fn safe_to_delete(full: &str, tree: bool) -> Result<(), String> {
+    if !util::is_admin() {
+        return Ok(());
+    }
+    check_keys(full, tree)
+}
+
+fn check_keys(full: &str, tree: bool) -> Result<(), String> {
+    use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS};
+    let (h, rest) = full.split_once('\\').ok_or_else(|| tr!("键路径不对"))?;
+    let (root, machine) = match h {
+        "HKEY_LOCAL_MACHINE" => (HKEY_LOCAL_MACHINE, true),
+        "HKEY_CURRENT_USER" => (HKEY_CURRENT_USER, false),
+        "HKEY_CLASSES_ROOT" => (HKEY_CLASSES_ROOT, false),
+        "HKEY_USERS" => (HKEY_USERS, false),
+        _ => return Err(tr!("键路径不对")),
+    };
+    let refuse = || tr!("{key} 普通程序也能改，或者里面有注册表链接：机灵不以管理员身份删它", key = full);
+    let mut path = String::new();
+    let mut last = None;
+    for part in rest.split('\\').filter(|p| !p.is_empty()) {
+        if !path.is_empty() {
+            path.push('\\');
+        }
+        path.push_str(part);
+        let k = KeyOnItself::open(root, &path).ok_or_else(refuse)?;
+        if k.is_link() || (machine && !k.admin_only()) {
+            return Err(refuse());
+        }
+        last = Some(k);
+    }
+    let k = last.ok_or_else(|| tr!("键路径不对"))?;
+    if tree && !k.tree_ok(machine, &mut 100_000) {
+        return Err(refuse());
+    }
+    Ok(())
+}
+
+/// Back up one item into `file` (a whole key with reg.exe, a value as a .reg line), flush the backup
+/// to disk, then delete it. Err((message, None)) = nothing was deleted; Err((message, Some(note))) = a
+/// delete was attempted, so the backup must stay (the note is marked with `tk!`, translated when shown).
+pub(crate) fn backup_and_delete(i: &RegIssue, hive: winreg::HKEY, sub: &str, file: &Path) -> Result<(), (String, Option<&'static str>)> {
+    safe_to_delete(&i.key, i.value.is_none()).map_err(|e| (e, None))?;
+    match &i.value {
+        None => {
+            export_key(&i.key, file).map_err(|e| (e, None))?;
+            let (parent, leaf) = sub.rsplit_once('\\').ok_or_else(|| (tr!("键路径不对"), None))?;
+            let p = RegKey::predef(hive)
+                .open_subkey_with_flags(parent, KEY_ALL_ACCESS)
+                .map_err(|e| (tr!("打不开上级键：{e}", e), None))?;
+            // RegDeleteTreeW is not atomic: a failure can leave the key half deleted
+            p.delete_subkey_all(leaf).map_err(|e| (tr!("删除失败：{e}", e), Some(tk!("可能删了一部分，备份已保留，可以还原"))))
+        }
+        Some(vname) => {
+            if vname.contains(['\r', '\n', '\0']) {
+                return Err((tr!("值的名字里有换行符，备份不了，为安全起见没有删除"), None));
+            }
+            let k = RegKey::predef(hive)
+                .open_subkey_with_flags(sub, KEY_ALL_ACCESS)
+                .map_err(|e| (tr!("打不开键：{e}", e), None))?;
+            let v = k.get_raw_value(vname).map_err(|e| (tr!("读不到值：{e}", e), None))?;
+            write_reg_file(file, &format!("[{}]\r\n{}\r\n", i.key, reg_line(vname, &v))).map_err(|e| (e, None))?;
+            k.delete_value(vname).map_err(|e| (tr!("删除失败：{e}", e), Some(tk!("备份已保留，可以还原"))))
+        }
+    }
 }
 
 pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
@@ -565,38 +731,7 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
         };
         let fname = format!("{:04}_{}.reg", n + 1, i.category);
         let file = dir.join(&fname);
-        // Err((message, None)) = nothing was deleted; Err((message, Some(note))) = a delete was
-        // attempted, so the backup must stay (the note is marked with `tk!`, translated when shown)
-        let outcome: Result<(), (String, Option<&str>)> = (|| {
-            match &i.value {
-                None => {
-                    // back up the whole key with reg.exe (handles every value type and sub-key)
-                    let f = file.to_string_lossy().to_string();
-                    let o = util::run("reg.exe", &["export", &i.key, &f, "/y"], Duration::from_secs(60)).map_err(|e| (e, None))?;
-                    // the backup must be on disk before the key goes, also if the PC freezes right after
-                    if !o.ok() || !file.exists() || util::flush_file(&file).is_err() {
-                        return Err((tr!("备份失败，为安全起见没有删除"), None));
-                    }
-                    let (parent, leaf) = sub.rsplit_once('\\').ok_or_else(|| (tr!("键路径不对"), None))?;
-                    let p = RegKey::predef(hive)
-                        .open_subkey_with_flags(parent, KEY_ALL_ACCESS)
-                        .map_err(|e| (tr!("打不开上级键：{e}", e), None))?;
-                    // RegDeleteTreeW is not atomic: a failure can leave the key half deleted
-                    p.delete_subkey_all(leaf).map_err(|e| (tr!("删除失败：{e}", e), Some(tk!("可能删了一部分，备份已保留，可以还原"))))
-                }
-                Some(vname) => {
-                    if vname.contains(['\r', '\n', '\0']) {
-                        return Err((tr!("值的名字里有换行符，备份不了，为安全起见没有删除"), None));
-                    }
-                    let k = RegKey::predef(hive)
-                        .open_subkey_with_flags(&sub, KEY_ALL_ACCESS)
-                        .map_err(|e| (tr!("打不开键：{e}", e), None))?;
-                    let v = k.get_raw_value(vname).map_err(|e| (tr!("读不到值：{e}", e), None))?;
-                    write_reg_file(&file, &format!("[{}]\r\n{}\r\n", i.key, reg_line(vname, &v))).map_err(|e| (e, None))?;
-                    k.delete_value(vname).map_err(|e| (tr!("删除失败：{e}", e), Some(tk!("备份已保留，可以还原"))))
-                }
-            }
-        })();
+        let outcome = backup_and_delete(i, hive, &sub, &file);
         match outcome {
             Ok(()) => {
                 kept += 1;
@@ -687,8 +822,25 @@ pub fn restore(name: &str) -> Result<String, String> {
         .collect();
     files.sort();
     let (mut ok, mut bad) = (0, 0);
+    let mut notes: Vec<String> = Vec::new();
+    let elevated = own_rights && util::is_admin();
     for f in &files {
         let fs_ = f.to_string_lossy().to_string();
+        // a service the elevated app imports runs its ImagePath as SYSTEM: only when that program's
+        // folder is there and only administrators can change it (leftovers.rs `admin_folder`)
+        if elevated {
+            let risky: Vec<(String, String)> = crate::leftovers::services_in_reg(f)
+                .into_iter()
+                .filter(|(_, image)| !crate::leftovers::program_folder(image).is_some_and(|d| crate::leftovers::admin_folder(&d)))
+                .collect();
+            if !risky.is_empty() {
+                bad += 1;
+                for (name, image) in risky {
+                    notes.push(tr!("服务 {name} 没有还原：它的程序 {image} 所在的文件夹已经不在了，或者普通程序也能改，用管理员权限把它建回去会让放到那里的任何程序以系统权限运行", name, image));
+                }
+                continue;
+            }
+        }
         let o = if own_rights {
             util::run("reg.exe", &["import", &fs_], Duration::from_secs(60))
         } else {
@@ -701,9 +853,19 @@ pub fn restore(name: &str) -> Result<String, String> {
             _ => bad += 1,
         }
     }
+    // scheduled tasks the 卸载残留 cleanup exported before deleting them (leftovers.rs)
+    let (tok, tbad, tnotes) = crate::leftovers::restore_tasks(&dir, own_rights);
+    ok += tok;
+    bad += tbad;
+    notes.extend(tnotes);
     log(&tr!("注册表还原 {name}：成功 {ok}，失败 {bad}", name, ok, bad));
+    for n in &notes {
+        log(n);
+    }
     if bad == 0 {
         Ok(tr!("已还原 {n} 项", n = backup_rows(&dir).unwrap_or(ok)))
+    } else if !notes.is_empty() {
+        Err(tr!("还原了 {ok} 项，{bad} 项没有还原。{notes}", ok, bad, notes = notes.join(" ")))
     } else if !own_rights {
         Err(tr!("还原了 {ok} 项，{bad} 项失败：这个备份放在普通程序也能改的文件夹里（旧版本或普通权限时做的），为了安全只用普通权限还原，HKLM 的项还原不了", ok, bad))
     } else {
@@ -714,6 +876,76 @@ pub fn restore(name: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Read-only: which HKLM keys of the kinds the registry and uninstall pages delete the check
+    /// before an elevated delete would refuse (others may change them, or a link is in them).
+    /// cargo test --lib live_safe_to_delete -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_safe_to_delete() {
+        let hk = RegKey::predef(HKEY_LOCAL_MACHINE);
+        for parent in [
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
+            r"SOFTWARE",
+            r"SOFTWARE\WOW6432Node",
+            r"SOFTWARE\Classes\CLSID",
+        ] {
+            let Ok(k) = hk.open_subkey(parent) else { continue };
+            let names: Vec<String> = k.enum_keys().flatten().collect();
+            let refused: Vec<&String> = names.iter().filter(|n| super::check_keys(&format!(r"HKEY_LOCAL_MACHINE\{parent}\{n}"), true).is_err()).collect();
+            println!("{parent}: {} keys, {} refused", names.len(), refused.len());
+            for n in refused.iter().take(15) {
+                println!("   {n}");
+            }
+        }
+    }
+
+    /// The check before an elevated delete: real HKLM keys pass, a link in a tree (made volatile in
+    /// HKCU and deleted again) is refused.
+    #[test]
+    fn keys_with_links_are_not_deleted() {
+        use windows::Win32::System::Registry::*;
+        use windows::core::{HSTRING, w};
+        assert!(super::check_keys(r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", false).is_ok());
+        assert!(super::check_keys(r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", false).is_ok());
+        let top = format!(r"Software\RigWiseLinkTest{}", std::process::id());
+        let create = |parent: HKEY, name: &str, opts: REG_OPEN_CREATE_OPTIONS| {
+            let mut h = HKEY::default();
+            let r = unsafe { RegCreateKeyExW(parent, &HSTRING::from(name), None, None, opts | REG_OPTION_VOLATILE, KEY_ALL_ACCESS | KEY_CREATE_LINK, None, &mut h, None) };
+            assert!(r.is_ok(), "create {name}: {r:?}");
+            h
+        };
+        let t = create(HKEY_CURRENT_USER, &top, REG_OPTION_NON_VOLATILE);
+        let real = create(t, "Real", REG_OPTION_NON_VOLATILE);
+        let a = create(t, "A", REG_OPTION_NON_VOLATILE);
+        let link = create(a, "Link", REG_OPTION_CREATE_LINK);
+        let target: Vec<u8> = format!(r"\REGISTRY\USER\{}\{top}\Real", crate::startup::current_sid()).encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        let set = unsafe { RegSetValueExW(link, w!("SymbolicLinkValue"), None, REG_LINK, Some(&target)) };
+        let full = |p: &str| format!(r"HKEY_CURRENT_USER\{top}\{p}");
+        let with_link = super::check_keys(&full("A"), true);
+        let real_ok = super::check_keys(&full("Real"), true);
+        let through = super::check_keys(&full(r"A\Link"), false);
+        // the link itself goes (NtDeleteKey on the link's own handle), then the rest
+        #[link(name = "ntdll", kind = "raw-dylib")]
+        unsafe extern "system" {
+            fn NtDeleteKey(key: HKEY) -> i32;
+        }
+        let gone = unsafe { NtDeleteKey(link) };
+        unsafe {
+            let _ = RegCloseKey(link);
+            let _ = RegCloseKey(a);
+            let _ = RegCloseKey(real);
+            let _ = RegCloseKey(t);
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(top.as_str()));
+        }
+        assert!(set.is_ok(), "{set:?}");
+        assert_eq!(gone, 0);
+        assert!(with_link.is_err(), "{with_link:?}");
+        assert!(through.is_err(), "{through:?}");
+        assert!(real_ok.is_ok(), "{real_ok:?}");
+    }
 
     #[test]
     fn rows_like_the_window() {

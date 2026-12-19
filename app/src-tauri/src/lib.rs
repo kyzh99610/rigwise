@@ -63,6 +63,7 @@ mod gpuids;
 mod gpuz;
 mod known;
 mod crashfiles;
+mod leftovers;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
@@ -886,6 +887,62 @@ async fn uninstall_app(app: AppHandle, state: State<'_, AppState>, target: unins
     .await?
 }
 
+/// 卸载残留 on the 卸载软件 page: what the programs RigWise uninstalled left behind (leftovers.rs).
+#[tauri::command]
+async fn scan_leftovers() -> Result<Vec<leftovers::LeftoverSet>, String> {
+    blocking(leftovers::scan).await
+}
+
+#[derive(Serialize)]
+struct LeftoverOutcome {
+    confirm: Option<String>,
+    restore_point: String,
+    result: Option<leftovers::CleanResult>,
+}
+
+/// Remove the ticked leftovers of one program. Registry items, tasks and services get a restore
+/// point first, as the registry page does (`registry`: the window says whether any are ticked).
+#[tauri::command]
+async fn clean_leftovers(app: AppHandle, state: State<'_, AppState>, key: String, ids: Vec<String>, skip_restore_point: bool) -> Result<LeftoverOutcome, String> {
+    let guard = begin(&state, tr!("清理卸载残留"))?;
+    blocking(move || {
+        let _g = guard;
+        let s = settings::load();
+        let rep = Reporter::new(&app, "leftovers");
+        let mut rp_msg = String::new();
+        let mut confirm: Option<String> = None;
+        // asked by `clean` only when what is still found includes registry items, tasks or services
+        let res = leftovers::clean(&key, &ids, &rep, &mut || {
+            if !s.restore_point || skip_restore_point {
+                return true;
+            }
+            if !util::is_admin() {
+                confirm = Some(tr!("现在是普通权限，没法创建系统还原点。每一项注册表删除前都会先导出 .reg 备份（可以在“注册表”页还原），文件夹会移到回收站。仍然继续吗？（以管理员身份重新打开就能同时创建还原点）"));
+                return false;
+            }
+            rep.send("restore", "restore", &tr!("正在创建系统还原点…"));
+            let rp = system::create_restore_point(&tr!("RigWise 清理卸载残留之前"));
+            if !rp.ok {
+                confirm = Some(rp.message);
+                return false;
+            }
+            rp_msg = rp.message;
+            true
+        })?;
+        Ok(match res {
+            Some(r) => LeftoverOutcome { confirm: None, restore_point: rp_msg, result: Some(r) },
+            None => LeftoverOutcome { confirm, restore_point: String::new(), result: None },
+        })
+    })
+    .await?
+}
+
+/// 不用了 on a program's leftovers: stop looking for them.
+#[tauri::command]
+fn forget_leftovers(key: String) {
+    leftovers::forget(&key);
+}
+
 /// 安装 on a peripheral card (guide.rs): a brand app with a checked signer that isn't installed yet.
 #[tauri::command]
 async fn install_peripheral_app(app: AppHandle, state: State<'_, AppState>, id: String, task: Option<String>) -> Result<String, String> {
@@ -1686,6 +1743,12 @@ pub fn run() {
     // The installer's PawnIO page runs `RigWise.exe --install-pawnio`: a one-shot helper without a
     // window, so it takes no part in the single-instance check below.
     let setup_helper = std::env::args().skip(1).any(|a| a == "--install-pawnio");
+    // The elevated app moves files in the user's profile to the Recycle Bin through a normal-rights
+    // copy of itself (leftovers.rs): one-shot, no window, no single-instance check either.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--recycle") {
+        std::process::exit(leftovers::recycle_helper(args.get(i + 1)));
+    }
     // Only one copy: a second launch brings the running window to the front and quits here,
     // before any startup work (data migration, leftover sweep, scans, PawnIO).
     if !setup_helper && !instance::claim() {
@@ -1835,6 +1898,9 @@ pub fn run() {
             install_peripheral_app,
             install_new_major,
             uninstall_app,
+            scan_leftovers,
+            clean_leftovers,
+            forget_leftovers,
             rescan_devices,
             open_settings,
             hw_info,

@@ -394,6 +394,52 @@ pub fn run_as_user(program: &str, args: &[String], timeout: Duration) -> Result<
     }
 }
 
+/// A copy of `src` the desktop user can read, for a program `run_as_user` starts: the original sits
+/// in the admin-only folder (a task's XML backup), which the user can't open. Created new in that
+/// same folder (never an existing name, never through a link), SYSTEM and Administrators full
+/// control, the desktop user read and nothing else, so nobody but an administrator can change it
+/// before the program reads it. Dropping it deletes the file.
+pub(crate) struct UserCopy(std::path::PathBuf);
+
+impl UserCopy {
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for UserCopy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub(crate) fn user_readable_copy(src: &std::path::Path) -> Result<UserCopy, String> {
+    use std::io::Write;
+    use std::os::windows::io::FromRawHandle;
+    use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows::Win32::Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ};
+    let data = std::fs::read(src).map_err(|e| e.to_string())?;
+    let private = util::private_dir().ok_or_else(|| tr!("机灵自己的数据文件夹权限没设置好"))?;
+    let ext = src.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_else(|| "dat".into());
+    let path = private.join(format!("user-in-{}-{}.{ext}", std::process::id(), util::stamp_ms()));
+    let (_, desktop_user) = desktop_token()?;
+    let user_sid = sid_text(&desktop_user).ok_or_else(|| tr!("读不到桌面用户的身份"))?;
+    // 0x120089 = FILE_GENERIC_READ
+    let sddl = HSTRING::from(format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x120089;;;{user_sid})"));
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(&sddl, SDDL_REVISION_1, &mut sd, None) }.map_err(|e| win_err(&e))?;
+    let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: false.into() };
+    let name = HSTRING::from(path.as_os_str());
+    let h = unsafe { CreateFileW(&name, FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0, FILE_SHARE_READ, Some(&sa), CREATE_NEW, FILE_ATTRIBUTE_NORMAL, None) };
+    unsafe { LocalFree(Some(HLOCAL(sd.0))) };
+    let h = h.map_err(|e| win_err(&e))?;
+    let copy = UserCopy(path);
+    let mut f = unsafe { std::fs::File::from_raw_handle(h.0) };
+    f.write_all(&data).and_then(|_| f.flush()).map_err(|e| e.to_string())?;
+    drop(f);
+    Ok(copy)
+}
+
 /// A SID (bytes, as `token_user` gives them) as text ("S-1-5-…"), for an SDDL string.
 fn sid_text(sid: &[u8]) -> Option<String> {
     use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
