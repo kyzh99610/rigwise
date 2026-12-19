@@ -695,8 +695,25 @@ pub fn restore(name: &str) -> Result<String, String> {
         .collect();
     files.sort();
     let (mut ok, mut bad) = (0, 0);
+    let mut notes: Vec<String> = Vec::new();
+    let elevated = own_rights && util::is_admin();
     for f in &files {
         let fs_ = f.to_string_lossy().to_string();
+        // a service the elevated app imports runs its ImagePath as SYSTEM: only when that program's
+        // folder is there and only administrators can change it (leftovers.rs `admin_folder`)
+        if elevated {
+            let risky: Vec<(String, String)> = crate::leftovers::services_in_reg(f)
+                .into_iter()
+                .filter(|(_, image)| !crate::leftovers::program_folder(image).is_some_and(|d| crate::leftovers::admin_folder(&d)))
+                .collect();
+            if !risky.is_empty() {
+                bad += 1;
+                for (name, image) in risky {
+                    notes.push(tr!("服务 {name} 没有还原：它的程序 {image} 所在的文件夹已经不在了，或者普通程序也能改，用管理员权限把它建回去会让放到那里的任何程序以系统权限运行", name, image));
+                }
+                continue;
+            }
+        }
         let o = if own_rights {
             util::run("reg.exe", &["import", &fs_], Duration::from_secs(60))
         } else {
@@ -710,12 +727,18 @@ pub fn restore(name: &str) -> Result<String, String> {
         }
     }
     // scheduled tasks the 卸载残留 cleanup exported before deleting them (leftovers.rs)
-    let (tok, tbad) = crate::leftovers::restore_tasks(&dir, own_rights);
+    let (tok, tbad, tnotes) = crate::leftovers::restore_tasks(&dir, own_rights);
     ok += tok;
     bad += tbad;
+    notes.extend(tnotes);
     log(&tr!("注册表还原 {name}：成功 {ok}，失败 {bad}", name, ok, bad));
+    for n in &notes {
+        log(n);
+    }
     if bad == 0 {
         Ok(tr!("已还原 {n} 项", n = backup_rows(&dir).unwrap_or(ok)))
+    } else if !notes.is_empty() {
+        Err(tr!("还原了 {ok} 项，{bad} 项没有还原。{notes}", ok, bad, notes = notes.join(" ")))
     } else if !own_rights {
         Err(tr!("还原了 {ok} 项，{bad} 项失败：这个备份放在普通程序也能改的文件夹里（旧版本或普通权限时做的），为了安全只用普通权限还原，HKLM 的项还原不了", ok, bad))
     } else {

@@ -902,30 +902,36 @@ struct LeftoverOutcome {
 /// Remove the ticked leftovers of one program. Registry items, tasks and services get a restore
 /// point first, as the registry page does (`registry`: the window says whether any are ticked).
 #[tauri::command]
-async fn clean_leftovers(app: AppHandle, state: State<'_, AppState>, key: String, ids: Vec<String>, registry: bool, skip_restore_point: bool) -> Result<LeftoverOutcome, String> {
+async fn clean_leftovers(app: AppHandle, state: State<'_, AppState>, key: String, ids: Vec<String>, skip_restore_point: bool) -> Result<LeftoverOutcome, String> {
     let guard = begin(&state, tr!("清理卸载残留"))?;
     blocking(move || {
         let _g = guard;
         let s = settings::load();
         let rep = Reporter::new(&app, "leftovers");
         let mut rp_msg = String::new();
-        if registry && s.restore_point && !skip_restore_point {
+        let mut confirm: Option<String> = None;
+        // asked by `clean` only when what is still found includes registry items, tasks or services
+        let res = leftovers::clean(&key, &ids, &rep, &mut || {
+            if !s.restore_point || skip_restore_point {
+                return true;
+            }
             if !util::is_admin() {
-                return Ok(LeftoverOutcome {
-                    confirm: Some(tr!("现在是普通权限，没法创建系统还原点。每一项注册表删除前都会先导出 .reg 备份（可以在“注册表”页还原），文件夹会移到回收站。仍然继续吗？（以管理员身份重新打开就能同时创建还原点）")),
-                    restore_point: String::new(),
-                    result: None,
-                });
+                confirm = Some(tr!("现在是普通权限，没法创建系统还原点。每一项注册表删除前都会先导出 .reg 备份（可以在“注册表”页还原），文件夹会移到回收站。仍然继续吗？（以管理员身份重新打开就能同时创建还原点）"));
+                return false;
             }
             rep.send("restore", "restore", &tr!("正在创建系统还原点…"));
             let rp = system::create_restore_point(&tr!("RigWise 清理卸载残留之前"));
             if !rp.ok {
-                return Ok(LeftoverOutcome { confirm: Some(rp.message), restore_point: String::new(), result: None });
+                confirm = Some(rp.message);
+                return false;
             }
             rp_msg = rp.message;
-        }
-        let res = leftovers::clean(&key, &ids, &rep)?;
-        Ok(LeftoverOutcome { confirm: None, restore_point: rp_msg, result: Some(res) })
+            true
+        })?;
+        Ok(match res {
+            Some(r) => LeftoverOutcome { confirm: None, restore_point: rp_msg, result: Some(r) },
+            None => LeftoverOutcome { confirm, restore_point: String::new(), result: None },
+        })
     })
     .await?
 }

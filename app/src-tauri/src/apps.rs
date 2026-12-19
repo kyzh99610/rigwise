@@ -494,6 +494,52 @@ fn extra_in_use_dirs(id: &str) -> Vec<PathBuf> {
     }
 }
 
+/// Every uninstall entry's install folder and the folders of its uninstaller and its icon, hidden
+/// entries too, shared folders left out: what leftovers.rs must never take for a removed
+/// program's. Unlike `program_exe`, installer caches count: an installed product may run its
+/// uninstaller from one (Intel ME Components: `ProgramData\Intel Package Cache {1CEAC85D-…}`).
+/// (entry key name, folder)
+pub(crate) fn entry_dirs() -> Vec<(String, String)> {
+    let path_of = |v: &str| -> Option<String> {
+        let v = v.trim();
+        let p = if let Some(rest) = v.strip_prefix('"') {
+            rest.split('"').next().unwrap_or("").to_string()
+        } else {
+            let low = v.to_ascii_lowercase();
+            let end = low.find(".exe").map(|i| i + 4).unwrap_or(v.len());
+            v[..end].to_string()
+        };
+        // an icon reference "C:\x\a.exe,0"
+        let p = match p.rsplit_once(',') {
+            Some((a, b)) if b.trim().trim_start_matches('-').chars().all(|c| c.is_ascii_digit()) => a.to_string(),
+            _ => p,
+        };
+        let p = util::expand_env(p.trim());
+        let pb = PathBuf::from(&p);
+        if !pb.is_absolute() {
+            return None;
+        }
+        pb.parent().map(|d| d.to_string_lossy().to_string())
+    };
+    let mut out = Vec::new();
+    for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        for path in [UNINSTALL, UNINSTALL_WOW] {
+            let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ) else { continue };
+            for key_name in root.enum_keys().flatten() {
+                let Ok(k) = root.open_subkey_with_flags(&key_name, KEY_READ) else { continue };
+                let dir = reg_str(&k, "InstallLocation").trim_matches('"').to_string();
+                let found = [Some(dir).filter(|d| !d.trim().is_empty()), path_of(&reg_str(&k, "UninstallString")), path_of(&reg_str(&k, "DisplayIcon"))];
+                for d in found.into_iter().flatten() {
+                    if !is_shared_dir(&d) {
+                        out.push((key_name.clone(), d));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Install folders of the uninstall entries `installed_apps` leaves out (SystemComponent, child
 /// entries, updates): a bundle's hidden MSI often names the real folder, e.g. Intel DSA's MSI
 /// "C:\Program Files (x86)\Intel\Driver and Support Assistant\" while its visible bundle entry names none.

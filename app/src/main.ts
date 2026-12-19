@@ -86,7 +86,7 @@ type Backup = { name: string; created: string; count: number; path: string };
 type Leftover = {
   id: string; kind: "folder" | "shortcut" | "task" | "service" | "key" | "value";
   group: "folder" | "shortcut" | "task" | "service" | "startup" | "assoc" | "com" | "settings";
-  path: string; value: string | null; target: string; size: number; files: number; default_on: boolean; admin: boolean;
+  path: string; value: string | null; target: string; size: number; files: number; default_on: boolean; why: "" | "beside" | "shared"; admin: boolean;
 };
 type LeftoverSet = { key: string; name: string; when: string; items: Leftover[] };
 type LeftoverResult = { done: number; failed: number; recycled: number; backup: string; messages: string[]; left: number };
@@ -1484,7 +1484,7 @@ async function cleanLeftovers(key: string) {
   const ids = picked.map((i) => i.id);
   const out = await callWithRestore(
     () => startJob("leftovers", t("清理卸载残留"), S.leftStatus, ids),
-    (skip) => invoke<LeftoverOutcome>("clean_leftovers", { key, ids, registry: reg > 0, skipRestorePoint: skip }),
+    (skip) => invoke<LeftoverOutcome>("clean_leftovers", { key, ids, skipRestorePoint: skip }),
     t("清理卸载残留"),
   );
   if (out?.result) {
@@ -2211,12 +2211,19 @@ const LEFT_GROUPS: [Leftover["group"], string][] = [
   ["assoc", tk("文件关联、网址协议和默认程序")], ["com", tk("COM 组件注册")], ["settings", tk("设置和程序名称缓存")],
 ];
 
-/** One leftover in plain words: a folder or file by its path, a registry value by key and name. */
+/** One leftover in plain words: a folder or file by its path, a registry value by key and name,
+ *  and why it isn't ticked when it isn't (leftovers.rs `why`). */
 function leftLine(i: Leftover) {
   const where = i.value !== null ? `${i.path} → ${i.value || t("(默认)")}` : i.path;
   const size = i.kind === "folder" ? ` · ${fmtSize(i.size)} · ${t("{n} 个文件", { n: i.files })}` : "";
   const st = S.leftStatus[i.id];
-  return `<div class="mono small" style="word-break:break-all">${esc(where)}${esc(size)}${i.admin ? ` <span class="tag">${esc(t("要管理员权限"))}</span>` : ""}${st ? ` ${statusHtml(st)}` : ""}</div>`;
+  const why =
+    i.why === "shared"
+      ? ` <span class="tag" title="${esc(t("这个键不只属于这个软件（比如 Windows 自己的 http 协议），所以只删掉指向它的那一部分。默认不勾。"))}">${esc(t("Windows 或共用的项"))}</span>`
+      : i.why === "beside" && i.kind !== "folder"
+        ? ` <span class="tag" title="${esc(t("它指向软件文件夹旁边一个和软件同名的文件夹，那个文件夹也可能属于别的软件，所以默认不勾。"))}">${esc(t("只在同名文件夹里找到"))}</span>`
+        : "";
+  return `<div class="mono small" style="word-break:break-all">${esc(where)}${esc(size)}${why}${i.admin ? ` <span class="tag">${esc(t("要管理员权限"))}</span>` : ""}${st ? ` ${statusHtml(st)}` : ""}</div>`;
 }
 
 function leftoversHtml(busy: boolean) {
@@ -2249,15 +2256,20 @@ function leftoversHtml(busy: boolean) {
       const ids = items.map((i) => i.id).join(",");
       const size = items.reduce((n, i) => n + i.size, 0);
       const box = (idList: string, checked: boolean) => `<input type="checkbox" data-sel="leftovers" data-id="${esc(idList)}" ${checked ? "checked" : ""} ${busy ? "disabled" : ""}>`;
-      h += `<div class="group-title"><label>${box(ids, on === items.length)} ${esc(t(label))}</label> <span class="count">${esc(t("{n} 项", { n: items.length }))}${size ? ` · ${esc(fmtSize(size))}` : ""}</span></div>`;
+      const partly = on > 0 && on < items.length ? ` · ${esc(t("选了 {n} 项", { n: on }))}` : "";
+      h += `<div class="group-title"><label>${box(ids, on === items.length)} ${esc(t(label))}</label> <span class="count">${esc(t("{n} 项", { n: items.length }))}${size ? ` · ${esc(fmtSize(size))}` : ""}${partly}</span></div>`;
       if (g === "folder") {
         h += `<div class="meta" style="margin:0 0 6px 26px">${esc(t("会移到回收站。软件文件夹旁边的数据文件夹默认不勾：里面可能有它的设置、缓存、存档或下载的东西，确定不要了再勾。"))}</div>`;
       }
-      // folders, shortcuts, tasks and services one by one; registry entries as one row per group
+      // folders, shortcuts, tasks and services one by one; registry entries folded, each with its
+      // own box (the hidden key keeps the right list open across re-renders, see render())
+      const row = (i: Leftover) => `<label class="left-row" style="display:flex;gap:8px;margin:2px 0 2px 26px">${box(i.id, S.leftSel.has(i.id))}<span>${leftLine(i)}</span></label>`;
       if (["folder", "shortcut", "task", "service"].includes(g)) {
-        for (const i of items) h += `<label class="left-row" style="display:flex;gap:8px;margin:2px 0 2px 26px">${box(i.id, S.leftSel.has(i.id))}<span>${leftLine(i)}</span></label>`;
+        for (const i of items) h += row(i);
       } else {
-        h += `<details style="margin:0 0 6px 26px"><summary class="muted small">${esc(t("查看这 {n} 项", { n: items.length }))}</summary>${items.map(leftLine).join("")}</details>`;
+        const off = items.filter((i) => !i.default_on).length;
+        const sum = off ? t("逐项查看和选择（{n} 项默认不勾）", { n: off }) : t("逐项查看和选择");
+        h += `<details style="margin:0 0 6px 0"><summary class="muted small" style="margin-left:26px">${esc(sum)}<span hidden>${esc(set.key)}:${g}</span></summary>${items.map(row).join("")}</details>`;
       }
     }
     h += `</div>`;

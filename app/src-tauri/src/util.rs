@@ -957,7 +957,7 @@ fn open_entry(p: &Path, access: u32) -> Option<fs::File> {
 }
 
 /// The real path of an open file ("\\?\C:\Users\…"), lower case, links resolved.
-fn final_path(f: &fs::File) -> Option<String> {
+pub(crate) fn final_path(f: &fs::File) -> Option<String> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED, GETFINALPATHNAMEBYHANDLE_FLAGS, VOLUME_NAME_DOS};
