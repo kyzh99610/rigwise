@@ -552,7 +552,17 @@ fn storage_bridge(inf: &str) -> bool {
     inf.eq_ignore_ascii_case("usbstor.inf") || inf.eq_ignore_ascii_case("uaspstor.inf")
 }
 
-fn vendor_links(board: Option<(String, String, String)>, pci: &[String], usb: &[String], bridges: &[String], covered: &[String], intel: Option<&intelcat::Check>, amd: Option<&crate::amddrv::Check>) -> Vec<VendorLink> {
+#[allow(clippy::too_many_arguments)]
+fn vendor_links(
+    board: Option<(String, String, String)>,
+    pci: &[String],
+    usb: &[String],
+    bridges: &[String],
+    covered: &[String],
+    intel: Option<&intelcat::Check>,
+    amd: Option<&crate::amddrv::Check>,
+    gfx: Option<&crate::amddrv::GfxCheck>,
+) -> Vec<VendorLink> {
     let mut v = Vec::new();
     if let Some((label, url, model)) = board {
         v.push(VendorLink {
@@ -612,7 +622,7 @@ fn vendor_links(board: Option<(String, String, String)>, pci: &[String], usb: &[
         }
         v.push(l);
     }
-    if pci.iter().any(|x| x == "1022" || x == "1002") || amd.is_some() {
+    if pci.iter().any(|x| x == "1022" || x == "1002") || amd.is_some() || gfx.is_some() {
         let mut l = tool_link(
             vendortools::AMD_SOFTWARE,
             tr!("AMD Software（Adrenalin）"),
@@ -620,9 +630,26 @@ fn vendor_links(board: Option<(String, String, String)>, pci: &[String], usb: &[
             tr!("检测到 AMD 平台或显卡。AMD 不公开“最新驱动”查询，也不在 winget 里：在 AMD 官网下载“自动检测并安装”工具，它会检查芯片组和显卡驱动"),
             "https://www.amd.com/zh-cn/support/download/drivers.html",
         );
-        if let Some(c) = amd {
-            (l.checked, l.found) = amd_found(c);
+        if gfx.is_some() {
+            l.reason = if l.installed {
+                tr!("检测到 AMD 显卡。机灵按 AMD 官网的驱动页面比对显卡驱动（DIY 主板还有芯片组驱动），有新版时点“安装”：机灵从 AMD 官网下载，核对 AMD 的数字签名并做病毒扫描，然后打开 AMD 的安装程序。也可以打开这个工具检查")
+            } else {
+                tr!("检测到 AMD 显卡。机灵按 AMD 官网的驱动页面比对显卡驱动（DIY 主板还有芯片组驱动），有新版时点“安装”：机灵从 AMD 官网下载，核对 AMD 的数字签名并做病毒扫描，然后打开 AMD 的安装程序")
+            };
         }
+        // the chipset page and the graphics pages, one line each (the window breaks at "\n")
+        let mut lines = Vec::new();
+        if let Some(c) = amd {
+            let (line, found) = amd_found(c);
+            lines.push(line);
+            l.found.extend(found);
+        }
+        if let Some(c) = gfx {
+            let (line, found) = gfx_found(c);
+            lines.push(line);
+            l.found.extend(found);
+        }
+        l.checked = lines.into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n");
         v.push(l);
     }
     if (pci.iter().any(|x| x == "10EC") || usb.iter().any(|x| x == "0BDA")) && !covers("realtek") {
@@ -787,6 +814,81 @@ fn amd_found(c: &crate::amddrv::Check) -> (String, Vec<VendorFound>) {
     }
 }
 
+/// The AMD card's graphics lines and row from the GPUs' pages (amddrv.rs): one line per GPU that is
+/// current or couldn't be compared, then the newer driver with its install button.
+fn gfx_found(c: &crate::amddrv::GfxCheck) -> (String, Vec<VendorFound>) {
+    let mut lines = Vec::new();
+    for x in &c.gpus {
+        let (gpu, v) = (&x.name, &x.latest);
+        if !x.error.is_empty() {
+            lines.push(tr!("这次没能从 AMD 官网读到 {gpu} 的驱动版本：{e}", gpu, e = x.error));
+        } else if x.current.is_empty() {
+            lines.push(tr!("{gpu} 的驱动里没有 AMD Software 的版本号（可能是 Windows 更新装的），没法和 AMD 官网的 Adrenalin {v} 比对", gpu, v));
+        } else if !x.newer {
+            lines.push(tr!("按 AMD 官网的驱动页面比对过，{gpu} 的驱动已经是最新（Adrenalin {v}）", gpu, v));
+        }
+    }
+    let package = |date: &str, size_mb: u64| {
+        let mut p = "AMD Software: Adrenalin Edition".to_string(); // i18n-ignore (product name)
+        if !date.is_empty() {
+            p += &format!(" · {date}");
+        }
+        if size_mb > 0 {
+            p += &format!(" · {size_mb} MB");
+        }
+        p
+    };
+    let row = |device: String, current: &str, version: &str, date: &str, size_mb: u64, url: &str, id: &str, can_install: bool| VendorFound {
+        text: tr!("{device}：{current} → {version}", device, current = format!("Adrenalin {current}"), version = format!("Adrenalin {version}")),
+        package: package(date, size_mb),
+        url: url.into(),
+        id: id.into(),
+        can_install,
+    };
+    let mut found = Vec::new();
+    if let Some(o) = &c.offer {
+        lines.push(tr!("按 AMD 官网的驱动页面比对，显卡驱动有新版："));
+        found.push(row(o.devices.join(&tr!("、")), &o.current, &o.version, &o.date, o.size_mb, &o.page, &o.id, o.can_install));
+    } else if !c.note.is_empty() {
+        lines.push(c.note.clone());
+        for x in c.gpus.iter().filter(|x| x.newer) {
+            found.push(row(x.name.clone(), &x.current, &x.latest, &x.date, x.size_mb, &x.page, "", false));
+        }
+    }
+    (lines.join("\n"), found)
+}
+
+/// An AMD GPU against its page on amd.com (amddrv.rs): the newest WHQL Adrenalin there and, when
+/// it is newer, where to install it. When the page couldn't be read, Windows Update, AMD Software
+/// and AMD's site as before.
+fn amd_gpu_status(g: &Gpu, gfx: Option<&crate::amddrv::GfxCheck>) -> GpuStatus {
+    let mut st = other_gpu_status(g, None);
+    let Some(x) = gfx.and_then(|c| c.gpus.iter().find(|x| x.pnp == g.pnp)) else { return st };
+    if !x.error.is_empty() {
+        st.note = tr!("这次没能从 AMD 官网读到这块显卡的驱动版本（{e}）。Windows 更新会提供微软认证的驱动；也可以打开 AMD Software 检查更新，或者点“官方页面”从 AMD 下载", e = x.error);
+        return st;
+    }
+    let offer = gfx.and_then(|c| c.offer.as_ref());
+    st.latest = format!("Adrenalin {}", x.latest);
+    st.release_date = x.date.clone();
+    st.details_url = x.page.clone();
+    st.update_available = x.newer;
+    st.note = if x.newer {
+        match offer {
+            Some(o) if o.can_install => tr!("AMD 官网有新版：在下面“AMD Software（Adrenalin）”卡片里点“安装”，机灵从 AMD 官网下载、核对后打开 AMD 的安装程序"),
+            _ => match gfx.map(|c| c.note.as_str()).filter(|n| !n.is_empty()) {
+                Some(n) => n.to_string(),
+                None => tr!("AMD 官网有新版：用 AMD Software 安装，或者点“官方页面”从 AMD 下载"),
+            },
+        }
+    } else if x.current.is_empty() {
+        tr!("这块显卡的驱动里没有 AMD Software 的版本号（可能是 Windows 更新装的），机灵没法和 AMD 官网比对")
+    } else {
+        tr!("已经是 AMD 官网上最新的 WHQL 驱动")
+    };
+    st
+}
+
 /// The Intel card's status line and rows from the catalog comparison.
 fn intel_found(c: &intelcat::Check) -> (String, Vec<VendorFound>) {
     if !c.error.is_empty() {
@@ -864,6 +966,7 @@ pub fn scan(s: &Settings) -> DriverScan {
     let mut raw = Vec::new();
     let mut build = String::new();
     let mut intel = None;
+    let mut amd_gfx = None;
     if let Ok(w) = system::wmi() {
         let gpus = system::gpus_numbered(&w);
         build = system::os_build();
@@ -877,9 +980,6 @@ pub fn scan(s: &Settings) -> DriverScan {
         if pci.iter().any(|x| x == "8086") || usb.iter().any(|x| x.eq_ignore_ascii_case("8087")) {
             intel = Some(intelcat::check(&raw, build.parse().unwrap_or(0)));
         }
-        for g in &gpus {
-            out.gpus.push(if g.vendor == "nvidia" { nvidia_status(g, &build, s.nvidia_studio) } else { other_gpu_status(g, intel.as_ref()) });
-        }
         if let Some(r) = wmi_rows(&w, "SELECT Manufacturer, Product FROM Win32_BaseBoard").into_iter().next() {
             board_maker = var_str(r.get("Manufacturer"));
             board_product = var_str(r.get("Product"));
@@ -891,6 +991,15 @@ pub fn scan(s: &Settings) -> DriverScan {
         }
         if let Some(r) = wmi_rows(&w, "SELECT Name FROM Win32_Processor").into_iter().next() {
             cpu = var_str(r.get("Name")).trim().to_string();
+        }
+        // integrated Radeon graphics are looked up on the processor's page
+        amd_gfx = crate::amddrv::check_gfx(&gpus, &cpu, build.parse::<u32>().map(|b| b >= 22000).unwrap_or(true));
+        for g in &gpus {
+            out.gpus.push(match g.vendor.as_str() {
+                "nvidia" => nvidia_status(g, &build, s.nvidia_studio),
+                "amd" => amd_gpu_status(g, amd_gfx.as_ref()),
+                _ => other_gpu_status(g, intel.as_ref()),
+            });
         }
     }
     let board = board_link(&board_maker, &model_maker, &board_product, &system_model);
@@ -905,9 +1014,9 @@ pub fn scan(s: &Settings) -> DriverScan {
         win11: build.parse::<u32>().map(|b| b >= 22000).unwrap_or(true),
     });
     let covered: Vec<String> = out.guides.iter().map(|g| g.key.clone()).collect();
-    out.vendor_links = vendor_links(board, &pci, &usb, &bridges, &covered, intel.as_ref(), amd.as_ref());
+    out.vendor_links = vendor_links(board, &pci, &usb, &bridges, &covered, intel.as_ref(), amd.as_ref(), amd_gfx.as_ref());
     out.intel_offers = intel.map(|c| c.offers).unwrap_or_default();
-    out.amd_offers = amd.and_then(|c| c.offer).into_iter().collect();
+    out.amd_offers = amd.and_then(|c| c.offer).into_iter().chain(amd_gfx.and_then(|c| c.offer)).collect();
     out.pending_restart = wu::pending_restart();
     for t in crate::wufix::pending_restart_titles() {
         if !out.pending_restart.contains(&t) {
@@ -1299,7 +1408,7 @@ mod tests {
     fn enclosure_card_needs_a_storage_bridge() {
         let card = |usb: &[&str], bridges: &[&str]| {
             let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-            super::vendor_links(None, &[], &s(usb), &s(bridges), &[], None, None).iter().any(|l| l.url.is_empty())
+            super::vendor_links(None, &[], &s(usb), &s(bridges), &[], None, None, None).iter().any(|l| l.url.is_empty())
         };
         // the 13900KS: ASMedia's ASM1074 USB hub on the board, no enclosure
         assert!(!card(&["174C"], &[]));

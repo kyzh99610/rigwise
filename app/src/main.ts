@@ -29,7 +29,8 @@ type Device = { name: string; provider: string; version: string; date: string; y
 type DeviceGroup = { key: string; name: string; hint: string; devices: Device[]; updates: number };
 type VendorLink = { label: string; reason: string; url: string; tool: string; installed: boolean; version: string; can_open: boolean; can_install: boolean; search: string; found: { text: string; package: string; url: string; id: string; can_install: boolean }[]; checked: string };
 type IntelOffer = { instance: string; device: string; current: string; version: string; package: string; date: string; url: string; package_id: number; can_install: boolean; size: number; software?: boolean };
-type AmdOffer = { id: string; chipset: string; current: string; version: string; date: string; page: string; can_install: boolean };
+/** amddrv.rs: the chipset software ("amd:chipset") or the graphics driver ("amd:adrenalin"). */
+type AmdOffer = { id: string; kind: "chipset" | "adrenalin"; chipset: string; devices: string[]; current: string; version: string; date: string; size_mb: number; page: string; can_install: boolean };
 type DeviceGuide = {
   level: "warn" | "tip" | "info" | "ok"; key: string; kind: string; title: string; bus: string; devices: string[]; driver: string;
   generic: boolean; advice: string; pick: string; compare: string; url: string; url_label: string; search: string; dev_ids: string[];
@@ -374,9 +375,9 @@ function vendorLinkHtml(v: VendorLink) {
   else if (v.can_install) btns += `<button class="btn sm primary" data-act="vendor-install" data-tool="${esc(v.tool)}" ${busy ? "disabled" : ""}>${esc(t("安装"))}</button>`;
   if (v.search) btns += ` <button class="btn sm" data-act="copy" data-text="${esc(v.search)}" title="${esc(t("在官网搜索框里粘贴这个型号"))}">${esc(t("复制型号"))}</button>`;
   if (v.url && !v.can_open) btns += ` <button class="btn sm" data-act="url" data-url="${esc(v.url)}">${esc(t("打开官网"))}</button>`;
-  // the maker's own catalog compared with this PC (Intel: intelcat.rs)
+  // the maker's own catalog compared with this PC (Intel: intelcat.rs; AMD: one line per page, amddrv.rs)
   const found = v.checked
-    ? `<div class="meta">${v.found.length ? `<span class="status warn">${esc(t("{n} 个更新", { n: v.found.length }))}</span> ` : ""}${esc(v.checked)}</div>
+    ? `<div class="meta">${v.found.length ? `<span class="status warn">${esc(t("{n} 个更新", { n: v.found.length }))}</span> ` : ""}${v.checked.split("\n").map(esc).join("<br>")}</div>
       ${v.found
         .map((f) => {
           // RigWise downloads, checks and starts the maker's installer (intelcat.rs, amddrv.rs)
@@ -1251,9 +1252,15 @@ async function installDrivers(only?: string, vendorId?: string) {
   }
   if (intel.length)
     parts.push(t("{package} {version}（从 Intel 官网下载，约 {size}，给 {devices}）", { package: intel[0].package, version: intel[0].version, size: fmtSize(intel[0].size), devices: intel.map((o) => o.device).join(t("、")) }));
-  for (const o of amd) parts.push(t("AMD Chipset Software {version}（从 AMD 官网下载，{chipset} 芯片组驱动）", { version: o.version, chipset: o.chipset }));
+  for (const o of amd)
+    parts.push(
+      o.kind === "adrenalin"
+        ? t("AMD Software: Adrenalin Edition {version}（从 AMD 官网下载，约 {size}，给 {devices}）", { version: o.version, size: o.size_mb ? fmtSize(o.size_mb * 1048576) : "?", devices: o.devices.join(t("、")) })
+        : t("AMD Chipset Software {version}（从 AMD 官网下载，{chipset} 芯片组驱动）", { version: o.version, chipset: o.chipset }),
+    );
+  const amdGfx = amd.some((o) => o.kind === "adrenalin");
   const notes = [S.settings?.restore_point ? t("安装前会先创建系统还原点。") : ""];
-  if (nvidia || ids.length) notes.push(t("安装显卡驱动时屏幕会黑几秒，属于正常现象。"));
+  if (nvidia || ids.length || amdGfx) notes.push(t("安装显卡驱动时屏幕会黑几秒，属于正常现象。"));
   if (cat.length) notes.push(t("装驱动时设备会重新启动，网络或声音可能断开几秒；装完会确认设备真的换上了新驱动。"));
   if (list.some((x) => x.older)) notes.push(t("注意：勾选的 Windows 更新驱动里有比现在用的更旧的版本，装了会降级。"));
   if (list.some(isFirmware)) notes.push(t("勾选的更新里有主板 BIOS（固件）：装完要重启，Windows 会在重启时刷写 BIOS，期间可能黑屏好几分钟、重启几次，千万别断电、别关机；笔记本请插上电源。"));
@@ -1261,6 +1268,7 @@ async function installDrivers(only?: string, vendorId?: string) {
   if (intel.length && intel.every((o) => o.software)) notes.push(t("机灵会先核对 Intel 驱动目录里的校验值、Intel 的数字签名并做病毒扫描，然后打开 Intel 自己的安装程序，请在它的窗口里按提示点完；装完机灵会确认装上了新版本。"));
   else if (intel.length) notes.push(t("机灵会先核对 Intel 驱动目录里的校验值、Intel 的数字签名并做病毒扫描，然后打开 Intel 自己的安装程序（Intel 不允许这些驱动静默安装），请在它的窗口里按提示点完；装完机灵会确认设备用上了新驱动。"));
   if (amd.length) notes.push(t("机灵会先核对 AMD 的数字签名并做病毒扫描（AMD 不公布校验值），然后打开 AMD 自己的安装程序，请在它的窗口里按提示点完；装完机灵会确认装上了新版本。"));
+  if (amdGfx) notes.push(t("AMD 的安装程序会先问解压到哪里：用默认的 {dir} 就行，机灵会先把它设成只有管理员能改。笔记本和一体机：AMD 建议优先用电脑厂商提供的驱动，装了 AMD 官网的版本有问题时再装回厂商的。", { dir: "C:\\AMD" }));
   const r = await modal({
     title: t("安装驱动"),
     body: t("将安装：\n· {list}", { list: parts.join("\n· ") }) + "\n\n" + notes.filter(Boolean).join(/^(zh|ja)/.test(lang) ? "" : " "),
@@ -1273,7 +1281,7 @@ async function installDrivers(only?: string, vendorId?: string) {
   if (nvidia) names["nvidia"] = t("NVIDIA 驱动 {version}", { version: nv!.latest });
   for (const x of cat) names[x.guid] = `${x.model} ${x.version}`;
   if (intel.length) names[`intel:${intel[0].package_id}`] = `${intel[0].package} ${intel[0].version}`;
-  for (const o of amd) names[o.id] = `AMD Chipset Software ${o.version}`;
+  for (const o of amd) names[o.id] = o.kind === "adrenalin" ? `AMD Software: Adrenalin Edition ${o.version}` : `AMD Chipset Software ${o.version}`;
   const out = await callWithRestore(
     () => startJob("drivers", t("安装驱动"), S.drvStatus, all, names),
     (skip) => invoke<InstallOutcome>("install_drivers", { ids, nvidia, catalog: cat.map((x) => x.guid), intel: intel.map((o) => o.instance), amd: amd.map((o) => o.id), skipRestorePoint: skip }),
@@ -2419,7 +2427,7 @@ function pageDrivers() {
       .join("")}</table></div>`;
   if (d.guides.length) h += guidesHtml(d.guides);
   if (d.vendor_links.length)
-    h += `<h2>${esc(t("获取厂商最新版"))}</h2><p class="muted small">${esc(t("Windows 更新里的驱动经过微软认证，但不一定是最新版。NVIDIA 和 Intel 的最新版机灵会直接查（Intel 用的是它自己的驱动与支持助理读的那份目录）；AMD 芯片组驱动按 amd.com 上这块主板芯片组的下载页比对，AMD 显卡驱动由 AMD 自己的官方软件检查。"))}</p>
+    h += `<h2>${esc(t("获取厂商最新版"))}</h2><p class="muted small">${esc(t("Windows 更新里的驱动经过微软认证，但不一定是最新版。NVIDIA 和 Intel 的最新版机灵会直接查（Intel 用的是它自己的驱动与支持助理读的那份目录）；AMD 芯片组驱动按 amd.com 上这块主板芯片组的下载页比对，AMD 显卡驱动按 amd.com 上这块显卡（核显按处理器）的驱动页比对。"))}</p>
       <div class="links">${d.vendor_links.map(vendorLinkHtml).join("")}</div>`;
   h += `<h2>${esc(t("设备驱动一览"))}</h2><p class="muted small">${esc(t("按类别列出这台电脑的硬件和正在用的驱动。“微软自带”表示由 Windows 自己维护，一般不需要单独更新。"))}</p>`;
   for (const g of d.groups) {
