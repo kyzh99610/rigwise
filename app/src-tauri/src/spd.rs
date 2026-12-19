@@ -416,7 +416,11 @@ pub struct Spd {
     pub serial: String,
     pub date: String,
     pub dram_maker: String,
+    /// the SPD's DRAM stepping byte as hex ("4D"), empty when unset (0x00 / 0xFF)
     pub dram_stepping: String,
+    /// that byte read as the die revision letter ("M" for 0x4D), only when it is one (A–Z):
+    /// what HWiNFO shows as "M-Die (4.D)". The module maker writes it, optionally, and now and then wrongly
+    pub die_rev: String,
     /// best guess at the memory chip family, only when it is well known; always worded as a guess
     pub chip_guess: String,
     pub jedec: Option<Profile>,
@@ -593,6 +597,7 @@ fn decode_ddr4(b: &[u8], s: &mut Spd) {
         }
         if b[352] != 0 && b[352] != 0xFF {
             s.dram_stepping = format!("{:02X}", b[352]);
+            s.die_rev = die_letter(b[352]).map(String::from).unwrap_or_default();
         }
         // XMP 2.0
         if b[384] == 0x0C && b[385] == 0x4A {
@@ -606,7 +611,7 @@ fn decode_ddr4(b: &[u8], s: &mut Spd) {
             }
         }
         let dram = if b[350] != 0 || b[351] != 0 { jep106(b[350], b[351]) } else { 0 };
-        s.chip_guess = chip_guess(false, dram, gb as f64, width as u32, &s.profiles);
+        s.chip_guess = chip_guess(false, dram, gb as f64, width as u32, &s.profiles, s.die_rev.chars().next());
     }
 }
 
@@ -771,6 +776,7 @@ fn decode_ddr5(b: &[u8], s: &mut Spd) {
         }
         if b[554] != 0 && b[554] != 0xFF {
             s.dram_stepping = format!("{:02X}", b[554]);
+            s.die_rev = die_letter(b[554]).map(String::from).unwrap_or_default();
         }
     }
     s.die = format!("{} Gb ×{}", dens, width);
@@ -805,15 +811,24 @@ fn decode_ddr5(b: &[u8], s: &mut Spd) {
             }
         }
     }
-    s.chip_guess = chip_guess(true, dram, dens, width, &s.profiles);
+    s.chip_guess = chip_guess(true, dram, dens, width, &s.profiles, s.die_rev.chars().next());
+}
+
+/// The DRAM stepping byte as the die revision letter. JEDEC only calls it the vendor's die revision
+/// level (optional, 0xFF = none); makers write the revision's letter in ASCII, and HWiNFO reads it
+/// so (its author, hwinfo.com/forum/threads/dram-stepping-value-accuracy.9418: "G-Die (4.7)" means 0x47).
+fn die_letter(b: u8) -> Option<char> {
+    b.is_ascii_uppercase().then_some(b as char)
 }
 
 /// Only for well-known, unambiguous combinations; anything else stays empty. `dram` is the chip
-/// maker's JEP106 key (0 = unknown), `gb` × `width` the die (density in Gbit, I/O width).
-fn chip_guess(ddr5: bool, dram: u16, gb: f64, width: u32, profiles: &[Profile]) -> String {
+/// maker's JEP106 key (0 = unknown), `gb` × `width` the die (density in Gbit, I/O width), `rev` the
+/// die letter the SPD names: a guess whose family has another letter is dropped (the SPD row shows it).
+fn chip_guess(ddr5: bool, dram: u16, gb: f64, width: u32, profiles: &[Profile], rev: Option<char>) -> String {
+    let fits = |letters: &str| rev.is_none_or(|r| letters.contains(r));
     let fast = profiles.iter().max_by_key(|p| p.speed);
     if !ddr5 {
-        if dram == JEP_SAMSUNG && gb == 8.0 && width == 8 {
+        if dram == JEP_SAMSUNG && gb == 8.0 && width == 8 && fits("B") {
             if let Some(p) = fast {
                 let ns = p.cl as f64 * p.tck_ps / 1000.0;
                 if ns <= 9.0 && p.speed >= 3200 {
@@ -821,14 +836,14 @@ fn chip_guess(ddr5: bool, dram: u16, gb: f64, width: u32, profiles: &[Profile]) 
                 }
             }
         }
-        if dram == JEP_MICRON && gb == 16.0 && width == 8 {
+        if dram == JEP_MICRON && gb == 16.0 && width == 8 && fits("BE") {
             return tr!("可能是美光 Rev.B / Rev.E 系列 16Gb 颗粒");
         }
-        if dram == JEP_HYNIX && gb == 16.0 && width == 8 {
+        if dram == JEP_HYNIX && gb == 16.0 && width == 8 && fits("MD") {
             return tr!("可能是海力士 MJR / DJR 系列 16Gb 颗粒");
         }
     }
-    if ddr5 && dram == JEP_HYNIX && gb == 16.0 {
+    if ddr5 && dram == JEP_HYNIX && gb == 16.0 && fits("AM") {
         if let Some(p) = fast {
             if p.speed >= 6000 {
                 return tr!("很可能是海力士 A-die / M-die（DDR5 主流超频颗粒）");
@@ -1114,16 +1129,37 @@ mod tests {
     fn chip_guesses() {
         // DDR4-3600 CL16: 16 × 0.555 ns ≈ 8.9 ns
         let xmp = Profile { speed: 3600, tck_ps: 555.0, cl: 16, ..Default::default() };
-        assert!(!chip_guess(false, JEP_SAMSUNG, 8.0, 8, std::slice::from_ref(&xmp)).is_empty());
-        assert!(chip_guess(false, JEP_SAMSUNG, 8.0, 16, std::slice::from_ref(&xmp)).is_empty());
-        assert!(chip_guess(false, JEP_HYNIX, 8.0, 8, std::slice::from_ref(&xmp)).is_empty());
-        assert!(!chip_guess(false, JEP_MICRON, 16.0, 8, &[]).is_empty());
+        assert!(!chip_guess(false, JEP_SAMSUNG, 8.0, 8, std::slice::from_ref(&xmp), None).is_empty());
+        assert!(!chip_guess(false, JEP_SAMSUNG, 8.0, 8, std::slice::from_ref(&xmp), Some('B')).is_empty());
+        // the SPD names another die (Samsung's 8 Gb D-die): no B-die guess
+        assert!(chip_guess(false, JEP_SAMSUNG, 8.0, 8, std::slice::from_ref(&xmp), Some('D')).is_empty());
+        assert!(chip_guess(false, JEP_SAMSUNG, 8.0, 16, std::slice::from_ref(&xmp), None).is_empty());
+        assert!(chip_guess(false, JEP_HYNIX, 8.0, 8, std::slice::from_ref(&xmp), None).is_empty());
+        assert!(!chip_guess(false, JEP_MICRON, 16.0, 8, &[], None).is_empty());
         let ddr5 = Profile { speed: 6000, ..Default::default() };
-        assert!(!chip_guess(true, JEP_HYNIX, 16.0, 8, std::slice::from_ref(&ddr5)).is_empty());
-        assert!(chip_guess(true, JEP_HYNIX, 24.0, 8, std::slice::from_ref(&ddr5)).is_empty());
+        assert!(!chip_guess(true, JEP_HYNIX, 16.0, 8, std::slice::from_ref(&ddr5), None).is_empty());
+        assert!(!chip_guess(true, JEP_HYNIX, 16.0, 8, std::slice::from_ref(&ddr5), Some('A')).is_empty());
+        assert!(chip_guess(true, JEP_HYNIX, 24.0, 8, std::slice::from_ref(&ddr5), None).is_empty());
         // the sample kit (SK hynix 8 Gb ×8) gets no guess
         let s = decode(&Raw { addr: 0x50, kind: "DDR4".into(), ty: 0x0C, bytes: sample_ddr4(), note: Note::None });
         assert_eq!((s.die.as_str(), s.chip_guess.as_str()), ("8 Gb ×8", ""));
+    }
+
+    #[test]
+    fn die_revision() {
+        // HWiNFO's "G-Die (4.7)" is 0x47; numbers and the unset values name no letter
+        assert_eq!((die_letter(0x41), die_letter(0x47), die_letter(0x4D)), (Some('A'), Some('G'), Some('M')));
+        assert_eq!((die_letter(0x00), die_letter(0x01), die_letter(0x61), die_letter(0xFF)), (None, None, None, None));
+        // the 13900KS's TeamGroup sticks leave the byte at 0xFF
+        let raw = Raw { addr: 0x50, kind: "DDR4".into(), ty: 0x0C, bytes: TEAMGROUP_BDIE.to_vec(), note: Note::None };
+        let s = decode(&raw);
+        assert_eq!((s.dram_stepping.as_str(), s.die_rev.as_str()), ("", ""));
+        assert!(s.chip_guess.contains("B-die"));
+        // the same stick with 'D' written there: the SPD's letter, no B-die guess
+        let mut b = TEAMGROUP_BDIE.to_vec();
+        b[352] = 0x44;
+        let s = decode(&Raw { bytes: b, ..raw });
+        assert_eq!((s.dram_stepping.as_str(), s.die_rev.as_str(), s.chip_guess.as_str()), ("44", "D", ""));
     }
 
     #[test]
