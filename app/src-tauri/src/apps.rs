@@ -109,6 +109,8 @@ pub struct AppScan {
     /// Apps whose own updater already put a version at least as new as winget's on the PC, which
     /// Windows switches to when the app is closed (`staged_newer`). Not offered, not counted.
     pub staged: Vec<StagedApp>,
+    /// Browsers whose new version is installed and waits for them to be opened again (`browsers_waiting`).
+    pub relaunch: Vec<RelaunchApp>,
     /// Offers an earlier install showed to change nothing (`take_unchanged`). Not offered, not counted.
     pub unchanged: Vec<UnchangedApp>,
     /// Newer major versions of installed programs that winget keeps as their own packages
@@ -142,6 +144,69 @@ pub struct StagedApp {
     pub installed: String,
     pub staged: String,
     pub available: String,
+}
+
+/// A browser whose new version is installed but not in use yet: it runs `running` until all its
+/// windows are closed and it is opened again (`browser_waits`).
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct RelaunchApp {
+    pub id: String,
+    pub name: String,
+    pub running: String,
+    pub staged: String,
+}
+
+/// Chromium browsers can't replace their exe while it runs: an update installed then (by their own
+/// updater or by RigWise) is put beside it as `new_<exe>` with a folder named by the new version,
+/// and the browser keeps running the old one until it is closed and opened again; its About page
+/// says "Relaunch to finish updating". The uninstall entry shows the new version at once, so the
+/// install is confirmed while the open browser is still the old one. Google Chrome's MSI,
+/// installed by RigWise on the 7950X3D (2026-12-19): new_chrome.exe 159.0.8154.113 beside
+/// chrome.exe 159.0.8154.108, Google Update's Clients key pv .113 / opv .108, the uninstall entry
+/// .113; after Relaunch new_chrome.exe, opv and the .108 folder were gone. Edge and Brave use
+/// Chromium's installer (new_msedge.exe / new_brave.exe); not seen staged on a PC yet. Each folder
+/// is looked for under Program Files, Program Files (x86) and %LOCALAPPDATA% (per-user installs,
+/// Canary). (winget id, name, folder, exe)
+const CHROMIUM_BROWSERS: &[(&str, &str, &str, &str)] = &[
+    ("Google.Chrome", "Google Chrome", r"Google\Chrome\Application", "chrome.exe"),
+    ("Google.Chrome.Beta", "Google Chrome Beta", r"Google\Chrome Beta\Application", "chrome.exe"),
+    ("Google.Chrome.Dev", "Google Chrome Dev", r"Google\Chrome Dev\Application", "chrome.exe"),
+    ("Google.Chrome.Canary", "Google Chrome Canary", r"Google\Chrome SxS\Application", "chrome.exe"),
+    ("Microsoft.Edge", "Microsoft Edge", r"Microsoft\Edge\Application", "msedge.exe"),
+    ("Microsoft.Edge.Beta", "Microsoft Edge Beta", r"Microsoft\Edge Beta\Application", "msedge.exe"),
+    ("Microsoft.Edge.Dev", "Microsoft Edge Dev", r"Microsoft\Edge Dev\Application", "msedge.exe"),
+    ("Brave.Brave", "Brave", r"BraveSoftware\Brave-Browser\Application", "brave.exe"),
+];
+
+/// (version running, version waiting) when `dir` holds `new_<exe>` of a newer version than `exe`.
+fn staged_beside(dir: &Path, exe: &str, version: impl Fn(&Path) -> Option<String>) -> Option<(String, String)> {
+    let new = dir.join(format!("new_{exe}"));
+    if !new.is_file() {
+        return None;
+    }
+    let running = version(&dir.join(exe))?;
+    let staged = version(&new)?;
+    (version_order(&staged, &running) == Some(std::cmp::Ordering::Greater)).then_some((running, staged))
+}
+
+fn browser_waiting_in(entry: &(&str, &str, &str, &str)) -> Option<RelaunchApp> {
+    let (id, name, folder, exe) = *entry;
+    let mut bases: Vec<String> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].iter().map(|k| util::env(k)).filter(|b| !b.is_empty()).collect();
+    bases.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    bases.iter().find_map(|b| {
+        let (running, staged) = staged_beside(&Path::new(b).join(folder), exe, exe_version)?;
+        Some(RelaunchApp { id: id.into(), name: name.into(), running, staged })
+    })
+}
+
+/// The browser behind winget package `id`, if its new version waits for it to be opened again.
+fn browser_waits(id: &str) -> Option<RelaunchApp> {
+    CHROMIUM_BROWSERS.iter().filter(|e| e.0.eq_ignore_ascii_case(id)).find_map(browser_waiting_in)
+}
+
+/// Every browser on the PC whose new version waits for it to be opened again.
+pub fn browsers_waiting() -> Vec<RelaunchApp> {
+    CHROMIUM_BROWSERS.iter().filter_map(browser_waiting_in).collect()
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -1561,8 +1626,12 @@ pub fn scan(settings: &Settings) -> AppScan {
         u.ignored = settings.ignored_apps.iter().any(|x| x.eq_ignore_ascii_case(&u.id));
     }
     trust::note_offered(&updates);
+    let relaunch = browsers_waiting();
+    for b in &relaunch {
+        log(&tr!("{name}：新版本 {staged} 已经装好，开着的还是 {running}，关掉再打开后换上", name = b.name, staged = b.staged, running = b.running));
+    }
     log(&tr!("软件扫描：已安装 {installed} 个，可更新 {n} 个", installed = installed.len(), n = updates.len()));
-    AppScan { installed, updates, staged, unchanged, new_majors: majors, winget_error }
+    AppScan { installed, updates, staged, relaunch, unchanged, new_majors: majors, winget_error }
 }
 
 /// Whether an installer address carries the version or its first parts: Audacity's
@@ -3086,7 +3155,15 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
     if let Some(signer) = signed_by.as_ref().filter(|_| res.verified || reboot) {
         trust::remember_publisher(&u.id, signer, &u.available);
     }
-    res.message = if res.verified {
+    // a browser that stayed open runs the old version until it is opened again
+    let waiting = if res.verified { browser_waits(&u.id) } else { None };
+    if let Some(b) = &waiting {
+        log(&tr!("{name}：新版本 {staged} 已经装好，开着的还是 {running}，关掉再打开后换上", name = b.name, staged = b.staged, running = b.running));
+        res.checks.push(tr!("ℹ {name} 还开着，用的仍是旧版本 {old}：新版本 {v} 已经放在旁边，关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”）才会换上", name = u.name, old = b.running, v = b.staged));
+    }
+    res.message = if let Some(b) = &waiting {
+        tr!("已更新到 {v}，关掉 {name} 再打开后生效", v = b.staged, name = u.name)
+    } else if res.verified {
         tr!("已更新到 {v}", v = u.available)
     } else if !unconfirmed.is_empty() {
         unconfirmed
@@ -3647,6 +3724,45 @@ mod tests {
         std::fs::write(dir.join("AppxManifest.xml"), manifest("false")).unwrap();
         assert_eq!(super::msix_display_name(dir.to_str().unwrap()), "WindowsAppRuntime.2");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn browser_waits_for_relaunch() {
+        let dir = std::env::temp_dir().join(format!("rigwise-staged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // the versions as the 7950X3D's Chrome folder had them (2026-12-19)
+        let ver = |p: &std::path::Path| match p.file_name()?.to_str()? {
+            "chrome.exe" => Some("159.0.8154.108".to_string()),
+            "new_chrome.exe" => Some("159.0.8154.113".to_string()),
+            "msedge.exe" | "new_msedge.exe" => Some("159.0.4402.70".to_string()),
+            _ => None,
+        };
+        // nothing waiting: no new_ file
+        std::fs::write(dir.join("chrome.exe"), b"").unwrap();
+        assert_eq!(super::staged_beside(&dir, "chrome.exe", ver), None);
+        std::fs::write(dir.join("new_chrome.exe"), b"").unwrap();
+        assert_eq!(super::staged_beside(&dir, "chrome.exe", ver), Some(("159.0.8154.108".into(), "159.0.8154.113".into())));
+        // a leftover of the same version is no update
+        std::fs::write(dir.join("msedge.exe"), b"").unwrap();
+        std::fs::write(dir.join("new_msedge.exe"), b"").unwrap();
+        assert_eq!(super::staged_beside(&dir, "msedge.exe", ver), None);
+        // unreadable versions say nothing
+        std::fs::write(dir.join("brave.exe"), b"").unwrap();
+        std::fs::write(dir.join("new_brave.exe"), b"").unwrap();
+        assert_eq!(super::staged_beside(&dir, "brave.exe", ver), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Browsers whose new version waits for a relaunch on this PC; with RIGWISE_STAGED_DIR also
+    /// that folder's chrome.exe / new_chrome.exe through the real version reader.
+    #[test]
+    #[ignore]
+    fn live_browser_relaunch() {
+        println!("{:?}", super::browsers_waiting());
+        if let Ok(d) = std::env::var("RIGWISE_STAGED_DIR") {
+            println!("{d}: {:?}", super::staged_beside(std::path::Path::new(&d), "chrome.exe", super::exe_version));
+        }
     }
 
     /// Lists MSIX packages that have a second, newer copy on this PC (no admin rights needed).

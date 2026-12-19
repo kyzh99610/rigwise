@@ -3789,5 +3789,9 @@
   "winget 错误 0x{code}": "winget error 0x{code}",
   "这块主板的 BIOS 不写出 AGESA 版本。按 {maker} 的 BIOS 更新说明，BIOS {since} 起带 {pi}，上面的对照按这个版本判断。": "This board's BIOS doesn't report its AGESA version. By {maker}'s BIOS release notes, BIOS {since} and later carry {pi}; the comparison above uses that version.",
   "AGESA {v}（按 BIOS 更新说明）": "AGESA {v} (from the BIOS release notes)",
-  "{v}（按 BIOS 更新说明）": "{v} (from the BIOS release notes)"
+  "{v}（按 BIOS 更新说明）": "{v} (from the BIOS release notes)",
+  "{name}：新版本 {staged} 已经装好，开着的还是 {running}，关掉再打开后换上": "{name}: new version {staged} is installed, the open browser still runs {running}; it switches when closed and opened again",
+  "ℹ {name} 还开着，用的仍是旧版本 {old}：新版本 {v} 已经放在旁边，关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”）才会换上": "ℹ {name} is still open and runs the old version {old}: the new version {v} is in place beside it and takes over once you close every {name} window and open it again (or click \"Relaunch\" on its About page)",
+  "已更新到 {v}，关掉 {name} 再打开后生效": "Updated to {v}; close {name} and open it again to use it",
+  "{name} 的新版本 {staged} 已经装好，但开着的还是 {running}：关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”），才会用上新版本。": "The new version {staged} of {name} is installed, but the open browser still runs {running}: close every {name} window and open it again (or click \"Relaunch\" on its About page) to use the new version."
 }
