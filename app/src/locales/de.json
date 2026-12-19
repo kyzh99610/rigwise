@@ -3667,5 +3667,6 @@
   "颗粒版本": "Die-Revision",
   "{rev}-die（SPD 记录 0x{hex}）": "{rev}-Die (SPD-Byte 0x{hex})",
   "SPD 记录 0x{hex}，不是版本字母": "SPD-Byte 0x{hex}, kein Revisionsbuchstabe",
-  "颗粒版本是内存条厂商写进 SPD 的“DRAM Stepping”字节，按字母读（0x41 = A），HWiNFO 显示的也是它。这一项是选填的，偶尔也有厂商写错；没写的内存条就不显示。": "Die Die-Revision ist das Byte „DRAM Stepping“, das der Modulhersteller ins SPD schreibt, als Buchstabe gelesen (0x41 = A); HWiNFO zeigt dasselbe Byte. Der Eintrag ist freiwillig und manchmal falsch; Module ohne Eintrag zeigen hier nichts."
+  "颗粒版本是内存条厂商写进 SPD 的“DRAM Stepping”字节，按字母读（0x41 = A），HWiNFO 显示的也是它。这一项是选填的，偶尔也有厂商写错；没写的内存条就不显示。": "Die Die-Revision ist das Byte „DRAM Stepping“, das der Modulhersteller ins SPD schreibt, als Buchstabe gelesen (0x41 = A); HWiNFO zeigt dasselbe Byte. Der Eintrag ist freiwillig und manchmal falsch; Module ohne Eintrag zeigen hier nichts.",
+  "更新的机灵 {version} 刚才没下载成功或没通过检查，这次安装已下载的 {have}": "Das neuere RigWise {version} wurde eben nicht heruntergeladen oder hat die Prüfungen nicht bestanden; diesmal wird das heruntergeladene {have} installiert"
 }

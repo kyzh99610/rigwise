@@ -85,6 +85,10 @@ struct Ready {
 static STATUS: Mutex<Option<Status>> = Mutex::new(None);
 static READY: Mutex<Option<Ready>> = Mutex::new(None);
 static RUNNING: AtomicBool = AtomicBool::new(false);
+/// The still newer version 重启并更新 last went to download instead of installing. A later click that
+/// finds it again (its download or its checks failed, and the window went back to the one that is
+/// here) installs the downloaded version, instead of fetching the same failing file on every click.
+static DEFERRED_TO: Mutex<Option<String>> = Mutex::new(None);
 
 fn initial() -> Status {
     Status {
@@ -625,7 +629,11 @@ pub fn install(app: &AppHandle) -> Result<Option<String>, String> {
     let ready_version = READY.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| r.version.clone());
     if let Some(have) = ready_version {
         match newer_than(&have, Duration::from_secs(8)) {
+            Ok(Some(version)) if DEFERRED_TO.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(version.as_str()) => {
+                log(&tr!("更新的机灵 {version} 刚才没下载成功或没通过检查，这次安装已下载的 {have}", version, have));
+            }
             Ok(Some(version)) => {
+                *DEFERRED_TO.lock().unwrap_or_else(|e| e.into_inner()) = Some(version.clone());
                 log(&tr!("点“重启并更新”时发现更新的机灵 {version}（已下载的是 {have}），先下载它", version = version.clone(), have));
                 let a = app.clone();
                 std::thread::spawn(move || check(Some(&a)));
