@@ -2861,7 +2861,7 @@ dependencies = [
 
 [[package]]
 name = "rigwise"
-version = "0.8.10"
+version = "0.8.11"
 dependencies = [
  "chrono",
  "flate2",
