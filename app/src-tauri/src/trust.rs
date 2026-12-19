@@ -537,8 +537,8 @@ pub fn release_age_hours(id: &str, version: &str) -> (i64, bool) {
     }
 }
 
-/// Whole days still to wait (rounded up), or None when the version is old enough.
-/// Days still to wait, rounded to the nearest day and at least 1 (the messages say "about"): 25
+/// Days still to wait, rounded to the nearest day and at least 1 (the messages say "about"), or
+/// None when the version is old enough: 25
 /// hours left read "about 2 days" when this rounded up (VS Code at 47 of 72 hours, BD790i, 2026-12-18).
 pub fn days_left(age_hours: i64, min_days: u32) -> Option<i64> {
     let need = min_days as i64 * 24;

@@ -634,7 +634,7 @@ async fn install_drivers(
             results.push(intelcat::install(g, &s, &rep));
         }
         for o in &amd_todo {
-            util::log(&tr!("从 AMD 官网安装 AMD Chipset Software {version}", version = o.version));
+            util::log(&tr!("从 AMD 官网安装 {package}", package = amddrv::package_name(o)));
             results.push(amddrv::install(o, &s, &rep));
         }
         // installed: no longer on offer, even before the next scan
