@@ -1737,6 +1737,9 @@ fn clean_ps_module_path() -> Option<String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // first, before anything is created: what an elevated RigWise and its installers make belongs to
+    // Administrators, not to the user, whatever started it (elevation.rs)
+    let owner_was = elevation::own_files_to_admins();
     let dropped_env = drop_webview_overrides();
     let system_paths = fix_system_paths();
     let pwsh_modules = clean_ps_module_path();
@@ -1786,6 +1789,9 @@ pub fn run() {
     }
     if let Some(old) = pwsh_modules {
         util::log(&format!("PSModulePath without PowerShell 7's folders (was: {old})"));
+    }
+    if let Some(old) = owner_was {
+        util::log(&format!("Default owner of new files set to Administrators (was {old})"));
     }
     // Leftover "PawnIO in use" marker after a crash → keep ring-0 reads off until the user says so.
     ring0::startup_check();

@@ -80,6 +80,65 @@ pub fn elevation() -> Option<Elevation> {
     }
 }
 
+/// Makes Administrators the default owner of what this elevated process, and every program it
+/// starts, creates. Returns the owner it replaced (SID text), None when nothing changed.
+///
+/// UAC's elevated token normally names Administrators, but a RigWise started by another elevated
+/// program may inherit a token whose default owner is the signed-in user. Found on the BD790i
+/// (2026-12-19): a development build started from the elevated Claude desktop app (an MSIX
+/// package) updated CPU-Z 2.20 → 3.02.1, and every file its installer put in
+/// `Program Files\CPUID\CPU-Z` belonged to the user, who then had full control through Program
+/// Files' CREATOR OWNER entry, so a normal-rights program could replace its uninstaller. The
+/// 13900KS's elevated shell inside that app creates files owned by the user, too. Windows lets a
+/// process pick any of its token's groups that carry SE_GROUP_OWNER as the default owner, and
+/// Administrators carries it in an elevated token.
+pub fn own_files_to_admins() -> Option<String> {
+    use windows::Win32::Security::{
+        CreateWellKnownSid, EqualSid, GetLengthSid, PSID, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_OWNER,
+        TokenGroups, TokenOwner, WinBuiltinAdministratorsSid,
+    };
+    // winnt.h (the windows crate has it only in a feature RigWise doesn't otherwise need)
+    const SE_GROUP_OWNER: u32 = 0x8;
+    if !util::is_admin() {
+        return None;
+    }
+    // a token information block in a buffer aligned for the pointers in it
+    unsafe fn info(tok: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Option<Vec<u64>> {
+        let mut len = 0u32;
+        let _ = unsafe { GetTokenInformation(tok, class, None, 0, &mut len) };
+        if len == 0 {
+            return None;
+        }
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+        unsafe { GetTokenInformation(tok, class, Some(buf.as_mut_ptr() as *mut core::ffi::c_void), len, &mut len) }.ok()?;
+        Some(buf)
+    }
+    unsafe {
+        let mut tok = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_ADJUST_DEFAULT, &mut tok).ok()?;
+        let tok = Owned(tok);
+        let mut ba = vec![0u64; 9]; // SECURITY_MAX_SID_SIZE is 68 bytes
+        let mut n = (ba.len() * 8) as u32;
+        let ba_sid = PSID(ba.as_mut_ptr() as *mut core::ffi::c_void);
+        CreateWellKnownSid(WinBuiltinAdministratorsSid, None, Some(ba_sid), &mut n).ok()?;
+        let owner_buf = info(tok.0, TokenOwner)?;
+        let owner = (*(owner_buf.as_ptr() as *const TOKEN_OWNER)).Owner;
+        if EqualSid(owner, ba_sid).is_ok() {
+            return None;
+        }
+        let groups_buf = info(tok.0, TokenGroups)?;
+        let g = &*(groups_buf.as_ptr() as *const TOKEN_GROUPS);
+        let list = std::slice::from_raw_parts(g.Groups.as_ptr(), g.GroupCount as usize);
+        if !list.iter().any(|x| EqualSid(x.Sid, ba_sid).is_ok() && x.Attributes & SE_GROUP_OWNER != 0) {
+            return None;
+        }
+        let old = sid_text(std::slice::from_raw_parts(owner.0 as *const u8, GetLengthSid(owner) as usize)).unwrap_or_default();
+        let new = TOKEN_OWNER { Owner: ba_sid };
+        SetTokenInformation(tok.0, TokenOwner, &new as *const TOKEN_OWNER as *const core::ffi::c_void, std::mem::size_of::<TOKEN_OWNER>() as u32).ok()?;
+        Some(old)
+    }
+}
+
 #[derive(Debug)]
 pub enum RelaunchError {
     /// The user clicked "否" (or closed the UAC prompt).
@@ -625,6 +684,38 @@ pub fn listen_for_installer(app: AppHandle, busy: Arc<Mutex<Option<String>>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Elevated only, and it changes this test process's token: run on its own.
+    /// cargo test --lib live_own_files_to_admins -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_own_files_to_admins() {
+        let owner = |p: &std::path::Path| {
+            let o = util::run("powershell.exe", &["-NoProfile", "-Command", &format!("(Get-Acl -LiteralPath '{}').GetOwner([Security.Principal.SecurityIdentifier]).Value", p.display())], Duration::from_secs(60)).unwrap();
+            o.stdout.trim().to_string()
+        };
+        let f = |n: &str| std::env::temp_dir().join(format!("rw-owner-{}-{n}.txt", std::process::id()));
+        std::fs::write(f("before"), b"x").unwrap();
+        let changed = own_files_to_admins();
+        std::fs::write(f("after"), b"x").unwrap();
+        // a child process (as an installer would be) inherits the token
+        let child = f("child");
+        let o = util::run("powershell.exe", &["-NoProfile", "-Command", &format!("Set-Content -LiteralPath '{}' x", child.display())], Duration::from_secs(60)).unwrap();
+        assert!(o.ok(), "{}", o.stdout);
+        let (b, a, c) = (owner(&f("before")), owner(&f("after")), owner(&child));
+        let short = |s: &str| if s.starts_with("S-1-5-21-") { "the user".to_string() } else { s.to_string() };
+        println!("admin {}  replaced {:?}\nbefore {}\nafter  {}\nchild  {}", util::is_admin(), changed.as_deref().map(short), short(&b), short(&a), short(&c));
+        for n in ["before", "after", "child"] {
+            let _ = std::fs::remove_file(f(n));
+        }
+        if util::is_admin() {
+            assert_eq!(a, "S-1-5-32-544", "Administrators");
+            assert_eq!(a, c);
+            assert_eq!(own_files_to_admins(), None, "nothing left to change");
+        } else {
+            assert_eq!(changed, None);
+        }
+    }
 
     #[test]
     fn quoting() {
