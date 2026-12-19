@@ -558,6 +558,21 @@ impl KeyOnItself {
         r.is_ok() && ty == REG_LINK
     }
 
+    /// Where a registry link points (a native path such as \REGISTRY\USER\S-1-5-21-…_Classes); None
+    /// for an ordinary key.
+    fn link_target(&self) -> Option<String> {
+        use windows::Win32::System::Registry::{REG_LINK, REG_VALUE_TYPE, RegQueryValueExW};
+        let mut ty = REG_VALUE_TYPE(0);
+        let mut buf = vec![0u8; 1024];
+        let mut size = buf.len() as u32;
+        let r = unsafe { RegQueryValueExW(self.0, windows::core::w!("SymbolicLinkValue"), None, Some(&mut ty), Some(buf.as_mut_ptr()), Some(&mut size)) };
+        if r.is_err() || ty != REG_LINK {
+            return None;
+        }
+        let units: Vec<u16> = buf[..(size as usize).min(buf.len())].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_string())
+    }
+
     /// Only SYSTEM, Administrators and TrustedInstaller can change it (`util::admin_only_key_sddl`).
     fn admin_only(&self) -> bool {
         use windows::Win32::Foundation::{HLOCAL, LocalFree};
@@ -625,6 +640,43 @@ pub(crate) fn safe_to_delete(full: &str, tree: bool) -> Result<(), String> {
     check_keys(full, tree)
 }
 
+/// Windows links HKEY_CURRENT_USER\Software\Classes (HKEY_USERS\<SID>\Software\Classes) to the
+/// user's second hive, HKEY_USERS\<SID>_Classes (UsrClass.dat), when the user signs in, so the link
+/// check refused everything under it in the elevated app: MuiCache values, "Open with" entries and
+/// a per-user program's ProgIDs, COM classes and protocols (AERO 15, 2026-12-19, 0.8.14: the
+/// registry page couldn't remove CCleaner's icarus_ui.exe MuiCache values, "…\MuiCache 普通程序也能改，
+/// 或者里面有注册表链接"). The link key gives the user full control, so it isn't followed either: when
+/// it points where Windows points it, the item is backed up, checked and deleted in that hive
+/// itself. Any other key comes back unchanged.
+pub(crate) fn real_key(full: &str) -> String {
+    let target_of = |user: &str| {
+        use windows::Win32::System::Registry::HKEY_USERS;
+        KeyOnItself::open(HKEY_USERS, &format!(r"{user}\Software\Classes")).and_then(|k| k.link_target())
+    };
+    real_key_with(full, &crate::startup::current_sid(), target_of).unwrap_or_else(|| full.to_string())
+}
+
+/// `real_key` with the SID behind HKEY_CURRENT_USER and the reader of
+/// HKEY_USERS\<user>\Software\Classes's link target given.
+fn real_key_with(full: &str, sid: &str, target_of: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let (hive, rest) = full.split_once('\\')?;
+    let (user, rest) = match hive {
+        "HKEY_CURRENT_USER" if !sid.is_empty() => (sid, rest),
+        "HKEY_USERS" => rest.split_once('\\')?,
+        _ => return None,
+    };
+    let classes = r"Software\Classes";
+    let tail = match rest.get(..classes.len()) {
+        Some(p) if p.eq_ignore_ascii_case(classes) => &rest[classes.len()..],
+        _ => return None,
+    };
+    if user.is_empty() || !(tail.is_empty() || tail.starts_with('\\')) {
+        return None;
+    }
+    let target = target_of(user)?;
+    target.eq_ignore_ascii_case(&format!(r"\REGISTRY\USER\{user}_Classes")).then(|| format!(r"HKEY_USERS\{user}_Classes{tail}"))
+}
+
 fn check_keys(full: &str, tree: bool) -> Result<(), String> {
     use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS};
     let (h, rest) = full.split_once('\\').ok_or_else(|| tr!("键路径不对"))?;
@@ -660,10 +712,15 @@ fn check_keys(full: &str, tree: bool) -> Result<(), String> {
 /// to disk, then delete it. Err((message, None)) = nothing was deleted; Err((message, Some(note))) = a
 /// delete was attempted, so the backup must stay (the note is marked with `tk!`, translated when shown).
 pub(crate) fn backup_and_delete(i: &RegIssue, hive: winreg::HKEY, sub: &str, file: &Path) -> Result<(), (String, Option<&'static str>)> {
-    safe_to_delete(&i.key, i.value.is_none()).map_err(|e| (e, None))?;
+    // under HKEY_CURRENT_USER\Software\Classes: the hive that link points to (`real_key`); the backup
+    // names that hive too, so a restore doesn't go through the link either
+    let key = real_key(&i.key);
+    let (hive, sub) = if key == i.key { (hive, sub.to_string()) } else { split_key(&key).ok_or_else(|| (tr!("键路径不对"), None))? };
+    let sub = sub.as_str();
+    safe_to_delete(&key, i.value.is_none()).map_err(|e| (e, None))?;
     match &i.value {
         None => {
-            export_key(&i.key, file).map_err(|e| (e, None))?;
+            export_key(&key, file).map_err(|e| (e, None))?;
             let (parent, leaf) = sub.rsplit_once('\\').ok_or_else(|| (tr!("键路径不对"), None))?;
             let p = RegKey::predef(hive)
                 .open_subkey_with_flags(parent, KEY_ALL_ACCESS)
@@ -679,7 +736,7 @@ pub(crate) fn backup_and_delete(i: &RegIssue, hive: winreg::HKEY, sub: &str, fil
                 .open_subkey_with_flags(sub, KEY_ALL_ACCESS)
                 .map_err(|e| (tr!("打不开键：{e}", e), None))?;
             let v = k.get_raw_value(vname).map_err(|e| (tr!("读不到值：{e}", e), None))?;
-            write_reg_file(file, &format!("[{}]\r\n{}\r\n", i.key, reg_line(vname, &v))).map_err(|e| (e, None))?;
+            write_reg_file(file, &format!("[{}]\r\n{}\r\n", key, reg_line(vname, &v))).map_err(|e| (e, None))?;
             k.delete_value(vname).map_err(|e| (tr!("删除失败：{e}", e), Some(tk!("备份已保留，可以还原"))))
         }
     }
@@ -917,6 +974,16 @@ mod tests {
                 println!("   {n}");
             }
         }
+        // HKEY_CURRENT_USER\Software\Classes is a link to HKEY_USERS\<SID>_Classes: the keys the
+        // registry page and the uninstall leftovers delete there are checked in that hive
+        for key in [
+            r"HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache",
+            r"HKEY_CURRENT_USER\Software\Classes\Applications",
+            r"HKEY_CURRENT_USER\Software\Classes\CLSID",
+        ] {
+            let real = super::real_key(key);
+            println!("{key}\n   -> {real}: {:?} (through the link: {:?})", super::check_keys(&real, false), super::check_keys(key, false));
+        }
     }
 
     /// The check before an elevated delete: real HKLM keys pass, a link in a tree (made volatile in
@@ -962,6 +1029,67 @@ mod tests {
         assert!(with_link.is_err(), "{with_link:?}");
         assert!(through.is_err(), "{through:?}");
         assert!(real_ok.is_ok(), "{real_ok:?}");
+    }
+
+    #[test]
+    fn classes_link_is_resolved_to_its_hive() {
+        let sid = "S-1-5-21-1-2-3-1001";
+        let windows = |u: &str| Some(format!(r"\Registry\User\{u}_Classes"));
+        let mui = r"HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache";
+        assert_eq!(
+            real_key_with(mui, sid, windows).as_deref(),
+            Some(r"HKEY_USERS\S-1-5-21-1-2-3-1001_Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache")
+        );
+        assert_eq!(real_key_with(r"HKEY_CURRENT_USER\SOFTWARE\CLASSES\.mp3", sid, windows).as_deref(), Some(r"HKEY_USERS\S-1-5-21-1-2-3-1001_Classes\.mp3"));
+        assert_eq!(real_key_with(r"HKEY_USERS\S-1-5-21-9\Software\Classes\quark", sid, windows).as_deref(), Some(r"HKEY_USERS\S-1-5-21-9_Classes\quark"));
+        // not under the link
+        assert_eq!(real_key_with(r"HKEY_CURRENT_USER\Software\ClassesX\a", sid, windows), None);
+        assert_eq!(real_key_with(r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run", sid, windows), None);
+        assert_eq!(real_key_with(r"HKEY_LOCAL_MACHINE\SOFTWARE\Classes\.mp3", sid, windows), None);
+        assert_eq!(real_key_with(r"HKEY_USERS\S-1-5-21-9_Classes\quark", sid, windows), None);
+        // a link pointing anywhere else, no link, no SID: left alone (and refused by the link check)
+        assert_eq!(real_key_with(mui, sid, |_| Some(r"\REGISTRY\MACHINE\SYSTEM\CurrentControlSet\Services".into())), None);
+        assert_eq!(real_key_with(mui, sid, |_| None), None);
+        assert_eq!(real_key_with(mui, "", windows), None);
+    }
+
+    /// A value and a whole key under HKEY_CURRENT_USER\Software\Classes are deleted, in the elevated
+    /// app too, and the backups bring them back.
+    #[test]
+    fn deletes_under_the_classes_link() {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let sub = format!(r"Software\Classes\RigWiseClassesTest{}", std::process::id());
+        let (k, _) = hkcu.create_subkey(format!(r"{sub}\Child")).unwrap();
+        k.set_value("Path", &r"C:\nowhere\x.exe").unwrap();
+        let (top, _) = hkcu.create_subkey(&sub).unwrap();
+        top.set_value(r"C:\nowhere\x.exe.FriendlyAppName", &"x").unwrap();
+        let dir = std::env::temp_dir().join(format!("rigwise-classes-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let key = format!(r"HKEY_CURRENT_USER\{sub}");
+        let resolved = real_key(&key);
+        let value = issue("mui_cache", key.clone(), Some(r"C:\nowhere\x.exe.FriendlyAppName".into()), String::new(), String::new());
+        let (vfile, kfile) = (dir.join("0001_value.reg"), dir.join("0002_key.reg"));
+        let by_value = backup_and_delete(&value, HKEY_CURRENT_USER, &sub, &vfile);
+        let value_gone = top.get_raw_value(r"C:\nowhere\x.exe.FriendlyAppName").is_err();
+        drop(top);
+        let whole = issue("applications", key.clone(), None, String::new(), String::new());
+        let by_key = backup_and_delete(&whole, HKEY_CURRENT_USER, &sub, &kfile);
+        let key_gone = hkcu.open_subkey(&sub).is_err();
+        let header = fs::read(&vfile).map(|b| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())).unwrap_or_default();
+        let imported = [&kfile, &vfile].iter().all(|f| util::run("reg.exe", &["import", &f.to_string_lossy()], Duration::from_secs(60)).map(|o| o.ok()).unwrap_or(false));
+        let back_value: Result<String, _> = hkcu.open_subkey(&sub).and_then(|k| k.get_value(r"C:\nowhere\x.exe.FriendlyAppName"));
+        let back_child: Result<String, _> = hkcu.open_subkey(format!(r"{sub}\Child")).and_then(|k| k.get_value("Path"));
+        let _ = hkcu.delete_subkey_all(&sub);
+        let _ = fs::remove_dir_all(&dir);
+        eprintln!("resolved {resolved}");
+        assert!(by_value.is_ok(), "{by_value:?}");
+        assert!(by_key.is_ok(), "{by_key:?}");
+        assert!(value_gone && key_gone);
+        assert!(resolved.starts_with(r"HKEY_USERS\S-1-5-") && resolved.contains(r"_Classes\RigWiseClassesTest"), "{resolved}");
+        assert!(header.contains(&format!("[{resolved}]")), "{header}");
+        assert!(imported);
+        assert_eq!(back_value.unwrap(), "x");
+        assert_eq!(back_child.unwrap(), r"C:\nowhere\x.exe");
     }
 
     #[test]
