@@ -1642,13 +1642,18 @@ fn run_installer(inst: &InstallerInfo, log_dir: &Path) -> InstallRun {
     let mut cmd = if matches!(base_type.as_str(), "msi" | "wix") { child_cmd("msiexec.exe") } else { child_cmd(&inst.file) };
     cmd.raw_arg(installer_args(inst, &file, &base_type, &real_type, &log_file));
     // NSIS and Inno unpack their plug-in DLLs into %TEMP% and load them: the user's %TEMP% is
-    // writable by every normal-rights program, so the elevated installer gets a TEMP of its own in
-    // the (admin-only when elevated) work folder
-    let temp = log_dir.join("tmp");
-    if fs::create_dir_all(&temp).is_ok() {
+    // writable by every normal-rights program, so the elevated installer gets a short TEMP of its
+    // own in the admin-only %ProgramData%\RigWise (see `installer_temp` for why short)
+    let temp = util::installer_temp(&log_dir.join("tmp"));
+    if temp.is_dir() {
         cmd.env("TEMP", &temp).env("TMP", &temp);
     }
-    let o = match util::run_cmd(cmd, INSTALL_TIMEOUT) {
+    let o = util::run_cmd(cmd, INSTALL_TIMEOUT);
+    // after a timeout the installer may still be using it (`installer_temp` sweeps it later)
+    if !matches!(&o, Ok(o) if o.timed_out) {
+        let _ = fs::remove_dir_all(&temp);
+    }
+    let o = match o {
         Ok(o) => o,
         Err(e) => return InstallRun::done(false, false, e),
     };

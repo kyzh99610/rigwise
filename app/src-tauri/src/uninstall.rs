@@ -210,8 +210,10 @@ pub fn uninstall_as(t: &Target, rep: &Reporter, item: &str) -> Result<String, St
     let as_user = (user_entry && admin) || exposed;
     let temp = if admin && !as_user {
         let base = util::private_dir().ok_or_else(|| tr!("机灵自己的数据文件夹权限没设置好"))?;
-        let d = base.join(format!("uninstall-{}", util::stamp_ms()));
-        std::fs::create_dir_all(&d).map_err(|e| tr!("无法启动卸载程序：{e}", e))?;
+        let d = util::installer_temp(&base.join(format!("uninstall-{}", util::stamp_ms())));
+        if !d.is_dir() {
+            return Err(tr!("无法启动卸载程序：{e}", e = d.display().to_string()));
+        }
         Some(d)
     } else {
         None
