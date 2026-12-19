@@ -3,11 +3,7 @@ app/dist/
 app/src-tauri/target/
 app/src-tauri/gen/schemas/
 *.log
-报告/
-/KaiUpdater.exe
 
-# personal / local-only (never published)
+# Claude Code's personal notes and local settings (never published)
 CLAUDE.local.md
 .claude/
-reference/
-START_HERE.txt
