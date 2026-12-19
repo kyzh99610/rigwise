@@ -3815,5 +3815,9 @@
   "卸载 {name}：{dir} 里还剩 {n} 个文件（{size}），重启电脑时会删掉": "Désinstallation de {name} : fichiers restants dans {dir} : {n} ({size}), supprimés au prochain redémarrage",
   "卸载 {name}：{dir} 里还剩 {n} 个文件（{size}）": "Désinstallation de {name} : fichiers restants dans {dir} : {n} ({size})",
   "{name} 已经卸载。它的文件夹 {dir} 里还剩 {n} 个文件（{size}），卸载程序已经安排在重启电脑时删掉它们。": "{name} a été désinstallé. Fichiers restants dans son dossier {dir} : {n} ({size}) ; le programme de désinstallation a prévu de les supprimer au redémarrage du PC.",
-  "{name} 已经卸载，但它的文件夹 {dir} 里还剩 {n} 个文件（{size}）。这是它的卸载程序没有删掉的，机灵不会替它删；用不着的话可以在资源管理器里删掉。": "{name} a été désinstallé, mais il reste des fichiers dans son dossier {dir} : {n} ({size}). Son programme de désinstallation ne les a pas supprimés, et RigWise ne le fera pas à sa place ; si vous n'en avez pas besoin, vous pouvez les supprimer dans l'Explorateur de fichiers."
+  "{name} 已经卸载，但它的文件夹 {dir} 里还剩 {n} 个文件（{size}）。这是它的卸载程序没有删掉的，机灵不会替它删；用不着的话可以在资源管理器里删掉。": "{name} a été désinstallé, mais il reste des fichiers dans son dossier {dir} : {n} ({size}). Son programme de désinstallation ne les a pas supprimés, et RigWise ne le fera pas à sa place ; si vous n'en avez pas besoin, vous pouvez les supprimer dans l'Explorateur de fichiers.",
+  "还在": "Toujours là",
+  "刚才卸载的是另一条同名记录，这一条还在：程序本身可能就是它": "Ce qui vient d'être désinstallé était une autre entrée portant ce nom ; celle-ci est toujours là et pourrait être le programme lui-même",
+  "卸载 {name}：卸载程序 {exe} 所在的文件夹普通程序也能改，改用 Windows Installer 卸载它指向的安装包 {code}": "Désinstaller {name} : des programmes sans droits d'administrateur peuvent modifier le dossier de son programme de désinstallation {exe}, c'est donc Windows Installer qui désinstalle le paquet vers lequel il pointe, {code}",
+  "{name} 的这条安装记录已经删掉了，但已安装列表里还有 {others}：刚才那条可能只是附带的记录，程序本身还在。要卸载它，请再卸载列表里剩下的那一条": "Cette entrée de {name} a été supprimée, mais la liste des programmes installés contient encore {others} : l'entrée supprimée n'était peut-être qu'un enregistrement annexe, et le programme lui-même est toujours là. Pour le désinstaller, désinstallez aussi l'entrée restante de la liste"
 }

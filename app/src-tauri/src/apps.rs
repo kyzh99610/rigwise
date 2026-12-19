@@ -1071,7 +1071,7 @@ fn update_route(a: &InstalledApp) -> (&'static str, &'static str) {
 
 /// A device or program name without trademark signs, spaces and case: "Intel® Wireless
 /// Bluetooth®" and "Intel(R) Wireless Bluetooth(R)" compare equal.
-fn plain_name(s: &str) -> String {
+pub(crate) fn plain_name(s: &str) -> String {
     let l = s.to_lowercase().replace("(r)", "").replace("(tm)", "");
     l.chars().filter(|c| !matches!(c, '®' | '™' | '©') && !c.is_whitespace()).collect()
 }
@@ -3312,9 +3312,8 @@ pub fn replace(u: &AppUpdate, arp: &InstalledApp, s: &Settings, rep: &Reporter) 
 
     let target = crate::uninstall::Target { key_name: arp.key_name.clone(), scope: arp.scope.clone(), x86: arp.x86 };
     match crate::uninstall::uninstall_as(&target, rep, item) {
-        Ok(d) if !crate::uninstall::entry_exists(&target) => res.checks.push(format!("✔ {}", d.message)),
-        Ok(d) => {
-            let m = d.message;
+        Ok(m) if !crate::uninstall::entry_exists(&target) => res.checks.push(format!("✔ {m}")),
+        Ok(m) => {
             let _ = fs::remove_dir_all(&work);
             return fail(res, tr!("{m}。新版本先没有装：重启电脑后再更新", m));
         }

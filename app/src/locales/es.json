@@ -3815,5 +3815,9 @@
   "卸载 {name}：{dir} 里还剩 {n} 个文件（{size}），重启电脑时会删掉": "Desinstalando {name}: archivos restantes en {dir}: {n} ({size}), se eliminarán en el próximo reinicio",
   "卸载 {name}：{dir} 里还剩 {n} 个文件（{size}）": "Desinstalando {name}: archivos restantes en {dir}: {n} ({size})",
   "{name} 已经卸载。它的文件夹 {dir} 里还剩 {n} 个文件（{size}），卸载程序已经安排在重启电脑时删掉它们。": "{name} se ha desinstalado. Archivos restantes en su carpeta {dir}: {n} ({size}); el desinstalador ha programado su eliminación al reiniciar el equipo.",
-  "{name} 已经卸载，但它的文件夹 {dir} 里还剩 {n} 个文件（{size}）。这是它的卸载程序没有删掉的，机灵不会替它删；用不着的话可以在资源管理器里删掉。": "{name} se ha desinstalado, pero quedan archivos en su carpeta {dir}: {n} ({size}). Su desinstalador no los eliminó y RigWise no lo hará en su lugar; si no se necesitan, se pueden eliminar en el Explorador de archivos."
+  "{name} 已经卸载，但它的文件夹 {dir} 里还剩 {n} 个文件（{size}）。这是它的卸载程序没有删掉的，机灵不会替它删；用不着的话可以在资源管理器里删掉。": "{name} se ha desinstalado, pero quedan archivos en su carpeta {dir}: {n} ({size}). Su desinstalador no los eliminó y RigWise no lo hará en su lugar; si no se necesitan, se pueden eliminar en el Explorador de archivos.",
+  "还在": "Sigue aquí",
+  "刚才卸载的是另一条同名记录，这一条还在：程序本身可能就是它": "Lo que se acaba de desinstalar era otra entrada con este nombre; esta sigue aquí y puede ser el propio programa",
+  "卸载 {name}：卸载程序 {exe} 所在的文件夹普通程序也能改，改用 Windows Installer 卸载它指向的安装包 {code}": "Desinstalar {name}: los programas sin permisos de administrador pueden cambiar la carpeta de su desinstalador {exe}, así que Windows Installer desinstala en su lugar el paquete al que apunta, {code}",
+  "{name} 的这条安装记录已经删掉了，但已安装列表里还有 {others}：刚才那条可能只是附带的记录，程序本身还在。要卸载它，请再卸载列表里剩下的那一条": "Esta entrada de {name} se ha eliminado, pero la lista de programas instalados aún tiene {others}: la entrada eliminada quizá era solo un registro adicional y el programa sigue ahí. Para desinstalarlo, desinstala también la entrada que queda en la lista"
 }
