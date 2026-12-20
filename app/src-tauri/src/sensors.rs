@@ -146,9 +146,11 @@ pub struct Snapshot {
 
 // ------------------------------------------------------------------ control
 
-/// One CSV recording. Its columns are fixed by the header; readings that appear later (a ring-0
-/// sensor that starts working, a GPU waking up, a USB disk plugged in) start the next part file
-/// (`…_2.csv`) with a header that has them, instead of being dropped.
+/// One CSV recording. Its columns are fixed by the header, which is written once the first
+/// `CSV_SETTLE` samples are in (the measured clocks start a few seconds after the rest, 13900KS);
+/// readings that appear after that (a ring-0 sensor that starts working, a GPU waking up, a USB
+/// disk plugged in) start the next part file (`…_2.csv`) with every column so far plus the new
+/// ones, instead of being dropped.
 struct CsvLog {
     /// the first part's path; later parts add `_2`, `_3` … before `.csv`
     first: PathBuf,
@@ -156,9 +158,19 @@ struct CsvLog {
     path: PathBuf,
     file: File,
     cols: Vec<String>,
+    /// header text per key, kept for the columns of later parts
+    names: HashMap<String, String>,
+    /// samples before the header is written: (time, readings)
+    early: Vec<(String, Vec<Reading>)>,
 }
 
+const CSV_SETTLE: usize = 5;
+
 impl CsvLog {
+    fn new(path: PathBuf, file: File) -> CsvLog {
+        CsvLog { first: path.clone(), part: 1, path, file, cols: vec![], names: HashMap::new(), early: vec![] }
+    }
+
     fn part_path(first: &Path, part: u32) -> PathBuf {
         if part <= 1 {
             return first.to_path_buf();
@@ -167,30 +179,71 @@ impl CsvLog {
         first.with_file_name(format!("{stem}_{part}.csv"))
     }
 
+    /// Note the keys and header texts of one sample; true when one wasn't a column yet.
+    fn learn(&mut self, readings: &[Reading]) -> bool {
+        let mut new = false;
+        for x in readings {
+            if !self.cols.contains(&x.key) {
+                self.cols.push(x.key.clone());
+                new = true;
+            }
+            self.names.entry(x.key.clone()).or_insert_with(|| csv_cell(&format!("{} {}{}", x.group, x.label, if x.unit.is_empty() { String::new() } else { format!(" ({})", x.unit) })));
+        }
+        new
+    }
+
+    fn header(&mut self) -> std::io::Result<()> {
+        let head: Vec<String> = std::iter::once(tr!("时间")).chain(self.cols.iter().map(|k| self.names.get(k).cloned().unwrap_or_default())).collect();
+        self.file.write_all("\u{feff}".as_bytes())?;
+        writeln!(self.file, "{}", head.join(","))
+    }
+
+    fn row(&mut self, time: &str, readings: &[Reading]) -> std::io::Result<()> {
+        let mut row = vec![time.to_string()];
+        for k in self.cols.iter() {
+            row.push(readings.iter().find(|x| &x.key == k).map(|x| format!("{:.2}", x.value)).unwrap_or_default());
+        }
+        writeln!(self.file, "{}", row.join(","))
+    }
+
+    /// The header from the samples gathered so far, then those samples.
+    fn settle(&mut self) -> std::io::Result<()> {
+        let early = std::mem::take(&mut self.early);
+        for (_, r) in &early {
+            self.learn(r);
+        }
+        self.header()?;
+        for (t, r) in &early {
+            self.row(t, r)?;
+        }
+        Ok(())
+    }
+
     /// Write one sample; a new part when it has readings the header doesn't.
     fn write(&mut self, readings: &[Reading]) -> std::io::Result<()> {
-        let new_keys = readings.iter().any(|x| !self.cols.contains(&x.key));
-        if new_keys && !self.cols.is_empty() {
+        let time = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        if self.cols.is_empty() {
+            self.early.push((time, readings.to_vec()));
+            return if self.early.len() >= CSV_SETTLE { self.settle() } else { Ok(()) };
+        }
+        if self.learn(readings) {
             self.part += 1;
             let path = Self::part_path(&self.first, self.part);
             self.file = File::create(&path)?;
             util::log(&format!("sensor log: new readings appeared, continuing in {}", path.display()));
             self.path = path;
-            self.cols.clear();
+            self.header()?;
         }
-        if self.cols.is_empty() {
-            self.cols = readings.iter().map(|x| x.key.clone()).collect();
-            let head: Vec<String> = std::iter::once(tr!("时间"))
-                .chain(readings.iter().map(|x| csv_cell(&format!("{} {}{}", x.group, x.label, if x.unit.is_empty() { String::new() } else { format!(" ({})", x.unit) }))))
-                .collect();
-            self.file.write_all("\u{feff}".as_bytes())?;
-            writeln!(self.file, "{}", head.join(","))?;
+        self.row(&time, readings)
+    }
+}
+
+impl Drop for CsvLog {
+    /// Stopped before the header was written: the samples so far still go into the file.
+    fn drop(&mut self) {
+        if !self.early.is_empty() {
+            let _ = self.settle();
         }
-        let mut row = vec![chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()];
-        for k in self.cols.iter() {
-            row.push(readings.iter().find(|x| &x.key == k).map(|x| format!("{:.2}", x.value)).unwrap_or_default());
-        }
-        writeln!(self.file, "{}", row.join(","))
     }
 }
 
@@ -309,7 +362,7 @@ pub fn set_probe(on: bool) -> bool {
 /// Start (Some path) or stop (None) logging to CSV.
 pub fn set_logging(app: &AppHandle, on: bool) -> Result<String, String> {
     if !on {
-        let p = ctl(|c| c.log.take().map(|l| l.path));
+        let p = ctl(|c| c.log.take().map(|l| l.path.clone()));
         return Ok(p.map(|p| p.to_string_lossy().to_string()).unwrap_or_default());
     }
     let dir = util::sub_dir("sensor-logs");
@@ -318,7 +371,7 @@ pub fn set_logging(app: &AppHandle, on: bool) -> Result<String, String> {
     let path = dir.join(format!("{stem}_{}.csv", chrono::Local::now().format("%Y%m%d_%H%M%S")));
     let file = File::create(&path).map_err(|e| tr!("创建记录文件失败：{e}", e))?;
     ctl(|c| {
-        c.log = Some(CsvLog { first: path.clone(), part: 1, path: path.clone(), file, cols: vec![] });
+        c.log = Some(CsvLog::new(path.clone(), file));
         c.log_error.clear();
     });
     start(app);
@@ -1932,27 +1985,40 @@ fn vram_label(integrated: bool, total_gb: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    /// A reading that turns up later starts a second part with it in the header; nothing is dropped.
+    /// The header waits for the first samples; a reading that turns up after that starts a second
+    /// part with every column so far plus the new one; nothing is dropped, also when stopped early.
     #[test]
     fn new_readings_start_a_new_part() {
-        use super::{CsvLog, Reading};
+        use super::{CsvLog, Reading, CSV_SETTLE};
         let dir = std::env::temp_dir().join(format!("rw-csv-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let first = dir.join("log.csv");
         let r = |k: &str, v: f64| Reading { key: k.into(), group: "G".into(), label: k.into(), value: v, ..Default::default() };
-        let mut log = CsvLog { first: first.clone(), part: 1, path: first.clone(), file: std::fs::File::create(&first).unwrap(), cols: vec![] };
+        let first = dir.join("log.csv");
+        let mut log = CsvLog::new(first.clone(), std::fs::File::create(&first).unwrap());
         log.write(&[r("a", 1.0)]).unwrap();
-        log.write(&[r("a", 2.0)]).unwrap();
-        log.write(&[r("a", 3.0), r("b", 4.0)]).unwrap();
+        log.write(&[r("a", 2.0), r("c", 9.0)]).unwrap(); // a clock that starts late, within the settling time
+        for i in 2..CSV_SETTLE {
+            log.write(&[r("a", i as f64 + 1.0)]).unwrap();
+        }
+        log.write(&[r("a", 7.0), r("b", 4.0)]).unwrap();
         log.write(&[r("b", 5.0)]).unwrap();
         let one = std::fs::read_to_string(&first).unwrap();
         let two = std::fs::read_to_string(dir.join("log_2.csv")).unwrap();
-        assert_eq!(one.lines().count(), 3, "{one}");
-        assert!(two.lines().next().unwrap().contains("G b"), "{two}");
-        assert!(two.lines().nth(1).unwrap().ends_with("3.00,4.00"), "{two}");
-        assert!(two.lines().nth(2).unwrap().ends_with(",5.00"), "{two}");
+        assert_eq!(one.lines().count(), 1 + CSV_SETTLE, "{one}");
+        assert!(one.lines().next().unwrap().ends_with("G a,G c"), "{one}");
+        assert!(one.lines().nth(2).unwrap().ends_with("2.00,9.00"), "{one}");
+        assert!(two.lines().next().unwrap().ends_with("G a,G c,G b"), "{two}");
+        assert!(two.lines().nth(1).unwrap().ends_with("7.00,,4.00"), "{two}");
+        assert!(two.lines().nth(2).unwrap().ends_with(",,5.00"), "{two}");
         assert_eq!(log.path, dir.join("log_2.csv"));
         drop(log);
+        // stopped after two samples: both are in the file
+        let short = dir.join("short.csv");
+        let mut log = CsvLog::new(short.clone(), std::fs::File::create(&short).unwrap());
+        log.write(&[r("a", 1.0)]).unwrap();
+        log.write(&[r("a", 2.0)]).unwrap();
+        drop(log);
+        assert_eq!(std::fs::read_to_string(&short).unwrap().lines().count(), 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
