@@ -529,6 +529,7 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
     let all = targets();
     for id in ids {
         let mut r = CleanResult { id: id.clone(), name: id.clone(), freed: 0, freed_text: String::new(), deleted: 0, skipped: 0, message: String::new() };
+        let mut step_failed = false;
         rep.send(id, "clean", &tr!("正在清理…"));
         if let Some(t) = all.iter().find(|t| t.id == id) {
             r.name = t.name();
@@ -549,12 +550,26 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
             if t.id == "delivery_opt" {
                 let on_disk = |v: &[(PathBuf, u64, u64)]| v.iter().map(|f| f.2).sum::<u64>();
                 let before = on_disk(&t.paths.iter().flat_map(|p| do_files(p)).collect::<Vec<_>>());
-                let _ = util::powershell("Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue", &[], Duration::from_secs(300));
+                let ran = util::powershell("Delete-DeliveryOptimizationCache -Force -ErrorAction Stop", &[], Duration::from_secs(300));
+                // the cmdlet's own failure (Delivery Optimization's service disabled, PowerShell
+                // blocked, a time-out): what is left isn't "kept by Windows", so it stays junk
+                let failed = match &ran {
+                    Err(e) => Some(e.clone()),
+                    Ok(o) if o.timed_out => Some(tr!("五分钟内没有完成")),
+                    Ok(o) if !o.ok() => Some(o.stderr.trim().lines().next().unwrap_or("").to_string()),
+                    Ok(_) => None,
+                };
                 let left: Vec<_> = t.paths.iter().flat_map(|p| do_files(p)).collect();
                 let after = on_disk(&left);
-                save_do_kept(&left);
                 r.freed = before.saturating_sub(after);
-                if after > 0 {
+                if let Some(e) = failed {
+                    log(&format!("Delete-DeliveryOptimizationCache failed: {e}"));
+                    r.message = tr!("Windows 的传递优化清理命令没能完成：{e}。剩下的文件下次扫描还会显示", e);
+                    step_failed = true;
+                } else {
+                    save_do_kept(&left);
+                }
+                if after > 0 && r.message.is_empty() {
                     // Windows keeps downloads that are still in progress or paused (Windows Update,
                     // Microsoft Store) and files pinned for sharing.
                     r.message = tr!("剩下的 {size} 是 Windows 还在用的文件（例如 Windows 更新或微软商店暂停中、还没下完的下载），Windows 不让删，删了也会重新下载", size = util::fmt_size(after));
@@ -638,7 +653,7 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
             };
         }
         log(&tr!("清理 {name}：{msg}（删除 {deleted} 个，跳过 {skipped} 个）", name = r.name, msg = r.message, deleted = r.deleted, skipped = r.skipped));
-        rep.send(id, "done", &r.message);
+        rep.send(id, if step_failed { "error" } else { "done" }, &r.message);
         results.push(r);
     }
     results

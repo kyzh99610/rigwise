@@ -697,6 +697,7 @@ pub fn install(app: &AppHandle) -> Result<Option<String>, String> {
         std::thread::spawn(move || check(Some(&a)));
         return Err(tr!("下载好的新版本安装包已经不在了（可能被清理掉了），正在重新下载，好了会再提示你"));
     }
+    EXITING.store(true, Ordering::SeqCst);
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(300)); // let the window get the answer first
@@ -704,6 +705,10 @@ pub fn install(app: &AppHandle) -> Result<Option<String>, String> {
     });
     Ok(None)
 }
+
+/// Set once this copy started its own update's installer and is about to quit: the installer's
+/// "please quit" signal then isn't held back by the busy flag `update_install` keeps.
+pub static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// At start-up: if the last run started an update, note whether it worked and tidy up.
 pub fn after_start() {

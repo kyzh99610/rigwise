@@ -1601,7 +1601,10 @@ function showFixResult(title: string, out: InstallOutcome | null) {
 
 async function wuFix(f: Failing) {
   if (!S.sys?.is_admin) return askAdmin(t("修复 Windows 更新"));
-  const how = f.explain.family === "store" ? t("DISM 修复组件存储") : f.explain.family === "network" ? t("修复代理/时间") : t("重置更新组件");
+  const how = f.explain.family === "store" ? t("DISM 修复组件存储")
+    : f.explain.family !== "network" ? t("重置更新组件")
+    : f.explain.steps.includes("network") ? t("设了系统 WinHTTP 代理时改回直连，并记下原来的设置；电脑时间不对时校准")
+    : t("电脑时间不对时校准；这个错误不改代理设置");
   const r = await modal({
     title: t("强力修复 {name}", { name: f.kb || f.title }),
     body: t("错误 {code}：{meaning}\n\n会按这个顺序自动尝试，成功就停：\n① 针对这个错误修复（{how}）\n② 让 Windows 更新重新安装\n③ 从微软官方更新目录下载完整安装包，核对哈希和微软签名后用 DISM 直接安装\n\n整个过程可能要 20–60 分钟，期间别关机。", { code: f.explain.code, meaning: f.explain.meaning, how }),

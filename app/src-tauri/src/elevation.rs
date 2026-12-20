@@ -661,7 +661,8 @@ pub fn listen_for_installer(app: AppHandle, busy: Arc<Mutex<Option<String>>>) {
             if unsafe { WaitForSingleObject(ev, INFINITE) } != WAIT_OBJECT_0 {
                 return;
             }
-            let job = busy.lock().map(|b| b.clone()).unwrap_or(None);
+            // this copy started its own update and is quitting anyway
+            let job = if crate::updater::EXITING.load(std::sync::atomic::Ordering::SeqCst) { None } else { busy.lock().map(|b| b.clone()).unwrap_or(None) };
             match job {
                 None => {
                     util::log(&tr!("安装程序要求退出机灵：已退出"));

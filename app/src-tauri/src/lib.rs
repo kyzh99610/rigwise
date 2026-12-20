@@ -197,10 +197,14 @@ async fn update_check(app: AppHandle) -> Result<updater::Status, String> {
 
 #[tauri::command]
 async fn update_install(app: AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
-    if let Some(cur) = state.busy.lock().ok().and_then(|b| b.clone()) {
-        return Err(tr!("正在{cur}，请等它完成再操作", cur));
+    // held from the click to the exit: the last check with GitHub (up to 8 s), a UAC prompt and the
+    // 300 ms before RigWise quits must not let a clean, an install or a repair start and be cut off
+    let guard = begin(&state, tr!("安装机灵的更新"))?;
+    let res = blocking(move || updater::install(&app)).await?;
+    if matches!(res, Ok(None)) {
+        std::mem::forget(guard); // the installer runs and RigWise exits: nothing may start any more
     }
-    blocking(move || updater::install(&app)).await?
+    res
 }
 
 #[tauri::command]

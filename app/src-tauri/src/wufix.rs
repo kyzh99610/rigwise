@@ -405,6 +405,16 @@ fn policy_key() -> Option<RegKey> {
 /// The machine-wide WinHTTP proxy (what `netsh winhttp show proxy` shows), read through the API so it
 /// works in every Windows language. None = direct access.
 fn winhttp_proxy() -> Option<String> {
+    let (proxy, bypass) = winhttp_proxy_raw()?;
+    Some(match (proxy.is_empty(), bypass.is_empty()) {
+        (true, _) => tr!("已设置代理"),
+        (false, true) => tr!("代理服务器：{proxy}", proxy),
+        (false, false) => tr!("代理服务器：{proxy}（不走代理：{bypass}）", proxy, bypass),
+    })
+}
+
+/// The machine-wide WinHTTP proxy as set (server list, bypass list); None = direct.
+fn winhttp_proxy_raw() -> Option<(String, String)> {
     use windows::Win32::Foundation::{GlobalFree, HGLOBAL};
     use windows::Win32::Networking::WinHttp::{WinHttpGetDefaultProxyConfiguration, WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_PROXY_INFO};
     let mut info = WINHTTP_PROXY_INFO::default();
@@ -424,11 +434,22 @@ fn winhttp_proxy() -> Option<String> {
     if info.dwAccessType != WINHTTP_ACCESS_TYPE_NAMED_PROXY {
         return None;
     }
-    Some(match (proxy.is_empty(), bypass.is_empty()) {
-        (true, _) => tr!("已设置代理"),
-        (false, true) => tr!("代理服务器：{proxy}", proxy),
-        (false, false) => tr!("代理服务器：{proxy}（不走代理：{bypass}）", proxy, bypass),
-    })
+    Some((proxy, bypass))
+}
+
+/// The error is about the way to Microsoft's servers (a proxy, DNS, a firewall), not about the
+/// servers themselves: only then may the strong repair change the WinHTTP proxy.
+fn points_at_network(e: &crate::wuerr::ErrInfo) -> bool {
+    e.steps.iter().any(|x| x == "network")
+}
+
+/// The command that puts a WinHTTP proxy back (`netsh winhttp set proxy`), for the result and the log.
+fn proxy_restore_command(proxy: &str, bypass: &str) -> String {
+    if bypass.is_empty() {
+        format!("netsh winhttp set proxy proxy-server=\"{proxy}\"")
+    } else {
+        format!("netsh winhttp set proxy proxy-server=\"{proxy}\" bypass-list=\"{bypass}\"")
+    }
 }
 
 /// Seconds the PC clock is off, measured against Microsoft's web server.
@@ -604,26 +625,66 @@ foreach($try in 1..6){
   if(-not $doneCr){ try{ Rename-Item $cr "catroot2.ku-$tag" -ErrorAction Stop; $doneCr=$true }catch{} }
   if($doneSd -and $doneCr){ break }
 }
-Remove-Item "$env:ProgramData\Microsoft\Network\Downloader\qmgr*.dat" -Force
-foreach($s in 'cryptsvc','bits','wuauserv'){ Start-Service -Name $s }
-"SD=$doneSd;CR=$doneCr"
+foreach($s in 'cryptsvc','bits'){ Start-Service -Name $s }
+# the BITS queue: Windows 10/11 keep it in qmgr.db (an ESE database), not in Windows 7's qmgr*.dat,
+# so it is emptied through BITS itself
+$jobs=-1; $left=-1
+try { Import-Module BitsTransfer -ErrorAction Stop; $j=@(Get-BitsTransfer -AllUsers -ErrorAction Stop); $j | Remove-BitsTransfer; $jobs=$j.Count; $left=@(Get-BitsTransfer -AllUsers -ErrorAction Stop).Count } catch {}
+Start-Service -Name wuauserv
+$st=@(foreach($s in 'cryptsvc','bits','wuauserv'){ "$s=$((Get-Service -Name $s).Status)" }) -join ','
+"SD=$doneSd;CR=$doneCr;JOBS=$jobs;LEFT=$left;SVC=$st"
 "#;
     let out = ps_ok(script, &[&util::stamp()], 6)?;
+    let checks = reset_report(&out);
+    log(&tr!("重置更新组件：{out}", out));
+    rep.send(item, "done", &tr!("更新组件已重置"));
+    Ok(checks)
+}
+
+/// What the reset script reported, one line per step, each read back rather than assumed: the
+/// queue's jobs before and after, every service's state after starting it.
+fn reset_report(out: &str) -> Vec<String> {
+    let field = |k: &str| out.split(';').find_map(|p| p.trim().strip_prefix(&format!("{k}="))).unwrap_or("").trim().to_string();
     let mut checks = Vec::new();
-    if out.contains("SD=True") {
+    if field("SD") == "True" {
         checks.push(tr!("✔ 已清空更新下载缓存（SoftwareDistribution），Windows 会重新下载需要的文件"));
     } else {
         checks.push(tr!("⚠ 下载缓存文件夹被占用，没能清空（重启后再试一次）"));
     }
-    if out.contains("CR=True") {
+    if field("CR") == "True" {
         checks.push(tr!("✔ 已重建更新签名数据库（catroot2）"));
     } else {
         checks.push(tr!("⚠ catroot2 被占用，没能重建"));
     }
-    checks.push(tr!("✔ 已清空后台传输队列并重新启动更新服务"));
-    log(&tr!("重置更新组件：{out}", out));
-    rep.send(item, "done", &tr!("更新组件已重置"));
-    Ok(checks)
+    let (jobs, left) = (field("JOBS").parse::<i64>().unwrap_or(-1), field("LEFT").parse::<i64>().unwrap_or(-1));
+    checks.push(match (jobs, left) {
+        (j, _) if j < 0 => tr!("⚠ 没能读取后台传输队列（BITS），这一步跳过了"),
+        (_, l) if l > 0 => tr!("⚠ 后台传输队列里还有 {n} 个任务没能取消", n = l),
+        (0, _) => tr!("✔ 后台传输队列本来就是空的"),
+        (j, _) => tr!("✔ 已清空后台传输队列（取消了 {n} 个传输任务，用到它们的程序会重新下载）", n = j),
+    });
+    let svc = field("SVC");
+    let down: Vec<String> = svc
+        .split(',')
+        .filter_map(|p| p.split_once('='))
+        .filter(|(_, state)| !state.eq_ignore_ascii_case("Running"))
+        .map(|(name, state)| {
+            let label = match name {
+                "cryptsvc" => tr!("加密服务"),
+                "bits" => tr!("后台智能传输服务"),
+                _ => tr!("Windows 更新服务"),
+            };
+            if state.is_empty() { label } else { format!("{label} ({state})") }
+        })
+        .collect();
+    if svc.is_empty() {
+        checks.push(tr!("⚠ 没能读取更新服务的状态"));
+    } else if down.is_empty() {
+        checks.push(tr!("✔ 更新服务已重新启动"));
+    } else {
+        checks.push(tr!("⚠ 这些服务没能启动：{list}。可以重启电脑后再试，或者先用“恢复被禁用的服务”", list = down.join(&tr!("、"))));
+    }
+    checks
 }
 
 /// Put disabled update services back to their default start type and start them.
@@ -671,12 +732,23 @@ pub fn fix_time(rep: &Reporter) -> Result<Vec<String>, String> {
     }
 }
 
+/// Sets the machine-wide WinHTTP proxy back to direct. What was set goes into the log and the result
+/// first, with the command that puts it back: a company network may need that proxy for Windows
+/// Update, Defender and certificate checks.
 pub fn fix_proxy(rep: &Reporter) -> Result<Vec<String>, String> {
+    let before = winhttp_proxy_raw();
+    if let Some((proxy, bypass)) = &before {
+        log(&format!("WinHTTP proxy before the reset: proxy-server={proxy:?} bypass-list={bypass:?}"));
+    }
     rep.send("proxy", "run", &tr!("正在把系统 WinHTTP 代理改回直连…"));
     let o = util::run("netsh.exe", &["winhttp", "reset", "proxy"], Duration::from_secs(30))?;
     if o.ok() {
         rep.send("proxy", "done", &tr!("已改回直连"));
-        Ok(vec![tr!("✔ 系统 WinHTTP 代理已改回直连（浏览器的代理设置不受影响）")])
+        let mut v = vec![tr!("✔ 系统 WinHTTP 代理已改回直连（浏览器的代理设置不受影响）")];
+        if let Some((proxy, bypass)) = before.filter(|(p, _)| !p.is_empty()) {
+            v.push(tr!("ℹ 原来的代理是 {proxy}。如果这台电脑要通过它上网（比如公司网络），在管理员命令提示符里运行这条命令改回去：{cmd}", proxy, cmd = proxy_restore_command(&proxy, &bypass)));
+        }
+        Ok(v)
     } else {
         Err(o.stdout.trim().to_string())
     }
@@ -1186,7 +1258,9 @@ pub fn fix_update(kb: &str, title: &str, code: u32, s: &Settings, rep: &Reporter
             steps.push("dism");
         }
         "network" => {
-            if winhttp_proxy().is_some() {
+            // only when the error points at the network path (a proxy or DNS that doesn't answer):
+            // a 503 from Microsoft's servers ("retry" only) says nothing about this PC's proxy
+            if points_at_network(&e) && winhttp_proxy().is_some() {
                 steps.push("proxy");
             }
             if matches!(clock_skew(), Ok(x) if x.abs() > 300) {
@@ -1251,6 +1325,28 @@ pub fn fix_update(kb: &str, title: &str, code: u32, s: &Settings, rep: &Reporter
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_reset_reports_what_it_saw() {
+        let ok = reset_report("SD=True;CR=True;JOBS=3;LEFT=0;SVC=cryptsvc=Running,bits=Running,wuauserv=Running");
+        assert!(ok.iter().all(|c| c.starts_with('✔')), "{ok:?}");
+        assert!(ok[2].contains('3'));
+        let bad = reset_report("SD=True;CR=False;JOBS=-1;LEFT=-1;SVC=cryptsvc=Running,bits=Running,wuauserv=Stopped");
+        assert!(bad[1].starts_with('⚠') && bad[2].starts_with('⚠') && bad[3].starts_with('⚠'), "{bad:?}");
+        assert!(bad[3].contains("Stopped"));
+        let stuck = reset_report("SD=True;CR=True;JOBS=2;LEFT=1;SVC=");
+        assert!(stuck[2].starts_with('⚠') && stuck[3].starts_with('⚠'), "{stuck:?}");
+    }
+
+    #[test]
+    fn a_busy_server_leaves_the_proxy_alone() {
+        use crate::wuerr::explain;
+        assert!(!points_at_network(&explain(0x80244022)), "503: Microsoft's servers, retry only");
+        assert!(points_at_network(&explain(0x8024402C)), "proxy or DNS can't find the server");
+        assert!(points_at_network(&explain(0x80072EFD)), "can't connect");
+        assert_eq!(proxy_restore_command("10.0.0.1:8080", ""), r#"netsh winhttp set proxy proxy-server="10.0.0.1:8080""#);
+        assert_eq!(proxy_restore_command("p:3128", "<local>;*.corp"), r#"netsh winhttp set proxy proxy-server="p:3128" bypass-list="<local>;*.corp""#);
+    }
     #[test]
     fn kb_numbers() {
         assert_eq!(kb_of("2026-12 Update (KB5143899) (26300.10253)"), "KB5143899");
