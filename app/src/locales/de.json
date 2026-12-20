@@ -3947,5 +3947,7 @@
   "⚠ Windows 更新重试：{message}": "⚠ Windows-Update-Wiederholung: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Behoben: direkt aus dem offiziellen Microsoft-Katalog installiert, wird nach einem Neustart abgeschlossen",
   "⚠ 官方目录直接安装：{message}": "⚠ Direkte Installation aus dem offiziellen Katalog: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)",
+  "NVIDIA 驱动已经换成 {running}，旧驱动 {old} 的 NVML 还留在机灵里，再用它会让机灵崩溃：重新打开机灵之前不再用 NVML 读显卡": "Der NVIDIA-Treiber ist jetzt {running}, aber NVML des alten Treibers {old} ist noch in RigWise geladen, und es zu benutzen würde RigWise abstürzen lassen: Bis RigWise neu geöffnet wird, liest es die Grafikkarte nicht über NVML",
+  "ℹ 旧驱动 {old} 的显卡读数接口（NVML）还留在机灵里：重新打开机灵后，实时监控和硬件信息才能读到新驱动的显卡数据": "ℹ Die Ausleseschnittstelle des alten Treibers {old} für die Grafikkarte (NVML) ist noch in RigWise geladen: Öffnen Sie RigWise neu, damit Live-Monitor und Hardware-Infos die Grafikkarte über den neuen Treiber lesen können"
 }

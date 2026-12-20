@@ -156,6 +156,12 @@ fn load() -> Option<Lib> {
             unsafe { LoadLibraryExW(&HSTRING::from(p), None, LOAD_WITH_ALTERED_SEARCH_PATH) }
         })
         .ok()?;
+    // an older driver's copy left behind by a driver swap must not be initialized again
+    if let Some((old, running)) = stale_copy() {
+        crate::util::log(&tr!("NVIDIA 驱动已经换成 {running}，旧驱动 {old} 的 NVML 还留在机灵里，再用它会让机灵崩溃：重新打开机灵之前不再用 NVML 读显卡", running, old));
+        let _ = unsafe { FreeLibrary(lib) };
+        return None;
+    }
     unsafe {
         let init = sym::<unsafe extern "C" fn() -> i32>(lib, "nvmlInit_v2");
         if init.is_none_or(|f| f() != 0) {
@@ -253,13 +259,136 @@ fn with_lib<R>(f: impl FnOnce(&Lib) -> R) -> Option<R> {
 /// first read after the swap loads the new driver's copy. NVML is not: System32's nvml.dll is
 /// NVIDIA's loader (the driver's nvml_loader.dll), which loads the running driver's nvml.dll from
 /// the DriverStore on its first init, and neither leaves the process after nvmlShutdown and
-/// FreeLibrary, so after the swap NVML initializes the old driver's copy again. That copy works
-/// against the new driver: 616.56's nvml.dll under 621.47, init 0 and one device (Ryzen 9 9950X /
-/// RTX 5070 Ti, 2026-12-19, where the old copy was still loaded when RigWise crashed 16 s after the
-/// install, cause not found: see crashlog.rs).
+/// FreeLibrary, so after the swap a new init would reach the old driver's copy again, and that
+/// copy crashes under the new driver. Found from the minidump of the crash on the Ryzen 9 9950X /
+/// RTX 5070 Ti (616.56 → 621.47, 2026-12-19, 21 s after the install; WER's LocalDumps kept it in
+/// %LOCALAPPDATA%\CrashDumps): every nvmlInit clears the copy's globals, its cached driver version
+/// among them; its first init path (adapters through D3DKMT, with D3DKMTQueryAdapterInfo and the
+/// other gdi32 functions looked up into its context) evidently found no GPU it accepts, and its
+/// fallback path (RVA 0x178520 in 616.56's nvml.dll) makes a new, zeroed context without those
+/// functions and still returns success. Live readings then work ("init 0 and one device", checked
+/// the same day), but the hardware rescan's nvmlSystemGetDriverVersion had no cached version and
+/// called the context's D3DKMTQueryAdapterInfo: a null pointer, so the process jumped to address 0
+/// (WER: fault module unknown, offset 0, exception data 8). So `load` refuses a DriverStore
+/// nvml.dll already mapped that isn't in a present display adapter's driver folder (`stale_copy`),
+/// and NVML stays off until RigWise is opened again; `reopen_note` says so in the install result.
 pub struct DriverSwap {
     _nvml: RwLockWriteGuard<'static, State>,
     _nvapi: crate::nvapi::Closed,
+}
+
+impl DriverSwap {
+    /// After the install: the line for the result when the old driver's NVML is still in this
+    /// process (`stale_copy`), so the GPU's readings come back only after RigWise is reopened.
+    pub fn reopen_note(&self) -> Option<String> {
+        stale_copy().map(|(old, _)| tr!("ℹ 旧驱动 {old} 的显卡读数接口（NVML）还留在机灵里：重新打开机灵后，实时监控和硬件信息才能读到新驱动的显卡数据", old))
+    }
+}
+
+/// The path of a driver's own nvml.dll (in the DriverStore) already mapped into this process.
+fn mapped_driver_copy() -> Option<String> {
+    use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
+    use windows::Win32::System::ProcessStatus::K32EnumProcessModules;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    let mut mods = vec![HMODULE::default(); 2048];
+    let mut need = 0u32;
+    let size = std::mem::size_of_val(mods.as_slice()) as u32;
+    if !unsafe { K32EnumProcessModules(GetCurrentProcess(), mods.as_mut_ptr(), size, &mut need) }.as_bool() {
+        return None;
+    }
+    let n = (need as usize / std::mem::size_of::<HMODULE>()).min(mods.len());
+    mods[..n].iter().find_map(|&m| {
+        let mut buf = [0u16; 1024];
+        let len = (unsafe { GetModuleFileNameW(Some(m), &mut buf) } as usize).min(buf.len());
+        let p = String::from_utf16_lossy(&buf[..len]);
+        is_driver_copy(&p).then_some(p)
+    })
+}
+
+fn is_driver_copy(path: &str) -> bool {
+    let l = path.to_ascii_lowercase();
+    l.contains(r"\driverstore\") && l.ends_with(r"\nvml.dll")
+}
+
+/// An older driver's nvml.dll still mapped in this process (see `DriverSwap`): it isn't in the
+/// DriverStore folder of any display adapter present now, which is where NVIDIA's loader takes the
+/// running driver's copy from. When no adapter names such a folder (an older driver that keeps its
+/// user-mode files in System32), its version against System32's nvml.dll decides, and either
+/// unreadable counts as stale too. (old, running) in NVIDIA's numbering.
+fn stale_copy() -> Option<(String, String)> {
+    let mapped = mapped_driver_copy()?;
+    let (dirs, nv_version) = adapter_drivers();
+    let system32 = crate::util::version_string(&format!(r"{}\System32\nvml.dll", crate::util::windir()), "FileVersion");
+    let old = crate::util::version_string(&mapped, "FileVersion");
+    let stale = if dirs.is_empty() { is_stale(&old, &system32) } else { !in_dirs(&mapped, &dirs) };
+    let running = if nv_version.is_empty() { system32 } else { nv_version };
+    stale.then(|| (nv_name(&old), nv_name(&running)))
+}
+
+fn is_stale(old: &str, running: &str) -> bool {
+    old.is_empty() || running.is_empty() || old != running
+}
+
+/// The DriverStore folders the present display adapters' user-mode drivers run from
+/// (UserModeDriverName in each adapter's driver key: "C:\WINDOWS\System32\DriverStore\
+/// FileRepository\nv_dispi.inf_amd64_<hash>\nvldumdx.dll" on the RTX 5070 Ti with 621.47), and the
+/// NVIDIA adapter's driver version. Only present adapters: the key of a card that was moved or
+/// removed keeps its old folder.
+fn adapter_drivers() -> (Vec<String>, String) {
+    use windows::Win32::Devices::DeviceAndDriverInstallation as di;
+    use windows::Win32::Devices::Properties as pr;
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+    let (mut dirs, mut version) = (vec![], String::new());
+    unsafe {
+        let Ok(set) = di::SetupDiGetClassDevsW(Some(&di::GUID_DEVCLASS_DISPLAY), None, None, di::DIGCF_PRESENT) else { return (dirs, version) };
+        for i in 0..64 {
+            let mut d = di::SP_DEVINFO_DATA { cbSize: std::mem::size_of::<di::SP_DEVINFO_DATA>() as u32, ..Default::default() };
+            if di::SetupDiEnumDeviceInfo(set, i, &mut d).is_err() {
+                break;
+            }
+            // "{4d36e968-e325-11ce-bfc1-08002be10318}\0001", the driver key under Control\Class
+            let mut ty = pr::DEVPROPTYPE(0);
+            let mut b = [0u8; 512];
+            if di::SetupDiGetDevicePropertyW(set, &d, &pr::DEVPKEY_Device_Driver, &mut ty, Some(&mut b), None, 0).is_err() || ty != pr::DEVPROP_TYPE_STRING {
+                continue;
+            }
+            let w: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&c| c != 0).collect();
+            let key = String::from_utf16_lossy(&w);
+            if key.is_empty() || key.contains("..") {
+                continue;
+            }
+            let Ok(k) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(format!(r"SYSTEM\CurrentControlSet\Control\Class\{key}"), KEY_READ) else { continue };
+            let names: Vec<String> = k.get_value("UserModeDriverName").unwrap_or_default();
+            dirs.extend(names.iter().filter_map(|n| driver_dir(n)));
+            let provider: String = k.get_value("ProviderName").unwrap_or_default();
+            if version.is_empty() && provider.to_ascii_uppercase().contains("NVIDIA") {
+                version = k.get_value("DriverVersion").unwrap_or_default();
+            }
+        }
+        let _ = di::SetupDiDestroyDeviceInfoList(set);
+    }
+    dirs.sort();
+    dirs.dedup();
+    (dirs, version)
+}
+
+/// The DriverStore folder of a user-mode driver's full path, lower case; None for anything else
+/// (a bare file name in System32).
+fn driver_dir(path: &str) -> Option<String> {
+    let l = path.trim().to_ascii_lowercase();
+    let (dir, _) = l.rsplit_once('\\')?;
+    (l.get(1..3) == Some(r":\") && dir.contains(r"\driverstore\")).then(|| dir.to_string())
+}
+
+fn in_dirs(mapped: &str, dirs: &[String]) -> bool {
+    let l = mapped.to_ascii_lowercase();
+    l.rsplit_once('\\').is_some_and(|(dir, _)| dirs.iter().any(|d| d == dir))
+}
+
+/// nvml.dll's file version 8.17.16.1656 → 616.56, numbered like the driver's.
+fn nv_name(v: &str) -> String {
+    crate::system::nvidia_friendly(v).unwrap_or_else(|| if v.is_empty() { "?".into() } else { v.to_string() })
 }
 
 pub fn close_for_driver_swap() -> DriverSwap {
@@ -632,6 +761,57 @@ fn live_of(l: &Lib) -> Vec<NvLive> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The 9950X crash's two files: 616.56's copy mapped, 621.47's loader in System32.
+    #[test]
+    fn stale_driver_copy() {
+        assert!(is_driver_copy(r"C:\Windows\System32\DriverStore\FileRepository\nv_dispi.inf_amd64_a3944b54ff18b284\nvml.dll"));
+        assert!(!is_driver_copy(r"C:\WINDOWS\SYSTEM32\nvml.dll"));
+        assert!(!is_driver_copy(r"C:\Windows\System32\DriverStore\FileRepository\nv_dispi.inf_amd64_a3944b54ff18b284\nvml_loader.dll"));
+        let now = driver_dir(r"C:\WINDOWS\System32\DriverStore\FileRepository\nv_dispi.inf_amd64_da51e5796702c926\nvldumdx.dll").unwrap();
+        assert_eq!(now, r"c:\windows\system32\driverstore\filerepository\nv_dispi.inf_amd64_da51e5796702c926");
+        assert_eq!(driver_dir("nvldumdx.dll"), None);
+        assert_eq!(driver_dir(r"C:\Windows\System32\nvldumdx.dll"), None);
+        let dirs = [now];
+        assert!(in_dirs(r"C:\WINDOWS\system32\DriverStore\FileRepository\nv_dispi.inf_amd64_da51e5796702c926\nvml.dll", &dirs));
+        assert!(!in_dirs(r"C:\Windows\System32\DriverStore\FileRepository\nv_dispi.inf_amd64_a3944b54ff18b284\nvml.dll", &dirs));
+        assert!(is_stale("8.17.16.1656", "8.17.16.2147"));
+        assert!(!is_stale("8.17.16.2147", "8.17.16.2147"));
+        // the old DriverStore folder deleted, or the driver gone
+        assert!(is_stale("", "8.17.16.2147") && is_stale("8.17.16.1656", ""));
+        assert_eq!((nv_name("8.17.16.1656"), nv_name("8.17.16.2147"), nv_name("")), ("616.56".into(), "621.47".into(), "?".into()));
+    }
+
+    /// Read-only: which driver copy NVML mapped here and whether `load` would take it again
+    /// (without a driver swap it must: same version as System32's).
+    #[test]
+    #[ignore]
+    fn live_nvml_stale_copy() {
+        assert!(available(), "nvml");
+        let mapped = mapped_driver_copy();
+        println!("mapped: {mapped:?}");
+        println!("System32: {}", crate::util::version_string(&format!(r"{}\System32\nvml.dll", crate::util::windir()), "FileVersion"));
+        println!("copy: {}", mapped.as_deref().map(|p| crate::util::version_string(p, "FileVersion")).unwrap_or_default());
+        println!("adapters: {:?}", adapter_drivers());
+        assert!(mapped.is_some() && stale_copy().is_none());
+    }
+
+    /// Pretends a driver swap left an older copy behind: RIGWISE_OLD_NVML names an older nvml.dll
+    /// in any folder with \DriverStore\ in its path. It is mapped without running any of its code
+    /// (DONT_RESOLVE_DLL_REFERENCES), and `load` must refuse NVML before calling into anything. Run
+    /// it alone (--exact): another test in the same process may have mapped the real copy first.
+    #[test]
+    #[ignore]
+    fn live_nvml_refuses_old_copy() {
+        use windows::Win32::System::LibraryLoader::DONT_RESOLVE_DLL_REFERENCES;
+        let p = std::env::var("RIGWISE_OLD_NVML").expect("RIGWISE_OLD_NVML");
+        let m = unsafe { LoadLibraryExW(&HSTRING::from(p.as_str()), None, DONT_RESOLVE_DLL_REFERENCES) }.expect("map");
+        let s = stale_copy();
+        println!("stale: {s:?}");
+        assert!(s.is_some());
+        assert!(!available(), "load must refuse the old copy");
+        let _ = unsafe { FreeLibrary(m) };
+    }
 
     #[test]
     fn memory_overclock_from_clocks() {

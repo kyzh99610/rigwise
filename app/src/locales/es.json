@@ -3947,5 +3947,7 @@
   "⚠ Windows 更新重试：{message}": "⚠ Reintento de Windows Update: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Reparado: se instaló directamente desde el catálogo oficial de Microsoft; se completará al reiniciar",
   "⚠ 官方目录直接安装：{message}": "⚠ Instalación directa desde el catálogo oficial: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Se ha probado todo lo que se puede hacer automáticamente y sigue sin instalarse. Última opción: Configuración → Sistema → Recuperación → «Corregir problemas con Windows Update»; reinstala la versión actual de Windows conservando tus archivos, aplicaciones y configuración (aprox. 1 hora)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Se ha probado todo lo que se puede hacer automáticamente y sigue sin instalarse. Última opción: Configuración → Sistema → Recuperación → «Corregir problemas con Windows Update»; reinstala la versión actual de Windows conservando tus archivos, aplicaciones y configuración (aprox. 1 hora)",
+  "NVIDIA 驱动已经换成 {running}，旧驱动 {old} 的 NVML 还留在机灵里，再用它会让机灵崩溃：重新打开机灵之前不再用 NVML 读显卡": "El controlador de NVIDIA ahora es {running}, pero el NVML del controlador anterior {old} sigue cargado en RigWise, y usarlo cerraría RigWise de golpe: no se usa NVML para leer la tarjeta gráfica hasta que se vuelva a abrir RigWise",
+  "ℹ 旧驱动 {old} 的显卡读数接口（NVML）还留在机灵里：重新打开机灵后，实时监控和硬件信息才能读到新驱动的显卡数据": "ℹ La interfaz de lectura de la tarjeta gráfica (NVML) del controlador anterior {old} sigue cargada en RigWise: vuelve a abrir RigWise para que el monitor en vivo y la información de hardware lean la tarjeta gráfica con el controlador nuevo"
 }

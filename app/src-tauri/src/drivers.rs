@@ -1335,6 +1335,7 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
     cmd.env_remove("WEBVIEW2_USER_DATA_FOLDER");
     let swap = crate::nvml::close_for_driver_swap();
     let o = util::run_cmd(cmd, Duration::from_secs(45 * 60));
+    let reopen = swap.reopen_note();
     drop(swap);
     if !matches!(&o, Ok(o) if o.timed_out) {
         let _ = fs::remove_dir_all(&temp);
@@ -1387,6 +1388,9 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
         let extracted = PathBuf::from(format!("{}\\NVIDIA\\DisplayDriver\\{}", util::system_drive(), st.latest));
         let _ = fs::remove_dir_all(&extracted);
         r.checks.push(tr!("✔ 安装包和解压出来的临时文件已删除"));
+    }
+    if let Some(note) = reopen.filter(|_| ok) {
+        r.checks.push(note);
     }
     r.ok = ok;
     r.message = if ok { if r.verified { tr!("显卡驱动已更新到 {v}", v = st.latest) } else { msg } } else { tr!("安装失败：{msg}", msg) };
