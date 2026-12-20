@@ -52,6 +52,9 @@ pub struct GpuStatus {
     pub release_date: String,
     pub driver_name: String,
     pub note: String,
+    /// the maker's newest version couldn't be read this time (NVIDIA's service, AMD's page, Intel's
+    /// catalog): "no newer driver" is then not known
+    pub lookup_failed: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -132,6 +135,9 @@ pub struct DriverScan {
     pub amd_offers: Vec<crate::amddrv::Offer>,
     /// the BIOS card (bios.rs)
     pub bios: Option<crate::bios::BiosStatus>,
+    /// the makers' lookups that failed this time (Windows Update's search is `wu_error`): the
+    /// overview mustn't say "all drivers are current" while one of them is missing
+    pub incomplete: Vec<String>,
 }
 
 // ------------------------------------------------------------------ device categories
@@ -784,6 +790,7 @@ fn nvidia_status(g: &Gpu, os_build: &str, studio: bool) -> GpuStatus {
         release_date: String::new(),
         driver_name: String::new(),
         note: String::new(),
+        lookup_failed: true, // until NVIDIA's answer is read
     };
     let q = serde_json::json!({
         "dIDa": [format!("{}_10DE", g.device_id)],
@@ -815,6 +822,7 @@ fn nvidia_status(g: &Gpu, os_build: &str, studio: bool) -> GpuStatus {
                 return st;
             }
             st.latest = latest.clone();
+            st.lookup_failed = false;
             st.download_url = a["DownloadURLAdmin"]
                 .as_str()
                 .filter(|s| !s.is_empty())
@@ -834,6 +842,21 @@ fn nvidia_status(g: &Gpu, os_build: &str, studio: bool) -> GpuStatus {
         Err(e) => st.note = e,
     }
     st
+}
+
+/// The makers' lookups that failed this scan, by name, for the overview.
+fn incomplete_lookups(gpus: &[GpuStatus], intel: Option<&intelcat::Check>, amd: Option<&crate::amddrv::Check>, gfx: Option<&crate::amddrv::GfxCheck>) -> Vec<String> {
+    let mut v = Vec::new();
+    if gpus.iter().any(|g| g.vendor == "nvidia" && g.lookup_failed) {
+        v.push(tr!("NVIDIA 官网"));
+    }
+    if intel.is_some_and(|c| !c.error.is_empty()) {
+        v.push(tr!("Intel 官方驱动目录"));
+    }
+    if amd.is_some_and(|c| !c.error.is_empty()) || gfx.is_some_and(|c| c.gpus.iter().any(|x| !x.error.is_empty())) {
+        v.push(tr!("AMD 官网"));
+    }
+    v
 }
 
 /// The AMD card's status line and row from the chipset page (amddrv.rs).
@@ -909,6 +932,7 @@ fn amd_gpu_status(g: &Gpu, gfx: Option<&crate::amddrv::GfxCheck>) -> GpuStatus {
     let Some(x) = gfx.and_then(|c| c.gpus.iter().find(|x| x.pnp == g.pnp)) else { return st };
     if !x.error.is_empty() {
         st.note = tr!("这次没能从 AMD 官网读到这块显卡的驱动版本（{e}）。Windows 更新会提供微软认证的驱动；也可以打开 AMD Software 检查更新，或者点“官方页面”从 AMD 下载", e = x.error);
+        st.lookup_failed = true;
         return st;
     }
     let offer = gfx.and_then(|c| c.offer.as_ref());
@@ -994,6 +1018,7 @@ fn other_gpu_status(g: &Gpu, intel: Option<&intelcat::Check>) -> GpuStatus {
         release_date: date,
         driver_name: String::new(),
         note,
+        lookup_failed: g.vendor == "intel" && intel.is_some_and(|c| !c.error.is_empty()),
     }
 }
 
@@ -1058,6 +1083,7 @@ pub fn scan(s: &Settings) -> DriverScan {
     });
     let covered: Vec<String> = out.guides.iter().map(|g| g.key.clone()).collect();
     out.vendor_links = vendor_links(board, &pci, &usb, &bridges, &covered, intel.as_ref(), amd.as_ref(), amd_gfx.as_ref());
+    out.incomplete = incomplete_lookups(&out.gpus, intel.as_ref(), amd.as_ref(), amd_gfx.as_ref());
     out.intel_offers = intel.map(|c| c.offers).unwrap_or_default();
     out.amd_offers = amd.and_then(|c| c.offer).into_iter().chain(amd_gfx.and_then(|c| c.offer)).collect();
     out.pending_restart = wu::pending_restart();

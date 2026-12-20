@@ -32,7 +32,7 @@ type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; re
 type Blocker = { pid: number; created: number; exe: string; service: string; label: string };
 type DriverUpdate = { id: string; title: string; maker: string; class: string; category: string; date: string; size: number; size_text: string; older: boolean; current: string };
 type WinUpdate = { id: string; title: string; kb: string; size: number; size_text: string; severity: string; category: string; optional: boolean; big: boolean; definitions: boolean; reboot: number };
-type GpuStatus = { name: string; vendor: string; installed: string; latest: string; update_available: boolean; download_url: string; details_url: string; release_date: string; driver_name: string; note: string };
+type GpuStatus = { name: string; vendor: string; installed: string; latest: string; update_available: boolean; download_url: string; details_url: string; release_date: string; driver_name: string; note: string; lookup_failed?: boolean };
 type Device = { name: string; provider: string; version: string; date: string; years: number; inbox: boolean; vendor: string; ids: string };
 type DeviceGroup = { key: string; name: string; hint: string; devices: Device[]; updates: number };
 type VendorLink = { label: string; reason: string; url: string; tool: string; installed: boolean; version: string; can_open: boolean; can_install: boolean; search: string; found: { text: string; package: string; url: string; id: string; can_install: boolean }[]; checked: string };
@@ -66,6 +66,8 @@ type BiosFirmware = {
 type DriverScan = {
   wu_drivers: DriverUpdate[]; wu_error: string; system_updates: WinUpdate[]; pending_restart: string[]; gpus: GpuStatus[]; problem_devices: Problem[];
   groups: DeviceGroup[]; guides: DeviceGuide[]; vendor_links: VendorLink[]; board: string; intel_offers: IntelOffer[]; amd_offers: AmdOffer[]; bios?: BiosStatus | null;
+  /** the makers' lookups that failed this time (drivers.rs `incomplete`) */
+  incomplete?: string[];
 };
 /** bios.rs: the running BIOS, the maker's newest where it can be looked up, the model's BIOS page */
 type BiosStatus = {
@@ -107,7 +109,7 @@ type Disk = {
   written: number | null; read: number | null; unsafe_shutdowns: number | null; media_errors: number | null; problems: string[]; notes: string[];
   source: string; attrs: Attr[]; tool: Tool | null; link: PcieLink | null; link_note: string;
 };
-type DiskScan = { disks: Disk[]; smartctl: string; admin: boolean; note: string };
+type DiskScan = { disks: Disk[]; smartctl: string; admin: boolean; note: string; error?: string };
 type Settings = {
   restore_point: boolean; defender_scan: boolean; require_signature: boolean; delete_installers: boolean; nvidia_studio: boolean;
   include_unknown: boolean; temp_min_age_hours: number; release_wait: boolean; min_release_age_days: number; ignored_apps: string[]; ignored_registry: string[]; ignored_tips: string[]; ring0: boolean; close_to_tray: boolean; background_monitor: boolean; auto_update: boolean; shared_memory: boolean; smu_sensors: boolean; language: string; ask_admin_on_start: boolean;
@@ -377,18 +379,22 @@ function resultOrder(r: ItemResult) {
   return r.action ? 0 : r.cancelled ? 3 : !r.ok ? 1 : 2;
 }
 
-/** Counts for a results list: stopped ones (停止) are neither done nor failed. */
+/** Counts for a results list: stopped ones (停止) are neither done nor failed; an installer that ran
+ *  to the end without the new version showing (still running, couldn't be read) is neither either:
+ *  "待确认", never counted as a success. */
 function resultCounts(res: ItemResult[]) {
   const held = res.filter((x) => x.action).length;
   const stopped = res.filter((x) => x.cancelled).length;
-  const ok = res.filter((x) => x.ok).length;
-  return { ok, held, stopped, failed: res.length - ok - held - stopped };
+  const ok = res.filter((x) => x.ok && (x.verified || x.reboot)).length;
+  const unsure = res.filter((x) => x.ok && !x.verified && !x.reboot && !x.action && !x.cancelled).length;
+  return { ok, unsure, held, stopped, failed: res.length - ok - unsure - held - stopped };
 }
 
 /** One sentence for the top of a results list (two when some were stopped). */
 function resultSummary(res: ItemResult[]) {
-  const { ok, held, stopped, failed } = resultCounts(res);
-  const s = held ? t("成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", { ok, failed, held }) : t("成功 {ok} 个，失败 {failed} 个", { ok, failed });
+  const { ok, unsure, held, stopped, failed } = resultCounts(res);
+  let s = held ? t("成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", { ok, failed, held }) : t("成功 {ok} 个，失败 {failed} 个", { ok, failed });
+  if (unsure) s += ` ${t("另有 {n} 个装完了，但还没确认新版本已经换上。", { n: unsure })}`;
   return stopped ? `${s} ${t("另有 {n} 个被你停止了，没有安装。", { n: stopped })}` : s;
 }
 
@@ -754,7 +760,6 @@ function rescanIfStale() {
   if (S.appsLoading || S.drvLoading || S.junkLoading || S.regLoading || S.wuLoading || S.disksLoading) return;
   toast(t("上次扫描已经是 {time} 的事了，正在重新检查…", { time: whenText(S.scannedAt) }));
   scanAll();
-  if (!H.hwLoading) void loadHw();
 }
 
 /** Waits before scanning again after the catalog refused requests. It keeps refusing for several
@@ -884,6 +889,8 @@ function scanAll() {
   void scanRegistry();
   void scanStartup();
   void loadCrashFiles();
+  // the hardware check too: its warnings are on the overview, under "上次扫描"
+  void loadHw();
 }
 
 // ------------------------------------------------------------------ files an unexpected shutdown left empty
@@ -1001,8 +1008,16 @@ async function scanStartup() {
   S.stErr = "";
   render();
   try {
-    S.st = await invoke<StartupItem[]>("scan_startup");
-    S.stWant.clear();
+    const st = await invoke<StartupItem[]>("scan_startup");
+    // choices not applied yet survive a rescan (重新扫描全部, F5): for items still there whose state
+    // still differs from the choice; one that now matches it, or is gone, drops out
+    const keep = new Map<string, boolean>();
+    for (const i of st) {
+      const w = S.stWant.get(i.id);
+      if (w !== undefined && w !== i.enabled) keep.set(i.id, w);
+    }
+    S.st = st;
+    S.stWant = keep;
   } catch (e) {
     S.stErr = errText(e);
   } finally {
@@ -1158,11 +1173,12 @@ async function runAppUpdates(list: AppUpdate[], merge = false) {
     } else {
       S.appResults = res;
     }
-    const { ok, held, stopped, failed } = resultCounts(res);
-    const msg = held
+    const { ok, unsure, held, stopped, failed } = resultCounts(res);
+    let msg = held
       ? t("软件更新完成：成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", { ok, failed, held })
       : t("软件更新完成：成功 {ok} 个，失败 {failed} 个", { ok, failed });
-    toast(stopped ? `${msg} ${t("另有 {n} 个被你停止了，没有安装。", { n: stopped })}` : msg, failed ? "bad" : held ? "" : "ok");
+    if (unsure) msg += ` ${t("另有 {n} 个装完了，但还没确认新版本已经换上。", { n: unsure })}`;
+    toast(stopped ? `${msg} ${t("另有 {n} 个被你停止了，没有安装。", { n: stopped })}` : msg, failed ? "bad" : held || unsure ? "" : "ok");
   } catch (e) {
     toast(errText(e), "bad");
   } finally {
@@ -1842,6 +1858,12 @@ const staleDriverFail = (f: Failing) =>
 const failCount = () => S.wuHist?.failing.filter((f) => !f.store_app && !f.restart_pending && !staleDriverFail(f)).length ?? 0;
 const diskBad = () => S.disks?.disks.filter((d) => d.health === "bad").length ?? 0;
 const diskWarn = () => S.disks?.disks.filter((d) => d.health === "warn").length ?? 0;
+/** drives whose health couldn't be read at all */
+const diskUnknown = () => S.disks?.disks.filter((d) => !["good", "warn", "bad"].includes(d.health)).length ?? 0;
+/** Windows' list of disks couldn't be read: every PC has one, so no list is a failed scan */
+const diskNone = () => !!S.disks && (!S.disks.disks.length || !!S.disks.error);
+/** Windows Update's search or a maker's lookup failed this time: "all current" is then not known */
+const drvMissing = () => (S.drv ? [...(S.drv.wu_error ? [t("Windows 更新")] : []), ...(S.drv.incomplete ?? [])] : []);
 const junkTotal = () => (S.junk ? S.junk.filter((j) => j.default_on && j.available).reduce((a, b) => a + b.size, 0) : 0);
 // items whose size only an administrator can read (Windows\Temp and the like without admin rights): the overview
 // must not call that "nothing to clean"
@@ -2035,10 +2057,12 @@ function summarySentence() {
   if (failCount()) todo.push(t("{n} 个更新装失败了", { n: failCount() }));
   if (diskBad()) todo.push(t("{n} 块硬盘有风险", { n: diskBad() }));
   else if (diskWarn()) todo.push(t("{n} 块硬盘需要注意", { n: diskWarn() }));
+  if (diskUnknown()) todo.push(t("{n} 块硬盘读不到健康数据", { n: diskUnknown() }));
+  if (drvMissing().length) todo.push(t("{list} 这次没查成", { list: drvMissing().join(t("、")) }));
   if (junkTotal() > 500 * 1048576) todo.push(t("{size} 垃圾可以清", { size: fmtSize(junkTotal()) }));
   if (hwWarn()) todo.push(t("{n} 条硬件建议", { n: hwWarn() }));
   if (crashCount()) todo.push(t("{n} 个文件在意外关机时损坏", { n: crashCount() }));
-  const failed = [(S.appsErr || (S.apps?.winget_error && !appCount())) && t("软件更新"), S.drvErr && t("驱动和系统更新"), S.disksErr && t("硬盘健康"), S.junkErr && t("垃圾清理"), S.regErr && t("注册表"), S.stErr && t("开机启动"), H.hwErr && t("硬件检查")].filter(Boolean);
+  const failed = [(S.appsErr || (S.apps?.winget_error && !appCount())) && t("软件更新"), S.drvErr && t("驱动和系统更新"), S.wuErr && t("Windows 更新记录"), (S.disksErr || diskNone()) && t("硬盘健康"), S.junkErr && t("垃圾清理"), S.regErr && t("注册表"), S.stErr && t("开机启动"), H.hwErr && t("硬件检查")].filter(Boolean);
   if (failed.length) todo.push(t("{list} 没扫描成功", { list: failed.join(t("、")) }));
   if (!todo.length && S.catLoading) return t("正在微软官方驱动目录里按硬件 ID 查找…");
   if (!todo.length && catIncomplete()) return t("没发现要处理的事；微软驱动目录这次没查完，驱动是不是最新还不确定。");
@@ -2078,23 +2102,30 @@ function pageHome() {
   const problems = s?.problem_devices ?? [];
   // only drives whose health was actually read count as healthy
   const diskGood = S.disks?.disks.filter((d) => d.health === "good").length ?? 0;
-  const diskUnknown = (S.disks?.disks.length ?? 0) - diskGood - diskBad() - diskWarn();
-  const diskNum = S.disks ? (diskBad() ? t("{n} 块有风险", { n: diskBad() }) : diskWarn() ? t("{n} 块注意", { n: diskWarn() }) : t("{n} 块健康", { n: diskGood })) : "—";
+  const diskNum = !S.disks ? "—" : diskNone() ? "!" : diskBad() ? t("{n} 块有风险", { n: diskBad() }) : diskWarn() ? t("{n} 块注意", { n: diskWarn() }) : t("{n} 块健康", { n: diskGood });
+  const diskLabel = !S.disks ? t("还没扫描")
+    : diskNone() ? t("没读到硬盘列表，点进去重试")
+    : diskBad() || diskWarn() ? t("点进去看详情")
+    : diskUnknown() > 0 ? t("{n} 块读不到健康数据", { n: diskUnknown() })
+    : t("没有发现问题");
   const notScanned = t("还没扫描");
   // "all drivers are current" only once the catalog lookup is done and complete
   const drvLabel = !S.drv ? notScanned
     : drvCount() ? t("个驱动可以更新")
     : S.catLoading ? t("正在扫描…")
     : catIncomplete() ? (S.catRetry.at > Date.now() ? t("微软驱动目录还在查") : t("微软驱动目录这次没查完"))
+    : drvMissing().length ? t("{list} 这次没查成", { list: drvMissing().join(t("、")) })
     : biosNew() ? t("驱动都是最新，BIOS 有新版本")
     : t("驱动都是最新");
   // winget answered with an error and found nothing: "all up to date" would be a guess (winget
   // 1.29.290 refused --output-locale on a 7945HX PC, and the card said so while 29 updates waited)
   const appsFailed = !!S.apps?.winget_error && appCount() === 0;
   const wuLabel = !S.drv ? notScanned
+    : S.drv.wu_error ? t("这次没查成，点进去重试")
     : failCount() ? t("个可装，{n} 个失败待修", { n: failCount() })
     : wuCount() ? t("个更新可以安装")
     : S.drv.pending_restart?.length ? t("个可装，{n} 个已装好等重启", { n: S.drv.pending_restart.length })
+    : S.wuErr ? t("没有新更新；更新记录这次没读到")
     : t("系统已是最新");
   // what the hardware check found that needs doing: unexpected restarts, hardware errors, overheating …
   const warns = shownTips().filter((x) => x.level === "warn");
@@ -2116,10 +2147,10 @@ function pageHome() {
   ${crashFilesHtml()}
   <div class="cards">
     ${cardOr(S.appsErr, "apps", t("软件更新"), S.apps && !appsFailed ? String(appCount()) : "—", S.apps ? (appsFailed ? t("点进去看详情") : appCount() ? t("个软件有官方新版") : t("所有软件都是最新")) : notScanned, S.appsLoading, appCount() === 0 && !appsFailed)}
-    ${cardOr(S.drvErr, "drivers", t("驱动更新"), S.drv ? String(drvCount()) : "—", drvLabel, S.drvLoading || (S.catLoading && !drvCount()), drvCount() === 0 && !catIncomplete())}
-    ${cardOr(S.drvErr, "winupdate", t("Windows 更新"), S.drv ? String(wuCount()) : "—", wuLabel, S.drvLoading, wuCount() === 0 && failCount() === 0 && !S.drv?.pending_restart?.length)}
+    ${cardOr(S.drvErr, "drivers", t("驱动更新"), S.drv ? String(drvCount()) : "—", drvLabel, S.drvLoading || (S.catLoading && !drvCount()), drvCount() === 0 && !catIncomplete() && !drvMissing().length)}
+    ${cardOr(S.drvErr, "winupdate", t("Windows 更新"), S.drv ? (S.drv.wu_error ? "!" : String(wuCount())) : "—", wuLabel, S.drvLoading, !S.drv?.wu_error && !S.wuErr && wuCount() === 0 && failCount() === 0 && !S.drv?.pending_restart?.length)}
     ${cardOr(H.hwErr, "hardware", t("硬件检查"), H.tips ? String(warns.length) : "—", H.tips ? (warns.length ? t("条建议处理") : t("没有发现问题")) : notScanned, H.hwLoading, warns.length === 0)}
-    ${cardOr(S.disksErr, "disks", t("硬盘健康"), diskNum, S.disks ? (diskBad() || diskWarn() ? t("点进去看详情") : diskUnknown > 0 ? t("{n} 块读不到健康数据", { n: diskUnknown }) : t("没有发现问题")) : notScanned, S.disksLoading, !diskBad() && !diskWarn())}
+    ${cardOr(S.disksErr, "disks", t("硬盘健康"), diskNum, diskLabel, S.disksLoading, !diskBad() && !diskWarn() && !diskUnknown() && !diskNone())}
     ${cardOr(S.junkErr, "junk", t("垃圾清理"), S.junk ? fmtSize(junkTotal()) : "—", S.junk ? (junkTotal() > 0 ? t("可以安全清理") : junkUnknown() ? t("{n} 项要管理员权限才能统计", { n: junkUnknown() }) : t("没有要清理的")) : notScanned, S.junkLoading, junkTotal() < 100 * 1048576 && !junkUnknown())}
     ${cardOr(S.stErr, "startup", t("开机启动"), S.st ? String(stUnused() + stCrashed()) : "—", S.st ? (stUnused() && stCrashed() ? t("项用不上或崩溃过") : stUnused() ? t("项可能用不上") : stCrashed() ? t("项崩溃过") : t("没有用不上的")) : notScanned, S.stLoading, stUnused() + stCrashed() === 0)}
     ${cardOr(S.regErr, "registry", t("注册表"), S.reg ? String(regCount()) : "—", S.reg ? (regCount() ? t("个失效条目") : t("没有发现问题")) : notScanned, S.regLoading, regCount() === 0)}
@@ -2952,7 +2983,8 @@ function pageDisks() {
     ${!ds.admin && ds.note ? `<button class="btn" data-act="admin">${esc(t("以管理员身份重新打开"))}</button>` : ""}
     <button class="btn" data-act="scan-disks" ${S.disksLoading || busy ? "disabled" : ""}>${S.disksLoading ? `<i class="spin"></i> ${esc(t("检查中"))}` : esc(t("重新检查"))}</button></div>`;
   if (ds.note) h += `<div class="note info">${esc(ds.note)}</div>`;
-  if (!ds.disks.length) h += `<div class="panel empty">${esc(t("没有读到硬盘"))}</div>`;
+  if (ds.error) h += `<div class="note bad">${esc(t("Windows 这次没给出硬盘列表：{e}", { e: ds.error }))}</div>`;
+  if (!ds.disks.length) h += `<div class="panel empty">${esc(t("没有读到硬盘，点“重新检查”再试一次"))}</div>`;
   for (const d of ds.disks) {
     const chips = [d.bus, d.link?.now ?? "", d.media, d.size_text, d.letters.length ? t("盘符 {letters}", { letters: d.letters.join(" ") }) : "", d.usb ? t("外接") : ""].filter(Boolean);
     const hours = d.power_on_hours;
@@ -4197,11 +4229,18 @@ function knownHtml(hw: HwInfo) {
   const mine = all.filter((k) => k.state !== "none").sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9));
   const none = all.filter((k) => k.state === "none");
   const bad = mine.filter((k) => k.state === "bad").length;
+  const unk = mine.filter((k) => k.state === "unknown").length;
   const src = (k: Known) => `<button class="link" data-act="url" data-url="${esc(k.url)}">${esc(t("来源：{source}", { source: k.source }))} ›</button>`;
   const sum = mine.length
     ? bad
-      ? t("内置清单收录了 {n} 条厂商公开承认过的硬件和固件问题，这台电脑有其中 {m} 条涉及的硬件，{bad} 条受影响。", { n: all.length, m: mine.length, bad })
-      : t("内置清单收录了 {n} 条厂商公开承认过的硬件和固件问题，这台电脑有其中 {m} 条涉及的硬件，都不受影响或已经修复。", { n: all.length, m: mine.length })
+      ? unk
+        ? t("内置清单收录了 {n} 条厂商公开承认过的硬件和固件问题，这台电脑有其中 {m} 条涉及的硬件，{bad} 条受影响，{unk} 条无法判断。", { n: all.length, m: mine.length, bad, unk })
+        : t("内置清单收录了 {n} 条厂商公开承认过的硬件和固件问题，这台电脑有其中 {m} 条涉及的硬件，{bad} 条受影响。", { n: all.length, m: mine.length, bad })
+      : unk === mine.length
+        ? t("内置清单收录了 {n} 条厂商公开承认过的硬件和固件问题，这台电脑有其中 {m} 条涉及的硬件，都无法判断。", { n: all.length, m: mine.length })
+        : unk
+          ? t("内置清单收录了 {n} 条厂商公开承认过的硬件和固件问题，这台电脑有其中 {m} 条涉及的硬件，{unk} 条无法判断，其余都不受影响或已经修复。", { n: all.length, m: mine.length, unk })
+          : t("内置清单收录了 {n} 条厂商公开承认过的硬件和固件问题，这台电脑有其中 {m} 条涉及的硬件，都不受影响或已经修复。", { n: all.length, m: mine.length })
     : t("内置清单收录了 {n} 条厂商公开承认过的硬件和固件问题，这台电脑没有涉及的硬件。", { n: all.length });
   return `<h2>${esc(t("已知问题核对"))}</h2>
     <p class="muted small" style="margin:-4px 0 8px">${esc(sum)} ${esc(t("只收录厂商（或微软等）公开确认过的问题，按 Windows 报告的型号、版本号逐条比对，不联网。"))}</p>
@@ -5363,7 +5402,6 @@ function goPage(p: Page) {
   }
   render();
   scanAll();
-  void loadHw();
   // back from the tray or from minimized: the backend sent no samples meanwhile, its history has them
   const back = () => {
     rescanIfStale();

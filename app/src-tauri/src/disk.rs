@@ -95,6 +95,9 @@ pub struct DiskScan {
     pub smartctl: String,
     pub admin: bool,
     pub note: String,
+    /// why Windows' list of disks couldn't be read ("" = it was): every PC has a disk, so an empty
+    /// list is a failed scan, never "no problems"
+    pub error: String,
 }
 
 // ------------------------------------------------------------------ smartctl
@@ -542,7 +545,7 @@ fn fill_tool_app(t: &mut Tool, installed: &[crate::apps::InstalledApp]) {
 
 // ------------------------------------------------------------------ Windows inventory
 
-fn windows_disks() -> Vec<Disk> {
+fn windows_disks() -> Result<Vec<Disk>, String> {
     let script = r#"
 $d=@(Get-PhysicalDisk | Select-Object DeviceId,FriendlyName,MediaType,BusType,HealthStatus,Size,FirmwareVersion,SerialNumber)
 $p=@(Get-Partition -ErrorAction SilentlyContinue | Where-Object DriveLetter | Select-Object DiskNumber,DriveLetter)
@@ -551,10 +554,10 @@ $r=@()
 try { $r=@(Get-PhysicalDisk | ForEach-Object { $c=$_ | Get-StorageReliabilityCounter -ErrorAction Stop; [pscustomobject]@{DeviceId=$_.DeviceId;Temperature=$c.Temperature;Wear=$c.Wear;PowerOnHours=$c.PowerOnHours;ReadErrorsUncorrected=$c.ReadErrorsUncorrected} }) } catch {}
 ConvertTo-Json -InputObject ([pscustomobject]@{disks=$d;parts=$p;rel=$r;pnp=$w}) -Depth 4 -Compress
 "#;
-    let Ok(o) = util::powershell(script, &[], Duration::from_secs(60)) else { return vec![] };
+    let o = util::powershell(script, &[], Duration::from_secs(60))?;
     let Ok(v) = serde_json::from_str::<Value>(o.stdout.trim()) else {
         log(&tr!("读取硬盘列表失败：{e}", e = o.stderr.trim()));
-        return vec![];
+        return Err(if o.timed_out { tr!("Windows 一分钟内没有给出硬盘列表") } else { o.stderr.trim().chars().take(300).collect() });
     };
     let arr = |k: &str| v.get(k).and_then(|x| x.as_array()).cloned().unwrap_or_default();
     let parts = arr("parts");
@@ -616,7 +619,7 @@ ConvertTo-Json -InputObject ([pscustomobject]@{disks=$d;parts=$p;rel=$r;pnp=$w})
         }
         out.push(d);
     }
-    out
+    Ok(out)
 }
 
 // ------------------------------------------------------------------ PCIe link and known firmware defects
@@ -818,7 +821,10 @@ pub fn drive_temp(index: i64) -> Option<i64> {
 pub fn scan(rep: &Reporter) -> DiskScan {
     let mut out = DiskScan { admin: util::is_admin(), ..Default::default() };
     rep.send("disks", "run", &tr!("正在读取硬盘列表…"));
-    let mut disks = windows_disks();
+    let mut disks = windows_disks().unwrap_or_else(|e| {
+        out.error = e;
+        Vec::new()
+    });
     // the drive's own firmware and serial: also what smartctl's output is matched by
     for d in disks.iter_mut().filter(|d| d.index >= 0 && !d.usb && d.bus.eq_ignore_ascii_case("NVMe")) {
         if let Some((fw, sn)) = nvme_identify(d.index) {

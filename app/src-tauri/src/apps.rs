@@ -343,6 +343,22 @@ fn same_version(a: &str, b: &str) -> bool {
     matches!((version_parts(a), version_parts(b)), (Some(x), Some(y)) if x == y)
 }
 
+/// `a` is an earlier version than `b` (both dotted numbers; anything unreadable is not "older").
+fn older_version(a: &str, b: &str) -> bool {
+    let (Some(x), Some(y)) = (version_parts(a), version_parts(b)) else { return false };
+    let n = x.len().max(y.len());
+    let pad = |v: &Vec<u64>| (0..n).map(|i| v.get(i).copied().unwrap_or(0)).collect::<Vec<_>>();
+    pad(&x) < pad(&y)
+}
+
+/// After an install, winget offers nothing more and reads version `now` where it read `before`:
+/// updated only when `now` isn't `before` written another way ("5.3.0.0" for 5.3.0) and isn't an
+/// older copy left over (5.2.2). A version that can't be compared (another numbering) still counts,
+/// as before.
+fn moved_on(now: &str, before: &str) -> bool {
+    now != before && !now.eq_ignore_ascii_case("unknown") && !same_version(now, before) && !older_version(now, before)
+}
+
 /// `have` is `want` or a later release in the same numbering: the same major version, and where
 /// the two first differ, `have` is larger but not wildly so. "3.35.2" ≥ "3.34.23" and
 /// "4.103.0.247714" ≥ "4.103"; but a file version with a build-number scheme (Python's
@@ -3245,6 +3261,8 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
     // 4. confirm the new version
     rep.send(item, "check", &tr!("正在确认新版本是否装好…"));
     let mut unconfirmed = String::new();
+    // the version the result names: the offered one, unless a later one was confirmed instead
+    let mut now_v = u.available.clone();
     let copies = version_now(&u.id, &u.source);
     let new_copy = copies.iter().find(|(_, v, _)| *v == u.available);
     let old_copy = copies.iter().find(|(_, v, _)| *v == u.installed);
@@ -3269,8 +3287,11 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
             });
         }
         Some((v, avail)) => {
-            if v == u.available || same_version(&v, &u.available) || (avail.is_empty() && v != u.installed && !v.eq_ignore_ascii_case("unknown")) {
+            if v == u.available || same_version(&v, &u.available) || (avail.is_empty() && moved_on(&v, &u.installed)) {
                 res.verified = true;
+                if !same_version(&v, &u.available) && v != u.available {
+                    now_v = v.clone();
+                }
                 res.checks.push(tr!("✔ 已确认：现在的版本是 {v}", v));
             } else if let Some(fv) = arp.and_then(|a| files_ahead(a, &u.available)) {
                 res.verified = true;
@@ -3331,7 +3352,7 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
     res.message = if let Some(b) = &waiting {
         tr!("已更新到 {v}，关掉 {name} 再打开后生效", v = b.staged, name = u.name)
     } else if res.verified {
-        tr!("已更新到 {v}", v = u.available)
+        tr!("已更新到 {v}", v = now_v)
     } else if !unconfirmed.is_empty() {
         unconfirmed
     } else {
@@ -4041,6 +4062,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_version_moved_on_only_forward() {
+        // 5.3.0 → 5.3.1 offered, winget then offers nothing and reads …
+        assert!(moved_on("5.3.1.0", "5.3.0"));
+        assert!(moved_on("5.3.2", "5.3.0"), "a later one than offered");
+        assert!(moved_on("6.0", "5.3.0"), "a new major version");
+        assert!(!moved_on("5.3.0.0", "5.3.0"), "the old version written another way");
+        assert!(!moved_on("5.2.2", "5.3.0"), "an older copy left over");
+        assert!(!moved_on("5.3.0", "5.3.0"));
+        assert!(!moved_on("Unknown", "5.3.0"));
+        assert!(moved_on("2024-r3", "5.3.0"), "another numbering: can't compare, counts as before");
+        assert!(older_version("1.9.10", "1.10") && !older_version("1.10", "1.9.10") && !older_version("1.0", "1.0.0"));
+    }
 
     #[test]
     fn side_by_side_copies_need_the_same_product() {
