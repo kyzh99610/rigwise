@@ -3947,5 +3947,6 @@
   "⚠ Windows 更新重试：{message}": "⚠ Nova tentativa do Windows Update: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Corrigido: instalado direto do catálogo oficial da Microsoft; será concluído depois de reiniciar",
   "⚠ 官方目录直接安装：{message}": "⚠ Instalação direta do catálogo oficial: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tudo o que podia ser feito automaticamente foi tentado e ainda não instala. Último recurso: Configurações → Sistema → Recuperação → “Corrigir problemas usando o Windows Update”, que reinstala a versão atual do Windows mantendo arquivos, aplicativos e configurações (cerca de 1 hora)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tudo o que podia ser feito automaticamente foi tentado e ainda não instala. Último recurso: Configurações → Sistema → Recuperação → “Corrigir problemas usando o Windows Update”, que reinstala a versão atual do Windows mantendo arquivos, aplicativos e configurações (cerca de 1 hora)",
+  "检查于 {time}": "Verificado às {time}"
 }

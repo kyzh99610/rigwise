@@ -183,11 +183,11 @@ const S = {
 
   repStatus: {} as Record<string, Status>, repResults: [] as RepairResult[],
 
-  junk: null as JunkItem[] | null, junkLoading: false, junkErr: "",
+  junk: null as JunkItem[] | null, junkLoading: false, junkErr: "", junkAt: 0,
   junkSel: new Set<string>(), junkStatus: {} as Record<string, Status>, junkResults: [] as CleanResult[],
 
-  reg: null as RegIssue[] | null, regLoading: false, regErr: "",
-  st: null as StartupItem[] | null, stLoading: false, stErr: "", stFilter: "", stWant: new Map<string, boolean>(), stStatus: {} as Record<string, Status>,
+  reg: null as RegIssue[] | null, regLoading: false, regErr: "", regAt: 0,
+  st: null as StartupItem[] | null, stLoading: false, stErr: "", stAt: 0, stFilter: "", stWant: new Map<string, boolean>(), stStatus: {} as Record<string, Status>,
   stResult: null as { ok: number; failed: number; messages: string[] } | null,
   // startup changes make one restore point per app run (startup::restore_point_due)
   stRestoreDone: false,
@@ -751,6 +751,23 @@ const whenText = (ms: number) => {
   return d.toDateString() === new Date().toDateString() ? hhmm(ms) : `${d.getMonth() + 1}-${d.getDate()} ${hhmm(ms)}`;
 };
 
+/** "18:58:56" today, "12-18 18:58:56" on another day: a rescan that finds what the last one found
+ *  still moves the seconds, so a click on 重新扫描 shows that it ran. */
+const whenSec = (ms: number) => `${whenText(ms)}:${String(new Date(ms).getSeconds()).padStart(2, "0")}`;
+
+/** The registry scan takes about 0.1 s and the junk and startup scans not much more: their buttons'
+ *  spinner only flickered, and with the same result after it a click looked like it did nothing
+ *  (BD790i, 2026-12-19). Those scans keep the spinner at least this long. */
+const MIN_SPIN_MS = 600;
+async function atLeast<T>(p: Promise<T>, ms = MIN_SPIN_MS): Promise<T> {
+  const [r] = await Promise.all([p, new Promise((res) => setTimeout(res, ms))]);
+  return r;
+}
+
+/** "检查于 18:58:56" beside a quick scan's rescan button, once it has run. */
+const checkedAt = (at: number, loading: boolean) =>
+  at && !loading ? `<span class="muted small">${esc(t("检查于 {time}", { time: whenSec(at) }))}</span>` : "";
+
 /** With 关闭窗口时最小化到托盘 the app can stay open for days. When the window comes back and the last
  *  full scan is older than this, it scans again by itself (scans only read). Not while something runs,
  *  and not while the startup page has changes the user hasn't applied yet. */
@@ -843,7 +860,8 @@ async function scanJunk(keepSel = false) {
   S.junkErr = "";
   render();
   try {
-    S.junk = await invoke<JunkItem[]>("scan_junk");
+    S.junk = await atLeast(invoke<JunkItem[]>("scan_junk"));
+    S.junkAt = Date.now();
     S.junkSel = new Set(
       S.junk.filter((j) => j.available && j.size > 0 && (keepSel && offered.has(j.id) ? picked.has(j.id) : j.default_on)).map((j) => j.id),
     );
@@ -868,7 +886,8 @@ async function scanRegistry() {
   S.regErr = "";
   render();
   try {
-    S.reg = await invoke<RegIssue[]>("scan_registry");
+    S.reg = await atLeast(invoke<RegIssue[]>("scan_registry"));
+    S.regAt = Date.now();
     S.regSel = new Set(S.reg.map((i) => i.id));
     S.backups = await invoke<Backup[]>("list_reg_backups");
   } catch (e) {
@@ -1008,7 +1027,8 @@ async function scanStartup() {
   S.stErr = "";
   render();
   try {
-    const st = await invoke<StartupItem[]>("scan_startup");
+    const st = await atLeast(invoke<StartupItem[]>("scan_startup"));
+    S.stAt = Date.now();
     // choices not applied yet survive a rescan (重新扫描全部, F5): for items still there whose state
     // still differs from the choice; one that now matches it, or is gone, drops out
     const keep = new Map<string, boolean>();
@@ -3063,7 +3083,7 @@ function pageJunk() {
   const total = sel.reduce((a, b) => a + b.size, 0);
   const unknown = S.junk.filter((j) => !j.size_known).length;
   if (unknown) h += `<div class="note">${esc(t("有 {n} 项需要管理员权限才能统计大小（表里显示“—”），实际能清理的可能比这里多。以管理员身份重新打开后能看到全部。", { n: unknown }))}</div>`;
-  h += `<div class="toolbar"><span class="muted">${esc(t("已选 {n} 项，约 {size}", { n: sel.length, size: fmtSize(total) }))}</span><span class="grow"></span>
+  h += `<div class="toolbar"><span class="muted">${esc(t("已选 {n} 项，约 {size}", { n: sel.length, size: fmtSize(total) }))}</span><span class="grow"></span>${checkedAt(S.junkAt, S.junkLoading)}
     <button class="btn" data-act="scan-junk" ${S.junkLoading || busy ? "disabled" : ""}>${S.junkLoading ? `<i class="spin"></i> ${esc(t("统计中"))}` : esc(t("重新扫描"))}</button>
     <button class="btn primary" data-act="clean-junk" ${!sel.length || busy ? "disabled" : ""}>${esc(t("清理选中的 ({size})", { size: fmtSize(total) }))}</button></div>
     <div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("项目"))}</th><th style="width:110px">${esc(t("大小"))}</th><th style="width:90px">${esc(t("文件数"))}</th><th style="width:200px">${esc(t("状态"))}</th></tr>
@@ -3092,7 +3112,7 @@ function pageRegistry() {
   // with nothing found there is nothing to tick, ignore or fix: only the rescan button
   const any = groups.length > 0;
   h += `<div class="toolbar">${any ? `<label><input type="checkbox" data-selall="registry" ${sel === groups.length && sel ? "checked" : ""}> ${esc(t("全选"))}</label>
-    <span class="muted">${esc(t("已选 {n} / {total}", { n: sel, total: groups.length }))}</span>` : ""}<span class="grow"></span>
+    <span class="muted">${esc(t("已选 {n} / {total}", { n: sel, total: groups.length }))}</span>` : ""}<span class="grow"></span>${checkedAt(S.regAt, S.regLoading)}
     <button class="btn" data-act="scan-registry" ${S.regLoading || busy ? "disabled" : ""}>${S.regLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button>
     ${any ? `<button class="btn" data-act="ignore-registry" ${!sel || busy ? "disabled" : ""} title="${esc(t("以后扫描不再显示这些项目"))}">${esc(t("忽略选中的"))}</button>
     <button class="btn primary" data-act="fix-registry" ${!sel || busy ? "disabled" : ""}>${esc(t("备份并修复选中的 ({n})", { n: sel }))}</button>` : ""}</div>`;
@@ -3215,7 +3235,7 @@ function pageStartup() {
   const pend = stPending().length;
   const on = S.st.filter((i) => i.enabled).length;
   h += `<div class="toolbar"><input class="search" id="stflt" placeholder="${esc(t("搜索名称、发布者或路径…"))}" value="${esc(S.stFilter)}">
-    <span class="muted">${esc(t("{n} 项开机自动运行，{off} 项已关闭", { n: on, off: S.st.length - on }))}</span><span class="grow"></span>
+    <span class="muted">${esc(t("{n} 项开机自动运行，{off} 项已关闭", { n: on, off: S.st.length - on }))}</span><span class="grow"></span>${checkedAt(S.stAt, S.stLoading)}
     <button class="btn" data-act="scan-startup" ${S.stLoading || busy ? "disabled" : ""}>${S.stLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button>
     ${pend ? `<button class="btn" data-act="startup-reset" ${busy ? "disabled" : ""}>${esc(t("放弃更改"))}</button>` : ""}
     <button class="btn primary" data-act="apply-startup" ${!pend || busy ? "disabled" : ""}>${esc(pend ? t("应用更改 ({n})", { n: pend }) : t("应用更改"))}</button></div>`;
