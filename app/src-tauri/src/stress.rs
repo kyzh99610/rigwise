@@ -67,6 +67,22 @@ pub struct Status {
     pub mem: Option<MemState>,
     pub message: String,
     pub verdict: String,
+    /// how the run ended, for the window's colour: "pass" (finished, no error), "fail" (errors
+    /// found), "incomplete" (stopped before a first full round, so no verdict) or "error" (the
+    /// test itself couldn't run: no memory, a test thread that died). Empty while it runs.
+    pub outcome: String,
+}
+
+/// The verdict of a run without errors: "pass" only when every thread finished at least one full
+/// round and none of them died.
+fn clean_outcome(died: usize, done_rounds: bool) -> &'static str {
+    if died > 0 {
+        "error"
+    } else if !done_rounds {
+        "incomplete"
+    } else {
+        "pass"
+    }
 }
 
 // ------------------------------------------------------------------ CPU
@@ -161,6 +177,7 @@ pub fn cpu(app: &AppHandle, minutes: u64, avx: bool) -> Status {
         st.running = false;
         st.errors = 1;
         st.verdict = tr!("测试还没开始，两次计算参考答案就对不上：这台电脑在当前设置下已经不稳定。");
+        st.outcome = "fail".into();
         emit(app, &st);
         return st;
     }
@@ -209,11 +226,7 @@ pub fn cpu(app: &AppHandle, minutes: u64, avx: bool) -> Status {
             }
         }));
     }
-    let start = Instant::now();
-    loop {
-        std::thread::sleep(Duration::from_millis(1000));
-        let el = start.elapsed().as_secs();
-        st.elapsed = el;
+    let read = |st: &mut Status| {
         st.workers = lps
             .iter()
             .zip(shared.iter())
@@ -228,13 +241,25 @@ pub fn cpu(app: &AppHandle, minutes: u64, avx: bool) -> Status {
             })
             .collect();
         st.errors = st.workers.iter().map(|w| w.errors).sum();
+    };
+    let start = Instant::now();
+    let mut died = 0;
+    loop {
+        std::thread::sleep(Duration::from_millis(1000));
+        let el = start.elapsed().as_secs();
+        st.elapsed = el;
+        read(&mut st);
         st.message = if avx { tr!("{n} 个线程满载运行中（AVX2 + FMA 大负载）", n = lps.len()) } else { tr!("{n} 个线程满载运行中", n = lps.len()) };
         let done = STOP.load(Ordering::Relaxed) || (minutes > 0 && el >= minutes * 60);
         if done {
             STOP.store(true, Ordering::Relaxed);
             for h in handles.drain(..) {
-                let _ = h.join();
+                if h.join().is_err() {
+                    died += 1;
+                }
             }
+            // what the threads did in their last second counts too
+            read(&mut st);
             st.running = false;
             break;
         }
@@ -248,7 +273,13 @@ pub fn cpu(app: &AppHandle, minutes: u64, avx: bool) -> Status {
         .filter(|w| w.errors > 0)
         .map(|w| if w.kind.is_empty() { tr!("CPU {id}（核心 {core}）", id = w.id, core = w.core) } else { tr!("CPU {id}（{kind}-核心 {core}）", id = w.id, kind = w.kind, core = w.core) })
         .collect();
-    st.verdict = if st.errors == 0 {
+    let rounds = st.workers.iter().all(|w| w.iters > 0);
+    st.outcome = if st.errors > 0 { "fail".into() } else { clean_outcome(died, rounds).into() };
+    st.verdict = if st.errors == 0 && died > 0 {
+        tr!("测试没有正常结束：{n} 个测试线程意外退出，这次不能算通过。可以再试一次；如果每次都这样，请把日志发给开发者。", n = died)
+    } else if st.errors == 0 && !rounds {
+        tr!("已停止：还有线程没算完第一轮，这次不能算通过。")
+    } else if st.errors == 0 {
         tr!("通过：{d}里所有线程的计算结果全部正确。{note}", d = dur_text(st.elapsed), note = short_note(&st))
     } else {
         let list = bad.join(&tr!("、"));
@@ -424,6 +455,7 @@ pub fn memory(app: &AppHandle, size_mb: u64, minutes: u64) -> Status {
     if regions.is_empty() {
         st.running = false;
         st.verdict = tr!("申请不到测试用的内存，请关掉一些程序再试，或者把测试大小调小。");
+        st.outcome = "error".into();
         emit(app, &st);
         return st;
     }
@@ -463,11 +495,7 @@ pub fn memory(app: &AppHandle, size_mb: u64, minutes: u64) -> Status {
             }
         }));
     }
-    let start = Instant::now();
-    loop {
-        std::thread::sleep(Duration::from_millis(1000));
-        let el = start.elapsed().as_secs();
-        st.elapsed = el;
+    let read = |st: &mut Status| {
         st.errors = count.load(Ordering::Relaxed);
         if let Ok(mut m) = mem.lock() {
             m.passes = passes.load(Ordering::Relaxed);
@@ -476,13 +504,24 @@ pub fn memory(app: &AppHandle, size_mb: u64, minutes: u64) -> Status {
             m.errors = errs.lock().map(|e| e.clone()).unwrap_or_default();
             st.mem = Some(m.clone());
         }
+    };
+    let start = Instant::now();
+    let mut died = 0;
+    loop {
+        std::thread::sleep(Duration::from_millis(1000));
+        let el = start.elapsed().as_secs();
+        st.elapsed = el;
+        read(&mut st);
         st.message = tr!("{n} 个线程在测 {size}", n = regions.len(), size = util::fmt_size(real as u64));
         let done = STOP.load(Ordering::Relaxed) || (minutes > 0 && el >= minutes * 60);
         if done {
             STOP.store(true, Ordering::Relaxed);
             for h in handles.drain(..) {
-                let _ = h.join();
+                if h.join().is_err() {
+                    died += 1;
+                }
             }
+            read(&mut st);
             st.running = false;
             break;
         }
@@ -495,7 +534,12 @@ pub fn memory(app: &AppHandle, size_mb: u64, minutes: u64) -> Status {
     }
     sensors::hold(app, false);
     let m = st.mem.clone().unwrap_or_default();
-    st.verdict = if st.errors == 0 {
+    st.outcome = if st.errors > 0 { "fail".into() } else { clean_outcome(died, m.passes > 0).into() };
+    st.verdict = if st.errors == 0 && died > 0 {
+        tr!("测试没有正常结束：{n} 个测试线程意外退出，这次不能算通过。可以再试一次；如果每次都这样，请把日志发给开发者。", n = died)
+    } else if st.errors == 0 && m.passes == 0 {
+        tr!("已停止：还没跑完一轮完整图案（校验了 {size}），这次不能算通过。", size = util::fmt_size(m.tested))
+    } else if st.errors == 0 {
         let (d, size, note) = (dur_text(st.elapsed), util::fmt_size(m.tested), short_note(&st));
         tr!("通过：{d}内校验了 {size}（{n} 轮完整图案），没有发现任何错误。{note}", d, size, n = m.passes, note)
     } else {
@@ -508,6 +552,13 @@ pub fn memory(app: &AppHandle, size_mb: u64, minutes: u64) -> Status {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_full_round_passes() {
+        assert_eq!(super::clean_outcome(0, true), "pass");
+        assert_eq!(super::clean_outcome(0, false), "incomplete");
+        assert_eq!(super::clean_outcome(1, true), "error");
+    }
+
     #[test]
     fn memory_patterns_have_no_false_errors() {
         use std::sync::atomic::{AtomicU64, Ordering};

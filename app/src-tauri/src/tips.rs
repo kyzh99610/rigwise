@@ -2100,6 +2100,7 @@ mod tests {
             boot: 8,
             boot_last: "2026-12-13 08:13".into(),
             groups: vec![g("pcie", false, 3, "NVIDIA GeForce RTX 5070 所在的 PCIe 插槽", "接收错误、重传超时"), g("cpu", false, 1, "P 核 2", "内部奇偶校验错误")],
+            ..Default::default()
         };
         let t = super::tips(&h, true);
         let find = |s: &str| t.iter().find(|x| x.title.contains(s)).unwrap_or_else(|| panic!("{s}: {t:?}"));

@@ -955,13 +955,10 @@ fn drives() -> Vec<Drive> {
         .iter()
         .map(|r| {
             let s = |k: &str| crate::system::var_str(r.get(k));
-            let mut firmware = s("FirmwareRevision");
-            // NVMe: the controller's own firmware revision (Windows' copy can be empty or garbled)
-            if let Ok(i) = s("Index").parse::<i64>() {
-                if let Some((fw, _)) = crate::disk::nvme_identify(i).filter(|(fw, _)| !fw.is_empty()) {
-                    firmware = fw;
-                }
-            }
+            // NVMe: the controller's own firmware revision (Windows' copy can be empty or garbled),
+            // picked the same way as on the disk page
+            let controller = s("Index").parse::<i64>().ok().and_then(crate::disk::nvme_identify).map(|(fw, _)| fw);
+            let firmware = crate::disk::pick_firmware(&s("FirmwareRevision"), controller.as_deref());
             Drive { model: s("Model"), firmware, size: s("Size").parse().unwrap_or(0) }
         })
         .filter(|d| !d.model.is_empty())

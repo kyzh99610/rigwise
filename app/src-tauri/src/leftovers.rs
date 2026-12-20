@@ -1591,14 +1591,20 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
             "task" => {
                 let d = dir.as_ref().expect("backup folder");
                 let fname = format!("{:04}_task.xml", n + 1);
-                match remove_task(&x.path, &d.join(&fname)) {
+                // the list the restore reads is written before the task goes: a task deleted with
+                // no entry there could never come back
+                tasks.push(TaskBackup { file: fname.clone(), path: x.path.clone() });
+                let listed = util::write_atomic(&d.join("tasks.json"), serde_json::to_string_pretty(&tasks).unwrap_or_default())
+                    .map_err(|e| tr!("写备份失败：{e}", e = e.to_string()));
+                match listed.and_then(|_| remove_task(&x.path, &d.join(&fname))) {
                     Ok(()) => {
                         kept += 1;
-                        tasks.push(TaskBackup { file: fname, path: x.path.clone() });
                         done_rows.push(row("leftover_task"));
                         Ok(false)
                     }
                     Err(e) => {
+                        tasks.pop();
+                        let _ = util::write_atomic(&d.join("tasks.json"), serde_json::to_string_pretty(&tasks).unwrap_or_default());
                         let _ = fs::remove_file(d.join(&fname));
                         Err(e)
                     }
@@ -1647,9 +1653,10 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
         if kept == 0 {
             let _ = fs::remove_dir_all(d);
         } else {
-            let _ = util::write_atomic(&d.join("index.json"), serde_json::to_string_pretty(&done_rows).unwrap_or_default());
-            if !tasks.is_empty() {
-                let _ = util::write_atomic(&d.join("tasks.json"), serde_json::to_string_pretty(&tasks).unwrap_or_default());
+            if let Err(e) = util::write_atomic(&d.join("index.json"), serde_json::to_string_pretty(&done_rows).unwrap_or_default()) {
+                let msg = tr!("备份清单没能写进 {dir}：{e}。备份文件都在那个文件夹里，但注册表页的备份列表可能显示不全", dir = d.display(), e = e.to_string());
+                log(&msg);
+                res.messages.push(msg);
             }
             res.backup = d.to_string_lossy().to_string();
         }
@@ -1683,10 +1690,20 @@ fn read_task_xml(p: &Path) -> Option<String> {
 /// (Quark's updater) and fails, as it should, for a SYSTEM task whose folder is gone or writable.
 /// (restored, failed, a sentence per task left out)
 pub(crate) fn restore_tasks(dir: &Path, own_rights: bool) -> (usize, usize, Vec<String>) {
-    let Ok(t) = fs::read_to_string(dir.join("tasks.json")) else { return (0, 0, vec![]) };
-    let list: Vec<TaskBackup> = serde_json::from_str(&t).unwrap_or_default();
+    let list: Vec<TaskBackup> = fs::read_to_string(dir.join("tasks.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    // tasks the backup's index says were deleted but the task list doesn't hold (it was lost or
+    // damaged): they can't come back, which counts as failed, not as nothing to do
+    let indexed = fs::read_to_string(dir.join("index.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<serde_json::Value>>(&t).ok())
+        .map(|rows| rows.iter().filter(|r| r.get("category").and_then(|c| c.as_str()) == Some("leftover_task")).count())
+        .unwrap_or(0);
+    let lost = indexed.saturating_sub(list.len());
     let elevated = own_rights && util::is_admin();
-    let (mut ok, mut bad, mut notes) = (0, 0, Vec::new());
+    let (mut ok, mut bad, mut notes) = (0, lost, Vec::new());
+    if lost > 0 {
+        notes.push(tr!("{n} 个计划任务没法还原：这份备份里记录任务的清单丢了或坏了", n = lost));
+    }
     for b in list {
         if b.file.contains(['\\', '/']) || b.file.contains("..") {
             bad += 1;
@@ -1715,8 +1732,11 @@ pub(crate) fn restore_tasks(dir: &Path, own_rights: bool) -> (usize, usize, Vec<
             Ok(o) if o.ok() => ok += 1,
             _ if elevated && as_user => {
                 bad += 1;
-                let program = unsafe_cmd.unwrap_or_default();
-                notes.push(tr!("计划任务 {task} 没有还原：它要运行的 {program} 所在的文件夹已经不在了，或者普通程序也能改，用管理员权限把它建回去会让放到那里的任何程序以高权限运行", task = b.path, program));
+                notes.push(match unsafe_cmd {
+                    Some(program) => tr!("计划任务 {task} 没有还原：它要运行的 {program} 所在的文件夹已经不在了，或者普通程序也能改，用管理员权限把它建回去会让放到那里的任何程序以高权限运行", task = b.path, program),
+                    // no program in the XML (no Exec action, or the file unreadable)
+                    None => tr!("计划任务 {task} 没有还原：备份里读不出它要运行的程序，所以只用普通权限试过，没有成功", task = b.path),
+                });
             }
             _ => bad += 1,
         }
@@ -2169,6 +2189,20 @@ mod tests {
 
     /// A task and a key go into a backup folder and come back from it the way 还原 brings them back
     /// (schtasks /XML for tasks.json, reg import for the .reg file). Current-user task and HKCU key only.
+    /// Tasks the index lists but the task list lost count as failed, not as nothing to restore.
+    #[test]
+    fn lost_task_list_counts_as_failed() {
+        let dir = std::env::temp_dir().join(format!("rw-lost-tasks-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let rows = serde_json::json!([{ "category": "leftover_task" }, { "category": "leftover_task" }, { "category": "leftover" }]);
+        util::write_atomic(&dir.join("index.json"), rows.to_string()).unwrap();
+        let (ok, bad, notes) = restore_tasks(&dir, true);
+        assert_eq!((ok, bad, notes.len()), (0, 2, 1));
+        fs::write(dir.join("tasks.json"), b"\0\0\0").unwrap(); // zero-filled after a freeze
+        assert_eq!(restore_tasks(&dir, true).1, 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn task_and_key_come_back_from_the_backup() {
         let tag = format!("RigWiseBackupTest{}", std::process::id());

@@ -3966,7 +3966,7 @@ type Os = {
   power_plan?: string; cpu_min_state?: number | null;
 };
 type ErrGroup = { kind: string; fatal: boolean; count: number; last: string; place: string; what: string };
-type HwErrors = { days: number; boot: number; boot_last: string; groups: ErrGroup[] };
+type HwErrors = { days: number; boot: number; boot_last: string; groups: ErrGroup[]; truncated?: boolean; error?: string };
 type SpdProfile = {
   name: string; speed: number; tck_ps: number; voltage: number | null; cl: number; rcd: number; rp: number; ras: number; rc: number;
   rfc1: number | null; rfc1_ns: number | null; rfc2: number | null; rfc4: number | null; rrd_s: number | null; rrd_l: number | null; faw: number | null;
@@ -4037,7 +4037,7 @@ type Proc = {
 };
 type Snapshot = {
   seconds: number; readings: Reading[]; lps: LpRow[]; mem: MemBreak; disks: DiskIo[]; nets: NetIo[]; gpus: NvLive[]; amd: AmdLive[]; engines: GpuEngines[];
-  sys: SysCounts; procs: Proc[] | null; logging: string; probing: boolean; ring0: string; ring0_state: string; fans_note: string; smu_note: string;
+  sys: SysCounts; procs: Proc[] | null; logging: string; log_error?: string; probing: boolean; ring0: string; ring0_state: string; fans_note: string; smu_note: string;
   background: boolean;
 };
 /** Curves kept by the backend (sensors.rs `history`): 1-second slots, or 1-minute ones with their highs. */
@@ -4054,6 +4054,8 @@ type MemError = { addr: string; expected: string; got: string; bits: string; pat
 type MemState = { size: number; locked: boolean; passes: number; tested: number; pattern: string; errors: MemError[] };
 type StressStatus = {
   kind: string; running: boolean; elapsed: number; total: number; errors: number; workers: Worker[]; mem: MemState | null; message: string; verdict: string;
+  /** pass | fail | incomplete | error ("" from an older backend or while it runs) */
+  outcome?: string;
 };
 type MonTab = "overview" | "cpu" | "procs" | "mem" | "gpu" | "io";
 
@@ -4453,8 +4455,10 @@ function pageHardware() {
 
 /** Hardware errors Windows recorded (WHEA) in the last 30 days, one line per kind and place. */
 function hwErrKv(e: HwErrors | undefined): string {
+  if (e?.error) return kv(t("硬件错误（30 天）"), `<span class="warn-text">${esc(t("这次没读到：{e}", { e: e.error }))}</span>`);
   if (!e || (!e.boot && !e.groups.length)) return "";
   const rows: string[] = [];
+  if (e.truncated) rows.push(`<div class="muted small">${esc(t("Windows 记下的硬件错误太多，只读了最近的 3000 条，下面的次数是至少这么多，更早的没算进去。"))}</div>`);
   if (e.boot) rows.push(`<div><span class="warn-text">${esc(t("开机时 BIOS 报告了 {n} 次致命错误", { n: e.boot }))}</span><span class="muted small">${esc(t("（上次死机留下的，最近一次 {last}）", { last: e.boot_last }))}</span></div>`);
   for (const g of e.groups) {
     const what = g.place ? t("{place}：{what}", { place: g.place, what: g.what }) : g.what;
@@ -4990,7 +4994,9 @@ function monToolbar() {
   const s = H.snap;
   // "9 小时 30 分", not "9:30:48": a duration written like a clock read as the time it was taken
   const took = s ? (s.background ? t("已采集 {time}（包括窗口关着的时候）", { time: fmtElapsed(s.seconds * 1000) }) : t("已采集 {time}", { time: fmtElapsed(s.seconds * 1000) })) : "";
-  return `<span class="muted small">${esc(took)}${s?.logging ? ` · <span class="rec">${esc(t("● 正在记录"))}</span> ${esc(s.logging.split("\\").pop() ?? "")}` : ""}</span>`;
+  const rec = s?.logging ? ` · <span class="rec">${esc(t("● 正在记录"))}</span> ${esc(s.logging.split("\\").pop() ?? "")}`
+    : s?.log_error ? ` · <span class="bad-text">${esc(t("记录已停止：{e}", { e: s.log_error }))}</span>` : "";
+  return `<span class="muted small">${esc(took)}${rec}</span>`;
 }
 
 function pageMonitor() {
@@ -5009,7 +5015,10 @@ function pageMonitor() {
 
 function onSensors(s: Snapshot) {
   if (s.procs) H.procs = s.procs;
+  // the recording stopped by itself (a write failed): say so once, and redraw the button
+  const stopped = !!H.snap?.logging && !s.logging && !!s.log_error;
   H.snap = s;
+  if (stopped) { toast(t("记录已停止：{e}", { e: s.log_error ?? "" }), "bad"); if (S.page === "monitor") render(); }
   remember(s);
   if (H.monRange !== 60 && S.page === "monitor" && Date.now() - H.rangeAt > (H.monRange === 600 ? 5000 : 60000)) void loadRange();
   if (S.page === "bench") patch("stress-sensors", stressSensors());
@@ -5096,7 +5105,13 @@ async function runStress(kind: "cpu" | "mem") {
   }
   H.stressKind = "";
   await endJob();
-  if (H.stress?.verdict) toast(H.stress.verdict, H.stress.errors ? "bad" : "ok");
+  if (H.stress?.verdict) { const tone = stressTone(H.stress); toast(H.stress.verdict, tone === "warn" ? "" : tone); }
+}
+
+/** "ok" only for a finished run without errors; a stopped or broken run is no pass. */
+function stressTone(s: StressStatus): "ok" | "warn" | "bad" {
+  if (s.errors || s.outcome === "fail" || s.outcome === "error") return "bad";
+  return s.outcome && s.outcome !== "pass" ? "warn" : "ok";
 }
 
 function onStress(s: StressStatus) {
@@ -5131,7 +5146,7 @@ function stressLive() {
       ${s.mem.errors.map((e) => `<tr class="bad-row"><td class="mono">${esc(e.addr)}</td><td class="mono">${esc(e.expected)}</td><td class="mono">${esc(e.got)}</td><td class="mono">${esc(e.bits)}</td><td>${esc(e.pattern)}</td></tr>`).join("")}
     </table></div>`;
   }
-  const verdict = !s.running && s.verdict ? `<div class="note ${s.errors ? "bad" : "ok"}">${esc(s.verdict)}</div>` : "";
+  const verdict = !s.running && s.verdict ? `<div class="note ${stressTone(s)}">${esc(s.verdict)}</div>` : "";
   return verdict + head + body;
 }
 

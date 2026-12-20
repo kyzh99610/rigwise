@@ -21,7 +21,16 @@ pub struct HwErrors {
     pub boot_last: String,
     /// the other errors by kind and place, fatal first, then the most frequent
     pub groups: Vec<ErrGroup>,
+    /// Windows had more events than were read (`MAX_EVENTS`, newest first): the counts are lower
+    /// bounds and the oldest days are missing
+    pub truncated: bool,
+    /// why the event log couldn't be read ("" = read)
+    pub error: String,
 }
+
+/// How many WHEA-Logger events are read at most. A flaky PCIe link logs corrected errors by the
+/// thousand; 500 was too few for the 9950X's riser (HWiNFO counted 65535 receiver errors there).
+const MAX_EVENTS: usize = 3000;
 
 #[derive(Serialize, Clone, Debug, Default, PartialEq)]
 pub struct ErrGroup {
@@ -86,10 +95,23 @@ pub fn scan(days: u32) -> HwErrors {
     let ms = days as u64 * 86_400_000;
     let q = format!("/q:*[System[Provider[@Name='Microsoft-Windows-WHEA-Logger'] and TimeCreated[timediff(@SystemTime) <= {ms}]]]");
     let mut out = HwErrors { days, ..Default::default() };
-    let Ok(o) = util::run("wevtutil", &["qe", "System", &q, "/f:xml", "/rd:true", "/c:500"], Duration::from_secs(20)) else { return out };
-    if !o.ok() {
-        return out;
-    }
+    let count = format!("/c:{MAX_EVENTS}");
+    let o = match util::run("wevtutil", &["qe", "System", &q, "/f:xml", "/rd:true", &count], Duration::from_secs(45)) {
+        Ok(o) if o.timed_out => {
+            out.error = tr!("Windows 的事件日志 45 秒内没有读完");
+            return out;
+        }
+        Ok(o) if o.ok() => o,
+        Ok(o) => {
+            out.error = tr!("读不了 Windows 的事件日志：{e}", e = o.stderr.trim().lines().next().unwrap_or("").to_string());
+            return out;
+        }
+        Err(e) => {
+            out.error = tr!("读不了 Windows 的事件日志：{e}", e);
+            return out;
+        }
+    };
+    out.truncated = o.stdout.matches("<Event ").count() >= MAX_EVENTS;
     let evs = parse(&o.stdout);
     let apics = if evs.iter().any(|e| matches!(e.kind, Kind::Cpu { apic: Some(_), .. })) { apic_names() } else { HashMap::new() };
     group(&evs, &mut out, &apics, &mut |b, d, f| pci_names(b, d, f));

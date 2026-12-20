@@ -4,7 +4,7 @@
 
 use serde::Serialize;
 use std::alloc::{Layout, alloc, dealloc};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
@@ -89,22 +89,18 @@ impl Drop for H {
     }
 }
 
-fn open(path: &Path, overlapped: bool, create: bool) -> Result<H, String> {
-    use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
-    use windows::Win32::Storage::FileSystem::{CREATE_ALWAYS, CreateFileW, FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, OPEN_EXISTING};
-    let mut flags = FILE_FLAG_NO_BUFFERING.0;
-    if overlapped {
-        flags |= FILE_FLAG_OVERLAPPED.0;
-    }
+/// An overlapped, unbuffered handle on the test file, opened from its handle (never again by
+/// name, which a junction could lead elsewhere).
+fn reopen(file: &std::fs::File) -> Result<H, String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, HANDLE};
+    use windows::Win32::Storage::FileSystem::{ReOpenFile, FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
     unsafe {
-        CreateFileW(
-            &windows::core::HSTRING::from(path.as_os_str()),
+        ReOpenFile(
+            HANDLE(file.as_raw_handle()),
             GENERIC_READ.0 | GENERIC_WRITE.0,
-            FILE_SHARE_READ,
-            None,
-            if create { CREATE_ALWAYS } else { OPEN_EXISTING },
-            FILE_FLAGS_AND_ATTRIBUTES(flags),
-            None,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_FLAGS_AND_ATTRIBUTES(FILE_FLAG_NO_BUFFERING.0 | FILE_FLAG_OVERLAPPED.0),
         )
     }
     .map(H)
@@ -118,11 +114,11 @@ struct Slot {
 }
 
 /// One timed run: returns (bytes, operations, seconds, summed latency in µs).
-fn run_io(path: &Path, write: bool, block: usize, qd: usize, random: bool, size: u64, dur: Duration) -> Result<(u64, u64, f64, f64), String> {
+fn run_io(file: &std::fs::File, write: bool, block: usize, qd: usize, random: bool, size: u64, dur: Duration) -> Result<(u64, u64, f64, f64), String> {
     use windows::Win32::Foundation::ERROR_IO_PENDING;
     use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
     use windows::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED};
-    let f = open(path, true, false)?;
+    let f = reopen(file)?;
     let port = H(unsafe { CreateIoCompletionPort(f.0, None, 0, 1) }.map_err(|e| e.to_string())?);
     let mut bufs: Vec<Aligned> = (0..qd).map(|_| Aligned::new(block)).collect::<Option<_>>().ok_or_else(|| tr!("内存不足"))?;
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ block as u64);
@@ -243,19 +239,104 @@ fn bench_dir(drive: &str) -> PathBuf {
     }
 }
 
-/// Remove test files a benchmark could not clean up (the window was closed mid-test).
+/// Remove test files a benchmark could not clean up (versions before 0.8.17, whose file outlived a
+/// closed window). Through handles only: these folders sit where a normal-rights program may
+/// create them (a drive's root, %TEMP%), and could be a junction to somewhere else.
 pub fn sweep_leftovers(drives: &[String]) {
     let mut dirs = Vec::new();
     for name in [BENCH_DIR, OLD_BENCH_DIR] {
         dirs.push(std::env::temp_dir().join(name));
         dirs.extend(drives.iter().map(|d| PathBuf::from(format!("{}\\{name}", d.trim_end_matches(['\\', '/'])))));
     }
+    sweep_dirs(&dirs);
+}
+
+fn sweep_dirs(dirs: &[PathBuf]) {
     for d in dirs {
-        let f = d.join("test.bin");
-        if f.is_file() {
-            let _ = std::fs::remove_file(&f);
-            let _ = std::fs::remove_dir(&d);
+        if d.join("test.bin").exists() {
+            util::remove_in(d, "test.bin");
         }
+    }
+}
+
+/// The benchmark's folder, held open until the test ends: a real folder (not a junction), which
+/// nobody can rename or delete meanwhile (no delete sharing), so its test file stays where it was
+/// made. `final` is its real path, as `util::final_path` gives it.
+struct BenchDir {
+    h: std::fs::File,
+    path: PathBuf,
+    real: String,
+}
+
+impl BenchDir {
+    fn open(path: PathBuf) -> Result<BenchDir, String> {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        const FILE_LIST_DIRECTORY: u32 = 0x1;
+        const FILE_READ_ATTRIBUTES: u32 = 0x80;
+        const DELETE: u32 = 0x0001_0000;
+        const SHARE_READ_WRITE: u32 = 0x3;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        let h = std::fs::OpenOptions::new()
+            .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | DELETE)
+            .share_mode(SHARE_READ_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&path)
+            .map_err(|e| tr!("没法打开测试文件夹 {path}：{e}", path = path.display(), e))?;
+        if !h.metadata().is_ok_and(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0) {
+            return Err(tr!("测试文件夹 {path} 是一个指向别处的链接，没有在里面测试。删掉它后再试", path = path.display()));
+        }
+        let real = util::final_path(&h).ok_or_else(|| tr!("没法打开测试文件夹 {path}：{e}", path = path.display(), e = "GetFinalPathNameByHandle"))?;
+        Ok(BenchDir { h, path, real })
+    }
+
+    /// The test file, made new (an existing `test.bin`, a stale one or something planted, is
+    /// deleted as itself first, never truncated or followed: a hard link to another file would
+    /// otherwise be overwritten). It is deleted when the last handle on it closes, also when
+    /// RigWise is ended in the middle of a test.
+    fn create_file(&self) -> Result<std::fs::File, String> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+        const DELETE: u32 = 0x0001_0000;
+        const SHARE_READ_WRITE: u32 = 0x3;
+        const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        let path = self.path.join("test.bin");
+        let make = || {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true) // std refuses create_new without it; access_mode below is what is asked for
+                .access_mode(GENERIC_READ.0 | GENERIC_WRITE.0 | DELETE)
+                .share_mode(SHARE_READ_WRITE)
+                .create_new(true)
+                .custom_flags(FILE_FLAG_NO_BUFFERING | FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path)
+        };
+        let f = match make() {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                util::delete_inside(&path, &self.real, false);
+                make()
+            }
+            r => r,
+        }
+        .map_err(|e| tr!("打开测试文件失败：{e}", e))?;
+        if util::final_path(&f).as_deref() != Some(format!("{}\\test.bin", self.real).as_str()) {
+            return Err(tr!("测试文件没有建在测试文件夹 {path} 里，已经停止", path = self.path.display()));
+        }
+        Ok(f)
+    }
+}
+
+impl Drop for BenchDir {
+    /// The folder goes too when the test file was the only thing in it.
+    fn drop(&mut self) {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO};
+        let info = FILE_DISPOSITION_INFO { DeleteFile: true.into() };
+        let _ = unsafe { SetFileInformationByHandle(HANDLE(self.h.as_raw_handle()), FileDispositionInfo, &info as *const _ as *const _, std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) };
     }
 }
 
@@ -268,21 +349,15 @@ pub fn disk(drive: &str, size_mb: u64, secs: u64, rep: &Reporter) -> Result<Disk
     }
     let dir = bench_dir(drive);
     std::fs::create_dir_all(&dir).map_err(|e| tr!("没法在 {drive} 上建测试文件夹：{e}", drive, e))?;
-    let path = dir.join("test.bin");
-    struct Cleanup(PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-            if let Some(p) = self.0.parent() {
-                let _ = std::fs::remove_dir(p);
-            }
-        }
-    }
-    let _cleanup = Cleanup(path.clone());
+    // declared before the file, so the file's handle closes (and deletes it) first
+    let folder = BenchDir::open(dir)?;
+    let file = folder.create_file()?;
     // write the test file once (random data, so compressing controllers can't cheat)
     {
+        use std::os::windows::io::AsRawHandle;
         use windows::Win32::Storage::FileSystem::WriteFile;
-        let f = open(&path, false, true)?;
+        let f = H(windows::Win32::Foundation::HANDLE(file.as_raw_handle()));
+        let f = std::mem::ManuallyDrop::new(f); // `file` owns the handle
         let mut b = Aligned::new(1 << 20).ok_or_else(|| tr!("内存不足"))?;
         let mut rng = Rng(42);
         for c in b.slice().chunks_mut(8) {
@@ -314,7 +389,12 @@ pub fn disk(drive: &str, size_mb: u64, secs: u64, rep: &Reporter) -> Result<Disk
             let msg = if write { tr!("{name}：写入测试（{i}/{n}）", name, i, n) } else { tr!("{name}：读取测试（{i}/{n}）", name, i, n) };
             rep.progress("disk", "run", &msg, Some(5.0 + done / steps * 95.0));
             std::thread::sleep(Duration::from_millis(800));
-            let (bytes, ops, s, lat) = run_io(&path, write, *block, *qd, *random, size, dur)?;
+            let (bytes, ops, s, lat) = run_io(&file, write, *block, *qd, *random, size, dur)?;
+            // stopped during this phase: its numbers cover only part of it
+            if cancelled() {
+                out.cancelled = true;
+                return Ok(out);
+            }
             let mbs = if s > 0.0 { bytes as f64 / s / 1e6 } else { 0.0 };
             let iops = if s > 0.0 { ops as f64 / s } else { 0.0 };
             let l = if ops > 0 { lat / ops as f64 } else { 0.0 };
@@ -672,6 +752,50 @@ pub fn cpu(rep: &Reporter) -> CpuBench {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// The test file is made new and deleted with its last handle, a stale one is replaced, a hard
+    /// link to another file is never written through, and a junction is no test folder.
+    #[test]
+    fn the_test_file_stays_in_its_folder() {
+        use std::io::Write;
+        let base = std::env::temp_dir().join(format!("rw-bench-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("RigWiseBench");
+        std::fs::create_dir_all(&dir).unwrap();
+        // a stale test file and, beside it, a file it is a hard link to
+        let victim = base.join("victim.txt");
+        std::fs::write(&victim, b"keep me").unwrap();
+        std::fs::hard_link(&victim, dir.join("test.bin")).unwrap();
+        {
+            let folder = BenchDir::open(dir.clone()).unwrap();
+            let mut f = folder.create_file().unwrap();
+            assert!(dir.join("test.bin").exists());
+            let _ = f.flush();
+            let h = reopen(&f).unwrap();
+            drop(h);
+        }
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep me", "the hard link's other name was written through");
+        assert!(!dir.exists(), "file and empty folder are gone with the handles");
+
+        // a junction in the folder's place is refused
+        let target = base.join("elsewhere");
+        std::fs::create_dir_all(&target).unwrap();
+        let o = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&dir).arg(&target).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
+        assert!(BenchDir::open(dir.clone()).is_err());
+        std::fs::write(target.join("test.bin"), b"theirs").unwrap();
+        sweep_dirs(&[dir.clone()]);
+        assert_eq!(std::fs::read(target.join("test.bin")).unwrap(), b"theirs", "the sweep followed the junction");
+        std::fs::remove_dir(&dir).unwrap(); // the junction itself
+        // a real leftover goes, with its folder
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("test.bin"), b"old").unwrap();
+        sweep_dirs(&[dir.clone()]);
+        assert!(!dir.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     #[ignore]
     fn live_bench() {
@@ -698,10 +822,12 @@ mod tests {
         let size = 1u64 << 30;
         let dir = super::bench_dir(&drive);
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("test.bin");
+        let folder = super::BenchDir::open(dir).unwrap();
+        let file = folder.create_file().unwrap();
         {
+            use std::os::windows::io::AsRawHandle;
             use windows::Win32::Storage::FileSystem::WriteFile;
-            let f = super::open(&path, false, true).unwrap();
+            let f = std::mem::ManuallyDrop::new(super::H(windows::Win32::Foundation::HANDLE(file.as_raw_handle())));
             let mut b = super::Aligned::new(1 << 20).unwrap();
             let mut rng = super::Rng(42);
             for c in b.slice().chunks_mut(8) {
@@ -713,11 +839,10 @@ mod tests {
         }
         for (qd, write) in [(8, false), (8, true), (8, true), (1, true), (8, true), (2, true), (4, true), (16, true), (8, true)] {
             std::thread::sleep(std::time::Duration::from_millis(800));
-            let (bytes, ops, s, lat) = super::run_io(&path, write, 1 << 20, qd, false, size, std::time::Duration::from_secs(3)).unwrap();
+            let (bytes, ops, s, lat) = super::run_io(&file, write, 1 << 20, qd, false, size, std::time::Duration::from_secs(3)).unwrap();
             println!("{} Q{qd:<2} {:>8.0} MB/s  avg {:>7.0} us", if write { "write" } else { "read " }, bytes as f64 / s / 1e6, lat / ops.max(1) as f64);
         }
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_dir(&dir);
+        drop(file); // deletes the file, then the folder goes with `folder`
     }
 
     #[test]

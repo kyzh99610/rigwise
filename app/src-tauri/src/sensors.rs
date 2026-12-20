@@ -6,7 +6,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -128,6 +128,9 @@ pub struct Snapshot {
     /// refreshed every other second; empty in between (keep the last one)
     pub procs: Option<Vec<procs::Proc>>,
     pub logging: String,
+    /// why CSV logging stopped by itself (a write failed: disk full, the file removed …), until the
+    /// next start
+    pub log_error: String,
     pub probing: bool,
     /// ring-0 sensors: "" when CPU temperature/power work, else the reason they don't
     pub ring0: String,
@@ -143,12 +146,61 @@ pub struct Snapshot {
 
 // ------------------------------------------------------------------ control
 
+/// One CSV recording. Its columns are fixed by the header; readings that appear later (a ring-0
+/// sensor that starts working, a GPU waking up, a USB disk plugged in) start the next part file
+/// (`…_2.csv`) with a header that has them, instead of being dropped.
+struct CsvLog {
+    /// the first part's path; later parts add `_2`, `_3` … before `.csv`
+    first: PathBuf,
+    part: u32,
+    path: PathBuf,
+    file: File,
+    cols: Vec<String>,
+}
+
+impl CsvLog {
+    fn part_path(first: &Path, part: u32) -> PathBuf {
+        if part <= 1 {
+            return first.to_path_buf();
+        }
+        let stem = first.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        first.with_file_name(format!("{stem}_{part}.csv"))
+    }
+
+    /// Write one sample; a new part when it has readings the header doesn't.
+    fn write(&mut self, readings: &[Reading]) -> std::io::Result<()> {
+        let new_keys = readings.iter().any(|x| !self.cols.contains(&x.key));
+        if new_keys && !self.cols.is_empty() {
+            self.part += 1;
+            let path = Self::part_path(&self.first, self.part);
+            self.file = File::create(&path)?;
+            util::log(&format!("sensor log: new readings appeared, continuing in {}", path.display()));
+            self.path = path;
+            self.cols.clear();
+        }
+        if self.cols.is_empty() {
+            self.cols = readings.iter().map(|x| x.key.clone()).collect();
+            let head: Vec<String> = std::iter::once(tr!("时间"))
+                .chain(readings.iter().map(|x| csv_cell(&format!("{} {}{}", x.group, x.label, if x.unit.is_empty() { String::new() } else { format!(" ({})", x.unit) }))))
+                .collect();
+            self.file.write_all("\u{feff}".as_bytes())?;
+            writeln!(self.file, "{}", head.join(","))?;
+        }
+        let mut row = vec![chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()];
+        for k in self.cols.iter() {
+            row.push(readings.iter().find(|x| &x.key == k).map(|x| format!("{:.2}", x.value)).unwrap_or_default());
+        }
+        writeln!(self.file, "{}", row.join(","))
+    }
+}
+
 #[derive(Default)]
 struct Ctl {
     running: bool,
     want: bool,
     holds: u32,
-    log: Option<(PathBuf, File, Vec<String>)>,
+    log: Option<CsvLog>,
+    log_error: String,
     reset: bool,
     probe: bool,
     /// publish readings in shared memory (setting `shared_memory`)
@@ -257,15 +309,18 @@ pub fn set_probe(on: bool) -> bool {
 /// Start (Some path) or stop (None) logging to CSV.
 pub fn set_logging(app: &AppHandle, on: bool) -> Result<String, String> {
     if !on {
-        let p = ctl(|c| c.log.take().map(|l| l.0));
+        let p = ctl(|c| c.log.take().map(|l| l.path));
         return Ok(p.map(|p| p.to_string_lossy().to_string()).unwrap_or_default());
     }
     let dir = util::sub_dir("sensor-logs");
     // the file name in the window's language: no path separators or other characters Windows refuses
     let stem: String = tr!("监控记录").chars().map(|c| if r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect();
     let path = dir.join(format!("{stem}_{}.csv", chrono::Local::now().format("%Y%m%d_%H%M%S")));
-    let f = File::create(&path).map_err(|e| tr!("创建记录文件失败：{e}", e))?;
-    ctl(|c| c.log = Some((path.clone(), f, vec![])));
+    let file = File::create(&path).map_err(|e| tr!("创建记录文件失败：{e}", e))?;
+    ctl(|c| {
+        c.log = Some(CsvLog { first: path.clone(), part: 1, path: path.clone(), file, cols: vec![] });
+        c.log_error.clear();
+    });
     start(app);
     Ok(path.to_string_lossy().to_string())
 }
@@ -1830,22 +1885,19 @@ fn run(app: AppHandle) {
         snap.probing = ctl(|c| c.probe);
         snap.background = background;
         record(&snap, unix_now());
-        snap.logging = ctl(|c| {
-            let Some((path, f, cols)) = c.log.as_mut() else { return String::new() };
-            if cols.is_empty() {
-                *cols = snap.readings.iter().map(|x| x.key.clone()).collect();
-                let head: Vec<String> = std::iter::once(tr!("时间"))
-                    .chain(snap.readings.iter().map(|x| csv_cell(&format!("{} {}{}", x.group, x.label, if x.unit.is_empty() { String::new() } else { format!(" ({})", x.unit) }))))
-                    .collect();
-                let _ = f.write_all("\u{feff}".as_bytes());
-                let _ = writeln!(f, "{}", head.join(","));
+        (snap.logging, snap.log_error) = ctl(|c| {
+            let Some(log) = c.log.as_mut() else { return (String::new(), c.log_error.clone()) };
+            match log.write(&snap.readings) {
+                Ok(()) => (log.path.to_string_lossy().to_string(), String::new()),
+                Err(e) => {
+                    // stop rather than go on writing nothing while the window says 正在记录
+                    let e = tr!("写不进记录文件 {file}：{e}", file = log.path.display(), e);
+                    util::log(&e);
+                    c.log = None;
+                    c.log_error = e.clone();
+                    (String::new(), e)
+                }
             }
-            let mut row = vec![chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()];
-            for k in cols.iter() {
-                row.push(snap.readings.iter().find(|x| &x.key == k).map(|x| format!("{:.2}", x.value)).unwrap_or_default());
-            }
-            let _ = writeln!(f, "{}", row.join(","));
-            path.to_string_lossy().to_string()
         });
         publish(&mut shared, &snap);
         // a window closed to the tray or minimized needn't redraw every second: it asks for the
@@ -1880,6 +1932,30 @@ fn vram_label(integrated: bool, total_gb: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A reading that turns up later starts a second part with it in the header; nothing is dropped.
+    #[test]
+    fn new_readings_start_a_new_part() {
+        use super::{CsvLog, Reading};
+        let dir = std::env::temp_dir().join(format!("rw-csv-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("log.csv");
+        let r = |k: &str, v: f64| Reading { key: k.into(), group: "G".into(), label: k.into(), value: v, ..Default::default() };
+        let mut log = CsvLog { first: first.clone(), part: 1, path: first.clone(), file: std::fs::File::create(&first).unwrap(), cols: vec![] };
+        log.write(&[r("a", 1.0)]).unwrap();
+        log.write(&[r("a", 2.0)]).unwrap();
+        log.write(&[r("a", 3.0), r("b", 4.0)]).unwrap();
+        log.write(&[r("b", 5.0)]).unwrap();
+        let one = std::fs::read_to_string(&first).unwrap();
+        let two = std::fs::read_to_string(dir.join("log_2.csv")).unwrap();
+        assert_eq!(one.lines().count(), 3, "{one}");
+        assert!(two.lines().next().unwrap().contains("G b"), "{two}");
+        assert!(two.lines().nth(1).unwrap().ends_with("3.00,4.00"), "{two}");
+        assert!(two.lines().nth(2).unwrap().ends_with(",5.00"), "{two}");
+        assert_eq!(log.path, dir.join("log_2.csv"));
+        drop(log);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Memory in use as Task Manager counts it, five times a second apart, to hold against Task
     /// Manager's Memory line: cargo test --lib live_memory_now -- --ignored --nocapture
     #[test]

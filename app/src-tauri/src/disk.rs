@@ -129,6 +129,48 @@ fn has_smart(v: &Value) -> bool {
         || v.get("smart_status").is_some()
 }
 
+/// smartctl gave the drive's error counters (an NVMe health log or an ATA attribute table), not
+/// just the overall SMART verdict: only then do its numbers replace Windows' read-error count.
+fn has_counters(v: &Value) -> bool {
+    v.get("nvme_smart_health_information_log").is_some()
+        || v.get("ata_smart_attributes").and_then(|a| a.get("table")).and_then(|t| t.as_array()).is_some_and(|t| !t.is_empty())
+}
+
+/// The firmware revision to show and to check against known defects: the drive's own (NVMe
+/// identify data) when it gave one, else what Windows reports. Windows' copy can be empty or
+/// garbled (the 13900KS's Netac NVMe drive: empty). Shared with `known.rs`, so the disk page and
+/// the known-defect list judge the same version.
+pub(crate) fn pick_firmware(windows: &str, controller: Option<&str>) -> String {
+    match controller.map(str::trim).filter(|f| !f.is_empty()) {
+        Some(f) => f.to_string(),
+        None => windows.trim().to_string(),
+    }
+}
+
+/// NVMe critical warning bits (health log byte 0) as problems, each once.
+fn critical_warnings(d: &mut Disk, cw: i64) {
+    let mut add = |p: String| {
+        if !d.problems.contains(&p) {
+            d.problems.push(p);
+        }
+    };
+    if cw & 0x01 != 0 {
+        add(tr!("备用空间低于安全线（坏块太多）"));
+    }
+    if cw & 0x02 != 0 {
+        add(tr!("温度超出安全范围"));
+    }
+    if cw & 0x04 != 0 {
+        add(tr!("硬盘报告可靠性下降"));
+    }
+    if cw & 0x08 != 0 {
+        add(tr!("硬盘已进入只读保护模式"));
+    }
+    if cw & 0x10 != 0 {
+        add(tr!("掉电保护电容失效"));
+    }
+}
+
 /// Serial numbers compared without spaces, dashes, underscores, dots or case.
 fn serial_key(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect()
@@ -238,21 +280,7 @@ fn apply_smart(d: &mut Disk, v: &Value) {
         d.unsafe_shutdowns = num(n, &["unsafe_shutdowns"]);
         d.media_errors = num(n, &["media_errors"]);
         let cw = num(n, &["critical_warning"]).unwrap_or(0);
-        if cw & 0x01 != 0 {
-            d.problems.push(tr!("备用空间低于安全线（坏块太多）"));
-        }
-        if cw & 0x02 != 0 {
-            d.problems.push(tr!("温度超出安全范围"));
-        }
-        if cw & 0x04 != 0 {
-            d.problems.push(tr!("硬盘报告可靠性下降"));
-        }
-        if cw & 0x08 != 0 {
-            d.problems.push(tr!("硬盘已进入只读保护模式"));
-        }
-        if cw & 0x10 != 0 {
-            d.problems.push(tr!("掉电保护电容失效"));
-        }
+        critical_warnings(d, cw);
         if let (Some(sp), Some(th)) = (num(n, &["available_spare"]), num(n, &["available_spare_threshold"])) {
             if th > 0 && sp < th && cw & 0x01 == 0 {
                 d.problems.push(tr!("备用空间只剩 {sp}%，低于安全线 {th}%", sp, th));
@@ -828,9 +856,7 @@ pub fn scan(rep: &Reporter) -> DiskScan {
     // the drive's own firmware and serial: also what smartctl's output is matched by
     for d in disks.iter_mut().filter(|d| d.index >= 0 && !d.usb && d.bus.eq_ignore_ascii_case("NVMe")) {
         if let Some((fw, sn)) = nvme_identify(d.index) {
-            if d.firmware.is_empty() && !fw.is_empty() {
-                d.firmware = fw;
-            }
+            d.firmware = pick_firmware(&d.firmware, Some(&fw));
             if !sn.is_empty() {
                 d.serial = sn;
             }
@@ -894,9 +920,12 @@ pub fn scan(rep: &Reporter) -> DiskScan {
                 };
                 filled.push(p);
                 let d = &mut disks[p];
-                // smartctl's numbers replace Windows' rougher ones
-                d.win_read_errors = 0;
-                d.counts.clear();
+                // smartctl's counters replace Windows' rougher ones; a verdict alone (some USB
+                // bridges pass only that) keeps what Windows counted
+                if has_counters(&v) {
+                    d.win_read_errors = 0;
+                    d.counts.clear();
+                }
                 apply_smart(d, &v);
                 d.source = if d.usb && t != "nvme" && t != "ata" {
                     tr!("smartctl（USB 桥接模式 {t}）", t)
@@ -916,10 +945,12 @@ pub fn scan(rep: &Reporter) -> DiskScan {
                 d.source = tr!("Windows NVMe 驱动（不需要 smartmontools）");
             }
         } else if d.source == "smartctl" && d.index >= 0 && d.bus.eq_ignore_ascii_case("NVMe") {
-            // smartctl's JSON has no thermal throttling counters
+            // smartctl's JSON has no thermal throttling counters; and the drive's critical warning
+            // counts whichever way it was read
             if let Some(v) = nvme_log(d.index).map(|l| nvme_value(&l)) {
                 if let Some(n) = v.get("nvme_smart_health_information_log") {
                     thermal_notes(d, n);
+                    critical_warnings(d, num(n, &["critical_warning"]).unwrap_or(0));
                 }
             }
         }
@@ -1033,6 +1064,25 @@ pub fn install_smartctl(rep: &Reporter) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    /// A smartctl verdict without counters keeps Windows' read errors; counters replace them; the
+    /// drive's own firmware wins over Windows' copy, and a critical warning is listed once.
+    #[test]
+    fn smartctl_replaces_only_what_it_has() {
+        use super::*;
+        let verdict: Value = serde_json::json!({ "smart_status": { "passed": true } });
+        let full: Value = serde_json::json!({ "smart_status": { "passed": true }, "ata_smart_attributes": { "table": [{ "id": 5, "name": "Reallocated_Sector_Ct", "value": 100, "raw": { "value": 0 } }] } });
+        assert!(has_smart(&verdict) && !has_counters(&verdict));
+        assert!(has_counters(&full));
+        assert!(has_counters(&serde_json::json!({ "nvme_smart_health_information_log": {} })));
+        assert_eq!(pick_firmware("", Some("EIFM31.6")), "EIFM31.6");
+        assert_eq!(pick_firmware(" 3B2QGXA7 ", Some("")), "3B2QGXA7");
+        assert_eq!(pick_firmware("garbled", Some("4B2QJXD7")), "4B2QJXD7");
+        let mut d = Disk::default();
+        critical_warnings(&mut d, 0x05);
+        critical_warnings(&mut d, 0x01);
+        assert_eq!(d.problems.len(), 2, "{:?}", d.problems);
+    }
+
     #[test]
     fn known_firmware_defects() {
         use super::firmware_issue as f;

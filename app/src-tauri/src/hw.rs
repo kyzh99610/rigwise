@@ -2036,6 +2036,12 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         }
     }
     let he = &h.os.hw_errors;
+    if !he.error.is_empty() {
+        line(&tr!("硬件错误"), &tr!("这次没读到：{e}", e = he.error));
+    }
+    if he.truncated {
+        line(&tr!("硬件错误"), &tr!("Windows 记下的硬件错误太多，只读了最近的 3000 条，下面的次数是至少这么多，更早的没算进去。"));
+    }
     if he.boot > 0 {
         line(&tr!("硬件错误"), &tr!("最近 30 天开机时 BIOS 报告了 {n} 次致命错误（上次死机留下的），最近一次 {last}", n = he.boot, last = he.boot_last));
     }

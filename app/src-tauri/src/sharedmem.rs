@@ -129,6 +129,9 @@ pub struct Publisher {
     handle: HANDLE,
     view: *mut u8,
     pub name: String,
+    /// this copy writes the section; false for one refused because another RigWise does, whose
+    /// records its Drop must then leave alone
+    owned: bool,
 }
 
 // the view is only touched by the sampler thread that owns the publisher
@@ -166,10 +169,12 @@ impl Publisher {
             }
             return Err(tr!("创建共享内存失败：{e}", e = e.message()));
         }
-        let p = Publisher { handle, view: view.Value as *mut u8, name: name.to_string() };
+        let mut p = Publisher { handle, view: view.Value as *mut u8, name: name.to_string(), owned: false };
         if existed && p.other_writer() {
+            // `p` closes its view without touching the other copy's records
             return Err(tr!("另一个机灵已经在共享传感器数据了"));
         }
+        p.owned = true;
         Ok(p)
     }
 
@@ -216,6 +221,11 @@ impl Publisher {
 impl Drop for Publisher {
     fn drop(&mut self) {
         unsafe {
+            if !self.owned {
+                let _ = UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.view as *mut _ });
+                let _ = CloseHandle(self.handle);
+                return;
+            }
             // readers that keep the section open see a zero record count from now on
             let seq = self.seq();
             let s = seq.load(Ordering::Relaxed);
@@ -265,6 +275,18 @@ mod tests {
     }
 
     /// Publishes under a test name in this session and reads it back through a second mapping.
+    #[test]
+    fn a_refused_second_writer_leaves_the_records() {
+        let name = format!("Local\\RigWise_Sensors_test2_{}", std::process::id());
+        let mut first = Publisher::open_named(&name, false).expect("create");
+        first.write(&[reading("cpu_temp", "CPU", "°C", 50.0)], 0);
+        // pretend the section belongs to another live process
+        unsafe { std::ptr::write_volatile(first.view.add(48) as *mut u32, std::process::id() + 1) };
+        assert!(Publisher::open_named(&name, false).is_err());
+        let count = unsafe { std::ptr::read_volatile(first.view.add(32) as *const u32) };
+        assert_eq!(count, 1, "the refused copy cleared the other one's records");
+    }
+
     #[test]
     fn publish_and_read_back() {
         use windows::Win32::System::Memory::{FILE_MAP_READ, OpenFileMappingW};

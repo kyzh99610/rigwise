@@ -1014,9 +1014,32 @@ fn inside(path: &str, root: &str) -> bool {
     path.len() > root.len() && path.starts_with(root) && path[root.len()..].starts_with('\\')
 }
 
+/// Remove `dir\name` (a file, an empty folder or a link, never what a link points to) and then
+/// `dir` itself when that left it empty, all through handles: `dir` must be a real folder (not a
+/// junction or symlink) and `name` must still be inside it when it is deleted. For leftovers of
+/// the elevated app in folders a normal-rights program can change (the disk benchmark's).
+pub(crate) fn remove_in(dir: &Path, name: &str) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO};
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let Some(d) = open_entry(dir, DELETE | FILE_READ_ATTRIBUTES) else { return false };
+    if !d.metadata().is_ok_and(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0) {
+        return false;
+    }
+    let Some(root) = final_path(&d) else { return false };
+    // read-only stays as it is: clearing it through a hard link would change the other file
+    let removed = !dir.join(name).exists() || delete_inside(&dir.join(name), &root, false);
+    // fails while anything else is in it, which is then left alone
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true.into() };
+    let _ = unsafe { SetFileInformationByHandle(HANDLE(d.as_raw_handle()), FileDispositionInfo, &info as *const _ as *const _, std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) };
+    removed
+}
+
 /// Delete one file, empty folder or link through a handle on that entry, only when its real path
 /// is inside `root` (a `final_path`). `readonly`: clear the read-only flag first.
-fn delete_inside(p: &Path, root: &str, readonly: bool) -> bool {
+pub(crate) fn delete_inside(p: &Path, root: &str, readonly: bool) -> bool {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{
