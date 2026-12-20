@@ -3948,5 +3948,11 @@
   "修好了：已从微软官方目录直接安装，重启后完成": "Reparado: se instaló directamente desde el catálogo oficial de Microsoft; se completará al reiniciar",
   "⚠ 官方目录直接安装：{message}": "⚠ Instalación directa desde el catálogo oficial: {message}",
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Se ha probado todo lo que se puede hacer automáticamente y sigue sin instalarse. Última opción: Configuración → Sistema → Recuperación → «Corregir problemas con Windows Update»; reinstala la versión actual de Windows conservando tus archivos, aplicaciones y configuración (aprox. 1 hora)",
-  "检查于 {time}": "Comprobado a las {time}"
+  "检查于 {time}": "Comprobado a las {time}",
+  "{id}：删掉了它自己下载好的 {v} 安装包 {path}（不比要装的 {new} 新）": "{id}: se eliminó el instalador {v} que había descargado por su cuenta, {path} (no es más nuevo que {new}, que se está instalando)",
+  "✔ 已删掉 {name} 自己下载好的 {v} 安装包（{size}）：它不比这次要装的新，留着的话装完后托盘里还会提示“Restart to update”，下次登录 Windows 时还会把 {v} 再装一遍": "✔ Se eliminó el instalador {v} que {name} había descargado por su cuenta ({size}): no es más nuevo que esta actualización; si se dejara, tras la instalación la bandeja seguiría ofreciendo «Restart to update» y volvería a instalar {v} en el próximo inicio de sesión de Windows",
+  "{id}：没能删掉它自己下载好的 {v} 安装包 {path}": "{id}: no se pudo eliminar el instalador {v} que había descargado por su cuenta, {path}",
+  "⚠ 没能删掉 {name} 自己下载好的 {v} 安装包（{path}）：装完后托盘里可能还会提示“Restart to update”，点了只会把 {v} 再装一遍": "⚠ No se pudo eliminar el instalador {v} que {name} había descargado por su cuenta ({path}): tras la instalación la bandeja puede seguir ofreciendo «Restart to update», que solo volvería a instalar {v}",
+  "{id}：装的时候它自己又下载好了 {v}（{path}）": "{id}: volvió a descargar {v} por su cuenta durante la instalación ({path})",
+  "ℹ 装的时候 {name} 自己又下载好了一份 {v}：托盘里会提示“Restart to update”，点了只会把 {v} 再装一遍，不点也没关系": "ℹ {name} descargó por su cuenta otra copia de {v} durante la instalación: la bandeja ofrecerá «Restart to update», que solo vuelve a instalar {v}. Puede ignorarlo"
 }

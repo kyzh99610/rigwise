@@ -3948,5 +3948,11 @@
   "修好了：已从微软官方目录直接安装，重启后完成": "Corrigido: instalado direto do catálogo oficial da Microsoft; será concluído depois de reiniciar",
   "⚠ 官方目录直接安装：{message}": "⚠ Instalação direta do catálogo oficial: {message}",
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tudo o que podia ser feito automaticamente foi tentado e ainda não instala. Último recurso: Configurações → Sistema → Recuperação → “Corrigir problemas usando o Windows Update”, que reinstala a versão atual do Windows mantendo arquivos, aplicativos e configurações (cerca de 1 hora)",
-  "检查于 {time}": "Verificado às {time}"
+  "检查于 {time}": "Verificado às {time}",
+  "{id}：删掉了它自己下载好的 {v} 安装包 {path}（不比要装的 {new} 新）": "{id}: o instalador {v} que ele mesmo baixou foi excluído, {path} (não é mais novo que {new}, que está sendo instalado)",
+  "✔ 已删掉 {name} 自己下载好的 {v} 安装包（{size}）：它不比这次要装的新，留着的话装完后托盘里还会提示“Restart to update”，下次登录 Windows 时还会把 {v} 再装一遍": "✔ O instalador {v} que o {name} baixou sozinho foi excluído ({size}): ele não é mais novo que esta atualização; se ficasse, depois da instalação a bandeja ainda ofereceria \"Restart to update\" e instalaria {v} de novo no próximo login do Windows",
+  "{id}：没能删掉它自己下载好的 {v} 安装包 {path}": "{id}: não foi possível excluir o instalador {v} que ele mesmo baixou, {path}",
+  "⚠ 没能删掉 {name} 自己下载好的 {v} 安装包（{path}）：装完后托盘里可能还会提示“Restart to update”，点了只会把 {v} 再装一遍": "⚠ Não foi possível excluir o instalador {v} que o {name} baixou sozinho ({path}): depois da instalação a bandeja ainda pode oferecer \"Restart to update\", que só instalaria {v} de novo",
+  "{id}：装的时候它自己又下载好了 {v}（{path}）": "{id}: ele baixou {v} de novo sozinho durante a instalação ({path})",
+  "ℹ 装的时候 {name} 自己又下载好了一份 {v}：托盘里会提示“Restart to update”，点了只会把 {v} 再装一遍，不点也没关系": "ℹ O {name} baixou sozinho outra cópia de {v} durante a instalação: a bandeja vai oferecer \"Restart to update\", que só instala {v} de novo. Pode ignorar"
 }
