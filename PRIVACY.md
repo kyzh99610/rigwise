@@ -6,7 +6,14 @@
 
 机灵 RigWise 不收集个人信息：没有账号，没有统计和遥测，没有广告，也不会把任何信息发给 RigWise 的开发者。
 
-它只为下面这些功能连接网络。除了“自动检查更新”，其他连接都只在你点了对应的按钮或扫描时才会发生：
+它只为下面这些功能连接网络。什么时候会自己连网：
+
+- 每次打开机灵，它会自动做一次完整扫描（软件、驱动、Windows 更新、BIOS 等，也就是下表里“检查”的那几行）；
+- 窗口一直开着超过 6 小时（比如最小化到托盘），你再回到窗口时会自动重新扫描一次；
+- 微软更新目录拒绝查询时，会在 4、8、16 分钟后自动再查；
+- 默认每 6 小时检查一次机灵自己的新版本（可以关掉）。
+
+扫描只读取信息，不会下载或安装任何更新。下载和安装只在你点了对应的按钮之后才会发生。
 
 | 什么时候 | 连接到哪里 | 对方能看到什么 |
 |---|---|---|
@@ -29,7 +36,14 @@
 
 RigWise does not collect personal data: there is no account, no analytics or telemetry, no ads, and nothing is sent to the RigWise developers.
 
-It connects to the network only for the features below. Apart from the automatic update check, every connection happens only when you start a scan or click the matching button:
+It connects to the network only for the features below. When it goes online by itself:
+
+- every time RigWise opens, it runs one full scan (software, drivers, Windows Update, BIOS and so on: the "checking" rows of the table);
+- when the window has stayed open for more than 6 hours (minimized to the tray, for example), it scans again when you come back to it;
+- when the Microsoft Update Catalog refuses lookups, it tries again after 4, 8 and 16 minutes;
+- it checks for a new RigWise version every 6 hours by default (this can be turned off).
+
+Scans only read information; they never download or install an update. Downloads and installs happen only after you click the matching button.
 
 | When | Where | What the other side sees |
 |---|---|---|
