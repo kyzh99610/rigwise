@@ -1341,7 +1341,20 @@ fn cached_hw() -> hw::HwInfo {
     let mut g = HW.lock().unwrap_or_else(|e| e.into_inner());
     let h = g.get_or_insert_with(hw::info);
     hw::refresh_peaks(h);
+    hw::refresh_fans(h);
     h.clone()
+}
+
+/// The graphics fans' control mode and fan programs read again (`hw::refresh_fans`) into this run's
+/// hardware read; the new state when it changed, for the window to update the fan row and the tips.
+#[tauri::command]
+async fn hw_fans() -> Result<Option<hw::FanState>, String> {
+    blocking(|| {
+        let mut g = HW.lock().unwrap_or_else(|e| e.into_inner());
+        let h = g.as_mut()?;
+        hw::refresh_fans(h).then(|| hw::FanState::of(h))
+    })
+    .await
 }
 
 /// The highest P- and E-core clocks measured since start (one value for CPUs without core types), for
@@ -1923,6 +1936,7 @@ pub fn run() {
             hw_tips,
             measure_clocks,
             clock_peaks,
+            hw_fans,
             export_report,
             sensors_start,
             sensors_stop,
@@ -1986,6 +2000,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
+                sensors::finish_log();
                 ring0::clean_exit();
                 instance::release();
             }

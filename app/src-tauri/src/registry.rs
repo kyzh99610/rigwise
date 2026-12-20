@@ -26,6 +26,11 @@ pub struct RegIssue {
     pub value: Option<String>,
     pub detail: String,
     pub missing: String,
+    /// In a backup's index.json: the file in that backup that holds this item (a .reg, or a task's
+    /// XML), so a restore can tell an item whose file is gone from one that came back. Empty in
+    /// scan results and in indexes written before 0.8.19.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -211,6 +216,7 @@ fn issue(cat: &str, key: String, value: Option<String>, detail: String, missing:
         value,
         detail,
         missing,
+        file: String::new(),
     }
 }
 
@@ -513,6 +519,18 @@ fn row_count<'a>(issues: impl IntoIterator<Item = &'a RegIssue>) -> usize {
     issues.into_iter().map(row_key).collect::<HashSet<_>>().len()
 }
 
+/// Rows of a backup's index whose file is missing. An index from before 0.8.19 names no files: then
+/// its registry rows count as lost only when the backup holds no .reg file at all. Tasks are
+/// `leftovers::restore_tasks`' to count.
+fn lost_rows(dir: &Path, regs: &[PathBuf]) -> usize {
+    let Some(index) = fs::read_to_string(dir.join("index.json")).ok().and_then(|t| serde_json::from_str::<Vec<RegIssue>>(&t).ok()) else { return 0 };
+    let rows: Vec<&RegIssue> = index.iter().filter(|r| r.category != "leftover_task").collect();
+    if rows.iter().all(|r| r.file.is_empty()) {
+        return if regs.is_empty() { row_count(rows) } else { 0 };
+    }
+    row_count(rows.into_iter().filter(|r| !r.file.is_empty() && (r.file.contains(['\\', '/']) || r.file.contains("..") || !dir.join(&r.file).is_file())))
+}
+
 /// Rows a backup holds, from the fixed items its index.json lists (None for an old or empty index).
 fn backup_rows(dir: &Path) -> Option<usize> {
     let v: Vec<RegIssue> = serde_json::from_str(&fs::read_to_string(dir.join("index.json")).ok()?).ok()?;
@@ -792,7 +810,7 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
         match outcome {
             Ok(()) => {
                 kept += 1;
-                done.push(i.clone());
+                done.push(RegIssue { file: fname.clone(), ..i.clone() });
                 rep.send(&i.id, "done", &tr!("已修复（已备份）"));
                 log(&tr!("注册表修复：已删除 {what}，备份 {fname}", what, fname));
             }
@@ -880,6 +898,13 @@ pub fn restore(name: &str) -> Result<String, String> {
     files.sort();
     let (mut ok, mut bad) = (0, 0);
     let mut notes: Vec<String> = Vec::new();
+    // rows whose backup file is gone (deleted or lost since): they can't come back, which counts as
+    // failed, not as restored (0.8.18 review: a one-row backup without its .reg said "已还原 1 项")
+    let lost = lost_rows(&dir, &files);
+    if lost > 0 {
+        bad += lost;
+        notes.push(tr!("{n} 项的备份文件不见了，没法还原", n = lost));
+    }
     let elevated = own_rights && util::is_admin();
     // a key held back because of its program's folder
     let mut held = false;
@@ -1115,6 +1140,32 @@ mod tests {
         assert_eq!(backup_rows(&dir), None);
         fs::write(dir.join("index.json"), serde_json::to_string(&list).unwrap()).unwrap();
         assert_eq!(backup_rows(&dir), Some(2));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A row whose backup file is gone counts as lost (not restored); an old index without file
+    /// names counts as lost only when the backup holds no .reg at all; tasks are left to their own
+    /// count; a file name with a path in it is no file of this backup.
+    #[test]
+    fn missing_backup_files_count_as_lost() {
+        let dir = std::env::temp_dir().join(format!("rigwise-lost-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let row = |key: &str, file: &str, cat: &str| RegIssue { file: file.into(), ..issue(cat, key.into(), None, String::new(), String::new()) };
+        let write = |rows: &[RegIssue]| fs::write(dir.join("index.json"), serde_json::to_string(rows).unwrap()).unwrap();
+        // no index: nothing to compare
+        assert_eq!(lost_rows(&dir, &[]), 0);
+        // new index: one file there, one gone, one task, one with a path
+        fs::write(dir.join("0001_a.reg"), b"x").unwrap();
+        write(&[row(r"HKEY_CURRENT_USER\A", "0001_a.reg", "applications"), row(r"HKEY_CURRENT_USER\B", "0002_a.reg", "applications"), row("\\T", "0003_task.xml", "leftover_task"), row(r"HKEY_CURRENT_USER\C", r"..\0001_a.reg", "applications")]);
+        assert_eq!(lost_rows(&dir, &[dir.join("0001_a.reg")]), 2);
+        // old index without names: lost only when no .reg is left
+        write(&[row(r"HKEY_CURRENT_USER\A", "", "applications"), row(r"HKEY_CURRENT_USER\B", "", "applications")]);
+        assert_eq!(lost_rows(&dir, &[dir.join("0001_a.reg")]), 0);
+        assert_eq!(lost_rows(&dir, &[]), 2);
+        // the old index format (no "file") still reads
+        fs::write(dir.join("index.json"), r#"[{"id":"1","category":"applications","category_name":"","key":"HKEY_CURRENT_USER\\A","value":null,"detail":"","missing":""}]"#).unwrap();
+        assert_eq!(lost_rows(&dir, &[]), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 

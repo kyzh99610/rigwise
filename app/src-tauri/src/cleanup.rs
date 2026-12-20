@@ -34,6 +34,10 @@ pub struct CleanResult {
     pub deleted: u64,
     pub skipped: u64,
     pub message: String,
+    /// False when the item was skipped or a step failed (`message` says why): the window shows it
+    /// as a failure, never parses the message (0.8.18 review: a timed-out Delivery Optimization
+    /// clean got the green "清理完成").
+    pub ok: bool,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -528,13 +532,14 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
     let mut results = Vec::new();
     let all = targets();
     for id in ids {
-        let mut r = CleanResult { id: id.clone(), name: id.clone(), freed: 0, freed_text: String::new(), deleted: 0, skipped: 0, message: String::new() };
+        let mut r = CleanResult { id: id.clone(), name: id.clone(), freed: 0, freed_text: String::new(), deleted: 0, skipped: 0, message: String::new(), ok: false };
         let mut step_failed = false;
         rep.send(id, "clean", &tr!("正在清理…"));
         if let Some(t) = all.iter().find(|t| t.id == id) {
             r.name = t.name();
             if let Some(why) = &t.blocked {
                 r.message = tr!("已跳过：{why}", why);
+                r.freed_text = fmt_size(0);
                 log(&tr!("清理 {name}：{msg}", name = r.name, msg = r.message));
                 rep.send(id, "error", &r.message);
                 results.push(r);
@@ -542,6 +547,7 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
             }
             if t.needs_admin && !admin {
                 r.message = tr!("需要管理员权限，已跳过");
+                r.freed_text = fmt_size(0);
                 log(&tr!("清理 {name}：{msg}", name = r.name, msg = r.message));
                 rep.send(id, "error", &r.message);
                 results.push(r);
@@ -641,10 +647,14 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
                         }
                     }
                 }
-                Err(e) => r.message = e,
+                Err(e) => {
+                    r.message = e;
+                    step_failed = true;
+                }
             }
         }
         r.freed_text = fmt_size(r.freed);
+        r.ok = !step_failed;
         if r.message.is_empty() {
             r.message = if r.skipped > 0 {
                 tr!("释放了 {size}（{n} 个正在使用的文件已跳过）", size = r.freed_text, n = r.skipped)

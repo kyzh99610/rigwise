@@ -79,7 +79,7 @@ type JunkItem = { id: string; name: string; desc: string; size: number; size_tex
 type CrashFile = { path: string; size: number; kind: "program" | "regen" | "other"; program: string };
 /** files an unexpected shutdown left holding only zero bytes (crashfiles.rs) */
 type CrashFiles = { crash: { boot_ms: number; files: CrashFile[]; unreadable: number } | null; time: string; need_admin: boolean };
-type CleanResult = { id: string; name: string; freed: number; freed_text: string; deleted: number; skipped: number; message: string };
+type CleanResult = { id: string; name: string; freed: number; freed_text: string; deleted: number; skipped: number; message: string; ok: boolean };
 type RegIssue = { id: string; category: string; category_name: string; key: string; value: string | null; detail: string; missing: string };
 type RegFixResult = { fixed: number; failed: number; backup: string; messages: string[] };
 type RegOutcome = { confirm: string | null; restore_point: string; result: RegFixResult | null };
@@ -191,6 +191,8 @@ const S = {
   stResult: null as { ok: number; failed: number; messages: string[] } | null,
   // startup changes make one restore point per app run (startup::restore_point_due)
   stRestoreDone: false,
+  // the overview lists the first HOME_WARNS hardware warnings until "show all" is clicked
+  homeWarnsAll: false,
   sp: {
     drives: null as SpDrive[] | null, root: "", loading: false, prog: null as SpProgress | null, err: "",
     sum: null as SpSummary | null, view: null as SpView | null, tab: "notable" as "notable" | "tree" | "files",
@@ -207,13 +209,14 @@ const S = {
 const $ = (s: string) => document.querySelector(s) as HTMLElement;
 const esc = (v: unknown) =>
   String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+// a no-break space between number and unit: "剩余 75.37 GB" broke as "75.37" / "GB" in the space page's drive card
 const fmtSize = (b: number) =>
-  b >= 1099511627776 ? `${(b / 1099511627776).toFixed(2)} TB` : b >= 1073741824 ? `${(b / 1073741824).toFixed(2)} GB` : b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : b > 0 ? `${Math.max(1, Math.round(b / 1024))} KB` : "0";
+  b >= 1099511627776 ? `${(b / 1099511627776).toFixed(2)}\u00a0TB` : b >= 1073741824 ? `${(b / 1073741824).toFixed(2)}\u00a0GB` : b >= 1048576 ? `${(b / 1048576).toFixed(1)}\u00a0MB` : b > 0 ? `${Math.max(1, Math.round(b / 1024))}\u00a0KB` : "0";
 /** A memory capacity: whole gigabytes as such ("8 GB", "128 GB", as Task Manager and the sticks' labels
  *  say), anything else like fmtSize. */
 const capSize = (b: number) => {
   const g = b / 1073741824;
-  return g >= 1 && Math.abs(g - Math.round(g)) < 0.005 ? `${Math.round(g)} GB` : fmtSize(b);
+  return g >= 1 && Math.abs(g - Math.round(g)) < 0.005 ? `${Math.round(g)}\u00a0GB` : fmtSize(b);
 };
 /** A size in two significant digits ("7.1 GB", "13 GB") for the narrow sidebar badge. */
 const shortSize = (b: number) => {
@@ -852,8 +855,9 @@ async function scanDisks() {
   }
 }
 
-/** `keepSel`: categories the last scan already offered keep the user's tick; new ones start at their default. */
-async function scanJunk(keepSel = false) {
+/** Categories the last scan already offered keep the user's tick; new ones start at their default
+ *  (also on 重新扫描: 0.8.18 review, a rescan ticked again what the user had just unticked). */
+async function scanJunk(keepSel = true) {
   const offered = new Set((S.junk ?? []).filter((j) => j.available && j.size > 0).map((j) => j.id));
   const picked = S.junkSel;
   S.junkLoading = true;
@@ -886,9 +890,12 @@ async function scanRegistry() {
   S.regErr = "";
   render();
   try {
+    // items the last scan listed keep the user's tick, new ones start ticked
+    const listed = new Set((S.reg ?? []).map((i) => i.id));
+    const picked = S.regSel;
     S.reg = await atLeast(invoke<RegIssue[]>("scan_registry"));
     S.regAt = Date.now();
-    S.regSel = new Set(S.reg.map((i) => i.id));
+    S.regSel = new Set(S.reg.filter((i) => !listed.has(i.id) || picked.has(i.id)).map((i) => i.id));
     S.backups = await invoke<Backup[]>("list_reg_backups");
   } catch (e) {
     S.regErr = errText(e);
@@ -1443,7 +1450,9 @@ async function cleanJunk() {
   try {
     S.junkResults = await invoke<CleanResult[]>("clean_junk", { ids: items.map((i) => i.id) });
     const freed = S.junkResults.reduce((a, b) => a + b.freed, 0);
-    toast(t("清理完成，释放了 {size}", { size: fmtSize(freed) }), "ok");
+    const failed = S.junkResults.filter((x) => !x.ok).length;
+    if (failed) toast(t("释放了 {size}，{n} 项没能完成，看页面上的说明", { size: fmtSize(freed), n: failed }), "bad");
+    else toast(t("清理完成，释放了 {size}", { size: fmtSize(freed) }), "ok");
   } catch (e) {
     toast(errText(e), "bad");
   } finally {
@@ -1667,7 +1676,7 @@ async function catalogInstall(kb: string, title: string) {
 
 // title/body are translated where shown
 const ACTIONS: Record<string, { title: string; body: string; danger?: boolean }> = {
-  reset: { title: tk("重置更新组件"), body: tk("会停止 Windows 更新相关服务，清空下载缓存（SoftwareDistribution）、重建签名数据库（catroot2）和后台传输队列，再重新启动服务。\n\n不会删除已经装好的更新，只是让 Windows 重新下载。适合更新反复下载失败、卡住、报 0x8024xxxx 类错误的时候用。") },
+  reset: { title: tk("重置更新组件"), body: tk("会停止 Windows 更新相关服务，清空下载缓存（SoftwareDistribution）、重建签名数据库（catroot2），取消 Windows 更新自己的后台传输任务（其他程序和其他用户的下载不动），再重新启动服务。\n\n不会删除已经装好的更新，只是让 Windows 重新下载。适合更新反复下载失败、卡住、报 0x8024xxxx 类错误的时候用。") },
   services: { title: tk("恢复被禁用的服务"), body: tk("把被禁用的 Windows 更新、BITS、加密服务等恢复成 Windows 默认的启动方式，并启动它们。") },
   time: { title: tk("校准电脑时间"), body: tk("和 time.windows.com 校准电脑时间。时间不对会导致安全连接失败（0x80072F8F）。") },
   proxy: { title: tk("把系统代理改回直连"), body: tk("把系统 WinHTTP 代理（Windows 更新用的那个）改回直连。浏览器里设置的代理不受影响。\n\n如果你是故意给系统设置了代理才能上网，就不要改。") },
@@ -2085,8 +2094,15 @@ function summarySentence() {
   if (junkTotal() > 500 * 1048576) todo.push(t("{size} 垃圾可以清", { size: fmtSize(junkTotal()) }));
   if (hwWarn()) todo.push(t("{n} 条硬件建议", { n: hwWarn() }));
   if (crashCount()) todo.push(t("{n} 个文件在意外关机时损坏", { n: crashCount() }));
-  const failed = [(S.appsErr || (S.apps?.winget_error && !appCount())) && t("软件更新"), S.drvErr && t("驱动和系统更新"), S.wuErr && t("Windows 更新记录"), (S.disksErr || diskNone()) && t("硬盘健康"), S.junkErr && t("垃圾清理"), S.regErr && t("注册表"), S.stErr && t("开机启动"), H.hwErr && t("硬件检查")].filter(Boolean);
+  // what the cards and lists below the summary show as well (0.8.18 review: the summary said
+  // "all fine" above a device list, a restart banner or a failed hardware-error read)
+  const problemDevices = (S.drv?.problem_devices ?? S.sys?.problem_devices ?? []).length;
+  if (problemDevices) todo.push(t("{n} 个设备没有正常工作", { n: problemDevices }));
+  if (S.rebootPending) todo.push(t("有更新或修复等着重启电脑"));
+  const failed = [(S.appsErr || (S.apps?.winget_error && !appCount())) && t("软件更新"), S.drvErr && t("驱动和系统更新"), S.wuErr && t("Windows 更新记录"), (S.disksErr || diskNone()) && t("硬盘健康"), S.junkErr && t("垃圾清理"), S.regErr && t("注册表"), S.stErr && t("开机启动"), H.hwErr && t("硬件检查"), H.hw?.os?.hw_errors?.error && t("硬件错误记录")].filter(Boolean);
   if (failed.length) todo.push(t("{list} 没扫描成功", { list: failed.join(t("、")) }));
+  // nothing found so far, but the scans that could still find something aren't done
+  if (!todo.length && (scanning || H.hwLoading || !S.disks)) return t("到现在没发现要处理的事，还有几项在检查…");
   if (!todo.length && S.catLoading) return t("正在微软官方驱动目录里按硬件 ID 查找…");
   if (!todo.length && catIncomplete()) return t("没发现要处理的事；微软驱动目录这次没查完，驱动是不是最新还不确定。");
   if (!todo.length) return t("一切正常：软件、驱动、系统更新都是最新的，硬盘也健康。");
@@ -2112,6 +2128,8 @@ function memSticks() {
   const n = H.hw?.memory.modules.reduce((sum, x) => sum + x.size, 0) ?? 0;
   return n ? capSize(n) : "";
 }
+
+const HOME_WARNS = 4;
 
 function pageHome() {
   const s = S.sys;
@@ -2152,12 +2170,19 @@ function pageHome() {
     : t("系统已是最新");
   // what the hardware check found that needs doing: unexpected restarts, hardware errors, overheating …
   const warns = shownTips().filter((x) => x.level === "warn");
+  // ten warnings took the whole first screen (13900KS, 2026-12-19) and pushed the overview's cards
+  // below it, at the minimum window size out of sight: the first few, then a line to show the rest
+  const more = S.homeWarnsAll || warns.length <= HOME_WARNS + 1 ? 0 : warns.length - HOME_WARNS;
+  const fold = warns.length > HOME_WARNS + 1
+    ? `<div class="hw-alert more"><button class="link" data-act="home-warns">${esc(more ? t("还有 {n} 条，全部显示", { n: more }) : t("收起"))}</button></div>`
+    : "";
   const attention = warns.length
     ? `<div class="attn-list">${warns
+        .slice(0, more ? HOME_WARNS : warns.length)
         .map((x) => `<div class="hw-alert"><span class="dot warn"></span><div class="grow"><b>${esc(x.title)}</b><div class="meta">${esc(x.area)}</div></div>
           <button class="btn sm" data-act="nav" data-page="hardware">${esc(t("查看建议"))}</button>
           <button class="btn sm ghost" data-act="tip-hide" data-id="${esc(tipKey(x))}" title="${esc(hideTitle(x))}">${esc(t("不再显示"))}</button></div>`)
-        .join("")}</div>`
+        .join("")}${fold}</div>`
     : "";
   return `
   <div class="hero"><div class="grow"><h1>${esc(s?.computer ?? t("正在读取电脑信息…"))}</h1>
@@ -2235,9 +2260,10 @@ function pageApps() {
   const untracked = a.installed.filter((x) => x.no_update).length;
   h += `<h2>${esc(t("这台电脑上的全部软件（{n}）", { n: a.installed.length }))}</h2>
     <p class="muted">${esc(t("全部软件的列表、搜索和卸载在“卸载软件”页。"))} <button class="link" data-act="nav" data-page="uninstall">${esc(t("打开“卸载软件”"))}</button></p>`;
+  // the list with its status column is on 卸载软件: here only how many RigWise can't check
   if (untracked)
-    h += `<div class="note info">${esc(t("RigWise 通过 winget 查软件更新。其中 {n} 个软件 winget 没有对应的包，RigWise 查不到它们的新版本：它们由游戏平台、驱动页或软件自己负责更新，状态一栏写着各自怎么更新，鼠标停在上面能看到详细说明。", { n: untracked }))}
-      <button class="btn sm" data-act="inst-untracked-go">${esc(t("只看这些软件"))}</button></div>`;
+    h += `<div class="note info">${esc(t("其中 {n} 个软件 winget 没有对应的包，RigWise 查不到它们的新版本：它们由游戏平台、驱动页或软件自己负责更新。", { n: untracked }))}
+      <button class="btn sm" data-act="inst-untracked-go">${esc(t("看看是哪些"))}</button></div>`;
   return h;
 }
 
@@ -2259,7 +2285,7 @@ function pageUninstall() {
   if (untracked)
     h += `<div class="note info">${esc(t("RigWise 通过 winget 查软件更新。其中 {n} 个软件 winget 没有对应的包，RigWise 查不到它们的新版本：它们由游戏平台、驱动页或软件自己负责更新，状态一栏写着各自怎么更新，鼠标停在上面能看到详细说明。", { n: untracked }))}
       <button class="btn sm" data-act="inst-untracked">${esc(S.installedUntracked ? t("显示全部软件") : t("只看这些软件"))}</button></div>`;
-  h += `<div class="toolbar"><input class="search" id="flt" placeholder="${esc(t("搜索软件名、发行商或安装文件夹…"))}" value="${esc(S.installedFilter)}"><span class="grow"></span>
+  h += `<div class="toolbar"><input class="search" id="flt" placeholder="${esc(t("搜索软件名、发行商或安装文件夹…"))}" title="${esc(t("搜索软件名、发行商或安装文件夹…"))}" value="${esc(S.installedFilter)}"><span class="grow"></span>
     <button class="btn" data-act="scan-uninstall" ${S.appsLoading || S.leftLoading || busy ? "disabled" : ""}>${S.appsLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button></div>
     <div id="installed-list">${installedTable()}</div>`;
   return h;
@@ -3020,12 +3046,12 @@ function pageDisks() {
       ${d.link_note ? `<div class="note info">${esc(d.link_note)}</div>` : ""}
       <div class="metrics">
         ${metric(t("寿命剩余"), life != null ? `${life}%` : "—", life != null ? barHtml(life) : "")}
-        ${metric(t("温度"), d.temp != null ? `${d.temp}°C` : "—")}
+        ${metric(t("温度"), d.temp != null ? `${d.temp} °C` : "—")}
         ${metric(t("通电时间"), hours != null ? esc(t("{n} 小时", { n: num(hours) })) : "—", hours != null ? `<div class="meta">${esc(t("约 {n} 天", { n: Math.round(hours / 24) }))}</div>` : "")}
         ${metric(t("已写入"), d.written != null ? fmtSize(d.written) : "—")}
         ${metric(t("已读取"), d.read != null ? fmtSize(d.read) : "—")}
         ${metric(t("通电次数"), d.power_cycles != null ? String(d.power_cycles) : "—", d.unsafe_shutdowns ? `<div class="meta" title="${esc(d.usb ? t("移动硬盘多是没“安全弹出”就拔掉") : t("内置硬盘多是死机后强制关机、突然断电或重启"))}">${esc(t("异常断电 {n} 次", { n: d.unsafe_shutdowns }))}</div>` : "")}
-        ${metric(t("固件版本"), d.firmware ? `<span class="mono">${esc(d.firmware)}</span>` : "—")}
+        ${metric(t("固件版本"), d.firmware ? esc(d.firmware) : "—")}
       </div>
       ${d.notes.length ? `<div class="meta">${d.notes.map(esc).join(" · ")}</div>` : ""}
       ${d.tool ? `<div class="tool-line"><span class="grow">${esc(d.tool.note)}</span>${d.tool.url ? `<button class="btn sm" data-act="url" data-url="${esc(d.tool.url)}">${esc(d.tool.label)}</button>` : ""}</div>` : ""}
@@ -3074,9 +3100,12 @@ function pageJunk() {
   if (S.junkResults.length) {
     const freed = S.junkResults.reduce((a, b) => a + b.freed, 0);
     const list = S.junkResults.map((r) => `${r.name} ${r.freed_text}`).join(t("，"));
-    h += `<div class="note ok">${esc(t("✔ 上次清理释放了 {size}：{list}", { size: fmtSize(freed), list }))}</div>`;
+    const failed = S.junkResults.filter((x) => !x.ok).length;
+    h += failed
+      ? `<div class="note warn">${esc(t("⚠ 上次清理释放了 {size}，{n} 项没能完成：{list}", { size: fmtSize(freed), n: failed, list }))}</div>`
+      : `<div class="note ok">${esc(t("✔ 上次清理释放了 {size}：{list}", { size: fmtSize(freed), list }))}</div>`;
     // what an item couldn't remove, and why
-    for (const r of S.junkResults.filter((x) => x.message)) h += `<div class="note info">${esc(t("{name}：{e}", { name: r.name, e: r.message }))}</div>`;
+    for (const r of S.junkResults.filter((x) => x.message)) h += `<div class="note ${r.ok ? "info" : "bad"}">${esc(t("{name}：{e}", { name: r.name, e: r.message }))}</div>`;
   }
   if (!S.junk) return h + (S.junkLoading ? loadingBlock(t("正在统计可以清理的文件…")) : "");
   const sel = S.junk.filter((j) => S.junkSel.has(j.id) && j.available);
@@ -3234,7 +3263,7 @@ function pageStartup() {
   if (!S.st) return h + (S.stLoading ? loadingBlock(t("正在查找开机启动项…")) : "");
   const pend = stPending().length;
   const on = S.st.filter((i) => i.enabled).length;
-  h += `<div class="toolbar"><input class="search" id="stflt" placeholder="${esc(t("搜索名称、发布者或路径…"))}" value="${esc(S.stFilter)}">
+  h += `<div class="toolbar"><input class="search" id="stflt" placeholder="${esc(t("搜索名称、发布者或路径…"))}" title="${esc(t("搜索名称、发布者或路径…"))}" value="${esc(S.stFilter)}">
     <span class="muted">${esc(t("{n} 项开机自动运行，{off} 项已关闭", { n: on, off: S.st.length - on }))}</span><span class="grow"></span>${checkedAt(S.stAt, S.stLoading)}
     <button class="btn" data-act="scan-startup" ${S.stLoading || busy ? "disabled" : ""}>${S.stLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button>
     ${pend ? `<button class="btn" data-act="startup-reset" ${busy ? "disabled" : ""}>${esc(t("放弃更改"))}</button>` : ""}
@@ -3318,13 +3347,13 @@ function pageSettings() {
     ${toggle("defender_scan", t("安装前用 Microsoft Defender 扫描安装包"), t("多花几秒钟，额外确认安装包没有病毒。"))}
     ${toggle("require_signature", t("只安装有数字签名的安装包（严格模式）"), t("少数正规的开源软件（比如 7-Zip）没有数字签名，打开后它们会被跳过。不管开不开，哈希都必须和官方清单一致。"))}
     <div class="setting"><div class="grow"><div class="t">${esc(t("新版本发布满几天才更新"))}</div><div class="d">${esc(t("官方网站被黑、安装包被人下毒，一般几小时到几天内就会被发现并撤下。等几天再装能避开这段时间；关掉就是有新版本马上装。不管开不开，签名者变了的安装包都会先拦下来问你。"))}</div></div>
-      ${s.release_wait ? t("{input} 天", { input: `<input class="num-input" type="number" min="1" max="30" data-setting-num="min_release_age_days" value="${s.min_release_age_days}">` }) : ""}
+      ${s.release_wait ? `<span class="num-unit">${t("{input} 天", { input: `<input class="num-input" type="number" min="1" max="30" data-setting-num="min_release_age_days" value="${s.min_release_age_days}">` })}</span>` : ""}
       <label class="switch"><input type="checkbox" data-setting="release_wait" ${s.release_wait ? "checked" : ""}><span></span></label></div>
     ${toggle("delete_installers", t("装完自动删除安装包"), t("关掉的话安装包会留在数据文件夹的 downloads 里。"))}
     ${toggle("include_unknown", t("也检查版本号未知的软件"), t("有些软件没有登记版本号，winget 无法判断是不是最新，打开后也会列出来。"))}
     ${toggle("nvidia_studio", t("NVIDIA 显卡使用 Studio 驱动"), t("Studio 驱动更新慢一些、更稳定，适合做设计/视频；默认是 Game Ready 游戏驱动。"))}
     <div class="setting"><div class="grow"><div class="t">${esc(t("临时文件至少多久没动过才清理"))}</div><div class="d">${esc(t("刚生成的临时文件可能有程序正在用，留一段时间更安全。"))}</div></div>
-      ${t("{input} 小时", { input: hoursInput })}</div>
+      <span class="num-unit">${t("{input} 小时", { input: hoursInput })}</span></div>
   </div>
   <h2>${esc(t("外观和窗口"))}</h2>
   <div class="panel">${languageSetting()}<div class="setting"><div class="grow"><div class="t">${esc(t("颜色主题"))}</div><div class="d">${esc(t("“跟随系统”会跟着 Windows 的浅色/深色模式自动切换。"))}</div></div>
@@ -3749,6 +3778,7 @@ document.addEventListener("click", async (ev) => {
       if (S.settings) { S.settings.ignored_tips = []; await saveSettings(); render(); }
       break;
     case "clear-app-results": S.appResults = []; render(); break;
+    case "home-warns": S.homeWarnsAll = !S.homeWarnsAll; render(); break;
     case "item-allow": void allowHeldUpdate(id, el.dataset.kind ?? "", el.dataset.value ?? ""); break;
     case "item-pin": void pinUpdate(id, el.dataset.value ?? ""); break;
     case "item-close": void closeAndRetry(id); break;
@@ -4163,6 +4193,26 @@ async function refreshPeaks() {
     c.p_peak_mhz = Math.max(c.p_peak_mhz ?? 0, p);
     c.e_peak_mhz = Math.max(c.e_peak_mhz ?? 0, e);
     if (rose) await loadTips();
+  } catch {
+    // keep what the page has
+  }
+}
+
+/** A fan program opened or closed after the hardware read changes the fan row and the fan tip
+ * (13900KS, 2026-12-19: MSI Afterburner opened a minute after the read, and the tip "fixed at 55 %"
+ * stayed while its curve ran the fans). Read again when the overview or the hardware page opens and
+ * when the window comes back. */
+async function refreshFans() {
+  if (!H.hw || H.hwLoading || !H.hw.gpus.some((g) => g.nv)) return;
+  try {
+    const f = await invoke<{ manual: [number, number | null][]; fan_tool: string | null; gpu_tuners: string[] } | null>("hw_fans");
+    if (!f || !H.hw) return;
+    for (const [i, m] of f.manual) {
+      const nv = H.hw.gpus.find((g) => g.nv?.index === i)?.nv;
+      if (nv) nv.fan_manual = m;
+    }
+    H.hw.fan_tool = f.fan_tool;
+    await loadTips();
   } catch {
     // keep what the page has
   }
@@ -4936,7 +4986,7 @@ function monGpu(s: Snapshot) {
     const lim = g.limits.length ? g.limits.join(t("、")) : t("没有受限");
     h += `<div class="panel" style="margin-bottom:12px"><div class="big">${esc(g.name)}</div><div class="metrics">
       ${metric(t("占用"), g.util_gpu != null ? `${g.util_gpu}%` : "—", g.util_gpu != null ? pctBar(g.util_gpu) : "")}
-      ${metric(t("核心温度"), g.temp != null ? `${g.temp}°C` : "—")}
+      ${metric(t("核心温度"), g.temp != null ? `${g.temp} °C` : "—")}
       ${metric(t("核心频率"), mhz(g.clock_gpu))}
       ${metric(t("显存频率"), mhz(g.clock_mem), g.clock_mem ? `<div class="meta">${esc(t("数据速率 {g} Gbps", { g: fx((g.clock_mem * 2) / 1000, 1) }))}</div>` : "")}
       ${metric(t("显存占用"), g.mem_used != null && g.mem_total ? `${fmtSize(g.mem_used)} / ${fmtSize(g.mem_total)}` : "—", g.mem_used != null && g.mem_total ? pctBar((g.mem_used / g.mem_total) * 100) : "")}
@@ -4949,7 +4999,7 @@ function monGpu(s: Snapshot) {
     const c = a.clock_gpu;
     h += `<div class="panel" style="margin-bottom:12px"><div class="big">${esc(a.name)}</div><div class="metrics">
       ${metric(t("占用"), a.util != null ? `${fx(a.util, 0)}%` : "—", a.util != null ? pctBar(a.util) : "")}
-      ${metric(t("核心温度"), a.temp != null ? `${fx(a.temp, 0)}°C` : "—", a.hotspot != null ? `<div class="meta">${esc(t("热点 {n}°C", { n: fx(a.hotspot, 0) }))}</div>` : "")}
+      ${metric(t("核心温度"), a.temp != null ? `${fx(a.temp, 0)} °C` : "—", a.hotspot != null ? `<div class="meta">${esc(t("热点 {n}°C", { n: fx(a.hotspot, 0) }))}</div>` : "")}
       ${metric(t("核心频率"), c != null ? `${fx(c)} MHz` : "—", c === 0 ? `<div class="meta">${esc(t("空闲时关闭"))}</div>` : "")}
       ${metric(a.integrated ? t("内存频率") : t("显存频率"), mhz(a.clock_mem))}
       ${metric(a.integrated ? t("专用显存") : t("显存占用"), a.mem_used != null && a.mem_total ? `${fmtSize(a.mem_used)} / ${fmtSize(a.mem_total)}` : "—", a.mem_used != null && a.mem_total ? pctBar((a.mem_used / a.mem_total) * 100) : "")}
@@ -5360,7 +5410,7 @@ function goPage(p: Page) {
   if (from === "monitor" && S.page !== "monitor") monitorLeave();
   if (S.page === "monitor" && from !== "monitor") void monitorEnter();
   if (S.page === "hardware" && !H.hw && !H.hwLoading) void loadHw();
-  if ((S.page === "hardware" || S.page === "home") && H.hw) void refreshPeaks();
+  if ((S.page === "hardware" || S.page === "home") && H.hw) { void refreshPeaks(); void refreshFans(); }
   if (S.page === "bench" && !H.drives.length) void loadDrives();
   if (S.page === "startup" && !S.st && !S.stLoading) void scanStartup();
   if (S.page === "uninstall" && !S.left && !S.leftLoading) void scanLeftovers();
@@ -5443,6 +5493,7 @@ function goPage(p: Page) {
   // back from the tray or from minimized: the backend sent no samples meanwhile, its history has them
   const back = () => {
     rescanIfStale();
+    void refreshFans();
     if (S.page === "monitor") void refillHist().then(loadRange);
   };
   window.addEventListener("focus", back);

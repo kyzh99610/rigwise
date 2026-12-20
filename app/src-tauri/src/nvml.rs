@@ -623,6 +623,11 @@ pub fn gpus() -> Vec<NvGpu> {
     with_lib(gpus_of).unwrap_or_default()
 }
 
+/// Each card's `NvGpu::fan_manual` read now, by NVML index: a few calls, for `hw::refresh_fans`.
+pub fn fans_now() -> Vec<(usize, Option<u32>)> {
+    with_lib(|l| devices(l).into_iter().enumerate().map(|(i, d)| (i, fan_manual(l, d))).collect()).unwrap_or_default()
+}
+
 fn gpus_of(l: &Lib) -> Vec<NvGpu> {
     let driver = l
         .driver

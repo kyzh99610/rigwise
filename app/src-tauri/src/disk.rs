@@ -132,7 +132,8 @@ fn has_smart(v: &Value) -> bool {
 /// smartctl gave the drive's error counters (an NVMe health log or an ATA attribute table), not
 /// just the overall SMART verdict: only then do its numbers replace Windows' read-error count.
 fn has_counters(v: &Value) -> bool {
-    v.get("nvme_smart_health_information_log").is_some()
+    // an empty log object holds no counters: it must not clear what Windows counted
+    v.get("nvme_smart_health_information_log").and_then(|n| n.as_object()).is_some_and(|n| !n.is_empty())
         || v.get("ata_smart_attributes").and_then(|a| a.get("table")).and_then(|t| t.as_array()).is_some_and(|t| !t.is_empty())
 }
 
@@ -862,6 +863,8 @@ pub fn scan(rep: &Reporter) -> DiskScan {
             }
         }
     }
+    // disks whose smartctl reading held the error counters, not just the overall verdict
+    let mut counted: Vec<usize> = Vec::new();
     let exe = smartctl_path();
     if let Some(exe) = &exe {
         let exe_s = exe.to_string_lossy().to_string();
@@ -925,6 +928,7 @@ pub fn scan(rep: &Reporter) -> DiskScan {
                 if has_counters(&v) {
                     d.win_read_errors = 0;
                     d.counts.clear();
+                    counted.push(p);
                 }
                 apply_smart(d, &v);
                 d.source = if d.usb && t != "nvme" && t != "ata" {
@@ -936,7 +940,7 @@ pub fn scan(rep: &Reporter) -> DiskScan {
         }
     }
     // NVMe drives smartctl didn't cover: ask Windows' own NVMe driver
-    for d in disks.iter_mut() {
+    for (i, d) in disks.iter_mut().enumerate() {
         if d.source == "Windows" && d.index >= 0 && d.bus.eq_ignore_ascii_case("NVMe") {
             if let Some(log) = nvme_log(d.index) {
                 d.win_read_errors = 0;
@@ -945,9 +949,21 @@ pub fn scan(rep: &Reporter) -> DiskScan {
                 d.source = tr!("Windows NVMe 驱动（不需要 smartmontools）");
             }
         } else if d.source == "smartctl" && d.index >= 0 && d.bus.eq_ignore_ascii_case("NVMe") {
-            // smartctl's JSON has no thermal throttling counters; and the drive's critical warning
-            // counts whichever way it was read
-            if let Some(v) = nvme_log(d.index).map(|l| nvme_value(&l)) {
+            let native = nvme_log(d.index).map(|l| nvme_value(&l));
+            if let (Some(v), false) = (&native, counted.contains(&i)) {
+                // smartctl gave only its verdict (a bridge, an old smartctl): the drive's own health
+                // log fills in what it lacks, media errors and wear among them (0.8.18 review)
+                let (temp, hours, cycles) = (d.temp, d.power_on_hours, d.power_cycles);
+                d.win_read_errors = 0;
+                d.counts.clear();
+                apply_smart(d, v);
+                d.temp = d.temp.or(temp);
+                d.power_on_hours = d.power_on_hours.or(hours);
+                d.power_cycles = d.power_cycles.or(cycles);
+                d.source = tr!("smartctl + Windows NVMe 驱动");
+            } else if let Some(v) = native {
+                // smartctl's JSON has no thermal throttling counters; and the drive's critical
+                // warning counts whichever way it was read
                 if let Some(n) = v.get("nvme_smart_health_information_log") {
                     thermal_notes(d, n);
                     critical_warnings(d, num(n, &["critical_warning"]).unwrap_or(0));
@@ -1073,7 +1089,9 @@ mod tests {
         let full: Value = serde_json::json!({ "smart_status": { "passed": true }, "ata_smart_attributes": { "table": [{ "id": 5, "name": "Reallocated_Sector_Ct", "value": 100, "raw": { "value": 0 } }] } });
         assert!(has_smart(&verdict) && !has_counters(&verdict));
         assert!(has_counters(&full));
-        assert!(has_counters(&serde_json::json!({ "nvme_smart_health_information_log": {} })));
+        // an empty NVMe log holds no counters and keeps what Windows counted
+        assert!(!has_counters(&serde_json::json!({ "nvme_smart_health_information_log": {} })));
+        assert!(has_counters(&serde_json::json!({ "nvme_smart_health_information_log": { "media_errors": 0 } })));
         assert_eq!(pick_firmware("", Some("EIFM31.6")), "EIFM31.6");
         assert_eq!(pick_firmware(" 3B2QGXA7 ", Some("")), "3B2QGXA7");
         assert_eq!(pick_firmware("garbled", Some("4B2QJXD7")), "4B2QJXD7");

@@ -133,6 +133,9 @@ type PciNames = (Option<String>, Option<String>, Option<u32>);
 
 fn group(evs: &[Ev], out: &mut HwErrors, apics: &HashMap<u32, String>, pci: &mut dyn FnMut(u32, u32, u32) -> PciNames) {
     let mut by: Vec<(String, ErrGroup, Option<DateTime<Utc>>, u32, u32)> = vec![]; // key, group, newest, PCIe bits
+    // one device lookup per address, failed ones included: up to 3000 events of one flaky port
+    // would otherwise walk every PCI device 3000 times (0.8.18 review)
+    let mut names: HashMap<(u32, u32, u32), PciNames> = HashMap::new();
     for e in evs {
         let mut dev_bus = None;
         let (key, kind, place, what): (String, &'static str, String, String) = match &e.kind {
@@ -153,7 +156,7 @@ fn group(evs: &[Ev], out: &mut HwErrors, apics: &HashMap<u32, String>, pci: &mut
                 (format!("cpu|{place}|{code}|{}", unit.unwrap_or("")), "cpu", place, what)
             }
             Kind::Pcie { bus, dev, func, endpoint, .. } => {
-                let (me, kid, kid_bus) = if *bus == NOWHERE { (None, None, None) } else { pci(*bus, *dev, *func) };
+                let (me, kid, kid_bus) = if *bus == NOWHERE { (None, None, None) } else { names.entry((*bus, *dev, *func)).or_insert_with(|| pci(*bus, *dev, *func)).clone() };
                 if *bus != NOWHERE {
                     dev_bus = if *endpoint { Some(*bus) } else { kid_bus };
                 }
@@ -570,10 +573,14 @@ mod tests {
 
         let mut out = HwErrors::default();
         let apics = HashMap::from([(17, "P 核 2".to_string())]);
+        let mut lookups = 0;
         group(&evs, &mut out, &apics, &mut |b, d, f| {
             assert_eq!((b, d, f), (0, 1, 0));
+            lookups += 1;
             (Some("PCI Express Root Port".into()), Some("NVIDIA GeForce RTX 5070".into()), Some(1))
         });
+        // two events on the same port, one lookup
+        assert_eq!(lookups, 1);
         assert_eq!(out.boot, 1);
         assert!(!out.boot_last.is_empty());
         assert_eq!(out.groups.len(), 2);

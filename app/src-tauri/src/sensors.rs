@@ -236,6 +236,17 @@ impl CsvLog {
         }
         self.row(&time, readings)
     }
+
+    /// Write the samples still held (stopped before the header) and put the file on disk. Called
+    /// when the recording stops and when the app exits, whose statics are never dropped (0.8.18
+    /// review: the first seconds of a recording were lost on exit, and a failed write went
+    /// unnoticed).
+    fn finish(&mut self) -> std::io::Result<()> {
+        if !self.early.is_empty() {
+            self.settle()?;
+        }
+        self.file.sync_data()
+    }
 }
 
 impl Drop for CsvLog {
@@ -359,11 +370,22 @@ pub fn set_probe(on: bool) -> bool {
     ctl(|c| std::mem::replace(&mut c.probe, on))
 }
 
+/// The app is quitting: a running recording writes what it still holds.
+pub fn finish_log() {
+    if let Some(mut log) = ctl(|c| c.log.take()) {
+        if let Err(e) = log.finish() {
+            util::log(&tr!("记录已停止，但最后的数据没能写进 {file}：{e}", file = log.path.display(), e));
+        }
+    }
+}
+
 /// Start (Some path) or stop (None) logging to CSV.
 pub fn set_logging(app: &AppHandle, on: bool) -> Result<String, String> {
     if !on {
-        let p = ctl(|c| c.log.take().map(|l| l.path.clone()));
-        return Ok(p.map(|p| p.to_string_lossy().to_string()).unwrap_or_default());
+        // taken out of the lock before the file is written
+        let Some(mut log) = ctl(|c| c.log.take()) else { return Ok(String::new()) };
+        let path = log.path.to_string_lossy().to_string();
+        return log.finish().map(|_| path.clone()).map_err(|e| tr!("记录已停止，但最后的数据没能写进 {file}：{e}", file = path, e));
     }
     let dir = util::sub_dir("sensor-logs");
     // the file name in the window's language: no path separators or other characters Windows refuses
@@ -2019,6 +2041,22 @@ mod tests {
         log.write(&[r("a", 2.0)]).unwrap();
         drop(log);
         assert_eq!(std::fs::read_to_string(&short).unwrap().lines().count(), 3);
+        // finished (stop or exit) after two samples: both are in the file at once, and only once
+        let fin = dir.join("finish.csv");
+        let mut log = CsvLog::new(fin.clone(), std::fs::File::create(&fin).unwrap());
+        log.write(&[r("a", 1.0)]).unwrap();
+        log.write(&[r("a", 2.0)]).unwrap();
+        log.finish().unwrap();
+        assert_eq!(std::fs::read_to_string(&fin).unwrap().lines().count(), 3);
+        drop(log);
+        assert_eq!(std::fs::read_to_string(&fin).unwrap().lines().count(), 3);
+        // a write that fails is reported (a file opened read-only can't be written)
+        let ro = dir.join("readonly.csv");
+        std::fs::write(&ro, b"").unwrap();
+        let mut log = CsvLog::new(ro.clone(), std::fs::File::open(&ro).unwrap());
+        log.write(&[r("a", 1.0)]).unwrap();
+        assert!(log.finish().is_err());
+        log.early.clear();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

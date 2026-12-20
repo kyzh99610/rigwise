@@ -606,7 +606,8 @@ fn ps_ok(script: &str, args: &[&str], mins: u64) -> Result<String, String> {
 }
 
 /// Stop the update services, rename the download cache (SoftwareDistribution) and the catalog
-/// database (catroot2) so Windows rebuilds them, clear the BITS queue, start the services again.
+/// database (catroot2) so Windows rebuilds them, cancel Windows Update's own BITS transfers, start
+/// the services again.
 pub fn reset_components(rep: &Reporter) -> Result<Vec<String>, String> {
     let item = "reset";
     rep.send(item, "run", &tr!("正在停止 Windows 更新相关服务…"));
@@ -627,12 +628,27 @@ foreach($try in 1..6){
 }
 foreach($s in 'cryptsvc','bits'){ Start-Service -Name $s }
 # the BITS queue: Windows 10/11 keep it in qmgr.db (an ESE database), not in Windows 7's qmgr*.dat,
-# so it is emptied through BITS itself
-$jobs=-1; $left=-1
-try { Import-Module BitsTransfer -ErrorAction Stop; $j=@(Get-BitsTransfer -AllUsers -ErrorAction Stop); $j | Remove-BitsTransfer; $jobs=$j.Count; $left=@(Get-BitsTransfer -AllUsers -ErrorAction Stop).Count } catch {}
+# so it is changed through BITS itself, and only Windows Update's own transfers are cancelled: jobs
+# of LocalSystem whose every file goes into SoftwareDistribution. Other programs' and other users'
+# downloads (Chrome, Office, a company's software deployment) stay as they are: cancelling a job
+# deletes its temporary files, and no one can promise that program starts it again.
+$jobs=-1; $left=-1; $other=-1
+try {
+  Import-Module BitsTransfer -ErrorAction Stop
+  $sdl=$sd.ToLowerInvariant()+'\'
+  $wu={ param($j)
+    $sys=$false; try { $sys=(New-Object System.Security.Principal.NTAccount($j.OwnerAccount)).Translate([System.Security.Principal.SecurityIdentifier]).Value -eq 'S-1-5-18' } catch {}
+    $f=@($j.FileList); $sys -and $f.Count -gt 0 -and -not @($f | Where-Object { -not ([string]$_.LocalName).ToLowerInvariant().StartsWith($sdl) }).Count }
+  $all=@(Get-BitsTransfer -AllUsers -ErrorAction Stop)
+  $mine=@($all | Where-Object { & $wu $_ })
+  $other=$all.Count-$mine.Count
+  $mine | Remove-BitsTransfer
+  $jobs=$mine.Count
+  $left=@(Get-BitsTransfer -AllUsers -ErrorAction Stop | Where-Object { & $wu $_ }).Count
+} catch {}
 Start-Service -Name wuauserv
 $st=@(foreach($s in 'cryptsvc','bits','wuauserv'){ "$s=$((Get-Service -Name $s).Status)" }) -join ','
-"SD=$doneSd;CR=$doneCr;JOBS=$jobs;LEFT=$left;SVC=$st"
+"SD=$doneSd;CR=$doneCr;JOBS=$jobs;LEFT=$left;OTHER=$other;SVC=$st"
 "#;
     let out = ps_ok(script, &[&util::stamp()], 6)?;
     let checks = reset_report(&out);
@@ -656,13 +672,20 @@ fn reset_report(out: &str) -> Vec<String> {
     } else {
         checks.push(tr!("⚠ catroot2 被占用，没能重建"));
     }
-    let (jobs, left) = (field("JOBS").parse::<i64>().unwrap_or(-1), field("LEFT").parse::<i64>().unwrap_or(-1));
+    // Windows Update's own transfers only (the script leaves other programs' and users' jobs alone);
+    // "cancelled" only when the queue was read again afterwards
+    let num = |k: &str| field(k).parse::<i64>().unwrap_or(-1);
+    let (jobs, left, other) = (num("JOBS"), num("LEFT"), num("OTHER"));
     checks.push(match (jobs, left) {
         (j, _) if j < 0 => tr!("⚠ 没能读取后台传输队列（BITS），这一步跳过了"),
-        (_, l) if l > 0 => tr!("⚠ 后台传输队列里还有 {n} 个任务没能取消", n = l),
-        (0, _) => tr!("✔ 后台传输队列本来就是空的"),
-        (j, _) => tr!("✔ 已清空后台传输队列（取消了 {n} 个传输任务，用到它们的程序会重新下载）", n = j),
+        (0, _) => tr!("✔ 后台传输队列里没有 Windows 更新的任务"),
+        (_, l) if l < 0 => tr!("⚠ 取消了 Windows 更新的 {n} 个后台传输任务，但没能再读一次队列确认", n = jobs),
+        (_, l) if l > 0 => tr!("⚠ Windows 更新还有 {n} 个后台传输任务没能取消", n = l),
+        (j, _) => tr!("✔ 取消了 Windows 更新的 {n} 个后台传输任务，Windows 会重新下载", n = j),
     });
+    if other > 0 {
+        checks.push(tr!("ℹ 其他程序或其他用户的 {n} 个后台传输任务没有动", n = other));
+    }
     let svc = field("SVC");
     let down: Vec<String> = svc
         .split(',')
@@ -777,7 +800,7 @@ fn new_registry_backup_dir() -> Result<PathBuf, String> {
 }
 
 /// The index.json entry the registry cleaner writes for each backed-up key (same id scheme).
-fn policy_backup_entry(full_key: &str) -> crate::registry::RegIssue {
+fn policy_backup_entry(full_key: &str, file: &str) -> crate::registry::RegIssue {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(format!("{POLICY_CATEGORY}|{}|", full_key.to_lowercase()));
@@ -789,6 +812,7 @@ fn policy_backup_entry(full_key: &str) -> crate::registry::RegIssue {
         value: None,
         detail: tr!("Windows 更新策略（清除前的备份）"),
         missing: String::new(),
+        file: file.into(),
     }
 }
 
@@ -802,13 +826,14 @@ pub fn clear_policy(rep: &Reporter) -> Result<Vec<String>, String> {
     }
     let dir = new_registry_backup_dir()?;
     let full_key = format!(r"HKEY_LOCAL_MACHINE\{POLICY_SUBKEY}");
-    let file = dir.join(format!("0001_{POLICY_CATEGORY}.reg"));
+    let fname = format!("0001_{POLICY_CATEGORY}.reg");
+    let file = dir.join(&fname);
     let exported = util::run("reg.exe", &["export", &full_key, &file.to_string_lossy(), "/y"], Duration::from_secs(30));
     if !matches!(&exported, Ok(o) if o.ok()) || !file.exists() || util::flush_file(&file).is_err() {
         let _ = fs::remove_dir_all(&dir);
         return Err(tr!("备份失败，没有做任何改动"));
     }
-    let index = serde_json::to_string_pretty(&vec![policy_backup_entry(&full_key)]).unwrap_or_default();
+    let index = serde_json::to_string_pretty(&vec![policy_backup_entry(&full_key, &fname)]).unwrap_or_default();
     let _ = util::write_atomic(&dir.join("index.json"), index);
     if let Err(e) = RegKey::predef(HKEY_LOCAL_MACHINE).delete_subkey_all(POLICY_SUBKEY) {
         // a failed tree delete may have removed part of it: keep the backup
@@ -1336,6 +1361,11 @@ mod tests {
         assert!(bad[3].contains("Stopped"));
         let stuck = reset_report("SD=True;CR=True;JOBS=2;LEFT=1;SVC=");
         assert!(stuck[2].starts_with('⚠') && stuck[3].starts_with('⚠'), "{stuck:?}");
+        // cancelled, but the second read failed: not confirmed (0.8.18 review)
+        let unread = reset_report("SD=True;CR=True;JOBS=3;LEFT=-1;OTHER=2;SVC=cryptsvc=Running,bits=Running,wuauserv=Running");
+        assert!(unread[2].starts_with('⚠'), "{unread:?}");
+        assert!(unread[3].starts_with('ℹ') && unread[3].contains('2'), "other programs' jobs are named, untouched: {unread:?}");
+        assert!(unread[4].starts_with('✔'));
     }
 
     #[test]
@@ -1435,8 +1465,9 @@ mod tests {
     }
     #[test]
     fn policy_backup_index_entry() {
-        let e = policy_backup_entry(r"HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate");
+        let e = policy_backup_entry(r"HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate", "0001_wu_policy.reg");
         assert_eq!(e.id.len(), 16);
+        assert_eq!(e.file, "0001_wu_policy.reg");
         assert_eq!(e.category, "wu_policy");
         assert!(e.value.is_none());
     }

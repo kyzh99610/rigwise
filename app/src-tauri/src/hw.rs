@@ -1988,6 +1988,46 @@ pub fn refresh_memory(m: &mut Memory) {
     }
 }
 
+/// What the fan row and the fan tip depend on, for the window to update them (`refresh_fans`).
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct FanState {
+    /// (NVML index, `NvGpu::fan_manual`) per NVIDIA card
+    pub manual: Vec<(usize, Option<u32>)>,
+    pub fan_tool: Option<String>,
+    pub gpu_tuners: Vec<String>,
+}
+
+impl FanState {
+    pub fn of(h: &HwInfo) -> FanState {
+        let manual = h.gpus.iter().filter_map(|g| g.nv.as_ref()).map(|n| (n.index, n.fan_manual)).collect();
+        FanState { manual, fan_tool: h.fan_tool.clone(), gpu_tuners: h.gpu_tuners.clone() }
+    }
+}
+
+/// Reads the graphics fans' control mode and the running fan programs again: a fan program opened
+/// or closed after the hardware read at start changes both (13900KS, 2026-12-19: MSI Afterburner
+/// was opened a minute after the read, its curve ran the fans at 55 % at 60 °C, and the tip still
+/// said "fixed at 55 %" because no fan program had been running at the read). True when anything
+/// changed. A few NVML calls and one process snapshot; the startup entries only when they are
+/// needed and weren't read.
+pub fn refresh_fans(h: &mut HwInfo) -> bool {
+    let before = FanState::of(h);
+    if before.manual.is_empty() {
+        return false;
+    }
+    for (i, m) in crate::nvml::fans_now() {
+        if let Some(n) = h.gpus.iter_mut().filter_map(|g| g.nv.as_mut()).find(|n| n.index == i) {
+            n.fan_manual = m;
+        }
+    }
+    let manual = h.gpus.iter().filter_map(|g| g.nv.as_ref()).any(|n| n.fan_manual.is_some());
+    h.fan_tool = if manual { crate::procs::exe_names().iter().find(|e| crate::startup::gpu_fan_tool(e)).map(|e| crate::startup::fan_tool_name(e)) } else { None };
+    if manual && h.gpu_tuners.is_empty() {
+        h.gpu_tuners = crate::startup::gpu_tuners();
+    }
+    FanState::of(h) != before
+}
+
 pub fn refresh_peaks(h: &mut HwInfo) -> bool {
     let (p, e) = (clock::peak("P").max(h.cpu.p_peak_mhz), clock::peak("E").max(h.cpu.e_peak_mhz));
     let up = p > h.cpu.p_peak_mhz || e > h.cpu.e_peak_mhz;
@@ -2712,6 +2752,23 @@ mod tests {
         assert!(mobile_memory(&[m(0, "LPDDR5")]));
         assert!(!mobile_memory(&[m(0x0D, "DDR4"), m(0x09, "DDR4")]));
         assert!(!mobile_memory(&[]));
+    }
+
+    /// Read-only, on a PC with an NVIDIA card whose fan a running tool drives (the 13900KS with MSI
+    /// Afterburner's curve): pretends the hardware read happened before the tool was opened, as on
+    /// 2026-12-19, and checks that `refresh_fans` finds the tool and the tip goes.
+    #[test]
+    #[ignore]
+    fn live_refresh_fans() {
+        let mut h = super::info();
+        println!("read: {:?}", super::FanState::of(&h));
+        assert!(h.fan_tool.is_some(), "no fan tool running with a fan under manual control");
+        h.fan_tool = None;
+        assert!(crate::tips::tips(&h, false).iter().any(|t| t.id == "6095a156"));
+        assert!(super::refresh_fans(&mut h));
+        println!("refreshed: {:?}", super::FanState::of(&h));
+        assert!(h.fan_tool.is_some() && !crate::tips::tips(&h, false).iter().any(|t| t.id == "6095a156"));
+        assert!(!super::refresh_fans(&mut h), "nothing changed the second time");
     }
 
     /// cargo test --lib live_hw_timing -- --ignored --nocapture

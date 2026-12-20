@@ -75,6 +75,11 @@ pub struct Status {
 
 /// The verdict of a run without errors: "pass" only when every thread finished at least one full
 /// round and none of them died.
+/// Rounds every thread has finished: the fewest of any thread (none without threads).
+fn full_rounds(per_thread: &[AtomicU64]) -> u64 {
+    per_thread.iter().map(|p| p.load(Ordering::Relaxed)).min().unwrap_or(0)
+}
+
 fn clean_outcome(died: usize, done_rounds: bool) -> &'static str {
     if died > 0 {
         "error"
@@ -186,6 +191,15 @@ pub fn cpu(app: &AppHandle, minutes: u64, avx: bool) -> Status {
     // the workers measure their own clocks; the monitor's probe would only disturb them
     let probe_was = sensors::set_probe(false);
     let lps = clock::logical();
+    if lps.is_empty() {
+        sensors::set_probe(probe_was);
+        sensors::hold(app, false);
+        st.running = false;
+        st.verdict = tr!("读不到这台电脑的逻辑处理器列表，测试没有开始。");
+        st.outcome = "error".into();
+        emit(app, &st);
+        return st;
+    }
     let shared: Arc<Vec<Shared>> = Arc::new(
         lps.iter().map(|_| Shared { iters: AtomicU64::new(0), errors: AtomicU64::new(0), mhz: AtomicU32::new(0), mhz_min: AtomicU32::new(0) }).collect(),
     );
@@ -273,7 +287,8 @@ pub fn cpu(app: &AppHandle, minutes: u64, avx: bool) -> Status {
         .filter(|w| w.errors > 0)
         .map(|w| if w.kind.is_empty() { tr!("CPU {id}（核心 {core}）", id = w.id, core = w.core) } else { tr!("CPU {id}（{kind}-核心 {core}）", id = w.id, kind = w.kind, core = w.core) })
         .collect();
-    let rounds = st.workers.iter().all(|w| w.iters > 0);
+    // no workers is no round (an empty iterator's all() is true)
+    let rounds = !st.workers.is_empty() && st.workers.iter().all(|w| w.iters > 0);
     st.outcome = if st.errors > 0 { "fail".into() } else { clean_outcome(died, rounds).into() };
     st.verdict = if st.errors == 0 && died > 0 {
         tr!("测试没有正常结束：{n} 个测试线程意外退出，这次不能算通过。可以再试一次；如果每次都这样，请把日志发给开发者。", n = died)
@@ -302,8 +317,9 @@ unsafe impl Sync for Region {}
 /// Pattern names (shown in the UI, translated with `i18n::t`).
 const PATTERNS: [&str; 4] = [tk!("地址自检"), tk!("随机数据"), tk!("反转移动"), tk!("走位比特")];
 
-/// Fill or check one region with one pattern. Returns bytes verified.
-fn sweep(r: &Region, pattern: usize, pass: u64, tid: u64, errs: &Mutex<Vec<MemError>>, count: &AtomicU64) -> u64 {
+/// Fill or check one region with one pattern. Returns the bytes verified and whether the whole
+/// region was checked (false when a stop cut it short).
+fn sweep(r: &Region, pattern: usize, pass: u64, tid: u64, errs: &Mutex<Vec<MemError>>, count: &AtomicU64) -> (u64, bool) {
     let v = unsafe { std::slice::from_raw_parts_mut(r.p, r.len) };
     let base = r.p as usize as u64;
     let bad = |i: usize, exp: u64, got: u64| {
@@ -336,7 +352,7 @@ fn sweep(r: &Region, pattern: usize, pass: u64, tid: u64, errs: &Mutex<Vec<MemEr
             std::sync::atomic::fence(Ordering::SeqCst);
             for i in 0..n {
                 if i % STEP == 0 && stop() {
-                    return checked;
+                    return (checked, false);
                 }
                 let e = (base + i as u64 * 8) ^ salt;
                 let g = rd(i);
@@ -356,7 +372,7 @@ fn sweep(r: &Region, pattern: usize, pass: u64, tid: u64, errs: &Mutex<Vec<MemEr
             let mut g = Rng(seed);
             for i in 0..n {
                 if i % STEP == 0 && stop() {
-                    return checked;
+                    return (checked, false);
                 }
                 let e = g.next();
                 let got = rd(i);
@@ -372,7 +388,7 @@ fn sweep(r: &Region, pattern: usize, pass: u64, tid: u64, errs: &Mutex<Vec<MemEr
             std::sync::atomic::fence(Ordering::SeqCst);
             for i in 0..n {
                 if i % STEP == 0 && stop() {
-                    return checked;
+                    return (checked, false);
                 }
                 let g = rd(i);
                 if g != p {
@@ -382,7 +398,7 @@ fn sweep(r: &Region, pattern: usize, pass: u64, tid: u64, errs: &Mutex<Vec<MemEr
             }
             for i in (0..n).rev() {
                 if i % STEP == 0 && stop() {
-                    return checked;
+                    return (checked, false);
                 }
                 let g = rd(i);
                 if g != !p {
@@ -400,7 +416,7 @@ fn sweep(r: &Region, pattern: usize, pass: u64, tid: u64, errs: &Mutex<Vec<MemEr
             std::sync::atomic::fence(Ordering::SeqCst);
             for i in 0..n {
                 if i % STEP == 0 && stop() {
-                    return checked;
+                    return (checked, false);
                 }
                 let e = if i & 1 == 0 { p } else { !p };
                 let g = rd(i);
@@ -411,7 +427,7 @@ fn sweep(r: &Region, pattern: usize, pass: u64, tid: u64, errs: &Mutex<Vec<MemEr
             checked += n as u64 * 8;
         }
     }
-    checked
+    (checked, true)
 }
 
 pub fn memory(app: &AppHandle, size_mb: u64, minutes: u64) -> Status {
@@ -464,7 +480,10 @@ pub fn memory(app: &AppHandle, size_mb: u64, minutes: u64) -> Status {
     let errs = Arc::new(Mutex::new(Vec::<MemError>::new()));
     let count = Arc::new(AtomicU64::new(0));
     let tested = Arc::new(AtomicU64::new(0));
-    let passes = Arc::new(AtomicU64::new(0));
+    // complete rounds per thread: the test has done a round only when every thread has checked its
+    // whole share with every pattern (0.8.18 review: thread 0 alone counted, and a stop during the
+    // last pattern still counted the round)
+    let passes: Arc<Vec<AtomicU64>> = Arc::new((0..regions.len()).map(|_| AtomicU64::new(0)).collect());
     let current = Arc::new(AtomicU64::new(0));
     sensors::hold(app, true);
     let regions = Arc::new(regions);
@@ -485,20 +504,21 @@ pub fn memory(app: &AppHandle, size_mb: u64, minutes: u64) -> Status {
                     if t == 0 {
                         current.store(pat as u64, Ordering::Relaxed);
                     }
-                    let b = sweep(&regions[t], pat, pass, t as u64, &errs, &count);
+                    let (b, whole) = sweep(&regions[t], pat, pass, t as u64, &errs, &count);
                     tested.fetch_add(b, Ordering::Relaxed);
+                    if !whole {
+                        break 'outer;
+                    }
                 }
                 pass += 1;
-                if t == 0 {
-                    passes.store(pass, Ordering::Relaxed);
-                }
+                passes[t].store(pass, Ordering::Relaxed);
             }
         }));
     }
     let read = |st: &mut Status| {
         st.errors = count.load(Ordering::Relaxed);
         if let Ok(mut m) = mem.lock() {
-            m.passes = passes.load(Ordering::Relaxed);
+            m.passes = full_rounds(&passes);
             m.tested = tested.load(Ordering::Relaxed);
             m.pattern = crate::i18n::t(PATTERNS[current.load(Ordering::Relaxed) as usize % PATTERNS.len()]);
             m.errors = errs.lock().map(|e| e.clone()).unwrap_or_default();
@@ -559,6 +579,18 @@ mod tests {
         assert_eq!(super::clean_outcome(1, true), "error");
     }
 
+    /// The memory test's rounds are the slowest thread's: thread 0 done with one round while
+    /// thread 1 is still in its first is no round yet.
+    #[test]
+    fn rounds_count_every_thread() {
+        use std::sync::atomic::AtomicU64;
+        assert_eq!(super::full_rounds(&[AtomicU64::new(1), AtomicU64::new(0)]), 0);
+        assert_eq!(super::full_rounds(&[AtomicU64::new(3), AtomicU64::new(2)]), 2);
+        assert_eq!(super::full_rounds(&[]), 0);
+    }
+
+    /// Every pattern checks the whole region without false errors, and a stop in the middle of a
+    /// pattern says the region wasn't checked whole (one test: STOP is shared).
     #[test]
     fn memory_patterns_have_no_false_errors() {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -568,11 +600,16 @@ mod tests {
         let count = AtomicU64::new(0);
         for pass in 0..2 {
             for pat in 0..super::PATTERNS.len() {
-                let b = super::sweep(&r, pat, pass, 0, &errs, &count);
-                assert!(b >= 32 << 20, "pattern {pat} checked {b} bytes");
+                let (b, whole) = super::sweep(&r, pat, pass, 0, &errs, &count);
+                assert!(whole && b >= 32 << 20, "pattern {pat} checked {b} bytes");
             }
         }
         assert_eq!(count.load(Ordering::Relaxed), 0, "{:?}", errs.lock().unwrap().first());
+        super::STOP.store(true, Ordering::Relaxed);
+        for pat in 0..super::PATTERNS.len() {
+            assert!(!super::sweep(&r, pat, 0, 0, &errs, &count).1, "pattern {pat}");
+        }
+        super::STOP.store(false, Ordering::Relaxed);
     }
 
     #[test]

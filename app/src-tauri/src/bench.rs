@@ -4,7 +4,7 @@
 
 use serde::Serialize;
 use std::alloc::{Layout, alloc, dealloc};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
@@ -241,7 +241,8 @@ fn bench_dir(drive: &str) -> PathBuf {
 
 /// Remove test files a benchmark could not clean up (versions before 0.8.17, whose file outlived a
 /// closed window). Through handles only: these folders sit where a normal-rights program may
-/// create them (a drive's root, %TEMP%), and could be a junction to somewhere else.
+/// create them (a drive's root, %TEMP%), and could be a junction to somewhere else. Only a file of
+/// a size those versions wrote (`old_test_size`) counts as theirs; anything else is left alone.
 pub fn sweep_leftovers(drives: &[String]) {
     let mut dirs = Vec::new();
     for name in [BENCH_DIR, OLD_BENCH_DIR] {
@@ -253,10 +254,18 @@ pub fn sweep_leftovers(drives: &[String]) {
 
 fn sweep_dirs(dirs: &[PathBuf]) {
     for d in dirs {
-        if d.join("test.bin").exists() {
+        // symlink_metadata: a link named test.bin is no test file (remove_in would delete only the
+        // link, but its size says nothing)
+        if std::fs::symlink_metadata(d.join("test.bin")).is_ok_and(|m| m.is_file() && old_test_size(m.len())) {
             util::remove_in(d, "test.bin");
         }
     }
+}
+
+/// The sizes the benchmark's test file had: a whole number of MiB from 64 MiB to 16 GiB (`disk`'s
+/// clamp). A file named test.bin of another size in these folders isn't one (0.8.18 review).
+fn old_test_size(len: u64) -> bool {
+    len % 1048576 == 0 && (64..=16384).contains(&(len / 1048576))
 }
 
 /// The benchmark's folder, held open until the test ends: a real folder (not a junction), which
@@ -291,10 +300,10 @@ impl BenchDir {
         Ok(BenchDir { h, path, real })
     }
 
-    /// The test file, made new (an existing `test.bin`, a stale one or something planted, is
-    /// deleted as itself first, never truncated or followed: a hard link to another file would
-    /// otherwise be overwritten). It is deleted when the last handle on it closes, also when
-    /// RigWise is ended in the middle of a test.
+    /// The test file, made new: when `test.bin` is there already (a stale one or something
+    /// planted) it is left alone, never truncated, followed or deleted (a hard link to another file
+    /// would otherwise be overwritten), and the test file takes another name. It is deleted when
+    /// the last handle on it closes, also when RigWise is ended in the middle of a test.
     fn create_file(&self) -> Result<std::fs::File, String> {
         use std::os::windows::fs::OpenOptionsExt;
         use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
@@ -303,8 +312,7 @@ impl BenchDir {
         const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
         const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        let path = self.path.join("test.bin");
-        let make = || {
+        let make = |path: &Path| {
             std::fs::OpenOptions::new()
                 .read(true)
                 .write(true) // std refuses create_new without it; access_mode below is what is asked for
@@ -312,17 +320,21 @@ impl BenchDir {
                 .share_mode(SHARE_READ_WRITE)
                 .create_new(true)
                 .custom_flags(FILE_FLAG_NO_BUFFERING | FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(&path)
+                .open(path)
         };
-        let f = match make() {
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                util::delete_inside(&path, &self.real, false);
-                make()
+        let mut name = "test.bin".to_string();
+        let mut tries = 0;
+        let f = loop {
+            match make(&self.path.join(&name)) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 8 => {
+                    tries += 1;
+                    name = format!("test-{}-{tries}.bin", std::process::id());
+                }
+                r => break r,
             }
-            r => r,
         }
         .map_err(|e| tr!("打开测试文件失败：{e}", e))?;
-        if util::final_path(&f).as_deref() != Some(format!("{}\\test.bin", self.real).as_str()) {
+        if util::final_path(&f).as_deref() != Some(format!("{}\\{name}", self.real).as_str()) {
             return Err(tr!("测试文件没有建在测试文件夹 {path} 里，已经停止", path = self.path.display()));
         }
         Ok(f)
@@ -754,8 +766,9 @@ pub fn cpu(rep: &Reporter) -> CpuBench {
 mod tests {
     use super::*;
 
-    /// The test file is made new and deleted with its last handle, a stale one is replaced, a hard
-    /// link to another file is never written through, and a junction is no test folder.
+    /// The test file is made new and deleted with its last handle, a stale one is left alone (the
+    /// test file takes another name), a hard link to another file is never written through, a
+    /// junction is no test folder, and the start-up sweep takes only files of a test file's size.
     #[test]
     fn the_test_file_stays_in_its_folder() {
         use std::io::Write;
@@ -770,12 +783,23 @@ mod tests {
         {
             let folder = BenchDir::open(dir.clone()).unwrap();
             let mut f = folder.create_file().unwrap();
-            assert!(dir.join("test.bin").exists());
+            let made = dir.join(format!("test-{}-1.bin", std::process::id()));
+            assert!(made.exists(), "the test file took another name");
             let _ = f.flush();
             let h = reopen(&f).unwrap();
             drop(h);
+            drop(f);
+            assert!(!made.exists(), "deleted with its last handle");
         }
         assert_eq!(std::fs::read(&victim).unwrap(), b"keep me", "the hard link's other name was written through");
+        assert!(dir.join("test.bin").exists(), "the file that was there stays");
+        std::fs::remove_file(dir.join("test.bin")).unwrap();
+        {
+            let folder = BenchDir::open(dir.clone()).unwrap();
+            let f = folder.create_file().unwrap();
+            assert!(dir.join("test.bin").exists());
+            drop(f);
+        }
         assert!(!dir.exists(), "file and empty folder are gone with the handles");
 
         // a junction in the folder's place is refused
@@ -788,11 +812,16 @@ mod tests {
         sweep_dirs(&[dir.clone()]);
         assert_eq!(std::fs::read(target.join("test.bin")).unwrap(), b"theirs", "the sweep followed the junction");
         std::fs::remove_dir(&dir).unwrap(); // the junction itself
-        // a real leftover goes, with its folder
+        // a file of another size is nobody's test file: it stays at start-up
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("test.bin"), b"old").unwrap();
         sweep_dirs(&[dir.clone()]);
+        assert_eq!(std::fs::read(dir.join("test.bin")).unwrap(), b"old");
+        // a real leftover (64 MiB, the smallest test file) goes, with its folder
+        std::fs::OpenOptions::new().write(true).open(dir.join("test.bin")).unwrap().set_len(64 << 20).unwrap();
+        sweep_dirs(&[dir.clone()]);
         assert!(!dir.exists());
+        assert!(old_test_size(1 << 30) && !old_test_size(3) && !old_test_size((64 << 20) + 1) && !old_test_size(32 << 20));
         let _ = std::fs::remove_dir_all(&base);
     }
 

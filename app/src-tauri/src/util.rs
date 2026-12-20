@@ -1190,7 +1190,9 @@ fn norm_path(p: &Path) -> PathBuf {
 
 /// Why `p` must not be cleaned as a temp folder, or None when it looks like a real temp folder.
 fn temp_dir_problem(p: &Path, protected: &[PathBuf]) -> Option<String> {
+    // shown without the \\?\ prefix a canonical path carries ("\\?\C:\Users\…\Temp" on the junk page)
     let shown = p.display().to_string();
+    let shown = shown.strip_prefix(r"\\?\").filter(|r| r.as_bytes().get(1) == Some(&b':')).map(str::to_string).unwrap_or(shown);
     if shown.trim().is_empty() {
         return Some(tr!("找不到临时文件夹的位置，为安全起见不清理"));
     }

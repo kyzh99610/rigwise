@@ -1052,7 +1052,15 @@ fn set_service(name: &str, enable: bool) -> Result<(), String> {
     let before = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(format!(r"{SERVICES}\{name}")).map_err(|e| e.to_string())?;
     let delayed_now = before.get_value::<u32, _>("DelayedAutostart").unwrap_or(0) == 1;
     let start_now: u32 = before.get_value("Start").unwrap_or(0);
-    unsafe {
+    // the start type to go back to is written down before the service changes: when it can't be
+    // saved, nothing is changed (0.8.18 review: a failed save after the change lost it for good)
+    let journaled = !enable && start_now == 2 && !j.services.contains_key(name);
+    if !enable && start_now == 2 {
+        j.services.insert(name.to_string(), if delayed_now { "delayed" } else { "auto" }.into());
+        j.save().map_err(|e| tr!("没法记下这个服务原来的启动方式（{e}），没有改动", e))?;
+    }
+    // a closure, so an early error still reaches the journal's rollback below
+    let changed = (|| -> Result<(), String> { unsafe {
         let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT).map_err(|e| e.message())?;
         let h = match OpenServiceW(scm, &HSTRING::from(name), SERVICE_CHANGE_CONFIG | SERVICE_QUERY_CONFIG) {
             Ok(h) => h,
@@ -1083,14 +1091,21 @@ fn set_service(name: &str, enable: bool) -> Result<(), String> {
         }
         let _ = CloseServiceHandle(h);
         let _ = CloseServiceHandle(scm);
-        r?;
+        r
+    } })();
+    if let Err(e) = changed {
+        if journaled {
+            // the service still starts as before: no note to go back to
+            j.services.remove(name);
+            let _ = j.save();
+        }
+        return Err(e);
     }
-    if enable {
-        j.services.remove(name);
-    } else if start_now == 2 {
-        j.services.insert(name.to_string(), if delayed_now { "delayed" } else { "auto" }.into());
+    if enable && j.services.remove(name).is_some() {
+        // a note left behind only means the next "on" restores the same start type again
+        let _ = j.save();
     }
-    j.save()
+    Ok(())
 }
 
 #[cfg(test)]

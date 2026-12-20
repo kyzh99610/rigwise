@@ -1564,6 +1564,7 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
             value: x.value.clone(),
             detail: tr!("{name} 的残留", name = r.name),
             missing: x.target.clone(),
+            file: String::new(),
         };
         let outcome: Result<bool, String> = match x.kind.as_str() {
             "key" | "value" => {
@@ -1574,7 +1575,7 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
                     Some((hive, sub)) => match registry::backup_and_delete(&row("leftover"), hive, &sub, &file) {
                         Ok(()) => {
                             kept += 1;
-                            done_rows.push(row("leftover"));
+                            done_rows.push(RegIssue { file: format!("{:04}_leftover.reg", n + 1), ..row("leftover") });
                             Ok(false)
                         }
                         Err((e, note)) => {
@@ -1599,7 +1600,7 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
                 match listed.and_then(|_| remove_task(&x.path, &d.join(&fname))) {
                     Ok(()) => {
                         kept += 1;
-                        done_rows.push(row("leftover_task"));
+                        done_rows.push(RegIssue { file: fname.clone(), ..row("leftover_task") });
                         Ok(false)
                     }
                     Err(e) => {
@@ -1619,6 +1620,7 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
                         kept += 1;
                         let mut i = row("leftover_service");
                         i.key = full;
+                        i.file = format!("{:04}_service.reg", n + 1);
                         done_rows.push(i);
                         Ok(false)
                     }
@@ -2233,7 +2235,7 @@ mod tests {
         let (k, _) = hkcu.create_subkey(format!(r"{sub}\Child")).unwrap();
         k.set_value("Path", &r"C:\nowhere\x.exe").unwrap();
         let key = format!(r"HKEY_CURRENT_USER\{sub}");
-        let issue = RegIssue { id: "x".into(), category: "leftover".into(), category_name: String::new(), key: key.clone(), value: None, detail: String::new(), missing: String::new() };
+        let issue = RegIssue { id: "x".into(), category: "leftover".into(), category_name: String::new(), key: key.clone(), value: None, detail: String::new(), missing: String::new(), file: String::new() };
         let file = dir.join("0002_leftover.reg");
         registry::backup_and_delete(&issue, HKEY_CURRENT_USER, &sub, &file).unwrap();
         assert!(hkcu.open_subkey(&sub).is_err());
