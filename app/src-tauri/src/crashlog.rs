@@ -4,11 +4,13 @@
 //! on the stack, and the modules unloaded during this run.
 //!
 //! Windows Error Reporting names only modules that are still loaded, so a call into a DLL that was
-//! already unloaded shows there as an "unknown" module at offset 0. That happened on the Ryzen 9
-//! 9950X / ASUS ROG CROSSHAIR X870E APEX (2026-12-19, debug build): rigwise.exe ended with an
-//! execute fault outside every module one second after a driver batch (NVIDIA 616.56 → 621.47,
-//! an ASUS mouse driver from Windows Update, AMD I2C 1.2.0.133 from the catalog). ntdll's unload
-//! trace (RtlGetUnloadEventTraceEx, the last 64 unloads) names such a module.
+//! already unloaded shows there as an "unknown" module at offset 0; ntdll's unload trace
+//! (RtlGetUnloadEventTraceEx, the last 64 unloads) names such a module. Written after rigwise.exe
+//! on the Ryzen 9 9950X / ASUS ROG CROSSHAIR X870E APEX (2026-12-19, debug build) ended with an
+//! execute fault outside every module one second after a driver batch (NVIDIA 616.56 → 621.47
+//! among it). That one turned out to be a jump to address 0 through a null pointer in the old
+//! driver's nvml.dll (see `nvml::DriverSwap`); WER reports it the same way, and so does this file:
+//! RIP 0, with the return address into the module that made the call first on the stack.
 //!
 //! Read-only and best effort. Windows Error Reporting still gets the crash afterwards.
 
@@ -255,7 +257,7 @@ mod tests {
         }
     }
 
-    /// A child process calls into a DLL it has just freed, as the crash above did; it must end with
+    /// A child process calls into a DLL it has just freed, as the crash above was first taken for; it must end with
     /// an access violation and leave a crash file that names that DLL. Ignored: Windows Error
     /// Reporting files a report for the child each run.
     #[test]

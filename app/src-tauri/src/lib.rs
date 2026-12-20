@@ -623,9 +623,15 @@ async fn install_drivers(
         }
         if !ids.is_empty() {
             // a graphics driver from Windows Update replaces the driver under NVIDIA's libraries too
-            let display = scan.wu_drivers.iter().any(|d| ids.contains(&d.id) && d.class.eq_ignore_ascii_case("Display"));
-            let swap = display.then(nvml::close_for_driver_swap);
-            results.extend(wu::install(&ids, "Driver", &rep));
+            let display: Vec<&String> = scan.wu_drivers.iter().filter(|d| ids.contains(&d.id) && d.class.eq_ignore_ascii_case("Display")).map(|d| &d.id).collect();
+            let swap = (!display.is_empty()).then(nvml::close_for_driver_swap);
+            let mut done = wu::install(&ids, "Driver", &rep);
+            if let Some(note) = swap.as_ref().and_then(|s| s.reopen_note()) {
+                for r in done.iter_mut().filter(|r| r.ok && display.contains(&&r.id)) {
+                    r.checks.push(note.clone());
+                }
+            }
+            results.extend(done);
             drop(swap);
         }
         for d in &todo {

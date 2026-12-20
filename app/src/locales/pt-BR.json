@@ -3954,5 +3954,7 @@
   "{id}：没能删掉它自己下载好的 {v} 安装包 {path}": "{id}: não foi possível excluir o instalador {v} que ele mesmo baixou, {path}",
   "⚠ 没能删掉 {name} 自己下载好的 {v} 安装包（{path}）：装完后托盘里可能还会提示“Restart to update”，点了只会把 {v} 再装一遍": "⚠ Não foi possível excluir o instalador {v} que o {name} baixou sozinho ({path}): depois da instalação a bandeja ainda pode oferecer \"Restart to update\", que só instalaria {v} de novo",
   "{id}：装的时候它自己又下载好了 {v}（{path}）": "{id}: ele baixou {v} de novo sozinho durante a instalação ({path})",
-  "ℹ 装的时候 {name} 自己又下载好了一份 {v}：托盘里会提示“Restart to update”，点了只会把 {v} 再装一遍，不点也没关系": "ℹ O {name} baixou sozinho outra cópia de {v} durante a instalação: a bandeja vai oferecer \"Restart to update\", que só instala {v} de novo. Pode ignorar"
+  "ℹ 装的时候 {name} 自己又下载好了一份 {v}：托盘里会提示“Restart to update”，点了只会把 {v} 再装一遍，不点也没关系": "ℹ O {name} baixou sozinho outra cópia de {v} durante a instalação: a bandeja vai oferecer \"Restart to update\", que só instala {v} de novo. Pode ignorar",
+  "NVIDIA 驱动已经换成 {running}，旧驱动 {old} 的 NVML 还留在机灵里，再用它会让机灵崩溃：重新打开机灵之前不再用 NVML 读显卡": "O driver da NVIDIA agora é o {running}, mas o NVML do driver antigo {old} continua carregado no RigWise, e usá-lo faria o RigWise travar e fechar: o NVML não é usado para ler a placa de vídeo até o RigWise ser aberto de novo",
+  "ℹ 旧驱动 {old} 的显卡读数接口（NVML）还留在机灵里：重新打开机灵后，实时监控和硬件信息才能读到新驱动的显卡数据": "ℹ A interface de leitura da placa de vídeo (NVML) do driver antigo {old} continua carregada no RigWise: abra o RigWise de novo para que o monitor ao vivo e as informações de hardware leiam a placa de vídeo pelo driver novo"
 }
