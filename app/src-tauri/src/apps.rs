@@ -227,6 +227,77 @@ pub fn browsers_waiting() -> Vec<RelaunchApp> {
     CHROMIUM_BROWSERS.iter().filter_map(browser_waiting_in).collect()
 }
 
+/// Programs whose own updater downloads the next installer into a folder of theirs and offers it
+/// until it has run it itself, so an update installed any other way (RigWise, winget, by hand)
+/// leaves that download behind. Ollama (app/updater at v0.40.25): `ollama app.exe` downloads
+/// OllamaSetup.exe into %LOCALAPPDATA%\Ollama\updates_v2\<etag>\ seconds after it starts and hourly
+/// after that; while any .exe is there, every start puts "Restart to update" in its tray menu
+/// without comparing versions (`IsUpdatePending`), and a start at sign-in (hidden) runs it silently.
+/// Only its own upgrade leaves the `upgraded` marker that makes the next start delete the download,
+/// and OllamaSetup's [InstallDelete] names only the old `updates` folder. On the 7950X3D
+/// (2026-12-19) 0.40.24 downloaded 0.40.25 at 18:43–18:47 while RigWise downloaded the same
+/// version; RigWise installed it at 18:48, the new app offered "Restart to update", and clicking it
+/// installed 0.40.25 a second time (18:57–18:58). A download older than the version installed
+/// would put that older version back. Clicking it with the download gone is no way out either: the
+/// app stops its server first and then fails ("failed to lookup downloads"). So the download goes
+/// before the installer runs, when it is not newer than the version being installed.
+/// (winget id, folder under %LOCALAPPDATA%; each download is `<folder>\<any>\*.exe`)
+const SELF_UPDATE_STAGES: &[(&str, &str)] = &[("Ollama.Ollama", r"Ollama\updates_v2")];
+
+/// Downloads of package `id`'s own updater under `base` (see SELF_UPDATE_STAGES) that are not newer
+/// than `version`: (its folder relative to `base`, its version, its size). A folder counts only
+/// when every installer in it has a version and none is newer.
+fn stale_staged(id: &str, version: &str, base: &Path, ver: impl Fn(&Path) -> Option<String>) -> Vec<(PathBuf, String, u64)> {
+    use std::cmp::Ordering::*;
+    let Some((_, stage)) = SELF_UPDATE_STAGES.iter().find(|e| e.0.eq_ignore_ascii_case(id)) else { return vec![] };
+    let Ok(rd) = fs::read_dir(base.join(stage)) else { return vec![] };
+    let mut out = vec![];
+    for d in rd.flatten() {
+        if !d.file_type().is_ok_and(|t| t.is_dir()) {
+            continue; // links and junctions are never followed
+        }
+        let Ok(files) = fs::read_dir(d.path()) else { continue };
+        let exes: Vec<(Option<String>, u64)> = files
+            .flatten()
+            .filter(|f| f.file_type().is_ok_and(|t| t.is_file()) && f.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")))
+            .map(|f| (ver(&f.path()), f.metadata().map(|m| m.len()).unwrap_or(0)))
+            .collect();
+        if exes.is_empty() || !exes.iter().all(|(v, _)| v.as_deref().is_some_and(|v| matches!(version_order(v, version), Some(Less | Equal)))) {
+            continue;
+        }
+        let mut newest = exes.iter().filter_map(|(v, _)| v.clone()).max_by(|a, b| version_order(a, b).unwrap_or(Equal)).unwrap_or_default();
+        if version_order(&newest, version) == Some(Equal) {
+            newest = version.to_string(); // "0.40.25", as winget writes it, not "0.40.25.0"
+        }
+        out.push((Path::new(stage).join(d.file_name()), newest, exes.iter().map(|e| e.1).sum()));
+    }
+    out
+}
+
+/// Right before the installer of `u` runs: delete its own updater's downloads that are not newer
+/// than the version being installed (see SELF_UPDATE_STAGES). Check lines for the result.
+fn clear_stale_staged(u: &AppUpdate) -> Vec<String> {
+    let base = util::env("LOCALAPPDATA");
+    if base.is_empty() {
+        return vec![];
+    }
+    let base = PathBuf::from(base);
+    stale_staged(&u.id, &u.available, &base, exe_version)
+        .into_iter()
+        .map(|(rel, v, size)| {
+            let path = base.join(&rel);
+            util::clear_dir_under(&base, &rel);
+            if stale_staged(&u.id, &u.available, &base, exe_version).iter().all(|s| s.0 != rel) {
+                log(&tr!("{id}：删掉了它自己下载好的 {v} 安装包 {path}（不比要装的 {new} 新）", id = u.id, v = v.clone(), path = path.display(), new = u.available));
+                tr!("✔ 已删掉 {name} 自己下载好的 {v} 安装包（{size}）：它不比这次要装的新，留着的话装完后托盘里还会提示“Restart to update”，下次登录 Windows 时还会把 {v} 再装一遍", name = u.name, v, size = util::fmt_size(size))
+            } else {
+                log(&tr!("{id}：没能删掉它自己下载好的 {v} 安装包 {path}", id = u.id, v = v.clone(), path = path.display()));
+                tr!("⚠ 没能删掉 {name} 自己下载好的 {v} 安装包（{path}）：装完后托盘里可能还会提示“Restart to update”，点了只会把 {v} 再装一遍", name = u.name, v, path = path.display())
+            }
+        })
+        .collect()
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct ItemResult {
     pub id: String,
@@ -3093,6 +3164,9 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
         // winget can only ask for silent mode; a few installers (Office setup.exe) still open their own window
         tr!("正在由 winget 安装（有的安装程序会自己开一个窗口，别关它）…")
     };
+    // the program's own updater's download of this version (or an older one) would be offered
+    // again after the install and run at the next sign-in
+    res.checks.extend(clear_stale_staged(u));
     rep.send(item, "install", &installing);
     let started = Instant::now();
     let watch = InstallWatch::start();
@@ -3348,6 +3422,16 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
     if let Some(b) = &waiting {
         log(&tr!("{name}：新版本 {staged} 已经装好，开着的还是 {running}，关掉再打开后换上", name = b.name, staged = b.staged, running = b.running));
         res.checks.push(tr!("ℹ {name} 还开着，用的仍是旧版本 {old}：新版本 {v} 已经放在旁边，关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”）才会换上", name = u.name, old = b.running, v = b.staged));
+    }
+    // the old version may have finished downloading the same version after `clear_stale_staged`
+    // ran and before the installer closed it; the new version, already started by the installer,
+    // then offers it. Not deleted now: clicking "Restart to update" without it stops Ollama's server.
+    let base = util::env("LOCALAPPDATA");
+    if res.verified && !base.is_empty() {
+        for (rel, v, _) in stale_staged(&u.id, &now_v, Path::new(&base), exe_version) {
+            log(&tr!("{id}：装的时候它自己又下载好了 {v}（{path}）", id = u.id, v = v.clone(), path = Path::new(&base).join(rel).display()));
+            res.checks.push(tr!("ℹ 装的时候 {name} 自己又下载好了一份 {v}：托盘里会提示“Restart to update”，点了只会把 {v} 再装一遍，不点也没关系", name = u.name, v));
+        }
     }
     res.message = if let Some(b) = &waiting {
         tr!("已更新到 {v}，关掉 {name} 再打开后生效", v = b.staged, name = u.name)
@@ -3961,6 +4045,67 @@ mod tests {
         std::fs::write(dir.join("new_brave.exe"), b"").unwrap();
         assert_eq!(super::staged_beside(&dir, "brave.exe", ver), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_self_update_downloads() {
+        let base = std::env::temp_dir().join(format!("rigwise-selfupd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let stage = base.join(r"Ollama\updates_v2");
+        // the folder names stand for the version of the installer in them
+        for (dir, len) in [("same", 7usize), ("older", 3), ("newer", 5), ("unknown", 1)] {
+            std::fs::create_dir_all(stage.join(dir)).unwrap();
+            std::fs::write(stage.join(dir).join("OllamaSetup.exe"), vec![0u8; len]).unwrap();
+        }
+        std::fs::create_dir_all(stage.join("empty")).unwrap();
+        std::fs::write(stage.join("stray.exe"), b"").unwrap(); // not in a folder of its own
+        let ver = |p: &std::path::Path| match p.parent()?.file_name()?.to_str()? {
+            "same" => Some("0.40.25.0".to_string()),
+            "older" => Some("0.40.24.0".to_string()),
+            "newer" => Some("0.40.26.0".to_string()),
+            "stage" | "updates_v2" => Some("0.1.0.0".to_string()),
+            _ => None,
+        };
+        let mut got = super::stale_staged("Ollama.Ollama", "0.40.25", &base, ver);
+        got.sort();
+        let rel = |d: &str| std::path::Path::new(r"Ollama\updates_v2").join(d);
+        assert_eq!(got, vec![(rel("older"), "0.40.24.0".to_string(), 3), (rel("same"), "0.40.25".to_string(), 7)]);
+        // other programs have no such folder
+        assert!(super::stale_staged("Ollama.Ollama.Beta", "0.40.25", &base, ver).is_empty());
+        assert!(super::stale_staged("Google.Chrome", "1.0", &base, ver).is_empty());
+        // and a version winget can't name compares with nothing
+        assert!(super::stale_staged("Ollama.Ollama", "Unknown", &base, ver).is_empty());
+        // the elevated delete empties the folder itself …
+        assert_eq!(crate::util::clear_dir_under(&base, &rel("same")).1, 1);
+        assert!(stage.join("same").is_dir() && !stage.join(r"same\OllamaSetup.exe").exists());
+        // … but not through a junction a normal-rights program put above it
+        let target = base.join("theirs");
+        std::fs::create_dir_all(target.join("x")).unwrap();
+        std::fs::write(target.join(r"x\keep.exe"), b"theirs").unwrap();
+        let o = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(base.join("Swapped")).arg(&target).output().unwrap();
+        assert!(o.status.success(), "mklink: {}", String::from_utf8_lossy(&o.stdout));
+        assert_eq!(crate::util::clear_dir_under(&base, std::path::Path::new(r"Swapped\x")), (0, 0, 0));
+        assert_eq!(std::fs::read(target.join(r"x\keep.exe")).unwrap(), b"theirs");
+        std::fs::remove_dir(base.join("Swapped")).unwrap(); // the junction itself
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Ollama's own updater downloads under %LOCALAPPDATA% that an update to RIGWISE_OLLAMA_VERSION
+    /// (default 0.40.25) would delete before its installer runs; RIGWISE_CLEAR=1 deletes them (point
+    /// LOCALAPPDATA at a scratch folder for that).
+    #[test]
+    #[ignore]
+    fn live_stale_staged() {
+        let v = std::env::var("RIGWISE_OLLAMA_VERSION").unwrap_or_else(|_| "0.40.25".into());
+        let base = crate::util::env("LOCALAPPDATA");
+        println!("{base}: {:?}", super::stale_staged("Ollama.Ollama", &v, std::path::Path::new(&base), super::exe_version));
+        if std::env::var("RIGWISE_CLEAR").is_ok_and(|x| x == "1") {
+            let u = super::AppUpdate { id: "Ollama.Ollama".into(), name: "Ollama".into(), available: v.clone(), ..Default::default() };
+            for line in super::clear_stale_staged(&u) {
+                println!("{line}");
+            }
+            println!("after: {:?}", super::stale_staged("Ollama.Ollama", &v, std::path::Path::new(&base), super::exe_version));
+        }
     }
 
     /// Browsers whose new version waits for a relaunch on this PC; with RIGWISE_STAGED_DIR also

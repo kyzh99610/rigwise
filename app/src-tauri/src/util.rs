@@ -927,6 +927,23 @@ pub fn clear_dir(p: &Path, min_age: Duration) -> (u64, u64, u64) {
     clear_in(p, &root, min_age)
 }
 
+/// `clear_dir` (no age limit) for `base\rel` when only `base` is trusted: the folders of `rel` belong
+/// to a normal-rights program (its own folder in %LOCALAPPDATA%), which could swap one of them for a
+/// junction to send the elevated delete elsewhere, and `clear_dir` only checks the last one. Refused
+/// unless the folder's real path is exactly `base`'s real path followed by `rel`, i.e. nothing
+/// between them is a link; every delete is then checked against that path.
+pub fn clear_dir_under(base: &Path, rel: &Path) -> (u64, u64, u64) {
+    let p = base.join(rel);
+    let real = |q: &Path| open_entry(q, FILE_READ_ATTRIBUTES).and_then(|f| final_path(&f));
+    let (Some(b), Some(root)) = (real(base), real(&p)) else { return (0, 0, 0) };
+    let want = format!("{}\\{}", b.trim_end_matches('\\'), rel.to_string_lossy().trim_matches('\\').to_lowercase());
+    if root != want {
+        log(&format!("clean: {} leads to {root}, not under {b}: left alone", p.display()));
+        return (0, 0, 0);
+    }
+    clear_in(&p, &root, Duration::ZERO)
+}
+
 fn clear_in(p: &Path, root: &str, min_age: Duration) -> (u64, u64, u64) {
     let (mut freed, mut deleted, mut skipped) = (0u64, 0u64, 0u64);
     let Ok(rd) = fs::read_dir(p) else { return (0, 0, 0) };
