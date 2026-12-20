@@ -835,6 +835,9 @@ fn nvidia_status(g: &Gpu, os_build: &str, studio: bool) -> GpuStatus {
             st.update_available = !st.installed.is_empty() && ver_tuple(&latest) > ver_tuple(&st.installed);
             st.note = if st.update_available {
                 tr!("NVIDIA 官方有新驱动 {latest}", latest)
+            } else if st.installed.is_empty() {
+                // without the running version nothing can be compared (0.8.18 review: it said "latest")
+                tr!("读不到现在装的驱动版本，没法和 NVIDIA 官方的 {latest} 比较", latest)
             } else {
                 tr!("已经是 NVIDIA 官方最新驱动")
             };
@@ -1333,10 +1336,11 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
     cmd.args(["-s", "-noreboot", "-noeula"]).env("TEMP", &temp).env("TMP", &temp);
     // our elevated window's WebView2 folder setting must not leak into the installer
     cmd.env_remove("WEBVIEW2_USER_DATA_FOLDER");
+    // NVML and NVAPI stay closed until the new version is confirmed below: Windows may switch the
+    // card to the new driver a little after the installer exits, and a monitor sample in between
+    // would load the old driver's copy again (0.8.18 review)
     let swap = crate::nvml::close_for_driver_swap();
     let o = util::run_cmd(cmd, Duration::from_secs(45 * 60));
-    let reopen = swap.reopen_note();
-    drop(swap);
     if !matches!(&o, Ok(o) if o.timed_out) {
         let _ = fs::remove_dir_all(&temp);
     }
@@ -1354,25 +1358,35 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
     r.reboot = reboot;
     if ok {
         rep.send(item, "check", &tr!("正在确认新驱动版本…"));
-        // the card restarts with the new driver before the installer exits; give Windows a moment
-        let read = || {
-            system::wmi()
-                .ok()
-                .map(|w| system::gpus(&w))
-                .and_then(|g| g.into_iter().find(|x| x.vendor == "nvidia").map(|x| x.friendly_version))
-                .unwrap_or_default()
-        };
-        let mut now = String::new();
+        // the card restarts with the new driver before the installer exits; give Windows a moment.
+        // Every NVIDIA card counts, each by its own reading (0.8.18 review: only the first card
+        // WMI listed was read): one NVIDIA driver serves them all.
+        let read = || system::wmi().ok().map(|w| system::gpus_numbered(&w)).unwrap_or_default().into_iter().filter(|x| x.vendor == "nvidia").map(|x| (x.name, x.friendly_version)).collect::<Vec<_>>();
+        let mut cards = Vec::new();
         for _ in 0..6 {
             std::thread::sleep(Duration::from_secs(5));
-            now = read();
-            if now == st.latest {
+            cards = read();
+            if !cards.is_empty() && cards.iter().all(|(_, v)| *v == st.latest) {
                 break;
             }
         }
-        if now == st.latest {
+        let behind: Vec<&(String, String)> = cards.iter().filter(|(_, v)| *v != st.latest).collect();
+        let now = match behind.first() {
+            Some((_, v)) => v.clone(),
+            None if cards.is_empty() => String::new(),
+            None => st.latest.clone(),
+        };
+        if !cards.is_empty() && behind.is_empty() {
             r.verified = true;
-            r.checks.push(tr!("✔ 已确认：显卡驱动现在是 {now}", now));
+            r.checks.push(if cards.len() > 1 { tr!("✔ 已确认：{n} 张 NVIDIA 显卡的驱动现在都是 {now}", n = cards.len(), now) } else { tr!("✔ 已确认：显卡驱动现在是 {now}", now) });
+        } else if !behind.is_empty() && behind.len() < cards.len() {
+            r.checks.push(tr!("ℹ {cards} 读到的还是 {now}", cards = behind.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(&tr!("、")), now));
+            if reboot || system::reboot_pending() {
+                r.reboot = true;
+            } else {
+                ok = false;
+                msg = tr!("安装程序结束了，但不是每张 NVIDIA 显卡都换上了 {v}", v = st.latest);
+            }
         } else if reboot || system::reboot_pending() {
             r.checks.push(tr!("ℹ 现在读到的版本是 {now}，重启后再确认", now));
             r.reboot = true;
@@ -1382,6 +1396,8 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
             msg = tr!("安装程序结束了，但显卡还在用 {now}，没能确认装上了 {v}", now, v = st.latest);
         }
     }
+    let reopen = swap.reopen_note();
+    drop(swap);
     if s.delete_installers {
         let _ = fs::remove_dir_all(&dir);
         // st.latest was checked to be exactly "ddd.dd" at the top

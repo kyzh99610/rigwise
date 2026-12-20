@@ -430,6 +430,12 @@ fn moved_on(now: &str, before: &str) -> bool {
     now != before && !now.eq_ignore_ascii_case("unknown") && !same_version(now, before) && !older_version(now, before)
 }
 
+/// `moved_on`, and not short of the version picked: 0.40.23 after 0.40.22 with 0.40.25 picked is
+/// only part of the way (0.8.18 review). Another numbering still counts, as in `moved_on`.
+fn reached(now: &str, before: &str, picked: &str) -> bool {
+    moved_on(now, before) && !older_version(now, picked)
+}
+
 /// `have` is `want` or a later release in the same numbering: the same major version, and where
 /// the two first differ, `have` is larger but not wildly so. "3.35.2" ≥ "3.34.23" and
 /// "4.103.0.247714" ≥ "4.103"; but a file version with a build-number scheme (Python's
@@ -3361,7 +3367,9 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
             });
         }
         Some((v, avail)) => {
-            if v == u.available || same_version(&v, &u.available) || (avail.is_empty() && moved_on(&v, &u.installed)) {
+            // a version short of the one picked is a partial update, not a confirmed one (0.8.18
+            // review: 0.40.22 → 0.40.23 with 0.40.25 picked counted as confirmed)
+            if v == u.available || same_version(&v, &u.available) || (avail.is_empty() && reached(&v, &u.installed, &u.available)) {
                 res.verified = true;
                 if !same_version(&v, &u.available) && v != u.available {
                     now_v = v.clone();
@@ -3375,6 +3383,9 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
                 res.verified = true;
                 res.checks.push(tr!("✔ 已确认：Windows 应用列表里已经是 {v}", v = u.available));
                 res.checks.push(tr!("ℹ winget 读到的还是旧版本 {old} 的记录（它自己留的一份旧数据），不影响使用", old = v));
+            } else if moved_on(&v, &u.installed) && older_version(&v, &u.available) && !reboot {
+                unconfirmed = tr!("从 {old} 更新到了 {v}，但还不是选的 {new}：重新扫描看看，可能要再更新一次", old = u.installed.clone(), v, new = u.available);
+                res.checks.push(format!("⚠ {unconfirmed}"));
             } else if reboot {
                 res.checks.push(tr!("ℹ 现在显示版本 {v}，重启后才会生效", v));
             } else {
@@ -3430,7 +3441,13 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
     if res.verified && !base.is_empty() {
         for (rel, v, _) in stale_staged(&u.id, &now_v, Path::new(&base), exe_version) {
             log(&tr!("{id}：装的时候它自己又下载好了 {v}（{path}）", id = u.id, v = v.clone(), path = Path::new(&base).join(rel).display()));
-            res.checks.push(tr!("ℹ 装的时候 {name} 自己又下载好了一份 {v}：托盘里会提示“Restart to update”，点了只会把 {v} 再装一遍，不点也没关系", name = u.name, v));
+            // an older download would put the old version back (0.8.18 review: the line said it
+            // only installs the same version again)
+            res.checks.push(if older_version(&v, &now_v) {
+                tr!("⚠ {name} 自己下载好的旧版本 {v} 还在：托盘里会提示“Restart to update”，点了会装回旧的 {v}，别点；下次登录 Windows 时它也可能自己装回去，重新扫描后再更新一次就会删掉", name = u.name, v)
+            } else {
+                tr!("ℹ 装的时候 {name} 自己又下载好了一份 {v}：托盘里会提示“Restart to update”，点了只会把 {v} 再装一遍，不点也没关系", name = u.name, v)
+            });
         }
     }
     res.message = if let Some(b) = &waiting {
@@ -4219,6 +4236,9 @@ mod tests {
         assert!(!moved_on("5.3.0", "5.3.0"));
         assert!(!moved_on("Unknown", "5.3.0"));
         assert!(moved_on("2024-r3", "5.3.0"), "another numbering: can't compare, counts as before");
+        assert!(!reached("0.40.23", "0.40.22", "0.40.25"), "part of the way");
+        assert!(reached("0.40.25", "0.40.22", "0.40.25") && reached("0.40.26", "0.40.22", "0.40.25"));
+        assert!(reached("2024-r3", "5.3.0", "5.4.0"), "another numbering");
         assert!(older_version("1.9.10", "1.10") && !older_version("1.10", "1.9.10") && !older_version("1.0", "1.0.0"));
     }
 

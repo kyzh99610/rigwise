@@ -173,6 +173,9 @@ const S = {
   cat: null as CatalogScan | null, catLoading: false, catMsg: "", catSel: new Set<string>(),
   // the catalog said "too many requests": scan again by itself later (what it answered is cached)
   catRetry: { n: 0, at: 0, timer: 0 },
+  // driver scans finished so far, and a catalog lookup asked for while one ran: a catalog answer
+  // made against an older scan's Windows Update offers is dropped and asked again
+  drvGen: 0, catAgain: false,
 
   wuHist: null as WuHistory | null, wuHealth: null as Check[] | null, wuLoading: false, wuErr: "",
   wuSel: new Set<string>(), wuStatus: {} as Record<string, Status>, wuResults: [] as ItemResult[], wuNote: "",
@@ -384,20 +387,27 @@ function resultOrder(r: ItemResult) {
 
 /** Counts for a results list: stopped ones (停止) are neither done nor failed; an installer that ran
  *  to the end without the new version showing (still running, couldn't be read) is neither either:
- *  "待确认", never counted as a success. */
+ *  "待确认", never counted as a success; nor is one that is confirmed only after a restart
+ *  (0.8.18 review: those counted as successes). */
 function resultCounts(res: ItemResult[]) {
   const held = res.filter((x) => x.action).length;
   const stopped = res.filter((x) => x.cancelled).length;
-  const ok = res.filter((x) => x.ok && (x.verified || x.reboot)).length;
+  const ok = res.filter((x) => x.ok && x.verified).length;
+  const restart = res.filter((x) => x.ok && !x.verified && x.reboot && !x.action && !x.cancelled).length;
   const unsure = res.filter((x) => x.ok && !x.verified && !x.reboot && !x.action && !x.cancelled).length;
-  return { ok, unsure, held, stopped, failed: res.length - ok - unsure - held - stopped };
+  return { ok, unsure, restart, held, stopped, failed: res.length - ok - unsure - restart - held - stopped };
+}
+
+/** The sentences for installed-but-not-confirmed results, after the counts. */
+function pendingText(unsure: number, restart: number) {
+  return [restart ? t("另有 {n} 个已经装好，要重启电脑后才能确认。", { n: restart }) : "", unsure ? t("另有 {n} 个装完了，但还没确认新版本已经换上。", { n: unsure }) : ""].filter(Boolean).join(" ");
 }
 
 /** One sentence for the top of a results list (two when some were stopped). */
 function resultSummary(res: ItemResult[]) {
-  const { ok, unsure, held, stopped, failed } = resultCounts(res);
+  const { ok, unsure, restart, held, stopped, failed } = resultCounts(res);
   let s = held ? t("成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", { ok, failed, held }) : t("成功 {ok} 个，失败 {failed} 个", { ok, failed });
-  if (unsure) s += ` ${t("另有 {n} 个装完了，但还没确认新版本已经换上。", { n: unsure })}`;
+  if (unsure || restart) s += ` ${pendingText(unsure, restart)}`;
   return stopped ? `${s} ${t("另有 {n} 个被你停止了，没有安装。", { n: stopped })}` : s;
 }
 
@@ -489,7 +499,9 @@ function resultHtml(r: ItemResult, live?: Status) {
     ? `<span class="status bad">${esc(t("失败"))}</span>`
     : r.verified
       ? `<span class="status ok">${esc(t("已完成并确认"))}</span>`
-      : `<span class="status warn">${esc(t("已安装，待确认"))}</span>`;
+      : r.reboot
+        ? `<span class="status warn">${esc(t("重启后确认"))}</span>`
+        : `<span class="status warn">${esc(t("已安装，待确认"))}</span>`;
   const close = !live && !act && r.blockers?.length
     ? `<button class="btn sm" style="margin-top:6px" data-act="item-close" data-id="${esc(r.id)}" ${S.busy ? "disabled" : ""}>${esc(t("关闭这些程序并重试"))}</button>`
     : "";
@@ -723,6 +735,14 @@ async function scanApps() {
   }
 }
 
+/** The PC's summary again (the overview's header chips); the old one stays when it can't be read. */
+async function refreshSys() {
+  try {
+    S.sys = await invoke<SysInfo>("get_system_info");
+    render();
+  } catch { /* keep the last one */ }
+}
+
 async function scanDrivers() {
   if (S.drvLoading) return; // one scan at a time: an older answer must not overwrite a newer one
   S.drvLoading = true;
@@ -730,6 +750,10 @@ async function scanDrivers() {
   render();
   try {
     S.drv = await invoke<DriverScan>("scan_drivers");
+    S.drvGen++;
+    // the overview's header (graphics driver versions, problem devices) is read at start: a later
+    // driver scan (a rescan, the one after an install) reads it again (0.8.18 review)
+    if (S.drvGen > 1) void refreshSys();
     // the cards now show what was installed from them
     S.guideDone = {};
     // an offer older than the driver the device runs now would be a downgrade: not ticked
@@ -787,24 +811,41 @@ function rescanIfStale() {
 const CAT_RETRY_MIN = [4, 8, 16];
 
 /** Microsoft Update Catalog lookup, after the driver scan (its Windows Update offers are not listed twice).
- *  `auto`: a scan this window started by itself after the catalog refused requests. */
+ *  `auto`: a scan this window started by itself after the catalog refused requests.
+ *  A lookup made against an older driver scan's offers is dropped and asked again (0.8.18 review:
+ *  a rescan during a slow lookup listed one driver both as a Windows Update and a catalog offer). */
 async function scanCatalog(auto = false) {
-  if (S.catLoading) return;
+  if (S.catLoading) {
+    S.catAgain = true;
+    return;
+  }
+  S.catAgain = false;
+  const gen = S.drvGen;
   window.clearTimeout(S.catRetry.timer);
   S.catRetry.at = 0;
   if (!auto) S.catRetry.n = 0;
   S.catLoading = true;
   S.catMsg = "";
   render();
+  // packages the last lookup listed keep the user's tick (also through the automatic retries)
+  const listed = new Set((S.cat?.drivers ?? []).map((x) => x.guid));
+  const picked = S.catSel;
+  let cat: CatalogScan;
   try {
-    S.cat = await invoke<CatalogScan>("scan_catalog_drivers");
-    // switching to a driver already on the PC is never ticked by default: the older one may have been rolled back on purpose
-    S.catSel = new Set(S.cat.drivers.filter((x) => x.kind !== "store").map((x) => x.guid));
+    cat = await invoke<CatalogScan>("scan_catalog_drivers");
   } catch (e) {
-    S.cat = { drivers: [], devices: 0, failed: 0, error: errText(e), lagging: [], throttled: false, firmware: null };
+    cat = { drivers: [], devices: 0, failed: 0, error: errText(e), lagging: [], throttled: false, firmware: null };
   } finally {
     S.catLoading = false;
   }
+  if (gen !== S.drvGen || S.catAgain) {
+    // a newer driver scan finished meanwhile: this answer is about its predecessor's offers
+    void scanCatalog(auto);
+    return;
+  }
+  S.cat = cat;
+  // switching to a driver already on the PC is never ticked by default: the older one may have been rolled back on purpose
+  S.catSel = new Set(cat.drivers.filter((x) => (listed.has(x.guid) ? picked.has(x.guid) : x.kind !== "store")).map((x) => x.guid));
   const wait = CAT_RETRY_MIN[S.catRetry.n];
   if (S.cat?.throttled && wait) {
     S.catRetry.at = Date.now() + wait * 60000;
@@ -1200,12 +1241,12 @@ async function runAppUpdates(list: AppUpdate[], merge = false) {
     } else {
       S.appResults = res;
     }
-    const { ok, unsure, held, stopped, failed } = resultCounts(res);
+    const { ok, unsure, restart, held, stopped, failed } = resultCounts(res);
     let msg = held
       ? t("软件更新完成：成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", { ok, failed, held })
       : t("软件更新完成：成功 {ok} 个，失败 {failed} 个", { ok, failed });
-    if (unsure) msg += ` ${t("另有 {n} 个装完了，但还没确认新版本已经换上。", { n: unsure })}`;
-    toast(stopped ? `${msg} ${t("另有 {n} 个被你停止了，没有安装。", { n: stopped })}` : msg, failed ? "bad" : held || unsure ? "" : "ok");
+    if (unsure || restart) msg += ` ${pendingText(unsure, restart)}`;
+    toast(stopped ? `${msg} ${t("另有 {n} 个被你停止了，没有安装。", { n: stopped })}` : msg, failed ? "bad" : held || unsure || restart ? "" : "ok");
   } catch (e) {
     toast(errText(e), "bad");
   } finally {
@@ -1372,7 +1413,14 @@ async function installDrivers(only?: string, vendorId?: string) {
   if (!ids.length && !nvidia && !cat.length && !intel.length && !amd.length) return toast(t("请先勾选要安装的驱动"));
   if (!S.sys?.is_admin) return askAdmin(t("安装驱动"));
   const parts = [] as string[];
-  if (nvidia) parts.push(t("NVIDIA 显卡驱动 {version}（从 NVIDIA 官网下载，约 1 GB）", { version: nv!.latest }));
+  if (nvidia) {
+    const cards = S.drv.gpus.filter((g) => g.vendor === "nvidia" && g.update_available && g.latest === nv!.latest).map((g) => g.name);
+    parts.push(
+      cards.length > 1
+        ? t("NVIDIA 显卡驱动 {version}（从 NVIDIA 官网下载，约 1 GB；一个驱动包，给 {cards}）", { version: nv!.latest, cards: cards.join(t("、")) })
+        : t("NVIDIA 显卡驱动 {version}（从 NVIDIA 官网下载，约 1 GB）", { version: nv!.latest }),
+    );
+  }
   if (ids.length) parts.push(t("{n} 个 Windows 更新提供的驱动（微软认证）", { n: ids.length }));
   for (const x of cat) {
     const v = { model: x.model, version: x.version, devices: x.devices.map((d) => d.name).join(t("、")) };
@@ -1418,14 +1466,22 @@ async function installDrivers(only?: string, vendorId?: string) {
   );
   S.drvStatus = {};
   if (out) {
+    // every picked item gets a result: one the backend no longer had on offer (a rescan ran
+    // meanwhile, or it was installed already) is named, not left out (0.8.18 review: the toast said
+    // "成功 0 个，失败 0 个" in green)
+    const got = new Set(out.results.map((x) => x.id));
+    const gone = out.confirm ? [] : all.filter((id) => !got.has(id));
+    out.results.push(...gone.map((id) => ({ id, name: names[id] ?? id, ok: false, verified: false, reboot: false, message: t("这一项在最新的扫描结果里已经没有了，没有安装。请重新扫描后再选"), checks: [] as string[] })));
     S.drvResults = out.results;
     S.drvNote = out.restore_point;
     // installed catalog drivers leave the list and the device cards now, not after the rescan
     const done = new Set(out.results.filter((x) => x.ok).map((x) => x.id));
     if (S.cat) S.cat = { ...S.cat, drivers: S.cat.drivers.filter((x) => !done.has(x.guid)) };
     for (const g of done) S.catSel.delete(g);
+    const c = resultCounts(out.results);
     const ok = out.results.filter((x) => x.ok).length;
-    toast(t("驱动安装完成：成功 {ok} 个，失败 {failed} 个", { ok, failed: out.results.length - ok }), ok === out.results.length ? "ok" : "bad");
+    const pending = c.unsure || c.restart ? ` ${pendingText(c.unsure, c.restart)}` : "";
+    toast(t("驱动安装完成：成功 {ok} 个，失败 {failed} 个", { ok: c.ok, failed: c.failed }) + pending, c.failed ? "bad" : pending ? "" : "ok");
     void scanDrivers();
     refreshJunk();
     // the hardware page shows each graphics card's driver version (it said 621.40 after the update
@@ -2841,14 +2897,18 @@ function pageDrivers() {
     <button class="btn primary" data-act="install-drivers" ${!sel || busy ? "disabled" : ""}>${esc(t("安装选中的驱动 ({n})", { n: sel }))}</button></div>`;
   h += `<h2>${esc(t("显卡"))}</h2>`;
   for (const g of d.gpus) {
-    const isNvUpd = g.vendor === "nvidia" && g.update_available;
+    // one NVIDIA driver serves every NVIDIA card: the package goes with the first card that has an
+    // update (the one the backend installs for), the others say whether it covers them too
+    // (0.8.18 review: each card had a box of its own, all tied to one choice)
+    const isNvUpd = g === nv;
+    const nvOther = !isNvUpd && g.vendor === "nvidia" && g.update_available && !!nv;
     h += `<div class="panel gpu" style="margin-bottom:10px">
       ${isNvUpd ? `<input type="checkbox" data-sel="nvidia" ${S.nvidiaSel ? "checked" : ""} ${busy ? "disabled" : ""}>` : ""}
       <div class="grow"><div class="big">${esc(g.name)}</div>
         <div class="meta">${esc(t("当前驱动 {version}", { version: g.installed || t("未知") }))}${g.latest ? ` · ${t("官方最新 {version}", { version: `<b class="${g.update_available ? "ver-new" : ""}">${esc(g.latest)}</b>` })}` : ""}${g.release_date ? esc(t("（{v}）", { v: g.release_date })) : ""}${g.driver_name ? ` · ${esc(g.driver_name)}` : ""}</div>
-        <div class="meta">${esc(g.note)}</div>${isNvUpd ? statusHtml(S.drvStatus["nvidia"], true) : ""}</div>
+        <div class="meta">${esc(g.note)}</div>${nvOther ? `<div class="meta">${esc(g.latest === nv!.latest ? t("勾上面那张卡的驱动 {version} 时，这张卡也一起更新（NVIDIA 的驱动所有显卡共用一个）。", { version: g.latest }) : t("这张卡要的是另一个版本 {version}：先装好上面那张卡的驱动，再重新扫描。", { version: g.latest }))}</div>` : ""}${isNvUpd ? statusHtml(S.drvStatus["nvidia"], true) : ""}</div>
       ${g.details_url ? `<button class="btn sm" data-act="url" data-url="${esc(g.details_url)}">${esc(t("官方页面"))}</button>` : ""}
-      ${isNvUpd ? "" : g.vendor === "nvidia" && g.latest ? `<span class="status ok">${esc(t("最新"))}</span>` : ""}</div>`;
+      ${isNvUpd || nvOther ? "" : g.vendor === "nvidia" && g.latest ? (g.installed ? `<span class="status ok">${esc(t("最新"))}</span>` : `<span class="status warn">${esc(t("没法比较"))}</span>`) : ""}</div>`;
   }
   if (!d.gpus.length) h += `<div class="panel empty">${esc(t("没有检测到显卡"))}</div>`;
   h += `<h2>${esc(t("Windows 更新提供的驱动"))}</h2>`;
@@ -4087,7 +4147,7 @@ type Proc = {
 };
 type Snapshot = {
   seconds: number; readings: Reading[]; lps: LpRow[]; mem: MemBreak; disks: DiskIo[]; nets: NetIo[]; gpus: NvLive[]; amd: AmdLive[]; engines: GpuEngines[];
-  sys: SysCounts; procs: Proc[] | null; logging: string; log_error?: string; probing: boolean; ring0: string; ring0_state: string; fans_note: string; smu_note: string;
+  sys: SysCounts; procs: Proc[] | null; logging: string; log_error?: string; probing: boolean; ring0: string; ring0_state: string; fans_note: string; nvml_reopen?: boolean; smu_note: string;
   background: boolean;
 };
 /** Curves kept by the backend (sensors.rs `history`): 1-second slots, or 1-minute ones with their highs. */
@@ -5027,10 +5087,15 @@ function monGpu(s: Snapshot) {
     }
   }
   // s.gpus are NVIDIA cards (NVML), s.amd AMD ones (ADLX); other cards only show up in s.engines
+  const unread = s.engines.filter((e) => !e.npu && !s.gpus.some((g) => g.name === e.name) && !s.amd.some((a) => sameGpu(a.name, e.name)));
+  const isNv = (n: string) => /nvidia/i.test(n);
+  // after a driver swap NVML stays off until RigWise is reopened: say so where the readings are missing
+  if (s.nvml_reopen && (unread.some((e) => isNv(e.name)) || !s.gpus.length))
+    h = `<div class="note warn">${esc(t("NVIDIA 显卡的温度、频率和功耗暂时读不到：显卡驱动换过了，要完全退出机灵（托盘图标右键 → 退出）再打开才能读到新驱动的数据。下面只有 Windows 提供的占用和显存。"))}</div>` + h;
   if (s.amd.length)
     h += `<p class="muted small">${esc(t("AMD 显卡的数据来自显卡驱动。热点温度是芯片上最热的一点，比核心温度高 10–20 °C 属于正常；核心频率显示 0 是没负载时自动关闭，一有负载就会起来。"))}</p>`;
   if (s.gpus.length) h += `<p class="muted small">${esc(t("“频率受限原因”告诉你显卡此刻为什么没跑到最高频率：空闲 = 没负载；功耗墙 = 达到功耗上限；温度墙 = 太热。打游戏时经常是功耗墙属于正常。"))}</p>`;
-  if (s.engines.some((e) => !e.npu && !s.gpus.some((g) => g.name === e.name) && !s.amd.some((a) => sameGpu(a.name, e.name))))
+  if (unread.some((e) => !isNv(e.name)))
     h += `<p class="muted small">${esc(t("AMD / Intel 显卡这里只能显示 Windows 提供的占用和显存；温度、频率和功耗要用显卡厂商自己的软件（AMD Software、Intel 显卡控制中心）查看。"))}</p>`;
   return h || `<div class="panel empty">${esc(t("没有读到显卡数据"))}</div>`;
 }

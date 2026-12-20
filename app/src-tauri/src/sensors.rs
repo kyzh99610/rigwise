@@ -138,6 +138,9 @@ pub struct Snapshot {
     pub ring0_state: String,
     /// why motherboard fan speeds are missing ("" when shown or not tried)
     pub fans_note: String,
+    /// NVML refused the old driver's copy after a driver swap: NVIDIA cards show only Windows'
+    /// counters until RigWise is reopened
+    pub nvml_reopen: bool,
     /// why the AMD SMU sensor table is missing on a Ryzen ("" when shown or not tried)
     pub smu_note: String,
     /// measuring goes on in the background (setting `background_monitor`)
@@ -1215,7 +1218,7 @@ impl Sampler {
     /// graphics card libraries are left out, because asking NVML / ADLX wakes a sleeping laptop GPU.
     fn sample(&mut self, with_procs: bool, light: bool) -> Snapshot {
         self.tick += 1;
-        let mut snap = Snapshot { seconds: self.start.elapsed().as_secs(), ..Default::default() };
+        let mut snap = Snapshot { seconds: self.start.elapsed().as_secs(), nvml_reopen: nvml::needs_reopen(), ..Default::default() };
         let mut r: Vec<Reading> = vec![];
         let Some(q) = self.q.take() else { return snap };
         q.collect();

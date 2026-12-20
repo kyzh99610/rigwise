@@ -148,6 +148,14 @@ fn program_files() -> Option<String> {
     }
 }
 
+/// Set once `load` refused an old driver's NVML: the GPU's NVML readings come back only after
+/// RigWise is reopened (the monitor says so).
+static NEEDS_REOPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn needs_reopen() -> bool {
+    NEEDS_REOPEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn load() -> Option<Lib> {
     // current drivers put nvml.dll in System32; old ones (before ~2019) only in NVSMI
     let lib = unsafe { LoadLibraryExW(&HSTRING::from("nvml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
@@ -158,6 +166,7 @@ fn load() -> Option<Lib> {
         .ok()?;
     // an older driver's copy left behind by a driver swap must not be initialized again
     if let Some((old, running)) = stale_copy() {
+        NEEDS_REOPEN.store(true, std::sync::atomic::Ordering::Relaxed);
         crate::util::log(&tr!("NVIDIA 驱动已经换成 {running}，旧驱动 {old} 的 NVML 还留在机灵里，再用它会让机灵崩溃：重新打开机灵之前不再用 NVML 读显卡", running, old));
         let _ = unsafe { FreeLibrary(lib) };
         return None;

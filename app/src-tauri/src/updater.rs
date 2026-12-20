@@ -647,6 +647,9 @@ pub fn install(app: &AppHandle) -> Result<Option<String>, String> {
     let Some(r) = ready else {
         return Err(tr!("还没有下载好的新版本"));
     };
+    // the file failed its checks (damaged or replaced since the download): dropped and downloaded
+    // again, never offered once more (0.8.18 review: it went back to "ready" as long as it existed)
+    let mut bad_file = false;
     let result = (|| {
         let mut f = fs::OpenOptions::new()
             .read(true)
@@ -655,8 +658,10 @@ pub fn install(app: &AppHandle) -> Result<Option<String>, String> {
             .map_err(|e| tr!("打不开下载好的安装包：{e}", e))?;
         let mut data = Vec::new();
         f.read_to_end(&mut data).map_err(|e| tr!("读取安装包失败：{e}", e))?;
-        verify_bytes(&data, &r.sig, &r.version, &r.sha256, PUBLIC_KEY)?;
-        check_authenticode(&verify::authenticode(&r.path), running_exe_signature().as_ref())?;
+        if let Err(e) = verify_bytes(&data, &r.sig, &r.version, &r.sha256, PUBLIC_KEY).and_then(|_| check_authenticode(&verify::authenticode(&r.path), running_exe_signature().as_ref())) {
+            bad_file = true;
+            return Err(e);
+        }
         let marker = serde_json::json!({ "from": env!("CARGO_PKG_VERSION"), "to": r.version });
         let _ = util::write_atomic(&util::data_dir().join(PENDING_FILE), marker.to_string());
         log(&tr!("开始安装机灵 {version}（用户点了“重启并更新”）", version = r.version));
@@ -684,9 +689,19 @@ pub fn install(app: &AppHandle) -> Result<Option<String>, String> {
     })();
     if let Err(e) = result {
         log(&tr!("没能安装机灵 {version}：{e}", version = r.version, e));
-        if r.path.is_file() {
+        if r.path.is_file() && !bad_file {
             *READY.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
             return Err(e);
+        }
+        if bad_file {
+            remove_downloads(&[]);
+            set(Some(app), |s| {
+                s.phase = "checking".into();
+                s.percent = 0.0;
+            });
+            let a = app.clone();
+            std::thread::spawn(move || check(Some(&a)));
+            return Err(tr!("下载好的安装包没通过检查（{e}），已经删掉，正在重新下载，好了会再提示你", e));
         }
         // the file is gone (the junk cleaner's 机灵下载残留, for one): download it again
         set(Some(app), |s| {

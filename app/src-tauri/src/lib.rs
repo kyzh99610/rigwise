@@ -538,10 +538,17 @@ async fn scan_catalog_drivers(app: AppHandle, state: State<'_, AppState>) -> Res
         .map(|d| catdrv::WuOffer { id: d.id.clone(), title: d.title.clone(), hwid: d.hwid.to_lowercase(), older: d.older })
         .collect();
     let cache = state.catalog.clone();
+    let drivers = state.drivers.clone();
     blocking(move || {
         let r = catdrv::scan(&wu, &Reporter::new(&app, "catdrv"));
-        if let Ok(mut c) = cache.lock() {
-            *c = r.clone();
+        // kept for installing only when it was made against the Windows Update offers of the
+        // newest driver scan: a rescan that finished meanwhile may offer what this one listed
+        // (0.8.18 review; the window drops such a result too and asks again)
+        let same = drivers.lock().is_ok_and(|d| d.wu_drivers.iter().map(|x| &x.id).eq(wu.iter().map(|x| &x.id)));
+        if same {
+            if let Ok(mut c) = cache.lock() {
+                *c = r.clone();
+            }
         }
         r
     })
