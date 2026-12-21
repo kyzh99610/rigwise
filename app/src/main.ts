@@ -90,7 +90,7 @@ type Leftover = {
   group: "folder" | "shortcut" | "task" | "service" | "startup" | "assoc" | "com" | "settings";
   path: string; value: string | null; target: string; size: number; files: number; default_on: boolean; why: "" | "odd" | "beside" | "shared"; admin: boolean;
 };
-type LeftoverSet = { key: string; name: string; when: string; items: Leftover[] };
+type LeftoverSet = { key: string; name: string; when: string; items: Leftover[]; cleaned: number };
 type LeftoverResult = { done: number; failed: number; recycled: number; backup: string; messages: string[]; left: number };
 type LeftoverOutcome = { confirm: string | null; restore_point: string; result: LeftoverResult | null };
 type ErrInfo = { code: string; name: string; meaning: string; fix: string; steps: string[]; family: string };
@@ -403,12 +403,18 @@ function pendingText(unsure: number, restart: number) {
   return [restart ? t("另有 {n} 个已经装好，要重启电脑后才能确认。", { n: restart }) : "", unsure ? t("另有 {n} 个装完了，但还没确认新版本已经换上。", { n: unsure }) : ""].filter(Boolean).join(" ");
 }
 
-/** One sentence for the top of a results list (two when some were stopped). */
+/** The counts' clause and the sentences after it. "。" ends the clause (". " in English): without it the
+ *  9800X3D's results read "1 waiting for your decision 1 more stopped by you, not installed." */
+function countsThen(head: string, unsure: number, restart: number, stopped: number) {
+  const rest = [unsure || restart ? pendingText(unsure, restart) : "", stopped ? t("另有 {n} 个被你停止了，没有安装。", { n: stopped }) : ""].filter(Boolean).join(" ");
+  return rest ? `${head}${t("。")}${rest}` : head;
+}
+
+/** One sentence for the top of a results list (more when some are pending or were stopped). */
 function resultSummary(res: ItemResult[]) {
   const { ok, unsure, restart, held, stopped, failed } = resultCounts(res);
-  let s = held ? t("成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", { ok, failed, held }) : t("成功 {ok} 个，失败 {failed} 个", { ok, failed });
-  if (unsure || restart) s += ` ${pendingText(unsure, restart)}`;
-  return stopped ? `${s} ${t("另有 {n} 个被你停止了，没有安装。", { n: stopped })}` : s;
+  const s = held ? t("成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", { ok, failed, held }) : t("成功 {ok} 个，失败 {failed} 个", { ok, failed });
+  return countsThen(s, unsure, restart, stopped);
 }
 
 /** A card under 获取厂商最新版: a vendor's own driver tool (open / install) or an official page. */
@@ -1243,11 +1249,10 @@ async function runAppUpdates(list: AppUpdate[], merge = false) {
       S.appResults = res;
     }
     const { ok, unsure, restart, held, stopped, failed } = resultCounts(res);
-    let msg = held
+    const msg = held
       ? t("软件更新完成：成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", { ok, failed, held })
       : t("软件更新完成：成功 {ok} 个，失败 {failed} 个", { ok, failed });
-    if (unsure || restart) msg += ` ${pendingText(unsure, restart)}`;
-    toast(stopped ? `${msg} ${t("另有 {n} 个被你停止了，没有安装。", { n: stopped })}` : msg, failed ? "bad" : held || unsure || restart ? "" : "ok");
+    toast(countsThen(msg, unsure, restart, stopped), failed ? "bad" : held || unsure || restart ? "" : "ok");
   } catch (e) {
     toast(errText(e), "bad");
   } finally {
@@ -1593,6 +1598,11 @@ async function cleanLeftovers(key: string) {
     S.leftResult[key] = out.result;
     const { done, failed } = out.result;
     toast(failed ? t("清理了 {n} 项，{failed} 项没清掉", { n: done, failed }) : t("清理了 {n} 项", { n: done }), failed ? "bad" : "ok");
+    // the uninstall's note about a folder this clean just moved to the Recycle Bin goes with it: it
+    // said "RigWise won't delete them" once the card no longer listed the folder (WeMod, 2026-12-21)
+    const norm = (p: string) => p.replace(/[\\/]+$/, "").toLowerCase();
+    const gone = picked.filter((i) => i.kind === "folder" && S.leftStatus[i.id]?.stage === "done").map((i) => norm(i.path));
+    S.uninstLeft = S.uninstLeft.filter((l) => !gone.includes(norm(l.dir)));
   }
   S.leftStatus = {};
   void scanLeftovers();
@@ -2318,7 +2328,13 @@ function pageApps() {
   for (const x of a.relaunch ?? [])
     h += `<div class="note info">${esc(t("{name} 的新版本 {staged} 已经装好，但开着的还是 {running}：关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”），才会用上新版本。", { name: x.name, staged: x.staged, running: x.running }))}</div>`;
   for (const x of a.staged ?? [])
-    h += `<div class="note info">${esc(t("{name} 已经自己下载好新版本 {staged}（现在用的还是 {installed}）：关掉 {name}，也看看右下角托盘，再打开就会换上。winget 上的 {available} 不比它新，所以没有列在上面。", { name: x.name, staged: x.staged, installed: x.installed, available: x.available }))}</div>`;
+    // App Installer is winget itself, which RigWise keeps using: there is nothing to "close". The Store
+    // staged 1.30.320 for it while winget offered 1.29.380, which Windows refused (9800X3D, 2026-12-21)
+    h += `<div class="note info">${esc(
+      x.id === "Microsoft.AppInstaller"
+        ? t("Microsoft Store 已经下载好 {name} {staged}（现在用的还是 {installed}）。它就是 winget 本身，Windows 会在没有程序用到 winget 时换上，最晚在下次重启电脑后；想现在就换，可以在 Microsoft Store 的“库”里点“获取更新”。winget 上的 {available} 不比它新，所以没有列在上面。", { name: x.name, staged: x.staged, installed: x.installed, available: x.available })
+        : t("{name} 已经自己下载好新版本 {staged}（现在用的还是 {installed}）：关掉 {name}，也看看右下角托盘，再打开就会换上。winget 上的 {available} 不比它新，所以没有列在上面。", { name: x.name, staged: x.staged, installed: x.installed, available: x.available }),
+    )}</div>`;
   if (ign.length)
     h += `<details><summary>${esc(t("已忽略的软件（{n}）", { n: ign.length }))}</summary><div class="tbl"><table>${ign
       .map((u) => `<tr><td>${esc(u.name)} <span class="muted small">${esc(u.installed)} → ${esc(u.available)}</span></td>
@@ -2403,7 +2419,9 @@ function leftoversHtml(busy: boolean) {
       h += `<div class="note ${res.failed ? "warn" : "ok"}">${esc(msg)}${extra ? `${esc(t("。"))}${esc(extra)}` : ""}</div>`;
     }
     if (!set.items.length) {
-      h += `<div class="muted">${esc(res ? t("已经清理干净了。") : t("没有找到残留：它的卸载程序清理干净了。"))}</div></div>`;
+      // set.cleaned: the card cleaned before (in an earlier run of RigWise), so the uninstaller gets no credit
+      const msg = res ? t("已经清理干净了。") : set.cleaned ? t("没有剩下的了：之前在这里清理了 {n} 项。", { n: set.cleaned }) : t("没有找到残留：它的卸载程序清理干净了。");
+      h += `<div class="muted">${esc(msg)}</div></div>`;
       continue;
     }
     for (const [g, label] of LEFT_GROUPS) {

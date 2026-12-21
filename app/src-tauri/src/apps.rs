@@ -1658,9 +1658,36 @@ fn msix_display_name(dir: &str) -> String {
     let rest = &x[i + "<DisplayName>".len()..];
     let n = rest.find("</DisplayName>").map(|j| rest[..j].trim()).unwrap_or("");
     if n.starts_with("ms-resource:") {
-        return String::new();
+        return resource_name(dir, &x, n).unwrap_or_default();
     }
     n.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+/// A manifest's `ms-resource:` display name read from the package's own resources, in the user's
+/// language as winget shows it: App Installer's is "ms-resource:appDisplayName", so the Store's staged
+/// 1.30.320 was never matched to winget's row "App Installer" and the update page offered 1.29.380,
+/// which Windows then refused (9800X3D, 2026-12-21). The package's full name is its folder's name,
+/// its name the `<Identity Name=…>` attribute.
+fn resource_name(dir: &str, manifest: &str, value: &str) -> Option<String> {
+    let full = Path::new(dir).file_name()?.to_string_lossy().to_string();
+    let id = manifest.find("<Identity")?;
+    let attr = &manifest[id..];
+    let start = attr[..attr.find('>')?].find(" Name=\"")? + " Name=\"".len();
+    let name = &attr[start..start + attr[start..].find('"')?];
+    let key = value.strip_prefix("ms-resource:")?;
+    let uri = if key.starts_with("//") {
+        format!("ms-resource:{key}")
+    } else if key.starts_with('/') {
+        format!("ms-resource://{name}{key}")
+    } else if key.contains('/') {
+        format!("ms-resource://{name}/{key}")
+    } else {
+        format!("ms-resource://{name}/resources/{key}")
+    };
+    let mut buf = [0u16; 512];
+    unsafe { windows::Win32::UI::Shell::SHLoadIndirectString(&windows::core::HSTRING::from(format!("@{{{full}?{uri}}}")), &mut buf, None) }.ok()?;
+    let s = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]);
+    (!s.trim().is_empty() && !s.starts_with("ms-resource:")).then(|| s.trim().to_string())
 }
 
 fn version_order(a: &str, b: &str) -> Option<std::cmp::Ordering> {
@@ -2386,7 +2413,9 @@ fn msix_newer_present(version: &str, within: Duration) -> Option<(String, String
     msix_newer_in(&out.stdout, version)
 }
 
-/// Event 735 records as wevtutil prints them: the first whose refused version is `version`.
+/// Event 735 records as wevtutil prints them: the first whose refused version is `version`, apart
+/// from trailing zeros: AppX writes four parts, winget often three (App Installer 1.29.380 against
+/// "1.29.380.0", 9800X3D, 2026-12-21, so the result said only "0x80070002 file not found").
 fn msix_newer_in(xml: &str, version: &str) -> Option<(String, String)> {
     let field = |ev: &str, name: &str| -> Option<String> {
         let start = [format!("<Data Name='{name}'>"), format!("<Data Name=\"{name}\">")].into_iter().find_map(|k| ev.find(&k).map(|i| i + k.len()))?;
@@ -2394,7 +2423,7 @@ fn msix_newer_in(xml: &str, version: &str) -> Option<(String, String)> {
         Some(ev[start..start + len].trim().to_string())
     };
     xml.split("</Event>").find_map(|ev| {
-        if field(ev, "PackageVersion")? != version {
+        if !same_version(&field(ev, "PackageVersion")?, version) {
             return None;
         }
         Some((field(ev, "PackageName")?, field(ev, "PackageVersion2")?))
@@ -4012,6 +4041,10 @@ mod tests {
         assert_eq!(super::msix_newer_in(xml, "1.0.0.0"), Some(("Other.App".into(), "2.0.0.0".into())));
         assert_eq!(super::msix_newer_in(xml, "26.1212.2500.0"), None);
         assert_eq!(super::msix_newer_in("", "1.0"), None);
+        // winget's three-part version against AppX's four (App Installer, 9800X3D, 2026-12-21)
+        let ai = "<Event><EventData><Data Name='PackageName'>Microsoft.DesktopAppInstaller</Data><Data Name='PackageVersion'>1.29.380.0</Data><Data Name='PackageVersion2'>1.30.320.0</Data></EventData></Event>";
+        assert_eq!(super::msix_newer_in(ai, "1.29.380"), Some(("Microsoft.DesktopAppInstaller".into(), "1.30.320.0".into())));
+        assert_eq!(super::msix_newer_in(ai, "1.29.38"), None);
     }
 
     #[test]
@@ -4408,7 +4441,12 @@ mod tests {
             println!("leftover entry: {} {} ({}) -> {}", a.name, a.version, a.key_name, a.location);
         }
         let ups = winget_updates(false).expect("winget");
+        let msix = msix_packages();
         for u in &ups {
+            if let Some(v) = staged_newer(u, &msix, msix_display_name) {
+                println!("{:<36} {:<14} -> {:<12} hidden: Windows already has {v} waiting ({:?})", u.id, u.installed, u.available, u.name);
+                continue;
+            }
             let arp = match_arp(u, &installed).map(|i| &installed[i]);
             let why = match arp {
                 None => "offered (no matching entry)".to_string(),
