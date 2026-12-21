@@ -529,6 +529,23 @@ fn own_dir(d: &str) -> Option<String> {
     Some(c)
 }
 
+/// A folder name without the version numbers at its end ("CCleaner 7" → "CCleaner", "Foo v2.1" →
+/// "Foo"), when that leaves at least five characters. Matched whole, never as a prefix: CCleaner 7
+/// (`Program Files\Piriform\CCleaner 7`) left its old updater in `Program Files\CCleaner\temp_ccupdate`
+/// (9800X3D, 2026-12-20; the AERO 15 too), while "CCleaner Browser" is another program.
+fn without_version(name: &str) -> Option<String> {
+    let mut words: Vec<&str> = name.split_whitespace().collect();
+    let version = |w: &str| {
+        let w = w.strip_prefix(['v', 'V']).unwrap_or(w);
+        !w.is_empty() && w.chars().all(|c| c.is_ascii_digit() || c == '.') && w.chars().next().is_some_and(|c| c.is_ascii_digit())
+    };
+    while words.len() > 1 && words.last().is_some_and(|w| version(w)) {
+        words.pop();
+    }
+    let bare = words.join(" ");
+    (bare != name.trim() && bare.chars().count() >= 5).then_some(bare)
+}
+
 fn places(r: &Removed, inst: &Installed) -> Vec<Place> {
     let (user_roots, machine_roots) = roots();
     let user = r.scope != "machine";
@@ -562,12 +579,13 @@ fn places(r: &Removed, inst: &Installed) -> Vec<Place> {
             continue;
         }
         let prefix = name.chars().count() >= 5;
+        let bare = without_version(&name).map(|b| b.to_lowercase());
         for root in &allowed {
             let Ok(rd) = fs::read_dir(root) else { continue };
             for e in rd.flatten() {
                 let sub = e.file_name().to_string_lossy().to_string();
                 let ls = sub.to_lowercase();
-                if !(ls == lname || (prefix && ls.starts_with(&lname))) {
+                if !(ls == lname || (prefix && ls.starts_with(&lname)) || bare.as_deref() == Some(ls.as_str())) {
                     continue;
                 }
                 // a folder named like another installed program, its publisher or the start of its
@@ -2164,6 +2182,33 @@ mod tests {
         assert!(found.iter().any(|p| p.norm == norm(&beside) && !p.own), "{found:?}");
         assert!(!by_publisher.iter().any(|p| p.norm == norm(&beside)));
         assert!(!by_name.iter().any(|p| p.norm == norm(&beside)));
+    }
+
+    /// CCleaner 7's old updater folder `Program Files\CCleaner` is found beside
+    /// `Program Files\Piriform\CCleaner 7` by the name without its version, unticked; another
+    /// program whose name only starts so is not.
+    #[test]
+    fn companion_named_without_the_version() {
+        assert_eq!(without_version("CCleaner 7").as_deref(), Some("CCleaner"));
+        assert_eq!(without_version("Thing v2.1").as_deref(), Some("Thing"));
+        assert_eq!(without_version("Foo 2"), None); // too short
+        assert_eq!(without_version("CCleaner"), None);
+        assert_eq!(without_version("7"), None);
+        let la = util::env("LOCALAPPDATA");
+        let tag = format!("RwVer{}", std::process::id());
+        let own = format!(r"{la}\Programs\Vendor{tag}\{tag} 7");
+        let bare = format!(r"{la}\{tag}");
+        let other = format!(r"{la}\{tag} Browser");
+        for d in [&own, &bare, &other] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let r = Removed { name: format!("{tag} 7"), scope: "user".into(), dirs: vec![own.clone()], when: "2026-12-20 22:59".into(), ..Default::default() };
+        let found = places(&r, &Installed::default());
+        let _ = fs::remove_dir_all(format!(r"{la}\Programs\Vendor{tag}"));
+        let _ = fs::remove_dir_all(&bare);
+        let _ = fs::remove_dir_all(&other);
+        assert!(found.iter().any(|p| p.norm == norm(&bare) && !p.own), "{found:?}");
+        assert!(!found.iter().any(|p| p.norm == norm(&other)), "{found:?}");
     }
 
     #[test]
