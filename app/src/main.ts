@@ -526,7 +526,17 @@ function toast(msg: string, kind: "ok" | "bad" | "" = "") {
   el.addEventListener("mouseleave", () => { timer = setTimeout(() => el.remove(), 3000); });
 }
 
-type ModalOpts = { title: string; body: string; ok?: string; cancel?: string; extra?: string; danger?: boolean };
+/** `countdown`: the body is `countdown.body(n)`, n counting down once a second from the moment the
+ *  dialog shows (not while it waits behind another one); at 0 it answers "extra". */
+type ModalOpts = {
+  title: string;
+  body: string;
+  ok?: string;
+  cancel?: string;
+  extra?: string;
+  danger?: boolean;
+  countdown?: { secs: number; body: (n: number) => string };
+};
 /** Esc answers "cancel" (or "ok" when there is no cancel button); Tab stays inside the dialog. The
  *  safe button has the focus first: Cancel when the action is dangerous, otherwise the main button. */
 /** Dialogs one after another: a second one (a scan that ends while a question is open) waits until
@@ -547,7 +557,18 @@ function showModal(o: ModalOpts): Promise<"ok" | "cancel" | "extra"> {
       ${o.cancel !== "" ? `<button class="btn" data-m="cancel">${esc(o.cancel ?? t("取消"))}</button>` : ""}
       <button class="btn primary${o.danger ? " danger" : ""}" data-m="ok">${esc(o.ok ?? t("确定"))}</button></div></div></div>`;
     const buttons = [...root.querySelectorAll<HTMLButtonElement>("[data-m]")];
+    let left = o.countdown?.secs ?? 0;
+    const body = root.querySelector<HTMLElement>(".body");
+    if (o.countdown && body) body.textContent = o.countdown.body(left);
+    const tick = o.countdown
+      ? window.setInterval(() => {
+          left -= 1;
+          if (left <= 0) close("extra");
+          else if (body) body.textContent = o.countdown!.body(left);
+        }, 1000)
+      : 0;
     const close = (answer: "ok" | "cancel" | "extra") => {
+      window.clearInterval(tick);
       document.removeEventListener("keydown", keys, true);
       root.innerHTML = "";
       if (before?.isConnected) before.focus();
@@ -1903,11 +1924,35 @@ async function setIgnored(id: string, ignored: boolean) {
 
 async function rebootNow() {
   if (refuseWhileBusy()) return;
-  const r = await modal({ title: t("重启电脑"), body: t("电脑将在 15 秒后重启。请先保存所有正在编辑的文件。"), ok: t("重启"), danger: true });
+  // a background installer holds nothing up, so the restart would cut it off (Armoury Crate's own
+  // update on the 9800X3D, 2026-12-20): name what runs, and Cancel keeps the focus
+  const running = await invoke<string[]>("installers_running").catch(() => [] as string[]);
+  const names = running.slice(0, 6).join(t("、")) + (running.length > 6 ? "…" : "");
+  const save = t("电脑将在 15 秒后重启。请先保存所有正在编辑的文件。");
+  const body = running.length
+    ? `${t("这些安装程序还在运行：{names}。现在重启会打断它们，可能把软件装坏。建议等它们装完再重启。", { names })}\n\n${save}`
+    : save;
+  const r = await modal({ title: t("重启电脑"), body, ok: running.length ? t("仍然重启") : t("重启"), danger: true });
   if (r !== "ok") return;
+  // The countdown runs here, not in Windows: Windows' notice for a delayed restart sits in the
+  // middle of the screen over this window and offers only "Close" (9800X3D, 2026-12-20). 取消重启
+  // has the focus and Esc answers it too; Windows is asked only at 0, and programs with unsaved
+  // work can still ask then.
+  const c = await modal({
+    title: t("即将重启电脑"),
+    body: "",
+    countdown: { secs: 15, body: (n) => t("{n} 秒后重启。想反悔的话，点“取消重启”。", { n }) },
+    ok: t("取消重启"),
+    cancel: "",
+    extra: t("现在重启"),
+  });
+  if (c !== "extra") {
+    toast(t("已经取消重启"), "ok");
+    return;
+  }
+  if (refuseWhileBusy()) return;
   try {
     await invoke("reboot_now");
-    toast(t("15 秒后重启…"));
   } catch (e) {
     toast(errText(e), "bad");
   }

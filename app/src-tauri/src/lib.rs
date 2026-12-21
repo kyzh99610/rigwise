@@ -141,6 +141,12 @@ async fn reboot_now(state: State<'_, AppState>) -> Result<(), String> {
     blocking(system::reboot_now).await?
 }
 
+/// Installers running now (other programs' too), named in the restart question.
+#[tauri::command]
+async fn installers_running() -> Result<Vec<String>, String> {
+    blocking(system::installers_running).await
+}
+
 #[tauri::command]
 fn relaunch_admin(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     idle(&state)?;
@@ -1887,6 +1893,7 @@ pub fn run() {
             get_system_info,
             reboot_pending,
             reboot_now,
+            installers_running,
             relaunch_admin,
             enable_system_restore,
             busy_state,

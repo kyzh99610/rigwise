@@ -139,6 +139,10 @@ h2 { font-size: 16px; margin: 26px 0 10px; }
 .btn.primary { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); }
 .btn.primary:hover:not(:disabled) { background: #2559d6; }
 .btn.danger { color: var(--bad); }
+/* a dangerous main button (restart, uninstall …): red with white text; red text on the brand
+   blue was unreadable (about 1.3:1 in the dark theme) */
+.btn.primary.danger { background: #c93a3a; border-color: #c93a3a; color: #fff; }
+.btn.primary.danger:hover:not(:disabled) { background: #a92c2c; border-color: #a92c2c; }
 .btn.big { padding: 12px 22px; font-size: 15px; border-radius: 11px; }
 .btn.sm { padding: 4px 10px; font-size: 12px; border-radius: 7px; }
 .btn.ghost { background: none; border-color: transparent; color: var(--muted); }
