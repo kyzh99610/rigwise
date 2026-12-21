@@ -85,6 +85,9 @@ fn nuvoton_chip(id: u16) -> Option<(&'static str, usize)> {
         // NCT6799D family, revision 6: HWiNFO names it NCT6701D (ASUS ROG CROSSHAIR X870E HERO, 2026-12-16);
         // fans, voltages and temperatures sit where the NCT6799D has them
         0xD806 => ("NCT6701D", 7),
+        // NCT6799D family, revision 2: HWiNFO names it NCT6796D-S (ASRock X670E Taichi Carrara,
+        // 2026-12-21); fans, voltages and temperatures sit where the NCT6799D has them
+        0xD802 => ("NCT6796D-S", 7),
         _ => match id & 0xFFF8 {
             0xC560..=0xC568 => ("NCT6779D", 5),
             0xC800 => ("NCT6791D", 6),
@@ -416,7 +419,7 @@ fn nuvoton_generic(chip: &str) -> Monitor {
         TIn { id: "AUXTIN2", reg: 0x494, label: None },
         TIn { id: "AUXTIN3", reg: 0x495, label: None },
     ];
-    if matches!(chip, "NCT6798D" | "NCT6799D" | "NCT6701D") {
+    if matches!(chip, "NCT6798D" | "NCT6799D" | "NCT6701D" | "NCT6796D-S") {
         temps.push(TIn { id: "TSENSOR", reg: 0x496, label: Some(tk!("外接温度探头（T_SENSOR）")) });
     }
     Monitor { gain: 0.008, volts, temps, vbat_gate: true }
@@ -565,6 +568,45 @@ const BOARDS: &[BoardMap] = &[
         volts: CROSSHAIR_X870E_VOLTS,
         temps: &[("SYSTIN", tk!("主板（SYSTIN）"), 0), ("TSENSOR", tk!("外接温度探头（T_SENSOR）"), 0x4A2)],
         fans: &[("CPUFAN", tk!("CPU 风扇（CPU_FAN）")), ("AUXFAN1", tk!("机箱风扇 3（CHA_FAN3）"))],
+    },
+    // Checked on this board (Ryzen 7 9800X3D, BIOS 3.50, 2026-12-20) against HWiNFO's shared memory, 20
+    // paired samples 2 s apart, and the CPU's own SVI3 telemetry. HWiNFO's list in register order:
+    // Vcore = CPUVCORE 1:1 (1.338 V in both); +12V = VIN1 × 6.6 (1.797 V at the pin → 11.86 V, HWiNFO
+    // 11.859); +5V = VIN0 × 3 (1.635 → 4.905, HWiNFO 4.904); +1.05_ALW = VIN8 1:1 (1.058 / 1.060); VTT,
+    // VDDCR_SOC and VDD_MISC = VTT, VIN5 and VIN6 × 2 (0.904 / 0.624 / 0.568 → 1.808 / 1.248 / 1.136, the
+    // same in HWiNFO; SVI3 reads SoC 1.224 and MISC 1.120 V, so the two CPU rails agree within 2 %);
+    // +1.8V = VIN3 × 2 (0.904 → 1.808). VIN4 (0.52 V), VIN2 (1.02 V) and VIN9 have no name in HWiNFO
+    // either and stay hidden. So does VIN7, HWiNFO's "DRAM" (1.336 V): the DDR5 sticks make VDD / VDDQ
+    // on the module and their PMICs report 1.455 V at the same time, so it isn't the memory voltage.
+    // SYSTIN = HWiNFO "Motherboard" (55 °C in both); CPUTIN reads a constant 48 °C that HWiNFO doesn't
+    // list, and AUXTIN1–3 read 8–18 °C (below room temperature: nothing connected), so they're hidden.
+    // Fans: SYSFAN = HWiNFO Chassis3 (1211 / 1207 RPM), CPUFAN = CPU1 (1813 / 1801), AUXFAN0 = CPU2
+    // (5901 / 5873, a pump), AUXFAN1 = Chassis1 (1406 / 1407).
+    BoardMap {
+        maker: "ASROCK",
+        products: &["X670E TAICHI CARRARA"],
+        chip: "NCT6796D-S",
+        volts: &[
+            ("CPUVCORE", tk!("CPU 核心（Vcore）"), 1.0),
+            ("VIN1", "+12V", 6.6),
+            ("AVSB", "AVSB", 2.0),
+            ("3VCC", tk!("+3.3V（3VCC）"), 2.0),
+            ("VIN0", "+5V", 3.0),
+            ("VIN8", "+1.05V ALW", 1.0),
+            ("3VSB", tk!("+3.3V 待机（3VSB）"), 2.0),
+            ("VBAT", tk!("主板电池（VBAT）"), 2.0),
+            ("VTT", "VTT", 2.0),
+            ("VIN5", tk!("CPU SoC（VSOC）"), 2.0),
+            ("VIN6", tk!("CPU MISC（VDD_MISC）"), 2.0),
+            ("VIN3", "+1.8V", 2.0),
+        ],
+        temps: &[("SYSTIN", tk!("主板（SYSTIN）"), 0)],
+        fans: &[
+            ("SYSFAN", tk!("机箱风扇 3（CHA_FAN3）")),
+            ("CPUFAN", tk!("CPU 风扇 1（CPU_FAN1）")),
+            ("AUXFAN0", tk!("CPU 风扇 2（CPU_FAN2）")),
+            ("AUXFAN1", tk!("机箱风扇 1（CHA_FAN1）")),
+        ],
     },
     // LibreHardwareMonitor `SuperIOHardware.cs`, ROG MAXIMUS Z690 FORMULA / HERO / EXTREME GLACIAL and
     // Z790 HERO / DARK HERO (NCT6798D, MPL-2.0): +5V through 4:1, +12V through 11:1. Not checked here.
@@ -1152,7 +1194,8 @@ mod tests {
         assert_eq!(nuvoton_chip(0xD428).map(|c| c.0), Some("NCT6798D"));
         assert_eq!(nuvoton_chip(0xD42B).map(|c| c.0), Some("NCT6798D")); // this PC
         assert_eq!(nuvoton_chip(0xD806).map(|c| c.0), Some("NCT6701D")); // X870E HERO
-        assert_eq!(nuvoton_chip(0xD802).map(|c| c.0), Some("NCT6799D"));
+        assert_eq!(nuvoton_chip(0xD802).map(|c| c.0), Some("NCT6796D-S")); // X670E Taichi Carrara
+        assert_eq!(nuvoton_chip(0xD800).map(|c| c.0), Some("NCT6799D"));
         assert_eq!(nuvoton_chip(0xD42A).map(|c| c.0), Some("NCT6796D-R"));
         assert_eq!(nuvoton_chip(0xD423).map(|c| c.0), Some("NCT6796D"));
         assert_eq!(nuvoton_chip(0xD451).map(|c| c.0), Some("NCT6797D"));
@@ -1351,5 +1394,25 @@ mod tests {
         assert_eq!((volt("VIN1"), volt("VIN0"), volt("VIN8"), volt("VIN7")), (Some(5.08), Some(12.0), Some(1.1011), Some(1.8138)));
         assert_eq!(t.iter().map(|x| (x.id.as_str(), x.celsius)).collect::<Vec<_>>(), [("SYSTIN", 41.0)]);
         assert_eq!(b.fans.iter().map(|f| f.0).collect::<Vec<_>>(), ["CPUFAN", "AUXFAN1"]);
+    }
+
+    #[test]
+    fn asrock_x670e_taichi_carrara() {
+        // chip 0xD802 as HWiNFO names it, 2026-12-21
+        let chip = nuvoton_chip(0xD802).expect("chip").0;
+        let b = board_map(chip, "ASRock", "X670E Taichi Carrara").expect("board table");
+        let m = monitor(Kind::Nuvoton, chip, Some(b));
+        let mut r = std::collections::HashMap::new();
+        // pins: Vcore 1.336, VIN1 1.8, VIN0 1.64, VTT 0.904, VIN5 0.624, VIN6 0.568, VIN3 0.904, VIN7 1.336 V
+        for (reg, v) in [(0x480u16, 167u8), (0x481, 225), (0x484, 205), (0x489, 113), (0x48A, 78), (0x48B, 71), (0x48D, 113), (0x48E, 167), (0x490, 55), (0x491, 48), (0x496, 23)] {
+            r.insert(reg, v);
+        }
+        let (v, t) = decode_monitor(&m, |g| r.get(&g).copied());
+        let volt = |id: &str| v.iter().find(|x| x.id == id).map(|x| (x.volts * 1e4).round() / 1e4);
+        // HWiNFO: +12V 11.859, +5V 4.904, VTT 1.808, VDDCR_SOC 1.248, VDD_MISC 1.136, +1.8V 1.808
+        assert_eq!((volt("VIN1"), volt("VIN0"), volt("VTT")), (Some(11.88), Some(4.92), Some(1.808)));
+        assert_eq!((volt("VIN5"), volt("VIN6"), volt("VIN3")), (Some(1.248), Some(1.136), Some(1.808)));
+        assert!(volt("VIN7").is_none()); // HWiNFO's "DRAM", not the modules' voltage
+        assert_eq!(t.iter().map(|x| (x.id.as_str(), x.celsius)).collect::<Vec<_>>(), [("SYSTIN", 55.0)]);
     }
 }

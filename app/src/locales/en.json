@@ -3991,5 +3991,7 @@
   "⚠ 官方目录直接安装：{message}": "⚠ Direct install from Microsoft Update Catalog: {message}",
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)",
   "连不上安装包所在的网站：这台电脑解析不了它的域名（{code}）。可能是那个网站已经停用了，也可能是这台电脑的网络或 DNS 访问不了它。过一会儿再试，或者到厂商官网下载": "Can't reach the site the installer is on: this PC can't resolve its domain name ({code}). The site may have shut down, or this PC's network or DNS can't reach it. Try again later, or download it from the maker's website",
-  "连不上安装包所在的服务器（{code}）。常见原因是这台电脑的网络或代理访问不了那个下载地址（比如 GitHub），或者网络临时断了。检查网络或代理后再试，或者到厂商官网下载": "Can't connect to the server the installer is on ({code}). Usually this PC's network or proxy can't reach that download address (GitHub, for example), or the connection dropped for a moment. Check the network or proxy and try again, or download it from the maker's website"
+  "连不上安装包所在的服务器（{code}）。常见原因是这台电脑的网络或代理访问不了那个下载地址（比如 GitHub），或者网络临时断了。检查网络或代理后再试，或者到厂商官网下载": "Can't connect to the server the installer is on ({code}). Usually this PC's network or proxy can't reach that download address (GitHub, for example), or the connection dropped for a moment. Check the network or proxy and try again, or download it from the maker's website",
+  "CPU 风扇 1（CPU_FAN1）": "CPU fan 1 (CPU_FAN1)",
+  "CPU 风扇 2（CPU_FAN2）": "CPU fan 2 (CPU_FAN2)"
 }
