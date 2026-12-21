@@ -829,8 +829,20 @@ pub fn nvme_value(b: &[u8]) -> Value {
     })
 }
 
-/// Drive temperature in °C via the storage temperature property (NVMe and many SATA SSDs).
+/// Drive temperature in °C via the storage temperature property (NVMe and many SATA SSDs), else
+/// an NVMe drive's composite temperature from its health log: the 9800X3D's ZHITAI TiPro9000
+/// (firmware ZTA31001, Windows' NVMe driver) answers the property without a reading while its
+/// health log has one (43 °C, as smartctl and Get-StorageReliabilityCounter said, 2026-12-21),
+/// so the live monitor showed no temperature for that boot drive.
 pub fn drive_temp(index: i64) -> Option<i64> {
+    property_temp(index).or_else(|| {
+        let b = nvme_log(index)?;
+        let k = (b.len() >= 3).then(|| le(&b, 1, 2) as i64)?;
+        (k > 233 && k < 423).then_some(k - 273)
+    })
+}
+
+fn property_temp(index: i64) -> Option<i64> {
     let mut q = vec![0u8; 12];
     q[0..4].copy_from_slice(&52u32.to_le_bytes()); // StorageDeviceTemperatureProperty
     let out = query(index, &q, 256)?;
