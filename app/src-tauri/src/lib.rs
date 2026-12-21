@@ -1780,6 +1780,46 @@ fn clean_ps_module_path() -> Option<String> {
     Some(old)
 }
 
+/// Where the main window goes when its configured size doesn't fit the screen it opened on.
+/// `outer` / `inner`: its size with and without the frame; `area`: the monitor's work area (the
+/// screen without the taskbar) as x, y, width, height; all in physical pixels. Gives the inner size
+/// that makes the whole window fit and the outer position that centres it in the area, or `None`
+/// when it fits already.
+fn fit_window(outer: (u32, u32), inner: (u32, u32), area: (i32, i32, u32, u32)) -> Option<((u32, u32), (i32, i32))> {
+    let (ax, ay, aw, ah) = area;
+    if aw == 0 || ah == 0 || (outer.0 <= aw && outer.1 <= ah) {
+        return None;
+    }
+    let (ow, oh) = (outer.0.min(aw), outer.1.min(ah));
+    let frame = (outer.0.saturating_sub(inner.0), outer.1.saturating_sub(inner.1));
+    let size = (ow.saturating_sub(frame.0), oh.saturating_sub(frame.1));
+    Some((size, (ax + ((aw - ow) / 2) as i32, ay + ((ah - oh) / 2) as i32)))
+}
+
+/// The configured 1240 × 820 (plus the title bar) is taller than some screens' work area, and
+/// Windows then puts the window's bottom behind the taskbar, where the toasts appear: on the
+/// 9800X3D's 3440 × 1440 display at 175 % (1966 × 775 logical work area, 2026-12-21) the "已经取消
+/// 重启" toast never showed; 1920 × 1080 at 125 % leaves 816. So at start the window shrinks to the
+/// work area and is centred in it, lowering the configured minimum size if even that doesn't fit.
+/// The window is created hidden (tauri.conf.json `visible: false`) and shown after this: shrinking
+/// and moving it once it was on screen left pieces of the old picture in the WebView there.
+fn fit_main_window(app: &tauri::App) {
+    let Some(w) = app.get_webview_window("main") else { return };
+    let (Ok(Some(m)), Ok(outer), Ok(inner)) = (w.current_monitor(), w.outer_size(), w.inner_size()) else { return };
+    let a = m.work_area();
+    let area = (a.position.x, a.position.y, a.size.width, a.size.height);
+    let Some((size, pos)) = fit_window((outer.width, outer.height), (inner.width, inner.height), area) else { return };
+    if let Some(c) = app.config().app.windows.iter().find(|c| c.label == "main") {
+        let min = |v: Option<f64>| v.map_or(0, |x| (x * m.scale_factor()).round() as u32);
+        let (mw, mh) = (min(c.min_width), min(c.min_height));
+        if mw > size.0 || mh > size.1 {
+            let _ = w.set_min_size(Some(tauri::PhysicalSize::new(mw.min(size.0), mh.min(size.1))));
+        }
+    }
+    let _ = w.set_size(tauri::PhysicalSize::new(size.0, size.1));
+    let _ = w.set_position(tauri::PhysicalPosition::new(pos.0, pos.1));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // first, before anything is created: what an elevated RigWise and its installers make belongs to
@@ -1989,6 +2029,9 @@ pub fn run() {
             ring0_resume,
         ])
         .setup(|app| {
+            // first: the window stays hidden until it fits the screen
+            fit_main_window(app);
+            tray::show(app.handle());
             tray::create(app.handle())?;
             instance::listen(app.handle());
             // the installer asks a running RigWise to quit before it replaces it
@@ -2033,6 +2076,22 @@ pub fn run() {
 /// Real scans on this PC (read-only). Run with: cargo test --lib live -- --ignored --nocapture
 #[cfg(test)]
 mod code_tests {
+    #[test]
+    fn window_fits_the_work_area() {
+        // 3440 × 1440 at 175 %: 1240 × 820 logical = 2170 × 1435 inside, plus frame (14 × 7 px
+        // borders, 56 px title bar); the work area is 3440 × 1356 (taskbar 84 px)
+        let outer = (2170 + 14, 1435 + 56 + 7);
+        let (size, pos) = super::fit_window(outer, (2170, 1435), (0, 0, 3440, 1356)).unwrap();
+        assert_eq!(size, (2170, 1356 - 63)); // the whole window, frame too, is as tall as the area
+        assert_eq!(pos, ((3440 - 2184) / 2, 0));
+        // fits already: left where Windows put it
+        assert_eq!(super::fit_window((1254, 857), (1240, 820), (0, 0, 1920, 1032)), None);
+        // a second monitor to the left, too narrow and too short
+        assert_eq!(super::fit_window((1254, 857), (1240, 820), (-1280, 100, 1200, 700)), Some(((1186, 663), (-1280, 100))));
+        // a monitor that reports no work area changes nothing
+        assert_eq!(super::fit_window((1254, 857), (1240, 820), (0, 0, 0, 0)), None);
+    }
+
     #[test]
     fn code_forms() {
         assert_eq!(super::parse_code("0x800f081f"), Some(0x800F081F));
