@@ -1599,6 +1599,7 @@
   "ℹ 压缩包没法比对签名者": "ℹ An archive can't be checked for its signer",
   "✔ 和已装的版本是同一个签名者": "✔ Same signer as the installed version",
   "ℹ 已装的版本没有数字签名（或找不到它的文件），没法比对签名者": "ℹ The installed version has no digital signature (or its file can't be found), so the signer can't be compared",
+  "✔ 签名者从“{old}”换成了“{new}”：软件作者在官网上公布过这次更换（{source}）": "✔ The signer changed from “{old}” to “{new}”: the software's author announced this change on the official website ({source})",
   "⚠ 签名者和以前不同（以前是“{old}”），你已确认可以安装这个安装包": "⚠ The signer is different from before (it used to be “{old}”); you confirmed this installer can be installed",
   "已拒绝安装：没法确认新安装包的数字签名（{detail}），也就没法和已装版本的“{old}”比对": "Installation refused: the new installer's digital signature couldn't be checked ({detail}), so it can't be compared with the installed version's “{old}”",
   "已拒绝安装：已装的版本有“{old}”的数字签名，新安装包却没有有效签名。官方网站被黑、安装包被下毒时常见这种情况": "Installation refused: the installed version has a digital signature from “{old}”, but the new installer has no valid signature. This is common when an official website is hacked and its installer poisoned",

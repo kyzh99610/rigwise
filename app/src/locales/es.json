@@ -1599,6 +1599,7 @@
   "ℹ 压缩包没法比对签名者": "ℹ En un archivo comprimido no se puede comparar el firmante",
   "✔ 和已装的版本是同一个签名者": "✔ Mismo firmante que la versión instalada",
   "ℹ 已装的版本没有数字签名（或找不到它的文件），没法比对签名者": "ℹ La versión instalada no tiene firma digital (o no se encuentra su archivo), así que no se puede comparar el firmante",
+  "✔ 签名者从“{old}”换成了“{new}”：软件作者在官网上公布过这次更换（{source}）": "✔ El firmante cambió de «{old}» a «{new}»: el autor del programa anunció este cambio en su sitio web oficial ({source})",
   "⚠ 签名者和以前不同（以前是“{old}”），你已确认可以安装这个安装包": "⚠ El firmante es distinto del anterior (antes era «{old}»); has confirmado que este instalador se puede instalar",
   "已拒绝安装：没法确认新安装包的数字签名（{detail}），也就没法和已装版本的“{old}”比对": "Instalación rechazada: no se pudo comprobar la firma digital del nuevo instalador ({detail}), así que no se puede comparar con «{old}» de la versión instalada",
   "已拒绝安装：已装的版本有“{old}”的数字签名，新安装包却没有有效签名。官方网站被黑、安装包被下毒时常见这种情况": "Instalación rechazada: la versión instalada tiene la firma digital de «{old}», pero el nuevo instalador no tiene una firma válida. Es un caso habitual cuando un sitio web oficial es hackeado y su instalador manipulado",

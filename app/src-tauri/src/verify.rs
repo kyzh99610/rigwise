@@ -38,6 +38,9 @@ pub struct SigInfo {
     pub state: SigState,
     pub signer: String,
     pub detail: String,
+    /// The signing certificate's whole subject ("CN=…, O=…, SERIALNUMBER=…, C=JP"); `subject_parts` splits it.
+    #[serde(skip)]
+    pub subject: String,
 }
 
 /// Check the Authenticode signature (works for .exe, .msi, .msix, .dll ...).
@@ -54,7 +57,7 @@ try {
     let out = match util::powershell(script, &[&path], Duration::from_secs(120)) {
         Ok(o) => o.stdout,
         Err(e) => {
-            return SigInfo { state: SigState::Unknown, signer: String::new(), detail: e };
+            return SigInfo { state: SigState::Unknown, signer: String::new(), detail: e, subject: String::new() };
         }
     };
     let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap_or_default();
@@ -72,7 +75,7 @@ fn sig_from_json(v: &serde_json::Value) -> SigInfo {
         "UnknownError" | "Error" | "" | "NotSupportedFileFormat" => SigState::Unknown,
         _ => SigState::Bad, // HashMismatch, NotTrusted, Incompatible
     };
-    SigInfo { state, signer, detail: if msg.is_empty() { status } else { msg } }
+    SigInfo { state, signer, detail: if msg.is_empty() { status } else { msg }, subject }
 }
 
 /// `authenticode` for several files in one PowerShell run (same order; empty if PowerShell fails).
@@ -103,6 +106,18 @@ ConvertTo-Json -InputObject @($out) -Compress
 /// (`CN="MICRO-STAR INTERNATIONAL CO., LTD.", O=…`, MSI Afterburner; `CN="NZXT, Inc."`), so the
 /// subject is split only at commas outside quotes; `""` inside quotes is one quote.
 fn cert_cn(subject: &str) -> String {
+    for (key, value) in subject_parts(subject) {
+        if key == "CN" {
+            return value;
+        }
+    }
+    subject.to_string()
+}
+
+/// A certificate subject as (key, value) pairs in order, split at commas outside quotes, a quoted
+/// value unquoted: `CN="Open Source Developer, Noriyuki Miyazaki", C=JP` → [("CN", "Open Source
+/// Developer, Noriyuki Miyazaki"), ("C", "JP")]. A comma inside a quoted value never starts a pair.
+pub fn subject_parts(subject: &str) -> Vec<(String, String)> {
     let mut parts = vec![String::new()];
     let mut quoted = false;
     for c in subject.chars() {
@@ -115,14 +130,15 @@ fn cert_cn(subject: &str) -> String {
             _ => parts.last_mut().unwrap().push(c),
         }
     }
-    for part in &parts {
-        if let Some(cn) = part.trim().strip_prefix("CN=") {
-            let cn = cn.trim();
-            let cn = cn.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(cn);
-            return cn.replace("\"\"", "\"");
-        }
-    }
-    subject.to_string()
+    parts
+        .iter()
+        .filter_map(|part| {
+            let (key, value) = part.split_once('=')?;
+            let value = value.trim();
+            let value = value.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(value);
+            Some((key.trim().to_string(), value.replace("\"\"", "\"")))
+        })
+        .collect()
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -240,6 +256,16 @@ mod tests {
         assert_eq!(cert_cn(r#"CN="MICRO-STAR INTERNATIONAL CO., LTD.", O="MICRO-STAR INTERNATIONAL CO., LTD.", L=New Taipei City, C=TW"#), "MICRO-STAR INTERNATIONAL CO., LTD.");
         assert_eq!(cert_cn(r#"CN="NZXT, Inc.", O="NZXT, Inc.", L=City of Industry, S=California, C=US"#), "NZXT, Inc.");
         assert_eq!(cert_cn(r#"O="A, B", CN="Say ""Hi"", Ltd.""#), r#"Say "Hi", Ltd."#);
+        // CrystalDiskMark 8.0.5's (Certum, 2024) and 9.0.3's (GlobalSign EV, 2025) certificates
+        assert_eq!(cert_cn(r#"CN="Open Source Developer, Noriyuki Miyazaki", O=Open Source Developer, L=Sapporo, S=Hokkaido, C=JP"#), "Open Source Developer, Noriyuki Miyazaki");
+        let ev = r#"CN=CrystalMark Inc., O=CrystalMark Inc., STREET="5-31-1, Minami 2-Jo Nishi", L="Sapporo, Chuo-ku", S=Hokkaido, C=JP, OID.1.3.6.1.4.1.311.60.2.1.3=JP, SERIALNUMBER=430001093727, OID.2.5.4.15=Private Organization"#;
+        let parts = super::subject_parts(ev);
+        assert!(parts.contains(&("SERIALNUMBER".to_string(), "430001093727".to_string())));
+        assert!(parts.contains(&("STREET".to_string(), "5-31-1, Minami 2-Jo Nishi".to_string())));
+        assert_eq!(parts.len(), 9);
+        // a serial number inside a quoted name is part of that name, not a field of its own
+        let fake = super::subject_parts(r#"CN="CrystalMark Inc., SERIALNUMBER=430001093727", C=JP"#);
+        assert!(!fake.iter().any(|(k, _)| k == "SERIALNUMBER"));
         // the comparison of publishers still matches names cut at the comma by the old parser
         assert!(crate::trust::same_publisher("MICRO-STAR INTERNATIONAL CO.", "MICRO-STAR INTERNATIONAL CO., LTD."));
         assert!(crate::trust::same_publisher("NZXT", "NZXT, Inc."));
