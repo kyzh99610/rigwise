@@ -3118,6 +3118,7 @@
   "内存（DIMM）": "記憶體（DIMM）",
   "CPU 风扇（CPU_FAN）": "CPU 風扇（CPU_FAN）",
   "机箱风扇 3（CHA_FAN3）": "機殼風扇 3（CHA_FAN3）",
+  "水泵（W_PUMP+）": "水泵（W_PUMP+）",
   "机箱风扇 1（CHA_FAN1）": "機殼風扇 1（CHA_FAN1）",
   "一体式水冷水泵（AIO_PUMP）": "一體式水冷水泵（AIO_PUMP）",
   "电压 {pin}": "電壓 {pin}",
