@@ -29,7 +29,7 @@
 
 ### 可选：底层传感器（PawnIO）
 
-CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风扇转速，这些数据 Windows 不让普通程序读取，需要一个内核驱动。RigWise 用的是开源、有正式签名的 [PawnIO](https://pawnio.eu/) 驱动（不会被 Windows Defender 拦截），**只在你在设置里点确认后**才会从官方 GitHub 下载，并核对 SHA-256 和数字签名。目前只读取，不写入任何硬件设置。
+CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风扇转速，这些数据 Windows 不让普通程序读取，需要一个内核驱动。RigWise 用的是开源、有正式签名的 [PawnIO](https://pawnio.eu/) 驱动（不会被 Windows Defender 拦截），**只在你在设置里点确认后**才会从官方 GitHub 下载，并核对 SHA-256 和数字签名。目前只读取，风扇、电压、频率这些设置一样都不改。唯一的例外：华硕等主板的固件会锁住风扇传感器的读取接口，RigWise 会像 Linux 和 HWiNFO 一样把这把锁解开（只是让读数能读出来，重启后固件会再锁上）。
 
 ## 多语言
 
@@ -116,7 +116,7 @@ RigWise 与文中提到的任何商业软件或硬件厂商都没有关联，相
 - **Hardware:** detailed hardware info with real measured per-core clocks, a check against hardware and firmware defects the makers have publicly confirmed (such as Intel's 13th/14th-gen Vmin shift or faulty SSD firmware), SMART/NVMe drive health, and a live monitor (per-logical-processor load, kernel/DPC time, processes, memory, GPU, disk, network, CSV logging), optionally shared with other programs through [shared memory](docs/shared-memory.md).
 - **Testing:** disk, memory and CPU benchmarks, plus stability tests (verified CPU burn-in and an in-Windows memory test).
 
-The optional low-level sensors (CPU temperature and power, power limits, SPD and live memory timings, fan speeds) use the signed, open-source PawnIO driver. It is downloaded from its official release only after you confirm, and it is used read-only.
+The optional low-level sensors (CPU temperature and power, power limits, SPD and live memory timings, fan speeds) use the signed, open-source PawnIO driver. It is downloaded from its official release only after you confirm, and it only reads: no fan, voltage or clock setting is ever changed. The one exception is the lock that some boards' firmware (ASUS) puts on the fan-sensor ports: RigWise clears it, as Linux and HWiNFO do, so the readings come through; the firmware sets it again at the next start.
 
 The interface is available in 简体中文, 繁體中文, English, 日本語, 한국어, Deutsch, Français, Español, Português (Brasil) and Русский. It follows the Windows display language by default; you can also pick one in the installer or in Settings.
 
