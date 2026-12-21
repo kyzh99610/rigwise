@@ -202,6 +202,7 @@
   "清理卸载残留": "Nettoyer les restes de désinstallation",
   "清理 {name} 留下的 {n} 项。": "Nettoyer {n} {n|élément laissé|éléments laissés} par {name}.",
   "{n} 个文件夹或快捷方式（{size}）移到回收站，需要时还能从回收站找回。": "{n} {n|dossier ou raccourci sera placé|dossiers ou raccourcis seront placés} dans la Corbeille ({size}) ; vous pourrez {n|le|les} récupérer si besoin.",
+  "{n} 个文件夹或快捷方式移到回收站，需要时还能从回收站找回。": "{n} {n|dossier ou raccourci sera placé|dossiers ou raccourcis seront placés} dans la Corbeille ; vous pourrez {n|le|les} récupérer si besoin.",
   "{n} 项注册表项、计划任务或服务先导出备份再删除，可以在“注册表”页的“备份与还原”里恢复。": "{n} {n|entrée de registre, tâche planifiée ou service est sauvegardé|entrées de registre, tâches planifiées ou services sont sauvegardés} avant suppression et peuvent être restaurés dans « Sauvegarde et restauration » de la page « Registre ».",
   "清理": "Nettoyer",
   "清理了 {n} 项，{failed} 项没清掉": "{n} {n|élément nettoyé|éléments nettoyés}, {failed} non supprimé(s)",

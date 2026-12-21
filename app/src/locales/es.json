@@ -202,6 +202,7 @@
   "清理卸载残留": "Limpiar restos de desinstalación",
   "清理 {name} 留下的 {n} 项。": "Limpiar {n} {n|elemento dejado|elementos dejados} por {name}.",
   "{n} 个文件夹或快捷方式（{size}）移到回收站，需要时还能从回收站找回。": "{n} {n|carpeta o acceso directo|carpetas o accesos directos} ({size}) {n|irá|irán} a la Papelera de reciclaje, de donde se {n|puede|pueden} recuperar si hace falta.",
+  "{n} 个文件夹或快捷方式移到回收站，需要时还能从回收站找回。": "{n} {n|carpeta o acceso directo|carpetas o accesos directos} {n|irá|irán} a la Papelera de reciclaje, de donde se {n|puede|pueden} recuperar si hace falta.",
   "{n} 项注册表项、计划任务或服务先导出备份再删除，可以在“注册表”页的“备份与还原”里恢复。": "{n} {n|entrada del registro, tarea programada o servicio se guarda|entradas del registro, tareas programadas o servicios se guardan} en una copia de seguridad antes de borrarse y se pueden restaurar en «Copia de seguridad y restauración» de la página «Registro».",
   "清理": "Limpiar",
   "清理了 {n} 项，{failed} 项没清掉": "{n} {n|elemento limpiado|elementos limpiados}, {failed} sin eliminar",

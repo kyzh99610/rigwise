@@ -1583,7 +1583,12 @@ async function cleanLeftovers(key: string) {
   const big = files.reduce((n, i) => n + i.size, 0);
   const body = [
     t("清理 {name} 留下的 {n} 项。", { name: set.name, n: picked.length }),
-    files.length ? t("{n} 个文件夹或快捷方式（{size}）移到回收站，需要时还能从回收站找回。", { n: files.length, size: fmtSize(big) }) : "",
+    // shortcuts and an empty Start-menu folder have no size: "1 folder or shortcut (0)" (WeMod, 2026-12-21)
+    files.length
+      ? big
+        ? t("{n} 个文件夹或快捷方式（{size}）移到回收站，需要时还能从回收站找回。", { n: files.length, size: fmtSize(big) })
+        : t("{n} 个文件夹或快捷方式移到回收站，需要时还能从回收站找回。", { n: files.length })
+      : "",
     reg ? t("{n} 项注册表项、计划任务或服务先导出备份再删除，可以在“注册表”页的“备份与还原”里恢复。", { n: reg }) : "",
     reg && S.settings?.restore_point && S.sys?.is_admin ? t("另外还会先创建一个系统还原点。") : "",
   ].filter(Boolean).join("\n\n");
@@ -3036,7 +3041,8 @@ function pageWinUpdate() {
         continue;
       }
       const canFix = !!f.kb && !f.store_app && !["na", "space", "policy", "upgrade"].includes(f.explain.family);
-      const isDriver = !f.kb && !f.store_app;
+      // a feature update names no KB in the history either: the 26H2 card offered 去驱动更新 (9800X3D, 2026-12-21)
+      const isDriver = !f.kb && !f.store_app && !featureUpdate(f.title);
       h += `<div class="panel fail"><div class="toolbar" style="margin:0 0 6px"><div class="grow"><div class="name">${esc(f.title)}</div>
           <div class="meta">${esc(f.date)} · ${esc(t("失败 {n} 次", { n: f.attempts }))}${f.store_app ? ` · ${esc(t("Microsoft Store 应用"))}` : ""}</div></div>
           ${f.store_app ? `<button class="btn sm" data-act="settings-page" data-id="store-updates">${esc(t("去 Microsoft Store 更新"))}</button>` : ""}
