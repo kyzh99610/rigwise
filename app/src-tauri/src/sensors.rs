@@ -991,6 +991,20 @@ fn emi_kind(name: &str) -> Option<Emi> {
     }
 }
 
+/// Which core each energy-meter counter `RAPL_Package0_Core<n>_CORE` belongs to, given the logical
+/// processors as (id, core). Windows names them in one of two ways: after the core's number (9700X,
+/// 8 cores with SMT: Core0..Core7, a busy loop pinned to LP 14 raised Core7, one on LP 6 Core3) or
+/// after the core's first logical processor (9800X3D, Windows 11 25H2 build 26200, 2026-12-20:
+/// Core0, Core2 … Core14; a loop pinned to LP 2 or LP 3 raised Core2, LP 6 or 7 Core6, LP 14 Core14;
+/// the 7950X3D's list had Core28 too). Read as core numbers, the 9800X3D's Core2 went to core 2 and
+/// cores 4–7 got nothing. A number at or past the core count can only be a logical processor's, so
+/// the counters are read that way as soon as one is; without SMT both readings are the same.
+fn emi_core_owner(numbers: &[u32], lps: &[(u32, u32)]) -> HashMap<u32, u32> {
+    let cores = lps.iter().map(|l| l.1).collect::<std::collections::HashSet<_>>().len();
+    let by_lp = numbers.iter().any(|&n| n as usize >= cores);
+    numbers.iter().filter_map(|&n| Some((n, if by_lp { lps.iter().find(|l| l.0 == n)?.1 } else { n }))).collect()
+}
+
 impl Sampler {
     fn new(clocks: Arc<Mutex<HashMap<u32, u32>>>) -> Self {
         let mut q = pdh::Query::new();
@@ -1099,6 +1113,8 @@ impl Sampler {
         } else {
             tr!("来自 Windows 的能耗计数器（CPU 的 RAPL），不需要管理员权限")
         };
+        let numbers: Vec<u32> = emi.iter().filter_map(|(n, _)| if let Some(Emi::Core(c)) = emi_kind(n) { Some(c) } else { None }).collect();
+        let owner = emi_core_owner(&numbers, &snap.lps.iter().map(|l| (l.id, l.core)).collect::<Vec<_>>());
         for (name, mw) in emi {
             let w = mw / 1000.0;
             let gt = emi_kind(name) == Some(Emi::Graphics);
@@ -1111,10 +1127,8 @@ impl Sampler {
                 Some(Emi::Package) if !have_ring0 => self.push(r, "cpu_pwr", g, &tr!("CPU 封装功耗"), "W", w, &note),
                 Some(Emi::Cores) if !have_ring0 => self.push(r, "cpu_pwr_cores", g, &tr!("核心功耗"), "W", w, &note),
                 Some(Emi::Graphics) if !have_ring0 => self.push(r, "cpu_pwr_gt", g, &tr!("核显功耗"), "W", w, &note),
-                Some(Emi::Core(core)) => {
-                    // the counter is named after the core's number (Windows' core order), not its first
-                    // logical processor: on the 9700X (8 cores, SMT) they are Core0..Core7, and a busy loop
-                    // pinned to LP 14 raised Core7, one on LP 6 raised Core3
+                Some(Emi::Core(n)) => {
+                    let Some(&core) = owner.get(&n) else { continue };
                     for row in snap.lps.iter_mut().filter(|l| l.core == core && l.power.is_none()) {
                         row.power = Some(w);
                     }
@@ -2140,6 +2154,26 @@ mod tests {
         assert_eq!(emi_kind("_Total"), None);
         assert_eq!(emi_kind("RAPL_Package1_PKG"), None);
         assert_eq!(emi_kind("RAPL_Package0_DRAM"), None);
+    }
+
+    #[test]
+    fn energy_meter_core_numbers() {
+        use super::emi_core_owner;
+        // 8 cores with SMT: logical processors 2k and 2k + 1 are core k
+        let smt: Vec<(u32, u32)> = (0..16).map(|lp| (lp, lp / 2)).collect();
+        // 9700X: Core0..Core7, named after the core
+        let by_core: Vec<u32> = (0..8).collect();
+        let m = emi_core_owner(&by_core, &smt);
+        assert_eq!((m[&3], m[&7], m.len()), (3, 7, 8));
+        // 9800X3D: Core0, Core2 … Core14, named after the core's first logical processor
+        let by_lp: Vec<u32> = (0..8).map(|c| c * 2).collect();
+        let m = emi_core_owner(&by_lp, &smt);
+        assert_eq!((m[&0], m[&2], m[&6], m[&14], m.len()), (0, 1, 3, 7, 8));
+        // without SMT both namings are the same
+        let one: Vec<(u32, u32)> = (0..8).map(|c| (c, c)).collect();
+        assert_eq!(emi_core_owner(&by_core, &one)[&5], 5);
+        // a number that names no logical processor is dropped, not guessed
+        assert_eq!(emi_core_owner(&[0, 2, 40], &smt).get(&40), None);
     }
 
     #[test]
