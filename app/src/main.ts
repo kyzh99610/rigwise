@@ -19,7 +19,7 @@ type InstalledApp = { name: string; version: string; publisher: string; location
 // staged: apps whose own updater already downloaded a version at least as new as winget's (switched to when the app is closed)
 type StagedApp = { id: string; name: string; installed: string; staged: string; available: string };
 // unchanged: offers whose installer ran before and left the program at its version (winget's number isn't the program's)
-type UnchangedApp = { id: string; name: string; available: string; installed: string; date: string; kind?: "google" };
+type UnchangedApp = { id: string; name: string; available: string; installed: string; date: string; kind?: "google" | "deny" };
 /** apps.rs `NewMajor`: a newer major version winget keeps as its own package (Python 3.15 next to 3.14). */
 type NewMajor = { id: string; family: string; name: string; version: string; series: string; old_series: string; old_name: string; old_version: string; scope: string; x86: boolean; key_name: string };
 // relaunch: browsers whose new version is installed but runs only once they are opened again
@@ -2301,6 +2301,8 @@ function pageApps() {
   for (const x of a.unchanged ?? [])
     h += `<div class="note info">${esc(x.kind === "google"
       ? t("{name}：winget 写着有新版本 {available}，但这是 Google 更新程序（这台电脑上装着的就是 {available}）自己的版本号，不是 {name} 的。{name} 由 Google 更新程序自动保持最新，它登记的版本 {installed} 就是装着的这个。所以没有列在上面。", { name: x.name, available: x.available, installed: x.installed })
+      : x.kind === "deny"
+      ? t("{name}：winget 有新版本 {available}，但厂商在 winget 清单里写明不能用 winget 更新它（{date} 试过：它的安装程序在已经装着旧版时不会静默更新）。请打开 {name}，用它自己的更新功能，或从厂商官网下载安装程序。所以没有列在上面，winget 的版本号变了会再试。", { name: x.name, available: x.available, date: x.date })
       : t("{name}：winget 写着有新版本 {available}，但 {date} 装过一次以后还是 {installed}：它的安装程序装上的总是厂商现在的版本，也就是已经装着的这个，winget 的版本号不是这个软件自己的。所以没有列在上面，winget 的版本号变了会再提示。", { name: x.name, available: x.available, date: x.date, installed: x.installed }))}</div>`;
   for (const m of a.new_majors ?? []) h += newMajorHtml(m);
   for (const x of a.relaunch ?? [])
