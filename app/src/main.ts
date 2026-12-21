@@ -2391,7 +2391,8 @@ function leftoversHtml(busy: boolean) {
         ? t("清理了 {n} 项，{failed} 项没清掉：{errors}", { n: res.done, failed: res.failed, errors: res.messages.slice(0, 3).join(t("；")) })
         : t("清理了 {n} 项", { n: res.done });
       const extra = [res.recycled ? t("文件夹和快捷方式在回收站里，还能找回。") : "", res.backup ? t("注册表项和计划任务的备份在“注册表”页，可以还原。") : ""].filter(Boolean).join(" ");
-      h += `<div class="note ${res.failed ? "warn" : "ok"}">${esc(msg)}${extra ? ` ${esc(extra)}` : ""}</div>`;
+      // "。" ends the count's sentence before the notes (". " in English: it read "Cleaned up 2 items The folders …")
+      h += `<div class="note ${res.failed ? "warn" : "ok"}">${esc(msg)}${extra ? `${esc(t("。"))}${esc(extra)}` : ""}</div>`;
     }
     if (!set.items.length) {
       h += `<div class="muted">${esc(res ? t("已经清理干净了。") : t("没有找到残留：它的卸载程序清理干净了。"))}</div></div>`;
