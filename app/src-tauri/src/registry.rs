@@ -303,10 +303,22 @@ fn scan_app_paths(out: &mut Vec<RegIssue>) {
                 continue;
             }
             if let PathState::Missing(m) = check_command(&exe, wow) {
+                if inside_windows(&m, &util::windir()) {
+                    continue;
+                }
                 out.push(issue("app_paths", format!("{}\\{}\\{}", hive_name(h), path, name), None, name, m));
             }
         }
     }
+}
+
+/// A missing program inside the Windows folder is Windows' own entry, which its servicing writes
+/// and keeps: 26H2 registered `ShellMcpServers.Packaging.exe` in `SystemApps\MicrosoftWindows.
+/// Client.Core_cw5n1h2txyewy` (both App Paths views, owner SYSTEM like any program's key) before
+/// that file reached the 9800X3D (2026-12-21), and the registry page offered to delete both keys.
+fn inside_windows(path: &str, windir: &str) -> bool {
+    let dir = windir.trim_end_matches('\\');
+    !dir.is_empty() && path.len() > dir.len() + 1 && path.is_char_boundary(dir.len()) && path[..dir.len()].eq_ignore_ascii_case(dir) && path.as_bytes()[dir.len()] == b'\\'
 }
 
 fn scan_applications(out: &mut Vec<RegIssue>) {
@@ -975,6 +987,20 @@ pub fn restore(name: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_own_app_paths_are_left_alone() {
+        let w = r"C:\Windows";
+        assert!(inside_windows(r"C:\WINDOWS\SystemApps\MicrosoftWindows.Client.Core_cw5n1h2txyewy\ShellMcpServers.Packaging.exe", w));
+        assert!(inside_windows(r"c:\windows\system32\foo.exe", r"C:\Windows\"));
+        assert!(!inside_windows(r"C:\Windows2\foo.exe", w));
+        assert!(!inside_windows(r"C:\Windows", w));
+        assert!(!inside_windows(r"C:\Program Files\Foo\foo.exe", w));
+        assert!(!inside_windows(r"D:\Windows\foo.exe", w));
+        assert!(!inside_windows(r"C:\Win", w));
+        assert!(!inside_windows(r"C:\Wi你好", w));
+        assert!(!inside_windows(r"C:\Windows\foo.exe", ""));
+    }
 
     /// Read-only: which HKLM keys of the kinds the registry and uninstall pages delete the check
     /// before an elevated delete would refuse (others may change them, or a link is in them).
