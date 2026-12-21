@@ -142,6 +142,78 @@ impl Smbus {
         }
         self.xfer(&[addr as u64, I2C_WRITE, 0x0B, P_BYTE_DATA, page as u64], 0).map(|_| ())
     }
+
+    /// DDR5 PMIC (JESD301, at 0x48–0x4F): set the ADC control register R30 (enable, channel, update
+    /// rate). The only PMIC register ever written, and always put back: the voltage settings
+    /// (R21–R2B) are never touched, which matters because overclocking modules leave their PMIC in
+    /// programmable mode, where a write there changes the voltage at once.
+    fn pmic_adc_control(&self, addr: u8, value: u8) -> Result<(), u32> {
+        if !(0x48..=0x4F).contains(&addr) {
+            return Err(87);
+        }
+        self.xfer(&[addr as u64, I2C_WRITE, PMIC_ADC_CONTROL as u64, P_BYTE_DATA, value as u64], 0).map(|_| ())
+    }
+}
+
+/// The PMIC's ADC control register (R30) and its reading (R31).
+const PMIC_ADC_CONTROL: u8 = 0x30;
+const PMIC_ADC_READ: u8 = 0x31;
+
+/// What a DDR5 module's PMIC (JESD301 PMIC5100, at 0x48 + the hub's ID) measures with its ADC, in
+/// volts: VDD (channel 0), VDDQ (2) and VPP (3), 15 mV a step; HWiNFO names them SWA / SWB / SWC.
+/// The voltage setting registers (R21 / R25 / R27) are not used: their 5 mV steps from 0.8 V reach
+/// only 1.435 V, and how overclocking PMICs encode more is not public. Checked on the 9800X3D's two
+/// Corsair CMP64GX5M2B6000Z30 (Richtek PMIC, JEP106 8A 8C in R3C/R3D and in SPD bytes 198–199;
+/// 2026-12-21, elevated) against HWiNFO 8.60 at the same time: VDD 1.395 (R21 = 0xF0 = 1.400 V,
+/// EXPO 1.40 V), VDDQ 1.410, VPP 1.800 V in both, as were channel 5 (5 V input, 70 mV a step) 5.110
+/// and channels 8 / 9 (the 1.8 V / 1.0 V LDOs) 1.800 / 0.975–1.005. After a channel switch R31 showed
+/// the old channel for up to 1.4 ms (R30's update rate 1 ms), so the wait is twice the update rate.
+/// Another program on that PC (ASUS's, iCUE wasn't installed) switched the channel between reads too.
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct PmicVolts {
+    /// the PMIC's maker (JEP106 from R3C / R3D)
+    pub maker: String,
+    pub vdd: Option<f64>,
+    pub vddq: Option<f64>,
+    pub vpp: Option<f64>,
+}
+
+impl Smbus {
+    /// The PMIC of the DDR5 module whose hub answers at `hub` (0x50–0x57); the caller holds the
+    /// SMBus lock. R30 is put back to what it was, whatever happens in between.
+    pub fn pmic_volts(&self, hub: u8) -> Option<PmicVolts> {
+        if !(0x50..=0x57).contains(&hub) {
+            return None;
+        }
+        let a = hub - 8;
+        let (bank, code) = (self.read_byte(a, 0x3C).ok()?, self.read_byte(a, 0x3D).ok()?);
+        if bank == code && (bank == 0 || bank == 0xFF) {
+            return None;
+        }
+        let orig = self.read_byte(a, PMIC_ADC_CONTROL).ok()?;
+        let wait = std::time::Duration::from_millis(2 << (orig & 3));
+        let read = |ch: u8, lo: f64, hi: f64| -> Option<f64> {
+            self.pmic_adc_control(a, 0x80 | ch << 3 | (orig & 3)).ok()?;
+            std::thread::sleep(wait);
+            let v = self.read_byte(a, PMIC_ADC_READ).ok()? as f64 * 0.015;
+            (lo..=hi).contains(&v).then(|| (v * 1000.0).round() / 1000.0)
+        };
+        let (vdd, vddq, vpp) = (read(0, 0.8, 2.6), read(2, 0.8, 2.6), read(3, 1.5, 3.0));
+        let _ = self.pmic_adc_control(a, orig);
+        Some(PmicVolts { maker: jedec_maker(bank, code), vdd, vddq, vpp })
+    }
+}
+
+/// Every DDR5 module's PMIC readings (nothing when the bus is busy).
+fn fill_pmic(mods: &mut [Spd]) {
+    if !mods.iter().any(|m| m.kind == "DDR5") {
+        return;
+    }
+    let Ok(bus) = Smbus::open() else { return };
+    let Some(_l) = BusLock::take(ring0::LOCK_SMBUS, 1000) else { return };
+    for m in mods.iter_mut().filter(|m| m.kind == "DDR5") {
+        m.pmic = bus.pmic_volts(m.addr);
+    }
 }
 
 // ------------------------------------------------------------------ raw read
@@ -426,6 +498,8 @@ pub struct Spd {
     pub jedec: Option<Profile>,
     pub profiles: Vec<Profile>,
     pub thermal_sensor: bool,
+    /// DDR5: what the module's PMIC measures (`Smbus::pmic_volts`), read with `modules`
+    pub pmic: Option<PmicVolts>,
     pub crc_ok: Option<bool>,
     pub note: String,
 }
@@ -497,6 +571,13 @@ pub fn jedec_maker(bank: u8, code: u8) -> String {
         0x073E => tk!("Gloway 光威"),
         0x0805 => tk!("KingBank 金百达"),
         0x0A10 => tk!("CXMT 长鑫"),
+        // DDR5 PMIC and SPD hub makers (names from OpenOCD's copy of JEP106)
+        0x0A0C => tk!("Richtek 立锜"),
+        0x0423 => tk!("Renesas 瑞萨"),
+        0x0033 => tk!("IDT（瑞萨）"),
+        0x0B2A => "Monolithic Power Systems",
+        0x0B10 => tk!("Anpec 茂达"),
+        0x0017 => "Texas Instruments",
         _ => "",
     };
     if name.is_empty() { tr!("厂商代码 {id}", id = format!("{:02X}{:02X}", bank & 0x7F, code & 0x7F)) } else { crate::i18n::t(name) }
@@ -866,15 +947,19 @@ static CACHE: Mutex<Option<Vec<Raw>>> = Mutex::new(None);
 pub fn modules(refresh: bool) -> Result<Vec<Spd>, String> {
     if !refresh {
         if let Some(c) = CACHE.lock().ok().and_then(|g| g.clone()) {
-            return Ok(c.iter().map(decode).collect());
+            let mut out: Vec<Spd> = c.iter().map(decode).collect();
+            fill_pmic(&mut out);
+            return Ok(out);
         }
     }
     let bus = Smbus::open()?;
     let raw = read_raw(&bus)?;
-    let out: Vec<Spd> = raw.iter().map(decode).collect();
+    let mut out: Vec<Spd> = raw.iter().map(decode).collect();
+    drop(bus);
     if let Ok(mut g) = CACHE.lock() {
         *g = Some(raw);
     }
+    fill_pmic(&mut out);
     Ok(out)
 }
 
@@ -882,6 +967,8 @@ pub fn modules(refresh: bool) -> Result<Vec<Spd>, String> {
 pub struct DimmTemps {
     bus: Smbus,
     slots: Vec<(String, String, u8, bool)>, // id (slot guessed from the address), label, SPD address, DDR5
+    /// DDR5 modules whose PMIC answered: id, label, SPD hub address
+    pmics: Vec<(String, String, u8)>,
 }
 
 impl DimmTemps {
@@ -893,10 +980,20 @@ impl DimmTemps {
         crate::hw::name_spd_slots(&mut named, &crate::hw::memory_modules());
         let slots: Vec<(String, String, u8, bool)> =
             mods.iter().zip(&named).filter(|(m, _)| m.thermal_sensor).map(|(m, n)| (m.slot.clone(), n.slot.clone(), m.addr, m.kind == "DDR5")).collect();
-        if slots.is_empty() {
+        let pmics: Vec<(String, String, u8)> = mods.iter().zip(&named).filter(|(m, _)| m.pmic.is_some()).map(|(m, n)| (m.slot.clone(), n.slot.clone(), m.addr)).collect();
+        if slots.is_empty() && pmics.is_empty() {
             return Err(tr!("内存条没有温度传感器"));
         }
-        Ok(DimmTemps { bus: Smbus::open()?, slots })
+        Ok(DimmTemps { bus: Smbus::open()?, slots, pmics })
+    }
+
+    /// (id, label, readings) per DDR5 module with a PMIC
+    pub fn read_pmic(&self) -> Vec<(String, String, PmicVolts)> {
+        if self.pmics.is_empty() {
+            return vec![];
+        }
+        let Some(_l) = BusLock::take(ring0::LOCK_SMBUS, 300) else { return vec![] };
+        self.pmics.iter().filter_map(|(id, label, addr)| Some((id.clone(), label.clone(), self.bus.pmic_volts(*addr)?))).collect()
     }
 
     /// (id, label, °C) per module with a sensor
@@ -960,6 +1057,75 @@ pub fn dump() -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Every ADC channel of every PMIC (R30 set, R31 read twice 10 ms later, R30 put back), five
+    /// rounds a second apart, elevated: cargo test --lib live_pmic_adc -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_pmic_adc() {
+        let bus = Smbus::open().unwrap();
+        for round in 0..5 {
+            {
+                let _l = BusLock::take(ring0::LOCK_SMBUS, 3000).unwrap();
+                for a in 0x48u8..=0x4F {
+                    let Ok(orig) = bus.read_byte(a, PMIC_ADC_CONTROL) else { continue };
+                    let mut line = vec![];
+                    for sel in 0u8..=9 {
+                        let v = 0x80 | sel << 3 | (orig & 0x03);
+                        if bus.pmic_adc_control(a, v).is_err() {
+                            line.push(format!("{sel}:w!"));
+                            continue;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                        let r1 = bus.read_byte(a, PMIC_ADC_READ).ok();
+                        let r2 = bus.read_byte(a, PMIC_ADC_READ).ok();
+                        line.push(format!("{sel}:{:02X?}/{:02X?}", r1, r2));
+                    }
+                    let back = bus.pmic_adc_control(a, orig);
+                    println!("round {round} pmic {a:#04X} R30 {orig:02X} -> {} (back {:?}, now {:02X?})", line.join(" "), back, bus.read_byte(a, PMIC_ADC_CONTROL).ok());
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        crate::ring0::clean_exit();
+    }
+
+    /// What the hardware page and the monitor get from the PMICs, five times a second apart, elevated:
+    /// cargo test --lib live_pmic -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_pmic() {
+        for m in modules(true).unwrap() {
+            println!("{} {} {:?}", m.slot, m.part, m.pmic);
+        }
+        let d = DimmTemps::new().unwrap();
+        for _ in 0..5 {
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+            println!("{t} {:?}", d.read_pmic());
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        crate::ring0::clean_exit();
+    }
+
+    /// Read-only dump of every DDR5 PMIC's host registers 0x00–0x3F (PMIC at 0x48 + the hub's ID),
+    /// elevated: cargo test --lib live_pmic_regs -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_pmic_regs() {
+        // (see live_pmic_adc for the measured voltages)
+        let bus = Smbus::open().unwrap();
+        {
+            let _l = BusLock::take(ring0::LOCK_SMBUS, 3000).unwrap();
+            for a in 0x48u8..=0x4F {
+                let Ok(first) = bus.read_byte(a, 0x3C) else { continue };
+                let regs: Vec<String> = (0u8..0x40).map(|r| bus.read_byte(a, r).map(|v| format!("{v:02X}")).unwrap_or("--".into())).collect();
+                println!("pmic {a:#04X} (R3C {first:02X}):");
+                for (i, row) in regs.chunks(16).enumerate() {
+                    println!("  {:02X}: {}", i * 16, row.join(" "));
+                }
+            }
+        }
+        crate::ring0::clean_exit();
+    }
     use super::*;
 
     #[test]

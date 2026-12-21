@@ -4139,6 +4139,7 @@ type SpdProfile = {
 type Spd = {
   addr: number; slot: string; kind: string; module_type: string; size_mb: number; ranks: number; die: string; maker: string; part: string; serial: string;
   date: string; dram_maker: string; dram_stepping: string; die_rev: string; chip_guess: string; jedec: SpdProfile | null; profiles: SpdProfile[]; thermal_sensor: boolean;
+  pmic: { maker: string; vdd: number | null; vddq: number | null; vpp: number | null } | null;
   crc_ok: boolean | null; note: string;
 };
 type Timings = {
@@ -4817,6 +4818,12 @@ function memRing0(r: Ring0Hw) {
         ${kv(t("生产日期"), esc([...new Set(list.map((y) => y.date))].join(" / ")))}
         ${kv(t("序列号"), esc(list.map((y) => y.serial).filter((v) => v && v !== "00000000").join(" / ")))}
         ${kv(t("温度传感器"), x.thermal_sensor ? esc(t("有（实时监控页可看内存温度）")) : "")}
+        ${kv(t("电源管理芯片（PMIC）"), esc(x.pmic?.maker ?? ""))}
+        ${kv(t("内存电压（PMIC 实测）"), esc(list.filter((y) => y.pmic).map((y) => {
+          const p = y.pmic!;
+          const rails = ([["VDD", p.vdd], ["VDDQ", p.vddq], ["VPP", p.vpp]] as [string, number | null][]).filter(([, v]) => v != null).map(([n, v]) => `${n} ${(v as number).toFixed(3)} V`).join(" · ");
+          return many ? `${y.slot}: ${rails}` : rails;
+        }).filter(Boolean).join(t("；"))))}
       </div>
       ${x.chip_guess ? `<div class="meta">${esc(t("颗粒推测：{guess}", { guess: x.chip_guess }))}</div>` : ""}
       ${x.note ? `<div class="note warn" style="margin:8px 0 0">${esc(x.note)}</div>` : ""}
@@ -4826,6 +4833,7 @@ function memRing0(r: Ring0Hw) {
     </div>`;
   }
   if (r.spd.length) h += `<p class="muted small">${esc(t("JEDEC 是标准默认值（不开 XMP 时用的）；XMP / EXPO 是厂家标的超频档。时序按 JEDEC 规定的方法从纳秒换算成周期。"))}</p>`;
+  if (r.spd.some((x) => x.pmic)) h += `<p class="muted small">${esc(t("DDR5 内存条自带电源管理芯片（PMIC），电压是它自己测的：VDD 是颗粒核心电压，VDDQ 是数据接口电压（XMP / EXPO 标的电压一般指这两个），VPP 通常是 1.8 V。读的时候会切换一下它的测量通道，读完马上切回去，不改任何电压设置。"))}</p>`;
   if (r.spd.some((x) => x.dram_stepping)) h += `<p class="muted small">${esc(t("颗粒版本是内存条厂商写进 SPD 的“DRAM Stepping”字节，按字母读（0x41 = A），HWiNFO 显示的也是它。这一项是选填的，偶尔也有厂商写错；没写的内存条就不显示。"))}</p>`;
   return h;
 }
@@ -5345,7 +5353,7 @@ function stressSensors() {
   if (!s || !H.stressKind) return "";
   const rd = (k: string) => s.readings.find((x) => x.key === k);
   if (H.stressKind === "mem") {
-    const d = s.readings.filter((x) => x.key.startsWith("dimm_"));
+    const d = s.readings.filter((x) => x.key.startsWith("dimm_") && x.unit === "°C"); // the PMIC voltages share the prefix
     return d.length ? `<div class="metrics">${d.map((x) => metric(x.label, `${fx(x.value)} °C`, `<div class="meta ${x.max >= 55 ? "warn-text" : ""}">${esc(x.max >= 55 ? t("最高 {v}，偏热，容易出错", { v: `${fx(x.max)} °C` }) : t("最高 {v}", { v: `${fx(x.max)} °C` }))}</div>`)).join("")}</div>` : "";
   }
   const ct = rd("cpu_temp") ?? rd("cpu_tctl"), m = rd("cpu_t_max"), p = rd("cpu_pwr"), lim = rd("cpu_lim");

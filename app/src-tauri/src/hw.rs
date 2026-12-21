@@ -2259,6 +2259,12 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         }
         v.extend(x.jedec.iter().map(prof));
         v.extend(x.profiles.iter().map(prof));
+        if let Some(p) = &x.pmic {
+            let rails: Vec<String> = [("VDD", p.vdd), ("VDDQ", p.vddq), ("VPP", p.vpp)].iter().filter_map(|(n, v)| v.map(|v| format!("{n} {v:.3} V"))).collect();
+            if !rails.is_empty() {
+                v.push(tr!("PMIC（{maker}）实测 {rails}", maker = p.maker, rails = rails.join(" · ")));
+            }
+        }
         line(&format!("SPD {}", x.slot), &v.join(&tr!("；")));
     }
     if let Some(t) = &h.ring0.timings {

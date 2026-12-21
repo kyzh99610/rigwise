@@ -661,6 +661,7 @@ struct Ring0Mon {
     why: String,
     last_hwm: superio::Sample,
     last_dimms: Vec<(String, String, f64)>,
+    last_pmic: Vec<(String, String, spd::PmicVolts)>,
     fan_err: String,
     /// failed attempts to open the Super I/O
     fan_tries: u32,
@@ -1810,11 +1811,19 @@ impl Sampler {
             }
         }
         if let Some(d) = &self.r0.dimms {
-            if self.tick % 5 == 1 || self.r0.last_dimms.is_empty() {
+            if self.tick % 5 == 1 || self.r0.last_dimms.is_empty() && self.r0.last_pmic.is_empty() {
                 self.r0.last_dimms = d.read();
+                self.r0.last_pmic = d.read_pmic();
             }
             for (id, slot, t) in self.r0.last_dimms.clone() {
                 self.push(&mut r, &format!("dimm_{id}"), &tr!("内存"), &tr!("内存条 {slot} 温度", slot), "°C", t, "");
+            }
+            for (id, slot, p) in self.r0.last_pmic.clone() {
+                for (key, rail, v) in [("vdd", "VDD", p.vdd), ("vddq", "VDDQ", p.vddq), ("vpp", "VPP", p.vpp)] {
+                    if let Some(v) = v {
+                        self.push(&mut r, &format!("dimm_{id}_{key}"), &tr!("内存"), &tr!("内存条 {slot} {rail} 电压", slot, rail), "V", v, "");
+                    }
+                }
             }
         }
 
