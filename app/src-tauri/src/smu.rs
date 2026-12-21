@@ -724,9 +724,13 @@ fn floats(cells: &[u64]) -> Vec<f32> {
 /// Ask the SMU for a fresh copy of the table, then read `cells` 8-byte cells of it. The PCI mutex is
 /// held for both: the SMU mailbox sits behind the same PCI index/data pair other tools use.
 fn read_table(m: &Module, cells: usize, wait_ms: u32) -> Result<Vec<f32>, String> {
-    let _l = BusLock::take(ring0::LOCK_PCI, wait_ms).ok_or_else(|| tr!("PCI 总线正被其他程序占用"))?;
-    m.call("ioctl_update_pm_table", &[], 0).map_err(ring0::err_text)?;
-    let v = m.call("ioctl_read_pm_table", &[], cells.clamp(1, PAGE_CELLS)).map_err(ring0::err_text)?;
+    read_table_typed(m, cells, wait_ms).map_err(|e| e.text)
+}
+
+fn read_table_typed(m: &Module, cells: usize, wait_ms: u32) -> Result<Vec<f32>, OpenErr> {
+    let _l = BusLock::take(ring0::LOCK_PCI, wait_ms).ok_or_else(OpenErr::busy)?;
+    m.call("ioctl_update_pm_table", &[], 0).map_err(|c| OpenErr::retry(ring0::err_text(c)))?;
+    let v = m.call("ioctl_read_pm_table", &[], cells.clamp(1, PAGE_CELLS)).map_err(|c| OpenErr::retry(ring0::err_text(c)))?;
     Ok(floats(&v))
 }
 
@@ -751,32 +755,66 @@ pub struct SmuMon {
 /// to reach the real package power, so the live monitor leaves PPT out for this long after opening.
 const PPT_SETTLE: std::time::Duration = std::time::Duration::from_secs(8);
 
+/// Why the table couldn't be opened.
+#[derive(Debug)]
+pub struct OpenErr {
+    pub text: String,
+    /// another program holds the PCI lock right now
+    pub busy: bool,
+    /// a request the driver or the SMU refused this time: worth another try later. The 9800X3D PC
+    /// got "error code 1359" from such a request at two of three starts on 2026-12-20 while the same
+    /// table read fine at the third and in the diagnostics file.
+    pub retry: bool,
+}
+
+impl OpenErr {
+    fn fixed(text: String) -> OpenErr {
+        OpenErr { text, busy: false, retry: false }
+    }
+    fn retry(text: String) -> OpenErr {
+        OpenErr { text, busy: false, retry: true }
+    }
+    fn busy() -> OpenErr {
+        OpenErr { text: tr!("PCI 总线正被其他程序占用"), busy: true, retry: true }
+    }
+}
+
 /// Open the module and find the table. AMD Zen only.
-fn open_raw() -> Result<(Arc<Module>, i64, u32, u64, u32), String> {
+fn open_raw() -> Result<(Arc<Module>, i64, u32, u64, u32), OpenErr> {
     let (vendor, family, _) = crate::msr::ident();
     if vendor != crate::msr::Vendor::Amd || !(0x17..=0x1A).contains(&family) {
-        return Err(tr!("只有锐龙（Zen）处理器有 SMU 传感器表"));
+        return Err(OpenErr::fixed(tr!("只有锐龙（Zen）处理器有 SMU 传感器表")));
     }
-    let m = ring0::module(Mod::RyzenSmu)?;
-    let code = m.call1("ioctl_get_code_name", &[]).map(|v| v as i64).map_err(ring0::err_text)?;
-    let _l = BusLock::take(ring0::LOCK_PCI, 2000).ok_or_else(|| tr!("PCI 总线正被其他程序占用"))?;
+    let m = ring0::module(Mod::RyzenSmu).map_err(OpenErr::fixed)?;
+    let code = m.call1("ioctl_get_code_name", &[]).map(|v| v as i64).map_err(|c| OpenErr::retry(ring0::err_text(c)))?;
+    let _l = BusLock::take(ring0::LOCK_PCI, 2000).ok_or_else(OpenErr::busy)?;
     let fw = m.call1("ioctl_get_smu_version", &[]).map(|v| v as u32).unwrap_or(0);
-    let r = m.call("ioctl_resolve_pm_table", &[], 2).map_err(|c| tr!("找不到 SMU 传感器表：{e}", e = ring0::err_text(c)))?;
+    let r = m.call("ioctl_resolve_pm_table", &[], 2).map_err(|c| OpenErr::retry(tr!("找不到 SMU 传感器表：{e}", e = ring0::err_text(c))))?;
     Ok((m.clone(), code, r[0] as u32, r[1], fw))
 }
 
 impl SmuMon {
-    pub fn open() -> Result<SmuMon, String> {
+    pub fn open() -> Result<SmuMon, OpenErr> {
         let (m, code, version, base, fw) = open_raw()?;
         if base == 0 {
-            return Err(tr!("SMU 没有给出传感器表的地址"));
+            return Err(OpenErr::retry(tr!("SMU 没有给出传感器表的地址")));
         }
         let Some(layout) = layout(version) else {
-            return Err(tr!("这颗处理器的 SMU 传感器表（版本 {v}）还没有核对过布局，为免显示错误的数值，先不解码；原始数据已写进底层诊断文件", v = format!("0x{version:06X}")));
+            return Err(OpenErr::fixed(tr!("这颗处理器的 SMU 传感器表（版本 {v}）还没有核对过布局，为免显示错误的数值，先不解码；原始数据已写进底层诊断文件", v = format!("0x{version:06X}"))));
         };
         let mon = SmuMon { m, code: code_name(code), version, smu_fw: smu_version_text(fw), layout, cores: physical_cores(), opened: std::time::Instant::now() };
-        // one read now: a layout that doesn't fit this CPU is refused here, not shown as numbers
-        mon.sample()?;
+        // one read now: a layout that doesn't fit this CPU is refused here, not shown as numbers. A
+        // refused request is asked once more: the hardware read may have fetched the table just before.
+        let cells = layout.size.div_ceil(8);
+        let t = match read_table_typed(&mon.m, cells, 2000) {
+            Ok(t) => t,
+            Err(e) if e.busy => return Err(e),
+            Err(_) => {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                read_table_typed(&mon.m, cells, 2000)?
+            }
+        };
+        decode(layout, &t, mon.cores).map_err(OpenErr::fixed)?;
         Ok(mon)
     }
 
@@ -809,7 +847,7 @@ pub struct PmInfo {
 
 /// One reading for 硬件信息 (limits, clocks, rail voltages).
 pub fn info() -> Result<PmInfo, String> {
-    let m = SmuMon::open()?;
+    let m = SmuMon::open().map_err(|e| e.text)?;
     // open() already read once; that first copy after a pause is a long-term average
     std::thread::sleep(std::time::Duration::from_millis(250));
     let now = m.sample()?;
@@ -826,7 +864,7 @@ pub fn dump() -> String {
     }
     let (m, code, version, base, fw) = match open_raw() {
         Ok(x) => x,
-        Err(e) => return e + "\n",
+        Err(e) => return e.text + "\n",
     };
     let mut r = format!("code_name={} ({}) smu_fw={} table_version={version:#08X} base={base:#X}\n", code, code_name(code), smu_version_text(fw));
     let known = layout(version);
@@ -1249,7 +1287,7 @@ mod tests {
                     }
                 }
             }
-            Err(e) => println!("open: {e}"),
+            Err(e) => println!("open: {}", e.text),
         }
         ring0::clean_exit();
     }

@@ -4273,6 +4273,7 @@ type Proc = {
 type Snapshot = {
   seconds: number; readings: Reading[]; lps: LpRow[]; mem: MemBreak; disks: DiskIo[]; nets: NetIo[]; gpus: NvLive[]; amd: AmdLive[]; engines: GpuEngines[];
   sys: SysCounts; procs: Proc[] | null; logging: string; log_error?: string; probing: boolean; ring0: string; ring0_state: string; fans_note: string; nvml_reopen?: boolean; smu_note: string;
+  bus_busy?: number; bus_holders?: string[];
   background: boolean;
 };
 /** Curves kept by the backend (sensors.rs `history`): 1-second slots, or 1-minute ones with their highs. */
@@ -4988,7 +4989,10 @@ function monDash(s: Snapshot) {
   const cpu = rd("cpu_util") ?? rd("cpu_total");
   if (cpu) tiles.push(tile(cpu.key, t("CPU 占用"), `${fx(cpu.value, 0)}%`, 100));
   const ct = rd("cpu_temp") ?? rd("cpu_tctl");
-  tiles.push(ct ? tile(ct.key, t("CPU 温度"), `${fx(ct.value, 0)} °C`, 100, ct.value >= 90) : tile(undefined, t("CPU 温度"), `<span class="muted small">${esc(s.ring0_state === "need_admin" ? t("需要管理员权限") : t("需要底层驱动"))}</span>`, 100));
+  // with the driver ready and no reason given, the reading is only missing for now (it said "needs the
+  // low-level driver" while HWiNFO held the PCI lock for 21 s, 9800X3D PC, 2026-12-20)
+  const why = s.bus_busy ? t("总线被占用") : s.ring0_state === "need_admin" ? t("需要管理员权限") : s.ring0_state === "ready" && !s.ring0 ? t("暂时读不到") : t("需要底层驱动");
+  tiles.push(ct ? tile(ct.key, t("CPU 温度"), `${fx(ct.value, 0)} °C`, 100, ct.value >= 90) : tile(undefined, t("CPU 温度"), `<span class="muted small">${esc(why)}</span>`, 100));
   const cp = rd("cpu_pwr");
   // without the ring-0 driver an AMD APU still reports its whole-chip power through the graphics driver
   const apu = cp ? undefined : s.amd.find((a) => a.integrated && a.power != null);
@@ -5029,7 +5033,7 @@ function monOverview(s: Snapshot) {
     if (!groups.has(r.group)) groups.set(r.group, []);
     groups.get(r.group)!.push(r);
   }
-  let h = `${monDash(s)}<div class="tbl"><table class="sensor"><tr><th>${esc(t("项目"))}</th><th>${esc(t("当前"))}</th><th>${esc(t("最低"))}</th><th>${esc(t("最高"))}</th><th>${esc(t("平均"))}</th></tr>`;
+  let h = `${monDash(s)}${busNote(s)}<div class="tbl"><table class="sensor"><tr><th>${esc(t("项目"))}</th><th>${esc(t("当前"))}</th><th>${esc(t("最低"))}</th><th>${esc(t("最高"))}</th><th>${esc(t("平均"))}</th></tr>`;
   for (const [g, rs] of groups) {
     h += `<tr class="grp-row"><td colspan="5">${esc(g)}</td></tr>`;
     for (const r of rs) {
@@ -5053,6 +5057,16 @@ function monOverview(s: Snapshot) {
   h += `</table></div>${ring0Hint(s)}${s.fans_note && !s.ring0 ? `<p class="muted small">${esc(t("主板风扇转速：{note}", { note: s.fans_note }))}</p>` : ""}${s.smu_note && !s.ring0 ? `<p class="muted small">${esc(t("SMU 传感器表：{note}", { note: s.smu_note }))}</p>` : ""}
     ${foot ? `<p class="muted small">${foot}</p>` : ""}`;
   return h;
+}
+
+/** Another monitoring program has held a bus lock for longer than the backend shows old readings on:
+ * why the CPU temperature, fan and memory rows are gone for now (empty otherwise). */
+function busNote(s: Snapshot) {
+  if (!s.bus_busy) return "";
+  const text = s.bus_holders?.length
+    ? t("另一个监控程序正占用主板总线（正在运行：{names}），CPU 温度、风扇、内存温度等底层读数已暂停 {n} 秒。它放开总线后会自动恢复；两个监控程序同时开着时会这样。", { names: s.bus_holders.join(t("、")), n: s.bus_busy })
+    : t("另一个监控程序正占用主板总线，CPU 温度、风扇、内存温度等底层读数已暂停 {n} 秒。它放开总线后会自动恢复；两个监控程序同时开着时会这样。", { n: s.bus_busy });
+  return `<div class="note info" style="margin-top:10px">${esc(text)}</div>`;
 }
 
 /** Why CPU temperature / power / fans aren't shown (empty when they are). */
