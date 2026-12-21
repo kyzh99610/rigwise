@@ -66,6 +66,8 @@ type BiosFirmware = {
 type DriverScan = {
   wu_drivers: DriverUpdate[]; wu_error: string; system_updates: WinUpdate[]; pending_restart: string[]; gpus: GpuStatus[]; problem_devices: Problem[];
   groups: DeviceGroup[]; guides: DeviceGuide[]; vendor_links: VendorLink[]; board: string; intel_offers: IntelOffer[]; amd_offers: AmdOffer[]; bios?: BiosStatus | null;
+  /** the hardware read's BIOS part judged again with the AGESA this scan learnt from the maker's notes */
+  firmware?: BiosFirmware | null;
   /** the makers' lookups that failed this time (drivers.rs `incomplete`) */
   incomplete?: string[];
 };
@@ -751,6 +753,11 @@ async function scanDrivers() {
   try {
     S.drv = await invoke<DriverScan>("scan_drivers");
     S.drvGen++;
+    // ASUS's notes named the running BIOS's AGESA: the BIOS card's fixes and the tips change with it
+    if (S.drv.firmware && H.hw) {
+      H.hw.bios = S.drv.firmware;
+      void invoke<Tip[]>("hw_tips", { overclock: H.oc }).then((tips) => { H.tips = tips; render(); }).catch(() => {});
+    }
     // the overview's header (graphics driver versions, problem devices) is read at start: a later
     // driver scan (a rescan, the one after an install) reads it again (0.8.18 review)
     if (S.drvGen > 1) void refreshSys();

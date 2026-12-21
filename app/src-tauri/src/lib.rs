@@ -516,7 +516,16 @@ struct InstallOutcome {
 async fn scan_drivers(state: State<'_, AppState>) -> Result<drivers::DriverScan, String> {
     let cache = state.drivers.clone();
     blocking(move || {
-        let r = drivers::scan(&settings::load());
+        let mut r = drivers::scan(&settings::load());
+        // the BIOS lookup may have learnt the running BIOS's AGESA from ASUS's notes: an earlier
+        // hardware read judged AMD's fixes without it
+        if let Ok(mut g) = HW.lock() {
+            if let Some(h) = g.as_mut() {
+                if bios::refresh_noted(&h.cpu, &h.board, &mut h.bios) {
+                    r.firmware = Some(h.bios.clone());
+                }
+            }
+        }
         if let Ok(mut c) = cache.lock() {
             *c = r.clone();
         }

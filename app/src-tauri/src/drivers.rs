@@ -135,6 +135,9 @@ pub struct DriverScan {
     pub amd_offers: Vec<crate::amddrv::Offer>,
     /// the BIOS card (bios.rs)
     pub bios: Option<crate::bios::BiosStatus>,
+    /// the hardware read's BIOS part judged again, when this scan learnt the running BIOS's AGESA
+    /// from the maker's notes (`bios::refresh_noted`); the window replaces its copy with it
+    pub firmware: Option<crate::bios::Firmware>,
     /// the makers' lookups that failed this time (Windows Update's search is `wu_error`): the
     /// overview mustn't say "all drivers are current" while one of them is missing
     pub incomplete: Vec<String>,

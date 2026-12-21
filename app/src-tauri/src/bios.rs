@@ -64,6 +64,10 @@ pub struct BiosStatus {
     /// why the newest version is unknown, or that this one is the newest (translated); "" when
     /// the maker publishes no version a program may read (the card explains that itself)
     pub note: String,
+    /// the AGESA the maker's release notes give the installed BIOS ("ComboAM5PI 1.3.0.1b", ASUS
+    /// only), and the BIOS version whose notes named it; empty when the notes name none
+    pub agesa_noted: String,
+    pub agesa_noted_since: String,
 }
 
 /// One BIOS file ASUS lists for a model.
@@ -74,6 +78,8 @@ struct AsusBios {
     severity: String,
     /// a Windows updater ("BIOS Update(Windows)"); otherwise a file for EZ Flash
     windows: bool,
+    /// ASUS's release notes for this version, tags removed, one line per `<br>`
+    notes: String,
 }
 
 pub fn check() -> BiosStatus {
@@ -136,6 +142,12 @@ fn asus(s: &mut BiosStatus, f: &hw::FirmwareIds) {
                 s.url = format!("https://www.asus.com/supportonly/{}/helpdesk_bios/", drivers::url_encode(&s.model.to_lowercase()));
                 s.exact = true;
                 compare(s, &list);
+                // ASUS writes no AGESA string where Windows can read it (ROG CROSSHAIR X670E EXTREME,
+                // BIOS 3902, 2026-12-20), but its notes name each AGESA update
+                if let Some((pi, since)) = asus_agesa(&list, &f.bios_version) {
+                    save_asus_noted(&AsusNoted { product: f.board_product.trim().into(), bios: f.bios_version.trim().into(), agesa: pi.clone(), since: since.clone() });
+                    (s.agesa_noted, s.agesa_noted_since) = (pi, since);
+                }
                 return;
             }
             Ok(_) => continue,
@@ -201,10 +213,138 @@ fn parse_asus(v: &serde_json::Value) -> Vec<AsusBios> {
                 date: f["ReleaseDate"].as_str().unwrap_or("").trim().replace('/', "-"),
                 severity: f["severityContentWording"].as_str().unwrap_or("").trim().to_string(),
                 windows: name.contains("windows"),
+                notes: notes_text(f["Description"].as_str().unwrap_or("")),
             });
         }
     }
     out
+}
+
+/// ASUS's HTML release notes as plain text: every tag (`<br>` mostly) ends a line.
+fn notes_text(html: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => {
+                in_tag = false;
+                out.push('\n');
+            }
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The AGESA a release note says the BIOS was updated to: "Updated AGESA to ComboAM5 PI 1.3.0.1f
+/// PatchA" → "ComboAM5PI 1.3.0.1f". Only a line that names an AGESA update counts: ASUS appends
+/// "Starting from AGESA ComboAM5 PI 1.3.0.0, ECC-UDIMM memory speed will be limited …" to the notes
+/// of older BIOS versions too (ROG CROSSHAIR X670E EXTREME 3205 / 1.2.0.3f, read 2026-12-20), and a
+/// pre-release ("ComboAM5 PI_Pre1.3.0.0") is no version AMD lists. A patch on top ("Patch A") is
+/// left out: the version it patches is what AMD's bulletins compare.
+fn agesa_in_notes(notes: &str) -> Option<String> {
+    agesa_update(notes).flatten()
+}
+
+/// `Some(Some(pi))`: the notes name the AGESA this BIOS updated to; `Some(None)`: they say the
+/// AGESA changed without a version AMD lists (a pre-release), so older notes no longer tell what
+/// runs; `None`: no AGESA update in these notes.
+fn agesa_update(notes: &str) -> Option<Option<String>> {
+    let mut changed = false;
+    for line in notes.split(['\n', '|']) {
+        let low = line.to_ascii_lowercase();
+        if !low.contains("agesa") || !low.contains("updat") || low.contains("starting from") {
+            continue;
+        }
+        changed = true;
+        let words: Vec<&str> = line.split(|c: char| c.is_whitespace() || c == '_').filter(|w| !w.is_empty()).collect();
+        for (i, w) in words.iter().enumerate() {
+            let w = w.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+            // "ComboAM5 PI 1.3.0.1b", "ComboAm5PI 1.3.0.1b", "Combo AM5 PI 1.2.0.2a" (ASUS 2023–2024)
+            let clean = |j: usize| words[j].trim_matches(|c: char| !c.is_ascii_alphanumeric());
+            let (prog, at) = if w.eq_ignore_ascii_case("pi") {
+                match i.checked_sub(1) {
+                    Some(j) => (clean(j).to_string(), j),
+                    None => continue,
+                }
+            } else if w.len() > 2 && w.to_ascii_lowercase().ends_with("pi") {
+                (w[..w.len() - 2].to_string(), i)
+            } else {
+                continue;
+            };
+            if prog.is_empty() || ["agesa", "to", "amd", "version"].iter().any(|x| prog.eq_ignore_ascii_case(x)) {
+                continue;
+            }
+            let prog = match at.checked_sub(1).map(clean) {
+                Some(c) if c.eq_ignore_ascii_case("combo") => format!("Combo{prog}"),
+                _ => prog,
+            };
+            let Some(ver) = words.get(i + 1).map(|v| v.trim_end_matches(['.', ',', ';', ')', ':'])) else { continue };
+            if pi_version(ver).is_some() {
+                return Some(Some(format!("{prog}PI {ver}")));
+            }
+        }
+    }
+    changed.then_some(None)
+}
+
+/// The AGESA ASUS's notes give the installed BIOS: its own note, else the latest older version's
+/// note that named one (a later BIOS keeps the AGESA its notes don't change), as (PI, from version).
+/// None when the list doesn't hold the installed version: an older BIOS may lie past the oldest
+/// listed one, and nothing then says which notes are missing.
+fn asus_agesa(list: &[AsusBios], installed: &str) -> Option<(String, String)> {
+    let have = ver_num(installed)?;
+    if !list.iter().any(|b| ver_num(&b.version) == Some(have)) {
+        return None;
+    }
+    let mut older: Vec<&AsusBios> = list.iter().filter(|b| ver_num(&b.version).is_some_and(|v| v <= have)).collect();
+    older.sort_by_key(|b| std::cmp::Reverse(ver_num(&b.version)));
+    // the newest note that changed the AGESA decides, also when it names no usable version
+    let pi = older.iter().find_map(|b| agesa_update(&b.notes).map(|pi| pi.map(|pi| (pi, b.version.clone()))))?;
+    pi
+}
+
+/// What ASUS's notes said about the running BIOS (`asus-agesa.json` in `util::private_dir()`), so
+/// the hardware read, which runs offline, can judge AMD's fixes by that version.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+struct AsusNoted {
+    product: String,
+    bios: String,
+    agesa: String,
+    since: String,
+}
+
+const ASUS_FILE: &str = "asus-agesa.json";
+
+fn asus_noted_path() -> Option<std::path::PathBuf> {
+    // unit tests judge by the arguments alone
+    if cfg!(test) {
+        return None;
+    }
+    util::private_dir().map(|d| d.join(ASUS_FILE))
+}
+
+fn save_asus_noted(n: &AsusNoted) {
+    let Some(p) = asus_noted_path() else { return };
+    if std::fs::read(&p).ok().and_then(|b| serde_json::from_slice::<AsusNoted>(&b).ok()).as_ref() == Some(n) {
+        return;
+    }
+    if let Ok(text) = serde_json::to_vec_pretty(n) {
+        let _ = util::write_atomic(&p, text);
+    }
+}
+
+/// ASUS's noted AGESA for this very board and BIOS version, as (PI, since, maker).
+fn asus_noted(board: &Board) -> Option<(String, String, String)> {
+    let n: AsusNoted = serde_json::from_slice(&std::fs::read(asus_noted_path()?).ok()?).ok()?;
+    asus_noted_for(&n, board)
+}
+
+fn asus_noted_for(n: &AsusNoted, board: &Board) -> Option<(String, String, String)> {
+    let same = board.maker.to_ascii_lowercase().contains("asus") && n.product.trim() == board.product.trim() && n.bios.trim() == board.bios_version.trim();
+    (same && !n.agesa.is_empty()).then(|| (n.agesa.clone(), n.since.clone(), "ASUS".to_string()))
 }
 
 /// The number in a BIOS version: "G513QY.331" → 331, "4701" → 4701, "0407" → 407.
@@ -472,12 +612,18 @@ fn bios_number(v: &str) -> Option<Vec<u32>> {
 }
 
 /// The AGESA this board's BIOS carries by its maker's release notes: (PI string, BIOS version it
-/// came with, maker). None for other boards, unknown BIOS versions and ones older than every step.
-fn noted_agesa(board: &Board) -> Option<(String, &'static str, &'static str)> {
+/// came with, maker). From `NOTED_AGESA`, else from what ASUS's BIOS list said about this very BIOS
+/// at the last driver scan (`asus_noted`). None for other boards, unknown BIOS versions and ones
+/// older than every step.
+fn noted_agesa(board: &Board) -> Option<(String, String, String)> {
+    noted_agesa_static(board).or_else(|| asus_noted(board))
+}
+
+fn noted_agesa_static(board: &Board) -> Option<(String, String, String)> {
     let maker = board.maker.to_ascii_lowercase();
     let n = NOTED_AGESA.iter().find(|n| board.product.trim() == n.product && n.makers.iter().any(|m| maker.contains(m)))?;
     let have = bios_number(&board.bios_version)?;
-    n.steps.iter().find(|(from, _)| bios_number(from).is_some_and(|f| have >= f)).map(|(from, pi)| (format!("{} {}", n.program, pi), *from, n.maker))
+    n.steps.iter().find(|(from, _)| bios_number(from).is_some_and(|f| have >= f)).map(|(from, pi)| (format!("{} {}", n.program, pi), from.to_string(), n.maker.to_string()))
 }
 
 /// Does this BIOS have the fix? `agesa` is `Board.agesa` ("ComboAm5PI 1.3.0.1d", may be empty).
@@ -779,12 +925,25 @@ pub fn firmware(cpu: &Cpu, board: &Board, sm: &[Sm]) -> Firmware {
 fn noted_fields(cpu: &Cpu, board: &Board) -> Firmware {
     match noted_agesa(board).filter(|_| cpu.vendor.contains("AMD") && board.agesa.trim().is_empty()) {
         Some((pi, since, maker)) => Firmware {
-            agesa_noted_by: tr!("这块主板的 BIOS 不写出 AGESA 版本。按 {maker} 的 BIOS 更新说明，BIOS {since} 起带 {pi}，上面的对照按这个版本判断。", maker, since, pi = pi.as_str()),
+            agesa_noted_by: tr!("这块主板的 BIOS 不写出 AGESA 版本。按 {maker} 的 BIOS 更新说明，BIOS {since} 起带 {pi}，上面的对照按这个版本判断。", maker = maker.as_str(), since = since.as_str(), pi = pi.as_str()),
             agesa_noted: pi,
             ..Default::default()
         },
         None => Firmware::default(),
     }
+}
+
+/// After a driver scan learnt the running BIOS's AGESA from the maker's notes (`asus-agesa.json`):
+/// the fixes and the noted AGESA of an earlier hardware read judged again. True when that changed.
+pub fn refresh_noted(cpu: &Cpu, board: &Board, f: &mut Firmware) -> bool {
+    let n = noted_fields(cpu, board);
+    if n.agesa_noted == f.agesa_noted {
+        return false;
+    }
+    f.fixes = fixes(cpu, board);
+    f.agesa_noted = n.agesa_noted;
+    f.agesa_noted_by = n.agesa_noted_by;
+    true
 }
 
 #[cfg(test)]
@@ -807,7 +966,7 @@ mod tests {
     fn minisforum_notes_name_the_agesa() {
         let b = |v: &str| Board { maker: "Meigao Innovation Technology (Shen Zhen) Co., Ltd".into(), product: "DRFXI".into(), bios_version: v.into(), bios_date: "01/05/2026".into(), ..Default::default() };
         let cpu = amd(0x19, 0x61, true);
-        assert_eq!(noted_agesa(&b("1.15")).map(|n| (n.0, n.1)), Some(("DragonRangeFL1 1.0.0.3h".to_string(), "1.13")));
+        assert_eq!(noted_agesa(&b("1.15")).map(|n| (n.0, n.1)), Some(("DragonRangeFL1 1.0.0.3h".to_string(), "1.13".to_string())));
         assert_eq!(noted_agesa(&b("1.12")).map(|n| n.0), Some("DragonRangeFL1 1.0.0.3d".to_string()));
         assert_eq!(noted_agesa(&b("1.05")), None);
         assert_eq!(noted_agesa(&b("1.0")), None);
@@ -1038,6 +1197,60 @@ mod tests {
         let fail: serde_json::Value = serde_json::from_str(r#"{"Result":null,"Status":"FAIL","Message":"FAIL"}"#).unwrap();
         assert!(parse_asus(&fail).is_empty());
     }
+
+    /// ASUS's notes for the ROG CROSSHAIR X670E EXTREME (GetPDBIOS, 2026-12-20, shortened): every
+    /// AGESA update is named, and the ECC-UDIMM sentence about 1.3.0.0 hangs under older notes too.
+    #[test]
+    fn asus_notes_name_the_agesa() {
+        let ecc = "Starting from AGESA ComboAM5 PI 1.3.0.0, ECC-UDIMM memory speed will be limited to 5200 MT/s when paired with 9000 series CPUs.";
+        let file = |v: &str, notes: String| format!(r#"{{"Version":"{v}","ReleaseDate":"2026/01/01","IsRelease":"1","Description":{}}}"#, serde_json::to_string(&notes).unwrap());
+        let v: serde_json::Value = serde_json::from_str(&format!(
+            r#"{{"Result":{{"Obj":[{{"Name":"BIOS","Files":[{}]}}]}},"Status":"SUCCESS"}}"#,
+            [
+                file("4104", "\"1.Updated AGESA to ComboAM5 PI 1.3.0.1f PatchA for stability and compatibility improvements.<br><br>Before running the USB BIOS Flashback tool, please rename the BIOS file (CX670EE.CAP) using BIOSRenamer.\"".into()),
+                file("4003", "\"1.Update to AGESA ComboAM5 PI 1.3.0.1d.<br>2.Enhanced memory performance.\"".into()),
+                file("3902", "\"1. Updated AGESA ComboAM5 PI 1.3.0.1b Patch A to support the GNR Transparent Secure Memory Encryption (TSME) feature.<br>2. Enhanced memory performance, system stability, and compatibility with CXMT memory chips.\"".into()),
+                file("3850", "\"1.Improved system stability.\"".into()),
+                file("3513", format!("\"1.AGESA updated to ComboAM5 PI_Pre1.3.0.0 for better security.<br>2.Enhanced system performance and stability.\" | {ecc}")),
+                file("3205", format!("\"1.Updated AGESA to ComboAM5 PI 1.2.0.3f.<br>2.Enhanced system performance.\" | {ecc}")),
+            ]
+            .join(",")
+        ))
+        .unwrap();
+        let list = parse_asus(&v);
+        assert_eq!(list.len(), 6);
+        assert_eq!(asus_agesa(&list, "3902"), Some(("ComboAM5PI 1.3.0.1b".into(), "3902".into())));
+        assert_eq!(asus_agesa(&list, "4104"), Some(("ComboAM5PI 1.3.0.1f".into(), "4104".into())));
+        // a BIOS whose notes don't change the AGESA keeps the one before, unless that change was
+        // to a pre-release (3513), which no bulletin lists: then nothing is known
+        assert_eq!(asus_agesa(&list, "3850"), None);
+        assert_eq!(asus_agesa(&list, "3513"), None);
+        let no_pre: Vec<AsusBios> = list.iter().filter(|b| b.version != "3513").cloned().collect();
+        assert_eq!(asus_agesa(&no_pre, "3850"), Some(("ComboAM5PI 1.2.0.3f".into(), "3205".into())));
+        // the ECC sentence names no update; a version ASUS doesn't list = nothing known
+        assert_eq!(asus_agesa(&list, "3205"), Some(("ComboAM5PI 1.2.0.3f".into(), "3205".into())));
+        assert_eq!(asus_agesa(&list, "3801"), None);
+        assert_eq!(agesa_in_notes(ecc), None);
+        assert_eq!(agesa_in_notes("1.Update AGESA ComboAM5 PI 1.3.0.1."), Some("ComboAM5PI 1.3.0.1".into()));
+        assert_eq!(agesa_in_notes("Update AGESA to ComboAm5PI 1.2.0.3c"), Some("ComboAm5PI 1.2.0.3c".into()));
+        // ASUS's older wording; a version without its program, or with five parts, says nothing
+        assert_eq!(agesa_in_notes("2.Update AGESA Version to Combo AM5 PI 1.2.0.2a: Enhance compatibility"), Some("ComboAM5PI 1.2.0.2a".into()));
+        assert_eq!(agesa_update("\"1.Updated AGESA to PI 1.2.0.3a Patch A. Please update the chipset driver"), Some(None));
+        assert_eq!(agesa_update("1.Updated with AMD AGESA PI 1.2.0.2."), Some(None));
+        assert_eq!(agesa_update("1.Update AGESA version to Combo AM5 PI 1.0.0.7.a"), Some(None));
+        assert_eq!(agesa_update("1.Improved system stability."), None);
+
+        // judged by that version: the 9800X3D (Granite Ridge, 1Ah model 44h) on BIOS 3902 of 2026-07-13
+        let board = Board { maker: "ASUSTeK COMPUTER INC.".into(), product: "ROG CROSSHAIR X670E EXTREME".into(), bios_version: "3902".into(), bios_date: "07/13/2026".into(), ..Default::default() };
+        let noted = AsusNoted { product: board.product.clone(), bios: "3902".into(), agesa: "ComboAM5PI 1.3.0.1b".into(), since: "3902".into() };
+        let (pi, since, maker) = asus_noted_for(&noted, &board).unwrap();
+        assert_eq!((pi.as_str(), since.as_str(), maker.as_str()), ("ComboAM5PI 1.3.0.1b", "3902", "ASUS"));
+        let (state, why) = judge(&[Pi { program: "ComboAM5PI", version: "1.2.0.3c", date: "2025-03-27" }], &pi, bios_date(&board.bios_date), None);
+        assert_eq!(state, "fixed", "{why}");
+        // another BIOS version or board: not used
+        assert!(asus_noted_for(&noted, &Board { bios_version: "4104".into(), ..board.clone() }).is_none());
+        assert!(asus_noted_for(&noted, &Board { maker: "Micro-Star International Co., Ltd.".into(), ..board }).is_none());
+    }
 }
 
 #[cfg(test)]
@@ -1061,6 +1274,19 @@ mod live {
     #[test]
     #[ignore]
     fn live_bios_newest() {
-        println!("{:#?}", super::check());
+        let s = super::check();
+        println!("{s:#?}");
+        // what each listed version's notes say about the AGESA (ASUS only)
+        if s.exact {
+            let list = super::asus_lookup(&s.model).unwrap_or_default();
+            for b in &list {
+                println!("{:>6} {} windows={} update={:?} carries={:?}", b.version, b.date, b.windows, super::agesa_update(&b.notes), super::asus_agesa(&list, &b.version).map(|x| x.0));
+                if std::env::var("RIGWISE_BIOS_NOTES").is_ok() {
+                    for l in b.notes.lines().filter(|l| l.to_ascii_lowercase().contains("agesa")) {
+                        println!("         | {}", l.trim());
+                    }
+                }
+            }
+        }
     }
 }
