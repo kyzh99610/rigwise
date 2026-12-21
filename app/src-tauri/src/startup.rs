@@ -107,6 +107,10 @@ pub fn scan() -> Vec<Item> {
     scan_tasks(&mut v);
     scan_services(&mut v);
     fill_signers(&mut v);
+    // Microsoft's own services are left out (`scan_services`); those whose file names no company
+    // or a placeholder are known only now, by their signer. One RigWise changed stays, to undo it.
+    let journal = Journal::load();
+    v.retain(|i| !(i.kind == "service" && i.publisher == "Microsoft Corporation" && !i.id.strip_prefix("svc:").is_some_and(|n| journal.services.contains_key(n))));
     fill_programs(&mut v);
     let hw = Hardware::detect();
     for it in &mut v {
@@ -151,9 +155,12 @@ fn fill_signers(v: &mut [Item]) {
 /// on it often keep, so it names nobody. Quark (BD790i, 2026-12-19): quark.exe says "The Quark
 /// Authors", its updater "The Chromium Authors", both signed by ALIBABA (CHINA) NETWORK TECHNOLOGY
 /// CO.,LTD.; `fill_signers` shows that signer instead (the placeholder stays when there is none).
+/// Also "Windows (R) Win 7 DDK provider", the company name in the Windows driver kit's template:
+/// Microsoft's own GameInput services keep it (9800X3D, 2026-12-20: GameInputRedistService.exe and
+/// XboxService.exe, both signed by Microsoft Corporation), and so do some makers' driver tools.
 fn placeholder_company(c: &str) -> bool {
     let c = c.trim().to_ascii_lowercase();
-    c.starts_with("the ") && c.ends_with(" authors")
+    (c.starts_with("the ") && c.ends_with(" authors")) || (c.starts_with("windows (r) ") && c.ends_with(" ddk provider"))
 }
 
 /// Lower case, backslashes, no quotes or trailing separator.
@@ -178,10 +185,11 @@ fn fill_programs(v: &mut [Item]) {
     if v.iter().all(|i| i.file.is_none()) {
         return;
     }
-    let mut owners: Vec<Owner> = crate::apps::installed_apps()
-        .into_iter()
+    let apps = crate::apps::installed_apps();
+    let mut owners: Vec<Owner> = apps
+        .iter()
         .filter(|a| !a.dir.is_empty() && !crate::apps::is_shared_dir(&a.dir))
-        .map(|a| Owner { dir: norm_path(&a.dir), name: a.name, shared: false })
+        .map(|a| Owner { dir: norm_path(&a.dir), name: a.name.clone(), shared: false })
         .chain(crate::apps::hidden_install_dirs().iter().map(|d| Owner { dir: norm_path(d), name: String::new(), shared: false }))
         .collect();
     mark_shared(&mut owners);
@@ -191,11 +199,39 @@ fn fill_programs(v: &mut [Item]) {
         .filter(|r| r.len() > 3 && !r.starts_with('\\'))
         .map(|r| norm_path(r))
         .collect();
+    let mut msi: Option<Vec<Owner>> = None;
     for it in v.iter_mut() {
         if let Some(f) = it.file.as_deref() {
-            it.program = program_for(&norm_path(&util::expand_env(f)), &owners, &roots).unwrap_or_default();
+            let file = norm_path(&util::expand_env(f));
+            it.program = program_for(&file, &owners, &roots).unwrap_or_default();
+            if it.program.is_empty() {
+                it.program = program_for(&file, msi.get_or_insert_with(|| msi_owners(&apps)), &[]).unwrap_or_default();
+            }
         }
     }
+}
+
+/// Folders of machine-wide MSI products whose uninstall entry names none of its own, from their key
+/// files (`trust::msi_exes`, which opens the cached package): OpenRGB 1.1.0's entry has only
+/// "MsiExec.exe /X{…}", so its Startup-folder shortcut and its service (C:\Program Files\OpenRGB)
+/// said nothing about whose they are (9800X3D, 2026-12-20). Looked up only when an item is left
+/// without a program.
+fn msi_owners(apps: &[crate::apps::InstalledApp]) -> Vec<Owner> {
+    let mut out: Vec<Owner> = Vec::new();
+    for a in apps.iter().filter(|a| a.scope == "machine" && (a.dir.is_empty() || crate::apps::is_shared_dir(&a.dir))) {
+        for exe in crate::trust::msi_exes(&a.key_name) {
+            let Some(d) = exe.parent().map(|d| d.to_string_lossy().to_string()) else { continue };
+            if crate::apps::is_shared_dir(&d) {
+                continue;
+            }
+            let dir = norm_path(&d);
+            if !out.iter().any(|o| o.dir == dir) {
+                out.push(Owner { dir, name: a.name.clone(), shared: false });
+            }
+        }
+    }
+    mark_shared(&mut out);
+    out
 }
 
 fn mark_shared(owners: &mut [Owner]) {
@@ -910,8 +946,10 @@ const KEEP: &[(&[&str], &str)] = &[
 
 /// Safe to turn off: nothing the user works with depends on it.
 const OPTIONAL: &[(&[&str], &str)] = &[
-    // StartAUEP (AUEPMaster.exe) and the "AMD User Experience Program Data Uploader" service (AUEPDU.exe)
-    (&["auepmaster.exe", "auepdu.exe", "amd user experience program"], tk!("AMD 用户体验计划：把使用情况统计发给 AMD。关掉不影响显卡驱动和 AMD Software。")),
+    // StartAUEP (AUEPMaster.exe), the "AMD User Experience Program Data Uploader" service (AUEPDU.exe)
+    // and the logon task AMDInstallUEP (AMDInstallUEP.exe, "AMD Install User Experience Program",
+    // which Adrenalin 26.12.1 put on the 9800X3D, 2026-12-20)
+    (&["auepmaster.exe", "auepdu.exe", "amdinstalluep.exe", "amd user experience program"],tk!("AMD 用户体验计划：把使用情况统计发给 AMD。关掉不影响显卡驱动和 AMD Software。")),
 ];
 
 fn hint_for(it: &Item, hw: &Hardware) -> Option<Hint> {
@@ -1226,6 +1264,10 @@ mod tests {
         let level = |cmd: &str| hint_for(&item(cmd, "x"), &h).map(|h| h.level);
         assert_eq!(level(r#""C:\Program Files\AMD\Performance Profile Client\AUEPMaster.exe""#).as_deref(), Some("optional"));
         assert_eq!(level(r#""C:\Program Files\AMD\CIM\..\Performance Profile Client\AUEPDU.exe""#).as_deref(), Some("optional"));
+        // the 9800X3D's logon task after Adrenalin 26.12.1
+        assert_eq!(level(r"C:\Program Files\AMD\InstallUEP\AMDInstallUEP.exe").as_deref(), Some("optional"));
+        assert!(placeholder_company("Windows (R) Win 7 DDK provider"));
+        assert!(!placeholder_company("Windows Software Developer"));
         assert_eq!(level(r#""C:\Program Files (x86)\Google\GoogleUpdater\160.0.8193.0\updater.exe" --system --windows-service --service=update"#).as_deref(), Some("keep"));
         assert_eq!(level(r"C:\Program Files\AMD\CNext\CNext\\cncmd.exe startwithdelay"), None);
     }
