@@ -795,7 +795,7 @@ NwgEbdiKdDxqWvQmpiCTAlgIN+Jlh7oVpZm6sMf6iYmgnNtR1PVJYYbKppCjRHuC1Y6/QzhlauCy7LsL
 
     #[test]
     fn authenticode_rules() {
-        let info = |state, signer: &str| verify::SigInfo { state, signer: signer.into(), detail: String::new() };
+        let info = |state, signer: &str| verify::SigInfo { state, signer: signer.into(), detail: String::new(), subject: String::new() };
         let unsigned = info(SigState::NotSigned, "");
         let foundation = info(SigState::Valid, "SignPath Foundation");
         // running copy unsigned (all releases so far): anything but a broken signature

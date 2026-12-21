@@ -4,7 +4,7 @@
 //!
 //! 1. Same publisher: a new installer must be signed by a publisher that signed the installed
 //!    program's own files, or the installer RigWise installed last time. Unsigned, or signed by
-//!    someone else, is refused.
+//!    someone else, is refused, unless the maker itself published that change of name (`RENAMES`).
 //! 2. Waiting time (setting `release_wait`, on by default): a version must have been in Microsoft's
 //!    winget catalogue for `Settings::min_release_age_days` days, because poisoned releases are usually found and pulled
 //!    within hours or days. The age is the date the version was added to microsoft/winget-pkgs
@@ -123,6 +123,59 @@ pub fn compare(expected: &[String], state: &SigState, signer: &str) -> SignerChe
     }
     let actual = if *state == SigState::Valid { signer.to_string() } else { String::new() };
     SignerCheck::Changed { expected: expected.to_vec(), actual }
+}
+
+/// A publisher whose signing name changed, as the maker itself published. Checked by hand, one entry per
+/// change: only these old names to exactly this new name, only for these packages.
+struct Rename {
+    /// winget ids that start with this (case ignored)
+    ids: &'static str,
+    /// the names the maker signed with before
+    from: &'static [&'static str],
+    /// the certificate name (CN) it signs with now, compared whole (case ignored), not through
+    /// `normalize_signer`, which would let "CrystalMark Ltd" pass for "CrystalMark Inc."
+    to: &'static str,
+    /// subject fields every certificate with the new name must carry: an EV certificate's registration
+    /// number and its jurisdiction, which the CA checks, so a company that only shares the name doesn't pass
+    fields: &'static [(&'static str, &'static str)],
+    /// where the maker says so
+    source: &'static str,
+}
+
+const RENAMES: &[Rename] = &[
+    // Noriyuki Miyazaki (hiyohiyo) signed CrystalDiskInfo / CrystalDiskMark with Certum open-source
+    // certificates in his own name ("Open Source Developer, Noriyuki Miyazaki", Sapporo, valid to 2025-02);
+    // since 2025-05 his company signs them with a GlobalSign EV certificate (CN=CrystalMark Inc., Sapporo,
+    // registration number 430001093727). crystalmark.info's Digital Signature page lists certificates 1–11
+    // as "Noriyuki Miyazaki" / "Open Source Developer, Noriyuki Miyazaki" and the 12th (GlobalSign GCC R45 EV
+    // CodeSigning CA 2020, 2025-05-21 – 2028-05-21) as "CrystalMark Inc.", and the site's menu links the
+    // company (read 2026-12-20). On the 9800X3D (2026-12-20) CrystalDiskMark 8.0.5 Shizuku → 9.0.3 was
+    // refused for it, as on other PCs; CrystalDiskInfo 9.9.2 there was already signed by the company.
+    Rename {
+        ids: "CrystalDewWorld.",
+        from: &["Open Source Developer, Noriyuki Miyazaki", "Noriyuki Miyazaki"],
+        to: "CrystalMark Inc.",
+        fields: &[("SERIALNUMBER", "430001093727"), ("OID.1.3.6.1.4.1.311.60.2.1.3", "JP")],
+        source: "https://crystalmark.info/en/information/digital-signature/",
+    },
+];
+
+/// After `compare` said `Changed`: when the new installer's valid signature is a change in `RENAMES` from a
+/// name in `expected`, that old name (as `expected` has it) and where the maker published the change.
+pub fn known_rename(id: &str, expected: &[String], sig: &verify::SigInfo) -> Option<(String, &'static str)> {
+    if sig.state != SigState::Valid {
+        return None;
+    }
+    let parts = verify::subject_parts(&sig.subject);
+    let has = |key: &str, value: &str| parts.iter().any(|(k, v)| k.eq_ignore_ascii_case(key) && v.trim() == value);
+    let id = id.to_lowercase();
+    RENAMES.iter().find_map(|r| {
+        if !id.starts_with(&r.ids.to_lowercase()) || !sig.signer.trim().eq_ignore_ascii_case(r.to) || !r.fields.iter().all(|(k, v)| has(k, v)) {
+            return None;
+        }
+        let old = expected.iter().find(|e| r.from.iter().any(|f| same_publisher(e, f)))?;
+        Some((old.clone(), r.source))
+    })
 }
 
 /// The exe in a DisplayIcon / UninstallString value, unless it is a Windows tool (msiexec, rundll32).
@@ -614,6 +667,35 @@ mod tests {
         assert_eq!(compare(&exp, &SigState::NotSigned, ""), SignerCheck::Changed { expected: exp.clone(), actual: String::new() });
         // a valid-looking name with an untrusted chain doesn't count
         assert_eq!(compare(&exp, &SigState::Unknown, "CPUID"), SignerCheck::Changed { expected: exp, actual: String::new() });
+    }
+
+    #[test]
+    fn maker_published_renames() {
+        // the subject of CrystalDiskMark 9.0.3's certificate, as Get-AuthenticodeSignature gives it
+        const EV: &str = r#"CN=CrystalMark Inc., O=CrystalMark Inc., STREET="5-31-1, Minami 2-Jo Nishi", L="Sapporo, Chuo-ku", S=Hokkaido, C=JP, OID.1.3.6.1.4.1.311.60.2.1.3=JP, SERIALNUMBER=430001093727, OID.2.5.4.15=Private Organization"#;
+        let sig = |state: SigState, subject: &str| verify::SigInfo { state, signer: verify_cn(subject), detail: String::new(), subject: subject.into() };
+        fn verify_cn(s: &str) -> String {
+            verify::subject_parts(s).into_iter().find(|(k, _)| k == "CN").map(|(_, v)| v).unwrap_or_default()
+        }
+        let old = vec!["Open Source Developer, Noriyuki Miyazaki".to_string()];
+        let cdm = "CrystalDewWorld.CrystalDiskMark.ShizukuEdition";
+        let src = "https://crystalmark.info/en/information/digital-signature/";
+        assert_eq!(known_rename(cdm, &old, &sig(SigState::Valid, EV)), Some((old[0].clone(), src)));
+        // the oldest certificates name him without "Open Source Developer"
+        assert!(known_rename("crystaldewworld.crystaldiskinfo", &["Noriyuki Miyazaki".to_string()], &sig(SigState::Valid, EV)).is_some());
+        // another package, another old publisher, a broken signature: no
+        assert_eq!(known_rename("Other.Tool", &old, &sig(SigState::Valid, EV)), None);
+        assert_eq!(known_rename(cdm, &["Evil Ltd".to_string()], &sig(SigState::Valid, EV)), None);
+        assert_eq!(known_rename(cdm, &old, &sig(SigState::Bad, EV)), None);
+        assert_eq!(known_rename(cdm, &old, &sig(SigState::Unknown, EV)), None);
+        // a certificate with the name but without the company's registration number, or with another one
+        assert_eq!(known_rename(cdm, &old, &sig(SigState::Valid, "CN=CrystalMark Inc., O=CrystalMark Inc., C=US")), None);
+        assert_eq!(known_rename(cdm, &old, &sig(SigState::Valid, &EV.replace("430001093727", "430001093728"))), None);
+        // the number hidden inside a quoted name is no field of its own
+        let quoted = r#"CN="CrystalMark Inc.", O="X, SERIALNUMBER=430001093727, OID.1.3.6.1.4.1.311.60.2.1.3=JP", C=JP"#;
+        assert_eq!(known_rename(cdm, &old, &sig(SigState::Valid, quoted)), None);
+        // the new name is compared whole, not with the legal form dropped
+        assert_eq!(known_rename(cdm, &old, &sig(SigState::Valid, &EV.replace("CN=CrystalMark Inc.", "CN=CrystalMark Ltd"))), None);
     }
 
     #[test]

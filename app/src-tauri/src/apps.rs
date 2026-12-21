@@ -3210,7 +3210,9 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
                 SignerCheck::NoReference => res.checks.push(tr!("ℹ 已装的版本没有数字签名（或找不到它的文件），没法比对签名者")),
                 SignerCheck::Changed { expected, actual } => {
                     let old = expected.join(" / ");
-                    if trust::signer_approved(&u.id, &hash) {
+                    if let Some((from, source)) = trust::known_rename(&u.id, &expected, &sig) {
+                        res.checks.push(tr!("✔ 签名者从“{old}”换成了“{new}”：软件作者在官网上公布过这次更换（{source}）", old = from, new = actual, source));
+                    } else if trust::signer_approved(&u.id, &hash) {
                         res.checks.push(tr!("⚠ 签名者和以前不同（以前是“{old}”），你已确认可以安装这个安装包", old));
                     } else {
                         res.message = if actual.is_empty() && sig.state == SigState::Unknown {
