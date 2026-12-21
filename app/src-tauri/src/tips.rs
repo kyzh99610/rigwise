@@ -926,7 +926,12 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         let kind = mods[0].kind.clone();
         // the modules' JEDEC speed (no profile) from the SPD: running above it means a profile or a
         // hand-set speed is on, only not the fastest one, which is no "conservative default"
-        let jedec = h.ring0.spd.iter().filter_map(|s| s.jedec.as_ref().map(|p| p.speed)).max().unwrap_or(0);
+        // Without PawnIO there is no SPD; SMBIOS "Speed" stands in when the part number rates the
+        // modules higher and it isn't the running speed (MSI writes that there): ASRock's X670E Taichi
+        // Carrara reports 5600 for G.Skill F5-8000J4048G24G set to 6200 by hand (2026-12-20), which
+        // was told "conservative defaults, EXPO is off"
+        let smbios_jedec = if from_part { mods.iter().filter(|x| x.speed > 0 && x.speed + 100 < rs && x.speed != x.configured).map(|x| x.speed).max().unwrap_or(0) } else { 0 };
+        let jedec = h.ring0.spd.iter().filter_map(|s| s.jedec.as_ref().map(|p| p.speed)).max().unwrap_or(smbios_jedec);
         if cfg > 0 && rs > cfg + 100 && !tunable(h) {
             t.push(tip(
                 "30013e92",
@@ -2403,6 +2408,33 @@ mod tests {
         h.ring0.smu = Some(crate::smu::PmInfo { now: crate::smu::PmNow { uclk: Some(3000.0), mclk: Some(3000.0), ..Default::default() }, ..Default::default() });
         let t = oc(&h);
         assert!(t.title.contains("甜点速度 6000") && !t.title.contains("2:1"), "{t:?}");
+    }
+
+    #[test]
+    fn faster_kit_held_at_the_sweet_spot_without_spd() {
+        // the 9800X3D / ASRock X670E Taichi Carrara without PawnIO: 2 × G.Skill F5-8000J4048G24G (an
+        // XMP 8000 kit), SMBIOS "Speed" 5600 (JEDEC), set to 6200 by hand
+        let m = crate::hw::Module { kind: "DDR5".into(), part: "F5-8000J4048G24G".into(), speed: 5600, configured: 6200, ..Default::default() };
+        assert_eq!(super::rated(&m), (8000, Some(40), true));
+        let mut h = crate::hw::HwInfo::default();
+        h.cpu.vendor = "AuthenticAMD".into();
+        h.cpu.name = "AMD Ryzen 7 9800X3D 8-Core Processor".into();
+        h.memory.modules = vec![m.clone(), m];
+        let mem = |h: &crate::hw::HwInfo| super::tips(h, false).into_iter().filter(|t| t.area == "内存").collect::<Vec<_>>();
+        let t = mem(&h);
+        assert!(!t.iter().any(|x| x.id == "3c72adcd"), "{t:?}");
+        let s = t.iter().find(|x| x.id == "8e3d51c7").expect("sweet-spot tip");
+        assert!(s.level == "good" && s.detail.contains("5600"), "{s:?}");
+        // SMBIOS at the running speed (MSI writes that there) says nothing about JEDEC: the old warning
+        for x in &mut h.memory.modules {
+            x.speed = 6200;
+        }
+        assert!(mem(&h).iter().any(|x| x.id == "3c72adcd" && x.level == "warn"));
+        // really at JEDEC: the old warning too
+        for x in &mut h.memory.modules {
+            (x.speed, x.configured) = (5600, 5600);
+        }
+        assert!(mem(&h).iter().any(|x| x.id == "3c72adcd" && x.level == "warn"));
     }
 
     #[test]

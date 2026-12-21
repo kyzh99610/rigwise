@@ -950,6 +950,7 @@
   "已复制：{text}": "Copied: {text}",
   "核心 {cores} · {mb} MB L3（3D V-Cache）": "Cores {cores} · {mb} MB L3 (3D V-Cache)",
   "核心 {cores} · {mb} MB L3": "Cores {cores} · {mb} MB L3",
+  "所有核心都带 3D 缓存，没有核心可挑：这个调度驱动只对 7950X3D、9950X3D 这类双 CCD 型号起作用": "Every core has the 3D cache, so there are no cores to choose between: this scheduler driver only matters on dual-CCD models such as the 7950X3D and 9950X3D",
   "AMD 的 3D V-Cache 调度驱动没有运行": "AMD's 3D V-Cache scheduler driver isn't running",
   "（实测。低于 100 MHz，说明主板开了展频 Spread Spectrum：外频在 100 MHz 以下小幅来回摆动，用来减少电磁干扰，对性能几乎没有影响）": " (measured. Below 100 MHz: the board has spread spectrum on, which swings the bus clock slightly below 100 MHz to reduce electromagnetic interference; it makes almost no difference to performance)",
   "（实测。高于 100 MHz：外频被调高了，属于超频）": " (measured. Above 100 MHz: the bus clock has been raised, which is overclocking)",
@@ -4045,5 +4046,14 @@
   "⚠ Windows 更新重试：{message}": "⚠ Windows Update retry: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Fixed: installed directly from the Microsoft Update Catalog; restart to finish",
   "⚠ 官方目录直接安装：{message}": "⚠ Direct install from Microsoft Update Catalog: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)",
+  "连不上安装包所在的网站：这台电脑解析不了它的域名（{code}）。可能是那个网站已经停用了，也可能是这台电脑的网络或 DNS 访问不了它。过一会儿再试，或者到厂商官网下载": "Can't reach the site the installer is on: this PC can't resolve its domain name ({code}). The site may have shut down, or this PC's network or DNS can't reach it. Try again later, or download it from the maker's website",
+  "连不上安装包所在的服务器（{code}）。常见原因是这台电脑的网络或代理访问不了那个下载地址（比如 GitHub），或者网络临时断了。检查网络或代理后再试，或者到厂商官网下载": "Can't connect to the server the installer is on ({code}). Usually this PC's network or proxy can't reach that download address (GitHub, for example), or the connection dropped for a moment. Check the network or proxy and try again, or download it from the maker's website",
+  "CPU 风扇 1（CPU_FAN1）": "CPU fan 1 (CPU_FAN1)",
+  "CPU 风扇 2（CPU_FAN2）": "CPU fan 2 (CPU_FAN2)",
+  "{name}：这个软件在 Windows 里没有登记版本号，winget 没法比较版本，所以每次扫描都会列出它的 {available}。{date} 已经装过一次，所以没有列在上面，winget 的版本号变了会再提示。": "{name}: this program registers no version number in Windows, so winget can't compare versions and lists its {available} at every scan. It was installed once on {date}, so it isn't listed above; you'll be told again when winget's version number changes.",
+  "{name} 的新版本 {staged} 已经装好，下次打开 {name} 时就会换上（现在的程序文件还是 {running}）。": "The new version {staged} of {name} is installed and takes over the next time you open {name} (the program file is still {running}).",
+  "{id}：这个软件没有登记版本号，安装程序已运行完，以后不再提示 winget 的 {new}": "{id}: this program registers no version number; the installer ran to the end, winget's {new} won't be offered again",
+  "安装程序已经运行完，但这个软件在 Windows 里没有登记版本号，没法确认装上的是不是 {new}，winget 也没法比较版本，所以每次扫描都会列出它。以后不再提示这个版本，winget 的版本号变了再提示": "The installer ran to the end, but this program registers no version number in Windows, so there's no way to confirm that {new} is what got installed, and winget can't compare versions either, so it lists the program at every scan. This version won't be offered again; you'll be told when winget's version number changes",
+  "主板的第二颗传感器芯片不是预期的 {want}（找到 {got}），只读第一颗": "The board's second sensor chip isn't the expected {want} (found {got}); reading only the first"
 }

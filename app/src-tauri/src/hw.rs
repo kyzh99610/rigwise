@@ -400,6 +400,9 @@ pub struct X3dSched {
     /// learns that a game runs through them
     pub game_mode: bool,
     pub game_bar: bool,
+    /// one CCD (7800X3D, 9800X3D …): every core sits under the stacked cache, so the driver has no
+    /// cores to choose between and its preferences change nothing
+    pub one_ccd: bool,
 }
 
 /// amd3dvcache preference Type: 0 = frequency CCD, 1 = cache CCD
@@ -455,6 +458,9 @@ pub fn l3_text(d: &L3Domain) -> String {
 
 /// The scheduler driver's state in one line for the report.
 pub fn x3d_text(x: &X3dSched) -> String {
+    if x.one_ccd {
+        return tr!("所有核心都带 3D 缓存，没有核心可挑：这个调度驱动只对 7950X3D、9950X3D 这类双 CCD 型号起作用");
+    }
     let mut v = vec![];
     if !x.running {
         v.push(tr!("AMD 的 3D V-Cache 调度驱动没有运行"));
@@ -511,12 +517,12 @@ pub fn cpu(sm: &[Sm]) -> Cpu {
     };
     topology(&mut c);
     c.l3 = l3_domains(&c.name);
-    // the scheduler driver chooses between a CCD with the stacked cache and one without: on a
-    // single-CCD X3D every core has it, yet AMD's chipset package installs and runs the driver there
-    // too, with the dual-CCD defaults (9800X3D / ROG CROSSHAIR X670E EXTREME, 2026-12-20), and its
-    // "frequency cores in normal use, cache cores in Game Mode" described cores that don't exist
-    if c.l3.iter().any(|d| d.vcache) && c.l3.iter().any(|d| !d.vcache) {
-        c.x3d = x3d_sched();
+    if c.l3.iter().any(|d| d.vcache) {
+        // AMD's chipset package installs the driver wherever the BIOS lists its device, one CCD or
+        // two: the 9800X3D / ASRock X670E Taichi Carrara runs it (2026-12-20), with a "frequency
+        // cores" preference for League of Legends, and the row said games switch to the cache cores
+        let one_ccd = c.l3.iter().all(|d| d.vcache);
+        c.x3d = x3d_sched().map(|x| X3dSched { one_ccd, ..x });
     }
     // base clock as the firmware reports it; CPUID leaf 16h is rewritten under Hyper-V / VBS
     if let Ok(w) = system::wmi() {
@@ -2174,6 +2180,10 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
             _ => tr!("{mhz:.2} MHz（实测）", mhz = b.mhz),
         };
         line(&tr!("外频"), &what);
+    } else if c.vendor == "AuthenticAMD" && c.bus_mhz > 100 {
+        // AMD without PawnIO: TSC / base clock (`cpu`), as the hardware page shows it; the 9800X3D on
+        // the X670E Taichi Carrara runs 104 MHz (TSC 4888 MHz, base 4700, 2026-12-20)
+        line(&tr!("外频"), &format!("{} MHz{}", c.bus_mhz, tr!("（实测。高于 100 MHz：外频被调高了，属于超频）")));
     }
     line(&tr!("家族/型号"), &format!("Family {:X}h · Model {:X}h · Stepping {}", c.family, c.model, c.stepping));
     line(&tr!("微码"), &c.microcode);

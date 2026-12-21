@@ -950,6 +950,7 @@
   "已复制：{text}": "Copié : {text}",
   "核心 {cores} · {mb} MB L3（3D V-Cache）": "Cœurs {cores} · {mb} Mo L3 (3D V-Cache)",
   "核心 {cores} · {mb} MB L3": "Cœurs {cores} · {mb} Mo L3",
+  "所有核心都带 3D 缓存，没有核心可挑：这个调度驱动只对 7950X3D、9950X3D 这类双 CCD 型号起作用": "Tous les cœurs ont le cache 3D, il n’y a donc pas de cœurs à choisir : ce pilote d’ordonnancement ne sert que sur les modèles à deux CCD comme le 7950X3D et le 9950X3D",
   "AMD 的 3D V-Cache 调度驱动没有运行": "Le pilote d’ordonnancement 3D V-Cache d’AMD ne fonctionne pas",
   "（实测。低于 100 MHz，说明主板开了展频 Spread Spectrum：外频在 100 MHz 以下小幅来回摆动，用来减少电磁干扰，对性能几乎没有影响）": " (mesurée. Sous 100 MHz : la carte mère a le Spread Spectrum activé, qui fait osciller la fréquence de base un peu sous 100 MHz pour réduire les interférences électromagnétiques ; cela ne change presque rien aux performances)",
   "（实测。高于 100 MHz：外频被调高了，属于超频）": " (mesurée. Au-dessus de 100 MHz : la fréquence de base a été relevée, c'est de l'overclocking)",
@@ -4045,5 +4046,14 @@
   "⚠ Windows 更新重试：{message}": "⚠ Nouvelle tentative via Windows Update : {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Réparé : installé directement depuis le catalogue officiel Microsoft, l'installation se termine après le redémarrage",
   "⚠ 官方目录直接安装：{message}": "⚠ Installation directe depuis le catalogue officiel : {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tout ce qui pouvait être fait automatiquement a été essayé, sans succès. Dernier recours : Paramètres → Système → Récupération → « Résoudre les problèmes à l'aide de Windows Update ». Cela réinstalle la version actuelle de Windows en conservant vos fichiers, applications et paramètres (environ 1 heure)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tout ce qui pouvait être fait automatiquement a été essayé, sans succès. Dernier recours : Paramètres → Système → Récupération → « Résoudre les problèmes à l'aide de Windows Update ». Cela réinstalle la version actuelle de Windows en conservant vos fichiers, applications et paramètres (environ 1 heure)",
+  "连不上安装包所在的网站：这台电脑解析不了它的域名（{code}）。可能是那个网站已经停用了，也可能是这台电脑的网络或 DNS 访问不了它。过一会儿再试，或者到厂商官网下载": "Impossible d'atteindre le site qui héberge le programme d'installation : ce PC ne parvient pas à résoudre son nom de domaine ({code}). Le site a peut-être fermé, ou le réseau ou le DNS de ce PC ne l'atteint pas. Réessayez plus tard ou téléchargez-le sur le site du fabricant",
+  "连不上安装包所在的服务器（{code}）。常见原因是这台电脑的网络或代理访问不了那个下载地址（比如 GitHub），或者网络临时断了。检查网络或代理后再试，或者到厂商官网下载": "Impossible de se connecter au serveur qui héberge le programme d'installation ({code}). Le plus souvent, le réseau ou le proxy de ce PC n'atteint pas cette adresse de téléchargement (GitHub, par exemple), ou la connexion a été coupée un instant. Vérifiez le réseau ou le proxy et réessayez, ou téléchargez-le sur le site du fabricant",
+  "CPU 风扇 1（CPU_FAN1）": "Ventilateur CPU 1 (CPU_FAN1)",
+  "CPU 风扇 2（CPU_FAN2）": "Ventilateur CPU 2 (CPU_FAN2)",
+  "{name}：这个软件在 Windows 里没有登记版本号，winget 没法比较版本，所以每次扫描都会列出它的 {available}。{date} 已经装过一次，所以没有列在上面，winget 的版本号变了会再提示。": "{name} : ce logiciel n'inscrit aucun numéro de version dans Windows ; winget ne peut donc pas comparer les versions et propose sa version {available} à chaque analyse. Il a déjà été installé une fois le {date}, il n'apparaît donc pas dans la liste ci-dessus ; vous serez prévenu si le numéro de version de winget change.",
+  "{name} 的新版本 {staged} 已经装好，下次打开 {name} 时就会换上（现在的程序文件还是 {running}）。": "La nouvelle version {staged} de {name} est installée et sera utilisée à la prochaine ouverture de {name} (le fichier du programme est encore en {running}).",
+  "{id}：这个软件没有登记版本号，安装程序已运行完，以后不再提示 winget 的 {new}": "{id} : ce logiciel n'inscrit aucun numéro de version ; le programme d'installation est allé jusqu'au bout, la version {new} de winget ne sera plus proposée",
+  "安装程序已经运行完，但这个软件在 Windows 里没有登记版本号，没法确认装上的是不是 {new}，winget 也没法比较版本，所以每次扫描都会列出它。以后不再提示这个版本，winget 的版本号变了再提示": "Le programme d'installation est allé jusqu'au bout, mais ce logiciel n'inscrit aucun numéro de version dans Windows : impossible de confirmer que c'est bien la version {new} qui a été installée, et winget ne peut pas non plus comparer les versions, si bien qu'il le propose à chaque analyse. Cette version ne sera plus proposée ; vous serez prévenu si le numéro de version de winget change",
+  "主板的第二颗传感器芯片不是预期的 {want}（找到 {got}），只读第一颗": "La deuxième puce de capteurs de la carte mère n'est pas la {want} attendue (trouvée : {got}) ; seule la première est lue"
 }

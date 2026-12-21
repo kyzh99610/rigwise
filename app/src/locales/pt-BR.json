@@ -950,6 +950,7 @@
   "已复制：{text}": "Copiado: {text}",
   "核心 {cores} · {mb} MB L3（3D V-Cache）": "Núcleos {cores} · {mb} MB L3 (3D V-Cache)",
   "核心 {cores} · {mb} MB L3": "Núcleos {cores} · {mb} MB L3",
+  "所有核心都带 3D 缓存，没有核心可挑：这个调度驱动只对 7950X3D、9950X3D 这类双 CCD 型号起作用": "Todos os núcleos têm o cache 3D, então não há núcleos entre os quais escolher: este driver de agendamento só faz diferença em modelos com dois CCDs, como o 7950X3D e o 9950X3D",
   "AMD 的 3D V-Cache 调度驱动没有运行": "O driver de agendamento 3D V-Cache da AMD não está em execução",
   "（实测。低于 100 MHz，说明主板开了展频 Spread Spectrum：外频在 100 MHz 以下小幅来回摆动，用来减少电磁干扰，对性能几乎没有影响）": " (medida. Abaixo de 100 MHz: a placa-mãe está com Spread Spectrum ativado, que faz a frequência base oscilar um pouco abaixo de 100 MHz para reduzir interferência eletromagnética; quase não afeta o desempenho)",
   "（实测。高于 100 MHz：外频被调高了，属于超频）": " (medida. Acima de 100 MHz: a frequência base foi aumentada, o que é overclock)",
@@ -4045,5 +4046,14 @@
   "⚠ Windows 更新重试：{message}": "⚠ Nova tentativa do Windows Update: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Corrigido: instalado direto do catálogo oficial da Microsoft; será concluído depois de reiniciar",
   "⚠ 官方目录直接安装：{message}": "⚠ Instalação direta do catálogo oficial: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tudo o que podia ser feito automaticamente foi tentado e ainda não instala. Último recurso: Configurações → Sistema → Recuperação → “Corrigir problemas usando o Windows Update”, que reinstala a versão atual do Windows mantendo arquivos, aplicativos e configurações (cerca de 1 hora)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tudo o que podia ser feito automaticamente foi tentado e ainda não instala. Último recurso: Configurações → Sistema → Recuperação → “Corrigir problemas usando o Windows Update”, que reinstala a versão atual do Windows mantendo arquivos, aplicativos e configurações (cerca de 1 hora)",
+  "连不上安装包所在的网站：这台电脑解析不了它的域名（{code}）。可能是那个网站已经停用了，也可能是这台电脑的网络或 DNS 访问不了它。过一会儿再试，或者到厂商官网下载": "Não foi possível acessar o site onde está o instalador: este PC não consegue resolver o nome de domínio dele ({code}). O site pode ter sido desativado, ou a rede ou o DNS deste PC não o alcança. Tente de novo mais tarde ou baixe no site do fabricante",
+  "连不上安装包所在的服务器（{code}）。常见原因是这台电脑的网络或代理访问不了那个下载地址（比如 GitHub），或者网络临时断了。检查网络或代理后再试，或者到厂商官网下载": "Não foi possível conectar ao servidor onde está o instalador ({code}). Normalmente a rede ou o proxy deste PC não alcança esse endereço de download (o GitHub, por exemplo), ou a conexão caiu por um momento. Verifique a rede ou o proxy e tente de novo, ou baixe no site do fabricante",
+  "CPU 风扇 1（CPU_FAN1）": "Ventoinha da CPU 1 (CPU_FAN1)",
+  "CPU 风扇 2（CPU_FAN2）": "Ventoinha da CPU 2 (CPU_FAN2)",
+  "{name}：这个软件在 Windows 里没有登记版本号，winget 没法比较版本，所以每次扫描都会列出它的 {available}。{date} 已经装过一次，所以没有列在上面，winget 的版本号变了会再提示。": "{name}: este programa não registra nenhum número de versão no Windows, então o winget não consegue comparar versões e mostra a {available} a cada verificação. Ele já foi instalado uma vez em {date}, por isso não aparece na lista acima; você será avisado de novo quando o número de versão do winget mudar.",
+  "{name} 的新版本 {staged} 已经装好，下次打开 {name} 时就会换上（现在的程序文件还是 {running}）。": "A nova versão {staged} do {name} já está instalada e passa a valer na próxima vez que você abrir o {name} (o arquivo do programa ainda é {running}).",
+  "{id}：这个软件没有登记版本号，安装程序已运行完，以后不再提示 winget 的 {new}": "{id}: este programa não registra nenhum número de versão; o instalador foi até o fim, a versão {new} do winget não será mais oferecida",
+  "安装程序已经运行完，但这个软件在 Windows 里没有登记版本号，没法确认装上的是不是 {new}，winget 也没法比较版本，所以每次扫描都会列出它。以后不再提示这个版本，winget 的版本号变了再提示": "O instalador foi até o fim, mas este programa não registra nenhum número de versão no Windows, então não dá para confirmar que a {new} foi instalada, e o winget também não consegue comparar versões e o mostra a cada verificação. Esta versão não será mais oferecida; você será avisado quando o número de versão do winget mudar",
+  "主板的第二颗传感器芯片不是预期的 {want}（找到 {got}），只读第一颗": "O segundo chip de sensores da placa-mãe não é o {want} esperado (encontrado: {got}); só o primeiro é lido"
 }

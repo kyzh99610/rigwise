@@ -320,7 +320,9 @@ pub fn read_raw(bus: &Smbus) -> Result<Vec<Raw>, String> {
             });
             ddr5.sort();
         }
-        for (a, t) in strangers(&ddr5, &mut types) {
+        let before = types.clone();
+        drop_strangers(&mut types, !ddr5.is_empty());
+        for (a, t) in before.iter().filter(|x| !types.contains(x)) {
             crate::util::log(&tr!("SPD：地址 {a} 在内存总线上有回应，但不是 DDR5 的 SPD 芯片（类型字节 {t}），不是内存条", a = format!("0x{a:02X}"), t = format!("0x{t:02X}")));
         }
     }
@@ -373,16 +375,17 @@ pub fn read_raw(bus: &Smbus) -> Result<Vec<Raw>, String> {
     Ok(out)
 }
 
-/// Devices in 0x50–0x57 that are not memory on a bus with DDR5 hubs: every DDR5 module reads its
-/// SPD through an SPD5118 hub, and one board never mixes memory types, so whatever else answers there
-/// is another chip. The ASRock X870E Taichi OCF (9800X3D, 2026-12-20) has its two G.Skill DDR5 sticks
-/// at 0x51 / 0x53 and something at 0x56 that reads key byte 0x13 (no hub ID), which the hardware page
-/// listed as a third module "D1, unknown type 0x13". Takes them out of `types`.
-fn strangers(ddr5: &[u8], types: &mut Vec<(u8, u8)>) -> Vec<(u8, u8)> {
-    if ddr5.is_empty() {
-        return vec![];
+/// Drops the addresses whose type byte names no memory once the bus holds memory SPDs: one board
+/// never mixes memory types, so such an address is another device on the SMBus. On the 9800X3D's
+/// ASRock X670E Taichi Carrara (2026-12-21) the DDR5 hubs sit at 0x51 / 0x53 and something at 0x56
+/// answers byte 2 with 0x13 and no 1024-byte read; the hardware page listed it as a module of
+/// "unknown type 0x13" in slot D1, a slot an AM5 board doesn't have. With nothing recognised on the
+/// bus the unknown address stays listed, so a new memory type still shows.
+fn drop_strangers(types: &mut Vec<(u8, u8)>, ddr5_found: bool) {
+    let known = |t: u8| matches!(t, 0x0B | 0x0C | 0x0E | 0x10);
+    if ddr5_found || types.iter().any(|&(_, t)| known(t)) {
+        types.retain(|&(_, t)| known(t));
     }
-    std::mem::take(types)
 }
 
 /// Some SPD5118 hubs answer register reads only while NVM page 0 is selected (the G.Skill
@@ -1150,14 +1153,6 @@ mod tests {
         assert_eq!(jedec_maker(0x80, 0xAD), "SK hynix 海力士"); // its DRAM
         assert_eq!(jedec_maker(0x80, 0xCE), "Samsung 三星");
         assert_eq!(jedec_maker(0x04, 0xCD), "G.Skill 芝奇");
-        // the 9800X3D's bus: DDR5 hubs at 0x51 / 0x53, another chip at 0x56 (key byte 0x13)
-        let mut types = vec![(0x56u8, 0x13u8)];
-        assert_eq!(strangers(&[0x51, 0x53], &mut types), vec![(0x56, 0x13)]);
-        assert!(types.is_empty());
-        // without hubs an unknown SPD type is still shown as one
-        let mut types = vec![(0x50u8, 0x13u8)];
-        assert!(strangers(&[], &mut types).is_empty());
-        assert_eq!(types.len(), 1);
     }
 
     /// A DDR4-3600 CL18 kit: JEDEC 2666 19-19-19-43, XMP 3600 18-22-22-42 1.35 V.
@@ -1336,6 +1331,22 @@ mod tests {
         // the sample kit (SK hynix 8 Gb ×8) gets no guess
         let s = decode(&Raw { addr: 0x50, kind: "DDR4".into(), ty: 0x0C, bytes: sample_ddr4(), note: Note::None });
         assert_eq!((s.die.as_str(), s.chip_guess.as_str()), ("8 Gb ×8", ""));
+    }
+
+    #[test]
+    fn other_devices_beside_memory_are_no_modules() {
+        // the 9800X3D's board: DDR5 hubs at 0x51 / 0x53, a device answering 0x13 at 0x56
+        let mut t = vec![(0x56, 0x13)];
+        drop_strangers(&mut t, true);
+        assert!(t.is_empty());
+        // beside DDR4 sticks too
+        let mut t = vec![(0x50, 0x0C), (0x56, 0x13)];
+        drop_strangers(&mut t, false);
+        assert_eq!(t, [(0x50, 0x0C)]);
+        // nothing recognised: the unknown address stays, so a new memory type still shows
+        let mut t = vec![(0x50, 0x13)];
+        drop_strangers(&mut t, false);
+        assert_eq!(t, [(0x50, 0x13)]);
     }
 
     #[test]

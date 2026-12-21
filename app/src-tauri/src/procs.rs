@@ -388,6 +388,14 @@ pub fn using_files_in(dirs: &[std::path::PathBuf]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn runs_exe_by_path() {
+        let me = std::env::current_exe().unwrap();
+        assert!(super::runs(&me));
+        // same file name in another folder: not this process
+        assert!(!super::runs(&std::env::temp_dir().join("rigwise-no-such-dir").join(me.file_name().unwrap())));
+    }
+
+    #[test]
     fn running_exe_names() {
         let me = std::env::current_exe().unwrap();
         let stem = me.file_stem().unwrap().to_string_lossy().to_lowercase();

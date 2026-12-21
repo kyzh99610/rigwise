@@ -19,7 +19,7 @@ type InstalledApp = { name: string; version: string; publisher: string; location
 // staged: apps whose own updater already downloaded a version at least as new as winget's (switched to when the app is closed)
 type StagedApp = { id: string; name: string; installed: string; staged: string; available: string };
 // unchanged: offers whose installer ran before and left the program at its version (winget's number isn't the program's)
-type UnchangedApp = { id: string; name: string; available: string; installed: string; date: string; kind?: "google" | "deny" };
+type UnchangedApp = { id: string; name: string; available: string; installed: string; date: string; kind?: "google" | "deny" | "unknown" };
 /** apps.rs `NewMajor`: a newer major version winget keeps as its own package (Python 3.15 next to 3.14). */
 type NewMajor = { id: string; family: string; name: string; version: string; series: string; old_series: string; old_name: string; old_version: string; scope: string; x86: boolean; key_name: string };
 // relaunch: browsers whose new version is installed but runs only once they are opened again
@@ -1518,6 +1518,7 @@ async function installDrivers(only?: string, vendorId?: string) {
     const got = new Set(out.results.map((x) => x.id));
     const gone = out.confirm ? [] : all.filter((id) => !got.has(id));
     out.results.push(...gone.map((id) => ({ id, name: names[id] ?? id, ok: false, verified: false, reboot: false, message: t("这一项在最新的扫描结果里已经没有了，没有安装。请重新扫描后再选"), checks: [] as string[] })));
+    namedByScan(out.results, names);
     S.drvResults = out.results;
     S.drvNote = out.restore_point;
     // installed catalog drivers leave the list and the device cards now, not after the rescan
@@ -1535,6 +1536,13 @@ async function installDrivers(only?: string, vendorId?: string) {
     if (ok && H.hw) void loadHw();
   }
   await refreshReboot();
+}
+
+/** A Windows Update result the backend could name only by its id (the update had left the
+ *  install-time search and the local database: 9800X3D, 2026-12-21, Microsoft's
+ *  AudioProcessingObject driver 1.0.4.55794 showed as "702e6ed7-4f31-…") gets the scan's title. */
+function namedByScan(results: { id: string; name: string }[], names: Record<string, string>) {
+  for (const r of results) if (r.name === r.id && names[r.id]) r.name = names[r.id];
 }
 
 async function cleanJunk() {
@@ -1720,6 +1728,7 @@ async function installWinUpdates() {
   );
   S.wuStatus = {};
   if (out) {
+    namedByScan(out.results, Object.fromEntries(list.map((u) => [u.id, u.title])));
     S.wuResults = out.results;
     S.wuNote = out.restore_point;
     const ok = out.results.filter((x) => x.ok).length;
@@ -2390,7 +2399,9 @@ function pageApps() {
       )
       .join("")}</table></div>`;
   for (const x of a.unchanged ?? [])
-    h += `<div class="note info">${esc(x.kind === "google"
+    h += `<div class="note info">${esc(x.kind === "unknown"
+      ? t("{name}：这个软件在 Windows 里没有登记版本号，winget 没法比较版本，所以每次扫描都会列出它的 {available}。{date} 已经装过一次，所以没有列在上面，winget 的版本号变了会再提示。", { name: x.name, available: x.available, date: x.date })
+      : x.kind === "google"
       ? t("{name}：winget 写着有新版本 {available}，但这是 Google 更新程序（这台电脑上装着的就是 {available}）自己的版本号，不是 {name} 的。{name} 由 Google 更新程序自动保持最新，它登记的版本 {installed} 就是装着的这个。所以没有列在上面。", { name: x.name, available: x.available, installed: x.installed })
       : x.kind === "deny"
       ? t("{name}：winget 有新版本 {available}，但厂商在 winget 清单里写明不能用 winget 更新它（{date} 试过：它的安装程序在已经装着旧版时不会静默更新）。请打开 {name}，用它自己的更新功能，或从厂商官网下载安装程序。所以没有列在上面，winget 的版本号变了会再试。", { name: x.name, available: x.available, date: x.date })
@@ -4173,12 +4184,15 @@ type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared
 /** One L3 cache and the cores sharing it (a CCD on Ryzen); `vcache` = the stacked 3D V-Cache */
 type L3Domain = { size_kb: number; lps: number[]; cores: number[]; cores_text: string; vcache: boolean };
 /** AMD's 3D V-Cache Performance Optimizer; `summary` and `apps` arrive translated */
-type X3dSched = { installed: boolean; running: boolean; summary: string; apps: string[]; game_mode: boolean; game_bar: boolean };
+type X3dSched = { installed: boolean; running: boolean; summary: string; apps: string[]; game_mode: boolean; game_bar: boolean; one_ccd: boolean };
 const l3Text = (d: L3Domain) => {
   const p = { cores: d.cores_text, mb: Math.round(d.size_kb / 1024) };
   return d.vcache ? t("核心 {cores} · {mb} MB L3（3D V-Cache）", p) : t("核心 {cores} · {mb} MB L3", p);
 };
-const x3dText = (x: X3dSched) => [x.running ? x.summary : t("AMD 的 3D V-Cache 调度驱动没有运行"), ...x.apps].filter(Boolean).join(" · ");
+const x3dText = (x: X3dSched) =>
+  x.one_ccd
+    ? t("所有核心都带 3D 缓存，没有核心可挑：这个调度驱动只对 7950X3D、9950X3D 这类双 CCD 型号起作用")
+    : [x.running ? x.summary : t("AMD 的 3D V-Cache 调度驱动没有运行"), ...x.apps].filter(Boolean).join(" · ");
 type Bsod = { time: string; code: number; params: number[]; name: string; bit_flip: boolean };
 type Os = {
   name: string; version: string; build: string; installed: string; upgraded: string; uptime: string; arch: string; computer: string;
@@ -4539,7 +4553,7 @@ function pageHardware() {
       ${kv(hybrid ? t("性能核实测（读取时）") : t("实测频率（读取时）"), mhz(hybrid ? c.p_max_mhz : c.max_mhz) + (hybrid ? peakNote(c.p_max_mhz, c.p_peak_mhz) : ""))}
       ${hybrid ? kv(t("能效核实测（读取时）"), mhz(c.e_max_mhz) + peakNote(c.e_max_mhz, c.e_peak_mhz)) : ""}
       ${turboKv(hw.ring0, c.bus_mhz || 100, hybrid)}
-      ${hw.ring0.bclk ? kv(t("外频"), `${fx(hw.ring0.bclk.mhz, 2)} MHz<span class="muted small">${esc(bclkNote(hw.ring0.bclk.mhz))}</span>`) : kv(t("外频"), c.bus_mhz ? `${c.bus_mhz} MHz` : "")}
+      ${hw.ring0.bclk ? kv(t("外频"), `${fx(hw.ring0.bclk.mhz, 2)} MHz<span class="muted small">${esc(bclkNote(hw.ring0.bclk.mhz))}</span>`) : kv(t("外频"), c.bus_mhz ? `${c.bus_mhz} MHz${c.vendor === "AuthenticAMD" && c.bus_mhz > 100 ? `<span class="muted small">${esc(bclkNote(c.bus_mhz))}</span>` : ""}` : "")}
       ${kv(t("微码版本"), esc(c.microcode))}
       ${kv(t("型号编号"), `Family ${c.family.toString(16).toUpperCase()}h · Model ${c.model.toString(16).toUpperCase()}h · Stepping ${c.stepping}`)}
       ${kv(t("硬件虚拟化"), esc(c.virtualization))}
