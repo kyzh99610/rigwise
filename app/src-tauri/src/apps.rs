@@ -2375,7 +2375,30 @@ fn msix_newer_in(xml: &str, version: &str) -> Option<(String, String)> {
     })
 }
 
+/// The WinINet error of a download that never reached the server, as winget's code or in its
+/// output: 0x80072EE7 the host name doesn't resolve, 0x80072EFD / 0x80072EFE no connection or a
+/// dropped one, 0x80072EE2 a timeout. On the 9800X3D (2026-12-21) OpenAL's download got
+/// "0x80072EE7 : The server name or address could not be resolved" and Windows Terminal's
+/// (its UI.Xaml dependency from GitHub) 0x8A150068 with "0x80072efd : A connection with the
+/// server could not be established", shown as winget's raw English line.
+fn net_error(code: u32, out: &str) -> Option<u32> {
+    const NET: [u32; 4] = [0x80072EE7, 0x80072EFD, 0x80072EFE, 0x80072EE2];
+    if NET.contains(&code) {
+        return Some(code);
+    }
+    let low = out.to_ascii_lowercase();
+    NET.into_iter().find(|c| low.contains(&format!("0x{c:08x}")))
+}
+
 fn winget_error_text(code: u32, out: &str, id: &str) -> String {
+    if let Some(net) = net_error(code, out) {
+        let code = format!("0x{net:08X}");
+        return if net == 0x80072EE7 {
+            tr!("连不上安装包所在的网站：这台电脑解析不了它的域名（{code}）。可能是那个网站已经停用了，也可能是这台电脑的网络或 DNS 访问不了它。过一会儿再试，或者到厂商官网下载", code)
+        } else {
+            tr!("连不上安装包所在的服务器（{code}）。常见原因是这台电脑的网络或代理访问不了那个下载地址（比如 GitHub），或者网络临时断了。检查网络或代理后再试，或者到厂商官网下载", code)
+        };
+    }
     if let Some(status) = http_status(code) {
         return match status {
             401 | 403 => tr!("软件厂商的下载服务器拒绝了这次下载（HTTP {status}）。winget 清单里的官方下载地址暂时下载不了，问题在厂商那边：过一段时间再试，或者到厂商官网下载", status),
@@ -4687,6 +4710,12 @@ mod tests {
         assert_eq!(http_status(0x80190000), None);
         assert!(winget_error_text(0x80190193, "0x80190193 : Forbidden (403).", "Intel.IntelExtremeTuningUtility").contains("HTTP 403"));
         assert!(winget_error_text(0x8A15007D, "", "Gyan.FFmpeg").contains("winget upgrade --id Gyan.FFmpeg -e"));
+        // 9800X3D, 2026-12-21: OpenAL's site doesn't resolve, Windows Terminal's GitHub dependency can't connect
+        let t = winget_error_text(0x80072EE7, "0x80072ee7 : The server name or address could not be resolved", "CreativeTechnology.OpenAL");
+        assert!(t.contains("域名") && t.contains("0x80072EE7"), "{t}");
+        let t = winget_error_text(0x8A150068, "0x80072efd : A connection with the server could not be established", "Microsoft.WindowsTerminal");
+        assert!(t.contains("服务器") && t.contains("0x80072EFD") && !t.contains("域名"), "{t}");
+        assert_eq!(net_error(0x8A150068, "Installer failed"), None);
         assert!(!winget_error_text(0x8A15007D, "", "").contains("--id"));
     }
 
