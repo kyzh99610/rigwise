@@ -89,6 +89,13 @@ cargo test --lib
 
 Rust + [Tauri 2](https://tauri.app/)，前端是不依赖框架的 TypeScript。直接调用 Windows API：Windows Update Agent COM、WMI、PDH、NtQuerySystemInformation、DXGI、NVML、AMD ADLX、DeviceIoControl 等。
 
+## 反馈和帮助
+
+读数不对、硬件没认出来、软件出问题或者有建议，在机灵里点 **设置 → 反馈和支持**：机灵会生成一份去掉电脑名、用户名和序列号的诊断报告，先给你看，再复制下来、打开 GitHub 上对应的反馈表单。没有 GitHub 账号的话，可以把报告保存到桌面发给别人。机灵自己不会上传任何东西。
+
+- [新建 Issue](https://github.com/kyzh99610/rigwise/issues/new/choose) · [讨论区](https://github.com/kyzh99610/rigwise/discussions) · [获取帮助](SUPPORT.md) · [参与](CONTRIBUTING.md)
+- 安全漏洞请私密报告，见 [SECURITY.md](SECURITY.md)。
+
 ## 作者
 
 由 [kyzh99610](https://github.com/kyzh99610) 打造、实机测试和发布。每个版本的传感器读数、内存时序、更新和清理流程，都在 i9-13900KS（ROG STRIX Z690-A D4、RTX 5070）、Ryzen 9 7950X3D（BIOSTAR X870E VALKYRIE）等多台电脑上逐项核对过，并和 HWiNFO、nvidia-smi 等工具对照。
@@ -121,6 +128,10 @@ The optional low-level sensors (CPU temperature and power, power limits, SPD and
 The interface is available in 简体中文, 繁體中文, English, 日本語, 한국어, Deutsch, Français, Español, Português (Brasil) and Русский. It follows the Windows display language by default; you can also pick one in the installer or in Settings.
 
 Download `RigWise_x.y.z_x64-setup.exe` from [Releases](../../releases) (Windows 10/11, 64-bit). The installer isn't code-signed yet, so SmartScreen may warn on first run: choose "More info" → "Run anyway", and compare the file with the SHA-256 on the release page. Releases after 0.6.0 are built by GitHub Actions and carry a build-provenance attestation: `gh attestation verify RigWise_x.y.z_x64-setup.exe -R kyzh99610/rigwise`. Software updates inside RigWise must match the winget manifest hash, be signed by the same publisher as the installed program, and (by default) have been out for 3 days, so a hacked vendor site can't slip a poisoned installer through. RigWise checks for its own new versions every 6 hours (turn it off in Settings → About and updates), downloads them in the background, checks the RigWise update signature, SHA-256 and Authenticode signature, scans the file with Defender, and installs only when you click "Restart and update". Each release also carries that signature as a `.minisig` file; check it yourself with [minisign](https://jedisct1.github.io/minisign/): `minisign -Vm RigWise_x.y.z_x64-setup.exe -P RWS6gOSXM8wrejgwu8cYtQ+wJCjUZfxsN8CBlzrkcTWd+wP8kAZWSR3D`. To build it yourself, see the commands above (Rust stable with the MSVC toolchain, Node 20+).
+
+### Feedback and help
+
+For a wrong reading, unrecognised hardware, a bug or an idea, open **Settings → Feedback and support** in RigWise: it builds a diagnostic report without the computer name, user name or serial numbers, shows it to you first, copies it and opens the matching form on GitHub. Without a GitHub account, save the report to your desktop and send it to someone. RigWise itself uploads nothing. [Open an issue](https://github.com/kyzh99610/rigwise/issues/new/choose) · [Discussions](https://github.com/kyzh99610/rigwise/discussions) · [Getting help](SUPPORT.md) · [Contributing](CONTRIBUTING.md). Please report security problems privately: see [SECURITY.md](SECURITY.md).
 
 ### Author
 

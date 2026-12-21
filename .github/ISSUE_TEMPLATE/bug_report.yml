@@ -1,0 +1,52 @@
+name: 软件出问题 / Bug
+description: 闪退、报错，或者安装、清理、卸载没有按说的做 / A crash, an error, or an install, clean-up or uninstall that didn't do what it said
+title: "[问题] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        谢谢反馈！在机灵里点 **设置 → 反馈和支持 → 软件出问题** 会附上诊断报告。
+        Thanks! RigWise's **Settings → Feedback and support → Bug** attaches a diagnostic report.
+
+        **这里所有人都能看到，别写个人信息。截图前看看里面有没有你的用户名、文件名或账号。**
+        **Everyone can read this: leave out personal information, and check screenshots for user names, file names or accounts.**
+  - type: input
+    id: version
+    attributes:
+      label: 机灵版本 / RigWise version
+      placeholder: "0.8.21"
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: 硬件 / Hardware
+  - type: input
+    id: windows
+    attributes:
+      label: Windows 版本 / Windows version
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么 / What happened
+      description: 在哪个页面、点了什么、看到了什么提示（照抄或截图）/ Which page, what you clicked, and the message you saw (copied or as a screenshot)
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 本来应该怎样 / What you expected
+  - type: textarea
+    id: report
+    attributes:
+      label: 诊断报告 / Diagnostic report
+      description: 在机灵里点“复制并打开 GitHub”后，点这里按 Ctrl+V 粘贴 / After "Copy and open GitHub" in RigWise, click here and press Ctrl+V
+      render: text
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 隐私 / Privacy
+      options:
+        - label: 我看过上面的内容，里面没有我的个人信息 / I checked the text above and it holds no personal information
+          required: true

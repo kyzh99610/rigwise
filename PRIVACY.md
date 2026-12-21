@@ -32,6 +32,8 @@
 
 保存在这台电脑上的数据（设置、日志、注册表备份、安装记录）都在 `%LOCALAPPDATA%\RigWise` 和 `%ProgramData%\RigWise`，不会上传。导出的硬件报告只保存在你的桌面上。卸载机灵后可以直接删除这两个文件夹。
 
+**反馈和支持**（设置页）：机灵会在这台电脑上生成一份诊断报告，先给你看全部内容。报告里去掉了电脑名、Windows 用户名、用户文件夹路径、内存条序列号、网卡地址和账户 SID。你点“复制并打开 GitHub”后，报告只是复制到剪贴板，再在浏览器里打开 GitHub 的反馈表单；要不要粘贴、提交，由你决定。提交后它就是 GitHub 上的公开内容。机灵自己不会上传报告。
+
 ## English
 
 RigWise does not collect personal data: there is no account, no analytics or telemetry, no ads, and nothing is sent to the RigWise developers.
@@ -61,3 +63,5 @@ Downloaded installers are scanned with Windows' own Microsoft Defender before th
 These services have their own privacy policies: [GitHub](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement), [Microsoft](https://privacy.microsoft.com/privacystatement), [NVIDIA](https://www.nvidia.com/privacy-policy/), [Intel](https://www.intel.com/content/www/us/en/privacy/intel-privacy-notice.html), [AMD](https://www.amd.com/en/legal/privacy.html), [ASUS](https://www.asus.com/terms_of_use_notice_privacy_policy/privacy_policy/).
 
 Data kept on your PC (settings, logs, registry backups, install records) stays in `%LOCALAPPDATA%\RigWise` and `%ProgramData%\RigWise` and is never uploaded. An exported hardware report is saved only to your desktop. After uninstalling RigWise you can delete both folders.
+
+**Feedback and support** (Settings): RigWise builds a diagnostic report on this PC and shows you all of it first. It leaves out the computer name, the Windows user name, the user folder path, memory module serial numbers, MAC addresses and account SIDs. "Copy and open GitHub" only copies the report to the clipboard and opens GitHub's issue form in your browser; whether you paste and submit it is up to you, and once submitted it is public on GitHub. RigWise never uploads the report itself.

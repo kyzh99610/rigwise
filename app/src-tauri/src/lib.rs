@@ -64,6 +64,7 @@ mod gpuz;
 mod known;
 mod crashfiles;
 mod leftovers;
+mod feedback;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
@@ -1422,14 +1423,58 @@ async fn export_report() -> Result<String, String> {
                 text.push_str(&format!("  · [{}] {}\n", x.area, x.title));
             }
         }
-        let path = desktop_dir().join(format!("{}_{}.txt", tr!("电脑配置报告"), chrono::Local::now().format("%Y%m%d_%H%M")));
-        let mut bytes = "\u{feff}".as_bytes().to_vec();
-        bytes.extend_from_slice(text.replace('\n', "\r\n").as_bytes());
-        std::fs::write(&path, bytes).map_err(|e| tr!("保存失败：{e}", e))?;
-        let _ = std::process::Command::new("explorer.exe").env_remove("WEBVIEW2_USER_DATA_FOLDER").arg(format!("/select,{}", path.display())).spawn();
-        Ok(path.to_string_lossy().to_string())
+        save_to_desktop(&tr!("电脑配置报告"), &text)
     })
     .await?
+}
+
+/// A text file on the desktop (UTF-8 with BOM, CRLF, so Notepad and WeChat show it right), shown
+/// in Explorer; returns its path.
+fn save_to_desktop(name: &str, text: &str) -> Result<String, String> {
+    let path = desktop_dir().join(format!("{name}_{}.txt", chrono::Local::now().format("%Y%m%d_%H%M%S")));
+    let mut bytes = "\u{feff}".as_bytes().to_vec();
+    bytes.extend_from_slice(text.replace("\r\n", "\n").replace('\n', "\r\n").as_bytes());
+    std::fs::write(&path, bytes).map_err(|e| tr!("保存失败：{e}", e))?;
+    let _ = std::process::Command::new("explorer.exe").env_remove("WEBVIEW2_USER_DATA_FOLDER").arg(format!("/select,{}", path.display())).spawn();
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[derive(Serialize)]
+struct FeedbackReport {
+    text: String,
+    version: String,
+    /// processor · board · graphics, for the issue form's hardware field
+    hardware: String,
+    windows: String,
+}
+
+/// The feedback center's diagnostic report (feedback.rs), shown in the window before anything is
+/// copied or saved. Read-only: the same reads as the hardware page, the disk page and the ring-0
+/// diagnostics file.
+#[tauri::command]
+async fn feedback_report() -> Result<FeedbackReport, String> {
+    blocking(|| {
+        let mut h = cached_hw();
+        h.cpu_recent = sensors::recent_cpu_power();
+        hw::refresh_memory(&mut h.memory);
+        let disks = disk::scan(&Reporter::silent("disks")).disks;
+        let tips = tips::tips(&h, false);
+        let problems = system::wmi().map(|w| system::problem_devices(&w)).unwrap_or_default();
+        let snap = sensors::latest();
+        let ring0 = ring0::diagnostics();
+        let settings = settings::load();
+        let private = feedback::Private::here(&h);
+        let parts = feedback::Parts { hw: &h, disks: &disks, tips: &tips, problems: &problems, snap: snap.as_ref(), ring0: &ring0, admin: util::is_admin(), settings: &settings };
+        let windows = feedback::scrub(&format!("{} {} (Build {}, {})", h.os.name, h.os.version, h.os.build, h.os.arch), &private);
+        Ok(FeedbackReport { text: feedback::report(&parts, &private), version: env!("CARGO_PKG_VERSION").to_string(), hardware: feedback::summary(&h, &private), windows })
+    })
+    .await?
+}
+
+/// Save the report the window showed (feedback_report) to the desktop.
+#[tauri::command]
+async fn save_feedback_report(text: String) -> Result<String, String> {
+    blocking(move || save_to_desktop(&tr!("机灵诊断报告"), &text)).await?
 }
 
 #[tauri::command]
@@ -2001,6 +2046,8 @@ pub fn run() {
             clock_peaks,
             hw_fans,
             export_report,
+            feedback_report,
+            save_feedback_report,
             sensors_start,
             sensors_stop,
             sensors_reset,

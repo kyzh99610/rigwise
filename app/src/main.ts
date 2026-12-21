@@ -554,6 +554,9 @@ type ModalOpts = {
   extra?: string;
   danger?: boolean;
   countdown?: { secs: number; body: (n: number) => string };
+  /** a long text shown below the body in a scrolling box (the feedback center's report) */
+  pre?: string;
+  wide?: boolean;
 };
 /** Esc answers "cancel" (or "ok" when there is no cancel button); Tab stays inside the dialog. The
  *  safe button has the focus first: Cancel when the action is dangerous, otherwise the main button. */
@@ -570,7 +573,8 @@ function showModal(o: ModalOpts): Promise<"ok" | "cancel" | "extra"> {
   return new Promise((resolve) => {
     const root = $("#modal-root");
     const before = document.activeElement as HTMLElement | null;
-    root.innerHTML = `<div class="modal-bg"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><h3 id="modal-title">${esc(o.title)}</h3><div class="body">${esc(o.body)}</div>
+    root.innerHTML = `<div class="modal-bg"><div class="modal${o.wide ? " wide" : ""}" role="dialog" aria-modal="true" aria-labelledby="modal-title"><h3 id="modal-title">${esc(o.title)}</h3><div class="body">${esc(o.body)}</div>
+      ${o.pre !== undefined ? `<pre class="out modal-pre" tabindex="0">${esc(o.pre)}</pre>` : ""}
       <div class="acts">${o.extra ? `<button class="btn" data-m="extra">${esc(o.extra)}</button>` : ""}
       ${o.cancel !== "" ? `<button class="btn" data-m="cancel">${esc(o.cancel ?? t("取消"))}</button>` : ""}
       <button class="btn primary${o.danger ? " danger" : ""}" data-m="ok">${esc(o.ok ?? t("确定"))}</button></div></div></div>`;
@@ -3549,6 +3553,7 @@ function pageSettings() {
   ${ring0Settings()}
   ${sharedMemSettings()}
   ${updateSettings()}
+  ${feedbackSettings()}
   <h2>${esc(t("已忽略"))}</h2>
   <div class="panel">${s.ignored_apps.length ? s.ignored_apps.map((id) => `<div class="setting"><div class="grow mono">${esc(id)}</div>
       <button class="btn sm" data-act="unignore-app" data-id="${esc(id)}">${esc(t("取消忽略"))}</button></div>`).join("") : `<div class="muted">${esc(t("没有忽略的软件"))}</div>`}
@@ -3607,6 +3612,87 @@ function updateSettings() {
     <button class="btn sm" data-act="url" data-url="${HOME}/blob/main/PRIVACY.md">${esc(t("隐私说明"))}</button>
     <button class="btn sm" data-act="url" data-url="${HOME}">${esc(t("源代码"))}</button></div>`;
   return h + `</div>`;
+}
+
+/** Which feedback report is being made ("" = none), for the button's spinner. */
+let feedbackBusy = "";
+/** The GitHub issue form per kind (.github/ISSUE_TEMPLATE); "export" only saves or copies. */
+const ISSUE_FORMS: Record<string, string> = { sensor: "sensor_accuracy.yml", hardware: "hardware_compatibility.yml", bug: "bug_report.yml", feature: "feature_request.yml" };
+
+/** 设置 → 反馈和支持: GitHub's issue forms with a diagnostic report (feedback.rs), the private
+ *  security report, the discussions. RigWise itself sends nothing. */
+function feedbackSettings() {
+  const row = (title: string, desc: string, btn: string, kind: string) =>
+    `<div class="setting"><div class="grow"><div class="t">${esc(title)}</div><div class="d">${esc(desc)}</div></div>
+    <button class="btn sm" data-act="feedback" data-id="${kind}" ${feedbackBusy ? "disabled" : ""}>${feedbackBusy === kind ? `<span class="spin"></span> ` : ""}${esc(btn)}</button></div>`;
+  const link = (title: string, desc: string, btn: string, url: string) =>
+    `<div class="setting"><div class="grow"><div class="t">${esc(title)}</div><div class="d">${esc(desc)}</div></div>
+    <button class="btn sm" data-act="url" data-url="${url}">${esc(btn)}</button></div>`;
+  return `<h2 id="set-feedback">${esc(t("反馈和支持"))}</h2><div class="panel">
+    <div class="muted small">${esc(t("作者手上没有的硬件，靠大家的反馈来修。反馈提交在 GitHub 上，所有人都能看到；机灵自己不会上传任何东西，提交前你会先看到要贴上去的全部内容。"))}</div>
+    ${row(t("读数不对"), t("温度、功耗、电压、频率或风扇转速和 BIOS、HWiNFO 等别的软件对不上。"), t("反馈"), "sensor")}
+    ${row(t("硬件没认出来"), t("主板、处理器、显卡或传感器芯片没认出来，或者实时监控里少了读数。"), t("反馈"), "hardware")}
+    ${row(t("软件出问题"), t("闪退、报错，或者安装、清理、卸载没有按说的做。"), t("反馈"), "bug")}
+    ${row(t("功能建议"), t("希望机灵多做点什么，或者哪里用着不顺手。"), t("提建议"), "feature")}
+    ${row(t("诊断报告"), t("只保存到桌面，不提交到任何地方，可以发给帮你看电脑的人。里面去掉了电脑名、用户名和序列号。"), t("导出"), "export")}
+    ${link(t("安全漏洞"), t("发现机灵有安全问题（比如别的程序能借它的管理员权限做事）时用这个：只有作者能看到，不会公开。"), t("私密报告"), `${HOME}/security/advisories/new`)}
+    ${link(t("使用交流"), t("问问题、交流用法、讨论硬件兼容。"), t("打开讨论区"), `${HOME}/discussions`)}
+  </div>`;
+}
+
+type FeedbackReport = { text: string; version: string; hardware: string; windows: string };
+
+async function feedback(kind: string) {
+  const form = ISSUE_FORMS[kind];
+  const issueUrl = (fields: Record<string, string>) => `${HOME}/issues/new?${new URLSearchParams({ template: form, ...fields })}`;
+  if (kind === "feature") {
+    try { await openUrl(issueUrl({ version: appVersion })); } catch (e) { toast(errText(e), "bad"); }
+    return;
+  }
+  if (feedbackBusy) return;
+  feedbackBusy = kind;
+  render();
+  let r: FeedbackReport;
+  try {
+    r = await invoke<FeedbackReport>("feedback_report");
+  } catch (e) {
+    toast(errText(e), "bad");
+    return;
+  } finally {
+    feedbackBusy = "";
+    render();
+  }
+  const exportOnly = !form;
+  const admin = S.sys?.is_admin ? "" : "\n" + t("以管理员身份打开机灵再导出，报告里会多出传感器的原始数据，更容易查出读数问题。");
+  const answer = await modal({
+    title: exportOnly ? t("诊断报告") : t("反馈到 GitHub"),
+    body: exportOnly
+      ? t("下面的诊断报告会保存到桌面，可以发给帮你看电脑的人。报告里已经去掉电脑名、Windows 用户名、用户文件夹路径、内存条序列号和网卡地址。") + admin
+      : t("点“复制并打开 GitHub”后，在打开的反馈表单里点“诊断报告”框，按 Ctrl+V 粘贴，再写上你看到的问题。") + "\n" +
+        t("GitHub 上的反馈所有人都能看到。报告里已经去掉电脑名、Windows 用户名、用户文件夹路径、内存条序列号和网卡地址；你自己写的描述里也别放个人信息。") + admin + "\n" +
+        t("提交需要一个免费的 GitHub 账号。没有的话，点“保存到桌面”，把文件发给把机灵介绍给你的人。"),
+    pre: r.text,
+    wide: true,
+    ok: exportOnly ? t("保存到桌面") : t("复制并打开 GitHub"),
+    extra: exportOnly ? t("复制") : t("保存到桌面"),
+  });
+  if (answer === "cancel") return;
+  try {
+    if (exportOnly ? answer === "ok" : answer === "extra") {
+      const p = await invoke<string>("save_feedback_report", { text: r.text });
+      toast(t("已保存到桌面：{file}", { file: p.split("\\").pop() }), "ok");
+      return;
+    }
+    await navigator.clipboard.writeText(r.text);
+    if (exportOnly) {
+      toast(t("诊断报告已复制"), "ok");
+      return;
+    }
+    await openUrl(issueUrl({ version: r.version, hardware: r.hardware, windows: r.windows }));
+    toast(t("诊断报告已复制。在 GitHub 的表单里点“诊断报告”框，按 Ctrl+V 粘贴。"), "ok");
+  } catch (e) {
+    toast(errText(e), "bad");
+  }
 }
 
 async function checkUpdate() {
@@ -3998,6 +4084,7 @@ document.addEventListener("click", async (ev) => {
     case "url":
       try { await openUrl(el.dataset.url ?? ""); } catch (e) { toast(errText(e), "bad"); }
       break;
+    case "feedback": void feedback(id); break;
     case "copy":
       try {
         await navigator.clipboard.writeText(el.dataset.text ?? "");

@@ -1,0 +1,21 @@
+name: 功能建议 / Feature request
+description: 希望机灵多做点什么，或者哪里用着不顺手 / Something RigWise should do, or something awkward to use
+title: "[建议] "
+labels: ["enhancement"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: 机灵版本 / RigWise version
+      placeholder: "0.8.21"
+  - type: textarea
+    id: idea
+    attributes:
+      label: 想要什么 / What you'd like
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: 为什么 / Why
+      description: 你现在是怎么做的，哪里麻烦 / How you do it today and what gets in the way

@@ -1048,6 +1048,15 @@ impl DimmTemps {
 
 // ------------------------------------------------------------------ diagnostics
 
+/// Where a module keeps its serial number: DDR4 bytes 325–328, DDR5 bytes 517–520 (JEDEC).
+fn serial_at(kind: &str) -> Option<std::ops::Range<usize>> {
+    match kind {
+        "DDR4" => Some(325..329),
+        "DDR5" => Some(517..521),
+        _ => None,
+    }
+}
+
 pub fn dump() -> String {
     let bus = match Smbus::open() {
         Ok(b) => b,
@@ -1058,10 +1067,17 @@ pub fn dump() -> String {
         Ok(raw) => {
             for x in &raw {
                 r.push_str(&format!("-- 0x{:02X} {} type=0x{:02X} {} bytes note={:?}\n", x.addr, x.kind, x.ty, x.bytes.len(), x.note));
-                for (i, ch) in x.bytes.chunks(32).enumerate() {
+                // the module's serial number names this stick, so it stays out of the dump: the file
+                // may go into a public feedback report, and no decoder needs it
+                let mut bytes = x.bytes.clone();
+                if let Some(at) = serial_at(&x.kind).filter(|r| r.end <= bytes.len()) {
+                    bytes[at].fill(0);
+                }
+                for (i, ch) in bytes.chunks(32).enumerate() {
                     r.push_str(&format!("{:03X}: {}\n", i * 32, ch.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")));
                 }
-                let d = decode(x);
+                let mut d = decode(x);
+                d.serial.clear();
                 r.push_str(&format!("decoded: {d:?}\n"));
             }
         }

@@ -1,0 +1,53 @@
+name: 读数不对 / Wrong sensor reading
+description: 温度、功耗、电压、频率或风扇转速和 BIOS、HWiNFO 等对不上 / A temperature, power, voltage, clock or fan reading doesn't match the BIOS or another tool
+title: "[读数] "
+labels: ["sensor"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        谢谢反馈！最省事的办法：在机灵里点 **设置 → 反馈和支持 → 读数不对**。它会生成去掉个人信息的诊断报告，复制下来，再打开这个表单并填好版本和硬件。
+        Thanks! The easiest way is RigWise's **Settings → Feedback and support → Wrong reading**: it builds a diagnostic report without personal data, copies it, and opens this form with the version and hardware filled in.
+
+        **这里所有人都能看到，别写个人信息。 / Everyone can read this: leave out personal information.**
+  - type: input
+    id: version
+    attributes:
+      label: 机灵版本 / RigWise version
+      placeholder: "0.8.21"
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: 硬件 / Hardware
+      description: 处理器 · 主板 · 显卡 / Processor · motherboard · graphics card
+  - type: input
+    id: windows
+    attributes:
+      label: Windows 版本 / Windows version
+  - type: textarea
+    id: what
+    attributes:
+      label: 哪个读数不对 / Which reading is wrong
+      description: 它在机灵里叫什么、显示多少，在什么时候（待机、玩游戏、跑分）/ Its name in RigWise, the value it shows, and when (idle, gaming, a benchmark)
+    validations:
+      required: true
+  - type: textarea
+    id: compare
+    attributes:
+      label: 别的地方显示多少 / What other tools show
+      description: 同一个读数在 BIOS、HWiNFO 或主板厂商软件里是多少。可以把截图拖进来。/ The same reading in the BIOS, HWiNFO or the board maker's tool. Screenshots can be dragged in.
+  - type: textarea
+    id: report
+    attributes:
+      label: 诊断报告 / Diagnostic report
+      description: 在机灵里点“复制并打开 GitHub”后，点这里按 Ctrl+V 粘贴 / After "Copy and open GitHub" in RigWise, click here and press Ctrl+V
+      render: text
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 隐私 / Privacy
+      options:
+        - label: 我看过上面的内容，里面没有我的个人信息 / I checked the text above and it holds no personal information
+          required: true
