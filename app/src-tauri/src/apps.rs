@@ -563,15 +563,35 @@ pub(crate) fn is_shared_dir(dir: &str) -> bool {
         })
 }
 
-/// The old version's running programs that keep `u`'s update out (blockers.rs). The uninstall
-/// entry's folder counts as the app's own for services only when the entry is machine-wide: a
-/// per-user entry can be written by any program of the user.
+/// The old version's running programs that keep `u`'s update out (blockers.rs).
 fn find_blockers(u: &AppUpdate, arp: Option<&InstalledApp>, msix_family: &str) -> Vec<crate::blockers::Blocker> {
+    let (machine, user) = in_use_dirs(u, arp);
+    crate::blockers::find(&u.id, &machine, &user, &crate::blockers::msix_prefix(msix_family).into_iter().collect::<Vec<_>>())
+}
+
+/// The folders the installed version's running programs are looked for in (blockers.rs):
+/// (machine-wide, per-user). The uninstall entry's folder counts as the app's own for services
+/// only when the entry is machine-wide: a per-user entry can be written by any program of the
+/// user. A machine-wide MSI product whose entry names no folder of its own gets the folders of its
+/// installed .exe key files (`trust::msi_exes`: Windows Installer's own records and the cached
+/// package in the admin-only C:\Windows\Installer): OpenRGB 0.9.1646's entry has only
+/// "MsiExec.exe /X{F0A34BB0-…}", so before the update to 1.1.0 (9800X3D, 2026-12-20) the window
+/// didn't name the running C:\Program Files\OpenRGB\OpenRGB.exe.
+fn in_use_dirs(u: &AppUpdate, arp: Option<&InstalledApp>) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let own = arp.filter(|a| !a.dir.is_empty() && !is_shared_dir(&a.dir));
     let mut machine: Vec<PathBuf> = own.filter(|a| a.scope == "machine").map(|a| PathBuf::from(&a.dir)).into_iter().collect();
+    if let Some(a) = arp.filter(|a| own.is_none() && a.scope == "machine") {
+        for exe in crate::trust::msi_exes(&a.key_name) {
+            if let Some(d) = exe.parent().filter(|d| !is_shared_dir(&d.to_string_lossy())) {
+                if !machine.iter().any(|m| m.as_path() == d) {
+                    machine.push(d.to_path_buf());
+                }
+            }
+        }
+    }
     machine.extend(extra_in_use_dirs(&u.id));
     let user: Vec<PathBuf> = own.filter(|a| a.scope != "machine").map(|a| PathBuf::from(&a.dir)).into_iter().collect();
-    crate::blockers::find(&u.id, &machine, &user, &crate::blockers::msix_prefix(msix_family).into_iter().collect::<Vec<_>>())
+    (machine, user)
 }
 
 /// Extra folders whose files an app's installer refuses to replace while they are loaded.
@@ -1602,6 +1622,12 @@ fn msix_packages() -> Vec<MsixPackage> {
             Some(MsixPackage { family, version, dir })
         })
         .collect()
+}
+
+/// (package family, version) of every MSIX / Store package on the PC (guide.rs: brand apps that
+/// come from the Store, such as MSI Center).
+pub(crate) fn msix_versions() -> Vec<(String, String)> {
+    msix_packages().into_iter().map(|p| (p.family, p.version)).collect()
 }
 
 /// "OpenAI.Codex_26.1212.2500.0_x64__2p2nqsd0c76g0" → ("OpenAI.Codex_2p2nqsd0c76g0", "26.1212.2500.0").
@@ -2837,10 +2863,7 @@ pub fn install(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
 /// asking (Windows Installer's Restart Manager does in silent mode: Node.js 26.15.1 ended every
 /// node.exe on the 13900KS, 2026-12-17), so the window names them before an update starts.
 pub fn running_programs(u: &AppUpdate, arp: Option<&InstalledApp>) -> Vec<crate::blockers::Blocker> {
-    let own = arp.filter(|a| !a.dir.is_empty() && !is_shared_dir(&a.dir));
-    let mut machine: Vec<PathBuf> = own.filter(|a| a.scope == "machine").map(|a| PathBuf::from(&a.dir)).into_iter().collect();
-    machine.extend(extra_in_use_dirs(&u.id));
-    let user: Vec<PathBuf> = own.filter(|a| a.scope != "machine").map(|a| PathBuf::from(&a.dir)).into_iter().collect();
+    let (machine, user) = in_use_dirs(u, arp);
     crate::blockers::search(&machine, &user, &[])
 }
 
@@ -4360,6 +4383,22 @@ mod tests {
 
     /// What the scan would offer on this PC and why it leaves the rest out (read-only: unlike
     /// `scan`, it records nothing in the waiting-time file).
+    /// Where an installed program's running copies are looked for before its update, and what runs
+    /// there now: RIGWISE_IN_USE = part of its name ("OpenRGB"). Read-only.
+    #[test]
+    #[ignore]
+    fn live_running_programs() {
+        let name = std::env::var("RIGWISE_IN_USE").expect("RIGWISE_IN_USE").to_lowercase();
+        for a in installed_apps().iter().filter(|a| a.name.to_lowercase().contains(&name)) {
+            let u = AppUpdate { id: a.update_id.clone().unwrap_or_default(), name: a.name.clone(), ..Default::default() };
+            let (machine, user) = in_use_dirs(&u, Some(a));
+            println!("{} [{}] dir={:?} key={} machine={machine:?} user={user:?}", a.name, a.scope, a.dir, a.key_name);
+            for b in running_programs(&u, Some(a)) {
+                println!("   running: {b:?}");
+            }
+        }
+    }
+
     /// `cargo test --lib live_app_offers -- --ignored --nocapture`
     #[test]
     #[ignore]

@@ -436,6 +436,12 @@ const GENERIC: &[&str] = &[
     "standard ps/2", "hid-compliant mouse", "usb audio device", "usb 音频设备", "usb device", "usb 设备", // i18n-ignore
 ];
 
+/// The device list guide.rs works from, for its live tests.
+#[cfg(test)]
+pub(crate) fn raw_devices_for_guide() -> Vec<crate::guide::RawDevice> {
+    inventory(&crate::system::wmi().unwrap()).4
+}
+
 pub(crate) fn is_generic(name: &str) -> bool {
     let n = name.to_lowercase();
     GENERIC.iter().any(|g| n.contains(g))
