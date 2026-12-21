@@ -53,6 +53,8 @@ pub struct Sample {
     pub fans: Vec<Fan>,
     pub volts: Vec<Volt>,
     pub temps: Vec<Temp>,
+    /// the board's second chip, when it has one we read (`EcBoard::second`)
+    pub second: Option<SecondSample>,
 }
 
 pub struct SuperIo {
@@ -70,8 +72,30 @@ pub struct SuperIo {
     /// on MSI boards)
     ec_temps: Vec<(&'static str, u16)>,
     /// NCT668x: (source, register) of the voltage channels (only on MSI's NCT6687D, whose wiring was
-    /// matched against HWiNFO; Linux nct6683 scales the internal rails differently elsewhere)
+    /// matched against HWiNFO, and on boards with an `EcBoard` table; Linux nct6683 scales the
+    /// internal rails differently elsewhere)
     ec_volts: Vec<(&'static str, u16)>,
+    /// NCT668x: the board table that names `ec_temps` / `ec_volts` (None on MSI boards)
+    ec_board: Option<&'static EcBoard>,
+    /// the board's second chip, read beside this one (`EcBoard::second`)
+    second: Option<Second>,
+}
+
+/// A second Nuvoton chip on the other config port whose rails a board table names, read through a
+/// PawnIO instance of its own that stays on that port (`ring0::module_own`).
+struct Second {
+    m: Module,
+    chip: &'static str,
+    base: u16,
+    mon: Monitor,
+}
+
+/// The second chip's voltages and temperatures in one sample.
+#[derive(Clone, Debug, Default)]
+pub struct SecondSample {
+    pub chip: String,
+    pub volts: Vec<Volt>,
+    pub temps: Vec<Temp>,
 }
 
 /// Chip IDs (register 0x20/0x21) of Nuvoton chips with the NCT6779D-style hardware monitor.
@@ -199,6 +223,82 @@ fn ec_volt_label(src: &str, msi: bool) -> Option<(&'static str, f64)> {
         ("VREF", _) => (tk!("参考电压（VREF）"), 1.0),
         _ => return None,
     })
+}
+
+/// An NCT668x board table, checked against HWiNFO on that board: what each monitor source measures
+/// and the fan headers' names. Other makers' boards (no MSI customer ID, no table) show fans only.
+struct EcBoard {
+    /// upper-case part of the SMBIOS type-2 manufacturer
+    maker: &'static str,
+    /// SMBIOS type-2 product names, upper case
+    products: &'static [&'static str],
+    chip: &'static str,
+    /// temperature sources to show (MON_CFG low 7 bits): (source, label); whichever channel the
+    /// firmware gave that source is read
+    temps: &'static [(u8, &'static str)],
+    /// voltage sources to show (`EC_VOLT_SRC` names): (source, label, multiplier); others hidden
+    volts: &'static [(&'static str, &'static str, f64)],
+    /// header names of fan inputs: (channel id, label)
+    fans: &'static [(&'static str, &'static str)],
+    /// the chip on the other config port whose rails a `BoardMap` names (`nuvoton_chip`'s name), read
+    /// beside this one; only boards that have one, so other boards' second port is never touched
+    second: Option<&'static str>,
+}
+
+const EC_BOARDS: &[EcBoard] = &[
+    // ASRock X870E Taichi OCF (Ryzen 7 9800X3D, BIOS 1.03, customer ID 0x1656), checked against
+    // HWiNFO 8.60 on 2026-12-20. MON_CFG 0x1A0… = 38 08 09 46 0A 66 0C 0D 69 6B 6C 39 3A 3B 62 63 64
+    // 6D; per source HWiNFO's name and value, every one 1:1 with the register: 0x08 Motherboard
+    // 50.5 °C, 0x09 "T15" 50.5 (hidden: HWiNFO doesn't know it either), 0x46 CPU 60 (56–68 in both),
+    // 0x0A MOS 45.5, 0x0C / 0x0D T_SENSOR1 / T_SENSOR2 42.5 / 43.5; VIN0 Vcore 1.216 V (1.2–1.36
+    // with load in both), VIN3 1.664 (HWiNFO "VIN3", hidden), VIN5 VDDCR_SOC_RUN 1.264 (SVI3 SoC
+    // 1.243), VIN6 VDD_MISC 1.168 (SVI3 1.150), VIN7 VDDIO_MEM_S3 1.392, AVSB 3.392, VTT = +1.8V PLL
+    // 1.856, VBAT 3.360. Sources 0x38–0x3B read 0. Fans 1 / 4 / 6 / 7 are HWiNFO's CPU1 / AIO_PUMP /
+    // MOS Fan1 / Chassis1 (1268 / 6417 / 2531 / 3007 RPM in both). The board's second chip, with
+    // +12V / +5V / +3.3V, sits on the other config port: see its `BOARDS` entry.
+    EcBoard {
+        maker: "ASROCK",
+        products: &["X870E TAICHI OCF"],
+        chip: "NCT6686D",
+        temps: &[
+            (0x08, tk!("主板温度")),
+            (0x46, tk!("CPU 温度（主板测得）")),
+            (0x0A, tk!("供电模块（MOS）温度")),
+            (0x0C, tk!("外接温度探头 1（T_SENSOR1）")),
+            (0x0D, tk!("外接温度探头 2（T_SENSOR2）")),
+        ],
+        volts: &[
+            ("VIN0", tk!("CPU 核心电压（Vcore）"), 1.0),
+            ("VIN5", tk!("CPU SoC 电压"), 1.0),
+            ("VIN6", tk!("CPU MISC（VDD_MISC）"), 1.0),
+            ("VIN7", tk!("CPU 内存接口电压（VDDIO）"), 1.0),
+            ("AVSB", tk!("模拟待机电压（AVSB）"), 1.0),
+            ("VTT", "1.8V PLL", 1.0),
+            ("VBAT", tk!("主板电池（VBAT）"), 1.0),
+        ],
+        fans: &[
+            ("FAN1", tk!("CPU 风扇（CPU1）")),
+            ("FAN4", tk!("一体式水冷水泵（AIO_PUMP）")),
+            ("FAN6", tk!("供电散热风扇（MOS Fan1）")),
+            ("FAN7", tk!("机箱风扇 1（Chassis1）")),
+        ],
+        second: Some("NCT6799D"),
+    },
+];
+
+fn ec_board(chip: &str, maker: &str, product: &str) -> Option<&'static EcBoard> {
+    let (maker, product) = (maker.to_uppercase(), product.trim().to_uppercase());
+    EC_BOARDS.iter().find(|b| b.chip == chip && maker.contains(b.maker) && b.products.contains(&product.as_str()))
+}
+
+/// (label, register) of a board table's temperatures, from the 32 MON_CFG bytes.
+fn ec_board_temps(b: &EcBoard, cfg: &[u8]) -> Vec<(&'static str, u16)> {
+    cfg.iter()
+        .take(EC_MONS as usize)
+        .enumerate()
+        .filter(|(_, c)| **c != 0xFF)
+        .filter_map(|(i, c)| b.temps.iter().find(|(s, _)| *s == *c & 0x7F).map(|(_, l)| (*l, EC_MON + 2 * i as u16)))
+        .collect()
 }
 
 /// °C from an NCT668x temperature register pair.
@@ -566,6 +666,30 @@ const BOARDS: &[BoardMap] = &[
         temps: &[("SYSTIN", tk!("主板（SYSTIN）"), 0), ("TSENSOR", tk!("外接温度探头（T_SENSOR）"), 0x4A2)],
         fans: &[("CPUFAN", tk!("CPU 风扇（CPU_FAN）")), ("AUXFAN1", tk!("机箱风扇 3（CHA_FAN3）"))],
     },
+    // The ASRock X870E Taichi OCF's second chip (chip ID 0xD802 at 0x290, on the other config port beside
+    // its NCT6686D, read as `EcBoard::second`; HWiNFO names it NCT6796D-S). Checked against HWiNFO 8.60
+    // on 2026-12-20 (9800X3D, BIOS 1.03), three reads a second apart, every value to the last digit:
+    // VIN1 1.856 V at the pin → +12V 12.25 (56k:10k, ×6.6), VIN0 1.656 → +5V 4.968 (×3), 3VCC / 3VSB
+    // 3.376 / 3.424, VIN6 0.528 → PCH +1.05V 1.056, VIN3 0.92 → PCH +1.8V 1.84 (×2). Also there and
+    // hidden: CPUVCORE and AVSB / VBAT (the NCT6686D shows them), VIN8 "+1.05_ALW", VTT / VIN5 both
+    // "+1.8V VSB", VIN7 "VDD_MISC_S5" ×2, VIN2 / VIN4 / VIN9 that HWiNFO doesn't name either. SYSTIN =
+    // HWiNFO "Motherboard" 48 °C; CPUTIN reads the same, AUXTIN0 / AUXTIN2 / TSENSOR (HWiNFO "Auxiliary",
+    // "AUXTIN2", "AUXTIN4") are unnamed, AUXTIN3 (69 °C) HWiNFO doesn't show. No fans on this chip.
+    BoardMap {
+        maker: "ASROCK",
+        products: &["X870E TAICHI OCF"],
+        chip: "NCT6799D",
+        volts: &[
+            ("VIN1", "+12V", 6.6),
+            ("VIN0", "+5V", 3.0),
+            ("3VCC", tk!("+3.3V（3VCC）"), 2.0),
+            ("3VSB", tk!("+3.3V 待机（3VSB）"), 2.0),
+            ("VIN6", "PCH +1.05V", 2.0),
+            ("VIN3", "PCH +1.8V", 2.0),
+        ],
+        temps: &[("SYSTIN", tk!("主板（SYSTIN）"), 0)],
+        fans: &[],
+    },
     // LibreHardwareMonitor `SuperIOHardware.cs`, ROG MAXIMUS Z690 FORMULA / HERO / EXTREME GLACIAL and
     // Z790 HERO / DARK HERO (NCT6798D, MPL-2.0): +5V through 4:1, +12V through 11:1. Not checked here.
     BoardMap {
@@ -859,6 +983,30 @@ fn probe(io: &Io, slot: u64) -> Result<Probe, u32> {
     Ok(p)
 }
 
+/// The board table's second chip (`EcBoard::second`): the chip named `want` on the other config port,
+/// with Nuvoton's vendor ID in its monitor and a `BoardMap` for this board, else nothing (the first
+/// chip is read as before). Probed through its own PawnIO instance, so the first chip's instance keeps
+/// its port; takes the bus lock itself, and a busy bus also means nothing.
+fn open_second(want: &str, maker: &str, product: &str) -> Option<Second> {
+    let m = ring0::module_own(Mod::LpcIo).ok()?;
+    let (kind, name, base) = {
+        let _l = BusLock::take(ring0::LOCK_ISA, 2000)?;
+        let io = Io(&m);
+        let p = probe(&io, 1).ok()?;
+        let (kind, name, _, base) = p.found.filter(|f| f.0 == Kind::Nuvoton && f.1 == want)?;
+        let hi = io.hwm(kind, base, 0x804F).unwrap_or(0);
+        let lo = io.hwm(kind, base, 0x004F).unwrap_or(0);
+        io.nuvoton_bank0(base);
+        if (hi as u16) << 8 | lo as u16 != 0x5CA3 {
+            crate::util::log(&tr!("{name}：硬件监控单元没有回应", name));
+            return None;
+        }
+        (kind, name, base)
+    };
+    let map = board_map(name, maker, product)?;
+    Some(Second { m, chip: name, base, mon: monitor(kind, name, Some(map)) })
+}
+
 /// Why `SuperIo::open_checked` failed; `transient`: worth another try a little later (another tool
 /// held the bus or had the chip busy: HWiNFO starting in the same second made 0.7.7 give up on the
 /// board sensors for the whole session on the 9700X workstation, 2026-12-17).
@@ -894,15 +1042,20 @@ impl SuperIo {
                     }
                     let fans = ec_fans(&cfg, customer);
                     let msi = name == "NCT6687D" && msi_customer(customer);
-                    let (ec_temps, ec_volts) = if msi {
-                        let mon: Vec<u8> = (0..EC_MONS).map(|i| io.ec(base, EC_MON_CFG + i).unwrap_or(0xFF)).collect();
-                        (MSI_TEMPS.to_vec(), ec_volt_channels(&mon))
-                    } else {
-                        (vec![], vec![])
-                    };
+                    let mon_cfg: Vec<u8> = (0..EC_MONS).map(|i| io.ec(base, EC_MON_CFG + i).unwrap_or(0xFF)).collect();
                     drop(_l);
+                    let (maker, product) = if msi { Default::default() } else { crate::hw::board_id() };
+                    let eb = if msi { None } else { ec_board(name, &maker, &product) };
+                    let (ec_temps, ec_volts) = match eb {
+                        _ if msi => (MSI_TEMPS.to_vec(), ec_volt_channels(&mon_cfg)),
+                        Some(b) => (ec_board_temps(b, &mon_cfg), ec_volt_channels(&mon_cfg).into_iter().filter(|(s, _)| b.volts.iter().any(|(v, ..)| v == s)).collect()),
+                        None => (vec![], vec![]),
+                    };
                     let mon = Monitor { gain: 0.0, volts: vec![], temps: vec![], vbat_gate: false };
-                    return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, fan_names: &[], mon, board: None, ec_temps, ec_volts });
+                    let board = eb.map(|_| format!("{maker} {product}").trim().to_string());
+                    let fan_names = eb.map(|b| b.fans).unwrap_or(&[]);
+                    let second = eb.and_then(|b| b.second).and_then(|want| open_second(want, &maker, &product));
+                    return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, fan_names, mon, board, ec_temps, ec_volts, ec_board: eb, second });
                 }
                 // the vendor ID in the hardware monitor confirms we talk to the right thing
                 let ok = match kind {
@@ -931,7 +1084,7 @@ impl SuperIo {
                 let mon = monitor(kind, name, map);
                 let board = map.map(|_| format!("{maker} {product}").trim().to_string());
                 let fan_names = map.map(|b| b.fans).unwrap_or(&[]);
-                return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, fan_names, mon, board, ec_temps: vec![], ec_volts: vec![] });
+                return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, fan_names, mon, board, ec_temps: vec![], ec_volts: vec![], ec_board: None, second: None });
             }
             if let Some(e) = p.problem {
                 // a known chip that we may not read: don't go poking the second port as well
@@ -961,7 +1114,13 @@ impl SuperIo {
         if self.kind == Kind::Nuvoton {
             io.nuvoton_bank0(self.base);
         }
-        Sample { fans, volts, temps }
+        let second = self.second.as_ref().map(|s| {
+            let io = Io(&s.m);
+            let (volts, temps) = decode_monitor(&s.mon, |reg| io.hwm(Kind::Nuvoton, s.base, reg).ok());
+            io.nuvoton_bank0(s.base);
+            SecondSample { chip: s.chip.into(), volts, temps }
+        });
+        Sample { fans, volts, temps, second }
     }
 
     fn read_fans(&self, io: &Io) -> Vec<Fan> {
@@ -1002,7 +1161,10 @@ impl SuperIo {
             .iter()
             .filter_map(|(src, reg)| {
                 let v = ec_volt(io.ec(self.base, *reg).ok()?, io.ec(self.base, reg + 1).ok()?);
-                let (label, k) = ec_volt_label(src, true)?;
+                let (label, k) = match self.ec_board {
+                    Some(b) => b.volts.iter().find(|(s, ..)| s == src).map(|&(_, l, k)| (l, k))?,
+                    None => ec_volt_label(src, true)?,
+                };
                 let v = (v * k * 10000.0).round() / 10000.0;
                 (v > 0.05).then(|| Volt { id: (*src).into(), label: crate::i18n::t(label), volts: v, raw: false })
             })
@@ -1104,6 +1266,9 @@ pub fn dump() -> String {
             let x = s.sample();
             r.push_str(&format!("chip {} board table {:?}\nfans {:?}\nvolts {:?}\ntemps {:?}\n", s.chip, s.board, x.fans, x.volts, x.temps));
             r.push_str(&format!("raw volts {:?}\n", s.raw_pins()));
+            if let Some(x) = x.second {
+                r.push_str(&format!("second chip {}\nvolts {:?}\ntemps {:?}\n", x.chip, x.volts, x.temps));
+            }
         }
         Err(e) => r.push_str(&format!("{e}\n")),
     }
@@ -1131,6 +1296,10 @@ mod tests {
                     println!("{t} volts {:?}", x.volts.iter().map(|v| (&v.label, v.volts)).collect::<Vec<_>>());
                     println!("{t} temps {:?}", x.temps.iter().map(|v| (&v.label, v.celsius)).collect::<Vec<_>>());
                     println!("{t} pins {:?}", s.raw_pins());
+                    if let Some(x) = &x.second {
+                        println!("{t} {} volts {:?}", x.chip, x.volts.iter().map(|v| (&v.label, v.volts)).collect::<Vec<_>>());
+                        println!("{t} {} temps {:?}", x.chip, x.temps.iter().map(|v| (&v.label, v.celsius)).collect::<Vec<_>>());
+                    }
                     std::thread::sleep(std::time::Duration::from_secs(1));
                 }
             }
@@ -1226,6 +1395,40 @@ mod tests {
             ("参考电压（VREF）", "1.836"),
         ];
         assert_eq!(shown, want.iter().map(|(l, v)| (*l, v.to_string())).collect::<Vec<_>>());
+        // the ASRock X870E Taichi OCF's NCT6686D (2026-12-20): MON_CFG 0x1A0–0x1B1 and registers
+        // 0x100–0x123 as read, against HWiNFO 8.60 at the same moment
+        let b = ec_board("NCT6686D", "ASRock", "X870E Taichi OCF").expect("table");
+        assert!(ec_board("NCT6686D", "ASRock", "X870E Taichi").is_none() && ec_board("NCT6687D", "ASRock", "X870E Taichi OCF").is_none());
+        let mut mon = [0u8; 32];
+        mon[..18].copy_from_slice(&[0x38, 0x08, 0x09, 0x46, 0x0A, 0x66, 0x0C, 0x0D, 0x69, 0x6B, 0x6C, 0x39, 0x3A, 0x3B, 0x62, 0x63, 0x64, 0x6D]);
+        let regs: [u8; 36] = [
+            0x00, 0x00, 0x32, 0x80, 0x32, 0x80, 0x3C, 0x00, 0x2D, 0x80, 0x4C, 0x00, 0x2A, 0x80, 0x2B, 0x80, 0x68, 0x00, 0x4F, 0x00, 0x49, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0xD4, 0x00, 0x74, 0x00, 0xD2, 0x00, 0x57, 0x00,
+        ];
+        let at = |reg: u16| ((reg - 0x100) as usize, ());
+        let temps: Vec<(&str, f64)> = ec_board_temps(b, &mon).iter().filter_map(|(l, reg)| ec_temp(regs[at(*reg).0], regs[at(*reg).0 + 1]).map(|t| (*l, t))).collect();
+        // HWiNFO: Motherboard 50.5, CPU 60, MOS 45.5, T_SENSOR1 42.5, T_SENSOR2 43.5 ("T15" 50.5 not shown)
+        assert_eq!(temps, vec![("主板温度", 50.5), ("CPU 温度（主板测得）", 60.0), ("供电模块（MOS）温度", 45.5), ("外接温度探头 1（T_SENSOR1）", 42.5), ("外接温度探头 2（T_SENSOR2）", 43.5)]);
+        let volts: Vec<(&str, String)> = ec_volt_channels(&mon)
+            .iter()
+            .filter_map(|(src, reg)| {
+                let &(_, l, k) = b.volts.iter().find(|(s, ..)| s == src)?;
+                let o = at(*reg).0;
+                Some((l, format!("{:.3}", ec_volt(regs[o], regs[o + 1]) * k)))
+            })
+            .collect();
+        // HWiNFO: Vcore 1.216, VDDCR_SOC_RUN 1.264, VDD_MISC 1.168, AVSB 3.392, +1.8V PLL 1.856, VBAT 3.360,
+        // VDDIO_MEM_S3 1.392 ("VIN3" 1.664 not shown)
+        let want = [
+            ("CPU 核心电压（Vcore）", "1.216"),
+            ("CPU SoC 电压", "1.264"),
+            ("CPU MISC（VDD_MISC）", "1.168"),
+            ("模拟待机电压（AVSB）", "3.392"),
+            ("1.8V PLL", "1.856"),
+            ("主板电池（VBAT）", "3.360"),
+            ("CPU 内存接口电压（VDDIO）", "1.392"),
+        ];
+        assert_eq!(volts, want.iter().map(|(l, v)| (*l, v.to_string())).collect::<Vec<_>>());
         // other boards: only the rails inside the chip get a name
         assert_eq!(ec_volt_label("VIN0", false), None);
         assert_eq!(ec_volt_label("VCC", false), Some(("+3.3V", 1.0)));
@@ -1351,5 +1554,22 @@ mod tests {
         assert_eq!((volt("VIN1"), volt("VIN0"), volt("VIN8"), volt("VIN7")), (Some(5.08), Some(12.0), Some(1.1011), Some(1.8138)));
         assert_eq!(t.iter().map(|x| (x.id.as_str(), x.celsius)).collect::<Vec<_>>(), [("SYSTIN", 41.0)]);
         assert_eq!(b.fans.iter().map(|f| f.0).collect::<Vec<_>>(), ["CPUFAN", "AUXFAN1"]);
+        // the ASRock X870E Taichi OCF's second chip (2026-12-20), pins as read there: VIN1 1.856,
+        // VIN0 1.656, 3VCC 1.688, 3VSB 1.712, VIN6 0.528, VIN3 0.92 V; CPUVCORE is the NCT6686D's
+        assert_eq!(ec_board("NCT6686D", "ASRock", "X870E Taichi OCF").and_then(|b| b.second), Some("NCT6799D"));
+        let b = board_map("NCT6799D", "ASRock", "X870E Taichi OCF").expect("board table");
+        let m = monitor(Kind::Nuvoton, "NCT6799D", Some(b));
+        let mut r = std::collections::HashMap::new();
+        for (reg, v) in [(0x480u16, 168u8), (0x481, 232), (0x483, 211), (0x484, 207), (0x487, 214), (0x48B, 66), (0x48D, 115), (0x490, 48), (0x491, 48)] {
+            r.insert(reg, v);
+        }
+        let (v, t) = decode_monitor(&m, |g| r.get(&g).copied());
+        // HWiNFO: +12V 12.25, +5V 4.968, +3.3V 3.376, 3VSB 3.424, PCH +1.05V 1.056, PCH +1.8V 1.84
+        assert_eq!(
+            v.iter().map(|x| (x.label.as_str(), (x.volts * 1e4).round() / 1e4)).collect::<Vec<_>>(),
+            [("+12V", 12.2496), ("+5V", 4.968), ("+3.3V（3VCC）", 3.376), ("+3.3V 待机（3VSB）", 3.424), ("PCH +1.05V", 1.056), ("PCH +1.8V", 1.84)]
+        );
+        assert!(v.iter().all(|x| !x.raw));
+        assert_eq!(t.iter().map(|x| (x.id.as_str(), x.celsius)).collect::<Vec<_>>(), [("SYSTIN", 48.0)]);
     }
 }

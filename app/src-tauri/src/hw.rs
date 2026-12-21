@@ -1041,6 +1041,31 @@ fn mem_maker(s: &str) -> String {
     t.to_string()
 }
 
+/// The module maker from its part number, when SMBIOS names none and the number has one brand's
+/// own format (`tips::decode_part` reads speed and CL out of it): the ASRock X870E Taichi OCF's BIOS
+/// reports "Unknown" for both G.Skill F5-8000J4048G24G sticks (9800X3D, 2026-12-20), whose SPD
+/// says G.Skill (JEP106 04 CD), so without PawnIO the hardware page showed no maker.
+fn part_maker(part: &str) -> String {
+    let p = part.trim().to_uppercase();
+    if crate::tips::decode_part(&p).is_none() {
+        return String::new();
+    }
+    let name = if p.starts_with("F4-") || p.starts_with("F5-") {
+        tk!("G.Skill 芝奇")
+    } else if p.starts_with("KF") || p.starts_with("HX") {
+        tk!("Kingston 金士顿")
+    } else if p.starts_with("CM") {
+        tk!("Corsair 海盗船")
+    } else if p.starts_with("BL") || p.starts_with("CP") {
+        tk!("Crucial 英睿达")
+    } else if p.starts_with("AX4U") || p.starts_with("AX5U") {
+        tk!("ADATA 威刚")
+    } else {
+        return String::new();
+    };
+    crate::i18n::t(name)
+}
+
 fn memory(sm: &[Sm]) -> Memory {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut m = Memory::default();
@@ -1105,6 +1130,9 @@ fn memory(sm: &[Sm]) -> Memory {
     let names = slot_names(&locators);
     for (x, name) in m.modules.iter_mut().zip(names) {
         x.slot = name;
+        if x.maker.is_empty() {
+            x.maker = part_maker(&x.part);
+        }
         if let (s, cl, true) = crate::tips::rated(x) {
             x.rated_speed = s;
             x.rated_cl = cl;
@@ -2418,6 +2446,17 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A module SMBIOS calls "Unknown" gets its maker from a part number in that brand's own format.
+    #[test]
+    fn maker_from_the_part_number() {
+        assert_eq!(super::part_maker("F5-8000J4048G24G"), "G.Skill 芝奇"); // the 9800X3D's sticks
+        assert_eq!(super::part_maker("KF560C36-32"), "Kingston 金士顿");
+        assert_eq!(super::part_maker("CMH32GX5M2B6000C30"), "Corsair 海盗船");
+        assert_eq!(super::part_maker("F5-"), ""); // no speed in it: not G.Skill's format
+        assert_eq!(super::part_maker("M425R1GB4BB0-CWM0D"), ""); // Samsung's own numbers name no brand here
+        assert_eq!(super::part_maker(""), "");
+    }
+
     #[test]
     fn capacities_in_whole_gigabytes() {
         let g = 1073741824u64;

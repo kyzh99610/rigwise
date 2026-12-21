@@ -259,6 +259,21 @@ pub fn module(kind: Mod) -> Result<Arc<Module>, String> {
     r.map_err(|c| tr!("{m} 模块：{e}", m = kind.name(), e = err_text(c)))
 }
 
+/// A module instance of its own, neither shared nor cached, for state a module keeps per instance:
+/// LpcIO allows port I/O only to the ranges `ioctl_find_bars` found for the selected config port, and
+/// `ioctl_select_slot` drops them (ASRock X870E Taichi OCF, 2026-12-20: after probing slot 1 the
+/// slot-0 EC answered ERROR_ACCESS_DENIED, also after selecting slot 0 again), so a board's second chip
+/// gets an instance that stays on its port (`superio::open_second`). The holder drops it; the sampler
+/// drops its holder when the setting is turned off (`sensors::release_ring0`).
+pub fn module_own(kind: Mod) -> Result<Module, String> {
+    module(kind)?; // the same checks, and the driver takes this module on this PC at all
+    let err = |c| tr!("{m} 模块：{e}", m = kind.name(), e = err_text(c));
+    let h = open_device().map_err(err)?;
+    ioctl(&h, IOCTL_LOAD, kind.blob(), &mut []).map_err(err)?;
+    mark_active();
+    Ok(Module { h, lock: Mutex::new(()) })
+}
+
 /// Forget all loaded modules (before uninstalling the driver, or after the setting is turned off).
 pub fn close_all() {
     if let Ok(mut g) = MODS.lock() {

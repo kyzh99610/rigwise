@@ -1766,6 +1766,18 @@ impl Sampler {
             for x in &hwm.volts {
                 self.push(&mut r, &format!("sio_v_{}", x.id), &g, &x.label, "V", x.volts, if x.raw { &raw_note } else { "" });
             }
+            // the board's second chip (ASRock X870E Taichi OCF: +12V / +5V / +3.3V on its own chip)
+            if let Some(s) = &hwm.second {
+                let chip = s.chip.clone();
+                let g = tr!("主板 · 温度（{chip}）", chip = chip.clone());
+                for x in &s.temps {
+                    self.push(&mut r, &format!("sio2_t_{}", x.id), &g, &x.label, "°C", x.celsius, "");
+                }
+                let g = tr!("主板 · 电压（{chip}）", chip);
+                for x in &s.volts {
+                    self.push(&mut r, &format!("sio2_v_{}", x.id), &g, &x.label, "V", x.volts, "");
+                }
+            }
         }
         if let Some(f) = &self.laptop_fans {
             if self.tick % 2 == 1 || self.last_laptop_fans.is_empty() {
