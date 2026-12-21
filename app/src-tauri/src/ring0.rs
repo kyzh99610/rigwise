@@ -506,17 +506,68 @@ impl BusLock {
     pub fn take(name: &str, wait_ms: u32) -> Option<BusLock> {
         use windows::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
         use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+        let bit = lock_bit(name);
+        // in a sample that already found this lock taken: one look, no second wait
+        let wait_ms = if MISSED.with(|m| m.get().is_some_and(|b| b & bit != 0)) { 0 } else { wait_ms };
         let n = windows::core::HSTRING::from(name);
         let h = unsafe { CreateMutexW(None, false, &n) }.ok()?;
         let r = unsafe { WaitForSingleObject(h, wait_ms) };
         if r == WAIT_OBJECT_0 || r == WAIT_ABANDONED {
             Some(BusLock(h.0 as isize))
         } else {
+            MISSED.with(|m| {
+                if let Some(b) = m.get() {
+                    m.set(Some(b | bit));
+                }
+            });
             unsafe {
                 let _ = windows::Win32::Foundation::CloseHandle(h);
             }
             None
         }
+    }
+}
+
+thread_local! {
+    /// Inside a `MissScope`: the locks a `BusLock::take` on this thread found taken by another
+    /// program. Outside one: None, and nothing is remembered (the hardware page's reads wait as before).
+    static MISSED: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+
+pub const MISSED_PCI: u8 = 1;
+pub const MISSED_ISA: u8 = 2;
+pub const MISSED_SMBUS: u8 = 4;
+
+fn lock_bit(name: &str) -> u8 {
+    match name {
+        LOCK_PCI => MISSED_PCI,
+        LOCK_ISA => MISSED_ISA,
+        LOCK_SMBUS => MISSED_SMBUS,
+        _ => 8,
+    }
+}
+
+/// One live-monitor sample. Once a lock was found taken in it, later reads that need the same lock
+/// take one look instead of waiting again, and `missed` says which buses another program held.
+/// HWiNFO 8.60 held all three locks at once for about 21 s every 50 s on the 9800X3D PC
+/// (2026-12-20), and the sampler's waits (PCI for Tctl, the CCDs and the SMU table) added up there.
+pub struct MissScope(());
+
+impl MissScope {
+    pub fn begin() -> MissScope {
+        MISSED.with(|m| m.set(Some(0)));
+        MissScope(())
+    }
+
+    /// `MISSED_*` bits of the locks found taken since `begin`
+    pub fn missed(&self) -> u8 {
+        MISSED.with(|m| m.get().unwrap_or(0))
+    }
+}
+
+impl Drop for MissScope {
+    fn drop(&mut self) {
+        MISSED.with(|m| m.set(None));
     }
 }
 
@@ -946,6 +997,43 @@ pub fn auto_diagnostics() {
 
 #[cfg(test)]
 mod tests {
+    /// A lock another program holds: inside a sample the first take waits and the next ones only
+    /// look; outside a sample every take waits as before.
+    #[test]
+    fn miss_scope_waits_once() {
+        use super::{BusLock, MissScope};
+        use std::time::{Duration, Instant};
+        let name = format!(r"Local\RigWiseTest.MissScope.{}", std::process::id());
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let n = name.clone();
+        let holder = std::thread::spawn(move || {
+            let l = BusLock::take(&n, 0).expect("free lock");
+            held_tx.send(()).unwrap();
+            let _ = done_rx.recv();
+            drop(l);
+        });
+        held_rx.recv().unwrap();
+        let scope = MissScope::begin();
+        let t = Instant::now();
+        assert!(BusLock::take(&name, 300).is_none());
+        assert!(t.elapsed() >= Duration::from_millis(250), "the first take waits");
+        let t = Instant::now();
+        assert!(BusLock::take(&name, 300).is_none());
+        assert!(t.elapsed() < Duration::from_millis(150), "the second take only looks");
+        assert_eq!(scope.missed(), 8);
+        drop(scope);
+        let t = Instant::now();
+        assert!(BusLock::take(&name, 300).is_none());
+        assert!(t.elapsed() >= Duration::from_millis(250), "outside a sample it waits again");
+        done_tx.send(()).unwrap();
+        holder.join().unwrap();
+        // once freed, a sample that missed it earlier still gets it
+        let scope = MissScope::begin();
+        assert!(BusLock::take(&name, 300).is_some());
+        assert_eq!(scope.missed(), 0);
+    }
+
     #[test]
     fn signer() {
         let subj = "E=admin@namazso.eu, CN=namazso.eu, O=namazso, L=Debrecen, C=HU";

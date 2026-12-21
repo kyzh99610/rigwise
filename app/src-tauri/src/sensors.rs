@@ -143,6 +143,11 @@ pub struct Snapshot {
     pub nvml_reopen: bool,
     /// why the AMD SMU sensor table is missing on a Ryzen ("" when shown or not tried)
     pub smu_note: String,
+    /// seconds the ring-0 readings have been paused because another program held a bus lock for
+    /// longer than `KEEP_BUSY` (0 = not paused)
+    pub bus_busy: u64,
+    /// known monitoring programs running while `bus_busy` (one of them presumably holds the lock)
+    pub bus_holders: Vec<String>,
     /// measuring goes on in the background (setting `background_monitor`)
     pub background: bool,
 }
@@ -661,15 +666,85 @@ struct Ring0Mon {
     why: String,
     last_hwm: superio::Sample,
     last_dimms: Vec<(String, String, f64)>,
+    /// when `last_hwm` / `last_dimms` were read
+    hwm_at: Option<Instant>,
+    dimms_at: Option<Instant>,
+    /// AMD's Tctl, package temperature and CCD temperatures (they need the PCI lock) as last read
+    last_temps: Option<(Instant, Option<f64>, Option<f64>, Vec<f64>)>,
+    last_smu: Option<(Instant, smu::PmNow)>,
+    /// first sample of the current run of samples in which another program held a bus lock
+    miss_since: Option<Instant>,
+    /// known monitoring programs running, looked up once per such run when readings went missing
+    holders: Option<Vec<String>>,
     fan_err: String,
     /// failed attempts to open the Super I/O
     fan_tries: u32,
     dimm_err: String,
     smu_err: String,
     smu_fails: u32,
+    /// failed attempts to open the SMU table for a reason that may pass
+    smu_tries: u32,
+    /// attempts to open the memory temperatures that met a busy SMBus
+    dimm_tries: u32,
+}
+
+/// How long a ring-0 reading is shown on while another program holds its bus lock. L-Connect 3's
+/// service took the ISA lock for 0.2–0.35 s every 3 s on the 9800X3D PC (2026-12-20), longer than the
+/// sampler's 200-ms wait, which dropped the fan rows for a second now and then.
+const KEEP_BUSY: Duration = Duration::from_secs(5);
+
+fn fresh(at: Option<Instant>) -> bool {
+    fresh_for(at, 1)
+}
+
+/// `fresh` for a reading taken every `every` samples: its last value is already that old when the
+/// lock is found taken (the memory temperatures, read every 5 s, vanished at once otherwise).
+fn fresh_for(at: Option<Instant>, every: u64) -> bool {
+    at.is_some_and(|t| t.elapsed() < KEEP_BUSY + Duration::from_secs(every.saturating_sub(1)))
+}
+
+/// Monitoring programs that share the bus locks, by exe name (lower case, without ".exe"), with the
+/// name people know them by. A named mutex doesn't say which process holds it, so these are only the
+/// ones that run.
+fn bus_users(exes: &[String]) -> Vec<String> {
+    const KNOWN: [(&[&str], &str); 12] = [
+        (&["hwinfo64", "hwinfo32", "hwinfo"], "HWiNFO"),
+        (&["aida64"], "AIDA64"),
+        (&["librehardwaremonitor"], "LibreHardwareMonitor"),
+        (&["openhardwaremonitor"], "Open Hardware Monitor"),
+        (&["hwmonitor_x64", "hwmonitor_x32", "hwmonitor", "hwmonitorpro_x64", "hwmonitorpro"], "HWMonitor"),
+        (&["cpuz_x64", "cpuz_x32", "cpuz"], "CPU-Z"),
+        (&["zentimings"], "ZenTimings"),
+        (&["fancontrol"], "FanControl"),
+        (&["siv64x", "siv32x"], "SIV"),
+        (&["argusmonitor"], "Argus Monitor"),
+        (&["l-connect-service"], "L-Connect 3"),
+        (&["rzdllservice"], "Razer Synapse"),
+    ];
+    let mut out: Vec<String> = vec![];
+    for (exe_names, name) in KNOWN {
+        if exes.iter().any(|e| exe_names.contains(&e.as_str())) && !out.iter().any(|x| x == name) {
+            out.push(name.to_string());
+        }
+    }
+    out
 }
 
 impl Ring0Mon {
+    /// AMD's Tctl and CCD temperatures go through the PCI lock: while another program holds it, show
+    /// the last reading for up to `KEEP_BUSY` instead of dropping the rows.
+    fn keep_temps(&mut self, c: &mut msr::CpuNow, missed: u8) {
+        if c.tctl.is_some() || c.package_temp.is_some() {
+            self.last_temps = Some((Instant::now(), c.tctl, c.package_temp, c.ccds.clone()));
+        } else if missed & ring0::MISSED_PCI != 0 {
+            if let Some((_, tctl, pkg, ccds)) = self.last_temps.as_ref().filter(|x| fresh(Some(x.0))) {
+                c.tctl = *tctl;
+                c.package_temp = *pkg;
+                c.ccds = ccds.clone();
+            }
+        }
+    }
+
     /// A read failed. Another tool holding the PCI bus is normal now and then; five failures in a row
     /// (driver gone, module unloaded) drop the monitor so the next refresh opens it again.
     fn smu_err_once(&mut self, e: &str) {
@@ -695,6 +770,8 @@ impl Ring0Mon {
                 }
                 self.tried = None;
                 self.fan_tries = 0;
+                self.smu_tries = 0;
+                self.dimm_tries = 0;
             }
             self.lang = lang;
         }
@@ -768,8 +845,26 @@ impl Ring0Mon {
             }
         }
         if self.dimms.is_none() && self.dimm_err.is_empty() {
-            match spd::DimmTemps::new() {
-                Ok(d) => self.dimms = Some(d),
+            // the SMBus lock taken by another monitor at that moment is no reason to give up for the
+            // session: HWiNFO holds it ~21 s in every ~50 (9800X3D PC, 2026-12-20), and the start-up
+            // read met it there, so memory temperatures never showed until RigWise was reopened
+            let scope = ring0::MissScope::begin();
+            let opened = spd::DimmTemps::new();
+            let busy = scope.missed() & ring0::MISSED_SMBUS != 0;
+            drop(scope);
+            match opened {
+                Ok(d) => {
+                    if self.dimm_tries > 0 {
+                        util::log(&tr!("内存温度：第 {n} 次尝试读到了", n = self.dimm_tries + 1));
+                    }
+                    self.dimms = Some(d);
+                }
+                Err(e) if busy => {
+                    self.dimm_tries += 1;
+                    if self.dimm_tries == 1 {
+                        util::log(&tr!("内存温度：{e}（30 秒后再试）", e));
+                    }
+                }
                 Err(e) => {
                     util::log(&tr!("内存温度：{e}", e));
                     self.dimm_err = e;
@@ -794,12 +889,24 @@ impl Ring0Mon {
                 self.smu_err = tr!("没有打开（设置 → 底层驱动 → 读取 AMD SMU 传感器表）");
             } else {
                 match smu::SmuMon::open() {
-                    Ok(m) => self.smu = Some(m),
+                    Ok(m) => {
+                        if self.smu_tries > 0 {
+                            util::log(&tr!("SMU 传感器表：第 {n} 次尝试打开成功", n = self.smu_tries + 1));
+                        }
+                        self.smu = Some(m);
+                    }
                     // another monitor holds the bus right now: try again with the next retry
-                    Err(e) if e == tr!("PCI 总线正被其他程序占用") => {}
+                    Err(e) if e.busy => {}
+                    // a request the SMU refused this time: try again with the next retry (30 s)
+                    Err(e) if e.retry && self.smu_tries + 1 < FAN_TRIES => {
+                        self.smu_tries += 1;
+                        if self.smu_tries == 1 {
+                            util::log(&tr!("SMU 传感器表：{e}（30 秒后再试）", e = e.text));
+                        }
+                    }
                     Err(e) => {
-                        util::log(&tr!("SMU 传感器表：{e}", e));
-                        self.smu_err = e;
+                        util::log(&tr!("SMU 传感器表：{e}", e = e.text));
+                        self.smu_err = e.text;
                     }
                 }
             }
@@ -1273,7 +1380,15 @@ impl Sampler {
         if self.r0.smu.is_none() && self.r0.smu_err != "-" {
             snap.smu_note = self.r0.smu_err.clone();
         }
-        let cpu_now = self.r0.cpu.as_mut().map(|c| c.sample());
+        // from here to the memory temperatures, a bus lock that another program holds is waited for
+        // once per sample, and its readings are shown on for up to KEEP_BUSY
+        let scope = ring0::MissScope::begin();
+        let mut cpu_now = self.r0.cpu.as_mut().map(|c| c.sample());
+        if let Some(c) = cpu_now.as_mut() {
+            self.r0.keep_temps(c, scope.missed());
+        }
+        // readings left out this time because a lock stayed taken for longer than that
+        let mut dropped = scope.missed() & ring0::MISSED_PCI != 0 && cpu_now.as_ref().is_some_and(|c| c.tctl.is_none() && c.package_temp.is_none());
         if let Some(c) = &cpu_now {
             let bus = msr::bus_mhz();
             for row in snap.lps.iter_mut() {
@@ -1365,8 +1480,15 @@ impl Sampler {
             match m.sample() {
                 Ok(n) => {
                     self.r0.smu_fails = 0;
+                    self.r0.last_smu = Some((Instant::now(), n.clone()));
                     self.smu_readings(&mut r, &mut snap, &n);
                 }
+                // another program holds the PCI lock: no fault of the table, so it isn't closed and
+                // opened again 30 s later (HWiNFO's 21-s holds did that)
+                Err(_) if scope.missed() & ring0::MISSED_PCI != 0 => match self.r0.last_smu.clone().filter(|x| fresh(Some(x.0))) {
+                    Some((_, n)) => self.smu_readings(&mut r, &mut snap, &n),
+                    None => dropped = true,
+                },
                 Err(e) => self.r0.smu_err_once(&e),
             }
         }
@@ -1749,7 +1871,15 @@ impl Sampler {
         // ---- fans (Super I/O) and memory module temperatures (SPD hub / TSOD), through PawnIO
         if let Some(f) = &self.r0.fans {
             if self.tick % 2 == 1 || self.r0.last_hwm.fans.is_empty() {
-                self.r0.last_hwm = f.sample();
+                let s = f.sample();
+                let nothing = s.fans.is_empty() && s.temps.is_empty() && s.volts.is_empty();
+                if !nothing || scope.missed() & ring0::MISSED_ISA == 0 {
+                    self.r0.last_hwm = s;
+                    self.r0.hwm_at = Some(Instant::now());
+                } else if !fresh_for(self.r0.hwm_at, 2) {
+                    self.r0.last_hwm = superio::Sample::default();
+                    dropped = true;
+                }
             }
             let hwm = self.r0.last_hwm.clone();
             let chip = f.chip.clone();
@@ -1797,12 +1927,32 @@ impl Sampler {
         }
         if let Some(d) = &self.r0.dimms {
             if self.tick % 5 == 1 || self.r0.last_dimms.is_empty() {
-                self.r0.last_dimms = d.read();
+                let t = d.read();
+                if !t.is_empty() || scope.missed() & ring0::MISSED_SMBUS == 0 {
+                    self.r0.last_dimms = t;
+                    self.r0.dimms_at = Some(Instant::now());
+                } else if !fresh_for(self.r0.dimms_at, 5) {
+                    self.r0.last_dimms.clear();
+                    dropped = true;
+                }
             }
             for (id, slot, t) in self.r0.last_dimms.clone() {
                 self.push(&mut r, &format!("dimm_{id}"), &tr!("内存"), &tr!("内存条 {slot} 温度", slot), "°C", t, "");
             }
         }
+        // a run of samples in which another program held a bus lock: once readings are left out, say
+        // for how long and which monitoring programs run
+        if scope.missed() == 0 {
+            self.r0.miss_since = None;
+            self.r0.holders = None;
+        } else {
+            let since = *self.r0.miss_since.get_or_insert_with(Instant::now);
+            if dropped {
+                snap.bus_busy = since.elapsed().as_secs().max(1);
+                snap.bus_holders = self.r0.holders.get_or_insert_with(|| bus_users(&procs::exe_names())).clone();
+            }
+        }
+        drop(scope);
 
         snap.sys = SysCounts {
             processes: v("procs"),
@@ -2010,6 +2160,14 @@ fn vram_label(integrated: bool, total_gb: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Known monitoring programs by exe name (as `procs::exe_names` gives them), each named once.
+    #[test]
+    fn bus_users_by_exe() {
+        let exes: Vec<String> = ["explorer", "hwinfo64", "l-connect-service", "cpuz_x64", "hwinfo32", "rigwise"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(super::bus_users(&exes), ["HWiNFO", "CPU-Z", "L-Connect 3"]);
+        assert!(super::bus_users(&["hwinfo64x".to_string(), "cpuz_x64_old".to_string()]).is_empty());
+    }
+
     /// The header waits for the first samples; a reading that turns up after that starts a second
     /// part with every column so far plus the new one; nothing is dropped, also when stopped early.
     #[test]
