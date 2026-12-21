@@ -1199,6 +1199,10 @@ pub struct GpuInfo {
     pub nv: Option<nvml::NvGpu>,
     /// PCIe link as Windows recorded it at device start (pcie.rs); NVML's live link wins for NVIDIA
     pub link: Option<crate::pcie::Link>,
+    /// devices on the rest of the processor's graphics lanes when the board split them
+    /// (`pcie::lane_sharers`: M.2 drives, a second slot), for the narrow-link tip
+    #[serde(skip)]
+    pub lane_sharers: Vec<String>,
     /// PCI bus number (None when the adapter isn't on PCI)
     #[serde(skip)]
     pub bus: Option<u32>,
@@ -1306,6 +1310,7 @@ fn gpus() -> Vec<GpuInfo> {
             driver: w.map(|g| if g.friendly_version.is_empty() { g.driver_version.clone() } else { tr!("{version}（{raw}）", version = g.friendly_version, raw = g.driver_version) }).unwrap_or_default(),
             driver_date: w.map(|g| g.driver_date.clone()).unwrap_or_default(),
             link: w.and_then(|g| gpu_link(&g.pnp, &name, vendor, lanes)),
+            lane_sharers: w.filter(|_| crate::display::integrated(&name, vendor) != Some(true)).map(|g| crate::pcie::lane_sharers(&g.pnp)).unwrap_or_default(),
             chip: chip.map(|c| c.code.to_string()).unwrap_or_default(),
             arch: chip.map(|c| c.arch.to_string()).unwrap_or_default(),
             spec,
