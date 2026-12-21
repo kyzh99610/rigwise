@@ -961,8 +961,26 @@ enum Emi {
     Package,
     Cores,
     Graphics,
-    /// per-core RAPL (Ryzen), by core number
+    /// per-core RAPL (Ryzen): the number in the instance name, which `emi_cores` turns into a core
     Core(u32),
+}
+
+/// Which physical core each per-core Energy Meter instance ("RAPL_Package0_Core<n>_CORE") belongs
+/// to. Windows numbers them by core on some PCs and by the core's first logical processor on others:
+/// on the 9700X (8 cores, SMT) they were Core0..Core7, and a busy loop pinned to LP 14 raised Core7;
+/// on the 9800X3D / ASRock X670E Taichi Carrara (Windows 11 26200, 2026-12-20) they are Core0, Core2 …
+/// Core14, and a busy loop on LP 2 or LP 3 raised Core2, on LP 9 Core8, on LP 14 Core14; the
+/// 7950X3D's list has Core28 with 16 cores. Numbers by logical processor reach the core count as
+/// soon as SMT is on, numbers by core never do; with SMT off both are the same.
+fn emi_cores(ids: &[u32], lps: &[clock::Lp]) -> HashMap<u32, u32> {
+    let cores = lps.iter().map(|l| l.core).collect::<std::collections::HashSet<_>>().len() as u32;
+    let by_lp = ids.iter().any(|&n| n >= cores);
+    ids.iter()
+        .filter_map(|&n| {
+            let core = if by_lp { lps.iter().find(|l| l.id == n)?.core } else { n };
+            Some((n, core))
+        })
+        .collect()
 }
 
 /// 301.0 K (27.85 °C) in tenths of a kelvin: a value firmware returns from a thermal zone with no
@@ -1099,6 +1117,8 @@ impl Sampler {
         } else {
             tr!("来自 Windows 的能耗计数器（CPU 的 RAPL），不需要管理员权限")
         };
+        let ids: Vec<u32> = emi.iter().filter_map(|(n, _)| if let Some(Emi::Core(n)) = emi_kind(n) { Some(n) } else { None }).collect();
+        let core_of = emi_cores(&ids, &self.lps);
         for (name, mw) in emi {
             let w = mw / 1000.0;
             let gt = emi_kind(name) == Some(Emi::Graphics);
@@ -1111,10 +1131,8 @@ impl Sampler {
                 Some(Emi::Package) if !have_ring0 => self.push(r, "cpu_pwr", g, &tr!("CPU 封装功耗"), "W", w, &note),
                 Some(Emi::Cores) if !have_ring0 => self.push(r, "cpu_pwr_cores", g, &tr!("核心功耗"), "W", w, &note),
                 Some(Emi::Graphics) if !have_ring0 => self.push(r, "cpu_pwr_gt", g, &tr!("核显功耗"), "W", w, &note),
-                Some(Emi::Core(core)) => {
-                    // the counter is named after the core's number (Windows' core order), not its first
-                    // logical processor: on the 9700X (8 cores, SMT) they are Core0..Core7, and a busy loop
-                    // pinned to LP 14 raised Core7, one on LP 6 raised Core3
+                Some(Emi::Core(n)) => {
+                    let Some(&core) = core_of.get(&n) else { continue };
                     for row in snap.lps.iter_mut().filter(|l| l.core == core && l.power.is_none()) {
                         row.power = Some(w);
                     }
@@ -2140,6 +2158,25 @@ mod tests {
         assert_eq!(emi_kind("_Total"), None);
         assert_eq!(emi_kind("RAPL_Package1_PKG"), None);
         assert_eq!(emi_kind("RAPL_Package0_DRAM"), None);
+    }
+
+    #[test]
+    fn energy_meter_cores_by_either_numbering() {
+        // 8 cores with SMT: LPs 2k and 2k+1 are core k
+        let lps: Vec<crate::clock::Lp> =
+            (0..16u32).map(|id| crate::clock::Lp { id, group: 0, bit: id as u8, core: id / 2, kind: String::new() }).collect();
+        // 9800X3D: named by the core's first logical processor
+        let by_lp = super::emi_cores(&[0, 10, 12, 14, 2, 4, 6, 8], &lps);
+        assert_eq!((by_lp[&0], by_lp[&2], by_lp[&8], by_lp[&14]), (0, 1, 4, 7));
+        assert_eq!(by_lp.len(), 8);
+        // 9700X: named by core
+        let by_core = super::emi_cores(&[0, 1, 2, 3, 4, 5, 6, 7], &lps);
+        assert_eq!((by_core[&2], by_core[&7]), (2, 7));
+        // SMT off: both are the same
+        let plain: Vec<crate::clock::Lp> = (0..8u32).map(|id| crate::clock::Lp { id, group: 0, bit: id as u8, core: id, kind: String::new() }).collect();
+        assert_eq!(super::emi_cores(&[0, 3, 7], &plain)[&3], 3);
+        // a number that is no logical processor here is left out, not given to a wrong core
+        assert!(!super::emi_cores(&[0, 2, 40], &lps).contains_key(&40));
     }
 
     #[test]
