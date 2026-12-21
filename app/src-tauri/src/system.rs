@@ -919,6 +919,18 @@ pub fn enable_system_restore() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    /// What the restart dialog would name, twice a second for 20 s (start an installer meanwhile):
+    /// cargo test --lib live_installers_running -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_installers_running() {
+        let start = std::time::Instant::now();
+        while start.elapsed().as_secs() < 20 {
+            println!("{:5} ms msi_busy={} {:?}", start.elapsed().as_millis(), msi_busy(), installers_running());
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+
     #[test]
     fn installers_by_name() {
         let names = |v: &[&str]| super::installer_names(v.iter().map(|s| s.to_string()));
