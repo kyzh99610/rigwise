@@ -180,12 +180,22 @@ const RAPHAEL_2CCD: Layout = Layout {
 };
 
 /// Zen 4 desktop (Raphael), 1 CCD (7800X3D, 7700X …). Per-core arrays from a 7800X3D dump in
-/// ryzen_monitor, scalars as in the 2-CCD table (ZenStates-Core uses the same offsets for both);
-/// not checked on this project's hardware.
+/// ryzen_monitor, scalars as in the 2-CCD table (ZenStates-Core uses the same offsets for both).
+///
+/// Checked on a Ryzen 7 7700X (ROG STRIX B650E-I, SMU 84.3.0, 2026-12-21) against HWiNFO 8.54's shared
+/// memory, both read once a second. Averages over 16 s with one busy thread: PPT 56.6 / 57.0 W, TDC
+/// 24.5 / 24.7 A, die average 83.6 / 83.4 °C, VDD 1.385 V in both, 24.4 / 24.8 A, 33.8 / 34.3 W, SoC
+/// 1.250 V / 9.61 / 9.63 A, MISC 1.110 V / 3.46 A in both, the three VRM temperatures and the IOD hot
+/// spot within 0.1 °C, FCLK 2000, UCLK 3000 MHz, core power within 0.2 W, core temperatures within
+/// 0.6 °C, the busy core's effective clock 4847 / 4818 MHz. The limits 88 W / 75 A / 150 A / 95 °C are
+/// what HWiNFO's percentages divide by. At idle HWiNFO reads the core rail higher (12.7 against 7.1 A
+/// on average, SoC and MISC still equal): the load comes in bursts and the two don't sample at the same
+/// moment. Not compared: the core voltages (301), no HWiNFO counterpart as on the 2-CCD table; the core
+/// frequencies (317); VDDP (268, 1.148 V), which HWiNFO doesn't list here.
 const RAPHAEL_1CCD: Layout = Layout {
     version: 0x0054_0104,
     size: 0x950,
-    checked: false,
+    checked: true,
     slots: 8,
     core_power: s(293),
     core_volt: s(301),
@@ -979,6 +989,27 @@ mod tests {
         assert_eq!((r3(c15.power), c15.mhz, r1(c15.temp)), (Some(1.001), Some(85.0), Some(44.3)));
         // 8 enabled cores reported by Windows don't fit 16 used slots: per-core values are dropped
         assert!(decode(&RAPHAEL_2CCD, &t, 8).unwrap().cores.is_empty());
+    }
+
+    /// Ryzen 7 7700X with one busy thread. HWiNFO 8.54's sample nearest to it: PPT 55.5 W (63.0 % of 88 W),
+    /// TDC 23.6 A (31.5 % of 75 A), die average 83.1 °C, VDD 1.383 V / 32.7 W, IOD hot spot 55.5 °C, core 0
+    /// 11.2 W at 81.4 °C (see RAPHAEL_1CCD for the averaged comparison).
+    #[test]
+    fn raphael_7700x() {
+        let t = cells(include_str!("testdata/pm_540104_7700x.txt"));
+        assert_eq!(t.len(), 596);
+        let l = layout(0x0054_0104).unwrap();
+        let n = decode(l, &t, 8).unwrap();
+        let r1 = |v: Option<f64>| v.map(|x| (x * 10.0).round() / 10.0);
+        let r3 = |v: Option<f64>| v.map(|x| (x * 1000.0).round() / 1000.0);
+        assert!(n.checked);
+        assert_eq!((r1(n.ppt), r1(n.ppt_limit), r1(n.tdc), r1(n.tdc_limit)), (Some(56.2), Some(88.0), Some(24.1), Some(75.0)));
+        assert_eq!((n.edc, r1(n.edc_limit), r1(n.thm), r1(n.thm_limit)), (None, Some(150.0), Some(83.6), Some(95.0)));
+        assert_eq!((r3(n.vdd.volts), r1(n.vdd.watts), r1(n.vdd.vrm_temp)), (Some(1.385), Some(33.4), Some(54.0)));
+        assert_eq!((r3(n.soc.volts), r1(n.soc.amps), r3(n.misc.volts), r1(n.misc.vrm_temp)), (Some(1.25), Some(9.6), Some(1.11), Some(56.1)));
+        assert_eq!((n.fclk, n.uclk, n.mclk, r1(n.iod_temp)), (Some(2000.0), Some(3000.0), Some(3000.0), Some(55.5)));
+        assert_eq!(n.cores.len(), 8);
+        assert_eq!((r1(n.cores[0].power), r1(n.cores[0].temp), r1(n.cores[7].power), r1(n.cores[7].temp)), (Some(11.9), Some(83.6), Some(1.8), Some(52.7)));
     }
 
     /// Ryzen 7 8700G, first read of a live_smu run. HWiNFO's shared memory 0.2 s later: PPT 60.5 W,
