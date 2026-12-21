@@ -160,6 +160,10 @@ pub struct RelaunchApp {
     pub name: String,
     pub running: String,
     pub staged: String,
+    /// the old exe runs now. Not open: the next start swaps in the new one by itself. The 9800X3D
+    /// restarted with Chrome open (2026-12-21), so new_chrome.exe .113 still waited beside .109
+    /// with no Chrome running, and the note said to close the open browser's windows.
+    pub open: bool,
 }
 
 /// Chromium browsers can't replace their exe while it runs: an update installed then (by their own
@@ -200,8 +204,9 @@ fn browser_waiting_in(entry: &(&str, &str, &str, &str)) -> Option<RelaunchApp> {
     let mut bases: Vec<String> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].iter().map(|k| util::env(k)).filter(|b| !b.is_empty()).collect();
     bases.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     bases.iter().find_map(|b| {
-        let (running, staged) = staged_beside(&Path::new(b).join(folder), exe, exe_version)?;
-        Some(RelaunchApp { id: id.into(), name: name.into(), running, staged })
+        let dir = Path::new(b).join(folder);
+        let (running, staged) = staged_beside(&dir, exe, exe_version)?;
+        Some(RelaunchApp { id: id.into(), name: name.into(), running, staged, open: crate::procs::runs(&dir.join(exe)) })
     })
 }
 
@@ -565,15 +570,35 @@ pub(crate) fn is_shared_dir(dir: &str) -> bool {
         })
 }
 
-/// The old version's running programs that keep `u`'s update out (blockers.rs). The uninstall
-/// entry's folder counts as the app's own for services only when the entry is machine-wide: a
-/// per-user entry can be written by any program of the user.
+/// The old version's running programs that keep `u`'s update out (blockers.rs).
 fn find_blockers(u: &AppUpdate, arp: Option<&InstalledApp>, msix_family: &str) -> Vec<crate::blockers::Blocker> {
+    let (machine, user) = in_use_dirs(u, arp);
+    crate::blockers::find(&u.id, &machine, &user, &crate::blockers::msix_prefix(msix_family).into_iter().collect::<Vec<_>>())
+}
+
+/// The folders the installed version's running programs are looked for in (blockers.rs):
+/// (machine-wide, per-user). The uninstall entry's folder counts as the app's own for services
+/// only when the entry is machine-wide: a per-user entry can be written by any program of the
+/// user. A machine-wide MSI product whose entry names no folder of its own gets the folders of its
+/// installed .exe key files (`trust::msi_exes`: Windows Installer's own records and the cached
+/// package in the admin-only C:\Windows\Installer): OpenRGB 0.9.1646's entry has only
+/// "MsiExec.exe /X{F0A34BB0-…}", so before the update to 1.1.0 (9800X3D, 2026-12-20) the window
+/// didn't name the running C:\Program Files\OpenRGB\OpenRGB.exe.
+fn in_use_dirs(u: &AppUpdate, arp: Option<&InstalledApp>) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let own = arp.filter(|a| !a.dir.is_empty() && !is_shared_dir(&a.dir));
     let mut machine: Vec<PathBuf> = own.filter(|a| a.scope == "machine").map(|a| PathBuf::from(&a.dir)).into_iter().collect();
+    if let Some(a) = arp.filter(|a| own.is_none() && a.scope == "machine") {
+        for exe in crate::trust::msi_exes(&a.key_name) {
+            if let Some(d) = exe.parent().filter(|d| !is_shared_dir(&d.to_string_lossy())) {
+                if !machine.iter().any(|m| m.as_path() == d) {
+                    machine.push(d.to_path_buf());
+                }
+            }
+        }
+    }
     machine.extend(extra_in_use_dirs(&u.id));
     let user: Vec<PathBuf> = own.filter(|a| a.scope != "machine").map(|a| PathBuf::from(&a.dir)).into_iter().collect();
-    crate::blockers::find(&u.id, &machine, &user, &crate::blockers::msix_prefix(msix_family).into_iter().collect::<Vec<_>>())
+    (machine, user)
 }
 
 /// Extra folders whose files an app's installer refuses to replace while they are loaded.
@@ -1606,6 +1631,12 @@ fn msix_packages() -> Vec<MsixPackage> {
         .collect()
 }
 
+/// (package family, version) of every MSIX / Store package on the PC (guide.rs: brand apps that
+/// come from the Store, such as MSI Center).
+pub(crate) fn msix_versions() -> Vec<(String, String)> {
+    msix_packages().into_iter().map(|p| (p.family, p.version)).collect()
+}
+
 /// "OpenAI.Codex_26.1212.2500.0_x64__2p2nqsd0c76g0" → ("OpenAI.Codex_2p2nqsd0c76g0", "26.1212.2500.0").
 /// A full name is name_version_architecture_resourceid_publisherid; names have no "_". A bundle
 /// (resource id "~") is left out: its version is the bundle's own, not the app's. The Store's
@@ -1634,9 +1665,36 @@ fn msix_display_name(dir: &str) -> String {
     let rest = &x[i + "<DisplayName>".len()..];
     let n = rest.find("</DisplayName>").map(|j| rest[..j].trim()).unwrap_or("");
     if n.starts_with("ms-resource:") {
-        return String::new();
+        return resource_name(dir, &x, n).unwrap_or_default();
     }
     n.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+/// A manifest's `ms-resource:` display name read from the package's own resources, in the user's
+/// language as winget shows it: App Installer's is "ms-resource:appDisplayName", so the Store's staged
+/// 1.30.320 was never matched to winget's row "App Installer" and the update page offered 1.29.380,
+/// which Windows then refused (9800X3D, 2026-12-21). The package's full name is its folder's name,
+/// its name the `<Identity Name=…>` attribute.
+fn resource_name(dir: &str, manifest: &str, value: &str) -> Option<String> {
+    let full = Path::new(dir).file_name()?.to_string_lossy().to_string();
+    let id = manifest.find("<Identity")?;
+    let attr = &manifest[id..];
+    let start = attr[..attr.find('>')?].find(" Name=\"")? + " Name=\"".len();
+    let name = &attr[start..start + attr[start..].find('"')?];
+    let key = value.strip_prefix("ms-resource:")?;
+    let uri = if key.starts_with("//") {
+        format!("ms-resource:{key}")
+    } else if key.starts_with('/') {
+        format!("ms-resource://{name}{key}")
+    } else if key.contains('/') {
+        format!("ms-resource://{name}/{key}")
+    } else {
+        format!("ms-resource://{name}/resources/{key}")
+    };
+    let mut buf = [0u16; 512];
+    unsafe { windows::Win32::UI::Shell::SHLoadIndirectString(&windows::core::HSTRING::from(format!("@{{{full}?{uri}}}")), &mut buf, None) }.ok()?;
+    let s = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]);
+    (!s.trim().is_empty() && !s.starts_with("ms-resource:")).then(|| s.trim().to_string())
 }
 
 fn version_order(a: &str, b: &str) -> Option<std::cmp::Ordering> {
@@ -1817,7 +1875,11 @@ pub fn scan(settings: &Settings) -> AppScan {
     trust::note_offered(&updates);
     let relaunch = browsers_waiting();
     for b in &relaunch {
-        log(&tr!("{name}：新版本 {staged} 已经装好，开着的还是 {running}，关掉再打开后换上", name = b.name, staged = b.staged, running = b.running));
+        log(&if b.open {
+            tr!("{name}：新版本 {staged} 已经装好，开着的还是 {running}，关掉再打开后换上", name = b.name, staged = b.staged, running = b.running)
+        } else {
+            tr!("{name}：新版本 {staged} 已经装好，{name} 没开着，下次打开时换下 {running}", name = b.name, staged = b.staged, running = b.running)
+        });
     }
     log(&tr!("软件扫描：已安装 {installed} 个，可更新 {n} 个", installed = installed.len(), n = updates.len()));
     AppScan { installed, updates, staged, relaunch, unchanged, new_majors: majors, winget_error }
@@ -2376,7 +2438,9 @@ fn msix_newer_present(version: &str, within: Duration) -> Option<(String, String
     msix_newer_in(&out.stdout, version)
 }
 
-/// Event 735 records as wevtutil prints them: the first whose refused version is `version`.
+/// Event 735 records as wevtutil prints them: the first whose refused version is `version`, apart
+/// from trailing zeros: AppX writes four parts, winget often three (App Installer 1.29.380 against
+/// "1.29.380.0", 9800X3D, 2026-12-21, so the result said only "0x80070002 file not found").
 fn msix_newer_in(xml: &str, version: &str) -> Option<(String, String)> {
     let field = |ev: &str, name: &str| -> Option<String> {
         let start = [format!("<Data Name='{name}'>"), format!("<Data Name=\"{name}\">")].into_iter().find_map(|k| ev.find(&k).map(|i| i + k.len()))?;
@@ -2384,7 +2448,7 @@ fn msix_newer_in(xml: &str, version: &str) -> Option<(String, String)> {
         Some(ev[start..start + len].trim().to_string())
     };
     xml.split("</Event>").find_map(|ev| {
-        if field(ev, "PackageVersion")? != version {
+        if !same_version(&field(ev, "PackageVersion")?, version) {
             return None;
         }
         Some((field(ev, "PackageName")?, field(ev, "PackageVersion2")?))
@@ -2853,10 +2917,7 @@ pub fn install(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
 /// asking (Windows Installer's Restart Manager does in silent mode: Node.js 26.15.1 ended every
 /// node.exe on the 13900KS, 2026-12-17), so the window names them before an update starts.
 pub fn running_programs(u: &AppUpdate, arp: Option<&InstalledApp>) -> Vec<crate::blockers::Blocker> {
-    let own = arp.filter(|a| !a.dir.is_empty() && !is_shared_dir(&a.dir));
-    let mut machine: Vec<PathBuf> = own.filter(|a| a.scope == "machine").map(|a| PathBuf::from(&a.dir)).into_iter().collect();
-    machine.extend(extra_in_use_dirs(&u.id));
-    let user: Vec<PathBuf> = own.filter(|a| a.scope != "machine").map(|a| PathBuf::from(&a.dir)).into_iter().collect();
+    let (machine, user) = in_use_dirs(u, arp);
     crate::blockers::search(&machine, &user, &[])
 }
 
@@ -3459,9 +3520,12 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
     }
     // a browser that stayed open runs the old version until it is opened again
     let waiting = if res.verified { browser_waits(&u.id) } else { None };
-    if let Some(b) = &waiting {
+    if let Some(b) = waiting.as_ref().filter(|b| b.open) {
         log(&tr!("{name}：新版本 {staged} 已经装好，开着的还是 {running}，关掉再打开后换上", name = b.name, staged = b.staged, running = b.running));
         res.checks.push(tr!("ℹ {name} 还开着，用的仍是旧版本 {old}：新版本 {v} 已经放在旁边，关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”）才会换上", name = u.name, old = b.running, v = b.staged));
+    } else if let Some(b) = &waiting {
+        log(&tr!("{name}：新版本 {staged} 已经装好，{name} 没开着，下次打开时换下 {running}", name = b.name, staged = b.staged, running = b.running));
+        res.checks.push(tr!("ℹ 新版本 {v} 已经放在旧版本 {old} 旁边，下次打开 {name} 时自动换上", name = u.name, old = b.running, v = b.staged));
     }
     // the old version may have finished downloading the same version after `clear_stale_staged`
     // ran and before the installer closed it; the new version, already started by the installer,
@@ -4018,6 +4082,10 @@ mod tests {
         assert_eq!(super::msix_newer_in(xml, "1.0.0.0"), Some(("Other.App".into(), "2.0.0.0".into())));
         assert_eq!(super::msix_newer_in(xml, "26.1212.2500.0"), None);
         assert_eq!(super::msix_newer_in("", "1.0"), None);
+        // winget's three-part version against AppX's four (App Installer, 9800X3D, 2026-12-21)
+        let ai = "<Event><EventData><Data Name='PackageName'>Microsoft.DesktopAppInstaller</Data><Data Name='PackageVersion'>1.29.380.0</Data><Data Name='PackageVersion2'>1.30.320.0</Data></EventData></Event>";
+        assert_eq!(super::msix_newer_in(ai, "1.29.380"), Some(("Microsoft.DesktopAppInstaller".into(), "1.30.320.0".into())));
+        assert_eq!(super::msix_newer_in(ai, "1.29.38"), None);
     }
 
     #[test]
@@ -4389,6 +4457,22 @@ mod tests {
 
     /// What the scan would offer on this PC and why it leaves the rest out (read-only: unlike
     /// `scan`, it records nothing in the waiting-time file).
+    /// Where an installed program's running copies are looked for before its update, and what runs
+    /// there now: RIGWISE_IN_USE = part of its name ("OpenRGB"). Read-only.
+    #[test]
+    #[ignore]
+    fn live_running_programs() {
+        let name = std::env::var("RIGWISE_IN_USE").expect("RIGWISE_IN_USE").to_lowercase();
+        for a in installed_apps().iter().filter(|a| a.name.to_lowercase().contains(&name)) {
+            let u = AppUpdate { id: a.update_id.clone().unwrap_or_default(), name: a.name.clone(), ..Default::default() };
+            let (machine, user) = in_use_dirs(&u, Some(a));
+            println!("{} [{}] dir={:?} key={} machine={machine:?} user={user:?}", a.name, a.scope, a.dir, a.key_name);
+            for b in running_programs(&u, Some(a)) {
+                println!("   running: {b:?}");
+            }
+        }
+    }
+
     /// `cargo test --lib live_app_offers -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -4398,7 +4482,12 @@ mod tests {
             println!("leftover entry: {} {} ({}) -> {}", a.name, a.version, a.key_name, a.location);
         }
         let ups = winget_updates(false).expect("winget");
+        let msix = msix_packages();
         for u in &ups {
+            if let Some(v) = staged_newer(u, &msix, msix_display_name) {
+                println!("{:<36} {:<14} -> {:<12} hidden: Windows already has {v} waiting ({:?})", u.id, u.installed, u.available, u.name);
+                continue;
+            }
             let arp = match_arp(u, &installed).map(|i| &installed[i]);
             let why = match arp {
                 None => "offered (no matching entry)".to_string(),

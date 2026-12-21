@@ -1042,6 +1042,31 @@ fn mem_maker(s: &str) -> String {
     t.to_string()
 }
 
+/// The module maker from its part number, when SMBIOS names none and the number has one brand's
+/// own format (`tips::decode_part` reads speed and CL out of it): the ASRock X870E Taichi OCF's BIOS
+/// reports "Unknown" for both G.Skill F5-8000J4048G24G sticks (9800X3D, 2026-12-20), whose SPD
+/// says G.Skill (JEP106 04 CD), so without PawnIO the hardware page showed no maker.
+fn part_maker(part: &str) -> String {
+    let p = part.trim().to_uppercase();
+    if crate::tips::decode_part(&p).is_none() {
+        return String::new();
+    }
+    let name = if p.starts_with("F4-") || p.starts_with("F5-") {
+        tk!("G.Skill 芝奇")
+    } else if p.starts_with("KF") || p.starts_with("HX") {
+        tk!("Kingston 金士顿")
+    } else if p.starts_with("CM") {
+        tk!("Corsair 海盗船")
+    } else if p.starts_with("BL") || p.starts_with("CP") {
+        tk!("Crucial 英睿达")
+    } else if p.starts_with("AX4U") || p.starts_with("AX5U") {
+        tk!("ADATA 威刚")
+    } else {
+        return String::new();
+    };
+    crate::i18n::t(name)
+}
+
 fn memory(sm: &[Sm]) -> Memory {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut m = Memory::default();
@@ -1106,6 +1131,9 @@ fn memory(sm: &[Sm]) -> Memory {
     let names = slot_names(&locators);
     for (x, name) in m.modules.iter_mut().zip(names) {
         x.slot = name;
+        if x.maker.is_empty() {
+            x.maker = part_maker(&x.part);
+        }
         if let (s, cl, true) = crate::tips::rated(x) {
             x.rated_speed = s;
             x.rated_cl = cl;
@@ -1351,6 +1379,25 @@ fn gpu_link(pnp: &str, name: &str, vendor: &str, lanes: Option<u32>) -> Option<c
     }
     let (generation, width) = if vendor == "AMD" { crate::adlx::bus_link(pnp)? } else { return None };
     crate::pcie::Link::new(generation, width, l.max_generation, l.max_width).map(|l| l.cap_width(lanes))
+}
+
+/// A graphics card's link for the report. One generation below the card's with every lane is what a
+/// PCIe 4.0 slot, a slot set to Gen 4 in the BIOS or a PCIe 4.0 riser cable gives a PCIe 5.0 card; it
+/// held at 4.0 under load too, so it is no power-saving state (9800X3D / X870E Taichi OCF, RX 9070 XT
+/// on a Cooler Master PCIe 4.0 riser: ADLX 4.0 x16, HWiNFO 16 GT/s at idle and under load, 2026-12-21).
+/// NVIDIA's own reading (`NvGpu.pcie_slot_gen`) says this for its cards; main.ts's `gpuLinkNote` is the
+/// window's copy.
+pub fn gpu_link_text(l: &crate::pcie::Link) -> String {
+    if l.width == l.max_width && l.generation + 1 == l.max_generation {
+        let note = if l.width >= 16 {
+            tr!("（显卡支持 {max}；通道数没少、只低一档：主板插槽、BIOS 设置或竖装转接线只到 PCIe {g}.0 时就是这样，x16 下性能几乎不受影响）", max = l.max, g = l.generation)
+        } else {
+            tr!("（显卡支持 {max}；通道数没少、只低一档：主板插槽、BIOS 设置或竖装转接线只到 PCIe {g}.0 时就是这样）", max = l.max, g = l.generation)
+        };
+        format!("{}{}", l.now, note)
+    } else {
+        tr!("{now}（最高 {max}）", now = l.now, max = l.max)
+    }
 }
 
 // ------------------------------------------------------------------ OS
@@ -2350,7 +2397,7 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
                 }
             }
         } else if let Some(l) = &g.link {
-            line(&tr!("总线"), &tr!("{now}（最高 {max}）", now = l.now, max = l.max));
+            line(&tr!("总线"), &gpu_link_text(l));
         }
         if let Some(on) = g.hw_sched {
             line(&tr!("硬件加速 GPU 计划"), &if on { tr!("已开启") } else { tr!("已关闭") });
@@ -2375,6 +2422,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         }
         if let Some(v) = d.vrr.filter(|v| v.possible) {
             line("G-SYNC", &if v.on { tr!("已开启") } else { tr!("支持，现在没有在用") });
+        }
+        if let Some(f) = d.freesync.filter(|f| f.supported) {
+            line("FreeSync", &if f.enabled { tr!("已开启") } else { tr!("支持，没有打开") });
         }
         if let Some(x) = d.hdr {
             line("HDR", &if x.on { tr!("已开启（{n} 位色深）", n = x.bits) } else { tr!("支持，没有打开") });
@@ -2430,6 +2480,31 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// One generation down with every lane gets the usual causes (the 9800X3D's RX 9070 XT on a PCIe 4.0
+    /// riser); fewer lanes or a bigger drop keep the bare "max".
+    #[test]
+    fn gpu_link_one_generation_down() {
+        let l = |g, w| crate::pcie::Link::new(g, w, 5, 16).unwrap();
+        let riser = super::gpu_link_text(&l(4, 16));
+        assert!(riser.starts_with("PCIe 4.0 x16（显卡支持 PCIe 5.0 x16") && riser.contains("转接线只到 PCIe 4.0") && riser.contains("x16 下性能"), "{riser}");
+        assert_eq!(super::gpu_link_text(&l(4, 8)), "PCIe 4.0 x8（最高 PCIe 5.0 x16）");
+        assert_eq!(super::gpu_link_text(&l(3, 16)), "PCIe 3.0 x16（最高 PCIe 5.0 x16）");
+        assert_eq!(super::gpu_link_text(&l(5, 16)), "PCIe 5.0 x16（最高 PCIe 5.0 x16）");
+        let x8 = super::gpu_link_text(&crate::pcie::Link::new(4, 8, 5, 8).unwrap());
+        assert!(x8.contains("只到 PCIe 4.0") && !x8.contains("x16 下"), "{x8}");
+    }
+
+    /// A module SMBIOS calls "Unknown" gets its maker from a part number in that brand's own format.
+    #[test]
+    fn maker_from_the_part_number() {
+        assert_eq!(super::part_maker("F5-8000J4048G24G"), "G.Skill 芝奇"); // the 9800X3D's sticks
+        assert_eq!(super::part_maker("KF560C36-32"), "Kingston 金士顿");
+        assert_eq!(super::part_maker("CMH32GX5M2B6000C30"), "Corsair 海盗船");
+        assert_eq!(super::part_maker("F5-"), ""); // no speed in it: not G.Skill's format
+        assert_eq!(super::part_maker("M425R1GB4BB0-CWM0D"), ""); // Samsung's own numbers name no brand here
+        assert_eq!(super::part_maker(""), "");
+    }
+
     #[test]
     fn capacities_in_whole_gigabytes() {
         let g = 1073741824u64;

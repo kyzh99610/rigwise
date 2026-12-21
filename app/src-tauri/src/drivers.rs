@@ -35,6 +35,13 @@ pub struct DriverUpdate {
     /// it would downgrade: not ticked, not counted.
     pub older: bool,
     pub current: String,
+    /// the device it is for isn't in the PC now (unplugged, or switched off in the BIOS): its name.
+    /// Windows Update offers drivers for devices it only has a record of. Not ticked, not counted.
+    pub absent: String,
+    /// the maker's own newer driver for every device it is for, offered on this page too ("" = none):
+    /// AMD's Adrenalin package beside Windows Update's AMD display driver. Not ticked, not counted.
+    pub instead: String,
+    pub instead_date: String,
     /// the hardware ID it is offered for (lower case), for the catalog scan
     #[serde(skip)]
     pub hwid: String,
@@ -177,7 +184,71 @@ fn has(s: &str, words: &[&str]) -> bool {
 fn wu_group(x: &wu::DriverUpdate, raw: &[crate::guide::RawDevice]) -> &'static str {
     let hw = x.hwid.to_uppercase();
     let dev = if hw.is_empty() { None } else { raw.iter().find(|d| hwid_matches(&d.dev_id, &hw)) };
-    dev.and_then(|d| category(&d.class, &d.name)).or_else(|| category(&x.class, &x.title)).unwrap_or("other")
+    dev.and_then(|d| category(&d.class, &d.name))
+        .or_else(|| category(&x.class, &x.title))
+        // Windows Update's own classes: "Video" for display drivers; an audio effect (APO) is
+        // "OtherHardware" with a software-component ID (9800X3D, 2026-12-20: Microsoft's Voice
+        // Clarity APO, SWC\VEN_MSFT&AUDIO_EFFECTPACK_VOICECLARITY)
+        .or_else(|| x.class.eq_ignore_ascii_case("video").then_some("gpu"))
+        .or_else(|| has(&format!("{} {}", x.title, x.hwid).to_lowercase(), &["audioprocessingobject", "audio_effect"]).then_some("audio"))
+        .unwrap_or("other")
+}
+
+impl DriverUpdate {
+    /// Worth installing: ticked by default and counted (firmware is judged apart by the window).
+    pub fn counts(&self) -> bool {
+        !self.older && self.absent.is_empty() && self.instead.is_empty()
+    }
+}
+
+/// The maker's own newer driver for one device, offered on the driver page beside Windows Update's:
+/// a graphics card's (NVIDIA, Adrenalin, Intel) or a device in Intel's catalog.
+struct MakerNew {
+    /// PnP instance id, upper case
+    instance: String,
+    version: String,
+    /// release date, YYYY-MM-DD (another form never matches)
+    date: String,
+}
+
+/// The device a Windows Update offer is for, when that device isn't in the PC now: no present
+/// device has the offer's hardware ID among its hardware and compatible IDs, and one Windows only
+/// has a record of does. None when a present device has it, and when no device has it at all.
+fn absent_device<'a>(hwid: &str, known: &'a [system::KnownDevice]) -> Option<&'a system::KnownDevice> {
+    let h = hwid.to_lowercase();
+    if h.is_empty() || known.iter().any(|d| d.present && d.ids.contains(&h)) {
+        return None;
+    }
+    known.iter().find(|d| !d.present && d.ids.contains(&h))
+}
+
+/// The maker's own driver that makes a Windows Update offer needless: every present device the
+/// offer is for gets a newer driver from its maker on this page, released on or after the offer's
+/// INF date, and the offer is of the device's own setup class (a component or extension package
+/// adds to the device's driver; the maker's package doesn't necessarily replace it). AMD dates its
+/// driver days before the release (26.12.1: driver 2026-12-12, amd.com 2026-12-16), so Windows
+/// Update's copy of the same release counts as not newer. On the 9800X3D (2026-12-20) Windows
+/// Update offered AMD's display driver 32.0.31044.16 (735 MB) for the RX 9070 XT, ticked, while
+/// the AMD card above it offered Adrenalin 26.12.1 for the same card.
+fn maker_instead<'a>(o: &wu::DriverUpdate, known: &[system::KnownDevice], maker: &'a [MakerNew]) -> Option<&'a MakerNew> {
+    let (h, cls) = (o.hwid.to_lowercase(), o.class.to_lowercase());
+    let offer = ymd(&o.date)?;
+    if h.is_empty() || cls.is_empty() {
+        return None;
+    }
+    let mut first = None;
+    for d in known.iter().filter(|d| d.present && d.ids.contains(&h)) {
+        if d.class.to_lowercase() != cls {
+            return None;
+        }
+        let m = maker.iter().find(|m| m.instance == d.id && ymd(&m.date).is_some_and(|r| r >= offer))?;
+        first.get_or_insert(m);
+    }
+    first
+}
+
+fn ymd(s: &str) -> Option<chrono::NaiveDate> {
+    chrono::NaiveDate::parse_from_str(s.get(..10)?, "%Y-%m-%d").ok()
 }
 
 /// Device instance `dev_id` ("USB\VID_8087&PID_0032\5&…", upper case) has hardware ID `hwid` (upper
@@ -367,6 +438,12 @@ const GENERIC: &[&str] = &[
     "usb mass storage device", "usb 大容量存储设备", "usb attached scsi", "generic pnp monitor", "通用即插即用监视器", // i18n-ignore
     "standard ps/2", "hid-compliant mouse", "usb audio device", "usb 音频设备", "usb device", "usb 设备", // i18n-ignore
 ];
+
+/// The device list guide.rs works from, for its live tests.
+#[cfg(test)]
+pub(crate) fn raw_devices_for_guide() -> Vec<crate::guide::RawDevice> {
+    inventory(&crate::system::wmi().unwrap()).4
+}
 
 pub(crate) fn is_generic(name: &str) -> bool {
     let n = name.to_lowercase();
@@ -1054,6 +1131,7 @@ pub fn scan(s: &Settings) -> DriverScan {
     let mut build = String::new();
     let mut intel = None;
     let mut amd_gfx = None;
+    let mut maker_new: Vec<MakerNew> = vec![];
     if let Ok(w) = system::wmi() {
         let gpus = system::gpus_numbered(&w);
         build = system::os_build();
@@ -1082,12 +1160,19 @@ pub fn scan(s: &Settings) -> DriverScan {
         // integrated Radeon graphics are looked up on the processor's page
         amd_gfx = crate::amddrv::check_gfx(&gpus, &cpu, build.parse::<u32>().map(|b| b >= 22000).unwrap_or(true));
         for g in &gpus {
-            out.gpus.push(match g.vendor.as_str() {
+            let st = match g.vendor.as_str() {
                 "nvidia" => nvidia_status(g, &build, s.nvidia_studio),
                 "amd" => amd_gpu_status(g, amd_gfx.as_ref()),
                 _ => other_gpu_status(g, intel.as_ref()),
-            });
+            };
+            if st.update_available && !g.pnp.is_empty() {
+                maker_new.push(MakerNew { instance: g.pnp.to_uppercase(), version: st.latest.clone(), date: st.release_date.clone() });
+            }
+            out.gpus.push(st);
         }
+    }
+    for o in intel.iter().flat_map(|c| &c.offers) {
+        maker_new.push(MakerNew { instance: o.instance.to_uppercase(), version: o.version.clone(), date: o.date.clone() });
     }
     let board = board_link(&board_maker, &model_maker, &board_product, &system_model);
     let apps = crate::apps::installed_apps();
@@ -1116,17 +1201,28 @@ pub fn scan(s: &Settings) -> DriverScan {
         Ok((d, sys)) => {
             let offers: Vec<crate::catdrv::Offered> = d.iter().map(crate::catdrv::Offered::of).collect();
             let running = crate::catdrv::newer_running(&offers);
-            wu_keys = d.iter().map(|x| wu_group(x, &raw)).collect();
+            let known = if d.is_empty() { vec![] } else { system::known_devices() };
+            let absent: Vec<Option<&system::KnownDevice>> = d.iter().map(|x| absent_device(&x.hwid, &known)).collect();
+            // an absent device's group comes from its own record, as a present one's from the device
+            wu_keys = d.iter().zip(&absent).map(|(x, a)| a.and_then(|a| category(&a.class, &a.name)).unwrap_or_else(|| wu_group(x, &raw))).collect();
             out.wu_drivers = d
                 .into_iter()
                 .zip(running)
-                .map(|(x, current)| {
+                .zip(absent)
+                .zip(&wu_keys)
+                .map(|(((x, current), absent), key)| {
                     if let Some(c) = &current {
                         log(&format!("  Windows Update offers {} for {} ({}) but the device runs {c}: marked as older", x.title, x.hwid, x.date));
                     }
+                    let instead = if current.is_none() && absent.is_none() { maker_instead(&x, &known, &maker_new) } else { None };
+                    if let Some(a) = absent {
+                        log(&format!("  Windows Update offers {} for {} ({}), a device that isn't in the PC now: {} ({})", x.title, x.hwid, x.date, a.name, a.id));
+                    }
+                    if let Some(m) = instead {
+                        log(&format!("  Windows Update offers {} for {} ({}); the maker's {} ({}) is offered for it too", x.title, x.hwid, x.date, m.version, m.date));
+                    }
                     DriverUpdate {
-                        category: group_name(wu_group(&x, &raw)),
-                        hwid: x.hwid,
+                        category: group_name(key),
                         id: x.id,
                         title: x.title,
                         maker: x.maker,
@@ -1136,6 +1232,10 @@ pub fn scan(s: &Settings) -> DriverScan {
                         size_text: x.size_text,
                         older: current.is_some(),
                         current: current.unwrap_or_default(),
+                        absent: absent.map(|a| if a.name.is_empty() { a.id.clone() } else { a.name.clone() }).unwrap_or_default(),
+                        instead: instead.map(|m| m.version.clone()).unwrap_or_default(),
+                        instead_date: instead.map(|m| m.date.clone()).unwrap_or_default(),
+                        hwid: x.hwid,
                     }
                 })
                 .collect();
@@ -1144,7 +1244,7 @@ pub fn scan(s: &Settings) -> DriverScan {
         Err(e) => out.wu_error = e,
     }
     // count updates per group so the inventory can say "1 个更新"
-    for (_, key) in out.wu_drivers.iter().zip(&wu_keys).filter(|(d, _)| !d.older) {
+    for (_, key) in out.wu_drivers.iter().zip(&wu_keys).filter(|(d, _)| d.counts()) {
         if let Some(g) = out.groups.iter_mut().find(|g| g.key == *key) {
             g.updates += 1;
         }
@@ -1541,6 +1641,66 @@ mod tests {
         // a JMicron or ASMedia bridge on usbstor / uaspstor
         assert!(card(&["152D"], &["152D"]) && card(&["174C"], &["174C"]));
         assert!(super::storage_bridge("UASPStor.inf") && super::storage_bridge("usbstor.inf") && !super::storage_bridge("usbhub3.inf"));
+    }
+
+    fn dev(id: &str, class: &str, ids: &[&str], present: bool) -> system::KnownDevice {
+        system::KnownDevice { id: id.into(), name: format!("{class} device"), class: class.into(), ids: ids.iter().map(|s| s.to_string()).collect(), present }
+    }
+
+    fn wu_offer(hwid: &str, class: &str, date: &str) -> wu::DriverUpdate {
+        wu::DriverUpdate { id: "x".into(), title: "AMD - Display - 32.0.31044.16".into(), maker: "AMD".into(), class: class.into(), date: date.into(), size: 0, size_text: String::new(), hwid: hwid.into(), model: String::new() }
+    }
+
+    // the 9800X3D / X870E Taichi OCF (2026-12-20): the processor's Radeon graphics switched off in
+    // the BIOS, the RX 9070 XT in the slot
+    fn taichi() -> Vec<system::KnownDevice> {
+        vec![
+            dev(r"PCI\VEN_1002&DEV_13C0&SUBSYS_364E1849&REV_CB\4&16012499&0&0041", "Display", &[r"pci\ven_1002&dev_13c0&subsys_364e1849&rev_cb", r"pci\ven_1002&dev_13c0&subsys_364e1849", r"pci\ven_1002&dev_13c0&cc_030000", r"pci\ven_1002&cc_0300"], false),
+            dev(r"PCI\VEN_1002&DEV_7550&SUBSYS_89001ED3&REV_C0\6&1066783E&0&00000009", "Display", &[r"pci\ven_1002&dev_7550&subsys_89001ed3&rev_c0", r"pci\ven_1002&dev_7550&subsys_89001ed3", r"pci\ven_1002&cc_0300"], true),
+        ]
+    }
+
+    #[test]
+    fn offer_for_a_device_not_in_the_pc() {
+        let k = taichi();
+        assert_eq!(absent_device(r"PCI\VEN_1002&DEV_13C0&SUBSYS_364E1849&REV_CB", &k).map(|d| d.present), Some(false));
+        // the card in the slot, an ID both share and an ID no device has are not absent
+        assert!(absent_device(r"pci\ven_1002&dev_7550&subsys_89001ed3", &k).is_none());
+        assert!(absent_device(r"pci\ven_1002&cc_0300", &k).is_none());
+        assert!(absent_device(r"pci\ven_1002&dev_1586", &k).is_none());
+        assert!(absent_device("", &k).is_none());
+    }
+
+    #[test]
+    fn windows_update_classes_without_a_present_device() {
+        let mut apo = wu_offer(r"swc\ven_msft&audio_effectpack_voiceclarity", "OtherHardware", "2026-10-16");
+        apo.title = "Microsoft Corporation AudioProcessingObject Driver Update (1.0.4.55794)".into();
+        assert_eq!(wu_group(&apo, &[]), "audio");
+        assert_eq!(wu_group(&wu_offer(r"pci\ven_1002&dev_13c0", "Video", "2026-09-18"), &[]), "gpu");
+        let mut other = wu_offer(r"acpi\amdi0030", "OtherHardware", "2026-09-18");
+        other.title = "Advanced Micro Devices, Inc. System Driver Update".into();
+        assert_eq!(wu_group(&other, &[]), "other");
+    }
+
+    #[test]
+    fn maker_driver_instead_of_windows_update() {
+        let k = taichi();
+        let adrenalin = [MakerNew { instance: k[1].id.clone(), version: "Adrenalin 26.12.1".into(), date: "2026-12-16".into() }];
+        let card = r"pci\ven_1002&dev_7550&subsys_89001ed3";
+        assert_eq!(maker_instead(&wu_offer(card, "Display", "2026-10-20"), &k, &adrenalin).map(|m| m.version.as_str()), Some("Adrenalin 26.12.1"));
+        // the same release on Windows Update, dated before amd.com's release, still counts
+        assert!(maker_instead(&wu_offer(card, "Display", "2026-12-12"), &k, &adrenalin).is_some());
+        // newer than the maker's, another class (a component package), no maker offer, no date
+        assert!(maker_instead(&wu_offer(card, "Display", "2026-12-18"), &k, &adrenalin).is_none());
+        assert!(maker_instead(&wu_offer(card, "SoftwareComponent", "2026-10-20"), &k, &adrenalin).is_none());
+        assert!(maker_instead(&wu_offer(card, "Display", "2026-10-20"), &k, &[]).is_none());
+        assert!(maker_instead(&wu_offer(card, "Display", ""), &k, &adrenalin).is_none());
+        let undated = [MakerNew { instance: k[1].id.clone(), version: "566.36".into(), date: "Tue Dec 02".into() }];
+        assert!(maker_instead(&wu_offer(card, "Display", "2026-10-20"), &k, &undated).is_none());
+        // an ID that two present devices share needs the maker's driver for both
+        let mut two = k.clone();
+        two[0].present = true;
+        assert!(maker_instead(&wu_offer(r"pci\ven_1002&cc_0300", "Display", "2026-10-20"), &two, &adrenalin).is_none());
     }
 
     #[test]

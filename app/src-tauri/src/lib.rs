@@ -2236,7 +2236,7 @@ mod live {
     fn live_drivers() {
         let r = drivers::scan(&settings::Settings::default());
         println!("wu_drivers={} sys={} err={} problems={} board={}", r.wu_drivers.len(), r.system_updates.len(), r.wu_error, r.problem_devices.len(), r.board);
-        for d in &r.wu_drivers { println!("  DRV [{}] {} | {} | {} | {} | {} | older={} {}", d.category, d.title, d.maker, d.class, d.date, d.size_text, d.older, d.current); }
+        for d in &r.wu_drivers { println!("  DRV [{}] {} | {} | {} | {} | {} | {} | older={} {} | absent={} | instead={} {}", d.category, d.title, d.maker, d.class, d.date, d.size_text, d.hwid, d.older, d.current, d.absent, d.instead, d.instead_date); }
         for s in &r.system_updates { println!("  SYS {} | {} | {} | opt={} big={} | {}", s.title, s.kb, s.size_text, s.optional, s.big, s.category); }
         for g in &r.gpus { println!("  GPU {} | {} | installed={} latest={} upd={} | {} | {}", g.name, g.vendor, g.installed, g.latest, g.update_available, g.note, g.download_url); }
         for p in &r.problem_devices { println!("  PROBLEM {} code={} {} {}", p.name, p.code, p.meaning, p.usb_place); }

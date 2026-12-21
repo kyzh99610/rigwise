@@ -1288,6 +1288,10 @@ fn firmware_state(pkgs: &[FwPkg], cur: Option<&Current>, bios_version: &str, bio
 /// Desktop boards are usually not there at all (MSI B850M POWER: no result for its GUID).
 fn firmware_offer(client: &Http, gate: &Gate, detail: &dyn Fn(&str) -> Option<Detail>, os: &Os) -> Option<FirmwareOffer> {
     let e = crate::bios::esrt_system()?;
+    if !e.names_firmware() {
+        log(&format!("  BIOS: the firmware's ESRT GUID {{{}}} names no firmware, not searched", e.guid));
+        return None;
+    }
     let (rows, _) = search(client, &e.guid, gate).ok()?;
     let id = format!("uefi\\res_{{{}}}", e.guid);
     let with_rev = format!("{id}&");

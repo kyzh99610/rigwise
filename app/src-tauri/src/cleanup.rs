@@ -526,12 +526,27 @@ fn start_services(names: &[String]) {
     );
 }
 
+/// Delivery Optimization's cache goes before Windows Update's downloads: that clean stops and
+/// restarts dosvc, and `Delete-DeliveryOptimizationCache` run right after the restart deleted
+/// nothing (9800X3D, 2026-12-21: 20 cached jobs, 3.82 GB, none pinned; 1 s, 0 freed, all of it
+/// then called "still in use by Windows"; the same command a minute later deleted all 20).
+fn clean_order(ids: &[String]) -> Vec<String> {
+    let mut v = ids.to_vec();
+    if let (Some(d), Some(w)) = (v.iter().position(|x| x == "delivery_opt"), v.iter().position(|x| x == "wu_cache")) {
+        if d > w {
+            let x = v.remove(d);
+            v.insert(w, x);
+        }
+    }
+    v
+}
+
 pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
     let admin = util::is_admin();
     let min_age = Duration::from_secs(s.temp_min_age_hours as u64 * 3600);
     let mut results = Vec::new();
     let all = targets();
-    for id in ids {
+    for id in &clean_order(ids) {
         let mut r = CleanResult { id: id.clone(), name: id.clone(), freed: 0, freed_text: String::new(), deleted: 0, skipped: 0, message: String::new(), ok: false };
         let mut step_failed = false;
         rep.send(id, "clean", &tr!("正在清理…"));
@@ -713,6 +728,16 @@ mod tests {
         }
     }
     use super::*;
+
+    #[test]
+    fn delivery_optimization_cleans_before_windows_update_restarts_it() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // the window's order on 2026-12-21
+        assert_eq!(clean_order(&ids(&["user_temp", "wu_cache", "delivery_opt"])), ids(&["user_temp", "delivery_opt", "wu_cache"]));
+        assert_eq!(clean_order(&ids(&["delivery_opt", "user_temp", "wu_cache"])), ids(&["delivery_opt", "user_temp", "wu_cache"]));
+        assert_eq!(clean_order(&ids(&["wu_cache", "thumbnails"])), ids(&["wu_cache", "thumbnails"]));
+        assert_eq!(clean_order(&ids(&["delivery_opt"])), ids(&["delivery_opt"]));
+    }
 
     /// A preallocated download like Delivery Optimization's: the file is big, the disk use small.
     #[test]

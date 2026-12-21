@@ -41,6 +41,9 @@ pub struct HistoryItem {
     /// an install, not an uninstall
     #[serde(skip)]
     pub install: bool,
+    /// when Windows Update recorded it (Unix seconds, UTC)
+    #[serde(skip)]
+    pub when: i64,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -90,13 +93,22 @@ pub fn kb_of(title: &str) -> String {
 /// Updates whose newest history entry says "installed, finishes after the restart"
 /// (WU_S_UH_INSTALLSTILLPENDING, 0x80242014). Windows Settings lists these as "Pending restart";
 /// cumulative updates installed this way are not found by a `RebootRequired=1` search.
+/// Only entries from after the current boot: Windows Update never writes a success entry for them
+/// once the restart finished the install, so the June cumulative update KB5094126 (installed at the
+/// restart of 2026-06-24 per the Setup log, superseded since) stayed "waiting for a restart" on the
+/// 9800X3D in December next to 26H2, which really was.
 pub fn pending_restart_titles() -> Vec<String> {
-    let h = history();
+    let boot = chrono::Utc::now().timestamp() - (unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000) as i64;
+    still_pending(&history().items, boot)
+}
+
+fn still_pending(items: &[HistoryItem], boot: i64) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for it in &h.items {
+    for it in items {
         let key = if it.kb.is_empty() { it.title.clone() } else { it.kb.clone() };
-        if seen.insert(key) && it.in_progress && it.code == "0x80242014" {
+        // a minute of slack: the boot time comes from the tick count, rounded to seconds
+        if seen.insert(key) && it.in_progress && it.code == "0x80242014" && it.when >= boot - 60 {
             out.push(it.title.clone());
         }
     }
@@ -171,6 +183,7 @@ pub fn history() -> WuHistory {
                     operation: op,
                     in_progress,
                     install,
+                    when: ((d - 25569.0) * 86400.0).round() as i64,
                 },
                 hr,
                 d,
@@ -1385,6 +1398,38 @@ mod tests {
         let many = [d("a", "A"), d("b", "B"), d("c", ""), d("d", "C"), d("e", "D")];
         assert_eq!(waiting_names(&many), vec!["A", "B", "C", "…"]);
         assert!(waiting_names(&[]).is_empty());
+    }
+
+    #[test]
+    fn restart_list_skips_what_an_earlier_restart_finished() {
+        // the 9800X3D's history on 2026-12-21 (newest first), booted 2026-12-20 12:00 UTC
+        let at = |s: &str| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap().and_utc().timestamp();
+        let item = |title: &str, when: &str, in_progress: bool, code: &str| HistoryItem {
+            kb: kb_of(title),
+            title: title.into(),
+            date: when.into(),
+            ok: !in_progress && code.is_empty(),
+            result: String::new(),
+            code: code.into(),
+            operation: String::new(),
+            in_progress,
+            install: true,
+            when: at(when),
+        };
+        let items = [
+            item("Windows 11, version 26H2", "2026-12-21 00:38", true, "0x80242014"),
+            item("Windows 11, version 26H2", "2026-12-21 00:10", false, "0x80240034"),
+            item("2026-12 .NET Framework Security Update (KB5137282)", "2026-12-20 23:15", true, "0x80242014"),
+            item("2026-06 Security Update (KB5094126) (26200.8655)", "2026-06-22 22:45", true, "0x80242014"),
+        ];
+        let boot = at("2026-12-20 12:00");
+        assert_eq!(still_pending(&items, boot), ["Windows 11, version 26H2", "2026-12 .NET Framework Security Update (KB5137282)"]);
+        // after the next restart nothing of it is pending any more
+        assert!(still_pending(&items, at("2026-12-21 01:00")).is_empty());
+        // a newer failure of the same update hides its older "waiting" entry, as before
+        let mut again = vec![item("Windows 11, version 26H2", "2026-12-21 00:50", false, "0x80240034")];
+        again.extend(items.iter().cloned());
+        assert_eq!(still_pending(&again, boot), ["2026-12 .NET Framework Security Update (KB5137282)"]);
     }
 
     #[test]

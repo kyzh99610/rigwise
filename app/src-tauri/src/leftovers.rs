@@ -106,6 +106,11 @@ pub struct Removed {
     /// they hold files it didn't queue (`uninstall::at_restart`'s `stays`), with long names
     #[serde(default)]
     pub queued: Vec<String>,
+    /// items the 卸载残留 card cleaned for it so far: a later look that finds nothing must not credit
+    /// its uninstaller. CCleaner 7's card said "its uninstaller cleaned up after itself" after a
+    /// restart of RigWise, though the card had cleaned its two leftovers (9800X3D, 2026-12-20)
+    #[serde(default)]
+    pub cleaned: usize,
 }
 
 impl Removed {
@@ -146,6 +151,8 @@ pub struct LeftoverSet {
     pub name: String,
     pub when: String,
     pub items: Vec<Leftover>,
+    /// items the card cleaned before (`Removed.cleaned`)
+    pub cleaned: usize,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -232,7 +239,7 @@ fn record(app: &apps::InstalledApp, uninstaller: Option<&Path>, queued: &[PathBu
     let exe = Path::new(&app.exe).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let name = app.name.strip_suffix(&format!(" {}", app.version)).unwrap_or(&app.name).to_string();
     let queued = queued.iter().filter_map(|p| canon(&p.to_string_lossy())).collect();
-    Removed { name, publisher: app.publisher.clone(), scope: app.scope.clone(), dirs, install: install.unwrap_or_default(), exe, when: when.to_string(), queued }
+    Removed { name, publisher: app.publisher.clone(), scope: app.scope.clone(), dirs, install: install.unwrap_or_default(), exe, when: when.to_string(), queued, cleaned: 0 }
 }
 
 /// 不用了: stop looking for this program's leftovers.
@@ -535,6 +542,27 @@ fn own_dir(d: &str) -> Option<String> {
         return Path::new(&c).parent().map(|p| p.to_string_lossy().trim_end_matches('\\').to_string());
     }
     Some(c)
+}
+
+/// Start-menu folders Windows itself makes: never a program's, whatever it was called.
+const WINDOWS_MENU: &[&str] = &[
+    "startup", "accessibility", "accessories", "administrative tools", "maintenance", "system tools", "windows powershell", "windows tools",
+    "windows accessories", "windows administrative tools", "windows ease of access", "windows system",
+];
+
+/// The names a program's own Start-menu folder may carry (lower case): its name, that name without
+/// version numbers, and its install folder's name; never one an installed program still has, nor
+/// one of Windows' own menu folders.
+fn menu_names(r: &Removed, inst: &Installed) -> Vec<String> {
+    let install = (!r.install.is_empty()).then(|| own_dir(&r.install).unwrap_or_else(|| r.install.clone()));
+    let mut out: Vec<String> = Vec::new();
+    for n in [Some(r.name.clone()), unversioned(&r.name), install.map(|i| leaf(&i).to_string())].into_iter().flatten() {
+        let n = n.trim().to_lowercase();
+        if n.chars().count() >= 3 && !out.contains(&n) && !inst.names.contains(&n) && !WINDOWS_MENU.contains(&n.as_str()) {
+            out.push(n);
+        }
+    }
+    out
 }
 
 fn places(r: &Removed, inst: &Installed) -> Vec<Place> {
@@ -1202,8 +1230,12 @@ impl<'a> Finder<'a> {
         }
     }
 
-    /// Shortcuts on the desktop and in the Start menu (machine-wide ones for machine-wide programs).
-    fn shortcuts(&mut self, machine: bool) {
+    /// Shortcuts on the desktop and in the Start menu (machine-wide ones for machine-wide programs),
+    /// and the program's own Start-menu folder (`menu`: its names, `menu_names`) when nothing but its
+    /// shortcuts, or nothing at all, is left in it: WeMod's Squirrel uninstaller deleted its shortcut
+    /// and left `Start Menu\Programs\WeMod` empty (9800X3D, 2026-12-21), MathWorks' an empty
+    /// `MATLAB R2025b` folder (5980HX, 2026-12-19). Such a folder is listed instead of its shortcuts.
+    fn shortcuts(&mut self, machine: bool, menu: &[String]) {
         use windows::Win32::UI::Shell::{FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_PublicDesktop};
         let mut ids = vec![FOLDERID_Desktop, FOLDERID_Programs];
         if machine {
@@ -1211,6 +1243,7 @@ impl<'a> Finder<'a> {
         }
         for id in ids {
             let Some(dir) = util::known_folder(&id) else { continue };
+            let menu_root = id == FOLDERID_Programs || id == FOLDERID_CommonPrograms;
             let mut stack = vec![(dir, 0)];
             while let Some((d, depth)) = stack.pop() {
                 let Ok(rd) = fs::read_dir(&d) else { continue };
@@ -1220,6 +1253,9 @@ impl<'a> Finder<'a> {
                         continue;
                     }
                     if p.is_dir() {
+                        if menu_root && depth == 0 && self.menu_folder(&p, menu) {
+                            continue;
+                        }
                         if depth < 3 {
                             stack.push((p, depth + 1));
                         }
@@ -1232,6 +1268,50 @@ impl<'a> Finder<'a> {
                 }
             }
         }
+    }
+
+    /// `dir`, a folder directly in a Start menu's Programs folder, as one leftover when it carries one
+    /// of the program's names and holds nothing but shortcuts into its places (no other file, no
+    /// link, at most 100 entries three levels deep). Pushed as a shortcut: it goes to the Recycle Bin
+    /// with the shortcuts, and it is never ticked unless every shortcut in it would be.
+    fn menu_folder(&mut self, dir: &Path, menu: &[String]) -> bool {
+        let name = dir.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if name.is_empty() || !menu.contains(&name) {
+            return false;
+        }
+        let mut lvl = 0u8;
+        let mut target = String::new();
+        let mut seen = 0usize;
+        let mut stack = vec![(dir.to_path_buf(), 0)];
+        while let Some((d, depth)) = stack.pop() {
+            let Ok(rd) = fs::read_dir(&d) else { return false };
+            for e in rd.flatten() {
+                let p = e.path();
+                seen += 1;
+                if seen > 100 || is_link(&p) {
+                    return false;
+                }
+                if p.is_dir() {
+                    if depth >= 3 {
+                        return false;
+                    }
+                    stack.push((p, depth + 1));
+                    continue;
+                }
+                if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+                    return false;
+                }
+                let Some(t) = crate::startup::shortcut_target(&p).and_then(|t| self.inside(&format!("\"{t}\""))) else { return false };
+                lvl = lvl.max(t.lvl);
+                if target.is_empty() {
+                    target = t.path;
+                }
+            }
+        }
+        let shown = dir.to_string_lossy().to_string();
+        let admin = !in_profile(&shown);
+        self.push("shortcut", "shortcut", shown, None, target, admin, lvl);
+        true
     }
 
     /// Services whose program is in the places (machine-wide programs only).
@@ -1267,7 +1347,7 @@ fn find(r: &Removed, inst: &Installed) -> Vec<Leftover> {
         let lvl = p.lvl();
         f.out.push(Leftover { id, kind: "folder".into(), group: "folder".into(), path: p.shown.clone(), value: None, target: String::new(), size, files, default_on: lvl == 0, why: WHY[lvl as usize].into(), admin });
     }
-    f.shortcuts(machine);
+    f.shortcuts(machine, &menu_names(r, inst));
     f.tasks(!machine);
     if machine {
         f.services();
@@ -1305,7 +1385,7 @@ pub fn scan() -> Vec<LeftoverSet> {
         let items = find(r, &inst);
         if !items.is_empty() || r.when >= day_ago {
             keep.push(r.clone());
-            sets.push(LeftoverSet { key: r.key(), name: r.name.clone(), when: r.when.clone(), items });
+            sets.push(LeftoverSet { key: r.key(), name: r.name.clone(), when: r.when.clone(), items, cleaned: r.cleaned });
         }
     }
     if keep.len() != list.len() {
@@ -1712,6 +1792,14 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
         }
     }
     res.left = find(&r, &installed_now()).len();
+    if res.done > 0 {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut list = load();
+        if let Some(x) = list.iter_mut().find(|x| x.key() == key) {
+            x.cleaned += res.done;
+            save(&list);
+        }
+    }
     log(&tr!("卸载残留 {name}：清理了 {ok} 项（{bin} 项移到回收站），失败 {bad} 项，还剩 {left} 项", name = r.name, ok = res.done, bin = res.recycled, bad = res.failed, left = res.left));
     Ok(Some(res))
 }
@@ -2263,6 +2351,63 @@ mod tests {
         assert_eq!(on("folder", &vendor), Some(true));
         assert_eq!(on("folder", &old), Some(false));
         assert_eq!(on("key", &format!(r"{HKCU_NAME}\Software\{tag}Vendor")), Some(true), "{found:?}");
+    }
+
+    /// CCleaner 7's old updater folder `Program Files\CCleaner` is found beside
+    /// `Program Files\Piriform\CCleaner 7` by the name without its version, unticked; another
+    /// program whose name only starts so is not.
+    #[test]
+    fn companion_named_without_the_version() {
+        assert_eq!(unversioned("CCleaner 7").as_deref(), Some("CCleaner"));
+        assert_eq!(unversioned("Thing v2.1").as_deref(), Some("Thing"));
+        assert_eq!(unversioned("Foo 2"), None); // too short
+        assert_eq!(unversioned("CCleaner"), None);
+        assert_eq!(unversioned("7"), None);
+        let la = util::env("LOCALAPPDATA");
+        let tag = format!("RwVer{}", std::process::id());
+        let own = format!(r"{la}\Programs\Vendor{tag}\{tag} 7");
+        let bare = format!(r"{la}\{tag}");
+        let other = format!(r"{la}\{tag} Browser");
+        for d in [&own, &bare, &other] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let r = Removed { name: format!("{tag} 7"), scope: "user".into(), dirs: vec![own.clone()], when: "2026-12-20 22:59".into(), ..Default::default() };
+        let found = places(&r, &Installed::default());
+        let _ = fs::remove_dir_all(format!(r"{la}\Programs\Vendor{tag}"));
+        let _ = fs::remove_dir_all(&bare);
+        let _ = fs::remove_dir_all(&other);
+        assert!(found.iter().any(|p| p.norm == norm(&bare) && !p.own), "{found:?}");
+        assert!(!found.iter().any(|p| p.norm == norm(&other)), "{found:?}");
+    }
+
+    /// WeMod's uninstaller left `Start Menu\Programs\WeMod` empty: the folder is found by the
+    /// program's name, ticked, under 快捷方式; one holding any other file is not, and neither is a
+    /// name an installed program still has or Windows' own Startup folder.
+    #[test]
+    fn empty_start_menu_folder() {
+        use windows::Win32::UI::Shell::FOLDERID_Programs;
+        let la = util::env("LOCALAPPDATA");
+        let tag = format!("RwMenu{}", std::process::id());
+        let own = format!(r"{la}\{tag}");
+        fs::create_dir_all(&own).unwrap();
+        let menu = util::known_folder(&FOLDERID_Programs).unwrap().join(&tag);
+        fs::create_dir_all(menu.join("sub")).unwrap();
+        let r = Removed { name: format!("{tag} 2.1"), scope: "user".into(), dirs: vec![own.clone()], install: own.clone(), when: "2026-12-21 00:17".into(), ..Default::default() };
+        let names = menu_names(&r, &Installed::default());
+        let empty = find(&r, &Installed::default());
+        fs::write(menu.join("readme.txt"), "x").unwrap();
+        let with_file = find(&r, &Installed::default());
+        let taken = Installed { names: [tag.to_lowercase()].into_iter().collect(), ..Default::default() };
+        let names_taken = menu_names(&r, &taken);
+        let _ = fs::remove_dir_all(&menu);
+        let _ = fs::remove_dir_all(&own);
+        let shown = menu.to_string_lossy().to_string();
+        assert!(names.contains(&tag.to_lowercase()), "{names:?}");
+        let hit = empty.iter().find(|x| x.path == shown).unwrap_or_else(|| panic!("menu folder not found: {empty:?}"));
+        assert_eq!((hit.kind.as_str(), hit.group.as_str(), hit.default_on, hit.admin), ("shortcut", "shortcut", true, false));
+        assert!(!with_file.iter().any(|x| x.path == shown), "{with_file:?}");
+        assert!(!names_taken.contains(&tag.to_lowercase()), "{names_taken:?}");
+        assert!(menu_names(&Removed { name: "Startup".into(), ..Default::default() }, &Installed::default()).is_empty());
     }
 
     #[test]

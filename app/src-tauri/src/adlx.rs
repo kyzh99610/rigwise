@@ -1,6 +1,6 @@
 //! AMD Device Library eXtra (amdadlx64.dll, which current Radeon drivers put in System32): live
-//! sensors for AMD graphics cards and APUs, read-only, no admin needed. Loaded at run time like
-//! nvml.rs, so machines without an AMD driver are fine.
+//! sensors for AMD graphics cards and APUs, and each display's FreeSync switch, read-only, no admin
+//! needed. Loaded at run time like nvml.rs, so machines without an AMD driver are fine.
 //!
 //! Past initialisation ADLX has no flat exports: every object is a pointer to a struct whose first
 //! field is its vtable (SDK/Include/ISystem.h and IPerformanceMonitoring.h in
@@ -38,7 +38,21 @@ const QUERY_INTERFACE: usize = 2;
 /// GetDesktopsServices, GetGPUsChangedHandling, EnableLog, Get3DSettingsServices,
 /// GetGPUTuningServices, GetPerformanceMonitoringServices
 const SYS_GPUS: usize = 1;
+const SYS_DISPLAYS: usize = 3;
 const SYS_PERF: usize = 9;
+/// IADLXDisplayServices (IDisplays.h): GetNumberOfDisplays, GetDisplays, Get3DLUT, GetGamut,
+/// GetGamma, GetDisplayChangedHandling, GetFreeSync
+const DS_DISPLAYS: usize = 4;
+const DS_FREESYNC: usize = 9;
+/// IADLXDisplayList: like IADLXGPUList, At_DisplayList at 11
+const LIST_AT_DISPLAY: usize = 11;
+/// IADLXDisplay: ManufacturerID, DisplayType, ConnectorType, Name, EDID, NativeResolution,
+/// RefreshRate, PixelClock, ScanType, GetGPU, UniqueId
+const DISP_NAME: usize = 6;
+const DISP_GPU: usize = 12;
+/// IADLXDisplayFreeSync (IDisplaySettings.h): IsSupported, IsEnabled, SetEnabled (never called)
+const FS_SUPPORTED: usize = 3;
+const FS_ENABLED: usize = 4;
 /// IADLXGPUList: …, Size, Empty, Begin, End, At, Clear, Remove_Back, Add_Back, At_GPUList
 const LIST_BEGIN: usize = 5;
 const LIST_END: usize = 6;
@@ -159,8 +173,13 @@ unsafe fn query(o: Obj, iid: &str) -> Option<Own> {
 }
 
 unsafe fn supported(o: Obj, slot: usize) -> bool {
+    unsafe { bool_of(o, slot) }.unwrap_or(false)
+}
+
+/// An adlx_bool getter; None when the call fails.
+unsafe fn bool_of(o: Obj, slot: usize) -> Option<bool> {
     let mut b = 0u8;
-    unsafe { vfn::<FnBool>(o, slot)(o, &mut b) == ADLX_OK && b != 0 }
+    (unsafe { vfn::<FnBool>(o, slot)(o, &mut b) } == ADLX_OK).then_some(b != 0)
 }
 
 /// One metric from an IADLXGPUMetrics; None if unreadable or not a sane value.
@@ -195,6 +214,8 @@ struct Card {
 struct State {
     perf: Own,
     cards: Vec<Card>,
+    /// IADLXDisplayServices, None on a driver that gives none
+    displays: Option<Own>,
 }
 
 // The raw pointers are only used while holding the mutex.
@@ -222,6 +243,7 @@ fn load() -> Option<Mutex<State>> {
             return None;
         }
         let perf = get(sys, SYS_PERF)?;
+        let displays = get(sys, SYS_DISPLAYS);
         let list = get(sys, SYS_GPUS)?;
         let (begin, end) = (vfn::<FnIndex>(list.0, LIST_BEGIN)(list.0), vfn::<FnIndex>(list.0, LIST_END)(list.0));
         let mut cards = vec![];
@@ -252,7 +274,7 @@ fn load() -> Option<Mutex<State>> {
                 gpu,
             });
         }
-        (!cards.is_empty()).then(|| Mutex::new(State { perf, cards }))
+        (!cards.is_empty()).then(|| Mutex::new(State { perf, cards, displays }))
     }
 }
 
@@ -341,6 +363,80 @@ pub fn total_vram(pnp: &str) -> Option<u64> {
     s.cards.iter().find(|c| c.pnp.eq_ignore_ascii_case(pnp)).map(|c| c.vram).filter(|v| *v > 0)
 }
 
+/// AMD FreeSync of one display, as AMD Software shows it (Display → AMD FreeSync): whether the
+/// display and the card can do it, and whether that switch is on. ADLX says nothing about the
+/// tier (FreeSync / Premium / Premium Pro) or the refresh range.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct FreeSync {
+    pub supported: bool,
+    pub enabled: bool,
+}
+
+/// A display on an AMD GPU, as ADLX lists it.
+#[derive(Clone, Debug, Default)]
+pub struct AmdDisplay {
+    /// the name from the display's EDID, as Windows' monitorFriendlyDeviceName gives it
+    pub name: String,
+    /// PnP instance id of the GPU it is connected to
+    pub gpu_pnp: String,
+    pub freesync: Option<FreeSync>,
+}
+
+/// Every display ADLX knows, with its FreeSync state (only getters: SetEnabled is never called).
+pub fn displays() -> Vec<AmdDisplay> {
+    let Some(Ok(s)) = state().map(|m| m.lock()) else { return vec![] };
+    let Some(ds) = s.displays.as_ref() else { return vec![] };
+    let mut out = vec![];
+    unsafe {
+        let Some(list) = get(ds.0, DS_DISPLAYS) else { return out };
+        let (begin, end) = (vfn::<FnIndex>(list.0, LIST_BEGIN)(list.0), vfn::<FnIndex>(list.0, LIST_END)(list.0));
+        for i in begin..end.min(begin + 16) {
+            let mut d: Obj = null_mut();
+            let r = vfn::<FnAt>(list.0, LIST_AT_DISPLAY)(list.0, i, &mut d);
+            let disp = Own(d);
+            if r != ADLX_OK || disp.0.is_null() {
+                continue;
+            }
+            let freesync = get_for(ds.0, DS_FREESYNC, disp.0).and_then(|fs| {
+                let supported = bool_of(fs.0, FS_SUPPORTED)?;
+                let enabled = if supported { bool_of(fs.0, FS_ENABLED)? } else { false };
+                Some(FreeSync { supported, enabled })
+            });
+            out.push(AmdDisplay {
+                name: str_of(disp.0, DISP_NAME),
+                gpu_pnp: get(disp.0, DISP_GPU).map(|g| str_of(g.0, GPU_PNP)).unwrap_or_default(),
+                freesync,
+            });
+        }
+    }
+    out
+}
+
+/// The FreeSync state of the display named `name` (empty: unnamed) on the GPU whose PnP id passes
+/// `on_gpu`. A name several displays share counts only when they all say the same; an unnamed
+/// display only when it is the GPU's only one. Never another display's state.
+pub fn freesync_of(all: &[AmdDisplay], name: &str, on_gpu: impl Fn(&str) -> bool) -> Option<FreeSync> {
+    let here: Vec<&AmdDisplay> = all.iter().filter(|d| on_gpu(&d.gpu_pnp)).collect();
+    let pick: Vec<&AmdDisplay> = if name.trim().is_empty() {
+        if here.len() == 1 { here } else { vec![] }
+    } else {
+        here.into_iter().filter(|d| d.name.trim().eq_ignore_ascii_case(name.trim())).collect()
+    };
+    let first = pick.first()?.freesync?;
+    pick.iter().all(|d| d.freesync == Some(first)).then_some(first)
+}
+
+/// A card's GPUVoltage follows the core rail only while the graphics core runs. The 9800X3D's RX 9070 XT
+/// (Adrenalin 26.12.1, 2026-12-21, paired with HWiNFO 8.60's VDDCR_GFX from the regulator): reads at
+/// 41–125 MHz gave 615–717 mV while HWiNFO read 0.51–0.52 V in the same seconds, reads at 650–750 MHz
+/// 473–507 mV against 0.49–0.54 V. The 8700G's idle card read ~40 mV at 0 MHz. Below this clock the
+/// voltage is left out (no data between 125 and 470 MHz yet).
+const RAIL_MIN_MHZ: u32 = 200;
+
+fn voltage_follows_rail(clock_gpu: Option<u32>) -> bool {
+    clock_gpu.is_some_and(|mhz| mhz >= RAIL_MIN_MHZ)
+}
+
 pub fn live() -> Vec<AmdLive> {
     let Some(Ok(s)) = state().map(|m| m.lock()) else { return vec![] };
     s.cards
@@ -367,7 +463,7 @@ pub fn live() -> Vec<AmdLive> {
                 v.fan_rpm = rd(FAN).map(|x| x as u32);
                 // On an APU this is not the graphics voltage: on the 8700G it jumped between
                 // 0.87 and 1.31 V at idle while HWiNFO's GPU core voltage stayed at 0.80 V
-                v.voltage = if c.integrated { None } else { rd(VOLTAGE).map(|x| x as u32) };
+                v.voltage = if c.integrated { None } else { rd(VOLTAGE).filter(|_| voltage_follows_rail(v.clock_gpu)).map(|x| x as u32) };
                 v.mem_used = rd(VRAM_USED).map(|mb| mb as u64 * 1048576);
                 if c.has_mem_temp {
                     if let Some(m1) = unsafe { query(m.0, "IADLXGPUMetrics1") } {
@@ -389,6 +485,54 @@ pub fn live() -> Vec<AmdLive> {
 
 #[cfg(test)]
 mod tests {
+    /// The RX 9070 XT's idle reads (41 / 125 MHz) are no rail voltage; its busy ones (658 MHz) are.
+    #[test]
+    fn idle_voltage_left_out() {
+        assert!(!super::voltage_follows_rail(Some(41)) && !super::voltage_follows_rail(Some(125)) && !super::voltage_follows_rail(Some(0)));
+        assert!(!super::voltage_follows_rail(None));
+        assert!(super::voltage_follows_rail(Some(658)));
+    }
+
+    /// Which ADLX display a Windows display gets: same GPU and name; never a guess between two.
+    #[test]
+    fn freesync_by_gpu_and_name() {
+        use super::{freesync_of, AmdDisplay, FreeSync};
+        let (on, off) = (FreeSync { supported: true, enabled: true }, FreeSync { supported: true, enabled: false });
+        let d = |name: &str, gpu: &str, f: Option<FreeSync>| AmdDisplay { name: name.into(), gpu_pnp: gpu.into(), freesync: f, ..Default::default() };
+        // the 9800X3D: one 32M2V on the RX 9070 XT
+        let one = [d("32M2V", "PCI\\VEN_1002&DEV_7550\\A", Some(on))];
+        let card = |p: &str| p.contains("DEV_7550");
+        assert_eq!(freesync_of(&one, "32M2V", card), Some(on));
+        assert_eq!(freesync_of(&one, "32m2v ", card), Some(on));
+        assert_eq!(freesync_of(&one, "U2723QE", card), None);
+        assert_eq!(freesync_of(&one, "32M2V", |p| p.contains("DEV_15BF")), None);
+        // an unnamed display (a laptop panel) only when it is the GPU's only display
+        assert_eq!(freesync_of(&one, "", card), Some(on));
+        let two = [d("32M2V", "PCI\\VEN_1002&DEV_7550\\A", Some(on)), d("32M2V", "PCI\\VEN_1002&DEV_7550\\A", Some(off))];
+        assert_eq!(freesync_of(&two, "", card), None);
+        // two of the same model: only when both say the same
+        assert_eq!(freesync_of(&two, "32M2V", card), None);
+        let same = [d("32M2V", "PCI\\VEN_1002&DEV_7550\\A", Some(on)), d("32M2V", "PCI\\VEN_1002&DEV_7550\\A", Some(on))];
+        assert_eq!(freesync_of(&same, "32M2V", card), Some(on));
+        assert_eq!(freesync_of(&[d("32M2V", "PCI\\VEN_1002&DEV_7550\\A", None)], "32M2V", card), None);
+    }
+
+    /// cargo test --lib live_adlx_freesync -- --ignored --nocapture: every display ADLX lists, then
+    /// what the display list (display.rs) shows for each
+    #[test]
+    #[ignore]
+    fn live_adlx_freesync() {
+        let t = std::time::Instant::now();
+        let all = super::displays();
+        println!("{} displays in {} ms", all.len(), t.elapsed().as_millis());
+        for d in &all {
+            println!("{:?} gpu {} bus {:?}", d, d.gpu_pnp, crate::pcie::bus_number(&d.gpu_pnp));
+        }
+        for d in crate::display::displays() {
+            println!("{} | {} | {} | {}x{} {} Hz | freesync {:?} | vrr {:?}", d.name, d.connection, d.gpu, d.width, d.height, d.refresh, d.freesync, d.vrr);
+        }
+    }
+
     #[test]
     #[ignore]
     fn live_adlx() {

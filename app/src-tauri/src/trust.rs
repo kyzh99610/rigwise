@@ -161,7 +161,7 @@ fn arp_values(a: &InstalledApp) -> (String, String) {
 /// record neither an install folder nor an exe icon: GitHub CLI's entry has only
 /// "MsiExec.exe /X{…}", so the same-publisher check had no installed file to compare with (checked
 /// 2026-12-16 on the 9700X workstation: gh.exe, signed by GitHub, Inc., is found this way). At most 6.
-fn msi_exes(product: &str) -> Vec<PathBuf> {
+pub(crate) fn msi_exes(product: &str) -> Vec<PathBuf> {
     use windows::core::{w, HSTRING, PWSTR};
     use windows::Win32::System::ApplicationInstallationAndServicing::*;
     if !(product.len() == 38 && product.starts_with('{') && product.ends_with('}')) {

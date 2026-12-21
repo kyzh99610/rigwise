@@ -550,6 +550,9 @@ fn at_restart(before: &[String], after: &[String], skip: &[PathBuf]) -> AtRestar
     let mut staying: Vec<(PathBuf, u64)> = Vec::new();
     for p in &r.paths {
         let Ok(m) = std::fs::symlink_metadata(p) else { continue }; // gone already
+        if m.is_dir() && system_folder(p) {
+            continue; // never empty, so never deleted, and never one to delete by hand
+        }
         if m.is_dir() {
             r.dirs += 1;
             if let Some(bytes) = not_queued(p, &queued) {
@@ -566,6 +569,24 @@ fn at_restart(before: &[String], after: &[String], skip: &[PathBuf]) -> AtRestar
         .cloned()
         .collect();
     r
+}
+
+/// A folder of Windows or one that holds every program's or user's files: Program Files, Common
+/// Files, ProgramData, the profile and its AppData roots, a drive's root, or a folder above one of
+/// them (C:\Users). CCleaner 7's uninstaller queues every folder up the way for deletion, these
+/// too (9800X3D, 2026-12-20: C:\ProgramData, C:\Program Files, C:\Program Files\Common Files),
+/// and before this the result said C:\ProgramData "will still hold 10.65 GB … delete it by hand".
+fn system_folder(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    if apps::is_shared_dir(&s) {
+        return true;
+    }
+    let l = lower(p);
+    ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "CommonProgramFiles", "CommonProgramFiles(x86)", "USERPROFILE", "PUBLIC", "LOCALAPPDATA", "APPDATA"]
+        .iter()
+        .map(|v| util::env(v).to_lowercase())
+        .filter(|v| !v.is_empty())
+        .any(|v| inside(&v, &l))
 }
 
 /// Some(size of the files nothing queued) when `dir` holds anything that isn't on the delete
@@ -799,9 +820,14 @@ mod tests {
             s(pf.clone()),
             r"C:\Config.Msi\16704cb0.rbf".into(),
             s(std::env::temp_dir().join("rigwise-skipped.tmp")),
+            // CCleaner 7 on the 9800X3D queued the shared folders up the way as well
+            util::env("ProgramData"),
+            util::env("ProgramFiles"),
+            util::env("CommonProgramFiles"),
+            s(PathBuf::from(util::env("USERPROFILE")).parent().unwrap().to_path_buf()),
         ]);
         let r = at_restart(&before, &after, &[std::env::temp_dir().join("rigwise-skipped.tmp")]);
-        assert_eq!(r.paths.len(), 10);
+        assert_eq!(r.paths.len(), 14);
         assert_eq!((r.files, r.bytes, r.dirs), (3, 1110 + 278 + 2000, 7));
         assert_eq!(r.stays, vec![(pd.clone(), 5300)]);
         let msg = restart_note("CCleaner 7 已经卸载".into(), &r);

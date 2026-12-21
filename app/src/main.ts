@@ -23,14 +23,14 @@ type UnchangedApp = { id: string; name: string; available: string; installed: st
 /** apps.rs `NewMajor`: a newer major version winget keeps as its own package (Python 3.15 next to 3.14). */
 type NewMajor = { id: string; family: string; name: string; version: string; series: string; old_series: string; old_name: string; old_version: string; scope: string; x86: boolean; key_name: string };
 // relaunch: browsers whose new version is installed but runs only once they are opened again
-type RelaunchApp = { id: string; name: string; running: string; staged: string };
+type RelaunchApp = { id: string; name: string; running: string; staged: string; open: boolean };
 type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; relaunch?: RelaunchApp[]; unchanged?: UnchangedApp[]; new_majors?: NewMajor[]; winget_error: string };
 // action: held back until the user decides (backend trust.rs): "signer" = the publisher changed (value: installer SHA-256),
 // "wait" = newer than the waiting time (value: version)
 type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait" | "replace"; value: string; same_kind?: string }; blockers?: Blocker[]; cancelled?: boolean };
 /** A running program of the old version that kept an update out (blockers.rs). */
 type Blocker = { pid: number; created: number; exe: string; service: string; label: string };
-type DriverUpdate = { id: string; title: string; maker: string; class: string; category: string; date: string; size: number; size_text: string; older: boolean; current: string };
+type DriverUpdate = { id: string; title: string; maker: string; class: string; category: string; date: string; size: number; size_text: string; older: boolean; current: string; absent: string; instead: string; instead_date: string };
 type WinUpdate = { id: string; title: string; kb: string; size: number; size_text: string; severity: string; category: string; optional: boolean; big: boolean; definitions: boolean; reboot: number };
 type GpuStatus = { name: string; vendor: string; installed: string; latest: string; update_available: boolean; download_url: string; details_url: string; release_date: string; driver_name: string; note: string; lookup_failed?: boolean };
 type Device = { name: string; provider: string; version: string; date: string; years: number; inbox: boolean; vendor: string; ids: string };
@@ -92,7 +92,7 @@ type Leftover = {
   group: "folder" | "shortcut" | "task" | "service" | "startup" | "assoc" | "com" | "settings";
   path: string; value: string | null; target: string; size: number; files: number; default_on: boolean; why: "" | "odd" | "beside" | "shared"; admin: boolean;
 };
-type LeftoverSet = { key: string; name: string; when: string; items: Leftover[] };
+type LeftoverSet = { key: string; name: string; when: string; items: Leftover[]; cleaned: number };
 type LeftoverResult = { done: number; failed: number; recycled: number; backup: string; messages: string[]; left: number };
 type LeftoverOutcome = { confirm: string | null; restore_point: string; result: LeftoverResult | null };
 type ErrInfo = { code: string; name: string; meaning: string; fix: string; steps: string[]; family: string };
@@ -254,6 +254,18 @@ function pcieNote(nv: { pcie_now: string; pcie_max: string; pcie_slot_gen?: numb
   return maxPerf ? t("（最高 {max}；电源管理模式是“最高性能优先”，空闲时也不降速）", { max: nv.pcie_max }) : t("（最高 {max}，空闲时会自动降速）", { max: nv.pcie_max });
 }
 
+/** Another maker's card (AMD's slot link from ADLX): one generation below the card's with every lane is
+ * what a PCIe 4.0 slot, Gen 4 in the BIOS or a PCIe 4.0 riser cable gives (9800X3D's RX 9070 XT on a
+ * PCIe 4.0 riser, 2026-12-21). hw.rs `gpu_link_text` writes the same for the report. */
+function gpuLinkNote(l: PcieLink) {
+  if (l.width === l.max_width && l.generation + 1 === l.max_generation) {
+    return l.width >= 16
+      ? t("（显卡支持 {max}；通道数没少、只低一档：主板插槽、BIOS 设置或竖装转接线只到 PCIe {g}.0 时就是这样，x16 下性能几乎不受影响）", { max: l.max, g: l.generation })
+      : t("（显卡支持 {max}；通道数没少、只低一档：主板插槽、BIOS 设置或竖装转接线只到 PCIe {g}.0 时就是这样）", { max: l.max, g: l.generation });
+  }
+  return t("（最高 {max}）", { max: l.max });
+}
+
 /** NVIDIA's global "Power management mode" (PREFERRED_PSTATE), as NVIDIA Control Panel names it */
 function nvPowerMode(v: number) {
   if (v === 1) return `${esc(t("最高性能优先"))}<span class="muted small">${esc(t("（空闲时也不降频）"))}</span>`;
@@ -405,12 +417,18 @@ function pendingText(unsure: number, restart: number) {
   return [restart ? t("另有 {n} 个已经装好，要重启电脑后才能确认。", { n: restart }) : "", unsure ? t("另有 {n} 个装完了，但还没确认新版本已经换上。", { n: unsure }) : ""].filter(Boolean).join(" ");
 }
 
-/** One sentence for the top of a results list (two when some were stopped). */
+/** The counts' clause and the sentences after it. "。" ends the clause (". " in English): without it the
+ *  9800X3D's results read "1 waiting for your decision 1 more stopped by you, not installed." */
+function countsThen(head: string, unsure: number, restart: number, stopped: number) {
+  const rest = [unsure || restart ? pendingText(unsure, restart) : "", stopped ? t("另有 {n} 个被你停止了，没有安装。", { n: stopped }) : ""].filter(Boolean).join(" ");
+  return rest ? `${head}${t("。")}${rest}` : head;
+}
+
+/** One sentence for the top of a results list (more when some are pending or were stopped). */
 function resultSummary(res: ItemResult[]) {
   const { ok, unsure, restart, held, stopped, failed } = resultCounts(res);
-  let s = held ? t("成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", { ok, failed, held }) : t("成功 {ok} 个，失败 {failed} 个", { ok, failed });
-  if (unsure || restart) s += ` ${pendingText(unsure, restart)}`;
-  return stopped ? `${s} ${t("另有 {n} 个被你停止了，没有安装。", { n: stopped })}` : s;
+  const s = held ? t("成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", { ok, failed, held }) : t("成功 {ok} 个，失败 {failed} 个", { ok, failed });
+  return countsThen(s, unsure, restart, stopped);
 }
 
 /** A card under 获取厂商最新版: a vendor's own driver tool (open / install) or an official page. */
@@ -784,9 +802,10 @@ async function scanDrivers() {
     if (S.drvGen > 1) void refreshSys();
     // the cards now show what was installed from them
     S.guideDone = {};
-    // an offer older than the driver the device runs now would be a downgrade: not ticked
+    // an offer older than the driver the device runs now would be a downgrade: not ticked; neither
+    // is one for a device that isn't in the PC, or one the maker's newer package on this page replaces
     // a BIOS (driver class Firmware) is never ticked by itself: flashing goes with a restart, so the user picks it
-    S.drvSel = new Set(S.drv.wu_drivers.filter((d) => !d.older && !isFirmware(d)).map((d) => d.id));
+    S.drvSel = new Set(S.drv.wu_drivers.filter((d) => wuCounts(d) && !isFirmware(d)).map((d) => d.id));
     S.wuSel = new Set(S.drv.system_updates.filter((u) => !u.optional && !u.big).map((u) => u.id));
     S.nvidiaSel = true;
   } catch (e) {
@@ -1270,11 +1289,10 @@ async function runAppUpdates(list: AppUpdate[], merge = false) {
       S.appResults = res;
     }
     const { ok, unsure, restart, held, stopped, failed } = resultCounts(res);
-    let msg = held
+    const msg = held
       ? t("软件更新完成：成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", { ok, failed, held })
       : t("软件更新完成：成功 {ok} 个，失败 {failed} 个", { ok, failed });
-    if (unsure || restart) msg += ` ${pendingText(unsure, restart)}`;
-    toast(stopped ? `${msg} ${t("另有 {n} 个被你停止了，没有安装。", { n: stopped })}` : msg, failed ? "bad" : held || unsure || restart ? "" : "ok");
+    toast(countsThen(msg, unsure, restart, stopped), failed ? "bad" : held || unsure || restart ? "" : "ok");
   } catch (e) {
     toast(errText(e), "bad");
   } finally {
@@ -1605,7 +1623,12 @@ async function cleanLeftovers(key: string) {
   const big = files.reduce((n, i) => n + i.size, 0);
   const body = [
     t("清理 {name} 留下的 {n} 项。", { name: set.name, n: picked.length }),
-    files.length ? t("{n} 个文件夹或快捷方式（{size}）移到回收站，需要时还能从回收站找回。", { n: files.length, size: fmtSize(big) }) : "",
+    // shortcuts and an empty Start-menu folder have no size: "1 folder or shortcut (0)" (WeMod, 2026-12-21)
+    files.length
+      ? big
+        ? t("{n} 个文件夹或快捷方式（{size}）移到回收站，需要时还能从回收站找回。", { n: files.length, size: fmtSize(big) })
+        : t("{n} 个文件夹或快捷方式移到回收站，需要时还能从回收站找回。", { n: files.length })
+      : "",
     reg ? t("{n} 项注册表项、计划任务或服务先导出备份再删除，可以在“注册表”页的“备份与还原”里恢复。", { n: reg }) : "",
     reg && S.settings?.restore_point && S.sys?.is_admin ? t("另外还会先创建一个系统还原点。") : "",
   ].filter(Boolean).join("\n\n");
@@ -1620,6 +1643,11 @@ async function cleanLeftovers(key: string) {
     S.leftResult[key] = out.result;
     const { done, failed } = out.result;
     toast(failed ? t("清理了 {n} 项，{failed} 项没清掉", { n: done, failed }) : t("清理了 {n} 项", { n: done }), failed ? "bad" : "ok");
+    // the uninstall's note about a folder this clean just moved to the Recycle Bin goes with it: it
+    // said "RigWise won't delete them" once the card no longer listed the folder (WeMod, 2026-12-21)
+    const norm = (p: string) => p.replace(/[\\/]+$/, "").toLowerCase();
+    const gone = picked.filter((i) => i.kind === "folder" && S.leftStatus[i.id]?.stage === "done").map((i) => norm(i.path));
+    S.uninstLeft = S.uninstLeft.filter((l) => !gone.includes(norm(l.dir)));
   }
   S.leftStatus = {};
   void scanLeftovers();
@@ -1985,7 +2013,10 @@ const vendorCount = () => S.drv?.vendor_links.reduce((n, v) => n + v.found.lengt
  *  ticked by itself and not counted as a driver update (no badge): flashing a BIOS is the user's call,
  *  like the BIOS card's notice, which never counted either. */
 const isFirmware = (x: { class: string }) => x.class.toLowerCase() === "firmware";
-const drvCount = () => (S.drv ? S.drv.wu_drivers.filter((x) => !x.older && !isFirmware(x)).length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.length ?? 0) + vendorCount() : 0);
+/** A Windows Update driver worth installing: not older than the running one, for a device in the PC,
+ *  and not one the maker's own newer package on this page replaces (drivers.rs `DriverUpdate::counts`). */
+const wuCounts = (x: DriverUpdate) => !x.older && !x.absent && !x.instead;
+const drvCount = () => (S.drv ? S.drv.wu_drivers.filter((x) => wuCounts(x) && !isFirmware(x)).length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.length ?? 0) + vendorCount() : 0);
 /** a newer BIOS: from the maker's site (bios.rs) or offered by Windows Update */
 const biosNew = () => !!S.drv && (!!S.drv.bios?.update_available || S.drv.wu_drivers.some((x) => isFirmware(x) && !x.older));
 const wuCount = () => S.drv?.system_updates.length ?? 0;
@@ -1993,8 +2024,16 @@ const wuCount = () => S.drv?.system_updates.length ?? 0;
 const catIncomplete = () => !!S.cat && !S.catLoading && (S.cat.failed > 0 || !!S.cat.error);
 /** A driver that failed to install and that Windows Update no longer offers (the device got a newer
  *  driver, or Windows picked a better match): nothing is left to fix. Known once the driver scan is in. */
-const staleDriverFail = (f: Failing) =>
-  !f.kb && !f.store_app && !!S.drv && !S.drv.wu_error && !S.drv.wu_drivers.some((u) => u.title.trim().toLowerCase() === f.title.trim().toLowerCase());
+/** a Windows feature update's title, which names no KB in the history either ("Windows 11, version 26H2") */
+const featureUpdate = (title: string) => /^windows 1\d\s*[,，]\s*(version|版本)\s/i.test(title.trim());
+/** a failed update without a KB that Windows Update no longer offers: a driver that a newer or better one
+ *  replaced. Not one it still offers among the system updates, nor a feature update: the 9800X3D's 26H2
+ *  (2026-12-20, 0x80240034 twice) was called "this driver is no longer offered" while the list below it offered
+ *  KB5143579 */
+const staleDriverFail = (f: Failing) => {
+  const same = (title: string) => title.trim().toLowerCase() === f.title.trim().toLowerCase();
+  return !f.kb && !f.store_app && !featureUpdate(f.title) && !!S.drv && !S.drv.wu_error && !S.drv.wu_drivers.some((u) => same(u.title)) && !S.drv.system_updates.some((u) => same(u.title));
+};
 const failCount = () => S.wuHist?.failing.filter((f) => !f.store_app && !f.restart_pending && !staleDriverFail(f)).length ?? 0;
 const diskBad = () => S.disks?.disks.filter((d) => d.health === "bad").length ?? 0;
 const diskWarn = () => S.disks?.disks.filter((d) => d.health === "warn").length ?? 0;
@@ -2358,9 +2397,18 @@ function pageApps() {
       : t("{name}：winget 写着有新版本 {available}，但 {date} 装过一次以后还是 {installed}：它的安装程序装上的总是厂商现在的版本，也就是已经装着的这个，winget 的版本号不是这个软件自己的。所以没有列在上面，winget 的版本号变了会再提示。", { name: x.name, available: x.available, date: x.date, installed: x.installed }))}</div>`;
   for (const m of a.new_majors ?? []) h += newMajorHtml(m);
   for (const x of a.relaunch ?? [])
-    h += `<div class="note info">${esc(t("{name} 的新版本 {staged} 已经装好，但开着的还是 {running}：关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”），才会用上新版本。", { name: x.name, staged: x.staged, running: x.running }))}</div>`;
+    // not open: Chrome closed by a restart before it swapped in new_chrome.exe (9800X3D, 2026-12-21)
+    h += `<div class="note info">${esc(x.open
+      ? t("{name} 的新版本 {staged} 已经装好，但开着的还是 {running}：关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”），才会用上新版本。", { name: x.name, staged: x.staged, running: x.running })
+      : t("{name} 的新版本 {staged} 已经装好，下次打开 {name} 时会自动换下旧版本 {running}，不用做别的。", { name: x.name, staged: x.staged, running: x.running }))}</div>`;
   for (const x of a.staged ?? [])
-    h += `<div class="note info">${esc(t("{name} 已经自己下载好新版本 {staged}（现在用的还是 {installed}）：关掉 {name}，也看看右下角托盘，再打开就会换上。winget 上的 {available} 不比它新，所以没有列在上面。", { name: x.name, staged: x.staged, installed: x.installed, available: x.available }))}</div>`;
+    // App Installer is winget itself, which RigWise keeps using: there is nothing to "close". The Store
+    // staged 1.30.320 for it while winget offered 1.29.380, which Windows refused (9800X3D, 2026-12-21)
+    h += `<div class="note info">${esc(
+      x.id === "Microsoft.AppInstaller"
+        ? t("Microsoft Store 已经下载好 {name} {staged}（现在用的还是 {installed}）。它就是 winget 本身，Windows 会在没有程序用到 winget 时换上，最晚在下次重启电脑后；想现在就换，可以在 Microsoft Store 的“库”里点“获取更新”。winget 上的 {available} 不比它新，所以没有列在上面。", { name: x.name, staged: x.staged, installed: x.installed, available: x.available })
+        : t("{name} 已经自己下载好新版本 {staged}（现在用的还是 {installed}）：关掉 {name}，也看看右下角托盘，再打开就会换上。winget 上的 {available} 不比它新，所以没有列在上面。", { name: x.name, staged: x.staged, installed: x.installed, available: x.available }),
+    )}</div>`;
   if (ign.length)
     h += `<details><summary>${esc(t("已忽略的软件（{n}）", { n: ign.length }))}</summary><div class="tbl"><table>${ign
       .map((u) => `<tr><td>${esc(u.name)} <span class="muted small">${esc(u.installed)} → ${esc(u.available)}</span></td>
@@ -2441,10 +2489,13 @@ function leftoversHtml(busy: boolean) {
         ? t("清理了 {n} 项，{failed} 项没清掉：{errors}", { n: res.done, failed: res.failed, errors: res.messages.slice(0, 3).join(t("；")) })
         : t("清理了 {n} 项", { n: res.done });
       const extra = [res.recycled ? t("文件夹和快捷方式在回收站里，还能找回。") : "", res.backup ? t("注册表项和计划任务的备份在“注册表”页，可以还原。") : ""].filter(Boolean).join(" ");
-      h += `<div class="note ${res.failed ? "warn" : "ok"}">${esc(msg)}${extra ? ` ${esc(extra)}` : ""}</div>`;
+      // "。" ends the count's sentence before the notes (". " in English: it read "Cleaned up 2 items The folders …")
+      h += `<div class="note ${res.failed ? "warn" : "ok"}">${esc(msg)}${extra ? `${esc(t("。"))}${esc(extra)}` : ""}</div>`;
     }
     if (!set.items.length) {
-      h += `<div class="muted">${esc(res ? t("已经清理干净了。") : t("没有找到残留：它的卸载程序清理干净了。"))}</div></div>`;
+      // set.cleaned: the card cleaned before (in an earlier run of RigWise), so the uninstaller gets no credit
+      const msg = res ? t("已经清理干净了。") : set.cleaned ? t("没有剩下的了：之前在这里清理了 {n} 项。", { n: set.cleaned }) : t("没有找到残留：它的卸载程序清理干净了。");
+      h += `<div class="muted">${esc(msg)}</div></div>`;
       continue;
     }
     for (const [g, label] of LEFT_GROUPS) {
@@ -2979,7 +3030,11 @@ function pageDrivers() {
                   ? t("这个设备已经装了同一个扩展的新版：{current}。这一版更旧，只是厂商给它换了扩展编号，Windows 更新才把它当成还没装的扩展一直推荐；装上后新旧两版会同时装在这个设备上，不建议装。", { current: x.current })
                   : t("这个设备现在用的是 {current}，比 Windows 更新推荐的这一版新。Windows 更新优先推荐写着这台电脑型号的版本，哪怕它更旧；装了反而会降级，不建议装。", { current: x.current }),
               )}</div>`
-            : ""
+            : x.absent
+              ? `<span class="tag" style="margin-left:0">${esc(t("设备不在电脑上"))}</span><div class="meta">${esc(t("这是给 {device} 的驱动，但这个设备现在不在电脑上（拔掉了，或者在 BIOS 里关掉了），Windows 更新是按它以前留下的记录推荐的。用不上就不用装，以后接回来再装也行。", { device: x.absent }))}</div>`
+              : x.instead
+                ? `<span class="tag" style="margin-left:0">${esc(t("上面有官方新版"))}</span><div class="meta">${esc(t("上面显卡（或厂商）卡片里有这个设备厂商官方的 {version}（{date}），不比 Windows 更新的这一版旧。装官方那一版就够了，两个都装只会多下载、多装一遍。", { version: x.instead, date: x.instead_date }))}</div>`
+                : ""
         }</td><td style="white-space:nowrap">${esc(x.category)}</td><td style="white-space:nowrap">${esc(x.date)}</td><td style="white-space:nowrap">${esc(x.size_text)}</td>
         <td>${statusHtml(S.drvStatus[x.id], true)}</td></tr>`)
         .join("")}</table></div>`;
@@ -3055,7 +3110,8 @@ function pageWinUpdate() {
         continue;
       }
       const canFix = !!f.kb && !f.store_app && !["na", "space", "policy", "upgrade"].includes(f.explain.family);
-      const isDriver = !f.kb && !f.store_app;
+      // a feature update names no KB in the history either: the 26H2 card offered 去驱动更新 (9800X3D, 2026-12-21)
+      const isDriver = !f.kb && !f.store_app && !featureUpdate(f.title);
       h += `<div class="panel fail"><div class="toolbar" style="margin:0 0 6px"><div class="grow"><div class="name">${esc(f.title)}</div>
           <div class="meta">${esc(f.date)} · ${esc(t("失败 {n} 次", { n: f.attempts }))}${f.store_app ? ` · ${esc(t("Microsoft Store 应用"))}` : ""}</div></div>
           ${f.store_app ? `<button class="btn sm" data-act="settings-page" data-id="store-updates">${esc(t("去 Microsoft Store 更新"))}</button>` : ""}
@@ -4173,7 +4229,7 @@ type Ring0Hw = {
   smu: PmInfo | null; smu_err: string; bclk?: { mhz: number; spread: number; samples: number } | null; bclk_err?: string;
 };
 type NpuInfo = { name: string; provider: string; driver_version: string; driver_date: string; device_id: string };
-type DisplayInfo = { name: string; connection: string; internal: boolean; indirect: boolean; primary: boolean; width: number; height: number; refresh: number; max_refresh: number; gpu: string; gpu_vendor: string; osd_overclock?: number | null; vrr?: { possible: boolean; on: boolean } | null; hdr?: { on: boolean; bits: number } | null };
+type DisplayInfo = { name: string; connection: string; internal: boolean; indirect: boolean; primary: boolean; width: number; height: number; refresh: number; max_refresh: number; gpu: string; gpu_vendor: string; osd_overclock?: number | null; vrr?: { possible: boolean; on: boolean } | null; freesync?: { supported: boolean; enabled: boolean } | null; hdr?: { on: boolean; bits: number } | null };
 /** one entry of the built-in list of maker-confirmed hardware / firmware defects (known.rs) */
 type Known = { id: string; state: "bad" | "fixed" | "ok" | "unknown" | "none"; area: string; title: string; device: string; detail: string; how: string[]; source: string; url: string };
 type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; batteries: Battery[]; ring0: Ring0Hw; known?: Known[]; bios: BiosFirmware; fan_tool?: string | null; nv_power?: { value: number; user_set: boolean; frame_cap: number; shader_cache_unlimited?: boolean; shader_cache_bytes?: number } | null };
@@ -4552,7 +4608,7 @@ function pageHardware() {
         ${kv(t("驱动版本"), esc(nv?.driver || g.driver))}
         ${kv(t("驱动日期"), esc(g.driver_date))}
         ${g.chip ? kv(t("图形芯片"), esc(`${g.chip} · ${g.arch}`)) : ""}
-        ${nv ? kv(t("PCIe 连接"), `${esc(nv.pcie_now)}<span class="muted small">${esc(pcieNote(nv, hw.nv_power?.value === 1))}</span>`) : g.link ? kv(t("PCIe 连接"), `${esc(g.link.now)}<span class="muted small">${esc(t("（最高 {max}）", { max: g.link.max }))}</span>`) : ""}
+        ${nv ? kv(t("PCIe 连接"), `${esc(nv.pcie_now)}<span class="muted small">${esc(pcieNote(nv, hw.nv_power?.value === 1))}</span>`) : g.link ? kv(t("PCIe 连接"), `${esc(g.link.now)}<span class="muted small">${esc(gpuLinkNote(g.link))}</span>`) : ""}
         ${nv?.pcie_replays ? kv(t("PCIe 数据重传"), `<span class="${nv.pcie_replays >= 100 ? "warn-text" : ""}">${esc(t("这次开机以来 {n} 次", { n: fx(nv.pcie_replays) }))}</span><span class="muted small">${esc(t("（数据出错后重发；正常的连接是 0 次）"))}</span>`) : ""}
         ${kv(g.vendor === "AMD" ? "Resizable BAR (SAM)" : "Resizable BAR", rebar)}
         ${nv?.cores ? kv(t("CUDA 核心"), fx(nv.cores)) : ""}
@@ -4584,6 +4640,7 @@ function pageHardware() {
         ${kv(t("刷新率"), d.refresh ? `<span class="${low ? "warn-text" : ""}">${fx(d.refresh, d.refresh % 1 ? 2 : 0)} Hz</span>${d.max_refresh > Math.round(d.refresh) ? `<span class="muted small">${esc(t("（这个分辨率最高 {max} Hz）", { max: d.max_refresh }))}</span>` : ""}` : "")}
         ${d.osd_overclock ? kv(t("超频档"), esc(t("{oc} Hz（要先在显示器自己的菜单里打开）", { oc: d.osd_overclock }))) : ""}
         ${d.vrr?.possible ? kv("G-SYNC", esc(d.vrr.on ? t("已开启") : t("支持，现在没有在用"))) : ""}
+        ${d.freesync?.supported ? kv("FreeSync", esc(d.freesync.enabled ? t("已开启") : t("支持，没有打开"))) : ""}
         ${d.hdr ? kv("HDR", esc(d.hdr.on ? t("已开启（{n} 位色深）", { n: d.hdr.bits }) : t("支持，没有打开"))) : ""}
         ${kv(t("接口"), esc(d.connection))}
         ${kv(t("输出显卡"), esc(d.gpu))}</div></div>`;

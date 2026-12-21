@@ -686,6 +686,19 @@ const BRANDS: &[Brand] = &[
     },
     Brand { vid: "1038", brand: tk!("SteelSeries 赛睿"), name_has: &[], apps: &[BrandApp { name: "SteelSeries GG", words: &["steelseries gg"], url: "https://steelseries.com/gg", winget: &["SteelSeries.GG"], signer: "GN Hearing A/S" }] },
     Brand { vid: "1E71", brand: "NZXT", name_has: &[], apps: &[BrandApp { name: "NZXT CAM", words: &["nzxt cam"], url: "https://nzxt.com/software/cam", winget: &["NZXT.CAM"], signer: "NZXT, Inc." }] },
+    // MSI's VID: its keyboards, mice, mouse pads and coolers, which MSI Center drives (Mystic Light,
+    // keys, firmware). On MSI's own boards the same VID marks onboard parts (the Realtek USB audio,
+    // the RGB controller), so `peripherals` skips this entry there. The 9800X3D / ASRock X870E Taichi
+    // OCF (2026-12-20) has an MSI MLG keyboard (0DB0:8A8F), mouse and USB mouse pad (0DB0:E52E), every
+    // function under Windows' generic names, and MSI Center 2.0.73.0 from the Store (an MSIX package,
+    // `MSIX_APPS`) beside its "MSI Center SDK" entry; winget's MSI.MSICenter is "MSI Center (SDK +
+    // App)" 2.0.72. No signer is pinned: the Store installs it itself.
+    Brand {
+        vid: "0DB0",
+        brand: tk!("MSI 微星"),
+        name_has: &[],
+        apps: &[BrandApp { name: "MSI Center", words: &["msi center"], url: "https://apps.microsoft.com/detail/9NVMNJCR03XV", winget: &["9NVMNJCR03XV", "MSI.MSICenter"], signer: "" }],
+    },
     // ENE's VID, used by Lian Li's fan / Strimer controllers (and others): go by the name
     Brand {
         vid: "0CF2",
@@ -702,9 +715,31 @@ fn logitech_gaming(name: &str) -> bool {
         || n.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.len() >= 3 && w.starts_with('G') && w[1..].chars().all(|c| c.is_ascii_digit()))
 }
 
+/// Brand apps that come as a Store (MSIX) package and have no uninstall entry of their own:
+/// (app name, package family). Their version is the package's, which wins over a component's entry
+/// (MSI Center's "MSI Center SDK 3.2026.0810.01" is not the app's 2.0.73.0).
+const MSIX_APPS: &[(&str, &str)] = &[("MSI Center", "9426MICRO-STARINTERNATION.MSICenter_kzh8wxbdkxb8p")];
+
+/// The installed copy of a brand app: its Store package, else its uninstall entry.
+fn brand_app_installed(apps: &[InstalledApp], a: &BrandApp, msix: &mut Option<Vec<(String, String)>>) -> Option<InstalledApp> {
+    if let Some((_, family)) = MSIX_APPS.iter().find(|(n, _)| *n == a.name) {
+        let all = msix.get_or_insert_with(crate::apps::msix_versions);
+        let newest = all.iter().filter(|(f, _)| f.eq_ignore_ascii_case(family)).map(|(_, v)| v.as_str()).max_by(|x, y| crate::catdrv::ver_cmp(x, y));
+        if let Some(v) = newest {
+            return Some(InstalledApp { name: a.name.into(), version: v.into(), ..Default::default() });
+        }
+    }
+    app(apps, a.words).cloned()
+}
+
 fn peripherals(c: &Ctx) -> Vec<DeviceGuide> {
     let mut out = Vec::new();
+    let mut msix = None;
+    let msi_board = c.board.as_ref().is_some_and(|b| b.url.contains("msi.com"));
     for b in BRANDS {
+        if b.vid == "0DB0" && msi_board {
+            continue;
+        }
         let mut names: Vec<String> = Vec::new();
         let mut unnamed = false;
         for d in c.devs {
@@ -747,7 +782,8 @@ fn peripherals(c: &Ctx) -> Vec<DeviceGuide> {
             b.apps.iter().collect()
         };
         let brand = crate::i18n::t(b.brand);
-        let installed: Vec<(&str, &InstalledApp)> = wanted.iter().filter_map(|a| app(c.apps, a.words).map(|i| (a.name, i))).collect();
+        let found: Vec<(&str, InstalledApp)> = wanted.iter().filter_map(|a| brand_app_installed(c.apps, a, &mut msix).map(|i| (a.name, i))).collect();
+        let installed: Vec<(&str, &InstalledApp)> = found.iter().map(|(n, i)| (*n, i)).collect();
         let level = if installed.len() == wanted.len() { "ok" } else { "info" };
         let mut g = guide(level, format!("usb:{}", b.vid), tr!("外设配套软件"), brand.clone());
         g.bus = "USB".into();
@@ -835,14 +871,21 @@ mod tests {
     #[ignore]
     fn live_brand_apps() {
         let apps = crate::apps::installed_apps();
+        let mut msix = None;
         for b in BRANDS {
             for ba in b.apps {
                 let (n, words) = (ba.name, ba.words);
                 let all: Vec<String> = apps.iter().filter(|a| words.iter().any(|w| a.name.to_lowercase().contains(w))).map(|a| format!("{} {}", a.name, a.version)).collect();
-                if !all.is_empty() {
-                    println!("{n}: picked {:?} of {all:?}", super::app(&apps, words).map(|a| (&a.name, &a.version)));
+                let shown = brand_app_installed(&apps, ba, &mut msix).map(|a| a.version);
+                if !all.is_empty() || shown.is_some() {
+                    println!("{n}: entry {:?} of {all:?}; the card shows {shown:?}", super::app(&apps, words).map(|a| (&a.name, &a.version)));
                 }
             }
+        }
+        let devs = crate::drivers::raw_devices_for_guide();
+        let ctx = Ctx { devs: &devs, apps: &apps, board: None, board_product: String::new(), cpu: String::new(), win11: true };
+        for g in peripherals(&ctx) {
+            println!("card {} {}: {:?} | {} | apps {:?}", g.key, g.title, g.devices, g.driver, g.apps.iter().map(|a| (&a.name, &a.version)).collect::<Vec<_>>());
         }
     }
 
@@ -1019,6 +1062,33 @@ mod tests {
         assert!(realtek_chip(&dev("MEDIA", "Razer Kraken V3 Pro", r"USB\VID_1532&PID_052C&MI_00\6", false)).is_none());
         assert_eq!(mt_model("MediaTek Wi-Fi 6E MT7922 (RZ616) 160MHz PCIe Adapter"), "MT7922");
         assert_eq!(mt_model("MediaTek Bluetooth Adapter"), "");
+    }
+
+    /// MSI gear on another maker's board (the 9800X3D / ASRock X870E Taichi OCF, 2026-12-20: MLG
+    /// keyboard 0DB0:8A8F and mouse 0DB0:E52E, generic names only) gets the MSI Center card; on MSI's
+    /// own boards VID 0DB0 is the onboard audio (above), which gets none.
+    #[test]
+    fn msi_gear_on_an_asrock_board() {
+        let devs = vec![
+            dev("USB", "USB Composite Device", r"USB\VID_0DB0&PID_8A8F\6&185282C&0&2", true),
+            dev("KEYBOARD", "HID Keyboard Device", r"HID\VID_0DB0&PID_8A8F&MI_00\8&29D7BA8D&0&0000", true),
+            dev("MOUSE", "HID-compliant mouse", r"HID\VID_0DB0&PID_E52E&MI_00\C&23FFB9C6&0&0000", true),
+        ];
+        let apps = vec![app("MSI Center SDK", "3.2026.0810.01")];
+        let board = Some(Board { label: "ASRock".into(), url: "https://www.asrock.com/support/index.asp".into(), model: "X870E Taichi OCF".into() });
+        let c = Ctx { devs: &devs, apps: &apps, board, board_product: "X870E Taichi OCF".into(), cpu: "AMD Ryzen 7 9800X3D 8-Core Processor".into(), win11: true };
+        let g = build(&c);
+        let msi = g.iter().find(|x| x.key == "usb:0DB0").expect("MSI card");
+        assert_eq!(msi.apps.len(), 1);
+        assert_eq!(msi.apps[0].name, "MSI Center");
+        assert_eq!(msi.apps[0].winget, ["9NVMNJCR03XV", "MSI.MSICenter"]);
+        assert!(!msi.apps[0].can_install);
+        // installed either way here: the Store package if this PC has it, else the SDK's entry
+        assert_eq!(msi.level, "ok");
+        assert_eq!(msi.devices.len(), 1); // the placeholder line
+        let msi_board = Some(Board { label: "MSI".into(), url: "https://www.msi.com/support".into(), model: "B850MPOWER".into() });
+        let c = Ctx { board: msi_board, ..c };
+        assert!(!build(&c).iter().any(|x| x.key == "usb:0DB0"));
     }
 
     #[test]
