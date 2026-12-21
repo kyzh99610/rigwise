@@ -1623,19 +1623,43 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                     // a faster kit set to the Ryzen sweet spot (9950X: DDR5-7200 at 6200): +200 would leave it
                     let now = m.modules.iter().map(|x| x.configured).filter(|x| *x > 0).min().unwrap_or(0);
                     let held_sweet = !is_intel(h) && mem_over.is_none() && (6000..=6400).contains(&now) && rs > now + 100;
+                    // 9800X3D / X870E Taichi OCF (2026-12-21): a DDR5-8000 kit at its EXPO 8000, UCLK 2000 MHz =
+                    // half of MEMCLK 4000, was told "frequency and timings both have room", "+200 MT/s" and that
+                    // above 6400 2:1 makes latency worse, as if it ran at stock below the sweet spot. That is the
+                    // high-speed way on Ryzen: 8000 in 2:1 is about as quick as 6000–6400 in 1:1, with more
+                    // bandwidth, and more speed is hard to get and worth little.
+                    let clocks = h.ring0.smu.as_ref().and_then(|s| s.now.uclk.zip(s.now.mclk));
+                    let two_one = !is_intel(h)
+                        && !apu
+                        && now > 6400
+                        && match clocks {
+                            Some((u, m)) => u + 1.0 < m,
+                            None => now >= 7000,
+                        };
                     let first = match mem_over {
+                        Some((cfg, _)) if two_one => tr!("先用内存稳定性测试确认现在的 {cfg} MT/s 稳定；频率已经很高，想再提升优先收紧 tRFC 等时序", cfg),
                         Some((cfg, _)) if sweet => tr!("先用内存稳定性测试确认现在的 {cfg} MT/s 稳定；已经在甜点范围，想再提升优先收紧 tRFC 等时序", cfg),
                         Some((cfg, _)) => tr!("先用内存稳定性测试确认现在的 {cfg} MT/s 稳定，再每次 +200 MT/s 或把 tRFC 往下收", cfg),
+                        None if two_one => tr!("先用内存稳定性测试确认现在的 {cfg} MT/s 稳定；频率已经很高，想再提升优先收紧 tRFC 等时序", cfg = now),
                         None if held_sweet => tr!("先用内存稳定性测试确认现在的 {cfg} MT/s 稳定；已经在甜点范围，想再提升优先收紧 tRFC 等时序", cfg = now),
                         None => tr!("先确认 XMP / EXPO 稳定，再每次 +200 MT/s 或把 tRFC 往下收"),
+                    };
+                    // the kit's own profile may ask for more than 1.40 V (DDR5-8000 kits at 1.45 V): telling
+                    // its owner to stay below 1.40 would mean not using the profile
+                    let profile_volts = h.ring0.spd.iter().flat_map(|s| s.profiles.iter()).filter_map(|p| p.voltage).fold(0.0_f64, f64::max);
+                    let volts = if profile_volts > 1.40 + 0.001 {
+                        tr!("DDR5 的 VDD / VDDQ 日常别超过内存条 XMP / EXPO 配置里的 {v:.2} V，并注意内存温度（50 °C 以上容易出错）", v = profile_volts)
+                    } else {
+                        tr!("DDR5 的 VDD / VDDQ 日常不要超过 1.40 V，并注意内存温度（50 °C 以上容易出错）")
                     };
                     t.push(tip(
                         "c90caf9a",
                         "oc",
                         &tr!("内存"),
                         &match mem_over {
-                            Some((cfg, _)) if sweet => tr!("DDR5 已经超频到 {cfg} MT/s（标称 {rs}）：再往上主要靠收时序", cfg, rs),
+                            Some((cfg, _)) if sweet || two_one => tr!("DDR5 已经超频到 {cfg} MT/s（标称 {rs}）：再往上主要靠收时序", cfg, rs),
                             Some((cfg, _)) => tr!("DDR5 已经超频到 {cfg} MT/s（标称 {rs}）", cfg, rs),
+                            None if two_one => tr!("DDR5 跑在 {cfg} MT/s（2:1 模式）：再往上主要靠收时序", cfg = now),
                             None if held_sweet => tr!("DDR5 跑在甜点速度 {cfg} MT/s（标称 {rs}）：再往上主要靠收时序", cfg = now, rs),
                             None => tr!("DDR5 {rs}{cl}：频率和时序都还有空间", rs, cl = rcl.map(|c| format!(" CL{c}")).unwrap_or_default()),
                         },
@@ -1643,14 +1667,20 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                             if n >= 4 { tr!("Intel 平台 2 根 DDR5 多数能到 6400–7200（取决于主板是 2 槽还是 4 槽、CPU 内存控制器体质）。4 根的话一般 5600 左右就是极限。") } else { tr!("Intel 平台 2 根 DDR5 多数能到 6400–7200（取决于主板是 2 槽还是 4 槽、CPU 内存控制器体质）。") }
                         } else if apu {
                             tr!("带核显的锐龙（如 8000G 系列）甜点同样是 6000–6400，同时保证 UCLK = MEMCLK（1:1）。超过 6400 后通常要切到 2:1 模式，延迟反而变高。核显性能和内存带宽关系很大。")
+                        } else if two_one {
+                            let now_clocks = match clocks {
+                                Some((u, m)) => tr!("现在 UCLK {uclk} MHz，MEMCLK {mclk} MHz。", uclk = u.round(), mclk = m.round()),
+                                None => String::new(),
+                            };
+                            format!(
+                                "{}{}",
+                                now_clocks,
+                                tr!("锐龙 7000 / 9000 的内存控制器（UCLK）超过 6400 MT/s 左右就跟不上内存，要用 2:1。{cfg} MT/s 的 2:1 和 6000–6400 的 1:1 延迟差不多、带宽更高；再往上加频率收益很小，也更难稳定。FCLK 在 2:1 时不用跟 UCLK 对齐，2000–2133 就好。", cfg = now)
+                            )
                         } else {
                             tr!("AMD 锐龙 7000/9000 的甜点是 6000–6400，同时保证 UCLK = MEMCLK（1:1）；FCLK 可以设 2000–2133。超过 6400 后通常要切到 2:1 模式，延迟反而变高。")
                         },
-                        &[
-                            &first,
-                            &tr!("DDR5 的 VDD / VDDQ 日常不要超过 1.40 V，并注意内存温度（50 °C 以上容易出错）"),
-                            &tr!("每次修改都用本软件的内存稳定性测试跑满 1 轮以上"),
-                        ],
+                        &[&first, &volts, &tr!("每次修改都用本软件的内存稳定性测试跑满 1 轮以上")],
                     ));
                 }
                 _ => {}
@@ -2230,6 +2260,42 @@ mod tests {
             x.configured = 5600;
         }
         assert!(mem(&h).iter().any(|x| x.id == "3c72adcd" && x.level == "warn"));
+    }
+
+    #[test]
+    fn ddr5_8000_at_its_rating_in_two_to_one() {
+        // the 9800X3D / X870E Taichi OCF: 2 × G.Skill F5-8000J4048G24G at EXPO 8000 CL40 (1.40 V),
+        // UCLK 2000 MHz = half of MEMCLK 4000 (HWiNFO 8.60 and the SMU table, 2026-12-21)
+        let m = crate::hw::Module { kind: "DDR5".into(), part: "F5-8000J4048G24G".into(), speed: 8000, configured: 8000, ..Default::default() };
+        let mut h = crate::hw::HwInfo::default();
+        h.cpu.vendor = "AuthenticAMD".into();
+        h.cpu.name = "AMD Ryzen 7 9800X3D 8-Core Processor".into();
+        h.memory.modules = vec![m.clone(), m];
+        let p = |speed, cl, voltage| crate::spd::Profile { speed, cl, voltage, ..Default::default() };
+        let spd = crate::spd::Spd { kind: "DDR5".into(), jedec: Some(p(5600, 46, Some(1.1))), profiles: vec![p(8000, 40, Some(1.4))], ..Default::default() };
+        h.ring0.spd = vec![spd.clone(), spd];
+        let now = crate::smu::PmNow { uclk: Some(2000.0), mclk: Some(4000.0), ..Default::default() };
+        h.ring0.smu = Some(crate::smu::PmInfo { now, ..Default::default() });
+        let oc = |h: &crate::hw::HwInfo| super::tips(h, true).into_iter().find(|x| x.id == "c90caf9a").expect("DDR5 oc tip");
+        let t = oc(&h);
+        assert!(t.title.contains("8000 MT/s（2:1 模式）") && !t.title.contains("还有空间"), "{t:?}");
+        assert!(t.detail.contains("UCLK 2000 MHz，MEMCLK 4000 MHz") && !t.detail.contains("延迟反而变高"), "{t:?}");
+        assert!(!t.how[0].contains("+200") && t.how[1].contains("1.40 V"), "{t:?}");
+        // a kit whose profile asks for 1.45 V is not told to stay below 1.40
+        for s in &mut h.ring0.spd {
+            s.profiles[0].voltage = Some(1.45);
+        }
+        assert!(oc(&h).how[1].contains("1.45 V"), "{:?}", oc(&h));
+        // without the SMU table (no PawnIO) 8000 still counts as 2:1
+        h.ring0.smu = None;
+        assert!(oc(&h).title.contains("2:1"));
+        // the same kit at 6000 with the controller in step: the sweet-spot text, not the 2:1 one
+        for x in &mut h.memory.modules {
+            x.configured = 6000;
+        }
+        h.ring0.smu = Some(crate::smu::PmInfo { now: crate::smu::PmNow { uclk: Some(3000.0), mclk: Some(3000.0), ..Default::default() }, ..Default::default() });
+        let t = oc(&h);
+        assert!(t.title.contains("甜点速度 6000") && !t.title.contains("2:1"), "{t:?}");
     }
 
     #[test]

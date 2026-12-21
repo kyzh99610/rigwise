@@ -252,6 +252,18 @@ function pcieNote(nv: { pcie_now: string; pcie_max: string; pcie_slot_gen?: numb
   return maxPerf ? t("（最高 {max}；电源管理模式是“最高性能优先”，空闲时也不降速）", { max: nv.pcie_max }) : t("（最高 {max}，空闲时会自动降速）", { max: nv.pcie_max });
 }
 
+/** Another maker's card (AMD's slot link from ADLX): one generation below the card's with every lane is
+ * what a PCIe 4.0 slot, Gen 4 in the BIOS or a PCIe 4.0 riser cable gives (9800X3D's RX 9070 XT on a
+ * PCIe 4.0 riser, 2026-12-21). hw.rs `gpu_link_text` writes the same for the report. */
+function gpuLinkNote(l: PcieLink) {
+  if (l.width === l.max_width && l.generation + 1 === l.max_generation) {
+    return l.width >= 16
+      ? t("（显卡支持 {max}；通道数没少、只低一档：主板插槽、BIOS 设置或竖装转接线只到 PCIe {g}.0 时就是这样，x16 下性能几乎不受影响）", { max: l.max, g: l.generation })
+      : t("（显卡支持 {max}；通道数没少、只低一档：主板插槽、BIOS 设置或竖装转接线只到 PCIe {g}.0 时就是这样）", { max: l.max, g: l.generation });
+  }
+  return t("（最高 {max}）", { max: l.max });
+}
+
 /** NVIDIA's global "Power management mode" (PREFERRED_PSTATE), as NVIDIA Control Panel names it */
 function nvPowerMode(v: number) {
   if (v === 1) return `${esc(t("最高性能优先"))}<span class="muted small">${esc(t("（空闲时也不降频）"))}</span>`;
@@ -4541,7 +4553,7 @@ function pageHardware() {
         ${kv(t("驱动版本"), esc(nv?.driver || g.driver))}
         ${kv(t("驱动日期"), esc(g.driver_date))}
         ${g.chip ? kv(t("图形芯片"), esc(`${g.chip} · ${g.arch}`)) : ""}
-        ${nv ? kv(t("PCIe 连接"), `${esc(nv.pcie_now)}<span class="muted small">${esc(pcieNote(nv, hw.nv_power?.value === 1))}</span>`) : g.link ? kv(t("PCIe 连接"), `${esc(g.link.now)}<span class="muted small">${esc(t("（最高 {max}）", { max: g.link.max }))}</span>`) : ""}
+        ${nv ? kv(t("PCIe 连接"), `${esc(nv.pcie_now)}<span class="muted small">${esc(pcieNote(nv, hw.nv_power?.value === 1))}</span>`) : g.link ? kv(t("PCIe 连接"), `${esc(g.link.now)}<span class="muted small">${esc(gpuLinkNote(g.link))}</span>`) : ""}
         ${nv?.pcie_replays ? kv(t("PCIe 数据重传"), `<span class="${nv.pcie_replays >= 100 ? "warn-text" : ""}">${esc(t("这次开机以来 {n} 次", { n: fx(nv.pcie_replays) }))}</span><span class="muted small">${esc(t("（数据出错后重发；正常的连接是 0 次）"))}</span>`) : ""}
         ${kv(g.vendor === "AMD" ? "Resizable BAR (SAM)" : "Resizable BAR", rebar)}
         ${nv?.cores ? kv(t("CUDA 核心"), fx(nv.cores)) : ""}

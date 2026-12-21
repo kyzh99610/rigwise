@@ -341,6 +341,17 @@ pub fn total_vram(pnp: &str) -> Option<u64> {
     s.cards.iter().find(|c| c.pnp.eq_ignore_ascii_case(pnp)).map(|c| c.vram).filter(|v| *v > 0)
 }
 
+/// A card's GPUVoltage follows the core rail only while the graphics core runs. The 9800X3D's RX 9070 XT
+/// (Adrenalin 26.12.1, 2026-12-21, paired with HWiNFO 8.60's VDDCR_GFX from the regulator): reads at
+/// 41–125 MHz gave 615–717 mV while HWiNFO read 0.51–0.52 V in the same seconds, reads at 650–750 MHz
+/// 473–507 mV against 0.49–0.54 V. The 8700G's idle card read ~40 mV at 0 MHz. Below this clock the
+/// voltage is left out (no data between 125 and 470 MHz yet).
+const RAIL_MIN_MHZ: u32 = 200;
+
+fn voltage_follows_rail(clock_gpu: Option<u32>) -> bool {
+    clock_gpu.is_some_and(|mhz| mhz >= RAIL_MIN_MHZ)
+}
+
 pub fn live() -> Vec<AmdLive> {
     let Some(Ok(s)) = state().map(|m| m.lock()) else { return vec![] };
     s.cards
@@ -367,7 +378,7 @@ pub fn live() -> Vec<AmdLive> {
                 v.fan_rpm = rd(FAN).map(|x| x as u32);
                 // On an APU this is not the graphics voltage: on the 8700G it jumped between
                 // 0.87 and 1.31 V at idle while HWiNFO's GPU core voltage stayed at 0.80 V
-                v.voltage = if c.integrated { None } else { rd(VOLTAGE).map(|x| x as u32) };
+                v.voltage = if c.integrated { None } else { rd(VOLTAGE).filter(|_| voltage_follows_rail(v.clock_gpu)).map(|x| x as u32) };
                 v.mem_used = rd(VRAM_USED).map(|mb| mb as u64 * 1048576);
                 if c.has_mem_temp {
                     if let Some(m1) = unsafe { query(m.0, "IADLXGPUMetrics1") } {
@@ -389,6 +400,14 @@ pub fn live() -> Vec<AmdLive> {
 
 #[cfg(test)]
 mod tests {
+    /// The RX 9070 XT's idle reads (41 / 125 MHz) are no rail voltage; its busy ones (658 MHz) are.
+    #[test]
+    fn idle_voltage_left_out() {
+        assert!(!super::voltage_follows_rail(Some(41)) && !super::voltage_follows_rail(Some(125)) && !super::voltage_follows_rail(Some(0)));
+        assert!(!super::voltage_follows_rail(None));
+        assert!(super::voltage_follows_rail(Some(658)));
+    }
+
     #[test]
     #[ignore]
     fn live_adlx() {
