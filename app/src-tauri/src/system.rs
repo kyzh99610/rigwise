@@ -334,6 +334,72 @@ fn devices(class: Option<&windows::core::GUID>) -> Vec<ClassDevice> {
     out
 }
 
+/// A device Windows has a record of, present or not (Device Manager's 显示隐藏的设备), with its
+/// hardware and compatible IDs: what a Windows Update driver offer's hardware ID is matched against.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct KnownDevice {
+    /// instance id, upper case
+    pub(crate) id: String,
+    pub(crate) name: String,
+    /// setup class name ("Display")
+    pub(crate) class: String,
+    /// hardware IDs then compatible IDs, lower case
+    pub(crate) ids: Vec<String>,
+    pub(crate) present: bool,
+}
+
+/// Every device Windows has a record of, including the ones not in the PC now: Win32_PnPEntity
+/// leaves those out, yet Windows Update offers drivers for them. On the 9800X3D / X870E Taichi OCF
+/// (2026-12-20) it offered AMD's 727 MB display driver for the processor's Radeon graphics
+/// (PCI\VEN_1002&DEV_13C0, switched off in the BIOS, `Get-PnpDevice` Present False). Reads only;
+/// an empty list when SetupAPI fails.
+pub(crate) fn known_devices() -> Vec<KnownDevice> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation as di;
+    use windows::Win32::Devices::Properties as pr;
+    let mut out = vec![];
+    unsafe {
+        // no DIGCF_PRESENT: non-present devices too
+        let Ok(set) = di::SetupDiGetClassDevsW(None, None, None, di::DIGCF_ALLCLASSES) else { return out };
+        let raw = |d: &di::SP_DEVINFO_DATA, key: &windows::Win32::Foundation::DEVPROPKEY| -> Option<(pr::DEVPROPTYPE, Vec<u8>)> {
+            let mut ty = pr::DEVPROPTYPE(0);
+            let mut need = 0u32;
+            let _ = di::SetupDiGetDevicePropertyW(set, d, key, &mut ty, None, Some(&mut need), 0);
+            if need == 0 {
+                return None;
+            }
+            let mut b = vec![0u8; need as usize];
+            di::SetupDiGetDevicePropertyW(set, d, key, &mut ty, Some(&mut b), None, 0).ok()?;
+            Some((ty, b))
+        };
+        let strings = |d: &di::SP_DEVINFO_DATA, key: &windows::Win32::Foundation::DEVPROPKEY| -> Vec<String> {
+            match raw(d, key) {
+                Some((ty, b)) if ty == pr::DEVPROP_TYPE_STRING || ty == pr::DEVPROP_TYPE_STRING_LIST => utf16_strings(&b),
+                _ => vec![],
+            }
+        };
+        let text = |d: &di::SP_DEVINFO_DATA, key: &windows::Win32::Foundation::DEVPROPKEY| -> String { strings(d, key).into_iter().next().unwrap_or_default() };
+        for i in 0..65536 {
+            let mut d = di::SP_DEVINFO_DATA { cbSize: std::mem::size_of::<di::SP_DEVINFO_DATA>() as u32, ..Default::default() };
+            if di::SetupDiEnumDeviceInfo(set, i, &mut d).is_err() {
+                break;
+            }
+            let present = matches!(raw(&d, &pr::DEVPKEY_Device_IsPresent), Some((ty, b)) if ty == pr::DEVPROP_TYPE_BOOLEAN && b.first().is_some_and(|&v| v != 0));
+            let mut ids: Vec<String> = strings(&d, &pr::DEVPKEY_Device_HardwareIds).into_iter().map(|s| s.to_lowercase()).collect();
+            ids.extend(strings(&d, &pr::DEVPKEY_Device_CompatibleIds).into_iter().map(|s| s.to_lowercase()));
+            let name = Some(text(&d, &pr::DEVPKEY_Device_FriendlyName)).filter(|s| !s.is_empty()).unwrap_or_else(|| text(&d, &pr::DEVPKEY_Device_DeviceDesc));
+            out.push(KnownDevice { id: text(&d, &pr::DEVPKEY_Device_InstanceId).to_uppercase(), name, class: text(&d, &pr::DEVPKEY_Device_Class), ids, present });
+        }
+        let _ = di::SetupDiDestroyDeviceInfoList(set);
+    }
+    out
+}
+
+/// A REG_SZ / REG_MULTI_SZ property's bytes (UTF-16, NUL-separated) as its strings, empty ones left out.
+fn utf16_strings(b: &[u8]) -> Vec<String> {
+    let w: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    w.split(|&c| c == 0).map(|s| String::from_utf16_lossy(s).trim().to_string()).filter(|s| !s.is_empty()).collect()
+}
+
 /// A FILETIME (100 ns since 1601, UTC) as "YYYY-MM-DD"; driver dates are midnight UTC.
 fn filetime_date(ft: u64) -> String {
     const EPOCH_DIFF_S: i64 = 11_644_473_600;

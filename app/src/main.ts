@@ -30,7 +30,7 @@ type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: Stage
 type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait" | "replace"; value: string; same_kind?: string }; blockers?: Blocker[]; cancelled?: boolean };
 /** A running program of the old version that kept an update out (blockers.rs). */
 type Blocker = { pid: number; created: number; exe: string; service: string; label: string };
-type DriverUpdate = { id: string; title: string; maker: string; class: string; category: string; date: string; size: number; size_text: string; older: boolean; current: string };
+type DriverUpdate = { id: string; title: string; maker: string; class: string; category: string; date: string; size: number; size_text: string; older: boolean; current: string; absent: string; instead: string; instead_date: string };
 type WinUpdate = { id: string; title: string; kb: string; size: number; size_text: string; severity: string; category: string; optional: boolean; big: boolean; definitions: boolean; reboot: number };
 type GpuStatus = { name: string; vendor: string; installed: string; latest: string; update_available: boolean; download_url: string; details_url: string; release_date: string; driver_name: string; note: string; lookup_failed?: boolean };
 type Device = { name: string; provider: string; version: string; date: string; years: number; inbox: boolean; vendor: string; ids: string };
@@ -756,9 +756,10 @@ async function scanDrivers() {
     if (S.drvGen > 1) void refreshSys();
     // the cards now show what was installed from them
     S.guideDone = {};
-    // an offer older than the driver the device runs now would be a downgrade: not ticked
+    // an offer older than the driver the device runs now would be a downgrade: not ticked; neither
+    // is one for a device that isn't in the PC, or one the maker's newer package on this page replaces
     // a BIOS (driver class Firmware) is never ticked by itself: flashing goes with a restart, so the user picks it
-    S.drvSel = new Set(S.drv.wu_drivers.filter((d) => !d.older && !isFirmware(d)).map((d) => d.id));
+    S.drvSel = new Set(S.drv.wu_drivers.filter((d) => wuCounts(d) && !isFirmware(d)).map((d) => d.id));
     S.wuSel = new Set(S.drv.system_updates.filter((u) => !u.optional && !u.big).map((u) => u.id));
     S.nvidiaSel = true;
   } catch (e) {
@@ -1933,7 +1934,10 @@ const vendorCount = () => S.drv?.vendor_links.reduce((n, v) => n + v.found.lengt
  *  ticked by itself and not counted as a driver update (no badge): flashing a BIOS is the user's call,
  *  like the BIOS card's notice, which never counted either. */
 const isFirmware = (x: { class: string }) => x.class.toLowerCase() === "firmware";
-const drvCount = () => (S.drv ? S.drv.wu_drivers.filter((x) => !x.older && !isFirmware(x)).length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.length ?? 0) + vendorCount() : 0);
+/** A Windows Update driver worth installing: not older than the running one, for a device in the PC,
+ *  and not one the maker's own newer package on this page replaces (drivers.rs `DriverUpdate::counts`). */
+const wuCounts = (x: DriverUpdate) => !x.older && !x.absent && !x.instead;
+const drvCount = () => (S.drv ? S.drv.wu_drivers.filter((x) => wuCounts(x) && !isFirmware(x)).length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.length ?? 0) + vendorCount() : 0);
 /** a newer BIOS: from the maker's site (bios.rs) or offered by Windows Update */
 const biosNew = () => !!S.drv && (!!S.drv.bios?.update_available || S.drv.wu_drivers.some((x) => isFirmware(x) && !x.older));
 const wuCount = () => S.drv?.system_updates.length ?? 0;
@@ -2925,7 +2929,11 @@ function pageDrivers() {
                   ? t("这个设备已经装了同一个扩展的新版：{current}。这一版更旧，只是厂商给它换了扩展编号，Windows 更新才把它当成还没装的扩展一直推荐；装上后新旧两版会同时装在这个设备上，不建议装。", { current: x.current })
                   : t("这个设备现在用的是 {current}，比 Windows 更新推荐的这一版新。Windows 更新优先推荐写着这台电脑型号的版本，哪怕它更旧；装了反而会降级，不建议装。", { current: x.current }),
               )}</div>`
-            : ""
+            : x.absent
+              ? `<span class="tag" style="margin-left:0">${esc(t("设备不在电脑上"))}</span><div class="meta">${esc(t("这是给 {device} 的驱动，但这个设备现在不在电脑上（拔掉了，或者在 BIOS 里关掉了），Windows 更新是按它以前留下的记录推荐的。用不上就不用装，以后接回来再装也行。", { device: x.absent }))}</div>`
+              : x.instead
+                ? `<span class="tag" style="margin-left:0">${esc(t("上面有官方新版"))}</span><div class="meta">${esc(t("上面显卡（或厂商）卡片里有这个设备厂商官方的 {version}（{date}），不比 Windows 更新的这一版旧。装官方那一版就够了，两个都装只会多下载、多装一遍。", { version: x.instead, date: x.instead_date }))}</div>`
+                : ""
         }</td><td style="white-space:nowrap">${esc(x.category)}</td><td style="white-space:nowrap">${esc(x.date)}</td><td style="white-space:nowrap">${esc(x.size_text)}</td>
         <td>${statusHtml(S.drvStatus[x.id], true)}</td></tr>`)
         .join("")}</table></div>`;

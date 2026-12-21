@@ -689,6 +689,16 @@ pub struct Esrt {
     pub last_status: u32,
 }
 
+impl Esrt {
+    /// Does the GUID name this firmware? Some boards leave it all zeros: the ASRock X870E Taichi OCF
+    /// (BIOS 1.03, 2026-12-20) lists its system firmware as {00000000-0000-0000-0000-000000000000},
+    /// and so does a CHUWI tablet's capsule in the Update Catalog, which a search by that GUID found
+    /// and compared with the ASRock BIOS as if it were this PC's.
+    pub fn names_firmware(&self) -> bool {
+        self.guid.len() == 36 && self.guid.chars().any(|c| c.is_ascii_hexdigit() && c != '0')
+    }
+}
+
 pub fn esrt_system() -> Option<Esrt> {
     let root = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"HARDWARE\UEFI\ESRT").ok()?;
     for name in root.enum_keys().flatten() {
@@ -825,6 +835,16 @@ mod tests {
         assert!(fixes_seen(&cpu, &own, None).iter().all(|x| x.state == "missing"));
         let other = Board { maker: "ASUSTeK COMPUTER INC.".into(), product: "DRFXI".into(), bios_version: "1.15".into(), ..Default::default() };
         assert_eq!(noted_agesa(&other), None);
+    }
+
+    #[test]
+    fn an_all_zero_esrt_guid_names_no_firmware() {
+        let e = |g: &str| Esrt { guid: g.into(), version: 62, ..Default::default() };
+        // ASRock X870E Taichi OCF, BIOS 1.03 (2026-12-20)
+        assert!(!e("00000000-0000-0000-0000-000000000000").names_firmware());
+        assert!(!e("").names_firmware());
+        // MSI MS-15M4 laptop firmware
+        assert!(e("1822d7f8-1a2b-4c3d-8e9f-0123456789ab").names_firmware());
     }
 
     #[test]

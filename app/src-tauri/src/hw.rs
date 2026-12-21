@@ -511,7 +511,10 @@ pub fn cpu(sm: &[Sm]) -> Cpu {
     };
     topology(&mut c);
     c.l3 = l3_domains(&c.name);
-    if c.l3.iter().any(|d| d.vcache) {
+    // The scheduler driver only chooses between a cache CCD and a frequency CCD. AMD's chipset
+    // package installs and starts it on single-CCD X3D chips too (9800X3D, 2026-12-20), where every
+    // core has the cache and "平时优先用高频核心" would describe cores that don't exist.
+    if c.l3.iter().any(|d| d.vcache) && c.l3.iter().any(|d| !d.vcache) {
         c.x3d = x3d_sched();
     }
     // base clock as the firmware reports it; CPUID leaf 16h is rewritten under Hyper-V / VBS
