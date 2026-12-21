@@ -19,9 +19,12 @@
 //! inside it (all of them only when the entry named no install folder): an uninstaller elsewhere is
 //! often shared (Adobe's `Common Files\Adobe\…\HDBox\Uninstaller.exe`). Folders directly under the
 //! usual roots whose name is the install folder's or starts with it (5 characters or more: Quark →
-//! QuarkUpdater) and Vendor\Product twins of the install folder in the other roots are the places
-//! beside it, skipped when another installed program or publisher has that name or the name starts
-//! one of theirs (`%APPDATA%\Opera Software` also holds Opera GX). A folder that holds or sits
+//! QuarkUpdater) or is that name without its version numbers (`CCleaner 7` → `CCleaner`), and
+//! Vendor\Product twins of the install folder in the other roots are the places beside it, skipped
+//! when another installed program or publisher has that name or the name starts one of theirs
+//! (`%APPDATA%\Opera Software` also holds Opera GX). Folders the uninstaller itself queued for
+//! deletion at the restart that will stay because they hold files it didn't queue (`queued`,
+//! CCleaner 7's `ProgramData\Piriform` with Icarus' logs) are its own folders too. A folder that holds or sits
 //! inside an installed program's folder is never a place: install folders, every entry's
 //! uninstaller and icon folders, hidden ones too (`apps::entry_dirs`: Intel ME Components'
 //! `ProgramData\Intel Package Cache {…}`), and Windows Installer's component folders; nor is a
@@ -99,6 +102,10 @@ pub struct Removed {
     pub exe: String,
     /// local time of the uninstall, "2026-12-19 01:12"
     pub when: String,
+    /// folders its uninstaller queued for deletion at the next restart that will stay, because
+    /// they hold files it didn't queue (`uninstall::at_restart`'s `stays`), with long names
+    #[serde(default)]
+    pub queued: Vec<String>,
 }
 
 impl Removed {
@@ -183,8 +190,8 @@ fn save(list: &[Removed]) {
 }
 
 /// Remember a program uninstall.rs just removed, so its leftovers can be looked for now and later.
-pub(crate) fn remember(app: &apps::InstalledApp, uninstaller: Option<&Path>) {
-    let r = record(app, uninstaller, &chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
+pub(crate) fn remember(app: &apps::InstalledApp, uninstaller: Option<&Path>, queued: &[PathBuf]) {
+    let r = record(app, uninstaller, queued, &chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = load();
     list.retain(|x| !(x.name == r.name && x.scope == r.scope));
@@ -200,7 +207,7 @@ pub(crate) fn remember(app: &apps::InstalledApp, uninstaller: Option<&Path>) {
 /// inside its install folder: an uninstaller elsewhere is often shared (Adobe CC's
 /// `Common Files\Adobe\Adobe Desktop Common\HDBox\Uninstaller.exe`) or a cache another product still
 /// needs (`ProgramData\Intel Package Cache {…}`); without an install folder they are all there is.
-fn record(app: &apps::InstalledApp, uninstaller: Option<&Path>, when: &str) -> Removed {
+fn record(app: &apps::InstalledApp, uninstaller: Option<&Path>, queued: &[PathBuf], when: &str) -> Removed {
     let install = if app.location.trim().is_empty() { None } else { canon(&app.location) };
     let mut dirs: Vec<String> = Vec::new();
     let mut add = |d: String| {
@@ -224,7 +231,8 @@ fn record(app: &apps::InstalledApp, uninstaller: Option<&Path>, when: &str) -> R
     }
     let exe = Path::new(&app.exe).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let name = app.name.strip_suffix(&format!(" {}", app.version)).unwrap_or(&app.name).to_string();
-    Removed { name, publisher: app.publisher.clone(), scope: app.scope.clone(), dirs, install: install.unwrap_or_default(), exe, when: when.to_string() }
+    let queued = queued.iter().filter_map(|p| canon(&p.to_string_lossy())).collect();
+    Removed { name, publisher: app.publisher.clone(), scope: app.scope.clone(), dirs, install: install.unwrap_or_default(), exe, when: when.to_string(), queued }
 }
 
 /// 不用了: stop looking for this program's leftovers.
@@ -562,12 +570,16 @@ fn places(r: &Removed, inst: &Installed) -> Vec<Place> {
             continue;
         }
         let prefix = name.chars().count() >= 5;
+        // the name without its version numbers, matched whole: CCleaner 7 lives in
+        // `Piriform\CCleaner 7`, while CCleaner 6 left `Program Files\CCleaner` and a boot task
+        // for the CCUpdate.exe that was in it (9800X3D, 2026-12-20)
+        let base = unversioned(&name).map(|b| b.to_lowercase());
         for root in &allowed {
             let Ok(rd) = fs::read_dir(root) else { continue };
             for e in rd.flatten() {
                 let sub = e.file_name().to_string_lossy().to_string();
                 let ls = sub.to_lowercase();
-                if !(ls == lname || (prefix && ls.starts_with(&lname))) {
+                if !(ls == lname || (prefix && ls.starts_with(&lname)) || base.as_deref() == Some(ls.as_str())) {
                     continue;
                 }
                 // a folder named like another installed program, its publisher or the start of its
@@ -600,7 +612,43 @@ fn places(r: &Removed, inst: &Installed) -> Vec<Place> {
             }
         }
     }
+    // folders its own uninstaller queued for deletion at the next restart that stay because they
+    // hold files it didn't queue (CCleaner 7 queued `ProgramData\Piriform` but not the 25 MB of
+    // Icarus logs in it, 9800X3D, 2026-12-20; the uninstall result already said so, and the card
+    // said "nothing left"): the uninstaller itself named them the program's, unless another
+    // installed program or publisher carries that name. Only an elevated process can queue such
+    // deletes (Session Manager's key), and a per-user program's are left out as above.
+    for d in &r.queued {
+        let Some(shown) = canon(d) else { continue };
+        let n = norm(&shown);
+        let path = Path::new(&shown);
+        if n.len() <= 3 || apps::is_shared_dir(&shown) || is_root(&n) || inst.owns(&n) || !path.is_dir() || is_link(path) || out.iter().any(|p| under(&n, &p.norm)) {
+            continue;
+        }
+        if user && !in_profile(&n) {
+            continue;
+        }
+        let own = !inst.taken(leaf(&n));
+        let std = std_root(&n);
+        out.push(Place { norm: n, shown, own, std });
+    }
     out
+}
+
+/// A folder name without the version numbers at its end ("CCleaner 7" → "CCleaner", "Foo v2.1" →
+/// "Foo"); None when there were none or fewer than 4 characters are left.
+fn unversioned(name: &str) -> Option<String> {
+    let mut words: Vec<&str> = name.split_whitespace().collect();
+    let n = words.len();
+    let version = |w: &str| {
+        let w = w.strip_prefix(['v', 'V']).unwrap_or(w);
+        w.starts_with(|c: char| c.is_ascii_digit()) && w.chars().all(|c| c.is_ascii_digit() || c == '.')
+    };
+    while words.len() > 1 && words.last().is_some_and(|w| version(w)) {
+        words.pop();
+    }
+    let base = words.join(" ");
+    (words.len() < n && base.chars().count() >= 4).then_some(base)
 }
 
 // ------------------------------------------------------------------ finding
@@ -2124,12 +2172,12 @@ mod tests {
             ..Default::default()
         };
         let shared = format!(r"{pf}\Common Files\Adobe\Adobe Desktop Common\HDBox\Uninstaller.exe");
-        let r = record(&app, Some(Path::new(&shared)), "2026-12-19 01:12");
+        let r = record(&app, Some(Path::new(&shared)), &[], "2026-12-19 01:12");
         assert_eq!(r.name, "Thing");
         assert_eq!(r.dirs.iter().map(|d| norm(d)).collect::<Vec<_>>(), vec![norm(&format!(r"{pf}\Thing")), norm(&format!(r"{pf}\Thing\bin"))]);
         assert_eq!(norm(&r.install), norm(&format!(r"{pf}\Thing")));
         let none = apps::InstalledApp { location: String::new(), dir: format!(r"{la}\Thing"), exe: String::new(), ..app.clone() };
-        let r2 = record(&none, Some(Path::new(&format!(r"{la}\Thing\uninst.exe"))), "2026-12-19 01:12");
+        let r2 = record(&none, Some(Path::new(&format!(r"{la}\Thing\uninst.exe"))), &[], "2026-12-19 01:12");
         assert_eq!(r2.dirs.len(), 1);
         assert!(r2.install.is_empty());
         // an older record with an outside folder: `install` still keeps it out
@@ -2164,6 +2212,57 @@ mod tests {
         assert!(found.iter().any(|p| p.norm == norm(&beside) && !p.own), "{found:?}");
         assert!(!by_publisher.iter().any(|p| p.norm == norm(&beside)));
         assert!(!by_name.iter().any(|p| p.norm == norm(&beside)));
+    }
+
+    /// The name without its version numbers finds an older version's folder beside it (unticked),
+    /// and a folder the uninstaller queued for the restart that keeps files is its own, with the
+    /// settings key named like it (CCleaner 7: `Program Files\CCleaner`, `ProgramData\Piriform`,
+    /// `Software\Piriform`; 9800X3D, 2026-12-20).
+    #[test]
+    fn queued_folders_and_unversioned_twins() {
+        assert_eq!(unversioned("CCleaner 7").as_deref(), Some("CCleaner"));
+        assert_eq!(unversioned("Foo Bar v2.1 10").as_deref(), Some("Foo Bar"));
+        assert_eq!(unversioned("CCleaner"), None);
+        assert_eq!(unversioned("7-Zip"), None);
+        assert_eq!(unversioned("2024"), None);
+        assert_eq!(unversioned("Go 1"), None, "too little left");
+        let la = util::env("LOCALAPPDATA");
+        let tag = format!("RwVer{}", std::process::id());
+        let own = format!(r"{la}\Programs\{tag} 7");
+        let old = format!(r"{la}\{tag}");
+        let vendor = format!(r"{la}\{tag}Vendor");
+        let outside = format!(r"{}\{tag}Vendor", util::env("ProgramData"));
+        for d in [&own, &old, &format!(r"{vendor}\Logs"), &outside] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(format!(r"{vendor}\Logs\a.log"), b"x").unwrap();
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        hkcu.create_subkey(format!(r"Software\{tag}Vendor\Products")).unwrap().0.set_value("BN", &"1").unwrap();
+        let r = Removed {
+            name: format!("{tag} 7"),
+            scope: "user".into(),
+            dirs: vec![own.clone()],
+            install: own.clone(),
+            queued: vec![vendor.clone(), format!(r"{vendor}\Logs"), outside.clone()],
+            when: "2026-12-20 22:57".into(),
+            ..Default::default()
+        };
+        let pl = places(&r, &Installed::default());
+        let taken = places(&r, &Installed { publishers: [format!("{tag}vendor").to_lowercase()].into_iter().collect(), ..Default::default() });
+        let found = find(&r, &Installed::default());
+        let _ = hkcu.delete_subkey_all(format!(r"Software\{tag}Vendor"));
+        for d in [&own, &old, &vendor, &outside] {
+            let _ = fs::remove_dir_all(d);
+        }
+        assert!(pl.iter().any(|p| p.norm == norm(&old) && !p.own), "{pl:?}");
+        assert!(pl.iter().any(|p| p.norm == norm(&vendor) && p.own && p.std), "{pl:?}");
+        assert!(!pl.iter().any(|p| p.norm == norm(&format!(r"{vendor}\Logs"))), "inside a place already");
+        assert!(!pl.iter().any(|p| p.norm == norm(&outside)), "a per-user program's queue outside the profile");
+        assert!(taken.iter().any(|p| p.norm == norm(&vendor) && !p.own), "another program's publisher: beside only");
+        let on = |kind: &str, path: &str| found.iter().find(|x| x.kind == kind && norm(&x.path) == norm(path)).map(|x| x.default_on);
+        assert_eq!(on("folder", &vendor), Some(true));
+        assert_eq!(on("folder", &old), Some(false));
+        assert_eq!(on("key", &format!(r"{HKCU_NAME}\Software\{tag}Vendor")), Some(true), "{found:?}");
     }
 
     #[test]
@@ -2483,7 +2582,7 @@ mod tests {
         let apps = apps::installed_apps();
         for a in apps.iter().filter(|a| want.iter().any(|w| a.name.to_lowercase().contains(w))) {
             let inst = installed_except(Some(&a.key_name));
-            let r = record(a, None, "x");
+            let r = record(a, None, &[], "x");
             let found = find(&r, &inst);
             println!("== {} [{}] {} → {} items, {} ticked", a.name, a.scope, a.dir, found.len(), found.iter().filter(|x| x.default_on).count());
             for x in &found {

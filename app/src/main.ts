@@ -19,7 +19,7 @@ type InstalledApp = { name: string; version: string; publisher: string; location
 // staged: apps whose own updater already downloaded a version at least as new as winget's (switched to when the app is closed)
 type StagedApp = { id: string; name: string; installed: string; staged: string; available: string };
 // unchanged: offers whose installer ran before and left the program at its version (winget's number isn't the program's)
-type UnchangedApp = { id: string; name: string; available: string; installed: string; date: string; kind?: "google" };
+type UnchangedApp = { id: string; name: string; available: string; installed: string; date: string; kind?: "google" | "deny" };
 /** apps.rs `NewMajor`: a newer major version winget keeps as its own package (Python 3.15 next to 3.14). */
 type NewMajor = { id: string; family: string; name: string; version: string; series: string; old_series: string; old_name: string; old_version: string; scope: string; x86: boolean; key_name: string };
 // relaunch: browsers whose new version is installed but runs only once they are opened again
@@ -66,6 +66,8 @@ type BiosFirmware = {
 type DriverScan = {
   wu_drivers: DriverUpdate[]; wu_error: string; system_updates: WinUpdate[]; pending_restart: string[]; gpus: GpuStatus[]; problem_devices: Problem[];
   groups: DeviceGroup[]; guides: DeviceGuide[]; vendor_links: VendorLink[]; board: string; intel_offers: IntelOffer[]; amd_offers: AmdOffer[]; bios?: BiosStatus | null;
+  /** the hardware read's BIOS part judged again with the AGESA this scan learnt from the maker's notes */
+  firmware?: BiosFirmware | null;
   /** the makers' lookups that failed this time (drivers.rs `incomplete`) */
   incomplete?: string[];
 };
@@ -524,7 +526,17 @@ function toast(msg: string, kind: "ok" | "bad" | "" = "") {
   el.addEventListener("mouseleave", () => { timer = setTimeout(() => el.remove(), 3000); });
 }
 
-type ModalOpts = { title: string; body: string; ok?: string; cancel?: string; extra?: string; danger?: boolean };
+/** `countdown`: the body is `countdown.body(n)`, n counting down once a second from the moment the
+ *  dialog shows (not while it waits behind another one); at 0 it answers "extra". */
+type ModalOpts = {
+  title: string;
+  body: string;
+  ok?: string;
+  cancel?: string;
+  extra?: string;
+  danger?: boolean;
+  countdown?: { secs: number; body: (n: number) => string };
+};
 /** Esc answers "cancel" (or "ok" when there is no cancel button); Tab stays inside the dialog. The
  *  safe button has the focus first: Cancel when the action is dangerous, otherwise the main button. */
 /** Dialogs one after another: a second one (a scan that ends while a question is open) waits until
@@ -545,7 +557,18 @@ function showModal(o: ModalOpts): Promise<"ok" | "cancel" | "extra"> {
       ${o.cancel !== "" ? `<button class="btn" data-m="cancel">${esc(o.cancel ?? t("取消"))}</button>` : ""}
       <button class="btn primary${o.danger ? " danger" : ""}" data-m="ok">${esc(o.ok ?? t("确定"))}</button></div></div></div>`;
     const buttons = [...root.querySelectorAll<HTMLButtonElement>("[data-m]")];
+    let left = o.countdown?.secs ?? 0;
+    const body = root.querySelector<HTMLElement>(".body");
+    if (o.countdown && body) body.textContent = o.countdown.body(left);
+    const tick = o.countdown
+      ? window.setInterval(() => {
+          left -= 1;
+          if (left <= 0) close("extra");
+          else if (body) body.textContent = o.countdown!.body(left);
+        }, 1000)
+      : 0;
     const close = (answer: "ok" | "cancel" | "extra") => {
+      window.clearInterval(tick);
       document.removeEventListener("keydown", keys, true);
       root.innerHTML = "";
       if (before?.isConnected) before.focus();
@@ -751,6 +774,11 @@ async function scanDrivers() {
   try {
     S.drv = await invoke<DriverScan>("scan_drivers");
     S.drvGen++;
+    // ASUS's notes named the running BIOS's AGESA: the BIOS card's fixes and the tips change with it
+    if (S.drv.firmware && H.hw) {
+      H.hw.bios = S.drv.firmware;
+      void invoke<Tip[]>("hw_tips", { overclock: H.oc }).then((tips) => { H.tips = tips; render(); }).catch(() => {});
+    }
     // the overview's header (graphics driver versions, problem devices) is read at start: a later
     // driver scan (a rescan, the one after an install) reads it again (0.8.18 review)
     if (S.drvGen > 1) void refreshSys();
@@ -1896,11 +1924,35 @@ async function setIgnored(id: string, ignored: boolean) {
 
 async function rebootNow() {
   if (refuseWhileBusy()) return;
-  const r = await modal({ title: t("重启电脑"), body: t("电脑将在 15 秒后重启。请先保存所有正在编辑的文件。"), ok: t("重启"), danger: true });
+  // a background installer holds nothing up, so the restart would cut it off (Armoury Crate's own
+  // update on the 9800X3D, 2026-12-20): name what runs, and Cancel keeps the focus
+  const running = await invoke<string[]>("installers_running").catch(() => [] as string[]);
+  const names = running.slice(0, 6).join(t("、")) + (running.length > 6 ? "…" : "");
+  const save = t("电脑将在 15 秒后重启。请先保存所有正在编辑的文件。");
+  const body = running.length
+    ? `${t("这些安装程序还在运行：{names}。现在重启会打断它们，可能把软件装坏。建议等它们装完再重启。", { names })}\n\n${save}`
+    : save;
+  const r = await modal({ title: t("重启电脑"), body, ok: running.length ? t("仍然重启") : t("重启"), danger: true });
   if (r !== "ok") return;
+  // The countdown runs here, not in Windows: Windows' notice for a delayed restart sits in the
+  // middle of the screen over this window and offers only "Close" (9800X3D, 2026-12-20). 取消重启
+  // has the focus and Esc answers it too; Windows is asked only at 0, and programs with unsaved
+  // work can still ask then.
+  const c = await modal({
+    title: t("即将重启电脑"),
+    body: "",
+    countdown: { secs: 15, body: (n) => t("{n} 秒后重启。想反悔的话，点“取消重启”。", { n }) },
+    ok: t("取消重启"),
+    cancel: "",
+    extra: t("现在重启"),
+  });
+  if (c !== "extra") {
+    toast(t("已经取消重启"), "ok");
+    return;
+  }
+  if (refuseWhileBusy()) return;
   try {
     await invoke("reboot_now");
-    toast(t("15 秒后重启…"));
   } catch (e) {
     toast(errText(e), "bad");
   }
@@ -2301,6 +2353,8 @@ function pageApps() {
   for (const x of a.unchanged ?? [])
     h += `<div class="note info">${esc(x.kind === "google"
       ? t("{name}：winget 写着有新版本 {available}，但这是 Google 更新程序（这台电脑上装着的就是 {available}）自己的版本号，不是 {name} 的。{name} 由 Google 更新程序自动保持最新，它登记的版本 {installed} 就是装着的这个。所以没有列在上面。", { name: x.name, available: x.available, installed: x.installed })
+      : x.kind === "deny"
+      ? t("{name}：winget 有新版本 {available}，但厂商在 winget 清单里写明不能用 winget 更新它（{date} 试过：它的安装程序在已经装着旧版时不会静默更新）。请打开 {name}，用它自己的更新功能，或从厂商官网下载安装程序。所以没有列在上面，winget 的版本号变了会再试。", { name: x.name, available: x.available, date: x.date })
       : t("{name}：winget 写着有新版本 {available}，但 {date} 装过一次以后还是 {installed}：它的安装程序装上的总是厂商现在的版本，也就是已经装着的这个，winget 的版本号不是这个软件自己的。所以没有列在上面，winget 的版本号变了会再提示。", { name: x.name, available: x.available, date: x.date, installed: x.installed }))}</div>`;
   for (const m of a.new_majors ?? []) h += newMajorHtml(m);
   for (const x of a.relaunch ?? [])
@@ -4085,6 +4139,7 @@ type SpdProfile = {
 type Spd = {
   addr: number; slot: string; kind: string; module_type: string; size_mb: number; ranks: number; die: string; maker: string; part: string; serial: string;
   date: string; dram_maker: string; dram_stepping: string; die_rev: string; chip_guess: string; jedec: SpdProfile | null; profiles: SpdProfile[]; thermal_sensor: boolean;
+  pmic: { maker: string; vdd: number | null; vddq: number | null; vpp: number | null } | null;
   crc_ok: boolean | null; note: string;
 };
 type Timings = {
@@ -4763,6 +4818,12 @@ function memRing0(r: Ring0Hw) {
         ${kv(t("生产日期"), esc([...new Set(list.map((y) => y.date))].join(" / ")))}
         ${kv(t("序列号"), esc(list.map((y) => y.serial).filter((v) => v && v !== "00000000").join(" / ")))}
         ${kv(t("温度传感器"), x.thermal_sensor ? esc(t("有（实时监控页可看内存温度）")) : "")}
+        ${kv(t("电源管理芯片（PMIC）"), esc(x.pmic?.maker ?? ""))}
+        ${kv(t("内存电压（PMIC 实测）"), esc(list.filter((y) => y.pmic).map((y) => {
+          const p = y.pmic!;
+          const rails = ([["VDD", p.vdd], ["VDDQ", p.vddq], ["VPP", p.vpp]] as [string, number | null][]).filter(([, v]) => v != null).map(([n, v]) => `${n} ${(v as number).toFixed(3)} V`).join(" · ");
+          return many ? `${y.slot}: ${rails}` : rails;
+        }).filter(Boolean).join(t("；"))))}
       </div>
       ${x.chip_guess ? `<div class="meta">${esc(t("颗粒推测：{guess}", { guess: x.chip_guess }))}</div>` : ""}
       ${x.note ? `<div class="note warn" style="margin:8px 0 0">${esc(x.note)}</div>` : ""}
@@ -4772,6 +4833,7 @@ function memRing0(r: Ring0Hw) {
     </div>`;
   }
   if (r.spd.length) h += `<p class="muted small">${esc(t("JEDEC 是标准默认值（不开 XMP 时用的）；XMP / EXPO 是厂家标的超频档。时序按 JEDEC 规定的方法从纳秒换算成周期。"))}</p>`;
+  if (r.spd.some((x) => x.pmic)) h += `<p class="muted small">${esc(t("DDR5 内存条自带电源管理芯片（PMIC），电压是它自己测的：VDD 是颗粒核心电压，VDDQ 是数据接口电压（XMP / EXPO 标的电压一般指这两个），VPP 通常是 1.8 V。读的时候会切换一下它的测量通道，读完马上切回去，不改任何电压设置。"))}</p>`;
   if (r.spd.some((x) => x.dram_stepping)) h += `<p class="muted small">${esc(t("颗粒版本是内存条厂商写进 SPD 的“DRAM Stepping”字节，按字母读（0x41 = A），HWiNFO 显示的也是它。这一项是选填的，偶尔也有厂商写错；没写的内存条就不显示。"))}</p>`;
   return h;
 }
@@ -5291,7 +5353,7 @@ function stressSensors() {
   if (!s || !H.stressKind) return "";
   const rd = (k: string) => s.readings.find((x) => x.key === k);
   if (H.stressKind === "mem") {
-    const d = s.readings.filter((x) => x.key.startsWith("dimm_"));
+    const d = s.readings.filter((x) => x.key.startsWith("dimm_") && x.unit === "°C"); // the PMIC voltages share the prefix
     return d.length ? `<div class="metrics">${d.map((x) => metric(x.label, `${fx(x.value)} °C`, `<div class="meta ${x.max >= 55 ? "warn-text" : ""}">${esc(x.max >= 55 ? t("最高 {v}，偏热，容易出错", { v: `${fx(x.max)} °C` }) : t("最高 {v}", { v: `${fx(x.max)} °C` }))}</div>`)).join("")}</div>` : "";
   }
   const ct = rd("cpu_temp") ?? rd("cpu_tctl"), m = rd("cpu_t_max"), p = rd("cpu_pwr"), lim = rd("cpu_lim");

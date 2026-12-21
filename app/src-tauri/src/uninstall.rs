@@ -389,10 +389,19 @@ fn uninstall_report(t: &Target, rep: &Reporter, item: &str) -> Result<Uninstalle
     let gone = !entry_exists(t);
     let now = if gone { apps::installed_apps() } else { vec![] };
     let remaining = same_name(&now, &name, t);
+    let done = gone || matches!(code, Some(3010) | Some(1641));
+    let left = if done {
+        let skip: Vec<PathBuf> = [Some(PathBuf::from(util::windir())), util::private_dir()].into_iter().flatten().collect();
+        at_restart(&queued_before, &queued_after, &skip)
+    } else {
+        AtRestart::default()
+    };
     if gone && remaining.is_empty() {
-        // what its own uninstaller left behind is looked for on the 卸载软件 page (leftovers.rs); not
-        // when only a side record went and the program stays (GameFirst): its folder is no leftover
-        crate::leftovers::remember(app, (!p.msi).then_some(p.exe.as_path()));
+        // what its own uninstaller left behind is looked for on the 卸载软件 page (leftovers.rs),
+        // with the queued folders that will stay; not when only a side record went and the
+        // program stays (GameFirst): its folder is no leftover
+        let stays: Vec<PathBuf> = left.stays.iter().map(|(d, _)| d.clone()).collect();
+        crate::leftovers::remember(app, (!p.msi).then_some(p.exe.as_path()), &stays);
     }
     let msg = if !remaining.is_empty() {
         let others: Vec<String> = remaining
@@ -412,10 +421,7 @@ fn uninstall_report(t: &Target, rep: &Reporter, item: &str) -> Result<Uninstalle
     } else {
         tr!("卸载程序已经结束，但 {name} 还在已安装列表里：可能是在它的窗口里取消了，或者要重启电脑后才能删完", name)
     };
-    let done = gone || matches!(code, Some(3010) | Some(1641));
     let msg = if done {
-        let skip: Vec<PathBuf> = [Some(PathBuf::from(util::windir())), util::private_dir()].into_iter().flatten().collect();
-        let left = at_restart(&queued_before, &queued_after, &skip);
         if !left.paths.is_empty() {
             let shown: Vec<String> = left.paths.iter().take(30).map(|p| p.display().to_string()).collect();
             log(&tr!("卸载 {name}：卸载程序排进了下次重启时删除的清单：{paths}", name, paths = shown.join(" | ")));

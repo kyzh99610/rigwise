@@ -135,6 +135,9 @@ pub struct DriverScan {
     pub amd_offers: Vec<crate::amddrv::Offer>,
     /// the BIOS card (bios.rs)
     pub bios: Option<crate::bios::BiosStatus>,
+    /// the hardware read's BIOS part judged again, when this scan learnt the running BIOS's AGESA
+    /// from the maker's notes (`bios::refresh_noted`); the window replaces its copy with it
+    pub firmware: Option<crate::bios::Firmware>,
     /// the makers' lookups that failed this time (Windows Update's search is `wu_error`): the
     /// overview mustn't say "all drivers are current" while one of them is missing
     pub incomplete: Vec<String>,
@@ -685,6 +688,19 @@ fn vendor_links(
             } else {
                 tr!("检测到 AMD 显卡。机灵按 AMD 官网的驱动页面比对显卡驱动（DIY 主板还有芯片组驱动），有新版时点“安装”：机灵从 AMD 官网下载，核对 AMD 的数字签名并做病毒扫描，然后打开 AMD 的安装程序")
             };
+        } else if let Some(c) = amd.filter(|_| !l.installed && !pci.iter().any(|x| x == "1002")) {
+            // An AMD processor on a DIY board without AMD graphics (9800X3D with its iGPU off and an
+            // RTX 5070 Ti, 2026-12-20): RigWise compares the chipset package itself, and AMD
+            // Software is the graphics suite, which the startup page already calls useless here.
+            // So no "AMD Software · not installed" card telling the user to fetch AMD's detect tool.
+            l.label = tr!("AMD 芯片组驱动");
+            l.tool = String::new();
+            l.installed = false;
+            l.can_install = false;
+            l.reason = tr!("检测到 AMD 平台，没有 AMD 显卡。机灵按 AMD 官网的芯片组页面比对芯片组驱动，有新版时点“安装”：机灵从 AMD 官网下载，核对 AMD 的数字签名并做病毒扫描，然后打开 AMD 的安装程序。不用装 AMD Software（Adrenalin）：它管的是 AMD 显卡");
+            if let Some((name, socket)) = crate::guide::amd_chipset_of(&c.chipset) {
+                l.url = crate::guide::amd_chipset_page(name, socket);
+            }
         }
         // the chipset page and the graphics pages, one line each (the window breaks at "\n")
         let mut lines = Vec::new();
@@ -1525,6 +1541,25 @@ mod tests {
         // a JMicron or ASMedia bridge on usbstor / uaspstor
         assert!(card(&["152D"], &["152D"]) && card(&["174C"], &["174C"]));
         assert!(super::storage_bridge("UASPStor.inf") && super::storage_bridge("usbstor.inf") && !super::storage_bridge("usbhub3.inf"));
+    }
+
+    #[test]
+    fn amd_cpu_without_amd_graphics_gets_a_chipset_card() {
+        let chipset = crate::amddrv::Check { chipset: "X670E".into(), latest: "8.11.26.148".into(), ..Default::default() };
+        let amd_card = |pci: &[&str]| {
+            let pci: Vec<String> = pci.iter().map(|x| x.to_string()).collect();
+            super::vendor_links(None, &pci, &[], &[], &[], None, Some(&chipset), None).into_iter().find(|l| l.url.contains("amd.com")).expect("an AMD card")
+        };
+        // The card follows what is installed on the PC running the test: AMD Software, when present,
+        // keeps its own card.
+        let only_cpu = amd_card(&["1022"]);
+        if only_cpu.tool.is_empty() {
+            assert_eq!(only_cpu.label, "AMD 芯片组驱动");
+            assert!(!only_cpu.installed && !only_cpu.can_install);
+            assert!(only_cpu.url.ends_with("/chipsets/am5/x670e.html"), "{}", only_cpu.url);
+        }
+        // AMD graphics (vendor 1002) still gets the AMD Software card
+        assert_eq!(amd_card(&["1022", "1002"]).tool, crate::vendortools::AMD_SOFTWARE);
     }
 
     #[test]

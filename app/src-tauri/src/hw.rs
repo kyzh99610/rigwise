@@ -511,7 +511,11 @@ pub fn cpu(sm: &[Sm]) -> Cpu {
     };
     topology(&mut c);
     c.l3 = l3_domains(&c.name);
-    if c.l3.iter().any(|d| d.vcache) {
+    // the scheduler driver chooses between a CCD with the stacked cache and one without: on a
+    // single-CCD X3D every core has it, yet AMD's chipset package installs and runs the driver there
+    // too, with the dual-CCD defaults (9800X3D / ROG CROSSHAIR X670E EXTREME, 2026-12-20), and its
+    // "frequency cores in normal use, cache cores in Game Mode" described cores that don't exist
+    if c.l3.iter().any(|d| d.vcache) && c.l3.iter().any(|d| !d.vcache) {
         c.x3d = x3d_sched();
     }
     // base clock as the firmware reports it; CPUID leaf 16h is rewritten under Hyper-V / VBS
@@ -1195,6 +1199,10 @@ pub struct GpuInfo {
     pub nv: Option<nvml::NvGpu>,
     /// PCIe link as Windows recorded it at device start (pcie.rs); NVML's live link wins for NVIDIA
     pub link: Option<crate::pcie::Link>,
+    /// devices on the rest of the processor's graphics lanes when the board split them
+    /// (`pcie::lane_sharers`: M.2 drives, a second slot), for the narrow-link tip
+    #[serde(skip)]
+    pub lane_sharers: Vec<String>,
     /// PCI bus number (None when the adapter isn't on PCI)
     #[serde(skip)]
     pub bus: Option<u32>,
@@ -1302,6 +1310,7 @@ fn gpus() -> Vec<GpuInfo> {
             driver: w.map(|g| if g.friendly_version.is_empty() { g.driver_version.clone() } else { tr!("{version}（{raw}）", version = g.friendly_version, raw = g.driver_version) }).unwrap_or_default(),
             driver_date: w.map(|g| g.driver_date.clone()).unwrap_or_default(),
             link: w.and_then(|g| gpu_link(&g.pnp, &name, vendor, lanes)),
+            lane_sharers: w.filter(|_| crate::display::integrated(&name, vendor) != Some(true)).map(|g| crate::pcie::lane_sharers(&g.pnp)).unwrap_or_default(),
             chip: chip.map(|c| c.code.to_string()).unwrap_or_default(),
             arch: chip.map(|c| c.arch.to_string()).unwrap_or_default(),
             spec,
@@ -2250,6 +2259,12 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         }
         v.extend(x.jedec.iter().map(prof));
         v.extend(x.profiles.iter().map(prof));
+        if let Some(p) = &x.pmic {
+            let rails: Vec<String> = [("VDD", p.vdd), ("VDDQ", p.vddq), ("VPP", p.vpp)].iter().filter_map(|(n, v)| v.map(|v| format!("{n} {v:.3} V"))).collect();
+            if !rails.is_empty() {
+                v.push(tr!("PMIC（{maker}）实测 {rails}", maker = p.maker, rails = rails.join(" · ")));
+            }
+        }
         line(&format!("SPD {}", x.slot), &v.join(&tr!("；")));
     }
     if let Some(t) = &h.ring0.timings {

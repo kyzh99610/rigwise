@@ -287,6 +287,84 @@ pub fn behind_own_switch(instance: &str) -> bool {
     .unwrap_or(false)
 }
 
+fn prop_text(n: u32, key: &DEVPROPKEY) -> Option<String> {
+    use windows::Win32::Devices::Properties::DEVPROP_TYPE_STRING;
+    let mut ty = DEVPROPTYPE(0);
+    let mut buf = [0u16; 256];
+    let mut size = (buf.len() * 2) as u32;
+    let r = unsafe { CM_Get_DevNode_PropertyW(n, key, &mut ty, Some(buf.as_mut_ptr().cast()), &mut size, 0) };
+    if r != CR_SUCCESS || ty != DEVPROP_TYPE_STRING {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..len]).trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn name_of(n: u32) -> Option<String> {
+    use windows::Win32::Devices::Properties::{DEVPKEY_Device_DeviceDesc, DEVPKEY_Device_FriendlyName};
+    prop_text(n, &DEVPKEY_Device_FriendlyName).or_else(|| prop_text(n, &DEVPKEY_Device_DeviceDesc))
+}
+
+fn children(n: u32) -> Vec<u32> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_Child, CM_Get_Sibling};
+    let mut out = vec![];
+    let mut kid = 0u32;
+    let mut ok = unsafe { CM_Get_Child(&mut kid, n, 0) } == CR_SUCCESS;
+    while ok && out.len() < 256 {
+        out.push(kid);
+        let cur = kid;
+        ok = unsafe { CM_Get_Sibling(&mut kid, cur, 0) } == CR_SUCCESS;
+    }
+    out
+}
+
+/// (bus, device, function) of a PCI device node.
+fn bdf(n: u32) -> Option<(u32, u32, u32)> {
+    use windows::Win32::Devices::Properties::DEVPKEY_Device_Address;
+    let u32_of = |key: &DEVPROPKEY| {
+        let (mut ty, mut buf) = (DEVPROPTYPE(0), [0u8; 4]);
+        let mut size = buf.len() as u32;
+        let r = unsafe { CM_Get_DevNode_PropertyW(n, key, &mut ty, Some(buf.as_mut_ptr()), &mut size, 0) };
+        (r == CR_SUCCESS && ty == DEVPROP_TYPE_UINT32 && size == 4).then(|| u32::from_le_bytes(buf))
+    };
+    // DEVPKEY_Device_Address of a PCI device: device number in the high word, function in the low one
+    let addr = u32_of(&DEVPKEY_Device_Address)?;
+    Some((u32_of(&DEVPKEY_Device_BusNumber)?, addr >> 16, addr & 0xFFFF))
+}
+
+/// What else uses the processor's graphics lanes beside a card. A board that splits the graphics x16
+/// (x8 / x4 / x4, for M.2 slots or a second slot) brings the other parts out as further functions of
+/// the card's root port's PCI device: same bus, same device number. On AM4, AM5 and Intel's desktop
+/// chips such functions exist only when the x16 is split; the processor's own M.2 and chipset links
+/// have device numbers of their own (AM5: 0:2.x; AM4: 0:1.x beside the graphics port 0:3.1; Intel:
+/// 0:6.0). Checked on the 9800X3D / ROG CROSSHAIR X670E EXTREME (2026-12-20): the RTX 5070 Ti on
+/// 0:1.1 runs PCIe 5.0 x8 of x16 with the ZHITAI TiPro9000 on 0:1.2 and the WD_BLACK SN850X on 0:1.4
+/// (x4 each), while the Crucial T705 sits on 0:2.2 and the chipset on 0:2.1. A drive is named by its
+/// disk (the NVMe controller's child), anything else by its own name. Read-only, no admin rights.
+pub fn lane_sharers(instance: &str) -> Vec<String> {
+    (|| {
+        let card = node(instance)?;
+        let port = parent(card)?;
+        if !is_bridge(port) {
+            return None;
+        }
+        let (bus, dev, func) = bdf(port)?;
+        let mut out = vec![];
+        for sib in children(parent(port)?).into_iter().filter(|&s| s != port && is_bridge(s)) {
+            if bdf(sib).is_none_or(|(b, d, f)| b != bus || d != dev || f == func) {
+                continue;
+            }
+            for e in children(sib).into_iter().filter(|&e| !is_bridge(e)) {
+                let nvme = prop_u32(e, BASE_CLASS) == Some(1) && prop_u32(e, SUB_CLASS) == Some(8);
+                let name = if nvme { children(e).into_iter().find_map(name_of).or_else(|| name_of(e)) } else { name_of(e) };
+                out.extend(name);
+            }
+        }
+        Some(out)
+    })()
+    .unwrap_or_default()
+}
+
 /// Link of the NVMe controller a disk sits on, from the disk's instance id ("SCSI\DISK&VEN_NVME…").
 /// Only when the disk's parent is itself an NVMe controller (class 01, subclass 08): behind Intel
 /// VMD / RST or AMD RAID the parent is the RAID controller, whose link says nothing about the SSD.
@@ -379,6 +457,7 @@ mod tests {
         let w = crate::system::wmi().expect("wmi");
         for g in crate::system::gpus(&w) {
             println!("GPU {} {} → {:?} behind its own switch: {}", g.name, g.pnp, of_device(&g.pnp), behind_own_switch(&g.pnp));
+            println!("  sharing the graphics lanes: {:?}", lane_sharers(&g.pnp));
         }
         let o = crate::util::powershell("Get-CimInstance Win32_DiskDrive | ForEach-Object { \"$($_.Index)|$($_.Model)|$($_.PNPDeviceID)\" }", &[], std::time::Duration::from_secs(60)).unwrap();
         for l in o.stdout.lines().filter(|l| !l.trim().is_empty()) {

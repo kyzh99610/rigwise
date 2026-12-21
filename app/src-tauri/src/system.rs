@@ -664,7 +664,8 @@ pub fn mark_reboot_needed(reason: &str) {
     log(&tr!("需要重启：{reason}", reason));
 }
 
-pub fn reboot_pending() -> bool {
+/// Windows' own servicing markers: Windows Update or CBS staged something that needs a restart.
+pub fn update_reboot_pending() -> bool {
     use winreg::enums::HKEY_LOCAL_MACHINE;
     use winreg::RegKey;
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
@@ -672,7 +673,11 @@ pub fn reboot_pending() -> bool {
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending",
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired",
     ];
-    if keys.iter().any(|k| hklm.open_subkey(k).is_ok()) || !devices_waiting_for_restart().is_empty() {
+    keys.iter().any(|k| hklm.open_subkey(k).is_ok())
+}
+
+pub fn reboot_pending() -> bool {
+    if update_reboot_pending() || !devices_waiting_for_restart().is_empty() {
         return true;
     }
     if let Ok(txt) = fs::read_to_string(flag_file()) {
@@ -760,14 +765,18 @@ pub fn device_waits_for_restart(instance: &str) -> bool {
 
 pub fn reboot_now() -> Result<(), String> {
     log(&tr!("用户选择立即重启"));
-    // the comment Windows shows in its restart notice
-    let comment = tr!("机灵：为了完成更新，电脑将在 15 秒后重启。");
-    restart(&comment, 15).map_err(|e| tr!("重启命令失败：{out}{err}", out = e.message(), err = String::new()))
+    // The window has counted down already (main.ts `rebootNow`), where the user could call it off.
+    // A delay here would bring up Windows' own notice, which covers the middle of the screen and
+    // has only "Close": on the 9800X3D (2026-12-20) the owner clicked 重启 while Armoury Crate
+    // updated itself and couldn't take it back.
+    let comment = tr!("机灵：为了完成更新，用户选择重启电脑。");
+    restart(&comment, 0).map_err(|e| tr!("重启命令失败：{out}{err}", out = e.message(), err = String::new()))
 }
 
-/// Restart in `secs` seconds without forcing programs closed. Not `shutdown /r /t 15`: any delay
-/// there implies /f, which closes programs with unsaved work without asking; here Windows lets them
-/// ask to save, and a program that holds the restart up is shown to the user.
+/// Restart without forcing programs closed (`secs` 0: at once, without Windows' notice). Not
+/// `shutdown /r /t …`: any delay there implies /f, which closes programs with unsaved work without
+/// asking; here Windows lets them ask to save, and a program that holds the restart up is shown to
+/// the user.
 fn restart(comment: &str, secs: u32) -> windows::core::Result<()> {
     use windows::core::HSTRING;
     use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
@@ -793,6 +802,53 @@ fn restart(comment: &str, secs: u32) -> windows::core::Result<()> {
         let reason = SHTDN_REASON_MAJOR_APPLICATION | SHTDN_REASON_MINOR_INSTALLATION | SHTDN_REASON_FLAG_PLANNED;
         InitiateSystemShutdownExW(None, &HSTRING::from(comment), secs, false, true, reason)
     }
+}
+
+/// Installers running now, by name, for the restart question. A restart cuts them off, and one
+/// that runs in the background holds nothing up, so Windows simply ends it at the restart: on
+/// the 9800X3D (2026-12-20) Armoury Crate's own update (AsusUpdater.exe, then ACSetup.exe and
+/// component setups) stopped at 45 % when RigWise restarted the PC; ASUS's updater ran it again
+/// after the restart. An MSI install or removal shows as Windows Installer's `Global\_MSIExecute`
+/// mutex, which its service holds while it runs an installation script.
+pub fn installers_running() -> Vec<String> {
+    let mut out = installer_names(crate::procs::list().into_iter().map(|(_, n)| n));
+    if msi_busy() {
+        out.insert(0, tr!("Windows Installer（正在安装或卸载软件）"));
+    }
+    out
+}
+
+fn msi_busy() -> bool {
+    use windows::core::w;
+    use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED};
+    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, w!("Global\\_MSIExecute")) } {
+        Ok(h) => {
+            let _ = unsafe { CloseHandle(h) };
+            true
+        }
+        // it exists, but a normal-rights copy may not open it
+        Err(e) => e.code() == E_ACCESSDENIED,
+    }
+}
+
+/// The exes among `exes` that look like installers: "setup", "install", "uninst" or "updater" in
+/// the name, or Inno Setup's unins000. Windows' own servicing (TrustedInstaller, TiWorker, which
+/// Windows carries across a restart itself), msiexec (its service runs whether it installs or not;
+/// the mutex above says that), InstallAgent and RigWise itself are left out. Each name once.
+fn installer_names(exes: impl IntoIterator<Item = String>) -> Vec<String> {
+    const NOT: &[&str] = &["trustedinstaller", "tiworker", "msiexec", "installagent", "installagentuserbroker", "rigwise"];
+    let mut out: Vec<String> = Vec::new();
+    for exe in exes {
+        let low = exe.to_lowercase();
+        let base = low.strip_suffix(".exe").unwrap_or(&low);
+        let inno = base.strip_prefix("unins").is_some_and(|n| n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit()));
+        let named = ["setup", "install", "uninst", "updater"].iter().any(|w| base.contains(w));
+        if (named || inno) && !NOT.contains(&base) && !out.iter().any(|o| o.eq_ignore_ascii_case(&exe)) {
+            out.push(exe);
+        }
+    }
+    out
 }
 
 // ------------------------------------------------------------------ restore points
@@ -863,6 +919,30 @@ pub fn enable_system_restore() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    /// What the restart dialog would name, twice a second for 20 s (start an installer meanwhile):
+    /// cargo test --lib live_installers_running -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_installers_running() {
+        let start = std::time::Instant::now();
+        while start.elapsed().as_secs() < 20 {
+            println!("{:5} ms msi_busy={} {:?}", start.elapsed().as_millis(), msi_busy(), installers_running());
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+
+    #[test]
+    fn installers_by_name() {
+        let names = |v: &[&str]| super::installer_names(v.iter().map(|s| s.to_string()));
+        // what ran on the 9800X3D while Armoury Crate updated itself (2026-12-20)
+        assert_eq!(
+            names(&["ArmouryCrate.Service.exe", "AsusUpdater.exe", "ACSetup.exe", "AacAmbientSetup.exe", "AacAmbientSetup.exe", "msiexec.exe", "TrustedInstaller.exe"]),
+            vec!["AsusUpdater.exe", "ACSetup.exe", "AacAmbientSetup.exe"]
+        );
+        assert_eq!(names(&["unins000.exe", "uninstall.exe", "Discord_Setup.exe", "InstallAgent.exe", "RigWise.exe", "unins.exe", "uninsx00.exe"]), vec!["unins000.exe", "uninstall.exe", "Discord_Setup.exe"]);
+        assert!(names(&["explorer.exe", "MicrosoftEdgeUpdate.exe", "TiWorker.exe"]).is_empty());
+    }
+
     /// Read-only: whether a device waits for a restart, and the whole verdict.
     #[test]
     #[ignore]

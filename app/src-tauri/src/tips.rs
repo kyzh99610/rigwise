@@ -1194,6 +1194,32 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                         &tr!("{cpu} 只给显卡插槽 {lanes} 条 PCIe 通道，显卡本身支持 x{max}。插在哪个插槽都一样，不是故障。对多数游戏的帧数影响很小，显存不够用、要经常从内存搬数据时才明显。", cpu = h.cpu.name, lanes = cap, max),
                         &[&if am5 { tr!("以后换处理器时，Ryzen 7000 / 9000 系列能给显卡插槽完整的 16 条通道") } else { tr!("以后换处理器时，Ryzen 5000 系列能给显卡插槽完整的 16 条通道（老主板可能要先更新 BIOS）") }],
                     )),
+                    // the board split the processor's graphics x16 and other devices use the rest
+                    // (`pcie::lane_sharers`; 9800X3D / ROG CROSSHAIR X670E EXTREME, 2026-12-20: an RTX 5070 Ti
+                    // at PCIe 5.0 x8 of x16 beside two M.2 drives at x4 each): the board's design, so no
+                    // "re-seat the card" warning; x2 or x1 is still one
+                    _ if !g.lane_sharers.is_empty() && now >= 4 => {
+                        let (now_text, max_text) = link_text(g);
+                        let generation = |s: &str| s.strip_prefix("PCIe ").and_then(|v| v.split('.').next()).and_then(|v| v.parse::<u32>().ok());
+                        let list = g.lane_sharers.join(&tr!("、"));
+                        let mut d = vec![tr!("主板把处理器给显卡插槽的 {max} 条 PCIe 通道拆开了：显卡用 {now} 条，其余的给了 {list}。这是主板的设计（它们插在和显卡插槽共享通道的插槽上），不是没插好。", max, now, list)];
+                        // NVIDIA cards drop the link's generation at idle: compare only at full speed
+                        match (generation(&now_text), generation(&max_text)) {
+                            (Some(a), Some(b)) if a == b && a >= 2 && now * 2 <= 16 => {
+                                let same = crate::pcie::text(a - 1, now * 2);
+                                d.push(tr!("{link} 的带宽和 {same} 一样，对多数游戏的帧数影响很小，显存不够用、要经常从内存搬数据时才明显。", link = now_text, same))
+                            }
+                            _ => d.push(tr!("对多数游戏的帧数影响很小，显存不够用、要经常从内存搬数据时才明显。")),
+                        }
+                        t.push(tip(
+                            "fc449b11",
+                            "info",
+                            &tr!("显卡"),
+                            &tr!("显卡跑在 PCIe x{now}，其余通道分给了其他设备", now),
+                            &sentences(&d),
+                            &[&tr!("想让显卡跑满 x{max}，就把这些设备挪到不和显卡共享通道的插槽：主板说明书的 PCIe / M.2 通道分配表里写着哪些插槽共享", max)],
+                        ))
+                    }
                     // 9950X / X870E APEX (2026-12-19): an RTX 5070 Ti at PCIe 4.0 x2 of 5.0 x16, slot held at
                     // Gen 4; a riser cable is the usual suspect then, which the old text never named
                     _ => t.push(tip(
@@ -2022,6 +2048,38 @@ mod tests {
         assert_eq!(super::apu_gpu_lanes(&h.cpu), None);
         h.gpus = vec![card(8)];
         assert_eq!(gpu(&h)[0].0, "warn");
+    }
+
+    #[test]
+    fn gpu_lanes_shared_with_m2_drives() {
+        // the 9800X3D / ROG CROSSHAIR X670E EXTREME: the RTX 5070 Ti at PCIe 5.0 x8 of x16, the other 8 lanes
+        // of the processor's graphics x16 on two M.2 drives (`pcie::lane_sharers`)
+        let mut h = crate::hw::HwInfo::default();
+        h.cpu.vendor = "AuthenticAMD".into();
+        h.cpu.name = "AMD Ryzen 7 9800X3D 8-Core Processor".into();
+        let card = |now: &str, sharers: &[&str]| crate::hw::GpuInfo {
+            name: "NVIDIA GeForce RTX 5070 Ti".into(),
+            vendor: "NVIDIA".into(),
+            nv: Some(crate::nvml::NvGpu { pcie_now: now.into(), pcie_max: "PCIe 5.0 x16".into(), ..Default::default() }),
+            lane_sharers: sharers.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        let drives = ["ZHITAI TiPro9000 2TB", "WD_BLACK SN850X 4000GB"];
+        h.gpus = vec![card("PCIe 5.0 x8", &drives)];
+        let t: Vec<_> = super::tips(&h, false).into_iter().filter(|x| x.area == "显卡" && x.title.contains("PCIe")).collect();
+        assert_eq!(t.len(), 1, "{t:?}");
+        assert_eq!((t[0].id.as_str(), t[0].level.as_str(), t[0].title.as_str()), ("fc449b11", "info", "显卡跑在 PCIe x8，其余通道分给了其他设备"));
+        assert!(t[0].detail.contains("ZHITAI TiPro9000 2TB、WD_BLACK SN850X 4000GB"), "{}", t[0].detail);
+        assert!(t[0].detail.contains("PCIe 5.0 x8 的带宽和 PCIe 4.0 x16 一样"), "{}", t[0].detail);
+        // NVIDIA's idle link (PCIe 1.1) makes no bandwidth comparison
+        h.gpus = vec![card("PCIe 1.1 x8", &drives)];
+        let d = super::tips(&h, false).into_iter().find(|x| x.id == "fc449b11").unwrap().detail;
+        assert!(!d.contains("的带宽和"), "{d}");
+        // nothing found on the other lanes, or a card down to x2: the re-seat warning stays
+        h.gpus = vec![card("PCIe 5.0 x8", &[])];
+        assert_eq!(super::tips(&h, false).into_iter().find(|x| x.title.contains("PCIe")).unwrap().id, "f36870df");
+        h.gpus = vec![card("PCIe 5.0 x2", &drives)];
+        assert_eq!(super::tips(&h, false).into_iter().find(|x| x.title.contains("PCIe")).unwrap().id, "f36870df");
     }
 
     #[test]

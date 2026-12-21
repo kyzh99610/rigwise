@@ -5,8 +5,13 @@
 //! controller's page / index ports (always handed back with 0xFF). Nothing that controls a fan is
 //! ever written here.
 //!
-//! If the firmware has locked the hardware-monitor I/O space (Nuvoton register 0x28 bit 4), we do not
-//! unlock it (that would be a change to the chip) and say so instead.
+//! One more write, the owner's decision of 2026-12-21: when the firmware has locked the hardware
+//! monitor's I/O space (Nuvoton NCT6791D and later, register 0x28 bit 4 of logical device 0x0B),
+//! `unlock_monitor` clears that bit, as Linux's nct6775 driver does at every probe
+//! (`nct6791_enable_io_mapping`) and LibreHardwareMonitor does, and as HWiNFO leaves it. The bit only
+//! gates the monitor's I/O ports; fan control, voltages and every BIOS setting stay as they are, and
+//! the firmware sets it again at the next start. It is not put back on exit, like those tools: a
+//! HWiNFO started meanwhile would lose its readings.
 
 use serde::Serialize;
 use std::sync::Arc;
@@ -557,7 +562,8 @@ const BOARDS: &[BoardMap] = &[
     // stays hidden; nothing was plugged into a T_SENSOR header, so 0x4A2 (the HERO's) is unchecked.
     // Fans in use: CPUFAN = HWiNFO "CPU" (1366 / 1373 RPM), AUXFAN1 = its "Chassis3/XF" (3284 / 3325).
     // The firmware locks the monitor I/O space (0x28 bit 4) as on other ASUS boards: these readings were
-    // taken while HWiNFO, with its LPC access on, had cleared the lock; without it RigWise reads nothing.
+    // taken while HWiNFO, with its LPC access on, had cleared the lock (RigWise clears it itself since
+    // 2026-12-21, `unlock_monitor`).
     BoardMap {
         maker: "ASUS",
         products: &["ROG CROSSHAIR X870E APEX"],
@@ -565,6 +571,47 @@ const BOARDS: &[BoardMap] = &[
         volts: CROSSHAIR_X870E_VOLTS,
         temps: &[("SYSTIN", tk!("主板（SYSTIN）"), 0), ("TSENSOR", tk!("外接温度探头（T_SENSOR）"), 0x4A2)],
         fans: &[("CPUFAN", tk!("CPU 风扇（CPU_FAN）")), ("AUXFAN1", tk!("机箱风扇 3（CHA_FAN3）"))],
+    },
+    // Checked on this board (Ryzen 7 9800X3D, BIOS 3902, NCT6799D, 2026-12-20) against HWiNFO 8.60,
+    // sampled at the same time (RigWise once a second, HWiNFO every 2 s): the X870E boards' rails
+    // with their dividers (CPUVCORE 1.184 V at the pin → Vcore 1.3142, VIN8 1.0 → VMISC 1.110, VIN4
+    // 1.12 → CPU SOC 1.2432, VIN3 1.272 / 1.28 → CPU VDDIO / MC 1.412 / 1.421; HWiNFO multiplies by
+    // 1.110011, RigWise's 1.11 is 0.001 % lower; VIN1 1.016 → +5V 5.08, VIN0 1.008 → +12V 12.096,
+    // VTT 1.656 → 3.312, VIN5 / VIN6 0.528 → Chipset0 / 1 +1.05V 1.056), except two: VIN2 is
+    // HWiNFO's 1.8V_ALW through 36:47 (1.032 → 1.8225 and 1.024 → 1.8083, both exact), not a
+    // chipset standby rail at 1:1, and VIN7 is named 1.8V_RUN here (1.232 → 1.814, 1.224 → 1.803,
+    // HWiNFO's divider 1000/679 against 17:36, 0.6 mV apart). VIN9 (0.776 V, shown raw) and VHIF stay
+    // hidden. SYSTIN = HWiNFO "Motherboard" (38 °C in both); 0x496 is its unnamed "Temp9" (26 °C)
+    // again, CPUTIN (46–47 °C) is no reading HWiNFO shows (its "CPU", 50–60 °C, followed the load),
+    // and nothing is plugged into a T_SENSOR header. Fans in use: CPUFAN = HWiNFO "CPU" (1131 →
+    // 1928 RPM while the fan sped up, in step), AUXFAN3 = its "Water Pump+ 1" (3132–3146 RPM). These
+    // readings were taken while HWiNFO ran. Without it this BIOS locks the monitor I/O space as the
+    // APEX's does: after a restart, before HWiNFO was opened, live_superio found 0x28 bit 4 set and
+    // read nothing, with ASUS's AsusFanControlService running (it doesn't clear the lock); since
+    // 2026-12-21 `unlock_monitor` clears it.
+    BoardMap {
+        maker: "ASUS",
+        products: &["ROG CROSSHAIR X670E EXTREME"],
+        chip: "NCT6799D",
+        volts: &[
+            ("CPUVCORE", tk!("CPU 核心（Vcore）"), 1.11),
+            ("VIN1", "+5V", 5.0),
+            ("AVSB", "AVSB", 2.0),
+            ("3VCC", tk!("+3.3V（3VCC）"), 2.0),
+            ("VIN0", "+12V", 12.0),
+            ("VIN8", tk!("CPU MISC（VDD_MISC）"), 1.11),
+            ("VIN4", tk!("CPU SoC（VSOC）"), 1.11),
+            ("3VSB", tk!("+3.3V 待机（3VSB）"), 2.0),
+            ("VBAT", tk!("主板电池（VBAT）"), 2.0),
+            ("VTT", "VTT", 2.0),
+            ("VIN5", tk!("芯片组 1 供电（VDD）"), 2.0),
+            ("VIN6", tk!("芯片组 2 供电（VDD）"), 2.0),
+            ("VIN2", "1.8V_ALW", 1.0 + 36.0 / 47.0),
+            ("VIN3", tk!("内存控制器供电（VDDIO / MC）"), 1.11),
+            ("VIN7", "1.8V_RUN", 1.0 + 17.0 / 36.0),
+        ],
+        temps: &[("SYSTIN", tk!("主板（SYSTIN）"), 0)],
+        fans: &[("CPUFAN", tk!("CPU 风扇（CPU_FAN）")), ("AUXFAN3", tk!("水泵（W_PUMP+）"))],
     },
     // LibreHardwareMonitor `SuperIOHardware.cs`, ROG MAXIMUS Z690 FORMULA / HERO / EXTREME GLACIAL and
     // Z790 HERO / DARK HERO (NCT6798D, MPL-2.0): +5V through 4:1, +12V through 11:1. Not checked here.
@@ -752,6 +799,29 @@ struct Probe {
     ite_id: Option<u16>,
     found: Option<(Kind, &'static str, usize, u16)>,
     problem: Option<String>,
+    /// this probe cleared the firmware's monitor I/O space lock
+    unlocked: bool,
+}
+
+/// Clear the firmware's hardware-monitor I/O space lock (see the module comment). The caller holds
+/// the ISA lock and has the chip in config mode with logical device 0x0B selected. The BIOS's own
+/// ACPI code may use the chip as well without that lock, so 0x0B must still be selected right before
+/// the write, and the bit is read back after it.
+fn unlock_monitor(io: &Io, name: &str) -> Result<(), String> {
+    let failed = || tr!("主板固件锁住了风扇传感器接口（I/O space lock），解锁没有成功");
+    let v = io.cfg_in(0x28).map_err(|_| failed())?;
+    if v & 0x10 == 0 {
+        return Ok(());
+    }
+    if io.cfg_in(0x07).ok() != Some(0x0B) {
+        return Err(failed());
+    }
+    io.cfg_out(0x28, v & !0x10).map_err(|c| tr!("{name}：{e}", name = failed(), e = ring0::err_text(c)))?;
+    if io.cfg_in(0x07).ok() != Some(0x0B) || io.cfg_in(0x28).map_or(true, |b| b & 0x10 != 0) {
+        return Err(failed());
+    }
+    crate::util::log(&tr!("{name}：已解开主板固件对风扇传感器接口的锁（只改端口映射，风扇和电压的设置不变，Linux 和 HWiNFO 也这样做；重启后固件会再锁上）", name));
+    Ok(())
 }
 
 /// Look at one config port. Leaves the chip out of config mode.
@@ -778,7 +848,8 @@ fn probe(io: &Io, slot: u64) -> Result<Probe, u32> {
                 return Err(tr!("硬件监控地址无效"));
             }
             if name != "NCT6779D" && io.cfg_in(0x28).unwrap_or(0) & 0x10 != 0 {
-                return Err(tr!("主板固件锁住了风扇传感器接口（I/O space lock，华硕等主板常见）。解锁要改写芯片寄存器，这一版只读，所以先不读风扇转速"));
+                unlock_monitor(io, name)?;
+                p.unlocked = true;
             }
             io.0.call("ioctl_find_bars", &[], 0).map_err(|c| ring0::err_text(c))?;
             p.found = Some((Kind::Nuvoton, name, fans, base));
@@ -1060,7 +1131,7 @@ pub fn dump() -> String {
         for slot in 0..2u64 {
             match probe(&io, slot) {
                 Ok(p) => {
-                    r.push_str(&format!("slot {slot}: nuvoton_id={:04X?} ite_id={:04X?} found={:?} problem={:?}\n", p.nuvoton_id, p.ite_id, p.found.map(|f| (f.1, f.3)), p.problem));
+                    r.push_str(&format!("slot {slot}: nuvoton_id={:04X?} ite_id={:04X?} found={:?} problem={:?} unlocked={}\n", p.nuvoton_id, p.ite_id, p.found.map(|f| (f.1, f.3)), p.problem, p.unlocked));
                     let known = p.found.is_some() || p.problem.is_some();
                     if let Some((Kind::NuvotonEc, _, _, base)) = p.found {
                         // monitor channels 0x100–0x13F, fan RPM 0x140–0x15F, monitor sources 0x1A0–0x1BF,
@@ -1114,8 +1185,8 @@ pub fn dump() -> String {
 mod tests {
     use super::*;
 
-    /// Needs an elevated prompt and PawnIO; a board whose firmware locks the monitor (ASUS) reads only
-    /// while another tool such as HWiNFO has cleared the lock. Prints the board's readings and every
+    /// Needs an elevated prompt and PawnIO; on a board whose firmware locks the monitor (ASUS) this
+    /// clears the lock (`unlock_monitor`, logged). Prints the board's readings and every
     /// pin voltage five times, a second apart, to line up with that tool:
     /// cargo test --lib live_superio -- --ignored --nocapture
     #[test]
@@ -1351,5 +1422,20 @@ mod tests {
         assert_eq!((volt("VIN1"), volt("VIN0"), volt("VIN8"), volt("VIN7")), (Some(5.08), Some(12.0), Some(1.1011), Some(1.8138)));
         assert_eq!(t.iter().map(|x| (x.id.as_str(), x.celsius)).collect::<Vec<_>>(), [("SYSTIN", 41.0)]);
         assert_eq!(b.fans.iter().map(|f| f.0).collect::<Vec<_>>(), ["CPUFAN", "AUXFAN1"]);
+        // the X670E EXTREME (NCT6799D, 2026-12-20): pins Vcore 1.184, VIN2 1.032, VIN3 1.272,
+        // VIN7 1.224 V; SYSTIN 38 °C, 0x496 (HWiNFO's unnamed Temp9) 26 °C
+        let b = board_map("NCT6799D", "ASUSTeK COMPUTER INC.", "ROG CROSSHAIR X670E EXTREME").expect("board table");
+        let m = monitor(Kind::Nuvoton, "NCT6799D", Some(b));
+        let mut r = std::collections::HashMap::new();
+        for (reg, v) in [(0x480u16, 148u8), (0x48C, 129), (0x48D, 159), (0x48E, 153), (0x490, 38), (0x496, 26)] {
+            r.insert(reg, v);
+        }
+        let (v, t) = decode_monitor(&m, |g| r.get(&g).copied());
+        let volt = |id: &str| v.iter().find(|x| x.id == id).map(|x| (x.volts * 1e4).round() / 1e4);
+        // HWiNFO: Vcore 1.3143, 1.8V_ALW 1.8225, CPU VDDIO / MC 1.4119, 1.8V_RUN 1.8027
+        assert_eq!((volt("CPUVCORE"), volt("VIN2"), volt("VIN3"), volt("VIN7")), (Some(1.3142), Some(1.8225), Some(1.4119), Some(1.802)));
+        assert!(volt("VIN9").is_none());
+        assert_eq!(t.iter().map(|x| (x.id.as_str(), x.celsius)).collect::<Vec<_>>(), [("SYSTIN", 38.0)]);
+        assert_eq!(b.fans.iter().map(|f| f.0).collect::<Vec<_>>(), ["CPUFAN", "AUXFAN3"]);
     }
 }

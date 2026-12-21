@@ -136,7 +136,9 @@ pub struct UnchangedApp {
     /// when that was (local date)
     pub date: String,
     /// "google": not remembered from an install but seen at once (`take_google_updater`): winget's
-    /// version is the Google updater's on this PC, which keeps the program at `installed`
+    /// version is the Google updater's on this PC, which keeps the program at `installed`;
+    /// "deny": the downloaded manifest says winget can't upgrade it (`UpgradeBehavior: deny`), so
+    /// the installer wasn't run (`remember_skipped`)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kind: String,
 }
@@ -1847,11 +1849,21 @@ fn save_unchanged(list: &[UnchangedApp]) {
 
 /// Remember that installing `u` left the program at `now` (see `UnchangedApp`).
 fn remember_unchanged(u: &AppUpdate, now: &str) {
+    remember_as(u, now, "");
+}
+
+/// Remember an offer RigWise won't install, for `kind`'s reason ("deny": the manifest says winget
+/// can't upgrade it), shown as a note while winget lists that version.
+fn remember_skipped(u: &AppUpdate, kind: &str) {
+    remember_as(u, &u.installed, kind);
+}
+
+fn remember_as(u: &AppUpdate, now: &str, kind: &str) {
     let _g = UNCHANGED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = unchanged_list();
     list.retain(|x| !x.id.eq_ignore_ascii_case(&u.id));
     let name = u.name.strip_suffix(&format!(" {}", u.installed)).unwrap_or(&u.name).to_string();
-    list.push(UnchangedApp { id: u.id.clone(), name, available: u.available.clone(), installed: now.to_string(), date: chrono::Local::now().format("%Y-%m-%d").to_string(), kind: String::new() });
+    list.push(UnchangedApp { id: u.id.clone(), name, available: u.available.clone(), installed: now.to_string(), date: chrono::Local::now().format("%Y-%m-%d").to_string(), kind: kind.to_string() });
     save_unchanged(&list);
 }
 
@@ -1876,7 +1888,11 @@ fn split_unchanged(updates: &mut Vec<AppUpdate>, list: &[UnchangedApp]) -> (Vec<
     let keep: Vec<UnchangedApp> = list.iter().filter(|x| updates.iter().any(|u| u.id.eq_ignore_ascii_case(&x.id) && u.available == x.available)).cloned().collect();
     updates.retain(|u| {
         let Some(x) = keep.iter().find(|x| x.id.eq_ignore_ascii_case(&u.id)) else { return true };
-        log(&tr!("{name}：winget 的 {v} 之前装过一次（{date}），装完还是 {now}，不再提示这个版本", name = x.name.clone(), v = x.available.clone(), date = x.date.clone(), now = x.installed.clone()));
+        if x.kind == "deny" {
+            log(&tr!("{name}：winget 的 {v} 不能用 winget 更新（厂商的清单写明，{date} 试过），不再列出这个版本", name = x.name.clone(), v = x.available.clone(), date = x.date.clone()));
+        } else {
+            log(&tr!("{name}：winget 的 {v} 之前装过一次（{date}），装完还是 {now}，不再提示这个版本", name = x.name.clone(), v = x.available.clone(), date = x.date.clone(), now = x.installed.clone()));
+        }
         false
     });
     (keep.clone(), keep)
@@ -3029,6 +3045,19 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
                 return Prepared::done(res, work);
             }
         };
+        // The maker says this package can't be upgraded through winget (`UpgradeBehavior: deny`),
+        // and winget itself refuses: Corsair's iCUE web installer, run with its silent switch over
+        // 5.49.34, logged "Quiet mode installation currently doesn't support repair" and crashed
+        // with 0xC0000005 (9800X3D, 2026-12-20). Not run; remembered, so the next scans show a note
+        // instead of the offer while winget lists this version.
+        if inst.upgrade_behavior.eq_ignore_ascii_case("deny") {
+            res.message = tr!("厂商在 winget 清单里写明不能用 winget 更新这个软件（它的安装程序在已经装着旧版时不会静默更新），没有运行安装程序。请打开它，用它自己的更新功能，或从厂商官网下载安装程序");
+            log(&tr!("{id}：{message}", id = u.id, message = res.message));
+            remember_skipped(u, "deny");
+            rep.send(item, "error", &res.message);
+            let _ = fs::remove_dir_all(&work);
+            return Prepared::done(res, work);
+        }
         // (a) SHA-256 against the official manifest
         let hash = match verify::sha256_file(&inst.file) {
             Ok(h) if !inst.sha256.is_empty() && h == inst.sha256 => {
