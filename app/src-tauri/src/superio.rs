@@ -72,6 +72,8 @@ pub struct SuperIo {
     /// NCT668x: (source, register) of the voltage channels (only on MSI's NCT6687D, whose wiring was
     /// matched against HWiNFO; Linux nct6683 scales the internal rails differently elsewhere)
     ec_volts: Vec<(&'static str, u16)>,
+    /// the board's embedded controller on the other config port, read beside this chip (`SIDE_ECS`)
+    side: Option<SideEc>,
 }
 
 /// Chip IDs (register 0x20/0x21) of Nuvoton chips with the NCT6779D-style hardware monitor.
@@ -594,7 +596,9 @@ const BOARDS: &[BoardMap] = &[
             ("VIN0", "+5V", 3.0),
             ("VIN8", "+1.05V ALW", 1.0),
             ("3VSB", tk!("+3.3V 待机（3VSB）"), 2.0),
-            ("VBAT", tk!("主板电池（VBAT）"), 2.0),
+            // no VBAT: the firmware leaves this chip's battery monitor off (0x5D bit 0 clear after a
+            // restart, VBAT reads 0; HWiNFO sets the bit itself, 0x5D = 01 while it ran), and the
+            // board's NCT6686D measures it without a write (`SIDE_ECS`)
             ("VTT", "VTT", 2.0),
             ("VIN5", tk!("CPU SoC（VSOC）"), 2.0),
             ("VIN6", tk!("CPU MISC（VDD_MISC）"), 2.0),
@@ -658,6 +662,134 @@ const BOARDS: &[BoardMap] = &[
 fn board_map(chip: &str, maker: &str, product: &str) -> Option<&'static BoardMap> {
     let (maker, product) = (maker.to_uppercase(), product.trim().to_uppercase());
     BOARDS.iter().find(|b| b.chip == chip && maker.contains(b.maker) && b.products.contains(&product.as_str()))
+}
+
+/// A board whose Super I/O chip on the first config port has an NCT668x embedded controller beside
+/// it on the other port, and the EC's channels we show next to the Super I/O's readings. Only the
+/// boards listed here have their second port touched.
+struct SideEcMap {
+    /// upper-case part of the SMBIOS type-2 manufacturer
+    maker: &'static str,
+    /// SMBIOS type-2 product names, upper case
+    products: &'static [&'static str],
+    /// the Super I/O chip on the first port (`nuvoton_chip`'s name)
+    chip: &'static str,
+    /// the embedded controller expected on the other port (`nuvoton_ec_chip`'s name)
+    ec: &'static str,
+    /// temperature sources (MON_CFG low 7 bits) to show: (source, label)
+    temps: &'static [(u8, &'static str)],
+    /// voltage sources (`EC_VOLT_SRC` names) to show, as the pin reads: (source, label)
+    volts: &'static [(&'static str, &'static str)],
+}
+
+const SIDE_ECS: &[SideEcMap] = &[
+    // ASRock X670E Taichi Carrara (Ryzen 7 9800X3D, BIOS 3.50, 2026-12-21): an NCT6686D (chip ID
+    // 0xD441, EC at 0xA20, customer ID 0x1631, no fans in use) on config port 0x4E beside the
+    // NCT6796D-S on 0x2E. MON_CFG 0x1A0… = 38 08 09 76 66 67 68 69 6B 6C 6D, 00 × 5, then the same
+    // voltages again and 60–64. Read against HWiNFO 8.60 at the same time, every channel to the last
+    // digit: source 0x09 = HWiNFO "MOS" 51.0–52.0 °C; VBAT 3.296 V (HWiNFO 3.296; the NCT6796D-S's own
+    // battery input is off). Not shown: 0x38 = HWiNFO "SMBus TS0", the CPU's Tctl through SB-TSI (it
+    // followed Tctl from 67 to 95 °C and back under an 8-thread load, half a second behind and in whole
+    // degrees), 0x08 = HWiNFO "T14" (56 °C, the board temperature SYSTIN already gives), VCC / VSB /
+    // AVSB / VTT (the NCT6796D-S has them), and VIN0–VIN3 / VIN5–VIN7 / VIN16, which HWiNFO doesn't
+    // name either.
+    SideEcMap {
+        maker: "ASROCK",
+        products: &["X670E TAICHI CARRARA"],
+        chip: "NCT6796D-S",
+        ec: "NCT6686D",
+        temps: &[(0x09, tk!("供电模块（MOS）温度"))],
+        volts: &[("VBAT", tk!("主板电池（VBAT）"))],
+    },
+];
+
+fn side_ec_map(chip: &str, maker: &str, product: &str) -> Option<&'static SideEcMap> {
+    let (maker, product) = (maker.to_uppercase(), product.trim().to_uppercase());
+    SIDE_ECS.iter().find(|b| b.chip == chip && maker.contains(b.maker) && b.products.contains(&product.as_str()))
+}
+
+/// The side EC's channels to read from its 32 MON_CFG bytes: temperatures as (label, register),
+/// voltages as (source, label, register); the first channel a source sits on.
+fn side_channels(map: &SideEcMap, cfg: &[u8]) -> (Vec<(&'static str, u16)>, Vec<(&'static str, &'static str, u16)>) {
+    let reg = |src: u8| cfg.iter().take(EC_MONS as usize).position(|c| *c != 0xFF && *c & 0x7F == src).map(|i| EC_MON + 2 * i as u16);
+    let temps = map.temps.iter().filter_map(|(src, label)| Some((*label, reg(*src)?))).collect();
+    let volts = map
+        .volts
+        .iter()
+        .filter_map(|(name, label)| {
+            let src = EC_VOLT_SRC.iter().position(|s| s == name)? as u8 + 0x60;
+            Some((*name, *label, reg(src)?))
+        })
+        .collect();
+    (temps, volts)
+}
+
+/// A board's side EC as opened: an LpcIO instance of its own that stays on the other port.
+struct SideEc {
+    m: Module,
+    chip: &'static str,
+    base: u16,
+    temps: Vec<(&'static str, u16)>,
+    volts: Vec<(&'static str, &'static str, u16)>,
+}
+
+/// The EC a `SIDE_ECS` entry names, on the other config port; nothing when it isn't there or doesn't
+/// answer (the Super I/O chip is read as before).
+fn open_side_ec(map: &'static SideEcMap) -> Option<SideEc> {
+    let m = ring0::module_own(Mod::LpcIo).ok()?;
+    let (base, cfg) = {
+        let _l = BusLock::take(ring0::LOCK_ISA, 2000)?;
+        let io = Io(&m);
+        let p = probe(&io, 1).ok()?;
+        match p.found {
+            Some((Kind::NuvotonEc, name, _, base)) if name == map.ec => (base, (0..EC_MONS).map(|i| io.ec(base, EC_MON_CFG + i).unwrap_or(0xFF)).collect::<Vec<u8>>()),
+            f => {
+                crate::util::log(&tr!("主板的第二颗传感器芯片不是预期的 {want}（找到 {got}），只读第一颗", want = map.ec, got = f.map(|f| f.1).unwrap_or("-")));
+                return None;
+            }
+        }
+    };
+    if cfg.iter().all(|c| *c == 0xFF) {
+        crate::util::log(&tr!("{name}：硬件监控单元没有回应", name = map.ec));
+        return None;
+    }
+    let (temps, volts) = side_channels(map, &cfg);
+    Some(SideEc { m, chip: map.ec, base, temps, volts })
+}
+
+impl SideEc {
+    /// Its temperatures and voltages (the caller holds the bus lock), with ids of their own beside the
+    /// Super I/O's: "EC" + register for temperatures as on the EC boards, "EC_" + source for voltages.
+    fn read(&self) -> (Vec<Volt>, Vec<Temp>) {
+        let io = Io(&self.m);
+        let pair = |reg: u16| Some((io.ec(self.base, reg).ok()?, io.ec(self.base, reg + 1).ok()?));
+        let volts = self
+            .volts
+            .iter()
+            .filter_map(|(src, label, reg)| {
+                let (hi, lo) = pair(*reg)?;
+                let v = ec_volt(hi, lo);
+                (v > 0.05).then(|| Volt { id: format!("EC_{src}"), label: crate::i18n::t(label), volts: v, raw: false })
+            })
+            .collect();
+        let temps = self
+            .temps
+            .iter()
+            .filter_map(|(label, reg)| {
+                let (hi, lo) = pair(*reg)?;
+                Some(Temp { id: format!("EC{reg:03X}"), label: crate::i18n::t(label), celsius: ec_temp(hi, lo)? })
+            })
+            .collect();
+        (volts, temps)
+    }
+
+    /// Its monitor registers for the diagnostics file (the caller holds the bus lock).
+    fn dump(&self) -> String {
+        let io = Io(&self.m);
+        let regs = (0x100..0x140u16).chain(0x1A0..0x1C0).chain(0x602..0x604);
+        let line: Vec<String> = regs.map(|g| format!("{g:03X}={}", io.ec(self.base, g).map(|v| format!("{v:02X}")).unwrap_or("--".into()))).collect();
+        format!("side ec {} @ {:#X}: {}\n", self.chip, self.base, line.join(" "))
+    }
 }
 
 /// The inputs to read: the chip's generic list, narrowed and renamed by the board table.
@@ -944,7 +1076,7 @@ impl SuperIo {
                     };
                     drop(_l);
                     let mon = Monitor { gain: 0.0, volts: vec![], temps: vec![], vbat_gate: false };
-                    return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, fan_names: &[], mon, board: None, ec_temps, ec_volts });
+                    return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, fan_names: &[], mon, board: None, ec_temps, ec_volts, side: None });
                 }
                 // the vendor ID in the hardware monitor confirms we talk to the right thing
                 let ok = match kind {
@@ -973,7 +1105,8 @@ impl SuperIo {
                 let mon = monitor(kind, name, map);
                 let board = map.map(|_| format!("{maker} {product}").trim().to_string());
                 let fan_names = map.map(|b| b.fans).unwrap_or(&[]);
-                return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, fan_names, mon, board, ec_temps: vec![], ec_volts: vec![] });
+                let side = side_ec_map(name, &maker, &product).and_then(open_side_ec);
+                return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, fan_names, mon, board, ec_temps: vec![], ec_volts: vec![], side });
             }
             if let Some(e) = p.problem {
                 // a known chip that we may not read: don't go poking the second port as well
@@ -995,13 +1128,18 @@ impl SuperIo {
         let Some(_l) = BusLock::take(ring0::LOCK_ISA, 200) else { return Sample::default() };
         let io = Io(&self.m);
         let fans = self.read_fans(&io);
-        let (volts, temps) = if self.kind == Kind::NuvotonEc {
+        let (mut volts, mut temps) = if self.kind == Kind::NuvotonEc {
             self.ec_monitor(&io)
         } else {
             decode_monitor(&self.mon, |reg| io.hwm(self.kind, self.base, reg).ok())
         };
         if self.kind == Kind::Nuvoton {
             io.nuvoton_bank0(self.base);
+        }
+        if let Some(side) = &self.side {
+            let (v, t) = side.read();
+            volts.extend(v);
+            temps.extend(t);
         }
         Sample { fans, volts, temps }
     }
@@ -1146,6 +1284,11 @@ pub fn dump() -> String {
             let x = s.sample();
             r.push_str(&format!("chip {} board table {:?}\nfans {:?}\nvolts {:?}\ntemps {:?}\n", s.chip, s.board, x.fans, x.volts, x.temps));
             r.push_str(&format!("raw volts {:?}\n", s.raw_pins()));
+            if let Some(side) = &s.side {
+                if let Some(_l) = BusLock::take(ring0::LOCK_ISA, 2000) {
+                    r.push_str(&side.dump());
+                }
+            }
         }
         Err(e) => r.push_str(&format!("{e}\n")),
     }
@@ -1413,6 +1556,18 @@ mod tests {
         assert_eq!((volt("VIN1"), volt("VIN0"), volt("VTT")), (Some(11.88), Some(4.92), Some(1.808)));
         assert_eq!((volt("VIN5"), volt("VIN6"), volt("VIN3")), (Some(1.248), Some(1.136), Some(1.808)));
         assert!(volt("VIN7").is_none()); // HWiNFO's "DRAM", not the modules' voltage
+        assert!(volt("VBAT").is_none()); // off in this chip; the side EC measures it
         assert_eq!(t.iter().map(|x| (x.id.as_str(), x.celsius)).collect::<Vec<_>>(), [("SYSTIN", 55.0)]);
+        // its NCT6686D on the other port, MON_CFG as read there (2026-12-21)
+        let side = side_ec_map(chip, "ASRock", "X670E Taichi Carrara").expect("side EC table");
+        assert_eq!(side.ec, "NCT6686D");
+        assert!(side_ec_map(chip, "ASRock", "X670E Taichi OCF").is_none() && side_ec_map("NCT6799D", "ASRock", "X670E Taichi Carrara").is_none());
+        let mut cfg = vec![0x38u8, 0x08, 0x09, 0x76, 0x66, 0x67, 0x68, 0x69, 0x6B, 0x6C, 0x6D, 0, 0, 0, 0, 0];
+        cfg.extend([0x66, 0x67, 0x68, 0x6C, 0x6D, 0x76, 0x69, 0x6B, 0x60, 0x61, 0x62, 0x63, 0x64, 0, 0, 0]);
+        let (temps, volts) = side_channels(side, &cfg);
+        assert_eq!(temps.iter().map(|t| t.1).collect::<Vec<_>>(), [0x104]); // MOS on channel 2
+        assert_eq!(volts.iter().map(|v| (v.0, v.2)).collect::<Vec<_>>(), [("VBAT", 0x138)]); // channel 28
+        // VBAT there read 0xCE 0x00 = 3.296 V, as HWiNFO showed
+        assert_eq!(ec_volt(0xCE, 0x00), 3.296);
     }
 }

@@ -259,6 +259,19 @@ pub fn module(kind: Mod) -> Result<Arc<Module>, String> {
     r.map_err(|c| tr!("{m} 模块：{e}", m = kind.name(), e = err_text(c)))
 }
 
+/// A module instance of its own, not shared or cached, for state a module keeps per instance: LpcIO
+/// allows port I/O only to the ranges `ioctl_find_bars` found for the selected config port, so a
+/// board's second chip on the other port gets an instance that stays there (`superio::open_side_ec`).
+/// The holder drops it with the rest of its readings.
+pub fn module_own(kind: Mod) -> Result<Module, String> {
+    module(kind)?; // the same checks, and the driver takes this module on this PC at all
+    let err = |c| tr!("{m} 模块：{e}", m = kind.name(), e = err_text(c));
+    let h = open_device().map_err(err)?;
+    ioctl(&h, IOCTL_LOAD, kind.blob(), &mut []).map_err(err)?;
+    mark_active();
+    Ok(Module { h, lock: Mutex::new(()) })
+}
+
 /// Forget all loaded modules (before uninstalling the driver, or after the setting is turned off).
 pub fn close_all() {
     if let Ok(mut g) = MODS.lock() {
