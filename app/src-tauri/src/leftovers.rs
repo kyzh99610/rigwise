@@ -611,11 +611,9 @@ fn places(r: &Removed, inst: &Installed) -> Vec<Place> {
                 // the publisher's folder in the other roots, when the entry's publisher is that
                 // name: CCleaner 7 lived in `Program Files\Piriform\CCleaner 7`, and its Icarus
                 // updater kept 16.9 MB of logs in `ProgramData\Piriform` (9800X3D, 2026-12-20)
-                let vendor = rel.split('\\').next().unwrap_or("");
-                let others = inst.publishers.iter().any(|p| is_publisher_folder(vendor, p));
-                if is_publisher_folder(vendor, &r.publisher) && !others && !inst.taken(&vendor.to_lowercase()) {
+                if let Some(vendor) = vendor_of(p, &allowed, r, inst) {
                     for other in allowed.iter().filter(|o| norm(o) != norm(root)) {
-                        push_beside(Path::new(other).join(vendor), &mut out);
+                        push_beside(Path::new(other).join(&vendor), &mut out);
                     }
                 }
             }
@@ -634,6 +632,36 @@ fn places(r: &Removed, inst: &Installed) -> Vec<Place> {
             }
         }
     }
+    out
+}
+
+/// The publisher's folder name of an own folder `root\Vendor\Product` when the entry's publisher
+/// is that name and no installed program's publisher may be (`is_publisher_folder`).
+fn vendor_of(p: &Place, roots: &[String], r: &Removed, inst: &Installed) -> Option<String> {
+    let root = roots.iter().filter(|x| under(&p.norm, &norm(x))).max_by_key(|x| x.len())?;
+    let rel = p.shown.get(root.len()..)?.trim_matches('\\');
+    if rel.matches('\\').count() != 1 {
+        return None;
+    }
+    let vendor = rel.split('\\').next()?;
+    let others = inst.publishers.iter().any(|q| is_publisher_folder(vendor, q));
+    (is_publisher_folder(vendor, &r.publisher) && !others && !inst.taken(&vendor.to_lowercase())).then(|| vendor.to_string())
+}
+
+/// Names (lower case) that settings keys beside the program may carry, whether or not a folder of
+/// that name is left: the publisher's folder name and the name without its version. Before, they
+/// came only from folders found, so `HKLM\SOFTWARE\Piriform` dropped out of CCleaner 7's list as
+/// soon as `ProgramData\Piriform` was cleaned (9800X3D, 2026-12-20).
+fn beside_names(r: &Removed, inst: &Installed, pl: &[Place]) -> Vec<String> {
+    let (user_roots, machine_roots) = roots();
+    let allowed: Vec<String> = if r.scope != "machine" { user_roots } else { user_roots.into_iter().chain(machine_roots).collect() };
+    let mut out: Vec<String> = pl.iter().filter(|p| p.own).filter_map(|p| vendor_of(p, &allowed, r, inst)).map(|v| v.to_lowercase()).collect();
+    let bare = apps::name_family(&r.name);
+    if bare.chars().count() >= 4 && !inst.taken(&bare) {
+        out.push(bare);
+    }
+    out.sort();
+    out.dedup();
     out
 }
 
@@ -1271,7 +1299,12 @@ fn find(r: &Removed, inst: &Installed) -> Vec<Leftover> {
     if machine {
         f.services();
     }
-    let place_names: Vec<(String, u8)> = pl.iter().map(|p| (leaf(&p.norm).to_string(), p.lvl())).filter(|(n, _)| !n.is_empty()).collect();
+    let mut place_names: Vec<(String, u8)> = pl.iter().map(|p| (leaf(&p.norm).to_string(), p.lvl())).filter(|(n, _)| !n.is_empty()).collect();
+    for n in beside_names(r, inst, &pl) {
+        if !place_names.iter().any(|(p, _)| *p == n) {
+            place_names.push((n, 2));
+        }
+    }
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     f.classes(&hkcu, HKCU_NAME, r"Software\Classes");
     if machine {
@@ -2241,6 +2274,11 @@ mod tests {
         let _ = fs::remove_dir_all(format!(r"{la}\Programs\{vendor}"));
         let _ = fs::remove_dir_all(&vendor_twin);
         let _ = fs::remove_dir_all(&bare);
+        // the names stay for settings keys once those folders are gone (cleaned first)
+        let own_place = Place { norm: norm(&own), shown: own.clone(), own: true, std: true };
+        let names = beside_names(&r, &Installed::default(), std::slice::from_ref(&own_place));
+        assert_eq!(names, vec![product.to_lowercase(), vendor.to_lowercase()]);
+        assert_eq!(beside_names(&Removed { publisher: "Someone Else".into(), ..r.clone() }, &Installed::default(), &[own_place]), vec![product.to_lowercase()]);
         let has = |v: &[Place], d: &str| v.iter().any(|p| p.norm == norm(d) && !p.own);
         assert!(has(&found, &vendor_twin) && has(&found, &bare), "{found:?}");
         assert!(!has(&other_publisher, &vendor_twin) && has(&other_publisher, &bare));
