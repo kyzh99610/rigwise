@@ -238,19 +238,20 @@ fn notes_text(html: &str) -> String {
     out
 }
 
-/// The AGESA a release note says the BIOS was updated to: "Updated AGESA to ComboAM5 PI 1.3.0.1f
-/// PatchA" → "ComboAM5PI 1.3.0.1f". Only a line that names an AGESA update counts: ASUS appends
-/// "Starting from AGESA ComboAM5 PI 1.3.0.0, ECC-UDIMM memory speed will be limited …" to the notes
-/// of older BIOS versions too (ROG CROSSHAIR X670E EXTREME 3205 / 1.2.0.3f, read 2026-12-20), and a
-/// pre-release ("ComboAM5 PI_Pre1.3.0.0") is no version AMD lists. A patch on top ("Patch A") is
-/// left out: the version it patches is what AMD's bulletins compare.
+/// The AGESA a release note says the BIOS was updated to (tests' shorthand for `agesa_update`).
+#[cfg(test)]
 fn agesa_in_notes(notes: &str) -> Option<String> {
     agesa_update(notes).flatten()
 }
 
-/// `Some(Some(pi))`: the notes name the AGESA this BIOS updated to; `Some(None)`: they say the
-/// AGESA changed without a version AMD lists (a pre-release), so older notes no longer tell what
-/// runs; `None`: no AGESA update in these notes.
+/// What a release note says about the AGESA: "Updated AGESA to ComboAM5 PI 1.3.0.1f PatchA" →
+/// `Some(Some("ComboAM5PI 1.3.0.1f"))`. Only a line that names an AGESA update counts: ASUS appends
+/// "Starting from AGESA ComboAM5 PI 1.3.0.0, ECC-UDIMM memory speed will be limited …" to the notes
+/// of older BIOS versions too (ROG CROSSHAIR X670E EXTREME 3205 / 1.2.0.3f, read 2026-12-20). A
+/// patch on top ("Patch A") is left out: the version it patches is what AMD's bulletins compare.
+/// `Some(None)`: the AGESA changed to something AMD lists no version for (a pre-release, "ComboAM5
+/// PI_Pre1.3.0.0", or a version without its program), so older notes no longer tell what runs;
+/// `None`: no AGESA update in these notes.
 fn agesa_update(notes: &str) -> Option<Option<String>> {
     let mut changed = false;
     for line in notes.split(['\n', '|']) {
