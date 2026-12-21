@@ -579,8 +579,9 @@ const BOARDS: &[BoardMap] = &[
     // again, CPUTIN (46–47 °C) is no reading HWiNFO shows (its "CPU", 50–60 °C, followed the load),
     // and nothing is plugged into a T_SENSOR header. Fans in use: CPUFAN = HWiNFO "CPU" (1131 →
     // 1928 RPM while the fan sped up, in step), AUXFAN3 = its "Water Pump+ 1" (3132–3146 RPM). These
-    // readings were taken while HWiNFO ran; whether this BIOS locks the monitor I/O space without it,
-    // as the APEX's does, is unchecked.
+    // readings were taken while HWiNFO ran. Without it this BIOS locks the monitor I/O space as the
+    // APEX's does: after a restart, before HWiNFO was opened, live_superio found 0x28 bit 4 set and
+    // read nothing, with ASUS's AsusFanControlService running (it doesn't clear the lock).
     BoardMap {
         maker: "ASUS",
         products: &["ROG CROSSHAIR X670E EXTREME"],
