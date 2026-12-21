@@ -511,7 +511,11 @@ pub fn cpu(sm: &[Sm]) -> Cpu {
     };
     topology(&mut c);
     c.l3 = l3_domains(&c.name);
-    if c.l3.iter().any(|d| d.vcache) {
+    // the scheduler driver chooses between a CCD with the stacked cache and one without: on a
+    // single-CCD X3D every core has it, yet AMD's chipset package installs and runs the driver there
+    // too, with the dual-CCD defaults (9800X3D / ROG CROSSHAIR X670E EXTREME, 2026-12-20), and its
+    // "frequency cores in normal use, cache cores in Game Mode" described cores that don't exist
+    if c.l3.iter().any(|d| d.vcache) && c.l3.iter().any(|d| !d.vcache) {
         c.x3d = x3d_sched();
     }
     // base clock as the firmware reports it; CPUID leaf 16h is rewritten under Hyper-V / VBS
