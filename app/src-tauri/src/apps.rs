@@ -1589,9 +1589,18 @@ fn steam_managed(a: &InstalledApp) -> bool {
     a.key_name.to_lowercase().starts_with("steam app ")
 }
 
+/// A game a launcher installed whose entry names no folder of its own: `dir` then comes from its
+/// uninstaller, which is the launcher's ("C:\Program Files (x86)\Steam\steam.exe"
+/// steam://uninstall/3265070), so it is the launcher's folder, not the game's. On the 9800X3D
+/// (2026-12-20) "Steam App 3265070" (筑城记：中世纪, no InstallLocation) had Steam's folder, and
+/// the startup page said Steam's Run entry belonged to that game.
+pub(crate) fn borrowed_dir(a: &InstalledApp) -> bool {
+    a.location.trim().is_empty() && launcher_of(a).is_some()
+}
+
 /// An app name without its version numbers: "MariaDB 12.3 (x64)" → "mariadb (x64)". Keeps what
 /// tells products apart ("(x86)" / "(x64)", "Edge" / "Edge WebView2 Runtime").
-fn name_family(s: &str) -> String {
+pub(crate) fn name_family(s: &str) -> String {
     s.split_whitespace()
         .filter(|w| !w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.').split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())))
         .collect::<Vec<_>>()
@@ -3987,6 +3996,20 @@ fn install_checked(id: &str, inst: &InstallerInfo, rep: &Reporter, item: &str, w
 
 #[cfg(test)]
 mod tests {
+    /// A Steam game whose entry names no folder has Steam's folder as `dir` (its uninstaller is
+    /// steam.exe): that folder is borrowed, so it must not make the game the owner of Steam's files.
+    #[test]
+    fn a_launchers_game_without_a_folder_borrows_it() {
+        use super::{borrowed_dir, InstalledApp};
+        let steam_dir = r"C:\Program Files (x86)\Steam".to_string();
+        let game = InstalledApp { name: "筑城记：中世纪".into(), key_name: "Steam App 3265070".into(), dir: steam_dir.clone(), ..Default::default() };
+        assert!(borrowed_dir(&game));
+        let placed = InstalledApp { location: r"D:\SteamLibrary\steamapps\common\Reus".into(), dir: r"D:\SteamLibrary\steamapps\common\Reus".into(), ..game.clone() };
+        assert!(!borrowed_dir(&placed));
+        let steam = InstalledApp { name: "Steam".into(), key_name: "Steam".into(), publisher: "Valve Corporation".into(), dir: steam_dir, ..Default::default() };
+        assert!(!borrowed_dir(&steam));
+    }
+
     /// A first install's download and checks, without installing (read-only apart from the
     /// download, which is deleted): RIGWISE_NEW="<package id>=<signer>", default the Store's
     /// Samsung Magician; RIGWISE_NEW_SCOPE=machine|user picks that scope's installer.

@@ -19,10 +19,12 @@
 //! inside it (all of them only when the entry named no install folder): an uninstaller elsewhere is
 //! often shared (Adobe's `Common Files\Adobe\…\HDBox\Uninstaller.exe`). Folders directly under the
 //! usual roots whose name is the install folder's or starts with it (5 characters or more: Quark →
-//! QuarkUpdater) or is that name without its version numbers (`CCleaner 7` → `CCleaner`), and
-//! Vendor\Product twins of the install folder in the other roots are the places beside it, skipped
-//! when another installed program or publisher has that name or the name starts one of theirs
-//! (`%APPDATA%\Opera Software` also holds Opera GX). Folders the uninstaller itself queued for
+//! QuarkUpdater) or is that name without its version numbers (`CCleaner 7` → `CCleaner`),
+//! Vendor\Product twins of the install folder in the other roots, and there the Vendor folder
+//! itself when the entry's publisher is that name (`ProgramData\Piriform` beside
+//! `Program Files\Piriform\CCleaner 7`) are the places beside it (an empty one is not listed),
+//! skipped when another installed program or publisher has that name or the name starts one of
+//! theirs (`%APPDATA%\Opera Software` also holds Opera GX). Folders the uninstaller itself queued for
 //! deletion at the restart that will stay because they hold files it didn't queue (`queued`,
 //! CCleaner 7's `ProgramData\Piriform` with Icarus' logs) are its own folders too. A folder that holds or sits
 //! inside an installed program's folder is never a place: install folders, every entry's
@@ -572,6 +574,14 @@ fn places(r: &Removed, inst: &Installed) -> Vec<Place> {
     let is_root = |d: &str| user_roots.iter().chain(machine_roots.iter()).any(|x| norm(x) == d);
     let std_root = |n: &str| user_roots.iter().chain(machine_roots.iter()).any(|x| under(n, &norm(x)));
     let mut out: Vec<Place> = Vec::new();
+    // a folder beside the program's own that may hold its files, listed unticked
+    let push_beside = |path: PathBuf, out: &mut Vec<Place>| {
+        let shown = path.to_string_lossy().to_string();
+        let n = norm(&shown);
+        if path.is_dir() && !is_link(&path) && !apps::is_shared_dir(&shown) && !is_root(&n) && !inst.owns(&n) && !out.iter().any(|x| x.norm == n) {
+            out.push(Place { norm: n, shown, own: false, std: true });
+        }
+    };
     let install = if r.install.is_empty() { None } else { own_dir(&r.install).map(|i| norm(&i)) };
     for d in &r.dirs {
         let Some(shown) = own_dir(d) else { continue };
@@ -637,6 +647,14 @@ fn places(r: &Removed, inst: &Installed) -> Vec<Place> {
                         out.push(Place { norm: n, shown, own: false, std: true });
                     }
                 }
+                // the publisher's folder in the other roots, when the entry's publisher is that
+                // name: CCleaner 7 lived in `Program Files\Piriform\CCleaner 7`, and its Icarus
+                // updater kept 16.9 MB of logs in `ProgramData\Piriform` (9800X3D, 2026-12-20)
+                if let Some(vendor) = vendor_of(p, &allowed, r, inst) {
+                    for other in allowed.iter().filter(|o| norm(o) != norm(root)) {
+                        push_beside(Path::new(other).join(&vendor), &mut out);
+                    }
+                }
             }
         }
     }
@@ -650,6 +668,13 @@ fn places(r: &Removed, inst: &Installed) -> Vec<Place> {
         let Some(shown) = canon(d) else { continue };
         let n = norm(&shown);
         let path = Path::new(&shown);
+        // found beside it already (the publisher's folder): the uninstaller's own queue makes it the program's
+        if let Some(p) = out.iter_mut().find(|p| p.norm == n && !p.own) {
+            if !inst.taken(leaf(&n)) && !(user && !in_profile(&n)) {
+                p.own = true;
+            }
+            continue;
+        }
         if n.len() <= 3 || apps::is_shared_dir(&shown) || is_root(&n) || inst.owns(&n) || !path.is_dir() || is_link(path) || out.iter().any(|p| under(&n, &p.norm)) {
             continue;
         }
@@ -677,6 +702,44 @@ fn unversioned(name: &str) -> Option<String> {
     }
     let base = words.join(" ");
     (words.len() < n && base.chars().count() >= 4).then_some(base)
+}
+
+/// The publisher's folder name of an own folder `root\Vendor\Product` when the entry's publisher
+/// is that name and no installed program's publisher may be (`is_publisher_folder`).
+fn vendor_of(p: &Place, roots: &[String], r: &Removed, inst: &Installed) -> Option<String> {
+    let root = roots.iter().filter(|x| under(&p.norm, &norm(x))).max_by_key(|x| x.len())?;
+    let rel = p.shown.get(root.len()..)?.trim_matches('\\');
+    if rel.matches('\\').count() != 1 {
+        return None;
+    }
+    let vendor = rel.split('\\').next()?;
+    let others = inst.publishers.iter().any(|q| is_publisher_folder(vendor, q));
+    (is_publisher_folder(vendor, &r.publisher) && !others && !inst.taken(&vendor.to_lowercase())).then(|| vendor.to_string())
+}
+
+/// Names (lower case) that settings keys beside the program may carry, whether or not a folder of
+/// that name is left: the publisher's folder name and the name without its version. Before, they
+/// came only from folders found, so `HKLM\SOFTWARE\Piriform` dropped out of CCleaner 7's list as
+/// soon as `ProgramData\Piriform` was cleaned (9800X3D, 2026-12-20).
+fn beside_names(r: &Removed, inst: &Installed, pl: &[Place]) -> Vec<String> {
+    let (user_roots, machine_roots) = roots();
+    let allowed: Vec<String> = if r.scope != "machine" { user_roots } else { user_roots.into_iter().chain(machine_roots).collect() };
+    let mut out: Vec<String> = pl.iter().filter(|p| p.own).filter_map(|p| vendor_of(p, &allowed, r, inst)).map(|v| v.to_lowercase()).collect();
+    let bare = apps::name_family(&r.name);
+    if bare.chars().count() >= 4 && !inst.taken(&bare) {
+        out.push(bare);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// A folder named like the entry's publisher, whole words: "Piriform" for "Piriform" or
+/// "Piriform Software Ltd", never a big vendor that ships many programs (`SHARED_KEYS`).
+fn is_publisher_folder(folder: &str, publisher: &str) -> bool {
+    let f = folder.trim().to_lowercase();
+    let p = publisher.trim().to_lowercase();
+    f.chars().count() >= 4 && !SHARED_KEYS.contains(&f.as_str()) && (p == f || p.strip_prefix(&f).is_some_and(|rest| rest.starts_with(|c: char| !c.is_alphanumeric())))
 }
 
 // ------------------------------------------------------------------ finding
@@ -736,6 +799,7 @@ fn own_shape(k: &RegKey) -> bool {
 const SHARED_KEYS: &[&str] = &[
     "microsoft", "classes", "clients", "policies", "wow6432node", "registeredapplications", "appdatalow", "intel", "nvidia corporation", "amd", "google",
     "mozilla", "apple inc.", "oracle", "odbc", "khronos", "realtek", "logitech", "asus", "msi", "gigabyte", "valve", "adobe", "programs",
+    "samsung",
 ];
 
 /// Windows' own marshalers, which most programs' interfaces name as their proxy: PSOAInterface
@@ -1342,6 +1406,10 @@ fn find(r: &Removed, inst: &Installed) -> Vec<Leftover> {
             continue;
         }
         let (size, files) = util::dir_size(path);
+        // an empty folder beside it is nothing to clean (still a place for the keys named like it)
+        if !p.own && files == 0 {
+            continue;
+        }
         let id = hash(&format!("folder|folder|{}|", p.shown));
         let admin = !in_profile(&p.shown);
         let lvl = p.lvl();
@@ -1352,7 +1420,12 @@ fn find(r: &Removed, inst: &Installed) -> Vec<Leftover> {
     if machine {
         f.services();
     }
-    let place_names: Vec<(String, u8)> = pl.iter().map(|p| (leaf(&p.norm).to_string(), p.lvl())).filter(|(n, _)| !n.is_empty()).collect();
+    let mut place_names: Vec<(String, u8)> = pl.iter().map(|p| (leaf(&p.norm).to_string(), p.lvl())).filter(|(n, _)| !n.is_empty()).collect();
+    for n in beside_names(r, inst, &pl) {
+        if !place_names.iter().any(|(p, _)| *p == n) {
+            place_names.push((n, 2));
+        }
+    }
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     f.classes(&hkcu, HKCU_NAME, r"Software\Classes");
     if machine {
@@ -2097,6 +2170,8 @@ mod tests {
         let data = format!(r"{la}\{tag}");
         let upd = format!(r"{la}\{tag}Updater");
         fs::create_dir_all(&data).unwrap();
+        // an empty folder beside it is not listed
+        fs::write(format!(r"{data}\settings.json"), b"{}").unwrap();
         fs::create_dir_all(format!(r"{upd}\1.0")).unwrap();
         fs::write(format!(r"{upd}\1.0\updater.exe"), b"x").unwrap();
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
@@ -2324,6 +2399,8 @@ mod tests {
             fs::create_dir_all(d).unwrap();
         }
         fs::write(format!(r"{vendor}\Logs\a.log"), b"x").unwrap();
+        // an empty folder beside it is not listed
+        fs::write(format!(r"{old}\temp.bin"), b"x").unwrap();
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         hkcu.create_subkey(format!(r"Software\{tag}Vendor\Products")).unwrap().0.set_value("BN", &"1").unwrap();
         let r = Removed {
@@ -2364,7 +2441,7 @@ mod tests {
         assert_eq!(unversioned("CCleaner"), None);
         assert_eq!(unversioned("7"), None);
         let la = util::env("LOCALAPPDATA");
-        let tag = format!("RwVer{}", std::process::id());
+        let tag = format!("RwBare{}", std::process::id());
         let own = format!(r"{la}\Programs\Vendor{tag}\{tag} 7");
         let bare = format!(r"{la}\{tag}");
         let other = format!(r"{la}\{tag} Browser");

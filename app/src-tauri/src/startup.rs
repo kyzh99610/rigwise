@@ -188,7 +188,7 @@ fn fill_programs(v: &mut [Item]) {
     let apps = crate::apps::installed_apps();
     let mut owners: Vec<Owner> = apps
         .iter()
-        .filter(|a| !a.dir.is_empty() && !crate::apps::is_shared_dir(&a.dir))
+        .filter(|a| !a.dir.is_empty() && !crate::apps::is_shared_dir(&a.dir) && !crate::apps::borrowed_dir(a))
         .map(|a| Owner { dir: norm_path(&a.dir), name: a.name.clone(), shared: false })
         .chain(crate::apps::hidden_install_dirs().iter().map(|d| Owner { dir: norm_path(d), name: String::new(), shared: false }))
         .collect();
