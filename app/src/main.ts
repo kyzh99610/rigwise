@@ -1945,8 +1945,16 @@ const wuCount = () => S.drv?.system_updates.length ?? 0;
 const catIncomplete = () => !!S.cat && !S.catLoading && (S.cat.failed > 0 || !!S.cat.error);
 /** A driver that failed to install and that Windows Update no longer offers (the device got a newer
  *  driver, or Windows picked a better match): nothing is left to fix. Known once the driver scan is in. */
-const staleDriverFail = (f: Failing) =>
-  !f.kb && !f.store_app && !!S.drv && !S.drv.wu_error && !S.drv.wu_drivers.some((u) => u.title.trim().toLowerCase() === f.title.trim().toLowerCase());
+/** a Windows feature update's title, which names no KB in the history either ("Windows 11, version 26H2") */
+const featureUpdate = (title: string) => /^windows 1\d\s*[,，]\s*(version|版本)\s/i.test(title.trim());
+/** a failed update without a KB that Windows Update no longer offers: a driver that a newer or better one
+ *  replaced. Not one it still offers among the system updates, nor a feature update: the 9800X3D's 26H2
+ *  (2026-12-20, 0x80240034 twice) was called "this driver is no longer offered" while the list below it offered
+ *  KB5143579 */
+const staleDriverFail = (f: Failing) => {
+  const same = (title: string) => title.trim().toLowerCase() === f.title.trim().toLowerCase();
+  return !f.kb && !f.store_app && !featureUpdate(f.title) && !!S.drv && !S.drv.wu_error && !S.drv.wu_drivers.some((u) => same(u.title)) && !S.drv.system_updates.some((u) => same(u.title));
+};
 const failCount = () => S.wuHist?.failing.filter((f) => !f.store_app && !f.restart_pending && !staleDriverFail(f)).length ?? 0;
 const diskBad = () => S.disks?.disks.filter((d) => d.health === "bad").length ?? 0;
 const diskWarn = () => S.disks?.disks.filter((d) => d.health === "warn").length ?? 0;
