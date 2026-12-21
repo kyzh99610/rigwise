@@ -664,7 +664,8 @@ pub fn mark_reboot_needed(reason: &str) {
     log(&tr!("需要重启：{reason}", reason));
 }
 
-pub fn reboot_pending() -> bool {
+/// Windows' own servicing markers: Windows Update or CBS staged something that needs a restart.
+pub fn update_reboot_pending() -> bool {
     use winreg::enums::HKEY_LOCAL_MACHINE;
     use winreg::RegKey;
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
@@ -672,7 +673,11 @@ pub fn reboot_pending() -> bool {
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending",
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired",
     ];
-    if keys.iter().any(|k| hklm.open_subkey(k).is_ok()) || !devices_waiting_for_restart().is_empty() {
+    keys.iter().any(|k| hklm.open_subkey(k).is_ok())
+}
+
+pub fn reboot_pending() -> bool {
+    if update_reboot_pending() || !devices_waiting_for_restart().is_empty() {
         return true;
     }
     if let Ok(txt) = fs::read_to_string(flag_file()) {

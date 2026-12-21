@@ -376,6 +376,23 @@ fn check(key: &str, level: &str, title: &str, detail: impl Into<String>, fix: &s
     Check { key: key.into(), level: level.into(), title: title.into(), detail: detail.into(), fix: fix.into() }
 }
 
+/// Names of the devices waiting for a restart, each once (a headset is several device nodes with
+/// one name), at most three, with "…" when there are more.
+fn waiting_names(devs: &[(String, String)]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for (_, n) in devs {
+        let n = n.trim();
+        if !n.is_empty() && !names.iter().any(|x| x == n) {
+            names.push(n.to_string());
+        }
+    }
+    if names.len() > 3 {
+        names.truncate(3);
+        names.push("…".into());
+    }
+    names
+}
+
 /// (service, display name as a translation key, default start type: 2 auto / 3 manual)
 const SERVICES: &[(&str, &str, u32)] = &[
     ("wuauserv", tk!("Windows 更新"), 3),
@@ -495,7 +512,16 @@ pub fn health() -> Vec<Check> {
     }
     // reboot
     if system::reboot_pending() {
-        v.push(check("reboot", "warn", &tr!("有待完成的重启"), tr!("上一次的更新还等着重启。很多更新失败（如 0x80070BC9）都是因为没重启，建议先重启再装"), "reboot"));
+        // Only a device driver waiting (DN_NEED_RESTART) says nothing about an update: name the
+        // devices. On the 9800X3D (2026-12-20) the ROG DELTA S headset's new audio extensions were
+        // the only reason, and the old text blamed "the last update".
+        let devs = if system::update_reboot_pending() { Vec::new() } else { waiting_names(&system::devices_waiting_for_restart()) };
+        let text = if devs.is_empty() {
+            tr!("上一次的更新还等着重启。很多更新失败（如 0x80070BC9）都是因为没重启，建议先重启再装")
+        } else {
+            tr!("{names} 的驱动要重启电脑才生效。很多更新失败（如 0x80070BC9）都是因为没重启，建议先重启再装", names = devs.join(tr!("、").as_str()))
+        };
+        v.push(check("reboot", "warn", &tr!("有待完成的重启"), text, "reboot"));
     } else {
         v.push(check("reboot", "ok", &tr!("重启状态"), tr!("没有待完成的重启"), ""));
     }
@@ -1350,6 +1376,16 @@ pub fn fix_update(kb: &str, title: &str, code: u32, s: &Settings, rep: &Reporter
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_names_each_device_once() {
+        let d = |i: &str, n: &str| (i.to_string(), n.to_string());
+        let one = [d(r"USB\VID_0B05&PID_1A49&MI_00\9&1", "ROG DELTA S EVA EDITION"), d(r"USB\VID_0B05&PID_1A49&MI_05\9&2", "ROG DELTA S EVA EDITION")];
+        assert_eq!(waiting_names(&one), vec!["ROG DELTA S EVA EDITION"]);
+        let many = [d("a", "A"), d("b", "B"), d("c", ""), d("d", "C"), d("e", "D")];
+        assert_eq!(waiting_names(&many), vec!["A", "B", "C", "…"]);
+        assert!(waiting_names(&[]).is_empty());
+    }
 
     #[test]
     fn the_reset_reports_what_it_saw() {
