@@ -37,6 +37,8 @@ pub struct Display {
     pub osd_overclock: Option<u32>,
     /// G-SYNC / G-SYNC Compatible, for displays on an NVIDIA card (`nvapi::vrr`)
     pub vrr: Option<crate::nvapi::Vrr>,
+    /// AMD FreeSync, for displays on an AMD GPU (`adlx::freesync_of`)
+    pub freesync: Option<crate::adlx::FreeSync>,
     /// only for displays that support HDR
     pub hdr: Option<Hdr>,
 }
@@ -193,6 +195,12 @@ pub fn displays() -> Vec<Display> {
     paths.truncate(np as usize);
     modes.truncate(nm as usize);
     let gpus = adapters();
+    // ADLX's display list only when an AMD GPU drives a display (loading ADLX takes ~0.1 s)
+    let amd = if paths.iter().any(|p| gpus.iter().any(|g| g.0 == (p.targetInfo.adapterId.HighPart, p.targetInfo.adapterId.LowPart) && g.2 == "AMD")) {
+        crate::adlx::displays()
+    } else {
+        vec![]
+    };
     let mut out = vec![];
     for p in &paths {
         let t = &p.targetInfo;
@@ -230,8 +238,16 @@ pub fn displays() -> Vec<Display> {
         let (gpu, gpu_vendor) = gpus.iter().find(|g| g.0 == key).map(|g| (g.1.clone(), g.2.clone())).unwrap_or_default();
         let vrr = if gdi_ok && gpu_vendor == "NVIDIA" && !indirect { crate::nvapi::vrr(&wide(&sn.viewGdiDeviceName)) } else { None };
         let hdr = if indirect { None } else { hdr(t.adapterId, t.id) };
+        let name = if named { wide(&tn.monitorFriendlyDeviceName) } else { String::new() };
+        // the ADLX display on the same GPU (by PCI bus; any AMD GPU when the bus can't be read) and of the same name
+        let freesync = if gpu_vendor == "AMD" && !indirect && !amd.is_empty() {
+            let bus = crate::accel::pci_bus(t.adapterId);
+            crate::adlx::freesync_of(&amd, &name, |pnp| bus.is_none() || crate::pcie::bus_number(pnp) == bus)
+        } else {
+            None
+        };
         out.push(Display {
-            name: if named { wide(&tn.monitorFriendlyDeviceName) } else { String::new() },
+            name,
             connection: conn,
             displayport: tech == 10 || tech == 18,
             internal,
@@ -245,6 +261,7 @@ pub fn displays() -> Vec<Display> {
             gpu_vendor,
             osd_overclock: None,
             vrr,
+            freesync,
             hdr,
         });
     }

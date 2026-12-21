@@ -4174,7 +4174,7 @@ type Ring0Hw = {
   smu: PmInfo | null; smu_err: string; bclk?: { mhz: number; spread: number; samples: number } | null; bclk_err?: string;
 };
 type NpuInfo = { name: string; provider: string; driver_version: string; driver_date: string; device_id: string };
-type DisplayInfo = { name: string; connection: string; internal: boolean; indirect: boolean; primary: boolean; width: number; height: number; refresh: number; max_refresh: number; gpu: string; gpu_vendor: string; osd_overclock?: number | null; vrr?: { possible: boolean; on: boolean } | null; hdr?: { on: boolean; bits: number } | null };
+type DisplayInfo = { name: string; connection: string; internal: boolean; indirect: boolean; primary: boolean; width: number; height: number; refresh: number; max_refresh: number; gpu: string; gpu_vendor: string; osd_overclock?: number | null; vrr?: { possible: boolean; on: boolean } | null; freesync?: { supported: boolean; enabled: boolean } | null; hdr?: { on: boolean; bits: number } | null };
 /** one entry of the built-in list of maker-confirmed hardware / firmware defects (known.rs) */
 type Known = { id: string; state: "bad" | "fixed" | "ok" | "unknown" | "none"; area: string; title: string; device: string; detail: string; how: string[]; source: string; url: string };
 type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; batteries: Battery[]; ring0: Ring0Hw; known?: Known[]; bios: BiosFirmware; fan_tool?: string | null; nv_power?: { value: number; user_set: boolean; frame_cap: number; shader_cache_unlimited?: boolean; shader_cache_bytes?: number } | null };
@@ -4585,6 +4585,7 @@ function pageHardware() {
         ${kv(t("刷新率"), d.refresh ? `<span class="${low ? "warn-text" : ""}">${fx(d.refresh, d.refresh % 1 ? 2 : 0)} Hz</span>${d.max_refresh > Math.round(d.refresh) ? `<span class="muted small">${esc(t("（这个分辨率最高 {max} Hz）", { max: d.max_refresh }))}</span>` : ""}` : "")}
         ${d.osd_overclock ? kv(t("超频档"), esc(t("{oc} Hz（要先在显示器自己的菜单里打开）", { oc: d.osd_overclock }))) : ""}
         ${d.vrr?.possible ? kv("G-SYNC", esc(d.vrr.on ? t("已开启") : t("支持，现在没有在用"))) : ""}
+        ${d.freesync?.supported ? kv("FreeSync", esc(d.freesync.enabled ? t("已开启") : t("支持，没有打开"))) : ""}
         ${d.hdr ? kv("HDR", esc(d.hdr.on ? t("已开启（{n} 位色深）", { n: d.hdr.bits }) : t("支持，没有打开"))) : ""}
         ${kv(t("接口"), esc(d.connection))}
         ${kv(t("输出显卡"), esc(d.gpu))}</div></div>`;

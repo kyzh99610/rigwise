@@ -1460,6 +1460,22 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 &how,
             ));
         }
+        // AMD Software's per-display switch (adlx::FreeSync). ADLX calls a display supported only
+        // while the display offers variable refresh, so "not supported" may just be the monitor's own
+        // menu: that case gets no tip. Some VA panels flicker with it at low frame rates: info only.
+        if d.freesync.is_some_and(|f| f.supported && !f.enabled) {
+            t.push(tip(
+                "db063235",
+                "info",
+                &tr!("显示器"),
+                &tr!("{monitor} 支持 AMD FreeSync，但没有打开", monitor = shown(d)),
+                &tr!("FreeSync（可变刷新率）让显示器的刷新率跟着游戏帧率走：帧率低于刷新率时也不撕裂、不卡顿，不用开垂直同步。显示器和显卡都支持，只是 AMD Software 里这台显示器的开关关着。"),
+                &[
+                    &tr!("打开 AMD Software：Adrenalin Edition，点右上角的齿轮（设置）→ 显示，把这台显示器的“AMD FreeSync”打开"),
+                    &tr!("如果帧率低时画面闪烁（有些 VA 面板会这样），再关掉就好"),
+                ],
+            ));
+        }
     }
 
     // ---- board / firmware
@@ -2117,6 +2133,39 @@ mod tests {
         h.displays = vec![d];
         h.board.laptop = true;
         assert!(!super::tips(&h, false).iter().any(|x| x.title.contains("没接独立显卡")));
+    }
+
+    #[test]
+    fn freesync_switched_off() {
+        // the 9800X3D's 32M2V on its RX 9070 XT: AMD Software shows "AMD FreeSync Premium: Enabled"
+        let mut h = crate::hw::HwInfo::default();
+        h.os.build = "26300.10251".into();
+        let fs = |supported, enabled| Some(crate::adlx::FreeSync { supported, enabled });
+        let d = crate::display::Display {
+            name: "32M2V".into(),
+            connection: "DisplayPort".into(),
+            displayport: true,
+            width: 3840,
+            height: 2160,
+            refresh: 144.0,
+            max_refresh: 144,
+            gpu: "AMD Radeon RX 9070 XT".into(),
+            gpu_vendor: "AMD".into(),
+            freesync: fs(true, true),
+            ..Default::default()
+        };
+        let off = |h: &crate::hw::HwInfo| super::tips(h, false).into_iter().find(|x| x.id == "db063235");
+        h.displays = vec![d.clone()];
+        assert!(off(&h).is_none());
+        h.displays = vec![crate::display::Display { freesync: fs(true, false), ..d.clone() }];
+        let t = off(&h).expect("FreeSync tip");
+        assert_eq!((t.level.as_str(), t.title.as_str()), ("info", "32M2V 支持 AMD FreeSync，但没有打开"));
+        assert!(t.how[0].contains("AMD FreeSync") && t.how[0].contains("显示"));
+        // not offered (it may be off in the monitor's own menu) or unknown: nothing to say
+        for f in [fs(false, false), None] {
+            h.displays = vec![crate::display::Display { freesync: f, ..d.clone() }];
+            assert!(off(&h).is_none());
+        }
     }
 
     #[test]
