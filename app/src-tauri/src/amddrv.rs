@@ -302,6 +302,7 @@ fn result_for(o: &Offer) -> ItemResult {
         checks: vec![],
         action: None,
         blockers: vec![],
+        opened: vec![],
         cancelled: false,
     }
 }

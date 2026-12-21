@@ -324,6 +324,10 @@ pub struct ItemResult {
     /// them and try again (blockers.rs).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub blockers: Vec<crate::blockers::Blocker>,
+    /// Programs of the app that weren't running before the update and have a window now: the
+    /// installer opened them by itself. The window says so and offers to close them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub opened: Vec<crate::blockers::Blocker>,
     /// The user stopped it (停止) before its installer started: nothing was installed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cancelled: bool,
@@ -2938,9 +2942,19 @@ pub fn install(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
         let Prepared { res, work, .. } = p;
         Prepared::stopped(res, work, rep).res
     } else {
+        let (machine, user) = in_use_dirs(u, arp);
+        let before = crate::blockers::own_programs(&machine, &user);
+        let was_open = crate::blockers::take_closed_for_retry(&u.id);
         let stopped = if close { stop_own_services(u, arp, &p.msix_family, rep) } else { vec![] };
         let mut r = install_inner(u, arp, s, rep, p, &mut stop_batch);
         r.checks.splice(0..0, stopped);
+        if r.ok && r.blockers.is_empty() && !was_open {
+            r.opened = crate::blockers::opened_since(&u.id, &before, &machine, &user);
+            if !r.opened.is_empty() {
+                let apps = r.opened.iter().map(|b| format!("{} / {}", b.label, b.exe)).collect::<Vec<_>>().join(", ");
+                log(&tr!("{id}：更新前没开，装完后开着：{apps}", id = u.id, apps));
+            }
+        }
         r
     };
     // services blockers.rs stopped for this retry run again, whatever the outcome
@@ -2993,6 +3007,7 @@ pub fn skipped_after_timeout(u: &AppUpdate, rep: &Reporter) -> ItemResult {
         checks: vec![],
         action: None,
         blockers: vec![],
+        opened: vec![],
         cancelled: false,
     }
 }
@@ -3011,6 +3026,7 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
         checks: vec![],
         action: None,
         blockers: vec![],
+        opened: vec![],
         cancelled: false,
     };
     let item = u.id.as_str();
@@ -3682,6 +3698,7 @@ pub fn replace(u: &AppUpdate, arp: &InstalledApp, s: &Settings, rep: &Reporter) 
         checks: vec![],
         action: None,
         blockers: vec![],
+        opened: vec![],
         cancelled: false,
     };
     let item = u.id.as_str();

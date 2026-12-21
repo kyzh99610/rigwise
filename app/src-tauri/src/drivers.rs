@@ -1375,6 +1375,7 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
         checks: vec![],
         action: None,
         blockers: vec![],
+        opened: vec![],
         cancelled: false,
     };
     if !is_nvidia_version(&st.latest) {

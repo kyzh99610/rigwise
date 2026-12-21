@@ -27,8 +27,8 @@ type RelaunchApp = { id: string; name: string; running: string; staged: string; 
 type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; relaunch?: RelaunchApp[]; unchanged?: UnchangedApp[]; new_majors?: NewMajor[]; winget_error: string };
 // action: held back until the user decides (backend trust.rs): "signer" = the publisher changed (value: installer SHA-256),
 // "wait" = newer than the waiting time (value: version)
-type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait" | "replace"; value: string; same_kind?: string }; blockers?: Blocker[]; cancelled?: boolean };
-/** A running program of the old version that kept an update out (blockers.rs). */
+type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait" | "replace"; value: string; same_kind?: string }; blockers?: Blocker[]; opened?: Blocker[]; cancelled?: boolean };
+/** A running program of the old version that kept an update out, or one the installer opened by itself (blockers.rs). */
 type Blocker = { pid: number; created: number; exe: string; service: string; label: string };
 type DriverUpdate = { id: string; title: string; maker: string; class: string; category: string; date: string; size: number; size_text: string; older: boolean; current: string; absent: string; instead: string; instead_date: string };
 type WinUpdate = { id: string; title: string; kb: string; size: number; size_text: string; severity: string; category: string; optional: boolean; big: boolean; definitions: boolean; reboot: number };
@@ -525,9 +525,16 @@ function resultHtml(r: ItemResult, live?: Status) {
   const close = !live && !act && r.blockers?.length
     ? `<button class="btn sm" style="margin-top:6px" data-act="item-close" data-id="${esc(r.id)}" ${S.busy ? "disabled" : ""}>${esc(t("关闭这些程序并重试"))}</button>`
     : "";
-  return `<tr><td><div class="name">${esc(r.name)}</div><div class="meta">${esc(r.message)}${r.reboot ? ` · ${esc(t("需要重启"))}` : ""}</div>
+  const opened = !live && r.opened?.length ? r.opened : [];
+  const openedNote = opened.length
+    ? `<div class="meta">${esc(t("更新前没开，现在开着：{list}（多半是安装程序自己打开的）", { list: opened.map((b) => b.label).join(t("、")) }))}</div>`
+    : "";
+  const closeOpened = opened.length
+    ? `<button class="btn sm" style="margin-top:6px" data-act="item-close-opened" data-id="${esc(r.id)}" ${S.busy ? "disabled" : ""}>${esc(t("关闭它"))}</button>`
+    : "";
+  return `<tr><td><div class="name">${esc(r.name)}</div><div class="meta">${esc(r.message)}${r.reboot ? ` · ${esc(t("需要重启"))}` : ""}</div>${openedNote}
     ${checksHtml(r.checks)}</td>
-    <td style="width:170px">${tag}${close}</td></tr>`;
+    <td style="width:170px">${tag}${close}${closeOpened}</td></tr>`;
 }
 
 function toast(msg: string, kind: "ok" | "bad" | "" = "") {
@@ -1443,6 +1450,37 @@ async function closeAndRetry(id: string) {
   // the retry starts the services again when it runs (apps::update_one); when it couldn't run
   // (an error before the install), nothing else would until the next restart
   await invoke("restart_blocked_services", { id }).catch(() => undefined);
+}
+
+/** 关闭它: the installer opened the app by itself after a silent update. Asked first, because the
+ *  user may be using it by now and what doesn't exit within 10 s is ended. */
+async function closeOpened(id: string) {
+  const r0 = S.appResults.find((x) => x.id === id);
+  const list = r0?.opened ?? [];
+  if (!r0 || !list.length) return;
+  const r = await modal({
+    title: t("关闭 {name}？", { name: r0.name }),
+    body: t("要关闭的程序：\n{list}\n\n机灵会先请它正常退出（没保存的内容请先保存），10 秒后还没退出的会被强行结束。", {
+      list: list.map((b) => "· " + (b.label === b.exe ? b.exe : t("{name}（{exe}）", { name: b.label, exe: b.exe }))).join("\n"),
+    }),
+    ok: t("关闭它"),
+  });
+  if (r !== "ok" || S.busy) return;
+  S.busy = t("关闭软件");
+  render();
+  try {
+    const rep = await invoke<{ closed: string[]; failed: string[] }>("close_opened", { id, programs: list });
+    if (rep.failed.length) toast(t("这些没能关闭：{list}", { list: rep.failed.join(t("；")) }), "bad");
+    else {
+      r0.opened = [];
+      toast(t("已关闭 {name}", { name: r0.name }), "ok");
+    }
+  } catch (e) {
+    toast(errText(e), "bad");
+  } finally {
+    S.busy = null;
+    render();
+  }
 }
 
 /** `only`: install just this catalog driver (the button on a device card); `vendorId`: just the
@@ -4049,6 +4087,7 @@ document.addEventListener("click", async (ev) => {
     case "item-allow": void allowHeldUpdate(id, el.dataset.kind ?? "", el.dataset.value ?? ""); break;
     case "item-pin": void pinUpdate(id, el.dataset.value ?? ""); break;
     case "item-close": void closeAndRetry(id); break;
+    case "item-close-opened": void closeOpened(id); break;
     case "stop-app": void stopApp(id); break;
     case "ignore-registry": {
       const ids = (S.reg ?? []).filter((i) => S.regSel.has(i.id)).map((i) => i.id);

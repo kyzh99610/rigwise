@@ -359,7 +359,22 @@ async fn close_blockers(state: State<'_, AppState>, id: String, blockers: Vec<bl
     util::log(&tr!("用户确认：关闭 {id} 旧版本还在运行的程序（{apps}），然后重新安装", id, apps));
     blocking(move || {
         let _g = guard;
+        blockers::mark_closed_for_retry(&id);
         blockers::close(&id, &blockers)
+    })
+    .await
+}
+
+/// The user's click on 关闭它: close the programs an app's installer opened by itself
+/// (blockers::opened_since).
+#[tauri::command]
+async fn close_opened(state: State<'_, AppState>, id: String, programs: Vec<blockers::Blocker>) -> Result<blockers::CloseReport, String> {
+    let guard = begin(&state, tr!("关闭软件"))?;
+    let apps = programs.iter().map(|b| b.label.as_str()).collect::<Vec<_>>().join(", ");
+    util::log(&tr!("用户确认：关闭 {id} 更新后自己打开的程序（{apps}）", id, apps));
+    blocking(move || {
+        let _g = guard;
+        blockers::close(&id, &programs)
     })
     .await
 }
@@ -1971,6 +1986,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             approve_install,
             close_blockers,
+            close_opened,
             restart_blocked_services,
             update_status,
             update_check,
