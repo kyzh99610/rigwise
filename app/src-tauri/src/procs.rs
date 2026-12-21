@@ -307,6 +307,29 @@ pub fn exe_names() -> Vec<String> {
     names
 }
 
+/// Does some process run `exe` (a full path)? A process of that file name whose path can't be read
+/// counts as running it.
+pub fn runs(exe: &std::path::Path) -> bool {
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    let Some(name) = exe.file_name().map(|n| n.to_string_lossy().to_lowercase()) else { return false };
+    let want = exe.to_string_lossy().replace('/', "\\").to_lowercase();
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else { return true };
+    let snap = Owned(snap);
+    let mut pe = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut more = unsafe { Process32FirstW(snap.0, &mut pe) }.is_ok();
+    while more {
+        let w = &pe.szExeFile;
+        if String::from_utf16_lossy(&w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())]).to_lowercase() == name {
+            let p = image_path(pe.th32ProcessID).to_lowercase();
+            if p.is_empty() || p == want {
+                return true;
+            }
+        }
+        more = unsafe { Process32NextW(snap.0, &mut pe) }.is_ok();
+    }
+    false
+}
+
 /// Running programs (exe name without ".exe") that run an exe or have a DLL loaded from one of
 /// `dirs`: an installer that has to replace those files fails while they are loaded. Processes we
 /// may not open (protected ones, or elevated ones when we are not) are not seen. Our own process
@@ -369,6 +392,16 @@ mod tests {
         let me = std::env::current_exe().unwrap();
         let stem = me.file_stem().unwrap().to_string_lossy().to_lowercase();
         assert!(super::exe_names().contains(&stem));
+    }
+
+    #[test]
+    fn runs_by_full_path() {
+        let me = std::env::current_exe().unwrap();
+        assert!(super::runs(&me));
+        // the same file name in another folder: a Chrome Beta beside a running Chrome
+        let other = std::env::temp_dir().join("rigwise-not-here").join(me.file_name().unwrap());
+        assert!(!super::runs(&other));
+        assert!(!super::runs(std::path::Path::new(r"C:\nothing-runs-this-rigwise-test.exe")));
     }
 
     #[test]

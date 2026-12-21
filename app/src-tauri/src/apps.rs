@@ -158,6 +158,10 @@ pub struct RelaunchApp {
     pub name: String,
     pub running: String,
     pub staged: String,
+    /// the old exe runs now. Not open: the next start swaps in the new one by itself. The 9800X3D
+    /// restarted with Chrome open (2026-12-21), so new_chrome.exe .113 still waited beside .109
+    /// with no Chrome running, and the note said to close the open browser's windows.
+    pub open: bool,
 }
 
 /// Chromium browsers can't replace their exe while it runs: an update installed then (by their own
@@ -198,8 +202,9 @@ fn browser_waiting_in(entry: &(&str, &str, &str, &str)) -> Option<RelaunchApp> {
     let mut bases: Vec<String> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].iter().map(|k| util::env(k)).filter(|b| !b.is_empty()).collect();
     bases.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     bases.iter().find_map(|b| {
-        let (running, staged) = staged_beside(&Path::new(b).join(folder), exe, exe_version)?;
-        Some(RelaunchApp { id: id.into(), name: name.into(), running, staged })
+        let dir = Path::new(b).join(folder);
+        let (running, staged) = staged_beside(&dir, exe, exe_version)?;
+        Some(RelaunchApp { id: id.into(), name: name.into(), running, staged, open: crate::procs::runs(&dir.join(exe)) })
     })
 }
 
@@ -1868,7 +1873,11 @@ pub fn scan(settings: &Settings) -> AppScan {
     trust::note_offered(&updates);
     let relaunch = browsers_waiting();
     for b in &relaunch {
-        log(&tr!("{name}：新版本 {staged} 已经装好，开着的还是 {running}，关掉再打开后换上", name = b.name, staged = b.staged, running = b.running));
+        log(&if b.open {
+            tr!("{name}：新版本 {staged} 已经装好，开着的还是 {running}，关掉再打开后换上", name = b.name, staged = b.staged, running = b.running)
+        } else {
+            tr!("{name}：新版本 {staged} 已经装好，{name} 没开着，下次打开时换下 {running}", name = b.name, staged = b.staged, running = b.running)
+        });
     }
     log(&tr!("软件扫描：已安装 {installed} 个，可更新 {n} 个", installed = installed.len(), n = updates.len()));
     AppScan { installed, updates, staged, relaunch, unchanged, new_majors: majors, winget_error }
@@ -3482,9 +3491,12 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
     }
     // a browser that stayed open runs the old version until it is opened again
     let waiting = if res.verified { browser_waits(&u.id) } else { None };
-    if let Some(b) = &waiting {
+    if let Some(b) = waiting.as_ref().filter(|b| b.open) {
         log(&tr!("{name}：新版本 {staged} 已经装好，开着的还是 {running}，关掉再打开后换上", name = b.name, staged = b.staged, running = b.running));
         res.checks.push(tr!("ℹ {name} 还开着，用的仍是旧版本 {old}：新版本 {v} 已经放在旁边，关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”）才会换上", name = u.name, old = b.running, v = b.staged));
+    } else if let Some(b) = &waiting {
+        log(&tr!("{name}：新版本 {staged} 已经装好，{name} 没开着，下次打开时换下 {running}", name = b.name, staged = b.staged, running = b.running));
+        res.checks.push(tr!("ℹ 新版本 {v} 已经放在旧版本 {old} 旁边，下次打开 {name} 时自动换上", name = u.name, old = b.running, v = b.staged));
     }
     // the old version may have finished downloading the same version after `clear_stale_staged`
     // ran and before the installer closed it; the new version, already started by the installer,

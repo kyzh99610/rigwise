@@ -23,7 +23,7 @@ type UnchangedApp = { id: string; name: string; available: string; installed: st
 /** apps.rs `NewMajor`: a newer major version winget keeps as its own package (Python 3.15 next to 3.14). */
 type NewMajor = { id: string; family: string; name: string; version: string; series: string; old_series: string; old_name: string; old_version: string; scope: string; x86: boolean; key_name: string };
 // relaunch: browsers whose new version is installed but runs only once they are opened again
-type RelaunchApp = { id: string; name: string; running: string; staged: string };
+type RelaunchApp = { id: string; name: string; running: string; staged: string; open: boolean };
 type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; relaunch?: RelaunchApp[]; unchanged?: UnchangedApp[]; new_majors?: NewMajor[]; winget_error: string };
 // action: held back until the user decides (backend trust.rs): "signer" = the publisher changed (value: installer SHA-256),
 // "wait" = newer than the waiting time (value: version)
@@ -2331,7 +2331,10 @@ function pageApps() {
       : t("{name}：winget 写着有新版本 {available}，但 {date} 装过一次以后还是 {installed}：它的安装程序装上的总是厂商现在的版本，也就是已经装着的这个，winget 的版本号不是这个软件自己的。所以没有列在上面，winget 的版本号变了会再提示。", { name: x.name, available: x.available, date: x.date, installed: x.installed }))}</div>`;
   for (const m of a.new_majors ?? []) h += newMajorHtml(m);
   for (const x of a.relaunch ?? [])
-    h += `<div class="note info">${esc(t("{name} 的新版本 {staged} 已经装好，但开着的还是 {running}：关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”），才会用上新版本。", { name: x.name, staged: x.staged, running: x.running }))}</div>`;
+    // not open: Chrome closed by a restart before it swapped in new_chrome.exe (9800X3D, 2026-12-21)
+    h += `<div class="note info">${esc(x.open
+      ? t("{name} 的新版本 {staged} 已经装好，但开着的还是 {running}：关掉 {name} 的所有窗口再打开（或在它的“关于”页点“重新启动”），才会用上新版本。", { name: x.name, staged: x.staged, running: x.running })
+      : t("{name} 的新版本 {staged} 已经装好，下次打开 {name} 时会自动换下旧版本 {running}，不用做别的。", { name: x.name, staged: x.staged, running: x.running }))}</div>`;
   for (const x of a.staged ?? [])
     // App Installer is winget itself, which RigWise keeps using: there is nothing to "close". The Store
     // staged 1.30.320 for it while winget offered 1.29.380, which Windows refused (9800X3D, 2026-12-21)
