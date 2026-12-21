@@ -1282,12 +1282,24 @@ fn firmware_state(pkgs: &[FwPkg], cur: Option<&Current>, bios_version: &str, bio
     }
 }
 
+/// "00000000-0000-0000-0000-000000000000"
+fn nil_guid(g: &str) -> bool {
+    g.chars().all(|c| c == '0' || c == '-')
+}
+
 /// The system firmware packages the catalog has for this PC's ESRT GUID, newest first. Searched by
 /// the bare GUID: a search for "UEFI\RES_{GUID}" finds nothing even for a package whose detail page
 /// lists exactly that ID (MSI laptop firmware {1822d7f8-…}: nine packages by GUID, 2026-12-17).
 /// Desktop boards are usually not there at all (MSI B850M POWER: no result for its GUID).
 fn firmware_offer(client: &Http, gate: &Gate, detail: &dyn Fn(&str) -> Option<Detail>, os: &Os) -> Option<FirmwareOffer> {
     let e = crate::bios::esrt_system()?;
+    // A nil GUID names no firmware: ASRock's X670E Taichi Carrara (BIOS 3.50) lists its system
+    // firmware as {00000000-0000-0000-0000-000000000000}, and the search for it found CHUWI tablet
+    // firmware listing the same ID, shown as this PC's BIOS package (2026-12-20)
+    if nil_guid(&e.guid) {
+        log("  BIOS: the ESRT gives a nil GUID, no catalog lookup");
+        return None;
+    }
     let (rows, _) = search(client, &e.guid, gate).ok()?;
     let id = format!("uefi\\res_{{{}}}", e.guid);
     let with_rev = format!("{id}&");
@@ -2201,6 +2213,14 @@ fn offer_is_older(c: &Current, version: &str, date: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nil_esrt_guid_is_not_looked_up() {
+        // ASRock X670E Taichi Carrara's system firmware entry
+        assert!(super::nil_guid("00000000-0000-0000-0000-000000000000"));
+        // the MSI laptop firmware the live test searches for
+        assert!(!super::nil_guid("1822d7f8-0b9c-4ab2-9d53-1a1f8d2c8e10"));
+    }
+
     #[test]
     fn windows_update_covers_older_catalog_package() {
         use super::*;
