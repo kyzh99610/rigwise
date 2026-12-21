@@ -1472,6 +1472,7 @@ async function installDrivers(only?: string, vendorId?: string) {
     const got = new Set(out.results.map((x) => x.id));
     const gone = out.confirm ? [] : all.filter((id) => !got.has(id));
     out.results.push(...gone.map((id) => ({ id, name: names[id] ?? id, ok: false, verified: false, reboot: false, message: t("这一项在最新的扫描结果里已经没有了，没有安装。请重新扫描后再选"), checks: [] as string[] })));
+    namedByScan(out.results, names);
     S.drvResults = out.results;
     S.drvNote = out.restore_point;
     // installed catalog drivers leave the list and the device cards now, not after the rescan
@@ -1489,6 +1490,13 @@ async function installDrivers(only?: string, vendorId?: string) {
     if (ok && H.hw) void loadHw();
   }
   await refreshReboot();
+}
+
+/** A Windows Update result the backend could name only by its id (the update had left the
+ *  install-time search and the local database: 9800X3D, 2026-12-21, Microsoft's
+ *  AudioProcessingObject driver 1.0.4.55794 showed as "702e6ed7-4f31-…") gets the scan's title. */
+function namedByScan(results: { id: string; name: string }[], names: Record<string, string>) {
+  for (const r of results) if (r.name === r.id && names[r.id]) r.name = names[r.id];
 }
 
 async function cleanJunk() {
@@ -1664,6 +1672,7 @@ async function installWinUpdates() {
   );
   S.wuStatus = {};
   if (out) {
+    namedByScan(out.results, Object.fromEntries(list.map((u) => [u.id, u.title])));
     S.wuResults = out.results;
     S.wuNote = out.restore_point;
     const ok = out.results.filter((x) => x.ok).length;
