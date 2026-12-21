@@ -303,10 +303,24 @@ fn scan_app_paths(out: &mut Vec<RegIssue>) {
                 continue;
             }
             if let PathState::Missing(m) = check_command(&exe, wow) {
+                if h == HKEY_LOCAL_MACHINE && windows_own(&m, &util::windir()) {
+                    continue;
+                }
                 out.push(issue("app_paths", format!("{}\\{}\\{}", hive_name(h), path, name), None, name, m));
             }
         }
     }
+}
+
+/// A machine-wide entry for a program inside the Windows folder (not its Temp) is Windows' own:
+/// 26H2 registers `ShellMcpServers.Packaging.exe` under App Paths in `SystemApps\MicrosoftWindows.
+/// Client.Core_…`, where the exe isn't (it is only in WinSxS; 9800X3D, 2026-12-21). Servicing owns
+/// such entries and may bring the file later, so they are left alone even when the file is missing.
+fn windows_own(missing: &str, windir: &str) -> bool {
+    let p = missing.trim().trim_matches('"').to_ascii_lowercase().replace('/', "\\");
+    let w = windir.trim_end_matches('\\').to_ascii_lowercase();
+    let inside = |d: &str| p.len() > d.len() && p.starts_with(d) && p.as_bytes()[d.len()] == b'\\';
+    inside(&w) && !inside(&format!("{w}\\temp"))
 }
 
 fn scan_applications(out: &mut Vec<RegIssue>) {
@@ -1178,6 +1192,16 @@ mod tests {
         assert_eq!(program_of("MsiExec.exe /X{1234}"), None);
         assert_eq!(program_of("ctfmon.exe"), None);
         assert_eq!(program_of("some thing without extension"), None);
+    }
+
+    #[test]
+    fn windows_own_app_paths_stay() {
+        let w = r"C:\WINDOWS";
+        assert!(windows_own(r"C:\WINDOWS\SystemApps\MicrosoftWindows.Client.Core_cw5n1h2txyewy\ShellMcpServers.Packaging.exe", w));
+        assert!(windows_own(r"c:\windows\system32\foo.exe", w));
+        assert!(!windows_own(r"C:\Windows\Temp\setup\x.exe", w));
+        assert!(!windows_own(r"C:\WindowsApps\x.exe", w));
+        assert!(!windows_own(r"C:\Program Files\App\a.exe", w));
     }
 
     #[test]

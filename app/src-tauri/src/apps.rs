@@ -136,7 +136,10 @@ pub struct UnchangedApp {
     /// when that was (local date)
     pub date: String,
     /// "google": not remembered from an install but seen at once (`take_google_updater`): winget's
-    /// version is the Google updater's on this PC, which keeps the program at `installed`
+    /// version is the Google updater's on this PC, which keeps the program at `installed`;
+    /// "unknown": the program has no version winget can read, before the install or after it
+    /// (OpenAL: its uninstall entry has no DisplayVersion, 9800X3D, 2026-12-21), so winget with
+    /// --include-unknown lists it at every scan and no install changes that
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kind: String,
 }
@@ -158,6 +161,10 @@ pub struct RelaunchApp {
     pub name: String,
     pub running: String,
     pub staged: String,
+    /// whether the browser is open now: when it isn't, its next start swaps the exe in (9800X3D,
+    /// 2026-12-21: after a restart Chrome wasn't running, new_chrome.exe .113 still waited beside
+    /// chrome.exe .108 from 12-16, and the note said "the open one is still .108")
+    pub open: bool,
 }
 
 /// Chromium browsers can't replace their exe while it runs: an update installed then (by their own
@@ -198,8 +205,9 @@ fn browser_waiting_in(entry: &(&str, &str, &str, &str)) -> Option<RelaunchApp> {
     let mut bases: Vec<String> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].iter().map(|k| util::env(k)).filter(|b| !b.is_empty()).collect();
     bases.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     bases.iter().find_map(|b| {
-        let (running, staged) = staged_beside(&Path::new(b).join(folder), exe, exe_version)?;
-        Some(RelaunchApp { id: id.into(), name: name.into(), running, staged })
+        let dir = Path::new(b).join(folder);
+        let (running, staged) = staged_beside(&dir, exe, exe_version)?;
+        Some(RelaunchApp { id: id.into(), name: name.into(), running, staged, open: crate::procs::runs_exe(&dir.join(exe)) })
     })
 }
 
@@ -1846,12 +1854,12 @@ fn save_unchanged(list: &[UnchangedApp]) {
 }
 
 /// Remember that installing `u` left the program at `now` (see `UnchangedApp`).
-fn remember_unchanged(u: &AppUpdate, now: &str) {
+fn remember_unchanged(u: &AppUpdate, now: &str, kind: &str) {
     let _g = UNCHANGED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = unchanged_list();
     list.retain(|x| !x.id.eq_ignore_ascii_case(&u.id));
     let name = u.name.strip_suffix(&format!(" {}", u.installed)).unwrap_or(&u.name).to_string();
-    list.push(UnchangedApp { id: u.id.clone(), name, available: u.available.clone(), installed: now.to_string(), date: chrono::Local::now().format("%Y-%m-%d").to_string(), kind: String::new() });
+    list.push(UnchangedApp { id: u.id.clone(), name, available: u.available.clone(), installed: now.to_string(), date: chrono::Local::now().format("%Y-%m-%d").to_string(), kind: kind.into() });
     save_unchanged(&list);
 }
 
@@ -3417,8 +3425,15 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
                 // kept its version: what it serves is what is already here (see `UnchangedApp`).
                 // Not Visual Studio, whose installer may still be finishing in the background.
                 let unchanged = res.blockers.is_empty() && unversioned && same_version(&v, &u.installed) && !is_vs_installer(&u.id);
-                unconfirmed = if unchanged {
-                    remember_unchanged(u, &v);
+                // no version to read before or after (see `UnchangedApp.kind` "unknown"): winget
+                // would offer it again at every scan, whatever the installer did
+                let no_version = res.blockers.is_empty() && u.installed.eq_ignore_ascii_case("unknown") && v.eq_ignore_ascii_case("unknown");
+                unconfirmed = if no_version {
+                    remember_unchanged(u, &v, "unknown");
+                    log(&tr!("{id}：这个软件没有登记版本号，安装程序已运行完，以后不再提示 winget 的 {new}", id = u.id, new = u.available));
+                    tr!("安装程序已经运行完，但这个软件在 Windows 里没有登记版本号，没法确认装上的是不是 {new}，winget 也没法比较版本，所以每次扫描都会列出它。以后不再提示这个版本，winget 的版本号变了再提示", new = u.available)
+                } else if unchanged {
+                    remember_unchanged(u, &v, "");
                     log(&tr!("{id}：安装程序从不带版本号的地址下载，装完版本没变（{v}），以后不再提示 winget 的 {new}", id = u.id, v = v.clone(), new = u.available));
                     tr!("安装程序已经运行完，版本还是 {v}：它的下载地址不带版本号，装上的总是厂商现在的版本，也就是这台电脑上已经有的这个。winget 写的 {new} 多半不是这个软件自己的版本号（比如是安装器的）。以后不再提示这个版本，winget 的版本号变了再提示", v, new = u.available)
                 } else if res.blockers.is_empty() {

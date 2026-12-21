@@ -307,6 +307,29 @@ pub fn exe_names() -> Vec<String> {
     names
 }
 
+/// Whether a running process was started from exactly `exe` (a process we may not open counts
+/// only when its name matches and its path can't be read, so a browser running elevated still counts).
+pub fn runs_exe(exe: &std::path::Path) -> bool {
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    let Some(file) = exe.file_name().map(|f| f.to_string_lossy().to_lowercase()) else { return false };
+    let want = exe.to_string_lossy().to_lowercase();
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else { return false };
+    let snap = Owned(snap);
+    let mut pe = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut more = unsafe { Process32FirstW(snap.0, &mut pe) }.is_ok();
+    while more {
+        let w = &pe.szExeFile;
+        if String::from_utf16_lossy(&w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())]).to_lowercase() == file {
+            let p = image_path(pe.th32ProcessID).to_lowercase();
+            if p.is_empty() || p == want {
+                return true;
+            }
+        }
+        more = unsafe { Process32NextW(snap.0, &mut pe) }.is_ok();
+    }
+    false
+}
+
 /// Running programs (exe name without ".exe") that run an exe or have a DLL loaded from one of
 /// `dirs`: an installer that has to replace those files fails while they are loaded. Processes we
 /// may not open (protected ones, or elevated ones when we are not) are not seen. Our own process
@@ -364,6 +387,14 @@ pub fn using_files_in(dirs: &[std::path::PathBuf]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn runs_exe_by_path() {
+        let me = std::env::current_exe().unwrap();
+        assert!(super::runs_exe(&me));
+        // same file name in another folder: not this process
+        assert!(!super::runs_exe(&std::env::temp_dir().join("rigwise-no-such-dir").join(me.file_name().unwrap())));
+    }
+
     #[test]
     fn running_exe_names() {
         let me = std::env::current_exe().unwrap();
