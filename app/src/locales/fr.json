@@ -931,6 +931,7 @@
   "已复制：{text}": "Copié : {text}",
   "核心 {cores} · {mb} MB L3（3D V-Cache）": "Cœurs {cores} · {mb} Mo L3 (3D V-Cache)",
   "核心 {cores} · {mb} MB L3": "Cœurs {cores} · {mb} Mo L3",
+  "所有核心都带 3D 缓存，没有核心可挑：这个调度驱动只对 7950X3D、9950X3D 这类双 CCD 型号起作用": "Tous les cœurs ont le cache 3D, il n’y a donc pas de cœurs à choisir : ce pilote d’ordonnancement ne sert que sur les modèles à deux CCD comme le 7950X3D et le 9950X3D",
   "AMD 的 3D V-Cache 调度驱动没有运行": "Le pilote d’ordonnancement 3D V-Cache d’AMD ne fonctionne pas",
   "（实测。低于 100 MHz，说明主板开了展频 Spread Spectrum：外频在 100 MHz 以下小幅来回摆动，用来减少电磁干扰，对性能几乎没有影响）": " (mesurée. Sous 100 MHz : la carte mère a le Spread Spectrum activé, qui fait osciller la fréquence de base un peu sous 100 MHz pour réduire les interférences électromagnétiques ; cela ne change presque rien aux performances)",
   "（实测。高于 100 MHz：外频被调高了，属于超频）": " (mesurée. Au-dessus de 100 MHz : la fréquence de base a été relevée, c'est de l'overclocking)",

@@ -4063,12 +4063,15 @@ type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared
 /** One L3 cache and the cores sharing it (a CCD on Ryzen); `vcache` = the stacked 3D V-Cache */
 type L3Domain = { size_kb: number; lps: number[]; cores: number[]; cores_text: string; vcache: boolean };
 /** AMD's 3D V-Cache Performance Optimizer; `summary` and `apps` arrive translated */
-type X3dSched = { installed: boolean; running: boolean; summary: string; apps: string[]; game_mode: boolean; game_bar: boolean };
+type X3dSched = { installed: boolean; running: boolean; summary: string; apps: string[]; game_mode: boolean; game_bar: boolean; one_ccd: boolean };
 const l3Text = (d: L3Domain) => {
   const p = { cores: d.cores_text, mb: Math.round(d.size_kb / 1024) };
   return d.vcache ? t("核心 {cores} · {mb} MB L3（3D V-Cache）", p) : t("核心 {cores} · {mb} MB L3", p);
 };
-const x3dText = (x: X3dSched) => [x.running ? x.summary : t("AMD 的 3D V-Cache 调度驱动没有运行"), ...x.apps].filter(Boolean).join(" · ");
+const x3dText = (x: X3dSched) =>
+  x.one_ccd
+    ? t("所有核心都带 3D 缓存，没有核心可挑：这个调度驱动只对 7950X3D、9950X3D 这类双 CCD 型号起作用")
+    : [x.running ? x.summary : t("AMD 的 3D V-Cache 调度驱动没有运行"), ...x.apps].filter(Boolean).join(" · ");
 type Bsod = { time: string; code: number; params: number[]; name: string; bit_flip: boolean };
 type Os = {
   name: string; version: string; build: string; installed: string; upgraded: string; uptime: string; arch: string; computer: string;
@@ -4428,7 +4431,7 @@ function pageHardware() {
       ${kv(hybrid ? t("性能核实测（读取时）") : t("实测频率（读取时）"), mhz(hybrid ? c.p_max_mhz : c.max_mhz) + (hybrid ? peakNote(c.p_max_mhz, c.p_peak_mhz) : ""))}
       ${hybrid ? kv(t("能效核实测（读取时）"), mhz(c.e_max_mhz) + peakNote(c.e_max_mhz, c.e_peak_mhz)) : ""}
       ${turboKv(hw.ring0, c.bus_mhz || 100, hybrid)}
-      ${hw.ring0.bclk ? kv(t("外频"), `${fx(hw.ring0.bclk.mhz, 2)} MHz<span class="muted small">${esc(bclkNote(hw.ring0.bclk.mhz))}</span>`) : kv(t("外频"), c.bus_mhz ? `${c.bus_mhz} MHz` : "")}
+      ${hw.ring0.bclk ? kv(t("外频"), `${fx(hw.ring0.bclk.mhz, 2)} MHz<span class="muted small">${esc(bclkNote(hw.ring0.bclk.mhz))}</span>`) : kv(t("外频"), c.bus_mhz ? `${c.bus_mhz} MHz${c.vendor === "AuthenticAMD" && c.bus_mhz > 100 ? `<span class="muted small">${esc(bclkNote(c.bus_mhz))}</span>` : ""}` : "")}
       ${kv(t("微码版本"), esc(c.microcode))}
       ${kv(t("型号编号"), `Family ${c.family.toString(16).toUpperCase()}h · Model ${c.model.toString(16).toUpperCase()}h · Stepping ${c.stepping}`)}
       ${kv(t("硬件虚拟化"), esc(c.virtualization))}

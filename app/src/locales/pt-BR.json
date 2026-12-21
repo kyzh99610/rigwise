@@ -931,6 +931,7 @@
   "已复制：{text}": "Copiado: {text}",
   "核心 {cores} · {mb} MB L3（3D V-Cache）": "Núcleos {cores} · {mb} MB L3 (3D V-Cache)",
   "核心 {cores} · {mb} MB L3": "Núcleos {cores} · {mb} MB L3",
+  "所有核心都带 3D 缓存，没有核心可挑：这个调度驱动只对 7950X3D、9950X3D 这类双 CCD 型号起作用": "Todos os núcleos têm o cache 3D, então não há núcleos entre os quais escolher: este driver de agendamento só faz diferença em modelos com dois CCDs, como o 7950X3D e o 9950X3D",
   "AMD 的 3D V-Cache 调度驱动没有运行": "O driver de agendamento 3D V-Cache da AMD não está em execução",
   "（实测。低于 100 MHz，说明主板开了展频 Spread Spectrum：外频在 100 MHz 以下小幅来回摆动，用来减少电磁干扰，对性能几乎没有影响）": " (medida. Abaixo de 100 MHz: a placa-mãe está com Spread Spectrum ativado, que faz a frequência base oscilar um pouco abaixo de 100 MHz para reduzir interferência eletromagnética; quase não afeta o desempenho)",
   "（实测。高于 100 MHz：外频被调高了，属于超频）": " (medida. Acima de 100 MHz: a frequência base foi aumentada, o que é overclock)",
