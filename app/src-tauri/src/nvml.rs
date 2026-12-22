@@ -249,9 +249,13 @@ pub(crate) fn try_write<T>(l: &RwLock<T>) -> Option<RwLockWriteGuard<'_, T>> {
 /// Runs `f` with the loaded library: None without one, and at once (never waiting) while
 /// `DriverSwap` holds it closed.
 fn with_lib<R>(f: impl FnOnce(&Lib) -> R) -> Option<R> {
+    if !outside_swap::may_call() {
+        return None;
+    }
     if !try_read(&STATE)?.tried {
         let mut g = try_write(&STATE)?;
         if !g.tried {
+            outside_swap::watch();
             g.lib = load();
             g.tried = true;
         }
@@ -281,9 +285,163 @@ fn with_lib<R>(f: impl FnOnce(&Lib) -> R) -> Option<R> {
 /// (WER: fault module unknown, offset 0, exception data 8). So `load` refuses a DriverStore
 /// nvml.dll already mapped that isn't in a present display adapter's driver folder (`stale_copy`),
 /// and NVML stays off until RigWise is opened again; `reopen_note` says so in the install result.
+///
+/// A swap that something else starts (NVIDIA App, NVIDIA's own installer, Windows Update by itself)
+/// takes no `DriverSwap`: `outside_swap` notices it.
 pub struct DriverSwap {
     _nvml: RwLockWriteGuard<'static, State>,
     _nvapi: crate::nvapi::Closed,
+}
+
+impl Drop for DriverSwap {
+    fn drop(&mut self) {
+        // the card going away and coming back was this swap's own doing
+        outside_swap::forget();
+    }
+}
+
+/// NVIDIA's driver replaced by something other than RigWise while its libraries are loaded here. The
+/// background monitor reads NVML every second, and a call into the old copy once the driver under it
+/// has changed ends RigWise (see `DriverSwap`). Windows takes the card's display interface away and
+/// brings it back when it changes the driver, and says so (CM_Register_Notification). From then on
+/// nothing calls NVML or NVAPI until the card has been back for `QUIET`; then the old copies are
+/// either still the running driver's (the card was only switched off and on, as laptops do) and are
+/// used again, or they are given up until RigWise is reopened. They are never shut down or freed at
+/// that point: that would be a call into the old copy too.
+pub(crate) mod outside_swap {
+    use super::*;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use windows::Win32::Devices::DeviceAndDriverInstallation as di;
+
+    /// GUID_DEVINTERFACE_DISPLAY_ADAPTER (ntddvdeo.h)
+    const DISPLAY_ADAPTER: windows::core::GUID = windows::core::GUID::from_u128(0x5b45201d_f2f2_4f3b_85bb_30ff1f953599);
+    /// how long the card must stay before its driver is looked at (ms)
+    const QUIET: u64 = 30_000;
+    /// how soon to look again while there is no NVIDIA driver to compare with (ms)
+    const AGAIN: u64 = 5_000;
+
+    /// `now()` of the last time an NVIDIA display adapter came or went, 0 = not since the last look
+    static CHANGED: AtomicU64 = AtomicU64::new(0);
+    /// the NVIDIA driver version that ran when a library was loaded
+    static LOADED: Mutex<String> = Mutex::new(String::new());
+
+    fn now() -> u64 {
+        unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }.max(1)
+    }
+
+    /// Start listening (once) and remember the running driver; called before a library is loaded.
+    pub(crate) fn watch() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let mut f = di::CM_NOTIFY_FILTER { cbSize: std::mem::size_of::<di::CM_NOTIFY_FILTER>() as u32, FilterType: di::CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE, ..Default::default() };
+            f.u.DeviceInterface = di::CM_NOTIFY_FILTER_0_0 { ClassGuid: DISPLAY_ADAPTER };
+            // kept until RigWise ends
+            let mut h = di::HCMNOTIFICATION::default();
+            let r = unsafe { di::CM_Register_Notification(&f, None, Some(on_change), &mut h) };
+            if r != di::CR_SUCCESS {
+                crate::util::log(&format!("CM_Register_Notification: {}", r.0));
+            }
+        });
+        let version = adapter_drivers().1;
+        *LOADED.lock().unwrap_or_else(|p| p.into_inner()) = version;
+    }
+
+    unsafe extern "system" fn on_change(_: di::HCMNOTIFICATION, _: *const c_void, action: di::CM_NOTIFY_ACTION, data: *const di::CM_NOTIFY_EVENT_DATA, size: u32) -> u32 {
+        if action == di::CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL || action == di::CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL {
+            // the interface's path follows the fixed part, up to `size` bytes in all
+            let at = std::mem::offset_of!(di::CM_NOTIFY_EVENT_DATA, u) + std::mem::offset_of!(di::CM_NOTIFY_EVENT_DATA_0_0, SymbolicLink);
+            let n = (size as usize).saturating_sub(at) / 2;
+            let link: Vec<u16> = (0..n).map(|i| unsafe { data.cast::<u8>().add(at).cast::<u16>().add(i).read_unaligned() }).take_while(|c| *c != 0).collect();
+            if is_nvidia(&String::from_utf16_lossy(&link)) {
+                CHANGED.store(now(), Ordering::SeqCst);
+            }
+        }
+        0 // ERROR_SUCCESS
+    }
+
+    /// "\\?\PCI#VEN_10DE&DEV_2C05&SUBSYS_…#{5b45201d-…}"
+    pub(super) fn is_nvidia(link: &str) -> bool {
+        link.to_ascii_uppercase().contains("VEN_10DE")
+    }
+
+    /// A `DriverSwap` ends: what it changed is dealt with, and the next load remembers the new driver.
+    pub(super) fn forget() {
+        LOADED.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        CHANGED.store(0, Ordering::SeqCst);
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub(super) enum Look {
+        /// no NVIDIA driver runs: not back yet, or switched off
+        Wait,
+        /// the driver the libraries belong to
+        Same,
+        Replaced,
+    }
+
+    pub(super) fn judge(loaded: &str, running: &str, stale: bool) -> Look {
+        if running.is_empty() {
+            Look::Wait
+        } else if stale || (!loaded.is_empty() && loaded != running) {
+            Look::Replaced
+        } else {
+            Look::Same
+        }
+    }
+
+    /// Whether NVML and NVAPI may be called now. One atomic read unless the card came or went.
+    pub(crate) fn may_call() -> bool {
+        let at = CHANGED.load(Ordering::SeqCst);
+        if at == 0 {
+            return true;
+        }
+        if now().saturating_sub(at) < QUIET {
+            return false;
+        }
+        let running = adapter_drivers().1;
+        let loaded = LOADED.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        match judge(&loaded, &running, stale_copy().is_some()) {
+            Look::Wait => {
+                let _ = CHANGED.compare_exchange(at, now().saturating_sub(QUIET - AGAIN).max(1), Ordering::SeqCst, Ordering::SeqCst);
+                false
+            }
+            // a change since `at` was read is looked at next time
+            Look::Same => {
+                // no library yet (no driver at the last try): try again with the one that is there now
+                if let Some(mut g) = try_write(&STATE) {
+                    if g.lib.is_none() && !needs_reopen() {
+                        g.tried = false;
+                    }
+                }
+                CHANGED.compare_exchange(at, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+            }
+            Look::Replaced => {
+                if retire(&loaded, &running) {
+                    let _ = CHANGED.compare_exchange(at, 0, Ordering::SeqCst, Ordering::SeqCst);
+                }
+                false
+            }
+        }
+    }
+
+    /// Give up the old driver's libraries without a call into them. False while one is in use.
+    fn retire(loaded: &str, running: &str) -> bool {
+        let Some(mut g) = try_write(&STATE) else { return false };
+        if !crate::nvapi::retire() {
+            return false;
+        }
+        let had = g.lib.take().is_some();
+        // nothing of the old driver was in use: the new one's may be loaded
+        g.tried = had || needs_reopen();
+        if had {
+            NEEDS_REOPEN.store(true, Ordering::Relaxed);
+            let name = |v: &str| crate::system::nvidia_friendly(v).unwrap_or_else(|| "?".into());
+            let (running, old) = (name(running), name(loaded));
+            crate::util::log(&tr!("NVIDIA 驱动已经换成 {running}，旧驱动 {old} 的 NVML 还留在机灵里，再用它会让机灵崩溃：重新打开机灵之前不再用 NVML 读显卡", running, old));
+        }
+        true
+    }
 }
 
 impl DriverSwap {
@@ -794,6 +952,25 @@ mod tests {
         // the old DriverStore folder deleted, or the driver gone
         assert!(is_stale("", "8.17.16.2147") && is_stale("8.17.16.1656", ""));
         assert_eq!((nv_name("8.17.16.1656"), nv_name("8.17.16.2147"), nv_name("")), ("616.56".into(), "621.47".into(), "?".into()));
+    }
+
+    /// A swap started by NVIDIA App, NVIDIA's installer or Windows Update.
+    #[test]
+    fn driver_changed_by_someone_else() {
+        use outside_swap::{Look, is_nvidia, judge};
+        // 616.56 loaded, 621.47 installed over it
+        assert_eq!(judge("32.0.16.1656", "32.0.16.2147", false), Look::Replaced);
+        assert_eq!(judge("32.0.16.1656", "32.0.16.1656", true), Look::Replaced);
+        assert_eq!(judge("", "32.0.16.2147", true), Look::Replaced);
+        // the card was only switched off and on
+        assert_eq!(judge("32.0.16.1656", "32.0.16.1656", false), Look::Same);
+        assert_eq!(judge("", "32.0.16.2147", false), Look::Same);
+        // a clean install removed the old driver and hasn't put the new one in yet
+        assert_eq!(judge("32.0.16.1656", "", true), Look::Wait);
+        assert!(is_nvidia(r"\\?\PCI#VEN_10DE&DEV_2C05&SUBSYS_8A8A1043&REV_A1#4&1&0&0008#{5b45201d-f2f2-4f3b-85bb-30ff1f953599}"));
+        assert!(!is_nvidia(r"\\?\PCI#VEN_1002&DEV_7550&SUBSYS_1#4&1&0&0008#{5b45201d-f2f2-4f3b-85bb-30ff1f953599}"));
+        // nothing came or went in the test: calls go through
+        assert!(outside_swap::may_call());
     }
 
     /// Read-only: which driver copy NVML mapped here and whether `load` would take it again
