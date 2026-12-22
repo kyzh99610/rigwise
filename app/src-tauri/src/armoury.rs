@@ -20,7 +20,8 @@
 //! ASUS signature verification". That service was still 6.3.3.0 of 2025-09 beside the app 6.7.6.0. Its
 //! signature is timestamped and valid to Windows, but its certificate ran out on 2026-07-30. The 6.7.6.0
 //! setup inside the app's package is signed with one valid to 2028; once it had updated the service, the
-//! updater accepted it at the first try.
+//! updater accepted it at the first try. While it was refused, VGADll's setup failed with error 10003:
+//! it waits two minutes for that connection and then takes the update back.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};

@@ -3058,7 +3058,7 @@ function armouryHtml(): string {
   if (disabled.length) body += p(t("这些服务被禁用了：{list}。对应的功能用不了；是你自己关的就不用管。", { list: disabled.map((x) => paren(x.what, x.name)).join(sep) }));
   if (a.refused)
     body += `<div class="g-cat opt"><div class="grow"><b>${esc(t("组件更新程序不认 Armoury Crate 的主服务"))}</b>
-      <div class="meta">${esc(two(t("更新程序每隔几秒连一次主服务，每次都说它的数字签名没通过，又断开，两边的日志因此一直在往硬盘里写。"), a.refused.service ? t("主服务还是 {old} 版，Armoury Crate 已经是 {app} 版，多半是主服务太久没更新。", { old: a.refused.service, app: a.version }) : ""))}</div>
+      <div class="meta">${esc(two(t("更新程序每隔几秒连一次主服务，每次都说它的数字签名没通过，又断开。Armoury Crate 的一部分更新会因此失败（比如 VGADll 报错误 10003），两边的日志也一直在往硬盘里写。"), a.refused.service ? t("主服务还是 {old} 版，Armoury Crate 已经是 {app} 版，多半是主服务太久没更新。", { old: a.refused.service, app: a.version }) : ""))}</div>
       <div class="meta">${esc(t("用华硕的卸载工具清掉 Armoury Crate，重启，再重新安装，就会换上新的主服务。灯光和性能模式都正常的话，不着急。"))}</div></div></div>`;
   if (updates.length && !a.lost.length) body += p(t("{n} 项有新版本：{list}。在 Armoury Crate 的“设置 → 更新中心”里更新：最上面一栏只管 Armoury Crate 本身，往下翻才看得到这些。", { n: updates.length, list: names(updates) }));
   if (unlisted.length && !a.lost.length) body += p(t("华硕还有 {n} 个灯光组件的新版本：{list}。Armoury Crate 的更新中心一般不列出它们，也就没有地方点更新；灯光正常就不用管。", { n: unlisted.length, list: names(unlisted) }), "muted");
