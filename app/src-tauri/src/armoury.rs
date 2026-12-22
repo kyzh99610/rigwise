@@ -14,8 +14,15 @@
 //! installed, so their setups found "already installed", wrote nothing, and the updater read
 //! version 0 (`FailedVersionMismatch` in its log). The parts' own setups with /repair wrote the keys
 //! again, and the next update went through.
+//!
+//! A second fault RigWise only names (`refused`; ROG Strix G513QY laptop, 2026-12-22): the updater
+//! 3.7.6.0 connects to the main service's pipe every 5 s and drops it each time, "Pipe server failed
+//! ASUS signature verification". That service was still 6.3.3.0 of 2025-09 beside the app 6.7.6.0. Its
+//! signature is timestamped and valid to Windows, but its certificate ran out on 2026-07-30, which is
+//! the likely reason; the 6.7.6.0 setup inside the app's package is signed with one valid to 2028.
 
 use std::collections::BTreeMap;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -35,6 +42,7 @@ const PACKAGE: &str = "B9ECED6F.ArmouryCrate_";
 const APP_ID: &str = r"shell:AppsFolder\B9ECED6F.ArmouryCrate_qmba6cd70vzyy!App";
 /// Crashes and failed service starts are counted this far back.
 const DAYS: u32 = 14;
+const UNINSTALL: [&str; 2] = [r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"];
 const REPAIR_WAIT: Duration = Duration::from_secs(10 * 60);
 
 /// Armoury Crate's services (MyASUS's own are left out): registry name and what it does.
@@ -63,10 +71,11 @@ pub struct Part {
     pub name: String,
     /// The lines of Armoury Crate's update page it belongs to ("T1-RTX5070" for AacVGASetup; each of
     /// three headsets for AacHeadSetSetup); empty = a part every device shares, which the page has no
-    /// line of its own for
+    /// line of its own for, or one only devices that aren't plugged in have
     pub entries: Vec<String>,
     /// "" = not installed
     pub installed: String,
+    /// "" = nothing this PC could install now
     pub offered: String,
     pub update: bool,
     /// The kind of item ("HAL", "HTML", "Firmware" …) and what tells it from others of that kind: its
@@ -118,7 +127,15 @@ pub struct Status {
     pub crashes: Vec<Crash>,
     /// services that ended unexpectedly or didn't start in time
     pub service_errors: Vec<Crash>,
+    /// the updater keeps turning the main service away, see `refused`
+    pub refused: Option<Refused>,
     pub days: u32,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Refused {
+    /// the main service's version when it is older than the app, else ""
+    pub service: String,
 }
 
 /// None on a PC with neither an ASUS board nor any Armoury Crate part: nothing to show there.
@@ -134,7 +151,8 @@ pub fn status() -> Option<Status> {
         return Some(s);
     }
     let dir = lists_dir();
-    for f in ["versioninfo.ini", "optionInfo.ini", "deviceinfo.ini"] {
+    // GamingHostinfo.ini: the PC's own lighting (a laptop's keyboard and lid)
+    for f in ["GamingHostinfo.ini", "versioninfo.ini", "optionInfo.ini", "deviceinfo.ini"] {
         let Ok(bytes) = std::fs::read(dir.join(f)) else { continue };
         let (parts, failed) = read_lists(&ini(&text(&bytes)));
         merge(&mut s.parts, parts);
@@ -144,7 +162,9 @@ pub fn status() -> Option<Status> {
             }
         }
     }
+    fill_installed(&mut s.parts, installed_entry);
     tell_apart(&mut s.parts);
+    s.refused = refused(&s.version);
     s.checked = last_check(&dir).map(|t| t.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
     s.lost = lost();
     s.crashes = events("Application", "Application Error", "EventID=1000", DAYS).map(|x| app_crashes(&x)).unwrap_or_default();
@@ -270,16 +290,21 @@ fn newer(offered: &str, installed: &str) -> bool {
 /// a device this PC doesn't have. A device that was only plugged in once stays in the list with
 /// `DeviceCount` 0 (an ROG STRIX ARION enclosure on the 13900KS): what was never installed for it isn't
 /// an update, and Armoury Crate's update page leaves it out. A wireless keyboard in use through its
-/// receiver also counts 0, so installed parts stay. Every device has firmware, so firmware "0" means
-/// the updater couldn't read it (the receiver of an ROG CHAKRAM X plugged in by cable, 9950X /
-/// CROSSHAIR X870E APEX, 2026-12-21; "update all" leaves it at 0), not that an update waits.
+/// receiver also counts 0, so installed parts stay, but what is newer only for a device that isn't there
+/// is no update either: the G513QY laptop's lists offered AacMouseSetup and AacKbSetup for a mouse and a
+/// keyboard unplugged long ago (2026-12-22). The same goes for an installed plug-in that is switched off
+/// (its mouse plug-in). Every device has firmware, so firmware "0" means the updater couldn't read it
+/// (the receiver of an ROG CHAKRAM X plugged in by cable, 9950X / CROSSHAIR X870E APEX, 2026-12-21;
+/// "update all" leaves it at 0), not that an update waits. "Aura Kit" is a device's data for lighting
+/// effects; Armoury Crate updated the G513QY's own part in 2025-09 and left its Aura Kit of 2023-10 at 0,
+/// so one that isn't installed doesn't wait either.
 fn read_lists(sections: &[Section]) -> (Vec<Part>, Vec<Failed>) {
     let (mut parts, mut failed) = (vec![], vec![]);
     for (section, m) in sections {
         let get = |k: &str| m.get(k).map(String::as_str).filter(|v| !v.is_empty());
         let title = get("DisplayName").unwrap_or(section);
-        let entries = if section.ends_with("Separate") { vec![] } else { vec![title.to_string()] };
         let unplugged = get("DeviceCount") == Some("0");
+        let entries = if section.ends_with("Separate") || unplugged { vec![] } else { vec![title.to_string()] };
         if let Some(code) = get("ErrorCode").filter(|c| *c != "0") {
             failed.push(Failed { name: title.to_string(), code: code.to_string() });
         }
@@ -288,11 +313,14 @@ fn read_lists(sections: &[Section]) -> (Vec<Part>, Vec<Failed>) {
             let field = |f: &str| get(&format!("{kind}_{f}_{n}"));
             let Some(offered) = field("ServerVersion").filter(|v| *v != "0") else { continue };
             let installed = if installed == "0" { "" } else { installed.as_str() };
-            if installed.is_empty() && (unplugged || kind == "Firmware" || field("Enable") == Some("0")) {
+            let unused = unplugged || field("Enable") == Some("0");
+            if installed.is_empty() && (unused || kind == "Firmware" || kind == "Aura Kit") {
                 continue;
             }
+            let offered = if unused { "" } else { offered };
             let alone = m.keys().filter(|k| k.contains("_LocalVersion_")).count() == 1;
-            let name = field("SubTitleName").or(if alone { Some(title) } else { field("model") }).unwrap_or(title);
+            // "Customizable hotkeys" names its only item "HTML", which is its kind
+            let name = field("SubTitleName").filter(|n| *n != kind).or(if alone { Some(title) } else { field("model") }).unwrap_or(title);
             let model = field("model").unwrap_or("");
             parts.push(Part {
                 name: name.to_string(),
@@ -322,7 +350,7 @@ fn merge(parts: &mut Vec<Part>, new: Vec<Part>) {
                 if x.installed.is_empty() || newer(&p.installed, &x.installed) {
                     x.installed = p.installed;
                 }
-                if newer(&p.offered, &x.offered) {
+                if x.offered.is_empty() || newer(&p.offered, &x.offered) {
                     x.offered = p.offered;
                 }
                 x.update = newer(&x.offered, if x.installed.is_empty() { "0" } else { &x.installed });
@@ -335,6 +363,37 @@ fn merge(parts: &mut Vec<Part>, new: Vec<Part>) {
             None => parts.push(p),
         }
     }
+}
+
+/// The version of a program the updater calls not installed although Windows lists it as installed.
+/// The updater reads the version from the program's own key under `SOFTWARE\WOW6432Node\ASUS`; on the
+/// G513QY that value was gone for AURA Service (its other values were there), so the list said 0 while
+/// 3.08.59 was installed and running. Lighting parts whose keys are gone are `lost`'s.
+fn fill_installed(parts: &mut [Part], entry: impl Fn(&str) -> Option<String>) {
+    for p in parts.iter_mut().filter(|p| p.kind == "APP" && p.installed.is_empty()) {
+        if let Some(v) = entry(&p.name) {
+            p.update = newer(&p.offered, &v);
+            p.installed = v;
+        }
+    }
+}
+
+/// The version of ASUS's program of exactly this name in Windows' list of installed programs.
+fn installed_entry(name: &str) -> Option<String> {
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    UNINSTALL
+        .iter()
+        .filter_map(|r| hklm.open_subkey_with_flags(r, KEY_READ).ok())
+        .flat_map(|root| {
+            let keys: Vec<RegKey> = root.enum_keys().flatten().filter_map(|n| root.open_subkey_with_flags(n, KEY_READ).ok()).collect();
+            keys
+        })
+        .filter_map(|k| {
+            let g = |n: &str| k.get_value::<String, _>(n).unwrap_or_default();
+            (g("DisplayName") == name && g("Publisher").to_lowercase().starts_with("asus")).then(|| g("DisplayVersion"))
+        })
+        .filter(|v| numbers(v).is_some())
+        .max_by_key(|v| numbers(v))
 }
 
 /// Firmware says so, and parts of the same name get what differs: the setup's name, else the kind, else
@@ -360,6 +419,47 @@ fn tell_apart(parts: &mut [Part]) {
             p.name = format!("{} {}", p.name, before + 1);
         }
     }
+}
+
+// ------------------------------------------------------------------ updater and main service
+
+/// Whether the updater turns the main service away right now, from the end of its own log. It tries
+/// every 5 s and logs each refusal, so several of the last ten minutes mean it still does.
+fn refused(app: &str) -> Option<Refused> {
+    let dir = PathBuf::from(util::env("ProgramData")).join(r"ASUS\ARMOURY CRATE Diagnosis\ROG Live Service");
+    // one file a day: ROGLiveService_2026-12-22.log
+    let log = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("ROGLiveService_20")) && p.extension().is_some_and(|x| x == "log"))
+        .max()?;
+    let mut f = std::fs::File::open(log).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(64 * 1024))).ok()?;
+    let mut end = vec![];
+    f.take(64 * 1024).read_to_end(&mut end).ok()?;
+    if refusals(&String::from_utf8_lossy(&end), chrono::Local::now().naive_local()) < 3 {
+        return None;
+    }
+    let service = main_service_version().filter(|v| newer(app, v)).unwrap_or_default();
+    Some(Refused { service })
+}
+
+/// Lines such as "[2026-12-21 00:00:04.432127] [erro] [RLS] [PipeConnect] Pipe server failed ASUS
+/// signature verification, disconnecting." of the ten minutes before `now` (the log has local time).
+fn refusals(log: &str, now: chrono::NaiveDateTime) -> usize {
+    log.lines()
+        .filter(|l| l.contains("Pipe server failed ASUS signature verification"))
+        .filter_map(|l| chrono::NaiveDateTime::parse_from_str(l.strip_prefix('[')?.get(..19)?, "%Y-%m-%d %H:%M:%S").ok())
+        .filter(|t| (0..=600).contains(&(now - *t).num_seconds()))
+        .count()
+}
+
+fn main_service_version() -> Option<String> {
+    let k = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(r"SYSTEM\CurrentControlSet\Services\ArmouryCrateService", KEY_READ).ok()?;
+    let exe = crate::registry::program_of(&k.get_value::<String, _>("ImagePath").ok()?)?;
+    Some(util::version_string(&exe, "FileVersion")).filter(|v| numbers(v).is_some())
 }
 
 // ------------------------------------------------------------------ event log
@@ -501,7 +601,7 @@ fn bundle(id: &str) -> Option<(String, String, PathBuf)> {
     if !crate::apps::is_guid_key(id) {
         return None;
     }
-    [r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"].iter().find_map(|r| {
+    UNINSTALL.iter().find_map(|r| {
         let k = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(format!(r"{r}\{id}"), KEY_READ).ok()?;
         let g = |n: &str| k.get_value::<String, _>(n).unwrap_or_default();
         let exe = PathBuf::from(g("BundleCachePath"));
@@ -683,6 +783,55 @@ mod tests {
         let headset = "[ROG DELTA II-KJP_0B051D41]\nDisplayName=ROG DELTA II-KJP\nDeviceCount=1\nFirmware_LocalVersion_1=00.01.06.00\nFirmware_ServerVersion_1=0.1.6.0\nFirmware_LocalVersion_2=00.01.06.00\nFirmware_ServerVersion_2=0.1.7.0\n";
         let fw = format!("ROG DELTA II-KJP · {}", tr!("固件"));
         assert_eq!(list(&[headset]), [one(&fw, "00.01.06.00", "0.1.6.0", false), one(&format!("{fw} 2"), "00.01.06.00", "0.1.7.0", true)]);
+    }
+
+    /// Lists from the ROG Strix G513QY laptop (2026-12-22), shortened: its own lighting in
+    /// GamingHostinfo.ini, a service whose version the updater can't read, a switched-off plug-in, an item
+    /// named by its kind, and parts that are newer only for devices that aren't plugged in.
+    #[test]
+    fn laptop_lists() {
+        let host = "[NBDT]\nName=G513_US_ZONE\nDisplayName=G513QY\nDeviceCount=1\nHAL_LocalVersion_1=2.5.54.0\nHAL_ServerVersion_1=2.5.62.0\nErrorCode=0\nHAL_model_1=AacNBDTHal\n\
+            Aura Kit_model_1=G513_US\nAura Kit_LocalVersion_1=0\nAura Kit_ServerVersion_1=20231019\n";
+        let version = "[AURA Service]\nDisplayName=AURA Service\nAPP_Enable_1=1\nAPP_LocalVersion_1=0\nAPP_ServerVersion_1=3.11.08\n\
+            [FrameworkServiceSetupSeparate]\nAPP_model_3=3_mouse\nAPP_SubTitleName_3=ASUS Framework Service - MS plugin\nAPP_Enable_3=0\nAPP_LocalVersion_3=2.4.3\nAPP_ServerVersion_3=2.4.7\n";
+        let option = "[Customizable hotkeys]\nDisplayName=Customizable hotkeys\nHTML_model_1=Customizable hotkeys\nHTML_SubTitleName_1=HTML\nHTML_LocalVersion_1=1.2.3\nHTML_ServerVersion_1=1.2.3\n";
+        let device = |count: u32| {
+            format!(
+                "[TUF GAMING M4 AIR_0B051A03]\nDisplayName=TUF GAMING M4 AIR\nDeviceCount=0\nHAL_model_1=AacMouseSetup\nHAL_LocalVersion_1=1.2.1.27\nHAL_ServerVersion_1=1.2.1.27\nHTML_model_1=TUF GAMING M4 AIR\nHTML_LocalVersion_1=4.05.41\nHTML_ServerVersion_1=4.05.41\n\
+                [TUF GAMING MINI WL MOUSE MIKU_0B051C56]\nDisplayName=TUF GAMING MINI WL MOUSE MIKU\nDeviceCount={count}\nHAL_model_1=AacMouseSetup\nHAL_LocalVersion_1=1.2.1.27\nHAL_ServerVersion_1=1.2.1.29\nSDK_model_1=MouseSDK\nSDK_LocalVersion_1=3.01.49\nSDK_ServerVersion_1=3.01.49\n"
+            )
+        };
+        let read = |count: u32| {
+            let mut parts = vec![];
+            for l in [host, version, option, &device(count)] {
+                merge(&mut parts, read_lists(&ini(l)).0);
+            }
+            fill_installed(&mut parts, |n| (n == "AURA Service").then(|| "3.08.59".to_string()));
+            tell_apart(&mut parts);
+            parts
+        };
+        let updates = |parts: &[Part]| parts.iter().filter(|p| p.update).map(|p| (p.name.clone(), p.entries.join("+"), p.installed.clone(), p.offered.clone())).collect::<Vec<_>>();
+        let own = |a: &str, b: &str, c: &str, d: &str| (a.to_string(), b.to_string(), c.to_string(), d.to_string());
+        let parts = read(0);
+        let waiting = [own("AacNBDTHal", "G513QY", "2.5.54.0", "2.5.62.0"), own("AURA Service", "AURA Service", "3.08.59", "3.11.08")];
+        assert_eq!(updates(&parts), waiting);
+        // what is installed stays in the table, the Aura Kit that isn't doesn't show
+        let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["AacNBDTHal", "AURA Service", "ASUS Framework Service - MS plugin", "Customizable hotkeys", "AacMouseSetup", "TUF GAMING M4 AIR", "MouseSDK"]);
+        // the mouse plugged in: its newer part counts, under its line only
+        let mut both = waiting.to_vec();
+        both.push(own("AacMouseSetup", "TUF GAMING MINI WL MOUSE MIKU", "1.2.1.27", "1.2.1.29"));
+        assert_eq!(updates(&read(1)), both);
+    }
+
+    #[test]
+    fn updater_refuses_the_service() {
+        let line = |t: &str| format!("[{t}] [erro] [RLS] [PipeConnect] Pipe server failed ASUS signature verification, disconnecting.\r\n[{t}] [info] [RLS] [SendConnectDeviceList] Only nonusb devices : Wait for pipe connect\r\n");
+        // the first line of the piece read may be cut off
+        let log = ["-22 00:29:01.1] [erro] Pipe server failed ASUS signature verification\r\n".to_string(), line("2026-12-22 00:10:00.432127"), line("2026-12-22 00:29:04.432127"), line("2026-12-22 00:29:09.453600")].concat();
+        let at = |t: &str| refusals(&log, chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S").unwrap());
+        assert_eq!([at("2026-12-22 00:29:10"), at("2026-12-22 00:19:00"), at("2026-12-22 00:39:09"), at("2026-12-22 08:00:00")], [2, 1, 1, 0]);
+        assert_eq!(refusals("", chrono::Local::now().naive_local()), 0);
     }
 
     #[test]

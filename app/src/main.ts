@@ -84,6 +84,8 @@ type Armoury = {
   failed: { name: string; code: string }[];
   lost: { id: string; name: string; version: string }[];
   crashes: ArmouryCrash[]; service_errors: ArmouryCrash[];
+  /** the updater keeps turning the main service away; `service`: its version when older than the app */
+  refused: { service: string } | null;
 };
 /** `known`: the motherboard lighting part's own harmless fault (armoury.rs, `known_crash`) */
 type ArmouryCrash = { name: string; count: number; last: string; known: boolean };
@@ -3052,14 +3054,19 @@ function armouryHtml(): string {
     body += p(two(t("上次没更新成功：{list}。", { list: a.failed.map((f) => t("{name}（错误 {code}）", { name: f.name, code: f.code })).join(sep) }), a.lost.length ? "" : t("重启电脑后，在 Armoury Crate 的更新中心里再装一次。")));
   if (off.length) body += p(t("这些服务应该自动运行，现在却停着：{list}。重启电脑后还是这样，就先用华硕的卸载工具清掉，重启，再重新安装。", { list: off.map((x) => paren(x.what, x.name)).join(sep) }));
   if (disabled.length) body += p(t("这些服务被禁用了：{list}。对应的功能用不了；是你自己关的就不用管。", { list: disabled.map((x) => paren(x.what, x.name)).join(sep) }));
-  if (updates.length && !a.lost.length) body += p(t("{n} 项有新版本：{list}。在 Armoury Crate 的“设置 → 更新中心”里更新：最上面一栏只管 Armoury Crate 本身，往下翻才看得到这些。", { n: updates.length, list: names(updates) }));
+  if (a.refused)
+    body += `<div class="g-cat opt"><div class="grow"><b>${esc(t("组件更新程序不认 Armoury Crate 的主服务"))}</b>
+      <div class="meta">${esc(two(t("更新程序每隔几秒连一次主服务，每次都说它的数字签名没通过，又断开。更新中心里可能因此少列一些组件，两边的日志也一直在往硬盘里写。"), a.refused.service ? t("主服务还是 {old} 版，Armoury Crate 已经是 {app} 版，多半是主服务太久没更新。", { old: a.refused.service, app: a.version }) : ""))}</div>
+      <div class="meta">${esc(t("用华硕的卸载工具清掉 Armoury Crate，重启，再重新安装，就会换上新的主服务。灯光和性能模式都正常的话，不着急。"))}</div></div></div>`;
+  if (updates.length && !a.lost.length && a.refused) body += p(t("{n} 项有新版本：{list}。更新中心里可能看不到它们，先解决上面那一条。", { n: updates.length, list: names(updates) }));
+  else if (updates.length && !a.lost.length) body += p(t("{n} 项有新版本：{list}。在 Armoury Crate 的“设置 → 更新中心”里更新：最上面一栏只管 Armoury Crate 本身，往下翻才看得到这些。", { n: updates.length, list: names(updates) }));
   if (a.service_errors.length) body += p(t("最近 {days} 天，它的服务意外停止或启动超时：{list}。", { days: a.days, list: crashed(a.service_errors) }), many ? "" : "muted");
   if (crashes.length) body += p(two(t("最近 {days} 天崩溃过：{list}。", { days: a.days, list: crashed(crashes) }), many ? "" : t("次数很少，功能正常就不用管。")), many ? "" : "muted");
   for (const c of a.crashes.filter((x) => x.known))
     body += p(t("最近 {days} 天，主板灯光组件 {name} 崩溃了 {n} 次（最近 {time}）。这是华硕这个组件自己的毛病：用过它的程序（比如组件更新）结束几分钟后，它在收尾时出错退出，下次用到时 Windows 会再启动它。灯光正常就不用管，重装 Armoury Crate 也解决不了。", { days: a.days, name: c.name, n: c.count, time: c.last }), "muted");
-  // the lost entries and the stopped services above come with their own advice
-  if (many && !a.lost.length && !off.length) body += p(t("如果灯光、风扇或更新不正常，先在“更新中心”里更新；还不行，就用华硕的卸载工具清掉，重启，再重新安装。"));
-  const level = a.lost.length ? "warn" : a.failed.length || off.length || many ? "tip" : updates.length ? "info" : "ok";
+  // the lost entries, the stopped services and the refused service above come with their own advice
+  if (many && !a.lost.length && !off.length && !a.refused) body += p(t("如果灯光、风扇或更新不正常，先在“更新中心”里更新；还不行，就用华硕的卸载工具清掉，重启，再重新安装。"));
+  const level = a.lost.length ? "warn" : a.failed.length || off.length || many || a.refused ? "tip" : updates.length ? "info" : "ok";
   const tag = { warn: t("建议尽快处理"), tip: t("建议处理"), info: t("{n} 个更新", { n: updates.length }), ok: t("正常") }[level];
   if (level === "ok" && !disabled.length) body = p(t("服务都在运行，组件都是最新的。")) + body;
   const state = { running: ["ok", t("运行中")], stopped: ["bad", t("没在运行")], starting: ["wait", t("正在启动")], manual: ["wait", t("手动启动")], disabled: ["wait", t("已禁用")] } as const;
@@ -3067,7 +3074,7 @@ function armouryHtml(): string {
     <div class="tbl" style="margin-top:6px"><table>${a.services.map((x) => `<tr><td><div class="name">${esc(x.what)}</div><div class="meta">${esc(x.name)}</div></td><td><span class="status ${state[x.state][0]}">${esc(state[x.state][1])}</span></td></tr>`).join("")}</table></div>
     ${a.parts.length ? `<p class="muted small">${esc(t("组件版本来自 Armoury Crate 自己的更新程序，{time} 检查。", { time: a.checked }))}</p>
     <div class="tbl"><table><tr><th>${esc(t("组件"))}</th><th>${esc(t("版本"))}</th></tr>${a.parts.map((x) => `<tr><td>${esc(x.name)}</td><td class="mono">${esc(x.installed || (a.lost.length ? "?" : t("未安装")))}${x.update ? ` → <b class="ver-new">${esc(x.offered)}</b>` : ""}</td></tr>`).join("")}</table></div>` : ""}</details>`;
-  return box(level, tag, body, `<button class="btn sm" data-act="armoury-open">${esc(t("打开 Armoury Crate"))}</button>${level === "tip" ? link(ASUS_AC_FAQ, t("华硕的卸载说明")) : ""}`);
+  return box(level, tag, body, `<button class="btn sm" data-act="armoury-open">${esc(t("打开 Armoury Crate"))}</button>${a.refused ? link(ASUS_AC_PAGE, t("华硕官网：安装和卸载工具")) : ""}${level === "tip" ? link(ASUS_AC_FAQ, t("华硕的卸载说明")) : ""}`);
 }
 
 /** The BIOS card: what this PC runs (hardware scan, `HwInfo.bios`), the maker's newest where it can
