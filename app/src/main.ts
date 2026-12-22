@@ -80,12 +80,13 @@ type BiosStatus = {
 type Armoury = {
   installed: boolean; version: string; checked: string; days: number;
   services: { name: string; what: string; state: "running" | "stopped" | "starting" | "manual" | "disabled" }[];
-  parts: { name: string; entry: string; installed: string; offered: string; update: boolean }[];
+  parts: { name: string; entries: string[]; installed: string; offered: string; update: boolean }[];
   failed: { name: string; code: string }[];
   lost: { id: string; name: string; version: string }[];
   crashes: ArmouryCrash[]; service_errors: ArmouryCrash[];
 };
-type ArmouryCrash = { name: string; count: number; last: string };
+/** `known`: the motherboard lighting part's own harmless fault (armoury.rs, `known_crash`) */
+type ArmouryCrash = { name: string; count: number; last: string; known: boolean };
 type ArmouryRepair = { id: string; name: string; ok: boolean; reboot: boolean; message: string };
 type ArmouryOutcome = { confirm: string | null; restore_point: string; results: ArmouryRepair[] };
 type InstallOutcome = { confirm: string | null; restore_point: string; results: ItemResult[] };
@@ -3028,12 +3029,16 @@ function armouryHtml(): string {
   // one name per line of Armoury Crate's update page, with the parts it is about: the page says
   // "T1-RTX5070" where the part is called AacVGASetup
   const newer = a.parts.filter((x) => x.update);
-  const updates = [...new Set(newer.map((x) => x.entry || x.name))].map((line) => {
-    const parts = newer.filter((x) => (x.entry || x.name) === line && x.name !== line).map((x) => x.name);
+  const lines = (x: (typeof newer)[number]) => (x.entries.length ? x.entries : [x.name]);
+  const updates = [...new Set(newer.flatMap(lines))].map((line) => {
+    // "ROG CLAVIS · 固件" under the line "ROG CLAVIS": only 固件
+    const own = (n: string) => (n.startsWith(`${line} · `) ? n.slice(line.length + 3) : n);
+    const parts = newer.filter((x) => lines(x).includes(line) && x.name !== line).map((x) => own(x.name));
     return { name: parts.length ? paren(line, parts.join(sep)) : line };
   });
   const crashed = (list: ArmouryCrash[]) => list.map((c) => t("{name} {n} 次（最近 {time}）", { name: c.name, n: c.count, time: c.last })).join(sep);
-  const many = [...a.crashes, ...a.service_errors].some((c) => c.count >= AC_MANY);
+  const crashes = a.crashes.filter((c) => !c.known);
+  const many = [...crashes, ...a.service_errors].some((c) => c.count >= AC_MANY);
   const names = (list: { name: string }[]) => list.slice(0, 6).map((x) => x.name).join(sep) + (list.length > 6 ? "…" : "");
   let body = "";
   for (const r of S.armouryResults)
@@ -3049,12 +3054,14 @@ function armouryHtml(): string {
   if (disabled.length) body += p(t("这些服务被禁用了：{list}。对应的功能用不了；是你自己关的就不用管。", { list: disabled.map((x) => paren(x.what, x.name)).join(sep) }));
   if (updates.length && !a.lost.length) body += p(t("{n} 项有新版本：{list}。在 Armoury Crate 的“设置 → 更新中心”里更新：最上面一栏只管 Armoury Crate 本身，往下翻才看得到这些。", { n: updates.length, list: names(updates) }));
   if (a.service_errors.length) body += p(t("最近 {days} 天，它的服务意外停止或启动超时：{list}。", { days: a.days, list: crashed(a.service_errors) }), many ? "" : "muted");
-  if (a.crashes.length) body += p(two(t("最近 {days} 天崩溃过：{list}。", { days: a.days, list: crashed(a.crashes) }), many ? "" : t("次数很少，功能正常就不用管。")), many ? "" : "muted");
+  if (crashes.length) body += p(two(t("最近 {days} 天崩溃过：{list}。", { days: a.days, list: crashed(crashes) }), many ? "" : t("次数很少，功能正常就不用管。")), many ? "" : "muted");
+  for (const c of a.crashes.filter((x) => x.known))
+    body += p(t("最近 {days} 天，主板灯光组件 {name} 崩溃了 {n} 次（最近 {time}）。这是华硕这个组件自己的毛病：用过它的程序（比如组件更新）结束几分钟后，它在收尾时出错退出，下次用到时 Windows 会再启动它。灯光正常就不用管，重装 Armoury Crate 也解决不了。", { days: a.days, name: c.name, n: c.count, time: c.last }), "muted");
   // the lost entries and the stopped services above come with their own advice
   if (many && !a.lost.length && !off.length) body += p(t("如果灯光、风扇或更新不正常，先在“更新中心”里更新；还不行，就用华硕的卸载工具清掉，重启，再重新安装。"));
   const level = a.lost.length ? "warn" : a.failed.length || off.length || many ? "tip" : updates.length ? "info" : "ok";
   const tag = { warn: t("建议尽快处理"), tip: t("建议处理"), info: t("{n} 个更新", { n: updates.length }), ok: t("正常") }[level];
-  if (level === "ok" && !body) body = p(t("服务都在运行，组件都是最新的。"));
+  if (level === "ok" && !disabled.length) body = p(t("服务都在运行，组件都是最新的。")) + body;
   const state = { running: ["ok", t("运行中")], stopped: ["bad", t("没在运行")], starting: ["wait", t("正在启动")], manual: ["wait", t("手动启动")], disabled: ["wait", t("已禁用")] } as const;
   body += `<details class="checks-more"><summary>${esc(t("服务和组件版本"))}</summary>
     <div class="tbl" style="margin-top:6px"><table>${a.services.map((x) => `<tr><td><div class="name">${esc(x.what)}</div><div class="meta">${esc(x.name)}</div></td><td><span class="status ${state[x.state][0]}">${esc(state[x.state][1])}</span></td></tr>`).join("")}</table></div>

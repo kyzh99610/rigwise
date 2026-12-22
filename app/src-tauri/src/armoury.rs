@@ -61,13 +61,22 @@ pub struct Service {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Part {
     pub name: String,
-    /// The line of Armoury Crate's update page it belongs to ("T1-RTX5070" for AacVGASetup); "" = a
-    /// part every device shares, which the page has no line of its own for
-    pub entry: String,
+    /// The lines of Armoury Crate's update page it belongs to ("T1-RTX5070" for AacVGASetup; each of
+    /// three headsets for AacHeadSetSetup); empty = a part every device shares, which the page has no
+    /// line of its own for
+    pub entries: Vec<String>,
     /// "" = not installed
     pub installed: String,
     pub offered: String,
     pub update: bool,
+    /// The kind of item ("HAL", "HTML", "Firmware" …) and what tells it from others of that kind: its
+    /// setup's name, or its section and number when the list names none.
+    #[serde(skip)]
+    kind: String,
+    #[serde(skip)]
+    model: String,
+    #[serde(skip)]
+    key: String,
 }
 
 /// An entry of the update page whose last update ended with an error.
@@ -92,6 +101,8 @@ pub struct Crash {
     pub count: u32,
     /// the newest one, local time
     pub last: String,
+    /// every one of them is the motherboard lighting part's own harmless fault, see `known_crash`
+    pub known: bool,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -126,27 +137,36 @@ pub fn status() -> Option<Status> {
     for f in ["versioninfo.ini", "optionInfo.ini", "deviceinfo.ini"] {
         let Ok(bytes) = std::fs::read(dir.join(f)) else { continue };
         let (parts, failed) = read_lists(&ini(&text(&bytes)));
-        for p in parts {
-            if !s.parts.iter().any(|x| x.name == p.name) {
-                s.parts.push(p);
-            }
-        }
+        merge(&mut s.parts, parts);
         for x in failed {
             if !s.failed.iter().any(|y| y.name == x.name) {
                 s.failed.push(x);
             }
         }
     }
-    s.checked = std::fs::metadata(dir.join("versioninfo.ini"))
-        .and_then(|m| m.modified())
-        .map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M").to_string())
-        .unwrap_or_default();
+    tell_apart(&mut s.parts);
+    s.checked = last_check(&dir).map(|t| t.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
     s.lost = lost();
     s.crashes = events("Application", "Application Error", "EventID=1000", DAYS).map(|x| app_crashes(&x)).unwrap_or_default();
     s.service_errors = events("System", "Service Control Manager", "EventID=7009 or EventID=7031 or EventID=7034", DAYS)
         .map(|x| service_errors(&x))
         .unwrap_or_default();
     Some(s)
+}
+
+/// When the updater last asked ASUS's servers, from its own record. It writes its lists again at every
+/// start of Windows without asking, so their file time is only the fallback.
+fn last_check(dir: &Path) -> Option<chrono::DateTime<chrono::Local>> {
+    let own = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(r"SOFTWARE\ASUS\RLSinfo\CheckUpdateStatus", KEY_READ)
+        .and_then(|k| k.get_value::<u32, _>("LastCheckTime"))
+        .ok()
+        .filter(|t| *t > 0)
+        .and_then(|t| chrono::DateTime::from_timestamp(t as i64, 0));
+    match own {
+        Some(t) => Some(t.with_timezone(&chrono::Local)),
+        None => std::fs::metadata(dir.join("versioninfo.ini")).and_then(|m| m.modified()).ok().map(chrono::DateTime::from),
+    }
 }
 
 fn lists_dir() -> PathBuf {
@@ -250,13 +270,15 @@ fn newer(offered: &str, installed: &str) -> bool {
 /// a device this PC doesn't have. A device that was only plugged in once stays in the list with
 /// `DeviceCount` 0 (an ROG STRIX ARION enclosure on the 13900KS): what was never installed for it isn't
 /// an update, and Armoury Crate's update page leaves it out. A wireless keyboard in use through its
-/// receiver also counts 0, so installed parts stay.
+/// receiver also counts 0, so installed parts stay. Every device has firmware, so firmware "0" means
+/// the updater couldn't read it (the receiver of an ROG CHAKRAM X plugged in by cable, 9950X /
+/// CROSSHAIR X870E APEX, 2026-12-21; "update all" leaves it at 0), not that an update waits.
 fn read_lists(sections: &[Section]) -> (Vec<Part>, Vec<Failed>) {
     let (mut parts, mut failed) = (vec![], vec![]);
     for (section, m) in sections {
         let get = |k: &str| m.get(k).map(String::as_str).filter(|v| !v.is_empty());
         let title = get("DisplayName").unwrap_or(section);
-        let entry = if section.ends_with("Separate") { "" } else { title };
+        let entries = if section.ends_with("Separate") { vec![] } else { vec![title.to_string()] };
         let unplugged = get("DeviceCount") == Some("0");
         if let Some(code) = get("ErrorCode").filter(|c| *c != "0") {
             failed.push(Failed { name: title.to_string(), code: code.to_string() });
@@ -266,21 +288,60 @@ fn read_lists(sections: &[Section]) -> (Vec<Part>, Vec<Failed>) {
             let field = |f: &str| get(&format!("{kind}_{f}_{n}"));
             let Some(offered) = field("ServerVersion").filter(|v| *v != "0") else { continue };
             let installed = if installed == "0" { "" } else { installed.as_str() };
-            if installed.is_empty() && (unplugged || field("Enable") == Some("0")) {
+            if installed.is_empty() && (unplugged || kind == "Firmware" || field("Enable") == Some("0")) {
                 continue;
             }
             let alone = m.keys().filter(|k| k.contains("_LocalVersion_")).count() == 1;
             let name = field("SubTitleName").or(if alone { Some(title) } else { field("model") }).unwrap_or(title);
+            let model = field("model").unwrap_or("");
             parts.push(Part {
                 name: name.to_string(),
-                entry: entry.to_string(),
+                entries: entries.clone(),
                 installed: installed.to_string(),
                 offered: offered.to_string(),
                 update: newer(offered, if installed.is_empty() { "0" } else { installed }),
+                kind: kind.to_string(),
+                model: model.to_string(),
+                key: if model.is_empty() { format!("{kind}|{section}|{n}") } else { format!("{kind}|{model}") },
             });
         }
     }
     (parts, failed)
+}
+
+/// Adds `new` to `parts`, a setup that several devices share only once, with every device's line. Not
+/// by name: ASUS's list calls both AacSnDDRSetup and AacUHDRAMSetup "UHDRAM HAL", and a device's
+/// firmware, page and lighting data all carry the device's name.
+fn merge(parts: &mut Vec<Part>, new: Vec<Part>) {
+    for p in new {
+        match parts.iter_mut().find(|x| x.key == p.key && x.installed == p.installed && x.offered == p.offered) {
+            Some(x) => {
+                for e in p.entries {
+                    if !x.entries.contains(&e) {
+                        x.entries.push(e);
+                    }
+                }
+            }
+            None => parts.push(p),
+        }
+    }
+}
+
+/// Firmware says so, and parts of the same name get what differs: the setup's name, else the kind.
+fn tell_apart(parts: &mut [Part]) {
+    let names: Vec<String> = parts.iter().map(|p| p.name.clone()).collect();
+    for p in parts {
+        let more = if p.kind == "Firmware" {
+            tr!("固件")
+        } else if names.iter().filter(|n| **n == p.name).count() < 2 {
+            continue;
+        } else if p.model.is_empty() || p.model == p.name {
+            p.kind.clone()
+        } else {
+            p.model.clone()
+        };
+        p.name = format!("{} · {more}", p.name);
+    }
 }
 
 // ------------------------------------------------------------------ event log
@@ -293,9 +354,21 @@ fn events(log_name: &str, provider: &str, ids: &str, days: u32) -> Option<String
 
 /// Whether a crashed program belongs to Armoury Crate: in ASUS's folders or the lighting service's.
 /// Its component setups count too: AXSP's Setup.exe crashed on every try on the 7700X (2026-11-06).
+/// The lighting parts for other makers' hardware sit in those makers' folders, always one named
+/// "Aac_…" (ENE\Aac_ENE RGB HAL, SONiX\Aac_SnDDR, Patriot, NUVOTON, PD, Verbatim, WD).
 fn is_part_path(path: &str) -> bool {
     let p = path.to_lowercase();
-    [r"\asus\", r"\lightingservice\", "armourycrate", "armoury crate"].iter().any(|x| p.contains(x))
+    [r"\asus\", r"\lightingservice\", r"\aac_", "armourycrate", "armoury crate"].iter().any(|x| p.contains(x))
+}
+
+/// The motherboard lighting part's own fault: a few minutes after a program that used it ends without
+/// letting go of it, COM cleans up what that program held (IRundown::RundownOid) and the part crashes in
+/// it, on a pointer nobody set (0xCCCCCCCC, a debug build's filler). All nine dumps on the 9950X /
+/// CROSSHAIR X870E APEX (2026-03 to 12, versions 1.6.1.5 and 1.6.1.9) end there; the three whose log
+/// shows an update run before them came 4:41 to 6:37 minutes after its end. The 7700X / B650E-I crashes
+/// in combase.dll too. It is a COM server: Windows starts it again when a program asks for it.
+fn known_crash(app: &str, module: &str) -> bool {
+    app.to_lowercase().starts_with("aac3572mbhal") && module.eq_ignore_ascii_case("combase.dll")
 }
 
 /// Application Error 1000 events (newest first) of Armoury Crate's programs, most crashes first.
@@ -309,9 +382,13 @@ fn app_crashes(xml: &str) -> Vec<Crash> {
         if name.is_empty() || !is_part_path(field("AppPath")) {
             continue;
         }
+        let known = known_crash(name, field("ModuleName"));
         match v.iter_mut().find(|c| c.name.eq_ignore_ascii_case(name)) {
-            Some(c) => c.count += 1,
-            None => v.push(Crash { name: name.to_string(), count: 1, last: event_time(ev) }),
+            Some(c) => {
+                c.count += 1;
+                c.known &= known;
+            }
+            None => v.push(Crash { name: name.to_string(), count: 1, last: event_time(ev), known }),
         }
     }
     v.sort_by_key(|c| std::cmp::Reverse(c.count));
@@ -333,7 +410,7 @@ fn service_errors(xml: &str) -> Vec<Crash> {
     let all = crate::startup::parse_service_crashes(xml);
     let mut v: Vec<Crash> = SERVICES
         .iter()
-        .filter_map(|(name, _)| all.get(&name.to_lowercase()).map(|c| Crash { name: name.to_string(), count: c.count, last: c.time.clone() }))
+        .filter_map(|(name, _)| all.get(&name.to_lowercase()).map(|c| Crash { name: name.to_string(), count: c.count, last: c.time.clone(), known: false }))
         .collect();
     v.sort_by_key(|c| std::cmp::Reverse(c.count));
     v
@@ -514,12 +591,43 @@ mod tests {
         assert!(!p("ASUS Main SDK plugin").unwrap().update);
         // named as the update page names it; a shared part has no line there
         let vga = p("AacVGASetup").unwrap();
-        assert!(vga.update && vga.entry == "T1-RTX5070");
-        assert_eq!((sn.entry.as_str(), p("ASUS Main SDK plugin").unwrap().entry.as_str()), ("ASUS HAL Central", ""));
+        assert!(vga.update && vga.entries == ["T1-RTX5070"]);
+        assert!(sn.entries == ["ASUS HAL Central"] && p("ASUS Main SDK plugin").unwrap().entries.is_empty());
         // a device that isn't plugged in: nothing to install for it, what is installed stays
-        assert!(!parts.iter().any(|p| p.entry.starts_with("ROG STRIX ARION")));
+        assert!(!parts.iter().any(|p| p.entries.iter().any(|e| e.starts_with("ROG STRIX ARION"))));
         assert!(!p("ROG STRIX MORPH 96 WIRELESS").unwrap().update);
         assert_eq!(parts.len(), 7);
+    }
+
+    /// Lists from the 9950X / CROSSHAIR X870E APEX (2026-12-21), shortened, with one update made up for
+    /// each case: two parts ASUS gave one name, a setup two devices share, firmware beside other items of
+    /// the device's name, and a receiver whose firmware the updater couldn't read.
+    #[test]
+    fn parts_of_one_name() {
+        let option = "[Optional Hal]\nDisplayName=ASUS HAL Central\nHAL_model_2=AacSnDDRSetup\nHAL_SubTitleName_2=UHDRAM HAL\nHAL_LocalVersion_2=1.0.88.0\nHAL_ServerVersion_2=1.0.90.0\n\
+            HAL_model_11=AacUHDRAMSetup\nHAL_SubTitleName_11=UHDRAM HAL\nHAL_LocalVersion_11=1.0.0.8\nHAL_ServerVersion_11=1.0.0.8\n";
+        let device = "[ROG CLAVIS_0B05195B]\nDisplayName=ROG CLAVIS\nDeviceCount=1\nAura Kit_model_1=ROG CLAVIS\nAura Kit_LocalVersion_1=20200930\nAura Kit_ServerVersion_1=20200930\n\
+            HAL_model_1=AacHeadSetSetup\nHAL_LocalVersion_1=1.4.4.0\nHAL_ServerVersion_1=1.4.5.0\nHTML_model_1=ROG CLAVIS\nHTML_LocalVersion_1=4.01.09\nHTML_ServerVersion_1=4.01.09\n\
+            Firmware_LocalVersion_1=0.1.8702\nFirmware_ServerVersion_1=0.1.8703\n\
+            [ROG THETA 7.1_0B0518A9]\nDisplayName=ROG THETA 7.1\nDeviceCount=1\nHAL_model_1=AacHeadSetSetup\nHAL_LocalVersion_1=1.4.4.0\nHAL_ServerVersion_1=1.4.5.0\n\
+            SDK_model_1=AudioSDK\nSDK_LocalVersion_1=3.03.01\nSDK_ServerVersion_1=3.03.01\n\
+            [ROG CHAKRAM X_0B051A18]\nDisplayName=ROG CHAKRAM X / CHAKRAM X ORIGIN\nDeviceCount=1\nFirmware_LocalVersion_1=22.02.17\nFirmware_ServerVersion_1=22.02.17\n\
+            Firmware_LocalVersion_2=0\nFirmware_ServerVersion_2=1.00.16\n";
+        let mut parts = vec![];
+        for l in [option, device] {
+            merge(&mut parts, read_lists(&ini(l)).0);
+        }
+        tell_apart(&mut parts);
+        let updates: Vec<(&str, Vec<&str>)> = parts.iter().filter(|p| p.update).map(|p| (p.name.as_str(), p.entries.iter().map(String::as_str).collect())).collect();
+        let fw = tr!("固件");
+        let clavis = format!("ROG CLAVIS · {fw}");
+        assert_eq!(updates, [("UHDRAM HAL · AacSnDDRSetup", vec!["ASUS HAL Central"]), (clavis.as_str(), vec!["ROG CLAVIS"]), ("AacHeadSetSetup", vec!["ROG CLAVIS", "ROG THETA 7.1"])]);
+        let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
+        for n in ["UHDRAM HAL · AacUHDRAMSetup", "ROG CLAVIS · Aura Kit", "ROG CLAVIS · HTML", "AudioSDK"] {
+            assert!(names.contains(&n), "{n}: {names:?}");
+        }
+        assert_eq!(names.iter().filter(|n| n.starts_with("ROG CHAKRAM X")).count(), 1, "{names:?}");
+        assert_eq!(names.len(), 8, "{names:?}");
     }
 
     #[test]
@@ -562,9 +670,10 @@ mod tests {
 
     #[test]
     fn crash_events() {
-        let ev = |t: &str, app: &str, path: &str| {
-            format!("<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Application Error'/><EventID>1000</EventID><TimeCreated SystemTime='{t}'/></System><EventData><Data Name='AppName'>{app}</Data><Data Name='AppPath'>{path}</Data></EventData></Event>")
+        let in_module = |t: &str, app: &str, path: &str, module: &str| {
+            format!("<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Application Error'/><EventID>1000</EventID><TimeCreated SystemTime='{t}'/></System><EventData><Data Name='AppName'>{app}</Data><Data Name='ModuleName'>{module}</Data><Data Name='AppPath'>{path}</Data></EventData></Event>")
         };
+        let ev = |t: &str, app: &str, path: &str| in_module(t, app, path, "ntdll.dll");
         let xml = [
             ev("2026-12-21T14:33:23.1234567Z", "Aac3572MbHal_x86.exe", r"C:\Program Files\ASUS\AacMB\Aac3572MbHal_x86.exe"),
             ev("2026-12-20T10:00:00.0000000Z", "Setup.exe_unknown", r"C:\ProgramData\ASUS\AXSP\Setup.exe"),
@@ -576,6 +685,14 @@ mod tests {
         assert_eq!(v.iter().map(|c| (c.name.as_str(), c.count)).collect::<Vec<_>>(), [("Setup.exe", 2), ("Aac3572MbHal_x86.exe", 1)]);
         assert!(v[1].last.starts_with("2026-12-2"), "{v:?}");
         assert!(app_crashes("").is_empty());
+        assert!(v.iter().all(|c| !c.known));
+        // the motherboard part's own fault, unless one of its crashes is another one; a part in its maker's folder
+        let mb = r"C:\Program Files\ASUS\AacMB\Aac3572MbHal_x86.exe";
+        let a = in_module("2026-12-21T14:33:23.1234567Z", "Aac3572MbHal_x86.exe", mb, "combase.dll");
+        let b = in_module("2026-12-20T14:33:23.1234567Z", "Aac3572MbHal_x86.exe", mb, "ntdll.dll");
+        assert!(app_crashes(&[a.clone(), a.clone()].concat())[0].known && !app_crashes(&[a, b].concat())[0].known);
+        let ene = in_module("2026-12-20T14:33:23.1234567Z", "x.exe", r"C:\Program Files\ENE\Aac_ENE RGB HAL\x86\x.exe", "combase.dll");
+        assert_eq!(app_crashes(&ene).iter().map(|c| c.known).collect::<Vec<_>>(), [false]);
     }
 
     /// Read-only: what the card shows on this PC. `cargo test --lib live_armoury -- --ignored --nocapture`
