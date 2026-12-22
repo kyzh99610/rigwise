@@ -437,7 +437,9 @@ pub fn repair(ids: &[String], rep: &Reporter) -> Vec<Repaired> {
 
 fn repair_one(l: &Lost) -> Result<bool, String> {
     let (_, _, exe) = bundle(&l.id).ok_or_else(|| tr!("它的安装程序不在 Windows 的安装缓存里，没法修复"))?;
-    if util::admin_only(&exe) != Some(true) || exe.parent().and_then(util::admin_only) != Some(true) {
+    // every folder above it too: whoever may change `Package Cache` could swap the setup's folder
+    // between these checks and its start
+    if util::admin_only(&exe) != Some(true) || !exe.parent().is_some_and(|p| crate::leftovers::admin_folder(&p.to_string_lossy())) {
         return Err(tr!("它的安装程序放在普通程序也能改的位置，为安全起见没有运行"));
     }
     let sig = verify::authenticode(&exe);
@@ -562,6 +564,11 @@ mod tests {
     fn live_armoury() {
         let t = std::time::Instant::now();
         println!("{:#?}\n{:?}", status(), t.elapsed());
+        // the setups `repair_one` could run: does each pass its folder check?
+        let Ok(root) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall") else { return };
+        for (name, _, exe) in root.enum_keys().flatten().filter_map(|id| bundle(&id)) {
+            println!("SETUP {name}: file {:?}, folder {}", util::admin_only(&exe), exe.parent().is_some_and(|p| crate::leftovers::admin_folder(&p.to_string_lossy())));
+        }
         println!("60 days: {:?}\n{:?}", events("Application", "Application Error", "EventID=1000", 60).map(|x| app_crashes(&x)), events("System", "Service Control Manager", "EventID=7009 or EventID=7031 or EventID=7034", 60).map(|x| service_errors(&x)));
     }
 }

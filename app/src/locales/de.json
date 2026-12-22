@@ -611,6 +611,7 @@
   "最近 {days} 天，它的服务意外停止或启动超时：{list}。": "In den letzten {days} Tagen wurden Dienste unerwartet beendet oder starteten nicht rechtzeitig: {list}.",
   "最近 {days} 天崩溃过：{list}。": "Abstürze in den letzten {days} Tagen: {list}.",
   "次数很少，功能正常就不用管。": "Das ist selten; wenn alles funktioniert, können Sie es ignorieren.",
+  "如果灯光、风扇或更新不正常，先在“更新中心”里更新；还不行，就用华硕的卸载工具清掉，重启，再重新安装。": "Wenn Beleuchtung, Lüfter oder Updates nicht richtig funktionieren, aktualisieren Sie zuerst im „Update-Center“. Hilft das nicht, entfernen Sie Armoury Crate mit dem Deinstallationstool von ASUS, starten Sie neu und installieren Sie es erneut.",
   "正常": "In Ordnung",
   "服务都在运行，组件都是最新的。": "Alle Dienste laufen und alle Komponenten sind aktuell.",
   "运行中": "Läuft",

@@ -2997,10 +2997,6 @@ function biosFixSummary(f: BiosFix[]): string {
   return esc(t("{n} 项都已包含", { n: f.length }));
 }
 
-/** The BIOS card: what this PC runs (hardware scan, `HwInfo.bios`), the maker's newest where it can
- *  be looked up (driver scan, `DriverScan.bios`: ASUS), the published fixes it should have, and
- *  where a newer BIOS comes from (Windows Update, the Microsoft Update Catalog, or only the maker's
- *  site). RigWise never downloads or flashes a BIOS: the card names the board's own flash tool. */
 const ASUS_AC_PAGE = "https://www.asus.com/supportonly/armoury%20crate/helpdesk_download/";
 const ASUS_AC_FAQ = "https://www.asus.com/support/faq/1041654/";
 /** So many crashes or failed starts in the counted days are a problem, fewer only a note. */
@@ -3048,6 +3044,8 @@ function armouryHtml(): string {
   if (updates.length && !a.lost.length) body += p(t("{n} 个组件有新版本：{list}。在 Armoury Crate 的“设置 → 更新中心”里更新。", { n: updates.length, list: names(updates) }));
   if (a.service_errors.length) body += p(t("最近 {days} 天，它的服务意外停止或启动超时：{list}。", { days: a.days, list: crashed(a.service_errors) }), many ? "" : "muted");
   if (a.crashes.length) body += p(two(t("最近 {days} 天崩溃过：{list}。", { days: a.days, list: crashed(a.crashes) }), many ? "" : t("次数很少，功能正常就不用管。")), many ? "" : "muted");
+  // the lost entries and the stopped services above come with their own advice
+  if (many && !a.lost.length && !off.length) body += p(t("如果灯光、风扇或更新不正常，先在“更新中心”里更新；还不行，就用华硕的卸载工具清掉，重启，再重新安装。"));
   const level = a.lost.length ? "warn" : a.failed.length || off.length || many ? "tip" : updates.length ? "info" : "ok";
   const tag = { warn: t("建议尽快处理"), tip: t("建议处理"), info: t("{n} 个更新", { n: updates.length }), ok: t("正常") }[level];
   if (level === "ok" && !body) body = p(t("服务都在运行，组件都是最新的。"));
@@ -3059,6 +3057,10 @@ function armouryHtml(): string {
   return box(level, tag, body, `<button class="btn sm" data-act="armoury-open">${esc(t("打开 Armoury Crate"))}</button>${level === "tip" ? link(ASUS_AC_FAQ, t("华硕的卸载说明")) : ""}`);
 }
 
+/** The BIOS card: what this PC runs (hardware scan, `HwInfo.bios`), the maker's newest where it can
+ *  be looked up (driver scan, `DriverScan.bios`: ASUS), the published fixes it should have, and
+ *  where a newer BIOS comes from (Windows Update, the Microsoft Update Catalog, or only the maker's
+ *  site). RigWise never downloads or flashes a BIOS: the card names the board's own flash tool. */
 function biosHtml(): string {
   const hw = H.hw;
   const st = S.drv?.bios ?? null;
