@@ -718,6 +718,39 @@ const BOARDS: &[BoardMap] = &[
         temps: &[("SYSTIN", tk!("主板（SYSTIN）"), 0)],
         fans: &[("CPUFAN", tk!("CPU 风扇（CPU_FAN）")), ("AUXFAN3", tk!("水泵（W_PUMP+）"))],
     },
+    // Checked on this board (Ryzen 7 7700X, BIOS 3602, chip ID 0xD802, 2026-12-21) against HWiNFO 8.54's
+    // shared memory, which names the chip NCT6799D here: CPUVCORE is Vcore 1:1 (HWiNFO's readings are
+    // whole 8 mV steps), not through 1.11 as on the CROSSHAIR boards; VIN1 0.984 V at the pin → +5V
+    // 4.9397 (×5.02), VIN0 1.0 → +12V 11.98 (×11.98), VTT 1.672 → 3.344, VIN5 0.68 → CPU VDDIO / MC
+    // 1.36, VIN6 0.56 → VMISC 1.12 (SVI3 MISC 1.110 V), VIN2 1.024 → 1.8V Standby 1.8083 (36:47, as
+    // the X670E EXTREME's 1.8V_ALW). VIN8 1.024, VIN4 0.648, VIN3 0.224 and VIN9 0.752 V have no name
+    // in HWiNFO either, VIN7 (2.04 V) it doesn't show: hidden. Its "CPU SOC" (1.264 V) and VHIF are on
+    // none of these inputs. VBAT 3.296 V in both, but only once HWiNFO had switched the battery
+    // monitor on (0x5D bit 0). SYSTIN = HWiNFO "Motherboard" (40 °C in both); 0x496 is its unnamed
+    // "Temp9" (24 °C), CPUTIN (45 °C) is no reading HWiNFO shows, AUXTIN1 / 2 read 7 / 19 °C (nothing
+    // connected). Fans, five paired reads equal to the last RPM: SYSFAN = "Chassis" (1548–3103),
+    // CPUFAN = "CPU" (1748–1959); nothing on the pump header. This BIOS doesn't lock the monitor I/O
+    // space (read before HWiNFO was opened).
+    BoardMap {
+        maker: "ASUS",
+        products: &["ROG STRIX B650E-I GAMING WIFI"],
+        chip: "NCT6796D-S",
+        volts: &[
+            ("CPUVCORE", tk!("CPU 核心（Vcore）"), 1.0),
+            ("VIN1", "+5V", 5.02),
+            ("AVSB", "AVSB", 2.0),
+            ("3VCC", tk!("+3.3V（3VCC）"), 2.0),
+            ("VIN0", "+12V", 11.98),
+            ("3VSB", tk!("+3.3V 待机（3VSB）"), 2.0),
+            ("VBAT", tk!("主板电池（VBAT）"), 2.0),
+            ("VTT", "VTT", 2.0),
+            ("VIN5", tk!("内存控制器供电（VDDIO / MC）"), 2.0),
+            ("VIN6", tk!("CPU MISC（VDD_MISC）"), 2.0),
+            ("VIN2", "1.8V Standby", 1.0 + 36.0 / 47.0),
+        ],
+        temps: &[("SYSTIN", tk!("主板（SYSTIN）"), 0)],
+        fans: &[("CPUFAN", tk!("CPU 风扇（CPU_FAN）"))],
+    },
     // The ASRock X870E Taichi OCF's second chip (chip ID 0xD802 at 0x290, on the other config port beside
     // its NCT6686D, read as `EcBoard::second`; HWiNFO names it NCT6796D-S). Checked against HWiNFO 8.60
     // on 2026-12-20 (9800X3D, BIOS 1.03), three reads a second apart, every value to the last digit:
@@ -1843,6 +1876,28 @@ mod tests {
         );
         assert!(v.iter().all(|x| !x.raw));
         assert_eq!(t.iter().map(|x| (x.id.as_str(), x.celsius)).collect::<Vec<_>>(), [("SYSTIN", 48.0)]);
+    }
+
+    #[test]
+    fn asus_strix_b650e_i() {
+        // register dump of 2026-12-21 (live_superio_dump), VBAT as read once HWiNFO had enabled it
+        let chip = nuvoton_chip(0xD802).expect("chip").0;
+        let b = board_map(chip, "ASUSTeK COMPUTER INC.", "ROG STRIX B650E-I GAMING WIFI").expect("board table");
+        let m = monitor(Kind::Nuvoton, chip, Some(b));
+        let mut r = std::collections::HashMap::new();
+        for (i, v) in [0xB5u8, 0x7B, 0xD4, 0xD1, 0x7D, 0x80, 0x51, 0xD4, 0xCE, 0xD1, 0x55, 0x46, 0x80, 0x1D, 0xFF, 0x5E].into_iter().enumerate() {
+            r.insert(0x480 + i as u16, v);
+        }
+        r.extend([(0x05D, 1u8), (0x490, 39), (0x491, 45), (0x493, 7), (0x496, 24)]);
+        let (v, t) = decode_monitor(&m, |g| r.get(&g).copied());
+        let volt = |id: &str| v.iter().find(|x| x.id == id).map(|x| (x.volts * 1e4).round() / 1e4);
+        // HWiNFO: +5V 4.9397, +12V 11.98, VTT 3.344, CPU VDDIO / MC 1.36, VMISC 1.12, 1.8V Standby 1.8083, VBAT 3.296
+        assert_eq!((volt("CPUVCORE"), volt("VIN1"), volt("VIN0"), volt("VTT")), (Some(1.448), Some(4.9397), Some(11.98), Some(3.344)));
+        assert_eq!((volt("VIN5"), volt("VIN6"), volt("VIN2"), volt("VBAT")), (Some(1.36), Some(1.12), Some(1.8083), Some(3.296)));
+        assert!(v.iter().all(|x| !x.raw) && volt("VIN7").is_none());
+        assert_eq!(t.iter().map(|x| (x.id.as_str(), x.celsius)).collect::<Vec<_>>(), [("SYSTIN", 39.0)]);
+        // the ASRock boards with the same chip keep their own dividers
+        assert!(board_map(chip, "ASRock", "ROG STRIX B650E-I GAMING WIFI").is_none());
     }
 
     #[test]

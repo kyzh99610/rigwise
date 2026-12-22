@@ -118,6 +118,13 @@ pub fn decode_part(part: &str) -> Option<(u32, Option<u32>)> {
             }
         }
     }
+    // Mushkin DDR5: MLX5C680BGGP16G → <series>5C<speed/10>; the kit's own XMP / EXPO profiles say 6800
+    // (7700X / B650E-I, 2026-12-21). The letters after it don't give the CL as a number.
+    if p.starts_with("ML") && p.get(3..5) == Some("5C") {
+        if let Some(s) = p.get(5..).and_then(|r| digits(r, 3)).map(|s| s * 10).filter(|s| speed_ok(*s)) {
+            return Some((s, None));
+        }
+    }
     // Team Group: TEAMGROUP-UD4-3600 (SPD text), TF…3600HC18…, FF3D532G6000HC38…
     for pre in ["UD4-", "UD5-"] {
         if let Some(i) = p.find(pre) {
@@ -2438,6 +2445,21 @@ mod tests {
     }
 
     #[test]
+    fn mushkin_kit_at_the_sweet_spot_without_spd() {
+        // the 7700X / ROG STRIX B650E-I without PawnIO: 2 × Mushkin MLX5C680BGGP16G (EXPO 6800) at 6000,
+        // SMBIOS "Speed" 4800. Read as "DDR5 4800: frequency and timings both have room, +200 MT/s"
+        let m = crate::hw::Module { kind: "DDR5".into(), part: "MLX5C680BGGP16G".into(), speed: 4800, configured: 6000, ..Default::default() };
+        let mut h = crate::hw::HwInfo::default();
+        h.cpu.vendor = "AuthenticAMD".into();
+        h.cpu.name = "AMD Ryzen 7 7700X 8-Core Processor".into();
+        h.memory.modules = vec![m.clone(), m];
+        let t: Vec<_> = super::tips(&h, true).into_iter().filter(|t| t.area == "内存").collect();
+        assert!(t.iter().any(|x| x.id == "8e3d51c7" && x.level == "good"), "{t:?}");
+        let oc = t.iter().find(|x| x.id == "c90caf9a").expect("DDR5 oc tip");
+        assert!(oc.title.contains("甜点速度 6000") && !oc.how[0].contains("+200"), "{oc:?}");
+    }
+
+    #[test]
     fn gpu_at_two_lanes() {
         // the same PC's RTX 5070 Ti at PCIe 4.0 x2 of 5.0 x16
         let mut h = crate::hw::HwInfo::default();
@@ -2880,6 +2902,8 @@ mod tests {
         assert_eq!(decode_part("CP2K16G56C46U5"), Some((5600, Some(46))));
         assert_eq!(decode_part("AX4U360016G18I-ST50"), Some((3600, Some(18))));
         assert_eq!(decode_part("AX5U6000C3016G-DTLABRBK"), Some((6000, Some(30))));
+        assert_eq!(decode_part("MLX5C680BGGP16G"), Some((6800, None)));
+        assert_eq!(decode_part("ML"), None);
         assert_eq!(decode_part("TEAMGROUP-UD4-3600"), Some((3600, None)));
         assert_eq!(decode_part("TF3D416G3600HC18JDC01"), Some((3600, Some(18))));
         assert_eq!(decode_part("M378A1K43DB2-CTD"), None);

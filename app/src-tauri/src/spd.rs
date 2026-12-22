@@ -572,6 +572,8 @@ pub fn jedec_maker(bank: u8, code: u8) -> String {
         0x0110 => tk!("Corsair 海盗船"),
         0x014F => tk!("Transcend 创见"),
         0x021E => tk!("Corsair 海盗船"),
+        // MLX5C680BGGP16G on a B650E-I (SPD bytes 0x83 0x94): SMBIOS and HWiNFO 8.54 both say Mushkin
+        0x0314 => "Mushkin",
         0x0325 => "Kingmax",
         0x034F => tk!("Patriot 博帝"),
         0x0351 => tk!("Apacer 宇瞻"),
@@ -866,6 +868,8 @@ fn decode_ddr5(b: &[u8], s: &mut Spd) {
         // 2023 week 40) on the 9950X / X870E APEX store CRC 0xF209, which fits bytes 0–509 with byte 127
         // at 0x00, and byte 127 reads 0xFF there in RigWise and in CPU-Z 2.17's SPD dump alike
         // (2026-12-19; every timing still matched HWiNFO). Not a misread, so the warning stays.
+        // Seen again on one of two Mushkin MLX5C680BGGP16G on a ROG STRIX B650E-I (2026-12-21): byte 127
+        // is 0xFF on that stick and 0x00 on the other, the only byte of 1024 that differs.
         s.crc_ok = Some(crc16(&b[..510]) == u16::from_le_bytes([b[510], b[511]]));
         s.maker = jedec_maker(b[512], b[513]);
         if b[515] != 0 && b[515] != 0xFF {
@@ -1389,6 +1393,7 @@ mod tests {
         assert_eq!(jedec_maker(0x02, 0x9E), "Corsair 海盗船");
         assert_eq!(jedec_maker(0x80, 0xAD), "SK hynix 海力士");
         assert_eq!(jedec_maker(0x04, 0xEF), "Team Group 十铨");
+        assert_eq!(jedec_maker(0x83, 0x94), "Mushkin");
     }
 
     #[test]

@@ -118,10 +118,8 @@ pub fn find(app: &str, machine_dirs: &[PathBuf], user_dirs: &[PathBuf], prefixes
 
 /// `find` without remembering the list for `close`: what is running now, to name before an update.
 pub fn search(machine_dirs: &[PathBuf], user_dirs: &[PathBuf], prefixes: &[String]) -> Vec<Blocker> {
-    let profile = dir_prefix(&PathBuf::from(util::env("USERPROFILE"))).filter(|p| p.len() > 4);
-    let mut machine: Vec<String> = machine_dirs.iter().filter_map(dir_prefix).collect();
+    let (mut machine, user) = folder_prefixes(machine_dirs, user_dirs);
     machine.extend(prefixes.iter().map(|p| p.to_lowercase()));
-    let user: Vec<String> = user_dirs.iter().filter_map(dir_prefix).filter(|d| profile.as_ref().is_some_and(|p| d.starts_with(p) && d.len() > p.len())).collect();
     let all: Vec<String> = machine.iter().chain(&user).cloned().collect();
     let mut found = vec![];
     if !all.is_empty() {
@@ -159,6 +157,114 @@ pub fn search(machine_dirs: &[PathBuf], user_dirs: &[PathBuf], prefixes: &[Strin
         }
     }
     found
+}
+
+/// Lower-case path prefixes of (machine-wide, per-user) folders; per-user ones only inside the
+/// user's own profile.
+fn folder_prefixes(machine_dirs: &[PathBuf], user_dirs: &[PathBuf]) -> (Vec<String>, Vec<String>) {
+    let profile = dir_prefix(&PathBuf::from(util::env("USERPROFILE"))).filter(|p| p.len() > 4);
+    let machine = machine_dirs.iter().filter_map(dir_prefix).collect();
+    let user = user_dirs.iter().filter_map(dir_prefix).filter(|d| profile.as_ref().is_some_and(|p| d.starts_with(p) && d.len() > p.len())).collect();
+    (machine, user)
+}
+
+/// How long a program that has just started gets to show its window.
+const WINDOW_WAIT: Duration = Duration::from_secs(3);
+
+/// A running program of an app: its program file is in the app's folders (unlike `search`, one that
+/// only loaded a DLL from there doesn't count: that is somebody else's program), no service.
+#[derive(Clone, Debug)]
+pub struct Own {
+    program: Blocker,
+    window: bool,
+}
+
+/// The programs of an app (folders as in `find`) that run in this session, with or without a window.
+/// Unlike `search` it keeps what RigWise started: RigWise starts the installer, so a program that
+/// opens while an installer process is still there is RigWise's descendant. RigWise's own WebView2
+/// processes run before an update too, so `newly_opened` never names them.
+pub fn own_programs(machine_dirs: &[PathBuf], user_dirs: &[PathBuf]) -> Vec<Own> {
+    let (machine, user) = folder_prefixes(machine_dirs, user_dirs);
+    if machine.is_empty() && user.is_empty() {
+        return vec![];
+    }
+    let procs = processes();
+    let me = std::process::id();
+    let session = session_of(me);
+    let services = service_pids();
+    let wins = top_windows();
+    let mut out = vec![];
+    for (pid, _, exe) in &procs {
+        let pid = *pid;
+        if pid <= 4 || pid == me || untouchable(&exe.to_lowercase()) || services.contains_key(&pid) || session.is_none() || session_of(pid) != session {
+            continue;
+        }
+        let path = crate::procs::image_path(pid).to_lowercase();
+        if path.is_empty() || !machine.iter().chain(&user).any(|p| path.starts_with(p)) {
+            continue;
+        }
+        let Some(created) = created(pid) else { continue };
+        let title = wins.iter().find(|(p, _, t)| *p == pid && !t.trim().is_empty()).map(|(_, _, t)| t.trim().to_string());
+        out.push(Own { window: title.is_some(), program: Blocker { pid, created, exe: exe.clone(), service: String::new(), label: title.unwrap_or_else(|| exe.clone()) } });
+    }
+    out
+}
+
+/// Programs in `now` that weren't running in `before`, by exe name (the installer may have closed
+/// and reopened one: a new process, but nothing new to the user).
+fn not_before<'a>(before: &[Own], now: &'a [Own]) -> Vec<&'a Own> {
+    now.iter().filter(|n| !before.iter().any(|b| b.program.exe.eq_ignore_ascii_case(&n.program.exe))).collect()
+}
+
+/// What an update opened: programs with a window that weren't running before it, none when the app
+/// already had a window open (then the installer only brought it back). Programs without a window
+/// don't count: an editor runs git.exe or node.exe any time. Named by the exe: the title of a program
+/// that has just started is often its splash screen's (HWiNFO's said "Analyzing...").
+fn newly_opened(before: &[Own], now: &[Own]) -> Vec<Blocker> {
+    if before.iter().any(|b| b.window) {
+        return vec![];
+    }
+    not_before(before, now).into_iter().filter(|o| o.window).map(|o| Blocker { label: o.program.exe.clone(), ..o.program.clone() }).collect()
+}
+
+/// The programs of `app` its installer opened by itself after a silent install, remembered for
+/// `close` (HWiNFO 8.54 → 8.60 did on the 7700X PC, 2026-12-21: the installer started
+/// HWiNFO64.EXE at its end, and the result didn't say so). `before`: `own_programs` right before
+/// the installer started. The user may have opened it in the meantime, so it is only offered for
+/// closing, never closed unasked.
+pub fn opened_since(app: &str, before: &[Own], machine_dirs: &[PathBuf], user_dirs: &[PathBuf]) -> Vec<Blocker> {
+    let t = Instant::now();
+    let opened = loop {
+        let now = own_programs(machine_dirs, user_dirs);
+        let opened = newly_opened(before, &now);
+        // started, but its window isn't up yet
+        if !opened.is_empty() || not_before(before, &now).is_empty() || t.elapsed() >= WINDOW_WAIT {
+            break opened;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    if !opened.is_empty() {
+        let mut f = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+        f.retain(|(a, _)| a != app);
+        f.push((app.to_string(), opened.clone()));
+    }
+    opened
+}
+
+/// Apps whose programs the user had RigWise close for a retry (关闭这些程序并重试): they were open
+/// before the update, although not when the retry's installer starts.
+static CLOSED_FOR_RETRY: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub fn mark_closed_for_retry(app: &str) {
+    CLOSED_FOR_RETRY.lock().unwrap_or_else(|e| e.into_inner()).push(app.to_string());
+}
+
+/// True once per `mark_closed_for_retry`.
+pub fn take_closed_for_retry(app: &str) -> bool {
+    let mut c = CLOSED_FOR_RETRY.lock().unwrap_or_else(|e| e.into_inner());
+    let n = c.len();
+    c.retain(|a| a != app);
+    c.len() != n
 }
 
 /// Every process `root` started, and theirs (by parent process id; the chain stops at a loop).
@@ -491,11 +597,81 @@ mod tests {
         assert_eq!(rep.failed.len(), 1);
     }
 
+    fn own(exe: &str, pid: u32, window: bool) -> super::Own {
+        super::Own { program: super::Blocker { pid, created: pid as u64, exe: exe.into(), service: String::new(), label: exe.into() }, window }
+    }
+
+    #[test]
+    fn a_program_the_installer_opened_is_told_from_one_that_was_open() {
+        let pids = |v: Vec<super::Blocker>| v.iter().map(|b| b.pid).collect::<Vec<_>>();
+        // HWiNFO: not running before, open afterwards
+        assert_eq!(pids(super::newly_opened(&[], &[own("HWiNFO64.EXE", 9, true)])), [9]);
+        // its splash screen's title isn't its name
+        let mut splash = own("HWiNFO64.EXE", 9, true);
+        splash.program.label = "Analyzing...".into();
+        assert_eq!(super::newly_opened(&[], &[splash])[0].label, "HWiNFO64.EXE");
+        // was open, closed and brought back by the installer
+        assert!(super::newly_opened(&[own("HWiNFO64.EXE", 5, true)], &[own("hwinfo64.exe", 9, true)]).is_empty());
+        // was in the tray without a window, came back with one
+        assert!(super::newly_opened(&[own("app.exe", 5, false)], &[own("app.exe", 9, true)]).is_empty());
+        // only its background helper ran before, now its main window is open
+        assert_eq!(pids(super::newly_opened(&[own("helper.exe", 5, false)], &[own("helper.exe", 5, false), own("app.exe", 9, true)])), [9]);
+        // git.exe run by an editor
+        assert!(super::newly_opened(&[], &[own("git.exe", 9, false)]).is_empty());
+    }
+
+    #[test]
+    fn closed_for_retry_counts_once() {
+        super::mark_closed_for_retry("test.retry");
+        assert!(super::take_closed_for_retry("test.retry"));
+        assert!(!super::take_closed_for_retry("test.retry"));
+    }
+
     #[test]
     fn creation_time_survives_javascript() {
         // the window sends the list back through JavaScript numbers: exact only below 2^53
         let c = super::created(std::process::id()).unwrap();
         assert!(c > 13_000_000_000_000 && c < (1u64 << 53), "{c}");
+    }
+
+    #[test]
+    #[ignore]
+    /// Opens a copy of Windows' charmap.exe from a folder in the user's profile, the way an
+    /// installer opens the program it installed, then finds it and closes it.
+    fn live_opened_since() {
+        use std::os::windows::process::CommandExt;
+        use std::process::Stdio;
+        // not under AppData: a test started from the Claude desktop app writes there into the
+        // package's private copy, and the process then runs from another path
+        let dir = std::path::PathBuf::from(crate::util::env("USERPROFILE")).join(format!("rigwise-opened-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("charmap.exe");
+        std::fs::copy(r"C:\Windows\System32\charmap.exe", &exe).unwrap();
+        // it exits at once without its language file (System32\<language>\charmap.exe.mui)
+        for lang in std::fs::read_dir(r"C:\Windows\System32").unwrap().flatten() {
+            let mui = lang.path().join("charmap.exe.mui");
+            if mui.is_file() {
+                std::fs::create_dir_all(dir.join(lang.file_name())).unwrap();
+                std::fs::copy(&mui, dir.join(lang.file_name()).join("charmap.exe.mui")).unwrap();
+            }
+        }
+        let dirs = [dir.clone()];
+        let before = super::own_programs(&[], &dirs);
+        assert!(before.is_empty(), "{before:?}");
+        assert!(super::opened_since("test.opened", &before, &[], &dirs).is_empty());
+        // through cmd, which exits, as an installer does
+        std::process::Command::new("cmd.exe").raw_arg(format!("/c start \"\" \"{}\"", exe.display())).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0000).status().unwrap();
+        let opened = super::opened_since("test.opened", &before, &[], &dirs);
+        println!("{opened:?}");
+        let rep = super::close("test.opened", &opened);
+        println!("{rep:?}");
+        for left in super::own_programs(&[], &dirs) {
+            let _ = crate::procs::kill(left.program.pid, "charmap.exe");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(opened.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["charmap.exe"]);
+        assert_eq!(rep.closed, ["charmap.exe"]);
+        assert!(rep.failed.is_empty() && !dir.exists());
     }
 
     #[test]

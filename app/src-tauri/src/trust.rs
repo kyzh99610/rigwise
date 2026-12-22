@@ -300,7 +300,45 @@ fn installed_signers(a: &InstalledApp) -> Vec<String> {
         files = msi_exes(&a.key_name).into_iter().filter(|p| own(p)).collect();
     }
     files.truncate(8);
+    for code in bundle_msis(&a.key_name, &a.version) {
+        for p in msi_exes(&code) {
+            if own(&p) && !files.contains(&p) {
+                files.push(p);
+            }
+        }
+    }
     signers_of(&files)
+}
+
+/// The MSI products that a setup bundle (WiX Burn) installed as the program itself. The bundle's
+/// uninstall entry names only its own cached setup exe, which can carry another certificate than the
+/// program: Windows Update's PowerShell 7.6.11 (7700X, 2026-12-21) is a bundle signed "Microsoft 3rd
+/// Party Application Component" around an MSI whose pwsh.exe is signed "Microsoft Corporation", as is
+/// the 7.7.1 package, which was refused. Windows Installer's dependency records say which products
+/// belong to a bundle. Only a product with the bundle's own version that nothing else depends on
+/// counts, so a runtime the bundle brought along (Visual C++) doesn't add its publisher.
+fn bundle_msis(bundle: &str, version: &str) -> Vec<String> {
+    if !crate::apps::is_guid_key(bundle) || version.is_empty() {
+        return vec![];
+    }
+    let Ok(root) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(r"SOFTWARE\Classes\Installer\Dependencies", KEY_READ) else {
+        return vec![];
+    };
+    let records = root.enum_keys().flatten().filter_map(|n| {
+        let k = root.open_subkey_with_flags(&n, KEY_READ).ok()?;
+        let dependents = k.open_subkey_with_flags("Dependents", KEY_READ).ok()?.enum_keys().flatten().collect();
+        Some((k.get_value::<String, _>("").unwrap_or_default(), k.get_value::<String, _>("Version").unwrap_or_default(), dependents))
+    });
+    own_products(bundle, version, records)
+}
+
+/// `bundle_msis` without the registry: records are (product code, version, dependents).
+fn own_products(bundle: &str, version: &str, records: impl Iterator<Item = (String, String, Vec<String>)>) -> Vec<String> {
+    records
+        .filter(|(code, v, deps)| crate::apps::is_guid_key(code) && !code.eq_ignore_ascii_case(bundle) && v == version && deps.len() == 1 && deps[0].eq_ignore_ascii_case(bundle))
+        .map(|r| r.0)
+        .take(4)
+        .collect()
 }
 
 /// The distinct publishers whose valid signatures are on `files`.
@@ -760,6 +798,33 @@ mod tests {
                 expected_signers("Microsoft.Edge", Some(edge))
             );
             assert!(from_exe.iter().any(|s| s.contains("Microsoft")), "Edge's publisher not found");
+        }
+    }
+
+    #[test]
+    fn bundle_products_are_its_own_only() {
+        let (bundle, other) = ("{23a3c2d3-267d-4717-875d-729eb5f18041}", "{89f38cab-6a94-4b76-9839-0af9118c1e8e}");
+        let msi = "{4459916E-F97B-437A-B808-69E4B3AC70AA}";
+        let rec = |code: &str, v: &str, deps: &[&str]| (code.to_string(), v.to_string(), deps.iter().map(|d| d.to_string()).collect::<Vec<_>>());
+        let find = |r: Vec<(String, String, Vec<String>)>| own_products(bundle, "7.6.11.0", r.into_iter());
+        // the bundle's record of itself, then the program it installed
+        assert_eq!(find(vec![rec(bundle, "7.6.11.0", &[bundle]), rec(msi, "7.6.11.0", &["{23A3C2D3-267D-4717-875D-729EB5F18041}"])]), [msi]);
+        // a runtime it brought along, a product another bundle needs too, somebody else's product
+        assert!(find(vec![rec(msi, "14.52.37029", &[bundle])]).is_empty());
+        assert!(find(vec![rec(msi, "7.6.11.0", &[bundle, other])]).is_empty());
+        assert!(find(vec![rec(msi, "7.6.11.0", &[other])]).is_empty());
+        assert!(find(vec![rec("", "7.6.11.0", &[bundle])]).is_empty());
+    }
+
+    /// Publishers found for the programs a setup bundle installed (read-only).
+    #[test]
+    #[ignore]
+    fn live_bundle_signers() {
+        for a in crate::apps::installed_apps() {
+            let own = bundle_msis(&a.key_name, &a.version);
+            if !own.is_empty() {
+                println!("BUNDLE {} {} {own:?} {:?}", a.name, a.version, installed_signers(&a));
+            }
         }
     }
 

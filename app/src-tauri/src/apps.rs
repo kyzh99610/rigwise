@@ -324,6 +324,10 @@ pub struct ItemResult {
     /// them and try again (blockers.rs).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub blockers: Vec<crate::blockers::Blocker>,
+    /// Programs of the app that weren't running before the update and have a window now: the
+    /// installer opened them by itself. The window says so and offers to close them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub opened: Vec<crate::blockers::Blocker>,
     /// The user stopped it (停止) before its installer started: nothing was installed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cancelled: bool,
@@ -2083,6 +2087,40 @@ fn ystr(v: &serde_yaml::Value) -> String {
     }
 }
 
+/// winget saves an .msixbundle as "….msix" when its manifest says `InstallerType: msix`, and Windows
+/// picks the signature check by the file's extension: PowerShell 7.7.1's bundle (7700X, 2026-12-21)
+/// came back as "The form specified for the subject is not one supported or known by the specified
+/// trust provider" under that name and as validly signed by Microsoft Corporation as .msixbundle.
+/// So a bundle gets its own extension back. Only these checks use the file: winget downloads again.
+fn name_bundle(file: PathBuf) -> PathBuf {
+    let ext = file.extension().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
+    if !matches!(ext.as_str(), "msix" | "appx") || !is_msix_bundle(&file) {
+        return file;
+    }
+    let named = file.with_extension(format!("{ext}bundle"));
+    match fs::rename(&file, &named) {
+        Ok(()) => named,
+        Err(_) => file,
+    }
+}
+
+/// A bundle holds AppxMetadata/AppxBundleManifest.xml; the zip directory at the end of the file
+/// lists it. A single package has AppxManifest.xml instead.
+fn is_msix_bundle(file: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 256 * 1024;
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut f = fs::File::open(file)?;
+        let len = f.metadata()?.len();
+        f.seek(SeekFrom::Start(len.saturating_sub(TAIL)))?;
+        let mut b = Vec::new();
+        f.take(TAIL).read_to_end(&mut b)?;
+        Ok(b)
+    };
+    let name = b"AppxMetadata/AppxBundleManifest.xml";
+    read().is_ok_and(|b| b.windows(name.len()).any(|w| w.eq_ignore_ascii_case(name)))
+}
+
 /// Read what `winget download` left in `dir`: the installer file and its manifest.
 fn read_download(dir: &Path) -> Result<InstallerInfo, String> {
     let mut yaml = None;
@@ -2097,7 +2135,7 @@ fn read_download(dir: &Path) -> Result<InstallerInfo, String> {
             _ => file = Some(p),
         }
     }
-    let file = file.ok_or_else(|| tr!("下载目录里找不到安装包"))?;
+    let file = name_bundle(file.ok_or_else(|| tr!("下载目录里找不到安装包"))?);
     let yaml = yaml.ok_or_else(|| tr!("下载目录里找不到官方清单（manifest）"))?;
     let txt = fs::read_to_string(&yaml).map_err(|e| e.to_string())?;
     let root: serde_yaml::Value = serde_yaml::from_str(&txt).map_err(|e| tr!("清单格式错误：{e}", e))?;
@@ -2938,9 +2976,19 @@ pub fn install(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
         let Prepared { res, work, .. } = p;
         Prepared::stopped(res, work, rep).res
     } else {
+        let (machine, user) = in_use_dirs(u, arp);
+        let before = crate::blockers::own_programs(&machine, &user);
+        let was_open = crate::blockers::take_closed_for_retry(&u.id);
         let stopped = if close { stop_own_services(u, arp, &p.msix_family, rep) } else { vec![] };
         let mut r = install_inner(u, arp, s, rep, p, &mut stop_batch);
         r.checks.splice(0..0, stopped);
+        if r.ok && r.blockers.is_empty() && !was_open {
+            r.opened = crate::blockers::opened_since(&u.id, &before, &machine, &user);
+            if !r.opened.is_empty() {
+                let apps = r.opened.iter().map(|b| format!("{} / {}", b.label, b.exe)).collect::<Vec<_>>().join(", ");
+                log(&tr!("{id}：更新前没开，装完后开着：{apps}", id = u.id, apps));
+            }
+        }
         r
     };
     // services blockers.rs stopped for this retry run again, whatever the outcome
@@ -2993,6 +3041,7 @@ pub fn skipped_after_timeout(u: &AppUpdate, rep: &Reporter) -> ItemResult {
         checks: vec![],
         action: None,
         blockers: vec![],
+        opened: vec![],
         cancelled: false,
     }
 }
@@ -3011,6 +3060,7 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
         checks: vec![],
         action: None,
         blockers: vec![],
+        opened: vec![],
         cancelled: false,
     };
     let item = u.id.as_str();
@@ -3367,8 +3417,10 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
                     HASH_MISMATCH if !u.available.is_empty() && !u.available.eq_ignore_ascii_case("unknown") => InstallRun::done(false, false, hash_mismatch_for(u, arp)),
                     // winget never upgrades across installer technologies: its list offers the
                     // version, its upgrade answers "no applicable update" (Audacity 3.7.8, Inno →
-                    // 4.0.2, an MSI; BD790i, 2026-12-18)
-                    UPDATE_NOT_APPLICABLE if kind_change.is_some() => {
+                    // 4.0.2, an MSI; BD790i, 2026-12-18), or it doesn't find the installed copy at
+                    // all: PowerShell 7.6.11 from Windows Update, a setup bundle, against 7.7.1, only
+                    // published as .msixbundle and .zip (7700X, 2026-12-21)
+                    UPDATE_NOT_APPLICABLE | WINGET_NO_MATCH if kind_change.is_some() => {
                         // the button 卸载旧版并装上新版 (`replace`), for this version only
                         offer_replace = arp.is_some() && is_winget_src;
                         InstallRun::done(
@@ -3682,6 +3734,7 @@ pub fn replace(u: &AppUpdate, arp: &InstalledApp, s: &Settings, rep: &Reporter) 
         checks: vec![],
         action: None,
         blockers: vec![],
+        opened: vec![],
         cancelled: false,
     };
     let item = u.id.as_str();
@@ -5019,6 +5072,28 @@ mod tests {
         // another product of the same publisher with that version number doesn't count
         let other = app("{C}", "HeidiSQL", "13.1.2.0");
         assert!(!newer_copy_installed(&u, &old, &[old.clone(), other]));
+    }
+
+    #[test]
+    fn msix_bundle_gets_its_extension_back() {
+        use super::name_bundle;
+        let dir = std::env::temp_dir().join(format!("rigwise-bundle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, inside: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, [vec![0u8; 300 * 1024], inside.as_bytes().to_vec(), vec![0u8; 100]].concat()).unwrap();
+            p
+        };
+        let named = name_bundle(file("a.msix", "AppxMetadata/AppxBundleManifest.xml"));
+        assert_eq!(named, dir.join("a.msixbundle"));
+        assert!(named.is_file() && !dir.join("a.msix").exists());
+        assert_eq!(name_bundle(file("b.appx", "AppxMetadata/AppxBundleManifest.xml")), dir.join("b.appxbundle"));
+        // a single package, and other installers, keep their names
+        let single = file("c.msix", "AppxManifest.xml");
+        assert_eq!(name_bundle(single.clone()), single);
+        let exe = file("d.exe", "AppxMetadata/AppxBundleManifest.xml");
+        assert_eq!(name_bundle(exe.clone()), exe);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
