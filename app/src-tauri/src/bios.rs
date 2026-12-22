@@ -50,6 +50,13 @@ pub struct BiosStatus {
     pub latest_date: String,
     /// the maker's own word for the newest one ("推荐", "Recommended"), "" when none
     pub severity: String,
+    /// a test version the maker lists that is newer than both the newest official one and the
+    /// installed one (ASUS only; "" when none). Shown, never recommended: `update_available`,
+    /// `latest` and `current` are about official versions
+    pub beta: String,
+    pub beta_date: String,
+    /// the AGESA its release notes name, "" when none
+    pub beta_agesa: String,
     pub update_available: bool,
     /// the installed BIOS is the maker's newest (versions compared)
     pub current: bool,
@@ -78,6 +85,8 @@ struct AsusBios {
     severity: String,
     /// a Windows updater ("BIOS Update(Windows)"); otherwise a file for EZ Flash
     windows: bool,
+    /// ASUS marks it "Beta Version" on its page (`IsRelease` "0")
+    beta: bool,
     /// ASUS's release notes for this version, tags removed, one line per `<br>`
     notes: String,
 }
@@ -159,14 +168,23 @@ fn asus(s: &mut BiosStatus, f: &hw::FirmwareIds) {
     }
 }
 
-/// Newest of `list` against the installed version; fills latest, how and note.
+/// Newest official version of `list` against the installed one; fills latest, beta, how and note.
 fn compare(s: &mut BiosStatus, list: &[AsusBios]) {
-    let Some(best) = list.iter().max_by_key(|b| (ver_num(&b.version).unwrap_or(0), b.windows)) else { return };
+    let have = ver_num(&s.installed);
+    let best = list.iter().filter(|b| !b.beta).max_by_key(|b| (ver_num(&b.version).unwrap_or(0), b.windows));
+    // a test version older than an official one has been replaced by it
+    let past = have.max(best.and_then(|b| ver_num(&b.version)));
+    if let Some(t) = list.iter().filter(|b| b.beta && ver_num(&b.version) > past).max_by_key(|b| ver_num(&b.version)) {
+        s.beta = t.version.clone();
+        s.beta_date = t.date.clone();
+        s.beta_agesa = agesa_update(&t.notes).flatten().unwrap_or_default();
+    }
+    let Some(best) = best else { return };
     s.latest = best.version.clone();
     s.latest_date = best.date.clone();
     s.severity = best.severity.clone();
-    let windows = list.iter().any(|b| b.windows && b.version == best.version);
-    match (ver_num(&s.installed), ver_num(&best.version)) {
+    let windows = list.iter().any(|b| b.windows && !b.beta && b.version == best.version);
+    match (have, ver_num(&best.version)) {
         (Some(have), Some(new)) if new > have => {
             s.update_available = true;
             s.how = if windows {
@@ -177,7 +195,11 @@ fn compare(s: &mut BiosStatus, list: &[AsusBios]) {
         }
         (Some(_), Some(_)) => {
             s.current = true;
-            s.note = tr!("已经是华硕官网最新的 BIOS");
+            s.note = if list.iter().any(|b| b.beta && ver_num(&b.version) == have) {
+                tr!("现在装的是华硕的测试版，比最新的正式版 {latest} 还新", latest = best.version)
+            } else {
+                tr!("已经是华硕官网最新的 BIOS")
+            };
         }
         _ => s.note = tr!("认不出版本号（现在 {have}，官网 {new}），请自己对照", have = s.installed, new = best.version),
     }
@@ -205,7 +227,7 @@ fn parse_asus(v: &serde_json::Value) -> Vec<AsusBios> {
         }
         for f in cat["Files"].as_array().into_iter().flatten() {
             let version = f["Version"].as_str().unwrap_or("").trim().to_string();
-            if version.is_empty() || f["IsRelease"].as_str().is_some_and(|r| r != "1") {
+            if version.is_empty() {
                 continue;
             }
             out.push(AsusBios {
@@ -213,6 +235,7 @@ fn parse_asus(v: &serde_json::Value) -> Vec<AsusBios> {
                 date: f["ReleaseDate"].as_str().unwrap_or("").trim().replace('/', "-"),
                 severity: f["severityContentWording"].as_str().unwrap_or("").trim().to_string(),
                 windows: name.contains("windows"),
+                beta: f["IsRelease"].as_str().is_some_and(|r| r != "1"),
                 notes: notes_text(f["Description"].as_str().unwrap_or("")),
             });
         }
@@ -300,7 +323,8 @@ fn asus_agesa(list: &[AsusBios], installed: &str) -> Option<(String, String)> {
     if !list.iter().any(|b| ver_num(&b.version) == Some(have)) {
         return None;
     }
-    let mut older: Vec<&AsusBios> = list.iter().filter(|b| ver_num(&b.version).is_some_and(|v| v <= have)).collect();
+    // a test version's notes speak for itself only: an official one needn't carry what it tried
+    let mut older: Vec<&AsusBios> = list.iter().filter(|b| ver_num(&b.version).is_some_and(|v| v == have || (v < have && !b.beta))).collect();
     older.sort_by_key(|b| std::cmp::Reverse(ver_num(&b.version)));
     // the newest note that changed the AGESA decides, also when it names no usable version
     let pi = older.iter().find_map(|b| agesa_update(&b.notes).map(|pi| pi.map(|pi| (pi, b.version.clone()))))?;
@@ -1217,6 +1241,45 @@ mod tests {
 
         let fail: serde_json::Value = serde_json::from_str(r#"{"Result":null,"Status":"FAIL","Message":"FAIL"}"#).unwrap();
         assert!(parse_asus(&fail).is_empty());
+    }
+
+    /// ASUS's answer for the ROG STRIX B650E-I GAMING WIFI on 2026-12-22 (shortened): 4017 and 3886
+    /// are "Beta Version" there. A test version is shown, never offered as the update.
+    #[test]
+    fn asus_test_versions() {
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"Result":{"Obj":[{"Name":"BIOS","Files":[
+              {"Version":"4017","ReleaseDate":"2026/12/10","IsRelease":"0","Description":"\"Updated AGESA to ComboAM5 PI 1.3.0.1f PatchA for stability and compatibility improvements. <br/>Before running"},
+              {"Version":"4005","ReleaseDate":"2026/10/27","IsRelease":"1","Description":"\"1. Update to AGESA ComboAM5 PI 1.3.0.1d.<br/>2. Enhanced memory performance"},
+              {"Version":"3886","ReleaseDate":"2026/07/02","IsRelease":"0","Description":"\"Updated AGESA ComboAM5 PI 1.3.0.1b Patch A to support TSME"},
+              {"Version":"3881","ReleaseDate":"2026/06/29","IsRelease":"1","Description":"\"1.Improved system stability."},
+              {"Version":"3602","ReleaseDate":"2025/11/20","IsRelease":"1","Description":"1.Update AGESA ComboAM5 PI 1.2.7.0."}]}]},"Status":"SUCCESS"}"#,
+        )
+        .unwrap();
+        let list = parse_asus(&v);
+        let run = |installed: &str, list: &[AsusBios]| {
+            let mut s = BiosStatus { installed: installed.into(), ..Default::default() };
+            compare(&mut s, list);
+            s
+        };
+        let s = run("3602", &list);
+        assert!(s.update_available && !s.current);
+        assert_eq!((s.latest.as_str(), s.beta.as_str(), s.beta_date.as_str(), s.beta_agesa.as_str()), ("4005", "4017", "2026-12-10", "ComboAM5PI 1.3.0.1f"));
+        let s = run("4005", &list);
+        assert!(s.current && !s.update_available && s.beta == "4017");
+        // the test version runs: nothing newer, and it isn't called the newest official one
+        let s = run("4017", &list);
+        assert!(s.current && !s.update_available && s.beta.is_empty() && s.note.contains("4005"), "{}", s.note);
+        // an old test version is behind the official one like any other
+        assert!(run("3886", &list).update_available);
+        // the official version that followed replaces a test version
+        assert_eq!(run("3602", &list[1..]).beta, "");
+        // only a test version listed: shown, with nothing claimed about official ones
+        let s = run("3602", &list[..1]);
+        assert!(s.beta == "4017" && s.latest.is_empty() && !s.current && !s.update_available);
+        // 3886's own notes count while it runs, not for an official version
+        assert_eq!(asus_agesa(&list, "3886"), Some(("ComboAM5PI 1.3.0.1b".into(), "3886".into())));
+        assert_eq!(asus_agesa(&list, "3881"), Some(("ComboAM5PI 1.2.7.0".into(), "3602".into())));
     }
 
     /// ASUS's notes for the ROG CROSSHAIR X670E EXTREME (GetPDBIOS, 2026-12-20, shortened): every

@@ -289,10 +289,13 @@ fn scan_startup(out: &mut Vec<RegIssue>) {
     }
 }
 
+/// HKLM's App Paths is one key for 64-bit and 32-bit programs (Windows shares it between the two
+/// registry views), so it is read once and `WOW6432Node` left out: read twice, every entry was
+/// listed twice, and after the first was fixed the second "failed" (7700X, 2026-12-22). A 32-bit
+/// program may have written the entry, so its idea of the path counts too (`wow`).
 fn scan_app_paths(out: &mut Vec<RegIssue>) {
     for (h, path, wow) in [
-        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths", false),
-        (HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths", true),
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths", true),
         (HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\App Paths", false),
     ] {
         let Some(root) = open(h, path) else { continue };
@@ -1202,6 +1205,19 @@ mod tests {
         assert!(!windows_own(r"C:\Windows\Temp\setup\x.exe", w));
         assert!(!windows_own(r"C:\WindowsApps\x.exe", w));
         assert!(!windows_own(r"C:\Program Files\App\a.exe", w));
+    }
+
+    /// Why `scan_app_paths` reads HKLM once: both names lead to the same entries.
+    #[test]
+    fn app_paths_is_one_key_for_both_views() {
+        let names = |p: &str| {
+            let mut v: Vec<String> = open(HKEY_LOCAL_MACHINE, p).map(|k| k.enum_keys().flatten().collect()).unwrap_or_default();
+            v.sort();
+            v
+        };
+        let main = names(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths");
+        assert!(!main.is_empty());
+        assert_eq!(main, names(r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths"));
     }
 
     #[test]

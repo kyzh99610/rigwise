@@ -74,6 +74,8 @@ type DriverScan = {
 /** bios.rs: the running BIOS, the maker's newest where it can be looked up, the model's BIOS page */
 type BiosStatus = {
   maker: string; model: string; installed: string; installed_date: string; years: number; latest: string; latest_date: string; severity: string;
+  /** a newer test version the maker lists; shown, never recommended */
+  beta: string; beta_date: string; beta_agesa: string;
   update_available: boolean; current: boolean; how: string; url: string; exact: boolean; search: string; note: string;
 };
 /** armoury.rs: ASUS Armoury Crate on this PC; null = no ASUS board and no part of it here */
@@ -3158,6 +3160,12 @@ function biosHtml(): string {
         ? t("Windows 更新和微软更新目录里都没有这台电脑的 BIOS：新版在整机厂商官网或厂商自己的更新软件里。官网列表里日期比 {date} 新的就是新版。", { date: f.date || b.bios_date })
         : t("这块主板的 BIOS 不通过 Windows 更新发布，新版只在主板官网。打开官网找到这个型号的 BIOS 列表，日期比 {date} 新的就是新版。", { date: f.date || b.bios_date }),
     )}${st?.note ? `<br>${esc(st.note)}` : ""}</div>`;
+  if (st?.beta)
+    h += `<div class="meta" style="margin-top:10px">${esc(
+      st.beta_agesa
+        ? t("官网还有更新的测试版（Beta）{version}（{date}，AGESA {agesa}）。测试版可能有没发现的问题：除非它正好修你遇到的毛病，否则等正式版。", { version: st.beta, date: st.beta_date, agesa: st.beta_agesa })
+        : t("官网还有更新的测试版（Beta）{version}（{date}）。测试版可能有没发现的问题：除非它正好修你遇到的毛病，否则等正式版。", { version: st.beta, date: st.beta_date }),
+    )}</div>`;
   if (f.last_attempt) h += `<div class="note warn" style="margin-top:10px">${esc(f.last_attempt)}</div>`;
   if (f.fixes.length) {
     const lab: Record<string, [string, string]> = { fixed: ["ok", t("已包含")], missing: ["bad", t("没有")], unknown: ["warn", t("无法确认")] };
