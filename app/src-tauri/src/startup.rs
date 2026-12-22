@@ -533,9 +533,9 @@ pub struct Crash {
     /// tasks: the exit code of the crash (0xC0000005 …); services: none
     code: Option<u32>,
     /// services: how many times in the last 30 days; tasks: 1
-    count: u32,
+    pub(crate) count: u32,
     /// local time: when the task last started, when the service last ended
-    time: String,
+    pub(crate) time: String,
 }
 
 /// Exit codes of a process that crashed: access violation, illegal instruction, stack overflow,
@@ -575,7 +575,7 @@ fn service_crashes() -> std::collections::HashMap<String, Crash> {
 
 /// The events as wevtutil prints them (newest first). The service's key name is in the binary data
 /// (UTF-16): param1 is its display name, in whatever language Windows logged it.
-fn parse_service_crashes(xml: &str) -> std::collections::HashMap<String, Crash> {
+pub(crate) fn parse_service_crashes(xml: &str) -> std::collections::HashMap<String, Crash> {
     let mut m: std::collections::HashMap<String, Crash> = Default::default();
     for ev in xml.split("<Event ").skip(1) {
         let Some(hex) = ev.split("<Binary>").nth(1).and_then(|r| r.split("</Binary>").next()) else { continue };
@@ -715,6 +715,14 @@ fn scan_services(out: &mut Vec<Item>) {
             let _ = CloseServiceHandle(m);
         }
     }
+}
+
+/// Whether a service runs now (false when there is no such service).
+pub fn service_is_running(name: &str) -> bool {
+    let Ok(scm) = (unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) }) else { return false };
+    let r = service_running(scm, name);
+    let _ = unsafe { CloseServiceHandle(scm) };
+    r
 }
 
 fn service_running(scm: SC_HANDLE, name: &str) -> bool {

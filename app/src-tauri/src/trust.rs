@@ -215,44 +215,57 @@ fn arp_values(a: &InstalledApp) -> (String, String) {
 /// "MsiExec.exe /X{…}", so the same-publisher check had no installed file to compare with (checked
 /// 2026-12-16 on the 9700X workstation: gh.exe, signed by GitHub, Inc., is found this way). At most 6.
 pub(crate) fn msi_exes(product: &str) -> Vec<PathBuf> {
-    use windows::core::{w, HSTRING, PWSTR};
+    use windows::core::HSTRING;
+    use windows::Win32::System::ApplicationInstallationAndServicing::{MsiGetComponentPathW, INSTALLSTATE_LOCAL};
+    let prod = HSTRING::from(product);
+    let mut out = vec![];
+    let q = "SELECT `Component`.`ComponentId`, `File`.`FileName` FROM `Component`, `File` WHERE `Component`.`KeyPath` = `File`.`File`";
+    msi_query(product, q, 2, &mut |row| {
+        // FileName is "SHORT~1.EXE|Long name.exe" or just one of them
+        let long = row[1].rsplit('|').next().unwrap_or_default().to_ascii_lowercase();
+        if !row[0].is_empty() && long.ends_with(".exe") {
+            let c = HSTRING::from(row[0].as_str());
+            if let Some(path) = msi_text(&mut |p, n| unsafe { MsiGetComponentPathW(&prod, &c, Some(p), Some(n)) } == INSTALLSTATE_LOCAL) {
+                out.push(PathBuf::from(path));
+            }
+        }
+        out.len() < 6
+    });
+    out
+}
+
+/// One string out of an MSI call that fills a buffer and sets its length in characters.
+fn msi_text(f: &mut dyn FnMut(windows::core::PWSTR, &mut u32) -> bool) -> Option<String> {
+    let mut b = vec![0u16; 1024];
+    let mut n = b.len() as u32;
+    f(windows::core::PWSTR(b.as_mut_ptr()), &mut n).then(|| String::from_utf16_lossy(&b[..(n as usize).min(b.len())]))
+}
+
+/// Read rows of `cols` text columns from an installed MSI product's cached package (opened
+/// read-only) until `each` returns false. Nothing happens when the product, its package or a table
+/// the query names isn't there.
+pub(crate) fn msi_query(product: &str, sql: &str, cols: u32, each: &mut dyn FnMut(&[String]) -> bool) {
+    use windows::core::HSTRING;
     use windows::Win32::System::ApplicationInstallationAndServicing::*;
     if !(product.len() == 38 && product.starts_with('{') && product.ends_with('}')) {
-        return vec![];
+        return;
     }
     let prod = HSTRING::from(product);
-    // one string out of an MSI call that fills a buffer and sets its length in characters
-    let text = |f: &mut dyn FnMut(PWSTR, &mut u32) -> bool| -> Option<String> {
-        let mut b = vec![0u16; 1024];
-        let mut n = b.len() as u32;
-        f(PWSTR(b.as_mut_ptr()), &mut n).then(|| String::from_utf16_lossy(&b[..(n as usize).min(b.len())]))
-    };
-    let mut out = vec![];
     unsafe {
-        let Some(pkg) = text(&mut |p, n| MsiGetProductInfoW(&prod, INSTALLPROPERTY_LOCALPACKAGE, Some(p), Some(n)) == 0) else {
-            return out;
-        };
+        let Some(pkg) = msi_text(&mut |p, n| MsiGetProductInfoW(&prod, INSTALLPROPERTY_LOCALPACKAGE, Some(p), Some(n)) == 0) else { return };
         let mut db = MSIHANDLE::default();
         if MsiOpenDatabaseW(&HSTRING::from(pkg.as_str()), MSIDBOPEN_READONLY, &mut db) != 0 {
-            return out;
+            return;
         }
-        let q = w!("SELECT `Component`.`ComponentId`, `File`.`FileName` FROM `Component`, `File` WHERE `Component`.`KeyPath` = `File`.`File`");
         let mut view = MSIHANDLE::default();
-        if MsiDatabaseOpenViewW(db, q, &mut view) == 0 {
+        if MsiDatabaseOpenViewW(db, &HSTRING::from(sql), &mut view) == 0 {
             if MsiViewExecute(view, MSIHANDLE::default()) == 0 {
                 let mut rec = MSIHANDLE::default();
-                while out.len() < 6 && MsiViewFetch(view, &mut rec) == 0 {
-                    let comp = text(&mut |p, n| MsiRecordGetStringW(rec, 1, Some(p), Some(n)) == 0).unwrap_or_default();
-                    let name = text(&mut |p, n| MsiRecordGetStringW(rec, 2, Some(p), Some(n)) == 0).unwrap_or_default();
+                while MsiViewFetch(view, &mut rec) == 0 {
+                    let row: Vec<String> = (1..=cols).map(|i| msi_text(&mut |p, n| MsiRecordGetStringW(rec, i, Some(p), Some(n)) == 0).unwrap_or_default()).collect();
                     MsiCloseHandle(rec);
-                    // FileName is "SHORT~1.EXE|Long name.exe" or just one of them
-                    let long = name.rsplit('|').next().unwrap_or_default().to_ascii_lowercase();
-                    if comp.is_empty() || !long.ends_with(".exe") {
-                        continue;
-                    }
-                    let c = HSTRING::from(comp.as_str());
-                    if let Some(path) = text(&mut |p, n| MsiGetComponentPathW(&prod, &c, Some(p), Some(n)) == INSTALLSTATE_LOCAL) {
-                        out.push(PathBuf::from(path));
+                    if !each(&row) {
+                        break;
                     }
                 }
             }
@@ -260,7 +273,6 @@ pub(crate) fn msi_exes(product: &str) -> Vec<PathBuf> {
         }
         MsiCloseHandle(db);
     }
-    out
 }
 
 /// Publishers that signed the installed program's own files: its icon exe, the .exe files at the
