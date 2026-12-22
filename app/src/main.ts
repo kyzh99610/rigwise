@@ -88,8 +88,9 @@ type Armoury = {
    *  old; `fix`: the newer one Armoury Crate brings along, "" = none to repair it with */
   refused: { service: string; fix: string } | null;
 };
-/** `known`: the motherboard lighting part's own harmless fault (armoury.rs, `known_crash`) */
-type ArmouryCrash = { name: string; count: number; last: string; known: boolean };
+/** `known`: the motherboard lighting part's own harmless fault (armoury.rs, `known_crash`); `dotnet`: inside
+ *  the .NET runtime many programs share; `active`: often enough and still going on, so a problem */
+type ArmouryCrash = { name: string; count: number; last: string; known: boolean; dotnet: boolean; active: boolean };
 type ArmouryRepair = { id: string; name: string; ok: boolean; reboot: boolean; connected: boolean; message: string };
 type ArmouryOutcome = { confirm: string | null; restore_point: string; results: ArmouryRepair[] };
 type InstallOutcome = { confirm: string | null; restore_point: string; results: ItemResult[] };
@@ -3026,8 +3027,6 @@ function biosFixSummary(f: BiosFix[]): string {
 
 const ASUS_AC_PAGE = "https://www.asus.com/supportonly/armoury%20crate/helpdesk_download/";
 const ASUS_AC_FAQ = "https://www.asus.com/support/faq/1041654/";
-/** So many crashes or failed starts in the counted days are a problem, fewer only a note. */
-const AC_MANY = 3;
 
 function armouryHtml(): string {
   const a = S.armoury;
@@ -3065,8 +3064,10 @@ function armouryHtml(): string {
     return { name: parts.length ? paren(line, parts.join(sep)) : line };
   });
   const crashed = (list: ArmouryCrash[]) => list.map((c) => t("{name} {n} 次（最近 {time}）", { name: c.name, n: c.count, time: c.last })).join(sep);
-  const crashes = a.crashes.filter((c) => !c.known);
-  const many = [...crashes, ...a.service_errors].some((c) => c.count >= AC_MANY);
+  const crashes = a.crashes.filter((c) => !c.known && !c.dotnet);
+  const dotnet = a.crashes.filter((c) => c.dotnet);
+  const goingOn = (list: ArmouryCrash[]) => list.some((c) => c.active);
+  const many = goingOn(crashes) || goingOn(a.service_errors);
   const names = (list: { name: string }[]) => list.slice(0, 6).map((x) => x.name).join(sep) + (list.length > 6 ? "…" : "");
   let body = "";
   for (const r of S.armouryResults)
@@ -3089,8 +3090,10 @@ function armouryHtml(): string {
       ${a.refused.fix ? `<button class="btn sm primary" data-act="armoury-service" ${busy ? "disabled" : ""}>${esc(t("修复"))}</button>` : ""}</div>`;
   if (updates.length && !a.lost.length) body += p(t("{n} 项有新版本：{list}。在 Armoury Crate 的“设置 → 更新中心”里更新：最上面一栏只管 Armoury Crate 本身，往下翻才看得到这些。", { n: updates.length, list: names(updates) }));
   if (unlisted.length && !a.lost.length) body += p(t("华硕还有 {n} 个灯光组件的新版本：{list}。Armoury Crate 的更新中心一般不列出它们，也就没有地方点更新；灯光正常就不用管。", { n: unlisted.length, list: names(unlisted) }), "muted");
-  if (a.service_errors.length) body += p(t("最近 {days} 天，它的服务意外停止或启动超时：{list}。", { days: a.days, list: crashed(a.service_errors) }), many ? "" : "muted");
-  if (crashes.length) body += p(two(t("最近 {days} 天崩溃过：{list}。", { days: a.days, list: crashed(crashes) }), many ? "" : t("次数很少，功能正常就不用管。")), many ? "" : "muted");
+  const past = (text: string, list: ArmouryCrash[], calm = true) => (goingOn(list) ? p(text) : p(two(text, calm ? t("次数很少，或者已经一周没再出现，功能正常就不用管。") : ""), "muted"));
+  if (a.service_errors.length) body += past(t("最近 {days} 天，它的服务意外停止或启动超时：{list}。", { days: a.days, list: crashed(a.service_errors) }), a.service_errors, !crashes.length || goingOn(crashes)); // else the crashes' line says it
+  if (crashes.length) body += past(t("最近 {days} 天崩溃过：{list}。", { days: a.days, list: crashed(crashes) }), crashes);
+  if (dotnet.length) body += p(t("最近 {days} 天，在微软的 .NET 里崩溃过：{list}。这是很多程序共用的组件，多半不是 Armoury Crate 的毛病，不用为此重装它。别的程序也经常崩溃的话，到机灵的“系统修复”里检查一下系统文件。", { days: a.days, list: crashed(dotnet) }), "muted");
   for (const c of a.crashes.filter((x) => x.known))
     body += p(t("最近 {days} 天，主板灯光组件 {name} 崩溃了 {n} 次（最近 {time}）。这是华硕这个组件自己的毛病：用过它的程序（比如组件更新）结束几分钟后，它在收尾时出错退出，下次用到时 Windows 会再启动它。灯光正常就不用管，重装 Armoury Crate 也解决不了。", { days: a.days, name: c.name, n: c.count, time: c.last }), "muted");
   // the lost entries, the stopped services and the refused service above come with their own advice

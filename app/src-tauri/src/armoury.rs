@@ -47,6 +47,11 @@ const PACKAGE: &str = "B9ECED6F.ArmouryCrate_";
 const APP_ID: &str = r"shell:AppsFolder\B9ECED6F.ArmouryCrate_qmba6cd70vzyy!App";
 /// Crashes and failed service starts are counted this far back.
 const DAYS: u32 = 14;
+/// So many crashes or failed starts in those days, the newest of them no older than `ACTIVE_DAYS`, are a
+/// problem; fewer, or ones that have stopped, only a note. On the 13900KS a helper of ASUS Update that
+/// had crashed 6 times within three days kept the card on "should be looked at" for ten days after.
+const MANY: u32 = 3;
+const ACTIVE_DAYS: i64 = 7;
 const UNINSTALL: [&str; 2] = [r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"];
 const REPAIR_WAIT: Duration = Duration::from_secs(10 * 60);
 /// The main service: its registry name (also the id its repair goes by) and its uninstall entry.
@@ -134,6 +139,11 @@ pub struct Crash {
     pub last: String,
     /// every one of them is the motherboard lighting part's own harmless fault, see `known_crash`
     pub known: bool,
+    /// these happened inside the .NET runtime (`hw::in_dotnet_runtime`), which many programs share: not
+    /// Armoury Crate's doing in all likelihood, so they never count as its problem
+    pub dotnet: bool,
+    /// often enough and still going on, see `MANY`
+    pub active: bool,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -195,6 +205,8 @@ pub fn status() -> Option<Status> {
     s.service_errors = events("System", "Service Control Manager", "EventID=7009 or EventID=7031 or EventID=7034", DAYS)
         .map(|x| service_errors(&x))
         .unwrap_or_default();
+    let now = chrono::Local::now().naive_local();
+    s.crashes.iter_mut().chain(&mut s.service_errors).for_each(|c| c.active = active(c, now));
     Some(s)
 }
 
@@ -563,7 +575,14 @@ fn known_crash(app: &str, module: &str) -> bool {
     app.to_lowercase().starts_with("aac3572mbhal") && module.eq_ignore_ascii_case("combase.dll")
 }
 
-/// Application Error 1000 events (newest first) of Armoury Crate's programs, most crashes first.
+/// Whether these crashes are a problem now, see `MANY`. A time that can't be read counts as recent.
+fn active(c: &Crash, now: chrono::NaiveDateTime) -> bool {
+    let last = chrono::NaiveDateTime::parse_from_str(&c.last, "%Y-%m-%d %H:%M");
+    c.count >= MANY && !c.known && !c.dotnet && last.map_or(true, |t| now - t <= chrono::Duration::days(ACTIVE_DAYS))
+}
+
+/// Application Error 1000 events (newest first) of Armoury Crate's programs, most crashes first; a
+/// program's crashes inside the .NET runtime are an entry of their own.
 fn app_crashes(xml: &str) -> Vec<Crash> {
     let mut v: Vec<Crash> = vec![];
     for ev in xml.split("<Event ").skip(1) {
@@ -575,12 +594,13 @@ fn app_crashes(xml: &str) -> Vec<Crash> {
             continue;
         }
         let known = known_crash(name, field("ModuleName"));
-        match v.iter_mut().find(|c| c.name.eq_ignore_ascii_case(name)) {
+        let dotnet = crate::hw::in_dotnet_runtime(field("ModuleName"), field("ExceptionCode"));
+        match v.iter_mut().find(|c| c.dotnet == dotnet && c.name.eq_ignore_ascii_case(name)) {
             Some(c) => {
                 c.count += 1;
                 c.known &= known;
             }
-            None => v.push(Crash { name: name.to_string(), count: 1, last: event_time(ev), known }),
+            None => v.push(Crash { name: name.to_string(), count: 1, last: event_time(ev), known, dotnet, active: false }),
         }
     }
     v.sort_by_key(|c| std::cmp::Reverse(c.count));
@@ -602,7 +622,7 @@ fn service_errors(xml: &str) -> Vec<Crash> {
     let all = crate::startup::parse_service_crashes(xml);
     let mut v: Vec<Crash> = SERVICES
         .iter()
-        .filter_map(|(name, _)| all.get(&name.to_lowercase()).map(|c| Crash { name: name.to_string(), count: c.count, last: c.time.clone(), known: false }))
+        .filter_map(|(name, _)| all.get(&name.to_lowercase()).map(|c| Crash { name: name.to_string(), count: c.count, last: c.time.clone(), known: false, dotnet: false, active: false }))
         .collect();
     v.sort_by_key(|c| std::cmp::Reverse(c.count));
     v
@@ -1254,6 +1274,30 @@ mod tests {
         assert!(app_crashes(&[a.clone(), a.clone()].concat())[0].known && !app_crashes(&[a, b].concat())[0].known);
         let ene = in_module("2026-12-20T14:33:23.1234567Z", "x.exe", r"C:\Program Files\ENE\Aac_ENE RGB HAL\x86\x.exe", "combase.dll");
         assert_eq!(app_crashes(&ene).iter().map(|c| c.known).collect::<Vec<_>>(), [false]);
+        // the 13900KS's ASUS Update helper: half of its crashes were inside .NET, only access violations count so
+        let helper = |t: &str, module: &str, code: &str| {
+            in_module(t, "Get-AppxVersion.exe", r"C:\Program Files (x86)\ASUS\Update\1.3.109.1\Get-AppxVersion.exe", module)
+                .replace("<Data Name='AppPath'>", &format!("<Data Name='ExceptionCode'>{code}</Data><Data Name='AppPath'>"))
+        };
+        let xml = [
+            helper("2026-12-12T12:00:00.0Z", "clr.dll", "c0000005"),
+            helper("2026-12-11T12:00:00.0Z", "clr.dll", "c0000005"),
+            helper("2026-12-10T12:00:00.0Z", "unknown", "c0000005"),
+            helper("2026-12-09T12:00:00.0Z", "clr.dll", "c00000fd"),
+        ]
+        .concat();
+        let v = app_crashes(&xml);
+        assert_eq!(v.iter().map(|c| (c.count, c.dotnet, &c.last[..10])).collect::<Vec<_>>(), [(2, true, "2026-12-12"), (2, false, "2026-12-10")]);
+    }
+
+    #[test]
+    fn only_crashes_that_go_on_are_a_problem() {
+        let c = |count, last: &str| Crash { name: "x.exe".into(), count, last: last.into(), known: false, dotnet: false, active: false };
+        let now = chrono::NaiveDateTime::parse_from_str("2026-12-22 14:00", "%Y-%m-%d %H:%M").unwrap();
+        assert!(active(&c(3, "2026-12-22 13:00"), now) && active(&c(3, "2026-12-15 14:00"), now));
+        assert!(!active(&c(6, "2026-12-15 13:59"), now) && !active(&c(2, "2026-12-22 13:00"), now));
+        assert!(active(&c(3, ""), now));
+        assert!(!active(&Crash { known: true, ..c(9, "2026-12-22 13:00") }, now) && !active(&Crash { dotnet: true, ..c(9, "2026-12-22 13:00") }, now));
     }
 
     /// The service repair up to the point where the setup would start: taken out of the app's package,

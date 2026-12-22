@@ -1564,6 +1564,11 @@ fn unexpected_restarts(o: &mut Os) {
     o.unexpected_last = last.map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
 }
 
+/// An access violation inside the .NET runtime itself (Application Error's ModuleName and ExceptionCode).
+pub(crate) fn in_dotnet_runtime(module: &str, code: &str) -> bool {
+    ["clr.dll", "coreclr.dll"].iter().any(|m| module.eq_ignore_ascii_case(m)) && code.eq_ignore_ascii_case("c0000005")
+}
+
 /// Application Error 1000 events as wevtutil prints them (/f:xml, newest first): access violations
 /// (c0000005) inside the .NET runtime itself, as (count, programs, newest time). A program's own bug
 /// crashes that program; the runtime crashing in several programs means broken system files or
@@ -1574,8 +1579,7 @@ fn parse_runtime_crashes(xml: &str) -> (u32, Vec<String>, Option<chrono::DateTim
     let (mut n, mut apps, mut last) = (0, Vec::<String>::new(), None);
     let field = |ev: &str, name: &str| ev.split(&format!("<Data Name='{name}'>")).nth(1).and_then(|r| r.split('<').next()).map(|v| v.trim().to_string()).unwrap_or_default();
     for ev in xml.split("<Event ").skip(1) {
-        let module = field(ev, "ModuleName").to_lowercase();
-        if !(module == "clr.dll" || module == "coreclr.dll") || !field(ev, "ExceptionCode").eq_ignore_ascii_case("c0000005") {
+        if !in_dotnet_runtime(&field(ev, "ModuleName"), &field(ev, "ExceptionCode")) {
             continue;
         }
         n += 1;
