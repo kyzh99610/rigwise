@@ -708,7 +708,7 @@ fn fresh_for(at: Option<Instant>, every: u64) -> bool {
 /// name people know them by. A named mutex doesn't say which process holds it, so these are only the
 /// ones that run.
 fn bus_users(exes: &[String]) -> Vec<String> {
-    const KNOWN: [(&[&str], &str); 12] = [
+    const KNOWN: [(&[&str], &str); 13] = [
         (&["hwinfo64", "hwinfo32", "hwinfo"], "HWiNFO"),
         (&["aida64"], "AIDA64"),
         (&["librehardwaremonitor"], "LibreHardwareMonitor"),
@@ -721,6 +721,10 @@ fn bus_users(exes: &[String]) -> Vec<String> {
         (&["argusmonitor"], "Argus Monitor"),
         (&["l-connect-service"], "L-Connect 3"),
         (&["rzdllservice"], "Razer Synapse"),
+        // the app of a CPU cooler's pump-head screen (Shenzhen YIZHIHUI; USB 1D6B:0112 "CP3 USB
+        // Device") loads HWiNFO 8.33's library; on the 13900KS (2026-12-21) HWiNFO warned at its
+        // start that CP3.exe held the SMBus lock ("OSMB Lock") for too long
+        (&["cp3"], "CP3"),
     ];
     let mut out: Vec<String> = vec![];
     for (exe_names, name) in KNOWN {
@@ -2209,6 +2213,7 @@ mod tests {
     fn bus_users_by_exe() {
         let exes: Vec<String> = ["explorer", "hwinfo64", "l-connect-service", "cpuz_x64", "hwinfo32", "rigwise"].iter().map(|s| s.to_string()).collect();
         assert_eq!(super::bus_users(&exes), ["HWiNFO", "CPU-Z", "L-Connect 3"]);
+        assert_eq!(super::bus_users(&["cp3".to_string(), "cp3".to_string()]), ["CP3"]);
         assert!(super::bus_users(&["hwinfo64x".to_string(), "cpuz_x64_old".to_string()]).is_empty());
     }
 
