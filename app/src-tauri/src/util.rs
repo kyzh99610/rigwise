@@ -1295,12 +1295,7 @@ fn emit_lines(all: &[u8], pos: &mut usize, mode: &mut Option<bool>, last: bool, 
 
 /// Like `run_cmd`, but every output line is passed to `on_line` while the program runs.
 /// Handles UTF-16 output (sfc.exe writes UTF-16 when its output is redirected).
-pub fn run_stream(cmd: Command, timeout: Duration, on_line: impl FnMut(&str)) -> Result<CmdOut, String> {
-    run_stream_ticked(cmd, timeout, on_line, || {})
-}
-
-/// `run_stream` that also calls `on_tick` about every 250 ms, output or not.
-pub fn run_stream_ticked(mut cmd: Command, timeout: Duration, mut on_line: impl FnMut(&str), mut on_tick: impl FnMut()) -> Result<CmdOut, String> {
+pub fn run_stream(mut cmd: Command, timeout: Duration, mut on_line: impl FnMut(&str)) -> Result<CmdOut, String> {
     use std::sync::mpsc::{channel, RecvTimeoutError};
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1330,7 +1325,6 @@ pub fn run_stream_ticked(mut cmd: Command, timeout: Duration, mut on_line: impl 
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        on_tick();
         if exited.is_none() {
             match child.try_wait() {
                 Ok(Some(s)) => {
@@ -1572,17 +1566,6 @@ mod stream_tests {
         assert_eq!(fs::read_to_string(b.join("backups").join("x").join("1.reg")).unwrap(), "old");
         assert_eq!(fs::read_to_string(b.join("settings.json")).unwrap(), "new");
         let _ = fs::remove_dir_all(&root);
-    }
-    #[test]
-    fn ticks_while_the_program_is_quiet() {
-        // one line, then ~2 s without output (DISM at 62 %): on_tick must keep coming
-        let mut cmd = Command::new(format!("{}\\System32\\cmd.exe", windir()));
-        cmd.args(["/c", "echo 62.3% & ping -n 3 127.0.0.1 >nul"]);
-        let (lines, ticks) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
-        let out = run_stream_ticked(cmd, Duration::from_secs(30), |l| if percent_in(l).is_some() { lines.set(lines.get() + 1) }, || ticks.set(ticks.get() + 1)).unwrap();
-        assert!(!out.timed_out);
-        assert_eq!(lines.get(), 1);
-        assert!(ticks.get() >= 5, "only {} ticks", ticks.get());
     }
     #[test]
     fn percents() {

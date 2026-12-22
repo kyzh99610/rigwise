@@ -1,7 +1,6 @@
 //! Built-in Windows repair tools with live progress: DISM (component store) and SFC (system files).
 
 use serde::Serialize;
-use std::cell::Cell;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -28,16 +27,6 @@ fn mins(start: Instant) -> u64 {
     start.elapsed().as_secs() / 60
 }
 
-fn elapsed_text(start: Instant) -> String {
-    let s = start.elapsed().as_secs();
-    if s < 60 { tr!("已用 {s} 秒", s) } else { tr!("已用 {m} 分 {s} 秒", m = s / 60, s = s % 60) }
-}
-
-/// How often the last progress line is sent again while the tool prints nothing. DISM sits at 62 %
-/// or 84 % for minutes; without this the elapsed time in its line stood still ("已用 2 分 36 秒" next
-/// to the job's own "已用 5 分 25 秒", AERO 15, 2026-12-16).
-const RESEND: Duration = Duration::from_secs(5);
-
 /// Last few meaningful lines, for the "details" box.
 fn tail(text: &str, n: usize) -> String {
     let lines: Vec<&str> = text
@@ -62,46 +51,35 @@ pub fn dism(kind: &str, rep: &Reporter) -> RepairResult {
         "cleanup" => ("/StartComponentCleanup", "dism_cleanup", 120),
         _ => ("/RestoreHealth", "dism_restore", 180),
     };
-    // whole sentences per kind, so each translates on its own
-    let progress_text = |p: f64, elapsed: String| match kind {
-        "check" => tr!("正在快速检查组件存储 {p:.1}%（{elapsed}）", p, elapsed),
-        "scan" => tr!("正在扫描组件存储 {p:.1}%（{elapsed}，通常 3–10 分钟）", p, elapsed),
-        "cleanup" => tr!("正在清理组件存储 {p:.1}%（{elapsed}，通常 5–15 分钟）", p, elapsed),
-        _ => tr!("正在修复系统映像（组件存储） {p:.1}%（{elapsed}，通常 5–20 分钟；在 62% 或 84% 停很久是正常的，别关）", p, elapsed),
+    // a whole ScanHealth took 1 min 34 s on the 13900KS (2026-12-21), RestoreHealth 15 min (2026-12-16)
+    // whole sentences per kind, so each translates on its own; no elapsed time in them: the window's
+    // job card counts it every second, and a second one here, which only moves with the percentage,
+    // showed another number beside it
+    let progress_text = |p: f64| match kind {
+        "check" => tr!("正在快速检查组件存储 {p:.1}%", p),
+        "scan" => tr!("正在扫描组件存储 {p:.1}%（通常 1–10 分钟）", p),
+        "cleanup" => tr!("正在清理组件存储 {p:.1}%（通常 5–15 分钟）", p),
+        _ => tr!("正在修复系统映像（组件存储） {p:.1}%（通常 5–20 分钟；在 62% 或 84% 停很久是正常的，别关）", p),
     };
     let start = Instant::now();
     let start_text = match kind {
         "check" => tr!("正在快速检查组件存储…"),
-        "scan" => tr!("正在扫描组件存储…（通常 3–10 分钟）"),
+        "scan" => tr!("正在扫描组件存储…（通常 1–10 分钟）"),
         "cleanup" => tr!("正在清理组件存储…（通常 5–15 分钟）"),
         _ => tr!("正在修复系统映像（组件存储）…（通常 5–20 分钟；在 62% 或 84% 停很久是正常的，别关）"),
     };
     rep.send(item, "run", &start_text);
     let mut cmd = Command::new(format!("{}\\System32\\Dism.exe", util::windir()));
     cmd.args(["/Online", "/Cleanup-Image", arg, "/English"]);
-    let last = Cell::new(-1.0f64);
-    let sent = Cell::new(Instant::now());
-    let show = |p: f64| {
-        rep.percent(item, "run", &progress_text(p, elapsed_text(start)), p);
-        sent.set(Instant::now());
-    };
-    let out = util::run_stream_ticked(
-        cmd,
-        Duration::from_secs(timeout_min * 60),
-        |line| {
-            if let Some(p) = percent_in(line) {
-                if (p - last.get()).abs() >= 0.1 {
-                    last.set(p);
-                    show(p);
-                }
+    let mut last = -1.0f64;
+    let out = util::run_stream(cmd, Duration::from_secs(timeout_min * 60), |line| {
+        if let Some(p) = percent_in(line) {
+            if (p - last).abs() >= 0.1 {
+                last = p;
+                rep.percent(item, "run", &progress_text(p), p);
             }
-        },
-        || {
-            if last.get() >= 0.0 && sent.get().elapsed() >= RESEND {
-                show(last.get());
-            }
-        },
-    );
+        }
+    });
     let mut r = RepairResult {
         tool: item.into(),
         ok: false,
@@ -183,35 +161,22 @@ pub fn sfc(rep: &Reporter) -> RepairResult {
     let start = Instant::now();
     // where CBS.log stands now, so only this run's lines are read afterwards
     let cbs_mark = (cbs_log_path(), std::fs::metadata(cbs_log_path()).map(|m| m.len()).unwrap_or(0), chrono::Local::now().naive_local());
-    rep.send(item, "run", &tr!("正在检查系统文件（通常 5–15 分钟）…"));
+    // a whole run took 1 min 54 s on the 13900KS (2026-12-16)
+    rep.send(item, "run", &tr!("正在检查系统文件（通常 1–15 分钟）…"));
     let cmd = {
         let mut c = Command::new(format!("{}\\System32\\sfc.exe", util::windir()));
         c.arg("/scannow");
         c
     };
-    let last = Cell::new(-1.0f64);
-    let sent = Cell::new(Instant::now());
-    let show = |p: f64| {
-        rep.percent(item, "run", &tr!("正在检查系统文件 {p:.0}%（{elapsed}，通常 5–15 分钟）", p, elapsed = elapsed_text(start)), p);
-        sent.set(Instant::now());
-    };
-    let out = util::run_stream_ticked(
-        cmd,
-        Duration::from_secs(120 * 60),
-        |line| {
-            if let Some(p) = percent_in(line) {
-                if (p - last.get()).abs() >= 1.0 {
-                    last.set(p);
-                    show(p);
-                }
+    let mut last = -1.0f64;
+    let out = util::run_stream(cmd, Duration::from_secs(120 * 60), |line| {
+        if let Some(p) = percent_in(line) {
+            if (p - last).abs() >= 1.0 {
+                last = p;
+                rep.percent(item, "run", &tr!("正在检查系统文件 {p:.0}%（通常 1–15 分钟）", p), p);
             }
-        },
-        || {
-            if last.get() >= 0.0 && sent.get().elapsed() >= RESEND {
-                show(last.get());
-            }
-        },
-    );
+        }
+    });
     let mut r = RepairResult {
         tool: item.into(),
         ok: false,

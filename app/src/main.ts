@@ -1889,11 +1889,11 @@ async function lookupCode() {
 // translated where shown
 const REPAIRS: Record<string, { title: string; body: string; time: string }> = {
   dism_check: { title: tk("快速检查组件存储"), body: tk("几秒钟看一下装更新用的组件存储有没有被标记为损坏。"), time: tk("几秒钟") },
-  dism_scan: { title: tk("全面扫描组件存储"), body: tk("完整扫描组件存储，只检查不修改。"), time: tk("3–10 分钟") },
+  dism_scan: { title: tk("全面扫描组件存储"), body: tk("完整扫描组件存储，只检查不修改。"), time: tk("1–10 分钟") },
   dism_restore: { title: tk("修复系统映像（DISM）"), body: tk("用 Windows 更新的官方文件修复组件存储。更新装不上（0x800F081F、0x80073712 等）、SFC 修不好的时候用。进度在 62% 或 84% 停很久是正常的。"), time: tk("5–20 分钟") },
-  sfc: { title: tk("检查系统文件（SFC）"), body: tk("检查所有受保护的系统文件，发现被改坏的自动换回原版。"), time: tk("5–15 分钟") },
+  sfc: { title: tk("检查系统文件（SFC）"), body: tk("检查所有受保护的系统文件，发现被改坏的自动换回原版。"), time: tk("1–15 分钟") },
   dism_cleanup: { title: tk("清理组件存储"), body: tk("删掉被新版本取代的旧组件，腾出空间，也能解决部分更新错误（如 0x800F0988）。不影响已经装好的更新。"), time: tk("5–15 分钟") },
-  full: { title: tk("一键修复（推荐）"), body: tk("先修复系统映像（DISM），再检查系统文件（SFC）。这是微软推荐的顺序。"), time: tk("10–35 分钟") },
+  full: { title: tk("一键修复（推荐）"), body: tk("先修复系统映像（DISM），再检查系统文件（SFC）。这是微软推荐的顺序。"), time: tk("6–35 分钟") },
 };
 
 async function runRepair(tool: string) {
@@ -3224,7 +3224,7 @@ function pageWinUpdate() {
   h += `<h2>${esc(t("强力修复工具箱"))}</h2><p class="muted small">${esc(t("更新一直装不上时，按从上到下的顺序试。都需要管理员权限。"))}</p><div class="panel">
     ${tool("reset", t("重置更新组件"), t("清空下载缓存、重建签名数据库、重启更新服务。不影响已装的更新。约 1 分钟"))}
     ${tool("dism", t("修复系统映像（DISM）"), t("修复装更新用的组件存储，0x800F081F、0x80073712 等错误首选。5–20 分钟"))}
-    ${tool("sfc", t("检查系统文件（SFC）"), t("换回被改坏的系统文件。5–15 分钟"))}
+    ${tool("sfc", t("检查系统文件（SFC）"), t("换回被改坏的系统文件。1–15 分钟"))}
     ${tool("cleanup", t("清理组件存储"), t("删除被取代的旧组件，解决 0x800F0988 等错误并腾出空间。5–15 分钟"))}
     ${tool("recovery", t("重装当前 Windows（保留文件和应用）"), t("终极方案：打开“设置 → 系统 → 恢复 → 使用 Windows 更新修复问题”。约 1 小时"))}
   </div>`;

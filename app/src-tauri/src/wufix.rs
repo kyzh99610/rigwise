@@ -1201,7 +1201,6 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
         r.checks.push(tr!("ℹ 这个更新需要先装 {n} 个前置的检查点更新，DISM 会按顺序自动装", n = n - 1));
     }
     rep.send(&item, "install", &tr!("正在用 DISM 安装 {kb}（通常 10–40 分钟，期间别关机）…", kb));
-    let start = std::time::Instant::now();
     let mut cmd = Command::new(format!("{}\\System32\\Dism.exe", util::windir()));
     {
         use std::os::windows::process::CommandExt;
@@ -1216,8 +1215,7 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
         if let Some(p) = percent_in(line) {
             if (p - last).abs() >= 0.5 {
                 last = p;
-                let m = start.elapsed().as_secs() / 60;
-                rep2.percent(&item2, "install", &tr!("正在安装 {p:.1}%（已用 {m} 分钟，期间别关机）", p, m), p);
+                rep2.percent(&item2, "install", &tr!("正在安装 {p:.1}%（通常 10–40 分钟，期间别关机）", p), p);
             }
         }
     });
