@@ -76,6 +76,18 @@ type BiosStatus = {
   maker: string; model: string; installed: string; installed_date: string; years: number; latest: string; latest_date: string; severity: string;
   update_available: boolean; current: boolean; how: string; url: string; exact: boolean; search: string; note: string;
 };
+/** armoury.rs: ASUS Armoury Crate on this PC; null = no ASUS board and no part of it here */
+type Armoury = {
+  installed: boolean; version: string; checked: string; days: number;
+  services: { name: string; what: string; state: "running" | "stopped" | "starting" | "manual" | "disabled" }[];
+  parts: { name: string; installed: string; offered: string; update: boolean }[];
+  failed: { name: string; code: string }[];
+  lost: { id: string; name: string; version: string }[];
+  crashes: ArmouryCrash[]; service_errors: ArmouryCrash[];
+};
+type ArmouryCrash = { name: string; count: number; last: string };
+type ArmouryRepair = { id: string; name: string; ok: boolean; reboot: boolean; message: string };
+type ArmouryOutcome = { confirm: string | null; restore_point: string; results: ArmouryRepair[] };
 type InstallOutcome = { confirm: string | null; restore_point: string; results: ItemResult[] };
 type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
 type CrashFile = { path: string; size: number; kind: "program" | "regen" | "other"; program: string };
@@ -172,6 +184,7 @@ const S = {
 
   drv: null as DriverScan | null, drvLoading: false, drvErr: "",
   drvSel: new Set<string>(), nvidiaSel: true, drvStatus: {} as Record<string, Status>, drvResults: [] as ItemResult[], drvNote: "",
+  armoury: null as Armoury | null, armouryResults: [] as ArmouryRepair[],
   cat: null as CatalogScan | null, catLoading: false, catMsg: "", catSel: new Set<string>(),
   // the catalog said "too many requests": scan again by itself later (what it answered is cached)
   catRetry: { n: 0, at: 0, timer: 0 },
@@ -800,6 +813,7 @@ async function scanDrivers() {
   S.drvLoading = true;
   S.drvErr = "";
   render();
+  void loadArmoury();
   try {
     S.drv = await invoke<DriverScan>("scan_drivers");
     S.drvGen++;
@@ -826,6 +840,43 @@ async function scanDrivers() {
     render();
   }
   if (S.drv && !S.drvErr) void scanCatalog();
+}
+
+/** The Armoury Crate card: read from this PC only, so it doesn't wait for the driver lookups. */
+async function loadArmoury() {
+  try {
+    S.armoury = await invoke<Armoury | null>("armoury_status");
+  } catch {
+    S.armoury = null;
+  }
+  render();
+}
+
+async function repairArmoury() {
+  const lost = S.armoury?.lost ?? [];
+  if (!lost.length) return;
+  const what = t("修复 Armoury Crate 组件");
+  if (!S.sys?.is_admin) return askAdmin(what);
+  const r = await modal({
+    title: what,
+    body: t("{list} 已经装在电脑上，但写着版本号的登记丢了（常见于卸载过 Armoury Crate 之后），所以它的更新每次都失败。\n\n机灵会用这些组件自带的安装程序（先核对数字签名）把登记补回来，不下载任何东西，也不改你的灯光设置。大约 1 分钟，灯光可能会闪一下。", { list: lost.map((l) => `${l.name} ${l.version}`).join(t("、")) }),
+    ok: t("修复"),
+  });
+  if (r !== "ok") return;
+  S.armouryResults = [];
+  const out = await callWithRestore(
+    () => startJob("drivers", what, S.drvStatus, lost.map((l) => l.id), Object.fromEntries(lost.map((l) => [l.id, l.name]))),
+    (skip) => invoke<ArmouryOutcome>("armoury_repair", { ids: lost.map((l) => l.id), skipRestorePoint: skip }),
+    what,
+  );
+  for (const l of lost) delete S.drvStatus[l.id];
+  if (out) {
+    S.armouryResults = out.results;
+    const bad = out.results.some((x) => !x.ok);
+    toast(bad ? t("有组件没修好，详情见页面") : t("修复完成"), bad ? "bad" : "ok");
+  }
+  await loadArmoury();
+  void refreshReboot();
 }
 
 /** "14:05" (24-hour clock, read the same way in every language). */
@@ -2950,6 +3001,64 @@ function biosFixSummary(f: BiosFix[]): string {
  *  be looked up (driver scan, `DriverScan.bios`: ASUS), the published fixes it should have, and
  *  where a newer BIOS comes from (Windows Update, the Microsoft Update Catalog, or only the maker's
  *  site). RigWise never downloads or flashes a BIOS: the card names the board's own flash tool. */
+const ASUS_AC_PAGE = "https://www.asus.com/supportonly/armoury%20crate/helpdesk_download/";
+const ASUS_AC_FAQ = "https://www.asus.com/support/faq/1041654/";
+/** So many crashes or failed starts in the counted days are a problem, fewer only a note. */
+const AC_MANY = 3;
+
+function armouryHtml(): string {
+  const a = S.armoury;
+  if (!a) return "";
+  const busy = !!S.busy;
+  const sep = t("、");
+  const p = (x: string, cls = "") => `<p${cls ? ` class="${cls}"` : ""}>${esc(x)}</p>`;
+  const two = (first: string, second: string) => (second ? t("{first}{second}", { first, second }) : first);
+  const link = (url: string, text: string) => `<button class="btn sm" data-act="url" data-url="${esc(url)}">${esc(text)}</button>`;
+  const box = (level: "warn" | "tip" | "info" | "ok", tag: string, body: string, btns: string) => {
+    const cls = { warn: "bad", tip: "warn", info: "", ok: "ok" }[level];
+    return `<h2>${esc(t("华硕 Armoury Crate"))}</h2><div class="guide ${level}" style="margin-bottom:8px">
+      <div class="g-head"><span class="status ${cls}">${esc(tag)}</span><b>Armoury Crate</b><span class="muted">${esc(a.version)}</span></div>
+      ${body}${btns ? `<div class="g-actions">${btns}</div>` : ""}</div>`;
+  };
+  if (!a.installed) {
+    if (a.services.length)
+      return box("tip", t("有残留"),
+        p(t("Armoury Crate 已经不在了，但它的 {n} 个后台服务还留着：{list}。不想再用它，就用华硕官方的卸载工具清掉；想重新装，也先清掉再装，能少出很多错。", { n: a.services.length, list: a.services.map((x) => x.what).join(sep) })),
+        link(ASUS_AC_PAGE, t("华硕官网：安装和卸载工具")) + link(ASUS_AC_FAQ, t("华硕的卸载说明")));
+    return box("info", t("未安装"), p(t("它是华硕主板和设备调灯光、风扇和性能模式用的软件。不装不影响电脑正常使用，需要这些功能时再装。")), link(ASUS_AC_PAGE, t("打开官网")));
+  }
+  const off = a.services.filter((x) => x.state === "stopped");
+  const disabled = a.services.filter((x) => x.state === "disabled");
+  const updates = a.parts.filter((x) => x.update);
+  const crashed = (list: ArmouryCrash[]) => list.map((c) => t("{name} {n} 次（最近 {time}）", { name: c.name, n: c.count, time: c.last })).join(sep);
+  const many = [...a.crashes, ...a.service_errors].some((c) => c.count >= AC_MANY);
+  const names = (list: { name: string }[]) => list.slice(0, 6).map((x) => x.name).join(sep) + (list.length > 6 ? "…" : "");
+  let body = "";
+  for (const r of S.armouryResults)
+    body += `<div class="g-cat"><div class="grow"><b>${esc(r.name)}</b> <span class="status ${r.ok ? "ok" : "bad"}">${esc(r.ok ? t("完成") : t("失败"))}</span><div class="meta">${esc(r.message)}${r.reboot ? ` · ${esc(t("需要重启"))}` : ""}</div></div></div>`;
+  if (S.armouryResults.some((r) => r.ok) && !a.lost.length) body += p(t("现在打开 Armoury Crate，在“设置 → 更新中心”里点“检查更新”，再装一次刚才失败的那一项。"));
+  if (a.lost.length)
+    body += `<div class="g-cat opt"><div class="grow"><b>${esc(t("{list} 的版本登记丢了，更新会一直失败", { list: names(a.lost) }))}</b>
+      <div class="meta">${esc(t("组件装着，但 Armoury Crate 读不到它的版本，所以在更新中心里反复点“安装”也没用。机灵可以把登记补回来。"))}</div>${a.lost.map((l) => statusHtml(S.drvStatus[l.id])).join("")}</div>
+      <button class="btn sm primary" data-act="armoury-repair" ${busy ? "disabled" : ""}>${esc(t("修复"))}</button></div>`;
+  if (a.failed.length)
+    body += p(two(t("上次没更新成功：{list}。", { list: a.failed.map((f) => t("{name}（错误 {code}）", { name: f.name, code: f.code })).join(sep) }), a.lost.length ? "" : t("重启电脑后，在 Armoury Crate 的更新中心里再装一次。")));
+  if (off.length) body += p(t("这些服务应该自动运行，现在却停着：{list}。重启电脑后还是这样，就先用华硕的卸载工具清掉，重启，再重新安装。", { list: off.map((x) => paren(x.what, x.name)).join(sep) }));
+  if (disabled.length) body += p(t("这些服务被禁用了：{list}。对应的功能用不了；是你自己关的就不用管。", { list: disabled.map((x) => paren(x.what, x.name)).join(sep) }));
+  if (updates.length && !a.lost.length) body += p(t("{n} 个组件有新版本：{list}。在 Armoury Crate 的“设置 → 更新中心”里更新。", { n: updates.length, list: names(updates) }));
+  if (a.service_errors.length) body += p(t("最近 {days} 天，它的服务意外停止或启动超时：{list}。", { days: a.days, list: crashed(a.service_errors) }), many ? "" : "muted");
+  if (a.crashes.length) body += p(two(t("最近 {days} 天崩溃过：{list}。", { days: a.days, list: crashed(a.crashes) }), many ? "" : t("次数很少，功能正常就不用管。")), many ? "" : "muted");
+  const level = a.lost.length ? "warn" : a.failed.length || off.length || many ? "tip" : updates.length ? "info" : "ok";
+  const tag = { warn: t("建议尽快处理"), tip: t("建议处理"), info: t("{n} 个更新", { n: updates.length }), ok: t("正常") }[level];
+  if (level === "ok" && !body) body = p(t("服务都在运行，组件都是最新的。"));
+  const state = { running: ["ok", t("运行中")], stopped: ["bad", t("没在运行")], starting: ["wait", t("正在启动")], manual: ["wait", t("手动启动")], disabled: ["wait", t("已禁用")] } as const;
+  body += `<details class="checks-more"><summary>${esc(t("服务和组件版本"))}</summary>
+    <div class="tbl" style="margin-top:6px"><table>${a.services.map((x) => `<tr><td><div class="name">${esc(x.what)}</div><div class="meta">${esc(x.name)}</div></td><td><span class="status ${state[x.state][0]}">${esc(state[x.state][1])}</span></td></tr>`).join("")}</table></div>
+    ${a.parts.length ? `<p class="muted small">${esc(t("组件版本来自 Armoury Crate 自己的更新程序，{time} 检查。", { time: a.checked }))}</p>
+    <div class="tbl"><table><tr><th>${esc(t("组件"))}</th><th>${esc(t("版本"))}</th></tr>${a.parts.map((x) => `<tr><td>${esc(x.name)}</td><td class="mono">${esc(x.installed || (a.lost.length ? "?" : t("未安装")))}${x.update ? ` → <b class="ver-new">${esc(x.offered)}</b>` : ""}</td></tr>`).join("")}</table></div>` : ""}</details>`;
+  return box(level, tag, body, `<button class="btn sm" data-act="armoury-open">${esc(t("打开 Armoury Crate"))}</button>${level === "tip" ? link(ASUS_AC_FAQ, t("华硕的卸载说明")) : ""}`);
+}
+
 function biosHtml(): string {
   const hw = H.hw;
   const st = S.drv?.bios ?? null;
@@ -3093,6 +3202,7 @@ function pageDrivers() {
         .join("")}</table></div>`;
   h += catalogHtml(busy);
   h += biosHtml();
+  h += armouryHtml();
   if (d.system_updates.length)
     h += `<div class="note info" style="margin-top:14px">${esc(t("另外还有 {n} 个 Windows 系统更新。", { n: d.system_updates.length }))} <button class="link" data-act="nav" data-page="winupdate">${esc(t("去 Windows 更新页安装"))}</button></div>`;
   if (d.problem_devices.length)
@@ -4066,6 +4176,8 @@ document.addEventListener("click", async (ev) => {
     case "vendor-open": void openVendorTool(el.dataset.tool ?? ""); break;
     case "vendor-install": void installVendorTool(el.dataset.tool ?? ""); break;
     case "rescan-devices": void rescanDevices(); break;
+    case "armoury-repair": void repairArmoury(); break;
+    case "armoury-open": void invoke("armoury_open").catch((e) => toast(errText(e), "bad")); break;
     case "settings-page": void invoke("open_settings", { page: id }).catch((e) => toast(errText(e), "bad")); break;
     case "clean-junk": void cleanJunk(); break;
     case "fix-registry": void fixRegistry(); break;

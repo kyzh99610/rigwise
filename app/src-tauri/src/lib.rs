@@ -7,6 +7,7 @@ mod tray;
 mod instance;
 mod elevation;
 mod apps;
+mod armoury;
 mod cleanup;
 mod disk;
 mod drivers;
@@ -922,6 +923,41 @@ async fn install_vendor_tool(app: AppHandle, state: State<'_, AppState>, tool: S
         vendortools::install(&tool, &settings::load(), &Reporter::new(&app, "drivers"))
     })
     .await?
+}
+
+/// ASUS Armoury Crate's state on this PC (armoury.rs); null where it has no business.
+#[tauri::command]
+async fn armoury_status() -> Result<Option<armoury::Status>, String> {
+    blocking(armoury::status).await
+}
+
+#[tauri::command]
+fn armoury_open() -> Result<(), String> {
+    armoury::open()
+}
+
+#[derive(Serialize)]
+struct ArmouryOutcome {
+    confirm: Option<String>,
+    restore_point: String,
+    results: Vec<armoury::Repaired>,
+}
+
+/// Write the lost version keys of lighting parts again with the parts' own cached setups.
+#[tauri::command]
+async fn armoury_repair(app: AppHandle, state: State<'_, AppState>, ids: Vec<String>, skip_restore_point: bool) -> Result<ArmouryOutcome, String> {
+    need_admin()?;
+    let guard = begin(&state, tr!("修复 Armoury Crate 组件"))?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        let rep = Reporter::new(&app, "drivers");
+        match restore_point_first(&settings::load(), skip_restore_point, &rep, &tr!("修复 Armoury Crate 组件")) {
+            Ok(restore_point) => ArmouryOutcome { confirm: None, restore_point, results: armoury::repair(&ids, &rep) },
+            Err(m) => ArmouryOutcome { confirm: Some(m), restore_point: String::new(), results: vec![] },
+        }
+    })
+    .await
 }
 
 /// 卸载 on the installed-programs list: the program's own uninstaller with its window (uninstall.rs).
@@ -2048,6 +2084,9 @@ pub fn run() {
             install_smartctl,
             open_vendor_tool,
             install_vendor_tool,
+            armoury_status,
+            armoury_open,
+            armoury_repair,
             install_peripheral_app,
             install_new_major,
             uninstall_app,
