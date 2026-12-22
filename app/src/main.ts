@@ -90,7 +90,7 @@ type Armoury = {
 };
 /** `known`: the motherboard lighting part's own harmless fault (armoury.rs, `known_crash`) */
 type ArmouryCrash = { name: string; count: number; last: string; known: boolean };
-type ArmouryRepair = { id: string; name: string; ok: boolean; reboot: boolean; message: string };
+type ArmouryRepair = { id: string; name: string; ok: boolean; reboot: boolean; connected: boolean; message: string };
 type ArmouryOutcome = { confirm: string | null; restore_point: string; results: ArmouryRepair[] };
 type InstallOutcome = { confirm: string | null; restore_point: string; results: ItemResult[] };
 type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
@@ -816,6 +816,8 @@ async function scanDrivers() {
   if (S.drvLoading) return; // one scan at a time: an older answer must not overwrite a newer one
   S.drvLoading = true;
   S.drvErr = "";
+  // the Armoury Crate card is read again: "rescan in a few minutes" from its last repair is answered now
+  S.armouryResults = [];
   render();
   void loadArmoury();
   try {
@@ -3069,7 +3071,7 @@ function armouryHtml(): string {
   let body = "";
   for (const r of S.armouryResults)
     body += `<div class="g-cat"><div class="grow"><b>${esc(r.name)}</b> <span class="status ${r.ok ? "ok" : "bad"}">${esc(r.ok ? t("完成") : t("失败"))}</span><div class="meta">${esc(r.message)}${r.reboot ? ` · ${esc(t("需要重启"))}` : ""}</div></div></div>`;
-  if (S.armouryResults.some((r) => r.ok && !r.reboot && r.id === AC_SERVICE) && !a.refused)
+  if (S.armouryResults.some((r) => r.connected) && !a.refused)
     body += p(t("现在打开 Armoury Crate，在“设置 → 更新中心”里点“检查更新”，把列出来的都装上。装完再检查一次，有时还有第二批。"));
   if (S.armouryResults.some((r) => r.ok && r.id !== AC_SERVICE) && !a.lost.length) body += p(t("现在打开 Armoury Crate，在“设置 → 更新中心”里点“检查更新”，再装一次刚才失败的那一项。"));
   if (a.lost.length)

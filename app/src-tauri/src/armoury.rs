@@ -29,6 +29,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -55,8 +56,14 @@ const SERVICE_ENTRY: &str = "Armoury Crate Service";
 const SERVICE_SETUP: &str = "ArmouryCrate.ServiceSetup";
 const PUBLISHER_ID: &str = "__qmba6cd70vzyy";
 const ASUS_SIGNER: &str = "ASUSTeK COMPUTER INC.";
+/// Its work folder in the admin-only `util::private_dir()`, followed by the process id.
+const SETUP_DIR: &str = "ac-service-";
+/// How long the service's setup, or programs it started, may go on once the new version is registered.
+const SETUP_LINGER: Duration = Duration::from_secs(2 * 60);
 /// How long the updater gets to connect to the new service: it took 6 s on the G513QY.
 const CONNECT_WAIT: Duration = Duration::from_secs(90);
+/// When `repair_service` put a new service in: what the updater said before was about the old one.
+static REPLACED: Mutex<Option<chrono::NaiveDateTime>> = Mutex::new(None);
 
 /// Armoury Crate's services (MyASUS's own are left out): registry name and what it does.
 const SERVICES: &[(&str, &str)] = &[
@@ -459,7 +466,8 @@ fn tell_apart(parts: &mut [Part]) {
 /// Whether the updater turns the main service away right now, from the end of its own log. It tries
 /// every 5 s and logs each refusal, so several of the last ten minutes mean it still does.
 fn refused(app: &str) -> Option<Refused> {
-    if refusals(&updater_log()?, chrono::Local::now().naive_local()) < 3 {
+    let replaced = *REPLACED.lock().unwrap_or_else(|e| e.into_inner());
+    if refusals(&updater_log()?, replaced, chrono::Local::now().naive_local()) < 3 {
         return None;
     }
     let running = service_version().unwrap_or_default();
@@ -502,13 +510,14 @@ fn accepted(log: &str, since: chrono::NaiveDateTime) -> Option<bool> {
 /// Lines such as "[2026-12-21 00:00:04.432127] [erro] [RLS] [PipeConnect] Pipe server failed ASUS
 /// signature verification, disconnecting." of the ten minutes before `now` (the log has local time).
 /// None from before the last "[PipeConnect] Connected (Byte Mode).", which the updater writes only once
-/// it accepts the service: on the G513QY for the first time right after the service's update.
-fn refusals(log: &str, now: chrono::NaiveDateTime) -> usize {
+/// it accepts the service: on the G513QY for the first time right after the service's update. None
+/// from before `since` either (`REPLACED`).
+fn refusals(log: &str, since: Option<chrono::NaiveDateTime>, now: chrono::NaiveDateTime) -> usize {
     let log = log.rfind(ACCEPTED).map_or(log, |i| &log[i..]);
     log.lines()
         .filter(|l| l.contains(REFUSED))
         .filter_map(log_time)
-        .filter(|t| (0..=600).contains(&(now - *t).num_seconds()))
+        .filter(|t| (0..=600).contains(&(now - *t).num_seconds()) && since.is_none_or(|s| *t >= s))
         .count()
 }
 
@@ -682,6 +691,8 @@ pub struct Repaired {
     pub name: String,
     pub ok: bool,
     pub reboot: bool,
+    /// the main service only: the updater has accepted the new one
+    pub connected: bool,
     pub message: String,
 }
 
@@ -694,13 +705,13 @@ pub fn repair(ids: &[String], defender: bool, rep: &Reporter) -> Vec<Repaired> {
     let found = lost();
     let mut out = vec![];
     if ids.iter().any(|i| i == SERVICE) {
-        let (ok, reboot, message) = match repair_service(defender, rep) {
-            Ok((reboot, m)) => (true, reboot, m),
-            Err(e) => (false, false, e),
+        let (ok, reboot, connected, message) = match repair_service(defender, rep) {
+            Ok(d) => (true, d.reboot, d.connected, d.message),
+            Err(e) => (false, false, false, e),
         };
         log(&format!("Armoury Crate service repair: ok {ok}, restart {reboot}: {message}"));
         rep.send(SERVICE, if ok { "done" } else { "error" }, &message);
-        out.push(Repaired { id: SERVICE.into(), name: tr!("Armoury Crate 主服务"), ok, reboot, message });
+        out.push(Repaired { id: SERVICE.into(), name: tr!("Armoury Crate 主服务"), ok, reboot, connected, message });
     }
     for l in found.iter().filter(|l| ids.iter().any(|i| i.eq_ignore_ascii_case(&l.id))) {
         rep.send(&l.id, "install", &tr!("正在用 {name} 自带的安装程序补回登记…", name = l.name));
@@ -710,7 +721,7 @@ pub fn repair(ids: &[String], defender: bool, rep: &Reporter) -> Vec<Repaired> {
             Err(e) => (false, false, e),
         };
         rep.send(&l.id, if ok { "done" } else { "error" }, &message);
-        out.push(Repaired { id: l.id.clone(), name: l.name.clone(), ok, reboot, message });
+        out.push(Repaired { id: l.id.clone(), name: l.name.clone(), ok, reboot, connected: false, message });
     }
     out
 }
@@ -765,12 +776,20 @@ fn setup_version(xml: &str) -> Option<String> {
     numbers(v).map(|_| v.to_string())
 }
 
+/// What `repair_service` did: `connected` = the updater has accepted the new service.
+#[derive(Debug)]
+struct Replaced {
+    reboot: bool,
+    connected: bool,
+    message: String,
+}
+
 /// Bring the main service up to date with the setup in the app's own package: nothing is downloaded. The
 /// setup removes the old service's folder and puts all its own modules there, whatever their versions
 /// (its log on the G513QY), so it only runs while the updater refuses a service older than the setup;
 /// the settings in `ARMOURY CRATE Config` stayed as they were there. Success means the updater then
 /// accepts the service, not just that the setup said so.
-fn repair_service(defender: bool, rep: &Reporter) -> Result<(bool, String), String> {
+fn repair_service(defender: bool, rep: &Reporter) -> Result<Replaced, String> {
     let send = |m: String| rep.send(SERVICE, "install", &m);
     let old = service_version().unwrap_or_default();
     match refused(&app_version().unwrap_or_default()) {
@@ -780,19 +799,26 @@ fn repair_service(defender: bool, rep: &Reporter) -> Result<(bool, String), Stri
     }
     // the elevated app runs this file: only from its admin-only folder
     let base = util::private_dir().filter(|_| util::is_admin()).ok_or_else(|| tr!("机灵的专用文件夹权限没设置好，为安全起见没有运行安装程序"))?;
-    let dir = base.join(format!("ac-service-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    // what an earlier repair left behind; a setup that still runs keeps its file
+    for e in std::fs::read_dir(&base).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(SETUP_DIR)) {
+        let _ = std::fs::remove_dir_all(e.path());
+    }
+    let dir = base.join(format!("{SETUP_DIR}{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let run = || -> Result<(bool, String), String> {
+    let run = || -> Result<Replaced, String> {
         let (exe, version) = prepare_setup(&dir, &old, defender, &send)?;
         send(tr!("正在把主服务从 {old} 升级到 {v}，大约 1 分钟…", old, v = version));
         let start = chrono::Local::now().naive_local();
         let args = ["-n", "-f", "15"].map(String::from); // as in ASUS's own SilentInstall.bat beside it
-        let w = util::run_and_wait(&exe, &args, || false, || {}, REPAIR_WAIT, REPAIR_WAIT)?;
-        if w.timed_out || !w.ended {
+        // a program the setup starts and leaves running would keep us waiting for nothing, so once the
+        // new version is registered it gets SETUP_LINGER more
+        let registered = || service_version().is_some_and(|v| newer(&v, &old));
+        let w = util::run_and_wait(&exe, &args, registered, || {}, SETUP_LINGER, REPAIR_WAIT)?;
+        if w.timed_out && w.code.is_none() {
             return Err(tr!("等了 10 分钟还没结束，它可能还在后台运行。过一会儿重新扫描看看"));
         }
-        let code = w.code.unwrap_or(-1);
+        // no code although it hasn't ended: still at work after registering the new version
+        let code = w.code.unwrap_or(if w.ended { -1 } else { 0 });
         let reboot = code == 3010 || code == 1641;
         if code != 0 && !reboot {
             return Err(tr!("它的安装程序返回错误 {code}", code));
@@ -805,21 +831,22 @@ fn repair_service(defender: bool, rep: &Reporter) -> Result<(bool, String), Stri
         // the updater may connect before the setup has quite ended; a refusal counts only after that,
         // because until then it was still about the old service
         let (ended, waited) = (chrono::Local::now().naive_local(), std::time::Instant::now());
+        *REPLACED.lock().unwrap_or_else(|e| e.into_inner()) = Some(ended);
         let mut last = None;
         while last != Some(true) && !reboot && waited.elapsed() < CONNECT_WAIT {
             std::thread::sleep(Duration::from_secs(2));
             last = updater_log().and_then(|l| accepted(&l, start).filter(|ok| *ok).or_else(|| accepted(&l, ended)));
         }
         match last {
-            Some(true) => Ok((false, tr!("主服务已从 {old} 升级到 {v}，更新程序已经连上它", old, v = now))),
-            _ if reboot => Ok((true, tr!("主服务已从 {old} 升级到 {v}，重启电脑后生效", old, v = now))),
+            Some(true) => Ok(Replaced { reboot: false, connected: true, message: tr!("主服务已从 {old} 升级到 {v}，更新程序已经连上它", old, v = now) }),
+            _ if reboot => Ok(Replaced { reboot: true, connected: false, message: tr!("主服务已从 {old} 升级到 {v}，重启电脑后生效", old, v = now) }),
             // turned away again after the service was replaced
             Some(false) => Err(tr!("主服务已升级到 {v}，但更新程序还是不认它。用华硕的卸载工具清掉 Armoury Crate，重启，再重新安装", v = now)),
-            None => Ok((false, tr!("主服务已从 {old} 升级到 {v}，但还没看到更新程序来连它。过几分钟重新扫描，再确认一次", old, v = now))),
+            None => Ok(Replaced { reboot: false, connected: false, message: tr!("主服务已从 {old} 升级到 {v}，但还没看到更新程序来连它。过几分钟重新扫描，再确认一次", old, v = now) }),
         }
     };
     let out = run();
-    // a setup we stopped waiting for keeps its file; the next repair or start clears it
+    // a setup we stopped waiting for keeps its file; the next repair clears it
     let _ = std::fs::remove_dir_all(&dir);
     out
 }
@@ -1078,13 +1105,16 @@ mod tests {
         let line = |t: &str| format!("[{t}] [erro] [RLS] [PipeConnect] Pipe server failed ASUS signature verification, disconnecting.\r\n[{t}] [info] [RLS] [SendConnectDeviceList] Only nonusb devices : Wait for pipe connect\r\n");
         // the first line of the piece read may be cut off
         let log = ["-22 00:29:01.1] [erro] Pipe server failed ASUS signature verification\r\n".to_string(), line("2026-12-22 00:10:00.432127"), line("2026-12-22 00:29:04.432127"), line("2026-12-22 00:29:09.453600")].concat();
-        let at = |t: &str| refusals(&log, chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S").unwrap());
+        let time = |t: &str| chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S").unwrap();
+        let at = |t: &str| refusals(&log, None, time(t));
         assert_eq!([at("2026-12-22 00:29:10"), at("2026-12-22 00:19:00"), at("2026-12-22 00:39:09"), at("2026-12-22 08:00:00")], [2, 1, 1, 0]);
-        assert_eq!(refusals("", chrono::Local::now().naive_local()), 0);
+        assert_eq!(refusals("", None, chrono::Local::now().naive_local()), 0);
         // accepted since; refused again after that
         let fixed = format!("{log}[2026-12-22 00:29:20.153] [warn] [RLS] [PipeConnect] Connected (Byte Mode).\r\n");
-        let now = chrono::NaiveDateTime::parse_from_str("2026-12-22 00:29:30", "%Y-%m-%d %H:%M:%S").unwrap();
-        assert_eq!([refusals(&log, now), refusals(&fixed, now), refusals(&(fixed + &line("2026-12-22 00:29:25.432127")), now)], [2, 0, 1]);
+        let now = time("2026-12-22 00:29:30");
+        assert_eq!([refusals(&log, None, now), refusals(&fixed, None, now), refusals(&(fixed + &line("2026-12-22 00:29:25.432127")), None, now)], [2, 0, 1]);
+        // a service replaced since: the tries before that were about the old one
+        assert_eq!([refusals(&log, Some(time("2026-12-22 00:29:06")), now), refusals(&log, Some(time("2026-12-22 00:29:20")), now)], [1, 0]);
     }
 
     #[test]
@@ -1226,7 +1256,6 @@ mod tests {
         assert_eq!(app_crashes(&ene).iter().map(|c| c.known).collect::<Vec<_>>(), [false]);
     }
 
-    /// Read-only: what the card shows on this PC. `cargo test --lib live_armoury -- --ignored --nocapture`
     /// The service repair up to the point where the setup would start: taken out of the app's package,
     /// checked, and deleted again. Runs nothing.
     #[test]
@@ -1252,6 +1281,7 @@ mod tests {
         }
     }
 
+    /// Read-only: what the card shows on this PC. `cargo test --lib live_armoury -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn live_armoury() {
