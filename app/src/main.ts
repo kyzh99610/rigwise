@@ -2506,7 +2506,8 @@ function pageApps() {
     <span class="muted">${esc(t("已选 {n} / {total}", { n: sel, total: ups.length }))}</span><span class="grow"></span>
     <button class="btn" data-act="scan-apps" ${S.appsLoading || busy ? "disabled" : ""}>${S.appsLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button>
     <button class="btn primary" data-act="update-apps" ${!sel || busy ? "disabled" : ""}>${esc(t("更新选中的 ({n})", { n: sel }))}</button></div>`;
-  if (!ups.length) h += `<div class="panel empty">${esc(t("✔ 所有能从官方源更新的软件都已经是最新版"))}</div>`;
+  // a lookup that failed found nothing either: the note above says so, and no ✔ goes under it
+  if (!ups.length) h += a.winget_error ? "" : `<div class="panel empty">${esc(t("✔ 所有能从官方源更新的软件都已经是最新版"))}</div>`;
   else
     h += `<div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("软件"))}</th><th>${esc(t("当前版本"))}</th><th>${esc(t("最新版本"))}</th><th style="width:250px">${esc(t("状态"))}</th><th style="width:70px"></th></tr>
     ${ups
@@ -2859,7 +2860,7 @@ function guideAppHtml(a: GuideApp, from: "guide" | "disk" = "guide"): string {
       <button class="btn sm" data-act="guide-install" data-id="${esc(ids[0])}" data-name="${esc(a.name)}" data-from="${from}" data-src="${src}" ${S.busy ? "disabled" : ""}>${esc(t("安装"))}</button></div>`;
   }
   if (a.version && !ids.length) return `<div class="meta">${esc(t("{app} 只能由它自己更新：winget 里没有能对上已装版本的安装包，机灵没法替它更新。", { app: a.name }))}</div>`;
-  if (a.version && S.apps) return `<div class="meta">${esc(t("机灵的“软件更新”也会检查 {app} 的新版本，现在没有更新的。", { app: a.name }))}</div>`;
+  if (a.version && S.apps && !S.apps.winget_error) return `<div class="meta">${esc(t("机灵的“软件更新”也会检查 {app} 的新版本，现在没有更新的。", { app: a.name }))}</div>`;
   return "";
 }
 
