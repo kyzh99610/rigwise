@@ -943,7 +943,8 @@ struct ArmouryOutcome {
     results: Vec<armoury::Repaired>,
 }
 
-/// Write the lost version keys of lighting parts again with the parts' own cached setups.
+/// Write the lost version keys of lighting parts again with the parts' own cached setups, or bring the
+/// main service up to date with the setup in Armoury Crate's own package.
 #[tauri::command]
 async fn armoury_repair(app: AppHandle, state: State<'_, AppState>, ids: Vec<String>, skip_restore_point: bool) -> Result<ArmouryOutcome, String> {
     need_admin()?;
@@ -952,8 +953,9 @@ async fn armoury_repair(app: AppHandle, state: State<'_, AppState>, ids: Vec<Str
         let _g = guard;
         let _awake = util::KeepAwake::new();
         let rep = Reporter::new(&app, "drivers");
-        match restore_point_first(&settings::load(), skip_restore_point, &rep, &tr!("修复 Armoury Crate 组件")) {
-            Ok(restore_point) => ArmouryOutcome { confirm: None, restore_point, results: armoury::repair(&ids, &rep) },
+        let s = settings::load();
+        match restore_point_first(&s, skip_restore_point, &rep, &tr!("修复 Armoury Crate 组件")) {
+            Ok(restore_point) => ArmouryOutcome { confirm: None, restore_point, results: armoury::repair(&ids, s.defender_scan, &rep) },
             Err(m) => ArmouryOutcome { confirm: Some(m), restore_point: String::new(), results: vec![] },
         }
     })
