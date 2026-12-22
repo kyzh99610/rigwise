@@ -1602,8 +1602,8 @@ async function installDrivers(only?: string, vendorId?: string) {
     );
   const amdGfx = amd.some((o) => o.kind === "adrenalin");
   const notes = [S.settings?.restore_point ? t("安装前会先创建系统还原点。") : ""];
-  // only when a graphics driver is in the batch (NVIDIA's, AMD's Adrenalin, Windows Update's class "Display")
-  if (nvidia || amdGfx || list.some((x) => x.class.toLowerCase() === "display")) notes.push(t("安装显卡驱动时屏幕会黑几秒，属于正常现象。"));
+  // only when a graphics driver is in the batch (NVIDIA's, AMD's Adrenalin, Windows Update's class "Display" or "Video")
+  if (nvidia || amdGfx || list.some((x) => ["display", "video"].includes(x.class.toLowerCase()))) notes.push(t("安装显卡驱动时屏幕会黑几秒，属于正常现象。"));
   if (cat.length) notes.push(t("装驱动时设备会重新启动，网络或声音可能断开几秒；装完会确认设备真的换上了新驱动。"));
   if (list.some((x) => x.older)) notes.push(t("注意：勾选的 Windows 更新驱动里有比现在用的更旧的版本，装了会降级。"));
   if (list.some(isFirmware)) notes.push(t("勾选的更新里有主板 BIOS（固件）：装完要重启，Windows 会在重启时刷写 BIOS，期间可能黑屏好几分钟、重启几次，千万别断电、别关机；笔记本请插上电源。"));

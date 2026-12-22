@@ -2080,6 +2080,50 @@ impl Offered {
     }
 }
 
+/// How a Windows Update driver's class (`DriverClass`, any case) stands to a device's setup class.
+/// Windows Update has names of its own: "Video" for a display driver, and "OtherHardware" for many
+/// drivers whatever they are for (Intel's Bluetooth driver and ASUS's mouse driver on the BD790i,
+/// 2026-12-18), so that one says nothing. Compared as text, such an offer was never found older than
+/// the running driver, nor replaced by the maker's newer one, and stayed ticked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OfferClass {
+    /// a driver of the device's own class
+    Same,
+    /// "OtherHardware": judge by version, date and maker
+    Unknown,
+    /// another class, such as an extension or a software component, which adds to the device's driver
+    Other,
+}
+
+pub fn offer_class(offer: &str, device: &str) -> OfferClass {
+    let offer = offer.trim().to_lowercase();
+    let offer = if offer == "video" { "display" } else { offer.as_str() };
+    match offer {
+        "" => OfferClass::Other,
+        "otherhardware" => OfferClass::Unknown,
+        o if o.eq_ignore_ascii_case(device.trim()) => OfferClass::Same,
+        _ => OfferClass::Other,
+    }
+}
+
+/// An offer of class "OtherHardware" that is another version of the driver the device runs, as far as
+/// its title tells: from the same maker, with a version, and neither an extension nor a component.
+fn same_driver_by_title(title: &str, provider: &str) -> bool {
+    let maker = provider.split_whitespace().next().unwrap_or("").trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    !maker.is_empty() && !version_in(title).is_empty() && !adds_to_a_driver(title) && title.to_lowercase().contains(&maker)
+}
+
+/// The title names an extension or a software component, which adds to the device's driver.
+pub fn adds_to_a_driver(title: &str) -> bool {
+    let t = title.to_lowercase();
+    ["extension", "softwarecomponent", "software component"].iter().any(|w| t.contains(w))
+}
+
+/// A Windows Update driver that replaces a graphics driver ("Display", or Windows Update's "Video").
+pub fn is_display(class: &str) -> bool {
+    offer_class(class, "Display") == OfferClass::Same
+}
+
 /// `exts` lists a device instance's extension drivers with their names (`device_extensions`).
 fn older_than_running(devs: &[(String, Vec<String>, String)], o: &Offered, exts: &dyn Fn(&str) -> Vec<(String, Current)>) -> Option<String> {
     let h = o.hwid.to_lowercase();
@@ -2114,13 +2158,13 @@ fn older_than_running(devs: &[(String, Vec<String>, String)], o: &Offered, exts:
     }
     // a software-component package (another class) adds to the device's driver and never replaces
     // it: its version says nothing about the device's own driver
-    if matching.iter().any(|(_, _, c)| cls.is_empty() || *c != cls) {
+    if matching.iter().any(|(_, _, c)| offer_class(&cls, c) == OfferClass::Other) {
         return None;
     }
     let mut shown = None;
-    for (inst, _, _) in matching {
+    for (inst, _, class) in matching {
         let c = current_driver(inst)?;
-        if !offer_is_older(&c, &offer, &o.date) {
+        if !offer_is_older(&c, &offer, &o.date) || (offer_class(&cls, class) == OfferClass::Unknown && !same_driver_by_title(&o.title, &c.provider)) {
             return None;
         }
         shown.get_or_insert_with(|| current_text(Some(&c)));
@@ -2207,6 +2251,24 @@ fn offer_is_older(c: &Current, version: &str, date: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Windows Update's own class names, against the device's setup class.
+    #[test]
+    fn windows_update_class_names() {
+        use super::*;
+        assert_eq!(offer_class("Video", "Display"), OfferClass::Same);
+        assert_eq!(offer_class("net", "Net"), OfferClass::Same);
+        assert_eq!(offer_class("OtherHardware", "Bluetooth"), OfferClass::Unknown);
+        assert_eq!(offer_class("Extension", "Net"), OfferClass::Other);
+        assert_eq!(offer_class("", "Net"), OfferClass::Other);
+        assert!(is_display("Video") && is_display("display") && !is_display("OtherHardware"));
+        let intel = "Intel Corporation Bluetooth Driver Update (23.10.0.2)";
+        assert!(same_driver_by_title(intel, "Intel Corporation"));
+        assert!(!same_driver_by_title(intel, "Realtek Semiconductor Corp."));
+        assert!(!same_driver_by_title("Intel Corporation - Extension - 23.10.0.2", "Intel Corporation"));
+        assert!(!same_driver_by_title("Intel Corporation Bluetooth Driver Update", "Intel Corporation"));
+        assert!(!same_driver_by_title(intel, ""));
+    }
+
     #[test]
     fn windows_update_covers_older_catalog_package() {
         use super::*;
