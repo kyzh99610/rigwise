@@ -311,11 +311,21 @@ fn read_lists(sections: &[Section]) -> (Vec<Part>, Vec<Failed>) {
 
 /// Adds `new` to `parts`, a setup that several devices share only once, with every device's line. Not
 /// by name: ASUS's list calls both AacSnDDRSetup and AacUHDRAMSetup "UHDRAM HAL", and a device's
-/// firmware, page and lighting data all carry the device's name.
+/// firmware, page and lighting data all carry the device's name. A shared setup is on the PC once, but
+/// the updater notes its version per device and brings only the device it just looked at up to date: a
+/// wireless mouse that is also plugged in by cable kept AacMouseSetup 1.2.1.39 under its receiver after
+/// 1.2.1.43 had replaced it (ROG KERIS WIRELESS, 9800X3D, 2026-12-20). So the newest version noted counts.
 fn merge(parts: &mut Vec<Part>, new: Vec<Part>) {
     for p in new {
-        match parts.iter_mut().find(|x| x.key == p.key && x.installed == p.installed && x.offered == p.offered) {
+        match parts.iter_mut().find(|x| x.key == p.key) {
             Some(x) => {
+                if x.installed.is_empty() || newer(&p.installed, &x.installed) {
+                    x.installed = p.installed;
+                }
+                if newer(&p.offered, &x.offered) {
+                    x.offered = p.offered;
+                }
+                x.update = newer(&x.offered, if x.installed.is_empty() { "0" } else { &x.installed });
                 for e in p.entries {
                     if !x.entries.contains(&e) {
                         x.entries.push(e);
@@ -327,10 +337,11 @@ fn merge(parts: &mut Vec<Part>, new: Vec<Part>) {
     }
 }
 
-/// Firmware says so, and parts of the same name get what differs: the setup's name, else the kind.
+/// Firmware says so, and parts of the same name get what differs: the setup's name, else the kind, else
+/// a number (a headset's own firmware and its receiver's).
 fn tell_apart(parts: &mut [Part]) {
     let names: Vec<String> = parts.iter().map(|p| p.name.clone()).collect();
-    for p in parts {
+    for p in parts.iter_mut() {
         let more = if p.kind == "Firmware" {
             tr!("固件")
         } else if names.iter().filter(|n| **n == p.name).count() < 2 {
@@ -341,6 +352,13 @@ fn tell_apart(parts: &mut [Part]) {
             p.model.clone()
         };
         p.name = format!("{} · {more}", p.name);
+    }
+    let names: Vec<String> = parts.iter().map(|p| p.name.clone()).collect();
+    for (i, p) in parts.iter_mut().enumerate() {
+        let before = names[..i].iter().filter(|n| **n == p.name).count();
+        if before > 0 {
+            p.name = format!("{} {}", p.name, before + 1);
+        }
     }
 }
 
@@ -366,7 +384,11 @@ fn is_part_path(path: &str) -> bool {
 /// it, on a pointer nobody set (0xCCCCCCCC, a debug build's filler). All nine dumps on the 9950X /
 /// CROSSHAIR X870E APEX (2026-03 to 12, versions 1.6.1.5 and 1.6.1.9) end there; the three whose log
 /// shows an update run before them came 4:41 to 6:37 minutes after its end. The 7700X / B650E-I crashes
-/// in combase.dll too. It is a COM server: Windows starts it again when a program asks for it.
+/// in combase.dll too. On the 9800X3D / CROSSHAIR X670E EXTREME nine of ten dumps show such a
+/// pointer (0xCCCCCCCC or 0x8BCCCCCC), one a null pointer; of the six crashes its logs cover, five came
+/// 6.0 minutes after the AURA service of that start of Windows had ended and one 6.8: the time COM gives
+/// a program it no longer hears from. It is a COM server: Windows starts it again when a program asks for
+/// it; there a second one was running already and took the next request a minute and a half later.
 fn known_crash(app: &str, module: &str) -> bool {
     app.to_lowercase().starts_with("aac3572mbhal") && module.eq_ignore_ascii_case("combase.dll")
 }
@@ -628,6 +650,39 @@ mod tests {
         }
         assert_eq!(names.iter().filter(|n| n.starts_with("ROG CHAKRAM X")).count(), 1, "{names:?}");
         assert_eq!(names.len(), 8, "{names:?}");
+    }
+
+    /// Lists from the 9800X3D / CROSSHAIR X670E EXTREME (2026-12-21), shortened: a wireless mouse on its cable
+    /// and its receiver at once, whose shared setup the updater noted as updated for one of them only, and
+    /// a headset whose receiver has firmware of its own.
+    #[test]
+    fn shared_setup_is_installed_once() {
+        let cable = "[ROG KERIS WIRELESS EVA EDITION_0B051A57]\nDisplayName=ROG KERIS WIRELESS EVA EDITION\nDeviceCount=1\nHAL_model_1=AacMouseSetup\nHAL_LocalVersion_1=1.2.1.43\nHAL_ServerVersion_1=1.2.1.43\n";
+        let receiver = "[ROG KERIS WIRELESS EVA EDITION_0B051A59]\nDisplayName=ROG KERIS WIRELESS EVA EDITION\nDeviceCount=1\nHAL_model_1=AacMouseSetup\nHAL_LocalVersion_1=1.2.1.39\nHAL_ServerVersion_1=1.2.1.43\n";
+        let list = |l: &[&str]| {
+            let mut parts = vec![];
+            merge(&mut parts, read_lists(&ini(&l.concat())).0);
+            tell_apart(&mut parts);
+            parts.into_iter().map(|p| (p.name, p.entries.len(), p.installed, p.offered, p.update)).collect::<Vec<_>>()
+        };
+        let one = |name: &str, installed: &str, offered: &str, update: bool| (name.to_string(), 1, installed.to_string(), offered.to_string(), update);
+        // the only item in its section goes by the device's name
+        let mouse = "ROG KERIS WIRELESS EVA EDITION";
+        for l in [[cable, receiver], [receiver, cable]] {
+            assert_eq!(list(&l), [one(mouse, "1.2.1.43", "1.2.1.43", false)]);
+        }
+        // an update that waits for both still shows, and so does one only a newer look at ASUS's list knows of
+        let old = cable.replace("LocalVersion_1=1.2.1.43", "LocalVersion_1=1.2.1.39");
+        assert_eq!(list(&[old.as_str(), receiver]), [one(mouse, "1.2.1.39", "1.2.1.43", true)]);
+        let next = cable.replace("ServerVersion_1=1.2.1.43", "ServerVersion_1=1.2.1.50");
+        assert_eq!(list(&[receiver, next.as_str()]), [one(mouse, "1.2.1.43", "1.2.1.50", true)]);
+        // not installed according to one, installed according to the other
+        let none = receiver.replace("LocalVersion_1=1.2.1.39", "LocalVersion_1=0");
+        assert_eq!(list(&[none.as_str(), cable]), [one(mouse, "1.2.1.43", "1.2.1.43", false)]);
+
+        let headset = "[ROG DELTA II-KJP_0B051D41]\nDisplayName=ROG DELTA II-KJP\nDeviceCount=1\nFirmware_LocalVersion_1=00.01.06.00\nFirmware_ServerVersion_1=0.1.6.0\nFirmware_LocalVersion_2=00.01.06.00\nFirmware_ServerVersion_2=0.1.7.0\n";
+        let fw = format!("ROG DELTA II-KJP · {}", tr!("固件"));
+        assert_eq!(list(&[headset]), [one(&fw, "00.01.06.00", "0.1.6.0", false), one(&format!("{fw} 2"), "00.01.06.00", "0.1.7.0", true)]);
     }
 
     #[test]
