@@ -80,12 +80,13 @@ type BiosStatus = {
 type Armoury = {
   installed: boolean; version: string; checked: string; days: number;
   services: { name: string; what: string; state: "running" | "stopped" | "starting" | "manual" | "disabled" }[];
-  parts: { name: string; entries: string[]; installed: string; offered: string; update: boolean }[];
+  parts: { name: string; entries: string[]; installed: string; offered: string; update: boolean; unlisted: boolean }[];
   failed: { name: string; code: string }[];
   lost: { id: string; name: string; version: string }[];
   crashes: ArmouryCrash[]; service_errors: ArmouryCrash[];
-  /** the updater keeps turning the main service away; `service`: its version when older than the app */
-  refused: { service: string } | null;
+  /** the updater keeps turning the main service away; `service`: its version when it is
+   *  old; `fix`: the newer one Armoury Crate brings along, "" = none to repair it with */
+  refused: { service: string; fix: string } | null;
 };
 /** `known`: the motherboard lighting part's own harmless fault (armoury.rs, `known_crash`) */
 type ArmouryCrash = { name: string; count: number; last: string; known: boolean };
@@ -855,6 +856,23 @@ async function loadArmoury() {
   render();
 }
 
+/** The main service's id among the Armoury Crate repairs. */
+const AC_SERVICE = "ArmouryCrateService";
+
+/** Bring Armoury Crate's main service up to date with the setup its own app package holds. */
+async function repairArmouryService() {
+  const r = S.armoury?.refused;
+  if (!r?.fix) return;
+  const what = t("升级 Armoury Crate 主服务");
+  if (!S.sys?.is_admin) return askAdmin(what);
+  const ok = await modal({
+    title: what,
+    body: t("主服务还是 {old} 版，组件更新程序不认它，所以一部分更新装不上。\n\n机灵会从 Armoury Crate 自带的安装包里取出华硕的安装程序，核对华硕的数字签名，再用它把主服务升级到 {v} 版。不用卸载重装，不下载任何东西，灯光和性能模式的设置会保留。\n\n开始前请先关掉 Armoury Crate 的窗口。大约 1 分钟，灯光可能会闪一下，快捷键和性能模式切换可能暂时没反应。", { old: r.service, v: r.fix }),
+    ok: t("修复"),
+  });
+  if (ok === "ok") await runArmouryRepair(what, [{ id: AC_SERVICE, name: t("Armoury Crate 主服务") }]);
+}
+
 async function repairArmoury() {
   const lost = S.armoury?.lost ?? [];
   if (!lost.length) return;
@@ -865,14 +883,18 @@ async function repairArmoury() {
     body: t("{list} 已经装在电脑上，但写着版本号的登记丢了（常见于卸载过 Armoury Crate 之后），所以它的更新每次都失败。\n\n机灵会用这些组件自带的安装程序（先核对数字签名）把登记补回来，不下载任何东西，也不改你的灯光设置。大约 1 分钟，灯光可能会闪一下。", { list: lost.map((l) => `${l.name} ${l.version}`).join(t("、")) }),
     ok: t("修复"),
   });
-  if (r !== "ok") return;
+  if (r === "ok") await runArmouryRepair(what, lost);
+}
+
+async function runArmouryRepair(what: string, items: { id: string; name: string }[]) {
+  const ids = items.map((l) => l.id);
   S.armouryResults = [];
   const out = await callWithRestore(
-    () => startJob("drivers", what, S.drvStatus, lost.map((l) => l.id), Object.fromEntries(lost.map((l) => [l.id, l.name]))),
-    (skip) => invoke<ArmouryOutcome>("armoury_repair", { ids: lost.map((l) => l.id), skipRestorePoint: skip }),
+    () => startJob("drivers", what, S.drvStatus, ids, Object.fromEntries(items.map((l) => [l.id, l.name]))),
+    (skip) => invoke<ArmouryOutcome>("armoury_repair", { ids, skipRestorePoint: skip }),
     what,
   );
-  for (const l of lost) delete S.drvStatus[l.id];
+  for (const id of ids) delete S.drvStatus[id];
   if (out) {
     S.armouryResults = out.results;
     const bad = out.results.some((x) => !x.ok);
@@ -3030,7 +3052,9 @@ function armouryHtml(): string {
   const disabled = a.services.filter((x) => x.state === "disabled");
   // one name per line of Armoury Crate's update page, with the parts it is about: the page says
   // "T1-RTX5070" where the part is called AacVGASetup
-  const newer = a.parts.filter((x) => x.update);
+  const newer = a.parts.filter((x) => x.update && !x.unlisted);
+  // newer versions the update page shows no line for: nothing to click, so they don't count as updates
+  const unlisted = a.parts.filter((x) => x.update && x.unlisted);
   const lines = (x: (typeof newer)[number]) => (x.entries.length ? x.entries : [x.name]);
   const updates = [...new Set(newer.flatMap(lines))].map((line) => {
     // "ROG CLAVIS · 固件" under the line "ROG CLAVIS": only 固件
@@ -3045,7 +3069,9 @@ function armouryHtml(): string {
   let body = "";
   for (const r of S.armouryResults)
     body += `<div class="g-cat"><div class="grow"><b>${esc(r.name)}</b> <span class="status ${r.ok ? "ok" : "bad"}">${esc(r.ok ? t("完成") : t("失败"))}</span><div class="meta">${esc(r.message)}${r.reboot ? ` · ${esc(t("需要重启"))}` : ""}</div></div></div>`;
-  if (S.armouryResults.some((r) => r.ok) && !a.lost.length) body += p(t("现在打开 Armoury Crate，在“设置 → 更新中心”里点“检查更新”，再装一次刚才失败的那一项。"));
+  if (S.armouryResults.some((r) => r.ok && !r.reboot && r.id === AC_SERVICE) && !a.refused)
+    body += p(t("现在打开 Armoury Crate，在“设置 → 更新中心”里点“检查更新”，把列出来的都装上。装完再检查一次，有时还有第二批。"));
+  if (S.armouryResults.some((r) => r.ok && r.id !== AC_SERVICE) && !a.lost.length) body += p(t("现在打开 Armoury Crate，在“设置 → 更新中心”里点“检查更新”，再装一次刚才失败的那一项。"));
   if (a.lost.length)
     body += `<div class="g-cat opt"><div class="grow"><b>${esc(t("{list} 的版本登记丢了，更新会一直失败", { list: names(a.lost) }))}</b>
       <div class="meta">${esc(t("组件装着，但 Armoury Crate 读不到它的版本，所以在更新中心里反复点“安装”也没用。机灵可以把登记补回来。"))}</div>${a.lost.map((l) => statusHtml(S.drvStatus[l.id])).join("")}</div>
@@ -3056,10 +3082,11 @@ function armouryHtml(): string {
   if (disabled.length) body += p(t("这些服务被禁用了：{list}。对应的功能用不了；是你自己关的就不用管。", { list: disabled.map((x) => paren(x.what, x.name)).join(sep) }));
   if (a.refused)
     body += `<div class="g-cat opt"><div class="grow"><b>${esc(t("组件更新程序不认 Armoury Crate 的主服务"))}</b>
-      <div class="meta">${esc(two(t("更新程序每隔几秒连一次主服务，每次都说它的数字签名没通过，又断开。更新中心里可能因此少列一些组件，两边的日志也一直在往硬盘里写。"), a.refused.service ? t("主服务还是 {old} 版，Armoury Crate 已经是 {app} 版，多半是主服务太久没更新。", { old: a.refused.service, app: a.version }) : ""))}</div>
-      <div class="meta">${esc(t("用华硕的卸载工具清掉 Armoury Crate，重启，再重新安装，就会换上新的主服务。灯光和性能模式都正常的话，不着急。"))}</div></div></div>`;
-  if (updates.length && !a.lost.length && a.refused) body += p(t("{n} 项有新版本：{list}。更新中心里可能看不到它们，先解决上面那一条。", { n: updates.length, list: names(updates) }));
-  else if (updates.length && !a.lost.length) body += p(t("{n} 项有新版本：{list}。在 Armoury Crate 的“设置 → 更新中心”里更新：最上面一栏只管 Armoury Crate 本身，往下翻才看得到这些。", { n: updates.length, list: names(updates) }));
+      <div class="meta">${esc(two(t("更新程序每隔几秒连一次主服务，每次都说它的数字签名没通过，又断开。Armoury Crate 的一部分更新会因此失败（比如 VGADll 报错误 10003），两边的日志也一直在往硬盘里写。"), a.refused.service ? t("主服务还是 {old} 版，Armoury Crate 已经是 {app} 版，多半是主服务太久没更新。", { old: a.refused.service, app: a.version }) : ""))}</div>
+      <div class="meta">${esc(a.refused.fix ? t("Armoury Crate 自带了 {v} 版的主服务，机灵可以用它升级，不用卸载重装。", { v: a.refused.fix }) : t("用华硕的卸载工具清掉 Armoury Crate，重启，再重新安装，就会换上新的主服务。灯光和性能模式都正常的话，不着急。"))}</div>${statusHtml(S.drvStatus[AC_SERVICE])}</div>
+      ${a.refused.fix ? `<button class="btn sm primary" data-act="armoury-service" ${busy ? "disabled" : ""}>${esc(t("修复"))}</button>` : ""}</div>`;
+  if (updates.length && !a.lost.length) body += p(t("{n} 项有新版本：{list}。在 Armoury Crate 的“设置 → 更新中心”里更新：最上面一栏只管 Armoury Crate 本身，往下翻才看得到这些。", { n: updates.length, list: names(updates) }));
+  if (unlisted.length && !a.lost.length) body += p(t("华硕还有 {n} 个灯光组件的新版本：{list}。Armoury Crate 的更新中心一般不列出它们，也就没有地方点更新；灯光正常就不用管。", { n: unlisted.length, list: names(unlisted) }), "muted");
   if (a.service_errors.length) body += p(t("最近 {days} 天，它的服务意外停止或启动超时：{list}。", { days: a.days, list: crashed(a.service_errors) }), many ? "" : "muted");
   if (crashes.length) body += p(two(t("最近 {days} 天崩溃过：{list}。", { days: a.days, list: crashed(crashes) }), many ? "" : t("次数很少，功能正常就不用管。")), many ? "" : "muted");
   for (const c of a.crashes.filter((x) => x.known))
@@ -3068,13 +3095,13 @@ function armouryHtml(): string {
   if (many && !a.lost.length && !off.length && !a.refused) body += p(t("如果灯光、风扇或更新不正常，先在“更新中心”里更新；还不行，就用华硕的卸载工具清掉，重启，再重新安装。"));
   const level = a.lost.length ? "warn" : a.failed.length || off.length || many || a.refused ? "tip" : updates.length ? "info" : "ok";
   const tag = { warn: t("建议尽快处理"), tip: t("建议处理"), info: t("{n} 个更新", { n: updates.length }), ok: t("正常") }[level];
-  if (level === "ok" && !disabled.length) body = p(t("服务都在运行，组件都是最新的。")) + body;
+  if (level === "ok" && !disabled.length) body = p(unlisted.length ? t("服务都在运行。") : t("服务都在运行，组件都是最新的。")) + body;
   const state = { running: ["ok", t("运行中")], stopped: ["bad", t("没在运行")], starting: ["wait", t("正在启动")], manual: ["wait", t("手动启动")], disabled: ["wait", t("已禁用")] } as const;
   body += `<details class="checks-more"><summary>${esc(t("服务和组件版本"))}</summary>
     <div class="tbl" style="margin-top:6px"><table>${a.services.map((x) => `<tr><td><div class="name">${esc(x.what)}</div><div class="meta">${esc(x.name)}</div></td><td><span class="status ${state[x.state][0]}">${esc(state[x.state][1])}</span></td></tr>`).join("")}</table></div>
     ${a.parts.length ? `<p class="muted small">${esc(t("组件版本来自 Armoury Crate 自己的更新程序，{time} 检查。", { time: a.checked }))}</p>
     <div class="tbl"><table><tr><th>${esc(t("组件"))}</th><th>${esc(t("版本"))}</th></tr>${a.parts.map((x) => `<tr><td>${esc(x.name)}</td><td class="mono">${esc(x.installed || (a.lost.length ? "?" : t("未安装")))}${x.update ? ` → <b class="ver-new">${esc(x.offered)}</b>` : ""}</td></tr>`).join("")}</table></div>` : ""}</details>`;
-  return box(level, tag, body, `<button class="btn sm" data-act="armoury-open">${esc(t("打开 Armoury Crate"))}</button>${a.refused ? link(ASUS_AC_PAGE, t("华硕官网：安装和卸载工具")) : ""}${level === "tip" ? link(ASUS_AC_FAQ, t("华硕的卸载说明")) : ""}`);
+  return box(level, tag, body, `<button class="btn sm" data-act="armoury-open">${esc(t("打开 Armoury Crate"))}</button>${a.refused && !a.refused.fix ? link(ASUS_AC_PAGE, t("华硕官网：安装和卸载工具")) : ""}${level === "tip" && !a.refused?.fix ? link(ASUS_AC_FAQ, t("华硕的卸载说明")) : ""}`);
 }
 
 /** The BIOS card: what this PC runs (hardware scan, `HwInfo.bios`), the maker's newest where it can
@@ -4199,6 +4226,7 @@ document.addEventListener("click", async (ev) => {
     case "vendor-install": void installVendorTool(el.dataset.tool ?? ""); break;
     case "rescan-devices": void rescanDevices(); break;
     case "armoury-repair": void repairArmoury(); break;
+    case "armoury-service": void repairArmouryService(); break;
     case "armoury-open": void invoke("armoury_open").catch((e) => toast(errText(e), "bad")); break;
     case "settings-page": void invoke("open_settings", { page: id }).catch((e) => toast(errText(e), "bad")); break;
     case "clean-junk": void cleanJunk(); break;

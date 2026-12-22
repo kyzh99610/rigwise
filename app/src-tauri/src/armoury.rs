@@ -1,12 +1,13 @@
 //! ASUS Armoury Crate on this PC: whether it is installed, its services, the versions of its
-//! components, recent crashes, and one fault RigWise can repair.
+//! components, recent crashes, and two faults RigWise can repair.
 //!
 //! Everything shown is read from this PC: the app's package name, the services, the Windows event
 //! log, and the lists Armoury Crate's updater (ROG Live Service) writes to
 //! `%ProgramData%\ASUS\ROG Live Service` (readable by everyone). RigWise asks no ASUS server and
-//! installs no ASUS component: updates stay with Armoury Crate's own update page.
+//! downloads no ASUS component: updates stay with Armoury Crate's own update page, and the two repairs
+//! run setups ASUS already put on this PC.
 //!
-//! The fault (7700X / ROG STRIX B650E-I, 2026-12-21): "ASUS HAL Central" failed on every try with
+//! The first fault (7700X / ROG STRIX B650E-I, 2026-12-21): "ASUS HAL Central" failed on every try with
 //! error 4152 although its setups ended with code 0. Its lighting parts (one per brand of memory,
 //! SSD …) are WiX bundles around an MSI. The MSI writes the part's version to
 //! `CLSID\{class}\Instance\{AURA_HAL}\Instance\{part}`, and the updater reads it back from there. An
@@ -15,14 +16,17 @@
 //! version 0 (`FailedVersionMismatch` in its log). The parts' own setups with /repair wrote the keys
 //! again, and the next update went through.
 //!
-//! A second fault RigWise only names (`refused`; ROG Strix G513QY laptop, 2026-12-22): the updater
+//! The second fault (`refused`; ROG Strix G513QY laptop, 2026-12-22): the updater
 //! 3.7.6.0 connects to the main service's pipe every 5 s and drops it each time, "Pipe server failed
 //! ASUS signature verification". That service was still 6.3.3.0 of 2025-09 beside the app 6.7.6.0. Its
-//! signature is timestamped and valid to Windows, but its certificate ran out on 2026-07-30, which is
-//! the likely reason; the 6.7.6.0 setup inside the app's package is signed with one valid to 2028.
+//! signature is timestamped and valid to Windows, but its certificate ran out on 2026-07-30. The 6.7.6.0
+//! setup inside the app's package is signed with one valid to 2028; once it had updated the service, the
+//! updater accepted it at the first try. While it was refused, VGADll's setup failed with error 10003:
+//! it waits two minutes for that connection and then takes the update back. The repair
+//! (`repair_service`) runs that same setup from the app's package.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -44,10 +48,19 @@ const APP_ID: &str = r"shell:AppsFolder\B9ECED6F.ArmouryCrate_qmba6cd70vzyy!App"
 const DAYS: u32 = 14;
 const UNINSTALL: [&str; 2] = [r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"];
 const REPAIR_WAIT: Duration = Duration::from_secs(10 * 60);
+/// The main service: its registry name (also the id its repair goes by) and its uninstall entry.
+const SERVICE: &str = "ArmouryCrateService";
+const SERVICE_ENTRY: &str = "Armoury Crate Service";
+/// The service's setup inside the app's package, and the Store's id for ASUS as a publisher.
+const SERVICE_SETUP: &str = "ArmouryCrate.ServiceSetup";
+const PUBLISHER_ID: &str = "__qmba6cd70vzyy";
+const ASUS_SIGNER: &str = "ASUSTeK COMPUTER INC.";
+/// How long the updater gets to connect to the new service: it took 6 s on the G513QY.
+const CONNECT_WAIT: Duration = Duration::from_secs(90);
 
 /// Armoury Crate's services (MyASUS's own are left out): registry name and what it does.
 const SERVICES: &[(&str, &str)] = &[
-    ("ArmouryCrateService", tk!("Armoury Crate 主服务")),
+    (SERVICE, tk!("Armoury Crate 主服务")),
     ("ArmouryCrateControlInterface", tk!("笔记本控制接口")),
     ("asComSvc", tk!("主板通信")),
     ("LightingService", tk!("AURA 灯光")),
@@ -71,13 +84,15 @@ pub struct Part {
     pub name: String,
     /// The lines of Armoury Crate's update page it belongs to ("T1-RTX5070" for AacVGASetup; each of
     /// three headsets for AacHeadSetSetup); empty = a part every device shares, which the page has no
-    /// line of its own for, or one only devices that aren't plugged in have
+    /// line of its own for, one it doesn't list at all, or one only devices that aren't plugged in have
     pub entries: Vec<String>,
     /// "" = not installed
     pub installed: String,
     /// "" = nothing this PC could install now
     pub offered: String,
     pub update: bool,
+    /// The update page has no line for it and offers no button, see `read_lists`
+    pub unlisted: bool,
     /// The kind of item ("HAL", "HTML", "Firmware" …) and what tells it from others of that kind: its
     /// setup's name, or its section and number when the list names none.
     #[serde(skip)]
@@ -134,8 +149,10 @@ pub struct Status {
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Refused {
-    /// the main service's version when it is older than the app, else ""
+    /// the main service's version when it is older than the app or than `fix`, else ""
     pub service: String,
+    /// the newer version of it that the app brings along (`own_setup`), "" = none to repair it with
+    pub fix: String,
 }
 
 /// None on a PC with neither an ASUS board nor any Armoury Crate part: nothing to show there.
@@ -200,10 +217,15 @@ fn asus_board() -> bool {
 
 /// The installed app's version, from the user's package list ("B9ECED6F.ArmouryCrate_6.7.6.0_x64__…").
 fn app_version() -> Option<String> {
+    app_package().map(|(_, v)| v)
+}
+
+/// Its package's full name and version.
+fn app_package() -> Option<(String, String)> {
     let k = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages")
         .ok()?;
-    let v = k.enum_keys().flatten().filter_map(|n| package_version(&n)).max_by_key(|v| numbers(v));
+    let v = k.enum_keys().flatten().filter_map(|n| package_version(&n).map(|v| (n, v))).max_by_key(|(_, v)| numbers(v));
     v
 }
 
@@ -298,13 +320,22 @@ fn newer(offered: &str, installed: &str) -> bool {
 /// "update all" leaves it at 0), not that an update waits. "Aura Kit" is a device's data for lighting
 /// effects; Armoury Crate updated the G513QY's own part in 2025-09 and left its Aura Kit of 2023-10 at 0,
 /// so one that isn't installed doesn't wait either.
+///
+/// A newer version in these lists isn't always on offer. On the G513QY the updater knew newer versions of
+/// the laptop's own lighting part ([NBDT]), AURA Service, AuraLayerManager and the Windows Dynamic Lighting
+/// plug-in, but the list it sent Armoury Crate had none of them, also right after "check for updates" and
+/// with the main service accepted, and no other page offered them. The last three are marked
+/// `DisplayOnUC` 2. So are the two "…Separate" sections, whose parts the page shows under other lines
+/// ("Customizable hotkeys").
 fn read_lists(sections: &[Section]) -> (Vec<Part>, Vec<Failed>) {
     let (mut parts, mut failed) = (vec![], vec![]);
     for (section, m) in sections {
         let get = |k: &str| m.get(k).map(String::as_str).filter(|v| !v.is_empty());
         let title = get("DisplayName").unwrap_or(section);
         let unplugged = get("DeviceCount") == Some("0");
-        let entries = if section.ends_with("Separate") || unplugged { vec![] } else { vec![title.to_string()] };
+        let shared = section.ends_with("Separate");
+        let unlisted = section == "NBDT" || (get("DisplayOnUC") == Some("2") && !shared);
+        let entries = if shared || unplugged || unlisted { vec![] } else { vec![title.to_string()] };
         if let Some(code) = get("ErrorCode").filter(|c| *c != "0") {
             failed.push(Failed { name: title.to_string(), code: code.to_string() });
         }
@@ -328,6 +359,7 @@ fn read_lists(sections: &[Section]) -> (Vec<Part>, Vec<Failed>) {
                 installed: installed.to_string(),
                 offered: offered.to_string(),
                 update: newer(offered, if installed.is_empty() { "0" } else { installed }),
+                unlisted,
                 kind: kind.to_string(),
                 model: model.to_string(),
                 key: if model.is_empty() { format!("{kind}|{section}|{n}") } else { format!("{kind}|{model}") },
@@ -354,6 +386,7 @@ fn merge(parts: &mut Vec<Part>, new: Vec<Part>) {
                     x.offered = p.offered;
                 }
                 x.update = newer(&x.offered, if x.installed.is_empty() { "0" } else { &x.installed });
+                x.unlisted &= p.unlisted;
                 for e in p.entries {
                     if !x.entries.contains(&e) {
                         x.entries.push(e);
@@ -426,6 +459,16 @@ fn tell_apart(parts: &mut [Part]) {
 /// Whether the updater turns the main service away right now, from the end of its own log. It tries
 /// every 5 s and logs each refusal, so several of the last ten minutes mean it still does.
 fn refused(app: &str) -> Option<Refused> {
+    if refusals(&updater_log()?, chrono::Local::now().naive_local()) < 3 {
+        return None;
+    }
+    let running = service_version().unwrap_or_default();
+    let fix = own_setup().map(|(_, v)| v).filter(|v| !running.is_empty() && newer(v, &running)).unwrap_or_default();
+    Some(Refused { service: if newer(app, &running) || !fix.is_empty() { running } else { String::new() }, fix })
+}
+
+/// The end of the updater's newest log.
+fn updater_log() -> Option<String> {
     let dir = PathBuf::from(util::env("ProgramData")).join(r"ASUS\ARMOURY CRATE Diagnosis\ROG Live Service");
     // one file a day: ROGLiveService_2026-12-22.log
     let log = std::fs::read_dir(dir)
@@ -439,25 +482,43 @@ fn refused(app: &str) -> Option<Refused> {
     f.seek(SeekFrom::Start(len.saturating_sub(64 * 1024))).ok()?;
     let mut end = vec![];
     f.take(64 * 1024).read_to_end(&mut end).ok()?;
-    if refusals(&String::from_utf8_lossy(&end), chrono::Local::now().naive_local()) < 3 {
-        return None;
-    }
-    let service = main_service_version().filter(|v| newer(app, v)).unwrap_or_default();
-    Some(Refused { service })
+    Some(String::from_utf8_lossy(&end).into_owned())
+}
+
+const REFUSED: &str = "Pipe server failed ASUS signature verification";
+const ACCEPTED: &str = "[PipeConnect] Connected";
+
+/// The time a line of that log starts with: "[2026-12-22 00:29:04.432127] …".
+fn log_time(line: &str) -> Option<chrono::NaiveDateTime> {
+    chrono::NaiveDateTime::parse_from_str(line.strip_prefix('[')?.get(..19)?, "%Y-%m-%d %H:%M:%S").ok()
+}
+
+/// How the updater's newest try since `since` ended: accepted, turned away, or no try yet.
+fn accepted(log: &str, since: chrono::NaiveDateTime) -> Option<bool> {
+    let tries = log.lines().filter(|l| l.contains(ACCEPTED) || l.contains(REFUSED));
+    tries.filter(|l| log_time(l).is_some_and(|t| t >= since)).last().map(|l| l.contains(ACCEPTED))
 }
 
 /// Lines such as "[2026-12-21 00:00:04.432127] [erro] [RLS] [PipeConnect] Pipe server failed ASUS
 /// signature verification, disconnecting." of the ten minutes before `now` (the log has local time).
+/// None from before the last "[PipeConnect] Connected (Byte Mode).", which the updater writes only once
+/// it accepts the service: on the G513QY for the first time right after the service's update.
 fn refusals(log: &str, now: chrono::NaiveDateTime) -> usize {
+    let log = log.rfind(ACCEPTED).map_or(log, |i| &log[i..]);
     log.lines()
-        .filter(|l| l.contains("Pipe server failed ASUS signature verification"))
-        .filter_map(|l| chrono::NaiveDateTime::parse_from_str(l.strip_prefix('[')?.get(..19)?, "%Y-%m-%d %H:%M:%S").ok())
+        .filter(|l| l.contains(REFUSED))
+        .filter_map(log_time)
         .filter(|t| (0..=600).contains(&(now - *t).num_seconds()))
         .count()
 }
 
+/// The main service's version as ASUS's setup registered it, else its file's (6.7.4.0 in setup 6.7.6.0).
+fn service_version() -> Option<String> {
+    installed_entry(SERVICE_ENTRY).or_else(main_service_version)
+}
+
 fn main_service_version() -> Option<String> {
-    let k = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(r"SYSTEM\CurrentControlSet\Services\ArmouryCrateService", KEY_READ).ok()?;
+    let k = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(format!(r"SYSTEM\CurrentControlSet\Services\{SERVICE}"), KEY_READ).ok()?;
     let exe = crate::registry::program_of(&k.get_value::<String, _>("ImagePath").ok()?)?;
     Some(util::version_string(&exe, "FileVersion")).filter(|v| numbers(v).is_some())
 }
@@ -627,9 +688,20 @@ pub struct Repaired {
 /// Run the own setup of each part in `ids` that still has the fault with /repair, which makes its
 /// MSI write the keys again, and check that they are back. The setup itself, not `msiexec /f`: the
 /// MSI also writes the bundle's uninstall path there, which only the bundle passes to it.
-pub fn repair(ids: &[String], rep: &Reporter) -> Vec<Repaired> {
+///
+/// `SERVICE` among `ids` is the main service, see `repair_service`.
+pub fn repair(ids: &[String], defender: bool, rep: &Reporter) -> Vec<Repaired> {
     let found = lost();
     let mut out = vec![];
+    if ids.iter().any(|i| i == SERVICE) {
+        let (ok, reboot, message) = match repair_service(defender, rep) {
+            Ok((reboot, m)) => (true, reboot, m),
+            Err(e) => (false, false, e),
+        };
+        log(&format!("Armoury Crate service repair: ok {ok}, restart {reboot}: {message}"));
+        rep.send(SERVICE, if ok { "done" } else { "error" }, &message);
+        out.push(Repaired { id: SERVICE.into(), name: tr!("Armoury Crate 主服务"), ok, reboot, message });
+    }
     for l in found.iter().filter(|l| ids.iter().any(|i| i.eq_ignore_ascii_case(&l.id))) {
         rep.send(&l.id, "install", &tr!("正在用 {name} 自带的安装程序补回登记…", name = l.name));
         let r = repair_one(l);
@@ -670,6 +742,179 @@ fn repair_one(l: &Lost) -> Result<bool, String> {
         return Err(tr!("它的安装程序说修好了，但登记还是没有回来"));
     }
     Ok(reboot)
+}
+
+/// The main service's setup in the app's package and the version it brings. The app's folder name comes
+/// from the user's own registry, so only a plain package name of ASUS's is used, and only below
+/// `Program Files\WindowsApps`, where Windows puts packages and nobody else may write.
+fn own_setup() -> Option<(PathBuf, String)> {
+    let (package, _) = app_package()?;
+    if !package.ends_with(PUBLISHER_ID) || !package.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
+        return None;
+    }
+    let dir = PathBuf::from(util::env("ProgramFiles")).join("WindowsApps").join(package).join("OnePackage");
+    let version = setup_version(&std::fs::read_to_string(dir.join("ACServiceVersionList.xml")).ok()?)?;
+    let zip = dir.join(format!("{SERVICE_SETUP}.zip"));
+    zip.is_file().then_some((zip, version))
+}
+
+/// `<Service Name="ArmouryCrate Service Setup" Zip="ArmouryCrate.ServiceSetup" … Version="6.7.6" …/>`
+fn setup_version(xml: &str) -> Option<String> {
+    let tag = xml.split('<').find(|t| t.starts_with("Service ") && t.contains(&format!("Zip=\"{SERVICE_SETUP}\"")))?;
+    let v = tag.split_once(" Version=\"")?.1.split('"').next()?;
+    numbers(v).map(|_| v.to_string())
+}
+
+/// Bring the main service up to date with the setup in the app's own package: nothing is downloaded. The
+/// setup removes the old service's folder and puts all its own modules there, whatever their versions
+/// (its log on the G513QY), so it only runs while the updater refuses a service older than the setup;
+/// the settings in `ARMOURY CRATE Config` stayed as they were there. Success means the updater then
+/// accepts the service, not just that the setup said so.
+fn repair_service(defender: bool, rep: &Reporter) -> Result<(bool, String), String> {
+    let send = |m: String| rep.send(SERVICE, "install", &m);
+    let old = service_version().unwrap_or_default();
+    match refused(&app_version().unwrap_or_default()) {
+        None => return Err(tr!("更新程序现在已经认主服务了，不用修复")),
+        Some(r) if r.fix.is_empty() => return Err(tr!("Armoury Crate 里没有带更新的主服务。先在 Microsoft Store 里更新 Armoury Crate，再回来修复")),
+        Some(_) => {}
+    }
+    // the elevated app runs this file: only from its admin-only folder
+    let base = util::private_dir().filter(|_| util::is_admin()).ok_or_else(|| tr!("机灵的专用文件夹权限没设置好，为安全起见没有运行安装程序"))?;
+    let dir = base.join(format!("ac-service-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let run = || -> Result<(bool, String), String> {
+        let (exe, version) = prepare_setup(&dir, &old, defender, &send)?;
+        send(tr!("正在把主服务从 {old} 升级到 {v}，大约 1 分钟…", old, v = version));
+        let start = chrono::Local::now().naive_local();
+        let args = ["-n", "-f", "15"].map(String::from); // as in ASUS's own SilentInstall.bat beside it
+        let w = util::run_and_wait(&exe, &args, || false, || {}, REPAIR_WAIT, REPAIR_WAIT)?;
+        if w.timed_out || !w.ended {
+            return Err(tr!("等了 10 分钟还没结束，它可能还在后台运行。过一会儿重新扫描看看"));
+        }
+        let code = w.code.unwrap_or(-1);
+        let reboot = code == 3010 || code == 1641;
+        if code != 0 && !reboot {
+            return Err(tr!("它的安装程序返回错误 {code}", code));
+        }
+        let now = service_version().unwrap_or_default();
+        if !newer(&now, &old) {
+            return Err(tr!("它的安装程序说装好了，但主服务还是 {v} 版", v = now));
+        }
+        send(tr!("主服务已经是 {v} 版，正在等更新程序连上它…", v = now));
+        // the updater may connect before the setup has quite ended; a refusal counts only after that,
+        // because until then it was still about the old service
+        let (ended, waited) = (chrono::Local::now().naive_local(), std::time::Instant::now());
+        let mut last = None;
+        while last != Some(true) && !reboot && waited.elapsed() < CONNECT_WAIT {
+            std::thread::sleep(Duration::from_secs(2));
+            last = updater_log().and_then(|l| accepted(&l, start).filter(|ok| *ok).or_else(|| accepted(&l, ended)));
+        }
+        match last {
+            Some(true) => Ok((false, tr!("主服务已从 {old} 升级到 {v}，更新程序已经连上它", old, v = now))),
+            _ if reboot => Ok((true, tr!("主服务已从 {old} 升级到 {v}，重启电脑后生效", old, v = now))),
+            // turned away again after the service was replaced
+            Some(false) => Err(tr!("主服务已升级到 {v}，但更新程序还是不认它。用华硕的卸载工具清掉 Armoury Crate，重启，再重新安装", v = now)),
+            None => Ok((false, tr!("主服务已从 {old} 升级到 {v}，但还没看到更新程序来连它。过几分钟重新扫描，再确认一次", old, v = now))),
+        }
+    };
+    let out = run();
+    // a setup we stopped waiting for keeps its file; the next repair or start clears it
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+/// Take the setup out of the app's package into `dir` and check it: its place, its version, ASUS's
+/// signature, Defender.
+fn prepare_setup(dir: &Path, installed: &str, defender: bool, send: &dyn Fn(String)) -> Result<(PathBuf, String), String> {
+    let (zip, version) = own_setup().ok_or_else(|| tr!("Armoury Crate 里没有带更新的主服务。先在 Microsoft Store 里更新 Armoury Crate，再回来修复"))?;
+    if !zip.parent().is_some_and(|p| crate::leftovers::admin_folder(&p.to_string_lossy())) {
+        return Err(tr!("它的安装程序放在普通程序也能改的位置，为安全起见没有运行"));
+    }
+    send(tr!("正在从 Armoury Crate 里取出华硕的安装程序…"));
+    let name = format!("{SERVICE_SETUP}.exe");
+    let exe = dir.join(&name);
+    unzip_to(&zip, &name, &exe).map_err(|e| tr!("没能取出华硕的安装程序：{e}", e))?;
+    let file = util::version_string(&exe.to_string_lossy(), "FileVersion");
+    if !newer(&file, installed) {
+        return Err(tr!("Armoury Crate 自带的安装程序是 {v} 版，不比现在的主服务新，没有运行", v = file));
+    }
+    send(tr!("正在核对数字签名…"));
+    let sig = verify::authenticode(&exe);
+    if sig.state != SigState::Valid || !sig.signer.eq_ignore_ascii_case(ASUS_SIGNER) {
+        return Err(tr!("它的安装程序没有有效的华硕数字签名，没有运行"));
+    }
+    if defender {
+        send(tr!("正在用 Microsoft Defender 扫描…"));
+        let scan = verify::defender_scan(&exe);
+        if scan.state == verify::ScanState::Threat {
+            return Err(tr!("{detail}，已拒绝安装", detail = scan.detail));
+        }
+        log(&scan.detail);
+    }
+    log(&format!("Armoury Crate service setup {file} (list: {version}) from {}, signed by {}", zip.display(), sig.signer));
+    Ok((exe, version))
+}
+
+/// Write the zip's file called `name` (in whatever folder; ASUS's zip has backslashes in its names) to
+/// `to`. Only stored and deflated entries of an ordinary zip; size and CRC must match.
+fn unzip_to(zip: &Path, name: &str, to: &Path) -> Result<(), String> {
+    const MAX: u64 = 1 << 30;
+    let bad = || tr!("安装包的格式不对");
+    let io = |e: std::io::Error| e.to_string();
+    let u16_at = |b: &[u8], o: usize| b.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as u64).ok_or_else(bad);
+    let u32_at = |b: &[u8], o: usize| b.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as u64).ok_or_else(bad);
+    let mut f = std::fs::File::open(zip).map_err(io)?;
+    let len = f.metadata().map_err(io)?.len();
+    let read = |f: &mut std::fs::File, at: u64, n: u64| -> Result<Vec<u8>, String> {
+        let mut v = vec![];
+        f.seek(SeekFrom::Start(at)).map_err(io)?;
+        f.take(n).read_to_end(&mut v).map_err(io)?;
+        Ok(v)
+    };
+    // the end record is 22 bytes and may be followed by a comment
+    let from = len.saturating_sub(22 + 0xFFFF);
+    let end = read(&mut f, from, len - from)?;
+    let e = (0..=end.len().saturating_sub(22)).rev().find(|&i| end[i..].starts_with(b"PK\x05\x06")).ok_or_else(bad)?;
+    let (count, dir_len, dir_at) = (u16_at(&end, e + 10)?, u32_at(&end, e + 12)?, u32_at(&end, e + 16)?);
+    let dir = read(&mut f, dir_at, dir_len.min(16 << 20))?;
+    let mut p = 0;
+    for _ in 0..count {
+        if !dir.get(p..).is_some_and(|d| d.starts_with(b"PK\x01\x02")) {
+            return Err(bad());
+        }
+        let (method, crc, packed, size) = (u16_at(&dir, p + 10)?, u32_at(&dir, p + 16)?, u32_at(&dir, p + 20)?, u32_at(&dir, p + 24)?);
+        let (n, extra, comment, local) = (u16_at(&dir, p + 28)?, u16_at(&dir, p + 30)?, u16_at(&dir, p + 32)?, u32_at(&dir, p + 42)?);
+        let entry = String::from_utf8_lossy(dir.get(p + 46..p + 46 + n as usize).ok_or_else(bad)?).into_owned();
+        p += (46 + n + extra + comment) as usize;
+        if !entry.rsplit(['/', '\\']).next().is_some_and(|x| x.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        let head = read(&mut f, local, 30)?;
+        if size > MAX || !head.starts_with(b"PK\x03\x04") {
+            return Err(bad());
+        }
+        f.seek(SeekFrom::Start(local + 30 + u16_at(&head, 26)? + u16_at(&head, 28)?)).map_err(io)?;
+        let data = std::io::BufReader::with_capacity(1 << 20, f.take(packed));
+        let mut data: Box<dyn Read> = match method {
+            0 => Box::new(data),
+            8 => Box::new(flate2::read::DeflateDecoder::new(data)),
+            _ => return Err(bad()),
+        };
+        let mut out = std::fs::File::create_new(to).map_err(io)?;
+        let (mut h, mut buf, mut total) = (flate2::Crc::new(), vec![0u8; 1 << 20], 0u64);
+        loop {
+            let n = data.read(&mut buf).map_err(io)?;
+            total += n as u64;
+            if n == 0 || total > size {
+                break;
+            }
+            h.update(&buf[..n]);
+            out.write_all(&buf[..n]).map_err(io)?;
+        }
+        return if total == size && h.sum() as u64 == crc { Ok(()) } else { Err(bad()) };
+    }
+    Err(bad())
 }
 
 /// Open Armoury Crate the way its Start menu entry does (Explorer starts it, with normal rights).
@@ -792,8 +1037,8 @@ mod tests {
     fn laptop_lists() {
         let host = "[NBDT]\nName=G513_US_ZONE\nDisplayName=G513QY\nDeviceCount=1\nHAL_LocalVersion_1=2.5.54.0\nHAL_ServerVersion_1=2.5.62.0\nErrorCode=0\nHAL_model_1=AacNBDTHal\n\
             Aura Kit_model_1=G513_US\nAura Kit_LocalVersion_1=0\nAura Kit_ServerVersion_1=20231019\n";
-        let version = "[AURA Service]\nDisplayName=AURA Service\nAPP_Enable_1=1\nAPP_LocalVersion_1=0\nAPP_ServerVersion_1=3.11.08\n\
-            [FrameworkServiceSetupSeparate]\nAPP_model_3=3_mouse\nAPP_SubTitleName_3=ASUS Framework Service - MS plugin\nAPP_Enable_3=0\nAPP_LocalVersion_3=2.4.3\nAPP_ServerVersion_3=2.4.7\n";
+        let version = "[AURA Service]\nDisplayOnUC=2\nDisplayName=AURA Service\nAPP_Enable_1=1\nAPP_LocalVersion_1=0\nAPP_ServerVersion_1=3.11.08\n\
+            [FrameworkServiceSetupSeparate]\nDisplayOnUC=2\nAPP_model_3=3_mouse\nAPP_SubTitleName_3=ASUS Framework Service - MS plugin\nAPP_Enable_3=0\nAPP_LocalVersion_3=2.4.3\nAPP_ServerVersion_3=2.4.7\n";
         let option = "[Customizable hotkeys]\nDisplayName=Customizable hotkeys\nHTML_model_1=Customizable hotkeys\nHTML_SubTitleName_1=HTML\nHTML_LocalVersion_1=1.2.3\nHTML_ServerVersion_1=1.2.3\n";
         let device = |count: u32| {
             format!(
@@ -813,8 +1058,11 @@ mod tests {
         let updates = |parts: &[Part]| parts.iter().filter(|p| p.update).map(|p| (p.name.clone(), p.entries.join("+"), p.installed.clone(), p.offered.clone())).collect::<Vec<_>>();
         let own = |a: &str, b: &str, c: &str, d: &str| (a.to_string(), b.to_string(), c.to_string(), d.to_string());
         let parts = read(0);
-        let waiting = [own("AacNBDTHal", "G513QY", "2.5.54.0", "2.5.62.0"), own("AURA Service", "AURA Service", "3.08.59", "3.11.08")];
+        let waiting = [own("AacNBDTHal", "", "2.5.54.0", "2.5.62.0"), own("AURA Service", "", "3.08.59", "3.11.08")];
         assert_eq!(updates(&parts), waiting);
+        // the update page lists neither of them
+        let unlisted = |parts: &[Part]| parts.iter().filter(|p| p.unlisted).map(|p| p.name.clone()).collect::<Vec<_>>();
+        assert_eq!(unlisted(&parts), ["AacNBDTHal", "AURA Service"]);
         // what is installed stays in the table, the Aura Kit that isn't doesn't show
         let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["AacNBDTHal", "AURA Service", "ASUS Framework Service - MS plugin", "Customizable hotkeys", "AacMouseSetup", "TUF GAMING M4 AIR", "MouseSDK"]);
@@ -822,6 +1070,7 @@ mod tests {
         let mut both = waiting.to_vec();
         both.push(own("AacMouseSetup", "TUF GAMING MINI WL MOUSE MIKU", "1.2.1.27", "1.2.1.29"));
         assert_eq!(updates(&read(1)), both);
+        assert_eq!(unlisted(&read(1)), ["AacNBDTHal", "AURA Service"]);
     }
 
     #[test]
@@ -832,6 +1081,84 @@ mod tests {
         let at = |t: &str| refusals(&log, chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S").unwrap());
         assert_eq!([at("2026-12-22 00:29:10"), at("2026-12-22 00:19:00"), at("2026-12-22 00:39:09"), at("2026-12-22 08:00:00")], [2, 1, 1, 0]);
         assert_eq!(refusals("", chrono::Local::now().naive_local()), 0);
+        // accepted since; refused again after that
+        let fixed = format!("{log}[2026-12-22 00:29:20.153] [warn] [RLS] [PipeConnect] Connected (Byte Mode).\r\n");
+        let now = chrono::NaiveDateTime::parse_from_str("2026-12-22 00:29:30", "%Y-%m-%d %H:%M:%S").unwrap();
+        assert_eq!([refusals(&log, now), refusals(&fixed, now), refusals(&(fixed + &line("2026-12-22 00:29:25.432127")), now)], [2, 0, 1]);
+    }
+
+    #[test]
+    fn accepted_after_the_repair() {
+        let at = |t: &str| chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S").unwrap();
+        let no = "[2026-12-22 09:52:10.100000] [erro] [RLS] [PipeConnect] Pipe server failed ASUS signature verification, disconnecting.\r\n";
+        let yes = "[2026-12-22 09:52:31.870676] [warn] [RLS] [PipeConnect] Connected (Byte Mode).\r\n[2026-12-22 09:52:33.175424] [info] [RLS] [SendProductLineToACS] Skip\r\n";
+        let since = at("2026-12-22 09:51:57");
+        assert_eq!([accepted("", since), accepted(no, since), accepted(&format!("{no}{yes}"), since)], [None, Some(false), Some(true)]);
+        // what the log says about the time before the repair doesn't count
+        assert_eq!(accepted(&format!("{no}{yes}"), at("2026-12-22 09:53:00")), None);
+        assert_eq!(accepted(&format!("{yes}{}", no.replace("09:52:10", "09:52:40")), since), Some(false));
+    }
+
+    #[test]
+    fn own_setup_version() {
+        let xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<ServiceList>\r\n  <!--\r\n  Version: service version\r\n  -->\r\n  <Service Name=\"ArmouryCrate Service Setup\" Zip=\"ArmouryCrate.ServiceSetup\" Category=\"27\" Version=\"6.7.6\" FeatureSet=\"1\" OmahaID=\"{ADEAD5D2-1303-46B3-B73F-A657462ED1D9}\" FromWhere=\"Local\" />\r\n</ServiceList>";
+        assert_eq!(setup_version(xml).as_deref(), Some("6.7.6"));
+        assert_eq!(setup_version(&xml.replace("Zip=\"ArmouryCrate.ServiceSetup\"", "Zip=\"Other\"")), None);
+        assert_eq!(setup_version(&xml.replace("6.7.6", "")), None);
+        // the old service is repaired with it, the one it installs isn't
+        assert!(newer("6.7.6", "6.3.4.0") && !newer("6.7.6", "6.7.6.0"));
+    }
+
+    #[test]
+    fn unzips_one_file() {
+        let dir = std::env::temp_dir().join(format!("rw-ac-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let body: Vec<u8> = (0..3_000_000u32).map(|i| (i / 7) as u8).collect();
+        let build = |entries: &[(&str, &[u8], u32)]| {
+            let (mut zip, mut central) = (vec![], vec![]);
+            for (name, data, wrong) in entries {
+                let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+                z.write_all(data).unwrap();
+                let packed = z.finish().unwrap();
+                let mut c = flate2::Crc::new();
+                c.update(data);
+                let sums = [(c.sum() ^ wrong).to_le_bytes(), (packed.len() as u32).to_le_bytes(), (data.len() as u32).to_le_bytes()].concat();
+                let at = zip.len() as u32;
+                zip.extend(b"PK\x03\x04\x14\0\0\0\x08\0\0\0\0\0");
+                zip.extend(&sums);
+                zip.extend([(name.len() as u16).to_le_bytes(), [0, 0]].concat());
+                zip.extend(name.as_bytes());
+                zip.extend(&packed);
+                central.extend(b"PK\x01\x02\x14\0\x14\0\0\0\x08\0\0\0\0\0");
+                central.extend(&sums);
+                central.extend((name.len() as u16).to_le_bytes());
+                central.extend([0u8; 12]);
+                central.extend(at.to_le_bytes());
+                central.extend(name.as_bytes());
+            }
+            let (at, n) = (zip.len() as u32, entries.len() as u16);
+            zip.extend(&central);
+            zip.extend(b"PK\x05\x06\0\0\0\0");
+            zip.extend([n.to_le_bytes(), n.to_le_bytes()].concat());
+            zip.extend([(central.len() as u32).to_le_bytes(), at.to_le_bytes()].concat());
+            zip.extend([0, 0]);
+            zip
+        };
+        let (zip, out) = (dir.join("a.zip"), dir.join("Setup.exe"));
+        let get = |z: Vec<u8>| {
+            let _ = std::fs::remove_file(&out);
+            std::fs::write(&zip, z).unwrap();
+            unzip_to(&zip, "Setup.exe", &out)
+        };
+        // ASUS's zip: a folder with a backslash, a batch file beside the setup
+        assert_eq!(get(build(&[("AC\\SilentInstall.bat", b"x", 0), ("AC\\Setup.exe", &body, 0)])), Ok(()));
+        assert!(std::fs::read(&out).unwrap() == body);
+        assert!(get(build(&[("AC/Setup.exe", &body, 1)])).is_err()); // wrong checksum
+        assert!(get(build(&[("AC/OtherSetup.exe", &body, 0)])).is_err() && !out.exists());
+        let whole = build(&[("Setup.exe", &body, 0)]);
+        assert!(get(whole[..whole.len() / 2].to_vec()).is_err() && get(b"not a zip".to_vec()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -900,6 +1227,31 @@ mod tests {
     }
 
     /// Read-only: what the card shows on this PC. `cargo test --lib live_armoury -- --ignored --nocapture`
+    /// The service repair up to the point where the setup would start: taken out of the app's package,
+    /// checked, and deleted again. Runs nothing.
+    #[test]
+    #[ignore = "reads this PC"]
+    fn live_service_setup() {
+        let t = std::time::Instant::now();
+        println!("service {:?}, app {:?}, setup {:?}", service_version(), app_package(), own_setup());
+        let dir = std::env::temp_dir().join(format!("rw-ac-setup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let send = |m: String| println!("{:>6} ms {m}", t.elapsed().as_millis());
+        for installed in ["6.3.4.0", &service_version().unwrap_or_default()] {
+            let _ = std::fs::remove_file(dir.join(format!("{SERVICE_SETUP}.exe")));
+            println!("over {installed}: {:?}", prepare_setup(&dir, installed, true, &send));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        let today = chrono::Local::now().date_naive().and_hms_opt(0, 0, 0).unwrap();
+        println!("the updater's newest try today: {:?}", updater_log().and_then(|l| accepted(&l, today)));
+        // where nothing is wrong the repair says so and runs nothing
+        if refused(&app_version().unwrap_or_default()).is_none() {
+            let r = repair_service(false, &Reporter::silent("armoury"));
+            println!("repair: {r:?}");
+            assert!(r.is_err());
+        }
+    }
+
     #[test]
     #[ignore]
     fn live_armoury() {
