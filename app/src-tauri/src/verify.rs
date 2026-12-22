@@ -193,21 +193,40 @@ pub fn defender_scan(p: &Path) -> ScanInfo {
         Ok(o) => o,
         Err(e) => return ScanInfo { state: ScanState::Unavailable, detail: e },
     };
-    match o.code {
+    // a file Defender has quarantined can't be opened any more
+    judge_scan(o.code, &format!("{}\n{}", o.stdout, o.stderr), File::open(p).is_ok())
+}
+
+/// MpCmdRun's result. Its exit codes don't tell enough: 0 is "nothing found" but also "found and
+/// removed", 2 is "found, not removed" but also "the scan failed" (Microsoft's documentation of
+/// `-Scan`): where another antivirus has switched Defender off, every scan ends with 2 and "Failed
+/// with hr = 0x800106BA", which counted as a threat, so every clean installer was refused. So a
+/// failure is one only when the output gives its error code and names no threat, and the file is
+/// still there; any other 2 stays a threat.
+fn judge_scan(code: Option<i32>, out: &str, file_there: bool) -> ScanInfo {
+    // "Threat                  : Virus:DOS/EICAR_Test_File", or "Scanning … found 1 threats."
+    let found = |l: &str| {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        w.windows(3).any(|w| w[0] == "found" && w[1] != "no" && w[1] != "0" && w[2].starts_with("threat"))
+    };
+    let threat = out.lines().map(str::trim).find(|l| l.contains("Threat") || l.contains("威胁") || found(l)).map(str::to_string); // i18n-ignore: MpCmdRun output
+    let failed = out.split(|c: char| !c.is_ascii_alphanumeric()).find(|w| {
+        w.len() == 10 && w.get(..3).is_some_and(|h| h.eq_ignore_ascii_case("0x8")) && w[2..].bytes().all(|b| b.is_ascii_hexdigit())
+    });
+    let bad = |t: Option<String>| {
+        let threat = t.unwrap_or_else(|| tr!("发现威胁"));
+        ScanInfo { state: ScanState::Threat, detail: tr!("Microsoft Defender 发现威胁：{threat}", threat) }
+    };
+    let unavailable = |code: String| ScanInfo { state: ScanState::Unavailable, detail: tr!("Defender 没能扫描（代码 {code}，可能装了别的杀毒软件，它会在运行时实时检查）", code) };
+    match code {
+        // removed by Defender: the output names it, or the file is gone
+        Some(0) if !file_there || out.lines().any(|l| found(l) || l.trim_start().starts_with("Threat ")) => bad(threat),
         Some(0) => ScanInfo { state: ScanState::Clean, detail: tr!("Microsoft Defender 扫描：未发现威胁") },
-        Some(2) => {
-            let threat = o
-                .stdout
-                .lines()
-                .find(|l| l.contains("Threat") || l.contains("威胁")) // i18n-ignore: MpCmdRun output
-                .map(|l| l.trim().to_string())
-                .unwrap_or_else(|| tr!("发现威胁"));
-            ScanInfo { state: ScanState::Threat, detail: tr!("Microsoft Defender 发现威胁：{threat}", threat) }
-        }
-        _ => {
-            let code = o.code.map(|c| format!("0x{:08X}", c as u32)).unwrap_or_else(|| "?".into());
-            ScanInfo { state: ScanState::Unavailable, detail: tr!("Defender 没能扫描（代码 {code}，可能装了别的杀毒软件，它会在运行时实时检查）", code) }
-        }
+        Some(2) => match failed {
+            Some(hr) if threat.is_none() && file_there => unavailable(hr.to_string()),
+            _ => bad(threat),
+        },
+        _ => unavailable(code.map(|c| format!("0x{:08X}", c as u32)).unwrap_or_else(|| "?".into())),
     }
 }
 
@@ -228,6 +247,27 @@ pub fn sha1_file(p: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::{ScanState, judge_scan};
+
+    #[test]
+    fn a_failed_scan_is_no_threat() {
+        let state = |code, out: &str, there| judge_scan(code, out, there).state;
+        let failed = "Scan starting...\r\nCmdTool: Failed with hr = 0x800106BA. Check C:\\Users\\k\\AppData\\Local\\Temp\\MpCmdRun.log for more information\r\n";
+        let r = judge_scan(Some(2), failed, true);
+        assert!(r.state == ScanState::Unavailable && r.detail.contains("0x800106BA"), "{r:?}");
+        // the file went away meanwhile, or nothing says what failed: still refused
+        assert!(state(Some(2), failed, false) == ScanState::Threat);
+        assert!(state(Some(2), "", true) == ScanState::Threat);
+        let eicar = "Scan starting...\r\nScan finished.\r\nScanning C:\\x\\eicar.com found 1 threats.\r\n\r\n<===========================LIST OF DETECTED THREATS==========================>\r\n----------------------------- Threat information ------------------------------\r\nThreat                  : Virus:DOS/EICAR_Test_File\r\n";
+        assert!(state(Some(2), eicar, true) == ScanState::Threat);
+        assert!(state(Some(2), &format!("{eicar}{failed}"), true) == ScanState::Threat, "a threat wins over an error code");
+        // code 0 is also "found and removed"
+        assert!(state(Some(0), eicar, true) == ScanState::Threat);
+        assert!(state(Some(0), "", false) == ScanState::Threat);
+        assert!(state(Some(0), "Scan starting...\r\nScan finished.\r\nScanning C:\\x\\a.exe found no threats.\r\n", true) == ScanState::Clean);
+        assert!(state(Some(5), "", true) == ScanState::Unavailable && state(None, "", true) == ScanState::Unavailable);
+    }
+
     /// Run it from PowerShell 7 too: pwsh's PSModulePath must not reach Windows PowerShell.
     #[test]
     #[ignore]
