@@ -18,8 +18,9 @@
 //! A second fault RigWise only names (`refused`; ROG Strix G513QY laptop, 2026-12-22): the updater
 //! 3.7.6.0 connects to the main service's pipe every 5 s and drops it each time, "Pipe server failed
 //! ASUS signature verification". That service was still 6.3.3.0 of 2025-09 beside the app 6.7.6.0. Its
-//! signature is timestamped and valid to Windows, but its certificate ran out on 2026-07-30, which is
-//! the likely reason; the 6.7.6.0 setup inside the app's package is signed with one valid to 2028.
+//! signature is timestamped and valid to Windows, but its certificate ran out on 2026-07-30. The 6.7.6.0
+//! setup inside the app's package is signed with one valid to 2028; once it had updated the service, the
+//! updater accepted it at the first try.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -448,7 +449,10 @@ fn refused(app: &str) -> Option<Refused> {
 
 /// Lines such as "[2026-12-21 00:00:04.432127] [erro] [RLS] [PipeConnect] Pipe server failed ASUS
 /// signature verification, disconnecting." of the ten minutes before `now` (the log has local time).
+/// None from before the last "[PipeConnect] Connected (Byte Mode).", which the updater writes only once
+/// it accepts the service: on the G513QY for the first time right after the service's update.
 fn refusals(log: &str, now: chrono::NaiveDateTime) -> usize {
+    let log = log.rfind("[PipeConnect] Connected").map_or(log, |i| &log[i..]);
     log.lines()
         .filter(|l| l.contains("Pipe server failed ASUS signature verification"))
         .filter_map(|l| chrono::NaiveDateTime::parse_from_str(l.strip_prefix('[')?.get(..19)?, "%Y-%m-%d %H:%M:%S").ok())
@@ -832,6 +836,10 @@ mod tests {
         let at = |t: &str| refusals(&log, chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S").unwrap());
         assert_eq!([at("2026-12-22 00:29:10"), at("2026-12-22 00:19:00"), at("2026-12-22 00:39:09"), at("2026-12-22 08:00:00")], [2, 1, 1, 0]);
         assert_eq!(refusals("", chrono::Local::now().naive_local()), 0);
+        // accepted since; refused again after that
+        let fixed = format!("{log}[2026-12-22 00:29:20.153] [warn] [RLS] [PipeConnect] Connected (Byte Mode).\r\n");
+        let now = chrono::NaiveDateTime::parse_from_str("2026-12-22 00:29:30", "%Y-%m-%d %H:%M:%S").unwrap();
+        assert_eq!([refusals(&log, now), refusals(&fixed, now), refusals(&(fixed + &line("2026-12-22 00:29:25.432127")), now)], [2, 0, 1]);
     }
 
     #[test]
