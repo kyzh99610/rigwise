@@ -80,7 +80,7 @@ type BiosStatus = {
 type Armoury = {
   installed: boolean; version: string; checked: string; days: number;
   services: { name: string; what: string; state: "running" | "stopped" | "starting" | "manual" | "disabled" }[];
-  parts: { name: string; installed: string; offered: string; update: boolean }[];
+  parts: { name: string; entry: string; installed: string; offered: string; update: boolean }[];
   failed: { name: string; code: string }[];
   lost: { id: string; name: string; version: string }[];
   crashes: ArmouryCrash[]; service_errors: ArmouryCrash[];
@@ -3025,7 +3025,13 @@ function armouryHtml(): string {
   }
   const off = a.services.filter((x) => x.state === "stopped");
   const disabled = a.services.filter((x) => x.state === "disabled");
-  const updates = a.parts.filter((x) => x.update);
+  // one name per line of Armoury Crate's update page, with the parts it is about: the page says
+  // "T1-RTX5070" where the part is called AacVGASetup
+  const newer = a.parts.filter((x) => x.update);
+  const updates = [...new Set(newer.map((x) => x.entry || x.name))].map((line) => {
+    const parts = newer.filter((x) => (x.entry || x.name) === line && x.name !== line).map((x) => x.name);
+    return { name: parts.length ? paren(line, parts.join(sep)) : line };
+  });
   const crashed = (list: ArmouryCrash[]) => list.map((c) => t("{name} {n} 次（最近 {time}）", { name: c.name, n: c.count, time: c.last })).join(sep);
   const many = [...a.crashes, ...a.service_errors].some((c) => c.count >= AC_MANY);
   const names = (list: { name: string }[]) => list.slice(0, 6).map((x) => x.name).join(sep) + (list.length > 6 ? "…" : "");
@@ -3041,7 +3047,7 @@ function armouryHtml(): string {
     body += p(two(t("上次没更新成功：{list}。", { list: a.failed.map((f) => t("{name}（错误 {code}）", { name: f.name, code: f.code })).join(sep) }), a.lost.length ? "" : t("重启电脑后，在 Armoury Crate 的更新中心里再装一次。")));
   if (off.length) body += p(t("这些服务应该自动运行，现在却停着：{list}。重启电脑后还是这样，就先用华硕的卸载工具清掉，重启，再重新安装。", { list: off.map((x) => paren(x.what, x.name)).join(sep) }));
   if (disabled.length) body += p(t("这些服务被禁用了：{list}。对应的功能用不了；是你自己关的就不用管。", { list: disabled.map((x) => paren(x.what, x.name)).join(sep) }));
-  if (updates.length && !a.lost.length) body += p(t("{n} 个组件有新版本：{list}。在 Armoury Crate 的“设置 → 更新中心”里更新。", { n: updates.length, list: names(updates) }));
+  if (updates.length && !a.lost.length) body += p(t("{n} 项有新版本：{list}。在 Armoury Crate 的“设置 → 更新中心”里更新：最上面一栏只管 Armoury Crate 本身，往下翻才看得到这些。", { n: updates.length, list: names(updates) }));
   if (a.service_errors.length) body += p(t("最近 {days} 天，它的服务意外停止或启动超时：{list}。", { days: a.days, list: crashed(a.service_errors) }), many ? "" : "muted");
   if (a.crashes.length) body += p(two(t("最近 {days} 天崩溃过：{list}。", { days: a.days, list: crashed(a.crashes) }), many ? "" : t("次数很少，功能正常就不用管。")), many ? "" : "muted");
   // the lost entries and the stopped services above come with their own advice

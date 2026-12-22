@@ -607,7 +607,7 @@
   "重启电脑后，在 Armoury Crate 的更新中心里再装一次。": "Starten Sie den PC neu und installieren Sie es im Update-Center von Armoury Crate noch einmal.",
   "这些服务应该自动运行，现在却停着：{list}。重启电脑后还是这样，就先用华硕的卸载工具清掉，重启，再重新安装。": "Diese Dienste sollten automatisch laufen, sind aber angehalten: {list}. Bleibt das nach einem Neustart so, entfernen Sie Armoury Crate mit dem Deinstallationstool von ASUS, starten Sie neu und installieren Sie es erneut.",
   "这些服务被禁用了：{list}。对应的功能用不了；是你自己关的就不用管。": "Diese Dienste sind deaktiviert: {list}. Die zugehörigen Funktionen gehen nicht; haben Sie sie selbst abgeschaltet, ist alles in Ordnung.",
-  "{n} 个组件有新版本：{list}。在 Armoury Crate 的“设置 → 更新中心”里更新。": "Für {n} {n|Komponente|Komponenten} gibt es eine neue Version: {list}. Aktualisieren Sie in Armoury Crate unter „Einstellungen → Update-Center“.",
+  "{n} 项有新版本：{list}。在 Armoury Crate 的“设置 → 更新中心”里更新：最上面一栏只管 Armoury Crate 本身，往下翻才看得到这些。": "Für {n} {n|Eintrag|Einträge} gibt es eine neue Version: {list}. Aktualisieren Sie in Armoury Crate unter „Einstellungen → Update-Center“: Der oberste Bereich betrifft nur Armoury Crate selbst, diese Einträge stehen weiter unten.",
   "最近 {days} 天，它的服务意外停止或启动超时：{list}。": "In den letzten {days} Tagen wurden Dienste unerwartet beendet oder starteten nicht rechtzeitig: {list}.",
   "最近 {days} 天崩溃过：{list}。": "Abstürze in den letzten {days} Tagen: {list}.",
   "次数很少，功能正常就不用管。": "Das ist selten; wenn alles funktioniert, können Sie es ignorieren.",

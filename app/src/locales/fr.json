@@ -607,7 +607,7 @@
   "重启电脑后，在 Armoury Crate 的更新中心里再装一次。": "Redémarrez le PC, puis relancez l'installation dans le Centre de mise à jour d'Armoury Crate.",
   "这些服务应该自动运行，现在却停着：{list}。重启电脑后还是这样，就先用华硕的卸载工具清掉，重启，再重新安装。": "Ces services devraient tourner automatiquement mais sont arrêtés : {list}. Si c'est toujours le cas après un redémarrage, supprimez Armoury Crate avec l'outil de désinstallation d'ASUS, redémarrez, puis réinstallez-le.",
   "这些服务被禁用了：{list}。对应的功能用不了；是你自己关的就不用管。": "Ces services sont désactivés : {list}. Leurs fonctions ne marchent pas ; si vous les avez désactivés vous-même, tout va bien.",
-  "{n} 个组件有新版本：{list}。在 Armoury Crate 的“设置 → 更新中心”里更新。": "{n} {n|composant a|composants ont} une nouvelle version : {list}. Mettez à jour dans Armoury Crate, sous « Paramètres → Centre de mise à jour ».",
+  "{n} 项有新版本：{list}。在 Armoury Crate 的“设置 → 更新中心”里更新：最上面一栏只管 Armoury Crate 本身，往下翻才看得到这些。": "{n} {n|élément a|éléments ont} une nouvelle version : {list}. Mettez à jour dans Armoury Crate, sous « Paramètres → Centre de mise à jour » : le cadre du haut ne concerne qu'Armoury Crate lui-même, faites défiler vers le bas pour les voir.",
   "最近 {days} 天，它的服务意外停止或启动超时：{list}。": "Ces {days} derniers jours, des services se sont arrêtés de façon inattendue ou ont mis trop de temps à démarrer : {list}.",
   "最近 {days} 天崩溃过：{list}。": "Plantages ces {days} derniers jours : {list}.",
   "次数很少，功能正常就不用管。": "C'est rare ; si tout fonctionne, vous pouvez l'ignorer.",

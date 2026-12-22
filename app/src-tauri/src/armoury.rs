@@ -61,6 +61,9 @@ pub struct Service {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Part {
     pub name: String,
+    /// The line of Armoury Crate's update page it belongs to ("T1-RTX5070" for AacVGASetup); "" = a
+    /// part every device shares, which the page has no line of its own for
+    pub entry: String,
     /// "" = not installed
     pub installed: String,
     pub offered: String,
@@ -244,12 +247,17 @@ fn newer(offered: &str, installed: &str) -> bool {
 /// The components with both an installed and an offered version, and the entries whose last update
 /// failed. An item is `<TYPE>_LocalVersion_<n>` with its siblings (TYPE = APP, SDK, HAL, HTML, …);
 /// version "0" = not installed. One that isn't installed and is switched off (`Enable` 0) is a plug-in for
-/// a device this PC doesn't have.
+/// a device this PC doesn't have. A device that was only plugged in once stays in the list with
+/// `DeviceCount` 0 (an ROG STRIX ARION enclosure on the 13900KS): what was never installed for it isn't
+/// an update, and Armoury Crate's update page leaves it out. A wireless keyboard in use through its
+/// receiver also counts 0, so installed parts stay.
 fn read_lists(sections: &[Section]) -> (Vec<Part>, Vec<Failed>) {
     let (mut parts, mut failed) = (vec![], vec![]);
     for (section, m) in sections {
         let get = |k: &str| m.get(k).map(String::as_str).filter(|v| !v.is_empty());
         let title = get("DisplayName").unwrap_or(section);
+        let entry = if section.ends_with("Separate") { "" } else { title };
+        let unplugged = get("DeviceCount") == Some("0");
         if let Some(code) = get("ErrorCode").filter(|c| *c != "0") {
             failed.push(Failed { name: title.to_string(), code: code.to_string() });
         }
@@ -258,13 +266,14 @@ fn read_lists(sections: &[Section]) -> (Vec<Part>, Vec<Failed>) {
             let field = |f: &str| get(&format!("{kind}_{f}_{n}"));
             let Some(offered) = field("ServerVersion").filter(|v| *v != "0") else { continue };
             let installed = if installed == "0" { "" } else { installed.as_str() };
-            if installed.is_empty() && field("Enable") == Some("0") {
+            if installed.is_empty() && (unplugged || field("Enable") == Some("0")) {
                 continue;
             }
             let alone = m.keys().filter(|k| k.contains("_LocalVersion_")).count() == 1;
             let name = field("SubTitleName").or(if alone { Some(title) } else { field("model") }).unwrap_or(title);
             parts.push(Part {
                 name: name.to_string(),
+                entry: entry.to_string(),
                 installed: installed.to_string(),
                 offered: offered.to_string(),
                 update: newer(offered, if installed.is_empty() { "0" } else { installed }),
@@ -482,7 +491,11 @@ mod tests {
         HAL_model_1=AacKingstonSetup\r\nHAL_SubTitleName_1=Kingston HAL\r\nHAL_LocalVersion_1=1.1.44\r\nHAL_ServerVersion_1=1.1.44\r\n\
         HAL_model_2=AacSnDDRSetup\r\nHAL_LocalVersion_2=0\r\nHAL_ServerVersion_2=1.0.90.0\r\n\
         [AURA Service]\r\nDisplayName=AURA Service\r\nAPP_Enable_1=1\r\nAPP_LocalVersion_1=3.11.08\r\nAPP_ServerVersion_1=3.12.01\r\nErrorCode=0\r\n\
-        [Framework]\r\nDisplayName=FrameworkV2\r\nErrorCode=0\r\nAPP_SubTitleName_14=AniMeHolo plugin\r\nAPP_LocalVersion_14=0\r\nAPP_ServerVersion_14=1.0.0.13\r\nAPP_Enable_14=0\r\n\
+        [T1-RTX5070]\r\nDisplayName=T1-RTX5070\r\nDeviceCount=1\r\nHAL_model_1=AacVGASetup\r\nHAL_LocalVersion_1=0.0.8.4\r\nHAL_ServerVersion_1=0.0.8.6\r\n\
+        SDK_model_1=VgaSDK\r\nSDK_LocalVersion_1=1.00.23\r\nSDK_ServerVersion_1=1.00.23\r\n\
+        [ROG STRIX ARION_0B051932]\r\nDisplayName=ROG STRIX ARION/ARION LITE\r\nDeviceCount=0\r\nHAL_model_1=AacSetup_ENE_ESD_ASM_HAL\r\nHAL_LocalVersion_1=0\r\nHAL_ServerVersion_1=1.0.11.0\r\n\
+        [ROG STRIX MORPH 96 WIRELESS_0B051CEA]\r\nDisplayName=ROG STRIX MORPH 96 WIRELESS\r\nDeviceCount=0\r\nHAL_model_1=AacKBSetup\r\nHAL_LocalVersion_1=1.3.51.0\r\nHAL_ServerVersion_1=1.3.51.0\r\n\
+        [FrameworkServiceSetupSeparate]\r\nDisplayName=FrameworkServiceSetupSeparateV2\r\nErrorCode=0\r\nAPP_SubTitleName_14=AniMeHolo plugin\r\nAPP_LocalVersion_14=0\r\nAPP_ServerVersion_14=1.0.0.13\r\nAPP_Enable_14=0\r\n\
         SDK_SubTitleName_1=ASUS Main SDK plugin\r\nSDK_Enable_1=1\r\nSDK_LocalVersion_1=159.0.4402.72\r\nSDK_ServerVersion_1=114.0.1823.86\r\nParameters_LocalVersion_1=0\r\n";
 
     #[test]
@@ -499,7 +512,14 @@ mod tests {
         // a plug-in for a device that isn't there, a component ahead of ASUS's list, an item with no offer
         assert!(p("AniMeHolo plugin").is_none());
         assert!(!p("ASUS Main SDK plugin").unwrap().update);
-        assert_eq!(parts.len(), 4);
+        // named as the update page names it; a shared part has no line there
+        let vga = p("AacVGASetup").unwrap();
+        assert!(vga.update && vga.entry == "T1-RTX5070");
+        assert_eq!((sn.entry.as_str(), p("ASUS Main SDK plugin").unwrap().entry.as_str()), ("ASUS HAL Central", ""));
+        // a device that isn't plugged in: nothing to install for it, what is installed stays
+        assert!(!parts.iter().any(|p| p.entry.starts_with("ROG STRIX ARION")));
+        assert!(!p("ROG STRIX MORPH 96 WIRELESS").unwrap().update);
+        assert_eq!(parts.len(), 7);
     }
 
     #[test]
