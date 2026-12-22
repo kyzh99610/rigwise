@@ -72,13 +72,15 @@ pub struct Part {
     pub name: String,
     /// The lines of Armoury Crate's update page it belongs to ("T1-RTX5070" for AacVGASetup; each of
     /// three headsets for AacHeadSetSetup); empty = a part every device shares, which the page has no
-    /// line of its own for, or one only devices that aren't plugged in have
+    /// line of its own for, one it doesn't list at all, or one only devices that aren't plugged in have
     pub entries: Vec<String>,
     /// "" = not installed
     pub installed: String,
     /// "" = nothing this PC could install now
     pub offered: String,
     pub update: bool,
+    /// The update page has no line for it and offers no button, see `read_lists`
+    pub unlisted: bool,
     /// The kind of item ("HAL", "HTML", "Firmware" …) and what tells it from others of that kind: its
     /// setup's name, or its section and number when the list names none.
     #[serde(skip)]
@@ -299,13 +301,22 @@ fn newer(offered: &str, installed: &str) -> bool {
 /// "update all" leaves it at 0), not that an update waits. "Aura Kit" is a device's data for lighting
 /// effects; Armoury Crate updated the G513QY's own part in 2025-09 and left its Aura Kit of 2023-10 at 0,
 /// so one that isn't installed doesn't wait either.
+///
+/// A newer version in these lists isn't always on offer. On the G513QY the updater knew newer versions of
+/// the laptop's own lighting part ([NBDT]), AURA Service, AuraLayerManager and the Windows Dynamic Lighting
+/// plug-in, but the list it sent Armoury Crate had none of them, also right after "check for updates" and
+/// with the main service accepted, and no other page offered them. The last three are marked
+/// `DisplayOnUC` 2. So are the two "…Separate" sections, whose parts the page shows under other lines
+/// ("Customizable hotkeys").
 fn read_lists(sections: &[Section]) -> (Vec<Part>, Vec<Failed>) {
     let (mut parts, mut failed) = (vec![], vec![]);
     for (section, m) in sections {
         let get = |k: &str| m.get(k).map(String::as_str).filter(|v| !v.is_empty());
         let title = get("DisplayName").unwrap_or(section);
         let unplugged = get("DeviceCount") == Some("0");
-        let entries = if section.ends_with("Separate") || unplugged { vec![] } else { vec![title.to_string()] };
+        let shared = section.ends_with("Separate");
+        let unlisted = section == "NBDT" || (get("DisplayOnUC") == Some("2") && !shared);
+        let entries = if shared || unplugged || unlisted { vec![] } else { vec![title.to_string()] };
         if let Some(code) = get("ErrorCode").filter(|c| *c != "0") {
             failed.push(Failed { name: title.to_string(), code: code.to_string() });
         }
@@ -329,6 +340,7 @@ fn read_lists(sections: &[Section]) -> (Vec<Part>, Vec<Failed>) {
                 installed: installed.to_string(),
                 offered: offered.to_string(),
                 update: newer(offered, if installed.is_empty() { "0" } else { installed }),
+                unlisted,
                 kind: kind.to_string(),
                 model: model.to_string(),
                 key: if model.is_empty() { format!("{kind}|{section}|{n}") } else { format!("{kind}|{model}") },
@@ -355,6 +367,7 @@ fn merge(parts: &mut Vec<Part>, new: Vec<Part>) {
                     x.offered = p.offered;
                 }
                 x.update = newer(&x.offered, if x.installed.is_empty() { "0" } else { &x.installed });
+                x.unlisted &= p.unlisted;
                 for e in p.entries {
                     if !x.entries.contains(&e) {
                         x.entries.push(e);
@@ -796,8 +809,8 @@ mod tests {
     fn laptop_lists() {
         let host = "[NBDT]\nName=G513_US_ZONE\nDisplayName=G513QY\nDeviceCount=1\nHAL_LocalVersion_1=2.5.54.0\nHAL_ServerVersion_1=2.5.62.0\nErrorCode=0\nHAL_model_1=AacNBDTHal\n\
             Aura Kit_model_1=G513_US\nAura Kit_LocalVersion_1=0\nAura Kit_ServerVersion_1=20231019\n";
-        let version = "[AURA Service]\nDisplayName=AURA Service\nAPP_Enable_1=1\nAPP_LocalVersion_1=0\nAPP_ServerVersion_1=3.11.08\n\
-            [FrameworkServiceSetupSeparate]\nAPP_model_3=3_mouse\nAPP_SubTitleName_3=ASUS Framework Service - MS plugin\nAPP_Enable_3=0\nAPP_LocalVersion_3=2.4.3\nAPP_ServerVersion_3=2.4.7\n";
+        let version = "[AURA Service]\nDisplayOnUC=2\nDisplayName=AURA Service\nAPP_Enable_1=1\nAPP_LocalVersion_1=0\nAPP_ServerVersion_1=3.11.08\n\
+            [FrameworkServiceSetupSeparate]\nDisplayOnUC=2\nAPP_model_3=3_mouse\nAPP_SubTitleName_3=ASUS Framework Service - MS plugin\nAPP_Enable_3=0\nAPP_LocalVersion_3=2.4.3\nAPP_ServerVersion_3=2.4.7\n";
         let option = "[Customizable hotkeys]\nDisplayName=Customizable hotkeys\nHTML_model_1=Customizable hotkeys\nHTML_SubTitleName_1=HTML\nHTML_LocalVersion_1=1.2.3\nHTML_ServerVersion_1=1.2.3\n";
         let device = |count: u32| {
             format!(
@@ -817,8 +830,11 @@ mod tests {
         let updates = |parts: &[Part]| parts.iter().filter(|p| p.update).map(|p| (p.name.clone(), p.entries.join("+"), p.installed.clone(), p.offered.clone())).collect::<Vec<_>>();
         let own = |a: &str, b: &str, c: &str, d: &str| (a.to_string(), b.to_string(), c.to_string(), d.to_string());
         let parts = read(0);
-        let waiting = [own("AacNBDTHal", "G513QY", "2.5.54.0", "2.5.62.0"), own("AURA Service", "AURA Service", "3.08.59", "3.11.08")];
+        let waiting = [own("AacNBDTHal", "", "2.5.54.0", "2.5.62.0"), own("AURA Service", "", "3.08.59", "3.11.08")];
         assert_eq!(updates(&parts), waiting);
+        // the update page lists neither of them
+        let unlisted = |parts: &[Part]| parts.iter().filter(|p| p.unlisted).map(|p| p.name.clone()).collect::<Vec<_>>();
+        assert_eq!(unlisted(&parts), ["AacNBDTHal", "AURA Service"]);
         // what is installed stays in the table, the Aura Kit that isn't doesn't show
         let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["AacNBDTHal", "AURA Service", "ASUS Framework Service - MS plugin", "Customizable hotkeys", "AacMouseSetup", "TUF GAMING M4 AIR", "MouseSDK"]);
@@ -826,6 +842,7 @@ mod tests {
         let mut both = waiting.to_vec();
         both.push(own("AacMouseSetup", "TUF GAMING MINI WL MOUSE MIKU", "1.2.1.27", "1.2.1.29"));
         assert_eq!(updates(&read(1)), both);
+        assert_eq!(unlisted(&read(1)), ["AacNBDTHal", "AURA Service"]);
     }
 
     #[test]
