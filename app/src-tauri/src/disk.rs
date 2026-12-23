@@ -463,6 +463,17 @@ fn settled_text(c: &ErrCount, date: &str) -> String {
 /// history (None: no serial to tell it apart, so every count counts as new) and is updated.
 fn settle(d: &mut Disk, mut seen: Option<&mut std::collections::BTreeMap<String, Seen>>, now: i64) -> Vec<String> {
     let counts = std::mem::take(&mut d.counts);
+    // a count read as 0 now is over: the next one is a new fault, not "unchanged since" the old one.
+    // Windows' own counter (win_read) can't tell 0 from not read, so its entry stays
+    if let Some(m) = seen.as_deref_mut() {
+        m.retain(|k, _| {
+            let read = match k.as_str() {
+                "nvme_media" => d.media_errors.is_some(),
+                k => k.strip_prefix("ata").is_some_and(|id| d.attrs.iter().any(|a| a.id == id)),
+            };
+            !read || counts.iter().any(|c| c.key == k)
+        });
+    }
     let mut since = Vec::with_capacity(counts.len());
     for c in &counts {
         let t = match seen.as_deref_mut() {
@@ -1361,6 +1372,16 @@ mod tests {
         let mut d = Disk::default();
         assert!(settle(&mut d, Some(&mut hist), 100 * day).is_empty());
         assert!(d.problems.is_empty());
+        // a pending sector that went to 0 and came back 120 days later is a new fault
+        let pending = |n: i64| Disk { attrs: vec![Attr { id: "197".into(), ..Default::default() }], ..disk(if n > 0 { &[("ata197", 1)] } else { &[] }) };
+        let mut h3 = std::collections::BTreeMap::new();
+        settle(&mut pending(1), Some(&mut h3), 0);
+        settle(&mut disk(&[]), Some(&mut h3), day); // its counters couldn't be read: kept
+        assert!(h3.contains_key("ata197"));
+        settle(&mut pending(0), Some(&mut h3), 2 * day);
+        assert!(h3.is_empty());
+        let mut d = pending(1);
+        assert!(settle(&mut d, Some(&mut h3), 120 * day).is_empty() && d.problems.len() == 1);
         // the card: 注意 with the old records first
         let mut d = disk(&[("win_read", 1)]);
         let mut h2 = std::collections::BTreeMap::new();

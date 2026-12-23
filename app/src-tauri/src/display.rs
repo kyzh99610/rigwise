@@ -100,11 +100,13 @@ pub fn integrated(name: &str, vendor: &str) -> Option<bool> {
             Some(words.last() == Some(&"graphics") || (apu_model && !card_word))
         }
         // cards: "Intel(R) Arc(TM) A770 Graphics", "Intel(R) Arc(TM) B580 Graphics", "Intel(R) Arc(TM) Pro A60";
-        // integrated: "Intel(R) UHD Graphics 770", "Intel(R) Arc(TM) Graphics", "Intel(R) Arc(TM) 140V GPU (16GB)"
+        // integrated: "Intel(R) UHD Graphics 770", "Intel(R) Arc(TM) Graphics", "Intel(R) Arc(TM) 140V GPU (16GB)",
+        // and Panther Lake's "Intel(R) Arc(TM) B390 GPU" / B370, numbered like the cards
         "Intel" => {
             let after = n.split_once("arc").map(|(_, r)| r.trim_start().trim_start_matches("pro").trim_start()).unwrap_or("");
             let mut c = after.chars();
-            let card = matches!(c.next(), Some('a' | 'b')) && c.next().is_some_and(|d| d.is_ascii_digit());
+            let panther_lake = matches!(after.split_whitespace().next(), Some("b390" | "b370"));
+            let card = !panther_lake && matches!(c.next(), Some('a' | 'b')) && c.next().is_some_and(|d| d.is_ascii_digit());
             Some(!card && !n.contains("iris xe max"))
         }
         _ => None,
@@ -360,6 +362,7 @@ mod tests {
         assert_eq!(integrated("Intel(R) UHD Graphics 770", "Intel"), Some(true));
         assert_eq!(integrated("Intel(R) Arc(TM) Graphics", "Intel"), Some(true));
         assert_eq!(integrated("Intel(R) Arc(TM) 140V GPU (16GB)", "Intel"), Some(true));
+        assert_eq!(integrated("Intel(R) Arc(TM) B390 GPU", "Intel"), Some(true));
         assert_eq!(integrated("Intel(R) Arc(TM) A770 Graphics", "Intel"), Some(false));
         assert_eq!(integrated("Intel(R) Arc(TM) B580 Graphics", "Intel"), Some(false));
         assert_eq!(integrated("Intel(R) Arc(TM) Pro A60 Graphics", "Intel"), Some(false));

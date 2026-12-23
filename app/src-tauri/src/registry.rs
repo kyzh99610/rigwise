@@ -138,53 +138,85 @@ const EXTS: &[&str] = &[".exe", ".dll", ".com", ".bat", ".cmd", ".scr", ".cpl", 
 /// The program a command line runs, e.g. `"C:\App\a.exe" -min` -> `C:\App\a.exe`.
 /// Returns None when the command cannot be understood safely.
 pub(crate) fn program_of(cmd: &str) -> Option<String> {
-    let c = util::expand_env(cmd.trim());
-    let first: String = if let Some(rest) = c.strip_prefix('"') {
-        rest.split('"').next()?.to_string()
-    } else {
-        let lower = c.to_ascii_lowercase();
-        let mut best: Option<usize> = None;
-        for ext in EXTS {
-            let mut from = 0;
-            while let Some(pos) = lower[from..].find(ext) {
-                let end = from + pos + ext.len();
-                let next = lower[end..].chars().next();
-                if next.is_none() || next == Some(' ') || next == Some(',') {
-                    best = Some(best.map_or(end, |b: usize| b.min(end)));
-                    break;
-                }
-                from = end;
+    let mut c = programs_of(cmd);
+    let there = if c.len() > 1 { c.iter().position(|p| Path::new(p).is_file()) } else { None };
+    (!c.is_empty()).then(|| c.swap_remove(there.unwrap_or(0)))
+}
+
+/// Where the program's name may end in a command line. Without quotes that isn't certain:
+/// `C:\Program Files\Node.js Tools\tray.exe -min` may run `C:\Program Files\Node.js` or the
+/// `tray.exe`, and Windows tries one after the other. Shortest first, none past a character no
+/// path has (a second `C:\…` is an argument).
+fn program_ends(c: &str) -> Vec<usize> {
+    let lower = c.to_ascii_lowercase();
+    let stop = lower.char_indices().skip(2).find(|(_, x)| matches!(x, ':' | '"' | '<' | '>' | '|' | '*' | '?')).map_or(lower.len(), |(i, _)| i);
+    let mut ends = Vec::new();
+    for ext in EXTS {
+        let mut from = 0;
+        while let Some(pos) = lower[from..].find(ext) {
+            let end = from + pos + ext.len();
+            if matches!(lower[end..].chars().next(), None | Some(' ' | ',')) {
+                ends.push(end);
             }
+            from = end;
         }
-        match best {
-            Some(end) => c[..end].to_string(),
-            None if !c.contains(' ') => c.clone(),
-            None => return None,
-        }
+    }
+    ends.sort_unstable();
+    ends.dedup();
+    // past `stop` only when nothing before it fits
+    let within = ends.iter().filter(|e| **e <= stop).count();
+    ends.truncate(within.max(1));
+    ends
+}
+
+/// Every program a command line may mean, the likeliest first.
+fn programs_of(cmd: &str) -> Vec<String> {
+    let c = util::expand_env(cmd.trim());
+    let mut list: Vec<String> = if let Some(rest) = c.strip_prefix('"') {
+        rest.split('"').next().map(str::to_string).into_iter().collect()
+    } else {
+        let ends = program_ends(&c);
+        if ends.is_empty() && !c.contains(' ') { vec![c.clone()] } else { ends.into_iter().map(|e| c[..e].to_string()).collect() }
     };
-    let fname = Path::new(&first).file_name()?.to_string_lossy().to_lowercase();
-    match fname.as_str() {
-        // host programs: look at the file they are told to run
-        "rundll32.exe" | "rundll32" => {
-            let after = c.get(c.to_ascii_lowercase().find("rundll32")? + 8..)?;
-            let after = if after.len() >= 4 && after.as_bytes()[..4].eq_ignore_ascii_case(b".exe") { &after[4..] } else { after };
-            let after = after.trim_start_matches('"').trim();
-            let target = if let Some(r) = after.strip_prefix('"') { r.split('"').next()? } else { after.split(',').next()?.trim() };
-            let target = target.split(',').next()?.trim();
-            if target.contains(":\\") { Some(target.to_string()) } else { None }
-        }
-        "msiexec.exe" | "msiexec" => None,
-        _ => {
-            if first.contains(":\\") { Some(first) } else { None }
-        }
+    let Some(first) = list.first().cloned() else { return vec![] };
+    if let Some(p) = hosted_program(&c, &first) {
+        return p.into_iter().collect();
+    }
+    // Windows adds .exe to a program named without an extension
+    let bare: Vec<String> = list.iter().filter(|p| Path::new(p).extension().is_none() && !p.ends_with('\\')).map(|p| format!("{p}.exe")).collect();
+    list.extend(bare);
+    list.retain(|p| p.contains(":\\"));
+    list
+}
+
+/// Some(what a host program is told to run, None when that can't be told) when `first` is one.
+fn hosted_program(c: &str, first: &str) -> Option<Option<String>> {
+    let rundll = || -> Option<String> {
+        let after = c.get(c.to_ascii_lowercase().find("rundll32")? + 8..)?;
+        let after = if after.len() >= 4 && after.as_bytes()[..4].eq_ignore_ascii_case(b".exe") { &after[4..] } else { after };
+        let after = after.trim_start_matches('"').trim();
+        let target = if let Some(r) = after.strip_prefix('"') { r.split('"').next()? } else { after.split(',').next()?.trim() };
+        let target = target.split(',').next()?.trim();
+        target.contains(":\\").then(|| target.to_string())
+    };
+    let Some(name) = Path::new(first).file_name() else { return Some(None) };
+    match name.to_string_lossy().to_lowercase().as_str() {
+        "rundll32.exe" | "rundll32" => Some(rundll()),
+        "msiexec.exe" | "msiexec" => Some(None),
+        _ => None,
     }
 }
 
+/// "Missing" only if none of the programs the command may mean is there.
 pub(crate) fn check_command(cmd: &str, wow: bool) -> PathState {
-    match program_of(cmd) {
-        Some(p) => check_path(&p, wow),
-        None => PathState::Unknown,
+    let mut gone = None;
+    for p in programs_of(cmd) {
+        match check_path(&p, wow) {
+            PathState::Missing(m) => gone = gone.or(Some(m)),
+            s => return s,
+        }
     }
+    gone.map_or(PathState::Unknown, PathState::Missing)
 }
 
 // ------------------------------------------------------------------ scanning
@@ -914,6 +946,7 @@ pub fn restore(name: &str) -> Result<String, String> {
         .collect();
     files.sort();
     let (mut ok, mut bad) = (0, 0);
+    let mut services = false;
     let mut notes: Vec<String> = Vec::new();
     // rows whose backup file is gone (deleted or lost since): they can't come back, which counts as
     // failed, not as restored (0.8.18 review: a one-row backup without its .reg said "已还原 1 项")
@@ -961,7 +994,10 @@ pub fn restore(name: &str) -> Result<String, String> {
             crate::elevation::run_as_user("reg.exe", &["import".to_string(), fs_.clone()], Duration::from_secs(60))
         };
         match o {
-            Ok(o) if o.ok() => ok += 1,
+            Ok(o) if o.ok() => {
+                ok += 1;
+                services |= crate::leftovers::programs_in_reg(f).iter().any(|p| p.kind == "service");
+            }
             _ => bad += 1,
         }
     }
@@ -975,11 +1011,17 @@ pub fn restore(name: &str) -> Result<String, String> {
         notes.push(tr!("如果那个文件夹在回收站里，先把它还原回去，再在这里还原一次。"));
     }
     log(&tr!("注册表还原 {name}：成功 {ok}，失败 {bad}", name, ok, bad));
+    // Windows' service manager reads the Services key only when Windows starts
+    let restart = tr!("还原的服务要重启电脑后才会出现，重启前没法启动它。");
+    if services && bad > 0 {
+        notes.push(restart.clone());
+    }
     for n in &notes {
         log(n);
     }
     if bad == 0 {
-        Ok(tr!("已还原 {n} 项", n = backup_rows(&dir).unwrap_or(ok)))
+        let done = tr!("已还原 {n} 项", n = backup_rows(&dir).unwrap_or(ok));
+        Ok(if services { tr!("{done}。{note}", done, note = restart) } else { done })
     } else if !notes.is_empty() {
         Err(tr!("还原了 {ok} 项，{bad} 项没有还原。{notes}", ok, bad, notes = notes.join(" ")))
     } else if !own_rights {
@@ -1195,6 +1237,30 @@ mod tests {
         assert_eq!(program_of("MsiExec.exe /X{1234}"), None);
         assert_eq!(program_of("ctfmon.exe"), None);
         assert_eq!(program_of("some thing without extension"), None);
+        // without quotes the program's name may go on after a folder that ends like a file
+        let ends = |c: &str| program_ends(c).into_iter().map(|e| c[..e].to_string()).collect::<Vec<_>>();
+        assert_eq!(ends(r"C:\Program Files\Node.js Tools\tray.exe -min"), [r"C:\Program Files\Node.js", r"C:\Program Files\Node.js Tools\tray.exe"]);
+        assert_eq!(ends(r"C:\App\a.exe C:\other\b.exe"), [r"C:\App\a.exe"]);
+        assert_eq!(ends(r#"C:\App\a.exe "D:\x.dll""#), [r"C:\App\a.exe"]);
+        assert_eq!(programs_of(r#""C:\Program Files\Foo\foo" -min"#), [r"C:\Program Files\Foo\foo", r"C:\Program Files\Foo\foo.exe"]);
+    }
+
+    /// Windows starts all three, so none of them is a dead entry.
+    #[test]
+    fn a_startup_entry_that_runs_is_not_gone() {
+        let dir = std::env::temp_dir().join(format!("rigwise-cmd-{}", std::process::id()));
+        let app = dir.join("Node.js Tools");
+        fs::create_dir_all(&app).unwrap();
+        fs::write(app.join("tray.exe"), b"x").unwrap();
+        let d = dir.to_string_lossy().to_string();
+        for cmd in [format!(r"{d}\Node.js Tools\tray.exe -min"), format!(r#""{d}\Node.js Tools\tray" -min"#), format!(r"{d}\Node.js Tools\tray.exe C:\gone\y.exe")] {
+            assert!(matches!(check_command(&cmd, false), PathState::Exists), "{cmd}");
+            assert_eq!(program_of(&cmd), Some(format!(r"{d}\Node.js Tools\tray.exe")));
+        }
+        for cmd in [format!(r"{d}\Node.js Tools\gone.exe -min"), format!(r#""{d}\Node.js Tools\gone" -min"#), format!(r"{d}\gone.exe {d}\Node.js Tools\tray.exe")] {
+            assert!(matches!(check_command(&cmd, false), PathState::Missing(_)), "{cmd}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

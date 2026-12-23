@@ -537,6 +537,10 @@ fn record(snap: &Snapshot, now: u64) {
     for r in snap.readings.iter().filter(|r| kept(&r.key) && r.value.is_finite()) {
         let v = ((r.value * 100.0).round() / 100.0) as f32;
         let s = h.entry(r.key.clone()).or_default();
+        // the clock was set back: its old times lie ahead, and nothing would be kept until then
+        if s.fine.back().is_some_and(|(t, _)| *t > now + 2) {
+            *s = Default::default();
+        }
         if s.fine.back().is_some_and(|(t, _)| *t >= now) {
             continue;
         }
@@ -961,6 +965,8 @@ struct Sampler {
     amd: bool,
     clocks: Arc<Mutex<HashMap<u32, u32>>>,
     disk_models: HashMap<i64, String>,
+    /// the disks the counters had when `disk_models` was read (None: not compared yet)
+    disks_seen: Option<Vec<i64>>,
     disk_temps: HashMap<i64, Option<i64>>,
     adapters: Vec<(String, String, bool)>, // (luid key, name, npu)
     /// how the counters' adapters differed from `adapters` when it was read, and when that was
@@ -1074,6 +1080,12 @@ fn adapters() -> Vec<(String, String, bool)> {
         }
     }
     out
+}
+
+/// Each physical disk's model by its number, as the "PhysicalDisk" counters name them.
+fn disk_models() -> HashMap<i64, String> {
+    let Ok(w) = system::wmi() else { return HashMap::new() };
+    system::wmi_rows(&w, "SELECT Index, Model FROM Win32_DiskDrive").iter().filter_map(|r| Some((system::var_str(r.get("Index")).parse::<i64>().ok()?, system::var_str(r.get("Model"))))).collect()
 }
 
 /// How soon the adapter list may be read again.
@@ -1217,14 +1229,6 @@ impl Sampler {
             g.add("g_ded", r"\GPU Adapter Memory(*)\Dedicated Usage");
             g.collect();
         }
-        let disk_models = system::wmi()
-            .map(|w| {
-                system::wmi_rows(&w, "SELECT Index, Model FROM Win32_DiskDrive")
-                    .iter()
-                    .filter_map(|r| Some((system::var_str(r.get("Index")).parse::<i64>().ok()?, system::var_str(r.get("Model")))))
-                    .collect()
-            })
-            .unwrap_or_default();
         let mut tracker = procs::Tracker::new();
         tracker.sample();
         Sampler {
@@ -1236,7 +1240,8 @@ impl Sampler {
             l3: crate::hw::l3_domains(&crate::hw::cpu_brand()),
             amd: crate::hw::cpu_brand().starts_with("AMD"),
             clocks,
-            disk_models,
+            disk_models: disk_models(),
+            disks_seen: None,
             disk_temps: HashMap::new(),
             adapters: adapters(),
             adapters_diff: None,
@@ -1914,6 +1919,13 @@ impl Sampler {
                 }
             }
         }
+        let mut here: Vec<i64> = names.iter().filter_map(|n| n.split_whitespace().next()?.parse().ok()).collect();
+        here.sort_unstable();
+        // a disk was plugged in or taken out: another one may have its number now
+        if self.disks_seen.as_ref().is_some_and(|s| *s != here) {
+            self.disk_models = disk_models();
+        }
+        self.disks_seen = Some(here);
         for n in names {
             let idx = n.split_whitespace().next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(-1);
             let letters = n.split_whitespace().skip(1).collect::<Vec<_>>().join(" ");
@@ -2404,6 +2416,12 @@ mod tests {
         // ten minutes later the 1-second values are gone, the minutes stay
         let h = history_at(t0 + 61 + 700, 60, &[]);
         assert!(!h.avg.contains_key("cpu_pwr"));
+        // the clock set back six hours: the curves go on from there
+        let back = t0 - 6 * 3600;
+        record(&snap(50.0), back);
+        record(&snap(60.0), back + 1);
+        let h = history_at(back + 1, 20, &[]);
+        assert_eq!(h.avg.values().next().map(|v| v.iter().flatten().count()), Some(2));
     }
 
     #[test]

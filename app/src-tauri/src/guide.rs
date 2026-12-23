@@ -485,9 +485,10 @@ pub(crate) fn amd_chipset_of(product: &str) -> Option<(&'static str, &'static st
 }
 
 /// Ryzen X3D parts where only one CCD has the stacked cache, so games need AMD's scheduler driver.
+/// The model as a whole word: the 9950X3D2 has the cache on both.
 fn split_cache_x3d(cpu: &str) -> bool {
     let c = cpu.to_ascii_uppercase();
-    ["7950X3D", "7900X3D", "9950X3D", "9900X3D"].iter().any(|m| c.contains(m))
+    c.split(|x: char| !x.is_ascii_alphanumeric()).any(|w| matches!(w, "7950X3D" | "7900X3D" | "9950X3D" | "9900X3D" | "7945HX3D" | "9955HX3D"))
 }
 
 fn amd_chipset(c: &Ctx) -> Option<DeviceGuide> {
@@ -1093,6 +1094,8 @@ mod tests {
 
     #[test]
     fn x3d_without_scheduler_driver_is_a_warning() {
+        assert!(split_cache_x3d("AMD Ryzen 9 9955HX3D 16-Core Processor") && split_cache_x3d("AMD Ryzen 9 7950X3D 16-Core Processor"));
+        assert!(!split_cache_x3d("AMD Ryzen 9 9950X3D2 16-Core Processor") && !split_cache_x3d("AMD Ryzen 7 9800X3D 8-Core Processor"));
         let devs = vec![dev("SYSTEM", "AMD GPIO Controller", r"PCI\VEN_1022&DEV_14D8&SUBSYS_00", false)];
         let c = Ctx { devs: &devs, apps: &[], board: None, board_product: "B650M PRO RS".into(), cpu: "AMD Ryzen 9 9950X3D 16-Core Processor".into(), win11: true };
         let g = build(&c);

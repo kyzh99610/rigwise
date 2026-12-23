@@ -125,6 +125,8 @@ pub struct VendorFound {
 pub struct DriverScan {
     pub wu_drivers: Vec<DriverUpdate>,
     pub wu_error: String,
+    /// Windows Update answered, but part of its search failed: its lists may be short
+    pub wu_partial: bool,
     pub system_updates: Vec<WinUpdate>,
     /// installed updates that take effect after the next restart
     pub pending_restart: Vec<String>,
@@ -1254,7 +1256,8 @@ pub fn scan(s: &Settings) -> DriverScan {
     }
     let mut wu_keys: Vec<&'static str> = vec![];
     match wu_job.join().unwrap_or_else(|_| Err(tr!("Windows 更新出错 {code}", code = "-"))) {
-        Ok((d, sys)) => {
+        Ok((d, sys, whole)) => {
+            out.wu_partial = !whole;
             let offers: Vec<crate::catdrv::Offered> = d.iter().map(crate::catdrv::Offered::of).collect();
             let running = crate::catdrv::newer_running(&offers);
             let known = if d.is_empty() { vec![] } else { system::known_devices() };
@@ -1667,7 +1670,7 @@ mod tests {
         let t = Instant::now();
         let r = crate::wu::scan();
         lap("wu::scan", t);
-        if let Ok((d, _)) = &r {
+        if let Ok((d, ..)) = &r {
             let offers: Vec<crate::catdrv::Offered> = d.iter().map(crate::catdrv::Offered::of).collect();
             let t = Instant::now();
             let _ = crate::catdrv::newer_running(&offers);

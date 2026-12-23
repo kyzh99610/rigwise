@@ -156,9 +156,14 @@ fn codename(vendor: &str, family: u32, model: u32) -> &'static str {
 
 /// A mobile chip that shares its family and model with a desktop one: Dragon Range (Ryzen 7045HX,
 /// socket FL1) is Raphael's silicon, family 19h model 61h, so only the socket or the name tells them
-/// apart (the BD790i's Ryzen 9 7945HX showed "Raphael"; HWiNFO and the SMU say Dragon Range).
+/// apart (the BD790i's Ryzen 9 7945HX showed "Raphael"; HWiNFO and the SMU say Dragon Range). Fire
+/// Range (Ryzen 9000HX) is Granite Ridge's silicon in the same way.
 fn mobile_codename(vendor: &str, family: u32, model: u32, mobile: bool) -> Option<&'static str> {
-    (mobile && vendor.contains("AMD") && (family, model) == (0x19, 0x61)).then_some("Dragon Range (Zen 4)")
+    match (family, model) {
+        (0x19, 0x61) if mobile && vendor.contains("AMD") => Some("Dragon Range (Zen 4)"),
+        (0x1A, 0x44) if mobile && vendor.contains("AMD") => Some("Fire Range (Zen 5)"),
+        _ => None,
+    }
 }
 
 fn features(vendor: &str) -> (Vec<String>, bool, bool) {
@@ -1634,7 +1639,7 @@ pub(crate) fn in_dotnet_runtime(module: &str, code: &str) -> bool {
 /// a third-party host, while MSI Afterburner's and a game browser's own crashes don't count.
 fn parse_runtime_crashes(xml: &str) -> (u32, Vec<String>, Option<chrono::DateTime<chrono::Utc>>) {
     let (mut n, mut apps, mut last) = (0, Vec::<String>::new(), None);
-    let field = |ev: &str, name: &str| ev.split(&format!("<Data Name='{name}'>")).nth(1).and_then(|r| r.split('<').next()).map(|v| v.trim().to_string()).unwrap_or_default();
+    let field = |ev: &str, name: &str| crash_field(ev, name).to_string();
     for ev in xml.split("<Event ").skip(1) {
         if !in_dotnet_runtime(&field(ev, "ModuleName"), &field(ev, "ExceptionCode")) {
             continue;
@@ -1656,6 +1661,24 @@ fn parse_runtime_crashes(xml: &str) -> (u32, Vec<String>, Option<chrono::DateTim
     (n, apps, last)
 }
 
+/// A field of an Application Error event (id 1000) as wevtutil prints it. Windows 11 names the fields,
+/// Windows 10 writes them bare ("<Data>app.exe</Data>…"): there the position tells.
+pub(crate) fn crash_field<'a>(ev: &'a str, name: &str) -> &'a str {
+    let text = |r: &'a str| r.split('<').next().unwrap_or("").trim();
+    if let Some(r) = ev.split(&format!("<Data Name='{name}'>")).nth(1) {
+        return text(r);
+    }
+    let at = match name {
+        "AppName" => 0,
+        "ModuleName" => 3,
+        "ExceptionCode" => 6,
+        "AppPath" => 10,
+        _ => return "",
+    };
+    // an empty one is printed "<Data/>" or "<Data></Data>"
+    ev.split("<Data").skip(1).nth(at).and_then(|r| r.strip_prefix('>')).map(text).unwrap_or("")
+}
+
 /// A program's crashes in the Application log.
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct ToolCrash {
@@ -1672,7 +1695,7 @@ pub struct ToolCrash {
 fn parse_tool_crashes(xml: &str) -> Vec<ToolCrash> {
     let mut v: Vec<ToolCrash> = vec![];
     for ev in xml.split("<Event ").skip(1) {
-        let app = ev.split("<Data Name='AppName'>").nth(1).and_then(|r| r.split('<').next()).unwrap_or("").trim().to_lowercase();
+        let app = crash_field(ev, "AppName").to_lowercase();
         let stem = app.strip_suffix(".exe").unwrap_or(&app);
         if !crate::startup::gpu_fan_tool(stem) {
             continue;
@@ -2683,6 +2706,12 @@ mod tests {
         assert_eq!(super::parse_runtime_crashes(""), (0, vec![], None));
         // the fan tools among them, newest first: MSI Afterburner's own crashes (13900KS)
         let t = super::parse_tool_crashes(&[ev("2026-12-15T16:03:00", "MSIAfterburner.exe", "mfc140.dll", "c0000005"), ev("2026-12-14T11:33:00", "MSIAfterburner.exe", "mfc140.dll", "c0000005"), ev("2026-12-13T10:00:00", "powershell.exe", "clr.dll", "c0000005")].concat());
+        // Windows 10: the same fields without names
+        let old = |app: &str, module: &str, code: &str| format!("<Event x><System><EventID>1000</EventID><TimeCreated SystemTime='2026-12-14T22:44:10.1Z'/></System><EventData><Data>{app}</Data><Data>4.8.0.0</Data><Data>5f7e</Data><Data>{module}</Data><Data>4.8.0.0</Data><Data/><Data>{code}</Data><Data>12b60</Data><Data>1a2c</Data><Data>01d</Data><Data>C:\\x\\{app}</Data></EventData></Event>");
+        let x = old("powershell.exe", "clr.dll", "c0000005");
+        assert_eq!(super::crash_field(&x, "AppPath"), "C:\\x\\powershell.exe");
+        assert_eq!(super::parse_runtime_crashes(&x).1, ["powershell.exe"]);
+        assert_eq!(super::parse_tool_crashes(&old("MSIAfterburner.exe", "mfc140.dll", "c0000005"))[0].name, "MSI Afterburner");
         assert!(t.len() == 1 && t[0].name == "MSI Afterburner" && t[0].count == 2 && !t[0].last.is_empty(), "{t:?}");
     }
 
@@ -2841,6 +2870,8 @@ mod tests {
         assert_eq!(codename("AuthenticAMD", 0x19, 0x61), "Raphael (Zen 4)");
         assert_eq!(mobile_codename("AuthenticAMD", 0x19, 0x61, mobile_cpu("AMD Ryzen 9 7945HX with Radeon Graphics", "FL1")), Some("Dragon Range (Zen 4)"));
         assert_eq!(mobile_codename("AuthenticAMD", 0x19, 0x61, mobile_cpu("AMD Ryzen 9 7950X3D 16-Core Processor", "AM5")), None);
+        assert_eq!(mobile_codename("AuthenticAMD", 0x1A, 0x44, mobile_cpu("AMD Ryzen 9 9955HX3D 16-Core Processor", "FL1")), Some("Fire Range (Zen 5)"));
+        assert_eq!(mobile_codename("AuthenticAMD", 0x1A, 0x44, mobile_cpu("AMD Ryzen 7 9800X3D 8-Core Processor", "AM5")), None);
         assert_eq!(mobile_codename("AuthenticAMD", 0x19, 0x75, true), None);
     }
 

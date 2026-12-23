@@ -574,6 +574,11 @@ enum Verdict {
     NotNewer,
 }
 
+/// "2026-01-21", 2 → "2026-01-19"; anything that is no date stays as it is.
+fn day_before(date: &str, days: u64) -> String {
+    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok().and_then(|d| d.checked_sub_days(chrono::Days::new(days))).map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_else(|| date.to_string())
+}
+
 /// Would Windows pick this package (`rank` = position of its best hardware-ID match in the
 /// device's ID list), and is it an improvement?
 fn verdict(d: &Dev, rank: usize, version: &str, date: &str) -> Verdict {
@@ -640,7 +645,15 @@ fn choose(d: &Dev, rows: &[Row], board: &HashMap<String, usize>, detail: &dyn Fn
         }
         if let Some(c) = &d.cur {
             if !c.inbox() && d.problem != 28 && !c.date.is_empty() && r.date < c.date {
-                break;
+                // the search list's date may be a day before the package's own (Qualcomm's 1/20/2026
+                // for 1/21/2026), and Intel dates every chipset INF 1968-07-18: a higher version within
+                // that day is looked at, and `verdict` then decides by the exact date
+                if r.date < day_before(&c.date, 2) {
+                    break;
+                }
+                if ver_cmp(&r.version, &c.version) != Ordering::Greater {
+                    continue;
+                }
             }
         }
         let budget = if board.contains_key(&r.guid) { &mut fetched_board } else { &mut fetched };
@@ -1160,7 +1173,8 @@ fn scan_all(wu: &[WuOffer], rep: &Reporter) -> CatalogScan {
         }
         let dev = CatDevice { instance: d.instance.clone(), name: d.name.clone(), current: current_text(d.cur.as_ref().filter(|_| d.problem != 28)) };
         if let Some(x) = out.drivers.iter_mut().find(|x| x.guid == p.row.guid) {
-            if !x.devices.iter().any(|y| y.name == dev.name) {
+            // by instance: two of the same adapter are both checked after the install
+            if !x.devices.iter().any(|y| y.instance == dev.instance) {
                 x.devices.push(dev);
             }
             if p.kind == "missing" || (p.kind == "generic" && x.kind == "newer") {
@@ -2882,6 +2896,22 @@ AMD = "Advanced Micro Devices, Inc"
         assert_eq!(p.kind, "generic");
         assert_eq!(p.hwid, "usb\\vid_0489&pid_e10a");
         assert_eq!(p.det.version, "3.1.0.1571");
+    }
+
+    /// The search list dates a package a day before its own date (Qualcomm's 1/20/2026 for
+    /// 1/21/2026): a higher version from "a day earlier" than the installed one is still looked at.
+    #[test]
+    fn choose_allows_for_the_lists_day() {
+        assert_eq!((day_before("2026-03-01", 2).as_str(), day_before("", 2).as_str()), ("2026-02-27", ""));
+        let os = win(26300, "26h2");
+        let id = "pci\\ven_8086&dev_2723";
+        let d = dev(&[id], cur("10.1.1.44", "2026-01-21", id, "oem7.inf"));
+        let detail = |_: &str| Some(Detail { arch: "AMD64".into(), provider: "Intel".into(), model: "X".into(), version: String::new(), date: "2026-01-21".into(), hwids: vec![id.into()] });
+        let pick = |date: &str, ver: &str| choose(&d, &[intel_row("a", date, ver)], &HashMap::new(), &detail, &os).0.map(|p| p.row.version);
+        assert_eq!(pick("2026-01-20", "10.1.1.45").as_deref(), Some("10.1.1.45"));
+        assert_eq!(pick("2026-01-20", "10.1.1.44"), None);
+        assert_eq!(pick("2026-01-20", "10.1.1.43"), None);
+        assert_eq!(pick("2026-01-10", "10.1.1.45"), None);
     }
 
     #[test]

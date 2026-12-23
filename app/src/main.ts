@@ -3,7 +3,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, ProgressBarStatus, UserAttentionType } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { t, tk, num, lang, langInfo, initI18n } from "./i18n";
+import { t, tk, count, num, lang, langInfo, initI18n } from "./i18n";
 
 // ------------------------------------------------------------------ types (mirror the Rust structs)
 type Gpu = { name: string; vendor: string; device_id: string; driver_version: string; friendly_version: string; driver_date: string };
@@ -70,6 +70,8 @@ type DriverScan = {
   firmware?: BiosFirmware | null;
   /** the makers' lookups that failed this time (drivers.rs `incomplete`) */
   incomplete?: string[];
+  /** Windows Update searched only a part (wu.rs `search`) */
+  wu_partial?: boolean;
   /** Windows' hardware queries failed: no graphics card or device list, which isn't the same as none */
   devices_unread?: boolean;
 };
@@ -200,6 +202,8 @@ const S = {
   // driver scans finished so far, and a catalog lookup asked for while one ran: a catalog answer
   // made against an older scan's Windows Update offers is dropped and asked again
   drvGen: 0, catAgain: false,
+  // scans asked for after an install while an older one still ran
+  appsAgain: false, drvAgain: false, leftAgain: false, wuAgain: false,
 
   wuHist: null as WuHistory | null, wuHealth: null as Check[] | null, wuLoading: false, wuErr: "",
   wuSel: new Set<string>(), wuStatus: {} as Record<string, Status>, wuResults: [] as ItemResult[], wuNote: "",
@@ -695,12 +699,13 @@ function startJob(task: string, label: string, status: Record<string, Status> | 
   render();
 }
 
-async function endJob() {
+/** `queue`: false while a question about this job is still open; the caller starts the queue then. */
+async function endJob(queue = true) {
   const label = S.busy;
   S.busy = null;
   S.job = null;
   // apps released with 现在就装 while this job ran start now
-  setTimeout(runQueuedApps, 0);
+  if (queue) setTimeout(runQueuedApps, 0);
   void win.setProgressBar({ status: ProgressBarStatus.None }).catch(() => {});
   try {
     if (label && !(await win.isFocused())) await win.requestUserAttention(UserAttentionType.Informational);
@@ -763,6 +768,11 @@ async function callWithRestore<T extends { confirm: string | null }>(
 ): Promise<T | null> {
   let skip = false;
   for (;;) {
+    // the queued apps may have started while the user read the question before this
+    if (S.busy) {
+      toast(t("正在{cur}，请等它完成再操作", { cur: S.busy }), "bad");
+      return null;
+    }
     begin();
     let out: T;
     try {
@@ -772,7 +782,7 @@ async function callWithRestore<T extends { confirm: string | null }>(
       handleErr(e, what);
       return null;
     }
-    await endJob();
+    await endJob(!out.confirm);
     if (!out.confirm) return out;
     const r = await modal({ title: t("没能创建还原点"), body: t("{reason}\n\n不创建还原点也要继续吗？", { reason: out.confirm }), ok: t("继续"), cancel: t("先不做"), extra: t("开启系统还原再做") });
     if (r === "ok") {
@@ -788,24 +798,31 @@ async function callWithRestore<T extends { confirm: string | null }>(
         toast(t("开启系统还原失败：{e}", { e: errText(e) }), "bad");
       }
     }
+    setTimeout(runQueuedApps, 0);
     return null;
   }
 }
 
 // ------------------------------------------------------------------ scans
-async function scanApps() {
-  if (S.appsLoading) return; // one scan at a time: an older answer must not overwrite a newer one
+/** `after`: something was just installed or removed, so an answer from a scan already under way is
+ *  older than that: it is dropped and the PC scanned again. */
+async function scanApps(after = false) {
+  // one scan at a time: an older answer must not overwrite a newer one
+  if (S.appsLoading) { S.appsAgain ||= after; return; }
   S.appsLoading = true;
   S.appsErr = "";
   render();
   try {
-    S.apps = await invoke<AppScan>("scan_apps");
+    const apps = await invoke<AppScan>("scan_apps");
+    if (S.appsAgain) return;
+    S.apps = apps;
     S.appSel = new Set(S.apps.updates.filter((u) => !u.ignored).map((u) => u.id));
   } catch (e) {
     S.appsErr = errText(e);
   } finally {
     S.appsLoading = false;
-    render();
+    if (S.appsAgain) { S.appsAgain = false; void scanApps(); }
+    else render();
   }
 }
 
@@ -817,8 +834,9 @@ async function refreshSys() {
   } catch { /* keep the last one */ }
 }
 
-async function scanDrivers() {
-  if (S.drvLoading) return; // one scan at a time: an older answer must not overwrite a newer one
+async function scanDrivers(after = false) {
+  // `after` as in scanApps
+  if (S.drvLoading) { S.drvAgain ||= after; return; }
   S.drvLoading = true;
   S.drvErr = "";
   // the Armoury Crate card is read again: "rescan in a few minutes" from its last repair is answered now
@@ -826,7 +844,9 @@ async function scanDrivers() {
   render();
   void loadArmoury();
   try {
-    S.drv = await invoke<DriverScan>("scan_drivers");
+    const drv = await invoke<DriverScan>("scan_drivers");
+    if (S.drvAgain) return;
+    S.drv = drv;
     S.drvGen++;
     // ASUS's notes named the running BIOS's AGESA: the BIOS card's fixes and the tips change with it
     if (S.drv.firmware && H.hw) {
@@ -848,9 +868,10 @@ async function scanDrivers() {
     S.drvErr = errText(e);
   } finally {
     S.drvLoading = false;
-    render();
+    if (S.drvAgain) { S.drvAgain = false; void scanDrivers(); }
+    else render();
   }
-  if (S.drv && !S.drvErr) void scanCatalog();
+  if (S.drv && !S.drvErr && !S.drvLoading) void scanCatalog();
 }
 
 /** The Armoury Crate card: read from this PC only, so it doesn't wait for the driver lookups. */
@@ -1005,13 +1026,14 @@ async function scanCatalog(auto = false) {
   render();
 }
 
-async function scanWu() {
-  if (S.wuLoading) return;
+async function scanWu(after = false) {
+  if (S.wuLoading) { S.wuAgain ||= after; return; }
   S.wuLoading = true;
   S.wuErr = "";
   render();
   try {
     const [h, c] = await Promise.all([invoke<WuHistory>("wu_history"), invoke<Check[]>("wu_health")]);
+    if (S.wuAgain) return;
     S.wuHist = h;
     // the command answers although Windows didn't give the history: "no failed updates" is then not known
     if (h.error) S.wuErr = h.error;
@@ -1020,7 +1042,8 @@ async function scanWu() {
     S.wuErr = errText(e);
   } finally {
     S.wuLoading = false;
-    render();
+    if (S.wuAgain) { S.wuAgain = false; void scanWu(); }
+    else render();
   }
 }
 
@@ -1378,6 +1401,10 @@ async function runAppUpdates(list: AppUpdate[], merge = false) {
       pinned.delete(id);
     }
     const res = await invoke<ItemResult[]>("update_apps", { ids, close, pin });
+    // every app gets a result: one a rescan no longer listed is named, as installDrivers does (the
+    // toast said "成功 0 个，失败 0 个" in green)
+    for (const u of list.filter((x) => !res.some((y) => y.id === x.id)))
+      res.push({ id: u.id, name: u.name, ok: false, verified: false, reboot: false, message: t("这一项在最新的扫描结果里已经没有了，没有安装。请重新扫描后再选"), checks: [] });
     if (merge) {
       const fresh = new Map(res.map((r) => [r.id, r]));
       S.appResults = [...S.appResults.map((r) => fresh.get(r.id) ?? r), ...res.filter((r) => !S.appResults.some((x) => x.id === r.id))];
@@ -1401,7 +1428,7 @@ async function runAppUpdates(list: AppUpdate[], merge = false) {
     await endJob();
     await refreshReboot();
     if (next) runQueuedApps();
-    else void scanApps();
+    else void scanApps(true);
   }
 }
 
@@ -1457,7 +1484,7 @@ async function replaceApp(id: string) {
     delete S.appStatus[id];
     await endJob();
     await refreshReboot();
-    void scanApps();
+    void scanApps(true);
     // what the old version's uninstaller left behind shows on the registry and startup pages
     void scanRegistry();
     if (!stPending().length) void scanStartup();
@@ -1524,6 +1551,7 @@ async function closeAndRetry(id: string) {
   } finally {
     S.busy = null;
     render();
+    setTimeout(runQueuedApps, 0);
   }
   if (rep.failed.length) toast(t("这些没能关闭：{list}", { list: rep.failed.join(t("；")) }), "bad");
   const u = S.apps?.updates.find((x) => x.id === id);
@@ -1565,7 +1593,16 @@ async function closeOpened(id: string) {
   } finally {
     S.busy = null;
     render();
+    // apps released with 现在就装 meanwhile
+    setTimeout(runQueuedApps, 0);
   }
+}
+
+/** Equal entries once, with how many there are: two of the same adapter are "… ×2". */
+function twins(list: string[], mark = (x: string, n: number) => `${x} ×${n}`): string[] {
+  const n = new Map<string, number>();
+  for (const x of list) n.set(x, (n.get(x) ?? 0) + 1);
+  return [...n].map(([x, k]) => (k > 1 ? mark(x, k) : x));
 }
 
 /** `only`: install just this catalog driver (the button on a device card); `vendorId`: just the
@@ -1596,7 +1633,7 @@ async function installDrivers(only?: string, vendorId?: string) {
   }
   if (ids.length) parts.push(t("{n} 个 Windows 更新提供的驱动（微软认证）", { n: ids.length }));
   for (const x of cat) {
-    const v = { model: x.model, version: x.version, devices: x.devices.map((d) => d.name).join(t("、")) };
+    const v = { model: x.model, version: x.version, devices: twins(x.devices.map((d) => d.name)).join(t("、")) };
     parts.push(x.kind === "store" ? t("{model} {version}（这台电脑上已有的驱动，给 {devices}）", v) : t("{model} {version}（微软官方驱动目录，给 {devices}）", v));
   }
   if (intel.length)
@@ -1656,7 +1693,7 @@ async function installDrivers(only?: string, vendorId?: string) {
     const ok = out.results.filter((x) => x.ok).length;
     const pending = c.unsure || c.restart ? ` ${pendingText(c.unsure, c.restart)}` : "";
     toast(t("驱动安装完成：成功 {ok} 个，失败 {failed} 个", { ok: c.ok, failed: c.failed }) + pending, c.failed ? "bad" : pending ? "" : "ok");
-    void scanDrivers();
+    void scanDrivers(true);
     refreshJunk();
     // the hardware page shows each graphics card's driver version (it said 621.40 after the update
     // to 621.47 until 重新读取, 2026-12-16)
@@ -1728,13 +1765,14 @@ async function fixRegistry() {
   void scanRegistry();
 }
 
-async function scanLeftovers() {
-  if (S.leftLoading) return;
+async function scanLeftovers(after = false) {
+  if (S.leftLoading) { S.leftAgain ||= after; return; }
   S.leftLoading = true;
   S.leftErr = "";
   render();
   try {
     const sets = await invoke<LeftoverSet[]>("scan_leftovers");
+    if (S.leftAgain) return;
     // a new look ticks what is ticked by default; what the user changed on items still listed stays
     const known = new Set((S.left ?? []).flatMap((x) => x.items.map((i) => i.id)));
     for (const i of sets.flatMap((x) => x.items)) if (!known.has(i.id) && i.default_on) S.leftSel.add(i.id);
@@ -1743,7 +1781,8 @@ async function scanLeftovers() {
     S.leftErr = errText(e);
   } finally {
     S.leftLoading = false;
-    render();
+    if (S.leftAgain) { S.leftAgain = false; void scanLeftovers(); }
+    else render();
   }
 }
 
@@ -1785,7 +1824,7 @@ async function cleanLeftovers(key: string) {
     S.uninstLeft = S.uninstLeft.filter((l) => !gone.includes(norm(l.dir)));
   }
   S.leftStatus = {};
-  void scanLeftovers();
+  void scanLeftovers(true);
   // what changed shows on the startup and registry pages too
   if (!stPending().length) void scanStartup();
   void scanRegistry();
@@ -1803,7 +1842,7 @@ async function forgetLeftovers(key: string) {
   } catch (e) {
     toast(errText(e), "bad");
   }
-  void scanLeftovers();
+  void scanLeftovers(true);
 }
 
 async function restoreBackup(name: string) {
@@ -1860,8 +1899,8 @@ async function installWinUpdates() {
     S.wuNote = out.restore_point;
     const ok = out.results.filter((x) => x.ok).length;
     toast(t("Windows 更新：成功 {ok} 个，失败 {failed} 个", { ok, failed: out.results.length - ok }), ok === out.results.length ? "ok" : "bad");
-    void scanDrivers();
-    void scanWu();
+    void scanDrivers(true);
+    void scanWu(true);
     refreshJunk();
   }
   await refreshReboot();
@@ -1896,8 +1935,8 @@ async function wuFix(f: Failing) {
   S.fixStatus = {};
   showFixResult(t("强力修复 {name}", { name: f.kb || f.title }), out);
   await refreshReboot();
-  void scanWu();
-  void scanDrivers();
+  void scanWu(true);
+  void scanDrivers(true);
   refreshJunk();
 }
 
@@ -2028,7 +2067,7 @@ async function rescanDevices() {
   if (!S.sys?.is_admin) return askAdmin(t("重新检测硬件"));
   try {
     toast(await invoke<string>("rescan_devices"), "ok");
-    void scanDrivers();
+    void scanDrivers(true);
   } catch (e) {
     handleErr(e, t("重新检测硬件"));
   }
@@ -2169,7 +2208,7 @@ const featureUpdate = (title: string) => /^windows 1\d\b.*\b\d{2}H[12]\b/i.test(
  *  KB5143579 */
 const staleDriverFail = (f: Failing) => {
   const same = (title: string) => title.trim().toLowerCase() === f.title.trim().toLowerCase();
-  return !f.kb && !f.store_app && !featureUpdate(f.title) && !!S.drv && !S.drv.wu_error && !S.drv.wu_drivers.some((u) => same(u.title)) && !S.drv.system_updates.some((u) => same(u.title));
+  return !f.kb && !f.store_app && !featureUpdate(f.title) && !!S.drv && !S.drv.wu_error && !S.drv.wu_partial && !S.drv.wu_drivers.some((u) => same(u.title)) && !S.drv.system_updates.some((u) => same(u.title));
 };
 const failCount = () => S.wuHist?.failing.filter((f) => !f.store_app && !f.restart_pending && !staleDriverFail(f)).length ?? 0;
 const diskBad = () => S.disks?.disks.filter((d) => d.health === "bad").length ?? 0;
@@ -2178,8 +2217,9 @@ const diskWarn = () => S.disks?.disks.filter((d) => d.health === "warn").length 
 const diskUnknown = () => S.disks?.disks.filter((d) => !["good", "warn", "bad"].includes(d.health)).length ?? 0;
 /** Windows' list of disks couldn't be read: every PC has one, so no list is a failed scan */
 const diskNone = () => !!S.disks && (!S.disks.disks.length || !!S.disks.error);
+const wuPartial = () => t("Windows 更新这次只查成了一部分，可能还有没列出来的。过一会儿再重新检查一次。");
 /** Windows Update's search or a maker's lookup failed this time: "all current" is then not known */
-const drvMissing = () => (S.drv ? [...(S.drv.wu_error ? [t("Windows 更新")] : []), ...(S.drv.incomplete ?? [])] : []);
+const drvMissing = () => (S.drv ? [...(S.drv.wu_error ? [t("Windows 更新")] : S.drv.wu_partial ? [t("Windows 更新（一部分）")] : []), ...(S.drv.incomplete ?? [])] : []);
 const junkTotal = () => (S.junk ? S.junk.filter((j) => j.default_on && j.available).reduce((a, b) => a + b.size, 0) : 0);
 // items whose size only an administrator can read (Windows\Temp and the like without admin rights): the overview
 // must not call that "nothing to clean"
@@ -2450,6 +2490,7 @@ function pageHome() {
     : failCount() ? t("个可装，{n} 个失败待修", { n: failCount() })
     : wuCount() ? t("个更新可以安装")
     : S.drv.pending_restart?.length ? t("个可装，{n} 个已装好等重启", { n: S.drv.pending_restart.length })
+    : S.drv.wu_partial ? t("这次没查全，点进去重试")
     : S.wuErr ? t("没有新更新；更新记录这次没读到")
     : t("系统已是最新");
   // what the hardware check found that needs doing: unexpected restarts, hardware errors, overheating …
@@ -2744,7 +2785,7 @@ async function installMajor(id: string) {
     toast(errText(e), "bad");
   } finally {
     await endJob();
-    void scanApps();
+    void scanApps(true);
   }
 }
 
@@ -2803,13 +2844,13 @@ async function uninstallApp(id: string) {
     // whose program is gone) shows on the registry and startup pages without a manual rescan
     void scanRegistry();
     if (!stPending().length) void scanStartup();
-    void scanLeftovers();
+    void scanLeftovers(true);
   } catch (e) {
     if (errText(e) === "NEED_ADMIN") void askAdmin(t("卸载软件"));
     else S.uninstDone[id] = { ok: false, message: errText(e) };
   } finally {
     await endJob();
-    void scanApps();
+    void scanApps(true);
   }
 }
 
@@ -3006,7 +3047,7 @@ function catalogHtml(busy: boolean): string {
         const [cls, label] = kind[x.kind];
         return `<tr><td class="chk"><input type="checkbox" data-sel="catalog" data-id="${esc(x.guid)}" ${S.catSel.has(x.guid) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
         <td><div class="name">${esc(x.model)}</div><div class="meta">${esc(x.provider)} · ${esc(x.version)} · ${esc(x.category)}</div><span class="tag ${cls}" style="margin-left:0">${esc(label)}</span></td>
-        <td>${x.devices.map((v) => `<div>${esc(v.name)}</div><div class="meta">${esc(t("现在：{driver}", { driver: v.current }))}</div>`).join("")}</td>
+        <td>${twins(x.devices.map((v) => `<div>${esc(v.name)}</div><div class="meta">${esc(t("现在：{driver}", { driver: v.current }))}</div>`), (h, n) => h.replace("</div>", ` ×${n}</div>`)).join("")}</td>
         <td style="white-space:nowrap">${esc(x.date)}</td><td style="white-space:nowrap">${esc(x.size_text)}</td><td>${statusHtml(S.drvStatus[x.guid], true)}</td></tr>`;
       })
       .join("")}</table></div>${local}${lag}`;
@@ -3252,6 +3293,8 @@ function pageDrivers() {
   else if (!d.gpus.length) h += `<div class="panel empty">${esc(t("没有检测到显卡"))}</div>`;
   h += `<h2>${esc(t("Windows 更新提供的驱动"))}</h2>`;
   if (d.wu_error) h += `<div class="note warn">${esc(d.wu_error)}</div>`;
+  else if (d.wu_partial) h += `<div class="note warn">${esc(wuPartial())}</div>`;
+  if (d.wu_error || (d.wu_partial && !d.wu_drivers.length)) h += "";
   else if (!d.wu_drivers.length) h += `<div class="panel empty">${esc(t("✔ Windows 更新里没有适合这台电脑的新驱动（所有设备类别都查过了）"))}</div>`;
   else
     h += `<div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("驱动"))}</th><th>${esc(t("设备类别"))}</th><th>${esc(t("日期"))}</th><th>${esc(t("大小"))}</th><th style="width:250px">${esc(t("状态"))}</th></tr>
@@ -3363,6 +3406,7 @@ function pageWinUpdate() {
   h += `<h2>${esc(t("可以安装的更新"))}</h2>`;
   if (!d) h += S.drvLoading ? loadingBlock(t("正在向 Windows 更新查询…")) : "";
   else if (d.wu_error) h += `<div class="note warn"><div class="toolbar" style="margin:0"><div class="grow">${esc(d.wu_error)}</div>${wuRecheck}</div></div>`;
+  else if (d.wu_partial && !d.system_updates.length) h += `<div class="note warn"><div class="toolbar" style="margin:0"><div class="grow">${esc(wuPartial())}</div>${wuRecheck}</div></div>`;
   else if (!d.system_updates.length && d.pending_restart?.length)
     h += `<div class="panel"><div class="toolbar" style="margin:0"><div class="grow"><b>${esc(t("没有新的更新要装，但有 {n} 个已经装好的更新要重启电脑后才生效", { n: d.pending_restart.length }))}</b>
       <ul class="meta" style="margin:6px 0 0 18px">${d.pending_restart.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>
@@ -3371,6 +3415,7 @@ function pageWinUpdate() {
     h += `<div class="panel"><div class="toolbar" style="margin:0"><div class="grow">${esc(S.drvLoading ? t("✔ 系统已经是最新的（正在重新检查…）") : t("✔ 系统已经是最新的"))}</div>${wuRecheck}</div></div>`;
   else {
     const sel = d.system_updates.filter((u) => S.wuSel.has(u.id)).length;
+    if (d.wu_partial) h += `<div class="note warn">${esc(wuPartial())}</div>`;
     h += `<div class="toolbar"><span class="muted">${esc(t("已选 {n} / {total}（默认不选可选更新和功能更新）", { n: sel, total: d.system_updates.length }))}</span><span class="grow"></span>
       ${wuRecheck}
       <button class="btn primary" data-act="install-wu" ${!sel || busy ? "disabled" : ""}>${esc(t("安装选中的 ({n})", { n: sel }))}</button></div>
@@ -3452,7 +3497,7 @@ function pageDisks() {
       <div class="metrics">
         ${metric(t("寿命剩余"), life != null ? `${life}%` : "—", life != null ? barHtml(life) : "")}
         ${metric(t("温度"), d.temp != null ? `${d.temp} °C` : "—")}
-        ${metric(t("通电时间"), hours != null ? esc(t("{n} 小时", { n: num(hours) })) : "—", hours != null ? `<div class="meta">${esc(t("约 {n} 天", { n: Math.round(hours / 24) }))}</div>` : "")}
+        ${metric(t("通电时间"), hours != null ? esc(t("{n} 小时", { n: count(hours) })) : "—", hours != null ? `<div class="meta">${esc(t("约 {n} 天", { n: Math.round(hours / 24) }))}</div>` : "")}
         ${metric(t("已写入"), d.written != null ? fmtSize(d.written) : "—")}
         ${metric(t("已读取"), d.read != null ? fmtSize(d.read) : "—")}
         ${metric(t("通电次数"), d.power_cycles != null ? String(d.power_cycles) : "—", d.unsafe_shutdowns ? `<div class="meta" title="${esc(d.usb ? t("移动硬盘多是没“安全弹出”就拔掉") : t("内置硬盘多是死机后强制关机、突然断电或重启"))}">${esc(t("异常断电 {n} 次", { n: d.unsafe_shutdowns }))}</div>` : "")}
@@ -3614,14 +3659,14 @@ function pageSpace() {
   if (sp.loading) {
     const p = sp.prog;
     return h + `<div class="panel">${barHtml(p ? p.percent : null, true)}
-      <div class="meta" style="margin-top:8px">${esc(p ? t("已找到 {n} 个文件，共 {size}", { n: num(p.files), size: fmtSize(p.bytes) }) : t("正在分析 {drive}…", { drive: sp.root }))}</div>
+      <div class="meta" style="margin-top:8px">${esc(p ? t("已找到 {n} 个文件，共 {size}", { n: count(p.files), size: fmtSize(p.bytes) }) : t("正在分析 {drive}…", { drive: sp.root }))}</div>
       ${p?.current ? `<div class="meta mono ellipsis">${esc(p.current)}</div>` : ""}
       <div style="margin-top:10px"><button class="btn sm" data-act="space-cancel">${esc(t("停止"))}</button></div></div>`;
   }
   const s = sp.sum;
   if (!s) return h;
   const used = s.drive.total - s.drive.free;
-  h += `<div class="note">${esc(t("找到 {n} 个文件，共 {size}（这块硬盘已用 {used}），用时 {time}。", { n: num(s.files), size: fmtSize(s.scanned), used: fmtSize(used), time: fmtElapsed(s.elapsed_ms) }))}`;
+  h += `<div class="note">${esc(t("找到 {n} 个文件，共 {size}（这块硬盘已用 {used}），用时 {time}。", { n: count(s.files), size: fmtSize(s.scanned), used: fmtSize(used), time: fmtElapsed(s.elapsed_ms) }))}`;
   if (used > s.scanned + 2 ** 30) h += `<div class="meta">${esc(t("已用空间比找到的文件多 {gap}：多出来的是系统还原点、没有权限读取的文件夹，以及文件系统自己的数据。", { gap: fmtSize(used - s.scanned) }))}</div>`;
   else if (s.scanned > used + 2 ** 30) h += `<div class="meta">${esc(t("找到的比已用空间还多：有的系统文件在几个文件夹里各出现一次（硬链接），实际只占一份。"))}</div>`;
   h += `</div>`;
@@ -3646,7 +3691,7 @@ function pageSpace() {
     const v = sp.view;
     const last = v.crumbs.length - 1;
     h += `<div class="sp-crumbs">${v.crumbs.map(([n, p], i) => (i === last ? `<b>${esc(n)}</b>` : `<span class="sp-link" data-act="space-open" data-id="${esc(p)}">${esc(n)}</span>`)).join(" › ")}
-      <span class="muted"> · ${esc(t("{size}，{n} 个文件", { size: fmtSize(v.size), n: num(v.files) }))}</span></div>`;
+      <span class="muted"> · ${esc(t("{size}，{n} 个文件", { size: fmtSize(v.size), n: count(v.files) }))}</span></div>`;
     const rows = v.items.map((i) => ({ size: i.size, html: spRow(i, v.size, false) }));
     if (v.own_files)
       rows.push({ size: v.own, html: `<tr><td><div class="name muted">${esc(t("直接放在这个文件夹里的 {n} 个文件", { n: v.own_files }))}</div></td><td style="width:150px"><div>${esc(fmtSize(v.own))}</div>${barHtml(v.size ? (v.own / v.size) * 100 : 0)}</td><td></td></tr>` });
@@ -4046,7 +4091,7 @@ async function r0Resume() {
   if (r !== "ok") return;
   try {
     S.r0 = await invoke<Ring0Status>("ring0_resume");
-    H.hw = null;
+    rereadHw();
     toast(t("已重新开启底层读取"), "ok");
   } catch (e) {
     toast(errText(e), "bad");
@@ -4065,7 +4110,7 @@ async function r0Install() {
   try {
     const msg = await invoke<string>("ring0_install");
     toast(msg, "ok");
-    H.hw = null;
+    rereadHw();
   } catch (e) {
     toast(errText(e), "bad");
   }
@@ -4085,7 +4130,7 @@ async function r0Uninstall() {
   startJob("pawnio", t("卸载 PawnIO 驱动"), null, []);
   try {
     toast(await invoke<string>("ring0_uninstall"), "ok");
-    H.hw = null;
+    rereadHw();
   } catch (e) {
     toast(errText(e), "bad");
   }
@@ -4139,6 +4184,9 @@ function keyboardReach(root: HTMLElement) {
   });
 }
 
+/** The <details> the page itself drew open. */
+const openedByPage = new WeakSet<Element>();
+
 function render() {
   if (holdRedraw()) return;
   redrawLater = false;
@@ -4154,11 +4202,17 @@ function render() {
   const focused = document.activeElement?.id ?? "";
   const caret = (document.activeElement as HTMLInputElement | null)?.selectionStart ?? null;
   const open = new Set([...main.querySelectorAll("details[open] > summary")].map((s) => s.textContent ?? ""));
+  // sections that open by themselves and that the user closed, by their heading (counts beside it change)
+  const heading = (s: Element) => s.querySelector("b")?.textContent ?? s.textContent ?? "";
+  const closed = new Set([...main.querySelectorAll("details:not([open]) > summary")].filter((s) => openedByPage.has(s.parentElement!)).map(heading));
   main.innerHTML = pages[S.page]();
   keyboardReach(main);
-  // keep <details> the user opened open across re-renders
+  // keep <details> the user opened or closed that way across re-renders
   main.querySelectorAll("details > summary").forEach((s) => {
-    if (open.has(s.textContent ?? "")) (s.parentElement as HTMLDetailsElement).open = true;
+    const d = s.parentElement as HTMLDetailsElement;
+    if (d.open) openedByPage.add(d);
+    if (open.has(s.textContent ?? "")) d.open = true;
+    else if (d.open && closed.has(heading(s))) d.open = false;
   });
   main.scrollTop = scroll;
   if (settingsAnchor) {
@@ -4379,7 +4433,7 @@ document.addEventListener("change", (ev) => {
   } else if (el.dataset.setting && S.settings) {
     (S.settings as Record<string, unknown>)[el.dataset.setting] = el.checked;
     void saveSettings().then(() => {
-      if (el.dataset.setting === "ring0") { H.hw = null; void loadR0(); }
+      if (el.dataset.setting === "ring0") { rereadHw(); void loadR0(); }
       if (el.dataset.setting === "release_wait") render();
       // the sampler opens the shared memory on its next tick
       if (el.dataset.setting === "shared_memory") setTimeout(() => void loadShm(), 1500);
@@ -4615,7 +4669,7 @@ type StressStatus = {
 type MonTab = "overview" | "cpu" | "procs" | "mem" | "gpu" | "io";
 
 const H = {
-  hw: null as HwInfo | null, hwLoading: false, hwErr: "", tips: null as Tip[] | null, oc: localStorage.getItem("oc-tips") === "1",
+  hw: null as HwInfo | null, hwLoading: false, hwAgain: false, hwErr: "", tips: null as Tip[] | null, oc: localStorage.getItem("oc-tips") === "1",
   clocking: false, exporting: false,
   /** memory in use now, % (Task Manager's count), kept current while the hardware page is shown */
   memLoad: null as number | null,
@@ -4662,6 +4716,14 @@ function patch(id: string, html: string) {
 }
 
 // ---------------------------------------------------------------- hardware page
+/** What the hardware read can see has changed (PawnIO came or went): the BIOS card on the drivers page
+ *  needs the new one too, not only the hardware page. */
+function rereadHw() {
+  H.hw = null;
+  if (H.hwLoading) H.hwAgain = true;
+  else void loadHw();
+}
+
 async function loadHw() {
   if (H.hwLoading) return;
   H.hwLoading = true;
@@ -4674,6 +4736,10 @@ async function loadHw() {
     H.hwErr = errText(e);
   }
   H.hwLoading = false;
+  if (H.hwAgain) {
+    H.hwAgain = false;
+    return rereadHw();
+  }
   render();
 }
 

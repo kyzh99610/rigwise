@@ -655,25 +655,43 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
             r.name = tr!("回收站");
             let (size, n) = recycle_bin_size();
             let ok = unsafe { SHEmptyRecycleBinW(None, PCWSTR::null(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND).is_ok() };
-            if ok || recycle_bin_size().1 == 0 {
-                r.freed = size;
-                r.deleted = n;
+            let (size_left, left) = if ok { (0, 0) } else { recycle_bin_size() };
+            r.freed = size.saturating_sub(size_left);
+            r.deleted = n.saturating_sub(left);
+            if left > 0 {
+                step_failed = true;
+                r.message = tr!("回收站没清空：还剩 {n} 项（{size}），可能正被使用或没有权限删除", n = left, size = fmt_size(size_left));
             }
         } else if id == "old_drivers" {
             r.name = tr!("旧版本驱动包");
             match old_drivers() {
                 Ok(list) => {
+                    let mut refused = String::new();
                     for d in list {
                         rep.send(id, "clean", &tr!("正在删除旧驱动 {provider} {version}（{inf}）…", provider = d.provider, version = d.version, inf = d.inf));
                         // no /force: Windows refuses to remove a package that is still in use
                         match util::run("pnputil.exe", &["/delete-driver", &d.inf], Duration::from_secs(300)) {
-                            Ok(o) if o.ok() => {
+                            // 3010: deleted, gone for good after a restart
+                            Ok(o) if o.ok() || (o.code == Some(3010) && !o.timed_out) => {
                                 r.freed += d.size;
                                 r.deleted += 1;
                                 log(&tr!("已删除旧驱动 {inf} {original} {provider} {version}", inf = d.inf, original = d.original, provider = d.provider, version = d.version));
                             }
-                            _ => r.skipped += 1,
+                            o => {
+                                r.skipped += 1;
+                                let why = o.map_or_else(|e| e, |o| if o.timed_out { tr!("超时") } else { last_line(&o.stdout, &o.stderr) });
+                                log(&format!("pnputil could not delete {} ({}): {why}", d.inf, d.original));
+                                refused = why;
+                            }
                         }
+                    }
+                    if r.skipped > 0 {
+                        step_failed = r.deleted == 0;
+                        r.message = if step_failed {
+                            tr!("{n} 个旧驱动包都没删掉：{why}", n = r.skipped, why = refused)
+                        } else {
+                            tr!("释放了 {size}，另有 {n} 个旧驱动包没删掉：{why}", size = fmt_size(r.freed), n = r.skipped, why = refused)
+                        };
                     }
                 }
                 Err(e) => {
@@ -696,6 +714,12 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
         results.push(r);
     }
     results
+}
+
+/// The last line a program wrote, where pnputil says why it refused.
+fn last_line(stdout: &str, stderr: &str) -> String {
+    let last = |s: &str| s.lines().map(str::trim).rfind(|l| !l.is_empty()).map(str::to_string);
+    last(stdout).or_else(|| last(stderr)).unwrap_or_else(|| "pnputil".into())
 }
 
 #[cfg(test)]

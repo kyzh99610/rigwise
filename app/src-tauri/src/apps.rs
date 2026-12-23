@@ -44,6 +44,10 @@ pub struct InstalledApp {
     /// Install folder: InstallLocation, else the uninstaller's or the icon exe's folder ("" = unknown).
     pub dir: String,
     pub key_name: String,
+    /// Windows Installer put it on (the entry's WindowsInstaller = 1). Not told by a "{GUID}" key
+    /// name: WiX Burn bundles (the .NET runtimes) and InstallShield setups have one too.
+    #[serde(skip)]
+    pub msi: bool,
     pub update_id: Option<String>,
     /// The program's own exe (DisplayIcon, unless that is an uninstaller or setup stub), "" if none.
     #[serde(skip)]
@@ -754,6 +758,7 @@ pub fn installed_apps() -> Vec<InstalledApp> {
                 bits,
                 dir,
                 key_name,
+                msi: reg_u32(&k, "WindowsInstaller") == 1,
                 update_id: None,
                 exe,
                 removable,
@@ -818,6 +823,18 @@ fn cols_by_width(line: &str, starts: &[usize]) -> Vec<String> {
     out.into_iter().map(|s| s.trim().to_string()).collect()
 }
 
+/// Whether a line under a table is no row of it: its text goes on across the start of a column, where
+/// a row has the space that winget pads every cell with. A short table's summary reads as a row
+/// otherwise ("1 package(s) have pins that prevent upgrade…" gave "1 pac", id "kage(s)"). Two columns
+/// before the start are looked at too, so a character counted one too wide or narrow drops no row.
+fn runs_across(line: &str, starts: &[usize]) -> bool {
+    let mut cells: Vec<bool> = Vec::new();
+    for ch in line.chars() {
+        cells.extend(std::iter::repeat_n(!ch.is_whitespace(), ch.width().unwrap_or(0)));
+    }
+    starts.iter().any(|&s| s >= 2 && cells.get(s - 2..=s).is_some_and(|c| c.iter().all(|x| *x)))
+}
+
 fn clean_lines(raw: &str) -> Vec<String> {
     // winget draws a spinner with '\r'; keep only what is left after the last one.
     raw.lines()
@@ -866,13 +883,16 @@ fn parse_tables(raw: &str) -> Vec<(bool, Vec<HashMap<String, String>>)> {
             if l.trim().is_empty() || (j + 1 < lines.len() && is_sep(&lines[j + 1])) {
                 break;
             }
+            j += 1;
+            if runs_across(l, &starts) {
+                continue;
+            }
             let c = cols_by_width(l, &starts);
             let mut m = HashMap::new();
             for (k, v) in names.iter().zip(c.into_iter()) {
                 m.insert(k.clone(), v);
             }
             rows.push(m);
-            j += 1;
         }
         last_end = j;
         tables.push((explicit, rows));
@@ -2379,7 +2399,7 @@ const UPDATE_NOT_APPLICABLE: u32 = 0x8A15002B;
 /// install beside the old version, and winget refuses the upgrade.
 fn installer_kind_changed(inst: &InstallerInfo, arp: &InstalledApp) -> bool {
     let base = inst.itype.split(':').next().unwrap_or("");
-    !inst.product_codes.iter().any(|c| c.eq_ignore_ascii_case(&arp.key_name)) && is_guid_key(&arp.key_name) != matches!(base, "msi" | "wix")
+    !inst.product_codes.iter().any(|c| c.eq_ignore_ascii_case(&arp.key_name)) && arp.msi != matches!(base, "msi" | "wix")
 }
 
 fn direct_install_ok(inst: &InstallerInfo, arp: Option<&InstalledApp>) -> Result<(), String> {
@@ -2406,9 +2426,8 @@ fn direct_install_ok(inst: &InstallerInfo, arp: Option<&InstalledApp>) -> Result
     }
     let pc_match = inst.product_codes.iter().any(|c| c.eq_ignore_ascii_case(&arp.key_name));
     if !pc_match {
-        // An installed entry named like "{GUID}" was installed by an MSI; anything else was not.
-        // A download of the other kind would install side by side instead of upgrading.
-        let arp_msi = is_guid_key(&arp.key_name);
+        // A download of the other kind (MSI or not) would install side by side instead of upgrading.
+        let arp_msi = arp.msi;
         let inst_msi = matches!(base_type, "msi" | "wix");
         if arp_msi != inst_msi {
             let t = if inst.itype.is_empty() { tr!("未知") } else { inst.itype.clone() };
@@ -2504,7 +2523,6 @@ fn run_installer(inst: &InstallerInfo, log_dir: &Path) -> InstallRun {
     }
 }
 
-/// "Installer failed with exit code: 5" (winget runs with --output-locale en-US) → 5
 /// The installer's command line for an update, as winget builds it: the silent switches (ours when
 /// the manifest has none), then the manifest's Custom and Upgrade switches.
 fn installer_args(inst: &InstallerInfo, file: &str, base_type: &str, real_type: &str, log_file: &str) -> String {
@@ -2528,10 +2546,25 @@ fn installer_args(inst: &InstallerInfo, file: &str, base_type: &str, real_type: 
     parts.iter().map(|p| p.trim()).collect::<Vec<_>>().join(" ")
 }
 
+/// "Installer failed with exit code: 5" → 5. winget before 1.30 knows no --output-locale and says it
+/// in the Windows display language ("安装程序失败，退出代码为: 5"): then the last line that ends in a
+/// colon and a whole number.
 fn installer_exit_code(out: &str) -> Option<i64> {
-    clean_lines(out).iter().rev().find_map(|l| {
+    let lines = clean_lines(out);
+    let english = lines.iter().rev().find_map(|l| {
         let i = l.find("exit code")?;
         l[i + "exit code".len()..].trim_start_matches([':', ' ']).split_whitespace().next()?.parse().ok()
+    });
+    english.or_else(|| {
+        lines.iter().rev().find_map(|l| {
+            let i = l.rfind([':', '：'])?; // i18n-ignore
+            // a space after a plain colon: "12:30" is no exit code
+            let v = &l[i..];
+            if !v.starts_with('：') && !v.starts_with(": ") { // i18n-ignore
+                return None;
+            }
+            v.trim_start_matches([':', '：']).trim().parse().ok() // i18n-ignore
+        })
     })
 }
 
@@ -2991,7 +3024,7 @@ fn winget_download(args: &[String], item: &str, rep: &Reporter, stop: &dyn Fn() 
     let full = winget_base(&refs);
     let mut tail = String::new();
     // winget may first refresh its own source with a progress bar of its own: count from the
-    // "Downloading <installer URL>" line on
+    // "Downloading <installer URL>" line on (told by the address in another display language)
     let mut installer = false;
     let mut last: Option<(u64, u64)> = None;
     let mut last_pct = -100.0f64;
@@ -3006,7 +3039,7 @@ fn winget_download(args: &[String], item: &str, rep: &Reporter, stop: &dyn Fn() 
             tail.drain(..cut);
         }
         if !installer {
-            match tail.rfind("Downloading ") { // i18n-ignore
+            match tail.rfind("Downloading ").or_else(|| tail.rfind("https://")).or_else(|| tail.rfind("http://")) { // i18n-ignore
                 Some(i) => {
                     tail.drain(..i);
                     installer = true;
@@ -3792,10 +3825,10 @@ pub fn pinned_version(id: &str, version: &str) -> bool {
 fn same_kind_version(u: &AppUpdate, arp: &InstalledApp) -> Option<String> {
     let o = winget(&["show", "--id", &u.id, "-e", "--source", "winget", "--versions"], Duration::from_secs(120)).ok().filter(|o| o.ok())?;
     let versions = versions_listed(&o.stdout);
-    let arp_msi = is_guid_key(&arp.key_name);
+    let arp_msi = arp.msi;
     for v in versions.iter().filter(|v| **v != u.available && version_order(v, &u.installed) == Some(std::cmp::Ordering::Greater)).take(6) {
         let Ok(s) = winget(&["show", "--id", &u.id, "-e", "--source", "winget", "--version", v], Duration::from_secs(120)) else { continue };
-        let Some(t) = s.stdout.lines().find_map(|l| l.trim().strip_prefix("Installer Type:")).map(|t| t.trim().to_ascii_lowercase()) else { continue };
+        let Some(t) = shown_type(&s.stdout) else { continue };
         if matches!(t.as_str(), "msi" | "wix") == arp_msi {
             log(&tr!("{id}：{v} 还是原来那种安装包（{t}），可以直接更新", id = u.id, v = v.clone(), t));
             return Some(v.clone());
@@ -3948,13 +3981,42 @@ pub fn winget_source(id: &str) -> &'static str {
     }
 }
 
+/// The value of a "Label: value" line, whatever the label's language ("版本: 1.2", "版本：1.2").
+fn labelled(l: &str) -> Option<&str> {
+    let i = l.find([':', '：'])?;
+    Some(l[i..].trim_start_matches([':', '：']).trim()).filter(|v| !v.is_empty())
+}
+
+/// The version in `winget show`'s output. winget before 1.30 writes the labels in the Windows
+/// display language: there it is the first labelled line under "Found Name [Id]".
+fn shown_version(out: &str, id: &str) -> Option<String> {
+    let lines = clean_lines(out);
+    if let Some(v) = lines.iter().find_map(|l| l.trim().strip_prefix("Version:")) {
+        return Some(v.trim().to_string());
+    }
+    let tag = format!("[{}]", id.to_ascii_lowercase());
+    let v = lines.iter().skip_while(|l| !l.to_ascii_lowercase().contains(&tag)).skip(1).find(|l| !l.trim().is_empty()).and_then(|l| labelled(l))?;
+    v.starts_with(|c: char| c.is_ascii_digit()).then(|| v.to_string())
+}
+
+/// The installer type in `winget show`'s output, lower case ("inno"); in another display language
+/// (see `shown_version`) the last line whose value is one of winget's type names.
+fn shown_type(out: &str) -> Option<String> {
+    let lines = clean_lines(out);
+    if let Some(t) = lines.iter().find_map(|l| l.trim().strip_prefix("Installer Type:")) {
+        return Some(t.trim().to_ascii_lowercase());
+    }
+    let types = ["msi", "wix", "burn", "inno", "nullsoft", "exe", "msix", "appx", "zip", "portable", "font", "pwa"];
+    lines.iter().rev().filter_map(|l| labelled(l)).map(|v| v.to_ascii_lowercase()).find(|v| types.contains(&v.split_whitespace().next().unwrap_or("")))
+}
+
 /// The newest version a source lists for a package (`winget show`), None when it can't say.
 fn listed_version(id: &str) -> Option<String> {
     let o = winget(&["show", "--id", id, "-e", "--source", winget_source(id)], Duration::from_secs(120)).ok()?;
     if !o.ok() {
         return None;
     }
-    let v = o.stdout.lines().find_map(|l| l.trim().strip_prefix("Version:"))?.trim().to_string();
+    let v = shown_version(&o.stdout, id)?;
     (!v.is_empty() && !v.eq_ignore_ascii_case("unknown")).then_some(v)
 }
 
@@ -5025,6 +5087,44 @@ mod tests {
         assert!(!t[0].1[0].contains_key("Available"));
     }
 
+    /// winget's summary under a short table is no row of it, and rows with wide characters still are.
+    #[test]
+    fn a_summary_line_is_no_update() {
+        let ups = |out: &str| upgrade_rows(out).0.into_iter().map(|u| u.id).collect::<Vec<_>>();
+        let out = "Name Id      Version Available Source\r\n-------------------------------------\r\nGit  Git.Git 2.56.0  2.56.1    winget\r\n1 package(s) have pins that prevent upgrade. Use the 'winget pin' command to view and edit pins.\r\n";
+        assert_eq!(ups(out), ["Git.Git"]);
+        let zh = "名称 ID      版本   可用\r\n---------------------------\r\nGit  Git.Git 2.56.0 2.56.1\r\n微信 T.WeChat 4.0 4.1\r\n1 个包的 pin 需要先删除才能升级。\r\n"; // i18n-ignore
+        assert_eq!(ups(zh)[0], "Git.Git");
+        assert!(ups(zh).iter().all(|id| id.contains('.') && !id.contains(' ')), "{:?}", ups(zh));
+        assert!(!runs_across("微信   Tencent.WeChat 4.0.1  4.1.2", &[0, 7, 22, 29]));
+        // a character counted one too wide or too narrow
+        assert!(!runs_across("Foo  Bar.Baz 1.0", &[0, 4, 12]) && !runs_across("Foo Bar.Baz 1.0", &[0, 5, 13]));
+    }
+
+    /// The texts of winget before 1.30 on a Chinese Windows (its own resource files, 1.29.290).
+    #[test]
+    fn winget_in_the_display_language() {
+        assert_eq!(installer_exit_code("正在启动程序包安装...\r\n安装程序失败，退出代码为: 5\r\n"), Some(5));
+        assert_eq!(installer_exit_code("安装程序失败，退出代码为：1603\r\n"), Some(1603));
+        assert_eq!(installer_exit_code("Installer failed with exit code: 6\r\n12:30\r\nx: 7"), Some(6));
+        assert_eq!(installer_exit_code("Started at 12:30\r\nhttps://example.com:443\r\n"), None);
+        let show = "已找到 Git [Git.Git]\r\n版本: 2.56.1\r\n发布者: The Git Development Community\r\n主页: https://gitforwindows.org/\r\n安装程序:\r\n  安装程序类型： inno\r\n  安装程序 URL： https://github.com/x.exe\r\n";
+        assert_eq!((shown_version(show, "Git.Git"), shown_type(show)), (Some("2.56.1".into()), Some("inno".into())));
+        let en = "Found Git [Git.Git]\r\nVersion: 2.56.1\r\nInstaller:\r\n  Installer Type: inno\r\n";
+        assert_eq!((shown_version(en, "Git.Git"), shown_type(en)), (Some("2.56.1".into()), Some("inno".into())));
+        assert_eq!((shown_version("", "Git.Git"), shown_type("")), (None, None));
+    }
+
+    /// A WiX Burn bundle's entry is named "{GUID}" too, and a new bundle has a new one.
+    #[test]
+    fn burn_over_burn_is_the_same_kind() {
+        let inst = |t: &str| InstallerInfo { itype: t.into(), ..Default::default() };
+        let burn = InstalledApp { msi: false, ..arp("{A1B2C3D4-0000-0000-0000-000000000000}", "machine") };
+        assert!(!installer_kind_changed(&inst("burn"), &burn) && installer_kind_changed(&inst("wix"), &burn));
+        let msi = InstalledApp { msi: true, ..burn };
+        assert!(installer_kind_changed(&inst("burn"), &msi) && !installer_kind_changed(&inst("msi"), &msi));
+    }
+
     /// App Installer before 1.30 prints its tables in the Windows display language. Whole lists of
     /// updates were dropped, and the page said that everything was up to date.
     #[test]
@@ -5202,6 +5302,7 @@ mod tests {
             bits: 0,
             dir: String::new(),
             key_name: key.into(),
+            msi: is_guid_key(key),
             update_id: None,
             exe: String::new(),
             removable: true,

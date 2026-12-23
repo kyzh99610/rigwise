@@ -104,10 +104,11 @@ pub(crate) fn amd_friendly_text(edition: &str, ver: &str) -> String {
 
 /// NVIDIA Windows driver version 32.0.16.2147 -> 621.47. Windows drops the leading zeros of the
 /// last field (601.23 shows up as 32.0.16.123), so that field is padded back to 4 digits before
-/// taking the last 5 digits of field 3 + field 4.
+/// taking the last 5 digits of field 3 + field 4. None for a card on Microsoft's basic display
+/// driver, whose version is the Windows build (10.0.26100.9818 read as "98.18").
 pub fn nvidia_friendly(ver: &str) -> Option<String> {
     let parts: Vec<&str> = ver.trim().split('.').map(|p| p.trim()).collect();
-    if parts.len() != 4 || parts.iter().any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) || parts[3].len() > 4 {
+    if parts.len() != 4 || parts.iter().any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) || parts[3].len() > 4 || (parts[0] == "10" && parts[1] == "0") {
         return None;
     }
     let digits = format!("{}{:0>4}", parts[2], parts[3]);
@@ -730,12 +731,20 @@ pub fn os_build() -> String {
 
 // ------------------------------------------------------------------ restart detection
 
-fn boot_id() -> String {
-    wmi()
-        .ok()
-        .and_then(|w| wmi_rows(&w, "SELECT LastBootUpTime FROM Win32_OperatingSystem").into_iter().next())
-        .map(|r| var_str(r.get("LastBootUpTime")))
-        .unwrap_or_default()
+/// When Windows started (Unix seconds) and how long ago that was (seconds). Not WMI's
+/// LastBootUpTime: that is local time, so a time-zone or daylight-saving change looked like a
+/// restart, and so did one failed query.
+fn boot_now() -> (i64, i64) {
+    let up = (unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000) as i64;
+    (chrono::Utc::now().timestamp() - up, up)
+}
+
+/// Whether a mark's first line ("boot=<Unix seconds> up=<seconds>", as `boot_now` gave them) is from
+/// this run of Windows. The clock may have been corrected a little meanwhile. None for another form.
+fn marked_since_boot(line: &str, now: (i64, i64)) -> Option<bool> {
+    let field = |k: &str| line.split_whitespace().find_map(|w| w.strip_prefix(k)?.parse::<i64>().ok());
+    let (boot, up) = (field("boot=")?, field("up=")?);
+    Some((now.0 - boot).abs() <= 120 && now.1 >= up)
 }
 
 fn flag_file() -> std::path::PathBuf {
@@ -744,7 +753,7 @@ fn flag_file() -> std::path::PathBuf {
 
 /// Remember that something we installed needs a restart (cleared automatically after the next boot).
 pub fn mark_reboot_needed(reason: &str) {
-    let _ = crate::util::write_atomic(&flag_file(), format!("{}\n{}", boot_id(), reason));
+    let _ = crate::util::write_atomic(&flag_file(), format!("boot={} up={}\n{}", boot_now().0, boot_now().1, reason));
     log(&tr!("需要重启：{reason}", reason));
 }
 
@@ -765,8 +774,9 @@ pub fn reboot_pending() -> bool {
         return true;
     }
     if let Ok(txt) = fs::read_to_string(flag_file()) {
-        let saved = txt.lines().next().unwrap_or("").trim().to_string();
-        if !saved.is_empty() && saved == boot_id() {
+        // a mark of 0.8.27 or older holds WMI's start time: the file's own time tells as much
+        let written = || fs::metadata(flag_file()).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
+        if marked_since_boot(txt.lines().next().unwrap_or(""), boot_now()).unwrap_or_else(|| written().is_none_or(|t| t >= boot_now().0)) {
             return true;
         }
         let _ = fs::remove_file(flag_file()); // we have rebooted since then
@@ -1149,6 +1159,16 @@ mod tests {
         assert_eq!(twin_order(&names, &[None, Some(3), Some(9)]), [2, 0, 1]);
     }
     #[test]
+    fn a_restart_mark_holds_until_windows_starts_again() {
+        let same = |now| marked_since_boot("boot=1000000 up=300", now);
+        assert_eq!(same((1_000_000, 300)), Some(true));
+        assert_eq!(same((1_000_045, 9000)), Some(true)); // the clock was corrected a little
+        assert_eq!(same((1_000_400, 60)), Some(false)); // restarted
+        assert_eq!(same((1_000_100, 200)), Some(false)); // restarted right after it was marked
+        assert_eq!(marked_since_boot("20261223081500.500000+480", (1, 1)), None);
+    }
+
+    #[test]
     fn nvidia_versions() {
         assert_eq!(nvidia_friendly("32.0.15.6094").as_deref(), Some("560.94"));
         assert_eq!(nvidia_friendly("32.0.16.123").as_deref(), Some("601.23"));
@@ -1159,6 +1179,7 @@ mod tests {
         assert_eq!(nvidia_friendly("27.21.14.5671").as_deref(), Some("456.71"));
         assert_eq!(nvidia_friendly("32.0.16.12345"), None);
         assert_eq!(nvidia_friendly("1.2.3"), None);
+        assert_eq!(nvidia_friendly("10.0.26100.9818"), None); // Microsoft's basic display driver
         assert_eq!(nvidia_friendly(""), None);
     }
 }

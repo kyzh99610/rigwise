@@ -74,3 +74,7 @@ export const tk = (s: string) => s;
 /** Number formatting in the current language. */
 export const num = (v: number, digits = 0) =>
   v.toLocaleString(lang, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+
+/** A count for `t()`: shown like `num`, while the plural form still goes by the number itself
+ *  ("964 123" and "1.000" are no numbers, or the wrong ones, when read back). */
+export const count = (v: number) => ({ valueOf: () => v, toString: () => num(v) });
