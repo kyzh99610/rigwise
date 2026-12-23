@@ -470,7 +470,7 @@ fn newer_for(d: &PcDev, offer: &str, mask: &str, pkg_date: &str) -> bool {
 /// Windows' own stand-in for a graphics card without a driver (Microsoft Basic Display Adapter):
 /// its version is the Windows build, "10.0.26100.1", whose last parts look newer than any Intel
 /// build ("32.0.101.7095").
-fn basic_display(version: &str) -> bool {
+pub(crate) fn basic_display(version: &str) -> bool {
     version.starts_with("10.0.")
 }
 

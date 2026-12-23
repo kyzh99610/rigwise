@@ -537,9 +537,19 @@ fn record(snap: &Snapshot, now: u64) {
     for r in snap.readings.iter().filter(|r| kept(&r.key) && r.value.is_finite()) {
         let v = ((r.value * 100.0).round() / 100.0) as f32;
         let s = h.entry(r.key.clone()).or_default();
-        // the clock was set back: its old times lie ahead, and nothing would be kept until then
+        // the clock was set back: what lies ahead of it now goes, or nothing would be kept until then.
+        // The rest stays: Windows' time sync sets the clock back by a few seconds now and then
+        // (13900KS: 8 s, 4 s, 3 s and 5 s in six weeks), which emptied the 24-hour curves
         if s.fine.back().is_some_and(|(t, _)| *t > now + 2) {
-            *s = Default::default();
+            while s.fine.back().is_some_and(|(t, _)| *t >= now) {
+                s.fine.pop_back();
+            }
+            while s.coarse.back().is_some_and(|(m, _, _)| *m >= minute) {
+                s.coarse.pop_back();
+            }
+            if s.acc.is_some_and(|(m, ..)| m > minute) {
+                s.acc = None;
+            }
         }
         if s.fine.back().is_some_and(|(t, _)| *t >= now) {
             continue;
@@ -2416,6 +2426,18 @@ mod tests {
         // ten minutes later the 1-second values are gone, the minutes stay
         let h = history_at(t0 + 61 + 700, 60, &[]);
         assert!(!h.avg.contains_key("cpu_pwr"));
+        // the clock set back five seconds by a time sync: only those seconds are measured again
+        for i in 0..90 {
+            record(&snap(20.0), t0 + 1000 + i);
+        }
+        for i in 85..100 {
+            record(&snap(30.0), t0 + 1000 + i);
+        }
+        let h = history_at(t0 + 1099, 100, &[]);
+        assert_eq!(h.avg["cpu_pwr"].iter().filter(|v| **v == Some(20.0)).count(), 85);
+        assert_eq!(h.avg["cpu_pwr"].iter().filter(|v| **v == Some(30.0)).count(), 15);
+        let h = history_at(t0 + 1099, 3600, &[]);
+        assert_eq!(h.avg["cpu_pwr"].iter().flatten().count(), 5); // minutes 0, 1, 16, 17 and 18
         // the clock set back six hours: the curves go on from there
         let back = t0 - 6 * 3600;
         record(&snap(50.0), back);

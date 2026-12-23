@@ -161,17 +161,28 @@ pub fn rated(m: &Module) -> (u32, Option<u32>, bool) {
     }
 }
 
-/// Rated speed, CL, whether the part numbers say so, of a set of sticks: the slowest one's, since
-/// all of them run at one speed. Sticks whose part number says nothing count only when none does.
+/// Rated speed, CL, whether the part numbers say so, of a set of sticks: the slowest one's (of equal
+/// ones the looser timings), since all of them run at one speed. A stick whose part number says
+/// nothing (most plain JEDEC ones: Samsung M378A1K43CB2-CTD) counts with what SMBIOS says, and the
+/// set's rating is then no longer the part numbers' word: a DDR4-2666 stick beside a 3600 XMP one
+/// is no reason to switch XMP on.
 fn rated_set(mods: &[Module]) -> Option<(u32, Option<u32>, bool)> {
     let all: Vec<_> = mods.iter().map(rated).filter(|r| r.0 > 0).collect();
-    let known = all.iter().any(|r| r.2);
-    all.into_iter().filter(|r| r.2 == known).min_by_key(|r| r.0)
+    let known = all.iter().all(|r| r.2);
+    all.into_iter().min_by_key(|r| (r.0, std::cmp::Reverse(r.1))).map(|(s, cl, _)| (s, cl, known))
 }
 
-/// The same from the SPDs: each stick's fastest XMP / EXPO profile, then the slowest stick's.
+/// The same from the SPDs: each stick's fastest XMP / EXPO profile, then the slowest stick's. None
+/// (then `rated_set` decides) unless every stick was read and has a profile: one without may be a
+/// plain JEDEC stick, or its second page couldn't be read, and its JEDEC speed would then rate a
+/// DDR4-3600 kit at 2666.
 fn spd_rating(h: &HwInfo) -> Option<&crate::spd::Profile> {
-    h.ring0.spd.iter().filter_map(|s| s.profiles.iter().max_by_key(|p| p.speed)).min_by_key(|p| p.speed)
+    let spd = &h.ring0.spd;
+    if spd.len() < h.memory.modules.len() {
+        return None;
+    }
+    let best: Option<Vec<_>> = spd.iter().map(|s| s.profiles.iter().max_by_key(|p| p.speed)).collect();
+    best?.into_iter().min_by_key(|p| (p.speed, std::cmp::Reverse((p.cl, p.rcd, p.rp))))
 }
 
 // ------------------------------------------------------------------ rules
@@ -411,11 +422,12 @@ fn mem_over_cpu(h: &HwInfo) -> Option<(u32, u32)> {
     (cfg > spec + 100).then_some((cfg, spec))
 }
 
-/// (running CL, rated CL) when the live timings run a tighter CAS latency than a rating we trust.
+/// (running CL, rated CL) when the live timings run a tighter CAS latency than a rating we trust
+/// (the same one the tips name).
 fn cl_tighter(h: &HwInfo) -> Option<(u32, u32)> {
-    let (speed, rated) = match h.ring0.spd.iter().flat_map(|s| s.profiles.iter()).max_by_key(|p| p.speed) {
+    let (speed, rated) = match spd_rating(h) {
         Some(p) => (p.speed, p.cl),
-        None => match rated(h.memory.modules.first()?) {
+        None => match rated_set(&h.memory.modules)? {
             (s, Some(cl), true) => (s, cl),
             _ => return None,
         },
@@ -1910,10 +1922,65 @@ mod tests {
                 assert!(t.iter().any(|x| x.id == "38d88195"), "{t:?}");
             }
         }
-        let p = |speed| crate::spd::Profile { speed, cl: 16, ..Default::default() };
+        let p = |speed, cl| crate::spd::Profile { speed, cl, ..Default::default() };
+        let spd = |profiles: Vec<crate::spd::Profile>, jedec| crate::spd::Spd { profiles, jedec: Some(p(jedec, 19)), ..Default::default() };
         let mut h = crate::hw::HwInfo::default();
-        h.ring0.spd = vec![crate::spd::Spd { profiles: vec![p(3600), p(3200)], ..Default::default() }, crate::spd::Spd { profiles: vec![p(3000), p(3200)], ..Default::default() }];
+        h.ring0.spd = vec![spd(vec![p(3600, 16), p(3200, 16)], 2133), spd(vec![p(3000, 16), p(3200, 16)], 2133)];
         assert_eq!(super::spd_rating(&h).map(|p| p.speed), Some(3200));
+        // equal speeds: the looser timings, whichever stick is first
+        for v in [[16, 18], [18, 16]] {
+            h.ring0.spd = v.iter().map(|cl| spd(vec![p(3600, *cl)], 2133)).collect();
+            assert_eq!(super::spd_rating(&h).map(|p| p.cl), Some(18));
+        }
+        // the same with equal CL
+        for v in [[16, 19], [19, 16]] {
+            h.ring0.spd = v.iter().map(|rcd| spd(vec![crate::spd::Profile { rcd: *rcd, rp: *rcd, ..p(3600, 16) }], 2133)).collect();
+            assert_eq!(super::spd_rating(&h).map(|p| p.rcd), Some(19));
+        }
+        // a stick without a profile, or one that wasn't read: no rating from the SPDs
+        h.ring0.spd = vec![spd(vec![p(3600, 16)], 2133), spd(vec![], 2666)];
+        assert!(super::spd_rating(&h).is_none());
+        h.ring0.spd = vec![spd(vec![p(3600, 16)], 2133)];
+        h.memory.modules = vec![m("", 2133), m("", 2133)];
+        assert!(super::spd_rating(&h).is_none());
+    }
+
+    /// A plain DDR4-2666 stick beside a 3600 XMP one, both at 2666: XMP is not "off", in either order.
+    #[test]
+    fn a_plain_stick_beside_an_xmp_one() {
+        let m = |part: &str, speed| crate::hw::Module { kind: "DDR4".into(), part: part.into(), speed, configured: 2666, ..Default::default() };
+        let (plain, xmp) = (m("M378A1K43CB2-CTD", 2666), m("F4-3600C16-8GVK", 3600));
+        let p = |speed, cl| crate::spd::Profile { speed, cl, ..Default::default() };
+        for mods in [[plain.clone(), xmp.clone()], [xmp, plain]] {
+            let mut h = crate::hw::HwInfo::default();
+            h.cpu.vendor = "GenuineIntel".into();
+            h.cpu.name = "12th Gen Intel(R) Core(TM) i5-12400F".into();
+            h.memory.modules = mods.to_vec();
+            for spds in [false, true] {
+                if spds {
+                    h.ring0.spd = mods.iter().map(|x| crate::spd::Spd { profiles: if x.part.starts_with("F4") { vec![p(3600, 16)] } else { vec![] }, jedec: Some(p(if x.part.starts_with("F4") { 2133 } else { 2666 }, 19)), ..Default::default() }).collect();
+                }
+                let t = super::tips(&h, false);
+                assert!(!t.iter().any(|x| ["3c72adcd", "6b0f2a94", "f03bcdf5"].contains(&x.id.as_str())), "{t:?}");
+            }
+        }
+    }
+
+    /// A DDR4-3600 kit with XMP on, one stick's profiles unread (the bus was busy): it runs at its
+    /// rating, not above it. With XMP off that is still said.
+    #[test]
+    fn a_half_read_spd_does_not_change_the_rating() {
+        let p = |speed, cl| crate::spd::Profile { speed, cl, ..Default::default() };
+        for (configured, off) in [(3600, false), (2133, true)] {
+            let mut h = crate::hw::HwInfo::default();
+            h.cpu.vendor = "GenuineIntel".into();
+            h.cpu.name = "12th Gen Intel(R) Core(TM) i5-12400F".into();
+            h.memory.modules = vec![crate::hw::Module { kind: "DDR4".into(), part: "F4-3600C16-8GVK".into(), speed: 2133, configured, ..Default::default() }; 2];
+            h.ring0.spd = [vec![p(3600, 16)], vec![]].map(|profiles| crate::spd::Spd { profiles, jedec: Some(p(2133, 15)), ..Default::default() }).to_vec();
+            let t = super::tips(&h, false);
+            assert!(!t.iter().any(|x| x.id == "f03bcdf5"), "{t:?}");
+            assert_eq!(t.iter().any(|x| x.id == "3c72adcd"), off, "{t:?}");
+        }
     }
 
     #[test]

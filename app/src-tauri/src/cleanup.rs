@@ -413,6 +413,42 @@ fn recycle_bin_size() -> (u64, u64) {
     (0, 0)
 }
 
+/// The deleted files and folders in one user's Recycle Bin folder ("$R…") that still have their
+/// record ("$I…" with the same rest of the name).
+fn recycled_in(dir: &Path) -> Vec<PathBuf> {
+    let names: HashSet<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    names.iter().filter(|n| n.strip_prefix("$R").is_some_and(|rest| names.contains(&format!("$I{rest}")))).map(|n| dir.join(n)).collect()
+}
+
+/// The same for the signed-in user on every fixed drive.
+fn recycled_items() -> Vec<PathBuf> {
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    let sid = crate::startup::current_sid();
+    if sid.is_empty() {
+        return vec![];
+    }
+    let mask = unsafe { GetLogicalDrives() };
+    ('A'..='Z')
+        .enumerate()
+        .filter(|(i, _)| mask & (1 << i) != 0)
+        .map(|(_, c)| format!("{c}:\\"))
+        .filter(|root| unsafe { GetDriveTypeW(&windows::core::HSTRING::from(root.as_str())) } == 3) // DRIVE_FIXED
+        .flat_map(|root| recycled_in(&Path::new(&root).join("$Recycle.Bin").join(&sid)))
+        .collect()
+}
+
+/// How much of `items` is still on the disk: (bytes, number of items).
+fn still_there(items: &[PathBuf]) -> (u64, u64) {
+    let (mut size, mut n) = (0, 0);
+    for p in items {
+        if let Ok(m) = std::fs::symlink_metadata(p) {
+            size += if m.is_dir() { util::dir_size(p).0 } else { m.len() };
+            n += 1;
+        }
+    }
+    (size, n)
+}
+
 /// Third-party driver packages in the Driver Store that have a newer version and are not in use.
 pub fn old_drivers() -> Result<Vec<OldDriver>, String> {
     if !util::is_admin() {
@@ -654,8 +690,14 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
             use windows::Win32::UI::Shell::{SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND};
             r.name = tr!("回收站");
             let (size, n) = recycle_bin_size();
+            let items = recycled_items();
             let ok = unsafe { SHEmptyRecycleBinW(None, PCWSTR::null(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND).is_ok() };
-            let (size_left, left) = if ok { (0, 0) } else { recycle_bin_size() };
+            // A file in use stays on the disk, but Windows drops its record (after Cancel in its own
+            // "File In Use" window) and counts the bin as empty from then on, so its count alone
+            // reported that file's size as freed (13900KS, 2026-12-23).
+            let (size_kept, kept) = still_there(&items);
+            let (size_seen, seen) = if ok { (0, 0) } else { recycle_bin_size() };
+            let (size_left, left) = (size_kept.max(size_seen), kept.max(seen));
             r.freed = size.saturating_sub(size_left);
             r.deleted = n.saturating_sub(left);
             if left > 0 {
@@ -724,6 +766,28 @@ fn last_line(stdout: &str, stderr: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// What is in the bin has its record beside it; what a clean couldn't delete still counts, also
+    /// when Windows dropped the record.
+    #[test]
+    fn what_stays_in_the_bin_counts() {
+        let d = std::env::temp_dir().join(format!("rwbin{}", std::process::id()));
+        std::fs::create_dir_all(d.join("$RDIR")).unwrap();
+        for (f, n) in [("$RAAA.txt", 10), ("$IAAA.txt", 1), ("$RDIR\\x.bin", 5), ("$IDIR", 1), ("$ROLD.txt", 100), ("desktop.ini", 3)] {
+            std::fs::write(d.join(f), vec![0u8; n]).unwrap();
+        }
+        let mut items = super::recycled_in(&d);
+        items.sort();
+        assert_eq!(items, [d.join("$RAAA.txt"), d.join("$RDIR")]);
+        assert_eq!(super::still_there(&items), (15, 2));
+        for f in ["$RAAA.txt", "$IAAA.txt", "$IDIR"] {
+            std::fs::remove_file(d.join(f)).unwrap();
+        }
+        assert_eq!(super::still_there(&items), (5, 1));
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(super::still_there(&items), (0, 0));
+        assert!(super::recycled_in(&d).is_empty());
+    }
 
     /// A moved %TEMP%: neither counted nor reported as cleaned.
     #[test]

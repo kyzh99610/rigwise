@@ -623,6 +623,10 @@ pub fn mobile_cpu(name: &str, socket: &str) -> bool {
         return true;
     }
     let n = name.to_uppercase();
+    // servers' "P" means one socket, not a laptop: EPYC 4565P is Granite Ridge in socket AM5
+    if n.contains("EPYC") {
+        return false;
+    }
     // the 400G series is the desktop one of "Ryzen AI": Ryzen AI 7 450G / 450GE, socket AM5
     let desktop_g = |w: &str| w.strip_suffix("GE").or_else(|| w.strip_suffix('G')).is_some_and(|d| d.len() == 3 && d.bytes().all(|b| b.is_ascii_digit()));
     if n.contains("RYZEN AI") && n.split_whitespace().any(desktop_g) {
@@ -2904,6 +2908,7 @@ mod tests {
             ("Intel(R) Core(TM) Ultra 9 285K", "LGA1851"),
             ("Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz", "Socket 0"),
             ("AMD Ryzen 9 7950X3D 16-Core Processor", "AM5"),
+            ("AMD EPYC 4565P 16-Core Processor", "AM5"),
             ("AMD Ryzen 7 8700G w/ Radeon 780M Graphics", "AM5"),
             ("AMD Ryzen 5 5600G with Radeon Graphics", "AM4"),
             ("AMD Ryzen 5 PRO 5650GE with Radeon Graphics", "AM4"),

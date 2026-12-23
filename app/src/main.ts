@@ -203,7 +203,7 @@ const S = {
   // made against an older scan's Windows Update offers is dropped and asked again
   drvGen: 0, catAgain: false,
   // scans asked for after an install while an older one still ran
-  appsAgain: false, drvAgain: false, leftAgain: false, wuAgain: false,
+  appsAgain: false, drvAgain: false, leftAgain: false, wuAgain: false, disksAgain: false,
 
   wuHist: null as WuHistory | null, wuHealth: null as Check[] | null, wuLoading: false, wuErr: "",
   wuSel: new Set<string>(), wuStatus: {} as Record<string, Status>, wuResults: [] as ItemResult[], wuNote: "",
@@ -510,7 +510,7 @@ async function installVendorTool(tool: string) {
     toast(errText(e), "bad");
   } finally {
     await endJob();
-    void scanDrivers();
+    void scanDrivers(true);
   }
 }
 
@@ -1047,18 +1047,22 @@ async function scanWu(after = false) {
   }
 }
 
-async function scanDisks() {
-  if (S.disksLoading) return; // one scan at a time: an older answer must not overwrite a newer one
+async function scanDisks(after = false) {
+  // one scan at a time: an older answer must not overwrite a newer one
+  if (S.disksLoading) { S.disksAgain ||= after; return; }
   S.disksLoading = true;
   S.disksErr = "";
   render();
   try {
-    S.disks = await invoke<DiskScan>("scan_disks");
+    const d = await invoke<DiskScan>("scan_disks");
+    if (S.disksAgain) return;
+    S.disks = d;
   } catch (e) {
     S.disksErr = errText(e);
   } finally {
     S.disksLoading = false;
-    render();
+    if (S.disksAgain) { S.disksAgain = false; void scanDisks(); }
+    else render();
   }
 }
 
@@ -1957,7 +1961,8 @@ async function catalogInstall(kb: string, title: string) {
   S.fixStatus = {};
   showFixResult(t("从微软目录安装 {kb}", { kb }), out);
   await refreshReboot();
-  void scanWu();
+  void scanWu(true);
+  void scanDrivers(true); // it holds the list of updates on offer
   refreshJunk();
 }
 
@@ -1989,7 +1994,7 @@ async function wuAction(action: string) {
   } finally {
     await endJob();
     S.fixStatus = {};
-    void scanWu();
+    void scanWu(true);
   }
 }
 
@@ -2059,7 +2064,7 @@ async function installSmartctl() {
     toast(errText(e), "bad");
   } finally {
     await endJob();
-    void scanDisks();
+    void scanDisks(true);
   }
 }
 
@@ -2521,7 +2526,7 @@ function pageHome() {
   <div class="cards">
     ${cardOr(S.appsErr, "apps", t("软件更新"), S.apps && !appsFailed ? String(appCount()) : "—", S.apps ? (appsFailed ? t("点进去看详情") : appCount() ? t("个软件有官方新版") : t("所有软件都是最新")) : notScanned, S.appsLoading, appCount() === 0 && !appsFailed)}
     ${cardOr(S.drvErr, "drivers", t("驱动更新"), S.drv ? String(drvCount()) : "—", drvLabel, S.drvLoading || (S.catLoading && !drvCount()), drvCount() === 0 && !catIncomplete() && !drvMissing().length)}
-    ${cardOr(S.drvErr, "winupdate", t("Windows 更新"), S.drv ? (S.drv.wu_error ? "!" : String(wuCount())) : "—", wuLabel, S.drvLoading, !S.drv?.wu_error && !S.wuErr && wuCount() === 0 && failCount() === 0 && !S.drv?.pending_restart?.length)}
+    ${cardOr(S.drvErr, "winupdate", t("Windows 更新"), S.drv ? (S.drv.wu_error ? "!" : String(wuCount())) : "—", wuLabel, S.drvLoading, !S.drv?.wu_error && !S.drv?.wu_partial && !S.wuErr && wuCount() === 0 && failCount() === 0 && !S.drv?.pending_restart?.length)}
     ${cardOr(H.hwErr, "hardware", t("硬件检查"), H.tips ? String(warns.length) : "—", H.tips ? (warns.length ? t("条建议处理") : t("没有发现问题")) : notScanned, H.hwLoading, warns.length === 0)}
     ${cardOr(S.disksErr, "disks", t("硬盘健康"), diskNum, diskLabel, S.disksLoading, !diskBad() && !diskWarn() && !diskUnknown() && !diskNone())}
     ${cardOr(S.junkErr, "junk", t("垃圾清理"), S.junk ? fmtSize(junkTotal()) : "—", S.junk ? (junkTotal() > 0 ? t("可以安全清理") : junkUnknown() ? t("{n} 项要管理员权限才能统计", { n: junkUnknown() }) : t("没有要清理的")) : notScanned, S.junkLoading, junkTotal() < 100 * 1048576 && !junkUnknown())}
@@ -2953,7 +2958,7 @@ async function installFromCard(id: string, name: string, from: string, src: stri
     toast(errText(e), "bad");
   } finally {
     await endJob();
-    void (disk ? scanDisks() : scanDrivers());
+    void (disk ? scanDisks(true) : scanDrivers(true));
   }
 }
 
@@ -3202,7 +3207,7 @@ function biosHtml(): string {
     h += `<div class="note ok" style="margin-top:10px">✔ ${esc(t("和微软更新目录里最新的 BIOS 一致：{model} {version}（{date}）。{why}", { model: cf.model || cf.title, version: cf.version, date: cf.date, why: cf.why }))}</div>`;
   else if (S.catLoading || S.drvLoading) h += `<div class="meta" style="margin-top:10px">${esc(t("正在查微软更新目录里有没有这台电脑的 BIOS…"))}</div>`;
   // a laptop's or brand PC's BIOS may well be there: say so only when both were really looked up
-  else if (pcMaker && (S.drv?.wu_error || catIncomplete()))
+  else if (pcMaker && (S.drv?.wu_error || S.drv?.wu_partial || catIncomplete()))
     h += `<div class="note warn" style="margin-top:10px">${esc(t("Windows 更新或微软更新目录这次没查成，不知道里面有没有这台电脑的新 BIOS。可以稍后重新扫描，或到整机厂商官网看，日期比 {date} 新的就是新版。", { date: f.date || b.bios_date }))}${st?.note ? `<br>${esc(st.note)}` : ""}</div>`;
   else
     h += `<div class="note info" style="margin-top:10px">${esc(
@@ -3406,9 +3411,9 @@ function pageWinUpdate() {
   h += `<h2>${esc(t("可以安装的更新"))}</h2>`;
   if (!d) h += S.drvLoading ? loadingBlock(t("正在向 Windows 更新查询…")) : "";
   else if (d.wu_error) h += `<div class="note warn"><div class="toolbar" style="margin:0"><div class="grow">${esc(d.wu_error)}</div>${wuRecheck}</div></div>`;
-  else if (d.wu_partial && !d.system_updates.length) h += `<div class="note warn"><div class="toolbar" style="margin:0"><div class="grow">${esc(wuPartial())}</div>${wuRecheck}</div></div>`;
+  else if (d.wu_partial && !d.system_updates.length && !d.pending_restart?.length) h += `<div class="note warn"><div class="toolbar" style="margin:0"><div class="grow">${esc(wuPartial())}</div>${wuRecheck}</div></div>`;
   else if (!d.system_updates.length && d.pending_restart?.length)
-    h += `<div class="panel"><div class="toolbar" style="margin:0"><div class="grow"><b>${esc(t("没有新的更新要装，但有 {n} 个已经装好的更新要重启电脑后才生效", { n: d.pending_restart.length }))}</b>
+    h += `${d.wu_partial ? `<div class="note warn">${esc(wuPartial())}</div>` : ""}<div class="panel"><div class="toolbar" style="margin:0"><div class="grow"><b>${esc(d.wu_partial ? t("有 {n} 个已经装好的更新要重启电脑后才生效", { n: d.pending_restart.length }) : t("没有新的更新要装，但有 {n} 个已经装好的更新要重启电脑后才生效", { n: d.pending_restart.length }))}</b>
       <ul class="meta" style="margin:6px 0 0 18px">${d.pending_restart.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>
       ${wuRecheck}<button class="btn primary" data-act="reboot">${esc(t("重启电脑"))}</button></div></div>`;
   else if (!d.system_updates.length)
@@ -5815,7 +5820,7 @@ function stressLive() {
   let body = "";
   if (s.kind === "cpu" && s.workers.length) {
     body = `<div class="tiles">${s.workers.map((w) => `<div class="tile ${w.errors ? "bad" : ""}"><span class="muted small">CPU ${w.id}${w.kind ? ` · ${esc(w.kind === "P" ? t("性能核") : t("能效核"))}` : ""}</span>
-      <b>${w.mhz ? `${fx(w.mhz)} MHz` : "—"}</b><span class="small ${w.errors ? "bad-text" : "muted"}">${esc(w.errors ? t("{n} 次错误", { n: w.errors }) : t("{n} 轮正确", { n: fx(w.iters) }))}</span>
+      <b>${w.mhz ? `${fx(w.mhz)} MHz` : "—"}</b><span class="small ${w.errors ? "bad-text" : "muted"}">${esc(w.errors ? t("{n} 次错误", { n: w.errors }) : t("{n} 轮正确", { n: count(w.iters) }))}</span>
       ${w.mhz_min ? `<span class="muted small">${esc(t("最低 {v}", { v: fx(w.mhz_min) }))}</span>` : ""}</div>`).join("")}</div>
       <p class="muted small">${esc(t("每个格子是一个线程：上面是满载时实测的频率，“最低”可以看出是否因为过热或功耗墙降过频。"))}</p>`;
   }

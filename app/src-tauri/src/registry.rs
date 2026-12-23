@@ -143,6 +143,14 @@ pub(crate) fn program_of(cmd: &str) -> Option<String> {
     (!c.is_empty()).then(|| c.swap_remove(there.unwrap_or(0)))
 }
 
+/// The programs Windows tries before the one `program_of` names, when the path has no quotes.
+pub(crate) fn tried_before(cmd: &str) -> Vec<String> {
+    let mut c = programs_of(cmd);
+    let there = c.iter().position(|p| Path::new(p).is_file()).unwrap_or(0);
+    c.truncate(there);
+    c
+}
+
 /// Where the program's name may end in a command line. Without quotes that isn't certain:
 /// `C:\Program Files\Node.js Tools\tray.exe -min` may run `C:\Program Files\Node.js` or the
 /// `tray.exe`, and Windows tries one after the other. Shortest first, none past a character no
@@ -163,9 +171,10 @@ fn program_ends(c: &str) -> Vec<usize> {
     }
     ends.sort_unstable();
     ends.dedup();
-    // past `stop` only when nothing before it fits
+    // past `stop` only when nothing before it fits; more than a few is no real command, and each one
+    // becomes a copy of the text (a 1 MB value of "a.exe " repeated would have needed 21 GB)
     let within = ends.iter().filter(|e| **e <= stop).count();
-    ends.truncate(within.max(1));
+    ends.truncate(within.clamp(1, 8));
     ends
 }
 
@@ -958,6 +967,8 @@ pub fn restore(name: &str) -> Result<String, String> {
     let elevated = own_rights && util::is_admin();
     // a key held back because of its program's folder
     let mut held = false;
+    // what Windows said to the first import that failed
+    let mut why = String::new();
     for f in &files {
         let fs_ = f.to_string_lossy().to_string();
         // a service the elevated app imports runs its ImagePath as SYSTEM, and HKLM's COM servers,
@@ -998,7 +1009,14 @@ pub fn restore(name: &str) -> Result<String, String> {
                 ok += 1;
                 services |= crate::leftovers::programs_in_reg(f).iter().any(|p| p.kind == "service");
             }
-            _ => bad += 1,
+            o => {
+                bad += 1;
+                let said = o.map_or_else(|e| e, |o| format!("{} {}", o.stdout.trim(), o.stderr.trim()).trim().to_string());
+                log(&format!("reg import {fs_}: {said}"));
+                if why.is_empty() {
+                    why = said;
+                }
+            }
         }
     }
     // scheduled tasks the 卸载残留 cleanup exported before deleting them (leftovers.rs)
@@ -1011,23 +1029,28 @@ pub fn restore(name: &str) -> Result<String, String> {
         notes.push(tr!("如果那个文件夹在回收站里，先把它还原回去，再在这里还原一次。"));
     }
     log(&tr!("注册表还原 {name}：成功 {ok}，失败 {bad}", name, ok, bad));
-    // Windows' service manager reads the Services key only when Windows starts
-    let restart = tr!("还原的服务要重启电脑后才会出现，重启前没法启动它。");
-    if services && bad > 0 {
-        notes.push(restart.clone());
-    }
     for n in &notes {
         log(n);
     }
+    // Windows' service manager reads the Services key only when Windows starts
+    let restart = tr!("还原的服务要重启电脑后才会出现，重启前没法启动它。");
+    let with_restart = |text: String| if services { tr!("{done}。{note}", done = text, note = restart) } else { text };
     if bad == 0 {
-        let done = tr!("已还原 {n} 项", n = backup_rows(&dir).unwrap_or(ok));
-        Ok(if services { tr!("{done}。{note}", done, note = restart) } else { done })
+        Ok(with_restart(tr!("已还原 {n} 项", n = backup_rows(&dir).unwrap_or(ok))))
     } else if !notes.is_empty() {
+        // the reasons first, then what holds for the services that did come back
+        if services {
+            notes.push(restart.clone());
+        }
         Err(tr!("还原了 {ok} 项，{bad} 项没有还原。{notes}", ok, bad, notes = notes.join(" ")))
     } else if !own_rights {
-        Err(tr!("还原了 {ok} 项，{bad} 项失败：这个备份放在普通程序也能改的文件夹里（旧版本或普通权限时做的），为了安全只用普通权限还原，HKLM 的项还原不了", ok, bad))
+        Err(with_restart(tr!("还原了 {ok} 项，{bad} 项失败：这个备份放在普通程序也能改的文件夹里（旧版本或普通权限时做的），为了安全只用普通权限还原，HKLM 的项还原不了", ok, bad)))
+    } else if !elevated {
+        Err(with_restart(tr!("还原了 {ok} 项，{bad} 项失败（HKLM 的项需要管理员权限）", ok, bad)))
     } else {
-        Err(tr!("还原了 {ok} 项，{bad} 项失败（HKLM 的项需要管理员权限）", ok, bad))
+        let done = tr!("还原了 {ok} 项，{bad} 项失败", ok, bad);
+        let why = why.trim_end_matches(['.', '。']); // i18n-ignore
+        Err(with_restart(if why.is_empty() { done } else { tr!("{name}：{e}", name = done, e = why) }))
     }
 }
 
@@ -1068,6 +1091,19 @@ mod tests {
             let real = super::real_key(key);
             println!("{key}\n   -> {real}: {:?} (through the link: {:?})", super::check_keys(&real, false), super::check_keys(key, false));
         }
+    }
+
+    /// An import Windows refuses: with administrator rights the message gives Windows' words, not
+    /// "needs administrator rights".
+    #[test]
+    fn a_refused_import_says_why() {
+        let dir = new_backup_dir().unwrap();
+        fs::write(dir.join("0001_x.reg"), "not a registry script").unwrap();
+        let e = restore(&dir.file_name().unwrap().to_string_lossy()).unwrap_err();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(e.starts_with("还原了 0 项，1 项失败"), "{e}");
+        assert_eq!(e.contains("HKLM"), !util::is_admin(), "{e}");
+        println!("{e}");
     }
 
     /// The check before an elevated delete: real HKLM keys pass, a link in a tree (made volatile in

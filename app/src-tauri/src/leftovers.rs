@@ -1757,7 +1757,10 @@ fn remove_service(name: &str) -> Result<(), String> {
         let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT).map_err(|e| e.message())?;
         let h = OpenServiceW(scm, &HSTRING::from(name), SERVICE_QUERY_STATUS | 0x10000 /* DELETE */);
         let r = (|| {
-            let h = h.map_err(|e| e.message())?;
+            // its key came back from a backup and Windows hasn't started since: the service manager
+            // doesn't know it yet
+            let unknown = windows::Win32::Foundation::ERROR_SERVICE_DOES_NOT_EXIST.to_hresult();
+            let h = h.map_err(|e| if e.code() == unknown { tr!("还原的服务要重启电脑后才会出现，重启前没法启动它。") } else { e.message() })?;
             let mut st = SERVICE_STATUS::default();
             let q = QueryServiceStatus(h, &mut st);
             let out = if q.is_ok() && st.dwCurrentState != SERVICE_STOPPED {
@@ -2177,13 +2180,16 @@ pub(crate) fn reg_program_folder(p: &RegProgram) -> Option<String> {
 }
 
 /// Whether restoring this program's key with administrator rights is safe: its folder exists and
-/// only administrators can change it. A bare file name ("combase.dll") is.
+/// only administrators can change it, and the same holds for every name Windows tries before it when
+/// the path has no quotes (`C:\ProgramData\Node.js` for `C:\ProgramData\Node.js Tools\svc.exe`). A bare
+/// file name ("combase.dll") is.
 pub(crate) fn reg_program_safe(p: &RegProgram) -> bool {
     let bare = {
         let t = p.program.trim().trim_matches('"');
         !t.is_empty() && !t.contains('\\') && !t.contains('/') && p.kind != "apppath-folder"
     };
-    bare || reg_program_folder(p).is_some_and(|d| admin_folder(&d))
+    let folder = |f: &str| Path::new(f).parent().is_some_and(|d| admin_folder(&d.to_string_lossy()));
+    bare || (reg_program_folder(p).is_some_and(|d| admin_folder(&d)) && (p.kind == "apppath-folder" || registry::tried_before(&p.program).iter().all(|f| folder(f))))
 }
 
 #[cfg(test)]
@@ -2745,6 +2751,31 @@ mod tests {
         let _ = fs::remove_file(&f);
         assert_eq!(got, vec![("Gone".to_string(), r#""C:\Gone\s.exe""#.to_string()), ("Plain".to_string(), r#""C:\Plain Dir\p.exe" -k"#.to_string())]);
         assert!(!program_folder(&got[0].1).is_some_and(|d| admin_folder(&d)));
+    }
+
+    /// A path without quotes: Windows tries `…\Foo.js` before `…\Foo.js Tools\svc.exe`, so the folder
+    /// of both must be locked, not only that of the program that is there.
+    #[test]
+    fn unquoted_paths_need_every_folder_locked() {
+        if !util::is_admin() {
+            return;
+        }
+        let d = format!(r"{}\RigWiseTest{}.js Tools", util::env("ProgramData"), std::process::id());
+        fs::create_dir_all(&d).unwrap();
+        fs::write(format!(r"{d}\svc.exe"), "x").unwrap();
+        let icacls = |args: &[&str]| util::run("icacls", &[&[d.as_str()], args].concat(), Duration::from_secs(20)).is_ok_and(|o| o.ok());
+        let locked = icacls(&["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"]) && icacls(&["/setowner", "*S-1-5-32-544"]);
+        let safe = |program: String| reg_program_safe(&RegProgram { kind: "service", name: "x".into(), program });
+        let got = (admin_folder(&d), safe(format!(r#""{d}\svc.exe" -k"#)), safe(format!(r"{d}\svc.exe -k")));
+        let _ = fs::remove_dir_all(&d);
+        assert!(locked, "icacls failed");
+        assert_eq!(got, (true, true, false));
+    }
+
+    /// A service's key that came back from a backup: Windows knows it only after a restart.
+    #[test]
+    fn a_service_windows_does_not_know_yet() {
+        assert_eq!(remove_service(&format!("RigWiseNoSuchService{}", std::process::id())), Err(tr!("还原的服务要重启电脑后才会出现，重启前没法启动它。")));
     }
 
     /// The other HKLM keys an elevated import would let administrators' programs load or start:

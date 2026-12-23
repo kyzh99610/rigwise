@@ -262,7 +262,7 @@ fn installable(url: &str, version: &str) -> bool {
 /// The version of the installed AMD Chipset Software, the highest when an old entry was left behind
 /// beside the new one, as `installed_version` reads it: the first one was offered an update that the
 /// install then found done.
-fn newest_entry(apps: &[InstalledApp]) -> String {
+pub(crate) fn newest_entry(apps: &[InstalledApp]) -> String {
     apps.iter()
         .filter(|a| a.name.to_ascii_lowercase().starts_with("amd chipset software") && !a.version.is_empty())
         .max_by(|a, b| crate::catdrv::ver_cmp(&a.version, &b.version))

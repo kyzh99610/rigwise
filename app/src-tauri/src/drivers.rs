@@ -943,19 +943,28 @@ fn nvidia_status(g: &Gpu, os_build: &str, studio: bool) -> GpuStatus {
             st.details_url = a["DetailsURL"].as_str().unwrap_or("").to_string();
             st.release_date = nvidia_date(a["ReleaseDateTime"].as_str().unwrap_or(""));
             st.driver_name = a["Name"].as_str().unwrap_or("").to_string();
-            st.update_available = !st.installed.is_empty() && ver_tuple(&latest) > ver_tuple(&st.installed);
-            st.note = if st.update_available {
-                tr!("NVIDIA 官方有新驱动 {latest}", latest)
-            } else if st.installed.is_empty() {
-                // without the running version nothing can be compared (0.8.18 review: it said "latest")
-                tr!("读不到现在装的驱动版本，没法和 NVIDIA 官方的 {latest} 比较", latest)
-            } else {
-                tr!("已经是 NVIDIA 官方最新驱动")
-            };
+            (st.update_available, st.note) = nvidia_verdict(&st.installed, &g.driver_version, &latest);
         }
         Err(e) => st.note = e,
     }
     st
+}
+
+/// Whether NVIDIA's newest driver is offered for a card, and what the card says about it.
+/// `running` is the version as Windows states it.
+fn nvidia_verdict(installed: &str, running: &str, latest: &str) -> (bool, String) {
+    if installed.is_empty() && intelcat::basic_display(running.trim()) {
+        // a fresh Windows, or after a driver clean-up tool: there is no NVIDIA driver to compare with
+        return (true, tr!("这张显卡还没装 NVIDIA 驱动，现在用的是 Windows 自带的基本显示驱动。官方最新是 {latest}", latest));
+    }
+    if installed.is_empty() {
+        // without the running version nothing can be compared (0.8.18 review: it said "latest")
+        return (false, tr!("读不到现在装的驱动版本，没法和 NVIDIA 官方的 {latest} 比较", latest));
+    }
+    if ver_tuple(latest) > ver_tuple(installed) {
+        return (true, tr!("NVIDIA 官方有新驱动 {latest}", latest));
+    }
+    (false, tr!("已经是 NVIDIA 官方最新驱动"))
 }
 
 /// NVIDIA's release date as YYYY-MM-DD: it writes "Tue Dec 02, 2025", sometimes URL-encoded. In
@@ -1537,7 +1546,9 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
         // the card restarts with the new driver before the installer exits; give Windows a moment.
         // Every NVIDIA card counts, each by its own reading (0.8.18 review: only the first card
         // WMI listed was read): one NVIDIA driver serves them all.
-        let read = || system::wmi().ok().map(|w| system::gpus_numbered(&w)).unwrap_or_default().into_iter().filter(|x| x.vendor == "nvidia").map(|x| (x.name, x.friendly_version)).collect::<Vec<_>>();
+        // Windows' own version when the card has no NVIDIA one (its basic display driver, still)
+        let version = |g: system::Gpu| if g.friendly_version.is_empty() { (g.name, g.driver_version) } else { (g.name, g.friendly_version) };
+        let read = || system::wmi().ok().map(|w| system::gpus_numbered(&w)).unwrap_or_default().into_iter().filter(|x| x.vendor == "nvidia").map(version).collect::<Vec<_>>();
         let mut cards = Vec::new();
         for _ in 0..6 {
             std::thread::sleep(Duration::from_secs(5));
@@ -1854,6 +1865,11 @@ mod tests {
         assert!(!is_nvidia_version("..\\..\\x"));
         assert!(!is_nvidia_version("560.94\\..\\.."));
         assert!(!is_nvidia_version("560a94"));
+        // offered: a newer version, or no NVIDIA driver at all (Windows' basic display driver); an
+        // unreadable version isn't compared
+        let offered = |installed: &str, running: &str| nvidia_verdict(installed, running, "621.47").0;
+        assert!(offered("616.56", "32.0.16.1656") && offered("", "10.0.26100.9818"));
+        assert!(!offered("621.47", "32.0.16.2147") && !offered("622.01", "32.0.16.2201") && !offered("", ""));
         assert!(!is_nvidia_version(""));
     }
     #[test]

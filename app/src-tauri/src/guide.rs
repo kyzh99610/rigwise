@@ -496,7 +496,8 @@ fn amd_chipset(c: &Ctx) -> Option<DeviceGuide> {
         return None;
     }
     let chipset = amd_chipset_of(&c.board_product);
-    let installed = app(c.apps, &["amd chipset software"]);
+    // the highest version, as AMD's own card compares it: an old entry may be left beside the new one
+    let installed = Some(crate::amddrv::newest_entry(c.apps)).filter(|v| !v.is_empty());
     let x3d = split_cache_x3d(&c.cpu);
     let optimizer = c.devs.iter().any(|d| d.dev_id.starts_with("ACPI\\AMDI0101") && !d.provider.is_empty())
         || app(c.apps, &["3d v-cache performance optimizer"]).is_some();
@@ -508,10 +509,10 @@ fn amd_chipset(c: &Ctx) -> Option<DeviceGuide> {
     g.devices.push(c.cpu.clone());
     let mut s = Vec::new();
     match installed {
-        Some(a) => {
-            g.driver = tr!("已装 AMD Chipset Software {v}", v = a.version);
+        Some(v) => {
+            g.driver = tr!("已装 AMD Chipset Software {v}", v);
             s.push(tr!("芯片组驱动管处理器调度、电源管理和主板上的各种控制器。不用每次都追新，有新版时装上即可。"));
-            g.compare = tr!("你装的是 {v}，页面上的版本号（Revision Number）比它大才需要更新", v = a.version);
+            g.compare = tr!("你装的是 {v}，页面上的版本号（Revision Number）比它大才需要更新", v);
         }
         None => {
             g.level = "tip";

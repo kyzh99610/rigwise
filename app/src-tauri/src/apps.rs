@@ -552,10 +552,31 @@ fn pe_bits(p: &Path) -> Option<u8> {
 }
 
 /// Is the installed program 32-bit? The registry view, unless the 32-bit view holds an entry whose
-/// exe is 64-bit (OBS Studio). The other direction isn't trusted: a 64-bit app may well show a
-/// 32-bit launcher as its icon.
-fn app_is_x86(a: &InstalledApp) -> bool {
-    a.x86 && a.bits != 64
+/// exe is 64-bit (OBS Studio) or whose name says so. The other direction isn't trusted: a 64-bit app
+/// may well show a 32-bit launcher as its icon. None when nothing tells: a setup bundle (WiX Burn)
+/// is a 32-bit program itself and registers in that view whatever it installs, with an icon in the
+/// Package Cache. ".NET Runtime - 8.0.34 (x64)" on the 13900KS counted as 32-bit, and RigWise was
+/// about to run the x86 installer beside it (2026-12-23).
+fn app_is_x86(a: &InstalledApp) -> Option<bool> {
+    if !a.x86 || a.bits == 64 {
+        return Some(false);
+    }
+    let bundle = !a.msi && is_guid_key(&a.key_name);
+    bits_in_name(&a.name).map(|b| b == 32).or((a.bits == 32 || !bundle).then_some(true))
+}
+
+/// The 32 or 64 a program's name states: "(x64)", "(64-bit)", "PowerShell 7-x64".
+fn bits_in_name(name: &str) -> Option<u8> {
+    let n = name.to_ascii_lowercase();
+    let w: Vec<&str> = n.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let pair = |a: &str, b: &str| w.windows(2).any(|p| p[0] == a && p[1] == b);
+    if w.iter().any(|w| matches!(*w, "x64" | "amd64" | "arm64" | "win64" | "64bit")) || pair("64", "bit") || pair("x86", "64") {
+        Some(64)
+    } else if w.iter().any(|w| matches!(*w, "x86" | "win32" | "32bit")) || pair("32", "bit") {
+        Some(32)
+    } else {
+        None
+    }
 }
 
 /// Folders many programs load files from (a drive root, Windows, Program Files, ProgramData itself):
@@ -812,13 +833,19 @@ fn python_registered(key: &str) -> (bool, bool) {
 // ------------------------------------------------------------------ winget table parsing
 
 /// Slice a line by *display* columns (winget pads CJK characters as width 2).
+/// How many columns winget gives a character: it counts what is shown as one (grapheme clusters),
+/// so a half-width voice mark takes none of its own ("ﾌﾟ" is one column, not two).
+fn columns_of(ch: char) -> usize {
+    if matches!(ch, '\u{FF9E}' | '\u{FF9F}') { 0 } else { ch.width().unwrap_or(0) }
+}
+
 fn cols_by_width(line: &str, starts: &[usize]) -> Vec<String> {
     let mut out = vec![String::new(); starts.len()];
     let mut col = 0usize;
     for ch in line.chars() {
         let idx = starts.iter().rposition(|&s| s <= col).unwrap_or(0);
         out[idx].push(ch);
-        col += ch.width().unwrap_or(0);
+        col += columns_of(ch);
     }
     out.into_iter().map(|s| s.trim().to_string()).collect()
 }
@@ -830,7 +857,7 @@ fn cols_by_width(line: &str, starts: &[usize]) -> Vec<String> {
 fn runs_across(line: &str, starts: &[usize]) -> bool {
     let mut cells: Vec<bool> = Vec::new();
     for ch in line.chars() {
-        cells.extend(std::iter::repeat_n(!ch.is_whitespace(), ch.width().unwrap_or(0)));
+        cells.extend(std::iter::repeat_n(!ch.is_whitespace(), columns_of(ch)));
     }
     starts.iter().any(|&s| s >= 2 && cells.get(s - 2..=s).is_some_and(|c| c.iter().all(|x| *x)))
 }
@@ -872,7 +899,7 @@ fn parse_tables(raw: &str) -> Vec<(bool, Vec<HashMap<String, String>>)> {
                 cur.push(ch);
             }
             prev_space = ch.is_whitespace();
-            col += ch.width().unwrap_or(0);
+            col += columns_of(ch);
         }
         names.push(cur.trim().to_string());
         name_columns(&mut names, &mut starts);
@@ -1220,13 +1247,14 @@ fn winget_updates(include_unknown: bool) -> Result<(Vec<AppUpdate>, String), Str
     Ok((ups, String::new()))
 }
 
-/// The rows of `winget upgrade`'s tables, and whether it printed a table with any row at all.
+/// The rows of `winget upgrade`'s tables, and whether it printed a table at all.
 fn upgrade_rows(out: &str) -> (Vec<AppUpdate>, bool) {
     let mut ups = Vec::new();
     let mut tables = false;
     for (_explicit, rows) in parse_tables(out) {
+        // winget prints a table only when it has a row, even if none of them could be read
+        tables = true;
         for r in rows {
-            tables = true;
             let id = r.get("Id").cloned().unwrap_or_default();
             let available = r.get("Available").cloned().unwrap_or_default();
             if id.is_empty() || id.contains(' ') || available.is_empty() {
@@ -2394,12 +2422,22 @@ fn reregister_msi(pkg: &Path, log_dir: &Path) -> Result<(), String> {
 /// winget's "no applicable update" (APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE)
 const UPDATE_NOT_APPLICABLE: u32 = 0x8A15002B;
 
-/// The download is of the other installer kind than the installed copy (an MSI against an entry
-/// that isn't one, or the reverse) and doesn't carry its product code: run directly it would
-/// install beside the old version, and winget refuses the upgrade.
+/// The download is of another installer kind than the installed copy (an MSI against an entry
+/// that isn't one, the reverse, or an app package: PowerShell 7.7.1, .msixbundle, over 7.6.11, a
+/// setup bundle) and doesn't carry its product code: run directly it would install beside the old
+/// version, and winget refuses the upgrade.
 fn installer_kind_changed(inst: &InstallerInfo, arp: &InstalledApp) -> bool {
-    let base = inst.itype.split(':').next().unwrap_or("");
-    !inst.product_codes.iter().any(|c| c.eq_ignore_ascii_case(&arp.key_name)) && arp.msi != matches!(base, "msi" | "wix")
+    !inst.product_codes.iter().any(|c| c.eq_ignore_ascii_case(&arp.key_name)) && !same_kind(&inst.itype, arp)
+}
+
+/// Whether an installer type from winget ("inno", "wix", "zip:portable") is of the kind that an
+/// uninstall entry stands for: Windows Installer's or a program of its own, never an app package.
+fn same_kind(itype: &str, arp: &InstalledApp) -> bool {
+    match itype.split(':').next().unwrap_or("") {
+        "msi" | "wix" => arp.msi,
+        "msix" | "appx" => false,
+        _ => !arp.msi,
+    }
 }
 
 fn direct_install_ok(inst: &InstallerInfo, arp: Option<&InstalledApp>) -> Result<(), String> {
@@ -2443,7 +2481,7 @@ fn direct_install_ok(inst: &InstallerInfo, arp: Option<&InstalledApp>) -> Result
     }
     if install_scope(arp) == "machine" && !pc_match {
         let inst_x86 = inst.arch == "x86";
-        if inst_x86 != app_is_x86(arp) {
+        if app_is_x86(arp) != Some(inst_x86) {
             return Err(tr!("位数（32/64 位）可能不一致"));
         }
     }
@@ -3275,7 +3313,7 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
         if let Some(a) = arp {
             with_scope.push("--scope".into());
             with_scope.push(install_scope(a).to_string());
-            if install_scope(a) == "machine" && app_is_x86(a) {
+            if install_scope(a) == "machine" && app_is_x86(a) == Some(true) {
                 with_scope.push("--architecture".into());
                 with_scope.push("x86".into());
             }
@@ -3825,11 +3863,10 @@ pub fn pinned_version(id: &str, version: &str) -> bool {
 fn same_kind_version(u: &AppUpdate, arp: &InstalledApp) -> Option<String> {
     let o = winget(&["show", "--id", &u.id, "-e", "--source", "winget", "--versions"], Duration::from_secs(120)).ok().filter(|o| o.ok())?;
     let versions = versions_listed(&o.stdout);
-    let arp_msi = arp.msi;
     for v in versions.iter().filter(|v| **v != u.available && version_order(v, &u.installed) == Some(std::cmp::Ordering::Greater)).take(6) {
         let Ok(s) = winget(&["show", "--id", &u.id, "-e", "--source", "winget", "--version", v], Duration::from_secs(120)) else { continue };
         let Some(t) = shown_type(&s.stdout) else { continue };
-        if matches!(t.as_str(), "msi" | "wix") == arp_msi {
+        if same_kind(&t, arp) {
             log(&tr!("{id}：{v} 还是原来那种安装包（{t}），可以直接更新", id = u.id, v = v.clone(), t));
             return Some(v.clone());
         }
@@ -5121,8 +5158,54 @@ mod tests {
         let inst = |t: &str| InstallerInfo { itype: t.into(), ..Default::default() };
         let burn = InstalledApp { msi: false, ..arp("{A1B2C3D4-0000-0000-0000-000000000000}", "machine") };
         assert!(!installer_kind_changed(&inst("burn"), &burn) && installer_kind_changed(&inst("wix"), &burn));
+        // PowerShell 7.7.1 comes as an app package only
+        assert!(installer_kind_changed(&inst("msix"), &burn) && !same_kind("appx", &burn) && same_kind("inno", &burn) && !same_kind("zip:wix", &InstalledApp { msi: true, ..burn.clone() }));
         let msi = InstalledApp { msi: true, ..burn };
-        assert!(installer_kind_changed(&inst("burn"), &msi) && !installer_kind_changed(&inst("msi"), &msi));
+        assert!(installer_kind_changed(&inst("burn"), &msi) && !installer_kind_changed(&inst("msi"), &msi) && installer_kind_changed(&inst("msix"), &msi));
+    }
+
+    /// A setup bundle registers in the 32-bit view whatever it installs (names from the 13900KS).
+    #[test]
+    fn a_bundle_says_its_bits_only_in_its_name() {
+        let a = |name: &str, key: &str, bits| InstalledApp { name: name.into(), x86: true, bits, msi: false, ..arp(key, "machine") };
+        const KEY: &str = "{A1B2C3D4-0000-0000-0000-000000000000}";
+        for (name, x86) in [
+            ("Microsoft .NET Runtime - 8.0.34 (x64)", Some(false)),
+            ("Microsoft .NET SDK 10.0.405 (x64)", Some(false)),
+            ("PowerShell 7-x64", Some(false)),
+            ("Python 3.14.11 (64-bit)", Some(false)),
+            ("Microsoft Windows Desktop Runtime - 8.0.34 (x86)", Some(true)),
+            ("Intel(R) Chipset Device Software", None),
+            ("Windows Software Development Kit - Windows 10.0.26100.9457", None),
+        ] {
+            assert_eq!(app_is_x86(&a(name, KEY, 0)), x86, "{name}");
+        }
+        // what the exe says, and entries that are no bundle: as before
+        assert_eq!(app_is_x86(&a("OBS Studio", "OBS Studio", 64)), Some(false));
+        assert_eq!(app_is_x86(&a("Foo", KEY, 32)), Some(true));
+        assert_eq!(app_is_x86(&a("Foo", "Foo", 0)), Some(true));
+        assert_eq!(app_is_x86(&InstalledApp { x86: false, ..a("Foo (x86)", KEY, 32) }), Some(false));
+        // the x86 installer never goes over an x64 one, and an unknown one is left to winget
+        let inst = |arch: &str| InstallerInfo { itype: "burn".into(), arch: arch.into(), scope: "machine".into(), ..Default::default() };
+        if util::is_admin() {
+            let net = a("Microsoft .NET Runtime - 8.0.34 (x64)", KEY, 0);
+            assert!(direct_install_ok(&inst("x64"), Some(&net)).is_ok() && direct_install_ok(&inst("x86"), Some(&net)).is_err());
+            let chipset = a("Intel(R) Chipset Device Software", KEY, 0);
+            assert!(direct_install_ok(&inst("x64"), Some(&chipset)).is_err() && direct_install_ok(&inst("x86"), Some(&chipset)).is_err());
+        }
+    }
+
+    /// winget gives "ﾌﾟ" one column; two such marks pushed the name over the next column, the only
+    /// row was dropped, and the page said that everything was up to date.
+    #[test]
+    fn half_width_kana_takes_one_column() {
+        let out = "Name           Id         Version Available Source\r\n--------------------------------------------------\r\nCanon ﾌﾟﾘﾝﾀﾄﾞﾗｲﾊﾞ Canon.Test 1.0     1.1       winget\r\n1 upgrades available.\r\n";
+        let (ups, tables) = upgrade_rows(out);
+        assert!(tables);
+        assert_eq!(ups.iter().map(|u| (u.id.as_str(), u.installed.as_str(), u.available.as_str())).collect::<Vec<_>>(), [("Canon.Test", "1.0", "1.1")]);
+        // a table whose only row can't be read is still a table
+        let (ups, tables) = upgrade_rows("Name Id  Version Available Source\r\n---------------------------------\r\nabcdefghijklmnopqrstuvwxyz\r\n");
+        assert!(ups.is_empty() && tables);
     }
 
     /// App Installer before 1.30 prints its tables in the Windows display language. Whole lists of
@@ -5232,7 +5315,9 @@ mod tests {
     /// `prepare` for a package that isn't installed (VLC by default, `RIGWISE_PREPARE_ID`):
     /// download with progress through the pseudo console, then every check, nothing installed.
     /// With `RIGWISE_PREPARE_STOP=<seconds>` it is stopped after that time, as 停止 does, and the
-    /// half-done download must be gone.
+    /// half-done download must be gone. `RIGWISE_PREPARE_OVER=<name>` takes the installed program
+    /// of that name as the copy to update, which decides scope and 32/64-bit:
+    /// Microsoft.DotNet.Runtime.8 over "Microsoft .NET Runtime - 8.0.34 (x64)".
     /// `cargo test --lib live_prepare -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -5243,9 +5328,12 @@ mod tests {
         // a fixed old version needs no waiting time; the newest may not be old enough
         s.release_wait = false;
         let u = AppUpdate { id: id.clone(), name: id.clone(), installed: "0".into(), available: String::new(), source: "winget".into(), ..Default::default() };
+        let over = std::env::var("RIGWISE_PREPARE_OVER").ok().map(|n| installed_apps().into_iter().find(|a| a.name == n).expect("not installed"));
         let t0 = Instant::now();
-        let p = prepare(&u, None, &s, &crate::progress::Reporter::silent("apps"), &|| stop_after.is_some_and(|t| t0.elapsed().as_secs_f64() > t));
+        let p = prepare(&u, over.as_ref(), &s, &crate::progress::Reporter::silent("apps"), &|| stop_after.is_some_and(|t| t0.elapsed().as_secs_f64() > t));
         println!("{:.1}s finished {} cancelled {}: {}", t0.elapsed().as_secs_f64(), p.finished, p.res.cancelled, p.res.message);
+        println!("run directly: {:?}, other kind: {:?}", p.direct.as_ref().map(|i| (&i.itype, &i.arch, &i.scope, &i.version)), p.kind_change);
+        println!("files: {:?}", fs::read_dir(&p.work).map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>()).unwrap_or_default());
         for c in &p.res.checks {
             println!("  {c:?}");
         }
