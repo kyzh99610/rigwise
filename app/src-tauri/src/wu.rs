@@ -84,11 +84,27 @@ pub(crate) fn session() -> Result<IUpdateSession, String> {
     }
 }
 
-pub(crate) fn search(s: &IUpdateSession, criteria: &str) -> Result<IUpdateCollection, String> {
+/// The updates found, and whether Windows searched everything: the call can succeed although some
+/// of the search failed (`ISearchResult::ResultCode`).
+pub(crate) fn search(s: &IUpdateSession, criteria: &str) -> Result<(IUpdateCollection, bool), String> {
     unsafe {
         let searcher = s.CreateUpdateSearcher().map_err(err)?;
         let r = searcher.Search(&BSTR::from(criteria)).map_err(err)?;
-        r.Updates().map_err(err)
+        let whole = search_result(r.ResultCode().map_err(err)?)?;
+        if !whole {
+            crate::util::log(&format!("Windows Update search for \"{criteria}\" succeeded with errors"));
+        }
+        Ok((r.Updates().map_err(err)?, whole))
+    }
+}
+
+/// Ok(false) = "succeeded with errors": the list may be short.
+#[allow(non_upper_case_globals)]
+fn search_result(code: OperationResultCode) -> Result<bool, String> {
+    match code {
+        orcSucceeded => Ok(true),
+        orcFailed | orcAborted => Err(tr!("Windows 更新出错 {code}", code = if code == orcFailed { "orcFailed" } else { "orcAborted" })),
+        _ => Ok(false),
     }
 }
 
@@ -180,9 +196,10 @@ pub fn pending_restart() -> Vec<String> {
 }
 
 /// One search for everything not yet installed; split into drivers and Windows updates.
-pub fn scan() -> Result<(Vec<DriverUpdate>, Vec<WinUpdate>), String> {
+/// The bool: Windows searched everything (`search`).
+pub fn scan() -> Result<(Vec<DriverUpdate>, Vec<WinUpdate>, bool), String> {
     let s = session()?;
-    let ups = search(&s, "IsInstalled=0 and IsHidden=0")?;
+    let (ups, whole) = search(&s, "IsInstalled=0 and IsHidden=0")?;
     let mut drivers = Vec::new();
     let mut sys = Vec::new();
     let mut seen = HashSet::new();
@@ -263,7 +280,7 @@ pub fn scan() -> Result<(Vec<DriverUpdate>, Vec<WinUpdate>), String> {
             }
         }
     }
-    Ok((drivers, sys))
+    Ok((drivers, sys, whole))
 }
 
 // ------------------------------------------------------------------ async jobs with real progress
@@ -436,7 +453,7 @@ pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
         format!("IsInstalled=0 and IsHidden=0 and Type='{kind}'")
     };
     let all = match search(&s, &criteria) {
-        Ok(a) => a,
+        Ok((a, _)) => a,
         Err(e) => {
             fail_all(&e, &mut results);
             return results;
@@ -579,6 +596,14 @@ pub const NOT_OFFERED: &str = tk!("Windows 更新里已经没有这一项了（�
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_partly_failed_search_is_not_whole() {
+        use super::*;
+        assert_eq!(search_result(orcSucceeded), Ok(true));
+        assert_eq!(search_result(orcSucceededWithErrors), Ok(false));
+        assert!(search_result(orcFailed).is_err() && search_result(orcAborted).is_err());
+    }
+
     /// What the local Windows Update database says about the update in RIGWISE_WU_ID (title,
     /// installed): read-only, no server request.
     #[test]

@@ -101,7 +101,7 @@ pub fn check(board_product: &str, cpu: &str, devs: &[RawDevice], apps: &[Install
     }
     let (name, socket) = crate::guide::amd_chipset_of(pretend.as_deref().unwrap_or(board_product))?;
     let page = crate::guide::amd_chipset_page(name, socket);
-    let current = crate::guide::find_app(apps, &["amd chipset software"]).map(|a| a.version.clone()).unwrap_or_default();
+    let current = newest_entry(apps);
     let mut c = Check { chipset: name.into(), ..Default::default() };
     match page_info(&page) {
         Ok(p) => {
@@ -257,6 +257,17 @@ fn plain_text(html: &str) -> String {
 /// The package RigWise downloads: exactly AMD's chipset file name for that version on drivers.amd.com.
 fn installable(url: &str, version: &str) -> bool {
     is_version(version) && is_amd_url(url) && url == format!("{LINK}{version}.exe")
+}
+
+/// The version of the installed AMD Chipset Software, the highest when an old entry was left behind
+/// beside the new one, as `installed_version` reads it: the first one was offered an update that the
+/// install then found done.
+fn newest_entry(apps: &[InstalledApp]) -> String {
+    apps.iter()
+        .filter(|a| a.name.to_ascii_lowercase().starts_with("amd chipset software") && !a.version.is_empty())
+        .max_by(|a, b| crate::catdrv::ver_cmp(&a.version, &b.version))
+        .map(|a| a.version.clone())
+        .unwrap_or_default()
 }
 
 /// The installed AMD Chipset Software version, straight from the uninstall entries (cheap enough
@@ -1052,6 +1063,13 @@ mod tests {
         assert_eq!(p("AMD Radeon(TM) Graphics", "Intel(R) Core(TM) i9-13900KS"), None);
         assert_eq!(p("AMD Radeon 8060S Graphics", "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"), None);
         assert_eq!(p("AMD Radeon(TM) Graphics", "AMD Ryzen 7 PRO 8700G w/ Radeon 780M Graphics"), None);
+    }
+
+    #[test]
+    fn an_old_chipset_entry_does_not_count() {
+        let a = |name: &str, v: &str| InstalledApp { name: name.into(), version: v.into(), ..Default::default() };
+        assert_eq!(newest_entry(&[a("AMD Chipset Software", "8.08.12.551"), a("AMD Chipset Software", "8.11.26.148"), a("AMD Software", "26.12.1")]), "8.11.26.148");
+        assert_eq!(newest_entry(&[]), "");
     }
 
     #[test]
