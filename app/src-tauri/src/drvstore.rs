@@ -83,6 +83,8 @@ fn read(inf: &str) -> Option<Package> {
 /// - the newest version;
 /// - the version before that, so a new driver that turns out bad can be rolled back, also without a
 ///   network. Not of graphics drivers: up to 3 GB each, and their makers' installers bring everything.
+///   Some makers never change the version number (Razer's are all 10.0.15063.0, with another .sys
+///   behind each date; 7950X3D, 2026-12-23), so the same number with an earlier date is a version too.
 fn replaced(all: Vec<Package>, used: &HashSet<String>) -> Vec<Package> {
     let mut drivers: HashMap<[String; 3], Vec<Package>> = HashMap::new();
     for p in all {
@@ -91,12 +93,12 @@ fn replaced(all: Vec<Package>, used: &HashSet<String>) -> Vec<Package> {
     let mut out = vec![];
     for (_, mut of) in drivers {
         // of several packages with the newest version number the one in use counts as the newest
-        of.sort_by(|a, b| ver_cmp(&b.version, &a.version).then_with(|| used.contains(&b.inf).cmp(&used.contains(&a.inf))).then_with(|| a.inf.cmp(&b.inf)));
+        of.sort_by(|a, b| ver_cmp(&b.version, &a.version).then_with(|| used.contains(&b.inf).cmp(&used.contains(&a.inf))).then_with(|| b.date.cmp(&a.date)).then_with(|| a.inf.cmp(&b.inf)));
         let newest = of.remove(0);
-        let before = of.iter().map(|p| p.version.clone()).find(|v| ver_cmp(v, &newest.version) == Ordering::Less);
+        let before = of.iter().find(|p| ver_cmp(&p.version, &newest.version) == Ordering::Less || p.date < newest.date).map(|p| (p.version.clone(), p.date.clone()));
         let keep_one = !newest.class.eq_ignore_ascii_case("Display");
         out.extend(of.into_iter().filter(|p| {
-            let roll_back = keep_one && before.as_deref().is_some_and(|v| ver_cmp(&p.version, v) == Ordering::Equal);
+            let roll_back = keep_one && before.as_ref().is_some_and(|(v, d)| ver_cmp(&p.version, v) == Ordering::Equal && p.date == *d);
             // dated after the "newest" one, or without a version: which is newer isn't certain
             let older = !p.version.is_empty() && p.date <= newest.date;
             older && !roll_back && !used.contains(&p.inf)
@@ -175,6 +177,10 @@ mod tests {
         // a lower version with a later date (Windows goes by the date first) and one without a version stay
         let odd = vec![p("oem1.inf", "a.inf", "Net", "9.0", "2026-01-01"), p("oem2.inf", "a.inf", "Net", "8.0", "2025-01-01"), p("oem3.inf", "a.inf", "Net", "7.0", "2026-06-01"), p("oem4.inf", "a.inf", "Net", "", "2020-01-01")];
         assert!(replaced(odd, &none).is_empty());
+        // the same number with earlier dates: the one before stays, the oldest and a copy of the newest go
+        let razer = |inf, date| p(inf, "rzdevu_02a5_hid.inf", "HIDClass", "10.0.15063.0", date);
+        let same = vec![razer("oem225.inf", "2023-01-11"), razer("oem147.inf", "2023-05-09"), razer("oem9.inf", "2022-03-01"), razer("oem148.inf", "2023-05-09")];
+        assert_eq!(names(&replaced(same, &HashSet::from(["oem147.inf".to_string()]))), ["oem148.inf", "oem9.inf"]);
         // another maker's or another class's package of the same name is another driver
         let mut two = vec![p("oem1.inf", "b.inf", "Net", "3.0", ""), p("oem2.inf", "b.inf", "Net", "2.0", ""), p("oem3.inf", "B.INF", "net", "1.0", "")];
         assert_eq!(names(&replaced(two.clone(), &none)), ["oem3.inf"]);

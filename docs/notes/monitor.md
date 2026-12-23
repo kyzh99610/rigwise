@@ -34,7 +34,9 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - `window_state` asks Win32 directly whether the window is on screen, and takes it as covered when none of 25 points spread over it belongs to it (`live_window_states`: 19 windows of the 13900KS's desktop came out in their real order).
 - The PDH counters `\System` and `\Process(_Total)` make Windows list every process and thread at each read, so context switches, system calls and the processor queue are read only while somebody looks, records or shares; process, thread and handle counts come from GetPerformanceInfo.
 - `live_sampler_cost` (13900KS, elevated, unoptimised test build, about 600 processes, 2026-12-23): 7.0 ms per background sample (18.8 before) and 15.6 ms with the page open (20.3 before); the whole debug app in the background takes 6.2 ms of CPU a second.
-- Not checked with this: AMD PCs, laptops, several screens, full-screen exclusive games.
+- On the 7950X3D (elevated, about 340 processes, 2026-12-23) the same test gave 5.5 ms per background sample and 16.4 ms with the page open; the debug app, window hidden, took 6.2 ms of CPU a second against 16.7 ms before the change.
+  A window under NVIDIA App's full-screen, click-through overlay counts as visible there, as it should.
+- Not checked with this: laptops, several screens, full-screen exclusive games.
 - Live monitor: a counter that gave nothing is no reading, not 0 (`push` drops NaN);
   with Windows' performance counters broken (`Snapshot.no_counters`) CPU load and memory come from GetSystemTimes / GlobalMemoryStatusEx and the page says `lodctr /R`;
   the adapter list is read again when the GPU counters' LUIDs change (`adapter_diff`), else a card read 0 % after a driver install.
