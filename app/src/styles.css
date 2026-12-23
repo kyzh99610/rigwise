@@ -380,6 +380,8 @@ input.input { width: 200px; }
 table.sensor td, table.lp td, table.procs td { padding-top: 6px; padding-bottom: 6px; }
 table.sensor tr.grp-row td { background: var(--panel-2); font-weight: 600; color: var(--ink-2); }
 table.sensor td:not(:first-child) { white-space: nowrap; width: 13%; }
+table.sensor td.long { white-space: normal; }
+table.lp td:nth-child(2) { white-space: nowrap; }
 table.lp tr.dim td { color: var(--muted); }
 table.procs th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
 table.procs th.sortable:hover { color: var(--brand); }

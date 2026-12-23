@@ -3822,14 +3822,14 @@ function updateSettings() {
     }
     if (u.cannot_install) h += `<div class="muted small">${esc(u.cannot_install)}</div>`;
     if (u.notes && (u.phase === "ready" || u.phase === "manual" || u.phase === "downloading" || u.phase === "verifying"))
-      h += `<details><summary>${esc(t("机灵 {version} 更新了什么", { version: u.version }))}</summary><pre class="out">${esc(u.notes)}</pre></details>`;
+      h += `<details><summary>${esc(t("机灵 {version} 更新了什么", { version: u.version }))}</summary><pre class="out">${esc(notesText(u.notes))}</pre></details>`;
   }
   // who made it and where the genuine installer comes from: copies sold or re-hosted elsewhere
   h += `<div class="setting"><div class="grow"><div class="t">${esc(t("作者：{author}", { author: AUTHOR }))}</div>
     <div class="d">${esc(t("机灵是免费的开源软件（GPL-3.0），官方安装包只在 {url} 发布。如果你是花钱买到的，那是被人拿去卖了；别的网站上的安装包也可能被人改过。请从官方发布页免费下载。", { url: HOME.replace("https://", "") }))}</div></div>
     <button class="btn sm" data-act="url" data-url="${HOME}/releases">${esc(t("官方发布页"))}</button></div>`;
   h += `<div class="setting"><div class="grow"><div class="d">${esc(t("机灵不收集个人信息。它连接哪些服务器、什么时候连接，见隐私说明。"))}</div></div>
-    <button class="btn sm" data-act="url" data-url="${HOME}/blob/main/PRIVACY.md">${esc(t("隐私说明"))}</button>
+    <button class="btn sm" data-act="url" data-url="${HOME}/blob/main/PRIVACY.md${/^zh/.test(lang) ? "#%E4%B8%AD%E6%96%87" : ""}">${esc(t("隐私说明"))}</button>
     <button class="btn sm" data-act="url" data-url="${HOME}">${esc(t("源代码"))}</button></div>`;
   return h + `</div>`;
 }
@@ -3930,10 +3930,18 @@ async function checkUpdate() {
   if (S.page === "settings") render();
 }
 
+/** A release's notes in the window's language. On GitHub the English part comes first, then the
+ *  Chinese one under its own heading, then "---" and how to download and check the installer. */
+function notesText(body: string) {
+  const [notes] = body.split(/^---\s*$/m);
+  const zh = notes.search(/^## 中文说明\s*$/m); // i18n-ignore
+  return (zh < 0 ? body : /^zh/.test(lang) ? notes.slice(zh).replace(/^.*\n/, "") : notes.slice(0, zh)).trim();
+}
+
 async function showUpdateNotes() {
   const u = S.update;
   if (!u) return;
-  await modal({ title: t("机灵 {version} 更新了什么", { version: u.version }), body: u.notes || t("这个版本没有写更新说明。"), ok: t("关闭"), cancel: "" });
+  await modal({ title: t("机灵 {version} 更新了什么", { version: u.version }), body: notesText(u.notes) || t("这个版本没有写更新说明。"), ok: t("关闭"), cancel: "" });
 }
 
 async function installUpdate() {
@@ -5349,8 +5357,10 @@ function monOverview(s: Snapshot) {
     h += `<tr class="grp-row"><td colspan="5">${esc(g)}</td></tr>`;
     for (const r of rs) {
       const lim = r.key.endsWith("_lim");
-      h += `<tr><td>${esc(r.label)}${r.note && !lim ? `<div class="meta">${esc(r.note)}</div>` : ""}</td><td><b>${readingValue(r, r.value)}</b></td>
-        <td>${lim ? "" : readingValue(r, r.min)}</td><td>${lim ? "" : readingValue(r, r.max)}</td><td>${lim ? "" : readingValue(r, r.avg)}</td></tr>`;
+      // a sentence, not a number: across the value columns, else it squeezes the names (English, 1280 px)
+      if (lim) h += `<tr><td>${esc(r.label)}</td><td colspan="4" class="long"><b>${readingValue(r, r.value)}</b></td></tr>`;
+      else h += `<tr><td>${esc(r.label)}${r.note ? `<div class="meta">${esc(r.note)}</div>` : ""}</td><td><b>${readingValue(r, r.value)}</b></td>
+        <td>${readingValue(r, r.min)}</td><td>${readingValue(r, r.max)}</td><td>${readingValue(r, r.avg)}</td></tr>`;
     }
   }
   // ASUS / GIGABYTE laptop fans come from the embedded controller by name ("CPU 风扇", "风扇 1"): the desktop
@@ -5439,7 +5449,7 @@ function monCpu(s: Snapshot) {
     ${s.lps.map((l) => `<tr class="${l.parked ? "dim" : ""}"><td>CPU ${l.id}</td><td>${l.core}${l.kind ? ` <span class="tag">${esc(l.kind === "P" ? t("性能核") : t("能效核"))}</span>` : ""}</td>
       ${s.no_counters ? "<td>—</td>".repeat(7) : `<td><div class="lp-use">${pctBar(l.usage, l.usage > 90 ? "hot" : "")}<span>${fx(l.usage, 0)}%</span></div></td>
       <td>${fx(l.kernel, 1)}%</td><td>${fx(l.user, 1)}%</td><td>${fx(l.interrupt, 2)}%</td><td>${fx(l.dpc, 2)}%</td><td>${fx(l.interrupts_s)}</td>
-      <td>${l.parked ? `<span class="muted">${esc(t("休眠 (Parked)"))}</span>` : esc(t("工作中"))}</td>`}<td>${l.mhz ? `${fx(l.mhz)} MHz` : "—"}</td>${rclk ? `<td>${l.ratio_mhz ? `${fx(l.ratio_mhz)} MHz` : "—"}</td>` : ""}${temps ? `<td class="${(l.temp ?? 0) >= 95 ? "bad-text" : (l.temp ?? 0) >= 85 ? "warn-text" : ""}">${l.temp != null ? `${fx(l.temp)} °C` : "—"}</td>` : ""}${cpow ? `<td>${l.power != null ? `${fx(l.power, 2)} W` : "—"}</td>` : ""}${cvolt ? `<td>${l.volt != null ? `${fx(l.volt, 3)} V` : "—"}</td>` : ""}</tr>`).join("")}
+      <td>${l.parked ? `<span class="muted">${esc(t("休眠 (Parked)"))}</span>` : esc(t("工作中"))}</td>`}<td>${l.mhz ? `${fx(l.mhz)}&nbsp;MHz` : "—"}</td>${rclk ? `<td>${l.ratio_mhz ? `${fx(l.ratio_mhz)}&nbsp;MHz` : "—"}</td>` : ""}${temps ? `<td class="${(l.temp ?? 0) >= 95 ? "bad-text" : (l.temp ?? 0) >= 85 ? "warn-text" : ""}">${l.temp != null ? `${fx(l.temp)} °C` : "—"}</td>` : ""}${cpow ? `<td>${l.power != null ? `${fx(l.power, 2)} W` : "—"}</td>` : ""}${cvolt ? `<td>${l.volt != null ? `${fx(l.volt, 3)} V` : "—"}</td>` : ""}</tr>`).join("")}
   </table></div>
   <p class="muted small">${esc(t("“休眠 (Parked)”是 Windows 为省电暂时不给这个逻辑处理器派活，负载上来会自动唤醒。实测频率是同一物理核心的频率（超线程的两个逻辑处理器共用），每 2–3 秒轮流测一次；"))}${esc(s.probing ? t("测量时每个核心会有几毫秒的小负载。") : t("已关闭实测。"))}</p>`;
   return h;

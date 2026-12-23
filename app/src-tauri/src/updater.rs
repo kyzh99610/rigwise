@@ -245,6 +245,7 @@ fn http() -> Result<reqwest::blocking::Client, String> {
 }
 
 /// Strip what the release notes template leaves for the maintainer (HTML comments), cap the length.
+/// The text holds every language; the window shows its own part (main.ts `notesText`).
 fn clean_notes(body: &str) -> String {
     let mut s = String::new();
     let mut rest = body;
@@ -258,7 +259,7 @@ fn clean_notes(body: &str) -> String {
     s.push_str(rest);
     let s = s.replace("\r\n", "\n");
     let s = s.trim();
-    if s.chars().count() > 4000 { format!("{}…", s.chars().take(4000).collect::<String>()) } else { s.to_string() }
+    if s.chars().count() > 12000 { format!("{}…", s.chars().take(12000).collect::<String>()) } else { s.to_string() }
 }
 
 fn parse_release(v: &serde_json::Value) -> Result<Release, String> {
