@@ -1175,8 +1175,10 @@ impl<'a> Finder<'a> {
             }
         }
         // default-program registrations (browsers, mail, media players)
-        for clients in [format!(r"{soft}\Clients"), format!(r"{soft}\WOW6432Node\Clients")] {
-            let Some(c) = open(hive, &clients) else { continue };
+        // read once: Windows shares HKLM\SOFTWARE\Clients between its 64-bit and 32-bit views, so under
+        // WOW6432Node every key was listed a second time, and removing that one "failed"
+        let clients = format!(r"{soft}\Clients");
+        if let Some(c) = open(hive, &clients) {
             for ty in subkeys(&c) {
                 let Some(tk) = open(&c, &ty) else { continue };
                 for n in subkeys(&tk) {
@@ -1505,23 +1507,29 @@ pub fn scan() -> Vec<LeftoverSet> {
     let inst = installed_now();
     let day_ago = (chrono::Local::now() - chrono::Duration::days(1)).format("%Y-%m-%d %H:%M").to_string();
     let mut sets = Vec::new();
-    let mut keep = Vec::new();
+    let mut empty: HashSet<String> = HashSet::new();
     for r in list.iter().rev() {
         // kept in the record, but not shown while the program is there again
         if inst.has_again(r) {
-            keep.push(r.clone());
             continue;
         }
         let items = find(r, &inst);
         if !items.is_empty() || r.when >= day_ago {
-            keep.push(r.clone());
             sets.push(LeftoverSet { key: r.key(), name: r.name.clone(), when: r.when.clone(), items, cleaned: r.cleaned });
+        } else {
+            empty.insert(r.key());
         }
     }
-    if keep.len() != list.len() {
+    {
+        // read again: an uninstall may have ended, or a card been dismissed, while this looked around
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        keep.reverse();
-        save(&keep);
+        let mut now = load();
+        let before = now.len();
+        now.retain(|r| !empty.contains(&r.key()));
+        if now.len() != before {
+            save(&now);
+        }
+        sets.retain(|s| now.iter().any(|r| r.key() == s.key));
     }
     let n: usize = sets.iter().map(|s| s.items.len()).sum();
     log(&tr!("卸载残留：{p} 个卸载过的软件，找到 {n} 项残留", p = sets.len(), n));
