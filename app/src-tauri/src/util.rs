@@ -154,7 +154,7 @@ fn admin_downloads_dir() -> PathBuf {
     d
 }
 
-fn is_link(p: &Path) -> bool {
+pub(crate) fn is_link(p: &Path) -> bool {
     fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false)
 }
 
@@ -1381,10 +1381,11 @@ pub fn run_stream(mut cmd: Command, timeout: Duration, mut on_line: impl FnMut(&
     })
 }
 
-/// The last percentage number in a line ("[====  45.3% ]" or "Verification 45% complete").
+/// The last percentage number in a line ("[====  45.3% ]", "Verification 45% complete" or German
+/// "45 %").
 pub fn percent_in(line: &str) -> Option<f64> {
     let p = line.rfind('%')?;
-    let head = &line[..p];
+    let head = line[..p].trim_end();
     let start = head
         .char_indices()
         .rev()

@@ -207,7 +207,21 @@ fn targets() -> Vec<Target> {
         },
     ];
     v.extend(browser_targets(&local, &util::env("APPDATA"), &crate::procs::exe_names()));
+    for t in &mut v {
+        leave_out_links(t, util::is_link);
+    }
     v
+}
+
+/// A folder moved to another drive with a junction in its place (a %TEMP% on D:) is never emptied
+/// (`util::clear_dir`). So it isn't counted as junk either, and a target with nothing else says why,
+/// instead of offering the same gigabytes after every "freed 0".
+fn leave_out_links(t: &mut Target, link: impl Fn(&Path) -> bool) {
+    let (linked, rest): (Vec<PathBuf>, Vec<PathBuf>) = std::mem::take(&mut t.paths).into_iter().partition(|p| link(p));
+    t.paths = rest;
+    if t.blocked.is_none() && !linked.is_empty() && !t.paths.iter().any(|p| p.exists()) {
+        t.blocked = Some(tr!("{path} 只是一个指向别处的链接（文件夹被挪到了别的位置）。为了不删错地方，机灵不清理链接指向的文件夹，要清的话请自己打开它清空", path = linked[0].display().to_string()));
+    }
 }
 
 /// The web caches of the browsers in this user's profile, one target per browser. Only caches:
@@ -686,6 +700,27 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A moved %TEMP%: neither counted nor reported as cleaned.
+    #[test]
+    fn a_linked_folder_is_not_junk() {
+        use std::path::{Path, PathBuf};
+        let here = std::env::temp_dir();
+        let target = |paths: Vec<PathBuf>| super::Target { id: "user_temp", name: "x", desc: "x", paths, use_age: true, default_on: true, needs_admin: false, blocked: None, brand: "" };
+        let moved = PathBuf::from("C:\\moved");
+        let link = |p: &Path| p == Path::new("C:\\moved");
+        let mut t = target(vec![moved.clone()]);
+        super::leave_out_links(&mut t, link);
+        assert!(t.paths.is_empty() && t.blocked.as_ref().is_some_and(|w| w.contains("C:\\moved")));
+        assert_eq!(super::measure(&t, std::time::Duration::ZERO), (0, 0));
+        // the other folders of a target are still cleaned
+        let mut t = target(vec![moved, here.clone()]);
+        super::leave_out_links(&mut t, link);
+        assert!(t.paths == [here.clone()] && t.blocked.is_none());
+        let mut t = target(vec![here]);
+        super::leave_out_links(&mut t, link);
+        assert!(t.paths.len() == 1 && t.blocked.is_none());
+    }
 
     /// Browser caches: only cache folders of real profiles, nothing for a browser that isn't there,
     /// and a running browser is left alone.

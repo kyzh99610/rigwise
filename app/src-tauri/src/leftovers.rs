@@ -539,9 +539,10 @@ impl Installed {
 
     /// A folder name (lower case) that may be another installed program's: its publisher
     /// (`%APPDATA%\Opera Software` holds Opera GX's settings too), the start of its name, or the
-    /// last part of its folder.
+    /// last part of its folder. The publisher as `vendor_of` compares it: `ProgramData\Piriform` is
+    /// still Recuva's, whose publisher is "Piriform Software Ltd", when CCleaner goes.
     fn taken(&self, name: &str) -> bool {
-        self.publishers.contains(name) || self.names.contains(name) || self.full_names.iter().any(|n| n.starts_with(name))
+        self.publishers.contains(name) || self.publishers.iter().any(|q| is_publisher_folder(name, q)) || self.names.contains(name) || self.full_names.iter().any(|n| n.starts_with(name))
     }
 }
 
@@ -2180,6 +2181,14 @@ pub(crate) fn reg_program_safe(p: &RegProgram) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `ProgramData\Piriform` is still Recuva's when CCleaner goes, though the publisher is written longer.
+    #[test]
+    fn a_folder_named_like_a_longer_publisher_is_taken() {
+        let inst = Installed { publishers: ["piriform software ltd".to_string()].into_iter().collect(), ..Default::default() };
+        assert!(inst.taken("piriform"));
+        assert!(!inst.taken("ccleaner") && !inst.taken("piri") && !Installed::default().taken("piriform"));
+    }
 
     /// The Recycle Bin limit for the drive %TEMP% is on: Explorer's MaxCapacity, else 5 % of the
     /// drive; a small file fits.

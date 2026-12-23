@@ -308,7 +308,7 @@ fn clear_stale_staged(u: &AppUpdate) -> Vec<String> {
         .collect()
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, Default)]
 pub struct ItemResult {
     pub id: String,
     pub name: String,
@@ -1280,6 +1280,13 @@ fn winget_list(name: Option<&str>) -> Option<Vec<ListRow>> {
     (o.ok() || !rows.is_empty()).then_some(rows)
 }
 
+/// Whether a row is a package of the winget source. With a single source set up winget leaves the
+/// Source column out: then the id tells, "Discord.Discord" (publisher and package) against the
+/// Store's "9NBLGGH4NNS1" and the "ARP\…" / "MSIX\…" of a program matched to no package.
+fn from_winget_source(r: &ListRow) -> bool {
+    if r.source.is_empty() { r.id.contains('.') && !r.id.contains('\\') } else { r.source.eq_ignore_ascii_case("winget") }
+}
+
 /// The uninstall entry behind a `winget list` id like "ARP\Machine\X86\Afterburner", which is
 /// how winget lists a program it matched no package to: (scope, 32-bit registry view, key name).
 fn arp_id(id: &str) -> Option<(&'static str, bool, &str)> {
@@ -1428,8 +1435,8 @@ fn unmatched_key(a: &InstalledApp) -> String {
 /// to its own listing, which has no version to compare. Programs found nowhere are remembered for
 /// `UNMATCHED_DAYS` (per version, in the private folder). Runs beside `winget upgrade`, so it adds
 /// next to nothing to the scan (16 lookups in 11 s on the BD790i, the upgrade query takes longer).
-/// Returns the updates found this way.
-fn resolve_unmatched(installed: &mut [InstalledApp]) -> Vec<AppUpdate> {
+/// Returns the updates found this way, and whether every lookup was answered.
+fn resolve_unmatched(installed: &mut [InstalledApp]) -> (Vec<AppUpdate>, bool) {
     use std::sync::atomic::AtomicUsize;
     let file = util::private_dir().map(|d| d.join("winget-unmatched.json"));
     let mut cache: HashMap<String, String> = file.as_ref().and_then(|f| fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -1457,14 +1464,18 @@ fn resolve_unmatched(installed: &mut [InstalledApp]) -> Vec<AppUpdate> {
         }
     });
     let mut ups = Vec::new();
+    let mut complete = true;
     for (i, rows) in found.into_inner().unwrap() {
-        let Some(rows) = rows else { continue };
+        let Some(rows) = rows else {
+            complete = false;
+            continue;
+        };
         let a = &installed[i];
         let same_name = |r: &ListRow| {
             let n = r.name.trim_end_matches('…').trim();
             if r.name.ends_with('…') { a.name.to_lowercase().starts_with(&n.to_lowercase()) } else { a.name.eq_ignore_ascii_case(n) }
         };
-        let hits: Vec<&ListRow> = rows.iter().filter(|r| r.source.eq_ignore_ascii_case("winget") && !r.id.ends_with('…') && same_name(r)).collect();
+        let hits: Vec<&ListRow> = rows.iter().filter(|r| from_winget_source(r) && !r.id.ends_with('…') && same_name(r)).collect();
         let hit = if hits.len() == 1 { Some(hits[0]) } else { hits.into_iter().find(|r| r.version == a.version) };
         let Some(r) = hit else {
             cache.insert(unmatched_key(a), now.to_rfc3339());
@@ -1484,7 +1495,7 @@ fn resolve_unmatched(installed: &mut [InstalledApp]) -> Vec<AppUpdate> {
             let _ = util::write_atomic(f, serde_json::to_vec_pretty(&cache).unwrap_or_default());
         }
     }
-    ups
+    (ups, complete)
 }
 
 // ------------------------------------------------------------------ newer major versions
@@ -1884,8 +1895,8 @@ pub fn scan(settings: &Settings) -> AppScan {
             let rows = winget_list(None)?;
             let marked = mark_unmatched(inst, &rows);
             fill_driver_versions(inst);
-            let extra = resolve_unmatched(inst);
-            Some((marked, extra, new_majors(inst, &rows)))
+            let (extra, complete) = resolve_unmatched(inst);
+            Some((marked, extra, complete, new_majors(inst, &rows)))
         });
         (winget_updates(settings.include_unknown), side.join().ok().flatten())
     });
@@ -1893,12 +1904,10 @@ pub fn scan(settings: &Settings) -> AppScan {
         Ok(r) => r,
         Err(e) => (vec![], e),
     };
-    let mut unchanged = if winget_error.is_empty() { take_unchanged(&mut updates) } else { vec![] };
-    if winget_error.is_empty() {
-        unchanged.extend(take_google_updater(&mut updates));
-    }
     let mut majors = Vec::new();
-    if let Some((marked, extra, m)) = side {
+    let mut complete = false;
+    if let Some((marked, extra, all, m)) = side {
+        complete = all;
         majors = m;
         let left = installed.iter().filter(|a| !a.no_update.is_empty()).count();
         log(&tr!("软件扫描：winget 没对上的软件 {marked} 个，按名字又查到 {found} 个，其中有新版的 {n} 个；剩下 {left} 个查不到更新", marked, found = marked - left, n = extra.len(), left));
@@ -1906,6 +1915,12 @@ pub fn scan(settings: &Settings) -> AppScan {
             let extra: Vec<AppUpdate> = extra.into_iter().filter(|e| !updates.iter().any(|u| u.id.eq_ignore_ascii_case(&e.id))).collect();
             updates.extend(extra);
         }
+    }
+    // after the offers found by name are in: they can be remembered ones too
+    let mut unchanged = Vec::new();
+    if winget_error.is_empty() {
+        unchanged = take_unchanged(&mut updates, complete);
+        unchanged.extend(take_google_updater(&mut updates));
     }
     // winget matches Steam games and apps to its own standalone package by name; installing
     // that fails ("No applicable installer found") and isn't what the user has anyway
@@ -2032,14 +2047,16 @@ fn remember_as(u: &AppUpdate, now: &str, kind: &str) {
 
 /// Take the offers out of `updates` that an earlier install showed to change nothing, and forget
 /// the remembered ones winget no longer lists at that version (it moved on, or the program is
-/// gone): a new version number may be a real update.
-fn take_unchanged(updates: &mut Vec<AppUpdate>) -> Vec<UnchangedApp> {
+/// gone): a new version number may be a real update. When the lookups by name were not all
+/// answered (`complete` false), one that isn't listed at all is kept: its offer may be missing
+/// only from this scan.
+fn take_unchanged(updates: &mut Vec<AppUpdate>, complete: bool) -> Vec<UnchangedApp> {
     let _g = UNCHANGED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let list = unchanged_list();
     if list.is_empty() {
         return vec![];
     }
-    let (out, keep) = split_unchanged(updates, &list);
+    let (out, keep) = split_unchanged(updates, &list, complete);
     if keep.len() != list.len() {
         save_unchanged(&keep);
     }
@@ -2047,10 +2064,13 @@ fn take_unchanged(updates: &mut Vec<AppUpdate>) -> Vec<UnchangedApp> {
 }
 
 /// `take_unchanged` without the file: (offers taken out, entries to keep).
-fn split_unchanged(updates: &mut Vec<AppUpdate>, list: &[UnchangedApp]) -> (Vec<UnchangedApp>, Vec<UnchangedApp>) {
-    let keep: Vec<UnchangedApp> = list.iter().filter(|x| updates.iter().any(|u| u.id.eq_ignore_ascii_case(&x.id) && u.available == x.available)).cloned().collect();
+fn split_unchanged(updates: &mut Vec<AppUpdate>, list: &[UnchangedApp], complete: bool) -> (Vec<UnchangedApp>, Vec<UnchangedApp>) {
+    let listed = |x: &UnchangedApp| updates.iter().any(|u| u.id.eq_ignore_ascii_case(&x.id) && u.available == x.available);
+    let gone = |x: &UnchangedApp| !updates.iter().any(|u| u.id.eq_ignore_ascii_case(&x.id));
+    let out: Vec<UnchangedApp> = list.iter().filter(|x| listed(x)).cloned().collect();
+    let keep: Vec<UnchangedApp> = list.iter().filter(|x| listed(x) || (!complete && gone(x))).cloned().collect();
     updates.retain(|u| {
-        let Some(x) = keep.iter().find(|x| x.id.eq_ignore_ascii_case(&u.id)) else { return true };
+        let Some(x) = out.iter().find(|x| x.id.eq_ignore_ascii_case(&u.id)) else { return true };
         if x.kind == "deny" {
             log(&tr!("{name}：winget 的 {v} 不能用 winget 更新（厂商的清单写明，{date} 试过），不再列出这个版本", name = x.name.clone(), v = x.available.clone(), date = x.date.clone()));
         } else {
@@ -2058,7 +2078,7 @@ fn split_unchanged(updates: &mut Vec<AppUpdate>, list: &[UnchangedApp]) -> (Vec<
         }
         false
     });
-    (keep.clone(), keep)
+    (out, keep)
 }
 
 /// Versions of Google's updater on this PC: the version folders of GoogleUpdater (and of the old
@@ -4204,16 +4224,33 @@ mod tests {
         let mem = vec![UnchangedApp { id: "google.playgames.beta".into(), name: "Google Play Games".into(), available: "160.0.8193.0".into(), installed: "26.12.154.2".into(), date: "2026-12-18".into(), kind: String::new() }];
 
         let mut ups = vec![gpg("160.0.8193.0"), other.clone()];
-        let (out, keep) = split_unchanged(&mut ups, &mem);
+        let (out, keep) = split_unchanged(&mut ups, &mem, true);
         assert_eq!(ups.len(), 1);
         assert_eq!(ups[0].id, "Git.Git");
         assert_eq!(out.len(), 1);
         assert_eq!(keep.len(), 1);
 
-        let mut ups = vec![gpg("161.0.1.0"), other];
-        let (out, keep) = split_unchanged(&mut ups, &mem);
+        let mut ups = vec![gpg("161.0.1.0"), other.clone()];
+        let (out, keep) = split_unchanged(&mut ups, &mem, false);
         assert_eq!(ups.len(), 2, "a new version from winget is offered");
         assert!(out.is_empty() && keep.is_empty(), "and the old memory is dropped");
+
+        // not listed at all: gone for good only when every lookup by name was answered
+        let mut ups = vec![other];
+        let (out, keep) = split_unchanged(&mut ups, &mem, false);
+        assert!(out.is_empty() && keep.len() == 1 && ups.len() == 1);
+        assert!(split_unchanged(&mut ups, &mem, true).1.is_empty());
+    }
+
+    /// With only the winget source set up, `winget list` has no Source column.
+    #[test]
+    fn a_single_source_still_counts_as_winget() {
+        let raw = "Name       Id                      Version  Available\r\n-----------------------------------------------------\r\nDiscord    Discord.Discord         1.0.9224 1.0.9274\r\nOther      ARP\\User\\X64\\Other.App 1.0\r\nStore app  9NBLGGH4NNS1            2.0\r\n";
+        let rows = list_rows(raw);
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!(rows.iter().map(from_winget_source).collect::<Vec<_>>(), [true, false, false]);
+        let named = |s: &str| ListRow { id: "Discord.Discord".into(), source: s.into(), ..Default::default() };
+        assert!(from_winget_source(&named("winget")) && !from_winget_source(&named("msstore")));
     }
 
     #[test]
@@ -4854,8 +4891,8 @@ mod tests {
         println!("winget list: {} rows in {:.1} s, {} cut short", rows.len(), t.elapsed().as_secs_f64(), rows.iter().filter(|r| r.id.ends_with('…') || r.name.ends_with('…')).count());
         let marked = mark_unmatched(&mut installed, &rows);
         let t = Instant::now();
-        let ups = resolve_unmatched(&mut installed);
-        println!("marked {marked}, lookups took {:.1} s, updates found: {:?}", t.elapsed().as_secs_f64(), ups.iter().map(|u| format!("{} {} -> {}", u.id, u.installed, u.available)).collect::<Vec<_>>());
+        let (ups, complete) = resolve_unmatched(&mut installed);
+        println!("marked {marked}, lookups took {:.1} s (all answered: {complete}), updates found: {:?}", t.elapsed().as_secs_f64(), ups.iter().map(|u| format!("{} {} -> {}", u.id, u.installed, u.available)).collect::<Vec<_>>());
         for a in installed.iter().filter(|a| !a.no_update.is_empty()) {
             println!("{:<9} {:<20} {} {}", a.no_update, a.via, a.name, a.version);
         }
