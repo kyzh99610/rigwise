@@ -980,9 +980,13 @@ async fn offline_scan_check() -> Result<defender::OfflineCheck, String> {
 }
 
 /// Restarts the PC into Defender's offline scan; comes back only when Windows didn't restart.
+/// `confirmed`: the user was told that the PC restarts at once, and clicked 重启并扫描.
 #[tauri::command]
-async fn offline_scan_start(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+async fn offline_scan_start(app: AppHandle, state: State<'_, AppState>, confirmed: bool) -> Result<(), String> {
     need_admin()?;
+    if !confirmed {
+        return Err("CONFIRM_FIRST".into());
+    }
     let guard = begin(&state, tr!("安排离线扫描"))?;
     blocking(move || {
         let _g = guard;

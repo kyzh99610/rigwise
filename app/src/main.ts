@@ -958,8 +958,11 @@ async function runArmouryRepair(what: string, items: { id: string; name: string 
 const hhmm = (ms: number) => { const d = new Date(ms); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; };
 /** "14:05" today, "12-15 14:05" on another day */
 const whenText = (ms: number) => {
-  const d = new Date(ms);
-  return d.toDateString() === new Date().toDateString() ? hhmm(ms) : `${d.getMonth() + 1}-${d.getDate()} ${hhmm(ms)}`;
+  const d = new Date(ms), now = new Date();
+  if (d.toDateString() === now.toDateString()) return hhmm(ms);
+  // Defender's last full scan was in April 2025 on the 7950X3D: without the year it read like this April
+  const year = d.getFullYear() === now.getFullYear() ? "" : `${d.getFullYear()}-`;
+  return `${year}${d.getMonth() + 1}-${d.getDate()} ${hhmm(ms)}`;
 };
 
 /** "18:58:56" today, "12-18 18:58:56" on another day: a rescan that finds what the last one found
@@ -2179,7 +2182,7 @@ async function offlineScan() {
   if (r !== "ok" || refuseWhileBusy()) return;
   startJob("offline", t("安排离线扫描"), null, []);
   try {
-    await invoke("offline_scan_start");
+    await invoke("offline_scan_start", { confirmed: true });
   } catch (e) {
     handleErr(e, what);
   } finally {
@@ -2538,6 +2541,16 @@ function head(title: string, sub: string, more = "") {
     : `<h1>${esc(title)}</h1>`;
   return `${top}<p class="sub">${esc(sub)}</p>${more ? `<details class="about"><summary>${esc(t("详细说明"))}</summary><div>${esc(more)}</div></details>` : ""}`;
 }
+
+/** Tabs that need a second line (维护 has seven, too many for seven of the languages) go without their icons. */
+function fitTabs() {
+  const g = document.querySelector<HTMLElement>("#main .gtabs");
+  if (!g) return;
+  g.classList.remove("tight");
+  const [first, last] = [g.firstElementChild, g.lastElementChild] as HTMLElement[];
+  g.classList.toggle("tight", last.offsetTop > first.offsetTop);
+}
+window.addEventListener("resize", fitTabs);
 
 function renderBanners() {
   let h = jobHtml();
@@ -4628,6 +4641,7 @@ function render() {
   const heading = (s: Element) => s.querySelector("b")?.textContent ?? s.textContent ?? "";
   const closed = new Set([...main.querySelectorAll("details:not([open]) > summary")].filter((s) => openedByPage.has(s.parentElement!)).map(heading));
   main.innerHTML = pages[S.page]();
+  fitTabs();
   keyboardReach(main);
   // keep <details> the user opened or closed that way across re-renders
   main.querySelectorAll("details > summary").forEach((s) => {

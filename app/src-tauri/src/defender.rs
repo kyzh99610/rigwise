@@ -26,12 +26,17 @@
 //!   then ends with 2 (0x80508018), but one full scan stopped after 31 s ended with 0, and Defender's
 //!   status called it the last full scan (`FullScanEndTime`): by either of them that PC would have been
 //!   scanned completely. So the event log decides, for those dates too (`how_it_ended`: they lie within
-//!   3 ms of the event 1001 or 1002; without one the page doesn't call the scan complete). A client that is
+//!   5 ms of the event 1001 or 1002; without one the page doesn't call the scan complete). A client that is
 //!   killed ends its scan as well (stop reason 3).
 //! - The scan goes on when the program that started the client has quit: Defender finished it 13 s later
 //!   (event 1001). So quitting RigWise doesn't stop a scan, but nobody checks its result.
 //! - A second quick scan beside a running one ends at once with 2 and 0x8050111C, without an event; the
 //!   scan of a single file goes through beside it.
+//!
+//! On the 7950X3D (2026-12-23, same Defender): a full scan stopped after 20 s ended with 2 and didn't become
+//! the last full scan. A scheduled scan that Defender skips writes 1000 and 1002 within 2 ms (trigger 55,
+//! stop reason 4). Every update of the definitions writes event 5007 (CoreService\WdConfigHash changed),
+//! with or without RigWise: that isn't a setting somebody changed.
 
 use std::collections::HashSet;
 use std::io::Read;
@@ -1342,9 +1347,10 @@ pub fn offline_check() -> OfflineCheck {
     OfflineCheck { ok: blockers.is_empty(), blockers }
 }
 
-/// Has Windows restart into Defender's offline scan. Returns only when it didn't restart, with the
-/// reason.
+/// Has Windows restart into Defender's offline scan, at once. Returns only when it didn't restart, with
+/// the reason.
 pub fn offline_start(rep: &Reporter) -> Result<(), String> {
+    system::may_restart()?;
     if !offline_check().ok {
         return Err(tr!("现在不能开始离线扫描，请重新检查一次"));
     }

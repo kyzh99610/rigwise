@@ -511,6 +511,8 @@ details.tip:not([open]) > summary { margin-bottom: 0; }
   display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
 }
 .gtabs button svg { width: 15px; height: 15px; opacity: .7; }
+/* set by fitTabs() when the tabs don't fit on one line; the narrow window shows nothing but icons */
+@media (min-width: 1001px) { .gtabs.tight button { padding: 6px 10px; } .gtabs.tight svg { display: none; } }
 .gtabs button:hover { color: var(--ink); }
 .gtabs button.on { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 3px rgba(20, 40, 90, .1); }
 .gtabs button.on svg { opacity: 1; color: var(--brand); }
