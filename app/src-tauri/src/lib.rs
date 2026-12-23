@@ -129,6 +129,33 @@ async fn reboot_pending() -> Result<bool, String> {
     blocking(system::reboot_pending).await
 }
 
+/// 退出 in the tray menu, or the window's × when it doesn't hide to the tray. While a job runs the
+/// window asks first (`quit-asked`): winget and the installers it started end with RigWise, possibly
+/// halfway through replacing a program's files.
+pub(crate) fn quit(app: &AppHandle) {
+    if !ask_before_quit(app) {
+        app.exit(0);
+    }
+}
+
+/// True when a job is running: the question is on its way to the window.
+fn ask_before_quit(app: &AppHandle) -> bool {
+    if updater::EXITING.load(std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
+    use tauri::Emitter;
+    let Some(job) = app.state::<AppState>().busy.lock().ok().and_then(|b| b.clone()) else { return false };
+    tray::show(app);
+    app.emit("quit-asked", job).is_ok()
+}
+
+/// The answer to `quit-asked`: quit although the job isn't done.
+#[tauri::command]
+fn quit_now(app: AppHandle) {
+    util::log("quit while a job was running, as the user chose");
+    app.exit(0);
+}
+
 /// Refused while an install, a clean or a repair runs: a restart or a relaunch would cut it off.
 fn idle(state: &AppState) -> Result<(), String> {
     match state.busy.lock().map_err(|_| tr!("内部错误"))?.as_ref() {
@@ -2047,6 +2074,7 @@ pub fn run() {
             relaunch_admin,
             enable_system_restore,
             busy_state,
+            quit_now,
             get_settings,
             save_settings,
             shared_memory_status,
@@ -2170,6 +2198,11 @@ pub fn run() {
                 tauri::WindowEvent::CloseRequested { api, .. } if settings::load().close_to_tray => {
                     api.prevent_close();
                     let _ = w.hide();
+                }
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    if ask_before_quit(w.app_handle()) {
+                        api.prevent_close();
+                    }
                 }
                 // the tray's hidden hover panel is a window too: without this the app would stay
                 // in the background after the main window closed

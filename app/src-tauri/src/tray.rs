@@ -14,9 +14,8 @@ use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager};
-use windows::Win32::Foundation::{FILETIME, HWND, POINT, RECT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows::Win32::System::Threading::GetSystemTimes;
 use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GetAncestor, GetClientRect, GetCursorPos, GetWindowRect, HWND_TOPMOST, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
     WindowFromPoint,
@@ -128,7 +127,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 show(app);
                 let _ = app.emit("tray-nav", "monitor");
             }
-            "quit" => app.exit(0),
+            "quit" => crate::quit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, e| {
@@ -362,25 +361,6 @@ fn flyout_pos(icon: (i32, i32, i32, i32), work: (i32, i32, i32, i32), size: (i32
     (x.clamp(wl + gap, (wr - ww - gap).max(wl + gap)), y.clamp(wt + gap, (wb - wh - gap).max(wt + gap)))
 }
 
-fn ticks(t: FILETIME) -> u64 {
-    (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64
-}
-
-/// Whole-machine CPU busy share since the previous call (GetSystemTimes; kernel time includes idle).
-struct CpuLoad(Option<(u64, u64)>);
-
-impl CpuLoad {
-    fn next(&mut self) -> Option<f64> {
-        let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
-        unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.ok()?;
-        let (idle, total) = (ticks(idle), ticks(kernel) + ticks(user));
-        let prev = self.0.replace((idle, total));
-        let (i0, t0) = prev?;
-        let dt = total.saturating_sub(t0);
-        (dt > 0).then(|| (1.0 - idle.saturating_sub(i0) as f64 / dt as f64).clamp(0.0, 1.0) * 100.0)
-    }
-}
-
 /// Memory in use and total, GB: Task Manager's figure (`sensors::memory_now`), else total − available.
 fn memory() -> Option<(f64, f64)> {
     let gb = |b: u64| b as f64 / 1073741824.0;
@@ -393,7 +373,7 @@ fn memory() -> Option<(f64, f64)> {
 }
 
 fn tooltip_loop(app: AppHandle) {
-    let mut cpu = CpuLoad(None);
+    let mut cpu = sensors::CpuLoad::default();
     loop {
         std::thread::sleep(Duration::from_secs(2));
         let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
