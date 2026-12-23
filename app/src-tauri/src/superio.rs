@@ -62,6 +62,9 @@ pub struct Sample {
     pub temps: Vec<Temp>,
     /// the board's second chip, when it has one we read (`EcBoard::second`)
     pub second: Option<SecondSample>,
+    /// the monitor's ports were locked again since RigWise opened them, so nothing could be read:
+    /// ASUS's own AsusFanControlService does it every 3 s on the ROG STRIX Z690-A (2026-12-23)
+    pub locked: bool,
 }
 
 pub struct SuperIo {
@@ -1142,6 +1145,13 @@ impl Io<'_> {
     fn nuvoton_bank0(&self, base: u16) {
         let _ = self.outb(base + 5, 0x4E).and_then(|_| self.outb(base + 6, 0));
     }
+    /// Nuvoton's vendor ID in the hardware monitor; with the I/O space lock set every read is 0xFF.
+    fn nuvoton_answers(&self, base: u16) -> bool {
+        let hi = self.hwm(Kind::Nuvoton, base, 0x804F).unwrap_or(0);
+        let lo = self.hwm(Kind::Nuvoton, base, 0x004F).unwrap_or(0);
+        self.nuvoton_bank0(base);
+        (hi as u16) << 8 | lo as u16 == 0x5CA3
+    }
     /// NCT668x embedded-controller register (Linux nct6683_read): page port base+4, index base+5,
     /// data base+6. 0xFF in the page port means nobody is mid-access: wait a moment for another tool
     /// to finish, then take it like the Linux driver does, and always hand it back with 0xFF.
@@ -1379,12 +1389,7 @@ impl SuperIo {
                 }
                 // the vendor ID in the hardware monitor confirms we talk to the right thing
                 let ok = match kind {
-                    Kind::Nuvoton => {
-                        let hi = io.hwm(kind, base, 0x804F).unwrap_or(0);
-                        let lo = io.hwm(kind, base, 0x004F).unwrap_or(0);
-                        io.nuvoton_bank0(base);
-                        (hi as u16) << 8 | lo as u16 == 0x5CA3
-                    }
+                    Kind::Nuvoton => io.nuvoton_answers(base),
                     Kind::Ite => io.hwm(kind, base, 0x58).unwrap_or(0) == 0x90,
                     Kind::NuvotonEc => unreachable!(),
                 };
@@ -1422,11 +1427,18 @@ impl SuperIo {
         Err(OpenErr { text, transient })
     }
 
-    /// Fans, voltages and temperatures in one go (empty if another tool holds the bus).
+    /// Fans, voltages and temperatures in one go (empty if another tool holds the bus). A fan shows
+    /// once two reads agree on its speed (`FanTrack`), so the first sample never has any.
     pub fn sample(&self) -> Sample {
+        self.read(true)
+    }
+
+    /// `steady`: hold back the chip's miscounted fan speeds. The diagnostics file reads the chip only
+    /// once and gets what it says: with the speeds held back it listed no fan at all.
+    fn read(&self, steady: bool) -> Sample {
         let Some(_l) = BusLock::take(ring0::LOCK_ISA, 200) else { return Sample::default() };
         let io = Io(&self.m);
-        let fans = self.read_fans(&io);
+        let fans = self.read_fans(&io, steady);
         let (mut volts, mut temps) = if self.kind == Kind::NuvotonEc {
             self.ec_monitor(&io)
         } else {
@@ -1435,6 +1447,8 @@ impl SuperIo {
         if self.kind == Kind::Nuvoton {
             io.nuvoton_bank0(self.base);
         }
+        // the NCT6779D has no such lock
+        let locked = self.kind == Kind::Nuvoton && self.chip != "NCT6779D" && fans.is_empty() && volts.is_empty() && temps.is_empty() && !io.nuvoton_answers(self.base);
         if let Some(side) = &self.side {
             let (v, t) = side.read();
             volts.extend(v);
@@ -1446,10 +1460,10 @@ impl SuperIo {
             io.nuvoton_bank0(s.base);
             SecondSample { chip: s.chip.into(), volts, temps }
         });
-        Sample { fans, volts, temps, second }
+        Sample { fans, volts, temps, second, locked }
     }
 
-    fn read_fans(&self, io: &Io) -> Vec<Fan> {
+    fn read_fans(&self, io: &Io, steady: bool) -> Vec<Fan> {
         let mut out = vec![];
         let now = Instant::now();
         let mut tracks = self.tracks.lock().unwrap_or_else(|e| e.into_inner());
@@ -1473,7 +1487,8 @@ impl SuperIo {
                     Some((_, l)) => crate::i18n::t(l),
                     None => fan_label(label),
                 };
-                let Some(rpm) = tracks.entry(*label).or_default().next(rpm, now) else { continue };
+                let shown = if steady { tracks.entry(*label).or_default().next(rpm, now) } else { Some(rpm) };
+                let Some(rpm) = shown else { continue };
                 out.push(Fan { id: label.to_string(), label: name, rpm });
             } else {
                 // stopped: it goes at once, and starts afresh when it spins again
@@ -1595,7 +1610,7 @@ pub fn dump() -> String {
     }
     match SuperIo::open() {
         Ok(s) => {
-            let x = s.sample();
+            let x = s.read(false);
             r.push_str(&format!("chip {} board table {:?}\nfans {:?}\nvolts {:?}\ntemps {:?}\n", s.chip, s.board, x.fans, x.volts, x.temps));
             r.push_str(&format!("raw volts {:?}\n", s.raw_pins()));
             if let Some(x) = x.second {
