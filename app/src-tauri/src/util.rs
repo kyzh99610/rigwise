@@ -41,6 +41,13 @@ pub fn migrate_old_data() {
     if old == new || mark.exists() || !old.is_dir() {
         return;
     }
+    // Both folders belong to the user, and any of the user's programs may make one of the new
+    // folder's subfolders a junction to Program Files: an elevated copy of files that program chose
+    // would land there. So the copy is left to a start with normal rights, which comes first anyway
+    // (the UAC question is asked after this). `Default`: no split token (UAC off), nothing to gain.
+    if crate::elevation::elevation() == Some(crate::elevation::Elevation::Full) {
+        return;
+    }
     let mut copied = 0usize;
     let mut failed = 0usize;
     if let Ok(rd) = fs::read_dir(&old) {
@@ -100,10 +107,21 @@ pub fn sub_dir(name: &str) -> PathBuf {
 /// Every place downloads may have been left in: %LOCALAPPDATA% (normal rights, and versions
 /// before 0.5) and %ProgramData% (elevated). Does not create anything.
 pub fn download_dirs() -> Vec<PathBuf> {
-    let mut v = vec![data_dir().join("downloads"), program_data_base().join("downloads")];
-    let old = local_base().join(OLD_NAME).join("downloads");
-    if old.is_dir() && !v.contains(&old) {
-        v.push(old);
+    download_roots().into_iter().map(|(base, rel)| base.join(rel)).collect()
+}
+
+/// `download_dirs` as a folder of Windows' and the part below it. The user's programs may change
+/// everything below %LOCALAPPDATA%, so what the elevated app deletes there goes through
+/// `clear_dir_under` / `remove_files_under`, which refuse a link anywhere in the second part.
+pub fn download_roots() -> Vec<(PathBuf, PathBuf)> {
+    let pd = program_data_base();
+    let mut v = vec![(local_base(), PathBuf::from("RigWise").join("downloads"))];
+    if let (Some(base), Some(name)) = (pd.parent(), pd.file_name()) {
+        v.push((base.to_path_buf(), PathBuf::from(name).join("downloads")));
+    }
+    let old = PathBuf::from(OLD_NAME).join("downloads");
+    if local_base().join(&old).is_dir() && !v.contains(&(local_base(), old.clone())) {
+        v.push((local_base(), old));
     }
     v
 }
@@ -927,15 +945,45 @@ pub fn clear_dir(p: &Path, min_age: Duration) -> (u64, u64, u64) {
 /// unless the folder's real path is exactly `base`'s real path followed by `rel`, i.e. nothing
 /// between them is a link; every delete is then checked against that path.
 pub fn clear_dir_under(base: &Path, rel: &Path) -> (u64, u64, u64) {
+    let Some(root) = real_under(base, rel) else { return (0, 0, 0) };
+    clear_in(&base.join(rel), &root, Duration::ZERO)
+}
+
+/// One of `download_dirs` that `clear_dir_under` leaves alone, because a folder on the way to it is a
+/// link (RigWise's data folder moved to another drive).
+pub fn behind_link(p: &Path) -> bool {
+    download_roots().iter().any(|(base, rel)| base.join(rel) == p && p.exists() && real_under(base, rel).is_none())
+}
+
+/// The real path of `base\rel` when no folder of `rel` is a link; None (and a line in the log) when one
+/// is, None when it doesn't exist. `base` itself may be one: people move AppData\Local to another drive.
+fn real_under(base: &Path, rel: &Path) -> Option<String> {
     let p = base.join(rel);
-    let real = |q: &Path| open_entry(q, FILE_READ_ATTRIBUTES).and_then(|f| final_path(&f));
-    let (Some(b), Some(root)) = (real(base), real(&p)) else { return (0, 0, 0) };
+    let real = |f: Option<fs::File>| f.and_then(|f| final_path(&f));
+    let (b, root) = (real(open_at(base, FILE_READ_ATTRIBUTES, true))?, real(open_entry(&p, FILE_READ_ATTRIBUTES))?);
     let want = format!("{}\\{}", b.trim_end_matches('\\'), rel.to_string_lossy().trim_matches('\\').to_lowercase());
     if root != want {
         log(&format!("clean: {} leads to {root}, not under {b}: left alone", p.display()));
-        return (0, 0, 0);
+        return None;
     }
-    clear_in(&p, &root, Duration::ZERO)
+    Some(root)
+}
+
+/// Delete the files directly in `base\rel` but those named in `keep`, and the folder itself when that
+/// left it empty, with `clear_dir_under`'s checks.
+pub fn remove_files_under(base: &Path, rel: &Path, keep: &[&str]) {
+    let Some(root) = real_under(base, rel) else { return };
+    let p = base.join(rel);
+    for e in fs::read_dir(&p).into_iter().flatten().flatten() {
+        // a link goes as a link; a folder stays, as it always did
+        if e.file_type().is_ok_and(|t| t.is_dir()) || keep.contains(&e.file_name().to_string_lossy().as_ref()) {
+            continue;
+        }
+        delete_inside(&e.path(), &root, false);
+    }
+    if let Some((above, _)) = root.rsplit_once('\\') {
+        delete_inside(&p, above, false); // only succeeds when empty
+    }
 }
 
 fn clear_in(p: &Path, root: &str, min_age: Duration) -> (u64, u64, u64) {
@@ -990,6 +1038,11 @@ const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
 /// Open a file or folder itself with `access`, never what a link or junction there points to.
 /// Any sharing, so this never stands in a program's way.
 fn open_entry(p: &Path, access: u32) -> Option<fs::File> {
+    open_at(p, access, false)
+}
+
+/// The same, or with `follow` what a link there points to.
+fn open_at(p: &Path, access: u32, follow: bool) -> Option<fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_SHARE_ALL: u32 = 0x7;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -997,7 +1050,7 @@ fn open_entry(p: &Path, access: u32) -> Option<fs::File> {
     fs::OpenOptions::new()
         .access_mode(access)
         .share_mode(FILE_SHARE_ALL)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | if follow { 0 } else { FILE_FLAG_OPEN_REPARSE_POINT })
         .open(p)
         .ok()
 }
@@ -1434,6 +1487,48 @@ mod stream_tests {
     use super::*;
 
     /// Registry keys of the 13900KS (2026-12-19, owner and DACL as RegGetKeySecurity gives them).
+    /// The updater's folder in the user's own %LOCALAPPDATA%: files go, those to keep stay, and a
+    /// folder on the way that is a junction is left alone with everything behind it.
+    #[test]
+    fn files_under_never_through_a_junction() {
+        use super::remove_files_under;
+        let t = std::env::temp_dir().join(format!("rwunder{}", std::process::id()));
+        let (base, other) = (t.join("base"), t.join("other"));
+        std::fs::create_dir_all(base.join(r"a\up")).unwrap();
+        std::fs::create_dir_all(other.join("up")).unwrap();
+        for f in [base.join(r"a\up\1.exe"), base.join(r"a\up\2.exe"), other.join(r"up\sys.dll"), other.join("sys.dll")] {
+            std::fs::write(f, "x").unwrap();
+        }
+        remove_files_under(&base, Path::new(r"a\up"), &["2.exe"]);
+        let kept = (base.join(r"a\up\1.exe").exists(), base.join(r"a\up\2.exe").exists());
+        remove_files_under(&base, Path::new(r"a\up"), &[]);
+        let gone = !base.join(r"a\up").exists() && base.join("a").exists();
+        // the folder itself, then the one above it
+        let link = |name: &str, to: &Path| {
+            let o = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(base.join(name)).arg(to).output().unwrap();
+            o.status.success() && base.join(name).join("sys.dll").exists() || base.join(name).join("up").exists()
+        };
+        let linked = link(r"a\up", &other) && link("b", &other);
+        remove_files_under(&base, Path::new(r"a\up"), &[]);
+        remove_files_under(&base, Path::new(r"b\up"), &[]);
+        let safe = other.join("sys.dll").exists() && other.join(r"up\sys.dll").exists();
+        // the base itself moved, with a junction in its place: its own folder is still emptied
+        let (moved, at) = (t.join("moved"), t.join("at"));
+        std::fs::create_dir_all(moved.join(r"RigWise\downloads")).unwrap();
+        std::fs::write(moved.join(r"RigWise\downloads\1.exe"), "x").unwrap();
+        let at_link = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&at).arg(&moved).output().unwrap().status.success();
+        let emptied = super::clear_dir_under(&at, Path::new(r"RigWise\downloads"));
+        let _ = std::fs::remove_dir(&at);
+        let _ = std::fs::remove_dir(base.join(r"a\up"));
+        let _ = std::fs::remove_dir(base.join("b"));
+        let _ = std::fs::remove_dir_all(&t);
+        assert_eq!(kept, (false, true));
+        assert!(gone);
+        assert!(linked && at_link, "mklink /J");
+        assert!(safe, "deleted through a junction");
+        assert_eq!(emptied, (1, 1, 0));
+    }
+
     #[test]
     fn admin_only_registry_keys() {
         // Windows' Uninstall key: TERMINAL SERVER USER may write, nobody signed in has that SID

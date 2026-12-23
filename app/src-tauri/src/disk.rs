@@ -9,7 +9,7 @@
 use chrono::TimeZone;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::guide::BrandApp;
@@ -102,17 +102,25 @@ pub struct DiskScan {
 
 // ------------------------------------------------------------------ smartctl
 
+/// smartctl from Program Files, else from PATH. The user's part of PATH (`HKCU\Environment`) can name
+/// any folder, so the elevated app takes a smartctl from there only when nobody but administrators
+/// can change it, the folders above it included.
 pub fn smartctl_path() -> Option<PathBuf> {
+    let admin = util::is_admin();
+    find_smartctl(&util::env("PATH"), &|p: &Path| {
+        !admin || (util::admin_only(p) == Some(true) && p.parent().is_some_and(|d| crate::leftovers::admin_folder(&d.to_string_lossy())))
+    })
+}
+
+fn find_smartctl(path: &str, trusted: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
     let mut c = vec![
         PathBuf::from(format!("{}\\smartmontools\\bin\\smartctl.exe", util::env("ProgramFiles"))),
         PathBuf::from(format!("{}\\smartmontools\\bin\\smartctl.exe", util::env("ProgramFiles(x86)"))),
     ];
-    for dir in util::env("PATH").split(';') {
-        if !dir.trim().is_empty() {
-            c.push(PathBuf::from(dir.trim()).join("smartctl.exe"));
-        }
-    }
-    c.into_iter().find(|p| p.is_file())
+    let own = c.len();
+    // absolute folders only: "." or a bare name depends on the folder RigWise was started in
+    c.extend(path.split(';').map(|d| PathBuf::from(d.trim().trim_matches('"'))).filter(|d| d.is_absolute()).map(|d| d.join("smartctl.exe")));
+    c.into_iter().enumerate().find(|(i, p)| p.is_file() && (*i < own || trusted(p))).map(|(_, p)| p)
 }
 
 fn smartctl_json(exe: &str, args: &[&str], secs: u64) -> Option<Value> {
@@ -1106,9 +1114,10 @@ pub fn scan(rep: &Reporter) -> DiskScan {
 /// Install smartmontools from its official winget package.
 pub fn install_smartctl(rep: &Reporter) -> Result<String, String> {
     rep.send("smartctl", "install", &tr!("正在通过 winget 安装 smartmontools（官方开源包）…"));
+    let exe = crate::winget_exe::program()?;
     let o = crate::apps::winget_retry(|| {
         util::run(
-            "winget",
+            &exe.to_string_lossy(),
             &["install", "--id", "smartmontools.smartmontools", "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"],
             Duration::from_secs(15 * 60),
         )
@@ -1128,6 +1137,27 @@ pub fn install_smartctl(rep: &Reporter) -> Result<String, String> {
 mod tests {
     /// A smartctl verdict without counters keeps Windows' read errors; counters replace them; the
     /// drive's own firmware wins over Windows' copy, and a critical warning is listed once.
+    /// Only a smartctl that passes the check is taken from PATH, and never one in a relative folder.
+    #[test]
+    fn smartctl_from_path() {
+        let t = std::env::temp_dir().join(format!("rwsmart{}", std::process::id()));
+        let (bad, good) = (t.join("bad"), t.join("good"));
+        for d in [&bad, &good] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("smartctl.exe"), "x").unwrap();
+        }
+        let path = format!(r#".;bad;{};"{}""#, bad.display(), good.display());
+        let any = super::find_smartctl(&path, &|_| true);
+        let checked = super::find_smartctl(&path, &|p| p.starts_with(&good));
+        let none = super::find_smartctl(&path, &|_| false);
+        let _ = std::fs::remove_dir_all(&t);
+        // a PC with smartmontools in Program Files uses that one in every case
+        if none.is_none() {
+            assert_eq!(any, Some(bad.join("smartctl.exe")));
+            assert_eq!(checked, Some(good.join("smartctl.exe")));
+        }
+    }
+
     #[test]
     fn smartctl_replaces_only_what_it_has() {
         use super::*;

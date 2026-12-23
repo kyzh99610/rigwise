@@ -1098,9 +1098,10 @@ pub(crate) fn winget_retry(start: impl Fn() -> Result<util::CmdOut, String>) -> 
 }
 
 fn winget(args: &[&str], timeout: Duration) -> Result<util::CmdOut, String> {
+    let exe = crate::winget_exe::program()?;
     let run = || {
         winget_retry(|| {
-            let mut cmd = child_cmd("winget");
+            let mut cmd = child_cmd(&exe);
             cmd.args(winget_base(args));
             util::run_cmd(cmd, timeout).map_err(|_| tr!("这台电脑上没有 winget。请在 Microsoft Store 里安装或更新“应用安装程序 (App Installer)”。"))
         })
@@ -1182,7 +1183,7 @@ fn export_ids() -> Vec<String> {
     let _ = fs::remove_file(&tmp);
     let p = tmp.to_string_lossy().to_string();
     let _ = winget_retry(|| {
-        let mut cmd = child_cmd("winget");
+        let mut cmd = child_cmd(crate::winget_exe::program()?);
         cmd.args(["export", "-o", &p, "--accept-source-agreements", "--disable-interactivity"]);
         util::run_cmd(cmd, WINGET_TIMEOUT)
     });
@@ -3097,10 +3098,11 @@ fn winget_download(args: &[String], item: &str, rep: &Reporter, stop: &dyn Fn() 
     };
     let mut cleared = false;
     let mut again = false;
+    let exe = crate::winget_exe::program()?.to_string_lossy().to_string();
     loop {
         winget_start_gap();
         let started = Instant::now();
-        match conpty::run("winget", &full, WINGET_TIMEOUT, &mut on_text, stop) {
+        match conpty::run(&exe, &full, WINGET_TIMEOUT, &mut on_text, stop) {
             Ok(o) => {
                 let out = util::CmdOut { code: o.code, stdout: o.text, stderr: String::new(), timed_out: o.timed_out };
                 // started in the same millisecond as another winget, as in `winget()`: once
