@@ -120,6 +120,20 @@ fn need_admin() -> Result<(), String> {
 
 // ------------------------------------------------------------------ system
 
+/// An error in a page that nothing there handled: a line in the log, so that a PC nobody can reach
+/// still tells what went wrong. Each text once, 500 characters, 20 per run.
+#[tauri::command]
+fn page_error(text: String) {
+    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let line = text.chars().take(2000).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(500).collect::<String>();
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if line.is_empty() || seen.len() >= 20 || seen.contains(&line) {
+        return;
+    }
+    util::log(&format!("page error: {line}"));
+    seen.push(line);
+}
+
 #[tauri::command]
 async fn get_system_info() -> Result<system::SystemInfo, String> {
     blocking(system::system_info).await?
@@ -1266,7 +1280,7 @@ fn uninstall_reveal(path: String) -> Result<String, String> {
 // ------------------------------------------------------------------ startup items
 
 #[tauri::command]
-async fn scan_startup() -> Result<Vec<startup::Item>, String> {
+async fn scan_startup() -> Result<startup::Scan, String> {
     blocking(startup::scan).await
 }
 
@@ -1551,7 +1565,7 @@ async fn feedback_report() -> Result<FeedbackReport, String> {
         hw::refresh_memory(&mut h.memory);
         let disks = disk::scan(&Reporter::silent("disks")).disks;
         let tips = tips::tips(&h, false);
-        let problems = system::wmi().map(|w| system::problem_devices(&w)).unwrap_or_default();
+        let problems = system::wmi().and_then(|w| system::problem_devices(&w)).unwrap_or_default();
         let snap = sensors::latest();
         let ring0 = ring0::diagnostics();
         let settings = settings::load();
@@ -2070,6 +2084,7 @@ pub fn run() {
             update_status,
             update_check,
             update_install,
+            page_error,
             get_system_info,
             reboot_pending,
             reboot_now,
@@ -2175,6 +2190,7 @@ pub fn run() {
             ring0_resume,
         ])
         .setup(|app| {
+            crashlog::window_is_up();
             // first: the window stays hidden until it fits the screen
             fit_main_window(app);
             if !cfg!(debug_assertions) || std::env::var_os("RIGWISE_DEBUG_HIDDEN").is_none() {

@@ -276,7 +276,7 @@ pub struct ScanProgress {
 fn work(st: &Mutex<State>, cv: &Condvar, big_min: &AtomicU64, counts: &Counts) {
     loop {
         let (idx, path) = {
-            let mut s = st.lock().unwrap();
+            let mut s = st.lock().unwrap_or_else(|e| e.into_inner());
             loop {
                 if CANCEL.load(Ordering::Relaxed) {
                     cv.notify_all();
@@ -294,7 +294,7 @@ fn work(st: &Mutex<State>, cv: &Condvar, big_min: &AtomicU64, counts: &Counts) {
             }
         };
         let res = list(&path, big_min.load(Ordering::Relaxed));
-        let mut s = st.lock().unwrap();
+        let mut s = st.lock().unwrap_or_else(|e| e.into_inner());
         match res {
             Err(denied) => {
                 if denied {
@@ -407,7 +407,7 @@ pub fn scan(root: &str, progress: impl Fn(ScanProgress)) -> Result<Summary, Stri
     }
     let _running = Running;
     CANCEL.store(false, Ordering::SeqCst);
-    *TREE.lock().unwrap() = None; // free the last tree before building the next
+    *TREE.lock().unwrap_or_else(|e| e.into_inner()) = None; // free the last tree before building the next
     util::log(&tr!("磁盘空间：开始分析 {drive}", drive = drive.root));
     let start = Instant::now();
     let root = drive.root.clone();
@@ -433,7 +433,7 @@ pub fn scan(root: &str, progress: impl Fn(ScanProgress)) -> Result<Summary, Stri
         loop {
             std::thread::sleep(Duration::from_millis(300));
             let (done, current) = {
-                let s = st.lock().unwrap();
+                let s = st.lock().unwrap_or_else(|e| e.into_inner());
                 let done = s.pending == 0 || CANCEL.load(Ordering::Relaxed);
                 let current = if done { String::new() } else { path_in(&root, &s.dirs, s.current) };
                 (done, current)
@@ -502,7 +502,7 @@ pub fn scan(root: &str, progress: impl Fn(ScanProgress)) -> Result<Summary, Stri
         notable,
         big,
     };
-    *TREE.lock().unwrap() = Some(tree);
+    *TREE.lock().unwrap_or_else(|e| e.into_inner()) = Some(tree);
     Ok(summary)
 }
 
@@ -588,7 +588,7 @@ pub struct View {
 
 /// The subfolders of `path` from the last scan, biggest first.
 pub fn children(path: &str) -> Result<View, String> {
-    let g = TREE.lock().unwrap();
+    let g = TREE.lock().unwrap_or_else(|e| e.into_inner());
     let t = g.as_ref().ok_or_else(|| tr!("请先分析硬盘"))?;
     let i = t.find(path).ok_or_else(|| tr!("上次分析的结果里没有这个文件夹：{path}", path))?;
     let ctx = Ctx::new();
@@ -641,7 +641,7 @@ pub fn reveal(path: &str) -> Result<String, String> {
         return Err(tr!("路径不对"));
     }
     let known = {
-        let g = TREE.lock().unwrap();
+        let g = TREE.lock().unwrap_or_else(|e| e.into_inner());
         let t = g.as_ref().ok_or_else(|| tr!("请先分析硬盘"))?;
         t.find(path).is_some() || strip_prefix_ci(path, t.root.trim_end_matches('\\')).is_some_and(|_| std::path::Path::new(path).is_file())
     };
@@ -708,13 +708,14 @@ fn restore_points(root: &str) -> Option<u64> {
     }
     let w = crate::system::wmi().ok()?;
     let letter = root.trim_end_matches('\\').to_uppercase();
-    let vol = crate::system::wmi_rows(&w, "SELECT DeviceID, DriveLetter FROM Win32_Volume")
+    let vol = crate::system::wmi_query(&w, "SELECT DeviceID, DriveLetter FROM Win32_Volume")
+        .ok()?
         .into_iter()
         .find(|r| crate::system::var_str(r.get("DriveLetter")).eq_ignore_ascii_case(&letter))
         .map(|r| crate::system::var_str(r.get("DeviceID")))?;
     let guid = |s: &str| s.find("Volume{").and_then(|a| s[a..].find('}').map(|b| s[a..a + b + 1].to_lowercase()));
     let want = guid(&vol)?;
-    let rows = crate::system::wmi_rows(&w, "SELECT UsedSpace, Volume FROM Win32_ShadowStorage");
+    let rows = crate::system::wmi_query(&w, "SELECT UsedSpace, Volume FROM Win32_ShadowStorage").ok()?;
     let mut found = false;
     let mut used = 0u64;
     for r in rows {

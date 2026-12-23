@@ -75,6 +75,8 @@ pub struct Report {
     pub time: String,
     /// the restart that began this Windows session was unexpected, and checking needs admin rights
     pub need_admin: bool,
+    /// why nothing could be checked ("" = it was)
+    pub error: String,
 }
 
 #[derive(Serialize, Default, Clone)]
@@ -128,8 +130,11 @@ fn local(ms: i64) -> String {
 /// the newest one with damaged files left (files fixed or deleted since drop out).
 pub fn check() -> Report {
     let _g = BUSY.lock().unwrap_or_else(|e| e.into_inner());
-    let boots = unexpected_boots();
     let mut rep = Report::default();
+    let boots = match unexpected_boots() {
+        Ok(b) => b,
+        Err(error) => return Report { error, ..rep },
+    };
     if boots.is_empty() {
         *OFFERED.lock().unwrap_or_else(|e| e.into_inner()) = None;
         return rep;
@@ -139,7 +144,7 @@ pub fn check() -> Report {
         rep.need_admin = boots.iter().any(|b| (b - this_boot).abs() < 5 * 60_000);
         return rep;
     }
-    let Some(dir) = util::private_dir() else { return rep };
+    let Some(dir) = util::private_dir() else { return Report { error: tr!("保存检查结果的文件夹没准备好"), ..rep } };
     let file = dir.join(STATE_FILE);
     let mut st: State = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let before = serde_json::to_vec(&st).unwrap_or_default();
@@ -283,19 +288,16 @@ fn all_zero(f: &mut (impl Read + Seek), size: u64) -> Option<bool> {
 /// Starts (ms since 1970, UTC) of the boots that followed an unexpected shutdown in the last 30
 /// days, oldest first: each Kernel-Power 41 event belongs to the boot whose Kernel-General 12 event
 /// ("the operating system started") comes last before it.
-fn unexpected_boots() -> Vec<i64> {
+fn unexpected_boots() -> Result<Vec<i64>, String> {
     let q = "/q:*[System[((Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41) or (Provider[@Name='Microsoft-Windows-Kernel-General'] and EventID=12)) and TimeCreated[timediff(@SystemTime) <= 2592000000]]]";
-    match util::run("wevtutil", &["qe", "System", q, "/f:xml"], std::time::Duration::from_secs(20)) {
-        Ok(o) if o.ok() => boots_from_events(&o.stdout),
-        _ => Vec::new(),
-    }
+    util::events("System", q, 5000).map(|xml| boots_from_events(&xml))
 }
 
 fn parse_time(s: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(s).ok().map(|t| t.timestamp_millis())
 }
 
-/// wevtutil's XML (oldest first) → boot starts after unexpected shutdowns.
+/// wevtutil's XML → boot starts after unexpected shutdowns.
 fn boots_from_events(xml: &str) -> Vec<i64> {
     let mut starts: Vec<(i64, i64)> = Vec::new(); // (logged, boot start)
     let mut crashes: Vec<i64> = Vec::new();
@@ -744,7 +746,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_crash_files() {
-        let boots = unexpected_boots();
+        let boots = unexpected_boots().unwrap();
         println!("boots after unexpected shutdowns: {:?}", boots.iter().map(|b| local(*b)).collect::<Vec<_>>());
         if !util::is_admin() {
             println!("not elevated: the change journals can't be read");

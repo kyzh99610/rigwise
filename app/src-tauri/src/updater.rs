@@ -288,11 +288,11 @@ fn parse_release(v: &serde_json::Value) -> Result<Release, String> {
     })
 }
 
-fn latest_release() -> Result<Option<Release>, String> {
+fn latest_release() -> Result<Release, String> {
     latest_release_within(Duration::from_secs(30))
 }
 
-fn latest_release_within(timeout: Duration) -> Result<Option<Release>, String> {
+fn latest_release_within(timeout: Duration) -> Result<Release, String> {
     let resp = http()?
         .get(RELEASES_API)
         .header("Accept", "application/vnd.github+json")
@@ -300,14 +300,15 @@ fn latest_release_within(timeout: Duration) -> Result<Option<Release>, String> {
         .send()
         .map_err(|e| tr!("连接 GitHub 失败：{e}", e))?;
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(None); // nothing published yet
+        // the releases have moved or are gone: anything but "already the newest version"
+        return Err(tr!("GitHub 上找不到机灵的发布页（404）"));
     }
     let v: serde_json::Value = resp
         .error_for_status()
         .map_err(|e| tr!("连接 GitHub 失败：{e}", e))?
         .json()
         .map_err(|e| tr!("GitHub 返回的数据看不懂：{e}", e))?;
-    parse_release(&v).map(Some)
+    parse_release(&v)
 }
 
 /// github.com, or GitHub's download servers it redirects to.
@@ -460,13 +461,13 @@ fn ready_file() -> Option<String> {
 fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
     let current = env!("CARGO_PKG_VERSION");
     let rel = match latest_release()? {
-        Some(r) if newer(&r.version, current) => r,
+        r if newer(&r.version, current) => r,
         found => {
             remove_downloads(&[]);
             *READY.lock().unwrap_or_else(|e| e.into_inner()) = None;
             set(app, |s| {
                 s.phase = "up_to_date".into();
-                s.version = found.map(|r| r.version).unwrap_or_default();
+                s.version = found.version;
                 s.notes.clear();
                 s.message = tr!("已经是最新版本");
                 s.checked = now();
@@ -609,7 +610,7 @@ const INSTALLER_ARGS: [&str; 3] = ["/P", "/UPDATE", "/R"];
 /// A release newer than `ready` (the version downloaded and checked), looked up right before it
 /// is installed. Err when GitHub can't be asked; the caller then installs what it has.
 fn newer_than(ready: &str, timeout: Duration) -> Result<Option<String>, String> {
-    Ok(latest_release_within(timeout)?.map(|r| r.version).filter(|v| newer(v, ready)))
+    Ok(Some(latest_release_within(timeout)?.version).filter(|v| newer(v, ready)))
 }
 
 /// Check the downloaded installer once more through a handle that keeps others from changing it,
@@ -878,7 +879,7 @@ NwgEbdiKdDxqWvQmpiCTAlgIN+Jlh7oVpZm6sMf6iYmgnNtR1PVJYYbKppCjRHuC1Y6/QzhlauCy7LsL
     #[ignore]
     fn live_update_feed() {
         match latest_release() {
-            Ok(Some(r)) => println!(
+            Ok(r) => println!(
                 "latest {} newer than {}: {} installer: {} signature: {}\nnotes: {}",
                 r.version,
                 env!("CARGO_PKG_VERSION"),
@@ -887,7 +888,6 @@ NwgEbdiKdDxqWvQmpiCTAlgIN+Jlh7oVpZm6sMf6iYmgnNtR1PVJYYbKppCjRHuC1Y6/QzhlauCy7LsL
                 r.signature.is_some(),
                 r.notes.chars().take(200).collect::<String>()
             ),
-            Ok(None) => println!("no published release"),
             Err(e) => panic!("{e}"),
         }
     }
@@ -923,7 +923,7 @@ NwgEbdiKdDxqWvQmpiCTAlgIN+Jlh7oVpZm6sMf6iYmgnNtR1PVJYYbKppCjRHuC1Y6/QzhlauCy7LsL
     #[test]
     #[ignore]
     fn live_newer_than() {
-        let latest = latest_release().unwrap().expect("a published release").version;
+        let latest = latest_release().unwrap().version;
         assert_eq!(newer_than("0.0.1", Duration::from_secs(8)).unwrap(), Some(latest.clone()));
         assert_eq!(newer_than(&latest, Duration::from_secs(8)).unwrap(), None);
         println!("latest {latest}: offered over 0.0.1, nothing over itself");

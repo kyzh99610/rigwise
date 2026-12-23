@@ -13,12 +13,16 @@
 //! RIP 0, with the return address into the module that made the call first on the stack.
 //!
 //! Read-only and best effort. Windows Error Reporting still gets the crash afterwards.
+//!
+//! Panics (Rust's own errors) leave a line in the day's log, with the place in the code: a release
+//! has no console, so one in a background thread used to leave nothing at all, and one in a job only
+//! "internal error" in the window. When it keeps the window from opening, a box says so.
 
 use std::ffi::c_void;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
@@ -76,6 +80,50 @@ const CONTINUE_SEARCH: i32 = 0;
 /// Installs the handlers; the file goes into the logs folder.
 pub fn install() {
     install_to(crate::util::sub_dir("logs"));
+    log_panics(|line, text| {
+        crate::util::log(line);
+        // the window thread, before there is a window: WebView2 missing, damaged or its folder unusable
+        if !WINDOW_UP.load(Ordering::SeqCst) && std::thread::current().name() == Some("main") {
+            cannot_start(text);
+        }
+    });
+}
+
+/// The main window exists: from now on an error on its thread shows no box of its own.
+static WINDOW_UP: AtomicBool = AtomicBool::new(false);
+
+pub fn window_is_up() {
+    WINDOW_UP.store(true, Ordering::SeqCst);
+}
+
+/// Hands every panic to `tell`: the line for the log, and the bare message. At most 50 per run, so
+/// that something failing over and over can't fill the log.
+fn log_panics(tell: impl Fn(&str, &str) + Send + Sync + 'static) {
+    static TOLD: AtomicU32 = AtomicU32::new(0);
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if TOLD.fetch_add(1, Ordering::SeqCst) < 50 {
+            let text = info.payload_as_str().unwrap_or("no message");
+            let place = info.location().map(|l| l.to_string()).unwrap_or_default();
+            let thread = std::thread::current();
+            tell(&format!("panic in thread \"{}\" at {place}: {text} (RigWise {})", thread.name().unwrap_or("unnamed"), env!("CARGO_PKG_VERSION")), text);
+        }
+        before(info);
+    }));
+}
+
+fn cannot_start(error: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    use windows::core::HSTRING;
+    let dir = crate::util::sub_dir("logs");
+    let text = tr!("机灵打不开窗口：{e}\n\n窗口要靠微软的 WebView2 组件显示，多半是它缺失或损坏了。先重启电脑再试；还不行，到微软官网下载安装“WebView2 Runtime”，再打开机灵。\n\n日志在：{dir}", e = error, dir = dir.display());
+    // a hidden test run of a debug build shows nothing on the screen
+    if cfg!(debug_assertions) && std::env::var_os("RIGWISE_DEBUG_HIDDEN").is_some() {
+        return crate::util::log(&text);
+    }
+    unsafe {
+        MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(tr!("机灵 RigWise")), MB_OK | MB_ICONERROR);
+    }
 }
 
 fn install_to(dir: PathBuf) {
@@ -242,6 +290,19 @@ mod tests {
     }
 
     /// The unload trace names a DLL that was loaded and freed in this process.
+    /// A panic in a background thread leaves one line with the thread, the place and the message.
+    #[test]
+    fn a_panic_leaves_a_line() {
+        static LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+        log_panics(|line, _| LINES.lock().unwrap_or_else(|e| e.into_inner()).push(line.to_string()));
+        let r = std::thread::Builder::new().name("sampler".into()).spawn(|| panic!("test panic {}", 41 + 1)).unwrap().join();
+        let _ = std::panic::take_hook();
+        assert!(r.is_err());
+        let lines = LINES.lock().unwrap_or_else(|e| e.into_inner());
+        let l = lines.iter().find(|l| l.contains("test panic 42")).expect("a line for the panic");
+        assert!(l.starts_with("panic in thread \"sampler\" at ") && l.contains("crashlog.rs:"), "{l}");
+    }
+
     #[test]
     fn unload_trace_names_a_freed_dll() {
         unsafe {

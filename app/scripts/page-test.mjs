@@ -84,6 +84,11 @@ const FULL = make.all(true, MARK);
 const EMPTY = make.all(false);
 const DISK = { ...structuredClone(FULL.scan_disks.disks[0]), model: "Sample SSD", health: "good", problems: [], notes: [], link_note: "" };
 const FINE = { ...EMPTY, scan_disks: { ...EMPTY.scan_disks, disks: [DISK] }, get_system_info: { ...EMPTY.get_system_info, computer: "SAMPLE-PC", winget: "v1.0", is_admin: true } };
+/** Armoury Crate as it is on a PC without a fault: one service, one part, both current. */
+const ARMOURY = {
+  installed: true, version: "6.7.8.0", checked: "2026-01-01 00:00", days: 14, services: [{ name: "SampleService", what: "Sample", state: "running" }],
+  parts: [{ name: "Sample part", entries: [], installed: "1.0", offered: "", update: false, unlisted: false }], failed: [], lost: [], crashes: [], service_errors: [], refused: null, unread: [],
+};
 
 const SHIM = (answers, lang, fail) => `
   window.__errors = [];
@@ -92,7 +97,7 @@ const SHIM = (answers, lang, fail) => `
   try { localStorage.clear(); } catch {}
   window.__answers = ${JSON.stringify(answers)};
   window.__fail = new Set(${JSON.stringify(fail)});
-  window.__calls = []; window.__cb = {}; window.__ev = {}; window.__slow = {};
+  window.__calls = []; window.__args = []; window.__cb = {}; window.__ev = {}; window.__slow = {};
   let n = 0;
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
@@ -103,6 +108,7 @@ const SHIM = (answers, lang, fail) => `
       if (c === "plugin:window|theme") return "light";
       if (c.startsWith("plugin:")) return null;
       __calls.push(c);
+      __args.push([c, a]);
       if (c === "get_language_info") return { setting: ${JSON.stringify(lang)}, current: ${JSON.stringify(lang)}, system: ${JSON.stringify(lang)}, languages: [[${JSON.stringify(lang)}, "Sample"]] };
       if (c === "get_translations") return ${lang === "zh-CN" ? "{}" : fs.readFileSync(path.join(APP, "src/locales", `${lang}.json`), "utf8")};
       if (__slow[c]) await new Promise((r) => setTimeout(r, __slow[c]));
@@ -255,7 +261,7 @@ const CASES = {
     const GOOD = "一切正常";
     await open(FINE);
     if (!(await summary()).includes(GOOD)) out.push(`everything is fine, but the overview says: ${await summary()}`);
-    const cmds = ["scan_apps", "scan_drivers", "scan_catalog_drivers", "scan_disks", "wu_history", "scan_junk", "scan_registry", "scan_startup", "hw_info"];
+    const cmds = ["scan_apps", "scan_drivers", "scan_catalog_drivers", "scan_disks", "wu_history", "scan_junk", "scan_registry", "scan_startup", "hw_info", "crash_files"];
     for (const c of cmds) {
       await open(FINE, { fail: [c] });
       if ((await summary()).includes(GOOD)) out.push(`${c} failed, but the overview says that everything is fine`);
@@ -269,6 +275,11 @@ const CASES = {
       "no drive was listed": (a) => { a.scan_disks.disks = []; },
       "a drive's health is unknown": (a) => { a.scan_disks.disks[0].health = "unknown"; },
       "the update history couldn't be read": (a) => { a.wu_history.error = "x"; },
+      "Windows gave no device list": (a) => { a.scan_drivers.devices_unread = true; },
+      "the restart records couldn't be read": (a) => { a.hw_info.os.unread = ["x"]; },
+      "the hardware error records couldn't be read": (a) => { a.hw_info.os.hw_errors = { ...a.hw_info.os.hw_errors, error: "x" }; },
+      "the scheduled tasks couldn't be read": (a) => { a.scan_startup.unread = ["x"]; },
+      "the check after an unexpected shutdown couldn't run": (a) => { a.crash_files.error = "x"; },
     };
     for (const [what, set] of Object.entries(FIELDS)) {
       const a = structuredClone(FINE);
@@ -276,6 +287,41 @@ const CASES = {
       await open(a);
       if ((await summary()).includes(GOOD)) out.push(`${what}, but the overview says that everything is fine`);
     }
+    // the cards of the hardware check and the startup page say it too, not only the sentence above them
+    const card = (page) => js(`document.querySelector('#main .card[data-page="${page}"]').className + " " + document.querySelector('#main .card[data-page="${page}"] .lbl').innerText`);
+    for (const [page, set] of [["hardware", (a) => { a.hw_info.os.unread = ["SOURCE"]; }], ["startup", (a) => { a.scan_startup.unread = ["SOURCE"]; }]]) {
+      const a = structuredClone(FINE);
+      if (!/good/.test(await (await open(a), card(page)))) out.push(`${page}: everything is fine, but its card isn't green: ${await card(page)}`);
+      set(a);
+      await open(a);
+      if (!/attn.*SOURCE/.test(await card(page))) out.push(`${page}: a source couldn't be read, but its card says: ${await card(page)}`);
+    }
+    // Armoury Crate: "every component is current" only when its lists were there and could be read
+    const AC = { ...structuredClone(EMPTY.armoury_status ?? {}), ...ARMOURY };
+    for (const [what, set, good] of [["all read", () => {}, true], ["a list unread", (x) => { x.unread = ["SOURCE"]; }, false], ["no list at all", (x) => { x.parts = []; }, false]]) {
+      const a = structuredClone(FINE);
+      a.armoury_status = structuredClone(AC);
+      set(a.armoury_status);
+      await open(a);
+      await go("drivers");
+      const text = await js(`document.querySelector("#main").innerText`);
+      if (text.includes("组件都是最新的") !== good) out.push(`Armoury Crate, ${what}: the card ${good ? "doesn't say" : "says"} that every component is current`);
+      if (what === "a list unread" && !text.includes("SOURCE")) out.push("Armoury Crate: the unread list isn't named");
+    }
+  },
+
+  /** an error nobody handled goes to the log, from an event handler as well as from a promise */
+  async errors(out) {
+    await open(FINE);
+    const said = async (f) => {
+      await js(`__calls.length = 0; __args.length = 0; ${f}; new Promise((r) => setTimeout(r, 100))`);
+      return js(`__args.filter((x) => x[0] === "page_error").map((x) => x[1].text)`);
+    };
+    const thrown = await said(`setTimeout(() => { throw new Error("SAMPLE one"); })`);
+    if (thrown.length !== 1 || !/^main window: .*SAMPLE one/.test(thrown[0])) out.push(`a thrown error was reported as ${JSON.stringify(thrown)}`);
+    const rejected = await said(`Promise.reject("SAMPLE two")`);
+    if (rejected.length !== 1 || !/SAMPLE two/.test(rejected[0])) out.push(`a rejected promise was reported as ${JSON.stringify(rejected)}`);
+    await js(`__errors.length = 0`);
   },
 
   /** no text cut off, no button wider than its box, no Chinese left over in the other languages */

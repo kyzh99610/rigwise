@@ -1509,7 +1509,7 @@ fn resolve_unmatched(installed: &mut [InstalledApp]) -> (Vec<AppUpdate>, bool) {
                 let k = next.fetch_add(1, Ordering::Relaxed);
                 let Some((i, q)) = todo.get(k) else { break };
                 let rows = winget_list(Some(q));
-                found.lock().unwrap().push((*i, rows));
+                found.lock().unwrap_or_else(|e| e.into_inner()).push((*i, rows));
             });
         }
     });

@@ -768,6 +768,18 @@ pub fn run_cmd(mut cmd: Command, timeout: Duration) -> Result<CmdOut, String> {
     })
 }
 
+/// Events of a Windows log as XML, newest first, at most `max` of them; `query` as wevtutil takes it
+/// ("/q:*[System[…]]"). No event is an empty text; an error means that the log couldn't be read, which
+/// is logged and must not pass for "nothing happened".
+pub fn events(log_name: &str, query: &str, max: u32) -> Result<String, String> {
+    let r = run("wevtutil", &["qe", log_name, query, "/f:xml", "/rd:true", &format!("/c:{max}")], Duration::from_secs(20)).and_then(|o| match o {
+        o if o.timed_out => Err("timed out".into()),
+        o if !o.ok() => Err(format!("exit {:?}: {}", o.code, o.stderr.trim())),
+        o => Ok(o.stdout),
+    });
+    r.inspect_err(|e| log(&format!("event log {log_name}: {e}")))
+}
+
 /// Run a PowerShell script. Output is forced to UTF-8. Extra values are passed as
 /// environment variables (KU_ARG0, KU_ARG1, ...) so paths never need quoting.
 pub fn powershell(script: &str, args: &[&str], timeout: Duration) -> Result<CmdOut, String> {
@@ -1640,6 +1652,15 @@ mod stream_tests {
         let o = run_stream(cmd, Duration::from_secs(60), |_| {}).unwrap();
         assert!(!o.timed_out);
         assert!(t.elapsed() < Duration::from_secs(6), "took {:?}", t.elapsed());
+    }
+
+    /// A log that can't be read is an error, one without such events an empty text (read-only).
+    #[test]
+    #[ignore]
+    fn live_events() {
+        assert!(events("RigWise-no-such-log", "/q:*", 1).is_err());
+        assert_eq!(events("System", "/q:*[System[Provider[@Name='RigWise-no-such-provider']]]", 5).unwrap().trim(), "");
+        assert!(events("System", "/q:*", 2).unwrap().matches("<Event ").count() == 2);
     }
 
     #[test]

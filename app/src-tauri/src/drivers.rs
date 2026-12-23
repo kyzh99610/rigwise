@@ -1200,7 +1200,10 @@ pub fn scan(s: &Settings) -> DriverScan {
         // a PC without a graphics card answers with an empty list, a broken query with an error
         out.devices_unread = gpus.is_empty() && system::wmi_query(&w, "SELECT Name FROM Win32_VideoController").is_err();
         build = system::os_build();
-        out.problem_devices = system::problem_devices(&w);
+        match system::problem_devices(&w) {
+            Ok(v) => out.problem_devices = v,
+            Err(_) => out.devices_unread = true,
+        }
         let (groups, p, u, b, r) = inventory(&w);
         out.groups = groups;
         pci = p;

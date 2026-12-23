@@ -4,13 +4,16 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, ProgressBarStatus, UserAttentionType } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { t, tk, count, num, lang, langInfo, initI18n } from "./i18n";
+import { logErrors } from "./errors";
+
+logErrors("main window");
 
 // ------------------------------------------------------------------ types (mirror the Rust structs)
 type Gpu = { name: string; vendor: string; device_id: string; driver_version: string; friendly_version: string; driver_date: string };
 type Problem = { name: string; code: number; meaning: string; hardware_id: string; driver_may_help: boolean; usb_place: string };
 type SysInfo = {
   computer: string; model: string; os: string; os_build: string; cpu: string; memory: string; board: string; bios: string;
-  gpus: Gpu[]; problem_devices: Problem[]; is_admin: boolean; winget: string | null; reboot_pending: boolean; arch: string;
+  gpus: Gpu[]; problem_devices: Problem[]; problems_unread?: boolean; is_admin: boolean; winget: string | null; reboot_pending: boolean; arch: string;
 };
 type AppUpdate = { id: string; name: string; installed: string; available: string; source: string; publisher: string; scope: string; ignored: boolean };
 /** Files an uninstaller left in the program's own folder (uninstall.rs `Leftover`), with the program's name. */
@@ -93,6 +96,8 @@ type Armoury = {
   /** the updater keeps turning the main service away; `service`: its version when it is
    *  old; `fix`: the newer one Armoury Crate brings along, "" = none to repair it with */
   refused: { service: string; fix: string } | null;
+  /** its lists and Windows' logs that couldn't be read, by name */
+  unread: string[];
 };
 /** `known`: the motherboard lighting part's own harmless fault (armoury.rs, `known_crash`); `dotnet`: inside
  *  the .NET runtime many programs share; `active`: often enough and still going on, so a problem */
@@ -103,7 +108,7 @@ type InstallOutcome = { confirm: string | null; restore_point: string; results: 
 type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
 type CrashFile = { path: string; size: number; kind: "program" | "regen" | "other"; program: string };
 /** files an unexpected shutdown left holding only zero bytes (crashfiles.rs) */
-type CrashFiles = { crash: { boot_ms: number; files: CrashFile[]; unreadable: number } | null; time: string; need_admin: boolean };
+type CrashFiles = { crash: { boot_ms: number; files: CrashFile[]; unreadable: number } | null; time: string; need_admin: boolean; error?: string };
 type CleanResult = { id: string; name: string; freed: number; freed_text: string; deleted: number; skipped: number; message: string; ok: boolean };
 type RegIssue = { id: string; category: string; category_name: string; key: string; value: string | null; detail: string; missing: string };
 type RegFixResult = { fixed: number; failed: number; backup: string; messages: string[] };
@@ -166,6 +171,8 @@ type StartupItem = {
   id: string; kind: string; name: string; command: string; location: string; publisher: string; program?: string; enabled: boolean; needs_admin: boolean;
   start: string; running: boolean; missing: boolean; hint: { level: string; text: string } | null;
 };
+/** `unread`: what Windows couldn't be asked for (startup.rs `Scan`) */
+type StartupScan = { items: StartupItem[]; unread: string[] };
 type StartupOutcome = { confirm: string | null; restore_point: string; results: { id: string; name: string; ok: boolean; message: string }[] };
 type Job = { task: string; label: string; ids: string[]; names: Record<string, string>; start: number; message: string; pct: number | null; item: string; stage: string };
 
@@ -177,7 +184,7 @@ const S = {
   busy: null as string | null,
   job: null as Job | null,
   rebootPending: false,
-  crash: null as CrashFiles | null,
+  crash: null as CrashFiles | null, crashErr: "",
 
   apps: null as AppScan | null, appsLoading: false, appsErr: "",
   appSel: new Set<string>(), appStatus: {} as Record<string, Status>, appResults: [] as ItemResult[],
@@ -218,7 +225,7 @@ const S = {
   junkSel: new Set<string>(), junkStatus: {} as Record<string, Status>, junkResults: [] as CleanResult[],
 
   reg: null as RegIssue[] | null, regLoading: false, regErr: "", regAt: 0,
-  st: null as StartupItem[] | null, stLoading: false, stErr: "", stAt: 0, stFilter: "", stWant: new Map<string, boolean>(), stStatus: {} as Record<string, Status>,
+  st: null as StartupItem[] | null, stUnread: [] as string[], stLoading: false, stErr: "", stAt: 0, stFilter: "", stWant: new Map<string, boolean>(), stStatus: {} as Record<string, Status>,
   stResult: null as { ok: number; failed: number; messages: string[] } | null,
   // startup changes make one restore point per app run (startup::restore_point_due)
   stRestoreDone: false,
@@ -1148,8 +1155,10 @@ function scanAll() {
 async function loadCrashFiles() {
   try {
     S.crash = await invoke<CrashFiles>("crash_files");
-  } catch {
+    S.crashErr = S.crash.error ?? "";
+  } catch (e) {
     S.crash = null;
+    S.crashErr = errText(e);
   }
   render();
 }
@@ -1259,8 +1268,9 @@ async function scanStartup() {
   S.stErr = "";
   render();
   try {
-    const st = await atLeast(invoke<StartupItem[]>("scan_startup"));
+    const { items: st, unread } = await atLeast(invoke<StartupScan>("scan_startup"));
     S.stAt = Date.now();
+    S.stUnread = unread;
     // choices not applied yet survive a rescan (重新扫描全部, F5): for items still there whose state
     // still differs from the choice; one that now matches it, or is gone, drops out
     const keep = new Map<string, boolean>();
@@ -2246,7 +2256,9 @@ const diskUnknown = () => S.disks?.disks.filter((d) => !["good", "warn", "bad"].
 const diskNone = () => !!S.disks && (!S.disks.disks.length || !!S.disks.error);
 const wuPartial = () => t("Windows 更新这次只查成了一部分，可能还有没列出来的。过一会儿再重新检查一次。");
 /** Windows Update's search or a maker's lookup failed this time: "all current" is then not known */
-const drvMissing = () => (S.drv ? [...(S.drv.wu_error ? [t("Windows 更新")] : S.drv.wu_partial ? [t("Windows 更新（一部分）")] : []), ...(S.drv.incomplete ?? [])] : []);
+const drvMissing = () => (S.drv ? [...(S.drv.devices_unread ? [t("设备列表")] : []), ...(S.drv.wu_error ? [t("Windows 更新")] : S.drv.wu_partial ? [t("Windows 更新（一部分）")] : []), ...(S.drv.incomplete ?? [])] : []);
+/** Records behind the hardware check that Windows didn't give: without them "nothing found" says nothing. */
+const hwMissing = () => [...(H.hw?.os?.unread ?? []), ...(H.hw?.os?.hw_errors?.error ? [t("硬件错误记录")] : [])];
 const junkTotal = () => (S.junk ? S.junk.filter((j) => j.default_on && j.available).reduce((a, b) => a + b.size, 0) : 0);
 // items whose size only an administrator can read (Windows\Temp and the like without admin rights): the overview
 // must not call that "nothing to clean"
@@ -2450,7 +2462,12 @@ function summarySentence() {
   const problemDevices = (S.drv?.problem_devices ?? S.sys?.problem_devices ?? []).length;
   if (problemDevices) todo.push(t("{n} 个设备没有正常工作", { n: problemDevices }));
   if (S.rebootPending) todo.push(t("有更新或修复等着重启电脑"));
-  const failed = [(S.appsErr || (S.apps?.winget_error && !appCount())) && t("软件更新"), S.drvErr && t("驱动和系统更新"), S.wuErr && t("Windows 更新记录"), (S.disksErr || diskNone()) && t("硬盘健康"), S.junkErr && t("垃圾清理"), S.regErr && t("注册表"), S.stErr && t("开机启动"), H.hwErr && t("硬件检查"), H.hw?.os?.hw_errors?.error && t("硬件错误记录")].filter(Boolean);
+  // an empty list only counts when its source answered: whatever couldn't be read is named here
+  const failed = [
+    (S.appsErr || (S.apps?.winget_error && !appCount())) && t("软件更新"), S.drvErr && t("驱动和系统更新"), !S.drv && S.sys?.problems_unread && t("设备列表"),
+    S.wuErr && t("Windows 更新记录"), (S.disksErr || diskNone()) && t("硬盘健康"), S.junkErr && t("垃圾清理"), S.regErr && t("注册表"),
+    S.stErr && t("开机启动"), ...S.stUnread, H.hwErr && t("硬件检查"), ...hwMissing(), S.crashErr && t("意外关机检查"),
+  ].filter(Boolean);
   if (failed.length) todo.push(t("{list} 没扫描成功", { list: failed.join(t("、")) }));
   // nothing found so far, but the scans that could still find something aren't done
   if (!todo.length && (scanning || H.hwLoading || !S.disks)) return t("到现在没发现要处理的事，还有几项在检查…");
@@ -2549,10 +2566,10 @@ function pageHome() {
     ${cardOr(S.appsErr, "apps", t("软件更新"), S.apps && !appsFailed ? String(appCount()) : "—", S.apps ? (appsFailed ? t("点进去看详情") : appCount() ? t("个软件有官方新版") : t("所有软件都是最新")) : notScanned, S.appsLoading, appCount() === 0 && !appsFailed)}
     ${cardOr(S.drvErr, "drivers", t("驱动更新"), S.drv ? String(drvCount()) : "—", drvLabel, S.drvLoading || (S.catLoading && !drvCount()), drvCount() === 0 && !catIncomplete() && !drvMissing().length)}
     ${cardOr(S.drvErr, "winupdate", t("Windows 更新"), S.drv ? (S.drv.wu_error ? "!" : String(wuCount())) : "—", wuLabel, S.drvLoading, !S.drv?.wu_error && !S.drv?.wu_partial && !S.wuErr && wuCount() === 0 && failCount() === 0 && !S.drv?.pending_restart?.length)}
-    ${cardOr(H.hwErr, "hardware", t("硬件检查"), H.tips ? String(warns.length) : "—", H.tips ? (warns.length ? t("条建议处理") : t("没有发现问题")) : notScanned, H.hwLoading, warns.length === 0)}
+    ${cardOr(H.hwErr, "hardware", t("硬件检查"), H.tips ? String(warns.length) : "—", H.tips ? (warns.length ? t("条建议处理") : hwMissing().length ? t("{list} 这次没查成", { list: hwMissing().join(t("、")) }) : t("没有发现问题")) : notScanned, H.hwLoading, warns.length === 0 && !hwMissing().length)}
     ${cardOr(S.disksErr, "disks", t("硬盘健康"), diskNum, diskLabel, S.disksLoading, !diskBad() && !diskWarn() && !diskUnknown() && !diskNone())}
     ${cardOr(S.junkErr, "junk", t("垃圾清理"), S.junk ? fmtSize(junkTotal()) : "—", S.junk ? (junkTotal() > 0 ? t("可以安全清理") : junkUnknown() ? t("{n} 项要管理员权限才能统计", { n: junkUnknown() }) : t("没有要清理的")) : notScanned, S.junkLoading, junkTotal() < 100 * 1048576 && !junkUnknown())}
-    ${cardOr(S.stErr, "startup", t("开机启动"), S.st ? String(stUnused() + stCrashed()) : "—", S.st ? (stUnused() && stCrashed() ? t("项用不上或崩溃过") : stUnused() ? t("项可能用不上") : stCrashed() ? t("项崩溃过") : t("没有用不上的")) : notScanned, S.stLoading, stUnused() + stCrashed() === 0)}
+    ${cardOr(S.stErr, "startup", t("开机启动"), S.st ? String(stUnused() + stCrashed()) : "—", S.st ? (stUnused() && stCrashed() ? t("项用不上或崩溃过") : stUnused() ? t("项可能用不上") : stCrashed() ? t("项崩溃过") : S.stUnread.length ? t("{list} 这次没查成", { list: S.stUnread.join(t("、")) }) : t("没有用不上的")) : notScanned, S.stLoading, stUnused() + stCrashed() === 0 && !S.stUnread.length)}
     ${cardOr(S.regErr, "registry", t("注册表"), S.reg ? String(regCount()) : "—", S.reg ? (regCount() ? t("个失效条目") : t("没有发现问题")) : notScanned, S.regLoading, regCount() === 0)}
   </div>
   ${problems.length ? `<h2>${esc(t("有问题的设备"))}</h2><div class="note warn">${esc(problems.some((p) => p.driver_may_help) ? t("设备管理器里有 {n} 个设备工作不正常，去“驱动更新”页看看能不能装上驱动。", { n: problems.length }) : t("设备管理器里有 {n} 个设备工作不正常，原因和处理办法见下表。", { n: problems.length }))}</div>
@@ -3174,9 +3191,11 @@ function armouryHtml(): string {
     body += p(t("最近 {days} 天，主板灯光组件 {name} 崩溃了 {n} 次（最近 {time}）。这是华硕这个组件自己的毛病：用过它的程序（比如组件更新）结束几分钟后，它在收尾时出错退出，下次用到时 Windows 会再启动它。灯光正常就不用管，重装 Armoury Crate 也解决不了。", { days: a.days, name: c.name, n: c.count, time: c.last }), "muted");
   // the lost entries, the stopped services and the refused service above come with their own advice
   if (many && !a.lost.length && !off.length && !a.refused) body += p(t("如果灯光、风扇或更新不正常，先在“更新中心”里更新；还不行，就用华硕的卸载工具清掉，重启，再重新安装。"));
-  const level = a.lost.length ? "warn" : a.failed.length || off.length || many || a.refused ? "tip" : updates.length ? "info" : "ok";
-  const tag = { warn: t("建议尽快处理"), tip: t("建议处理"), info: t("{n} 个更新", { n: updates.length }), ok: t("正常") }[level];
-  if (level === "ok" && !disabled.length) body = p(unlisted.length ? t("服务都在运行。") : t("服务都在运行，组件都是最新的。")) + body;
+  if (a.unread.length) body += p(t("这次没读到：{list}。这里的结果可能不全。", { list: a.unread.join(sep) }));
+  const level = a.lost.length ? "warn" : a.failed.length || off.length || many || a.refused ? "tip" : updates.length || a.unread.length ? "info" : "ok";
+  const tag = { warn: t("建议尽快处理"), tip: t("建议处理"), info: updates.length ? t("{n} 个更新", { n: updates.length }) : t("没读全"), ok: t("正常") }[level];
+  // without a list from its updater nothing was compared
+  if (level === "ok" && !disabled.length) body = p(unlisted.length || !a.parts.length ? t("服务都在运行。") : t("服务都在运行，组件都是最新的。")) + body;
   const state = { running: ["ok", t("运行中")], stopped: ["bad", t("没在运行")], starting: ["wait", t("正在启动")], manual: ["wait", t("手动启动")], disabled: ["wait", t("已禁用")] } as const;
   body += `<details class="checks-more"><summary>${esc(t("服务和组件版本"))}</summary>
     <div class="tbl" style="margin-top:6px"><table>${a.services.map((x) => `<tr><td><div class="name">${esc(x.what)}</div><div class="meta">${esc(x.name)}</div></td><td><span class="status ${state[x.state][0]}">${esc(state[x.state][1])}</span></td></tr>`).join("")}</table></div>
@@ -3738,6 +3757,7 @@ function pageStartup() {
     h += `<div class="note ${failed ? "warn" : "ok"}">${esc(failed ? t("已更改 {n} 项，{failed} 项失败：{errors}", { n: ok, failed, errors: messages.slice(0, 3).join(t("；")) }) : t("已更改 {n} 项，下次开机生效", { n: ok }))}</div>`;
   }
   if (!S.st) return h + (S.stLoading ? loadingBlock(t("正在查找开机启动项…")) : "");
+  if (S.stUnread.length) h += `<div class="note warn">${esc(t("这次没读到：{list}。下面可能少了几项，过一会儿再重新扫描。", { list: S.stUnread.join(t("、")) }))}</div>`;
   const pend = stPending().length;
   const on = S.st.filter((i) => i.enabled).length;
   h += `<div class="toolbar"><input class="search" id="stflt" placeholder="${esc(t("搜索名称、发布者或路径…"))}" title="${esc(t("搜索名称、发布者或路径…"))}" value="${esc(S.stFilter)}">
@@ -4627,6 +4647,8 @@ type Bsod = { time: string; code: number; params: number[]; name: string; bit_fl
 type Os = {
   name: string; version: string; build: string; installed: string; upgraded: string; uptime: string; arch: string; computer: string;
   unexpected: number; unexpected_bsod: number; unexpected_last: string; bsods?: Bsod[]; hw_errors?: HwErrors;
+  /** records Windows didn't give, by name: their counts of 0 say nothing (hw.rs) */
+  unread?: string[];
   power_plan?: string; cpu_min_state?: number | null;
 };
 type ErrGroup = { kind: string; fatal: boolean; count: number; last: string; place: string; what: string };
@@ -5148,6 +5170,7 @@ function pageHardware() {
     ${o.power_plan ? kv(t("电源计划"), `${esc(o.power_plan)}${o.cpu_min_state != null ? `<span class="muted small">${esc(t("（最小处理器状态 {n}%）", { n: o.cpu_min_state }))}</span>` : ""}`) : ""}
     ${o.unexpected ? kv(t("意外重启"), `<span class="warn-text">${esc(t("最近 30 天 {n} 次", { n: o.unexpected }))}</span><span class="muted small">${esc(o.unexpected_bsod ? t("（其中蓝屏 {b} 次，最近一次 {last}）", { b: o.unexpected_bsod, last: o.unexpected_last }) : t("（都没有蓝屏，最近一次 {last}）", { last: o.unexpected_last }))}</span>`) : ""}
     ${o.bsods?.length ? kv(t("蓝屏代码"), `${esc([...new Set(o.bsods.map((b) => b.name))].join(t("、")))}${o.bsods.some((b) => b.bit_flip) ? `<span class="muted small">${esc(t("（有一次出错地址和指令地址只差一个二进制位，像是硬件让数据翻转了一位）"))}</span>` : ""}`) : ""}
+    ${o.unread?.length ? kv(t("没读到"), `<span class="warn-text">${esc(o.unread.join(t("、")))}</span>`) : ""}
     ${hwErrKv(o.hw_errors)}
   </div></div>`;
   return h;

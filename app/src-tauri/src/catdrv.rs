@@ -842,13 +842,13 @@ fn truncated(h: &str) -> bool {
 
 /// One search, from the cache while it is fresh: the rows and whether the catalog cut them off.
 fn search(client: &Http, q: &str, gate: &Gate) -> Result<(Vec<Row>, bool), String> {
-    let cached = cache().lock().unwrap().searches.get(q).filter(|(t, ..)| fresh(*t, SEARCH_TTL)).map(|(_, r, c)| (r.clone(), *c));
+    let cached = cache().lock().unwrap_or_else(|e| e.into_inner()).searches.get(q).filter(|(t, ..)| fresh(*t, SEARCH_TTL)).map(|(_, r, c)| (r.clone(), *c));
     if let Some(x) = cached {
         return Ok(x);
     }
     let html = get(client, &format!("{SEARCH}{}", drivers::url_encode(q)), search_complete, gate)?;
     let (rows, cut) = (parse_rows(&html), truncated(&html));
-    cache().lock().unwrap().searches.insert(q.to_string(), (now_secs(), rows.clone(), cut));
+    cache().lock().unwrap_or_else(|e| e.into_inner()).searches.insert(q.to_string(), (now_secs(), rows.clone(), cut));
     Ok((rows, cut))
 }
 
@@ -939,7 +939,7 @@ fn load_cache() -> Option<Cache> {
 fn save_cache() {
     let Some(path) = cache_path() else { return };
     let text = {
-        let mut c = cache().lock().unwrap();
+        let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
         c.app = env!("CARGO_PKG_VERSION").to_string();
         c.searches.retain(|_, (t, ..)| fresh(*t, SEARCH_TTL));
         c.details.retain(|_, (t, _)| fresh(*t, KEEP_UNUSED));
@@ -1034,11 +1034,11 @@ fn scan_all(wu: &[WuOffer], rep: &Reporter) -> CatalogScan {
         match search(&client, q, &gate) {
             Ok((rows, cut)) => {
                 if cut {
-                    cutoff.lock().unwrap().insert(q.clone());
+                    cutoff.lock().unwrap_or_else(|e| e.into_inner()).insert(q.clone());
                 }
-                found.lock().unwrap().insert(q.clone(), rows);
+                found.lock().unwrap_or_else(|e| e.into_inner()).insert(q.clone(), rows);
             }
-            Err(e) => errors.lock().unwrap().push(e),
+            Err(e) => errors.lock().unwrap_or_else(|e| e.into_inner()).push(e),
         }
         tick();
     });
@@ -1053,8 +1053,8 @@ fn scan_all(wu: &[WuOffer], rep: &Reporter) -> CatalogScan {
         let res: Mutex<Vec<(usize, Vec<Row>, bool)>> = Mutex::new(Vec::new());
         parallel(pairs.len(), |i| {
             match search(&client, &pairs[i].1, &gate) {
-                Ok((rows, cut)) => res.lock().unwrap().push((i, rows, cut)),
-                Err(e) => errors.lock().unwrap().push(e),
+                Ok((rows, cut)) => res.lock().unwrap_or_else(|e| e.into_inner()).push((i, rows, cut)),
+                Err(e) => errors.lock().unwrap_or_else(|e| e.into_inner()).push(e),
             }
             tick();
         });
@@ -1094,10 +1094,10 @@ fn scan_all(wu: &[WuOffer], rep: &Reporter) -> CatalogScan {
     let details: Mutex<HashMap<String, Option<Detail>>> = Mutex::new(HashMap::new());
     let failed_details = AtomicUsize::new(0);
     let detail = |guid: &str| -> Option<Detail> {
-        if let Some(d) = details.lock().unwrap().get(guid) {
+        if let Some(d) = details.lock().unwrap_or_else(|e| e.into_inner()).get(guid) {
             return d.clone();
         }
-        if let Some((t, d)) = cache().lock().unwrap().details.get_mut(guid) {
+        if let Some((t, d)) = cache().lock().unwrap_or_else(|e| e.into_inner()).details.get_mut(guid) {
             *t = now_secs();
             return Some(d.clone()).filter(|d| !d.hwids.is_empty());
         }
@@ -1108,10 +1108,10 @@ fn scan_all(wu: &[WuOffer], rep: &Reporter) -> CatalogScan {
         // a withdrawn update parses to nothing and is remembered that way, like any other page
         let parsed = page.ok().map(|h| parse_detail(&h));
         if let Some(x) = &parsed {
-            cache().lock().unwrap().details.insert(guid.to_string(), (now_secs(), x.clone()));
+            cache().lock().unwrap_or_else(|e| e.into_inner()).details.insert(guid.to_string(), (now_secs(), x.clone()));
         }
         let d = parsed.filter(|d| !d.hwids.is_empty());
-        details.lock().unwrap().insert(guid.to_string(), d.clone());
+        details.lock().unwrap_or_else(|e| e.into_inner()).insert(guid.to_string(), d.clone());
         d
     };
     let picks: Mutex<Vec<(usize, Pick)>> = Mutex::new(Vec::new());
@@ -1131,10 +1131,10 @@ fn scan_all(wu: &[WuOffer], rep: &Reporter) -> CatalogScan {
         }
         let (pick, lag) = choose(d, &rows, &board, &detail, &os);
         if let Some(p) = pick {
-            picks.lock().unwrap().push((i, p));
+            picks.lock().unwrap_or_else(|e| e.into_inner()).push((i, p));
         }
         if let Some(l) = lag {
-            lags.lock().unwrap().push((i, l));
+            lags.lock().unwrap_or_else(|e| e.into_inner()).push((i, l));
         }
         tick();
     });
@@ -1208,7 +1208,7 @@ fn scan_all(wu: &[WuOffer], rep: &Reporter) -> CatalogScan {
         parallel(peek.len(), |k| {
             let d = &out.drivers[peek[k]];
             if peek_names_only(&client.kept, &d.guid) == Some(true) {
-                names.lock().unwrap().insert(d.guid.clone());
+                names.lock().unwrap_or_else(|e| e.into_inner()).insert(d.guid.clone());
             }
         });
         let names = names.into_inner().unwrap_or_default();
@@ -1756,7 +1756,7 @@ const PEEK_MAX: u64 = 2 * 1024 * 1024;
 /// Download a small package (hash checked, nothing installed, deleted again) and say whether it
 /// only names devices. None = couldn't tell; the package is then offered as usual.
 fn peek_names_only(client: &reqwest::blocking::Client, guid: &str) -> Option<bool> {
-    if let Some((t, v)) = cache().lock().unwrap().peeks.get_mut(guid) {
+    if let Some((t, v)) = cache().lock().unwrap_or_else(|e| e.into_inner()).peeks.get_mut(guid) {
         *t = now_secs();
         return Some(*v);
     }
@@ -1786,7 +1786,7 @@ fn peek_names_only(client: &reqwest::blocking::Client, guid: &str) -> Option<boo
     })();
     let _ = fs::remove_dir_all(&dir);
     if let Some(v) = res {
-        cache().lock().unwrap().peeks.insert(guid.to_string(), (now_secs(), v));
+        cache().lock().unwrap_or_else(|e| e.into_inner()).peeks.insert(guid.to_string(), (now_secs(), v));
     }
     res
 }

@@ -100,12 +100,20 @@ const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Star
 
 // ------------------------------------------------------------------ scanning
 
-pub fn scan() -> Vec<Item> {
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Scan {
+    pub items: Vec<Item>,
+    /// what Windows couldn't be asked for, by name: such items or their crash hints are missing
+    pub unread: Vec<String>,
+}
+
+pub fn scan() -> Scan {
     let mut v = Vec::new();
+    let mut unread = Vec::new();
     scan_run(&mut v);
     scan_folders(&mut v);
-    scan_tasks(&mut v);
-    scan_services(&mut v);
+    scan_tasks(&mut v, &mut unread);
+    scan_services(&mut v, &mut unread);
     fill_signers(&mut v);
     // Microsoft's own services are left out (`scan_services`); those whose file names no company
     // or a placeholder are known only now, by their signer. One RigWise changed stays, to undo it.
@@ -126,7 +134,7 @@ pub fn scan() -> Vec<Item> {
     if let Ok(mut l) = LAST.lock() {
         *l = v.clone();
     }
-    v
+    Scan { items: v, unread }
 }
 
 /// Programs with no company name in their version information get their valid Authenticode
@@ -279,7 +287,7 @@ pub fn gpu_tuners() -> Vec<String> {
     let mut v = Vec::new();
     scan_run(&mut v);
     scan_folders(&mut v);
-    scan_tasks(&mut v);
+    scan_tasks(&mut v, &mut vec![]);
     let mut out: Vec<String> = vec![];
     for it in v.iter().filter(|i| i.enabled && !i.missing) {
         if let Some(n) = tuner_name(&format!("{} {}", it.name, it.command)) {
@@ -441,9 +449,14 @@ pub(crate) fn task_service() -> Result<ITaskService, String> {
     }
 }
 
-fn scan_tasks(out: &mut Vec<Item>) {
-    let Ok(svc) = task_service() else { return };
-    let Ok(root) = (unsafe { svc.GetFolder(&BSTR::from("\\")) }) else { return };
+fn scan_tasks(out: &mut Vec<Item>, unread: &mut Vec<String>) {
+    let root = match task_service().and_then(|s| unsafe { s.GetFolder(&BSTR::from("\\")) }.map_err(|e| e.message())) {
+        Ok(r) => r,
+        Err(e) => {
+            util::log(&format!("scheduled tasks: {e}"));
+            return unread.push(tr!("计划任务"));
+        }
+    };
     let sid = current_sid();
     let mut stack = vec![root];
     while let Some(f) = stack.pop() {
@@ -565,12 +578,9 @@ fn ole_date(d: f64) -> Option<String> {
 
 /// Services Windows saw end unexpectedly (Service Control Manager 7031 / 7034) in the last 30 days,
 /// by lowercase service key name: how many times, the newest local time.
-fn service_crashes() -> std::collections::HashMap<String, Crash> {
+fn service_crashes() -> Result<std::collections::HashMap<String, Crash>, String> {
     let q = "/q:*[System[Provider[@Name='Service Control Manager'] and (EventID=7031 or EventID=7034) and TimeCreated[timediff(@SystemTime) <= 2592000000]]]";
-    match util::run("wevtutil", &["qe", "System", q, "/f:xml", "/rd:true", "/c:500"], std::time::Duration::from_secs(20)) {
-        Ok(out) if out.ok() => parse_service_crashes(&out.stdout),
-        _ => Default::default(),
-    }
+    util::events("System", q, 500).map(|xml| parse_service_crashes(&xml))
 }
 
 /// The events as wevtutil prints them (newest first). The service's key name is in the binary data
@@ -649,10 +659,13 @@ pub(crate) fn user_can_write(sddl: &str, sid: &str) -> bool {
 
 const SERVICES: &str = r"SYSTEM\CurrentControlSet\Services";
 
-fn scan_services(out: &mut Vec<Item>) {
-    let Ok(root) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(SERVICES) else { return };
+fn scan_services(out: &mut Vec<Item>, unread: &mut Vec<String>) {
+    let Ok(root) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(SERVICES) else { return unread.push(tr!("后台服务")) };
     let journal = Journal::load();
-    let crashes = service_crashes();
+    let crashes = service_crashes().unwrap_or_else(|_| {
+        unread.push(tr!("服务崩溃记录"));
+        Default::default()
+    });
     let scm = unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) }.ok();
     for name in root.enum_keys().flatten() {
         let Ok(k) = root.open_subkey(&name) else { continue };
@@ -1366,7 +1379,8 @@ mod tests {
         let t = std::time::Instant::now();
         println!("GPU tuning programs that start with Windows: {:?} in {:?}", super::gpu_tuners(), t.elapsed());
         let t = std::time::Instant::now();
-        let v = scan();
+        let Scan { items: v, unread } = scan();
+        println!("not read: {unread:?}");
         println!("{} items in {:?}", v.len(), t.elapsed());
         println!("{:?}", Hardware::detect());
         for i in &v {

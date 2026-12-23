@@ -158,6 +158,8 @@ pub struct SystemInfo {
     pub bios: String,
     pub gpus: Vec<Gpu>,
     pub problem_devices: Vec<ProblemDevice>,
+    /// Windows couldn't be asked for them: the empty list then says nothing
+    pub problems_unread: bool,
     pub is_admin: bool,
     pub winget: Option<String>,
     pub reboot_pending: bool,
@@ -472,12 +474,15 @@ fn problem_meaning(code: u32) -> String {
     }
 }
 
-pub fn problem_devices(w: &WMIConnection) -> Vec<ProblemDevice> {
+/// The devices Windows reports a problem with. An error when it can't be asked: an empty list means
+/// that every device works.
+pub fn problem_devices(w: &WMIConnection) -> Result<Vec<ProblemDevice>, String> {
     #[allow(unused_mut)]
-    let mut out: Vec<ProblemDevice> = wmi_rows(
+    let mut out: Vec<ProblemDevice> = wmi_query(
         w,
         "SELECT Name, ConfigManagerErrorCode, HardwareID, PNPDeviceID FROM Win32_PnPEntity WHERE ConfigManagerErrorCode <> 0 AND ConfigManagerErrorCode <> 22 AND ConfigManagerErrorCode <> 45",
     )
+    .inspect_err(|e| log(&format!("problem devices: {e}")))?
     .iter()
     .map(|r| {
         let code: u32 = var_str(r.get("ConfigManagerErrorCode")).parse().unwrap_or(0);
@@ -491,7 +496,7 @@ pub fn problem_devices(w: &WMIConnection) -> Vec<ProblemDevice> {
     if let Ok(id) = std::env::var("RIGWISE_PROBLEM_PRETEND") {
         out.push(problem_device(format!("{id} (RIGWISE_PROBLEM_PRETEND)"), 43, r"USB\PORT_RESET_FAILURE".into(), &id));
     }
-    out
+    Ok(out)
 }
 
 fn problem_device(name: String, code: u32, hardware_id: String, instance: &str) -> ProblemDevice {
@@ -708,6 +713,7 @@ pub fn system_info() -> Result<SystemInfo, String> {
     let bios = first("SELECT Manufacturer, SMBIOSBIOSVersion FROM Win32_BIOS");
     let g = |r: &Row, k: &str| var_str(r.get(k));
     let mem: u64 = g(&cs, "TotalPhysicalMemory").parse().unwrap_or(0);
+    let problems = problem_devices(&w);
     Ok(SystemInfo {
         computer: util::env("COMPUTERNAME"),
         model: format!("{} {}", g(&cs, "Manufacturer"), g(&cs, "Model")).trim().to_string(),
@@ -718,7 +724,8 @@ pub fn system_info() -> Result<SystemInfo, String> {
         board: format!("{} {}", g(&bb, "Manufacturer"), g(&bb, "Product")).trim().to_string(),
         bios: format!("{} {}", g(&bios, "Manufacturer"), g(&bios, "SMBIOSBIOSVersion")).trim().to_string(),
         gpus: gpus_numbered(&w),
-        problem_devices: problem_devices(&w),
+        problems_unread: problems.is_err(),
+        problem_devices: problems.unwrap_or_default(),
         is_admin: util::is_admin(),
         winget: winget_version(),
         reboot_pending: reboot_pending(),
@@ -1076,7 +1083,7 @@ mod tests {
     #[ignore]
     fn live_usb_place() {
         let w = super::wmi().unwrap();
-        for p in super::problem_devices(&w) {
+        for p in super::problem_devices(&w).unwrap() {
             println!("PROBLEM {} code {} | {}", p.name, p.code, p.usb_place);
         }
         let t = std::time::Instant::now();

@@ -32,7 +32,7 @@ use crate::apps::ItemResult;
 use crate::guide::RawDevice;
 use crate::progress::Reporter;
 use crate::settings::Settings;
-use crate::system::{self, var_list, var_str, wmi, wmi_rows};
+use crate::system::{self, var_list, var_str, wmi};
 use crate::util::{self, fmt_size, log, sub_dir};
 use crate::verify::{self, ScanState, SigState};
 
@@ -211,7 +211,19 @@ pub fn check(raw: &[RawDevice], build: u32) -> Check {
     };
     let pkgs = parse_packages(&cat.software);
     let oses = parse_os(&cat.os);
-    let devs = pc_devices(raw);
+    let devs = match pc_devices(raw) {
+        // an empty list would read as "every Intel driver is current"
+        _ if pkgs.is_empty() || oses.is_empty() => Err(tr!("Intel 的驱动目录换了格式，机灵看不懂")),
+        Ok(d) if d.is_empty() => Err(tr!("Windows 没有给出设备列表")),
+        r => r,
+    };
+    let devs = match devs {
+        Ok(d) => d,
+        Err(error) => {
+            log(&format!("Intel catalog ({}, {} packages, {} Windows versions): {error}", cat.created, pkgs.len(), oses.len()));
+            return Check { error, ..Default::default() };
+        }
+    };
     let offers = offers(&pkgs, &oses, build, &devs, &installed_by_guid);
     log(&format!(
         "Intel catalog ({}, {} packages): {} device(s) checked, {} newer: {}",
@@ -240,9 +252,9 @@ fn parse_os(json: &str) -> Vec<OsEntry> {
     root.operating_systems.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect()
 }
 
-fn pc_devices(raw: &[RawDevice]) -> Vec<PcDev> {
-    let Ok(w) = wmi() else { return Vec::new() };
-    wmi_rows(&w, "SELECT DeviceID, Name, HardwareID, CompatibleID FROM Win32_PnPEntity")
+fn pc_devices(raw: &[RawDevice]) -> Result<Vec<PcDev>, String> {
+    let rows = system::wmi_query(&wmi()?, "SELECT DeviceID, Name, HardwareID, CompatibleID FROM Win32_PnPEntity")?;
+    Ok(rows
         .into_iter()
         .filter_map(|r| {
             let instance = var_str(r.get("DeviceID")).to_uppercase();
@@ -259,7 +271,7 @@ fn pc_devices(raw: &[RawDevice]) -> Vec<PcDev> {
             let display = d.is_some_and(|d| d.class == "DISPLAY");
             Some(PcDev { instance, name, ids, version, date, display })
         })
-        .collect()
+        .collect())
 }
 
 /// Debug builds only, for trying the install button on a PC whose drivers are current:
@@ -1179,7 +1191,7 @@ mod tests {
         println!("catalog {} · {} packages · build {build} → {:?}", c.created, pkgs.len(), os_ids(&oses, build));
         let raw: Vec<RawDevice> = {
             let w = wmi().unwrap();
-            wmi_rows(&w, "SELECT DeviceName, DriverVersion, DeviceID FROM Win32_PnPSignedDriver")
+            system::wmi_rows(&w, "SELECT DeviceName, DriverVersion, DeviceID FROM Win32_PnPSignedDriver")
                 .into_iter()
                 .map(|r| RawDevice {
                     name: var_str(r.get("DeviceName")),
@@ -1192,7 +1204,7 @@ mod tests {
                 })
                 .collect()
         };
-        let devs = pc_devices(&raw);
+        let devs = pc_devices(&raw).unwrap();
         // every device the catalog knows, newer or not
         for d in &devs {
             for p in &pkgs {
