@@ -685,6 +685,24 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
         t.push(tip("a795e380", "warn", &tr!("稳定性"), &tr!("最近 30 天 Windows 意外重启了 {crashes} 次", crashes), &sentences(&detail), &how).renew(last));
     }
 
+    if h.os.held_off > 0 {
+        let (n, last) = (h.os.held_off, &h.os.held_off_last);
+        t.push(
+            tip(
+                "5e90c7b2",
+                "info",
+                &tr!("稳定性"),
+                &tr!("最近 30 天有 {n} 次是长按电源键强制关机的", n),
+                &tr!("最近一次在 {last}。电脑没卡死、只是习惯这样关机的话，不是故障，但没保存的数据可能丢失或损坏。", last),
+                &[
+                    &tr!("平时用开始菜单关机；长按电源键只在电脑完全没反应时用"),
+                    &tr!("如果每次都是因为画面卡死才长按，那就是死机：先取消 CPU、内存和显卡的超频、降压，再更新显卡驱动"),
+                ],
+            )
+            .renew(last),
+        );
+    }
+
     hw_error_tips(h, &mut t, crashes);
 
     // Windows' .NET runtime crashing in several programs: broken system files or unstable hardware
@@ -1094,6 +1112,15 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             t.push(tip("98708283", "warn", &tr!("内存"), &tr!("只有一根内存条（单通道）"), &tr!("单通道带宽只有双通道的一半，游戏帧数和核显性能都会明显受影响。"), &how));
         } else if n % 2 == 1 {
             t.push(tip("8b43c9a1", "info", &tr!("内存"), &tr!("插了 {n} 根内存（单数）", n), &tr!("单数内存条时，只有一部分容量能以双通道运行。"), &[&tr!("换成成对的内存条")]));
+        } else if n >= 2 && m.channel_count == Some(1) && !one_channel_cpu {
+            t.push(tip(
+                "d1f6a083",
+                "warn",
+                &tr!("内存"),
+                &tr!("{n} 根内存都插在同一个通道上", n),
+                &tr!("这样只能单通道运行，带宽只有双通道的一半，游戏帧数和核显性能都会明显受影响。内存本身没有问题，换个插槽就行。"),
+                &[&tr!("关机断电后，按主板说明书把两根内存插到推荐的两个插槽（四个插槽的主板通常是 A2 + B2，也就是离处理器第二和第四个）")],
+            ));
         }
         let mut parts: Vec<&str> = mods.iter().map(|x| x.part.trim()).collect();
         parts.dedup();
@@ -1808,15 +1835,24 @@ fn chip_text(h: &HwInfo) -> String {
 
 /// Desktop APUs whose processor gives the graphics slot fewer than 16 lanes: (lanes, AM5).
 /// Ryzen 8000G Phoenix 1 (8700G, 8600G) x8, Phoenix 2 (8500G, 8300G) x4, Raven Ridge (2400G, 2200G)
-/// x8; the GE models are the same chips. Not the 3400G: boards differ (x8 or x16).
+/// x8; the GE models are the same chips. The 8700F and 8400F are Phoenix 1 with its graphics switched
+/// off, so they have the same x8 (AMD: 16 usable lanes, codename Phoenix). The Ryzen AI 450G and 440G
+/// have 12 usable lanes in all (amd.com, 2026-12-23), so x8 for the slot. Not the 435G: 10 usable, and
+/// how many of them are the slot's isn't written there. Not the 3400G: boards differ (x8 or x16).
 fn apu_gpu_lanes(cpu: &crate::hw::Cpu) -> Option<(u32, bool)> {
     if cpu.vendor != "AuthenticAMD" {
         return None;
     }
-    cpu.name.to_ascii_uppercase().split(|c: char| !c.is_ascii_alphanumeric()).find_map(|w| {
+    let name = cpu.name.to_ascii_uppercase();
+    let ai = name.contains("RYZEN AI");
+    name.split(|c: char| !c.is_ascii_alphanumeric()).find_map(|w| {
+        if matches!(w, "8700F" | "8400F") {
+            return Some((8, true));
+        }
         match w.strip_suffix("GE").or_else(|| w.strip_suffix('G'))? {
             "8700" | "8600" => Some((8, true)),
             "8500" | "8300" => Some((4, true)),
+            "450" | "440" if ai => Some((8, true)),
             "2400" | "2200" => Some((8, false)),
             _ => None,
         }
@@ -1946,6 +1982,32 @@ mod tests {
         assert!(crate::startup::gpu_fan_tool("msiafterburner") && crate::startup::gpu_fan_tool("gputweakiii") && crate::startup::gpu_fan_tool("fancontrol"));
         // ASUS's board fan service, Armoury Crate and iCUE don't drive NVIDIA cards' fans
         assert!(!crate::startup::gpu_fan_tool("asusfancontrolservice") && !crate::startup::gpu_fan_tool("armourycrate") && !crate::startup::gpu_fan_tool("icue"));
+    }
+
+    #[test]
+    fn a_held_power_button_is_no_power_cut() {
+        let mut h = intel(0xB7, "13th Gen Intel(R) Core(TM) i9-13900KS", "0x12F");
+        (h.os.held_off, h.os.held_off_last) = (3, "2026-12-13 06:24".into());
+        let t = super::tips(&h, false);
+        assert!(!t.iter().any(|x| x.id == "a795e380"), "not an unexpected restart");
+        let x = t.iter().find(|x| x.id == "5e90c7b2").unwrap();
+        assert!(x.level == "info" && x.detail.contains("2026-12-13 06:24") && x.renew == "2026-12-13 06:24", "{x:?}");
+    }
+
+    #[test]
+    fn two_sticks_on_one_channel() {
+        let mut h = intel(0xB7, "13th Gen Intel(R) Core(TM) i9-13900KS", "0x12F");
+        let m = crate::hw::Module { size: 16 << 30, ..Default::default() };
+        h.memory.modules = vec![m.clone(), m];
+        let has = |h: &crate::hw::HwInfo| super::tips(h, false).iter().any(|x| x.id == "d1f6a083" && x.level == "warn");
+        for (c, want) in [(Some(1), true), (Some(2), false), (None, false)] {
+            h.memory.channel_count = c;
+            assert_eq!(has(&h), want, "{c:?}");
+        }
+        // Intel N-series: one channel by design
+        h.memory.channel_count = Some(1);
+        h.cpu.name = "Intel(R) N100".into();
+        assert!(!has(&h));
     }
 
     #[test]
@@ -2102,6 +2164,10 @@ mod tests {
         assert_eq!(super::apu_gpu_lanes(&h.cpu), Some((4, true)));
         h.cpu.name = "AMD Ryzen 5 2400GE with Radeon Vega Graphics".into();
         assert_eq!(super::apu_gpu_lanes(&h.cpu), Some((8, false)));
+        for (name, lanes) in [("AMD Ryzen 7 8700F 8-Core Processor", Some((8, true))), ("AMD Ryzen 5 8400F 6-Core Processor", Some((8, true))), ("AMD Ryzen AI 7 450G w/ Radeon 860M", Some((8, true))), ("AMD Ryzen 7 5700X 8-Core Processor", None), ("AMD Ryzen 5 7500F 6-Core Processor", None)] {
+            h.cpu.name = name.into();
+            assert_eq!(super::apu_gpu_lanes(&h.cpu), lanes, "{name}");
+        }
         h.cpu.name = "AMD Ryzen 7 9800X3D 8-Core Processor".into();
         assert_eq!(super::apu_gpu_lanes(&h.cpu), None);
         h.gpus = vec![card(8)];

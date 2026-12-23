@@ -307,6 +307,23 @@ pub struct L3Domain {
     pub cores_text: String,
     /// the stacked 3D V-Cache of a Ryzen X3D (the larger L3 when they differ)
     pub vcache: bool,
+    /// it is a CCX, one of several in one die, not a CCD (`l3_per_ccx`)
+    pub ccx: bool,
+}
+
+/// Family and model from CPUID leaf 1's EAX, the extended parts included.
+fn family_model(eax: u32) -> (u32, u32) {
+    let (base_model, base_family) = (eax >> 4 & 0xF, eax >> 8 & 0xF);
+    let family = if base_family == 0xF { base_family + (eax >> 20 & 0xFF) } else { base_family };
+    let model = if base_family == 0x6 || base_family == 0xF { ((eax >> 16 & 0xF) << 4) + base_model } else { base_model };
+    (family, model)
+}
+
+/// AMD processors whose dies hold more than one L3, one per CCX: every Zen to Zen 2 (a Ryzen 7
+/// 3700X is one CCD with two 16 MB L3s, a 4700G one chip with two of 4 MB), Strix Point and Krackan
+/// (Zen 5 and Zen 5c apart) and the dense server parts. Zen 3 and later desktop dies have one each.
+fn l3_per_ccx(family: u32, model: u32) -> bool {
+    family == 0x17 || (family == 0x19 && matches!(model, 0xA0..=0xAF)) || (family == 0x1A && matches!(model, 0x10..=0x1F | 0x20..=0x2F | 0x60..=0x6F))
 }
 
 /// "0–7, 12, 14–15"
@@ -336,7 +353,7 @@ fn mark_vcache(d: &mut [L3Domain], cpu_name: &str) {
 }
 
 /// L3 caches and which cores share each, ordered by their first core. AMD only: there each one is
-/// a CCD (or the whole chip); elsewhere a second L3 means a second socket, which "CCD" would mislabel.
+/// a CCD or a CCX (`l3_per_ccx`), or the whole chip; elsewhere a second L3 means a second socket, which "CCD" would mislabel.
 pub fn l3_domains(cpu_name: &str) -> Vec<L3Domain> {
     use windows::Win32::System::SystemInformation::{GetLogicalProcessorInformationEx, RelationCache, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX};
     let l0 = cpuid(0, 0);
@@ -353,6 +370,8 @@ pub fn l3_domains(cpu_name: &str) -> Vec<L3Domain> {
     if unsafe { GetLogicalProcessorInformationEx(RelationCache, Some(p), &mut len) }.is_err() {
         return vec![];
     }
+    let (family, model) = family_model(cpuid(1, 0)[0]);
+    let ccx = l3_per_ccx(family, model);
     let core_of: std::collections::HashMap<u32, u32> = clock::logical().into_iter().map(|l| (l.id, l.core)).collect();
     let base = buf.as_ptr() as *const u8;
     let mut off = 0usize;
@@ -377,7 +396,7 @@ pub fn l3_domains(cpu_name: &str) -> Vec<L3Domain> {
             let mut cores: Vec<u32> = lps.iter().filter_map(|l| core_of.get(l).copied()).collect();
             cores.sort_unstable();
             cores.dedup();
-            out.push(L3Domain { size_kb: c.CacheSize / 1024, cores_text: ranges(&cores), lps, cores, vcache: false });
+            out.push(L3Domain { size_kb: c.CacheSize / 1024, cores_text: ranges(&cores), lps, cores, vcache: false, ccx });
         }
         off += rec.Size as usize;
     }
@@ -500,9 +519,8 @@ pub fn cpu(sm: &[Sm]) -> Cpu {
     let vendor = regs_str(&[l0[1], l0[3], l0[2]]);
     let name = cpu_brand();
     let eax = cpuid(1, 0)[0];
-    let (stepping, base_model, base_family) = (eax & 0xF, eax >> 4 & 0xF, eax >> 8 & 0xF);
-    let family = if base_family == 0xF { base_family + (eax >> 20 & 0xFF) } else { base_family };
-    let model = if base_family == 0x6 || base_family == 0xF { ((eax >> 16 & 0xF) << 4) + base_model } else { base_model };
+    let stepping = eax & 0xF;
+    let (family, model) = family_model(eax);
     let (features, hypervisor, vt) = features(&vendor);
     let mut c = Cpu {
         codename: crate::i18n::t(codename(&vendor, family, model)),
@@ -600,6 +618,11 @@ pub fn mobile_cpu(name: &str, socket: &str) -> bool {
         return true;
     }
     let n = name.to_uppercase();
+    // the 400G series is the desktop one of "Ryzen AI": Ryzen AI 7 450G / 450GE, socket AM5
+    let desktop_g = |w: &str| w.strip_suffix("GE").or_else(|| w.strip_suffix('G')).is_some_and(|d| d.len() == 3 && d.bytes().all(|b| b.is_ascii_digit()));
+    if n.contains("RYZEN AI") && n.split_whitespace().any(desktop_g) {
+        return false;
+    }
     if n.contains("RYZEN AI") || n.contains("RYZEN Z") {
         return true;
     }
@@ -995,6 +1018,9 @@ pub struct Memory {
     pub max_capacity: u64,
     pub modules: Vec<Module>,
     pub channels: String,
+    /// the channel count behind `channels`, None when nothing tells it
+    #[serde(skip)]
+    pub channel_count: Option<u32>,
 }
 
 fn mem_kind(t: u8) -> &'static str {
@@ -1146,6 +1172,7 @@ fn memory(sm: &[Sm]) -> Memory {
         }
     }
     m.channels = channel_text(m.modules.len(), channels);
+    m.channel_count = channels;
     m
 }
 
@@ -1424,6 +1451,10 @@ pub struct Os {
     pub unexpected: u32,
     pub unexpected_bsod: u32,
     pub unexpected_last: String,
+    /// restarts after the power button was held down until the PC went off, not counted above, and
+    /// the local time of the latest
+    pub held_off: u32,
+    pub held_off_last: String,
     /// the blue screens among them, newest first
     pub bsods: Vec<Bsod>,
     /// access violations inside Windows' .NET runtime (clr.dll / coreclr.dll) in the same 30 days:
@@ -1507,38 +1538,60 @@ fn bit_flip(code: u64, p: &[u64; 4]) -> bool {
     ip != 0 && d.count_ones() == 1 && d >= 0x1000
 }
 
-/// Kernel-Power 41 events as wevtutil prints them (/f:xml, newest first): (count, how many had a
-/// blue screen first, time of the newest, the blue screens: time, stop code, parameters).
+/// A blue screen: time, stop code, parameters.
 type Stop = (chrono::DateTime<chrono::Utc>, u64, [u64; 4]);
-fn parse_kp41(xml: &str) -> (u32, u32, Option<chrono::DateTime<chrono::Utc>>, Vec<Stop>) {
-    let (mut n, mut bsod, mut last, mut stops) = (0, 0, None, vec![]);
+
+/// What the Kernel-Power 41 events say.
+#[derive(Debug, Default, PartialEq)]
+struct Restarts {
+    n: u32,
+    /// how many of `n` had a blue screen first
+    bsod: u32,
+    last: Option<chrono::DateTime<chrono::Utc>>,
+    stops: Vec<Stop>,
+    /// ended by holding the power button, not in `n`
+    held: u32,
+    held_last: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Kernel-Power 41 events as wevtutil prints them (/f:xml, newest first). Without a blue screen the
+/// event tells two harmless kinds apart: power lost while asleep, in S3 (SleepInProgress) or Modern
+/// Standby (ConnectedStandbyInProgress), and the power button held until the PC went off
+/// (PowerButtonTimestamp, LongPowerButtonPressDetected; Microsoft's Event ID 41 article). A held
+/// button may follow a freeze, so those are counted, but apart: nothing about them is "like a power cut".
+fn parse_kp41(xml: &str) -> Restarts {
+    let mut out = Restarts::default();
     let field = |ev: &str, name: &str| ev.split(&format!("<Data Name='{name}'>")).nth(1).and_then(|r| r.split('<').next()).map(|v| v.trim().to_string());
     for ev in xml.split("<Event ").skip(1) {
+        let on = |name: &str| field(ev, name).is_some_and(|v| !matches!(v.to_ascii_lowercase().as_str(), "" | "0" | "false" | "0x0"));
+        let blue = field(ev, "BugcheckCode").is_some_and(|v| v != "0");
         // power lost while the PC slept (a laptop's battery ran flat, the plug pulled): not a crash
-        let slept = field(ev, "SleepInProgress").is_some_and(|v| v != "0") && field(ev, "BugcheckCode").is_none_or(|v| v == "0");
-        if slept {
+        if !blue && (on("SleepInProgress") || on("ConnectedStandbyInProgress")) {
             continue;
         }
-        n += 1;
         let time = ev
             .split("SystemTime='")
             .nth(1)
             .and_then(|r| r.get(..19))
             .and_then(|x| chrono::NaiveDateTime::parse_from_str(x, "%Y-%m-%dT%H:%M:%S").ok())
             .map(|t| t.and_utc());
+        if !blue && (on("PowerButtonTimestamp") || on("LongPowerButtonPressDetected")) {
+            out.held += 1;
+            out.held_last = out.held_last.or(time);
+            continue;
+        }
+        out.n += 1;
         let code = field(ev, "BugcheckCode").and_then(|v| v.parse::<u64>().ok());
         if let Some(c) = code.filter(|c| *c != 0) {
-            bsod += 1;
+            out.bsod += 1;
             let hex = |k: usize| field(ev, &format!("BugcheckParameter{k}")).and_then(|v| u64::from_str_radix(v.trim_start_matches("0x").trim_start_matches("0X"), 16).ok()).unwrap_or(0);
             if let Some(t) = time {
-                stops.push((t, c, [hex(1), hex(2), hex(3), hex(4)]));
+                out.stops.push((t, c, [hex(1), hex(2), hex(3), hex(4)]));
             }
         }
-        if last.is_none() {
-            last = time;
-        }
+        out.last = out.last.or(time);
     }
-    (n, bsod, last, stops)
+    out
 }
 
 /// Unclean restarts in the last 30 days from the System log (readable without admin rights).
@@ -1548,10 +1601,15 @@ fn unexpected_restarts(o: &mut Os) {
     if !out.ok() {
         return;
     }
-    let (n, bsod, last, stops) = parse_kp41(&out.stdout);
-    o.unexpected = n;
-    o.unexpected_bsod = bsod;
-    o.bsods = stops
+    let r = parse_kp41(&out.stdout);
+    let local = |t: Option<chrono::DateTime<chrono::Utc>>| t.map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
+    o.unexpected = r.n;
+    o.unexpected_bsod = r.bsod;
+    o.unexpected_last = local(r.last);
+    o.held_off = r.held;
+    o.held_off_last = local(r.held_last);
+    o.bsods = r
+        .stops
         .into_iter()
         .map(|(t, code, params)| Bsod {
             time: t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string(),
@@ -1561,7 +1619,6 @@ fn unexpected_restarts(o: &mut Os) {
             bit_flip: bit_flip(code, &params),
         })
         .collect();
-    o.unexpected_last = last.map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
 }
 
 /// Application Error 1000 events as wevtutil prints them (/f:xml, newest first): access violations
@@ -1892,6 +1949,7 @@ pub fn info() -> HwInfo {
     let mut memory = memory(&sm);
     if let Some(c) = ring0.timings.as_ref().map(|t| t.controllers).filter(|c| *c > 0) {
         memory.channels = channel_text(memory.modules.len(), Some(c));
+        memory.channel_count = Some(c);
     }
     let mut cpu = cpu(&sm);
     if cpu.vendor == "GenuineIntel" && intel_desktop_igpu(&cpu.name, cpu.model, cpu.mobile) {
@@ -2207,7 +2265,7 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     }
     if c.l3.len() > 1 {
         for (i, d) in c.l3.iter().enumerate() {
-            line(&tr!("CCD {n}", n = i + 1), &l3_text(d));
+            line(&if d.ccx { tr!("CCX {n}", n = i + 1) } else { tr!("CCD {n}", n = i + 1) }, &l3_text(d));
         }
     }
     if let Some(x) = &c.x3d {
@@ -2565,14 +2623,27 @@ mod tests {
         // two events as wevtutil prints them, newest first; the older one followed a blue screen
         let x = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Kernel-Power'/><EventID>41</EventID><TimeCreated SystemTime='2026-12-13T06:24:55.0288434Z'/></System><EventData><Data Name='BugcheckCode'>0</Data><Data Name='BugcheckParameter1'>0x0</Data></EventData></Event>\
                  <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><TimeCreated SystemTime='2026-12-11T21:12:50.8707857Z'/></System><EventData><Data Name='BugcheckCode'>278</Data></EventData></Event>";
-        let (n, bsod, last, stops) = super::parse_kp41(x);
-        assert_eq!((n, bsod), (2, 1));
+        let super::Restarts { n, bsod, last, stops, held, .. } = super::parse_kp41(x);
+        assert_eq!((n, bsod, held), (2, 1, 0));
         assert_eq!(last.unwrap().to_rfc3339(), "2026-12-13T06:24:55+00:00");
         assert_eq!(stops.iter().map(|s| (s.1, s.2)).collect::<Vec<_>>(), [(0x116, [0, 0, 0, 0])]);
-        assert_eq!(super::parse_kp41(""), (0, 0, None, vec![]));
+        assert_eq!(super::parse_kp41(""), super::Restarts::default());
+        // no blue screen: the power button held down, power lost in Modern Standby and in S3
+        let ev = |data: &str| {
+            let d: String = data.split(';').filter_map(|p| p.split_once('=')).map(|(k, v)| format!("<Data Name='{k}'>{v}</Data>")).collect();
+            let r = super::parse_kp41(&format!("<Event x><System><TimeCreated SystemTime='2026-12-13T06:24:55.0Z'/></System><EventData>{d}</EventData></Event>"));
+            assert_eq!(r.held_last.is_some(), r.held > 0);
+            (r.n, r.held)
+        };
+        assert_eq!(ev("BugcheckCode=0;SleepInProgress=0;PowerButtonTimestamp=0;ConnectedStandbyInProgress=false;LongPowerButtonPressDetected=false"), (1, 0));
+        assert_eq!(ev("BugcheckCode=0;SleepInProgress=0;PowerButtonTimestamp=134102345678901234"), (0, 1));
+        assert_eq!(ev("BugcheckCode=0;SleepInProgress=0;PowerButtonTimestamp=0;LongPowerButtonPressDetected=true"), (0, 1));
+        assert_eq!(ev("BugcheckCode=0;SleepInProgress=0;ConnectedStandbyInProgress=true"), (0, 0));
+        assert_eq!(ev("BugcheckCode=0;SleepInProgress=4"), (0, 0));
+        assert_eq!(ev("BugcheckCode=278;ConnectedStandbyInProgress=true;PowerButtonTimestamp=134102345678901234"), (1, 0));
         // the 13900KS test PC's blue screen of 2026-12-15 (the event's own parameter format)
         let x = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><TimeCreated SystemTime='2026-12-15T11:41:20.1234567Z'/></System><EventData><Data Name='BugcheckCode'>80</Data><Data Name='BugcheckParameter1'>0xfffff80761685a40</Data><Data Name='BugcheckParameter2'>0x10</Data><Data Name='BugcheckParameter3'>0xfffff807e1685a40</Data><Data Name='BugcheckParameter4'>0x2</Data></EventData></Event>";
-        let (_, _, _, stops) = super::parse_kp41(x);
+        let stops = super::parse_kp41(x).stops;
         assert_eq!(stops[0].1, 0x50);
         assert_eq!(stops[0].2, [0xfffff80761685a40, 0x10, 0xfffff807e1685a40, 0x2]);
         assert!(super::bit_flip(0x50, &stops[0].2));
@@ -2628,6 +2699,11 @@ mod tests {
         let mut v = vec![d(98304)];
         super::mark_vcache(&mut v, "AMD Ryzen 7 7800X3D 8-Core Processor");
         assert!(v[0].vcache);
+        // CPUID leaf 1: Ryzen 7 3700X, 9800X3D, i9-13900KS
+        assert_eq!((super::family_model(0x0087_0F10), super::family_model(0x00B4_0F40), super::family_model(0x000B_0671)), ((0x17, 0x71), (0x1A, 0x44), (6, 0xB7)));
+        // several L3s in one die: 3700X, 4700G, HX 370; one per CCD: 5950X, 7950X, 9950X, Strix Halo
+        assert!([(0x17, 0x71), (0x17, 0x60), (0x1A, 0x24)].iter().all(|&(f, m)| super::l3_per_ccx(f, m)));
+        assert!([(0x19, 0x21), (0x19, 0x61), (0x1A, 0x44), (0x1A, 0x70)].iter().all(|&(f, m)| !super::l3_per_ccx(f, m)));
         // a plain 7950X: two 32 MB CCDs, no V-Cache
         let mut v = vec![d(32768), d(32768)];
         super::mark_vcache(&mut v, "AMD Ryzen 9 7950X 16-Core Processor");
@@ -2797,6 +2873,8 @@ mod tests {
             ("AMD Ryzen 5 5600G with Radeon Graphics", "AM4"),
             ("AMD Ryzen 5 PRO 5650GE with Radeon Graphics", "AM4"),
             ("AMD Ryzen Threadripper 3970X 32-Core Processor", "sTRX4"),
+            ("AMD Ryzen AI 7 450G w/ Radeon 860M", "AM5"),
+            ("AMD Ryzen AI 5 PRO 440GE w/ Radeon 840M", ""),
             ("", ""),
         ] {
             assert!(!mobile_cpu(name, socket), "{name} / {socket}");
