@@ -134,7 +134,13 @@ pub fn history() -> WuHistory {
                 return out;
             }
         };
-        let total = searcher.GetTotalHistoryCount().unwrap_or(0);
+        let total = match searcher.GetTotalHistoryCount() {
+            Ok(n) => n,
+            Err(e) => {
+                out.error = wu::err(e);
+                return out;
+            }
+        };
         if total <= 0 {
             return out;
         }
@@ -482,22 +488,39 @@ fn proxy_restore_command(proxy: &str, bypass: &str) -> String {
     }
 }
 
-/// Seconds the PC clock is off, measured against Microsoft's web server.
+/// Seconds the PC clock is off, measured against Microsoft's web server. A clock that is years off
+/// (an empty CMOS battery) makes the server's certificate invalid, so HTTPS fails before any date
+/// arrives: then the same server is asked over plain HTTP. Its date is only compared, never trusted,
+/// and it counts only when it explains the failure; otherwise the HTTPS error stands.
 fn clock_skew() -> Result<i64, String> {
-    let c = drivers::http()?;
-    let r = c
-        .head("https://www.microsoft.com/")
-        .timeout(Duration::from_secs(15))
-        .send()
-        .map_err(|e| tr!("连不上微软网站：{e}", e))?;
-    let date = r
-        .headers()
-        .get("date")
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| tr!("微软网站没返回时间"))?
-        .to_string();
+    match server_skew(&drivers::http()?, "https://www.microsoft.com/") {
+        Ok(s) => Ok(s),
+        Err(e) => {
+            // no redirect followed: it would lead to HTTPS again
+            let plain = reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()).build().map_err(|e| e.to_string());
+            plain.and_then(|c| server_skew(&c, "http://www.microsoft.com/")).ok().filter(|s| s.abs() > CLOCK_OFF).ok_or(e)
+        }
+    }
+}
+
+/// A clock this many seconds off is called wrong.
+const CLOCK_OFF: i64 = 300;
+
+fn server_skew(c: &reqwest::blocking::Client, url: &str) -> Result<i64, String> {
+    let r = c.head(url).timeout(Duration::from_secs(15)).send().map_err(|e| tr!("连不上微软网站：{e}", e))?;
+    let date = r.headers().get("date").and_then(|v| v.to_str().ok()).ok_or_else(|| tr!("微软网站没返回时间"))?;
     let server = chrono::DateTime::parse_from_rfc2822(&date.replace("GMT", "+0000")).map_err(|e| e.to_string())?;
     Ok(chrono::Utc::now().timestamp() - server.timestamp())
+}
+
+fn clock_text(skew: i64) -> String {
+    let (min, days) = (skew.abs() / 60, skew.abs() / 86400);
+    match (skew > 0, days >= 2) {
+        (true, false) => tr!("电脑时间快了 {n} 分钟，会导致安全连接失败（0x80072F8F）", n = min),
+        (false, false) => tr!("电脑时间慢了 {n} 分钟，会导致安全连接失败（0x80072F8F）", n = min),
+        (true, true) => tr!("电脑时间快了 {n} 天，会导致安全连接失败（0x80072F8F）", n = days),
+        (false, true) => tr!("电脑时间慢了 {n} 天，会导致安全连接失败（0x80072F8F）。如果每次开机都这样，多半是主板上的纽扣电池没电了", n = days),
+    }
 }
 
 pub fn health() -> Vec<Check> {
@@ -600,17 +623,7 @@ pub fn health() -> Vec<Check> {
     }
     // clock + network
     match clock_skew() {
-        Ok(s) if s.abs() > 300 => v.push(check(
-            "time",
-            "bad",
-            &tr!("电脑时间"),
-            if s > 0 {
-                tr!("电脑时间快了 {n} 分钟，会导致安全连接失败（0x80072F8F）", n = s.abs() / 60)
-            } else {
-                tr!("电脑时间慢了 {n} 分钟，会导致安全连接失败（0x80072F8F）", n = s.abs() / 60)
-            },
-            "time",
-        )),
+        Ok(s) if s.abs() > CLOCK_OFF => v.push(check("time", "bad", &tr!("电脑时间"), clock_text(s), "time")),
         Ok(_) => v.push(check("time", "ok", &tr!("电脑时间和网络"), tr!("能连上微软服务器，电脑时间准确"), "")),
         Err(e) => v.push(check("time", "warn", &tr!("网络"), tr!("{e}。检查网络、代理或防火墙", e), "network")),
     }
@@ -1191,16 +1204,80 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
         }
         files.push(dest);
     }
-    let low = kb.to_lowercase();
-    let target = files
-        .iter()
-        .find(|f| f.file_name().map(|n| n.to_string_lossy().to_lowercase().contains(&low)).unwrap_or(false))
-        .cloned()
-        .unwrap_or_else(|| files.last().cloned().unwrap());
-    if n > 1 {
-        r.checks.push(tr!("ℹ 这个更新需要先装 {n} 个前置的检查点更新，DISM 会按顺序自动装", n = n - 1));
+    let (targets, checkpoints) = dism_targets(&files, &kb);
+    if checkpoints > 0 {
+        r.checks.push(tr!("ℹ 这个更新需要先装 {n} 个前置的检查点更新，DISM 会按顺序自动装", n = checkpoints));
     }
-    rep.send(&item, "install", &tr!("正在用 DISM 安装 {kb}（通常 10–40 分钟，期间别关机）…", kb));
+    // several parts: each is tried, and one that fits this PC is enough
+    let parts = targets.len();
+    let mut installed = 0;
+    let mut last_error = String::new();
+    for target in targets {
+        let name = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        match dism_add(target, &kb, &item, rep) {
+            Ok(()) => {
+                installed += 1;
+                if parts > 1 {
+                    r.checks.push(tr!("✔ {name}：DISM 报告安装成功", name));
+                }
+            }
+            Err((code, _)) if code == NOT_APPLICABLE && parts > 1 => r.checks.push(tr!("ℹ {name}：不适用于这台电脑，跳过", name)),
+            Err((_, m)) => {
+                if parts > 1 {
+                    r.checks.push(tr!("⚠ {name}：{message}", name, message = m));
+                }
+                last_error = m;
+            }
+        }
+    }
+    if installed > 0 && last_error.is_empty() {
+        r.ok = true;
+        r.verified = true;
+        r.reboot = true;
+        r.message = tr!("已用 DISM 装好，重启电脑后完成安装");
+        if parts == 1 {
+            r.checks.push(tr!("✔ DISM 报告安装成功"));
+        }
+        rep.send(&item, "done", &r.message);
+    } else if last_error.is_empty() {
+        fail(&mut r, not_applicable());
+    } else {
+        r.reboot = installed > 0;
+        fail(&mut r, last_error);
+    }
+    if installed > 0 {
+        system::mark_reboot_needed(&tr!("{kb}（微软目录直接安装）", kb));
+    }
+    if r.ok && s.delete_installers {
+        r.checks.push(tr!("✔ 下载的安装包已删除"));
+    }
+    cleanup(&dir);
+    r
+}
+
+/// CBS_E_NOT_APPLICABLE: the package doesn't fit this Windows.
+const NOT_APPLICABLE: u32 = 0x800F081E;
+
+fn not_applicable() -> String {
+    tr!("这个包不适用于这台电脑（可能已经装上了同版本或更新的版本）")
+}
+
+/// Which of an update's files DISM gets, and how many of the others are checkpoints it finds in the
+/// same folder by itself. A cumulative update's own file carries its KB number and the rest are its
+/// checkpoints. A Windows 10 .NET update is published under a number of its own and consists of one
+/// file per .NET version (KB5044091 = KB5044020 for 3.5/4.8 and KB5044029 for 3.5/4.8.1): no file
+/// carries the number, and each has to be tried.
+fn dism_targets<'a>(files: &'a [PathBuf], kb: &str) -> (Vec<&'a PathBuf>, usize) {
+    let low = kb.to_lowercase();
+    match files.iter().find(|f| f.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&low))) {
+        Some(f) => (vec![f], files.len() - 1),
+        None => (files.iter().collect(), 0),
+    }
+}
+
+/// Install one package file with DISM; an error carries DISM's code (0 when it never answered).
+fn dism_add(target: &Path, kb: &str, item: &str, rep: &Reporter) -> Result<(), (u32, String)> {
+    rep.send(item, "install", &tr!("正在用 DISM 安装 {kb}（通常 10–40 分钟，期间别关机）…", kb));
     let mut cmd = Command::new(format!("{}\\System32\\Dism.exe", util::windir()));
     {
         use std::os::windows::process::CommandExt;
@@ -1210,7 +1287,7 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
     }
     let mut last = -1.0f64;
     let rep2 = rep.clone();
-    let item2 = item.clone();
+    let item2 = item.to_string();
     let out = util::run_stream(cmd, Duration::from_secs(3 * 3600), |line| {
         if let Some(p) = percent_in(line) {
             if (p - last).abs() >= 0.5 {
@@ -1220,31 +1297,17 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
         }
     });
     match out {
-        Err(e) => fail(&mut r, e),
-        Ok(o) if o.timed_out => fail(&mut r, tr!("安装超过 3 小时没完成，已停止")),
-        Ok(o) => {
-            let code = o.code_u32().unwrap_or(1);
-            if code == 0 || code == 3010 {
-                r.ok = true;
-                r.verified = true;
-                r.reboot = true;
-                r.message = tr!("已用 DISM 装好，重启电脑后完成安装");
-                r.checks.push(tr!("✔ DISM 报告安装成功"));
-                system::mark_reboot_needed(&tr!("{kb}（微软目录直接安装）", kb));
-                rep.send(&item, "done", &r.message);
-            } else if code == 0x800F081E {
-                fail(&mut r, tr!("这个包不适用于这台电脑（可能已经装上了同版本或更新的版本）"));
-            } else {
+        Err(e) => Err((0, e)),
+        Ok(o) if o.timed_out => Err((0, tr!("安装超过 3 小时没完成，已停止"))),
+        Ok(o) => match o.code_u32().unwrap_or(1) {
+            0 | 3010 => Ok(()),
+            NOT_APPLICABLE => Err((NOT_APPLICABLE, not_applicable())),
+            code => {
                 let e = wuerr::explain(code);
-                fail(&mut r, tr!("DISM 安装失败（{code}）：{meaning}", code = e.code, meaning = e.meaning));
+                Err((code, tr!("DISM 安装失败（{code}）：{meaning}", code = e.code, meaning = e.meaning)))
             }
-        }
+        },
     }
-    if r.ok && s.delete_installers {
-        r.checks.push(tr!("✔ 下载的安装包已删除"));
-    }
-    cleanup(&dir);
-    r
 }
 
 // ------------------------------------------------------------------ the full ladder
@@ -1324,11 +1387,11 @@ pub fn fix_update(kb: &str, title: &str, code: u32, s: &Settings, rep: &Reporter
         "network" => {
             // only when the error points at the network path (a proxy or DNS that doesn't answer):
             // a 503 from Microsoft's servers ("retry" only) says nothing about this PC's proxy
-            if points_at_network(&e) && winhttp_proxy().is_some() {
-                steps.push("proxy");
-            }
-            if matches!(clock_skew(), Ok(x) if x.abs() > 300) {
+            // nor does a wrong clock, which breaks every secure connection by itself
+            if matches!(clock_skew(), Ok(x) if x.abs() > CLOCK_OFF) {
                 steps.push("time");
+            } else if points_at_network(&e) && winhttp_proxy().is_some() {
+                steps.push("proxy");
             }
         }
         _ => steps.push("reset"),
@@ -1389,6 +1452,24 @@ pub fn fix_update(kb: &str, title: &str, code: u32, s: &Settings, rep: &Reporter
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_net_update_in_two_files_gets_both() {
+        let f = |v: &[&str]| v.iter().map(|n| PathBuf::from(format!("C:\\d\\{n}"))).collect::<Vec<_>>();
+        let net = f(&["windows10.0-kb5044020-x64-ndp48_1a.msu", "windows10.0-kb5044029-x64-ndp481_2b.msu"]);
+        assert_eq!(dism_targets(&net, "KB5044091"), (net.iter().collect(), 0));
+        // a cumulative update with a checkpoint: its own file, wherever it stands
+        let cu = f(&["windows11.0-kb5043080-x64_3c.msu", "windows11.0-kb5068861-x64_4d.msu"]);
+        assert_eq!(dism_targets(&cu, "KB5068861"), (vec![&cu[1]], 1));
+        assert_eq!(dism_targets(&cu, "KB5043080"), (vec![&cu[0]], 1));
+        assert_eq!(dism_targets(&cu[..1], "KB1"), (vec![&cu[0]], 0));
+    }
+
+    #[test]
+    fn clock_off_by_years_is_told_in_days() {
+        assert!(clock_text(-600).contains("10") && clock_text(600).contains("10"));
+        assert!(clock_text(-3 * 365 * 86400).contains("1095"));
+    }
 
     #[test]
     fn restart_names_each_device_once() {

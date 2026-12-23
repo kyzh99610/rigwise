@@ -169,8 +169,10 @@ pub fn sfc(rep: &Reporter) -> RepairResult {
         c
     };
     let mut last = -1.0f64;
+    let mut reached: Option<f64> = None;
     let out = util::run_stream(cmd, Duration::from_secs(120 * 60), |line| {
         if let Some(p) = percent_in(line) {
+            reached = Some(p);
             if (p - last).abs() >= 1.0 {
                 last = p;
                 rep.percent(item, "run", &tr!("正在检查系统文件 {p:.0}%（通常 1–15 分钟）", p), p);
@@ -199,7 +201,7 @@ pub fn sfc(rep: &Reporter) -> RepairResult {
             let verdict = sfc_verdict(&text).or_else(|| {
                 let (path, offset, since) = &cbs_mark;
                 let lines = cbs_lines_since(&read_cbs_from(path, *offset), *since);
-                let v = cbs_verdict(&lines);
+                let v = cbs_verdict(&lines, reached.is_none_or(|p| p >= 100.0));
                 let what = v.map(|x| x.1.to_string()).unwrap_or_else(|| tr!("还是不确定"));
                 log(&tr!("SFC 输出没读懂，改看 CBS.log（{n} 行本次记录）：{what}", n = lines.len(), what));
                 if v.is_some() {
@@ -304,13 +306,18 @@ fn quoted(line: &str) -> Option<String> {
     parts.next().filter(|s| !s.is_empty()).map(|s| s.to_lowercase())
 }
 
-/// The verdict from this run's [SR] lines in CBS.log; None = they do not say.
-fn cbs_verdict(lines: &[String]) -> Option<Verdict> {
+/// The verdict from this run's [SR] lines in CBS.log; None = they do not say. sfc checks the files
+/// in groups of 100, each with its own "Verify complete": a run that stopped partway has some of
+/// them, so "nothing wrong" and "all repaired" need every group closed and sfc at 100 %
+/// (`finished`; also true when its output showed no percentage).
+fn cbs_verdict(lines: &[String], finished: bool) -> Option<Verdict> {
     let sr: Vec<String> = lines.iter().filter(|l| l.contains("[SR]")).map(|l| l.to_lowercase()).collect();
     if sr.is_empty() {
         return None;
     }
-    let verified = sr.iter().any(|l| l.contains("verify complete"));
+    let count = |what: &str| sr.iter().filter(|l| l.contains(what)).count();
+    let verified = count("verify complete");
+    let whole = finished && verified >= count("] verifying ");
     // files found corrupt that could not be fixed in place
     let broken: Vec<String> = sr.iter().filter(|l| l.contains("cannot repair member file")).filter_map(|l| quoted(l)).collect();
     let repairs: Vec<&String> = sr.iter().filter(|l| l.contains("repairing corrupted file") || l.contains("repaired file")).collect();
@@ -323,15 +330,15 @@ fn cbs_verdict(lines: &[String]) -> Option<Verdict> {
             let q = format!("\"{b}\"");
             repairs.iter().any(|r| r.contains(&q))
         });
-        return Some(if all_repaired { SFC_FIXED } else { SFC_UNFIXABLE });
+        return if !all_repaired { Some(SFC_UNFIXABLE) } else { whole.then_some(SFC_FIXED) };
+    }
+    if !whole {
+        return None;
     }
     if !repairs.is_empty() {
         return Some(SFC_FIXED);
     }
-    if verified {
-        return Some(SFC_NONE);
-    }
-    None
+    (verified > 0).then_some(SFC_NONE)
 }
 
 #[cfg(test)]
@@ -364,12 +371,24 @@ mod tests {
         let lines = cbs_lines_since(log, t("2026-12-12 10:00:00"));
         assert_eq!(lines.len(), 3);
         assert!(lines.iter().all(|l| !l.contains("old.dll")));
-        assert_eq!(cbs_verdict(&lines).unwrap().1, "none");
+        assert_eq!(cbs_verdict(&lines, true).unwrap().1, "none");
+        // sfc's own output stopped at 40 %
+        assert!(cbs_verdict(&lines, false).is_none());
+    }
+
+    /// A German run that ended with "konnte den angeforderten Vorgang nicht ausführen" in its second group.
+    #[test]
+    fn cbs_run_that_stopped_partway() {
+        let run = |s: &str| cbs_verdict(&s.lines().map(|l| format!("2026-12-12 10:00:05, Info CSI 0000000a [SR] {l}")).collect::<Vec<_>>(), true).map(|x| x.1);
+        assert_eq!(run("Verifying 100 components\nBeginning Verify and Repair transaction\nVerify complete\nVerifying 100 components\nBeginning Verify and Repair transaction"), None);
+        assert_eq!(run("Verifying 100 components\nBeginning Verify and Repair transaction\nVerify complete\nVerifying 42 components\nVerify complete"), Some("none"));
+        assert_eq!(run("Verifying 100 components\nRepaired file x\\\"bar.dll\"\nVerify complete\nVerifying 100 components"), None);
+        assert_eq!(run("Verifying 100 components\nCannot repair member file \"bar.dll\" of X"), Some("unfixable"));
     }
 
     #[test]
     fn cbs_verdicts() {
-        let v = |s: &str| cbs_verdict(&s.lines().map(String::from).collect::<Vec<_>>()).map(|x| x.1);
+        let v = |s: &str| cbs_verdict(&s.lines().map(String::from).collect::<Vec<_>>(), true).map(|x| x.1);
         assert_eq!(v("2026-12-12 10:00:05, Info CSI 0000000a [SR] Verify complete"), Some("none"));
         assert_eq!(
             v("2026-12-12 10:00:05, Info CSI 0000000a [SR] Cannot repair member file [l:9]\"Foo.dll\" of Microsoft-Windows-Foo, hashes do not match\n\
