@@ -1,0 +1,166 @@
+# Hardware page, tips and hardware errors
+
+Files: `hw.rs`, `tips.rs`, `whea.rs`, `battery.rs`, `accel.rs`, `display.rs`, `pcie.rs`, `gpudb.rs`, `gpuids.rs`, `clock.rs`, `nvml.rs`, `nvapi.rs`, `adlx.rs`.
+
+The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
+
+The PC records hold a lot about these modules too: the PCIe slot limit and replay counter, turbo ratios above Intel's spec, raised GPU limits (`pcs/13900ks.md`), memory in use and fan control (`pcs/7950x3d.md`), several identical cards (`pcs/9700x.md`), APU power, shared memory and displays (`pcs/8700g.md`).
+
+## CPU, memory, board (hw.rs)
+
+- Hardware: `hw.rs` (CPUID, SMBIOS, caches, CCD layout (AMD only: one L3 per CCD from GetLogicalProcessorInformationEx;
+  on an X3D the larger L3 of 64 MB or more is the 3D V-Cache, 7950X3D = CCD 1 cores 0–7 with 96 MB), AMD's 3D V-Cache Performance Optimizer read from `Services\amd3dvcache` (running = Enum Count > 0;
+  Preferences DefaultType 0 = frequency CCD / 1 = cache CCD, EffectivePowerMode\GameMode Type 1 = cache CCD while Game Mode is active, which is AMD's shipped setting;
+  per-program App\<name> EndsWith + Type, e.g. AMD's own League of Legends = frequency) plus what it needs to spot games (Game Mode `HKCU\Software\Microsoft\GameBar\AutoGameModeEnabled`, missing = on;
+  Xbox Game Bar package): `tips.rs` warns on a split-cache X3D when either is missing, memory modules (the channel count also from the SMBIOS slot names when every stick names its channel, `hw::smbios_channels`: "Controller0-ChannelA-DIMM0", "ChannelA-DIMM0", AMD's "P0 CHANNEL A" bank locator;
+  so 双通道 shows without PawnIO, 13900KS: 4 条（双通道） as its memory controller reports), GPU via DXGI + NVML, NPUs from PnP class ComputeAccelerator (`system::npus` and the TPM row `system::tpm_name` ask SetupAPI for that one device class: the WMI queries they replaced walked every driver or device and made `hw::info` take 2.1 s on the 13900KS, now ~0.8 s with the event-log part (`os`) read on its own thread while the clock probe runs;
+  `live_class_devices` compares the two ways on five classes, 95 devices identical there, and `live_hw_timing` times each part), text report)
+- `L3Domain.ccx` names a CCX as such (Zen to Zen 2, Strix Point, Krackan).
+- `Os.unread` names the Windows records (unexpected restarts, program crashes) that couldn't be read: their counts of 0 then say nothing.
+
+## GPU scheduling and NPUs (accel.rs)
+
+- `accel.rs` (`hw_scheduling`: hardware-accelerated GPU scheduling from D3DKMT's WDDM 2.7 caps, bit 0 supported / bit 1 on, what the kernel uses now rather than the HwSchMode registry value;
+  on the hardware page per card, and `tips.rs` warns (`97d9e165`) when it is off on an RTX 40 / 50 card, whose DLSS Frame Generation needs it;
+  on (Windows' default) for the 13900KS's RTX 5070, so only the "on" path is checked on hardware;
+  compute-only adapters = NPUs: DXGI and D3DKMTEnumAdapters2 leave them out, so it calls D3DKMTEnumAdapters3 with IncludeComputeOnly, looked up in gdi32.dll at run time because the windows crate imports it from an API set older Windows 10 lacks;
+  their LUID keys the "GPU Engine" counters, where the busiest engine is the NPU's load)
+
+## Displays (display.rs)
+
+- `display.rs` (connected displays via QueryDisplayConfig: connector, resolution, current refresh rate against the highest the driver offers at that resolution, and which adapter drives each;
+  `tips.rs` warns when a desktop with a graphics card has every external display on the integrated graphics, and when a display runs ≥ 10 Hz below what it offers;
+  `display::OSD_OVERCLOCK` lists monitors whose top rate is an overclock switched on in their own on-screen menu (until then their EDID stops at the native rate and Windows never offers more), and tip `383bc634` says so when the driver offers no more than the native rate: only the XG349C so far (3440 × 1440, 144 → 180 Hz;
+  checked on the 13900KS, 2026-12-17: EDID range limits 48–144 Hz, one DisplayID timing at 143.85 Hz), add others only from the maker's spec page;
+  HDR per display from DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2 (type 15, Windows 11 24H2+, layout from the SDK's wingdi.h: HDR supported = flag bit 4, on = activeColorMode 2, bits per colour channel), else the first version (type 9, advanced colour without wideColorEnforced), shown as an HDR row only for displays that support it (XG349C, 2026-12-17: HDR on, 10 bits, flags 0b01110011);
+  `Display.displayport` (also USB-C) decides whether to say a DisplayPort cable is needed;
+  integrated vs card is told from the name: AMD names ending in "Graphics", Intel without "Arc A/B…")
+
+## PCIe and Resizable BAR (pcie.rs)
+
+- `pcie.rs` (Resizable BAR: the GPU's largest memory window from CfgMgr32 `CM_Get_Next_Res_Des` over ResType_Mem and ResType_MemLarge, no admin;
+  WMI `Win32_DeviceMemoryAddress` leaves the MemLarge windows out and shows only the 256 MB one, so don't use it;
+  `hw::rebar_on` = a window over 512 MB on a card with more than 1 GB, NVIDIA uses NVML's BAR1 instead (the 13900KS's RTX 5070: BAR1 16384 MiB for 12 GB of VRAM, as nvidia-smi says, so on);
+  the tip that it is off (`c1feff35`) only for chips that can use it (`gpudb::rebar_capable`: NVIDIA Ampere and later, AMD Navi 2x and later, Intel Arc;
+  RTX 20 / GTX 16 and RX 5000 cards always show the 256 MB window);
+  checked against GPU-Z on the RX 6800M: 16 GB window at 0xF800000000, 12 GB VRAM, Enabled;
+  PCIe link as Windows recorded it at device start, DEVPKEY_PciDevice_* through CfgMgr32, no admin;
+  "max" is the device's capability: Windows publishes no link capability for the ports above it, checked on the 7950X3D, so a slower link only names the usual causes;
+  some chips report more lanes than their board connects (every RTX 5060 Ti is PCIe 5.0 x8, yet Windows and NVML report x16 for all three on the 9700X workstation), so `pcie::board_lanes` caps the maximum of desktop cards whose published bus width is x8 or x4 (RTX 5060/5050/4060/3050, RX 7600/6600/6650/6500/6400, Arc B580/B570/A380/A310;
+  only the 5060 Ti's report is checked), otherwise a single 5060 Ti at full speed got "move it to the first slot";
+  NVML's live link wins for NVIDIA, whose cards drop to PCIe 1.1 at idle;
+  a GPU whose parent and grandparent are bridges of its own vendor sits behind a switch on the card (AMD Radeon: "AMD PCI Express Downstream / Upstream Switch Port", also Intel Arc), where Windows' link is the GPU-to-switch one at full speed, so `hw::gpu_link` takes the slot link from ADLX `IADLXGPU1` (PCIBusType / PCIBusLaneWidth) for AMD and shows none for other makers;
+  integrated graphics get no PCIe row; `tips.rs` explains desktop APUs that give the slot fewer lanes (8700G/8600G x8, 8500G/8300G x4, 2200G/2400G x8) as info instead of the re-seat warning)
+
+## Graphics chips by ID (gpudb.rs)
+
+- `gpudb.rs` (what a card doesn't report about itself, by PCI vendor:device ID: chip code and architecture, e.g. 10DE:2D04 = GB206 · Blackwell, shown as 图形芯片 on the hardware page and in the text report;
+  the IDs are in `gpuids.rs`, generated by `app/scripts/gen-gpu-ids.py` from the PCI ID Project's pci.ids (GPL-2.0+ or BSD-3), discrete NVIDIA Turing and later, AMD Navi and Intel Arc chips only, unknown IDs show nothing;
+  rerun the script on a newer pci.ids for new cards; `pcie::board_lanes` caps the maximum by chip first (GB206/GB207/AD106/AD107/GA107, Navi 14/23/33 x8, Navi 24 x4, Battlemage G21 x8) and by name for chips whose cards differ (GA106: RTX 3060 x16, RTX 3050 x8;
+  DG2: A770/A750/A580 x16, A380/A310 x8); AMD's integrated Radeon graphics are in the generated table too (Granite Ridge / Raphael / Mendocino / Rembrandt RDNA 2, Phoenix / Hawk Point RDNA 3, Strix / Krackan RDNA 3.5, Renoir / Cezanne Vega);
+  `gpudb::spec` gives the stream processors (CUs × 64) / Arc shading units (Xe cores × 128) and memory bus of desktop Radeon RX 5000–9000 and Arc A/B cards, matched on the whole model after "RX" (7900 XT ≠ XTX ≠ GRE;
+  the RX 6750 GRE's two configurations by memory size), from Wikipedia's series articles checked against the makers' specs (rows a source left unclear, such as the RX 9050, are left out), and of AMD integrated graphics by chip or model (Granite Ridge 610M = 2 CU);
+  NVIDIA's memory bus comes from NVML (`nvmlDeviceGetMemoryBusWidth`, 128-bit on the 5060 Ti, 192-bit on the 13900KS's RTX 5070, chip GB205 · Blackwell), its CUDA cores as before;
+  shown as 流处理器 / 着色单元 / 显存位宽)
+
+## Real clock (clock.rs)
+
+- `clock.rs` (real per-core clock: pinned dependent add chain; do NOT use Task Manager's/PDH "frequency")
+
+## NVIDIA cards (nvml.rs)
+
+- `nvml.rs` (NVIDIA, loaded at runtime; the thermal margin `nvmlDeviceGetMarginTemperature` = nvidia-smi's "GPU Current T.Limit Temp" (°C below the card's maximum operating temperature;
+  RTX 50 cards report no hotspot) is the monitor row 温度余量: 51–52 °C at 33 °C idle on the 13900KS's RTX 5070, identical to nvidia-smi in 5 paired reads, 2026-12-17;
+  the live monitor also shows the video engine clock, encoder / decoder load and every fan's RPM (`nvmlDeviceGetFanSpeedRPM`, per fan: the ASUS PRIME 5060 Ti has two, the PNY ones one, matching HWiNFO;
+  with the fans turning only on the 13900KS: its RTX 5070's two fans read 1378 / 1377 RPM at 49 % duty, 2026-12-17), checked against nvidia-smi on the 9700X workstation;
+  memory temperature is N/A on these GeForce cards, and PCIe throughput is left out because NVML samples it for 20 ms per call;
+  clock event reasons 0x200 / 0x400 are nvidia-smi's "Board Limit" / "Reliability", the latter GPU-Z's VRel, the top voltage, named 电压上限;
+  an unknown bit shows as 其他原因 instead of 没有受限; fan control policy per fan, `nvmlDeviceGetFanControlPolicy_v2`, 1 = manual: a tuning program's custom fan curve keeps the fans in manual mode and sets the speed itself, and when it quits or crashes the last speed stays until a restart, so the hardware page shows 风扇控制 手动 and tip `6095a156` warns when no program that drives graphics-card fans is running (`startup::gpu_fan_tool`, by exe name;
+  ASUS's AsusFanControlService is the board's); the fan policy and that program are read again before tips are made, when the overview or the hardware page opens and when the window comes back (`hw::refresh_fans`, command `hw_fans`), because Afterburner opened a minute after the start-up read left the tip "fixed at 55 %" up while its curve ran the fans (13900KS, 2026-12-19);
+  13900KS, 2026-12-17: MSI Afterburner's software fan curve (`SwAutoFanControl=1`), Afterburner crashed the day before, both RTX 5070 fans at 49 % / 1378 RPM at 37 °C idle;
+  crashes of such programs come from the same Application Error events as the .NET ones (`hw::Os.fan_tool_crashes`): Afterburner 4.6.7 Beta 2 crashed 6 times in 30 days, always mfc140.dll+0x2af5f3, so the tip's first step is to switch its software fan curve off rather than to reopen it)
+- NVML / NVAPI: one load at a time (`LOADING`), the second caller waits.
+- After NVML refused the old driver's copy (`nvml::needs_reopen`, `Snapshot.nvml_reopen`) the monitor says to quit and reopen RigWise instead of blaming AMD / Intel.
+- `nvml::outside_swap`: when NVIDIA App, NVIDIA's installer or Windows Update changes the driver, Windows reports the card's display interface leaving and coming back (CM_Register_Notification);
+  from then on nothing calls NVML / NVAPI until the card has been back for 30 s, then they go on with the same driver or stay off until RigWise is reopened, without a last call into the old copy.
+- `live_outside_swap` plays that through on a real card with pretended changes (RTX 5070, 621.47: passed); not checked: a real driver change with the live monitor open.
+
+## NVIDIA driver settings (nvapi.rs)
+
+- `nvapi.rs` (NVIDIA driver settings through NVAPI's DRS calls, read-only, never SetSetting / SaveSettings: the global profile's "Power management mode" PREFERRED_PSTATE 0x1057EB71, 1 = prefer maximum performance, 5 = optimal power = "Normal", the default;
+  shown on the hardware page, and `tips.rs` warns (`d2ae0fed`) on 1 with one NVML sample when the card is idle: on the 13900KS (2026-12-17) it was 1, set by someone, and the RTX 5070 idled in P0 at 2572 MHz / 14201 MHz memory / 39 W with 0 % load, reason 0x400 only;
+  115 ms to read; the same session reads the global "Max Frame Rate" FRL_FPS 0x10835002 (0 = off): 141 FPS on the 13900KS, three below the XG349C's 144 Hz, shown as a row, and tip `383bc634` (the monitor's 180 Hz overclock) adds a step to raise it to the new rate − 3, because that cap would hold games at 141;
+  the same profile holds NVIDIA App's DLSS overrides, among them frame generation in dynamic mode (NGX_DLSSG_MODE 0x10308298 = 4) aiming for 141 FPS (NGX_DLSSG_DYNAMIC_TARGET_FRAME_RATE 0x10CF4125), which the tip names as a second step;
+  the session also reads "Shader Cache Size" (PS_SHADERDISKCACHE_MAX_SIZE 0x00AC8497, MB, 0xFFFFFFFF = unlimited): unlimited on the 13900KS, where %LOCALAPPDATA%\NVIDIA\DXCache held 28.5 GB, 27.5 GB of it not written for over 30 days (all from before the current driver), with 151 GB free on C:, so the hardware page shows the size and tip `fe8fb8bf` (info, from 10 GB) suggests the driver default and how to empty the folder;
+  per display also G-SYNC through NvAPI_Disp_GetVRRInfo, ids and struct from NVIDIA's public nvapi headers: only its "possible" and "display in VRR mode" bits are used, because "enabled" and "requested" follow whatever program asks for variable refresh (0b10111 and 0b10010 a second apart on the 13900KS, whose XG349C has G-SYNC on for full screen and windowed, VRR_MODE 2);
+  shown as a G-SYNC row (已开启 / 支持，现在没有在用) on the hardware page and in the report, never as a tip: with the driver's default VRR_MODE (full screen only) a display with G-SYNC on is in VRR mode only while a full-screen game runs, and a G-SYNC Compatible monitor also has a per-display switch that no public setting shows;
+  `live_nvapi_global_dump` lists the whole global profile: 22 changed settings there, nothing else worth a tip, see the module comment)
+
+## AMD cards (adlx.rs)
+
+- `adlx.rs` (AMD cards and APUs via amdadlx64.dll from System32, loaded at runtime; vtable slots by position, only getters)
+
+## Tips, laptops and batteries (tips.rs, battery.rs)
+
+- `tips.rs` (memory part-number decode + rule-based tips; optional overclock tips, never changes settings;
+  every tip has a stable `id`, 8 hex characters written at each call (a hash of the Chinese title template;
+  keep it when rewording, change it when the advice changes), so 不再显示 can hide it (setting `ignored_tips`, restored at the bottom of the tips or in 设置);
+  tips about crashes and hardware errors carry `renew` = the newest event's time and show again after a newer event).
+- Laptops: `Board.laptop` comes from the SMBIOS type 3 chassis type, backed by offline hints (long-term battery and lid switch from CallNtPowerInformation, ACPI Mobile/Slate profile, `Cpu.mobile` from a BGA/FP/FT/FL socket or the model suffix, SO-DIMM/soldered/LPDDR memory via `Module.form_factor`);
+  a desktop chassis type is overruled only by lid + battery + mobile platform.
+- `battery.rs` reads each battery from its own driver (SetupDi on GUID_DEVCLASS_BATTERY, then IOCTL_BATTERY_QUERY_TAG / QUERY_INFORMATION / QUERY_STATUS;
+  no admin; WMI BatteryStaticData fails with a general error on the G513QY): design vs full-charge capacity is the health on 硬件信息 (`tips.rs`: info below 80 %, warning below 60 %), and charge %, charge/discharge power and voltage are rows in 实时监控 (`bat_pct` and `bat_w` keep 24 h curves).
+- Checked on the G513QY on 2026-12-17: 90.0 Wh design, 62.9 Wh full (70 %), the same as `powercfg /batteryreport`; that battery reports no cycle count.
+- On laptops and mobile CPUs `tips.rs` gives no PBO / ratio / memory-OC / XMP / Gear tips, points BIOS and Resizable BAR at the laptop maker's support site, and suggests the maker's performance modes and cooling instead.
+- Code compares flags (`laptop`, `mobile`, `form_factor`, `secure_boot_off` …), never the translated text fields.
+- With Secure Boot off on Windows 11 and Riot Vanguard installed (`Os.vanguard`: its kernel driver service `vgk` exists), the Secure Boot tip becomes a warning that VALORANT stops with VAN 9003 (Riot's Windows 11 requirement: Secure Boot and TPM 2.0;
+  League of Legends asks only for TPM 2.0, so it isn't named);
+  the 13900KS test PC has exactly that.
+- `battery.rs` (laptop batteries: design and full-charge capacity and charge cycles from the battery class driver, IOCTL_BATTERY_QUERY_TAG / _INFORMATION, no admin;
+  WMI's BatteryStaticData is empty on some laptops; a 硬件信息 row, a report line and a tip below 80 % of the design capacity;
+  full == design with 0 cycles is never called healthy, see pcs/aero15.md)
+- Memory: a set of sticks is rated by its slowest one (`rated_set`), and "XMP is off" is said only when every part number tells its rating.
+- The SPDs rate the set only when every stick was read and has a profile (`spd_rating`): a half-read stick's JEDEC speed would rate a DDR4-3600 kit at 2666.
+
+## Hardware errors (whea.rs) and the microcode table
+
+- `whea.rs` (hardware errors Windows recorded, read-only, no admin): WHEA-Logger events of the last 30 days through wevtutil (at most 3000, newest first: `HwErrors.truncated` makes the counts "at least";
+  a failed read is `HwErrors.error`, never "no errors"), decoded from the language-independent parts only (WHEA-Logger's event ID last: 17/20 PCIe, 18/19 CPU, 47 memory): EventData fields, the CPER record in RawData (notification type BOOT = a fatal error the firmware reported at the next start after a hang or reset, i.e. BERT;
+  section types for processor / memory / PCIe), the MCA error code in MciStat[15:0], the PCIe AER status bits, and on AMD the block from MCA_IPID (HWID / McaType, Linux's `smca_hwid_mcatypes`;
+  Windows puts IPID first among the XPF MCA section's extended registers): the 8700G's corrected core-7 errors (bank 3, …0150) are the decode unit, shown as 缓存错误，出在解码单元.
+- Per-code SMCA descriptions are not used (Linux dropped them as family-specific).
+- A machine check's APIC ID becomes "P 核 n" / "E 核 n" / "核心 n" (CPUID 0xB on each logical processor, numbered from 0 per core type like the BIOS), and errors are grouped per core, not per thread;
+  a PCIe port's bus/device/function becomes the device behind it (SetupDi SPDRP_BUSNUMBER / SPDRP_ADDRESS, then CM_Get_Child;
+  LocationInformation is localized, so not used).
+- `Os.hw_errors` feeds the 硬件信息 row 硬件错误（30 天）, the text report and `tips.rs` (稳定性 tips;
+  boot records and processor or memory errors count as unstable like unexpected restarts and hide the overclock tips, a flaky PCIe link alone doesn't;
+  Raptor Lake with microcode ≥ 0x12B that still crashes gets "处理器可能之前就已受损" with Intel's extended warranty: +2 years, up to 5 from purchase, boxed → Intel, tray → the shop, prebuilt → the PC maker).
+- `tips::INTEL_UCODE` holds the newest microcode Intel has published per CPU signature (family, model, stepping), taken from Intel's own repository github.com/intel/Intel-Linux-Processor-Microcode-Data-Files (`releasenote.md`;
+  read 2026-12-17: 06-b7-01, the 13th/14th-gen desktop and HX die, 0x12F 2025-05 → 0x132 → 0x133 → 0x137 2026-08, with security fixes), and tip `48fb4f25` (info) says so when the running microcode is older: it only comes with a BIOS update, whose notes usually say just "improved security" (on Raptor Lake desktop below 0x12F the Vmin warning covers it instead).
+- The 13900KS runs 0x12F from ASUS BIOS 4505 while ASUS had 4601 (2026-09) and 4701 (2026-11) out.
+- Refresh the table from that file before each release.
+- On Intel PCs the board section also shows the ME / CSME firmware (`hw::me_firmware`: Intel's ME WMI provider, `root\Intel_ME` `ME_System.FWVersion`, no admin, ~60 ms;
+  empty without the provider), because board makers name the ME version in their BIOS notes (ASUS 4601/4701: 16.1.40.2765;
+  the 13900KS has 16.1.38.2676).
+- The board section's 内存完整性（内核隔离） row and the CPU's 硬件虚拟化 text come from Windows' code integrity options (`hw::memory_integrity`: NtQuerySystemInformation class 103, CODEINTEGRITY_OPTION_HVCI_KMCI_ENABLED 0x400, no admin): the 13900KS runs the hypervisor for VBS without any security service (Win32_DeviceGuard: VirtualizationBasedSecurityStatus 2, SecurityServicesRunning 0) and memory integrity off, so 'Windows 虚拟化 / 内核隔离正在使用' was wrong there;
+  the "on" path is unchecked (Windows 11 turns it on for new installs, so most other test PCs should have it).
+- The CPU section says when an Intel desktop Core chip with integrated graphics (`hw::intel_desktop_igpu`: Skylake to Arrow Lake, no F in the model suffix) has none in Windows (`Cpu.igpu_off`: no present Intel display device that `display::integrated` calls integrated): the BIOS switched it off, which ASUS does by default with a graphics card in (iGPU Multi-Monitor off);
+  the 13900KS's UHD 770 is off.
+- The 7950X3D test PC has no WHEA events at all.
+- Checked on the 13900KS (2026-12-16): 8 boot records (three firmware-error-record-reference sections each, record GUID 8f87f311-c998-4d9e-a0c4-6065518c4f6d, presumably Intel CrashLog but not confirmed publicly, so the UI doesn't name it), 3 corrected AER errors (receiver error, replay timer timeout) on the CPU's PEG port 0:1.0 with the RTX 5070 behind it, 1 corrected internal parity error (MCA code 0x0005) on APIC 17 = P-core 2.
+- WHEA looks up each PCIe address once per scan.
+
+## Restarts, crashes and the power plan
+
+- Restarts: Kernel-Power 41 with PowerButtonTimestamp / LongPowerButtonPressDetected is `Os.held_off` (info tip `5e90c7b2`), power lost in Modern Standby isn't counted; the 13900KS's five have none of these fields set, so its count stayed 5.
+- The 8700G PC also logged 6 Kernel-Power 41 restarts in 30 days, all with BugcheckCode 0, while its memory ran above rating: `hw::Os.unexpected*` counts them (wevtutil, no admin needed);
+  blue screens among them keep their stop code and four parameters from the same events (`hw::Os.bsods`, named by `hw::stop_name`), and `hw::bit_flip` marks a 0x50 / 0x0A / 0xD1 instruction fetch whose faulting address is one bit (4 KB or more) away from the instruction address, which no driver bug produces: the 13900KS's one blue screen (2026-12-15 04:41) is 0x50 with 0xfffff80761685a40 fetched by 0xfffff807e1685a40 (bit 31), so its restart tip says the blue screen points to hardware and drops "a driver" from the causes.
+- Program crashes (Application Error 1000, wevtutil) count only where Windows' .NET runtime itself faults (clr.dll / coreclr.dll, c0000005;
+  `hw::Os.runtime_*`); the 13900KS also runs Windows' "High performance" plan (minimum processor state 100 % on mains: every busy core at its top clock and voltage;
+  6–12 % load drew 62–68 W package by the Energy Meter counters), so `hw::Os.power_plan` / `cpu_min_state` (PowerGetActiveScheme + PowerReadACValueIndex, no admin) show on the hardware page and tip `153f5c73` suggests "Balanced" (with the live monitor's last 10 minutes when the load averaged under 35 %: `sensors::recent_cpu_power`, filled into `HwInfo.cpu_recent` just before the tips are made;
+  the 13900KS debug app after 3 minutes: 27 % load, 95 W) on desktops with a minimum of 90 % or more, as a warning on Raptor Lake desktops (Intel ties Vmin shift to elevated voltage at idle and light load);
+  on a Raptor Lake i9 it also explains Thermal Velocity Boost (top bins only while cool) and names the highest P-core clock clock.rs measured since start when it is 300 MHz or more below the spec: the 13900KS's elevated diagnostics files (8 starts, 2026-12-12 … 12-17) read package 62–73 °C at idle with the TVB limit bit (MSR 0x64F bit 14) set and the P-cores at ratio 54, the one start at 51 °C ran 58 without it, and clock.rs measures every P-core at ~5.4 GHz without admin rights (the ratio limits allow 58–61);
+  confirmed live, elevated, on the same plan (`msr::live_tvb_watch`, 2026-12-17, 64 samples in 30 s at ~15 % load and 84 W package): at 53–58 °C package the busiest P-core ran ratio 58–60, at 61–65 °C 54–55 with the TVB bit in every sample (54/55 is below every 0x1AD bucket, so not the active-core count), and the hardware read in the same run measured 5836 MHz, which is why the tip names the measured clock only when it is low: a program's own bug crashes only that program, while the runtime crashing in several programs means damaged system files or hardware that corrupts data, so with 3 or more crashes in 2 or more programs tip `3480f51f` points to the 系统修复 page (DISM + SFC) and then to the hardware.
+- The 13900KS (2026-12-17): 23 in 30 days, almost all at clr.dll+0x12b60/0x12b63, in mscorsvw (the .NET compiler), PowerShell, an ASUS updater part and others;
+  its Application log starts at the 2026-11-11 feature update and the first such crash is that day, a week before the first hard freeze, so which came first is unknown.
+- MSI Afterburner (mfc140.dll, always the same offset) and a game's sdkbrowser.exe (50 self-aborts, c0000409) are their own bugs and don't count, and `tips.rs` then puts a 稳定性 warning first, raises the memory-above-rating tip to a warning and replaces all overclock tips with one “先查清意外重启”.

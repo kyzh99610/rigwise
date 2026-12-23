@@ -1,0 +1,76 @@
+# Live monitor, tray, benchmarks
+
+Files: `sensors.rs`, `sharedmem.rs`, `pdh.rs`, `procs.rs`, `tray.rs`, `bench.rs`, `stress.rs`, `src/flyout.ts`.
+
+The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
+
+## The sampler (sensors.rs)
+
+- Live monitor: `sensors.rs` (1 s sampler thread → "sensors" event, min/max/avg, CSV logging (a reading that appears later starts the next part file, `…_2.csv`, with it in the header;
+  a failed write stops the recording and the window says why, `Snapshot.log_error`);
+  the thread runs while the page is watched, the shared memory is on, the panel is open (and 60 s after, so a quick second hover has curves) or setting `background_monitor` (on by default) asks for it;
+  it emits to `main` only while that window is shown and the page watched, to `flyout` only while the panel is open.
+- Background samples ("light") skip the process list and the clock probe, and on PCs with a battery NVML/ADLX (they would wake an Optimus/hybrid dGPU).
+- Every sample goes into an in-memory history (`record`, `kept` lists the keys: CPU/memory/GPU/AMD/disk/engine/NPU/network): 1-s values for 10 min, 1-min average and maximum for 24 h;
+  `sensors_history(span, keys)` serves the monitor's 1 分钟 / 10 分钟 / 24 小时 curves and the panel, `sensors_latest` the last sample.
+- Nothing is written to disk.
+- Before the change of 2026-12-23 (below) one sample cost about 9 ms of CPU time, 0.85 % of one logical processor (13900KS, not elevated, optimised build, `live_sampler_cost`;
+  with PawnIO on the AERO 15, HWiNFO running: 6–9 ms per background sample against 4.7 ms with the setting `ring0` off, 8.6 against 7.8 ms for the monitor page, so PawnIO adds 1–4 ms, at most 0.5 % of one logical processor);
+  with background monitoring on, an elevated app keeps PawnIO loaded the whole time, so the ring-0 crash guard covers the whole session;
+  per-CCD load and parked logical processors on multi-CCD Ryzen, so a game on the V-Cache CCD with the other CCD parked is visible;
+  the effective clock (HWiNFO's Effective Clock: nominal `Processor Frequency` × `% Processor Utility` per logical processor, i.e. APERF / MPERF as Windows counts them, sleep as 0;
+  no admin; average and per core type: 13900KS 480 MHz idle = 3200 × 15.0 % Task Manager load;
+  against HWiNFO 8.60's per-thread Effective Clock (shared memory, read without admin), 40 s with one thread pinned busy on each: P-core 3 T0 5438 / 5437 MHz, E-core 12 4598 / 4566 MHz (2026-12-17);
+  at idle the values only agree on average, the cores being busy in short bursts, and HWiNFO's "Average Effective Clock" runs about 90 MHz above the mean of its own per-thread values, so it is a different average;
+  Windows' MPERF ticks at the nominal 3200 MHz, so these counters can't show the bus clock);
+  the same per core type on hybrid Intel (性能核负载 / 能效核负载, a game moved onto the E-cores shows;
+  13900KS, 2026-12-17: P 13.7 % and E 15.7 % average to the 14.7 % total, P 8 / E 14 of 22 parked);
+  CPU package / per-core power from Windows' `\Energy Meter(*)\Power` PDH counters (RAPL through the processor driver, mW, no admin, no PawnIO) whenever ring 0 gives none: on the 7950X3D it reads a constant 1.7 % below our PawnIO RAPL (ratio 0.983 over 12 paired samples, 66 vs 67 W idle;
+  Windows counts AMD's 2^-16 J energy unit as 15 µJ), per-core `RAPL_Package0_Core<n>_CORE` numbered by core (Windows' core order, not the first logical processor: on the 9700X with SMT they are Core0–Core7, and a busy loop pinned to LP 14 raised Core7, checked 2026-12-16);
+  on Intel the instances are `RAPL_Package0_PKG` / `_PP0` / `_PP1` / `_DRAM` with no per-core ones (13900KS, 2026-12-17: PP1 and DRAM read 0 with the iGPU off;
+  package and PP0 equal our MSR RAPL values: 83.81 / 83.86 W and 75.91 / 75.95 W over 20 paired seconds, ratio 0.9994, so on Intel the counters need no correction))
+- Who may look decides what a sample does (`Ctl::page`, `Ctl::recording`, `Ctl::probing`, since 2026-12-23): the process list is read only while the monitor page is open on screen, and the clock probe runs only while a part of its window can be seen, a recording goes on or a stress test runs.
+  The probe keeps every core busy for about 7 ms above normal priority; before, a minimized window or one in the tray went on probing (about 60 ms a second on 24 cores, against 6.9 ms for one frame at 144 Hz).
+- `window_state` asks Win32 directly whether the window is on screen, and takes it as covered when none of 25 points spread over it belongs to it (`live_window_states`: 19 windows of the 13900KS's desktop came out in their real order).
+- The PDH counters `\System` and `\Process(_Total)` make Windows list every process and thread at each read, so context switches, system calls and the processor queue are read only while somebody looks, records or shares; process, thread and handle counts come from GetPerformanceInfo.
+- `live_sampler_cost` (13900KS, elevated, unoptimised test build, about 600 processes, 2026-12-23): 7.0 ms per background sample (18.8 before) and 15.6 ms with the page open (20.3 before); the whole debug app in the background takes 6.2 ms of CPU a second.
+- Not checked with this: AMD PCs, laptops, several screens, full-screen exclusive games.
+- Live monitor: a counter that gave nothing is no reading, not 0 (`push` drops NaN);
+  with Windows' performance counters broken (`Snapshot.no_counters`) CPU load and memory come from GetSystemTimes / GlobalMemoryStatusEx and the page says `lodctr /R`;
+  the adapter list is read again when the GPU counters' LUIDs change (`adapter_diff`), else a card read 0 % after a driver install.
+- Sensors: when the clock is set back (the first time sync after a start did that four times in six weeks on that PC, by 3 to 8 s), only the seconds ahead of the new time go from the curves.
+- A CSV recording writes its first samples and reports a failed write on stop and on exit (`sensors::finish_log`).
+
+## Shared memory and counters
+
+- `sharedmem.rs` (setting `shared_memory`, off by default: every reading into `Global\RigWise_Sensors` when elevated, `Local\…` otherwise, read-only for other programs via SDDL + medium label;
+  format in docs/shared-memory.md, reader app/scripts/read-shared-memory.py;
+  while only the shared memory needs samples, the sampler skips the process list and the clock probe)
+- `pdh.rs` (PDH English counters)
+- `procs.rs` (NtQuerySystemInformation process list, kill with a critical-process deny list).
+
+## Tray and its panel (tray.rs, flyout.ts)
+
+- Tray: `tray.rs` (notification-area icon, tooltip with CPU load / temperature / memory every 2 s, menu 打开 / 实时监控 / 退出; setting `close_to_tray` hides the window on close).
+- Resting the pointer on the icon for 0.3 s opens a Task-Manager-like panel instead of the tooltip: a second webview window `flyout` (`app/flyout.html`, `src/flyout.ts` + `flyout.css`, its own Vite entry;
+  capability `default.json` covers it) with CPU, memory, up to 3 GPUs, the NPU, up to 4 disks and the 2 busiest network adapters, each with a 60-s curve, plus the highest temperatures of the sampler's history. tray-icon reports Enter / Move / Leave (Leave from its own 15 ms cursor check, which it starts only on the second mouse move over the icon: a hover that brings one move, e.g. the hidden-icons popup closing under the cursor, never got a Leave, and the always-on-top panel stayed up until the next hover, AERO 15, 2026-12-16;
+  so `tray::watch` also compares the cursor with the icon (`TrayIcon::rect`) every 100 ms while a hover lasts, and a Move after that ended it starts the next hover;
+  a click keeps the panel away until the cursor leaves); the panel is shown with SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE) so it never takes focus (it ignores the mouse) and hidden with Win32 ShowWindow(SW_HIDE): tao's `hide()` does nothing there because tao never saw it shown.
+- It is built from a spawned thread (building a window on the event-loop thread can hang), lazily on the first hover, with the main window's `additional_browser_args` (WebView2 windows that share a user-data folder must use the same ones).
+- The page reports its height (`flyout_fit`); `tray::fit` grows the window by the frame (an undecorated window with a shadow loses ~14 px to it), sits next to the taskbar on any side, and above the hidden-icons popup when the icon is in there (WindowFromPoint → root window rect).
+- A click or leaving the icon hides it; closing the main window ends the app (the hidden panel would keep it alive).
+- Checked on the 13900KS (3440×1440, taskbar at the bottom, icon in the hidden-icons popup, not elevated): hover, click and leave.
+- Checked on the AERO 15 laptop (3840×2160 at 250 %, auto-hidden taskbar at the bottom, icon on the taskbar;
+  the installed 0.7.6 elevated, the debug build with normal rights) by posting tray-icon's callback message (6002 with WM_MOUSEMOVE / WM_LBUTTONUP, icon uID 2) to the app's `tray_icon_app` window, because injected mouse input reaches that remote-desktop session's tray icons only now and then: one move shows the panel, it hides about 0.25 s after the cursor leaves, a click keeps it away until then.
+- Still unchecked: other taskbar sides, several monitors with different scaling.
+
+## Benchmarks and stability tests (bench.rs, stress.rs)
+
+- Benchmarks / stability: `bench.rs` (disk unbuffered IOCP, memory bandwidth with streaming stores + latency, CPU score scaled so a 13900KS P-core ≈ 1000;
+  a debug build's CPU and memory numbers mean nothing, BD790i: 131 / 2,064 against the release build's 1,248 / 22,644 single / multi-core, while its disk numbers are I/O-bound and fine;
+  on that PC the first disk run on each drive (EDILOCA EN870 A:, Fanxiang S900Pro C:) had SEQ1M Q8T1 write at 1.0–1.4 GB/s against 6.2–6.5 GB/s on A: in every later run, in the release app, the dev app and `live_disk_write_order` (sequential writes by queue depth and order: all normal), cause not found;
+  the S900Pro, 90 % full, writes 0.4–3.5 GB/s from run to run: its write cache is small then), `stress.rs` (CPU verified-compute burn-in per thread, in-Windows memory test, Windows Memory Diagnostic launcher;
+  `Status.outcome` is "pass" only when every thread finished a full round and none died, the counters are read once more after the threads ended, and "incomplete" / "error" are never shown as passed).
+- The disk test runs elevated in `RigWiseBench` at the drive's root or in %TEMP%, where a normal-rights program can put a junction or a hard link: `bench::BenchDir` opens the folder as itself (refused when it is a link) and holds it without delete sharing, `test.bin` is created new (an existing one deleted as itself, never truncated) with FILE_FLAG_DELETE_ON_CLOSE and reopened only from its handle (ReOpenFile), and leftovers of older versions go through `util::remove_in` (0.8.17, from an outside review of 0.8.16).
+- The disk benchmark never deletes an existing `test.bin` (the new file takes another name) and the start-up sweep removes only one of a test file's sizes (whole MiB, 64 MiB–16 GiB).
+- The memory stress test's rounds are the slowest thread's and a stop inside a pattern ends the round unfinished (`sweep` returns whether the region was checked whole), an empty processor list is an error.

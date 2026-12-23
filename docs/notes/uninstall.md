@@ -1,0 +1,115 @@
+# Uninstalling and what is left behind
+
+Files: `uninstall.rs`, `leftovers.rs`.
+
+The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
+
+## Uninstalling a program (uninstall.rs)
+
+- Uninstall: `uninstall.rs`, a 卸载 button per row of the installed-programs list (卸载软件 page; `InstalledApp.removable`).
+- It runs the program's own uninstaller with its window, the way Windows' Installed apps page does, and then checks that the uninstall entry is gone; the uninstaller itself never has RigWise delete its files or keys.
+- What it leaves behind is remembered and listed as 卸载残留 (`leftovers.rs`, below).
+- MSI products run `System32\msiexec.exe /X{ProductCode}` whatever their UninstallString says (/I opens the repair dialog);
+  other uninstallers are found by `uninstall::plan`: environment variables expanded, a quoted exe or an unquoted one up to the first ".exe" followed by a space or the end (never a shorter planted "D:\Games\My.exe" that CreateProcess would try first), bare names only in System32, relative paths refused, a missing exe = "use the registry page".
+- An entry under HKCU, which any normal-rights program may write, runs with the desktop user's normal rights from the elevated app (`elevation::spawn_as_user_suspended`, Explorer's token as in `run_as_user`, through the shared `desktop_token`), never elevated, so a planted command can't borrow the admin rights;
+  an HKLM entry needs admin (`NEED_ADMIN`), and its uninstaller runs elevated only when the exe and its folder can be changed by SYSTEM, Administrators and TrustedInstaller only (`util::admin_only`, inherit-only entries left out;
+  an entry with a condition (XA / XD) counts by its rights: Program Files (x86)\Microsoft\Edge and Copilot give Users a read entry that applies only to one Store app, and before 2026-12-19 that made Copilot 159 count as exposed on the AERO 15, so its uninstaller ran with normal rights and asked UAC itself);
+  otherwise it runs with the desktop user's normal rights as well, and when it needs admin rights the result points to Windows' Installed apps page.
+- On the 13900KS (2026-12-17, `live_uninstall_admin_only`) that is Steam and every Steam game (steam.exe in a folder Users may change), plus two game uninstallers; the other 90-odd machine-wide entries pass.
+- The same Copilot case on the 5980HX laptop (0.8.11, 2026-12-19): its setup started itself again elevated with a UAC prompt of its own (`--run-as-admin` in `%TEMP%\copilot_setup.log`).
+- There 112 machine-wide entries pass the check except Steam with two Steam games and Wuthering Waves on D:\.
+- Checked on that laptop (2026-12-19, 0.8.11 elevated): Copilot, CCleaner 7, MATLAB R2025b and the old WeChat 3.x (`Tencent\WeChat`; WeChat 4 is a separate entry `Weixin`, also named "WeChat") through the 卸载 button, every entry gone afterwards.
+- MathWorks' uninstaller leaves its own components behind (`bin\win64`, 678 files, most of the 644 MB left in `R2025b`), an empty Start-menu folder, the disabled "Startup Accelerator" task and the per-user MathWorks Service Host Run entry;
+  CCleaner left what it left on the 13900KS (the SkipUAC task, the service record, Icarus files queued for the restart).
+- Since then, when the entry is gone but the program's own folder (InstallLocation, else the uninstaller's folder;
+  never a shared folder such as Program Files or the profile, `apps::is_shared_dir`, nor Package Cache / InstallShield's cache) still holds files, the result says how many and how big, above the installed list until 知道了, with 显示 (`uninstall::Leftover`, `uninstall_reveal` opens only folders such a note named);
+  when every one of them is queued in PendingFileRenameOperations it says they go at the restart instead (sources there may start with "*1" / "*2" before "\??\").
+- Empty folders get no note, a folder with over 200,000 files none either (`LEFTOVER_MAX_FILES`).
+- Checked in the debug app with a made-up per-user entry whose "uninstaller" was `reg delete` of its own key: note with 2 files, 4 KB, kept through the list's rescan, gone with 知道了, 显示 refused C:\Windows; RigWise still deletes none of it.
+- The elevated app gives an uninstaller a fresh TEMP under `util::private_dir()` (NSIS / Inno uninstallers copy themselves to %TEMP% and run the copy), removed afterwards.
+- The uninstaller starts suspended inside a job object and RigWise waits until every process in the job has ended (the NSIS copy outlives the first process), at most 2 h, and never kills anything; exit 1602 / 1223 = cancelled, 3010 / 1641 = restart to finish.
+- Never offered: NoRemove entries, entries whose folder and uninstaller are both gone, RigWise itself and the WebView2 runtime; names that look like a runtime or driver part (Visual C++ redistributables, .NET, DirectX, drivers, chipset …) get a warning in the confirm dialog (danger, Cancel focused).
+- No restore point: Windows Installer makes its own for MSI products.
+- After a successful uninstall the window rescans the registry and startup pages, so leftovers show there.
+- Uninstall: commands naming MsiExec without .exe and .bat / .cmd scripts run too; a game its platform uninstalls (steam://, uplay://) is waited for up to 5 minutes by its entry.
+- Fixed in the merge: with the desktop user's rights a script in a folder like "Program Files (x86)" ended with 1, because cmd takes the quotes off a line with ( ) or &;
+  `uninstall::user_command` hands it over as `cmd /d /s /c "…"` (test `script_uninstaller_runs`, elevated `live_script_uninstaller_as_user`).
+
+## Real uninstalls: CCleaner, Copilot, GameFirst and others
+
+- Checked on the 13900KS (2026-12-17, debug app, elevated): CCleaner 7 7.15 through the 卸载 button;
+  its uninstaller (Icarus, `icarus.exe /uninstall:piriform-ccl`, folder admin-only, so it ran elevated) needed a click in its window, took 45 s, removed the entry, the program, its service, five of its six tasks and the user's `%APPDATA%\CCleaner` (272 MB).
+- Left behind: a logon task for the deleted CCleaner.exe (the startup page shows it as 程序文件已经不在了;
+  RigWise only turns such items off, it was deleted by hand), icarus_ui.exe's MuiCache values (the registry page cleaned them, backup in `%ProgramData%\RigWise\backups\registry`, restore and clean again checked), an empty `HKLM\SOFTWARE\Piriform` and Icarus's logs (by hand), and files and folders it queued for deletion at the next restart (PendingFileRenameOperations;
+  nothing held them, so they went to the Recycle Bin by hand), and its service stayed listed as stopped with its key already gone until `sc delete` removed the record.
+- The same uninstall on the 8700G (0.8.11, 2026-12-19: `icarus.exe /manual_update /uninstall:piriform-ccl`, elevated, 37 s, exit 0) left exactly the same: the dead logon task `\Piriform\CCleaner 7 - <SID>` (startup page: 程序文件已经不在了), four MuiCache values (registry page, 8 → 12 issues), an empty `HKLM\SOFTWARE\Piriform\Products`, the service record, and its Icarus folders queued in PendingFileRenameOperations, but not the logs in `C:\ProgramData\Piriform\Icarus\Logs` (11.8 MB): Windows deletes a folder at restart only when it is empty (MoveFileEx), so `C:\ProgramData\Piriform` outlives the restart.
+- So the result now names what the uninstaller queued while it ran (`uninstall::at_restart`: Session Manager's PendingFileRenameOperations / …2 before and after, read with normal rights;
+  deletes only, Windows' folders, RigWise's private folder and `X:\Config.Msi` left out) as "N files (size) are deleted at the next restart", plus the outermost queued folder that will stay because it holds files nothing queued, with their size, to delete by hand;
+  no restart banner (many programs queue such deletes).
+- The value is split by hand: its destinations are empty strings, which a normal multi-string read drops; on Windows 11 26300 most sources start with `*1` / `*2` before `\??\` (meaning undocumented).
+- Tests `pending_list` (that PC's list) and `restart_leftovers` (CCleaner's tree rebuilt), live `live_pending_deletes`; checked through the window on the BD790i (CPU-Z 3.02.1, elevated, 2026-12-19: "1 个文件（3.0 MB）在下次重启电脑时删除", Inno's copy of its uninstaller in the user's %TEMP%).
+- Every uninstaller starts in System32, not in its own folder: a running process's working folder can't be deleted, so on the AERO 15 (2026-12-19, installed 0.8.9) Copilot 159's uninstaller (Chromium's setup.exe, which starts an elevated copy of itself and waits in its folder) deleted every file, couldn't delete the empty `Copilot\Application\159.0.4402.55\Installer` chain and returned 20 (UNINSTALL_FAILED in Chromium's util_constants.h: deleting the install folder failed).
+- Same day there: CCleaner 7 (elevated, 49 s, exit 0) left what it left on the 13900KS (icarus files and `%ProgramData%\Piriform` queued for the restart, `HKLM\SOFTWARE\Piriform` with its licence values, the service record, icarus_ui.exe's MuiCache values, which the registry page shows) plus an old `CCleaner\temp_ccupdate\ccupdate700_pro.exe`;
+  云析 1.3.4 (an Inno per-user entry, normal rights, 4 s, exit 0) removed its folder and left an empty `%LOCALAPPDATA%\YunX-Desktop`.
+- On the 9700X workstation (2026-12-19, installed 0.8.11, elevated): CCleaner 7 the same way (46 s;
+  its MuiCache values, Icarus's logs, files queued for the restart and the service record until the restart left), and ASUS GameFirst, which had two visible entries: Armoury Crate's InstallShield record `{8f934059-…}` (ASUS HttpSetup, `Setup.exe -uninstall`) removed only itself in 4 s with exit 0, while the program stayed (MSI {0601300D-…}, hidden with SystemComponent 1, and Advanced Installer's visible "GameFirst 6.2.15.0" entry, which that MSI's Registry table writes), and the window said 已经卸载.
+- So an uninstall whose entry is gone while another entry of the same name stays says so, and that row shows 还在 (`uninstall::same_name`, `Uninstalled.remaining`).
+- And an uninstaller in a folder normal-rights programs can change whose command names an MSI product installed for the machine ("… /x {code}": Advanced Installer keeps its wrapper in `%ProgramData%\Caphyon`, where Users may write) runs as `msiexec /X{code}` elevated (`uninstall::msi_instead`), instead of with normal rights, where the wrapper's requireAdministrator manifest would have stopped it;
+  `live_uninstall_admin_only` shows the replacement (GameFirst only on that PC).
+- Neither path has run a real uninstall yet.
+
+## Leftovers: where RigWise looks (leftovers.rs)
+
+- Uninstall leftovers: `leftovers.rs`, the 卸载残留 cards on 卸载软件.
+- The maintainer asked for it on 2026-12-19, after Alibaba's Quark browser (夸克, per-user Chromium) left a 518 MB data folder, its updater (21 MB, still started hourly by a task), 129 HKCU keys and values (HTML / PDF / 30 media ProgIDs, the `quark` and `qkclouddrive` protocols, Chromium updater COM classes, type libraries and 29 `WOW6432Node\Interface` keys, Toasts / OpenWithProgids / MuiCache values) behind after its own uninstaller reported success: until then RigWise only ran uninstallers and the registry page saw none of it (its categories don't include COM or ProgIDs).
+- Every uninstall through RigWise whose entry went with no other entry of that name left (`remember`, from `uninstall.rs` only when `gone && remaining.is_empty()`: GameFirst's side record went while the program stayed) is remembered (`uninstalled.json` in `util::private_dir()`, 90 days, 50 entries: name, publisher, scope, the install folder (`install`) and the uninstaller's and exe's folders inside it, all of them only when the entry named no install folder: Adobe Creative Cloud's uninstaller sits in the shared `Common Files\Adobe\Adobe Desktop Common\HDBox`;
+  a folder of an older record outside `install` doesn't count either);
+  only those programs are looked at, never a guess about programs removed some other way.
+- Paths are compared as Windows resolves them (`leftovers::canon`: GetFullPathNameW, GetLongPathNameW on the part that exists, `.` / `..` refused, an 8.3 name in the missing part refused).
+- Places: the program's own folders (never a shared folder, a root such as %LOCALAPPDATA% or Program Files, or a folder that is, holds or sits inside an installed program's folder: install folders and every uninstall entry's uninstaller and icon folders, hidden entries too (`apps::entry_dirs`: Intel ME Components' uninstaller is in `C:\ProgramData\Intel Package Cache {1CEAC85D-…}`), and the folders of every component Windows Installer has registered for an installed product (`msi_component_dirs`: Epic Online Services is an MSI with no InstallLocation inside the Epic Games Launcher's `Epic Games` folder, so the launcher would otherwise have taken it with it);
+  a generic last part such as `bin` or `current` counts as its parent;
+  a per-user entry only inside the profile) and companions: folders directly under %LOCALAPPDATA%, %LOCALAPPDATA%\Programs, %APPDATA% (and for machine-wide programs Program Files, Program Files (x86), ProgramData) named like the program's folder or, from five characters, starting with it (`Quark`, `QuarkUpdater`), unless that name is an installed program's or publisher's or starts an installed program's name (`%APPDATA%\Opera Software` also holds Opera GX), plus `Vendor\Product` in the other roots.
+- Nothing found only through a companion is ticked by default (`Leftover.why` "beside", tagged 只在同名文件夹里找到 in the card).
+- Found: those folders (own ones ticked, companions never, since they may hold settings, saves or downloads), shortcuts on the desktop and in the Start menu, scheduled tasks outside `\Microsoft` whose every action runs from there (a per-user program's task only when the user may change it), services (machine-wide only, by ImagePath), and registry entries whose every path points there: CLSID / TypeLib / Interface (also WOW6432Node), ProgIDs by DefaultIcon / Application / shell verbs or by a removed CLSID, emptied ProgID keys with a found ProgID's AppUserModelId or as the root of a found family (`QuarkHTM` beside `QuarkHTM.mp3`), `.ext\OpenWithProgids`, App Paths, Run / RunOnce and their StartupApproved values, Clients, RegisteredApplications, `Software\<folder name>` keys, Toasts, Explorer's FileExts lists and MuiCache values of files that are gone.
+- Paths in commands and icons are read as Windows reads their text (`target_of` through GetFullPathNameW: "C:\Program Files\Foo\..\Bar\x.exe" is in Bar; a `:` after the drive, an NTFS stream name, is never inside; `canon` refuses it too).
+- The program's own folder outside the usual roots (an entry naming Downloads, the desktop, C:\Tools) is listed unticked, and so is everything pointing into it (`why` "odd", 不在常见的软件文件夹里).
+- A ProgID whose verb or CLSID names a COM class that isn't one of the removed ones (a verb with only `DelegateExecute` runs that class) counts as shared, and a verb naming another program's handler is kept;
+  an interface goes only when its proxy class is a removed one or Windows' own (`system_class`: PSOAInterface / PSDispatch or a server in System32 / SysWOW64).
+- A ProgID or protocol goes whole only when it isn't one of Windows' own (`WINDOWS_CLASSES`: http, https, ftp, mailto, htmlfile, InternetShortcut …, plus `ms-*` / `Microsoft.*`) and holds nothing but a ProgID's usual values and subkeys (`own_shape`): on the 13900KS `HKLM\SOFTWARE\Classes\http` / `https` hold only `shell\open\command` = msedge.exe, so a browser registered there would have taken the keys with it;
+  otherwise only the `shell\<verb>`, `DefaultIcon`, `Application` or `CLSID` subkey that points there is listed, unticked (`why` "shared", tagged Windows 或共用的项).
+- The card lists every registry item with its own box under each group's box (the lead's review, 2026-12-19).
+- Leftovers: the folder above a per-user browser's `Application` also holds its profile (`User Data`), so such a folder is listed unticked and only the program's part is ticked, and a program installed again under the same name lists nothing.
+
+## Leftovers: cleaning and restoring
+
+- Cleaning looks for everything again and acts only on ids still found;
+  registry keys and values go through `registry::backup_and_delete` (the registry page's .reg backup, index category `leftover`), tasks are exported as XML first (`tasks.json`, restored with `schtasks /Create /XML` by the registry page's 还原, with the desktop user's rights for a backup in the user's folder), a service only when stopped and after `reg export` of its key, folders and shortcuts go to the Recycle Bin (SHFileOperationW with FOF_ALLOWUNDO and Windows' warning for something too big for the bin;
+  the elevated app recycles profile paths through `RigWise.exe --recycle <hex path>` with the desktop user's token, so the folders land in that user's bin, and the helper refuses paths outside the profile;
+  any other path it moves itself only after opening every folder above the item without delete sharing (so none can be renamed or replaced by a junction meanwhile) and checking that none of them nor the item is a link and that GetFinalPathNameByHandleW gives the listed path, `recycle_checked`);
+  one restore point first when elevated, decided by the backend (`clean` takes a callback;
+  the window no longer says whether registry items are among them).
+- A restore by the elevated app recreates a task only when every program it runs sits in a folder that exists and is admin-only, the folder itself and each folder above it up to the drive (`%ProgramData%` allowed above it;
+  `leftovers::admin_folder`), and otherwise with the desktop user's rights, which fails for a SYSTEM task;
+  a .reg backup holding an HKLM service, COM server (InprocServer32 / LocalServer32 / InprocHandler32), type library or App Paths entry and its `Path` folders (`programs_in_reg`, string or hex(2) values) is not imported when that program's folder fails that check (a bare file name such as combase.dll passes), and the result then says to restore the folder from the Recycle Bin first;
+  the result names each one (its folder may sit in the Recycle Bin, where a normal-rights program could put it back with other files).
+- Added by the lead after a second review (13900KS, 2026-12-19): the elevated app moves to the Recycle Bin only what the bin can take (`fits_in_bin`: size against Explorer's per-volume `MaxCapacity` in MB under `HKCU\…\Explorer\BitBucket\Volume\{guid}`, else 5 % of the drive, nothing when `NukeOnDelete` is set), because a too-big item is deleted for good after Windows' warning, item by item, where a normal-rights program could swap a subfolder for a junction while the delete runs;
+  a user task restored by the elevated app gets a copy of its XML that the desktop user can read (`elevation::user_readable_copy`, in the admin-only folder, read-only for that user), since schtasks with the user's rights can't open the backup folder;
+  a group's checkbox ticks only the program's own items when the group also holds shared or beside ones.
+- Left for the branch's session from that review: a `shell\<verb>` with only `DelegateExecute` is not looked at by `all_inside`, `target_of` doesn't reject `..` (`C:\Program Files\Foo\..\Bar\x.exe` counts as inside Foo), HKLM COM / TypeLib / App Paths in a .reg restore get no folder check, hits from an own folder outside the standard roots (an entry whose folder is Downloads or `C:\Tools`) are ticked, COM `Interface` keys get no shared-key check, and `canon` accepts `::$INDEX_ALLOCATION`.
+
+## Leftovers: checked on the BD790i
+
+- Checked on the BD790i (2026-12-19, dev app, normal rights): the Quark record (uninstalled 01:12 through the 卸载 button, before this module existed, so its entry was written by hand) found 132 items in 0.5–1.2 s, the 100 of a hand-made list plus the 29 WOW6432Node interfaces;
+  cleaned through the card with both folders ticked: 132 done, every key and value gone (checked with reg query), the task and its two empty task folders gone, both folders in the Recycle Bin, backup `backups\registry\20261219_015119_811` (127 rows on the registry page: MuiCache's two values per file are one row).
+- `live_leftovers` prints what the records find, `live_leftovers_as_if` (RIGWISE_AS_IF="Discord;Ollama") what an installed program would leave if it were uninstalled with its files left (read-only): Claude 9, Discord 10, Ollama 7, Git 6, MSI Afterburner 11 (with its RTCore64 driver service), MuseHub 12, Shanling's driver 7, Epic Games Launcher 0 (Epic Online Services is in its folder), Steam 0 (its folder holds installed games).
+- After the review's changes (2026-12-19, dev app, normal rights): `live_leftovers_as_if` gives the same counts;
+  a made-up uninstalled per-user program with a ProgID, a protocol key with extra values, two Run values (one into the folder beside its own) and a `Software` key showed 7 items, 4 ticked, both kinds of tag, per-item boxes and group counts (选了 n 项), lists kept open through re-renders;
+  the 4 picked cleaned (the shared key and the unpicked items stayed, the backend asked about the restore point), then restored from the registry page.
+- Checked elevated on the BD790i (2026-12-19, dev app, branch fix/leftovers-review2): CPU-Z 3.02.1 uninstalled through the 卸载 button with a test task, service (demand start, never run), Run value, HKLM ProgID and HKLM App Paths entry pointing into its folder and a file left in it plus a `%APPDATA%\CPUID\CPU-Z` folder;
+  RigWise ran the uninstaller with the desktop user's normal rights, because its unins000.exe was owned by that user with full control (Program Files' CREATOR OWNER entry, inherited since CPU-Z's 2.20 → 3.02.1 update of 12-18 around 21:20, which RigWise's log doesn't show;
+  the restore points' shadow copies before it show Administrators as owner, and RigWise's own elevated process creates files owned by Administrators), and Inno's uninstaller asked UAC itself and ran its copy from the user's %TEMP%;
+  the entry went, and the result named the 1 file (3.0 MB, Inno's copy of the uninstaller in `%TEMP%\iu-14D2N.tmp`) queued for the restart and the 1 file (1 KB) left in the folder.
+- The card found 7 items (its own shortcuts went with the uninstaller): the folder (ticked, 要管理员权限), the AppData companion (unticked), task, service, Run value, ProgID, App Paths;
+  cleaned all 7 (the companion ticked by hand) in 1 s after an 8-s restore point: both folders landed in the user's Recycle Bin (the Program Files one through `recycle_checked`, the AppData one through the desktop user's `--recycle`), every key, the task and the service gone.
+- The registry page's 还原 then brought back 3 (ProgID, Run value, the task with the desktop user's rights, since its program's folder was gone) and held back the service and the App Paths key with their notes and the Recycle Bin hint; the card found those 3 again and cleaned them.
+- Not checked yet: a Recycle Bin too small for an item (`fits_in_bin`), a running service, a SYSTEM task, held-back COM / TypeLib keys.

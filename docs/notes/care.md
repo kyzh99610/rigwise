@@ -1,0 +1,85 @@
+# Cleaning, disk space, registry, startup, repair and disks
+
+Files: `cleanup.rs`, `drvstore.rs`, `space.rs`, `registry.rs`, `startup.rs`, `repair.rs`, `disk.rs`.
+
+The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
+
+What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “Registry”).
+
+## Junk (cleanup.rs)
+
+- Cleanup: when a file in the Recycle Bin is in use, Windows asks by itself (RigWise waits for the answer), drops the bin's record of the file and then reports 0 items while the file stays on the disk, so `clean` counts the `$R` files that had a record before (`recycled_items`).
+- A junk item whose step failed has `CleanResult.ok` false (no green toast).
+
+## Old driver packages (cleanup.rs, drvstore.rs)
+
+- The list of the driver store comes from SetupAPI (`drvstore::packages`, each package's INF read in place): about 0.2–1 s, no admin needed.
+  Until 2026-12-23 it was a PowerShell / DISM script of 8 to 10 s at every elevated start and rescan.
+- In use = the INF of every device Windows knows, also of one that isn't plugged in (DEVPKEY_Device_DriverInfPath), plus its extension packages (DEVPKEY_Device_ExtendedConfigurationIds).
+- Per original INF name, provider and class the newest version and the version before it stay, so that Device Manager's “Roll Back Driver” keeps working.
+  Display drivers keep only the newest: each takes 1 to 3 GB, and the maker's installer brings all of it back.
+- A package without a version number, or dated later than the newest version, is left alone.
+- Deleting is `pnputil /delete-driver` without /force, elevated only, never ticked by default.
+- Checked on the 13900KS (2026-12-23): all 191 packages have the same name, provider, class, version and date as in the old script's list, and 14 more count as in use (extension packages).
+  Of the 43 packages cleaned there on 2026-12-18, 20 would stay now, among them the 8 that devices had registered for a rollback.
+- Not checked: a real deletion with this list; Windows 10.
+
+## Disk space (space.rs)
+
+- Care: `cleanup.rs`, `space.rs` (磁盘空间, read-only: one FindFirstFileExW scan of a fixed drive on up to 8 threads, the folder tree kept in memory for drilling down;
+  logical sizes like Explorer, cloud-only files count 0, compressed/sparse/WOF files their on-disk size, junctions and symlinks not followed, hard links counted at every name;
+  `dir_note`/`file_note` explain known items in plain words and point at the page or ms-settings page that cleans them;
+  restore-point space from Win32_ShadowStorage when elevated; 打开 shows the item in Explorer, files only selected, never opened, and says so when Explorer's settings hide the file (Advanced\Hidden / ShowSuperHidden: hiberfil.sys and pagefile.sys, usually the biggest files, are protected system files a fresh Windows hides);
+  checked on the 13900KS: ~964k files in 4–14 s)
+
+## Registry (registry.rs)
+
+- `registry.rs` (.reg backup before every delete; HKLM's App Paths is one key in both registry views, so it is read once: read twice, the second copy "failed" after the first was fixed, 7700X 2026-12-22;
+  the window shows issues that share a key and a missing file as one row, e.g. MuiCache's .FriendlyAppName + .ApplicationCompany;
+  the confirm dialog, the result and the backup list count those rows too, the backup list from the backup's index.json)
+- Each row of a registry backup's index.json names its file (`RegIssue.file`), so a restore counts a row whose .reg is gone as failed (`registry::lost_rows`.
+- Old indexes: only when no .reg is left).
+- Registry and startup: a command without quotes is dead only when none of the programs it may mean exists (`programs_of`, at most 8 of them: a planted 1 MB value would need gigabytes).
+
+## Startup (startup.rs)
+
+- `startup.rs` (开机启动: Run keys, Startup folders, logon/boot scheduled tasks outside \Microsoft, auto-start third-party services;
+  off = Task Manager's StartupApproved value / task disabled / service set to Manual with the previous start type in `startup-changes.json`;
+  never deletes, never stops what is running; Microsoft-company, svchost and DriverStore services are never listed;
+  only ids from the last scan can be changed; one restore point per app run;
+  hints from WMI hardware: "unused" (e.g. Samsung Magician without a Samsung drive, matched by path + disk model / GPU vendor / USB VID / PCI subsystem vendor, never when detection failed) "keep" (remote access, Windows Security, audio/touchpad helpers, Bluetooth driver services such as MediaTek's MTKBTSVC, browser update services) and "optional" (safe to turn off: AMD User Experience Program);
+  publishers come from the file's CompanyName, for Microsoft Store (MSIX) apps from the package's AppxManifest.xml `PublisherDisplayName`, else from the same file's valid Authenticode signer (`startup::fill_signers`, one PowerShell run;
+  MSI Afterburner, ASUS AsusUpdateCheck, NZXT CAM and SONiX's DDR lighting service have no CompanyName;
+  a script run by wscript gets none, not Microsoft's; Chromium's placeholder company names, "The Chromium Authors" / "The Quark Authors", count as none, `startup::placeholder_company`);
+  each item names the installed program it belongs to (`fill_programs`: the most specific uninstall-entry folder holding its file, hidden entries' folders too (they name nobody: Intel DSA's visible entry names no folder, its hidden MSI does), a folder holding another entry's folder ("Program Files (x86)\\Intel", Steam's) only for files directly in it, else a program folder whose name starts the helper's folder beside it, %LOCALAPPDATA%\\QuarkUpdater for %LOCALAPPDATA%\\Programs\\Quark), shown as 属于 <name>: on the BD790i (2026-12-19) Alibaba's Quark browser (夸克, installed 2026-03 for a Quark netdisk download, per-user) started at every logon through a Run entry, its updater's Run entry and an hourly task, which the page listed as "quark" / "QuarkUpdaterTaskUser1.0.0.23" by "The Quark Authors" / "The Chromium Authors", so its owner didn't recognise them;
+  the installed-programs search also matches the install folder's name ("quark" finds 夸克);
+  a task whose last run ended in a crash (LastTaskResult 0xC0000005 / 0xC000001D / 0xC00000FD / 0xC0000374 / 0xC0000409 / 0xC0000602) and a service Windows saw end unexpectedly at least twice in 30 days (Service Control Manager 7031 / 7034, matched by the service key name in the event's binary data, not the localized display name) get the hint "crash" (崩溃过);
+  checked on the 13900KS (2026-12-17): MSI Afterburner's logon task (0xC0000005) and AsusFanControlService (2 stops);
+  the scan takes ~0.75 s with the extra wevtutil call)
+- Turning a startup service off writes its old start type to `startup-changes.json` before the change and changes nothing when that fails.
+- Windows' service manager learns of a restored service only at the next start (error 1060 until then), which the texts say; a restore that fails gives Windows' own words.
+- `Scan.unread` names what Windows didn't give (scheduled tasks, services, the services' crash records): the page says that items may be missing, and the overview's card isn't green.
+
+## System repair (repair.rs)
+
+- `repair.rs` (DISM / SFC with live progress)
+- SFC: "nothing wrong" needs every group closed and 100 % (`repair::cbs_verdict`; a real run in that PC's CBS log of 2026-12-16 has 256 groups opened and 256 closed).
+
+## Disks (disk.rs)
+
+- `disk.rs` (smartctl, plus native NVMe SMART via IOCTL_STORAGE_QUERY_PROPERTY, no admin needed (also the identify-controller data, `disk::nvme_identify`: the drive's own firmware revision and serial, because Get-PhysicalDisk gave the 13900KS's Netac NVMe SSD 1TB an empty FirmwareVersion and the namespace EUI-64 "0000_0000_…" as its serial, 2026-12-17;
+  the serial is what smartctl's output is matched by (elevated on the 13900KS, 2026-12-17: smartctl 7.5's data reached the Netac drive), the firmware what the defect check below compares;
+  the health log's thermal throttling counters, bytes 216–231, light / heavy transitions and seconds, are a note on the card (`disk::thermal_notes`), read through Windows' NVMe driver even when smartctl supplies the rest, because smartctl prints them only as text and not in its JSON: the 13900KS's Netac drive throttled once, 40 s, 2026-12-17;
+  `live_disk_scan` prints what the disk page gets); bad-sector and read-error counts (SMART 5 / 197 / 198, NVMe media errors, Windows' ReadErrorsUncorrected) are kept per drive (model + serial) in `disk-errors.json` in `util::private_dir()`, and when every one has had its value for 7 days since RigWise first saw it (`disk::settle`, a round number), the card says 注意 with "no increase since <date>" instead of 有风险: drives never lower these counts, and the 9700X workstation's TEAM T253E2001T kept 1 uncorrectable read and 1 pending sector after a read of the whole disk found every sector readable (2026-12-17);
+  firmware with a maker-confirmed defect is a problem on the card, fixed firmware a note (the rules are `known::ssd_firmware`, shared with the known-defect list below;
+  a WD 2 TB drive on firmware that crashes on 24H2+ is only a note before 24H2);
+  each card names its maker's firmware tool (`disk::SSD_APPS`, guide.rs's `BrandApp`) with the installed version, the software scan's update for it and 安装 where a signer is pinned (the peripheral cards' flow, `guide::install`): Samsung Magician from the Microsoft Store (XPDDT99J9GKB5C, "Samsung Electronics Co., Ltd.";
+  the link is the Store's page, not Samsung's tools page, whose download was the old 7.1.1.820), Kingston SSD Manager, SK hynix Drive Manager and SeaTools from winget (signers read from the downloaded installers);
+  Crucial Storage Executive (server refuses programs), Solidigm Storage Tool (winget's address 404) and SanDisk's Dashboard (no package;
+  it serves WD's SSDs too since the split, sandisk.com/support/software;
+  its 5.x entry is named "Dashboard" under the key "Sandisk Dashboard", so `guide::app` also matches key names) get the link only;
+  checked on the 9700X workstation (2026-12-18): 870 EVO → Magician 9.1.0.230, A400 → SSD Manager installed through the card's 安装 (Kingston.SSDManager 1.5.6.5 from winget, 15 s: download, SHA-256, signer Kingston Technology Company, Inc, Defender, Inno silent;
+  entry "Kingston SSD Manager x64 1.5.6.5", no startup entry, task or service added;
+  the card then says the software scan watches it), SN550 and Ultra 3D → Dashboard 5.3.2.4;
+  the NVMe controller's PCIe link from `pcie.rs`; the live monitor's drive temperature (`disk::drive_temp`) is Windows' storage temperature property, else an NVMe drive's composite temperature from its health log: the 9800X3D's ZHITAI TiPro9000 (ZTA31001) gives the property no reading, so until 2026-12-21 the monitor showed no temperature for that boot drive while Windows and smartctl read 42–43 °C).
+- A smartctl reading of an NVMe drive with only the verdict is filled from the drive's own health log, and an empty log no longer clears Windows' error count.

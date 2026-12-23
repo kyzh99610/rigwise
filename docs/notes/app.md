@@ -1,0 +1,140 @@
+# The app itself: start, updates, installer, restarts, crashes
+
+Files: `lib.rs`, `elevation.rs`, `instance.rs`, `updater.rs`, `util.rs`, `system.rs`, `settings.rs`, `crashlog.rs`, `crashfiles.rs`, `nsis/hooks.nsh`.
+
+The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
+
+## Self-update (updater.rs)
+
+- Self-update: `updater.rs` (checks this repo's latest GitHub release a minute after start and every 6 h while setting `auto_update` is on, or on 检查更新;
+  downloads into the downloads folder; requires our minisign signature `RigWise_<v>_x64-setup.exe.minisig` against `app/src-tauri/update-public-key.txt` with trusted comment `file:RigWise_<v>_x64-setup.exe version:<v>`, GitHub's SHA-256, no broken Authenticode signature (same publisher once the running exe is code-signed), and a Defender scan;
+  installs only on the user's click 重启并更新, re-checking through a handle without write/delete sharing, then runs the installer with `/P /UPDATE /R` and quits, holding the busy flag from the click to the exit so no clean or install starts meanwhile (`update_install`;
+  `updater::EXITING` lets its own installer's quit signal through) (a normal-rights copy, e.g. when UAC at start was declined or timed out, starts it through `elevation::run_as_admin`, ShellExecuteEx "runas": the per-machine installer requires admin and a plain CreateProcess fails with error 740, which is what 0.7.6 did);
+  first it saves the window's language as the installer's `Installer Language` when none is saved (`i18n::keep_installer_language`): Tauri's template shows its language question even in passive mode, and a `/S` install never saves one, so on the 9700X workstation and the AERO 15 (0.7.5 → 0.7.6, 2026-12-16) the update waited at that question).
+- Until 2026-12-18 the window offered only 重启并更新 and no 检查更新 while an update was downloaded and ready, so a copy left open installed whatever it fetched last: on the 8700G the elevated 0.8.3 had had 0.8.5 ready since its 11:20 check while 0.8.6–0.8.8 came out, installed 0.8.5, and the new copy found 0.8.8 (two restarts, two UAC prompts).
+- Now 检查更新 stays beside 重启并更新 (`Status.checking` spins it while `phase` stays "ready"), and `install` first asks GitHub once more (`newer_than`, 8-s timeout, ~0.3 s normally): a newer release is downloaded instead and nothing is installed (`Ok(Some(text))`, shown as a toast), a failed lookup installs what is there, and a click while a check runs waits for it.
+- A newer version found while one is ready keeps the older installer until the newer one passed every check (`remove_downloads(keep)`); if its download or checks fail, `back_to_ready` shows the older one again with its own notes (`Ready.notes`).
+- Unit test `failed_check_keeps_ready`, live `live_newer_than`; the whole path (a real installed older copy) is still unchecked, since a debug build never installs.
+- Both updates went through: 0.8.3 → 0.8.5 started the installer directly (elevated app), 0.8.5 (unelevated, its UAC question at start had timed out) through `run_as_admin`; an unanswered installer UAC prompt is logged as "没能安装…Windows 询问时没有点“是”" and the window stays on 重启并更新.
+- The private key exists only as the secret `UPDATE_SIGNING_KEY` of the GitHub environment `release` (v* tags only); the release workflow's `sign` job uses it via `app/scripts/sign-update.py` (Python stdlib + OpenSSL).
+- Never replace the key casually: every installed copy trusts only this one, so a new key means every user downloads one version by hand.
+- Self-update: an installer that fails its checks at 重启并更新 is deleted and downloaded again instead of being offered once more.
+- When GitHub answers that the release page doesn't exist (404), that is an error on the page, not “already the newest version”.
+
+## Single instance (instance.rs)
+
+- Single instance: `instance.rs`.
+- The first thing `run()` does is claim the named auto-reset event `Local\RigWise.Instance` (debug builds: `Local\RigWise.Dev.Instance`, so `tauri dev` and the installed app don't block each other).
+- A second launch sets the event and quits before any startup work.
+- The running copy then restores and focuses its window (`tray::show`, also from minimized or hidden to the tray).
+- The event's DACL lets a non-elevated copy wake an elevated one.
+- Startup order in `run()`: `instance::claim()` → `util::migrate_old_data()` → `i18n::init()` → the UAC question (`elevation::ask_at_start()`; the lock is released during the hand-over and claimed again if UAC is declined, so the elevated copy can take it) → everything else.
+- A second launch therefore never shows a UAC prompt.
+- `relaunch_admin` likewise gives up the lock before it starts the elevated copy, and takes it back if UAC is declined.
+- Not `tauri-plugin-single-instance`: it checks too late, doesn't work across elevation, and would swallow the relaunched copy.
+
+## Elevation and installer (elevation.rs, hooks.nsh)
+
+- Elevation and installer: `elevation.rs` (UAC at start via ShellExecuteEx "runas" only when TokenElevationType is Limited;
+  `run_as_desktop_user` goes the other way: it runs a console program with the signed-in user's normal rights through the desktop shell's token (CreateProcessWithTokenW, only when Explorer belongs to the same user and isn't elevated;
+  output via cmd redirection to a temp file, arguments with `"` `%` `!` refused).
+- `apps.rs` uses it when winget answers 0x8A15007D for a "current user only" package in the elevated app (GitHub CLI's zip, 2026-12-17), instead of telling the user to type the command;
+  the elevated copy gets `--elevated-relaunch`, `--no-elevate` skips the question;
+  the named event `Local\RigWise-Quit` with a Medium label lets the installer ask every running RigWise to quit: idle → `app.exit(0)`, busy → stays and the frontend shows "installer-waiting").
+- `nsis/hooks.nsh` (`installerHooks`): at installer start (`MUI_CUSTOMFUNCTION_GUIINIT`, before the reinstall page can run the old uninstaller) it asks "关闭机灵并继续？", signals the event and waits ≤10 s, then 重试/取消;
+  0.6.0 has no event, so its window (title "机灵 RigWise", "機靈 RigWise" or "RigWise", depending on its language) gets a "please quit it" 重试 loop;
+  `NSIS_HOOK_PREINSTALL` / `PREUNINSTALL` signal again without asking.
+- With `/UPDATE` (the self-updater runs the installer with `/P /UPDATE /R` and quits) the start-up question is skipped: the hook only signals and waits.
+- Without this, Tauri's own check either aborts ("权限不足，无法关闭 RigWise": the per-user installer up to 0.6.4 could not close an elevated process) or, now that the installer is elevated, would just end RigWise, also in the middle of an install.
+- The hook messages are `LangString`s with numeric language ids (the file is included before Tauri loads the languages): one per language in `nsis > languages`, so a new installer language needs them too.
+
+## Install folder
+
+- Install folder: per machine since 0.6.5 (`Program Files\RigWise`, `installMode: perMachine`, so installing asks UAC once); data stays in `%LOCALAPPDATA%\RigWise`.
+- Up to 0.6.4 the exe sat in that user-writable data folder and ran elevated (any normal-rights process could swap it or plant a DLL).
+- The installer writes `Software\RigWise contributors\RigWise` (install folder) under HKLM now; `updater::installed_dir` reads HKLM first, then HKCU for an old per-user copy.
+- `Installer Language` stays under HKCU (Tauri's MUI_LANGDLL_REGISTRY_ROOT).
+
+## Quitting while a job runs
+
+- Quitting: `lib.rs::quit` (tray 退出, and × when it doesn't hide to the tray) asks first while a job runs (event `quit-asked`;
+  Esc and the main button wait, 仍然退出 calls `quit_now`), because winget and the installers it started end with RigWise;
+  the self-updater's own quit (`updater::EXITING`) and the installer's signal don't ask.
+
+## Restart
+
+- Restart: `system::reboot_pending` = Windows Update's and CBS's registry markers, any present device with DN_NEED_RESTART or problem code 14 (`system::devices_waiting_for_restart`, which also names them, so an installer's result can say which devices its install left waiting;
+  a driver from the Update Catalog, Intel DSA or pnputil waiting for a restart: Windows Update's markers don't show those, and our boot-id flag file lives in one user's data folder), or that flag file.
+- 立即重启 calls InitiateSystemShutdownExW with a 15-s delay and without forcing programs closed, so programs with unsaved work can ask to save; never `shutdown /r /t N`, where any delay implies /f (AERO 15, 2026-12-16: the call started a restart that `shutdown /a` cancelled).
+
+## Problem devices
+
+- Problem devices: `system::problem_devices` (WMI Win32_PnPEntity with a problem code other than 22 / 45), on the overview and the driver page.
+- A USB device that never answered (hardware id `USB\PORT_RESET_FAILURE`, `USB\DEVICE_DESCRIPTOR_FAILURE` …, `usb_link_failure`) gets a cable / port text instead of a driver hint.
+- Every USB device among them (or an interface or HID collection under one) also says where it is plugged in (`system::usb_place`, CfgMgr32, no admin): the port on its hub (CM_DRP_ADDRESS), the hub's bus name ("USB2.1 Hub") or, for a root hub, its controller's Windows name, the other devices on that hub by port with the names they report (DEVPKEY_Device_BusReportedDeviceDesc), and for a failed device the day Windows first recorded it: Windows names it after the port (`USB\VID_0000&PID_0001\<hub>&<port>`), so that is when the same failure first happened there.
+- Found on the 9950X / X870E APEX (2026-12-19): "Unknown USB Device (Port Reset Failed)" on port 3 of the 4-port hub (18DC:0B05) in an ROG Throne Qi headset stand, beside the stand's own GHS80 and Throne Qi parts (ports 1, 2) and an ROG BALTEUS Qi mousepad (port 4);
+  the owner said the mousepad's second plug, a pass-through lead, sat in port 3 with a Keychron M5 mouse at its end.
+- Windows had recorded that failure there since its install (2026-03-28), and it came and went across boots.
+- The hub reported port 3 low-speed with "failed enumeration" (IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX); one port cycle (IOCTL_USB_HUB_CYCLE_PORT, done by hand, never by RigWise) failed the same way, and after the owner re-plugged it the hub saw nothing on that port while the mouse charged.
+- Not covered: devices on a USB 3 hub's SuperSpeed half, which Windows lists as a second hub (the same 18DC:0B05 also sits on a root port as "Generic SuperSpeed USB Hub"), aren't named as neighbours.
+- Debug builds: `RIGWISE_PROBLEM_PRETEND=<instance id>` lists a working device as failed with code 43, to see the text (checked on both pages with the BALTEUS Qi); `live_usb_place` prints the place of every problem device and every USB device.
+
+## Windows' logs and other programs (util.rs)
+
+- `util::events` is the one reader for Windows' event logs (wevtutil): an error means that the log couldn't be read and goes into RigWise's log, an empty text means that there is no such event.
+  Callers pass the difference on (`Os.unread`, `Scan.unread`, `Report.error`, `Status.unread`, `SystemInfo.problems_unread`), and the page names it.
+- `util::run_cmd` waits on the program's process handle and ends the program at its time limit (tests `a_time_limit_ends_the_program` and its neighbours).
+
+## Files an unexpected shutdown left empty (crashfiles.rs)
+
+- Files an unexpected shutdown left empty: `crashfiles.rs` (总览, below the hardware warnings).
+- A freeze or power cut keeps each file's new size (NTFS logged it) but loses data still in the cache, so files written in the last seconds come back full of zero bytes: the 9700X workstation's freeze at 09:50:03 on 2026-12-17, during winget installs, left 9 of Docker Desktop's program files (it then wouldn't start: "The file or directory is corrupted and unreadable"), both its shortcuts, winget's cached manifests, a WebView2 revocation list and some logs and temporary files like that.
+- For every Kernel-Power 41 of the last 30 days (its boot from the Kernel-General 12 event before it, `StartTime`) not checked yet, the elevated app reads every fixed NTFS volume's change journal (FSCTL_READ_USN_JOURNAL, version 2 records, read-only): the crash is the last change any journal recorded before that boot (09:50:03 there, next change 18:06:17), and every file whose data changed in the 10 minutes before it (DATA_OVERWRITE / DATA_EXTEND) is opened by file ID and read;
+  file times can't tell (installers set them: RigWise's own NSIS installer gives its files the build time, which falls between that crash and the boot, and the PC sat frozen for 8 hours).
+- Skipped: files written again since the boot, empty, sparse, cloud placeholders (reading would download them), and files zero by design (SQLite `-shm`, Chromium's `*-spare.pma`, ESE `.jrs`, CLFS `.blf` / `.regtrans-ms`, hive `.LOG1/2`).
+- Found files are sorted into a program's own files (by the uninstall entries' folders, else the folder under Program Files or %LOCALAPPDATA%\Programs: "reinstall it"), temporary files / caches / logs (one 删除 button, confirmed;
+  only files still exactly as found: same size, same last-write time, still zero) and other files (settings, data, shortcuts: restore from a backup), each with 显示 in Explorer.
+- The result is kept per crash in `util::private_dir()` (`crash-files.json`), because a system drive's journal is 32 MB (about 12 hours of that workstation: at 22:15 it began at 09:48:28) and so only covers the crash at the first start after it;
+  files fixed or changed since drop out at every full rescan; 我知道了 hides a crash for good.
+- Not elevated, the overview only says, for the crash right before this boot, that reopening as administrator lets it check.
+- Checked there (2026-12-17): the whole check took 0.8 s; the real crash was found at 09:50:03 with nothing left to report (already repaired by hand), and `live_crash_files_planted` (pretends a crash just now, three zero files planted in %TEMP%, %LOCALAPPDATA%\Programs and the profile) found exactly those three, sorted right, in 2 s, with nothing else from ten minutes of normal work;
+  the overview, deleting, refusing files not offered, files changed since and the normal-rights note were driven in the debug app.
+- `live_crash_files` prints what the check finds on this PC.
+- `Report.error` says why the check couldn't run; the overview then names it instead of showing nothing.
+
+## Native crashes (crashlog.rs)
+
+- Native crashes: `crashlog.rs`.
+- A crash in native code ends the process without a log line, and Windows keeps no minidump unless WER's LocalDumps is set.
+- The debug app on the 9950X / X870E APEX ended so at 02:04:42 on 2026-12-19, 1 s after its driver batch (NVIDIA 616.56 → 621.47 among it) finished and the rescan began: WER's Report.wer said BEX64, exception 0xC0000005, fault module "unknown" at offset 0, exception data 8, i.e. a DEP fault executing an address outside every module, typically a call into a DLL that was unloaded.
+- `crashlog::install()` (right after `util::migrate_old_data` in `run()`) sets an unhandled-exception filter and a vectored handler that acts only on such an execute fault, and writes `logs\crash-<date>-<time>-<pid>.txt` once.
+- The file holds the version, the thread, the address, and RIP plus the code addresses on the stack, each named by its loaded module or, from ntdll's unload trace (`RtlGetUnloadEventTraceEx`, the last 64 unloaded DLLs), as "name (UNLOADED, #seq)+0x…", followed by that list.
+- `live_crash_log_names_unloaded_dll` crashes a child test process by calling into a freed mscms.dll and checks that the file names it.
+- Ruled out for that crash: NVAPI (nvapi64.dll and the DriverStore's nvapi64_impl.dll unload cleanly, leave no threads and queue no APCs) and NVML's threads.
+- System32's nvml.dll is NVIDIA's loader (`nvml_loader.dll`): it loads the running driver's DriverStore nvml.dll, and neither unloads after nvmlShutdown + FreeLibrary, so after a driver swap the old driver's copy stays mapped and a new init reaches it again.
+- Cause found in that crash's minidump (2026-12-19).
+- That PC has WER's LocalDumps on: the key `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps` exists, with per-program subkeys for Armoury Crate and NVIDIA programs, so every crash leaves a minidump in `%LOCALAPPDATA%\CrashDumps` (at most 10), and that crash left `rigwise.exe.24564.dmp`.
+- In it the faulting tokio worker had RIP 0, and the return address on top of its stack was 616.56's DriverStore nvml.dll at RVA 0x90B22: an indirect call through its context's D3DKMTQueryAdapterInfo slot (+0x198), which was null, inside the driver-version query that nvmlSystemGetDriverVersion (+0x11d) calls.
+- 616.56's nvml.dll came from NVIDIA's symbol server (driver-symbols.nvidia.com, by its timestamp and image size; signed by NVIDIA; no public PDB) and was disassembled with dumpbin.
+- Its first init path (RVA 0x90260) fills that slot and six other gdi32 D3DKMT functions.
+- When that path returns NVML_ERROR_NOT_FOUND (6), it falls back to a second (RVA 0x178520), which makes a new zeroed context without them and still returns success.
+- Every nvmlInit also clears the copy's globals, its cached driver version among them.
+- So after the swap the old copy, initialized again under 621.47, took the fallback (nothing else leaves the slot null): the sampler's readings worked ("init 0, one device", checked that day), and the hardware rescan's `nvml::gpus()`, which asks for the driver version first, jumped to 0.
+- Fix: `nvml::load` refuses a DriverStore nvml.dll already mapped in the process that isn't in the driver folder of a display adapter present now (`nvml::stale_copy`; the folder of `UserModeDriverName` in each present adapter's driver key, `adapter_drivers`).
+- That folder is where the loader takes the running driver's copy from.
+- Only present adapters count, because a moved or removed card's key keeps its old folder.
+- Without such a folder (a driver with its user-mode files in System32), the copy's FileVersion against System32's nvml.dll decides.
+- The folder check comes first because the dump can't show the version of 616.56's own loader: the module list gives 8.17.16.2147, read from the file on disk at dump time beside the image's 616.56 timestamp, and NVIDIA's symbol server doesn't have that file.
+- NVML then stays off until RigWise is opened again, logged once.
+- The NVIDIA install result and a Windows Update display-driver result say so (`DriverSwap::reopen_note`).
+- Not checked with a real driver swap yet.
+- Checked on that PC (621.47, 2026-12-19): `live_nvml_stale_copy` and `live_driver_swap` show the copy is still taken after a close and reopen without a driver change.
+- `live_nvml_refuses_old_copy` (RIGWISE_OLD_NVML = 616.56's nvml.dll in any folder named DriverStore, mapped with DONT_RESOLVE_DLL_REFERENCES so none of its code runs) shows the old copy refused before nvmlInit: "616.56" against "621.47", with the log line.
+- The 616.56 DriverStore folder was gone by then: the junk page's old-driver cleanup had deleted it that evening.
+
+## Panics and a window that can't open (crashlog.rs)
+
+- A panic leaves one line in the day's log: thread, place in the code, text, version; at most 50 a run (`crashlog::log_panics`, since 2026-12-23).
+- When the window can't be made (WebView2 missing or damaged), Tauri panics on the main thread inside `App::run`; RigWise then shows a message box with the cause and the way out (`cannot_start`). Before, it just went away.
+  Tried with a WebView2 folder that is a file (13900KS, 2026-12-23): the log line and the text are right. WebView2 shows a dialog of its own there, also when RigWise's window is hidden, so don't repeat that on a PC somebody is using.
+- Not checked: a PC that really has no WebView2.

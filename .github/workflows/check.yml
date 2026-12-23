@@ -43,6 +43,19 @@ jobs:
       - name: Install packages
         run: npm ci
 
+      # every Claude session loads CLAUDE.md whole: it holds the rules and names the files of
+      # docs/notes, which hold the rest (it had grown to 298,000 characters by 2026-12-23)
+      - name: Check CLAUDE.md
+        working-directory: .
+        run: |
+          $rules = Get-Content CLAUDE.md -Raw
+          if ($rules.Length -gt 40000) { throw "CLAUDE.md has $($rules.Length) characters, more than 40000: move module notes to docs/notes" }
+          $notes = (Resolve-Path docs/notes).Path
+          foreach ($f in Get-ChildItem docs/notes -Recurse -Filter *.md) {
+            $name = [IO.Path]::GetRelativePath($notes, $f.FullName).Replace('\', '/')
+            if (-not $rules.Contains("``$name``")) { throw "CLAUDE.md doesn't name docs/notes/$name" }
+          }
+
       - name: Check the frontend types
         run: npx tsc --noEmit
 
