@@ -1,6 +1,6 @@
 # The window (page)
 
-Files: `src/main.ts`, `src/styles.css`, `src/i18n.ts`, `src/errors.ts`, `feedback.rs`, `scripts/page-test.mjs`, `scripts/page-data.mjs`.
+Files: `src/main.ts`, `src/styles.css`, `src/i18n.ts`, `src/errors.ts`, `feedback.rs`, `scripts/page-test.mjs`, `scripts/page-data.mjs`, `scripts/browser.mjs`.
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
@@ -56,6 +56,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   The answers are made from the page's own TypeScript types (`page-data.mjs`), so a changed type changes them too, and no real PC's data is in there.
 - Cases: `draw` (every page with full lists, empty lists and failing commands), `ticks` (what a rescan does to the user's ticks), `ime` (Chinese input into every search box), `click` (a button pressed during a redraw), `fine` (above), `errors` (unhandled errors reach the log).
   `-- --layout` also looks for cut-off or overflowing text in all 10 languages at two window sizes.
+- `scripts/browser.mjs` starts the browser and talks to it over a pipe, so a test that is killed takes its browser with it; with a debugging port, one stayed open for an hour with 20 processes (13900KS, 2026-12-23).
+  Edge restarts itself when `__COMPAT_LAYER` is set (it is in the Claude desktop app's shell), which loses the pipe: `--edge-skip-compat-layer-relaunch`, the flag Edge adds itself, prevents that.
 - Not covered: typing with the real Microsoft Pinyin; the test uses the browser's input-method interface.
 
 ## Feedback and the diagnostic report

@@ -7,72 +7,36 @@
 //   npm run page-test -- --layout     every page in every language at two window sizes, too
 //
 // Exit code 1 when a case fails. A new check: a function in CASES that pushes its problems to `out`.
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
+import { removeWork, sleep, startBrowser } from "./browser.mjs";
 import { Answers } from "./page-data.mjs";
 
 const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PAGES = ["home", "apps", "drivers", "winupdate", "hardware", "disks", "monitor", "bench", "junk", "space", "uninstall", "startup", "registry", "repair", "settings"];
 const LANGS = ["zh-CN", ...fs.readdirSync(path.join(APP, "src/locales")).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5))];
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ------------------------------------------------------------------ browser and server
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "rigwise-page-test-"));
-const EXES = ["Microsoft/Edge/Application/msedge.exe", "Google/Chrome/Application/chrome.exe"];
-const exe = [process.env["ProgramFiles(x86)"], process.env.ProgramFiles, process.env.LOCALAPPDATA].filter(Boolean).flatMap((d) => EXES.map((e) => path.join(d, e))).find((p) => fs.existsSync(p));
-if (!exe) throw new Error("no Edge or Chrome found");
 const vite = await createServer({ root: APP, configFile: false, clearScreen: false, logLevel: "error", cacheDir: path.join(work, "vite"), server: { host: "127.0.0.1", port: 14200, hmr: false, watch: null } });
 await vite.listen();
 const url = vite.resolvedUrls.local[0];
-// --do-not-de-elevate: from an elevated shell the browser would restart itself with normal rights
-const browser = spawn(exe, ["--headless=new", "--disable-gpu", "--do-not-de-elevate", "--no-first-run", "--remote-debugging-port=0", `--user-data-dir=${path.join(work, "profile")}`, "about:blank"], { stdio: "ignore" });
-let ended = false;
-/** Closes the browser the way its own exit does (its helper processes hold the profile folder open
- *  for a moment after a plain kill), then removes the work folder. */
+let ended = false, browser;
 async function end(code) {
   if (ended) return;
   ended = true;
-  const gone = new Promise((r) => browser.once("exit", r));
-  if (ws?.readyState === 1) ws.send(JSON.stringify({ id: 0, method: "Browser.close" }));
-  else browser.kill();
-  await Promise.race([gone, sleep(5000)]);
-  browser.kill();
+  await browser?.close();
   await Promise.race([vite.close().catch(() => {}), sleep(2000)]);
-  for (let i = 0; i < 20; i++) {
-    try { fs.rmSync(work, { recursive: true, force: true }); break; } catch { await sleep(100); }
-  }
+  await removeWork(work);
   process.exit(code);
 }
-let ws;
 const LIMIT = setTimeout(() => { console.log("page test: timed out"); void end(1); }, 10 * 60_000);
 process.on("unhandledRejection", (e) => { console.log("page test:", e); void end(1); });
-
-let port = 0;
-for (let i = 0; i < 100 && !port; i++) {
-  await sleep(100);
-  try { port = Number(fs.readFileSync(path.join(work, "profile/DevToolsActivePort"), "utf8").split("\n")[0]); } catch { /* not started yet */ }
-}
-const tab = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === "page");
-ws = new WebSocket(tab.webSocketDebuggerUrl);
-await new Promise((r) => (ws.onopen = r));
-let last = 0;
-const waiting = new Map();
-ws.onmessage = (m) => {
-  const d = JSON.parse(m.data);
-  waiting.get(d.id)?.(d.error ? { error: d.error } : d.result);
-  waiting.delete(d.id);
-};
-const cdp = (method, params = {}) => new Promise((r) => { waiting.set(++last, r); ws.send(JSON.stringify({ id: last, method, params })); });
-/** Runs an expression in the page (awaits a promise) and returns its value. */
-async function js(expression) {
-  const r = await cdp("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-  if (r.exceptionDetails) throw new Error(`${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}\n  in: ${expression.slice(0, 200)}`);
-  return r.result?.value;
-}
+browser = await startBrowser(work);
+const { cdp, js } = browser;
 await cdp("Page.enable");
 await cdp("Runtime.enable");
 

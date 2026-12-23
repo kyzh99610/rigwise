@@ -38,7 +38,8 @@ use crate::verify::{self, SigState};
 
 const RELEASES_API: &str = "https://api.github.com/repos/kyzh99610/rigwise/releases/latest";
 const RELEASES_PAGE: &str = "https://github.com/kyzh99610/rigwise/releases";
-const DOWNLOAD_PREFIX: &str = "https://github.com/kyzh99610/rigwise/releases/download/";
+/// The GitHub account every release and file must belong to (`our_release`).
+const ACCOUNT: &str = "kyzh99610";
 /// minisign public key of the release signing key. README shows it for checking a download by hand
 /// (`minisign -Vm RigWise_x.y.z_x64-setup.exe -P <key>`); the release workflow refuses to sign with
 /// any other key.
@@ -153,24 +154,43 @@ fn newer(latest: &str, current: &str) -> bool {
     }
 }
 
-fn file_name(version: &str) -> String {
-    format!("RigWise_{version}_x64-setup.exe")
+/// The installer among a release's files: `<program>_<version>_x64-setup.exe`. The program's name in
+/// front may change one day, and copies from before must still update: what makes a file ours is the
+/// signature, which names it. Letters and digits only, since it becomes a file name on this PC.
+fn installer_name<'a>(files: impl Iterator<Item = &'a str>, version: &str) -> Option<&'a str> {
+    let end = format!("_{version}_x64-setup.exe");
+    files
+        .filter(|f| f.strip_suffix(end.as_str()).is_some_and(|p| (1..=40).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric())))
+        .min_by_key(|f| !f.starts_with("RigWise_"))
+}
+
+/// A release page or file of this account. The repository's name isn't checked: when it changes,
+/// GitHub forwards the old address, but its answer names every file by the new one (seen with
+/// twitter/bootstrap, now twbs/bootstrap, 2026-12-23).
+fn our_release(url: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(url) else { return false };
+    let path: Vec<&str> = u.path_segments().map(|s| s.collect()).unwrap_or_default();
+    u.scheme() == "https" && u.host_str() == Some("github.com") && u.port().is_none() && path.len() >= 3 && path[0] == ACCOUNT && path[2] == "releases"
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
 }
 
 /// The trusted comment the release workflow signs (scripts/sign-update.py builds the same text).
-fn trusted_comment(version: &str) -> String {
-    format!("file:{} version:{version}", file_name(version))
+fn trusted_comment(file: &str, version: &str) -> String {
+    format!("file:{file} version:{version}")
 }
 
 // ------------------------------------------------------------------ checks
 
 /// Our own release signature, the file it names, and GitHub's SHA-256 (if listed).
-fn verify_bytes(data: &[u8], sig_text: &str, version: &str, sha256: &str, public_key: &str) -> Result<(), String> {
+fn verify_bytes(data: &[u8], sig_text: &str, file: &str, version: &str, sha256: &str, public_key: &str) -> Result<(), String> {
     let pk = minisign_verify::PublicKey::from_base64(public_key.trim()).map_err(|e| tr!("内置的更新公钥坏了：{e}", e))?;
     let sig = minisign_verify::Signature::decode(sig_text).map_err(|_| tr!("更新签名的格式不对"))?;
     pk.verify(data, &sig, false)
         .map_err(|_| tr!("更新签名对不上：这个安装包不是机灵官方发布的，或者下载时损坏了"))?;
-    let expected = trusted_comment(version);
+    let expected = trusted_comment(file, version);
     if sig.trusted_comment() != expected {
         return Err(tr!("更新签名属于别的文件（{actual}），不是 {expected}", actual = sig.trusted_comment(), expected));
     }
@@ -203,7 +223,7 @@ fn running_exe_signature() -> Option<verify::SigInfo> {
 fn verify_file(path: &Path, sig: &str, version: &str, sha256: &str, scan: bool) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     let data = fs::read(path).map_err(|e| tr!("读取安装包失败：{e}", e))?;
-    verify_bytes(&data, sig, version, sha256, PUBLIC_KEY)?;
+    verify_bytes(&data, sig, &name_of(path), version, sha256, PUBLIC_KEY)?;
     lines.push(tr!("✔ 机灵的更新签名正确"));
     if !sha256.is_empty() {
         lines.push(tr!("✔ SHA-256 和 GitHub 上登记的一致"));
@@ -227,6 +247,7 @@ fn verify_file(path: &Path, sig: &str, version: &str, sha256: &str, scan: bool) 
 // ------------------------------------------------------------------ GitHub
 
 struct Asset {
+    name: String,
     url: String,
     size: u64,
     sha256: String,
@@ -268,21 +289,22 @@ fn parse_release(v: &serde_json::Value) -> Result<Release, String> {
     if parse_version(&version).is_none() {
         return Err(tr!("GitHub 上最新版本的编号看不懂：{tag}", tag));
     }
+    let files = v["assets"].as_array().map(Vec::as_slice).unwrap_or_default();
     let asset = |name: &str| -> Option<Asset> {
-        let a = v["assets"].as_array()?.iter().find(|a| a["name"].as_str() == Some(name))?;
+        let a = files.iter().find(|a| a["name"].as_str() == Some(name))?;
         let url = a["browser_download_url"].as_str()?.to_string();
-        if !url.starts_with(DOWNLOAD_PREFIX) {
+        if !our_release(&url) {
             return None;
         }
         let sha256 = a["digest"].as_str().unwrap_or("").strip_prefix("sha256:").unwrap_or("").to_lowercase();
         let sha256 = if sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()) { sha256 } else { String::new() };
-        Some(Asset { url, size: a["size"].as_u64().unwrap_or(0), sha256 })
+        Some(Asset { name: name.into(), url, size: a["size"].as_u64().unwrap_or(0), sha256 })
     };
-    let name = file_name(&version);
+    let name = installer_name(files.iter().filter_map(|a| a["name"].as_str()), &version).unwrap_or_default();
     Ok(Release {
         notes: clean_notes(v["body"].as_str().unwrap_or("")),
-        page: v["html_url"].as_str().filter(|u| u.starts_with(RELEASES_PAGE)).unwrap_or(RELEASES_PAGE).to_string(),
-        installer: asset(&name),
+        page: v["html_url"].as_str().filter(|u| our_release(u)).unwrap_or(RELEASES_PAGE).to_string(),
+        installer: asset(name),
         signature: asset(&format!("{name}.minisig")),
         version,
     })
@@ -454,8 +476,7 @@ fn ready_file() -> Option<String> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
-        .and_then(|r| r.path.file_name())
-        .map(|n| n.to_string_lossy().to_string())
+        .map(|r| name_of(&r.path))
 }
 
 fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
@@ -503,7 +524,7 @@ fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
         return Ok(());
     };
     let sig = fetch_signature(sig_asset)?;
-    let name = file_name(&version);
+    let name = installer.name.clone();
     // a version found while an older one is ready (a copy left open for days) replaces it, but the
     // older one stays installable until the newer one has passed every check
     let older = ready_file();
@@ -512,7 +533,7 @@ fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
     fs::create_dir_all(&dir).map_err(|e| tr!("建不了文件夹：{e}", e))?;
     let path = dir.join(&name);
     // a file left by an earlier run is kept if it still verifies
-    let have = path.is_file() && fs::read(&path).is_ok_and(|d| verify_bytes(&d, &sig, &version, &installer.sha256, PUBLIC_KEY).is_ok());
+    let have = path.is_file() && fs::read(&path).is_ok_and(|d| verify_bytes(&d, &sig, &name, &version, &installer.sha256, PUBLIC_KEY).is_ok());
     if !have {
         set(app, |s| {
             s.phase = "downloading".into();
@@ -660,7 +681,7 @@ pub fn install(app: &AppHandle) -> Result<Option<String>, String> {
             .map_err(|e| tr!("打不开下载好的安装包：{e}", e))?;
         let mut data = Vec::new();
         f.read_to_end(&mut data).map_err(|e| tr!("读取安装包失败：{e}", e))?;
-        if let Err(e) = verify_bytes(&data, &r.sig, &r.version, &r.sha256, PUBLIC_KEY).and_then(|_| check_authenticode(&verify::authenticode(&r.path), running_exe_signature().as_ref())) {
+        if let Err(e) = verify_bytes(&data, &r.sig, &name_of(&r.path), &r.version, &r.sha256, PUBLIC_KEY).and_then(|_| check_authenticode(&verify::authenticode(&r.path), running_exe_signature().as_ref())) {
             bad_file = true;
             return Err(e);
         }
@@ -780,17 +801,20 @@ NwgEbdiKdDxqWvQmpiCTAlgIN+Jlh7oVpZm6sMf6iYmgnNtR1PVJYYbKppCjRHuC1Y6/QzhlauCy7LsL
     #[test]
     fn release_signature() {
         let sha = hex::encode(Sha256::digest(TEST_FILE));
-        assert_eq!(verify_bytes(TEST_FILE, TEST_SIG, "9.8.7", &sha, TEST_KEY), Ok(()));
-        assert_eq!(verify_bytes(TEST_FILE, TEST_SIG, "9.8.7", "", TEST_KEY), Ok(()));
+        let check = |data: &[u8], sig: &str, version: &str, sha256: &str, key: &str| verify_bytes(data, sig, &format!("RigWise_{version}_x64-setup.exe"), version, sha256, key);
+        assert_eq!(check(TEST_FILE, TEST_SIG, "9.8.7", &sha, TEST_KEY), Ok(()));
+        assert_eq!(check(TEST_FILE, TEST_SIG, "9.8.7", "", TEST_KEY), Ok(()));
         // changed file, wrong SHA-256, another version, another key, a broken signature
-        assert!(verify_bytes(b"RigWise test installer\r\nX", TEST_SIG, "9.8.7", "", TEST_KEY).is_err());
-        assert!(verify_bytes(TEST_FILE, TEST_SIG, "9.8.7", &"0".repeat(64), TEST_KEY).is_err());
-        assert!(verify_bytes(TEST_FILE, TEST_SIG, "9.8.8", "", TEST_KEY).is_err());
-        assert!(verify_bytes(TEST_FILE, TEST_SIG, "9.8.7", "", PUBLIC_KEY).is_err());
-        assert!(verify_bytes(TEST_FILE, &TEST_SIG.replace("RUQP", "RUQQ"), "9.8.7", "", TEST_KEY).is_err());
+        assert!(check(b"RigWise test installer\r\nX", TEST_SIG, "9.8.7", "", TEST_KEY).is_err());
+        assert!(check(TEST_FILE, TEST_SIG, "9.8.7", &"0".repeat(64), TEST_KEY).is_err());
+        assert!(check(TEST_FILE, TEST_SIG, "9.8.8", "", TEST_KEY).is_err());
+        assert!(check(TEST_FILE, TEST_SIG, "9.8.7", "", PUBLIC_KEY).is_err());
+        assert!(check(TEST_FILE, &TEST_SIG.replace("RUQP", "RUQQ"), "9.8.7", "", TEST_KEY).is_err());
         // a forged trusted comment breaks the global signature
         let forged = TEST_SIG.replace("9.8.7", "9.9.9");
-        assert!(verify_bytes(TEST_FILE, &forged, "9.9.9", "", TEST_KEY).is_err());
+        assert!(check(TEST_FILE, &forged, "9.9.9", "", TEST_KEY).is_err());
+        // a file by another name than the one signed
+        assert!(verify_bytes(TEST_FILE, TEST_SIG, "Other_9.8.7_x64-setup.exe", "9.8.7", "", TEST_KEY).is_err());
         // the embedded release key parses
         assert!(minisign_verify::PublicKey::from_base64(PUBLIC_KEY.trim()).is_ok());
     }
@@ -830,11 +854,41 @@ NwgEbdiKdDxqWvQmpiCTAlgIN+Jlh7oVpZm6sMf6iYmgnNtR1PVJYYbKppCjRHuC1Y6/QzhlauCy7LsL
         let i = r.installer.unwrap();
         assert_eq!(i.sha256, "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789");
         assert_eq!(i.size, 12);
-        assert!(r.signature.is_none(), "an asset outside this repository's releases is ignored");
+        assert!(r.signature.is_none(), "a file outside this account's releases is ignored");
         assert!(parse_release(&serde_json::json!({ "tag_name": "v0.6.5/../../x" })).is_err());
         assert!(github_host("https://release-assets.githubusercontent.com/x"));
         assert!(!github_host("https://github.com.evil.example/x"));
         assert!(!github_host("http://github.com/x"));
+    }
+
+    /// The program or its repository gets another name: a copy from before finds the new files, and
+    /// nothing outside the account.
+    #[test]
+    fn renamed_release() {
+        let base = "https://github.com/kyzh99610/newname/releases";
+        let file = |name: &str| serde_json::json!({ "name": name, "size": 1, "browser_download_url": format!("{base}/download/v2.0.0/{name}") });
+        let release = |files: &[&str]| serde_json::json!({ "tag_name": "v2.0.0", "html_url": format!("{base}/tag/v2.0.0"), "assets": files.iter().map(|f| file(f)).collect::<Vec<_>>() });
+        let r = parse_release(&release(&["rigwise.pdb.zip", "NewName_2.0.0_x64-setup.exe", "NewName_2.0.0_x64-setup.exe.minisig"])).unwrap();
+        assert_eq!(r.page, format!("{base}/tag/v2.0.0"));
+        assert_eq!(r.installer.unwrap().name, "NewName_2.0.0_x64-setup.exe");
+        assert_eq!(r.signature.unwrap().name, "NewName_2.0.0_x64-setup.exe.minisig");
+        // with both names in one release, the one this copy knows
+        let r = parse_release(&release(&["NewName_2.0.0_x64-setup.exe", "RigWise_2.0.0_x64-setup.exe"])).unwrap();
+        assert_eq!(r.installer.unwrap().name, "RigWise_2.0.0_x64-setup.exe");
+        for bad in ["_2.0.0_x64-setup.exe", "New Name_2.0.0_x64-setup.exe", "../New_2.0.0_x64-setup.exe", "NewName_2.0.1_x64-setup.exe", "NewName_2.0.0_arm64-setup.exe", "NewName_2.0.0_x64-setup.exe.exe"] {
+            assert!(parse_release(&release(&[bad])).unwrap().installer.is_none(), "{bad}");
+        }
+        assert!(our_release("https://github.com/kyzh99610/newname/releases/download/v2.0.0/x.exe"));
+        for bad in [
+            "https://github.com/someone/rigwise/releases/download/v2.0.0/x.exe",
+            "https://github.com/kyzh99610/../someone/x/releases/download/v2.0.0/x.exe",
+            "https://github.com/kyzh99610/newname/raw/main/x.exe",
+            "https://github.com.evil.example/kyzh99610/newname/releases/download/v2.0.0/x.exe",
+            "https://github.com@evil.example/kyzh99610/newname/releases/download/v2.0.0/x.exe",
+            "http://github.com/kyzh99610/newname/releases/download/v2.0.0/x.exe",
+        ] {
+            assert!(!our_release(bad), "{bad}");
+        }
     }
 
     /// The release workflow must sign every tagged build with the key the app trusts, in a job that
@@ -898,7 +952,7 @@ NwgEbdiKdDxqWvQmpiCTAlgIN+Jlh7oVpZm6sMf6iYmgnNtR1PVJYYbKppCjRHuC1Y6/QzhlauCy7LsL
     fn failed_check_keeps_ready() {
         let dir = std::env::temp_dir().join(format!("rigwise-ready-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(file_name("9.8.5"));
+        let path = dir.join("RigWise_9.8.5_x64-setup.exe");
         fs::write(&path, TEST_FILE).unwrap();
         *READY.lock().unwrap() =
             Some(Ready { version: "9.8.5".into(), path: path.clone(), sig: TEST_SIG.into(), sha256: String::new(), notes: "notes 9.8.5".into() });
@@ -911,7 +965,7 @@ NwgEbdiKdDxqWvQmpiCTAlgIN+Jlh7oVpZm6sMf6iYmgnNtR1PVJYYbKppCjRHuC1Y6/QzhlauCy7LsL
         assert!(back_to_ready(None));
         let s = status();
         assert_eq!((s.phase.as_str(), s.version.as_str(), s.notes.as_str(), s.percent), ("ready", "9.8.5", "notes 9.8.5", 100.0));
-        assert_eq!(ready_file(), Some(file_name("9.8.5")));
+        assert_eq!(ready_file(), Some("RigWise_9.8.5_x64-setup.exe".to_string()));
         fs::remove_file(&path).unwrap();
         assert!(!back_to_ready(None));
         *READY.lock().unwrap() = None;
