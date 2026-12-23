@@ -277,16 +277,27 @@ const svg = (d: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="current
 /** An NVIDIA card's link: it drops to PCIe 1.1 at idle, except with "prefer maximum performance" (13900KS's
  * RTX 5070: PCIe 4.0 the whole time in HWiNFO's log, 2026-12-17). That setting holds the link only while
  * the card is in use: a laptop's GPU that drives no display still drops to 1.1 (AERO 15, RTX 3080 Laptop
- * behind the UHD Graphics, 2026-12-17: PCIe 1.1 with the setting on), so the note follows the reading. */
-function pcieNote(nv: { pcie_now: string; pcie_max: string; pcie_slot_gen?: number | null }, setting: boolean) {
+ * behind the UHD Graphics, 2026-12-17: PCIe 1.1 with the setting on), so the note follows the reading.
+ * A card that programs keep busy stays fast whatever the setting (9700X workstation, 2026-12-23: the third
+ * RTX 5060 Ti in P1 with two programs on it, while the other two with the same setting dropped to 1.1), so
+ * the setting is named only when the card sat idle in P0 (`NvGpu.idle`); otherwise the note only says the
+ * link isn't slowed down now. */
+function pcieNote(nv: { pcie_now: string; pcie_max: string; pcie_slot_gen?: number | null; idle?: boolean | null }, setting: boolean) {
   // nvml.rs writes "PCIe 1.1 x16" for a link at generation 1 (not translated)
-  const maxPerf = setting && !nv.pcie_now.startsWith("PCIe 1.1");
+  const fast = !nv.pcie_now.startsWith("PCIe 1.1");
+  const why = !fast || (!setting && nv.idle !== false) ? "drops" : nv.idle === true ? "setting" : nv.idle === false ? "busy" : "now";
   if (nv.pcie_slot_gen) {
-    return maxPerf
-      ? t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；电源管理模式是“最高性能优先”，空闲时也不降速）", { max: nv.pcie_max, slot: nv.pcie_slot_gen })
-      : t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；空闲时会自动降速）", { max: nv.pcie_max, slot: nv.pcie_slot_gen });
+    const a = { max: nv.pcie_max, slot: nv.pcie_slot_gen };
+    if (why === "setting") return t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；电源管理模式是“最高性能优先”，空闲时也不降速）", a);
+    if (why === "busy") return t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；有程序正在用这张卡，现在没有降速）", a);
+    if (why === "now") return t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；现在没有降速）", a);
+    return t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；空闲时会自动降速）", a);
   }
-  return maxPerf ? t("（最高 {max}；电源管理模式是“最高性能优先”，空闲时也不降速）", { max: nv.pcie_max }) : t("（最高 {max}，空闲时会自动降速）", { max: nv.pcie_max });
+  const a = { max: nv.pcie_max };
+  if (why === "setting") return t("（最高 {max}；电源管理模式是“最高性能优先”，空闲时也不降速）", a);
+  if (why === "busy") return t("（最高 {max}；有程序正在用这张卡，现在没有降速）", a);
+  if (why === "now") return t("（最高 {max}；现在没有降速）", a);
+  return t("（最高 {max}，空闲时会自动降速）", a);
 }
 
 /** Another maker's card (AMD's slot link from ADLX): one generation below the card's with every lane is
@@ -4630,7 +4641,7 @@ type MemModule = {
 type Memory = { total: number; used: number; load: number; slots: number; max_capacity: number; modules: MemModule[]; channels: string };
 type NvGpu = {
   index: number; name: string; driver: string; vbios: string; cores: number | null; mem_total: number; bar1_total: number; pcie_now: string;
-  pcie_max: string; pcie_slot_gen: number | null; pcie_replays?: number | null; clock_gpu_max: number | null; clock_mem_max: number | null; mem_oc?: number | null; power_limit: number | null; power_default: number | null;
+  pcie_max: string; pcie_slot_gen: number | null; idle?: boolean | null; pcie_replays?: number | null; clock_gpu_max: number | null; clock_mem_max: number | null; mem_oc?: number | null; power_limit: number | null; power_default: number | null;
   power_min: number | null; power_max: number | null; fan_manual?: number | null;
 };
 type Battery = {

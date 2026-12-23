@@ -124,6 +124,10 @@ struct Lib {
     fan_policy: Option<FnClock>,
     fan_speed: Option<FnClock>,
     margin: Option<unsafe extern "C" fn(Dev, *mut MarginV1) -> i32>,
+    /// nvmlDeviceGetPerformanceState: 0 = P0 … 15 = P15, 32 = unknown
+    pstate: Option<FnU32>,
+    /// nvmlDeviceGetComputeRunningProcesses (count, infos): only asked for the count
+    compute: Option<unsafe extern "C" fn(Dev, *mut u32, *mut std::ffi::c_void) -> i32>,
 }
 
 /// nvmlFanControlPolicy_t: NVML_FAN_POLICY_MANUAL (0 = the card's own temperature control)
@@ -218,6 +222,10 @@ fn load() -> Option<Lib> {
             fan_policy: sym(lib, "nvmlDeviceGetFanControlPolicy_v2"),
             fan_speed: sym(lib, "nvmlDeviceGetFanSpeed_v2"),
             margin: sym(lib, "nvmlDeviceGetMarginTemperature"),
+            pstate: sym(lib, "nvmlDeviceGetPerformanceState"),
+            compute: sym(lib, "nvmlDeviceGetComputeRunningProcesses_v3")
+                .or_else(|| sym(lib, "nvmlDeviceGetComputeRunningProcesses_v2"))
+                .or_else(|| sym(lib, "nvmlDeviceGetComputeRunningProcesses")),
         })
     }
 }
@@ -615,6 +623,33 @@ fn fan_rpm(l: &Lib, d: Dev) -> Vec<u32> {
         .collect()
 }
 
+/// See `NvGpu.idle`.
+fn idle_of(l: &Lib, d: Dev) -> Option<bool> {
+    let util = l.util.and_then(|f| {
+        let mut u = Util::default();
+        (unsafe { f(d, &mut u) } == 0).then_some(u.gpu)
+    });
+    let compute = l.compute.and_then(|f| {
+        // with room for none: NVML_SUCCESS when there are none, NVML_ERROR_INSUFFICIENT_SIZE (7) with
+        // the count otherwise
+        let mut n = 0u32;
+        match unsafe { f(d, &mut n, std::ptr::null_mut()) } {
+            0 => Some(0),
+            7 => Some(n.max(1)),
+            _ => None,
+        }
+    });
+    idle_from(util, compute, u32_of(l.pstate, d))
+}
+
+/// Load (%), compute programs and P-state → `NvGpu.idle`.
+fn idle_from(util: Option<u32>, compute: Option<u32>, pstate: Option<u32>) -> Option<bool> {
+    if util.is_some_and(|u| u > 0) || compute.is_some_and(|n| n > 0) {
+        return Some(false);
+    }
+    (util == Some(0) && compute == Some(0) && pstate == Some(0)).then_some(true)
+}
+
 fn u32_of(f: Option<FnU32>, d: Dev) -> Option<u32> {
     let f = f?;
     let mut v = 0u32;
@@ -753,6 +788,13 @@ pub struct NvGpu {
     /// test PC (2026-12-17): MSI Afterburner's software fan curve (`SwAutoFanControl=1`), Afterburner
     /// crashed the day before, both fans of the RTX 5070 stood at 49 % (1378 RPM) at 37 °C idle.
     pub fan_manual: Option<u32>,
+    /// Whether the card sat idle when it was read: Some(true) = no load, no compute program and still
+    /// in P0, where only a setting such as "prefer maximum performance" keeps it; Some(false) = load or a
+    /// compute program on it; None = NVML couldn't tell. The PCIe note (main.ts `pcieNote`) blames that
+    /// setting for a fast idle link only on Some(true). 9700X workstation (2026-12-23), three RTX 5060 Ti
+    /// with the setting on: #1 / #2 with llama-server loaded idle in P8 at PCIe 1.1, #3 with two programs
+    /// on it stays in P1 at 2610 MHz and PCIe 4.0 at 0 % load, and the note blamed the setting.
+    pub idle: Option<bool>,
 }
 
 /// The speed of the fastest fan under manual control, None when every fan follows the card's own
@@ -868,6 +910,7 @@ fn gpus_of(l: &Lib) -> Vec<NvGpu> {
                 power_min: range.then_some(pmin as f64 / 1000.0),
                 power_max: range.then_some(pmax as f64 / 1000.0),
                 fan_manual: fan_manual(l, d),
+                idle: idle_of(l, d),
             }
         })
         .collect::<Vec<_>>();
@@ -961,6 +1004,20 @@ fn live_of(l: &Lib) -> Vec<NvLive> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The 9700X workstation's three RTX 5060 Ti (2026-12-23, nvidia-smi): #1 / #2 with llama-server
+    /// loaded (P8, 0 %), #3 with two programs (P1, 0 %); a card with no program in P0 is the setting's.
+    #[test]
+    fn idle_needs_no_load_no_program_and_p0() {
+        assert_eq!(idle_from(Some(0), Some(1), Some(8)), Some(false));
+        assert_eq!(idle_from(Some(0), Some(3), Some(1)), Some(false));
+        assert_eq!(idle_from(Some(12), Some(0), Some(0)), Some(false));
+        assert_eq!(idle_from(Some(0), Some(0), Some(0)), Some(true));
+        // P2 with nothing on it, or something NVML didn't answer: can't tell
+        assert_eq!(idle_from(Some(0), Some(0), Some(2)), None);
+        assert_eq!(idle_from(Some(0), None, Some(0)), None);
+        assert_eq!(idle_from(None, Some(0), Some(0)), None);
+    }
 
     /// The 9950X crash's two files: 616.56's copy mapped, 621.47's loader in System32.
     #[test]
@@ -1086,6 +1143,22 @@ mod tests {
         assert_eq!(MARGIN_V1_VERSION, 0x0100_0008);
         // nvmlFanSpeedInfo_v1 = NVML_STRUCT_VERSION(FanSpeedInfo, 1), three unsigned ints
         assert_eq!(FAN_SPEED_V1, 0x0100_000C);
+    }
+
+    /// Read-only: each card's link and `idle` (what the PCIe note goes by) next to nvidia-smi's P-state,
+    /// load, link and compute programs.
+    /// cargo test --lib live_nvml_idle -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_nvml_idle() {
+        for g in gpus() {
+            println!("{} bus {:?}: {} (max {}), idle {:?}", g.name, g.bus, g.pcie_now, g.pcie_max, g.idle);
+        }
+        let q = |args: &[&str]| std::process::Command::new("nvidia-smi").args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        print!("{}", q(&["--query-gpu=pci.bus_id,pstate,utilization.gpu,pcie.link.gen.gpucurrent", "--format=csv,noheader"]));
+        for l in q(&["--query-compute-apps=gpu_bus_id,pid", "--format=csv,noheader"]).lines() {
+            println!("compute: {l}");
+        }
     }
 
     /// Read-only: the thermal margin next to nvidia-smi's "GPU Current T.Limit Temp", five times.
