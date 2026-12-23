@@ -567,7 +567,7 @@ fn known_crash(app: &str, module: &str) -> bool {
 fn app_crashes(xml: &str) -> Vec<Crash> {
     let mut v: Vec<Crash> = vec![];
     for ev in xml.split("<Event ").skip(1) {
-        let field = |name: &str| ev.split(&format!("<Data Name='{name}'>")).nth(1).and_then(|r| r.split('<').next()).unwrap_or("").trim();
+        let field = |name: &str| crate::hw::crash_field(ev, name);
         // "Setup.exe_unknown": Windows adds the file's description when it runs from a temporary folder
         let name = field("AppName");
         let name = name.to_lowercase().find(".exe_").and_then(|i| name.get(..i + 4)).unwrap_or(name);
