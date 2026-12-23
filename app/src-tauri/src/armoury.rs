@@ -259,7 +259,7 @@ fn app_package() -> Option<(String, String)> {
     let k = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages")
         .ok()?;
-    let v = k.enum_keys().flatten().filter_map(|n| package_version(&n).map(|v| (n, v))).max_by_key(|(_, v)| numbers(v));
+    let v = util::sub_keys(&k).into_iter().filter_map(|n| package_version(&n).map(|v| (n, v))).max_by_key(|(_, v)| numbers(v));
     v
 }
 
@@ -452,7 +452,7 @@ fn installed_entry(name: &str) -> Option<String> {
         .iter()
         .filter_map(|r| hklm.open_subkey_with_flags(r, KEY_READ).ok())
         .flat_map(|root| {
-            let keys: Vec<RegKey> = root.enum_keys().flatten().filter_map(|n| root.open_subkey_with_flags(n, KEY_READ).ok()).collect();
+            let keys: Vec<RegKey> = util::sub_keys(&root).into_iter().filter_map(|n| root.open_subkey_with_flags(n, KEY_READ).ok()).collect();
             keys
         })
         .filter_map(|k| {
@@ -659,7 +659,7 @@ fn lost() -> Vec<Lost> {
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let Ok(root) = hklm.open_subkey_with_flags(r"SOFTWARE\Classes\Installer\Dependencies", KEY_READ) else { return vec![] };
     let mut out: Vec<Lost> = vec![];
-    for n in root.enum_keys().flatten() {
+    for n in util::sub_keys(&root) {
         let Ok(k) = root.open_subkey_with_flags(&n, KEY_READ) else { continue };
         let product = k.get_value::<String, _>("").unwrap_or_default();
         if !crate::apps::is_guid_key(&product) {
@@ -667,7 +667,7 @@ fn lost() -> Vec<Lost> {
         }
         let bundles: Vec<String> = k
             .open_subkey_with_flags("Dependents", KEY_READ)
-            .map(|d| d.enum_keys().flatten().filter(|b| crate::apps::is_guid_key(b) && !b.eq_ignore_ascii_case(&product)).collect())
+            .map(|d| util::sub_keys(&d).into_iter().filter(|b| crate::apps::is_guid_key(b) && !b.eq_ignore_ascii_case(&product)).collect())
             .unwrap_or_default();
         if bundles.is_empty() {
             continue;
@@ -1347,7 +1347,7 @@ mod tests {
         println!("{:#?}\n{:?}", status(), t.elapsed());
         // the setups `repair_one` could run: does each pass its folder check?
         let Ok(root) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall") else { return };
-        for (name, _, exe) in root.enum_keys().flatten().filter_map(|id| bundle(&id)) {
+        for (name, _, exe) in util::sub_keys(&root).into_iter().filter_map(|id| bundle(&id)) {
             println!("SETUP {name}: file {:?}, folder {}", util::admin_only(&exe), exe.parent().is_some_and(|p| crate::leftovers::admin_folder(&p.to_string_lossy())));
         }
         println!("60 days: {:?}\n{:?}", events("Application", "Application Error", "EventID=1000", 60).map(|x| app_crashes(&x)), events("System", "Service Control Manager", "EventID=7009 or EventID=7031 or EventID=7034", 60).map(|x| service_errors(&x)));

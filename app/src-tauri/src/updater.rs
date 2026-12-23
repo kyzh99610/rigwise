@@ -396,17 +396,8 @@ fn download(app: Option<&AppHandle>, a: &Asset, dest: &Path, version: &str) -> R
 
 /// Remove downloaded updates (all but the file names in `keep`), in every downloads folder we can reach.
 fn remove_downloads(keep: &[&str]) {
-    for d in util::download_dirs() {
-        let dir = d.join(UPDATE_DIR);
-        let Ok(rd) = fs::read_dir(&dir) else { continue };
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            if keep.contains(&name.as_str()) {
-                continue;
-            }
-            let _ = fs::remove_file(e.path());
-        }
-        let _ = fs::remove_dir(&dir); // only if empty
+    for (base, rel) in util::download_roots() {
+        util::remove_files_under(&base, &rel.join(UPDATE_DIR), keep);
     }
 }
 
@@ -523,6 +514,10 @@ fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
         });
         return Ok(());
     };
+    // the elevated app runs the installer: only from the admin-only downloads folder
+    if util::private_dir().is_none() {
+        return Err(tr!("新版本 {version} 已发布，但机灵的下载文件夹权限没设置好，为了安全不自动安装。请点下面的“官方发布页”手动下载。", version));
+    }
     let sig = fetch_signature(sig_asset)?;
     let name = installer.name.clone();
     // a version found while an older one is ready (a copy left open for days) replaces it, but the

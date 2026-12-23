@@ -37,6 +37,18 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - `registry.rs` (.reg backup before every delete; HKLM's App Paths is one key in both registry views, so it is read once: read twice, the second copy "failed" after the first was fixed, 7700X 2026-12-22;
   the window shows issues that share a key and a missing file as one row, e.g. MuiCache's .FriendlyAppName + .ApplicationCompany;
   the confirm dialog, the result and the backup list count those rows too, the backup list from the backup's index.json)
+- Whole keys are backed up by `registry::export_key` itself, not with `reg export`: that writes a line break inside a string as it is, and `reg import` (regedit too) then drops the value and still ends with 0.
+  `reg export` also cuts a REG_SZ at a NUL.
+  Strings `reg import` can't read back between quotes are written as `hex(1)`.
+  A key that can't be written down completely (a line break in a name, a registry link in it) fails the backup, so nothing is deleted.
+  `whole_key_backup_brings_every_value_back` round-trips every value type.
+- Found on the 7700X (2026-12-23): restoring its CCleaner backup said "已还原 1 项" while the `BN` and `BK` values of `HKLM\SOFTWARE\Piriform` were missing.
+- Backups made up to 0.8.27 are repaired while they are restored (`mend_strings`): a mended copy beside the backup is imported and removed again, and the folder check reads that copy.
+  In a folder a normal-rights program can write no copy is made and such a row counts as failed.
+  A row whose mended copy can't be written gives that reason, not Windows' "completed successfully" (`an_older_backup_is_restored_whole`).
+- Checked on the 7700X in the elevated app (2026-12-23): the 0.8.27 Piriform backup came back with both values (exported again, it is byte for byte the old file), and cleaning the 22 restored items once more made backups with the same data.
+- Checked on the 13900KS (2026-12-23): the same data as `reg export` for 31,800 keys (uninstall entries, CLSID, App Paths, Installer, HKCU's CurrentVersion …), 151 strings as hex(1), 14 of them with a line break.
+  Every uninstall entry, CLSID, TypeLib and Interface can be backed up, and all services but 6 protected ones of Windows.
 - Each row of a registry backup's index.json names its file (`RegIssue.file`), so a restore counts a row whose .reg is gone as failed (`registry::lost_rows`.
 - Old indexes: only when no .reg is left).
 - Registry and startup: a command without quotes is dead only when none of the programs it may mean exists (`programs_of`, at most 8 of them: a planted 1 MB value would need gigabytes).

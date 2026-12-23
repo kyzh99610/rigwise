@@ -698,7 +698,8 @@ fn first_install(n: u32) -> Option<u64> {
 }
 
 pub fn winget_version() -> Option<String> {
-    let o = crate::apps::winget_retry(|| util::run("winget", &["--version"], Duration::from_secs(30))).ok()?;
+    let exe = crate::winget_exe::program().ok()?;
+    let o = crate::apps::winget_retry(|| util::run(&exe.to_string_lossy(), &["--version"], Duration::from_secs(30))).ok()?;
     let v = o.stdout.trim().to_string();
     if o.ok() && !v.is_empty() { Some(v) } else { None }
 }

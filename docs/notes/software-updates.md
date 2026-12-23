@@ -1,6 +1,6 @@
 # Software updates
 
-Files: `apps.rs`, `blockers.rs`, `conpty.rs`, `trust.rs`, `verify.rs`.
+Files: `apps.rs`, `winget_exe.rs`, `blockers.rs`, `conpty.rs`, `trust.rs`, `verify.rs`.
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 

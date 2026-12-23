@@ -357,7 +357,7 @@ fn exists(p: &str, wow: bool) -> bool {
 fn scan_run(out: &mut Vec<Item>) {
     for (tag, hive, key, sub, wow) in run_sources() {
         let Ok(k) = RegKey::predef(hive).open_subkey(key) else { continue };
-        for (name, val) in k.enum_values().flatten() {
+        for (name, val) in util::key_values(&k) {
             if val.vtype != REG_SZ && val.vtype != REG_EXPAND_SZ {
                 continue;
             }
@@ -667,7 +667,7 @@ fn scan_services(out: &mut Vec<Item>, unread: &mut Vec<String>) {
         Default::default()
     });
     let scm = unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) }.ok();
-    for name in root.enum_keys().flatten() {
+    for name in util::sub_keys(&root) {
         let Ok(k) = root.open_subkey(&name) else { continue };
         let ty: u32 = k.get_value("Type").unwrap_or(0);
         // own or shared process, not a per-user service template / instance, not a driver

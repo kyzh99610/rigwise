@@ -871,6 +871,12 @@ pub fn install(rep: &Reporter) -> Result<String, String> {
     if st.installed && st.state != "old_version" {
         return Err(tr!("PawnIO 已经安装，不需要重复安装。如果用不了，先重启电脑试试。"));
     }
+    // the elevated app runs the setup file: only from the admin-only downloads folder
+    if util::private_dir().is_none() {
+        let msg = tr!("机灵的下载文件夹权限没设置好，为了安全不运行下载的安装程序");
+        rep.send(item, "error", &msg);
+        return Err(msg);
+    }
     rep.send(item, "check", &tr!("正在从 PawnIO 官方发布页（github.com/namazso/PawnIO.Setup）查询最新版本…"));
     // No fallback to winget: its package would skip the namazso.eu signer check below.
     let setup = latest_setup().map_err(|e| {

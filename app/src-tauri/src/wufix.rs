@@ -880,8 +880,7 @@ pub fn clear_policy(rep: &Reporter) -> Result<Vec<String>, String> {
     let full_key = format!(r"HKEY_LOCAL_MACHINE\{POLICY_SUBKEY}");
     let fname = format!("0001_{POLICY_CATEGORY}.reg");
     let file = dir.join(&fname);
-    let exported = util::run("reg.exe", &["export", &full_key, &file.to_string_lossy(), "/y"], Duration::from_secs(30));
-    if !matches!(&exported, Ok(o) if o.ok()) || !file.exists() || util::flush_file(&file).is_err() {
+    if crate::registry::export_key(&full_key, &file).is_err() {
         let _ = fs::remove_dir_all(&dir);
         return Err(tr!("备份失败，没有做任何改动"));
     }

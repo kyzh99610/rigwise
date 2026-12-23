@@ -57,6 +57,7 @@ mod catdrv;
 mod drvstore;
 mod bios;
 mod whea;
+mod winget_exe;
 mod pcie;
 mod battery;
 mod blockers;
@@ -1824,6 +1825,28 @@ fn drop_webview_overrides() -> Vec<String> {
     names.iter().map(|n| n.to_string_lossy().into_owned()).collect()
 }
 
+/// The .NET runtime reads these from the environment when it starts: a profiler or a start-up hook,
+/// which is any DLL, loaded into every .NET process (`COR_ENABLE_PROFILING` / `COR_PROFILER_PATH`,
+/// `CORECLR_…`, `DOTNET_STARTUP_HOOKS`), or another folder to load the runtime from (`DOTNET_ROOT`).
+/// Windows PowerShell is a .NET program, and it answers Get-AuthenticodeSignature for us. Set in
+/// `HKCU\Environment`, they would reach the elevated copy and everything it starts.
+fn dotnet_overrides(names: impl Iterator<Item = std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    names.filter(|n| ["COR_", "CORECLR_", "COMPLUS_", "DOTNET_"].iter().any(|p| n.to_string_lossy().to_ascii_uppercase().starts_with(p))).collect()
+}
+
+/// Drops the variables above from an elevated RigWise and returns their names for the log.
+fn drop_dotnet_overrides() -> Vec<String> {
+    if !util::is_admin() {
+        return vec![];
+    }
+    let names = dotnet_overrides(std::env::vars_os().map(|(k, _)| k));
+    for n in &names {
+        // SAFETY: called first thing in run(), before Tauri or any other thread starts.
+        unsafe { std::env::remove_var(n) };
+    }
+    names.iter().map(|n| n.to_string_lossy().into_owned()).collect()
+}
+
 /// PowerShell 7 puts its own module folders first in `PSModulePath`, and every program started from
 /// a pwsh window inherits them. Windows PowerShell 5.1, which RigWise's own commands and vendor
 /// installers run, then loads pwsh's Microsoft.PowerShell.Utility and has no `Get-FileHash`: on
@@ -1981,6 +2004,7 @@ pub fn run() {
     // Administrators, not to the user, whatever started it (elevation.rs)
     let owner_was = elevation::own_files_to_admins();
     let dropped_env = drop_webview_overrides();
+    let dropped_dotnet = drop_dotnet_overrides();
     let system_paths = fix_system_paths();
     let pwsh_modules = clean_ps_module_path();
     // The installer's PawnIO page runs `RigWise.exe --install-pawnio`: a one-shot helper without a
@@ -2023,6 +2047,9 @@ pub fn run() {
     util::log(&tr!("RigWise {version} 启动（管理员：{admin}）", version = env!("CARGO_PKG_VERSION"), admin));
     if !dropped_env.is_empty() {
         util::log(&tr!("启动时忽略了会改变窗口运行方式的环境变量：{names}", names = dropped_env.join(", ")));
+    }
+    if !dropped_dotnet.is_empty() {
+        util::log(&format!("Environment variables of the .NET runtime ignored: {}", dropped_dotnet.join(", ")));
     }
     if !system_paths.is_empty() {
         util::log(&format!("Environment variables set back to Windows' own folders: {}", system_paths.join(", ")));
@@ -2249,6 +2276,16 @@ pub fn run() {
 /// Real scans on this PC (read-only). Run with: cargo test --lib live -- --ignored --nocapture
 #[cfg(test)]
 mod code_tests {
+    /// winreg's own lists never end once their key has been deleted: `util::sub_keys` / `key_values`.
+    #[test]
+    fn registry_lists_go_through_util() {
+        for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap().flatten() {
+            let text = std::fs::read_to_string(f.path()).unwrap_or_default();
+            let at = text.lines().position(|l| [concat!("enum_", "keys"), concat!("enum_", "values")].iter().any(|x| l.contains(x)));
+            assert_eq!(at, None, "{}", f.path().display());
+        }
+    }
+
     #[test]
     fn window_fits_the_work_area() {
         // 3440 × 1440 at 175 %: 1240 × 820 logical = 2170 × 1435 inside, plus frame (14 × 7 px
@@ -2289,6 +2326,13 @@ mod code_tests {
         let other = r"C:\Program Files\WindowsPowerShell\Modules;C:\WINDOWS\system32\WindowsPowerShell\v1.0\Modules;C:\Tools\PSModules;D:\Work\PowerShell\Modules";
         assert_eq!(super::windows_powershell_module_path(other, &pf, docs), None);
         assert_eq!(super::windows_powershell_module_path(r"C:\Program Files\PowerShell\7\Modules", &pf, docs).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn dotnet_overrides_dropped() {
+        let names = ["PATH", "COR_ENABLE_PROFILING", "Cor_Profiler_Path", "CORECLR_PROFILER", "COMPlus_Version", "DOTNET_STARTUP_HOOKS", "CORSAIR_DIR", "DOTNET"].map(std::ffi::OsString::from);
+        let got = super::dotnet_overrides(names.into_iter());
+        assert_eq!(got, ["COR_ENABLE_PROFILING", "Cor_Profiler_Path", "CORECLR_PROFILER", "COMPlus_Version", "DOTNET_STARTUP_HOOKS"].map(std::ffi::OsString::from));
     }
 
     #[test]

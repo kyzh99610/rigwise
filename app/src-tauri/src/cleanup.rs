@@ -196,7 +196,8 @@ fn targets() -> Vec<Target> {
     ];
     v.extend(browser_targets(&local, &util::env("APPDATA"), &crate::procs::exe_names()));
     for t in &mut v {
-        leave_out_links(t, util::is_link);
+        let own = t.id == "ku_downloads";
+        leave_out_links(t, |p| util::is_link(p) || (own && util::behind_link(p)));
     }
     v
 }
@@ -622,7 +623,12 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
                         }
                         continue;
                     }
-                    let (f, d, k) = util::clear_dir(p, age);
+                    // our own downloads: every folder below %LOCALAPPDATA% is checked, not only the last
+                    let own = (t.id == "ku_downloads").then(util::download_roots).and_then(|v| v.into_iter().find(|(b, r)| b.join(r) == *p));
+                    let (f, d, k) = match own {
+                        Some((base, rel)) => util::clear_dir_under(&base, &rel),
+                        None => util::clear_dir(p, age),
+                    };
                     r.freed += f;
                     r.deleted += d;
                     r.skipped += k;

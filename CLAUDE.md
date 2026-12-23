@@ -71,6 +71,7 @@ Never parse a maker's HTML pages, never get around bot protection (MSI's and GIG
   `deletes_under_the_classes_link` runs that elevated.
   Other links on the way, e.g. HKLM's `SYSTEM\CurrentControlSet` and `SOFTWARE\WOW6432Node\Classes`, are still refused.
   Nothing RigWise deletes goes through them: services go through the SCM.
+  Whole keys are backed up by `registry::export_key` itself, never with `reg export`, which writes strings that `reg import` then drops without an error; a key that can't be written down completely fails the backup, so nothing is deleted (`care.md`).
   Allowed categories (`registry::CATEGORIES`): Uninstall entries whose InstallLocation and uninstaller are both gone, dead startup entries, App Paths, Applications ("Open with"), MuiCache, missing fonts, missing help files.
   SharedDLLs and Installer\Folders are deliberately excluded (they break later MSI repairs).
 - Cleanup targets: %TEMP%, C:\Windows\Temp, SoftwareDistribution\Download (stop wuauserv first), leftover NVIDIA/AMD installer folders, and the winget cache.
@@ -89,7 +90,7 @@ Never parse a maker's HTML pages, never get around bot protection (MSI's and GIG
   The first thing an elevated RigWise does is make Administrators its token's default owner (`elevation::own_files_to_admins`, SetTokenInformation(TokenOwner), allowed because Administrators carries SE_GROUP_OWNER in an elevated token), so whatever it and the installers it starts create belongs to Administrators: a RigWise started by another elevated program may inherit a token whose default owner is the user, and then an installer's files in Program Files gave the user full control through Program Files' CREATOR OWNER entry (BD790i, 2026-12-19: a dev build started from the elevated Claude desktop app updated CPU-Z, whose unins000.exe then belonged to the user; RigWise started the normal way, through UAC or 以管理员身份重新打开, already had Administrators).
   `live_own_files_to_admins` (elevated, changes the test process's token) checks it: on the 13900KS a file written from the elevated Claude shell belonged to the user before the call and to S-1-5-32-544 after it, a child process's file too.
 - Write a log of every action to `%LOCALAPPDATA%\RigWise\logs`.
-- State files (settings, install-trust, startup-changes, .reg backups and their index, caches, markers) are written with `util::write_atomic` (temp file, flushed to disk, then renamed), and a reg.exe export is flushed (`util::flush_file`) before the key it backs up is deleted: a plain write, or a temp file renamed without the flush, can survive a freeze as a file of the right size full of zero bytes (install-trust.json on the 9700X workstation, 2026-12-17, frozen while Docker Desktop's installer tore down its old version: every waiting-time approval was lost).
+- State files (settings, install-trust, startup-changes, .reg backups and their index, caches, markers) are written with `util::write_atomic` (temp file, flushed to disk, then renamed), before the key a .reg file backs up is deleted: a plain write, or a temp file renamed without the flush, can survive a freeze as a file of the right size full of zero bytes (install-trust.json on the 9700X workstation, 2026-12-17, frozen while Docker Desktop's installer tore down its old version: every waiting-time approval was lost).
 - Downloads: the elevated app keeps installers in `%ProgramData%\RigWise\downloads` (SYSTEM + Administrators only), so a normal-rights process can't swap them before they run.
   Child processes never inherit `WEBVIEW2_USER_DATA_FOLDER`.
   RigWise drops every `WEBVIEW2_*` environment variable at start (`lib.rs::drop_webview_overrides`): WebView2 prefers them to the app's own options, so one set in `HKCU\Environment` (writable by any normal-rights program, and passed to the elevated copy as well) could open a debugging port into the admin window (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=…` did on a 0.7.4 release build, 2026-12-16) or load the browser from a folder that program controls.
@@ -113,7 +114,7 @@ Rust files are in `app/src-tauri/src`, notes in `docs/notes`.
 
 | Before you change | read | and keep |
 |---|---|---|
-| `apps.rs` `blockers.rs` `conpty.rs` `trust.rs` `verify.rs` | `software-updates.md` | installs run one at a time; none of the user's programs is closed without asking |
+| `apps.rs` `winget_exe.rs` `blockers.rs` `conpty.rs` `trust.rs` `verify.rs` | `software-updates.md` | installs run one at a time; none of the user's programs is closed without asking |
 | `drivers.rs` `catdrv.rs` `intelcat.rs` `amddrv.rs` `vendortools.rs` `guide.rs` | `drivers.md` | never force, downgrade or guess (sources above); the catalog throttles bursts |
 | `bios.rs` `known.rs` `gpuz.rs` | `bios.md` | only defects the maker (or Microsoft, CERT/CC) confirmed, never forum reports |
 | `wu.rs` `wuerr.rs` `wufix.rs` | `windows-update.md` | the component reset cancels only Windows Update's own BITS jobs |
@@ -138,6 +139,7 @@ Keep them in every build.
 - What couldn't be read is named as such, never shown as 0, as “none” or as “up to date”: hand an error or an `unread` list up to the page, and add the source to the page test's case `fine`.
 - Read Windows through APIs, IDs and exit codes, never through translated tool output.
 - A value that isn't certain says so, or isn't shown.
+- Lists of registry keys and values come from `util::sub_keys` / `util::key_values`, never from winreg's own iterators, which don't end once the key is deleted (test `registry_lists_go_through_util`, `app.md`).
 
 ## Translations (since 2026-12-12)
 - Languages: zh-CN (source), zh-TW, en, ja, ko, de, fr, es, pt-BR, ru.

@@ -90,6 +90,14 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   Callers pass the difference on (`Os.unread`, `Scan.unread`, `Report.error`, `Status.unread`, `SystemInfo.problems_unread`), and the page names it.
 - `util::run_cmd` waits on the program's process handle and ends the program at its time limit (tests `a_time_limit_ends_the_program` and its neighbours).
 
+## Lists of registry keys and values (util.rs)
+
+- `util::sub_keys` and `util::key_values` list a key; winreg's own iterators are not used (test `registry_lists_go_through_util`).
+  Once a key is deleted while it is being listed, Windows answers every further step with the same error, which winreg's iterator hands on without ever ending, so `.flatten()` ran for good.
+- Found on the 13900KS (2026-12-23): a test run hung in the leftovers scan, as a scan beside another program's uninstaller could have.
+  With file-type keys made and deleted beside it, the old build hung in its first run and the new one in none of 40.
+- Eleven read-only scans of that PC gave the same results before and after: registry page, startup, leftovers of seven installed programs as if they were uninstalled, Armoury Crate, hardware report, key permissions, uninstall entries, Intel's catalog, app offers, MSI products, brand apps.
+
 ## Files an unexpected shutdown left empty (crashfiles.rs)
 
 - Files an unexpected shutdown left empty: `crashfiles.rs` (总览, below the hardware warnings).

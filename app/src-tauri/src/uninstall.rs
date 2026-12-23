@@ -216,9 +216,92 @@ fn command_parts(cmd: &str) -> Option<(String, &str)> {
     if first.eq_ignore_ascii_case("msiexec") {
         return Some(("msiexec.exe".into(), rest));
     }
+    if first.eq_ignore_ascii_case("rundll32") {
+        return Some(("rundll32.exe".into(), rest));
+    }
     let low = cmd.to_ascii_lowercase();
     let end = [".exe", ".bat", ".cmd"].iter().flat_map(|x| low.match_indices(x)).map(|(i, _)| i + 4).filter(|&e| e == cmd.len() || cmd[e..].starts_with(' ')).min()?;
     Some((cmd[..end].trim().to_string(), &cmd[end..]))
+}
+
+/// What a command that a Windows program carries out really runs, when that isn't known to be out of
+/// reach of normal-rights programs: the check of the exe says nothing then, because rundll32 and cmd
+/// sit in System32 while the DLL or script they load may lie anywhere. rundll32 is judged by its DLL and
+/// by every other path it is given (InstallShield's Ctor.dll starts the Setup.exe named after it);
+/// a script host always counts, since a script may start anything, and so does a program that only
+/// runs a file it is given (java -jar, python). None = nothing to object to. `at`: what is at a
+/// path, as (a file rather than a folder, only administrators can change it).
+fn hosted_doubt(p: &Plan, at: &dyn Fn(&Path) -> Option<(bool, bool)>) -> Option<String> {
+    let host = p.exe.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let args = p.args.trim();
+    match host.as_str() {
+        "rundll32.exe" => {}
+        "cmd.exe" | "powershell.exe" | "pwsh.exe" | "wscript.exe" | "cscript.exe" | "mshta.exe" | "regsvr32.exe" | "forfiles.exe" => return Some(args.to_string()),
+        "java.exe" | "javaw.exe" | "python.exe" | "pythonw.exe" | "py.exe" | "pyw.exe" | "node.exe" | "dotnet.exe" | "control.exe" => return Some(args.to_string()),
+        _ => return None,
+    }
+    // "C:\…\x.dll,Function …": the DLL in quotes, else up to the first space or comma, as rundll32
+    // reads it; a bare name is loaded from System32
+    let (dll, rest) = match args.strip_prefix('"') {
+        // from behind the closing quote, or the quotes in what follows would count the wrong way round
+        Some(r) => r.split_once('"').unwrap_or((r, "")),
+        None => args.split_at(args.find([',', ' ']).unwrap_or(args.len())),
+    };
+    let dll = dll.trim();
+    let file = PathBuf::from(dll);
+    let file = if file.is_absolute() { file } else if !dll.is_empty() && file.components().count() == 1 { PathBuf::from(util::windir()).join("System32").join(dll) } else { return Some(dll.to_string()) };
+    let file = if file.extension().is_none() { file.with_extension("dll") } else { file };
+    if dll.starts_with(r"\\") || at(&file) != Some((true, true)) {
+        return Some(file.display().to_string());
+    }
+    path_doubt(rest, at)
+}
+
+/// The first path among a command's arguments that isn't there, that others may change, or that is on a
+/// share. A drive letter anywhere in a word makes it a path. One in quotes is taken as it is; without
+/// quotes it may go on past a space (`132 C:\Program Files\X\x.inf`), so the longest one that is there is
+/// meant, and a shorter one that is a file must be out of reach as well.
+fn path_doubt(args: &str, at: &dyn Fn(&Path) -> Option<(bool, bool)>) -> Option<String> {
+    let is_path = |s: &str| s.as_bytes().windows(3).any(|w| w[0].is_ascii_alphabetic() && w[1] == b':' && (w[2] == b'\\' || w[2] == b'/')) || s.contains("\\\\");
+    let odd = |s: &str| s.starts_with(r"\\") || !Path::new(s).is_absolute();
+    for (i, part) in args.split('"').enumerate() {
+        if i % 2 == 1 {
+            if is_path(part) && (odd(part) || !at(Path::new(part)).is_some_and(|(_, locked)| locked)) {
+                return Some(part.to_string());
+            }
+            continue;
+        }
+        let mut from = 0;
+        while from < part.len() {
+            let end = part[from..].find([' ', ',']).map_or(part.len(), |j| from + j);
+            let word = &part[from..end];
+            if !is_path(word) {
+                from = end + 1;
+                continue;
+            }
+            if odd(word) {
+                return Some(word.to_string());
+            }
+            let ends = part[from..].match_indices([' ', ',']).map(|(j, _)| from + j).chain([part.len()]);
+            let there: Vec<(usize, bool, bool)> = ends.filter_map(|e| at(Path::new(&part[from..e])).map(|(file, locked)| (e, file, locked))).collect();
+            let Some((longest, ..)) = there.last().copied() else { return Some(word.to_string()) };
+            if let Some((e, ..)) = there.iter().find(|(e, file, locked)| !locked && (*file || *e == longest)) {
+                return Some(part[from..*e].to_string());
+            }
+            from = longest + 1;
+        }
+    }
+    None
+}
+
+/// A file, and the folder it is in, that only administrators can change.
+fn locked(p: &Path) -> bool {
+    util::admin_only(p) == Some(true) && p.parent().is_some_and(|d| util::admin_only(d) == Some(true))
+}
+
+/// What is at a path, for `hosted_doubt`.
+fn at_path(p: &Path) -> Option<(bool, bool)> {
+    p.exists().then(|| (p.is_file(), locked(p)))
 }
 
 /// Whether the command names an uninstaller by its full path and that file is gone. Anything else
@@ -397,7 +480,9 @@ fn uninstall_report(t: &Target, rep: &Reporter, item: &str) -> Result<Uninstalle
     // have swapped that exe or put a DLL beside it; one in a folder users can write (Steam's, whose
     // games all uninstall through steam.exe) runs with the user's normal rights instead
     let dir = p.exe.parent().map(|d| d.to_path_buf()).unwrap_or_default();
-    let mut exposed = admin && !user_entry && !(util::admin_only(&p.exe) == Some(true) && util::admin_only(&dir) == Some(true));
+    let doubt = hosted_doubt(&p, &at_path);
+    let mut exposed = admin && !user_entry && (!locked(&p.exe) || doubt.is_some());
+    let dir = doubt.as_ref().map_or(dir, PathBuf::from);
     // a wrapper that only hands the uninstall to an installed MSI product: Windows Installer does
     // it from its own admin-only cache instead, elevated
     let p = match if exposed { msi_instead(&p, machine_msi) } else { None } {
@@ -409,7 +494,11 @@ fn uninstall_report(t: &Target, rep: &Reporter, item: &str) -> Result<Uninstalle
         None => p,
     };
     if exposed {
-        log(&tr!("卸载 {name}：卸载程序 {exe} 所在的文件夹普通程序也能改，只用普通权限运行它", name, exe = p.exe.display().to_string()));
+        let command = format!("{} {}", p.exe.display(), p.args);
+        log(&match &doubt {
+            Some(what) => format!("uninstall {name}: {command} runs with normal rights only, nothing vouches for {what}"),
+            None => tr!("卸载 {name}：卸载程序 {exe} 所在的文件夹普通程序也能改，只用普通权限运行它", name, exe = command),
+        });
     }
     // a per-user entry runs with the user's normal rights (see the module comment)
     let as_user = (user_entry && admin) || exposed;
@@ -481,6 +570,8 @@ fn uninstall_report(t: &Target, rep: &Reporter, item: &str) -> Result<Uninstalle
         tr!("卸载已取消，{name} 还在", name)
     } else if matches!(code, Some(3010) | Some(1641)) {
         tr!("{name} 要重启电脑后才能卸载干净", name)
+    } else if exposed {
+        tr!("{name} 还在已安装列表里。机灵没法确认它卸载时运行的文件都是普通程序改不了的，为了安全只用普通权限运行了它，可能因此没卸掉（也可能是在它的窗口里取消了）。可以在 Windows 设置 → 应用 → 安装的应用 里卸载它", name)
     } else {
         tr!("卸载程序已经结束，但 {name} 还在已安装列表里：可能是在它的窗口里取消了，或者要重启电脑后才能删完", name)
     };
@@ -780,9 +871,52 @@ mod tests {
         std::fs::write(&script, b"x").unwrap();
         assert_eq!(plan(&format!("{} /all", script.display()), false, "x"), Some(Plan { exe: script.clone(), args: "/all".into(), msi: false }));
         let shield = r#"RunDll32 C:\PROGRA~2\COMMON~1\INSTAL~1\PROFES~1\RunTime\11\00\Intel32\Ctor.dll,LaunchSetup "C:\Program Files (x86)\InstallShield Installation Information\{0}\Setup.exe" -l0x9 -removeonly"#;
-        assert_eq!(plan(shield, false, "x"), None);
+        // Windows' own rundll32 carries it out
+        let rundll = PathBuf::from(util::windir()).join("System32").join("rundll32.exe");
+        if rundll.is_file() {
+            assert_eq!(plan(shield, false, "x").map(|p| p.exe), Some(rundll.clone()));
+        }
+        // what is there; others may change what is in C:\Open and on D:, and C:\Program Files itself
+        // doesn't pass either (users may create folders in C:\)
+        let files = [
+            r"C:\PROGRA~2\COMMON~1\INSTAL~1\PROFES~1\RunTime\11\00\Intel32\Ctor.dll", r"C:\Program Files (x86)\InstallShield Installation Information\{0}\Setup.exe",
+            r"C:\Program Files (x86)\My App\x.inf", r"C:\Program Files\Lenovo\HOTKEY\cleanup.dll", r"C:\Program Files\Lenovo\HOTKEY\tphk_tp.inf",
+            r"C:\Windows\System32\advpack.dll", r"C:\Windows\System32\setupapi.dll", r"C:\Windows\System32\dfshim.dll", r"C:\Windows\INF\x.inf",
+            r"C:\Open\a.dll", r"C:\Open\a b.dll", r"C:\Safe\a.dll", r"C:\Safe\b", r"C:\Safe\b c.exe", r"C:\Safe\My App\a.dll", r"D:\Setup files\Setup.exe", r"D:\x.iss", r"D:\x", r"D:\x y.iss",
+        ];
+        let folders = [r"C:\Program Files", r"C:\Safe\data", r"D:\Setup"];
+        let at = |p: &Path| {
+            let p = p.to_string_lossy().replace(&util::windir(), r"C:\Windows");
+            let is = |l: &[&str]| l.iter().any(|f| f.eq_ignore_ascii_case(&p));
+            (is(&files) || is(&folders)).then(|| (is(&files), !p.starts_with(r"C:\Open") && !p.starts_with(r"D:\") && p != r"C:\Program Files"))
+        };
+        let doubt = |host: &str, args: &str| hosted_doubt(&Plan { exe: PathBuf::from(host), args: args.into(), msi: false }, &at);
+        let r32 = "C:\\Windows\\System32\\rundll32.exe";
+        assert_eq!(doubt(r32, shield.split_once(' ').unwrap().1), None);
+        assert_eq!(doubt(r32, "advpack.dll,LaunchINFSection C:\\Windows\\INF\\x.inf,Uninstall"), None);
+        assert_eq!(doubt(r32, "C:\\Open\\a.dll,Go").as_deref(), Some("C:\\Open\\a.dll"));
+        assert_eq!(doubt(r32, "\"C:\\Open\\a b.dll\",Go").as_deref(), Some("C:\\Open\\a b.dll"));
+        assert_eq!(doubt(r32, "C:\\Safe\\a.dll,Go \"D:\\Setup files\\Setup.exe\" -x").as_deref(), Some("D:\\Setup files\\Setup.exe"));
+        assert_eq!(doubt(r32, "C:\\Safe\\a.dll,Go -f D:\\x.iss").as_deref(), Some("D:\\x.iss"));
+        assert!(doubt(r32, "C:\\Safe\\a.dll,Go -fD:\\x.iss").is_some() && doubt(r32, "sub\\a.dll,Go").is_some() && doubt(r32, "C:\\Safe\\a.dll,Go \\\\pc\\s\\x").is_some());
+        assert!(doubt("C:\\Windows\\System32\\cmd.exe", "/c C:\\Safe\\x.bat").is_some());
+        // the DLL's quotes don't turn those after it round, and a path without quotes may have spaces
+        assert_eq!(doubt(r32, r#""C:\Safe\a.dll",Uninstall "C:\Safe\b c.exe" /S "C:\Safe\data""#), None);
+        assert_eq!(doubt(r32, r#""C:\Safe\a.dll",Uninstall "D:\Setup files\Setup.exe""#).as_deref(), Some(r"D:\Setup files\Setup.exe"));
+        assert_eq!(doubt(r32, r#""C:\Program Files\Lenovo\HOTKEY\cleanup.dll",InfUninstallEx DefaultUninstall 132 C:\Program Files\Lenovo\HOTKEY\tphk_tp.inf"#), None);
+        assert_eq!(doubt(r32, r"setupapi.dll,InstallHinfSection DefaultUninstall 132 C:\Program Files (x86)\My App\x.inf"), None);
+        assert_eq!(doubt(r32, r"setupapi.dll,InstallHinfSection DefaultUninstall 132 C:\Gone App\x.inf").as_deref(), Some(r"C:\Gone"));
+        assert_eq!(doubt(r32, r"C:\Safe\a.dll,Go C:\Safe\b c.exe -x"), None);
+        assert_eq!(doubt(r32, r"C:\Safe\a.dll,Go C:\Safe\b c.exe -x D:\Setup files\Setup.exe").as_deref(), Some(r"D:\Setup files\Setup.exe"));
+        // the shorter file could be what is started
+        assert_eq!(doubt(r32, r"C:\Safe\a.dll,Go D:\x y.iss").as_deref(), Some(r"D:\x"));
+        // rundll32 itself ends a DLL without quotes at the first space
+        assert_eq!(doubt(r32, r"C:\Safe\My App\a.dll,Go").as_deref(), Some(r"C:\Safe\My.dll"));
+        assert_eq!(doubt(r32, "dfshim.dll,ShArpMaintain X.application, Culture=neutral, PublicKeyToken=0123"), None);
+        assert!(doubt(r"C:\Program Files\Java\jre\bin\javaw.exe", r#"-jar "C:\Safe\un.jar""#).is_some());
+        assert_eq!(doubt("C:\\Safe\\unins000.exe", "/x D:\\y"), None);
         // "it was deleted" is said only of a file that was named and is gone
-        assert!(!uninstaller_gone(shield) && !uninstaller_gone("MsiExec.exe /X"));
+        assert!(!uninstaller_gone("RunDll32") && !uninstaller_gone("MsiExec.exe /X"));
         assert!(uninstaller_gone(r"C:\Nowhere\uninst.exe /S") && uninstaller_gone("\"C:\\Nowhere\\uninst.exe\" /S") && uninstaller_gone(""));
         assert!(!uninstaller_gone(&format!("\"{}\"", real.display())));
         // games their platform uninstalls
@@ -820,7 +954,7 @@ mod tests {
         let held = root.join("held");
         std::fs::create_dir(&held).unwrap();
         // (cmd itself waits for input: a program it started would keep the folder after the kill)
-        let mut c = std::process::Command::new(&exe).args(["/q", "/k"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).current_dir(&held).spawn().unwrap();
+        let mut c = std::process::Command::new(&exe).args(["/d", "/q", "/k"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).current_dir(&held).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(300));
         let deleted = std::fs::remove_dir(&held).is_ok();
         let _ = c.kill();
@@ -989,6 +1123,9 @@ mod tests {
             let Some(p) = plan(&apps::reg_str(&k, "UninstallString"), apps::reg_u32(&k, "WindowsInstaller") == 1, &t.key_name) else { continue };
             let dir = p.exe.parent().map(|d| d.to_path_buf()).unwrap_or_default();
             println!("{:<5} {:<5} {} · {}", format!("{:?}", util::admin_only(&p.exe)), format!("{:?}", util::admin_only(&dir)), a.name, p.exe.display());
+            if let Some(d) = hosted_doubt(&p, &at_path) {
+                println!("            not elevated, because of: {d}");
+            }
             if !(util::admin_only(&p.exe) == Some(true) && util::admin_only(&dir) == Some(true)) {
                 if let Some(m) = msi_instead(&p, machine_msi) {
                     println!("            → {} {}", m.exe.display(), m.args);

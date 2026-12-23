@@ -677,7 +677,7 @@ pub(crate) fn entry_dirs() -> Vec<(String, String)> {
     for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
         for path in [UNINSTALL, UNINSTALL_WOW] {
             let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ) else { continue };
-            for key_name in root.enum_keys().flatten() {
+            for key_name in util::sub_keys(&root) {
                 let Ok(k) = root.open_subkey_with_flags(&key_name, KEY_READ) else { continue };
                 let dir = reg_str(&k, "InstallLocation").trim_matches('"').to_string();
                 let found = [Some(dir).filter(|d| !d.trim().is_empty()), path_of(&reg_str(&k, "UninstallString")), path_of(&reg_str(&k, "DisplayIcon"))];
@@ -700,7 +700,7 @@ pub(crate) fn hidden_install_dirs() -> Vec<String> {
     for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
         for path in [UNINSTALL, UNINSTALL_WOW] {
             let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ) else { continue };
-            for key_name in root.enum_keys().flatten() {
+            for key_name in util::sub_keys(&root) {
                 let Ok(k) = root.open_subkey_with_flags(&key_name, KEY_READ) else { continue };
                 let rt = reg_str(&k, "ReleaseType").to_lowercase();
                 let hidden = reg_str(&k, "DisplayName").is_empty()
@@ -729,7 +729,7 @@ pub fn installed_apps() -> Vec<InstalledApp> {
     let mut out: Vec<InstalledApp> = Vec::new();
     for (hive, path, scope, x86) in roots {
         let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ) else { continue };
-        for key_name in root.enum_keys().flatten() {
+        for key_name in util::sub_keys(&root) {
             let Ok(k) = root.open_subkey_with_flags(&key_name, KEY_READ) else { continue };
             let name = reg_str(&k, "DisplayName");
             if name.is_empty() || reg_u32(&k, "SystemComponent") == 1 || !reg_str(&k, "ParentKeyName").is_empty() {
@@ -1098,9 +1098,10 @@ pub(crate) fn winget_retry(start: impl Fn() -> Result<util::CmdOut, String>) -> 
 }
 
 fn winget(args: &[&str], timeout: Duration) -> Result<util::CmdOut, String> {
+    let exe = crate::winget_exe::program()?;
     let run = || {
         winget_retry(|| {
-            let mut cmd = child_cmd("winget");
+            let mut cmd = child_cmd(&exe);
             cmd.args(winget_base(args));
             util::run_cmd(cmd, timeout).map_err(|_| tr!("这台电脑上没有 winget。请在 Microsoft Store 里安装或更新“应用安装程序 (App Installer)”。"))
         })
@@ -1182,7 +1183,7 @@ fn export_ids() -> Vec<String> {
     let _ = fs::remove_file(&tmp);
     let p = tmp.to_string_lossy().to_string();
     let _ = winget_retry(|| {
-        let mut cmd = child_cmd("winget");
+        let mut cmd = child_cmd(crate::winget_exe::program()?);
         cmd.args(["export", "-o", &p, "--accept-source-agreements", "--disable-interactivity"]);
         util::run_cmd(cmd, WINGET_TIMEOUT)
     });
@@ -1783,8 +1784,8 @@ struct MsixPackage {
 
 fn msix_packages() -> Vec<MsixPackage> {
     let Ok(k) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(MSIX_REPOSITORY) else { return vec![] };
-    k.enum_keys()
-        .flatten()
+    util::sub_keys(&k)
+        .into_iter()
         .filter_map(|full| {
             let (family, version) = msix_family(&full)?;
             let dir = k.open_subkey(&full).map(|s| reg_str(&s, "Path")).unwrap_or_default();
@@ -2162,7 +2163,7 @@ fn google_registered_versions() -> Vec<String> {
         (HKEY_CURRENT_USER, r"Software\Google\Update\Clients"),
     ] {
         let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ) else { continue };
-        for k in root.enum_keys().flatten() {
+        for k in util::sub_keys(&root) {
             if let Ok(c) = root.open_subkey_with_flags(&k, KEY_READ) {
                 let pv = reg_str(&c, "pv");
                 if !pv.is_empty() {
@@ -3099,10 +3100,11 @@ fn winget_download(args: &[String], item: &str, rep: &Reporter, stop: &dyn Fn() 
     };
     let mut cleared = false;
     let mut again = false;
+    let exe = crate::winget_exe::program()?.to_string_lossy().to_string();
     loop {
         winget_start_gap();
         let started = Instant::now();
-        match conpty::run("winget", &full, WINGET_TIMEOUT, &mut on_text, stop) {
+        match conpty::run(&exe, &full, WINGET_TIMEOUT, &mut on_text, stop) {
             Ok(o) => {
                 let out = util::CmdOut { code: o.code, stdout: o.text, stderr: String::new(), timed_out: o.timed_out };
                 // started in the same millisecond as another winget, as in `winget()`: once

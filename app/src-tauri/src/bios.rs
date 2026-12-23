@@ -899,7 +899,7 @@ impl Esrt {
 
 pub fn esrt_system() -> Option<Esrt> {
     let root = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"HARDWARE\UEFI\ESRT").ok()?;
-    for name in root.enum_keys().flatten() {
+    for name in util::sub_keys(&root) {
         let Ok(k) = root.open_subkey(&name) else { continue };
         let get = |n: &str| k.get_value::<u32, _>(n).unwrap_or(0);
         if get("Type") != 1 {

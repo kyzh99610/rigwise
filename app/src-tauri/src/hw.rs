@@ -450,7 +450,7 @@ fn x3d_sched() -> Option<X3dSched> {
     let game = pref.as_ref().and_then(|k| k.open_subkey(r"EffectivePowerMode\GameMode").ok()).and_then(|k| k.get_value::<u32, _>("Type").ok());
     x.summary = x3d_summary(default, game);
     if let Some(apps) = pref.as_ref().and_then(|k| k.open_subkey("App").ok()) {
-        for name in apps.enum_keys().flatten() {
+        for name in util::sub_keys(&apps) {
             let Ok(a) = apps.open_subkey(&name) else { continue };
             let exe: String = a.get_value("EndsWith").unwrap_or_else(|_| name.clone());
             match a.get_value::<u32, _>("Type") {
@@ -465,7 +465,7 @@ fn x3d_sched() -> Option<X3dSched> {
     x.game_mode = cu.open_subkey(r"Software\Microsoft\GameBar").and_then(|k| k.get_value::<u32, _>("AutoGameModeEnabled")).map(|v| v != 0).unwrap_or(true);
     x.game_bar = cu
         .open_subkey(r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages")
-        .map(|k| k.enum_keys().flatten().any(|n| n.starts_with("Microsoft.XboxGamingOverlay_")))
+        .map(|k| util::sub_keys(&k).iter().any(|n| n.starts_with("Microsoft.XboxGamingOverlay_")))
         .unwrap_or(true);
     Some(x)
 }
@@ -1789,8 +1789,8 @@ fn os() -> Os {
         let setup = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\Setup");
         let earlier: Vec<u32> = setup
             .map(|s| {
-                s.enum_keys()
-                    .flatten()
+                util::sub_keys(&s)
+                    .into_iter()
                     .filter(|n| n.starts_with("Source OS"))
                     .filter_map(|n| s.open_subkey(&n).ok()?.get_value::<u32, _>("InstallDate").ok())
                     .collect()

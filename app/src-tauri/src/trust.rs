@@ -336,9 +336,9 @@ fn bundle_msis(bundle: &str, version: &str) -> Vec<String> {
     let Ok(root) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(r"SOFTWARE\Classes\Installer\Dependencies", KEY_READ) else {
         return vec![];
     };
-    let records = root.enum_keys().flatten().filter_map(|n| {
+    let records = util::sub_keys(&root).into_iter().filter_map(|n| {
         let k = root.open_subkey_with_flags(&n, KEY_READ).ok()?;
-        let dependents = k.open_subkey_with_flags("Dependents", KEY_READ).ok()?.enum_keys().flatten().collect();
+        let dependents = util::sub_keys(&k.open_subkey_with_flags("Dependents", KEY_READ).ok()?);
         Some((k.get_value::<String, _>("").unwrap_or_default(), k.get_value::<String, _>("Version").unwrap_or_default(), dependents))
     });
     own_products(bundle, version, records)
