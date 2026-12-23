@@ -99,7 +99,7 @@ pub struct PowerMode {
     pub sample: Option<(u32, u32, f64)>,
 }
 
-type QueryInterface = unsafe extern "C" fn(u32) -> *mut c_void;
+pub(crate) type QueryInterface = unsafe extern "C" fn(u32) -> *mut c_void;
 
 struct Api {
     /// nvapi_QueryInterface and the loaded nvapi64.dll (an HMODULE), 0 when not loaded
@@ -138,7 +138,7 @@ fn load_api() -> Option<(usize, usize)> {
 
 /// Runs `f` with nvapi_QueryInterface: None without NVIDIA's driver, and at once (never waiting)
 /// while `nvml::DriverSwap` holds NVAPI closed.
-fn with_qi<R>(f: impl FnOnce(QueryInterface) -> Option<R>) -> Option<R> {
+pub(crate) fn with_qi<R>(f: impl FnOnce(QueryInterface) -> Option<R>) -> Option<R> {
     if !crate::nvml::outside_swap::may_call() {
         return None;
     }
@@ -193,7 +193,7 @@ fn query_interface() -> Option<QueryInterface> {
 }
 
 /// One NVAPI function by its interface id, as the function type `T`.
-unsafe fn func<T: Copy>(qi: QueryInterface, id: u32) -> Option<T> {
+pub(crate) unsafe fn func<T: Copy>(qi: QueryInterface, id: u32) -> Option<T> {
     let p = unsafe { qi(id) };
     (!p.is_null()).then(|| unsafe { std::mem::transmute_copy(&p) })
 }

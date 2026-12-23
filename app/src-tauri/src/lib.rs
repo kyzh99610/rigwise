@@ -30,6 +30,7 @@ mod wufix;
 mod hw;
 mod nvml;
 mod nvapi;
+mod nvasic;
 mod adlx;
 mod accel;
 mod display;

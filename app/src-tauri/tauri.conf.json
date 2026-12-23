@@ -33,7 +33,8 @@
     ],
     "resources": {
       "pawnio/COPYING": "pawnio/COPYING",
-      "pawnio/SOURCE.md": "pawnio/SOURCE.md"
+      "pawnio/SOURCE.md": "pawnio/SOURCE.md",
+      "licenses/nvidia-asic-quality.txt": "licenses/nvidia-asic-quality.txt"
     },
     "publisher": "RigWise contributors",
     "shortDescription": "机灵 RigWise",

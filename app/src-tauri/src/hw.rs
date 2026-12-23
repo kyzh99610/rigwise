@@ -1257,6 +1257,8 @@ pub struct GpuInfo {
     pub spec: Option<crate::gpudb::Spec>,
     /// memory bus width in bits (NVML for NVIDIA, else `spec`)
     pub mem_bus: Option<u32>,
+    /// NVIDIA cards: the chip's factory value (ASIC quality, nvasic.rs); None when the driver gives none
+    pub asic: Option<crate::nvasic::Asic>,
     pub nv: Option<nvml::NvGpu>,
     /// PCIe link as Windows recorded it at device start (pcie.rs); NVML's live link wins for NVIDIA
     pub link: Option<crate::pcie::Link>,
@@ -1376,6 +1378,7 @@ fn gpus() -> Vec<GpuInfo> {
             arch: chip.map(|c| c.arch.to_string()).unwrap_or_default(),
             spec,
             mem_bus: nvm.as_ref().and_then(|n| n.mem_bus).or(spec.and_then(|s| s.bus)),
+            asic: None,
             bar: match &nvm {
                 Some(n) if n.bar1_total > 0 => n.bar1_total,
                 _ if crate::display::integrated(&name, vendor) == Some(true) => 0,
@@ -1393,6 +1396,12 @@ fn gpus() -> Vec<GpuInfo> {
     for (g, n) in out.iter_mut().zip(names) {
         g.name = n;
         g.rebar = rebar_on(g.bar, g.nv.as_ref().map(|n| n.mem_total).filter(|m| *m > 0).unwrap_or(g.vram));
+    }
+    if out.iter().any(|g| g.vendor == "NVIDIA") {
+        let cards = crate::nvasic::read();
+        for g in out.iter_mut().filter(|g| g.vendor == "NVIDIA") {
+            g.asic = crate::nvasic::of(&cards, g.bus);
+        }
     }
     // slot order (PCI bus), so "#1, #2, #3" read in order; adapters without a bus last
     out.sort_by_key(|g| (g.bus.is_none(), g.bus));
@@ -1412,6 +1421,15 @@ fn gpu_link(pnp: &str, name: &str, vendor: &str, lanes: Option<u32>) -> Option<c
     }
     let (generation, width) = if vendor == "AMD" { crate::adlx::bus_link(pnp)? } else { return None };
     crate::pcie::Link::new(generation, width, l.max_generation, l.max_width).map(|l| l.cap_width(lanes))
+}
+
+/// The ASIC quality row of the report; main.ts's hardware page shows the same. No value is said as
+/// such: never 0, never a guess.
+fn asic_text(a: Option<&crate::nvasic::Asic>) -> String {
+    match a {
+        Some(a) => format!("{:.1}%{}", a.quality, tr!("（Speedo {v}；NVIDIA 驱动给这个型号的范围是 {min}–{max}）", v = a.speedo, min = format!("{:.0}", a.min), max = format!("{:.0}", a.max))),
+        None => format!("{}{}", tr!("读不到"), tr!("（NVIDIA 驱动没有给出这张显卡的数值）")),
+    }
 }
 
 /// A graphics card's link for the report. One generation below the card's with every lane is what a
@@ -2424,6 +2442,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         }
         if let Some(b) = g.mem_bus {
             line(&tr!("显存位宽"), &tr!("{n} 位", n = b));
+        }
+        if g.vendor == "NVIDIA" {
+            line(&tr!("体质分（ASIC Quality）"), &asic_text(g.asic.as_ref()));
         }
         if let Some(n) = &g.nv {
             line("VBIOS", &n.vbios);
