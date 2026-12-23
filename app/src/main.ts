@@ -4696,7 +4696,7 @@ type AmdLive = {
   mem_temp: number | null; mem_shared: number | null;
 };
 type GpuEngines = { name: string; usage: number; engines: [string, number][]; dedicated_used: number; npu: boolean };
-type SysCounts = { processes: number; threads: number; handles: number; context_switches: number; system_calls: number; queue: number; uptime: string };
+type SysCounts = { processes: number | null; threads: number | null; handles: number | null; context_switches: number | null; system_calls: number | null; uptime: string };
 type Proc = {
   pid: number; parent: number; name: string; path: string; cpu: number; kernel: number; memory: number; commit: number; working_set: number;
   io_read: number; io_write: number; threads: number; handles: number; session: number;
@@ -5541,15 +5541,14 @@ function monCpu(s: Snapshot) {
   const dpcHigh = r("cpu_dpc") + r("cpu_int") > 5;
   // without the counters these are missing, not 0
   const of = (k: string) => rd(k)?.value;
-  const cnt = (x: number) => (s.no_counters ? "—" : fx(x));
   let h = `${countersNote(s)}<div class="metrics">
     ${metric(t("总占用"), `${fx(of("cpu_total"), 1)}%`, pctBar(r("cpu_total")) + (rd("cpu_util") ? `<div class="meta">${esc(t("任务管理器口径 {v}%", { v: fx(r("cpu_util"), 1) }))}</div>` : ""))}
     ${metric(t("内核态"), `${fx(of("cpu_kernel"), 1)}%`, `<div class="meta">${esc(t("系统和驱动用掉的"))}</div>`)}
     ${metric(t("用户态"), `${fx(of("cpu_user"), 1)}%`, `<div class="meta">${esc(t("普通程序用掉的"))}</div>`)}
     ${metric(t("中断 + DPC"), `${rd("cpu_int") && rd("cpu_dpc") ? fx(r("cpu_int") + r("cpu_dpc"), 2) : "—"}%`, `<div class="meta">${dpcHigh ? `<span class="warn-text">${esc(t("偏高：可能有驱动拖慢系统"))}</span>` : esc(t("驱动处理硬件信号的时间"))}</div>`)}
-    ${metric(t("线程切换"), `${cnt(s.sys.context_switches)}/s`)}
-    ${metric(t("系统调用"), `${cnt(s.sys.system_calls)}/s`)}
-    ${metric(t("进程 / 线程 / 句柄"), `${cnt(s.sys.processes)} / ${cnt(s.sys.threads)} / ${cnt(s.sys.handles)}`)}
+    ${metric(t("线程切换"), `${fx(s.sys.context_switches)}/s`)}
+    ${metric(t("系统调用"), `${fx(s.sys.system_calls)}/s`)}
+    ${metric(t("进程 / 线程 / 句柄"), `${fx(s.sys.processes)} / ${fx(s.sys.threads)} / ${fx(s.sys.handles)}`)}
     ${metric(t("已开机"), esc(s.sys.uptime))}
   </div>`;
   const ct = rd("cpu_temp") ?? rd("cpu_tctl"), cm = rd("cpu_t_max"), cp = rd("cpu_pwr"), cv = rd("cpu_vid"), cl = rd("cpu_lim");

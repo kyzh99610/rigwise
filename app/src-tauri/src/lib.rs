@@ -2042,6 +2042,8 @@ pub fn run() {
     // elevation::relaunch_elevated) or RIGWISE_DEBUG_PORT opens a local WebView2 debugging port, so a test tool can drive
     // the elevated window, which Windows keeps out of reach of normal programs. While it is open
     // any local program can control this window, so it is for supervised test runs only.
+    // With RIGWISE_DEBUG_HIDDEN set as well the window stays hidden, off the screen of whoever is
+    // using the PC meanwhile; the page and its scans run all the same.
     #[allow(unused_mut)]
     let mut context = tauri::generate_context!();
     #[cfg(debug_assertions)]
@@ -2174,7 +2176,9 @@ pub fn run() {
         .setup(|app| {
             // first: the window stays hidden until it fits the screen
             fit_main_window(app);
-            tray::show(app.handle());
+            if !cfg!(debug_assertions) || std::env::var_os("RIGWISE_DEBUG_HIDDEN").is_none() {
+                tray::show(app.handle());
+            }
             tray::create(app.handle())?;
             instance::listen(app.handle());
             // the installer asks a running RigWise to quit before it replaces it
