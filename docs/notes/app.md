@@ -22,8 +22,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - When GitHub answers that the release page doesn't exist (404), that is an error on the page, not “already the newest version”.
 - What makes a file ours is the account and the signature, not a name (since 2026-12-23): `our_release` takes any repository of the account `kyzh99610`, `installer_name` any `<program>_<version>_x64-setup.exe` (one starting with `RigWise_` first), and the signature must name exactly that file.
   So the program or the repository can be renamed later and copies from this version on still update.
-  GitHub forwards the API address of a renamed repository, but its answer names every file by the new one (seen with twitter/bootstrap, now twbs/bootstrap, 2026-12-23), which copies up to 0.8.27 refuse: they accept only `kyzh99610/rigwise/releases/download/` and `RigWise_<v>_x64-setup.exe`, and can then only point to the release page.
-  Before a rename, wait until most copies run a newer version than 0.8.27.
+  GitHub forwards the API address of a renamed repository, but its answer names every file by the new one (seen with twitter/bootstrap, now twbs/bootstrap, 2026-12-23), which copies up to 0.8.28 refuse: they accept only `kyzh99610/rigwise/releases/download/` and `RigWise_<v>_x64-setup.exe`, and can then only point to the release page.
+  Before a rename, wait until most copies run a newer version than 0.8.28.
 - Unit tests `renamed_release`, `release_signature`; an update to a release with another name is unchecked, since there is none.
 
 ## Single instance (instance.rs)

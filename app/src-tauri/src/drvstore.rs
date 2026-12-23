@@ -1,7 +1,7 @@
 //! The third-party driver packages in Windows' Driver Store, and the ones that can go (the junk
 //! page's old driver packages).
 //!
-//! Read with SetupAPI: 0.2 s, no admin rights. Until 0.8.27 a PowerShell script asked WMI and a DISM
+//! Read with SetupAPI: 0.2 s, no admin rights. Until 0.8.28 a PowerShell script asked WMI and a DISM
 //! session for them, 8–10 s at every elevated start and rescan (13900KS, 191 packages, 2026-12-22),
 //! and left only the newest version of each driver: on that PC it had deleted every package a device
 //! could roll back to (2026-12-18, 43 packages, 8 of them named in a device's roll-back record).

@@ -322,7 +322,7 @@ impl Ctl {
     }
 
     /// Measure the real clocks, which keeps each core busy for some 7 ms at raised priority. Only for
-    /// a page somebody can see, a recording (it has columns for them) or a stress test: until 0.8.27
+    /// a page somebody can see, a recording (it has columns for them) or a stress test: until 0.8.28
     /// it went on while the window was minimized or behind a game, about 60 ms every second on a
     /// 24-core CPU, and a frame at 144 fps lasts 6.9 ms.
     fn probing(&self) -> bool {
