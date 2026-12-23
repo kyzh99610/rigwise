@@ -113,7 +113,16 @@ fn packages() -> Vec<Package> {
 
 /// The INFs devices use ("oem16.inf"), extension INFs too.
 fn in_use() -> HashSet<String> {
-    system::known_devices().into_iter().flat_map(|d| d.infs).collect()
+    used_by(system::known_devices())
+}
+
+/// What `devices` use, and what each would go back to with Device Manager's “Roll Back Driver”
+/// (`KnownDevice.previous`): a package a device registered for that is never offered, whatever its
+/// version. On the 9700X workstation (2026-12-23) the MediaTek Bluetooth adapter runs oem105.inf and
+/// registered oem92.inf, the same version 26.40.3.69 dated four days earlier, which the junk page
+/// offered to delete; afterwards that device couldn't roll back.
+fn used_by(devices: Vec<system::KnownDevice>) -> HashSet<String> {
+    devices.into_iter().flat_map(|d| d.infs.into_iter().chain((!d.previous.is_empty()).then_some(d.previous))).collect()
 }
 
 /// The packages that can go, with their sizes.
@@ -140,6 +149,31 @@ mod tests {
 
     fn names(v: &[Package]) -> Vec<&str> {
         v.iter().map(|p| p.inf.as_str()).collect()
+    }
+
+    /// The 9700X workstation's MediaTek Bluetooth adapter (2026-12-23): it runs oem105.inf and its
+    /// roll-back record names oem92.inf, the same version dated four days earlier, so that one stays.
+    #[test]
+    fn a_registered_roll_back_stays() {
+        let node = r"oem92.inf:f95ead86efa88202:MTKBT_A2_2.NTamd64:26.40.3.69:USB\VID_0489&PID_E13A&MI_00";
+        let bt = system::KnownDevice {
+            id: r"USB\VID_0489&PID_E13A&MI_00\B&26E6BFF2&0&0000".into(),
+            class: "Bluetooth".into(),
+            infs: vec!["oem105.inf".into()],
+            previous: system::previous_driver_inf(node).unwrap_or_default(),
+            ..Default::default()
+        };
+        let used = used_by(vec![bt.clone()]);
+        assert!(used.contains("oem105.inf") && used.contains("oem92.inf"), "{used:?}");
+        let all = vec![p("oem92.inf", "mtkbtfilter.inf", "Bluetooth", "26.40.3.69", "2026-08-24"), p("oem105.inf", "mtkbtfilter.inf", "Bluetooth", "26.40.3.69", "2026-08-28")];
+        assert!(replaced(all, &used).is_empty());
+        // no record (or one Windows couldn't give): only what the device runs counts
+        let used = used_by(vec![system::KnownDevice { previous: String::new(), ..bt }]);
+        assert_eq!(used, HashSet::from(["oem105.inf".to_string()]));
+        for bad in ["", ":abc", "oem92", r"C:\Windows\INF\oem92.inf:x", ".inf:x"] {
+            assert_eq!(system::previous_driver_inf(bad), None, "{bad}");
+        }
+        assert_eq!(system::previous_driver_inf("OEM7.INF:1:a:1.0:x").as_deref(), Some("oem7.inf"));
     }
 
     /// The 13900KS's Bluetooth packages of 2026-12-18 (several suites bring the same one): the one in
@@ -190,6 +224,9 @@ mod tests {
         let t = std::time::Instant::now();
         let (all, used) = (packages(), in_use());
         println!("{} packages, {} INFs in use, {:?}", all.len(), used.len(), t.elapsed());
+        for d in system::known_devices().into_iter().filter(|d| !d.previous.is_empty()) {
+            println!("roll back: {} ({}) runs {:?}, before {}", d.name, d.class, d.infs.first(), d.previous);
+        }
         assert_eq!(all.len(), oem_infs().len(), "every INF has a readable package");
         let old = old().unwrap();
         println!("{} could go, {}; {:?} in all", old.len(), util::fmt_size(old.iter().map(|p| p.size).sum()), t.elapsed());
