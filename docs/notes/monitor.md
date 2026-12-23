@@ -34,7 +34,9 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - `window_state` asks Win32 directly whether the window is on screen, and takes it as covered when none of 25 points spread over it belongs to it (`live_window_states`: 19 windows of the 13900KS's desktop came out in their real order).
 - The PDH counters `\System` and `\Process(_Total)` make Windows list every process and thread at each read, so context switches, system calls and the processor queue are read only while somebody looks, records or shares; process, thread and handle counts come from GetPerformanceInfo.
 - `live_sampler_cost` (13900KS, elevated, unoptimised test build, about 600 processes, 2026-12-23): 7.0 ms per background sample (18.8 before) and 15.6 ms with the page open (20.3 before); the whole debug app in the background takes 6.2 ms of CPU a second.
-- Not checked with this: AMD PCs, laptops, several screens, full-screen exclusive games.
+- On the 5980HX laptop (elevated, unoptimised test build, about 300 processes, 2026-12-23): 3.9–4.7 ms per background sample (0.8.28: 18.8) and 19.5–20.3 ms with the page open (0.8.28: 25.0).
+- The monitor page's window there: hidden or minimized, no clock probe and no ADLX; part of it visible, both; covered, no probe, but ADLX still reads both graphics cards every second, because only `page()` decides that, not `covered`.
+- Not checked with this: several screens, full-screen exclusive games, and whether a laptop's graphics card really goes to sleep (D3) with RigWise in the background (HWiNFO kept the RX 6800M awake).
 - Live monitor: a counter that gave nothing is no reading, not 0 (`push` drops NaN);
   with Windows' performance counters broken (`Snapshot.no_counters`) CPU load and memory come from GetSystemTimes / GlobalMemoryStatusEx and the page says `lodctr /R`;
   the adapter list is read again when the GPU counters' LUIDs change (`adapter_diff`), else a card read 0 % after a driver install.

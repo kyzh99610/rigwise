@@ -2092,6 +2092,14 @@ pub fn run() {
     // using the PC meanwhile; the page and its scans run all the same.
     #[allow(unused_mut)]
     let mut context = tauri::generate_context!();
+    // Even a hidden window takes the keyboard focus when it is made, and then swallows what the
+    // person at the PC types.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("RIGWISE_DEBUG_HIDDEN").is_some() {
+        for w in context.config_mut().app.windows.iter_mut() {
+            w.focus = false;
+        }
+    }
     #[cfg(debug_assertions)]
     if let Some(port) = std::env::args()
         .find_map(|a| a.strip_prefix("--debug-port=").and_then(|p| p.parse::<u16>().ok()))
