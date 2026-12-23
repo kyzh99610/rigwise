@@ -158,9 +158,15 @@ fn ask_before_quit(app: &AppHandle) -> bool {
     app.emit("quit-asked", QuitAsked { job, scan: defender::stage() }).is_ok()
 }
 
-/// The answer to `quit-asked`: quit although the job isn't done.
+/// The answer to `quit-asked`: quit although the job isn't done. `seen`: the stage of Defender's scan that the
+/// question was written for. When the scan itself has begun since, quitting means something else, so the
+/// window asks again.
 #[tauri::command]
-fn quit_now(app: AppHandle) {
+fn quit_now(app: AppHandle, seen: String) {
+    let stage = defender::stage();
+    if !stage.is_empty() && stage != seen && ask_before_quit(&app) {
+        return;
+    }
     util::log("quit while a job was running, as the user chose");
     app.exit(0);
 }

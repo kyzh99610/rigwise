@@ -164,12 +164,16 @@ type DefenderInfo = {
 type Threat = { name: string; severity: number; status: number; handled: boolean; todo: string[]; places: string[]; more_places: number; known_before: boolean };
 type SafetyScan = {
   kind: "quick" | "full" | "offline"; outcome: "clean" | "found" | "stopped" | "failed" | "unsure"; reason: string; code: string; started_ms: number; ended_ms: number;
-  signature_version: string; signature_ms: number | null; update_failed: string; threats: Threat[]; more_threats: number; partial: boolean; leftover: boolean; excluded: number; allows: boolean;
+  signature_version: string; signature_ms: number | null; update_failed: string; threats: Threat[]; more_threats: number; partial: boolean; leftover: boolean;
+  /** all of them, the list may be cut: found by this scan (of these: not dealt with / let pass / only written down), and open from before */
+  counts: { new: number; open: number; allowed: number; logged: number; old: number };
+  /** what Defender's settings kept the scan from looking at or from saying */
+  blind: { unread: boolean; excluded: number; allows: boolean; no_usb: boolean; no_network: boolean };
 };
 type OfflineCheck = { ok: boolean; blockers: string[] };
 type Safety = {
   checked_ms: number; verdict: "protected" | "other" | "off" | "unknown"; why: string; products: AvProduct[]; centre_error: string; defender: DefenderInfo | null; defender_error: string;
-  can_scan: boolean; open_threats: string[] | null; limits: { excluded: string[]; allows: boolean } | null; admin: boolean;
+  can_scan: boolean; open_threats: string[] | null; limits: { excluded: string[]; allowed: number; levels: string[] } | null; admin: boolean;
   scanning: { kind: string; started_ms: number; record: number | null } | null; last: SafetyScan | null;
 };
 type SpDrive = { root: string; label: string; fs: string; total: number; free: number; system: boolean };
@@ -2086,7 +2090,7 @@ async function safetyScan(kind: "quick" | "full") {
   if (refuseWhileBusy()) return;
   if (!S.settings?.defender_confirmed) {
     const first = kind === "full"
-      ? t("Windows 自带的 Microsoft Defender 会先从微软更新病毒库，再检查这台电脑上的所有文件，可能要几小时。期间可以正常用电脑，随时能停止。")
+      ? t("Windows 自带的 Microsoft Defender 会先从微软更新病毒库，再检查这台电脑硬盘里的所有文件，可能要几小时。期间可以正常用电脑，随时能停止。")
       : t("Windows 自带的 Microsoft Defender 会先从微软更新病毒库，再检查病毒最常藏身的地方，通常几分钟。期间可以正常用电脑，随时能停止。");
     const r = await modal({
       title: what,
@@ -2102,11 +2106,11 @@ async function safetyScan(kind: "quick" | "full") {
   try {
     const r = await invoke<SafetyScan>("safety_scan", { kind, confirmed: true });
     if (S.safe) S.safe.last = r; // the state is read again below; until then an older "no threats" must not stand there
-    if (r.outcome === "clean") toast(t("这次没发现威胁"), "ok");
+    if (r.outcome === "clean") toast(t("这次没发现威胁"), scanLimited(r) ? "" : "ok");
     else if (r.outcome === "stopped") toast(t("扫描已停止"));
-    else if (r.outcome === "found") toast(r.more_threats || r.threats.some((x) => !x.known_before) ? t("Defender 有发现，详情见“安全体检”页")
-      : t("这次没有新发现，但以前发现的 {n} 个威胁还没处理完", { n: count(r.threats.length) }), "bad");
-    else toast(t("这次没扫成，原因见“安全体检”页"), "bad");
+    else if (r.outcome === "found") toast(r.counts.new ? t("Defender 有发现，详情见“安全体检”页")
+      : t("这次没有新发现，但以前发现的 {n} 个威胁还没处理完", { n: count(r.counts.old) }), "bad");
+    else toast(t("这次没有得到扫描结果，原因见“安全体检”页"), "bad");
   } catch (e) {
     handleErr(e, what);
   } finally {
@@ -3800,11 +3804,11 @@ function safetyStateHtml(s: Safety) {
   // Defender's own dates only say something while Defender is the antivirus
   const rows = [
     d && s.verdict !== "other" ? kv(t("实时防护"), d.realtime == null ? t("没查到") : d.realtime ? t("已开启") : t("已关闭")) : "",
-    d && s.verdict !== "other" ? kv(t("病毒库"), d.signature_ms ? `${d.signature_version} · ${whenText(d.signature_ms)}` : d.signature_version || t("没查到")) : "",
+    d && s.verdict !== "other" ? kv(t("病毒库"), d.signature_ms ? `${d.signature_version} · ${t("制作于 {time}", { time: whenText(d.signature_ms) })}` : d.signature_version || t("没查到")) : "",
     d && s.verdict !== "other" ? kv(t("上次快速扫描"), when(d.quick_ms, d.quick_end)) : "",
     d && s.verdict !== "other" ? kv(t("上次全盘扫描"), when(d.full_ms, d.full_end)) : "",
     d && s.verdict !== "other" ? kv(t("没处理完的威胁"), s.open_threats ? String(s.open_threats.length) : unread) : "",
-    d && s.verdict !== "other" ? kv(t("扫描时不检查的地方"), !s.limits ? unread : s.limits.excluded.length ? t("{n} 项", { n: count(s.limits.excluded.length) }) : t("没有排除")) : "",
+    d && s.verdict !== "other" ? kv(t("设置里排除的地方"), !s.limits ? unread : s.limits.excluded.length ? t("{n} 项", { n: count(s.limits.excluded.length) }) : t("没有排除")) : "",
     s.products.length ? kv(t("装着的杀毒软件"), s.products.map((p) => paren(avName(p), t(AV_STATE[p.state]))).join(t("、"))) : "",
   ].join("");
   const page = s.why === "realtime_off" ? "settings" : s.verdict === "other" || s.why === "other_off" ? "providers" : "threat";
@@ -3816,17 +3820,27 @@ function safetyStateHtml(s: Safety) {
       <button class="btn" data-act="safety-load" ${S.safeLoading ? "disabled" : ""}>${S.safeLoading ? `<i class="spin"></i> ${esc(t("正在检查…"))}` : esc(t("重新检查"))}</button><span class="grow"></span>${checkedAt(s.checked_ms, S.safeLoading)}</div></div>`;
 }
 
+/** Severities as Defender's settings name them. */
+const THREAT_LEVELS: Record<string, string> = { Severe: tk("严重"), High: tk("高"), Moderate: tk("中"), Low: tk("低"), Unknown: tk("未知") };
+
 /** Settings that make Defender look away, in blue: the user may have made them on purpose, but malware makes them, too. */
 function safetyLimitsHtml(s: Safety) {
   const l = s.limits;
-  if (!l || s.verdict === "other" || (!l.excluded.length && !l.allows)) return "";
-  const list = l.excluded.slice(0, 5).join(t("、")) + (l.excluded.length > 5 ? " …" : "");
-  const text = [
-    l.excluded.length ? t("Defender 的设置里排除了 {n} 项，扫描时不检查：{list}。", { n: count(l.excluded.length), list }) : "",
-    l.allows ? t("Defender 的设置里有“允许”规则：查到对应的威胁会放行，也可能不报出来。") : "",
-    t("不是你自己设的，就到 Windows 安全中心里删掉：有些病毒会偷偷改这里。"),
-  ].filter(Boolean).join(" ");
-  return `<div class="note info err-note"><span class="grow">${esc(text)}</span>${securityButton("settings")}</div>`;
+  if (!l || s.verdict === "other") return "";
+  const note = (text: string, button: string) => `<div class="note info err-note"><span class="grow">${text}</span>${button}</div>`;
+  let h = "";
+  if (l.excluded.length) {
+    const list = l.excluded.slice(0, 5).join(t("、")) + (l.excluded.length > 5 ? " …" : "");
+    h += note(esc(`${t("Defender 的设置里排除了 {n} 项，扫描时不检查：{list}。", { n: count(l.excluded.length), list })} ${t("不是你自己设的，就到 Windows 安全中心里删掉：有些病毒会偷偷改这里。")}`), securityButton("settings"));
+  }
+  if (l.allowed)
+    h += note(esc(t("有 {n} 个威胁在 Defender 里被设成了“允许”：再查到也会放行，可能也不报出来。不是你自己允许的，就在 Windows 安全中心的“允许的威胁”里取消。", { n: count(l.allowed) })), securityButton("threat"));
+  if (l.levels.length) {
+    const back = `Remove-MpPreference ${l.levels.map((x) => `-${x}ThreatDefaultAction`).join(" ")}`;
+    h += note(`${esc(t("Defender 被设成了对这些级别的威胁只放行、不处理：{levels}。查到了可能也不报出来。Windows 安全中心里看不到这个设置。不是你自己设的，就用管理员身份打开 PowerShell，运行这条命令改回默认：", { levels: l.levels.map((x) => t(THREAT_LEVELS[x] ?? x)).join(t("、")) }))} <code>${esc(back)}</code>`,
+      `<button class="btn" data-act="copy" data-text="${esc(back)}">${esc(t("复制"))}</button>`);
+  }
+  return h;
 }
 
 const SCAN_KIND: Record<SafetyScan["kind"], string> = { quick: tk("快速扫描"), full: tk("全盘扫描"), offline: tk("离线扫描") };
@@ -3839,21 +3853,31 @@ function scanFailText(r: SafetyScan) {
     case "service": return t("Defender 的服务没有在运行。请打开 Windows 安全中心看看。");
     case "error": return t("Defender 扫到一半出错了（{code}）。可以再扫一次。", { code });
     case "records": return t("读不到 Defender 的记录（{code}），没法确认扫描的结果。请在“保护历史记录”里看。", { code });
+    case "records_before": return t("读不到 Defender 的记录（{code}），扫完也没法确认结果，所以没有开始。过几分钟再试一次。", { code });
     case "no_end": return t("Defender 的记录里没有写“扫完了”，不能确定它有没有扫完。可以再扫一次。");
     case "exit": return t("Defender 扫完了，但说还有东西没处理好（{code}），记录里又没写是什么。请打开“保护历史记录”看看。", { code });
     case "start": return t("Defender 的扫描程序没能启动（{code}）。", { code });
     case "closed_early": return t("机灵在扫描开始之前就被关掉了，这次没有扫描。");
     case "closed_done": return t("扫描时机灵被关掉了，没有核对结果。Defender 后来自己扫完了，有发现会写在“保护历史记录”里。");
-    case "closed": return t("扫描时机灵被关掉了，没有等到结果。现在还查不到 Defender 扫完的记录：它可能还在后台扫，也可能被打断了。");
+    case "closed_cut": return t("扫描时机灵被关掉了，Defender 的记录里也没有写“扫完了”，应该是中途被打断了。可以再扫一次。");
+    case "closed": return t("扫描时机灵被关掉了，没有等到结果。现在还查不到 Defender 扫完的记录：它可能还在后台扫，也可能被打断了。过几分钟点“重新检查”再看。");
     case "offline_error": return t("Windows 没能安排离线扫描（{code}）。", { code });
-    case "offline_none": return t("电脑重启过了，但 Defender 没有留下离线扫描的记录，它可能没有运行。");
+    case "offline_none": return t("电脑重启过了，但没有找到离线扫描运行过的记录，它可能没有运行。可以再试一次。");
+    case "offline_cut": return t("离线扫描没有做完（{code}）。可以再试一次。", { code });
     default: return r.reason;
   }
 }
 
+/** The title of such a scan: it never began, it broke off, or nobody can say how it went. */
+function scanFailTitle(reason: string) {
+  if (["start", "records_before", "closed_early"].includes(reason)) return t("没有开始扫描");
+  if (["records", "no_end", "exit", "closed", "closed_done"].includes(reason)) return t("这次扫描的结果不确定");
+  return t("这次没扫成");
+}
+
 function threatStatus(x: Threat): [string, string] {
   switch (x.status) {
-    case 2: return [t("已清除"), x.handled ? "" : "bad"];
+    case 2: return [t("已清除病毒，文件保留"), x.handled ? "" : "bad"];
     case 3: return [t("已隔离"), x.handled ? "" : "bad"];
     case 4: return [t("已删除"), x.handled ? "" : "bad"];
     case 5: return [t("已放行，没有清除"), "warn"];
@@ -3868,20 +3892,18 @@ const THREAT_TODO: Record<string, string> = {
   full: tk("还要做一次全盘扫描"), restart: tk("重启电脑后才算处理完"), manual: tk("还要你手动处理，步骤在 Windows 安全中心里"), offline: tk("要做离线扫描才能清掉"),
 };
 
+/** No "✔" then: Defender's settings kept something from this scan, or couldn't be read. */
+const scanLimited = (r: SafetyScan) => r.blind.unread || r.blind.excluded > 0 || r.blind.allows;
+
 function safetyResultHtml(r: SafetyScan) {
-  const fresh = r.threats.filter((x) => !x.known_before);
-  const n = fresh.length + r.more_threats;
-  const waits = (x: Threat) => !x.handled && x.status !== 5;
-  const open = fresh.filter(waits).length;
-  const passed = fresh.filter((x) => x.status === 5).length;
-  const limited = r.excluded > 0 || r.allows;
-  const older = r.threats.filter((x) => x.known_before && waits(x)).length;
-  const [cls, title] = r.outcome === "clean" ? (limited ? ["info", t("这次没发现威胁")] : ["ok", t("✔ 这次没发现威胁")])
+  const { new: n, open, allowed: passed, logged, old: older } = r.counts;
+  const [cls, title] = r.outcome === "clean" ? (scanLimited(r) ? ["info", t("这次没发现威胁")] : ["ok", t("✔ 这次没发现威胁")])
     : r.outcome === "stopped" ? ["info", t("扫描停止了，没有查完")]
-    : r.outcome === "unsure" ? ["info", t("离线扫描安排过了，结果请在“保护历史记录”里看")]
-    : r.outcome === "failed" ? ["warn", t("这次没扫成")]
+    : r.reason === "offline_threats" ? ["bad", t("离线扫描查到了 {n} 个威胁", { n: count(n) })]
+    : r.outcome === "unsure" ? ["info", t("这次扫描的结果不确定")]
+    : r.outcome === "failed" ? ["warn", scanFailTitle(r.reason)]
     : !n ? ["bad", t("这次没有新发现，但以前发现的 {n} 个威胁还没处理完", { n: count(older) })]
-    : fresh.length && fresh.every((x) => x.status === 200) ? [older ? "bad" : "warn", t("发现 {n} 个可能不需要的软件，Defender 只记录了，没有处理", { n: count(n) })]
+    : logged === n ? [older ? "bad" : "warn", t("发现 {n} 个可能不需要的软件，Defender 只记录了，没有处理", { n: count(n) })]
     : open ? ["bad", t("发现 {n} 个威胁，还有 {m} 个没处理完", { n: count(n), m: count(open) })]
     : r.leftover ? ["bad", t("发现 {n} 个威胁，Defender 说还有没处理好的", { n: count(n) })]
     : passed ? [older ? "bad" : "warn", t("发现 {n} 个威胁，其中 {m} 个被放行了，没有清除", { n: count(n), m: count(passed) })]
@@ -3890,15 +3912,23 @@ function safetyResultHtml(r: SafetyScan) {
     : r.outcome === "stopped" ? (r.reason === "early" ? t("还没开始扫描就停了，没有检查任何文件。")
       : r.reason === "records" ? t("读不到 Defender 的记录，停下之前有没有发现也不知道。请在“保护历史记录”里看。")
       : t("停下之前没有发现，但还没查到的地方不知道有没有病毒。"))
-    : r.outcome === "unsure" ? t("Windows 不告诉别的软件离线扫描有没有做完。Defender 的记录里没有新发现。")
+    : r.reason === "offline_threats" ? t("Defender 的记录里还没有写它们处理好了没有。请在“保护历史记录”里看。")
+    : r.outcome === "unsure" ? t("查不到离线扫描有没有扫完。Defender 的记录里没有新发现，可以在“保护历史记录”里再看看。")
     : r.partial ? t("这次扫描没有做完，可能还有没查到的。") : "";
   // the title says it already when there is nothing else to report
   const left = older && (n || r.outcome !== "found") ? t("以前发现的 {n} 个威胁也还没处理完。", { n: count(older) }) : "";
-  const ended = r.outcome === "clean" || r.outcome === "found";
-  const blind = [ended && r.excluded ? t("Defender 的设置里排除了 {n} 项，那些没有检查。", { n: count(r.excluded) }) : "", ended && r.allows ? t("设置里有“允许”规则，被放行的威胁可能没有报出来。") : ""];
+  const b = r.blind;
+  const blind = r.outcome !== "clean" && r.outcome !== "found" ? [] : [
+    b.unread ? t("没查到 Defender 的设置里有没有排除项：有的话，那些地方没有检查。") : "",
+    b.excluded ? t("Defender 的设置里排除了 {n} 项，那些没有检查。", { n: count(b.excluded) }) : "",
+    b.allows ? t("设置里有“允许”规则，被放行的威胁可能没有报出来。") : "",
+    b.no_usb && b.no_network ? t("全盘扫描没有检查 U 盘和网络盘，这是 Defender 的默认设置。想查 U 盘，就在 Windows 安全中心的“扫描选项”里选“自定义扫描”。")
+      : b.no_usb ? t("全盘扫描没有检查 U 盘，这是 Defender 的默认设置。想查的话，就在 Windows 安全中心的“扫描选项”里选“自定义扫描”。")
+      : b.no_network ? t("全盘扫描没有检查网络盘，这是 Defender 的默认设置。") : "",
+  ];
   const text = [why, left, ...blind].filter(Boolean).join(" ");
-  const took = r.kind !== "offline" && !r.reason.startsWith("closed") ? t("用时 {time}", { time: fmtElapsed(r.ended_ms - r.started_ms) }) : "";
-  const sig = r.signature_ms ? t("病毒库 {time}", { time: whenText(r.signature_ms) }) : "";
+  const took = r.kind !== "offline" && r.outcome !== "failed" ? t("用时 {time}", { time: fmtElapsed(r.ended_ms - r.started_ms) }) : "";
+  const sig = r.signature_ms ? t("病毒库制作于 {time}", { time: whenText(r.signature_ms) }) : "";
   const upd = !r.update_failed ? "" : r.update_failed === "timeout" ? t("病毒库更新了很久都没做完，扫描用的是原来的病毒库。") : t("这次没能更新病毒库（{code}），扫描用的是原来的病毒库。", { code: r.update_failed });
   const severity: Record<number, string> = { 1: t("低"), 2: t("中"), 4: t("高"), 5: t("严重") };
   const row = (x: Threat) => {
@@ -3914,7 +3944,7 @@ function safetyResultHtml(r: SafetyScan) {
     ${r.threats.length ? `<div class="tbl"><table><tr><th>${esc(t("威胁和位置"))}</th><th>${esc(t("严重程度"))}</th><th>${esc(t("处理结果"))}</th></tr>${r.threats.map(row).join("")}</table></div>
       ${r.more_threats ? `<p class="muted">${esc(t("还有 {n} 个没列出来，都在“保护历史记录”里。", { n: count(r.more_threats) }))}</p>` : ""}
       ${r.threats.some((x) => [2, 3, 4].includes(x.status)) ? `<p class="muted small">${esc(t("觉得是误报，可以在“保护历史记录”里还原被隔离的文件：默认保留 90 天。Defender 直接删掉的还原不了。"))}</p>` : ""}` : ""}
-    ${r.threats.length || ["records", "exit", "closed", "closed_done"].includes(r.reason) || r.kind === "offline" ? `<p>${securityButton("history", t("打开“保护历史记录”"))}</p>` : ""}`;
+    ${r.threats.length || ["records", "exit", "closed", "closed_done", "closed_cut"].includes(r.reason) || r.kind === "offline" ? `<p>${securityButton("history", t("打开“保护历史记录”"))}</p>` : ""}`;
 }
 
 /** 安全体检 (维护): is an antivirus protecting this PC, and scans by Microsoft Defender. */
@@ -3939,7 +3969,7 @@ function pageSafety() {
       ${s.scanning.record == null ? "" : `<div class="meta">${esc(noPercent)}</div>`}</div>${safetyStopButton()}</div>`;
   else if (s.can_scan)
     h += `<div class="panel"><b>${esc(t("用 Microsoft Defender 查病毒"))}</b>
-      <div class="meta">${esc(t("开始体检：更新病毒库，再快速扫描，通常几分钟。全盘扫描：检查所有文件，可能要几小时，随时能停止。离线扫描：马上重启电脑，在进入 Windows 之前检查，大约 15 分钟。"))}</div>
+      <div class="meta">${esc(t("开始体检：更新病毒库，再快速扫描，通常几分钟。全盘扫描：检查硬盘里的所有文件，可能要几小时，随时能停止。离线扫描：马上重启电脑，在进入 Windows 之前检查，大约 15 分钟。"))}</div>
       <div class="toolbar" style="margin:12px 0 0"><button class="btn primary" data-act="safety-scan" data-id="quick" ${busy ? "disabled" : ""}>${esc(t("开始体检"))}</button>
         <button class="btn" data-act="safety-scan" data-id="full" ${busy ? "disabled" : ""}>${esc(t("全盘扫描"))}</button>
         <button class="btn" data-act="safety-offline" ${busy || S.offChecking ? "disabled" : ""}>${S.offChecking ? `<i class="spin"></i> ${esc(t("正在检查…"))}` : esc(t("离线扫描"))}</button>
@@ -6522,7 +6552,7 @@ function goPage(p: Page) {
       extra: t("仍然退出"),
       cancel: "",
     }).finally(() => (quitAsked = false));
-    if (r === "extra") await invoke("quit_now");
+    if (r === "extra") await invoke("quit_now", { seen: e.payload.scan });
   });
   await listen<UpdateStatus>("update", (e) => onUpdate(e.payload));
   // tick the elapsed-time label without re-rendering everything

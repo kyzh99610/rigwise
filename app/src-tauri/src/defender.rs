@@ -26,17 +26,25 @@
 //!   then ends with 2 (0x80508018), but one full scan stopped after 31 s ended with 0, and Defender's
 //!   status called it the last full scan (`FullScanEndTime`): by either of them that PC would have been
 //!   scanned completely. So the event log decides, for those dates too (`how_it_ended`: they lie within
-//!   5 ms of the event 1001 or 1002; without one the page doesn't call the scan complete). A client that is
+//!   16 ms of the event 1001 or 1002; without one the page doesn't call the scan complete). A client that is
 //!   killed ends its scan as well (stop reason 3).
 //! - The scan goes on when the program that started the client has quit: Defender finished it 13 s later
 //!   (event 1001). So quitting RigWise doesn't stop a scan, but nobody checks its result.
 //! - A second quick scan beside a running one ends at once with 2 and 0x8050111C, without an event; the
 //!   scan of a single file goes through beside it.
 //!
-//! On the 7950X3D (2026-12-23, same Defender): a full scan stopped after 20 s ended with 2 and didn't become
-//! the last full scan. A scheduled scan that Defender skips writes 1000 and 1002 within 2 ms (trigger 55,
-//! stop reason 4). Every update of the definitions writes event 5007 (CoreService\WdConfigHash changed),
-//! with or without RigWise: that isn't a setting somebody changed.
+//! On other PCs (2026-12-23, same Defender):
+//! - A full scan stopped after about 20 s became the last full scan on the 7700X and the 8700G, but not on
+//!   the 7950X3D and the G513QY.
+//! - A scheduled scan that Defender skips writes 1000 and 1002 within 2 ms (trigger 55, stop reason 4).
+//!   Every update of the definitions writes event 5007 (CoreService\WdConfigHash changed), with or without
+//!   RigWise: that isn't a setting somebody changed.
+//! - `AntivirusSignatureLastUpdated` is when Microsoft made the definitions; Windows Security's "last
+//!   update" is when this PC got them (7 hours later on the 8700G).
+//! - An offline scan (a quick one, 5.5 minutes on the G513QY) writes 2030 when it is arranged and nothing at
+//!   its end, neither an event nor the date of the last quick scan. What it leaves is read by
+//!   `offline_log`. The 7700X crashed (0x7E in Ntfs.sys, cause unknown) while it went down for its offline
+//!   scan, came straight back to Windows, and had neither the log nor `LastOfflineScan`.
 
 use std::collections::HashSet;
 use std::io::Read;
@@ -287,9 +295,16 @@ pub struct Limits {
     /// files, folders and file types that no scan looks at (Microsoft: exclusions of processes concern the
     /// real-time protection only, so those aren't here)
     pub excluded: Vec<String>,
-    /// finds are let pass: a default action, or the one for a certain threat, is Allow, NoAction or None.
-    /// Microsoft: Allow "suppresses ongoing detection events", so a scan may not even report them
-    pub allows: bool,
+    /// how many threats the user, or a program, told Defender to let pass: their own action is Allow, NoAction
+    /// or None. Windows Security lists them under its allowed threats. Microsoft: Allow "suppresses ongoing
+    /// detection events", so a scan may not even report them
+    pub allowed: u32,
+    /// the same for every find of a severity ("Severe", "High" …). Windows Security doesn't show this
+    pub levels: Vec<String>,
+    /// a full scan leaves out USB sticks and memory cards / other computers' drives. Windows' default on the
+    /// 13900KS, although Set-MpPreference's page says that they are scanned when nothing is set
+    pub no_usb: bool,
+    pub no_network: bool,
 }
 
 impl Limits {
@@ -301,9 +316,16 @@ impl Limits {
             return Err(hidden.clone());
         }
         let kinds = kinds.iter().map(|k| format!("*.{}", k.trim_start_matches(['*', '.'])));
-        let mut actions = list("ThreatIDDefaultAction_Actions");
-        actions.extend(["Unknown", "Low", "Moderate", "High", "Severe"].iter().map(|s| var_str(r.get(&format!("{s}ThreatDefaultAction")))));
-        Ok(Limits { excluded: paths.iter().cloned().chain(kinds).collect(), allows: actions.iter().any(|a| matches!(a.as_str(), "6" | "9" | "11")) })
+        let passes = |action: &str| matches!(action, "6" | "9" | "11"); // Allow, NoAction, None
+        let levels = ["Severe", "High", "Moderate", "Low", "Unknown"].into_iter().filter(|s| passes(&var_str(r.get(&format!("{s}ThreatDefaultAction")))));
+        let left_out = |k: &str| var_str(r.get(k)) != "false"; // also when it isn't said
+        Ok(Limits {
+            excluded: paths.iter().cloned().chain(kinds).collect(),
+            allowed: list("ThreatIDDefaultAction_Actions").iter().filter(|a| passes(a)).count() as u32,
+            levels: levels.map(String::from).collect(),
+            no_usb: left_out("DisableRemovableDriveScanning"),
+            no_network: left_out("DisableScanningMappedNetworkDrivesForFullScan"),
+        })
     }
 }
 
@@ -351,6 +373,9 @@ fn decide(centre: &Result<Centre, String>, d: &Result<Defender, String>) -> (Ver
         return (Verdict::Other, why);
     }
     // from here on nobody is known to guard this PC
+    if d.is_err() && c.products.iter().any(|p| p.defender && matches!(p.state.as_str(), "on" | "unknown")) {
+        return (Verdict::Unknown, "no_defender"); // Windows may well mean Defender, which gives no answer
+    }
     if others().any(|p| p.state == "unknown") {
         return (Verdict::Unknown, "unknown_state");
     }
@@ -364,7 +389,6 @@ fn decide(centre: &Result<Centre, String>, d: &Result<Defender, String>) -> (Ver
         Ok(d) if d.says_off() => (Verdict::Off, if d.can_scan() { "realtime_off" } else if other_off { "other_off" } else { "defender_off" }),
         Ok(d) if d.second_fiddle() => (Verdict::Off, if other_off { "other_off" } else { "passive" }),
         Ok(_) => (Verdict::Unknown, "mode"), // a mode or a flag nobody has seen yet
-        Err(_) if c.products.iter().any(|p| p.defender && matches!(p.state.as_str(), "on" | "unknown")) => (Verdict::Unknown, "no_defender"),
         Err(_) if c.health == Some(HEALTH_POOR) => (Verdict::Off, if other_off { "other_off" } else { "defender_off" }),
         Err(_) => (Verdict::Unknown, "no_defender"),
     }
@@ -382,10 +406,11 @@ pub struct Status {
     pub defender: Option<Defender>,
     pub defender_error: String,
     pub can_scan: bool,
-    /// names of threats Defender knows of and hasn't dealt with; None = couldn't be read (Defender hides
-    /// its history from programs without administrator rights)
+    /// names of threats Defender knows of and hasn't dealt with; None = couldn't be read, or there was
+    /// nothing in the answer to a program without administrator rights: such a program could read them on
+    /// the 8700G, but Microsoft doesn't say that it always can
     pub open_threats: Option<Vec<String>>,
-    /// None = couldn't be read (administrators only, too)
+    /// None = couldn't be read (Defender shows its exclusions to administrators only)
     pub limits: Option<Limits>,
     pub admin: bool,
     /// a scan by this RigWise that runs now
@@ -396,7 +421,7 @@ pub struct Status {
 fn read_status() -> Status {
     let (c, d) = (ask(centre), ask(defender_status));
     let admin = util::is_admin();
-    let open = admin.then(|| ask(read_history));
+    let open = ask(read_history);
     let limits = admin.then(|| ask(read_limits));
     let (c, mut d) = (c.within(ANSWER_SECS), d.within(ANSWER_SECS));
     if let Ok(d) = &mut d {
@@ -405,7 +430,7 @@ fn read_status() -> Status {
         (d.quick_end, d.full_end) = (how_it_ended(&ends, "1", quick).into(), how_it_ended(&ends, "2", full).into());
     }
     let (verdict, why) = decide(&c, &d);
-    let open_threats = open.and_then(|a| a.within(ANSWER_SECS).ok()).map(|(all, known)| known.into_iter().filter(|k| k.open(&all)).map(|k| k.name).collect());
+    let open_threats = open.within(ANSWER_SECS).ok().map(|(all, known)| known.into_iter().filter(|k| k.open(&all)).map(|k| k.name).collect::<Vec<_>>());
     Status {
         checked_ms: now_ms(),
         verdict,
@@ -417,7 +442,7 @@ fn read_status() -> Status {
         products: c.map(|c| c.products).unwrap_or_default(),
         defender_error: d.as_ref().err().cloned().unwrap_or_default(),
         defender: d.ok(),
-        open_threats,
+        open_threats: open_threats.filter(|l| admin || !l.is_empty()),
         limits: limits.and_then(|a| a.within(ANSWER_SECS).ok()),
         admin,
         scanning: None,
@@ -794,17 +819,30 @@ enum End {
 const HR_BUSY: &str = "0x8050111C"; // another quick or full scan runs
 const HR_SERVICE: &str = "0x800106BA"; // Defender's service is off
 
-/// How many threats the records hold after a scan: new ones, and old ones that nobody has dealt with.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Finds {
-    new: usize,
-    old: usize,
+/// How many threats the records hold after a scan. The list itself is cut after MAX_THREATS.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Counts {
+    /// found by this scan …
+    pub new: u32,
+    /// … of these: not dealt with, let pass, and only written down (those are among the first as well)
+    pub open: u32,
+    pub allowed: u32,
+    pub logged: u32,
+    /// known before it, and nobody has dealt with them
+    pub old: u32,
 }
 
-impl Finds {
-    fn of(list: &[Threat]) -> Finds {
-        let old = list.iter().filter(|t| t.known_before).count();
-        Finds { new: list.len() - old, old }
+impl Counts {
+    fn of(list: &[Threat]) -> Counts {
+        let n = |f: &dyn Fn(&Threat) -> bool| list.iter().filter(|t| f(t)).count() as u32;
+        Counts {
+            new: n(&|t| !t.known_before),
+            open: n(&|t| !t.known_before && !t.handled && t.status != ALLOWED),
+            allowed: n(&|t| !t.known_before && t.status == ALLOWED),
+            logged: n(&|t| !t.known_before && t.status == LOGGED),
+            old: n(&|t| t.known_before),
+        }
     }
 }
 
@@ -812,7 +850,7 @@ impl Finds {
 /// failed. Anything new that Defender recorded counts first, whatever became of the scan. An old threat
 /// doesn't hide that the scan never ran. "clean" needs all three: exit code 0, a scan that finished,
 /// and nothing in the records, new or old.
-fn judge(exit: Option<i32>, end: End, hr: &str, asked_to_stop: bool, found: Result<Finds, ()>) -> (&'static str, &'static str) {
+fn judge(exit: Option<i32>, end: End, hr: &str, asked_to_stop: bool, found: Result<Counts, ()>) -> (&'static str, &'static str) {
     match found {
         Ok(f) if f.new > 0 => ("found", ""),
         _ if hr.eq_ignore_ascii_case(HR_BUSY) => ("failed", "busy"),
@@ -860,13 +898,45 @@ pub struct ScanResult {
     pub update_failed: String,
     pub threats: Vec<Threat>,
     pub more_threats: u32,
+    pub counts: Counts,
     /// something was found, but the scan didn't get to its end
     pub partial: bool,
     /// MpCmdRun says that something is left to do, and none of the finds says what
     pub leftover: bool,
-    /// `Limits` as they were for this scan
+    pub blind: Blind,
+}
+
+/// What Defender's settings kept this scan from looking at, or from saying (`Limits` at its start).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Blind {
+    /// the settings couldn't be read
+    pub unread: bool,
+    /// so many places and file types
     pub excluded: u32,
+    /// finds are let pass, and may not have been reported
     pub allows: bool,
+    /// a full scan without USB sticks / without other computers' drives
+    pub no_usb: bool,
+    pub no_network: bool,
+}
+
+impl Blind {
+    fn of(kind: &str, limits: Result<Limits, String>) -> Blind {
+        match limits {
+            Ok(l) => Blind {
+                unread: false,
+                excluded: l.excluded.len() as u32,
+                allows: l.allowed > 0 || !l.levels.is_empty(),
+                no_usb: kind == "full" && l.no_usb,
+                no_network: kind == "full" && l.no_network,
+            },
+            Err(e) => {
+                log(&format!("Defender's exclusions weren't read: {e}"));
+                Blind { unread: true, ..Default::default() }
+            }
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -891,6 +961,9 @@ struct Offline {
     seen: Vec<String>,
     signature_version: String,
     signature_ms: Option<i64>,
+    blind: Blind,
+    /// the traces of the offline scan before this one
+    mark: OfflineMark,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -901,7 +974,7 @@ struct Store {
     offline: Option<Offline>,
 }
 
-/// The same as the file, for a run whose private folder couldn't be secured.
+/// Set only while the file can't hold it: no secured private folder, or writing it failed.
 static MEMORY: Mutex<Option<Store>> = Mutex::new(None);
 
 fn store_file() -> Option<PathBuf> {
@@ -916,36 +989,44 @@ fn load_store() -> Store {
 }
 
 fn save_store(s: &Store) {
-    *MEMORY.lock().unwrap_or_else(|e| e.into_inner()) = Some(s.clone());
-    let Some(p) = store_file() else { return };
-    let r = serde_json::to_string_pretty(s).map_err(|e| e.to_string()).and_then(|t| util::write_atomic(&p, t).map_err(|e| e.to_string()));
-    if let Err(e) = r {
+    let write = |p: PathBuf| serde_json::to_string_pretty(s).map_err(|e| e.to_string()).and_then(|t| util::write_atomic(&p, t).map_err(|e| e.to_string()));
+    let saved = store_file().map(write);
+    if let Some(Err(e)) = &saved {
         log(&format!("the scan result wasn't saved: {e}"));
     }
+    *MEMORY.lock().unwrap_or_else(|e| e.into_inner()) = if saved == Some(Ok(())) { None } else { Some(s.clone()) };
 }
 
 /// What earlier runs left open: a scan whose RigWise was closed has no result, and an offline scan is
 /// looked up after its restart.
 fn settle(mut s: Store) -> Store {
     let before = s.clone();
+    let restarted = s.running.as_ref().is_some_and(|r| boot_ms() > r.started_ms);
     if let Some(r) = s.running.clone()
         && !scanning()
-        && (r.pid == std::process::id() || !crate::ring0::process_alive(r.pid))
+        // after a restart another program may have the number of the RigWise that ran it
+        && (restarted || r.pid == std::process::id() || !crate::ring0::process_alive(r.pid))
     {
         // Defender goes on by itself: its log may know the end now, or the next time somebody looks
-        let end = r.record.map(|base| events_after(base).map(|e| end_of_scan(&e, params(&r.kind)).0).unwrap_or(End::Missing));
-        if end != Some(End::Missing) || boot_ms() > r.started_ms || now_ms() - r.started_ms > 24 * 3_600_000 {
+        let end = r.record.map(|base| events_after(base).map(|e| end_of_scan(&e, params(&r.kind)).0));
+        let old = now_ms() - r.started_ms > 24 * 3_600_000;
+        let over = match &end {
+            Some(Ok(End::Missing)) => restarted || old,
+            Some(Err(_)) => false, // the log couldn't be read
+            _ => true,
+        };
+        if over || old {
             s.running = None;
         }
         if s.last.as_ref().is_none_or(|l| l.started_ms <= r.started_ms) {
-            s.last = Some(closed(&r, end));
+            s.last = Some(closed(&r, end.map(|e| e.unwrap_or(End::Missing)), over));
         }
     }
     if let Some(o) = s.offline.clone()
         && boot_ms() > o.asked_ms
         && let (Ok(events), Ok(h)) = (events_after(o.record), history())
     {
-        let r = offline_result(&o, &events, &h);
+        let r = offline_result(&o, &events, &h, offline_log(), &last_offline_scan());
         if r.reason == "offline_error" || uptime_ms() > OFFLINE_LOOK_MS {
             s.offline = None;
         }
@@ -962,11 +1043,12 @@ fn settle(mut s: Store) -> Store {
 const OFFLINE_LOOK_MS: i64 = 10 * 60_000;
 
 /// RigWise was closed during this scan. `end`: what Defender's log says about it since; None = the scan
-/// itself hadn't begun.
-fn closed(r: &Running, end: Option<End>) -> ScanResult {
+/// itself hadn't begun. `over`: it can't be going on any more.
+fn closed(r: &Running, end: Option<End>, over: bool) -> ScanResult {
     let reason = match end {
         None => "closed_early",
         Some(End::Finished) => "closed_done",
+        Some(_) if over => "closed_cut",
         Some(_) => "closed",
     };
     ScanResult { kind: r.kind.clone(), outcome: "failed".into(), reason: reason.into(), started_ms: r.started_ms, ended_ms: r.started_ms, ..Default::default() }
@@ -980,37 +1062,115 @@ fn boot_ms() -> i64 {
     now_ms() - uptime_ms()
 }
 
-/// Defender's log says that the offline scan was arranged (2030) or not (2031), and its history what
-/// was found. Whether the scan ran to its end stands nowhere a program can read, so without a find it
-/// is "unsure", never "clean".
-fn offline_result(o: &Offline, events: &[Event], h: &History) -> ScanResult {
-    let threats = found(&o.seen.iter().cloned().collect(), h, events);
-    let failed = events.iter().find(|e| e.id == 2031);
-    let (outcome, reason) = if Finds::of(&threats).new > 0 {
-        ("found", "")
-    } else if failed.is_some() {
-        ("failed", "offline_error")
-    } else if events.iter().any(|e| e.id == 2030) {
-        ("unsure", "offline")
-    } else {
-        ("failed", "offline_none")
+/// What an offline scan leaves behind. Microsoft documents neither; read on two PCs that had one arranged
+/// on 2026-12-23: the G513QY's ran to its end, the 7700X's never ran. The times in there are the recovery
+/// environment's (an hour off on the G513QY), so they are only compared with their old values.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+struct OfflineMark {
+    /// the first line of the newest run in its log
+    run: String,
+    /// `LastOfflineScan`, written at the end of a scan (`OfflineScanRun` isn't of use: it stayed 0 on both)
+    scan: String,
+}
+
+/// The offline scan's own log. Only SYSTEM and administrators can change it. None = there is none.
+fn offline_log() -> Result<Option<String>, String> {
+    let p = Path::new(&util::windir()).join(r"Microsoft Antimalware\Support\msssWrapper.log");
+    let bytes = match std::fs::File::open(&p).and_then(|f| {
+        let mut b = vec![];
+        f.take(32 << 20).read_to_end(&mut b).map(|_| b)
+    }) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
     };
-    ScanResult {
+    Ok(Some(match bytes.as_slice() {
+        [0xFF, 0xFE, rest @ ..] => String::from_utf16_lossy(&rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()),
+        b => util::decode(b),
+    }))
+}
+
+fn last_offline_scan() -> String {
+    let key = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Microsoft\Windows Defender\Scan");
+    key.and_then(|k| k.get_raw_value("LastOfflineScan")).map(|v| v.bytes.iter().map(|b| format!("{b:02X}")).collect()).unwrap_or_default()
+}
+
+/// The newest run in that log.
+#[derive(Debug, Default, PartialEq)]
+struct OfflineRun {
+    /// its first line: the date and time, thread and process, so every run has another one
+    start: String,
+    /// "Offline scan completed with 0x…"; None = it doesn't say that it got there
+    result: Option<u32>,
+    threats: Option<u32>,
+}
+
+fn last_offline_run(text: &str) -> Option<OfflineRun> {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let first = lines.iter().rposition(|l| l.strip_prefix("START").is_some_and(|r| r.starts_with(char::is_whitespace)))?;
+    let after = |words: &str, base: u32| {
+        let rest = lines[first..].iter().rev().find_map(|l| l.split_once(words))?.1;
+        u32::from_str_radix(&rest.chars().take_while(|c| c.is_digit(base)).collect::<String>(), base).ok()
+    };
+    Some(OfflineRun { start: lines[first].into(), result: after("Offline scan completed with 0x", 16), threats: after("threat count=", 10) })
+}
+
+/// What came of an offline scan after its restart. "clean" needs the same three things as another scan: its
+/// program ended with 0, its log says that it got to the end (and counted no threat), and Defender's records
+/// hold nothing new.
+fn offline_result(o: &Offline, events: &[Event], h: &History, text: Result<Option<String>, String>, last_scan: &str) -> ScanResult {
+    let threats = found(&o.seen.iter().cloned().collect(), h, events);
+    let refused = events.iter().find(|e| e.id == 2031);
+    let run = text.map(|t| t.and_then(|t| last_offline_run(&t)).filter(|r| r.start != o.mark.run));
+    let (mut counted, mut code) = (0, String::new());
+    let known = Counts::of(&threats);
+    let (outcome, reason) = match &run {
+        _ if known.new > 0 => ("found", ""),
+        _ if refused.is_some() => ("failed", "offline_error"),
+        Ok(Some(OfflineRun { result: Some(0), threats: Some(0), .. })) if known.old > 0 => ("found", ""), // as `judge`
+        Ok(Some(OfflineRun { result: Some(0), threats: Some(0), .. })) => ("clean", ""),
+        // it found something that Defender's records don't show (yet)
+        Ok(Some(OfflineRun { result: Some(0), threats: Some(n), .. })) => {
+            counted = *n;
+            ("unsure", "offline_threats")
+        }
+        Ok(Some(OfflineRun { result: Some(0), threats: None, .. })) => ("unsure", "offline"),
+        // the registry says that it got to its end, in other words than these
+        Ok(Some(OfflineRun { result: None, .. })) if last_scan != o.mark.scan => ("unsure", "offline"),
+        Ok(Some(r)) => {
+            code = r.result.map(|c| code_text(c as i32)).unwrap_or_default();
+            ("failed", "offline_cut")
+        }
+        // it ran, but where this Windows keeps its log isn't known; or the log can't be read
+        Ok(None) if last_scan != o.mark.scan => ("unsure", "offline"),
+        Ok(None) => ("failed", "offline_none"),
+        Err(_) => ("unsure", "offline"),
+    };
+    if let Some(e) = refused {
+        code = e.get("Error Code").to_string();
+    }
+    let mut r = ScanResult {
         kind: "offline".into(),
         outcome: outcome.into(),
         reason: reason.into(),
-        code: failed.map(|e| e.get("Error Code").to_string()).unwrap_or_default(),
+        code,
         started_ms: o.asked_ms,
         ended_ms: o.asked_ms,
         signature_version: o.signature_version.clone(),
         signature_ms: o.signature_ms,
+        partial: outcome == "found" && matches!(&run, Ok(Some(r)) if r.result != Some(0)),
+        blind: o.blind.clone(),
         ..Default::default()
     }
-    .with_threats(threats)
+    .with_threats(threats);
+    r.counts.new += counted;
+    r
 }
 
 impl ScanResult {
     fn with_threats(mut self, mut list: Vec<Threat>) -> Self {
+        self.counts = Counts::of(&list);
         // what still needs the user first
         list.sort_by_key(|t| (t.handled, std::cmp::Reverse(t.severity)));
         self.more_threats = list.len().saturating_sub(MAX_THREATS) as u32;
@@ -1169,17 +1329,14 @@ pub fn scan(kind: &str, rep: &Reporter) -> Result<ScanResult, String> {
     if let Ok(d) = ask(defender_status).within(ANSWER_SECS) {
         (r.signature_version, r.signature_ms) = (d.signature_version, d.signature_ms);
     }
-    match ask(read_limits).within(ANSWER_SECS) {
-        Ok(l) => (r.excluded, r.allows) = (l.excluded.len() as u32, l.allows),
-        Err(e) => log(&format!("Defender's exclusions weren't read: {e}")),
-    }
+    r.blind = Blind::of(kind, ask(read_limits).within(ANSWER_SECS));
     let r = run_and_judge(r, rep);
     let outcome: Vec<&str> = [&r.outcome, &r.reason, &r.code].into_iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).collect();
     log(&format!(
         "Defender {} scan: {}, {} threats, {} s, definitions {}{}",
         r.kind,
         outcome.join(" "),
-        r.threats.len(),
+        r.counts.new + r.counts.old,
         (r.ended_ms - r.started_ms) / 1000,
         r.signature_version,
         if r.update_failed.is_empty() { String::new() } else { format!(" (update failed: {})", r.update_failed) }
@@ -1204,7 +1361,7 @@ fn run_and_judge(mut r: ScanResult, rep: &Reporter) -> ScanResult {
     // without the records from before nothing could be said about the scan afterwards
     let (base, before) = match (newest_record(), history()) {
         (Ok(b), Ok((d, _))) => (b, d.iter().map(Detection::key).collect::<HashSet<_>>()),
-        (Err(e), _) | (_, Err(e)) => return fail(r, "records", e),
+        (Err(e), _) | (_, Err(e)) => return fail(r, "records_before", e),
     };
     let mut store = load_store();
     if let Some(run) = &mut store.running {
@@ -1233,12 +1390,13 @@ fn run_and_judge(mut r: ScanResult, rep: &Reporter) -> ScanResult {
         end = events.as_ref().map(|e| end_of_scan(e, params(&r.kind)).0).unwrap_or(End::Missing);
         list = match (&events, history()) {
             (Ok(e), Ok(h)) => Ok(found(&before, &h, e)),
-            _ => Err(()),
+            (Err(e), _) => Err(e.clone()),
+            (_, Err(e)) => Err(e),
         };
         let open = list.as_ref().is_ok_and(|l| l.iter().any(|t| !t.known_before && t.status <= 1));
         let wait = if open { 30 } else if hr.eq_ignore_ascii_case(HR_BUSY) { 0 } else { 15 };
         let settled = match &list {
-            Ok(l) if !open && end != End::Missing => Finds::of(l).new > 0 || quiet.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(3),
+            Ok(l) if !open && end != End::Missing => Counts::of(l).new > 0 || quiet.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(3),
             _ => false,
         };
         if settled || started.elapsed() > Duration::from_secs(wait) {
@@ -1246,11 +1404,12 @@ fn run_and_judge(mut r: ScanResult, rep: &Reporter) -> ScanResult {
         }
         std::thread::sleep(Duration::from_secs(1));
     }
-    let (outcome, reason) = judge(exit, end, &hr, STOP.load(Ordering::SeqCst), list.as_ref().map(|l| Finds::of(l)).map_err(|_| ()));
+    let (outcome, reason) = judge(exit, end, &hr, STOP.load(Ordering::SeqCst), list.as_ref().map(|l| Counts::of(l)).map_err(|_| ()));
     (r.outcome, r.reason, r.ended_ms) = (outcome.into(), reason.into(), now_ms());
     r.code = match reason {
         "error" => events.as_ref().ok().and_then(|e| end_of_scan(e, params(&r.kind)).1).map(|e| e.get("Error Code").to_string()).unwrap_or(hr),
         "exit" => if hr.is_empty() { exit.map(|c| c.to_string()).unwrap_or_default() } else { hr },
+        "records" => list.as_ref().err().cloned().unwrap_or_default(),
         _ => hr,
     };
     r.partial = outcome == "found" && !(end == End::Finished && matches!(exit, Some(0 | 2)));
@@ -1364,6 +1523,11 @@ pub fn offline_start(rep: &Reporter) -> Result<(), String> {
         seen: seen.iter().map(Detection::key).collect(),
         signature_version: d.signature_version,
         signature_ms: d.signature_ms,
+        blind: Blind::of("offline", ask(read_limits).within(ANSWER_SECS)),
+        mark: OfflineMark {
+            run: offline_log().ok().flatten().and_then(|t| last_offline_run(&t)).map(|r| r.start).unwrap_or_default(),
+            scan: last_offline_scan(),
+        },
     });
     save_store(&store);
     rep.send("scan", "offline", &tr!("正在安排离线扫描，Windows 马上会重启…"));
@@ -1448,11 +1612,18 @@ pub fn report_lines(s: &Status) -> String {
     }
     r.push_str(&format!("  threats not dealt with: {}\n", s.open_threats.as_ref().map(|t| t.len().to_string()).unwrap_or_else(|| "not read".into())));
     r.push_str(&match &s.limits {
-        Some(l) => format!("  excluded from scans: {}, finds let pass: {}\n", l.excluded.len(), if l.allows { "yes" } else { "no" }),
+        Some(l) => format!(
+            "  excluded from scans: {}; let pass: {} threats, severities: {}; a full scan leaves out USB sticks: {}, network drives: {}\n",
+            l.excluded.len(),
+            l.allowed,
+            if l.levels.is_empty() { "none".into() } else { l.levels.join(" ") },
+            l.no_usb,
+            l.no_network
+        ),
         None => "  exclusions: not read\n".into(),
     });
     if let Some(l) = &s.last {
-        r.push_str(&format!("  last scan: {} {} {} {} at {}, {} threats\n", l.kind, l.outcome, l.reason, l.code, time(Some(l.started_ms)), l.threats.len()));
+        r.push_str(&format!("  last scan: {} {} {} {} at {}, {:?}, {:?}\n", l.kind, l.outcome, l.reason, l.code, time(Some(l.started_ms)), l.counts, l.blind));
     }
     r
 }
@@ -1532,7 +1703,8 @@ mod tests {
         assert_eq!(v(no_centre(), err()), (Verdict::Unknown, "no_centre"));
         assert_eq!(v(no_centre(), defender("Passive Mode", ON)), (Verdict::Unknown, "no_centre"));
         assert_eq!(v(no_centre(), defender("Normal", [true, true, false])), (Verdict::Unknown, "defender_off_no_centre"));
-        assert_eq!(v(centre_of(HEALTH_GOOD, &[("Windows Defender", "on")]), err()), (Verdict::Unknown, "conflict"));
+        assert_eq!(v(centre_of(HEALTH_GOOD, &[("Windows Defender", "on")]), err()), (Verdict::Unknown, "no_defender"));
+        assert_eq!(v(centre_of(HEALTH_GOOD, &[("Windows Defender", "off")]), err()), (Verdict::Unknown, "conflict"));
         assert_eq!(v(centre_of(HEALTH_POOR, &[("Windows Defender", "on")]), err()), (Verdict::Unknown, "no_defender"));
         assert_eq!(v(centre_of(1, &[("Windows Defender", "off")]), err()), (Verdict::Unknown, "no_defender"));
         // a mode Microsoft doesn't name, or a flag that isn't there
@@ -1589,9 +1761,9 @@ mod tests {
         assert_eq!(cim_ms("2026122308164"), None);
     }
 
-    const NONE: Finds = Finds { new: 0, old: 0 };
-    const NEW: Finds = Finds { new: 1, old: 0 };
-    const OLD: Finds = Finds { new: 0, old: 1 };
+    const NONE: Counts = Counts { new: 0, open: 0, allowed: 0, logged: 0, old: 0 };
+    const NEW: Counts = Counts { new: 1, ..NONE };
+    const OLD: Counts = Counts { old: 1, ..NONE };
 
     #[test]
     fn what_scans_leave_out() {
@@ -1599,22 +1771,43 @@ mod tests {
         let list = |l: &[&str]| Array(l.iter().map(|s| String(s.to_string())).collect());
         let row = |more: Vec<(&str, wmi::Variant)>| {
             let mut r = Row::new();
-            for (k, v) in [("ExclusionPath", Null), ("ExclusionExtension", Null), ("ThreatIDDefaultAction_Actions", Null), ("SevereThreatDefaultAction", UI1(0))] {
+            for (k, v) in [
+                ("ExclusionPath", Null),
+                ("ExclusionExtension", Null),
+                ("ThreatIDDefaultAction_Actions", Null),
+                ("SevereThreatDefaultAction", UI1(0)),
+                ("DisableRemovableDriveScanning", Bool(true)),
+                ("DisableScanningMappedNetworkDrivesForFullScan", Bool(true)),
+            ] {
                 r.insert(k.into(), v);
             }
             r.extend(more.into_iter().map(|(k, v)| (k.to_string(), v)));
             Limits::from_row(&r)
         };
         // the 13900KS: nothing set
-        assert_eq!(row(vec![]), Ok(Limits::default()));
+        let plain = Limits { no_usb: true, no_network: true, ..Default::default() };
+        assert_eq!(row(vec![]), Ok(plain.clone()));
+        let all = row(vec![("DisableRemovableDriveScanning", Bool(false)), ("DisableScanningMappedNetworkDrivesForFullScan", Bool(false))]).unwrap();
+        assert!(!all.no_usb && !all.no_network);
+        // Defender doesn't say: they may be left out
+        assert!(row(vec![("DisableRemovableDriveScanning", Null)]).unwrap().no_usb);
+        // only a full scan leaves those out
+        let blind = |kind, l: &Limits| Blind::of(kind, Ok(l.clone()));
+        assert_eq!((blind("quick", &plain), blind("offline", &plain)), (Blind::default(), Blind::default()));
+        assert_eq!(blind("full", &plain), Blind { no_usb: true, no_network: true, ..Default::default() });
+        assert_eq!(blind("full", &all), Blind::default());
+        // settings that couldn't be read aren't "nothing left out"
+        assert!(Blind::of("quick", Err("timeout".into())).unread);
         let l = row(vec![("ExclusionPath", list(&[r"C:\Dev", r"D:\Games\x.exe"])), ("ExclusionExtension", list(&["vhd", ".iso"]))]).unwrap();
-        assert_eq!((l.excluded.join(" "), l.allows), (r"C:\Dev D:\Games\x.exe *.vhd *.iso".to_string(), false));
+        assert_eq!((l.excluded.join(" "), blind("quick", &l)), (r"C:\Dev D:\Games\x.exe *.vhd *.iso".to_string(), Blind { excluded: 4, ..Default::default() }));
         // hidden from this program: not "none"
         assert!(row(vec![("ExclusionPath", list(&["N/A: Must be an administrator to view exclusions"]))]).is_err());
         // 6 allow, 9 no action, 11 none; 2 is quarantine
         for (action, allows) in [(0, false), (2, false), (10, false), (6, true), (9, true), (11, true)] {
-            assert_eq!(row(vec![("SevereThreatDefaultAction", UI1(action))]).unwrap().allows, allows, "{action}");
-            assert_eq!(row(vec![("ThreatIDDefaultAction_Actions", Array(vec![UI1(2), UI1(action)]))]).unwrap().allows, allows, "{action}");
+            let l = row(vec![("SevereThreatDefaultAction", UI1(action))]).unwrap();
+            assert_eq!((l.levels == ["Severe"], l.allowed, blind("quick", &l).allows), (allows, 0, allows), "{action}");
+            let l = row(vec![("ThreatIDDefaultAction_Actions", Array(vec![UI1(2), UI1(action), UI1(action)]))]).unwrap();
+            assert_eq!((l.allowed, l.levels.is_empty(), blind("quick", &l).allows), (if allows { 2 } else { 0 }, true, allows), "{action}");
         }
     }
 
@@ -1772,49 +1965,96 @@ mod tests {
         let mut l: Vec<Threat> = (0..60).map(|n| t(n, true, 1)).collect();
         l.push(t(99, false, 4));
         l.push(t(98, false, 5));
+        l.extend((0..70).map(|_| Threat { status: ALLOWED, ..t(1, false, 1) }));
+        l.push(Threat { status: LOGGED, ..t(2, false, 1) });
+        l.push(Threat { known_before: true, ..t(3, false, 1) });
         let r = ScanResult::default().with_threats(l);
-        assert_eq!((r.threats.len(), r.more_threats), (50, 12));
+        assert_eq!((r.threats.len(), r.more_threats), (50, 84));
+        // counted before the list was cut: the two open ones and the one only written down, 70 let pass
+        assert_eq!(r.counts, Counts { new: 133, open: 3, allowed: 70, logged: 1, old: 1 });
         assert_eq!((r.threats[0].name.as_str(), r.threats[1].name.as_str()), ("98", "99"));
         let many: Vec<String> = (0..9).map(|i| format!(r"file:_C:\{i}")).collect();
         assert_eq!((places(&many).0.len(), places(&many).1), (5, 4));
     }
 
-    /// After the restart of an offline scan; none of its outcomes is "clean".
+    /// The G513QY's log of 2026-12-23, shortened: a scan that ran to its end, with the errors it has anyway.
+    const OFFLINE: &str = "ERRORS_ONLY=0\r\nMAX_SIZE=5120\r\nAPPEND=1\r\nMAX_LINE_SIZE=256\r\n--------\r\nSTART\t2026/12/23 16:03:41:838 TID:2056 PID:1384\r\nINFO\t2026/12/23 16:03:49:197 TID:2056 PID:1384\r\nAutomatic scan started\r\nINFO\t2026/12/23 16:09:13:214 TID:2056 PID:1384\r\nCALLBACK: Scan complete.  hResult=0x0, threat count=0\r\nINFO\t2026/12/23 16:09:13:214 TID:1056 PID:1384\r\nScan completed successfully, attempting to clean any active malware.  Number of threats from scan: 0\r\nERROR\t2026/12/23 16:09:13:231 TID:1056 PID:1384\r\nUnable to open the offline HKLM hive with 0x80070020\r\nINFO\t2026/12/23 16:09:13:231 TID:1056 PID:1384\r\nSetOfflineScanRunFlag returned 0x80070020\r\nINFO\t2026/12/23 16:09:13:231 TID:1056 PID:1384\r\nOffline scan completed with 0x00000000\r\nFINISH\t2026/12/23 16:09:13:231 TID:1056 PID:1384\r\n";
+
     #[test]
-    fn offline_never_says_clean() {
+    fn offline_log_newest_run() {
+        let one = last_offline_run(OFFLINE).unwrap();
+        assert_eq!(one, OfflineRun { start: "START\t2026/12/23 16:03:41:838 TID:2056 PID:1384".into(), result: Some(0), threats: Some(0) });
+        // the next run is written after it: broken off, then with a find, then failed
+        let more = |rest: &str| last_offline_run(&format!("{OFFLINE}START\t2026/12/24 09:00:00:000 TID:1 PID:2\r\n{rest}")).map(|r| (r.start.contains("12/24"), r.result, r.threats)).unwrap();
+        assert_eq!(more("INFO\t…\r\nAutomatic scan started\r\n"), (true, None, None));
+        assert_eq!(more("CALLBACK: Scan complete.  hResult=0x0, threat count=12\r\nOffline scan completed with 0x00000000\r\n"), (true, Some(0), Some(12)));
+        assert_eq!(more("Offline scan completed with 0x8007045B"), (true, Some(0x8007045B), None));
+        assert_eq!(last_offline_run("Starting\r\nSTARTED 1"), None);
+    }
+
+    /// After the restart of an offline scan: "clean" only when its own log and Defender's records agree.
+    #[test]
+    fn offline_scan_outcomes() {
         let o = Offline { asked_ms: 1, record: 5, ..Default::default() };
         let none: History = (vec![], vec![]);
-        let r = |e: &[Event], h: &History| {
-            let r = offline_result(&o, e, h);
+        let arranged = [event(2030, &[])];
+        let full = |o: &Offline, e: &[Event], h: &History, log: Result<Option<&str>, String>, scan: &str| offline_result(o, e, h, log.map(|l| l.map(String::from)), scan);
+        let r = |e: &[Event], h: &History, log: Result<Option<&str>, String>| {
+            let r = full(&o, e, h, log, "");
             (r.outcome, r.reason, r.code)
         };
         let t = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
-        assert_eq!(r(&[event(2030, &[])], &none), t("unsure", "offline", ""));
-        assert_eq!(r(&[event(2031, &[("Error Code", "0x80070002")])], &none), t("failed", "offline_error", "0x80070002"));
-        assert_eq!(r(&[], &none), t("failed", "offline_none", ""));
+        // the G513QY
+        assert_eq!(r(&arranged, &none, Ok(Some(OFFLINE))), t("clean", "", ""));
+        // the 7700X: arranged, the PC restarted, nothing was left behind
+        assert_eq!(r(&arranged, &none, Ok(None)), t("failed", "offline_none", ""));
+        assert_eq!(r(&[], &none, Ok(None)), t("failed", "offline_none", ""));
+        // the newest run is the one from before
+        let before = Offline { mark: OfflineMark { run: last_offline_run(OFFLINE).unwrap().start, scan: "6F".into() }, ..o.clone() };
+        assert_eq!(full(&before, &arranged, &none, Ok(Some(OFFLINE)), "6F").reason, "offline_none");
+        // it ran, but how it went isn't known: that isn't "clean"
+        for (log, scan) in [(Ok(None), "70"), (Err("denied".to_string()), "6F"), (Ok(Some("START 1\nOffline scan completed with 0x00000000")), "70")] {
+            let r = full(&before, &arranged, &none, log, scan);
+            assert_eq!((r.outcome.as_str(), r.reason.as_str()), ("unsure", "offline"));
+        }
+        // no line about its end, although the registry has a new date
+        assert_eq!(full(&before, &arranged, &none, Ok(Some("START 1\nAutomatic scan started")), "70").reason, "offline");
+        // broken off, failed, refused
+        assert_eq!(r(&arranged, &none, Ok(Some("START 1\nAutomatic scan started"))), t("failed", "offline_cut", ""));
+        assert_eq!(r(&arranged, &none, Ok(Some("START 1\nthreat count=0\nOffline scan completed with 0x8007045B"))), t("failed", "offline_cut", "0x8007045B"));
+        assert_eq!(r(&[event(2031, &[("Error Code", "0x80070002")])], &none, Ok(None)), t("failed", "offline_error", "0x80070002"));
+        // it counted a threat that Defender's records don't show
+        let two = "START 1\nthreat count=2\nOffline scan completed with 0x00000000";
+        let x = full(&o, &arranged, &none, Ok(Some(two)), "");
+        assert_eq!((x.outcome.as_str(), x.reason.as_str(), x.counts), ("unsure", "offline_threats", Counts { new: 2, ..NONE }));
+        // Defender's records have it: they count first, whatever became of the scan
         let h = (vec![Detection { id: "{A}".into(), status: 4, ..Default::default() }], vec![]);
-        assert_eq!(r(&[event(2030, &[])], &h), t("found", "", ""));
-        // one from before that is still open isn't what the offline scan found
+        for (log, partial) in [(Ok(Some(two)), false), (Ok(None), false), (Ok(Some("START 1")), true)] {
+            let r = full(&o, &arranged, &h, log, "");
+            assert_eq!((r.outcome.as_str(), r.partial, r.counts), ("found", partial, NEW));
+        }
+        // one from before that is still open isn't what the offline scan found, and isn't forgotten
         let h = (vec![], vec![Known { threat: 1, name: "Old".into(), active: true, ..Default::default() }]);
-        assert_eq!(r(&[event(2030, &[])], &h), t("unsure", "offline", ""));
-        assert!(offline_result(&o, &[event(2030, &[])], &h).threats[0].known_before);
+        let r = full(&o, &arranged, &h, Ok(Some(OFFLINE)), "");
+        assert!(r.outcome == "found" && !r.partial && r.counts == OLD && r.threats[0].known_before, "{r:?}");
     }
 
     #[test]
     fn closed_during_a_scan() {
         let r = Running { kind: "full".into(), started_ms: 7, ..Default::default() };
-        let why = |end| {
-            let c = closed(&r, end);
+        let why = |end, over| {
+            let c = closed(&r, end, over);
             assert_eq!((c.kind.as_str(), c.outcome.as_str(), c.started_ms), ("full", "failed", 7));
             c.reason
         };
         // while the definitions were being updated: no scan was started
-        assert_eq!(why(None), "closed_early");
-        // Defender finished it by itself, or nothing is known (it may still be at it)
-        assert_eq!(why(Some(End::Finished)), "closed_done");
-        for end in [End::Missing, End::Stopped, End::Error] {
-            assert_eq!(why(Some(end)), "closed");
+        assert_eq!(why(None, true), "closed_early");
+        // Defender finished it by itself; it didn't; nothing is known, it may still be at it
+        assert_eq!(why(Some(End::Finished), true), "closed_done");
+        for end in [End::Stopped, End::Error, End::Missing] {
+            assert_eq!(why(Some(end), true), "closed_cut");
         }
+        assert_eq!(why(Some(End::Missing), false), "closed");
     }
 
     #[test]
@@ -1848,6 +2088,9 @@ mod tests {
         let text = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Store>(&text).unwrap(), s);
         assert_eq!(serde_json::from_str::<Store>(r#"{"last":{"outcome":"clean","new_field":1}}"#).unwrap().last.unwrap().outcome, "clean");
+        // an offline scan that a version without `mark` arranged
+        let o = serde_json::from_str::<Store>(r#"{"offline":{"asked_ms":1,"record":5,"seen":["a"],"signature_version":"1","signature_ms":2}}"#).unwrap().offline.unwrap();
+        assert_eq!((o.record, o.seen.len(), o.mark), (5, 1, OfflineMark::default()));
     }
 
     /// Read-only: `cargo test --lib live_protection_status -- --ignored --nocapture`
