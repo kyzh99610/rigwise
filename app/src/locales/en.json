@@ -3044,6 +3044,7 @@
   "整颗芯片（处理器核心、核显、外设）读写内存的速度": "How fast the whole chip (CPU cores, integrated graphics, peripherals) reads and writes memory",
   "内存读取带宽": "Memory read bandwidth",
   "内存写入带宽": "Memory write bandwidth",
+  "读不到了，主板的温度和电压也是。多半是主板厂商自己的风扇服务又锁上了传感器接口（例如华硕的 AsusFanControlService）。风扇本身不受影响。": "RigWise can no longer read them, nor the motherboard's temperatures and voltages. The board maker's own fan service (for example ASUS's AsusFanControlService) has probably locked the sensor interface again. The fans themselves aren't affected.",
   "报告频率（倍频 × 外频，最高）": "Reported clock (multiplier × BCLK, max)",
   "性能核报告频率（倍频 × 外频，最高）": "P-core reported clock (multiplier × BCLK, max)",
   "能效核报告频率（倍频 × 外频，最高）": "E-core reported clock (multiplier × BCLK, max)",

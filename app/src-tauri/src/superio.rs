@@ -14,7 +14,9 @@
 //! HWiNFO started meanwhile would lose its readings.
 
 use serde::Serialize;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::ring0::{self, BusLock, Mod, Module};
 
@@ -60,6 +62,9 @@ pub struct Sample {
     pub temps: Vec<Temp>,
     /// the board's second chip, when it has one we read (`EcBoard::second`)
     pub second: Option<SecondSample>,
+    /// the monitor's ports were locked again since RigWise opened them, so nothing could be read:
+    /// ASUS's own AsusFanControlService does it every 3 s on the ROG STRIX Z690-A (2026-12-23)
+    pub locked: bool,
 }
 
 pub struct SuperIo {
@@ -86,6 +91,44 @@ pub struct SuperIo {
     second: Option<Second>,
     /// the board's embedded controller on the other config port, read beside this chip (`SIDE_ECS`)
     side: Option<SideEc>,
+    /// what each fan last showed, by fan id (`FanTrack`)
+    tracks: Mutex<HashMap<&'static str, FanTrack>>,
+}
+
+/// Holds back a fan speed that jumps by more than a quarter until the next read agrees with it.
+/// The chip times one turn of the fan by its two tach pulses, and on a noisy wire it now and then
+/// counts one too many or too few: exactly 2, 1.5 or 2/3 times the real speed for a second. On the
+/// ROG STRIX B650E-I (NCT6796D-S, 2026-12-23) SYSFAN gave 2772 RPM at 53 % duty between 1477 and
+/// 1314, more than the ~2060 it reaches at full duty; CPUFAN beside it ran smoothly. It isn't a
+/// collision with other programs: 80,000 reads of constant registers with HWiNFO and ASUS's
+/// services running were all right, and the chip holds the odd value for its whole second.
+#[derive(Default)]
+struct FanTrack {
+    /// None until two reads agree: the very first one can be a miscount too
+    shown: Option<u32>,
+    /// a speed no other read has borne out yet, and how many reads that has gone on for
+    waiting: Option<(u32, u8)>,
+    at: Option<Instant>,
+}
+
+impl FanTrack {
+    /// The speed to show for this read, None while there is none to trust yet.
+    fn next(&mut self, rpm: u32, now: Instant) -> Option<u32> {
+        // after a pause in reading the old speed says nothing
+        if self.at.is_none_or(|t| now.duration_since(t) > Duration::from_secs(10)) {
+            *self = FanTrack::default();
+        }
+        self.at = Some(now);
+        let near = |to: u32| rpm.abs_diff(to) * 4 <= to;
+        // a fan that spins up fast never agrees with itself: the third read counts as it is
+        if self.shown.is_some_and(near) || self.waiting.is_some_and(|(w, n)| near(w) || n >= 2) {
+            self.waiting = None;
+            self.shown = Some(rpm);
+        } else {
+            self.waiting = Some((rpm, self.waiting.map_or(1, |(_, n)| n + 1)));
+        }
+        self.shown
+    }
 }
 
 /// A second Nuvoton chip on the other config port whose rails a board table names, read through a
@@ -1102,6 +1145,13 @@ impl Io<'_> {
     fn nuvoton_bank0(&self, base: u16) {
         let _ = self.outb(base + 5, 0x4E).and_then(|_| self.outb(base + 6, 0));
     }
+    /// Nuvoton's vendor ID in the hardware monitor; with the I/O space lock set every read is 0xFF.
+    fn nuvoton_answers(&self, base: u16) -> bool {
+        let hi = self.hwm(Kind::Nuvoton, base, 0x804F).unwrap_or(0);
+        let lo = self.hwm(Kind::Nuvoton, base, 0x004F).unwrap_or(0);
+        self.nuvoton_bank0(base);
+        (hi as u16) << 8 | lo as u16 == 0x5CA3
+    }
     /// NCT668x embedded-controller register (Linux nct6683_read): page port base+4, index base+5,
     /// data base+6. 0xFF in the page port means nobody is mid-access: wait a moment for another tool
     /// to finish, then take it like the Linux driver does, and always hand it back with 0xFF.
@@ -1335,16 +1385,11 @@ impl SuperIo {
                     let board = eb.map(|_| format!("{maker} {product}").trim().to_string());
                     let fan_names = eb.map(|b| b.fans).unwrap_or(&[]);
                     let second = eb.and_then(|b| b.second).and_then(|want| open_second(want, &maker, &product));
-                    return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, fan_names, mon, board, ec_temps, ec_volts, ec_board: eb, second, side: None });
+                    return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, fan_names, mon, board, ec_temps, ec_volts, ec_board: eb, second, side: None, tracks: Default::default() });
                 }
                 // the vendor ID in the hardware monitor confirms we talk to the right thing
                 let ok = match kind {
-                    Kind::Nuvoton => {
-                        let hi = io.hwm(kind, base, 0x804F).unwrap_or(0);
-                        let lo = io.hwm(kind, base, 0x004F).unwrap_or(0);
-                        io.nuvoton_bank0(base);
-                        (hi as u16) << 8 | lo as u16 == 0x5CA3
-                    }
+                    Kind::Nuvoton => io.nuvoton_answers(base),
                     Kind::Ite => io.hwm(kind, base, 0x58).unwrap_or(0) == 0x90,
                     Kind::NuvotonEc => unreachable!(),
                 };
@@ -1365,7 +1410,7 @@ impl SuperIo {
                 let board = map.map(|_| format!("{maker} {product}").trim().to_string());
                 let fan_names = map.map(|b| b.fans).unwrap_or(&[]);
                 let side = side_ec_map(name, &maker, &product).and_then(open_side_ec);
-                return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, fan_names, mon, board, ec_temps: vec![], ec_volts: vec![], ec_board: None, second: None, side });
+                return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, fan_names, mon, board, ec_temps: vec![], ec_volts: vec![], ec_board: None, second: None, side, tracks: Default::default() });
             }
             if let Some(e) = p.problem {
                 // a known chip that we may not read: don't go poking the second port as well
@@ -1382,11 +1427,18 @@ impl SuperIo {
         Err(OpenErr { text, transient })
     }
 
-    /// Fans, voltages and temperatures in one go (empty if another tool holds the bus).
+    /// Fans, voltages and temperatures in one go (empty if another tool holds the bus). A fan shows
+    /// once two reads agree on its speed (`FanTrack`), so the first sample never has any.
     pub fn sample(&self) -> Sample {
+        self.read(true)
+    }
+
+    /// `steady`: hold back the chip's miscounted fan speeds. The diagnostics file reads the chip only
+    /// once and gets what it says: with the speeds held back it listed no fan at all.
+    fn read(&self, steady: bool) -> Sample {
         let Some(_l) = BusLock::take(ring0::LOCK_ISA, 200) else { return Sample::default() };
         let io = Io(&self.m);
-        let fans = self.read_fans(&io);
+        let fans = self.read_fans(&io, steady);
         let (mut volts, mut temps) = if self.kind == Kind::NuvotonEc {
             self.ec_monitor(&io)
         } else {
@@ -1395,6 +1447,8 @@ impl SuperIo {
         if self.kind == Kind::Nuvoton {
             io.nuvoton_bank0(self.base);
         }
+        // the NCT6779D has no such lock
+        let locked = self.kind == Kind::Nuvoton && self.chip != "NCT6779D" && fans.is_empty() && volts.is_empty() && temps.is_empty() && !io.nuvoton_answers(self.base);
         if let Some(side) = &self.side {
             let (v, t) = side.read();
             volts.extend(v);
@@ -1406,11 +1460,13 @@ impl SuperIo {
             io.nuvoton_bank0(s.base);
             SecondSample { chip: s.chip.into(), volts, temps }
         });
-        Sample { fans, volts, temps, second }
+        Sample { fans, volts, temps, second, locked }
     }
 
-    fn read_fans(&self, io: &Io) -> Vec<Fan> {
+    fn read_fans(&self, io: &Io, steady: bool) -> Vec<Fan> {
         let mut out = vec![];
+        let now = Instant::now();
+        let mut tracks = self.tracks.lock().unwrap_or_else(|e| e.into_inner());
         for (label, reg) in &self.fans {
             let rpm = match self.kind {
                 Kind::Nuvoton => match (io.hwm(self.kind, self.base, *reg), io.hwm(self.kind, self.base, reg + 1)) {
@@ -1431,7 +1487,12 @@ impl SuperIo {
                     Some((_, l)) => crate::i18n::t(l),
                     None => fan_label(label),
                 };
+                let shown = if steady { tracks.entry(*label).or_default().next(rpm, now) } else { Some(rpm) };
+                let Some(rpm) = shown else { continue };
                 out.push(Fan { id: label.to_string(), label: name, rpm });
+            } else {
+                // stopped: it goes at once, and starts afresh when it spins again
+                tracks.remove(label);
             }
         }
         out
@@ -1549,7 +1610,7 @@ pub fn dump() -> String {
     }
     match SuperIo::open() {
         Ok(s) => {
-            let x = s.sample();
+            let x = s.read(false);
             r.push_str(&format!("chip {} board table {:?}\nfans {:?}\nvolts {:?}\ntemps {:?}\n", s.chip, s.board, x.fans, x.volts, x.temps));
             r.push_str(&format!("raw volts {:?}\n", s.raw_pins()));
             if let Some(x) = x.second {
@@ -1595,6 +1656,77 @@ mod tests {
                 }
             }
             Err(e) => println!("{e}"),
+        }
+        crate::ring0::clean_exit();
+    }
+
+    /// SYSFAN's register on the ROG STRIX B650E-I (2026-12-23), once per chip measurement, while the
+    /// board took the duty from 100 % down to 47 % and up again: 2772, 854 and 976 / 948 are miscounts.
+    #[test]
+    fn a_miscounted_fan_turn_is_not_shown() {
+        const SYS: [u32; 48] = [
+            1928, 2057, 1982, 1713, 1672, 1537, 1586, 1445, 1523, 1386, 1477, 2772, 1314, 1415, 1416, 1398, 1393, 1264, 1261, 1262, 1354, 1339, 1343, 854, 1322, 1246, 1253,
+            1272, 1267, 1264, 1367, 1340, 1284, 1537, 1457, 1537, 1510, 1409, 976, 948, 1433, 1358, 1425, 1337, 1320, 1285, 1269, 1371,
+        ];
+        let t0 = Instant::now();
+        let show = |v: &[u32], step_s: u64| {
+            let mut t = FanTrack::default();
+            v.iter().enumerate().map(|(i, r)| t.next(*r, t0 + Duration::from_secs(step_s * i as u64))).collect::<Vec<_>>()
+        };
+        // the live monitor reads every other second, so either half of the series may be what it sees
+        for from in 0..2 {
+            let seen: Vec<u32> = SYS.iter().skip(from).step_by(2).copied().collect();
+            let shown = show(&seen, 2);
+            assert_eq!(shown[0], None);
+            for (i, x) in shown.iter().enumerate().skip(1) {
+                let x = x.expect("shown from the second read on");
+                assert!((1200..=2100).contains(&x), "read {i}: {} shown as {x}", seen[i]);
+                // everything but the miscounts shows at once
+                assert!(x == seen[i] || [2772, 854, 976, 948].contains(&seen[i]), "read {i}: {} shown as {x}", seen[i]);
+            }
+        }
+        // a real change shows with the next read, a fast spin-up with the third at the latest
+        assert_eq!(show(&[1300, 1310, 2000, 2060], 2), [None, Some(1310), Some(1310), Some(2060)]);
+        assert_eq!(show(&[1300, 1310, 500, 800, 2600, 2650], 2)[2..], [Some(1310), Some(1310), Some(2600), Some(2650)]);
+        // a miscount in the first read, and a pause after which nothing old is held on to
+        assert_eq!(show(&[2772, 1330, 1340], 2), [None, None, Some(1340)]);
+        assert_eq!(show(&[1300, 1310, 700, 705], 30), [None; 4]);
+    }
+
+    /// SYSFAN and CPUFAN over 50 s: every change of the chip's speed register beside the duty the
+    /// board drives the fan with (bank 0, 0x01 / 0x03, Linux nct6775 REG_PWM_READ) and the raw count
+    /// (0x4B0), and what `sample` shows, read every 2 s like the live monitor. Elevated: cargo test --lib live_fan_series -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_fan_series() {
+        let s = SuperIo::open().expect("chip");
+        if s.kind != Kind::Nuvoton {
+            println!("{}: not a banked Nuvoton chip", s.chip);
+            return;
+        }
+        let io = Io(&s.m);
+        let start = Instant::now();
+        let mut last = [(0u32, 0u32); 2];
+        let mut next = Duration::ZERO;
+        while start.elapsed() < Duration::from_secs(50) {
+            if let Some(_l) = BusLock::take(ring0::LOCK_ISA, 100) {
+                let r = |reg: u16| io.hwm(s.kind, s.base, reg).unwrap_or(0) as u32;
+                for (i, (rpm, count, duty)) in [(0x4C0u16, 0x4B0u16, 0x001u16), (0x4C2, 0x4B2, 0x003)].into_iter().enumerate() {
+                    let v = r(rpm) << 8 | r(rpm + 1);
+                    let c = r(count) << 5 | (r(count + 1) & 0x1F);
+                    let d = r(duty);
+                    if (v, d) != last[i] {
+                        println!("{:6} {} rpm {v:5} count {c:5} duty {:3.0}%", start.elapsed().as_millis(), ["SYS", "CPU"][i], d as f64 / 2.55);
+                        last[i] = (v, d);
+                    }
+                }
+                io.nuvoton_bank0(s.base);
+            }
+            if start.elapsed() >= next {
+                next += Duration::from_secs(2);
+                println!("{:6} shown {:?}", start.elapsed().as_millis(), s.sample().fans.iter().map(|f| f.rpm).collect::<Vec<_>>());
+            }
+            std::thread::sleep(Duration::from_millis(60));
         }
         crate::ring0::clean_exit();
     }

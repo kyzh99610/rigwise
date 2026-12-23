@@ -1509,6 +1509,8 @@ impl Sampler {
         }
         if self.r0.fans.is_none() && self.laptop_fans.is_none() {
             snap.fans_note = self.r0.fan_err.clone();
+        } else if self.r0.last_hwm.locked {
+            snap.fans_note = tr!("读不到了，主板的温度和电压也是。多半是主板厂商自己的风扇服务又锁上了传感器接口（例如华硕的 AsusFanControlService）。风扇本身不受影响。");
         }
         if self.r0.smu.is_none() && self.r0.smu_err != "-" {
             snap.smu_note = self.r0.smu_err.clone();
@@ -2049,6 +2051,9 @@ impl Sampler {
                 let s = f.sample();
                 let nothing = s.fans.is_empty() && s.temps.is_empty() && s.volts.is_empty();
                 if !nothing || scope.missed() & ring0::MISSED_ISA == 0 {
+                    if s.locked && !self.r0.last_hwm.locked {
+                        util::log(&format!("{}: its monitor ports were locked again by another program, no fan speeds or board voltages", f.chip));
+                    }
                     self.r0.last_hwm = s;
                     self.r0.hwm_at = Some(Instant::now());
                 } else if !fresh_for(self.r0.hwm_at, 2) {

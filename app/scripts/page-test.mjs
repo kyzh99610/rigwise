@@ -2,7 +2,7 @@
 // stand-in backend whose answers page-data.mjs makes from the page's own types. No real PC's data is
 // in here, nothing on this PC is read or changed, and no window opens.
 //
-//   npm run page-test                 everything except the layout check (about 25 s)
+//   npm run page-test                 everything except the layout check (about 40 s)
 //   npm run page-test -- ticks ime    only these cases
 //   npm run page-test -- --layout     every page in every language at two window sizes, too
 //   npm run page-test -- layout --layout=de,fr    only the layout check, only in these languages

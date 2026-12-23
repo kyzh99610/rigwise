@@ -3044,6 +3044,7 @@
   "整颗芯片（处理器核心、核显、外设）读写内存的速度": "Wie schnell der ganze Chip (CPU-Kerne, integrierte Grafik, Peripherie) Speicher liest und schreibt",
   "内存读取带宽": "Speicher-Lesebandbreite",
   "内存写入带宽": "Speicher-Schreibbandbreite",
+  "读不到了，主板的温度和电压也是。多半是主板厂商自己的风扇服务又锁上了传感器接口（例如华硕的 AsusFanControlService）。风扇本身不受影响。": "Sie lassen sich nicht mehr auslesen, ebenso wenig die Temperaturen und Spannungen des Mainboards. Wahrscheinlich hat der Lüfterdienst des Herstellers (zum Beispiel AsusFanControlService von ASUS) die Sensorschnittstelle wieder gesperrt. Die Lüfter selbst sind nicht betroffen.",
   "报告频率（倍频 × 外频，最高）": "Gemeldeter Takt (Multiplikator × Bustakt, max.)",
   "性能核报告频率（倍频 × 外频，最高）": "Gemeldeter Takt der P-Kerne (Multiplikator × Bustakt, max.)",
   "能效核报告频率（倍频 × 外频，最高）": "Gemeldeter Takt der E-Kerne (Multiplikator × Bustakt, max.)",

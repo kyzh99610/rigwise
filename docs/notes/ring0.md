@@ -133,6 +133,9 @@ Which writes are allowed is in the safety rules in CLAUDE.md. New hardware: comp
 - **Super I/O (superio.rs, read-only apart from the lock):** a firmware that sets the hardware-monitor I/O space lock (register 0x28 bit 4 of LDN 0x0B: ASUS's X870E APEX, X670E EXTREME and the 13900KS's Z690 boards) gets it cleared by `superio::unlock_monitor` (owner's decision 2026-12-21;
   before, RigWise read those boards' fans only while HWiNFO had cleared it): only while LDN 0x0B is still selected right before the write, read back after it, logged once ("已解开主板固件对风扇传感器接口的锁"), never put back (a HWiNFO started meanwhile would lose its readings;
   the firmware sets it again at the next start).
+- ASUS's own AsusFanControlService sets the lock again every 3 s on the 13900KS's ROG STRIX Z690-A (2026-12-23, HWiNFO running too: that service was calling its driver at each of 9 re-locks, 58 % of its calls fell into the 150 ms before one, HWiNFO's 5 % are chance), so fans, voltages and board temperatures last 1 to 3 s there.
+- `Sample.locked` (every read is 0xFF, Nuvoton's vendor ID too) then makes the monitor page say why; before, the rows went without a word.
+- LibreHardwareMonitor clears the lock again at every update (`DisableIOSpaceLock` in Nct677X.cs); RigWise doesn't, because that is a write every few seconds beside the service that drives the fans: the owner's decision.
 - The bit gates only the monitor's I/O ports; Linux's nct6775 clears it at every probe (`nct6791_enable_io_mapping`) and LibreHardwareMonitor does the same.
 - Checked on the 9800X3D / X670E EXTREME (2026-12-21, elevated, HWiNFO not opened since the restart, lock set): cleared, then CPU_FAN 1877 → 1672 RPM still following the board's own fan curve, W_PUMP+ 3125 RPM and every rail as in the earlier HWiNFO check, no error;
   later the same minute HWiNFO 8.60 read CPU 1854 / pump 3132 RPM against RigWise's 1882 / 3132.
@@ -149,6 +152,12 @@ Which writes are allowed is in the safety rules in CLAUDE.md. New hardware: comp
 - A table may also name fan headers (`BoardMap.fans`) and leave the voltages generic (empty `volts`): the ROG STRIX Z690-A GAMING WIFI D4 (this lead PC) names SYSFAN / CPUFAN / AUXFAN1 / AUXFAN4 CHA_FAN1 / CPU_FAN / CHA_FAN3 / AIO_PUMP, as HWiNFO 8.60 does on that board and as LibreHardwareMonitor wires every ASUS Z690 / Z790 NCT6798D board (it has no entry for this one);
   its voltages wait for an elevated `superio::live_superio` while HWiNFO keeps the lock cleared (HWiNFO there: DRAM 1.456 V, VCCSA 1.328 V, VCCIN_AUX 1.84 V, VTT 1.04 V, PCH 1.056 V).
 - On 2026-12-17 the elevated check found the lock set while HWiNFO 8.60 ran and showed the board's fans and voltages, so this HWiNFO no longer leaves it cleared (or reads another way), and the voltages are still unchecked.
+- A fan speed that jumps by more than a quarter is shown only once a second read agrees (`FanTrack`, 2 s later; the first speed also waits for two reads, a stopped fan goes at once).
+  The chip times one turn by two tach pulses and miscounts them on a noisy wire, giving exactly 2, 1.5 or 2/3 times the real speed for its whole second.
+  Seen on the 7700X's ROG STRIX B650E-I (NCT6796D-S, 2026-12-23) in about a tenth of SYSFAN's readings (2772 RPM at 53 % duty, about 2060 at 100 %), never on CPUFAN.
+  Not a collision with other programs: 80,160 reads of constant registers under the ISA lock, with HWiNFO and ASUS's AsusFanControlService / atkexComSvc running, had no wrong byte and no moved bank, so there is no re-reading of registers.
+  `live_fan_series` prints the chip's value, the duty and what is shown.
+- The diagnostics file reads the chip once and lists the fan speeds as it gives them (`read(false)`): held back like the monitor's, they read "no fans" on every PC.
 - The diagnostics file lists every pin voltage before the board's dividers (`raw volts`) for every chip.
 - NCT668x board temperatures and voltages are read only on MSI boards (`msi_customer`), with the NCT6687D wiring checked on a B850M POWER; they report through the same `Sample` as the others, keyed by register.
 - Opening the chip is retried every 30 s, up to 6 times, when it fails for a reason that may pass (`superio::OpenErr.transient`: the ISA mutex busy, the PawnIO call failing, the hardware monitor not answering); "no chip" and unknown chips are final at once.
