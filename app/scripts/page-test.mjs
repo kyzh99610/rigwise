@@ -5,6 +5,7 @@
 //   npm run page-test                 everything except the layout check (about 25 s)
 //   npm run page-test -- ticks ime    only these cases
 //   npm run page-test -- --layout     every page in every language at two window sizes, too
+//   npm run page-test -- layout --layout=de,fr    only the layout check, only in these languages
 //
 // Exit code 1 when a case fails. A new check: a function in CASES that pushes its problems to `out`.
 import fs from "node:fs";
@@ -260,6 +261,17 @@ const CASES = {
       await open(a);
       if (!/attn.*SOURCE/.test(await card(page))) out.push(`${page}: a source couldn't be read, but its card says: ${await card(page)}`);
     }
+    // the BIOS card: a maker's list that couldn't be read is named, and then nothing gets a green tick
+    for (const failed of [false, true]) {
+      const a = structuredClone(FINE);
+      a.scan_drivers.bios = { ...structuredClone(FULL.scan_drivers.bios), latest: "", latest_date: "", beta: "", update_available: false, current: false, lookup_failed: failed, note: failed ? "SOURCE" : "" };
+      a.scan_catalog_drivers.firmware = { ...structuredClone(FULL.scan_catalog_drivers.firmware), state: "current" };
+      await open(a);
+      await go("drivers");
+      const [ok, warn] = await js(`["ok", "warn"].map((c) => [...document.querySelectorAll("#main .note." + c)].map((x) => x.innerText).join(" "))`);
+      if (/微软更新目录里最新的 BIOS/.test(ok) === failed) out.push(`BIOS card, the maker's list ${failed ? "unread" : "read"}: the catalog's line is ${failed ? "" : "not "}green`);
+      if (/SOURCE/.test(warn) !== failed) out.push(`BIOS card, the maker's list ${failed ? "unread" : "read"}: ${failed ? "not said" : "a warning"}`);
+    }
     // Armoury Crate: "every component is current" only when its lists were there and could be read
     const AC = { ...structuredClone(EMPTY.armoury_status ?? {}), ...ARMOURY };
     for (const [what, set, good] of [["all read", () => {}, true], ["a list unread", (x) => { x.unread = ["SOURCE"]; }, false], ["no list at all", (x) => { x.parts = []; }, false]]) {
@@ -291,7 +303,7 @@ const CASES = {
   /** no text cut off, no button wider than its box, no Chinese left over in the other languages */
   async layout(out) {
     const seen = new Map();
-    for (const lang of LANGS) {
+    for (const lang of layoutIn) {
       await open(make.all(true), { lang });
       for (const [width, height] of [[1240, 820], [900, 600]]) {
         await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
@@ -336,10 +348,12 @@ const LAYOUT = `(() => {
 // ------------------------------------------------------------------ run
 const args = process.argv.slice(2);
 const names = args.filter((a) => a in CASES);
-const unknown = args.filter((a) => a !== "--layout" && !(a in CASES));
-if (unknown.length) { console.log(`unknown case: ${unknown.join(", ")} (there are: ${Object.keys(CASES).join(", ")})`); await end(1); }
+const layoutArg = args.find((a) => /^--layout(=|$)/.test(a));
+const layoutIn = layoutArg?.includes("=") ? layoutArg.split("=")[1].split(",") : LANGS;
+const unknown = [...args.filter((a) => a !== layoutArg && !(a in CASES)), ...layoutIn.filter((l) => !LANGS.includes(l))];
+if (unknown.length) { console.log(`unknown case or language: ${unknown.join(", ")} (there are: ${[...Object.keys(CASES), ...LANGS].join(", ")})`); await end(1); }
 let failed = 0;
-for (const name of names.length ? names : Object.keys(CASES).filter((c) => c !== "layout" || args.includes("--layout"))) {
+for (const name of names.length ? names : Object.keys(CASES).filter((c) => c !== "layout" || layoutArg)) {
   const t0 = Date.now();
   const problems = [];
   try { await CASES[name](problems); } catch (e) { problems.push(String(e.stack ?? e)); }

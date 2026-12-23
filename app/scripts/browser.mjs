@@ -46,7 +46,10 @@ export async function startBrowser(work) {
         await sleep(50);
       }
     };
+    // a page nobody sees gets its timers slowed to one a second after about 13 s, which made the
+    // layout check take 4 minutes instead of 30 s: count it as looked at, like the app's window
     session = await Promise.race([page(), gone.then(() => { throw new Error("the browser ended at once"); }), sleep(20000).then(() => { throw new Error("the browser didn't answer"); })]);
+    await cdp("Emulation.setFocusEmulationEnabled", { enabled: true });
   } catch (e) {
     await close();
     throw e;

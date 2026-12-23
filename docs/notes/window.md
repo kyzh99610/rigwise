@@ -1,6 +1,6 @@
 # The window (page)
 
-Files: `src/main.ts`, `src/styles.css`, `src/i18n.ts`, `src/errors.ts`, `feedback.rs`, `scripts/page-test.mjs`, `scripts/page-data.mjs`, `scripts/browser.mjs`.
+Files: `src/main.ts`, `src/styles.css`, `src/i18n.ts`, `src/errors.ts`, `feedback.rs`, `scripts/page-test.mjs`, `scripts/page-data.mjs`, `scripts/browser.mjs`, `scripts/icons.mjs`.
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
@@ -44,7 +44,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 
 ## “Everything is fine” only when every source answered
 
-- The overview never says "all up to date" for a source whose lookup failed: `DriverScan.incomplete` (NVIDIA / Intel / AMD), `wu_error`, the history error and an unreadable disk list (`DiskScan.error`) show as 没查成;
+- The overview never says "all up to date" for a source whose lookup failed: `DriverScan.incomplete` (NVIDIA / Intel / AMD, and ASUS for the BIOS since 2026-12-23), `wu_error`, the history error and an unreadable disk list (`DiskScan.error`) show as 没查成;
   an app update that ran but isn't confirmed counts apart from the successes, and a confirmation needs a newer version, not just another string (`apps::moved_on`).
 - Whatever couldn't be read is named (since 2026-12-23): `drvMissing()` for the driver page, `hwMissing()` for the hardware check (`Os.unread`, the hardware error records), `S.stUnread` for the startup page, `S.crashErr` for the check after an unexpected shutdown.
   The sentence at the top of 总览 lists them, and the cards of 硬件检查 and 开机启动 aren't green while one is missing.
@@ -55,7 +55,10 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - `npm run page-test` (in `app/`, about 40 s) runs the real page in a headless Edge or Chrome with a stand-in backend; `npm run page-test -- ticks ime` runs only those cases.
   The answers are made from the page's own TypeScript types (`page-data.mjs`), so a changed type changes them too, and no real PC's data is in there.
 - Cases: `draw` (every page with full lists, empty lists and failing commands), `ticks` (what a rescan does to the user's ticks), `ime` (Chinese input into every search box), `click` (a button pressed during a redraw), `fine` (above), `errors` (unhandled errors reach the log).
-  `-- --layout` also looks for cut-off or overflowing text in all 10 languages at two window sizes.
+  `-- --layout` also looks for cut-off or overflowing text in all 10 languages at two window sizes (half a minute more); `-- layout --layout=de,fr` does only that, in only those languages.
+  `browser.mjs` has the headless page count as looked at (`Emulation.setFocusEmulationEnabled`): Edge slows the timers of a page nobody sees to one a second after about 13 s, and the layout check took 4 to 5 minutes (13900KS, 2026-12-23).
+- `npm run icons` makes every icon file and the logo in the window from the drawings in `src-tauri/icons/source`, in the same headless browser: `icon.svg` for 48 px and up, `small-16.svg` (16, 32), `small-20.svg` (20, 40) and `small-24.svg` (24) fitted to whole pixels, `glyph.svg` for `index.html`.
+  The icons in use are still the old ones (only `icon.svg` is there); it was tried with a new logo on 2026-12-23, down to 16 px.
 - `scripts/browser.mjs` starts the browser and talks to it over a pipe, so a test that is killed takes its browser with it; with a debugging port, one stayed open for an hour with 20 processes (13900KS, 2026-12-23).
   Edge restarts itself when `__COMPAT_LAYER` is set (it is in the Claude desktop app's shell), which loses the pipe: `--edge-skip-compat-layer-relaunch`, the flag Edge adds itself, prevents that.
 - Not covered: typing with the real Microsoft Pinyin; the test uses the browser's input-method interface.
