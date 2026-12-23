@@ -871,7 +871,10 @@ fn http_builder() -> reqwest::blocking::ClientBuilder {
         .redirect(https_redirects())
         .user_agent(concat!("RigWise/", env!("CARGO_PKG_VERSION"), " (Windows)"))
         .connect_timeout(Duration::from_secs(20))
-        .timeout(Duration::from_secs(60 * 60))
+        // counts for the answer's first bytes and then for every read, never for a whole download
+        // (reqwest's blocking client; test `a_stalled_download_ends`). It was an hour, which a server
+        // that stopped sending could hold the only job slot for.
+        .timeout(Duration::from_secs(120))
 }
 
 pub(crate) fn http() -> Result<reqwest::blocking::Client, String> {
@@ -1606,6 +1609,38 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
 
 #[cfg(test)]
 mod tests {
+    /// The time limit counts per read: a slow download goes on, one that stopped sending ends.
+    #[test]
+    fn a_stalled_download_ends() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            // first a slow one: 12 bytes, 150 ms apart; then one that stops half-way
+            let mut open = vec![];
+            for (bytes, sent) in [(12, 12), (12, 6)] {
+                let (mut s, _) = l.accept().unwrap();
+                let _ = s.read(&mut [0u8; 2048]);
+                s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {bytes}\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+                for _ in 0..sent {
+                    std::thread::sleep(Duration::from_millis(150));
+                    s.write_all(b"x").unwrap();
+                }
+                open.push(s);
+            }
+            std::thread::sleep(Duration::from_secs(20));
+        });
+        let limit = Duration::from_millis(900);
+        let c = http_builder().timeout(limit).build().unwrap();
+        let mut got = vec![];
+        c.get(&url).send().unwrap().read_to_end(&mut got).unwrap();
+        assert_eq!(got.len(), 12, "a download longer than the limit that keeps sending");
+        let t = std::time::Instant::now();
+        got.clear();
+        assert!(c.get(&url).send().unwrap().read_to_end(&mut got).is_err());
+        assert!(got.len() == 6 && t.elapsed() < Duration::from_secs(8), "{} bytes, {:?}", got.len(), t.elapsed());
+    }
+
     #[test]
     fn wu_driver_finds_its_device() {
         use super::hwid_matches;

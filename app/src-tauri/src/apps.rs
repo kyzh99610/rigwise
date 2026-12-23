@@ -1300,12 +1300,14 @@ fn list_rows(raw: &str) -> Vec<ListRow> {
 /// winget's APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND: a `winget list` query matched nothing.
 const WINGET_NO_MATCH: u32 = 0x8A150014;
 
-/// `winget list`, everything installed, or with `name` only what that name matches. None when
+/// `winget list`, everything installed, or with `name` only what that name matches among winget's
+/// own packages: asking the Store too, as winget does by default, took 3.4-4.0 s per lookup instead
+/// of 0.5-0.6 s (13900KS, 2026-12-23), and its rows aren't used (`from_winget_source`). None when
 /// winget failed or timed out.
 fn winget_list(name: Option<&str>) -> Option<Vec<ListRow>> {
     let mut args = vec!["list"];
     if let Some(n) = name {
-        args.extend(["--name", n]);
+        args.extend(["--name", n, "--source", "winget"]);
     }
     let o = winget(&args, Duration::from_secs(180)).ok()?;
     if o.timed_out {
