@@ -70,6 +70,8 @@ type DriverScan = {
   firmware?: BiosFirmware | null;
   /** the makers' lookups that failed this time (drivers.rs `incomplete`) */
   incomplete?: string[];
+  /** Windows' hardware queries failed: no graphics card or device list, which isn't the same as none */
+  devices_unread?: boolean;
 };
 /** bios.rs: the running BIOS, the maker's newest where it can be looked up, the model's BIOS page */
 type BiosStatus = {
@@ -1008,6 +1010,8 @@ async function scanWu() {
   try {
     const [h, c] = await Promise.all([invoke<WuHistory>("wu_history"), invoke<Check[]>("wu_health")]);
     S.wuHist = h;
+    // the command answers although Windows didn't give the history: "no failed updates" is then not known
+    if (h.error) S.wuErr = h.error;
     S.wuHealth = c;
   } catch (e) {
     S.wuErr = errText(e);
@@ -2153,8 +2157,9 @@ const wuCount = () => S.drv?.system_updates.length ?? 0;
 const catIncomplete = () => !!S.cat && !S.catLoading && (S.cat.failed > 0 || !!S.cat.error);
 /** A driver that failed to install and that Windows Update no longer offers (the device got a newer
  *  driver, or Windows picked a better match): nothing is left to fix. Known once the driver scan is in. */
-/** a Windows feature update's title, which names no KB in the history either ("Windows 11, version 26H2") */
-const featureUpdate = (title: string) => /^windows 1\d\s*[,，]\s*(version|版本)\s/i.test(title.trim());
+/** a Windows feature update's title, which names no KB in the history either ("Windows 11, version 26H2"),
+ *  told by the version alone: Windows translates the word before it ("versión", "версия", "バージョン") */
+const featureUpdate = (title: string) => /^windows 1\d\b.*\b\d{2}H[12]\b/i.test(title.trim());
 /** a failed update without a KB that Windows Update no longer offers: a driver that a newer or better one
  *  replaced. Not one it still offers among the system updates, nor a feature update: the 9800X3D's 26H2
  *  (2026-12-20, 0x80240034 twice) was called "this driver is no longer offered" while the list below it offered
@@ -3150,6 +3155,9 @@ function biosHtml(): string {
   else if (cf)
     h += `<div class="note ok" style="margin-top:10px">✔ ${esc(t("和微软更新目录里最新的 BIOS 一致：{model} {version}（{date}）。{why}", { model: cf.model || cf.title, version: cf.version, date: cf.date, why: cf.why }))}</div>`;
   else if (S.catLoading || S.drvLoading) h += `<div class="meta" style="margin-top:10px">${esc(t("正在查微软更新目录里有没有这台电脑的 BIOS…"))}</div>`;
+  // a laptop's or brand PC's BIOS may well be there: say so only when both were really looked up
+  else if (pcMaker && (S.drv?.wu_error || catIncomplete()))
+    h += `<div class="note warn" style="margin-top:10px">${esc(t("Windows 更新或微软更新目录这次没查成，不知道里面有没有这台电脑的新 BIOS。可以稍后重新扫描，或到整机厂商官网看，日期比 {date} 新的就是新版。", { date: f.date || b.bios_date }))}${st?.note ? `<br>${esc(st.note)}` : ""}</div>`;
   else
     h += `<div class="note info" style="margin-top:10px">${esc(
       pcMaker
@@ -3229,7 +3237,8 @@ function pageDrivers() {
       ${g.details_url ? `<button class="btn sm" data-act="url" data-url="${esc(g.details_url)}">${esc(t("官方页面"))}</button>` : ""}
       ${isNvUpd || nvOther ? "" : g.vendor === "nvidia" && g.latest ? (g.installed ? `<span class="status ok">${esc(t("最新"))}</span>` : `<span class="status warn">${esc(t("没法比较"))}</span>`) : ""}</div>`;
   }
-  if (!d.gpus.length) h += `<div class="panel empty">${esc(t("没有检测到显卡"))}</div>`;
+  if (d.devices_unread) h += `<div class="note warn">${esc(t("Windows 的硬件查询这次没有回应，显卡和设备没读全，下面的结果也不完整。重启电脑后再扫描一次。"))}</div>`;
+  else if (!d.gpus.length) h += `<div class="panel empty">${esc(t("没有检测到显卡"))}</div>`;
   h += `<h2>${esc(t("Windows 更新提供的驱动"))}</h2>`;
   if (d.wu_error) h += `<div class="note warn">${esc(d.wu_error)}</div>`;
   else if (!d.wu_drivers.length) h += `<div class="panel empty">${esc(t("✔ Windows 更新里没有适合这台电脑的新驱动（所有设备类别都查过了）"))}</div>`;
@@ -4473,7 +4482,7 @@ type Battery = {
 };
 type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; chip: string; arch: string; spec: { shaders: number; units: number; bus: number | null } | null; mem_bus: number | null; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null; bar: number; rebar: boolean | null; integrated?: boolean };
 /** One L3 cache and the cores sharing it (a CCD on Ryzen); `vcache` = the stacked 3D V-Cache */
-type L3Domain = { size_kb: number; lps: number[]; cores: number[]; cores_text: string; vcache: boolean };
+type L3Domain = { size_kb: number; lps: number[]; cores: number[]; cores_text: string; vcache: boolean; ccx?: boolean };
 /** AMD's 3D V-Cache Performance Optimizer; `summary` and `apps` arrive translated */
 type X3dSched = { installed: boolean; running: boolean; summary: string; apps: string[]; game_mode: boolean; game_bar: boolean; one_ccd: boolean };
 const l3Text = (d: L3Domain) => {
@@ -4563,7 +4572,7 @@ type Proc = {
 };
 type Snapshot = {
   seconds: number; readings: Reading[]; lps: LpRow[]; mem: MemBreak; disks: DiskIo[]; nets: NetIo[]; gpus: NvLive[]; amd: AmdLive[]; engines: GpuEngines[];
-  sys: SysCounts; procs: Proc[] | null; logging: string; log_error?: string; probing: boolean; ring0: string; ring0_state: string; fans_note: string; nvml_reopen?: boolean; smu_note: string;
+  sys: SysCounts; procs: Proc[] | null; logging: string; log_error?: string; probing: boolean; ring0: string; ring0_state: string; fans_note: string; nvml_reopen?: boolean; no_counters?: boolean; smu_note: string;
   bus_busy?: number; bus_holders?: string[];
   background: boolean;
 };
@@ -4854,7 +4863,7 @@ function pageHardware() {
       ${smuKv(hw.ring0)}
     </div>
     <div class="kv-grid">${c.caches.map((x) => kv(x.core === "P" ? t("L{level} 缓存（性能核）", { level: x.level }) : x.core === "E" ? t("L{level} 缓存（能效核）", { level: x.level }) : t("L{level} 缓存", { level: x.level }), esc(cacheText(x)))).join("")}</div>
-    ${c.l3.length > 1 || c.x3d ? `<div class="kv-grid">${c.l3.length > 1 ? c.l3.map((d, i) => kv(t("CCD {n}", { n: i + 1 }), esc(l3Text(d)))).join("") : ""}${c.x3d ? kv(t("3D V-Cache 调度"), esc(x3dText(c.x3d))) : ""}</div>` : ""}
+    ${c.l3.length > 1 || c.x3d ? `<div class="kv-grid">${c.l3.length > 1 ? c.l3.map((d, i) => kv(d.ccx ? t("CCX {n}", { n: i + 1 }) : t("CCD {n}", { n: i + 1 }), esc(l3Text(d)))).join("") : ""}${c.x3d ? kv(t("3D V-Cache 调度"), esc(x3dText(c.x3d))) : ""}</div>` : ""}
     <p class="muted small">${esc(t("“实测”是读取那一刻核心忙起来时真正跑出来的速度（别的程序也在用 CPU 时会低一些），不是这颗 CPU 能到的最高频率。HWiNFO 的 Core Clock 显示的是 CPU 报告的倍频 × 外频，它的“最大值”会记下极短的一瞬间，所以通常比这里高；它的“有效频率 (Effective Clock)”把核心休眠的时间也算进去，空闲时远低于这里，核心一直在忙时才和这里接近。“实时监控”里有有效频率；以管理员身份运行并装了底层驱动时，还有倍频 × 外频。"))}</p>
     <details><summary>${esc(t("每个核心的实测频率（{n} 个核心）", { n: perCore.size }))}</summary>
       <div class="toolbar" style="margin-top:10px"><span class="muted small grow">${esc(t("方法：把测试线程固定到每个核心上，运行一段每条指令正好 1 个时钟周期的固定指令序列，用实际完成的周期数除以时间。Windows 任务管理器在新 CPU 上显示的“速度”是估算值，常常不准，这里不用它。空闲时核心会降频，所以每次测量会有差别。"))}</span>
@@ -5324,7 +5333,7 @@ function monOverview(s: Snapshot) {
     if (!groups.has(r.group)) groups.set(r.group, []);
     groups.get(r.group)!.push(r);
   }
-  let h = `${monDash(s)}${busNote(s)}<div class="tbl"><table class="sensor"><tr><th>${esc(t("项目"))}</th><th>${esc(t("当前"))}</th><th>${esc(t("最低"))}</th><th>${esc(t("最高"))}</th><th>${esc(t("平均"))}</th></tr>`;
+  let h = `${monDash(s)}${countersNote(s)}${busNote(s)}<div class="tbl"><table class="sensor"><tr><th>${esc(t("项目"))}</th><th>${esc(t("当前"))}</th><th>${esc(t("最低"))}</th><th>${esc(t("最高"))}</th><th>${esc(t("平均"))}</th></tr>`;
   for (const [g, rs] of groups) {
     h += `<tr class="grp-row"><td colspan="5">${esc(g)}</td></tr>`;
     for (const r of rs) {
@@ -5375,18 +5384,27 @@ function pctBar(v: number, cls = "") {
   return `<div class="mini ${cls}"><i style="width:${Math.max(0, Math.min(100, v))}%"></i></div>`;
 }
 
+/** Windows' performance counters give nothing: what is missing, and the usual repair. */
+function countersNote(s: Snapshot) {
+  if (!s.no_counters) return "";
+  return `<div class="note warn">${esc(t("Windows 的性能计数器读不出来（可能损坏或被关掉了），所以每个核心的占用、内存明细、硬盘和网络速度这些读数会缺。用管理员身份打开“终端”，运行 lodctr /R，再重启电脑，一般能修好。"))}</div>`;
+}
+
 function monCpu(s: Snapshot) {
   const r = (k: string) => s.readings.find((x) => x.key === k)?.value ?? 0;
   const rd = (k: string) => s.readings.find((x) => x.key === k);
   const dpcHigh = r("cpu_dpc") + r("cpu_int") > 5;
-  let h = `<div class="metrics">
-    ${metric(t("总占用"), `${fx(r("cpu_total"), 1)}%`, pctBar(r("cpu_total")) + (rd("cpu_util") ? `<div class="meta">${esc(t("任务管理器口径 {v}%", { v: fx(r("cpu_util"), 1) }))}</div>` : ""))}
-    ${metric(t("内核态"), `${fx(r("cpu_kernel"), 1)}%`, `<div class="meta">${esc(t("系统和驱动用掉的"))}</div>`)}
-    ${metric(t("用户态"), `${fx(r("cpu_user"), 1)}%`, `<div class="meta">${esc(t("普通程序用掉的"))}</div>`)}
-    ${metric(t("中断 + DPC"), `${fx(r("cpu_int") + r("cpu_dpc"), 2)}%`, `<div class="meta">${dpcHigh ? `<span class="warn-text">${esc(t("偏高：可能有驱动拖慢系统"))}</span>` : esc(t("驱动处理硬件信号的时间"))}</div>`)}
-    ${metric(t("线程切换"), `${fx(s.sys.context_switches)}/s`)}
-    ${metric(t("系统调用"), `${fx(s.sys.system_calls)}/s`)}
-    ${metric(t("进程 / 线程 / 句柄"), `${fx(s.sys.processes)} / ${fx(s.sys.threads)} / ${fx(s.sys.handles)}`)}
+  // without the counters these are missing, not 0
+  const of = (k: string) => rd(k)?.value;
+  const cnt = (x: number) => (s.no_counters ? "—" : fx(x));
+  let h = `${countersNote(s)}<div class="metrics">
+    ${metric(t("总占用"), `${fx(of("cpu_total"), 1)}%`, pctBar(r("cpu_total")) + (rd("cpu_util") ? `<div class="meta">${esc(t("任务管理器口径 {v}%", { v: fx(r("cpu_util"), 1) }))}</div>` : ""))}
+    ${metric(t("内核态"), `${fx(of("cpu_kernel"), 1)}%`, `<div class="meta">${esc(t("系统和驱动用掉的"))}</div>`)}
+    ${metric(t("用户态"), `${fx(of("cpu_user"), 1)}%`, `<div class="meta">${esc(t("普通程序用掉的"))}</div>`)}
+    ${metric(t("中断 + DPC"), `${rd("cpu_int") && rd("cpu_dpc") ? fx(r("cpu_int") + r("cpu_dpc"), 2) : "—"}%`, `<div class="meta">${dpcHigh ? `<span class="warn-text">${esc(t("偏高：可能有驱动拖慢系统"))}</span>` : esc(t("驱动处理硬件信号的时间"))}</div>`)}
+    ${metric(t("线程切换"), `${cnt(s.sys.context_switches)}/s`)}
+    ${metric(t("系统调用"), `${cnt(s.sys.system_calls)}/s`)}
+    ${metric(t("进程 / 线程 / 句柄"), `${cnt(s.sys.processes)} / ${cnt(s.sys.threads)} / ${cnt(s.sys.handles)}`)}
     ${metric(t("已开机"), esc(s.sys.uptime))}
   </div>`;
   const ct = rd("cpu_temp") ?? rd("cpu_tctl"), cm = rd("cpu_t_max"), cp = rd("cpu_pwr"), cv = rd("cpu_vid"), cl = rd("cpu_lim");
@@ -5408,9 +5426,9 @@ function monCpu(s: Snapshot) {
   if (dpcHigh) h += `<div class="note warn">${esc(t("中断和 DPC 时间偏高。如果同时出现声音爆音、鼠标卡顿，通常是某个驱动（网卡、声卡、显卡、USB 设备）有问题，先到“驱动更新”页更新驱动。"))}</div>`;
   h += `<div class="tbl"><table class="lp"><tr><th>${esc(t("逻辑处理器"))}</th><th>${esc(t("核心"))}</th><th style="width:22%">${esc(t("占用"))}</th><th>${esc(t("内核态"))}</th><th>${esc(t("用户态"))}</th><th>${esc(t("中断"))}</th><th>DPC</th><th>${esc(t("中断次数/秒"))}</th><th>${esc(t("状态"))}</th><th>${esc(t("实测频率"))}</th>${rclk ? `<th title="${esc(t("CPU 报告的倍频 × 外频（HWiNFO 的 Core Clock）"))}">${esc(t("报告频率"))}</th>` : ""}${temps ? `<th>${esc(t("核心温度"))}</th>` : ""}${cpow ? `<th>${esc(t("核心功耗"))}</th>` : ""}${cvolt ? `<th title="${esc(t("SMU 传感器表里每个核心的平均电压：核心休眠的时间也算在内，所以空闲的核心偏低（HWiNFO 没有对应的读数）"))}">${esc(t("核心电压"))}</th>` : ""}</tr>
     ${s.lps.map((l) => `<tr class="${l.parked ? "dim" : ""}"><td>CPU ${l.id}</td><td>${l.core}${l.kind ? ` <span class="tag">${esc(l.kind === "P" ? t("性能核") : t("能效核"))}</span>` : ""}</td>
-      <td><div class="lp-use">${pctBar(l.usage, l.usage > 90 ? "hot" : "")}<span>${fx(l.usage, 0)}%</span></div></td>
+      ${s.no_counters ? "<td>—</td>".repeat(7) : `<td><div class="lp-use">${pctBar(l.usage, l.usage > 90 ? "hot" : "")}<span>${fx(l.usage, 0)}%</span></div></td>
       <td>${fx(l.kernel, 1)}%</td><td>${fx(l.user, 1)}%</td><td>${fx(l.interrupt, 2)}%</td><td>${fx(l.dpc, 2)}%</td><td>${fx(l.interrupts_s)}</td>
-      <td>${l.parked ? `<span class="muted">${esc(t("休眠 (Parked)"))}</span>` : esc(t("工作中"))}</td><td>${l.mhz ? `${fx(l.mhz)} MHz` : "—"}</td>${rclk ? `<td>${l.ratio_mhz ? `${fx(l.ratio_mhz)} MHz` : "—"}</td>` : ""}${temps ? `<td class="${(l.temp ?? 0) >= 95 ? "bad-text" : (l.temp ?? 0) >= 85 ? "warn-text" : ""}">${l.temp != null ? `${fx(l.temp)} °C` : "—"}</td>` : ""}${cpow ? `<td>${l.power != null ? `${fx(l.power, 2)} W` : "—"}</td>` : ""}${cvolt ? `<td>${l.volt != null ? `${fx(l.volt, 3)} V` : "—"}</td>` : ""}</tr>`).join("")}
+      <td>${l.parked ? `<span class="muted">${esc(t("休眠 (Parked)"))}</span>` : esc(t("工作中"))}</td>`}<td>${l.mhz ? `${fx(l.mhz)} MHz` : "—"}</td>${rclk ? `<td>${l.ratio_mhz ? `${fx(l.ratio_mhz)} MHz` : "—"}</td>` : ""}${temps ? `<td class="${(l.temp ?? 0) >= 95 ? "bad-text" : (l.temp ?? 0) >= 85 ? "warn-text" : ""}">${l.temp != null ? `${fx(l.temp)} °C` : "—"}</td>` : ""}${cpow ? `<td>${l.power != null ? `${fx(l.power, 2)} W` : "—"}</td>` : ""}${cvolt ? `<td>${l.volt != null ? `${fx(l.volt, 3)} V` : "—"}</td>` : ""}</tr>`).join("")}
   </table></div>
   <p class="muted small">${esc(t("“休眠 (Parked)”是 Windows 为省电暂时不给这个逻辑处理器派活，负载上来会自动唤醒。实测频率是同一物理核心的频率（超线程的两个逻辑处理器共用），每 2–3 秒轮流测一次；"))}${esc(s.probing ? t("测量时每个核心会有几毫秒的小负载。") : t("已关闭实测。"))}</p>`;
   return h;
@@ -5453,16 +5471,16 @@ function monMem(s: Snapshot) {
   const m = s.mem;
   const seg = (v: number, cls: string, label: string) => (v > 0 ? `<i class="${cls}" style="width:${(v / m.total) * 100}%" title="${esc(label)} ${fmtSize(v)}"></i>` : "");
   const commitPct = m.commit_limit ? (m.commit / m.commit_limit) * 100 : 0;
-  return `<div class="panel"><div class="membar">${seg(m.in_use, "use", t("使用中"))}${seg(m.modified, "mod", t("已修改"))}${seg(m.standby, "sb", t("备用"))}${seg(m.free, "free", t("可用"))}</div>
+  return `${countersNote(s)}<div class="panel"><div class="membar">${seg(m.in_use, "use", t("使用中"))}${seg(m.modified, "mod", t("已修改"))}${seg(m.standby, "sb", t("备用"))}${seg(m.free, "free", t("可用"))}</div>
     <div class="legend"><span><i class="use"></i>${esc(t("使用中"))} ${fmtSize(m.in_use)}</span><span><i class="mod"></i>${esc(t("已修改"))} ${fmtSize(m.modified)}</span>
       <span><i class="sb"></i>${esc(t("备用"))} ${fmtSize(m.standby)}</span><span><i class="free"></i>${esc(t("完全空闲"))} ${fmtSize(m.free)}</span></div>
     <p class="meta">${esc(t("“备用”是 Windows 把最近读过的文件留在内存里当缓存，程序需要时立刻让出，所以不算占用。“可用内存” = 备用 + 完全空闲 = {size}。", { size: fmtSize(m.standby + m.free) }))}</p></div>
   <div class="metrics" style="margin-top:12px">
     ${metric(t("总内存"), fmtSize(m.total))}
     ${metric(t("已提交"), `${fmtSize(m.commit)} / ${fmtSize(m.commit_limit)}`, pctBar(commitPct, commitPct > 90 ? "hot" : ""))}
-    ${metric(t("系统缓存"), fmtSize(m.cache))}
-    ${metric(t("分页池"), fmtSize(m.paged_pool))}
-    ${metric(t("非分页池"), fmtSize(m.nonpaged_pool), m.nonpaged_pool > 2 * 1073741824 ? `<div class="meta warn-text">${esc(t("偏大，可能有驱动内存泄漏"))}</div>` : "")}
+    ${metric(t("系统缓存"), s.no_counters ? "—" : fmtSize(m.cache))}
+    ${metric(t("分页池"), s.no_counters ? "—" : fmtSize(m.paged_pool))}
+    ${metric(t("非分页池"), s.no_counters ? "—" : fmtSize(m.nonpaged_pool), m.nonpaged_pool > 2 * 1073741824 ? `<div class="meta warn-text">${esc(t("偏大，可能有驱动内存泄漏"))}</div>` : "")}
   </div>
   <p class="muted small">${esc(t("已提交 = 程序申请了的内存（包括放在页面文件里的部分），接近上限时程序会报内存不足。"))}</p>`;
 }
@@ -5962,6 +5980,20 @@ function goPage(p: Page) {
       ok: t("知道了"),
     }),
   );
+  // 退出 in the tray menu or × while a job is running: it would be cut off
+  let quitAsked = false;
+  await listen<string>("quit-asked", async (e) => {
+    if (quitAsked) return;
+    quitAsked = true;
+    const r = await modal({
+      title: t("现在退出吗？"),
+      body: t("正在{what}，还没做完。现在退出会把它中途打断，正在安装或更新的软件可能只装了一半。", { what: e.payload }),
+      ok: t("等它做完"),
+      extra: t("仍然退出"),
+      cancel: "",
+    }).finally(() => (quitAsked = false));
+    if (r === "extra") await invoke("quit_now");
+  });
   await listen<UpdateStatus>("update", (e) => onUpdate(e.payload));
   // tick the elapsed-time label without re-rendering everything
   let tick = 0;
