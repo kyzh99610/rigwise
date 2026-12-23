@@ -2557,13 +2557,13 @@ fn installer_exit_code(out: &str) -> Option<i64> {
     });
     english.or_else(|| {
         lines.iter().rev().find_map(|l| {
-            let i = l.rfind([':', '：'])?;
+            let i = l.rfind([':', '：'])?; // i18n-ignore
             // a space after a plain colon: "12:30" is no exit code
             let v = &l[i..];
-            if !v.starts_with('：') && !v.starts_with(": ") {
+            if !v.starts_with('：') && !v.starts_with(": ") { // i18n-ignore
                 return None;
             }
-            v.trim_start_matches([':', '：']).trim().parse().ok()
+            v.trim_start_matches([':', '：']).trim().parse().ok() // i18n-ignore
         })
     })
 }
