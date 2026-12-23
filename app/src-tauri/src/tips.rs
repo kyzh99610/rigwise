@@ -161,6 +161,19 @@ pub fn rated(m: &Module) -> (u32, Option<u32>, bool) {
     }
 }
 
+/// Rated speed, CL, whether the part numbers say so, of a set of sticks: the slowest one's, since
+/// all of them run at one speed. Sticks whose part number says nothing count only when none does.
+fn rated_set(mods: &[Module]) -> Option<(u32, Option<u32>, bool)> {
+    let all: Vec<_> = mods.iter().map(rated).filter(|r| r.0 > 0).collect();
+    let known = all.iter().any(|r| r.2);
+    all.into_iter().filter(|r| r.2 == known).min_by_key(|r| r.0)
+}
+
+/// The same from the SPDs: each stick's fastest XMP / EXPO profile, then the slowest stick's.
+fn spd_rating(h: &HwInfo) -> Option<&crate::spd::Profile> {
+    h.ring0.spd.iter().filter_map(|s| s.profiles.iter().max_by_key(|p| p.speed)).min_by_key(|p| p.speed)
+}
+
 // ------------------------------------------------------------------ rules
 
 fn is_intel(h: &HwInfo) -> bool {
@@ -345,7 +358,17 @@ fn unlocked(h: &HwInfo) -> bool {
         // i9-13900KS, i7-14700KF, Core Ultra 9 285K
         n.split_whitespace().any(|w| w.chars().any(|c| c.is_ascii_digit()) && (w.ends_with('K') || w.ends_with("KF") || w.ends_with("KS")))
     } else {
-        n.contains("RYZEN") // every Ryzen desktop CPU can use PBO / Curve Optimizer
+        n.contains("RYZEN")
+    }
+}
+
+/// What a desktop Ryzen's own overclocking has: Curve Optimizer (and PBO) since Zen 3 (family 19h),
+/// PBO alone on Zen 2 (17h from model 30h), neither before.
+fn pbo(family: u32, model: u32) -> Option<bool> {
+    match family {
+        0x17 if model >= 0x30 => Some(false),
+        0x19 | 0x1A => Some(true),
+        _ => None,
     }
 }
 
@@ -362,10 +385,10 @@ fn bios_year(d: &str) -> Option<i32> {
 /// number or the SPD (SMBIOS "Speed" is often the JEDEC 4800 under a working XMP).
 fn mem_over_rating(h: &HwInfo) -> Option<(u32, u32)> {
     let mods = &h.memory.modules;
-    let (rs, trusted) = match h.ring0.spd.iter().flat_map(|s| s.profiles.iter()).max_by_key(|p| p.speed) {
+    let (rs, trusted) = match spd_rating(h) {
         Some(p) => (p.speed, true),
         None => {
-            let (s, _, t) = rated(mods.first()?);
+            let (s, _, t) = rated_set(mods)?;
             (s, t)
         }
     };
@@ -939,10 +962,10 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
 
     // ---- memory
     let mods = &m.modules;
-    let spd_best = h.ring0.spd.iter().flat_map(|s| s.profiles.iter()).max_by_key(|p| p.speed);
+    let spd_best = spd_rating(h);
     let live = h.ring0.timings.as_ref();
     if !mods.is_empty() {
-        let (mut rs, mut rcl, mut from_part) = rated(&mods[0]);
+        let (mut rs, mut rcl, mut from_part) = rated_set(mods).unwrap_or_default();
         if let Some(p) = spd_best {
             // the SPD's XMP / EXPO profile is the authoritative rated speed
             (rs, rcl, from_part) = (p.speed, Some(p.cl), false);
@@ -1666,18 +1689,27 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 &tr!("大多数时候限制频率的是功耗墙和温度，不是倍频。"),
                 &[&tr!("BIOS 里把长时功耗（PL1）调到和短时（PL2）一样，前提是散热压得住"), &tr!("再每次 +1 倍频（+100 MHz），跑稳定性测试，温度别超过 90 °C")],
             ));
-        } else if unlocked(h) {
-            t.push(tip(
+        } else if let (true, Some(curve)) = (unlocked(h), pbo(h.cpu.family, h.cpu.model)) {
+            t.push(if !curve {
+                tip(
+                    "b1f7a3c8",
+                    "oc",
+                    "CPU",
+                    &tr!("锐龙：用 PBO（Precision Boost Overdrive）"),
+                    &tr!("AMD 的自动超频按温度和电流余量提频。放宽功耗和电流限制后，多核负载能跑更高频率，前提是散热压得住。"),
+                    &[&tr!("BIOS 里 Precision Boost Overdrive 选 Enabled 或 Advanced，功耗限制（PPT / TDC / EDC）选主板的预设"), &tr!("跑本软件的 CPU 稳定性测试 30 分钟以上，看温度和频率")],
+                )
+            } else { tip(
                 "e632d203",
                 "oc",
                 "CPU",
                 &tr!("锐龙：用 PBO + 曲线优化（Curve Optimizer）"),
                 &tr!("AMD 的自动超频按温度和电流余量提频。给每个核心一个负的曲线偏移，等于降压，同样的温度下能跑更高频率。"),
                 &[&tr!("BIOS 里 Precision Boost Overdrive 选 Advanced，Curve Optimizer 选 All Cores Negative，先从 10 开始"), &tr!("跑本软件的 CPU 稳定性测试 30 分钟以上，再长期观察是否闲置时死机（降压过头的典型症状）")],
-            ));
+            ) });
         }
         if let Some(m0) = m.modules.first().filter(|_| tunable(h)) {
-            let (rs, rcl, _) = rated(m0);
+            let (rs, rcl, _) = rated_set(&m.modules).unwrap_or_default();
             let n = m.modules.len();
             let gear1 = if is_intel(h) { tr!("Intel 12–14 代的 DDR4 在 Gear 1（内存控制器和内存同频）下一般能到 3600–4000") } else { tr!("AMD 的 DDR4 平台要让 Infinity Fabric 频率（FCLK）等于内存频率的一半，一般上限 3600–3800") };
             match m0.kind.as_str() {
@@ -1861,6 +1893,44 @@ fn apu_gpu_lanes(cpu: &crate::hw::Cpu) -> Option<(u32, bool)> {
 
 #[cfg(test)]
 mod tests {
+    /// A 3600 pair and a 3200 pair, XMP on, all at 3200: nothing to switch on, whichever is first.
+    #[test]
+    fn a_mixed_kit_runs_at_its_slowest_stick() {
+        let m = |part: &str, speed| crate::hw::Module { kind: "DDR4".into(), part: part.into(), speed, configured: 3200, ..Default::default() };
+        for speed in [2133, 3200] {
+            let (fast, slow) = (m("F4-3600C16-8GVK", speed), m("F4-3200C16-8GVK", speed));
+            for mods in [[fast.clone(), slow.clone()], [slow, fast]] {
+                assert_eq!(super::rated_set(&mods), Some((3200, Some(16), true)));
+                let mut h = crate::hw::HwInfo::default();
+                h.cpu.vendor = "AuthenticAMD".into();
+                h.cpu.name = "AMD Ryzen 7 5700X 8-Core Processor".into();
+                h.memory.modules = mods.to_vec();
+                let t = super::tips(&h, false);
+                assert!(!t.iter().any(|x| ["3c72adcd", "6b0f2a94", "f03bcdf5"].contains(&x.id.as_str())), "{t:?}");
+                assert!(t.iter().any(|x| x.id == "38d88195"), "{t:?}");
+            }
+        }
+        let p = |speed| crate::spd::Profile { speed, cl: 16, ..Default::default() };
+        let mut h = crate::hw::HwInfo::default();
+        h.ring0.spd = vec![crate::spd::Spd { profiles: vec![p(3600), p(3200)], ..Default::default() }, crate::spd::Spd { profiles: vec![p(3000), p(3200)], ..Default::default() }];
+        assert_eq!(super::spd_rating(&h).map(|p| p.speed), Some(3200));
+    }
+
+    #[test]
+    fn curve_optimizer_only_where_the_cpu_has_it() {
+        let ids = |family, model| {
+            let mut h = crate::hw::HwInfo::default();
+            h.cpu.vendor = "AuthenticAMD".into();
+            h.cpu.name = "AMD Ryzen 5 6-Core Processor".into();
+            (h.cpu.family, h.cpu.model) = (family, model);
+            super::tips(&h, true).into_iter().map(|t| t.id).filter(|i| i == "e632d203" || i == "b1f7a3c8").collect::<Vec<_>>()
+        };
+        assert_eq!(ids(0x17, 0x08), Vec::<String>::new()); // Ryzen 5 2600
+        assert_eq!(ids(0x17, 0x71), ["b1f7a3c8"]); // Ryzen 5 3600
+        assert_eq!(ids(0x19, 0x21), ["e632d203"]); // Ryzen 5 5600X
+        assert_eq!(ids(0x1A, 0x44), ["e632d203"]); // Ryzen 7 9700X
+    }
+
     use super::decode_part;
 
     fn intel(model: u32, name: &str, microcode: &str) -> crate::hw::HwInfo {
