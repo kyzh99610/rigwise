@@ -175,6 +175,10 @@ fn compare(s: &mut BiosStatus, list: &[AsusBios]) {
                 tr!("这一版只有 EZ Flash 文件：解压到 FAT32 格式的 U 盘，开机进 BIOS（华硕笔记本按 F2，台式机按 Del），用 EZ Flash 从 U 盘更新。插着电源，更新时别关机。")
             };
         }
+        // newer than everything listed: a test version, or one the PC came with
+        (Some(have), Some(new)) if have > new && !list.iter().any(|b| ver_num(&b.version) == Some(have)) => {
+            s.note = tr!("现在的 BIOS {have} 不在华硕官网的列表里，版本号比列出的最新版 {new} 还高，可能是测试版", have = s.installed, new = best.version);
+        }
         (Some(_), Some(_)) => {
             s.current = true;
             s.note = tr!("已经是华硕官网最新的 BIOS");
@@ -284,6 +288,8 @@ fn agesa_update(notes: &str) -> Option<Option<String>> {
             };
             let Some(ver) = words.get(i + 1).map(|v| v.trim_end_matches(['.', ',', ';', ')', ':'])) else { continue };
             if pi_version(ver).is_some() {
+                // ASUS writes AM4's second program "ComboV2PI" or just "V2 PI"
+                let prog = if matches!(prog.to_ascii_lowercase().as_str(), "combov2" | "v2") { "ComboAM4v2".to_string() } else { prog };
                 return Some(Some(format!("{prog}PI {ver}")));
             }
         }
@@ -348,9 +354,16 @@ fn asus_noted_for(n: &AsusNoted, board: &Board) -> Option<(String, String, Strin
     (same && !n.agesa.is_empty()).then(|| (n.agesa.clone(), n.since.clone(), "ASUS".to_string()))
 }
 
-/// The number in a BIOS version: "G513QY.331" → 331, "4701" → 4701, "0407" → 407.
+/// The number in a BIOS version of ASUS's two forms: "G513QY.331" → 331, "4701" → 4701, "0407" →
+/// 407. None for any other: a NUC's "RVMTL357.0047.2025.0113.1435" ends in the time it was built.
 fn ver_num(v: &str) -> Option<u32> {
-    v.trim().rsplit('.').next()?.trim().parse().ok()
+    let p: Vec<&str> = v.trim().split('.').map(str::trim).collect();
+    let n = match p[..] {
+        [n] => n,
+        [model, n] if model.chars().any(|c| c.is_ascii_alphabetic()) => n,
+        _ => return None,
+    };
+    n.parse().ok()
 }
 
 /// SMBIOS dates are MM/DD/YYYY (two-digit years from very old firmware are 19xx).
@@ -558,16 +571,17 @@ fn program_key(p: &str) -> String {
 }
 
 /// "1.2.0.3c" -> ([1, 2, 0], 3, "c"): the branch, then one hex digit and an optional patch suffix
-/// ("1.2.0.Cc", "1.0.0.Ba", "1.2.0.EX"). None for anything else.
+/// ("1.2.0.Cc", "1.0.0.Ba", "1.2.0.EX"). After 1.2.0.F AMD went on with 1.2.0.10 (2025-10), .11,
+/// .12 …, so two decimal digits are one hex number. None for anything else.
 fn pi_version(v: &str) -> Option<([u32; 3], u32, String)> {
     let p: Vec<&str> = v.trim().trim_end_matches('.').split('.').collect();
     if p.len() != 4 {
         return None;
     }
     let branch = [p[0].parse().ok()?, p[1].parse().ok()?, p[2].parse().ok()?];
-    let mut last = p[3].chars();
-    let digit = last.next()?.to_digit(16)?;
-    let patch = last.as_str().to_ascii_lowercase();
+    let len = if p[3].len() > 1 && p[3].bytes().take(2).all(|b| b.is_ascii_digit()) { 2 } else { 1 };
+    let digit = u32::from_str_radix(p[3].get(..len)?, 16).ok()?;
+    let patch = p[3][len..].to_ascii_lowercase();
     patch.chars().all(|c| c.is_ascii_alphabetic()).then_some((branch, digit, patch))
 }
 
@@ -1025,6 +1039,13 @@ mod tests {
         assert_eq!(pi_version("1.2.0"), None);
         assert!(pi_version("1.2.0.9") < pi_version("1.2.0.A"));
         assert!(pi_version("1.2.0.3") < pi_version("1.2.0.3c"));
+        // past F
+        assert_eq!(pi_version("1.2.0.12"), Some(([1, 2, 0], 0x12, "".into())));
+        assert_eq!(pi_version("1.2.0.10a"), Some(([1, 2, 0], 0x10, "a".into())));
+        assert!(pi_version("1.2.0.F") < pi_version("1.2.0.10") && pi_version("1.2.0.10") < pi_version("1.2.0.13"));
+        assert_eq!((pi_version("1.2.0.100"), pi_version("1.2.0."), pi_version("1.2.0.é")), (None, None, None));
+        let am4 = [pi("ComboAM4v2PI", "1.2.0.E", "2025-01-22")];
+        assert_eq!(judge(&am4, "ComboAm4v2PI 1.2.0.12", date("2026-08-27"), None).0, "fixed");
         assert_eq!(program_key("ComboAm5PI"), program_key("ComboAM5PI"));
         assert_eq!(program_key("Picasso-FP5"), program_key("PicassoPI-FP5"));
         assert_ne!(program_key("ComboAM4PI"), program_key("ComboAM4v2PI"));
@@ -1175,7 +1196,10 @@ mod tests {
         assert_eq!(ver_num("G513QY.331"), Some(331));
         assert_eq!(ver_num("4701"), Some(4701));
         assert_eq!(ver_num("0407"), Some(407));
-        assert_eq!(ver_num("1.12.0"), Some(0));
+        assert_eq!(ver_num("1.12.0"), None);
+        assert_eq!(ver_num("1.15"), None);
+        // a NUC's: 1435 is the time it was built
+        assert_eq!(ver_num("RVMTL357.0047.2025.0113.1435"), None);
         assert_eq!(ver_num("F12a"), None);
         assert_eq!(smbios_date("02/23/2023"), "2023-02-23");
         assert_eq!(smbios_date("13/01/2023"), "");
@@ -1209,6 +1233,15 @@ mod tests {
         let mut s = BiosStatus { installed: "G513QY.335".into(), ..Default::default() };
         compare(&mut s, &list);
         assert!(!s.update_available && s.current && s.how.is_empty() && !s.note.is_empty());
+
+        // a test BIOS above everything listed: neither behind nor "the newest"
+        let mut s = BiosStatus { installed: "G513QY.336".into(), ..Default::default() };
+        compare(&mut s, &list);
+        assert!(!s.update_available && !s.current && s.note.contains("G513QY.336") && s.note.contains("335"), "{}", s.note);
+        // a NUC's version can't be read as a number
+        let mut s = BiosStatus { installed: "RVMTL357.0047.2025.0113.1435".into(), ..Default::default() };
+        compare(&mut s, &list);
+        assert!(!s.update_available && !s.current && !s.note.is_empty());
 
         // an older one that has a Windows updater
         let mut s = BiosStatus { installed: "G513QY.320".into(), ..Default::default() };
@@ -1254,6 +1287,11 @@ mod tests {
         assert_eq!(agesa_in_notes(ecc), None);
         assert_eq!(agesa_in_notes("1.Update AGESA ComboAM5 PI 1.3.0.1."), Some("ComboAM5PI 1.3.0.1".into()));
         assert_eq!(agesa_in_notes("Update AGESA to ComboAm5PI 1.2.0.3c"), Some("ComboAm5PI 1.2.0.3c".into()));
+        // ASUS's AM4 boards
+        assert_eq!(agesa_in_notes("1. Update AGESA version to ComboV2PI 1.2.0.B"), Some("ComboAM4v2PI 1.2.0.B".into()));
+        assert_eq!(agesa_in_notes("Update AGESA to ComboV2 PI 1.2.0.12"), Some("ComboAM4v2PI 1.2.0.12".into()));
+        assert_eq!(agesa_in_notes("Updated AMD AM4 AGESA V2 PI 1.2.0.0"), Some("ComboAM4v2PI 1.2.0.0".into()));
+        assert_eq!(agesa_in_notes("Update AGESA ComboAM4v2PI 1.2.0.Cb"), Some("ComboAM4v2PI 1.2.0.Cb".into()));
         // ASUS's older wording; a version without its program, or with five parts, says nothing
         assert_eq!(agesa_in_notes("2.Update AGESA Version to Combo AM5 PI 1.2.0.2a: Enhance compatibility"), Some("ComboAM5PI 1.2.0.2a".into()));
         assert_eq!(agesa_update("\"1.Updated AGESA to PI 1.2.0.3a Patch A. Please update the chipset driver"), Some(None));

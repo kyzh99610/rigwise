@@ -259,10 +259,15 @@ fn worth_checking(cur: Option<&Current>) -> bool {
     !(m == "usb\\composite" || m.starts_with("usb\\class_09") || m.starts_with("pci\\cc_0c03") || m.starts_with("pci\\cc_06"))
 }
 
-fn devices() -> Vec<Dev> {
-    let Ok(w) = wmi() else { return vec![] };
+/// The devices to look up. An error when Windows' hardware queries (WMI) don't answer: every PC
+/// has devices, so an empty answer is one too.
+fn devices() -> Result<Vec<Dev>, String> {
+    let rows = crate::system::wmi_query(&wmi()?, "SELECT DeviceID, Name, PNPClass, HardwareID, CompatibleID, ConfigManagerErrorCode FROM Win32_PnPEntity")?;
+    if rows.is_empty() {
+        return Err("Win32_PnPEntity: 0".into());
+    }
     let mut out = Vec::new();
-    for r in wmi_rows(&w, "SELECT DeviceID, Name, PNPClass, HardwareID, CompatibleID, ConfigManagerErrorCode FROM Win32_PnPEntity") {
+    for r in rows {
         let instance = var_str(r.get("DeviceID")).to_uppercase();
         let hw: Vec<String> = var_list(r.get("HardwareID")).iter().map(|s| s.to_lowercase()).collect();
         let class = var_str(r.get("PNPClass"));
@@ -287,7 +292,7 @@ fn devices() -> Vec<Dev> {
             cur,
         });
     }
-    out
+    Ok(out)
 }
 
 // ------------------------------------------------------------------ what to search for
@@ -952,6 +957,15 @@ pub struct WuOffer {
     pub hwid: String,
     /// older than the driver the device runs (not ticked, not installed)
     pub older: bool,
+    /// Windows Update's driver class ("Net", "Extension", "OtherHardware" …)
+    pub class: String,
+}
+
+impl WuOffer {
+    /// An extension or software component: goes beside the device's driver, never in its place.
+    fn adds(&self) -> bool {
+        matches!(self.class.to_lowercase().as_str(), "extension" | "softwarecomponent") || adds_to_a_driver(&self.title)
+    }
 }
 
 /// Look up every device in the catalog. `wu` = Windows Update's driver offers, which are not
@@ -966,7 +980,14 @@ pub fn scan(wu: &[WuOffer], rep: &Reporter) -> CatalogScan {
 fn scan_all(wu: &[WuOffer], rep: &Reporter) -> CatalogScan {
     let mut out = CatalogScan::default();
     let os = os();
-    let devs = devices();
+    let devs = match devices() {
+        Ok(d) => d,
+        Err(e) => {
+            log(&format!("  catalog: no device list: {e}"));
+            out.error = tr!("读不到这台电脑的设备列表（Windows 的硬件查询没有回应），这次没能查微软官方驱动目录。重启电脑后再扫描一次");
+            return out;
+        }
+    };
     out.devices = devs.len();
     let client = match Http::new() {
         Ok(c) => c,
@@ -1054,7 +1075,7 @@ fn scan_all(wu: &[WuOffer], rep: &Reporter) -> CatalogScan {
             return out;
         }
         // the drivers already on this PC need no network
-        add_store_switches(&devs, &mut out, &|g: &str, p: &str, v: &str| wu_has(wu, g, p, v), &mut |i| store_drivers(&devs[i].instance, &devs[i].ids));
+        add_store_switches(&devs, &mut out, &|g: &str, ids: &[String], p: &str, v: &str| wu_has(wu, g, ids, p, v), &mut |i| store_drivers(&devs[i].instance, &devs[i].ids));
         return out;
     }
     let details: Mutex<HashMap<String, Option<Detail>>> = Mutex::new(HashMap::new());
@@ -1107,7 +1128,13 @@ fn scan_all(wu: &[WuOffer], rep: &Reporter) -> CatalogScan {
     let mut lags = lags.into_inner().unwrap_or_default();
     lags.sort_by_key(|(i, _)| *i);
     out.lagging = lags.into_iter().map(|(_, l)| l).collect();
-    out.firmware = firmware_offer(&client, &gate, &detail, &os);
+    match firmware_offer(&client, &gate, &detail, &os) {
+        Ok(f) => out.firmware = f,
+        Err(e) => {
+            log(&format!("  BIOS: the catalog search failed: {e}"));
+            out.failed += 1;
+        }
+    }
     out.failed += failed_details.load(AtOrd::SeqCst);
     out.throttled = gate.stopped();
     let mut picks = picks.into_inner().unwrap_or_default();
@@ -1116,10 +1143,10 @@ fn scan_all(wu: &[WuOffer], rep: &Reporter) -> CatalogScan {
     let mut stores: HashMap<usize, Option<Vec<StoreDrv>>> = HashMap::new();
     let mut store_of = |i: usize| stores.entry(i).or_insert_with(|| store_drivers(&devs[i].instance, &devs[i].ids)).clone();
     // already in Windows Update's list (same update, or the same version under another ID)
-    let in_wu = |guid: &str, provider: &str, version: &str| wu_has(wu, guid, provider, version);
+    let in_wu = |guid: &str, ids: &[String], provider: &str, version: &str| wu_has(wu, guid, ids, provider, version);
     for (i, p) in picks {
         let d = &devs[i];
-        if in_wu(&p.row.guid, &p.det.provider, &p.det.version) || wu_covers(wu, &d.ids, &p.det.version) {
+        if in_wu(&p.row.guid, &d.ids, &p.det.provider, &p.det.version) || wu_covers(wu, &d.ids, &p.det.version) {
             continue;
         }
         // Windows picks among the drivers on this PC and the new one: a better one already here
@@ -1285,14 +1312,15 @@ fn firmware_state(pkgs: &[FwPkg], cur: Option<&Current>, bios_version: &str, bio
 /// The system firmware packages the catalog has for this PC's ESRT GUID, newest first. Searched by
 /// the bare GUID: a search for "UEFI\RES_{GUID}" finds nothing even for a package whose detail page
 /// lists exactly that ID (MSI laptop firmware {1822d7f8-…}: nine packages by GUID, 2026-12-17).
-/// Desktop boards are usually not there at all (MSI B850M POWER: no result for its GUID).
-fn firmware_offer(client: &Http, gate: &Gate, detail: &dyn Fn(&str) -> Option<Detail>, os: &Os) -> Option<FirmwareOffer> {
-    let e = crate::bios::esrt_system()?;
+/// Desktop boards are usually not there at all (MSI B850M POWER: no result for its GUID). An error
+/// when the search failed: whether there is one is then not known.
+fn firmware_offer(client: &Http, gate: &Gate, detail: &dyn Fn(&str) -> Option<Detail>, os: &Os) -> Result<Option<FirmwareOffer>, String> {
+    let Some(e) = crate::bios::esrt_system() else { return Ok(None) };
     if !e.names_firmware() {
         log(&format!("  BIOS: the firmware's ESRT GUID {{{}}} names no firmware, not searched", e.guid));
-        return None;
+        return Ok(None);
     }
-    let (rows, _) = search(client, &e.guid, gate).ok()?;
+    let (rows, _) = search(client, &e.guid, gate)?;
     let id = format!("uefi\\res_{{{}}}", e.guid);
     let with_rev = format!("{id}&");
     let looked: Vec<Row> = rows.into_iter().filter(|r| r.class.to_lowercase().contains("firmware") && product_fits(&r.products, os)).take(FW_LOOKS).collect();
@@ -1302,7 +1330,7 @@ fn firmware_offer(client: &Http, gate: &Gate, detail: &dyn Fn(&str) -> Option<De
         .collect();
     if pkgs.is_empty() {
         log(&format!("  BIOS: no firmware for {{{}}} in the catalog", e.guid));
-        return None;
+        return Ok(None);
     }
     pkgs.sort_by(|a, b| b.1.date.cmp(&a.1.date).then_with(|| ver_cmp(&b.1.version, &a.1.version)));
     let (bios_version, bios_date) = crate::hw::bios_id(&crate::hw::smbios());
@@ -1311,7 +1339,7 @@ fn firmware_offer(client: &Http, gate: &Gate, detail: &dyn Fn(&str) -> Option<De
     let (state, why) = firmware_state(&list, cur.as_ref(), &bios_version, &bios_date);
     let (r, d) = &pkgs[0];
     log(&format!("  BIOS: {} {} {} [{}] {} for {{{}}} (this PC: {bios_version} {bios_date}, {} versions looked at): {state}", d.provider, d.model, d.version, d.date, r.guid, e.guid, pkgs.len()));
-    Some(FirmwareOffer {
+    Ok(Some(FirmwareOffer {
         guid: r.guid.clone(),
         title: r.title.clone(),
         provider: d.provider.clone(),
@@ -1322,7 +1350,7 @@ fn firmware_offer(client: &Http, gate: &Gate, detail: &dyn Fn(&str) -> Option<De
         state,
         why,
         versions: pkgs.len(),
-    })
+    }))
 }
 
 // ------------------------------------------------------------------ drivers already on this PC
@@ -1437,10 +1465,16 @@ fn store_drivers(instance: &str, ids: &[String]) -> Option<Vec<StoreDrv>> {
     }
 }
 
-/// Already in Windows Update's list: the same update, or the same version under another ID.
-fn wu_has(wu: &[WuOffer], guid: &str, provider: &str, version: &str) -> bool {
+/// Already in Windows Update's list for a device (hardware or compatible IDs `ids`, lower case): the
+/// same update, or the same version of the maker's driver under another ID. For this device: Intel
+/// gives its Wi-Fi and Bluetooth drivers the same version, so Windows Update's Bluetooth 24.90.0.3
+/// hid the catalog's Wi-Fi 24.90.0.3.
+fn wu_has(wu: &[WuOffer], guid: &str, ids: &[String], provider: &str, version: &str) -> bool {
     let first_word = provider.split_whitespace().next().unwrap_or("").to_lowercase();
-    wu.iter().any(|o| o.id.eq_ignore_ascii_case(guid) || (o.title.contains(version) && o.title.to_lowercase().contains(&first_word)))
+    wu.iter().any(|o| {
+        o.id.eq_ignore_ascii_case(guid)
+            || (!o.adds() && (o.hwid.is_empty() || ids.contains(&o.hwid)) && o.title.contains(version) && o.title.to_lowercase().contains(&first_word))
+    })
 }
 
 /// Windows Update offers the device (hardware or compatible IDs `ids`, lower case) a driver at
@@ -1450,7 +1484,7 @@ fn wu_has(wu: &[WuOffer], guid: &str, provider: &str, version: &str) -> bool {
 fn wu_covers(wu: &[WuOffer], ids: &[String], version: &str) -> bool {
     wu.iter().any(|o| {
         let v = version_in(&o.title);
-        !o.older && !o.hwid.is_empty() && ids.contains(&o.hwid) && !v.is_empty() && ver_cmp(&v, version) != Ordering::Less
+        !o.older && !o.adds() && !o.hwid.is_empty() && ids.contains(&o.hwid) && !v.is_empty() && ver_cmp(&v, version) != Ordering::Less
     })
 }
 
@@ -1499,7 +1533,7 @@ fn inf_class(inf: &str) -> Option<String> {
 /// nothing to download. Graphics drivers stay with their maker's software; a candidate must be
 /// signed as Windows trusts it (rank's signature byte 00, as every signed driver on the 13900KS
 /// and the 8700G ranks) and of the device's own class (`inf_class`).
-fn add_store_switches(devs: &[Dev], out: &mut CatalogScan, in_wu: &dyn Fn(&str, &str, &str) -> bool, store_of: &mut dyn FnMut(usize) -> Option<Vec<StoreDrv>>) {
+fn add_store_switches(devs: &[Dev], out: &mut CatalogScan, in_wu: &dyn Fn(&str, &[String], &str, &str) -> bool, store_of: &mut dyn FnMut(usize) -> Option<Vec<StoreDrv>>) {
     for (i, d) in devs.iter().enumerate() {
         let Some(c) = d.cur.as_ref().filter(|_| d.problem != 28) else { continue };
         if d.class.eq_ignore_ascii_case("display") || out.drivers.iter().any(|x| x.devices.iter().any(|y| y.instance == d.instance)) {
@@ -1507,7 +1541,7 @@ fn add_store_switches(devs: &[Dev], out: &mut CatalogScan, in_wu: &dyn Fn(&str, 
         }
         let Some(store) = store_of(i) else { continue };
         let Some(b) = switch_to(&store, c) else { continue };
-        if in_wu("", &b.provider, &b.version) {
+        if in_wu("", &d.ids, &b.provider, &b.version) {
             continue;
         }
         if !inf_class(&b.inf).is_some_and(|k| k.eq_ignore_ascii_case(&d.class)) {
@@ -2272,13 +2306,21 @@ mod tests {
     #[test]
     fn windows_update_covers_older_catalog_package() {
         use super::*;
-        let bt = |older| WuOffer { id: "03133b93".into(), title: "Intel Corporation Bluetooth Driver Update (24.90.0.3)".into(), hwid: r"usb\vid_8087&pid_0032&rev_0000".into(), older };
+        let bt = |older| WuOffer { id: "03133b93".into(), title: "Intel Corporation Bluetooth Driver Update (24.90.0.3)".into(), hwid: r"usb\vid_8087&pid_0032&rev_0000".into(), older, class: "OtherHardware".into() };
         let ids = vec![r"usb\vid_8087&pid_0032&rev_0000".to_string(), r"usb\vid_8087&pid_0032".to_string()];
         assert!(wu_covers(&[bt(false)], &ids, "24.80.0.2"));
         assert!(wu_covers(&[bt(false)], &ids, "24.90.0.3"));
         assert!(!wu_covers(&[bt(false)], &ids, "24.100.0.1"));
         assert!(!wu_covers(&[bt(true)], &ids, "24.80.0.2"));
         assert!(!wu_covers(&[bt(false)], &[r"usb\vid_8087&pid_0033".to_string()], "24.80.0.2"));
+        // the same maker's same version for another device is another driver
+        let wifi = vec![r"pci\ven_8086&dev_2725&subsys_00248086".to_string(), r"pci\ven_8086&dev_2725".to_string()];
+        assert!(wu_has(&[bt(false)], "x", &ids, "Intel Corporation", "24.90.0.3"));
+        assert!(!wu_has(&[bt(false)], "x", &wifi, "Intel Corporation", "24.90.0.3"));
+        assert!(wu_has(&[bt(false)], "03133B93", &wifi, "Intel Corporation", "24.90.0.3"), "the very same update");
+        // an extension for the card doesn't bring its driver
+        let ext = WuOffer { id: "e".into(), title: "Intel Corporation - Extension - 24.1090.0.3".into(), hwid: wifi[1].clone(), older: false, class: "Extension".into() };
+        assert!(!wu_covers(&[ext.clone()], &wifi, "24.90.0.3") && !wu_has(&[ext], "x", &wifi, "Intel Corporation", "24.1090.0.3"));
     }
 
     #[test]
@@ -2486,7 +2528,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_older_offers() {
-        let d = devices()
+        let d = devices().unwrap()
             .into_iter()
             .find(|d| d.class.eq_ignore_ascii_case("net") && d.cur.as_ref().is_some_and(|c| !c.inbox() && !c.date.starts_with("1968")))
             .expect("a network adapter on a vendor driver");
@@ -2511,7 +2553,7 @@ mod tests {
     #[ignore]
     fn live_device_extensions() {
         let mut found = 0;
-        for d in devices() {
+        for d in devices().unwrap() {
             let e = device_extensions(&d.instance);
             if e.is_empty() {
                 continue;
@@ -2979,7 +3021,7 @@ AMD = "Advanced Micro Devices, Inc"
         let only = std::env::var("RIGWISE_EXPLAIN_ONLY").unwrap_or_default().to_uppercase();
         // RIGWISE_EXPLAIN_AS="24.40.0.4,2026-04-12": pretend the devices run this driver version (date)
         let pretend = std::env::var("RIGWISE_EXPLAIN_AS").unwrap_or_default();
-        for mut d in devices().into_iter().filter(|d| d.instance.contains(&only)).skip(skip) {
+        for mut d in devices().unwrap().into_iter().filter(|d| d.instance.contains(&only)).skip(skip) {
             if let (Some((v, date)), Some(c)) = (pretend.split_once(','), d.cur.as_mut()) {
                 (c.version, c.date) = (v.into(), date.into());
             }
@@ -3069,7 +3111,7 @@ AMD = "Advanced Micro Devices, Inc"
     #[ignore]
     fn live_store_drivers() {
         let t = std::time::Instant::now();
-        let devs = devices();
+        let devs = devices().unwrap();
         for d in &devs {
             let Some(store) = store_drivers(&d.instance, &d.ids) else {
                 println!("{} ({}): no list", d.name, d.instance);

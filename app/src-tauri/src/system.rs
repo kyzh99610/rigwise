@@ -44,8 +44,17 @@ pub fn wmi() -> Result<WMIConnection, String> {
     WMIConnection::new().map_err(|e| tr!("连接 WMI 失败：{e}", e))
 }
 
+pub fn wmi_query(w: &WMIConnection, q: &str) -> Result<Vec<Row>, String> {
+    w.raw_query::<Row>(q).map_err(|e| e.to_string())
+}
+
+/// The rows of a query, none when it fails (logged). Where "none" would be told to the user as a
+/// fact, ask with `wmi_query`.
 pub fn wmi_rows(w: &WMIConnection, q: &str) -> Vec<Row> {
-    w.raw_query::<Row>(q).unwrap_or_default()
+    wmi_query(w, q).unwrap_or_else(|e| {
+        crate::util::log(&format!("WMI query failed: {q}: {e}"));
+        Vec::new()
+    })
 }
 
 /// WMI datetime "20240115000000.000000-000" -> "2024-01-15"
@@ -238,13 +247,22 @@ pub fn npus() -> Vec<Npu> {
         .collect()
 }
 
-/// The TPM's device name ("Trusted Platform Module 2.0"): a present device of the SecurityDevices
-/// class with that name, as the WMI query it replaced (Win32_PnPEntity WHERE Name LIKE 'Trusted
-/// Platform Module%', ~150 ms) found it.
+/// The TPM's device name ("Trusted Platform Module 2.0", translated on other Windows: "Module de
+/// plateforme sécurisée 2.0"): a present device of the SecurityDevices class that runs Windows' TPM
+/// driver (service "TPM"). Not told by the name, which found no TPM on a Japanese or French Windows,
+/// nor by the ID alone: some chips have the maker's own ("ACPI\STM0125"). The class also holds AMD's PSP.
 pub fn tpm_name() -> Option<String> {
     // GUID_DEVCLASS_SECURITYDEVICES (devguid.h; not in the windows crate)
     const SECURITY_DEVICES: windows::core::GUID = windows::core::GUID::from_u128(0xd94ee5d8_d189_4994_83d2_f68d7d41b0e6);
-    class_devices(&SECURITY_DEVICES).into_iter().map(|d| d.name).find(|n| n.to_ascii_lowercase().starts_with("trusted platform module"))
+    let service = |id: &str| -> String {
+        winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey(format!(r"SYSTEM\CurrentControlSet\Enum\{id}")).and_then(|k| k.get_value("Service")).unwrap_or_default()
+    };
+    class_devices(&SECURITY_DEVICES).into_iter().find(|d| is_tpm(&d.name, &d.id, &service(&d.id))).map(|d| if d.name.is_empty() { "TPM".into() } else { d.name })
+}
+
+fn is_tpm(name: &str, id: &str, service: &str) -> bool {
+    let id = id.to_ascii_uppercase();
+    service.eq_ignore_ascii_case("TPM") || id.starts_with(r"ACPI\MSFT0101") || id.starts_with(r"ACPI\PNP0C31") || name.to_ascii_lowercase().starts_with("trusted platform module")
 }
 
 /// Names of the present Display-class devices made by Intel (PCI vendor 8086), devices switched off

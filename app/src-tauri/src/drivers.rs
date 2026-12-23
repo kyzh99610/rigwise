@@ -148,6 +148,9 @@ pub struct DriverScan {
     /// the makers' lookups that failed this time (Windows Update's search is `wu_error`): the
     /// overview mustn't say "all drivers are current" while one of them is missing
     pub incomplete: Vec<String>,
+    /// Windows' hardware queries (WMI) failed, so the graphics cards or devices above are missing,
+    /// not absent: named in `incomplete` too
+    pub devices_unread: bool,
 }
 
 // ------------------------------------------------------------------ device categories
@@ -413,7 +416,20 @@ pub fn usb_vendor(vid: &str) -> Option<&'static str> {
     USB_VENDORS.iter().find(|(v, _)| v.eq_ignore_ascii_case(vid)).map(|(_, n)| *n)
 }
 
-/// (VID, PID) from a PnP device id: "USB\VID_046D&PID_C52B\..." or Bluetooth "..._VID&0002046D_PID&B023".
+/// The vendor in a Bluetooth device's id: (who assigned the number: 2 = the USB vendor list, 1 =
+/// Bluetooth's own; the number). A classic device writes both with 4 digits ("VID&0002046D_PID&B023"),
+/// one connected over Bluetooth LE the first with 2 ("BTHLEDEVICE\{…}_DEV_VID&02046D_PID&B034": MX
+/// Master 3S paired without a receiver). `id` in upper case.
+pub(crate) fn bluetooth_vid(id: &str) -> Option<(u32, String)> {
+    let h: String = id[id.find("VID&")? + 4..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+    match h.len() {
+        6 | 8 => Some((u32::from_str_radix(&h[..h.len() - 4], 16).ok()?, h[h.len() - 4..].to_string())),
+        4 => Some((2, h)),
+        _ => None,
+    }
+}
+
+/// (VID, PID) from a PnP device id: "USB\VID_046D&PID_C52B\..." or Bluetooth (`bluetooth_vid`).
 pub(crate) fn usb_ids(dev_id: &str) -> Option<(String, String)> {
     let u = dev_id.to_uppercase();
     let hex = |s: &str, n: usize| -> Option<String> {
@@ -425,9 +441,7 @@ pub(crate) fn usb_ids(dev_id: &str) -> Option<(String, String)> {
         let pid = u.find("PID_").and_then(|j| hex(&u[j + 4..], 4)).map(|p| p[..4].to_string()).unwrap_or_default();
         return Some((vid, pid));
     }
-    if let Some(i) = u.find("VID&") {
-        let h = hex(&u[i + 4..], 4)?;
-        let vid = if h.len() >= 8 { h[h.len() - 4..].to_string() } else { h[..4].to_string() };
+    if let Some((_, vid)) = bluetooth_vid(&u) {
         let pid = u.find("PID&").and_then(|j| hex(&u[j + 4..], 4)).map(|p| p[..4].to_string()).unwrap_or_default();
         return Some((vid, pid));
     }
@@ -925,7 +939,7 @@ fn nvidia_status(g: &Gpu, os_build: &str, studio: bool) -> GpuStatus {
                 .unwrap_or("")
                 .to_string();
             st.details_url = a["DetailsURL"].as_str().unwrap_or("").to_string();
-            st.release_date = a["ReleaseDateTime"].as_str().unwrap_or("").chars().take(10).collect();
+            st.release_date = nvidia_date(a["ReleaseDateTime"].as_str().unwrap_or(""));
             st.driver_name = a["Name"].as_str().unwrap_or("").to_string();
             st.update_available = !st.installed.is_empty() && ver_tuple(&latest) > ver_tuple(&st.installed);
             st.note = if st.update_available {
@@ -940,6 +954,30 @@ fn nvidia_status(g: &Gpu, os_build: &str, studio: bool) -> GpuStatus {
         Err(e) => st.note = e,
     }
     st
+}
+
+/// NVIDIA's release date as YYYY-MM-DD: it writes "Tue Dec 02, 2025", sometimes URL-encoded. In
+/// another form it is shown as it is and compared with nothing (`ymd`).
+fn nvidia_date(s: &str) -> String {
+    let s = s.replace("%20", " ").replace("%2C", ",").replace("%2c", ",");
+    let s = s.trim();
+    if let Some(d) = ymd(s) {
+        return d.to_string();
+    }
+    let head = s.split_whitespace().take(4).collect::<Vec<_>>().join(" ");
+    let day = head.split_once(' ').map_or("", |(_, d)| d);
+    chrono::NaiveDate::parse_from_str(day, "%b %d, %Y").map(|d| d.to_string()).unwrap_or_else(|_| s.chars().take(20).collect())
+}
+
+/// Windows Update's drivers ticked for installing that an install just made (NVIDIA's own driver)
+/// left older than what their devices run now: id → the driver running. `scan` judged them against
+/// the driver before that install, and Windows Update may still offer a package that names this
+/// exact PC, which would go over the newer driver.
+pub fn overtaken(list: &[DriverUpdate], ids: &[String]) -> Vec<(String, String, String)> {
+    let todo: Vec<&DriverUpdate> = list.iter().filter(|d| !d.older && ids.contains(&d.id)).collect();
+    let offers: Vec<crate::catdrv::Offered> =
+        todo.iter().map(|d| crate::catdrv::Offered { hwid: d.hwid.clone(), title: d.title.clone(), date: d.date.clone(), class: d.class.clone(), model: String::new() }).collect();
+    todo.iter().zip(crate::catdrv::newer_running(&offers)).filter_map(|(d, now)| now.map(|n| (d.id.clone(), d.title.clone(), n))).collect()
 }
 
 /// The makers' lookups that failed this scan, by name, for the overview.
@@ -988,6 +1026,8 @@ fn gfx_found(c: &crate::amddrv::GfxCheck) -> (String, Vec<VendorFound>) {
             lines.push(tr!("这次没能从 AMD 官网读到 {gpu} 的驱动版本：{e}", gpu, e = x.error));
         } else if x.current.is_empty() {
             lines.push(tr!("{gpu} 的驱动里没有 AMD Software 的版本号（可能是 Windows 更新装的），没法和 AMD 官网的 Adrenalin {v} 比对", gpu, v));
+        } else if x.unsure {
+            lines.push(tr!("{gpu} 现在的驱动 {current} 和 AMD 官网的 Adrenalin {v} 比不出新旧，请自己对照", gpu, current = x.current, v));
         } else if !x.newer {
             lines.push(tr!("按 AMD 官网的驱动页面比对过，{gpu} 的驱动已经是最新（Adrenalin {v}）", gpu, v));
         }
@@ -1048,6 +1088,8 @@ fn amd_gpu_status(g: &Gpu, gfx: Option<&crate::amddrv::GfxCheck>) -> GpuStatus {
         }
     } else if x.current.is_empty() {
         tr!("这块显卡的驱动里没有 AMD Software 的版本号（可能是 Windows 更新装的），机灵没法和 AMD 官网比对")
+    } else if x.unsure {
+        tr!("现在的驱动 {current} 和 AMD 官网的 Adrenalin {v} 比不出新旧：点“官方页面”自己对照", current = x.current, v = x.latest)
     } else {
         tr!("已经是 AMD 官网上最新的 WHQL 驱动")
     };
@@ -1134,8 +1176,15 @@ pub fn scan(s: &Settings) -> DriverScan {
     let mut intel = None;
     let mut amd_gfx = None;
     let mut maker_new: Vec<MakerNew> = vec![];
-    if let Ok(w) = system::wmi() {
+    let w = system::wmi();
+    if let Err(e) = &w {
+        log(&e);
+        out.devices_unread = true;
+    }
+    if let Ok(w) = w {
         let gpus = system::gpus_numbered(&w);
+        // a PC without a graphics card answers with an empty list, a broken query with an error
+        out.devices_unread = gpus.is_empty() && system::wmi_query(&w, "SELECT Name FROM Win32_VideoController").is_err();
         build = system::os_build();
         out.problem_devices = system::problem_devices(&w);
         let (groups, p, u, b, r) = inventory(&w);
@@ -1144,6 +1193,8 @@ pub fn scan(s: &Settings) -> DriverScan {
         usb = u;
         bridges = b;
         raw = r;
+        // every PC has devices
+        out.devices_unread |= raw.is_empty();
         if pci.iter().any(|x| x == "8086") || usb.iter().any(|x| x.eq_ignore_ascii_case("8087")) {
             intel = Some(intelcat::check(&raw, build.parse().unwrap_or(0)));
         }
@@ -1190,6 +1241,9 @@ pub fn scan(s: &Settings) -> DriverScan {
     let covered: Vec<String> = out.guides.iter().map(|g| g.key.clone()).collect();
     out.vendor_links = vendor_links(board, &pci, &usb, &bridges, &covered, intel.as_ref(), amd.as_ref(), amd_gfx.as_ref());
     out.incomplete = incomplete_lookups(&out.gpus, intel.as_ref(), amd.as_ref(), amd_gfx.as_ref());
+    if out.devices_unread {
+        out.incomplete.insert(0, tr!("设备列表"));
+    }
     out.intel_offers = intel.map(|c| c.offers).unwrap_or_default();
     out.amd_offers = amd.and_then(|c| c.offer).into_iter().chain(amd_gfx.and_then(|c| c.offer)).collect();
     out.pending_restart = wu::pending_restart();
@@ -1703,6 +1757,11 @@ mod tests {
         assert!(maker_instead(&part, &k, &adrenalin).is_none());
         assert!(maker_instead(&wu_offer(card, "Display", "2026-10-20"), &k, &[]).is_none());
         assert!(maker_instead(&wu_offer(card, "Display", ""), &k, &adrenalin).is_none());
+        // NVIDIA's own form is read
+        assert_eq!(nvidia_date("Tue Dec 02, 2025"), "2025-12-02");
+        assert_eq!(nvidia_date("Tue%20Dec%2002%2C%202025"), "2025-12-02");
+        assert_eq!(nvidia_date("2026-12-02T14:00:00"), "2026-12-02");
+        assert_eq!((nvidia_date(""), nvidia_date("soon")), (String::new(), "soon".into()));
         let undated = [MakerNew { instance: k[1].id.clone(), version: "566.36".into(), date: "Tue Dec 02".into() }];
         assert!(maker_instead(&wu_offer(card, "Display", "2026-10-20"), &k, &undated).is_none());
         // an ID that two present devices share needs the maker's driver for both
@@ -1820,6 +1879,11 @@ mod tests {
         assert_eq!(category("Mouse", "HID-compliant mouse"), Some("hid"));
         assert_eq!(usb_ids(r"USB\VID_046D&PID_C52B\5&1A2B"), Some(("046D".into(), "C52B".into())));
         assert_eq!(usb_ids(r"HID\{00001124-0000-1000-8000-00805F9B34FB}_VID&0002046D_PID&B023&COL01"), Some(("046D".into(), "B023".into())));
+        // Bluetooth LE: two digits before the vendor
+        assert_eq!(usb_ids(r"HID\{00001812-0000-1000-8000-00805F9B34FB}_DEV_VID&02046D_PID&B034_REV&0011_D1A2B3C4D5E6&COL01\9&1"), Some(("046D".into(), "B034".into())));
+        assert_eq!(usb_ids(r"BTHLEDEVICE\{0000180F-0000-1000-8000-00805F9B34FB}_DEV_VID&021532_PID&0083_REV&0100_D1A2B3C4D5E6\8&1"), Some(("1532".into(), "0083".into())));
+        assert_eq!(bluetooth_vid("BTHENUM\\{0000110B}_VID&0001004C_PID&200E"), Some((1, "004C".into())));
+        assert_eq!(bluetooth_vid("X_VID&02"), None);
         assert_eq!(usb_vendor("1532"), Some("Razer 雷蛇"));
     }
 }

@@ -186,6 +186,7 @@ struct OsEntry {
 }
 
 /// A device as the catalog sees it.
+#[derive(Clone)]
 struct PcDev {
     instance: String,
     name: String,
@@ -456,11 +457,21 @@ fn newer_for(d: &PcDev, offer: &str, mask: &str, pkg_date: &str) -> bool {
     if !d.display {
         return newer(offer, &d.version, mask);
     }
+    if basic_display(&d.version) {
+        return true;
+    }
     let build = |v: &str| v.split('.').skip(2).collect::<Vec<_>>().join(".");
     if !d.version.is_empty() && !newer(&build(offer), &build(&d.version), "") {
         return false;
     }
     d.date.is_empty() || pkg_date.len() < 10 || pkg_date >= d.date.as_str()
+}
+
+/// Windows' own stand-in for a graphics card without a driver (Microsoft Basic Display Adapter):
+/// its version is the Windows build, "10.0.26100.1", whose last parts look newer than any Intel
+/// build ("32.0.101.7095").
+fn basic_display(version: &str) -> bool {
+    version.starts_with("10.0.")
 }
 
 /// A detection value ("VEN_8086&DEV_2723&SUBSYS_*8086", "VID_8087&PID_0026") against one of the
@@ -559,7 +570,7 @@ fn all_in(group: &[Offer]) -> bool {
     !group.is_empty()
         && group.iter().all(|o| {
             let v = running(o);
-            !v.is_empty() && !newer(&o.version, &v, &o.mask)
+            !v.is_empty() && !(o.mask == GRAPHICS_MASK && basic_display(&v)) && !newer(&o.version, &v, &o.mask)
         })
 }
 
@@ -888,6 +899,9 @@ mod tests {
         // a higher driver-model part with an older build is not newer
         assert!(!newer_for(&g, "32.0.101.5590", "", "2026-12-04"));
         assert!(newer_for(&g, "32.0.101.7095", "", "2026-12-04"));
+        // no real driver: Microsoft Basic Display Adapter, versioned like Windows itself
+        let basic = PcDev { version: "10.0.26100.1".into(), date: "2006-06-21".into(), ..g.clone() };
+        assert!(newer_for(&basic, "32.0.101.7095", "", "2026-12-04"));
         // a package dated before the running driver never counts
         g.date = "2026-12-10".into();
         assert!(!newer_for(&g, "32.0.101.7095", "", "2026-12-04"));

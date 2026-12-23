@@ -819,8 +819,8 @@ impl Hardware {
             if let Some(v) = hex_after(&up, "VID_") {
                 h.usb.insert(v);
             }
-            // Bluetooth HID: ..._VID&0002046D_PID&... (0002 = the ID is a USB vendor ID)
-            if let Some(v) = hex_after(&up, "VID&0002") {
+            // Bluetooth, classic and LE (2 = the number is a USB vendor ID)
+            if let Some((2, v)) = crate::drivers::bluetooth_vid(&up) {
                 h.usb.insert(v);
             }
             // PCI\VEN_10DE&DEV_2F04&SUBSYS_8A8A1043: the last 4 digits name who built the card
@@ -1321,7 +1321,6 @@ mod tests {
 
     #[test]
     fn bluetooth_vendor_ids_count() {
-        assert_eq!(hex_after(r"HID\{00001124-0000-1000-8000-00805F9B34FB}_VID&0002046D_PID&B023", "VID&0002").as_deref(), Some("046D"));
         assert_eq!(hex_after(r"USB\VID_1532&PID_0099\5&1", "VID_").as_deref(), Some("1532"));
         assert_eq!(hex_after("USB\\VID_12", "VID_"), None);
     }
