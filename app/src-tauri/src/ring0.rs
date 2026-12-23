@@ -520,12 +520,27 @@ pub struct BusLock(isize);
 impl BusLock {
     pub fn take(name: &str, wait_ms: u32) -> Option<BusLock> {
         use windows::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
-        use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+        use windows::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject};
         let bit = lock_bit(name);
         // in a sample that already found this lock taken: one look, no second wait
         let wait_ms = if MISSED.with(|m| m.get().is_some_and(|b| b & bit != 0)) { 0 } else { wait_ms };
         let n = windows::core::HSTRING::from(name);
-        let h = unsafe { CreateMutexW(None, false, &n) }.ok()?;
+        // made by a service with default rights, the mutex gives administrators less than the full
+        // access CreateMutexW asks for: then open it with what waiting needs (Microsoft's advice for
+        // CreateMutexW; LibreHardwareMonitor does the same)
+        let h = match unsafe { CreateMutexW(None, false, &n) } {
+            Ok(h) => h,
+            Err(e) => match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &n) } {
+                Ok(h) => h,
+                Err(e2) => {
+                    static LOGGED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+                    if LOGGED.fetch_or(bit, std::sync::atomic::Ordering::Relaxed) & bit == 0 {
+                        util::log(&format!("bus lock {name}: create {:#010x}, open {:#010x}", e.code().0, e2.code().0));
+                    }
+                    return None;
+                }
+            },
+        };
         let r = unsafe { WaitForSingleObject(h, wait_ms) };
         if r == WAIT_OBJECT_0 || r == WAIT_ABANDONED {
             Some(BusLock(h.0 as isize))
