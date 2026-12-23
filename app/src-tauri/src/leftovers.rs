@@ -528,6 +528,15 @@ impl Installed {
         self.dirs.iter().any(|o| under(o, d) || under(d, o)) || self.msi.iter().any(|(_, o)| under(o, d))
     }
 
+    /// The program is installed again, for whichever scope: the folders and keys it left behind are in
+    /// use again. Chrome removed for one user and installed for all users keeps its profile in the
+    /// same `%LOCALAPPDATA%\Google\Chrome\User Data`, which `owns` can't tell, as the new entry only
+    /// names its Program Files folder.
+    fn has_again(&self, r: &Removed) -> bool {
+        let name = r.name.trim().to_lowercase();
+        !name.is_empty() && self.full_names.iter().any(|n| n.trim() == name)
+    }
+
     /// A folder name (lower case) that may be another installed program's: its publisher
     /// (`%APPDATA%\Opera Software` holds Opera GX's settings too), the start of its name, or the
     /// last part of its folder.
@@ -544,6 +553,28 @@ fn own_dir(d: &str) -> Option<String> {
         return Path::new(&c).parent().map(|p| p.to_string_lossy().trim_end_matches('\\').to_string());
     }
     Some(c)
+}
+
+/// Whether an uninstalled program's own folder may also hold what the user made with it. A per-user
+/// browser keeps its profile right beside its program folder: `%LOCALAPPDATA%\Google\Chrome` holds
+/// `Application` and `User Data`, and `own_dir` takes the folder above `Application`, so bookmarks,
+/// passwords and history were ticked for the Recycle Bin. So a folder with Chromium's `User Data`
+/// is never ticked, nor is the folder above a generic one (`generic`: the parts in `r.dirs`) in the
+/// user's profile when it holds anything else.
+fn holds_user_data(dir: &Path, generic: &[String]) -> bool {
+    let Ok(rd) = fs::read_dir(dir) else { return true };
+    let names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().to_lowercase()).collect();
+    names.iter().any(|n| n == "user data") || (!generic.is_empty() && in_profile(&dir.to_string_lossy()) && names.iter().any(|n| !generic.contains(n)))
+}
+
+/// The generic folders ("Application", "bin") the record names directly in `place`, lower case.
+fn generic_parts(r: &Removed, place: &str) -> Vec<String> {
+    r.dirs
+        .iter()
+        .filter_map(|d| canon(d))
+        .filter(|c| GENERIC.contains(&leaf(c).to_lowercase().as_str()) && Path::new(c).parent().is_some_and(|p| norm(&p.to_string_lossy()) == place))
+        .map(|c| leaf(&c).to_lowercase())
+        .collect()
 }
 
 /// Start-menu folders Windows itself makes: never a program's, whatever it was called.
@@ -1393,6 +1424,9 @@ impl<'a> Finder<'a> {
 
 /// What `r` left behind now.
 fn find(r: &Removed, inst: &Installed) -> Vec<Leftover> {
+    if inst.has_again(r) {
+        return vec![];
+    }
     let pl = places(r, inst);
     if pl.is_empty() {
         return vec![];
@@ -1412,7 +1446,24 @@ fn find(r: &Removed, inst: &Installed) -> Vec<Leftover> {
         }
         let id = hash(&format!("folder|folder|{}|", p.shown));
         let admin = !in_profile(&p.shown);
-        let lvl = p.lvl();
+        let mut lvl = p.lvl();
+        if lvl == 0 {
+            let parts = generic_parts(r, &p.norm);
+            if holds_user_data(path, &parts) {
+                lvl = 2;
+                // what is left of the program itself (`Application`) still goes by default
+                for part in parts {
+                    let sub = path.join(&part);
+                    let shown = sub.to_string_lossy().to_string();
+                    if !sub.is_dir() || is_link(&sub) || inst.owns(&norm(&shown)) {
+                        continue;
+                    }
+                    let (size, files) = util::dir_size(&sub);
+                    let id = hash(&format!("folder|folder|{shown}|"));
+                    f.out.push(Leftover { id, kind: "folder".into(), group: "folder".into(), path: shown, value: None, target: String::new(), size, files, default_on: true, why: String::new(), admin });
+                }
+            }
+        }
         f.out.push(Leftover { id, kind: "folder".into(), group: "folder".into(), path: p.shown.clone(), value: None, target: String::new(), size, files, default_on: lvl == 0, why: WHY[lvl as usize].into(), admin });
     }
     f.shortcuts(machine, &menu_names(r, inst));
@@ -1455,6 +1506,11 @@ pub fn scan() -> Vec<LeftoverSet> {
     let mut sets = Vec::new();
     let mut keep = Vec::new();
     for r in list.iter().rev() {
+        // kept in the record, but not shown while the program is there again
+        if inst.has_again(r) {
+            keep.push(r.clone());
+            continue;
+        }
         let items = find(r, &inst);
         if !items.is_empty() || r.when >= day_ago {
             keep.push(r.clone());
@@ -2455,6 +2511,39 @@ mod tests {
         let _ = fs::remove_dir_all(&other);
         assert!(found.iter().any(|p| p.norm == norm(&bare) && !p.own), "{found:?}");
         assert!(!found.iter().any(|p| p.norm == norm(&other)), "{found:?}");
+    }
+
+    /// Chrome installed for one user: `Google\Chrome` holds `Application` and the profile. The profile
+    /// is never ticked, and nothing is listed once Chrome is installed again for all users.
+    #[test]
+    fn a_browser_profile_is_never_ticked() {
+        let la = util::env("LOCALAPPDATA");
+        let tag = format!("RwProf{}", std::process::id());
+        let base = format!(r"{la}\{tag}\Browser");
+        let app = format!(r"{base}\Application");
+        fs::create_dir_all(format!(r"{base}\User Data\Default")).unwrap();
+        fs::write(format!(r"{base}\User Data\Default\Bookmarks"), "x").unwrap();
+        fs::create_dir_all(&app).unwrap();
+        fs::write(format!(r"{app}\old.dll"), "x").unwrap();
+        // the same without a profile, and one whose folder holds only its generic part
+        let tool = format!(r"{la}\{tag}\Tool");
+        fs::create_dir_all(format!(r"{tool}\bin")).unwrap();
+        fs::write(format!(r"{tool}\bin\a.dll"), "x").unwrap();
+        let rec = |dir: String| Removed { name: format!("{tag} Browser"), scope: "user".into(), dirs: vec![dir.clone()], install: dir, when: "2026-12-22 13:00".into(), ..Default::default() };
+        let folders = |r: &Removed, inst: &Installed| -> Vec<(String, bool)> { find(r, inst).into_iter().filter(|x| x.kind == "folder").map(|x| (norm(&x.path), x.default_on)).collect() };
+        let browser = folders(&rec(app.clone()), &Installed::default());
+        let again = folders(&rec(app.clone()), &Installed { full_names: vec![format!("{tag} browser").to_lowercase()], ..Default::default() });
+        let _ = fs::remove_dir_all(&app);
+        let gone = folders(&rec(app.clone()), &Installed::default());
+        let alone = folders(&rec(format!(r"{tool}\bin")), &Installed::default());
+        // a portable browser whose install folder is the one with the profile
+        let whole = folders(&rec(base.clone()), &Installed::default());
+        let _ = fs::remove_dir_all(format!(r"{la}\{tag}"));
+        assert!(browser.contains(&(norm(&base), false)) && browser.contains(&(norm(&app), true)), "{browser:?}");
+        assert!(again.is_empty(), "{again:?}");
+        assert_eq!(gone, [(norm(&base), false)]);
+        assert_eq!(alone, [(norm(&tool), true)]);
+        assert!(whole.contains(&(norm(&base), false)), "{whole:?}");
     }
 
     /// WeMod's uninstaller left `Start Menu\Programs\WeMod` empty: the folder is found by the

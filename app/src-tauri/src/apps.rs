@@ -858,7 +858,7 @@ fn parse_tables(raw: &str) -> Vec<(bool, Vec<HashMap<String, String>>)> {
             col += ch.width().unwrap_or(0);
         }
         names.push(cur.trim().to_string());
-        name_columns(&mut names);
+        name_columns(&mut names, &mut starts);
         let mut rows = Vec::new();
         let mut j = i + 1;
         while j < lines.len() {
@@ -880,12 +880,46 @@ fn parse_tables(raw: &str) -> Vec<(bool, Vec<HashMap<String, String>>)> {
     tables
 }
 
-/// winget is asked for English output (`--output-locale en-US`, see `winget_base`). Should it
-/// still print the table headers in the Windows display language (e.g. "名称 ID 版本 可用 源"),
-/// name the columns by position instead: winget prints Name, Id, Version, [Available,] Source
-/// in this order. Only single-word headers split correctly.
-fn name_columns(names: &mut [String]) {
-    if names.iter().any(|n| n == "Id") {
+/// winget's column headers in every language it ships (its own resource files, 1.29.290), as the
+/// English name RigWise uses. "Match" is a column of `winget search`.
+const COLUMNS: &[(&str, &[&str])] = &[
+    ("Name", &["Name", "Nombre", "Nom", "Nome", "Имя", "名称", "名稱", "名前", "이름"]), // i18n-ignore: winget output
+    ("Id", &["Id", "ID", "ИД", "識別碼", "장치 ID"]), // i18n-ignore
+    ("Version", &["Version", "Versión", "Versione", "Versão", "Версия", "版本", "バージョン", "버전"]), // i18n-ignore
+    ("Match", &["Match", "Übereinstimmung", "Coincidencia", "Correspondance", "Corrispondenza", "Correspondência", "Совпадение", "匹配", "相符", "一致", "일치"]), // i18n-ignore
+    ("Available", &["Available", "Verfügbar", "Disponible", "Disponibile", "Disponível", "Доступно", "可用", "利用可能", "사용 가능"]), // i18n-ignore
+    ("Source", &["Source", "Quelle", "Origen", "Origine", "Origem", "Источник", "源", "來源", "ソース", "원본"]), // i18n-ignore
+];
+
+fn column_name(header: &str) -> Option<&'static str> {
+    COLUMNS.iter().find(|(_, all)| all.contains(&header)).map(|(en, _)| *en)
+}
+
+/// winget is asked for English output (`--output-locale en-US`, see `winget_base`), which App
+/// Installer before 1.30 doesn't know: the headers then come in the Windows display language. Known
+/// ones are named by `COLUMNS`, two-word ones ("장치 ID", "사용 가능") joined again first, as the
+/// header line was split at every space. That also tells a table without a Source column (only one
+/// source is set up, so winget leaves the empty column out: "名称 ID 版本 可用") from one without an
+/// Available column ("名称 ID 版本 源"). In a language not listed there the columns go by position:
+/// winget prints Name, Id, Version, [Available,] Source in this order.
+fn name_columns(names: &mut Vec<String>, starts: &mut Vec<usize>) {
+    let mut i = 0;
+    while i + 1 < names.len() {
+        let two = format!("{} {}", names[i], names[i + 1]);
+        if column_name(&two).is_some() {
+            names[i] = two;
+            names.remove(i + 1);
+            starts.remove(i + 1);
+        }
+        i += 1;
+    }
+    let known: Vec<Option<&str>> = names.iter().map(|n| column_name(n)).collect();
+    if known.contains(&Some("Id")) {
+        for (n, k) in names.iter_mut().zip(known) {
+            if let Some(k) = k {
+                *n = k.to_string();
+            }
+        }
         return;
     }
     let order: &[&str] = match names.len() {
@@ -897,6 +931,35 @@ fn name_columns(names: &mut [String]) {
     for (n, e) in names.iter_mut().zip(order) {
         *n = e.to_string();
     }
+}
+
+/// winget's "Failed when searching source; results will not be included: winget", up to the source's
+/// name, in every language it ships. `winget upgrade` and `winget list` treat a source they can't
+/// read as a warning and end with exit code 0, so nothing else tells "nothing to update" from "never
+/// looked". Not "Failed in attempting to update the source": winget then still uses its last copy.
+const SOURCE_FAILED: &[&str] = &[
+    "Failed when searching source; results will not be included:",
+    "Fehler beim Durchsuchen der Quelle. Ergebnisse werden nicht einbezogen:",
+    "Error al buscar en el origen, los resultados no se incluirán:",
+    "Échec lors de la recherche de la source ; les résultats ne seront pas inclus :",
+    "Errore durante la ricerca nell'origine; i risultati non verranno inclusi:",
+    "Falha ao pesquisar origem; os resultados não serão incluídos:",
+    "Сбой при поиске в источнике; результаты не будут включены:",
+    "搜索源时失败;结果将不包括在内：",   // i18n-ignore: winget output
+    "搜尋來源時失敗; 將不會包含結果:",     // i18n-ignore
+    "ソースの検索中にエラーが発生しました;結果は含まれません:", // i18n-ignore
+    "원본을 검색하는 동안 실패했습니다. 결과가 포함되지 않습니다.", // i18n-ignore
+];
+
+/// Whether winget said that it couldn't search its own "winget" source. Spaces and the width of
+/// punctuation don't count: they differ between winget's versions.
+fn winget_source_failed(out: &str) -> bool {
+    let plain = |s: &str| -> String { s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect() };
+    let said: Vec<String> = SOURCE_FAILED.iter().map(|s| plain(s)).collect();
+    clean_lines(out).iter().any(|l| {
+        let l = plain(l);
+        said.iter().any(|s| l.split_once(s.as_str()).is_some_and(|(_, source)| source == "winget"))
+    })
 }
 
 /// Set once winget has refused `--output-locale`: App Installer 1.29.290 (a Windows 11 PC with a
@@ -1094,7 +1157,8 @@ fn export_ids() -> Vec<String> {
     ids
 }
 
-fn winget_updates(include_unknown: bool) -> Result<Vec<AppUpdate>, String> {
+/// The updates `winget upgrade` lists, and what kept the list from being complete ("" = nothing).
+fn winget_updates(include_unknown: bool) -> Result<(Vec<AppUpdate>, String), String> {
     let mut args = vec!["upgrade"];
     if include_unknown {
         args.push("--include-unknown");
@@ -1103,30 +1167,8 @@ fn winget_updates(include_unknown: bool) -> Result<Vec<AppUpdate>, String> {
     if o.timed_out {
         return Err(tr!("winget 查询超时（可能网络太慢）"));
     }
-    let mut ups = Vec::new();
-    let mut need_export = false;
-    for (_explicit, rows) in parse_tables(&o.stdout) {
-        for r in rows {
-            let id = r.get("Id").cloned().unwrap_or_default();
-            let available = r.get("Available").cloned().unwrap_or_default();
-            if id.is_empty() || id.contains(' ') || available.is_empty() {
-                continue;
-            }
-            if id.ends_with('…') {
-                need_export = true;
-            }
-            ups.push(AppUpdate {
-                id,
-                name: r.get("Name").cloned().unwrap_or_default(),
-                installed: r.get("Version").cloned().unwrap_or_default(),
-                available,
-                source: r.get("Source").cloned().unwrap_or_else(|| "winget".into()),
-                publisher: String::new(),
-                scope: String::new(),
-                ignored: false,
-            });
-        }
-    }
+    let (mut ups, tables) = upgrade_rows(&o.stdout);
+    let need_export = ups.iter().any(|u| u.id.ends_with('…'));
     if need_export {
         let all = export_ids();
         for u in ups.iter_mut().filter(|u| u.id.ends_with('…')) {
@@ -1145,7 +1187,44 @@ fn winget_updates(include_unknown: bool) -> Result<Vec<AppUpdate>, String> {
         let out = if o.stdout.trim().is_empty() { &o.stderr } else { &o.stdout };
         return Err(tr!("没能查询软件更新：{e}", e = winget_error_text(o.code_u32().unwrap_or(0), out, "")));
     }
-    Ok(ups)
+    // winget printed a table, but not one row of it could be read
+    if ups.is_empty() && tables && !need_export {
+        log(&format!("winget upgrade: table not understood: {}", o.stdout));
+        return Err(tr!("没能查询软件更新：{e}", e = tr!("看不懂 winget 列出的表格")));
+    }
+    // exit code 0, but its own source was never searched
+    if winget_source_failed(&o.stdout) || winget_source_failed(&o.stderr) {
+        log(&format!("winget upgrade: source failed: {} {}", o.stdout, o.stderr));
+        return Ok((ups, tr!("没能查询软件更新：{e}", e = tr!("winget 这次打不开它的软件源。检查网络后重新扫描"))));
+    }
+    Ok((ups, String::new()))
+}
+
+/// The rows of `winget upgrade`'s tables, and whether it printed a table with any row at all.
+fn upgrade_rows(out: &str) -> (Vec<AppUpdate>, bool) {
+    let mut ups = Vec::new();
+    let mut tables = false;
+    for (_explicit, rows) in parse_tables(out) {
+        for r in rows {
+            tables = true;
+            let id = r.get("Id").cloned().unwrap_or_default();
+            let available = r.get("Available").cloned().unwrap_or_default();
+            if id.is_empty() || id.contains(' ') || available.is_empty() {
+                continue;
+            }
+            ups.push(AppUpdate {
+                id,
+                name: r.get("Name").cloned().unwrap_or_default(),
+                installed: r.get("Version").cloned().unwrap_or_default(),
+                available,
+                source: r.get("Source").cloned().unwrap_or_else(|| "winget".into()),
+                publisher: String::new(),
+                scope: String::new(),
+                ignored: false,
+            });
+        }
+    }
+    (ups, tables)
 }
 
 // ------------------------------------------------------------------ programs winget has no package for
@@ -1187,6 +1266,12 @@ fn winget_list(name: Option<&str>) -> Option<Vec<ListRow>> {
     }
     if !o.ok() && o.code_u32() == Some(WINGET_NO_MATCH) {
         return Some(Vec::new());
+    }
+    // without its own source winget matches no program to a package: "winget has no package for it"
+    // would be wrong for every program, and `resolve_unmatched` would believe it for days
+    if winget_source_failed(&o.stdout) || winget_source_failed(&o.stderr) {
+        log(&format!("winget list {name:?}: source failed"));
+        return None;
     }
     let rows = list_rows(&o.stdout);
     if !o.ok() {
@@ -1805,7 +1890,7 @@ pub fn scan(settings: &Settings) -> AppScan {
         (winget_updates(settings.include_unknown), side.join().ok().flatten())
     });
     let (mut updates, winget_error) = match upgrades {
-        Ok(u) => (u, String::new()),
+        Ok(r) => r,
         Err(e) => (vec![], e),
     };
     let mut unchanged = if winget_error.is_empty() { take_unchanged(&mut updates) } else { vec![] };
@@ -4592,7 +4677,7 @@ mod tests {
         for a in installed.iter().filter(|a| a.gone) {
             println!("leftover entry: {} {} ({}) -> {}", a.name, a.version, a.key_name, a.location);
         }
-        let ups = winget_updates(false).expect("winget");
+        let (ups, _) = winget_updates(false).expect("winget");
         let msix = msix_packages();
         for u in &ups {
             if let Some(v) = staged_newer(u, &msix, msix_display_name) {
@@ -4901,6 +4986,67 @@ mod tests {
         let t = parse_tables(list);
         assert_eq!(t[0].1[0]["Source"], "winget");
         assert!(!t[0].1[0].contains_key("Available"));
+    }
+
+    /// App Installer before 1.30 prints its tables in the Windows display language. Whole lists of
+    /// updates were dropped, and the page said that everything was up to date.
+    #[test]
+    fn reads_updates_in_every_language() {
+        // laid out as winget does: a column is as wide as its longest cell, one space apart
+        let table = |head: &[&str], rows: &[&[&str]], tail: &str| {
+            let w = |s: &str| unicode_width::UnicodeWidthStr::width(s);
+            let wide: Vec<usize> = (0..head.len()).map(|c| rows.iter().map(|r| w(r[c])).chain([w(head[c])]).max().unwrap()).collect();
+            let line = |r: &[&str]| r.iter().zip(&wide).map(|(s, n)| format!("{s}{}", " ".repeat(n - w(s)))).collect::<Vec<_>>().join(" ").trim_end().to_string();
+            let mut t = vec![line(head), "-".repeat(wide.iter().sum::<usize>() + wide.len() - 1)];
+            t.extend(rows.iter().map(|r| line(r)));
+            format!("{}\r\n{tail}\r\n", t.join("\r\n"))
+        };
+        let got = |out: &str| -> Vec<String> { super::upgrade_rows(out).0.iter().map(|u| format!("{} {} {} {}", u.id, u.installed, u.available, u.source)).collect() };
+        let want = ["Git.Git 2.56.0 2.56.1.2 winget", "Mozilla.Firefox 140.0 141.0 winget"];
+        for (head, tail) in [
+            (["Name", "Id", "Version", "Available", "Source"], "2 upgrades available."),
+            (["Name", "ID", "Version", "Verfügbar", "Quelle"], "2 Aktualisierungen verfügbar."),
+            (["Nombre", "Id", "Versión", "Disponible", "Origen"], "2 actualizaciones disponibles."),
+            (["Nom", "ID", "Version", "Disponible", "Source"], "2 mises à niveau disponibles."),
+            (["Nome", "Id", "Versione", "Disponibile", "Origine"], "2 aggiornamenti disponibili."),
+            (["Nome", "ID", "Versão", "Disponível", "Origem"], "2 atualizações disponíveis."),
+            (["Имя", "ИД", "Версия", "Доступно", "Источник"], "Доступны обновления: 2."),
+            (["名称", "ID", "版本", "可用", "源"], "2 升级可用。"),
+            (["名稱", "識別碼", "版本", "可用", "來源"], "2 個可用的升級。"),
+            (["名前", "ID", "バージョン", "利用可能", "ソース"], "2 アップグレードを利用できます。"),
+            (["이름", "장치 ID", "버전", "사용 가능", "원본"], "2 업그레이드를 사용할 수 있습니다."),
+        ] {
+            let rows: &[&[&str]] = &[&["Git", "Git.Git", "2.56.0", "2.56.1.2", "winget"], &["Mozilla Firefox (x64 en-US)", "Mozilla.Firefox", "140.0", "141.0", "winget"]];
+            assert_eq!(got(&table(&head, rows, tail)), want, "{head:?}");
+            // one source only: winget leaves the empty Source column out
+            let rows: Vec<&[&str]> = rows.iter().map(|r| &r[..4]).collect();
+            assert_eq!(got(&table(&head[..4], &rows, tail)), want, "{head:?}, one source");
+        }
+        // `winget list` in Korean: no Available column
+        let list = super::list_rows(&table(&["이름", "장치 ID", "버전", "원본"], &[&["Git", "Git.Git", "2.56.0", "winget"]], ""));
+        assert_eq!((list[0].id.as_str(), list[0].version.as_str(), list[0].available.as_str(), list[0].source.as_str()), ("Git.Git", "2.56.0", "", "winget"));
+        // a table nobody can read is told apart from no table at all
+        let odd = super::upgrade_rows(&table(&["Aa", "Bb", "Cc", "Dd"], &[&["Git", "Git.Git", "2.56.0", "2.56.1"]], ""));
+        assert!(odd.0.is_empty() && odd.1);
+        assert!(!super::upgrade_rows("No installed package found matching input criteria.\r\n").1);
+    }
+
+    /// winget ends with 0 when it couldn't search its own source, and only this line says so.
+    #[test]
+    fn a_source_that_was_not_searched() {
+        use super::winget_source_failed;
+        for l in [
+            "Failed when searching source; results will not be included: winget",
+            "Errore durante la ricerca nell'origine; i risultati non verranno inclusi: 'winget'",
+            "搜索源时失败;结果将不包括在内： winget",
+            "원본을 검색하는 동안 실패했습니다. 결과가 포함되지 않습니다. winget",
+        ] {
+            assert!(winget_source_failed(&format!("   - \r{l}\r\nNo installed package found matching input criteria.\r\n")), "{l}");
+        }
+        assert!(!winget_source_failed("Failed when searching source; results will not be included: msstore\r\n"));
+        // the source's last copy was used
+        assert!(!winget_source_failed("Failed in attempting to update the source: winget\r\n"));
+        assert!(!winget_source_failed("Git Git.Git 2.56.0 2.56.1.2 winget\r\n"));
     }
 
     #[test]

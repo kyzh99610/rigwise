@@ -1605,8 +1605,8 @@ async function installDrivers(only?: string, vendorId?: string) {
     );
   const amdGfx = amd.some((o) => o.kind === "adrenalin");
   const notes = [S.settings?.restore_point ? t("安装前会先创建系统还原点。") : ""];
-  // only when a graphics driver is in the batch (NVIDIA's, AMD's Adrenalin, Windows Update's class "Display")
-  if (nvidia || amdGfx || list.some((x) => x.class.toLowerCase() === "display")) notes.push(t("安装显卡驱动时屏幕会黑几秒，属于正常现象。"));
+  // only when a graphics driver is in the batch (NVIDIA's, AMD's Adrenalin, Windows Update's class "Display" or "Video")
+  if (nvidia || amdGfx || list.some((x) => ["display", "video"].includes(x.class.toLowerCase()))) notes.push(t("安装显卡驱动时屏幕会黑几秒，属于正常现象。"));
   if (cat.length) notes.push(t("装驱动时设备会重新启动，网络或声音可能断开几秒；装完会确认设备真的换上了新驱动。"));
   if (list.some((x) => x.older)) notes.push(t("注意：勾选的 Windows 更新驱动里有比现在用的更旧的版本，装了会降级。"));
   if (list.some(isFirmware)) notes.push(t("勾选的更新里有主板 BIOS（固件）：装完要重启，Windows 会在重启时刷写 BIOS，期间可能黑屏好几分钟、重启几次，千万别断电、别关机；笔记本请插上电源。"));
@@ -2509,7 +2509,8 @@ function pageApps() {
     <span class="muted">${esc(t("已选 {n} / {total}", { n: sel, total: ups.length }))}</span><span class="grow"></span>
     <button class="btn" data-act="scan-apps" ${S.appsLoading || busy ? "disabled" : ""}>${S.appsLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button>
     <button class="btn primary" data-act="update-apps" ${!sel || busy ? "disabled" : ""}>${esc(t("更新选中的 ({n})", { n: sel }))}</button></div>`;
-  if (!ups.length) h += `<div class="panel empty">${esc(t("✔ 所有能从官方源更新的软件都已经是最新版"))}</div>`;
+  // a lookup that failed found nothing either: the note above says so, and no ✔ goes under it
+  if (!ups.length) h += a.winget_error ? "" : `<div class="panel empty">${esc(t("✔ 所有能从官方源更新的软件都已经是最新版"))}</div>`;
   else
     h += `<div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("软件"))}</th><th>${esc(t("当前版本"))}</th><th>${esc(t("最新版本"))}</th><th style="width:250px">${esc(t("状态"))}</th><th style="width:70px"></th></tr>
     ${ups
@@ -2862,7 +2863,7 @@ function guideAppHtml(a: GuideApp, from: "guide" | "disk" = "guide"): string {
       <button class="btn sm" data-act="guide-install" data-id="${esc(ids[0])}" data-name="${esc(a.name)}" data-from="${from}" data-src="${src}" ${S.busy ? "disabled" : ""}>${esc(t("安装"))}</button></div>`;
   }
   if (a.version && !ids.length) return `<div class="meta">${esc(t("{app} 只能由它自己更新：winget 里没有能对上已装版本的安装包，机灵没法替它更新。", { app: a.name }))}</div>`;
-  if (a.version && S.apps) return `<div class="meta">${esc(t("机灵的“软件更新”也会检查 {app} 的新版本，现在没有更新的。", { app: a.name }))}</div>`;
+  if (a.version && S.apps && !S.apps.winget_error) return `<div class="meta">${esc(t("机灵的“软件更新”也会检查 {app} 的新版本，现在没有更新的。", { app: a.name }))}</div>`;
   return "";
 }
 

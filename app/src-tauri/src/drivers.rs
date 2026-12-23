@@ -238,8 +238,10 @@ fn maker_instead<'a>(o: &wu::DriverUpdate, known: &[system::KnownDevice], maker:
     }
     let mut first = None;
     for d in known.iter().filter(|d| d.present && d.ids.contains(&h)) {
-        if d.class.to_lowercase() != cls {
-            return None;
+        match crate::catdrv::offer_class(&cls, &d.class) {
+            crate::catdrv::OfferClass::Same => {}
+            crate::catdrv::OfferClass::Unknown if !crate::catdrv::adds_to_a_driver(&o.title) => {}
+            _ => return None,
         }
         let m = maker.iter().find(|m| m.instance == d.id && ymd(&m.date).is_some_and(|r| r >= offer))?;
         first.get_or_insert(m);
@@ -1694,6 +1696,11 @@ mod tests {
         // newer than the maker's, another class (a component package), no maker offer, no date
         assert!(maker_instead(&wu_offer(card, "Display", "2026-12-18"), &k, &adrenalin).is_none());
         assert!(maker_instead(&wu_offer(card, "SoftwareComponent", "2026-10-20"), &k, &adrenalin).is_none());
+        // Windows Update's own names for the class
+        assert!(maker_instead(&wu_offer(card, "Video", "2026-10-20"), &k, &adrenalin).is_some());
+        assert!(maker_instead(&wu_offer(card, "OtherHardware", "2026-10-20"), &k, &adrenalin).is_some());
+        let part = wu::DriverUpdate { title: "Advanced Micro Devices, Inc. - Extension - 32.0.31044.16".into(), ..wu_offer(card, "OtherHardware", "2026-10-20") };
+        assert!(maker_instead(&part, &k, &adrenalin).is_none());
         assert!(maker_instead(&wu_offer(card, "Display", "2026-10-20"), &k, &[]).is_none());
         assert!(maker_instead(&wu_offer(card, "Display", ""), &k, &adrenalin).is_none());
         let undated = [MakerNew { instance: k[1].id.clone(), version: "566.36".into(), date: "Tue Dec 02".into() }];

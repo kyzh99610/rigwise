@@ -137,9 +137,13 @@ fn load_api() -> Option<(usize, usize)> {
 /// Runs `f` with nvapi_QueryInterface: None without NVIDIA's driver, and at once (never waiting)
 /// while `nvml::DriverSwap` holds NVAPI closed.
 fn with_qi<R>(f: impl FnOnce(QueryInterface) -> Option<R>) -> Option<R> {
+    if !crate::nvml::outside_swap::may_call() {
+        return None;
+    }
     if !try_read(&API)?.tried {
         let mut g = try_write(&API)?;
         if !g.tried {
+            crate::nvml::outside_swap::watch();
             (g.qi, g.module) = load_api().unwrap_or((0, 0));
             g.tried = true;
         }
@@ -166,6 +170,16 @@ pub(crate) fn close() -> Closed {
     }
     (g.qi, g.module, g.tried) = (0, 0, false);
     Closed(g)
+}
+
+/// The driver was replaced under the loaded copy (`nvml::outside_swap`): never call it again, not even
+/// to unload it. False while a call is running.
+pub(crate) fn retire() -> bool {
+    let Some(mut g) = try_write(&API) else { return false };
+    // the old copy stays mapped, so a new load would only reach it again
+    g.tried = g.qi != 0;
+    (g.qi, g.module) = (0, 0);
+    true
 }
 
 #[cfg(test)]
