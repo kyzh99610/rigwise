@@ -199,26 +199,38 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           cat > notes.md <<EOF
-          <!-- 主开发：发布前在这里写上这一版的改动 -->
+          <!-- Lead: write this version's changes here, in English first, then the same in Chinese under
+          "## 中文说明". Keep the English part short: copies up to 0.8.27 show the first 4000 characters
+          of this whole text. Newer copies show only what is above the "---" line, in the window's language. -->
 
-          ## 下载 / Download
+          ## What's new
 
-          **\`$NAME\`**（Windows 10 / 11 64 位 / 64-bit）
+          ## 中文说明
+
+          ---
+
+          ## Download
+
+          **\`$NAME\`** for Windows 10 and 11, 64-bit
 
           SHA-256: \`$SHA\`
 
-          ## 核对是不是正版 / Is this the genuine installer?
+          RigWise isn't code-signed yet, so Windows may say "Windows protected your PC" the first time you run it. Select **More info**, then **Run anyway**.
 
-          这个安装包是 GitHub 从本仓库的源代码自动打包的，并附有 GitHub 签发的来源证明。装了 [GitHub CLI](https://cli.github.com/) 的话，运行下面这条命令，显示 \`Verification succeeded\` 就说明文件没被改过；也可以用 PowerShell 的 \`Get-FileHash\` 核对上面的 SHA-256。只从这个页面或 winget 下载，其他网站上的安装包可能被人改过。
+          安装包还没有代码签名，第一次运行时 Windows 可能提示“Windows 已保护你的电脑”：点“更多信息”→“仍要运行”。
 
-          This installer was built by GitHub from this repository's source and carries a GitHub-signed provenance attestation. Check it with:
+          ### Check that it's genuine
+
+          GitHub built this installer from this repository's source code and signed an attestation for it. With the [GitHub CLI](https://cli.github.com/), this command prints \`Verification succeeded\` if the file is the one GitHub built:
 
           \`\`\`
           gh attestation verify $NAME -R $GH_REPO
           \`\`\`
 
-          \`$NAME.minisig\` 是机灵自动更新要核对的签名 / is the signature RigWise's built-in updater checks (\`minisign -Vm $NAME -P <README 里的公钥 / public key in README>\`).
+          Without it, compare the SHA-256 above with PowerShell's \`Get-FileHash\`. \`$NAME.minisig\` is the signature RigWise's own updater checks (\`minisign -Vm $NAME -P <the public key in the README>\`). Download RigWise only from this page: installers on other websites may have been changed.
 
-          [代码签名政策 / Code signing policy](https://github.com/$GH_REPO#code-signing-policy) · [隐私说明 / Privacy policy](https://github.com/$GH_REPO/blob/main/PRIVACY.md)
+          这个安装包是 GitHub 从本仓库的源代码自动打包的，并附有 GitHub 签发的来源证明，用上面的命令就能核对；也可以用 PowerShell 的 \`Get-FileHash\` 核对 SHA-256。只从这个页面下载，其他网站上的安装包可能被人改过。
+
+          [Code signing policy](https://github.com/$GH_REPO#code-signing-policy) · [Privacy policy](https://github.com/$GH_REPO/blob/main/PRIVACY.md) · [中文介绍](https://github.com/$GH_REPO/blob/main/README.zh-CN.md)
           EOF
-          gh release create "$TAG" "$NAME" "$NAME.minisig" --draft --verify-tag --title "机灵 RigWise $VERSION" --notes-file notes.md
+          gh release create "$TAG" "$NAME" "$NAME.minisig" --draft --verify-tag --title "RigWise $VERSION" --notes-file notes.md

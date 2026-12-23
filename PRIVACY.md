@@ -1,38 +1,6 @@
-# 隐私说明 · Privacy policy
+# Privacy policy · 隐私说明
 
-[中文](#中文) · [English](#english)
-
-## 中文
-
-机灵 RigWise 不收集个人信息：没有账号，没有统计和遥测，没有广告，也不会把任何信息发给 RigWise 的开发者。
-
-它只为下面这些功能连接网络。什么时候会自己连网：
-
-- 每次打开机灵，它会自动做一次完整扫描（软件、驱动、Windows 更新、BIOS 等，也就是下表里“检查”的那几行）；
-- 窗口一直开着超过 6 小时（比如最小化到托盘），你再回到窗口时会自动重新扫描一次；
-- 微软更新目录拒绝查询时，会在 4、8、16 分钟后自动再查；
-- 默认每 6 小时检查一次机灵自己的新版本（可以关掉）。
-
-扫描只读取信息，不会下载或安装任何更新。下载和安装只在你点了对应的按钮之后才会发生。
-
-| 什么时候 | 连接到哪里 | 对方能看到什么 |
-|---|---|---|
-| 检查机灵自己的新版本（默认自动，每 6 小时一次；可在 设置 → 关于和更新 关掉） | api.github.com、github.com | 你的 IP 地址和机灵的版本号 |
-| 检查和安装软件更新（也包括驱动页外设卡片上的配套软件和硬盘页上的硬盘厂商工具） | winget 官方源和微软商店（都是微软的），安装包所在的软件官网；api.github.com（查新版本是哪天进入微软官方清单的，会发送软件 ID 和版本号）；下载的文件和官方记录的校验值对不上时，还会从 raw.githubusercontent.com 读这个版本的官方清单，并向软件官网要安装包的第一个字节，看它最后修改的日期、给的是不是网页（不下载整个文件） | 你的 IP 地址，你要更新的软件和版本 |
-| 检查和安装驱动、Windows 更新 | Windows Update；微软更新目录（catalog.update.microsoft.com，用设备的硬件 ID 搜索）；NVIDIA（gfwsl.geforce.com 查最新驱动，download.nvidia.com 下载） | 你的 IP 地址；微软和 NVIDIA 会看到显卡等硬件的型号 ID |
-| 检查和安装 Intel 驱动和软件（电脑里有 Intel 硬件时） | dsadata.intel.com（Intel 驱动助手 DSA 自己用的驱动目录，整份下载，不发送硬件信息）、downloadmirror.intel.com（下载你点了安装的驱动） | 你的 IP 地址；下载时 Intel 会知道是哪个驱动包 |
-| 检查和安装 AMD 芯片组和显卡驱动（AMD 主板、AMD 显卡或核显） | www.amd.com 上你主板芯片组的驱动页面和你的显卡（核显按处理器）的驱动页面、drivers.amd.com（下载你点了安装的驱动） | 你的 IP 地址，你的主板芯片组、显卡或处理器型号 |
-| 检查 BIOS 有没有新版本（华硕主板和笔记本） | www.asus.com 的支持网站接口 | 你的 IP 地址，主板或笔记本的型号 |
-| 安装可选组件（PawnIO、smartmontools） | github.com（PawnIO 官方发布页）、winget 官方源 | 你的 IP 地址 |
-| 你点开的网页链接（厂商官网、支持页面） | 在你的浏览器里打开 | 由那个网站决定 |
-
-下载的安装包在运行前会交给 Windows 自带的 Microsoft Defender 扫描；Defender 会不会向微软的云端查询，取决于你在“Windows 安全中心”里的设置，和机灵无关。
-
-这些服务各有自己的隐私政策：[GitHub](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement)、[Microsoft](https://privacy.microsoft.com/privacystatement)、[NVIDIA](https://www.nvidia.com/privacy-policy/)、[Intel](https://www.intel.com/content/www/us/en/privacy/intel-privacy-notice.html)、[AMD](https://www.amd.com/en/legal/privacy.html)、[ASUS](https://www.asus.com/terms_of_use_notice_privacy_policy/privacy_policy/)。
-
-保存在这台电脑上的数据（设置、日志、注册表备份、安装记录）都在 `%LOCALAPPDATA%\RigWise` 和 `%ProgramData%\RigWise`，不会上传。导出的硬件报告只保存在你的桌面上。卸载机灵后可以直接删除这两个文件夹。
-
-**反馈和支持**（设置页）：机灵会在这台电脑上生成一份诊断报告，先给你看全部内容。报告里去掉了电脑名、Windows 用户名、用户文件夹路径、内存条序列号、网卡地址和账户 SID。你点“复制并打开 GitHub”后，报告只是复制到剪贴板，再在浏览器里打开 GitHub 的反馈表单；要不要粘贴、提交，由你决定。提交后它就是 GitHub 上的公开内容。机灵自己不会上传报告。
+[English](#english) · [中文](#中文)
 
 ## English
 
@@ -65,3 +33,35 @@ These services have their own privacy policies: [GitHub](https://docs.github.com
 Data kept on your PC (settings, logs, registry backups, install records) stays in `%LOCALAPPDATA%\RigWise` and `%ProgramData%\RigWise` and is never uploaded. An exported hardware report is saved only to your desktop. After uninstalling RigWise you can delete both folders.
 
 **Feedback and support** (Settings): RigWise builds a diagnostic report on this PC and shows you all of it first. It leaves out the computer name, the Windows user name, the user folder path, memory module serial numbers, MAC addresses and account SIDs. "Copy and open GitHub" only copies the report to the clipboard and opens GitHub's issue form in your browser; whether you paste and submit it is up to you, and once submitted it is public on GitHub. RigWise never uploads the report itself.
+
+## 中文
+
+机灵 RigWise 不收集个人信息：没有账号，没有统计和遥测，没有广告，也不会把任何信息发给 RigWise 的开发者。
+
+它只为下面这些功能连接网络。什么时候会自己连网：
+
+- 每次打开机灵，它会自动做一次完整扫描（软件、驱动、Windows 更新、BIOS 等，也就是下表里“检查”的那几行）；
+- 窗口一直开着超过 6 小时（比如最小化到托盘），你再回到窗口时会自动重新扫描一次；
+- 微软更新目录拒绝查询时，会在 4、8、16 分钟后自动再查；
+- 默认每 6 小时检查一次机灵自己的新版本（可以关掉）。
+
+扫描只读取信息，不会下载或安装任何更新。下载和安装只在你点了对应的按钮之后才会发生。
+
+| 什么时候 | 连接到哪里 | 对方能看到什么 |
+|---|---|---|
+| 检查机灵自己的新版本（默认自动，每 6 小时一次；可在 设置 → 关于和更新 关掉） | api.github.com、github.com | 你的 IP 地址和机灵的版本号 |
+| 检查和安装软件更新（也包括驱动页外设卡片上的配套软件和硬盘页上的硬盘厂商工具） | winget 官方源和微软商店（都是微软的），安装包所在的软件官网；api.github.com（查新版本是哪天进入微软官方清单的，会发送软件 ID 和版本号）；下载的文件和官方记录的校验值对不上时，还会从 raw.githubusercontent.com 读这个版本的官方清单，并向软件官网要安装包的第一个字节，看它最后修改的日期、给的是不是网页（不下载整个文件） | 你的 IP 地址，你要更新的软件和版本 |
+| 检查和安装驱动、Windows 更新 | Windows Update；微软更新目录（catalog.update.microsoft.com，用设备的硬件 ID 搜索）；NVIDIA（gfwsl.geforce.com 查最新驱动，download.nvidia.com 下载） | 你的 IP 地址；微软和 NVIDIA 会看到显卡等硬件的型号 ID |
+| 检查和安装 Intel 驱动和软件（电脑里有 Intel 硬件时） | dsadata.intel.com（Intel 驱动助手 DSA 自己用的驱动目录，整份下载，不发送硬件信息）、downloadmirror.intel.com（下载你点了安装的驱动） | 你的 IP 地址；下载时 Intel 会知道是哪个驱动包 |
+| 检查和安装 AMD 芯片组和显卡驱动（AMD 主板、AMD 显卡或核显） | www.amd.com 上你主板芯片组的驱动页面和你的显卡（核显按处理器）的驱动页面、drivers.amd.com（下载你点了安装的驱动） | 你的 IP 地址，你的主板芯片组、显卡或处理器型号 |
+| 检查 BIOS 有没有新版本（华硕主板和笔记本） | www.asus.com 的支持网站接口 | 你的 IP 地址，主板或笔记本的型号 |
+| 安装可选组件（PawnIO、smartmontools） | github.com（PawnIO 官方发布页）、winget 官方源 | 你的 IP 地址 |
+| 你点开的网页链接（厂商官网、支持页面） | 在你的浏览器里打开 | 由那个网站决定 |
+
+下载的安装包在运行前会交给 Windows 自带的 Microsoft Defender 扫描；Defender 会不会向微软的云端查询，取决于你在“Windows 安全中心”里的设置，和机灵无关。
+
+这些服务各有自己的隐私政策：[GitHub](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement)、[Microsoft](https://privacy.microsoft.com/privacystatement)、[NVIDIA](https://www.nvidia.com/privacy-policy/)、[Intel](https://www.intel.com/content/www/us/en/privacy/intel-privacy-notice.html)、[AMD](https://www.amd.com/en/legal/privacy.html)、[ASUS](https://www.asus.com/terms_of_use_notice_privacy_policy/privacy_policy/)。
+
+保存在这台电脑上的数据（设置、日志、注册表备份、安装记录）都在 `%LOCALAPPDATA%\RigWise` 和 `%ProgramData%\RigWise`，不会上传。导出的硬件报告只保存在你的桌面上。卸载机灵后可以直接删除这两个文件夹。
+
+**反馈和支持**（设置页）：机灵会在这台电脑上生成一份诊断报告，先给你看全部内容。报告里去掉了电脑名、Windows 用户名、用户文件夹路径、内存条序列号、网卡地址和账户 SID。你点“复制并打开 GitHub”后，报告只是复制到剪贴板，再在浏览器里打开 GitHub 的反馈表单；要不要粘贴、提交，由你决定。提交后它就是 GitHub 上的公开内容。机灵自己不会上传报告。
