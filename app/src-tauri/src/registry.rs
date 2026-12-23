@@ -446,23 +446,42 @@ fn reg_escape(s: &str) -> String {
 
 /// One registry value in .reg file syntax.
 fn reg_line(name: &str, v: &RegValue) -> String {
-    let lhs = if name.is_empty() { "@".to_string() } else { format!("\"{}\"", reg_escape(name)) };
-    let t = v.vtype.clone() as u32;
-    let rhs = match v.vtype {
+    reg_text(name, v.vtype.clone() as u32, &v.bytes)
+}
+
+fn reg_name(name: &str) -> String {
+    if name.is_empty() { "@".to_string() } else { format!("\"{}\"", reg_escape(name)) }
+}
+
+/// A REG_SZ that survives `reg import` between quotes: whole UTF-16 with its one closing NUL and no
+/// control character but a tab.
+fn plain_string(ty: u32, bytes: &[u8]) -> Option<String> {
+    if ty != REG_SZ as u32 || bytes.len() % 2 != 0 {
+        return None;
+    }
+    let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let (0, text) = units.split_last()? else { return None };
+    String::from_utf16(text).ok().filter(|s| !s.chars().any(|c| c < ' ' && c != '\t'))
+}
+
+fn reg_text(name: &str, t: u32, bytes: &[u8]) -> String {
+    const SZ: u32 = REG_SZ as u32;
+    const DWORD: u32 = REG_DWORD as u32;
+    const BINARY: u32 = REG_BINARY as u32;
+    let lhs = reg_name(name);
+    let rhs = match t {
         // REG_SZ as raw UTF-16LE bytes: a quoted string cannot carry CR/LF, NUL or lone
         // surrogates, and `reg import` would choke on them
-        REG_SZ => {
-            let mut b = v.bytes.to_vec();
+        SZ => {
+            let mut b = bytes.to_vec();
             if b.len() % 2 == 0 && !b.ends_with(&[0, 0]) {
                 b.extend_from_slice(&[0, 0]); // terminating NUL
             }
             format!("hex(1):{}", hex_bytes(&b))
         }
-        REG_DWORD if v.bytes.len() == 4 => {
-            format!("dword:{:08x}", u32::from_le_bytes([v.bytes[0], v.bytes[1], v.bytes[2], v.bytes[3]]))
-        }
-        REG_BINARY => format!("hex:{}", hex_bytes(&v.bytes)),
-        _ => format!("hex({t:x}):{}", hex_bytes(&v.bytes)),
+        DWORD if bytes.len() == 4 => format!("dword:{:08x}", u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+        BINARY => format!("hex:{}", hex_bytes(bytes)),
+        _ => format!("hex({t:x}):{}", hex_bytes(bytes)),
     };
     format!("{lhs}={rhs}")
 }
@@ -473,7 +492,19 @@ fn hex_bytes(b: &[u8]) -> String {
 
 fn write_reg_file(path: &Path, body: &str) -> Result<(), String> {
     // .reg files are UTF-16 LE with a BOM
-    let text = format!("Windows Registry Editor Version 5.00\r\n\r\n{body}\r\n");
+    write_reg_text(path, &format!("Windows Registry Editor Version 5.00\r\n\r\n{body}\r\n"))
+}
+
+/// Deleted again when it goes out of scope.
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn write_reg_text(path: &Path, text: &str) -> Result<(), String> {
     let mut bytes = vec![0xFF, 0xFE];
     for u in text.encode_utf16() {
         bytes.extend_from_slice(&u.to_le_bytes());
@@ -551,15 +582,70 @@ fn backup_rows(dir: &Path) -> Option<usize> {
     (!v.is_empty()).then(|| row_count(&v))
 }
 
-/// Back up a whole key with reg.exe (every value type and sub-key) and make sure the file is on
-/// disk before anything is deleted, also if the PC freezes right after.
+/// Back up a whole key (every value type and sub-key) and make sure the file is on disk before
+/// anything is deleted, also if the PC freezes right after. Not with `reg export`: it writes a line
+/// break inside a string as it is, and `reg import` then drops that value and still ends with 0
+/// (CCleaner's HKLM\SOFTWARE\Piriform BN / BK, 7700X, 2026-12-23), and it cuts a string at a NUL.
 pub(crate) fn export_key(key: &str, file: &Path) -> Result<(), String> {
-    let f = file.to_string_lossy().to_string();
-    let o = util::run("reg.exe", &["export", key, &f, "/y"], Duration::from_secs(60))?;
-    if !o.ok() || !file.exists() || util::flush_file(file).is_err() {
-        return Err(tr!("备份失败，为安全起见没有删除"));
+    use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS};
+    let failed = || tr!("备份失败，为安全起见没有删除");
+    let (h, sub) = key.split_once('\\').ok_or_else(failed)?;
+    let root = match h {
+        "HKEY_LOCAL_MACHINE" => HKEY_LOCAL_MACHINE,
+        "HKEY_CURRENT_USER" => HKEY_CURRENT_USER,
+        "HKEY_CLASSES_ROOT" => HKEY_CLASSES_ROOT,
+        "HKEY_USERS" => HKEY_USERS,
+        _ => return Err(failed()),
+    };
+    let mut body = String::new();
+    KeyOnItself::open(root, sub).and_then(|k| k.dump(key, &mut body)).ok_or_else(failed)?;
+    write_reg_file(file, &body)
+}
+
+/// A backup an older version made with `reg export`, with the strings `reg import` would drop (a
+/// line break inside the quotes) written as hex(1); None when there is none. `reg export` puts a CR
+/// before every LF of the string.
+fn mend_strings(text: &str) -> Option<String> {
+    // the end of the quoted string that starts right after `from`
+    let close = |from: usize| -> Option<usize> {
+        let mut esc = false;
+        text[from..].char_indices().find(|&(_, c)| {
+            let end = c == '"' && !esc;
+            esc = c == '\\' && !esc;
+            end
+        }).map(|(i, _)| from + i)
+    };
+    let mut out = String::with_capacity(text.len() + 256);
+    let (mut at, mut mended) = (0, false);
+    while at < text.len() {
+        let value = if text[at..].starts_with("@=\"") {
+            Some(at + 2)
+        } else if text[at..].starts_with('"') {
+            close(at + 1).filter(|e| text[*e..].starts_with("\"=\"")).map(|e| e + 2)
+        } else {
+            None
+        };
+        if let Some((open, end)) = value.and_then(|v| Some((v, close(v + 1)?))) {
+            let raw = &text[open + 1..end];
+            if raw.contains(['\r', '\n']) {
+                let mut s = String::new();
+                let mut chars = raw.chars();
+                while let Some(c) = chars.next() {
+                    s.extend(if c == '\\' { chars.next() } else { Some(c) });
+                }
+                let bytes: Vec<u8> = s.replace("\r\n", "\n").encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+                out.push_str(&text[at..open]);
+                out.push_str(&format!("hex(1):{}", hex_bytes(&bytes)));
+                at = end + 1;
+                mended = true;
+            }
+        }
+        // the rest of this line
+        let end = text[at..].find('\n').map_or(text.len(), |i| at + i + 1);
+        out.push_str(&text[at..end]);
+        at = end;
     }
-    Ok(())
+    mended.then_some(out)
 }
 
 /// A key opened on itself (REG_OPTION_OPEN_LINK: a registry link is opened, not followed).
@@ -603,6 +689,59 @@ impl KeyOnItself {
         }
         let units: Vec<u16> = buf[..(size as usize).min(buf.len())].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_string())
+    }
+
+    /// This key and everything below it as .reg text. None when it can't all be read or written
+    /// down (a line break in a name, a registry link): then nothing may be deleted.
+    fn dump(&self, path: &str, out: &mut String) -> Option<()> {
+        use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS};
+        use windows::Win32::System::Registry::{RegEnumKeyExW, RegEnumValueW};
+        use windows::core::PWSTR;
+        if self.is_link() {
+            return None;
+        }
+        let name_of = |buf: &[u16]| String::from_utf16(buf).ok().filter(|n| !n.contains(['\r', '\n', '\0']));
+        out.push_str(&format!("[{path}]\r\n"));
+        let mut name = vec![0u16; 16_384]; // the longest value name Windows allows
+        let mut data = vec![0u8; 4096];
+        let mut i = 0u32;
+        loop {
+            let (mut n, mut size, mut ty) = (name.len() as u32, data.len() as u32, 0u32);
+            let r = unsafe { RegEnumValueW(self.0, i, Some(PWSTR(name.as_mut_ptr())), &mut n, None, Some(&mut ty), Some(data.as_mut_ptr()), Some(&mut size)) };
+            if r == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            if r == ERROR_MORE_DATA && size as usize > data.len() {
+                data.resize(size as usize, 0);
+                continue;
+            }
+            if r.is_err() {
+                return None;
+            }
+            let (value, bytes) = (name_of(&name[..n as usize])?, &data[..size as usize]);
+            let line = match plain_string(ty, bytes) {
+                Some(s) => format!("{}=\"{}\"", reg_name(&value), reg_escape(&s)),
+                None => reg_text(&value, ty, bytes),
+            };
+            out.push_str(&line);
+            out.push_str("\r\n");
+            i += 1;
+        }
+        out.push_str("\r\n");
+        let mut i = 0u32;
+        loop {
+            let mut n = name.len() as u32;
+            let r = unsafe { RegEnumKeyExW(self.0, i, Some(PWSTR(name.as_mut_ptr())), &mut n, None, None, None, None) };
+            if r == ERROR_NO_MORE_ITEMS {
+                return Some(());
+            }
+            if r.is_err() {
+                return None;
+            }
+            let child = name_of(&name[..n as usize])?;
+            KeyOnItself::open(self.0, &child)?.dump(&format!("{path}\\{child}"), out)?;
+            i += 1;
+        }
     }
 
     /// Only SYSTEM, Administrators and TrustedInstaller can change it (`util::admin_only_key_sddl`).
@@ -922,7 +1061,17 @@ pub fn restore(name: &str) -> Result<String, String> {
     let elevated = own_rights && util::is_admin();
     // a key held back because of its program's folder
     let mut held = false;
-    for f in &files {
+    for original in &files {
+        // a backup of an older version may hold strings `reg import` drops without a word: a mended
+        // copy beside it is imported instead. Not in a folder a normal-rights program can write
+        // (elevated, `own_rights` false): the rest is imported and the row counts as failed
+        let mended = crate::leftovers::read_task_xml(original).and_then(|t| mend_strings(&t));
+        let copy = mended.as_ref().filter(|_| own_rights).and_then(|t| {
+            let p = original.with_extension("mended");
+            write_reg_text(&p, t).ok().map(|_| TempFile(p))
+        });
+        let short = mended.is_some() && copy.is_none();
+        let f: &Path = copy.as_ref().map_or(original, |c| &c.0);
         let fs_ = f.to_string_lossy().to_string();
         // a service the elevated app imports runs its ImagePath as SYSTEM, and HKLM's COM servers,
         // type libraries and App Paths are what elevated programs load and start: only when that
@@ -958,7 +1107,7 @@ pub fn restore(name: &str) -> Result<String, String> {
             crate::elevation::run_as_user("reg.exe", &["import".to_string(), fs_.clone()], Duration::from_secs(60))
         };
         match o {
-            Ok(o) if o.ok() => ok += 1,
+            Ok(o) if o.ok() && !short => ok += 1,
             _ => bad += 1,
         }
     }
@@ -1136,6 +1285,88 @@ mod tests {
         assert!(imported);
         assert_eq!(back_value.unwrap(), "x");
         assert_eq!(back_child.unwrap(), r"C:\nowhere\x.exe");
+    }
+
+    /// Everything a key can hold comes back from its backup byte for byte: `reg export` lost strings
+    /// with a line break and cut those with a NUL, and `reg import` said all was well.
+    #[test]
+    fn whole_key_backup_brings_every_value_back() {
+        use windows::Win32::System::Registry::{HKEY_CURRENT_USER as HKCU, REG_VALUE_TYPE, RegSetValueExW};
+        let u = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        let values: Vec<(&str, u32, Vec<u8>)> = vec![
+            ("BN", 1, u("\n\0")),
+            ("BK", 1, u("SE5E=\n\0")),
+            ("crlf", 1, u("a\r\nb\0")),
+            ("cr", 1, u("a\rb\0")),
+            ("nul inside", 1, u("a\0b\0")),
+            ("two nul", 1, u("ab\0\0")),
+            ("surrogate", 1, vec![0x3D, 0xD8, b'x', 0, 0, 0]),
+            ("", 1, u("the default\0")),
+            ("@", 1, u("a value named @\0")),
+            ("quo\"te\\", 1, u("C:\\a \"b\"\\\0")),
+            ("tab 中文", 1, u("a\t中文😀; [x]\0")),
+            ("empty", 1, u("\0")),
+            ("expand", 2, u("%TEMP%\r\nq\0")),
+            ("multi", 7, u("x\ny\0z\0\0")),
+            ("dword", 4, vec![1, 2, 3, 4]),
+            ("short dword", 4, vec![1, 2]),
+            ("qword", 11, vec![9; 8]),
+            ("none", 0, vec![1]),
+            ("no bytes", 3, vec![]),
+            ("big", 3, (0..150_000u32).map(|i| i as u8).collect()),
+            ("big text", 1, u(&("line\n".repeat(20_000) + "\0"))),
+            ("odd type", 0x0700_0001, vec![7, 7]),
+        ];
+        let sub = format!(r"Software\RigWiseWholeKeyTest{}", std::process::id());
+        let key = format!(r"HKEY_CURRENT_USER\{sub}");
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        for p in [sub.clone(), format!(r"{sub}\Child [1]\Deep")] {
+            let (k, _) = hkcu.create_subkey(p).unwrap();
+            for (name, ty, bytes) in &values {
+                let h = windows::Win32::System::Registry::HKEY(k.raw_handle() as *mut _);
+                unsafe { RegSetValueExW(h, &windows::core::HSTRING::from(*name), None, REG_VALUE_TYPE(*ty), Some(bytes)) }.ok().unwrap();
+            }
+        }
+        let dump = || {
+            let mut s = String::new();
+            KeyOnItself::open(HKCU, &sub).and_then(|k| k.dump(&key, &mut s)).map(|_| s)
+        };
+        let before = dump().unwrap();
+        let file = std::env::temp_dir().join(format!("rigwise-backup-{}.reg", std::process::id()));
+        let saved = export_key(&key, &file);
+        hkcu.delete_subkey_all(&sub).unwrap();
+        let imported = util::run("reg.exe", &["import", &file.to_string_lossy()], Duration::from_secs(60)).unwrap().ok();
+        let after = dump();
+        // a name that can't be written down: no backup, so nothing gets deleted
+        let (k, _) = hkcu.create_subkey(&sub).unwrap();
+        k.set_value("two\nlines", &"x").unwrap();
+        let refused = export_key(&key, &file);
+        let _ = hkcu.delete_subkey_all(&sub);
+        let _ = fs::remove_file(&file);
+        assert!(saved.is_ok() && imported);
+        let (before, after) = (before.lines().map(str::to_string).collect::<Vec<_>>(), after.unwrap_or_default().lines().map(str::to_string).collect::<Vec<_>>());
+        for (b, a) in before.iter().zip(&after) {
+            assert_eq!(b.get(..200.min(b.len())), a.get(..200.min(a.len())));
+        }
+        assert!(before == after, "{} / {} lines", before.len(), after.len());
+        assert!(refused.is_err());
+    }
+
+    /// The backup 0.8.27 made of CCleaner's key with `reg export` (7700X, 2026-12-22, key shortened).
+    #[test]
+    fn strings_an_older_backup_broke_are_mended() {
+        let old = "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Piriform]\r\n\"BN\"=\"\r\n\"\r\n\"BK\"=\"SE=\r\n\"\r\n@=\"a\r\r\nb \\\"q\\\" \\\\\"\r\n\"plain\"=\"C:\\\\x\"\r\n\"n\"=dword:00000001\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Piriform\\Products]\r\n\r\n";
+        let hex = |s: &str| hex_bytes(&s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>());
+        let want = format!(
+            "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Piriform]\r\n\"BN\"=hex(1):{}\r\n\"BK\"=hex(1):{}\r\n@=hex(1):{}\r\n\"plain\"=\"C:\\\\x\"\r\n\"n\"=dword:00000001\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Piriform\\Products]\r\n\r\n",
+            hex("\n"),
+            hex("SE=\n"),
+            hex("a\r\nb \"q\" \\")
+        );
+        assert_eq!(mend_strings(old).as_deref(), Some(want.as_str()));
+        // nothing broken, or a file cut short: left as it is
+        assert_eq!(mend_strings(&want), None);
+        assert_eq!(mend_strings("[HKEY_CURRENT_USER\\x]\r\n\"a\"=\"never closed\r\n"), None);
     }
 
     #[test]

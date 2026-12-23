@@ -1884,7 +1884,7 @@ fn task_commands(xml: &str) -> Vec<String> {
 }
 
 /// A task file as Task Scheduler exported it: UTF-16 with a byte-order mark (UTF-8 accepted too).
-fn read_task_xml(p: &Path) -> Option<String> {
+pub(crate) fn read_task_xml(p: &Path) -> Option<String> {
     let b = fs::read(p).ok()?;
     if b.len() >= 2 && b[0] == 0xFF && b[1] == 0xFE {
         let u: Vec<u16> = b[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
@@ -2002,7 +2002,8 @@ fn reg_strings(text: &str) -> Vec<(String, String, String)> {
         } else {
             continue;
         };
-        let value = if let Some(hex) = rest.strip_prefix("hex(2):") {
+        // REG_EXPAND_SZ, and a REG_SZ the backup had to write as bytes (registry.rs `reg_text`)
+        let value = if let Some(hex) = rest.strip_prefix("hex(2):").or_else(|| rest.strip_prefix("hex(1):")) {
             let mut all = hex.trim_end_matches('\\').to_string();
             let mut more = hex.ends_with('\\');
             while more {
@@ -2014,7 +2015,8 @@ fn reg_strings(text: &str) -> Vec<(String, String, String)> {
             }
             let bytes: Vec<u8> = all.split(',').filter_map(|h| u8::from_str_radix(h.trim(), 16).ok()).collect();
             let u: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-            String::from_utf16_lossy(&u).trim_end_matches('\0').to_string()
+            // Windows reads such a string up to its first NUL
+            String::from_utf16_lossy(&u).split('\0').next().unwrap_or_default().to_string()
         } else if let Some(inner) = rest.trim().strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
             let mut out = String::new();
             let mut chars = inner.chars();
@@ -2639,6 +2641,20 @@ mod tests {
         let _ = fs::remove_file(&f);
         assert_eq!(got, vec![("Gone".to_string(), r#""C:\Gone\s.exe""#.to_string()), ("Plain".to_string(), r#""C:\Plain Dir\p.exe" -k"#.to_string())]);
         assert!(!program_folder(&got[0].1).is_some_and(|d| admin_folder(&d)));
+    }
+
+    /// A path the backup had to write as bytes (a line break or a NUL in the string) is checked like
+    /// any other, up to the NUL where Windows stops reading.
+    #[test]
+    fn a_program_written_as_bytes_is_checked_too() {
+        let hex = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(",");
+        let text = format!(
+            "[HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\x]\r\n\"ImagePath\"=hex(1):{}\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\y.exe]\r\n@=hex(1):{}\r\n",
+            hex("C:\\Users\\Public\\x\\svc.exe\0C:\\Windows\\a.exe\0"),
+            hex("C:\\Users\\Public\\x\\y.exe\n\0")
+        );
+        let got: Vec<(String, String, String)> = reg_strings(&text);
+        assert_eq!(got.iter().map(|g| g.2.as_str()).collect::<Vec<_>>(), ["C:\\Users\\Public\\x\\svc.exe", "C:\\Users\\Public\\x\\y.exe\n"]);
     }
 
     /// The other HKLM keys an elevated import would let administrators' programs load or start:

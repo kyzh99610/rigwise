@@ -423,12 +423,6 @@ pub fn write_atomic(path: &Path, data: impl AsRef<[u8]>) -> std::io::Result<()> 
     done
 }
 
-/// Flush a file another program just wrote (reg.exe export) to disk, so a backup is really on
-/// disk before the change it protects is made.
-pub fn flush_file(path: &Path) -> std::io::Result<()> {
-    OpenOptions::new().write(true).open(path)?.sync_all()
-}
-
 /// Append one line to today's log file.
 pub fn log(msg: &str) {
     let now = chrono::Local::now();
@@ -1485,7 +1479,6 @@ mod stream_tests {
         write_atomic(&p, "{\"b\":2}").unwrap();
         assert_eq!(fs::read_to_string(&p).unwrap(), "{\"b\":2}");
         assert!(!dir.join("install-trust.json.tmp").exists());
-        flush_file(&p).unwrap();
         // a folder that doesn't exist: an error, and no temp file left behind
         let q = dir.join("missing").join("x.json");
         assert!(write_atomic(&q, "x").is_err());
