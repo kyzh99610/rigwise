@@ -502,7 +502,7 @@ fn msi_component_dirs() -> Vec<(String, String)> {
         let Some(comps) = open(&hklm, &format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\{sid}\Components")) else { continue };
         for c in subkeys(&comps) {
             let Some(k) = open(&comps, &c) else { continue };
-            for (product, v) in k.enum_values().flatten() {
+            for (product, v) in util::key_values(&k).into_iter().filter(|(_, v)| matches!(v.vtype, REG_SZ | REG_EXPAND_SZ)) {
                 let path = v.to_string();
                 let b = path.as_bytes();
                 if b.len() < 4 || !b[0].is_ascii_alphabetic() || !(b[1] == b':' || b[1] == b'?') || b[2] != b'\\' {
@@ -871,11 +871,11 @@ fn sv(k: &RegKey, name: &str) -> String {
 }
 
 fn subkeys(k: &RegKey) -> Vec<String> {
-    k.enum_keys().flatten().collect()
+    util::sub_keys(k)
 }
 
 fn values(k: &RegKey) -> Vec<String> {
-    k.enum_values().flatten().map(|(n, _)| n).collect()
+    util::key_values(k).into_iter().map(|(n, _)| n).collect()
 }
 
 impl<'a> Finder<'a> {

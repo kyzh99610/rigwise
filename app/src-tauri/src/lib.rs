@@ -2255,6 +2255,16 @@ pub fn run() {
 /// Real scans on this PC (read-only). Run with: cargo test --lib live -- --ignored --nocapture
 #[cfg(test)]
 mod code_tests {
+    /// winreg's own lists never end once their key has been deleted: `util::sub_keys` / `key_values`.
+    #[test]
+    fn registry_lists_go_through_util() {
+        for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap().flatten() {
+            let text = std::fs::read_to_string(f.path()).unwrap_or_default();
+            let at = text.lines().position(|l| [concat!("enum_", "keys"), concat!("enum_", "values")].iter().any(|x| l.contains(x)));
+            assert_eq!(at, None, "{}", f.path().display());
+        }
+    }
+
     #[test]
     fn window_fits_the_work_area() {
         // 3440 × 1440 at 175 %: 1240 × 820 logical = 2170 × 1435 inside, plus frame (14 × 7 px

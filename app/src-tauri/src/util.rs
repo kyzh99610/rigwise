@@ -267,6 +267,75 @@ fn admin_only_sddl_as(s: &str, this_only: bool) -> bool {
     admin_only_with(s, this_only, false)
 }
 
+/// The names of a registry key's sub-keys. Not with winreg's own list: once the key has been deleted
+/// (an uninstaller still at work while a scan looks around), Windows answers every further step with
+/// the same error, and `.flatten()` steps over errors for ever: the leftovers scan never ended
+/// (13900KS, 2026-12-23). Here the first error ends the list.
+pub(crate) fn sub_keys(k: &winreg::RegKey) -> Vec<String> {
+    use windows::Win32::System::Registry::{HKEY, RegEnumKeyExW};
+    let mut name = [0u16; 256]; // the longest name of a key, and its NUL
+    let mut out = vec![];
+    for i in 0.. {
+        let mut n = name.len() as u32;
+        let r = unsafe { RegEnumKeyExW(HKEY(k.raw_handle() as *mut _), i, Some(windows::core::PWSTR(name.as_mut_ptr())), &mut n, None, None, None, None) };
+        if r.is_err() {
+            break;
+        }
+        out.extend(String::from_utf16(&name[..n as usize]));
+    }
+    out
+}
+
+/// The same for a key's values (name and data), with room for the longest name Windows allows. A
+/// value of an unknown type is left out.
+pub(crate) fn key_values(k: &winreg::RegKey) -> Vec<(String, winreg::RegValue<'static>)> {
+    use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
+    use windows::Win32::System::Registry::{HKEY, RegEnumValueW};
+    use winreg::enums::*;
+    let mut name = vec![0u16; 16_384];
+    let mut data = vec![0u8; 4096];
+    let mut out = vec![];
+    let (mut i, mut grown) = (0u32, 0);
+    loop {
+        let (mut n, mut size, mut ty) = (name.len() as u32, data.len() as u32, 0u32);
+        let r = unsafe {
+            RegEnumValueW(HKEY(k.raw_handle() as *mut _), i, Some(windows::core::PWSTR(name.as_mut_ptr())), &mut n, None, Some(&mut ty), Some(data.as_mut_ptr()), Some(&mut size))
+        };
+        // the data didn't fit: once more with room for it (it may have grown again meanwhile)
+        if r == ERROR_MORE_DATA && size as usize > data.len() && grown < 4 {
+            data.resize(size as usize, 0);
+            grown += 1;
+            continue;
+        }
+        if r != ERROR_SUCCESS && r != ERROR_MORE_DATA {
+            break;
+        }
+        (i, grown) = (i + 1, 0);
+        let vtype = match ty {
+            0 => REG_NONE,
+            1 => REG_SZ,
+            2 => REG_EXPAND_SZ,
+            3 => REG_BINARY,
+            4 => REG_DWORD,
+            5 => REG_DWORD_BIG_ENDIAN,
+            6 => REG_LINK,
+            7 => REG_MULTI_SZ,
+            8 => REG_RESOURCE_LIST,
+            9 => REG_FULL_RESOURCE_DESCRIPTOR,
+            10 => REG_RESOURCE_REQUIREMENTS_LIST,
+            11 => REG_QWORD,
+            _ => continue,
+        };
+        if let (ERROR_SUCCESS, Ok(name)) = (r, String::from_utf16(&name[..n as usize])) {
+            // on the heap even when empty: winreg reads the bytes of a string as aligned UTF-16
+            let mut bytes = Vec::with_capacity(size.max(8) as usize);
+            bytes.extend_from_slice(&data[..size as usize]);
+            out.push((name, winreg::RegValue { bytes: bytes.into(), vtype }));
+        }
+    }
+    out
+}
+
 /// `admin_only_sddl_as` for a registry key (SDDL of its owner and DACL, inherit-only entries left
 /// out): set value, create sub-key, DELETE, WRITE_DAC, WRITE_OWNER, GENERIC_ALL / GENERIC_WRITE
 /// count as changing it (`KEY_WRITE_RIGHTS`). Ignored: TERMINAL SERVER USER (S-1-5-13), to which Windows'
@@ -1702,6 +1771,36 @@ mod stream_tests {
         assert!(bad(r"D:\Docs")); // a parent of Desktop
         assert!(bad(r"D:\Stuff")); // not called Temp / Tmp
         assert!(bad(r"C:\Users\alice\Downloads"));
+    }
+
+    /// A key deleted while it is listed ends the list; the longest name of a value and big data fit.
+    #[test]
+    fn registry_lists_end() {
+        use winreg::enums::*;
+        let hkcu = winreg::RegKey::predef(HKEY_CURRENT_USER);
+        let path = format!(r"Software\RigWiseListTest{}", std::process::id());
+        let (k, _) = hkcu.create_subkey(&path).unwrap();
+        for n in ["b", "a"] {
+            k.create_subkey(n).unwrap();
+        }
+        let long = "n".repeat(16_383);
+        k.set_value(&long, &"long").unwrap();
+        k.set_value("text", &"x").unwrap();
+        k.set_value("number", &7u32).unwrap();
+        k.set_raw_value("big", &winreg::RegValue { bytes: vec![5u8; 300_000].into(), vtype: REG_BINARY }).unwrap();
+        k.set_raw_value("empty", &winreg::RegValue { bytes: vec![].into(), vtype: REG_SZ }).unwrap();
+        let keys = sub_keys(&k);
+        let mut values = key_values(&k);
+        values.sort_by(|a, b| a.0.cmp(&b.0));
+        hkcu.delete_subkey_all(&path).unwrap();
+        // the handle is still open, the key is gone
+        let t = Instant::now();
+        assert!(sub_keys(&k).is_empty() && key_values(&k).is_empty());
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+        assert_eq!(keys, ["a", "b"]);
+        assert_eq!(values.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["big", "empty", long.as_str(), "number", "text"]);
+        assert!(values[0].1.vtype == REG_BINARY && values[0].1.bytes.len() == 300_000 && values[0].1.bytes.iter().all(|b| *b == 5));
+        assert_eq!(values[1..].iter().map(|(_, v)| v.to_string()).collect::<Vec<_>>(), ["", "long", "7", "x"]);
     }
 
     #[test]

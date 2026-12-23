@@ -278,7 +278,7 @@ fn installed_version() -> String {
     let mut best = String::new();
     for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
         let Ok(root) = hk.open_subkey_with_flags(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", KEY_READ | view) else { continue };
-        for name in root.enum_keys().flatten() {
+        for name in util::sub_keys(&root) {
             let Ok(k) = root.open_subkey(&name) else { continue };
             let display: String = k.get_value("DisplayName").unwrap_or_default();
             if display.to_ascii_lowercase().starts_with("amd chipset software") {

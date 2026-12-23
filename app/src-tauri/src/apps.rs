@@ -677,7 +677,7 @@ pub(crate) fn entry_dirs() -> Vec<(String, String)> {
     for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
         for path in [UNINSTALL, UNINSTALL_WOW] {
             let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ) else { continue };
-            for key_name in root.enum_keys().flatten() {
+            for key_name in util::sub_keys(&root) {
                 let Ok(k) = root.open_subkey_with_flags(&key_name, KEY_READ) else { continue };
                 let dir = reg_str(&k, "InstallLocation").trim_matches('"').to_string();
                 let found = [Some(dir).filter(|d| !d.trim().is_empty()), path_of(&reg_str(&k, "UninstallString")), path_of(&reg_str(&k, "DisplayIcon"))];
@@ -700,7 +700,7 @@ pub(crate) fn hidden_install_dirs() -> Vec<String> {
     for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
         for path in [UNINSTALL, UNINSTALL_WOW] {
             let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ) else { continue };
-            for key_name in root.enum_keys().flatten() {
+            for key_name in util::sub_keys(&root) {
                 let Ok(k) = root.open_subkey_with_flags(&key_name, KEY_READ) else { continue };
                 let rt = reg_str(&k, "ReleaseType").to_lowercase();
                 let hidden = reg_str(&k, "DisplayName").is_empty()
@@ -729,7 +729,7 @@ pub fn installed_apps() -> Vec<InstalledApp> {
     let mut out: Vec<InstalledApp> = Vec::new();
     for (hive, path, scope, x86) in roots {
         let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ) else { continue };
-        for key_name in root.enum_keys().flatten() {
+        for key_name in util::sub_keys(&root) {
             let Ok(k) = root.open_subkey_with_flags(&key_name, KEY_READ) else { continue };
             let name = reg_str(&k, "DisplayName");
             if name.is_empty() || reg_u32(&k, "SystemComponent") == 1 || !reg_str(&k, "ParentKeyName").is_empty() {
@@ -1782,8 +1782,8 @@ struct MsixPackage {
 
 fn msix_packages() -> Vec<MsixPackage> {
     let Ok(k) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(MSIX_REPOSITORY) else { return vec![] };
-    k.enum_keys()
-        .flatten()
+    util::sub_keys(&k)
+        .into_iter()
         .filter_map(|full| {
             let (family, version) = msix_family(&full)?;
             let dir = k.open_subkey(&full).map(|s| reg_str(&s, "Path")).unwrap_or_default();
@@ -2161,7 +2161,7 @@ fn google_registered_versions() -> Vec<String> {
         (HKEY_CURRENT_USER, r"Software\Google\Update\Clients"),
     ] {
         let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ) else { continue };
-        for k in root.enum_keys().flatten() {
+        for k in util::sub_keys(&root) {
             if let Ok(c) = root.open_subkey_with_flags(&k, KEY_READ) {
                 let pv = reg_str(&c, "pv");
                 if !pv.is_empty() {

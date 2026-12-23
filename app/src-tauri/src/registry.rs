@@ -276,7 +276,7 @@ fn scan_uninstall(out: &mut Vec<RegIssue>) {
         (HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", false),
     ] {
         let Some(root) = open(h, path) else { continue };
-        for name in root.enum_keys().flatten() {
+        for name in util::sub_keys(&root) {
             let Ok(k) = root.open_subkey_with_flags(&name, KEY_READ) else { continue };
             let dn = sval(&k, "DisplayName");
             if dn.is_empty() || k.get_value::<u32, _>("SystemComponent").unwrap_or(0) == 1 {
@@ -318,7 +318,7 @@ fn scan_startup(out: &mut Vec<RegIssue>) {
         (HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce", true),
     ] {
         let Some(k) = open(h, path) else { continue };
-        for (name, val) in k.enum_values().flatten() {
+        for (name, val) in util::key_values(&k) {
             if val.vtype != REG_SZ && val.vtype != REG_EXPAND_SZ {
                 continue;
             }
@@ -340,7 +340,7 @@ fn scan_app_paths(out: &mut Vec<RegIssue>) {
         (HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\App Paths", false),
     ] {
         let Some(root) = open(h, path) else { continue };
-        for name in root.enum_keys().flatten() {
+        for name in util::sub_keys(&root) {
             let Ok(k) = root.open_subkey_with_flags(&name, KEY_READ) else { continue };
             let exe = sval(&k, "");
             if exe.is_empty() {
@@ -370,12 +370,12 @@ fn windows_own(missing: &str, windir: &str) -> bool {
 fn scan_applications(out: &mut Vec<RegIssue>) {
     let path = r"Software\Classes\Applications";
     let Some(root) = open(HKEY_CURRENT_USER, path) else { return };
-    for name in root.enum_keys().flatten() {
+    for name in util::sub_keys(&root) {
         let Ok(shell) = root.open_subkey_with_flags(format!("{name}\\shell"), KEY_READ) else { continue };
         let mut missing = None;
         let mut all_missing = true;
         let mut any = false;
-        for verb in shell.enum_keys().flatten() {
+        for verb in util::sub_keys(&shell) {
             let Ok(c) = shell.open_subkey_with_flags(format!("{verb}\\command"), KEY_READ) else { continue };
             let cmd = sval(&c, "");
             if cmd.is_empty() {
@@ -398,7 +398,7 @@ fn scan_applications(out: &mut Vec<RegIssue>) {
 fn scan_mui(out: &mut Vec<RegIssue>) {
     let path = r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache";
     let Some(k) = open(HKEY_CURRENT_USER, path) else { return };
-    for (name, _) in k.enum_values().flatten() {
+    for (name, _) in util::key_values(&k) {
         if name.starts_with('@') || name.eq_ignore_ascii_case("LangID") {
             continue;
         }
@@ -419,8 +419,8 @@ fn scan_fonts(out: &mut Vec<RegIssue>) {
         (HKEY_CURRENT_USER, r"Software\Microsoft\Windows NT\CurrentVersion\Fonts"),
     ] {
         let Some(k) = open(h, path) else { continue };
-        for (name, val) in k.enum_values().flatten() {
-            let f = val.to_string();
+        for (name, val) in util::key_values(&k) {
+            let f = if matches!(val.vtype, REG_SZ | REG_EXPAND_SZ) { val.to_string() } else { continue };
             if f.trim().is_empty() {
                 continue;
             }
@@ -435,8 +435,8 @@ fn scan_fonts(out: &mut Vec<RegIssue>) {
 fn scan_help(out: &mut Vec<RegIssue>) {
     for path in [r"SOFTWARE\Microsoft\Windows\Help", r"SOFTWARE\Microsoft\Windows\HTML Help"] {
         let Some(k) = open(HKEY_LOCAL_MACHINE, path) else { continue };
-        for (name, val) in k.enum_values().flatten() {
-            let dir = val.to_string();
+        for (name, val) in util::key_values(&k) {
+            let dir = if matches!(val.vtype, REG_SZ | REG_EXPAND_SZ) { val.to_string() } else { continue };
             if dir.trim().is_empty() || name.is_empty() {
                 continue;
             }
@@ -1232,7 +1232,7 @@ mod tests {
             r"SOFTWARE\Classes\CLSID",
         ] {
             let Ok(k) = hk.open_subkey(parent) else { continue };
-            let names: Vec<String> = k.enum_keys().flatten().collect();
+            let names = util::sub_keys(&k);
             let refused: Vec<&String> = names.iter().filter(|n| super::check_keys(&format!(r"HKEY_LOCAL_MACHINE\{parent}\{n}"), true).is_err()).collect();
             println!("{parent}: {} keys, {} refused", names.len(), refused.len());
             for n in refused.iter().take(15) {
@@ -1583,7 +1583,7 @@ mod tests {
     #[test]
     fn app_paths_is_one_key_for_both_views() {
         let names = |p: &str| {
-            let mut v: Vec<String> = open(HKEY_LOCAL_MACHINE, p).map(|k| k.enum_keys().flatten().collect()).unwrap_or_default();
+            let mut v: Vec<String> = open(HKEY_LOCAL_MACHINE, p).map(|k| util::sub_keys(&k)).unwrap_or_default();
             v.sort();
             v
         };

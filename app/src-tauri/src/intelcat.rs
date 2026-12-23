@@ -392,7 +392,7 @@ fn installed_by_guid(key: &str) -> Option<Installed> {
     let packed = crate::apps::packed_guid(key)?;
     let mut best: Option<Installed> = None;
     if let Ok(up) = hklm.open_subkey_with_flags(format!(r"SOFTWARE\Classes\Installer\UpgradeCodes\{packed}"), KEY_READ | KEY_WOW64_64KEY) {
-        for (product, _) in up.enum_values().flatten() {
+        for (product, _) in util::key_values(&up) {
             let Ok(props) = hklm.open_subkey_with_flags(
                 format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\S-1-5-18\Products\{product}\InstallProperties"),
                 KEY_READ | KEY_WOW64_64KEY,
