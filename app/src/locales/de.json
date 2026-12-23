@@ -951,7 +951,7 @@
   "装着的杀毒软件": "Installierter Virenschutz",
   "Defender 的设置里排除了 {n} 项，扫描时不检查：{list}。": "Die Einstellungen von Defender nehmen {n} {n|Eintrag|Einträge} von Überprüfungen aus: {list}.",
   "不是你自己设的，就到 Windows 安全中心里删掉：有些病毒会偷偷改这里。": "Wenn Sie das nicht selbst eingestellt haben, entfernen Sie es in Windows-Sicherheit: Manche Viren ändern diese Einstellungen heimlich.",
-  "有 {n} 个威胁在 Defender 里被设成了“允许”：再查到也会放行，可能也不报出来。不是你自己允许的，就在 Windows 安全中心的“允许的威胁”里取消。": "{n} {n|Bedrohung steht|Bedrohungen stehen} in Defender auf „Zulassen“: Auch beim nächsten Fund {n|wird sie|werden sie} durchgelassen und womöglich nicht gemeldet. Wenn Sie das nicht selbst erlaubt haben, nehmen Sie es in Windows-Sicherheit unter „Zulässige Bedrohungen“ zurück.",
+  "有 {n} 个威胁在 Defender 里被设成了“允许”：再查到也会放行，可能也不报出来。打开 Windows 安全中心的“允许的威胁”就能看到是哪些，不是你自己允许的就在那里取消。": "{n} {n|Bedrohung steht|Bedrohungen stehen} in Defender auf „Zulassen“: Auch beim nächsten Fund {n|wird sie|werden sie} durchgelassen und womöglich nicht gemeldet. Welche das {n|ist|sind}, steht in Windows-Sicherheit unter „Zulässige Bedrohungen“. Wenn Sie das nicht selbst erlaubt haben, nehmen Sie es dort zurück.",
   "Defender 被设成了对这些级别的威胁只放行、不处理：{levels}。查到了可能也不报出来。Windows 安全中心里看不到这个设置。不是你自己设的，就用管理员身份打开 PowerShell，运行这条命令改回默认：": "Defender ist so eingestellt, dass es Bedrohungen dieser Schweregrade durchlässt, statt sie zu behandeln: {levels}. Funde meldet es womöglich nicht einmal. In Windows-Sicherheit ist diese Einstellung nicht zu sehen. Wenn Sie das nicht selbst eingestellt haben, öffnen Sie PowerShell als Administrator und stellen Sie mit diesem Befehl den Standard wieder her:",
   "需要管理员": "Administrator nötig",
   "属于 {p}": "Gehört zu {p}",

@@ -951,7 +951,7 @@
   "装着的杀毒软件": "Antivirus instalados",
   "Defender 的设置里排除了 {n} 项，扫描时不检查：{list}。": "La configuración de Defender excluye {n} {n|elemento|elementos} de los exámenes: {list}.",
   "不是你自己设的，就到 Windows 安全中心里删掉：有些病毒会偷偷改这里。": "Si no lo configuraste tú, quítalo en Seguridad de Windows: algunos virus cambian estos ajustes a escondidas.",
-  "有 {n} 个威胁在 Defender 里被设成了“允许”：再查到也会放行，可能也不报出来。不是你自己允许的，就在 Windows 安全中心的“允许的威胁”里取消。": "{n} {n|amenaza está puesta|amenazas están puestas} en «Permitir» en Defender: si vuelve a aparecer, se deja pasar y puede que no se notifique. Si no la permitiste tú, quítalo en Seguridad de Windows, en «Amenazas permitidas».",
+  "有 {n} 个威胁在 Defender 里被设成了“允许”：再查到也会放行，可能也不报出来。打开 Windows 安全中心的“允许的威胁”就能看到是哪些，不是你自己允许的就在那里取消。": "{n} {n|amenaza está puesta|amenazas están puestas} en «Permitir» en Defender: si vuelve a aparecer, se deja pasar y puede que no se notifique. Seguridad de Windows {n|la muestra|las muestra} en «Amenazas permitidas»; si no la permitiste tú, quítalo ahí.",
   "Defender 被设成了对这些级别的威胁只放行、不处理：{levels}。查到了可能也不报出来。Windows 安全中心里看不到这个设置。不是你自己设的，就用管理员身份打开 PowerShell，运行这条命令改回默认：": "Defender está configurado para dejar pasar las amenazas de estos niveles en lugar de resolverlas: {levels}. Puede que ni siquiera las notifique. Seguridad de Windows no muestra este ajuste. Si no lo configuraste tú, abre PowerShell como administrador y ejecuta este comando para volver al valor predeterminado:",
   "需要管理员": "Requiere administrador",
   "属于 {p}": "Forma parte de {p}",

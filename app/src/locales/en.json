@@ -951,7 +951,7 @@
   "装着的杀毒软件": "Installed antivirus",
   "Defender 的设置里排除了 {n} 项，扫描时不检查：{list}。": "Defender's settings exclude {n} {n|item|items} from scans: {list}.",
   "不是你自己设的，就到 Windows 安全中心里删掉：有些病毒会偷偷改这里。": "If you didn't set this yourself, remove it in Windows Security: some viruses change these settings secretly.",
-  "有 {n} 个威胁在 Defender 里被设成了“允许”：再查到也会放行，可能也不报出来。不是你自己允许的，就在 Windows 安全中心的“允许的威胁”里取消。": "{n} {n|threat is|threats are} set to “Allow” in Defender: if found again, {n|it is|they are} let through and may not be reported. If you didn't allow {n|it|them} yourself, undo it in Windows Security under “Allowed threats”.",
+  "有 {n} 个威胁在 Defender 里被设成了“允许”：再查到也会放行，可能也不报出来。打开 Windows 安全中心的“允许的威胁”就能看到是哪些，不是你自己允许的就在那里取消。": "{n} {n|threat is|threats are} set to “Allow” in Defender: if found again, {n|it is|they are} let through and may not be reported. Windows Security lists {n|it|them} under “Allowed threats”; if you didn't allow {n|it|them} yourself, undo it there.",
   "Defender 被设成了对这些级别的威胁只放行、不处理：{levels}。查到了可能也不报出来。Windows 安全中心里看不到这个设置。不是你自己设的，就用管理员身份打开 PowerShell，运行这条命令改回默认：": "Defender is set to let threats of these severities through instead of dealing with them: {levels}. It may not even report them. Windows Security doesn't show this setting. If you didn't set it yourself, open PowerShell as administrator and run this command to go back to the default:",
   "需要管理员": "Needs administrator",
   "属于 {p}": "Part of {p}",

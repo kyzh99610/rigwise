@@ -296,7 +296,8 @@ pub struct Limits {
     /// real-time protection only, so those aren't here)
     pub excluded: Vec<String>,
     /// how many threats the user, or a program, told Defender to let pass: their own action is Allow, NoAction
-    /// or None. Windows Security lists them under its allowed threats. Microsoft: Allow "suppresses ongoing
+    /// or None. Windows Security lists them under its allowed threats, by name; from the number Defender's
+    /// catalog (`MSFT_MpThreatCatalog`) needs 22 s for one name on the 13900KS. Microsoft: Allow "suppresses ongoing
     /// detection events", so a scan may not even report them
     pub allowed: u32,
     /// the same for every find of a severity ("Severe", "High" …). Windows Security doesn't show this

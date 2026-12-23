@@ -951,7 +951,7 @@
   "装着的杀毒软件": "Antivirus installés",
   "Defender 的设置里排除了 {n} 项，扫描时不检查：{list}。": "Les réglages de Defender excluent {n} {n|élément|éléments} des analyses : {list}.",
   "不是你自己设的，就到 Windows 安全中心里删掉：有些病毒会偷偷改这里。": "Si ce n'est pas votre choix, supprimez-le dans Sécurité Windows : certains virus modifient ces réglages en cachette.",
-  "有 {n} 个威胁在 Defender 里被设成了“允许”：再查到也会放行，可能也不报出来。不是你自己允许的，就在 Windows 安全中心的“允许的威胁”里取消。": "{n} {n|menace est réglée|menaces sont réglées} sur « Autoriser » dans Defender : même détectée de nouveau, {n|elle est laissée|chacune est laissée} en place et peut ne pas être signalée. Si ce n'est pas votre choix, annulez-le dans Sécurité Windows, sous « Menaces autorisées ».",
+  "有 {n} 个威胁在 Defender 里被设成了“允许”：再查到也会放行，可能也不报出来。打开 Windows 安全中心的“允许的威胁”就能看到是哪些，不是你自己允许的就在那里取消。": "{n} {n|menace est réglée|menaces sont réglées} sur « Autoriser » dans Defender : même détectée de nouveau, {n|elle est laissée|chacune est laissée} en place et peut ne pas être signalée. Sécurité Windows {n|l'affiche|les affiche} sous « Menaces autorisées » ; si ce n'est pas votre choix, annulez-le à cet endroit.",
   "Defender 被设成了对这些级别的威胁只放行、不处理：{levels}。查到了可能也不报出来。Windows 安全中心里看不到这个设置。不是你自己设的，就用管理员身份打开 PowerShell，运行这条命令改回默认：": "Defender est réglé pour laisser en place les menaces de ces niveaux au lieu de les traiter : {levels}. Il peut même ne pas les signaler. Sécurité Windows n'affiche pas ce réglage. Si ce n'est pas votre choix, ouvrez PowerShell en tant qu'administrateur et lancez cette commande pour revenir au réglage par défaut :",
   "需要管理员": "Administrateur requis",
   "属于 {p}": "Fait partie de {p}",

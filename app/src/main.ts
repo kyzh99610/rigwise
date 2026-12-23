@@ -3834,7 +3834,7 @@ function safetyLimitsHtml(s: Safety) {
     h += note(esc(`${t("Defender 的设置里排除了 {n} 项，扫描时不检查：{list}。", { n: count(l.excluded.length), list })} ${t("不是你自己设的，就到 Windows 安全中心里删掉：有些病毒会偷偷改这里。")}`), securityButton("settings"));
   }
   if (l.allowed)
-    h += note(esc(t("有 {n} 个威胁在 Defender 里被设成了“允许”：再查到也会放行，可能也不报出来。不是你自己允许的，就在 Windows 安全中心的“允许的威胁”里取消。", { n: count(l.allowed) })), securityButton("threat"));
+    h += note(esc(t("有 {n} 个威胁在 Defender 里被设成了“允许”：再查到也会放行，可能也不报出来。打开 Windows 安全中心的“允许的威胁”就能看到是哪些，不是你自己允许的就在那里取消。", { n: count(l.allowed) })), securityButton("threat"));
   if (l.levels.length) {
     const back = `Remove-MpPreference ${l.levels.map((x) => `-${x}ThreatDefaultAction`).join(" ")}`;
     h += note(`${esc(t("Defender 被设成了对这些级别的威胁只放行、不处理：{levels}。查到了可能也不报出来。Windows 安全中心里看不到这个设置。不是你自己设的，就用管理员身份打开 PowerShell，运行这条命令改回默认：", { levels: l.levels.map((x) => t(THREAT_LEVELS[x] ?? x)).join(t("、")) }))} <code>${esc(back)}</code>`,
