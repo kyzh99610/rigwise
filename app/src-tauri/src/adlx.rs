@@ -246,7 +246,7 @@ fn load() -> Option<Mutex<State>> {
         let displays = get(sys, SYS_DISPLAYS);
         let list = get(sys, SYS_GPUS)?;
         let (begin, end) = (vfn::<FnIndex>(list.0, LIST_BEGIN)(list.0), vfn::<FnIndex>(list.0, LIST_END)(list.0));
-        let mut cards = vec![];
+        let mut cards: Vec<Card> = vec![];
         for i in begin..end.min(begin + 16) {
             let mut g: Obj = null_mut();
             let r = vfn::<FnAt>(list.0, LIST_AT_GPU)(list.0, i, &mut g);
@@ -273,6 +273,12 @@ fn load() -> Option<Mutex<State>> {
                 bus: bus_of(gpu.0),
                 gpu,
             });
+        }
+        // identical cards get the same " #1", " #2" as in Windows' and NVML's lists, or their readings
+        // can't be told apart and don't match Windows' names
+        let names = crate::hw::number_twins(&cards.iter().map(|c| (c.name.clone(), crate::pcie::bus_number(&c.pnp))).collect::<Vec<_>>());
+        for (c, n) in cards.iter_mut().zip(names) {
+            c.name = n;
         }
         (!cards.is_empty()).then(|| Mutex::new(State { perf, cards, displays }))
     }

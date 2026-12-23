@@ -473,7 +473,9 @@ fn ite_monitor(chip: &str) -> (f64, usize, usize) {
         "IT8686E" | "IT8688E" => (0.012, 10, 6),
         "IT8631E" => (0.012, 9, 2),
         "IT8620E" | "IT8721F" | "IT8728F" | "IT8771E" | "IT8772E" => (0.012, 9, 3),
-        _ => (0.016, 9, 3), // IT8790E: LibreHardwareMonitor's default step
+        // IT8790E: 12 mV in Linux' it87 (FEAT_12MV_ADC); LibreHardwareMonitor's default step, 16 mV,
+        // gave 4.4 V for a 3.3 V rail
+        _ => (0.012, 9, 3),
     }
 }
 

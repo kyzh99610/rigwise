@@ -185,6 +185,13 @@ pub struct CpuNow {
     pub tjmax: Option<f64>,
 }
 
+/// Tctl in °C from SMN 0x59800. Bit 19 set, or bits 17:16 both set, means a range that starts 49 °C
+/// lower (Linux k10temp: ZEN_CUR_TEMP_RANGE_SEL_MASK, ZEN_CUR_TEMP_TJ_SEL_MASK).
+fn amd_tctl(v: u64) -> f64 {
+    let t = (v >> 21 & 0x7FF) as f64 * 0.125;
+    if v & 0x80000 != 0 || v & 0x30000 == 0x30000 { t - 49.0 } else { t }
+}
+
 struct Energy {
     msr: u64,
     last: Option<(u64, Instant)>,
@@ -199,7 +206,9 @@ impl Energy {
         let raw = raw & 0xFFFF_FFFF;
         let w = self.last.and_then(|(r0, t0)| {
             let dt = now.duration_since(t0).as_secs_f64();
-            if dt < 0.05 {
+            // after sleep the counter may have started over, which looks like a wrap of hundreds of
+            // watts: a long gap only gives a new starting point (samples come every second)
+            if !(0.05..=10.0).contains(&dt) {
                 return None;
             }
             let d = raw.wrapping_sub(r0) & 0xFFFF_FFFF;
@@ -467,10 +476,7 @@ impl CpuMon {
     fn sample_amd(&mut self) -> CpuNow {
         let mut n = CpuNow::default();
         if let Some(v) = self.smn(AMD_TCTL) {
-            let mut t = (v >> 21) as f64 * 0.125;
-            if v & 0x80000 != 0 {
-                t -= 49.0;
-            }
+            let t = amd_tctl(v as u64);
             if t > -20.0 && t < 150.0 {
                 n.tctl = Some(t);
                 n.package_temp = Some(t - self.tctl_offset);
@@ -1072,6 +1078,21 @@ mod tests {
         let w = e.watts(0x100, std::time::Instant::now(), 1.0 / 16384.0).unwrap();
         // 0x200 units in ~1 s
         assert!((w - 512.0 / 16384.0).abs() < 0.01, "{w}");
+        // five minutes asleep, the counter back near 0: no reading, then a new start
+        let t = std::time::Instant::now();
+        e.last = Some((0x8000_0000, t));
+        let woke = t + std::time::Duration::from_secs(300);
+        assert_eq!(e.watts(0x100, woke, 1.0 / 16384.0), None);
+        assert_eq!(e.watts(0x4100, woke + std::time::Duration::from_secs(1), 1.0 / 16384.0), Some(1.0));
+    }
+
+    #[test]
+    fn tctl_ranges() {
+        let raw = |t: f64| ((t / 0.125) as u64) << 21;
+        assert_eq!(super::amd_tctl(raw(45.0)), 45.0);
+        assert_eq!(super::amd_tctl(raw(94.0) | 0x80000), 45.0);
+        assert_eq!(super::amd_tctl(raw(94.0) | 0x30000), 45.0);
+        assert_eq!(super::amd_tctl(raw(45.0) | 0x10000), 45.0); // only one of the two bits
     }
 
     #[test]
