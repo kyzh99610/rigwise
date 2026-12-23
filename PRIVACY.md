@@ -13,7 +13,7 @@ It connects to the network only for the features below. When it goes online by i
 - when the Microsoft Update Catalog refuses lookups, it tries again after 4, 8 and 16 minutes;
 - it checks for a new RigWise version every 6 hours by default (this can be turned off).
 
-Scans only read information; they never download or install an update. Downloads and installs happen only after you click the matching button.
+These scans only read information; they never download or install an update and never start a virus scan. Downloads, installs and virus scans happen only after you click the matching button.
 
 | When | Where | What the other side sees |
 |---|---|---|
@@ -23,6 +23,7 @@ Scans only read information; they never download or install an update. Downloads
 | Checking and installing Intel drivers and software (on PCs with Intel hardware) | dsadata.intel.com (the driver catalog Intel Driver & Support Assistant itself uses, downloaded whole, no hardware details sent), downloadmirror.intel.com (the drivers you choose to install) | Your IP address; Intel sees which driver package you download |
 | Checking and installing AMD chipset and graphics drivers (AMD motherboards, AMD graphics cards or integrated graphics) | Your chipset's driver page and your graphics card's (for integrated graphics, your processor's) driver page on www.amd.com, drivers.amd.com (the driver you choose to install) | Your IP address and your motherboard's chipset, graphics card or processor model |
 | Checking for a newer BIOS (ASUS motherboards and laptops) | The support-site interface on www.asus.com | Your IP address and the motherboard or laptop model |
+| Scanning for viruses with Microsoft Defender (Maintenance → Security check) | Microsoft: Defender gets the latest virus definitions before the scan. Whether it also asks Microsoft's cloud about files or sends samples depends on your settings in Windows Security, not on RigWise | Your IP address, and whatever Defender sends under those settings |
 | Installing optional components (PawnIO, smartmontools) | github.com (PawnIO's official releases), the official winget source | Your IP address |
 | Links you open (vendor and support pages) | Open in your browser | Up to that website |
 
@@ -30,7 +31,7 @@ Downloaded installers are scanned with Windows' own Microsoft Defender before th
 
 These services have their own privacy policies: [GitHub](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement), [Microsoft](https://privacy.microsoft.com/privacystatement), [NVIDIA](https://www.nvidia.com/privacy-policy/), [Intel](https://www.intel.com/content/www/us/en/privacy/intel-privacy-notice.html), [AMD](https://www.amd.com/en/legal/privacy.html), [ASUS](https://www.asus.com/terms_of_use_notice_privacy_policy/privacy_policy/).
 
-Data kept on your PC (settings, logs, registry backups, install records) stays in `%LOCALAPPDATA%\RigWise` and `%ProgramData%\RigWise` and is never uploaded. An exported hardware report is saved only to your desktop. After uninstalling RigWise you can delete both folders.
+Data kept on your PC (settings, logs, registry backups, install records, the result of the last virus scan) stays in `%LOCALAPPDATA%\RigWise` and `%ProgramData%\RigWise` and is never uploaded. An exported hardware report is saved only to your desktop. After uninstalling RigWise you can delete both folders.
 
 **Feedback and support** (Settings): RigWise builds a diagnostic report on this PC and shows you all of it first. It leaves out the computer name, the Windows user name, the user folder path, memory module serial numbers, MAC addresses and account SIDs. "Copy and open GitHub" only copies the report to the clipboard and opens GitHub's issue form in your browser; whether you paste and submit it is up to you, and once submitted it is public on GitHub. RigWise never uploads the report itself.
 
@@ -45,7 +46,7 @@ Data kept on your PC (settings, logs, registry backups, install records) stays i
 - 微软更新目录拒绝查询时，会在 4、8、16 分钟后自动再查；
 - 默认每 6 小时检查一次机灵自己的新版本（可以关掉）。
 
-扫描只读取信息，不会下载或安装任何更新。下载和安装只在你点了对应的按钮之后才会发生。
+这些扫描只读取信息，不会下载或安装任何更新，也不会自己开始查病毒。下载、安装和查病毒只在你点了对应的按钮之后才会发生。
 
 | 什么时候 | 连接到哪里 | 对方能看到什么 |
 |---|---|---|
@@ -55,6 +56,7 @@ Data kept on your PC (settings, logs, registry backups, install records) stays i
 | 检查和安装 Intel 驱动和软件（电脑里有 Intel 硬件时） | dsadata.intel.com（Intel 驱动助手 DSA 自己用的驱动目录，整份下载，不发送硬件信息）、downloadmirror.intel.com（下载你点了安装的驱动） | 你的 IP 地址；下载时 Intel 会知道是哪个驱动包 |
 | 检查和安装 AMD 芯片组和显卡驱动（AMD 主板、AMD 显卡或核显） | www.amd.com 上你主板芯片组的驱动页面和你的显卡（核显按处理器）的驱动页面、drivers.amd.com（下载你点了安装的驱动） | 你的 IP 地址，你的主板芯片组、显卡或处理器型号 |
 | 检查 BIOS 有没有新版本（华硕主板和笔记本） | www.asus.com 的支持网站接口 | 你的 IP 地址，主板或笔记本的型号 |
+| 用 Microsoft Defender 查病毒（维护 → 安全体检） | 微软：Defender 在扫描前更新病毒库。它会不会向微软的云端查询文件、发送样本，取决于你在“Windows 安全中心”里的设置，和机灵无关 | 你的 IP 地址，以及 Defender 按那些设置自己发送的内容 |
 | 安装可选组件（PawnIO、smartmontools） | github.com（PawnIO 官方发布页）、winget 官方源 | 你的 IP 地址 |
 | 你点开的网页链接（厂商官网、支持页面） | 在你的浏览器里打开 | 由那个网站决定 |
 
@@ -62,6 +64,6 @@ Data kept on your PC (settings, logs, registry backups, install records) stays i
 
 这些服务各有自己的隐私政策：[GitHub](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement)、[Microsoft](https://privacy.microsoft.com/privacystatement)、[NVIDIA](https://www.nvidia.com/privacy-policy/)、[Intel](https://www.intel.com/content/www/us/en/privacy/intel-privacy-notice.html)、[AMD](https://www.amd.com/en/legal/privacy.html)、[ASUS](https://www.asus.com/terms_of_use_notice_privacy_policy/privacy_policy/)。
 
-保存在这台电脑上的数据（设置、日志、注册表备份、安装记录）都在 `%LOCALAPPDATA%\RigWise` 和 `%ProgramData%\RigWise`，不会上传。导出的硬件报告只保存在你的桌面上。卸载机灵后可以直接删除这两个文件夹。
+保存在这台电脑上的数据（设置、日志、注册表备份、安装记录、上次查病毒的结果）都在 `%LOCALAPPDATA%\RigWise` 和 `%ProgramData%\RigWise`，不会上传。导出的硬件报告只保存在你的桌面上。卸载机灵后可以直接删除这两个文件夹。
 
 **反馈和支持**（设置页）：机灵会在这台电脑上生成一份诊断报告，先给你看全部内容。报告里去掉了电脑名、Windows 用户名、用户文件夹路径、内存条序列号、网卡地址和账户 SID。你点“复制并打开 GitHub”后，报告只是复制到剪贴板，再在浏览器里打开 GitHub 的反馈表单；要不要粘贴、提交，由你决定。提交后它就是 GitHub 上的公开内容。机灵自己不会上传报告。

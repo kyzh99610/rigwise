@@ -55,6 +55,9 @@ pub struct Settings {
     /// Administrator accounts: ask UAC for administrator rights when the app starts ("否" still
     /// opens it, with normal rights). Off = always start with normal rights.
     pub ask_admin_on_start: bool,
+    /// The user has read, before the first Defender scan of the safety check, that Defender deals
+    /// with what it finds by itself (defender.rs). No scan starts without it.
+    pub defender_confirmed: bool,
 }
 
 impl Default for Settings {
@@ -80,6 +83,7 @@ impl Default for Settings {
             smu_sensors: true,
             language: String::new(),
             ask_admin_on_start: true,
+            defender_confirmed: false,
         }
     }
 }
