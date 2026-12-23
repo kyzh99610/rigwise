@@ -176,7 +176,7 @@ If RigWise is useful to you, a star helps other people find it.
 
 ## Code signing policy
 
-We have applied for free open-source code signing from SignPath Foundation. Current releases are not code-signed yet. Once it is in place: Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+RigWise isn't code-signed yet. Until it is, [check a download](#check-that-a-download-is-genuine) with GitHub's attestation or RigWise's own update signature. Once RigWise has a certificate:
 
 - Only files built automatically by GitHub Actions from this repository's source code are signed, and every signing request is approved by hand.
 - Committers and reviewers: [kyzh99610](https://github.com/kyzh99610) (repository owner)

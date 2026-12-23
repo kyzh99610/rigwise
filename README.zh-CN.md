@@ -74,7 +74,7 @@ CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风�
 
 ### 代码签名政策
 
-我们正在申请 SignPath Foundation 的免费开源代码签名，目前发布的版本都还没有代码签名。签名生效后：Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)。只有这个仓库的源代码在 GitHub Actions 上自动打出来的文件才会被签名，每次签名都要维护者手动批准。提交者、审核者和批准者：[kyzh99610](https://github.com/kyzh99610)（仓库所有者）。
+目前发布的版本都还没有代码签名。下载的文件可以按上面的办法核对：GitHub 的来源证明，或者机灵自己的更新签名（minisign）。以后有了证书，只有这个仓库的源代码在 GitHub Actions 上自动打出来的文件才会被签名，每次签名都要维护者手动批准。提交者、审核者和批准者：[kyzh99610](https://github.com/kyzh99610)（仓库所有者）。
 
 ### 隐私
 
