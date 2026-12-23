@@ -775,7 +775,11 @@ async fn install_windows_updates(
 
 #[tauri::command]
 async fn wu_history() -> Result<wufix::WuHistory, String> {
-    blocking(wufix::history).await
+    let h = blocking(wufix::history).await?;
+    if !h.error.is_empty() {
+        util::log(&format!("Windows Update history: {}", h.error));
+    }
+    Ok(h)
 }
 
 #[tauri::command]

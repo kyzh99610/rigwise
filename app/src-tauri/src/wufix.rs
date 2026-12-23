@@ -507,7 +507,7 @@ fn clock_skew() -> Result<i64, String> {
 const CLOCK_OFF: i64 = 300;
 
 fn server_skew(c: &reqwest::blocking::Client, url: &str) -> Result<i64, String> {
-    let r = c.head(url).timeout(Duration::from_secs(15)).send().map_err(|e| tr!("连不上微软网站：{e}", e))?;
+    let r = c.head(url).timeout(Duration::from_secs(15)).send().map_err(|e| tr!("连不上微软网站：{e}", e = crate::drivers::web_error(e)))?;
     let date = r.headers().get("date").and_then(|v| v.to_str().ok()).ok_or_else(|| tr!("微软网站没返回时间"))?;
     let server = chrono::DateTime::parse_from_rfc2822(&date.replace("GMT", "+0000")).map_err(|e| e.to_string())?;
     Ok(chrono::Utc::now().timestamp() - server.timestamp())
@@ -1089,7 +1089,7 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
     {
         Ok(h) => h,
         Err(e) => {
-            fail(&mut r, tr!("连不上微软更新目录：{e}", e));
+            fail(&mut r, tr!("连不上微软更新目录：{e}", e = crate::drivers::web_error(e)));
             return r;
         }
     };
@@ -1130,7 +1130,7 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
     {
         Ok(h) => h,
         Err(e) => {
-            fail(&mut r, tr!("拿不到下载地址：{e}", e));
+            fail(&mut r, tr!("拿不到下载地址：{e}", e = crate::drivers::web_error(e)));
             return r;
         }
     };
@@ -1528,6 +1528,20 @@ mod tests {
         assert!(unread[2].starts_with('⚠'), "{unread:?}");
         assert!(unread[3].starts_with('ℹ') && unread[3].contains('2'), "other programs' jobs are named, untouched: {unread:?}");
         assert!(unread[4].starts_with('✔'));
+    }
+
+    /// Several scans ask Windows Update at once when the app starts: each must get an answer
+    /// (`wu::first_call`). Only the first calls of a process can fail, so run it some 30 times:
+    /// `cargo test --lib live_history_together -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_history_together() {
+        let all = std::sync::Barrier::new(8);
+        let failed: Vec<String> = std::thread::scope(|s| {
+            let t: Vec<_> = (0..8).map(|_| s.spawn(|| (all.wait(), history().error).1)).collect();
+            t.into_iter().map(|t| t.join().unwrap()).filter(|e| !e.is_empty()).collect()
+        });
+        assert!(failed.is_empty(), "{} of 8 failed: {failed:?}", failed.len());
     }
 
     #[test]

@@ -177,7 +177,7 @@ fn fetch(page: &str) -> Result<String, String> {
     if !is_amd_url(page) {
         return Err(tr!("下载地址（{host}）不是官方网站，已拒绝", host = crate::drivers::url_host(page)));
     }
-    let r = crate::drivers::http()?.get(page).timeout(Duration::from_secs(30)).send().map_err(|e| e.to_string())?;
+    let r = crate::drivers::http()?.get(page).timeout(Duration::from_secs(30)).send().map_err(crate::drivers::web_error)?;
     if !is_amd_url(r.url().as_str()) {
         return Err(tr!("下载地址被跳转到了非官方网站（{host}），已停止下载", host = crate::drivers::url_host(r.url().as_str())));
     }

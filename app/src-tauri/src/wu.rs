@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use windows::core::{implement, Interface, Ref, BSTR};
-use windows::Win32::Foundation::{VARIANT_FALSE, VARIANT_TRUE};
+use windows::Win32::Foundation::{REGDB_E_IIDNOTREG, VARIANT_FALSE, VARIANT_TRUE};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::System::UpdateAgent::*;
 use windows::Win32::System::Variant::VARIANT;
@@ -75,10 +75,29 @@ pub fn err(e: windows::core::Error) -> String {
     }
 }
 
+/// A process's first call to the update service, made until it works, while the scans that came with
+/// it wait. Windows' own client part sets itself up during that call, and with other threads busy with
+/// COM it fails with 0x80040155 ("Failed to find proxy registration"): at every start of the app,
+/// where all scans begin at once (8 of 8 on the 13900KS, 2026-12-23), and never when made 6 s later.
+/// The same call works 0.1 s after that, and so do all later ones.
+fn first_call(s: &IUpdateSession) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for _ in 0..20 {
+            match unsafe { s.CreateUpdateSearcher().and_then(|x| x.GetTotalHistoryCount()) } {
+                Err(e) if e.code() == REGDB_E_IIDNOTREG => std::thread::sleep(Duration::from_millis(100)),
+                _ => return,
+            }
+        }
+        crate::util::log("Windows Update: no proxy registration after 20 tries");
+    });
+}
+
 pub(crate) fn session() -> Result<IUpdateSession, String> {
     com_init();
     unsafe {
         let s: IUpdateSession = CoCreateInstance(&UpdateSession, None, CLSCTX_INPROC_SERVER).map_err(err)?;
+        first_call(&s);
         let _ = s.SetClientApplicationID(&BSTR::from("RigWise"));
         Ok(s)
     }

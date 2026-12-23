@@ -741,7 +741,7 @@ fn latest_setup() -> Result<Setup, String> {
         .header("Accept", "application/vnd.github+json")
         .send()
         .and_then(|r| r.error_for_status())
-        .map_err(|e| tr!("连接 GitHub 失败：{e}", e))?
+        .map_err(|e| tr!("连接 GitHub 失败：{e}", e = crate::drivers::web_error(e)))?
         .json()
         .map_err(|e| tr!("GitHub 返回的数据看不懂：{e}", e))?;
     let version = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
