@@ -188,7 +188,7 @@ struct Dev {
 }
 
 /// "6-3-2026" (driver key) -> "2026-06-03"
-fn reg_date(s: &str) -> String {
+pub(crate) fn reg_date(s: &str) -> String {
     let p: Vec<&str> = s.trim().split(['-', '/']).collect();
     match p.as_slice() {
         [m, d, y] if y.len() == 4 => match (m.parse::<u32>(), d.parse::<u32>()) {
@@ -1587,7 +1587,7 @@ fn add_store_switches(devs: &[Dev], out: &mut CatalogScan, in_wu: &dyn Fn(&str, 
 
 /// Where the driver store keeps a package ("oem16.inf" ->
 /// C:\Windows\System32\DriverStore\FileRepository\atihdwt6.inf_amd64_…\atihdwt6.inf).
-fn store_path(inf: &str) -> Option<String> {
+pub(crate) fn store_path(inf: &str) -> Option<String> {
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::Devices::DeviceAndDriverInstallation as di;
     let n = inf.strip_prefix("oem")?.strip_suffix(".inf")?;
@@ -1603,7 +1603,7 @@ fn store_path(inf: &str) -> Option<String> {
 
 // ------------------------------------------------------------------ install
 
-fn oem_infs() -> HashSet<String> {
+pub(crate) fn oem_infs() -> HashSet<String> {
     fs::read_dir(PathBuf::from(util::windir()).join("INF"))
         .map(|rd| {
             rd.flatten()

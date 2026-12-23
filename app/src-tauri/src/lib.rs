@@ -54,6 +54,7 @@ mod smu;
 mod guide;
 mod uninstall;
 mod catdrv;
+mod drvstore;
 mod bios;
 mod whea;
 mod pcie;

@@ -365,6 +365,8 @@ pub(crate) struct KnownDevice {
     /// hardware IDs then compatible IDs, lower case
     pub(crate) ids: Vec<String>,
     pub(crate) present: bool,
+    /// the INFs it uses, lower case ("oem16.inf"): its driver's and its extensions'
+    pub(crate) infs: Vec<String>,
 }
 
 /// Every device Windows has a record of, including the ones not in the PC now: Win32_PnPEntity
@@ -406,7 +408,10 @@ pub(crate) fn known_devices() -> Vec<KnownDevice> {
             let mut ids: Vec<String> = strings(&d, &pr::DEVPKEY_Device_HardwareIds).into_iter().map(|s| s.to_lowercase()).collect();
             ids.extend(strings(&d, &pr::DEVPKEY_Device_CompatibleIds).into_iter().map(|s| s.to_lowercase()));
             let name = Some(text(&d, &pr::DEVPKEY_Device_FriendlyName)).filter(|s| !s.is_empty()).unwrap_or_else(|| text(&d, &pr::DEVPKEY_Device_DeviceDesc));
-            out.push(KnownDevice { id: text(&d, &pr::DEVPKEY_Device_InstanceId).to_uppercase(), name, class: text(&d, &pr::DEVPKEY_Device_Class), ids, present });
+            let mut infs = vec![text(&d, &pr::DEVPKEY_Device_DriverInfPath).to_lowercase()];
+            infs.extend(strings(&d, &pr::DEVPKEY_Device_ExtendedConfigurationIds).iter().filter_map(|c| c.split_once(':')).map(|(inf, _)| inf.trim().to_lowercase()));
+            infs.retain(|x| !x.is_empty());
+            out.push(KnownDevice { id: text(&d, &pr::DEVPKEY_Device_InstanceId).to_uppercase(), name, class: text(&d, &pr::DEVPKEY_Device_Class), ids, present, infs });
         }
         let _ = di::SetupDiDestroyDeviceInfoList(set);
     }
