@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "i18n": "node scripts/i18n.mjs",
+    "page-test": "node scripts/page-test.mjs",
     "release": "node scripts/release.mjs"
   },
   "dependencies": {

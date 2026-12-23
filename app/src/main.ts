@@ -172,8 +172,8 @@ type Job = { task: string; label: string; ids: string[]; names: Record<string, s
 // ------------------------------------------------------------------ state
 const S = {
   page: "home" as Page,
-  sys: null as SysInfo | null,
-  settings: null as Settings | null,
+  sys: null as SysInfo | null, sysErr: "",
+  settings: null as Settings | null, settingsErr: "",
   busy: null as string | null,
   job: null as Job | null,
   rebootPending: false,
@@ -804,6 +804,14 @@ async function callWithRestore<T extends { confirm: string | null }>(
 }
 
 // ------------------------------------------------------------------ scans
+/** The ticks after a rescan: a row the last answer already listed keeps the user's choice, a new one
+ *  starts at its default. Software and drivers used to be ticked again by every rescan, so the next
+ *  click installed what the user had just left out. */
+function keepTicks<T>(old: T[] | undefined, ticked: Set<string>, now: T[], id: (x: T) => string, start: (x: T) => boolean): Set<string> {
+  const listed = new Set((old ?? []).map(id));
+  return new Set(now.filter((x) => (listed.has(id(x)) ? ticked.has(id(x)) : start(x))).map(id));
+}
+
 /** `after`: something was just installed or removed, so an answer from a scan already under way is
  *  older than that: it is dropped and the PC scanned again. */
 async function scanApps(after = false) {
@@ -815,8 +823,8 @@ async function scanApps(after = false) {
   try {
     const apps = await invoke<AppScan>("scan_apps");
     if (S.appsAgain) return;
+    S.appSel = keepTicks(S.apps?.updates, S.appSel, apps.updates, (u) => u.id, (u) => !u.ignored);
     S.apps = apps;
-    S.appSel = new Set(S.apps.updates.filter((u) => !u.ignored).map((u) => u.id));
   } catch (e) {
     S.appsErr = errText(e);
   } finally {
@@ -826,12 +834,17 @@ async function scanApps(after = false) {
   }
 }
 
-/** The PC's summary again (the overview's header chips); the old one stays when it can't be read. */
-async function refreshSys() {
+/** The PC's summary (the overview's header, whether this is the administrator's copy, a pending
+ *  restart); the last one stays when it can't be read again. */
+async function loadSys() {
   try {
     S.sys = await invoke<SysInfo>("get_system_info");
-    render();
-  } catch { /* keep the last one */ }
+    S.sysErr = "";
+    S.rebootPending = S.sys.reboot_pending;
+  } catch (e) {
+    S.sysErr = errText(e);
+  }
+  render();
 }
 
 async function scanDrivers(after = false) {
@@ -846,6 +859,8 @@ async function scanDrivers(after = false) {
   try {
     const drv = await invoke<DriverScan>("scan_drivers");
     if (S.drvAgain) return;
+    const last = S.drv;
+    const hadNvidia = !!nvUpdate();
     S.drv = drv;
     S.drvGen++;
     // ASUS's notes named the running BIOS's AGESA: the BIOS card's fixes and the tips change with it
@@ -855,15 +870,15 @@ async function scanDrivers(after = false) {
     }
     // the overview's header (graphics driver versions, problem devices) is read at start: a later
     // driver scan (a rescan, the one after an install) reads it again (0.8.18 review)
-    if (S.drvGen > 1) void refreshSys();
+    if (S.drvGen > 1) void loadSys();
     // the cards now show what was installed from them
     S.guideDone = {};
     // an offer older than the driver the device runs now would be a downgrade: not ticked; neither
     // is one for a device that isn't in the PC, or one the maker's newer package on this page replaces
     // a BIOS (driver class Firmware) is never ticked by itself: flashing goes with a restart, so the user picks it
-    S.drvSel = new Set(S.drv.wu_drivers.filter((d) => wuCounts(d) && !isFirmware(d)).map((d) => d.id));
-    S.wuSel = new Set(S.drv.system_updates.filter((u) => !u.optional && !u.big).map((u) => u.id));
-    S.nvidiaSel = true;
+    S.drvSel = keepTicks(last?.wu_drivers, S.drvSel, drv.wu_drivers, (d) => d.id, (d) => wuCounts(d) && !isFirmware(d));
+    S.wuSel = keepTicks(last?.system_updates, S.wuSel, drv.system_updates, (u) => u.id, (u) => !u.optional && !u.big);
+    if (!hadNvidia) S.nvidiaSel = true;
   } catch (e) {
     S.drvErr = errText(e);
   } finally {
@@ -1101,12 +1116,11 @@ async function scanRegistry() {
   S.regErr = "";
   render();
   try {
-    // items the last scan listed keep the user's tick, new ones start ticked
-    const listed = new Set((S.reg ?? []).map((i) => i.id));
+    const last = S.reg;
     const picked = S.regSel;
     S.reg = await atLeast(invoke<RegIssue[]>("scan_registry"));
     S.regAt = Date.now();
-    S.regSel = new Set(S.reg.filter((i) => !listed.has(i.id) || picked.has(i.id)).map((i) => i.id));
+    S.regSel = keepTicks(last ?? undefined, picked, S.reg, (i) => i.id, () => true);
     S.backups = await invoke<Backup[]>("list_reg_backups");
   } catch (e) {
     S.regErr = errText(e);
@@ -1313,7 +1327,7 @@ async function updateApps() {
   if (!S.apps) return;
   const list = S.apps.updates.filter((u) => S.appSel.has(u.id) && !u.ignored);
   if (!list.length) return toast(t("请先勾选要更新的软件"));
-  let body = t("将依次更新 {n} 个软件。每个软件都会：\n① 从官方地址下载安装包\n② 核对 SHA-256（必须和微软 winget 官方清单一致）、数字签名，并用 Defender 扫描\n③ 静默安装\n④ 确认版本已经更新\n⑤ 删除安装包\n\n更新时这些软件可能会被关闭，请先保存工作。", { n: list.length });
+  let body = t("将依次更新 {n} 个软件：{names}\n\n每个软件都会：\n① 从官方地址下载安装包\n② 核对 SHA-256（必须和微软 winget 官方清单一致）、数字签名，并用 Defender 扫描\n③ 静默安装\n④ 确认版本已经更新\n⑤ 删除安装包\n\n更新时这些软件可能会被关闭，请先保存工作。", { n: list.length, names: list.map((u) => bareName(u.name, u.id)).join(t("、")) });
   if (!S.sys?.is_admin) body += "\n\n" + t("⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。");
   // picked again after the release-age wait held them: offer to skip the wait for exactly these versions
   const waiting = list.filter((u) => heldFor(u)?.kind === "wait");
@@ -1867,9 +1881,10 @@ async function restoreBackup(name: string) {
 }
 
 // ------------------------------------------------------------------ actions: Windows Update
-async function installWinUpdates() {
+/** `only`: just this update (the repair step 用本软件重试), whatever is ticked. */
+async function installWinUpdates(only?: string) {
   if (!S.drv) return;
-  const list = S.drv.system_updates.filter((u) => S.wuSel.has(u.id));
+  const list = S.drv.system_updates.filter((u) => (only ? u.id === only : S.wuSel.has(u.id)));
   if (!list.length) return toast(t("请先勾选要安装的更新"));
   if (!S.sys?.is_admin) return askAdmin(t("安装 Windows 更新"));
   // size 0 = Windows downloads only what this PC needs and can't say how much up front
@@ -2085,8 +2100,7 @@ function fixStep(step: string, kb = "", title = "") {
     case "retry": {
       const u = S.drv?.system_updates.find((x) => (kb && x.kb === kb) || x.title === title);
       if (!u) return toast(t("Windows 更新现在没有提供这个更新。可以点“从微软官方目录直接安装”，或先“重置更新组件”再重新扫描"));
-      S.wuSel = new Set([u.id]);
-      return void installWinUpdates();
+      return void installWinUpdates(u.id);
     }
     case "reset": case "services": case "time": case "proxy": case "policy": return void wuAction(step);
     case "dism": return void runRepair("dism_restore");
@@ -2109,6 +2123,13 @@ const STEP_LABEL: Record<string, string> = {
   policy: tk("清除更新策略"), recovery: tk("重装当前 Windows（保留文件）"), drivers: tk("去更新驱动"), antivirus: tk("关于杀毒软件"), proxy: tk("改回直连"), open_wu: tk("打开 Windows 更新"),
 };
 
+async function loadSettings() {
+  try {
+    S.settings = await invoke<Settings>("get_settings");
+    S.settingsErr = "";
+  } catch (e) { S.settingsErr = errText(e); }
+}
+
 async function saveSettings() {
   if (!S.settings) return;
   try {
@@ -2124,6 +2145,7 @@ async function setIgnored(id: string, ignored: boolean) {
     S.settings = await invoke<Settings>("set_app_ignored", { id, ignored });
     if (S.apps) for (const u of S.apps.updates) if (u.id === id) u.ignored = ignored;
     if (ignored) S.appSel.delete(id);
+    else if (S.apps?.updates.some((u) => u.id === id)) S.appSel.add(id);
     render();
   } catch (e) {
     toast(errText(e), "bad");
@@ -2515,7 +2537,7 @@ function pageHome() {
         .join("")}${fold}</div>`
     : "";
   return `
-  <div class="hero"><div class="grow"><h1>${esc(s?.computer ?? t("正在读取电脑信息…"))}</h1>
+  <div class="hero"><div class="grow"><h1>${esc(s?.computer ?? (S.sysErr ? t("没读到电脑信息") : t("正在读取电脑信息…")))}</h1>
     <div class="muted">${esc(s ? modelName(s) : "")}${s ? ` · <button class="link" data-act="nav" data-page="hardware">${esc(t("完整配置"))} ›</button>` : ""}</div><div class="chips">${chips}</div>
     <div class="summary">${esc(summarySentence())}</div></div>
     <div class="hero-act"><button class="btn primary big" data-act="scan-all" ${scanning || S.busy ? "disabled" : ""} title="F5">${scanning ? `<i class="spin"></i> ${esc(t("正在扫描…"))}` : esc(t("重新扫描全部"))}</button>
@@ -2537,7 +2559,7 @@ function pageHome() {
      <div class="tbl"><table><tr><th>${esc(t("设备"))}</th><th>${esc(t("问题"))}</th><th>${esc(t("硬件 ID"))}</th></tr>${problems
        .map(problemRow)
        .join("")}</table></div>` : ""}
-  ${s ? "" : loadingBlock(t("正在读取硬件信息…"))}
+  ${s ? "" : S.sysErr ? errNote(t("读取电脑信息失败：{e}", { e: S.sysErr }), "load-sys") : loadingBlock(t("正在读取硬件信息…"))}
   <p class="muted small" style="margin-top:16px">${esc(t("扫描只读取信息，不会改动任何东西。安装、清理、修复都要你点确认才会执行，每一步都记在日志里。"))}</p>`;
 }
 
@@ -3728,6 +3750,13 @@ function pageStartup() {
     h += `<div class="note info">${esc(t("发现 {n} 项可能用不上的开机启动：这台电脑上没有它们对应的硬件。", { n: unused.length }))}
       <button class="btn sm" data-act="startup-off-unused" ${busy ? "disabled" : ""}>${esc(t("全部关掉"))}</button>
       <div class="meta">${esc(t("“用不上”是按现在连着的硬件判断的；外接设备只是暂时没插的话，先别关。"))}</div></div>`;
+  return `${h}<div id="st-list">${startupList()}</div>`;
+}
+
+/** The startup items that match the search box. */
+function startupList() {
+  if (!S.st) return "";
+  const busy = !!S.busy;
   const KIND: Record<string, string> = { run: t("登录时运行"), folder: t("启动文件夹"), task: t("计划任务") };
   const START: Record<string, string> = { auto: t("自动"), delayed: t("自动（延迟）"), manual: t("手动"), disabled: t("已禁用") };
   const HINT: Record<string, [string, string]> = { unused: ["info", t("用不上")], keep: ["warn", t("建议保留")], gone: ["bad", t("文件已不在")], crash: ["bad", t("崩溃过")], optional: ["", t("可以关")] };
@@ -3747,7 +3776,7 @@ function pageStartup() {
   const q = S.stFilter.trim().toLowerCase();
   const match = (i: StartupItem) => !q || [i.name, i.publisher, i.program, i.command, i.location].some((x) => (x ?? "").toLowerCase().includes(q));
   const shown = S.st.filter(match);
-  if (!shown.length) h += `<div class="panel empty">${esc(t("没有匹配的开机启动项"))}</div>`;
+  let h = shown.length ? "" : `<div class="panel empty">${esc(t("没有匹配的开机启动项"))}</div>`;
   const groups: [string, string, StartupItem[]][] = [
     [t("开机自动运行的程序"), t("登录 Windows 时启动的程序，包括计划任务里“登录时”或“开机时”运行的。"), shown.filter((i) => i.kind !== "service")],
     [t("后台服务"), t("第三方软件装的、设成自动启动的服务。Windows 自己的服务和驱动组件不在这里，不会被改动。"), shown.filter((i) => i.kind === "service")],
@@ -3794,7 +3823,7 @@ function toggle(key: keyof Settings, title: string, desc: string) {
 
 function pageSettings() {
   const s = S.settings;
-  if (!s) return loadingBlock(t("正在读取设置…"));
+  if (!s) return head(t("设置"), t("设置保存在这台电脑上（每台电脑各自一份）。")) + (S.settingsErr ? errNote(t("读取设置失败：{e}", { e: S.settingsErr }), "load-settings") : loadingBlock(t("正在读取设置…")));
   const hoursInput = `<input class="num-input" type="number" min="0" max="720" data-setting-num="temp_min_age_hours" value="${s.temp_min_age_hours}">`;
   return `${head(t("设置"), t("设置保存在这台电脑上（每台电脑各自一份）。"))}
   <div class="panel">
@@ -4159,7 +4188,16 @@ function scheduleRender() {
 let pressedAt = 0;
 let redrawLater = false;
 let redrawTimer = 0;
+/* While an input method (Chinese, Japanese, Korean) puts a word together, the box it is typed into
+   must stay: a redraw replaces it and leaves the word's letters behind (typing nihao into the startup
+   page's search box gave "nnini'hni'hao" and then the word, 2026-12-23). The redraw follows when the
+   word is done. */
+let composing: Element | null = null;
 function holdRedraw(): boolean {
+  if (composing?.isConnected && document.activeElement === composing) {
+    redrawLater = true;
+    return true;
+  }
   const held = pressedAt ? Date.now() - pressedAt : Infinity;
   if (held < 2000) {
     redrawLater = true;
@@ -4178,6 +4216,12 @@ document.addEventListener("pointerdown", () => { pressedAt = Date.now(); }, true
 document.addEventListener("pointerup", pointerReleased, true);
 document.addEventListener("pointercancel", pointerReleased, true);
 window.addEventListener("blur", pointerReleased);
+document.addEventListener("compositionstart", (ev) => { composing = ev.target as Element; }, true);
+document.addEventListener("compositionend", (ev) => {
+  composing = null;
+  typed(ev.target as HTMLInputElement);
+  if (redrawLater) render();
+}, true);
 
 const KEEP_FOCUS = ["flt", "code-q", "pflt", "stflt"];
 
@@ -4267,6 +4311,8 @@ document.addEventListener("click", async (ev) => {
       break;
     case "inst-sort": S.installedSort = id as typeof S.installedSort; patch("installed-list", installedTable()); break;
     case "inst-untracked": S.installedUntracked = !S.installedUntracked; render(); break;
+    case "load-sys": S.sysErr = ""; render(); void loadSys(); break;
+    case "load-settings": S.settingsErr = ""; render(); void loadSettings().then(render); break;
     case "scan-all": scanAll(); break;
     case "scan-apps": void scanApps(); break;
     case "scan-drivers": void scanDrivers(); break;
@@ -4450,8 +4496,8 @@ document.addEventListener("change", (ev) => {
   }
 });
 
-document.addEventListener("input", (ev) => {
-  const el = ev.target as HTMLInputElement;
+/** What was typed into one of the search boxes. */
+function typed(el: HTMLInputElement) {
   if (el.id === "flt") {
     S.installedFilter = el.value;
     const box = document.getElementById("installed-list");
@@ -4460,11 +4506,15 @@ document.addEventListener("input", (ev) => {
     S.codeQuery = el.value;
   } else if (el.id === "stflt") {
     S.stFilter = el.value;
-    render();
+    patch("st-list", startupList());
   } else if (el.id === "pflt") {
     H.procFilter = el.value;
     patch("mon-body", monBody());
   }
+}
+// the letters of a word still being put together are not searched for: `compositionend` has the word
+document.addEventListener("input", (ev) => {
+  if (!(ev as InputEvent).isComposing) typed(ev.target as HTMLInputElement);
 });
 
 /** The page's own rescan button: F5 runs it instead of reloading the window, which would throw away
@@ -4483,6 +4533,8 @@ function rescanPage() {
 const SEARCH_BOXES = ["flt", "stflt", "pflt", "code-q"];
 
 document.addEventListener("keydown", (ev) => {
+  // Enter, Esc and the arrows belong to the input method while a word is put together
+  if (ev.isComposing) return;
   const el = ev.target as HTMLElement;
   const typing = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement;
   const ctrl = ev.ctrlKey && !ev.altKey && !ev.metaKey;
@@ -4594,11 +4646,12 @@ type Timings = {
   cl: number; rcd: number; rcd_wr: number | null; rp: number; ras: number; rc: number; cwl: number | null; wr: number | null; rtp: number | null;
   faw: number | null; rrd_s: number | null; rrd_l: number | null; wtr_s: number | null; wtr_l: number | null; rfc: number | null; rfc_ns: number | null;
   refi: number | null; cke: number | null; xp: number | null;
-  rfc2: number | null; rfc4: number | null; rfcsb: number | null; cpded: number | null; rdrd: number[] | null; rdwr: number[] | null; wrrd: number[] | null; wrwr: number[] | null;
+  rfc2: number | null; rfc4: number | null; rfcsb: number | null; cpded: number | null; rdrd: Turn | null; rdwr: Turn | null; wrrd: Turn | null; wrwr: Turn | null;
   amd_turn: AmdTurn | null;
 };
 /** AMD turnarounds: read→read / write→write as [SCL, SC, SD, DD], read→write / write→read one value each */
-type AmdTurn = { rdrd: number[]; wrwr: number[]; rdwr: number; wrrd: number };
+type AmdTurn = { rdrd: Turn; wrwr: Turn; rdwr: number; wrrd: number };
+type Turn = [number, number, number, number];
 type MemChannel = { label: string; dimms: number[]; ranks: number[]; t: Timings };
 type LiveTimings = { source: string; ddr: string; speed: number | null; gear: string; cmd_rate: string; bclk: number | null; channels: MemChannel[]; uniform: boolean; verified: boolean; note: string; pstate: number | null };
 type PowerInfo = {
@@ -6104,19 +6157,15 @@ function goPage(p: Page) {
     }
   }, 1000);
   try { appVersion = await getVersion(); renderNav(); } catch { /* shown empty */ }
-  try { S.settings = await invoke<Settings>("get_settings"); } catch { /* defaults stay */ }
+  await loadSettings();
   try {
     S.update = await invoke<UpdateStatus>("update_status");
     if (S.update.updated_to) toast(t("已更新到机灵 {version}", { version: S.update.updated_to }), "ok");
   } catch { /* shown as unknown */ }
-  try {
-    S.sys = await invoke<SysInfo>("get_system_info");
-    S.rebootPending = S.sys.reboot_pending;
-  } catch (e) {
-    toast(t("读取电脑信息失败：{e}", { e: errText(e) }), "bad");
-  }
-  render();
+  // the scans don't wait for the PC's summary: it takes 0.3-0.5 s, and a Windows service that hangs
+  // while it is read would have kept every scan from starting
   scanAll();
+  void loadSys();
   // back from the tray or from minimized: the backend sent no samples meanwhile, its history has them
   const back = () => {
     rescanIfStale();
