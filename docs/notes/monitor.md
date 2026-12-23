@@ -37,7 +37,10 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - On the AERO 15 laptop (2026-12-23, elevated, unoptimised test build, 309 processes) `live_sampler_cost` gave 9.4 ms per background sample (0.8.28: 16.4) and 13.3 ms with the page open (0.8.28: 18.8).
 - There, with the monitor page open: minimized or closed to the tray, NVIDIA's readings stop with the next sample (1 s) and the measured clocks with the one after it (2 s);
   back on screen the readings return within 1.1 s and the measured clocks within 2.2 s.
-  On another virtual desktop the window counts as covered, not as away: the clock probe stops, while NVML is still asked every second.
+- A window on another virtual desktop is away like a minimized one (since 2026-12-23): Windows keeps it visible and not minimized but cloaks it (DWMWA_CLOAKED isn't 0).
+  Before, it only counted as covered: the clock probe stopped, but NVML was still asked every second, on a laptop the whole time the user worked on another desktop.
+  Checked on the AERO 15 (2026-12-23, monitor page open, Ctrl+Win+D and Ctrl+Win+F4): NVIDIA's readings and the page's samples stop within 1 s and the measured clocks within about 3 s; back again, the readings return after 1.0 s and the measured clocks after 2.1 s.
+  Coming back to a desktop doesn't always give the window focus, so the page fills its curves from the history at the first sample after more than 3 s without one (`page-test back`), not only at the focus event.
 - Not checked with this: AMD PCs, several screens, full-screen exclusive games.
 - Live monitor: a counter that gave nothing is no reading, not 0 (`push` drops NaN);
   with Windows' performance counters broken (`Snapshot.no_counters`) CPU load and memory come from GetSystemTimes / GlobalMemoryStatusEx and the page says `lodctr /R`;

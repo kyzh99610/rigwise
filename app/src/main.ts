@@ -5778,14 +5778,22 @@ function pageMonitor() {
   <div id="mon-body">${monBody()}</div>`;
 }
 
+/** When the last sample came. None comes while the window is minimized, in the tray or on another virtual desktop. */
+let sampleAt = 0;
+
 function onSensors(s: Snapshot) {
+  const missed = sampleAt > 0 && Date.now() - sampleAt > 3000;
+  sampleAt = Date.now();
   if (s.procs) H.procs = s.procs;
   // the recording stopped by itself (a write failed): say so once, and redraw the button
   const stopped = !!H.snap?.logging && !s.logging && !!s.log_error;
   H.snap = s;
   if (stopped) { toast(t("记录已停止：{e}", { e: s.log_error ?? "" }), "bad"); if (S.page === "monitor") render(); }
   remember(s);
-  if (H.monRange !== 60 && S.page === "monitor" && Date.now() - H.rangeAt > (H.monRange === 600 ? 5000 : 60000)) void loadRange();
+  // the curves go on where they stopped: get the time between from the backend. The window's focus
+  // event does that too, but a window isn't focused on every way back to its virtual desktop
+  if (missed && S.page === "monitor") void refillHist().then(loadRange);
+  else if (H.monRange !== 60 && S.page === "monitor" && Date.now() - H.rangeAt > (H.monRange === 600 ? 5000 : 60000)) void loadRange();
   if (S.page === "bench") patch("stress-sensors", stressSensors());
   if (S.page !== "monitor") return;
   const main = $("#main");
@@ -6195,7 +6203,7 @@ function goPage(p: Page) {
   // while it is read would have kept every scan from starting
   scanAll();
   void loadSys();
-  // back from the tray or from minimized: the backend sent no samples meanwhile, its history has them
+  // back from the tray, from minimized or to this virtual desktop: the backend sent no samples meanwhile, its history has them
   const back = () => {
     rescanIfStale();
     void refreshFans();
