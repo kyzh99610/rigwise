@@ -1,55 +1,55 @@
-name: 硬件没认出来 / Unsupported hardware
-description: 主板、处理器、显卡或传感器芯片没认出来，或者少了读数 / A motherboard, processor, graphics card or sensor chip isn't recognised, or readings are missing
-title: "[硬件] "
+name: Unsupported hardware / 硬件没认出来
+description: A motherboard, processor, graphics card or sensor chip isn't recognised, or readings are missing / 主板、处理器、显卡或传感器芯片没认出来，或者少了读数
+title: "[Hardware] "
 labels: ["hardware"]
 body:
   - type: markdown
     attributes:
       value: |
-        谢谢反馈！最省事的办法：在机灵里点 **设置 → 反馈和支持 → 硬件没认出来**。以管理员身份打开机灵再点，报告里会多出传感器芯片的原始数据，作者没有这块硬件也能照着修。
         Thanks! The easiest way is RigWise's **Settings → Feedback and support → Unsupported hardware**. Run RigWise as administrator first: the report then carries the sensor chips' raw data, which is what a fix for hardware the maintainer doesn't have is built from.
+        谢谢反馈！最省事的办法：在机灵里点 **设置 → 反馈和支持 → 硬件没认出来**。以管理员身份打开机灵再点，报告里会多出传感器芯片的原始数据，作者没有这块硬件也能照着修。
 
-        **这里所有人都能看到，别写个人信息。 / Everyone can read this: leave out personal information.**
+        **Everyone can read this: leave out personal information. / 这里所有人都能看到，别写个人信息。**
   - type: input
     id: version
     attributes:
-      label: 机灵版本 / RigWise version
+      label: RigWise version / 机灵版本
       placeholder: "0.8.21"
     validations:
       required: true
   - type: input
     id: hardware
     attributes:
-      label: 硬件 / Hardware
-      description: 处理器 · 主板 · 显卡；笔记本或品牌机写整机型号 / Processor · motherboard · graphics card; for a laptop or brand PC its model
+      label: Hardware / 硬件
+      description: Processor · motherboard · graphics card; for a laptop or brand PC its model / 处理器 · 主板 · 显卡；笔记本或品牌机写整机型号
     validations:
       required: true
   - type: input
     id: windows
     attributes:
-      label: Windows 版本 / Windows version
+      label: Windows version / Windows 版本
   - type: textarea
     id: what
     attributes:
-      label: 哪里不对 / What's missing or wrong
-      description: 比如“实时监控里没有主板风扇”“显示没有这块主板的对照表”“处理器代号是空的” / For example "no motherboard fans in the live monitor", "says there is no table for this board", "the processor's code name is empty"
+      label: What's missing or wrong / 哪里不对
+      description: For example "no motherboard fans in the live monitor", "says there is no table for this board", "the processor's code name is empty" / 比如“实时监控里没有主板风扇”“显示没有这块主板的对照表”“处理器代号是空的”
     validations:
       required: true
   - type: textarea
     id: compare
     attributes:
-      label: 别的软件能读到什么 / What other tools read
-      description: HWiNFO、主板厂商软件里能看到的风扇、电压、温度名称和数值。截图也可以。/ The fans, voltages and temperatures HWiNFO or the board maker's tool shows, with their names. Screenshots are fine.
+      label: What other tools read / 别的软件能读到什么
+      description: The fans, voltages and temperatures HWiNFO or the board maker's tool shows, with their names. Screenshots are fine. / HWiNFO、主板厂商软件里能看到的风扇、电压、温度名称和数值。截图也可以。
   - type: textarea
     id: report
     attributes:
-      label: 诊断报告 / Diagnostic report
-      description: 在机灵里点“复制并打开 GitHub”后，点这里按 Ctrl+V 粘贴 / After "Copy and open GitHub" in RigWise, click here and press Ctrl+V
+      label: Diagnostic report / 诊断报告
+      description: After "Copy and open GitHub" in RigWise, click here and press Ctrl+V / 在机灵里点“复制并打开 GitHub”后，点这里按 Ctrl+V 粘贴
       render: text
   - type: checkboxes
     id: privacy
     attributes:
-      label: 隐私 / Privacy
+      label: Privacy / 隐私
       options:
-        - label: 我看过上面的内容，里面没有我的个人信息 / I checked the text above and it holds no personal information
+        - label: I checked the text above and it holds no personal information / 我看过上面的内容，里面没有我的个人信息
           required: true

@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: 安全漏洞（私密）/ Security vulnerability (private)
+  - name: Security vulnerability (private) / 安全漏洞（私密）
     url: https://github.com/kyzh99610/rigwise/security/advisories/new
-    about: 只有作者能看到，不会公开 / Only the maintainer sees it
-  - name: 使用交流和硬件兼容讨论 / Questions and hardware discussion
+    about: Only the maintainer sees it / 只有作者能看到，不会公开
+  - name: Questions and hardware discussion / 使用交流和硬件兼容讨论
     url: https://github.com/kyzh99610/rigwise/discussions
-    about: 问问题、交流用法 / Ask questions and share how you use RigWise
+    about: Ask questions and share how you use RigWise / 问问题、交流用法
