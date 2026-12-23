@@ -721,11 +721,11 @@ struct Tried {
 }
 
 fn get_once(client: &reqwest::blocking::Client, url: &str) -> Result<String, String> {
-    let r = client.get(url).timeout(Duration::from_secs(45)).send().map_err(|e| e.to_string())?;
+    let r = client.get(url).timeout(Duration::from_secs(45)).send().map_err(crate::drivers::web_error)?;
     if !r.status().is_success() {
         return Err(format!("HTTP {}", r.status()));
     }
-    r.text().map_err(|e| e.to_string())
+    r.text().map_err(crate::drivers::web_error)
 }
 
 const THROTTLED: &str = "Too many search requests";
@@ -1663,7 +1663,7 @@ fn download_urls(client: &reqwest::blocking::Client, guid: &str) -> Result<Vec<S
         .timeout(Duration::from_secs(60))
         .send()
         .and_then(|x| x.text())
-        .map_err(|e| tr!("拿不到下载地址：{e}", e))?;
+        .map_err(|e| tr!("拿不到下载地址：{e}", e = drivers::web_error(e)))?;
     let urls: Vec<String> = wufix::parse_download_urls(&dl).into_iter().filter(|u| wufix::is_microsoft_url(u) && u.to_lowercase().ends_with(".cab")).collect();
     if urls.is_empty() {
         return Err(tr!("微软更新目录没有给出下载地址"));

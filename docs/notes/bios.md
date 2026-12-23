@@ -49,6 +49,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - A Dell / Lenovo / HP PC whose board names the brand (`drivers::brand_pc_maker`) gets the PC maker's support site, not a board maker's. Windows' last BIOS attempt (ESRT LastAttemptStatus) is named only when that attempt was for a version newer than the one running (`bios::attempt_text`): a failure from before the BIOS that runs now is history.
 - Checked on the 13900KS (2026-12-17, read-only): ASUS's API lists 4701 (2026/11/17), 4601 and 4505 for the ROG STRIX Z690-A GAMING WIFI D4, the card says 4505 → 4701 with the global helpdesk_bios link and EZ Flash as the board's flash tool;
   microcode 0x12F counts as the Vmin shift fix; ESRT firmware version 17669 = 0x4505.
+- When ASUS's site gives no answer (`lookup_failed`, asked twice), the card says so in a warning, the overview lists 华硕官网（BIOS） among what couldn't be looked up, the reason goes to the log, and the catalog's "same as the newest there" loses its green tick.
+  Until 2026-12-23 it kept the tick and said nothing: one lost request at the start of the app on the 13900KS, whose BIOS 4505 is older than ASUS's 4701.
 - MSI and Gigabyte answer programs with Akamai "Access Denied" (2026-12-17): don't get around it; other makers get the age, the comparison by date, their support site and the model to search.
 
 ## Known defects (known.rs)

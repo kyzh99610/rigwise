@@ -21,6 +21,12 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   an Extension offer is compared with the extensions the device runs (DEVPKEY_Device_ExtendedConfigurationIds, each named through `HKLM\SYSTEM\DriverDatabase`, which everyone may read) by the INF's name for the device (Windows Update's `DriverModel`), because a maker may change an extension's ExtensionId: on the G513QY (2026-12-17) Windows Update kept offering Intel's "Intel® PROSet/Wireless WiFi Software extension" 22.1210.0.2 (2023-02-13, ExtensionId {22d79503-…}, unpacked from the downloaded package) to an AX1675x running 24.1090.0.3 (2026-10-13, {4d3c822d-…}, put there by the Killer suite), which installing would have added beside it;
   `live_device_extensions` lists them)
 
+- A process's first call to the update service is made by itself, and again until it works (`wu::first_call`, in `session()`), while the scans that came with it wait.
+  Windows' client part sets itself up during that call, and with other threads busy with COM it fails with 0x80040155 (interface not registered).
+  The app begins all its scans at once, so its first call failed at every start on the 13900KS (8 of 8, 2026-12-23) and worked 0.1 s later; made 6 s after the start it worked at once (3 of 3).
+  What failed in the starts looked at was the update history; up to 0.8.27 a failed count was read as 0 entries, so failed updates went unnoticed until the next 重新检查.
+  `live_history_together` asks from 8 threads at once; only a process's first calls can fail, so it was run again and again: 8 of 30 runs failed before, 0 of 60 with one first call.
+
 ## The strong repair and the component reset
 
 - Windows Update repair (0.8.17, from an outside review of 0.8.16): the strong repair changes the WinHTTP proxy only for errors whose own steps include "network" (`wufix::points_at_network`;

@@ -790,7 +790,7 @@ fn load() -> Result<Cache, String> {
 
 fn fetch() -> Result<Cache, String> {
     let client = crate::drivers::http()?;
-    let r = client.get(DATA_URL).timeout(Duration::from_secs(60)).send().map_err(|e| e.to_string())?;
+    let r = client.get(DATA_URL).timeout(Duration::from_secs(60)).send().map_err(crate::drivers::web_error)?;
     if !r.status().is_success() {
         return Err(format!("HTTP {}", r.status().as_u16()));
     }

@@ -320,7 +320,7 @@ fn latest_release_within(timeout: Duration) -> Result<Release, String> {
         .header("Accept", "application/vnd.github+json")
         .timeout(timeout)
         .send()
-        .map_err(|e| tr!("连接 GitHub 失败：{e}", e))?;
+        .map_err(|e| tr!("连接 GitHub 失败：{e}", e = crate::drivers::web_error(e)))?;
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         // the releases have moved or are gone: anything but "already the newest version"
         return Err(tr!("GitHub 上找不到机灵的发布页（404）"));
@@ -344,7 +344,7 @@ fn fetch_signature(a: &Asset) -> Result<String, String> {
         .timeout(Duration::from_secs(60))
         .send()
         .and_then(|r| r.error_for_status())
-        .map_err(|e| tr!("下载更新签名失败：{e}", e))?;
+        .map_err(|e| tr!("下载更新签名失败：{e}", e = crate::drivers::web_error(e)))?;
     if !github_host(resp.url().as_str()) {
         return Err(tr!("下载地址被跳转到了非官方网站（{host}），已停止下载", host = crate::drivers::url_host(resp.url().as_str())));
     }
@@ -357,7 +357,7 @@ fn download(app: Option<&AppHandle>, a: &Asset, dest: &Path, version: &str) -> R
     if a.size > MAX_INSTALLER {
         return Err(tr!("安装包大得不正常（{size}），已停止", size = util::fmt_size(a.size)));
     }
-    let mut resp = http()?.get(&a.url).send().map_err(|e| tr!("下载失败：{e}", e))?;
+    let mut resp = http()?.get(&a.url).send().map_err(|e| tr!("下载失败：{e}", e = crate::drivers::web_error(e)))?;
     if !github_host(resp.url().as_str()) {
         return Err(tr!("下载地址被跳转到了非官方网站（{host}），已停止下载", host = crate::drivers::url_host(resp.url().as_str())));
     }

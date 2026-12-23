@@ -68,6 +68,8 @@ pub struct BiosStatus {
     pub exact: bool,
     /// the model to type into the site's search box when `url` isn't the model's own page
     pub search: String,
+    /// the maker's site was asked and gave no answer: whether a newer BIOS exists isn't known
+    pub lookup_failed: bool,
     /// why the newest version is unknown, or that this one is the newest (translated); "" when
     /// the maker publishes no version a program may read (the card explains that itself)
     pub note: String,
@@ -123,6 +125,9 @@ pub fn check() -> BiosStatus {
     }
     let latest = if s.latest.is_empty() { tr!("不知道") } else { format!("{} ({})", s.latest, s.latest_date) };
     util::log(&tr!("BIOS：{maker} {model} 现在是 {installed}（{date}），官网最新：{latest}", maker = s.maker, model = s.model, installed = s.installed, date = s.installed_date, latest));
+    if s.lookup_failed {
+        util::log(&s.note);
+    }
     s
 }
 
@@ -161,6 +166,7 @@ fn asus(s: &mut BiosStatus, f: &hw::FirmwareIds) {
             }
             Ok(_) => continue,
             Err(e) => {
+                s.lookup_failed = true;
                 s.note = e;
                 return;
             }
@@ -210,11 +216,18 @@ fn compare(s: &mut BiosStatus, list: &[AsusBios]) {
 }
 
 /// ASUS's BIOS list for `model`: empty when ASUS doesn't know the model or lists no BIOS for it.
+/// Asked a second time when the first request fails: it goes out while every other start-up scan is
+/// online too, and one lost request hid the newer BIOS of the 13900KS until the next scan (2026-12-23).
 fn asus_lookup(model: &str) -> Result<Vec<AsusBios>, String> {
     let url = format!("https://www.asus.com/support/api/product.asmx/GetPDBIOS?website=global&model={}&pdhashedid=&cpu=", drivers::url_encode(model));
-    let v = drivers::http()
-        .and_then(|c| c.get(&url).timeout(Duration::from_secs(20)).send().and_then(|r| r.json::<serde_json::Value>()).map_err(|e| e.to_string()))
-        .map_err(|e| tr!("没连上华硕官网查 BIOS：{e}", e))?;
+    let client = drivers::http()?;
+    let ask = || client.get(&url).timeout(Duration::from_secs(20)).send().and_then(|r| r.json::<serde_json::Value>());
+    let v = ask()
+        .or_else(|_| {
+            std::thread::sleep(Duration::from_secs(2));
+            ask()
+        })
+        .map_err(|e| tr!("没连上华硕官网查 BIOS：{e}", e = drivers::web_error(e)))?;
     Ok(parse_asus(&v))
 }
 

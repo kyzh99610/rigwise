@@ -881,6 +881,23 @@ pub(crate) fn http() -> Result<reqwest::blocking::Client, String> {
     http_builder().build().map_err(|e| e.to_string())
 }
 
+/// A failed request in words, down to the cause: reqwest's own text stops at "error sending request
+/// for url (…)" and doesn't say whether the name, the connection or the certificate failed (a look-up
+/// at ASUS on the 13900KS, 2026-12-23). The address is left out: the caller names the site.
+pub(crate) fn web_error(e: reqwest::Error) -> String {
+    let e = e.without_url();
+    let mut text = e.to_string();
+    let mut cause = std::error::Error::source(&e);
+    while let Some(c) = cause {
+        let t = c.to_string();
+        if !text.contains(&t) {
+            text = format!("{text}: {t}");
+        }
+        cause = c.source();
+    }
+    text
+}
+
 /// Like `http`, but every request on a new connection: the Update Catalog's servers refuse "too
 /// many search requests" one by one, and a refused page asked again on the same kept-open
 /// connection came back refused (see `catdrv::get`).
@@ -921,7 +938,7 @@ fn nvidia_status(g: &Gpu, os_build: &str, studio: bool) -> GpuStatus {
             .timeout(Duration::from_secs(30))
             .send()
             .and_then(|r| r.json::<serde_json::Value>())
-            .map_err(|e| tr!("连不上 NVIDIA 官方驱动服务：{e}", e))
+            .map_err(|e| tr!("连不上 NVIDIA 官方驱动服务：{e}", e = web_error(e)))
     });
     match resp {
         Ok(v) => {
@@ -995,7 +1012,7 @@ pub fn overtaken(list: &[DriverUpdate], ids: &[String]) -> Vec<(String, String, 
 }
 
 /// The makers' lookups that failed this scan, by name, for the overview.
-fn incomplete_lookups(gpus: &[GpuStatus], intel: Option<&intelcat::Check>, amd: Option<&crate::amddrv::Check>, gfx: Option<&crate::amddrv::GfxCheck>) -> Vec<String> {
+fn incomplete_lookups(gpus: &[GpuStatus], intel: Option<&intelcat::Check>, amd: Option<&crate::amddrv::Check>, gfx: Option<&crate::amddrv::GfxCheck>, bios: Option<&crate::bios::BiosStatus>) -> Vec<String> {
     let mut v = Vec::new();
     if gpus.iter().any(|g| g.vendor == "nvidia" && g.lookup_failed) {
         v.push(tr!("NVIDIA 官网"));
@@ -1005,6 +1022,9 @@ fn incomplete_lookups(gpus: &[GpuStatus], intel: Option<&intelcat::Check>, amd: 
     }
     if amd.is_some_and(|c| !c.error.is_empty()) || gfx.is_some_and(|c| c.gpus.iter().any(|x| !x.error.is_empty())) {
         v.push(tr!("AMD 官网"));
+    }
+    if bios.is_some_and(|b| b.lookup_failed) {
+        v.push(tr!("华硕官网（BIOS）"));
     }
     v
 }
@@ -1257,7 +1277,8 @@ pub fn scan(s: &Settings) -> DriverScan {
     });
     let covered: Vec<String> = out.guides.iter().map(|g| g.key.clone()).collect();
     out.vendor_links = vendor_links(board, &pci, &usb, &bridges, &covered, intel.as_ref(), amd.as_ref(), amd_gfx.as_ref());
-    out.incomplete = incomplete_lookups(&out.gpus, intel.as_ref(), amd.as_ref(), amd_gfx.as_ref());
+    out.bios = bios.join().ok();
+    out.incomplete = incomplete_lookups(&out.gpus, intel.as_ref(), amd.as_ref(), amd_gfx.as_ref(), out.bios.as_ref());
     if out.devices_unread {
         out.incomplete.insert(0, tr!("设备列表"));
     }
@@ -1315,7 +1336,10 @@ pub fn scan(s: &Settings) -> DriverScan {
                 .collect();
             out.system_updates = sys;
         }
-        Err(e) => out.wu_error = e,
+        Err(e) => {
+            log(&e);
+            out.wu_error = e;
+        }
     }
     // count updates per group so the inventory can say "1 个更新"
     for (_, key) in out.wu_drivers.iter().zip(&wu_keys).filter(|(d, _)| d.counts()) {
@@ -1324,7 +1348,6 @@ pub fn scan(s: &Settings) -> DriverScan {
         }
     }
     out.groups.retain(|g| !g.devices.is_empty() || g.updates > 0);
-    out.bios = bios.join().ok();
     let (drivers, updates, gpus, groups) = (out.wu_drivers.len(), out.system_updates.len(), out.gpus.len(), out.groups.len());
     log(&tr!("驱动扫描：Windows 更新驱动 {drivers} 个，系统更新 {updates} 个，显卡 {gpus} 块，设备分组 {groups} 个", drivers, updates, gpus, groups));
     out
@@ -1377,7 +1400,7 @@ fn download_from(url: &str, dest: &Path, item: &str, rep: &Reporter, allowed: Op
     if let Some(r) = referer {
         req = req.header(reqwest::header::REFERER, r);
     }
-    let mut resp = req.send().map_err(|e| tr!("下载失败：{e}", e))?;
+    let mut resp = req.send().map_err(|e| tr!("下载失败：{e}", e = web_error(e)))?;
     if let Some(ok) = allowed {
         let fin = resp.url().as_str().to_string();
         if !ok(&fin) {
@@ -1612,6 +1635,28 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
 
 #[cfg(test)]
 mod tests {
+    /// A failed request names its cause, and leaves the address to the caller.
+    #[test]
+    fn a_failed_request_names_its_cause() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/SAMPLE", l.local_addr().unwrap());
+        // answers every connection by closing it
+        std::thread::spawn(move || l.incoming().for_each(drop));
+        let e = http().unwrap().get(&url).send().unwrap_err();
+        let (short, long) = (e.to_string(), web_error(e));
+        assert!(short.contains("SAMPLE") && !long.contains("SAMPLE") && !long.contains("127.0.0.1"), "{long}");
+        assert!(long.matches(": ").count() >= 1 && long.starts_with("error sending request"), "{long}");
+    }
+
+    /// A maker's site that gave no answer is named, the BIOS list included.
+    #[test]
+    fn failed_lookups_are_named() {
+        let bios = |lookup_failed| crate::bios::BiosStatus { lookup_failed, ..Default::default() };
+        assert!(incomplete_lookups(&[], None, None, None, Some(&bios(false))).is_empty());
+        assert!(incomplete_lookups(&[], None, None, None, None).is_empty());
+        assert_eq!(incomplete_lookups(&[], None, None, None, Some(&bios(true))).len(), 1);
+    }
+
     /// The time limit counts per read: a slow download goes on, one that stopped sending ends.
     #[test]
     fn a_stalled_download_ends() {

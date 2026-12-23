@@ -84,6 +84,8 @@ type BiosStatus = {
   /** a newer test version the maker lists; shown, never recommended */
   beta: string; beta_date: string; beta_agesa: string;
   update_available: boolean; current: boolean; how: string; url: string; exact: boolean; search: string; note: string;
+  /** the maker's site gave no answer: whether a newer BIOS exists isn't known (`note` says why) */
+  lookup_failed: boolean;
 };
 /** armoury.rs: ASUS Armoury Crate on this PC; null = no ASUS board and no part of it here */
 type Armoury = {
@@ -3237,6 +3239,9 @@ function biosHtml(): string {
   // where a newer BIOS would come from
   const wuFw = (S.drv?.wu_drivers ?? []).filter((x) => isFirmware(x) && !x.older);
   const cf = S.cat?.firmware ?? null;
+  // what the maker's list said besides "newer" and "newest": the versions can't be compared, a test
+  // version runs; a list that couldn't be read gets a warning of its own below
+  const noted = st?.note && !st.lookup_failed ? `<br>${esc(st.note)}` : "";
   if (wuFw.length)
     h += `<div class="note warn" style="margin-top:10px">${esc(t("Windows 更新现在提供这台电脑的 BIOS 更新：{title}。在上面“Windows 更新提供的驱动”里勾选安装；装完要重启，刷写时别断电、别关机。", { title: wuFw.map((x) => x.title).join(" / ") }))}</div>`;
   else if (st?.update_available) h += `<div class="note warn" style="margin-top:10px">${esc(st.how)}</div>`;
@@ -3245,17 +3250,19 @@ function biosHtml(): string {
   else if (cf && cf.state !== "current")
     h += `<div class="note warn" style="margin-top:10px">${esc(t("微软更新目录里有更新的 BIOS：{model} {version}（{date}）。{why}", { model: cf.model || cf.title, version: cf.version, date: cf.date, why: cf.why }))}<br>${esc(t("Windows 更新现在没有推送它：到整机厂商官网下载，或在 Windows 设置的“可选更新”里找。"))} <button class="link" data-act="settings-page" data-id="windowsupdate-optionalupdates">${esc(t("打开可选更新"))}</button></div>`;
   else if (cf)
-    h += `<div class="note ok" style="margin-top:10px">✔ ${esc(t("和微软更新目录里最新的 BIOS 一致：{model} {version}（{date}）。{why}", { model: cf.model || cf.title, version: cf.version, date: cf.date, why: cf.why }))}</div>`;
+    h += `<div class="note ${st?.lookup_failed ? "info" : "ok"}" style="margin-top:10px">${st?.lookup_failed ? "" : "✔ "}${esc(t("和微软更新目录里最新的 BIOS 一致：{model} {version}（{date}）。{why}", { model: cf.model || cf.title, version: cf.version, date: cf.date, why: cf.why }))}${noted}</div>`;
   else if (S.catLoading || S.drvLoading) h += `<div class="meta" style="margin-top:10px">${esc(t("正在查微软更新目录里有没有这台电脑的 BIOS…"))}</div>`;
   // a laptop's or brand PC's BIOS may well be there: say so only when both were really looked up
   else if (pcMaker && (S.drv?.wu_error || S.drv?.wu_partial || catIncomplete()))
-    h += `<div class="note warn" style="margin-top:10px">${esc(t("Windows 更新或微软更新目录这次没查成，不知道里面有没有这台电脑的新 BIOS。可以稍后重新扫描，或到整机厂商官网看，日期比 {date} 新的就是新版。", { date: f.date || b.bios_date }))}${st?.note ? `<br>${esc(st.note)}` : ""}</div>`;
+    h += `<div class="note warn" style="margin-top:10px">${esc(t("Windows 更新或微软更新目录这次没查成，不知道里面有没有这台电脑的新 BIOS。可以稍后重新扫描，或到整机厂商官网看，日期比 {date} 新的就是新版。", { date: f.date || b.bios_date }))}${noted}</div>`;
   else
     h += `<div class="note info" style="margin-top:10px">${esc(
       pcMaker
         ? t("Windows 更新和微软更新目录里都没有这台电脑的 BIOS：新版在整机厂商官网或厂商自己的更新软件里。官网列表里日期比 {date} 新的就是新版。", { date: f.date || b.bios_date })
         : t("这块主板的 BIOS 不通过 Windows 更新发布，新版只在主板官网。打开官网找到这个型号的 BIOS 列表，日期比 {date} 新的就是新版。", { date: f.date || b.bios_date }),
-    )}${st?.note ? `<br>${esc(st.note)}` : ""}</div>`;
+    )}${noted}</div>`;
+  if (st?.lookup_failed)
+    h += `<div class="note warn" style="margin-top:10px">${esc(st.note)}<br>${esc(t("不知道官网有没有更新的 BIOS。可以稍后重新扫描，或打开官网看，日期比 {date} 新的就是新版。", { date: f.date || b.bios_date }))}</div>`;
   if (st?.beta)
     h += `<div class="meta" style="margin-top:10px">${esc(
       st.beta_agesa
