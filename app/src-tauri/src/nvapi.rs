@@ -111,6 +111,8 @@ struct Api {
 
 static API: RwLock<Api> = RwLock::new(Api { qi: 0, module: 0, tried: false });
 
+static LOADING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn load_api() -> Option<(usize, usize)> {
     unsafe {
         let lib = LoadLibraryExW(&HSTRING::from("nvapi64.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
@@ -140,6 +142,8 @@ fn with_qi<R>(f: impl FnOnce(QueryInterface) -> Option<R>) -> Option<R> {
     if !crate::nvml::outside_swap::may_call() {
         return None;
     }
+    // whoever asks during the first load waits for it (see `nvml::with_lib`)
+    let one = LOADING.lock().unwrap_or_else(|p| p.into_inner());
     if !try_read(&API)?.tried {
         let mut g = try_write(&API)?;
         if !g.tried {
@@ -152,6 +156,7 @@ fn with_qi<R>(f: impl FnOnce(QueryInterface) -> Option<R>) -> Option<R> {
     if g.qi == 0 {
         return None;
     }
+    drop(one);
     f(unsafe { std::mem::transmute::<usize, QueryInterface>(g.qi) })
 }
 

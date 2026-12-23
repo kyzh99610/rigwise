@@ -17,6 +17,9 @@
 //! - The uninstaller joins a job object before it runs and RigWise waits until every process it
 //!   started has ended (the NSIS copy outlives the uninstaller that started it), at most 2 h;
 //!   nothing is ever killed.
+//! - A game's entry that hands the uninstall to its platform ("steam.exe steam://uninstall/570")
+//!   is waited for by its entry instead, a few minutes: that process says nothing about the game
+//!   (it ends at once when Steam was open, or goes on as Steam itself; `platform_command`).
 //! - Never offered: entries Windows marks NoRemove, RigWise itself and the WebView2 runtime (the
 //!   window RigWise and many other programs draw in).
 //! - What the uninstaller left for Windows to delete at the next restart (files in use, its own
@@ -199,21 +202,46 @@ fn same_name(list: &[apps::InstalledApp], name: &str, removed: &Target) -> Vec<T
         .collect()
 }
 
-/// Exe and arguments of a command line. A quoted exe ends at its quote; an unquoted one at the
-/// first ".exe" followed by a space or the end (never at a space before it: "D:\Games\My Game\
-/// unins000.exe" must not run a planted "D:\Games\My.exe", which CreateProcess would try first).
-/// A bare name (MsiExec.exe) is looked up in System32 only.
-fn split_command(cmd: &str, sys32: &Path) -> Option<(PathBuf, String)> {
+/// The program part of a command line and the rest. A quoted one ends at its quote; an unquoted one
+/// at the first ".exe" (or ".bat", ".cmd") followed by a space or the end (never at a space before
+/// it: "D:\Games\My Game\unins000.exe" must not run a planted "D:\Games\My.exe", which
+/// CreateProcess would try first). "MsiExec /X{code}" without its ".exe" is Windows Installer too.
+fn command_parts(cmd: &str) -> Option<(String, &str)> {
     let cmd = cmd.trim();
-    let (exe, rest) = if let Some(r) = cmd.strip_prefix('"') {
+    if let Some(r) = cmd.strip_prefix('"') {
         let end = r.find('"')?;
-        (&r[..end], &r[end + 1..])
-    } else {
-        let low = cmd.to_ascii_lowercase();
-        let end = low.match_indices(".exe").map(|(i, _)| i + 4).find(|&e| e == cmd.len() || cmd[e..].starts_with(' '))?;
-        (&cmd[..end], &cmd[end..])
-    };
-    let p = PathBuf::from(exe.trim());
+        return Some((r[..end].trim().to_string(), &r[end + 1..]));
+    }
+    let (first, rest) = cmd.split_once(' ').unwrap_or((cmd, ""));
+    if first.eq_ignore_ascii_case("msiexec") {
+        return Some(("msiexec.exe".into(), rest));
+    }
+    let low = cmd.to_ascii_lowercase();
+    let end = [".exe", ".bat", ".cmd"].iter().flat_map(|x| low.match_indices(x)).map(|(i, _)| i + 4).filter(|&e| e == cmd.len() || cmd[e..].starts_with(' ')).min()?;
+    Some((cmd[..end].trim().to_string(), &cmd[end..]))
+}
+
+/// Whether the command names an uninstaller by its full path and that file is gone. Anything else
+/// `plan` can't run may work all the same (InstallShield's "RunDll32 C:\…\Ctor.dll,LaunchSetup …").
+fn uninstaller_gone(uninstall: &str) -> bool {
+    let cmd = util::expand_env(uninstall.trim());
+    cmd.trim().is_empty() || command_parts(&cmd).is_some_and(|(exe, _)| Path::new(&exe).is_absolute() && !Path::new(&exe).is_file())
+}
+
+/// Whether the arguments only pass an address to a game platform ("steam://uninstall/570",
+/// "uplay://uninstall/720", "com.epicgames.launcher://…"), which asks and uninstalls by itself.
+fn platform_command(args: &str) -> bool {
+    let a = args.trim().trim_start_matches('"').to_ascii_lowercase();
+    a.split_once("://").is_some_and(|(s, _)| {
+        !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')) && !matches!(s, "http" | "https" | "file" | "ftp")
+    })
+}
+
+/// Exe and arguments of a command line (`command_parts`), when the exe exists. A bare name
+/// (MsiExec.exe) is looked up in System32 only.
+fn split_command(cmd: &str, sys32: &Path) -> Option<(PathBuf, String)> {
+    let (exe, rest) = command_parts(cmd)?;
+    let p = PathBuf::from(exe);
     let p = if p.is_absolute() {
         p
     } else if p.components().count() == 1 {
@@ -237,9 +265,22 @@ pub(crate) fn entry_exists(t: &Target) -> bool {
     winreg::RegKey::predef(hive).open_subkey_with_flags(path, winreg::enums::KEY_READ).is_ok()
 }
 
+/// The command line for `spawn_as_user_suspended`. A script is handed to cmd in the form that keeps
+/// its quotes ("/s /c" takes off the outermost pair only): left to Windows, one in a folder like
+/// "Program Files (x86)" loses them and cmd looks for "C:\Program". (Command does this by itself.)
+fn user_command(p: &Plan, sys32: &Path) -> String {
+    let line = format!("\"{}\" {}", p.exe.display(), p.args).trim().to_string();
+    let script = p.exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd"));
+    if script { format!("\"{}\" /d /s /c \"{line}\"", sys32.join("cmd.exe").display()) } else { line }
+}
+
+/// How long a game platform gets to ask the user and remove the game (`platform_command`).
+const PLATFORM_WAIT: Duration = Duration::from_secs(5 * 60);
+
 /// Run an uninstaller in a job object and wait until it and everything it started have ended (or
-/// 2 h): (ended, exit code of the first process).
-fn run_wait(p: &Plan, as_user: bool, temp: Option<&Path>) -> Result<(bool, Option<i32>), String> {
+/// 2 h): (ended, exit code of the first process). With `gone`, wait until that is true instead,
+/// at most `PLATFORM_WAIT`, whatever the processes do.
+fn run_wait(p: &Plan, as_user: bool, temp: Option<&Path>, gone: Option<&dyn Fn() -> bool>) -> Result<(bool, Option<i32>), String> {
     use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
     use windows::Win32::Foundation::HANDLE;
@@ -258,8 +299,8 @@ fn run_wait(p: &Plan, as_user: bool, temp: Option<&Path>) -> Result<(bool, Optio
     let mut first: Option<crate::elevation::Owned> = None;
     let mut child: Option<std::process::Child> = None;
     if as_user {
-        let line = format!("\"{}\" {}", p.exe.display(), p.args);
-        let (proc, thread) = crate::elevation::spawn_as_user_suspended(line.trim(), dir)?;
+        let line = user_command(p, dir);
+        let (proc, thread) = crate::elevation::spawn_as_user_suspended(&line, dir)?;
         if unsafe { AssignProcessToJobObject(job.0, proc.0) }.is_err() || unsafe { ResumeThread(thread.0) } == u32::MAX {
             let _ = unsafe { windows::Win32::System::Threading::TerminateProcess(proc.0, 1) };
             return Err(tr!("无法启动卸载程序：{e}", e = "job"));
@@ -287,10 +328,14 @@ fn run_wait(p: &Plan, as_user: bool, temp: Option<&Path>) -> Result<(bool, Optio
     };
     let start = Instant::now();
     let ended = loop {
-        if !active() {
+        let (over, limit) = match gone {
+            Some(gone) => (gone(), PLATFORM_WAIT),
+            None => (!active(), Duration::from_secs(2 * 3600)),
+        };
+        if over {
             break true;
         }
-        if start.elapsed() > Duration::from_secs(2 * 3600) {
+        if start.elapsed() > limit {
             break false;
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -325,15 +370,24 @@ fn uninstall_report(t: &Target, rep: &Reporter, item: &str) -> Result<Uninstalle
         .find(|a| a.key_name == t.key_name && a.scope == t.scope && a.x86 == t.x86)
         .ok_or_else(|| tr!("找不到这个软件了，请重新扫描"))?;
     let name = app.name.clone();
-    // the program's folder, read now: the entry is gone afterwards
-    let own = own_dir(&app.dir);
+    // the program's folder, read now: the entry is gone afterwards. Not the platform's own folder,
+    // which stands in for a game's when the entry names none
+    let borrowed = apps::borrowed_dir(app);
+    let own = if borrowed { None } else { own_dir(&app.dir) };
     if !app.removable {
         return Err(tr!("{name} 不能在这里卸载", name));
     }
     let (hive, path) = entry_key(t);
     let k = RegKey::predef(hive).open_subkey_with_flags(&path, winreg::enums::KEY_READ).map_err(|_| tr!("找不到这个软件了，请重新扫描"))?;
-    let p = plan(&apps::reg_str(&k, "UninstallString"), apps::reg_u32(&k, "WindowsInstaller") == 1, &t.key_name)
-        .ok_or_else(|| tr!("找不到 {name} 的卸载程序，可能已经被删掉了。这条残留记录可以在“注册表”页清掉", name))?;
+    let command = apps::reg_str(&k, "UninstallString");
+    let p = plan(&command, apps::reg_u32(&k, "WindowsInstaller") == 1, &t.key_name).ok_or_else(|| {
+        if uninstaller_gone(&command) {
+            tr!("找不到 {name} 的卸载程序，可能已经被删掉了。这条残留记录可以在“注册表”页清掉", name)
+        } else {
+            log(&format!("uninstall {name}: can't run {command}"));
+            tr!("机灵运行不了 {name} 的卸载命令。可以在 Windows 设置 → 应用 → 安装的应用 里卸载它", name)
+        }
+    })?;
     let admin = util::is_admin();
     let user_entry = t.scope == "user";
     if !user_entry && !admin {
@@ -370,9 +424,16 @@ fn uninstall_report(t: &Target, rep: &Reporter, item: &str) -> Result<Uninstalle
         None
     };
     log(&tr!("卸载 {name}：{exe} {args}", name, exe = p.exe.display().to_string(), args = p.args.clone()));
-    rep.send(item, "install", &tr!("{name} 的卸载程序已经打开：请在它的窗口里按提示操作，机灵会等它结束", name));
+    let platform = platform_command(&p.args);
+    let wait_min = PLATFORM_WAIT.as_secs() / 60;
+    if platform {
+        rep.send(item, "install", &tr!("{name} 由它的游戏平台卸载：请在平台的窗口里确认，机灵最多等 {n} 分钟", name, n = wait_min));
+    } else {
+        rep.send(item, "install", &tr!("{name} 的卸载程序已经打开：请在它的窗口里按提示操作，机灵会等它结束", name));
+    }
     let queued_before = pending_deletes();
-    let r = run_wait(&p, as_user, temp.as_deref());
+    let entry_gone = || !entry_exists(t);
+    let r = run_wait(&p, as_user, temp.as_deref(), platform.then_some(&entry_gone as &dyn Fn() -> bool));
     let queued_after = pending_deletes();
     if let Some(d) = &temp {
         let _ = std::fs::remove_dir_all(d);
@@ -396,12 +457,12 @@ fn uninstall_report(t: &Target, rep: &Reporter, item: &str) -> Result<Uninstalle
     } else {
         AtRestart::default()
     };
-    if gone && remaining.is_empty() {
+    if gone && remaining.is_empty() && !borrowed {
         // what its own uninstaller left behind is looked for on the 卸载软件 page (leftovers.rs),
         // with the queued folders that will stay; not when only a side record went and the
         // program stays (GameFirst): its folder is no leftover
         let stays: Vec<PathBuf> = left.stays.iter().map(|(d, _)| d.clone()).collect();
-        crate::leftovers::remember(app, (!p.msi).then_some(p.exe.as_path()), &stays);
+        crate::leftovers::remember(app, (!p.msi && !platform).then_some(p.exe.as_path()), &stays);
     }
     let msg = if !remaining.is_empty() {
         let others: Vec<String> = remaining
@@ -412,6 +473,8 @@ fn uninstall_report(t: &Target, rep: &Reporter, item: &str) -> Result<Uninstalle
         tr!("{name} 的这条安装记录已经删掉了，但已安装列表里还有 {others}：刚才那条可能只是附带的记录，程序本身还在。要卸载它，请再卸载列表里剩下的那一条", name, others = others.join(&tr!("、")))
     } else if gone {
         tr!("{name} 已经卸载", name)
+    } else if platform {
+        tr!("等了 {n} 分钟，{name} 还在已安装列表里。如果游戏平台还在卸载，等它卸完再重新扫描就行；没有确认的话，这次什么都没有卸载", n = wait_min, name)
     } else if !ended {
         tr!("等了 2 小时卸载程序还没结束，机灵不再等了。{name} 还在已安装列表里", name)
     } else if matches!(code, Some(1602) | Some(1223)) {
@@ -711,6 +774,24 @@ mod tests {
         assert_eq!(plan(r"C:\Nowhere\uninst.exe", false, "x"), None);
         assert_eq!(plan(r"tools\uninst.exe", false, "x"), None);
         assert_eq!(plan("", false, "x"), None);
+        // without ".exe": Windows Installer, and a script; any other host is left to Windows
+        assert_eq!(plan(&format!("MsiExec /X{guid}"), false, "Some App"), Some(Plan { exe: msiexec.clone(), args: format!("/X{guid}"), msi: true }));
+        let script = dir.join("My Game").join("remove me.bat");
+        std::fs::write(&script, b"x").unwrap();
+        assert_eq!(plan(&format!("{} /all", script.display()), false, "x"), Some(Plan { exe: script.clone(), args: "/all".into(), msi: false }));
+        let shield = r#"RunDll32 C:\PROGRA~2\COMMON~1\INSTAL~1\PROFES~1\RunTime\11\00\Intel32\Ctor.dll,LaunchSetup "C:\Program Files (x86)\InstallShield Installation Information\{0}\Setup.exe" -l0x9 -removeonly"#;
+        assert_eq!(plan(shield, false, "x"), None);
+        // "it was deleted" is said only of a file that was named and is gone
+        assert!(!uninstaller_gone(shield) && !uninstaller_gone("MsiExec.exe /X"));
+        assert!(uninstaller_gone(r"C:\Nowhere\uninst.exe /S") && uninstaller_gone("\"C:\\Nowhere\\uninst.exe\" /S") && uninstaller_gone(""));
+        assert!(!uninstaller_gone(&format!("\"{}\"", real.display())));
+        // games their platform uninstalls
+        for a in ["steam://uninstall/570", " \"steam://uninstall/570\"", "uplay://uninstall/720", "com.epicgames.launcher://apps/x?action=uninstall"] {
+            assert!(platform_command(a), "{a}");
+        }
+        for a in ["", "/S", "/url=https://example.com", "https://example.com", "-u steam://x"] {
+            assert!(!platform_command(a), "{a}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
         // a wrapper that names an installed MSI product is replaced by msiexec; one naming a
         // product that isn't installed, or no product at all, is not
@@ -747,13 +828,41 @@ mod tests {
         // the fix: run_wait starts it in System32, so it writes System32 as its working folder
         let out = root.join("cwd.txt");
         let p = Plan { exe: exe.clone(), args: format!("/c cd > \"{}\"", out.display()), msi: false };
-        let (ended, code) = run_wait(&p, false, None).unwrap();
+        let (ended, code) = run_wait(&p, false, None, None).unwrap();
         assert!(ended && code == Some(0), "{ended} {code:?}");
         let cwd = std::fs::read_to_string(&out).unwrap();
         assert!(cwd.trim().eq_ignore_ascii_case(&sys32.display().to_string()), "{cwd}");
         std::fs::remove_file(&exe).unwrap();
         assert!(std::fs::remove_dir(&app).is_ok(), "its own folder is free once it has ended");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A script in a folder like "Program Files (x86)", whose name cmd would take apart without its
+    /// quotes. It writes the arguments it got and its exit code comes back.
+    fn run_script(as_user: bool) {
+        let root = std::env::temp_dir().join(format!("rigwise uninstall (x86) & {} {as_user}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let script = root.join("remove me.bat");
+        std::fs::write(&script, "@echo off\r\n>\"%~dp0got.txt\" echo [%~1][%~2]\r\nexit /b 7\r\n").unwrap();
+        for cmd in [format!("\"{}\" /all \"two words\"", script.display()), format!("{} /all \"two words\"", script.display())] {
+            let p = plan(&cmd, false, "x").unwrap();
+            let (ended, code) = run_wait(&p, as_user, None, None).unwrap();
+            let got = std::fs::read_to_string(root.join("got.txt")).unwrap_or_default();
+            assert_eq!((ended, code, got.trim()), (true, Some(7), "[/all][two words]"), "{cmd}");
+            let _ = std::fs::remove_file(root.join("got.txt"));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn script_uninstaller_runs() {
+        run_script(false);
+    }
+    /// The same with the desktop user's normal rights; needs an elevated test runner.
+    #[test]
+    #[ignore]
+    fn live_script_uninstaller_as_user() {
+        run_script(true);
     }
 
     /// The 8700G's list right after CCleaner 7's uninstaller (2026-12-19, shortened): "*1" / "*2"

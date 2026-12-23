@@ -252,6 +252,10 @@ fn with_lib<R>(f: impl FnOnce(&Lib) -> R) -> Option<R> {
     if !outside_swap::may_call() {
         return None;
     }
+    // one load at a time, and whoever asks meanwhile waits for it: at the start the monitor and the
+    // hardware scan ask at once, and the scan went without the NVIDIA card's data. Taken before a
+    // look at STATE, so that only a `DriverSwap` can be what holds it
+    let one = LOADING.lock().unwrap_or_else(|p| p.into_inner());
     if !try_read(&STATE)?.tried {
         let mut g = try_write(&STATE)?;
         if !g.tried {
@@ -260,8 +264,13 @@ fn with_lib<R>(f: impl FnOnce(&Lib) -> R) -> Option<R> {
             g.tried = true;
         }
     }
-    try_read(&STATE)?.lib.as_ref().map(f)
+    let g = try_read(&STATE)?;
+    let lib = g.lib.as_ref()?;
+    drop(one); // calls run side by side as before
+    Some(f(lib))
 }
+
+static LOADING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Keeps NVIDIA's libraries (nvml.dll, nvapi64.dll) shut while its driver is replaced. The
 /// installer swaps the driver under the loaded copies, and a call into them at that moment ended

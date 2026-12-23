@@ -234,6 +234,24 @@ fn text(v: &Value, path: &[&str]) -> String {
 
 const LIFE_ATTRS: &[&str] = &["SSD_Life_Left", "Media_Wearout_Indicator", "Wear_Leveling_Count", "Percent_Lifetime_Remain", "Remaining_Lifetime_Perc", "Percent_Life_Remaining"];
 
+/// The count a sector attribute (5, 197, 198) gives, 0 for one that is known to be made up. Its
+/// name says so: Crucial's MX500 shows attribute 197 as 1 for a moment during its own writes, and
+/// smartctl calls it "Bogus_Current_Pend_Sect" (or "Current_Pending_ECC_Cnt" on firmware where it
+/// counts something else). Old drives pack more words into the raw value, "0 (2000 0)" as text and
+/// 8589934592000 as a number: the count is the first one of the text.
+fn sector_count(a: &Value, name: &str) -> i64 {
+    let n = name.to_ascii_lowercase();
+    if n.contains("bogus") || n == "current_pending_ecc_cnt" {
+        return 0;
+    }
+    let whole = num(a, &["raw", "value"]).unwrap_or(0);
+    let shown = text(a, &["raw", "string"]);
+    match shown.split_once(' ') {
+        Some((first, rest)) if rest.starts_with('(') => first.parse().unwrap_or(whole),
+        _ => whole,
+    }
+}
+
 /// Fill SMART details from smartctl's JSON.
 fn apply_smart(d: &mut Disk, v: &Value) {
     let model = text(v, &["model_name"]);
@@ -303,6 +321,8 @@ fn apply_smart(d: &mut Disk, v: &Value) {
     }
     if let Some(table) = v.get("ata_smart_attributes").and_then(|a| a.get("table")).and_then(|t| t.as_array()) {
         let lbs = num(v, &["logical_block_size"]).unwrap_or(512).max(512) as u64;
+        // the drive's own wear value replaces Windows' (0 there may only mean "not read")
+        let mut life = None;
         for a in table {
             let id = num(a, &["id"]).unwrap_or(0);
             let name = text(a, &["name"]);
@@ -311,14 +331,14 @@ fn apply_smart(d: &mut Disk, v: &Value) {
             let failed = text(a, &["when_failed"]);
             let mut bad = failed == "now";
             match id {
-                5 | 197 | 198 if raw > 0 => {
+                5 | 197 | 198 if sector_count(a, &name) > 0 => {
                     let key = match id {
                         5 => "ata5",
                         197 => "ata197",
                         _ => "ata198",
                     };
                     d.counts.retain(|c| c.key != key);
-                    d.counts.push(ErrCount { key, value: raw });
+                    d.counts.push(ErrCount { key, value: sector_count(a, &name) });
                     bad = true;
                 }
                 199 if raw > 0 => {
@@ -348,8 +368,8 @@ fn apply_smart(d: &mut Disk, v: &Value) {
             if failed == "now" {
                 d.problems.push(tr!("{name} 低于厂商的安全阈值", name));
             }
-            if d.life_left.is_none() && LIFE_ATTRS.iter().any(|l| name.eq_ignore_ascii_case(l)) && value > 0 && value <= 100 {
-                d.life_left = Some(value);
+            if life.is_none() && LIFE_ATTRS.iter().any(|l| name.eq_ignore_ascii_case(l)) && value > 0 && value <= 100 {
+                life = Some(value);
             }
             d.attrs.push(Attr {
                 id: id.to_string(),
@@ -361,6 +381,7 @@ fn apply_smart(d: &mut Disk, v: &Value) {
                 bad,
             });
         }
+        d.life_left = life.or(d.life_left);
         // device statistics page: "Percentage Used Endurance Indicator"
         if let Some(pages) = v.get("ata_device_statistics").and_then(|s| s.get("pages")).and_then(|p| p.as_array()) {
             for p in pages {
@@ -634,8 +655,10 @@ ConvertTo-Json -InputObject ([pscustomobject]@{disks=$d;parts=$p;rel=$r;pnp=$w})
         if let Some(r) = rel.iter().find(|r| text(r, &["DeviceId"]).parse::<i64>().ok() == Some(id)) {
             d.temp = num(r, &["Temperature"]).filter(|t| *t > 0);
             d.power_on_hours = num(r, &["PowerOnHours"]).filter(|t| *t > 0);
+            // 0 is a real value only from an NVMe drive: for SATA SSDs Windows also writes it when
+            // it has none, which read as "100 % life left"
             if let Some(w) = num(r, &["Wear"]) {
-                if d.media == "SSD" || d.bus == "NVMe" {
+                if d.bus == "NVMe" || (d.media == "SSD" && w > 0) {
                     d.life_left = Some((100 - w).clamp(0, 100));
                 }
             }
@@ -1271,6 +1294,39 @@ mod tests {
         assert_eq!(d.media, "HDD");
         assert!(d.problems.iter().any(|p| p.contains("8 个坏扇区")), "{:?}", d.problems);
         assert!(d.notes.iter().any(|n| n.contains("接口传输出错过 3 次")));
+    }
+    fn ssd(table: &str) -> Value {
+        serde_json::from_str(&format!(r#"{{"model_name":"SSD","rotation_rate":0,"smart_status":{{"passed":true}},"ata_smart_attributes":{{"table":[{table}]}}}}"#)).unwrap()
+    }
+    #[test]
+    fn a_worn_sata_ssd_isnt_new() {
+        let wlc = ssd(r#"{"id":177,"name":"Wear_Leveling_Count","value":3,"worst":3,"thresh":0,"when_failed":"","raw":{"value":2900,"string":"2900"}}"#);
+        // Windows had said "0 % used"
+        let mut d = Disk { life_left: Some(100), ..Default::default() };
+        apply_smart(&mut d, &wlc);
+        assert_eq!(d.life_left, Some(3));
+        assert!(d.problems.iter().any(|p| p.contains("3%")), "{:?}", d.problems);
+        // a drive without such an attribute keeps what Windows said
+        let mut d = Disk { life_left: Some(90), ..Default::default() };
+        apply_smart(&mut d, &ssd(""));
+        assert_eq!(d.life_left, Some(90));
+    }
+    #[test]
+    fn made_up_sector_counts() {
+        let attr = |id: i64, name: &str, value: i64, string: &str| ssd(&format!(r#"{{"id":{id},"name":"{name}","value":100,"worst":100,"thresh":0,"when_failed":"","raw":{{"value":{value},"string":"{string}"}}}}"#));
+        let counts = |v: Value| {
+            let mut d = Disk::default();
+            apply_smart(&mut d, &v);
+            (d.counts.iter().map(|c| c.value).collect::<Vec<_>>(), d.attrs[0].bad)
+        };
+        // Crucial MX500
+        assert_eq!(counts(attr(197, "Bogus_Current_Pend_Sect", 1, "1")), (vec![], false));
+        assert_eq!(counts(attr(197, "Current_Pending_ECC_Cnt", 1, "1")), (vec![], false));
+        assert_eq!(counts(attr(197, "Current_Pending_Sector", 1, "1")), (vec![1], true));
+        // more words packed into the raw value
+        assert_eq!(counts(attr(5, "Reallocated_Sector_Ct", 8589934592000, "0 (2000 0)")), (vec![], false));
+        assert_eq!(counts(attr(5, "Reallocated_Sector_Ct", 8589934592012, "12 (2000 0)")), (vec![12], true));
+        assert_eq!(counts(attr(5, "Reallocated_Sector_Ct", 7, "0x000000000007")), (vec![7], true));
     }
     #[test]
     fn old_error_counts_settle() {

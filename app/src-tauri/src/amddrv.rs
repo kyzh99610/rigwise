@@ -499,6 +499,8 @@ pub struct GfxGpu {
     pub file_url: String,
     /// the page's version is newer than the running one, by version and date
     pub newer: bool,
+    /// the two versions can't be told apart by age (`gfx_newer`): neither "newer" nor "current"
+    pub unsure: bool,
     /// why the page could not be read ("" = it was)
     pub error: String,
 }
@@ -527,7 +529,8 @@ pub fn check_gfx(gpus: &[system::Gpu], cpu: &str, win11: bool) -> Option<GfxChec
                 x.page = page.clone();
                 match cached_page(&page).and_then(|html| read_gfx_page(&html, &model, win11)) {
                     Ok(p) => {
-                        x.newer = gfx_newer(&p.version, &p.date, &x.current, &x.driver_date);
+                        let newer = gfx_newer(&p.version, &p.date, &x.current, &x.driver_date);
+                        (x.newer, x.unsure) = (newer == Some(true), newer.is_none() && !x.current.is_empty());
                         (x.latest, x.date, x.size_mb, x.file_url) = (p.version, p.date, p.size_mb, p.url);
                     }
                     Err(e) => x.error = e,
@@ -570,9 +573,17 @@ fn gfx_offer(gpus: &[GfxGpu]) -> (Option<Offer>, String) {
 }
 
 /// The page's version is newer than the running one, and AMD released it after the running
-/// driver's date: a version number alone never makes an offer (never an older driver).
-fn gfx_newer(latest: &str, date: &str, current: &str, driver_date: &str) -> bool {
-    is_gfx_version(current) && is_gfx_version(latest) && crate::intelcat::newer(latest, current, "") && is_date(date) && (!is_date(driver_date) || date > driver_date)
+/// driver's date: a version number alone never makes an offer (never an older driver). None when
+/// that can't be told: a version of another form (AMD's preview driver 23.30.13.01 of 2023 was
+/// called "already the newest"), or a higher number without a later date.
+fn gfx_newer(latest: &str, date: &str, current: &str, driver_date: &str) -> Option<bool> {
+    if !is_gfx_version(current) || !is_gfx_version(latest) {
+        return None;
+    }
+    if !crate::intelcat::newer(latest, current, "") {
+        return Some(false);
+    }
+    (is_date(date) && (!is_date(driver_date) || date > driver_date)).then_some(true)
 }
 
 /// "26.12.1": three dot-separated numbers.
@@ -1046,13 +1057,15 @@ mod tests {
     #[test]
     fn adrenalin_offer() {
         // newer by version and released after the running driver's date
-        assert!(gfx_newer("26.12.1", "2026-12-16", "26.8.1", "2026-08-17"));
-        assert!(!gfx_newer("26.12.1", "2026-12-16", "26.12.1", "2026-11-30"));
-        assert!(!gfx_newer("26.11.2", "2026-11-20", "26.12.1", "2026-11-30"));
-        assert!(!gfx_newer("26.12.1", "2026-12-16", "26.8.1", "2026-12-17"));
+        assert_eq!(gfx_newer("26.12.1", "2026-12-16", "26.8.1", "2026-08-17"), Some(true));
+        assert_eq!(gfx_newer("26.12.1", "2026-12-16", "26.12.1", "2026-11-30"), Some(false));
+        assert_eq!(gfx_newer("26.11.2", "2026-11-20", "26.12.1", "2026-11-30"), Some(false));
+        assert_eq!(gfx_newer("26.12.1", "2026-12-16", "26.8.1", "2026-12-17"), None);
+        // AMD's preview driver has four parts: not "already the newest"
+        assert_eq!(gfx_newer("26.12.1", "2026-12-16", "23.30.13.01", "2023-11-10"), None);
         // no AMD Software version to compare (a driver from Windows Update): nothing offered
-        assert!(!gfx_newer("26.12.1", "2026-12-16", "", "2026-08-17"));
-        assert!(!gfx_newer("26.12.1", "", "26.8.1", "2026-08-17"));
+        assert_eq!(gfx_newer("26.12.1", "2026-12-16", "", "2026-08-17"), None);
+        assert_eq!(gfx_newer("26.12.1", "", "26.8.1", "2026-08-17"), None);
         let url = "https://drivers.amd.com/drivers/whql-amd-software-adrenalin-edition-26.12.1-win11-a.exe";
         let gpu = |name: &str, url: &str, newer: bool| GfxGpu { name: name.into(), pnp: format!("PCI\\{name}"), current: "26.8.1".into(), latest: "26.12.1".into(), date: "2026-12-16".into(), size_mb: 956, file_url: url.into(), newer, page: "p".into(), ..Default::default() };
         let (o, note) = gfx_offer(&[gpu("610M", url, true)]);

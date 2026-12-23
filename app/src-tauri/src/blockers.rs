@@ -20,7 +20,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 use windows::Win32::System::Services::{
     CloseServiceHandle, ControlService, ENUM_SERVICE_STATUS_PROCESSW, EnumServicesStatusExW, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
     SC_ENUM_PROCESS_INFO, SC_HANDLE, SC_MANAGER_CONNECT, SC_MANAGER_ENUMERATE_SERVICE, SERVICE_ACTIVE, SERVICE_CONTROL_STOP, SERVICE_QUERY_STATUS,
-    SERVICE_START, SERVICE_STATUS, SERVICE_STOP, SERVICE_STOPPED, SERVICE_WIN32, StartServiceW,
+    SERVICE_START, SERVICE_STATUS, SERVICE_STOP, SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_WIN32, StartServiceW,
 };
 use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GW_OWNER, GetWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE};
@@ -30,6 +30,8 @@ use windows::core::{BOOL, HSTRING, PCWSTR};
 const GRACE: Duration = Duration::from_secs(10);
 /// How long a service gets to stop.
 const SERVICE_STOP_WAIT: Duration = Duration::from_secs(20);
+/// How much longer `restart_services` waits for one that was still stopping then.
+const RESTART_WAIT: Duration = Duration::from_secs(60);
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Blocker {
@@ -327,7 +329,11 @@ pub fn close(app: &str, list: &[Blocker]) -> CloseReport {
                 util::log(&tr!("{app}：已停止服务 {name}（{svc}），更新完后重新启动它", app, name = b.label, svc = b.service));
                 STOPPED.lock().unwrap_or_else(|e| e.into_inner()).push((app.to_string(), b.service.clone()));
             }
-            Err(e) => {
+            Err((asked, e)) => {
+                // the request can't be taken back: it stops a little later, and must start again too
+                if asked {
+                    STOPPED.lock().unwrap_or_else(|e| e.into_inner()).push((app.to_string(), b.service.clone()));
+                }
                 util::log(&tr!("{app}：服务 {name} 没能停下：{e}", app, name = b.label, e));
                 rep.failed.push(tr!("{name}：后台服务没能停下，没有强行结束它（{e}）", name = b.label, e));
                 kept.push(b.pid);
@@ -538,10 +544,12 @@ fn open_service(name: &str, access: u32) -> Result<(Sc, Sc), String> {
     Ok((scm, h))
 }
 
-fn stop_service(name: &str) -> Result<(), String> {
-    let (_scm, h) = open_service(name, SERVICE_STOP | SERVICE_QUERY_STATUS)?;
+/// Stop a service and wait for it. The error says whether the service took the request: then it
+/// still stops, only later than `SERVICE_STOP_WAIT`.
+fn stop_service(name: &str) -> Result<(), (bool, String)> {
+    let (_scm, h) = open_service(name, SERVICE_STOP | SERVICE_QUERY_STATUS).map_err(|e| (false, e))?;
     let mut st = SERVICE_STATUS::default();
-    unsafe { ControlService(h.0, SERVICE_CONTROL_STOP, &mut st) }.map_err(|e| e.message())?;
+    unsafe { ControlService(h.0, SERVICE_CONTROL_STOP, &mut st) }.map_err(|e| (false, e.message()))?;
     let t = Instant::now();
     while t.elapsed() < SERVICE_STOP_WAIT {
         if unsafe { QueryServiceStatus(h.0, &mut st) }.is_ok() && st.dwCurrentState == SERVICE_STOPPED {
@@ -549,7 +557,7 @@ fn stop_service(name: &str) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    Err(tr!("{s} 秒内没有停下来", s = SERVICE_STOP_WAIT.as_secs()))
+    Err((true, tr!("{s} 秒内没有停下来", s = SERVICE_STOP_WAIT.as_secs())))
 }
 
 /// Start a service: Ok(false) when it doesn't exist any more.
@@ -561,6 +569,12 @@ fn start_service(name: &str) -> Result<bool, String> {
         Err(e) if e.code().0 as u32 == 0x8007_0424 => return Ok(false),
         Err(e) => return Err(e.message()),
     };
+    // still shutting down since `stop_service` gave up waiting: it can't be started before that ends
+    let mut st = SERVICE_STATUS::default();
+    let t = Instant::now();
+    while unsafe { QueryServiceStatus(h.0, &mut st) }.is_ok() && st.dwCurrentState == SERVICE_STOP_PENDING && t.elapsed() < RESTART_WAIT {
+        std::thread::sleep(Duration::from_millis(250));
+    }
     match unsafe { StartServiceW(h.0, None) } {
         Ok(()) => Ok(true),
         // ERROR_SERVICE_ALREADY_RUNNING: the update's own installer started it

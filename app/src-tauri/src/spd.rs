@@ -32,6 +32,14 @@ pub struct Smbus {
     block_ok: Mutex<Option<bool>>,
 }
 
+/// Errors of one transfer that the next try may not meet: STATUS_RETRY (bus collision, arbitration
+/// lost), STATUS_DEVICE_BUSY, and what PawnIO's PIIX4 module gives for a collision
+/// (STATUS_IO_DEVICE_ERROR) and a timeout (STATUS_IO_TIMEOUT; Win32 has two codes for it). A missing
+/// device is none of them (`NACK`), so probing empty addresses costs no more time.
+fn transient(code: u32) -> bool {
+    matches!(code, 1237 | 170 | 1117 | 121 | 1460)
+}
+
 impl Smbus {
     pub fn open() -> Result<Smbus, String> {
         let (vendor, _, _) = ident();
@@ -50,14 +58,22 @@ impl Smbus {
 
     fn xfer(&self, input: &[u64], out: usize) -> Result<Vec<u64>, u32> {
         let mut r = self.m.call("ioctl_smbus_xfer", input, out);
-        for _ in 0..2 {
-            // STATUS_RETRY (bus collision / arbitration lost) or STATUS_DEVICE_BUSY: try again shortly
-            if matches!(r, Err(1237) | Err(170)) {
+        for _ in 0..3 {
+            if r.as_ref().err().is_some_and(|c| transient(*c)) {
                 std::thread::sleep(std::time::Duration::from_millis(2));
                 r = self.m.call("ioctl_smbus_xfer", input, out);
             }
         }
         r
+    }
+
+    /// `read_range`, tried a second time: a DDR5 stick takes over 1000 transfers on a controller
+    /// without block reads, and one that failed three times over must not cost the whole stick.
+    fn read_page(&self, addr: u8, off: u8, len: usize) -> Result<Vec<u8>, u32> {
+        self.read_range(addr, off, len).or_else(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            self.read_range(addr, off, len)
+        })
     }
 
     pub fn read_byte(&self, addr: u8, off: u8) -> Result<u8, u32> {
@@ -204,16 +220,17 @@ impl Smbus {
     }
 }
 
-/// Every DDR5 module's PMIC readings (nothing when the bus is busy).
-fn fill_pmic(mods: &mut [Spd]) {
+/// Every DDR5 module's PMIC readings. False when another program holds the bus (nothing read).
+fn fill_pmic(mods: &mut [Spd]) -> bool {
     if !mods.iter().any(|m| m.kind == "DDR5") {
-        return;
+        return true;
     }
-    let Ok(bus) = Smbus::open() else { return };
-    let Some(_l) = BusLock::take(ring0::LOCK_SMBUS, 1000) else { return };
+    let Ok(bus) = Smbus::open() else { return true };
+    let Some(_l) = BusLock::take(ring0::LOCK_SMBUS, 1000) else { return false };
     for m in mods.iter_mut().filter(|m| m.kind == "DDR5") {
         m.pmic = bus.pmic_volts(m.addr);
     }
+    true
 }
 
 // ------------------------------------------------------------------ raw read
@@ -247,6 +264,8 @@ pub enum Note {
     WriteProtected,
     /// DDR5: the hub sits on another page (1-based) and may not be switched
     StuckOnPage(u8),
+    /// transfers kept failing: some of the SPD is missing, another try may get it
+    ReadFailed,
 }
 
 impl Note {
@@ -255,6 +274,7 @@ impl Note {
             Note::None => String::new(),
             Note::Busy => tr!("SMBus 正被其他程序占用（比如 RGB 灯光软件），稍后再试"),
             Note::FirstPageOnly => tr!("只读到第 1 页（256 字节），制造商信息和 XMP 读不到"),
+            Note::ReadFailed => tr!("SPD 有一部分没读出来（内存总线上的读取出错），点“重新读取”再试"),
             Note::NoHub => tr!("读不到 SPD 集线器寄存器"),
             Note::TwoByteMode => tr!("SPD 处于双字节寻址模式，为安全起见没有读取"),
             Note::WriteProtected => tr!("主板开了 SPD 写保护，只能读到第 1 页（JEDEC 基本参数），XMP / EXPO 和制造商信息读不到"),
@@ -347,17 +367,19 @@ pub fn read_raw(bus: &Smbus) -> Result<Vec<Raw>, String> {
                 };
                 let start_page = bus.ee1004_current();
                 let paged = bus.ee1004_page(0).is_ok();
-                let mut b = bus.read_range(a, 0, 256).unwrap_or_default();
-                if paged && bus.ee1004_page(1).is_ok() {
-                    if let Ok(p1) = bus.read_range(a, 0, 256) {
-                        b.extend_from_slice(&p1);
+                let mut b = bus.read_page(a, 0, 256).unwrap_or_default();
+                let mut failed = b.is_empty();
+                if !failed && paged && bus.ee1004_page(1).is_ok() {
+                    match bus.read_page(a, 0, 256) {
+                        Ok(p1) => b.extend_from_slice(&p1),
+                        Err(_) => failed = true,
                     }
                 }
                 // always leave page 0 selected (BIOS and other tools expect it), or whatever was there before
                 if paged {
                     let _ = bus.ee1004_page(if start_page == Some(1) { 1 } else { 0 });
                 }
-                let note = if b.len() < 512 { Note::FirstPageOnly } else { Note::None };
+                let note = if failed { Note::ReadFailed } else if b.len() < 512 { Note::FirstPageOnly } else { Note::None };
                 out.push(Raw { addr: a, kind: "DDR4".into(), ty: t, bytes: b, note });
             }
             0x0B => {
@@ -365,8 +387,9 @@ pub fn read_raw(bus: &Smbus) -> Result<Vec<Raw>, String> {
                     out.push(busy(a, "DDR3"));
                     continue;
                 };
-                let r = bus.read_range(a, 0, 256);
-                out.push(Raw { addr: a, kind: "DDR3".into(), ty: t, bytes: r.unwrap_or_default(), note: Note::None });
+                let r = bus.read_page(a, 0, 256);
+                let note = if r.is_err() { Note::ReadFailed } else { Note::None };
+                out.push(Raw { addr: a, kind: "DDR3".into(), ty: t, bytes: r.unwrap_or_default(), note });
             }
             _ => out.push(Raw { addr: a, ty: t, ..Default::default() }),
         }
@@ -413,6 +436,7 @@ fn hidden_hub(bus: &Smbus, a: u8) -> bool {
 fn read_ddr5(bus: &Smbus, a: u8) -> Raw {
     let mut r = Raw { addr: a, kind: "DDR5".into(), ..Default::default() };
     let Ok(mr11) = bus.read_byte(a, 0x0B) else {
+        // the hub answered with its ID a moment ago
         r.note = Note::NoHub;
         return r;
     };
@@ -423,19 +447,24 @@ fn read_ddr5(bus: &Smbus, a: u8) -> Raw {
     let cur = mr11 & 7;
     let can_switch = !bus.spd_write_protect;
     let mut bytes = vec![0u8; 1024];
-    let mut got = vec![false; 8];
+    let mut got = [false; 8];
     // the page the hub is on right now: once the loop has switched away from `cur`, reading `cur`
     // needs a switch back too (it used to read the previous page into it whenever another tool had
     // left the hub on a page other than 0)
     let mut at = cur;
     for page in 0..8u8 {
         if page != at {
-            if !can_switch || bus.spd5118_page(a, page).is_err() {
+            // a failed switch may have gone through all the same: say so with a page that doesn't exist
+            if !can_switch {
+                continue;
+            }
+            if bus.spd5118_page(a, page).is_err() {
+                at = 0xFF;
                 continue;
             }
             at = page;
         }
-        if let Ok(b) = bus.read_range(a, 0x80, 128) {
+        if let Ok(b) = bus.read_page(a, 0x80, 128) {
             bytes[page as usize * 128..page as usize * 128 + 128].copy_from_slice(&b);
             got[page as usize] = true;
         }
@@ -443,16 +472,27 @@ fn read_ddr5(bus: &Smbus, a: u8) -> Raw {
     if can_switch && bus.read_byte(a, 0x0B).ok() != Some(mr11) {
         let _ = bus.spd5118_page(a, cur);
     }
-    let n = got.iter().filter(|x| **x).count();
-    if n < 8 {
-        r.note = if got[0] { Note::WriteProtected } else { Note::StuckOnPage(cur + 1) };
-        if !got[0] {
-            return r;
-        }
-        bytes.truncate(128);
-    }
-    r.bytes = bytes;
+    (r.bytes, r.note) = ddr5_pages(bytes, got, can_switch, cur);
     r
+}
+
+/// The bytes worth decoding, and why some are missing, from which of the hub's 8 pages were read.
+/// The decoder looks at how many bytes there are: 1024 = all, 640 = without the XMP / EXPO pages (the
+/// last three), 128 = the JEDEC base parameters. The pages in between hold the module's
+/// organisation, maker and serial number (1, 3, 4), which only count together.
+fn ddr5_pages(mut bytes: Vec<u8>, got: [bool; 8], can_switch: bool, cur: u8) -> (Vec<u8>, Note) {
+    if got.iter().all(|x| *x) {
+        return (bytes, Note::None);
+    }
+    let note = match (can_switch, got[0]) {
+        (true, _) => Note::ReadFailed,
+        // nothing else could be tried: page 0 was the one selected and its read failed
+        (false, false) if cur == 0 => Note::ReadFailed,
+        (false, false) => Note::StuckOnPage(cur + 1),
+        (false, true) => Note::WriteProtected,
+    };
+    bytes.truncate(if !got[0] { 0 } else if got[1..5].iter().all(|x| *x) { 640 } else { 128 });
+    (bytes, note)
 }
 
 // ------------------------------------------------------------------ decoding
@@ -564,33 +604,31 @@ pub fn jedec_maker(bank: u8, code: u8) -> String {
         JEP_SAMSUNG => tk!("Samsung 三星"),
         JEP_HYNIX => tk!("SK hynix 海力士"),
         JEP_MICRON => tk!("Micron 美光"),
-        0x000B => tk!("Nanya 南亚"),
+        // JEP106's own numbering: bank 1 is continuation count 0
+        0x030B => tk!("Nanya 南亚"),
         0x0045 => "SanDisk",
-        0x0107 => tk!("Kingston 金士顿"),
         // SPD bytes 0x01 0x98 (KF556C36-32 on a B850M POWER, KF3200C20S4/16G on a 5980HX laptop)
         0x0118 => tk!("Kingston 金士顿"),
-        0x0110 => tk!("Corsair 海盗船"),
+        0x013A => "PNY",
         0x014F => tk!("Transcend 创见"),
         0x021E => tk!("Corsair 海盗船"),
         // MLX5C680BGGP16G on a B650E-I (SPD bytes 0x83 0x94): SMBIOS and HWiNFO 8.54 both say Mushkin
         0x0314 => "Mushkin",
         0x0325 => "Kingmax",
-        0x034F => tk!("Patriot 博帝"),
-        0x0351 => tk!("Apacer 宇瞻"),
-        0x0378 => "PNY",
+        0x0502 => tk!("Patriot 博帝"),
+        0x017A => tk!("Apacer 宇瞻"),
+        0x0313 => tk!("GeIL 金邦"),
         0x044B => tk!("ADATA 威刚"),
         0x044D => tk!("G.Skill 芝奇"),
         0x046F => tk!("Team Group 十铨"),
-        0x0506 => "Mushkin",
         0x051B => tk!("Crucial 英睿达"),
-        0x0613 => "Inno3D",
-        0x0632 => tk!("Lexar 雷克沙"),
-        0x0640 => tk!("GeIL 金邦"),
-        0x061B => tk!("Netac 朗科"),
-        0x0715 => tk!("Asgard 阿斯加特"),
-        0x073E => tk!("Gloway 光威"),
-        0x0805 => tk!("KingBank 金百达"),
-        0x0A10 => tk!("CXMT 长鑫"),
+        0x0632 => "Montage Technology",
+        0x065E | 0x0A76 => tk!("Lexar 雷克沙"),
+        0x0977 => tk!("Netac 朗科"),
+        0x0871 => tk!("Asgard 阿斯加特"),
+        0x0746 | 0x0813 => tk!("Gloway 光威"),
+        0x0B12 => tk!("KingBank 金百达"),
+        0x0A11 => tk!("CXMT 长鑫"),
         // DDR5 PMIC and SPD hub makers (names from OpenOCD's copy of JEP106)
         0x0A0C => tk!("Richtek 立锜"),
         0x0423 => tk!("Renesas 瑞萨"),
@@ -964,25 +1002,44 @@ fn chip_guess(ddr5: bool, dram: u16, gb: f64, width: u32, profiles: &[Profile], 
 
 static CACHE: Mutex<Option<Vec<Raw>>> = Mutex::new(None);
 
-/// Every module's decoded SPD. The raw bytes are cached after the first good read (SPD doesn't
+/// Was this stick read as far as it ever will be? Not when another program held the bus or the
+/// transfers failed: the next call tries again.
+fn settled(r: &Raw) -> bool {
+    !matches!(r.note, Note::Busy | Note::ReadFailed)
+}
+
+/// A new read with what an earlier one had of the sticks it didn't get this time (HWiNFO holds the
+/// bus 21 s in every 50, so one read may get the first stick and the next one the second).
+fn keep_good(new: Vec<Raw>, old: &[Raw]) -> Vec<Raw> {
+    new.into_iter()
+        .map(|r| match old.iter().find(|o| o.addr == r.addr) {
+            Some(o) if !settled(&r) && (settled(o) || o.bytes.len() > r.bytes.len()) => o.clone(),
+            _ => r,
+        })
+        .collect()
+}
+
+/// Every module's decoded SPD. The raw bytes are cached once every stick was read (SPD doesn't
 /// change while running); they are decoded again on every call so the text follows the language.
 pub fn modules(refresh: bool) -> Result<Vec<Spd>, String> {
-    if !refresh {
-        if let Some(c) = CACHE.lock().ok().and_then(|g| g.clone()) {
-            let mut out: Vec<Spd> = c.iter().map(decode).collect();
-            fill_pmic(&mut out);
-            return Ok(out);
-        }
+    raws(refresh).map(|r| {
+        let mut out: Vec<Spd> = r.iter().map(decode).collect();
+        fill_pmic(&mut out);
+        out
+    })
+}
+
+fn raws(refresh: bool) -> Result<Vec<Raw>, String> {
+    let old = CACHE.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
+    if !refresh && !old.is_empty() && old.iter().all(settled) {
+        return Ok(old);
     }
     let bus = Smbus::open()?;
-    let raw = read_raw(&bus)?;
-    let mut out: Vec<Spd> = raw.iter().map(decode).collect();
-    drop(bus);
+    let raw = keep_good(read_raw(&bus)?, &old);
     if let Ok(mut g) = CACHE.lock() {
-        *g = Some(raw);
+        *g = Some(raw.clone());
     }
-    fill_pmic(&mut out);
-    Ok(out)
+    Ok(raw)
 }
 
 /// Live DIMM temperatures (only modules that have a sensor).
@@ -995,7 +1052,13 @@ pub struct DimmTemps {
 
 impl DimmTemps {
     pub fn new() -> Result<DimmTemps, String> {
-        let mods = modules(false)?;
+        let raw = raws(false)?;
+        let mut mods: Vec<Spd> = raw.iter().map(decode).collect();
+        // the caller tries again later when the bus was taken from a stick or from the PMICs: what is
+        // left out here stays out for the session. A stick whose transfers failed is used as it is
+        if raw.iter().any(|r| r.note == Note::Busy) || !fill_pmic(&mut mods) {
+            return Err(Note::Busy.text());
+        }
         // labelled like 硬件信息 (the SMBIOS slot of the stick with the same serial); the id
         // keeps the address-based guess so CSV columns and the shared memory stay the same
         let mut named = mods.clone();
@@ -1173,6 +1236,51 @@ mod tests {
         assert_eq!(jedec_maker(0x80, 0xAD), "SK hynix 海力士"); // its DRAM
         assert_eq!(jedec_maker(0x80, 0xCE), "Samsung 三星");
         assert_eq!(jedec_maker(0x04, 0xCD), "G.Skill 芝奇");
+        // as SPDs hold them, parity bit included
+        assert_eq!(jedec_maker(0x83, 0x0B), "Nanya 南亚"); // DRAM bytes "830B" in SPD dumps
+        assert_eq!(jedec_maker(0x8A, 0x91), "CXMT 长鑫");
+        assert_eq!(jedec_maker(0x01, 0xBA), "PNY");
+        assert_eq!(jedec_maker(0x85, 0x02), "Patriot 博帝");
+        assert_eq!(jedec_maker(0x01, 0x7A), "Apacer 宇瞻");
+        assert_eq!(jedec_maker(0x86, 0x32), "Montage Technology"); // on DDR5 PMICs and hubs; was shown as Lexar
+    }
+
+    /// One page of a stick that can't be read says so, keeps the rest, and isn't blamed on write protection.
+    #[test]
+    fn ddr5_with_unread_pages() {
+        let all = vec![1u8; 1024];
+        let but = |missing: &[usize]| std::array::from_fn::<bool, 8, _>(|i| !missing.contains(&i));
+        let f = |missing: &[usize], can_switch, cur| {
+            let (b, n) = ddr5_pages(all.clone(), but(missing), can_switch, cur);
+            (b.len(), n)
+        };
+        assert_eq!(f(&[], true, 0), (1024, Note::None));
+        assert_eq!(f(&[6], true, 0), (640, Note::ReadFailed)); // only XMP / EXPO is missing
+        assert_eq!(f(&[3], true, 0), (128, Note::ReadFailed));
+        assert_eq!(f(&[0], true, 0), (0, Note::ReadFailed));
+        assert_eq!(f(&[1, 2, 3, 4, 5, 6, 7], false, 0), (128, Note::WriteProtected));
+        assert_eq!(f(&[0, 1, 2, 3, 4, 6, 7], false, 5), (0, Note::StuckOnPage(6)));
+        assert_eq!(f(&[0, 1, 2, 3, 4, 5, 6, 7], false, 0), (0, Note::ReadFailed));
+    }
+
+    /// A read that met another program's hold of the bus neither sticks nor replaces a good one.
+    #[test]
+    fn busy_reads_are_not_kept() {
+        let raw = |addr, note, n: usize| Raw { addr, kind: "DDR5".into(), note, bytes: vec![0; n], ..Default::default() };
+        let first = vec![raw(0x51, Note::None, 1024), raw(0x53, Note::Busy, 0)];
+        assert!(!first.iter().all(settled));
+        let second = keep_good(vec![raw(0x51, Note::Busy, 0), raw(0x53, Note::ReadFailed, 640)], &first);
+        assert_eq!(second.iter().map(|r| (r.note, r.bytes.len())).collect::<Vec<_>>(), [(Note::None, 1024), (Note::ReadFailed, 640)]);
+        let third = keep_good(vec![raw(0x51, Note::None, 1024), raw(0x53, Note::ReadFailed, 128)], &second);
+        assert_eq!(third[1].bytes.len(), 640);
+        // write protection is how the board is: no use in reading again
+        assert!(settled(&raw(0x51, Note::WriteProtected, 128)));
+    }
+
+    #[test]
+    fn transfer_errors_worth_another_try() {
+        assert!([1237, 170, 1117, 121, 1460].iter().all(|c| transient(*c)));
+        assert!(!transient(NACK) && !transient(87) && !transient(50));
     }
 
     /// A DDR4-3600 CL18 kit: JEDEC 2666 19-19-19-43, XMP 3600 18-22-22-42 1.35 V.

@@ -136,6 +136,8 @@ pub struct Snapshot {
     pub ring0: String,
     /// "ready" / "not_installed" / "need_admin" / "stopped" / "old_version" / "disabled" / "suspended" / "error"
     pub ring0_state: String,
+    /// Windows' performance counters give nothing (damaged or disabled): most readings are missing
+    pub no_counters: bool,
     /// why motherboard fan speeds are missing ("" when shown or not tried)
     pub fans_note: String,
     /// NVML refused the old driver's copy after a driver swap: NVIDIA cards show only Windows'
@@ -447,6 +449,25 @@ pub fn memory_now() -> Option<(u64, u64)> {
     let total = st.ullTotalPhys;
     let in_use = total.saturating_sub(q.value("avail")? as u64).saturating_sub(q.value("modified")? as u64);
     (total > 0).then_some((in_use, total))
+}
+
+/// Whole-machine CPU busy share since the previous call (GetSystemTimes; kernel time includes idle).
+/// Works without Windows' performance counters.
+#[derive(Default)]
+pub(crate) struct CpuLoad(Option<(u64, u64)>);
+
+impl CpuLoad {
+    pub(crate) fn next(&mut self) -> Option<f64> {
+        use windows::Win32::Foundation::FILETIME;
+        let ticks = |t: FILETIME| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64;
+        let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
+        unsafe { windows::Win32::System::Threading::GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.ok()?;
+        let (idle, total) = (ticks(idle), ticks(kernel) + ticks(user));
+        let prev = self.0.replace((idle, total));
+        let (i0, t0) = prev?;
+        let dt = total.saturating_sub(t0);
+        (dt > 0).then(|| (1.0 - idle.saturating_sub(i0) as f64 / dt as f64).clamp(0.0, 1.0) * 100.0)
+    }
 }
 
 pub fn latest() -> Option<Snapshot> {
@@ -942,6 +963,9 @@ struct Sampler {
     disk_models: HashMap<i64, String>,
     disk_temps: HashMap<i64, Option<i64>>,
     adapters: Vec<(String, String, bool)>, // (luid key, name, npu)
+    /// how the counters' adapters differed from `adapters` when it was read, and when that was
+    adapters_diff: Option<(Vec<String>, Vec<String>)>,
+    adapters_at: Instant,
     tick: u64,
     start: Instant,
     last_engines: Vec<GpuEngines>,
@@ -955,6 +979,8 @@ struct Sampler {
     tz_live: std::collections::HashSet<String>,
     /// a laptop or tablet (long-term battery)
     battery: bool,
+    cpu_load: CpuLoad,
+    no_counters_logged: bool,
     /// battery driver readings (battery.rs), refreshed every other second
     last_batteries: Vec<crate::battery::Battery>,
     /// the graphics energy counter has moved: integrated graphics switched off in the BIOS keep it at 0
@@ -1048,6 +1074,19 @@ fn adapters() -> Vec<(String, String, bool)> {
         }
     }
     out
+}
+
+/// How soon the adapter list may be read again.
+const ADAPTERS_AGAIN: Duration = Duration::from_secs(5);
+
+/// The adapters of `list` that Windows' GPU counters don't have, and the counters' that `list`
+/// doesn't. Some difference is normal (the software renderer is never listed); a change of it means
+/// that an adapter came, went or got a new LUID.
+fn adapter_diff(list: &[(String, String, bool)], present: &std::collections::BTreeSet<&str>) -> (Vec<String>, Vec<String>) {
+    let mut gone: Vec<String> = list.iter().filter(|a| !present.contains(a.0.as_str())).map(|a| a.0.clone()).collect();
+    gone.sort();
+    let new = present.iter().filter(|p| !list.iter().any(|a| a.0 == **p)).map(|p| p.to_string()).collect();
+    (gone, new)
 }
 
 /// Only the engines people recognise; the rest (security, JPEG, optical flow …) are left out.
@@ -1200,6 +1239,8 @@ impl Sampler {
             disk_models,
             disk_temps: HashMap::new(),
             adapters: adapters(),
+            adapters_diff: None,
+            adapters_at: Instant::now(),
             tick: 0,
             start: Instant::now(),
             last_engines: vec![],
@@ -1209,6 +1250,8 @@ impl Sampler {
             last_laptop_fans: vec![],
             tz_live: Default::default(),
             battery: crate::hw::has_battery(),
+            cpu_load: CpuLoad::default(),
+            no_counters_logged: false,
             last_batteries: vec![],
             gt_seen: false,
         }
@@ -1349,6 +1392,10 @@ impl Sampler {
         let Some(q) = self.q.take() else { return snap };
         q.collect();
         let v = |k: &str| q.value(k).unwrap_or(0.0);
+        // for `push`, which leaves out what isn't a number: a counter that gave nothing (damaged or
+        // disabled performance counters) is no reading, not 0
+        let x = |k: &str| q.value(k).unwrap_or(f64::NAN);
+        let share = |x: Option<f64>| x.map_or(f64::NAN, |x| x.min(100.0));
 
         // ---- logical processors
         let arr = |k: &str| -> HashMap<u32, f64> {
@@ -1361,7 +1408,7 @@ impl Sampler {
                 })
                 .collect()
         };
-        let total = |k: &str| q.array(k).into_iter().find(|(n, _)| n == "_Total").map(|x| x.1).unwrap_or(0.0);
+        let total = |k: &str| q.array(k).into_iter().find(|(n, _)| n == "_Total").map(|x| x.1);
         let q_has_util = q.array("lp_util").iter().any(|(n, _)| n == "_Total"); // Windows 8 and later
         let (t, pr, us, it, dp, pk, ir) = (arr("lp_time"), arr("lp_priv"), arr("lp_user"), arr("lp_int"), arr("lp_dpc"), arr("lp_park"), arr("lp_intr"));
         let clocks = self.clocks.lock().map(|c| c.clone()).unwrap_or_default();
@@ -1512,11 +1559,18 @@ impl Sampler {
             }
         }
         self.emi_readings(&mut r, &mut snap, &q.array("emi"), cpu_now.as_ref().is_some_and(|c| c.package_power.is_some()));
-        self.push(&mut r, "cpu_total", g, &tr!("总占用"), "%", total("lp_time").min(100.0), "");
+        // without the counter: Windows' own idle time (GetSystemTimes), which works regardless
+        let idle_cpu = self.cpu_load.next();
+        self.push(&mut r, "cpu_total", g, &tr!("总占用"), "%", share(total("lp_time").or(idle_cpu)), "");
+        // the first sample has no rates yet
+        snap.no_counters = self.tick > 2 && total("lp_time").is_none() && q.value("avail").is_none();
+        if snap.no_counters && !std::mem::replace(&mut self.no_counters_logged, true) {
+            util::log("performance counters: no processor and memory readings from Windows (PDH)");
+        }
         // What Task Manager shows (since Windows 8): busy time scaled by the actual clock against the
         // base clock, capped at 100. HWiNFO calls it "Total CPU Utility".
         if q_has_util {
-            self.push(&mut r, "cpu_util", g, &tr!("总占用（任务管理器口径）"), "%", total("lp_util").min(100.0),
+            self.push(&mut r, "cpu_util", g, &tr!("总占用（任务管理器口径）"), "%", share(total("lp_util")),
                 &tr!("任务管理器显示的是这个数：按 CPU 实际频率折算，睿频时比上一行高，降频时低"));
         }
         // HWiNFO's "effective clock": the cycles a logical processor ran in one second, sleep counted as
@@ -1546,10 +1600,10 @@ impl Sampler {
                 }
             }
         }
-        self.push(&mut r, "cpu_kernel", g, &tr!("内核态（系统和驱动）"), "%", total("lp_priv").min(100.0), "");
-        self.push(&mut r, "cpu_user", g, &tr!("用户态（程序）"), "%", total("lp_user").min(100.0), "");
-        self.push(&mut r, "cpu_int", g, &tr!("硬件中断"), "%", total("lp_int"), "");
-        self.push(&mut r, "cpu_dpc", g, &tr!("延迟过程调用 (DPC)"), "%", total("lp_dpc"), "");
+        self.push(&mut r, "cpu_kernel", g, &tr!("内核态（系统和驱动）"), "%", share(total("lp_priv")), "");
+        self.push(&mut r, "cpu_user", g, &tr!("用户态（程序）"), "%", share(total("lp_user")), "");
+        self.push(&mut r, "cpu_int", g, &tr!("硬件中断"), "%", total("lp_int").unwrap_or(f64::NAN), "");
+        self.push(&mut r, "cpu_dpc", g, &tr!("延迟过程调用 (DPC)"), "%", total("lp_dpc").unwrap_or(f64::NAN), "");
         let hybrid = self.lps.iter().any(|l| l.kind == "E");
         for (kind, label_max, label_avg) in [
             ("P", tr!("性能核实测频率（最高）"), tr!("性能核实测频率（平均）")),
@@ -1569,7 +1623,9 @@ impl Sampler {
                 self.push(&mut r, &format!("clk{kind}_avg"), g, &label_avg, "MHz", avg, "");
             }
         }
-        self.push(&mut r, "parked", g, &tr!("休眠中的逻辑处理器 (Parked)"), "", snap.lps.iter().filter(|l| l.parked).count() as f64, "");
+        // the averages below are made of the per-processor rows, whose missing counters read 0
+        let (loads, parks) = (if t.is_empty() { f64::NAN } else { 1.0 }, if pk.is_empty() { f64::NAN } else { 1.0 });
+        self.push(&mut r, "parked", g, &tr!("休眠中的逻辑处理器 (Parked)"), "", parks * snap.lps.iter().filter(|l| l.parked).count() as f64, "");
         // hybrid Intel: the load of each core type, like the CCD pair below. Windows puts the window in
         // front on the P-cores; a game that runs slowly with its P-core load low and the E-core load
         // high was moved onto the E-cores (a window in the background, a power plan or a tool's
@@ -1582,11 +1638,11 @@ impl Sampler {
                 }
                 let load = rows.iter().map(|l| l.usage).sum::<f64>() / rows.len() as f64;
                 let k = kind.to_lowercase();
-                self.push(&mut r, &format!("{k}core_load"), g, &label, "%", load, &tr!("{n} 个逻辑处理器的平均占用", n = rows.len()));
-                self.push(&mut r, &format!("{k}core_parked"), g, &label_parked, "", rows.iter().filter(|l| l.parked).count() as f64, "");
+                self.push(&mut r, &format!("{k}core_load"), g, &label, "%", loads * load, &tr!("{n} 个逻辑处理器的平均占用", n = rows.len()));
+                self.push(&mut r, &format!("{k}core_parked"), g, &label_parked, "", parks * rows.iter().filter(|l| l.parked).count() as f64, "");
             }
         }
-        // one row pair per CCD (L3 domain): on a split-cache X3D this shows whether a game runs on
+        // one row pair per CCD or CCX (L3 domain): on a split-cache X3D this shows whether a game runs on
         // the cache CCD while the other one is parked
         if self.l3.len() > 1 {
             let l3 = std::mem::take(&mut self.l3);
@@ -1597,32 +1653,38 @@ impl Sampler {
                 }
                 let n = i + 1;
                 let load = rows.iter().map(|l| l.usage).sum::<f64>() / rows.len() as f64;
-                let label = if d.vcache { tr!("CCD {n}（3D 缓存）负载", n) } else { tr!("CCD {n} 负载", n) };
-                self.push(&mut r, &format!("ccd{i}_load"), g, &label, "%", load, &tr!("核心 {cores}", cores = d.cores_text));
-                self.push(&mut r, &format!("ccd{i}_parked"), g, &tr!("CCD {n} 休眠的逻辑处理器", n), "", rows.iter().filter(|l| l.parked).count() as f64, "");
+                let label = if d.ccx { tr!("CCX {n} 负载", n) } else if d.vcache { tr!("CCD {n}（3D 缓存）负载", n) } else { tr!("CCD {n} 负载", n) };
+                let parked = if d.ccx { tr!("CCX {n} 休眠的逻辑处理器", n) } else { tr!("CCD {n} 休眠的逻辑处理器", n) };
+                self.push(&mut r, &format!("ccd{i}_load"), g, &label, "%", loads * load, &tr!("核心 {cores}", cores = d.cores_text));
+                self.push(&mut r, &format!("ccd{i}_parked"), g, &parked, "", parks * rows.iter().filter(|l| l.parked).count() as f64, "");
             }
             self.l3 = l3;
         }
-        self.push(&mut r, "intr", g, &tr!("中断次数"), "/s", total("lp_intr"), "");
-        self.push(&mut r, "ctx", g, &tr!("线程切换"), "/s", v("ctx"), "");
-        self.push(&mut r, "calls", g, &tr!("系统调用"), "/s", v("calls"), "");
-        self.push(&mut r, "queue", g, &tr!("排队等 CPU 的线程"), "", v("queue"), "");
+        self.push(&mut r, "intr", g, &tr!("中断次数"), "/s", total("lp_intr").unwrap_or(f64::NAN), "");
+        self.push(&mut r, "ctx", g, &tr!("线程切换"), "/s", x("ctx"), "");
+        self.push(&mut r, "calls", g, &tr!("系统调用"), "/s", x("calls"), "");
+        self.push(&mut r, "queue", g, &tr!("排队等 CPU 的线程"), "", x("queue"), "");
 
         // ---- memory
-        let total_mem = {
+        let st = {
             use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
             let mut st = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-            if unsafe { GlobalMemoryStatusEx(&mut st) }.is_ok() { st.ullTotalPhys } else { 0 }
+            if unsafe { GlobalMemoryStatusEx(&mut st) }.is_err() {
+                st = MEMORYSTATUSEX::default();
+            }
+            st
         };
+        let total_mem = st.ullTotalPhys;
         let standby = (v("sb1") + v("sb2") + v("sb3")) as u64;
         snap.mem = MemBreak {
             total: total_mem,
-            in_use: total_mem.saturating_sub(v("avail") as u64).saturating_sub(v("modified") as u64),
+            in_use: total_mem.saturating_sub(q.value("avail").map_or(st.ullAvailPhys, |a| a as u64)).saturating_sub(v("modified") as u64),
             modified: v("modified") as u64,
             standby,
-            free: v("freez") as u64,
-            commit: v("commit") as u64,
-            commit_limit: v("limit") as u64,
+            // without the breakdown: all that is available, as one figure
+            free: if q.value("avail").is_none() { st.ullAvailPhys } else { v("freez") as u64 },
+            commit: q.value("commit").map_or(st.ullTotalPageFile.saturating_sub(st.ullAvailPageFile), |c| c as u64),
+            commit_limit: q.value("limit").map_or(st.ullTotalPageFile, |c| c as u64),
             cache: v("cache") as u64,
             paged_pool: v("pp") as u64,
             nonpaged_pool: v("npp") as u64,
@@ -1631,11 +1693,13 @@ impl Sampler {
         let g = &tr!("内存");
         // in use as Task Manager counts it: modified pages waiting to be written out are neither in use
         // nor available (`memory_now`)
-        self.push(&mut r, "mem_used", g, &tr!("已用"), "GB", gbf(snap.mem.in_use as f64), "");
-        self.push(&mut r, "mem_commit", g, &tr!("已提交（含页面文件）"), "GB", gbf(v("commit")), "");
-        self.push(&mut r, "mem_standby", g, &tr!("备用（缓存，随时可让出）"), "GB", gbf(standby as f64), "");
-        self.push(&mut r, "faults", g, &tr!("页面错误"), "/s", v("faults"), "");
-        self.push(&mut r, "pages", g, &tr!("硬盘换页"), "/s", v("pages"), &tr!("数值长期很高说明内存不够用"));
+        if total_mem > 0 {
+            self.push(&mut r, "mem_used", g, &tr!("已用"), "GB", gbf(snap.mem.in_use as f64), "");
+            self.push(&mut r, "mem_commit", g, &tr!("已提交（含页面文件）"), "GB", gbf(snap.mem.commit as f64), "");
+        }
+        self.push(&mut r, "mem_standby", g, &tr!("备用（缓存，随时可让出）"), "GB", gbf(x("sb1") + x("sb2") + x("sb3")), "");
+        self.push(&mut r, "faults", g, &tr!("页面错误"), "/s", x("faults"), "");
+        self.push(&mut r, "pages", g, &tr!("硬盘换页"), "/s", x("pages"), &tr!("数值长期很高说明内存不够用"));
 
         // ---- graphics
         let skip_gpu = light && self.battery;
@@ -1774,9 +1838,26 @@ impl Sampler {
                         Some((l[a + 5..b].to_string(), x))
                     })
                     .collect();
+                // a graphics driver install (or a card switched off and on) gives the adapter a new
+                // LUID: with the list from the start its load read 0 % until RigWise was reopened
+                let present: std::collections::BTreeSet<&str> = by.keys().chain(ded.keys()).map(String::as_str).collect();
+                let mut diff = adapter_diff(&self.adapters, &present);
+                let changed = self.adapters_diff.as_ref().is_some_and(|d| *d != diff);
+                if changed && self.adapters_at.elapsed() >= ADAPTERS_AGAIN {
+                    self.adapters = adapters();
+                    self.adapters_at = Instant::now();
+                    diff = adapter_diff(&self.adapters, &present);
+                    self.adapters_diff = None;
+                }
+                // still the old list: what is gone from the counters has no reading, not 0 %
+                let gone: Vec<String> = if self.adapters_diff.as_ref().is_some_and(|d| *d != diff) { diff.0.clone() } else { vec![] };
+                if self.adapters_diff.is_none() && !present.is_empty() {
+                    self.adapters_diff = Some(diff);
+                }
                 self.last_engines = self
                     .adapters
                     .iter()
+                    .filter(|(key, ..)| !gone.contains(key))
                     .map(|(key, name, npu)| {
                         let m = by.get(key).cloned().unwrap_or_default();
                         let mut engines: Vec<(String, f64)> = m.iter().filter_map(|(t, x)| Some((engine_name(t)?, x.min(100.0)))).collect();
@@ -2374,6 +2455,32 @@ mod tests {
         assert!(super::same_gpu("AMD Radeon(TM) 780M Graphics", "AMD Radeon 780M Graphics"));
         assert!(super::same_gpu("AMD Radeon RX 9070 XT", "amd radeon  RX 9070 XT"));
         assert!(!super::same_gpu("AMD Radeon RX 9070 XT", "AMD Radeon RX 9070"));
+    }
+
+    #[test]
+    fn a_new_adapter_luid_is_noticed() {
+        let a = |k: &str| (k.to_string(), "card".to_string(), false);
+        let set = |v: &[&'static str]| v.iter().copied().collect::<std::collections::BTreeSet<&str>>();
+        // "sw" is the software renderer: never in the list, no reason to read it again
+        let start = super::adapter_diff(&[a("old"), a("igpu")], &set(&["old", "igpu", "sw"]));
+        assert_eq!(start, (vec![], vec!["sw".to_string()]));
+        // the driver was replaced: the card is back under another LUID
+        let swapped = super::adapter_diff(&[a("old"), a("igpu")], &set(&["new", "igpu", "sw"]));
+        assert_eq!(swapped, (vec!["old".to_string()], vec!["new".to_string(), "sw".to_string()]));
+        assert_ne!(start, swapped);
+        assert_eq!(super::adapter_diff(&[a("new"), a("igpu")], &set(&["new", "igpu", "sw"])), start);
+    }
+
+    /// The CPU load that is left when the performance counters are broken.
+    #[test]
+    fn cpu_load_without_counters() {
+        let mut c = super::CpuLoad::default();
+        assert_eq!(c.next(), None); // needs two readings
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        while std::time::Instant::now() < end {
+            std::hint::spin_loop();
+        }
+        assert!(c.next().is_none_or(|x| x > 0.0 && x <= 100.0));
     }
 
     #[test]
