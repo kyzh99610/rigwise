@@ -149,7 +149,8 @@ pub struct Leftover {
     /// Program Files or %LOCALAPPDATA%: Downloads, the desktop, C:\Tools), "beside" (found only
     /// through a folder beside the program's that carries its name, which may be another
     /// program's), "shared" (part of a Windows or shared key), "maker" (a driver from the program's
-    /// folder that another company made), ""
+    /// folder that another company made), "sibling" (one of the program's own maker, whose other
+    /// programs may use it too), ""
     pub why: String,
     /// needs administrator rights: HKLM, services, files outside the user's profile, tasks the user can't change
     pub admin: bool,
@@ -423,8 +424,8 @@ struct Place {
 /// Why an item isn't ticked, from best to worst: 0 the program's own folder in a usual place,
 /// 1 its own folder somewhere else ("odd"), 2 only a folder beside it that carries its name
 /// ("beside"), 3 a part of a Windows or shared key ("shared"), 4 another company's driver
-/// ("maker"). Only 0 is ticked.
-const WHY: [&str; 5] = ["", "odd", "beside", "shared", "maker"];
+/// ("maker"), 5 a driver the maker's other programs may use too ("sibling"). Only 0 is ticked.
+const WHY: [&str; 6] = ["", "odd", "beside", "shared", "maker", "sibling"];
 
 fn lvl_of(why: &str) -> u8 {
     WHY.iter().position(|w| *w == why).unwrap_or(2) as u8
@@ -1448,7 +1449,7 @@ impl<'a> Finder<'a> {
             let Some(h) = canon(&p.from).and_then(|d| self.at(norm(&d))) else { continue };
             let u = driver_use(&p);
             if may_go(&p, &u) {
-                let lvl = if h.lvl == 0 && !same_maker(&p.provider, r, inst) { lvl_of("maker") } else { h.lvl };
+                let lvl = if h.lvl == 0 { lvl_of(driver_why(&p.provider, r, inst)) } else { h.lvl };
                 let shown = driver_shown(&p, &u);
                 self.push("driver", "driver", p.inf, None, shown, true, lvl);
             }
@@ -1602,12 +1603,22 @@ fn driver_shown(p: &Package, u: &DriverUse) -> String {
     if names.is_empty() { p.name.clone() } else { format!("{} ({})", names.join(", "), p.name) }
 }
 
-/// The driver's maker is the removed program's ("Voicemod S.L." and "Voicemod Inc., Sucursal en
-/// España"), by the first word, and no installed program may be the same maker's.
-fn same_maker(provider: &str, r: &Removed, inst: &Installed) -> bool {
+/// Why a driver from the program's own folder isn't ticked (`WHY`). "maker": another company made
+/// it, by the first word ("Voicemod S.L." is the maker of "Voicemod Inc., Sucursal en España"'s).
+/// "sibling": the program's maker did, but it has another program installed, or is one that ships
+/// many (`SHARED_KEYS`), so something else may use the driver. "": the program's own, ticked. The
+/// first two were one, and the card called the driver of ASUS's noise cancelation "made by another
+/// company", because more of ASUS's programs are installed (13900KS, 2026-12-23).
+fn driver_why(provider: &str, r: &Removed, inst: &Installed) -> &'static str {
     let first = |s: &str| s.split_whitespace().next().unwrap_or("").trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
     let v = first(provider);
-    is_publisher_folder(&v, &v) && (v == first(&r.publisher) || v == first(&r.name)) && !inst.taken(&v)
+    if v.is_empty() || (v != first(&r.publisher) && v != first(&r.name)) {
+        "maker"
+    } else if !is_publisher_folder(&v, &v) || inst.taken(&v) {
+        "sibling"
+    } else {
+        ""
+    }
 }
 
 /// Run pnputil; Ok(true) when the change is complete only after a restart.
@@ -3027,19 +3038,31 @@ mod tests {
         assert_eq!(remove_driver("oem99999.inf"), Err(tr!("现在有别的设备在用这个驱动，没有删除")));
     }
 
-    /// Ticked only when the maker is the program's and no installed program may be the maker's too.
+    /// Ticked only when the maker is the program's and no installed program may be the maker's too;
+    /// "made by another company" is said only when that is so.
     #[test]
     fn another_makers_driver_is_not_ticked() {
         let r = Removed { name: "Voicemod".into(), publisher: "Voicemod Inc., Sucursal en España".into(), scope: "machine".into(), ..Default::default() };
         let none = Installed::default();
-        assert!(same_maker("Voicemod S.L.", &r, &none));
+        assert_eq!(driver_why("Voicemod S.L.", &r, &none), "");
         let updater = Removed { name: "CCleaner 7".into(), publisher: "Piriform Software Ltd".into(), ..r.clone() };
         for other in ["Advanced Micro Devices, Inc.", "Voicemod S.L.", "", "  "] {
-            assert!(!same_maker(other, &updater, &none), "{other}");
+            assert_eq!(driver_why(other, &updater, &none), "maker", "{other}");
         }
-        let sibling = Installed { publishers: ["voicemod inc.".to_string()].into(), ..Default::default() };
-        assert!(!same_maker("Voicemod S.L.", &r, &sibling));
-        assert_eq!(WHY[lvl_of("maker") as usize], "maker");
+        let another = Installed { publishers: ["voicemod inc.".to_string()].into(), ..Default::default() };
+        assert_eq!(driver_why("Voicemod S.L.", &r, &another), "sibling");
+        // as on the 13900KS: the program and its driver are ASUS's, and so are more programs there
+        let asus = Removed { name: "Two-Way AI Noise Cancelation".into(), publisher: "ASUSTek Computer Inc.".into(), ..r.clone() };
+        let crate_too = Installed { publishers: ["asustek computer inc.".to_string()].into(), ..Default::default() };
+        assert_eq!(driver_why("ASUSTek Computer Inc.", &asus, &crate_too), "sibling");
+        assert_eq!(driver_why("ASUSTek Computer Inc.", &asus, &none), "");
+        assert_eq!(driver_why("Realtek Semiconductor Corp.", &asus, &crate_too), "maker");
+        // a maker that ships many programs
+        let ghub = Removed { name: "Logitech G HUB".into(), publisher: "Logitech".into(), ..r.clone() };
+        assert_eq!(driver_why("Logitech", &ghub, &none), "sibling");
+        for (n, w) in WHY.iter().enumerate() {
+            assert_eq!(lvl_of(w) as usize, n);
+        }
     }
 
     /// The driver's source folder is compared like every other path.

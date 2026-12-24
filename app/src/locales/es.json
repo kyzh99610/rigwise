@@ -4488,5 +4488,7 @@
   "发行商是别家": "de otro fabricante",
   "驱动要等重启电脑后才会完全删掉。": "El controlador solo se elimina por completo tras reiniciar el PC.",
   "只有软件做出来的虚拟设备（比如虚拟声卡、虚拟网卡）在用它，没有真正的硬件在用。": "Solo lo usan dispositivos virtuales creados por software (como una tarjeta de sonido o de red virtual), ningún hardware real.",
-  "驱动程序": "Controladores"
+  "驱动程序": "Controladores",
+  "可能有别的软件在用": "puede que lo usen otros programas",
+  "它和这个软件是同一家公司做的，但这家公司的其他软件也可能在用它，所以默认不勾。": "Es del mismo fabricante que este programa, pero puede que otros programas de ese fabricante también lo usen, por eso no se marca por defecto."
 }

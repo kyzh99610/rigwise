@@ -1141,7 +1141,7 @@ async fn clean_leftovers(app: AppHandle, state: State<'_, AppState>, key: String
         let rep = Reporter::new(&app, "leftovers");
         let mut rp_msg = String::new();
         let mut confirm: Option<String> = None;
-        // asked by `clean` only when what is still found includes registry items, tasks or services
+        // asked by `clean` only when what is still found includes registry items, tasks, services or drivers
         let res = leftovers::clean(&key, &ids, &rep, &mut || {
             if !s.restore_point || skip_restore_point {
                 return true;

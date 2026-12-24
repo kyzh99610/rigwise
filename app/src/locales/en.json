@@ -4488,5 +4488,7 @@
   "发行商是别家": "made by another company",
   "驱动要等重启电脑后才会完全删掉。": "The driver is fully removed only after the PC restarts.",
   "只有软件做出来的虚拟设备（比如虚拟声卡、虚拟网卡）在用它，没有真正的硬件在用。": "Only virtual devices made by software (such as a virtual sound card or network adapter) use it, no real hardware.",
-  "驱动程序": "Drivers"
+  "驱动程序": "Drivers",
+  "可能有别的软件在用": "other programs may use it",
+  "它和这个软件是同一家公司做的，但这家公司的其他软件也可能在用它，所以默认不勾。": "It comes from the same company as this program, but that company's other programs may use it too, so it isn't ticked by default."
 }

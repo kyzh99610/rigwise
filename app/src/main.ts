@@ -119,7 +119,7 @@ type Backup = { name: string; created: string; count: number; path: string };
 type Leftover = {
   id: string; kind: "folder" | "shortcut" | "task" | "service" | "driver" | "key" | "value";
   group: "folder" | "shortcut" | "task" | "service" | "driver" | "startup" | "assoc" | "com" | "settings";
-  path: string; value: string | null; target: string; size: number; files: number; default_on: boolean; why: "" | "odd" | "beside" | "shared" | "maker"; admin: boolean;
+  path: string; value: string | null; target: string; size: number; files: number; default_on: boolean; why: "" | "odd" | "beside" | "shared" | "maker" | "sibling"; admin: boolean;
 };
 type LeftoverSet = { key: string; name: string; when: string; items: Leftover[]; cleaned: number };
 type LeftoverResult = { done: number; failed: number; recycled: number; reboot: boolean; backup: string; messages: string[]; left: number };
@@ -1941,6 +1941,8 @@ async function cleanLeftovers(key: string) {
     const norm = (p: string) => p.replace(/[\\/]+$/, "").toLowerCase();
     const gone = picked.filter((i) => i.kind === "folder" && S.leftStatus[i.id]?.stage === "done").map((i) => norm(i.path));
     S.uninstLeft = S.uninstLeft.filter((l) => !gone.includes(norm(l.dir)));
+    // a driver that goes at the restart: the banner on every page says so at once
+    if (out.result.reboot) void refreshReboot();
   }
   S.leftStatus = {};
   void scanLeftovers(true);
@@ -3013,7 +3015,9 @@ function leftLine(i: Leftover) {
           ? ` <span class="tag" title="${esc(t("这个软件装在下载、桌面这类不常见的地方，那个文件夹里可能还有别的东西，所以它和指向它的项默认都不勾。"))}">${esc(t("不在常见的软件文件夹里"))}</span>`
           : i.why === "maker"
             ? ` <span class="tag" title="${esc(t("它是从这个软件的文件夹装的，但发行商是别家：可能别的软件也在用（驱动更新类的软件会这样），所以默认不勾。"))}">${esc(t("发行商是别家"))}</span>`
-            : "";
+            : i.why === "sibling"
+              ? ` <span class="tag" title="${esc(t("它和这个软件是同一家公司做的，但这家公司的其他软件也可能在用它，所以默认不勾。"))}">${esc(t("可能有别的软件在用"))}</span>`
+              : "";
   return `<div class="mono small" style="word-break:break-all">${esc(where)}${esc(size)}${why}${i.admin ? ` <span class="tag">${esc(t("要管理员权限"))}</span>` : ""}${st ? ` ${statusHtml(st)}` : ""}</div>`;
 }
 

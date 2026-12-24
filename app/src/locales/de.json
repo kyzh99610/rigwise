@@ -4488,5 +4488,7 @@
   "发行商是别家": "von einem anderen Hersteller",
   "驱动要等重启电脑后才会完全删掉。": "Der Treiber ist erst nach einem Neustart des PCs vollständig entfernt.",
   "只有软件做出来的虚拟设备（比如虚拟声卡、虚拟网卡）在用它，没有真正的硬件在用。": "Nur von Software erzeugte virtuelle Geräte (etwa eine virtuelle Soundkarte oder ein virtueller Netzwerkadapter) verwenden ihn, keine echte Hardware.",
-  "驱动程序": "Treiber"
+  "驱动程序": "Treiber",
+  "可能有别的软件在用": "evtl. auch von anderen Programmen verwendet",
+  "它和这个软件是同一家公司做的，但这家公司的其他软件也可能在用它，所以默认不勾。": "Er stammt vom selben Hersteller wie dieses Programm. Andere Programme dieses Herstellers können ihn aber auch verwenden, deshalb ist er standardmäßig nicht angehakt."
 }

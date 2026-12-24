@@ -4488,5 +4488,7 @@
   "发行商是别家": "d'un autre éditeur",
   "驱动要等重启电脑后才会完全删掉。": "Le pilote ne sera complètement supprimé qu'après le redémarrage du PC.",
   "只有软件做出来的虚拟设备（比如虚拟声卡、虚拟网卡）在用它，没有真正的硬件在用。": "Seuls des périphériques virtuels créés par des logiciels (carte son ou carte réseau virtuelle, par exemple) l'utilisent, aucun matériel réel.",
-  "驱动程序": "Pilotes"
+  "驱动程序": "Pilotes",
+  "可能有别的软件在用": "peut-être utilisé par d'autres programmes",
+  "它和这个软件是同一家公司做的，但这家公司的其他软件也可能在用它，所以默认不勾。": "Il vient du même éditeur que ce programme, mais d'autres programmes de cet éditeur peuvent aussi l'utiliser ; il n'est donc pas coché par défaut."
 }
