@@ -495,13 +495,51 @@ fn proxy_restore_command(proxy: &str, bypass: &str) -> String {
 /// arrives: then the same server is asked over plain HTTP. Its date is only compared, never trusted,
 /// and it counts only when it explains the failure; otherwise the HTTPS error stands.
 fn clock_skew() -> Result<i64, String> {
-    match server_skew(&drivers::http()?, "https://www.microsoft.com/") {
+    match server_skew(&drivers::http()?, MICROSOFT) {
         Ok(s) => Ok(s),
         Err(e) => {
             // no redirect followed: it would lead to HTTPS again
             let plain = reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()).build().map_err(|e| e.to_string());
             plain.and_then(|c| server_skew(&c, "http://www.microsoft.com/")).ok().filter(|s| s.abs() > CLOCK_OFF).ok_or(e)
         }
+    }
+}
+
+const MICROSOFT: &str = "https://www.microsoft.com/";
+
+/// How often the health check connects. One try says little about a line that loses packets: the
+/// 9800X3D + 9070 XT's page said "能连上微软服务器" while most connections there failed (2026-12-23).
+const CONNECTIONS: usize = 5;
+
+/// `CONNECTIONS` connections to Microsoft's web server, each a new one, half a second apart: how
+/// many got an answer, and how far off the clock is (or why nothing answered).
+fn connection() -> (usize, Result<i64, String>) {
+    let tries: Vec<_> = (0..CONNECTIONS)
+        .map(|i| {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(500 * i as u64));
+                server_skew(&drivers::http()?, MICROSOFT)
+            })
+        })
+        .collect();
+    let got: Vec<i64> = tries.into_iter().filter_map(|t| t.join().ok()?.ok()).collect();
+    // none: once more, also over plain HTTP, in case the clock is what makes HTTPS fail
+    (got.len(), got.first().copied().map_or_else(clock_skew, Ok))
+}
+
+/// The health check's line about the clock and the connection.
+fn connection_check(ok: usize, skew: Result<i64, String>) -> Check {
+    match skew {
+        Ok(s) if s.abs() > CLOCK_OFF => check("time", "bad", &tr!("电脑时间"), clock_text(s), "time"),
+        Ok(_) if ok < CONNECTIONS => check(
+            "time",
+            "warn",
+            &tr!("网络不稳定"),
+            tr!("连了微软服务器 {n} 次，只连上 {ok} 次。更新可能下到一半就失败：先检查网线、无线信号和路由器，都没问题就联系宽带运营商", n = CONNECTIONS, ok),
+            "network",
+        ),
+        Ok(_) => check("time", "ok", &tr!("电脑时间和网络"), tr!("连了微软服务器 {n} 次，每次都连上了；电脑时间准确", n = CONNECTIONS), ""),
+        Err(e) => check("time", "warn", &tr!("网络"), tr!("{e}。检查网络、代理或防火墙", e), "network"),
     }
 }
 
@@ -624,11 +662,8 @@ pub fn health() -> Vec<Check> {
         None => v.push(check("proxy", "ok", &tr!("系统 WinHTTP 代理"), tr!("直连，没有设置代理"), "")),
     }
     // clock + network
-    match clock_skew() {
-        Ok(s) if s.abs() > CLOCK_OFF => v.push(check("time", "bad", &tr!("电脑时间"), clock_text(s), "time")),
-        Ok(_) => v.push(check("time", "ok", &tr!("电脑时间和网络"), tr!("能连上微软服务器，电脑时间准确"), "")),
-        Err(e) => v.push(check("time", "warn", &tr!("网络"), tr!("{e}。检查网络、代理或防火墙", e), "network")),
-    }
+    let (ok, skew) = connection();
+    v.push(connection_check(ok, skew));
     // download cache size
     let sd = PathBuf::from(util::windir()).join("SoftwareDistribution").join("Download");
     let (bytes, files) = util::dir_size(&sd);
@@ -637,7 +672,7 @@ pub fn health() -> Vec<Check> {
     if util::is_admin() {
         let r = repair::dism("check", &Reporter::silent("wuhealth"));
         let (lvl, fix) = match r.found.as_str() {
-            "none" if r.ok => ("ok", ""),
+            "none" if r.ok => ("ok", "dism_scan"),
             "repairable" => ("bad", "dism"),
             "unfixable" => ("bad", "recovery"),
             _ => ("warn", "dism"),
@@ -1055,10 +1090,7 @@ pub fn catalog_install(kb: &str, wu_title: &str, s: &Settings, rep: &Reporter) -
         reboot: false,
         message: String::new(),
         checks: vec![],
-        action: None,
-        blockers: vec![],
-        opened: vec![],
-        cancelled: false,
+        ..Default::default()
     };
     let fail = |r: &mut ItemResult, msg: String| {
         rep.send(&r.id, "error", &msg);
@@ -1327,10 +1359,7 @@ pub fn fix_update(kb: &str, title: &str, code: u32, s: &Settings, rep: &Reporter
         reboot: false,
         message: String::new(),
         checks: vec![tr!("ℹ 错误 {code}：{meaning}", code = e.code, meaning = e.meaning)],
-        action: None,
-        blockers: vec![],
-        opened: vec![],
-        cancelled: false,
+        ..Default::default()
     };
     let done = |r: &mut ItemResult, msg: String, ok: bool| {
         rep.send(&r.id, if ok { "done" } else { "error" }, &msg);
@@ -1469,6 +1498,15 @@ mod tests {
     #[test]
     fn clock_off_by_years_is_told_in_days() {
         assert!(clock_text(-600).contains("10") && clock_text(600).contains("10"));
+        // how many of the connections worked is said; a wrong clock is the bigger news
+        let line = |ok: usize, skew: Result<i64, String>| {
+            let c = connection_check(ok, skew);
+            (c.level, c.fix, c.detail)
+        };
+        assert_eq!(line(5, Ok(2)).0, "ok");
+        let shaky = line(2, Ok(2));
+        assert!(shaky.0 == "warn" && shaky.1 == "network" && shaky.2.contains('5') && shaky.2.contains('2'), "{shaky:?}");
+        assert_eq!((line(0, Err("x".into())).0, line(1, Ok(86400 * 9)).1), ("warn".into(), "time".into()));
         assert!(clock_text(-3 * 365 * 86400).contains("1095"));
     }
 
@@ -1599,6 +1637,18 @@ mod tests {
         assert_eq!(cbs_after(&bad, "KB5137282", failed), None);
         assert!(servicing_events("").is_empty());
     }
+
+    /// Read-only: every line of the health check on this PC, and how long it takes.
+    #[test]
+    #[ignore]
+    fn live_health() {
+        let t = std::time::Instant::now();
+        for c in super::health() {
+            println!("{:<5} {} | {} | {}", c.level, c.title, c.detail, c.fix);
+        }
+        println!("{:?}", t.elapsed());
+    }
+
     /// What the Windows Update page lists as failed on this PC, and what the Setup log says about
     /// each KB (read-only). `cargo test --lib live_wu_failing -- --ignored --nocapture`
     #[test]

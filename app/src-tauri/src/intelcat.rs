@@ -101,11 +101,13 @@ pub struct Check {
     /// when Intel built the catalog ("2026-12-14"), "" if unknown
     pub data_date: String,
     pub offers: Vec<Offer>,
-    /// By name, what was compared: the devices and the installed Intel software that the catalog lists
-    /// for this Windows. Many Intel chips aren't in it, e.g. the I225-V and I226-V network ports
-    /// (its network package lists the -LM and -K models). When the catalog couldn't be read: the
-    /// PC's Intel devices, whether it lists them or not.
+    /// By name, the compared devices: those the catalog lists for this Windows. Many Intel chips
+    /// aren't in it, e.g. the I225-V and I226-V network ports (its network package lists the -LM and
+    /// -K models). When the catalog couldn't be read: the PC's Intel devices, whether it lists them
+    /// or not.
     pub devices: Vec<String>,
+    /// By name, the installed Intel software compared with it
+    pub software: Vec<String>,
     /// why the catalog could not be read ("" = it was)
     pub error: String,
 }
@@ -217,18 +219,19 @@ pub fn check(raw: &[RawDevice], build: u32) -> Check {
     let pkgs = parse_packages(&cat.software);
     let oses = parse_os(&cat.os);
     let devs = pc_devices(raw);
-    let (offers, listed) = compare(&pkgs, &oses, build, &devs, &installed_by_guid);
+    let Compared { offers, devices, software } = compare(&pkgs, &oses, build, &devs, &installed_by_guid);
     log(&format!(
-        "Intel catalog ({}, {} packages): {} device(s) checked, {} listed ({}), {} newer: {}",
+        "Intel catalog ({}, {} packages): {} device(s) checked, {} listed ({}), software ({}), {} newer: {}",
         cat.created,
         pkgs.len(),
         devs.len(),
-        listed.len(),
-        listed.join("; "),
+        devices.len(),
+        devices.join("; "),
+        software.join("; "),
         offers.len(),
         offers.iter().map(|o| format!("{} {} -> {}", o.device, o.current, o.version)).collect::<Vec<_>>().join("; ")
     ));
-    Check { data_date: cat.created, offers, devices: listed, error: String::new() }
+    Check { data_date: cat.created, offers, devices, software, error: String::new() }
 }
 
 /// The PC's Intel devices by their IDs (8086, and 8087 for Bluetooth), without those on Windows' own
@@ -316,11 +319,11 @@ fn os_ids(oses: &[OsEntry], build: u32) -> HashSet<String> {
 /// file for this Windows, and one of its components lists one of the device's IDs, is for this
 /// Windows and is newer under its version mask. A "Guid" component does the same for Intel
 /// software already installed (`sw` finds it by the GUID); it never offers software that isn't.
-/// Second: the names of everything such a component lists, newer or not (`Check.devices`).
-fn compare(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev], sw: &dyn Fn(&str) -> Option<Installed>) -> (Vec<Offer>, Vec<String>) {
+/// With the names of everything such a component lists, newer or not.
+fn compare(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev], sw: &dyn Fn(&str) -> Option<Installed>) -> Compared {
     let os = os_ids(oses, build);
     let mut best: Vec<Offer> = Vec::new();
-    let mut listed: Vec<String> = Vec::new();
+    let (mut devices, mut software) = (Vec::new(), Vec::new());
     let list = |listed: &mut Vec<String>, name: &str| {
         if !listed.iter().any(|l| l == name) {
             listed.push(name.to_string());
@@ -377,7 +380,7 @@ fn compare(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev], sw: &
                 for key in c.detection_values.iter().filter_map(|v| guid_key(v)) {
                     let Some(i) = sw(&key).filter(|i| !i.version.is_empty()) else { continue };
                     let name = if i.name.is_empty() { p.name.clone() } else { i.name };
-                    list(&mut listed, &name);
+                    list(&mut software, &name);
                     if !newer(&version, &i.version, &c.version_comparison_mask) {
                         continue;
                     }
@@ -389,7 +392,7 @@ fn compare(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev], sw: &
                 if !c.detection_values.iter().any(|v| d.ids.iter().any(|id| id_matches(&v.to_uppercase(), id))) {
                     continue;
                 }
-                list(&mut listed, &d.name);
+                list(&mut devices, &d.name);
                 if !newer_for(d, &version, &c.version_comparison_mask, &pkg_date) {
                     continue;
                 }
@@ -398,7 +401,13 @@ fn compare(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev], sw: &
             }
         }
     }
-    (best, listed)
+    Compared { offers: best, devices, software }
+}
+
+struct Compared {
+    offers: Vec<Offer>,
+    devices: Vec<String>,
+    software: Vec<String>,
 }
 
 /// A catalog GUID ("A523549E-6218-494F-AFD9-67122B3DA898", with or without braces, any case) as
@@ -578,10 +587,7 @@ fn result_for(o: &Offer) -> ItemResult {
         reboot: false,
         message: String::new(),
         checks: vec![],
-        action: None,
-        blockers: vec![],
-        opened: vec![],
-        cancelled: false,
+        ..Default::default()
     }
 }
 
@@ -922,14 +928,14 @@ mod tests {
     }
 
     fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev], sw: &dyn Fn(&str) -> Option<Installed>) -> Vec<Offer> {
-        compare(pkgs, oses, build, devs, sw).0
+        compare(pkgs, oses, build, devs, sw).offers
     }
 
     /// What the card may say it compared: listed for this Windows, newer or not.
     #[test]
     fn devices_the_catalog_lists() {
         let (pkgs, oses) = (parse_packages(PKGS), parse_os(OS));
-        let listed = |build, devs: &[PcDev]| compare(&pkgs, &oses, build, devs, &|_| None).1;
+        let listed = |build, devs: &[PcDev]| compare(&pkgs, &oses, build, devs, &|_| None).devices;
         let wifi = |v: &str| dev("Intel(R) Wi-Fi 6E AX210 160MHz", v, &[r"PCI\VEN_8086&DEV_2725&SUBSYS_00248086"]);
         let lan = dev("Intel(R) Ethernet Controller (3) I225-V", "2.1.5.15", &[r"PCI\VEN_8086&DEV_15F3&SUBSYS_87D21043&REV_03", r"PCI\VEN_8086&DEV_15F3"]);
         // the 7700X: its board's network port is the only Intel chip, and Intel doesn't list it
@@ -943,7 +949,7 @@ mod tests {
         // installed software counts as well, a current one too
         let sw = r#"[{"Id":9,"Version":"2.0","Name":"Intel tool","Components":[{"DetectionType":"Guid","DetectionValues":["A523549E-6218-494F-AFD9-67122B3DA898"]}],"Files":[{"OperatingSystems":["windows-11"]}]}]"#;
         let found = compare(&parse_packages(sw), &oses, 26300, &[], &|_| Some(Installed { name: "Killer Suite".into(), version: "2.0".into() }));
-        assert_eq!((found.0.len(), found.1), (0, vec!["Killer Suite".to_string()]));
+        assert_eq!((found.offers.len(), found.devices.len(), found.software), (0, 0, vec!["Killer Suite".to_string()]));
     }
 
     #[test]
@@ -1287,8 +1293,8 @@ mod tests {
                 }
             }
         }
-        let (offers, listed) = compare(&pkgs, &oses, build, &devs, &installed_by_guid);
-        println!("listed for this Windows: {listed:?}");
+        let Compared { offers, devices, software } = compare(&pkgs, &oses, build, &devs, &installed_by_guid);
+        println!("listed for this Windows: devices {devices:?}, software {software:?}");
         for o in offers {
             println!("OFFER {} {} -> {} ({}, {}) {}", o.device, o.current, o.version, o.package, o.date, o.url);
         }

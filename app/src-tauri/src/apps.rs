@@ -335,6 +335,10 @@ pub struct ItemResult {
     /// installer opened them by itself. The window says so and offers to close them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub opened: Vec<crate::blockers::Blocker>,
+    /// Startup items that are on since this update and weren't before (startup::switched_on); the
+    /// window names them and offers to switch them off.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub startup: Vec<crate::startup::Switched>,
     /// The user stopped it (停止) before its installer started: nothing was installed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cancelled: bool,
@@ -3222,8 +3226,9 @@ pub fn update_one(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: 
 
 /// Steps 3–5: install what `prepare` left, confirm the new version, delete the installer. The bool
 /// is true when the rest of the batch must not run (see `update_one`).
-/// `close`: the user agreed to close the installed version's running programs (关闭并更新), so its
-/// own services are stopped before the installer starts (`stop_own_services`).
+/// `close`: the user agreed to close the installed version's running programs (关闭并更新, or
+/// 关闭这些程序并重试, whose download may have given them time to come back), so they are closed
+/// right before the installer starts (`close_running`).
 pub fn install(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Reporter, p: Prepared, close: bool) -> (ItemResult, bool) {
     let mut stop_batch = false;
     let mut r = if p.finished {
@@ -3235,7 +3240,8 @@ pub fn install(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
         let (machine, user) = in_use_dirs(u, arp);
         let before = crate::blockers::own_programs(&machine, &user);
         let was_open = crate::blockers::take_closed_for_retry(&u.id);
-        let stopped = if close { stop_own_services(u, arp, &p.msix_family, rep) } else { vec![] };
+        let autostart = crate::startup::snapshot();
+        let stopped = if close { close_running(u, arp, &p.msix_family, rep) } else { vec![] };
         let mut r = install_inner(u, arp, s, rep, p, &mut stop_batch);
         r.checks.splice(0..0, stopped);
         if r.ok && r.blockers.is_empty() && !was_open {
@@ -3244,6 +3250,10 @@ pub fn install(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
                 let apps = r.opened.iter().map(|b| format!("{} / {}", b.label, b.exe)).collect::<Vec<_>>().join(", ");
                 log(&tr!("{id}：更新前没开，装完后开着：{apps}", id = u.id, apps));
             }
+        }
+        // after a timeout the installer may still be at work
+        if !stop_batch {
+            note_autostart(&mut r, &autostart);
         }
         r
     };
@@ -3260,27 +3270,164 @@ pub fn running_programs(u: &AppUpdate, arp: Option<&InstalledApp>) -> Vec<crate:
     crate::blockers::search(&machine, &user, &[])
 }
 
-/// The installed version's Windows services, stopped through the service manager (and their
-/// processes waited for) right before its installer starts, once the user agreed to close its
-/// programs (关闭并更新). An installer that removes its service itself may otherwise race the
-/// service's process: NZXT CAM 4.75.4's uninstaller, which the 4.76.9 installer runs first, deletes
-/// CAMService with `service.exe uninstall` and then moves the program folder away while the
-/// service's process is still ending; that fails (exit code 2), and every retry then stops at
-/// `service.exe uninstall`, which fails for the service that is now gone (BD790i, 2026-12-18).
-/// `install` starts the stopped services again afterwards, unless the new version's installer
-/// already did or removed them (blockers::restart_services). Programs with windows are left to the
-/// installer as before. Check lines for the result.
-fn stop_own_services(u: &AppUpdate, arp: Option<&InstalledApp>, msix_family: &str, rep: &Reporter) -> Vec<String> {
-    let services: Vec<crate::blockers::Blocker> = find_blockers(u, arp, msix_family).into_iter().filter(|b| !b.service.is_empty()).collect();
-    if services.is_empty() {
+/// Startup items the update switched on, for the result and the log.
+fn note_autostart(r: &mut ItemResult, before: &[crate::startup::Item]) {
+    r.startup = crate::startup::switched_on(before, &crate::startup::snapshot());
+    if !r.startup.is_empty() {
+        let list = r.startup.iter().map(|s| format!("{} ({}{})", s.name, s.id, if s.again { ", was off" } else { "" })).collect::<Vec<_>>().join(", ");
+        log(&tr!("{id}：更新后开机启动打开了：{list}", id = r.id, list));
+    }
+}
+
+/// The installed version's own programs and services, closed right before its installer starts,
+/// once the user agreed to it: windows are asked to close, services stopped through the service
+/// manager, and what still runs after ten seconds is ended (blockers::close). Before 2026-12-23
+/// programs with windows were left to the installer, and one that doesn't close them (HWiNFO's, exit
+/// code 5, on the 7700X and the 13900KS) failed at the first try although the user had said yes. A
+/// program that only loaded one of the app's files is somebody else's: it is named beforehand,
+/// because Windows Installer may close it, but not ended here.
+///
+/// The services too: an installer that removes its service itself may race the service's process.
+/// NZXT CAM 4.75.4's uninstaller, which the 4.76.9 installer runs first, deletes CAMService with
+/// `service.exe uninstall` and then moves the program folder away while the service's process is
+/// still ending; that fails (exit code 2), and every retry then stops at `service.exe uninstall`,
+/// which fails for the service that is now gone (BD790i, 2026-12-18). `install` starts the stopped
+/// services again afterwards, unless the new version's installer already did or removed them
+/// (blockers::restart_services). Check lines for the result.
+fn close_running(u: &AppUpdate, arp: Option<&InstalledApp>, msix_family: &str, rep: &Reporter) -> Vec<String> {
+    let own: Vec<crate::blockers::Blocker> = find_blockers(u, arp, msix_family).into_iter().filter(|b| b.own()).collect();
+    if own.is_empty() {
         return vec![];
     }
-    let names = services.iter().map(|b| b.label.clone()).collect::<Vec<_>>().join(&tr!("、"));
-    rep.send(&u.id, "install", &tr!("正在停止它的后台服务（{names}），停好再安装…", names = names.clone()));
-    let r = crate::blockers::close(&u.id, &services);
-    let mut out: Vec<String> = r.closed.iter().map(|n| tr!("✔ 安装前已停止它的后台服务 {name}", name = n)).collect();
-    out.extend(r.failed.iter().map(|f| tr!("⚠ 安装前没能停止后台服务：{why}", why = f)));
+    rep.send(&u.id, "install", &tr!("正在关闭它正在运行的程序（{names}），关好再安装…", names = crate::blockers::folded(own.iter().map(crate::blockers::shown))));
+    let r = crate::blockers::close(&u.id, &own);
+    let mut out = vec![];
+    if !r.closed.is_empty() {
+        out.push(tr!("✔ 安装前已关闭：{names}", names = crate::blockers::folded(r.closed)));
+    }
+    out.extend(r.failed.iter().map(|f| tr!("⚠ 安装前没能关闭：{why}", why = f)));
     out
+}
+
+/// An app package (MSIX) whose new version is on the PC already: Windows switches to it once nothing
+/// of the old version runs any more. What 关闭这些程序并重试 needs to have it switch right away.
+#[derive(Clone)]
+struct Waiting {
+    id: String,
+    name: String,
+    family: String,
+    version: String,
+    /// whose installer it was, remembered (trust.rs) once the new version is really in use
+    signer: Option<String>,
+}
+
+static WAITING: Mutex<Vec<Waiting>> = Mutex::new(Vec::new());
+
+fn waiting() -> std::sync::MutexGuard<'static, Vec<Waiting>> {
+    WAITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The newest version of an app package on this PC, when it is newer than the one in use.
+fn ready_version(pkgs: &[MsixPackage], family: &str, installed: &str) -> Option<String> {
+    use std::cmp::Ordering::*;
+    pkgs.iter()
+        .filter(|p| p.family.eq_ignore_ascii_case(family) && version_order(&p.version, installed) == Some(Greater))
+        .max_by(|a, b| version_order(&a.version, &b.version).unwrap_or(Equal))
+        .map(|p| p.version.clone())
+}
+
+/// After an update that running programs kept out: is it only a matter of switching?
+fn note_waiting(u: &AppUpdate, family: &str, signer: Option<&String>) {
+    let mut w = waiting();
+    w.retain(|x| x.id != u.id);
+    if family.is_empty() {
+        return;
+    }
+    if let Some(version) = ready_version(&msix_packages(), family, &u.installed) {
+        log(&tr!("{id}：新版本 {v} 已经在这台电脑上，旧版本的程序退出后直接换上，不用再下载", id = u.id, v = version.clone()));
+        w.push(Waiting { id: u.id.clone(), name: u.name.clone(), family: family.into(), version, signer: signer.cloned() });
+    }
+}
+
+pub fn waits_for_close(id: &str) -> bool {
+    waiting().iter().any(|w| w.id == id)
+}
+
+/// The second half of 关闭这些程序并重试 for an app package that only waits to be switched to: None
+/// for every other app, whose update runs again. The update itself can't run again: once the new
+/// version is on the PC, the scan after the update no longer lists it, and the retry ended there
+/// without a word (ChatGPT on the 7950X3D, 2026-12-23), its programs closed for nothing. And there is
+/// nothing to download again (816 MB).
+pub fn switch_package(id: &str, rep: &Reporter) -> Option<ItemResult> {
+    let w = waiting().iter().find(|w| w.id == id).cloned()?;
+    rep.send(id, "install", &tr!("正在换上已经下载好的新版本 {v}…", v = w.version.clone()));
+    let mut res = ItemResult { id: id.into(), name: w.name.clone(), ..Default::default() };
+    match register_family(&w.family) {
+        Ok(now) if matches!(version_order(&now, &w.version), Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)) => {
+            waiting().retain(|x| x.id != id);
+            res.ok = true;
+            res.verified = true;
+            res.checks.push(tr!("✔ 已确认：Windows 已经换上之前下载好的 {v}，没有重新下载", v = now.clone()));
+            res.message = tr!("已更新到 {v}", v = now);
+            if let Some(signer) = &w.signer {
+                trust::remember_publisher(id, signer, &w.version);
+            }
+        }
+        r => {
+            res.message = match r {
+                Ok(now) => tr!("还没换上：现在仍是 {v}。新版本 {new} 已经下载好，重启电脑后 Windows 会换上它", v = now, new = w.version.clone()),
+                Err(e) => tr!("没能换上已经下载好的新版本 {v}：{e}", v = w.version.clone(), e),
+            };
+            res.blockers = crate::blockers::find(id, &[], &[], &crate::blockers::msix_prefix(&w.family).into_iter().collect::<Vec<_>>());
+        }
+    }
+    res.checks.extend(crate::blockers::restart_services(id));
+    log(&tr!("{id}：{message}", id, message = res.message));
+    rep.send(id, if res.verified { "done" } else { "error" }, &res.message);
+    Some(res)
+}
+
+/// "OpenAI.Codex_2p2nqsd0c76g0"
+fn is_family(f: &str) -> bool {
+    f.split_once('_').is_some_and(|(n, p)| !n.is_empty() && !p.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')) && p.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+/// Have Windows switch this user's app package to the newest version on the PC, as it does by itself
+/// once nothing of the old version runs. Returns the version in use afterwards.
+/// -ForceTargetApplicationShutdown ends this package's programs (only its own) that came back since
+/// the user agreed to close them: Chrome started ChatGPT's extension-host.exe again after 5 s
+/// (7950X3D, 2026-12-23).
+fn register_family(family: &str) -> Result<String, String> {
+    if !is_family(family) {
+        return Err(tr!("内部错误"));
+    }
+    let script = "$f=$env:KU_ARG0;$n=$f.Split('_')[0];\
+        $have={Get-AppxPackage -Name $n|Where-Object{$_.PackageFamilyName -eq $f}|Select-Object -First 1};\
+        if(-not(& $have)){'none';exit 0};\
+        try{Add-AppxPackage -RegisterByFamilyName -MainPackage $f -ForceTargetApplicationShutdown -ErrorAction Stop}catch{'failed '+($_.Exception.Message -replace '\\s+',' ')};\
+        'version '+(& $have).Version";
+    let out = util::powershell(script, &[family], Duration::from_secs(300))?;
+    registered(&out.stdout)
+}
+
+/// What `register_family`'s script printed: the version in use, or why Windows didn't switch.
+fn registered(out: &str) -> Result<String, String> {
+    let line = |k: &str| out.lines().find_map(|l| l.trim().strip_prefix(k)).map(|v| v.trim().to_string());
+    if let Some(e) = line("failed ") {
+        let code = e.find("0x").and_then(|i| e.get(i..i + 10)).and_then(|h| u32::from_str_radix(&h[2..], 16).ok()).unwrap_or(0);
+        log(&format!("Add-AppxPackage: {e}"));
+        return Err(match code {
+            // ERROR_PACKAGES_IN_USE, ERROR_PACKAGED_SERVICE_REQUIRES_ADMIN_PRIVILEGES
+            0x80073D02 => tr!("它的程序还在运行"),
+            0x80073D28 => tr!("它带有后台服务，要以管理员身份打开机灵才能换上"),
+            0 => e,
+            c => tr!("Windows 返回错误 {code}", code = format!("0x{c:08X}")),
+        });
+    }
+    match line("version ") {
+        Some(v) if !v.is_empty() => Ok(v),
+        _ => Err(tr!("这个 Windows 账户里没有装它")),
+    }
 }
 
 /// Result for a package that was not attempted because an earlier one timed out.
@@ -3295,10 +3442,7 @@ pub fn skipped_after_timeout(u: &AppUpdate, rep: &Reporter) -> ItemResult {
         reboot: false,
         message: msg,
         checks: vec![],
-        action: None,
-        blockers: vec![],
-        opened: vec![],
-        cancelled: false,
+        ..Default::default()
     }
 }
 
@@ -3314,10 +3458,7 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
         reboot: false,
         message: String::new(),
         checks: vec![],
-        action: None,
-        blockers: vec![],
-        opened: vec![],
-        cancelled: false,
+        ..Default::default()
     };
     let item = u.id.as_str();
     let is_winget_src = u.source.eq_ignore_ascii_case("winget");
@@ -3758,6 +3899,7 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
         dirs.extend(extra_in_use_dirs(&u.id));
         let users = crate::procs::using_files_in(&dirs);
         res.blockers = find_blockers(u, arp, &msix_family);
+        note_waiting(u, if res.blockers.is_empty() { "" } else { &msix_family }, signed_by.as_ref());
         let newer = msix_newer_present(&u.available, started.elapsed() + Duration::from_secs(60));
         res.message = if let Some((package, have)) = newer {
             log(&tr!("{id}：这台电脑上已经有 {package} 的较新版本 {have}", id = u.id, package, have));
@@ -3828,6 +3970,7 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
                 res.checks.push(tr!("ℹ 现在显示版本 {v}，重启后才会生效", v));
             } else {
                 res.blockers = find_blockers(u, arp, &msix_family);
+                note_waiting(u, if res.blockers.is_empty() { "" } else { &msix_family }, signed_by.as_ref());
                 // the installer from an address without a version ran to the end and the program
                 // kept its version: what it serves is what is already here (see `UnchangedApp`).
                 // Not Visual Studio, whose installer may still be finishing in the background.
@@ -3846,7 +3989,7 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
                 } else if res.blockers.is_empty() {
                     tr!("安装程序已结束，但现在显示的版本还是 {v}，没能确认已更新（可能软件正在运行，关掉它或重启后再看）", v)
                 } else {
-                    let apps = res.blockers.iter().map(crate::blockers::shown).collect::<Vec<_>>().join(&tr!("、"));
+                    let apps = crate::blockers::folded(res.blockers.iter().map(crate::blockers::shown));
                     log(&tr!("{id}：旧版本还在运行：{apps}", id = u.id, apps));
                     tr!("安装程序已结束，但现在还是 {v}：旧版本的这些程序还在运行，Windows 要等它们退出才换上新版本：{apps}", v, apps)
                 };
@@ -3990,10 +4133,7 @@ pub fn replace(u: &AppUpdate, arp: &InstalledApp, s: &Settings, rep: &Reporter) 
         reboot: false,
         message: String::new(),
         checks: vec![],
-        action: None,
-        blockers: vec![],
-        opened: vec![],
-        cancelled: false,
+        ..Default::default()
     };
     let item = u.id.as_str();
     let name = u.name.strip_suffix(&format!(" {}", u.installed)).unwrap_or(&u.name).to_string();
@@ -4034,6 +4174,7 @@ pub fn replace(u: &AppUpdate, arp: &InstalledApp, s: &Settings, rep: &Reporter) 
     res.checks.push(tr!("✔ 新版本 {v} 已下载并检查过：官方哈希、{signer} 的数字签名、病毒扫描", v = inst.version, signer = sig.signer));
 
     let target = crate::uninstall::Target { key_name: arp.key_name.clone(), scope: arp.scope.clone(), x86: arp.x86 };
+    let autostart = crate::startup::snapshot();
     match crate::uninstall::uninstall_as(&target, rep, item) {
         Ok(m) if !crate::uninstall::entry_exists(&target) => res.checks.push(format!("✔ {m}")),
         Ok(m) => {
@@ -4060,6 +4201,7 @@ pub fn replace(u: &AppUpdate, arp: &InstalledApp, s: &Settings, rep: &Reporter) 
             return fail(res, tr!("旧版本 {old} 已经卸载，但新版本没装上：{e}。请从 {name} 的官网下载新版本安装", old, e, name));
         }
     }
+    note_autostart(&mut res, &autostart);
     trust::remember_publisher(&u.id, &sig.signer, &inst.version);
     REPLACEABLE.lock().unwrap_or_else(|e| e.into_inner()).retain(|(i, _)| !i.eq_ignore_ascii_case(&u.id));
     rep.send(item, "check", &tr!("正在确认新版本是否装好…"));
@@ -4647,6 +4789,46 @@ mod tests {
         println!("{:?}", super::browsers_waiting());
         if let Ok(d) = std::env::var("RIGWISE_STAGED_DIR") {
             println!("{d}: {:?}", super::staged_beside(std::path::Path::new(&d), "chrome.exe", super::exe_version));
+        }
+    }
+
+    #[test]
+    fn a_package_that_only_waits_to_be_switched_to() {
+        use super::{is_family, msix_family, ready_version, registered, MsixPackage};
+        let pkg = |full: &str| {
+            let (family, version) = msix_family(full).unwrap();
+            MsixPackage { family, version, dir: String::new() }
+        };
+        // the 7950X3D on 2026-12-23: the old ChatGPT ran, the new one was there
+        let pkgs = [pkg("OpenAI.Codex_26.1218.5643.0_x64__2p2nqsd0c76g0"), pkg("OpenAI.Codex_26.1218.6710.0_x64__2p2nqsd0c76g0"), pkg("Other.App_99.0.0.0_x64__abc")];
+        let family = "OpenAI.Codex_2p2nqsd0c76g0";
+        assert_eq!(ready_version(&pkgs, family, "26.1218.5643.0"), Some("26.1218.6710.0".into()));
+        // nothing newer on the PC (the deployment put it off without keeping it), or switched already
+        assert_eq!(ready_version(&pkgs[..1], family, "26.1218.5643.0"), None);
+        assert_eq!(ready_version(&pkgs, family, "26.1218.6710.0"), None);
+        assert!(is_family(family) && is_family("Microsoft.VCLibs.140.00_8wekyb3d8bbwe"));
+        for bad in ["", "_", "OpenAI.Codex", "OpenAI.Codex_", "a b_c", "x_y';calc", "x_y$(z)", "x_y_z"] {
+            assert!(!is_family(bad), "{bad}");
+        }
+        // what the script prints: the version in use at the end, also when Windows said no
+        assert_eq!(registered("version 26.1218.6710.0\r\n"), Ok("26.1218.6710.0".into()));
+        assert!(registered("none\r\n").is_err() && registered("").is_err() && registered("version \r\n").is_err());
+        let busy = "failed Deployment failed with HRESULT: 0x80073D02, The package could not be installed because resources it modifies are currently in use.\r\nversion 26.1218.5643.0\r\n";
+        assert_eq!(registered(busy), Err("它的程序还在运行".into()));
+        assert!(registered("failed Deployment failed with HRESULT: 0x80073CF6, Package could not be registered.\r\nversion 1.0\r\n").unwrap_err().contains("0x80073CF6"));
+        assert_eq!(registered("failed something without a code\r\n"), Err("something without a code".into()));
+    }
+
+    /// Has Windows register the newest version of an app package that is on this PC
+    /// (RIGWISE_FAMILY=Microsoft.WindowsCalculator_8wekyb3d8bbwe). With one version there it changes
+    /// nothing, but it ends the package's running programs. Without the variable: a family that isn't there.
+    #[test]
+    #[ignore]
+    fn live_register_family() {
+        println!("not installed: {:?}", super::register_family("Contoso.NotThere_8wekyb3d8bbwe"));
+        if let Ok(f) = std::env::var("RIGWISE_FAMILY") {
+            let have: Vec<String> = super::msix_packages().into_iter().filter(|p| p.family.eq_ignore_ascii_case(&f)).map(|p| p.version).collect();
+            println!("{f}: on this PC {have:?}, in use afterwards {:?}", super::register_family(&f));
         }
     }
 

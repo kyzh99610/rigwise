@@ -391,6 +391,18 @@ fn do_key(f: &(PathBuf, u64, u64)) -> String {
     format!("{}\t{}", f.2, f.0.to_string_lossy().to_lowercase())
 }
 
+/// What the junk page's size leaves out: the files Windows refused to delete last time. It may be
+/// done with them by now, and then the clean frees more than the page said (9800X3D + 4080 SUPER,
+/// 2026-12-23: 610 MB shown, 2.87 GB freed).
+fn kept_note(t: &Target) -> String {
+    let kept = do_kept();
+    let size: u64 = t.paths.iter().flat_map(|p| do_files(p)).filter(|f| kept.contains(&do_key(f))).map(|f| f.2).sum();
+    if size < 1 << 20 {
+        return String::new();
+    }
+    tr!("另有 {size} 上次 Windows 还在用，没让删，没算在这个大小里；清理时会再试一次", size = fmt_size(size))
+}
+
 fn do_kept_file() -> PathBuf {
     util::data_dir().join("do-kept.txt")
 }
@@ -521,6 +533,7 @@ pub fn scan(s: &Settings) -> Vec<JunkItem> {
                 Some(why) => why.clone(),
                 None if !known => tr!("需要管理员权限（现在统计不到大小）"),
                 None if !available => tr!("需要管理员权限"),
+                None if t.id == "delivery_opt" => kept_note(&t),
                 None => String::new(),
             },
             size_known: known,
@@ -658,7 +671,7 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
                 if after > 0 && r.message.is_empty() {
                     // Windows keeps downloads that are still in progress or paused (Windows Update,
                     // Microsoft Store) and files pinned for sharing.
-                    r.message = tr!("剩下的 {size} 是 Windows 还在用的文件（例如 Windows 更新或微软商店暂停中、还没下完的下载），Windows 不让删，删了也会重新下载", size = util::fmt_size(after));
+                    r.message = tr!("释放了 {freed}。剩下的 {size} 是 Windows 还在用的文件（例如 Windows 更新或微软商店暂停中、还没下完的下载），Windows 不让删，删了也会重新下载", freed = fmt_size(r.freed), size = fmt_size(after));
                 }
             } else {
                 // Windows Update's services hold some of its downloads open, but they are stopped only

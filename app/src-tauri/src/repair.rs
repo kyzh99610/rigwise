@@ -118,7 +118,10 @@ pub fn dism(kind: &str, rep: &Reporter) -> RepairResult {
                 }
                 .into();
                 r.message = match (kind, r.found.as_str()) {
-                    ("check" | "scan", "none") => tr!("组件存储完好，没有发现损坏"),
+                    // CheckHealth only reads a mark that an earlier scan or a failed update left: it called
+                    // the 9800X3D + 4080 SUPER's store whole where ScanHealth found 2 damaged files (2026-12-23)
+                    ("check", "none") => tr!("组件存储没有损坏标记。这是几秒钟的快速检查，只看标记，不逐个检查文件；要查彻底，用“全面扫描组件存储”"),
+                    ("scan", "none") => tr!("组件存储完好，没有发现损坏"),
                     ("check" | "scan", "repairable") => tr!("发现组件存储有损坏，可以修复（点“修复系统映像（DISM）”）"),
                     (_, "unfixable") => tr!("组件存储损坏且无法自动修复，建议用“重装当前 Windows（保留文件和应用）”"),
                     ("restore", "fixed") => tr!("发现损坏并已修复好"),

@@ -311,10 +311,7 @@ fn result_for(o: &Offer) -> ItemResult {
         reboot: false,
         message: String::new(),
         checks: vec![],
-        action: None,
-        blockers: vec![],
-        opened: vec![],
-        cancelled: false,
+        ..Default::default()
     }
 }
 

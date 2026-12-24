@@ -153,6 +153,10 @@ pub struct DriverScan {
     /// Windows' hardware queries (WMI) failed, so the graphics cards or devices above are missing,
     /// not absent: named in `incomplete` too
     pub devices_unread: bool,
+    /// What is missing is missing because of the connection (or Windows Update answered only in
+    /// part): the window looks again by itself in a few minutes. The 8700G's makers' sites and
+    /// Windows Update stayed unread until somebody pressed the button (2026-12-23).
+    pub again: bool,
 }
 
 // ------------------------------------------------------------------ device categories
@@ -723,7 +727,8 @@ fn tool_card(tool: &str, st: vendortools::ToolState, label: String, found: Strin
 fn intel_card(intel_pc: bool, st: vendortools::ToolState, c: &intelcat::Check) -> Option<VendorLink> {
     const PAGE: &str = "https://www.intel.cn/content/www/cn/zh/support/detect.html";
     let tool = intel_pc || st.installed.is_some() || st.can_open;
-    if !tool && c.devices.is_empty() {
+    // Intel software alone (a utility on an AMD PC) gets the card only when there is a newer one
+    if !tool && c.devices.is_empty() && c.offers.is_empty() {
         return None;
     }
     let mut l = if tool {
@@ -735,6 +740,12 @@ fn intel_card(intel_pc: bool, st: vendortools::ToolState, c: &intelcat::Check) -
             tr!("检测到 Intel 硬件。机灵按 Intel 官方驱动目录（这个工具用的同一份）比对版本，有新版时点“安装”：机灵从 Intel 官网下载，核对校验值和 Intel 的数字签名后打开 Intel 的安装程序。也可以装上这个工具：从 winget 官方源安装，机灵会核对哈希和 Intel 的数字签名"),
             PAGE,
         )
+    } else if c.devices.is_empty() {
+        VendorLink {
+            label: tr!("Intel 软件"),
+            reason: tr!("这台电脑装了 Intel 的软件：{software}。机灵按 Intel 官方驱动目录比对版本，有新版就列在这里", software = c.software.join(&tr!("、"))),
+            ..Default::default()
+        }
     } else {
         VendorLink {
             label: tr!("Intel 设备驱动"),
@@ -768,7 +779,7 @@ fn vendor_links(
     if let Some((label, url, model)) = board {
         v.push(VendorLink {
             label,
-            reason: tr!("芯片组、声卡、有线/无线网卡、蓝牙、ME、BIOS 的最新版通常先出现在主板/整机厂商官网"),
+            reason: tr!("芯片组、声卡、有线/无线网卡、蓝牙和 BIOS 的最新版通常先出现在主板/整机厂商官网"),
             url: url.into(),
             tool: String::new(),
             installed: false,
@@ -906,6 +917,27 @@ pub(crate) fn http() -> Result<reqwest::blocking::Client, String> {
     http_builder().build().map_err(|e| e.to_string())
 }
 
+/// How many requests failed because of the connection since RigWise started. Compared before and
+/// after a piece of work: a failure that came with one is worth another try later, one without (a
+/// changed page, a refused file) isn't.
+static NETWORK_ERRORS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub(crate) fn network_errors() -> u32 {
+    NETWORK_ERRORS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What the network did, said in the user's language; the original goes to the log.
+pub(crate) fn network_error(original: &str, said: String) -> String {
+    NETWORK_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    log(&format!("network error: {original}"));
+    said
+}
+
+/// The connection ended while a file was coming in.
+pub(crate) fn read_error(e: std::io::Error) -> String {
+    network_error(&e.to_string(), tr!("下载中断：传到一半连接断了，网络可能不稳定"))
+}
+
 /// A failed request in words, down to the cause: reqwest's own text stops at "error sending request
 /// for url (…)" and doesn't say whether the name, the connection or the certificate failed (a look-up
 /// at ASUS on the 13900KS, 2026-12-23). The address is left out: the caller names the site. What the
@@ -929,13 +961,14 @@ pub(crate) fn web_error(e: reqwest::Error) -> String {
         tr!("找不到这个网站的地址（DNS 没有回应），网络可能不稳定")
     } else if e.is_timeout() || io == Some(K::TimedOut) {
         tr!("等了很久都没有回应，网络可能不稳定")
-    } else if matches!(io, Some(K::ConnectionRefused | K::ConnectionReset | K::ConnectionAborted | K::HostUnreachable | K::NetworkUnreachable | K::NetworkDown)) {
+    } else if matches!(io, Some(K::ConnectionRefused | K::ConnectionReset | K::ConnectionAborted | K::HostUnreachable | K::NetworkUnreachable | K::NetworkDown | K::UnexpectedEof | K::BrokenPipe))
+        || text.contains("connection closed before message completed")
+    {
         tr!("连接被断开或者被拒绝，网络可能不稳定，也可能被防火墙或代理拦住了")
     } else {
         return text;
     };
-    log(&format!("network error: {text}"));
-    network
+    network_error(&text, network)
 }
 
 /// Like `http`, but every request on a new connection: the Update Catalog's servers refuse "too
@@ -1194,10 +1227,11 @@ fn intel_found(c: &intelcat::Check, by_name: bool) -> (String, Vec<VendorFound>)
     let date = &c.data_date;
     let checked = if !found.is_empty() {
         tr!("按 Intel 官方驱动目录（{date} 版）比对，这些有新版：", date)
-    } else if c.devices.is_empty() {
+    } else if c.devices.is_empty() && c.software.is_empty() {
         tr!("Intel 官方驱动目录（{date} 版）里没有这台电脑的设备，没有可以比对的", date)
     } else if by_name {
-        tr!("按 Intel 官方驱动目录（{date} 版）比对过 {devices}，没有比现在用的更新的驱动", date, devices = c.devices.join(&tr!("、")))
+        let names: Vec<&str> = c.devices.iter().chain(&c.software).map(String::as_str).collect();
+        tr!("按 Intel 官方驱动目录（{date} 版）比对过 {devices}，没有比现在用的更新的驱动", date, devices = names.join(&tr!("、")))
     } else {
         tr!("按 Intel 官方驱动目录（{date} 版）比对过，没有比现在用的更新的驱动", date)
     };
@@ -1243,6 +1277,7 @@ fn other_gpu_status(g: &Gpu, intel: Option<&intelcat::Check>) -> GpuStatus {
 }
 
 pub fn scan(s: &Settings) -> DriverScan {
+    let net = network_errors();
     // Windows Update's online search is most of the scan (9.0 of 11.1 s on the 13900KS, 2026-12-17)
     // and needs nothing from the rest: start it first on its own thread (COM is set up per thread)
     let wu_job = std::thread::spawn(wu::scan);
@@ -1392,6 +1427,7 @@ pub fn scan(s: &Settings) -> DriverScan {
         }
     }
     out.groups.retain(|g| !g.devices.is_empty() || g.updates > 0);
+    out.again = out.wu_partial || wu::is_offline(&out.wu_error) || (!out.incomplete.is_empty() && network_errors() != net);
     let (drivers, updates, gpus, groups) = (out.wu_drivers.len(), out.system_updates.len(), out.gpus.len(), out.groups.len());
     log(&tr!("驱动扫描：Windows 更新驱动 {drivers} 个，系统更新 {updates} 个，显卡 {gpus} 块，设备分组 {groups} 个", drivers, updates, gpus, groups));
     out
@@ -1461,7 +1497,7 @@ fn download_from(url: &str, dest: &Path, item: &str, rep: &Reporter, allowed: Op
     let mut last_pct = -1i64;
     let start = std::time::Instant::now();
     loop {
-        let n = resp.read(&mut buf).map_err(|e| tr!("下载中断：{e}", e))?;
+        let n = resp.read(&mut buf).map_err(read_error)?;
         if n == 0 {
             break;
         }
@@ -1514,10 +1550,7 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
         reboot: false,
         message: String::new(),
         checks: vec![],
-        action: None,
-        blockers: vec![],
-        opened: vec![],
-        cancelled: false,
+        ..Default::default()
     };
     if !is_nvidia_version(&st.latest) {
         r.message = tr!("NVIDIA 返回的版本号格式不对（{latest}），为安全起见没有下载", latest = st.latest);
@@ -1907,6 +1940,15 @@ mod tests {
         // a newer driver is offered there all the same
         let l = intel_card(false, tool(false), &intelcat::Check { offers: vec![offer], ..check(&[wifi, bt]) }).unwrap();
         assert!(l.found.len() == 1 && l.found[0].can_install && l.found[0].text.contains("24.90.0.3") && !l.can_install);
+        // Intel software is compared too but is no device (9800X3D + 4080 SUPER, 2026-12-23)
+        let suite = || vec!["Killer Performance Suite".to_string()];
+        let l = intel_card(false, tool(false), &intelcat::Check { software: suite(), ..check(&[wifi]) }).unwrap();
+        assert!(l.reason.contains(wifi) && !l.reason.contains("Killer"), "{l:?}");
+        assert!(intel_card(true, tool(false), &intelcat::Check { software: suite(), ..check(&[wifi]) }).unwrap().checked.contains("Killer"));
+        assert!(intel_card(false, tool(false), &intelcat::Check { software: suite(), ..check(&[]) }).is_none());
+        let newer = intelcat::Offer { instance: "MSI:X".into(), device: "Killer Performance Suite".into(), current: "1".into(), version: "2".into(), software: true, ..Default::default() };
+        let l = intel_card(false, tool(false), &intelcat::Check { software: suite(), offers: vec![newer], ..check(&[]) }).unwrap();
+        assert!(l.label == "Intel 软件" && l.reason.contains("Killer") && l.found.len() == 1, "{l:?}");
         // the catalog couldn't be read: that is said, and Intel's page is left
         let l = intel_card(false, tool(false), &intelcat::Check { error: "timeout".into(), ..check(&["I225-V"]) }).unwrap();
         assert!(l.reason.contains("I225-V") && l.checked.contains("timeout") && l.url.starts_with("https://www.intel.") && !l.can_install, "{l:?}");

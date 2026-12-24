@@ -515,8 +515,15 @@ pub fn log(msg: &str) {
     let now = chrono::Local::now();
     let f = sub_dir("logs").join(format!("{}.log", now.format("%Y-%m-%d")));
     if let Ok(mut fh) = OpenOptions::new().create(true).append(true).open(f) {
-        let _ = writeln!(fh, "[{}] {}", now.format("%H:%M:%S"), msg);
+        let _ = fh.write_all(log_line(&now.format("%H:%M:%S").to_string(), msg).as_bytes());
     }
+}
+
+/// One log line, ready to be written in a single call: `writeln!` to the file writes the time, the
+/// text and the line break one after the other, so lines of several threads ran into each other
+/// (5980HX, 2026-12-23: the catalog's lookups all fail at once when the connection drops).
+fn log_line(time: &str, msg: &str) -> String {
+    format!("[{time}] {msg}\n")
 }
 
 pub fn stamp() -> String {

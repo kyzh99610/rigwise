@@ -1211,18 +1211,13 @@ fn scan_all(wu: &[WuOffer], rep: &Reporter) -> CatalogScan {
     let peek: Vec<usize> = (0..out.drivers.len()).filter(|&i| !matches!(out.drivers[i].kind, "missing" | "store") && out.drivers[i].size <= PEEK_MAX).collect();
     if !peek.is_empty() {
         rep.progress("catalog", "search", &tr!("正在检查找到的驱动包里有什么…"), None);
-        let names: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
+        let seen: Mutex<HashMap<String, Peek>> = Mutex::new(HashMap::new());
         parallel(peek.len(), |k| {
-            let d = &out.drivers[peek[k]];
-            if peek_names_only(&client.kept, &d.guid) == Some(true) {
-                names.lock().unwrap().insert(d.guid.clone());
-            }
+            let guid = &out.drivers[peek[k]].guid;
+            let p = peek_package(&client.kept, guid, gate.refused.load(AtOrd::SeqCst) > 0);
+            seen.lock().unwrap().insert(guid.clone(), p);
         });
-        let names = names.into_inner().unwrap_or_default();
-        for x in out.drivers.iter().filter(|x| names.contains(&x.guid)) {
-            log(&format!("  skipped {} {} {} ({}): names the devices only, no driver files, service or settings", x.provider, x.model, x.version, x.guid));
-        }
-        out.drivers.retain(|x| !names.contains(&x.guid));
+        settle_peeks(&mut out, &seen.into_inner().unwrap_or_default());
     }
     let rank = |k: &str| match k {
         "missing" => 0,
@@ -1654,10 +1649,8 @@ fn inf_version(inf: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Download the package, check hash, Microsoft signature, Defender, and that its INF lists the
-/// device's hardware ID and the catalog's version. Some((folder, unpacked files)); None = refused
-/// or failed, with the reason in `r`. Changes nothing on the system.
-/// The package's .cab download addresses (Microsoft servers only).
+/// The package's .cab download addresses (Microsoft servers only); empty when the catalog's answer
+/// names none.
 fn download_urls(client: &reqwest::blocking::Client, guid: &str) -> Result<Vec<String>, String> {
     let body = format!(
         "updateIDs={}",
@@ -1671,11 +1664,7 @@ fn download_urls(client: &reqwest::blocking::Client, guid: &str) -> Result<Vec<S
         .send()
         .and_then(|x| x.text())
         .map_err(|e| tr!("拿不到下载地址：{e}", e = drivers::web_error(e)))?;
-    let urls: Vec<String> = wufix::parse_download_urls(&dl).into_iter().filter(|u| wufix::is_microsoft_url(u) && u.to_lowercase().ends_with(".cab")).collect();
-    if urls.is_empty() {
-        return Err(tr!("微软更新目录没有给出下载地址"));
-    }
-    Ok(urls)
+    Ok(wufix::parse_download_urls(&dl).into_iter().filter(|u| wufix::is_microsoft_url(u) && u.to_lowercase().ends_with(".cab")).collect())
 }
 
 fn expand_cab(cab: &Path, out: &Path) -> Result<(), String> {
@@ -1760,44 +1749,102 @@ fn names_only(inf: &str) -> bool {
 /// Packages up to this size are opened during the scan to see whether they hold a driver at all.
 const PEEK_MAX: u64 = 2 * 1024 * 1024;
 
-/// Download a small package (hash checked, nothing installed, deleted again) and say whether it
-/// only names devices. None = couldn't tell; the package is then offered as usual.
-fn peek_names_only(client: &reqwest::blocking::Client, guid: &str) -> Option<bool> {
+/// What a look into a small package showed.
+#[derive(Clone, Debug, PartialEq)]
+enum Peek {
+    /// it only names devices: installing it changes nothing
+    NamesOnly,
+    /// it holds a driver, or nothing here says that it doesn't: offered as usual
+    Driver,
+    /// it didn't arrive (why): nobody knows what is in it
+    Lost(String),
+}
+
+/// Take what the looks showed out of the scan. A package that didn't arrive isn't offered either:
+/// AMD's "AMD SMBUS" 2.0.0.29 only names the device, and on a bad connection (7950X3D, 2026-12-23)
+/// it stood in the list as an update and was even recommended. It counts as a lookup that failed,
+/// so the window says that the result isn't complete and scans again by itself.
+fn settle_peeks(out: &mut CatalogScan, seen: &HashMap<String, Peek>) {
+    out.drivers.retain(|x| match seen.get(&x.guid) {
+        Some(Peek::NamesOnly) => {
+            log(&format!("  skipped {} {} {} ({}): names the devices only, no driver files, service or settings", x.provider, x.model, x.version, x.guid));
+            false
+        }
+        Some(Peek::Lost(e)) => {
+            log(&format!("  not offered this time: {} {} {} ({}), the package couldn't be downloaded to look into it: {e}", x.provider, x.model, x.version, x.guid));
+            false
+        }
+        Some(Peek::Driver) | None => true,
+    });
+    let lost = seen.values().filter(|p| matches!(p, Peek::Lost(_))).count();
+    out.failed += lost;
+    out.offline |= lost > 0;
+}
+
+/// Two tries, like every other page the catalog scan asks for.
+fn twice<T>(f: impl Fn() -> Result<T, String>) -> Result<T, String> {
+    f().or_else(|_| {
+        std::thread::sleep(Duration::from_secs(2));
+        f()
+    })
+}
+
+/// Download a small package (hash checked, nothing installed, deleted again) and look into it.
+/// `refusing`: the catalog has been refusing pages, so an answer without addresses may be one more.
+fn peek_package(client: &reqwest::blocking::Client, guid: &str, refusing: bool) -> Peek {
+    let known = |names_only: bool| if names_only { Peek::NamesOnly } else { Peek::Driver };
     if let Some((t, v)) = cache().lock().unwrap().peeks.get_mut(guid) {
         *t = now_secs();
-        return Some(*v);
+        return known(*v);
     }
     if guid.len() != 36 || !guid.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
-        return None;
+        return Peek::Driver;
     }
-    let urls = download_urls(client, guid).ok()?;
+    let urls = match twice(|| download_urls(client, guid)) {
+        Ok(u) if u.is_empty() && refusing => return Peek::Lost(THROTTLED.into()),
+        Ok(u) => u,
+        Err(e) => return Peek::Lost(e),
+    };
     let dir = sub_dir("downloads").join(format!("catalog_peek_{}", &guid[..8]));
     let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).ok()?;
-    let res = (|| {
+    if fs::create_dir_all(&dir).is_err() {
+        return Peek::Driver;
+    }
+    // Err: didn't arrive. Ok(None): arrived, but can't be read here; the install will say why
+    let res = (|| -> Result<Option<bool>, String> {
         let rep = Reporter::silent("catdrv");
         let mut infs = Vec::new();
         for (i, u) in urls.iter().enumerate() {
             let name = util::safe_name(u.rsplit('/').next().unwrap_or("driver.cab"));
+            let Some(sha1) = wufix::sha1_in_name(&name) else { return Ok(None) };
             let cab = dir.join(&name);
-            drivers::download_checked(u, &cab, guid, &rep, wufix::is_microsoft_url).ok()?;
-            if verify::sha1_file(&cab).ok()? != wufix::sha1_in_name(&name)? {
-                return None;
-            }
+            twice(|| {
+                drivers::download_checked(u, &cab, guid, &rep, wufix::is_microsoft_url)?;
+                // a proxy's or a hotspot's own page instead of the file
+                if verify::sha1_file(&cab)? == sha1 { Ok(()) } else { Err("not the file its name says (SHA-1)".into()) }
+            })?;
             let out = dir.join(i.to_string());
-            fs::create_dir_all(&out).ok()?;
-            expand_cab(&cab, &out).ok()?;
+            if fs::create_dir_all(&out).is_err() || expand_cab(&cab, &out).is_err() {
+                return Ok(None);
+            }
             inf_files(&out, &mut infs);
         }
-        (!infs.is_empty()).then(|| infs.iter().all(|p| names_only(&read_inf(p))))
+        Ok((!infs.is_empty()).then(|| infs.iter().all(|p| names_only(&read_inf(p)))))
     })();
     let _ = fs::remove_dir_all(&dir);
-    if let Some(v) = res {
-        cache().lock().unwrap().peeks.insert(guid.to_string(), (now_secs(), v));
+    match res {
+        Ok(Some(v)) => {
+            cache().lock().unwrap().peeks.insert(guid.to_string(), (now_secs(), v));
+            known(v)
+        }
+        Ok(None) => Peek::Driver,
+        Err(e) => Peek::Lost(e),
     }
-    res
 }
 
+/// Download the package, check hash, Microsoft signature, Defender, and that its INF lists the
+/// device's hardware ID and the catalog's version. Some((folder, unpacked files)); None = refused
+/// or failed, with the reason in `r`. Changes nothing on the system.
 fn prepare(d: &CatalogDriver, s: &Settings, rep: &Reporter, r: &mut ItemResult) -> Option<(PathBuf, PathBuf)> {
     let item = d.guid.clone();
     let fail = |r: &mut ItemResult, msg: String| {
@@ -1822,6 +1869,10 @@ fn prepare(d: &CatalogDriver, s: &Settings, rep: &Reporter, r: &mut ItemResult) 
         }
     };
     let urls = match download_urls(&client, &d.guid) {
+        Ok(u) if u.is_empty() => {
+            fail(r, tr!("微软更新目录没有给出下载地址"));
+            return None;
+        }
         Ok(u) => u,
         Err(e) => {
             fail(r, e);
@@ -1930,10 +1981,7 @@ pub fn already_installed(d: &CatalogDriver) -> Option<ItemResult> {
         reboot: false,
         message: tr!("已经装好了，设备已经在用这个版本"),
         checks: vec![],
-        action: None,
-        blockers: vec![],
-        opened: vec![],
-        cancelled: false,
+        ..Default::default()
     })
 }
 
@@ -1948,10 +1996,7 @@ pub fn install(d: &CatalogDriver, s: &Settings, rep: &Reporter) -> ItemResult {
         reboot: false,
         message: String::new(),
         checks: vec![],
-        action: None,
-        blockers: vec![],
-        opened: vec![],
-        cancelled: false,
+        ..Default::default()
     };
     let fail = |r: &mut ItemResult, msg: String| {
         rep.send(&r.id, "error", &msg);
@@ -2693,6 +2738,24 @@ AMD = "Advanced Micro Devices, Inc"
         assert_eq!(p.kind, "newer");
     }
 
+    /// What the scan does with small packages it looked into, and with one that didn't arrive.
+    #[test]
+    fn packages_that_did_not_arrive_are_not_offered() {
+        let drv = |guid: &str| CatalogDriver { guid: guid.into(), title: String::new(), provider: "AMD".into(), model: guid.into(), version: "2.0.0.29".into(), date: String::new(), size: 1, size_text: String::new(), category: String::new(), kind: "newer", devices: vec![], hwid: String::new() };
+        let mut out = CatalogScan { drivers: ["real", "names", "lost", "big"].map(drv).into(), failed: 1, ..Default::default() };
+        let seen = HashMap::from([("real".to_string(), Peek::Driver), ("names".into(), Peek::NamesOnly), ("lost".into(), Peek::Lost("dns".into()))]);
+        settle_peeks(&mut out, &seen);
+        assert_eq!(out.drivers.iter().map(|x| x.guid.as_str()).collect::<Vec<_>>(), ["real", "big"]);
+        assert!(out.failed == 2 && out.offline);
+        // everything arrived: nothing to scan again for
+        let mut out = CatalogScan { drivers: vec![drv("real")], ..Default::default() };
+        settle_peeks(&mut out, &HashMap::from([("real".to_string(), Peek::Driver)]));
+        assert!(out.drivers.len() == 1 && out.failed == 0 && !out.offline);
+        // no way to Microsoft: a closed port on this PC stands in for the lost connection
+        let dead = reqwest::blocking::Client::builder().proxy(reqwest::Proxy::all("http://127.0.0.1:9").unwrap()).build().unwrap();
+        assert!(matches!(peek_package(&dead, "00000000-1111-2222-3333-444444444444", false), Peek::Lost(_)));
+    }
+
     #[test]
     fn packages_that_only_name_devices() {
         assert!(names_only(AMD_INF));
@@ -3188,6 +3251,19 @@ AMD = "Advanced Micro Devices, Inc"
         }
     }
 
+    /// Looks into packages for real, past the cache: RIGWISE_PEEK="<guid>;<guid>". Downloads them (up
+    /// to 2 MB in a scan), installs nothing, leaves nothing behind.
+    #[test]
+    #[ignore]
+    fn live_peek() {
+        let c = drivers::http().unwrap();
+        for guid in std::env::var("RIGWISE_PEEK").expect("RIGWISE_PEEK").split(';') {
+            let known = cache().lock().unwrap().peeks.remove(guid);
+            let t = std::time::Instant::now();
+            println!("{guid}: {:?} in {:.1}s (remembered: {:?})", peek_package(&c, guid, false), t.elapsed().as_secs_f64(), known.map(|k| k.1));
+        }
+    }
+
     /// Download and check every package the scan finds, without installing anything
     /// (cargo test --lib live_catalog_prepare -- --ignored --nocapture).
     #[test]
@@ -3196,7 +3272,7 @@ AMD = "Advanced Micro Devices, Inc"
         let rep = Reporter::silent("catdrv");
         let s = crate::settings::load();
         for d in scan(&[], &rep).drivers {
-            let mut r = ItemResult { id: d.guid.clone(), name: d.model.clone(), ok: false, verified: false, reboot: false, message: String::new(), checks: vec![], action: None, blockers: vec![], opened: vec![], cancelled: false };
+            let mut r = ItemResult { id: d.guid.clone(), name: d.model.clone(), ..Default::default() };
             let got = prepare(&d, &s, &rep, &mut r);
             println!("{} {} -> {}", d.model, d.version, if got.is_some() { "ready to install" } else { "refused" });
             for c in &r.checks {

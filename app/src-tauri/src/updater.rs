@@ -45,6 +45,12 @@ const DOWNLOAD_PREFIX: &str = "https://github.com/kyzh99610/rigwise/releases/dow
 const PUBLIC_KEY: &str = include_str!("../update-public-key.txt");
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(60);
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
+/// The next check after one that the connection ended.
+const CHECK_AGAIN: Duration = Duration::from_secs(30 * 60);
+/// Pauses before a step of a check that the connection ended is tried again, in seconds. On a line that
+/// loses packets one check in two failed, and the user had to press 检查更新 again (7945HX and
+/// 9800X3D + 5070 Ti, 2026-12-23).
+const RETRY_AFTER: [u64; 3] = [3, 8, 20];
 const MAX_INSTALLER: u64 = 300 << 20;
 const UPDATE_DIR: &str = "rigwise-update";
 const PENDING_FILE: &str = "update-pending.json";
@@ -346,7 +352,7 @@ fn download(app: Option<&AppHandle>, a: &Asset, dest: &Path, version: &str) -> R
     let mut buf = vec![0u8; 1 << 20];
     let (mut got, mut last) = (0u64, Instant::now());
     loop {
-        let n = resp.read(&mut buf).map_err(|e| tr!("下载中断：{e}", e))?;
+        let n = resp.read(&mut buf).map_err(crate::drivers::read_error)?;
         if n == 0 {
             break;
         }
@@ -365,7 +371,7 @@ fn download(app: Option<&AppHandle>, a: &Asset, dest: &Path, version: &str) -> R
         }
     }
     if total > 0 && got != total {
-        return Err(tr!("下载不完整，请重试"));
+        return Err(crate::drivers::network_error(&format!("{got} of {total} bytes"), tr!("下载不完整，请重试")));
     }
     f.sync_all().map_err(|e| tr!("无法写入文件：{e}", e))?;
     Ok(())
@@ -380,10 +386,31 @@ fn remove_downloads(keep: &[&str]) {
 
 // ------------------------------------------------------------------ check / download
 
+/// One step of a check (the lookup, the signature, the installer), tried again when the connection
+/// ended it. Not with a version already downloaded: 重启并更新 waits while a check runs.
+fn patiently<T>(app: Option<&AppHandle>, pauses: &[u64], step: impl Fn() -> Result<T, String>) -> Result<T, String> {
+    let mut pauses = if ready_file().is_some() { [].iter() } else { pauses.iter() };
+    loop {
+        let net = crate::drivers::network_errors();
+        let e = match step() {
+            Ok(v) => return Ok(v),
+            Err(e) => e,
+        };
+        if crate::drivers::network_errors() == net {
+            return Err(e); // not the connection's fault: another try gets the same answer
+        }
+        let Some(&n) = pauses.next() else { return Err(e) };
+        log(&format!("update check: {e}; again in {n} s"));
+        set(app, |s| s.message = tr!("{e}。{n} 秒后自动再试…", e, n));
+        std::thread::sleep(Duration::from_secs(n));
+    }
+}
+
 /// Look for a newer release; download and check it if there is one. Nothing is installed here.
-pub fn check(app: Option<&AppHandle>) {
+/// True when the connection ended it, so the next one shouldn't wait six hours.
+pub fn check(app: Option<&AppHandle>) -> bool {
     if RUNNING.swap(true, Ordering::SeqCst) {
-        return; // a check is already running
+        return false; // a check is already running
     }
     struct Done;
     impl Drop for Done {
@@ -401,7 +428,9 @@ pub fn check(app: Option<&AppHandle>) {
         }
         s.message = tr!("正在检查新版本…");
     });
+    let net = crate::drivers::network_errors();
     let result = check_inner(app);
+    let offline = result.is_err() && crate::drivers::network_errors() != net;
     if let Err(e) = &result {
         log(&tr!("检查机灵新版本失败：{e}", e));
         // a new version already downloaded and checked stays ready: a check that failed later
@@ -416,6 +445,7 @@ pub fn check(app: Option<&AppHandle>) {
         }
     }
     set(app, |s| s.checking = false);
+    offline
 }
 
 /// Show the downloaded and checked version as ready again (after a check that failed on the way),
@@ -450,7 +480,7 @@ fn ready_file() -> Option<String> {
 
 fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
     let current = env!("CARGO_PKG_VERSION");
-    let rel = match latest_release()? {
+    let rel = match patiently(app, &RETRY_AFTER, latest_release)? {
         Some(r) if newer(&r.version, current) => r,
         found => {
             remove_downloads(&[]);
@@ -496,7 +526,7 @@ fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
     if util::private_dir().is_none() {
         return Err(tr!("新版本 {version} 已发布，但机灵的下载文件夹权限没设置好，为了安全不自动安装。请点下面的“官方发布页”手动下载。", version));
     }
-    let sig = fetch_signature(sig_asset)?;
+    let sig = patiently(app, &RETRY_AFTER, || fetch_signature(sig_asset))?;
     let name = file_name(&version);
     // a version found while an older one is ready (a copy left open for days) replaces it, but the
     // older one stays installable until the newer one has passed every check
@@ -518,7 +548,7 @@ fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
         });
         log(&tr!("发现机灵新版本 {version}，开始下载", version));
         let part = dir.join(format!("{name}.part"));
-        let r = download(app, installer, &part, &version).and_then(|_| fs::rename(&part, &path).map_err(|e| tr!("无法写入文件：{e}", e)));
+        let r = patiently(app, &RETRY_AFTER, || download(app, installer, &part, &version)).and_then(|_| fs::rename(&part, &path).map_err(|e| tr!("无法写入文件：{e}", e)));
         if let Err(e) = r {
             let _ = fs::remove_file(&part);
             return Err(e);
@@ -567,10 +597,8 @@ pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(FIRST_CHECK_AFTER);
         loop {
-            if settings::load().auto_update && status().cannot_install.is_empty() {
-                check(Some(&app));
-            }
-            std::thread::sleep(CHECK_EVERY);
+            let offline = settings::load().auto_update && status().cannot_install.is_empty() && check(Some(&app));
+            std::thread::sleep(if offline { CHECK_AGAIN } else { CHECK_EVERY });
         }
     });
 }
@@ -794,6 +822,27 @@ NwgEbdiKdDxqWvQmpiCTAlgIN+Jlh7oVpZm6sMf6iYmgnNtR1PVJYYbKppCjRHuC1Y6/QzhlauCy7LsL
         assert!(verify_bytes(TEST_FILE, &forged, "9.9.9", "", TEST_KEY).is_err());
         // the embedded release key parses
         assert!(minisign_verify::PublicKey::from_base64(PUBLIC_KEY.trim()).is_ok());
+    }
+
+    #[test]
+    fn a_lost_connection_is_tried_again() {
+        use std::cell::Cell;
+        let n = Cell::new(0);
+        let step = |works_at: i32, network: bool| {
+            n.set(0);
+            super::patiently(None, &[0, 0], || {
+                n.set(n.get() + 1);
+                match n.get() {
+                    k if k == works_at => Ok(k),
+                    _ if network => Err(crate::drivers::network_error("test", "offline".into())),
+                    _ => Err("refused".to_string()),
+                }
+            })
+        };
+        assert_eq!((step(3, true), n.get()), (Ok(3), 3));
+        assert_eq!((step(9, true), n.get()), (Err("offline".into()), 3));
+        // tests beside this one may lose a connection too, so only the answer is certain here
+        assert_eq!(step(9, false), Err("refused".into()));
     }
 
     #[test]

@@ -389,12 +389,26 @@ fn approve_install(kind: String, id: String, value: String) -> Result<(), String
     Ok(())
 }
 
+/// What `close_blockers` did. `result`: the update is finished with it, because the new version was
+/// on the PC already (apps::switch_package); without it the window runs the update again.
+#[derive(Serialize)]
+struct CloseOutcome {
+    #[serde(flatten)]
+    report: blockers::CloseReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result: Option<apps::ItemResult>,
+}
+
 /// The user's click on 关闭这些程序并重试: close the old version's programs that kept an update out
 /// (blockers.rs). Stopping a service needs admin rights.
 #[tauri::command]
-async fn close_blockers(state: State<'_, AppState>, id: String, blockers: Vec<blockers::Blocker>) -> Result<blockers::CloseReport, String> {
+async fn close_blockers(app: AppHandle, state: State<'_, AppState>, id: String, blockers: Vec<blockers::Blocker>) -> Result<CloseOutcome, String> {
     if blockers.iter().any(|b| !b.service.is_empty()) && !util::is_admin() {
         return Err("NEED_ADMIN".into());
+    }
+    // nothing is closed for an update that can't run again
+    if !apps::waits_for_close(&id) && !state.apps.lock().map_err(|_| tr!("内部错误"))?.updates.iter().any(|u| u.id == id) {
+        return Err(tr!("找不到这个软件的更新，请重新扫描"));
     }
     // a job of its own: nothing else starts while programs are being closed
     let guard = begin(&state, tr!("关闭占用的程序"))?;
@@ -403,7 +417,12 @@ async fn close_blockers(state: State<'_, AppState>, id: String, blockers: Vec<bl
     blocking(move || {
         let _g = guard;
         blockers::mark_closed_for_retry(&id);
-        blockers::close(&id, &blockers)
+        let report = blockers::close(&id, &blockers);
+        let result = apps::switch_package(&id, &Reporter::new(&app, "apps"));
+        if result.is_some() {
+            blockers::take_closed_for_retry(&id);
+        }
+        CloseOutcome { report, result }
     })
     .await
 }

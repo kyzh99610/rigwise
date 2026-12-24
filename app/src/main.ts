@@ -27,9 +27,11 @@ type RelaunchApp = { id: string; name: string; running: string; staged: string; 
 type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; relaunch?: RelaunchApp[]; unchanged?: UnchangedApp[]; new_majors?: NewMajor[]; winget_error: string; offline?: boolean };
 // action: held back until the user decides (backend trust.rs): "signer" = the publisher changed (value: installer SHA-256),
 // "wait" = newer than the waiting time (value: version)
-type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait" | "replace"; value: string; same_kind?: string }; blockers?: Blocker[]; opened?: Blocker[]; cancelled?: boolean };
+type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait" | "replace"; value: string; same_kind?: string }; blockers?: Blocker[]; opened?: Blocker[]; startup?: StartupSwitched[]; cancelled?: boolean };
 /** A running program of the old version that kept an update out, or one the installer opened by itself (blockers.rs). */
-type Blocker = { pid: number; created: number; exe: string; service: string; label: string };
+type Blocker = { pid: number; created: number; exe: string; service: string; label: string; loader?: boolean };
+/** A startup item an update switched on (startup.rs `Switched`); again: it was off before. */
+type StartupSwitched = { id: string; name: string; again: boolean };
 type DriverUpdate = { id: string; title: string; maker: string; class: string; category: string; date: string; size: number; size_text: string; older: boolean; current: string; absent: string; instead: string; instead_date: string };
 type WinUpdate = { id: string; title: string; kb: string; size: number; size_text: string; severity: string; category: string; optional: boolean; big: boolean; definitions: boolean; reboot: number };
 type GpuStatus = { name: string; vendor: string; installed: string; latest: string; update_available: boolean; download_url: string; details_url: string; release_date: string; driver_name: string; note: string; lookup_failed?: boolean };
@@ -70,6 +72,8 @@ type DriverScan = {
   firmware?: BiosFirmware | null;
   /** the makers' lookups that failed this time (drivers.rs `incomplete`) */
   incomplete?: string[];
+  /** the connection was the reason: looked up again by itself (drivers.rs `again`) */
+  again?: boolean;
   /** Windows Update searched only a part (wu.rs `search`) */
   wu_partial?: boolean;
   /** Windows' hardware queries failed: no graphics card or device list, which isn't the same as none */
@@ -103,7 +107,7 @@ type ArmouryRepair = { id: string; name: string; ok: boolean; reboot: boolean; c
 type ArmouryOutcome = { confirm: string | null; restore_point: string; results: ArmouryRepair[] };
 type InstallOutcome = { confirm: string | null; restore_point: string; results: ItemResult[] };
 type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
-type CrashFile = { path: string; size: number; kind: "program" | "regen" | "other"; program: string };
+type CrashFile = { path: string; size: number; kind: "program" | "regen" | "offline" | "other"; program: string };
 /** files an unexpected shutdown left holding only zero bytes (crashfiles.rs) */
 type CrashFiles = { crash: { boot_ms: number; files: CrashFile[]; unreadable: number } | null; time: string; need_admin: boolean };
 type CleanResult = { id: string; name: string; freed: number; freed_text: string; deleted: number; skipped: number; message: string; ok: boolean };
@@ -225,6 +229,7 @@ const S = {
   // the catalog said "too many requests": scan again by itself later (what it answered is cached)
   catRetry: { n: 0, at: 0, timer: 0 },
   appsRetry: { n: 0, at: 0, timer: 0 },
+  drvRetry: { n: 0, at: 0, timer: 0 },
   // driver scans finished so far, and a catalog lookup asked for while one ran: a catalog answer
   // made against an older scan's Windows Update offers is dropped and asked again
   drvGen: 0, catAgain: false,
@@ -587,9 +592,17 @@ function resultHtml(r: ItemResult, live?: Status) {
   const closeOpened = opened.length
     ? `<button class="btn sm" style="margin-top:6px" data-act="item-close-opened" data-id="${esc(r.id)}" ${S.busy ? "disabled" : ""}>${esc(t("关闭它"))}</button>`
     : "";
-  return `<tr><td><div class="name">${esc(r.name)}</div><div class="meta">${esc(r.message)}${r.reboot ? ` · ${esc(t("需要重启"))}` : ""}</div>${openedNote}
+  const auto = !live && r.startup?.length ? r.startup : [];
+  const autoNames = (again: boolean) => auto.filter((x) => x.again === again).map((x) => x.name).join(t("、"));
+  const autoNote =
+    (autoNames(true) ? `<div class="meta"><span class="warn-text">${esc(t("原来关着的开机启动，更新后被打开了：{list}", { list: autoNames(true) }))}</span></div>` : "") +
+    (autoNames(false) ? `<div class="meta">${esc(t("更新后多了开机启动：{list}", { list: autoNames(false) }))}</div>` : "");
+  const autoOff = auto.length
+    ? `<button class="btn sm" style="margin-top:6px" data-act="item-startup-off" data-id="${esc(r.id)}" ${S.busy ? "disabled" : ""}>${esc(t("关掉开机启动"))}</button>`
+    : "";
+  return `<tr><td><div class="name">${esc(r.name)}</div><div class="meta">${esc(r.message)}${r.reboot ? ` · ${esc(t("需要重启"))}` : ""}</div>${openedNote}${autoNote}
     ${checksHtml(r.checks)}</td>
-    <td style="width:170px">${tag}${close}${closeOpened}</td></tr>`;
+    <td style="width:170px">${tag}${close}${closeOpened}${autoOff}</td></tr>`;
 }
 
 function toast(msg: string, kind: "ok" | "bad" | "" = "") {
@@ -869,9 +882,12 @@ async function refreshSys() {
   } catch { /* keep the last one */ }
 }
 
-async function scanDrivers(after = false) {
+async function scanDrivers(after = false, auto = false) {
   // `after` as in scanApps
   if (S.drvLoading) { S.drvAgain ||= after; return; }
+  window.clearTimeout(S.drvRetry.timer);
+  S.drvRetry.at = 0;
+  if (!auto) S.drvRetry.n = 0;
   S.drvLoading = true;
   S.drvErr = "";
   // the Armoury Crate card is read again: "rescan in a few minutes" from its last repair is answered now
@@ -881,6 +897,7 @@ async function scanDrivers(after = false) {
   try {
     const drv = await invoke<DriverScan>("scan_drivers");
     if (S.drvAgain) return;
+    const was = auto ? S.drv : null;
     S.drv = drv;
     S.drvGen++;
     // ASUS's notes named the running BIOS's AGESA: the BIOS card's fixes and the tips change with it
@@ -896,9 +913,11 @@ async function scanDrivers(after = false) {
     // an offer older than the driver the device runs now would be a downgrade: not ticked; neither
     // is one for a device that isn't in the PC, or one the maker's newer package on this page replaces
     // a BIOS (driver class Firmware) is never ticked by itself: flashing goes with a restart, so the user picks it
-    S.drvSel = new Set(S.drv.wu_drivers.filter((d) => wuCounts(d) && !isFirmware(d)).map((d) => d.id));
-    S.wuSel = new Set(S.drv.system_updates.filter((u) => !u.optional && !u.big).map((u) => u.id));
-    S.nvidiaSel = true;
+    S.drvSel = ticks(S.drv.wu_drivers, (d) => wuCounts(d) && !isFirmware(d), S.drvSel, was?.wu_drivers);
+    S.wuSel = ticks(S.drv.system_updates, (u) => !u.optional && !u.big, S.wuSel, was?.system_updates);
+    if (!was) S.nvidiaSel = true;
+    noteSettledFails();
+    if (S.drv.again) retryLater(S.drvRetry, () => void scanDrivers(false, true));
   } catch (e) {
     S.drvErr = errText(e);
   } finally {
@@ -906,8 +925,18 @@ async function scanDrivers(after = false) {
     if (S.drvAgain) { S.drvAgain = false; void scanDrivers(); }
     else render();
   }
-  if (S.drv && !S.drvErr && !S.drvLoading) void scanCatalog();
+  if (S.drv && !S.drvErr && !S.drvLoading) void scanCatalog(auto);
 }
+
+/** What is ticked after a scan: the defaults, but a scan this window started by itself (`was`: what the
+ *  one before listed) leaves the user's choices alone. */
+function ticks<T extends { id: string }>(list: T[], def: (x: T) => boolean, sel: Set<string>, was?: T[]) {
+  const listed = new Set(was?.map((x) => x.id));
+  return new Set(list.filter((x) => (listed.has(x.id) ? sel.has(x.id) : def(x))).map((x) => x.id));
+}
+
+/** "19:42 左右会自动再查一次" while a repeat of the driver scan is planned, for `sentences`. */
+const drvSoon = () => (S.drvRetry.at > Date.now() ? [t("{time} 左右会自动再查一次，不用你操作。", { time: hhmm(S.drvRetry.at) })] : []);
 
 /** The Armoury Crate card: read from this PC only, so it doesn't wait for the driver lookups. */
 async function loadArmoury() {
@@ -1080,6 +1109,7 @@ async function scanWu(after = false) {
     // the command answers although Windows didn't give the history: "no failed updates" is then not known
     if (h.error) S.wuErr = h.error;
     S.wuHealth = c;
+    noteSettledFails();
   } catch (e) {
     S.wuErr = errText(e);
   } finally {
@@ -1183,7 +1213,8 @@ async function loadCrashFiles() {
   render();
 }
 
-const crashCount = () => S.crash?.crash?.files.length ?? 0;
+/** without the copies only Defender's offline scan uses: there is nothing to do about them */
+const crashCount = () => S.crash?.crash?.files.filter((f) => f.kind !== "offline").length ?? 0;
 
 async function crashDelete() {
   const files = S.crash?.crash?.files.filter((f) => f.kind === "regen") ?? [];
@@ -1225,16 +1256,18 @@ function crashFilesHtml() {
     .map((f) => `<tr><td class="mono">${esc(f.path)}</td><td style="width:90px">${esc(fmtSize(f.size))}</td>
       <td style="width:80px"><button class="btn sm ghost" data-act="crash-show" data-id="${esc(f.path)}">${esc(t("显示"))}</button></td></tr>`)
     .join("")}</table></div>`;
-  const item = (title: string, meta: string, fs: CrashFile[], act = "") => `<div class="hw-alert"><span class="dot warn"></span><div class="grow"><b>${esc(title)}</b>
+  const item = (title: string, meta: string, fs: CrashFile[], act = "", dot = "warn") => `<div class="hw-alert"><span class="dot ${dot}"></span><div class="grow"><b>${esc(title)}</b>
       <div class="meta">${esc(meta)}</div><details><summary class="muted small">${esc(t("看是哪些文件"))}</summary>${rows(fs)}</details></div>${act}</div>`;
   const programs = new Map<string, CrashFile[]>();
   for (const f of k.files.filter((f) => f.kind === "program")) programs.set(f.program, [...(programs.get(f.program) ?? []), f]);
   const other = k.files.filter((f) => f.kind === "other");
+  const offline = k.files.filter((f) => f.kind === "offline");
   const regen = k.files.filter((f) => f.kind === "regen");
   const items = [
     ...[...programs].map(([name, fs]) => item(t("{program}：{n} 个程序文件坏了", { program: name, n: fs.length }), t("重新安装 {program} 就能修好：用它的官方安装包覆盖安装一遍。在那之前它可能打不开，或者用到这些文件时出错。", { program: name }), fs)),
     other.length ? item(t("{n} 个其他文件的内容没了", { n: other.length }), t("设置、数据或快捷方式。有备份的话从备份恢复；属于某个软件的，重新安装或重新设置那个软件。"), other) : "",
     regen.length ? item(t("{n} 个临时文件、缓存和日志", { n: regen.length }), t("删掉就行，程序用到时会重新生成。"), regen, `<button class="btn sm" data-act="crash-del" ${S.busy ? "disabled" : ""}>${esc(t("删除"))}</button>`) : "",
+    offline.length ? item(t("{n} 个 Defender 离线扫描用的副本", { n: offline.length }), t("开始离线扫描时，Defender 会先把自己的文件复制到这个文件夹，只有离线扫描用得到。平时的防护用的是它自己文件夹里的原文件，不受影响，可以不管。"), offline, "", "info") : "",
   ].join("");
   return `<h2>${esc(t("意外关机时损坏的文件"))}</h2>
     <div class="note warn">${esc(t("{time} 意外关机时，有 {n} 个正在写的文件只剩零字节：Windows 记下了它们的大小，内容却还没来得及写到硬盘上。", { time: c.time, n: k.files.length }))}</div>
@@ -1315,7 +1348,29 @@ const stCrashed = () => (S.st ?? []).filter((i) => i.hint?.level === "crash" && 
 
 async function applyStartup() {
   const ch = stPending();
-  if (!ch.length) return;
+  if (ch.length) await changeStartup(ch);
+}
+
+/** 关掉开机启动 on an update result: what the update switched on goes off again, the startup page's
+ *  way (its dialog, the restore point, the undo there). */
+async function startupOff(id: string) {
+  const r0 = S.appResults.find((x) => x.id === id);
+  if (!r0?.startup?.length || S.busy) return;
+  // the backend changes only items of its last scan; one that is running now is waited for
+  while (S.stLoading) await new Promise((ok) => setTimeout(ok, 200));
+  await scanStartup();
+  if (S.stErr) return toast(S.stErr, "bad");
+  const on = () => (S.st ?? []).filter((i) => i.enabled && r0.startup?.some((x) => x.id === i.id));
+  const ch = on();
+  if (ch.length && !(await changeStartup(ch))) return;
+  if (!ch.length) toast(t("这些开机启动现在已经是关着的"), "ok");
+  const left = on();
+  r0.startup = r0.startup?.filter((x) => left.some((i) => i.id === x.id));
+  render();
+}
+
+/** Asks, then switches these items to the other state. False when nothing was changed. */
+async function changeStartup(ch: StartupItem[]): Promise<boolean> {
   const off = ch.filter((i) => i.enabled);
   const on = ch.filter((i) => !i.enabled);
   const list = (xs: StartupItem[]) => xs.slice(0, 12).map((i) => `• ${i.name}`).join("\n") + (xs.length > 12 ? "\n" + t("…还有 {n} 项", { n: xs.length - 12 }) : "");
@@ -1326,12 +1381,12 @@ async function applyStartup() {
     keep.length ? t("⚠ 其中这些建议保留：\n{list}", { list: keep.map((i) => "• " + t("{name}：{e}", { name: i.name, e: i.hint!.text })).join("\n") }) : "",
     on.length ? t("重新打开这些的开机启动：") + "\n" + list(on) : "",
     (off.some((i) => i.kind === "service")
-      ? t("下次开机后生效，现在正在运行的程序不受影响，随时可以在这里改回来。服务会改成“手动”：开机不再自动运行，需要时程序仍然可以启动它。")
-      : t("下次开机后生效，现在正在运行的程序不受影响，随时可以在这里改回来。")) +
+      ? t("下次开机后生效，现在正在运行的程序不受影响，随时可以在“开机启动”页改回来。服务会改成“手动”：开机不再自动运行，需要时程序仍然可以启动它。")
+      : t("下次开机后生效，现在正在运行的程序不受影响，随时可以在“开机启动”页改回来。")) +
       (S.settings?.restore_point && S.sys?.is_admin && !S.stRestoreDone ? "\n" + t("另外还会先创建一个系统还原点。") : ""),
   ];
   const r = await modal({ title: t("更改开机启动"), body: parts.filter(Boolean).join("\n\n"), ok: t("应用"), danger: keep.length > 0 });
-  if (r !== "ok") return;
+  if (r !== "ok") return false;
   const changes = ch.map((i) => ({ id: i.id, enable: !i.enabled }));
   const names = Object.fromEntries(ch.map((i) => [i.id, i.name]));
   const out = await callWithRestore(
@@ -1347,8 +1402,12 @@ async function applyStartup() {
     toast(failed.length ? t("已更改 {n} 项，{failed} 项失败", { n: S.stResult.ok, failed: failed.length }) : t("已更改 {n} 项，下次开机生效", { n: S.stResult.ok }), failed.length ? "bad" : "ok");
   }
   // cancelled (no restore point and the user said no) or refused: the switches keep what the user set
-  if (!out) return render();
+  if (!out) {
+    render();
+    return false;
+  }
   await scanStartup();
+  return true;
 }
 
 // ------------------------------------------------------------------ actions: software / drivers / junk / registry
@@ -1396,7 +1455,7 @@ async function confirmInUse(list: AppUpdate[]): Promise<AppUpdate[] | null> {
   const others = list.filter((u) => !found.some((f) => f.id === u.id));
   const r = await modal({
     title: t("这些软件正在运行"),
-    body: t("更新时，安装程序会把下面这些正在运行的程序关掉，没保存的内容会丢：\n{list}\n\n有的可能是别的软件在后台用着的，关掉后它们也会中断。可以先保存好、自己关掉，再点“关闭并更新”。", { list: lines }),
+    body: t("更新时会关掉下面这些正在运行的程序：\n{list}\n\n点“关闭并更新”以后，机灵在安装前先请它们正常退出，10 秒后还没退出的会被强行结束，没保存的内容会丢。可以先保存好、自己关掉，再点。有的可能是别的软件在后台用着的，关掉后它们也会中断。", { list: lines }),
     ok: t("关闭并更新"),
     extra: others.length ? t("只更新其他的（{n} 个）", { n: others.length }) : undefined,
   });
@@ -1404,8 +1463,8 @@ async function confirmInUse(list: AppUpdate[]): Promise<AppUpdate[] | null> {
   return r === "ok" ? list : r === "extra" ? others : null;
 }
 
-/** Apps whose running programs the user agreed to close (关闭并更新): their own services are stopped
- *  before their installer starts (apps.rs `stop_own_services`). Used up when they run. */
+/** Apps whose running programs the user agreed to close (关闭并更新, 关闭并重试): RigWise closes
+ *  them right before their installer starts (apps.rs `close_running`). Used up when they run. */
 const closeOk = new Set<string>();
 /** Apps to update to a version a result offered instead of winget's newest (apps.rs `same_kind_version`). */
 const pinned = new Map<string, string>();
@@ -1577,37 +1636,48 @@ async function closeAndRetry(id: string) {
   const r0 = S.appResults.find((x) => x.id === id);
   const list = r0?.blockers ?? [];
   if (!r0 || !list.length) return;
-  const lines = list
-    .map((b) => "· " + (b.service ? t("{name}（后台服务）", { name: b.label }) : b.label === b.exe ? b.exe : t("{name}（{exe}）", { name: b.label, exe: b.exe })))
-    .join("\n");
+  const names = list.map((b) => (b.service ? t("{name}（后台服务）", { name: b.label }) : b.label === b.exe ? b.exe : t("{name}（{exe}）", { name: b.label, exe: b.exe })));
+  // an app built on a browser runs a dozen processes of one name
+  const lines = [...new Set(names)].map((x) => [x, names.filter((y) => y === x).length] as const).map(([x, n]) => "· " + (n > 1 ? `${x} ×${n}` : x)).join("\n");
   const r = await modal({
     title: t("关闭这些程序并重试？"),
-    body: t("{name} 的旧版本还有这些程序在运行，新版本要等它们退出才能装上：\n{list}\n\n机灵会先请它们正常退出：有窗口的会收到关闭请求（没保存的内容请先保存），后台服务由 Windows 的服务管理停下。10 秒后还没退出的会被强行结束。然后重新安装 {name}，装完再把停下的后台服务启动起来。", { name: r0.name, list: lines }),
+    body: t("{name} 的旧版本还有这些程序在运行，新版本要等它们退出才能装上：\n{list}\n\n机灵会先请它们正常退出：有窗口的会收到关闭请求（没保存的内容请先保存），后台服务由 Windows 的服务管理停下。10 秒后还没退出的会被强行结束。然后装上 {name} 的新版本，再把停下的后台服务启动起来。", { name: r0.name, list: lines }),
     ok: t("关闭并重试"),
   });
   // the button is disabled while a job runs; one may have started while the dialog was open
   if (r !== "ok" || S.busy) return;
   if (list.some((b) => b.service) && !S.sys?.is_admin) return askAdmin(t("停止后台服务"));
-  let rep: { closed: string[]; failed: string[] };
-  S.busy = t("关闭占用的程序");
-  render();
+  let rep: { closed: string[]; failed: string[]; result?: ItemResult } | null = null;
+  startJob("apps", t("关闭占用的程序"), S.appStatus, [id], { [id]: r0.name });
   try {
-    rep = await invoke<{ closed: string[]; failed: string[] }>("close_blockers", { id, blockers: list });
+    rep = await invoke<{ closed: string[]; failed: string[]; result?: ItemResult }>("close_blockers", { id, blockers: list });
   } catch (e) {
-    return toast(errText(e), "bad");
-  } finally {
-    S.busy = null;
+    toast(errText(e), "bad");
+  }
+  delete S.appStatus[id];
+  // the retry goes before the apps waiting in the queue: these programs are closed now
+  await endJob(false);
+  const u = rep && !rep.result ? S.apps?.updates.find((x) => x.id === id) : undefined;
+  if (!u) setTimeout(runQueuedApps, 0);
+  if (!rep) return;
+  // the new version was on this PC already and Windows only had to switch to it (apps.rs
+  // `switch_package`): nothing to install again, and the scan no longer lists it as an update
+  const done = rep.result;
+  if (done) {
+    S.appResults = S.appResults.map((x) => (x.id === id ? done : x));
+    toast(t("{name}：{e}", { name: done.name, e: done.message }), done.verified ? "ok" : "bad");
     render();
-    setTimeout(runQueuedApps, 0);
+    return void scanApps(true);
   }
   if (rep.failed.length) toast(t("这些没能关闭：{list}", { list: rep.failed.join(t("；")) }), "bad");
-  const u = S.apps?.updates.find((x) => x.id === id);
   if (!u) {
     await invoke("restart_blocked_services", { id }).catch(() => undefined);
     return toast(t("找不到这个软件的更新，请重新扫描"), "bad");
   }
+  // what came back while the installer was downloaded again is closed right before it starts
+  closeOk.add(id);
   await runAppUpdates([u], true);
-  // the retry starts the services again when it runs (apps::update_one); when it couldn't run
+  // the retry starts the services again when it runs (apps::install); when it couldn't run
   // (an error before the install), nothing else would until the next restart
   await invoke("restart_blocked_services", { id }).catch(() => undefined);
 }
@@ -2219,22 +2289,31 @@ const REPAIRS: Record<string, { title: string; body: string; time: string }> = {
   full: { title: tk("一键修复（推荐）"), body: tk("先修复系统映像（DISM），再检查系统文件（SFC）。这是微软推荐的顺序。"), time: tk("6–35 分钟") },
 };
 
-async function runRepair(tool: string) {
+/** Found damage: the tool itself ran well, which isn't the same as "all is well". */
+const repFound = (r: RepairResult) => r.found === "repairable" || r.found === "unfixable";
+
+/** True when the tool ran. */
+async function runRepair(tool: string): Promise<boolean> {
   const rep = REPAIRS[tool];
-  if (!rep) return;
+  if (!rep) return false;
   const title = t(rep.title);
-  if (!S.sys?.is_admin) return askAdmin(title);
+  if (!S.sys?.is_admin) {
+    askAdmin(title);
+    return false;
+  }
   if (tool !== "dism_check") {
     const r = await modal({ title, body: t("{body}\n\n通常需要 {time}，期间可以正常用电脑，但别关机。", { body: t(rep.body), time: t(rep.time) }), ok: t("开始") });
-    if (r !== "ok") return;
+    if (r !== "ok") return false;
   }
   const ids = tool === "full" ? ["dism_restore", "sfc"] : [tool];
   startJob("repair", title, S.repStatus, ids, Object.fromEntries(ids.map((i) => [i, t(REPAIRS[i].title)])));
   try {
     const res = await invoke<RepairResult[]>("run_repair", { tool });
     S.repResults = res;
-    const bad = res.filter((r) => !r.ok).length;
-    toast(bad ? t("修复结束，有问题没解决，详情见页面") : t("修复完成"), bad ? "bad" : "ok");
+    const bad = res.some((r) => !r.ok || repFound(r));
+    // the two that only look: what they found, not "修复完成"
+    if (tool === "dism_check" || tool === "dism_scan") toast(res[0]?.message ?? "", bad ? "bad" : "ok");
+    else toast(bad ? t("修复结束，有问题没解决，详情见页面") : t("修复完成"), bad ? "bad" : "ok");
   } catch (e) {
     handleErr(e, title);
   } finally {
@@ -2242,6 +2321,7 @@ async function runRepair(tool: string) {
     S.repStatus = {};
     await refreshReboot();
   }
+  return true;
 }
 
 async function installSmartctl() {
@@ -2284,6 +2364,8 @@ function fixStep(step: string, kb = "", title = "") {
     }
     case "reset": case "services": case "time": case "proxy": case "policy": return void wuAction(step);
     case "dism": return void runRepair("dism_restore");
+    // the health check's own line is read again: what the scan found is marked in the store
+    case "dism_scan": return void runRepair("dism_scan").then((ran) => { if (ran) void scanWu(true); });
     case "sfc": return void runRepair("sfc");
     case "cleanup": return void runRepair("dism_cleanup");
     case "catalog": return void catalogInstall(kb, title);
@@ -2300,7 +2382,7 @@ function fixStep(step: string, kb = "", title = "") {
 const STEP_LABEL: Record<string, string> = {
   reboot: tk("重启电脑"), retry: tk("用本软件重试"), reset: tk("重置更新组件"), dism: tk("修复系统映像"), sfc: tk("检查系统文件"), cleanup: tk("清理组件存储"),
   catalog: tk("从微软官方目录直接安装"), space: tk("清理 C 盘"), network: tk("检查网络"), time: tk("校准时间"), services: tk("恢复被禁用的服务"),
-  policy: tk("清除更新策略"), recovery: tk("重装当前 Windows（保留文件）"), drivers: tk("去更新驱动"), antivirus: tk("关于杀毒软件"), proxy: tk("改回直连"), open_wu: tk("打开 Windows 更新"),
+  policy: tk("清除更新策略"), recovery: tk("重装当前 Windows（保留文件）"), drivers: tk("去更新驱动"), dism_scan: tk("全面扫描"), antivirus: tk("关于杀毒软件"), proxy: tk("改回直连"), open_wu: tk("打开 Windows 更新"),
 };
 
 function gotSettings(s: Settings) {
@@ -2420,8 +2502,24 @@ const featureUpdate = (title: string) => /^windows 1\d\b.*\b\d{2}H[12]\b/i.test(
  *  KB5143579 */
 const staleDriverFail = (f: Failing) => {
   const same = (title: string) => title.trim().toLowerCase() === f.title.trim().toLowerCase();
-  return !f.kb && !f.store_app && !featureUpdate(f.title) && !!S.drv && !S.drv.wu_error && !S.drv.wu_partial && !S.drv.wu_drivers.some((u) => same(u.title)) && !S.drv.system_updates.some((u) => same(u.title));
+  if (f.kb || f.store_app || featureUpdate(f.title)) return false;
+  // a search that failed or was cut short can't tell: what an earlier whole one found stands
+  if (!wuComplete()) return settledFails.has(failKey(f));
+  return !S.drv!.wu_drivers.some((u) => same(u.title)) && !S.drv!.system_updates.some((u) => same(u.title));
 };
+const wuComplete = () => !!S.drv && !S.drv.wu_error && !S.drv.wu_partial;
+/** The failures a whole Windows Update search no longer offered, by title and time (the next failure of
+ *  the same driver is a new one). The 8700G counted one settled long ago as "1 个失败待修" again after a
+ *  search that answered only in part (2026-12-23), and every start did until its first search was in. */
+const failKey = (f: Failing) => `${f.title.trim().toLowerCase()}|${f.date}`;
+const settledFails = new Set<string>((localStorage.getItem("wu-settled") ?? "").split("\n").filter(Boolean));
+function noteSettledFails() {
+  if (!wuComplete() || !S.wuHist || S.wuHist.error) return;
+  const now = S.wuHist.failing.filter(staleDriverFail).map(failKey);
+  settledFails.clear();
+  now.forEach((k) => settledFails.add(k));
+  localStorage.setItem("wu-settled", now.join("\n"));
+}
 const failCount = () => S.wuHist?.failing.filter((f) => !f.store_app && !f.restart_pending && !staleDriverFail(f)).length ?? 0;
 const diskBad = () => S.disks?.disks.filter((d) => d.health === "bad").length ?? 0;
 const diskWarn = () => S.disks?.disks.filter((d) => d.health === "warn").length ?? 0;
@@ -2429,7 +2527,7 @@ const diskWarn = () => S.disks?.disks.filter((d) => d.health === "warn").length 
 const diskUnknown = () => S.disks?.disks.filter((d) => !["good", "warn", "bad"].includes(d.health)).length ?? 0;
 /** Windows' list of disks couldn't be read: every PC has one, so no list is a failed scan */
 const diskNone = () => !!S.disks && (!S.disks.disks.length || !!S.disks.error);
-const wuPartial = () => t("Windows 更新这次只查成了一部分，可能还有没列出来的。过一会儿再重新检查一次。");
+const wuPartial = () => (drvSoon().length ? sentences([t("Windows 更新这次只查成了一部分，可能还有没列出来的。"), ...drvSoon()]) : t("Windows 更新这次只查成了一部分，可能还有没列出来的。过一会儿再重新检查一次。"));
 /** Windows Update's search or a maker's lookup failed this time: "all current" is then not known */
 const drvMissing = () => (S.drv ? [...(S.drv.wu_error ? [t("Windows 更新")] : S.drv.wu_partial ? [t("Windows 更新（一部分）")] : []), ...(S.drv.incomplete ?? [])] : []);
 const junkTotal = () => (S.junk ? S.junk.filter((j) => j.default_on && j.available).reduce((a, b) => a + b.size, 0) : 0);
@@ -3531,15 +3629,29 @@ function biosHtml(): string {
   return h + (st?.update_available ? "</div>" : `<p class="muted small">${esc(flash)}</p></div>`);
 }
 
+/** How the newest versions are found, for the makers this PC has hardware of (the 9800X3D + 9070 XT's
+ *  page explained NVIDIA and Intel, 2026-12-23). */
+function makerNotes(d: DriverScan) {
+  const gpu = (v: string) => d.gpus.some((g) => g.vendor === v);
+  const link = (x: string) => d.vendor_links.some((v) => v.label.includes(x));
+  return [
+    t("Windows 更新里的驱动经过微软认证，但不一定是最新版。"),
+    ...(gpu("nvidia") ? [t("NVIDIA 显卡的最新版，机灵直接向 NVIDIA 官网查。")] : []),
+    ...(gpu("intel") || link("Intel") ? [t("Intel 的最新版，机灵按 Intel 官方驱动目录查，和 Intel 驱动与支持助理读的是同一份。")] : []),
+    ...(gpu("amd") || link("AMD") ? [t("AMD 的最新版，机灵按 amd.com 上这台电脑的主板芯片组、显卡（核显按处理器）的下载页查。")] : []),
+  ];
+}
+
 function pageDrivers() {
   const d = S.drv;
   const busy = !!S.busy;
-  let h = `${head(t("驱动更新"), t("驱动只从官方渠道获取，安装前会创建系统还原点。"), t("网卡、无线网卡、蓝牙、声卡、芯片组、Intel ME、USB、核显、外设……驱动只从官方渠道获取：Windows 更新和微软官方驱动目录（按这台电脑的硬件 ID 匹配、微软 WHQL 签名），以及 NVIDIA、Intel、AMD 官网（核对厂商的数字签名）。安装前会创建系统还原点。"))}`;
+  let h = `${head(t("驱动更新"), t("驱动只从官方渠道获取，安装前会创建系统还原点。"), t("网卡、无线网卡、蓝牙、声卡、芯片组、USB、核显、外设……驱动只从官方渠道获取：Windows 更新和微软官方驱动目录（按这台电脑的硬件 ID 匹配、微软 WHQL 签名），以及 NVIDIA、Intel、AMD 官网（核对厂商的数字签名）。安装前会创建系统还原点。"))}`;
   if (S.drvErr) h += errNote(S.drvErr, "scan-drivers");
   if (S.drvNote) h += `<div class="note ok">✔ ${esc(S.drvNote)}</div>`;
+  if (drvSoon().length && drvMissing().length) h += `<div class="note info">${esc(sentences([t("{list}这次没查成。", { list: drvMissing().join(t("、")) }), ...drvSoon()]))}</div>`;
   if (S.drvResults.length)
     h += `<h2>${esc(t("本次安装结果"))}</h2><div class="tbl"><table>${[...S.drvResults].sort((a, b) => resultOrder(a) - resultOrder(b)).map((r) => resultHtml(r)).join("")}</table></div>`;
-  if (!d) return h + (S.drvLoading ? loadingBlock(t("正在向 Windows 更新和 NVIDIA 查询，并清点所有设备（约 10–60 秒）…")) : "");
+  if (!d) return h + (S.drvLoading ? loadingBlock(t("正在向 Windows 更新和硬件厂商查询，并清点所有设备（约 10–60 秒）…")) : "");
   const nv = nvUpdate();
   const sel = d.wu_drivers.filter((x) => S.drvSel.has(x.id)).length + (nv && S.nvidiaSel ? 1 : 0) + (S.cat?.drivers.filter((x) => S.catSel.has(x.guid)).length ?? 0);
   h += `<div class="toolbar"><span class="muted">${esc(d.board)}</span><span class="grow"></span>
@@ -3564,7 +3676,8 @@ function pageDrivers() {
   else if (!d.gpus.length) h += `<div class="panel empty">${esc(t("没有检测到显卡"))}</div>`;
   h += `<h2>${esc(t("Windows 更新提供的驱动"))}</h2>`;
   if (d.wu_error) h += `<div class="note warn">${esc(d.wu_error)}</div>`;
-  else if (d.wu_partial) h += `<div class="note warn">${esc(wuPartial())}</div>`;
+  // with a repeat planned, the note at the top of the page says when
+  else if (d.wu_partial) h += `<div class="note warn">${esc(drvSoon().length ? t("Windows 更新这次只查成了一部分，可能还有没列出来的。") : wuPartial())}</div>`;
   if (d.wu_error || (d.wu_partial && !d.wu_drivers.length)) h += "";
   else if (!d.wu_drivers.length) h += `<div class="panel empty">${esc(t("✔ Windows 更新里没有适合这台电脑的新驱动（所有设备类别都查过了）"))}</div>`;
   else
@@ -3599,7 +3712,7 @@ function pageDrivers() {
       .join("")}</table></div>`;
   if (d.guides.length) h += guidesHtml(d.guides);
   if (d.vendor_links.length)
-    h += `<h2>${esc(t("获取厂商最新版"))}</h2><p class="muted small">${esc(t("Windows 更新里的驱动经过微软认证，但不一定是最新版。NVIDIA 和 Intel 的最新版机灵会直接查（Intel 用的是它自己的驱动与支持助理读的那份目录）；AMD 芯片组驱动按 amd.com 上这块主板芯片组的下载页比对，AMD 显卡驱动按 amd.com 上这块显卡（核显按处理器）的驱动页比对。"))}</p>
+    h += `<h2>${esc(t("获取厂商最新版"))}</h2><p class="muted small">${esc(sentences(makerNotes(d)))}</p>
       <div class="links">${d.vendor_links.map(vendorLinkHtml).join("")}</div>`;
   h += `<h2>${esc(t("设备驱动一览"))}</h2><p class="muted small">${esc(t("按类别列出这台电脑的硬件和正在用的驱动。“微软自带”表示由 Windows 自己维护，一般不需要单独更新。"))}</p>`;
   for (const g of d.groups) {
@@ -3676,7 +3789,7 @@ function pageWinUpdate() {
   const wuRecheck = `<button class="btn" data-act="recheck-wu" ${S.drvLoading || S.wuLoading || busy ? "disabled" : ""}>${S.drvLoading || S.wuLoading ? `<i class="spin"></i> ${esc(t("检查中"))}` : esc(t("重新检查"))}</button>`;
   h += `<h2>${esc(t("可以安装的更新"))}</h2>`;
   if (!d) h += S.drvLoading ? loadingBlock(t("正在向 Windows 更新查询…")) : "";
-  else if (d.wu_error) h += `<div class="note warn"><div class="toolbar" style="margin:0"><div class="grow">${esc(d.wu_error)}</div>${wuRecheck}</div></div>`;
+  else if (d.wu_error) h += `<div class="note warn"><div class="toolbar" style="margin:0"><div class="grow">${esc(sentences([d.wu_error, ...drvSoon()]))}</div>${wuRecheck}</div></div>`;
   else if (d.wu_partial && !d.system_updates.length && !d.pending_restart?.length) h += `<div class="note warn"><div class="toolbar" style="margin:0"><div class="grow">${esc(wuPartial())}</div>${wuRecheck}</div></div>`;
   else if (!d.system_updates.length && d.pending_restart?.length)
     h += `${d.wu_partial ? `<div class="note warn">${esc(wuPartial())}</div>` : ""}<div class="panel"><div class="toolbar" style="margin:0"><div class="grow"><b>${esc(d.wu_partial ? t("有 {n} 个已经装好的更新要重启电脑后才生效", { n: d.pending_restart.length }) : t("没有新的更新要装，但有 {n} 个已经装好的更新要重启电脑后才生效", { n: d.pending_restart.length }))}</b>
@@ -4031,7 +4144,7 @@ function pageRepair() {
     h += `<h2>${esc(t("修复结果"))}</h2>`;
     for (const r of S.repResults) {
       const title = REPAIRS[r.tool] ? t(REPAIRS[r.tool].title) : r.tool;
-      const cls = r.ok ? (r.found === "fixed" ? "ok" : "ok") : r.found === "repairable" || r.found === "unfixable" ? "warn" : "bad";
+      const cls = repFound(r) ? "warn" : r.ok ? "ok" : "bad";
       h += `<div class="note ${cls}">${t("<b>{title}</b>：{message}", { title: esc(title), message: esc(r.message) })}${r.reboot ? esc(t("（需要重启）")) : ""} <span class="muted small">${esc(t("用时 {time}", { time: fmtElapsed(r.seconds * 1000) }))}</span>
         ${r.explain ? errBlock(r.explain, "", "", true) : ""}
         ${r.detail ? `<details><summary>${esc(t("输出详情"))}</summary><pre class="out">${esc(r.detail)}</pre></details>` : ""}</div>`;
@@ -4311,7 +4424,7 @@ function pageSettings() {
       <label class="switch"><input type="checkbox" data-setting="release_wait" ${s.release_wait ? "checked" : ""}><span></span></label></div>
     ${toggle("delete_installers", t("装完自动删除安装包"), t("关掉的话安装包会留在数据文件夹的 downloads 里。"))}
     ${toggle("include_unknown", t("也检查版本号未知的软件"), t("有些软件没有登记版本号，winget 无法判断是不是最新，打开后也会列出来。"))}
-    ${toggle("nvidia_studio", t("NVIDIA 显卡使用 Studio 驱动"), t("Studio 驱动更新慢一些、更稳定，适合做设计/视频；默认是 Game Ready 游戏驱动。"))}
+    ${S.drv && !s.nvidia_studio && !S.drv.devices_unread && !S.drv.gpus.some((g) => g.vendor === "nvidia") ? "" : toggle("nvidia_studio", t("NVIDIA 显卡使用 Studio 驱动"), t("Studio 驱动更新慢一些、更稳定，适合做设计/视频；默认是 Game Ready 游戏驱动。"))}
     <div class="setting"><div class="grow"><div class="t">${esc(t("临时文件至少多久没动过才清理"))}</div><div class="d">${esc(t("刚生成的临时文件可能有程序正在用，留一段时间更安全。"))}</div></div>
       <span class="num-unit">${t("{input} 小时", { input: hoursInput })}</span></div>
   </div>
@@ -4850,6 +4963,7 @@ document.addEventListener("click", async (ev) => {
     case "item-allow": void allowHeldUpdate(id, el.dataset.kind ?? "", el.dataset.value ?? ""); break;
     case "item-pin": void pinUpdate(id, el.dataset.value ?? ""); break;
     case "item-close": void closeAndRetry(id); break;
+    case "item-startup-off": void startupOff(id); break;
     case "item-close-opened": void closeOpened(id); break;
     case "stop-app": void stopApp(id); break;
     case "ignore-registry": {

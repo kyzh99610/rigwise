@@ -91,6 +91,15 @@ pub struct ChangeResult {
     pub message: String,
 }
 
+/// A startup item that an app's update switched on (apps.rs `ItemResult::startup`).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Switched {
+    pub id: String,
+    pub name: String,
+    /// it was switched off before the update; false = there was no such item before
+    pub again: bool,
+}
+
 /// The last scan: only items listed there can be changed.
 static LAST: Mutex<Vec<Item>> = Mutex::new(Vec::new());
 /// One restore point per run of the app is enough for these small, reversible changes.
@@ -127,6 +136,94 @@ pub fn scan() -> Vec<Item> {
         *l = v.clone();
     }
     v
+}
+
+/// What starts with Windows right now, to compare before and after an app's update (`switched_on`).
+/// Quick and read-only: no signers, hints or crash records. Of the services only those RigWise set
+/// to Manual: an installer that writes its service anew makes them start by themselves again.
+pub fn snapshot() -> Vec<Item> {
+    let mut v = Vec::new();
+    scan_run(&mut v);
+    scan_folders(&mut v);
+    scan_tasks(&mut v);
+    let root = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(SERVICES).ok();
+    for name in Journal::load().services.into_keys() {
+        let Some(k) = root.as_ref().and_then(|r| r.open_subkey(&name).ok()) else { continue };
+        let image: String = k.get_value("ImagePath").unwrap_or_default();
+        let display: String = k.get_value("DisplayName").unwrap_or_default();
+        let display = if display.starts_with('@') { indirect(&display).unwrap_or_default() } else { display };
+        let file = program_file(&image);
+        v.push(Item {
+            id: format!("svc:{name}"),
+            kind: "service".into(),
+            name: if display.is_empty() { name.clone() } else { display },
+            command: image,
+            location: name,
+            publisher: String::new(),
+            program: String::new(),
+            missing: file.as_deref().is_some_and(|f| !exists(f, false)),
+            file,
+            crash: None,
+            enabled: k.get_value::<u32, _>("Start").unwrap_or(0) == 2,
+            needs_admin: true,
+            start: String::new(),
+            running: false,
+            hint: None,
+        });
+    }
+    v
+}
+
+/// The startup items an update switched on, from `snapshot` right before its installer and after
+/// it: those that were off (Discord on the 5980HX and Samsung Magician on two PCs, 2026-12-23: off
+/// for years, on again after the update) and new ones. A program that already started with Windows
+/// and now does so through another entry isn't news (TRCC 2.1.8 has a task where 1.5.5 had a Run
+/// value); one that was switched off and came back under another entry is.
+pub fn switched_on(before: &[Item], after: &[Item]) -> Vec<Switched> {
+    let program = |i: &Item| i.file.as_deref().map(program_key);
+    after
+        .iter()
+        .filter(|a| a.enabled && !a.missing)
+        .filter_map(|a| {
+            let again = match before.iter().find(|b| b.id.eq_ignore_ascii_case(&a.id)) {
+                Some(b) if b.enabled => return None,
+                Some(_) => true,
+                None => {
+                    let mut same = before.iter().filter(|b| program(b).is_some() && program(b) == program(a)).peekable();
+                    let known = same.peek().is_some();
+                    if same.any(|b| b.enabled) {
+                        return None;
+                    }
+                    known
+                }
+            };
+            Some(Switched { id: a.id.clone(), name: a.name.clone(), again })
+        })
+        .collect()
+}
+
+/// A program file's path without the versions in its folders' names, which an update changes:
+/// "…\Discord\app-1.0.9224\Discord.exe", "…\GoogleUpdater\160.0.8193.0\updater.exe",
+/// "…\Corsair iCUE5 Software\cuepkg-2.24.6\cuepkg.exe".
+fn program_key(path: &str) -> String {
+    let number = |c: &str| {
+        let c = c.strip_prefix('v').unwrap_or(c);
+        c.contains('.') && c.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let plain = |c: &str| match c.rsplit_once('-') {
+        Some((name, tail)) if number(tail) => name.to_string(),
+        None if number(c) => String::new(),
+        _ => c.to_string(),
+    };
+    path.to_lowercase().split('\\').map(plain).filter(|c| !c.is_empty()).collect::<Vec<_>>().join("\\")
+}
+
+/// The program file of a startup command. A task may name it with forward slashes, which Windows takes
+/// as well: Corsair's "C:/Program Files/Corsair/…/cuepkg.exe" had no file, so iCUE's next update would
+/// have shown its new task as something added.
+fn program_file(cmd: &str) -> Option<String> {
+    let slashes = matches!(cmd.trim().trim_start_matches('"').as_bytes(), [d, b':', b'/', ..] if d.is_ascii_alphabetic());
+    if slashes { program_of(&cmd.replace('/', "\\")) } else { program_of(cmd) }
 }
 
 /// Programs with no company name in their version information get their valid Authenticode
@@ -354,7 +451,12 @@ fn scan_run(out: &mut Vec<Item>) {
                 continue;
             }
             let cmd = val.to_string();
-            let exe = program_of(&cmd);
+            // GOG Galaxy leaves its Run value there without a command when its own switch is turned
+            // off (9800X3D + 4080 SUPER, 2026-12-23): Windows starts nothing for it
+            if cmd.trim().is_empty() {
+                continue;
+            }
+            let exe = program_file(&cmd);
             out.push(Item {
                 id: format!("run:{tag}:{name}"),
                 kind: "run".into(),
@@ -507,7 +609,7 @@ unsafe fn task_item(t: &IRegisteredTask, sid: &str) -> Option<Item> {
         // modify (the user gets read access only)
         let sddl = t.GetSecurityDescriptor(4 /* DACL_SECURITY_INFORMATION */).map(|b| b.to_string()).unwrap_or_default();
         let path = t.Path().ok()?.to_string();
-        let exe_path = if exe.contains(":\\") { program_of(&format!("\"{exe}\"")) } else { None };
+        let exe_path = if exe.contains(":\\") || exe.contains(":/") { program_file(&format!("\"{exe}\"")) } else { None };
         Some(Item {
             id: format!("task:{path}"),
             kind: "task".into(),
@@ -668,7 +770,7 @@ fn scan_services(out: &mut Vec<Item>) {
             continue;
         }
         let image: String = k.get_value("ImagePath").unwrap_or_default();
-        let Some(exe) = program_of(&image) else { continue };
+        let Some(exe) = program_file(&image) else { continue };
         let low = exe.to_lowercase();
         if low.ends_with("\\svchost.exe") || low.contains("\\driverstore\\") {
             continue;
@@ -1164,6 +1266,63 @@ mod tests {
         assert!(placeholder_company("The Quark Authors"));
         assert!(!placeholder_company("Google LLC"));
         assert!(!placeholder_company("Authors Inc."));
+    }
+
+    #[test]
+    fn what_an_update_switched_on() {
+        let item = |id: &str, file: &str, enabled: bool| Item {
+            id: id.into(), kind: "run".into(), name: id.rsplit([':', '\\']).next().unwrap().into(), command: file.into(), location: String::new(), publisher: String::new(), program: String::new(),
+            file: Some(file.into()), crash: None, enabled, needs_admin: false, start: String::new(), running: false, missing: false, hint: None,
+        };
+        let on = |b: &[Item], a: &[Item]| switched_on(b, a).into_iter().map(|s| (s.name, s.again)).collect::<Vec<_>>();
+        let magician = r"C:\Program Files\Samsung\Samsung Magician\SamsungMagician.exe";
+        // off for years, on again
+        let off = item(r"task:\SamsungMagician", magician, false);
+        let back = item(r"task:\SamsungMagician", magician, true);
+        assert_eq!(on(&[off.clone()], &[back.clone()]), [("SamsungMagician".to_string(), true)]);
+        // still off, or on before and after: nothing to say
+        assert!(on(&[off.clone()], &[off.clone()]).is_empty());
+        assert!(on(&[back.clone()], &[back.clone()]).is_empty());
+        // a new one
+        assert_eq!(on(&[], &[item("run:HKCU:HWiNFO", r"C:\Program Files\HWiNFO64\HWiNFO64.EXE", true)]), [("HWiNFO".to_string(), false)]);
+        // TRCC: the Run value became a task, it started with Windows before as well
+        let trcc = r"C:\Program Files (x86)\TRCC\TRCC.exe";
+        assert!(on(&[item("run:HKLM32:TRCC", trcc, true)], &[item(r"task:\TRCC", trcc, true)]).is_empty());
+        // switched off, back under another entry: that is what the user had switched off
+        assert_eq!(on(&[item("run:HKLM32:TRCC", trcc, false)], &[item(r"task:\TRCC", trcc, true)]), [("TRCC".to_string(), true)]);
+        // the version folder changed with the update
+        assert!(on(
+            &[item(r"task:\GoogleUpdater159", r"C:\Program Files (x86)\Google\GoogleUpdater\159.0.8154.0\updater.exe", true)],
+            &[item(r"task:\GoogleUpdater160", r"C:\Program Files (x86)\Google\GoogleUpdater\160.0.8193.0\updater.exe", true)]
+        ).is_empty());
+        // two programs that both start through a file of the same name aren't one
+        assert_eq!(on(&[item("run:HKCU:Slack", r"C:\Users\u\AppData\Local\slack\Update.exe", true)], &[item("run:HKCU:Discord", r"C:\Users\u\AppData\Local\Discord\Update.exe", true)]), [("Discord".to_string(), false)]);
+        // its program file is gone: it starts nothing
+        let mut dead = back;
+        dead.missing = true;
+        assert!(on(&[off], &[dead]).is_empty());
+        assert_eq!(program_key(r"C:\Users\U\AppData\Local\Discord\app-1.0.9274\Discord.exe"), r"c:\users\u\appdata\local\discord\app\discord.exe");
+        // iCUE's package tool: a task with a new name and a new version folder at every update
+        let cue = |v: &str| program_file(&format!("C:/Program Files/Corsair/Corsair iCUE5 Software/cuepkg-{v}/cuepkg.exe --installdir \"C:/Program Files/Corsair\" --scheduled-start")).unwrap();
+        assert_eq!(cue("2.24.6"), r"C:\Program Files\Corsair\Corsair iCUE5 Software\cuepkg-2.24.6\cuepkg.exe");
+        assert!(on(&[item(r"task:\cuepkg-e2da", &cue("2.24.6"), true)], &[item(r"task:\cuepkg-77ab", &cue("2.25.0"), true)]).is_empty());
+        assert_eq!(program_file(r#""C:\Program Files\A\a.exe" /background"#).as_deref(), Some(r"C:\Program Files\A\a.exe"));
+        assert_eq!(program_file(r#""C:/Program Files/A/a.exe""#).as_deref(), Some(r"C:\Program Files\A\a.exe"));
+        // an argument with slashes isn't the program's name
+        assert_eq!(program_file(r#""C:\Program Files\A\a.exe" /url:https://x.y/z"#).as_deref(), Some(r"C:\Program Files\A\a.exe"));
+    }
+
+    /// Read-only: what an update's before/after comparison reads on this PC, and how long it takes.
+    #[test]
+    #[ignore]
+    fn live_snapshot() {
+        let t = std::time::Instant::now();
+        let v = snapshot();
+        println!("{} items in {:?}, {} of them on", v.len(), t.elapsed(), v.iter().filter(|i| i.enabled).count());
+        for i in &v {
+            println!("{} | {} | {:?}{}", if i.enabled { "on " } else { "off" }, i.id, i.file, if i.missing { " (missing)" } else { "" });
+        }
+        assert!(switched_on(&v, &snapshot()).is_empty());
     }
 
     #[test]

@@ -96,7 +96,15 @@ impl From<&Crash> for Shown {
     fn from(c: &Crash) -> Self {
         Shown {
             boot_ms: c.boot_ms,
-            files: c.files.iter().map(|f| ShownFile { path: f.path.clone(), size: f.size, kind: f.kind.clone(), program: f.program.clone() }).collect(),
+            files: c
+                .files
+                .iter()
+                .map(|f| {
+                    // found by a version before 0.8.31, which didn't know the folder
+                    let kind = if offline_copy(&f.path) { "offline".into() } else { f.kind.clone() };
+                    ShownFile { path: f.path.clone(), size: f.size, kind, program: f.program.clone() }
+                })
+                .collect(),
             unreadable: c.unreadable,
         }
     }
@@ -504,7 +512,15 @@ const REGEN_DIRS: &[&str] = &[
 ];
 const REGEN_EXT: &[&str] = &["tmp", "temp", "log", "etl", "pf", "pma", "dmp", "old"];
 
-/// Sorts a damaged file: ("regen" | "program" | "other", program name). `apps` are install
+/// In the folder where Defender puts copies of its own files when an offline scan is started. The
+/// 7700X's restart into one left 7 of them empty (MsMpEng.exe, MpSvc.dll …), and the overview told the
+/// user to restore them from a backup or to install the program again (2026-12-23): Defender itself
+/// runs from its own folder, whose files were whole.
+fn offline_copy(path: &str) -> bool {
+    path.to_ascii_lowercase().contains(r"\microsoft\windows defender\offline scanner\")
+}
+
+/// Sorts a damaged file: ("regen" | "program" | "offline" | "other", program name). `apps` are install
 /// folders (lower case, ending in a backslash) with the program's name, the longest first.
 fn classify(path: &str, apps: &[(String, String)], program_roots: &[String]) -> (&'static str, String) {
     // ASCII lower case keeps every byte where it was, so `path` can be sliced at `lower`'s offsets
@@ -512,6 +528,9 @@ fn classify(path: &str, apps: &[(String, String)], program_roots: &[String]) -> 
     let mut parts: Vec<&str> = lower.split('\\').collect();
     let name = parts.pop().unwrap_or("");
     let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    if offline_copy(path) {
+        return ("offline", String::new());
+    }
     if REGEN_EXT.contains(&ext) || parts.iter().any(|p| REGEN_DIRS.contains(p)) {
         return ("regen", String::new());
     }
@@ -591,7 +610,8 @@ fn scan(boots: &[i64]) -> Vec<Crash> {
             let order = |k: &str| match k {
                 "program" => 0,
                 "other" => 1,
-                _ => 2,
+                "offline" => 2,
+                _ => 3,
             };
             c.files.sort_by(|a, b| order(&a.kind).cmp(&order(&b.kind)).then_with(|| a.program.cmp(&b.program)).then_with(|| a.path.cmp(&b.path)));
             c
@@ -674,6 +694,12 @@ mod tests {
         assert_eq!(c(r"C:\Users\x\AppData\Local\Packages\P\LocalState\DiagOutputDir\WinGet-1.log").0, "regen");
         assert_eq!(c(r"C:\ProgramData\Microsoft\Windows\Start Menu\Docker Desktop.lnk").0, "other");
         assert_eq!(c(r"C:\Users\x\AppData\Roaming\ollama app.exe\EBWebView\CertificateRevocation\6498\crl-set").0, "other");
+        // Defender's copies for its offline scan, also those an older version filed under "other"
+        let copy = r"C:\ProgramData\Microsoft\Windows Defender\Offline Scanner\MsMpEng.exe";
+        assert_eq!(c(copy).0, "offline");
+        assert_eq!(c(r"C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.26110.10-0\MsMpEng.exe").0, "other");
+        let old = Crash { files: vec![Damaged { path: copy.into(), size: 1, written: 0, kind: "other".into(), program: String::new() }], ..Default::default() };
+        assert_eq!(Shown::from(&old).files[0].kind, "offline");
         assert!(zero_by_design(r"C:\Users\x\AppData\Local\Ollama\db.sqlite-shm"));
         assert!(zero_by_design(r"C:\x\EBWebView\BrowserMetrics-spare.pma"));
         assert!(!zero_by_design(r"C:\x\EBWebView\BrowserMetrics\BrowserMetrics-6B241247-2BE4.pma"));

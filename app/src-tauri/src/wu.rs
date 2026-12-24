@@ -65,14 +65,23 @@ pub fn err(e: windows::core::Error) -> String {
     let h = e.code().0 as u32;
     let code = format!("0x{h:08X}");
     match h {
-        0x8024402C | 0x80072EE7 | 0x80072EFD | 0x80072EE2 => tr!("Windows 更新出错 {code}（连不上 Windows 更新服务器，检查一下网络）", code),
-        0x80240438 | 0x8024500C => tr!("Windows 更新出错 {code}（Windows 更新被系统策略或代理阻止）", code),
+        0x8024402C | 0x80072EE7 | 0x80072EFD | 0x80072EE2 | 0x80072EFE | 0x80072EFF => tr!("Windows 更新出错 {code}（连不上 Windows 更新服务器，检查一下网络）", code),
+        // WU_E_PT_ENDPOINT_UNREACHABLE: no way to the server. An offline PC gets it (9800X3D + 4080
+        // SUPER, 2026-12-23), one whose policy keeps it away from Microsoft's servers too
+        0x80240438 => tr!("Windows 更新出错 {code}（连不上 Windows 更新服务器：多半是网络断了，也可能是系统策略不让连）", code),
+        0x8024500C => tr!("Windows 更新出错 {code}（Windows 更新被系统策略或代理阻止）", code),
         0x80070005 => tr!("Windows 更新出错 {code}（需要管理员权限）", code),
         0x8024001E => tr!("Windows 更新出错 {code}（Windows 更新服务正在关闭，稍后再试）", code),
         0x80240016 => tr!("Windows 更新出错 {code}（Windows 更新正在安装别的东西，稍后再试）", code),
         0x8024A000 => tr!("Windows 更新出错 {code}（Windows 更新服务正忙）", code),
         _ => tr!("Windows 更新出错 {code}", code),
     }
+}
+
+/// A search that failed (`err`'s text) because Windows Update's servers couldn't be reached: worth
+/// another try by itself later. A proxy, a policy or a stopped service isn't.
+pub fn is_offline(error: &str) -> bool {
+    ["0x8024402C", "0x80072EE7", "0x80072EFD", "0x80072EE2", "0x80072EFE", "0x80072EFF", "0x80240438"].iter().any(|c| error.contains(c))
 }
 
 /// A process's first call to the update service, made until it works, while the scans that came with
@@ -455,10 +464,7 @@ pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
         reboot: false,
         message: msg.into(),
         checks: vec![],
-        action: None,
-        blockers: vec![],
-        opened: vec![],
-        cancelled: false,
+        ..Default::default()
     };
     let fail_all = |e: &str, results: &mut Vec<ItemResult>| {
         for id in ids {

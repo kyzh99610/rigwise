@@ -47,6 +47,18 @@ pub struct Blocker {
     pub service: String,
     /// What the user sees: the service's display name, a window title, or the exe name.
     pub label: String,
+    /// It runs from somewhere else and only loaded a file of the app (a shell extension, OBS's game
+    /// capture hook): somebody else's program. `close` ends it like the others when the user agreed;
+    /// `own` leaves it out of what is closed before the first try.
+    #[serde(default)]
+    pub loader: bool,
+}
+
+impl Blocker {
+    /// The app's own program or service.
+    pub fn own(&self) -> bool {
+        !self.loader
+    }
 }
 
 #[derive(Serialize, Debug, Default)]
@@ -155,7 +167,7 @@ pub fn search(machine_dirs: &[PathBuf], user_dirs: &[PathBuf], prefixes: &[Strin
                     (String::new(), title.unwrap_or_else(|| exe.clone()))
                 }
             };
-            found.push(Blocker { pid, created, exe: exe.clone(), service, label });
+            found.push(Blocker { pid, created, exe: exe.clone(), service, label, loader: !(in_machine || in_user) });
         }
     }
     found
@@ -207,7 +219,7 @@ pub fn own_programs(machine_dirs: &[PathBuf], user_dirs: &[PathBuf]) -> Vec<Own>
         }
         let Some(created) = created(pid) else { continue };
         let title = wins.iter().find(|(p, _, t)| *p == pid && !t.trim().is_empty()).map(|(_, _, t)| t.trim().to_string());
-        out.push(Own { window: title.is_some(), program: Blocker { pid, created, exe: exe.clone(), service: String::new(), label: title.unwrap_or_else(|| exe.clone()) } });
+        out.push(Own { window: title.is_some(), program: Blocker { pid, created, exe: exe.clone(), service: String::new(), label: title.unwrap_or_else(|| exe.clone()), loader: false } });
     }
     out
 }
@@ -299,10 +311,18 @@ pub fn close(app: &str, list: &[Blocker]) -> CloseReport {
         util::log(&tr!("{app}：{name}（进程 {pid}）不在机灵为这个软件找到的名单里，没有动它", app, name = b.label, pid = b.pid));
         rep.failed.push(tr!("{name}：不在机灵找到的名单里，请重新扫描", name = b.label));
     }
-    let mut alive: Vec<(&Blocker, Owned)> = vec![];
+    let mut alive: Vec<(&Blocker, Option<Owned>)> = vec![];
     let mut gone: Vec<&Blocker> = vec![];
+    let services = service_pids();
     for b in list {
-        match state(b) {
+        // a service is known by the service manager, which also stops it: its process needn't let
+        // anybody look at it (ChatGPT's sandbox service on the 7950X3D, 2026-12-23: "state unknown",
+        // so it was left running and kept the new version out, while Stop-Service worked)
+        let st = match state(b) {
+            State::Unknown if !b.service.is_empty() => service_state(b, &services),
+            st => st,
+        };
+        match st {
             State::Running(h) => alive.push((b, h)),
             State::Gone => gone.push(b),
             State::Unknown => {
@@ -311,7 +331,6 @@ pub fn close(app: &str, list: &[Blocker]) -> CloseReport {
             }
         }
     }
-    let services = service_pids();
     // a service that didn't stop is never ended by force: the service manager refused (other
     // services depend on it) or it is still shutting down (a database flushing to disk), and a
     // service ended by force wouldn't be started again after the update
@@ -354,8 +373,7 @@ pub fn close(app: &str, list: &[Blocker]) -> CloseReport {
     let deadline = Instant::now() + GRACE;
     let mut hosts: Option<HashMap<u32, (String, String)>> = None;
     for (b, h) in &alive {
-        let left = deadline.saturating_duration_since(Instant::now()).as_millis() as u32;
-        if unsafe { WaitForSingleObject(h.0, left) } == WAIT_OBJECT_0 {
+        if ended(b, h.as_ref(), deadline) {
             util::log(&tr!("{app}：{name} 已退出", app, name = b.label));
             rep.closed.push(b.label.clone());
             continue;
@@ -389,6 +407,19 @@ pub fn close(app: &str, list: &[Blocker]) -> CloseReport {
 /// A blocker as the result text names it.
 pub fn shown(b: &Blocker) -> String {
     if b.service.is_empty() { b.label.clone() } else { tr!("{name}（后台服务）", name = b.label) }
+}
+
+/// Texts with the repeated ones folded, in the order they came: a browser-based app runs a dozen
+/// processes of one name ("ChatGPT（后台服务）、ChatGPT.exe ×11、codex.exe ×2").
+pub fn folded(texts: impl IntoIterator<Item = String>) -> String {
+    let mut out: Vec<(String, usize)> = vec![];
+    for t in texts {
+        match out.iter_mut().find(|(x, _)| *x == t) {
+            Some((_, n)) => *n += 1,
+            None => out.push((t, 1)),
+        }
+    }
+    out.into_iter().map(|(t, n)| if n > 1 { format!("{t} ×{n}") } else { t }).collect::<Vec<_>>().join(&tr!("、"))
 }
 
 /// Start the services `close` stopped for `app` again. One check line per service, for the
@@ -466,8 +497,9 @@ fn created(pid: u32) -> Option<u64> {
 
 /// A handle to wait on, if the process is still the one that was found.
 enum State {
-    /// still the process `find` saw, with a handle that keeps its id from being reused
-    Running(Owned),
+    /// still the process `find` saw, with a handle that keeps its id from being reused; None when
+    /// Windows lets RigWise see the process but not wait for it
+    Running(Option<Owned>),
     Gone,
     /// couldn't be opened or read: not "closed", not to be touched
     Unknown,
@@ -478,16 +510,51 @@ fn state(b: &Blocker) -> State {
         Ok(h) => Owned(h),
         // no process with this id any more
         Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => return State::Gone,
-        Err(_) => return State::Unknown,
+        Err(_) => {
+            return match created(b.pid) {
+                Some(t) if t == b.created => State::Running(None),
+                Some(_) => State::Gone,
+                None => State::Unknown,
+            };
+        }
     };
     if unsafe { WaitForSingleObject(h.0, 0) } == WAIT_OBJECT_0 {
         return State::Gone;
     }
     match times(h.0) {
-        Some(t) if t == b.created => State::Running(h),
+        Some(t) if t == b.created => State::Running(Some(h)),
         // the id belongs to a newer process: the one `find` saw has exited
         Some(_) => State::Gone,
         None => State::Unknown,
+    }
+}
+
+/// What the service manager says about a service whose process can't be looked at. `services`:
+/// `service_pids`, empty when the service manager didn't answer.
+fn service_state(b: &Blocker, services: &HashMap<u32, (String, String)>) -> State {
+    match services.values().any(|(n, _)| *n == b.service) {
+        _ if services.is_empty() => State::Unknown,
+        // in the process `find` saw or in another one: `close` checks which before it stops it
+        true => State::Running(None),
+        false => State::Gone,
+    }
+}
+
+/// Wait until `b` has ended: on its handle, or, without one, by looking for it in Windows' process
+/// list, which needs no right to the process itself.
+fn ended(b: &Blocker, h: Option<&Owned>, deadline: Instant) -> bool {
+    if let Some(h) = h {
+        let left = deadline.saturating_duration_since(Instant::now()).as_millis() as u32;
+        return unsafe { WaitForSingleObject(h.0, left) } == WAIT_OBJECT_0;
+    }
+    loop {
+        if !processes().iter().any(|(pid, _, exe)| *pid == b.pid && exe.eq_ignore_ascii_case(&b.exe)) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
 
@@ -605,14 +672,52 @@ mod tests {
     #[test]
     fn close_acts_only_on_what_find_offered() {
         // a list the window made up: nothing found for this app, so nothing is touched
-        let fake = super::Blocker { pid: std::process::id(), created: super::created(std::process::id()).unwrap(), exe: "x.exe".into(), service: "Spooler".into(), label: "x".into() };
+        let fake = super::Blocker { pid: std::process::id(), created: super::created(std::process::id()).unwrap(), exe: "x.exe".into(), service: "Spooler".into(), label: "x".into(), loader: false };
         let rep = super::close("test.not-found", &[fake]);
         assert!(rep.closed.is_empty());
         assert_eq!(rep.failed.len(), 1);
     }
 
     fn own(exe: &str, pid: u32, window: bool) -> super::Own {
-        super::Own { program: super::Blocker { pid, created: pid as u64, exe: exe.into(), service: String::new(), label: exe.into() }, window }
+        super::Own { program: super::Blocker { pid, created: pid as u64, exe: exe.into(), service: String::new(), label: exe.into(), loader: false }, window }
+    }
+
+    /// A service whose process can't be opened: the service manager says whether it still runs.
+    #[test]
+    fn a_service_is_known_by_the_service_manager() {
+        use super::{State, service_state};
+        let b = super::Blocker { pid: 43020, created: 1, exe: "codex-windows-sandbox-service.exe".into(), service: "CodexSandboxService.OpenAI.Codex".into(), label: "ChatGPT".into(), loader: false };
+        let row = |pid: u32, name: &str| (pid, (name.to_string(), String::new()));
+        assert!(matches!(service_state(&b, &[row(43020, &b.service), row(7, "Spooler")].into()), State::Running(None)));
+        assert!(matches!(service_state(&b, &[row(7, "Spooler")].into()), State::Gone));
+        // no answer is not "it doesn't run"
+        assert!(matches!(service_state(&b, &Default::default()), State::Unknown));
+    }
+
+    /// Without a handle the process list says whether a program has ended.
+    #[test]
+    fn waiting_without_a_handle() {
+        use std::os::windows::process::CommandExt;
+        let mut c = std::process::Command::new("ping.exe").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).creation_flags(0x0800_0000).spawn().unwrap();
+        let b = super::Blocker { pid: c.id(), created: super::created(c.id()).unwrap(), exe: "PING.EXE".into(), service: String::new(), label: "ping".into(), loader: false };
+        assert!(!super::ended(&b, None, super::Instant::now()));
+        c.kill().unwrap();
+        c.wait().unwrap();
+        assert!(super::ended(&b, None, super::Instant::now() + super::Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn repeated_names_are_folded() {
+        let list = ["ChatGPT.exe", "codex.exe", "ChatGPT.exe", "ChatGPT.exe"].map(String::from);
+        assert_eq!(super::folded(list).replace(['、', ',', ' '], ""), "ChatGPT.exe×3codex.exe");
+        assert_eq!(super::folded(vec![]), "");
+    }
+
+    /// What the window sends back for a list made before `loader` existed still fits.
+    #[test]
+    fn blockers_without_the_new_field() {
+        let b: super::Blocker = serde_json::from_str(r#"{"pid":1,"created":2,"exe":"a.exe","label":"a"}"#).unwrap();
+        assert!(b.own() && b.service.is_empty());
     }
 
     #[test]
@@ -696,7 +801,12 @@ mod tests {
         let fam = std::env::var("RIGWISE_MSIX_FAMILY").expect("RIGWISE_MSIX_FAMILY");
         let found = super::find("live", &[], &[], &[super::msix_prefix(&fam).unwrap()]);
         for b in &found {
-            println!("{b:?}");
+            let st = match super::state(b) {
+                super::State::Running(h) => format!("running, {}", if h.is_some() { "can be waited for" } else { "no handle" }),
+                super::State::Gone => "gone".into(),
+                super::State::Unknown => "unknown".into(),
+            };
+            println!("{b:?}: {st}");
         }
         assert!(!found.is_empty());
     }
