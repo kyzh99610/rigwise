@@ -16,6 +16,7 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - The list of the driver store comes from SetupAPI (`drvstore::packages`, each package's INF read in place): about 0.2–1 s, no admin needed.
   Until 2026-12-23 it was a PowerShell / DISM script of 8 to 10 s at every elevated start and rescan.
 - In use = the INF of every device Windows knows, also of one that isn't plugged in (DEVPKEY_Device_DriverInfPath), plus its extension packages (DEVPKEY_Device_ExtendedConfigurationIds).
+  The package a device registered for “Roll Back Driver” (`KnownDevice.previous`) counts as well, except for display devices.
 - Per original INF name, provider and class, and per hardware ID, the newest version and the version before it stay, so that Device Manager's “Roll Back Driver” keeps working.
   Display drivers keep only the newest: each takes 1 to 3 GB, and the maker's installer brings all of it back.
   Not covered: AMD names the INF of each graphics release differently (u0205989.inf, u0206089.inf, u0206915.inf), so its old packages never count as replaced (2 unused ones, 2.3 GB, on the 7950X3D).

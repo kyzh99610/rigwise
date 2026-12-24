@@ -207,8 +207,17 @@ fn in_use() -> HashSet<String> {
 /// version. On the 9700X workstation (2026-12-23) the MediaTek Bluetooth adapter runs oem105.inf and
 /// registered oem92.inf, the same version 26.40.3.69 dated four days earlier, which the junk page
 /// offered to delete; afterwards that device couldn't roll back.
+///
+/// Not for display devices: old graphics drivers aren't kept (`replaced`), and Windows registers one
+/// after every update (the 7950X3D's Radeon graphics: oem251.inf, before oem20.inf, 2026-12-23).
 fn used_by(devices: Vec<system::KnownDevice>) -> HashSet<String> {
-    devices.into_iter().flat_map(|d| d.infs.into_iter().chain((!d.previous.is_empty()).then_some(d.previous))).collect()
+    devices
+        .into_iter()
+        .flat_map(|d| {
+            let roll_back = !d.previous.is_empty() && !d.class.eq_ignore_ascii_case("Display");
+            d.infs.into_iter().chain(roll_back.then_some(d.previous))
+        })
+        .collect()
 }
 
 /// Looks up the hardware of each package that shares its name with another; the rest can't have been
@@ -286,6 +295,20 @@ mod tests {
             assert_eq!(system::previous_driver_inf(bad), None, "{bad}");
         }
         assert_eq!(system::previous_driver_inf("OEM7.INF:1:a:1.0:x").as_deref(), Some("oem7.inf"));
+    }
+
+    /// A graphics card's registered roll-back doesn't keep the old package (1 to 3 GB): the junk page
+    /// says that old graphics drivers aren't kept.
+    #[test]
+    fn a_graphics_roll_back_keeps_nothing() {
+        let gpu = system::KnownDevice { class: "Display".into(), infs: vec!["oem251.inf".into()], previous: "oem20.inf".into(), ..Default::default() };
+        let used = used_by(vec![gpu.clone()]);
+        assert_eq!(used, HashSet::from(["oem251.inf".to_string()]));
+        let all = vec![p("oem20.inf", "u0420000.inf", "Display", "32.0.21030.1", "2026-08-17"), p("oem251.inf", "u0420000.inf", "Display", "32.0.21045.35002", "2026-12-10")];
+        assert_eq!(names(&replaced(all.clone(), &used)), ["oem20.inf"]);
+        // another card that still runs the old one keeps it
+        let other = system::KnownDevice { infs: vec!["oem20.inf".into()], previous: String::new(), ..gpu.clone() };
+        assert!(replaced(all, &used_by(vec![gpu, other])).is_empty());
     }
 
     /// The versions of the 13900KS's Bluetooth packages of 2026-12-18, taken here as copies for the
