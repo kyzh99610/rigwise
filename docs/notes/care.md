@@ -38,6 +38,8 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - Deleting is `pnputil /delete-driver` without /force, elevated only, never ticked by default.
 - Checked on the 13900KS (2026-12-23): all 191 packages have the same name, provider, class, version and date as in the old script's list, and 14 more count as in use (extension packages).
   Of the 43 packages cleaned there on 2026-12-18, 20 would stay now, among them the 8 that devices had registered for a rollback.
+  A package deleted by the rule before 0.8.32 doesn't come back by itself: on 2026-12-24 six devices there (Intel Wi-Fi, Bluetooth, I225-V and Management Engine, two of Corsair's) still have none to roll back to; the drivers they run aren't affected.
+- 0.8.32 lists nothing on the 13900KS (191 packages) and the 8700G (72), and 23 of 127 on the 7700X (2026-12-24, `live_driver_store`, reading only).
 - Not checked: a real deletion with this list; Windows 10.
 
 ## Disk space (space.rs)
