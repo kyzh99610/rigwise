@@ -17,7 +17,9 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   Until 2026-12-23 it was a PowerShell / DISM script of 8 to 10 s at every elevated start and rescan.
 - In use = the INF of every device Windows knows, also of one that isn't plugged in (DEVPKEY_Device_DriverInfPath), plus its extension packages (DEVPKEY_Device_ExtendedConfigurationIds).
 - Per original INF name, provider and class the newest version and the version before it stay, so that Device Manager's “Roll Back Driver” keeps working.
+  The same version number with an earlier date counts as a version of its own: Razer's drivers are all 10.0.15063.0, and on the 7950X3D (2026-12-23) the packages of 2023-01-11 and 2023-05-09 hold different RzDev_02a5.sys files.
   Display drivers keep only the newest: each takes 1 to 3 GB, and the maker's installer brings all of it back.
+  Not covered: AMD names the INF of each graphics release differently (u0205989.inf, u0206089.inf, u0206915.inf), so its old packages never count as replaced (2 unused ones, 2.3 GB, on the 7950X3D).
 - A package without a version number, or dated later than the newest version, is left alone.
 - Deleting is `pnputil /delete-driver` without /force, elevated only, never ticked by default.
 - Checked on the 13900KS (2026-12-23): all 191 packages have the same name, provider, class, version and date as in the old script's list, and 14 more count as in use (extension packages).
