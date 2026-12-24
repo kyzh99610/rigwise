@@ -125,7 +125,7 @@ Rust files are in `app/src-tauri/src`, notes in `docs/notes`.
 | `bios.rs` `known.rs` `gpuz.rs` | `bios.md` | only defects the maker (or Microsoft, CERT/CC) confirmed, never forum reports |
 | `wu.rs` `wuerr.rs` `wufix.rs` | `windows-update.md` | the component reset cancels only Windows Update's own BITS jobs |
 | `armoury.rs` | `armoury.md` | RigWise downloads no ASUS component; both repairs use a setup ASUS already put on the PC |
-| `uninstall.rs` `leftovers.rs` | `uninstall.md` | leftovers only of programs uninstalled through RigWise; folders and shortcuts go to the Recycle Bin |
+| `uninstall.rs` `storeapps.rs` `debloat.rs` `leftovers.rs` | `uninstall.md` | leftovers only of programs uninstalled through RigWise; folders and shortcuts go to the Recycle Bin; Store apps go for the own account only, after a question that says their data goes too |
 | `defender.rs` | `safety.md` | a scan starts only on a click; see the safety rules |
 | `cleanup.rs` `drvstore.rs` `space.rs` `registry.rs` `startup.rs` `repair.rs` `disk.rs` | `care.md` | never cookies, history or passwords; startup items are turned off, never deleted |
 | `hw.rs` `tips.rs` `whea.rs` `battery.rs` `accel.rs` `display.rs` `pcie.rs` `gpudb.rs` `clock.rs` `nvml.rs` `nvapi.rs` `adlx.rs` | `hardware.md` | getters only: no tip and no module changes a hardware or driver setting |
@@ -181,7 +181,8 @@ Keep them in every build.
   Development builds keep WebView2 folders of their own (`webview-dev`, `webview-admin-dev`): WebView2 refuses a data folder another process has open with other browser arguments, so the elevated dev copy used to quit at once while the installed app ran elevated.
   `RIGWISE_DEBUG_HIDDEN=1` (debug builds only) never shows the window: use it with the port when somebody is working on the PC.
 - Don't install or update real software with a RigWise started from inside an elevated packaged app (the Claude desktop app, also its Bash and Terminal panel): such a process's files belong to the user, not to Administrators (scheduled tasks it creates too), its LOCALAPPDATA writes land in the package's private copy (`%LOCALAPPDATA%\Packages\AnthropicPBC.Claude_…\LocalCache\Local\RigWise\logs`, so the real log folder shows nothing), and before `own_files_to_admins` the installers it ran left their files owned by the user.
-  Test installs through the installed app, or through the dev build's 以管理员身份重新打开.
+  Test installs through the installed app, or through a dev build started in the Terminal panel and reopened with 以管理员身份重新打开.
+  Before a per-user program (OneDrive, Copilot) counts as tested, look at the real HKCU with WMI's StdRegProv (`HKEY_USERS\<SID>`): the elevated copy of a dev build started from Bash still wrote to the package's private one (COLORFUL X870E bench, 2026-12-24).
   The same goes for uninstalling and for cleaning leftovers, startup entries and the registry: such a RigWise sees a private copy of HKCU, so it reports entries as deleted that are still there, and Windows refuses its writes to `HKLM\SOFTWARE` (error 5) although it is elevated (Voicemod, 9800X3D, 2026-12-23).
 - To start a release exe without UAC, pass `--no-elevate` and point `LOCALAPPDATA` at a scratch folder, so it stays away from the real data folder and logs.
   `util::data_dir` follows the env var.
