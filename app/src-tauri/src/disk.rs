@@ -37,6 +37,13 @@ pub struct Tool {
     pub app: Option<crate::guide::GuideApp>,
 }
 
+/// One of the temperature sensors inside a drive: the drive's own number for it, and °C.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+pub struct TempSensor {
+    pub n: u8,
+    pub c: i64,
+}
+
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Disk {
     pub index: i64,
@@ -59,6 +66,8 @@ pub struct Disk {
     pub health_text: String,
     pub life_left: Option<i64>,
     pub temp: Option<i64>,
+    /// NVMe: the sensors behind `temp`, those the drive reports
+    pub temps: Vec<TempSensor>,
     pub power_on_hours: Option<i64>,
     pub power_cycles: Option<i64>,
     pub written: Option<u64>,
@@ -318,6 +327,7 @@ fn apply_smart(d: &mut Disk, v: &Value) {
         if d.temp.is_none() {
             d.temp = num(n, &["temperature"]);
         }
+        d.temps = temp_sensors(n);
         d.power_on_hours = d.power_on_hours.or(num(n, &["power_on_hours"]));
         d.power_cycles = d.power_cycles.or(num(n, &["power_cycles"]));
         d.written = num(n, &["data_units_written"]).map(|x| x as u64 * 512_000);
@@ -903,6 +913,14 @@ fn thermal_notes(d: &mut Disk, n: &Value) {
     }
 }
 
+/// The sensors a drive reports beside its (composite) temperature, NVMe health log bytes 200–215. Where
+/// each one sits is up to the maker, and most drives have none, one or two of the eight.
+fn temp_sensors(n: &Value) -> Vec<TempSensor> {
+    let list = n.get("temperature_sensors").and_then(|t| t.as_array());
+    // null = a gap; 0 °C and what unused fields filled with ones come to are no readings either
+    list.into_iter().flatten().zip(1..=8).filter_map(|(t, n)| t.as_i64().filter(|c| (1..150).contains(c)).map(|c| TempSensor { n, c })).collect()
+}
+
 /// The health log in the same shape smartctl reports it, so the same code reads both. The thermal
 /// throttling fields are named here only: smartctl's JSON has none.
 pub fn nvme_value(b: &[u8]) -> Value {
@@ -923,6 +941,8 @@ pub fn nvme_value(b: &[u8]) -> Value {
             "num_err_log_entries": le(b, 176, 16) as u64,
             "warning_temp_time": le(b, 192, 4) as u64,
             "critical_comp_time": le(b, 196, 4) as u64,
+            // Kelvin, 0 = no such sensor
+            "temperature_sensors": (0..8).map(|i| le(b, 200 + 2 * i, 2) as i64).map(|k| (k > 0).then_some(k - 273)).collect::<Vec<_>>(),
             "thermal_temp_1_transition_count": le(b, 216, 4) as u64,
             "thermal_temp_2_transition_count": le(b, 220, 4) as u64,
             "thermal_temp_1_total_time": le(b, 224, 4) as u64,
@@ -936,12 +956,15 @@ pub fn nvme_value(b: &[u8]) -> Value {
 /// (firmware ZTA31001, Windows' NVMe driver) answers the property without a reading while its
 /// health log has one (43 °C, as smartctl and Get-StorageReliabilityCounter said, 2026-12-21),
 /// so the live monitor showed no temperature for that boot drive.
-pub fn drive_temp(index: i64) -> Option<i64> {
-    property_temp(index).or_else(|| {
-        let b = nvme_log(index)?;
-        let k = (b.len() >= 3).then(|| le(&b, 1, 2) as i64)?;
+/// With it the NVMe drive's own sensors, from the same log.
+pub fn drive_temps(index: i64) -> (Option<i64>, Vec<TempSensor>) {
+    let log = nvme_log(index);
+    let temp = property_temp(index).or_else(|| {
+        let k = le(log.as_ref()?, 1, 2) as i64;
         (k > 233 && k < 423).then_some(k - 273)
-    })
+    });
+    let sensors = log.map(|b| nvme_value(&b)).and_then(|v| v.get("nvme_smart_health_information_log").map(temp_sensors)).unwrap_or_default();
+    (temp, sensors)
 }
 
 fn property_temp(index: i64) -> Option<i64> {
@@ -1094,12 +1117,16 @@ pub fn scan(rep: &Reporter) -> DiskScan {
                 // warning counts whichever way it was read
                 if let Some(n) = v.get("nvme_smart_health_information_log") {
                     thermal_notes(d, n);
+                    // an older smartctl leaves the sensors out as well
+                    if d.temps.is_empty() {
+                        d.temps = temp_sensors(n);
+                    }
                     critical_warnings(d, num(n, &["critical_warning"]).unwrap_or(0));
                 }
             }
         }
         if d.temp.is_none() && d.index >= 0 {
-            d.temp = drive_temp(d.index);
+            d.temp = drive_temps(d.index).0;
         }
     }
     let build = windows_build();
@@ -1373,7 +1400,7 @@ mod tests {
     #[ignore]
     fn live_nvme_native() {
         for i in 0..4 {
-            println!("disk {i}: temp={:?} identify={:?} log={:?}", super::drive_temp(i), super::nvme_identify(i).map(|x| x.0), super::nvme_log(i).map(|l| super::nvme_value(&l)));
+            println!("disk {i}: temp={:?} identify={:?} log={:?}", super::drive_temps(i), super::nvme_identify(i).map(|x| x.0), super::nvme_log(i).map(|l| super::nvme_value(&l)));
         }
     }
 
@@ -1439,6 +1466,7 @@ mod tests {
         let mut d = Disk { bus: "NVMe".into(), ..Default::default() };
         apply_smart(&mut d, &nvme_value(&b));
         assert_eq!(d.temp, Some(54));
+        assert_eq!(d.temps, [TempSensor { n: 1, c: 54 }, TempSensor { n: 2, c: 43 }]);
         assert_eq!(d.notes.iter().filter(|n| n.contains("降过")).count(), 1, "{:?}", d.notes);
         assert!(d.notes.iter().any(|n| n.contains("1 次") && n.contains("40 秒")), "{:?}", d.notes);
         // heavy throttling adds the advice; ones in unused fields count as nothing
@@ -1453,6 +1481,32 @@ mod tests {
         apply_smart(&mut d, &nvme_value(&b));
         assert!(!d.notes.iter().any(|n| n.contains("降过")), "{:?}", d.notes);
     }
+    /// A drive keeps its own numbers for its sensors, and what is no reading isn't shown as one.
+    #[test]
+    fn nvme_temp_sensors() {
+        let read = |k: [u16; 8]| {
+            let mut b = vec![0u8; 512];
+            for (i, k) in k.iter().enumerate() {
+                b[200 + 2 * i..202 + 2 * i].copy_from_slice(&k.to_le_bytes());
+            }
+            let mut d = Disk::default();
+            apply_smart(&mut d, &nvme_value(&b));
+            d.temps.iter().map(|t| (t.n, t.c)).collect::<Vec<_>>()
+        };
+        assert_eq!(read([0; 8]), []);
+        assert_eq!(read([0, 348, 319, 0, 0, 0, 0, 330]), [(2, 75), (3, 46), (8, 57)]);
+        // 0 °C and fields filled with ones
+        assert_eq!(read([330, 273, 0xFFFF, 0, 0, 0, 0, 0]), [(1, 57)]);
+        // smartctl's JSON: the same name, null for a gap, and nothing at all from an old version
+        let smartctl = |t: Value| {
+            let mut d = Disk::default();
+            apply_smart(&mut d, &serde_json::json!({ "nvme_smart_health_information_log": { "temperature": 41, "temperature_sensors": t } }));
+            d.temps.iter().map(|t| (t.n, t.c)).collect::<Vec<_>>()
+        };
+        assert_eq!(smartctl(serde_json::json!([41, null, 63])), [(1, 41), (3, 63)]);
+        assert_eq!(smartctl(Value::Null), []);
+    }
+
     #[test]
     fn sata_problems() {
         let v: Value = serde_json::from_str(

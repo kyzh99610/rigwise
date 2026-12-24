@@ -147,9 +147,11 @@ type Attr = { id: string; name: string; value: string; worst: string; thresh: st
 type Tool = { label: string; url: string; note: string; app: GuideApp | null };
 /** PCIe link as Windows recorded it when the device started (pcie.rs) */
 type PcieLink = { generation: number; width: number; max_generation: number; max_width: number; now: string; max: string };
+/** One of an NVMe drive's own temperature sensors: the drive's number for it, and °C. */
+type TempSensor = { n: number; c: number };
 type Disk = {
   index: number; model: string; serial: string; firmware: string; size: number; size_text: string; bus: string; media: string; letters: string[]; usb: boolean;
-  health: string; health_text: string; life_left: number | null; temp: number | null; power_on_hours: number | null; power_cycles: number | null;
+  health: string; health_text: string; life_left: number | null; temp: number | null; temps: TempSensor[]; power_on_hours: number | null; power_cycles: number | null;
   written: number | null; read: number | null; unsafe_shutdowns: number | null; media_errors: number | null; problems: string[]; notes: string[];
   source: string; attrs: Attr[]; tool: Tool | null; link: PcieLink | null; link_note: string;
 };
@@ -4188,6 +4190,12 @@ function metric(label: string, value: string, extra = "") {
   return `<div class="metric"><div class="ml">${esc(label)}</div><div class="mv">${value}</div>${extra}</div>`;
 }
 
+/** The sensors behind a drive's temperature, under it (disk page, live monitor). */
+function driveSensors(temps: TempSensor[]) {
+  const note = t("硬盘自带的温度传感器。装在哪里由厂商决定，靠近主控的通常热得多；硬盘报告过热，看的是“温度”那一项，不是单个传感器。");
+  return temps.length ? `<div class="meta" title="${esc(note)}">${temps.map((s) => esc(t("传感器 {n}：{c} °C", { n: s.n, c: s.c }))).join("<br>")}</div>` : "";
+}
+
 function pageDisks() {
   const busy = !!S.busy;
   const ds = S.disks;
@@ -4213,7 +4221,7 @@ function pageDisks() {
       ${d.link_note ? `<div class="note info">${esc(d.link_note)}</div>` : ""}
       ${d.health === "none" ? "" : `<div class="metrics">
         ${metric(t("寿命剩余"), life != null ? `${life}%` : "—", life != null ? barHtml(life) : "")}
-        ${metric(t("温度"), d.temp != null ? `${d.temp} °C` : "—")}
+        ${metric(t("温度"), d.temp != null ? `${d.temp} °C` : "—", driveSensors(d.temps))}
         ${metric(t("通电时间"), hours != null ? esc(t("{n} 小时", { n: count(hours) })) : "—", hours != null ? `<div class="meta">${esc(t("约 {n} 天", { n: Math.round(hours / 24) }))}</div>` : "")}
         ${metric(t("已写入"), d.written != null ? fmtSize(d.written) : "—")}
         ${metric(t("已读取"), d.read != null ? fmtSize(d.read) : "—")}
@@ -5632,7 +5640,7 @@ type Tip = { id: string; renew: string; level: string; area: string; title: stri
 type Reading = { key: string; group: string; label: string; unit: string; value: number; min: number; max: number; avg: number; note: string; throttle?: number | null };
 type LpRow = { id: number; core: number; kind: string; usage: number; kernel: number; user: number; interrupt: number; dpc: number; interrupts_s: number; parked: boolean; mhz: number | null; temp: number | null; ratio_mhz: number | null; power: number | null; volt: number | null };
 type MemBreak = { total: number; in_use: number; modified: number; standby: number; free: number; commit: number; commit_limit: number; cache: number; paged_pool: number; nonpaged_pool: number };
-type DiskIo = { index: number; name: string; letters: string; read: number; write: number; active: number; resp_ms: number; queue: number; temp: number | null };
+type DiskIo = { index: number; name: string; letters: string; read: number; write: number; active: number; resp_ms: number; queue: number; temp: number | null; temps: TempSensor[] };
 type NetIo = { name: string; label?: string; recv: number; sent: number; link: number };
 type NvLive = {
   index: number; name: string; temp: number | null; fan: number | null; power: number | null; power_limit: number | null; clock_gpu: number | null;
@@ -6660,7 +6668,7 @@ function monIo(s: Snapshot) {
   return `<h2 style="margin-top:0">${esc(t("硬盘"))}</h2><div class="tbl"><table><tr><th>${esc(t("硬盘"))}</th><th>${esc(t("读取"))}</th><th>${esc(t("写入"))}</th><th>${esc(t("忙碌时间"))}</th><th>${esc(t("平均响应"))}</th><th>${esc(t("排队"))}</th><th>${esc(t("温度"))}</th></tr>
     ${s.disks.map((d) => `<tr><td><div class="name">${esc(d.name)}</div><div class="meta">${esc(d.letters || t("没有盘符"))}</div></td><td>${rate(d.read)}</td><td>${rate(d.write)}</td>
       <td><div class="lp-use">${pctBar(d.active, d.active > 90 ? "hot" : "")}<span>${fx(d.active, 0)}%</span></div></td>
-      <td class="${d.resp_ms > 50 ? "warn-text" : ""}">${fx(d.resp_ms, 2)} ms</td><td>${fx(d.queue)}</td><td>${d.temp != null ? `${d.temp}°C` : "—"}</td></tr>`).join("")}
+      <td class="${d.resp_ms > 50 ? "warn-text" : ""}">${fx(d.resp_ms, 2)} ms</td><td>${fx(d.queue)}</td><td class="nowrap">${d.temp != null ? `${d.temp} °C` : "—"}${driveSensors(d.temps)}</td></tr>`).join("")}
   </table></div>
   <p class="muted small">${esc(t("平均响应长期超过 50 ms、忙碌时间一直 100%，说明硬盘是系统卡顿的瓶颈。"))}</p>
   <h2>${esc(t("网络"))}</h2><div class="tbl"><table><tr><th>${esc(t("网卡"))}</th><th>${esc(t("下载"))}</th><th>${esc(t("上传"))}</th><th>${esc(t("连接速度"))}</th></tr>

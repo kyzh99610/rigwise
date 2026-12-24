@@ -580,6 +580,30 @@ const CASES = {
     }
   },
 
+  /** an SSD's own temperature sensors stand under its temperature, on the disk page and in the live
+   *  monitor, with a word on which value counts; a drive without any shows only its temperature */
+  async drives(out) {
+    for (const temps of [[{ n: 1, c: 76 }, { n: 3, c: 47 }], []]) {
+      const a = structuredClone(FINE);
+      Object.assign(a.scan_disks.disks[0], { temp: 57, temps });
+      a.sensors_latest = structuredClone(FULL.sensors_latest);
+      a.sensors_latest.disks = [{ ...a.sensors_latest.disks[0], temp: 57, temps }];
+      await open(a);
+      const look = async (where) => {
+        const text = await js(`document.querySelector("#main").innerText`);
+        if (!/57 ?°C/.test(text)) out.push(`${where}: the drive's temperature is missing`);
+        const both = text.includes("传感器 1：76 °C") && text.includes("传感器 3：47 °C");
+        if (both !== temps.length > 0) out.push(`${where}, ${temps.length} sensors: ${text.match(/传感器 \d.*/g) ?? "none shown"}`);
+        if (temps.length && !(await js(`[...document.querySelectorAll("#main [title]")].some((e) => e.title.includes("看的是“温度”那一项"))`))) out.push(`${where}: nothing says which temperature counts`);
+      };
+      await go("disks");
+      await look("disk page");
+      await go("monitor");
+      await js(`(async () => { document.querySelector('#main [data-act="mon-tab"][data-id="io"]').click(); __fire("sensors", __answers.sensors_latest); await new Promise((r) => setTimeout(r, 80)); })()`);
+      await look("live monitor");
+    }
+  },
+
   /** an error nobody handled goes to the log, from an event handler as well as from a promise */
   async errors(out) {
     await open(FINE);
