@@ -3016,7 +3016,7 @@ function leftLine(i: Leftover) {
           : i.why === "maker"
             ? ` <span class="tag" title="${esc(t("它是从这个软件的文件夹装的，但发行商是别家：可能别的软件也在用（驱动更新类的软件会这样），所以默认不勾。"))}">${esc(t("发行商是别家"))}</span>`
             : i.why === "sibling"
-              ? ` <span class="tag" title="${esc(t("它和这个软件是同一家公司做的，但这家公司的其他软件也可能在用它，所以默认不勾。"))}">${esc(t("可能有别的软件在用"))}</span>`
+              ? ` <span class="tag" title="${esc(t("它和这个软件是同一家公司做的，但别的软件也可能在用它，比如这家公司的其他软件，或者共用虚拟网卡的 VPN 软件，所以默认不勾。"))}">${esc(t("可能有别的软件在用"))}</span>`
               : "";
   return `<div class="mono small" style="word-break:break-all">${esc(where)}${esc(size)}${why}${i.admin ? ` <span class="tag">${esc(t("要管理员权限"))}</span>` : ""}${st ? ` ${statusHtml(st)}` : ""}</div>`;
 }
@@ -3035,7 +3035,7 @@ function leftoversHtml(busy: boolean) {
       ${set.items.length ? `<button class="btn sm primary" data-act="clean-leftovers" data-id="${esc(set.key)}" ${!picked.length || busy ? "disabled" : ""}>${esc(t("清理选中的 ({n})", { n: picked.length }))}</button>` : ""}</div>`;
     if (res) {
       const msg = res.failed
-        ? t("清理了 {n} 项，{failed} 项没清掉：{errors}", { n: res.done, failed: res.failed, errors: res.messages.slice(0, 3).join(t("；")) })
+        ? t("清理了 {n} 项，{failed} 项没清掉：{errors}", { n: res.done, failed: res.failed, errors: res.messages.slice(0, 3).map((m) => m.replace(/[.。]$/, "")).join(t("；")) })
         : t("清理了 {n} 项", { n: res.done });
       const extra = [res.recycled ? t("文件夹和快捷方式在回收站里，还能找回。") : "", res.backup ? t("注册表项和计划任务的备份在“注册表”页，可以还原。") : "", res.reboot ? t("驱动要等重启电脑后才会完全删掉。") : ""].filter(Boolean).join(" ");
       // "。" ends the count's sentence before the notes (". " in English: it read "Cleaned up 2 items The folders …")
@@ -3043,8 +3043,9 @@ function leftoversHtml(busy: boolean) {
     }
     if (!set.items.length) {
       // set.cleaned: the card cleaned before (in an earlier run of RigWise), so the uninstaller gets no credit
-      const msg = res ? t("已经清理干净了。") : set.cleaned ? t("没有剩下的了：之前在这里清理了 {n} 项。", { n: set.cleaned }) : t("没有找到残留：它的卸载程序清理干净了。");
-      h += `<div class="muted">${esc(msg)}</div></div>`;
+      // a driver whose devices went but whose package stayed isn't found again: the note above says so
+      const msg = res ? (res.failed ? "" : t("已经清理干净了。")) : set.cleaned ? t("没有剩下的了：之前在这里清理了 {n} 项。", { n: set.cleaned }) : t("没有找到残留：它的卸载程序清理干净了。");
+      h += `${msg ? `<div class="muted">${esc(msg)}</div>` : ""}</div>`;
       continue;
     }
     for (const [g, label] of LEFT_GROUPS) {

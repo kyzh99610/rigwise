@@ -1449,7 +1449,7 @@ impl<'a> Finder<'a> {
             let Some(h) = canon(&p.from).and_then(|d| self.at(norm(&d))) else { continue };
             let u = driver_use(&p);
             if may_go(&p, &u) {
-                let lvl = if h.lvl == 0 { lvl_of(driver_why(&p.provider, r, inst)) } else { h.lvl };
+                let lvl = if h.lvl == 0 { lvl_of(driver_why(&p.provider, r, inst, u.net)) } else { h.lvl };
                 let shown = driver_shown(&p, &u);
                 self.push("driver", "driver", p.inf, None, shown, true, lvl);
             }
@@ -1489,6 +1489,8 @@ struct DriverUse {
     boot: bool,
     /// one of its services filters other devices (keyboards, disks …), which stop working without it
     filter: bool,
+    /// one of its devices is a network adapter
+    net: bool,
     /// a part of the device list couldn't be read
     unsure: bool,
 }
@@ -1529,6 +1531,16 @@ fn device_name(k: &RegKey) -> String {
     if n.starts_with('@') { n.rsplit(';').next().unwrap_or("").trim().to_string() } else { n.trim().to_string() }
 }
 
+/// Windows' device class of network adapters.
+const NET_CLASS: &str = "{4d36e972-e325-11ce-bfc1-08002be10318}";
+
+/// Whether a package brought a service, by the packages Windows lists as its owners: "oem4.inf",
+/// "!nvhda.inf_amd64_f2068f38e238ec78". One that a driver of Windows owns too (kbdclass, for a package
+/// with a keyboard of its own) stays when the package goes.
+fn brought(owners: &[String], inf: &str) -> bool {
+    owners.iter().any(|o| o.eq_ignore_ascii_case(inf)) && owners.iter().all(|o| is_oem_inf(o) || o.starts_with('!'))
+}
+
 fn driver_use(p: &Package) -> DriverUse {
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let mut u = DriverUse::default();
@@ -1557,6 +1569,7 @@ fn driver_use(p: &Package) -> DriverUse {
                 let uses = !drv.is_empty() && open(&classes, &drv).is_some_and(|c| sv(&c, "InfPath").eq_ignore_ascii_case(&p.inf));
                 if uses {
                     u.devices.push(Device { id: format!(r"{bus}\{dev}\{inst}"), name: device_name(&k) });
+                    u.net |= drv.to_lowercase().starts_with(NET_CLASS);
                     let s = sv(&k, "Service").to_lowercase();
                     if !s.is_empty() {
                         own.insert(s);
@@ -1567,12 +1580,13 @@ fn driver_use(p: &Package) -> DriverUse {
             }
         }
     }
-    // a package can bring more services than its devices name (AMD Crash Defender's two): their
-    // files are in its folder in the store
+    // a package can bring more services than its devices name (AMD Crash Defender's two): Windows
+    // lists it as their owner, or their files are in its folder in the store
     let store = format!(r"\{}\", p.key.to_lowercase());
     for s in subkeys(&services) {
         let Some(k) = open(&services, &s) else { continue };
-        if own.contains(&s.to_lowercase()) || sv(&k, "ImagePath").to_lowercase().contains(&store) {
+        let owners: Vec<String> = k.get_value("Owners").unwrap_or_default();
+        if own.contains(&s.to_lowercase()) || brought(&owners, &p.inf) || sv(&k, "ImagePath").to_lowercase().contains(&store) {
             u.boot |= k.get_value::<u32, _>("Start").is_ok_and(|v| v == 0);
             own.insert(s.to_lowercase());
         }
@@ -1603,18 +1617,35 @@ fn driver_shown(p: &Package, u: &DriverUse) -> String {
     if names.is_empty() { p.name.clone() } else { format!("{} ({})", names.join(", "), p.name) }
 }
 
+/// First words of a company's name that don't tell which company it is.
+const NO_MAKER: &[&str] = &[
+    "the", "beijing", "chengdu", "dongguan", "guangdong", "guangzhou", "hangzhou", "nanjing", "shanghai", "shenzhen", "suzhou", "wuhan", "xiamen", "zhuhai",
+];
+
+/// The word that names a maker: "voicemod" for "Voicemod S.L.", "huion" for "Shenzhen Huion …".
+fn maker_word(s: &str) -> String {
+    let mut words = s.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase());
+    words.find(|w| !w.is_empty() && !NO_MAKER.contains(&w.as_str())).unwrap_or_default()
+}
+
+/// A maker of many programs that may share a driver: `SHARED_KEYS`' vendors, also under their longer
+/// names ("ASUSTeK", "Intel(R)", "Advanced Micro Devices").
+fn ships_many(maker: &str) -> bool {
+    ["advanced", "giga-byte", "micro-star"].contains(&maker) || SHARED_KEYS.iter().filter_map(|k| k.split(' ').next()).any(|k| maker.starts_with(k))
+}
+
 /// Why a driver from the program's own folder isn't ticked (`WHY`). "maker": another company made
-/// it, by the first word ("Voicemod S.L." is the maker of "Voicemod Inc., Sucursal en España"'s).
-/// "sibling": the program's maker did, but it has another program installed, or is one that ships
-/// many (`SHARED_KEYS`), so something else may use the driver. "": the program's own, ticked. The
-/// first two were one, and the card called the driver of ASUS's noise cancelation "made by another
-/// company", because more of ASUS's programs are installed (13900KS, 2026-12-23).
-fn driver_why(provider: &str, r: &Removed, inst: &Installed) -> &'static str {
-    let first = |s: &str| s.split_whitespace().next().unwrap_or("").trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-    let v = first(provider);
-    if v.is_empty() || (v != first(&r.publisher) && v != first(&r.name)) {
+/// it, by the word that names it ("Voicemod S.L." is the maker of "Voicemod Inc., Sucursal en
+/// España"'s). "sibling": the program's maker did, but something else may use the driver: the maker
+/// has another program installed or ships many (`ships_many`), or it is a virtual network adapter's
+/// (VPN programs of other makers make their adapters with TAP-Windows' driver). "": the program's
+/// own, ticked. The first two were one, and the card called the driver of ASUS's noise cancelation
+/// "made by another company", because more of ASUS's programs are installed (13900KS, 2026-12-23).
+fn driver_why(provider: &str, r: &Removed, inst: &Installed, net: bool) -> &'static str {
+    let v = maker_word(provider);
+    if v.is_empty() || (v != maker_word(&r.publisher) && v != maker_word(&r.name)) {
         "maker"
-    } else if !is_publisher_folder(&v, &v) || inst.taken(&v) {
+    } else if net || ships_many(&v) || !is_publisher_folder(&v, &v) || inst.taken(&v) {
         "sibling"
     } else {
         ""
@@ -3044,25 +3075,46 @@ mod tests {
     fn another_makers_driver_is_not_ticked() {
         let r = Removed { name: "Voicemod".into(), publisher: "Voicemod Inc., Sucursal en España".into(), scope: "machine".into(), ..Default::default() };
         let none = Installed::default();
-        assert_eq!(driver_why("Voicemod S.L.", &r, &none), "");
+        assert_eq!(driver_why("Voicemod S.L.", &r, &none, false), "");
+        // its virtual network adapter's driver may serve another maker's VPN program
+        assert_eq!(driver_why("Voicemod S.L.", &r, &none, true), "sibling");
         let updater = Removed { name: "CCleaner 7".into(), publisher: "Piriform Software Ltd".into(), ..r.clone() };
         for other in ["Advanced Micro Devices, Inc.", "Voicemod S.L.", "", "  "] {
-            assert_eq!(driver_why(other, &updater, &none), "maker", "{other}");
+            assert_eq!(driver_why(other, &updater, &none, false), "maker", "{other}");
         }
         let another = Installed { publishers: ["voicemod inc.".to_string()].into(), ..Default::default() };
-        assert_eq!(driver_why("Voicemod S.L.", &r, &another), "sibling");
+        assert_eq!(driver_why("Voicemod S.L.", &r, &another, false), "sibling");
         // as on the 13900KS: the program and its driver are ASUS's, and so are more programs there
         let asus = Removed { name: "Two-Way AI Noise Cancelation".into(), publisher: "ASUSTek Computer Inc.".into(), ..r.clone() };
         let crate_too = Installed { publishers: ["asustek computer inc.".to_string()].into(), ..Default::default() };
-        assert_eq!(driver_why("ASUSTek Computer Inc.", &asus, &crate_too), "sibling");
-        assert_eq!(driver_why("ASUSTek Computer Inc.", &asus, &none), "");
-        assert_eq!(driver_why("Realtek Semiconductor Corp.", &asus, &crate_too), "maker");
-        // a maker that ships many programs
-        let ghub = Removed { name: "Logitech G HUB".into(), publisher: "Logitech".into(), ..r.clone() };
-        assert_eq!(driver_why("Logitech", &ghub, &none), "sibling");
+        assert_eq!(driver_why("ASUSTek Computer Inc.", &asus, &crate_too, false), "sibling");
+        assert_eq!(driver_why("Realtek Semiconductor Corp.", &asus, &crate_too, true), "maker");
+        // a maker that ships many programs, also when none of them shows (Armoury Crate is a Store app)
+        for name in ["Logitech", "ASUSTek Computer Inc.", "NVIDIA", "Intel(R) Corporation", "Advanced Micro Devices, Inc.", "Micro-Star INT'L CO., LTD."] {
+            let own = Removed { name: format!("{name} Tool"), publisher: name.into(), ..r.clone() };
+            assert_eq!(driver_why(name, &own, &none, false), "sibling", "{name}");
+        }
+        // a city says nothing about the maker
+        let huion = Removed { name: "HuionTablet v15.7.6".into(), publisher: "Shenzhen Huion Animation Technology Co.,LTD".into(), ..r.clone() };
+        assert_eq!(driver_why("Huion", &huion, &none, false), "");
+        assert_eq!(driver_why("Shenzhen Gaomon Technology Co., Ltd", &huion, &none, false), "maker");
+        assert_eq!(driver_why("Shenzhen", &huion, &none, false), "maker");
         for (n, w) in WHY.iter().enumerate() {
             assert_eq!(lvl_of(w) as usize, n);
         }
+    }
+
+    /// Windows' own list of a service's packages, as on the 13900KS (2026-12-23).
+    #[test]
+    fn a_services_owners_tell_its_package() {
+        let o = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(brought(&o(&["oem151.inf"]), "oem151.inf"));
+        assert!(brought(&o(&["oem4.inf", "!nvhda.inf_amd64_f2068f38e238ec78"]), "OEM4.inf"));
+        assert!(brought(&o(&["oem194.inf", "oem68.inf", "oem9.inf"]), "oem9.inf"));
+        assert!(!brought(&o(&["oem15.inf"]), "oem151.inf"));
+        // Windows' keyboard class driver, which that package only uses
+        assert!(!brought(&o(&["whyperkbd.inf", "oem9.inf", "keyboard.inf"]), "oem9.inf"));
+        assert!(!brought(&[], "oem9.inf"));
     }
 
     /// The driver's source folder is compared like every other path.
@@ -3090,7 +3142,7 @@ mod tests {
         for p in &all {
             let t = std::time::Instant::now();
             let u = driver_use(p);
-            println!("{} {} [{}] from {}: may go {} (boot {}, filter {}, unsure {}, {} ms)", p.inf, driver_shown(p, &u), p.provider, p.from, may_go(p, &u), u.boot, u.filter, u.unsure, t.elapsed().as_millis());
+            println!("{} {} [{}] from {}: may go {} (boot {}, filter {}, net {}, unsure {}, {} ms)", p.inf, driver_shown(p, &u), p.provider, p.from, may_go(p, &u), u.boot, u.filter, u.net, u.unsure, t.elapsed().as_millis());
             for d in &u.devices {
                 println!("    {}", d.id);
             }

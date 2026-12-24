@@ -4490,5 +4490,5 @@
   "只有软件做出来的虚拟设备（比如虚拟声卡、虚拟网卡）在用它，没有真正的硬件在用。": "Only virtual devices made by software (such as a virtual sound card or network adapter) use it, no real hardware.",
   "驱动程序": "Drivers",
   "可能有别的软件在用": "other programs may use it",
-  "它和这个软件是同一家公司做的，但这家公司的其他软件也可能在用它，所以默认不勾。": "It comes from the same company as this program, but that company's other programs may use it too, so it isn't ticked by default."
+  "它和这个软件是同一家公司做的，但别的软件也可能在用它，比如这家公司的其他软件，或者共用虚拟网卡的 VPN 软件，所以默认不勾。": "It comes from the same company as this program, but other programs may use it too, such as that company's other programs or a VPN app that shares the virtual network adapter. So it isn't ticked by default."
 }
