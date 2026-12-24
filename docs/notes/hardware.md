@@ -149,7 +149,7 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
 - The CPU section says when an Intel desktop Core chip with integrated graphics (`hw::intel_desktop_igpu`: Skylake to Arrow Lake, no F in the model suffix) has none in Windows (`Cpu.igpu_off`: no present Intel display device that `display::integrated` calls integrated): the BIOS switched it off, which ASUS does by default with a graphics card in (iGPU Multi-Monitor off);
   the 13900KS's UHD 770 is off.
 - The 7950X3D test PC has no WHEA events at all.
-- Checked on the 13900KS (2026-12-16): 8 boot records (three firmware-error-record-reference sections each, record GUID 8f87f311-c998-4d9e-a0c4-6065518c4f6d, presumably Intel CrashLog but not confirmed publicly, so the UI doesn't name it), 3 corrected AER errors (receiver error, replay timer timeout) on the CPU's PEG port 0:1.0 with the RTX 5070 behind it, 1 corrected internal parity error (MCA code 0x0005) on APIC 17 = P-core 2.
+- Checked on the 13900KS (2026-12-16): 8 boot records (three firmware-error-record-reference sections each, record GUID 8f87f311-c998-4d9e-a0c4-6065518c4f6d, Intel CrashLog records of the chipset, product ID 0x37 = ADP-S, whose layout Intel publishes in github.com/intel/crashlog under `lib/collateral/ADP/S`; the UI doesn't decode them yet, what they say is in pcs/13900ks.md), 3 corrected AER errors (receiver error, replay timer timeout) on the CPU's PEG port 0:1.0 with the RTX 5070 behind it, 1 corrected internal parity error (MCA code 0x0005) on APIC 17 = P-core 2.
 - WHEA looks up each PCIe address once per scan.
 
 ## Restarts, crashes and the power plan
