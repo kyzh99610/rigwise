@@ -557,6 +557,15 @@ pub struct Bclk {
 /// against the nominal 3200 MHz. Without the driver, the measured clock divided by a guessed
 /// multiplier scatters between 99.0 and 99.9 MHz on that PC (live_bclk_cores). MPERF tells which
 /// measurements to trust (`bclk_values`). Reads only.
+///
+/// Each core is measured in a row of short stretches (`BCLK_STRETCHES` of about 2 ms), because a core
+/// may change its multiplier every few milliseconds. On an i7-11800H laptop (AERO 15, 2026-12-23,
+/// elevated) cores that said 46 before and after 25 ms had averaged 45.7–45.9: one stretch of 25 ms a
+/// core gave no result 20 times out of 20, and the hardware page showed 99.77 and 99.83 MHz, from the
+/// three of them that happened to pass. A quarter of the 2-ms stretches there held their multiplier, and
+/// three ways agree on the bus clock: APERF by the multiplier 99.769 MHz, MPERF by the base multiplier
+/// 99.770 (the same in every stretch on every core), and the add chain alone, without the driver,
+/// 99.770 at most (an interrupt in between only lowers it).
 pub fn measure_bclk() -> Result<Bclk, String> {
     let (vendor, family, _) = ident();
     let l15 = crate::hw::cpuid(0, 0)[0].checked_sub(0x15).map(|_| crate::hw::cpuid(0x15, 0));
@@ -565,7 +574,7 @@ pub fn measure_bclk() -> Result<Bclk, String> {
         return Err(tr!("只有 6 代及以后的 Intel 处理器能这样测外频"));
     }
     let m = ring0::module(Mod::IntelMsr)?;
-    let hz = clock::tsc_hz();
+    let hz = tsc_rate(l15.unwrap_or_default(), clock::tsc_hz());
     if hz <= 0.0 {
         return Err(tr!("读不到时间戳计数器的频率"));
     }
@@ -577,41 +586,58 @@ pub fn measure_bclk() -> Result<Bclk, String> {
     let reads: Vec<BclkRead> = std::thread::spawn(move || {
         let _keep = Affinity::save();
         let rd = |r: u64| m.call1("ioctl_read_msr", &[r]).ok();
+        // the multiplier and the three counts; the TSC in the middle of the two driver calls (about 2 µs
+        // each), so that it moves over the same time as both
+        let edge = || {
+            let ratio = (rd(IA32_PERF_STATUS)? >> 8 & 0xFF) as f64;
+            let mperf = rd(IA32_MPERF)?;
+            let tsc = clock::rdtsc();
+            Some((ratio, mperf, tsc, rd(IA32_APERF)?))
+        };
         let mut out = vec![];
-        // one measurement on each core, about 30 ms each
         for lp in &lps {
-            {
-                if !on(lp) {
-                    continue;
+            if !on(lp) {
+                continue;
+            }
+            // ramp the core up, then the stretches of work, one after another
+            let w = std::time::Instant::now();
+            while w.elapsed() < std::time::Duration::from_millis(5) {
+                std::hint::black_box(clock::chain(2000));
+            }
+            let mut last = edge();
+            for _ in 0..BCLK_STRETCHES {
+                std::hint::black_box(clock::chain(BCLK_ITERS));
+                let now = edge();
+                if let (Some((ratio, m0, t0, a0)), Some((ratio_after, m1, t1, a1))) = (last, now) {
+                    out.push(BclkRead { ratio, ratio_after, aperf: a1.wrapping_sub(a0), mperf: m1.wrapping_sub(m0), tsc: t1.wrapping_sub(t0) });
                 }
-                // ramp the core up, then about 25 ms of work at the clock it settles on
-                let w = std::time::Instant::now();
-                while w.elapsed() < std::time::Duration::from_millis(5) {
-                    std::hint::black_box(clock::chain(2000));
-                }
-                // the same order before and after, so the three counts cover equally long stretches
-                let (Some(r0), Some(m0), Some(a0)) = (rd(IA32_PERF_STATUS), rd(IA32_MPERF), rd(IA32_APERF)) else { continue };
-                let t0 = clock::rdtsc();
-                std::hint::black_box(clock::chain(1_000_000));
-                let (Some(m1), Some(a1)) = (rd(IA32_MPERF), rd(IA32_APERF)) else { continue };
-                let t1 = clock::rdtsc();
-                let Some(r1) = rd(IA32_PERF_STATUS) else { continue };
-                out.push(BclkRead {
-                    ratio: (r0 >> 8 & 0xFF) as f64,
-                    ratio_after: (r1 >> 8 & 0xFF) as f64,
-                    aperf: a1.wrapping_sub(a0),
-                    mperf: m1.wrapping_sub(m0),
-                    tsc: t1.wrapping_sub(t0),
-                });
+                last = now;
             }
         }
         out
     })
     .join()
     .unwrap_or_default();
-    let b = settle_bclk(&mut bclk_values(&reads, base, hz)).ok_or_else(|| tr!("测出来的数对不上（核心倍频一直在变），没法给出外频"))?;
+    let b = settle_bclk(&mut bclk_values(&reads, base, hz)).filter(|b| b.samples >= BCLK_AGREE).ok_or_else(|| tr!("测出来的数对不上（核心倍频一直在变），没法给出外频"))?;
     MEASURED_BCLK.store((b.mhz * 1000.0).round() as u32, std::sync::atomic::Ordering::Relaxed);
     Ok(b)
+}
+
+/// Stretches of work on each core, and their length: 9 million cycles, about 2 ms.
+const BCLK_STRETCHES: usize = 12;
+const BCLK_ITERS: u64 = 72_000;
+/// So many stretches must agree. Out of a hundred a few agree by chance, and showing no bus clock is
+/// better than a wrong one. On the i7-11800H 9 to 32 of 96 did in 59 of 60 runs (99.76–99.78 MHz); the
+/// other run, while the PC was compiling, gave no result.
+const BCLK_AGREE: u32 = 8;
+
+/// The TSC's rate in Hz: the crystal times its ratio, from CPUID 15h, where the CPU names its crystal;
+/// else as measured against Windows' timer. That measurement is off when something else gets the CPU at
+/// its start or end, as while the start-up scans run: 0.1 ms of it moves the bus clock by 0.12 MHz.
+fn tsc_rate([den, num, crystal, _]: [u32; 4], measured: f64) -> f64 {
+    let exact = if den > 0 { crystal as f64 * num as f64 / den as f64 } else { 0.0 };
+    // a hypervisor may scale the TSC without saying so there
+    if exact > 0.0 && (exact / measured - 1.0).abs() < 0.01 { exact } else { measured }
 }
 
 /// One core's counts over one stretch of work: the multiplier it reported before and after, and
@@ -1041,6 +1067,56 @@ mod tests {
         let mut v = vec![99.751, 99.748, 99.62, 99.753, 99.40, 100.2];
         let s = super::settle_bclk(&mut v).unwrap();
         assert!(s.samples == 3 && (s.mhz - 99.7507).abs() < 0.001 && crate::hw::bclk_kind(s.mhz) == "spread", "{s:?}");
+    }
+
+    /// The i7-11800H (AERO 15, 2026-12-23, elevated): counts as read there, (multiplier before, after,
+    /// APERF, MPERF, TSC). Its cores change their multiplier every few milliseconds.
+    #[test]
+    fn bus_clock_of_a_cpu_that_keeps_changing_its_multiplier() {
+        use super::{BCLK_AGREE, BclkRead, bclk_values, settle_bclk, tsc_rate};
+        let read = |l: &[(u8, u8, u64, u64, u64)]| -> Vec<BclkRead> {
+            l.iter().map(|&(r0, r1, aperf, mperf, tsc)| BclkRead { ratio: r0 as f64, ratio_after: r1 as f64, aperf, mperf, tsc }).collect()
+        };
+        let hz = tsc_rate([2, 120, 38_400_000, 0], 2_303_804_219.0);
+        assert_eq!(hz, 2.304e9, "from the crystal, not as measured");
+        assert_eq!(tsc_rate([2, 166, 0, 0], 3.1871e9), 3.1871e9, "a CPU that doesn't name its crystal");
+        assert_eq!(tsc_rate([0; 4], 3.1871e9), 3.1871e9);
+        assert_eq!(tsc_rate([2, 120, 38_400_000, 0], 2.9e9), 2.9e9, "scaled by a hypervisor");
+        // five stretches of 2.2 ms on each of the 8 cores
+        #[rustfmt::skip]
+        let short = [
+            (46, 46, 10397058, 5198621, 5219689), (46, 46, 10415734, 5208373, 5229309),
+            (46, 45, 10535090, 5331170, 5352483), (45, 46, 11006610, 7197574, 7226981),
+            (46, 46, 10422128, 5210788, 5232310), (46, 46, 10468235, 5423446, 5446180),
+            (46, 46, 10463912, 5315277, 5335129), (46, 46, 10373621, 5287309, 5310568),
+            (46, 46, 10432611, 5427862, 5448501), (46, 46, 10452906, 5388210, 5409745),
+            (42, 46, 10648315, 6686100, 6716943), (46, 46, 10378382, 5189145, 5209400),
+            (46, 46, 10364168, 5182153, 5203820), (46, 46, 10550869, 5317232, 5338267),
+            (46, 46, 10403636, 5201795, 5223489), (45, 46, 10406538, 5345361, 5368881),
+            (46, 46, 10431865, 5827556, 5851049), (46, 46, 10407846, 5427402, 5449582),
+            (46, 46, 10704768, 7193181, 7221986), (46, 46, 10400891, 5221092, 5242503),
+            (46, 46, 10416448, 5222771, 5243756), (46, 45, 10600088, 5328341, 5349811),
+            (45, 46, 10387462, 5233995, 5255472), (46, 46, 10428016, 5214284, 5235176),
+            (46, 46, 10852279, 5438879, 5460480), (46, 46, 10418080, 5208925, 5230138),
+            (46, 35, 10541048, 7423250, 7452566), (35, 46, 10380930, 6492578, 6519804),
+            (46, 46, 10412008, 5207177, 5227139), (46, 46, 10403176, 5200392, 5222555),
+            (45, 43, 10416108, 5940969, 5963636), (43, 46, 10361210, 5972019, 5997512),
+            (46, 44, 10398282, 5591392, 5613985), (44, 43, 10534611, 5913254, 5937021),
+            (43, 38, 10475409, 7929595, 7961512), (46, 46, 10432985, 5415189, 5437455),
+            (46, 46, 10437876, 5319187, 5340069), (46, 46, 10362996, 5289379, 5311640),
+            (46, 46, 10432126, 5390878, 5412209), (46, 35, 10434158, 7600166, 7629872),
+        ];
+        let s = settle_bclk(&mut bclk_values(&read(&short), 23.0, hz)).unwrap();
+        assert!(s.samples >= BCLK_AGREE && (s.mhz - 99.77).abs() < 0.01 && crate::hw::bclk_kind(s.mhz) == "spread", "{s:?}");
+        // one stretch of 27 ms on each: none of them held its multiplier, so nothing is shown
+        #[rustfmt::skip]
+        let long = [
+            (46, 46, 131321294, 68191113, 68468152), (46, 46, 131225157, 70116052, 70401201),
+            (8, 43, 130960133, 68657530, 68961808), (46, 45, 132590267, 73658788, 73958996),
+            (46, 46, 132495810, 67955961, 68231044), (46, 46, 130359999, 69260636, 69541223),
+            (46, 45, 130794896, 74130840, 74433412), (46, 46, 130330231, 69973912, 70258739),
+        ];
+        assert!(settle_bclk(&mut bclk_values(&read(&long), 23.0, hz)).is_none());
     }
 
     #[test]
