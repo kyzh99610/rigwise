@@ -2331,6 +2331,8 @@
   "没有健康数据": "沒有健康資料",
   "健康": "健康",
   "读不到": "讀不到",
+  "读不到容量": "讀不到容量",
+  "如果是读卡器，多半是没有插卡；如果是 U 盘，多半是坏了": "如果是讀卡機，多半是沒有插卡；如果是隨身碟，多半是壞了",
   "这是三星 OEM 盘（整机原装，如 PM9A1/PM981），Samsung Magician 不支持。固件只能用整机厂商发布的版本，不要刷零售版（如 980 PRO）的固件": "這是三星 OEM 槽（整機原裝，如 PM9A1/PM981），Samsung Magician 不支援。韌體只能用整機廠商發行的版本，不要刷零售版（如 980 PRO）的韌體",
   "三星零售 SSD 和移动固态硬盘的固件用 Samsung Magician 升级。新版 Magician 在微软商店发布，三星官网工具页上的下载可能是旧版": "三星零售 SSD 和外接式固態硬碟的韌體用 Samsung Magician 升級。新版 Magician 在 Microsoft Store 發布，三星官網工具頁上的下載可能是舊版",
   "西数/闪迪 SSD 的固件用官方 Dashboard 升级，西数和闪迪拆分后由闪迪（Sandisk）发布": "威騰（WD）和 SanDisk SSD 的韌體用官方 Dashboard 升級，WD 和 SanDisk 分拆後由 SanDisk 發布",

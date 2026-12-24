@@ -2331,6 +2331,8 @@
   "没有健康数据": "Sem dados de saúde",
   "健康": "Saudável",
   "读不到": "Não foi possível ler",
+  "读不到容量": "Não foi possível ler o tamanho",
+  "如果是读卡器，多半是没有插卡；如果是 U 盘，多半是坏了": "Se for um leitor de cartões, provavelmente está sem cartão; se for um pen drive, provavelmente está com defeito",
   "这是三星 OEM 盘（整机原装，如 PM9A1/PM981），Samsung Magician 不支持。固件只能用整机厂商发布的版本，不要刷零售版（如 980 PRO）的固件": "Este é um disco OEM da Samsung (original de fábrica no computador, como PM9A1/PM981), não compatível com o Samsung Magician. O firmware só pode ser o publicado pelo fabricante do computador; não grave o firmware de modelos de varejo (como o 980 PRO)",
   "三星零售 SSD 和移动固态硬盘的固件用 Samsung Magician 升级。新版 Magician 在微软商店发布，三星官网工具页上的下载可能是旧版": "O firmware de SSDs Samsung de varejo e SSDs portáteis é atualizado com o Samsung Magician. As versões novas do Magician são publicadas na Microsoft Store; o download da página de ferramentas da Samsung pode ser uma versão mais antiga",
   "西数/闪迪 SSD 的固件用官方 Dashboard 升级，西数和闪迪拆分后由闪迪（Sandisk）发布": "O firmware de SSDs WD/SanDisk é atualizado com o Dashboard oficial, publicado pela Sandisk desde a separação entre WD e SanDisk",

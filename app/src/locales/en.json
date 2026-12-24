@@ -2331,6 +2331,8 @@
   "没有健康数据": "No health data",
   "健康": "Healthy",
   "读不到": "Unknown",
+  "读不到容量": "Size can't be read",
+  "如果是读卡器，多半是没有插卡；如果是 U 盘，多半是坏了": "If this is a card reader, there is probably no card in it. If it is a USB stick, it is probably broken",
   "这是三星 OEM 盘（整机原装，如 PM9A1/PM981），Samsung Magician 不支持。固件只能用整机厂商发布的版本，不要刷零售版（如 980 PRO）的固件": "This is a Samsung OEM drive (factory-installed in PCs, such as PM9A1/PM981), which Samsung Magician doesn't support. Use only firmware released by the PC manufacturer, and don't flash retail firmware (such as for the 980 PRO)",
   "三星零售 SSD 和移动固态硬盘的固件用 Samsung Magician 升级。新版 Magician 在微软商店发布，三星官网工具页上的下载可能是旧版": "Update firmware for Samsung retail SSDs and portable SSDs with Samsung Magician. New versions of Magician are published in the Microsoft Store; the download on Samsung's tools page may be an older one",
   "西数/闪迪 SSD 的固件用官方 Dashboard 升级，西数和闪迪拆分后由闪迪（Sandisk）发布": "Update WD/SanDisk SSD firmware with the official Dashboard, published by Sandisk since WD and SanDisk split",

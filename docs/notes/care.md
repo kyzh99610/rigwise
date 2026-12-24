@@ -121,3 +121,12 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - USB sticks and memory cards have no health data (`Disk.removable`: Win32_DiskDrive.Capabilities contains 7), so their health is `none` (没有健康数据): not a healthy drive in the overview, and nothing to look at either.
   Windows calls every one of them Healthy, and a card reader answers smartctl with "passed" and 0 °C whatever is in it (`only_the_reader`): with two microSD cards in an Anker USB-C hub (Norelsys NS1081) the overview of the 13900KS said 3 healthy drives (2026-12-24).
   Counters, a verdict of failing or a warning from Windows still count.
+- A removable drive's size comes from the drive itself (`disk::media_size`, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, no admin needed): Get-PhysicalDisk keeps the size of the first card a reader held.
+  After two swaps in the same hub it said 500 GB for a slot with a 2 TB card and 249 GB for one with a 512 GB card, while Get-Disk, Win32_DiskDrive and the drive had the right sizes (13900KS, 2026-12-24).
+  A removable drive without a readable size is an empty slot or a broken stick, and the card says both (`show_size`; not seen on a real empty slot yet).
+- Removable drives aren't asked for health data they don't have, because asking can block a card reader: `Get-StorageReliabilityCounter` skips them, and so does smartctl when `--scan-open` lists one as `scsi` (`nothing_to_ask`; a stick with an SSD inside is `sat`).
+  Measured on the 13900KS (2026-12-24, NS1081 with a defective 2 TB card in one slot and a good card in the other): `smartctl -x -d scsi` hung for 60 s once in 30 calls, and with both slots asked at once in 2 of 4; `-x -d sat` once in 54; the reliability counters for 30 s in 2 of 16, each time for the slot with the defective card.
+  While one call hangs, the other card and Win32_DiskDrive don't answer either: a disk scan by 0.8.31 took 70 s there, now 2 s.
+  Not known: whether the reader or the defective card is to blame.
+  No hang in 74 calls of `--scan-open`, 16 of Get-PhysicalDisk, Get-Partition and Win32_DiskDrive, 953 size questions, and 953 of the live monitor's temperature questions, which Windows answers itself (error 87).
+- smartctl gets 45 s for a drive in one mode, and a drive that uses them up isn't asked in the other modes.
