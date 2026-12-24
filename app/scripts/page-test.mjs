@@ -17,7 +17,9 @@ import { removeWork, sleep, startBrowser } from "./browser.mjs";
 import { Answers } from "./page-data.mjs";
 
 const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const PAGES = ["home", "apps", "drivers", "winupdate", "hardware", "disks", "monitor", "bench", "safety", "junk", "space", "uninstall", "startup", "registry", "repair", "settings"];
+const PAGES = ["home", "apps", "drivers", "winupdate", "hardware", "disks", "monitor", "bench", "safety", "junk", "space", "debloat", "uninstall", "startup", "registry", "repair", "settings"];
+/** What `go` opens: the pages, and the second list of the 卸载软件 page. */
+const VIEWS = PAGES.flatMap((p) => (p === "uninstall" ? [p, "uninstall:store"] : [p]));
 const LANGS = ["zh-CN", ...fs.readdirSync(path.join(APP, "src/locales")).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5))];
 
 // ------------------------------------------------------------------ browser and server
@@ -99,7 +101,11 @@ async function open(answers, { lang = "zh-CN", fail = [] } = {}) {
   throw new Error(`the page didn't finish starting: ${await js(`JSON.stringify([window.__errors, document.querySelector("#main .spin")?.closest("div")?.innerText.slice(0, 200)])`).catch(String)}`);
 }
 /** Clicks a page in the sidebar (every page is listed there by default). */
-const go = (p) => js(`(async () => { document.querySelector('#nav [data-page="${p}"]').click(); await new Promise((r) => setTimeout(r, 60)); await __until(() => !document.querySelector("#main .loading"), 500); })()`);
+const go = (view) => {
+  const [p, tab] = view.split(":");
+  return js(`(async () => { document.querySelector('#nav [data-page="${p}"]').click(); await new Promise((r) => setTimeout(r, 60)); await __until(() => !document.querySelector("#main .loading"), 500);
+    if ("${p}" === "uninstall") { document.querySelector('#main [data-act="inst-tab"][data-id="${tab ?? "classic"}"]').click(); await new Promise((r) => setTimeout(r, 60)); } })()`);
+};
 /** The page's own rescan button of `page`, and the wait until the answer of `command` is on it. */
 const rescan = (command, act) => js(`(async () => { const n = __calls.filter((c) => c === "${command}").length; document.querySelector('#main [data-act="${act}"]').click();
   await __until(() => __calls.filter((c) => c === "${command}").length > n && !document.querySelector("#main .spin")); await new Promise((r) => setTimeout(r, 50)); })()`);
@@ -125,7 +131,7 @@ const LOOK = `(() => {
 })()`;
 async function everyPage(what) {
   const out = [];
-  for (const p of PAGES) {
+  for (const p of VIEWS) {
     await go(p);
     if (p === "monitor") await js(`__answers.sensors_latest && __fire("sensors", __answers.sensors_latest)`);
     for (const x of await js(LOOK)) out.push(`${what}, ${p}: ${x}`);
@@ -443,6 +449,137 @@ const CASES = {
     if (!gentle.locked) out.push("the tick can be changed while the test runs");
   },
 
+  /** Store apps on the 卸载软件 page: nothing is removed before the user has read that the data goes too
+   *  and clicked 卸载, what must stay has no button, and the page says what couldn't be read */
+  async store(out) {
+    const app = (family, more = {}) => ({ family, name: family.split("_")[0], publisher: "Sample", version: "1.0.0.0", install_date: "2026-01-01", size: 1000, keep: "", warn: "", from_store: true, ...more });
+    const a = structuredClone(FINE);
+    a.scan_store_apps = { apps: [app("Plain_1"), app("Codec_1", { warn: "codec" }), app("Side_1", { from_store: false, size: null }), app("Shop_1", { keep: "store" })], parts: 7, unread: 2 };
+    a.remove_store_app = "SAMPLE REMOVED";
+    a.scan_apps.installed = [{ ...structuredClone(FULL.scan_apps.installed[0]), removable: true, scope: "user" }];
+    a.uninstall_app = { message: "SAMPLE GONE", remaining: [], leftover: null };
+    // 系统精简 lists some of the same apps: it is read again after either kind of uninstall
+    const again = (command) => js(`__until(() => __calls.includes("${command}") && __calls.lastIndexOf("scan_debloat") > __calls.lastIndexOf("${command}"))`);
+    await open(a);
+    await go("uninstall:store");
+    const text = () => js(`document.querySelector("#main").innerText`);
+    const button = (family) => `document.querySelector('#main [data-act="uninstall-store"][data-id="${family}"]')`;
+    if (await js(`!!${button("Shop_1")}`)) out.push("an app that must stay has a 卸载 button");
+    if (!(await text()).includes("不能卸载：没有它，就不能再从商店安装和更新应用")) out.push("the page doesn't say why an app must stay");
+    if (!(await text()).includes("有 2 个应用的信息读不到")) out.push("the page doesn't say that apps couldn't be read");
+    if (!(await text()).includes("另有 7 个安装包没有列出来")) out.push("the page doesn't say that packages aren't listed");
+    if (!(await text()).includes("读不到")) out.push("a size that couldn't be read isn't named");
+    const called = () => js(`__args.filter((x) => x[0] === "remove_store_app").map((x) => x[1])`);
+    // opens the question for one app, answers it, and returns what it said
+    const ask = (family, answer) => js(`(async () => { ${button(family)}.click(); await __until(() => document.querySelector(".modal")); const s = document.querySelector(".modal").innerText;
+      const focus = document.activeElement?.dataset.m; document.querySelector('.modal [data-m="${answer}"]').click(); await new Promise((r) => setTimeout(r, 120)); return { s, focus }; })()`);
+    for (const [family, says, not] of [["Plain_1", "可以从微软商店重新安装", "解码器"], ["Codec_1", "解码器", "登录、联机"], ["Side_1", "不是从微软商店装的", "可以从微软商店重新安装"]]) {
+      const { s, focus } = await ask(family, "cancel");
+      if (!s.includes("设置和数据会一起删掉，找不回来")) out.push(`${family}: the question doesn't say that the data goes too`);
+      if (!s.includes(says) || s.includes(not)) out.push(`${family}: the question says: ${s}`);
+      if (focus === "ok") out.push(`${family}: Enter would answer the question with 卸载`);
+    }
+    if ((await called()).length) out.push("cancelled, but the backend was asked to remove an app");
+    // removed: the row says so until the new list, which no longer has it, is there
+    await change(`(x) => { x.scan_store_apps.apps.shift(); }`);
+    await ask("Plain_1", "ok");
+    const sent = await called();
+    if (sent.length !== 1 || sent[0].family !== "Plain_1" || sent[0].confirmed !== true) out.push(`the backend was sent ${JSON.stringify(sent)}`);
+    if (!(await js(`__until(() => !${button("Plain_1")} && ${button("Codec_1")} && !${button("Codec_1")}.disabled)`))) out.push("a removed app is still listed");
+    if (!(await again("remove_store_app"))) out.push("系统精简 isn't read again after a Store app was removed");
+    // refused: the reason stays on the row, and the app too
+    await js(`__fail.add("remove_store_app")`);
+    await ask("Codec_1", "ok");
+    if (!(await js(`__until(() => /没卸掉[^]*stand-in: remove_store_app failed/.test(document.querySelector("#main").innerText) && ${button("Codec_1")})`))) out.push(`a refused removal isn't shown: ${await text()}`);
+    // F5 reads this list again, not the other tab's
+    if (!(await js(`(async () => { __args.length = 0; document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "F5", bubbles: true, cancelable: true }));
+      return __until(() => __args.some((x) => x[0] === "scan_store_apps")); })()`))) out.push("F5 doesn't read the Store apps again");
+    if (await js(`__args.some((x) => x[0] === "scan_apps")`)) out.push("F5 on the Store apps reads the classic programs");
+    // the search box filters this list, and the other list is still what it was
+    await js(`(() => { const b = document.getElementById("flt"); b.value = "side"; b.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    if ((await js(`document.querySelectorAll('#main [data-act="uninstall-store"]').length`)) !== 1) out.push("the search box doesn't filter the Store apps");
+    await go("uninstall");
+    if (await js(`!!document.querySelector('#main [data-act="uninstall-store"]')`)) out.push("Store apps are listed among the classic programs");
+    await js(`(async () => { document.getElementById("flt").value = ""; document.getElementById("flt").dispatchEvent(new Event("input", { bubbles: true }));
+      document.querySelector('#main [data-act="uninstall-app"]').click(); await __until(() => document.querySelector(".modal")); document.querySelector('.modal [data-m="ok"]').click(); })()`);
+    if (!(await again("uninstall_app"))) out.push("系统精简 isn't read again after a classic program was uninstalled");
+  },
+
+  /** 系统精简: one button and one question for everything that is ticked; ticked is what the backend
+   *  says, OneDrive that holds the user's folders can't be ticked, and what isn't known is said */
+  async debloat(out) {
+    const app = (id, more = {}) => ({ id, name: `App ${id}`, what: "Sample", version: "1.0.0.0", size: 1048576, group: "go", opened: false, on: true, block: "", warn: "", admin: false, ...more });
+    const a = structuredClone(FINE);
+    a.scan_debloat = { items: [app("onedrive"), app("News_1"), app("Mail_1", { opened: true, on: false }), app("Xbox_1", { group: "maybe", on: false, warn: "games", size: null })], store_error: "", unread: 0, no_record: false, moved: [], new_account: true };
+    a.run_debloat = [{ id: "onedrive", name: "App onedrive", ok: true, need_admin: false, message: "SAMPLE GONE" }, { id: "News_1", name: "App News_1", ok: false, need_admin: false, message: "SAMPLE REASON" }];
+    const text = () => js(`document.querySelector("#main").innerText`);
+    const ticked = () => js(`[...document.querySelectorAll('#main [data-sel="debloat"]')].filter((x) => x.checked).map((x) => x.dataset.id).join()`);
+    const button = `document.querySelector('#main [data-act="run-debloat"]')`;
+    const called = () => js(`__args.filter((x) => x[0] === "run_debloat").map((x) => x[1])`);
+    const ask = (answer) => js(`(async () => { ${button}.click(); await __until(() => document.querySelector(".modal")); const s = document.querySelector(".modal").innerText;
+      const focus = document.activeElement?.dataset.m; document.querySelector('.modal [data-m="${answer}"]').click(); await new Promise((r) => setTimeout(r, 150)); return { s, focus }; })()`);
+
+    // a new account's overview points to the page, until 不再显示
+    await open(a);
+    const hint = () => js(`document.querySelector('#main .hw-alert [data-page="debloat"]')?.closest(".hw-alert").innerText ?? ""`);
+    if (!/有 2 个自带应用[^]*OneDrive/.test(await hint())) out.push(`the overview of a new account says: ${await hint()}`);
+    await js(`document.querySelector('#main [data-act="debloat-hint-off"]').click()`);
+    if (await hint()) out.push("不再显示 doesn't hide the hint on the overview");
+    await js(`localStorage.removeItem("debloat-hint")`);
+
+    await go("debloat");
+    if ((await ticked()) !== "onedrive,News_1") out.push(`ticked by itself: ${await ticked()}`);
+    if (!(await js(`${button}.innerText`)).includes("(2)")) out.push("the button doesn't say how many apps go");
+    for (const s of ["现在移除它，不会动到你的文件", "你打开过它，所以没有勾选", "读不到"]) if (!(await text()).includes(s)) out.push(`the page doesn't say: ${s}`);
+    const no = await ask("cancel");
+    if (!no.s.includes("App onedrive、App News_1") || no.s.includes("App Mail_1")) out.push(`the question doesn't list what goes: ${no.s}`);
+    if (!no.s.includes("设置和数据会一起删掉，找不回来")) out.push("the question doesn't say that the data goes too");
+    if (/登录、联机|已经登录|普通权限/.test(no.s)) out.push(`the question warns of what isn't ticked: ${no.s}`);
+    if (no.focus === "ok") out.push("Enter would answer the question with 移除");
+    if ((await called()).length) out.push("cancelled, but the backend was asked to remove apps");
+    // an own tick survives a rescan
+    await js(`document.querySelector('#main [data-sel="debloat"][data-id="Xbox_1"]').click()`);
+    await js(`(async () => { document.querySelector('#main [data-act="scan-debloat"]').click(); await new Promise((r) => setTimeout(r, 120)); })()`);
+    if ((await ticked()) !== "onedrive,News_1,Xbox_1") out.push(`after a rescan ticked: ${await ticked()}`);
+    // done: what went is named, what failed keeps its reason
+    await change(`(x) => { x.scan_debloat.items.shift(); }`);
+    const yes = await ask("ok");
+    if (!yes.s.includes("登录、联机")) out.push("the question doesn't warn that games may need the Xbox apps");
+    const sent = await called();
+    if (sent.length !== 1 || sent[0].confirmed !== true || sent[0].ids.join() !== "onedrive,News_1,Xbox_1") out.push(`the backend was sent ${JSON.stringify(sent)}`);
+    if (!(await js(`__until(() => /已经移除 1 个：App onedrive[^]*SAMPLE REASON/.test(document.querySelector("#main").innerText) && !document.querySelector('#main [data-id="onedrive"]'))`))) out.push(`the result isn't shown: ${await text()}`);
+
+    // OneDrive that holds the desktop: said, and neither its tick nor 全选 takes it along
+    const b = structuredClone(a);
+    b.scan_debloat.new_account = false;
+    Object.assign(b.scan_debloat, { moved: ["SAMPLE DESKTOP"], store_error: "SAMPLE ERROR", unread: 3 });
+    Object.assign(b.scan_debloat.items[0], { block: "moved", warn: "signed_in", on: false, opened: true });
+    await open(b);
+    if (await hint()) out.push("the overview of an old account shows the hint");
+    await go("debloat");
+    for (const s of ["SAMPLE DESKTOP", "SAMPLE ERROR", "有 3 个应用的信息读不到"]) if (!(await text()).includes(s)) out.push(`the page doesn't say: ${s}`);
+    if ((await text()).includes("不会动到你的文件")) out.push("OneDrive holds the desktop, but the page says that removing it is harmless");
+    await js(`document.querySelector('#main [data-selall="debloat"]').click()`);
+    if ((await ticked()) !== "News_1,Mail_1,Xbox_1") out.push(`全选 ticks ${await ticked()}`);
+    if (!(await js(`document.querySelector('#main [data-sel="debloat"][data-id="onedrive"]').disabled`))) out.push("OneDrive can be ticked while it holds the desktop");
+
+    // no record of opened apps: said. Nothing found: said only when everything could be read
+    const c = structuredClone(a);
+    c.scan_debloat.no_record = true;
+    for (const x of c.scan_debloat.items) Object.assign(x, { opened: null, on: false });
+    await open(c);
+    await go("debloat");
+    if (!(await text()).includes("Windows 没有记录你打开过哪些应用")) out.push("the page doesn't say that Windows keeps no record");
+    if (!(await js(`${button}.disabled`))) out.push("nothing is ticked, but the button can be clicked");
+    for (const error of ["", "SAMPLE ERROR"]) {
+      const d = structuredClone(a);
+      Object.assign(d.scan_debloat, { items: [], store_error: error });
+      await open(d);
+      await go("debloat");
+      if ((await text()).includes("没有找到可以移除的") !== !error) out.push(`an empty list with error "${error}": ${await text()}`);
+    }
+  },
+
   /** an error nobody handled goes to the log, from an event handler as well as from a promise */
   async errors(out) {
     await open(FINE);
@@ -464,7 +601,7 @@ const CASES = {
       await open(make.all(true), { lang });
       for (const [width, height] of [[1240, 820], [900, 600]]) {
         await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
-        for (const p of PAGES) {
+        for (const p of VIEWS) {
           await go(p);
           for (const x of await js(LAYOUT)) {
             const k = `${p}: ${x}`;

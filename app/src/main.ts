@@ -18,6 +18,14 @@ type SysInfo = {
 type AppUpdate = { id: string; name: string; installed: string; available: string; source: string; publisher: string; scope: string; ignored: boolean };
 /** Files an uninstaller left in the program's own folder (uninstall.rs `Leftover`), with the program's name. */
 type UninstLeft = { name: string; dir: string; files: number; size: number; at_restart: boolean };
+/** storeapps.rs `StoreApp`: an app package (MSIX) of this account. keep: why it has no 卸载; warn: what else needs it. */
+type StoreApp = { family: string; name: string; publisher: string; version: string; install_date: string; size: number | null; keep: "" | "store" | "winget" | "security" | "windows"; warn: "" | "codec" | "games"; from_store: boolean };
+type StoreScan = { apps: StoreApp[]; parts: number; unread: number };
+/** debloat.rs `Bundled`: an app Windows brought along. group: "go" = suggested, "maybe" = offered;
+ *  opened: null = Windows keeps no record; block: why OneDrive can't go now. */
+type Bundled = { id: string; name: string; what: string; version: string; size: number | null; group: "go" | "maybe"; opened: boolean | null; on: boolean; block: "" | "moved" | "unread"; warn: "" | "signed_in" | "games"; admin: boolean };
+type DebloatScan = { items: Bundled[]; store_error: string; unread: number; no_record: boolean; moved: string[]; new_account: boolean };
+type DebloatResult = { id: string; name: string; ok: boolean; need_admin: boolean; message: string };
 type InstalledApp = { name: string; version: string; publisher: string; location: string; install_date: string; size: number; scope: string; x86: boolean; bits: number; dir: string; key_name: string; update_id: string | null; removable: boolean; no_update?: "launcher" | "windows" | "driver" | "self" | "other"; via?: string; driver_version?: string; driver_date?: string; all_users?: boolean };
 // staged: apps whose own updater already downloaded a version at least as new as winget's (switched to when the app is closed)
 type StagedApp = { id: string; name: string; installed: string; staged: string; available: string };
@@ -163,7 +171,7 @@ type Ring0Status = {
 };
 type Progress = { task: string; item: string; stage: string; message: string; percent: number | null };
 type Status = { stage: string; message: string; pct?: number | null };
-type Page = "home" | "apps" | "drivers" | "winupdate" | "disks" | "hardware" | "monitor" | "bench" | "repair" | "safety" | "junk" | "space" | "uninstall" | "registry" | "startup" | "settings";
+type Page = "home" | "apps" | "drivers" | "winupdate" | "disks" | "hardware" | "monitor" | "bench" | "repair" | "safety" | "junk" | "space" | "debloat" | "uninstall" | "registry" | "startup" | "settings";
 /** 安全体检 (defender.rs). States are ids, the words are made here. */
 type AvProduct = { name: string; state: "on" | "off" | "snoozed" | "expired" | "unknown"; up_to_date: boolean | null; defender: boolean };
 type DefenderInfo = {
@@ -225,6 +233,11 @@ const S = {
   uninstLeft: [] as UninstLeft[],
   scannedAt: 0,
   installedFilter: "", installedSort: "name" as "name" | "date" | "size", installedUntracked: false,
+  // the 卸载软件 page's two lists: classic programs, and this account's Store apps (storeapps.rs)
+  instTab: "classic" as "classic" | "store",
+  store: null as StoreScan | null, storeLoading: false, storeAgain: false, storeErr: "",
+  // 系统精简 (debloat.rs)
+  deb: null as DebloatScan | null, debLoading: false, debAgain: false, debErr: "", debSel: new Set<string>(), debStatus: {} as Record<string, Status>, debResults: [] as DebloatResult[],
   // 卸载残留 (卸载软件 page)
   left: null as LeftoverSet[] | null, leftLoading: false, leftErr: "", leftSel: new Set<string>(), leftStatus: {} as Record<string, Status>,
   leftResult: {} as Record<string, LeftoverResult>,
@@ -375,6 +388,7 @@ const ICON: Record<string, string> = {
   registry: svg('<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z"/><path d="M17 14v6M14 17h6"/>'),
   startup: svg('<path d="M12 3v8"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/>'),
   uninstall: svg('<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/>'),
+  debloat: svg('<path d="M14 10l7-7"/><path d="M10.5 6.5l7 7-4 4c-2.3 2.3-6 3.4-10 3.5.1-4 1.2-7.7 3.5-10z"/><path d="M7.5 13.5l3 3.5"/>'),
   space: svg('<path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 2.5a9 9 0 0 1 6.5 6.5H15z"/>'),
   settings: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
 };
@@ -776,7 +790,7 @@ async function endJob(queue = true) {
 }
 
 function jobStatusMap(task: string): Record<string, Status> | null {
-  return ({ apps: S.appStatus, drivers: S.drvStatus, junk: S.junkStatus, registry: S.regStatus, leftovers: S.leftStatus, startup: S.stStatus, winupdate: S.wuStatus, wufix: S.fixStatus, repair: S.repStatus } as Record<string, Record<string, Status>>)[task] ?? null;
+  return ({ apps: S.appStatus, drivers: S.drvStatus, junk: S.junkStatus, registry: S.regStatus, leftovers: S.leftStatus, debloat: S.debStatus, startup: S.stStatus, winupdate: S.wuStatus, wufix: S.fixStatus, repair: S.repStatus } as Record<string, Record<string, Status>>)[task] ?? null;
 }
 
 /** Overall progress 0–100 (null = unknown). */
@@ -865,7 +879,7 @@ async function callWithRestore<T extends { confirm: string | null }>(
 
 // ------------------------------------------------------------------ scans
 /** Per list, the rows the user ticked or unticked against their default. */
-const ownTicks: Record<"apps" | "drivers" | "catalog" | "wu" | "registry", Map<string, boolean>> = { apps: new Map(), drivers: new Map(), catalog: new Map(), wu: new Map(), registry: new Map() };
+const ownTicks: Record<"apps" | "drivers" | "catalog" | "wu" | "registry" | "debloat", Map<string, boolean>> = { debloat: new Map(), apps: new Map(), drivers: new Map(), catalog: new Map(), wu: new Map(), registry: new Map() };
 
 /** The ticks after a rescan: what the user ticked or unticked stays so, every other row is at its
  *  default. Software and drivers used to be ticked again by every rescan, so the next click installed
@@ -1234,6 +1248,8 @@ function scanAll() {
   void scanJunk();
   void scanRegistry();
   void scanStartup();
+  if (S.store) void scanStore();
+  void scanDebloat();
   void loadCrashFiles();
   void loadSafety();
   // the hardware check too: its warnings are on the overview, under "上次扫描"
@@ -2620,7 +2636,7 @@ const GROUP_PAGES: Record<Group, Page[]> = {
   home: ["home"],
   updates: ["apps", "drivers", "winupdate"],
   hw: ["hardware", "disks", "monitor", "bench"],
-  care: ["safety", "junk", "space", "uninstall", "startup", "registry", "repair"],
+  care: ["safety", "junk", "space", "debloat", "uninstall", "startup", "registry", "repair"],
   settings: ["settings"],
 };
 const GROUP_ORDER: Group[] = ["home", "updates", "hw", "care", "settings"];
@@ -2633,7 +2649,7 @@ const lastTab: Partial<Record<Group, Page>> = {};
 const pageLabel = (p: Page) =>
   ({
     home: t("总览"), apps: t("软件更新"), drivers: t("驱动更新"), winupdate: t("Windows 更新"), disks: t("硬盘健康"), hardware: t("硬件信息"), monitor: t("实时监控"),
-    bench: t("跑分与稳定性"), safety: t("安全体检"), repair: t("系统修复"), junk: t("垃圾清理"), space: t("磁盘空间"), uninstall: t("卸载软件"), registry: t("注册表"), startup: t("开机启动"), settings: t("设置"),
+    bench: t("跑分与稳定性"), safety: t("安全体检"), repair: t("系统修复"), junk: t("垃圾清理"), space: t("磁盘空间"), debloat: t("系统精简"), uninstall: t("卸载软件"), registry: t("注册表"), startup: t("开机启动"), settings: t("设置"),
   })[p];
 /** What the settings remember for a hidden tip: a tip about events comes back after a newer event. */
 const tipKey = (x: Tip) => (x.renew ? `${x.id}@${x.renew}` : x.id);
@@ -2655,6 +2671,7 @@ function pageBadge(p: Page): [string, string] {
     case "junk": return [S.junk && junkTotal() > 0 ? fmtSize(junkTotal()) : "", "soft"];
     case "space": return [S.sp.loading ? "…" : "", "soft"];
     case "registry": return [S.reg && regCount() ? String(regCount()) : "", "soft"];
+    case "debloat": return [S.deb?.new_account && debCount() ? String(debCount()) : "", "soft"];
     case "uninstall": return [leftCount() ? String(leftCount()) : "", "soft"];
     case "startup": return [stUnused() + stCrashed() ? String(stUnused() + stCrashed()) : "", "soft"];
     default: return ["", ""];
@@ -2735,7 +2752,7 @@ function head(title: string, sub: string, more = "") {
   return `${top}<p class="sub">${esc(sub)}</p>${more ? `<details class="about"><summary>${esc(t("详细说明"))}</summary><div>${esc(more)}</div></details>` : ""}`;
 }
 
-/** Tabs that need a second line (维护 has seven, too many for seven of the languages) go without their icons. */
+/** Tabs that need a second line (维护 has eight, too many for most of the languages) go without their icons. */
 function fitTabs() {
   const g = document.querySelector<HTMLElement>("#main .gtabs");
   if (!g) return;
@@ -2943,6 +2960,7 @@ function pageHome() {
       ${S.scannedAt && !scanning ? `<div class="muted small">${esc(t("上次扫描：{time}", { time: whenText(S.scannedAt) }))}</div>` : ""}</div>
   </div>
   ${attention}
+  ${debloatHint()}
   ${crashFilesHtml()}
   <div class="cards nine">
     ${S.safe?.verdict === "off" || S.safe?.open_threats?.length ? safetyCard() : ""}
@@ -3039,6 +3057,140 @@ function pageApps() {
 
 /** 卸载软件 (维护): every installed program with its own uninstaller, and what the ones RigWise
  *  uninstalled left behind (leftovers.rs). */
+// ------------------------------------------------------------------ 系统精简 (debloat.rs)
+/** What `go` would remove by itself: the overview's hint and the sidebar's number. */
+const debCount = () => (S.deb?.items ?? []).filter((x) => x.on).length;
+/** OneDrive before anybody signed in to it: nothing of the user's is in it yet. */
+const oneDriveFresh = () => (S.deb?.items ?? []).some((x) => x.id === "onedrive" && !x.block && !x.warn);
+
+async function scanDebloat(after = false) {
+  // `after` as in scanApps
+  if (S.debLoading) { S.debAgain ||= after; return; }
+  S.debLoading = true;
+  S.debErr = "";
+  render();
+  try {
+    const r = await invoke<DebloatScan>("scan_debloat");
+    if (!S.debAgain) {
+      const picked = keepTicks("debloat", S.deb?.items, S.debSel, r.items, !r.store_error, (x) => x.id, (x) => x.on);
+      S.debSel = new Set(r.items.filter((x) => !x.block && picked.has(x.id)).map((x) => x.id));
+      S.deb = r;
+    }
+  } catch (e) {
+    S.debErr = errText(e);
+  } finally {
+    S.debLoading = false;
+    if (S.debAgain) { S.debAgain = false; void scanDebloat(); }
+    else render();
+  }
+}
+
+/** On the overview of a new Windows account: the best time for it is before OneDrive is signed in. */
+function debloatHint() {
+  const n = debCount();
+  if (!S.deb?.new_account || !n || localStorage.getItem("debloat-hint") === "off") return "";
+  return `<div class="attn-list"><div class="hw-alert"><span class="dot"></span><div class="grow"><b>${esc(t("这个 Windows 账户是新建的，有 {n} 个自带应用可以一键移除", { n }))}</b>
+      ${oneDriveFresh() ? `<div class="meta">${esc(t("包括 OneDrive：它还没有登录，现在移除最省事"))}</div>` : ""}</div>
+    <button class="btn sm" data-act="nav" data-page="debloat">${esc(t("去看看"))}</button>
+    <button class="btn sm ghost" data-act="debloat-hint-off">${esc(t("不再显示"))}</button></div></div>`;
+}
+
+function debloatResults() {
+  const gone = S.debResults.filter((x) => x.ok), failed = S.debResults.filter((x) => !x.ok);
+  if (!S.debResults.length) return "";
+  return `<div class="note ${failed.length ? "warn" : "ok"}">${gone.length ? esc(t("已经移除 {n} 个：{list}", { n: gone.length, list: gone.map((x) => x.name).join(t("、")) })) : esc(t("这次一个都没有移除。"))}
+    ${failed.length ? `<ul class="checks">${failed.map((x) => `<li>${esc(x.message)}</li>`).join("")}</ul>` : ""}
+    ${leftCount() ? `<div>${esc(t("OneDrive 这类程序留下的文件列在“卸载软件”页，可以在那里清理。"))} <button class="link" data-act="nav" data-page="uninstall">${esc(t("打开“卸载软件”"))}</button></div>` : ""}
+    <button class="btn sm" data-act="debloat-ok">${esc(t("知道了"))}</button></div>`;
+}
+
+function pageDebloat() {
+  const d = S.deb;
+  const busy = !!S.busy;
+  let h = head(
+    t("系统精简"),
+    t("把 Windows 自带、你用不上的应用一次全部移除：OneDrive、Copilot、新闻、小游戏等。新装的电脑最适合做一次。"),
+    t("只列出机灵认识的 Windows 自带应用。你打开过的、已经登录的不会自动勾选；记事本、照片、计算器、应用商店和 Windows 安全中心这些常用或必需的不在这里。移除只影响你这个 Windows 账户，不改任何 Windows 设置。应用自己的设置和数据会一起删掉，你的文档、图片等文件不会动。以后想用，可以重新安装。"),
+  );
+  if (S.debErr) h += errNote(S.debErr, "scan-debloat");
+  h += debloatResults();
+  if (!d) return h + (S.debLoading ? loadingBlock(t("正在找 Windows 自带的应用…")) : "");
+  if (d.store_error) h += `<div class="note warn">${esc(t("这次没读到商店应用，列表不完整：{e}", { e: d.store_error }))}</div>`;
+  if (d.unread) h += `<div class="note warn">${esc(t("有 {n} 个应用的信息读不到，没有列出来。", { n: d.unread }))}</div>`;
+  if (d.no_record && d.items.length) h += `<div class="note info">${esc(t("Windows 没有记录你打开过哪些应用，看不出你在用哪些，所以一个都没有勾选。用不上的请自己勾选。"))}</div>`;
+  const block = d.items.find((x) => x.block)?.block;
+  if (block === "moved") h += `<div class="note warn">${esc(t("OneDrive 已经把这些文件夹搬了进去：{list}。现在移除它，只存在云端的文件在这台电脑上就打不开了。先在 OneDrive 设置的“同步和备份”里停止备份这些文件夹，确认文件都回到了电脑上，再来重新扫描。", { list: d.moved.join(t("、")) }))}</div>`;
+  if (block === "unread") h += `<div class="note warn">${esc(t("读不到你的桌面和文档放在哪里。为了不弄丢文件，这次不能移除 OneDrive。"))}</div>`;
+  if (oneDriveFresh()) h += `<div class="note info">${esc(t("OneDrive 还没有登录，你的桌面和文档都在这台电脑上：现在移除它，不会动到你的文件。"))}</div>`;
+  const free = d.items.filter((x) => !x.block);
+  const sel = free.filter((x) => S.debSel.has(x.id));
+  h += `<div class="toolbar">${free.length ? `<label><input type="checkbox" data-selall="debloat" ${sel.length === free.length ? "checked" : ""} ${busy ? "disabled" : ""}> ${esc(t("全选"))}</label>
+    <span class="muted">${esc(t("已选 {n} / {total}", { n: sel.length, total: free.length }))}${sel.length ? ` · ${fmtSize(sel.reduce((a, x) => a + (x.size ?? 0), 0))}` : ""}</span>` : ""}<span class="grow"></span>
+    <button class="btn" data-act="scan-debloat" ${S.debLoading || busy ? "disabled" : ""}>${S.debLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button>
+    ${free.length ? `<button class="btn primary big" data-act="run-debloat" ${!sel.length || busy ? "disabled" : ""}>${esc(t("一键精简 ({n})", { n: sel.length }))}</button>` : ""}</div>`;
+  if (!d.items.length && !d.store_error && !d.unread) h += `<div class="panel empty">${esc(t("✔ 没有找到可以移除的 Windows 自带应用"))}</div>`;
+  const state = (x: Bundled) => {
+    if (S.debStatus[x.id]) return statusHtml(S.debStatus[x.id]);
+    const say = x.block ? t("现在不能移除，原因见上面")
+      : x.warn === "signed_in" ? t("已经登录，所以没有勾选")
+      : x.opened && x.group === "go" ? t("你打开过它，所以没有勾选")
+      : x.admin ? t("需要管理员权限") : "";
+    return say ? `<div class="meta">${esc(say)}</div>` : "";
+  };
+  const table = (title: string, rows: Bundled[]) => !rows.length ? "" : `<h2>${esc(title)}</h2>
+    <div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("应用"))}</th><th class="nowrap">${esc(t("大小"))}</th><th style="width:34%">${esc(t("状态"))}</th></tr>${rows
+      .map((x) => `<tr><td class="chk"><input type="checkbox" data-sel="debloat" data-id="${esc(x.id)}" ${S.debSel.has(x.id) ? "checked" : ""} ${x.block || busy ? "disabled" : ""}></td>
+        <td><div class="name">${esc(x.name)}</div><div class="meta">${esc(x.what)}</div></td>
+        <td class="nowrap">${x.size === null ? `<span class="muted">${esc(t("读不到"))}</span>` : fmtSize(x.size)}</td><td>${state(x)}</td></tr>`)
+      .join("")}</table></div>`;
+  const go = d.items.filter((x) => x.group === "go"), maybe = d.items.filter((x) => x.group === "maybe");
+  return h + table(t("建议移除（{n}）", { n: go.length }), go) + table(t("看你用不用（{n}）", { n: maybe.length }), maybe);
+}
+
+/** 一键精简: one question for everything that is ticked, then one after the other without another. */
+async function runDebloat() {
+  const picked = (S.deb?.items ?? []).filter((x) => !x.block && S.debSel.has(x.id));
+  if (!picked.length) return;
+  const names = (l: Bundled[]) => l.map((x) => x.name).join(t("、"));
+  const locked = picked.filter((x) => x.admin);
+  const body = [
+    t("会从你的 Windows 账户里移除这 {n} 个应用：{list}。", { n: picked.length, list: names(picked) }),
+    t("Windows 会马上开始，不会再一个一个问。这些应用要是还开着，会被直接关掉，请先保存好工作。"),
+    t("⚠ 它们存在这台电脑上的设置和数据会一起删掉，找不回来。你的文档、图片等文件不会动。"),
+    picked.some((x) => x.warn === "signed_in") ? t("⚠ OneDrive 已经登录：移除后这台电脑不再和云端同步。已经下载到电脑上的文件还在，只存在云端的要去 OneDrive 网站上看。") : "",
+    picked.some((x) => x.warn === "games") ? t("⚠ 有些游戏要用它登录、联机或录屏：没有它，这些游戏可能打不开，或者弹窗要你把它装回来。") : "",
+    locked.length ? t("现在是普通权限，这次会跳过要管理员权限的：{list}。", { list: names(locked) }) : "",
+    t("以后想用，可以从微软商店或微软的网站重新安装。"),
+  ].filter(Boolean).join("\n\n");
+  if ((await modal({ title: t("一键精简"), body, ok: t("移除这 {n} 个", { n: picked.length }), danger: true })) !== "ok") return;
+  if (refuseWhileBusy()) return;
+  S.debStatus = {};
+  S.debResults = [];
+  startJob("debloat", t("系统精简"), S.debStatus, picked.map((x) => x.id), Object.fromEntries(picked.map((x) => [x.id, x.name])));
+  let admin = false;
+  try {
+    S.debResults = await invoke<DebloatResult[]>("run_debloat", { ids: picked.map((x) => x.id), confirmed: true });
+    const gone = S.debResults.filter((x) => x.ok).length;
+    admin = S.debResults.some((x) => x.need_admin);
+    toast(gone === picked.length ? t("移除了 {n} 个自带应用", { n: gone }) : t("移除了 {n} 个，{failed} 个没成功，原因见列表上面", { n: gone, failed: picked.length - gone }), gone === picked.length ? "ok" : "bad");
+  } catch (e) {
+    S.debStatus = {};
+    S.debErr = errText(e);
+  } finally {
+    await endJob();
+    void scanDebloat(true);
+    // the other lists these apps are in, and what the two classic programs leave behind
+    if (S.store) void scanStore(true);
+    if (picked.some((x) => ["onedrive", "copilot"].includes(x.id))) {
+      void scanApps(true);
+      void scanLeftovers(true);
+      void scanRegistry();
+      if (!stPending().length) void scanStartup();
+    }
+    if (admin) void askAdmin(t("系统精简"));
+  }
+}
+
 function pageUninstall() {
   const a = S.apps;
   const busy = !!S.busy;
@@ -3049,6 +3201,9 @@ function pageUninstall() {
   );
   h += S.uninstLeft.map(uninstLeftHtml).join("");
   h += leftoversHtml(busy);
+  const tab = (key: typeof S.instTab, label: string, n?: number) => `<button class="${S.instTab === key ? "on" : ""}" data-act="inst-tab" data-id="${key}">${esc(label)}${n === undefined ? "" : ` <span class="muted">${n}</span>`}</button>`;
+  h += `<div class="toolbar"><div class="tabs">${tab("classic", t("电脑软件"), a?.installed.length)}${tab("store", t("商店应用"), S.store?.apps.length)}</div></div>`;
+  if (S.instTab === "store") return h + storeAppsHtml(busy);
   if (!a) return h + (S.appsLoading ? loadingBlock(t("正在读取这台电脑上的软件…")) : S.appsErr ? errNote(S.appsErr, "scan-apps") : "");
   h += `<h2>${esc(t("这台电脑上的全部软件（{n}）", { n: a.installed.length }))}</h2>`;
   const untracked = a.installed.filter((x) => x.no_update).length;
@@ -3059,6 +3214,97 @@ function pageUninstall() {
     <button class="btn" data-act="scan-uninstall" ${S.appsLoading || S.leftLoading || busy ? "disabled" : ""}>${S.appsLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button></div>
     <div id="installed-list">${installedTable()}</div>`;
   return h;
+}
+
+/** 商店应用: the app packages of this account, which have no uninstaller of their own (storeapps.rs). */
+function storeAppsHtml(busy: boolean) {
+  const s = S.store;
+  if (!s) return S.storeLoading ? loadingBlock(t("正在读取你账户里的商店应用…")) : S.storeErr ? errNote(S.storeErr, "scan-store") : "";
+  let h = `<h2>${esc(t("你的 Windows 账户里的商店应用（{n}）", { n: s.apps.length }))}</h2>`;
+  if (S.storeErr) h += errNote(S.storeErr, "scan-store");
+  h += `<div class="note info">${esc(t("从微软商店装的和 Windows 自带的应用都在这里。它们没有自己的卸载程序，由 Windows 直接移除，只影响你这个账户：以后新建的 Windows 账户，里面还会有 Windows 自带的那些。"))}</div>`;
+  if (s.unread) h += `<div class="note warn">${esc(t("有 {n} 个应用的信息读不到，没有列出来。", { n: s.unread }))}</div>`;
+  h += `<div class="toolbar"><input class="search" id="flt" placeholder="${esc(t("搜索应用名或发行商…"))}" title="${esc(t("搜索应用名或发行商…"))}" value="${esc(S.installedFilter)}"><span class="grow"></span>
+    <button class="btn" data-act="scan-store" ${S.storeLoading || busy ? "disabled" : ""}>${S.storeLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button></div>
+    <div id="installed-list">${storeTable()}</div>`;
+  if (s.parts) h += `<p class="muted small">${esc(t("另有 {n} 个安装包没有列出来：Windows 的系统组件、几个应用共用的运行库，还有电脑软件自带的附加包（跟着那个软件一起卸载）。", { n: s.parts }))}</p>`;
+  return h;
+}
+
+/** Why an app has no 卸载 (storeapps.rs `keep`). */
+const STORE_KEEP: Record<Exclude<StoreApp["keep"], "">, string> = {
+  store: tk("不能卸载：没有它，就不能再从商店安装和更新应用"),
+  winget: tk("不能卸载：RigWise 靠它安装和更新软件"),
+  security: tk("不能卸载：这是 Windows 的安全中心"),
+  windows: tk("不能卸载：它是 Windows 的一部分"),
+};
+
+const storeId = (x: Pick<StoreApp, "family">) => `store|${x.family}`;
+
+function storeTable() {
+  const f = S.installedFilter.trim().toLowerCase();
+  const rows = (S.store?.apps ?? []).filter((x) => !f || [x.name, x.publisher].some((v) => v.toLowerCase().includes(f)));
+  const by = S.installedSort;
+  if (by === "date") rows.sort((x, y) => (y.install_date || "").localeCompare(x.install_date || ""));
+  else if (by === "size") rows.sort((x, y) => (y.size ?? -1) - (x.size ?? -1));
+  return `<div class="tbl"><table><tr>${sortHead("name", t("应用"))}<th>${esc(t("版本"))}</th>${sortHead("date", t("安装日期"), "nowrap")}${sortHead("size", t("大小"), "nowrap")}<th>${esc(t("状态"))}</th><th></th></tr>${rows
+    .map((x) => `<tr><td><div class="name">${esc(x.name)}</div><div class="meta">${esc(x.publisher)}</div></td>
+      <td>${esc(x.version)}</td><td class="nowrap">${esc(x.install_date)}</td><td class="nowrap">${x.size === null ? `<span class="muted">${esc(t("读不到"))}</span>` : fmtSize(x.size)}</td>
+      <td>${uninstOutcome(storeId(x)) || (x.keep ? `<div class="meta">${esc(t(STORE_KEEP[x.keep]))}</div>` : "")}</td>
+      <td class="nowrap">${x.keep ? "" : `<button class="btn sm" data-act="uninstall-store" data-id="${esc(x.family)}" ${S.busy ? "disabled" : ""}>${esc(t("卸载"))}</button>`}</td></tr>`)
+    .join("")}</table>${rows.length ? "" : `<div class="empty">${esc(t("没有匹配的软件"))}</div>`}</div>`;
+}
+
+/** The head of a column the two lists of installed software can be sorted by. */
+function sortHead(key: typeof S.installedSort, label: string, cls = "") {
+  return `<th class="sortable ${cls}" data-act="inst-sort" data-id="${key}" title="${esc(t("点一下按这一列排序"))}">${esc(label)}${S.installedSort === key ? (key === "name" ? " ▲" : " ▼") : ""}</th>`;
+}
+
+async function scanStore(after = false) {
+  // `after` as in scanApps
+  if (S.storeLoading) { S.storeAgain ||= after; return; }
+  S.storeLoading = true;
+  S.storeErr = "";
+  render();
+  try {
+    const r = await invoke<StoreScan>("scan_store_apps");
+    if (!S.storeAgain) S.store = r;
+  } catch (e) {
+    S.storeErr = errText(e);
+  } finally {
+    S.storeLoading = false;
+    if (S.storeAgain) { S.storeAgain = false; void scanStore(); }
+    else render();
+  }
+}
+
+/** 卸载 on a Store app: Windows removes it at once, with its data and without a window of its own, so
+ *  the question here is the only one the user gets. */
+async function uninstallStore(family: string) {
+  const x = S.store?.apps.find((a) => a.family === family);
+  if (!x) return toast(t("找不到这个软件了，请重新扫描"), "bad");
+  const name = x.name, id = storeId(x);
+  const body = [
+    t("点“卸载”以后，Windows 会马上从你的账户里移除 {name}，不会再问一次。它要是还开着，会被直接关掉，请先保存好工作。", { name }),
+    t("⚠ {name} 存在这台电脑上的设置和数据会一起删掉，找不回来。", { name }),
+    x.warn === "codec" ? t("⚠ 这是解码器：没有它，有些视频或图片会打不开，也没有缩略图。有的解码器在商店里要花钱买。") : "",
+    x.warn === "games" ? t("⚠ 有些游戏要用它登录、联机或录屏：没有它，这些游戏可能打不开，或者弹窗要你把它装回来。") : "",
+    x.from_store ? t("以后想用，可以从微软商店重新安装。") : t("它不是从微软商店装的：以后想用，要去它的官网重新下载。"),
+  ].filter(Boolean).join("\n\n");
+  if ((await modal({ title: t("卸载 {name}", { name }), body, ok: t("卸载"), danger: true })) !== "ok") return;
+  startJob("uninstall", t("卸载 {name}", { name }), null, [id], { [id]: name });
+  try {
+    const message = await invoke<string>("remove_store_app", { family, item: id, confirmed: true });
+    S.uninstDone[id] = { ok: true, message };
+    toast(message, "ok");
+  } catch (e) {
+    if (errText(e) === "NEED_ADMIN") void askAdmin(t("卸载软件"));
+    else S.uninstDone[id] = { ok: false, message: errText(e) };
+  } finally {
+    await endJob();
+    void scanStore(true);
+    void scanDebloat(true);
+  }
 }
 
 /** The window's groups of leftovers (leftovers.rs `group`), in this order; names translated where shown. */
@@ -3162,9 +3408,7 @@ function installedTable() {
   const by = S.installedSort;
   if (by === "date") rows.sort((x, y) => (y.install_date || "").localeCompare(x.install_date || ""));
   else if (by === "size") rows.sort((x, y) => y.size - x.size);
-  const th = (key: typeof by, label: string, cls = "") =>
-    `<th class="sortable ${cls}" data-act="inst-sort" data-id="${key}" title="${esc(t("点一下按这一列排序"))}">${esc(label)}${by === key ? (key === "name" ? " ▲" : " ▼") : ""}</th>`;
-  return `<div class="tbl"><table><tr>${th("name", t("软件"))}<th>${esc(t("版本"))}</th>${th("date", t("安装日期"), "nowrap")}${th("size", t("大小"), "nowrap")}<th>${esc(t("状态"))}</th><th></th></tr>${rows
+  return `<div class="tbl"><table><tr>${sortHead("name", t("软件"))}<th>${esc(t("版本"))}</th>${sortHead("date", t("安装日期"), "nowrap")}${sortHead("size", t("大小"), "nowrap")}<th>${esc(t("状态"))}</th><th></th></tr>${rows
     .map((x) => `<tr><td><div class="name">${esc(x.name)}</div><div class="meta">${esc(x.publisher)}${x.scope === "user" && !x.all_users ? ` · ${esc(t("仅当前用户"))}` : ""}${x.bits === 32 ? ` · ${esc(t("32 位"))}` : ""}</div></td>
       <td>${esc(x.version)}${driverNow(x)}</td><td class="nowrap">${esc(x.install_date)}</td><td class="nowrap">${x.size ? fmtSize(x.size) : ""}</td>
       <td>${uninstStatus(x)}</td><td class="nowrap">${uninstButton(x)}</td></tr>`)
@@ -3176,12 +3420,18 @@ function instId(x: Pick<InstalledApp, "scope" | "x86" | "key_name">) {
   return `${x.scope}|${x.x86 ? 1 : 0}|${x.key_name}`;
 }
 
-function uninstStatus(x: InstalledApp) {
-  const id = instId(x);
+/** What an uninstall started here is doing or came to; "" when there was none. */
+function uninstOutcome(id: string) {
   if (S.job?.task === "uninstall" && S.job.ids.includes(id)) return `<span class="status run">${esc(t("正在卸载"))}</span><div class="meta">${esc(S.job.message)}</div>`;
   const done = S.uninstDone[id];
   if (done?.left) return `<span class="status warn">${esc(t("还在"))}</span><div class="meta">${esc(done.message)}</div>`;
   if (done) return `<span class="status ${done.ok ? "ok" : "bad"}">${esc(done.ok ? t("完成") : t("没卸掉"))}</span><div class="meta">${esc(done.message)}</div>`;
+  return "";
+}
+
+function uninstStatus(x: InstalledApp) {
+  const outcome = uninstOutcome(instId(x));
+  if (outcome) return outcome;
   if (x.update_id) return `<span class="status warn">${esc(t("有新版"))}</span>`;
   const major = majorFor(x);
   if (major) return `<span class="status warn" title="${esc(t("新的大版本 {name} 已经出了。它要另外安装，旧版本会保留：看页面上方的提示。", { name: major.name }))}">${esc(t("{name} 已出", { name: major.name }))}</span>`;
@@ -3290,6 +3540,8 @@ async function uninstallApp(id: string) {
   } finally {
     await endJob();
     void scanApps(true);
+    // OneDrive and Copilot are on 系统精简 as well
+    void scanDebloat(true);
   }
 }
 
@@ -4923,7 +5175,7 @@ function render() {
   const main = $("#main");
   const pages: Record<Page, () => string> = {
     home: pageHome, apps: pageApps, drivers: pageDrivers, winupdate: pageWinUpdate, disks: pageDisks, hardware: pageHardware, monitor: pageMonitor, bench: pageBench, safety: pageSafety, repair: pageRepair,
-    junk: pageJunk, space: pageSpace, uninstall: pageUninstall, registry: pageRegistry, startup: pageStartup, settings: pageSettings,
+    junk: pageJunk, space: pageSpace, debloat: pageDebloat, uninstall: pageUninstall, registry: pageRegistry, startup: pageStartup, settings: pageSettings,
   };
   const scroll = main.scrollTop;
   const focused = document.activeElement?.id ?? "";
@@ -4968,7 +5220,7 @@ function focusKey(el: Element | null): string {
 }
 
 // ------------------------------------------------------------------ events
-const SETS: Record<string, () => Set<string>> = { apps: () => S.appSel, drivers: () => S.drvSel, catalog: () => S.catSel, junk: () => S.junkSel, registry: () => S.regSel, wu: () => S.wuSel, leftovers: () => S.leftSel };
+const SETS: Record<string, () => Set<string>> = { apps: () => S.appSel, drivers: () => S.drvSel, catalog: () => S.catSel, junk: () => S.junkSel, registry: () => S.regSel, wu: () => S.wuSel, leftovers: () => S.leftSel, debloat: () => S.debSel };
 
 document.addEventListener("click", async (ev) => {
   const el = (ev.target as HTMLElement).closest("[data-act]") as HTMLElement | null;
@@ -4977,10 +5229,15 @@ document.addEventListener("click", async (ev) => {
   switch (el.dataset.act) {
     case "nav": goPage(el.dataset.page as Page); break;
     case "scan-uninstall": void scanApps(); void scanLeftovers(); break;
+    case "scan-store": void scanStore(); break;
+    case "scan-debloat": void scanDebloat(); break;
+    case "run-debloat": void runDebloat(); break;
+    case "debloat-ok": S.debResults = []; S.debStatus = {}; render(); break;
+    case "debloat-hint-off": localStorage.setItem("debloat-hint", "off"); render(); break;
     case "scan-leftovers": void scanLeftovers(); break;
     case "clean-leftovers": void cleanLeftovers(id); break;
     case "forget-leftovers": void forgetLeftovers(id); break;
-    case "inst-untracked-go": S.installedUntracked = true; S.installedFilter = ""; goPage("uninstall"); break;
+    case "inst-untracked-go": S.instTab = "classic"; S.installedUntracked = true; S.installedFilter = ""; goPage("uninstall"); break;
     case "nav-group": goPage(groupTarget(el.dataset.group as Group)); break;
     // a section of the settings page (the sidebar's version line: 关于和更新; the PawnIO buttons)
     case "settings-at":
@@ -4988,7 +5245,8 @@ document.addEventListener("click", async (ev) => {
       $("#main").addEventListener("wheel", () => { settingsAnchor = null; }, { once: true, passive: true });
       goPage("settings");
       break;
-    case "inst-sort": S.installedSort = id as typeof S.installedSort; patch("installed-list", installedTable()); break;
+    case "inst-sort": S.installedSort = id as typeof S.installedSort; patch("installed-list", S.instTab === "store" ? storeTable() : installedTable()); break;
+    case "inst-tab": S.instTab = id as typeof S.instTab; render(); break;
     case "inst-untracked": S.installedUntracked = !S.installedUntracked; render(); break;
     case "load-sys": S.sysErr = ""; render(); void loadSys(); break;
     case "load-settings": S.settingsErr = ""; render(); void loadSettings().then(render); break;
@@ -5024,6 +5282,7 @@ document.addEventListener("click", async (ev) => {
     case "guide-update": void updateFromCard(id, el.dataset.name); break;
     case "guide-install": void installFromCard(id, el.dataset.name ?? id, el.dataset.from ?? "guide", el.dataset.src ?? "winget"); break;
     case "uninstall-app": void uninstallApp(id); break;
+    case "uninstall-store": void uninstallStore(id); break;
     case "install-major": void installMajor(id); break;
     case "install-vendor": void installDrivers(undefined, id); break;
     case "install-wu": void installWinUpdates(); break;
@@ -5161,7 +5420,7 @@ document.addEventListener("change", (ev) => {
     render();
   } else if (el.dataset.selall) {
     const g = el.dataset.selall;
-    const ids = g === "apps" ? (S.apps?.updates.filter((u) => !u.ignored).map((u) => u.id) ?? []) : (S.reg?.map((i) => i.id) ?? []);
+    const ids = g === "apps" ? (S.apps?.updates.filter((u) => !u.ignored).map((u) => u.id) ?? []) : g === "debloat" ? (S.deb?.items.filter((x) => !x.block).map((x) => x.id) ?? []) : (S.reg?.map((i) => i.id) ?? []);
     const set = SETS[g]();
     set.clear();
     if (el.checked) ids.forEach((i) => set.add(i));
@@ -5186,7 +5445,7 @@ function typed(el: HTMLInputElement) {
   if (el.id === "flt") {
     S.installedFilter = el.value;
     const box = document.getElementById("installed-list");
-    if (box) box.innerHTML = installedTable();
+    if (box) box.innerHTML = S.instTab === "store" ? storeTable() : installedTable();
   } else if (el.id === "code-q") {
     S.codeQuery = el.value;
   } else if (el.id === "stflt") {
@@ -5206,10 +5465,10 @@ document.addEventListener("input", (ev) => {
  *  every scan result and start them all again. */
 const RESCAN: Partial<Record<Page, string>> = {
   home: "scan-all", apps: "scan-apps", drivers: "scan-drivers", winupdate: "recheck-wu", disks: "scan-disks", hardware: "hw-load",
-  junk: "scan-junk", startup: "scan-startup", registry: "scan-registry", uninstall: "scan-uninstall", safety: "safety-load",
+  junk: "scan-junk", startup: "scan-startup", registry: "scan-registry", uninstall: "scan-uninstall", debloat: "scan-debloat", safety: "safety-load",
 };
 function rescanPage() {
-  const act = RESCAN[S.page];
+  const act = S.page === "uninstall" && S.instTab === "store" ? "scan-store" : RESCAN[S.page];
   const b = act ? document.querySelector<HTMLButtonElement>(`#main [data-act="${act}"]`) : null;
   if (b && !b.disabled) b.click();
 }
@@ -6788,6 +7047,8 @@ function goPage(p: Page) {
   if (S.page === "bench" && !H.drives.length) void loadDrives();
   if (S.page === "startup" && !S.st && !S.stLoading) void scanStartup();
   if (S.page === "uninstall" && !S.left && !S.leftLoading) void scanLeftovers();
+  if (S.page === "uninstall" && !S.store && !S.storeLoading) void scanStore();
+  if (S.page === "debloat" && !S.deb && !S.debLoading) void scanDebloat();
   if (S.page === "space" && !S.sp.drives) void loadSpace();
   render();
 }
