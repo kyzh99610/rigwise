@@ -169,6 +169,7 @@ h2 { font-size: 16px; margin: 26px 0 10px; }
 .card .top svg { width: 18px; height: 18px; color: var(--brand); }
 .card.good .num { color: var(--ok); }
 .card.attn .num { color: var(--warn); }
+.card.bad .num { color: var(--bad); }
 
 /* ---------- tables ---------- */
 table { width: 100%; border-collapse: collapse; background: var(--panel); }
@@ -270,7 +271,7 @@ textarea.log { width: 100%; height: 280px; font-family: Consolas, monospace; fon
 .steps span.did { background: var(--ok-soft); color: var(--ok); }
 .steps span.now { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
 .summary { margin-top: 10px; font-size: 15px; color: var(--ink-2); }
-.cards.six { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.cards.six, .cards.nine { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 details.grp { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 2px 14px; margin-bottom: 8px; }
 details.grp > summary { color: var(--ink); display: flex; align-items: center; gap: 10px; }
 details.grp > summary .count { color: var(--muted); font-size: 12px; }
@@ -446,7 +447,7 @@ details.tip:not([open]) > summary { margin-bottom: 0; }
 
 @media (max-width: 1000px) {
   .kv-grid, .bench-grid, .engines { grid-template-columns: 1fr; }
-  .cards, .cards.six { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cards, .cards.six, .cards.nine { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .links { grid-template-columns: 1fr; }
   #side { width: 64px; padding: 14px 8px; }
@@ -510,6 +511,8 @@ details.tip:not([open]) > summary { margin-bottom: 0; }
   display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
 }
 .gtabs button svg { width: 15px; height: 15px; opacity: .7; }
+/* set by fitTabs() when the tabs don't fit on one line; the narrow window shows nothing but icons */
+@media (min-width: 1001px) { .gtabs.tight button { padding: 6px 10px; } .gtabs.tight svg { display: none; } }
 .gtabs button:hover { color: var(--ink); }
 .gtabs button.on { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 3px rgba(20, 40, 90, .1); }
 .gtabs button.on svg { opacity: 1; color: var(--brand); }

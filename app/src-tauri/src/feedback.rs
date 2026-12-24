@@ -48,6 +48,7 @@ pub struct Parts<'a> {
     pub ring0: &'a str,
     pub admin: bool,
     pub settings: &'a crate::settings::Settings,
+    pub safety: &'a crate::defender::Status,
 }
 
 /// The report, already scrubbed.
@@ -100,6 +101,8 @@ fn build(p: &Parts) -> String {
             r.push_str(&format!("  {}: {} {} ({})\n", d.name, d.code, d.meaning, d.hardware_id));
         }
     }
+
+    r.push_str(&format!("\n== {} ==\n{}", tr!("安全体检"), crate::defender::report_lines(p.safety)));
 
     r.push_str(&format!("\n== {} ==\n", tr!("实时读数")));
     match p.snap {

@@ -50,6 +50,7 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 
 ### Maintenance
 
+- **Security check.** Shows whether an antivirus is protecting your PC, and scans it for viruses with Microsoft Defender, which comes with Windows.
 - **Junk cleanup.** Temporary files, update caches and leftover driver installers. Browser caches are listed but never ticked for you. Sign-ins, history, bookmarks and passwords are left alone.
 - **Disk space.** Shows what fills a drive, folder by folder, and explains items such as WinSxS, `hiberfil.sys`, `Windows.old` and WSL disks. Read-only.
 - **Uninstall.** Runs a program's own uninstaller, checks that the program is gone, then lists the folders, shortcuts, tasks, services and registry entries it left behind.
@@ -67,7 +68,7 @@ RigWise only reads through this driver. It never changes a fan speed, voltage or
 
 RigWise needs administrator rights for much of its work. This is how it uses them:
 
-- Scans only read. Installing, cleaning and repairing start when you click, never by themselves.
+- Scans only read. Installing, cleaning and repairing start when you click, never by themselves. A virus scan is the one exception: Microsoft Defender quarantines or removes what it finds, following its own settings. RigWise tells you so before the first one.
 - RigWise creates a system restore point before it installs drivers or Windows updates and before it changes the registry. If Windows can't make one, RigWise asks before it goes on.
 - Updates come only from winget, Windows Update, the Microsoft Update Catalog, and Intel, AMD and NVIDIA.
 - An app's installer runs only after these checks:
@@ -113,7 +114,7 @@ minisign -Vm RigWise_x.y.z_x64-setup.exe -P RWS6gOSXM8wrejgwu8cYtQ+wJCjUZfxsN8CB
 
 - It doesn't overclock, undervolt or control fans. It gives advice, and you change the settings yourself.
 - It doesn't flash a BIOS. Windows Update sometimes offers firmware as a driver. RigWise lists it without ticking it and warns you that it flashes during the next restart.
-- It isn't an antivirus. It has Microsoft Defender scan what it downloads.
+- It isn't an antivirus and has no scan engine of its own. Microsoft Defender scans what RigWise downloads, and your PC when you ask for it. RigWise doesn't change Defender's settings.
 - It has no Arm version.
 
 ## Tested PCs

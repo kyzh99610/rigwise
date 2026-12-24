@@ -154,14 +154,26 @@ pub struct ScanInfo {
     pub detail: String,
 }
 
-fn mpcmdrun() -> Option<PathBuf> {
+/// "4.18.26110.10-0", a folder of Defender's platform, as numbers. None for the folders beside them
+/// (`Temp`, and `CurrentVersion`, a junction to one of them).
+fn platform_version(name: &str) -> Option<Vec<u64>> {
+    let v: Vec<u64> = name.split(['.', '-']).map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    (v.len() >= 4).then_some(v)
+}
+
+/// The newest of Defender's platform folders, compared as numbers: as text "….9-0" comes after
+/// "….10-0", which gave the old program right after an update.
+fn newest_platform(names: impl Iterator<Item = String>) -> Option<String> {
+    names.filter_map(|n| Some((platform_version(&n)?, n))).max().map(|(_, n)| n)
+}
+
+pub(crate) fn mpcmdrun() -> Option<PathBuf> {
     // Prefer the newest platform folder (kept up to date by Defender itself).
     let plat = PathBuf::from(util::env("ProgramData")).join(r"Microsoft\Windows Defender\Platform");
     if let Ok(rd) = std::fs::read_dir(&plat) {
-        let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.join("MpCmdRun.exe").exists()).collect();
-        dirs.sort();
-        if let Some(d) = dirs.pop() {
-            return Some(d.join("MpCmdRun.exe"));
+        let with_exe = rd.flatten().filter(|e| e.path().join("MpCmdRun.exe").exists()).filter_map(|e| e.file_name().into_string().ok());
+        if let Some(d) = newest_platform(with_exe) {
+            return Some(plat.join(d).join("MpCmdRun.exe"));
         }
     }
     let p = PathBuf::from(util::env("ProgramFiles")).join(r"Windows Defender\MpCmdRun.exe");
@@ -197,6 +209,13 @@ pub fn defender_scan(p: &Path) -> ScanInfo {
     judge_scan(o.code, &format!("{}\n{}", o.stdout, o.stderr), File::open(p).is_ok())
 }
 
+/// The error code in MpCmdRun's output ("CmdTool: Failed with hr = 0x800106BA. Check C:\…").
+pub(crate) fn hresult_in(out: &str) -> Option<&str> {
+    out.split(|c: char| !c.is_ascii_alphanumeric()).find(|w| {
+        w.len() == 10 && w.get(..3).is_some_and(|h| h.eq_ignore_ascii_case("0x8")) && w[2..].bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
 /// MpCmdRun's result. Its exit codes don't tell enough: 0 is "nothing found" but also "found and
 /// removed", 2 is "found, not removed" but also "the scan failed" (Microsoft's documentation of
 /// `-Scan`): where another antivirus has switched Defender off, every scan ends with 2 and "Failed
@@ -210,9 +229,7 @@ fn judge_scan(code: Option<i32>, out: &str, file_there: bool) -> ScanInfo {
         w.windows(3).any(|w| w[0] == "found" && w[1] != "no" && w[1] != "0" && w[2].starts_with("threat"))
     };
     let threat = out.lines().map(str::trim).find(|l| l.contains("Threat") || l.contains("威胁") || found(l)).map(str::to_string); // i18n-ignore: MpCmdRun output
-    let failed = out.split(|c: char| !c.is_ascii_alphanumeric()).find(|w| {
-        w.len() == 10 && w.get(..3).is_some_and(|h| h.eq_ignore_ascii_case("0x8")) && w[2..].bytes().all(|b| b.is_ascii_hexdigit())
-    });
+    let failed = hresult_in(out);
     let bad = |t: Option<String>| {
         let threat = t.unwrap_or_else(|| tr!("发现威胁"));
         ScanInfo { state: ScanState::Threat, detail: tr!("Microsoft Defender 发现威胁：{threat}", threat) }
@@ -247,7 +264,18 @@ pub fn sha1_file(p: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ScanState, judge_scan};
+    use super::{ScanState, judge_scan, newest_platform};
+
+    #[test]
+    fn newest_platform_by_number() {
+        let pick = |names: &[&str]| newest_platform(names.iter().map(|n| n.to_string()));
+        assert_eq!(pick(&["4.18.26110.9-0", "4.18.26110.10-0", "4.18.26100.4-0"]).as_deref(), Some("4.18.26110.10-0"));
+        assert_eq!(pick(&["4.18.9999.1-0", "4.18.26110.9-0"]).as_deref(), Some("4.18.26110.9-0"));
+        assert_eq!(pick(&["4.18.26110.10-0", "4.18.26110.10-1"]).as_deref(), Some("4.18.26110.10-1"));
+        // what else sits in that folder on Windows 11 26300 (13900KS, 2026-12-23)
+        assert_eq!(pick(&["CurrentVersion", "Temp", "4.18.26100.4-0"]).as_deref(), Some("4.18.26100.4-0"));
+        assert_eq!(pick(&["CurrentVersion", "Temp"]), None);
+    }
 
     #[test]
     fn a_failed_scan_is_no_threat() {
