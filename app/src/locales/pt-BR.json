@@ -4451,5 +4451,13 @@
   "⚠ Windows 更新重试：{message}": "⚠ Nova tentativa do Windows Update: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Corrigido: instalado direto do catálogo oficial da Microsoft; será concluído depois de reiniciar",
   "⚠ 官方目录直接安装：{message}": "⚠ Instalação direta do catálogo oficial: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tudo o que podia ser feito automaticamente foi tentado e ainda não instala. Último recurso: Configurações → Sistema → Recuperação → “Corrigir problemas usando o Windows Update”, que reinstala a versão atual do Windows mantendo arquivos, aplicativos e configurações (cerca de 1 hora)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tudo o que podia ser feito automaticamente foi tentado e ainda não instala. Último recurso: Configurações → Sistema → Recuperação → “Corrigir problemas usando o Windows Update”, que reinstala a versão atual do Windows mantendo arquivos, aplicativos e configurações (cerca de 1 hora)",
+  "现在有别的设备在用这个驱动，没有删除": "Outro dispositivo está usando este driver agora; não foi excluído",
+  "已经是管理员身份了，但 Windows 还是不让改：{e}": "O RigWise já está em execução como administrador, mas o Windows ainda recusa a alteração: {e}",
+  "{n} 个驱动直接删除，没有备份：要找回就重新安装这个软件。": "{n} {n|driver é excluído|drivers são excluídos} diretamente, sem backup. Para {n|recuperá-lo|recuperá-los}, instale o programa de novo.",
+  "它是从这个软件的文件夹装的，但发行商是别家：可能别的软件也在用（驱动更新类的软件会这样），所以默认不勾。": "Foi instalado a partir da pasta deste programa, mas é de outro fabricante. Outros programas também podem usá-lo (atualizadores de drivers fazem isso), por isso não vem marcado por padrão.",
+  "发行商是别家": "de outro fabricante",
+  "驱动要等重启电脑后才会完全删掉。": "O driver só é removido por completo depois de reiniciar o PC.",
+  "只有软件做出来的虚拟设备（比如虚拟声卡、虚拟网卡）在用它，没有真正的硬件在用。": "Só dispositivos virtuais criados por software (como uma placa de som ou de rede virtual) o usam, nenhum hardware real.",
+  "驱动程序": "Drivers"
 }

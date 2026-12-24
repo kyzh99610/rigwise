@@ -957,6 +957,19 @@ pub(crate) fn backup_and_delete(i: &RegIssue, hive: winreg::HKEY, sub: &str, fil
     }
 }
 
+/// A failed delete in plain words, from the OS error text inside `e` (Chinese or English Windows).
+/// An app that already runs as administrator must not ask for administrator rights: started from
+/// inside a packaged app, the elevated RigWise may not write `HKLM\SOFTWARE` and said just that
+/// (Voicemod's key, 9800X3D, 2026-12-23).
+pub(crate) fn plain_error(e: &str, admin: bool) -> String {
+    let denied = e.contains("拒绝访问") || e.contains("denied") || e.contains("(os error 5)"); // i18n-ignore
+    match (denied, admin) {
+        (true, false) => tr!("需要管理员权限"),
+        (true, true) => tr!("已经是管理员身份了，但 Windows 还是不让改：{e}", e),
+        _ => e.to_string(),
+    }
+}
+
 pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
     let mut res = RegFixResult { fixed: 0, failed: 0, backup: String::new(), messages: vec![] };
     let dir = match new_backup_dir() {
@@ -1013,9 +1026,7 @@ pub fn fix(issues: &[RegIssue], rep: &Reporter) -> RegFixResult {
             }
             Err((e, note)) => {
                 failed_rows.insert(row_key(i));
-                // the OS error text inside `e` (Chinese or English Windows)
-                let denied = e.contains("拒绝访问") || e.contains("denied") || e.contains("(os error 5)"); // i18n-ignore
-                let mut msg = if denied { tr!("需要管理员权限") } else { e.clone() };
+                let mut msg = plain_error(&e, util::is_admin());
                 if let Some(n) = note {
                     msg = tr!("{msg}。{note}", msg, note = crate::i18n::t(n));
                 }
@@ -1215,6 +1226,17 @@ pub fn restore(name: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_administrator_is_not_asked_for_admin_rights() {
+        for e in ["打不开上级键：Access is denied. (os error 5)", "打不开上级键：拒绝访问。 (os error 5)"] {
+            assert_eq!(plain_error(e, false), tr!("需要管理员权限"));
+            let m = plain_error(e, true);
+            assert!(m.contains(e) && m != tr!("需要管理员权限"), "{m}");
+        }
+        assert_eq!(plain_error("读不到值", true), "读不到值");
+        assert_eq!(plain_error("读不到值", false), "读不到值");
+    }
 
     /// Read-only: which HKLM keys of the kinds the registry and uninstall pages delete the check
     /// before an elevated delete would refuse (others may change them, or a link is in them).

@@ -113,12 +113,12 @@ type RegOutcome = { confirm: string | null; restore_point: string; result: RegFi
 type Backup = { name: string; created: string; count: number; path: string };
 /** What a program RigWise uninstalled left behind (leftovers.rs). */
 type Leftover = {
-  id: string; kind: "folder" | "shortcut" | "task" | "service" | "key" | "value";
-  group: "folder" | "shortcut" | "task" | "service" | "startup" | "assoc" | "com" | "settings";
-  path: string; value: string | null; target: string; size: number; files: number; default_on: boolean; why: "" | "odd" | "beside" | "shared"; admin: boolean;
+  id: string; kind: "folder" | "shortcut" | "task" | "service" | "driver" | "key" | "value";
+  group: "folder" | "shortcut" | "task" | "service" | "driver" | "startup" | "assoc" | "com" | "settings";
+  path: string; value: string | null; target: string; size: number; files: number; default_on: boolean; why: "" | "odd" | "beside" | "shared" | "maker"; admin: boolean;
 };
 type LeftoverSet = { key: string; name: string; when: string; items: Leftover[]; cleaned: number };
-type LeftoverResult = { done: number; failed: number; recycled: number; backup: string; messages: string[]; left: number };
+type LeftoverResult = { done: number; failed: number; recycled: number; reboot: boolean; backup: string; messages: string[]; left: number };
 type LeftoverOutcome = { confirm: string | null; restore_point: string; result: LeftoverResult | null };
 type ErrInfo = { code: string; name: string; meaning: string; fix: string; steps: string[]; family: string };
 type HistoryItem = { title: string; kb: string; date: string; ok: boolean; result: string; code: string; operation: string };
@@ -1840,7 +1840,8 @@ async function cleanLeftovers(key: string) {
   if (!picked.length) return toast(t("请先勾选要清理的项目"));
   if (picked.some((i) => i.admin) && !S.sys?.is_admin) return askAdmin(t("清理卸载残留"));
   const files = picked.filter((i) => i.kind === "folder" || i.kind === "shortcut");
-  const reg = picked.length - files.length;
+  const drv = picked.filter((i) => i.kind === "driver").length;
+  const reg = picked.length - files.length - drv;
   const big = files.reduce((n, i) => n + i.size, 0);
   const body = [
     t("清理 {name} 留下的 {n} 项。", { name: set.name, n: picked.length }),
@@ -1851,7 +1852,8 @@ async function cleanLeftovers(key: string) {
         : t("{n} 个文件夹或快捷方式移到回收站，需要时还能从回收站找回。", { n: files.length })
       : "",
     reg ? t("{n} 项注册表项、计划任务或服务先导出备份再删除，可以在“注册表”页的“备份与还原”里恢复。", { n: reg }) : "",
-    reg && S.settings?.restore_point && S.sys?.is_admin ? t("另外还会先创建一个系统还原点。") : "",
+    drv ? t("{n} 个驱动直接删除，没有备份：要找回就重新安装这个软件。", { n: drv }) : "",
+    (reg || drv) && S.settings?.restore_point && S.sys?.is_admin ? t("另外还会先创建一个系统还原点。") : "",
   ].filter(Boolean).join("\n\n");
   if ((await modal({ title: t("清理卸载残留"), body, ok: t("清理") })) !== "ok") return;
   const ids = picked.map((i) => i.id);
@@ -2894,14 +2896,14 @@ function pageUninstall() {
 
 /** The window's groups of leftovers (leftovers.rs `group`), in this order; names translated where shown. */
 const LEFT_GROUPS: [Leftover["group"], string][] = [
-  ["folder", tk("文件夹")], ["shortcut", tk("快捷方式")], ["task", tk("计划任务")], ["service", tk("服务")], ["startup", tk("开机启动项")],
+  ["folder", tk("文件夹")], ["shortcut", tk("快捷方式")], ["task", tk("计划任务")], ["service", tk("服务")], ["driver", tk("驱动程序")], ["startup", tk("开机启动项")],
   ["assoc", tk("文件关联、网址协议和默认程序")], ["com", tk("COM 组件注册")], ["settings", tk("设置和程序名称缓存")],
 ];
 
 /** One leftover in plain words: a folder or file by its path, a registry value by key and name,
  *  and why it isn't ticked when it isn't (leftovers.rs `why`). */
 function leftLine(i: Leftover) {
-  const where = i.value !== null ? `${i.path} → ${i.value || t("(默认)")}` : i.path;
+  const where = i.kind === "driver" ? `${i.target} · ${i.path}` : i.value !== null ? `${i.path} → ${i.value || t("(默认)")}` : i.path;
   const size = i.kind === "folder" ? ` · ${fmtSize(i.size)} · ${t("{n} 个文件", { n: i.files })}` : "";
   const st = S.leftStatus[i.id];
   const why =
@@ -2911,7 +2913,9 @@ function leftLine(i: Leftover) {
         ? ` <span class="tag" title="${esc(t("它指向软件文件夹旁边一个和软件同名的文件夹，那个文件夹也可能属于别的软件，所以默认不勾。"))}">${esc(t("只在同名文件夹里找到"))}</span>`
         : i.why === "odd"
           ? ` <span class="tag" title="${esc(t("这个软件装在下载、桌面这类不常见的地方，那个文件夹里可能还有别的东西，所以它和指向它的项默认都不勾。"))}">${esc(t("不在常见的软件文件夹里"))}</span>`
-          : "";
+          : i.why === "maker"
+            ? ` <span class="tag" title="${esc(t("它是从这个软件的文件夹装的，但发行商是别家：可能别的软件也在用（驱动更新类的软件会这样），所以默认不勾。"))}">${esc(t("发行商是别家"))}</span>`
+            : "";
   return `<div class="mono small" style="word-break:break-all">${esc(where)}${esc(size)}${why}${i.admin ? ` <span class="tag">${esc(t("要管理员权限"))}</span>` : ""}${st ? ` ${statusHtml(st)}` : ""}</div>`;
 }
 
@@ -2931,7 +2935,7 @@ function leftoversHtml(busy: boolean) {
       const msg = res.failed
         ? t("清理了 {n} 项，{failed} 项没清掉：{errors}", { n: res.done, failed: res.failed, errors: res.messages.slice(0, 3).join(t("；")) })
         : t("清理了 {n} 项", { n: res.done });
-      const extra = [res.recycled ? t("文件夹和快捷方式在回收站里，还能找回。") : "", res.backup ? t("注册表项和计划任务的备份在“注册表”页，可以还原。") : ""].filter(Boolean).join(" ");
+      const extra = [res.recycled ? t("文件夹和快捷方式在回收站里，还能找回。") : "", res.backup ? t("注册表项和计划任务的备份在“注册表”页，可以还原。") : "", res.reboot ? t("驱动要等重启电脑后才会完全删掉。") : ""].filter(Boolean).join(" ");
       // "。" ends the count's sentence before the notes (". " in English: it read "Cleaned up 2 items The folders …")
       h += `<div class="note ${res.failed ? "warn" : "ok"}">${esc(msg)}${extra ? `${esc(t("。"))}${esc(extra)}` : ""}</div>`;
     }
@@ -2957,10 +2961,13 @@ function leftoversHtml(busy: boolean) {
       if (g === "folder") {
         h += `<div class="meta" style="margin:0 0 6px 26px">${esc(t("会移到回收站。软件文件夹旁边的数据文件夹默认不勾：里面可能有它的设置、缓存、存档或下载的东西，确定不要了再勾。"))}</div>`;
       }
-      // folders, shortcuts, tasks and services one by one; registry entries folded, each with its
+      if (g === "driver") {
+        h += `<div class="meta" style="margin:0 0 6px 26px">${esc(t("只有软件做出来的虚拟设备（比如虚拟声卡、虚拟网卡）在用它，没有真正的硬件在用。"))}</div>`;
+      }
+      // folders, shortcuts, tasks, services and drivers one by one; registry entries folded, each with its
       // own box (the hidden key keeps the right list open across re-renders, see render())
       const row = (i: Leftover) => `<label class="left-row" style="display:flex;gap:8px;margin:2px 0 2px 26px">${box(i.id, S.leftSel.has(i.id))}<span>${leftLine(i)}</span></label>`;
-      if (["folder", "shortcut", "task", "service"].includes(g)) {
+      if (["folder", "shortcut", "task", "service", "driver"].includes(g)) {
         for (const i of items) h += row(i);
       } else {
         const off = items.filter((i) => !i.default_on).length;

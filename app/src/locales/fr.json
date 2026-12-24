@@ -4451,5 +4451,13 @@
   "⚠ Windows 更新重试：{message}": "⚠ Nouvelle tentative via Windows Update : {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Réparé : installé directement depuis le catalogue officiel Microsoft, l'installation se termine après le redémarrage",
   "⚠ 官方目录直接安装：{message}": "⚠ Installation directe depuis le catalogue officiel : {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tout ce qui pouvait être fait automatiquement a été essayé, sans succès. Dernier recours : Paramètres → Système → Récupération → « Résoudre les problèmes à l'aide de Windows Update ». Cela réinstalle la version actuelle de Windows en conservant vos fichiers, applications et paramètres (environ 1 heure)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tout ce qui pouvait être fait automatiquement a été essayé, sans succès. Dernier recours : Paramètres → Système → Récupération → « Résoudre les problèmes à l'aide de Windows Update ». Cela réinstalle la version actuelle de Windows en conservant vos fichiers, applications et paramètres (environ 1 heure)",
+  "现在有别的设备在用这个驱动，没有删除": "Un autre périphérique utilise maintenant ce pilote ; non supprimé",
+  "已经是管理员身份了，但 Windows 还是不让改：{e}": "RigWise s'exécute déjà en tant qu'administrateur, mais Windows refuse quand même la modification : {e}",
+  "{n} 个驱动直接删除，没有备份：要找回就重新安装这个软件。": "{n} {n|pilote est supprimé|pilotes sont supprimés} directement, sans sauvegarde. Pour {n|le|les} récupérer, réinstallez le programme.",
+  "它是从这个软件的文件夹装的，但发行商是别家：可能别的软件也在用（驱动更新类的软件会这样），所以默认不勾。": "Il a été installé depuis le dossier de ce programme, mais il vient d'un autre éditeur. D'autres programmes peuvent aussi l'utiliser (les outils de mise à jour de pilotes font ainsi), il n'est donc pas coché par défaut.",
+  "发行商是别家": "d'un autre éditeur",
+  "驱动要等重启电脑后才会完全删掉。": "Le pilote ne sera complètement supprimé qu'après le redémarrage du PC.",
+  "只有软件做出来的虚拟设备（比如虚拟声卡、虚拟网卡）在用它，没有真正的硬件在用。": "Seuls des périphériques virtuels créés par des logiciels (carte son ou carte réseau virtuelle, par exemple) l'utilisent, aucun matériel réel.",
+  "驱动程序": "Pilotes"
 }

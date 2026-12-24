@@ -53,7 +53,7 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 - **Security check.** Shows whether an antivirus is protecting your PC, and scans it for viruses with Microsoft Defender, which comes with Windows.
 - **Junk cleanup.** Temporary files, update caches and leftover driver installers. Browser caches are listed but never ticked for you. Sign-ins, history, bookmarks and passwords are left alone.
 - **Disk space.** Shows what fills a drive, folder by folder, and explains items such as WinSxS, `hiberfil.sys`, `Windows.old` and WSL disks. Read-only.
-- **Uninstall.** Runs a program's own uninstaller, checks that the program is gone, then lists the folders, shortcuts, tasks, services and registry entries it left behind.
+- **Uninstall.** Runs a program's own uninstaller, checks that the program is gone, then lists the folders, shortcuts, tasks, services, drivers and registry entries it left behind.
 - **Startup.** Shows programs, scheduled tasks and services that start with Windows, and which of them are for hardware you don't have. You can switch each one off and on again.
 - **Registry.** Removes only entries that point to files that no longer exist. Each one is saved to a `.reg` file first, with a restore button.
 - **System repair.** Runs DISM and SFC with live progress. After a freeze or power cut, it finds files that were being written and now hold only zeros.
