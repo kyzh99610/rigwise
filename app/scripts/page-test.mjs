@@ -17,7 +17,7 @@ import { removeWork, sleep, startBrowser } from "./browser.mjs";
 import { Answers } from "./page-data.mjs";
 
 const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const PAGES = ["home", "apps", "drivers", "winupdate", "hardware", "disks", "monitor", "bench", "safety", "junk", "space", "uninstall", "startup", "registry", "repair", "settings"];
+const PAGES = ["home", "apps", "drivers", "winupdate", "hardware", "disks", "monitor", "bench", "safety", "junk", "space", "debloat", "uninstall", "startup", "registry", "repair", "settings"];
 /** What `go` opens: the pages, and the second list of the 卸载软件 page. */
 const VIEWS = PAGES.flatMap((p) => (p === "uninstall" ? [p, "uninstall:store"] : [p]));
 const LANGS = ["zh-CN", ...fs.readdirSync(path.join(APP, "src/locales")).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5))];
@@ -495,6 +495,81 @@ const CASES = {
     if ((await js(`document.querySelectorAll('#main [data-act="uninstall-store"]').length`)) !== 1) out.push("the search box doesn't filter the Store apps");
     await go("uninstall");
     if (await js(`!!document.querySelector('#main [data-act="uninstall-store"]')`)) out.push("Store apps are listed among the classic programs");
+  },
+
+  /** 系统精简: one button and one question for everything that is ticked; ticked is what the backend
+   *  says, OneDrive that holds the user's folders can't be ticked, and what isn't known is said */
+  async debloat(out) {
+    const app = (id, more = {}) => ({ id, name: `App ${id}`, what: "Sample", version: "1.0.0.0", size: 1048576, group: "go", opened: false, on: true, block: "", warn: "", admin: false, ...more });
+    const a = structuredClone(FINE);
+    a.scan_debloat = { items: [app("onedrive"), app("News_1"), app("Mail_1", { opened: true, on: false }), app("Xbox_1", { group: "maybe", on: false, warn: "games", size: null })], store_error: "", unread: 0, no_record: false, moved: [], new_account: true };
+    a.run_debloat = [{ id: "onedrive", name: "App onedrive", ok: true, need_admin: false, message: "SAMPLE GONE" }, { id: "News_1", name: "App News_1", ok: false, need_admin: false, message: "SAMPLE REASON" }];
+    const text = () => js(`document.querySelector("#main").innerText`);
+    const ticked = () => js(`[...document.querySelectorAll('#main [data-sel="debloat"]')].filter((x) => x.checked).map((x) => x.dataset.id).join()`);
+    const button = `document.querySelector('#main [data-act="run-debloat"]')`;
+    const called = () => js(`__args.filter((x) => x[0] === "run_debloat").map((x) => x[1])`);
+    const ask = (answer) => js(`(async () => { ${button}.click(); await __until(() => document.querySelector(".modal")); const s = document.querySelector(".modal").innerText;
+      const focus = document.activeElement?.dataset.m; document.querySelector('.modal [data-m="${answer}"]').click(); await new Promise((r) => setTimeout(r, 150)); return { s, focus }; })()`);
+
+    // a new account's overview points to the page, until 不再显示
+    await open(a);
+    const hint = () => js(`document.querySelector('#main .hw-alert [data-page="debloat"]')?.closest(".hw-alert").innerText ?? ""`);
+    if (!/有 2 个自带应用[^]*OneDrive/.test(await hint())) out.push(`the overview of a new account says: ${await hint()}`);
+    await js(`document.querySelector('#main [data-act="debloat-hint-off"]').click()`);
+    if (await hint()) out.push("不再显示 doesn't hide the hint on the overview");
+    await js(`localStorage.removeItem("debloat-hint")`);
+
+    await go("debloat");
+    if ((await ticked()) !== "onedrive,News_1") out.push(`ticked by itself: ${await ticked()}`);
+    if (!(await js(`${button}.innerText`)).includes("(2)")) out.push("the button doesn't say how many apps go");
+    for (const s of ["现在移除它，不会动到你的文件", "你打开过它，所以没有勾选", "读不到"]) if (!(await text()).includes(s)) out.push(`the page doesn't say: ${s}`);
+    const no = await ask("cancel");
+    if (!no.s.includes("App onedrive、App News_1") || no.s.includes("App Mail_1")) out.push(`the question doesn't list what goes: ${no.s}`);
+    if (!no.s.includes("设置和数据会一起删掉，找不回来")) out.push("the question doesn't say that the data goes too");
+    if (/登录、联机|已经登录|普通权限/.test(no.s)) out.push(`the question warns of what isn't ticked: ${no.s}`);
+    if (no.focus === "ok") out.push("Enter would answer the question with 移除");
+    if ((await called()).length) out.push("cancelled, but the backend was asked to remove apps");
+    // an own tick survives a rescan
+    await js(`document.querySelector('#main [data-sel="debloat"][data-id="Xbox_1"]').click()`);
+    await js(`(async () => { document.querySelector('#main [data-act="scan-debloat"]').click(); await new Promise((r) => setTimeout(r, 120)); })()`);
+    if ((await ticked()) !== "onedrive,News_1,Xbox_1") out.push(`after a rescan ticked: ${await ticked()}`);
+    // done: what went is named, what failed keeps its reason
+    await change(`(x) => { x.scan_debloat.items.shift(); }`);
+    const yes = await ask("ok");
+    if (!yes.s.includes("登录、联机")) out.push("the question doesn't warn that games may need the Xbox apps");
+    const sent = await called();
+    if (sent.length !== 1 || sent[0].confirmed !== true || sent[0].ids.join() !== "onedrive,News_1,Xbox_1") out.push(`the backend was sent ${JSON.stringify(sent)}`);
+    if (!(await js(`__until(() => /已经移除 1 个：App onedrive[^]*SAMPLE REASON/.test(document.querySelector("#main").innerText) && !document.querySelector('#main [data-id="onedrive"]'))`))) out.push(`the result isn't shown: ${await text()}`);
+
+    // OneDrive that holds the desktop: said, and neither its tick nor 全选 takes it along
+    const b = structuredClone(a);
+    b.scan_debloat.new_account = false;
+    Object.assign(b.scan_debloat, { moved: ["SAMPLE DESKTOP"], store_error: "SAMPLE ERROR", unread: 3 });
+    Object.assign(b.scan_debloat.items[0], { block: "moved", warn: "signed_in", on: false, opened: true });
+    await open(b);
+    if (await hint()) out.push("the overview of an old account shows the hint");
+    await go("debloat");
+    for (const s of ["SAMPLE DESKTOP", "SAMPLE ERROR", "有 3 个应用的信息读不到"]) if (!(await text()).includes(s)) out.push(`the page doesn't say: ${s}`);
+    if ((await text()).includes("不会动到你的文件")) out.push("OneDrive holds the desktop, but the page says that removing it is harmless");
+    await js(`document.querySelector('#main [data-selall="debloat"]').click()`);
+    if ((await ticked()) !== "News_1,Mail_1,Xbox_1") out.push(`全选 ticks ${await ticked()}`);
+    if (!(await js(`document.querySelector('#main [data-sel="debloat"][data-id="onedrive"]').disabled`))) out.push("OneDrive can be ticked while it holds the desktop");
+
+    // no record of opened apps: said. Nothing found: said only when everything could be read
+    const c = structuredClone(a);
+    c.scan_debloat.no_record = true;
+    for (const x of c.scan_debloat.items) Object.assign(x, { opened: null, on: false });
+    await open(c);
+    await go("debloat");
+    if (!(await text()).includes("Windows 没有记录你打开过哪些应用")) out.push("the page doesn't say that Windows keeps no record");
+    if (!(await js(`${button}.disabled`))) out.push("nothing is ticked, but the button can be clicked");
+    for (const error of ["", "SAMPLE ERROR"]) {
+      const d = structuredClone(a);
+      Object.assign(d.scan_debloat, { items: [], store_error: error });
+      await open(d);
+      await go("debloat");
+      if ((await text()).includes("没有找到可以移除的") !== !error) out.push(`an empty list with error "${error}": ${await text()}`);
+    }
   },
 
   /** an error nobody handled goes to the log, from an event handler as well as from a promise */

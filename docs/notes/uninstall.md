@@ -1,6 +1,6 @@
 # Uninstalling and what is left behind
 
-Files: `uninstall.rs`, `storeapps.rs`, `leftovers.rs`.
+Files: `uninstall.rs`, `storeapps.rs`, `debloat.rs`, `leftovers.rs`.
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
@@ -83,6 +83,23 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Checked on the COLORFUL X870E bench (Windows 11 26300, debug app, with normal rights and through 以管理员身份重新打开, the same both times, 2026-12-24): 32 apps and 63 other packages in 0.14 s, 7 apps without a button.
   MSN Weather, put back for the test from the copy Windows keeps for new accounts, was gone 0.5 s after the click, its data folder too, and no other package had changed.
 - Unchecked: an app that is open, one that brings a service (0x80073D28 asks for administrator rights), a refusal by Windows, a standard user's account and Windows 10.
+
+## One-button debloat (debloat.rs)
+
+- 系统精简 is a page of its own in 维护 (the maintainer asked for it on 2026-12-24, for new Windows installs): the apps Windows brings along, one button and one question for everything that is ticked, then one after the other, OneDrive first.
+- It removes nothing by itself: Store apps go through `storeapps::remove`, OneDrive and Copilot through `uninstall.rs`, with their rules and their leftovers card.
+- Only the apps of the table `debloat::KNOWN` are listed, by their package family with the publisher id, so somebody else's package of the same name never matches.
+  Notepad, Photos, Calculator, the camera, codecs and whatever `storeapps::keep` holds are not in it (test `table_is_safe`).
+  Suggested ones are ticked; those that some people do use (Weather, the widgets, Phone Link, Sticky Notes, Get Help, which the troubleshooters in Settings open, and everything of Xbox) are listed without a tick.
+- An app the user opened is never ticked by itself, read from Explorer's UserAssist list.
+  Its run count alone says nothing: a new account comes with entries for apps nobody opened (Feedback Hub 14 runs, Sticky Notes 11, Calculator 8, Paint 5, Notepad 2, all dated to the first sign-in), each of exactly 30,000 ms in front per run, while apps really opened have any other time (COLORFUL X870E bench, Windows 11 26300, 2026-12-24).
+  With `Start_TrackProgs` = 0 or no list at all nothing is ticked, and the page says why.
+- OneDrive: a known folder (desktop, documents, pictures, music, videos, downloads) inside one of OneDrive's folders (`Accounts\*\UserFolder`, or a folder named "OneDrive" / "OneDrive - Company") blocks it, in the page and again in `run`, because files that are only in the cloud could then no longer be opened there; so does a known folder Windows gives no path for.
+  Signed in without such a folder it can be removed but isn't ticked; not signed in it is ticked, and the page says that this is the easiest time.
+- The overview points to the page while the Windows account is less than 30 days old (the profile folder's creation time: Windows' own install date also changes with every feature update), until 不再显示.
+- No Windows setting is changed: no policy, no advertising or telemetry switch, and provisioned copies stay, as on the 商店应用 list.
+- Checked in the real window with normal rights (COLORFUL X870E bench, 2026-12-24): News, Solitaire and Feedback Hub, put back for the test, were ticked, Weather and Get Help weren't; the button removed the three in 1.0 s and then the other two in 0.7 s, their data folders were gone, and the account had the same 95 packages as before.
+- Unchecked: OneDrive and Copilot through this button (each went through 卸载软件 there before), OneDrive while signed in or holding the desktop, the elevated app, Windows 10.
 
 ## Leftovers: where RigWise looks (leftovers.rs)
 

@@ -41,6 +41,7 @@ mod sharedmem;
 mod space;
 mod startup;
 mod storeapps;
+mod debloat;
 mod bench;
 mod stress;
 mod memgentle;
@@ -1172,6 +1173,25 @@ async fn remove_store_app(app: AppHandle, state: State<'_, AppState>, family: St
     blocking(move || {
         let _g = guard;
         storeapps::remove(&family, confirmed, &item, &Reporter::new(&app, "uninstall"))
+    })
+    .await?
+}
+
+/// 系统精简: the apps a new Windows brings along (debloat.rs).
+#[tauri::command]
+async fn scan_debloat() -> Result<debloat::DebloatScan, String> {
+    blocking(debloat::scan).await?
+}
+
+/// Removes the ticked ones. `confirmed`: the user has read the list of what goes, with its data, and
+/// clicked 移除.
+#[tauri::command]
+async fn run_debloat(app: AppHandle, state: State<'_, AppState>, ids: Vec<String>, confirmed: bool) -> Result<Vec<debloat::Removed>, String> {
+    let guard = begin(&state, tr!("系统精简"))?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        debloat::run(&ids, confirmed, &Reporter::new(&app, "debloat"))
     })
     .await?
 }
@@ -2345,6 +2365,8 @@ pub fn run() {
             uninstall_app,
             scan_store_apps,
             remove_store_app,
+            scan_debloat,
+            run_debloat,
             scan_leftovers,
             clean_leftovers,
             forget_leftovers,

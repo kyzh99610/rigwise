@@ -79,16 +79,16 @@ impl Kind {
 }
 
 /// The publisher id of Microsoft's Store apps: a name alone could be anybody's.
-const MICROSOFT: &str = "_8wekyb3d8bbwe";
+pub(crate) const MICROSOFT: &str = "_8wekyb3d8bbwe";
 
 /// The lower-case name of a package of Microsoft's.
-fn microsofts(family: &str) -> Option<String> {
+pub(crate) fn microsofts(family: &str) -> Option<String> {
     family.strip_suffix(MICROSOFT).map(str::to_lowercase)
 }
 
 /// Why an app stays. Windows' own list covers winget (App Installer) and Windows Security, but not the
 /// Store, its purchase window and winget's index (Windows 11 26300, 2026-12-24).
-fn keep(family: &str, blocked: bool) -> &'static str {
+pub(crate) fn keep(family: &str, blocked: bool) -> &'static str {
     match microsofts(family).as_deref() {
         Some("microsoft.windowsstore" | "microsoft.storepurchaseapp") => "store",
         Some("microsoft.desktopappinstaller" | "microsoft.winget.source") => "winget",
@@ -101,7 +101,7 @@ fn keep(family: &str, blocked: bool) -> &'static str {
 }
 
 /// What the confirm dialog warns of.
-fn warn(family: &str) -> &'static str {
+pub(crate) fn warn(family: &str) -> &'static str {
     let Some(n) = microsofts(family) else { return "" };
     if ["videoextension", "imageextension", "mediaextension"].iter().any(|x| n.contains(x)) {
         "codec"
@@ -171,7 +171,7 @@ fn win_err(e: windows::core::Error) -> String {
 
 /// Windows' package API answers for the account RigWise runs as. A standard user who typed an
 /// administrator's password runs it as that administrator: their apps would be the wrong ones.
-fn own_account() -> Result<(), String> {
+pub(crate) fn own_account() -> Result<(), String> {
     if crate::elevation::desktop_of_another_user() {
         return Err(tr!("机灵现在用的是另一个管理员账户，看不到你自己账户里的商店应用。请直接打开机灵，在 Windows 问要不要用管理员身份时点“否”，再来这里卸载"));
     }

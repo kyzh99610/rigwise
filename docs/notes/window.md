@@ -6,7 +6,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 
 ## Layout
 
-- Window layout (0.7): the sidebar has five entries (`GROUP_PAGES` in main.ts): 总览; 更新 = apps / drivers / winupdate; 硬件 = hardware / disks / monitor / bench; 维护 = safety / junk / space / uninstall / startup / registry / repair; 设置.
+- Window layout (0.7): the sidebar has five entries (`GROUP_PAGES` in main.ts): 总览; 更新 = apps / drivers / winupdate; 硬件 = hardware / disks / monitor / bench; 维护 = safety / junk / space / debloat / uninstall / startup / registry / repair; 设置.
 - Page ids are unchanged; the pages of one group switch with tabs that `head(title, short, long)` draws at the top of every page (one-line description, the long one folded into 详细说明), and each group remembers its last tab.
 - Sidebar badges are group sums (`groupBadge`), tab badges per page (`pageBadge`).
 - There is no admin banner on every page any more: the sidebar footer has 以管理员身份重新打开, and admin-only actions still ask (`askAdmin`).
