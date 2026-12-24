@@ -336,6 +336,15 @@ const CASES = {
       await open(a);
       if ((await summary()).includes(GOOD)) out.push(`${what}, but the overview says that everything is fine`);
     }
+    // a memory card has no health data to read: it doesn't count as a healthy drive, nor as something to look at
+    {
+      const a = structuredClone(FINE);
+      a.scan_disks.disks.push({ ...structuredClone(DISK), index: 9, model: "Sample card", health: "none" });
+      await open(a);
+      if (!(await summary()).includes(GOOD)) out.push(`a memory card is plugged in, and the overview says: ${await summary()}`);
+      const card = await js(`document.querySelector('#main .card[data-page="disks"]').innerText`);
+      if (!card.includes("1 块健康")) out.push(`a memory card counts as a healthy drive: ${card}`);
+    }
     // the cards of the hardware check and the startup page say it too, not only the sentence above them
     const card = (page) => js(`document.querySelector('#main .card[data-page="${page}"]').className + " " + document.querySelector('#main .card[data-page="${page}"] .lbl').innerText`);
     for (const [page, set] of [["hardware", (a) => { a.hw_info.os.unread = ["SOURCE"]; }], ["startup", (a) => { a.scan_startup.unread = ["SOURCE"]; }]]) {

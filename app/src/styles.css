@@ -319,6 +319,7 @@ tr.changed td { background: color-mix(in srgb, var(--brand-soft) 50%, transparen
 .disk-head .big { font-size: 16px; font-weight: 600; }
 .disk-head .grow { flex: 1; min-width: 0; }
 .disk-head .chips { margin-top: 6px; }
+.disk-head + .meta { margin-top: 10px; }
 .health { font-size: 15px; font-weight: 700; padding: 6px 14px; border-radius: 20px; background: var(--track); color: var(--muted); white-space: nowrap; }
 .health.good { background: var(--ok-soft); color: var(--ok); } .health.warn { background: var(--warn-soft); color: var(--warn); } .health.bad { background: var(--bad-soft); color: var(--bad); }
 .problems { margin: 10px 0 0; padding-left: 18px; color: var(--bad); line-height: 1.7; }

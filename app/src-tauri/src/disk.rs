@@ -51,7 +51,10 @@ pub struct Disk {
     pub media: String,
     pub letters: Vec<String>,
     pub usb: bool,
-    /// good / warn / bad / unknown
+    /// a USB stick, or a card in a reader (Win32_DiskDrive.Capabilities 7: supports removable media)
+    #[serde(skip)]
+    pub removable: bool,
+    /// good / warn / bad / unknown / none (a stick or a card, which has no health data to read)
     pub health: String,
     pub health_text: String,
     pub life_left: Option<i64>,
@@ -143,6 +146,12 @@ fn has_counters(v: &Value) -> bool {
     // an empty log object holds no counters: it must not clear what Windows counted
     v.get("nvme_smart_health_information_log").and_then(|n| n.as_object()).is_some_and(|n| !n.is_empty())
         || v.get("ata_smart_attributes").and_then(|a| a.get("table")).and_then(|t| t.as_array()).is_some_and(|t| !t.is_empty())
+}
+
+/// smartctl's answer says nothing about the card: a card reader gives "passed" and 0 °C whatever is
+/// in it (Norelsys NS1081 with two microSD cards, 2026-12-24).
+fn only_the_reader(d: &Disk, v: &Value) -> bool {
+    d.removable && !has_counters(v) && v.pointer("/smart_status/passed").and_then(|p| p.as_bool()) != Some(false)
 }
 
 /// The firmware revision to show and to check against known defects: the drive's own (NVMe
@@ -285,7 +294,8 @@ fn apply_smart(d: &mut Disk, v: &Value) {
     } else if rot.unwrap_or(0) > 0 {
         d.media = "HDD".into();
     }
-    d.temp = num(v, &["temperature", "current"]);
+    // 0 °C is what USB bridges write when they have no reading
+    d.temp = num(v, &["temperature", "current"]).filter(|t| *t > 0);
     d.power_on_hours = num(v, &["power_on_time", "hours"]);
     d.power_cycles = num(v, &["power_cycle_count"]);
     if let Some(false) = v.get("smart_status").and_then(|s| s.get("passed")).and_then(|p| p.as_bool()) {
@@ -528,6 +538,10 @@ fn verdict(d: &mut Disk) {
         if low_life {
             d.problems.push(tr!("写入寿命只剩 {l}%，可以开始准备换盘了", l = d.life_left.unwrap_or(0)));
         }
+    } else if d.removable && !has_data {
+        // Windows calls every stick and card "Healthy": it has nothing to judge them by
+        d.health = "none".into();
+        d.health_text = tr!("没有健康数据");
     } else if has_data || d.health == "good" {
         d.health = "good".into();
         d.health_text = tr!("健康");
@@ -618,7 +632,7 @@ fn windows_disks() -> Result<Vec<Disk>, String> {
     let script = r#"
 $d=@(Get-PhysicalDisk | Select-Object DeviceId,FriendlyName,MediaType,BusType,HealthStatus,Size,FirmwareVersion,SerialNumber)
 $p=@(Get-Partition -ErrorAction SilentlyContinue | Where-Object DriveLetter | Select-Object DiskNumber,DriveLetter)
-$w=@(Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue | Select-Object Index,PNPDeviceID)
+$w=@(Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue | Select-Object Index,PNPDeviceID,Capabilities)
 $r=@()
 try { $r=@(Get-PhysicalDisk | ForEach-Object { $c=$_ | Get-StorageReliabilityCounter -ErrorAction Stop; [pscustomobject]@{DeviceId=$_.DeviceId;Temperature=$c.Temperature;Wear=$c.Wear;PowerOnHours=$c.PowerOnHours;ReadErrorsUncorrected=$c.ReadErrorsUncorrected} }) } catch {}
 ConvertTo-Json -InputObject ([pscustomobject]@{disks=$d;parts=$p;rel=$r;pnp=$w}) -Depth 4 -Compress
@@ -687,6 +701,7 @@ ConvertTo-Json -InputObject ([pscustomobject]@{disks=$d;parts=$p;rel=$r;pnp=$w})
         }
         if let Some(w) = pnp.iter().find(|w| num(w, &["Index"]) == Some(id)) {
             d.pnp = text(w, &["PNPDeviceID"]);
+            d.removable = w.get("Capabilities").and_then(|c| c.as_array()).is_some_and(|c| c.iter().any(|x| x.as_i64() == Some(7)));
         }
         out.push(d);
     }
@@ -977,6 +992,9 @@ pub fn scan(rep: &Reporter) -> DiskScan {
                 };
                 filled.push(p);
                 let d = &mut disks[p];
+                if only_the_reader(d, &v) {
+                    continue;
+                }
                 // smartctl's counters replace Windows' rougher ones; a verdict alone (some USB
                 // bridges pass only that) keeps what Windows counted
                 if has_counters(&v) {
@@ -1066,6 +1084,9 @@ pub fn scan(rep: &Reporter) -> DiskScan {
         if d.source == "Windows" && d.health == "good" && d.life_left.is_none() {
             d.notes.push(tr!("这是 Windows 的基本判断；寿命、写入量、错误记录需要管理员权限 + smartmontools 才能读到"));
         }
+        if d.health == "none" {
+            d.notes.push(tr!("U 盘和存储卡不提供健康数据，看不出好坏；重要的文件请另外存一份"));
+        }
         if d.health == "unknown" {
             d.notes.push(if d.usb {
                 tr!("U盘和部分移动硬盘盒不支持 SMART，读不到寿命信息")
@@ -1095,7 +1116,7 @@ pub fn scan(rep: &Reporter) -> DiskScan {
     disks.sort_by_key(|d| (d.index < 0, d.index));
     // NVMe drives come complete from Windows' own driver: with only those (13900KS: one Netac NVMe
     // drive), neither smartmontools nor admin rights would add anything to the page
-    let all_read = !disks.is_empty() && disks.iter().all(|d| d.source != "Windows");
+    let all_read = !disks.is_empty() && disks.iter().all(|d| d.source != "Windows" || d.health == "none");
     out.note = if all_read {
         String::new()
     } else if exe.is_none() {
@@ -1135,6 +1156,42 @@ pub fn install_smartctl(rep: &Reporter) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    /// A stick or a card has no health data: neither the reader's "passed" at 0 °C nor Windows'
+    /// "Healthy" makes it healthy. What does say something still counts.
+    #[test]
+    fn a_card_reader_knows_nothing_of_its_card() {
+        // smartctl 7.5 -x -d scsi, Anker USB-C hub (Norelsys NS1081) with a 512 GB microSD card
+        let ns1081: Value = serde_json::from_str(
+            r#"{"scsi_vendor":"NORELSYS","scsi_product":"1081CS0","user_capacity":{"blocks":977240064,"bytes":500346912768},
+                "smart_support":{"available":true,"enabled":true},"smart_status":{"passed":true},"temperature":{"current":0,"drive_trip":0}}"#,
+        )
+        .unwrap();
+        let card = || Disk { index: 1, usb: true, removable: true, bus: "USB".into(), health: "good".into(), source: "Windows".into(), ..Default::default() };
+        assert!(has_smart(&ns1081) && only_the_reader(&card(), &ns1081));
+        let mut d = card();
+        verdict(&mut d);
+        assert_eq!(d.health, "none");
+        // the same answer from an enclosure with a fixed drive: Windows' verdict stays, 0 °C isn't a reading
+        let mut d = Disk { removable: false, ..card() };
+        assert!(!only_the_reader(&d, &ns1081));
+        apply_smart(&mut d, &ns1081);
+        verdict(&mut d);
+        assert_eq!((d.health.as_str(), d.temp), ("good", None));
+        // a stick with an SSD inside that gives its counters, a verdict of "failing", and Windows' warning
+        let full: Value = serde_json::json!({ "smart_status": { "passed": true }, "temperature": { "current": 34 }, "ata_smart_attributes": { "table": [{ "id": 5, "name": "Reallocated_Sector_Ct", "value": 100, "raw": { "value": 0 } }] } });
+        let failing: Value = serde_json::json!({ "smart_status": { "passed": false } });
+        for (v, health) in [(&full, "good"), (&failing, "bad")] {
+            let mut d = card();
+            assert!(!only_the_reader(&d, v));
+            apply_smart(&mut d, v);
+            verdict(&mut d);
+            assert_eq!(d.health, health);
+        }
+        let mut d = Disk { health: "warn".into(), ..card() };
+        verdict(&mut d);
+        assert_eq!(d.health, "warn");
+    }
+
     /// A smartctl verdict without counters keeps Windows' read errors; counters replace them; the
     /// drive's own firmware wins over Windows' copy, and a critical warning is listed once.
     /// Only a smartctl that passes the check is taken from PATH, and never one in a relative folder.

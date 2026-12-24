@@ -115,3 +115,6 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   the card then says the software scan watches it), SN550 and Ultra 3D → Dashboard 5.3.2.4;
   the NVMe controller's PCIe link from `pcie.rs`; the live monitor's drive temperature (`disk::drive_temp`) is Windows' storage temperature property, else an NVMe drive's composite temperature from its health log: the 9800X3D's ZHITAI TiPro9000 (ZTA31001) gives the property no reading, so until 2026-12-21 the monitor showed no temperature for that boot drive while Windows and smartctl read 42–43 °C).
 - A smartctl reading of an NVMe drive with only the verdict is filled from the drive's own health log, and an empty log no longer clears Windows' error count.
+- USB sticks and memory cards have no health data (`Disk.removable`: Win32_DiskDrive.Capabilities contains 7), so their health is `none` (没有健康数据): not a healthy drive in the overview, and nothing to look at either.
+  Windows calls every one of them Healthy, and a card reader answers smartctl with "passed" and 0 °C whatever is in it (`only_the_reader`): with two microSD cards in an Anker USB-C hub (Norelsys NS1081) the overview of the 13900KS said 3 healthy drives (2026-12-24).
+  Counters, a verdict of failing or a warning from Windows still count.

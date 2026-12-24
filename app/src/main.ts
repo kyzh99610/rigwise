@@ -2586,8 +2586,8 @@ function noteSettledFails() {
 const failCount = () => S.wuHist?.failing.filter((f) => !f.store_app && !f.restart_pending && !staleDriverFail(f)).length ?? 0;
 const diskBad = () => S.disks?.disks.filter((d) => d.health === "bad").length ?? 0;
 const diskWarn = () => S.disks?.disks.filter((d) => d.health === "warn").length ?? 0;
-/** drives whose health couldn't be read at all */
-const diskUnknown = () => S.disks?.disks.filter((d) => !["good", "warn", "bad"].includes(d.health)).length ?? 0;
+/** drives whose health couldn't be read at all; a USB stick or a memory card has none to read ("none") */
+const diskUnknown = () => S.disks?.disks.filter((d) => !["good", "warn", "bad", "none"].includes(d.health)).length ?? 0;
 /** Windows' list of disks couldn't be read: every PC has one, so no list is a failed scan */
 const diskNone = () => !!S.disks && (!S.disks.disks.length || !!S.disks.error);
 const wuPartial = () => (drvSoon().length ? sentences([t("Windows 更新这次只查成了一部分，可能还有没列出来的。"), ...drvSoon()]) : t("Windows 更新这次只查成了一部分，可能还有没列出来的。过一会儿再重新检查一次。"));
@@ -3959,7 +3959,7 @@ function pageDisks() {
         <div class="health ${esc(d.health)}">${esc(d.health_text)}</div></div>
       ${d.problems.length ? `<ul class="problems">${d.problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : ""}
       ${d.link_note ? `<div class="note info">${esc(d.link_note)}</div>` : ""}
-      <div class="metrics">
+      ${d.health === "none" ? "" : `<div class="metrics">
         ${metric(t("寿命剩余"), life != null ? `${life}%` : "—", life != null ? barHtml(life) : "")}
         ${metric(t("温度"), d.temp != null ? `${d.temp} °C` : "—")}
         ${metric(t("通电时间"), hours != null ? esc(t("{n} 小时", { n: count(hours) })) : "—", hours != null ? `<div class="meta">${esc(t("约 {n} 天", { n: Math.round(hours / 24) }))}</div>` : "")}
@@ -3967,7 +3967,7 @@ function pageDisks() {
         ${metric(t("已读取"), d.read != null ? fmtSize(d.read) : "—")}
         ${metric(t("通电次数"), d.power_cycles != null ? String(d.power_cycles) : "—", d.unsafe_shutdowns ? `<div class="meta" title="${esc(d.usb ? t("移动硬盘多是没“安全弹出”就拔掉") : t("内置硬盘多是死机后强制关机、突然断电或重启"))}">${esc(t("异常断电 {n} 次", { n: d.unsafe_shutdowns }))}</div>` : "")}
         ${metric(t("固件版本"), d.firmware ? esc(d.firmware) : "—")}
-      </div>
+      </div>`}
       ${d.notes.length ? `<div class="meta">${d.notes.map(esc).join(" · ")}</div>` : ""}
       ${d.tool ? `<div class="tool-line"><span class="grow">${esc(d.tool.note)}</span>${d.tool.url ? `<button class="btn sm" data-act="url" data-url="${esc(d.tool.url)}">${esc(d.tool.label)}</button>` : ""}</div>` : ""}
       ${d.tool?.app ? guideAppHtml(d.tool.app, "disk") : ""}
