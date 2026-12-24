@@ -932,6 +932,27 @@ fn entry_old_enough(p: &Path, min_age: Duration, dir: bool) -> bool {
     }
 }
 
+/// A folder in a temp directory whose program still works in it, by its times: it holds files itself, so
+/// it belongs to one program, and something in it (or further down) changed within `min_age`. Its older
+/// files are part of that work, so it is cleaned as a whole or not at all. A folder that only holds
+/// folders is looked at folder by folder. Before 0.8.30 each file went by its own time: on the 13900KS
+/// (2026-12-23) 1.1 GB of the 1.15 GB ticked by default were the working files of Claude sessions that
+/// had been running for days.
+fn in_use_lately(p: &Path, min_age: Duration) -> bool {
+    !min_age.is_zero() && fs::read_dir(p).is_ok_and(|rd| rd.flatten().any(|e| e.file_type().is_ok_and(|t| t.is_file()))) && changed_within(p, min_age)
+}
+
+/// Whether anything under `p` was created or written within `min_age`; also when part of it can't be read.
+fn changed_within(p: &Path, min_age: Duration) -> bool {
+    let Ok(rd) = fs::read_dir(p) else { return true };
+    rd.flatten().any(|e| match e.file_type() {
+        Ok(t) if t.is_symlink() => false,
+        Ok(t) if t.is_dir() => !entry_old_enough(&e.path(), min_age, true) || changed_within(&e.path(), min_age),
+        Ok(_) => !e.metadata().is_ok_and(|m| old_enough(&m, min_age)),
+        Err(_) => true,
+    })
+}
+
 /// Could `p` be deleted right now? Opening it for DELETE with full sharing fails when another
 /// program holds it open without FILE_SHARE_DELETE (a log it is writing) or the permissions forbid
 /// it. A program image that some process has loaded still opens for DELETE, but Windows refuses to
@@ -960,8 +981,8 @@ fn deletable(p: &Path) -> bool {
     }
 }
 
-/// Size of files under `p` that are at least `min_age` old (folders created more recently are
-/// left out entirely, the same way `clear_dir` leaves them alone). Files that can't be deleted
+/// Size of files under `p` that are at least `min_age` old (folders created more recently and those
+/// still in use, `in_use_lately`, are left out entirely, the same way `clear_dir` leaves them alone). Files that can't be deleted
 /// right now are left out too: the clean skips them, and counting them showed the same size
 /// again after every clean (2026-12-16 on the AERO 15: Word's 64 MB of diagnostic logs in %TEMP%,
 /// open while Word runs, came back as "70.2 MB to clean" right after cleaning).
@@ -975,7 +996,7 @@ pub fn dir_size_older(p: &Path, min_age: Duration) -> (u64, u64) {
             continue;
         }
         if ft.is_dir() {
-            if !entry_old_enough(&e.path(), min_age, true) {
+            if !entry_old_enough(&e.path(), min_age, true) || in_use_lately(&e.path(), min_age) {
                 continue;
             }
             let (s, n) = dir_size_older(&e.path(), min_age);
@@ -1071,8 +1092,8 @@ fn clear_in(p: &Path, root: &str, min_age: Duration) -> (u64, u64, u64) {
         }
         if ft.is_dir() {
             // a folder created recently is probably being used right now (e.g. an installer
-            // unpacking itself): leave it and everything in it alone
-            if !entry_old_enough(&path, min_age, true) {
+            // unpacking itself): leave it and everything in it alone, like one whose program is still at it
+            if !entry_old_enough(&path, min_age, true) || in_use_lately(&path, min_age) {
                 continue;
             }
             // it may have been swapped for a link since it was listed: only go into a real folder
@@ -1829,6 +1850,46 @@ mod stream_tests {
         unsafe { std::env::remove_var(WEBVIEW_ENV) };
         assert!(!o.stdout.contains("ku-test-webview"), "{}", o.stdout);
         assert!(!o2.stdout.contains("ku-test-webview"), "{}", o2.stdout);
+    }
+
+    /// A temp folder that its program still writes to keeps its older files too.
+    #[test]
+    fn temp_folder_in_use_stays_whole() {
+        use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+        let root = std::env::temp_dir().join(format!("rigwise-temp-age-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let old = SystemTime::now() - Duration::from_secs(5 * 86400);
+        let backdate = |p: &Path| {
+            // FILE_WRITE_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS (folders)
+            let f = fs::OpenOptions::new().access_mode(0x100).custom_flags(0x0200_0000).open(p).unwrap();
+            f.set_times(fs::FileTimes::new().set_created(old).set_modified(old)).unwrap();
+        };
+        let files = [
+            ("loose.txt", true), ("fresh.txt", false),
+            (r"done\a.dat", true), (r"done\sub\b.dat", true),
+            (r"busy\a.dat", true), (r"busy\sub\deep\now.dat", false),
+            (r"group\gone\a.dat", true), (r"group\busy\a.dat", true), (r"group\busy\now.dat", false),
+        ];
+        for (rel, _) in files {
+            fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+            fs::write(root.join(rel), [1u8; 10]).unwrap();
+        }
+        for (rel, _) in files.iter().filter(|(_, is_old)| *is_old) {
+            backdate(&root.join(rel));
+        }
+        for d in ["done", r"done\sub", "busy", r"busy\sub", r"busy\sub\deep", "group", r"group\gone", r"group\busy"] {
+            backdate(&root.join(d));
+        }
+        let day = Duration::from_secs(86400);
+        // loose.txt, done\a.dat, done\sub\b.dat, group\gone\a.dat
+        assert_eq!(dir_size_older(&root, day), (40, 4));
+        assert_eq!(clear_dir(&root, day), (40, 4, 0));
+        let left: Vec<bool> = files.iter().map(|(rel, _)| root.join(rel).exists()).collect();
+        assert_eq!(left, [false, true, false, false, true, true, false, true, true]);
+        assert!(!root.join("done").exists() && !root.join(r"group\gone").exists());
+        // no age limit: everything goes
+        assert_eq!(clear_dir(&root, Duration::ZERO), (50, 5, 0));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -121,6 +121,9 @@ pub struct AppScan {
     /// (`new_majors`): never offered as updates, shown with 另装.
     pub new_majors: Vec<NewMajor>,
     pub winget_error: String,
+    /// winget couldn't reach its own source. Without a `winget_error` the list comes from its last
+    /// copy, so the newest versions may be missing: never "everything is up to date" (`SOURCE_STALE`).
+    pub offline: bool,
 }
 
 /// An update whose installer ran to the end, from an address without a version number, and left
@@ -983,7 +986,7 @@ fn name_columns(names: &mut Vec<String>, starts: &mut Vec<usize>) {
 /// winget's "Failed when searching source; results will not be included: winget", up to the source's
 /// name, in every language it ships. `winget upgrade` and `winget list` treat a source they can't
 /// read as a warning and end with exit code 0, so nothing else tells "nothing to update" from "never
-/// looked". Not "Failed in attempting to update the source": winget then still uses its last copy.
+/// looked". "Failed in attempting to update the source" is `SOURCE_STALE`.
 const SOURCE_FAILED: &[&str] = &[
     "Failed when searching source; results will not be included:",
     "Fehler beim Durchsuchen der Quelle. Ergebnisse werden nicht einbezogen:",
@@ -998,11 +1001,39 @@ const SOURCE_FAILED: &[&str] = &[
     "원본을 검색하는 동안 실패했습니다. 결과가 포함되지 않습니다.", // i18n-ignore
 ];
 
-/// Whether winget said that it couldn't search its own "winget" source. Spaces and the width of
-/// punctuation don't count: they differ between winget's versions.
+/// winget's "Failed in attempting to update the source: winget", as above. It then answers from its
+/// last copy of the source, again with exit code 0: on 2026-12-23, with the internet connection
+/// dropping out, the update pages of the 9950X and BD790i PCs said that everything was up to date,
+/// and a scan minutes later found HWiNFO 8.70 and RStudio 2026.12.1.
+const SOURCE_STALE: &[&str] = &[
+    "Failed in attempting to update the source:",
+    "Fehler beim Versuch, die Quelle zu aktualisieren:",
+    "Error al intentar actualizar el origen:",
+    "Échec de la tentative de mise à jour de la source :",
+    "Non è stato possibile aggiornare l'origine:",
+    "Falha ao tentar atualizar a origem:",
+    "Не удалось обновить источник:",
+    "尝试更新源失败：",               // i18n-ignore: winget output
+    "嘗試更新來源失敗：",             // i18n-ignore
+    "ソースを更新できませんでした:",   // i18n-ignore
+    "원본을 업데이트하지 못했습니다.", // i18n-ignore
+];
+
+/// Whether winget said that it couldn't search its own "winget" source.
 fn winget_source_failed(out: &str) -> bool {
+    winget_source_says(out, SOURCE_FAILED)
+}
+
+/// Whether winget said that it couldn't bring its own "winget" source up to date.
+fn winget_source_stale(out: &str) -> bool {
+    winget_source_says(out, SOURCE_STALE)
+}
+
+/// Whether winget said one of `texts` about its own "winget" source. Spaces and the width of
+/// punctuation don't count: they differ between winget's versions.
+fn winget_source_says(out: &str, texts: &[&str]) -> bool {
     let plain = |s: &str| -> String { s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect() };
-    let said: Vec<String> = SOURCE_FAILED.iter().map(|s| plain(s)).collect();
+    let said: Vec<String> = texts.iter().map(|s| plain(s)).collect();
     clean_lines(out).iter().any(|l| {
         let l = plain(l);
         said.iter().any(|s| l.split_once(s.as_str()).is_some_and(|(_, source)| source == "winget"))
@@ -1205,15 +1236,32 @@ fn export_ids() -> Vec<String> {
     ids
 }
 
-/// The updates `winget upgrade` lists, and what kept the list from being complete ("" = nothing).
-fn winget_updates(include_unknown: bool) -> Result<(Vec<AppUpdate>, String), String> {
+/// What `winget upgrade` answered.
+#[derive(Default)]
+struct Offers {
+    ups: Vec<AppUpdate>,
+    /// What kept the list from being complete, "" = nothing.
+    error: String,
+    /// winget couldn't reach its own source (`AppScan.offline`).
+    offline: bool,
+}
+
+/// The updates `winget upgrade` lists, from `source` only when one is given.
+fn winget_updates(include_unknown: bool, source: Option<&str>) -> Offers {
+    let failed = |error: String, offline: bool| Offers { ups: Vec::new(), error, offline };
     let mut args = vec!["upgrade"];
     if include_unknown {
         args.push("--include-unknown");
     }
-    let o = winget(&args, WINGET_TIMEOUT)?;
+    if let Some(s) = source {
+        args.extend(["--source", s]);
+    }
+    let o = match winget(&args, WINGET_TIMEOUT) {
+        Ok(o) => o,
+        Err(e) => return failed(e, false),
+    };
     if o.timed_out {
-        return Err(tr!("winget 查询超时（可能网络太慢）"));
+        return failed(tr!("winget 查询超时（可能网络太慢）"), true);
     }
     let (mut ups, tables) = upgrade_rows(&o.stdout);
     let need_export = ups.iter().any(|u| u.id.ends_with('…'));
@@ -1233,19 +1281,50 @@ fn winget_updates(include_unknown: bool) -> Result<(Vec<AppUpdate>, String), Str
     if ups.is_empty() && !o.ok() && !o.stdout.contains("No installed package") && o.code_u32() != Some(UPDATE_NOT_APPLICABLE) {
         log(&format!("winget upgrade exit {:?}: {} {}", o.code, o.stdout, o.stderr));
         let out = if o.stdout.trim().is_empty() { &o.stderr } else { &o.stdout };
-        return Err(tr!("没能查询软件更新：{e}", e = winget_error_text(o.code_u32().unwrap_or(0), out, "")));
+        return failed(tr!("没能查询软件更新：{e}", e = winget_error_text(o.code_u32().unwrap_or(0), out, "")), false);
     }
     // winget printed a table, but not one row of it could be read
     if ups.is_empty() && tables && !need_export {
         log(&format!("winget upgrade: table not understood: {}", o.stdout));
-        return Err(tr!("没能查询软件更新：{e}", e = tr!("看不懂 winget 列出的表格")));
+        return failed(tr!("没能查询软件更新：{e}", e = tr!("看不懂 winget 列出的表格")), false);
     }
     // exit code 0, but its own source was never searched
     if winget_source_failed(&o.stdout) || winget_source_failed(&o.stderr) {
         log(&format!("winget upgrade: source failed: {} {}", o.stdout, o.stderr));
-        return Ok((ups, tr!("没能查询软件更新：{e}", e = tr!("winget 这次打不开它的软件源。检查网络后重新扫描"))));
+        return Offers { ups, error: tr!("没能查询软件更新：{e}", e = tr!("winget 这次打不开它的软件源。检查网络后重新扫描")), offline: true };
     }
-    Ok((ups, String::new()))
+    // exit code 0 and a list, but from winget's last copy of the source
+    let offline = winget_source_stale(&o.stdout) || winget_source_stale(&o.stderr);
+    if offline {
+        log("winget upgrade: the source couldn't be updated, the list comes from winget's last copy");
+    }
+    Offers { ups, error: String::new(), offline }
+}
+
+/// `all`, asked without naming a source, together with `own`, asked for the winget source alone.
+/// winget matches a program to one package only, and when that is the Store's entry, which names no
+/// version, it offers nothing: WeChat 4.2.1.11 on the BD790i PC (2026-12-23) was matched to
+/// XPFCKBRNFZQ62G, while `--source winget` offered 4.2.2.8 as Tencent.WeChat.Universal. A row only
+/// `own` has counts when it belongs to an uninstall entry; an app that came from the Store (it has
+/// none) stays the Store's. The Store's answer goes over the network each time, so when only `all`
+/// failed, `own` is the list.
+fn both_sources(all: Offers, own: Offers, installed: &[InstalledApp]) -> Offers {
+    if !own.error.is_empty() {
+        return all;
+    }
+    if !all.error.is_empty() {
+        log(&format!("winget upgrade failed ({}), the winget source alone answered", all.error));
+        return own;
+    }
+    let mut both = Offers { offline: all.offline || own.offline, ..all };
+    for u in own.ups {
+        if both.ups.iter().any(|x| x.id.eq_ignore_ascii_case(&u.id)) || match_arp(&u, installed).is_none() {
+            continue;
+        }
+        log(&format!("{} {} → {}: only the winget source offers it", u.id, u.installed, u.available));
+        both.ups.push(u);
+    }
+    both
 }
 
 /// The rows of `winget upgrade`'s tables, and whether it printed a table at all.
@@ -1938,8 +2017,9 @@ pub fn scan(settings: &Settings) -> AppScan {
     let mut installed = installed_apps();
     // which programs winget has no package for, and a lookup by name for those it couldn't
     // match (`resolve_unmatched`), beside the upgrade query
-    let (upgrades, side) = std::thread::scope(|s| {
+    let (all, own, side) = std::thread::scope(|s| {
         let inst = &mut installed;
+        let own = s.spawn(|| winget_updates(settings.include_unknown, Some("winget")));
         let side = s.spawn(move || {
             let rows = winget_list(None)?;
             let marked = mark_unmatched(inst, &rows);
@@ -1947,12 +2027,10 @@ pub fn scan(settings: &Settings) -> AppScan {
             let (extra, complete) = resolve_unmatched(inst);
             Some((marked, extra, complete, new_majors(inst, &rows)))
         });
-        (winget_updates(settings.include_unknown), side.join().ok().flatten())
+        (winget_updates(settings.include_unknown, None), own.join(), side.join().ok().flatten())
     });
-    let (mut updates, winget_error) = match upgrades {
-        Ok(r) => r,
-        Err(e) => (vec![], e),
-    };
+    let own = own.unwrap_or_else(|_| Offers { error: "panicked".into(), ..Default::default() });
+    let Offers { ups: mut updates, error: winget_error, offline } = both_sources(all, own, &installed);
     let mut majors = Vec::new();
     let mut complete = false;
     if let Some((marked, extra, all, m)) = side {
@@ -2047,7 +2125,7 @@ pub fn scan(settings: &Settings) -> AppScan {
         });
     }
     log(&tr!("软件扫描：已安装 {installed} 个，可更新 {n} 个", installed = installed.len(), n = updates.len()));
-    AppScan { installed, updates, staged, relaunch, unchanged, new_majors: majors, winget_error }
+    AppScan { installed, updates, staged, relaunch, unchanged, new_majors: majors, winget_error, offline }
 }
 
 /// Whether an installer address carries the version or its first parts: Audacity's
@@ -3276,7 +3354,10 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
             let (hours, from_catalog) = trust::release_age_hours(&u.id, &u.available);
             let days = s.release_wait_days();
             if let Some(left) = trust::days_left(hours, days) {
-                res.message = if hours < 48 {
+                // first seen here just now isn't "out for 0 hours"
+                res.message = if !from_catalog {
+                    tr!("先不装：没查到这个版本是什么时候发布的，就从这台电脑第一次看到它算起，按设置要满 {days} 天（还差约 {left} 天）", days, left)
+                } else if hours < 48 {
                     tr!("先不装：这个版本才发布 {hours} 小时，按设置要满 {days} 天（还差约 {left} 天）", hours, days, left)
                 } else {
                     tr!("先不装：这个版本才发布 {age} 天，按设置要满 {days} 天（还差约 {left} 天）", age = hours / 24, days, left)
@@ -3284,7 +3365,7 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
                 res.checks.push(if from_catalog {
                     tr!("ℹ 发布时间按它进入微软 winget 官方清单的时间算")
                 } else {
-                    tr!("ℹ 查不到它进入官方清单的时间，按这台电脑第一次发现它的时间算")
+                    tr!("ℹ 网络好了再更新一次，会重新去查它的发布时间")
                 });
                 res.checks.push(tr!("ℹ 官方网站被黑、安装包被人下毒的事，一般几小时到几天内就会被发现并撤下。等几天再装，能避开这段最危险的时间。不想等可以点“现在就装”"));
                 res.action = Some(ItemAction { kind: "wait".into(), value: u.available.clone(), same_kind: String::new() });
@@ -4157,10 +4238,12 @@ fn fetch_checked(id: &str, version: Option<&str>, scope: &str, signers: &[String
     // the waiting time, as for updates (trust.rs); like updates, not for Microsoft Store packages,
     // which the Store reviews and which have no winget-pkgs history to date them by
     if source == "winget" && s.release_wait_days() > 0 && !inst.version.is_empty() && !approved {
-        let (hours, _) = trust::release_age_hours(id, &inst.version);
+        let (hours, from_catalog) = trust::release_age_hours(id, &inst.version);
         let days = s.release_wait_days();
         if let Some(left) = trust::days_left(hours, days) {
-            return Err(if hours < 48 {
+            return Err(if !from_catalog {
+                tr!("先不装：没查到最新版 {v} 是什么时候发布的，就从这台电脑第一次看到它算起，按设置要满 {days} 天（还差约 {left} 天）。过几天再来装", v = inst.version, days, left)
+            } else if hours < 48 {
                 tr!("先不装：最新版 {v} 才发布 {hours} 小时，按设置要满 {days} 天（还差约 {left} 天）。过几天再来装", v = inst.version, hours, days, left)
             } else {
                 tr!("先不装：最新版 {v} 才发布 {age} 天，按设置要满 {days} 天（还差约 {left} 天）。过几天再来装", v = inst.version, age = hours / 24, days, left)
@@ -4815,7 +4898,7 @@ mod tests {
         for a in installed.iter().filter(|a| a.gone) {
             println!("leftover entry: {} {} ({}) -> {}", a.name, a.version, a.key_name, a.location);
         }
-        let (ups, _) = winget_updates(false).expect("winget");
+        let ups = winget_updates(false, None).ups;
         let msix = msix_packages();
         for u in &ups {
             if let Some(v) = staged_newer(u, &msix, msix_display_name) {
@@ -5268,6 +5351,11 @@ mod tests {
         assert!(!winget_source_failed("Failed when searching source; results will not be included: msstore\r\n"));
         // the source's last copy was used
         assert!(!winget_source_failed("Failed in attempting to update the source: winget\r\n"));
+        // the last copy of the source: a list, but not the newest versions
+        for l in super::SOURCE_STALE {
+            assert!(super::winget_source_stale(&format!("   - \r{l} winget\r\nName Id Version Available\r\n")), "{l}");
+            assert!(!super::winget_source_stale(&format!("{l} msstore\r\n")) && !winget_source_failed(&format!("{l} winget\r\n")), "{l}");
+        }
         assert!(!winget_source_failed("Git Git.Git 2.56.0 2.56.1.2 winget\r\n"));
     }
 

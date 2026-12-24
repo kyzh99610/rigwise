@@ -24,7 +24,7 @@ type UnchangedApp = { id: string; name: string; available: string; installed: st
 type NewMajor = { id: string; family: string; name: string; version: string; series: string; old_series: string; old_name: string; old_version: string; scope: string; x86: boolean; key_name: string };
 // relaunch: browsers whose new version is installed but runs only once they are opened again
 type RelaunchApp = { id: string; name: string; running: string; staged: string; open: boolean };
-type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; relaunch?: RelaunchApp[]; unchanged?: UnchangedApp[]; new_majors?: NewMajor[]; winget_error: string };
+type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; relaunch?: RelaunchApp[]; unchanged?: UnchangedApp[]; new_majors?: NewMajor[]; winget_error: string; offline?: boolean };
 // action: held back until the user decides (backend trust.rs): "signer" = the publisher changed (value: installer SHA-256),
 // "wait" = newer than the waiting time (value: version)
 type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait" | "replace"; value: string; same_kind?: string }; blockers?: Blocker[]; opened?: Blocker[]; cancelled?: boolean };
@@ -56,7 +56,7 @@ type CatalogDriver = {
 type CatLag = { instance: string; name: string; current: string; provider: string; version: string; date: string };
 /** The newest BIOS package the catalog has for this PC's system firmware (laptops and brand PCs; desktop boards are rarely there). */
 type FirmwareOffer = { guid: string; title: string; provider: string; model: string; version: string; date: string; size_text: string; state: "newer" | "likely" | "current"; why: string; versions: number };
-type CatalogScan = { drivers: CatalogDriver[]; devices: number; failed: number; error: string; lagging: CatLag[]; throttled: boolean; firmware: FirmwareOffer | null };
+type CatalogScan = { drivers: CatalogDriver[]; devices: number; failed: number; error: string; lagging: CatLag[]; throttled: boolean; offline?: boolean; firmware: FirmwareOffer | null };
 /** A published fix the processor needs from the BIOS (bios.rs) and whether this BIOS has it. */
 type BiosFix = { id: string; name: string; cve: string; severity: string; fixed_in: { what: string; date: string }[]; state: "fixed" | "missing" | "unknown"; why: string; url: string };
 type BiosFirmware = {
@@ -197,6 +197,8 @@ const S = {
   page: "home" as Page,
   sys: null as SysInfo | null,
   settings: null as Settings | null,
+  /** as last read from the file or written to it: tells what was changed in this window */
+  settingsFile: null as Settings | null,
   busy: null as string | null,
   job: null as Job | null,
   rebootPending: false,
@@ -222,6 +224,7 @@ const S = {
   cat: null as CatalogScan | null, catLoading: false, catMsg: "", catSel: new Set<string>(),
   // the catalog said "too many requests": scan again by itself later (what it answered is cached)
   catRetry: { n: 0, at: 0, timer: 0 },
+  appsRetry: { n: 0, at: 0, timer: 0 },
   // driver scans finished so far, and a catalog lookup asked for while one ran: a catalog answer
   // made against an older scan's Windows Update offers is dropped and asked again
   drvGen: 0, catAgain: false,
@@ -832,17 +835,23 @@ async function callWithRestore<T extends { confirm: string | null }>(
 // ------------------------------------------------------------------ scans
 /** `after`: something was just installed or removed, so an answer from a scan already under way is
  *  older than that: it is dropped and the PC scanned again. */
-async function scanApps(after = false) {
+async function scanApps(after = false, auto = false) {
   // one scan at a time: an older answer must not overwrite a newer one
   if (S.appsLoading) { S.appsAgain ||= after; return; }
+  window.clearTimeout(S.appsRetry.timer);
+  S.appsRetry.at = 0;
+  if (!auto) S.appsRetry.n = 0;
   S.appsLoading = true;
   S.appsErr = "";
   render();
   try {
     const apps = await invoke<AppScan>("scan_apps");
     if (S.appsAgain) return;
+    // a scan this window started by itself leaves the boxes the user unticked alone
+    const off = new Set(auto ? (S.apps?.updates ?? []).filter((u) => !S.appSel.has(u.id)).map((u) => u.id) : []);
     S.apps = apps;
-    S.appSel = new Set(S.apps.updates.filter((u) => !u.ignored).map((u) => u.id));
+    S.appSel = new Set(S.apps.updates.filter((u) => !u.ignored && !off.has(u.id)).map((u) => u.id));
+    if (appsUnsure()) retryLater(S.appsRetry, () => void scanApps(false, true));
   } catch (e) {
     S.appsErr = errText(e);
   } finally {
@@ -1001,6 +1010,24 @@ function rescanIfStale() {
  *  minutes (13900KS, 2026-12-16: still refused after 3 minutes, answered everything 6 minutes later). */
 const CAT_RETRY_MIN = [4, 8, 16];
 
+/** Scan again by itself later, also after the connection failed. Not while something is being installed:
+ *  that changes the list (installed updates leave it). */
+function retryLater(r: { n: number; at: number; timer: number }, scan: () => void) {
+  const wait = CAT_RETRY_MIN[r.n];
+  if (!wait) return;
+  const again = () => {
+    if (S.busy) {
+      r.at = Date.now() + 60000;
+      r.timer = window.setTimeout(again, 60000);
+      return;
+    }
+    r.n++;
+    scan();
+  };
+  r.at = Date.now() + wait * 60000;
+  r.timer = window.setTimeout(again, wait * 60000);
+}
+
 /** Microsoft Update Catalog lookup, after the driver scan (its Windows Update offers are not listed twice).
  *  `auto`: a scan this window started by itself after the catalog refused requests.
  *  A lookup made against an older driver scan's offers is dropped and asked again (0.8.18 review:
@@ -1037,21 +1064,7 @@ async function scanCatalog(auto = false) {
   S.cat = cat;
   // switching to a driver already on the PC is never ticked by default: the older one may have been rolled back on purpose
   S.catSel = new Set(cat.drivers.filter((x) => (listed.has(x.guid) ? picked.has(x.guid) : x.kind !== "store")).map((x) => x.guid));
-  const wait = CAT_RETRY_MIN[S.catRetry.n];
-  if (S.cat?.throttled && wait) {
-    S.catRetry.at = Date.now() + wait * 60000;
-    const again = () => {
-      // not while something is being installed: that changes S.cat (installed drivers leave the list)
-      if (S.busy) {
-        S.catRetry.at = Date.now() + 60000;
-        S.catRetry.timer = window.setTimeout(again, 60000);
-        return;
-      }
-      S.catRetry.n++;
-      void scanCatalog(true);
-    };
-    S.catRetry.timer = window.setTimeout(again, wait * 60000);
-  }
+  if (cat.throttled || cat.offline) retryLater(S.catRetry, () => void scanCatalog(true));
   render();
 }
 
@@ -2290,10 +2303,21 @@ const STEP_LABEL: Record<string, string> = {
   policy: tk("清除更新策略"), recovery: tk("重装当前 Windows（保留文件）"), drivers: tk("去更新驱动"), antivirus: tk("关于杀毒软件"), proxy: tk("改回直连"), open_wu: tk("打开 Windows 更新"),
 };
 
+function gotSettings(s: Settings) {
+  S.settings = s;
+  S.settingsFile = structuredClone(s);
+}
+
+/** Saves what was changed in this window. Another copy of RigWise (a development build beside the installed
+ *  one) may have changed other settings since this window read them: writing them all took those back. */
 async function saveSettings() {
   if (!S.settings) return;
   try {
-    await invoke("save_settings", { settings: S.settings });
+    const file = await invoke<Settings>("get_settings");
+    const [now, mine, before] = [file, S.settings, S.settingsFile ?? {}] as unknown as Record<string, unknown>[];
+    for (const k of Object.keys(mine)) if (JSON.stringify(mine[k]) !== JSON.stringify(before[k])) now[k] = mine[k];
+    await invoke("save_settings", { settings: file });
+    gotSettings(file);
     toast(t("设置已保存"), "ok");
   } catch (e) {
     toast(errText(e), "bad");
@@ -2302,7 +2326,7 @@ async function saveSettings() {
 
 async function setIgnored(id: string, ignored: boolean) {
   try {
-    S.settings = await invoke<Settings>("set_app_ignored", { id, ignored });
+    gotSettings(await invoke<Settings>("set_app_ignored", { id, ignored }));
     if (S.apps) for (const u of S.apps.updates) if (u.id === id) u.ignored = ignored;
     if (ignored) S.appSel.delete(id);
     render();
@@ -2382,6 +2406,8 @@ const drvCount = () => (S.drv ? S.drv.wu_drivers.filter((x) => wuCounts(x) && !i
 const biosNew = () => !!S.drv && (!!S.drv.bios?.update_available || S.drv.wu_drivers.some((x) => isFirmware(x) && !x.older));
 const wuCount = () => S.drv?.system_updates.length ?? 0;
 /** The catalog lookup was refused (throttled) or failed: "no driver to offer" is then not known. */
+/** winget didn't answer, or only from the copy of its list it had saved: "all up to date" isn't known then. */
+const appsUnsure = () => !!S.apps && (!!S.apps.winget_error || !!S.apps.offline);
 const catIncomplete = () => !!S.cat && !S.catLoading && (S.cat.failed > 0 || !!S.cat.error);
 /** A driver that failed to install and that Windows Update no longer offers (the device got a newer
  *  driver, or Windows picked a better match): nothing is left to fix. Known once the driver scan is in. */
@@ -2649,7 +2675,7 @@ function summarySentence() {
   if (S.rebootPending) todo.push(t("有更新或修复等着重启电脑"));
   // Defender's list of open threats can be read by administrators only, so then it should have been read
   const safeUnread = S.safeErr || S.safe?.verdict === "unknown" || (S.safe?.admin && S.safe.verdict !== "other" && !S.safe.open_threats);
-  const failed = [safeUnread && t("安全体检"), (S.appsErr || (S.apps?.winget_error && !appCount())) && t("软件更新"), S.drvErr && t("驱动和系统更新"), S.wuErr && t("Windows 更新记录"), (S.disksErr || diskNone()) && t("硬盘健康"), S.junkErr && t("垃圾清理"), S.regErr && t("注册表"), S.stErr && t("开机启动"), H.hwErr && t("硬件检查"), H.hw?.os?.hw_errors?.error && t("硬件错误记录")].filter(Boolean);
+  const failed = [safeUnread && t("安全体检"), (S.appsErr || (appsUnsure() && !appCount())) && t("软件更新"), S.drvErr && t("驱动和系统更新"), S.wuErr && t("Windows 更新记录"), (S.disksErr || diskNone()) && t("硬盘健康"), S.junkErr && t("垃圾清理"), S.regErr && t("注册表"), S.stErr && t("开机启动"), H.hwErr && t("硬件检查"), H.hw?.os?.hw_errors?.error && t("硬件错误记录")].filter(Boolean);
   const gaps: string[] = [];
   if (drvMissing().length) gaps.push(t("{list}这次没查成。", { list: drvMissing().join(t("、")) }));
   if (failed.length) gaps.push(t("{list}没扫描成功。", { list: failed.join(t("、")) }));
@@ -2715,7 +2741,7 @@ function pageHome() {
     : t("驱动都是最新");
   // winget answered with an error and found nothing: "all up to date" would be a guess (winget
   // 1.29.290 refused --output-locale on a 7945HX PC, and the card said so while 29 updates waited)
-  const appsFailed = !!S.apps?.winget_error && appCount() === 0;
+  const appsFailed = appsUnsure() && appCount() === 0;
   const wuLabel = !S.drv ? notScanned
     : S.drv.wu_error ? t("这次没查成，点进去重试")
     : failCount() ? t("个可装，{n} 个失败待修", { n: failCount() })
@@ -2774,7 +2800,10 @@ function pageApps() {
   const busy = !!S.busy;
   let h = `${head(t("软件更新"), t("检查电脑上的软件有没有官方新版，安全检查都通过了才安装。"), t("新版本来自 winget（微软维护的官方软件源）。安装包必须和官方清单的 SHA-256 完全一致才会安装，并会检查数字签名、用 Defender 扫描，装完确认版本后自动删除安装包。"))}`;
   if (S.appsErr) h += errNote(S.appsErr, "scan-apps");
-  if (a?.winget_error) h += `<div class="note warn">${esc(a.winget_error)}</div>`;
+  if (a && appsUnsure()) {
+    const why = a.winget_error || t("这次没连上 winget 的软件源，下面是按它上次存下来的清单查的，刚出的新版本可能还看不到。");
+    h += `<div class="note warn">${esc(sentences([why, ...(S.appsRetry.at > Date.now() ? [t("{time} 左右会自动再查一次，不用你操作。", { time: hhmm(S.appsRetry.at) })] : [])]))}</div>`;
+  }
   if (S.appResults.length)
     h += `<h2>${esc(t("本次更新结果"))}</h2><p class="muted">${esc(resultSummary(S.appResults))}</p>
       <div class="tbl"><table>${[...S.appResults].sort((a, b) => resultOrder(a) - resultOrder(b)).map((r) => resultHtml(r, S.appStatus[r.id])).join("")}</table></div>
@@ -2789,7 +2818,7 @@ function pageApps() {
     <button class="btn" data-act="scan-apps" ${S.appsLoading || busy ? "disabled" : ""}>${S.appsLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button>
     <button class="btn primary" data-act="update-apps" ${!sel || busy ? "disabled" : ""}>${esc(t("更新选中的 ({n})", { n: sel }))}</button></div>`;
   // a lookup that failed found nothing either: the note above says so, and no ✔ goes under it
-  if (!ups.length) h += a.winget_error ? "" : `<div class="panel empty">${esc(t("✔ 所有能从官方源更新的软件都已经是最新版"))}</div>`;
+  if (!ups.length) h += appsUnsure() ? "" : `<div class="panel empty">${esc(t("✔ 所有能从官方源更新的软件都已经是最新版"))}</div>`;
   else
     h += `<div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("软件"))}</th><th>${esc(t("当前版本"))}</th><th>${esc(t("最新版本"))}</th><th style="width:250px">${esc(t("状态"))}</th><th style="width:70px"></th></tr>
     ${ups
@@ -3142,7 +3171,7 @@ function guideAppHtml(a: GuideApp, from: "guide" | "disk" = "guide"): string {
       <button class="btn sm" data-act="guide-install" data-id="${esc(ids[0])}" data-name="${esc(a.name)}" data-from="${from}" data-src="${src}" ${S.busy ? "disabled" : ""}>${esc(t("安装"))}</button></div>`;
   }
   if (a.version && !ids.length) return `<div class="meta">${esc(t("{app} 只能由它自己更新：winget 里没有能对上已装版本的安装包，机灵没法替它更新。", { app: a.name }))}</div>`;
-  if (a.version && S.apps && !S.apps.winget_error) return `<div class="meta">${esc(t("机灵的“软件更新”也会检查 {app} 的新版本，现在没有更新的。", { app: a.name }))}</div>`;
+  if (a.version && S.apps && !appsUnsure()) return `<div class="meta">${esc(t("机灵的“软件更新”也会检查 {app} 的新版本，现在没有更新的。", { app: a.name }))}</div>`;
   return "";
 }
 
@@ -3258,9 +3287,13 @@ function catalogHtml(busy: boolean): string {
   if (S.catLoading) return h + loadingBlock(S.catMsg || t("正在微软官方驱动目录里按硬件 ID 查找…"));
   const c = S.cat;
   if (!c) return h;
-  if (c.error) return h + `<div class="note warn">${esc(c.error)}</div>`;
-  if (c.failed && S.catRetry.at > Date.now())
-    h += `<div class="note info">${esc(t("微软目录暂时限制了查询次数，还有 {n} 次没查成。{time} 左右会自动接着查，已经查到的不会重查，不用你操作。", { n: c.failed, time: hhmm(S.catRetry.at) }))}</div>`;
+  const soon = S.catRetry.at > Date.now() ? hhmm(S.catRetry.at) : "";
+  if (c.error) return h + `<div class="note warn">${esc(sentences([c.error, ...(soon ? [t("{time} 左右会自动再查一次，不用你操作。", { time: soon })] : [])]))}</div>`;
+  // refused by the catalog, or lost on the way: they need different patience
+  const lost = c.offline && !c.throttled;
+  if (c.failed && soon)
+    h += `<div class="note info">${esc(lost ? t("还有 {n} 次没连上微软目录，多半是网络不稳定。{time} 左右会自动接着查，已经查到的不会重查，不用你操作。", { n: c.failed, time: soon }) : t("微软目录暂时限制了查询次数，还有 {n} 次没查成。{time} 左右会自动接着查，已经查到的不会重查，不用你操作。", { n: c.failed, time: soon }))}</div>`;
+  else if (c.failed && lost) h += `<div class="note warn">${esc(t("有 {n} 次没连上微软目录，多半是网络不稳定，结果可能不全。过几分钟点“重新扫描”再查一次。", { n: c.failed }))}</div>`;
   else if (c.failed) h += `<div class="note warn">${esc(t("微软目录这次限制了查询次数，有 {n} 次没查成，结果可能不全。过几分钟点“重新扫描”再查一次。", { n: c.failed }))}</div>`;
   const lag = c.lagging?.length
     ? `<p class="muted small" style="margin-top:10px">${esc(t("芯片厂商有新版、但还没开放给这台电脑的设备（厂商只把它提交给了其他品牌的同款芯片，所以这里不提供安装）："))}</p><ul class="g-steps">${c.lagging
@@ -4821,7 +4854,7 @@ document.addEventListener("click", async (ev) => {
       const ids = (S.reg ?? []).filter((i) => S.regSel.has(i.id)).map((i) => i.id);
       try {
         await invoke("ignore_registry", { ids });
-        S.settings = await invoke<Settings>("get_settings");
+        gotSettings(await invoke<Settings>("get_settings"));
         toast(t("已忽略 {n} 项", { n: ids.length }));
         void scanRegistry();
       } catch (e) { toast(errText(e), "bad"); }
@@ -5314,7 +5347,7 @@ function hideTitle(x: Tip) {
 
 async function setTipHidden(key: string, hidden: boolean) {
   try {
-    S.settings = await invoke<Settings>("set_tip_ignored", { key, ignored: hidden });
+    gotSettings(await invoke<Settings>("set_tip_ignored", { key, ignored: hidden }));
     if (hidden) toast(t("已隐藏这条建议。可以在“硬件信息”页的建议列表最下面恢复显示。"), "ok");
     render();
   } catch (e) {
@@ -6582,7 +6615,7 @@ function goPage(p: Page) {
     }
   }, 1000);
   try { appVersion = await getVersion(); renderNav(); } catch { /* shown empty */ }
-  try { S.settings = await invoke<Settings>("get_settings"); } catch { /* defaults stay */ }
+  try { gotSettings(await invoke<Settings>("get_settings")); } catch { /* defaults stay */ }
   try {
     S.update = await invoke<UpdateStatus>("update_status");
     if (S.update.updated_to) toast(t("已更新到机灵 {version}", { version: S.update.updated_to }), "ok");

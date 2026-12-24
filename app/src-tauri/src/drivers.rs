@@ -908,19 +908,34 @@ pub(crate) fn http() -> Result<reqwest::blocking::Client, String> {
 
 /// A failed request in words, down to the cause: reqwest's own text stops at "error sending request
 /// for url (…)" and doesn't say whether the name, the connection or the certificate failed (a look-up
-/// at ASUS on the 13900KS, 2026-12-23). The address is left out: the caller names the site.
+/// at ASUS on the 13900KS, 2026-12-23). The address is left out: the caller names the site. What the
+/// network itself did is said in the user's language (the original goes to the log); a refused
+/// certificate and the like keep their own words.
 pub(crate) fn web_error(e: reqwest::Error) -> String {
+    use std::io::ErrorKind as K;
     let e = e.without_url();
     let mut text = e.to_string();
+    let mut io = None;
     let mut cause = std::error::Error::source(&e);
     while let Some(c) = cause {
+        io = c.downcast_ref::<std::io::Error>().map(|x| x.kind()).or(io);
         let t = c.to_string();
         if !text.contains(&t) {
             text = format!("{text}: {t}");
         }
         cause = c.source();
     }
-    text
+    let network = if text.contains("dns error") {
+        tr!("找不到这个网站的地址（DNS 没有回应），网络可能不稳定")
+    } else if e.is_timeout() || io == Some(K::TimedOut) {
+        tr!("等了很久都没有回应，网络可能不稳定")
+    } else if matches!(io, Some(K::ConnectionRefused | K::ConnectionReset | K::ConnectionAborted | K::HostUnreachable | K::NetworkUnreachable | K::NetworkDown)) {
+        tr!("连接被断开或者被拒绝，网络可能不稳定，也可能被防火墙或代理拦住了")
+    } else {
+        return text;
+    };
+    log(&format!("network error: {text}"));
+    network
 }
 
 /// Like `http`, but every request on a new connection: the Update Catalog's servers refuse "too
@@ -1674,7 +1689,19 @@ mod tests {
         let e = http().unwrap().get(&url).send().unwrap_err();
         let (short, long) = (e.to_string(), web_error(e));
         assert!(short.contains("SAMPLE") && !long.contains("SAMPLE") && !long.contains("127.0.0.1"), "{long}");
-        assert!(long.matches(": ").count() >= 1 && long.starts_with("error sending request"), "{long}");
+        // closed before it answered, or reset, whichever Windows reports
+        let cut = tr!("连接被断开或者被拒绝，网络可能不稳定，也可能被防火墙或代理拦住了");
+        assert!(long == cut || long.matches(": ").count() >= 1 && long.starts_with("error sending request"), "{long}");
+        // nobody listens on this port any more
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        assert_eq!(web_error(http().unwrap().get(format!("http://127.0.0.1:{port}/")).send().unwrap_err()), cut);
+        // a name that can't exist (RFC 2606)
+        let e = web_error(http().unwrap().get("http://rigwise.invalid/").send().unwrap_err());
+        assert_eq!(e, tr!("找不到这个网站的地址（DNS 没有回应），网络可能不稳定"));
+        // connected, but no answer in time
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let e = http().unwrap().get(format!("http://{}/", l.local_addr().unwrap())).timeout(Duration::from_millis(300)).send().unwrap_err();
+        assert_eq!(web_error(e), tr!("等了很久都没有回应，网络可能不稳定"));
     }
 
     /// A maker's site that gave no answer is named, the BIOS list included.

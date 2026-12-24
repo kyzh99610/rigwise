@@ -97,6 +97,8 @@ pub struct CatalogScan {
     /// the catalog refused more requests for now ("Too many search requests"): the window scans
     /// again a few minutes later by itself, and only what is still missing is asked for
     pub throttled: bool,
+    /// lookups the connection lost, not the catalog refused: the window says so and also scans again
+    pub offline: bool,
     /// the newest BIOS package the catalog has for this PC's system firmware: shown on the BIOS
     /// card, never installed from here
     pub firmware: Option<FirmwareOffer>,
@@ -744,6 +746,8 @@ struct Gate {
     /// for the log: refused pages, and lookups that got through on a later try
     refused: AtomicUsize,
     rescued: AtomicUsize,
+    /// lookups that failed on the connection, twice
+    lost: AtomicUsize,
     /// unit tests: no pauses
     #[cfg(test)]
     quick: bool,
@@ -821,6 +825,7 @@ fn get_with(fetch: impl Fn(bool) -> Result<String, String>, complete: fn(&str) -
             Err(e) => {
                 last = e;
                 if k >= 1 {
+                    gate.lost.fetch_add(1, AtOrd::SeqCst);
                     break;
                 }
             }
@@ -1081,6 +1086,7 @@ fn scan_all(wu: &[WuOffer], rep: &Reporter) -> CatalogScan {
     let errors = errors.into_inner().unwrap_or_default();
     out.failed = errors.len();
     out.throttled = gate.stopped();
+    out.offline = gate.lost.load(AtOrd::SeqCst) > 0;
     if !qs.is_empty() && found.is_empty() {
         // throttled: `failed` makes the window say "try again in a few minutes"
         if !gate.stopped() {
@@ -1150,6 +1156,7 @@ fn scan_all(wu: &[WuOffer], rep: &Reporter) -> CatalogScan {
     }
     out.failed += failed_details.load(AtOrd::SeqCst);
     out.throttled = gate.stopped();
+    out.offline = gate.lost.load(AtOrd::SeqCst) > 0;
     let mut picks = picks.into_inner().unwrap_or_default();
     picks.sort_by_key(|(i, _)| *i);
     // the drivers already on this PC, as Windows ranks them, per device (read once, ~40 ms each)

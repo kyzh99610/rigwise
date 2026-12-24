@@ -475,11 +475,30 @@ fn catalog_date(id: &str, version: &str) -> Option<DateTime<Utc>> {
         &[("path", path.as_str()), ("per_page", "100")],
     )
     .ok()?;
-    let r = client
-        .get(url)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .ok()?;
+    // A lost connection is tried again: a single one made HWiNFO 8.70 count as out for 0 hours when it
+    // had been for 26 (a 9800X3D PC, 2026-12-23). Where GitHub gave no answer a few minutes ago, one try
+    // is enough, or every update of a batch would wait for it.
+    static SILENT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let silent = |set: Option<Option<std::time::Instant>>| {
+        let mut g = SILENT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(v) = set {
+            *g = v;
+        }
+        g.is_some_and(|t| t.elapsed() < Duration::from_secs(600))
+    };
+    let mut answer = None;
+    for n in 0..if silent(None) { 1 } else { 3 } {
+        std::thread::sleep(Duration::from_secs(2 * n));
+        match client.get(url.clone()).header("Accept", "application/vnd.github+json").send() {
+            Ok(r) => {
+                answer = Some(r);
+                break;
+            }
+            Err(e) => util::log(&format!("winget-pkgs date for {id} {version}: {}", crate::drivers::web_error(e))),
+        }
+    }
+    silent(Some(answer.is_none().then(std::time::Instant::now)));
+    let r = answer?;
     if !r.status().is_success() {
         util::log(&format!("winget-pkgs date for {id} {version}: HTTP {}", r.status()));
         return None;

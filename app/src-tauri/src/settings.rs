@@ -58,6 +58,9 @@ pub struct Settings {
     /// The user has read, before the first Defender scan of the safety check, that Defender deals
     /// with what it finds by itself (defender.rs). No scan starts without it.
     pub defender_confirmed: bool,
+    /// Settings this version doesn't know, from a newer one that ran on this PC: kept when saving.
+    #[serde(flatten)]
+    pub rest: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for Settings {
@@ -84,6 +87,7 @@ impl Default for Settings {
             language: String::new(),
             ask_admin_on_start: true,
             defender_confirmed: false,
+            rest: Default::default(),
         }
     }
 }
@@ -124,6 +128,19 @@ pub fn save(s: &Settings) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::Settings;
+
+    /// An older version that saves the settings (a development build beside the installed copy) keeps
+    /// what only the newer one knows.
+    #[test]
+    fn unknown_settings_are_kept() {
+        let s: Settings = serde_json::from_str(r#"{"close_to_tray":true,"from_the_future":{"a":[1,2]}}"#).unwrap();
+        assert!(s.close_to_tray && s.background_monitor);
+        let v: serde_json::Value = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(v["from_the_future"]["a"][1], 2);
+        assert_eq!(v["close_to_tray"], true);
+        assert!(v.get("rest").is_none());
+        assert!(serde_json::to_value(Settings::default()).unwrap().get("rest").is_none());
+    }
 
     #[test]
     fn release_wait_switch() {
