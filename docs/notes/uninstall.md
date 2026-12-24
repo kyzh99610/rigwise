@@ -104,6 +104,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   Signed in without such a folder it can be removed but isn't ticked; not signed in it is ticked, and the page says that this is the easiest time.
 - The overview points to the page while the Windows account is less than 30 days old (the profile folder's creation time: Windows' own install date also changes with every feature update), until 不再显示.
 - No Windows setting is changed: no policy, no advertising or telemetry switch, and provisioned copies stay, as on the 商店应用 list.
+- The list on the 13900KS (Windows 11 26300, 2026-12-24, reading only): 12 of its 56 apps, three of them ticked (Bing search, Power Automate, Dev Home, none ever opened), in 1.0 s.
 - Checked in the real window with normal rights (COLORFUL X870E bench, 2026-12-24): News, Solitaire and Feedback Hub, put back for the test, were ticked, Weather and Get Help weren't; the button removed the three in 1.0 s and then the other two in 0.7 s, their data folders were gone, and the account had the same 95 packages as before.
 - Unchecked: OneDrive and Copilot through this button (each went through 卸载软件 there before), OneDrive while signed in or holding the desktop, the elevated app, Windows 10.
 

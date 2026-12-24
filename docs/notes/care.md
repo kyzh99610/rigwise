@@ -119,6 +119,7 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - An NVMe drive's own sensors (`Disk.temps`, health log bytes 200–215, up to eight, 0 K = not there) stand under its temperature on the disk page and in the monitor, with the drive's own numbers.
   The composite temperature stays the one that counts: the drive's overheating warning and its throttling go by it, and where a single sensor sits is up to the maker.
   Sensor 1 of the 9950X bench's T-FORCE TM8FFS002T stands at 73–76 °C near idle while the composite says 54–57 °C and the drive reports no warning (2026-12-24).
+  The 13900KS's NVMe drive reports two: sensor 1 equal to the composite (54 °C), sensor 2 at 44 °C (2026-12-24).
 - A smartctl reading of an NVMe drive with only the verdict is filled from the drive's own health log, and an empty log no longer clears Windows' error count.
 - USB sticks and memory cards have no health data (`Disk.removable`: Win32_DiskDrive.Capabilities contains 7), so their health is `none` (没有健康数据): not a healthy drive in the overview, and nothing to look at either.
   Windows calls every one of them Healthy, and a card reader answers smartctl with "passed" and 0 °C whatever is in it (`only_the_reader`): with two microSD cards in an Anker USB-C hub (Norelsys NS1081) the overview of the 13900KS said 3 healthy drives (2026-12-24).
