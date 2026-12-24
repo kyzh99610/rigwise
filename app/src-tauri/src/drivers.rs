@@ -805,7 +805,8 @@ fn vendor_links(
             "https://www.amd.com/zh-cn/support/download/drivers.html",
         );
         if gfx.is_some() {
-            l.reason = if l.installed {
+            // only a tool that 打开 can start is one to open
+            l.reason = if l.can_open {
                 tr!("检测到 AMD 显卡。机灵按 AMD 官网的驱动页面比对显卡驱动（DIY 主板还有芯片组驱动），有新版时点“安装”：机灵从 AMD 官网下载，核对 AMD 的数字签名并做病毒扫描，然后打开 AMD 的安装程序。也可以打开这个工具检查")
             } else {
                 tr!("检测到 AMD 显卡。机灵按 AMD 官网的驱动页面比对显卡驱动（DIY 主板还有芯片组驱动），有新版时点“安装”：机灵从 AMD 官网下载，核对 AMD 的数字签名并做病毒扫描，然后打开 AMD 的安装程序")
