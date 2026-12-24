@@ -80,9 +80,9 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   Removing them needs administrator rights and changes the PC for every later account, which is another question than "I don't want this app".
 - A standard user who typed an administrator's password runs RigWise as that administrator, whose apps would be the wrong ones: `elevation::desktop_of_another_user` compares the process's user with the desktop shell's, and the page then says to open RigWise without administrator rights.
 - No search for leftovers after a Store app: Windows deletes its data itself, and its registry lives in that data folder.
-- Checked on the COLORFUL X870E bench (Windows 11 26300, debug app, normal rights, 2026-12-24): 32 apps and 63 other packages in 0.14 s, 7 apps without a button.
+- Checked on the COLORFUL X870E bench (Windows 11 26300, debug app, with normal rights and through 以管理员身份重新打开, the same both times, 2026-12-24): 32 apps and 63 other packages in 0.14 s, 7 apps without a button.
   MSN Weather, put back for the test from the copy Windows keeps for new accounts, was gone 0.5 s after the click, its data folder too, and no other package had changed.
-- Unchecked: a removal in the administrator's window, an app that is open, one that brings a service (0x80073D28 asks for administrator rights), a refusal by Windows, a standard user's account and Windows 10.
+- Unchecked: an app that is open, one that brings a service (0x80073D28 asks for administrator rights), a refusal by Windows, a standard user's account and Windows 10.
 
 ## Leftovers: where RigWise looks (leftovers.rs)
 
