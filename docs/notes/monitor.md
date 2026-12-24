@@ -36,7 +36,11 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - `live_sampler_cost` (13900KS, elevated, unoptimised test build, about 600 processes, 2026-12-23): 7.0 ms per background sample (18.8 before) and 15.6 ms with the page open (20.3 before); the whole debug app in the background takes 6.2 ms of CPU a second.
 - On the 7950X3D (elevated, about 340 processes, 2026-12-23) the same test gave 5.5 ms per background sample and 16.4 ms with the page open; the debug app, window hidden, took 6.2 ms of CPU a second against 16.7 ms before the change.
   A window under NVIDIA App's full-screen, click-through overlay counts as visible there, as it should.
-- Not checked with this: laptops, several screens, full-screen exclusive games.
+- On the 5980HX laptop (elevated, unoptimised test build, about 300 processes, 2026-12-23): 3.9–4.7 ms per background sample (0.8.28: 18.8) and 19.5–20.3 ms with the page open (0.8.28: 25.0).
+- The monitor page's window there: hidden or minimized, no clock probe and no ADLX; part of it visible, both; covered, no probe, but ADLX still reads both graphics cards every second, because only `page()` decides that, not `covered`.
+- To do (the lead's decision, 2026-12-23; 0.8.28 does the same, so it is no regression): on a PC with a battery, while the monitor page's window is covered, leave out a graphics card that Windows' GPU Engine counters call idle (reading those counters shouldn't wake it; not checked on a laptop yet).
+  A card in use is still read then: behind a full-screen game its highest temperature is just what the user wants to see afterwards.
+- Not checked with this: several screens, full-screen exclusive games, and whether a laptop's graphics card really goes to sleep (D3) with RigWise in the background (HWiNFO kept the RX 6800M awake).
 - Live monitor: a counter that gave nothing is no reading, not 0 (`push` drops NaN);
   with Windows' performance counters broken (`Snapshot.no_counters`) CPU load and memory come from GetSystemTimes / GlobalMemoryStatusEx and the page says `lodctr /R`;
   the adapter list is read again when the GPU counters' LUIDs change (`adapter_diff`), else a card read 0 % after a driver install.
