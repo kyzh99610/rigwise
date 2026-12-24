@@ -369,6 +369,23 @@ pub(crate) struct KnownDevice {
     pub(crate) present: bool,
     /// the INFs it uses, lower case ("oem16.inf"): its driver's and its extensions'
     pub(crate) infs: Vec<String>,
+    /// the INF of the driver it ran before, lower case: what Device Manager's “Roll Back Driver”
+    /// goes back to; "" when Windows keeps none (`previous_driver_inf`)
+    pub(crate) previous: String,
+}
+
+/// The device property that names the driver a device ran before: an undocumented key of the
+/// install-date set (`DEVPKEY_Device_InstallDate` is pid 100 of it), next to pid 3, which names the
+/// current one. Both hold a driver node: "oem92.inf:f95ead86efa88202:MTKBT_A2_2.NTamd64:26.40.3.69:
+/// USB\VID_0489&PID_E13A&MI_00" (9700X workstation, 2026-12-23: its MediaTek Bluetooth adapter runs
+/// oem105.inf, the same version dated four days later, and pid 4 names oem92.inf).
+const PREVIOUS_DRIVER_NODE: windows::Win32::Foundation::DEVPROPKEY =
+    windows::Win32::Foundation::DEVPROPKEY { fmtid: windows::core::GUID::from_u128(0x83da6326_97a6_4088_9453_a1923f573b29), pid: 4 };
+
+/// The INF a driver node names, lower case ("oem92.inf"); None for anything that isn't one.
+pub(crate) fn previous_driver_inf(node: &str) -> Option<String> {
+    let inf = node.split(':').next()?.trim().to_lowercase();
+    (inf.len() > 4 && inf.ends_with(".inf") && !inf.contains(['\\', '/'])).then_some(inf)
 }
 
 /// Every device Windows has a record of, including the ones not in the PC now: Win32_PnPEntity
@@ -413,7 +430,8 @@ pub(crate) fn known_devices() -> Vec<KnownDevice> {
             let mut infs = vec![text(&d, &pr::DEVPKEY_Device_DriverInfPath).to_lowercase()];
             infs.extend(strings(&d, &pr::DEVPKEY_Device_ExtendedConfigurationIds).iter().filter_map(|c| c.split_once(':')).map(|(inf, _)| inf.trim().to_lowercase()));
             infs.retain(|x| !x.is_empty());
-            out.push(KnownDevice { id: text(&d, &pr::DEVPKEY_Device_InstanceId).to_uppercase(), name, class: text(&d, &pr::DEVPKEY_Device_Class), ids, present, infs });
+            let previous = previous_driver_inf(&text(&d, &PREVIOUS_DRIVER_NODE)).unwrap_or_default();
+            out.push(KnownDevice { id: text(&d, &pr::DEVPKEY_Device_InstanceId).to_uppercase(), name, class: text(&d, &pr::DEVPKEY_Device_Class), ids, present, infs, previous });
         }
         let _ = di::SetupDiDestroyDeviceInfoList(set);
     }

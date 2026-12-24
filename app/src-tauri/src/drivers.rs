@@ -1798,7 +1798,7 @@ mod tests {
     }
 
     fn dev(id: &str, class: &str, ids: &[&str], present: bool) -> system::KnownDevice {
-        system::KnownDevice { id: id.into(), name: format!("{class} device"), class: class.into(), ids: ids.iter().map(|s| s.to_string()).collect(), present, infs: vec![] }
+        system::KnownDevice { id: id.into(), name: format!("{class} device"), class: class.into(), ids: ids.iter().map(|s| s.to_string()).collect(), present, infs: vec![], previous: String::new() }
     }
 
     fn wu_offer(hwid: &str, class: &str, date: &str) -> wu::DriverUpdate {

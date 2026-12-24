@@ -819,6 +819,24 @@ fn python_series(a: &InstalledApp) -> Option<String> {
     (digits(major) && digits(minor)).then(|| format!("{major}.{minor}{suffix}"))
 }
 
+/// The series a Python uninstall entry's name gives, without its bitness ("3.15"), from Python's
+/// own installers ("Python 3.14.11 (64-bit)") and from the Python install manager, whose entries
+/// carry no bitness ("Python 3.15.3", key `pymanager-pythoncore-3.15-64`, DisplayVersion "3.15-64").
+/// Parts such as "Python 3.14.11 Documentation (64-bit)" give none.
+fn python_named_series(a: &InstalledApp) -> Option<String> {
+    if !a.publisher.eq_ignore_ascii_case("Python Software Foundation") {
+        return None;
+    }
+    let rest = a.name.strip_prefix("Python ")?;
+    let (version, bits) = rest.split_once(' ').unwrap_or((rest, ""));
+    if !matches!(bits, "" | "(64-bit)" | "(32-bit)") {
+        return None;
+    }
+    let parts: Vec<&str> = version.split('.').collect();
+    let digits = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit());
+    (parts.len() >= 2 && parts.iter().all(|p| digits(p))).then(|| format!("{}.{}", parts[0], parts[1]))
+}
+
 /// Whether a Python series is registered for all users (HKLM) and for this user (HKCU), by
 /// Python's own registration (PEP 514: `SOFTWARE\Python\PythonCore\<key>`; a 32-bit Python
 /// for all users is in the 32-bit view).
@@ -1639,6 +1657,11 @@ fn new_major_of(f: &MajorFamily, installed: &[InstalledApp], listed: &[ListRow],
     if version_order(best, have) != Some(std::cmp::Ordering::Greater) {
         return None;
     }
+    // installed in a way winget doesn't match to its package: the Python install manager's
+    // "Python 3.15.3", which winget lists as Python.Python.3.14 (9700X workstation, 2026-12-23)
+    if f.prefix == "Python.Python." && installed.iter().any(|a| python_named_series(a).as_deref() == Some(best)) {
+        return None;
+    }
     let entry = entry_of(installed, row);
     Some(NewMajor {
         id: offer.id.clone(),
@@ -1693,6 +1716,11 @@ fn new_majors(installed: &[InstalledApp], listed: &[ListRow]) -> Vec<NewMajor> {
         }
         let Some(searched) = winget_search_id(f.prefix) else { continue };
         if let Some(mut m) = new_major_of(f, installed, listed, &searched) {
+            // Python's own registration (PEP 514) knows the series whatever installed it
+            if f.prefix == "Python.Python." && [m.series.clone(), format!("{}-32", m.series)].iter().any(|k| python_registered(k) != (false, false)) {
+                log(&format!("{} {}: already registered under SOFTWARE\\Python\\PythonCore, not offered", m.family, m.series));
+                continue;
+            }
             m.install_scope = if f.prefix == "Python.Python." { python_scope(&m.old_series).into() } else { m.scope.clone() };
             log(&tr!("{name} 已经出了（{v}），winget 把每个大版本当成单独的软件，不会当成 {old} 的更新提示", name = m.name, v = m.version, old = m.old_name));
             out.push(m);
@@ -4961,6 +4989,26 @@ mod tests {
         assert!(new_major_of(f, &installed, &both, &searched).is_none());
         // no Python installed: nothing
         assert!(new_major_of(f, &installed, &listed[1..], &searched).is_none());
+        // the 9700X workstation (2026-12-23): 3.15.3 from the Python install manager, which winget
+        // lists as Python.Python.3.14 ("> 3.14.11"), next to 3.14.11 from Python's installer
+        let mut pym = arp("pymanager-pythoncore-3.15-64", "user");
+        pym.name = "Python 3.15.3".into();
+        pym.version = "3.15-64".into();
+        pym.publisher = "Python Software Foundation".into();
+        let mut with_pym = installed.clone();
+        with_pym.push(pym);
+        let mut seen = listed.clone();
+        seen.push(row("Python 3.15.3", "Python.Python.3.14", "> 3.14.11"));
+        assert!(new_major_of(f, &with_pym, &seen, &searched).is_none());
+        // entries that name no series of their own don't hide it
+        let named = |name: &str| python_named_series(&InstalledApp { name: name.into(), publisher: "Python Software Foundation".into(), ..Default::default() });
+        assert_eq!(named("Python 3.15.3").as_deref(), Some("3.15"));
+        assert_eq!(named("Python 3.14.11 (64-bit)").as_deref(), Some("3.14"));
+        assert_eq!(named("Python 3.13.2 (32-bit)").as_deref(), Some("3.13"));
+        for other in ["Python 3.14.11 Documentation (64-bit)", "Python Launcher", "Python Install Manager", "Python 3", "Python 3.15.0a2"] {
+            assert_eq!(named(other), None, "{other}");
+        }
+        assert_eq!(python_named_series(&InstalledApp { name: "Python 3.15.3".into(), publisher: "Someone".into(), ..Default::default() }), None);
     }
 
     /// The newer major versions a scan would show on this PC (`new_majors`), read-only.
