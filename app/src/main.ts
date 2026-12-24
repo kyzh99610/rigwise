@@ -2617,6 +2617,12 @@ function card(page: Page, title: string, value: string, label: string, loading: 
     <div class="lbl">${esc(loading ? t("正在扫描…") : label)}</div></div>`;
 }
 
+/** Whole translated sentences side by side: no space between them in Chinese and Japanese. */
+const sentences = (v: string[]) => v.join(/^(zh|ja)/.test(lang) ? "" : " ");
+
+/** What was found in one sentence, then what couldn't be checked or scanned in sentences of their own:
+ *  inside the list of finds they read as finds ("发现 1 个软件有新版、NVIDIA 官网 这次没查成、1.22 GB
+ *  垃圾可以清", a 7950X3D without a connection, 2026-12-23). With gaps the PC is never "all fine". */
 function summarySentence() {
   const scanning = S.appsLoading || S.drvLoading || S.junkLoading || S.regLoading || S.wuLoading || S.disksLoading;
   if (scanning && !(S.apps && S.drv)) return t("正在全面检查这台电脑，通常不到一分钟…");
@@ -2625,33 +2631,37 @@ function summarySentence() {
   if (S.safe?.verdict === "off") todo.push(t("没有实时防护"));
   else if (S.safe?.why === "old_signatures") todo.push(t("病毒库太旧"));
   else if (S.safe?.why === "poor") todo.push(t("病毒防护有问题"));
-  if (appCount()) todo.push(t("{n} 个软件有新版", { n: appCount() }));
-  if (drvCount()) todo.push(t("{n} 个驱动可以更新", { n: drvCount() }));
+  if (appCount()) todo.push(t("{n} 个软件有新版", { n: count(appCount()) }));
+  if (drvCount()) todo.push(t("{n} 个驱动可以更新", { n: count(drvCount()) }));
   if (biosNew()) todo.push(t("BIOS 有新版本"));
-  if (wuCount()) todo.push(t("{n} 个 Windows 更新", { n: wuCount() }));
-  if (failCount()) todo.push(t("{n} 个更新装失败了", { n: failCount() }));
-  if (diskBad()) todo.push(t("{n} 块硬盘有风险", { n: diskBad() }));
-  else if (diskWarn()) todo.push(t("{n} 块硬盘需要注意", { n: diskWarn() }));
-  if (diskUnknown()) todo.push(t("{n} 块硬盘读不到健康数据", { n: diskUnknown() }));
-  if (drvMissing().length) todo.push(t("{list} 这次没查成", { list: drvMissing().join(t("、")) }));
+  if (wuCount()) todo.push(t("{n} 个 Windows 更新", { n: count(wuCount()) }));
+  if (failCount()) todo.push(t("{n} 个更新装失败了", { n: count(failCount()) }));
+  if (diskBad()) todo.push(t("{n} 块硬盘有风险", { n: count(diskBad()) }));
+  else if (diskWarn()) todo.push(t("{n} 块硬盘需要注意", { n: count(diskWarn()) }));
+  if (diskUnknown()) todo.push(t("{n} 块硬盘读不到健康数据", { n: count(diskUnknown()) }));
   if (junkTotal() > 500 * 1048576) todo.push(t("{size} 垃圾可以清", { size: fmtSize(junkTotal()) }));
-  if (hwWarn()) todo.push(t("{n} 条硬件建议", { n: hwWarn() }));
-  if (crashCount()) todo.push(t("{n} 个文件在意外关机时损坏", { n: crashCount() }));
+  if (hwWarn()) todo.push(t("{n} 条硬件建议", { n: count(hwWarn()) }));
+  if (crashCount()) todo.push(t("{n} 个文件在意外关机时损坏", { n: count(crashCount()) }));
   // what the cards and lists below the summary show as well (0.8.18 review: the summary said
   // "all fine" above a device list, a restart banner or a failed hardware-error read)
   const problemDevices = (S.drv?.problem_devices ?? S.sys?.problem_devices ?? []).length;
-  if (problemDevices) todo.push(t("{n} 个设备没有正常工作", { n: problemDevices }));
+  if (problemDevices) todo.push(t("{n} 个设备没有正常工作", { n: count(problemDevices) }));
   if (S.rebootPending) todo.push(t("有更新或修复等着重启电脑"));
   // Defender's list of open threats can be read by administrators only, so then it should have been read
   const safeUnread = S.safeErr || S.safe?.verdict === "unknown" || (S.safe?.admin && S.safe.verdict !== "other" && !S.safe.open_threats);
   const failed = [safeUnread && t("安全体检"), (S.appsErr || (S.apps?.winget_error && !appCount())) && t("软件更新"), S.drvErr && t("驱动和系统更新"), S.wuErr && t("Windows 更新记录"), (S.disksErr || diskNone()) && t("硬盘健康"), S.junkErr && t("垃圾清理"), S.regErr && t("注册表"), S.stErr && t("开机启动"), H.hwErr && t("硬件检查"), H.hw?.os?.hw_errors?.error && t("硬件错误记录")].filter(Boolean);
-  if (failed.length) todo.push(t("{list} 没扫描成功", { list: failed.join(t("、")) }));
+  const gaps: string[] = [];
+  if (drvMissing().length) gaps.push(t("{list}这次没查成。", { list: drvMissing().join(t("、")) }));
+  if (failed.length) gaps.push(t("{list}没扫描成功。", { list: failed.join(t("、")) }));
+  let first: string;
+  if (todo.length) first = t("发现 {list}。点下面的卡片逐个处理。", { list: todo.join(t("、")) });
   // nothing found so far, but the scans that could still find something aren't done
-  if (!todo.length && (scanning || H.hwLoading || !S.disks || S.safeLoading || (!S.safe && !S.safeErr))) return t("到现在没发现要处理的事，还有几项在检查…");
-  if (!todo.length && S.catLoading) return t("正在微软官方驱动目录里按硬件 ID 查找…");
-  if (!todo.length && catIncomplete()) return t("没发现要处理的事；微软驱动目录这次没查完，驱动是不是最新还不确定。");
-  if (!todo.length) return t("一切正常：软件、驱动、系统更新都是最新的，硬盘也健康。");
-  return t("发现 {list}。点下面的卡片逐个处理。", { list: todo.join(t("、")) });
+  else if (scanning || H.hwLoading || (!S.disks && !S.disksErr) || S.safeLoading || (!S.safe && !S.safeErr)) first = t("到现在没发现要处理的事，还有几项在检查…");
+  else if (S.catLoading) first = t("正在微软官方驱动目录里按硬件 ID 查找…");
+  else if (catIncomplete()) first = t("没发现要处理的事；微软驱动目录这次没查完，驱动是不是最新还不确定。");
+  else if (gaps.length) first = t("查到的部分没有要处理的事。");
+  else first = t("一切正常：软件、驱动、系统更新都是最新的，硬盘也健康。");
+  return sentences([first, ...gaps]);
 }
 
 /** The PC's model name, or the motherboard when the maker left the placeholder text in ("System Product Name"),
