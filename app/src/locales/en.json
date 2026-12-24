@@ -551,6 +551,7 @@
   "看你用不用（{n}）": "Up to you ({n})",
   "会从你的 Windows 账户里移除这 {n} 个应用：{list}。": "{n|This app|These {n} apps} will be removed from your Windows account: {list}.",
   "Windows 会马上开始，不会再一个一个问。这些应用要是还开着，会被直接关掉，请先保存好工作。": "Windows starts right away and won't ask about each one. Apps that are still open will be closed, so save your work first.",
+  "OneDrive 自己的卸载程序还需要管理员权限：Windows 弹窗询问时，请点“是”。": "OneDrive's own uninstaller also needs administrator rights: when Windows asks, choose “Yes”.",
   "⚠ 它们存在这台电脑上的设置和数据会一起删掉，找不回来。你的文档、图片等文件不会动。": "⚠ The settings and data they keep on this PC are deleted with them and can't be brought back. Your documents, pictures and other files are not touched.",
   "⚠ OneDrive 已经登录：移除后这台电脑不再和云端同步。已经下载到电脑上的文件还在，只存在云端的要去 OneDrive 网站上看。": "⚠ OneDrive is signed in: once it is removed, this PC no longer syncs with the cloud. Files already downloaded stay on the PC; those only in the cloud are on the OneDrive website.",
   "⚠ 有些游戏要用它登录、联机或录屏：没有它，这些游戏可能打不开，或者弹窗要你把它装回来。": "⚠ Some games need it to sign in, play online or record: without it they may not start, or keep asking you to install it again.",

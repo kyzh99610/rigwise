@@ -177,7 +177,31 @@ impl Opened {
 
 // ------------------------------------------------------------------ OneDrive
 
-/// The folders OneDrive keeps for the accounts signed in to it.
+/// Whether somebody is signed in to OneDrive. Its folder alone doesn't say so: the setup already
+/// enters %USERPROFILE%\OneDrive for the personal account and makes it, with a desktop.ini in it.
+/// Files in it count as well, so an account that is entered some other way isn't missed.
+fn signed_in(folders: &[String]) -> bool {
+    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+    let account = hkcu.open_subkey(r"Software\Microsoft\OneDrive\Accounts").is_ok_and(|k| {
+        util::sub_keys(&k).iter().filter_map(|n| k.open_subkey(n).ok()).any(|a| has_account(|v| a.get_value::<String, _>(v).ok()))
+    });
+    account || folders.iter().any(|d| in_use(Path::new(d)))
+}
+
+/// Whether an account's key names who signed in.
+fn has_account(value: impl Fn(&str) -> Option<String>) -> bool {
+    ["UserEmail", "cid"].iter().any(|v| value(v).is_some_and(|s| !s.trim().is_empty()))
+}
+
+/// Whether a OneDrive folder holds anything; one that can't be read counts as if it did.
+fn in_use(dir: &Path) -> bool {
+    match std::fs::read_dir(dir) {
+        Ok(mut d) => d.any(|e| e.map_or(true, |e| !e.file_name().eq_ignore_ascii_case("desktop.ini"))),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// The folders entered for OneDrive's accounts, signed in or not.
 fn onedrive_folders() -> Vec<String> {
     let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
     let Ok(k) = hkcu.open_subkey(r"Software\Microsoft\OneDrive\Accounts") else { return vec![] };
@@ -223,6 +247,12 @@ fn moved(folders: &[String]) -> Option<Vec<String>> {
 
 // ------------------------------------------------------------------ the list
 
+/// Whether an uninstall entry is the program of the table. Microsoft's Copilot for companies (winget's
+/// Microsoft.Copilot) is an MSI: its entry is named by the product code, not "Microsoft Copilot".
+fn is_program(id: &str, key: &str, a: &apps::InstalledApp) -> bool {
+    a.key_name == key || id == "copilot" && a.msi && a.publisher == "Microsoft Corporation" && ["Copilot", "Microsoft Copilot"].contains(&a.name.as_str())
+}
+
 /// Below this age an account counts as new: the overview then points here.
 const NEW_DAYS: u64 = 30;
 
@@ -243,7 +273,7 @@ pub fn scan() -> Result<DebloatScan, String> {
     let admin = util::is_admin();
     let installed = apps::installed_apps();
     for (id, key, what) in PROGRAMS {
-        let Some(a) = installed.iter().find(|a| a.key_name == key && a.removable) else { continue };
+        let Some(a) = installed.iter().find(|a| is_program(id, key, a) && a.removable) else { continue };
         let (mut block, mut warn) = ("", "");
         let was_opened = if id == "onedrive" {
             let folders = onedrive_folders();
@@ -252,11 +282,12 @@ pub fn scan() -> Result<DebloatScan, String> {
                 Some(m) => (block, r.moved) = ("moved", m),
                 None => block = "unread",
             }
-            if !folders.is_empty() {
+            let signed = signed_in(&folders);
+            if signed {
                 warn = "signed_in";
             }
             // it starts by itself, and so does its window: being signed in is what counts
-            opened.0.as_ref().map(|_| !folders.is_empty())
+            opened.0.as_ref().map(|_| signed)
         } else {
             opened.any(|n| n.contains("copilot"))
         };
@@ -319,7 +350,7 @@ pub fn run(ids: &[String], confirmed: bool, rep: &Reporter) -> Result<Vec<Remove
     for b in now.items.iter().filter(|b| ids.contains(&b.id)) {
         let r = match &b.target {
             _ if !b.block.is_empty() => Err(tr!("{name} 现在不能移除：它还放着你的文件，或者看不出你的文件在哪里", name = b.name.clone())),
-            Some(t) => uninstall::uninstall_as(t, rep, &b.id),
+            Some(t) => uninstall::uninstall_confirmed(t, rep, &b.id),
             None => storeapps::remove(&b.id, true, &b.id, rep),
         };
         let need_admin = r.as_ref().is_err_and(|e| e == "NEED_ADMIN");
@@ -386,6 +417,35 @@ mod tests {
         assert_eq!(o.app("Microsoft.BingNews_8wekyb3d8bbwe"), Some(true));
         assert_eq!(o.app("Microsoft.Bing_8wekyb3d8bbwe"), Some(false));
         assert_eq!(Opened(None).app("Microsoft.BingNews_8wekyb3d8bbwe"), None);
+    }
+
+    #[test]
+    fn a_folder_alone_is_no_sign_in() {
+        // what OneDriveSetup 25.087 leaves for an account nobody signed in to
+        assert!(!has_account(|v| (v == "UserFolder").then(|| r"C:\Users\me\OneDrive".to_string())));
+        assert!(!has_account(|v| (v == "UserEmail").then(String::new)));
+        assert!(has_account(|v| (v == "UserEmail").then(|| "me@example.com".to_string())));
+        assert!(has_account(|v| (v == "cid").then(|| "0123456789abcdef".to_string())));
+        let dir = std::env::temp_dir().join(format!("rigwise-onedrive-{}", std::process::id()));
+        assert!(!in_use(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("desktop.ini"), "").unwrap();
+        assert!(!in_use(&dir));
+        std::fs::write(dir.join("a.txt"), "").unwrap();
+        assert!(in_use(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn copilot_for_companies_is_found() {
+        let app = |key: &str, name: &str, publisher: &str, msi: bool| apps::InstalledApp { key_name: key.into(), name: name.into(), publisher: publisher.into(), msi, ..Default::default() };
+        let is = |a: apps::InstalledApp| is_program("copilot", "Microsoft Copilot", &a);
+        assert!(is(app("Microsoft Copilot", "Copilot", "Microsoft Corporation", false)));
+        assert!(is(app("{BB7F26B8-1246-3F56-BD9D-023AB8B286FC}", "Copilot", "Microsoft Corporation", true)));
+        // somebody else's program of that name, and GitHub's
+        assert!(!is(app("{BB7F26B8-1246-3F56-BD9D-023AB8B286FC}", "Copilot", "Somebody", true)));
+        assert!(!is(app("GitHub.Copilot", "GitHub Copilot CLI", "GitHub, Inc.", false)));
+        assert!(!is_program("onedrive", "OneDriveSetup.exe", &app("{0}", "Copilot", "Microsoft Corporation", true)));
     }
 
     #[test]

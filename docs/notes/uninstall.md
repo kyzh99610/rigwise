@@ -91,6 +91,11 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 
 - 系统精简 is a page of its own in 维护 (the maintainer asked for it on 2026-12-24, for new Windows installs): the apps Windows brings along, one button and one question for everything that is ticked, then one after the other, OneDrive first.
 - It removes nothing by itself: Store apps go through `storeapps::remove`, OneDrive and Copilot through `uninstall.rs`, with their rules and their leftovers card.
+  An MSI product runs there as `msiexec /X{code} /passive /norestart` (`uninstall::uninstall_confirmed`), since the page's question was asked already: with plain /X Windows Installer opened a question of its own and the run stood still until it was answered, 40 s (COLORFUL X870E bench, 2026-12-24).
+  /norestart belongs to it: /passive alone restarts the PC when the product asks for a restart.
+- OneDrive's uninstaller asks for administrator rights itself (UAC), also when RigWise is elevated: its entry is under HKCU, so RigWise starts it with normal rights, and it starts a second copy of itself for the machine-wide part ("RunElevated" in `%LOCALAPPDATA%\Microsoft\OneDrive\setup\logs`).
+  Starting it elevated would avoid that question and break the rule for HKCU entries, so the page's question announces it whenever OneDrive is ticked.
+- Copilot comes in two ways: the one shipped with Windows has the uninstall key `Microsoft Copilot`, winget's `Microsoft.Copilot` is an MSI under its product code, named "Copilot" by Microsoft Corporation (`debloat::is_program`).
 - Only the apps of the table `debloat::KNOWN` are listed, by their package family with the publisher id, so somebody else's package of the same name never matches.
   Notepad, Photos, Calculator, the camera, codecs and whatever `storeapps::keep` holds are not in it (test `table_is_safe`).
   Suggested ones are ticked; those that some people do use (Weather, the widgets, Phone Link, Sticky Notes, Get Help, which the troubleshooters in Settings open, and everything of Xbox) are listed without a tick.
@@ -99,10 +104,13 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   With `Start_TrackProgs` = 0 or no list at all nothing is ticked, and the page says why.
 - OneDrive: a known folder (desktop, documents, pictures, music, videos, downloads) inside one of OneDrive's folders (`Accounts\*\UserFolder`, or a folder named "OneDrive" / "OneDrive - Company") blocks it, in the page and again in `run`, because files that are only in the cloud could then no longer be opened there; so does a known folder Windows gives no path for.
   Signed in without such a folder it can be removed but isn't ticked; not signed in it is ticked, and the page says that this is the easiest time.
+  Signed in means a `UserEmail` or `cid` under `Accounts\*`, or anything besides desktop.ini in one of its folders (`debloat::signed_in`): the setup writes `Accounts\Personal\UserFolder` and makes the folder before anybody signs in, which counted as signed in until 2026-12-24.
 - The overview points to the page while the Windows account is less than 30 days old (the profile folder's creation time: Windows' own install date also changes with every feature update), until 不再显示.
 - No Windows setting is changed: no policy, no advertising or telemetry switch, and provisioned copies stay, as on the 商店应用 list.
 - Checked in the real window with normal rights (COLORFUL X870E bench, 2026-12-24): News, Solitaire and Feedback Hub, put back for the test, were ticked, Weather and Get Help weren't; the button removed the three in 1.0 s and then the other two in 0.7 s, their data folders were gone, and the account had the same 95 packages as before.
-- Unchecked: OneDrive and Copilot through this button (each went through 卸载软件 there before), OneDrive while signed in or holding the desktop, the elevated app, Windows 10.
+- Checked with OneDrive 25.087 and winget's Copilot 159, put back for the test, in the elevated app (the same bench, 2026-12-24): both were ticked, one click removed both in 26 s, of which about 18 s were OneDrive's UAC question, and Windows Installer showed only its progress.
+  Their entries, tasks, autostart and Copilot's Store package were gone in the real registry; after the first of two such runs the leftovers card offered OneDrive's 86 MB setup folder and nothing for Copilot, whose empty `User Data` folder stayed, as did OneDrive's setup logs and its empty folder in the user profile.
+- Unchecked: the Copilot shipped with Windows through this button (it went through 卸载软件 there before), OneDrive while signed in or holding the desktop, "No" in OneDrive's UAC question, Windows 10.
 
 ## Leftovers: where RigWise looks (leftovers.rs)
 

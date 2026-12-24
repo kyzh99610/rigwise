@@ -526,6 +526,7 @@ const CASES = {
     const no = await ask("cancel");
     if (!no.s.includes("App onedrive、App News_1") || no.s.includes("App Mail_1")) out.push(`the question doesn't list what goes: ${no.s}`);
     if (!no.s.includes("设置和数据会一起删掉，找不回来")) out.push("the question doesn't say that the data goes too");
+    if (!no.s.includes("Windows 弹窗询问时，请点“是”")) out.push("the question doesn't say that OneDrive's uninstaller asks for administrator rights");
     if (/登录、联机|已经登录|普通权限/.test(no.s)) out.push(`the question warns of what isn't ticked: ${no.s}`);
     if (no.focus === "ok") out.push("Enter would answer the question with 移除");
     if ((await called()).length) out.push("cancelled, but the backend was asked to remove apps");
@@ -553,6 +554,7 @@ const CASES = {
     if ((await text()).includes("不会动到你的文件")) out.push("OneDrive holds the desktop, but the page says that removing it is harmless");
     await js(`document.querySelector('#main [data-selall="debloat"]').click()`);
     if ((await ticked()) !== "News_1,Mail_1,Xbox_1") out.push(`全选 ticks ${await ticked()}`);
+    if ((await ask("cancel")).s.includes("弹窗询问")) out.push("the question speaks of OneDrive's uninstaller, but OneDrive stays");
     if (!(await js(`document.querySelector('#main [data-sel="debloat"][data-id="onedrive"]').disabled`))) out.push("OneDrive can be ticked while it holds the desktop");
 
     // no record of opened apps: said. Nothing found: said only when everything could be read

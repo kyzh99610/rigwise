@@ -35,7 +35,9 @@ A test bench with AMD's stock cooler: about 65–75 °C (Tctl) near idle, so not
 ## Uninstalled there
 
 - Copilot and OneDrive through the 卸载 button, elevated, and 20 of Windows' Store packages with `Remove-AppxPackage`, and MSN Weather twice more through the tab 商店应用, with normal rights and elevated (`uninstall.md`); Edge has no button there (NoRemove = 1).
-- News, Solitaire, Feedback Hub, Weather and Get Help, put back for the test, through 系统精简 with normal rights on 2026-12-24 (`uninstall.md`, One-button debloat); OneDrive and Copilot weren't put back, so that button hasn't removed them there.
+- News, Solitaire, Feedback Hub, Weather and Get Help, put back for the test, through 系统精简 with normal rights on 2026-12-24 (`uninstall.md`, One-button debloat).
+- OneDrive and winget's Copilot MSI, put back for the test, through 系统精简 in the elevated app, twice on 2026-12-24.
+  The first run found three faults, fixed before the second: OneDrive counted as signed in though nobody was, Copilot's MSI wasn't listed, and Windows Installer asked a question of its own.
 
 ## Pages
 
