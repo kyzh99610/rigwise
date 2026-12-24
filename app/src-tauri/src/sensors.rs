@@ -78,6 +78,8 @@ pub struct DiskIo {
     pub resp_ms: f64,
     pub queue: f64,
     pub temp: Option<i64>,
+    /// an NVMe drive's own sensors
+    pub temps: Vec<disk::TempSensor>,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -1016,7 +1018,7 @@ struct Sampler {
     disk_models: HashMap<i64, String>,
     /// the disks the counters had when `disk_models` was read (None: not compared yet)
     disks_seen: Option<Vec<i64>>,
-    disk_temps: HashMap<i64, Option<i64>>,
+    disk_temps: HashMap<i64, (Option<i64>, Vec<disk::TempSensor>)>,
     adapters: Vec<(String, String, bool)>, // (luid key, name, npu)
     /// how the counters' adapters differed from `adapters` when it was read, and when that was
     adapters_diff: Option<(Vec<String>, Vec<String>)>,
@@ -1981,7 +1983,7 @@ impl Sampler {
         if self.tick % 5 == 1 {
             for n in &names {
                 if let Some(i) = n.split_whitespace().next().and_then(|x| x.parse::<i64>().ok()) {
-                    self.disk_temps.insert(i, disk::drive_temp(i));
+                    self.disk_temps.insert(i, disk::drive_temps(i));
                 }
             }
         }
@@ -1996,6 +1998,7 @@ impl Sampler {
             let idx = n.split_whitespace().next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(-1);
             let letters = n.split_whitespace().skip(1).collect::<Vec<_>>().join(" ");
             let model = self.disk_models.get(&idx).cloned().unwrap_or_else(|| tr!("硬盘 {idx}", idx));
+            let (temp, temps) = self.disk_temps.get(&idx).cloned().unwrap_or_default();
             let d = DiskIo {
                 index: idx,
                 name: model.clone(),
@@ -2005,12 +2008,16 @@ impl Sampler {
                 active: (100.0 - di.get(n).copied().unwrap_or(100.0)).clamp(0.0, 100.0),
                 resp_ms: dresp.get(n).copied().unwrap_or(0.0) * 1000.0,
                 queue: dq.get(n).copied().unwrap_or(0.0),
-                temp: self.disk_temps.get(&idx).copied().flatten(),
+                temp,
+                temps,
             };
             let g = if letters.is_empty() { tr!("硬盘 · {model}", model) } else { tr!("硬盘 · {model}（{letters}）", model, letters) };
             let k = format!("disk{idx}");
             if let Some(t) = d.temp {
                 self.push(&mut r, &format!("{k}_temp"), &g, &tr!("温度"), "°C", t as f64, "");
+            }
+            for s in &d.temps {
+                self.push(&mut r, &format!("{k}_ts{}", s.n), &g, &tr!("温度传感器 {n}", n = s.n), "°C", s.c as f64, &tr!("硬盘自带的温度传感器。装在哪里由厂商决定，靠近主控的通常热得多；硬盘报告过热，看的是“温度”那一项，不是单个传感器。"));
             }
             self.push(&mut r, &format!("{k}_r"), &g, &tr!("读取"), "MB/s", d.read / 1e6, "");
             self.push(&mut r, &format!("{k}_w"), &g, &tr!("写入"), "MB/s", d.write / 1e6, "");

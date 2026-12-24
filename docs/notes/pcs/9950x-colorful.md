@@ -11,6 +11,7 @@ A test bench with AMD's stock cooler: about 65–75 °C (Tctl) near idle, so not
 ## Board sensors
 
 - Super I/O NCT6796D-S (0xD802 at 0xA10): 14 voltages, SYSTIN and CPU_FAN1 are named in `superio::BOARDS`, each paired with HWiNFO by time (values and dividers in the comment there, register dump in the test `colorful_x870e_ultra_s`).
+- Read live in the elevated window, all 14 voltages are within 0.01 V of HWiNFO's, and CPU_FAN1 turned at 3341 RPM on average in both.
 - VIN3 (HWiNFO's "+3.3V" × 12, in steps of 0.1 V) and VIN4 (its "VDD MISC", 0.75 V while the CPU's SVI3 says 1.097 V) didn't fit and stay hidden; AUXTIN0 stands still at 40 °C and is no CPU reading.
 - VBAT reads only once something has switched the battery monitor on (0x5D bit 0), here HWiNFO.
 - Unchecked: the other fan headers (only CPU_FAN1 turned) and whether this BIOS locks the monitor's I/O space (HWiNFO was open at every read).
@@ -31,6 +32,25 @@ A test bench with AMD's stock cooler: about 65–75 °C (Tctl) near idle, so not
 
 - Both USB sticks (`VendorC ProductCode`, `General UDisk`) have Win32_DiskDrive.Capabilities 3, 4, 7 and MediaType "Removable Media", the NVMe drive 3, 4 and "Fixed hard disk media"; the sticks now say 没有健康数据 and the overview counts one healthy drive.
 - Windows gives them no SSD / HDD type, which put a double comma in the hardware report.
+- The NVMe drive's sensors 1 and 2 (73–76 and 46–47 °C) are HWiNFO's "Drive Temperature 2" and "3"; the composite (54–57 °C) is its first one.
+
+## Every reading beside HWiNFO
+
+RigWise's CSV recording, elevated, beside HWiNFO 8.70's shared memory for 76 s: idle, one busy thread, 1.7 GB written to the drive, 8 GB of memory filled, a light WebGL page, idle again.
+Averages, RigWise first; the two programs sample at different moments, so what jumps differs by a little.
+
+- CPU: Tctl 73.0 / 73.1 °C (86.3 at most in both), package 92.8 / 92.6 W, TDC 45.0 / 45.8 A, SVI3 voltages equal, IO die 60.1 / 60.0 °C, FCLK 2000, UCLK and MCLK 2800, load 8.8 / 9.0 %, Task Manager's load 11.4 / 11.4 %.
+- Per core (medians of 34 s): temperature 0.4 °C apart on average, power 0.03 W, measured clock 0.3 MHz (37 at most).
+- CCD 2's temperature reads 2–3 °C lower than HWiNFO's near idle, CCD 1's doesn't, and the cores of CCD 2 agree; not explained.
+- Memory bandwidth: read 8.2 / 8.3 GB/s; written 4.2 / 4.9, equal in the steady parts and apart in the bursts.
+- RTX 4060 Ti: 48.1 / 48.0 °C, 19.2 / 19.2 W, up to 2715 MHz in both, limit reason (not enough work) the same; the memory clock is NVML's 9001 MHz where HWiNFO shows 2250, as the note beside it says; its fans stood still.
+- Processor graphics: temperature, clocks and memory equal.
+- Memory modules: temperatures within 0.02 °C, voltages within 0.01 V.
+- Memory in use is 0.3 GB below HWiNFO's, which counts modified pages; Task Manager doesn't.
+- Drive: 38.3 / 36.8 MB/s written; busy time 3.0 / 5.0 %.
+- Network: in 32 s Windows' own byte counter says 2615 KB sent and 792 KB received, RigWise 2693 and 768, HWiNFO 2664 and 807; HWiNFO lists the Wi-Fi card three times under one name, and only the third entry counts.
+- Not compared, HWiNFO shows no such value: L3 clocks, interrupts, thread switches, system calls, page faults, response time.
+- Unchecked: anything under full load, graphics fans that turn.
 
 ## Uninstalled there
 
