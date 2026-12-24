@@ -1443,9 +1443,9 @@ async function updateApps() {
  *  Installer closes them without asking in silent mode: the Node.js update ended every node.exe,
  *  also other programs' ones). Returns the apps to update; null = cancelled. */
 async function confirmInUse(list: AppUpdate[]): Promise<AppUpdate[] | null> {
-  let found: { id: string; programs: string[] }[];
+  let found: { id: string; programs: string[]; exes: string[] }[];
   try {
-    found = await invoke<{ id: string; programs: string[] }[]>("apps_in_use", { ids: list.map((u) => u.id) });
+    found = await invoke<typeof found>("apps_in_use", { ids: list.map((u) => u.id) });
   } catch {
     return list; // can't tell: go on as before
   }
@@ -1460,13 +1460,14 @@ async function confirmInUse(list: AppUpdate[]): Promise<AppUpdate[] | null> {
     ok: t("关闭并更新"),
     extra: others.length ? t("只更新其他的（{n} 个）", { n: others.length }) : undefined,
   });
-  if (r === "ok") for (const f of found) closeOk.add(f.id);
+  if (r === "ok") for (const f of found) closeOk.set(f.id, f.exes);
   return r === "ok" ? list : r === "extra" ? others : null;
 }
 
-/** Apps whose running programs the user agreed to close (关闭并更新, 关闭并重试): RigWise closes
- *  them right before their installer starts (apps.rs `close_running`). Used up when they run. */
-const closeOk = new Set<string>();
+/** The running programs the user agreed to close, by app (exe names; 关闭并更新, 关闭并重试):
+ *  RigWise closes these right before the app's installer starts, and no other program that started
+ *  from its folder since (apps.rs `close_running`). Used up when the app's update runs. */
+const closeOk = new Map<string, string[]>();
 /** Apps to update to a version a result offered instead of winget's newest (apps.rs `same_kind_version`). */
 const pinned = new Map<string, string>();
 
@@ -1501,7 +1502,7 @@ async function runAppUpdates(list: AppUpdate[], merge = false) {
   const ids = list.map((u) => u.id);
   startJob("apps", t("更新软件"), S.appStatus, ids, Object.fromEntries(list.map((u) => [u.id, u.name])));
   try {
-    const close = ids.filter((id) => closeOk.has(id));
+    const close = ids.filter((id) => closeOk.has(id)).map((id) => [id, closeOk.get(id)!]);
     const pin = ids.filter((id) => pinned.has(id)).map((id) => [id, pinned.get(id)!]);
     for (const id of ids) {
       closeOk.delete(id);
@@ -1604,6 +1605,8 @@ async function stopApp(id: string) {
   const qi = appQueue.findIndex((q) => q.id === id);
   if (qi >= 0) {
     appQueue.splice(qi, 1);
+    // the next update of this app asks again
+    closeOk.delete(id);
     delete S.appStatus[id];
     return render();
   }
@@ -1648,19 +1651,22 @@ async function closeAndRetry(id: string) {
   // the button is disabled while a job runs; one may have started while the dialog was open
   if (r !== "ok" || S.busy) return;
   if (list.some((b) => b.service) && !S.sys?.is_admin) return askAdmin(t("停止后台服务"));
-  let rep: { closed: string[]; failed: string[]; result?: ItemResult } | null = null;
+  type Closed = { closed: string[]; failed: string[]; result?: ItemResult; stopped: boolean };
+  let rep: Closed | null = null;
   startJob("apps", t("关闭占用的程序"), S.appStatus, [id], { [id]: r0.name });
   try {
-    rep = await invoke<{ closed: string[]; failed: string[]; result?: ItemResult }>("close_blockers", { id, blockers: list });
+    rep = await invoke<Closed>("close_blockers", { id, blockers: list });
   } catch (e) {
     toast(errText(e), "bad");
   }
   delete S.appStatus[id];
   // the retry goes before the apps waiting in the queue: these programs are closed now
   await endJob(false);
-  const u = rep && !rep.result ? S.apps?.updates.find((x) => x.id === id) : undefined;
+  const u = rep && !rep.result && !rep.stopped ? S.apps?.updates.find((x) => x.id === id) : undefined;
   if (!u) setTimeout(runQueuedApps, 0);
   if (!rep) return;
+  // 停止 while the programs were being closed: nothing runs, the services were started again
+  if (rep.stopped) return toast(t("已停止，没有安装"));
   // the new version was on this PC already and Windows only had to switch to it (apps.rs
   // `switch_package`): nothing to install again, and the scan no longer lists it as an update
   const done = rep.result;
@@ -1676,7 +1682,7 @@ async function closeAndRetry(id: string) {
     return toast(t("找不到这个软件的更新，请重新扫描"), "bad");
   }
   // what came back while the installer was downloaded again is closed right before it starts
-  closeOk.add(id);
+  closeOk.set(id, list.map((b) => b.exe));
   await runAppUpdates([u], true);
   // the retry starts the services again when it runs (apps::install); when it couldn't run
   // (an error before the install), nothing else would until the next restart

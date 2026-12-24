@@ -3147,7 +3147,7 @@ fn stop_requested(id: &str) -> bool {
 }
 
 /// Mark `id` as installing (no 停止 from now on); false when the user stopped it first.
-fn begin_install(id: &str) -> bool {
+pub fn begin_install(id: &str) -> bool {
     let mut s = stops();
     if s.stop.contains(id) {
         return false;
@@ -3249,15 +3249,15 @@ fn winget_download(args: &[String], item: &str, rep: &Reporter, stop: &dyn Fn() 
 #[cfg(test)]
 pub fn update_one(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Reporter) -> (ItemResult, bool) {
     let p = prepare(u, arp, s, rep, &|| false);
-    install(u, arp, s, rep, p, false)
+    install(u, arp, s, rep, p, &[])
 }
 
 /// Steps 3–5: install what `prepare` left, confirm the new version, delete the installer. The bool
 /// is true when the rest of the batch must not run (see `update_one`).
-/// `close`: the user agreed to close the installed version's running programs (关闭并更新, or
-/// 关闭这些程序并重试, whose download may have given them time to come back), so they are closed
-/// right before the installer starts (`close_running`).
-pub fn install(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Reporter, p: Prepared, close: bool) -> (ItemResult, bool) {
+/// `close`: the exe names of the installed version's programs that the user agreed to close
+/// (关闭并更新, or 关闭这些程序并重试, whose download may have given them time to come back); they
+/// are closed right before the installer starts (`close_running`).
+pub fn install(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Reporter, p: Prepared, close: &[String]) -> (ItemResult, bool) {
     let mut stop_batch = false;
     let mut r = if p.finished {
         p.res
@@ -3269,7 +3269,7 @@ pub fn install(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
         let before = crate::blockers::own_programs(&machine, &user);
         let was_open = crate::blockers::take_closed_for_retry(&u.id);
         let autostart = crate::startup::snapshot();
-        let stopped = if close { close_running(u, arp, &p.msix_family, rep) } else { vec![] };
+        let stopped = if close.is_empty() { vec![] } else { close_running(u, arp, &p.msix_family, close, rep) };
         let mut r = install_inner(u, arp, s, rep, p, &mut stop_batch);
         r.checks.splice(0..0, stopped);
         if r.ok && r.blockers.is_empty() && !was_open {
@@ -3313,7 +3313,8 @@ fn note_autostart(r: &mut ItemResult, before: &[crate::startup::Item]) {
 /// programs with windows were left to the installer, and one that doesn't close them (HWiNFO's, exit
 /// code 5, on the 7700X and the 13900KS) failed at the first try although the user had said yes. A
 /// program that only loaded one of the app's files is somebody else's: it is named beforehand,
-/// because Windows Installer may close it, but not ended here.
+/// because Windows Installer may close it, but not ended here. Neither is a program the dialog
+/// didn't name (`named`): a game started from Steam's folder while other apps were downloading.
 ///
 /// The services too: an installer that removes its service itself may race the service's process.
 /// NZXT CAM 4.75.4's uninstaller, which the 4.76.9 installer runs first, deletes CAMService with
@@ -3322,8 +3323,8 @@ fn note_autostart(r: &mut ItemResult, before: &[crate::startup::Item]) {
 /// which fails for the service that is now gone (BD790i, 2026-12-18). `install` starts the stopped
 /// services again afterwards, unless the new version's installer already did or removed them
 /// (blockers::restart_services). Check lines for the result.
-fn close_running(u: &AppUpdate, arp: Option<&InstalledApp>, msix_family: &str, rep: &Reporter) -> Vec<String> {
-    let own: Vec<crate::blockers::Blocker> = find_blockers(u, arp, msix_family).into_iter().filter(|b| b.own()).collect();
+fn close_running(u: &AppUpdate, arp: Option<&InstalledApp>, msix_family: &str, named: &[String], rep: &Reporter) -> Vec<String> {
+    let own = agreed(find_blockers(u, arp, msix_family), named);
     if own.is_empty() {
         return vec![];
     }
@@ -3335,6 +3336,12 @@ fn close_running(u: &AppUpdate, arp: Option<&InstalledApp>, msix_family: &str, r
     }
     out.extend(r.failed.iter().map(|f| tr!("⚠ 安装前没能关闭：{why}", why = f)));
     out
+}
+
+/// The app's own programs among those the user was asked about: by exe name, because the dialog shows
+/// a window's title, which changes.
+fn agreed(running: Vec<crate::blockers::Blocker>, named: &[String]) -> Vec<crate::blockers::Blocker> {
+    running.into_iter().filter(|b| b.own() && named.iter().any(|n| n.eq_ignore_ascii_case(&b.exe))).collect()
 }
 
 /// An app package (MSIX) whose new version is on the PC already: Windows switches to it once nothing
@@ -3435,6 +3442,9 @@ fn register_family(family: &str) -> Result<String, String> {
         try{Add-AppxPackage -RegisterByFamilyName -MainPackage $f -ForceTargetApplicationShutdown -ErrorAction Stop}catch{'failed '+($_.Exception.Message -replace '\\s+',' ')};\
         'version '+(& $have).Version";
     let out = util::powershell(script, &[family], Duration::from_secs(300))?;
+    if out.timed_out {
+        return Err(tr!("超时"));
+    }
     registered(&out.stdout)
 }
 
@@ -5098,6 +5108,17 @@ mod tests {
                 println!("   running: {b:?}");
             }
         }
+    }
+
+    /// Closed before the installer: the app's own programs the dialog named, under any title, and no
+    /// game started from the same folder since.
+    #[test]
+    fn only_what_the_user_agreed_to_is_closed() {
+        let b = |exe: &str, label: &str, loader: bool| crate::blockers::Blocker { pid: 9, created: 1, exe: exe.into(), service: String::new(), label: label.into(), loader };
+        let running = || vec![b("steam.exe", "Friends List", false), b("steamwebhelper.exe", "steamwebhelper.exe", false), b("eldenring.exe", "ELDEN RING", false), b("explorer.exe", "explorer.exe", true)];
+        let named = ["Steam.exe", "steamwebhelper.exe", "explorer.exe"].map(String::from);
+        assert_eq!(agreed(running(), &named).iter().map(|b| b.exe.as_str()).collect::<Vec<_>>(), ["steam.exe", "steamwebhelper.exe"]);
+        assert!(agreed(running(), &[]).is_empty());
     }
 
     /// The scan's queries start side by side, and none may find another one refreshing winget's

@@ -180,7 +180,8 @@ pub fn snapshot() -> Vec<Item> {
 /// and now does so through another entry isn't news (TRCC 2.1.8 has a task where 1.5.5 had a Run
 /// value); one that was switched off and came back under another entry is.
 pub fn switched_on(before: &[Item], after: &[Item]) -> Vec<Switched> {
-    let program = |i: &Item| i.file.as_deref().map(program_key);
+    // what a host runs is in its command line: two items of cmd.exe are not the same program
+    let program = |i: &Item| i.file.as_deref().map(|f| if is_host(f) { i.command.to_lowercase() } else { program_key(f) });
     after
         .iter()
         .filter(|a| a.enabled && !a.missing)
@@ -200,6 +201,12 @@ pub fn switched_on(before: &[Item], after: &[Item]) -> Vec<Switched> {
             Some(Switched { id: a.id.clone(), name: a.name.clone(), again })
         })
         .collect()
+}
+
+/// Windows' programs that only run somebody else's command or script.
+fn is_host(file: &str) -> bool {
+    let name = file.rsplit('\\').next().unwrap_or(file).to_lowercase();
+    matches!(name.as_str(), "cmd.exe" | "powershell.exe" | "pwsh.exe" | "wscript.exe" | "cscript.exe" | "mshta.exe" | "rundll32.exe" | "conhost.exe" | "explorer.exe")
 }
 
 /// A program file's path without the versions in its folders' names, which an update changes:
@@ -1297,6 +1304,10 @@ mod tests {
         ).is_empty());
         // two programs that both start through a file of the same name aren't one
         assert_eq!(on(&[item("run:HKCU:Slack", r"C:\Users\u\AppData\Local\slack\Update.exe", true)], &[item("run:HKCU:Discord", r"C:\Users\u\AppData\Local\Discord\Update.exe", true)]), [("Discord".to_string(), false)]);
+        // two items of cmd.exe aren't one program either; the same command under another name is
+        let cmd = |id: &str, args: &str| Item { command: format!(r"C:\Windows\System32\cmd.exe /c {args}"), ..item(id, r"C:\Windows\System32\cmd.exe", true) };
+        assert_eq!(on(&[cmd(r"task:\Tool", r"C:\Tool\a.bat")], &[cmd(r"task:\New", r"C:\New\b.bat")]), [("New".to_string(), false)]);
+        assert!(on(&[cmd(r"task:\Tool 1", r"C:\Tool\a.bat")], &[cmd(r"task:\Tool 2", r"C:\Tool\A.bat")]).is_empty());
         // its program file is gone: it starts nothing
         let mut dead = back;
         dead.missing = true;

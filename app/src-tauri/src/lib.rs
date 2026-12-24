@@ -397,6 +397,8 @@ struct CloseOutcome {
     report: blockers::CloseReport,
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<apps::ItemResult>,
+    /// the user pressed 停止 while the programs were being closed: no retry
+    stopped: bool,
 }
 
 /// The user's click on 关闭这些程序并重试: close the old version's programs that kept an update out
@@ -416,13 +418,19 @@ async fn close_blockers(app: AppHandle, state: State<'_, AppState>, id: String, 
     util::log(&tr!("用户确认：关闭 {id} 旧版本还在运行的程序（{apps}），然后重新安装", id, apps));
     blocking(move || {
         let _g = guard;
+        apps::clear_stops(std::slice::from_ref(&id));
         blockers::mark_closed_for_retry(&id);
         let report = blockers::close(&id, &blockers);
-        let result = apps::switch_package(&id, &Reporter::new(&app, "apps"));
-        if result.is_some() {
+        let stopped = !apps::begin_install(&id);
+        let result = if stopped { None } else { apps::switch_package(&id, &Reporter::new(&app, "apps")) };
+        if stopped {
+            blockers::restart_services(&id);
+        }
+        if stopped || result.is_some() {
             blockers::take_closed_for_retry(&id);
         }
-        CloseOutcome { report, result }
+        apps::clear_stops(std::slice::from_ref(&id));
+        CloseOutcome { report, result, stopped }
     })
     .await
 }
@@ -448,11 +456,11 @@ async fn restart_blocked_services(id: String) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-/// `close`: the apps whose running programs the user agreed to close (关闭并更新); their own
-/// services are stopped before their installer starts (apps::install).
+/// `close`: (id, exe names) of the running programs the user agreed to close (关闭并更新); they are
+/// closed right before that app's installer starts (apps::install).
 /// `pin`: (id, version) to install instead of winget's newest, only a version a result offered
 /// (apps::pinned_version: Audacity 3.7.9 when 4.0.2 changed installer kind).
-async fn update_apps(app: AppHandle, state: State<'_, AppState>, ids: Vec<String>, close: Option<Vec<String>>, pin: Option<Vec<(String, String)>>) -> Result<Vec<apps::ItemResult>, String> {
+async fn update_apps(app: AppHandle, state: State<'_, AppState>, ids: Vec<String>, close: Option<Vec<(String, Vec<String>)>>, pin: Option<Vec<(String, String)>>) -> Result<Vec<apps::ItemResult>, String> {
     let close = close.unwrap_or_default();
     let pin: Vec<(String, String)> = pin.unwrap_or_default().into_iter().filter(|(id, v)| apps::pinned_version(id, v)).collect();
     let guard = begin(&state, tr!("更新软件"))?;
@@ -507,7 +515,8 @@ async fn update_apps(app: AppHandle, state: State<'_, AppState>, ids: Vec<String
                 out.push(apps::skipped_after_timeout(u, &rep));
                 continue;
             };
-            let (r, stop) = apps::install(u, arp.as_ref(), &s, &rep, p, close.iter().any(|c| c == &u.id));
+            let named = close.iter().find(|(id, _)| id == &u.id).map(|(_, exes)| exes.as_slice()).unwrap_or_default();
+            let (r, stop) = apps::install(u, arp.as_ref(), &s, &rep, p, named);
             out.push(r);
             stopped = stop;
             if stop {
@@ -560,7 +569,10 @@ fn stop_app_update(id: String) -> bool {
 #[derive(Serialize)]
 struct InUse {
     id: String,
+    /// as the dialog names them: a window's title, a service's name or the exe
     programs: Vec<String>,
+    /// their exe names, sent back when the user agreed to close them
+    exes: Vec<String>,
 }
 
 #[tauri::command]
@@ -571,14 +583,17 @@ async fn apps_in_use(state: State<'_, AppState>, ids: Vec<String>) -> Result<Vec
             .filter_map(|id| {
                 let u = scan.updates.iter().find(|u| &u.id == id)?;
                 let arp = scan.installed.iter().find(|a| a.update_id.as_deref() == Some(id.as_str()));
-                let mut programs: Vec<String> = vec![];
+                let (mut programs, mut exes): (Vec<String>, Vec<String>) = (vec![], vec![]);
                 for b in apps::running_programs(u, arp) {
                     let name = blockers::shown(&b);
                     if !programs.contains(&name) {
                         programs.push(name);
                     }
+                    if !exes.contains(&b.exe) {
+                        exes.push(b.exe);
+                    }
                 }
-                (!programs.is_empty()).then(|| InUse { id: id.clone(), programs })
+                (!programs.is_empty()).then(|| InUse { id: id.clone(), programs, exes })
             })
             .collect()
     })
