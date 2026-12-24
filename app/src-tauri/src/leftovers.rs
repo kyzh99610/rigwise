@@ -35,7 +35,12 @@
 //! icon is there (or whose CLSID is a removed one), "Open with" and association-toast values naming
 //! those ProgIDs, App Paths, Run values and their StartupApproved switches, default-program
 //! registrations, MuiCache names, `Software\<folder name>` keys, scheduled tasks, shortcuts, and
-//! (machine-wide programs only) services; a task only when every action runs from there. Paths are
+//! (machine-wide programs only) services and drivers; a task only when every action runs from there.
+//! A driver is a package in Windows' driver store that was installed from inside those places
+//! (`OemPath` in Windows' driver database), and only while nothing but software-made devices
+//! (`ROOT\…`: a virtual sound card or network adapter) uses it (`may_go`). Voicemod's uninstaller
+//! left its virtual sound card's driver running, and the card said there was nothing left (9800X3D,
+//! 2026-12-23). Paths are
 //! read as Windows reads their text (`target_of`: `..` resolved, a stream name never inside). What
 //! only the places beside the program's own folders name is listed unticked (`why` "beside"), and so
 //! is the program's own folder outside the usual roots with everything pointing into it (`why`
@@ -53,7 +58,8 @@
 //! How they go (`clean`): registry items are exported to a .reg file first (registry.rs's backup
 //! folder, so the registry page lists the backup and restores it), tasks are exported as XML into
 //! the same backup and restored with schtasks, services are exported and deleted through the
-//! service manager only when stopped, and folders and shortcuts go to the Recycle Bin (Windows
+//! service manager only when stopped, a driver's devices are removed and then its package (pnputil,
+//! no backup: installing the program again brings it back), and folders and shortcuts go to the Recycle Bin (Windows
 //! asks first when one is too big for it). In the elevated app, files in the user's profile are
 //! recycled by a normal-rights copy of RigWise (`--recycle`, through `elevation::run_as_user`),
 //! so a junction a normal-rights program put in place can't turn the elevated app's move against
@@ -124,14 +130,15 @@ impl Removed {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Leftover {
     pub id: String,
-    /// folder | shortcut | task | service | key | value
+    /// folder | shortcut | task | service | driver | key | value
     pub kind: String,
-    /// how the window groups it: folder | shortcut | task | service | startup | assoc | com | settings
+    /// how the window groups it: folder | shortcut | task | service | driver | startup | assoc | com | settings
     pub group: String,
-    /// folder or file path, full registry key, task path or service name
+    /// folder or file path, full registry key, task path, service name or a driver's published name (oem43.inf)
     pub path: String,
     pub value: Option<String>,
-    /// what it points at (a file in the program's places, a removed ProgID or CLSID), "" for folders
+    /// what it points at (a file in the program's places, a removed ProgID or CLSID), "" for folders;
+    /// for a driver its devices' names and its own INF: "Voicemod (voicemodvad.inf)"
     pub target: String,
     pub size: u64,
     pub files: u64,
@@ -141,7 +148,8 @@ pub struct Leftover {
     /// why it isn't ticked (`WHY`): "odd" (the program's own folder is not in a usual place such as
     /// Program Files or %LOCALAPPDATA%: Downloads, the desktop, C:\Tools), "beside" (found only
     /// through a folder beside the program's that carries its name, which may be another
-    /// program's), "shared" (part of a Windows or shared key), ""
+    /// program's), "shared" (part of a Windows or shared key), "maker" (a driver from the program's
+    /// folder that another company made), ""
     pub why: String,
     /// needs administrator rights: HKLM, services, files outside the user's profile, tasks the user can't change
     pub admin: bool,
@@ -163,6 +171,8 @@ pub struct CleanResult {
     pub done: usize,
     pub failed: usize,
     pub recycled: usize,
+    /// a driver is gone for good only after a restart
+    pub reboot: bool,
     /// the registry backup folder ("" when nothing needed one)
     pub backup: String,
     pub messages: Vec<String>,
@@ -412,8 +422,9 @@ struct Place {
 
 /// Why an item isn't ticked, from best to worst: 0 the program's own folder in a usual place,
 /// 1 its own folder somewhere else ("odd"), 2 only a folder beside it that carries its name
-/// ("beside"), 3 a part of a Windows or shared key ("shared"). Only 0 is ticked.
-const WHY: [&str; 4] = ["", "odd", "beside", "shared"];
+/// ("beside"), 3 a part of a Windows or shared key ("shared"), 4 another company's driver
+/// ("maker"). Only 0 is ticked.
+const WHY: [&str; 5] = ["", "odd", "beside", "shared", "maker"];
 
 fn lvl_of(why: &str) -> u8 {
     WHY.iter().position(|w| *w == why).unwrap_or(2) as u8
@@ -880,7 +891,11 @@ fn values(k: &RegKey) -> Vec<String> {
 
 impl<'a> Finder<'a> {
     fn inside(&self, raw: &str) -> Option<Hit> {
-        let t = target_of(raw)?;
+        self.at(target_of(raw)?)
+    }
+
+    /// A normalized path in the places.
+    fn at(&self, t: String) -> Option<Hit> {
         let mut hit = false;
         let mut lvl = u8::MAX;
         for p in self.places.iter().filter(|p| under(&t, &p.norm)) {
@@ -1423,6 +1438,204 @@ impl<'a> Finder<'a> {
             }
         }
     }
+
+    /// Driver packages installed from the places that only software-made devices use (`may_go`).
+    /// Ticked only when the driver's maker is the program's: a driver updater keeps other companies'
+    /// drivers in its own folder (Windows' database names `Program Files\CCleaner\Data\package_download`
+    /// as the source of a Microsoft cdrom.inf on the 9800X3D, 2026-12-23).
+    fn drivers(&mut self, r: &Removed, inst: &Installed) {
+        for p in packages() {
+            let Some(h) = canon(&p.from).and_then(|d| self.at(norm(&d))) else { continue };
+            let u = driver_use(&p);
+            if may_go(&p, &u) {
+                let lvl = if h.lvl == 0 && !same_maker(&p.provider, r, inst) { lvl_of("maker") } else { h.lvl };
+                let shown = driver_shown(&p, &u);
+                self.push("driver", "driver", p.inf, None, shown, true, lvl);
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ drivers
+
+/// A third-party package in the driver store, as Windows' driver databases know it (`DRIVER_LISTS`).
+#[derive(Clone, Debug, Default)]
+struct Package {
+    /// published name: "oem43.inf"
+    inf: String,
+    /// its folder in the store: "voicemodvad.inf_amd64_b1314f88d7831d1d"
+    key: String,
+    /// its own INF: "voicemodvad.inf"
+    name: String,
+    provider: String,
+    /// the folder it was installed from (`OemPath`)
+    from: String,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Device {
+    /// instance ID: "ROOT\MEDIA\0000"
+    id: String,
+    name: String,
+}
+
+/// What uses a driver package now.
+#[derive(Clone, Debug, Default)]
+struct DriverUse {
+    /// every device Windows remembers with it, also ones that aren't connected
+    devices: Vec<Device>,
+    /// Windows loads one of its services to start at all
+    boot: bool,
+    /// one of its services filters other devices (keyboards, disks …), which stop working without it
+    filter: bool,
+    /// a part of the device list couldn't be read
+    unsure: bool,
+}
+
+/// "oem43.inf": the only names pnputil deletes, and nothing else ever reaches its command line.
+fn is_oem_inf(inf: &str) -> bool {
+    let l = inf.to_lowercase();
+    l.strip_prefix("oem").and_then(|r| r.strip_suffix(".inf")).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Windows splits its driver database in two, and everyone may read both: what it may need early in
+/// the start is under SYSTEM, the rest in a hive of its own. On the 9800X3D they held 34 and 84 of the
+/// 118 third-party packages (2026-12-23), and Voicemod's and PawnIO's were only in the second.
+const DRIVER_LISTS: [&str; 2] = [r"SYSTEM\DriverDatabase\DriverPackages", r"DRIVERS\DriverDatabase\DriverPackages"];
+
+fn packages() -> Vec<Package> {
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    if open(&hklm, DRIVER_LISTS[1]).is_none() {
+        // the second hive isn't loaded: listing the packages makes Windows load it (about 60 ms)
+        let _ = util::run("pnputil.exe", &["/enum-drivers"], Duration::from_secs(60));
+    }
+    let mut out: Vec<Package> = Vec::new();
+    for root in DRIVER_LISTS.iter().filter_map(|l| open(&hklm, l)) {
+        for key in subkeys(&root) {
+            let Some(k) = open(&root, &key) else { continue };
+            let (inf, from) = (sv(&k, ""), sv(&k, "OemPath"));
+            if is_oem_inf(&inf) && !from.trim().is_empty() && !out.iter().any(|p| p.inf.eq_ignore_ascii_case(&inf)) {
+                out.push(Package { inf, name: sv(&k, "InfName"), provider: sv(&k, "Provider"), from, key });
+            }
+        }
+    }
+    out
+}
+
+/// "@oem43.inf,%voicemod.desc%;Voicemod" → "Voicemod"
+fn device_name(k: &RegKey) -> String {
+    let n = [sv(k, "FriendlyName"), sv(k, "DeviceDesc")].into_iter().find(|n| !n.trim().is_empty()).unwrap_or_default();
+    if n.starts_with('@') { n.rsplit(';').next().unwrap_or("").trim().to_string() } else { n.trim().to_string() }
+}
+
+fn driver_use(p: &Package) -> DriverUse {
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let mut u = DriverUse::default();
+    let ccs = |s: &str| open(&hklm, &format!(r"SYSTEM\CurrentControlSet\{s}"));
+    let (Some(devs), Some(classes), Some(services)) = (ccs("Enum"), ccs(r"Control\Class"), ccs("Services")) else {
+        u.unsure = true;
+        return u;
+    };
+    let filters_of = |k: &RegKey| -> Vec<String> {
+        ["UpperFilters", "LowerFilters"].iter().flat_map(|v| k.get_value::<Vec<String>, _>(v).unwrap_or_default()).map(|s| s.to_lowercase()).collect()
+    };
+    let mut own: HashSet<String> = HashSet::new();
+    let mut filters: HashSet<String> = HashSet::new();
+    for class in subkeys(&classes) {
+        if let Some(k) = open(&classes, &class) {
+            filters.extend(filters_of(&k));
+        }
+    }
+    for bus in subkeys(&devs) {
+        let Some(b) = open(&devs, &bus) else { u.unsure = true; continue };
+        for dev in subkeys(&b) {
+            let Some(d) = open(&b, &dev) else { u.unsure = true; continue };
+            for inst in subkeys(&d) {
+                let Some(k) = open(&d, &inst) else { u.unsure = true; continue };
+                let drv = sv(&k, "Driver");
+                let uses = !drv.is_empty() && open(&classes, &drv).is_some_and(|c| sv(&c, "InfPath").eq_ignore_ascii_case(&p.inf));
+                if uses {
+                    u.devices.push(Device { id: format!(r"{bus}\{dev}\{inst}"), name: device_name(&k) });
+                    let s = sv(&k, "Service").to_lowercase();
+                    if !s.is_empty() {
+                        own.insert(s);
+                    }
+                } else {
+                    filters.extend(filters_of(&k));
+                }
+            }
+        }
+    }
+    // a package can bring more services than its devices name (AMD Crash Defender's two): their
+    // files are in its folder in the store
+    let store = format!(r"\{}\", p.key.to_lowercase());
+    for s in subkeys(&services) {
+        let Some(k) = open(&services, &s) else { continue };
+        if own.contains(&s.to_lowercase()) || sv(&k, "ImagePath").to_lowercase().contains(&store) {
+            u.boot |= k.get_value::<u32, _>("Start").is_ok_and(|v| v == 0);
+            own.insert(s.to_lowercase());
+        }
+    }
+    u.filter = own.iter().any(|s| filters.contains(s));
+    u
+}
+
+/// Whether a driver may go with the program that brought it: never one of Microsoft's, one a real
+/// device uses or used (it may only be unplugged), one Windows needs to start, one that filters
+/// other devices, or one no device uses (it may be for hardware that was never plugged in).
+fn may_go(p: &Package, u: &DriverUse) -> bool {
+    is_oem_inf(&p.inf)
+        && !p.provider.trim().to_lowercase().starts_with("microsoft")
+        && !(u.boot || u.filter || u.unsure)
+        && !u.devices.is_empty()
+        && u.devices.iter().all(|d| d.id.to_uppercase().starts_with(r"ROOT\"))
+}
+
+/// "Voicemod (voicemodvad.inf)": its devices' names and its own INF.
+fn driver_shown(p: &Package, u: &DriverUse) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for d in u.devices.iter().map(|d| d.name.as_str()).filter(|n| !n.is_empty()) {
+        if !names.contains(&d) {
+            names.push(d);
+        }
+    }
+    if names.is_empty() { p.name.clone() } else { format!("{} ({})", names.join(", "), p.name) }
+}
+
+/// The driver's maker is the removed program's ("Voicemod S.L." and "Voicemod Inc., Sucursal en
+/// España"), by the first word, and no installed program may be the same maker's.
+fn same_maker(provider: &str, r: &Removed, inst: &Installed) -> bool {
+    let first = |s: &str| s.split_whitespace().next().unwrap_or("").trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    let v = first(provider);
+    is_publisher_folder(&v, &v) && (v == first(&r.publisher) || v == first(&r.name)) && !inst.taken(&v)
+}
+
+/// Run pnputil; Ok(true) when the change is complete only after a restart.
+fn pnputil(args: &[&str]) -> Result<bool, String> {
+    let o = util::run("pnputil.exe", args, Duration::from_secs(300))?;
+    match o.code {
+        _ if o.timed_out => Err(tr!("超时")),
+        Some(0) => Ok(false),
+        Some(3010) => Ok(true),
+        _ => Err(crate::cleanup::last_line(&o.stdout, &o.stderr)),
+    }
+}
+
+/// Remove the software-made devices of a driver, then its package. What uses it is looked at again
+/// first. The devices go first: a package Windows takes away from under a `ROOT\…` device leaves
+/// that device behind without a driver. Ok(true): a restart completes it.
+fn remove_driver(inf: &str) -> Result<bool, String> {
+    let p = packages().into_iter().find(|p| p.inf.eq_ignore_ascii_case(inf)).unwrap_or_default();
+    let u = driver_use(&p);
+    if !may_go(&p, &u) {
+        return Err(tr!("现在有别的设备在用这个驱动，没有删除"));
+    }
+    let mut reboot = false;
+    for d in &u.devices {
+        reboot |= pnputil(&["/remove-device", &d.id])?;
+    }
+    reboot |= pnputil(&["/delete-driver", &p.inf, "/uninstall"])?;
+    Ok(reboot)
 }
 
 /// What `r` left behind now.
@@ -1473,6 +1686,7 @@ fn find(r: &Removed, inst: &Installed) -> Vec<Leftover> {
     f.tasks(!machine);
     if machine {
         f.services();
+        f.drivers(r, inst);
     }
     let mut place_names: Vec<(String, u8)> = pl.iter().map(|p| (leaf(&p.norm).to_string(), p.lvl())).filter(|(n, _)| !n.is_empty()).collect();
     for n in beside_names(r, inst, &pl) {
@@ -1776,6 +1990,14 @@ fn remove_service(name: &str) -> Result<(), String> {
     }
 }
 
+/// How a leftover went.
+enum Gone {
+    Recycled,
+    BackedUp,
+    /// for good (a driver): installing the program again brings it back
+    Deleted,
+}
+
 #[derive(Serialize, Deserialize)]
 struct TaskBackup {
     file: String,
@@ -1783,7 +2005,7 @@ struct TaskBackup {
 }
 
 /// Remove the ticked leftovers of one program (see the module comment). `restore_point` is asked
-/// first when registry items, tasks or services are among what is still found (folders and
+/// first when registry items, tasks, services or drivers are among what is still found (folders and
 /// shortcuts go to the Recycle Bin): it makes the restore point and answers false to stop before
 /// anything changes (None), so the window can ask whether to go on without one.
 pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn FnMut() -> bool) -> Result<Option<CleanResult>, String> {
@@ -1801,21 +2023,22 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
         res.messages.push(tr!("{n} 项扫描之后已经不在了（或者情况变了），没有改动", n = gone));
     }
     let needs_backup = chosen.iter().any(|x| matches!(x.kind.as_str(), "key" | "value" | "task" | "service"));
-    if needs_backup && !restore_point() {
+    if (needs_backup || chosen.iter().any(|x| x.kind == "driver")) && !restore_point() {
         return Ok(None);
     }
     let dir = if needs_backup { Some(registry::new_backup_dir()?) } else { None };
     let mut done_rows: Vec<RegIssue> = Vec::new();
     let mut tasks: Vec<TaskBackup> = Vec::new();
     let mut kept = 0usize;
-    // what stops a start first, files last: tasks, services, values, keys, shortcuts, folders
+    // what stops a start first, files last: tasks, drivers, services, values, keys, shortcuts, folders
     let order = |x: &&Leftover| match x.kind.as_str() {
         "task" => 0,
-        "service" => 1,
-        "value" => 2,
-        "key" => 3,
-        "shortcut" => 4,
-        _ => 5,
+        "driver" => 1,
+        "service" => 2,
+        "value" => 3,
+        "key" => 4,
+        "shortcut" => 5,
+        _ => 6,
     };
     let mut chosen = chosen;
     chosen.sort_by_key(order);
@@ -1823,6 +2046,7 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
         rep.send(&x.id, "clean", &tr!("正在清理…"));
         let what = match &x.value {
             Some(v) => format!("{} → {v}", x.path),
+            None if x.kind == "driver" => format!("{} · {}", x.target, x.path),
             None => x.path.clone(),
         };
         let row = |cat: &str| RegIssue {
@@ -1835,7 +2059,7 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
             missing: x.target.clone(),
             file: String::new(),
         };
-        let outcome: Result<bool, String> = match x.kind.as_str() {
+        let outcome: Result<Gone, String> = match x.kind.as_str() {
             "key" | "value" => {
                 let d = dir.as_ref().expect("backup folder");
                 let file = d.join(format!("{:04}_leftover.reg", n + 1));
@@ -1845,7 +2069,7 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
                         Ok(()) => {
                             kept += 1;
                             done_rows.push(RegIssue { file: format!("{:04}_leftover.reg", n + 1), ..row("leftover") });
-                            Ok(false)
+                            Ok(Gone::BackedUp)
                         }
                         Err((e, note)) => {
                             if note.is_some() {
@@ -1870,7 +2094,7 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
                     Ok(()) => {
                         kept += 1;
                         done_rows.push(RegIssue { file: fname.clone(), ..row("leftover_task") });
-                        Ok(false)
+                        Ok(Gone::BackedUp)
                     }
                     Err(e) => {
                         tasks.pop();
@@ -1891,7 +2115,7 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
                         i.key = full;
                         i.file = format!("{:04}_service.reg", n + 1);
                         done_rows.push(i);
-                        Ok(false)
+                        Ok(Gone::BackedUp)
                     }
                     Err(e) => {
                         let _ = fs::remove_file(&file);
@@ -1899,21 +2123,32 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
                     }
                 }
             }
-            _ => recycle(&x.path).map(|_| true),
+            "driver" => remove_driver(&x.path).map(|reboot| {
+                if reboot {
+                    res.reboot = true;
+                    crate::system::mark_reboot_needed(&what);
+                }
+                Gone::Deleted
+            }),
+            _ => recycle(&x.path).map(|_| Gone::Recycled),
         };
         match outcome {
-            Ok(recycled) => {
+            Ok(gone) => {
                 res.done += 1;
-                if recycled {
-                    res.recycled += 1;
-                }
-                rep.send(&x.id, "done", &if recycled { tr!("已移到回收站") } else { tr!("已删除（已备份）") });
+                let msg = match gone {
+                    Gone::Recycled => {
+                        res.recycled += 1;
+                        tr!("已移到回收站")
+                    }
+                    Gone::BackedUp => tr!("已删除（已备份）"),
+                    Gone::Deleted => tr!("已删除"),
+                };
+                rep.send(&x.id, "done", &msg);
                 log(&tr!("卸载残留 {name}：已清理 {what}", name = r.name, what));
             }
             Err(e) => {
                 res.failed += 1;
-                let denied = e.contains("拒绝访问") || e.contains("denied") || e.contains("(os error 5)"); // i18n-ignore
-                let msg = if denied { tr!("需要管理员权限") } else { e.clone() };
+                let msg = registry::plain_error(&e, util::is_admin());
                 rep.send(&x.id, "error", &msg);
                 res.messages.push(tr!("{what}：{msg}", what = what.clone(), msg));
                 log(&tr!("卸载残留 {name}：没能清理 {what}：{e}", name = r.name, what, e));
@@ -2753,6 +2988,113 @@ mod tests {
         let _ = fs::remove_file(&f);
         assert_eq!(got, vec![("Gone".to_string(), r#""C:\Gone\s.exe""#.to_string()), ("Plain".to_string(), r#""C:\Plain Dir\p.exe" -k"#.to_string())]);
         assert!(!program_folder(&got[0].1).is_some_and(|d| admin_folder(&d)));
+    }
+
+    fn package(inf: &str, name: &str, provider: &str, from: &str) -> Package {
+        Package { inf: inf.into(), key: format!("{name}_amd64_0123456789abcdef"), name: name.into(), provider: provider.into(), from: from.into() }
+    }
+
+    fn used_by(ids: &[(&str, &str)]) -> DriverUse {
+        DriverUse { devices: ids.iter().map(|(i, n)| Device { id: i.to_string(), name: n.to_string() }).collect(), ..Default::default() }
+    }
+
+    /// Which drivers may go with a program: Voicemod's virtual sound card may, and nothing a real
+    /// device, Windows' start or another device needs (packages of the 9800X3D, 2026-12-23).
+    #[test]
+    fn only_software_made_devices_drivers_go() {
+        let vm = package("oem43.inf", "voicemodvad.inf", "Voicemod S.L.", r"C:\Program Files\Voicemod V3\driver");
+        let u = used_by(&[(r"ROOT\MEDIA\0000", "Voicemod")]);
+        assert!(may_go(&vm, &u));
+        assert_eq!(driver_shown(&vm, &u), "Voicemod (voicemodvad.inf)");
+        assert_eq!(driver_shown(&vm, &used_by(&[(r"ROOT\MEDIA\0000", "")])), "voicemodvad.inf");
+        // two devices of one name are named once
+        assert_eq!(driver_shown(&vm, &used_by(&[(r"ROOT\NET\0000", "Tap"), (r"ROOT\NET\0001", "Tap"), (r"ROOT\NET\0002", "Tun")])), "Tap, Tun (voicemodvad.inf)");
+        // a real device beside the made one, also one that is only unplugged now
+        assert!(!may_go(&vm, &used_by(&[(r"ROOT\MEDIA\0000", "Voicemod"), (r"USB\VID_0DB0&PID_CD0E\1", "Headset")])));
+        assert!(!may_go(&vm, &used_by(&[(r"PCI\VEN_1022&DEV_43F7\3&1", "")])));
+        assert!(!may_go(&vm, &used_by(&[(r"SWD\DRIVERENUM\{1}#X&1", "")])));
+        // no device: it may be for hardware that isn't there yet
+        assert!(!may_go(&vm, &DriverUse::default()));
+        for bad in [DriverUse { boot: true, ..u.clone() }, DriverUse { filter: true, ..u.clone() }, DriverUse { unsure: true, ..u.clone() }] {
+            assert!(!may_go(&vm, &bad), "{bad:?}");
+        }
+        assert!(!may_go(&package("oem64.inf", "cdrom.inf", "Microsoft", r"C:\Program Files\CCleaner\Data"), &u));
+        // only published names reach pnputil
+        for inf in ["cdrom.inf", "oem.inf", "oem43", "oem43.inf /force", "oem4x.inf", ""] {
+            assert!(!is_oem_inf(inf) && !may_go(&Package { inf: inf.into(), ..vm.clone() }, &u), "{inf}");
+        }
+        assert!(is_oem_inf("OEM43.INF"));
+        assert_eq!(remove_driver("oem99999.inf"), Err(tr!("现在有别的设备在用这个驱动，没有删除")));
+    }
+
+    /// Ticked only when the maker is the program's and no installed program may be the maker's too.
+    #[test]
+    fn another_makers_driver_is_not_ticked() {
+        let r = Removed { name: "Voicemod".into(), publisher: "Voicemod Inc., Sucursal en España".into(), scope: "machine".into(), ..Default::default() };
+        let none = Installed::default();
+        assert!(same_maker("Voicemod S.L.", &r, &none));
+        let updater = Removed { name: "CCleaner 7".into(), publisher: "Piriform Software Ltd".into(), ..r.clone() };
+        for other in ["Advanced Micro Devices, Inc.", "Voicemod S.L.", "", "  "] {
+            assert!(!same_maker(other, &updater, &none), "{other}");
+        }
+        let sibling = Installed { publishers: ["voicemod inc.".to_string()].into(), ..Default::default() };
+        assert!(!same_maker("Voicemod S.L.", &r, &sibling));
+        assert_eq!(WHY[lvl_of("maker") as usize], "maker");
+    }
+
+    /// The driver's source folder is compared like every other path.
+    #[test]
+    fn a_drivers_source_folder_is_in_the_programs() {
+        let dir = r"C:\Program Files\RigWiseNoSuchProgram";
+        let pl = [Place { norm: norm(dir), shown: dir.into(), own: true, std: true }];
+        let f = Finder { places: &pl, out: Vec::new(), progids: HashMap::new(), clsids: HashMap::new() };
+        let lvl = |from: &str| canon(from).and_then(|d| f.at(norm(&d))).map(|h| h.lvl);
+        assert_eq!(lvl(&format!(r"{dir}\driver")), Some(0));
+        assert_eq!(lvl(&format!(r"\\?\{}\Driver\", dir.to_uppercase())), Some(0));
+        assert_eq!(lvl(&format!(r"{dir} 2\driver")), None);
+        assert_eq!(lvl(&format!(r"{dir}\..\Other\driver")), None);
+        assert_eq!(lvl(r"C:\WINDOWS\SoftwareDistribution\Download\Install"), None);
+    }
+
+    /// Every third-party driver package on this PC, where it came from and whether it could go with
+    /// its program (read-only); none that pnputil lists may be missing: `cargo test --lib live_driver_packages -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_driver_packages() {
+        let t = std::time::Instant::now();
+        let all = packages();
+        println!("{} packages in {} ms", all.len(), t.elapsed().as_millis());
+        for p in &all {
+            let t = std::time::Instant::now();
+            let u = driver_use(p);
+            println!("{} {} [{}] from {}: may go {} (boot {}, filter {}, unsure {}, {} ms)", p.inf, driver_shown(p, &u), p.provider, p.from, may_go(p, &u), u.boot, u.filter, u.unsure, t.elapsed().as_millis());
+            for d in &u.devices {
+                println!("    {}", d.id);
+            }
+        }
+        let listed = util::run("pnputil.exe", &["/enum-drivers"], Duration::from_secs(60)).unwrap().stdout;
+        let missing: Vec<&str> = listed.split_whitespace().filter(|w| is_oem_inf(w) && !all.iter().any(|p| p.inf.eq_ignore_ascii_case(w))).collect();
+        assert!(!all.is_empty() && missing.is_empty(), "not found: {missing:?}");
+    }
+
+    /// pnputil takes a package out of the driver store again. Changes this PC: it adds the signed
+    /// driver RIGWISE_STAGE_INF=<path of an .inf> to the store, without a device, and removes it.
+    #[test]
+    #[ignore]
+    fn live_staged_driver_goes() {
+        let Ok(inf) = std::env::var("RIGWISE_STAGE_INF") else { return };
+        let (dir, name) = inf.rsplit_once('\\').expect("a full path");
+        let of = || packages().into_iter().filter(|p| p.name.eq_ignore_ascii_case(name)).collect::<Vec<_>>();
+        assert!(of().is_empty(), "already in the store");
+        pnputil(&["/add-driver", &inf]).unwrap();
+        let p = of().pop().expect("the staged package");
+        println!("{p:?}");
+        let (from, refused, gone) = (canon(&p.from).map(|d| norm(&d)), remove_driver(&p.inf), pnputil(&["/delete-driver", &p.inf, "/uninstall"]));
+        assert!(of().is_empty(), "still there: {gone:?}");
+        assert_eq!(from, canon(dir).map(|d| norm(&d)));
+        assert!(refused.is_err(), "no device uses it");
+        assert_eq!(gone, Ok(false));
+        assert!(pnputil(&["/delete-driver", &p.inf]).is_err(), "gone already");
     }
 
     /// A path without quotes: Windows tries `…\Foo.js` before `…\Foo.js Tools\svc.exe`, so the folder

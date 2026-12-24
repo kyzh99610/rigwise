@@ -4480,5 +4480,13 @@
   "⚠ Windows 更新重试：{message}": "⚠ Reintento de Windows Update: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Reparado: se instaló directamente desde el catálogo oficial de Microsoft; se completará al reiniciar",
   "⚠ 官方目录直接安装：{message}": "⚠ Instalación directa desde el catálogo oficial: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Se ha probado todo lo que se puede hacer automáticamente y sigue sin instalarse. Última opción: Configuración → Sistema → Recuperación → «Corregir problemas con Windows Update»; reinstala la versión actual de Windows conservando tus archivos, aplicaciones y configuración (aprox. 1 hora)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Se ha probado todo lo que se puede hacer automáticamente y sigue sin instalarse. Última opción: Configuración → Sistema → Recuperación → «Corregir problemas con Windows Update»; reinstala la versión actual de Windows conservando tus archivos, aplicaciones y configuración (aprox. 1 hora)",
+  "现在有别的设备在用这个驱动，没有删除": "Otro dispositivo usa ahora este controlador; no se borró",
+  "已经是管理员身份了，但 Windows 还是不让改：{e}": "RigWise ya se ejecuta como administrador, pero Windows sigue rechazando el cambio: {e}",
+  "{n} 个驱动直接删除，没有备份：要找回就重新安装这个软件。": "{n} {n|controlador se borra|controladores se borran} directamente, sin copia de seguridad. Para {n|recuperarlo|recuperarlos}, vuelve a instalar el programa.",
+  "它是从这个软件的文件夹装的，但发行商是别家：可能别的软件也在用（驱动更新类的软件会这样），所以默认不勾。": "Se instaló desde la carpeta de este programa, pero es de otro fabricante. Puede que otros programas también lo usen (así trabajan los actualizadores de controladores), por eso no se marca por defecto.",
+  "发行商是别家": "de otro fabricante",
+  "驱动要等重启电脑后才会完全删掉。": "El controlador solo se elimina por completo tras reiniciar el PC.",
+  "只有软件做出来的虚拟设备（比如虚拟声卡、虚拟网卡）在用它，没有真正的硬件在用。": "Solo lo usan dispositivos virtuales creados por software (como una tarjeta de sonido o de red virtual), ningún hardware real.",
+  "驱动程序": "Controladores"
 }

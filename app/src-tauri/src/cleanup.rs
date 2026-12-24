@@ -796,7 +796,7 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
 }
 
 /// The last line a program wrote, where pnputil says why it refused.
-fn last_line(stdout: &str, stderr: &str) -> String {
+pub(crate) fn last_line(stdout: &str, stderr: &str) -> String {
     let last = |s: &str| s.lines().map(str::trim).rfind(|l| !l.is_empty()).map(str::to_string);
     last(stdout).or_else(|| last(stderr)).unwrap_or_else(|| "pnputil".into())
 }

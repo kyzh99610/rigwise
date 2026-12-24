@@ -4480,5 +4480,13 @@
   "⚠ Windows 更新重试：{message}": "⚠ Windows Update retry: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Fixed: installed directly from the Microsoft Update Catalog; restart to finish",
   "⚠ 官方目录直接安装：{message}": "⚠ Direct install from Microsoft Update Catalog: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)",
+  "现在有别的设备在用这个驱动，没有删除": "Another device is using this driver now; not deleted",
+  "已经是管理员身份了，但 Windows 还是不让改：{e}": "RigWise is already running as administrator, but Windows still refuses the change: {e}",
+  "{n} 个驱动直接删除，没有备份：要找回就重新安装这个软件。": "{n} {n|driver is|drivers are} deleted right away, without a backup. To get {n|it|them} back, install the program again.",
+  "它是从这个软件的文件夹装的，但发行商是别家：可能别的软件也在用（驱动更新类的软件会这样），所以默认不勾。": "It was installed from this program's folder, but another company made it. Other programs may use it too (driver updaters work this way), so it isn't ticked by default.",
+  "发行商是别家": "made by another company",
+  "驱动要等重启电脑后才会完全删掉。": "The driver is fully removed only after the PC restarts.",
+  "只有软件做出来的虚拟设备（比如虚拟声卡、虚拟网卡）在用它，没有真正的硬件在用。": "Only virtual devices made by software (such as a virtual sound card or network adapter) use it, no real hardware.",
+  "驱动程序": "Drivers"
 }

@@ -4480,5 +4480,13 @@
   "⚠ Windows 更新重试：{message}": "⚠ Windows-Update-Wiederholung: {message}",
   "修好了：已从微软官方目录直接安装，重启后完成": "Behoben: direkt aus dem offiziellen Microsoft-Katalog installiert, wird nach einem Neustart abgeschlossen",
   "⚠ 官方目录直接安装：{message}": "⚠ Direkte Installation aus dem offiziellen Katalog: {message}",
-  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)"
+  "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Alles Automatische wurde versucht, die Installation gelingt trotzdem nicht. Letzte Möglichkeit: Einstellungen → System → Wiederherstellung → „Probleme mit Windows Update beheben“. Dabei wird die aktuelle Windows-Version neu installiert; Dateien, Apps und Einstellungen bleiben erhalten (ca. 1 Stunde)",
+  "现在有别的设备在用这个驱动，没有删除": "Ein anderes Gerät verwendet diesen Treiber jetzt; nicht gelöscht",
+  "已经是管理员身份了，但 Windows 还是不让改：{e}": "RigWise läuft bereits als Administrator, aber Windows lehnt die Änderung trotzdem ab: {e}",
+  "{n} 个驱动直接删除，没有备份：要找回就重新安装这个软件。": "{n} {n|Treiber wird|Treiber werden} direkt gelöscht, ohne Sicherung. Um {n|ihn|sie} zurückzubekommen, das Programm neu installieren.",
+  "它是从这个软件的文件夹装的，但发行商是别家：可能别的软件也在用（驱动更新类的软件会这样），所以默认不勾。": "Er wurde aus dem Ordner dieses Programms installiert, stammt aber von einem anderen Hersteller. Andere Programme können ihn auch verwenden (so arbeiten Treiber-Updater), deshalb ist er standardmäßig nicht angehakt.",
+  "发行商是别家": "von einem anderen Hersteller",
+  "驱动要等重启电脑后才会完全删掉。": "Der Treiber ist erst nach einem Neustart des PCs vollständig entfernt.",
+  "只有软件做出来的虚拟设备（比如虚拟声卡、虚拟网卡）在用它，没有真正的硬件在用。": "Nur von Software erzeugte virtuelle Geräte (etwa eine virtuelle Soundkarte oder ein virtueller Netzwerkadapter) verwenden ihn, keine echte Hardware.",
+  "驱动程序": "Treiber"
 }
