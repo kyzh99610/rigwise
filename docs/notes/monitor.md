@@ -1,6 +1,6 @@
 # Live monitor, tray, benchmarks
 
-Files: `sensors.rs`, `sharedmem.rs`, `pdh.rs`, `procs.rs`, `tray.rs`, `bench.rs`, `stress.rs`, `src/flyout.ts`.
+Files: `sensors.rs`, `sharedmem.rs`, `pdh.rs`, `procs.rs`, `tray.rs`, `bench.rs`, `stress.rs`, `memgentle.rs`, `src/flyout.ts`.
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
