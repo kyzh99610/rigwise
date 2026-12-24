@@ -2552,7 +2552,14 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     }
     for d in disks {
         line("", "");
-        line(&tr!("硬盘"), &tr!("{model}（{bus}，{media}，{size}）", model = d.model, bus = d.bus, media = d.media, size = d.size_text));
+        // Windows doesn't say SSD or HDD for most USB devices
+        let media = if d.removable { tr!("U盘 / 存储卡") } else { d.media.clone() };
+        let text = if media.is_empty() {
+            tr!("{model}（{bus}，{size}）", model = d.model, bus = d.bus, size = d.size_text)
+        } else {
+            tr!("{model}（{bus}，{media}，{size}）", model = d.model, bus = d.bus, media, size = d.size_text)
+        };
+        line(&tr!("硬盘"), &text);
         line(&tr!("健康"), &d.health_text);
         line(&tr!("固件"), &d.firmware);
         if let Some(l) = &d.link {
@@ -2620,6 +2627,16 @@ mod tests {
         assert_eq!(super::cap_size(32 * g - 256 * 1048576), "31.75 GB"); // what Windows gets of 32 GB
     }
 
+    /// No empty place in the line of a drive whose type Windows doesn't know: two USB sticks read
+    /// "（USB，，29.30 GB）" (COLORFUL X870E, 2026-12-24).
+    #[test]
+    fn report_drive_line() {
+        let d = |removable, media: &str| crate::disk::Disk { model: "UDisk".into(), bus: "USB".into(), media: media.into(), size_text: "7.46 GB".into(), removable, ..Default::default() };
+        let r = super::report(&super::HwInfo::default(), &[d(true, ""), d(false, ""), d(false, "SSD")]);
+        for want in ["UDisk（USB，U盘 / 存储卡，7.46 GB）", "UDisk（USB，7.46 GB）", "UDisk（USB，SSD，7.46 GB）"] {
+            assert!(r.contains(want), "{want}: {r}");
+        }
+    }
     #[test]
     fn report_names_session_peak() {
         // 13900KS: the read at start shares the CPU with the start-up scans, the monitor saw more

@@ -3,7 +3,7 @@
 //! result against a reference computed at the start; a single mismatch means the CPU is not stable at its
 //! current clocks / voltage. The real clock of every core under load is measured as it runs.
 //! Memory: fills free RAM with test patterns (address, random data, moving inversions, walking bits)
-//! and reads it back; every flipped bit is recorded.
+//! and reads it back; every flipped bit is recorded. memgentle.rs does the same without the heat.
 
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
-use crate::{clock, sensors, util};
+use crate::{clock, memgentle, sensors, util};
 
 pub static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -307,37 +307,41 @@ pub fn cpu(app: &AppHandle, minutes: u64, avx: bool) -> Status {
 
 // ------------------------------------------------------------------ memory
 
-struct Region {
-    p: *mut u64,
-    len: usize,
+pub struct Region {
+    pub p: *mut u64,
+    /// words
+    pub len: usize,
 }
 unsafe impl Send for Region {}
 unsafe impl Sync for Region {}
 
 /// Pattern names (shown in the UI, translated with `i18n::t`).
-const PATTERNS: [&str; 4] = [tk!("地址自检"), tk!("随机数据"), tk!("反转移动"), tk!("走位比特")];
+pub const PATTERNS: [&str; 4] = [tk!("地址自检"), tk!("随机数据"), tk!("反转移动"), tk!("走位比特")];
+
+/// Counts a wrong word and keeps the first 40 for the list. `pattern` is the untranslated name.
+pub fn note_error(errs: &Mutex<Vec<MemError>>, count: &AtomicU64, addr: u64, exp: u64, got: u64, pattern: &str) {
+    count.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut e) = errs.lock() {
+        if e.len() < 40 {
+            let x = exp ^ got;
+            let bits: Vec<String> = (0..64).filter(|b| x >> b & 1 == 1).map(|b| b.to_string()).collect();
+            e.push(MemError {
+                addr: format!("0x{addr:012X}"),
+                expected: format!("{exp:016X}"),
+                got: format!("{got:016X}"),
+                bits: bits.join(","),
+                pattern: crate::i18n::t(pattern),
+            });
+        }
+    }
+}
 
 /// Fill or check one region with one pattern. Returns the bytes verified and whether the whole
 /// region was checked (false when a stop cut it short).
 fn sweep(r: &Region, pattern: usize, pass: u64, tid: u64, errs: &Mutex<Vec<MemError>>, count: &AtomicU64) -> (u64, bool) {
     let v = unsafe { std::slice::from_raw_parts_mut(r.p, r.len) };
     let base = r.p as usize as u64;
-    let bad = |i: usize, exp: u64, got: u64| {
-        count.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut e) = errs.lock() {
-            if e.len() < 40 {
-                let x = exp ^ got;
-                let bits: Vec<String> = (0..64).filter(|b| x >> b & 1 == 1).map(|b| b.to_string()).collect();
-                e.push(MemError {
-                    addr: format!("0x{:012X}", base + i as u64 * 8),
-                    expected: format!("{exp:016X}"),
-                    got: format!("{got:016X}"),
-                    bits: bits.join(","),
-                    pattern: crate::i18n::t(PATTERNS[pattern]),
-                });
-            }
-        }
-    };
+    let bad = |i: usize, exp: u64, got: u64| note_error(errs, count, base + i as u64 * 8, exp, got, PATTERNS[pattern]);
     let rd = |i: usize| unsafe { std::ptr::read_volatile(r.p.add(i)) };
     let stop = || STOP.load(Ordering::Relaxed);
     const STEP: usize = 1 << 20; // check the stop flag every 8 MB
@@ -430,11 +434,32 @@ fn sweep(r: &Region, pattern: usize, pass: u64, tid: u64, errs: &Mutex<Vec<MemEr
     (checked, true)
 }
 
-pub fn memory(app: &AppHandle, size_mb: u64, minutes: u64) -> Status {
+/// Asks Windows to run the calling thread economically (EcoQoS: a lower clock, on hybrid CPUs the
+/// efficiency cores). Moving memory waits for the modules, so the clock costs no speed: on a 9950X with
+/// AMD's stock cooler two threads moved 47 GB/s at up to 77 °C with it, 40 GB/s at up to 83 °C without
+/// (2026-12-24). Windows 10 before 1709 refuses, which only leaves the thread as it was.
+fn low_power_thread() {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadInformation, THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE, ThreadPowerThrottling,
+    };
+    let s = THREAD_POWER_THROTTLING_STATE {
+        Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+    };
+    unsafe {
+        let _ = SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &s as *const _ as *const _, size_of_val(&s) as u32);
+    }
+}
+
+/// `gentle`: few economical threads that rest while the CPU or a module is warm (memgentle.rs).
+pub fn memory(app: &AppHandle, size_mb: u64, minutes: u64, gentle: bool) -> Status {
     use windows::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx, VirtualAlloc, VirtualFree, VirtualLock};
     use windows::Win32::System::Threading::GetCurrentProcess;
     STOP.store(false, Ordering::Relaxed);
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let threads = if gentle { memgentle::THREADS.min(cpus) } else { cpus };
+    let patterns = if gentle { memgentle::COUNT } else { PATTERNS.len() };
     let size = size_mb.max(256) * 1048576;
     let per = (size as usize / threads) & !(2 * 1048576 - 1);
     let mut st = Status { kind: "mem".into(), running: true, total: minutes * 60, message: tr!("正在申请测试内存…"), ..Default::default() };
@@ -485,26 +510,34 @@ pub fn memory(app: &AppHandle, size_mb: u64, minutes: u64) -> Status {
     // last pattern still counted the round)
     let passes: Arc<Vec<AtomicU64>> = Arc::new((0..regions.len()).map(|_| AtomicU64::new(0)).collect());
     let current = Arc::new(AtomicU64::new(0));
+    let rest = Arc::new(AtomicU32::new(memgentle::REST_BLIND));
     sensors::hold(app, true);
     let regions = Arc::new(regions);
     let mut handles = vec![];
     for t in 0..regions.len() {
-        let (regions, errs, count, tested, passes, current) = (regions.clone(), errs.clone(), count.clone(), tested.clone(), passes.clone(), current.clone());
+        let (regions, errs, count, tested, passes, current, rest) = (regions.clone(), errs.clone(), count.clone(), tested.clone(), passes.clone(), current.clone(), rest.clone());
         handles.push(std::thread::spawn(move || {
             use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
             unsafe {
                 let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
             }
+            if gentle {
+                low_power_thread();
+            }
             let mut pass = 0u64;
             'outer: loop {
-                for pat in 0..PATTERNS.len() {
+                for pat in 0..patterns {
                     if STOP.load(Ordering::Relaxed) {
                         break 'outer;
                     }
                     if t == 0 {
                         current.store(pat as u64, Ordering::Relaxed);
                     }
-                    let (b, whole) = sweep(&regions[t], pat, pass, t as u64, &errs, &count);
+                    let (b, whole) = if gentle {
+                        memgentle::sweep(&regions[t], pat, pass, t as u64, &errs, &count, &rest, memgentle::HOLD)
+                    } else {
+                        sweep(&regions[t], pat, pass, t as u64, &errs, &count)
+                    };
                     tested.fetch_add(b, Ordering::Relaxed);
                     if !whole {
                         break 'outer;
@@ -520,7 +553,7 @@ pub fn memory(app: &AppHandle, size_mb: u64, minutes: u64) -> Status {
         if let Ok(mut m) = mem.lock() {
             m.passes = full_rounds(&passes);
             m.tested = tested.load(Ordering::Relaxed);
-            m.pattern = crate::i18n::t(PATTERNS[current.load(Ordering::Relaxed) as usize % PATTERNS.len()]);
+            m.pattern = crate::i18n::t(memgentle::pattern_name(current.load(Ordering::Relaxed) as usize));
             m.errors = errs.lock().map(|e| e.clone()).unwrap_or_default();
             st.mem = Some(m.clone());
         }
@@ -532,7 +565,20 @@ pub fn memory(app: &AppHandle, size_mb: u64, minutes: u64) -> Status {
         let el = start.elapsed().as_secs();
         st.elapsed = el;
         read(&mut st);
-        st.message = tr!("{n} 个线程在测 {size}", n = regions.len(), size = util::fmt_size(real as u64));
+        st.message = if gentle {
+            let (cpu, throttle, dimm) = sensors::latest().map(|s| memgentle::temperatures(&s)).unwrap_or_default();
+            let r = memgentle::next_rest(rest.load(Ordering::Relaxed), cpu, throttle, dimm);
+            rest.store(r, Ordering::Relaxed);
+            let (n, size, p) = (regions.len(), util::fmt_size(real as u64), memgentle::duty(r));
+            if cpu.is_some() {
+                tr!("轻柔模式：{n} 个线程在测 {size}，{p}% 的时间在干活，其余在休息", n, size, p)
+            } else {
+                // unknown is not cool: it says so and stays at half speed
+                tr!("轻柔模式：{n} 个线程在测 {size}。读不到 CPU 温度，没法按温度调快慢，只用 {p}% 的时间干活", n, size, p)
+            }
+        } else {
+            tr!("{n} 个线程在测 {size}", n = regions.len(), size = util::fmt_size(real as u64))
+        };
         let done = STOP.load(Ordering::Relaxed) || (minutes > 0 && el >= minutes * 60);
         if done {
             STOP.store(true, Ordering::Relaxed);
@@ -590,14 +636,25 @@ mod tests {
     }
 
     /// Every pattern checks the whole region without false errors, and a stop in the middle of a
-    /// pattern says the region wasn't checked whole (one test: STOP is shared).
+    /// pattern says the region wasn't checked whole (one test: STOP is shared). The gentle test's
+    /// patterns too, on a region that doesn't end with one of its blocks.
     #[test]
     fn memory_patterns_have_no_false_errors() {
-        use std::sync::atomic::{AtomicU64, Ordering};
+        use crate::memgentle as g;
+        use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+        let mut big = vec![0u64; (72 << 20) / 8 + 8]; // 72 MB: a block and a bit
+        let off = (big.as_ptr() as usize).wrapping_neg() % 64 / 8;
+        let rg = super::Region { p: unsafe { big.as_mut_ptr().add(off) }, len: (72 << 20) / 8 };
+        let rest = AtomicU32::new(0);
+        let wait = std::time::Duration::from_millis(1);
         let mut buf = vec![0u64; 4 << 20]; // 32 MB
         let r = super::Region { p: buf.as_mut_ptr(), len: buf.len() };
         let errs = std::sync::Mutex::new(vec![]);
         let count = AtomicU64::new(0);
+        for pat in 0..g::COUNT {
+            let (b, whole) = g::sweep(&rg, pat, 1, 1, &errs, &count, &rest, wait);
+            assert!(whole && b >= 72 << 20, "gentle pattern {pat} checked {b} bytes");
+        }
         for pass in 0..2 {
             for pat in 0..super::PATTERNS.len() {
                 let (b, whole) = super::sweep(&r, pat, pass, 0, &errs, &count);
@@ -608,6 +665,9 @@ mod tests {
         super::STOP.store(true, Ordering::Relaxed);
         for pat in 0..super::PATTERNS.len() {
             assert!(!super::sweep(&r, pat, 0, 0, &errs, &count).1, "pattern {pat}");
+        }
+        for pat in 0..g::COUNT {
+            assert_eq!(g::sweep(&rg, pat, 0, 0, &errs, &count, &rest, wait), (0, false), "gentle pattern {pat}");
         }
         super::STOP.store(false, Ordering::Relaxed);
     }

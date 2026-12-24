@@ -42,6 +42,7 @@ mod space;
 mod startup;
 mod bench;
 mod stress;
+mod memgentle;
 mod tips;
 mod ring0;
 mod msr;
@@ -1859,7 +1860,7 @@ async fn stress_cpu(app: AppHandle, state: State<'_, AppState>, minutes: u64, av
 }
 
 #[tauri::command]
-async fn stress_memory(app: AppHandle, state: State<'_, AppState>, size_mb: u64, minutes: u64) -> Result<stress::Status, String> {
+async fn stress_memory(app: AppHandle, state: State<'_, AppState>, size_mb: u64, minutes: u64, gentle: bool) -> Result<stress::Status, String> {
     let guard = begin(&state, tr!("稳定性测试"))?;
     blocking(move || {
         let _g = guard;
@@ -1871,7 +1872,7 @@ async fn stress_memory(app: AppHandle, state: State<'_, AppState>, size_mb: u64,
         // a fixed size from the menu is capped to the same limit
         let safe = (avail.saturating_sub((1536u64 << 20).max(st.ullTotalPhys / 5)) >> 20).max(256);
         let size = if size_mb > 0 { size_mb.min(safe) } else { safe };
-        stress::memory(&app, size, minutes)
+        stress::memory(&app, size, minutes, gentle)
     })
     .await
 }

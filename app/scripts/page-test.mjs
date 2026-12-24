@@ -410,6 +410,39 @@ const CASES = {
     }
   },
 
+  /** the gentle memory test: off until the user ticks it, the tick reaches the backend, its dialog says
+   *  what it may miss, and the window shows what the backend says of the pace */
+  async gentle(out) {
+    await open(FINE);
+    await go("bench");
+    // starts the memory test, answers its dialog and returns the dialog's text, the arguments that were
+    // sent and what the window says while the backend reports `SAMPLE PACE`
+    const run = () => js(`(async () => {
+      __args.length = 0; __slow.stress_memory = 400;
+      document.querySelector('#main [data-act="stress"][data-id="mem"]').click();
+      await __until(() => document.querySelector(".modal"));
+      const text = document.querySelector(".modal").innerText;
+      if (__args.some((x) => x[0] === "stress_memory")) return { text, early: true };
+      document.querySelector('.modal [data-m="ok"]').click();
+      await __until(() => __args.some((x) => x[0] === "stress_memory"));
+      __fire("stress", { ...__answers.stress_memory, kind: "mem", running: true, message: "SAMPLE PACE", verdict: "", outcome: "" });
+      await new Promise((r) => setTimeout(r, 60));
+      const said = document.body.innerText.includes("SAMPLE PACE"), locked = document.querySelector('#main [data-act-change="mem-gentle"]').disabled;
+      await __until(() => !document.querySelector('#main [data-act="stress"][data-id="mem"]')?.disabled && document.querySelector('#main [data-act="stress"][data-id="mem"]'));
+      return { text, args: __args.find((x) => x[0] === "stress_memory")[1], said, locked };
+    })()`);
+    const MISSES = "不容易发现处在临界点的问题";
+    const full = await run();
+    if (full.early) out.push("the memory test started before its dialog was answered");
+    if (full.args?.gentle !== false || full.text.includes(MISSES)) out.push(`without the tick: ${JSON.stringify(full)}`);
+    await js(`document.querySelector('#main [data-act-change="mem-gentle"]').click()`);
+    const gentle = await run();
+    if (gentle.args?.gentle !== true) out.push(`the tick doesn't reach the backend: ${JSON.stringify(gentle.args)}`);
+    if (!gentle.text.includes(MISSES)) out.push(`the dialog doesn't say what the gentle test may miss: ${gentle.text}`);
+    if (!gentle.said) out.push("the window doesn't show what the backend says of the pace");
+    if (!gentle.locked) out.push("the tick can be changed while the test runs");
+  },
+
   /** an error nobody handled goes to the log, from an event handler as well as from a promise */
   async errors(out) {
     await open(FINE);

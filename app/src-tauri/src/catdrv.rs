@@ -1747,7 +1747,10 @@ fn names_only(inf: &str) -> bool {
 }
 
 /// Packages up to this size are opened during the scan to see whether they hold a driver at all.
-const PEEK_MAX: u64 = 2 * 1024 * 1024;
+/// AMD's "NULL Driver for Microsoft Pluton Security Processor" 1.0.0.0 only names the device in
+/// 2.5 MB; under the old limit of 2 MB it was offered in place of Windows' own Pluton driver
+/// (9950X on a COLORFUL iGame X870E ULTRA-S, 2026-12-24).
+const PEEK_MAX: u64 = 4 * 1024 * 1024;
 
 /// What a look into a small package showed.
 #[derive(Clone, Debug, PartialEq)]
@@ -3252,7 +3255,7 @@ AMD = "Advanced Micro Devices, Inc"
     }
 
     /// Looks into packages for real, past the cache: RIGWISE_PEEK="<guid>;<guid>". Downloads them (up
-    /// to 2 MB in a scan), installs nothing, leaves nothing behind.
+    /// to `PEEK_MAX` in a scan), installs nothing, leaves nothing behind.
     #[test]
     #[ignore]
     fn live_peek() {

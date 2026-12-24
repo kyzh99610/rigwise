@@ -126,6 +126,7 @@ RigWise is developed and tested on these PCs. On each of them its sensor reading
 | Core i9-13900KS | ASUS ROG STRIX Z690-A GAMING WIFI D4 | GeForce RTX 5070 |
 | Core i7-11800H | GIGABYTE AERO 15 YD laptop | GeForce RTX 3080 Laptop |
 | Ryzen 9 9950X | ASUS ROG CROSSHAIR X870E APEX | GeForce RTX 5070 Ti |
+| Ryzen 9 9950X | COLORFUL iGame X870E ULTRA-S | GeForce RTX 4060 Ti |
 | Ryzen 7 9800X3D | ASUS ROG CROSSHAIR X670E EXTREME | GeForce RTX 5070 Ti |
 | Ryzen 7 9700X | ASUS ROG CROSSHAIR X870E HERO | 3 × GeForce RTX 5060 Ti |
 | Ryzen 9 7950X3D | BIOSTAR X870E VALKYRIE | GeForce RTX 3090 Ti |

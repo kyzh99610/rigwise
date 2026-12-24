@@ -3950,7 +3950,7 @@ function pageDisks() {
   if (ds.error) h += `<div class="note bad">${esc(t("Windows 这次没给出硬盘列表：{e}", { e: ds.error }))}</div>`;
   if (!ds.disks.length) h += `<div class="panel empty">${esc(t("没有读到硬盘，点“重新检查”再试一次"))}</div>`;
   for (const d of ds.disks) {
-    const chips = [d.bus, d.link?.now ?? "", d.media, d.size_text, d.letters.length ? t("盘符 {letters}", { letters: d.letters.join(" ") }) : "", d.usb ? t("外接") : ""].filter(Boolean);
+    const chips = [d.bus, d.link?.now ?? "", d.media, d.size_text, d.letters.length ? t("盘符 {letters}", { letters: d.letters.join(" ") }) : "", d.health === "none" ? t("U盘 / 存储卡") : d.usb ? t("外接") : ""].filter(Boolean);
     const hours = d.power_on_hours;
     const life = d.life_left;
     h += `<div class="panel disk ${esc(d.health)}">
@@ -5425,7 +5425,7 @@ const H = {
   rangeHist: null as History | null, rangeAt: 0,
   drives: [] as Drive[], benchDrive: "", benchSize: 1024, cpuRes: null as CpuBench | null, memRes: null as MemBench | null,
   diskRes: null as DiskBench | null, benchMsg: "", benchPct: null as number | null, benchKind: "",
-  stress: null as StressStatus | null, stressMin: 30, stressAvx: true, memSize: 0, memMin: 30, stressKind: "",
+  stress: null as StressStatus | null, stressMin: 30, stressAvx: true, memSize: 0, memMin: 30, memGentle: false, stressKind: "",
 };
 
 const fx = (v: number | null | undefined, d = 0) => (v == null || !isFinite(v) ? "—" : num(v, d));
@@ -6529,7 +6529,9 @@ async function runStress(kind: "cpu" | "mem") {
       body: (H.memSize
         ? t("会占用 {size}内存，用多种图案反复写入和校验，测试 {duration}。", { size: `${H.memSize / 1024} GB`, duration: duration(H.memMin) })
         : t("会占用大部分空闲内存，用多种图案反复写入和校验，测试 {duration}。", { duration: duration(H.memMin) }))
-        + "\n" + t("测试期间电脑会变慢，建议关掉其他程序。\n想测全部内存（包括 Windows 自己占用的部分），用下面的“Windows 内存诊断”。"),
+        + "\n" + (H.memGentle
+          ? t("只用 2 个线程，读写都绕过 CPU 缓存；CPU 或内存条热了会自动放慢，电脑可以照常用。\n它不容易发现处在临界点的问题：轻柔模式通过了、电脑还是不稳定，就再跑一次不勾选的。\n想测全部内存（包括 Windows 自己占用的部分），用下面的“Windows 内存诊断”。")
+          : t("测试期间电脑会变慢，建议关掉其他程序。\n想测全部内存（包括 Windows 自己占用的部分），用下面的“Windows 内存诊断”。")),
       ok: t("开始测试"),
     });
   if (r !== "ok") return;
@@ -6539,7 +6541,7 @@ async function runStress(kind: "cpu" | "mem") {
   try {
     H.stress = kind === "cpu"
       ? await invoke<StressStatus>("stress_cpu", { minutes: H.stressMin, avx: H.stressAvx })
-      : await invoke<StressStatus>("stress_memory", { sizeMb: H.memSize, minutes: H.memMin });
+      : await invoke<StressStatus>("stress_memory", { sizeMb: H.memSize, minutes: H.memMin, gentle: H.memGentle });
   } catch (e) {
     toast(errText(e), "bad");
   }
@@ -6667,7 +6669,8 @@ function pageBench() {
     <div class="panel"><div class="bench-head"><b>${esc(t("内存检测"))}</b></div>
       <p class="meta">${esc(t("在 Windows 里直接测：多线程写入地址、随机数、反转、走位等图案再逐位校验，能找出不稳定的 XMP/超频设置和坏内存条。"))}</p>
       <div class="toolbar"><select class="input" data-act-change="mem-size" ${sbusy ? "disabled" : ""}>${[0, 1024, 4096, 8192, 16384].map((v) => `<option value="${v}" ${H.memSize === v ? "selected" : ""}>${esc(v ? sizeText(v) : t("自动（大部分空闲内存）"))}</option>`).join("")}</select>
-        <select class="input" data-act-change="mem-min" ${sbusy ? "disabled" : ""}>${[10, 30, 60, 120, 0].map((v) => `<option value="${v}" ${H.memMin === v ? "selected" : ""}>${esc(minutes(v))}</option>`).join("")}</select><span class="grow"></span>
+        <select class="input" data-act-change="mem-min" ${sbusy ? "disabled" : ""}>${[10, 30, 60, 120, 0].map((v) => `<option value="${v}" ${H.memMin === v ? "selected" : ""}>${esc(minutes(v))}</option>`).join("")}</select>
+        <label class="check-line small"><input type="checkbox" data-act-change="mem-gentle" ${H.memGentle ? "checked" : ""} ${sbusy ? "disabled" : ""}> ${esc(t("轻柔模式（只用 2 个线程，CPU 不会很热）"))}</label><span class="grow"></span>
         ${H.stressKind === "mem" ? stopBtn : `<button class="btn primary" data-act="stress" data-id="mem" ${sbusy ? "disabled" : ""}>${esc(t("开始"))}</button>`}</div>
       <div class="tool-line"><span class="grow small">${esc(t("想测全部内存：Windows 自带的内存诊断会在重启后、Windows 启动前检查所有内存。"))}</span><button class="btn sm" data-act="mdsched">${esc(t("Windows 内存诊断"))}</button></div>
     </div>
@@ -6767,6 +6770,7 @@ function onPcChange(act: string, el: HTMLInputElement | HTMLSelectElement) {
     case "stress-min": H.stressMin = Number(v); break;
     case "stress-avx": H.stressAvx = checked; break;
     case "mem-size": H.memSize = Number(v); break;
+    case "mem-gentle": H.memGentle = checked; break;
     case "mem-min": H.memMin = Number(v); break;
   }
 }
