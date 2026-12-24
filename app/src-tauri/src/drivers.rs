@@ -689,9 +689,6 @@ fn minisforum_model(board_product: &str) -> String {
     }
 }
 
-/// Official vendor tools / support pages for the newest drivers that Windows Update may not carry yet.
-/// `covered` = keys of the device guides; their generic links are left out. `intel` = the
-/// comparison with Intel's own driver catalog (`intelcat`), when this PC has Intel devices.
 /// Windows' own USB mass-storage drivers: what an enclosure's bridge chip runs on. A USB hub chip
 /// of the same maker doesn't count: the 13900KS's board has an ASMedia ASM1074 hub (VID 174C,
 /// usbhub3.inf) and no enclosure, and got the enclosure-firmware card.
@@ -699,6 +696,62 @@ fn storage_bridge(inf: &str) -> bool {
     inf.eq_ignore_ascii_case("usbstor.inf") || inf.eq_ignore_ascii_case("uaspstor.inf")
 }
 
+/// A maker's own driver tool as a card: opened when it is there, else its page, and for Intel's an
+/// install button (vendortools.rs).
+fn tool_card(tool: &str, st: vendortools::ToolState, label: String, found: String, missing: String, url: &str) -> VendorLink {
+    let have = st.installed.is_some() || st.can_open;
+    VendorLink {
+        label,
+        reason: if have { found } else { missing },
+        url: url.into(),
+        tool: tool.into(),
+        installed: have,
+        version: st.installed.unwrap_or_default(),
+        can_open: st.can_open,
+        can_install: !have && vendortools::can_install(tool),
+        ..Default::default()
+    }
+}
+
+/// The card for Intel's drivers, if it is of any use here. `intel_pc` = Intel's processor or graphics:
+/// such a PC gets Intel's own tool, and so does one where that tool is installed. Any other PC gets a
+/// card only for devices that Intel's catalog lists, by name, and isn't told to install the tool, since
+/// RigWise compares them itself. Until 0.8.28 any Intel chip was enough: the 7700X, whose only one is
+/// its board's I225-V network port (not in that catalog), read "Intel hardware found (chipset /
+/// graphics / Wi-Fi …)" with buttons to install the tool and to open Intel's site (the owner,
+/// 2026-12-23).
+fn intel_card(intel_pc: bool, st: vendortools::ToolState, c: &intelcat::Check) -> Option<VendorLink> {
+    const PAGE: &str = "https://www.intel.cn/content/www/cn/zh/support/detect.html";
+    let tool = intel_pc || st.installed.is_some() || st.can_open;
+    if !tool && c.devices.is_empty() {
+        return None;
+    }
+    let mut l = if tool {
+        tool_card(
+            vendortools::INTEL_DSA,
+            st,
+            tr!("Intel 驱动与支持助理"),
+            tr!("检测到 Intel 硬件。机灵按 Intel 官方驱动目录（这个工具用的同一份）比对版本，有新版时点“安装”：机灵从 Intel 官网下载，核对校验值和 Intel 的数字签名后打开 Intel 的安装程序。也可以打开这个工具"),
+            tr!("检测到 Intel 硬件。机灵按 Intel 官方驱动目录（这个工具用的同一份）比对版本，有新版时点“安装”：机灵从 Intel 官网下载，核对校验值和 Intel 的数字签名后打开 Intel 的安装程序。也可以装上这个工具：从 winget 官方源安装，机灵会核对哈希和 Intel 的数字签名"),
+            PAGE,
+        )
+    } else {
+        VendorLink {
+            label: tr!("Intel 设备驱动"),
+            reason: tr!("这台电脑有 Intel 的设备：{devices}。机灵按 Intel 官方驱动目录比对它们的驱动，有新版就列在这里，不用另外装 Intel 的工具", devices = c.devices.join(&tr!("、"))),
+            // only when RigWise couldn't compare them itself
+            url: if c.error.is_empty() { String::new() } else { PAGE.into() },
+            ..Default::default()
+        }
+    };
+    (l.checked, l.found) = intel_found(c, tool);
+    Some(l)
+}
+
+/// Official vendor tools / support pages for the newest drivers that Windows Update may not carry yet.
+/// `covered` = keys of the device guides; their generic links are left out. `intel` = the
+/// comparison with Intel's own driver catalog (`intelcat`), when this PC has Intel devices; `intel_pc`:
+/// `intel_card`.
 #[allow(clippy::too_many_arguments)]
 fn vendor_links(
     board: Option<(String, String, String)>,
@@ -707,6 +760,7 @@ fn vendor_links(
     bridges: &[String],
     covered: &[String],
     intel: Option<&intelcat::Check>,
+    intel_pc: bool,
     amd: Option<&crate::amddrv::Check>,
     gfx: Option<&crate::amddrv::GfxCheck>,
 ) -> Vec<VendorLink> {
@@ -739,39 +793,12 @@ fn vendor_links(
         ..Default::default()
     };
     // AMD checks for its newest drivers in its own tool only; Intel's tool reads a catalog RigWise reads too (intelcat)
-    let apps = if pci.iter().any(|x| x == "8086" || x == "1022" || x == "1002") { crate::apps::installed_apps() } else { Vec::new() };
-    let tool_link = |tool: &str, label: String, found: String, missing: String, url: &str| {
-        let st = vendortools::state(tool, &apps);
-        let have = st.installed.is_some() || st.can_open;
-        VendorLink {
-            label,
-            reason: if have { found } else { missing },
-            url: url.into(),
-            tool: tool.into(),
-            installed: have,
-            version: st.installed.unwrap_or_default(),
-            can_open: st.can_open,
-            can_install: !have && vendortools::can_install(tool),
-            search: String::new(),
-            ..Default::default()
-        }
-    };
-    if pci.iter().any(|x| x == "8086") {
-        let mut l = tool_link(
-            vendortools::INTEL_DSA,
-            tr!("Intel 驱动与支持助理"),
-            tr!("检测到 Intel 硬件（芯片组 / 核显 / 无线网卡 / 蓝牙 / 管理引擎）。机灵按 Intel 官方驱动目录（这个工具用的同一份）比对版本，有新版时点“安装”：机灵从 Intel 官网下载，核对校验值和 Intel 的数字签名后打开 Intel 的安装程序。也可以打开这个工具"),
-            tr!("检测到 Intel 硬件（芯片组 / 核显 / 无线网卡 / 蓝牙 / 管理引擎）。机灵按 Intel 官方驱动目录（这个工具用的同一份）比对版本，有新版时点“安装”：机灵从 Intel 官网下载，核对校验值和 Intel 的数字签名后打开 Intel 的安装程序。也可以装上这个工具：从 winget 官方源安装，机灵会核对哈希和 Intel 的数字签名"),
-            "https://www.intel.cn/content/www/cn/zh/support/detect.html",
-        );
-        if let Some(c) = intel {
-            (l.checked, l.found) = intel_found(c);
-        }
-        v.push(l);
-    }
+    let apps = if intel.is_some() || pci.iter().any(|x| x == "1022" || x == "1002") { crate::apps::installed_apps() } else { Vec::new() };
+    v.extend(intel.and_then(|c| intel_card(intel_pc, vendortools::state(vendortools::INTEL_DSA, &apps), c)));
     if pci.iter().any(|x| x == "1022" || x == "1002") || amd.is_some() || gfx.is_some() {
-        let mut l = tool_link(
+        let mut l = tool_card(
             vendortools::AMD_SOFTWARE,
+            vendortools::state(vendortools::AMD_SOFTWARE, &apps),
             tr!("AMD Software（Adrenalin）"),
             tr!("检测到 AMD 平台或显卡。AMD 的最新驱动由这个官方软件检查：打开后在里面检查更新"),
             tr!("检测到 AMD 平台或显卡。AMD 不公开“最新驱动”查询，也不在 winget 里：在 AMD 官网下载“自动检测并安装”工具，它会检查芯片组和显卡驱动"),
@@ -1127,8 +1154,10 @@ fn amd_gpu_status(g: &Gpu, gfx: Option<&crate::amddrv::GfxCheck>) -> GpuStatus {
     st
 }
 
-/// The Intel card's status line and rows from the catalog comparison.
-fn intel_found(c: &intelcat::Check) -> (String, Vec<VendorFound>) {
+/// The Intel card's status line and rows from the catalog comparison. `by_name`: the line says which
+/// devices were compared, because the catalog lists only some of an Intel PC's (13900KS: Wi-Fi and
+/// Bluetooth; not its network port, chipset or Management Engine).
+fn intel_found(c: &intelcat::Check, by_name: bool) -> (String, Vec<VendorFound>) {
     if !c.error.is_empty() {
         return (tr!("这次没能读取 Intel 官方驱动目录：{e}", e = c.error), Vec::new());
     }
@@ -1147,10 +1176,14 @@ fn intel_found(c: &intelcat::Check) -> (String, Vec<VendorFound>) {
         })
         .collect();
     let date = &c.data_date;
-    let checked = if found.is_empty() {
-        tr!("按 Intel 官方驱动目录（{date} 版）比对过，没有比现在用的更新的驱动", date)
-    } else {
+    let checked = if !found.is_empty() {
         tr!("按 Intel 官方驱动目录（{date} 版）比对，这些有新版：", date)
+    } else if c.devices.is_empty() {
+        tr!("Intel 官方驱动目录（{date} 版）里没有这台电脑的设备，没有可以比对的", date)
+    } else if by_name {
+        tr!("按 Intel 官方驱动目录（{date} 版）比对过 {devices}，没有比现在用的更新的驱动", date, devices = c.devices.join(&tr!("、")))
+    } else {
+        tr!("按 Intel 官方驱动目录（{date} 版）比对过，没有比现在用的更新的驱动", date)
     };
     (checked, found)
 }
@@ -1270,7 +1303,8 @@ pub fn scan(s: &Settings) -> DriverScan {
         win11: build.parse::<u32>().map(|b| b >= 22000).unwrap_or(true),
     });
     let covered: Vec<String> = out.guides.iter().map(|g| g.key.clone()).collect();
-    out.vendor_links = vendor_links(board, &pci, &usb, &bridges, &covered, intel.as_ref(), amd.as_ref(), amd_gfx.as_ref());
+    let intel_pc = crate::msr::ident().0 == crate::msr::Vendor::Intel || out.gpus.iter().any(|g| g.vendor == "intel");
+    out.vendor_links = vendor_links(board, &pci, &usb, &bridges, &covered, intel.as_ref(), intel_pc, amd.as_ref(), amd_gfx.as_ref());
     out.bios = bios.join().ok();
     out.incomplete = incomplete_lookups(&out.gpus, intel.as_ref(), amd.as_ref(), amd_gfx.as_ref(), out.bios.as_ref());
     if out.devices_unread {
@@ -1750,7 +1784,7 @@ mod tests {
     fn enclosure_card_needs_a_storage_bridge() {
         let card = |usb: &[&str], bridges: &[&str]| {
             let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-            super::vendor_links(None, &[], &s(usb), &s(bridges), &[], None, None, None).iter().any(|l| l.url.is_empty())
+            super::vendor_links(None, &[], &s(usb), &s(bridges), &[], None, false, None, None).iter().any(|l| l.url.is_empty())
         };
         // the 13900KS: ASMedia's ASM1074 USB hub on the board, no enclosure
         assert!(!card(&["174C"], &[]));
@@ -1830,11 +1864,41 @@ mod tests {
     }
 
     #[test]
+    fn intel_card_only_where_it_helps() {
+        let tool = |have: bool| vendortools::ToolState { installed: have.then(|| "26.1".to_string()), can_open: have };
+        let check = |devices: &[&str]| intelcat::Check { data_date: "2026-12-14".into(), devices: devices.iter().map(|d| d.to_string()).collect(), ..Default::default() };
+        let (wifi, bt) = ("Intel(R) Wi-Fi 6E AX210 160MHz", "Intel(R) Wireless Bluetooth(R)");
+        let offer = intelcat::Offer { instance: "X".into(), device: wifi.into(), current: "24.80.0.4".into(), version: "24.90.0.3".into(), can_install: true, ..Default::default() };
+        // AMD processor and graphics, and an Intel chip that Intel's catalog doesn't list
+        assert!(intel_card(false, tool(false), &check(&[])).is_none());
+        // Intel Wi-Fi in such a PC: which devices, and nothing to install or to open
+        let l = intel_card(false, tool(false), &check(&[wifi, bt])).unwrap();
+        assert!(l.reason.contains(&format!("{wifi}、{bt}")) && l.checked.contains("2026-12-14") && l.found.is_empty(), "{l:?}");
+        assert_eq!((l.label.as_str(), l.tool.as_str(), l.url.as_str()), ("Intel 设备驱动", "", ""));
+        assert!(!l.installed && !l.can_open && !l.can_install);
+        // a newer driver is offered there all the same
+        let l = intel_card(false, tool(false), &intelcat::Check { offers: vec![offer], ..check(&[wifi, bt]) }).unwrap();
+        assert!(l.found.len() == 1 && l.found[0].can_install && l.found[0].text.contains("24.90.0.3") && !l.can_install);
+        // the catalog couldn't be read: that is said, and Intel's page is left
+        let l = intel_card(false, tool(false), &intelcat::Check { error: "timeout".into(), ..check(&["I225-V"]) }).unwrap();
+        assert!(l.reason.contains("I225-V") && l.checked.contains("timeout") && l.url.starts_with("https://www.intel.") && !l.can_install, "{l:?}");
+        // the tool is installed: it can be opened on any PC
+        let l = intel_card(false, tool(true), &check(&[])).unwrap();
+        assert_eq!((l.tool.as_str(), l.version.as_str(), l.can_open, l.can_install), (vendortools::INTEL_DSA, "26.1", true, false));
+        // an Intel PC gets the tool, with what was compared by name
+        let l = intel_card(true, tool(false), &check(&[wifi])).unwrap();
+        assert!(l.tool == vendortools::INTEL_DSA && l.can_install && l.checked.contains(wifi), "{l:?}");
+        // nothing to compare isn't "no newer driver"
+        assert_ne!(intel_card(true, tool(false), &check(&[])).unwrap().checked, intel_found(&check(&[wifi]), false).0);
+        assert!(intel_card(true, tool(false), &check(&[])).unwrap().checked.contains("没有可以比对的"));
+    }
+
+    #[test]
     fn amd_cpu_without_amd_graphics_gets_a_chipset_card() {
         let chipset = crate::amddrv::Check { chipset: "X670E".into(), latest: "8.11.26.148".into(), ..Default::default() };
         let amd_card = |pci: &[&str]| {
             let pci: Vec<String> = pci.iter().map(|x| x.to_string()).collect();
-            super::vendor_links(None, &pci, &[], &[], &[], None, Some(&chipset), None).into_iter().find(|l| l.url.contains("amd.com")).expect("an AMD card")
+            super::vendor_links(None, &pci, &[], &[], &[], None, false, Some(&chipset), None).into_iter().find(|l| l.url.contains("amd.com")).expect("an AMD card")
         };
         // The card follows what is installed on the PC running the test: AMD Software, when present,
         // keeps its own card.

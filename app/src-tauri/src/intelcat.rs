@@ -101,6 +101,11 @@ pub struct Check {
     /// when Intel built the catalog ("2026-12-14"), "" if unknown
     pub data_date: String,
     pub offers: Vec<Offer>,
+    /// By name, what was compared: the devices and the installed Intel software that the catalog lists
+    /// for this Windows. Many Intel chips aren't in it, e.g. the I225-V and I226-V network ports
+    /// (its network package lists the -LM and -K models). When the catalog couldn't be read: the
+    /// PC's Intel devices, whether it lists them or not.
+    pub devices: Vec<String>,
     /// why the catalog could not be read ("" = it was)
     pub error: String,
 }
@@ -206,22 +211,36 @@ pub fn check(raw: &[RawDevice], build: u32) -> Check {
         Ok(c) => c,
         Err(error) => {
             log(&format!("Intel catalog: {error}"));
-            return Check { error, ..Default::default() };
+            return Check { error, devices: by_id(raw), ..Default::default() };
         }
     };
     let pkgs = parse_packages(&cat.software);
     let oses = parse_os(&cat.os);
     let devs = pc_devices(raw);
-    let offers = offers(&pkgs, &oses, build, &devs, &installed_by_guid);
+    let (offers, listed) = compare(&pkgs, &oses, build, &devs, &installed_by_guid);
     log(&format!(
-        "Intel catalog ({}, {} packages): {} device(s) checked, {} newer: {}",
+        "Intel catalog ({}, {} packages): {} device(s) checked, {} listed ({}), {} newer: {}",
         cat.created,
         pkgs.len(),
         devs.len(),
+        listed.len(),
+        listed.join("; "),
         offers.len(),
         offers.iter().map(|o| format!("{} {} -> {}", o.device, o.current, o.version)).collect::<Vec<_>>().join("; ")
     ));
-    Check { data_date: cat.created, offers, error: String::new() }
+    Check { data_date: cat.created, offers, devices: listed, error: String::new() }
+}
+
+/// The PC's Intel devices by their IDs (8086, and 8087 for Bluetooth), without those on Windows' own
+/// drivers (bridges, host controllers).
+fn by_id(raw: &[RawDevice]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for d in raw.iter().filter(|d| !d.inbox && (d.dev_id.starts_with(r"PCI\VEN_8086") || d.dev_id.starts_with(r"USB\VID_8087"))) {
+        if !names.contains(&d.name) {
+            names.push(d.name.clone());
+        }
+    }
+    names
 }
 
 fn parse_packages(json: &str) -> Vec<Package> {
@@ -297,9 +316,16 @@ fn os_ids(oses: &[OsEntry], build: u32) -> HashSet<String> {
 /// file for this Windows, and one of its components lists one of the device's IDs, is for this
 /// Windows and is newer under its version mask. A "Guid" component does the same for Intel
 /// software already installed (`sw` finds it by the GUID); it never offers software that isn't.
-fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev], sw: &dyn Fn(&str) -> Option<Installed>) -> Vec<Offer> {
+/// Second: the names of everything such a component lists, newer or not (`Check.devices`).
+fn compare(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev], sw: &dyn Fn(&str) -> Option<Installed>) -> (Vec<Offer>, Vec<String>) {
     let os = os_ids(oses, build);
     let mut best: Vec<Offer> = Vec::new();
+    let mut listed: Vec<String> = Vec::new();
+    let list = |listed: &mut Vec<String>, name: &str| {
+        if !listed.iter().any(|l| l == name) {
+            listed.push(name.to_string());
+        }
+    };
     let keep = |best: &mut Vec<Offer>, o: Offer| match best.iter_mut().find(|b| b.instance == o.instance) {
         Some(b) if newer(&o.version, &b.version, "") => *b = o,
         Some(_) => {}
@@ -349,11 +375,12 @@ fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev], sw: &d
             }
             if by_guid {
                 for key in c.detection_values.iter().filter_map(|v| guid_key(v)) {
-                    let Some(i) = sw(&key) else { continue };
-                    if i.version.is_empty() || !newer(&version, &i.version, &c.version_comparison_mask) {
+                    let Some(i) = sw(&key).filter(|i| !i.version.is_empty()) else { continue };
+                    let name = if i.name.is_empty() { p.name.clone() } else { i.name };
+                    list(&mut listed, &name);
+                    if !newer(&version, &i.version, &c.version_comparison_mask) {
                         continue;
                     }
-                    let name = if i.name.is_empty() { p.name.clone() } else { i.name };
                     keep(&mut best, offer(format!("{SOFTWARE_PREFIX}{key}"), name, i.version, version.clone(), true, c.version_comparison_mask.clone()));
                 }
                 continue;
@@ -362,6 +389,7 @@ fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev], sw: &d
                 if !c.detection_values.iter().any(|v| d.ids.iter().any(|id| id_matches(&v.to_uppercase(), id))) {
                     continue;
                 }
+                list(&mut listed, &d.name);
                 if !newer_for(d, &version, &c.version_comparison_mask, &pkg_date) {
                     continue;
                 }
@@ -370,7 +398,7 @@ fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev], sw: &d
             }
         }
     }
-    best
+    (best, listed)
 }
 
 /// A catalog GUID ("A523549E-6218-494F-AFD9-67122B3DA898", with or without braces, any case) as
@@ -893,6 +921,44 @@ mod tests {
         }
     }
 
+    fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev], sw: &dyn Fn(&str) -> Option<Installed>) -> Vec<Offer> {
+        compare(pkgs, oses, build, devs, sw).0
+    }
+
+    /// What the card may say it compared: listed for this Windows, newer or not.
+    #[test]
+    fn devices_the_catalog_lists() {
+        let (pkgs, oses) = (parse_packages(PKGS), parse_os(OS));
+        let listed = |build, devs: &[PcDev]| compare(&pkgs, &oses, build, devs, &|_| None).1;
+        let wifi = |v: &str| dev("Intel(R) Wi-Fi 6E AX210 160MHz", v, &[r"PCI\VEN_8086&DEV_2725&SUBSYS_00248086"]);
+        let lan = dev("Intel(R) Ethernet Controller (3) I225-V", "2.1.5.15", &[r"PCI\VEN_8086&DEV_15F3&SUBSYS_87D21043&REV_03", r"PCI\VEN_8086&DEV_15F3"]);
+        // the 7700X: its board's network port is the only Intel chip, and Intel doesn't list it
+        assert!(listed(26300, std::slice::from_ref(&lan)).is_empty());
+        // current or not, one name however many of them
+        for v in ["24.80.0.4", "24.90.0.3", "99.0"] {
+            assert_eq!(listed(26300, &[lan.clone(), wifi(v), wifi(v)]), ["Intel(R) Wi-Fi 6E AX210 160MHz"], "{v}");
+        }
+        // the Wi-Fi package has no file for Windows 10
+        assert!(listed(19045, &[wifi("24.80.0.4")]).is_empty());
+        // installed software counts as well, a current one too
+        let sw = r#"[{"Id":9,"Version":"2.0","Name":"Intel tool","Components":[{"DetectionType":"Guid","DetectionValues":["A523549E-6218-494F-AFD9-67122B3DA898"]}],"Files":[{"OperatingSystems":["windows-11"]}]}]"#;
+        let found = compare(&parse_packages(sw), &oses, 26300, &[], &|_| Some(Installed { name: "Killer Suite".into(), version: "2.0".into() }));
+        assert_eq!((found.0.len(), found.1), (0, vec!["Killer Suite".to_string()]));
+    }
+
+    #[test]
+    fn intel_devices_by_their_ids() {
+        let raw = |name: &str, id: &str, inbox| RawDevice { name: name.into(), dev_id: id.into(), inbox, ..Default::default() };
+        let l = [
+            raw("I225-V", r"PCI\VEN_8086&DEV_15F3&SUBSYS_87D21043", false),
+            raw("Bluetooth", r"USB\VID_8087&PID_0032\5&1", false),
+            raw("Bluetooth", r"USB\VID_8087&PID_0032\5&2", false),
+            raw("PCI Express Root Port", r"PCI\VEN_8086&DEV_1136", true),
+            raw("RTL8126", r"PCI\VEN_10EC&DEV_8126&SUBSYS_00018086", false),
+        ];
+        assert_eq!(by_id(&l), ["I225-V", "Bluetooth"]);
+    }
+
     #[test]
     fn graphics_by_build_and_date() {
         let mut g = dev("Intel(R) UHD Graphics", "31.0.101.5594", &[r"PCI\VEN_8086&DEV_9A60"]);
@@ -1169,6 +1235,7 @@ mod tests {
 
     /// Fetches Intel's catalog (no cache) and lists what it offers this PC; compare with what DSA
     /// itself shows (its last results are in %ProgramData%\Intel\DSA\Data\session.xml, `<Updates>`).
+    /// RIGWISE_INTEL_AS="I225-V=PCI\VEN_8086&DEV_15F3&SUBSYS_87D21043&REV_03;…" asks about another PC's devices.
     #[test]
     #[ignore]
     fn live_intel_catalog() {
@@ -1192,7 +1259,15 @@ mod tests {
                 })
                 .collect()
         };
-        let devs = pc_devices(&raw);
+        let devs = match std::env::var("RIGWISE_INTEL_AS") {
+            // Windows lists a device's ID with and without its revision and board
+            Ok(v) => v
+                .split(';')
+                .filter_map(|d| d.split_once('='))
+                .map(|(name, id)| dev(name, "1.0", &id.match_indices('&').map(|(i, _)| &id[..i]).chain([id]).rev().collect::<Vec<_>>()))
+                .collect(),
+            Err(_) => pc_devices(&raw),
+        };
         // every device the catalog knows, newer or not
         for d in &devs {
             for p in &pkgs {
@@ -1212,7 +1287,9 @@ mod tests {
                 }
             }
         }
-        for o in offers(&pkgs, &oses, build, &devs, &installed_by_guid) {
+        let (offers, listed) = compare(&pkgs, &oses, build, &devs, &installed_by_guid);
+        println!("listed for this Windows: {listed:?}");
+        for o in offers {
             println!("OFFER {} {} -> {} ({}, {}) {}", o.device, o.current, o.version, o.package, o.date, o.url);
         }
     }
