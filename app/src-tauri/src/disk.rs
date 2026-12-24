@@ -154,6 +154,14 @@ fn only_the_reader(d: &Disk, v: &Value) -> bool {
     d.removable && !has_counters(v) && v.pointer("/smart_status/passed").and_then(|p| p.as_bool()) != Some(false)
 }
 
+/// A card reader or a plain stick, which smartctl could reach only as a SCSI drive: that way it gets
+/// no more than `only_the_reader`'s "passed". Asking isn't free either: the slot of a Norelsys NS1081
+/// with a defective 2 TB card sometimes didn't answer for 60 s, and until then neither of the reader's
+/// two cards did (13900KS, 2026-12-24). A stick with an SSD inside is listed as "sat".
+fn nothing_to_ask(d: &Disk, smartctl_type: &str) -> bool {
+    d.removable && smartctl_type == "scsi"
+}
+
 /// The firmware revision to show and to check against known defects: the drive's own (NVMe
 /// identify data) when it gave one, else what Windows reports. Windows' copy can be empty or
 /// garbled (the 13900KS's Netac NVMe drive: empty). Shared with `known.rs`, so the disk page and
@@ -551,6 +559,19 @@ fn verdict(d: &mut Disk) {
     }
 }
 
+/// The size on the card and in the report. A removable drive without one is a reader's empty slot, or
+/// a stick whose memory chips no longer answer.
+fn show_size(d: &mut Disk) {
+    if d.size > 0 {
+        d.size_text = fmt_size(d.size);
+        return;
+    }
+    d.size_text = tr!("读不到容量");
+    if d.removable {
+        d.notes.push(tr!("如果是读卡器，多半是没有插卡；如果是 U 盘，多半是坏了"));
+    }
+}
+
 /// The SSD makers' own tools, for firmware updates (disk cards), with what a first install from
 /// RigWise needs (guide.rs `install`). Packages checked 2026-12-17 (`winget search`, both
 /// sources): Samsung Magician is only in the Microsoft Store (XPDDT99J9GKB5C); the others only in
@@ -629,12 +650,15 @@ fn fill_tool_app(t: &mut Tool, installed: &[crate::apps::InstalledApp]) {
 // ------------------------------------------------------------------ Windows inventory
 
 fn windows_disks() -> Result<Vec<Disk>, String> {
+    // no counters from removable drives: they give none, and asking a card reader for them took 30 s
+    // twice in 16 times (`nothing_to_ask`)
     let script = r#"
 $d=@(Get-PhysicalDisk | Select-Object DeviceId,FriendlyName,MediaType,BusType,HealthStatus,Size,FirmwareVersion,SerialNumber)
 $p=@(Get-Partition -ErrorAction SilentlyContinue | Where-Object DriveLetter | Select-Object DiskNumber,DriveLetter)
 $w=@(Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue | Select-Object Index,PNPDeviceID,Capabilities)
+$c7=@($w | Where-Object { $_.Capabilities -contains 7 } | ForEach-Object { "$($_.Index)" })
 $r=@()
-try { $r=@(Get-PhysicalDisk | ForEach-Object { $c=$_ | Get-StorageReliabilityCounter -ErrorAction Stop; [pscustomobject]@{DeviceId=$_.DeviceId;Temperature=$c.Temperature;Wear=$c.Wear;PowerOnHours=$c.PowerOnHours;ReadErrorsUncorrected=$c.ReadErrorsUncorrected} }) } catch {}
+try { $r=@(Get-PhysicalDisk | Where-Object { $c7 -notcontains $_.DeviceId } | ForEach-Object { $c=$_ | Get-StorageReliabilityCounter -ErrorAction Stop; [pscustomobject]@{DeviceId=$_.DeviceId;Temperature=$c.Temperature;Wear=$c.Wear;PowerOnHours=$c.PowerOnHours;ReadErrorsUncorrected=$c.ReadErrorsUncorrected} }) } catch {}
 ConvertTo-Json -InputObject ([pscustomobject]@{disks=$d;parts=$p;rel=$r;pnp=$w}) -Depth 4 -Compress
 "#;
     let o = util::powershell(script, &[], Duration::from_secs(60))?;
@@ -703,6 +727,11 @@ ConvertTo-Json -InputObject ([pscustomobject]@{disks=$d;parts=$p;rel=$r;pnp=$w})
             d.pnp = text(w, &["PNPDeviceID"]);
             d.removable = w.get("Capabilities").and_then(|c| c.as_array()).is_some_and(|c| c.iter().any(|x| x.as_i64() == Some(7)));
         }
+        if d.removable {
+            // Get-PhysicalDisk keeps the size of the first card a reader held: 500 GB for a slot that
+            // had a 2 TB card in it (Norelsys NS1081, 13900KS, 2026-12-24)
+            d.size = media_size(id).unwrap_or(0);
+        }
         out.push(d);
     }
     Ok(out)
@@ -744,6 +773,8 @@ pub(crate) fn firmware_issue(model: &str, fw: &str, size: u64, build: u32) -> Op
 // ------------------------------------------------------------------ scan
 
 const USB_BRIDGES: &[&str] = &["sat", "sntjmicron", "sntasmedia", "sntrealtek", "usbjmicron"];
+/// how long smartctl may take for one drive in one mode
+const ASK_SECS: u64 = 45;
 
 // ------------------------------------------------------------------ native NVMe (no smartctl, no admin)
 
@@ -755,16 +786,19 @@ fn open_drive(index: i64) -> Option<windows::Win32::Foundation::HANDLE> {
 }
 
 fn query(index: i64, input: &[u8], out_len: usize) -> Option<Vec<u8>> {
+    control(index, windows::Win32::System::Ioctl::IOCTL_STORAGE_QUERY_PROPERTY, input, out_len)
+}
+
+fn control(index: i64, code: u32, input: &[u8], out_len: usize) -> Option<Vec<u8>> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::IO::DeviceIoControl;
-    use windows::Win32::System::Ioctl::IOCTL_STORAGE_QUERY_PROPERTY;
     let h = open_drive(index)?;
     let mut out = vec![0u8; out_len];
     let mut got = 0u32;
     let r = unsafe {
         DeviceIoControl(
             h,
-            IOCTL_STORAGE_QUERY_PROPERTY,
+            code,
             Some(input.as_ptr() as *const _),
             input.len() as u32,
             Some(out.as_mut_ptr() as *mut _),
@@ -779,6 +813,17 @@ fn query(index: i64, input: &[u8], out_len: usize) -> Option<Vec<u8>> {
     r.ok()?;
     out.truncate(got as usize);
     Some(out)
+}
+
+/// The size of the card or stick that is in a drive now, from the drive itself (no admin rights).
+/// None: nothing in it, or no answer.
+fn media_size(index: i64) -> Option<u64> {
+    geometry_size(&control(index, windows::Win32::System::Ioctl::IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], 256)?)
+}
+
+/// DiskSize in a DISK_GEOMETRY_EX, behind the 24 bytes of its DISK_GEOMETRY.
+fn geometry_size(b: &[u8]) -> Option<u64> {
+    Some(u64::from_le_bytes(b.get(24..32)?.try_into().ok()?)).filter(|n| *n > 0)
 }
 
 /// NVMe data through Windows' own NVMe driver (IOCTL_STORAGE_QUERY_PROPERTY, protocol-specific
@@ -957,7 +1002,11 @@ pub fn scan(rep: &Reporter) -> DiskScan {
                     continue;
                 }
                 let idx = dev_index(&name);
-                let usb_disk = idx.and_then(|i| disks.iter().find(|d| d.index == i)).map(|d| d.usb).unwrap_or(false);
+                let known = idx.and_then(|i| disks.iter().find(|d| d.index == i));
+                if known.is_some_and(|d| nothing_to_ask(d, &ty)) {
+                    continue;
+                }
+                let usb_disk = known.is_some_and(|d| d.usb);
                 let mut tries: Vec<String> = vec![ty.clone()];
                 if usb_disk || ty == "scsi" || ty == "sat" {
                     for b in USB_BRIDGES {
@@ -974,11 +1023,18 @@ pub fn scan(rep: &Reporter) -> DiskScan {
                         args.push(t.as_str());
                     }
                     args.push(name.as_str());
-                    if let Some(v) = smartctl_json(&exe_s, &args, 45) {
-                        if has_smart(&v) {
+                    let asked = std::time::Instant::now();
+                    match smartctl_json(&exe_s, &args, ASK_SECS) {
+                        Some(v) if has_smart(&v) => {
                             got = Some((t.clone(), v));
                             break;
                         }
+                        // no answer at all: the other modes would only wait as long again
+                        None if asked.elapsed() >= Duration::from_secs(ASK_SECS) => {
+                            log(&format!("smartctl {name}: no answer in {ASK_SECS} s"));
+                            break;
+                        }
+                        _ => {}
                     }
                 }
                 let Some((t, v)) = got else { continue };
@@ -1055,7 +1111,7 @@ pub fn scan(rep: &Reporter) -> DiskScan {
     // read once, only when a disk has a maker tool
     let mut installed: Option<Vec<crate::apps::InstalledApp>> = None;
     for d in disks.iter_mut() {
-        d.size_text = if d.size > 0 { fmt_size(d.size) } else { String::new() };
+        show_size(d);
         if d.bus.is_empty() && d.usb {
             d.bus = "USB".into();
         }
@@ -1084,7 +1140,7 @@ pub fn scan(rep: &Reporter) -> DiskScan {
         if d.source == "Windows" && d.health == "good" && d.life_left.is_none() {
             d.notes.push(tr!("这是 Windows 的基本判断；寿命、写入量、错误记录需要管理员权限 + smartmontools 才能读到"));
         }
-        if d.health == "none" {
+        if d.health == "none" && d.size > 0 {
             d.notes.push(tr!("U 盘和存储卡不提供健康数据，看不出好坏；重要的文件请另外存一份"));
         }
         if d.health == "unknown" {
@@ -1168,6 +1224,9 @@ mod tests {
         .unwrap();
         let card = || Disk { index: 1, usb: true, removable: true, bus: "USB".into(), health: "good".into(), source: "Windows".into(), ..Default::default() };
         assert!(has_smart(&ns1081) && only_the_reader(&card(), &ns1081));
+        // so it isn't even asked; an enclosure and a stick with an SSD inside are
+        assert!(nothing_to_ask(&card(), "scsi"));
+        assert!(!nothing_to_ask(&Disk { removable: false, ..card() }, "scsi") && !nothing_to_ask(&card(), "sat"));
         let mut d = card();
         verdict(&mut d);
         assert_eq!(d.health, "none");
@@ -1190,6 +1249,26 @@ mod tests {
         let mut d = Disk { health: "warn".into(), ..card() };
         verdict(&mut d);
         assert_eq!(d.health, "warn");
+    }
+
+    /// The size of a card is what its drive says: DISK_GEOMETRY_EX of the 2 TB card in the NS1081.
+    #[test]
+    fn a_card_s_size_comes_from_its_drive() {
+        let mut b = vec![0u8; 24]; // cylinders, media type, tracks, sectors, bytes per sector
+        b.extend(1_891_293_462_528u64.to_le_bytes());
+        b.extend([0; 8]);
+        assert_eq!(geometry_size(&b), Some(1_891_293_462_528));
+        // nothing in the slot, and an answer that is too short: no size, not "0 B"
+        assert_eq!(geometry_size(&[0; 40]), None);
+        assert_eq!(geometry_size(&b[..30]), None);
+        let shown = |removable, size| {
+            let mut d = Disk { removable, size, ..Default::default() };
+            show_size(&mut d);
+            (d.size_text, d.notes.len())
+        };
+        assert_eq!(shown(true, 1_891_293_462_528), ("1.72 TB".to_string(), 0));
+        assert_eq!(shown(true, 0), ("读不到容量".to_string(), 1));
+        assert_eq!(shown(false, 0), ("读不到容量".to_string(), 0));
     }
 
     /// A smartctl verdict without counters keeps Windows' read errors; counters replace them; the
@@ -1286,7 +1365,7 @@ mod tests {
         let s = super::scan(&crate::progress::Reporter::silent("disks"));
         println!("smartctl: {} · admin {}", s.smartctl, s.admin);
         for d in &s.disks {
-            println!("{} [{}] removable {} · {} {} · {:?} °C · source {}\n  problems {:?}\n  notes {:?}\n  tool {:?}", d.model, d.bus, d.removable, d.health, d.health_text, d.temp, d.source, d.problems, d.notes, d.tool.as_ref().map(|t| (&t.label, &t.url, &t.app)));
+            println!("{} [{}] {} · removable {} · {} {} · {:?} °C · source {}\n  problems {:?}\n  notes {:?}\n  tool {:?}", d.model, d.bus, d.size_text, d.removable, d.health, d.health_text, d.temp, d.source, d.problems, d.notes, d.tool.as_ref().map(|t| (&t.label, &t.url, &t.app)));
         }
     }
 
