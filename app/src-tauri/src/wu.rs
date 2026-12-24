@@ -393,6 +393,16 @@ fn job_error(download: bool, h: u32) -> String {
     }
 }
 
+/// Whether Windows is installing or removing an update right now, whoever started it. False when
+/// Windows Update can't be asked.
+pub fn installing() -> bool {
+    com_init();
+    unsafe {
+        let Ok(s) = CoCreateInstance::<_, IUpdateSession>(&UpdateSession, None, CLSCTX_INPROC_SERVER) else { return false };
+        s.CreateUpdateInstaller().and_then(|i| i.IsBusy()).is_ok_and(|b| b.as_bool())
+    }
+}
+
 /// Returns reboot-required.
 fn install_with_progress(s: &IUpdateSession, coll: &IUpdateCollection, item: &str, rep: &Reporter) -> Result<bool, String> {
     unsafe {

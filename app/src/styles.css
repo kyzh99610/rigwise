@@ -127,6 +127,8 @@ h2 { font-size: 16px; margin: 26px 0 10px; }
 
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; }
 .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+/* two buttons that stay side by side, at the right end of whichever line they are on */
+.btn-pair { display: inline-flex; gap: 10px; margin-left: auto; }
 .toolbar .grow { flex: 1; }
 /* 全选: the box centred on its label (the label sat a few pixels below it) */
 .toolbar > label { display: inline-flex; align-items: center; gap: 6px; }

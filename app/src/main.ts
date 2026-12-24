@@ -125,7 +125,7 @@ type HistoryItem = { title: string; kb: string; date: string; ok: boolean; resul
 type Failing = { kb: string; title: string; date: string; attempts: number; explain: ErrInfo; store_app: boolean; restart_pending: boolean };
 type WuHistory = { items: HistoryItem[]; failing: Failing[]; error: string };
 type Check = { key: string; level: string; title: string; detail: string; fix: string };
-type RepairResult = { tool: string; ok: boolean; reboot: boolean; found: string; message: string; detail: string; code: string; explain: ErrInfo | null; minutes: number };
+type RepairResult = { tool: string; ok: boolean; reboot: boolean; found: string; message: string; detail: string; code: string; explain: ErrInfo | null; seconds: number };
 type Attr = { id: string; name: string; value: string; worst: string; thresh: string; raw: string; bad: boolean };
 type Tool = { label: string; url: string; note: string; app: GuideApp | null };
 /** PCIe link as Windows recorded it when the device started (pcie.rs) */
@@ -4032,7 +4032,7 @@ function pageRepair() {
     for (const r of S.repResults) {
       const title = REPAIRS[r.tool] ? t(REPAIRS[r.tool].title) : r.tool;
       const cls = r.ok ? (r.found === "fixed" ? "ok" : "ok") : r.found === "repairable" || r.found === "unfixable" ? "warn" : "bad";
-      h += `<div class="note ${cls}">${t("<b>{title}</b>：{message}", { title: esc(title), message: esc(r.message) })}${r.reboot ? esc(t("（需要重启）")) : ""} <span class="muted small">${esc(t("用时 {n} 分钟", { n: r.minutes }))}</span>
+      h += `<div class="note ${cls}">${t("<b>{title}</b>：{message}", { title: esc(title), message: esc(r.message) })}${r.reboot ? esc(t("（需要重启）")) : ""} <span class="muted small">${esc(t("用时 {time}", { time: fmtElapsed(r.seconds * 1000) }))}</span>
         ${r.explain ? errBlock(r.explain, "", "", true) : ""}
         ${r.detail ? `<details><summary>${esc(t("输出详情"))}</summary><pre class="out">${esc(r.detail)}</pre></details>` : ""}</div>`;
     }
@@ -4221,11 +4221,13 @@ function pageStartup() {
   if (!S.st) return h + (S.stLoading ? loadingBlock(t("正在查找开机启动项…")) : "");
   const pend = stPending().length;
   const on = S.st.filter((i) => i.enabled).length;
+  // both buttons and the number are always there: when they came with the first change, the toolbar broke into
+  // two lines and "discard" stood where "apply" had just been (9700X, 2026-12-23)
   h += `<div class="toolbar"><input class="search" id="stflt" placeholder="${esc(t("搜索名称、发布者或路径…"))}" title="${esc(t("搜索名称、发布者或路径…"))}" value="${esc(S.stFilter)}">
     <span class="muted">${esc(t("{n} 项开机自动运行，{off} 项已关闭", { n: on, off: S.st.length - on }))}</span><span class="grow"></span>${checkedAt(S.stAt, S.stLoading)}
     <button class="btn" data-act="scan-startup" ${S.stLoading || busy ? "disabled" : ""}>${S.stLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button>
-    ${pend ? `<button class="btn" data-act="startup-reset" ${busy ? "disabled" : ""}>${esc(t("放弃更改"))}</button>` : ""}
-    <button class="btn primary" data-act="apply-startup" ${!pend || busy ? "disabled" : ""}>${esc(pend ? t("应用更改 ({n})", { n: pend }) : t("应用更改"))}</button></div>`;
+    <span class="btn-pair"><button class="btn" data-act="startup-reset" ${!pend || busy ? "disabled" : ""}>${esc(t("放弃更改"))}</button>
+    <button class="btn primary" data-act="apply-startup" ${!pend || busy ? "disabled" : ""}>${esc(t("应用更改 ({n})", { n: pend }))}</button></span></div>`;
   const unused = S.st.filter((i) => i.hint?.level === "unused" && stWant(i));
   if (unused.length)
     h += `<div class="note info">${esc(t("发现 {n} 项可能用不上的开机启动：这台电脑上没有它们对应的硬件。", { n: unused.length }))}

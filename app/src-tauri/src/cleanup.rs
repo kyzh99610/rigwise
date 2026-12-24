@@ -77,6 +77,21 @@ impl Target {
     }
 }
 
+/// How long an update's downloaded files must have been left alone before they count as leftovers.
+/// Until 0.8.29 the whole folder was emptied, with Windows Update's services stopped first, whatever
+/// Windows was doing with it: on the 9800X3D / X870E Taichi OCF (2026-12-23) it held 406 MB of KB5143899
+/// while Windows' own updater was installing that update, ticked by default. Emptied then, the update
+/// has to be downloaded again or fails.
+const WU_SETTLED: Duration = Duration::from_secs(24 * 3600);
+
+/// Why Windows Update's downloads have to stay for now: an update is being installed or waits for a restart.
+fn update_unfinished() -> Option<String> {
+    if crate::system::update_reboot_pending() {
+        return Some(tr!("有 Windows 更新要重启后才算装完：重启以后再清"));
+    }
+    crate::wu::installing().then(|| tr!("Windows 正在安装更新，还要用这些文件：等它装完再清"))
+}
+
 fn targets() -> Vec<Target> {
     let windir = util::windir();
     let sysdrive = util::system_drive();
@@ -113,12 +128,12 @@ fn targets() -> Vec<Target> {
         Target {
             id: "wu_cache",
             name: tk!("已下载的 Windows 更新安装包"),
-            desc: tk!("更新装好后留下的安装包（SoftwareDistribution\\Download）"),
+            desc: tk!("更新装好后留下的安装包（SoftwareDistribution\\Download）；最近一天动过的先留着，Windows 可能还要用"),
             paths: vec![PathBuf::from(format!("{windir}\\SoftwareDistribution\\Download"))],
             use_age: false,
             default_on: true,
             needs_admin: true,
-            blocked: None,
+            blocked: util::is_admin().then(update_unfinished).flatten(),
             brand: "",
         },
         Target {
@@ -323,8 +338,7 @@ fn measure(t: &Target, min_age: Duration) -> (u64, u64) {
         } else if t.use_age {
             util::dir_size_older(p, min_age)
         } else if t.id == "wu_cache" {
-            // the clean stops Windows Update first, which frees what its service holds open
-            util::dir_size(p)
+            util::dir_size_older(p, WU_SETTLED)
         } else {
             // files a running program holds open are skipped by the clean, so they don't count
             util::dir_size_older(p, Duration::ZERO)
@@ -647,9 +661,13 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
                     r.message = tr!("剩下的 {size} 是 Windows 还在用的文件（例如 Windows 更新或微软商店暂停中、还没下完的下载），Windows 不让删，删了也会重新下载", size = util::fmt_size(after));
                 }
             } else {
-                // only the services that ran are started again afterwards
-                let stopped = if t.id == "wu_cache" { stop_services(&["wuauserv", "bits", "dosvc"]) } else { Vec::new() };
-                let age = if t.use_age { min_age } else { Duration::ZERO };
+                // Windows Update's services hold some of its downloads open, but they are stopped only
+                // when nothing in there changed lately: never in the middle of a download or an install.
+                // Only the services that ran are started again afterwards.
+                let wu = t.id == "wu_cache";
+                let quiet = wu && !t.paths.iter().any(|p| p.exists() && util::changed_within(p, WU_SETTLED));
+                let stopped = if quiet { stop_services(&["wuauserv", "bits", "dosvc"]) } else { Vec::new() };
+                let age = if wu { WU_SETTLED } else if t.use_age { min_age } else { Duration::ZERO };
                 for p in &t.paths {
                     if !p.exists() {
                         continue;
@@ -814,6 +832,42 @@ mod tests {
         let mut t = target(vec![here]);
         super::leave_out_links(&mut t, link);
         assert!(t.paths.len() == 1 && t.blocked.is_none());
+    }
+
+    /// An update's folder that Windows touched within the last day is neither counted nor emptied.
+    #[test]
+    fn update_downloads_in_use_stay() {
+        use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+        let root = std::env::temp_dir().join(format!("rigwise-wu-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86400);
+        for f in [r"done\a.cab", r"done\inst\b.dll", r"now\a.cab", r"now\inst\b.dll"] {
+            std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+            std::fs::write(root.join(f), [1u8; 10]).unwrap();
+        }
+        // everything is three days old, except one file of the second update
+        for f in [r"done\a.cab", r"done\inst\b.dll", r"now\a.cab", r"done\inst", "done", r"now\inst", "now"] {
+            let h = std::fs::OpenOptions::new().access_mode(0x100).custom_flags(0x0200_0000).open(root.join(f)).unwrap();
+            h.set_times(std::fs::FileTimes::new().set_created(old).set_modified(old)).unwrap();
+        }
+        let t = super::Target { id: "wu_cache", name: "x", desc: "x", paths: vec![root.clone()], use_age: false, default_on: true, needs_admin: true, blocked: None, brand: "" };
+        assert_eq!(super::measure(&t, std::time::Duration::ZERO), (20, 2));
+        assert!(super::util::changed_within(&root, super::WU_SETTLED));
+        assert_eq!(super::util::clear_dir(&root, super::WU_SETTLED), (20, 2, 0));
+        assert!(!root.join("done").exists() && root.join(r"now\a.cab").exists() && root.join(r"now\inst\b.dll").exists());
+        assert_eq!(super::measure(&t, std::time::Duration::ZERO), (0, 0));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// What this PC's Windows Update folder holds and whether it may be emptied (read-only).
+    #[test]
+    #[ignore]
+    fn live_update_cache() {
+        let t0 = std::time::Instant::now();
+        let why = super::update_unfinished();
+        println!("unfinished: {why:?} ({} ms)", t0.elapsed().as_millis());
+        let p = std::path::PathBuf::from(format!("{}\\SoftwareDistribution\\Download", super::util::windir()));
+        println!("all {:?}, older than a day {:?}, changed lately {}", super::util::dir_size(&p), super::util::dir_size_older(&p, super::WU_SETTLED), super::util::changed_within(&p, super::WU_SETTLED));
     }
 
     /// Browser caches: only cache folders of real profiles, nothing for a browser that isn't there,

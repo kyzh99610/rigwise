@@ -289,7 +289,9 @@ fn store_failure_current(title: &str, date: &str, pkgs: &[(String, String)]) -> 
     for (n, t) in pkgs {
         if *n == name {
             found = true;
-            if !t.is_empty() && t.as_str() > date {
+            // both to the minute: an app installed in the minute of its failure was installed after it
+            // (WebMediaExtensions 42 s and Media Player 27 s later, two 9800X3D PCs, 2026-12-23)
+            if !t.is_empty() && t.as_str() >= date {
                 return false;
             }
         }
@@ -1562,6 +1564,7 @@ mod tests {
         let pkgs = vec![("microsoft.windows.photos".to_string(), "2026-11-20 08:00".to_string())];
         assert!(store_failure_current("9WZDNCRFJBH4-Microsoft.Windows.Photos", "2026-11-24 00:02", &pkgs));
         assert!(!store_failure_current("9WZDNCRFJBH4-Microsoft.Windows.Photos", "2026-11-19 00:02", &pkgs));
+        assert!(!store_failure_current("9WZDNCRFJBH4-Microsoft.Windows.Photos", "2026-11-20 08:00", &pkgs));
         assert!(!store_failure_current("9WZDNCRFHWKN-MICROSOFT.WINDOWSSOUNDRECORDER", "2026-11-24 00:02", &pkgs));
         assert!(!is_store_app("2026-12 Update (KB5143899) (26300.10253)"));
     }

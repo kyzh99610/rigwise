@@ -20,11 +20,8 @@ pub struct RepairResult {
     pub detail: String,
     pub code: String,
     pub explain: Option<ErrInfo>,
-    pub minutes: u64,
-}
-
-fn mins(start: Instant) -> u64 {
-    start.elapsed().as_secs() / 60
+    /// how long it ran
+    pub seconds: u64,
 }
 
 /// Last few meaningful lines, for the "details" box.
@@ -89,7 +86,7 @@ pub fn dism(kind: &str, rep: &Reporter) -> RepairResult {
         detail: String::new(),
         code: String::new(),
         explain: None,
-        minutes: mins(start),
+        seconds: start.elapsed().as_secs(),
     };
     match out {
         Err(e) => r.message = e,
@@ -147,7 +144,7 @@ pub fn dism(kind: &str, rep: &Reporter) -> RepairResult {
             }
         }
     }
-    r.minutes = mins(start);
+    r.seconds = start.elapsed().as_secs();
     if r.reboot {
         system::mark_reboot_needed(&tr!("DISM 修复"));
     }
@@ -188,7 +185,7 @@ pub fn sfc(rep: &Reporter) -> RepairResult {
         detail: String::new(),
         code: String::new(),
         explain: None,
-        minutes: 0,
+        seconds: 0,
     };
     match out {
         Err(e) => r.message = e,
@@ -216,7 +213,7 @@ pub fn sfc(rep: &Reporter) -> RepairResult {
             r.reboot = reboot;
         }
     }
-    r.minutes = mins(start);
+    r.seconds = start.elapsed().as_secs();
     if r.reboot {
         system::mark_reboot_needed(&tr!("系统文件修复"));
     }

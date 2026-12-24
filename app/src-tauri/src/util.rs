@@ -943,7 +943,7 @@ fn in_use_lately(p: &Path, min_age: Duration) -> bool {
 }
 
 /// Whether anything under `p` was created or written within `min_age`; also when part of it can't be read.
-fn changed_within(p: &Path, min_age: Duration) -> bool {
+pub(crate) fn changed_within(p: &Path, min_age: Duration) -> bool {
     let Ok(rd) = fs::read_dir(p) else { return true };
     rd.flatten().any(|e| match e.file_type() {
         Ok(t) if t.is_symlink() => false,
