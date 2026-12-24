@@ -891,11 +891,12 @@ async function scanDrivers(after = false, auto = false) {
   S.drvLoading = true;
   S.drvErr = "";
   // the Armoury Crate card is read again: "rescan in a few minutes" from its last repair is answered now
-  S.armouryResults = [];
+  // (a repeat nobody asked for leaves what the user was told)
+  if (!auto) S.armouryResults = [];
   render();
   void loadArmoury();
   try {
-    const drv = await invoke<DriverScan>("scan_drivers");
+    const drv = await invoke<DriverScan>("scan_drivers", { repeat: auto });
     if (S.drvAgain) return;
     const was = auto ? S.drv : null;
     S.drv = drv;
@@ -909,7 +910,7 @@ async function scanDrivers(after = false, auto = false) {
     // driver scan (a rescan, the one after an install) reads it again (0.8.18 review)
     if (S.drvGen > 1) void refreshSys();
     // the cards now show what was installed from them
-    S.guideDone = {};
+    if (!auto) S.guideDone = {};
     // an offer older than the driver the device runs now would be a downgrade: not ticked; neither
     // is one for a device that isn't in the PC, or one the maker's newer package on this page replaces
     // a BIOS (driver class Firmware) is never ticked by itself: flashing goes with a restart, so the user picks it

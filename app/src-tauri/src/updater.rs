@@ -312,7 +312,7 @@ fn latest_release_within(timeout: Duration) -> Result<Option<Release>, String> {
         .error_for_status()
         .map_err(|e| tr!("连接 GitHub 失败：{e}", e))?
         .json()
-        .map_err(|e| tr!("GitHub 返回的数据看不懂：{e}", e))?;
+        .map_err(|e| tr!("GitHub 返回的数据看不懂：{e}", e = crate::drivers::web_error(e)))?;
     parse_release(&v).map(Some)
 }
 
@@ -332,7 +332,7 @@ fn fetch_signature(a: &Asset) -> Result<String, String> {
         return Err(tr!("下载地址被跳转到了非官方网站（{host}），已停止下载", host = crate::drivers::url_host(resp.url().as_str())));
     }
     let mut text = String::new();
-    resp.take(4096).read_to_string(&mut text).map_err(|e| tr!("下载更新签名失败：{e}", e))?;
+    resp.take(4096).read_to_string(&mut text).map_err(|e| tr!("下载更新签名失败：{e}", e = crate::drivers::read_error(e)))?;
     Ok(text)
 }
 

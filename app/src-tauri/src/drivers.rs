@@ -19,7 +19,7 @@ use crate::util::{self, fmt_size, log, sub_dir};
 use crate::verify::{self, ScanState, SigState};
 use crate::wu::{self, WinUpdate};
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, Default)]
 pub struct DriverUpdate {
     pub id: String,
     pub title: String,
@@ -47,7 +47,7 @@ pub struct DriverUpdate {
     pub hwid: String,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, Default)]
 pub struct GpuStatus {
     pub name: String,
     pub vendor: String,
@@ -78,7 +78,7 @@ pub struct Device {
     pub ids: String,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, Default)]
 pub struct DeviceGroup {
     pub key: String,
     pub name: String,
@@ -1433,6 +1433,40 @@ pub fn scan(s: &Settings) -> DriverScan {
     out
 }
 
+/// The window repeats a scan by itself (`again`) to add what the connection lost the last time. When
+/// it is worse this time, Windows Update's part or the makers' part stays as the scan before it (`old`,
+/// at most 16 minutes old) knew it: an update that was found mustn't go away again, nor come back
+/// with the tick the user took off.
+pub fn keep_found(new: &mut DriverScan, old: &DriverScan) {
+    // nothing to keep from a scan that never ran
+    if old.gpus.is_empty() && old.groups.is_empty() {
+        return;
+    }
+    let wu = |s: &DriverScan| if !s.wu_error.is_empty() { 0 } else if s.wu_partial { 1 } else { 2 };
+    if wu(old) > wu(new) {
+        log("  Windows Update's part is kept from the scan before");
+        new.wu_drivers = old.wu_drivers.clone();
+        new.system_updates = old.system_updates.clone();
+        new.wu_error = old.wu_error.clone();
+        new.wu_partial = old.wu_partial;
+        // each group counts its Windows Update drivers
+        new.groups = old.groups.clone();
+    }
+    let missing = |a: &DriverScan, b: &DriverScan| a.incomplete.iter().filter(|x| !b.incomplete.contains(x)).count();
+    let offers = |s: &DriverScan| s.gpus.iter().filter(|g| g.update_available).count() + s.intel_offers.len() + s.amd_offers.len();
+    let (lost, gained) = (missing(new, old), missing(old, new));
+    if lost > gained || (lost > 0 && lost == gained && offers(old) > offers(new)) {
+        log(&format!("  the makers' part is kept from the scan before: this time {} not read", new.incomplete.join(", ")));
+        new.gpus = old.gpus.clone();
+        new.vendor_links = old.vendor_links.clone();
+        new.intel_offers = old.intel_offers.clone();
+        new.amd_offers = old.amd_offers.clone();
+        new.bios = old.bios.clone();
+        new.incomplete = old.incomplete.clone();
+    }
+    new.again &= wu(new) < 2 || !new.incomplete.is_empty();
+}
+
 // ------------------------------------------------------------------ install: NVIDIA
 
 /// Is `url` an https address whose host is one of `domains` or a sub-domain of one?
@@ -1712,6 +1746,44 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
 
 #[cfg(test)]
 mod tests {
+    /// An automatic repeat on a worse connection takes nothing away, and one on a better connection
+    /// replaces what was missing.
+    #[test]
+    fn a_repeat_keeps_what_was_found() {
+        let gpu = |update_available: bool| GpuStatus { name: "RTX 5070".into(), vendor: "nvidia".into(), update_available, lookup_failed: !update_available, ..Default::default() };
+        let wu = |id: &str| DriverUpdate { id: id.into(), ..Default::default() };
+        let group = |updates: usize| DeviceGroup { key: "wifi".into(), updates, ..Default::default() };
+        let ids = |s: &DriverScan| s.wu_drivers.iter().map(|d| d.id.clone()).collect::<Vec<_>>();
+        let nvidia = || vec!["NVIDIA".to_string()];
+        // the first scan: Windows Update answered, NVIDIA's site didn't
+        let first = DriverScan { wu_drivers: vec![wu("a")], gpus: vec![gpu(false)], groups: vec![group(1)], incomplete: nvidia(), again: true, ..Default::default() };
+        // nothing answers the second time
+        let mut s = DriverScan { wu_error: "offline".into(), gpus: vec![gpu(false)], groups: vec![group(0)], incomplete: nvidia(), again: true, ..Default::default() };
+        keep_found(&mut s, &first);
+        assert_eq!((ids(&s), s.wu_error.as_str(), s.groups[0].updates, s.again), (vec!["a".to_string()], "", 1, true));
+        // the third time NVIDIA answers and Windows Update doesn't: both are known now
+        let mut t = DriverScan { wu_error: "offline".into(), gpus: vec![gpu(true)], groups: vec![group(0)], again: true, ..Default::default() };
+        keep_found(&mut t, &s);
+        assert_eq!((ids(&t), t.gpus[0].update_available, t.again), (vec!["a".to_string()], true, false));
+        // then NVIDIA is lost again while Windows Update has something new
+        let mut u = DriverScan { wu_drivers: vec![wu("b")], gpus: vec![gpu(false)], groups: vec![group(1)], incomplete: nvidia(), again: true, ..Default::default() };
+        keep_found(&mut u, &t);
+        assert_eq!((ids(&u), u.gpus[0].update_available, u.incomplete.is_empty(), u.again), (vec!["b".to_string()], true, true, false));
+        // a whole search takes the place of a partial one, not the other way round
+        let part = DriverScan { wu_partial: true, ..first.clone() };
+        let mut v = DriverScan { groups: vec![group(0)], gpus: vec![gpu(true)], ..Default::default() };
+        keep_found(&mut v, &part);
+        assert!(v.wu_drivers.is_empty() && !v.wu_partial && !v.again);
+        // one maker for another: the side with the update to install stays
+        let mut w = DriverScan { gpus: vec![gpu(false)], incomplete: nvidia(), ..Default::default() };
+        keep_found(&mut w, &DriverScan { gpus: vec![gpu(true)], incomplete: vec!["AMD".into()], ..Default::default() });
+        assert!(w.gpus[0].update_available && w.incomplete == ["AMD"]);
+        // no scan before it
+        let mut x = DriverScan { wu_error: "offline".into(), again: true, ..Default::default() };
+        keep_found(&mut x, &DriverScan::default());
+        assert!(x.wu_error == "offline" && x.again);
+    }
+
     /// A failed request names its cause, and leaves the address to the caller.
     #[test]
     fn a_failed_request_names_its_cause() {

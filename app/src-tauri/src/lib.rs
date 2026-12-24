@@ -596,8 +596,9 @@ struct InstallOutcome {
     results: Vec<apps::ItemResult>,
 }
 
+/// `repeat`: the window scans again by itself after the connection lost a part (`DriverScan.again`).
 #[tauri::command]
-async fn scan_drivers(state: State<'_, AppState>) -> Result<drivers::DriverScan, String> {
+async fn scan_drivers(state: State<'_, AppState>, repeat: Option<bool>) -> Result<drivers::DriverScan, String> {
     let cache = state.drivers.clone();
     blocking(move || {
         let mut r = drivers::scan(&settings::load());
@@ -611,6 +612,9 @@ async fn scan_drivers(state: State<'_, AppState>) -> Result<drivers::DriverScan,
             }
         }
         if let Ok(mut c) = cache.lock() {
+            if repeat.unwrap_or(false) {
+                drivers::keep_found(&mut r, &c);
+            }
             *c = r.clone();
         }
         r

@@ -185,7 +185,7 @@ fn fetch(page: &str) -> Result<String, String> {
         return Err(format!("HTTP {}", r.status().as_u16()));
     }
     let mut body = Vec::new();
-    r.take(MAX_PAGE as u64 + 1).read_to_end(&mut body).map_err(|e| e.to_string())?;
+    r.take(MAX_PAGE as u64 + 1).read_to_end(&mut body).map_err(crate::drivers::read_error)?;
     if body.len() > MAX_PAGE {
         return Err(tr!("AMD 官网的驱动页面格式变了，读不出版本"));
     }

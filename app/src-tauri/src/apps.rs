@@ -1161,11 +1161,12 @@ fn winget(args: &[&str], timeout: Duration) -> Result<util::CmdOut, String> {
 }
 
 /// Let winget bring its own source up to date once, before the scan's queries start side by side.
-/// winget does it by itself when the last time was over 15 minutes ago, but a second winget that
-/// wants to do it at the same time doesn't wait: it says at once that the source couldn't be updated
+/// winget does it by itself when the last time was over 15 minutes ago, but while one winget
+/// installs a newer index, another doesn't wait: it says at once that the source couldn't be updated
 /// and answers from the older copy. So 0.8.30 said that winget's source couldn't be reached, and
 /// scanned again 4 minutes later, at each of the 13900KS's three starts on 2026-12-23 that came
-/// that long after the last refresh, although the connection was fine (winget 1.30.320, its logs).
+/// that long after the last refresh, although the connection was fine (winget 1.30.320, its logs;
+/// with no newer index out, as at 23:20 that day, three queries at once all succeed).
 /// `winget source update` waits for its turn. It takes 0.3 s when there is nothing newer and about
 /// 2 s otherwise, which one of the queries used to take before it answered. When it fails, the
 /// queries try again themselves and say so.
@@ -5101,7 +5102,7 @@ mod tests {
 
     /// The scan's queries start side by side, and none may find another one refreshing winget's
     /// source (`refresh_source`). It shows something only when winget last did that over 15 minutes
-    /// ago; RIGWISE_SKIP_REFRESH=1 then shows what 0.8.30 did.
+    /// ago and a newer index is out; RIGWISE_SKIP_REFRESH=1 then shows what 0.8.30 did.
     #[test]
     #[ignore]
     fn live_source_refreshed_once() {

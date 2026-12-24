@@ -822,7 +822,7 @@ fn fetch() -> Result<Cache, String> {
     }
     let hash = r.headers().get("X-DSA-Hash").and_then(|v| v.to_str().ok()).map(|s| s.trim().to_ascii_lowercase());
     let mut body = Vec::new();
-    r.take(MAX_ZIP as u64 + 1).read_to_end(&mut body).map_err(|e| e.to_string())?;
+    r.take(MAX_ZIP as u64 + 1).read_to_end(&mut body).map_err(crate::drivers::read_error)?;
     if body.len() > MAX_ZIP {
         return Err(tr!("Intel 的驱动目录文件格式变了，读不了"));
     }
