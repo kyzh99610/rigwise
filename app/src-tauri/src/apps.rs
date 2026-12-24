@@ -1160,6 +1160,30 @@ fn winget(args: &[&str], timeout: Duration) -> Result<util::CmdOut, String> {
     Ok(o)
 }
 
+/// Let winget bring its own source up to date once, before the scan's queries start side by side.
+/// winget does it by itself when the last time was over 15 minutes ago, but a second winget that
+/// wants to do it at the same time doesn't wait: it says at once that the source couldn't be updated
+/// and answers from the older copy. So 0.8.30 said that winget's source couldn't be reached, and
+/// scanned again 4 minutes later, at each of the 13900KS's three starts on 2026-12-23 that came
+/// that long after the last refresh, although the connection was fine (winget 1.30.320, its logs).
+/// `winget source update` waits for its turn. It takes 0.3 s when there is nothing newer and about
+/// 2 s otherwise, which one of the queries used to take before it answered. When it fails, the
+/// queries try again themselves and say so.
+fn refresh_source() {
+    let Ok(exe) = crate::winget_exe::program() else { return };
+    let done = winget_retry(|| {
+        let mut cmd = child_cmd(&exe);
+        // not through `winget_base`: this command has no --accept-source-agreements and refuses it
+        cmd.args(["source", "update", "--name", "winget", "--disable-interactivity"]);
+        util::run_cmd(cmd, Duration::from_secs(90))
+    });
+    match done {
+        Ok(o) if o.ok() => {}
+        Ok(o) => log(&format!("winget source update exit {:?}, timed out {}: {} {}", o.code, o.timed_out, clean_lines(&o.stdout).join(" "), clean_lines(&o.stderr).join(" "))),
+        Err(e) => log(&format!("winget source update: {e}")),
+    }
+}
+
 /// winget's "The source data is corrupted or tampered": a cached manifest or version file doesn't
 /// match the hash in the source index.
 const WINGET_DATA_CORRUPT: u32 = 0x8A15003F;
@@ -2018,7 +2042,10 @@ fn pretend_updates() -> Vec<AppUpdate> {
 }
 
 pub fn scan(settings: &Settings) -> AppScan {
-    let mut installed = installed_apps();
+    let mut installed = std::thread::scope(|s| {
+        s.spawn(refresh_source);
+        installed_apps()
+    });
     // which programs winget has no package for, and a lookup by name for those it couldn't
     // match (`resolve_unmatched`), beside the upgrade query
     let (all, own, side) = std::thread::scope(|s| {
@@ -5070,6 +5097,25 @@ mod tests {
                 println!("   running: {b:?}");
             }
         }
+    }
+
+    /// The scan's queries start side by side, and none may find another one refreshing winget's
+    /// source (`refresh_source`). It shows something only when winget last did that over 15 minutes
+    /// ago; RIGWISE_SKIP_REFRESH=1 then shows what 0.8.30 did.
+    #[test]
+    #[ignore]
+    fn live_source_refreshed_once() {
+        let t = Instant::now();
+        if std::env::var_os("RIGWISE_SKIP_REFRESH").is_none() {
+            refresh_source();
+            println!("refreshed in {:.1} s", t.elapsed().as_secs_f64());
+        }
+        let stale: Vec<bool> = std::thread::scope(|s| {
+            let runs: Vec<_> = [None, Some("winget"), Some("winget")].into_iter().map(|src| s.spawn(move || winget_updates(true, src))).collect();
+            runs.into_iter().map(|r| r.join().unwrap()).inspect(|o| println!("{} offers, error {:?}, from the old copy: {}", o.ups.len(), o.error, o.offline)).map(|o| o.offline).collect()
+        });
+        println!("{:.1} s in all", t.elapsed().as_secs_f64());
+        assert!(!stale.contains(&true), "winget said that it couldn't update its source");
     }
 
     /// `cargo test --lib live_app_offers -- --ignored --nocapture`
