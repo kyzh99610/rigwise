@@ -6,17 +6,18 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 
 ## Layout
 
-- Window layout (0.7): the sidebar has five entries (`GROUP_PAGES` in main.ts): 总览; 更新 = apps / drivers / winupdate; 硬件 = hardware / disks / monitor / bench; 维护 = junk / space / uninstall / startup / registry / repair; 设置.
+- Window layout (0.7): the sidebar has five entries (`GROUP_PAGES` in main.ts): 总览; 更新 = apps / drivers / winupdate; 硬件 = hardware / disks / monitor / bench; 维护 = safety / junk / space / uninstall / startup / registry / repair; 设置.
 - Page ids are unchanged; the pages of one group switch with tabs that `head(title, short, long)` draws at the top of every page (one-line description, the long one folded into 详细说明), and each group remembers its last tab.
 - Sidebar badges are group sums (`groupBadge`), tab badges per page (`pageBadge`).
 - There is no admin banner on every page any more: the sidebar footer has 以管理员身份重新打开, and admin-only actions still ask (`askAdmin`).
-- 总览 lists the hardware check's "warn" tips at the top (the app runs `loadHw()` with the first scan, read-only) and has eight cards, among them 硬件检查 and 开机启动.
+- 总览 lists the hardware check's "warn" tips at the top (the app runs `loadHw()` with the first scan, read-only) and has nine cards, among them 安全体检 (first when nothing protects the PC or a threat is open), 硬件检查 and 开机启动.
 - A new page goes into one group's list in `GROUP_PAGES` and `pageLabel`; keep the 简洁 sidebar at five entries.
 - The owner asked (2026-12-17) for CCleaner's layout as a choice: 设置 → 外观和窗口 → 左边栏 简洁 / 全部展开 (`navStyle`, localStorage `nav-style`); 全部展开 lists every page under its group's name and drops the tabs at the top of the page.
 - 全部展开 is the default since 0.8.11 (the owner's choice, 2026-12-19): only a saved `simple` (someone picked 简洁) keeps the five-entry sidebar.
 - The logo at the top of the sidebar is a second button to 总览, and the sidebar footer shows the running version (a button to 设置, with 有新版本 once an update is downloaded).
 - 卸载软件 (page `uninstall`, 维护, since 2026-12-19: the maintainer wanted uninstalling as a page of its own rather than under 软件更新) holds the installed-programs list with search, the 卸载 buttons and the 卸载残留 cards; the update page keeps one line with a link and 只看这些软件.
 - With six 维护 tabs the Japanese labels needed 949 of 933 px at 1240 × 820, so the page is アンインストール there, and Désinstaller / Desinstalar in French, Spanish and Portuguese, whose longer names were cut off in the expanded sidebar next to the badge.
+- With seven tabs (安全体检, 2026-12-23) that page is Sicherheit / Segurança / Защита in German, Portuguese and Russian; with real badges (1.22 GB, 1, 1) the seven still took two rows in seven languages (found on the 7950X3D), so `fitTabs()` drops the tabs' icons when one line isn't enough: at 1240 × 820 every language then fits, with the widest badges too.
 
 ## Keyboard and window
 

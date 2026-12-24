@@ -144,7 +144,7 @@ type Disk = {
 type DiskScan = { disks: Disk[]; smartctl: string; admin: boolean; note: string; error?: string };
 type Settings = {
   restore_point: boolean; defender_scan: boolean; require_signature: boolean; delete_installers: boolean; nvidia_studio: boolean;
-  include_unknown: boolean; temp_min_age_hours: number; release_wait: boolean; min_release_age_days: number; ignored_apps: string[]; ignored_registry: string[]; ignored_tips: string[]; ring0: boolean; close_to_tray: boolean; background_monitor: boolean; auto_update: boolean; shared_memory: boolean; smu_sensors: boolean; language: string; ask_admin_on_start: boolean;
+  include_unknown: boolean; temp_min_age_hours: number; release_wait: boolean; min_release_age_days: number; ignored_apps: string[]; ignored_registry: string[]; ignored_tips: string[]; ring0: boolean; close_to_tray: boolean; background_monitor: boolean; auto_update: boolean; defender_confirmed: boolean; shared_memory: boolean; smu_sensors: boolean; language: string; ask_admin_on_start: boolean;
 };
 /** RigWise's own updates (updater.rs). `phase` is a stable id, `message` is translated. */
 type UpdateStatus = {
@@ -159,7 +159,28 @@ type Ring0Status = {
 };
 type Progress = { task: string; item: string; stage: string; message: string; percent: number | null };
 type Status = { stage: string; message: string; pct?: number | null };
-type Page = "home" | "apps" | "drivers" | "winupdate" | "disks" | "hardware" | "monitor" | "bench" | "repair" | "junk" | "space" | "uninstall" | "registry" | "startup" | "settings";
+type Page = "home" | "apps" | "drivers" | "winupdate" | "disks" | "hardware" | "monitor" | "bench" | "repair" | "safety" | "junk" | "space" | "uninstall" | "registry" | "startup" | "settings";
+/** 安全体检 (defender.rs). States are ids, the words are made here. */
+type AvProduct = { name: string; state: "on" | "off" | "snoozed" | "expired" | "unknown"; up_to_date: boolean | null; defender: boolean };
+type DefenderInfo = {
+  mode: string; service: boolean | null; antivirus: boolean | null; realtime: boolean | null; signature_age: number | null; signature_old: boolean;
+  signature_version: string; signature_ms: number | null; quick_ms: number | null; full_ms: number | null; quick_end: string; full_end: string; version: string;
+};
+type Threat = { name: string; severity: number; status: number; handled: boolean; todo: string[]; places: string[]; more_places: number; known_before: boolean };
+type SafetyScan = {
+  kind: "quick" | "full" | "offline"; outcome: "clean" | "found" | "stopped" | "failed" | "unsure"; reason: string; code: string; started_ms: number; ended_ms: number;
+  signature_version: string; signature_ms: number | null; update_failed: string; threats: Threat[]; more_threats: number; partial: boolean; leftover: boolean;
+  /** all of them, the list may be cut: found by this scan (of these: not dealt with / let pass / only written down), and open from before */
+  counts: { new: number; open: number; allowed: number; logged: number; old: number };
+  /** what Defender's settings kept the scan from looking at or from saying */
+  blind: { unread: boolean; excluded: number; allows: boolean; no_usb: boolean; no_network: boolean };
+};
+type OfflineCheck = { ok: boolean; blockers: string[] };
+type Safety = {
+  checked_ms: number; verdict: "protected" | "other" | "off" | "unknown"; why: string; products: AvProduct[]; centre_error: string; defender: DefenderInfo | null; defender_error: string;
+  can_scan: boolean; open_threats: string[] | null; limits: { excluded: string[]; allowed: number; levels: string[] } | null; admin: boolean;
+  scanning: { kind: string; started_ms: number; record: number | null } | null; last: SafetyScan | null;
+};
 type SpDrive = { root: string; label: string; fs: string; total: number; free: number; system: boolean };
 type SpNote = { kind: string; text: string; action: { kind: "page" | "settings"; target: string; label: string } | null };
 type SpItem = { path: string; name: string; size: number; dir: boolean; files: number; denied: boolean; link: boolean; note: SpNote | null };
@@ -222,6 +243,8 @@ const S = {
   disks: null as DiskScan | null, disksLoading: false, disksErr: "", diskMsg: "",
 
   repStatus: {} as Record<string, Status>, repResults: [] as RepairResult[],
+
+  safe: null as Safety | null, safeLoading: false, safeErr: "", safeStopping: false, offChecking: false,
 
   junk: null as JunkItem[] | null, junkLoading: false, junkErr: "", junkAt: 0,
   junkSel: new Set<string>(), junkStatus: {} as Record<string, Status>, junkResults: [] as CleanResult[],
@@ -338,6 +361,7 @@ const ICON: Record<string, string> = {
   hardware: svg('<rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>'),
   monitor: svg('<path d="M3 12h4l3-8 4 16 3-8h4"/>'),
   bench: svg('<path d="M12 14l4-4"/><path d="M3.3 19a10 10 0 1 1 17.4 0"/><circle cx="12" cy="14" r="1.5"/>'),
+  safety: svg('<path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6z"/><path d="M12 8v8M8 12h8"/>'),
   repair: svg('<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/>'),
   junk: svg('<path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15"/><path d="M10 11v6M14 11v6"/>'),
   registry: svg('<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z"/><path d="M17 14v6M14 17h6"/>'),
@@ -766,7 +790,7 @@ function jobHtml() {
   const overall = jobOverall(j);
   return `<div class="job"><div class="job-head"><i class="spin"></i><b>${esc(t("正在{what}", { what: j.label }))}</b>
       ${which ? `<span class="muted">${esc(which)}</span>` : ""}<span class="grow"></span>
-      <span class="muted" id="job-elapsed">${esc(t("已用 {time}", { time: fmtElapsed(Date.now() - j.start) }))}</span></div>
+      <span class="muted" id="job-elapsed">${esc(t("已用 {time}", { time: fmtElapsed(Date.now() - j.start) }))}</span>${j.task === "safety" ? safetyStopButton() : ""}</div>
     ${barHtml(overall, true)}
     <div class="meta">${esc(j.message)}</div>
     <div class="muted small">${esc(t("这段时间电脑不会自动睡眠，可以去做别的事；完成后任务栏图标会闪一下提醒你。"))}</div></div>`;
@@ -971,8 +995,11 @@ async function runArmouryRepair(what: string, items: { id: string; name: string 
 const hhmm = (ms: number) => { const d = new Date(ms); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; };
 /** "14:05" today, "12-15 14:05" on another day */
 const whenText = (ms: number) => {
-  const d = new Date(ms);
-  return d.toDateString() === new Date().toDateString() ? hhmm(ms) : `${d.getMonth() + 1}-${d.getDate()} ${hhmm(ms)}`;
+  const d = new Date(ms), now = new Date();
+  if (d.toDateString() === now.toDateString()) return hhmm(ms);
+  // Defender's last full scan was in April 2025 on the 7950X3D: without the year it read like this April
+  const year = d.getFullYear() === now.getFullYear() ? "" : `${d.getFullYear()}-`;
+  return `${year}${d.getMonth() + 1}-${d.getDate()} ${hhmm(ms)}`;
 };
 
 /** "18:58:56" today, "12-18 18:58:56" on another day: a rescan that finds what the last one found
@@ -1160,6 +1187,7 @@ function scanAll() {
   void scanRegistry();
   void scanStartup();
   void loadCrashFiles();
+  void loadSafety();
   // the hardware check too: its warnings are on the overview, under "上次扫描"
   void loadHw();
 }
@@ -2052,6 +2080,157 @@ async function lookupCode() {
   render();
 }
 
+// ------------------------------------------------------------------ actions: safety check
+let safeSeq = 0;
+let safePoll = 0;
+/** Which antivirus protects this PC, and the last scan (reads only). `quiet`: without the spinner, when
+ *  the window comes back from Windows Security, where the user may just have changed something. The newest
+ *  question's answer counts: one asked before a scan ended must not hide that scan's result. */
+async function loadSafety(quiet = false) {
+  if (!quiet && S.safeLoading) return;
+  const seq = ++safeSeq;
+  if (!quiet) {
+    S.safeLoading = true;
+    S.safeErr = "";
+    render();
+  }
+  try {
+    const got = await (quiet ? invoke<Safety>("safety_status") : atLeast(invoke<Safety>("safety_status")));
+    if (seq !== safeSeq) return;
+    S.safe = got;
+    S.safeErr = "";
+    if (!got.scanning && !S.job) S.safeStopping = false;
+    // a scan this window doesn't know of (it was reloaded meanwhile): look again until it is done
+    clearTimeout(safePoll);
+    if (got.scanning && !S.job) safePoll = window.setTimeout(() => void loadSafety(true), 5000);
+  } catch (e) {
+    if (seq === safeSeq) S.safeErr = errText(e);
+  } finally {
+    if (seq === safeSeq) {
+      S.safeLoading = false;
+      render();
+    }
+  }
+}
+
+/** The window is back: read again what the user may have changed in Windows Security. */
+function refreshSafety() {
+  if (S.safe && !S.busy && Date.now() - S.safe.checked_ms > 20000) void loadSafety(true);
+}
+
+const openSecurity = (page: string) => void invoke("open_windows_security", { page }).catch((e) => toast(errText(e), "bad"));
+
+async function safetyScan(kind: "quick" | "full") {
+  const what = t("用 Microsoft Defender 扫描");
+  if (!S.sys?.is_admin) return askAdmin(what);
+  if (refuseWhileBusy()) return;
+  if (!S.settings?.defender_confirmed) {
+    const first = kind === "full"
+      ? t("Windows 自带的 Microsoft Defender 会先从微软更新病毒库，再检查这台电脑硬盘里的所有文件，可能要几小时。期间可以正常用电脑，随时能停止。")
+      : t("Windows 自带的 Microsoft Defender 会先从微软更新病毒库，再检查病毒最常藏身的地方，通常几分钟。期间可以正常用电脑，随时能停止。");
+    const r = await modal({
+      title: what,
+      body: `${first}\n\n${t("查到病毒会由 Defender 自动处理：按它在这台电脑上的设置隔离、清除或删除。机灵不改 Defender 的任何设置，自己也不删东西。被隔离的文件可以在 Windows 安全中心的“保护历史记录”里还原，Defender 直接删掉的还原不了。")}\n\n${t("这个提示只在第一次扫描前出现。")}`,
+      ok: t("开始扫描"),
+    });
+    if (r !== "ok") return;
+    // read and answered; the backend saves it as well, and settings saved during the scan must not undo that
+    if (S.settings) S.settings.defender_confirmed = true;
+    if (refuseWhileBusy()) return; // another job started while the question was open
+  }
+  startJob("safety", what, null, []);
+  try {
+    const r = await invoke<SafetyScan>("safety_scan", { kind, confirmed: true });
+    if (S.safe) S.safe.last = r; // the state is read again below; until then an older "no threats" must not stand there
+    if (r.outcome === "clean") toast(t("这次没发现威胁"), scanLimited(r) ? "" : "ok");
+    else if (r.outcome === "stopped") toast(t("扫描已停止"));
+    else if (r.outcome === "found") toast(r.counts.new ? t("Defender 有发现，详情见“安全体检”页")
+      : t("这次没有新发现，但以前发现的 {n} 个威胁还没处理完", { n: count(r.counts.old) }), "bad");
+    else toast(t("这次没有得到扫描结果，原因见“安全体检”页"), "bad");
+  } catch (e) {
+    handleErr(e, what);
+  } finally {
+    S.safeStopping = false;
+    await endJob();
+    void loadSafety(true);
+    void refreshReboot();
+  }
+}
+
+async function safetyStop() {
+  S.safeStopping = true;
+  render();
+  try {
+    if (await invoke<boolean>("safety_stop")) toast(t("正在停止…"));
+    else {
+      S.safeStopping = false;
+      void loadSafety(true);
+    }
+  } catch (e) {
+    S.safeStopping = false;
+    toast(errText(e), "bad");
+  }
+  render();
+}
+
+/** What keeps the offline scan from being started here, by the ids of defender.rs `blockers`. */
+const OFFLINE_BLOCKS: Record<string, string> = {
+  arm: tk("这台电脑用的是 ARM 处理器，Defender 的离线扫描不支持它。"),
+  arm_unknown: tk("查不到这台电脑的处理器类型。"),
+  defender: tk("Microsoft Defender 现在不是这台电脑的主要杀毒软件。"),
+  defender_unknown: tk("查不到 Microsoft Defender 的状态。"),
+  recovery: tk("Windows 恢复环境关着，离线扫描要在它里面运行。"),
+  recovery_unknown: tk("查不到 Windows 恢复环境有没有打开。"),
+  bitlocker: tk("系统盘开着 BitLocker 加密，重启以后 Windows 可能要你输入恢复密钥。"),
+  bitlocker_unknown: tk("查不到系统盘有没有用 BitLocker 加密。"),
+};
+
+async function offlineScan() {
+  const what = t("离线扫描");
+  if (!S.sys?.is_admin) return askAdmin(what);
+  if (S.offChecking || refuseWhileBusy()) return;
+  let check: OfflineCheck;
+  S.offChecking = true;
+  render();
+  try {
+    check = await invoke<OfflineCheck>("offline_scan_check");
+  } catch (e) {
+    return handleErr(e, what);
+  } finally {
+    S.offChecking = false;
+    render();
+  }
+  if (!check.ok) {
+    const key = check.blockers.some((b) => b.startsWith("bitlocker"));
+    const r = await modal({
+      title: t("现在不能从这里开始离线扫描"),
+      body: `${check.blockers.map((b) => `· ${t(OFFLINE_BLOCKS[b] ?? b)}`).join("\n")}\n\n${key
+        ? t("机灵不会替你暂停加密。还想做的话，先找到恢复密钥（在手机上打开 aka.ms/myrecoverykey，用微软账户登录就能看到），再到 Windows 安全中心的“病毒和威胁防护 → 扫描选项”里，自己启动“Microsoft Defender 防病毒（脱机扫描）”。")
+        : t("可以打开 Windows 安全中心看看：“病毒和威胁防护 → 扫描选项”里的“Microsoft Defender 防病毒（脱机扫描）”就是它。")}`,
+      ok: t("打开 Windows 安全中心"),
+      cancel: t("先不做"),
+    });
+    if (r === "ok") openSecurity("threat");
+    return;
+  }
+  const r = await modal({
+    title: t("离线扫描要马上重启电脑"),
+    body: t("电脑会马上重启，在进入 Windows 之前用 Defender 检查一遍，大约 15 分钟，期间不能用电脑。它适合对付平时清不掉的病毒。\n\n请先保存好所有文件，关掉正在用的软件。\n\n查到病毒会由 Defender 自动处理。重启回来以后，结果在 Windows 安全中心的“保护历史记录”里，机灵读到的也会写在这一页。"),
+    ok: t("重启并扫描"),
+    danger: true,
+  });
+  if (r !== "ok" || refuseWhileBusy()) return;
+  startJob("offline", t("安排离线扫描"), null, []);
+  try {
+    await invoke("offline_scan_start", { confirmed: true });
+  } catch (e) {
+    handleErr(e, what);
+  } finally {
+    await endJob();
+    void loadSafety(true);
+  }
+}
+
 // ------------------------------------------------------------------ actions: repair / disks / devices
 // translated where shown
 const REPAIRS: Record<string, { title: string; body: string; time: string }> = {
@@ -2297,7 +2476,7 @@ const GROUP_PAGES: Record<Group, Page[]> = {
   home: ["home"],
   updates: ["apps", "drivers", "winupdate"],
   hw: ["hardware", "disks", "monitor", "bench"],
-  care: ["junk", "space", "uninstall", "startup", "registry", "repair"],
+  care: ["safety", "junk", "space", "uninstall", "startup", "registry", "repair"],
   settings: ["settings"],
 };
 const GROUP_ORDER: Group[] = ["home", "updates", "hw", "care", "settings"];
@@ -2310,7 +2489,7 @@ const lastTab: Partial<Record<Group, Page>> = {};
 const pageLabel = (p: Page) =>
   ({
     home: t("总览"), apps: t("软件更新"), drivers: t("驱动更新"), winupdate: t("Windows 更新"), disks: t("硬盘健康"), hardware: t("硬件信息"), monitor: t("实时监控"),
-    bench: t("跑分与稳定性"), repair: t("系统修复"), junk: t("垃圾清理"), space: t("磁盘空间"), uninstall: t("卸载软件"), registry: t("注册表"), startup: t("开机启动"), settings: t("设置"),
+    bench: t("跑分与稳定性"), safety: t("安全体检"), repair: t("系统修复"), junk: t("垃圾清理"), space: t("磁盘空间"), uninstall: t("卸载软件"), registry: t("注册表"), startup: t("开机启动"), settings: t("设置"),
   })[p];
 /** What the settings remember for a hidden tip: a tip about events comes back after a newer event. */
 const tipKey = (x: Tip) => (x.renew ? `${x.id}@${x.renew}` : x.id);
@@ -2328,6 +2507,7 @@ function pageBadge(p: Page): [string, string] {
     case "hardware": return [hwWarn() ? String(hwWarn()) : "", "soft"];
     case "monitor": return [H.snap?.logging ? "●" : "", "soft"];
     case "bench": return [S.job?.task === "stress" || S.job?.task === "bench" ? "…" : "", "soft"];
+    case "safety": return S.safe && safetyLevel(S.safe) === "bad" ? ["!", "bad"] : [S.safeErr || (S.safe && safetyLevel(S.safe) !== "ok") ? "!" : "", "soft"];
     case "junk": return [S.junk && junkTotal() > 0 ? fmtSize(junkTotal()) : "", "soft"];
     case "space": return [S.sp.loading ? "…" : "", "soft"];
     case "registry": return [S.reg && regCount() ? String(regCount()) : "", "soft"];
@@ -2349,6 +2529,8 @@ function groupBadge(g: Group): [string, string] {
     return [busy, "soft"];
   }
   if (g === "care") {
+    // no protection, or a threat nobody has dealt with, comes before the junk's size
+    if (pageBadge("safety")[1] === "bad") return pageBadge("safety");
     const [junk, cls] = pageBadge("junk");
     return junk ? [shortSize(junkTotal()), cls] : pageBadge("space");
   }
@@ -2409,6 +2591,16 @@ function head(title: string, sub: string, more = "") {
   return `${top}<p class="sub">${esc(sub)}</p>${more ? `<details class="about"><summary>${esc(t("详细说明"))}</summary><div>${esc(more)}</div></details>` : ""}`;
 }
 
+/** Tabs that need a second line (维护 has seven, too many for seven of the languages) go without their icons. */
+function fitTabs() {
+  const g = document.querySelector<HTMLElement>("#main .gtabs");
+  if (!g) return;
+  g.classList.remove("tight");
+  const [first, last] = [g.firstElementChild, g.lastElementChild] as HTMLElement[];
+  g.classList.toggle("tight", last.offsetTop > first.offsetTop);
+}
+window.addEventListener("resize", fitTabs);
+
 function renderBanners() {
   let h = jobHtml();
   if (S.rebootPending)
@@ -2442,6 +2634,22 @@ function problemRow(p: Problem) {
   return `<tr><td>${esc(p.name)}</td><td>${esc(t("{meaning}（代码 {code}）", { meaning: p.meaning, code: p.code }))}${place}</td><td class="mono">${esc(p.hardware_id)}</td></tr>`;
 }
 
+/** The safety check's card: green, yellow, red or, when it couldn't be read, neither. */
+function safetyCard() {
+  const s = S.safe;
+  const loading = S.safeLoading || (!s && !S.safeErr);
+  const level = s ? safetyLevel(s) : "unknown";
+  const [value, label] = !s || S.safeErr ? [t("没查成"), t("点进去重试")]
+    : s.open_threats?.length ? [t("有威胁"), t("{n} 个还没处理完", { n: count(s.open_threats.length) })]
+    : s.verdict === "off" ? [t("没有防护"), t("点进去看怎么打开")]
+    : s.verdict === "unknown" ? [t("没查成"), t("点进去看详情")]
+    : [t("有防护"), s.why === "old_signatures" ? t("病毒库该更新了") : s.why ? t("点进去看详情") : safetyGuard(s)];
+  return `<div class="card ${loading ? "" : { ok: "good", warn: "attn", bad: "attn bad", unknown: "" }[level]}" data-act="nav" data-page="safety">
+    <div class="top">${ICON.safety}${esc(t("安全体检"))}</div>
+    <div class="num">${loading ? '<span class="spin" style="color:var(--brand)"></span>' : esc(value)}</div>
+    <div class="lbl">${esc(loading ? t("正在检查…") : label)}</div></div>`;
+}
+
 /** An overview card whose scan failed: never the old result or "no problems". */
 function cardOr(err: string, page: Page, title: string, value: string, label: string, loading: boolean, good: boolean) {
   return err && !loading ? card(page, title, "!", t("扫描出错，点进去重试"), false, false) : card(page, title, value, label, loading, good);
@@ -2458,6 +2666,10 @@ function summarySentence() {
   const scanning = S.appsLoading || S.drvLoading || S.junkLoading || S.regLoading || S.wuLoading || S.disksLoading;
   if (scanning && !(S.apps && S.drv)) return t("正在全面检查这台电脑，通常不到一分钟…");
   const todo: string[] = [];
+  if (S.safe?.open_threats?.length) todo.push(t("{n} 个威胁还没处理完", { n: count(S.safe.open_threats.length) }));
+  if (S.safe?.verdict === "off") todo.push(t("没有实时防护"));
+  else if (S.safe?.why === "old_signatures") todo.push(t("病毒库太旧"));
+  else if (S.safe?.why === "poor") todo.push(t("病毒防护有问题"));
   if (appCount()) todo.push(t("{n} 个软件有新版", { n: appCount() }));
   if (drvCount()) todo.push(t("{n} 个驱动可以更新", { n: drvCount() }));
   if (biosNew()) todo.push(t("BIOS 有新版本"));
@@ -2475,15 +2687,18 @@ function summarySentence() {
   const problemDevices = (S.drv?.problem_devices ?? S.sys?.problem_devices ?? []).length;
   if (problemDevices) todo.push(t("{n} 个设备没有正常工作", { n: problemDevices }));
   if (S.rebootPending) todo.push(t("有更新或修复等着重启电脑"));
+  // Defender's list of open threats can be read by administrators only, so then it should have been read
+  const safeUnread = S.safeErr || S.safe?.verdict === "unknown" || (S.safe?.admin && S.safe.verdict !== "other" && !S.safe.open_threats);
   // an empty list only counts when its source answered: whatever couldn't be read is named here
   const failed = [
+    safeUnread && t("安全体检"),
     (S.appsErr || (S.apps?.winget_error && !appCount())) && t("软件更新"), S.drvErr && t("驱动和系统更新"), !S.drv && S.sys?.problems_unread && t("设备列表"),
     S.wuErr && t("Windows 更新记录"), (S.disksErr || diskNone()) && t("硬盘健康"), S.junkErr && t("垃圾清理"), S.regErr && t("注册表"),
     S.stErr && t("开机启动"), ...S.stUnread, H.hwErr && t("硬件检查"), ...hwMissing(), S.crashErr && t("意外关机检查"),
   ].filter(Boolean);
   if (failed.length) todo.push(t("{list} 没扫描成功", { list: failed.join(t("、")) }));
   // nothing found so far, but the scans that could still find something aren't done
-  if (!todo.length && (scanning || H.hwLoading || !S.disks)) return t("到现在没发现要处理的事，还有几项在检查…");
+  if (!todo.length && (scanning || H.hwLoading || !S.disks || S.safeLoading || (!S.safe && !S.safeErr))) return t("到现在没发现要处理的事，还有几项在检查…");
   if (!todo.length && S.catLoading) return t("正在微软官方驱动目录里按硬件 ID 查找…");
   if (!todo.length && catIncomplete()) return t("没发现要处理的事；微软驱动目录这次没查完，驱动是不是最新还不确定。");
   if (!todo.length) return t("一切正常：软件、驱动、系统更新都是最新的，硬盘也健康。");
@@ -2575,10 +2790,12 @@ function pageHome() {
   </div>
   ${attention}
   ${crashFilesHtml()}
-  <div class="cards">
+  <div class="cards nine">
+    ${S.safe?.verdict === "off" || S.safe?.open_threats?.length ? safetyCard() : ""}
     ${cardOr(S.appsErr, "apps", t("软件更新"), S.apps && !appsFailed ? String(appCount()) : "—", S.apps ? (appsFailed ? t("点进去看详情") : appCount() ? t("个软件有官方新版") : t("所有软件都是最新")) : notScanned, S.appsLoading, appCount() === 0 && !appsFailed)}
     ${cardOr(S.drvErr, "drivers", t("驱动更新"), S.drv ? String(drvCount()) : "—", drvLabel, S.drvLoading || (S.catLoading && !drvCount()), drvCount() === 0 && !catIncomplete() && !drvMissing().length)}
     ${cardOr(S.drvErr, "winupdate", t("Windows 更新"), S.drv ? (S.drv.wu_error ? "!" : String(wuCount())) : "—", wuLabel, S.drvLoading, !S.drv?.wu_error && !S.drv?.wu_partial && !S.wuErr && wuCount() === 0 && failCount() === 0 && !S.drv?.pending_restart?.length)}
+    ${S.safe?.verdict === "off" || S.safe?.open_threats?.length ? "" : safetyCard()}
     ${cardOr(H.hwErr, "hardware", t("硬件检查"), H.tips ? String(warns.length) : "—", H.tips ? (warns.length ? t("条建议处理") : hwMissing().length ? t("{list} 这次没查成", { list: hwMissing().join(t("、")) }) : t("没有发现问题")) : notScanned, H.hwLoading, warns.length === 0 && !hwMissing().length)}
     ${cardOr(S.disksErr, "disks", t("硬盘健康"), diskNum, diskLabel, S.disksLoading, !diskBad() && !diskWarn() && !diskUnknown() && !diskNone())}
     ${cardOr(S.junkErr, "junk", t("垃圾清理"), S.junk ? fmtSize(junkTotal()) : "—", S.junk ? (junkTotal() > 0 ? t("可以安全清理") : junkUnknown() ? t("{n} 项要管理员权限才能统计", { n: junkUnknown() }) : t("没有要清理的")) : notScanned, S.junkLoading, junkTotal() < 100 * 1048576 && !junkUnknown())}
@@ -2590,7 +2807,7 @@ function pageHome() {
        .map(problemRow)
        .join("")}</table></div>` : ""}
   ${s ? "" : S.sysErr ? errNote(t("读取电脑信息失败：{e}", { e: S.sysErr }), "load-sys") : loadingBlock(t("正在读取硬件信息…"))}
-  <p class="muted small" style="margin-top:16px">${esc(t("扫描只读取信息，不会改动任何东西。安装、清理、修复都要你点确认才会执行，每一步都记在日志里。"))}</p>`;
+  <p class="muted small" style="margin-top:16px">${esc(t("“重新扫描全部”只读取信息，不会改动任何东西。安装、清理、修复和查病毒都要你点了才会开始，每一步都记在日志里。"))}</p>`;
 }
 
 function pageApps() {
@@ -3580,6 +3797,243 @@ function pageDisks() {
   return h;
 }
 
+/** How the page colours the protection state. */
+function safetyLevel(s: Safety): "ok" | "warn" | "bad" | "unknown" {
+  if (s.open_threats?.length || s.verdict === "off") return "bad";
+  if (s.verdict === "unknown") return "unknown";
+  return s.why ? "warn" : "ok";
+}
+
+const avName = (p: AvProduct) => p.name || t("没写名字的杀毒软件");
+const avNames = (l: AvProduct[]) => l.map(avName).join(t("、"));
+
+/** Who protects this PC. */
+function safetyGuard(s: Safety) {
+  return s.verdict === "protected" ? "Microsoft Defender" : avNames(s.products.filter((p) => !p.defender && p.state === "on"));
+}
+
+/** [title, what it means and what to do] of the protection state, by `verdict` and `why`. */
+function safetyWords(s: Safety): [string, string] {
+  const others = s.products.filter((p) => !p.defender);
+  const name = s.verdict === "other" ? safetyGuard(s) : avNames(others);
+  const age = s.defender?.signature_age;
+  if (s.verdict === "protected")
+    return [t("Microsoft Defender 正在保护这台电脑"), s.why === "poor" ? t("实时防护开着，但 Windows 说病毒防护有问题。请打开 Windows 安全中心看看。")
+      : s.why !== "old_signatures" ? t("实时防护开着，病毒库也够新。")
+      : age != null ? t("实时防护开着，但病毒库已经 {n} 天没有更新，新出现的病毒可能认不出来。点“开始体检”会先更新它。", { n: count(age) })
+      : t("实时防护开着，但病毒库太旧了，新出现的病毒可能认不出来。点“开始体检”会先更新它。")];
+  if (s.verdict === "other")
+    return [t("正由 {name} 保护", { name }), s.why === "old_signatures" ? t("但它的病毒库太旧了，新出现的病毒可能认不出来。请打开 {name} 更新。", { name })
+      : s.why === "poor" ? t("它开着，但 Windows 说病毒防护有问题。请打开 {name} 看看。", { name })
+      : t("它是这台电脑现在的杀毒软件，查病毒请在它自己的窗口里做。")];
+  if (s.verdict === "off")
+    return [t("这台电脑没有实时防护"), s.why === "realtime_off" ? t("Microsoft Defender 的实时防护关着，打开文件、下载东西时都不会检查病毒。请在 Windows 安全中心里打开“实时保护”，机灵不会替你改这个开关。")
+      : s.why === "other_off" ? t("{name} 过期了、暂停了或关着，Microsoft Defender 也没有接手。请打开 {name} 续期或重新开启；不想再用它就把它卸载，Microsoft Defender 会自动接手。", { name })
+      : s.why === "passive" ? t("Microsoft Defender 处在“被动模式”，不拦截病毒，又没有别的杀毒软件在运行。请打开 Windows 安全中心看看。")
+      : t("没有杀毒软件在运行，Microsoft Defender 也关着。请打开 Windows 安全中心看看原因。")];
+  const e = s.centre_error || s.defender_error;
+  return [t("没查成，不知道有没有防护"), s.why === "defender_off_no_centre" ? t("Microsoft Defender 没有在保护，有没有别的杀毒软件又查不到（{e}）。过几分钟再查一次，还是这样就打开 Windows 安全中心看看。", { e })
+    : s.why === "no_centre" ? t("Windows 没说出装了哪些杀毒软件（{e}）。电脑刚开机时这项服务启动得晚，过几分钟再查一次。", { e })
+    : s.why === "no_defender" ? t("Microsoft Defender 没有回答（{e}）。过几分钟再查一次。", { e })
+    : s.why === "unknown_state" ? t("查不到 {name} 是开着还是关着。请打开它看看，或者过几分钟再查一次。", { name: avNames(others.filter((p) => p.state === "unknown")) })
+    : s.why === "mode" ? t("Microsoft Defender 说自己的状态是“{mode}”，机灵不认识，不敢说它在保护。", { mode: s.defender?.mode || "—" })
+    : t("Windows 说有杀毒软件在保护，但查不到是哪一个。请打开 Windows 安全中心看看。")];
+}
+
+const AV_STATE: Record<AvProduct["state"], string> = { on: tk("开着"), off: tk("关着"), snoozed: tk("暂停了"), expired: tk("过期了"), unknown: tk("没查到") };
+
+const safetyRunning = () => S.job?.task === "safety" || !!S.safe?.scanning;
+const safetyStopButton = () => ` <button class="btn sm" data-act="safety-stop" ${S.safeStopping ? "disabled" : ""}>${esc(S.safeStopping ? t("正在停止…") : t("停止"))}</button>`;
+const securityButton = (page: string, label = t("打开 Windows 安全中心")) => `<button class="btn" data-act="open-security" data-id="${page}">${esc(label)}</button>`;
+
+function safetyStateHtml(s: Safety) {
+  const level = safetyLevel(s);
+  const [title, text] = safetyWords(s);
+  const d = s.defender;
+  // Defender dates a scan that was stopped as well: only its log tells whether it got to the end
+  const when = (ms: number | null | undefined, end: string) => (!ms ? t("从来没有") : end === "done" ? whenText(ms) : paren(whenText(ms), end ? t("没有扫完") : t("不确定有没有扫完")));
+  const unread = s.admin ? t("没查到") : t("要管理员权限"); // Defender shows its records and exclusions to administrators only
+  const kv = (k: string, v: string) => `<div class="kv"><span>${esc(k)}</span><b>${esc(v)}</b></div>`;
+  // Defender's own dates only say something while Defender is the antivirus
+  const rows = [
+    d && s.verdict !== "other" ? kv(t("实时防护"), d.realtime == null ? t("没查到") : d.realtime ? t("已开启") : t("已关闭")) : "",
+    d && s.verdict !== "other" ? kv(t("病毒库"), d.signature_ms ? `${d.signature_version} · ${t("制作于 {time}", { time: whenText(d.signature_ms) })}` : d.signature_version || t("没查到")) : "",
+    d && s.verdict !== "other" ? kv(t("上次快速扫描"), when(d.quick_ms, d.quick_end)) : "",
+    d && s.verdict !== "other" ? kv(t("上次全盘扫描"), when(d.full_ms, d.full_end)) : "",
+    d && s.verdict !== "other" ? kv(t("没处理完的威胁"), s.open_threats ? String(s.open_threats.length) : unread) : "",
+    d && s.verdict !== "other" ? kv(t("设置里排除的地方"), !s.limits ? unread : s.limits.excluded.length ? t("{n} 项", { n: count(s.limits.excluded.length) }) : t("没有排除")) : "",
+    s.products.length ? kv(t("装着的杀毒软件"), s.products.map((p) => paren(avName(p), t(AV_STATE[p.state]))).join(t("、"))) : "",
+  ].join("");
+  const page = s.why === "realtime_off" ? "settings" : s.verdict === "other" || s.why === "other_off" ? "providers" : "threat";
+  return `<div class="panel disk ${{ ok: "good", warn: "warn", bad: "bad", unknown: "" }[level]}"><div class="disk-head"><div class="grow"><div class="big">${esc(title)}</div>
+      <div class="meta">${esc(text)}</div></div>
+      <span class="health ${{ ok: "good", warn: "warn", bad: "bad", unknown: "" }[level]}">${esc({ ok: t("有防护"), warn: t("有防护"), bad: s.verdict === "off" ? t("没有防护") : t("有威胁"), unknown: t("没查成") }[level])}</span></div>
+    ${rows ? `<div class="kv-grid">${rows}</div>` : ""}
+    <div class="toolbar" style="margin:14px 0 0">${securityButton(page)}
+      <button class="btn" data-act="safety-load" ${S.safeLoading ? "disabled" : ""}>${S.safeLoading ? `<i class="spin"></i> ${esc(t("正在检查…"))}` : esc(t("重新检查"))}</button><span class="grow"></span>${checkedAt(s.checked_ms, S.safeLoading)}</div></div>`;
+}
+
+/** Severities as Defender's settings name them. */
+const THREAT_LEVELS: Record<string, string> = { Severe: tk("严重"), High: tk("高"), Moderate: tk("中"), Low: tk("低"), Unknown: tk("未知") };
+
+/** Settings that make Defender look away, in blue: the user may have made them on purpose, but malware makes them, too. */
+function safetyLimitsHtml(s: Safety) {
+  const l = s.limits;
+  if (!l || s.verdict === "other") return "";
+  const note = (text: string, button: string) => `<div class="note info err-note"><span class="grow">${text}</span>${button}</div>`;
+  let h = "";
+  if (l.excluded.length) {
+    const list = l.excluded.slice(0, 5).join(t("、")) + (l.excluded.length > 5 ? " …" : "");
+    h += note(esc(`${t("Defender 的设置里排除了 {n} 项，扫描时不检查：{list}。", { n: count(l.excluded.length), list })} ${t("不是你自己设的，就到 Windows 安全中心里删掉：有些病毒会偷偷改这里。")}`), securityButton("settings"));
+  }
+  if (l.allowed)
+    h += note(esc(t("有 {n} 个威胁在 Defender 里被设成了“允许”：再查到也会放行，可能也不报出来。打开 Windows 安全中心的“允许的威胁”就能看到是哪些，不是你自己允许的就在那里取消。", { n: count(l.allowed) })), securityButton("threat"));
+  if (l.levels.length) {
+    const back = `Remove-MpPreference ${l.levels.map((x) => `-${x}ThreatDefaultAction`).join(" ")}`;
+    h += note(`${esc(t("Defender 被设成了对这些级别的威胁只放行、不处理：{levels}。查到了可能也不报出来。Windows 安全中心里看不到这个设置。不是你自己设的，就用管理员身份打开 PowerShell，运行这条命令改回默认：", { levels: l.levels.map((x) => t(THREAT_LEVELS[x] ?? x)).join(t("、")) }))} <code>${esc(back)}</code>`,
+      `<button class="btn" data-act="copy" data-text="${esc(back)}">${esc(t("复制"))}</button>`);
+  }
+  return h;
+}
+
+const SCAN_KIND: Record<SafetyScan["kind"], string> = { quick: tk("快速扫描"), full: tk("全盘扫描"), offline: tk("离线扫描") };
+
+/** Why a scan has no result, by the ids of defender.rs `judge` and `settle`. */
+function scanFailText(r: SafetyScan) {
+  const code = r.code || "—";
+  switch (r.reason) {
+    case "busy": return t("Defender 正在做另一次扫描：可能是它自己的定时扫描，也可能是在 Windows 安全中心里点的。等它扫完再试。");
+    case "service": return t("Defender 的服务没有在运行。请打开 Windows 安全中心看看。");
+    case "error": return t("Defender 扫到一半出错了（{code}）。可以再扫一次。", { code });
+    case "records": return t("读不到 Defender 的记录（{code}），没法确认扫描的结果。请在“保护历史记录”里看。", { code });
+    case "records_before": return t("读不到 Defender 的记录（{code}），扫完也没法确认结果，所以没有开始。过几分钟再试一次。", { code });
+    case "no_end": return t("Defender 的记录里没有写“扫完了”，不能确定它有没有扫完。可以再扫一次。");
+    case "exit": return t("Defender 扫完了，但说还有东西没处理好（{code}），记录里又没写是什么。请打开“保护历史记录”看看。", { code });
+    case "start": return t("Defender 的扫描程序没能启动（{code}）。", { code });
+    case "closed_early": return t("机灵在扫描开始之前就被关掉了，这次没有扫描。");
+    case "closed_done": return t("扫描时机灵被关掉了，没有核对结果。Defender 后来自己扫完了，有发现会写在“保护历史记录”里。");
+    case "closed_cut": return t("扫描时机灵被关掉了，Defender 的记录里也没有写“扫完了”，应该是中途被打断了。可以再扫一次。");
+    case "closed": return t("扫描时机灵被关掉了，没有等到结果。现在还查不到 Defender 扫完的记录：它可能还在后台扫，也可能被打断了。过几分钟点“重新检查”再看。");
+    case "offline_error": return t("Windows 没能安排离线扫描（{code}）。", { code });
+    case "offline_none": return t("电脑重启过了，但没有找到离线扫描运行过的记录，它可能没有运行。可以再试一次。");
+    case "offline_cut": return t("离线扫描没有做完（{code}）。可以再试一次。", { code });
+    default: return r.reason;
+  }
+}
+
+/** The title of such a scan: it never began, it broke off, or nobody can say how it went. */
+function scanFailTitle(reason: string) {
+  if (["start", "records_before", "closed_early"].includes(reason)) return t("没有开始扫描");
+  if (["records", "no_end", "exit", "closed", "closed_done"].includes(reason)) return t("这次扫描的结果不确定");
+  return t("这次没扫成");
+}
+
+function threatStatus(x: Threat): [string, string] {
+  switch (x.status) {
+    case 2: return [t("已清除病毒，文件保留"), x.handled ? "" : "bad"];
+    case 3: return [t("已隔离"), x.handled ? "" : "bad"];
+    case 4: return [t("已删除"), x.handled ? "" : "bad"];
+    case 5: return [t("已放行，没有清除"), "warn"];
+    case 6: return [t("已拦截"), x.handled ? "" : "bad"];
+    case 0: case 1: return [t("还没处理"), "bad"];
+    case 200: return [t("只记录，没有处理"), "warn"]; // unwanted software, Defender's setting for it is "audit"
+    default: return [t("没处理成"), "bad"];
+  }
+}
+
+const THREAT_TODO: Record<string, string> = {
+  full: tk("还要做一次全盘扫描"), restart: tk("重启电脑后才算处理完"), manual: tk("还要你手动处理，步骤在 Windows 安全中心里"), offline: tk("要做离线扫描才能清掉"),
+};
+
+/** No "✔" then: Defender's settings kept something from this scan, or couldn't be read. */
+const scanLimited = (r: SafetyScan) => r.blind.unread || r.blind.excluded > 0 || r.blind.allows;
+
+function safetyResultHtml(r: SafetyScan) {
+  const { new: n, open, allowed: passed, logged, old: older } = r.counts;
+  const [cls, title] = r.outcome === "clean" ? (scanLimited(r) ? ["info", t("这次没发现威胁")] : ["ok", t("✔ 这次没发现威胁")])
+    : r.outcome === "stopped" ? ["info", t("扫描停止了，没有查完")]
+    : r.reason === "offline_threats" ? ["bad", t("离线扫描查到了 {n} 个威胁", { n: count(n) })]
+    : r.outcome === "unsure" ? ["info", t("这次扫描的结果不确定")]
+    : r.outcome === "failed" ? ["warn", scanFailTitle(r.reason)]
+    : !n ? ["bad", t("这次没有新发现，但以前发现的 {n} 个威胁还没处理完", { n: count(older) })]
+    : logged === n ? [older ? "bad" : "warn", t("发现 {n} 个可能不需要的软件，Defender 只记录了，没有处理", { n: count(n) })]
+    : open ? ["bad", t("发现 {n} 个威胁，还有 {m} 个没处理完", { n: count(n), m: count(open) })]
+    : r.leftover ? ["bad", t("发现 {n} 个威胁，Defender 说还有没处理好的", { n: count(n) })]
+    : passed ? [older ? "bad" : "warn", t("发现 {n} 个威胁，其中 {m} 个被放行了，没有清除", { n: count(n), m: count(passed) })]
+    : [older ? "bad" : "warn", t("发现 {n} 个威胁，Defender 都处理了", { n: count(n) })];
+  const why = r.outcome === "failed" ? scanFailText(r)
+    : r.outcome === "stopped" ? (r.reason === "early" ? t("还没开始扫描就停了，没有检查任何文件。")
+      : r.reason === "records" ? t("读不到 Defender 的记录，停下之前有没有发现也不知道。请在“保护历史记录”里看。")
+      : t("停下之前没有发现，但还没查到的地方不知道有没有病毒。"))
+    : r.reason === "offline_threats" ? t("Defender 的记录里还没有写它们处理好了没有。请在“保护历史记录”里看。")
+    : r.outcome === "unsure" ? t("查不到离线扫描有没有扫完。Defender 的记录里没有新发现，可以在“保护历史记录”里再看看。")
+    : r.partial ? t("这次扫描没有做完，可能还有没查到的。") : "";
+  // the title says it already when there is nothing else to report
+  const left = older && (n || r.outcome !== "found") ? t("以前发现的 {n} 个威胁也还没处理完。", { n: count(older) }) : "";
+  const b = r.blind;
+  const blind = r.outcome !== "clean" && r.outcome !== "found" ? [] : [
+    b.unread ? t("没查到 Defender 的设置里有没有排除项：有的话，那些地方没有检查。") : "",
+    b.excluded ? t("Defender 的设置里排除了 {n} 项，那些没有检查。", { n: count(b.excluded) }) : "",
+    b.allows ? t("设置里有“允许”规则，被放行的威胁可能没有报出来。") : "",
+    b.no_usb && b.no_network ? t("全盘扫描没有检查 U 盘和网络盘，这是 Defender 的默认设置。想查 U 盘，就在 Windows 安全中心的“扫描选项”里选“自定义扫描”。")
+      : b.no_usb ? t("全盘扫描没有检查 U 盘，这是 Defender 的默认设置。想查的话，就在 Windows 安全中心的“扫描选项”里选“自定义扫描”。")
+      : b.no_network ? t("全盘扫描没有检查网络盘，这是 Defender 的默认设置。") : "",
+  ];
+  const text = [why, left, ...blind].filter(Boolean).join(" ");
+  const took = r.kind !== "offline" && r.outcome !== "failed" ? t("用时 {time}", { time: fmtElapsed(r.ended_ms - r.started_ms) }) : "";
+  const sig = r.signature_ms ? t("病毒库制作于 {time}", { time: whenText(r.signature_ms) }) : "";
+  const upd = !r.update_failed ? "" : r.update_failed === "timeout" ? t("病毒库更新了很久都没做完，扫描用的是原来的病毒库。") : t("这次没能更新病毒库（{code}），扫描用的是原来的病毒库。", { code: r.update_failed });
+  const severity: Record<number, string> = { 1: t("低"), 2: t("中"), 4: t("高"), 5: t("严重") };
+  const row = (x: Threat) => {
+    const [st, c] = threatStatus(x);
+    const more = x.more_places ? `<div class="meta">${esc(t("还有 {n} 处", { n: count(x.more_places) }))}</div>` : "";
+    return `<tr class="${c === "bad" ? "bad-row" : ""}"><td><div class="name">${esc(x.name || t("没写名字的威胁"))}</div>${x.places.map((p) => `<div class="meta mono">${esc(p)}</div>`).join("")}${more}</td>
+      <td style="width:90px">${esc(severity[x.severity] ?? "—")}</td>
+      <td style="width:230px">${esc(st)}${x.known_before ? ` <span class="tag">${esc(t("以前发现的"))}</span>` : ""}${x.todo.map((d) => `<div class="meta">${esc(t(THREAT_TODO[d] ?? d))}</div>`).join("")}</td></tr>`;
+  };
+  return `<h2>${esc(t("上次体检的结果"))}</h2>
+    <div class="note ${cls}"><b>${esc(title)}</b>${text ? `<div>${esc(text)}</div>` : ""}${upd ? `<div>${esc(upd)}</div>` : ""}
+      <div class="small">${esc([t(SCAN_KIND[r.kind] ?? r.kind), whenText(r.started_ms), took, sig].filter(Boolean).join(" · "))}</div></div>
+    ${r.threats.length ? `<div class="tbl"><table><tr><th>${esc(t("威胁和位置"))}</th><th>${esc(t("严重程度"))}</th><th>${esc(t("处理结果"))}</th></tr>${r.threats.map(row).join("")}</table></div>
+      ${r.more_threats ? `<p class="muted">${esc(t("还有 {n} 个没列出来，都在“保护历史记录”里。", { n: count(r.more_threats) }))}</p>` : ""}
+      ${r.threats.some((x) => [2, 3, 4].includes(x.status)) ? `<p class="muted small">${esc(t("觉得是误报，可以在“保护历史记录”里还原被隔离的文件：默认保留 90 天。Defender 直接删掉的还原不了。"))}</p>` : ""}` : ""}
+    ${r.threats.length || ["records", "exit", "closed", "closed_done", "closed_cut"].includes(r.reason) || r.kind === "offline" ? `<p>${securityButton("history", t("打开“保护历史记录”"))}</p>` : ""}`;
+}
+
+/** 安全体检 (维护): is an antivirus protecting this PC, and scans by Microsoft Defender. */
+function pageSafety() {
+  const s = S.safe;
+  const busy = !!S.busy;
+  let h = head(
+    t("安全体检"),
+    t("看看这台电脑有没有杀毒软件在保护，再用 Windows 自带的 Microsoft Defender 查病毒。"),
+    t("机灵没有自己的杀毒引擎。防护状态是 Windows 安全中心和 Microsoft Defender 说的，查病毒由 Defender 来做：先从微软更新病毒库，再扫描。查到病毒会由 Defender 按它自己的设置自动处理，机灵不改 Defender 的任何设置，不加排除项，自己也不删东西。扫描程序正常结束、Defender 的日志写着扫完了、它的记录里没有新发现，三样都对得上才会说“这次没发现威胁”。没发现不等于一定没有病毒。"),
+  );
+  if (S.safeErr) h += errNote(S.safeErr, "safety-load");
+  if (!s) return h + (S.safeLoading ? loadingBlock(t("正在看有没有杀毒软件在保护…")) : "");
+  if (s.open_threats?.length)
+    h += `<div class="note bad err-note"><span class="grow">${esc(t("Defender 发现过的 {n} 个威胁还没处理完：{names}。请打开“保护历史记录”处理。", { n: count(s.open_threats.length), names: s.open_threats.slice(0, 5).join(t("、")) }))}</span>${securityButton("history", t("打开“保护历史记录”"))}</div>`;
+  h += safetyStateHtml(s) + safetyLimitsHtml(s);
+  const noPercent = t("Defender 不报告扫了多少，所以没有百分比。关掉机灵它也会接着扫，但机灵就看不到结果了。");
+  // only the scan itself goes on without RigWise, not the update before it; the bar above has the time and the stop button
+  if (S.job?.task === "safety") h += S.job.stage === "scan" ? `<div class="note info">${esc(noPercent)}</div>` : "";
+  else if (s.scanning)
+    h += `<div class="panel repair"><i class="spin" style="color:var(--brand)"></i><div class="grow"><b>${esc(s.scanning.record == null ? t("先从微软更新病毒库…") : t("Defender 正在扫描…"))} ${esc(t("已用 {time}", { time: fmtElapsed(Date.now() - s.scanning.started_ms) }))}</b>
+      ${s.scanning.record == null ? "" : `<div class="meta">${esc(noPercent)}</div>`}</div>${safetyStopButton()}</div>`;
+  else if (s.can_scan)
+    h += `<div class="panel"><b>${esc(t("用 Microsoft Defender 查病毒"))}</b>
+      <div class="meta">${esc(t("开始体检：更新病毒库，再快速扫描，通常几分钟。全盘扫描：检查硬盘里的所有文件，可能要几小时，随时能停止。离线扫描：马上重启电脑，在进入 Windows 之前检查，大约 15 分钟。"))}</div>
+      <div class="toolbar" style="margin:12px 0 0"><button class="btn primary" data-act="safety-scan" data-id="quick" ${busy ? "disabled" : ""}>${esc(t("开始体检"))}</button>
+        <button class="btn" data-act="safety-scan" data-id="full" ${busy ? "disabled" : ""}>${esc(t("全盘扫描"))}</button>
+        <button class="btn" data-act="safety-offline" ${busy || S.offChecking ? "disabled" : ""}>${S.offChecking ? `<i class="spin"></i> ${esc(t("正在检查…"))}` : esc(t("离线扫描"))}</button>
+        <span class="muted">${esc(t("查到病毒会由 Defender 自动处理"))}</span></div></div>`;
+  else
+    h += `<div class="panel"><b>${esc(t("这里不能用 Microsoft Defender 扫描"))}</b>
+      <div class="meta">${esc(s.verdict === "other" ? t("{name} 在保护这台电脑时，Microsoft Defender 会让开。查病毒请打开 {name} 自己的窗口。", { name: safetyGuard(s) }) : s.defender ? t("Microsoft Defender 现在不是这台电脑的主要杀毒软件，或者它的服务没有在运行。") : t("查不到 Microsoft Defender 的状态。点上面的“重新检查”再试一次。"))}</div></div>`;
+  if (s.last && !safetyRunning()) h += safetyResultHtml(s.last);
+  return h;
+}
+
 function pageRepair() {
   const busy = !!S.busy;
   let h = `${head(t("系统修复"), t("Windows 自带的两个修复工具，带实时进度。系统出现奇怪的问题、更新装不上、系统文件被改坏时用。需要管理员权限。"))}`;
@@ -4282,7 +4736,7 @@ function render() {
   renderBanners();
   const main = $("#main");
   const pages: Record<Page, () => string> = {
-    home: pageHome, apps: pageApps, drivers: pageDrivers, winupdate: pageWinUpdate, disks: pageDisks, hardware: pageHardware, monitor: pageMonitor, bench: pageBench, repair: pageRepair,
+    home: pageHome, apps: pageApps, drivers: pageDrivers, winupdate: pageWinUpdate, disks: pageDisks, hardware: pageHardware, monitor: pageMonitor, bench: pageBench, safety: pageSafety, repair: pageRepair,
     junk: pageJunk, space: pageSpace, uninstall: pageUninstall, registry: pageRegistry, startup: pageStartup, settings: pageSettings,
   };
   const scroll = main.scrollTop;
@@ -4293,6 +4747,7 @@ function render() {
   const heading = (s: Element) => s.querySelector("b")?.textContent ?? s.textContent ?? "";
   const closed = new Set([...main.querySelectorAll("details:not([open]) > summary")].filter((s) => openedByPage.has(s.parentElement!)).map(heading));
   main.innerHTML = pages[S.page]();
+  fitTabs();
   keyboardReach(main);
   // keep <details> the user opened or closed that way across re-renders
   main.querySelectorAll("details > summary").forEach((s) => {
@@ -4395,6 +4850,11 @@ document.addEventListener("click", async (ev) => {
     case "lookup-code": void lookupCode(); break;
     case "clear-fix": S.fixLog = []; render(); break;
     case "repair": void runRepair(id); break;
+    case "safety-load": void loadSafety(); break;
+    case "safety-scan": void safetyScan(id === "full" ? "full" : "quick"); break;
+    case "safety-stop": void safetyStop(); break;
+    case "safety-offline": void offlineScan(); break;
+    case "open-security": openSecurity(id); break;
     case "install-smartctl": void installSmartctl(); break;
     case "vendor-open": void openVendorTool(el.dataset.tool ?? ""); break;
     case "vendor-install": void installVendorTool(el.dataset.tool ?? ""); break;
@@ -4559,7 +5019,7 @@ document.addEventListener("input", (ev) => {
  *  every scan result and start them all again. */
 const RESCAN: Partial<Record<Page, string>> = {
   home: "scan-all", apps: "scan-apps", drivers: "scan-drivers", winupdate: "recheck-wu", disks: "scan-disks", hardware: "hw-load",
-  junk: "scan-junk", startup: "scan-startup", registry: "scan-registry", uninstall: "scan-uninstall",
+  junk: "scan-junk", startup: "scan-startup", registry: "scan-registry", uninstall: "scan-uninstall", safety: "safety-load",
 };
 function rescanPage() {
   const act = RESCAN[S.page];
@@ -6175,17 +6635,19 @@ function goPage(p: Page) {
   );
   // 退出 in the tray menu or × while a job is running: it would be cut off
   let quitAsked = false;
-  await listen<string>("quit-asked", async (e) => {
+  await listen<{ job: string; scan: "" | "update" | "scan" }>("quit-asked", async (e) => {
     if (quitAsked) return;
     quitAsked = true;
     const r = await modal({
       title: t("现在退出吗？"),
-      body: t("正在{what}，还没做完。现在退出会把它中途打断，正在安装或更新的软件可能只装了一半。", { what: e.payload }),
+      body: e.payload.scan === "update" ? t("还在更新病毒库，没有开始扫描。现在退出，这次就不扫描了。")
+        : e.payload.scan ? t("Defender 还在扫描。现在退出，它会在后台接着扫完，查到病毒也会照样处理，但机灵等不到结果：有发现会写在 Windows 安全中心的“保护历史记录”里。不想让它继续扫，就先点“停止”再退出。")
+        : t("正在{what}，还没做完。现在退出会把它中途打断，正在安装或更新的软件可能只装了一半。", { what: e.payload.job }),
       ok: t("等它做完"),
       extra: t("仍然退出"),
       cancel: "",
     }).finally(() => (quitAsked = false));
-    if (r === "extra") await invoke("quit_now");
+    if (r === "extra") await invoke("quit_now", { seen: e.payload.scan });
   });
   await listen<UpdateStatus>("update", (e) => onUpdate(e.payload));
   // tick the elapsed-time label without re-rendering everything
@@ -6218,6 +6680,7 @@ function goPage(p: Page) {
   const back = () => {
     rescanIfStale();
     void refreshFans();
+    refreshSafety();
     if (S.page === "monitor") void refillHist().then(loadRange);
   };
   window.addEventListener("focus", back);

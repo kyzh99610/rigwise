@@ -71,6 +71,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Restart: `system::reboot_pending` = Windows Update's and CBS's registry markers, any present device with DN_NEED_RESTART or problem code 14 (`system::devices_waiting_for_restart`, which also names them, so an installer's result can say which devices its install left waiting;
   a driver from the Update Catalog, Intel DSA or pnputil waiting for a restart: Windows Update's markers don't show those, and our boot-id flag file lives in one user's data folder), or that flag file.
 - 立即重启 calls InitiateSystemShutdownExW with a 15-s delay and without forcing programs closed, so programs with unsaved work can ask to save; never `shutdown /r /t N`, where any delay implies /f (AERO 15, 2026-12-16: the call started a restart that `shutdown /a` cancelled).
+- Why the rule in CLAUDE.md asks for `system::may_restart` and a confirmed click:
+  on 2026-12-23 two test PCs (7700X, G513QY) restarted in the middle of other work: a page test replaced the page's `invoke` to block `offline_scan_start` and then called it to see that it was blocked, but the replacement doesn't take effect, and the backend asked nothing.
 
 ## Problem devices
 

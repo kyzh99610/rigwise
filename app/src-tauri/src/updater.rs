@@ -553,6 +553,13 @@ fn check_inner(app: Option<&AppHandle>) -> Result<(), String> {
         s.page = rel.page.clone();
         s.message = tr!("正在检查下载的安装包（更新签名、SHA-256、数字签名、病毒扫描）…");
     });
+    // Defender scans one thing after the other for us: the safety check first (defender.rs)
+    if settings::load().defender_scan && crate::defender::scanning() {
+        let checking = status().message;
+        set(app, |s| s.message = tr!("新版本 {version} 下载好了，等 Defender 扫完这台电脑再检查它…", version));
+        crate::defender::wait_until_done();
+        set(app, |s| s.message = checking);
+    }
     match verify_file(&path, &sig, &version, &installer.sha256, true) {
         Ok(lines) => {
             for l in &lines {

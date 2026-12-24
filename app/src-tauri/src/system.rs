@@ -888,7 +888,22 @@ pub fn device_waits_for_restart(instance: &str) -> bool {
     ok && (status.0 & DN_NEED_RESTART.0 != 0 || problem.0 == 14)
 }
 
+/// Asked before anything that restarts the PC: a development build never does unless
+/// RIGWISE_ALLOW_RESTART=1 is set. Two test PCs restarted in the middle of other work because a script
+/// that only wanted to look at the page called the offline scan's command (2026-12-23).
+pub fn may_restart() -> Result<(), String> {
+    restart_rule(cfg!(debug_assertions), std::env::var("RIGWISE_ALLOW_RESTART").is_ok_and(|v| v == "1"))
+}
+
+fn restart_rule(development: bool, allowed: bool) -> Result<(), String> {
+    if development && !allowed {
+        return Err("Development build: this would restart the PC, so nothing was done.".into());
+    }
+    Ok(())
+}
+
 pub fn reboot_now() -> Result<(), String> {
+    may_restart()?;
     log(&tr!("用户选择立即重启"));
     // The window has counted down already (main.ts `rebootNow`), where the user could call it off.
     // A delay here would bring up Windows' own notice, which covers the middle of the screen and
@@ -1054,6 +1069,17 @@ mod tests {
             println!("{:5} ms msi_busy={} {:?}", start.elapsed().as_millis(), msi_busy(), installers_running());
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
+    }
+
+    /// Looks at the rule and the sources only: a test that called the real thing would restart the PC on
+    /// the day the rule breaks.
+    #[test]
+    fn development_builds_restart_no_pc() {
+        assert!(restart_rule(true, false).is_err());
+        assert!(restart_rule(true, true).is_ok() && restart_rule(false, false).is_ok());
+        let asks_first = |source: &str, start: &str| source.split_once(start).is_some_and(|(_, body)| body.trim_start().trim_start_matches("system::").starts_with("may_restart()?;"));
+        assert!(asks_first(include_str!("system.rs"), "pub fn reboot_now() -> Result<(), String> {"));
+        assert!(asks_first(include_str!("defender.rs"), "pub fn offline_start(rep: &Reporter) -> Result<(), String> {"));
     }
 
     #[test]

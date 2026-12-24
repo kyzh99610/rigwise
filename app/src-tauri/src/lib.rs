@@ -68,6 +68,7 @@ mod known;
 mod crashfiles;
 mod leftovers;
 mod feedback;
+mod defender;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
@@ -154,6 +155,13 @@ pub(crate) fn quit(app: &AppHandle) {
     }
 }
 
+/// What `quit-asked` tells the window: the job, and `defender::stage` when it is one of Defender's scans.
+#[derive(Serialize, Clone)]
+struct QuitAsked {
+    job: String,
+    scan: &'static str,
+}
+
 /// True when a job is running: the question is on its way to the window.
 fn ask_before_quit(app: &AppHandle) -> bool {
     if updater::EXITING.load(std::sync::atomic::Ordering::SeqCst) {
@@ -162,12 +170,18 @@ fn ask_before_quit(app: &AppHandle) -> bool {
     use tauri::Emitter;
     let Some(job) = app.state::<AppState>().busy.lock().ok().and_then(|b| b.clone()) else { return false };
     tray::show(app);
-    app.emit("quit-asked", job).is_ok()
+    app.emit("quit-asked", QuitAsked { job, scan: defender::stage() }).is_ok()
 }
 
-/// The answer to `quit-asked`: quit although the job isn't done.
+/// The answer to `quit-asked`: quit although the job isn't done. `seen`: the stage of Defender's scan that the
+/// question was written for. When the scan itself has begun since, quitting means something else, so the
+/// window asks again.
 #[tauri::command]
-fn quit_now(app: AppHandle) {
+fn quit_now(app: AppHandle, seen: String) {
+    let stage = defender::stage();
+    if !stage.is_empty() && stage != seen && ask_before_quit(&app) {
+        return;
+    }
     util::log("quit while a job was running, as the user chose");
     app.exit(0);
 }
@@ -940,6 +954,74 @@ async fn run_repair(app: AppHandle, state: State<'_, AppState>, tool: String) ->
     .await
 }
 
+// ------------------------------------------------------------------ safety check (defender.rs)
+
+/// Which antivirus protects this PC, and the last scan. Read-only, no administrator rights needed.
+#[tauri::command]
+async fn safety_status() -> Result<defender::Status, String> {
+    blocking(defender::status).await
+}
+
+/// kind: quick / full. The first scan ever needs `confirmed`: the user has read that Defender deals
+/// with what it finds by itself.
+#[tauri::command]
+async fn safety_scan(app: AppHandle, state: State<'_, AppState>, kind: String, confirmed: bool) -> Result<defender::ScanResult, String> {
+    need_admin()?;
+    if !matches!(kind.as_str(), "quick" | "full") {
+        return Err(tr!("内部错误"));
+    }
+    let mut s = settings::load();
+    if !s.defender_confirmed {
+        if !confirmed {
+            return Err("CONFIRM_FIRST".into());
+        }
+        s.defender_confirmed = true;
+        settings::save(&s)?;
+    }
+    let guard = begin(&state, tr!("用 Microsoft Defender 扫描"))?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        defender::scan(&kind, &Reporter::new(&app, "safety"))
+    })
+    .await?
+}
+
+/// False when no scan of ours runs.
+#[tauri::command]
+fn safety_stop() -> bool {
+    defender::stop()
+}
+
+/// What stands in the way of Defender's offline scan. Read-only.
+#[tauri::command]
+async fn offline_scan_check() -> Result<defender::OfflineCheck, String> {
+    need_admin()?;
+    blocking(defender::offline_check).await
+}
+
+/// Restarts the PC into Defender's offline scan; comes back only when Windows didn't restart.
+/// `confirmed`: the user was told that the PC restarts at once, and clicked 重启并扫描.
+#[tauri::command]
+async fn offline_scan_start(app: AppHandle, state: State<'_, AppState>, confirmed: bool) -> Result<(), String> {
+    need_admin()?;
+    if !confirmed {
+        return Err("CONFIRM_FIRST".into());
+    }
+    let guard = begin(&state, tr!("安排离线扫描"))?;
+    blocking(move || {
+        let _g = guard;
+        defender::offline_start(&Reporter::new(&app, "safety"))
+    })
+    .await?
+}
+
+/// A page of Windows Security: threat / settings / history / providers, or its start page.
+#[tauri::command]
+fn open_windows_security(page: String) {
+    let _ = std::process::Command::new("explorer.exe").env_remove("WEBVIEW2_USER_DATA_FOLDER").arg(defender::security_page(&page)).spawn();
+}
+
 // ------------------------------------------------------------------ disks
 
 #[tauri::command]
@@ -1574,8 +1656,9 @@ async fn feedback_report() -> Result<FeedbackReport, String> {
         let snap = sensors::latest();
         let ring0 = ring0::diagnostics();
         let settings = settings::load();
+        let safety = defender::status();
         let private = feedback::Private::here(&h);
-        let parts = feedback::Parts { hw: &h, disks: &disks, tips: &tips, problems: &problems, snap: snap.as_ref(), ring0: &ring0, admin: util::is_admin(), settings: &settings };
+        let parts = feedback::Parts { hw: &h, disks: &disks, tips: &tips, problems: &problems, snap: snap.as_ref(), ring0: &ring0, admin: util::is_admin(), settings: &settings, safety: &safety };
         let windows = feedback::scrub(&format!("{} {} (Build {}, {})", h.os.name, h.os.version, h.os.build, h.os.arch), &private);
         Ok(FeedbackReport { text: feedback::report(&parts, &private), version: env!("CARGO_PKG_VERSION").to_string(), hardware: feedback::summary(&h, &private), windows })
     })
@@ -2178,6 +2261,12 @@ pub fn run() {
             wu_fix,
             catalog_install,
             run_repair,
+            safety_status,
+            safety_scan,
+            safety_stop,
+            offline_scan_check,
+            offline_scan_start,
+            open_windows_security,
             scan_disks,
             install_smartctl,
             open_vendor_tool,
