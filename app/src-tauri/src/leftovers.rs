@@ -1634,19 +1634,18 @@ fn pnputil(args: &[&str]) -> Result<bool, String> {
 
 /// Remove the software-made devices of a driver, then its package. What uses it is looked at again
 /// first. The devices go first: a package Windows takes away from under a `ROOT\…` device leaves
-/// that device behind without a driver. Ok(true): a restart completes it.
-fn remove_driver(inf: &str) -> Result<bool, String> {
+/// that device behind without a driver. Also says whether Windows wants a restart, which a step
+/// before the one that failed may have asked for.
+fn remove_driver(inf: &str) -> (bool, Result<(), String>) {
     let p = packages().into_iter().find(|p| p.inf.eq_ignore_ascii_case(inf)).unwrap_or_default();
     let u = driver_use(&p);
     if !may_go(&p, &u) {
-        return Err(tr!("现在有别的设备在用这个驱动，没有删除"));
+        return (false, Err(tr!("现在有别的设备在用这个驱动，没有删除")));
     }
     let mut reboot = false;
-    for d in &u.devices {
-        reboot |= pnputil(&["/remove-device", &d.id])?;
-    }
-    reboot |= pnputil(&["/delete-driver", &p.inf, "/uninstall"])?;
-    Ok(reboot)
+    let mut run = |args: &[&str]| pnputil(args).map(|r| reboot |= r);
+    let done = u.devices.iter().try_for_each(|d| run(&["/remove-device", &d.id])).and_then(|_| run(&["/delete-driver", &p.inf, "/uninstall"]));
+    (reboot, done)
 }
 
 /// What `r` left behind now.
@@ -2134,13 +2133,14 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
                     }
                 }
             }
-            "driver" => remove_driver(&x.path).map(|reboot| {
+            "driver" => {
+                let (reboot, done) = remove_driver(&x.path);
                 if reboot {
                     res.reboot = true;
                     crate::system::mark_reboot_needed(&what);
                 }
-                Gone::Deleted
-            }),
+                done.map(|_| Gone::Deleted)
+            }
             _ => recycle(&x.path).map(|_| Gone::Recycled),
         };
         match outcome {
@@ -3035,7 +3035,7 @@ mod tests {
             assert!(!is_oem_inf(inf) && !may_go(&Package { inf: inf.into(), ..vm.clone() }, &u), "{inf}");
         }
         assert!(is_oem_inf("OEM43.INF"));
-        assert_eq!(remove_driver("oem99999.inf"), Err(tr!("现在有别的设备在用这个驱动，没有删除")));
+        assert_eq!(remove_driver("oem99999.inf"), (false, Err(tr!("现在有别的设备在用这个驱动，没有删除"))));
     }
 
     /// Ticked only when the maker is the program's and no installed program may be the maker's too;
@@ -3115,7 +3115,7 @@ mod tests {
         let (from, refused, gone) = (canon(&p.from).map(|d| norm(&d)), remove_driver(&p.inf), pnputil(&["/delete-driver", &p.inf, "/uninstall"]));
         assert!(of().is_empty(), "still there: {gone:?}");
         assert_eq!(from, canon(dir).map(|d| norm(&d)));
-        assert!(refused.is_err(), "no device uses it");
+        assert!(refused.1.is_err(), "no device uses it");
         assert_eq!(gone, Ok(false));
         assert!(pnputil(&["/delete-driver", &p.inf]).is_err(), "gone already");
     }
