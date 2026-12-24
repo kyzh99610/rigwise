@@ -666,6 +666,10 @@ pub(crate) fn board_link(board_maker: &str, model_maker: &str, board_product: &s
         site(tr!("华擎官网驱动下载"), "https://www.asrock.com/support/index.asp", false)
     } else if b.contains("biostar") {
         site(tr!("映泰官网驱动下载"), "https://www.biostar.com.tw/app/en/support/download.php", false)
+    } else if b.contains("colorful") {
+        // one page for drivers, BIOS and manuals, with a search box and a model list; it adds the
+        // board revision ("iGame X870E ULTRA-S V14") to the name Windows reports (checked 2026-12-24)
+        site(tr!("七彩虹官网驱动和 BIOS 下载"), "https://www.colorfulgroup.com/home/download", false)
     } else if b.contains("meigao") || b.contains("minisforum") || b.contains("micro computer (hk)") {
         // Minisforum (铭凡): the board names the company that makes it (Meigao Innovation Technology
         // (Shen Zhen)) and the system Minisforum's Hong Kong company ("Micro Computer (HK) Tech
@@ -2123,9 +2127,11 @@ mod tests {
         // Minisforum BD790i (2026-12-18): company names and the project code, not "Minisforum BD790i"
         let (_, url, model) = board_link("Meigao Innovation Technology (Shen Zhen) Co., Ltd", "Micro Computer (HK) Tech Limited", "DRFXI", "DeskMini Series").unwrap();
         assert_eq!((url.as_str(), model.as_str()), ("https://www.minisforum.com/pages/product-info", "BD790i"));
+        let (_, url, model) = board_link("COLORFUL", "COLORFUL", "iGame X870E ULTRA-S", "iGame X870E ULTRA-S").unwrap();
+        assert_eq!((url.as_str(), model.as_str()), ("https://www.colorfulgroup.com/home/download", "iGame X870E ULTRA-S"));
         assert!(board_link("Unknown", "Unknown", "X", "Y").is_none());
         // no regional site (".cn", "cn-zh") in any link
-        for m in ["ASUS", "MSI", "GIGABYTE", "ASRock", "BIOSTAR", "Dell", "LENOVO", "HP"] {
+        for m in ["ASUS", "MSI", "GIGABYTE", "ASRock", "BIOSTAR", "COLORFUL", "Dell", "LENOVO", "HP"] {
             let (_, url, _) = board_link(m, m, "To be filled by O.E.M.", "").unwrap();
             assert!(!url.contains(".cn") && !url.contains("cn-zh"), "{url}");
         }

@@ -864,7 +864,9 @@ mod tests {
     #[ignore]
     fn live_catalog_date() {
         let t = catalog_date("7zip.7zip", "24.09").expect("date");
-        println!("7zip 24.09 added {t}");
-        assert!(t.format("%Y").to_string() == "2024");
+        println!("7zip 24.09 last changed {t}");
+        // the newest commit in the folder: 2024 when the version was added, 2026-08-13 since the
+        // catalogue's maintainers touched its manifests again (seen 2026-12-24)
+        assert!(t >= super::parse_time("2024-11-01T00:00:00Z").unwrap() && t <= chrono::Utc::now());
     }
 }

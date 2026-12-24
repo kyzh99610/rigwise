@@ -129,13 +129,13 @@ Rust files are in `app/src-tauri/src`, notes in `docs/notes`.
 | `defender.rs` | `safety.md` | a scan starts only on a click; see the safety rules |
 | `cleanup.rs` `drvstore.rs` `space.rs` `registry.rs` `startup.rs` `repair.rs` `disk.rs` | `care.md` | never cookies, history or passwords; startup items are turned off, never deleted |
 | `hw.rs` `tips.rs` `whea.rs` `battery.rs` `accel.rs` `display.rs` `pcie.rs` `gpudb.rs` `clock.rs` `nvml.rs` `nvapi.rs` `adlx.rs` | `hardware.md` | getters only: no tip and no module changes a hardware or driver setting |
-| `sensors.rs` `sharedmem.rs` `pdh.rs` `procs.rs` `tray.rs` `flyout.ts` `bench.rs` `stress.rs` | `monitor.md` | readings stay in memory; nothing goes to disk unless the user records |
+| `sensors.rs` `sharedmem.rs` `pdh.rs` `procs.rs` `tray.rs` `flyout.ts` `bench.rs` `stress.rs` `memgentle.rs` | `monitor.md` | readings stay in memory; nothing goes to disk unless the user records |
 | `ring0.rs` `msr.rs` `spd.rs` `memtiming.rs` `superio.rs` `smu.rs` `asusfan.rs` `gbtfan.rs` | `ring0.md` | read-only, see the safety rules |
 | `main.ts` `styles.css` `i18n.ts` `feedback.rs`, page tests | `window.md` | the 简洁 sidebar stays at five entries |
 | `lib.rs` `elevation.rs` `instance.rs` `updater.rs` `util.rs` `system.rs` `crashlog.rs` `crashfiles.rs` `hooks.nsh` | `app.md` | the start-up order in `run()`; never replace the update signing key casually |
 | installer, `release.yml`, versions | `release.md` | only the lead publishes |
 
-What was checked on which PC (dated, with HWiNFO's values beside RigWise's): `pcs/13900ks.md` (the lead's PC), `pcs/7950x3d.md`, `pcs/8700g.md`, `pcs/9700x.md`, `pcs/9950x.md`, `pcs/9800x3d.md`, `pcs/7700x.md`, `pcs/bd790i.md`, `pcs/5980hx.md` (laptop), `pcs/aero15.md` (laptop).
+What was checked on which PC (dated, with HWiNFO's values beside RigWise's): `pcs/13900ks.md` (the lead's PC), `pcs/7950x3d.md`, `pcs/8700g.md`, `pcs/9700x.md`, `pcs/9950x.md`, `pcs/9950x-colorful.md`, `pcs/9800x3d.md`, `pcs/7700x.md`, `pcs/bd790i.md`, `pcs/5980hx.md` (laptop), `pcs/aero15.md` (laptop).
 
 ## Keep in every build
 Author: the maintainer asked (2026-12-17) to be named in RigWise, against people who resell the free program: 设置 → 关于和更新 shows 作者 kyzh99610 with the official releases page and a line saying the program is free (`AUTHOR` / `HOME` in main.ts), the text report's second line names the author and URL, the exe's copyright (`bundle.copyright`, file Properties → Details) and the installer's homepage (`bundle.homepage`, Installed apps) carry them, and so do Cargo.toml's `authors` and the README.

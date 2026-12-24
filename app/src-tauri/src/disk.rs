@@ -1286,7 +1286,7 @@ mod tests {
         let s = super::scan(&crate::progress::Reporter::silent("disks"));
         println!("smartctl: {} · admin {}", s.smartctl, s.admin);
         for d in &s.disks {
-            println!("{} [{}] {} · {:?} °C · source {}\n  problems {:?}\n  notes {:?}\n  tool {:?}", d.model, d.bus, d.health, d.temp, d.source, d.problems, d.notes, d.tool.as_ref().map(|t| (&t.label, &t.url, &t.app)));
+            println!("{} [{}] removable {} · {} {} · {:?} °C · source {}\n  problems {:?}\n  notes {:?}\n  tool {:?}", d.model, d.bus, d.removable, d.health, d.health_text, d.temp, d.source, d.problems, d.notes, d.tool.as_ref().map(|t| (&t.label, &t.url, &t.app)));
         }
     }
 

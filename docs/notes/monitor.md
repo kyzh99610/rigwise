@@ -1,6 +1,6 @@
 # Live monitor, tray, benchmarks
 
-Files: `sensors.rs`, `sharedmem.rs`, `pdh.rs`, `procs.rs`, `tray.rs`, `bench.rs`, `stress.rs`, `src/flyout.ts`.
+Files: `sensors.rs`, `sharedmem.rs`, `pdh.rs`, `procs.rs`, `tray.rs`, `bench.rs`, `stress.rs`, `memgentle.rs`, `src/flyout.ts`.
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
@@ -86,4 +86,11 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   `Status.outcome` is "pass" only when every thread finished a full round and none died, the counters are read once more after the threads ended, and "incomplete" / "error" are never shown as passed).
 - The disk test runs elevated in `RigWiseBench` at the drive's root or in %TEMP%, where a normal-rights program can put a junction or a hard link: `bench::BenchDir` opens the folder as itself (refused when it is a link) and holds it without delete sharing, `test.bin` is created new (an existing one deleted as itself, never truncated) with FILE_FLAG_DELETE_ON_CLOSE and reopened only from its handle (ReOpenFile), and leftovers of older versions go through `util::remove_in` (0.8.17, from an outside review of 0.8.16).
 - The disk benchmark never deletes an existing `test.bin` (the new file takes another name) and the start-up sweep removes only one of a test file's sizes (whole MiB, 64 MiB–16 GiB).
+- The gentle memory test (`memgentle.rs`, a tick beside the memory test, off by default) is for PCs that must not get hot: the full test loads every logical processor, most of which only wait for the same two memory channels.
+  Two threads move whole cache lines past the caches (non-temporal stores, so what is read back comes from the modules), Windows is asked to run them economically (EcoQoS, `stress::low_power_thread`), and after every 64 MB they rest for as long as the CPU is within 15 °C of throttling or a module is at 75 °C or more (`next_rest`, once a second).
+  Without a CPU temperature it says so and works half of the time at most.
+  A last pattern leaves random data alone for 30 s before it is read.
+  Two threads at full speed on a 9950X with AMD's stock cooler (10 s each, release build of the kernels, 2026-12-24): 47 GB/s at up to 77 °C with EcoQoS, 40 GB/s at up to 83 °C without; resting half of the time 21 GB/s at 68 °C, about as warm as idle.
+  A debug build does 0.4–1.3 GB/s and heats one core to 94 °C on that PC: measure with optimised kernels only.
+  It finds less than the full test (fewer rows open at once, a cool memory controller), and the dialog says so.
 - The memory stress test's rounds are the slowest thread's and a stop inside a pattern ends the round unfinished (`sweep` returns whether the region was checked whole), an empty processor list is an error.

@@ -1,0 +1,46 @@
+# Ryzen 9 9950X / COLORFUL iGame X870E ULTRA-S V14 / RTX 4060 Ti
+
+One of the PCs RigWise was checked on; how the modules work is in the files one folder up.
+A test bench with AMD's stock cooler: about 65–75 °C (Tctl) near idle, so nothing that loads all cores was run there.
+
+## The PC (2026-12-24)
+
+- BIOS 1003 of 2026-09-22, Windows 11 26300, 4 × 32 GB Kingston KF556C40-32 (SK hynix, dual rank) at XMP DDR5-5600, RTX 4060 Ti 16 GB plus the processor's own graphics, a T-FORCE TM8FFS002T NVMe drive and two USB sticks.
+- Checked with debug and test builds of the 0.8.32 branch, normal rights and elevated, PawnIO 2.2.0, against HWiNFO 8.70's shared memory.
+
+## Board sensors
+
+- Super I/O NCT6796D-S (0xD802 at 0xA10): 14 voltages, SYSTIN and CPU_FAN1 are named in `superio::BOARDS`, each paired with HWiNFO by time (values and dividers in the comment there, register dump in the test `colorful_x870e_ultra_s`).
+- VIN3 (HWiNFO's "+3.3V" × 12, in steps of 0.1 V) and VIN4 (its "VDD MISC", 0.75 V while the CPU's SVI3 says 1.097 V) didn't fit and stay hidden; AUXTIN0 stands still at 40 °C and is no CPU reading.
+- VBAT reads only once something has switched the battery monitor on (0x5D bit 0), here HWiNFO.
+- Unchecked: the other fan headers (only CPU_FAN1 turned) and whether this BIOS locks the monitor's I/O space (HWiNFO was open at every read).
+
+## Memory
+
+- Part numbers, serials, sizes, timings (40-40-40-80, tRC 134, tRFC 824, 1T), UCLK = MCLK 2800, FCLK 2000, module voltages and temperatures equal HWiNFO's.
+- A separate decode of the raw SPD bytes agrees for all four modules and every JEDEC / XMP checksum is valid; RigWise's JEDEC CL 40 for a computed 39 is right, DDR5 has even CLs only.
+- The modules sit at 52–61 °C, near idle as well as under the gentle memory test.
+- HWiNFO also shows the PMIC's VIN, 1.8 V and 1.0 V outputs, power and status flags, which RigWise doesn't.
+- 25 minutes of the gentle memory test over 84 of the 128 GB (`memgentle.rs` in a small program of its own, optimised, without the later "+3" step of `next_rest`): 8,478 GB verified, 15 full rounds, no error; Tctl 75.0 °C on average and 91.9 at most while a compiler ran beside it, 89 W, hottest module 62.2 °C, working 55 % of the time.
+- The gentle test from the page, 4 GB for 45 s: with normal rights and RigWise's own crate optimised (`tauri dev -- --config profile.dev.package.rigwise.opt-level=2`) 44 GB, one full round, no error, at half of the time because no CPU temperature can be read, 63 °C on average and 81.5 at most.
+  Elevated in the plain debug build it slowed down by temperature to 14–16 % (75 °C on average, 83 at most), but unoptimised code is so slow that not one pattern was finished; the page said that this doesn't count as passed.
+- AMD rates four modules for DDR5-3600 (tip `9a28dfa6`, `tips::am5_four`).
+  Before, the tip named 5200–5600 for "most platforms" and the DDR5 tip suggested +200 MT/s on top.
+
+## Drives
+
+- Both USB sticks (`VendorC ProductCode`, `General UDisk`) have Win32_DiskDrive.Capabilities 3, 4, 7 and MediaType "Removable Media", the NVMe drive 3, 4 and "Fixed hard disk media"; the sticks now say 没有健康数据 and the overview counts one healthy drive.
+- Windows gives them no SSD / HDD type, which put a double comma in the hardware report.
+
+## Uninstalled there
+
+- Copilot and OneDrive through the 卸载 button, elevated, and 20 of Windows' Store packages with `Remove-AppxPackage` (`uninstall.md`); Edge has no button there (NoRemove = 1).
+
+## Pages
+
+- All 16 pages in the real window, normal rights and elevated, in Chinese and with normal rights in English: no script error, no Chinese left over.
+- Startup switch off and on, registry fix with its backup and restore: on entries planted for the test, with normal rights.
+- Unchecked: the tray panel (it needs the real cursor on the icon), driver and app installs, the full memory test, the CPU stability test and the CPU and memory benchmarks.
+- `live_device_extensions` finds no device with an extension there, and `live_gpuz` needs GPU-Z, which isn't installed.
+
+Also checked there: Colorful's download page (`bios.md`), AMD's null driver for Pluton (`drivers.md`), the gentle memory test's speed and heat (`monitor.md`).

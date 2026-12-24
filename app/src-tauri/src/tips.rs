@@ -422,6 +422,20 @@ fn mem_over_cpu(h: &HwInfo) -> Option<(u32, u32)> {
     (cfg > spec + 100).then_some((cfg, spec))
 }
 
+/// What AMD rates every desktop Ryzen on AM5 for with four modules, single- or dual-rank; with two it
+/// is 5200 or 5600 (amd.com's pages of the 9950X, 7950X and 8700G, 2026-12-24).
+const AM5_FOUR: u32 = 3600;
+
+/// The running speed of four DDR5 modules on a desktop Ryzen (AM5).
+fn am5_four(h: &HwInfo) -> Option<u32> {
+    let m = &h.memory.modules;
+    let ryzen = h.cpu.name.contains("Ryzen") && !h.cpu.name.contains("Threadripper");
+    if !ryzen || !tunable(h) || m.len() != 4 || m.iter().any(|x| x.kind != "DDR5" || x.soldered()) {
+        return None;
+    }
+    m.iter().map(|x| x.configured).filter(|x| *x > 0).min()
+}
+
 /// (running CL, rated CL) when the live timings run a tighter CAS latency than a rating we trust
 /// (the same one the tips name).
 fn cl_tighter(h: &HwInfo) -> Option<(u32, u32)> {
@@ -1043,6 +1057,9 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                     &[&tr!("想跑到标称速度：BIOS 里选 {profile} 的 Profile 1", profile), &tr!("保存重启后，用本软件的内存稳定性测试跑 30 分钟以上，确认没有错误")],
                 ));
             }
+        } else if rs > cfg + 100 && am5_four(h).is_some_and(|s| s + 100 >= AM5_FOUR) {
+            // four modules on AM5 at or above AMD's 3600: no preset is missing, the tip about the
+            // four modules below says what runs and why
         } else if cfg > 0 && rs > cfg + 100 {
             // a warning only with an XMP / EXPO rating (part number or SPD): SMBIOS "Speed" alone may
             // be the module's JEDEC speed, which a platform that supports less (DDR5-5600 sticks on
@@ -1171,7 +1188,23 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                 &[&tr!("开 XMP 后务必做一次内存稳定性测试")],
             ));
         }
-        if kind == "DDR5" && n >= 4 {
+        if let Some(now) = am5_four(h) {
+            // the COLORFUL X870E bench (2026-12-24): 4 × 32 GB dual-rank at their XMP 5600 ran 25
+            // minutes of the gentle memory test without an error, so a speed above AMD's is no fault
+            let over = now > AM5_FOUR + 100;
+            let mut d = vec![tr!("AMD 给 AM5 锐龙标的内存速度是：插 2 根 DDR5-5200 或 5600，插满 4 根 DDR5-{four}。", four = AM5_FOUR)];
+            d.push(if over {
+                tr!("现在跑在 {cfg} MT/s，比它高，能不能稳定要看这颗处理器和主板；测过没有错误就可以放心用。", cfg = now)
+            } else {
+                tr!("所以现在跑在 {cfg} MT/s 是正常的，不是设置错了。", cfg = now)
+            });
+            if over && unstable {
+                d.push(tr!("这台电脑最近有意外重启或硬件错误，要把它算进怀疑对象。"));
+            }
+            let test = tr!("用本软件的内存稳定性测试跑 30 分钟以上，确认没有错误");
+            let faster = tr!("想更快可以在 BIOS 里开 EXPO / DOCP，再用本软件的内存稳定性测试跑 30 分钟以上，确认没有错误");
+            t.push(tip("9a28dfa6", if over && unstable { "warn" } else { "info" }, &tr!("内存"), &tr!("插满 4 根 DDR5"), &sentences(&d), &[if over { &test } else { &faster }]));
+        } else if kind == "DDR5" && n >= 4 {
             t.push(tip(
                 "9a28dfa6",
                 "info",
@@ -1741,7 +1774,8 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
                         &tr!("每次修改都用本软件的内存稳定性测试跑满 1 轮以上，0 错误才算稳"),
                     ],
                 )),
-                "DDR5" => {
+                // four modules on AM5 run above AMD's speed as it is: no advice to go up from there
+                "DDR5" if am5_four(h).is_none() => {
                     // already above the rating: don't suggest another +200 as if it ran at stock
                     let apu = c.name.to_uppercase().contains("RADEON");
                     let sweet = !is_intel(h) && mem_over.is_some_and(|(cfg, _)| cfg >= 6000);
@@ -2545,6 +2579,40 @@ mod tests {
         h.memory.modules = vec![m.clone(), m];
         let t = super::tips(&h, false);
         assert!(!t.iter().any(|x| x.title.contains("超过了标称")), "{t:?}");
+    }
+
+    /// Four modules on AM5: AMD's own speed is no missing preset, a higher one is no fault, and nothing
+    /// suggests going up from there.
+    #[test]
+    fn four_modules_on_am5() {
+        // the COLORFUL X870E bench: 4 × 32 GB KF556C40-32 (XMP 5600, JEDEC 4800)
+        let mut h = crate::hw::HwInfo::default();
+        h.cpu.vendor = "AuthenticAMD".into();
+        h.cpu.name = "AMD Ryzen 9 9950X 16-Core Processor".into();
+        let run = |h: &mut crate::hw::HwInfo, n: usize, mhz: u32| {
+            h.memory.modules = vec![crate::hw::Module { kind: "DDR5".into(), part: "KF556C40-32".into(), speed: 5600, configured: mhz, ..Default::default() }; n];
+            super::tips(h, true).into_iter().filter(|t| t.area == "内存").collect::<Vec<_>>()
+        };
+        let four = |t: &[super::Tip]| t.iter().find(|x| x.id == "9a28dfa6").cloned();
+        let t = run(&mut h, 4, 5600);
+        let x = four(&t).expect("four modules");
+        assert!(x.level == "info" && x.detail.contains("DDR5-3600") && x.detail.contains("5600 MT/s，比它高"), "{x:?}");
+        assert!(!t.iter().any(|x| ["3c72adcd", "c90caf9a"].contains(&x.id.as_str())), "{t:?}");
+        // the board's own fallback: normal, not "EXPO is off"
+        let t = run(&mut h, 4, 3600);
+        assert!(four(&t).unwrap().detail.contains("是正常的") && !t.iter().any(|x| x.id == "3c72adcd"), "{t:?}");
+        // an unstable PC: one of the suspects, still without telling anyone to go down
+        h.os.unexpected = 1;
+        let x = four(&run(&mut h, 4, 5600)).unwrap();
+        assert!(x.level == "warn" && x.detail.contains("怀疑对象") && x.how[0].contains("内存稳定性测试"), "{x:?}");
+        assert_eq!(four(&run(&mut h, 4, 3600)).unwrap().level, "info");
+        // two modules, and processors with more memory channels or an Intel one: as before
+        assert!(four(&run(&mut h, 2, 4800)).is_none());
+        assert!(run(&mut h, 2, 4800).iter().any(|x| x.id == "3c72adcd"));
+        for name in ["AMD Ryzen Threadripper 9970X 32-Cores", "Intel(R) Core(TM) Ultra 9 285K"] {
+            h.cpu.name = name.into();
+            assert!(!four(&run(&mut h, 4, 5600)).unwrap().detail.contains("3600"), "{name}");
+        }
     }
 
     #[test]

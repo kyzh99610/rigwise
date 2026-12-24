@@ -806,6 +806,44 @@ const BOARDS: &[BoardMap] = &[
         temps: &[("SYSTIN", tk!("主板（SYSTIN）"), 0)],
         fans: &[("CPUFAN", tk!("CPU 风扇（CPU_FAN）"))],
     },
+    // Checked on this board (Ryzen 9 9950X, BIOS 1003, chip ID 0xD802 at 0xA10, 2026-12-24) against HWiNFO
+    // 8.70's shared memory, which lists the chip's inputs in register order, five reads paired by time:
+    // CPUVCORE is Vcore 1:1 (1.264–1.36 V in both; SVI3 VDD 1.255–1.331), VIN1 1.008 V at the pin → +5V
+    // 4.968 and VIN2 1.04 → +5VSB 5.1257 (both 69:14), VIN0 1.0 → +12V 12.0, VIN8 1.048 / 1.056 → PCH
+    // +1.05VSB, VTT 1.64 / 1.648 → 3.28 / 3.296, VIN5 0.632 → VDDIO 1.264 (the DIMMs' PMICs say 1.26),
+    // VIN6 0.912 → +1.8VSB 1.824, VIN7 PCH +1.8V 1.8, VIN9 PCH +1.05V 1.04. Hidden: VIN4 (0.744 / 0.752
+    // V), HWiNFO's "VDD MISC", because the CPU's own SVI3 telemetry says 1.097 V for that rail; and VIN3
+    // (0.264 / 0.272 V), its "+3.3V" × 12, which moves in steps of 0.1 V (3.168 / 3.264) while 3VCC and
+    // 3VSB read the 3.3 V rails to 16 mV. VBAT 3.216 V in both, but only once HWiNFO had switched the
+    // battery monitor on (0x5D = 04 before, 05 after). SYSTIN = HWiNFO "Motherboard" (24 °C in both).
+    // AUXTIN0 is its "CPU (PECI)", a constant 40 °C while Tctl went from 63 to 83, so it is no CPU
+    // reading; CPUTIN (49 °C), AUXTIN1 (12 °C, nothing connected) and 0x496 (23 °C) HWiNFO doesn't
+    // show. Fans: CPUFAN = "CPU FAN1" (2727–4066 RPM there, 3260–3609 here in the same seconds); no other
+    // fan turned, so the other headers keep the chip's names. Not known: whether this BIOS locks the
+    // monitor I/O space (never seen locked, but HWiNFO was open at every read).
+    BoardMap {
+        maker: "COLORFUL",
+        products: &["IGAME X870E ULTRA-S"],
+        chip: "NCT6796D-S",
+        volts: &[
+            ("CPUVCORE", tk!("CPU 核心（Vcore）"), 1.0),
+            ("VIN1", "+5V", 69.0 / 14.0),
+            ("AVSB", "AVSB", 2.0),
+            ("3VCC", tk!("+3.3V（3VCC）"), 2.0),
+            ("VIN0", "+12V", 12.0),
+            ("VIN8", "PCH +1.05VSB", 1.0),
+            ("3VSB", tk!("+3.3V 待机（3VSB）"), 2.0),
+            ("VBAT", tk!("主板电池（VBAT）"), 2.0),
+            ("VTT", "VTT", 2.0),
+            ("VIN5", tk!("内存控制器供电（VDDIO / MC）"), 2.0),
+            ("VIN6", "+1.8VSB", 2.0),
+            ("VIN2", "+5VSB", 69.0 / 14.0),
+            ("VIN7", "PCH +1.8V", 1.0),
+            ("VIN9", "PCH +1.05V", 1.0),
+        ],
+        temps: &[("SYSTIN", tk!("主板（SYSTIN）"), 0)],
+        fans: &[("CPUFAN", tk!("CPU 风扇 1（CPU_FAN1）"))],
+    },
     // The ASRock X870E Taichi OCF's second chip (chip ID 0xD802 at 0x290, on the other config port beside
     // its NCT6686D, read as `EcBoard::second`; HWiNFO names it NCT6796D-S). Checked against HWiNFO 8.60
     // on 2026-12-20 (9800X3D, BIOS 1.03), three reads a second apart, every value to the last digit:
@@ -2060,6 +2098,48 @@ mod tests {
         assert_eq!(t.iter().map(|x| (x.id.as_str(), x.celsius)).collect::<Vec<_>>(), [("SYSTIN", 39.0)]);
         // the ASRock boards with the same chip keep their own dividers
         assert!(board_map(chip, "ASRock", "ROG STRIX B650E-I GAMING WIFI").is_none());
+    }
+
+    #[test]
+    fn colorful_x870e_ultra_s() {
+        // register dump of 2026-12-24 (live_superio_dump), taken while HWiNFO ran (0x5D bit 0 set)
+        let chip = nuvoton_chip(0xD802).expect("chip").0;
+        let b = board_map(chip, "COLORFUL", "iGame X870E ULTRA-S").expect("board table");
+        let m = monitor(Kind::Nuvoton, chip, Some(b));
+        let mut r = std::collections::HashMap::new();
+        for (i, v) in [0x9Eu8, 0x7E, 0xCF, 0xCE, 0x7D, 0x83, 0x5E, 0xCD, 0xC9, 0xCE, 0x4F, 0x72, 0x82, 0x22, 0xE1, 0x82].into_iter().enumerate() {
+            r.insert(0x480 + i as u16, v);
+        }
+        r.extend([(0x05D, 5u8), (0x490, 24), (0x491, 49), (0x492, 40), (0x493, 12), (0x496, 23)]);
+        let (v, t) = decode_monitor(&m, |g| r.get(&g).copied());
+        // HWiNFO's names and values at the same time; its "VDD MISC" (VIN4) and "+3.3V" (VIN3) stay hidden
+        let got: Vec<(&str, f64)> = v.iter().map(|x| (x.id.as_str(), (x.volts * 1e4).round() / 1e4)).collect();
+        assert_eq!(
+            got,
+            [
+                ("CPUVCORE", 1.264),
+                ("VIN1", 4.968),
+                ("AVSB", 3.312),
+                ("3VCC", 3.296),
+                ("VIN0", 12.0),
+                ("VIN8", 1.048),
+                ("3VSB", 3.28),
+                ("VBAT", 3.216),
+                ("VTT", 3.296),
+                ("VIN5", 1.264),
+                ("VIN6", 1.824),
+                ("VIN2", 5.1257),
+                ("VIN7", 1.8),
+                ("VIN9", 1.04),
+            ]
+        );
+        assert!(v.iter().all(|x| !x.raw));
+        assert_eq!(t.iter().map(|x| (x.id.as_str(), x.celsius)).collect::<Vec<_>>(), [("SYSTIN", 24.0)]);
+        // before HWiNFO switched the battery monitor on (0x5D = 04): no battery voltage, not a wrong one
+        r.insert(0x05D, 4);
+        assert!(decode_monitor(&m, |g| r.get(&g).copied()).0.iter().all(|x| x.id != "VBAT"));
+        // no other Colorful board takes this wiring
+        assert!(board_map(chip, "COLORFUL", "iGame X870E VULCAN OC").is_none());
     }
 
     #[test]
