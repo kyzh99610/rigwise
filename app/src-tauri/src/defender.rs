@@ -32,6 +32,11 @@
 //!   (event 1001). So quitting RigWise doesn't stop a scan, but nobody checks its result.
 //! - A second quick scan beside a running one ends at once with 2 and 0x8050111C, without an event; the
 //!   scan of a single file goes through beside it.
+//! - A find (the EICAR test file, once, with the owner's OK): in a zip in the common Startup folder
+//!   real-time protection left it alone, RigWise's quick scan found it. Event 1116 came 2 ms before 1001
+//!   and 1117 (put in quarantine) 6.6 s after it, before the client ended, with 0. The record names the one
+//!   zip three times, under containerfile:, file: (…zip->eicar.com) and startup:. It also says
+//!   `DidThreatExecute`, although nothing had run: that field isn't shown. The next scan was clean.
 //!
 //! On other PCs (2026-12-23, same Defender):
 //! - A full scan stopped after about 20 s became the last full scan on the 7700X and the 8700G, but not on
@@ -1958,6 +1963,28 @@ mod tests {
         // the same one in Defender's list counts once
         let f = found(&before, &(vec![Detection { threat: 7, ..new.clone() }], vec![]), &[pua(r"file:_C:\a")]);
         assert_eq!((f.len(), f[0].status), (1, new.status));
+    }
+
+    /// The find on the 13900KS (2026-12-23): Defender's record and its two events, shortened.
+    #[test]
+    fn a_real_find() {
+        const ZIP: &str = r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup\rigwise-eicar-test.zip";
+        let all = format!("containerfile:_{ZIP}; file:_{ZIP}->eicar.com; startup:_{ZIP}");
+        let xml = |id: u32, action: u32| {
+            let path = all.replace('>', "&gt;");
+            format!("<Event xmlns='x'><System><EventID>{id}</EventID><EventRecordID>{id}</EventRecordID></System><EventData><Data Name='Detection ID'>{{B1}}</Data><Data Name='Threat ID'>2147519003</Data><Data Name='Threat Name'>Virus:DOS/EICAR_Test_File</Data><Data Name='Severity ID'>5</Data><Data Name='Path'>{path}</Data><Data Name='Action ID'>{action}</Data><Data Name='Additional Actions ID'>0</Data></EventData></Event>")
+        };
+        let events = events_in(&(xml(1116, 9) + &xml(1117, 2)));
+        let d = Detection { id: "{B1}".into(), threat: 2147519003, status: 3, success: Some(true), resources: all.split("; ").map(str::to_string).collect(), ..Default::default() };
+        let k = Known { threat: d.threat, name: "Virus:DOS/EICAR_Test_File".into(), severity: 5, ..Default::default() };
+        // with the history, and from the events alone: one threat, in quarantine, each place once
+        for history in [(vec![d], vec![k]), (vec![], vec![])] {
+            let f = found(&HashSet::new(), &history, &events);
+            assert_eq!(f.iter().map(|t| (t.name.as_str(), t.severity, t.status, t.handled, t.todo.len())).collect::<Vec<_>>(), [("Virus:DOS/EICAR_Test_File", 5, 3, true, 0)]);
+            assert_eq!(f[0].places, [ZIP.to_string(), format!("{ZIP}->eicar.com")]);
+            // MpCmdRun had ended with 0
+            assert_eq!(judge(Some(0), End::Finished, "", false, Ok(Counts::of(&f))), ("found", ""));
+        }
     }
 
     #[test]
