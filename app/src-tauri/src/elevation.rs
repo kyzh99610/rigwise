@@ -22,7 +22,7 @@ use tauri::{AppHandle, Emitter};
 use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0};
 use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows::Win32::Security::{
-    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType,
+    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ACCESS_MASK, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType,
     TokenElevationTypeFull, TokenElevationTypeLimited,
 };
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess, OpenEventW, OpenProcessToken, ResetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE, SYNCHRONIZATION_SYNCHRONIZE};
@@ -286,15 +286,8 @@ impl Drop for Owned {
     }
 }
 
-/// The signed-in user's normal-rights token, taken from the desktop shell (Explorer) as a primary
-/// token for CreateProcessWithTokenW, and that user's SID (bytes). Only when Explorer belongs to
-/// the same user as this process and isn't elevated: a standard user who typed an administrator's
-/// password runs us as that administrator, and the desktop's token then belongs to someone else.
-fn desktop_token() -> Result<(Owned, Vec<u8>), String> {
-    use windows::Win32::Security::{
-        DuplicateTokenEx, SecurityImpersonation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
-        TOKEN_ELEVATION, TokenElevation, TokenPrimary,
-    };
+/// The access token of the desktop shell (Explorer).
+fn shell_token(access: TOKEN_ACCESS_MASK) -> Result<Owned, String> {
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
     unsafe {
@@ -308,8 +301,35 @@ fn desktop_token() -> Result<(Owned, Vec<u8>), String> {
         }
         let process = Owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map_err(|e| win_err(&e))?);
         let mut t = HANDLE::default();
-        OpenProcessToken(process.0, TOKEN_DUPLICATE | TOKEN_QUERY, &mut t).map_err(|e| win_err(&e))?;
-        let shell_token = Owned(t);
+        OpenProcessToken(process.0, access, &mut t).map_err(|e| win_err(&e))?;
+        Ok(Owned(t))
+    }
+}
+
+/// Whether the desktop belongs to another account than the one RigWise runs as: a standard user typed
+/// an administrator's password. False when that can't be told (no desktop, a token Windows won't open).
+pub fn desktop_of_another_user() -> bool {
+    let Ok(shell) = shell_token(TOKEN_QUERY) else { return false };
+    let mut own = HANDLE::default();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut own) }.is_err() {
+        return false;
+    }
+    let own = Owned(own);
+    let (me, desktop) = unsafe { (token_user(own.0), token_user(shell.0)) };
+    me.is_some() && desktop.is_some() && me != desktop
+}
+
+/// The signed-in user's normal-rights token, taken from the desktop shell (Explorer) as a primary
+/// token for CreateProcessWithTokenW, and that user's SID (bytes). Only when Explorer belongs to
+/// the same user as this process and isn't elevated: a standard user who typed an administrator's
+/// password runs us as that administrator, and the desktop's token then belongs to someone else.
+fn desktop_token() -> Result<(Owned, Vec<u8>), String> {
+    use windows::Win32::Security::{
+        DuplicateTokenEx, SecurityImpersonation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
+        TOKEN_ELEVATION, TokenElevation, TokenPrimary,
+    };
+    let shell_token = shell_token(TOKEN_DUPLICATE | TOKEN_QUERY)?;
+    unsafe {
         let mut el = TOKEN_ELEVATION::default();
         let mut len = 0u32;
         GetTokenInformation(

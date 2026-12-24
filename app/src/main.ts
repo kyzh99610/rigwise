@@ -18,6 +18,9 @@ type SysInfo = {
 type AppUpdate = { id: string; name: string; installed: string; available: string; source: string; publisher: string; scope: string; ignored: boolean };
 /** Files an uninstaller left in the program's own folder (uninstall.rs `Leftover`), with the program's name. */
 type UninstLeft = { name: string; dir: string; files: number; size: number; at_restart: boolean };
+/** storeapps.rs `StoreApp`: an app package (MSIX) of this account. keep: why it has no 卸载; warn: what else needs it. */
+type StoreApp = { family: string; name: string; publisher: string; version: string; install_date: string; size: number | null; keep: "" | "store" | "winget" | "security" | "windows"; warn: "" | "codec" | "games"; from_store: boolean };
+type StoreScan = { apps: StoreApp[]; parts: number; unread: number };
 type InstalledApp = { name: string; version: string; publisher: string; location: string; install_date: string; size: number; scope: string; x86: boolean; bits: number; dir: string; key_name: string; update_id: string | null; removable: boolean; no_update?: "launcher" | "windows" | "driver" | "self" | "other"; via?: string; driver_version?: string; driver_date?: string; all_users?: boolean };
 // staged: apps whose own updater already downloaded a version at least as new as winget's (switched to when the app is closed)
 type StagedApp = { id: string; name: string; installed: string; staged: string; available: string };
@@ -225,6 +228,9 @@ const S = {
   uninstLeft: [] as UninstLeft[],
   scannedAt: 0,
   installedFilter: "", installedSort: "name" as "name" | "date" | "size", installedUntracked: false,
+  // the 卸载软件 page's two lists: classic programs, and this account's Store apps (storeapps.rs)
+  instTab: "classic" as "classic" | "store",
+  store: null as StoreScan | null, storeLoading: false, storeAgain: false, storeErr: "",
   // 卸载残留 (卸载软件 page)
   left: null as LeftoverSet[] | null, leftLoading: false, leftErr: "", leftSel: new Set<string>(), leftStatus: {} as Record<string, Status>,
   leftResult: {} as Record<string, LeftoverResult>,
@@ -1234,6 +1240,7 @@ function scanAll() {
   void scanJunk();
   void scanRegistry();
   void scanStartup();
+  if (S.store) void scanStore();
   void loadCrashFiles();
   void loadSafety();
   // the hardware check too: its warnings are on the overview, under "上次扫描"
@@ -3049,6 +3056,9 @@ function pageUninstall() {
   );
   h += S.uninstLeft.map(uninstLeftHtml).join("");
   h += leftoversHtml(busy);
+  const tab = (key: typeof S.instTab, label: string, n?: number) => `<button class="${S.instTab === key ? "on" : ""}" data-act="inst-tab" data-id="${key}">${esc(label)}${n === undefined ? "" : ` <span class="muted">${n}</span>`}</button>`;
+  h += `<div class="toolbar"><div class="tabs">${tab("classic", t("电脑软件"), a?.installed.length)}${tab("store", t("商店应用"), S.store?.apps.length)}</div></div>`;
+  if (S.instTab === "store") return h + storeAppsHtml(busy);
   if (!a) return h + (S.appsLoading ? loadingBlock(t("正在读取这台电脑上的软件…")) : S.appsErr ? errNote(S.appsErr, "scan-apps") : "");
   h += `<h2>${esc(t("这台电脑上的全部软件（{n}）", { n: a.installed.length }))}</h2>`;
   const untracked = a.installed.filter((x) => x.no_update).length;
@@ -3059,6 +3069,96 @@ function pageUninstall() {
     <button class="btn" data-act="scan-uninstall" ${S.appsLoading || S.leftLoading || busy ? "disabled" : ""}>${S.appsLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button></div>
     <div id="installed-list">${installedTable()}</div>`;
   return h;
+}
+
+/** 商店应用: the app packages of this account, which have no uninstaller of their own (storeapps.rs). */
+function storeAppsHtml(busy: boolean) {
+  const s = S.store;
+  if (!s) return S.storeLoading ? loadingBlock(t("正在读取你账户里的商店应用…")) : S.storeErr ? errNote(S.storeErr, "scan-store") : "";
+  let h = `<h2>${esc(t("你的 Windows 账户里的商店应用（{n}）", { n: s.apps.length }))}</h2>`;
+  if (S.storeErr) h += errNote(S.storeErr, "scan-store");
+  h += `<div class="note info">${esc(t("从微软商店装的和 Windows 自带的应用都在这里。它们没有自己的卸载程序，由 Windows 直接移除，只影响你这个账户：以后新建的 Windows 账户，里面还会有 Windows 自带的那些。"))}</div>`;
+  if (s.unread) h += `<div class="note warn">${esc(t("有 {n} 个应用的信息读不到，没有列出来。", { n: s.unread }))}</div>`;
+  h += `<div class="toolbar"><input class="search" id="flt" placeholder="${esc(t("搜索应用名或发行商…"))}" title="${esc(t("搜索应用名或发行商…"))}" value="${esc(S.installedFilter)}"><span class="grow"></span>
+    <button class="btn" data-act="scan-store" ${S.storeLoading || busy ? "disabled" : ""}>${S.storeLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button></div>
+    <div id="installed-list">${storeTable()}</div>`;
+  if (s.parts) h += `<p class="muted small">${esc(t("另有 {n} 个安装包没有列出来：Windows 的系统组件、几个应用共用的运行库，还有电脑软件自带的附加包（跟着那个软件一起卸载）。", { n: s.parts }))}</p>`;
+  return h;
+}
+
+/** Why an app has no 卸载 (storeapps.rs `keep`). */
+const STORE_KEEP: Record<Exclude<StoreApp["keep"], "">, string> = {
+  store: tk("不能卸载：没有它，就不能再从商店安装和更新应用"),
+  winget: tk("不能卸载：RigWise 靠它安装和更新软件"),
+  security: tk("不能卸载：这是 Windows 的安全中心"),
+  windows: tk("不能卸载：它是 Windows 的一部分"),
+};
+
+const storeId = (x: Pick<StoreApp, "family">) => `store|${x.family}`;
+
+function storeTable() {
+  const f = S.installedFilter.trim().toLowerCase();
+  const rows = (S.store?.apps ?? []).filter((x) => !f || [x.name, x.publisher].some((v) => v.toLowerCase().includes(f)));
+  const by = S.installedSort;
+  if (by === "date") rows.sort((x, y) => (y.install_date || "").localeCompare(x.install_date || ""));
+  else if (by === "size") rows.sort((x, y) => (y.size ?? -1) - (x.size ?? -1));
+  return `<div class="tbl"><table><tr>${sortHead("name", t("应用"))}<th>${esc(t("版本"))}</th>${sortHead("date", t("安装日期"), "nowrap")}${sortHead("size", t("大小"), "nowrap")}<th>${esc(t("状态"))}</th><th></th></tr>${rows
+    .map((x) => `<tr><td><div class="name">${esc(x.name)}</div><div class="meta">${esc(x.publisher)}</div></td>
+      <td>${esc(x.version)}</td><td class="nowrap">${esc(x.install_date)}</td><td class="nowrap">${x.size === null ? `<span class="muted">${esc(t("读不到"))}</span>` : fmtSize(x.size)}</td>
+      <td>${uninstOutcome(storeId(x)) || (x.keep ? `<div class="meta">${esc(t(STORE_KEEP[x.keep]))}</div>` : "")}</td>
+      <td class="nowrap">${x.keep ? "" : `<button class="btn sm" data-act="uninstall-store" data-id="${esc(x.family)}" ${S.busy ? "disabled" : ""}>${esc(t("卸载"))}</button>`}</td></tr>`)
+    .join("")}</table>${rows.length ? "" : `<div class="empty">${esc(t("没有匹配的软件"))}</div>`}</div>`;
+}
+
+/** The head of a column the two lists of installed software can be sorted by. */
+function sortHead(key: typeof S.installedSort, label: string, cls = "") {
+  return `<th class="sortable ${cls}" data-act="inst-sort" data-id="${key}" title="${esc(t("点一下按这一列排序"))}">${esc(label)}${S.installedSort === key ? (key === "name" ? " ▲" : " ▼") : ""}</th>`;
+}
+
+async function scanStore(after = false) {
+  // `after` as in scanApps
+  if (S.storeLoading) { S.storeAgain ||= after; return; }
+  S.storeLoading = true;
+  S.storeErr = "";
+  render();
+  try {
+    const r = await invoke<StoreScan>("scan_store_apps");
+    if (!S.storeAgain) S.store = r;
+  } catch (e) {
+    S.storeErr = errText(e);
+  } finally {
+    S.storeLoading = false;
+    if (S.storeAgain) { S.storeAgain = false; void scanStore(); }
+    else render();
+  }
+}
+
+/** 卸载 on a Store app: Windows removes it at once, with its data and without a window of its own, so
+ *  the question here is the only one the user gets. */
+async function uninstallStore(family: string) {
+  const x = S.store?.apps.find((a) => a.family === family);
+  if (!x) return toast(t("找不到这个软件了，请重新扫描"), "bad");
+  const name = x.name, id = storeId(x);
+  const body = [
+    t("点“卸载”以后，Windows 会马上从你的账户里移除 {name}，不会再问一次。它要是还开着，会被直接关掉，请先保存好工作。", { name }),
+    t("⚠ {name} 存在这台电脑上的设置和数据会一起删掉，找不回来。", { name }),
+    x.warn === "codec" ? t("⚠ 这是解码器：没有它，有些视频或图片会打不开，也没有缩略图。有的解码器在商店里要花钱买。") : "",
+    x.warn === "games" ? t("⚠ 有些游戏要用它登录、联机或录屏：没有它，这些游戏可能打不开，或者弹窗要你把它装回来。") : "",
+    x.from_store ? t("以后想用，可以从微软商店重新安装。") : t("它不是从微软商店装的：以后想用，要去它的官网重新下载。"),
+  ].filter(Boolean).join("\n\n");
+  if ((await modal({ title: t("卸载 {name}", { name }), body, ok: t("卸载"), danger: true })) !== "ok") return;
+  startJob("uninstall", t("卸载 {name}", { name }), null, [id], { [id]: name });
+  try {
+    const message = await invoke<string>("remove_store_app", { family, item: id, confirmed: true });
+    S.uninstDone[id] = { ok: true, message };
+    toast(message, "ok");
+  } catch (e) {
+    if (errText(e) === "NEED_ADMIN") void askAdmin(t("卸载软件"));
+    else S.uninstDone[id] = { ok: false, message: errText(e) };
+  } finally {
+    await endJob();
+    void scanStore(true);
+  }
 }
 
 /** The window's groups of leftovers (leftovers.rs `group`), in this order; names translated where shown. */
@@ -3162,9 +3262,7 @@ function installedTable() {
   const by = S.installedSort;
   if (by === "date") rows.sort((x, y) => (y.install_date || "").localeCompare(x.install_date || ""));
   else if (by === "size") rows.sort((x, y) => y.size - x.size);
-  const th = (key: typeof by, label: string, cls = "") =>
-    `<th class="sortable ${cls}" data-act="inst-sort" data-id="${key}" title="${esc(t("点一下按这一列排序"))}">${esc(label)}${by === key ? (key === "name" ? " ▲" : " ▼") : ""}</th>`;
-  return `<div class="tbl"><table><tr>${th("name", t("软件"))}<th>${esc(t("版本"))}</th>${th("date", t("安装日期"), "nowrap")}${th("size", t("大小"), "nowrap")}<th>${esc(t("状态"))}</th><th></th></tr>${rows
+  return `<div class="tbl"><table><tr>${sortHead("name", t("软件"))}<th>${esc(t("版本"))}</th>${sortHead("date", t("安装日期"), "nowrap")}${sortHead("size", t("大小"), "nowrap")}<th>${esc(t("状态"))}</th><th></th></tr>${rows
     .map((x) => `<tr><td><div class="name">${esc(x.name)}</div><div class="meta">${esc(x.publisher)}${x.scope === "user" && !x.all_users ? ` · ${esc(t("仅当前用户"))}` : ""}${x.bits === 32 ? ` · ${esc(t("32 位"))}` : ""}</div></td>
       <td>${esc(x.version)}${driverNow(x)}</td><td class="nowrap">${esc(x.install_date)}</td><td class="nowrap">${x.size ? fmtSize(x.size) : ""}</td>
       <td>${uninstStatus(x)}</td><td class="nowrap">${uninstButton(x)}</td></tr>`)
@@ -3176,12 +3274,18 @@ function instId(x: Pick<InstalledApp, "scope" | "x86" | "key_name">) {
   return `${x.scope}|${x.x86 ? 1 : 0}|${x.key_name}`;
 }
 
-function uninstStatus(x: InstalledApp) {
-  const id = instId(x);
+/** What an uninstall started here is doing or came to; "" when there was none. */
+function uninstOutcome(id: string) {
   if (S.job?.task === "uninstall" && S.job.ids.includes(id)) return `<span class="status run">${esc(t("正在卸载"))}</span><div class="meta">${esc(S.job.message)}</div>`;
   const done = S.uninstDone[id];
   if (done?.left) return `<span class="status warn">${esc(t("还在"))}</span><div class="meta">${esc(done.message)}</div>`;
   if (done) return `<span class="status ${done.ok ? "ok" : "bad"}">${esc(done.ok ? t("完成") : t("没卸掉"))}</span><div class="meta">${esc(done.message)}</div>`;
+  return "";
+}
+
+function uninstStatus(x: InstalledApp) {
+  const outcome = uninstOutcome(instId(x));
+  if (outcome) return outcome;
   if (x.update_id) return `<span class="status warn">${esc(t("有新版"))}</span>`;
   const major = majorFor(x);
   if (major) return `<span class="status warn" title="${esc(t("新的大版本 {name} 已经出了。它要另外安装，旧版本会保留：看页面上方的提示。", { name: major.name }))}">${esc(t("{name} 已出", { name: major.name }))}</span>`;
@@ -4977,10 +5081,11 @@ document.addEventListener("click", async (ev) => {
   switch (el.dataset.act) {
     case "nav": goPage(el.dataset.page as Page); break;
     case "scan-uninstall": void scanApps(); void scanLeftovers(); break;
+    case "scan-store": void scanStore(); break;
     case "scan-leftovers": void scanLeftovers(); break;
     case "clean-leftovers": void cleanLeftovers(id); break;
     case "forget-leftovers": void forgetLeftovers(id); break;
-    case "inst-untracked-go": S.installedUntracked = true; S.installedFilter = ""; goPage("uninstall"); break;
+    case "inst-untracked-go": S.instTab = "classic"; S.installedUntracked = true; S.installedFilter = ""; goPage("uninstall"); break;
     case "nav-group": goPage(groupTarget(el.dataset.group as Group)); break;
     // a section of the settings page (the sidebar's version line: 关于和更新; the PawnIO buttons)
     case "settings-at":
@@ -4988,7 +5093,8 @@ document.addEventListener("click", async (ev) => {
       $("#main").addEventListener("wheel", () => { settingsAnchor = null; }, { once: true, passive: true });
       goPage("settings");
       break;
-    case "inst-sort": S.installedSort = id as typeof S.installedSort; patch("installed-list", installedTable()); break;
+    case "inst-sort": S.installedSort = id as typeof S.installedSort; patch("installed-list", S.instTab === "store" ? storeTable() : installedTable()); break;
+    case "inst-tab": S.instTab = id as typeof S.instTab; render(); break;
     case "inst-untracked": S.installedUntracked = !S.installedUntracked; render(); break;
     case "load-sys": S.sysErr = ""; render(); void loadSys(); break;
     case "load-settings": S.settingsErr = ""; render(); void loadSettings().then(render); break;
@@ -5024,6 +5130,7 @@ document.addEventListener("click", async (ev) => {
     case "guide-update": void updateFromCard(id, el.dataset.name); break;
     case "guide-install": void installFromCard(id, el.dataset.name ?? id, el.dataset.from ?? "guide", el.dataset.src ?? "winget"); break;
     case "uninstall-app": void uninstallApp(id); break;
+    case "uninstall-store": void uninstallStore(id); break;
     case "install-major": void installMajor(id); break;
     case "install-vendor": void installDrivers(undefined, id); break;
     case "install-wu": void installWinUpdates(); break;
@@ -5186,7 +5293,7 @@ function typed(el: HTMLInputElement) {
   if (el.id === "flt") {
     S.installedFilter = el.value;
     const box = document.getElementById("installed-list");
-    if (box) box.innerHTML = installedTable();
+    if (box) box.innerHTML = S.instTab === "store" ? storeTable() : installedTable();
   } else if (el.id === "code-q") {
     S.codeQuery = el.value;
   } else if (el.id === "stflt") {
@@ -5209,7 +5316,7 @@ const RESCAN: Partial<Record<Page, string>> = {
   junk: "scan-junk", startup: "scan-startup", registry: "scan-registry", uninstall: "scan-uninstall", safety: "safety-load",
 };
 function rescanPage() {
-  const act = RESCAN[S.page];
+  const act = S.page === "uninstall" && S.instTab === "store" ? "scan-store" : RESCAN[S.page];
   const b = act ? document.querySelector<HTMLButtonElement>(`#main [data-act="${act}"]`) : null;
   if (b && !b.disabled) b.click();
 }
@@ -6788,6 +6895,7 @@ function goPage(p: Page) {
   if (S.page === "bench" && !H.drives.length) void loadDrives();
   if (S.page === "startup" && !S.st && !S.stLoading) void scanStartup();
   if (S.page === "uninstall" && !S.left && !S.leftLoading) void scanLeftovers();
+  if (S.page === "uninstall" && !S.store && !S.storeLoading) void scanStore();
   if (S.page === "space" && !S.sp.drives) void loadSpace();
   render();
 }

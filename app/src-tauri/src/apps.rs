@@ -3470,7 +3470,7 @@ pub fn switch_package(id: &str, rep: &Reporter) -> Option<ItemResult> {
 }
 
 /// "OpenAI.Codex_2p2nqsd0c76g0"
-fn is_family(f: &str) -> bool {
+pub(crate) fn is_family(f: &str) -> bool {
     f.split_once('_').is_some_and(|(n, p)| !n.is_empty() && !p.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')) && p.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 

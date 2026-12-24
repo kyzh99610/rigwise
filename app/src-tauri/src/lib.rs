@@ -40,6 +40,7 @@ mod sensors;
 mod sharedmem;
 mod space;
 mod startup;
+mod storeapps;
 mod bench;
 mod stress;
 mod memgentle;
@@ -1153,6 +1154,24 @@ async fn uninstall_app(app: AppHandle, state: State<'_, AppState>, target: unins
     blocking(move || {
         let _g = guard;
         uninstall::uninstall(&target, &Reporter::new(&app, "uninstall"))
+    })
+    .await?
+}
+
+/// 商店应用 on the 卸载软件 page: this account's app packages (storeapps.rs).
+#[tauri::command]
+async fn scan_store_apps() -> Result<storeapps::StoreScan, String> {
+    blocking(storeapps::scan).await?
+}
+
+/// Removes one of them. `confirmed`: the user was told that Windows removes it at once, with its data,
+/// and clicked 卸载. `item` is the page's id for the row.
+#[tauri::command]
+async fn remove_store_app(app: AppHandle, state: State<'_, AppState>, family: String, item: String, confirmed: bool) -> Result<String, String> {
+    let guard = begin(&state, tr!("卸载软件"))?;
+    blocking(move || {
+        let _g = guard;
+        storeapps::remove(&family, confirmed, &item, &Reporter::new(&app, "uninstall"))
     })
     .await?
 }
@@ -2324,6 +2343,8 @@ pub fn run() {
             install_peripheral_app,
             install_new_major,
             uninstall_app,
+            scan_store_apps,
+            remove_store_app,
             scan_leftovers,
             clean_leftovers,
             forget_leftovers,

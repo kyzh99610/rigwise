@@ -1,6 +1,6 @@
 # Uninstalling and what is left behind
 
-Files: `uninstall.rs`, `leftovers.rs`.
+Files: `uninstall.rs`, `storeapps.rs`, `leftovers.rs`.
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
@@ -52,7 +52,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   OneDrive took 10 s without a question and removed its Run entry, its tasks and the program, but left 24 files (167.8 MB) in its version folder, which the result and the leftovers card both named.
   Cleaning that folder failed with "可能有文件正被使用": Explorer had its FileSyncShell64.dll loaded, UserOOBEBroker an older FileCoAuthLib64.dll, and OneDrive's own FileCoAuth.exe still ran from it, so it waits for a restart.
   Not found by RigWise: the other folders in `%LOCALAPPDATA%\Microsoft\OneDrive` (`setup`, `logs`, an older version folder; 34 files, 2.4 MB) and the Store package `Microsoft.OneDriveSync` that OneDrive had installed.
-- RigWise lists and removes classic uninstall entries only: the Store apps a new Windows comes with (News, Teams, the new Outlook, Clipchamp …) aren't on the 卸载软件 page (19 of them went with `Remove-AppxPackage` there).
+- 19 of the Store apps a new Windows comes with (News, Teams, the new Outlook, Clipchamp …) went with `Remove-AppxPackage` there, because RigWise listed classic uninstall entries only; since then it has the tab 商店应用 (next section).
 - Every uninstaller starts in System32, not in its own folder: a running process's working folder can't be deleted, so on the AERO 15 (2026-12-19, installed 0.8.9) Copilot 159's uninstaller (Chromium's setup.exe, which starts an elevated copy of itself and waits in its folder) deleted every file, couldn't delete the empty `Copilot\Application\159.0.4402.55\Installer` chain and returned 20 (UNINSTALL_FAILED in Chromium's util_constants.h: deleting the install folder failed).
 - Same day there: CCleaner 7 (elevated, 49 s, exit 0) left what it left on the 13900KS (icarus files and `%ProgramData%\Piriform` queued for the restart, `HKLM\SOFTWARE\Piriform` with its licence values, the service record, icarus_ui.exe's MuiCache values, which the registry page shows) plus an old `CCleaner\temp_ccupdate\ccupdate700_pro.exe`;
   云析 1.3.4 (an Inno per-user entry, normal rights, 4 s, exit 0) removed its folder and left an empty `%LOCALAPPDATA%\YunX-Desktop`.
@@ -62,6 +62,27 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - And an uninstaller in a folder normal-rights programs can change whose command names an MSI product installed for the machine ("… /x {code}": Advanced Installer keeps its wrapper in `%ProgramData%\Caphyon`, where Users may write) runs as `msiexec /X{code}` elevated (`uninstall::msi_instead`), instead of with normal rights, where the wrapper's requireAdministrator manifest would have stopped it;
   `live_uninstall_admin_only` shows the replacement (GameFirst only on that PC).
 - Neither path has run a real uninstall yet.
+
+## Store apps (storeapps.rs)
+
+- The page has two lists: 电脑软件 (classic uninstall entries) and 商店应用 (the app packages, MSIX, of the signed-in account), so no program is in both.
+- Listed with `PackageManager::FindPackagesByUserSecurityId("")` and removed with `RemovePackageWithOptionsAsync(…, None)`: both work with normal rights, for the own account only.
+- Not listed, only counted under the table: system packages, frameworks, resource, bundle and optional packages, and packages with an external location (`EffectiveExternalPath`).
+  An external location marks the side package of a classic program: Edge registers one for its folder in Program Files (x86), and it would have been the second row for Edge.
+- Without 卸载, with the reason in its place: the Store and its purchase window, winget (App Installer and its index `Microsoft.Winget.Source`), Windows Security, and parts of Windows without a window of their own (compatibility fixes, handwriting, language packs).
+  Windows' own list of what can't be uninstalled is not enough: on Windows 11 26300 it holds App Installer and Windows Security, but not the Store, `StorePurchaseApp`, `Winget.Source` and `ApplicationCompatibilityEnhancements` (COLORFUL X870E bench, 2026-12-24), and `Remove-AppxPackage` would take the Store away.
+  That list is `IsPackageFamilyInUninstallBlocklist` in appxalluserstore.dll, which PowerShell asks for `NonRemovable`; it isn't documented, so RigWise works without it.
+- These names count only with Microsoft's publisher id (`_8wekyb3d8bbwe`): a package name alone could be anybody's.
+- Codecs and the Xbox parts can be uninstalled, with a warning of their own in the dialog.
+- Windows removes a package at once, closes it if it is open, deletes its data folder and shows no window, so RigWise's dialog is the only question: it says so, 取消 has the focus, and `remove` refuses without `confirmed` and applies the same rules again.
+- Success means that the package is gone afterwards; Windows' error code only explains why it isn't.
+- Provisioned copies stay, and the page says that a new Windows account gets those apps again (decided 2026-12-24).
+  Removing them needs administrator rights and changes the PC for every later account, which is another question than "I don't want this app".
+- A standard user who typed an administrator's password runs RigWise as that administrator, whose apps would be the wrong ones: `elevation::desktop_of_another_user` compares the process's user with the desktop shell's, and the page then says to open RigWise without administrator rights.
+- No search for leftovers after a Store app: Windows deletes its data itself, and its registry lives in that data folder.
+- Checked on the COLORFUL X870E bench (Windows 11 26300, debug app, normal rights, 2026-12-24): 32 apps and 63 other packages in 0.14 s, 7 apps without a button.
+  MSN Weather, put back for the test from the copy Windows keeps for new accounts, was gone 0.5 s after the click, its data folder too, and no other package had changed.
+- Unchecked: a removal in the administrator's window, an app that is open, one that brings a service (0x80073D28 asks for administrator rights), a refusal by Windows, a standard user's account and Windows 10.
 
 ## Leftovers: where RigWise looks (leftovers.rs)
 

@@ -34,7 +34,7 @@ A test bench with AMD's stock cooler: about 65–75 °C (Tctl) near idle, so not
 
 ## Uninstalled there
 
-- Copilot and OneDrive through the 卸载 button, elevated, and 20 of Windows' Store packages with `Remove-AppxPackage` (`uninstall.md`); Edge has no button there (NoRemove = 1).
+- Copilot and OneDrive through the 卸载 button, elevated, and 20 of Windows' Store packages with `Remove-AppxPackage`, and MSN Weather once more through the tab 商店应用, normal rights (`uninstall.md`); Edge has no button there (NoRemove = 1).
 
 ## Pages
 

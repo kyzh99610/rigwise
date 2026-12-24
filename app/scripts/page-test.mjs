@@ -18,6 +18,8 @@ import { Answers } from "./page-data.mjs";
 
 const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PAGES = ["home", "apps", "drivers", "winupdate", "hardware", "disks", "monitor", "bench", "safety", "junk", "space", "uninstall", "startup", "registry", "repair", "settings"];
+/** What `go` opens: the pages, and the second list of the 卸载软件 page. */
+const VIEWS = PAGES.flatMap((p) => (p === "uninstall" ? [p, "uninstall:store"] : [p]));
 const LANGS = ["zh-CN", ...fs.readdirSync(path.join(APP, "src/locales")).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5))];
 
 // ------------------------------------------------------------------ browser and server
@@ -99,7 +101,11 @@ async function open(answers, { lang = "zh-CN", fail = [] } = {}) {
   throw new Error(`the page didn't finish starting: ${await js(`JSON.stringify([window.__errors, document.querySelector("#main .spin")?.closest("div")?.innerText.slice(0, 200)])`).catch(String)}`);
 }
 /** Clicks a page in the sidebar (every page is listed there by default). */
-const go = (p) => js(`(async () => { document.querySelector('#nav [data-page="${p}"]').click(); await new Promise((r) => setTimeout(r, 60)); await __until(() => !document.querySelector("#main .loading"), 500); })()`);
+const go = (view) => {
+  const [p, tab] = view.split(":");
+  return js(`(async () => { document.querySelector('#nav [data-page="${p}"]').click(); await new Promise((r) => setTimeout(r, 60)); await __until(() => !document.querySelector("#main .loading"), 500);
+    if ("${p}" === "uninstall") { document.querySelector('#main [data-act="inst-tab"][data-id="${tab ?? "classic"}"]').click(); await new Promise((r) => setTimeout(r, 60)); } })()`);
+};
 /** The page's own rescan button of `page`, and the wait until the answer of `command` is on it. */
 const rescan = (command, act) => js(`(async () => { const n = __calls.filter((c) => c === "${command}").length; document.querySelector('#main [data-act="${act}"]').click();
   await __until(() => __calls.filter((c) => c === "${command}").length > n && !document.querySelector("#main .spin")); await new Promise((r) => setTimeout(r, 50)); })()`);
@@ -125,7 +131,7 @@ const LOOK = `(() => {
 })()`;
 async function everyPage(what) {
   const out = [];
-  for (const p of PAGES) {
+  for (const p of VIEWS) {
     await go(p);
     if (p === "monitor") await js(`__answers.sensors_latest && __fire("sensors", __answers.sensors_latest)`);
     for (const x of await js(LOOK)) out.push(`${what}, ${p}: ${x}`);
@@ -443,6 +449,54 @@ const CASES = {
     if (!gentle.locked) out.push("the tick can be changed while the test runs");
   },
 
+  /** Store apps on the 卸载软件 page: nothing is removed before the user has read that the data goes too
+   *  and clicked 卸载, what must stay has no button, and the page says what couldn't be read */
+  async store(out) {
+    const app = (family, more = {}) => ({ family, name: family.split("_")[0], publisher: "Sample", version: "1.0.0.0", install_date: "2026-01-01", size: 1000, keep: "", warn: "", from_store: true, ...more });
+    const a = structuredClone(FINE);
+    a.scan_store_apps = { apps: [app("Plain_1"), app("Codec_1", { warn: "codec" }), app("Side_1", { from_store: false, size: null }), app("Shop_1", { keep: "store" })], parts: 7, unread: 2 };
+    a.remove_store_app = "SAMPLE REMOVED";
+    await open(a);
+    await go("uninstall:store");
+    const text = () => js(`document.querySelector("#main").innerText`);
+    const button = (family) => `document.querySelector('#main [data-act="uninstall-store"][data-id="${family}"]')`;
+    if (await js(`!!${button("Shop_1")}`)) out.push("an app that must stay has a 卸载 button");
+    if (!(await text()).includes("不能卸载：没有它，就不能再从商店安装和更新应用")) out.push("the page doesn't say why an app must stay");
+    if (!(await text()).includes("有 2 个应用的信息读不到")) out.push("the page doesn't say that apps couldn't be read");
+    if (!(await text()).includes("另有 7 个安装包没有列出来")) out.push("the page doesn't say that packages aren't listed");
+    if (!(await text()).includes("读不到")) out.push("a size that couldn't be read isn't named");
+    const called = () => js(`__args.filter((x) => x[0] === "remove_store_app").map((x) => x[1])`);
+    // opens the question for one app, answers it, and returns what it said
+    const ask = (family, answer) => js(`(async () => { ${button(family)}.click(); await __until(() => document.querySelector(".modal")); const s = document.querySelector(".modal").innerText;
+      const focus = document.activeElement?.dataset.m; document.querySelector('.modal [data-m="${answer}"]').click(); await new Promise((r) => setTimeout(r, 120)); return { s, focus }; })()`);
+    for (const [family, says, not] of [["Plain_1", "可以从微软商店重新安装", "解码器"], ["Codec_1", "解码器", "登录、联机"], ["Side_1", "不是从微软商店装的", "可以从微软商店重新安装"]]) {
+      const { s, focus } = await ask(family, "cancel");
+      if (!s.includes("设置和数据会一起删掉，找不回来")) out.push(`${family}: the question doesn't say that the data goes too`);
+      if (!s.includes(says) || s.includes(not)) out.push(`${family}: the question says: ${s}`);
+      if (focus === "ok") out.push(`${family}: Enter would answer the question with 卸载`);
+    }
+    if ((await called()).length) out.push("cancelled, but the backend was asked to remove an app");
+    // removed: the row says so until the new list, which no longer has it, is there
+    await change(`(x) => { x.scan_store_apps.apps.shift(); }`);
+    await ask("Plain_1", "ok");
+    const sent = await called();
+    if (sent.length !== 1 || sent[0].family !== "Plain_1" || sent[0].confirmed !== true) out.push(`the backend was sent ${JSON.stringify(sent)}`);
+    if (!(await js(`__until(() => !${button("Plain_1")} && ${button("Codec_1")} && !${button("Codec_1")}.disabled)`))) out.push("a removed app is still listed");
+    // refused: the reason stays on the row, and the app too
+    await js(`__fail.add("remove_store_app")`);
+    await ask("Codec_1", "ok");
+    if (!(await js(`__until(() => /没卸掉[^]*stand-in: remove_store_app failed/.test(document.querySelector("#main").innerText) && ${button("Codec_1")})`))) out.push(`a refused removal isn't shown: ${await text()}`);
+    // F5 reads this list again, not the other tab's
+    if (!(await js(`(async () => { __args.length = 0; document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "F5", bubbles: true, cancelable: true }));
+      return __until(() => __args.some((x) => x[0] === "scan_store_apps")); })()`))) out.push("F5 doesn't read the Store apps again");
+    if (await js(`__args.some((x) => x[0] === "scan_apps")`)) out.push("F5 on the Store apps reads the classic programs");
+    // the search box filters this list, and the other list is still what it was
+    await js(`(() => { const b = document.getElementById("flt"); b.value = "side"; b.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    if ((await js(`document.querySelectorAll('#main [data-act="uninstall-store"]').length`)) !== 1) out.push("the search box doesn't filter the Store apps");
+    await go("uninstall");
+    if (await js(`!!document.querySelector('#main [data-act="uninstall-store"]')`)) out.push("Store apps are listed among the classic programs");
+  },
+
   /** an error nobody handled goes to the log, from an event handler as well as from a promise */
   async errors(out) {
     await open(FINE);
@@ -464,7 +518,7 @@ const CASES = {
       await open(make.all(true), { lang });
       for (const [width, height] of [[1240, 820], [900, 600]]) {
         await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
-        for (const p of PAGES) {
+        for (const p of VIEWS) {
           await go(p);
           for (const x of await js(LAYOUT)) {
             const k = `${p}: ${x}`;
