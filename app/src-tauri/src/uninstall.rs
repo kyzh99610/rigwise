@@ -7,6 +7,8 @@
 //!
 //! - MSI products run `msiexec /X{ProductCode}` from System32 (Windows Installer's own question
 //!   and restore point), whatever their UninstallString says (/I opens the repair dialog).
+//!   系统精简 (debloat.rs) has asked about its whole list already: there Windows Installer only
+//!   shows its progress (`quiet`).
 //! - An entry under HKCU, which any program running as the user may write, runs with the user's
 //!   normal rights (`elevation::spawn_as_user_suspended`), never with the elevated app's: otherwise
 //!   a planted "uninstall" command would run as administrator at the user's click.
@@ -437,15 +439,26 @@ fn run_wait(p: &Plan, as_user: bool, temp: Option<&Path>, gone: Option<&dyn Fn()
 
 /// Uninstall one program of the installed list with its own uninstaller (see the module comment).
 pub fn uninstall(t: &Target, rep: &Reporter) -> Result<Uninstalled, String> {
-    uninstall_report(t, rep, &t.key_name)
+    uninstall_report(t, rep, &t.key_name, false)
 }
 
 /// `uninstall`, with its progress reported under `item` (the update row of 卸载旧版并装上新版).
 pub fn uninstall_as(t: &Target, rep: &Reporter, item: &str) -> Result<String, String> {
-    uninstall_report(t, rep, item).map(|u| u.message)
+    uninstall_report(t, rep, item, false).map(|u| u.message)
 }
 
-fn uninstall_report(t: &Target, rep: &Reporter, item: &str) -> Result<Uninstalled, String> {
+/// `uninstall_as` for a program the user has confirmed in RigWise's own question.
+pub fn uninstall_confirmed(t: &Target, rep: &Reporter, item: &str) -> Result<String, String> {
+    uninstall_report(t, rep, item, true).map(|u| u.message)
+}
+
+/// An MSI product without Windows Installer's own "are you sure": a progress window only. /norestart
+/// belongs to it, since /passive alone restarts the PC when the product asks for it.
+fn quiet(p: Plan) -> Plan {
+    if p.msi { Plan { args: format!("{} /passive /norestart", p.args), ..p } } else { p }
+}
+
+fn uninstall_report(t: &Target, rep: &Reporter, item: &str, confirmed: bool) -> Result<Uninstalled, String> {
     use winreg::RegKey;
     let list = apps::installed_apps();
     let app = list
@@ -493,6 +506,7 @@ fn uninstall_report(t: &Target, rep: &Reporter, item: &str) -> Result<Uninstalle
         }
         None => p,
     };
+    let p = if confirmed { quiet(p) } else { p };
     if exposed {
         let command = format!("{} {}", p.exe.display(), p.args);
         log(&match &doubt {
@@ -517,6 +531,8 @@ fn uninstall_report(t: &Target, rep: &Reporter, item: &str) -> Result<Uninstalle
     let wait_min = PLATFORM_WAIT.as_secs() / 60;
     if platform {
         rep.send(item, "install", &tr!("{name} 由它的游戏平台卸载：请在平台的窗口里确认，机灵最多等 {n} 分钟", name, n = wait_min));
+    } else if confirmed && p.msi {
+        rep.send(item, "install", &tr!("Windows 正在卸载 {name}", name));
     } else {
         rep.send(item, "install", &tr!("{name} 的卸载程序已经打开：请在它的窗口里按提示操作，机灵会等它结束", name));
     }
@@ -852,6 +868,9 @@ mod tests {
         let cmd = sys32.join("cmd.exe");
         let quoted = format!("\"{}\" /c echo", cmd.display());
         assert_eq!(plan(&quoted, false, "x"), Some(Plan { exe: cmd.clone(), args: "/c echo".into(), msi: false }));
+        // confirmed already: no second question, and never a restart by itself; others as written
+        assert_eq!(quiet(plan(&format!("MsiExec.exe /I{guid}"), true, guid).unwrap()), Plan { exe: msiexec.clone(), args: format!("/X{guid} /passive /norestart"), msi: true });
+        assert_eq!(quiet(plan(&quoted, false, "x").unwrap()), Plan { exe: cmd.clone(), args: "/c echo".into(), msi: false });
         assert_eq!(plan(r"%SystemRoot%\System32\cmd.exe /c echo", false, "x").map(|p| p.args), Some("/c echo".into()));
         // unquoted with spaces: up to ".exe", never a shorter planted name
         let dir = std::env::temp_dir().join(format!("rigwise uninstall {}", std::process::id()));

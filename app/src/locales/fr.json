@@ -551,6 +551,7 @@
   "看你用不用（{n}）": "Selon vos besoins ({n})",
   "会从你的 Windows 账户里移除这 {n} 个应用：{list}。": "{n|Cette appli va être supprimée|Ces {n} applis vont être supprimées} de votre compte Windows : {list}.",
   "Windows 会马上开始，不会再一个一个问。这些应用要是还开着，会被直接关掉，请先保存好工作。": "Windows commence tout de suite, sans poser la question pour chacune. Les applis encore ouvertes seront fermées : enregistrez d’abord votre travail.",
+  "OneDrive 自己的卸载程序还需要管理员权限：Windows 弹窗询问时，请点“是”。": "Le programme de désinstallation de OneDrive a aussi besoin des droits d’administrateur : quand Windows pose la question, choisissez « Oui ».",
   "⚠ 它们存在这台电脑上的设置和数据会一起删掉，找不回来。你的文档、图片等文件不会动。": "⚠ Les réglages et les données qu’elles conservent sur ce PC sont supprimés avec elles, sans retour possible. Vos documents, images et autres fichiers ne sont pas touchés.",
   "⚠ OneDrive 已经登录：移除后这台电脑不再和云端同步。已经下载到电脑上的文件还在，只存在云端的要去 OneDrive 网站上看。": "⚠ OneDrive est connecté : une fois supprimé, ce PC ne se synchronise plus avec le cloud. Les fichiers déjà téléchargés restent sur le PC ; ceux qui n’existent que dans le cloud sont sur le site de OneDrive.",
   "⚠ 有些游戏要用它登录、联机或录屏：没有它，这些游戏可能打不开，或者弹窗要你把它装回来。": "⚠ Certains jeux en ont besoin pour se connecter, jouer en ligne ou enregistrer : sans elle, ils peuvent refuser de démarrer ou demander de la réinstaller.",

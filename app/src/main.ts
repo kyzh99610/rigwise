@@ -3158,6 +3158,8 @@ async function runDebloat() {
   const body = [
     t("会从你的 Windows 账户里移除这 {n} 个应用：{list}。", { n: picked.length, list: names(picked) }),
     t("Windows 会马上开始，不会再一个一个问。这些应用要是还开着，会被直接关掉，请先保存好工作。"),
+    // it runs with normal rights, as every entry the user's programs can write, and asks for more itself
+    picked.some((x) => x.id === "onedrive") ? t("OneDrive 自己的卸载程序还需要管理员权限：Windows 弹窗询问时，请点“是”。") : "",
     t("⚠ 它们存在这台电脑上的设置和数据会一起删掉，找不回来。你的文档、图片等文件不会动。"),
     picked.some((x) => x.warn === "signed_in") ? t("⚠ OneDrive 已经登录：移除后这台电脑不再和云端同步。已经下载到电脑上的文件还在，只存在云端的要去 OneDrive 网站上看。") : "",
     picked.some((x) => x.warn === "games") ? t("⚠ 有些游戏要用它登录、联机或录屏：没有它，这些游戏可能打不开，或者弹窗要你把它装回来。") : "",
