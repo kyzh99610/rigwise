@@ -154,6 +154,7 @@ Which writes are allowed is in the safety rules in CLAUDE.md. New hardware: comp
 - On 2026-12-17 the elevated check found the lock set while HWiNFO 8.60 ran and showed the board's fans and voltages, so this HWiNFO no longer leaves it cleared (or reads another way), and the voltages are still unchecked.
 - A fan speed that jumps by more than a quarter is shown only once a second read agrees (`FanTrack`, 2 s later; the first speed also waits for two reads, a stopped fan goes at once).
   The chip times one turn by two tach pulses and miscounts them on a noisy wire, giving exactly 2, 1.5 or 2/3 times the real speed for its whole second.
+  Reads less than 1.2 s apart count as one (`FAN_MEASUREMENT`): the chip holds a value for 1,031 to 1,091 ms, and right after opening it the sampler reads again within a second, so one miscount seen twice was shown (SYSFAN 1004 RPM, then 1433; 7700X, 2026-12-23).
   Seen on the 7700X's ROG STRIX B650E-I (NCT6796D-S, 2026-12-23) in about a tenth of SYSFAN's readings (2772 RPM at 53 % duty, about 2060 at 100 %), never on CPUFAN.
   Not a collision with other programs: 80,160 reads of constant registers under the ISA lock, with HWiNFO and ASUS's AsusFanControlService / atkexComSvc running, had no wrong byte and no moved bank, so there is no re-reading of registers.
   `live_fan_series` prints the chip's value, the duty and what is shown.

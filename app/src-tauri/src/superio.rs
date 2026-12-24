@@ -106,10 +106,16 @@ pub struct SuperIo {
 struct FanTrack {
     /// None until two reads agree: the very first one can be a miscount too
     shown: Option<u32>,
-    /// a speed no other read has borne out yet, and how many reads that has gone on for
-    waiting: Option<(u32, u8)>,
+    /// a speed no other measurement has borne out yet, how many that has gone on for, and when the
+    /// last of them was read
+    waiting: Option<(u32, u8, Instant)>,
     at: Option<Instant>,
 }
+
+/// The chip measures a fan about once a second and holds the value until then (1,031 ms, at most
+/// 1,091, NCT6796D-S, 2026-12-23): of two reads closer together than this the second may be the same
+/// measurement again and says nothing new.
+const FAN_MEASUREMENT: Duration = Duration::from_millis(1200);
 
 impl FanTrack {
     /// The speed to show for this read, None while there is none to trust yet.
@@ -120,12 +126,16 @@ impl FanTrack {
         }
         self.at = Some(now);
         let near = |to: u32| rpm.abs_diff(to) * 4 <= to;
-        // a fan that spins up fast never agrees with itself: the third read counts as it is
-        if self.shown.is_some_and(near) || self.waiting.is_some_and(|(w, n)| near(w) || n >= 2) {
+        let fits = self.shown.is_some_and(near);
+        if !fits && self.waiting.is_some_and(|(_, _, t)| now.duration_since(t) < FAN_MEASUREMENT) {
+            return self.shown;
+        }
+        // a fan that spins up fast never agrees with itself: the third measurement counts as it is
+        if fits || self.waiting.is_some_and(|(w, n, _)| near(w) || n >= 2) {
             self.waiting = None;
             self.shown = Some(rpm);
         } else {
-            self.waiting = Some((rpm, self.waiting.map_or(1, |(_, n)| n + 1)));
+            self.waiting = Some((rpm, self.waiting.map_or(1, |(_, n, _)| n + 1), now));
         }
         self.shown
     }
@@ -1691,6 +1701,24 @@ mod tests {
         // a miscount in the first read, and a pause after which nothing old is held on to
         assert_eq!(show(&[2772, 1330, 1340], 2), [None, None, Some(1340)]);
         assert_eq!(show(&[1300, 1310, 700, 705], 30), [None; 4]);
+    }
+
+    /// The chip holds one measurement for a good second, so two quick reads may both see the same
+    /// miscount: the B650E-I's SYSFAN started at 1004 RPM with 1433 next (7700X, 2026-12-23).
+    #[test]
+    fn one_measurement_read_twice_is_not_two() {
+        let t0 = Instant::now();
+        let show = |v: &[(u64, u32)]| {
+            let mut t = FanTrack::default();
+            v.iter().map(|(ms, r)| t.next(*r, t0 + Duration::from_millis(*ms))).collect::<Vec<_>>()
+        };
+        // right after the chip was opened the sampler reads again a second later, or sooner
+        assert_eq!(show(&[(0, 1004), (1000, 1004), (2000, 1433), (4000, 1422)]), [None, None, None, Some(1422)]);
+        assert_eq!(show(&[(0, 1004), (400, 1004), (1400, 1433), (3400, 1422)]), [None, None, None, Some(1422)]);
+        // the same while a speed is shown, and quick reads don't add up to the third one
+        assert_eq!(show(&[(0, 1400), (2000, 1410), (4000, 2772), (4300, 2772), (4600, 2772), (6000, 1390)])[1..], [Some(1410), Some(1410), Some(1410), Some(1410), Some(1390)]);
+        // a steady fan still shows with the first read of a new measurement
+        assert_eq!(show(&[(0, 1430), (1000, 1430), (2000, 1430)]), [None, None, Some(1430)]);
     }
 
     /// SYSFAN and CPUFAN over 50 s: every change of the chip's speed register beside the duty the
