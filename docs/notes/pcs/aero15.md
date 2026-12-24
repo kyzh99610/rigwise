@@ -32,3 +32,12 @@ One of the PCs RigWise was checked on. Moved here from CLAUDE.md; how the module
 - Under the all-core load (72–74 W against PL1 70 W, whose time window is 64 s: 0x610 [23:17] = 0x10) neither showed a limit.
 - Battery (`battery.rs`, read at medium integrity too): the EC reports full-charge capacity = design capacity = 99013 mWh and cycle count 0 in every daily entry of powercfg's battery report since 2025-09, so full == design with 0 cycles is shown as "a new battery or firmware that doesn't report wear" (`Battery.no_wear_data`), never as 100 %.
 - Real wear values are still unchecked: that needs a laptop whose firmware reports them.
+- Branch feat/first-batch (69d8238) against 0.8.28 (2026-12-23, both as elevated debug builds with their windows hidden): the first scans gave the same software, drivers, Windows Update, disks, startup items, registry, hardware page and tips, 3234 values in all;
+  the only other difference besides readings that change by themselves was one old driver package, oem69, which isn't old (`care.md`).
+- Its sampler cost and what happens with the window minimized, in the tray or on another virtual desktop are in `monitor.md`.
+- Whether background samples let the RTX 3080 sleep can't be seen on this PC as it is used: it stayed in D0 for 45 of 45 s before the test and 25 of 25 s during it, with Chrome, NVIDIA Overlay, GIGABYTE Control Center and PresentMon holding it.
+  A background sample does hold no NVML reading of it, only Windows' own GPU engine counters.
+- Battery (2026-12-23): on mains at 100 % the monitor shows 100 %, 0 W and 16.84 V, and the curves follow; discharging wasn't checked.
+- Fans (2026-12-23): the hidden app showed 2675–2681 / 2175–2182 RPM while `live_gbt_fans` read 2678–2685 / 2180–2182 at fan duty 57 of 229.
+- An elevated program started from Git Bash has the backup privilege switched on and may read every folder: the disk space page then counts 0 folders without access instead of 23, with 0.8.28 and the branch alike.
+  Start such comparisons from PowerShell.

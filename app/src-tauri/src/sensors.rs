@@ -285,7 +285,8 @@ struct Ctl {
     running: bool,
     /// the monitor page is open, whether or not its window can be seen
     want: bool,
-    /// the main window is on screen: not hidden to the tray, not minimized (`run` looks once a second)
+    /// the main window is on screen: not hidden to the tray, not minimized, not on another virtual
+    /// desktop (`run` looks once a second)
     shown: bool,
     /// other windows cover all of it: a full-screen game on the same screen
     covered: bool,
@@ -2313,14 +2314,18 @@ impl MainWindow {
     }
 }
 
-/// Whether a window is on screen (not hidden to the tray, not minimized), and whether other windows
-/// cover all of it: none of 25 points spread over it is its own.
+/// Whether a window is on screen (not hidden to the tray, not minimized, not on another virtual
+/// desktop, where Windows keeps it visible but cloaked), and whether other windows cover all of it:
+/// none of 25 points spread over it is its own.
 fn window_state(h: isize) -> (bool, bool) {
     use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
     use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetWindowRect, IsIconic, IsWindowVisible, WindowFromPoint};
     let h = HWND(h as _);
     unsafe {
-        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4); // stays 0 if it fails
+        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || cloaked != 0 {
             return (false, false);
         }
         let mut r = RECT::default();
@@ -2404,8 +2409,8 @@ fn run(app: AppHandle) {
             }
         });
         publish(&mut shared, &snap);
-        // a window closed to the tray or minimized needn't redraw every second: it asks for the
-        // history when it comes back
+        // a window closed to the tray, minimized or on another virtual desktop needn't redraw every
+        // second: it asks for the history when it comes back
         if shown {
             let _ = app.emit_to("main", "sensors", &snap);
         }
@@ -2662,8 +2667,8 @@ mod tests {
         assert_eq!(n("Timer 0"), None);
     }
 
-    /// Who gets what: a window that is minimized, in the tray or behind a game costs no clock
-    /// measurement and no process list; a recording and a stress test go on whatever it does.
+    /// Who gets what: a window that is minimized, in the tray, on another virtual desktop or behind a
+    /// game costs no clock measurement, and all but the last no process list; a recording and a stress test go on whatever it does.
     #[test]
     fn who_is_measured_for() {
         use super::Ctl;

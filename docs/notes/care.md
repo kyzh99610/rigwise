@@ -16,11 +16,18 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - The list of the driver store comes from SetupAPI (`drvstore::packages`, each package's INF read in place): about 0.2–1 s, no admin needed.
   Until 2026-12-23 it was a PowerShell / DISM script of 8 to 10 s at every elevated start and rescan.
 - In use = the INF of every device Windows knows, also of one that isn't plugged in (DEVPKEY_Device_DriverInfPath), plus its extension packages (DEVPKEY_Device_ExtendedConfigurationIds).
-- Per original INF name, provider and class the newest version and the version before it stay, so that Device Manager's “Roll Back Driver” keeps working.
-  The same version number with an earlier date counts as a version of its own: Razer's drivers are all 10.0.15063.0, and on the 7950X3D (2026-12-23) the packages of 2023-01-11 and 2023-05-09 hold different RzDev_02a5.sys files.
+- Per original INF name, provider and class, and per hardware ID, the newest version and the version before it stay, so that Device Manager's “Roll Back Driver” keeps working.
   Display drivers keep only the newest: each takes 1 to 3 GB, and the maker's installer brings all of it back.
   Not covered: AMD names the INF of each graphics release differently (u0205989.inf, u0206089.inf, u0206915.inf), so its old packages never count as replaced (2 unused ones, 2.3 GB, on the 7950X3D).
-- A package without a version number, or dated later than the newest version, is left alone.
+- The hardware IDs decide what replaces what: makers split one driver by device into packages with the same name, version and date.
+  On the AERO 15 (2026-12-23) Intel's Bluetooth 24.90.0.3 is oem66 (ibtusb.inf, only USB\VID_8087&PID_0032, the AX210 in use) and oem69 (ibtusb.inf, PID_0033 and PID_0043, another ibtusb.sys); by the name alone oem69 was listed as an old version.
+  So a package goes only when for every ID it lists two newer versions are there, or a copy of the newest one; IDs are compared as written, an ID with REV or MI is another one.
+  A package whose IDs can't be read, or that has none, is left alone (`Inf::hardware`, SetupAPI, only for packages that share their name with another).
+- Versions go by their number, then by their date; only the same number and date is a copy.
+  AMD's amdappcompat.inf 1.0.0.3 is on the 7700X from 2025-09-09 (in use) and from 2024-12-26: the older one is what the device can roll back to (2026-12-23).
+  Razer's drivers are all 10.0.15063.0, and on the 7950X3D (2026-12-23) the packages of 2023-01-11 and 2023-05-09 hold different RzDev_02a5.sys files.
+- A package without a version number or a date, or dated later than the newest version, is left alone.
+- An INF whose package is only for another processor type has no place in the store for SetupAPI (error 0x490) and isn't listed: Microsoft's own ntprint.inf for x86, oem118 on the AERO 15.
 - Deleting is `pnputil /delete-driver` without /force, elevated only, never ticked by default.
 - Checked on the 13900KS (2026-12-23): all 191 packages have the same name, provider, class, version and date as in the old script's list, and 14 more count as in use (extension packages).
   Of the 43 packages cleaned there on 2026-12-18, 20 would stay now, among them the 8 that devices had registered for a rollback.

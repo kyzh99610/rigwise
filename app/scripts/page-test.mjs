@@ -185,6 +185,21 @@ const CASES = {
     if (!(await ticked("wu", "two"))) out.push("winupdate: a rescan unticked a row the user left ticked");
   },
 
+  /** The live monitor after a time without samples (minimized, in the tray, on another virtual desktop):
+   *  its curves are filled from the backend's history, also when the window gets no focus event */
+  async back(out) {
+    await open(FULL);
+    await go("monitor");
+    // a sample `ms` after the last one, and how often the page asked for the history then
+    const asked = (ms) => js(`(async () => { const now = Date.now; const n = () => __calls.filter((c) => c === "sensors_history").length; const was = n();
+      Date.now = () => now.call(Date) + ${ms}; __fire("sensors", __answers.sensors_latest);
+      await new Promise((r) => setTimeout(r, 60)); return n() - was; })()`);
+    await asked(1000);
+    if (await asked(1000)) out.push("monitor: a sample every second makes the page ask for the history each time");
+    if (!(await asked(20000))) out.push("monitor: after 20 s without a sample the curves aren't filled from the history");
+    if (await asked(1000)) out.push("monitor: the page goes on asking for the history after it is back");
+  },
+
   /** Chinese, Japanese and Korean input: a word typed into any search box arrives whole, also when
    *  the page is redrawn while it is being put together */
   async ime(out) {
