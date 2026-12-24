@@ -953,7 +953,10 @@ mod tests {
         // the cause: an empty folder that a running process works in can't be deleted
         let held = root.join("held");
         std::fs::create_dir(&held).unwrap();
-        let mut c = std::process::Command::new(&exe).args(["/d", "/k"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).current_dir(&held).spawn().unwrap();
+        // (cmd itself waits for input: a program it started would keep the folder after the kill; a copy
+        // of cmd without its language file says "Not enough memory resources", which means nothing)
+        let none = std::process::Stdio::null;
+        let mut c = std::process::Command::new(&exe).args(["/d", "/q", "/k"]).stdin(std::process::Stdio::piped()).stdout(none()).stderr(none()).current_dir(&held).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(300));
         let deleted = std::fs::remove_dir(&held).is_ok();
         let _ = c.kill();
@@ -968,7 +971,7 @@ mod tests {
         assert!(cwd.trim().eq_ignore_ascii_case(&sys32.display().to_string()), "{cwd}");
         std::fs::remove_file(&exe).unwrap();
         assert!(std::fs::remove_dir(&app).is_ok(), "its own folder is free once it has ended");
-        let _ = std::fs::remove_dir_all(&root);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// A script in a folder like "Program Files (x86)", whose name cmd would take apart without its

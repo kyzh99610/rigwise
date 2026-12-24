@@ -1,0 +1,481 @@
+// Tests the window's page without the app: the page runs in a headless Edge (or Chrome) against a
+// stand-in backend whose answers page-data.mjs makes from the page's own types. No real PC's data is
+// in here, nothing on this PC is read or changed, and no window opens.
+//
+//   npm run page-test                 everything except the layout check (about 40 s)
+//   npm run page-test -- ticks ime    only these cases
+//   npm run page-test -- --layout     every page in every language at two window sizes, too
+//   npm run page-test -- layout --layout=de,fr    only the layout check, only in these languages
+//
+// Exit code 1 when a case fails. A new check: a function in CASES that pushes its problems to `out`.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+import { removeWork, sleep, startBrowser } from "./browser.mjs";
+import { Answers } from "./page-data.mjs";
+
+const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const PAGES = ["home", "apps", "drivers", "winupdate", "hardware", "disks", "monitor", "bench", "safety", "junk", "space", "uninstall", "startup", "registry", "repair", "settings"];
+const LANGS = ["zh-CN", ...fs.readdirSync(path.join(APP, "src/locales")).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5))];
+
+// ------------------------------------------------------------------ browser and server
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "rigwise-page-test-"));
+const vite = await createServer({ root: APP, configFile: false, clearScreen: false, logLevel: "error", cacheDir: path.join(work, "vite"), server: { host: "127.0.0.1", port: 14200, hmr: false, watch: null } });
+await vite.listen();
+const url = vite.resolvedUrls.local[0];
+let ended = false, browser;
+async function end(code) {
+  if (ended) return;
+  ended = true;
+  await browser?.close();
+  await Promise.race([vite.close().catch(() => {}), sleep(2000)]);
+  await removeWork(work);
+  process.exit(code);
+}
+const LIMIT = setTimeout(() => { console.log("page test: timed out"); void end(1); }, 10 * 60_000);
+process.on("unhandledRejection", (e) => { console.log("page test:", e); void end(1); });
+browser = await startBrowser(work);
+const { cdp, js } = browser;
+await cdp("Page.enable");
+await cdp("Runtime.enable");
+
+// ------------------------------------------------------------------ the stand-in backend
+/** Answers for a PC where everything is fine: nothing to do, one healthy drive. */
+const make = new Answers(APP);
+const MARK = "<x-raw></x-raw>&amp;";
+const FULL = make.all(true, MARK);
+const EMPTY = make.all(false);
+const DISK = { ...structuredClone(FULL.scan_disks.disks[0]), model: "Sample SSD", health: "good", problems: [], notes: [], link_note: "" };
+const FINE = { ...EMPTY, scan_disks: { ...EMPTY.scan_disks, disks: [DISK] }, is_admin: true, get_system_info: { ...EMPTY.get_system_info, computer: "SAMPLE-PC", winget: "v1.0", is_admin: true } };
+/** Armoury Crate as it is on a PC without a fault: one service, one part, both current. */
+const ARMOURY = {
+  installed: true, version: "6.7.8.0", checked: "2026-01-01 00:00", days: 14, services: [{ name: "SampleService", what: "Sample", state: "running" }],
+  parts: [{ name: "Sample part", entries: [], installed: "1.0", offered: "", update: false, unlisted: false }], failed: [], lost: [], crashes: [], service_errors: [], refused: null, unread: [],
+};
+
+const SHIM = (answers, lang, fail) => `
+  window.__errors = [];
+  addEventListener("error", (e) => __errors.push(String(e.error?.stack ?? e.message).slice(0, 300)));
+  addEventListener("unhandledrejection", (e) => __errors.push("rejected: " + String(e.reason?.stack ?? e.reason).slice(0, 300)));
+  try { localStorage.clear(); } catch {}
+  window.__answers = ${JSON.stringify(answers)};
+  window.__fail = new Set(${JSON.stringify(fail)});
+  window.__calls = []; window.__args = []; window.__cb = {}; window.__ev = {}; window.__slow = {};
+  let n = 0;
+  window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
+    transformCallback: (f) => { __cb[++n] = f; return n; }, unregisterCallback() {}, convertFileSrc: (x) => x,
+    invoke: async (c, a) => {
+      if (c === "plugin:event|listen") { __ev[a.event] = a.handler; return 1; }
+      if (c === "plugin:app|version") return "9.9.9";
+      if (c === "plugin:window|theme") return "light";
+      if (c.startsWith("plugin:")) return null;
+      __calls.push(c);
+      __args.push([c, a]);
+      if (c === "get_language_info") return { setting: ${JSON.stringify(lang)}, current: ${JSON.stringify(lang)}, system: ${JSON.stringify(lang)}, languages: [[${JSON.stringify(lang)}, "Sample"]] };
+      if (c === "get_translations") return ${lang === "zh-CN" ? "{}" : fs.readFileSync(path.join(APP, "src/locales", `${lang}.json`), "utf8")};
+      if (__slow[c]) await new Promise((r) => setTimeout(r, __slow[c]));
+      if (__fail.has(c) || __fail.has("*")) throw "stand-in: " + c + " failed";
+      if (!(c in __answers)) { __errors.push("no answer for the command " + c); throw "stand-in: no answer for " + c; }
+      return structuredClone(__answers[c]);
+    },
+  };
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  window.__fire = (e, p) => __cb[__ev[e]]({ event: e, id: 1, payload: p });
+  window.__until = async (f, ms = 5000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (f()) return true; await new Promise((r) => setTimeout(r, 25)); } return false; };
+`;
+let shim = "";
+/** Opens the page anew with these answers and waits until its first scans are done. */
+async function open(answers, { lang = "zh-CN", fail = [] } = {}) {
+  if (shim) await cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier: shim });
+  shim = (await cdp("Page.addScriptToEvaluateOnNewDocument", { source: SHIM(answers, lang, fail) })).identifier;
+  await cdp("Page.navigate", { url });
+  for (let i = 0; i < 200; i++) {
+    await sleep(50);
+    if (await js(`!!document.querySelector("#nav [data-page=settings]") && window.__calls?.includes("scan_drivers") && !document.querySelector("#main .spin")`).catch(() => false)) return;
+  }
+  throw new Error(`the page didn't finish starting: ${await js(`JSON.stringify([window.__errors, document.querySelector("#main .spin")?.closest("div")?.innerText.slice(0, 200)])`).catch(String)}`);
+}
+/** Clicks a page in the sidebar (every page is listed there by default). */
+const go = (p) => js(`(async () => { document.querySelector('#nav [data-page="${p}"]').click(); await new Promise((r) => setTimeout(r, 60)); await __until(() => !document.querySelector("#main .loading"), 500); })()`);
+/** The page's own rescan button of `page`, and the wait until the answer of `command` is on it. */
+const rescan = (command, act) => js(`(async () => { const n = __calls.filter((c) => c === "${command}").length; document.querySelector('#main [data-act="${act}"]').click();
+  await __until(() => __calls.filter((c) => c === "${command}").length > n && !document.querySelector("#main .spin")); await new Promise((r) => setTimeout(r, 50)); })()`);
+const ticked = (sel, id) => js(`document.querySelector('#main input[data-sel="${sel}"][data-id="${id}"]')?.checked`);
+const tick = (sel, id) => js(`document.querySelector('#main input[data-sel="${sel}"][data-id="${id}"]').click()`);
+/** Changes the stand-in's answers: `f` gets the answers object. */
+const change = (f) => js(`(${f})(__answers)`);
+
+// ------------------------------------------------------------------ checks used by several cases
+/** What must never be on a page: placeholders that weren't filled in, values that don't exist, text
+ *  put into the HTML unescaped, and errors. */
+const LOOK = `(() => {
+  const out = __errors.splice(0);
+  if (document.querySelector("x-raw")) out.push("unescaped text in the HTML: " + document.querySelector("x-raw").parentElement.outerHTML.slice(0, 160));
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (w.nextNode()) {
+    const s = w.currentNode.nodeValue, tag = w.currentNode.parentElement?.tagName;
+    if (tag === "SCRIPT" || tag === "STYLE") continue;
+    const bad = s.match(/\\{[a-z_]+(\\|[^}]*)?\\}|\\bundefined\\b|\\bNaN\\b|\\[object Object\\]|\\bnull\\b/);
+    if (bad) out.push(bad[0] + " in: " + (s.trim() === bad[0] ? w.currentNode.parentElement.parentElement.outerHTML : s.trim()).slice(0, 200));
+  }
+  return out;
+})()`;
+async function everyPage(what) {
+  const out = [];
+  for (const p of PAGES) {
+    await go(p);
+    if (p === "monitor") await js(`__answers.sensors_latest && __fire("sensors", __answers.sensors_latest)`);
+    for (const x of await js(LOOK)) out.push(`${what}, ${p}: ${x}`);
+    if (!(await js(`document.querySelector("#main").innerText.trim().length > 20`))) out.push(`${what}, ${p}: the page is empty`);
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ the cases
+const CASES = {
+  /** every page draws with full lists, with empty ones, and when every command fails */
+  async draw(out) {
+    for (const lang of ["zh-CN", "en"]) {
+      await open(FULL, { lang });
+      out.push(...(await everyPage(`full lists (${lang})`)));
+    }
+    await open(EMPTY);
+    out.push(...(await everyPage("empty lists")));
+    await open(EMPTY, { fail: ["*"] });
+    out.push(...(await everyPage("every command fails")));
+  },
+
+  /** a rescan keeps what the user ticked and unticked; only rows that are new start at their default */
+  async ticks(out) {
+    const upd = (id) => ({ ...structuredClone(FULL.scan_apps.updates[0]), id, name: id, ignored: false });
+    const wu = (id) => ({ ...structuredClone(FULL.scan_drivers.system_updates[0]), id, title: id, optional: false, big: false });
+    const drv = (id) => ({ ...structuredClone(FULL.scan_drivers.wu_drivers[0]), id, title: id, class: "Net", older: null, absent: false, instead: "" });
+    const nv = { ...structuredClone(FULL.scan_drivers.gpus[0]), vendor: "nvidia", update_available: true };
+    const a = structuredClone(FINE);
+    a.scan_apps.updates = [upd("one"), upd("two")];
+    Object.assign(a.scan_drivers, { wu_drivers: [drv("one"), drv("two")], system_updates: [wu("one"), wu("two")], gpus: [nv] });
+    await open(a);
+    const check = async (page, sel, command, act, add) => {
+      await go(page);
+      if (!(await ticked(sel, "one")) || !(await ticked(sel, "two"))) out.push(`${page}: new rows are not ticked at first`);
+      await tick(sel, "one");
+      await change(add);
+      await rescan(command, act);
+      if (await ticked(sel, "one")) out.push(`${page}: a rescan ticked again what the user had unticked`);
+      if (!(await ticked(sel, "two"))) out.push(`${page}: a rescan unticked a row the user left ticked`);
+      if (!(await ticked(sel, "three"))) out.push(`${page}: a row that is new after the rescan is not ticked`);
+    };
+    await check("apps", "apps", "scan_apps", "scan-apps", `(a) => a.scan_apps.updates.push({ ...a.scan_apps.updates[0], id: "three", name: "three" })`);
+    await go("drivers");
+    const nvidia = () => js(`document.querySelector('#main input[data-sel="nvidia"]')?.checked`);
+    if (!(await nvidia())) out.push("drivers: NVIDIA's update is not ticked at first");
+    await js(`document.querySelector('#main input[data-sel="nvidia"]').click()`);
+    await check("drivers", "drivers", "scan_drivers", "scan-drivers", `(a) => { a.scan_drivers.wu_drivers.push({ ...a.scan_drivers.wu_drivers[0], id: "three", title: "three" }); a.scan_drivers.system_updates.push({ ...a.scan_drivers.system_updates[0], id: "three", title: "three" }); }`);
+    if (await nvidia()) out.push("drivers: a rescan ticked NVIDIA's update again");
+    // a newer driver came from elsewhere: Windows Update's is a step back now, the user may still pick it
+    await change(`(a) => { a.scan_drivers.wu_drivers[1].older = true; }`);
+    await rescan("scan_drivers", "scan-drivers");
+    if (await ticked("drivers", "two")) out.push("drivers: a driver older than the one running now is still ticked");
+    await tick("drivers", "two");
+    await rescan("scan_drivers", "scan-drivers");
+    if (!(await ticked("drivers", "two"))) out.push("drivers: a rescan unticked an older driver the user picked");
+    await go("winupdate");
+    if (!(await ticked("wu", "three"))) out.push("winupdate: a row that is new after the rescan is not ticked");
+    await tick("wu", "one");
+    await go("drivers");
+    await rescan("scan_drivers", "scan-drivers");
+    await go("winupdate");
+    if (await ticked("wu", "one")) out.push("winupdate: a rescan ticked again what the user had unticked");
+    if (!(await ticked("wu", "two"))) out.push("winupdate: a rescan unticked a row the user left ticked");
+
+    // a lookup that fails in between lists nothing: the next good one still knows what was unticked
+    const b = structuredClone(FINE);
+    const cat = (id) => ({ ...structuredClone(FULL.scan_catalog_drivers.drivers[0]), guid: id, kind: "newer" });
+    b.scan_apps.updates = [upd("one"), upd("two")];
+    Object.assign(b.scan_drivers, { wu_drivers: [drv("one"), drv("two")], system_updates: [wu("one"), wu("two")], gpus: [nv] });
+    b.scan_catalog_drivers.drivers = [cat("one"), cat("two")];
+    await open(b);
+    const lists = [["apps", "apps"], ["drivers", "drivers"], ["drivers", "catalog"], ["winupdate", "wu"]];
+    for (const [page, sel] of lists) {
+      await go(page);
+      await tick(sel, "one");
+    }
+    await go("drivers");
+    await js(`document.querySelector('#main input[data-sel="nvidia"]').click()`);
+    await change(`(a) => { window.__good = structuredClone(a); a.scan_apps.updates = []; a.scan_apps.winget_error = "x"; a.scan_catalog_drivers.drivers = []; a.scan_catalog_drivers.error = "x";
+      Object.assign(a.scan_drivers, { wu_drivers: [], system_updates: [], wu_error: "x" }); Object.assign(a.scan_drivers.gpus[0], { update_available: false, lookup_failed: true }); }`);
+    const both = async () => {
+      await go("drivers");
+      await rescan("scan_catalog_drivers", "scan-drivers");
+      await go("apps");
+      await rescan("scan_apps", "scan-apps");
+    };
+    await both();
+    if ((await ticked("apps", "two")) !== undefined) out.push("ticks: the failed lookup still lists software");
+    await change(`(a) => Object.assign(a, structuredClone(__good))`);
+    await both();
+    for (const [page, sel] of lists) {
+      await go(page);
+      if (await ticked(sel, "one")) out.push(`${page} (${sel}): after a failed lookup the next one ticked again what the user had unticked`);
+      if (!(await ticked(sel, "two"))) out.push(`${page} (${sel}): after a failed lookup a row the user left ticked isn't`);
+    }
+    await go("drivers");
+    if (await nvidia()) out.push("drivers: after a failed lookup NVIDIA's update is ticked again");
+    // once the answer says that there is nothing newer, the next version starts ticked
+    await change(`(a) => { Object.assign(a.scan_drivers.gpus[0], { update_available: false, lookup_failed: false }); a.scan_drivers.wu_drivers.shift(); }`);
+    await rescan("scan_drivers", "scan-drivers");
+    await change(`(a) => Object.assign(a, structuredClone(__good))`);
+    await rescan("scan_drivers", "scan-drivers");
+    if (!(await nvidia())) out.push("drivers: a new NVIDIA driver after an up-to-date card is not ticked");
+    if (!(await ticked("drivers", "one"))) out.push("drivers: a driver that was gone and is offered again is not at its default");
+
+    // the startup page: a switch not applied yet waits while the scheduled tasks can't be read
+    const c = structuredClone(FINE);
+    c.scan_startup.items = [{ ...structuredClone(FULL.scan_startup.items[0]), id: "one", name: "one", enabled: true, hint: null }];
+    await open(c);
+    await go("startup");
+    const on = () => js(`document.querySelector('#main input[data-startup="one"]')?.checked`);
+    await js(`document.querySelector('#main input[data-startup="one"]').click()`);
+    if ((await on()) !== false) out.push("startup: the switch didn't move");
+    await change(`(a) => { window.__good = structuredClone(a); a.scan_startup = { items: [], unread: ["SOURCE"] }; }`);
+    await rescan("scan_startup", "scan-startup");
+    await change(`(a) => Object.assign(a, structuredClone(__good))`);
+    await rescan("scan_startup", "scan-startup");
+    if ((await on()) !== false) out.push("startup: a scan that couldn't read the tasks dropped the user's switch");
+  },
+
+  /** The live monitor after a time without samples (minimized, in the tray, on another virtual desktop):
+   *  its curves are filled from the backend's history, also when the window gets no focus event */
+  async back(out) {
+    await open(FULL);
+    await go("monitor");
+    // a sample `ms` after the last one, and how often the page asked for the history then
+    const asked = (ms) => js(`(async () => { const now = Date.now; const n = () => __calls.filter((c) => c === "sensors_history").length; const was = n();
+      Date.now = () => now.call(Date) + ${ms}; __fire("sensors", __answers.sensors_latest);
+      await new Promise((r) => setTimeout(r, 60)); return n() - was; })()`);
+    await asked(1000);
+    if (await asked(1000)) out.push("monitor: a sample every second makes the page ask for the history each time");
+    if (!(await asked(20000))) out.push("monitor: after 20 s without a sample the curves aren't filled from the history");
+    if (await asked(1000)) out.push("monitor: the page goes on asking for the history after it is back");
+  },
+
+  /** Chinese, Japanese and Korean input: a word typed into any search box arrives whole, also when
+   *  the page is redrawn while it is being put together */
+  async ime(out) {
+    await open(FULL);
+    for (const [page, box] of [["uninstall", "flt"], ["startup", "stflt"], ["monitor", "pflt"], ["winupdate", "code-q"]]) {
+      await go(page);
+      if (page === "monitor") await js(`(async () => { document.querySelector('#main [data-act="mon-tab"][data-id="procs"]').click(); await new Promise((r) => setTimeout(r, 60)); })()`);
+      if (!(await js(`(() => { const b = document.getElementById("${box}"); b?.focus(); return !!b; })()`))) { out.push(`${page}: no search box #${box}`); continue; }
+      for (const s of ["n", "ni", "ni'h", "ni'hao"]) {
+        await cdp("Input.imeSetComposition", { text: s, selectionStart: s.length, selectionEnd: s.length });
+        // a scan that reports its progress meanwhile redraws the page
+        await js(`(async () => { __fire("progress", { task: "disks", item: "", stage: "search", message: "Sample", percent: null }); await new Promise((r) => setTimeout(r, 60)); })()`);
+      }
+      await cdp("Input.insertText", { text: "你好" });
+      await sleep(80);
+      const v = await js(`document.getElementById("${box}")?.value`);
+      if (v !== "你好") out.push(`${page}: typed 你好, the box holds ${JSON.stringify(v)}`);
+      if (!(await js(`document.activeElement?.id === "${box}"`))) out.push(`${page}: the box lost the focus`);
+    }
+    // the WebView's own F5 and Ctrl+R load the page anew, also while a word is put together
+    for (const keys of [{ key: "F5" }, { key: "r", ctrlKey: true }])
+      if (!(await js(`(() => { const e = new KeyboardEvent("keydown", { ...${JSON.stringify(keys)}, isComposing: true, bubbles: true, cancelable: true }); document.body.dispatchEvent(e); return e.defaultPrevented; })()`)))
+        out.push(`${keys.key} while a word is put together loads the page anew`);
+  },
+
+  /** a button pressed while the page is redrawn still gets its click */
+  async click(out) {
+    await open(FINE);
+    await go("junk");
+    const at = JSON.parse(await js(`(() => { const r = document.querySelector('#main [data-act="scan-junk"]').getBoundingClientRect(); return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 }); })()`));
+    const n = () => js(`__calls.filter((c) => c === "scan_junk").length`);
+    const before = await n();
+    await cdp("Input.dispatchMouseEvent", { type: "mousePressed", ...at, button: "left", clickCount: 1 });
+    await js(`(async () => { for (let i = 0; i < 3; i++) { __fire("progress", { task: "disks", item: "", stage: "search", message: "Sample", percent: null }); await new Promise((r) => setTimeout(r, 40)); } })()`);
+    await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", ...at, button: "left", clickCount: 1 });
+    await sleep(200);
+    if ((await n()) !== before + 1) out.push("the click on 重新扫描 was lost");
+  },
+
+  /** the overview says that everything is fine only when every source answered */
+  async fine(out) {
+    const summary = () => js(`document.querySelector("#main .summary")?.innerText ?? ""`);
+    const GOOD = "一切正常";
+    await open(FINE);
+    if (!(await summary()).includes(GOOD)) out.push(`everything is fine, but the overview says: ${await summary()}`);
+    const cmds = ["get_system_info", "scan_apps", "scan_drivers", "scan_catalog_drivers", "scan_disks", "wu_history", "scan_junk", "scan_registry", "scan_startup", "hw_info", "crash_files", "safety_status"];
+    for (const c of cmds) {
+      await open(FINE, { fail: [c] });
+      if ((await summary()).includes(GOOD)) out.push(`${c} failed, but the overview says that everything is fine`);
+    }
+    const FIELDS = {
+      "winget gave an error": (a) => { a.scan_apps.winget_error = "x"; },
+      "winget answered from an old copy of its catalog": (a) => { a.scan_apps.offline = true; },
+      "it couldn't be told whether an antivirus is on": (a) => { a.safety_status.verdict = "unknown"; },
+      "Defender's list of open threats couldn't be read": (a) => { Object.assign(a.safety_status, { verdict: "protected", admin: true, open_threats: null }); },
+      "Windows Update gave an error": (a) => { a.scan_drivers.wu_error = "x"; },
+      "Windows Update searched only partly": (a) => { a.scan_drivers.wu_partial = true; },
+      "NVIDIA's lookup failed": (a) => { a.scan_drivers.incomplete = ["NVIDIA"]; },
+      "the catalog refused requests": (a) => { Object.assign(a.scan_catalog_drivers, { throttled: true, failed: 3 }); },
+      "no drive was listed": (a) => { a.scan_disks.disks = []; },
+      "a drive's health is unknown": (a) => { a.scan_disks.disks[0].health = "unknown"; },
+      "the update history couldn't be read": (a) => { a.wu_history.error = "x"; },
+      "Windows gave no device list": (a) => { a.scan_drivers.devices_unread = true; },
+      "the restart records couldn't be read": (a) => { a.hw_info.os.unread = ["x"]; },
+      "the hardware error records couldn't be read": (a) => { a.hw_info.os.hw_errors = { ...a.hw_info.os.hw_errors, error: "x" }; },
+      "the scheduled tasks couldn't be read": (a) => { a.scan_startup.unread = ["x"]; },
+      "the check after an unexpected shutdown couldn't run": (a) => { a.crash_files.error = "x"; },
+    };
+    for (const [what, set] of Object.entries(FIELDS)) {
+      const a = structuredClone(FINE);
+      set(a);
+      await open(a);
+      if ((await summary()).includes(GOOD)) out.push(`${what}, but the overview says that everything is fine`);
+    }
+    // the cards of the hardware check and the startup page say it too, not only the sentence above them
+    const card = (page) => js(`document.querySelector('#main .card[data-page="${page}"]').className + " " + document.querySelector('#main .card[data-page="${page}"] .lbl').innerText`);
+    for (const [page, set] of [["hardware", (a) => { a.hw_info.os.unread = ["SOURCE"]; }], ["startup", (a) => { a.scan_startup.unread = ["SOURCE"]; }]]) {
+      const a = structuredClone(FINE);
+      if (!/good/.test(await (await open(a), card(page)))) out.push(`${page}: everything is fine, but its card isn't green: ${await card(page)}`);
+      set(a);
+      await open(a);
+      if (!/attn.*SOURCE/.test(await card(page))) out.push(`${page}: a source couldn't be read, but its card says: ${await card(page)}`);
+    }
+    // the hardware page itself: "nothing to fix" only when every record was read
+    for (const missing of [[], ["SOURCE"]]) {
+      const a = structuredClone(FINE);
+      a.hw_info.os.unread = missing;
+      await open(a);
+      await go("hardware");
+      const text = await js(`document.querySelector("#main").innerText`);
+      if (text.includes("没有发现需要处理的问题") === missing.length > 0) out.push(`hardware: ${missing.length ? "a record wasn't read, but the page says that nothing needs fixing" : "everything was read, but the page doesn't say that nothing needs fixing"}`);
+      if (missing.length && !text.includes("SOURCE这次没查成")) out.push("hardware: the page doesn't name the record that wasn't read");
+    }
+    // without the list of drives nobody knows whether the PC has one of the listed SSDs
+    {
+      const a = structuredClone(FINE);
+      const known = (id, state, device) => ({ ...structuredClone(FULL.hw_info.known[0]), id, state, device, title: id, detail: device ? "" : "NO LIST" });
+      a.hw_info.known = [known("one", "ok", "Sample board"), known("two", "unknown", ""), known("three", "unknown", ""), known("four", "none", "")];
+      await open(a);
+      await go("hardware");
+      const text = await js(`document.querySelector("#main").innerText`);
+      if (!text.includes("有其中 1 条涉及的硬件")) out.push("hardware: entries that couldn't be checked count as this PC's hardware");
+      if (!text.includes("另有 2 条这次没查成：NO LIST")) out.push("hardware: entries that couldn't be checked aren't named");
+    }
+    // the PC's summary failed: the administrator's copy still knows what it is
+    {
+      const a = structuredClone(FINE);
+      a.scan_drivers.wu_drivers = [{ ...structuredClone(FULL.scan_drivers.wu_drivers[0]), id: "one", title: "one", class: "Net", older: null, absent: false, instead: "" }];
+      await open(a, { fail: ["get_system_info"] });
+      await go("drivers");
+      await js(`(async () => { document.querySelector('#main [data-act="install-drivers"]').click(); await new Promise((r) => setTimeout(r, 80)); })()`);
+      const asked = await js(`document.querySelector(".modal")?.innerText ?? ""`);
+      if (!asked || asked.includes("需要管理员权限")) out.push(`drivers: without the PC's summary the administrator's copy asks for administrator rights: ${asked.slice(0, 80)}`);
+    }
+    // the BIOS card: a maker's list that couldn't be read is named, and then nothing gets a green tick
+    for (const failed of [false, true]) {
+      const a = structuredClone(FINE);
+      a.scan_drivers.bios = { ...structuredClone(FULL.scan_drivers.bios), latest: "", latest_date: "", beta: "", update_available: false, current: false, lookup_failed: failed, note: failed ? "SOURCE" : "" };
+      a.scan_catalog_drivers.firmware = { ...structuredClone(FULL.scan_catalog_drivers.firmware), state: "current" };
+      await open(a);
+      await go("drivers");
+      const [ok, warn] = await js(`["ok", "warn"].map((c) => [...document.querySelectorAll("#main .note." + c)].map((x) => x.innerText).join(" "))`);
+      if (/微软更新目录里最新的 BIOS/.test(ok) === failed) out.push(`BIOS card, the maker's list ${failed ? "unread" : "read"}: the catalog's line is ${failed ? "" : "not "}green`);
+      if (/SOURCE/.test(warn) !== failed) out.push(`BIOS card, the maker's list ${failed ? "unread" : "read"}: ${failed ? "not said" : "a warning"}`);
+    }
+    // Armoury Crate: "every component is current" only when its lists were there and could be read
+    const AC = { ...structuredClone(EMPTY.armoury_status ?? {}), ...ARMOURY };
+    for (const [what, set, good] of [["all read", () => {}, true], ["a list unread", (x) => { x.unread = ["SOURCE"]; }, false], ["no list at all", (x) => { x.parts = []; }, false]]) {
+      const a = structuredClone(FINE);
+      a.armoury_status = structuredClone(AC);
+      set(a.armoury_status);
+      await open(a);
+      await go("drivers");
+      const text = await js(`document.querySelector("#main").innerText`);
+      if (text.includes("组件都是最新的") !== good) out.push(`Armoury Crate, ${what}: the card ${good ? "doesn't say" : "says"} that every component is current`);
+      if (what === "a list unread" && !text.includes("SOURCE")) out.push("Armoury Crate: the unread list isn't named");
+    }
+  },
+
+  /** an error nobody handled goes to the log, from an event handler as well as from a promise */
+  async errors(out) {
+    await open(FINE);
+    const said = async (f) => {
+      await js(`__calls.length = 0; __args.length = 0; ${f}; new Promise((r) => setTimeout(r, 100))`);
+      return js(`__args.filter((x) => x[0] === "page_error").map((x) => x[1].text)`);
+    };
+    const thrown = await said(`setTimeout(() => { throw new Error("SAMPLE one"); })`);
+    if (thrown.length !== 1 || !/^main window: .*SAMPLE one/.test(thrown[0])) out.push(`a thrown error was reported as ${JSON.stringify(thrown)}`);
+    const rejected = await said(`Promise.reject("SAMPLE two")`);
+    if (rejected.length !== 1 || !/SAMPLE two/.test(rejected[0])) out.push(`a rejected promise was reported as ${JSON.stringify(rejected)}`);
+    await js(`__errors.length = 0`);
+  },
+
+  /** no text cut off, no button wider than its box, no Chinese left over in the other languages */
+  async layout(out) {
+    const seen = new Map();
+    for (const lang of layoutIn) {
+      await open(make.all(true), { lang });
+      for (const [width, height] of [[1240, 820], [900, 600]]) {
+        await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+        for (const p of PAGES) {
+          await go(p);
+          for (const x of await js(LAYOUT)) {
+            const k = `${p}: ${x}`;
+            seen.set(k, [...(seen.get(k) ?? []), `${lang}@${width}`]);
+          }
+        }
+      }
+      await cdp("Emulation.clearDeviceMetricsOverride");
+    }
+    out.push(...[...seen].map(([k, where]) => `${k}  (${where.join(", ")})`));
+  },
+};
+
+const LAYOUT = `(() => {
+  const out = new Set(), lang = document.documentElement.lang;
+  const shown = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== "hidden"; };
+  const name = (e) => e.tagName.toLowerCase() + (typeof e.className === "string" && e.className.trim() ? "." + e.className.trim().split(/\\s+/).slice(0, 2).join(".") : "") + (e.dataset.act ? "[" + e.dataset.act + "]" : "");
+  for (const e of document.querySelectorAll("body *")) {
+    if (!shown(e) || !(e.innerText ?? "").trim()) continue;
+    const cs = getComputedStyle(e);
+    // cut off by its own box, with no tooltip that has the whole text
+    if (["hidden", "clip"].includes(cs.overflowX) && e.scrollWidth > e.clientWidth + 2 && e.children.length <= 4 && !e.closest("[title]")) out.add("cut off: " + name(e) + " +" + (e.scrollWidth - e.clientWidth) + " px");
+    if (e.matches("button, .btn, .tag, .badge")) {
+      if (e.scrollWidth > e.clientWidth + 2 && !e.closest("[title]")) out.add("wider than its box: " + name(e));
+      const p = e.parentElement.getBoundingClientRect(), r = e.getBoundingClientRect();
+      if (getComputedStyle(e.parentElement).overflowX === "visible" && (r.right > p.right + 2 || r.left < p.left - 2)) out.add("sticks out: " + name(e));
+    }
+  }
+  const m = document.querySelector("#main");
+  if (m.scrollWidth > m.clientWidth + 2) out.add("the page scrolls sideways by " + (m.scrollWidth - m.clientWidth) + " px");
+  if (!/^(zh|ja)/.test(lang)) {
+    const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (w.nextNode()) if (/[\\u4e00-\\u9fff]/.test(w.currentNode.nodeValue) && shown(w.currentNode.parentElement)) out.add("Chinese text: " + w.currentNode.nodeValue.trim().slice(0, 80));
+  }
+  return [...out];
+})()`;
+
+// ------------------------------------------------------------------ run
+const args = process.argv.slice(2);
+const names = args.filter((a) => a in CASES);
+const layoutArg = args.find((a) => /^--layout(=|$)/.test(a));
+const layoutIn = layoutArg?.includes("=") ? layoutArg.split("=")[1].split(",") : LANGS;
+const unknown = [...args.filter((a) => a !== layoutArg && !(a in CASES)), ...layoutIn.filter((l) => !LANGS.includes(l))];
+if (unknown.length) { console.log(`unknown case or language: ${unknown.join(", ")} (there are: ${[...Object.keys(CASES), ...LANGS].join(", ")})`); await end(1); }
+let failed = 0;
+for (const name of names.length ? names : Object.keys(CASES).filter((c) => c !== "layout" || layoutArg)) {
+  const t0 = Date.now();
+  const problems = [];
+  try { await CASES[name](problems); } catch (e) { problems.push(String(e.stack ?? e)); }
+  failed += problems.length;
+  console.log(`${problems.length ? "FAILED" : "ok    "} ${name} (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
+  for (const p of [...new Set(problems)].slice(0, 40)) console.log(`   ${p}`);
+  if (problems.length > 40) console.log(`   … and ${problems.length - 40} more`);
+}
+clearTimeout(LIMIT);
+await end(failed ? 1 : 0);

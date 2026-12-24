@@ -807,6 +807,17 @@ pub(crate) fn resume_threads(pid: u32) -> bool {
     resumed
 }
 
+/// Wait until a program ends, at most this long. With a fixed sleep of 150 ms instead, reg.exe
+/// (13-33 ms) and wevtutil (17-70 ms) took 150 ms each (13900KS, 2026-12-23).
+fn wait_exit(child: &std::process::Child, at_most: Duration) {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{HANDLE, WAIT_FAILED};
+    use windows::Win32::System::Threading::WaitForSingleObject;
+    if unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), at_most.as_millis() as u32) } == WAIT_FAILED {
+        std::thread::sleep(at_most);
+    }
+}
+
 pub fn run_cmd(mut cmd: Command, timeout: Duration) -> Result<CmdOut, String> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -829,7 +840,7 @@ pub fn run_cmd(mut cmd: Command, timeout: Duration) -> Result<CmdOut, String> {
                     timed_out = true;
                     break child.wait().ok();
                 }
-                std::thread::sleep(Duration::from_millis(150));
+                wait_exit(&child, Duration::from_millis(150));
             }
             Err(_) => break None,
         }
@@ -843,6 +854,18 @@ pub fn run_cmd(mut cmd: Command, timeout: Duration) -> Result<CmdOut, String> {
         stderr: decode(&err),
         timed_out,
     })
+}
+
+/// Events of a Windows log as XML, newest first, at most `max` of them; `query` as wevtutil takes it
+/// ("/q:*[System[…]]"). No event is an empty text; an error means that the log couldn't be read, which
+/// is logged and must not pass for "nothing happened".
+pub fn events(log_name: &str, query: &str, max: u32) -> Result<String, String> {
+    let r = run("wevtutil", &["qe", log_name, query, "/f:xml", "/rd:true", &format!("/c:{max}")], Duration::from_secs(20)).and_then(|o| match o {
+        o if o.timed_out => Err("timed out".into()),
+        o if !o.ok() => Err(format!("exit {:?}: {}", o.code, o.stderr.trim())),
+        o => Ok(o.stdout),
+    });
+    r.inspect_err(|e| log(&format!("event log {log_name}: {e}")))
 }
 
 /// Run a PowerShell script. Output is forced to UTF-8. Extra values are passed as
@@ -1504,7 +1527,7 @@ pub fn run_stream(mut cmd: Command, timeout: Duration, mut on_line: impl FnMut(&
                         timed_out = true;
                         break child.wait().ok();
                     }
-                    std::thread::sleep(Duration::from_millis(150));
+                    wait_exit(&child, Duration::from_millis(150));
                 }
                 Err(_) => break None,
             }
@@ -1844,6 +1867,34 @@ mod stream_tests {
         let o = run_stream(cmd, Duration::from_secs(60), |_| {}).unwrap();
         assert!(!o.timed_out);
         assert!(t.elapsed() < Duration::from_secs(6), "took {:?}", t.elapsed());
+    }
+
+    /// A log that can't be read is an error, one without such events an empty text (read-only).
+    #[test]
+    #[ignore]
+    fn live_events() {
+        assert!(events("RigWise-no-such-log", "/q:*", 1).is_err());
+        assert_eq!(events("System", "/q:*[System[Provider[@Name='RigWise-no-such-provider']]]", 5).unwrap().trim(), "");
+        assert!(events("System", "/q:*", 2).unwrap().matches("<Event ").count() == 2);
+    }
+
+    #[test]
+    fn a_time_limit_ends_the_program() {
+        let t = Instant::now();
+        let o = run("ping.exe", &["-n", "30", "127.0.0.1"], Duration::from_millis(700)).unwrap();
+        assert!(o.timed_out && !o.ok());
+        assert!(t.elapsed() < Duration::from_secs(6), "took {:?}", t.elapsed());
+        // and the end of a program isn't slept through: ten of them take well under 10 x 150 ms
+        // (the fastest of three rounds, for a busy PC)
+        let round = || {
+            let t = Instant::now();
+            for _ in 0..10 {
+                assert!(run("hostname.exe", &[], Duration::from_secs(30)).unwrap().ok());
+            }
+            t.elapsed()
+        };
+        let best = (0..3).map(|_| round()).min().unwrap();
+        assert!(best < Duration::from_millis(1300), "ten programs took {best:?}");
     }
 
     #[test]

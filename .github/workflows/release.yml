@@ -109,6 +109,17 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # crash-*.txt in a user's log folder names places in RigWise.exe by offset only; with this file
+      # an offset becomes a function name. Nice to have: a failed upload must not stop the release
+      - name: Keep the debug symbols
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: symbols
+          path: app/src-tauri/target/release/rigwise.pdb
+          if-no-files-found: warn
+          retention-days: 90
+
   # Signs the installer for RigWise's own updater (src-tauri/src/updater.rs). Only this job can read
   # the private key: it is a secret of the environment "release", which only v* tags may use (and
   # only the owner can create v* tags). It runs nothing from npm or crates.io: Python's standard

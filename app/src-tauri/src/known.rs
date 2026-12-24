@@ -74,6 +74,8 @@ pub struct Facts {
     pub sb_servicing: Option<SbServicing>,
     pub nics: Vec<Dev>,
     pub disks: Vec<Drive>,
+    /// Windows gave no list of drives: that none of them matches then says nothing
+    pub disks_unread: bool,
     pub gpus: Vec<Card>,
     /// Windows build number (26100 = 24H2)
     pub build: u32,
@@ -638,6 +640,10 @@ pub(crate) fn ssd_firmware(model: &str, fw: &str, size: u64, build: u32) -> Vec<
 fn ssd_entry(f: &Facts, mut k: Known, names: &[&str], two_tb_only: bool) -> Known {
     let hits: Vec<&Drive> = f.disks.iter().filter(|d| names.iter().any(|n| d.model.to_lowercase().contains(&n.to_lowercase()))).collect();
     if hits.is_empty() {
+        if f.disks_unread {
+            k.state = "unknown".into();
+            k.detail = tr!("Windows 这次没有给出硬盘列表");
+        }
         return k;
     }
     // the worst state over the drives: bad, then unknown, fixed, ok
@@ -892,6 +898,7 @@ pub fn check(f: &Facts) -> Vec<Known> {
 pub struct Devices {
     pub nics: Vec<Dev>,
     pub disks: Vec<Drive>,
+    pub disks_unread: bool,
     pub sb: Option<SbServicing>,
     pub tpm_maker: Option<u32>,
     pub pk_test: Option<bool>,
@@ -905,7 +912,8 @@ pub fn devices() -> Devices {
         .map(|d| Dev { name: d.name, id: d.id, driver: d.version })
         .collect();
     let tpm_maker = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\CurrentControlSet\Services\TPM\WMI").and_then(|k| k.get_value::<u32, _>("TaskManufacturerId")).ok();
-    Devices { nics, disks: drives(), sb: sb_servicing(), tpm_maker, pk_test: pk_is_test_key() }
+    let drives = drives().inspect_err(|e| crate::util::log(&format!("drives for the known defects: {e}")));
+    Devices { nics, disks_unread: drives.is_err(), disks: drives.unwrap_or_default(), sb: sb_servicing(), tpm_maker, pk_test: pk_is_test_key() }
 }
 
 /// PKfail (CVE-2024-8105): is the platform key a firmware vendor's test key, whose private half has
@@ -949,9 +957,9 @@ fn test_key(pk: &[u8]) -> bool {
     [b"DO NOT TRUST".as_slice(), b"DO NOT SHIP".as_slice()].iter().any(|m| pk.windows(m.len()).any(|w| w == *m))
 }
 
-fn drives() -> Vec<Drive> {
-    let Ok(w) = crate::system::wmi() else { return vec![] };
-    crate::system::wmi_rows(&w, "SELECT Index, Model, FirmwareRevision, Size, InterfaceType FROM Win32_DiskDrive")
+fn drives() -> Result<Vec<Drive>, String> {
+    let rows = crate::system::wmi_query(&crate::system::wmi()?, "SELECT Index, Model, FirmwareRevision, Size, InterfaceType FROM Win32_DiskDrive")?;
+    Ok(rows
         .iter()
         .map(|r| {
             let s = |k: &str| crate::system::var_str(r.get(k));
@@ -962,7 +970,7 @@ fn drives() -> Vec<Drive> {
             Drive { model: s("Model"), firmware, size: s("Size").parse().unwrap_or(0) }
         })
         .filter(|d| !d.model.is_empty())
-        .collect()
+        .collect())
 }
 
 fn sb_servicing() -> Option<SbServicing> {
@@ -980,6 +988,17 @@ mod tests {
 
     fn ids(v: &[Known], state: &str) -> Vec<String> {
         v.iter().filter(|k| k.state == state).map(|k| k.id.clone()).collect()
+    }
+
+    /// Without a list of drives no firmware entry may say "not on this PC".
+    #[test]
+    fn unread_drives_are_unknown() {
+        let v = check(&Facts { disks_unread: true, build: 26100, ..Default::default() });
+        for id in [SSD_980PRO, SSD_990PRO_HEALTH, SSD_990PRO_LOST, SSD_WD_HMB, SSD_INTEL_D3] {
+            let k = v.iter().find(|k| k.id == id).unwrap();
+            assert!(k.state == "unknown" && !k.detail.is_empty(), "{id}: {} {}", k.state, k.detail);
+        }
+        assert!(ids(&check(&Facts { build: 26100, ..Default::default() }), "unknown").iter().all(|id| ![SSD_980PRO, SSD_WD_HMB].contains(&id.as_str())));
     }
 
     /// Read-only: the list as it stands on this PC, and what it was judged from.

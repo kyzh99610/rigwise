@@ -162,6 +162,8 @@ pub struct Status {
     /// the updater keeps turning the main service away, see `refused`
     pub refused: Option<Refused>,
     pub days: u32,
+    /// lists and logs that are there but couldn't be read, by name: what they hold is missing above
+    pub unread: Vec<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -187,7 +189,16 @@ pub fn status() -> Option<Status> {
     let dir = lists_dir();
     // GamingHostinfo.ini: the PC's own lighting (a laptop's keyboard and lid)
     for f in ["GamingHostinfo.ini", "versioninfo.ini", "optionInfo.ini", "deviceinfo.ini"] {
-        let Ok(bytes) = std::fs::read(dir.join(f)) else { continue };
+        let bytes = match std::fs::read(dir.join(f)) {
+            Ok(b) => b,
+            // not every PC has all four
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                log(&format!("Armoury Crate {f}: {e}"));
+                s.unread.push(f.into());
+                continue;
+            }
+        };
         let (parts, failed) = read_lists(&ini(&text(&bytes)));
         merge(&mut s.parts, parts);
         for x in failed {
@@ -201,10 +212,14 @@ pub fn status() -> Option<Status> {
     s.refused = refused(&s.version);
     s.checked = last_check(&dir).map(|t| t.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
     s.lost = lost();
-    s.crashes = events("Application", "Application Error", "EventID=1000", DAYS).map(|x| app_crashes(&x)).unwrap_or_default();
-    s.service_errors = events("System", "Service Control Manager", "EventID=7009 or EventID=7031 or EventID=7034", DAYS)
-        .map(|x| service_errors(&x))
-        .unwrap_or_default();
+    match events("Application", "Application Error", "EventID=1000", DAYS) {
+        Ok(x) => s.crashes = app_crashes(&x),
+        Err(_) => s.unread.push(tr!("程序崩溃记录")),
+    }
+    match events("System", "Service Control Manager", "EventID=7009 or EventID=7031 or EventID=7034", DAYS) {
+        Ok(x) => s.service_errors = service_errors(&x),
+        Err(_) => s.unread.push(tr!("服务崩溃记录")),
+    }
     let now = chrono::Local::now().naive_local();
     s.crashes.iter_mut().chain(&mut s.service_errors).for_each(|c| c.active = active(c, now));
     Some(s)
@@ -546,10 +561,9 @@ fn main_service_version() -> Option<String> {
 
 // ------------------------------------------------------------------ event log
 
-fn events(log_name: &str, provider: &str, ids: &str, days: u32) -> Option<String> {
+fn events(log_name: &str, provider: &str, ids: &str, days: u32) -> Result<String, String> {
     let q = format!("/q:*[System[Provider[@Name='{provider}'] and ({ids}) and TimeCreated[timediff(@SystemTime) <= {}]]]", days as u64 * 86_400_000);
-    let out = util::run("wevtutil", &["qe", log_name, &q, "/f:xml", "/rd:true", "/c:500"], Duration::from_secs(20)).ok()?;
-    out.ok().then_some(out.stdout)
+    util::events(log_name, &q, 500)
 }
 
 /// Whether a crashed program belongs to Armoury Crate: in ASUS's folders or the lighting service's.

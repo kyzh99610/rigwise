@@ -4,13 +4,16 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, ProgressBarStatus, UserAttentionType } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { t, tk, count, num, lang, langInfo, initI18n } from "./i18n";
+import { logErrors } from "./errors";
+
+logErrors("main window");
 
 // ------------------------------------------------------------------ types (mirror the Rust structs)
 type Gpu = { name: string; vendor: string; device_id: string; driver_version: string; friendly_version: string; driver_date: string };
 type Problem = { name: string; code: number; meaning: string; hardware_id: string; driver_may_help: boolean; usb_place: string };
 type SysInfo = {
   computer: string; model: string; os: string; os_build: string; cpu: string; memory: string; board: string; bios: string;
-  gpus: Gpu[]; problem_devices: Problem[]; is_admin: boolean; winget: string | null; reboot_pending: boolean; arch: string;
+  gpus: Gpu[]; problem_devices: Problem[]; problems_unread?: boolean; is_admin: boolean; winget: string | null; reboot_pending: boolean; arch: string;
 };
 type AppUpdate = { id: string; name: string; installed: string; available: string; source: string; publisher: string; scope: string; ignored: boolean };
 /** Files an uninstaller left in the program's own folder (uninstall.rs `Leftover`), with the program's name. */
@@ -99,6 +102,8 @@ type Armoury = {
   /** the updater keeps turning the main service away; `service`: its version when it is
    *  old; `fix`: the newer one Armoury Crate brings along, "" = none to repair it with */
   refused: { service: string; fix: string } | null;
+  /** its lists and Windows' logs that couldn't be read, by name */
+  unread: string[];
 };
 /** `known`: the motherboard lighting part's own harmless fault (armoury.rs, `known_crash`); `dotnet`: inside
  *  the .NET runtime many programs share; `active`: often enough and still going on, so a problem */
@@ -109,7 +114,7 @@ type InstallOutcome = { confirm: string | null; restore_point: string; results: 
 type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
 type CrashFile = { path: string; size: number; kind: "program" | "regen" | "offline" | "other"; program: string };
 /** files an unexpected shutdown left holding only zero bytes (crashfiles.rs) */
-type CrashFiles = { crash: { boot_ms: number; files: CrashFile[]; unreadable: number } | null; time: string; need_admin: boolean };
+type CrashFiles = { crash: { boot_ms: number; files: CrashFile[]; unreadable: number } | null; time: string; need_admin: boolean; error?: string };
 type CleanResult = { id: string; name: string; freed: number; freed_text: string; deleted: number; skipped: number; message: string; ok: boolean };
 type RegIssue = { id: string; category: string; category_name: string; key: string; value: string | null; detail: string; missing: string };
 type RegFixResult = { fixed: number; failed: number; backup: string; messages: string[] };
@@ -193,20 +198,22 @@ type StartupItem = {
   id: string; kind: string; name: string; command: string; location: string; publisher: string; program?: string; enabled: boolean; needs_admin: boolean;
   start: string; running: boolean; missing: boolean; hint: { level: string; text: string } | null;
 };
+/** `unread`: what Windows couldn't be asked for (startup.rs `Scan`) */
+type StartupScan = { items: StartupItem[]; unread: string[] };
 type StartupOutcome = { confirm: string | null; restore_point: string; results: { id: string; name: string; ok: boolean; message: string }[] };
 type Job = { task: string; label: string; ids: string[]; names: Record<string, string>; start: number; message: string; pct: number | null; item: string; stage: string };
 
 // ------------------------------------------------------------------ state
 const S = {
   page: "home" as Page,
-  sys: null as SysInfo | null,
-  settings: null as Settings | null,
+  sys: null as SysInfo | null, sysErr: "", admin: false,
+  settings: null as Settings | null, settingsErr: "",
   /** as last read from the file or written to it: tells what was changed in this window */
   settingsFile: null as Settings | null,
   busy: null as string | null,
   job: null as Job | null,
   rebootPending: false,
-  crash: null as CrashFiles | null,
+  crash: null as CrashFiles | null, crashErr: "",
 
   apps: null as AppScan | null, appsLoading: false, appsErr: "",
   appSel: new Set<string>(), appStatus: {} as Record<string, Status>, appResults: [] as ItemResult[],
@@ -251,7 +258,7 @@ const S = {
   junkSel: new Set<string>(), junkStatus: {} as Record<string, Status>, junkResults: [] as CleanResult[],
 
   reg: null as RegIssue[] | null, regLoading: false, regErr: "", regAt: 0,
-  st: null as StartupItem[] | null, stLoading: false, stErr: "", stAt: 0, stFilter: "", stWant: new Map<string, boolean>(), stStatus: {} as Record<string, Status>,
+  st: null as StartupItem[] | null, stUnread: [] as string[], stLoading: false, stErr: "", stAt: 0, stFilter: "", stWant: new Map<string, boolean>(), stStatus: {} as Record<string, Status>,
   stResult: null as { ok: number; failed: number; messages: string[] } | null,
   // startup changes make one restore point per app run (startup::restore_point_due)
   stRestoreDone: false,
@@ -301,16 +308,27 @@ const svg = (d: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="current
 /** An NVIDIA card's link: it drops to PCIe 1.1 at idle, except with "prefer maximum performance" (13900KS's
  * RTX 5070: PCIe 4.0 the whole time in HWiNFO's log, 2026-12-17). That setting holds the link only while
  * the card is in use: a laptop's GPU that drives no display still drops to 1.1 (AERO 15, RTX 3080 Laptop
- * behind the UHD Graphics, 2026-12-17: PCIe 1.1 with the setting on), so the note follows the reading. */
-function pcieNote(nv: { pcie_now: string; pcie_max: string; pcie_slot_gen?: number | null }, setting: boolean) {
+ * behind the UHD Graphics, 2026-12-17: PCIe 1.1 with the setting on), so the note follows the reading.
+ * A card that programs keep busy stays fast whatever the setting (9700X workstation, 2026-12-23: the third
+ * RTX 5060 Ti in P1 with two programs on it, while the other two with the same setting dropped to 1.1), so
+ * the setting is named only when the card sat idle in P0 (`NvGpu.idle`); otherwise the note only says the
+ * link isn't slowed down now. */
+function pcieNote(nv: { pcie_now: string; pcie_max: string; pcie_slot_gen?: number | null; idle?: boolean | null }, setting: boolean) {
   // nvml.rs writes "PCIe 1.1 x16" for a link at generation 1 (not translated)
-  const maxPerf = setting && !nv.pcie_now.startsWith("PCIe 1.1");
+  const fast = !nv.pcie_now.startsWith("PCIe 1.1");
+  const why = !fast || (!setting && nv.idle !== false) ? "drops" : nv.idle === true ? "setting" : nv.idle === false ? "busy" : "now";
   if (nv.pcie_slot_gen) {
-    return maxPerf
-      ? t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；电源管理模式是“最高性能优先”，空闲时也不降速）", { max: nv.pcie_max, slot: nv.pcie_slot_gen })
-      : t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；空闲时会自动降速）", { max: nv.pcie_max, slot: nv.pcie_slot_gen });
+    const a = { max: nv.pcie_max, slot: nv.pcie_slot_gen };
+    if (why === "setting") return t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；电源管理模式是“最高性能优先”，空闲时也不降速）", a);
+    if (why === "busy") return t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；有程序正在用这张卡，现在没有降速）", a);
+    if (why === "now") return t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；现在没有降速）", a);
+    return t("（显卡支持 {max}，插槽限制在 PCIe {slot}.0；空闲时会自动降速）", a);
   }
-  return maxPerf ? t("（最高 {max}；电源管理模式是“最高性能优先”，空闲时也不降速）", { max: nv.pcie_max }) : t("（最高 {max}，空闲时会自动降速）", { max: nv.pcie_max });
+  const a = { max: nv.pcie_max };
+  if (why === "setting") return t("（最高 {max}；电源管理模式是“最高性能优先”，空闲时也不降速）", a);
+  if (why === "busy") return t("（最高 {max}；有程序正在用这张卡，现在没有降速）", a);
+  if (why === "now") return t("（最高 {max}；现在没有降速）", a);
+  return t("（最高 {max}，空闲时会自动降速）", a);
 }
 
 /** Another maker's card (AMD's slot link from ADLX): one generation below the card's with every lane is
@@ -846,6 +864,26 @@ async function callWithRestore<T extends { confirm: string | null }>(
 }
 
 // ------------------------------------------------------------------ scans
+/** Per list, the rows the user ticked or unticked against their default. */
+const ownTicks: Record<"apps" | "drivers" | "catalog" | "wu" | "registry", Map<string, boolean>> = { apps: new Map(), drivers: new Map(), catalog: new Map(), wu: new Map(), registry: new Map() };
+
+/** The ticks after a rescan: what the user ticked or unticked stays so, every other row is at its
+ *  default. Software and drivers used to be ticked again by every rescan, so the next click installed
+ *  what the user had just left out. `whole`: the source answered in full, so a row it doesn't list is
+ *  gone; after a failed lookup the choices wait for the next answer. */
+function keepTicks<T>(list: keyof typeof ownTicks, old: T[] | undefined, ticked: Set<string>, now: T[], whole: boolean, id: (x: T) => string, start: (x: T) => boolean): Set<string> {
+  const own = ownTicks[list];
+  for (const x of old ?? []) {
+    if (ticked.has(id(x)) === start(x)) own.delete(id(x));
+    else own.set(id(x), ticked.has(id(x)));
+  }
+  if (whole) {
+    const ids = new Set(now.map(id));
+    for (const k of [...own.keys()]) if (!ids.has(k)) own.delete(k);
+  }
+  return new Set(now.filter((x) => own.get(id(x)) ?? start(x)).map(id));
+}
+
 /** `after`: something was just installed or removed, so an answer from a scan already under way is
  *  older than that: it is dropped and the PC scanned again. */
 async function scanApps(after = false, auto = false) {
@@ -860,10 +898,8 @@ async function scanApps(after = false, auto = false) {
   try {
     const apps = await invoke<AppScan>("scan_apps");
     if (S.appsAgain) return;
-    // a scan this window started by itself leaves the boxes the user unticked alone
-    const off = new Set(auto ? (S.apps?.updates ?? []).filter((u) => !S.appSel.has(u.id)).map((u) => u.id) : []);
+    S.appSel = keepTicks("apps", S.apps?.updates, S.appSel, apps.updates, !apps.winget_error && !apps.offline, (u) => u.id, (u) => !u.ignored);
     S.apps = apps;
-    S.appSel = new Set(S.apps.updates.filter((u) => !u.ignored && !off.has(u.id)).map((u) => u.id));
     if (appsUnsure()) retryLater(S.appsRetry, () => void scanApps(false, true));
   } catch (e) {
     S.appsErr = errText(e);
@@ -874,12 +910,18 @@ async function scanApps(after = false, auto = false) {
   }
 }
 
-/** The PC's summary again (the overview's header chips); the old one stays when it can't be read. */
-async function refreshSys() {
+/** The PC's summary (the overview's header, whether this is the administrator's copy, a pending
+ *  restart); the last one stays when it can't be read again. */
+async function loadSys() {
   try {
     S.sys = await invoke<SysInfo>("get_system_info");
-    render();
-  } catch { /* keep the last one */ }
+    S.admin = S.sys.is_admin;
+    S.sysErr = "";
+    S.rebootPending = S.sys.reboot_pending;
+  } catch (e) {
+    S.sysErr = errText(e);
+  }
+  render();
 }
 
 async function scanDrivers(after = false, auto = false) {
@@ -898,7 +940,8 @@ async function scanDrivers(after = false, auto = false) {
   try {
     const drv = await invoke<DriverScan>("scan_drivers", { repeat: auto });
     if (S.drvAgain) return;
-    const was = auto ? S.drv : null;
+    const last = S.drv;
+    const hadNvidia = !!nvUpdate();
     S.drv = drv;
     S.drvGen++;
     // ASUS's notes named the running BIOS's AGESA: the BIOS card's fixes and the tips change with it
@@ -908,15 +951,19 @@ async function scanDrivers(after = false, auto = false) {
     }
     // the overview's header (graphics driver versions, problem devices) is read at start: a later
     // driver scan (a rescan, the one after an install) reads it again (0.8.18 review)
-    if (S.drvGen > 1) void refreshSys();
+    if (S.drvGen > 1) void loadSys();
     // the cards now show what was installed from them
     if (!auto) S.guideDone = {};
     // an offer older than the driver the device runs now would be a downgrade: not ticked; neither
     // is one for a device that isn't in the PC, or one the maker's newer package on this page replaces
     // a BIOS (driver class Firmware) is never ticked by itself: flashing goes with a restart, so the user picks it
-    S.drvSel = ticks(S.drv.wu_drivers, (d) => wuCounts(d) && !isFirmware(d), S.drvSel, was?.wu_drivers);
-    S.wuSel = ticks(S.drv.system_updates, (u) => !u.optional && !u.big, S.wuSel, was?.system_updates);
-    if (!was) S.nvidiaSel = true;
+    const whole = wuComplete();
+    S.drvSel = keepTicks("drivers", last?.wu_drivers, S.drvSel, drv.wu_drivers, whole, (d) => d.id, (d) => wuCounts(d) && !isFirmware(d));
+    // a BIOS the user picked, older than the running one by now
+    for (const d of drv.wu_drivers) if (isFirmware(d) && !wuCounts(d)) S.drvSel.delete(d.id);
+    S.wuSel = keepTicks("wu", last?.system_updates, S.wuSel, drv.system_updates, whole, (u) => u.id, (u) => !u.optional && !u.big);
+    // ticked again only once NVIDIA has answered that there is nothing newer
+    if (!hadNvidia && !last?.gpus.some((g) => g.vendor === "nvidia" && g.lookup_failed)) S.nvidiaSel = true;
     noteSettledFails();
     if (S.drv.again) retryLater(S.drvRetry, () => void scanDrivers(false, true));
   } catch (e) {
@@ -927,13 +974,6 @@ async function scanDrivers(after = false, auto = false) {
     else render();
   }
   if (S.drv && !S.drvErr && !S.drvLoading) void scanCatalog(auto);
-}
-
-/** What is ticked after a scan: the defaults, but a scan this window started by itself (`was`: what the
- *  one before listed) leaves the user's choices alone. */
-function ticks<T extends { id: string }>(list: T[], def: (x: T) => boolean, sel: Set<string>, was?: T[]) {
-  const listed = new Set(was?.map((x) => x.id));
-  return new Set(list.filter((x) => (listed.has(x.id) ? sel.has(x.id) : def(x))).map((x) => x.id));
 }
 
 /** "19:42 左右会自动再查一次" while a repeat of the driver scan is planned, for `sentences`. */
@@ -957,7 +997,7 @@ async function repairArmouryService() {
   const r = S.armoury?.refused;
   if (!r?.fix) return;
   const what = t("升级 Armoury Crate 主服务");
-  if (!S.sys?.is_admin) return askAdmin(what);
+  if (!S.admin) return askAdmin(what);
   const ok = await modal({
     title: what,
     body: t("主服务还是 {old} 版，组件更新程序不认它，所以一部分更新装不上。\n\n机灵会从 Armoury Crate 自带的安装包里取出华硕的安装程序，核对华硕的数字签名，再用它把主服务升级到 {v} 版。不用卸载重装，不下载任何东西，灯光和性能模式的设置会保留。\n\n开始前请先关掉 Armoury Crate 的窗口。大约 1 分钟，灯光可能会闪一下，快捷键和性能模式切换可能暂时没反应。", { old: r.service, v: r.fix }),
@@ -970,7 +1010,7 @@ async function repairArmoury() {
   const lost = S.armoury?.lost ?? [];
   if (!lost.length) return;
   const what = t("修复 Armoury Crate 组件");
-  if (!S.sys?.is_admin) return askAdmin(what);
+  if (!S.admin) return askAdmin(what);
   const r = await modal({
     title: what,
     body: t("{list} 已经装在电脑上，但写着版本号的登记丢了（常见于卸载过 Armoury Crate 之后），所以它的更新每次都失败。\n\n机灵会用这些组件自带的安装程序（先核对数字签名）把登记补回来，不下载任何东西，也不改你的灯光设置。大约 1 分钟，灯光可能会闪一下。", { list: lost.map((l) => `${l.name} ${l.version}`).join(t("、")) }),
@@ -1075,9 +1115,6 @@ async function scanCatalog(auto = false) {
   S.catLoading = true;
   S.catMsg = "";
   render();
-  // packages the last lookup listed keep the user's tick (also through the automatic retries)
-  const listed = new Set((S.cat?.drivers ?? []).map((x) => x.guid));
-  const picked = S.catSel;
   let cat: CatalogScan;
   try {
     cat = await invoke<CatalogScan>("scan_catalog_drivers");
@@ -1091,9 +1128,9 @@ async function scanCatalog(auto = false) {
     void scanCatalog(auto);
     return;
   }
-  S.cat = cat;
   // switching to a driver already on the PC is never ticked by default: the older one may have been rolled back on purpose
-  S.catSel = new Set(cat.drivers.filter((x) => (listed.has(x.guid) ? picked.has(x.guid) : x.kind !== "store")).map((x) => x.guid));
+  S.catSel = keepTicks("catalog", S.cat?.drivers, S.catSel, cat.drivers, !cat.failed && !cat.error, (x) => x.guid, (x) => x.kind !== "store");
+  S.cat = cat;
   if (cat.throttled || cat.offline) retryLater(S.catRetry, () => void scanCatalog(true));
   render();
 }
@@ -1174,12 +1211,11 @@ async function scanRegistry() {
   S.regErr = "";
   render();
   try {
-    // items the last scan listed keep the user's tick, new ones start ticked
-    const listed = new Set((S.reg ?? []).map((i) => i.id));
+    const last = S.reg;
     const picked = S.regSel;
     S.reg = await atLeast(invoke<RegIssue[]>("scan_registry"));
     S.regAt = Date.now();
-    S.regSel = new Set(S.reg.filter((i) => !listed.has(i.id) || picked.has(i.id)).map((i) => i.id));
+    S.regSel = keepTicks("registry", last ?? undefined, picked, S.reg, true, (i) => i.id, () => true);
     S.backups = await invoke<Backup[]>("list_reg_backups");
   } catch (e) {
     S.regErr = errText(e);
@@ -1208,8 +1244,10 @@ function scanAll() {
 async function loadCrashFiles() {
   try {
     S.crash = await invoke<CrashFiles>("crash_files");
-  } catch {
+    S.crashErr = S.crash.error ?? "";
+  } catch (e) {
     S.crash = null;
+    S.crashErr = errText(e);
   }
   render();
 }
@@ -1322,8 +1360,9 @@ async function scanStartup() {
   S.stErr = "";
   render();
   try {
-    const st = await atLeast(invoke<StartupItem[]>("scan_startup"));
+    const { items: st, unread } = await atLeast(invoke<StartupScan>("scan_startup"));
     S.stAt = Date.now();
+    S.stUnread = unread;
     // choices not applied yet survive a rescan (重新扫描全部, F5): for items still there whose state
     // still differs from the choice; one that now matches it, or is gone, drops out
     const keep = new Map<string, boolean>();
@@ -1331,6 +1370,8 @@ async function scanStartup() {
       const w = S.stWant.get(i.id);
       if (w !== undefined && w !== i.enabled) keep.set(i.id, w);
     }
+    // one missing because its source couldn't be read (the scheduled tasks) comes back with the next answer
+    if (unread.length) for (const [id, w] of S.stWant) if (!st.some((i) => i.id === id)) keep.set(id, w);
     S.st = st;
     S.stWant = keep;
   } catch (e) {
@@ -1362,10 +1403,13 @@ async function startupOff(id: string) {
   await scanStartup();
   if (S.stErr) return toast(S.stErr, "bad");
   const on = () => (S.st ?? []).filter((i) => i.enabled && r0.startup?.some((x) => x.id === i.id));
+  // not in the list because Windows didn't give it: that one may still be on
+  const unsure = () => (S.stUnread.length ? (r0.startup ?? []).filter((x) => !S.st?.some((i) => i.id === x.id)) : []);
   const ch = on();
   if (ch.length && !(await changeStartup(ch))) return;
-  if (!ch.length) toast(t("这些开机启动现在已经是关着的"), "ok");
-  const left = on();
+  if (unsure().length) toast(t("{list}这次没查成。", { list: S.stUnread.join(t("、")) }), "bad");
+  else if (!ch.length) toast(t("这些开机启动现在已经是关着的"), "ok");
+  const left = [...on(), ...unsure()];
   r0.startup = r0.startup?.filter((x) => left.some((i) => i.id === x.id));
   render();
 }
@@ -1384,7 +1428,7 @@ async function changeStartup(ch: StartupItem[]): Promise<boolean> {
     (off.some((i) => i.kind === "service")
       ? t("下次开机后生效，现在正在运行的程序不受影响，随时可以在“开机启动”页改回来。服务会改成“手动”：开机不再自动运行，需要时程序仍然可以启动它。")
       : t("下次开机后生效，现在正在运行的程序不受影响，随时可以在“开机启动”页改回来。")) +
-      (S.settings?.restore_point && S.sys?.is_admin && !S.stRestoreDone ? "\n" + t("另外还会先创建一个系统还原点。") : ""),
+      (S.settings?.restore_point && S.admin && !S.stRestoreDone ? "\n" + t("另外还会先创建一个系统还原点。") : ""),
   ];
   const r = await modal({ title: t("更改开机启动"), body: parts.filter(Boolean).join("\n\n"), ok: t("应用"), danger: keep.length > 0 });
   if (r !== "ok") return false;
@@ -1397,7 +1441,7 @@ async function changeStartup(ch: StartupItem[]): Promise<boolean> {
   );
   S.stStatus = {};
   if (out) {
-    if (S.sys?.is_admin) S.stRestoreDone = true;
+    if (S.admin) S.stRestoreDone = true;
     const failed = out.results.filter((x) => !x.ok);
     S.stResult = { ok: out.results.length - failed.length, failed: failed.length, messages: failed.map((x) => t("{name}：{e}", { name: x.name, e: x.message })) };
     toast(failed.length ? t("已更改 {n} 项，{failed} 项失败", { n: S.stResult.ok, failed: failed.length }) : t("已更改 {n} 项，下次开机生效", { n: S.stResult.ok }), failed.length ? "bad" : "ok");
@@ -1416,14 +1460,14 @@ async function updateApps() {
   if (!S.apps) return;
   const list = S.apps.updates.filter((u) => S.appSel.has(u.id) && !u.ignored);
   if (!list.length) return toast(t("请先勾选要更新的软件"));
-  let body = t("将依次更新 {n} 个软件。每个软件都会：\n① 从官方地址下载安装包\n② 核对 SHA-256（必须和微软 winget 官方清单一致）、数字签名，并用 Defender 扫描\n③ 静默安装\n④ 确认版本已经更新\n⑤ 删除安装包\n\n更新时这些软件可能会被关闭，请先保存工作。", { n: list.length });
-  if (!S.sys?.is_admin) body += "\n\n" + t("⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。");
+  let body = t("将依次更新 {n} 个软件：{names}\n\n每个软件都会：\n① 从官方地址下载安装包\n② 核对 SHA-256（必须和微软 winget 官方清单一致）、数字签名，并用 Defender 扫描\n③ 静默安装\n④ 确认版本已经更新\n⑤ 删除安装包\n\n更新时这些软件可能会被关闭，请先保存工作。", { n: list.length, names: list.map((u) => bareName(u.name, u.id)).join(t("、")) });
+  if (!S.admin) body += "\n\n" + t("⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。");
   // picked again after the release-age wait held them: offer to skip the wait for exactly these versions
   const waiting = list.filter((u) => heldFor(u)?.kind === "wait");
   if (waiting.length)
     body += "\n\n" + t("其中这些上次因为新版本发布还不满等待天数，先没装：\n{names}\n\n点“现在一起装”会跳过等待、直接装这些版本（哈希、签名、签名者、病毒扫描照常检查）；点“开始更新”的话它们继续等。", { names: waiting.map((u) => `• ${u.name} ${u.available}`).join("\n") });
   // one extra button: the held versions the user picked again win (the banner above still offers 以管理员身份重新打开)
-  const extra = waiting.length ? t("现在一起装") : !S.sys?.is_admin ? t("以管理员身份重新打开") : undefined;
+  const extra = waiting.length ? t("现在一起装") : !S.admin ? t("以管理员身份重新打开") : undefined;
   const r = await modal({ title: t("更新软件"), body, ok: t("开始更新"), extra });
   if (r === "extra" && !waiting.length) return askAdmin(t("更新软件"));
   if (r === "extra") {
@@ -1572,7 +1616,7 @@ async function allowHeldUpdate(id: string, kind: string, value: string) {
 async function replaceApp(id: string) {
   const u = S.apps?.updates.find((x) => x.id === id);
   if (!u) return toast(t("找不到这个软件的更新，请重新扫描"), "bad");
-  if (!S.sys?.is_admin) return askAdmin(t("卸载旧版并装上新版"));
+  if (!S.admin) return askAdmin(t("卸载旧版并装上新版"));
   const name = bareName(u.name, id);
   const r = await modal({
     title: t("卸载旧版并装上新版？"),
@@ -1650,7 +1694,7 @@ async function closeAndRetry(id: string) {
   });
   // the button is disabled while a job runs; one may have started while the dialog was open
   if (r !== "ok" || S.busy) return;
-  if (list.some((b) => b.service) && !S.sys?.is_admin) return askAdmin(t("停止后台服务"));
+  if (list.some((b) => b.service) && !S.admin) return askAdmin(t("停止后台服务"));
   type Closed = { closed: string[]; failed: string[]; result?: ItemResult; stopped: boolean };
   let rep: Closed | null = null;
   startJob("apps", t("关闭占用的程序"), S.appStatus, [id], { [id]: r0.name });
@@ -1745,7 +1789,7 @@ async function installDrivers(only?: string, vendorId?: string) {
   const intel = pkg === undefined ? [] : offers.filter((o) => o.package_id === pkg && o.can_install);
   const amd = (S.drv.amd_offers ?? []).filter((o) => o.id === vendorId && o.can_install);
   if (!ids.length && !nvidia && !cat.length && !intel.length && !amd.length) return toast(t("请先勾选要安装的驱动"));
-  if (!S.sys?.is_admin) return askAdmin(t("安装驱动"));
+  if (!S.admin) return askAdmin(t("安装驱动"));
   const parts = [] as string[];
   if (nvidia) {
     const cards = S.drv.gpus.filter((g) => g.vendor === "nvidia" && g.update_available && g.latest === nv!.latest).map((g) => g.name);
@@ -1870,7 +1914,7 @@ async function fixRegistry() {
   const rows = regGroups(picked).length;
   const r = await modal({
     title: t("修复注册表"),
-    body: t("将修复 {n} 个问题。\n每一项在删除前都会先导出成 .reg 备份文件，随时可以在下面“备份与还原”里一键恢复。", { n: rows }) + (S.settings?.restore_point && S.sys?.is_admin ? "\n" + t("另外还会先创建一个系统还原点。") : ""),
+    body: t("将修复 {n} 个问题。\n每一项在删除前都会先导出成 .reg 备份文件，随时可以在下面“备份与还原”里一键恢复。", { n: rows }) + (S.settings?.restore_point && S.admin ? "\n" + t("另外还会先创建一个系统还原点。") : ""),
     ok: t("备份并修复"),
   });
   if (r !== "ok") return;
@@ -1915,7 +1959,7 @@ async function cleanLeftovers(key: string) {
   if (!set) return;
   const picked = set.items.filter((i) => S.leftSel.has(i.id));
   if (!picked.length) return toast(t("请先勾选要清理的项目"));
-  if (picked.some((i) => i.admin) && !S.sys?.is_admin) return askAdmin(t("清理卸载残留"));
+  if (picked.some((i) => i.admin) && !S.admin) return askAdmin(t("清理卸载残留"));
   const files = picked.filter((i) => i.kind === "folder" || i.kind === "shortcut");
   const drv = picked.filter((i) => i.kind === "driver").length;
   const reg = picked.length - files.length - drv;
@@ -1930,7 +1974,7 @@ async function cleanLeftovers(key: string) {
       : "",
     reg ? t("{n} 项注册表项、计划任务或服务先导出备份再删除，可以在“注册表”页的“备份与还原”里恢复。", { n: reg }) : "",
     drv ? t("{n} 个驱动直接删除，没有备份：要找回就重新安装这个软件。", { n: drv }) : "",
-    (reg || drv) && S.settings?.restore_point && S.sys?.is_admin ? t("另外还会先创建一个系统还原点。") : "",
+    (reg || drv) && S.settings?.restore_point && S.admin ? t("另外还会先创建一个系统还原点。") : "",
   ].filter(Boolean).join("\n\n");
   if ((await modal({ title: t("清理卸载残留"), body, ok: t("清理") })) !== "ok") return;
   const ids = picked.map((i) => i.id);
@@ -1991,11 +2035,12 @@ async function restoreBackup(name: string) {
 }
 
 // ------------------------------------------------------------------ actions: Windows Update
-async function installWinUpdates() {
+/** `only`: just this update (the repair step 用本软件重试), whatever is ticked. */
+async function installWinUpdates(only?: string) {
   if (!S.drv) return;
-  const list = S.drv.system_updates.filter((u) => S.wuSel.has(u.id));
+  const list = S.drv.system_updates.filter((u) => (only ? u.id === only : S.wuSel.has(u.id)));
   if (!list.length) return toast(t("请先勾选要安装的更新"));
-  if (!S.sys?.is_admin) return askAdmin(t("安装 Windows 更新"));
+  if (!S.admin) return askAdmin(t("安装 Windows 更新"));
   // size 0 = Windows downloads only what this PC needs and can't say how much up front
   const total = list.every((u) => u.size > 0) ? list.reduce((a, b) => a + b.size, 0) : 0;
   const titles = list.map((u) => u.title).join("\n· ");
@@ -2044,7 +2089,7 @@ function showFixResult(title: string, out: InstallOutcome | null) {
 }
 
 async function wuFix(f: Failing) {
-  if (!S.sys?.is_admin) return askAdmin(t("修复 Windows 更新"));
+  if (!S.admin) return askAdmin(t("修复 Windows 更新"));
   const how = f.explain.family === "store" ? t("DISM 修复组件存储")
     : f.explain.family !== "network" ? t("重置更新组件")
     : f.explain.steps.includes("network") ? t("设了系统 WinHTTP 代理时改回直连，并记下原来的设置；电脑时间不对时校准")
@@ -2070,7 +2115,7 @@ async function wuFix(f: Failing) {
 
 async function catalogInstall(kb: string, title: string) {
   if (!kb) return toast(t("需要 KB 编号才能从微软目录下载：在查询框里错误代码后面加上 KB 编号（例如 0x800f081f KB5143899）再查一次"));
-  if (!S.sys?.is_admin) return askAdmin(t("安装更新"));
+  if (!S.admin) return askAdmin(t("安装更新"));
   const r = await modal({
     title: t("从微软官方目录安装 {kb}", { kb }),
     body: t("会从 catalog.update.microsoft.com（微软官方更新目录）下载这个更新的完整安装包，核对文件哈希和微软数字签名，再用 DISM 安装。\n\n适合 Windows 更新反复失败的时候用。安装包可能有好几 GB，安装要 10–40 分钟。"),
@@ -2103,7 +2148,7 @@ async function wuAction(action: string) {
   const a = ACTIONS[action];
   if (!a) return;
   const title = t(a.title);
-  if (!S.sys?.is_admin) return askAdmin(title);
+  if (!S.admin) return askAdmin(title);
   const r = await modal({ title, body: t(a.body), ok: t("开始"), danger: a.danger });
   if (r !== "ok") return;
   startJob("wufix", title, null, []);
@@ -2180,7 +2225,7 @@ const openSecurity = (page: string) => void invoke("open_windows_security", { pa
 
 async function safetyScan(kind: "quick" | "full") {
   const what = t("用 Microsoft Defender 扫描");
-  if (!S.sys?.is_admin) return askAdmin(what);
+  if (!S.admin) return askAdmin(what);
   if (refuseWhileBusy()) return;
   if (!S.settings?.defender_confirmed) {
     const first = kind === "full"
@@ -2245,7 +2290,7 @@ const OFFLINE_BLOCKS: Record<string, string> = {
 
 async function offlineScan() {
   const what = t("离线扫描");
-  if (!S.sys?.is_admin) return askAdmin(what);
+  if (!S.admin) return askAdmin(what);
   if (S.offChecking || refuseWhileBusy()) return;
   let check: OfflineCheck;
   S.offChecking = true;
@@ -2308,7 +2353,7 @@ async function runRepair(tool: string): Promise<boolean> {
   const rep = REPAIRS[tool];
   if (!rep) return false;
   const title = t(rep.title);
-  if (!S.sys?.is_admin) {
+  if (!S.admin) {
     askAdmin(title);
     return false;
   }
@@ -2354,7 +2399,7 @@ async function installSmartctl() {
 }
 
 async function rescanDevices() {
-  if (!S.sys?.is_admin) return askAdmin(t("重新检测硬件"));
+  if (!S.admin) return askAdmin(t("重新检测硬件"));
   try {
     toast(await invoke<string>("rescan_devices"), "ok");
     void scanDrivers(true);
@@ -2370,8 +2415,7 @@ function fixStep(step: string, kb = "", title = "") {
     case "retry": {
       const u = S.drv?.system_updates.find((x) => (kb && x.kb === kb) || x.title === title);
       if (!u) return toast(t("Windows 更新现在没有提供这个更新。可以点“从微软官方目录直接安装”，或先“重置更新组件”再重新扫描"));
-      S.wuSel = new Set([u.id]);
-      return void installWinUpdates();
+      return void installWinUpdates(u.id);
     }
     case "reset": case "services": case "time": case "proxy": case "policy": return void wuAction(step);
     case "dism": return void runRepair("dism_restore");
@@ -2401,6 +2445,13 @@ function gotSettings(s: Settings) {
   S.settingsFile = structuredClone(s);
 }
 
+async function loadSettings() {
+  try {
+    gotSettings(await invoke<Settings>("get_settings"));
+    S.settingsErr = "";
+  } catch (e) { S.settingsErr = errText(e); }
+}
+
 /** Saves what was changed in this window. Another copy of RigWise (a development build beside the installed
  *  one) may have changed other settings since this window read them: writing them all took those back. */
 async function saveSettings() {
@@ -2422,6 +2473,7 @@ async function setIgnored(id: string, ignored: boolean) {
     gotSettings(await invoke<Settings>("set_app_ignored", { id, ignored }));
     if (S.apps) for (const u of S.apps.updates) if (u.id === id) u.ignored = ignored;
     if (ignored) S.appSel.delete(id);
+    else if (S.apps?.updates.some((u) => u.id === id)) S.appSel.add(id);
     render();
   } catch (e) {
     toast(errText(e), "bad");
@@ -2540,7 +2592,9 @@ const diskUnknown = () => S.disks?.disks.filter((d) => !["good", "warn", "bad"].
 const diskNone = () => !!S.disks && (!S.disks.disks.length || !!S.disks.error);
 const wuPartial = () => (drvSoon().length ? sentences([t("Windows 更新这次只查成了一部分，可能还有没列出来的。"), ...drvSoon()]) : t("Windows 更新这次只查成了一部分，可能还有没列出来的。过一会儿再重新检查一次。"));
 /** Windows Update's search or a maker's lookup failed this time: "all current" is then not known */
-const drvMissing = () => (S.drv ? [...(S.drv.wu_error ? [t("Windows 更新")] : S.drv.wu_partial ? [t("Windows 更新（一部分）")] : []), ...(S.drv.incomplete ?? [])] : []);
+const drvMissing = () => (S.drv ? [...new Set([...(S.drv.devices_unread ? [t("设备列表")] : []), ...(S.drv.wu_error ? [t("Windows 更新")] : S.drv.wu_partial ? [t("Windows 更新（一部分）")] : []), ...(S.drv.incomplete ?? [])])] : []);
+/** Records behind the hardware check that Windows didn't give: without them "nothing found" says nothing. */
+const hwMissing = () => [...(H.hw?.os?.unread ?? []), ...(H.hw?.os?.hw_errors?.error ? [t("硬件错误记录")] : [])];
 const junkTotal = () => (S.junk ? S.junk.filter((j) => j.default_on && j.available).reduce((a, b) => a + b.size, 0) : 0);
 // items whose size only an administrator can read (Windows\Temp and the like without admin rights): the overview
 // must not call that "nothing to clean"
@@ -2784,7 +2838,13 @@ function summarySentence() {
   if (S.rebootPending) todo.push(t("有更新或修复等着重启电脑"));
   // Defender's list of open threats can be read by administrators only, so then it should have been read
   const safeUnread = S.safeErr || S.safe?.verdict === "unknown" || (S.safe?.admin && S.safe.verdict !== "other" && !S.safe.open_threats);
-  const failed = [safeUnread && t("安全体检"), (S.appsErr || (appsUnsure() && !appCount())) && t("软件更新"), S.drvErr && t("驱动和系统更新"), S.wuErr && t("Windows 更新记录"), (S.disksErr || diskNone()) && t("硬盘健康"), S.junkErr && t("垃圾清理"), S.regErr && t("注册表"), S.stErr && t("开机启动"), H.hwErr && t("硬件检查"), H.hw?.os?.hw_errors?.error && t("硬件错误记录")].filter(Boolean);
+  // an empty list only counts when its source answered: whatever couldn't be read is named here
+  const failed = [
+    safeUnread && t("安全体检"),
+    (S.appsErr || (appsUnsure() && !appCount())) && t("软件更新"), S.drvErr && t("驱动和系统更新"), !S.drv && S.sys?.problems_unread && t("设备列表"),
+    S.wuErr && t("Windows 更新记录"), (S.disksErr || diskNone()) && t("硬盘健康"), S.junkErr && t("垃圾清理"), S.regErr && t("注册表"),
+    S.sysErr && t("电脑信息"), S.stErr && t("开机启动"), ...S.stUnread, H.hwErr && t("硬件检查"), ...hwMissing(), S.crashErr && t("意外关机检查"),
+  ].filter(Boolean);
   const gaps: string[] = [];
   if (drvMissing().length) gaps.push(t("{list}这次没查成。", { list: drvMissing().join(t("、")) }));
   if (failed.length) gaps.push(t("{list}没扫描成功。", { list: failed.join(t("、")) }));
@@ -2876,7 +2936,7 @@ function pageHome() {
         .join("")}${fold}</div>`
     : "";
   return `
-  <div class="hero"><div class="grow"><h1>${esc(s?.computer ?? t("正在读取电脑信息…"))}</h1>
+  <div class="hero"><div class="grow"><h1>${esc(s?.computer ?? (S.sysErr ? t("没读到电脑信息") : t("正在读取电脑信息…")))}</h1>
     <div class="muted">${esc(s ? modelName(s) : "")}${s ? ` · <button class="link" data-act="nav" data-page="hardware">${esc(t("完整配置"))} ›</button>` : ""}</div><div class="chips">${chips}</div>
     <div class="summary">${esc(summarySentence())}</div></div>
     <div class="hero-act"><button class="btn primary big" data-act="scan-all" ${scanning || S.busy ? "disabled" : ""} title="F5">${scanning ? `<i class="spin"></i> ${esc(t("正在扫描…"))}` : esc(t("重新扫描全部"))}</button>
@@ -2890,17 +2950,17 @@ function pageHome() {
     ${cardOr(S.drvErr, "drivers", t("驱动更新"), S.drv ? String(drvCount()) : "—", drvLabel, S.drvLoading || (S.catLoading && !drvCount()), drvCount() === 0 && !catIncomplete() && !drvMissing().length)}
     ${cardOr(S.drvErr, "winupdate", t("Windows 更新"), S.drv ? (S.drv.wu_error ? "!" : String(wuCount())) : "—", wuLabel, S.drvLoading, !S.drv?.wu_error && !S.drv?.wu_partial && !S.wuErr && wuCount() === 0 && failCount() === 0 && !S.drv?.pending_restart?.length)}
     ${S.safe?.verdict === "off" || S.safe?.open_threats?.length ? "" : safetyCard()}
-    ${cardOr(H.hwErr, "hardware", t("硬件检查"), H.tips ? String(warns.length) : "—", H.tips ? (warns.length ? t("条建议处理") : t("没有发现问题")) : notScanned, H.hwLoading, warns.length === 0)}
+    ${cardOr(H.hwErr, "hardware", t("硬件检查"), H.tips ? String(warns.length) : "—", H.tips ? (warns.length ? t("条建议处理") : hwMissing().length ? t("{list} 这次没查成", { list: hwMissing().join(t("、")) }) : t("没有发现问题")) : notScanned, H.hwLoading, warns.length === 0 && !hwMissing().length)}
     ${cardOr(S.disksErr, "disks", t("硬盘健康"), diskNum, diskLabel, S.disksLoading, !diskBad() && !diskWarn() && !diskUnknown() && !diskNone())}
     ${cardOr(S.junkErr, "junk", t("垃圾清理"), S.junk ? fmtSize(junkTotal()) : "—", S.junk ? (junkTotal() > 0 ? t("可以安全清理") : junkUnknown() ? t("{n} 项要管理员权限才能统计", { n: junkUnknown() }) : t("没有要清理的")) : notScanned, S.junkLoading, junkTotal() < 100 * 1048576 && !junkUnknown())}
-    ${cardOr(S.stErr, "startup", t("开机启动"), S.st ? String(stUnused() + stCrashed()) : "—", S.st ? (stUnused() && stCrashed() ? t("项用不上或崩溃过") : stUnused() ? t("项可能用不上") : stCrashed() ? t("项崩溃过") : t("没有用不上的")) : notScanned, S.stLoading, stUnused() + stCrashed() === 0)}
+    ${cardOr(S.stErr, "startup", t("开机启动"), S.st ? String(stUnused() + stCrashed()) : "—", S.st ? (stUnused() && stCrashed() ? t("项用不上或崩溃过") : stUnused() ? t("项可能用不上") : stCrashed() ? t("项崩溃过") : S.stUnread.length ? t("{list} 这次没查成", { list: S.stUnread.join(t("、")) }) : t("没有用不上的")) : notScanned, S.stLoading, stUnused() + stCrashed() === 0 && !S.stUnread.length)}
     ${cardOr(S.regErr, "registry", t("注册表"), S.reg ? String(regCount()) : "—", S.reg ? (regCount() ? t("个失效条目") : t("没有发现问题")) : notScanned, S.regLoading, regCount() === 0)}
   </div>
   ${problems.length ? `<h2>${esc(t("有问题的设备"))}</h2><div class="note warn">${esc(problems.some((p) => p.driver_may_help) ? t("设备管理器里有 {n} 个设备工作不正常，去“驱动更新”页看看能不能装上驱动。", { n: problems.length }) : t("设备管理器里有 {n} 个设备工作不正常，原因和处理办法见下表。", { n: problems.length }))}</div>
      <div class="tbl"><table><tr><th>${esc(t("设备"))}</th><th>${esc(t("问题"))}</th><th>${esc(t("硬件 ID"))}</th></tr>${problems
        .map(problemRow)
        .join("")}</table></div>` : ""}
-  ${s ? "" : loadingBlock(t("正在读取硬件信息…"))}
+  ${s ? "" : S.sysErr ? errNote(t("读取电脑信息失败：{e}", { e: S.sysErr }), "load-sys") : loadingBlock(t("正在读取硬件信息…"))}
   <p class="muted small" style="margin-top:16px">${esc(t("“重新扫描全部”只读取信息，不会改动任何东西。安装、清理、修复和查病毒都要你点了才会开始，每一步都记在日志里。"))}</p>`;
 }
 
@@ -3153,7 +3213,7 @@ async function installMajor(id: string) {
     t("现在的 {old} 不会被替换，两个版本并排装着。", v),
     m.family === "Python" ? t("Python 官方的安装包会把新版本放到命令行路径的最前面：装好以后，命令行里的 python 和 pip 就是 {series} 了。要用旧版本，输入 py -{old_series}。用 pip 装过的库要在 {series} 里再装一次。", v) : "",
     t("确认新版本好用以后，可以在下面的列表里卸载旧版本，也可以一直留着。"),
-    S.sys?.is_admin ? "" : t("⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。"),
+    S.admin ? "" : t("⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。"),
   ].filter(Boolean).join("\n\n");
   if ((await modal({ title: t("另装 {name}", { name: m.name }), body, ok: t("另装") })) !== "ok") return;
   startJob("apps", t("安装 {name}", { name: m.name }), S.appStatus, [m.id], { [m.id]: m.name });
@@ -3201,7 +3261,7 @@ const SHARED_PART = /visual c\+\+|redistributable|\.net|runtime|directx|vulkan|p
 async function uninstallApp(id: string) {
   const x = S.apps?.installed.find((a) => instId(a) === id);
   if (!x) return toast(t("找不到这个软件了，请重新扫描"), "bad");
-  if (x.scope !== "user" && !S.sys?.is_admin) return askAdmin(t("卸载软件"));
+  if (x.scope !== "user" && !S.admin) return askAdmin(t("卸载软件"));
   const name = x.name;
   const shared = SHARED_PART.test(name);
   const body = [
@@ -3299,7 +3359,7 @@ async function updateFromCard(id: string, cardName?: string) {
   // the card's own name for it ("iCUE"), not winget's package name
   const name = cardName || bareName(u.name, u.id);
   let body = t("把 {name} 从 {old} 更新到 {new}。和“软件更新”页一样：从官方地址下载，核对 SHA-256、数字签名和签名者，用 Defender 扫描，静默安装，再确认版本。\n\n更新时它可能会被关闭，请先保存工作。", { name, old: u.installed, new: u.available });
-  if (!S.sys?.is_admin) body += "\n\n" + t("⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。");
+  if (!S.admin) body += "\n\n" + t("⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。");
   if ((await modal({ title: t("更新 {name}", { name }), body, ok: t("开始更新") })) !== "ok") return;
   const go = await confirmInUse([u]);
   if (go?.length) await runAppUpdates(go);
@@ -3530,9 +3590,11 @@ function armouryHtml(): string {
     body += p(t("最近 {days} 天，主板灯光组件 {name} 崩溃了 {n} 次（最近 {time}）。这是华硕这个组件自己的毛病：用过它的程序（比如组件更新）结束几分钟后，它在收尾时出错退出，下次用到时 Windows 会再启动它。灯光正常就不用管，重装 Armoury Crate 也解决不了。", { days: a.days, name: c.name, n: c.count, time: c.last }), "muted");
   // the lost entries, the stopped services and the refused service above come with their own advice
   if (many && !a.lost.length && !off.length && !a.refused) body += p(t("如果灯光、风扇或更新不正常，先在“更新中心”里更新；还不行，就用华硕的卸载工具清掉，重启，再重新安装。"));
-  const level = a.lost.length ? "warn" : a.failed.length || off.length || many || a.refused ? "tip" : updates.length ? "info" : "ok";
-  const tag = { warn: t("建议尽快处理"), tip: t("建议处理"), info: t("{n} 个更新", { n: updates.length }), ok: t("正常") }[level];
-  if (level === "ok" && !disabled.length) body = p(unlisted.length ? t("服务都在运行。") : t("服务都在运行，组件都是最新的。")) + body;
+  if (a.unread.length) body += p(t("这次没读到：{list}。这里的结果可能不全。", { list: a.unread.join(sep) }));
+  const level = a.lost.length ? "warn" : a.failed.length || off.length || many || a.refused ? "tip" : updates.length || a.unread.length ? "info" : "ok";
+  const tag = { warn: t("建议尽快处理"), tip: t("建议处理"), info: updates.length ? t("{n} 个更新", { n: updates.length }) : t("没读全"), ok: t("正常") }[level];
+  // without a list from its updater nothing was compared
+  if (level === "ok" && !disabled.length) body = p(unlisted.length || !a.parts.length ? t("服务都在运行。") : t("服务都在运行，组件都是最新的。")) + body;
   const state = { running: ["ok", t("运行中")], stopped: ["bad", t("没在运行")], starting: ["wait", t("正在启动")], manual: ["wait", t("手动启动")], disabled: ["wait", t("已禁用")] } as const;
   body += `<details class="checks-more"><summary>${esc(t("服务和组件版本"))}</summary>
     <div class="tbl" style="margin-top:6px"><table>${a.services.map((x) => `<tr><td><div class="name">${esc(x.what)}</div><div class="meta">${esc(x.name)}</div></td><td><span class="status ${state[x.state][0]}">${esc(state[x.state][1])}</span></td></tr>`).join("")}</table></div>
@@ -4351,6 +4413,7 @@ function pageStartup() {
     h += `<div class="note ${failed ? "warn" : "ok"}">${esc(failed ? t("已更改 {n} 项，{failed} 项失败：{errors}", { n: ok, failed, errors: messages.slice(0, 3).join(t("；")) }) : t("已更改 {n} 项，下次开机生效", { n: ok }))}</div>`;
   }
   if (!S.st) return h + (S.stLoading ? loadingBlock(t("正在查找开机启动项…")) : "");
+  if (S.stUnread.length) h += `<div class="note warn">${esc(t("这次没读到：{list}。下面可能少了几项，过一会儿再重新扫描。", { list: S.stUnread.join(t("、")) }))}</div>`;
   const pend = stPending().length;
   const on = S.st.filter((i) => i.enabled).length;
   // both buttons and the number are always there: when they came with the first change, the toolbar broke into
@@ -4365,6 +4428,13 @@ function pageStartup() {
     h += `<div class="note info">${esc(t("发现 {n} 项可能用不上的开机启动：这台电脑上没有它们对应的硬件。", { n: unused.length }))}
       <button class="btn sm" data-act="startup-off-unused" ${busy ? "disabled" : ""}>${esc(t("全部关掉"))}</button>
       <div class="meta">${esc(t("“用不上”是按现在连着的硬件判断的；外接设备只是暂时没插的话，先别关。"))}</div></div>`;
+  return `${h}<div id="st-list">${startupList()}</div>`;
+}
+
+/** The startup items that match the search box. */
+function startupList() {
+  if (!S.st) return "";
+  const busy = !!S.busy;
   const KIND: Record<string, string> = { run: t("登录时运行"), folder: t("启动文件夹"), task: t("计划任务") };
   const START: Record<string, string> = { auto: t("自动"), delayed: t("自动（延迟）"), manual: t("手动"), disabled: t("已禁用") };
   const HINT: Record<string, [string, string]> = { unused: ["info", t("用不上")], keep: ["warn", t("建议保留")], gone: ["bad", t("文件已不在")], crash: ["bad", t("崩溃过")], optional: ["", t("可以关")] };
@@ -4377,14 +4447,14 @@ function pageStartup() {
       : esc(i.enabled ? t("开机自动运行") : t("已关闭"));
     const st = S.stStatus[i.id];
     return `<tr class="${changed ? "changed" : ""}"><td style="width:58px"><label class="switch" title="${esc(want ? t("开机自动运行") : t("已关闭"))}"><input type="checkbox" data-startup="${esc(i.id)}" ${want ? "checked" : ""} ${busy ? "disabled" : ""}><span></span></label></td>
-      <td><div class="name">${esc(i.name)}${KIND[i.kind] ? ` <span class="tag">${esc(KIND[i.kind])}</span>` : ""}${i.needs_admin && !S.sys?.is_admin ? ` <span class="tag">${esc(t("需要管理员"))}</span>` : ""}</div>
+      <td><div class="name">${esc(i.name)}${KIND[i.kind] ? ` <span class="tag">${esc(KIND[i.kind])}</span>` : ""}${i.needs_admin && !S.admin ? ` <span class="tag">${esc(t("需要管理员"))}</span>` : ""}</div>
         <div class="meta ellipsis" title="${esc(i.command || i.location)}">${i.program ? `${esc(t("属于 {p}", { p: i.program }))} · ` : ""}${esc(i.publisher || t("未知发布者"))} · <span class="mono">${esc(i.command || i.location)}</span></div>${hint}</td>
       <td style="width:150px">${st ? statusHtml(st) : `<div class="meta">${state}</div>${changed ? `<span class="tag ${want ? "" : "warn"}" style="margin-left:0">${esc(want ? t("将打开") : t("将关闭"))}</span>` : ""}`}</td></tr>`;
   };
   const q = S.stFilter.trim().toLowerCase();
   const match = (i: StartupItem) => !q || [i.name, i.publisher, i.program, i.command, i.location].some((x) => (x ?? "").toLowerCase().includes(q));
   const shown = S.st.filter(match);
-  if (!shown.length) h += `<div class="panel empty">${esc(t("没有匹配的开机启动项"))}</div>`;
+  let h = shown.length ? "" : `<div class="panel empty">${esc(t("没有匹配的开机启动项"))}</div>`;
   const groups: [string, string, StartupItem[]][] = [
     [t("开机自动运行的程序"), t("登录 Windows 时启动的程序，包括计划任务里“登录时”或“开机时”运行的。"), shown.filter((i) => i.kind !== "service")],
     [t("后台服务"), t("第三方软件装的、设成自动启动的服务。Windows 自己的服务和驱动组件不在这里，不会被改动。"), shown.filter((i) => i.kind === "service")],
@@ -4431,7 +4501,7 @@ function toggle(key: keyof Settings, title: string, desc: string) {
 
 function pageSettings() {
   const s = S.settings;
-  if (!s) return loadingBlock(t("正在读取设置…"));
+  if (!s) return head(t("设置"), t("设置保存在这台电脑上（每台电脑各自一份）。")) + (S.settingsErr ? errNote(t("读取设置失败：{e}", { e: S.settingsErr }), "load-settings") : loadingBlock(t("正在读取设置…")));
   const hoursInput = `<input class="num-input" type="number" min="0" max="720" data-setting-num="temp_min_age_hours" value="${s.temp_min_age_hours}">`;
   return `${head(t("设置"), t("设置保存在这台电脑上（每台电脑各自一份）。"))}
   <div class="panel">
@@ -4471,7 +4541,7 @@ function pageSettings() {
   <div class="toolbar"><button class="btn" data-act="load-log">${esc(t("刷新"))}</button><button class="btn" data-act="open-folder" data-id="logs">${esc(t("打开日志文件夹"))}</button>
     <button class="btn" data-act="open-folder" data-id="data">${esc(t("打开数据文件夹"))}</button></div>
   <textarea class="log" readonly>${esc(S.log)}</textarea>
-  <p class="muted small">${esc(t("机灵 RigWise {version} · GPL-3.0 开源 · 数据保存在 %LOCALAPPDATA%\\RigWise", { version: appVersion }))} · ${esc(S.sys?.is_admin ? t("管理员模式") : t("普通权限模式"))}</p>`;
+  <p class="muted small">${esc(t("机灵 RigWise {version} · GPL-3.0 开源 · 数据保存在 %LOCALAPPDATA%\\RigWise", { version: appVersion }))} · ${esc(S.admin ? t("管理员模式") : t("普通权限模式"))}</p>`;
 }
 
 // ---------------------------------------------------------------- RigWise's own updates
@@ -4570,7 +4640,7 @@ async function feedback(kind: string) {
     render();
   }
   const exportOnly = !form;
-  const admin = S.sys?.is_admin ? "" : "\n" + t("以管理员身份打开机灵再导出，报告里会多出传感器的原始数据，更容易查出读数问题。");
+  const admin = S.admin ? "" : "\n" + t("以管理员身份打开机灵再导出，报告里会多出传感器的原始数据，更容易查出读数问题。");
   const answer = await modal({
     title: exportOnly ? t("诊断报告") : t("反馈到 GitHub"),
     body: exportOnly
@@ -4796,7 +4866,16 @@ function scheduleRender() {
 let pressedAt = 0;
 let redrawLater = false;
 let redrawTimer = 0;
+/* While an input method (Chinese, Japanese, Korean) puts a word together, the box it is typed into
+   must stay: a redraw replaces it and leaves the word's letters behind (typing nihao into the startup
+   page's search box gave "nnini'hni'hao" and then the word, 2026-12-23). The redraw follows when the
+   word is done. */
+let composing: Element | null = null;
 function holdRedraw(): boolean {
+  if (composing?.isConnected && document.activeElement === composing) {
+    redrawLater = true;
+    return true;
+  }
   const held = pressedAt ? Date.now() - pressedAt : Infinity;
   if (held < 2000) {
     redrawLater = true;
@@ -4815,6 +4894,12 @@ document.addEventListener("pointerdown", () => { pressedAt = Date.now(); }, true
 document.addEventListener("pointerup", pointerReleased, true);
 document.addEventListener("pointercancel", pointerReleased, true);
 window.addEventListener("blur", pointerReleased);
+document.addEventListener("compositionstart", (ev) => { composing = ev.target as Element; }, true);
+document.addEventListener("compositionend", (ev) => {
+  composing = null;
+  typed(ev.target as HTMLInputElement);
+  if (redrawLater) render();
+}, true);
 
 const KEEP_FOCUS = ["flt", "code-q", "pflt", "stflt"];
 
@@ -4905,6 +4990,8 @@ document.addEventListener("click", async (ev) => {
       break;
     case "inst-sort": S.installedSort = id as typeof S.installedSort; patch("installed-list", installedTable()); break;
     case "inst-untracked": S.installedUntracked = !S.installedUntracked; render(); break;
+    case "load-sys": S.sysErr = ""; render(); void loadSys(); break;
+    case "load-settings": S.settingsErr = ""; render(); void loadSettings().then(render); break;
     case "scan-all": scanAll(); break;
     case "scan-apps": void scanApps(); break;
     case "scan-drivers": void scanDrivers(); break;
@@ -5094,8 +5181,8 @@ document.addEventListener("change", (ev) => {
   }
 });
 
-document.addEventListener("input", (ev) => {
-  const el = ev.target as HTMLInputElement;
+/** What was typed into one of the search boxes. */
+function typed(el: HTMLInputElement) {
   if (el.id === "flt") {
     S.installedFilter = el.value;
     const box = document.getElementById("installed-list");
@@ -5104,11 +5191,15 @@ document.addEventListener("input", (ev) => {
     S.codeQuery = el.value;
   } else if (el.id === "stflt") {
     S.stFilter = el.value;
-    render();
+    patch("st-list", startupList());
   } else if (el.id === "pflt") {
     H.procFilter = el.value;
     patch("mon-body", monBody());
   }
+}
+// the letters of a word still being put together are not searched for: `compositionend` has the word
+document.addEventListener("input", (ev) => {
+  if (!(ev as InputEvent).isComposing) typed(ev.target as HTMLInputElement);
 });
 
 /** The page's own rescan button: F5 runs it instead of reloading the window, which would throw away
@@ -5127,10 +5218,15 @@ function rescanPage() {
 const SEARCH_BOXES = ["flt", "stflt", "pflt", "code-q"];
 
 document.addEventListener("keydown", (ev) => {
-  const el = ev.target as HTMLElement;
-  const typing = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement;
   const ctrl = ev.ctrlKey && !ev.altKey && !ev.metaKey;
   const key = ev.key.toLowerCase();
+  // the WebView itself would load the page anew, and every result would be gone
+  const reload = ev.key === "F5" || (ctrl && key === "r");
+  if (reload) ev.preventDefault();
+  // Enter, Esc and the arrows belong to the input method while a word is put together
+  if (ev.isComposing) return;
+  const el = ev.target as HTMLElement;
+  const typing = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement;
   if (ev.key === "Enter" && el.id === "code-q") { void lookupCode(); return; }
   // Esc in a search box empties it
   if (ev.key === "Escape" && el instanceof HTMLInputElement && SEARCH_BOXES.includes(el.id) && el.value) {
@@ -5144,8 +5240,7 @@ document.addEventListener("keydown", (ev) => {
     el.click();
     return;
   }
-  if (ev.key === "F5" || (ctrl && key === "r")) {
-    ev.preventDefault();
+  if (reload) {
     if (!ev.repeat) rescanPage();
   } else if (ctrl && key === "f") {
     ev.preventDefault();
@@ -5195,7 +5290,7 @@ type MemModule = {
 type Memory = { total: number; used: number; load: number; slots: number; max_capacity: number; modules: MemModule[]; channels: string };
 type NvGpu = {
   index: number; name: string; driver: string; vbios: string; cores: number | null; mem_total: number; bar1_total: number; pcie_now: string;
-  pcie_max: string; pcie_slot_gen: number | null; pcie_replays?: number | null; clock_gpu_max: number | null; clock_mem_max: number | null; mem_oc?: number | null; power_limit: number | null; power_default: number | null;
+  pcie_max: string; pcie_slot_gen: number | null; idle?: boolean | null; pcie_replays?: number | null; clock_gpu_max: number | null; clock_mem_max: number | null; mem_oc?: number | null; power_limit: number | null; power_default: number | null;
   power_min: number | null; power_max: number | null; fan_manual?: number | null;
 };
 type Battery = {
@@ -5219,6 +5314,8 @@ type Bsod = { time: string; code: number; params: number[]; name: string; bit_fl
 type Os = {
   name: string; version: string; build: string; installed: string; upgraded: string; uptime: string; arch: string; computer: string;
   unexpected: number; unexpected_bsod: number; unexpected_last: string; bsods?: Bsod[]; hw_errors?: HwErrors;
+  /** records Windows didn't give, by name: their counts of 0 say nothing (hw.rs) */
+  unread?: string[];
   power_plan?: string; cpu_min_state?: number | null;
 };
 type ErrGroup = { kind: string; fatal: boolean; count: number; last: string; place: string; what: string };
@@ -5238,11 +5335,12 @@ type Timings = {
   cl: number; rcd: number; rcd_wr: number | null; rp: number; ras: number; rc: number; cwl: number | null; wr: number | null; rtp: number | null;
   faw: number | null; rrd_s: number | null; rrd_l: number | null; wtr_s: number | null; wtr_l: number | null; rfc: number | null; rfc_ns: number | null;
   refi: number | null; cke: number | null; xp: number | null;
-  rfc2: number | null; rfc4: number | null; rfcsb: number | null; cpded: number | null; rdrd: number[] | null; rdwr: number[] | null; wrrd: number[] | null; wrwr: number[] | null;
+  rfc2: number | null; rfc4: number | null; rfcsb: number | null; cpded: number | null; rdrd: Turn | null; rdwr: Turn | null; wrrd: Turn | null; wrwr: Turn | null;
   amd_turn: AmdTurn | null;
 };
 /** AMD turnarounds: read→read / write→write as [SCL, SC, SD, DD], read→write / write→read one value each */
-type AmdTurn = { rdrd: number[]; wrwr: number[]; rdwr: number; wrrd: number };
+type AmdTurn = { rdrd: Turn; wrwr: Turn; rdwr: number; wrrd: number };
+type Turn = [number, number, number, number];
 type MemChannel = { label: string; dimms: number[]; ranks: number[]; t: Timings };
 type LiveTimings = { source: string; ddr: string; speed: number | null; gear: string; cmd_rate: string; bclk: number | null; channels: MemChannel[]; uniform: boolean; verified: boolean; note: string; pstate: number | null };
 type PowerInfo = {
@@ -5287,7 +5385,7 @@ type AmdLive = {
   mem_temp: number | null; mem_shared: number | null;
 };
 type GpuEngines = { name: string; usage: number; engines: [string, number][]; dedicated_used: number; npu: boolean };
-type SysCounts = { processes: number; threads: number; handles: number; context_switches: number; system_calls: number; queue: number; uptime: string };
+type SysCounts = { processes: number | null; threads: number | null; handles: number | null; context_switches: number | null; system_calls: number | null; uptime: string };
 type Proc = {
   pid: number; parent: number; name: string; path: string; cpu: number; kernel: number; memory: number; commit: number; working_set: number;
   io_read: number; io_write: number; threads: number; handles: number; session: number;
@@ -5521,8 +5619,13 @@ function knownHtml(hw: HwInfo) {
   const order: Record<string, number> = { bad: 0, unknown: 1, fixed: 2, ok: 3 };
   const cls: Record<string, string> = { bad: "warn", unknown: "info", fixed: "good", ok: "good" };
   const label: Record<string, string> = { bad: t("受影响"), unknown: t("无法判断"), fixed: t("已修复"), ok: t("不受影响") };
-  const mine = all.filter((k) => k.state !== "none").sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9));
+  // without the list of drives it isn't known whether the PC has such a drive at all (known.rs `ssd_entry`)
+  const unread = all.filter((k) => k.state === "unknown" && !k.device);
+  const mine = all.filter((k) => k.state !== "none" && !unread.includes(k)).sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9));
   const none = all.filter((k) => k.state === "none");
+  const fold = (list: Known[], text: string) => (list.length ? `<details class="tips-hidden"><summary>${esc(text)}</summary>${list
+    .map((k) => `<div class="setting"><div class="grow"><span class="tag">${esc(k.area)}</span> ${esc(k.title)}</div>${src(k)}</div>`)
+    .join("")}</details>` : "");
   const bad = mine.filter((k) => k.state === "bad").length;
   const unk = mine.filter((k) => k.state === "unknown").length;
   const src = (k: Known) => `<button class="link" data-act="url" data-url="${esc(k.url)}">${esc(t("来源：{source}", { source: k.source }))} ›</button>`;
@@ -5546,9 +5649,8 @@ function knownHtml(hw: HwInfo) {
         ${k.how.length ? `<ol class="how">${k.how.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>` : ""}
         <div class="tip-foot">${src(k)}</div></details>`)
       .join("")}</div>` : ""}
-    ${none.length ? `<details class="tips-hidden"><summary>${esc(t("本机没有涉及硬件的 {n} 条", { n: none.length }))}</summary>${none
-      .map((k) => `<div class="setting"><div class="grow"><span class="tag">${esc(k.area)}</span> ${esc(k.title)}</div>${src(k)}</div>`)
-      .join("")}</details>` : ""}`;
+    ${fold(unread, t("另有 {n} 条这次没查成：{why}", { n: unread.length, why: unread[0]?.detail ?? "" }))}
+    ${fold(none, t("本机没有涉及硬件的 {n} 条", { n: none.length }))}`;
 }
 
 function cacheText(c: Cache) {
@@ -5570,10 +5672,13 @@ function pageHardware() {
     <button class="btn" data-act="hw-load" ${H.hwLoading ? "disabled" : ""}>${H.hwLoading ? `<i class="spin"></i> ${esc(t("读取中"))}` : esc(t("重新读取"))}</button>
     <button class="btn" data-act="hw-export" ${H.exporting ? "disabled" : ""}>${H.exporting ? `<i class="spin"></i> ${esc(t("生成中"))}` : esc(t("导出配置报告到桌面"))}</button></div>`;
 
+  const tips = tipsHtml();
+  const unread = hwMissing().length ? t("{list}这次没查成。", { list: hwMissing().join(t("、")) }) : "";
   h += `<h2>${esc(t("检查结果与建议"))}</h2>
     <label class="check-line"><input type="checkbox" data-act-change="oc-tips" ${H.oc ? "checked" : ""}> ${esc(t("同时显示超频 / 调优建议"))}
       <span class="muted small">${esc(hw.board.laptop ? t("（笔记本只给性能模式、降压和散热方面的建议；不会自动改任何设置）") : t("（按你的硬件给出常见的调整方向和经验值；不会自动改任何设置，改完一定要做稳定性测试）"))}</span></label>
-    ${tipsHtml() || `<div class="panel empty">${esc(t("没有发现需要处理的问题"))}</div>`}
+    ${unread ? `<div class="note warn">${esc(tips ? unread : sentences([t("查到的部分没有要处理的事。"), unread]))}</div>` : ""}
+    ${tips || (unread || !H.tips ? "" : `<div class="panel empty">${esc(t("没有发现需要处理的问题"))}</div>`)}
     ${knownHtml(hw)}`;
 
   // CPU
@@ -5739,6 +5844,7 @@ function pageHardware() {
     ${o.power_plan ? kv(t("电源计划"), `${esc(o.power_plan)}${o.cpu_min_state != null ? `<span class="muted small">${esc(t("（最小处理器状态 {n}%）", { n: o.cpu_min_state }))}</span>` : ""}`) : ""}
     ${o.unexpected ? kv(t("意外重启"), `<span class="warn-text">${esc(t("最近 30 天 {n} 次", { n: o.unexpected }))}</span><span class="muted small">${esc(o.unexpected_bsod ? t("（其中蓝屏 {b} 次，最近一次 {last}）", { b: o.unexpected_bsod, last: o.unexpected_last }) : t("（都没有蓝屏，最近一次 {last}）", { last: o.unexpected_last }))}</span>`) : ""}
     ${o.bsods?.length ? kv(t("蓝屏代码"), `${esc([...new Set(o.bsods.map((b) => b.name))].join(t("、")))}${o.bsods.some((b) => b.bit_flip) ? `<span class="muted small">${esc(t("（有一次出错地址和指令地址只差一个二进制位，像是硬件让数据翻转了一位）"))}</span>` : ""}`) : ""}
+    ${o.unread?.length ? kv(t("没读到"), `<span class="warn-text">${esc(o.unread.join(t("、")))}</span>`) : ""}
     ${hwErrKv(o.hw_errors)}
   </div></div>`;
   return h;
@@ -6132,15 +6238,14 @@ function monCpu(s: Snapshot) {
   const dpcHigh = r("cpu_dpc") + r("cpu_int") > 5;
   // without the counters these are missing, not 0
   const of = (k: string) => rd(k)?.value;
-  const cnt = (x: number) => (s.no_counters ? "—" : fx(x));
   let h = `${countersNote(s)}<div class="metrics">
     ${metric(t("总占用"), `${fx(of("cpu_total"), 1)}%`, pctBar(r("cpu_total")) + (rd("cpu_util") ? `<div class="meta">${esc(t("任务管理器口径 {v}%", { v: fx(r("cpu_util"), 1) }))}</div>` : ""))}
     ${metric(t("内核态"), `${fx(of("cpu_kernel"), 1)}%`, `<div class="meta">${esc(t("系统和驱动用掉的"))}</div>`)}
     ${metric(t("用户态"), `${fx(of("cpu_user"), 1)}%`, `<div class="meta">${esc(t("普通程序用掉的"))}</div>`)}
     ${metric(t("中断 + DPC"), `${rd("cpu_int") && rd("cpu_dpc") ? fx(r("cpu_int") + r("cpu_dpc"), 2) : "—"}%`, `<div class="meta">${dpcHigh ? `<span class="warn-text">${esc(t("偏高：可能有驱动拖慢系统"))}</span>` : esc(t("驱动处理硬件信号的时间"))}</div>`)}
-    ${metric(t("线程切换"), `${cnt(s.sys.context_switches)}/s`)}
-    ${metric(t("系统调用"), `${cnt(s.sys.system_calls)}/s`)}
-    ${metric(t("进程 / 线程 / 句柄"), `${cnt(s.sys.processes)} / ${cnt(s.sys.threads)} / ${cnt(s.sys.handles)}`)}
+    ${metric(t("线程切换"), `${fx(s.sys.context_switches)}/s`)}
+    ${metric(t("系统调用"), `${fx(s.sys.system_calls)}/s`)}
+    ${metric(t("进程 / 线程 / 句柄"), `${fx(s.sys.processes)} / ${fx(s.sys.threads)} / ${fx(s.sys.handles)}`)}
     ${metric(t("已开机"), esc(s.sys.uptime))}
   </div>`;
   const ct = rd("cpu_temp") ?? rd("cpu_tctl"), cm = rd("cpu_t_max"), cp = rd("cpu_pwr"), cv = rd("cpu_vid"), cl = rd("cpu_lim");
@@ -6340,14 +6445,22 @@ function pageMonitor() {
   <div id="mon-body">${monBody()}</div>`;
 }
 
+/** When the last sample came. None comes while the window is minimized, in the tray or on another virtual desktop. */
+let sampleAt = 0;
+
 function onSensors(s: Snapshot) {
+  const missed = sampleAt > 0 && Date.now() - sampleAt > 3000;
+  sampleAt = Date.now();
   if (s.procs) H.procs = s.procs;
   // the recording stopped by itself (a write failed): say so once, and redraw the button
   const stopped = !!H.snap?.logging && !s.logging && !!s.log_error;
   H.snap = s;
   if (stopped) { toast(t("记录已停止：{e}", { e: s.log_error ?? "" }), "bad"); if (S.page === "monitor") render(); }
   remember(s);
-  if (H.monRange !== 60 && S.page === "monitor" && Date.now() - H.rangeAt > (H.monRange === 600 ? 5000 : 60000)) void loadRange();
+  // the curves go on where they stopped: get the time between from the backend. The window's focus
+  // event does that too, but a window isn't focused on every way back to its virtual desktop
+  if (missed && S.page === "monitor") void refillHist().then(loadRange);
+  else if (H.monRange !== 60 && S.page === "monitor" && Date.now() - H.rangeAt > (H.monRange === 600 ? 5000 : 60000)) void loadRange();
   if (S.page === "bench") patch("stress-sensors", stressSensors());
   if (S.page !== "monitor") return;
   const main = $("#main");
@@ -6750,20 +6863,18 @@ function goPage(p: Page) {
     }
   }, 1000);
   try { appVersion = await getVersion(); renderNav(); } catch { /* shown empty */ }
-  try { gotSettings(await invoke<Settings>("get_settings")); } catch { /* defaults stay */ }
+  // asked on its own: the PC's summary, which says it too, can take long or fail
+  S.admin = await invoke<boolean>("is_admin").catch(() => false);
+  await loadSettings();
   try {
     S.update = await invoke<UpdateStatus>("update_status");
     if (S.update.updated_to) toast(t("已更新到机灵 {version}", { version: S.update.updated_to }), "ok");
   } catch { /* shown as unknown */ }
-  try {
-    S.sys = await invoke<SysInfo>("get_system_info");
-    S.rebootPending = S.sys.reboot_pending;
-  } catch (e) {
-    toast(t("读取电脑信息失败：{e}", { e: errText(e) }), "bad");
-  }
-  render();
+  // the scans don't wait for the PC's summary: it takes 0.3-0.5 s, and a Windows service that hangs
+  // while it is read would have kept every scan from starting
   scanAll();
-  // back from the tray or from minimized: the backend sent no samples meanwhile, its history has them
+  void loadSys();
+  // back from the tray, from minimized or to this virtual desktop: the backend sent no samples meanwhile, its history has them
   const back = () => {
     rescanIfStale();
     void refreshFans();

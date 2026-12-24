@@ -826,15 +826,42 @@ fn python_series(a: &InstalledApp) -> Option<String> {
     (digits(major) && digits(minor)).then(|| format!("{major}.{minor}{suffix}"))
 }
 
+/// The series a Python uninstall entry's name gives, without its bitness ("3.15"), from Python's
+/// own installers ("Python 3.14.11 (64-bit)") and from the Python install manager, whose entries
+/// carry no bitness ("Python 3.15.3", key `pymanager-pythoncore-3.15-64`, DisplayVersion "3.15-64").
+/// Parts such as "Python 3.14.11 Documentation (64-bit)" give none.
+fn python_named_series(a: &InstalledApp) -> Option<String> {
+    if !a.publisher.eq_ignore_ascii_case("Python Software Foundation") {
+        return None;
+    }
+    let rest = a.name.strip_prefix("Python ")?;
+    let (version, bits) = rest.split_once(' ').unwrap_or((rest, ""));
+    if !matches!(bits, "" | "(64-bit)" | "(32-bit)") {
+        return None;
+    }
+    let parts: Vec<&str> = version.split('.').collect();
+    let digits = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit());
+    (parts.len() >= 2 && parts.iter().all(|p| digits(p))).then(|| format!("{}.{}", parts[0], parts[1]))
+}
+
 /// Whether a Python series is registered for all users (HKLM) and for this user (HKCU), by
 /// Python's own registration (PEP 514: `SOFTWARE\Python\PythonCore\<key>`; a 32-bit Python
-/// for all users is in the 32-bit view).
+/// for all users is in the 32-bit view). One whose python.exe is gone doesn't count.
 fn python_registered(key: &str) -> (bool, bool) {
-    let path = format!(r"SOFTWARE\Python\PythonCore\{key}");
+    let path = format!(r"SOFTWARE\Python\PythonCore\{key}\InstallPath");
     let view = if key.ends_with("-32") { KEY_WOW64_32KEY } else { KEY_WOW64_64KEY };
-    let machine = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(&path, KEY_READ | view).is_ok();
-    let user = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(&path, KEY_READ).is_ok();
+    let there = |k: std::io::Result<RegKey>| k.is_ok_and(|k| python_there(&reg_str(&k, ""), &reg_str(&k, "ExecutablePath")));
+    let machine = there(RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(&path, KEY_READ | view));
+    let user = there(RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(&path, KEY_READ));
     (machine, user)
+}
+
+/// Whether the Python a registration names (its folder and, when it says so, its exe) is on the PC.
+/// One that can't be looked at counts as there. On the 9700X workstation (2026-12-23) 3.15 was
+/// still registered in a temp folder deleted long ago.
+fn python_there(dir: &str, exe: &str) -> bool {
+    let exe = if exe.trim().is_empty() { Path::new(dir.trim()).join("python.exe") } else { exe.trim().into() };
+    exe.is_absolute() && exe.try_exists().unwrap_or(true)
 }
 
 // ------------------------------------------------------------------ winget table parsing
@@ -1409,12 +1436,14 @@ fn list_rows(raw: &str) -> Vec<ListRow> {
 /// winget's APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND: a `winget list` query matched nothing.
 const WINGET_NO_MATCH: u32 = 0x8A150014;
 
-/// `winget list`, everything installed, or with `name` only what that name matches. None when
+/// `winget list`, everything installed, or with `name` only what that name matches among winget's
+/// own packages: asking the Store too, as winget does by default, took 3.4-4.0 s per lookup instead
+/// of 0.5-0.6 s (13900KS, 2026-12-23), and its rows aren't used (`from_winget_source`). None when
 /// winget failed or timed out.
 fn winget_list(name: Option<&str>) -> Option<Vec<ListRow>> {
     let mut args = vec!["list"];
     if let Some(n) = name {
-        args.extend(["--name", n]);
+        args.extend(["--name", n, "--source", "winget"]);
     }
     let o = winget(&args, Duration::from_secs(180)).ok()?;
     if o.timed_out {
@@ -1616,7 +1645,7 @@ fn resolve_unmatched(installed: &mut [InstalledApp]) -> (Vec<AppUpdate>, bool) {
                 let k = next.fetch_add(1, Ordering::Relaxed);
                 let Some((i, q)) = todo.get(k) else { break };
                 let rows = winget_list(Some(q));
-                found.lock().unwrap().push((*i, rows));
+                found.lock().unwrap_or_else(|e| e.into_inner()).push((*i, rows));
             });
         }
     });
@@ -1745,6 +1774,13 @@ fn new_major_of(f: &MajorFamily, installed: &[InstalledApp], listed: &[ListRow],
     if version_order(best, have) != Some(std::cmp::Ordering::Greater) {
         return None;
     }
+    // installed in a way winget doesn't match to its package: the Python install manager's
+    // "Python 3.15.3", which winget lists as Python.Python.3.14 (9700X workstation, 2026-12-23).
+    // An entry whose folder was deleted by hand doesn't count.
+    let left = |a: &InstalledApp| a.gone || (!a.location.is_empty() && !Path::new(&a.location).try_exists().unwrap_or(true));
+    if f.prefix == "Python.Python." && installed.iter().any(|a| python_named_series(a).as_deref() == Some(best) && !left(a)) {
+        return None;
+    }
     let entry = entry_of(installed, row);
     Some(NewMajor {
         id: offer.id.clone(),
@@ -1799,6 +1835,11 @@ fn new_majors(installed: &[InstalledApp], listed: &[ListRow]) -> Vec<NewMajor> {
         }
         let Some(searched) = winget_search_id(f.prefix) else { continue };
         if let Some(mut m) = new_major_of(f, installed, listed, &searched) {
+            // Python's own registration (PEP 514) knows the series whatever installed it
+            if f.prefix == "Python.Python." && [m.series.clone(), format!("{}-32", m.series)].iter().any(|k| python_registered(k) != (false, false)) {
+                log(&format!("{} {}: already registered under SOFTWARE\\Python\\PythonCore, not offered", m.family, m.series));
+                continue;
+            }
             m.install_scope = if f.prefix == "Python.Python." { python_scope(&m.old_series).into() } else { m.scope.clone() };
             log(&tr!("{name} 已经出了（{v}），winget 把每个大版本当成单独的软件，不会当成 {old} 的更新提示", name = m.name, v = m.version, old = m.old_name));
             out.push(m);
@@ -3299,8 +3340,14 @@ pub fn running_programs(u: &AppUpdate, arp: Option<&InstalledApp>) -> Vec<crate:
 }
 
 /// Startup items the update switched on, for the result and the log.
-fn note_autostart(r: &mut ItemResult, before: &[crate::startup::Item]) {
-    r.startup = crate::startup::switched_on(before, &crate::startup::snapshot());
+fn note_autostart(r: &mut ItemResult, before: &crate::startup::Scan) {
+    let mut after = crate::startup::snapshot();
+    if !after.unread.is_empty() && before.unread.is_empty() {
+        // Windows gave the scheduled tasks before the update and doesn't now: once more
+        std::thread::sleep(Duration::from_secs(2));
+        after = crate::startup::snapshot();
+    }
+    r.startup = crate::startup::switched_on(before, &after);
     if !r.startup.is_empty() {
         let list = r.startup.iter().map(|s| format!("{} ({}{})", s.name, s.id, if s.again { ", was off" } else { "" })).collect::<Vec<_>>().join(", ");
         log(&tr!("{id}：更新后开机启动打开了：{list}", id = r.id, list));
@@ -5292,6 +5339,37 @@ mod tests {
         assert!(new_major_of(f, &installed, &both, &searched).is_none());
         // no Python installed: nothing
         assert!(new_major_of(f, &installed, &listed[1..], &searched).is_none());
+        // the 9700X workstation (2026-12-23): 3.15.3 from the Python install manager, which winget
+        // lists as Python.Python.3.14 ("> 3.14.11"), next to 3.14.11 from Python's installer
+        let mut pym = arp("pymanager-pythoncore-3.15-64", "user");
+        pym.name = "Python 3.15.3".into();
+        pym.version = "3.15-64".into();
+        pym.publisher = "Python Software Foundation".into();
+        let mut seen = listed.clone();
+        seen.push(row("Python 3.15.3", "Python.Python.3.14", "> 3.14.11"));
+        let offer = |pym: InstalledApp| new_major_of(f, &[installed.clone(), vec![pym]].concat(), &seen, &searched).map(|m| m.series);
+        assert_eq!(offer(pym.clone()), None);
+        // only its entry is left: the folder is there, then deleted, then the uninstaller gone too
+        let dir = std::env::temp_dir().join(format!("rw-python-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        pym.location = dir.to_string_lossy().into();
+        assert_eq!(offer(pym.clone()), None);
+        assert!(!python_there(&pym.location, ""), "a folder without python.exe");
+        fs::write(dir.join("python.exe"), b"x").unwrap();
+        assert!(python_there(&pym.location, "") && python_there("", &dir.join("python.exe").to_string_lossy()));
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(!python_there(&pym.location, "") && !python_there(&pym.location, &dir.join("python.exe").to_string_lossy()) && !python_there("", ""));
+        assert_eq!(offer(pym.clone()).as_deref(), Some("3.15"));
+        assert_eq!(offer(InstalledApp { gone: true, location: String::new(), ..pym }).as_deref(), Some("3.15"));
+        // entries that name no series of their own don't hide it
+        let named = |name: &str| python_named_series(&InstalledApp { name: name.into(), publisher: "Python Software Foundation".into(), ..Default::default() });
+        assert_eq!(named("Python 3.15.3").as_deref(), Some("3.15"));
+        assert_eq!(named("Python 3.14.11 (64-bit)").as_deref(), Some("3.14"));
+        assert_eq!(named("Python 3.13.2 (32-bit)").as_deref(), Some("3.13"));
+        for other in ["Python 3.14.11 Documentation (64-bit)", "Python Launcher", "Python Install Manager", "Python 3", "Python 3.15.0a2"] {
+            assert_eq!(named(other), None, "{other}");
+        }
+        assert_eq!(python_named_series(&InstalledApp { name: "Python 3.15.3".into(), publisher: "Someone".into(), ..Default::default() }), None);
     }
 
     /// The newer major versions a scan would show on this PC (`new_majors`), read-only.

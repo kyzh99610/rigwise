@@ -1,0 +1,40 @@
+# Windows Update
+
+Files: `wu.rs`, `wuerr.rs`, `wufix.rs`.
+
+The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
+
+## Search, install and error codes
+
+- `wu.rs` / `wuerr.rs` / `wufix.rs` (Windows Update install, error-code explanations, repair ladder, Update Catalog + DISM fallback;
+  an update the install-time search no longer offers is looked up in the local Windows Update database by its id (`wu::local_state`, offline, under a second;
+  an online search by id took 25 s): installed meanwhile = a success with its title, not a failure with its id (8700G PC, 2026-12-17: Defender had fetched definitions 1.467.51.0 itself hours before the scan still offered KB2267602 1.467.51.0);
+  a failed driver (title without KB) that the current Windows Update scan no longer offers is shown as settled and not counted;
+  a failed KB update that Windows' servicing stack installed after the failure (Setup log, Microsoft-Windows-Servicing event 2 with IntendedPackageState 5112 = Installed and ErrorCode 0, `wufix::cbs_after`;
+  read by everyone, language-independent fields) is dropped, and one that only waits for a restart (event 4) shows as "only waits for a restart" with a 重启电脑 button and is not counted: on the BD790i (2026-12-18) Windows Update recorded 0x8024202A for the .NET Framework update KB5137282 one second after CBS had staged it, CBS installed it at the next restart (17:16), and Windows Update's history never got a success entry, so the page kept offering repairs for an installed update.
+- 0x8024202A is in neither wuerror.h (SDK 10.0.26100 ends at 0x80242026) nor Microsoft Learn; `wuerr.rs` names it as the update handler's (WU_E_UH_*, 0x80242xxx) and says to restart first, and other unknown 0x80242xxx codes get the same steps.
+- 0x80240438 means that the server wasn't reached, not "blocked by a policy" (0.8.31).
+- The health check asks Microsoft's server five times and says how many answered.
+- A driver failure that a whole Windows Update search no longer offered stays settled when a later search is partial (`wu-settled` in localStorage).
+- A Store app installed in the same minute as its recorded failure counts as installed since.
+- The page's 重新检查 (and F5) reads the history again too: the Store retried App Installer by itself at 18:59 and installed 1.30.320, two minutes after the window had read its 12:01 failure (0x80240034) at start and kept showing it;
+  `cargo test --lib live_wu_failing -- --ignored --nocapture` prints what the page lists and the Setup log's events per failed KB;
+  a Windows Update driver offer whose devices all run a newer vendor driver (version from the title, INF date;
+  same device class, so extension packages count only against the device's own extensions, below;
+  Windows' own drivers never count) is marked 比现在用的旧, not ticked and not counted (`catdrv::newer_running`): Windows Update ranks the board maker's package that names this PC above the chip maker's newer one, so it keeps offering it after Intel DSA / AMD Software / the catalog installed a newer driver;
+  an Extension offer is compared with the extensions the device runs (DEVPKEY_Device_ExtendedConfigurationIds, each named through `HKLM\SYSTEM\DriverDatabase`, which everyone may read) by the INF's name for the device (Windows Update's `DriverModel`), because a maker may change an extension's ExtensionId: on the G513QY (2026-12-17) Windows Update kept offering Intel's "Intel® PROSet/Wireless WiFi Software extension" 22.1210.0.2 (2023-02-13, ExtensionId {22d79503-…}, unpacked from the downloaded package) to an AX1675x running 24.1090.0.3 (2026-10-13, {4d3c822d-…}, put there by the Killer suite), which installing would have added beside it;
+  `live_device_extensions` lists them)
+
+- A process's first call to the update service is made by itself, and again until it works (`wu::first_call`, in `session()`), while the scans that came with it wait.
+  Windows' client part sets itself up during that call, and with other threads busy with COM it fails with 0x80040155 (interface not registered).
+  The app begins all its scans at once, so its first call failed at every start on the 13900KS (8 of 8, 2026-12-23) and worked 0.1 s later; made 6 s after the start it worked at once (3 of 3).
+  What failed in the starts looked at was the update history; up to 0.8.27 a failed count was read as 0 entries, so failed updates went unnoticed until the next 重新检查.
+  `live_history_together` asks from 8 threads at once; only a process's first calls can fail, so it was run again and again: 8 of 30 runs failed before, 0 of 60 with one first call.
+
+## The strong repair and the component reset
+
+- Windows Update repair (0.8.17, from an outside review of 0.8.16): the strong repair changes the WinHTTP proxy only for errors whose own steps include "network" (`wufix::points_at_network`;
+  0x80244022, Microsoft's 503, is retry only), logs the old proxy and gives the `netsh winhttp set proxy` command to put it back;
+  the component reset empties the BITS queue through `Remove-BitsTransfer` (Windows 10/11 keep it in qmgr.db, so deleting qmgr*.dat did nothing) and reports the jobs left and each service's state as read back (`wufix::reset_report`);
+  a failed `Delete-DeliveryOptimizationCache` is reported and its files stay junk.
+- From an outside review of 0.8.18 (2026-12-19): the component reset cancels only Windows Update's own BITS jobs (owner SYSTEM, every file under `SoftwareDistribution`), leaves other programs' and users' jobs alone and says how many.

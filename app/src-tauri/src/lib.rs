@@ -54,6 +54,7 @@ mod smu;
 mod guide;
 mod uninstall;
 mod catdrv;
+mod drvstore;
 mod bios;
 mod whea;
 mod winget_exe;
@@ -120,6 +121,20 @@ fn need_admin() -> Result<(), String> {
 }
 
 // ------------------------------------------------------------------ system
+
+/// An error in a page that nothing there handled: a line in the log, so that a PC nobody can reach
+/// still tells what went wrong. Each text once, 500 characters, 20 per run.
+#[tauri::command]
+fn page_error(text: String) {
+    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let line = text.chars().take(2000).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(500).collect::<String>();
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if line.is_empty() || seen.len() >= 20 || seen.contains(&line) {
+        return;
+    }
+    util::log(&format!("page error: {line}"));
+    seen.push(line);
+}
 
 #[tauri::command]
 async fn get_system_info() -> Result<system::SystemInfo, String> {
@@ -189,6 +204,11 @@ async fn reboot_now(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 async fn installers_running() -> Result<Vec<String>, String> {
     blocking(system::installers_running).await
+}
+
+#[tauri::command]
+fn is_admin() -> bool {
+    util::is_admin()
 }
 
 #[tauri::command]
@@ -1390,7 +1410,7 @@ fn uninstall_reveal(path: String) -> Result<String, String> {
 // ------------------------------------------------------------------ startup items
 
 #[tauri::command]
-async fn scan_startup() -> Result<Vec<startup::Item>, String> {
+async fn scan_startup() -> Result<startup::Scan, String> {
     blocking(startup::scan).await
 }
 
@@ -1675,7 +1695,7 @@ async fn feedback_report() -> Result<FeedbackReport, String> {
         hw::refresh_memory(&mut h.memory);
         let disks = disk::scan(&Reporter::silent("disks")).disks;
         let tips = tips::tips(&h, false);
-        let problems = system::wmi().map(|w| system::problem_devices(&w)).unwrap_or_default();
+        let problems = system::wmi().and_then(|w| system::problem_devices(&w)).unwrap_or_default();
         let snap = sensors::latest();
         let ring0 = ring0::diagnostics();
         let settings = settings::load();
@@ -2134,6 +2154,8 @@ pub fn run() {
     crashlog::install();
     i18n::init();
     if setup_helper {
+        // no window to come: an error goes into the log, never into a box setup would wait for
+        crashlog::window_is_up();
         std::process::exit(install_pawnio_for_setup());
     }
     // Administrator account: ask UAC for an elevated copy before anything else opens; "否" carries
@@ -2194,8 +2216,18 @@ pub fn run() {
     // elevation::relaunch_elevated) or RIGWISE_DEBUG_PORT opens a local WebView2 debugging port, so a test tool can drive
     // the elevated window, which Windows keeps out of reach of normal programs. While it is open
     // any local program can control this window, so it is for supervised test runs only.
+    // With RIGWISE_DEBUG_HIDDEN set as well the window stays hidden, off the screen of whoever is
+    // using the PC meanwhile; the page and its scans run all the same.
     #[allow(unused_mut)]
     let mut context = tauri::generate_context!();
+    // Even a hidden window takes the keyboard focus when it is made, and then swallows what the
+    // person at the PC types.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("RIGWISE_DEBUG_HIDDEN").is_some() {
+        for w in context.config_mut().app.windows.iter_mut() {
+            w.focus = false;
+        }
+    }
     #[cfg(debug_assertions)]
     if let Some(port) = std::env::args()
         .find_map(|a| a.strip_prefix("--debug-port=").and_then(|p| p.parse::<u16>().ok()))
@@ -2219,10 +2251,12 @@ pub fn run() {
             update_status,
             update_check,
             update_install,
+            page_error,
             get_system_info,
             reboot_pending,
             reboot_now,
             installers_running,
+            is_admin,
             relaunch_admin,
             enable_system_restore,
             busy_state,
@@ -2330,9 +2364,12 @@ pub fn run() {
             ring0_resume,
         ])
         .setup(|app| {
+            crashlog::window_is_up();
             // first: the window stays hidden until it fits the screen
             fit_main_window(app);
-            tray::show(app.handle());
+            if !cfg!(debug_assertions) || std::env::var_os("RIGWISE_DEBUG_HIDDEN").is_none() {
+                tray::show(app.handle());
+            }
             tray::create(app.handle())?;
             instance::listen(app.handle());
             // the installer asks a running RigWise to quit before it replaces it

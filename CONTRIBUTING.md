@@ -8,7 +8,7 @@
 
 **Translations:** the interface text is in `app/src/locales/<language>.json`, the Simplified Chinese source on the left and the translation on the right. Run `cd app; npm run i18n` afterwards.
 
-**Code:** the Rust (Tauri 2) backend is in `app/src-tauri/src`, the frontend in `app/src/main.ts`. Before sending a change run `npx tsc --noEmit`, `node scripts/i18n.mjs --strict` and `cargo test --lib`. Every user-visible string goes through `tr!` / `t()` and is translated into all 9 languages. For a new feature, open an issue first. The safety rules (scans change nothing, downloads only from official sources, low-level access is read-only, with its one exception) are in `CLAUDE.md`.
+**Code:** the Rust (Tauri 2) backend is in `app/src-tauri/src`, the frontend in `app/src/main.ts`. Before sending a change run `npx tsc --noEmit`, `node scripts/i18n.mjs --strict` and `cargo test --lib`. Every user-visible string goes through `tr!` / `t()` and is translated into all 9 languages. For a new feature, open an issue first. The safety rules (scans change nothing, downloads only from official sources, low-level access is read-only, with its one exception) are in `CLAUDE.md`; how each module works and what was measured on which PC is in [`docs/notes`](docs/notes).
 
 Contributions are released under the GPL-3.0.
 
@@ -18,6 +18,6 @@ Contributions are released under the GPL-3.0.
 
 **翻译**：界面文字在 `app/src/locales/<语言>.json`，左边是简体中文原文，右边是译文。改完运行 `cd app; npm run i18n` 检查。
 
-**代码**：Rust（Tauri 2）后端在 `app/src-tauri/src`，前端是 `app/src/main.ts`。提交前运行 `npx tsc --noEmit`、`node scripts/i18n.mjs --strict` 和 `cargo test --lib`。用户看到的文字都要经过 `tr!` / `t()`，并在 9 种语言里都有译文。新功能请先开一个 Issue 说说想法。安全规则（扫描不改动任何东西、只从官方来源下载、底层只读，唯一的例外也写在里面）见 `CLAUDE.md`。
+**代码**：Rust（Tauri 2）后端在 `app/src-tauri/src`，前端是 `app/src/main.ts`。提交前运行 `npx tsc --noEmit`、`node scripts/i18n.mjs --strict` 和 `cargo test --lib`。用户看到的文字都要经过 `tr!` / `t()`，并在 9 种语言里都有译文。新功能请先开一个 Issue 说说想法。安全规则（扫描不改动任何东西、只从官方来源下载、底层只读，唯一的例外也写在里面）见 `CLAUDE.md`；各模块的做法和每台电脑上的实测记录在 [`docs/notes`](docs/notes)（英文）。
 
 提交的代码以 GPL-3.0 发布。

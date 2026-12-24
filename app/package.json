@@ -9,6 +9,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "i18n": "node scripts/i18n.mjs",
+    "page-test": "node scripts/page-test.mjs",
+    "icons": "node scripts/icons.mjs",
     "release": "node scripts/release.mjs"
   },
   "dependencies": {

@@ -1476,6 +1476,9 @@ pub struct Os {
     pub fan_tool_crashes: Vec<ToolCrash>,
     /// hardware errors Windows recorded in the same 30 days (WHEA)
     pub hw_errors: crate::whea::HwErrors,
+    /// which of these records Windows didn't give, by name (the hardware errors have their own
+    /// `error`): a count of 0 then says nothing
+    pub unread: Vec<String>,
     /// the active power plan as Windows names it (in the user's language) and its minimum processor
     /// state on mains power, %
     pub power_plan: String,
@@ -1606,11 +1609,11 @@ fn parse_kp41(xml: &str) -> Restarts {
 /// Unclean restarts in the last 30 days from the System log (readable without admin rights).
 fn unexpected_restarts(o: &mut Os) {
     let q = "/q:*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41 and TimeCreated[timediff(@SystemTime) <= 2592000000]]]";
-    let Ok(out) = util::run("wevtutil", &["qe", "System", q, "/f:xml", "/rd:true", "/c:200"], std::time::Duration::from_secs(20)) else { return };
-    if !out.ok() {
+    let Ok(xml) = util::events("System", q, 200) else {
+        o.unread.push(tr!("意外重启记录"));
         return;
-    }
-    let r = parse_kp41(&out.stdout);
+    };
+    let r = parse_kp41(&xml);
     let local = |t: Option<chrono::DateTime<chrono::Utc>>| t.map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
     o.unexpected = r.n;
     o.unexpected_bsod = r.bsod;
@@ -1725,12 +1728,12 @@ fn parse_tool_crashes(xml: &str) -> Vec<ToolCrash> {
 /// .NET runtime crashes in the last 30 days from the Application log (no admin rights needed).
 fn runtime_crashes(o: &mut Os) {
     let q = "/q:*[System[Provider[@Name='Application Error'] and EventID=1000 and TimeCreated[timediff(@SystemTime) <= 2592000000]]]";
-    let Ok(out) = util::run("wevtutil", &["qe", "Application", q, "/f:xml", "/rd:true", "/c:500"], std::time::Duration::from_secs(20)) else { return };
-    if !out.ok() {
+    let Ok(xml) = util::events("Application", q, 500) else {
+        o.unread.push(tr!("程序崩溃记录"));
         return;
-    }
-    let (n, apps, last) = parse_runtime_crashes(&out.stdout);
-    o.fan_tool_crashes = parse_tool_crashes(&out.stdout);
+    };
+    let (n, apps, last) = parse_runtime_crashes(&xml);
+    o.fan_tool_crashes = parse_tool_crashes(&xml);
     o.runtime_crashes = n;
     o.runtime_apps = apps;
     o.runtime_last = last.map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
@@ -2002,9 +2005,9 @@ pub fn info() -> HwInfo {
     let fan_tool = if fan_manual { crate::procs::exe_names().iter().find(|e| crate::startup::gpu_fan_tool(e)).map(|e| crate::startup::fan_tool_name(e)) } else { None };
     let nv_power = if gpus.iter().any(|g| g.nv.is_some()) { nv_power_mode() } else { None };
     let displays = crate::display::displays();
-    let os = os_job.join().unwrap_or_default();
+    let os = os_job.join().unwrap_or_else(|_| Os { unread: vec![tr!("意外重启记录"), tr!("程序崩溃记录")], ..Default::default() });
     let bios = crate::bios::firmware(&cpu, &board, &sm);
-    let known = crate::known::check(&known_facts(&cpu, &board, &gpus, dev_job.join().unwrap_or_else(|_| crate::known::Devices::default())));
+    let known = crate::known::check(&known_facts(&cpu, &board, &gpus, dev_job.join().unwrap_or_else(|_| crate::known::Devices { disks_unread: true, ..Default::default() })));
     HwInfo { cpu, board, memory, gpus, npus, displays, os, batteries, ring0, gpu_tuners, fan_tool, nv_power, cpu_recent: None, known, bios }
 }
 
@@ -2033,6 +2036,7 @@ fn known_facts(cpu: &Cpu, board: &Board, gpus: &[GpuInfo], d: crate::known::Devi
         sb_servicing: d.sb,
         nics: d.nics,
         disks: d.disks,
+        disks_unread: d.disks_unread,
         gpus: gpus
             .iter()
             .map(|g| crate::known::Card {
@@ -2225,6 +2229,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
             let flip = if b.bit_flip { tr!("；出错地址和正在执行的指令地址只差一个二进制位，像是硬件让数据翻转了一位") } else { String::new() };
             line(&tr!("蓝屏"), &format!("{} {} ({params}){flip}", b.time, b.name));
         }
+    }
+    if !h.os.unread.is_empty() {
+        line(&tr!("没读到"), &h.os.unread.join(&tr!("、")));
     }
     let he = &h.os.hw_errors;
     if !he.error.is_empty() {
@@ -2571,7 +2578,8 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         };
         line("", "");
         line(&tr!("已知问题"), &k.title);
-        line(&tr!("本机"), &format!("{} · {state}", k.device));
+        // without a device the list of drives couldn't be read: the detail says so
+        line(&tr!("本机"), &format!("{} · {state}", if k.device.is_empty() { &k.detail } else { &k.device }));
         line(&tr!("来源"), &format!("{} {}", k.source, k.url));
     }
     format!("{}\n{}\n{r}", tr!("机灵 RigWise 硬件报告"), "=".repeat(40))

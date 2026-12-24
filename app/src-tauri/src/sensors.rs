@@ -103,13 +103,25 @@ pub struct GpuEngines {
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct SysCounts {
-    pub processes: f64,
-    pub threads: f64,
-    pub handles: f64,
-    pub context_switches: f64,
-    pub system_calls: f64,
-    pub queue: f64,
+    pub processes: Option<u32>,
+    pub threads: Option<u32>,
+    pub handles: Option<u32>,
+    /// per second; None while nobody looks (`Sampler::rates`)
+    pub context_switches: Option<f64>,
+    pub system_calls: Option<f64>,
     pub uptime: String,
+}
+
+/// What a sample is for: each of these costs extra.
+#[derive(Clone, Copy, Debug, Default)]
+struct Ask {
+    /// the process list, for the monitor page
+    procs: bool,
+    /// context switches, system calls and waiting threads (`Sampler::rates`)
+    rates: bool,
+    /// only the background needs this sample (nobody looks): on a PC with a battery the graphics card
+    /// libraries are left out, because asking NVML / ADLX wakes a sleeping laptop GPU
+    light: bool,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -271,7 +283,13 @@ impl Drop for CsvLog {
 #[derive(Default)]
 struct Ctl {
     running: bool,
+    /// the monitor page is open, whether or not its window can be seen
     want: bool,
+    /// the main window is on screen: not hidden to the tray, not minimized, not on another virtual
+    /// desktop (`run` looks once a second)
+    shown: bool,
+    /// other windows cover all of it: a full-screen game on the same screen
+    covered: bool,
     holds: u32,
     log: Option<CsvLog>,
     log_error: String,
@@ -289,14 +307,33 @@ struct Ctl {
 }
 
 impl Ctl {
-    /// Somebody looks at or records the readings (not just the shared memory in the background).
-    fn watched(&self) -> bool {
-        self.want || self.log.is_some() || self.holds > 0
+    /// A recording or a stress test goes on, whatever the window does.
+    fn recording(&self) -> bool {
+        self.log.is_some() || self.holds > 0
     }
 
-    /// Anything at all needs samples.
+    /// The monitor page is on screen.
+    fn page(&self) -> bool {
+        self.want && self.shown
+    }
+
+    /// Somebody looks at or records the readings (not just the shared memory in the background).
+    fn watched(&self) -> bool {
+        self.page() || self.recording()
+    }
+
+    /// Measure the real clocks, which keeps each core busy for some 7 ms at raised priority. Only for
+    /// a page somebody can see, a recording (it has columns for them) or a stress test: until 0.8.28
+    /// it went on while the window was minimized or behind a game, about 60 ms every second on a
+    /// 24-core CPU, and a frame at 144 fps lasts 6.9 ms.
+    fn probing(&self) -> bool {
+        self.probe && ((self.page() && !self.covered) || self.recording())
+    }
+
+    /// Anything at all needs samples. An open monitor page does even when its window is minimized:
+    /// `run` finds out here that it is back.
     fn needed(&self) -> bool {
-        self.watched() || self.shared || self.background || self.flyout || self.peek_until.is_some_and(|t| Instant::now() < t)
+        self.want || self.recording() || self.shared || self.background || self.flyout || self.peek_until.is_some_and(|t| Instant::now() < t)
     }
 }
 
@@ -309,7 +346,7 @@ fn ctl<R>(f: impl FnOnce(&mut Ctl) -> R) -> R {
 
 /// The monitor page wants samples (until `stop`).
 pub fn start(app: &AppHandle) {
-    ctl(|c| c.want = true);
+    ctl(|c| (c.want, c.shown, c.covered) = (true, true, false));
     ensure_running(app);
 }
 
@@ -967,6 +1004,8 @@ struct Stat {
 struct Sampler {
     q: Option<pdh::Query>,
     qg: Option<pdh::Query>,
+    /// open while somebody wants these counters, see `rates()`
+    rates: Option<pdh::Query>,
     tracker: procs::Tracker,
     stats: HashMap<String, Stat>,
     lps: Vec<clock::Lp>,
@@ -1200,12 +1239,6 @@ impl Sampler {
             // ring-0 driver needed (RAPL_Package0_PKG; per core RAPL_Package0_Core<n>_CORE on Ryzen)
             q.add("emi", r"\Energy Meter(*)\Power");
             for (k, p) in [
-                ("procs", r"\System\Processes"),
-                ("threads", r"\System\Threads"),
-                ("ctx", r"\System\Context Switches/sec"),
-                ("calls", r"\System\System Calls/sec"),
-                ("queue", r"\System\Processor Queue Length"),
-                ("handles", r"\Process(_Total)\Handle Count"),
                 ("avail", r"\Memory\Available Bytes"),
                 ("commit", r"\Memory\Committed Bytes"),
                 ("limit", r"\Memory\Commit Limit"),
@@ -1244,6 +1277,7 @@ impl Sampler {
         Sampler {
             q,
             qg,
+            rates: None,
             tracker,
             stats: HashMap::new(),
             lps: clock::logical(),
@@ -1398,9 +1432,28 @@ impl Sampler {
         });
     }
 
-    /// `light`: only the background needs this sample (nobody looks): on a PC with a battery the
-    /// graphics card libraries are left out, because asking NVML / ADLX wakes a sleeping laptop GPU.
-    fn sample(&mut self, with_procs: bool, light: bool) -> Snapshot {
+    /// Context switches and system calls per second, and the threads waiting for a processor (NaN = no
+    /// reading). For these counters Windows lists every process and thread of the PC, 8 ms each time
+    /// with 550 processes (13900KS, 2026-12-22), so they are read only while somebody wants them.
+    fn rates(&mut self, wanted: bool) -> [f64; 3] {
+        const COUNTERS: [&str; 3] = [r"\System\Context Switches/sec", r"\System\System Calls/sec", r"\System\Processor Queue Length"];
+        if !wanted {
+            self.rates = None;
+        } else if let Some(q) = &self.rates {
+            q.collect();
+            return COUNTERS.map(|c| q.value(c).unwrap_or(f64::NAN));
+        } else if let Some(mut q) = pdh::Query::new() {
+            // a rate is the difference between two readings: the next sample has the first one
+            for c in COUNTERS {
+                q.add(c, c);
+            }
+            q.collect();
+            self.rates = Some(q);
+        }
+        [f64::NAN; 3]
+    }
+
+    fn sample(&mut self, ask: Ask) -> Snapshot {
         self.tick += 1;
         let mut snap = Snapshot { seconds: self.start.elapsed().as_secs(), nvml_reopen: nvml::needs_reopen(), ..Default::default() };
         let mut r: Vec<Reading> = vec![];
@@ -1678,9 +1731,10 @@ impl Sampler {
             self.l3 = l3;
         }
         self.push(&mut r, "intr", g, &tr!("中断次数"), "/s", total("lp_intr").unwrap_or(f64::NAN), "");
-        self.push(&mut r, "ctx", g, &tr!("线程切换"), "/s", x("ctx"), "");
-        self.push(&mut r, "calls", g, &tr!("系统调用"), "/s", x("calls"), "");
-        self.push(&mut r, "queue", g, &tr!("排队等 CPU 的线程"), "", x("queue"), "");
+        let [ctx, calls, queue] = self.rates(ask.rates);
+        self.push(&mut r, "ctx", g, &tr!("线程切换"), "/s", ctx, "");
+        self.push(&mut r, "calls", g, &tr!("系统调用"), "/s", calls, "");
+        self.push(&mut r, "queue", g, &tr!("排队等 CPU 的线程"), "", queue, "");
 
         // ---- memory
         let st = {
@@ -1719,7 +1773,7 @@ impl Sampler {
         self.push(&mut r, "pages", g, &tr!("硬盘换页"), "/s", x("pages"), &tr!("数值长期很高说明内存不够用"));
 
         // ---- graphics
-        let skip_gpu = light && self.battery;
+        let skip_gpu = ask.light && self.battery;
         let nv = if skip_gpu { vec![] } else { nvml::live() };
         for gpu in &nv {
             let g = tr!("显卡 · {name}", name = gpu.name);
@@ -2110,25 +2164,34 @@ impl Sampler {
         }
         drop(scope);
 
+        let counts = process_counts();
         snap.sys = SysCounts {
-            processes: v("procs"),
-            threads: v("threads"),
-            handles: v("handles"),
-            context_switches: v("ctx"),
-            system_calls: v("calls"),
-            queue: v("queue"),
+            processes: counts.map(|c| c[0]),
+            threads: counts.map(|c| c[1]),
+            handles: counts.map(|c| c[2]),
+            context_switches: Some(ctx).filter(|x| x.is_finite()),
+            system_calls: Some(calls).filter(|x| x.is_finite()),
             uptime: {
                 let s = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
                 tr!("{n} 天 {time}", n = s / 86400, time = format!("{:02}:{:02}:{:02}", s % 86400 / 3600, s % 3600 / 60, s % 60))
             },
         };
         self.q = Some(q);
-        if with_procs {
+        if ask.procs {
             snap.procs = Some(self.tracker.sample());
         }
         snap.readings = r;
         snap
     }
+}
+
+/// Processes, threads and handles on this PC: one call, while the performance counters for them list
+/// every process.
+fn process_counts() -> Option<[u32; 3]> {
+    use windows::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
+    let mut p = PERFORMANCE_INFORMATION { cb: std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32, ..Default::default() };
+    unsafe { GetPerformanceInfo(&mut p, p.cb) }.ok()?;
+    Some([p.ProcessCount, p.ThreadCount, p.HandleCount])
 }
 
 /// One logical processor per core in turn: measure the real clock, then pause.
@@ -2148,12 +2211,14 @@ fn probe_loop(stop: Arc<AtomicBool>, out: Arc<Mutex<HashMap<u32, u32>>>) {
         })
         .collect();
     while !stop.load(Ordering::Relaxed) {
-        // the clock measurement keeps every core busy for a few ms: skip it while only the shared
-        // memory needs readings
-        if ctl(|c| c.probe && c.watched()) {
+        let on = ctl(|c| c.probing());
+        if on {
             for lp in &firsts {
                 if stop.load(Ordering::Relaxed) {
                     return;
+                }
+                if !ctl(|c| c.probing()) {
+                    break;
                 }
                 if clock::pin(lp) {
                     if let Some(m) = clock::probe(4) {
@@ -2170,6 +2235,10 @@ fn probe_loop(stop: Arc<AtomicBool>, out: Arc<Mutex<HashMap<u32, u32>>>) {
         for _ in 0..25 {
             if stop.load(Ordering::Relaxed) {
                 return;
+            }
+            // wanted again: don't let somebody who comes back to the page wait
+            if !on && ctl(|c| c.probing()) {
+                break;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -2231,18 +2300,66 @@ fn csv_cell(s: &str) -> String {
     if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
 }
 
-/// The window is on screen (not hidden to the tray, not minimized).
-fn window_shown(app: &AppHandle, label: &str) -> bool {
-    app.get_webview_window(label).is_some_and(|w| w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false))
+/// The main window through its handle: Tauri's getters wait for the window's own thread, so a page
+/// that is slow to draw would hold up the sampler.
+#[derive(Default)]
+struct MainWindow(Option<isize>);
+
+impl MainWindow {
+    fn state(&mut self, app: &AppHandle) -> (bool, bool) {
+        if self.0.is_none() {
+            self.0 = app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize);
+        }
+        self.0.map_or((false, false), window_state)
+    }
+}
+
+/// Whether a window is on screen (not hidden to the tray, not minimized, not on another virtual
+/// desktop, where Windows keeps it visible but cloaked), and whether other windows cover all of it:
+/// none of 25 points spread over it is its own.
+fn window_state(h: isize) -> (bool, bool) {
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetWindowRect, IsIconic, IsWindowVisible, WindowFromPoint};
+    let h = HWND(h as _);
+    unsafe {
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4); // stays 0 if it fails
+        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || cloaked != 0 {
+            return (false, false);
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(h, &mut r).is_err() {
+            return (true, false);
+        }
+        let at = |from: i32, to: i32, i: i32| from + (to - from) * (2 * i + 1) / 10;
+        let seen = (0..25).any(|n| GetAncestor(WindowFromPoint(POINT { x: at(r.left, r.right, n % 5), y: at(r.top, r.bottom, n / 5) }), GA_ROOT) == h);
+        (true, !seen)
+    }
+}
+
+/// Ends the clock probe with the sampler thread, however that ends. After a panic `running` is
+/// cleared too, so opening the monitor again starts a new thread; it used to stay set, and the
+/// readings stood still until RigWise was reopened.
+struct Running(Arc<AtomicBool>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+        if std::thread::panicking() {
+            ctl(|c| c.running = false);
+        }
+    }
 }
 
 fn run(app: AppHandle) {
     let clocks = Arc::new(Mutex::new(HashMap::new()));
-    let stop_probe = Arc::new(AtomicBool::new(false));
+    let running = Running(Arc::new(AtomicBool::new(false)));
     {
-        let (s, c) = (stop_probe.clone(), clocks.clone());
+        let (s, c) = (running.0.clone(), clocks.clone());
         std::thread::spawn(move || probe_loop(s, c));
     }
+    let mut window = MainWindow::default();
     let mut s = Sampler::new(clocks);
     let mut shared = Shared::default();
     std::thread::sleep(Duration::from_millis(500));
@@ -2263,9 +2380,17 @@ fn run(app: AppHandle) {
             s.stats.clear();
             s.start = Instant::now();
         }
-        let (watched, flyout, background) = ctl(|c| (c.watched(), c.flyout, c.background));
-        // the process list is only for the monitor page
-        let mut snap = s.sample(s.tick % 2 == 0 && watched, !watched && !flyout);
+        // where the readings go: the monitor page, the stress tests' page
+        let look = ctl(|c| c.want || c.recording());
+        if look {
+            let (shown, covered) = window.state(&app);
+            ctl(|c| (c.shown, c.covered) = (shown, covered));
+        }
+        let (ask, shown, flyout, background) = ctl(|c| {
+            let ask = Ask { procs: c.page() && s.tick % 2 == 0, rates: c.watched() || c.shared, light: !c.watched() && !c.flyout };
+            (ask, look && c.shown, c.flyout, c.background)
+        });
+        let mut snap = s.sample(ask);
         snap.probing = ctl(|c| c.probe);
         snap.background = background;
         record(&snap, unix_now());
@@ -2284,9 +2409,9 @@ fn run(app: AppHandle) {
             }
         });
         publish(&mut shared, &snap);
-        // a window closed to the tray or minimized needn't redraw every second: it asks for the
-        // history when it comes back
-        if watched && window_shown(&app, "main") {
+        // a window closed to the tray, minimized or on another virtual desktop needn't redraw every
+        // second: it asks for the history when it comes back
+        if shown {
             let _ = app.emit_to("main", "sensors", &snap);
         }
         if flyout {
@@ -2300,7 +2425,6 @@ fn run(app: AppHandle) {
             std::thread::sleep(Duration::from_millis(1000) - spent);
         }
     }
-    stop_probe.store(true, Ordering::Relaxed);
 }
 
 /// The video memory row's name with the total: whole GB from 10 GB up, one decimal below, so an
@@ -2543,6 +2667,60 @@ mod tests {
         assert_eq!(n("Timer 0"), None);
     }
 
+    /// Who gets what: a window that is minimized, in the tray, on another virtual desktop or behind a
+    /// game costs no clock measurement, and all but the last no process list; a recording and a stress test go on whatever it does.
+    #[test]
+    fn who_is_measured_for() {
+        use super::Ctl;
+        let all = |c: &Ctl| (c.page(), c.watched(), c.probing(), c.needed());
+        let page = Ctl { probe: true, want: true, shown: true, ..Default::default() };
+        assert_eq!(all(&page), (true, true, true, true));
+        assert_eq!(all(&Ctl { covered: true, ..page }), (true, true, false, true));
+        let away = Ctl { probe: true, want: true, ..Default::default() };
+        assert_eq!(all(&away), (false, false, false, true), "minimized with the page open");
+        let test = Ctl { probe: true, want: true, holds: 1, ..Default::default() };
+        assert_eq!(all(&test), (false, true, true, true), "a stress test in a minimized window");
+        assert_eq!(all(&Ctl { covered: true, ..test }), (false, true, true, true));
+        assert!(!Ctl { want: true, shown: true, holds: 1, ..Default::default() }.probing(), "switched off on the page");
+        let background = Ctl { probe: true, background: true, shared: true, ..Default::default() };
+        assert_eq!(all(&background), (false, false, false, true));
+        assert!(!Ctl { probe: true, shown: true, ..Default::default() }.needed());
+    }
+
+    /// The counts from one call against the performance counters, and the rates' first reading.
+    #[test]
+    fn counts_without_listing_processes() {
+        let [procs, threads, handles] = super::process_counts().unwrap();
+        assert!(procs > 20 && threads > procs && handles > threads, "{procs} {threads} {handles}");
+        let mut q = crate::pdh::Query::new().unwrap();
+        q.add("p", r"\System\Processes");
+        q.add("t", r"\System\Threads");
+        q.collect();
+        let near = |a: f64, b: u32| (a - b as f64).abs() < b as f64 * 0.1;
+        assert!(q.value("p").is_none_or(|p| near(p, procs)) && q.value("t").is_none_or(|t| near(t, threads)));
+    }
+
+    /// Every titled window of this desktop as the sampler would judge it, from the front to the back:
+    /// `cargo test --lib live_window_states -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_window_states() {
+        use windows::Win32::Foundation::{HWND, LPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, IsWindowVisible};
+        unsafe extern "system" fn each(h: HWND, _: LPARAM) -> windows::core::BOOL {
+            let mut t = [0u16; 80];
+            let n = unsafe { GetWindowTextW(h, &mut t) } as usize;
+            if n > 0 && unsafe { IsWindowVisible(h) }.as_bool() {
+                let (shown, covered) = super::window_state(h.0 as isize);
+                println!("shown {shown:5}  covered {covered:5}  {}", String::from_utf16_lossy(&t[..n]));
+            }
+            true.into()
+        }
+        let t0 = std::time::Instant::now();
+        let _ = unsafe { EnumWindows(Some(each), LPARAM(0)) };
+        println!("{:?}", t0.elapsed());
+    }
+
     /// CPU time one sample costs, in the background and with the monitor page open:
     /// `cargo test --lib live_sampler_cost -- --ignored --nocapture` (with the optimised dev profile
     /// from CLAUDE.md for numbers close to a release build)
@@ -2562,15 +2740,16 @@ mod tests {
         let clocks = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
         let mut s = super::Sampler::new(clocks);
         let n = 20;
-        for (name, procs, light) in [("background", false, true), ("monitor page", true, false)] {
+        println!("{:?} processes, threads, handles", super::process_counts());
+        for (name, ask) in [("background", super::Ask { light: true, ..Default::default() }), ("monitor page", super::Ask { procs: true, rates: true, light: false })] {
             for _ in 0..3 {
                 std::thread::sleep(std::time::Duration::from_millis(1000));
-                s.sample(procs, light);
+                s.sample(ask);
             }
             let (c0, t0) = (cpu_ms(), std::time::Instant::now());
             for i in 0..n {
                 std::thread::sleep(std::time::Duration::from_millis(1000));
-                let snap = s.sample(procs && i % 2 == 0, light);
+                let snap = s.sample(super::Ask { procs: ask.procs && i % 2 == 0, ..ask });
                 super::record(&snap, super::unix_now());
             }
             let c = cpu_ms() - c0;
@@ -2627,7 +2806,7 @@ mod tests {
         let mut snap = None;
         for i in 0..n {
             std::thread::sleep(std::time::Duration::from_millis(1000));
-            let x = s.sample(true, false);
+            let x = s.sample(super::Ask { procs: true, rates: true, light: false });
             // RIGWISE_LIVE_KEYS="cpu_pwr,amd0_pwr": these readings every second, and each AMD GPU's
             // power as the snapshot carries it
             match std::env::var("RIGWISE_LIVE_KEYS") {

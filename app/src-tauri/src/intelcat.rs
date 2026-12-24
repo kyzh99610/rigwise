@@ -32,7 +32,7 @@ use crate::apps::ItemResult;
 use crate::guide::RawDevice;
 use crate::progress::Reporter;
 use crate::settings::Settings;
-use crate::system::{self, var_list, var_str, wmi, wmi_rows};
+use crate::system::{self, var_list, var_str, wmi};
 use crate::util::{self, fmt_size, log, sub_dir};
 use crate::verify::{self, ScanState, SigState};
 
@@ -218,7 +218,19 @@ pub fn check(raw: &[RawDevice], build: u32) -> Check {
     };
     let pkgs = parse_packages(&cat.software);
     let oses = parse_os(&cat.os);
-    let devs = pc_devices(raw);
+    let devs = match pc_devices(raw) {
+        // it would read as "every Intel driver is current"
+        _ if !known_layout(&pkgs, &oses) => Err(tr!("Intel 的驱动目录换了格式，机灵看不懂")),
+        Ok(d) if d.is_empty() => Err(tr!("Windows 没有给出设备列表")),
+        r => r,
+    };
+    let devs = match devs {
+        Ok(d) => d,
+        Err(error) => {
+            log(&format!("Intel catalog ({}, {} packages, {} Windows versions): {error}", cat.created, pkgs.len(), oses.len()));
+            return Check { error, devices: by_id(raw), ..Default::default() };
+        }
+    };
     let Compared { offers, devices, software } = compare(&pkgs, &oses, build, &devs, &installed_by_guid);
     log(&format!(
         "Intel catalog ({}, {} packages): {} device(s) checked, {} listed ({}), software ({}), {} newer: {}",
@@ -246,6 +258,15 @@ fn by_id(raw: &[RawDevice]) -> Vec<String> {
     names
 }
 
+/// Whether the catalog still says what `compare` goes by. A field Intel renames only turns into its
+/// default, so every package would still be read and none would be for this PC.
+fn known_layout(pkgs: &[Package], oses: &[OsEntry]) -> bool {
+    pkgs.iter().any(|p| p.files.iter().any(|f| !f.operating_systems.is_empty() && !f.url.is_empty()))
+        && pkgs.iter().flat_map(|p| &p.components).any(|c| c.detection_type == "Default" && !c.detection_values.is_empty())
+        && pkgs.iter().any(|p| !leading_version(&p.version).is_empty() || p.components.iter().any(|c| !c.version.trim().is_empty()))
+        && oses.iter().any(|o| o.can_match && !o.dsa_id.is_empty() && o.build_min.is_some())
+}
+
 fn parse_packages(json: &str) -> Vec<Package> {
     // one package Intel writes differently must not drop the others
     let all: Vec<serde_json::Value> = serde_json::from_str(json).unwrap_or_default();
@@ -262,9 +283,9 @@ fn parse_os(json: &str) -> Vec<OsEntry> {
     root.operating_systems.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect()
 }
 
-fn pc_devices(raw: &[RawDevice]) -> Vec<PcDev> {
-    let Ok(w) = wmi() else { return Vec::new() };
-    wmi_rows(&w, "SELECT DeviceID, Name, HardwareID, CompatibleID FROM Win32_PnPEntity")
+fn pc_devices(raw: &[RawDevice]) -> Result<Vec<PcDev>, String> {
+    let rows = system::wmi_query(&wmi()?, "SELECT DeviceID, Name, HardwareID, CompatibleID FROM Win32_PnPEntity")?;
+    Ok(rows
         .into_iter()
         .filter_map(|r| {
             let instance = var_str(r.get("DeviceID")).to_uppercase();
@@ -281,7 +302,7 @@ fn pc_devices(raw: &[RawDevice]) -> Vec<PcDev> {
             let display = d.is_some_and(|d| d.class == "DISPLAY");
             Some(PcDev { instance, name, ids, version, date, display })
         })
-        .collect()
+        .collect())
 }
 
 /// Debug builds only, for trying the install button on a PC whose drivers are current:
@@ -836,6 +857,10 @@ fn fetch() -> Result<Cache, String> {
     }
     let software = zip_text(&body, "software-configurations.json")?;
     let os = zip_text(&body, "os.json")?;
+    // a catalog that can't be understood must not replace the saved one that can
+    if !known_layout(&parse_packages(&software), &parse_os(&os)) {
+        return Err(tr!("Intel 的驱动目录换了格式，机灵看不懂"));
+    }
     let created = zip_text(&body, "meta.json")
         .ok()
         .and_then(|m| serde_json::from_str::<serde_json::Value>(&m).ok())
@@ -929,6 +954,20 @@ mod tests {
 
     fn offers(pkgs: &[Package], oses: &[OsEntry], build: u32, devs: &[PcDev], sw: &dyn Fn(&str) -> Option<Installed>) -> Vec<Offer> {
         compare(pkgs, oses, build, devs, sw).offers
+    }
+
+    /// A field with another name doesn't read as "nothing newer for this PC".
+    #[test]
+    fn a_renamed_field_is_no_catalog() {
+        let ok = |pkgs: &str, oses: &str| known_layout(&parse_packages(pkgs), &parse_os(oses));
+        assert!(ok(PKGS, OS));
+        for field in ["DetectionValues", "DetectionType", "Components", "OperatingSystems", "Files", "Url", "Version"] {
+            assert!(!ok(&PKGS.replace(&format!("\"{field}\":"), "\"Other\":"), OS), "{field}");
+        }
+        for field in ["OperatingSystems", "DsaId", "CanMatch", "BuildMin"] {
+            assert!(!ok(PKGS, &OS.replace(&format!("\"{field}\":"), "\"Other\":")), "{field}");
+        }
+        assert!(!ok("[]", OS) && !ok(PKGS, "{}"));
     }
 
     /// What the card may say it compared: listed for this Windows, newer or not.
@@ -1252,7 +1291,7 @@ mod tests {
         println!("catalog {} · {} packages · build {build} → {:?}", c.created, pkgs.len(), os_ids(&oses, build));
         let raw: Vec<RawDevice> = {
             let w = wmi().unwrap();
-            wmi_rows(&w, "SELECT DeviceName, DriverVersion, DeviceID FROM Win32_PnPSignedDriver")
+            system::wmi_rows(&w, "SELECT DeviceName, DriverVersion, DeviceID FROM Win32_PnPSignedDriver")
                 .into_iter()
                 .map(|r| RawDevice {
                     name: var_str(r.get("DeviceName")),
@@ -1272,7 +1311,7 @@ mod tests {
                 .filter_map(|d| d.split_once('='))
                 .map(|(name, id)| dev(name, "1.0", &id.match_indices('&').map(|(i, _)| &id[..i]).chain([id]).rev().collect::<Vec<_>>()))
                 .collect(),
-            Err(_) => pc_devices(&raw),
+            Err(_) => pc_devices(&raw).unwrap(),
         };
         // every device the catalog knows, newer or not
         for d in &devs {

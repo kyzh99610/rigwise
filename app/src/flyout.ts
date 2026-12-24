@@ -5,6 +5,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { t, num, initI18n } from "./i18n";
+import { logErrors } from "./errors";
+
+logErrors("tray panel");
 
 type Reading = { key: string; label: string; unit: string; value: number; min: number; max: number; avg: number; throttle?: number | null };
 type DiskIo = { index: number; name: string; letters: string; read: number; write: number; active: number; temp: number | null };

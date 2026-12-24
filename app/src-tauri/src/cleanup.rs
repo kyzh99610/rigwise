@@ -1,10 +1,11 @@
 //! Junk files: temp folders, update caches, leftover driver installers, old driver packages.
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::drvstore;
 use crate::progress::Reporter;
 use crate::settings::Settings;
 use crate::util::{self, fmt_size, log};
@@ -38,19 +39,6 @@ pub struct CleanResult {
     /// as a failure, never parses the message (0.8.18 review: a timed-out Delivery Optimization
     /// clean got the green "清理完成").
     pub ok: bool,
-}
-
-#[derive(Deserialize, Serialize, Clone, Debug)]
-pub struct OldDriver {
-    pub inf: String,
-    pub original: String,
-    pub provider: String,
-    pub class: String,
-    pub version: String,
-    pub date: String,
-    pub folder: String,
-    #[serde(default)]
-    pub size: u64,
 }
 
 struct Target {
@@ -476,41 +464,6 @@ fn still_there(items: &[PathBuf]) -> (u64, u64) {
     (size, n)
 }
 
-/// Third-party driver packages in the Driver Store that have a newer version and are not in use.
-pub fn old_drivers() -> Result<Vec<OldDriver>, String> {
-    if !util::is_admin() {
-        return Err(tr!("需要管理员权限才能查看驱动仓库"));
-    }
-    let script = r#"
-$ErrorActionPreference='Stop'
-try {
-  $inuse = @{}
-  Get-CimInstance Win32_PnPSignedDriver | Where-Object { $_.InfName } | ForEach-Object { $inuse[$_.InfName.ToLower()] = 1 }
-  $all = Get-WindowsDriver -Online | Where-Object { $_.Driver -like 'oem*.inf' }
-  $out = @()
-  foreach ($g in ($all | Group-Object { (Split-Path $_.OriginalFileName -Leaf).ToLower() + '|' + $_.ProviderName + '|' + $_.ClassName })) {
-    if ($g.Count -lt 2) { continue }
-    $sorted = $g.Group | Sort-Object { try { [version]$_.Version } catch { [version]'0.0' } } -Descending
-    foreach ($d in ($sorted | Select-Object -Skip 1)) {
-      if ($inuse.ContainsKey($d.Driver.ToLower())) { continue }
-      $out += [pscustomobject]@{ inf=$d.Driver; original=(Split-Path $d.OriginalFileName -Leaf); provider=$d.ProviderName; class=$d.ClassName; version=$d.Version; date=$d.Date.ToString('yyyy-MM-dd'); folder=(Split-Path $d.OriginalFileName -Parent) }
-    }
-  }
-  ConvertTo-Json -InputObject @($out) -Compress
-} catch { 'ERR:' + $_.Exception.Message }
-"#;
-    let o = util::powershell(script, &[], Duration::from_secs(300))?;
-    let txt = o.stdout.trim();
-    if let Some(e) = txt.strip_prefix("ERR:") {
-        return Err(tr!("读取驱动仓库失败：{e}", e));
-    }
-    let mut v: Vec<OldDriver> = serde_json::from_str(txt).map_err(|e| tr!("读取驱动仓库失败：{e}", e))?;
-    for d in v.iter_mut() {
-        d.size = util::dir_size(&PathBuf::from(&d.folder)).0;
-    }
-    Ok(v)
-}
-
 pub fn scan(s: &Settings) -> Vec<JunkItem> {
     let admin = util::is_admin();
     let min_age = Duration::from_secs(s.temp_min_age_hours as u64 * 3600);
@@ -553,14 +506,14 @@ pub fn scan(s: &Settings) -> Vec<JunkItem> {
         note: String::new(),
         size_known: true,
     });
-    let (od_size, od_n, od_note, od_known) = match old_drivers() {
-        Ok(v) => (v.iter().map(|d| d.size).sum::<u64>(), v.len() as u64, String::new(), true),
+    let (od_size, od_n, od_note, od_known) = match drvstore::old() {
+        Ok(v) => (v.iter().map(|d| d.size).sum::<u64>(), v.len() as u64, if admin { String::new() } else { tr!("需要管理员权限") }, true),
         Err(e) => (0, 0, e, false),
     };
     out.push(JunkItem {
         id: "old_drivers".into(),
         name: tr!("旧版本驱动包"),
-        desc: tr!("驱动仓库里已经被新版本替代、而且没在使用的旧驱动（尤其是旧显卡驱动，每个可能上 GB）。删了以后就不能“回退驱动”了"),
+        desc: tr!("驱动仓库里已经被新版本替代、没有设备在用的旧驱动。每种驱动会留下上一个版本，新驱动出问题时还能“回退驱动”。旧显卡驱动不留，每个可能上 GB，要换回去得重新下载"),
         size: od_size,
         size_text: if od_known { fmt_size(od_size) } else { "—".into() },
         files: od_n,
@@ -743,7 +696,7 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
             }
         } else if id == "old_drivers" {
             r.name = tr!("旧版本驱动包");
-            match old_drivers() {
+            match if admin { drvstore::old() } else { Err(tr!("需要管理员权限，已跳过")) } {
                 Ok(list) => {
                     let mut refused = String::new();
                     for d in list {
