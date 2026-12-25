@@ -196,9 +196,10 @@ impl Publisher {
     }
 
     /// Write one update. Readers retry while the sequence number is odd or changed during their copy.
+    /// A reading without a value right now (`Sampler::push_blank`) is left out: readers get numbers only.
     pub fn write(&mut self, readings: &[Reading], flags: u32) -> usize {
-        let n = readings.len().min(CAPACITY);
-        let recs: Vec<[u8; RECORD_SIZE]> = readings[..n].iter().map(record).collect();
+        let recs: Vec<[u8; RECORD_SIZE]> = readings.iter().filter(|r| r.value.is_finite()).take(CAPACITY).map(record).collect();
+        let n = recs.len();
         let tail = header_tail(n, flags, chrono::Utc::now().timestamp_millis());
         let seq = self.seq();
         let s = seq.load(Ordering::Relaxed);

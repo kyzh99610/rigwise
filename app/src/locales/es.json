@@ -1705,6 +1705,7 @@
   "低温停转": "Parado por baja temperatura",
   "热点 {n}°C": "Punto caliente {n} °C",
   "空闲时关闭": "Apagado en reposo",
+  "空闲时驱动给的数不准，不显示": "No se muestra en reposo: el dato del controlador no es fiable",
   "内存频率": "Frecuencia de la memoria",
   "专用显存": "Memoria de vídeo dedicada",
   "共享 GPU 内存": "Memoria de GPU compartida",

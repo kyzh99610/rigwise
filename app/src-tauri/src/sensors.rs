@@ -20,6 +20,7 @@ pub struct Reading {
     pub group: String,
     pub label: String,
     pub unit: String,
+    /// NaN (null on the page, empty in a recording): can't be measured right now, see `push_blank`
     pub value: f64,
     pub min: f64,
     pub max: f64,
@@ -230,7 +231,7 @@ impl CsvLog {
     fn row(&mut self, time: &str, readings: &[Reading]) -> std::io::Result<()> {
         let mut row = vec![time.to_string()];
         for k in self.cols.iter() {
-            row.push(readings.iter().find(|x| &x.key == k).map(|x| format!("{:.2}", x.value)).unwrap_or_default());
+            row.push(readings.iter().find(|x| &x.key == k && x.value.is_finite()).map(|x| format!("{:.2}", x.value)).unwrap_or_default());
         }
         writeln!(self.file, "{}", row.join(","))
     }
@@ -248,11 +249,10 @@ impl CsvLog {
         Ok(())
     }
 
-    /// Write one sample; a new part when it has readings the header doesn't.
-    fn write(&mut self, readings: &[Reading]) -> std::io::Result<()> {
-        let time = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    /// Write one sample taken at `time`; a new part when it has readings the header doesn't.
+    fn write(&mut self, time: &str, readings: &[Reading]) -> std::io::Result<()> {
         if self.cols.is_empty() {
-            self.early.push((time, readings.to_vec()));
+            self.early.push((time.to_string(), readings.to_vec()));
             return if self.early.len() >= CSV_SETTLE { self.settle() } else { Ok(()) };
         }
         if self.learn(readings) {
@@ -263,7 +263,7 @@ impl CsvLog {
             self.path = path;
             self.header()?;
         }
-        self.row(&time, readings)
+        self.row(time, readings)
     }
 
     /// Write the samples still held (stopped before the header) and put the file on disk. Called
@@ -540,6 +540,9 @@ fn recent(keys: &[&str]) -> Option<f64> {
 
 /// 1-second values kept: the last 10 minutes.
 const FINE_SECS: u64 = 600;
+/// Two samples less than this apart follow each other: a second between them that no sample started
+/// in is no gap in the curve. Longer (a pause, a sample that hung, the PC asleep) stays a gap.
+const JOINED_MS: u64 = 1500;
 /// 1-minute averages and highs kept: the last 24 hours.
 const COARSE_MINS: u64 = 1440;
 
@@ -547,6 +550,8 @@ const COARSE_MINS: u64 = 1440;
 struct Series {
     /// (unix second, value)
     fine: std::collections::VecDeque<(u64, f32)>,
+    /// when its newest sample was taken, unix ms
+    at: u64,
     /// (unix minute, average, highest)
     coarse: std::collections::VecDeque<(u64, f32, f32)>,
     /// the minute being filled: (minute, sum, highest, count)
@@ -573,8 +578,12 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// Add one sample's headline readings to the curves.
-fn record(snap: &Snapshot, now: u64) {
+/// Add one sample's headline readings to the curves. `at` is when the sample was started (unix ms), not
+/// when it was done: some samples take 0.3 s longer than others, so with the time after it
+/// about one in eight fell into the second of the one before (dropped) and left the next second empty,
+/// and the 1-minute curves came back in pieces (9800X3D, 2026-12-24).
+fn record(snap: &Snapshot, at: u64) {
+    let now = at / 1000;
     let Ok(mut g) = HIST.lock() else { return };
     let h = g.get_or_insert_with(HashMap::new);
     let minute = now / 60;
@@ -598,7 +607,13 @@ fn record(snap: &Snapshot, now: u64) {
         if s.fine.back().is_some_and(|(t, _)| *t >= now) {
             continue;
         }
+        // samples start a little more than a second apart, so now and then one skips a second: what it
+        // measured since the one before covers that second too
+        if s.fine.back().is_some_and(|(t, _)| *t + 2 == now) && at.checked_sub(s.at).is_some_and(|d| d < JOINED_MS) {
+            s.fine.push_back((now - 1, v));
+        }
         s.fine.push_back((now, v));
+        s.at = at;
         while s.fine.front().is_some_and(|(t, _)| t + FINE_SECS <= now) {
             s.fine.pop_front();
         }
@@ -1627,6 +1642,13 @@ impl Sampler {
         });
     }
 
+    /// A reading this PC has but can't measure right now: the row and its column in a recording stay, without
+    /// a value, instead of coming and going. Lowest, highest and average are those of the values measured.
+    fn push_blank(&mut self, out: &mut Vec<Reading>, key: &str, group: &str, label: &str, unit: &str, note: &str) {
+        let (min, max, avg) = self.stats.get(key).map_or((f64::NAN, f64::NAN, f64::NAN), |s| (s.min, s.max, s.sum / s.n as f64));
+        out.push(Reading { key: key.into(), group: group.into(), label: label.into(), unit: unit.into(), value: f64::NAN, min, max, avg, note: note.into(), throttle: None });
+    }
+
     /// Context switches and system calls per second, and the threads waiting for a processor (NaN = no
     /// reading). For these counters Windows lists every process and thread of the PC, 8 ms each time
     /// with 550 processes (13900KS, 2026-12-22), so they are read only while somebody wants them.
@@ -2083,8 +2105,13 @@ impl Sampler {
                 let note = if x == 0 { tr!("低温停转") } else { String::new() };
                 self.push(&mut r, &format!("{k}_fan"), &g, &tr!("风扇"), "rpm", x as f64, &note);
             }
+            // the row stays while the card idles: it used to show for a second now and then, and each first
+            // time cut a recording in two (9800X3D, RX 9070 XT, 2026-12-24)
+            let note = tr!("空闲时驱动给的数不准，不显示");
             if let Some(x) = gpu.voltage {
-                self.push(&mut r, &format!("{k}_volt"), &g, &tr!("核心电压"), "mV", x as f64, "");
+                self.push(&mut r, &format!("{k}_volt"), &g, &tr!("核心电压"), "mV", x as f64, &note);
+            } else if gpu.voltage_idle {
+                self.push_blank(&mut r, &format!("{k}_volt"), &g, &tr!("核心电压"), "mV", &note);
             }
         }
         snap.amd = amd;
@@ -2566,6 +2593,8 @@ fn run(app: AppHandle) {
     std::thread::sleep(Duration::from_millis(500));
     loop {
         let t0 = Instant::now();
+        // the sample's time, for the curves and the recording alike (see `record`)
+        let at = chrono::Local::now();
         let quit = ctl(|c| {
             if !c.needed() {
                 c.running = false;
@@ -2594,10 +2623,10 @@ fn run(app: AppHandle) {
         let mut snap = s.sample(ask);
         snap.probing = ctl(|c| c.probe);
         snap.background = background;
-        record(&snap, unix_now());
+        record(&snap, at.timestamp_millis().max(0) as u64);
         (snap.logging, snap.log_error) = ctl(|c| {
             let Some(log) = c.log.as_mut() else { return (String::new(), c.log_error.clone()) };
-            match log.write(&snap.readings) {
+            match log.write(&at.format("%Y-%m-%d %H:%M:%S").to_string(), &snap.readings) {
                 Ok(()) => (log.path.to_string_lossy().to_string(), String::new()),
                 Err(e) => {
                     // stop rather than go on writing nothing while the window says 正在记录
@@ -2787,13 +2816,13 @@ mod tests {
         let r = |k: &str, v: f64| Reading { key: k.into(), group: "G".into(), label: k.into(), value: v, ..Default::default() };
         let first = dir.join("log.csv");
         let mut log = CsvLog::new(first.clone(), std::fs::File::create(&first).unwrap());
-        log.write(&[r("a", 1.0)]).unwrap();
-        log.write(&[r("a", 2.0), r("c", 9.0)]).unwrap(); // a clock that starts late, within the settling time
+        log.write("12:00:00", &[r("a", 1.0)]).unwrap();
+        log.write("12:00:00", &[r("a", 2.0), r("c", 9.0)]).unwrap(); // a clock that starts late, within the settling time
         for i in 2..CSV_SETTLE {
-            log.write(&[r("a", i as f64 + 1.0)]).unwrap();
+            log.write("12:00:00", &[r("a", i as f64 + 1.0)]).unwrap();
         }
-        log.write(&[r("a", 7.0), r("b", 4.0)]).unwrap();
-        log.write(&[r("b", 5.0)]).unwrap();
+        log.write("12:00:00", &[r("a", 7.0), r("b", 4.0)]).unwrap();
+        log.write("12:00:00", &[r("b", 5.0)]).unwrap();
         let one = std::fs::read_to_string(&first).unwrap();
         let two = std::fs::read_to_string(dir.join("log_2.csv")).unwrap();
         assert_eq!(one.lines().count(), 1 + CSV_SETTLE, "{one}");
@@ -2807,15 +2836,15 @@ mod tests {
         // stopped after two samples: both are in the file
         let short = dir.join("short.csv");
         let mut log = CsvLog::new(short.clone(), std::fs::File::create(&short).unwrap());
-        log.write(&[r("a", 1.0)]).unwrap();
-        log.write(&[r("a", 2.0)]).unwrap();
+        log.write("12:00:00", &[r("a", 1.0)]).unwrap();
+        log.write("12:00:00", &[r("a", 2.0)]).unwrap();
         drop(log);
         assert_eq!(std::fs::read_to_string(&short).unwrap().lines().count(), 3);
         // finished (stop or exit) after two samples: both are in the file at once, and only once
         let fin = dir.join("finish.csv");
         let mut log = CsvLog::new(fin.clone(), std::fs::File::create(&fin).unwrap());
-        log.write(&[r("a", 1.0)]).unwrap();
-        log.write(&[r("a", 2.0)]).unwrap();
+        log.write("12:00:00", &[r("a", 1.0)]).unwrap();
+        log.write("12:00:00", &[r("a", 2.0)]).unwrap();
         log.finish().unwrap();
         assert_eq!(std::fs::read_to_string(&fin).unwrap().lines().count(), 3);
         drop(log);
@@ -2824,7 +2853,7 @@ mod tests {
         let ro = dir.join("readonly.csv");
         std::fs::write(&ro, b"").unwrap();
         let mut log = CsvLog::new(ro.clone(), std::fs::File::open(&ro).unwrap());
-        log.write(&[r("a", 1.0)]).unwrap();
+        log.write("12:00:00", &[r("a", 1.0)]).unwrap();
         assert!(log.finish().is_err());
         log.early.clear();
         let _ = std::fs::remove_dir_all(&dir);
@@ -2849,6 +2878,7 @@ mod tests {
         assert!(kept("cpu_tctl") && kept("gpu0_temp") && kept("amd1_tbp") && kept("disk2_act") && kept("net_Wi-Fi_r") && kept("eng_Intel(R) UHD"));
         assert!(!kept("cpu_kernel") && !kept("gpu0_clk") && !kept("disk2_resp") && !kept("fan_x") && !kept("gpux_temp"));
         let snap = |v: f64| Snapshot { readings: vec![Reading { key: "cpu_pwr".into(), value: v, ..Default::default() }, Reading { key: "ctx".into(), value: v, ..Default::default() }], ..Default::default() };
+        let record = |s: &Snapshot, sec: u64| record(s, sec * 1000);
         // minute 1000 (t = 60000…60059): 10 samples, a 5-second gap, then 2 more
         let t0 = 60_000;
         for i in 0..10 {
@@ -2901,6 +2931,89 @@ mod tests {
         record(&snap(60.0), back + 1);
         let h = history_at(back + 1, 20, &[]);
         assert_eq!(h.avg.values().next().map(|v| v.iter().flatten().count()), Some(2));
+    }
+
+    /// The gaps of the 9800X3D (2026-12-24), replayed: a sample every 1.003 s that takes 0.10 or 0.28 s.
+    /// With the time after each sample, 8 of the 67 steps stayed in the same second and 8 skipped one.
+    #[test]
+    fn curves_without_holes() {
+        use super::{Reading, Snapshot, history_at, record};
+        let snap = |v: f64| Snapshot { readings: vec![Reading { key: "cpu_temp".into(), value: v, ..Default::default() }], ..Default::default() };
+        let keys = ["cpu_temp".to_string()];
+        let started = |i: u64| 9_000_000_850 + i * 1003;
+        let steps = |at: &dyn Fn(u64) -> u64| (1..68).map(|i| at(i) / 1000 - at(i - 1) / 1000).collect::<Vec<_>>();
+        let done = steps(&|i| started(i) + if i % 2 == 0 { 280 } else { 100 });
+        assert_eq!((done.iter().filter(|s| **s == 0).count(), done.iter().filter(|s| **s == 2).count()), (8, 8));
+        // now: no second twice, and the one skipped as the samples drift past it is joined
+        let now = steps(&started);
+        assert_eq!((now.iter().filter(|s| **s == 0).count(), now.iter().filter(|s| **s == 2).count()), (0, 1));
+        for i in 0..68 {
+            record(&snap(i as f64), started(i));
+        }
+        let end = started(67) / 1000;
+        let v = &history_at(end, 69, &keys).avg["cpu_temp"];
+        assert!(v.iter().all(|x| x.is_some()), "{v:?}");
+        assert_eq!((v[0], v[49], v[50], v[51], v[68]), (Some(0.0), Some(49.0), Some(50.0), Some(50.0), Some(67.0)));
+        // asked for before the running sample's second is over: still up to the newest one
+        assert_eq!(history_at(end + 1, 69, &keys).now, end);
+        // the joined second counts once in the minutes
+        let h = history_at(end, 3600, &keys);
+        assert_eq!(h.max["cpu_temp"].iter().flatten().last(), Some(&67.0));
+        // a sample that hung for 1.6 s and a pause of 5 s stay gaps
+        record(&snap(70.0), 9_000_100_900);
+        record(&snap(71.0), 9_000_102_500);
+        record(&snap(72.0), 9_000_107_500);
+        let v = &history_at(9_000_107, 8, &keys).avg["cpu_temp"];
+        assert_eq!(v[..], [Some(70.0), None, Some(71.0), None, None, None, None, Some(72.0)]);
+        // the clock set back while running: nothing is joined across it
+        record(&snap(80.0), 9_000_100_400);
+        record(&snap(81.0), 9_000_101_400);
+        let v = &history_at(9_000_101, 4, &keys).avg["cpu_temp"];
+        assert_eq!(v[2..], [Some(80.0), Some(81.0)]);
+    }
+
+    /// A graphics card's voltage while it idles: the row and the recording's column stay, the value,
+    /// which the driver gets wrong then, doesn't show, and lowest / highest / average don't count it.
+    #[test]
+    fn blank_readings_keep_their_place() {
+        use super::{CsvLog, Reading, Sampler, CSV_SETTLE};
+        let mut s = Sampler::new(Default::default());
+        let row = |s: &mut Sampler, v: Option<f64>| {
+            let mut r: Vec<Reading> = vec![];
+            s.push(&mut r, "amd0_temp", "G", "temp", "°C", 50.0, "");
+            match v {
+                Some(v) => s.push(&mut r, "amd0_volt", "G", "volt", "mV", v, "n"),
+                None => s.push_blank(&mut r, "amd0_volt", "G", "volt", "mV", "n"),
+            }
+            r
+        };
+        let r = row(&mut s, None);
+        assert!(r[1].value.is_nan() && r[1].min.is_nan() && r[1].avg.is_nan());
+        // the page gets null, not a number
+        assert!(serde_json::to_value(&r[1]).unwrap()["value"].is_null());
+        row(&mut s, Some(700.0));
+        row(&mut s, Some(800.0));
+        let r = row(&mut s, None);
+        assert!(r[1].value.is_nan());
+        assert_eq!((r[1].min, r[1].max, r[1].avg), (700.0, 800.0, 750.0));
+        // recorded: one file, the column there from the start, empty while idle
+        let dir = std::env::temp_dir().join(format!("rw-csv-blank-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("log.csv");
+        let mut log = CsvLog::new(path.clone(), std::fs::File::create(&path).unwrap());
+        for i in 0..CSV_SETTLE + 2 {
+            let r = row(&mut s, (i == CSV_SETTLE).then_some(750.0));
+            log.write(&format!("12:00:0{i}"), &r).unwrap();
+        }
+        log.finish().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 1 + CSV_SETTLE + 2, "{text}");
+        assert!(lines[0].ends_with("G temp (°C),G volt (mV)"), "{text}");
+        assert_eq!((lines[1], lines[1 + CSV_SETTLE], lines[2 + CSV_SETTLE]), ("12:00:00,50.00,", "12:00:05,50.00,750.00", "12:00:06,50.00,"));
+        assert!(!dir.join("log_2.csv").exists());
+        drop(log);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3143,7 +3256,7 @@ mod tests {
             for i in 0..n {
                 std::thread::sleep(std::time::Duration::from_millis(1000));
                 let snap = s.sample(super::Ask { procs: ask.procs && i % 2 == 0, ..ask });
-                super::record(&snap, super::unix_now());
+                super::record(&snap, super::unix_now() * 1000);
             }
             let c = cpu_ms() - c0;
             let wall = t0.elapsed().as_secs_f64() * 1000.0;

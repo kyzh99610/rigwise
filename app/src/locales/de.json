@@ -1705,6 +1705,7 @@
   "低温停转": "Stillstand bei niedriger Temperatur",
   "热点 {n}°C": "Hotspot {n} °C",
   "空闲时关闭": "Im Leerlauf aus",
+  "空闲时驱动给的数不准，不显示": "Im Leerlauf meldet der Treiber falsche Werte, daher ausgeblendet",
   "内存频率": "Speichertakt",
   "专用显存": "Dedizierter Grafikspeicher",
   "共享 GPU 内存": "Gemeinsam genutzter GPU-Speicher",

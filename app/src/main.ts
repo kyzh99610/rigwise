@@ -5644,7 +5644,8 @@ type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: N
 /** `id` is stable across languages; `renew` (tips about crashes and hardware errors) is the newest event's time. */
 type Tip = { id: string; renew: string; level: string; area: string; title: string; detail: string; how: string[] };
 
-type Reading = { key: string; group: string; label: string; unit: string; value: number; min: number; max: number; avg: number; note: string; throttle?: number | null };
+// value null: this PC has the reading but can't measure it right now (min, max and avg null: not once yet)
+type Reading = { key: string; group: string; label: string; unit: string; value: number | null; min: number | null; max: number | null; avg: number | null; note: string; throttle?: number | null };
 type LpRow = { id: number; core: number; kind: string; usage: number; kernel: number; user: number; interrupt: number; dpc: number; interrupts_s: number; parked: boolean; mhz: number | null; temp: number | null; ratio_mhz: number | null; power: number | null; volt: number | null };
 type MemBreak = { total: number; in_use: number; modified: number; standby: number; free: number; commit: number; commit_limit: number; cache: number; paged_pool: number; nonpaged_pool: number };
 type DiskIo = { index: number; name: string; letters: string; read: number; write: number; active: number; resp_ms: number; queue: number; temp: number | null; temps: TempSensor[] };
@@ -5655,7 +5656,7 @@ type NvLive = {
 };
 type AmdLive = {
   index: number; name: string; integrated: boolean; util: number | null; temp: number | null; hotspot: number | null; clock_gpu: number | null;
-  clock_mem: number | null; power: number | null; board_power: number | null; fan_rpm: number | null; voltage: number | null; mem_used: number | null; mem_total: number | null;
+  clock_mem: number | null; power: number | null; board_power: number | null; fan_rpm: number | null; voltage: number | null; voltage_idle: boolean; mem_used: number | null; mem_total: number | null;
   mem_temp: number | null; mem_shared: number | null;
 };
 type GpuEngines = { name: string; usage: number; engines: [string, number][]; dedicated_used: number; npu: boolean };
@@ -6325,8 +6326,9 @@ function memRing0(r: Ring0Hw) {
 }
 
 // ---------------------------------------------------------------- live monitor
-function readingValue(r: Reading, v: number) {
+function readingValue(r: Reading, v: number | null) {
   if (r.key.endsWith("_lim")) return esc(r.note);
+  if (v == null) return "—";
   const d = r.unit === "GB" || r.unit === "GB/s" ? 2 : r.unit === "MB/s" || r.unit === "W" || r.unit === "%" || r.unit === "A" ? 1 : r.unit === "ms" ? 2 : r.unit === "V" ? 3 : 0;
   return `${fx(v, d)}${r.unit && r.unit !== "%" ? ` <span class="muted small">${esc(r.unit)}</span>` : r.unit}`;
 }
@@ -6406,7 +6408,7 @@ function monDash(s: Snapshot) {
   // with the driver ready and no reason given, the reading is only missing for now (it said "needs the
   // low-level driver" while HWiNFO held the PCI lock for 21 s, 9800X3D PC, 2026-12-20)
   const why = s.bus_missing?.includes("temp") ? t("总线被占用") : s.ring0_state === "need_admin" ? t("需要管理员权限") : s.ring0_state === "ready" && !s.ring0 ? t("暂时读不到") : t("需要底层驱动");
-  tiles.push(ct ? tile(ct.key, t("CPU 温度"), `${fx(ct.value, 0)} °C`, 100, ct.value >= 90) : tile(undefined, t("CPU 温度"), `<span class="muted small">${esc(why)}</span>`, 100));
+  tiles.push(ct ? tile(ct.key, t("CPU 温度"), `${fx(ct.value, 0)} °C`, 100, (ct.value ?? 0) >= 90) : tile(undefined, t("CPU 温度"), `<span class="muted small">${esc(why)}</span>`, 100));
   const cp = rd("cpu_pwr");
   // without the ring-0 driver an AMD APU still reports its whole-chip power through the graphics driver
   const apu = cp ? undefined : s.amd.find((a) => a.integrated && a.power != null);
@@ -6416,7 +6418,7 @@ function monDash(s: Snapshot) {
   const mu = rd("mem_used");
   if (mu) {
     const total = s.mem.total / 1073741824;
-    tiles.push(tile("mem_used", t("内存"), `${fx(mu.value, 1)} <span class="muted small">/ ${fx(total, 0)} GB</span>`, total, total > 0 && mu.value / total > 0.9));
+    tiles.push(tile("mem_used", t("内存"), `${fx(mu.value, 1)} <span class="muted small">/ ${fx(total, 0)} GB</span>`, total, total > 0 && (mu.value ?? 0) / total > 0.9));
   }
   // NVIDIA and AMD discrete cards; an AMD APU's graphics only when there is no other card or when a display
   // hangs on it: the 8700G test PC's only monitor is on the 780M, which does the desktop's work while the
@@ -6429,7 +6431,7 @@ function monDash(s: Snapshot) {
     const gu = rd(`${c.key}_util`), gt = rd(`${c.key}_temp`);
     const short = cards.length > 1 ? gpuShort(c.name) : t("显卡");
     if (gu) tiles.push(tile(gu.key, t("{gpu}占用", { gpu: short }), `${fx(gu.value, 0)}%`, 100));
-    if (gt) tiles.push(tile(gt.key, t("{gpu}温度", { gpu: short }), `${fx(gt.value, 0)} °C`, 100, gt.value >= 85));
+    if (gt) tiles.push(tile(gt.key, t("{gpu}温度", { gpu: short }), `${fx(gt.value, 0)} °C`, 100, (gt.value ?? 0) >= 85));
   }
   const ranges: [MonRange, string][] = [[60, t("{n} 分钟", { n: 1 })], [600, t("{n} 分钟", { n: 10 })], [86400, t("{n} 小时", { n: 24 })]];
   const notes = [
@@ -6652,7 +6654,7 @@ function monGpu(s: Snapshot) {
       ${a.board_power != null ? metric(t("整卡功耗"), `${fx(a.board_power, 0)} W`) : ""}
       ${a.power != null ? metric(a.integrated ? t("APU 功耗") : t("芯片功耗"), `${fx(a.power, 0)} W`, a.integrated ? `<div class="meta">${esc(t("CPU 和核显一起算"))}</div>` : "") : ""}
       ${a.fan_rpm != null ? metric(t("风扇"), `${fx(a.fan_rpm)} rpm`, a.fan_rpm === 0 ? `<div class="meta">${esc(t("低温停转"))}</div>` : "") : ""}
-      ${a.voltage != null ? metric(t("核心电压"), `${fx(a.voltage / 1000, 3)} V`) : ""}
+      ${a.voltage != null || a.voltage_idle ? metric(t("核心电压"), a.voltage != null ? `${fx(a.voltage / 1000, 3)} V` : "—", `<div class="meta">${esc(t("空闲时驱动给的数不准，不显示"))}</div>`) : ""}
     </div></div>`;
   }
   for (const e of s.engines) {
@@ -6886,13 +6888,13 @@ function stressSensors() {
   const rd = (k: string) => s.readings.find((x) => x.key === k);
   if (H.stressKind === "mem") {
     const d = s.readings.filter((x) => x.key.startsWith("dimm_") && x.unit === "°C"); // the PMIC voltages share the prefix
-    return d.length ? `<div class="metrics">${d.map((x) => metric(x.label, `${fx(x.value)} °C`, `<div class="meta ${x.max >= 55 ? "warn-text" : ""}">${esc(x.max >= 55 ? t("最高 {v}，偏热，容易出错", { v: `${fx(x.max)} °C` }) : t("最高 {v}", { v: `${fx(x.max)} °C` }))}</div>`)).join("")}</div>` : "";
+    return d.length ? `<div class="metrics">${d.map((x) => metric(x.label, `${fx(x.value)} °C`, `<div class="meta ${(x.max ?? 0) >= 55 ? "warn-text" : ""}">${esc((x.max ?? 0) >= 55 ? t("最高 {v}，偏热，容易出错", { v: `${fx(x.max)} °C` }) : t("最高 {v}", { v: `${fx(x.max)} °C` }))}</div>`)).join("")}</div>` : "";
   }
   const ct = rd("cpu_temp") ?? rd("cpu_tctl"), m = rd("cpu_t_max"), p = rd("cpu_pwr"), lim = rd("cpu_lim");
   if (!ct && !m && !p) return s.ring0 ? ring0Hint(s) : "";
   // the backend sends the throttle point as a number (it used to be parsed out of the note text)
   const tj = m?.throttle ?? ct?.throttle ?? 100;
-  const hot = (v: number) => (v >= tj - 1 ? "bad-text" : v >= tj - 10 ? "warn-text" : "");
+  const hot = (v: number | null) => (v == null ? "" : v >= tj - 1 ? "bad-text" : v >= tj - 10 ? "warn-text" : "");
   return `<div class="metrics">
     ${ct ? metric(ct.label, `<span class="${hot(ct.value)}">${fx(ct.value)} °C</span>`, `<div class="meta">${esc(t("最高 {v}", { v: `${fx(ct.max)} °C` }))} · ${esc(t("降频点 {n} °C", { n: tj }))}</div>`) : ""}
     ${m ? metric(t("最热的核心"), `<span class="${hot(m.value)}">${fx(m.value)} °C</span>`, `<div class="meta">${esc(t("最高 {v}", { v: `${fx(m.max)} °C` }))}</div>`) : ""}
