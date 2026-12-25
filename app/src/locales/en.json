@@ -3670,6 +3670,7 @@
   "这台电脑上没有找到海盗船（Corsair）的设备，iCUE 用不上。": "No Corsair device was found on this PC, so iCUE isn't needed.",
   "这台电脑上没有找到雷蛇（Razer）的设备，雷蛇的这个程序用不上。": "No Razer device was found on this PC, so this Razer program isn't needed.",
   "这台电脑上没有找到罗技（Logitech）的设备，罗技的这个程序用不上。": "No Logitech device was found on this PC, so this Logitech program isn't needed.",
+  "这台电脑上没有找到雷蛇（Razer）的设备。Chroma SDK 让游戏和软件控制雷蛇设备的灯光，有些别家的灯和设备（比如飞利浦 Hue）也能通过它跟着变。没有用雷蛇 Chroma 让别家的灯光跟着变的话，可以关掉。": "No Razer device was found on this PC. The Chroma SDK lets games and programs control the lighting of Razer devices, and lights and devices of some other makers (such as Philips Hue) can follow along through it. If you don't use Razer Chroma for such lighting, you can turn this off.",
   "Windows 安全中心的图标和提醒，建议保留。": "The Windows Security icon and notifications; better left on.",
   "远程控制软件：关掉后就不能从别的设备远程连进这台电脑了。": "Remote-access software: with it off, you can no longer connect to this PC from another device.",
   "声卡驱动附带的程序：关掉后声卡设置、插孔检测或音效可能不工作。": "Comes with the sound card driver: with it off, the sound settings app, jack detection or sound effects may stop working.",

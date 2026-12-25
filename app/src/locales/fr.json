@@ -3670,6 +3670,7 @@
   "这台电脑上没有找到海盗船（Corsair）的设备，iCUE 用不上。": "Aucun appareil Corsair n’a été trouvé sur ce PC, iCUE est donc inutile.",
   "这台电脑上没有找到雷蛇（Razer）的设备，雷蛇的这个程序用不上。": "Aucun appareil Razer n’a été trouvé sur ce PC, ce programme Razer est donc inutile.",
   "这台电脑上没有找到罗技（Logitech）的设备，罗技的这个程序用不上。": "Aucun appareil Logitech n’a été trouvé sur ce PC, ce programme Logitech est donc inutile.",
+  "这台电脑上没有找到雷蛇（Razer）的设备。Chroma SDK 让游戏和软件控制雷蛇设备的灯光，有些别家的灯和设备（比如飞利浦 Hue）也能通过它跟着变。没有用雷蛇 Chroma 让别家的灯光跟着变的话，可以关掉。": "Aucun appareil Razer n’a été trouvé sur ce PC. Le SDK Chroma permet aux jeux et aux programmes de piloter l'éclairage des appareils Razer, et les lampes et appareils de certaines autres marques (comme Philips Hue) peuvent aussi suivre. Si vous n'utilisez pas Razer Chroma pour un tel éclairage, vous pouvez le désactiver.",
   "Windows 安全中心的图标和提醒，建议保留。": "L’icône et les alertes de la Sécurité Windows ; mieux vaut les garder.",
   "远程控制软件：关掉后就不能从别的设备远程连进这台电脑了。": "Logiciel de prise en main à distance : une fois désactivé, vous ne pourrez plus vous connecter à ce PC depuis un autre appareil.",
   "声卡驱动附带的程序：关掉后声卡设置、插孔检测或音效可能不工作。": "Fourni avec le pilote audio : une fois désactivé, l’application de réglages audio, la détection des prises ou les effets sonores peuvent ne plus fonctionner.",
