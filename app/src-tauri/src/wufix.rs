@@ -119,9 +119,10 @@ fn is_feature_update(title: &str) -> bool {
 
 /// Whether a failure without a KB is a driver: what the local database says (`wu::local_hardware_id`),
 /// else by its history entry. "Windows Subsystem for Linux 3.0.3.0 (x64)" names no KB either, but a
-/// category; of 26 such entries on the 9700X (2026-12-25) its two did, and none of the 23 drivers.
+/// category; of 26 such entries on the 9700X (2026-12-25) its two did, and none of the 23 drivers. So do
+/// PowerShell's on the 7700X, but not those of .NET there: the title tells them.
 fn is_driver(local: Option<&str>, categorised: bool, title: &str) -> bool {
-    local.map_or(!categorised && !is_feature_update(title), |h| !h.is_empty())
+    local.map_or(!categorised && !is_feature_update(title) && !title.contains(".NET"), |h| !h.is_empty())
 }
 
 /// The failures that are drivers: which device each is for and how that does, with the advice that fits
@@ -1819,6 +1820,7 @@ mod tests {
         assert_eq!(device_for(&[dev("FINE", true, "x.inf")], "", code), None);
         let wsl = "Windows Subsystem for Linux 3.0.3.0 (x64)";
         assert!(!is_driver(None, true, wsl) && !is_driver(Some(""), false, wsl) && !is_driver(None, false, "Windows 11, version 26H2"));
+        assert!(!is_driver(None, false, "Microsoft .NET Sample Update 9.0.1"));
         assert!(is_driver(None, false, "ASIX Net Driver Update (4.22.1.0)") && is_driver(Some(hwid), true, "Sample"));
         assert!(is_feature_update("Windows 11, version 26H2") && is_feature_update("Windows 11, versión 25H2"));
         assert!(!is_feature_update("ASIX Net Driver Update (4.22.1.0)") && !is_feature_update("Windows 11 Sample - Net - 1.2"));
