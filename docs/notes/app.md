@@ -85,6 +85,12 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   the owner said the mousepad's second plug, a pass-through lead, sat in port 3 with a Keychron M5 mouse at its end.
 - Windows had recorded that failure there since its install (2026-03-28), and it came and went across boots.
 - The hub reported port 3 low-speed with "failed enumeration" (IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX); one port cycle (IOCTL_USB_HUB_CYCLE_PORT, done by hand, never by RigWise) failed the same way, and after the owner re-plugged it the hub saw nothing on that port while the mouse charged.
+- A device that never answered also gets the last device Windows recorded on its port, only as a possibility (可能是它，但不一定: the records show who was there last, not who is there now) with the day it was last connected (`system::last_on_port`, since 2026-12-25): of the USB devices Windows remembers but that aren't connected, the one with this hub as `DEVPKEY_Device_LastKnownParent` (not in the SDK's headers: {83DA6326-97A6-4088-9453-A1923F573B29} 10), the same port in LocationInformation ("Port_#0001.Hub_#0005", written by the hub driver in every language; the hub's number there changes from start to start) and the newest `DEVPKEY_Device_LastArrivalDate`.
+  Only these records are read; no device is opened, reset or restarted.
+  Nobody is named when that model is connected somewhere now: it was probably only moved (a device without a serial number leaves a record on every port it was on), and what came to the port after it left no record.
+  Two of the same model, one of them failing, therefore gets no name either.
+  A device that ran at USB 3 speed on the same socket isn't found: the controller counts its USB 3 ports separately.
+  Checked on the 7800X3D: the records and days agree with `Get-PnpDeviceProperty`, 22 records in 1 ms (`live_usb_place` prints whom each port would name).
 - Not covered: devices on a USB 3 hub's SuperSpeed half, which Windows lists as a second hub (the same 18DC:0B05 also sits on a root port as "Generic SuperSpeed USB Hub"), aren't named as neighbours.
 - Whether a USB port is inside the case can't be told from the firmware's "visible" flag (DEVPKEY_Device_PhysicalDeviceLocation) alone: right for ten known devices on the 13900KS's ASUS board, but an ASRock X670E Taichi Carrara calls its onboard Bluetooth, sound and LED controller visible too (2026-12-23).
   Its panel value (front, back) is useless on both.

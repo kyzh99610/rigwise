@@ -451,6 +451,12 @@ fn filetime_date(ft: u64) -> String {
     chrono::DateTime::from_timestamp(secs, 0).map(|t| t.format("%Y-%m-%d").to_string()).unwrap_or_default()
 }
 
+/// A FILETIME as the day it was on this PC's clock.
+fn filetime_local_date(ft: u64) -> String {
+    let secs = (ft / 10_000_000) as i64 - 11_644_473_600;
+    chrono::DateTime::from_timestamp(secs, 0).map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()).unwrap_or_default()
+}
+
 /// Hardware ids Windows gives a USB device that did not answer when it was plugged in: a cable,
 /// port, power or device fault that no driver can fix (seen 2026-12-13, code 43).
 fn usb_link_failure(hwid: &str) -> bool {
@@ -538,8 +544,10 @@ fn problem_device(name: String, code: u32, hardware_id: String, instance: &str) 
         driver_may_help: !usb,
         usb_place: usb_place(instance)
             .map(|mut p| {
-                // only a failed device is named after its port: for others the date is just when it was set up
-                if !usb {
+                if usb {
+                    p.last = last_on_port(&usb_records(), &p.hub_id, p.port).map(|r| (r.name.clone(), filetime_local_date(r.arrived)));
+                } else {
+                    // only a failed device is named after its port: for others the date is just when it was set up
                     p.since.clear();
                 }
                 usb_place_text(&p)
@@ -563,12 +571,93 @@ pub struct UsbPlace {
     pub root: bool,
     /// The hub's name as it reports itself ("USB2.1 Hub"), for a root hub its controller's name.
     pub hub: String,
+    /// The hub's instance id.
+    pub hub_id: String,
     /// (port, name) of the other devices on that hub, by port.
     pub neighbours: Vec<(u32, String)>,
     /// "YYYY-MM-DD" when Windows first set up this device instance, if more than a day ago. Windows
     /// names a failed device after its port ("USB\VID_0000&PID_0001\<hub>&<port>"), so for one that
     /// failed this is the first time the same failure happened on this port.
     pub since: String,
+    /// For a failed device: the last one Windows recorded on this port that isn't connected now, with the
+    /// day it was last connected (`last_on_port`). Possibly the one that fails, never known to be.
+    pub last: Option<(String, String)>,
+}
+
+/// A USB device Windows has a record of, connected or not, as far as `last_on_port` needs it.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct UsbRecord {
+    /// "VID_0B05&PID_1ACE"
+    model: String,
+    name: String,
+    present: bool,
+    /// The instance id of the hub it is or was last on, and the port there.
+    hub: String,
+    port: u32,
+    /// When it was last connected (FILETIME), 0 = not recorded.
+    arrived: u64,
+}
+
+/// The hub port in a USB device's LocationInformation, "Port_#0001.Hub_#0005", which the hub driver
+/// writes in every language. The hub's number changes from start to start, so only the port counts.
+fn usb_port(location: &str) -> Option<u32> {
+    location.trim().strip_prefix("Port_#")?.split('.').next()?.parse().ok()
+}
+
+/// DEVPKEY_Device_LastKnownParent, which the SDK's headers leave out: what a device that isn't connected
+/// was last attached to, for a USB device its hub.
+const LAST_KNOWN_PARENT: windows::Win32::Foundation::DEVPROPKEY =
+    windows::Win32::Foundation::DEVPROPKEY { fmtid: windows::core::GUID::from_u128(0x83da6326_97a6_4088_9453_a1923f573b29), pid: 10 };
+
+/// The USB devices Windows remembers, without their interfaces, root hubs and the records of failed
+/// ones (VID_0000). Only Windows' own records are read (CfgMgr32, no admin rights): no device is opened,
+/// reset or restarted. Empty when Windows doesn't give the list.
+fn usb_records() -> Vec<UsbRecord> {
+    use windows::core::HSTRING;
+    use windows::Win32::Devices::DeviceAndDriverInstallation::*;
+    use windows::Win32::Devices::Properties::DEVPKEY_Device_LastArrivalDate;
+    let usb = HSTRING::from("USB");
+    let mut len = 0u32;
+    if unsafe { CM_Get_Device_ID_List_SizeW(&mut len, &usb, CM_GETIDLIST_FILTER_ENUMERATOR) } != CR_SUCCESS {
+        return vec![];
+    }
+    let mut buf = vec![0u16; len as usize];
+    if unsafe { CM_Get_Device_ID_ListW(&usb, &mut buf, CM_GETIDLIST_FILTER_ENUMERATOR) } != CR_SUCCESS {
+        return vec![];
+    }
+    buf.split(|c| *c == 0)
+        .map(String::from_utf16_lossy)
+        .filter_map(|id| {
+            let model = id.split('\\').nth(1)?.to_ascii_uppercase();
+            if !model.starts_with("VID_") || model.starts_with("VID_0000") || model.contains("&MI_") {
+                return None;
+            }
+            // a device that isn't connected is only found as a "phantom"
+            let mut n = 0u32;
+            if unsafe { CM_Locate_DevNodeW(&mut n, &HSTRING::from(&id), CM_LOCATE_DEVNODE_PHANTOM) } != CR_SUCCESS {
+                return None;
+            }
+            Some(UsbRecord {
+                model,
+                name: node_name(n),
+                present: devnode(&id).is_some(),
+                hub: node_string(n, &LAST_KNOWN_PARENT),
+                port: usb_port(&node_text(n, CM_DRP_LOCATION_INFORMATION)).unwrap_or(0),
+                arrived: node_time(n, &DEVPKEY_Device_LastArrivalDate).unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+/// The device that possibly hangs on a port whose device doesn't say who it is: the last one Windows
+/// recorded there, if it isn't connected now. The records only show who was there last, not who is there
+/// now, so the text says 可能. On the 7800X3D (2026-12-25) it was right: a ROG OMNI RECEIVER, which
+/// worked at once on the next port. None when the same model is connected somewhere: then it was
+/// probably moved (a device without a serial number leaves a record on every port it was on), and
+/// what came to this port after it left no record.
+fn last_on_port<'a>(records: &'a [UsbRecord], hub: &str, port: u32) -> Option<&'a UsbRecord> {
+    let last = records.iter().filter(|r| !r.present && r.arrived > 0 && r.port == port && r.hub.eq_ignore_ascii_case(hub)).max_by_key(|r| r.arrived)?;
+    (!last.name.is_empty() && !records.iter().any(|r| r.present && r.model == last.model)).then_some(last)
 }
 
 /// The hub port a present USB device (or one of its interfaces, or a HID collection under it) is
@@ -619,7 +708,7 @@ pub fn usb_place(instance: &str) -> Option<UsbPlace> {
         })
         .map(filetime_date)
         .unwrap_or_default();
-    Some(UsbPlace { port, root, hub: hub_name, neighbours, since })
+    Some(UsbPlace { port, root, hub: hub_name, hub_id: node_id(hub), neighbours, since, last: None })
 }
 
 /// The ready text for the problem table and the report.
@@ -638,6 +727,9 @@ fn usb_place_text(p: &UsbPlace) -> String {
     };
     if !p.since.is_empty() {
         s += &tr!("Windows 从 {date} 起就在这个口上记录到过同样的问题，不是新出现的。", date = p.since);
+    }
+    if let Some((name, date)) = &p.last {
+        s += &tr!("Windows 的记录里，上一个连在这个口上的设备是 {name}（最近一次连上是 {date}），它现在没有连着。没有应答的可能是它，但不一定，可以先从它查起。", name, date);
     }
     s
 }
@@ -686,21 +778,24 @@ fn usb_hub(n: u32) -> bool {
 
 /// What the device calls itself on the bus ("ROG BALTEUS Qi"), else Windows' name ("USB Input Device").
 fn node_name(n: u32) -> String {
+    use windows::Win32::Devices::Properties::DEVPKEY_Device_BusReportedDeviceDesc;
+    let s = node_string(n, &DEVPKEY_Device_BusReportedDeviceDesc);
+    if s.is_empty() { win_name(n) } else { s }
+}
+
+/// A device property that is a text, "" when there is none.
+fn node_string(n: u32, key: &windows::Win32::Foundation::DEVPROPKEY) -> String {
     use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_DevNode_PropertyW, CR_SUCCESS};
-    use windows::Win32::Devices::Properties::{DEVPKEY_Device_BusReportedDeviceDesc, DEVPROPTYPE, DEVPROP_TYPE_STRING};
+    use windows::Win32::Devices::Properties::{DEVPROPTYPE, DEVPROP_TYPE_STRING};
     let mut ty = DEVPROPTYPE(0);
     let mut buf = [0u16; 256];
     let mut size = (buf.len() * 2) as u32;
-    if unsafe { CM_Get_DevNode_PropertyW(n, &DEVPKEY_Device_BusReportedDeviceDesc, &mut ty, Some(buf.as_mut_ptr() as *mut u8), &mut size, 0) } == CR_SUCCESS
-        && ty == DEVPROP_TYPE_STRING
-    {
-        let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
-        let s = String::from_utf16_lossy(&buf[..end]).trim().to_string();
-        if !s.is_empty() {
-            return s;
-        }
+    let r = unsafe { CM_Get_DevNode_PropertyW(n, key, &mut ty, Some(buf.as_mut_ptr() as *mut u8), &mut size, 0) };
+    if r != CR_SUCCESS || ty != DEVPROP_TYPE_STRING {
+        return String::new();
     }
-    win_name(n)
+    let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end]).trim().to_string()
 }
 
 /// Windows' name for a device: its friendly name, else the driver's description.
@@ -711,12 +806,17 @@ fn win_name(n: u32) -> String {
 
 /// DEVPKEY_Device_FirstInstallDate as a FILETIME.
 fn first_install(n: u32) -> Option<u64> {
+    node_time(n, &windows::Win32::Devices::Properties::DEVPKEY_Device_FirstInstallDate)
+}
+
+/// A device property that is a FILETIME.
+fn node_time(n: u32, key: &windows::Win32::Foundation::DEVPROPKEY) -> Option<u64> {
     use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_DevNode_PropertyW, CR_SUCCESS};
-    use windows::Win32::Devices::Properties::{DEVPKEY_Device_FirstInstallDate, DEVPROPTYPE, DEVPROP_TYPE_FILETIME};
+    use windows::Win32::Devices::Properties::{DEVPROPTYPE, DEVPROP_TYPE_FILETIME};
     let mut ty = DEVPROPTYPE(0);
     let mut buf = [0u8; 8];
     let mut size = 8u32;
-    (unsafe { CM_Get_DevNode_PropertyW(n, &DEVPKEY_Device_FirstInstallDate, &mut ty, Some(buf.as_mut_ptr()), &mut size, 0) } == CR_SUCCESS
+    (unsafe { CM_Get_DevNode_PropertyW(n, key, &mut ty, Some(buf.as_mut_ptr()), &mut size, 0) } == CR_SUCCESS
         && ty == DEVPROP_TYPE_FILETIME
         && size == 8)
         .then(|| u64::from_le_bytes(buf))
@@ -1117,6 +1217,7 @@ mod tests {
             hub: "USB2.1 Hub".into(),
             neighbours: vec![(1, "GHS80".into()), (2, "ROG Throne Qi GUNDAM LTD".into()), (4, "ROG BALTEUS Qi".into())],
             since: "2026-03-28".into(),
+            ..Default::default()
         };
         let s = super::usb_place_text(&p);
         assert!(s.starts_with("插在一个 USB 集线器（USB2.1 Hub）的 3 号口上。"), "{s}");
@@ -1125,8 +1226,40 @@ mod tests {
         assert!(s.ends_with("Windows 从 2026-03-28 起就在这个口上记录到过同样的问题，不是新出现的。"), "{s}");
         let alone = super::UsbPlace { neighbours: vec![], since: String::new(), ..p.clone() };
         assert_eq!(super::usb_place_text(&alone), "插在一个 USB 集线器（USB2.1 Hub）的 3 号口上。这个集线器上没有别的设备。");
-        let board = super::UsbPlace { root: true, hub: "AMD USB 3.10 eXtensible Host Controller".into(), port: 9, neighbours: vec![], since: String::new() };
+        let board = super::UsbPlace { root: true, hub: "AMD USB 3.10 eXtensible Host Controller".into(), port: 9, ..Default::default() };
         assert_eq!(super::usb_place_text(&board), "插在电脑自己的 USB 控制器（AMD USB 3.10 eXtensible Host Controller）的 9 号口上，也就是主板或机箱上的某个 USB 口。");
+    }
+
+    /// The 7800X3D's failed port (2026-12-25), with made-up records: the last device that worked there is
+    /// named as a guess, one that was only moved to another port isn't.
+    #[test]
+    fn last_device_on_a_failed_port() {
+        use super::{last_on_port, usb_port, UsbRecord};
+        const HUB: &str = r"USB\ROOT_HUB30\5&b222599&0&0";
+        let rec = |model: &str, name: &str, port: u32, arrived: u64| UsbRecord { model: model.into(), name: name.into(), present: false, hub: HUB.into(), port, arrived };
+        let receiver = rec("VID_0B05&PID_1ACE", "ROG OMNI RECEIVER", 1, 300);
+        let old = rec("VID_346D&PID_5678", "Disk 2.0", 1, 100);
+        let elsewhere = UsbRecord { hub: r"USB\ROOT_HUB30\7&32fcecfc&0&0".into(), ..rec("VID_3434&PID_0522", "Keychron C2 Pro 8K", 1, 900) };
+        let mut all = vec![old.clone(), receiver.clone(), elsewhere, rec("VID_0416&PID_C345", "Gaming Keyboard", 2, 800), rec("VID_1532&PID_02A7", "No date", 1, 0)];
+        let name = |v: &[UsbRecord], hub: &str, port: u32| last_on_port(v, hub, port).map(|r| r.name.clone());
+        // Windows doesn't always write a hub's id in the same case
+        assert_eq!(name(&all, &HUB.to_uppercase(), 1).as_deref(), Some("ROG OMNI RECEIVER"));
+        assert_eq!(name(&all, HUB, 2).as_deref(), Some("Gaming Keyboard"));
+        assert_eq!(name(&all, HUB, 3), None);
+        // connected on the next port now: it isn't what fails here, and nothing says what is
+        all.push(UsbRecord { present: true, port: 2, ..receiver });
+        assert_eq!(name(&all, HUB, 1), None);
+        // a device that is connected on this very port is no candidate
+        assert_eq!(name(&[UsbRecord { present: true, ..old }], HUB, 1), None);
+        assert_eq!(usb_port("Port_#0001.Hub_#0005"), Some(1));
+        assert_eq!(usb_port("Port_#0018.Hub_#0003"), Some(18));
+        assert_eq!(usb_port("0000.0014.0000.002.000.000.000.000.000"), None);
+        assert_eq!(usb_port(""), None);
+        let p = super::UsbPlace { port: 1, root: true, hub: "AMD USB 3.10 eXtensible Host Controller".into(), since: "2026-11-30".into(), last: Some(("ROG OMNI RECEIVER".into(), "2026-12-24".into())), ..Default::default() };
+        let s = super::usb_place_text(&p);
+        assert!(s.contains("不是新出现的。Windows 的记录里，上一个连在这个口上的设备是 ROG OMNI RECEIVER（最近一次连上是 2026-12-24）"), "{s}");
+        // who was there last isn't proof of who is there now
+        assert!(s.ends_with("没有应答的可能是它，但不一定，可以先从它查起。"), "{s}");
     }
 
     /// Read-only: where each problem device and each present USB device sits.
@@ -1148,6 +1281,16 @@ mod tests {
             println!("{id}\n   {:?}", super::usb_place(id));
         }
         println!("{} devices in {} ms", ids.len(), t.elapsed().as_millis());
+        // what a failure on each port with a device that isn't connected now would name
+        let t = std::time::Instant::now();
+        let all = super::usb_records();
+        println!("{} records in {} ms", all.len(), t.elapsed().as_millis());
+        let mut ports: Vec<(&str, u32)> = all.iter().filter(|r| !r.present && r.port > 0).map(|r| (r.hub.as_str(), r.port)).collect();
+        ports.sort();
+        ports.dedup();
+        for (hub, port) in ports {
+            println!("{hub} port {port}: {:?}", super::last_on_port(&all, hub, port).map(|r| (&r.name, super::filetime_local_date(r.arrived))));
+        }
     }
 
     /// The SetupAPI read gives what the WMI query gave, checked on this PC's display adapters

@@ -3831,6 +3831,7 @@
   "这个集线器上没有别的设备。": "An diesem Hub hängt sonst nichts.",
   "同一个集线器上还有：{list}。显示器、键盘、耳机架、鼠标垫这类带 USB 口的设备里常装着这样的集线器，直通线也算：去看这些设备上插着什么。": "Am selben Hub außerdem: {list}. Solche Hubs stecken oft in Geräten mit USB-Anschlüssen wie Monitoren, Tastaturen, Headset-Ständern und Mauspads, auch ein Durchschleifkabel zählt: Sehen Sie nach, was an diesen Geräten steckt.",
   "Windows 从 {date} 起就在这个口上记录到过同样的问题，不是新出现的。": "Windows verzeichnet dasselbe Problem an diesem Anschluss seit {date}; es ist nicht neu.",
+  "Windows 的记录里，上一个连在这个口上的设备是 {name}（最近一次连上是 {date}），它现在没有连着。没有应答的可能是它，但不一定，可以先从它查起。": "Laut den Aufzeichnungen von Windows war {name} das letzte Gerät an diesem Anschluss (zuletzt verbunden am {date}); es ist jetzt nicht verbunden. Das Gerät, das nicht antwortet, könnte dieses sein, sicher ist das aber nicht; Sie können es zuerst prüfen.",
   "需要重启：{reason}": "Neustart erforderlich: {reason}",
   "用户选择立即重启": "Der Benutzer hat den sofortigen Neustart gewählt",
   "机灵：为了完成更新，用户选择重启电脑。": "RigWise: Der Benutzer hat den Neustart des PCs gewählt, um das Update abzuschließen.",

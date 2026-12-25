@@ -3831,6 +3831,7 @@
   "这个集线器上没有别的设备。": "Não há mais nada neste hub.",
   "同一个集线器上还有：{list}。显示器、键盘、耳机架、鼠标垫这类带 USB 口的设备里常装着这样的集线器，直通线也算：去看这些设备上插着什么。": "No mesmo hub também há: {list}. Hubs assim costumam ficar dentro de dispositivos com portas USB, como monitores, teclados, suportes de headset e mousepads, e um cabo de passagem também conta: veja o que está conectado a esses dispositivos.",
   "Windows 从 {date} 起就在这个口上记录到过同样的问题，不是新出现的。": "O Windows registra o mesmo problema nesta porta desde {date}; não é novo.",
+  "Windows 的记录里，上一个连在这个口上的设备是 {name}（最近一次连上是 {date}），它现在没有连着。没有应答的可能是它，但不一定，可以先从它查起。": "Nos registros do Windows, o último dispositivo conectado nesta porta foi {name} (a última vez em {date}), e agora ele não está conectado. Talvez seja ele que não responde, mas não é certo; você pode começar por ele.",
   "需要重启：{reason}": "Reinicialização necessária: {reason}",
   "用户选择立即重启": "O usuário escolheu reiniciar agora",
   "机灵：为了完成更新，用户选择重启电脑。": "RigWise: o usuário escolheu reiniciar o computador para concluir as atualizações.",

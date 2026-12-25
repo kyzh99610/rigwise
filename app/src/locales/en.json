@@ -3831,6 +3831,7 @@
   "这个集线器上没有别的设备。": "Nothing else is on this hub.",
   "同一个集线器上还有：{list}。显示器、键盘、耳机架、鼠标垫这类带 USB 口的设备里常装着这样的集线器，直通线也算：去看这些设备上插着什么。": "Also on the same hub: {list}. Hubs like this are often built into devices with USB ports, such as monitors, keyboards, headset stands and mouse pads, and a pass-through cable counts too: check what is plugged into those devices.",
   "Windows 从 {date} 起就在这个口上记录到过同样的问题，不是新出现的。": "Windows has recorded the same problem on this port since {date}; it isn't new.",
+  "Windows 的记录里，上一个连在这个口上的设备是 {name}（最近一次连上是 {date}），它现在没有连着。没有应答的可能是它，但不一定，可以先从它查起。": "In Windows' records, the last device connected on this port was {name} (most recently on {date}), and it isn't connected now. The one that doesn't answer may be it, but that isn't certain; you could check it first.",
   "需要重启：{reason}": "Restart needed: {reason}",
   "用户选择立即重启": "User chose to restart now",
   "机灵：为了完成更新，用户选择重启电脑。": "RigWise: the user chose to restart the PC to finish installing updates.",
