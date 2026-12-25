@@ -55,6 +55,8 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - `registry.rs` (.reg backup before every delete; HKLM's App Paths is one key in both registry views, so it is read once: read twice, the second copy "failed" after the first was fixed, 7700X 2026-12-22;
   the window shows issues that share a key and a missing file as one row, e.g. MuiCache's .FriendlyAppName + .ApplicationCompany;
   the confirm dialog, the result and the backup list count those rows too, the backup list from the backup's index.json)
+- The page 注册表清理 says how many entries are ignored and brings them all back with 全部恢复显示, which also scans again; 忽略选中的 stands on the left, away from the button that fixes.
+  Until 2026-12-25 the two stood side by side and ignored entries were named only in 设置 → 已忽略: on the COLORFUL X870E the owner hit the wrong one and couldn't find the entries again (page test `ignored`).
 - Whole keys are backed up by `registry::export_key` itself, not with `reg export`: that writes a line break inside a string as it is, and `reg import` (regedit too) then drops the value and still ends with 0.
   `reg export` also cuts a REG_SZ at a NUL.
   Strings `reg import` can't read back between quotes are written as `hex(1)`.
