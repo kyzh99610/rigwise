@@ -57,7 +57,7 @@ const FINE = { ...EMPTY, scan_disks: { ...EMPTY.scan_disks, disks: [DISK] }, is_
 /** Armoury Crate as it is on a PC without a fault: one service, one part, both current. */
 const ARMOURY = {
   installed: true, version: "6.7.8.0", checked: "2026-01-01 00:00", days: 14, services: [{ name: "SampleService", what: "Sample", state: "running" }],
-  parts: [{ name: "Sample part", entries: [], installed: "1.0", offered: "", update: false, unlisted: false }], failed: [], lost: [], crashes: [], service_errors: [], refused: null, unread: [],
+  parts: [{ name: "Sample part", entries: [], installed: "1.0", offered: "", update: false, unlisted: false }], failed: [], lost: [], unregistered: [], crashes: [], service_errors: [], refused: null, unread: [],
 };
 
 const SHIM = (answers, lang, fail) => `
@@ -476,6 +476,32 @@ const CASES = {
       if (text.includes("组件都是最新的") !== good) out.push(`Armoury Crate, ${what}: the card ${good ? "doesn't say" : "says"} that every component is current`);
       if (what === "a list unread" && !text.includes("SOURCE")) out.push("Armoury Crate: the unread list isn't named");
     }
+    // … nor while a lighting part can't reach the lighting service: that names the part and has a repair of its
+    // own, which runs only after a dialog that says what it restarts
+    {
+      const a = structuredClone(FINE);
+      const part = { id: "{E7C8DA76-C9B9-4297-8681-DD878330AFE7}", name: "SAMPLE PART", version: "1.0" };
+      a.armoury_status = { ...structuredClone(AC), unregistered: [part] };
+      a.armoury_repair = { confirm: null, restore_point: "", results: [{ id: part.id, name: part.name, ok: true, reboot: false, connected: false, lights: true, message: "SAMPLE LIGHTS" }] };
+      await open(a);
+      await go("drivers");
+      const text = await js(`document.querySelector("#main").innerText`);
+      if (text.includes("组件都是最新的") || !text.includes("SAMPLE PART")) out.push("Armoury Crate, a lighting part unregistered: not said");
+      const asked = await js(`(async () => {
+        document.querySelector('#main [data-act="armoury-lights"]').click();
+        await __until(() => document.querySelector(".modal"));
+        const early = __calls.includes("armoury_repair"), said = document.querySelector(".modal").innerText;
+        __answers.armoury_status.unregistered = [];
+        document.querySelector('.modal [data-m="ok"]').click();
+        await __until(() => __calls.includes("armoury_repair"));
+        await __until(() => document.querySelector("#main").innerText.includes("SAMPLE LIGHTS"));
+        return { early, said, ids: __args.find((x) => x[0] === "armoury_repair")?.[1].ids, after: document.querySelector("#main").innerText };
+      })()`);
+      if (asked.early) out.push("the lighting repair ran before the dialog was answered");
+      if (!asked.said.includes("SAMPLE PART") || !asked.said.includes("重启华硕的灯光服务")) out.push(`the lighting repair's dialog doesn't say what it restarts: ${asked.said}`);
+      if (JSON.stringify(asked.ids) !== JSON.stringify([part.id])) out.push(`the lighting repair asked for ${JSON.stringify(asked.ids)}`);
+      if (!asked.after.includes("SAMPLE LIGHTS") || asked.after.includes("再装一次刚才失败的那一项")) out.push("the lighting repair's result isn't shown, or comes with another repair's advice");
+    }
   },
 
   /** the gentle memory test: off until the user ticks it, the tick reaches the backend, its dialog says
@@ -755,7 +781,9 @@ const CASES = {
       ["two", "search", null], ["two", "download", 100], ["two", "verify", null], ["two", "ready", null],
       ["one", "install", null], ["one", "done", null], ["network", "check", null], ["two", "install", null], ["two", "done", null],
     ]) {
-      const r = await js(`(async () => { __fire("progress", { task: "drivers", item: "${item}", stage: "${stage}", message: "Sample", percent: ${percent} }); await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      // these two are looked for below; on a busy PC the page may take longer than 90 ms to draw them
+      const drawn = stage === "ready" ? `[...document.querySelectorAll("#main .status")].some((x) => x.innerText.trim() === "已下载")` : item === "two" && stage === "download" ? `document.querySelector(".job")?.innerText.includes("第 2 / 2 项")` : "true";
+      const r = await js(`(async () => { __fire("progress", { task: "drivers", item: "${item}", stage: "${stage}", message: "Sample", percent: ${percent} }); await new Promise((r) => setTimeout(r, 90)); await __until(() => ${drawn}, 3000);
         return { pct: parseFloat(document.querySelector(".job .bar.big i")?.style.width || "NaN"), job: document.querySelector(".job")?.innerText ?? "", rows: [...document.querySelectorAll("#main .status")].map((x) => [x.innerText.trim(), x.className]) }; })()`);
       if (!(r.pct >= last)) out.push(`${item} ${stage}: the bar for all goes from ${last} % to ${r.pct} %`);
       last = r.pct;

@@ -939,7 +939,8 @@ fn agesa(sm: &[Sm]) -> String {
     sm.iter().flat_map(|x| x.s.iter()).find_map(|s| agesa_text(s)).unwrap_or_default()
 }
 
-/// "AGESA!V9 ComboAm5PI 1.3.0.1d" -> "ComboAm5PI 1.3.0.1d": the program name and its version.
+/// "AGESA!V9 ComboAm5PI 1.3.0.1d" -> "ComboAm5PI 1.3.0.1d": the program name and its version. A word
+/// after the version goes: BIOSTAR's X870E VALKYRIE has "AGESA!V9 ComboAM5PI 1.3.0.1b PatchA".
 pub(crate) fn agesa_text(s: &str) -> Option<String> {
     let mut t: Vec<&str> = s.split_whitespace().collect();
     if !t.first()?.to_ascii_uppercase().starts_with("AGESA") {
@@ -954,8 +955,8 @@ pub(crate) fn agesa_text(s: &str) -> Option<String> {
     if t.first().is_some_and(|x| marker(x)) {
         t.remove(0);
     }
-    let v = t.last()?;
-    (t.len() >= 2 && v.starts_with(|c: char| c.is_ascii_digit()) && v.contains('.')).then(|| t.join(" "))
+    let version = t.iter().position(|x| x.starts_with(|c: char| c.is_ascii_digit()) && x.contains('.')).filter(|i| *i > 0)?;
+    Some(t[..=version].join(" "))
 }
 
 fn board(sm: &[Sm], raw_ver: String) -> Board {
@@ -1594,7 +1595,9 @@ fn parse_kp41(xml: &str, modern: bool) -> Restarts {
     for ev in xml.split("<Event ").skip(1) {
         let on = |name: &str| field(ev, name).is_some_and(|v| !matches!(v.to_ascii_lowercase().as_str(), "" | "0" | "false" | "0x0"));
         let blue = field(ev, "BugcheckCode").is_some_and(|v| v != "0");
-        // power lost while the PC slept (a laptop's battery ran flat, the plug pulled): not a crash
+        // power lost while the PC slept (a laptop's battery ran flat, the plug pulled): not a crash.
+        // SleepInProgress 6 isn't sleep but a fast startup or hibernation that couldn't be resumed
+        // (Kernel-Boot 29 at the same start, 8700G, 2026-11): no crash either
         if !blue && (on("SleepInProgress") || modern && on("ConnectedStandbyInProgress")) {
             continue;
         }

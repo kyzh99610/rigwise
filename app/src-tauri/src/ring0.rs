@@ -389,6 +389,11 @@ fn set_suspended(reason: Option<String>) {
 
 /// Why ring-0 reads are suspended after an unclean shutdown (None = not suspended).
 pub fn suspended() -> Option<String> {
+    // a test run does no `startup_check`: what the app's own check decided counts for it as well
+    #[cfg(test)]
+    if let Ok(t) = std::fs::read_to_string(suspend_file()) {
+        return Some(t.trim().to_string());
+    }
     SUSPENDED.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 

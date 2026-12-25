@@ -1412,7 +1412,10 @@ mod tests {
         assert_eq!(crate::hw::agesa_text("AGESA!V9 ComboAm5PI 1.3.0.1d").as_deref(), Some("ComboAm5PI 1.3.0.1d"));
         assert_eq!(crate::hw::agesa_text("AGESA V9 CezannePI-FP6 1.0.1.1").as_deref(), Some("CezannePI-FP6 1.0.1.1"));
         assert_eq!(crate::hw::agesa_text("AGESA!V9 ComboAm4v2PI 1.2.0.Cc").as_deref(), Some("ComboAm4v2PI 1.2.0.Cc"));
+        // BIOSTAR X870E VALKYRIE, BIOS 5.41
+        assert_eq!(crate::hw::agesa_text("AGESA!V9 ComboAM5PI 1.3.0.1b PatchA").as_deref(), Some("ComboAM5PI 1.3.0.1b"));
         assert_eq!(crate::hw::agesa_text("To be filled by O.E.M."), None);
+        assert_eq!(crate::hw::agesa_text("AGESA!V9 1.3.0.1b PatchA"), None);
         assert_eq!(crate::hw::agesa_text("AGESA!V9"), None);
     }
 

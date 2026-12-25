@@ -107,6 +107,8 @@ type Armoury = {
   parts: { name: string; entries: string[]; installed: string; offered: string; update: boolean; unlisted: boolean }[];
   failed: { name: string; code: string }[];
   lost: { id: string; name: string; version: string }[];
+  /** lighting parts that can't hand their devices to ASUS's lighting service (lighting.rs) */
+  unregistered: { id: string; name: string; version: string }[];
   crashes: ArmouryCrash[]; service_errors: ArmouryCrash[];
   /** the updater keeps turning the main service away; `service`: its version when it is
    *  old; `fix`: the newer one Armoury Crate brings along, "" = none to repair it with */
@@ -117,7 +119,7 @@ type Armoury = {
 /** `known`: the motherboard lighting part's own harmless fault (armoury.rs, `known_crash`); `dotnet`: inside
  *  the .NET runtime many programs share; `active`: often enough and still going on, so a problem */
 type ArmouryCrash = { name: string; count: number; last: string; known: boolean; dotnet: boolean; active: boolean };
-type ArmouryRepair = { id: string; name: string; ok: boolean; reboot: boolean; connected: boolean; message: string };
+type ArmouryRepair = { id: string; name: string; ok: boolean; reboot: boolean; connected: boolean; lights: boolean; message: string };
 type ArmouryOutcome = { confirm: string | null; restore_point: string; results: ArmouryRepair[] };
 type InstallOutcome = { confirm: string | null; restore_point: string; results: ItemResult[] };
 type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
@@ -1065,6 +1067,20 @@ async function repairArmoury() {
     ok: t("修复"),
   });
   if (r === "ok") await runArmouryRepair(what, lost);
+}
+
+/** Have the lighting parts register again: their own programs, then a restart of ASUS's lighting service. */
+async function repairLights() {
+  const parts = S.armoury?.unregistered ?? [];
+  if (!parts.length) return;
+  const what = t("修复灯光组件的登记");
+  if (!S.admin) return askAdmin(what);
+  const r = await modal({
+    title: what,
+    body: t("{list} 还装在电脑上，但它们和华硕灯光服务之间的登记丢了，所以主板灯、灯带接口和主板上的屏幕可能调不了。\n\n机灵会先核对华硕的数字签名，再让这些组件自己重新登记一次，跟它们安装时做的一样，然后重启华硕的灯光服务。不下载任何东西，也不改你的灯光设置。大约 1 分钟，灯光可能会闪一下。", { list: parts.map((l) => `${l.name} ${l.version}`).join(t("、")) }),
+    ok: t("修复"),
+  });
+  if (r === "ok") await runArmouryRepair(what, parts);
 }
 
 async function runArmouryRepair(what: string, items: { id: string; name: string }[]) {
@@ -3859,11 +3875,15 @@ function armouryHtml(): string {
     body += `<div class="g-cat"><div class="grow"><b>${esc(r.name)}</b> <span class="status ${r.ok ? "ok" : "bad"}">${esc(r.ok ? t("完成") : t("失败"))}</span><div class="meta">${esc(r.message)}${r.reboot ? ` · ${esc(t("需要重启"))}` : ""}</div></div></div>`;
   if (S.armouryResults.some((r) => r.connected) && !a.refused)
     body += p(t("现在打开 Armoury Crate，在“设置 → 更新中心”里点“检查更新”，把列出来的都装上。装完再检查一次，有时还有第二批。"));
-  if (S.armouryResults.some((r) => r.ok && r.id !== AC_SERVICE) && !a.lost.length) body += p(t("现在打开 Armoury Crate，在“设置 → 更新中心”里点“检查更新”，再装一次刚才失败的那一项。"));
+  if (S.armouryResults.some((r) => r.ok && r.id !== AC_SERVICE && !r.lights) && !a.lost.length) body += p(t("现在打开 Armoury Crate，在“设置 → 更新中心”里点“检查更新”，再装一次刚才失败的那一项。"));
   if (a.lost.length)
     body += `<div class="g-cat opt"><div class="grow"><b>${esc(t("{list} 的版本登记丢了，更新会一直失败", { list: names(a.lost) }))}</b>
       <div class="meta">${esc(t("组件装着，但 Armoury Crate 读不到它的版本，所以在更新中心里反复点“安装”也没用。机灵可以把登记补回来。"))}</div>${a.lost.map((l) => statusHtml(S.drvStatus[l.id])).join("")}</div>
       <button class="btn sm primary" data-act="armoury-repair" ${busy ? "disabled" : ""}>${esc(t("修复"))}</button></div>`;
+  if (a.unregistered.length)
+    body += `<div class="g-cat opt"><div class="grow"><b>${esc(t("灯光组件的登记丢了，主板灯可能调不了"))}</b>
+      <div class="meta">${esc(t("{list} 还装着，但华硕的灯光服务读不到它们管的灯。这常见于卸载别的灯光插件（比如金士顿内存的）之后：卸载时把大家共用的登记也删了。机灵可以把登记补回来。", { list: names(a.unregistered) }))}</div>${a.unregistered.map((l) => statusHtml(S.drvStatus[l.id])).join("")}</div>
+      <button class="btn sm primary" data-act="armoury-lights" ${busy ? "disabled" : ""}>${esc(t("修复"))}</button></div>`;
   if (a.failed.length)
     body += p(two(t("上次没更新成功：{list}。", { list: a.failed.map((f) => t("{name}（错误 {code}）", { name: f.name, code: f.code })).join(sep) }), a.lost.length ? "" : t("重启电脑后，在 Armoury Crate 的更新中心里再装一次。")));
   if (off.length) body += p(t("这些服务应该自动运行，现在却停着：{list}。重启电脑后还是这样，就先用华硕的卸载工具清掉，重启，再重新安装。", { list: off.map((x) => paren(x.what, x.name)).join(sep) }));
@@ -3882,9 +3902,9 @@ function armouryHtml(): string {
   for (const c of a.crashes.filter((x) => x.known))
     body += p(t("最近 {days} 天，主板灯光组件 {name} 崩溃了 {n} 次（最近 {time}）。这是华硕这个组件自己的毛病：用过它的程序（比如组件更新）结束几分钟后，它在收尾时出错退出，下次用到时 Windows 会再启动它。灯光正常就不用管，重装 Armoury Crate 也解决不了。", { days: a.days, name: c.name, n: c.count, time: c.last }), "muted");
   // the lost entries, the stopped services and the refused service above come with their own advice
-  if (many && !a.lost.length && !off.length && !a.refused) body += p(t("如果灯光、风扇或更新不正常，先在“更新中心”里更新；还不行，就用华硕的卸载工具清掉，重启，再重新安装。"));
+  if (many && !a.lost.length && !a.unregistered.length && !off.length && !a.refused) body += p(t("如果灯光、风扇或更新不正常，先在“更新中心”里更新；还不行，就用华硕的卸载工具清掉，重启，再重新安装。"));
   if (a.unread.length) body += p(t("这次没读到：{list}。这里的结果可能不全。", { list: a.unread.join(sep) }));
-  const level = a.lost.length ? "warn" : a.failed.length || off.length || many || a.refused ? "tip" : updates.length || a.unread.length ? "info" : "ok";
+  const level = a.lost.length || a.unregistered.length ? "warn" : a.failed.length || off.length || many || a.refused ? "tip" : updates.length || a.unread.length ? "info" : "ok";
   const tag = { warn: t("建议尽快处理"), tip: t("建议处理"), info: updates.length ? t("{n} 个更新", { n: updates.length }) : t("没读全"), ok: t("正常") }[level];
   // without a list from its updater nothing was compared
   if (level === "ok" && !disabled.length) body = p(unlisted.length || !a.parts.length ? t("服务都在运行。") : t("服务都在运行，组件都是最新的。")) + body;
@@ -5367,6 +5387,7 @@ document.addEventListener("click", async (ev) => {
     case "vendor-install": void installVendorTool(el.dataset.tool ?? ""); break;
     case "rescan-devices": void rescanDevices(); break;
     case "armoury-repair": void repairArmoury(); break;
+    case "armoury-lights": void repairLights(); break;
     case "armoury-service": void repairArmouryService(); break;
     case "armoury-open": void invoke("armoury_open").catch((e) => toast(errText(e), "bad")); break;
     case "settings-page": void invoke("open_settings", { page: id }).catch((e) => toast(errText(e), "bad")); break;
