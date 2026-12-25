@@ -17,12 +17,21 @@ The wiring of its two sensor chips stands beside the tables in `superio.rs` (`BO
 - Only HWiNFO shows the two chipsets' temperatures (xHCI, 63–66 °C) and the processor's voltage controllers (Renesas RAA229628 and RAA229621: power-stage temperature 49–52 and 61–63 °C, currents, power).
 - Its AUXTIN1–5 and PECI inputs look unconnected, and its "DRAM" 1.336 V isn't the modules' voltage (VDD 1.455 V by their PMICs): that name is not to be copied.
 
-## Side by side with HWiNFO
+## Side by side with HWiNFO and L-Connect 3
 
-- Something, by all signs HWiNFO itself, holds the PCI, ISA and SMBus locks together for about 21 s at a time, while HWiNFO's own values stand still as well: 50 s (PCI) to 62 s (SMBus, ISA) of 110 s at its 2-s interval, 28–35 of 45 s at 1 s, 2–4 of 45 s with it closed.
-- RigWise started after it (1-s interval) met a taken lock at every one of its 30-s tries: no memory temperatures, PMIC voltages or SMU rows for 136 s, and each try stopped the monitor for 5.4–6.9 s (`Ring0Mon::refresh` waits in the sampler, 3 s for the SMBus and 2 s each for PCI and ISA). Not fixed yet.
+- All three bus locks are taken at once for up to 21 s at a time, while HWiNFO's own values stand still as well: 50 s (PCI) to 62 s (SMBus, ISA) of 110 s at its 2-s interval, 28–35 of 45 s at 1 s, 2–4 of 45 s with HWiNFO closed.
+- Windows names the holders (`NtQueryMutant`, ../ring0.md): HWiNFO has the SMBus and the ISA lock, Lian Li's L-Connect-Service the PCI lock, which it took in the same millisecond as HWiNFO the ISA lock; all three came free together 21 s later, another time 11 s later.
+  So the two seem to wait for each other until one gives up; that is concluded from the order, nobody looked at what their threads wait for.
+  In 15 s with HWiNFO closed L-Connect held no lock for longer than 0.3 s, and in a minute without such a pause HWiNFO held one for 0.7 s at most.
+- RigWise started after HWiNFO (1-s interval) met a taken lock at every one of its 30-s tries: no memory temperatures, PMIC voltages or SMU rows for 136 s, and each try stopped the monitor for 5.4–6.9 s (`Ring0Mon::refresh` waits in the sampler, 3 s for the SMBus and 2 s each for PCI and ISA). Not fixed yet.
 - RigWise started first keeps those rows and only leaves values out while the locks are held (Tctl 42 of 185 samples, SYSTIN 29, fans 35).
-- Read together, HWiNFO's NCT6686D temperatures were 0 in 4 to 6 of 45 and of 56 new samples and its IOD hotspot −200 once, against none in 51 with HWiNFO alone; RigWise's own values never jumped. The cause isn't settled: RigWise reads that chip under the ISA lock only.
+- HWiNFO's NCT6686D temperatures drop to 0 now and then, nearly always in the one or two samples after such a pause, and without RigWise too (alone for 380 s: MOS 3 and T14 12 times in 181 new samples).
+  RigWise isn't the cause and `Io::ec` stays as it is: its own readings never dropped, the page and index ports stood at FF / FF before all 5668 of its reads, and neither taking `Global\Access_EC` as well (HWiNFO makes that lock but took it 0 times in 80 s) nor putting the index back changed anything.
+
+## 0.8.33 in the window (2026-12-24)
+
+- The pages show what was checked here: RDWR "20 / 21", 1T, the Richtek PMICs, the modules' voltages and temperatures, the four fans, SYSTIN and MOS, 12 voltages, and all four drives with their extra sensors.
+- MOS and VBAT stand under "主板 · 温度 / 电压（NCT6796D-S）" although the NCT6686D measures them: `SuperIo::read` adds the side chip's readings to the first chip's lists. Not fixed yet.
 
 ## Memory, processor, graphics (2026-12-24, all against HWiNFO)
 

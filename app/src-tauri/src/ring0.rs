@@ -579,8 +579,9 @@ fn lock_bit(name: &str) -> u8 {
 
 /// One live-monitor sample. Once a lock was found taken in it, later reads that need the same lock
 /// take one look instead of waiting again, and `missed` says which buses another program held.
-/// HWiNFO 8.60 held all three locks at once for about 21 s every 50 s on the 9800X3D PC
-/// (2026-12-20), and the sampler's waits (PCI for Tctl, the CCDs and the SMU table) added up there.
+/// All three were taken at once for about 21 s every 50 s on the 9800X3D / X670E Taichi Carrara
+/// (2026-12-20; HWiNFO and L-Connect 3 waiting for each other, docs/notes/pcs/9800x3d-carrara.md),
+/// and the sampler's waits (PCI for Tctl, the CCDs and the SMU table) added up there.
 pub struct MissScope(());
 
 impl MissScope {

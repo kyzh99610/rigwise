@@ -925,8 +925,9 @@ impl Ring0Mon {
         }
         if self.dimms.is_none() && self.dimm_err.is_empty() {
             // the SMBus lock taken by another monitor at that moment is no reason to give up for the
-            // session: HWiNFO holds it ~21 s in every ~50 (9800X3D PC, 2026-12-20), and the start-up
-            // read met it there, so memory temperatures never showed until RigWise was reopened
+            // session: HWiNFO held it ~21 s in every ~50 beside L-Connect 3 (9800X3D / X670E Taichi
+            // Carrara, 2026-12-20), and the start-up read met it there, so memory temperatures never
+            // showed until RigWise was reopened
             let scope = ring0::MissScope::begin();
             let opened = spd::DimmTemps::new();
             let busy = scope.missed() & ring0::MISSED_SMBUS != 0;
