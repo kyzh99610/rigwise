@@ -22,7 +22,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   no admin; average and per core type: 13900KS 480 MHz idle = 3200 × 15.0 % Task Manager load;
   against HWiNFO 8.60's per-thread Effective Clock (shared memory, read without admin), 40 s with one thread pinned busy on each: P-core 3 T0 5438 / 5437 MHz, E-core 12 4598 / 4566 MHz (2026-12-17);
   at idle the values only agree on average, the cores being busy in short bursts, and HWiNFO's "Average Effective Clock" runs about 90 MHz above the mean of its own per-thread values, so it is a different average;
-  Windows' MPERF ticks at the nominal 3200 MHz, so these counters can't show the bus clock);
+  Windows' MPERF ticks at the nominal 3200 MHz, so these counters can't show the bus clock;
+  on AMD it ticks with the TSC, so with a raised bus clock the effective clock reads as much too low: 4 % at 104 MHz, 9800X3D / X670E Taichi Carrara, 2026-12-24, not fixed yet);
   the same per core type on hybrid Intel (性能核负载 / 能效核负载, a game moved onto the E-cores shows;
   13900KS, 2026-12-17: P 13.7 % and E 15.7 % average to the 14.7 % total, P 8 / E 14 of 22 parked);
   CPU package / per-core power from Windows' `\Energy Meter(*)\Power` PDH counters (RAPL through the processor driver, mW, no admin, no PawnIO) whenever ring 0 gives none: on the 7950X3D it reads a constant 1.7 % below our PawnIO RAPL (ratio 0.983 over 12 paired samples, 66 vs 67 W idle;

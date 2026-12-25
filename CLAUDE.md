@@ -135,7 +135,7 @@ Rust files are in `app/src-tauri/src`, notes in `docs/notes`.
 | `lib.rs` `elevation.rs` `instance.rs` `updater.rs` `util.rs` `system.rs` `crashlog.rs` `crashfiles.rs` `hooks.nsh` | `app.md` | the start-up order in `run()`; never replace the update signing key casually |
 | installer, `release.yml`, versions | `release.md` | only the lead publishes |
 
-What was checked on which PC (dated, with HWiNFO's values beside RigWise's): `pcs/13900ks.md` (the lead's PC), `pcs/7950x3d.md`, `pcs/8700g.md`, `pcs/9700x.md`, `pcs/9950x.md`, `pcs/9950x-colorful.md`, `pcs/9800x3d.md`, `pcs/7700x.md`, `pcs/bd790i.md`, `pcs/5980hx.md` (laptop), `pcs/aero15.md` (laptop).
+What was checked on which PC (dated, with HWiNFO's values beside RigWise's): `pcs/13900ks.md` (the lead's PC), `pcs/7950x3d.md`, `pcs/8700g.md`, `pcs/9700x.md`, `pcs/9950x.md`, `pcs/9950x-colorful.md`, `pcs/9800x3d.md`, `pcs/9800x3d-carrara.md`, `pcs/9800x3d-ocf.md`, `pcs/7700x.md`, `pcs/bd790i.md`, `pcs/5980hx.md` (laptop), `pcs/aero15.md` (laptop).
 
 ## Keep in every build
 Author: the maintainer asked (2026-12-17) to be named in RigWise, against people who resell the free program: 设置 → 关于和更新 shows 作者 kyzh99610 with the official releases page and a line saying the program is free (`AUTHOR` / `HOME` in main.ts), the text report's second line names the author and URL, the exe's copyright (`bundle.copyright`, file Properties → Details) and the installer's homepage (`bundle.homepage`, Installed apps) carry them, and so do Cargo.toml's `authors` and the README.
