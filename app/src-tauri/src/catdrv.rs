@@ -261,14 +261,14 @@ fn worth_checking(cur: Option<&Current>) -> bool {
     !(m == "usb\\composite" || m.starts_with("usb\\class_09") || m.starts_with("pci\\cc_0c03") || m.starts_with("pci\\cc_06"))
 }
 
-/// The devices to look up. An error when Windows' hardware queries (WMI) don't answer: every PC
-/// has devices, so an empty answer is one too.
 /// What to call a device: Windows' name for it, else its instance ID, which `wanted` has checked
-/// starts with a bus ("PCI\\VEN_…"). So a line about a device never starts with nothing.
+/// starts with a bus ("PCI\VEN_…"). So a line about a device never starts with nothing.
 fn device_name(name: String, instance: &str) -> String {
     if name.trim().is_empty() { instance.to_string() } else { name }
 }
 
+/// The devices to look up. An error when Windows' hardware queries (WMI) don't answer: every PC
+/// has devices, so an empty answer is one too.
 fn devices() -> Result<Vec<Dev>, String> {
     let rows = crate::system::wmi_query(&wmi()?, "SELECT DeviceID, Name, PNPClass, HardwareID, CompatibleID, ConfigManagerErrorCode FROM Win32_PnPEntity")?;
     if rows.is_empty() {
