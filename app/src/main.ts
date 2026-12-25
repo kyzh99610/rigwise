@@ -374,8 +374,9 @@ function gpuLinkNote(l: PcieLink) {
 }
 
 /** NVIDIA's global "Power management mode" (PREFERRED_PSTATE), as NVIDIA Control Panel names it */
-function nvPowerMode(v: number) {
-  if (v === 1) return `${esc(t("最高性能优先"))}<span class="muted small">${esc(t("（空闲时也不降频）"))}</span>`;
+function nvPowerMode(v: number, staysFast?: boolean | null) {
+  // whether it holds the card at idle is read from the card, not from the setting (nvml.rs `stays_fast`)
+  if (v === 1) return `${esc(t("最高性能优先"))}<span class="muted small">${esc(staysFast === true ? t("（空闲时也不降频）") : staysFast === false ? t("（空闲时仍会降频）") : t("（空闲时可能不降频）"))}</span>`;
   if (v === 5) return esc(t("正常（默认）"));
   if (v === 0) return esc(t("自适应"));
   return esc(t("其他（{v}）", { v }));
@@ -5799,7 +5800,7 @@ type NpuInfo = { name: string; provider: string; driver_version: string; driver_
 type DisplayInfo = { name: string; connection: string; internal: boolean; indirect: boolean; primary: boolean; width: number; height: number; refresh: number; max_refresh: number; gpu: string; gpu_vendor: string; osd_overclock?: number | null; vrr?: { possible: boolean; on: boolean } | null; freesync?: { supported: boolean; enabled: boolean } | null; hdr?: { on: boolean; bits: number } | null };
 /** one entry of the built-in list of maker-confirmed hardware / firmware defects (known.rs) */
 type Known = { id: string; state: "bad" | "fixed" | "ok" | "unknown" | "none"; area: string; title: string; device: string; detail: string; how: string[]; source: string; url: string };
-type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; batteries: Battery[]; ring0: Ring0Hw; known?: Known[]; bios: BiosFirmware; fan_tool?: string | null; nv_power?: { value: number; user_set: boolean; frame_cap: number; shader_cache_unlimited?: boolean; shader_cache_bytes?: number } | null };
+type HwInfo = { cpu: Cpu; board: Board; memory: Memory; gpus: GpuInfo[]; npus: NpuInfo[]; displays: DisplayInfo[]; os: Os; batteries: Battery[]; ring0: Ring0Hw; known?: Known[]; bios: BiosFirmware; fan_tool?: string | null; nv_power?: { value: number; user_set: boolean; stays_fast?: boolean | null; frame_cap: number; shader_cache_unlimited?: boolean; shader_cache_bytes?: number } | null };
 /** `id` is stable across languages; `renew` (tips about crashes and hardware errors) is the newest event's time. */
 type Tip = { id: string; renew: string; level: string; area: string; title: string; detail: string; how: string[] };
 
@@ -6206,7 +6207,7 @@ function pageHardware() {
         ${nv?.fan_manual != null ? kv(t("风扇控制"), esc(hw.fan_tool ? t("由 {tool} 按它的风扇曲线控制（读取时 {s}%）", { tool: hw.fan_tool, s: nv.fan_manual }) : t("手动，固定在 {s}%", { s: nv.fan_manual }))) : ""}
         ${nv?.clock_gpu_max ? kv(t("默认最高频率"), esc(t("核心 {gpu} MHz · 显存 {mem} MHz", { gpu: fx(nv.clock_gpu_max), mem: fx(nv.clock_mem_max) }))) : ""}
         ${nv?.mem_oc && nv.clock_mem_max ? kv(t("显存超频"), `<span class="warn-text">+${fx(nv.mem_oc)} MHz</span><span class="muted small">${esc(t("（现在 {now} MHz，比出厂最高还高；是调节软件加的偏移）", { now: fx(nv.clock_mem_max + nv.mem_oc) }))}</span>`) : ""}
-        ${nv && hw.nv_power ? kv(t("电源管理模式"), nvPowerMode(hw.nv_power.value)) : ""}
+        ${nv && hw.nv_power ? kv(t("电源管理模式"), nvPowerMode(hw.nv_power.value, hw.nv_power.stays_fast)) : ""}
         ${nv && hw.nv_power?.frame_cap ? kv(t("最大帧速率"), `${fx(hw.nv_power.frame_cap)} FPS<span class="muted small">${esc(t("（NVIDIA 驱动的全局设置）"))}</span>`) : ""}
         ${nv && hw.nv_power?.shader_cache_unlimited ? kv(t("着色器缓存大小"), esc(t("无限制（已占 {size}）", { size: fmtSize(hw.nv_power.shader_cache_bytes ?? 0) }))) : ""}
         ${g.hw_sched != null ? kv(t("硬件加速 GPU 计划"), g.hw_sched ? esc(t("已开启")) : `<span class="warn-text">${esc(t("已关闭"))}</span>`) : ""}

@@ -1432,15 +1432,34 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
 
     // ---- NVIDIA power management mode (one setting for every NVIDIA card)
     if let Some(m) = h.nv_power.filter(|m| m.value == crate::nvapi::PREFER_MAX) {
-        let mut detail = tr!("NVIDIA 驱动的全局设置里，“电源管理模式”设成了“最高性能优先”：显卡没活干时也保持最高频率和电压，不会降到省电状态，白白多耗电、多发热，风扇也更难停转。玩游戏并不会因此更快：有负载时显卡本来就会升到最高频率。很多“游戏优化”教程会教人这样设。");
-        if let Some((load, mhz, w)) = m.sample.filter(|s| s.0 <= 10) {
-            detail.push_str(&tr!("刚才显卡几乎没有负载（占用 {load}%），却跑在 {mhz} MHz，功耗 {w:.0} W。", load, mhz, w));
-        }
+        // the setting alone doesn't settle it, what the card was doing does (`nvml::stays_fast`)
+        let (level, title, detail) = match m.stays_fast {
+            Some(true) => {
+                let mut detail = vec![tr!("NVIDIA 驱动的全局设置里，“电源管理模式”设成了“最高性能优先”：显卡没活干时也保持最高频率和电压，不会降到省电状态，白白多耗电、多发热，风扇也更难停转。玩游戏并不会因此更快：有负载时显卡本来就会升到最高频率。很多“游戏优化”教程会教人这样设。")];
+                if let Some((load, mhz, w)) = m.sample {
+                    detail.push(tr!("刚才显卡几乎没有负载（占用 {load}%），却跑在 {mhz} MHz，功耗 {w:.0} W。", load, mhz, w));
+                }
+                ("warn", tr!("NVIDIA 电源管理模式是“最高性能优先”，显卡空闲时也不降频"), sentences(&detail))
+            }
+            Some(false) => {
+                let mut detail = vec![tr!("NVIDIA 驱动的全局设置里，“电源管理模式”设成了“最高性能优先”，不过显卡没什么活时仍会降到省电状态，现在没有因此多耗电。")];
+                if let Some((load, mhz, w)) = m.sample {
+                    detail.push(tr!("刚才显卡占用 {load}%，频率 {mhz} MHz，功耗 {w:.0} W。", load, mhz, w));
+                }
+                detail.push(tr!("但在有的电脑上，显示器接在这张显卡上、或者有程序一直用着它时，它就不再降频，白白多耗电、多发热。玩游戏并不会因为这个设置更快：有负载时显卡本来就会升到最高频率。"));
+                ("info", tr!("NVIDIA 电源管理模式是“最高性能优先”，不过显卡空闲时仍会降频"), sentences(&detail))
+            }
+            None => (
+                "warn",
+                tr!("NVIDIA 电源管理模式是“最高性能优先”，显卡空闲时可能也不降频"),
+                tr!("NVIDIA 驱动的全局设置里，“电源管理模式”设成了“最高性能优先”：显示器接在显卡上、或者有程序用着它时，没什么活也可能一直保持最高频率和电压，白白多耗电、多发热，风扇也更难停转。刚才没看到显卡空闲的样子，说不准这台电脑上是不是这样。玩游戏并不会因为这个设置更快：有负载时显卡本来就会升到最高频率。"),
+            ),
+        };
         t.push(tip(
             "d2ae0fed",
-            "warn",
+            level,
             &tr!("显卡"),
-            &tr!("NVIDIA 电源管理模式是“最高性能优先”，显卡空闲时也不降频"),
+            &title,
             &detail,
             &[
                 &tr!("打开 NVIDIA 控制面板 → 管理 3D 设置 → 全局设置，把“电源管理模式”改回“正常”，点“应用”"),
@@ -2872,13 +2891,19 @@ mod tests {
         assert!(find(&h).is_none());
         h.nv_power = Some(crate::nvapi::PowerMode { value: crate::nvapi::OPTIMAL_POWER, user_set: false, sample: None, ..Default::default() });
         assert!(find(&h).is_none());
-        h.nv_power = Some(crate::nvapi::PowerMode { value: crate::nvapi::PREFER_MAX, user_set: true, sample: Some((0, 2572, 38.8)), ..Default::default() });
+        h.nv_power = Some(crate::nvapi::PowerMode { value: crate::nvapi::PREFER_MAX, user_set: true, stays_fast: Some(true), sample: Some((0, 2572, 38.8)), ..Default::default() });
         let t = find(&h).expect("power mode tip");
+        assert!(t.level == "warn" && t.title.contains("空闲时也不降频"), "{t:?}");
         assert!(t.detail.contains("占用 0%") && t.detail.contains("2572 MHz") && t.detail.contains("39 W"), "{t:?}");
-        // under load the sample says nothing about idle
-        h.nv_power = Some(crate::nvapi::PowerMode { value: crate::nvapi::PREFER_MAX, user_set: true, sample: Some((97, 2850, 248.0)), ..Default::default() });
+        // the 7800X3D test PC (2026-12-25): the monitor on the board, the card drops to P8 all the same
+        h.nv_power = Some(crate::nvapi::PowerMode { value: crate::nvapi::PREFER_MAX, user_set: true, stays_fast: Some(false), sample: Some((0, 210, 4.08)), ..Default::default() });
         let t = find(&h).expect("power mode tip");
-        assert!(!t.detail.contains("MHz"), "{t:?}");
+        assert!(t.level == "info" && t.title.contains("仍会降频") && !t.title.contains("也不降频"), "{t:?}");
+        assert!(t.detail.contains("210 MHz") && t.detail.contains("4 W") && !t.detail.contains("却跑在"), "{t:?}");
+        // under load nothing can be seen about idle: it says so and shows no numbers
+        h.nv_power = Some(crate::nvapi::PowerMode { value: crate::nvapi::PREFER_MAX, user_set: true, ..Default::default() });
+        let t = find(&h).expect("power mode tip");
+        assert!(t.title.contains("可能") && t.detail.contains("说不准") && !t.detail.contains("MHz"), "{t:?}");
     }
 
     #[test]

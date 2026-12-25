@@ -664,6 +664,56 @@ fn idle_from(util: Option<u32>, compute: Option<u32>, pstate: Option<u32>) -> Op
     (util.is_some() && compute == Some(0) && pstate == Some(0)).then_some(true)
 }
 
+/// One card as it was when read, for what "prefer maximum performance" does to it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rest {
+    /// load in %
+    pub load: Option<u32>,
+    /// core clock in MHz
+    pub mhz: Option<u32>,
+    pub watts: Option<f64>,
+    pub pstate: Option<u32>,
+    /// see `NvGpu.idle`
+    pub idle: Option<bool>,
+}
+
+impl Rest {
+    fn numbers(&self) -> Option<(u32, u32, f64)> {
+        Some((self.load?, self.mhz?, self.watts?))
+    }
+}
+
+/// Every NVIDIA card's `Rest`.
+pub fn at_rest() -> Vec<Rest> {
+    with_lib(|l| {
+        devices(l)
+            .into_iter()
+            .map(|d| {
+                let mut u = Util::default();
+                let load = l.util.is_some_and(|f| unsafe { f(d, &mut u) } == 0).then_some(u.gpu);
+                Rest { load, mhz: clock_of(l.clock, d, 0), watts: u32_of(l.power, d).map(|v| v as f64 / 1000.0), pstate: u32_of(l.pstate, d), idle: idle_of(l, d) }
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Whether a card with nothing to do keeps its full speed, and the (load %, MHz, W) that shows it:
+/// Some(true) = one sat idle in P0, Some(false) = none did and one had dropped to a power-saving state
+/// (P5 and lower; P0-P3 are the 3D states), None = can't tell (busy, or not read).
+/// "Prefer maximum performance" doesn't settle it: it holds a card that drives the display (13900KS's
+/// RTX 5070: P0, 2572 MHz, 39 W), while one without a display that has nothing to work on drops all the same (7800X3D's
+/// RTX 4070 Ti SUPER, monitor on the board: P8, 210 MHz, 4 W, 2026-12-25; also the 9700X's and the AERO 15's).
+pub fn stays_fast(cards: &[Rest]) -> (Option<bool>, Option<(u32, u32, f64)>) {
+    if let Some(c) = cards.iter().find(|c| c.idle == Some(true)) {
+        return (Some(true), c.numbers());
+    }
+    match cards.iter().find(|c| c.pstate.is_some_and(|p| (5..=15).contains(&p))) {
+        Some(c) => (Some(false), c.numbers()),
+        None => (None, None),
+    }
+}
+
 fn u32_of(f: Option<FnU32>, d: Dev) -> Option<u32> {
     let f = f?;
     let mut v = 0u32;
@@ -1039,6 +1089,29 @@ mod tests {
         assert_eq!(idle_from(None, Some(0), Some(0)), None);
     }
 
+    #[test]
+    fn prefer_maximum_performance_judged_by_the_card() {
+        let card = |load, mhz, watts, pstate, idle| Rest { load: Some(load), mhz: Some(mhz), watts: Some(watts), pstate: Some(pstate), idle };
+        // 13900KS: drives the display, idle in P0
+        let held = card(0, 2572, 38.8, 0, Some(true));
+        assert_eq!(stays_fast(&[held]), (Some(true), Some((0, 2572, 38.8))));
+        // 7800X3D: the monitor is on the board, nothing uses the card
+        let resting = card(0, 210, 4.08, 8, None);
+        assert_eq!(stays_fast(&[resting]), (Some(false), Some((0, 210, 4.08))));
+        // 9700X workstation: two cards rest, a third is in P1 with programs on it
+        let busy = card(0, 2600, 40.0, 1, Some(false));
+        assert_eq!(stays_fast(&[busy, resting, resting]).0, Some(false));
+        // one card held outweighs one that rests, whatever their order
+        assert_eq!(stays_fast(&[resting, held]), (Some(true), Some((0, 2572, 38.8))));
+        // a game running, P2 with nothing on it, an unknown state (32), nothing read, no card
+        for c in [card(97, 2850, 248.0, 0, Some(false)), card(0, 2500, 30.0, 2, None), card(0, 210, 4.0, 32, None), Rest::default()] {
+            assert_eq!(stays_fast(&[c]), (None, None), "{c:?}");
+        }
+        assert_eq!(stays_fast(&[]), (None, None));
+        // the state without the numbers still counts
+        assert_eq!(stays_fast(&[Rest { watts: None, ..resting }]), (Some(false), None));
+    }
+
     /// The 9950X crash's two files: 616.56's copy mapped, 621.47's loader in System32.
     #[test]
     fn stale_driver_copy() {
@@ -1174,6 +1247,8 @@ mod tests {
         for g in gpus() {
             println!("{} bus {:?}: {} (max {}), idle {:?}", g.name, g.bus, g.pcie_now, g.pcie_max, g.idle);
         }
+        let rest = at_rest();
+        println!("{rest:?}\nstays fast: {:?}; global power mode {:?}", stays_fast(&rest), crate::nvapi::power_mode().map(|m| (m.value, m.user_set)));
         let q = |args: &[&str]| std::process::Command::new("nvidia-smi").args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
         print!("{}", q(&["--query-gpu=pci.bus_id,pstate,utilization.gpu,pcie.link.gen.gpucurrent", "--format=csv,noheader"]));
         for l in q(&["--query-compute-apps=gpu_bus_id,pid", "--format=csv,noheader"]).lines() {

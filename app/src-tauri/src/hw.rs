@@ -2087,12 +2087,12 @@ fn me_firmware() -> String {
         .unwrap_or_default()
 }
 
-/// The power management mode, with one NVML sample when it keeps the card at full speed, so the tip
-/// can show what that costs while the card has nothing to do.
+/// The power management mode; with "prefer maximum performance" also what the cards were doing, because
+/// the setting alone doesn't say whether they slow down with nothing to do.
 fn nv_power_mode() -> Option<crate::nvapi::PowerMode> {
     let mut m = crate::nvapi::power_mode()?;
     if m.value == crate::nvapi::PREFER_MAX {
-        m.sample = nvml::live().first().and_then(|g| Some((g.util_gpu?, g.clock_gpu?, g.power?)));
+        (m.stays_fast, m.sample) = nvml::stays_fast(&nvml::at_rest());
     }
     if m.shader_cache_unlimited {
         (m.shader_cache_bytes, m.shader_cache_stale) = nv_shader_cache();
@@ -2509,7 +2509,14 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
             }
             if let Some(m) = &h.nv_power {
                 let mode = match m.value {
-                    crate::nvapi::PREFER_MAX => format!("{}{}", tr!("最高性能优先"), tr!("（空闲时也不降频）")),
+                    crate::nvapi::PREFER_MAX => {
+                        let note = match m.stays_fast {
+                            Some(true) => tr!("（空闲时也不降频）"),
+                            Some(false) => tr!("（空闲时仍会降频）"),
+                            None => tr!("（空闲时可能不降频）"),
+                        };
+                        format!("{}{note}", tr!("最高性能优先"))
+                    }
                     crate::nvapi::OPTIMAL_POWER => tr!("正常（默认）"),
                     0 => tr!("自适应"),
                     v => tr!("其他（{v}）", v),

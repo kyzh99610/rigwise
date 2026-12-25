@@ -93,8 +93,10 @@ pub struct PowerMode {
     /// with `shader_cache_unlimited`: the cache's size, and the part not written for 30 days (bytes)
     pub shader_cache_bytes: u64,
     pub shader_cache_stale: u64,
-    /// one NVML sample of the first NVIDIA card, taken with the setting when it is PREFER_MAX:
-    /// (GPU load %, core MHz, W)
+    /// with PREFER_MAX: whether a card with nothing to do really keeps its full speed
+    /// (`nvml::stays_fast`), None when that couldn't be seen
+    pub stays_fast: Option<bool>,
+    /// the reading `stays_fast` goes by: (GPU load %, core MHz, W)
     #[serde(skip)]
     pub sample: Option<(u32, u32, f64)>,
 }
