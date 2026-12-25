@@ -87,7 +87,8 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 - No blue screen, no dump and no WHEA event at any of them; the cause isn't known.
 - The four 32-GB modules, two ranks each, ran at XMP 5600 every time, where AMD names 3600 for four such modules, but about 73 TB of memory tests at that speed found no error (“Memory” above), so wrong data is unlikely.
   Those tests keep the memory busy all the time and say nothing about idling, and the two sure freezes came while the PC was idle and seconds after a load had ended.
-- 12-24, last file written at 10:24:22, started again at 11:24: idle with the screen off. Windows logged no sleep, and this PC sleeps in S3, not in Modern Standby.
+- 12-24, last file written at 10:24:22, started again at 11:24: idle with the screen off. Windows logged no sleep (no event 42), and this PC sleeps in S3, not in Modern Standby (`powercfg /a`).
+  Its Kernel-Power 41 still says ConnectedStandbyInProgress true and CsEntryScenarioInstanceId 13, with SleepInProgress 0, so there that field seems to mean only that the screen was off, and `hw::parse_kp41` wrongly leaves the freeze out (open).
   RigWise wasn't running: its last window had ended at 03:19:02.
 - 12-24, 23:24:57, while NVIDIA's driver was being installed (next section but one above): RigWise 0.8.33 ran elevated with PawnIO and background monitoring; whether the PC froze or only the screen was black isn't known, because the power was cut.
 - 12-25, 02:00:34, some ten seconds after tests and a push, reset at 02:03: RigWise wasn't running, the last development window had ended normally at 01:56:16.
@@ -113,7 +114,8 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 ## A Windows update installed there
 
 - The optional update KB5143899 (26300.10253) through the page Windows 更新, in the elevated development window, on 2026-12-25: listed as 可选 and not ticked, picked by hand, 108 s with the restore point done before (67 s of it downloading), Windows' own result "waits for the restart" (0x80242014), and the page said the same.
-- Unchecked: the build number after that restart.
+- A freeze and a hard reset came before that restart (02:03, “Freezes” above): Windows still had the update waiting, and the normal restart at 02:15 finished it.
+  Then the build is 26300.10253, Windows' history says succeeded, both searches of `live_wu_offered` find nothing, and the page says that Windows is up to date.
 
 ## Pages
 
