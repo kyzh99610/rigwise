@@ -2863,22 +2863,34 @@ mod tests {
         part.start(false, &name, open());
         assert!(part.trying.is_none(), "not due, and no try met a taken lock");
         // one sample a "second": none of them waits, however long the lock stays taken
+        let took = std::cell::RefCell::new(vec![]);
         let mut sample = |due: bool| {
             let t = Instant::now();
             part.start(due, &name, open());
             let got = part.opened("test", t, || "test".into());
-            assert!(t.elapsed() < Duration::from_millis(60), "a sample waited {:?}", t.elapsed());
+            took.borrow_mut().push(t.elapsed());
             (got, part.busy)
         };
         assert_eq!(sample(true), (None, None));
-        std::thread::sleep(Duration::from_millis(300));
-        let (got, busy) = sample(false);
-        assert_eq!(got, None);
-        let busy = busy.expect("the first try met the taken lock");
+        let t = Instant::now();
+        let busy = loop {
+            assert!(t.elapsed() < Duration::from_secs(5), "the first try doesn't meet the taken lock");
+            std::thread::sleep(Duration::from_millis(50));
+            let (got, busy) = sample(false);
+            assert_eq!(got, None);
+            if let Some(b) = busy {
+                break b;
+            }
+        };
         for _ in 0..3 {
             std::thread::sleep(Duration::from_millis(50));
             assert_eq!(sample(false), (None, Some(busy)));
         }
+        // a sample that waited for the lock would take the 100 ms of a try, and each of them would: with
+        // the other tests running, a single one can come late by itself (85 ms on the AERO 15, 2026-12-25)
+        let mut took = took.take();
+        took.sort();
+        assert!(took[took.len() / 2] < Duration::from_millis(60), "the samples waited: {took:?}");
         assert_eq!(tries.load(Ordering::SeqCst), 1, "the second try waits for the lock before it opens anything");
         free_tx.send(()).unwrap();
         holder.join().unwrap();
