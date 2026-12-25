@@ -2698,6 +2698,9 @@ function noteSettledFails() {
 /** A driver that needn't be installed: its device isn't connected, or works with the driver it has. Not
  *  when the error is about more than this driver (no space, no connection, a restart to be done). */
 const needlessFail = (f: Failing) => f.device?.state === "absent" || (f.device?.state === "fine" && !["network", "policy", "space", "reboot"].includes(f.explain.family));
+/** Nothing to do about it: folded away under one line of the page, the owner found it "always there" for the
+ *  60 days Windows' history keeps it (13900KS, 2026-12-25). One that only waits for a restart isn't. */
+const quietFail = (f: Failing) => staleDriverFail(f) || (!f.restart_pending && needlessFail(f));
 const failCount = () => S.wuHist?.failing.filter((f) => !f.store_app && !f.restart_pending && !staleDriverFail(f) && !needlessFail(f)).length ?? 0;
 const diskBad = () => S.disks?.disks.filter((d) => d.health === "bad").length ?? 0;
 const diskWarn = () => S.disks?.disks.filter((d) => d.health === "warn").length ?? 0;
@@ -4223,10 +4226,11 @@ function pageWinUpdate() {
   if (S.wuResults.length) h += `<h2>${esc(t("本次安装结果"))}</h2><div class="tbl"><table>${[...S.wuResults].sort((a, b) => resultOrder(a) - resultOrder(b)).map((r) => resultHtml(r)).join("")}</table></div>`;
 
   // failing updates
-  const fails = S.wuHist?.failing ?? [];
-  if (fails.length) {
-    h += `<h2>${esc(t("最近装失败的更新"))}</h2><div class="fails">`;
-    for (const f of fails) {
+  const allFails = S.wuHist?.failing ?? [];
+  const quiet = allFails.filter(quietFail), fails = allFails.filter((f) => !quietFail(f));
+  const failCards = (list: Failing[]) => {
+    let h = `<div class="fails">`;
+    for (const f of list) {
       if (staleDriverFail(f)) {
         h += `<div class="panel"><div class="name">${esc(f.title)}</div>
           <div class="meta">${esc(f.date)} · ${esc(t("失败 {n} 次", { n: f.attempts }))} · ${esc(f.explain.code)}</div>
@@ -4263,8 +4267,10 @@ function pageWinUpdate() {
           ${canFix ? `<button class="btn primary" data-act="wu-fix" data-kb="${esc(f.kb)}" data-title="${esc(f.title)}" ${busy ? "disabled" : ""}>${esc(t("一键强力修复"))}</button>` : ""}</div>
         ${f.store_app ? errBlock(f.explain, f.kb, f.title, true, true) + `<div class="meta">${esc(t("这是 Microsoft Store 里的应用，和系统更新无关。点右上角按钮打开 Store 的“下载和更新”（英文界面叫 Updates & downloads），再点“获取更新 / Check for updates”。如果列表里没有它，说明已经是最新的。"))}</div>` : errBlock(f.explain, f.kb, f.title)}</div>`;
     }
-    h += "</div>";
-  }
+    return h + "</div>";
+  };
+  if (fails.length) h += `<h2>${esc(t("最近装失败的更新"))}</h2>${failCards(fails)}`;
+  if (quiet.length) h += `<details class="tips-hidden"><summary>${esc(t("{n} 个装失败的更新不用处理", { n: quiet.length }))}</summary>${failCards(quiet)}</details>`;
 
   // available updates; search again from every state (Defender definitions come several times a day)
   // also reads the history again: the Store retries a failed app update by itself (BD790i, 2026-12-18:
