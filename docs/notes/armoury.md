@@ -29,6 +29,9 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - The parts share these interfaces, and an uninstaller unregisters them for all; probably Kingston's, the only one of the five that is a program of its own (LocalServer32) and not a DLL (not tested alone).
 - Without them the AURA service no longer gets the motherboard part's devices at its next start (X670E EXTREME: before, `Mainboard_Master`, `AddressableStrip` and `MATRIX_Motherboard` in LightingService.log, after, only keyboard, mouse and headset); a service that is already running shows nothing.
 - `lost()` doesn't see it, because it looks only at each part's version key, and `/repair` of the motherboard part doesn't register again (its RegisterAac runs only for a first install or an upgrade).
+- Repaired on the 13900KS (2026-12-25, elevated, outside the Claude app's package) by writing the 14 keys back from the shadow copy: per interface its name, `ProxyStubClsid32` {00020424-0000-0000-C000-000000000046} and `TypeLib` with `Version` 1.0, all REG_SZ, 56 values.
+  After one restart of the AURA service its log counts the same devices as the start before the uninstall (4, 4, 1, 1, 1).
+  Not checked: a restart of the PC, and ASUS's own way, `/regserver` of the motherboard part's two programs.
 - So no lighting part may be uninstalled without a copy of these keys first and a comparison afterwards.
 
 ## Checked on the 13900KS (2026-12-21)
