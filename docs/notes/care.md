@@ -96,7 +96,8 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   State 2 alone doesn't mean that the app starts: Windows leaves an app alone that was never opened (`WasEverActivated` of its family), a policy may decide for all of them, and a manifest may leave the user no choice; the last two are listed with 改不了 and without a switch.
 - The package API and HKCU answer for the account RigWise runs as, so under another administrator's account these tasks are named as not read; the Run entries and the Startup folder shown there are still that account's.
 - 13900KS (2026-12-25, normal rights, in the window): of 100 packages four have a task (ChatGPT and Claude on, Windows Terminal and Xbox off), all shown right within 60–90 ms (debug build); 25 packages have no key there yet, and two name no folder.
-- Unchecked: switching a real app's task and what Task Manager shows then (only made-up keys were switched), a task that a policy fixes, the same in the elevated window, Windows 10.
+- Compared with Settings → Apps → Startup on the 7700X, 7950X3D and 8700G (2026-12-25): all 15 tasks have its name and its on or off, none is missing and none too many.
+- Unchecked: switching a real app's task and what Windows shows then (only made-up keys were switched), State 2 of an app that was never opened, a task that a policy or its app fixes, the same in the elevated window, Windows 10.
 - 放弃更改 and 应用更改 are always there, side by side with the number (`.btn-pair`): they used to come with the first change, the toolbar broke into two lines and "discard" stood where "apply" had just been.
 - `Scan.unread` names what Windows didn't give (scheduled tasks, services, the services' crash records): the page says that items may be missing, and the overview's card isn't green.
 
