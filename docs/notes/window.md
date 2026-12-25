@@ -37,6 +37,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 
 - Every rescan keeps what the user ticked or unticked (`keepTicks`, `ownTicks`); a row nobody touched is at its default, so one whose default changes follows it: a Windows Update driver that is older than the running one by now (a newer one came from Intel DSA or the maker's site) loses its tick.
   Until 2026-12-23 the software, driver, Windows Update and NVIDIA lists ticked everything again, so the next 更新 installed what the user had just unticked.
+  A catalog driver's choice is remembered by device, maker, version and date (`catKeys`), not by its id: the Update Catalog lists one driver under several ids, and a scan picks now this one, now that one (9950X / COLORFUL X870E ULTRA-S, 2026-12-25: AMD's Audio CoProcessor 6.0.2.126 had three ids within 13 hours, so the row the user had unticked was ticked again).
   A lookup that fails in between lists nothing, and the next good one still knows the choices; only a full answer without the row forgets it (2026-12-24: after a failed winget, Windows Update, catalog or NVIDIA lookup everything unticked was ticked again, also by the automatic retry).
   Switches on the startup page that aren't applied yet wait the same way while the scheduled tasks can't be read.
 - `render()` rebuilds the page's HTML; `holdRedraw()` puts a redraw off while the mouse button is down (else the click is lost) and while an input method puts a word together (typing 你好 into the startup page's search box gave "nnini'hni'hao" and then the word).

@@ -55,7 +55,7 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 - **Disk space.** Shows what fills a drive, folder by folder, and explains items such as WinSxS, `hiberfil.sys`, `Windows.old` and WSL disks. Read-only.
 - **Debloat.** Lists the apps that come with Windows, such as OneDrive, Copilot, News and Solitaire, and removes the ones you tick after one question. Apps you have opened are never ticked for you, and OneDrive stays while your desktop or documents are in it. For your account only, and no Windows setting is changed.
 - **Uninstall.** Runs a program's own uninstaller, checks that the program is gone, then lists the folders, shortcuts, tasks, services, drivers and registry entries it left behind. Also removes Store apps and most apps that come with Windows, for your account only.
-- **Startup.** Shows programs, scheduled tasks and services that start with Windows, and which of them are for hardware you don't have. You can switch each one off and on again.
+- **Startup.** Shows programs, Microsoft Store apps, scheduled tasks and services that start with Windows, and which of them are for hardware you don't have. You can switch each one off and on again.
 - **Registry.** Removes only entries that point to files that no longer exist. Each one is saved to a `.reg` file first, with a restore button.
 - **System repair.** Runs DISM and SFC with live progress. After a freeze or power cut, it finds files that were being written and now hold only zeros.
 

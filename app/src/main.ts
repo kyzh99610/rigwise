@@ -895,19 +895,27 @@ const ownTicks: Record<"apps" | "drivers" | "catalog" | "wu" | "registry" | "deb
 /** The ticks after a rescan: what the user ticked or unticked stays so, every other row is at its
  *  default. Software and drivers used to be ticked again by every rescan, so the next click installed
  *  what the user had just left out. `whole`: the source answered in full, so a row it doesn't list is
- *  gone; after a failed lookup the choices wait for the next answer. */
-function keepTicks<T>(list: keyof typeof ownTicks, old: T[] | undefined, ticked: Set<string>, now: T[], whole: boolean, id: (x: T) => string, start: (x: T) => boolean): Set<string> {
+ *  gone; after a failed lookup the choices wait for the next answer. `keys`: what a choice is
+ *  remembered by where the row's id isn't always the same. */
+function keepTicks<T>(list: keyof typeof ownTicks, old: T[] | undefined, ticked: Set<string>, now: T[], whole: boolean, id: (x: T) => string, start: (x: T) => boolean, keys: (x: T) => string[] = (x) => [id(x)]): Set<string> {
   const own = ownTicks[list];
   for (const x of old ?? []) {
-    if (ticked.has(id(x)) === start(x)) own.delete(id(x));
-    else own.set(id(x), ticked.has(id(x)));
+    for (const k of keys(x)) {
+      if (ticked.has(id(x)) === start(x)) own.delete(k);
+      else own.set(k, ticked.has(id(x)));
+    }
   }
   if (whole) {
-    const ids = new Set(now.map(id));
-    for (const k of [...own.keys()]) if (!ids.has(k)) own.delete(k);
+    const all = new Set(now.flatMap(keys));
+    for (const k of [...own.keys()]) if (!all.has(k)) own.delete(k);
   }
-  return new Set(now.filter((x) => own.get(id(x)) ?? start(x)).map(id));
+  return new Set(now.filter((x) => keys(x).map((k) => own.get(k)).find((v) => v !== undefined) ?? start(x)).map(id));
 }
+
+/** A catalog driver by the driver and the devices it is for: the Update Catalog lists one driver under
+ *  several ids, and a scan picks now this one, now that one (AMD's Audio CoProcessor 6.0.2.126 had three
+ *  within 13 hours on the 9950X bench, 2026-12-25), so its row came back ticked. */
+const catKeys = (x: CatalogDriver) => (x.kind === "store" || !x.devices.length ? [x.guid] : x.devices.map((d) => [d.instance, x.provider, x.version, x.date].join("|")));
 
 /** `after`: something was just installed or removed, so an answer from a scan already under way is
  *  older than that: it is dropped and the PC scanned again. */
@@ -1154,7 +1162,7 @@ async function scanCatalog(auto = false) {
     return;
   }
   // switching to a driver already on the PC is never ticked by default: the older one may have been rolled back on purpose
-  S.catSel = keepTicks("catalog", S.cat?.drivers, S.catSel, cat.drivers, !cat.failed && !cat.error, (x) => x.guid, (x) => x.kind !== "store");
+  S.catSel = keepTicks("catalog", S.cat?.drivers, S.catSel, cat.drivers, !cat.failed && !cat.error, (x) => x.guid, (x) => x.kind !== "store", catKeys);
   S.cat = cat;
   if (cat.throttled || cat.offline) retryLater(S.catRetry, () => void scanCatalog(true));
   render();
