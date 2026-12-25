@@ -205,6 +205,7 @@ Which writes are allowed is in the safety rules in CLAUDE.md. New hardware: comp
 - The test PC froze once while PawnIO was loaded (its fatal CPU CrashLog matched earlier crashes from before PawnIO existed), so keep this guard.
 - The file also has `last`, the time of this process's latest driver call (refreshed at most once a minute by `Module::call`).
 - Windows stamps itself alive once a minute and puts the last stamp in EventLog 6008 at the next start (binary data: local SYSTEMTIME, then UTC), so when that stamp is more than 5 minutes after `last` the crash is not blamed on PawnIO;
+  only the stamp that reached the disk is there, 5 to 38 minutes older than the crash (seven on the 9700X, 2026-12-25; 21 minutes once on the 13900KS), which can keep the reads off without need, but never lets a crash during a read pass;
   files without `last` (older versions) and crashes without a 6008 still suspend.
 - On the 7950X3D (2026-12-17) two elevated test runs had left their files at 00:59 and 01:07, the PC hung at 10:04 with RigWise idle and ring 0 already off, and the next start blamed "PawnIO in use since 00:59";
   `live_crash_guard` replays that against the real System log, `live_crash_guard_heartbeat` shows `last` moving with the calls.

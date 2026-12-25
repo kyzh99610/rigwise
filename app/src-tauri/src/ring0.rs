@@ -294,8 +294,9 @@ pub fn close_all() {
 //
 // The file also says when this process last called the driver (`last`, refreshed at most once a
 // minute by every call). Windows writes a "still alive" stamp once a minute (TimeStampInterval) and
-// reports the last one in EventLog 6008 at the next start, so a crash that came long after the last
-// call is not blamed on PawnIO. On the 7950X3D test PC (2026-12-17) two elevated test runs had left
+// reports the last one that reached the disk in EventLog 6008 at the next start (5 to 38 minutes
+// before the crash on the 9700X), so a crash that came long after the last call is not blamed on
+// PawnIO; an old stamp can only keep the reads off, never clear them. On the 7950X3D test PC (2026-12-17) two elevated test runs had left
 // their files at 00:59 and 01:07 without cleaning up; the PC hung at 10:04 with RigWise idle and
 // ring 0 off, and the next start blamed "PawnIO in use since 00:59".
 
