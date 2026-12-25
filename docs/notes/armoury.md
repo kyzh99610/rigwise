@@ -22,6 +22,15 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - The folder check covers every folder above the setup (`leftovers::admin_folder`), so nobody who may change `Package Cache` can swap it.
 - `Status.unread` names a list of ASUS's updater or a Windows log that is there but couldn't be read; “every component is current” is said only when the lists were there and could be read.
 
+## Uninstalling a lighting part takes the motherboard's lights with it (2026-12-25)
+
+- Found on the 9800X3D / X670E EXTREME after Kingston's and Patriot's two parts were uninstalled, and the same on the 13900KS after five (those three, WD AN1500, ENE QSI Loki), each compared with the shadow copy from just before.
+- Gone from `Classes\Interface`, in the 32-bit and the 64-bit view alike: IAacLedDevice, IAacLedDevice2, IAacLedDeviceOpt, IAacLedDeviceOpt2, IAsusAacLedDeviceHal, IAsusAacLedDeviceHal2 and IAsusMotherboardHal, all with the motherboard part's type library `{57E4E792-2CF6-48E5-BF2B-10F19F857B9E}`.
+- The parts share these interfaces, and an uninstaller unregisters them for all; probably Kingston's, the only one of the five that is a program of its own (LocalServer32) and not a DLL (not tested alone).
+- Without them the AURA service no longer gets the motherboard part's devices at its next start (X670E EXTREME: before, `Mainboard_Master`, `AddressableStrip` and `MATRIX_Motherboard` in LightingService.log, after, only keyboard, mouse and headset); a service that is already running shows nothing.
+- `lost()` doesn't see it, because it looks only at each part's version key, and `/repair` of the motherboard part doesn't register again (its RegisterAac runs only for a first install or an upgrade).
+- So no lighting part may be uninstalled without a copy of these keys first and a comparison afterwards.
+
 ## Checked on the 13900KS (2026-12-21)
 
 - Checked on the 13900KS / ROG STRIX Z690-A D4 (2026-12-21, debug app, read-only: no part has the fault there): Armoury Crate 6.7.6.0, six services running, three component updates, 1.2 s;
