@@ -13,6 +13,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Background samples ("light") skip the process list and the clock probe, and on PCs with a battery NVML/ADLX (they would wake an Optimus/hybrid dGPU).
 - Every sample goes into an in-memory history (`record`, `kept` lists the keys: CPU/memory/GPU/AMD/disk/engine/NPU/network): 1-s values for 10 min, 1-min average and maximum for 24 h;
   `sensors_history(span, keys)` serves the monitor's 1 分钟 / 10 分钟 / 24 小时 curves and the panel, `sensors_latest` the last sample.
+  A sample is stamped with the second in which it ends (`record(&snap, unix_now())` after `s.sample()`), and samples differ in length: when that moment lies near a full second, two fall into one second (the later one is dropped) and the next second stays empty.
+  So the 1-minute curves are in pieces for a minute whenever the page is opened again, and a recording has one time twice and skips the next (9800X3D / X870E Taichi OCF, 2026-12-24: 8 of 67 steps were 0 s and 8 were 2 s, which a replay with samples of 0.10 and 0.28 s gives as well). Not fixed yet.
 - Nothing is written to disk.
 - Before the change of 2026-12-23 (below) one sample cost about 9 ms of CPU time, 0.85 % of one logical processor (13900KS, not elevated, optimised build, `live_sampler_cost`;
   with PawnIO on the AERO 15, HWiNFO running: 6–9 ms per background sample against 4.7 ms with the setting `ring0` off, 8.6 against 7.8 ms for the monitor page, so PawnIO adds 1–4 ms, at most 0.5 % of one logical processor);
