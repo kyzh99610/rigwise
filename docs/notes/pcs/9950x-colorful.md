@@ -24,6 +24,9 @@ Since the evening of 2026-12-24 its BIOS limits it to 65 W ECO mode and 85 °C: 
 - The modules sit at 52–61 °C, near idle as well as under the gentle memory test.
 - HWiNFO also shows the PMIC's VIN, 1.8 V and 1.0 V outputs, power and status flags, which RigWise doesn't.
 - 25 minutes of the gentle memory test over 84 of the 128 GB (`memgentle.rs` in a small program of its own, optimised, without the later "+3" step of `next_rest`): 8,478 GB verified, 15 full rounds, no error; Tctl 75.0 °C on average and 91.9 at most while a compiler ran beside it, 89 W, hottest module 62.2 °C, working 55 % of the time.
+- 60 minutes of the full memory test in the installed 0.8.33, elevated, with the owner's OK (2026-12-25; 65 W ECO mode, 85 °C limit, a fan blowing on the modules): 32 threads, 90.5 GB locked, 64.48 TB verified, 140 rounds, no error, no WHEA event.
+  PPT 88.0 W on average, which is the limit, TDC 45 A, 4640 MHz, Tctl 65.6 °C on average and 74.4 at most, the CPU fan 2951 RPM on average and 3688 at most.
+  The modules ran at 58.1, 61.6, 60.5 and 56.8 °C on average and 62.5 at most, steady after about 15 minutes; the page says from 55 °C on that errors are likely, which this kit didn't show.
 - The gentle test from the page, 4 GB for 45 s: with normal rights and RigWise's own crate optimised (`tauri dev -- --config profile.dev.package.rigwise.opt-level=2`) 44 GB, one full round, no error, at half of the time because no CPU temperature can be read, 63 °C on average and 81.5 at most.
   Elevated in the plain debug build it slowed down by temperature to 14–16 % (75 °C on average, 83 at most), but unoptimised code is so slow that not one pattern was finished; the page said that this doesn't count as passed.
 - AMD rates four modules for DDR5-3600 (tip `9a28dfa6`, `tips::am5_four`).
@@ -70,6 +73,15 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 - Not compared, HWiNFO shows no such value: L3 clocks, interrupts, thread switches, system calls, page faults, response time.
 - Unchecked: anything under full load, graphics fans that turn.
 
+## The code of 2026-12-25 (da5bd11) there
+
+- `live_crash_files`, elevated and outside the Claude app's package: the start at 23:31 is read whole, 26 files (68 more couldn't be opened) in 2.1 s, among them `oem31.cat` and both `update.dat`; the starts at 00:37 and 11:24 are no longer in the journals and give no file.
+  The overview's list grew from 13 to 26 files, five of them other files and 21 temporary files, caches and logs; `oem31.cat` is among the other files, with the advice to restore it from a backup or to install its program again.
+- BIOS card: AGESA 1.3.0.1b from the maker's notes, newest 1004, beta 0013T (1.3.0.1f), EntrySign included; `live_colorful` took 1.6 s (13.8 s the day before).
+- `live_store_start`: three tasks in 60 ms, nothing unread; XBOX, Terminal and Claude are off (State 0), as the 开机启动 page shows.
+  Not compared with Windows' own Settings page.
+- Of three Kernel-Power 41 events the overview counts two: the one at 11:24 was a power cut during sleep.
+
 ## Uninstalled there
 
 - Copilot and OneDrive through the 卸载 button, elevated, and 20 of Windows' Store packages with `Remove-AppxPackage`, and MSN Weather twice more through the tab 商店应用, with normal rights and elevated (`uninstall.md`); Edge has no button there (NoRemove = 1).
@@ -81,7 +93,7 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 
 - All 16 pages in the real window, normal rights and elevated, in Chinese and with normal rights in English: no script error, no Chinese left over.
 - Startup switch off and on, registry fix with its backup and restore: on entries planted for the test, with normal rights.
-- Unchecked: the tray panel (it needs the real cursor on the icon), driver and app installs, the full memory test, the CPU stability test and the CPU and memory benchmarks.
+- Unchecked: the tray panel (it needs the real cursor on the icon), app installs, the CPU stability test and the CPU and memory benchmarks.
 - `live_device_extensions` finds no device with an extension there, and `live_gpuz` needs GPU-Z, which isn't installed.
 
 Also checked there: Colorful's download page (`bios.md`), AMD's null driver for Pluton (`drivers.md`), the gentle memory test's speed and heat (`monitor.md`).
