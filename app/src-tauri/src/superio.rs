@@ -808,6 +808,44 @@ const BOARDS: &[BoardMap] = &[
         temps: &[("SYSTIN", tk!("主板（SYSTIN）"), 0)],
         fans: &[("CPUFAN", tk!("CPU 风扇（CPU_FAN）"))],
     },
+    // Checked on this board (Ryzen 7 7800X3D, BIOS 3842, chip ID 0xD802 at 0x290, 2026-12-25) against HWiNFO
+    // 8.70's shared memory, which names the chip NCT6799D, 40 reads within 0.6 s of one of its own: the
+    // B650E-I's rails and dividers. AVSB, 3VCC, 3VSB, VBAT, VTT, VIN0 (1.016 V at the pin → +12V 12.1717),
+    // VIN5 (0.704 → CPU VDDIO / MC 1.408), VIN6 (0.552 → VMISC 1.104; SVI3 MISC 1.080) and VIN2 (1.032 →
+    // 1.8V Standby 1.8225) agree to one 8 mV step at the pin, VIN1 (1.016 → +5V 5.1003) as well; CPUVCORE is
+    // Vcore 1:1 (1.032–1.112 V there, 1.032–1.128 here, it follows the load). VIN8 1.032, VIN4 0.4, VIN3 0.248
+    // and VIN9 0.656 V have no name in HWiNFO either, VIN7 (2.04 V) it doesn't show: hidden. Its "CPU SOC"
+    // (1.264 V) and VHIF are on none of these inputs. VBAT 3.328 V in both, but only once HWiNFO had switched
+    // the battery monitor on (0x5D = 00 before). SYSTIN = HWiNFO "Motherboard" (45 °C in both); 0x496 is its
+    // unnamed "Temp9" (24 °C); CPUTIN (49–50 °C), AUXTIN0 (67 °C, constant) and AUXTIN1 / 2 (5 / 20 °C) are no
+    // readings HWiNFO shows; its "CPU" (49–70 °C) and "Temp14" (12 °C) are on none of these. Fans, 24 paired
+    // reads: CPUFAN = "CPU" (1032–1590 RPM), AUXFAN3 = "Chipset" (5696–5869), AUXFAN4 = "AIO Pump" (1433–1461),
+    // on average 1.8, 0.6 and 0.6 % apart. This BIOS locks the monitor I/O space at the start: 0x28 bit 4 was
+    // set at RigWise's first read, with HWiNFO running but its LPC access off, and nothing set it again.
+    BoardMap {
+        maker: "ASUS",
+        products: &["ROG STRIX X670E-I GAMING WIFI"],
+        chip: "NCT6796D-S",
+        volts: &[
+            ("CPUVCORE", tk!("CPU 核心（Vcore）"), 1.0),
+            ("VIN1", "+5V", 5.02),
+            ("AVSB", "AVSB", 2.0),
+            ("3VCC", tk!("+3.3V（3VCC）"), 2.0),
+            ("VIN0", "+12V", 11.98),
+            ("3VSB", tk!("+3.3V 待机（3VSB）"), 2.0),
+            ("VBAT", tk!("主板电池（VBAT）"), 2.0),
+            ("VTT", "VTT", 2.0),
+            ("VIN5", tk!("内存控制器供电（VDDIO / MC）"), 2.0),
+            ("VIN6", tk!("CPU MISC（VDD_MISC）"), 2.0),
+            ("VIN2", "1.8V Standby", 1.0 + 36.0 / 47.0),
+        ],
+        temps: &[("SYSTIN", tk!("主板（SYSTIN）"), 0)],
+        fans: &[
+            ("CPUFAN", tk!("CPU 风扇（CPU_FAN）")),
+            ("AUXFAN3", tk!("芯片组风扇")),
+            ("AUXFAN4", tk!("一体式水冷水泵（AIO_PUMP）")),
+        ],
+    },
     // Checked on this board (Ryzen 9 9950X, BIOS 1003, chip ID 0xD802 at 0xA10, 2026-12-24) against HWiNFO
     // 8.70's shared memory, which lists the chip's inputs in register order, five reads paired by time:
     // CPUVCORE is Vcore 1:1 (1.264–1.36 V in both; SVI3 VDD 1.255–1.331), VIN1 1.008 V at the pin → +5V
@@ -2115,6 +2153,27 @@ mod tests {
         assert_eq!(t.iter().map(|x| (x.id.as_str(), x.celsius)).collect::<Vec<_>>(), [("SYSTIN", 39.0)]);
         // the ASRock boards with the same chip keep their own dividers
         assert!(board_map(chip, "ASRock", "ROG STRIX B650E-I GAMING WIFI").is_none());
+    }
+
+    #[test]
+    fn asus_strix_x670e_i() {
+        // the pins as read beside HWiNFO 8.70 on 2026-12-25 (live_superio)
+        let chip = nuvoton_chip(0xD802).expect("chip").0;
+        let b = board_map(chip, "ASUSTeK COMPUTER INC.", "ROG STRIX X670E-I GAMING WIFI").expect("board table");
+        let m = monitor(Kind::Nuvoton, chip, Some(b));
+        let mut r = std::collections::HashMap::new();
+        for (i, v) in [0x86u8, 0x7F, 0xD4, 0xD1, 0x7F, 0x81, 0x32, 0xD4, 0xD0, 0xD1, 0x58, 0x45, 0x81, 0x1F, 0xFF, 0x52].into_iter().enumerate() {
+            r.insert(0x480 + i as u16, v);
+        }
+        r.extend([(0x05D, 1u8), (0x490, 45), (0x491, 49), (0x492, 67), (0x493, 5), (0x496, 24)]);
+        let (v, t) = decode_monitor(&m, |g| r.get(&g).copied());
+        let volt = |id: &str| v.iter().find(|x| x.id == id).map(|x| (x.volts * 1e4).round() / 1e4);
+        // HWiNFO: +5V 5.1003, +12V 12.1717, VTT 3.344, CPU VDDIO / MC 1.408, VMISC 1.104, 1.8V Standby 1.8225, VBAT 3.328
+        assert_eq!((volt("CPUVCORE"), volt("VIN1"), volt("VIN0"), volt("VTT")), (Some(1.072), Some(5.1003), Some(12.1717), Some(3.344)));
+        assert_eq!((volt("VIN5"), volt("VIN6"), volt("VIN2"), volt("VBAT")), (Some(1.408), Some(1.104), Some(1.8225), Some(3.328)));
+        assert!(v.iter().all(|x| !x.raw) && v.len() == 11);
+        assert_eq!(t.iter().map(|x| (x.id.as_str(), x.celsius)).collect::<Vec<_>>(), [("SYSTIN", 45.0)]);
+        assert_eq!(b.fans.iter().map(|f| f.0).collect::<Vec<_>>(), ["CPUFAN", "AUXFAN3", "AUXFAN4"]);
     }
 
     #[test]
