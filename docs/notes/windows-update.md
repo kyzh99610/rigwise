@@ -14,6 +14,15 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   a failed driver (title without KB) that the current Windows Update scan no longer offers is shown as settled and not counted;
   a failed KB update that Windows' servicing stack installed after the failure (Setup log, Microsoft-Windows-Servicing event 2 with IntendedPackageState 5112 = Installed and ErrorCode 0, `wufix::cbs_after`;
   read by everyone, language-independent fields) is dropped, and one that only waits for a restart (event 4) shows as "only waits for a restart" with a 重启电脑 button and is not counted: on the BD790i (2026-12-18) Windows Update recorded 0x8024202A for the .NET Framework update KB5137282 one second after CBS had staged it, CBS installed it at the next restart (17:16), and Windows Update's history never got a success entry, so the page kept offering repairs for an installed update.
+- Optional updates, the ones Settings shows with a "Download & install" link of their own, are found only by a search that asks for `DeploymentAction='OptionalInstallation'`: Microsoft documents that a search naming no action means 'Installation'.
+  Until 0.8.34 RigWise named none, so on the COLORFUL X870E (2026-12-25) the page said that Windows was up to date while Settings offered KB5143899 (26300.10253).
+  `wu::offered_criteria` asks for both in one search (3.4 s there, the old one 3.8 s), for the page and again at the install.
+  Such an update can say BrowseOnly false and AutoSelectOnWebSites true, so `wu::is_optional` goes by the action as well: it gets the tag 可选 and isn't ticked.
+  It counts in the numbers of the sidebar and the overview all the same, as feature updates always did.
+  Microsoft documents the action (`daOptionalInstallation`) but not its name in a search, so a Windows that refuses it (0x80240032) is asked the old way and the log says so; no such Windows was seen.
+  The local database leaves them out in the same way (looking up KB5143899 by its id found nothing, and once it was installed `RebootRequired=1` alone didn't find it either, only together with the action), so `wu::search_local` asks for both too: what waits for a restart, what is installed, and what became of a chosen update.
+  Drivers are searched as before.
+  `live_wu_offered` prints both searches.
 - Microsoft lists only the last ten replaced ids for Defender's definitions, so after a scan that is days old such an update ends as "no longer offered"; the page's rescan then shows the new one.
 - 0x8024202A is in neither wuerror.h (SDK 10.0.26100 ends at 0x80242026) nor Microsoft Learn; `wuerr.rs` names it as the update handler's (WU_E_UH_*, 0x80242xxx) and says to restart first, and other unknown 0x80242xxx codes get the same steps.
 - 0x80240438 means that the server wasn't reached, not "blocked by a policy" (0.8.31).

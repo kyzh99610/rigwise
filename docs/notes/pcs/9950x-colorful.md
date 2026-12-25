@@ -97,6 +97,11 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 - OneDrive and winget's Copilot MSI, put back for the test, through 系统精简 in the elevated app, twice on 2026-12-24.
   The first run found three faults, fixed before the second: OneDrive counted as signed in though nobody was, Copilot's MSI wasn't listed, and Windows Installer asked a question of its own.
 
+## A Windows update installed there
+
+- The optional update KB5143899 (26300.10253) through the page Windows 更新, in the elevated development window, on 2026-12-25: listed as 可选 and not ticked, picked by hand, 108 s with the restore point done before (67 s of it downloading), Windows' own result "waits for the restart" (0x80242014), and the page said the same.
+- Unchecked: the build number after that restart.
+
 ## Pages
 
 - All 16 pages in the real window, normal rights and elevated, in Chinese and with normal rights in English: no script error, no Chinese left over.
