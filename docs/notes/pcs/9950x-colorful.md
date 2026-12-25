@@ -85,6 +85,28 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 ## Freezes without a stop code (2026-12-24 and 12-25)
 
 - No blue screen, no dump and no WHEA event at any of them; the cause isn't known.
+- One line each; the time is the last file written, and the BIOS settings are the owner's word, since Windows shows none of them:
+
+| Last write | Started again | Going on | Files being written | RigWise's low-level reading | Graphics card | BIOS changed so far |
+|---|---|---|---|---|---|---|
+| 12-24, after 00:33 | 00:37:11 | not known | not known | RigWise wasn't on the PC yet | RTX 4060 Ti | not known |
+| 12-24 10:24:22 | 11:24:39 | idle, screen off | no | closed | RTX 4060 Ti | not known |
+| 12-24 23:24:57 | 23:31:22 | NVIDIA's driver being installed; the power was cut, maybe only a black screen | yes | on (0.8.33) | RTX 4060 Ti | not known |
+| 12-25 02:00:34 | 02:03:01 | a git push, just after tests | yes | closed | RTX 4060 Ti | 65 W Eco, 85 °C limit |
+| 12-25 11:01:17 | 11:02:41 | small files, a file unpacked, after a compile | yes | on (0.8.35) | RTX 4060 Ti | and Typical Current Idle |
+| 12-25 11:09:29 | 11:09:48 | compiling | yes | closed | RTX 4060 Ti | the same |
+| 12-25 11:28:39 | 11:50:58 | page tests and a download, after a compile | yes | closed | RTX 4060 Ti | and Curve Optimizer -10 (-15 before 11:25, since when isn't known) |
+| 12-25 15:21:13 | 15:22:35 | RigWise 0.8.36 just installed and starting, 5.5 minutes after the PC's start | yes | on (0.8.36) | Arc B580 on a riser, Microsoft's basic driver | Curve Optimizer 0, ASPM off, Gen4 for the graphics slot |
+
+- Between the last two it ran from 11:50:58 to its shutdown soon after 15:00:29, over 3 hours awake, without a freeze and with no setting changed meanwhile; a compile, the Rust tests and several rounds of page tests were part of it, and RigWise's low-level reading was on from 12:12:58.
+- So neither the undervolt nor the RTX 4060 Ti and its driver are behind all of them, nor is RigWise's reading: it was closed or not there at five of the eight, and on for most of the 3 hours.
+- Six of the eight came while files were being written or within about a minute of it.
+  The SSD (T-FORCE TM8FFS002T, double-sided by the owner's word, InnoGrit 1DBE:5666, firmware 050g020U) ran at PCIe Gen5 x4 every time it was read, sensor 1 at 71 to 75 °C, with no media error and no error-log entry; a drive that drops out couldn't log it.
+  The 3 quiet hours had such writing too, so this is a suspicion, not a finding.
+- Next, one at a time: the M.2 slot at Gen4 (still Gen5 on 12-25 at 15:30), then the memory below 5600.
+  RigWise's guard has kept low-level reading off since 15:24:13; if the freezes stop, that is a second difference beside Gen4.
+- At the next one the owner looks whether the mouse pointer still moves and whether the sound stops or repeats: a pointer that moves while nothing opens points to the drive, everything at once to the processor, memory or board.
+- The Kernel-Power 41 events of 12-25 at 15:04:27 and 15:15:43 are no freezes: Windows couldn't resume its fast startup after the graphics card was changed (SleepInProgress 6; Kernel-Boot 29, 0xC00000D4), and RigWise doesn't count them.
 - The four 32-GB modules, two ranks each, ran at XMP 5600 every time, where AMD names 3600 for four such modules, but about 73 TB of memory tests at that speed found no error (“Memory” above), so wrong data is unlikely.
   Those tests keep the memory busy all the time and say nothing about idling, and the first three sure freezes came while the PC was idle or shortly after a load had ended.
 - 12-24, last file written at 10:24:22, started again at 11:24: idle with the screen off. Windows logged no sleep (no event 42), and this PC sleeps in S3, not in Modern Standby (`powercfg /a`).
@@ -100,7 +122,6 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 - The owner said on 12-25 that the processor's Curve Optimizer had been at -15, since when isn't known, and set it to -10 before the start at 11:25; the freeze at 11:28 came with -10.
   C-states were switched off in the BIOS all along, by the owner's word. Neither can be read from Windows.
 - Between 00:33 and 00:37 on 12-24 there was one more start without a clean shutdown, before PawnIO was installed (00:52:01).
-- So RigWise's sensor readings can't be behind all of them.
 - After them, on 12-25, the owner set Power Supply Idle Control to Typical Current Idle in the BIOS, the only change, with the memory still at 5600.
   Windows doesn't show that setting, so this is the owner's word; it fits freezes at idle and right after a load, but whether it ends them isn't known yet.
   At 11:10 that day there had been none since, with only some 40 minutes awake; it slept from 02:54 to 10:47 and woke normally.
@@ -114,6 +135,17 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 - Adrenalin 26.12.1, clicked through by the owner in AMD's window: code 0, all seven checks passed, the processor's graphics run 32.0.21045.35002; NVIDIA's 621.47 and the chipset package stayed, and no device reports a problem.
   It adds AMDNoiseSuppression to Run and the scheduled tasks StartCN, StartDVR, ModifyLinkUpdate, AMDRyzenMasterSDKTask and AMDScoSupportTypeUpdate.
 - After the restart the same versions run, and so do the chipset package's I2C 1.2.0.134, GPIO 2.2.0.137, PSP 5.53.0.0, Provisioning 8.0.0.66 and SMBus 2.0.0.29; no device reports a problem, and there is no WHEA event.
+
+## Arc B580 (from 2026-12-25, 15:15:39)
+
+- Intel Arc B580, 8086:E20B, subsystem 1849:6020, in place of the RTX 4060 Ti, on a riser: plugged straight into the slot the owner got no picture.
+  By the owner's words the riser came with this card; whether the RTX 4060 Ti ever ran on it wasn't asked.
+- On Microsoft's basic display driver (10.0.26100.1, Win32_VideoController's name "Microsoft Basic Display Adapter") DXGI gives it as 1414:008C, the numbers of Windows' software renderer, and the hardware page leaves the card out.
+- Intel's catalog offers 32.0.101.9261 (2026-12-11), which Intel's own page names as the newest, WHQL, and which lists the B580.
+  Beside it the page offered the Update Catalog's 32.0.101.8509 (2026-02-05) for graphics and display audio, both ticked: `maker_instead` looks only at Windows Update's offers.
+- Windows Update put on 32.0.101.6252 (2024-12-10) by itself from 15:24:16 to 15:25:46; the restore point RigWise 0.8.36 began at 15:24:52 for the owner's click was still not done at 15:28:51.
+- The card has a PCIe switch of its own (8086:E2FF and E2F0), so Windows gives Gen1 x1 for the graphics chip; `pcie::behind_own_switch` sees that and no link is shown.
+- Unchecked: Intel's driver through RigWise, the link through the riser, Resizable BAR, live readings (RigWise has none for Intel cards).
 
 ## Uninstalled there
 
