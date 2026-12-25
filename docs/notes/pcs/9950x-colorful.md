@@ -2,6 +2,7 @@
 
 One of the PCs RigWise was checked on; how the modules work is in the files one folder up.
 A test bench with AMD's stock cooler: about 65–75 °C (Tctl) near idle, so nothing that loads all cores was run there.
+Since the evening of 2026-12-24 its BIOS limits it to 65 W ECO mode and 85 °C: the SMU table (0x620205) says PPT 88 W, TDC 75 A, EDC 150 A and 85 °C, and near idle and while compiling it took 60–85 W at 60–67 °C.
 
 ## The PC (2026-12-24)
 
@@ -33,6 +34,18 @@ A test bench with AMD's stock cooler: about 65–75 °C (Tctl) near idle, so not
 - Both USB sticks (`VendorC ProductCode`, `General UDisk`) have Win32_DiskDrive.Capabilities 3, 4, 7 and MediaType "Removable Media", the NVMe drive 3, 4 and "Fixed hard disk media"; the sticks now say 没有健康数据 and the overview counts one healthy drive.
 - Windows gives them no SSD / HDD type, which put a double comma in the hardware report.
 - The NVMe drive's sensors 1 and 2 (73–76 and 46–47 °C) are HWiNFO's "Drive Temperature 2" and "3"; the composite (54–57 °C) is its first one.
+
+## A power-off while NVIDIA's driver was being installed (2026-12-24)
+
+- 621.47, started from 0.8.33 as a full installation, was cut off by a forced power-off about 2 minutes 20 seconds in; the screen goes black during it and a remote connection dropped, which looked like a PC that hangs.
+  The question before an installation and the line during it name both since then and say not to shut the PC down.
+- After the restart the card ran 621.47 without an error, but about 650 files (NVIDIA App, PhysX, FrameView, nvspcap64.dll, the packages' .cat files) held only zeros, and programs that load one of them said "Bad Image" (0xc000012f).
+- The overview found the shutdown and the files by itself and said to install the driver again (“Files an unexpected shutdown left empty” in ../app.md); the crash guard had switched ring-0 readings off until somebody turns them on again.
+- That installation also brought the NVIDIA App, which wasn't there before, with two scheduled tasks.
+
+## Opening the chip sensors (2026-12-24, code after 0.8.33, elevated)
+
+- 20 samples: processor, fans and SMU table after 1.1 s, the memory after 3.1 s, nothing missing; the first refresh took 1.1 s and the others at most 0.1 s.
 
 ## Every reading beside HWiNFO
 

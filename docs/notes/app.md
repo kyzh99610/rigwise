@@ -124,6 +124,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Checked there (2026-12-17): the whole check took 0.8 s; the real crash was found at 09:50:03 with nothing left to report (already repaired by hand), and `live_crash_files_planted` (pretends a crash just now, three zero files planted in %TEMP%, %LOCALAPPDATA%\Programs and the profile) found exactly those three, sorted right, in 2 s, with nothing else from ten minutes of normal work;
   the overview, deleting, refusing files not offered, files changed since and the normal-rights note were driven in the debug app.
 - `live_crash_files` prints what the check finds on this PC.
+- At most 2000 files per crash (`MAX_FILES`, 400 of them in the log); past that the page says "at least" and that the list isn't complete (`Crash.more`).
+  Until 2026-12-24 the check stopped at 400 without a word: a forced power-off in the middle of an NVIDIA driver installation left about 650 of its files empty on the 9950X / COLORFUL bench, the page said 400, and a second program's files could have gone unnamed.
 - Zeroed files under Defender's `Offline Scanner` folder are copies for its offline scan (kind `offline`, not counted).
 - `Report.error` says why the check couldn't run; the overview then names it instead of showing nothing.
 

@@ -22,7 +22,9 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Nothing is written to disk.
 - The fan chip, the memory's sensors and the SMU table have a bus lock each and are opened on threads of their own (`Part`, since 2026-12-24), because that waits for the lock and then may read for seconds (every byte of each stick's SPD).
   In the sampler it stopped all readings for 5.4–6.9 s at each try while HWiNFO and L-Connect 3 had the locks, and with 30 s from one try to the next none of them met a free lock in 136 s (0.8.33, 9800X3D / X670E Taichi Carrara).
-  After a try that met a taken lock the next one waits for the lock itself, 10 s at a time and holding nothing (`LOCK_WAIT`), so the part opens as soon as the lock is free; the log says who had it and after how many seconds it came free.
+  After a try that met a taken lock the next one waits in the lock's queue, holding nothing else, until it has it or nobody asks for the part any more, and keeps the lock until the part is open; the log says who had it and after how many seconds it came free.
+  At first it gave the lock back and asked again for every step, and so went behind the next program each time: beside HWiNFO and L-Connect 3 the SMBus was free for only 1.1 s between two holds of about 21 s, every try read the first stick again, and the memory came up after 56 and 66 s, everything else at once (9800X3D / X670E Taichi Carrara, 2026-12-24).
+  Now a stick that was read completely isn't read again (`spd::complete`), and after 2 s (`spd::HOLD`) the others have their turn between two sticks; not checked beside two such programs yet.
   Only the sample that starts the first tries waits for them, 0.4 s at most (`FIRST_WAIT`).
   A board's second sensor chip that a taken lock kept away counts as not opened (`SuperIo::open_whole`), else it would stay away for the session.
 - `Snapshot.bus_missing` names the readings that are missing because of a taken lock, those never opened yet as well, and `bus_holders` who has it: the processes that Windows names (`bus_known`, “Shared-bus etiquette” in ring0.md), else the known monitors that run.
@@ -43,7 +45,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   Windows' MPERF ticks at the nominal 3200 MHz, so these counters can't show the bus clock;
   on AMD it ticks with the TSC, which a raised bus clock speeds up while Windows goes on counting from the nominal clock: 4 % too low at 104 MHz (9800X3D / X670E Taichi Carrara, 2026-12-24), so `raised_by` multiplies by the bus clock that the TSC shows (`clock::amd_bus`).
   Within 1 MHz of 100, and where the logical processors have different nominal clocks, it changes nothing.
-  Unit-tested only, not checked on a PC with a raised bus clock yet.
+  Checked beside HWiNFO 8.70 on two 9800X3D at 104 MHz (2026-12-24): one thread kept busy on core 4 gives 5648 / 5649 MHz (RigWise / HWiNFO; 5431 without the factor) on the X870E Taichi OCF, and the average with one busy thread 978 / 1028 there and 744 / 767 MHz on the X670E Taichi Carrara.
+  At idle it still reads lower, 312 / 358 and 408 / 427 MHz: on the OCF core 0 makes about 85 % of the gap, and why isn't known; HWiNFO's average is the mean of its own values per thread on both.
   `Processor Frequency` is the same on every logical processor: 4700 on that PC, 4201 on both CCDs of the 7950X3D, 3200 on the P- and E-cores of the 13900KS, 3800 on the 9700X, whose bus runs at 105 MHz (all 2026-12-24));
   the same per core type on hybrid Intel (性能核负载 / 能效核负载, a game moved onto the E-cores shows;
   13900KS, 2026-12-17: P 13.7 % and E 15.7 % average to the 14.7 % total, P 8 / E 14 of 22 parked);

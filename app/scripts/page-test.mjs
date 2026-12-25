@@ -391,6 +391,16 @@ const CASES = {
       const asked = await js(`document.querySelector(".modal")?.innerText ?? ""`);
       if (!asked || asked.includes("需要管理员权限")) out.push(`drivers: without the PC's summary the administrator's copy asks for administrator rights: ${asked.slice(0, 80)}`);
     }
+    // an unexpected shutdown that left more empty files than the check lists: the page says that there are more
+    for (const more of [false, true]) {
+      const a = structuredClone(FINE);
+      const files = ["a", "b"].map((n) => ({ path: `C:\\Sample\\${n}.dll`, size: 3, kind: "program", program: "Sample" }));
+      Object.assign(a.crash_files, { time: "2026-12-24 23:24:55", crash: { boot_ms: 1, files, more, unreadable: 0 } });
+      await open(a);
+      const text = await js(`document.querySelector("#main").innerText`);
+      if (!text.includes(more ? "至少有 2 个正在写的文件" : "，有 2 个正在写的文件") || text.includes("没有全部列出") !== more)
+        out.push(`empty files after a crash, ${more ? "more than listed" : "all listed"}: the overview doesn't say so`);
+    }
     // the BIOS card: a maker's list that couldn't be read is named, and then nothing gets a green tick
     for (const failed of [false, true]) {
       const a = structuredClone(FINE);

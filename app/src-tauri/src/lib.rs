@@ -640,7 +640,7 @@ async fn scan_drivers(state: State<'_, AppState>, repeat: Option<bool>) -> Resul
     let cache = state.drivers.clone();
     blocking(move || {
         let mut r = drivers::scan(&settings::load());
-        // the BIOS lookup may have learnt the running BIOS's AGESA from ASUS's notes: an earlier
+        // the BIOS lookup may have learnt the running BIOS's AGESA from its maker's notes: an earlier
         // hardware read judged AMD's fixes without it
         if let Ok(mut g) = HW.lock() {
             if let Some(h) = g.as_mut() {

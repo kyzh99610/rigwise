@@ -24,10 +24,19 @@ The wiring of its two sensor chips stands beside the tables in `superio.rs` (`BO
   So the two seem to wait for each other until one gives up; that is concluded from the order, nobody looked at what their threads wait for.
   In 15 s with HWiNFO closed L-Connect held no lock for longer than 0.3 s, and in a minute without such a pause HWiNFO held one for 0.7 s at most.
 - 0.8.33 started after HWiNFO (1-s interval) met a taken lock at every one of its 30-s tries: no memory temperatures, PMIC voltages or SMU rows for 136 s, and each try stopped the monitor for 5.4–6.9 s (it waited in the sampler, 3 s for the SMBus and 2 s each for PCI and ISA).
-  Since then these parts open in the background once their lock is free (“The sampler” in ../monitor.md); not checked here yet.
+  Since then these parts open in the background once their lock is free (“The sampler” in ../monitor.md; results below).
 - RigWise started first keeps those rows and only leaves values out while the locks are held (Tctl 42 of 185 samples, SYSTIN 29, fans 35).
 - HWiNFO's NCT6686D temperatures drop to 0 now and then, nearly always in the one or two samples after such a pause, and without RigWise too (alone for 380 s: MOS 3 and T14 12 times in 181 new samples).
   RigWise isn't the cause and `Io::ec` stays as it is: its own readings never dropped, the page and index ports stood at FF / FF before all 5668 of its reads, and neither taking `Global\Access_EC` as well (HWiNFO makes that lock but took it 0 times in 80 s) nor putting the index back changed anything.
+
+## Opening beside HWiNFO and L-Connect 3 (2026-12-24, code after 0.8.33, debug build, elevated)
+
+- 140 samples with HWiNFO at 1 s and L-Connect's service running: the first refresh took 0.8 s and no other more than 0.1 s; processor, fans and SMU table were there at once, the memory after 66 s (56 s in the window).
+  The SMBus was free for only 1.1 s between two holds of about 21 s, and every try read the first stick again; changed since (“The sampler” in ../monitor.md), not checked here yet.
+- 190 s in the window: a row every second, six pauses of about 21 s, and the programs and readings named in the note equal a log of the locks kept beside it; after each release the processor's temperature and the SMU table are back at once and the fans 2 s later (`FanTrack` wants two equal reads), once 5 s.
+- The advice to close the program (from 60 s on) was only seen with that limit raised to 75 s: the longest real pause was 55 s.
+- With HWiNFO closed, four starts each: fans and SMU table after 0.8 s and the memory within 2.0 s, against 3.7–4.9 s and 1.7–1.8 s in 0.8.33.
+- A recording started at once came in five files, because the readings came up one after another and a new column starts a new file.
 
 ## 0.8.33 in the window (2026-12-24)
 
@@ -41,7 +50,7 @@ The wiring of its two sensor chips stands beside the tables in `superio.rs` (`BO
 - tWTP 59 is tWR + 11 again.
 - The raised bus clock doesn't reach the memory: 31 × 100 MHz, UCLK and MCLK 3100 MHz in both.
 - 有效频率（平均） read 4 % low in 0.8.33: Windows' `Processor Frequency` says 4700 MHz while the TSC, which MPERF follows, runs at 47 × 104 = 4888 MHz; one busy thread gave 4700 × 114.6 % = 5386 MHz where `clock.rs` measured about 5590.
-  Since then `sensors::raised_by` multiplies by 1.04 here; not checked here yet.
+  Since then `sensors::raised_by` multiplies by 1.04 here: the factor was 1.0400 in all 186 samples beside HWiNFO, and the average 408 against 427 MHz idle and 744 against 767 with one busy core.
   HWiNFO's average stood further above it (525 against 476 MHz idle), but that is a different kind of average (../monitor.md).
 - The fastest core's clock under load 5407–5601 / 5413–5642 MHz (RigWise / HWiNFO), Tctl 0.2 °C and CCD1 1.2 °C lower on average, PPT 1.4 W and TDC 1.1 A lower (the load jumps between the two readings).
 - SMU table 0x620105 (SMU 98.82.0): limits PPT 353 W, TDC 235 A, EDC 313 A, 95 °C, all as HWiNFO's percentages give them; SoC 1.224 V, VDD_MISC 1.120 V, FCLK 2067, UCLK and MCLK 3100 MHz and the three VRM temperatures alike.

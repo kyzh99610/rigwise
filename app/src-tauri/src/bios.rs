@@ -79,8 +79,8 @@ pub struct BiosStatus {
     /// why the newest version is unknown, or that this one is the newest (translated); "" when
     /// the maker publishes no version a program may read (the card explains that itself)
     pub note: String,
-    /// the AGESA the maker's release notes give the installed BIOS ("ComboAM5PI 1.3.0.1b", ASUS
-    /// only), and the BIOS version whose notes named it; empty when the notes name none
+    /// the AGESA the maker's release notes give the installed BIOS ("ComboAM5PI 1.3.0.1b" by ASUS,
+    /// "1.3.0.1b" by Colorful), and the BIOS version whose notes named it; empty when they name none
     pub agesa_noted: String,
     pub agesa_noted_since: String,
 }
@@ -129,11 +129,12 @@ impl Site {
         }
     }
 
-    /// The AGESA the release notes of a version name, as the card shows it.
-    fn agesa(self, notes: &str) -> Option<String> {
+    /// What the release notes of a version say about its AGESA: `Some(None)` = it changed, but they
+    /// name no usable version; `None` = no word about it.
+    fn agesa_update(self, notes: &str) -> Option<Option<String>> {
         match self {
-            Site::Asus => agesa_update(notes).flatten(),
-            Site::Colorful => colorful_pi(notes),
+            Site::Asus => agesa_update(notes),
+            Site::Colorful => colorful_update(notes),
         }
     }
 }
@@ -286,12 +287,7 @@ fn asus(s: &mut BiosStatus, f: &hw::FirmwareIds) {
                 s.url = format!("https://www.asus.com/supportonly/{}/helpdesk_bios/", drivers::url_encode(&s.model.to_lowercase()));
                 s.exact = true;
                 asus_compare(s, &list);
-                // ASUS writes no AGESA string where Windows can read it (ROG CROSSHAIR X670E EXTREME,
-                // BIOS 3902, 2026-12-20), but its notes name each AGESA update
-                if let Some((pi, since)) = asus_agesa(&list, &f.bios_version) {
-                    save_asus_noted(&AsusNoted { product: f.board_product.trim().into(), bios: f.bios_version.trim().into(), agesa: pi.clone(), since: since.clone() });
-                    (s.agesa_noted, s.agesa_noted_since) = (pi, since);
-                }
+                note_agesa(s, Site::Asus, &list, f);
                 return;
             }
             Ok(_) => continue,
@@ -331,7 +327,7 @@ fn compare(s: &mut BiosStatus, site: Site, list: &[MakerBios]) {
     if let Some(t) = tests.max_by(|a, b| of(a).zip(of(b)).and_then(|(a, b)| order(&a, &b)).unwrap_or(Ordering::Equal)) {
         s.beta = t.version.clone();
         s.beta_date = t.date.clone();
-        s.beta_agesa = site.agesa(&t.notes).unwrap_or_default();
+        s.beta_agesa = site.agesa_update(&t.notes).flatten().unwrap_or_default();
     }
     let Some(best) = best else { return };
     s.latest = best.version.clone();
@@ -479,46 +475,57 @@ fn agesa_update(notes: &str) -> Option<Option<String>> {
     changed.then_some(None)
 }
 
-/// The AGESA ASUS's notes give the installed BIOS: its own note, else the latest older version's
+/// The AGESA the maker's notes give the installed BIOS: its own note, else the latest older version's
 /// note that named one (a later BIOS keeps the AGESA its notes don't change), as (PI, from version).
 /// None when the list doesn't hold the installed version: an older BIOS may lie past the oldest
 /// listed one, and nothing then says which notes are missing.
-fn asus_agesa(list: &[MakerBios], installed: &str) -> Option<(String, String)> {
-    let have = ver_num(installed)?;
-    if !list.iter().any(|b| ver_num(&b.version) == Some(have)) {
+fn agesa_since(site: Site, list: &[MakerBios], installed: &str) -> Option<(String, String)> {
+    let have = site.ver(installed)?;
+    if !list.iter().any(|b| site.ver(&b.version) == Some(have)) {
         return None;
     }
     // a test version's notes speak for itself only: an official one needn't carry what it tried
-    let mut older: Vec<&MakerBios> = list.iter().filter(|b| ver_num(&b.version).is_some_and(|v| v == have || (v < have && !b.beta))).collect();
-    older.sort_by_key(|b| std::cmp::Reverse(ver_num(&b.version)));
+    let before = |v: Ver, b: &MakerBios| v.line == have.line && v.num < have.num && !b.beta;
+    let mut older: Vec<(u32, &MakerBios)> = list.iter().filter_map(|b| site.ver(&b.version).filter(|v| *v == have || before(*v, b)).map(|v| (v.num, b))).collect();
+    older.sort_by_key(|(num, _)| std::cmp::Reverse(*num));
     // the newest note that changed the AGESA decides, also when it names no usable version
-    let pi = older.iter().find_map(|b| agesa_update(&b.notes).map(|pi| pi.map(|pi| (pi, b.version.clone()))))?;
+    let pi = older.iter().find_map(|(_, b)| site.agesa_update(&b.notes).map(|pi| pi.map(|pi| (pi, b.version.clone()))))?;
     pi
 }
 
-/// What ASUS's notes said about the running BIOS (`asus-agesa.json` in `util::private_dir()`), so
+/// Keeps what the maker's notes say about the running BIOS's AGESA. Neither maker writes it where
+/// Windows can read it (ASUS ROG CROSSHAIR X670E EXTREME, BIOS 3902, 2026-12-20; Colorful iGame X870E
+/// ULTRA-S V14, BIOS 1003, 2026-12-24), but their notes name the AGESA updates.
+fn note_agesa(s: &mut BiosStatus, site: Site, list: &[MakerBios], f: &hw::FirmwareIds) {
+    let Some((pi, since)) = agesa_since(site, list, &f.bios_version) else { return };
+    save_noted(&Noted { product: f.board_product.trim().into(), bios: f.bios_version.trim().into(), agesa: pi.clone(), since: since.clone() });
+    (s.agesa_noted, s.agesa_noted_since) = (pi, since);
+}
+
+/// What the maker's notes said about the running BIOS (`NOTED_FILE` in `util::private_dir()`), so
 /// the hardware read, which runs offline, can judge AMD's fixes by that version.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-struct AsusNoted {
+struct Noted {
     product: String,
     bios: String,
     agesa: String,
     since: String,
 }
 
-const ASUS_FILE: &str = "asus-agesa.json";
+/// named when only ASUS's notes were read
+const NOTED_FILE: &str = "asus-agesa.json";
 
-fn asus_noted_path() -> Option<std::path::PathBuf> {
+fn noted_path() -> Option<std::path::PathBuf> {
     // unit tests judge by the arguments alone
     if cfg!(test) {
         return None;
     }
-    util::private_dir().map(|d| d.join(ASUS_FILE))
+    util::private_dir().map(|d| d.join(NOTED_FILE))
 }
 
-fn save_asus_noted(n: &AsusNoted) {
-    let Some(p) = asus_noted_path() else { return };
-    if std::fs::read(&p).ok().and_then(|b| serde_json::from_slice::<AsusNoted>(&b).ok()).as_ref() == Some(n) {
+fn save_noted(n: &Noted) {
+    let Some(p) = noted_path() else { return };
+    if std::fs::read(&p).ok().and_then(|b| serde_json::from_slice::<Noted>(&b).ok()).as_ref() == Some(n) {
         return;
     }
     if let Ok(text) = serde_json::to_vec_pretty(n) {
@@ -526,15 +533,19 @@ fn save_asus_noted(n: &AsusNoted) {
     }
 }
 
-/// ASUS's noted AGESA for this very board and BIOS version, as (PI, since, maker).
-fn asus_noted(board: &Board) -> Option<(String, String, String)> {
-    let n: AsusNoted = serde_json::from_slice(&std::fs::read(asus_noted_path()?).ok()?).ok()?;
-    asus_noted_for(&n, board)
+/// The AGESA noted for this very board and BIOS version, as (PI, since, maker).
+fn site_noted(board: &Board) -> Option<(String, String, String)> {
+    let n: Noted = serde_json::from_slice(&std::fs::read(noted_path()?).ok()?).ok()?;
+    noted_for(&n, board)
 }
 
-fn asus_noted_for(n: &AsusNoted, board: &Board) -> Option<(String, String, String)> {
-    let same = board.maker.to_ascii_lowercase().contains("asus") && n.product.trim() == board.product.trim() && n.bios.trim() == board.bios_version.trim();
-    (same && !n.agesa.is_empty()).then(|| (n.agesa.clone(), n.since.clone(), "ASUS".to_string()))
+fn noted_for(n: &Noted, board: &Board) -> Option<(String, String, String)> {
+    let maker = match Site::of(&board.maker)? {
+        Site::Asus => "ASUS",
+        Site::Colorful => "Colorful",
+    };
+    let same = n.product.trim() == board.product.trim() && n.bios.trim() == board.bios_version.trim();
+    (same && !n.agesa.is_empty()).then(|| (n.agesa.clone(), n.since.clone(), maker.to_string()))
 }
 
 /// Colorful's class for motherboards among the products on its download page.
@@ -557,6 +568,7 @@ fn colorful(s: &mut BiosStatus, f: &hw::FirmwareIds) {
     match colorful_lookup(product, &f.board_version) {
         Ok(Some(b)) => {
             colorful_compare(s, &b);
+            note_agesa(s, Site::Colorful, &b.bios, f);
             (s.model, s.url, s.exact) = (b.name, b.url, true);
         }
         // not on its list, or only with a revision the firmware doesn't tell: the page with the search
@@ -709,12 +721,15 @@ fn colorful_ver(v: &str) -> Option<Ver> {
     ((3..=5).contains(&num.len()) && num.bytes().all(|b| b.is_ascii_digit())).then(|| Ver { num: num.parse().unwrap_or(0), line })
 }
 
-/// "Updated PI to 1.3.0.1f and Patch A" → "1.3.0.1f": the AGESA version (AMD's "PI", platform
-/// initialization) in Colorful's notes, which name its program on a few boards only.
-fn colorful_pi(notes: &str) -> Option<String> {
-    notes.lines().filter(|l| l.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.eq_ignore_ascii_case("pi"))).find_map(|l| {
-        l.split_whitespace().map(|w| w.trim_end_matches(['.', ',', ';', ')'])).find(|w| pi_version(w).is_some()).map(str::to_string)
-    })
+/// What Colorful's notes say about the AGESA version (AMD's "PI", platform initialization): "Updated
+/// PI to 1.3.0.1f and Patch A" → `Some(Some("1.3.0.1f"))`, without the program, which they name on a
+/// few boards only. `Some(None)`: it changed, to something that is no version ("Updated to 1.3.0.1.b
+/// PI", "Update PI 1.2.0. A"); `None`: nothing about it.
+fn colorful_update(notes: &str) -> Option<Option<String>> {
+    let named = |l: &&str| l.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.eq_ignore_ascii_case("pi") || w.eq_ignore_ascii_case("agesa"));
+    let mut lines = notes.lines().filter(named).peekable();
+    lines.peek()?;
+    Some(lines.find_map(|l| l.split_whitespace().map(|w| w.trim_end_matches(['.', ',', ';', ')'])).find(|w| pi_version(w).is_some()).map(str::to_string)))
 }
 
 /// The number in a BIOS version of ASUS's two forms: "G513QY.331" → 331, "4701" → 4701, "0407" →
@@ -992,11 +1007,11 @@ fn bios_number(v: &str) -> Option<Vec<u32>> {
 }
 
 /// The AGESA this board's BIOS carries by its maker's release notes: (PI string, BIOS version it
-/// came with, maker). From `NOTED_AGESA`, else from what ASUS's BIOS list said about this very BIOS
-/// at the last driver scan (`asus_noted`). None for other boards, unknown BIOS versions and ones
+/// came with, maker). From `NOTED_AGESA`, else from what the maker's BIOS list said about this very
+/// BIOS at the last driver scan (`site_noted`). None for other boards, unknown BIOS versions and ones
 /// older than every step.
 fn noted_agesa(board: &Board) -> Option<(String, String, String)> {
-    noted_agesa_static(board).or_else(|| asus_noted(board))
+    noted_agesa_static(board).or_else(|| site_noted(board))
 }
 
 fn noted_agesa_static(board: &Board) -> Option<(String, String, String)> {
@@ -1011,6 +1026,8 @@ fn noted_agesa_static(board: &Board) -> Option<(String, String, String)> {
 /// them (and the BIOS is no older than the fix); otherwise by date, where only "older than the fix"
 /// is certain. `seen` is the earliest BIOS this PC ran with the same AGESA string (`agesa_seen`):
 /// when that one predates the fix, a newer BIOS that kept the AGESA version lacks it too.
+/// Colorful's notes give the version alone ("1.3.0.1b"): AM5 boards have one program, so nothing is
+/// missing there; AM4 ones have two, whose fixed versions lie in branches of their own.
 fn judge(pis: &[Pi], agesa: &str, bios: Option<NaiveDate>, seen: Option<&Seen>) -> (&'static str, String) {
     let earliest = pis.iter().filter_map(|p| date(p.date)).min();
     // an earlier BIOS with this very AGESA version: the AMD code in it is at least that old
@@ -1019,20 +1036,22 @@ fn judge(pis: &[Pi], agesa: &str, bios: Option<NaiveDate>, seen: Option<&Seen>) 
         (Some(b), Some((f, _))) => Some(b.min(f)),
         (b, f) => b.or(f.map(|(d, _)| d)),
     };
-    if let Some((prog, ver)) = agesa.trim().rsplit_once(' ') {
-        if let Some(have) = pi_version(ver) {
-            let same: Vec<(&Pi, ([u32; 3], u32, String))> = pis.iter().filter(|p| program_key(p.program) == program_key(prog)).filter_map(|p| pi_version(p.version).map(|v| (p, v))).collect();
-            if let Some((p, fix)) = same.iter().find(|(_, v)| v.0 == have.0) {
-                let ok = (have.0, have.1, &have.2).cmp(&(fix.0, fix.1, &fix.2)) != Ordering::Less;
-                return if ok {
-                    ("fixed", tr!("AGESA {have} 不低于 AMD 的修复版 {fix}", have = ver, fix = p.version))
-                } else {
-                    ("missing", tr!("AGESA {have} 低于 AMD 的修复版 {fix}", have = ver, fix = p.version))
-                };
-            }
-            if !same.is_empty() && same.iter().all(|(_, v)| v.0 < have.0) && dated.zip(earliest).is_some_and(|(b, e)| b >= e) {
-                return ("fixed", tr!("AGESA {have} 是 AMD 修复版之后的新分支", have = ver));
-            }
+    let (prog, ver) = agesa.trim().rsplit_once(' ').unwrap_or(("", agesa.trim()));
+    if let Some(have) = pi_version(ver) {
+        let of = |p: &&Pi| prog.is_empty() || program_key(p.program) == program_key(prog);
+        let same: Vec<(&Pi, ([u32; 3], u32, String))> = pis.iter().filter(of).filter_map(|p| pi_version(p.version).map(|v| (p, v))).collect();
+        if let Some((p, fix)) = same.iter().find(|(_, v)| v.0 == have.0) {
+            let ok = (have.0, have.1, &have.2).cmp(&(fix.0, fix.1, &fix.2)) != Ordering::Less;
+            return if ok {
+                ("fixed", tr!("AGESA {have} 不低于 AMD 的修复版 {fix}", have = ver, fix = p.version))
+            } else {
+                ("missing", tr!("AGESA {have} 低于 AMD 的修复版 {fix}", have = ver, fix = p.version))
+            };
+        }
+        // a higher branch is a newer one only within a program
+        let known = !prog.is_empty() || pis.iter().all(|p| program_key(p.program) == program_key("ComboAM5PI"));
+        if known && !same.is_empty() && same.iter().all(|(_, v)| v.0 < have.0) && dated.zip(earliest).is_some_and(|(b, e)| b >= e) {
+            return ("fixed", tr!("AGESA {have} 是 AMD 修复版之后的新分支", have = ver));
         }
     }
     if let (Some((f, s)), Some(e)) = (first, earliest) {
@@ -1324,7 +1343,7 @@ fn noted_fields(cpu: &Cpu, board: &Board) -> Firmware {
     }
 }
 
-/// After a driver scan learnt the running BIOS's AGESA from the maker's notes (`asus-agesa.json`):
+/// After a driver scan learnt the running BIOS's AGESA from the maker's notes (`NOTED_FILE`):
 /// the fixes and the noted AGESA of an earlier hardware read judged again. True when that changed.
 pub fn refresh_noted(cpu: &Cpu, board: &Board, f: &mut Firmware) -> bool {
     let n = noted_fields(cpu, board);
@@ -1653,8 +1672,8 @@ mod tests {
         let s = run("3602", &list[..1]);
         assert!(s.beta == "4017" && s.latest.is_empty() && !s.current && !s.update_available);
         // 3886's own notes count while it runs, not for an official version
-        assert_eq!(asus_agesa(&list, "3886"), Some(("ComboAM5PI 1.3.0.1b".into(), "3886".into())));
-        assert_eq!(asus_agesa(&list, "3881"), Some(("ComboAM5PI 1.2.7.0".into(), "3602".into())));
+        assert_eq!(agesa_since(Site::Asus, &list, "3886"), Some(("ComboAM5PI 1.3.0.1b".into(), "3886".into())));
+        assert_eq!(agesa_since(Site::Asus, &list, "3881"), Some(("ComboAM5PI 1.2.7.0".into(), "3602".into())));
     }
 
     /// ASUS's notes for the ROG CROSSHAIR X670E EXTREME (GetPDBIOS, 2026-12-20, shortened): every
@@ -1678,17 +1697,18 @@ mod tests {
         .unwrap();
         let list = parse_asus(&v);
         assert_eq!(list.len(), 6);
-        assert_eq!(asus_agesa(&list, "3902"), Some(("ComboAM5PI 1.3.0.1b".into(), "3902".into())));
-        assert_eq!(asus_agesa(&list, "4104"), Some(("ComboAM5PI 1.3.0.1f".into(), "4104".into())));
+        let since = |list: &[MakerBios], v: &str| agesa_since(Site::Asus, list, v);
+        assert_eq!(since(&list, "3902"), Some(("ComboAM5PI 1.3.0.1b".into(), "3902".into())));
+        assert_eq!(since(&list, "4104"), Some(("ComboAM5PI 1.3.0.1f".into(), "4104".into())));
         // a BIOS whose notes don't change the AGESA keeps the one before, unless that change was
         // to a pre-release (3513), which no bulletin lists: then nothing is known
-        assert_eq!(asus_agesa(&list, "3850"), None);
-        assert_eq!(asus_agesa(&list, "3513"), None);
+        assert_eq!(since(&list, "3850"), None);
+        assert_eq!(since(&list, "3513"), None);
         let no_pre: Vec<MakerBios> = list.iter().filter(|b| b.version != "3513").cloned().collect();
-        assert_eq!(asus_agesa(&no_pre, "3850"), Some(("ComboAM5PI 1.2.0.3f".into(), "3205".into())));
+        assert_eq!(since(&no_pre, "3850"), Some(("ComboAM5PI 1.2.0.3f".into(), "3205".into())));
         // the ECC sentence names no update; a version ASUS doesn't list = nothing known
-        assert_eq!(asus_agesa(&list, "3205"), Some(("ComboAM5PI 1.2.0.3f".into(), "3205".into())));
-        assert_eq!(asus_agesa(&list, "3801"), None);
+        assert_eq!(since(&list, "3205"), Some(("ComboAM5PI 1.2.0.3f".into(), "3205".into())));
+        assert_eq!(since(&list, "3801"), None);
         assert_eq!(agesa_in_notes(ecc), None);
         assert_eq!(agesa_in_notes("1.Update AGESA ComboAM5 PI 1.3.0.1."), Some("ComboAM5PI 1.3.0.1".into()));
         assert_eq!(agesa_in_notes("Update AGESA to ComboAm5PI 1.2.0.3c"), Some("ComboAm5PI 1.2.0.3c".into()));
@@ -1706,14 +1726,31 @@ mod tests {
 
         // judged by that version: the 9800X3D (Granite Ridge, 1Ah model 44h) on BIOS 3902 of 2026-07-13
         let board = Board { maker: "ASUSTeK COMPUTER INC.".into(), product: "ROG CROSSHAIR X670E EXTREME".into(), bios_version: "3902".into(), bios_date: "07/13/2026".into(), ..Default::default() };
-        let noted = AsusNoted { product: board.product.clone(), bios: "3902".into(), agesa: "ComboAM5PI 1.3.0.1b".into(), since: "3902".into() };
-        let (pi, since, maker) = asus_noted_for(&noted, &board).unwrap();
+        let noted = Noted { product: board.product.clone(), bios: "3902".into(), agesa: "ComboAM5PI 1.3.0.1b".into(), since: "3902".into() };
+        let (pi, since, maker) = noted_for(&noted, &board).unwrap();
         assert_eq!((pi.as_str(), since.as_str(), maker.as_str()), ("ComboAM5PI 1.3.0.1b", "3902", "ASUS"));
         let (state, why) = judge(&[Pi { program: "ComboAM5PI", version: "1.2.0.3c", date: "2025-03-27" }], &pi, bios_date(&board.bios_date), None);
         assert_eq!(state, "fixed", "{why}");
         // another BIOS version or board: not used
-        assert!(asus_noted_for(&noted, &Board { bios_version: "4104".into(), ..board.clone() }).is_none());
-        assert!(asus_noted_for(&noted, &Board { maker: "Micro-Star International Co., Ltd.".into(), ..board }).is_none());
+        assert!(noted_for(&noted, &Board { bios_version: "4104".into(), ..board.clone() }).is_none());
+        assert!(noted_for(&noted, &Board { maker: "Micro-Star International Co., Ltd.".into(), ..board }).is_none());
+    }
+
+    /// Colorful's notes give the AGESA version without its program.
+    #[test]
+    fn agesa_version_without_its_program() {
+        let at = |pis: &[Pi], agesa: &str, day: &str| judge(pis, agesa, date(day), None).0;
+        // AM5 has one program: the version is judged as if the notes had named it
+        let am5 = [pi("ComboAM5PI", "1.1.0.3c", "2025-01-27"), pi("ComboAM5PI", "1.2.0.3", "2025-01-08")];
+        for (ver, day, state) in [("1.3.0.1b", "2026-09-22", "fixed"), ("1.2.0.3f", "2025-08-01", "fixed"), ("1.2.0.2b", "2025-03-01", "missing"), ("1.3.0.1b", "2024-01-01", "missing")] {
+            assert_eq!((at(&am5, ver, day), at(&am5, &format!("ComboAM5PI {ver}"), day)), (state, state), "{ver}");
+        }
+        // AM4 has two: the branch tells which of the listed ones it is
+        let am4 = [pi("ComboAM4PI", "1.0.0.D", "2025-01-14"), pi("ComboAM4v2PI", "1.2.0.E", "2025-01-22")];
+        assert_eq!((at(&am4, "1.2.0.E", "2025-06-01"), at(&am4, "1.2.0.Cc", "2025-06-01")), ("fixed", "missing"));
+        // and a higher branch than the only listed one may be the other program's
+        let am4 = [pi("ComboAM4PI", "1.0.0.C", "2024-10-17")];
+        assert_eq!((at(&am4, "1.2.0.E", "2025-06-01"), at(&am4, "", "2025-06-01")), ("unknown", "unknown"));
     }
 
     /// Colorful's answer for the iGame X870E ULTRA-S V14 (GetProductDownload, 2026-12-24), the bench's
@@ -1760,6 +1797,21 @@ mod tests {
         // higher than everything listed
         let s = run("1005", "2026-12-20", true);
         assert!(!s.update_available && !s.current && s.note.contains("1005"));
+
+        // the AGESA of the running BIOS: 1004's notes don't change what 1003 came with, a test
+        // version's notes speak for itself only, and an unlisted version tells nothing
+        let since = |v: &str| agesa_since(Site::Colorful, &bios, v);
+        for v in ["1003", "1004"] {
+            assert_eq!(since(v), Some(("1.3.0.1b".into(), "1003".into())), "{v}");
+        }
+        assert_eq!((since("0013T"), since("1005")), (Some(("1.3.0.1f".into(), "0013T".into())), None));
+        // the bench's 9950X (Granite Ridge) on 1003, which writes no AGESA where Windows can read it
+        let board = Board { maker: "COLORFUL".into(), product: "iGame X870E ULTRA-S".into(), bios_version: "1003".into(), bios_date: "09/22/2026".into(), ..Default::default() };
+        let noted = Noted { product: board.product.clone(), bios: "1003".into(), agesa: "1.3.0.1b".into(), since: "1003".into() };
+        let (pi, from, maker) = noted_for(&noted, &board).unwrap();
+        assert_eq!((pi.as_str(), from.as_str(), maker.as_str()), ("1.3.0.1b", "1003", "Colorful"));
+        let row = BULLETINS.iter().flat_map(|b| b.rows).find(|r| !r.mobile && r.cpus == GRANITE).unwrap();
+        assert_eq!((judge(row.pis, &pi, bios_date(&board.bios_date), None).0, judge(row.pis, "", bios_date(&board.bios_date), None).0), ("fixed", "unknown"));
     }
 
     /// The three requests: the series the board's name starts with comes first, nothing is asked once
@@ -1892,11 +1944,22 @@ mod tests {
         for s in ["", "T", "12", "123456", "5.27", "1003TT", "G513QY.331", "１００３"] {
             assert_eq!(v(s), None, "{s}");
         }
-        assert_eq!(colorful_pi("BIOS Version: 1014\n1. Updated PI 1.3.0.1f and Patch A").as_deref(), Some("1.3.0.1f"));
-        assert_eq!(colorful_pi("PI Version: 1.3.0.1b").as_deref(), Some("1.3.0.1b"));
-        assert_eq!(colorful_pi("1. AGESA has been updated to PI version 1.3.0.0.").as_deref(), Some("1.3.0.0"));
-        // written in a way that isn't a version, or no AGESA at all
-        assert_eq!((colorful_pi("1. Updated to 1.3.0.1.b PI"), colorful_pi("Update ME to 16.1.30.2307"), colorful_pi("API 1.2.0.3")), (None, None, None));
+        for (notes, ver) in [
+            ("BIOS Version: 1014\n1. Updated PI 1.3.0.1f and Patch A", "1.3.0.1f"),
+            ("PI Version: 1.3.0.1b", "1.3.0.1b"),
+            ("1. AGESA has been updated to PI version 1.3.0.0.", "1.3.0.0"),
+            ("1. 更新 PI 1.3.0.0", "1.3.0.0"), // i18n-ignore
+            ("3. Update PI: 1.1.0.2B", "1.1.0.2B"),
+        ] {
+            assert_eq!(colorful_update(notes), Some(Some(ver.to_string())), "{notes}");
+        }
+        // changed, but written in a way that isn't a version; or no word about the AGESA
+        for notes in ["1. Updated to 1.3.0.1.b PI", "Update PI 1.2.0. A", "Update AGESA version to Combo AM5 PI 1.0.0.7.a"] {
+            assert_eq!(colorful_update(notes), Some(None), "{notes}");
+        }
+        for notes in ["", "Update ME to 16.1.30.2307", "API 1.2.0.3", "1. Optimized memory compatibility"] {
+            assert_eq!(colorful_update(notes), None, "{notes}");
+        }
         assert_eq!((Site::of("COLORFUL COLORFUL"), Site::of("Colorful Technology And Development Co.,LTD")), (Some(Site::Colorful), Some(Site::Colorful)));
         assert_eq!((Site::of("ASUSTeK COMPUTER INC. ASUS"), Site::of("ASRock"), Site::of("")), (Some(Site::Asus), None, None));
     }
@@ -1963,7 +2026,7 @@ mod live {
         if s.exact && s.site == Some(super::Site::Asus) {
             let list = super::asus_lookup(&s.model).unwrap_or_default();
             for b in &list {
-                println!("{:>6} {} windows={} update={:?} carries={:?}", b.version, b.date, b.windows, super::agesa_update(&b.notes), super::asus_agesa(&list, &b.version).map(|x| x.0));
+                println!("{:>6} {} windows={} update={:?} carries={:?}", b.version, b.date, b.windows, super::agesa_update(&b.notes), super::agesa_since(super::Site::Asus, &list, &b.version).map(|x| x.0));
                 if std::env::var("RIGWISE_BIOS_NOTES").is_ok() {
                     for l in b.notes.lines().filter(|l| l.to_ascii_lowercase().contains("agesa")) {
                         println!("         | {}", l.trim());
@@ -1985,7 +2048,7 @@ mod live {
             Ok(Some(b)) => {
                 println!("{} | {} | guide {} | {:.1?}", b.name, b.url, b.guide, t.elapsed());
                 for x in &b.bios {
-                    println!("{:>6} {} beta={} AGESA={:?}", x.version, x.date, x.beta, super::colorful_pi(&x.notes));
+                    println!("{:>6} {} beta={} AGESA={:?} carries={:?}", x.version, x.date, x.beta, super::colorful_update(&x.notes), super::agesa_since(super::Site::Colorful, &b.bios, &x.version));
                 }
             }
             other => println!("{other:?} {:.1?}", t.elapsed()),

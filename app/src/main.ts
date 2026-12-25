@@ -123,7 +123,7 @@ type InstallOutcome = { confirm: string | null; restore_point: string; results: 
 type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
 type CrashFile = { path: string; size: number; kind: "program" | "regen" | "offline" | "other"; program: string };
 /** files an unexpected shutdown left holding only zero bytes (crashfiles.rs) */
-type CrashFiles = { crash: { boot_ms: number; files: CrashFile[]; unreadable: number } | null; time: string; need_admin: boolean; error?: string };
+type CrashFiles = { crash: { boot_ms: number; files: CrashFile[]; more?: boolean; unreadable: number } | null; time: string; need_admin: boolean; error?: string };
 type CleanResult = { id: string; name: string; freed: number; freed_text: string; deleted: number; skipped: number; message: string; ok: boolean };
 type RegIssue = { id: string; category: string; category_name: string; key: string; value: string | null; detail: string; missing: string };
 type RegFixResult = { fixed: number; failed: number; backup: string; messages: string[] };
@@ -1328,7 +1328,7 @@ function crashFilesHtml() {
     offline.length ? item(t("{n} 个 Defender 离线扫描用的副本", { n: offline.length }), t("开始离线扫描时，Defender 会先把自己的文件复制到这个文件夹，只有离线扫描用得到。平时的防护用的是它自己文件夹里的原文件，不受影响，可以不管。"), offline, "", "info") : "",
   ].join("");
   return `<h2>${esc(t("意外关机时损坏的文件"))}</h2>
-    <div class="note warn">${esc(t("{time} 意外关机时，有 {n} 个正在写的文件只剩零字节：Windows 记下了它们的大小，内容却还没来得及写到硬盘上。", { time: c.time, n: k.files.length }))}</div>
+    <div class="note warn">${esc(k.more ? t("{time} 意外关机时，至少有 {n} 个正在写的文件只剩零字节：Windows 记下了它们的大小，内容却还没来得及写到硬盘上。文件太多，下面没有全部列出。", { time: c.time, n: k.files.length }) : t("{time} 意外关机时，有 {n} 个正在写的文件只剩零字节：Windows 记下了它们的大小，内容却还没来得及写到硬盘上。", { time: c.time, n: k.files.length }))}</div>
     <div class="attn-list">${items}</div>
     <p><button class="link" data-act="crash-dismiss" data-id="${k.boot_ms}">${esc(t("我知道了，不再显示"))}</button></p>`;
 }
@@ -1834,7 +1834,7 @@ async function installDrivers(only?: string, vendorId?: string) {
   const amdGfx = amd.some((o) => o.kind === "adrenalin");
   const notes = [S.settings?.restore_point ? t("安装前会先创建系统还原点。") : ""];
   // only when a graphics driver is in the batch (NVIDIA's, AMD's Adrenalin, Windows Update's class "Display" or "Video")
-  if (nvidia || amdGfx || list.some((x) => ["display", "video"].includes(x.class.toLowerCase()))) notes.push(t("安装显卡驱动时屏幕会黑几秒，属于正常现象。"));
+  if (nvidia || amdGfx || list.some((x) => ["display", "video"].includes(x.class.toLowerCase()))) notes.push(t("安装显卡驱动时屏幕会黑几秒，远程连接也可能断开，都属于正常现象。装完之前不要关机或断电，否则正在写的文件会损坏。"));
   if (cat.length) notes.push(t("装驱动时设备会重新启动，网络或声音可能断开几秒；装完会确认设备真的换上了新驱动。"));
   if (list.some((x) => x.older)) notes.push(t("注意：勾选的 Windows 更新驱动里有比现在用的更旧的版本，装了会降级。"));
   if (list.some(isFirmware)) notes.push(t("勾选的更新里有主板 BIOS（固件）：装完要重启，Windows 会在重启时刷写 BIOS，期间可能黑屏好几分钟、重启几次，千万别断电、别关机；笔记本请插上电源。"));
@@ -3910,17 +3910,17 @@ function biosHtml(): string {
   else if (S.catLoading || S.drvLoading) h += `<div class="meta" style="margin-top:10px">${esc(t("正在查微软更新目录里有没有这台电脑的 BIOS…"))}</div>`;
   // a laptop's or brand PC's BIOS may well be there: say so only when both were really looked up
   else if (pcMaker && (S.drv?.wu_error || S.drv?.wu_partial || catIncomplete()))
-    h += `<div class="note warn" style="margin-top:10px">${esc(t("Windows 更新或微软更新目录这次没查成，不知道里面有没有这台电脑的新 BIOS。可以稍后重新扫描，或到整机厂商官网看，版本和现在的 {version} 不同、日期又比 {date} 新的，才是新版。", { version: b.bios_version, date: f.date || b.bios_date }))}${noted}</div>`;
+    h += `<div class="note warn" style="margin-top:10px">${esc(t("Windows 更新或微软更新目录这次没查成，不知道里面有没有这台电脑的新 BIOS。可以稍后重新扫描，或到整机厂商官网看。在列表里找到现在的 {version}，日期比它那一行新的就是新版；列表里没有 {version}，就看日期是不是比 {date} 新。", { version: b.bios_version, date: f.date || b.bios_date }))}${noted}</div>`;
   else
     h += `<div class="note info" style="margin-top:10px">${esc(
       pcMaker
-        ? t("Windows 更新和微软更新目录里都没有这台电脑的 BIOS：新版在整机厂商官网或厂商自己的更新软件里。官网列表里版本和现在的 {version} 不同、日期又比 {date} 新的，才是新版。", { version: b.bios_version, date: f.date || b.bios_date })
+        ? t("Windows 更新和微软更新目录里都没有这台电脑的 BIOS：新版在整机厂商官网或厂商自己的更新软件里。在列表里找到现在的 {version}，日期比它那一行新的就是新版；列表里没有 {version}，就看日期是不是比 {date} 新。", { version: b.bios_version, date: f.date || b.bios_date })
         : own
-          ? t("这块主板的 BIOS 不通过 Windows 更新发布，新版只在主板官网。下面的按钮直接打开这个型号的 BIOS 列表，版本和现在的 {version} 不同、日期又比 {date} 新的，才是新版。如果打不开，就到官网搜索这个型号。", { version: b.bios_version, date: f.date || b.bios_date })
-          : t("这块主板的 BIOS 不通过 Windows 更新发布，新版只在主板官网。打开官网找到这个型号的 BIOS 列表，版本和现在的 {version} 不同、日期又比 {date} 新的，才是新版。", { version: b.bios_version, date: f.date || b.bios_date }),
+          ? t("这块主板的 BIOS 不通过 Windows 更新发布，新版只在主板官网。下面的按钮直接打开这个型号的 BIOS 列表。在列表里找到现在的 {version}，日期比它那一行新的就是新版；列表里没有 {version}，就看日期是不是比 {date} 新。如果打不开，就到官网搜索这个型号。", { version: b.bios_version, date: f.date || b.bios_date })
+          : t("这块主板的 BIOS 不通过 Windows 更新发布，新版只在主板官网。打开官网找到这个型号的 BIOS 列表。在列表里找到现在的 {version}，日期比它那一行新的就是新版；列表里没有 {version}，就看日期是不是比 {date} 新。", { version: b.bios_version, date: f.date || b.bios_date }),
     )}${noted}</div>`;
   if (st?.lookup_failed)
-    h += `<div class="note warn" style="margin-top:10px">${esc(st.note)}<br>${esc(t("不知道官网有没有更新的 BIOS。可以稍后重新扫描，或打开官网看，版本和现在的 {version} 不同、日期又比 {date} 新的，才是新版。", { version: b.bios_version, date: f.date || b.bios_date }))}</div>`;
+    h += `<div class="note warn" style="margin-top:10px">${esc(st.note)}<br>${esc(t("不知道官网有没有更新的 BIOS。可以稍后重新扫描，或打开官网看。在列表里找到现在的 {version}，日期比它那一行新的就是新版；列表里没有 {version}，就看日期是不是比 {date} 新。", { version: b.bios_version, date: f.date || b.bios_date }))}</div>`;
   if (st?.beta)
     h += `<div class="meta" style="margin-top:10px">${esc(
       st.beta_agesa

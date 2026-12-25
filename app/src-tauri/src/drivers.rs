@@ -1653,7 +1653,7 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
         }
     }
 
-    rep.send(item, "install", &tr!("正在安装显卡驱动（屏幕会黑几秒，属于正常现象，通常 3–8 分钟）…"));
+    rep.send(item, "install", &tr!("正在安装显卡驱动（通常 3–8 分钟，请勿关机）：屏幕黑几秒、远程连接断开，都属于正常现象…"));
     // NVIDIA's self-extractor unpacks into %SystemDrive%\NVIDIA\DisplayDriver\<version>, and a
     // folder made under C:\ lets every signed-in user change what is in it: a normal-rights program
     // could swap setup.exe or a DLL between unpacking and the elevated run. So that folder is made

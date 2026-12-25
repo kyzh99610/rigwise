@@ -753,7 +753,8 @@ fn pl_note(pl1: Option<f64>, pl2: Option<f64>) -> String {
 /// Attempts to open the Super I/O when it fails for a reason that may pass (30 s apart).
 const FAN_TRIES: u32 = 6;
 
-/// How long a background try to open a `Part` waits for a lock that another program has.
+/// How long a background try to open a `Part` waits for a lock that another program has before it
+/// looks whether anybody still asks for the part, and waits on.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// How long the sample that starts the first tries waits for them: with a free bus they take less, and
@@ -782,22 +783,34 @@ impl<T, E> Default for Part<T, E> {
 
 impl<T: Send + 'static, E: Send + 'static> Part<T, E> {
     /// Try to open it in the background: when it is `due`, or because the last try met a taken lock. A
-    /// try after such a one waits for the lock first, holding nothing, and so opens it once it is free.
-    fn start(&mut self, due: bool, lock: &str, open: impl FnOnce() -> Result<T, E> + Send + 'static) {
+    /// try after such a one waits for the lock first, holding nothing else, and `open` gets it: given
+    /// back and asked for again it goes to the next program in the queue. HWiNFO left the SMBus free for
+    /// a second between two holds of 21 s, and with a lock per stick the memory took three of those gaps
+    /// (56 and 66 s, 9800X3D / X670E Taichi Carrara, 2026-12-24).
+    fn start(&mut self, due: bool, lock: &str, open: impl FnOnce(Option<ring0::BusLock>) -> Result<T, E> + Send + 'static) {
         if self.trying.is_some() || !(due || self.busy.is_some()) {
             return;
         }
-        let wait = self.busy.map(|_| LOCK_WAIT.as_millis() as u32);
+        let wait = self.busy.is_some();
         let lock = lock.to_string();
         let asked = Arc::new(());
         let asking = Arc::downgrade(&asked);
         let (tx, rx) = std::sync::mpsc::channel();
         let run = move || {
-            if wait.is_some_and(|ms| ring0::BusLock::take(&lock, ms).is_none()) || asking.strong_count() == 0 {
+            let mut held = None;
+            while wait && held.is_none() {
+                let t = Instant::now();
+                held = ring0::BusLock::take(&lock, LOCK_WAIT.as_millis() as u32);
+                // nobody asks any more, or it can't be had for another reason than being taken
+                if asking.strong_count() == 0 || held.is_none() && t.elapsed() < LOCK_WAIT / 2 {
+                    return None;
+                }
+            }
+            if asking.strong_count() == 0 {
                 return None;
             }
             let scope = ring0::MissScope::begin();
-            let r = open();
+            let r = open(held);
             // a failure that met a taken lock says nothing about the hardware
             let taken = scope.missed() & ring0::lock_bit(&lock) != 0;
             if taken && r.is_err() { None } else { Some(r) }
@@ -1134,14 +1147,15 @@ impl Ring0Mon {
             self.dimms.is_none() && self.dimm_err.is_empty(),
             self.smu.is_none() && self.smu_err.is_empty(),
         );
+        // each needs its own lock only: whoever holds one never waits for another (docs/notes/ring0.md)
         if fans {
-            self.fan_part.start(due, ring0::LOCK_ISA, superio::SuperIo::open_whole);
+            self.fan_part.start(due, ring0::LOCK_ISA, |_held| superio::SuperIo::open_whole());
         }
         if dimms {
-            self.dimm_part.start(due, ring0::LOCK_SMBUS, spd::DimmTemps::new);
+            self.dimm_part.start(due, ring0::LOCK_SMBUS, spd::DimmTemps::open);
         }
         if smu {
-            self.smu_part.start(due, ring0::LOCK_PCI, smu::SmuMon::open);
+            self.smu_part.start(due, ring0::LOCK_PCI, |_held| smu::SmuMon::open());
         }
         let until = Instant::now() + if due { FIRST_WAIT } else { Duration::ZERO };
         let who = |bit: u8| move || Some(bus_holders(bit).join(", ")).filter(|n| !n.is_empty()).unwrap_or("Windows names none".into());
@@ -2810,11 +2824,19 @@ mod tests {
         });
         held_rx.recv().unwrap();
         let tries = Arc::new(AtomicU32::new(0));
+        let free = |n: &str| {
+            let n = n.to_string();
+            std::thread::spawn(move || BusLock::take(&n, 0).is_some()).join().unwrap()
+        };
         let open = || {
             let (n, tries) = (name.clone(), tries.clone());
-            move || {
+            move |held: Option<BusLock>| {
                 tries.fetch_add(1, Ordering::SeqCst);
-                BusLock::take(&n, 100).map(|_| 42).ok_or("taken")
+                let waited = held.is_some();
+                let got = BusLock::take(&n, 100).map(|_| 42).ok_or("taken");
+                // the lock it waited for isn't let go before the part is open
+                assert!(!waited || !free(&n), "another program could take the lock while the part opened");
+                got
             }
         };
         let mut part: Part<i32, &'static str> = Part::default();
@@ -2851,6 +2873,7 @@ mod tests {
         };
         assert_eq!(got, Ok(42));
         assert_eq!(tries.load(Ordering::SeqCst), 2);
+        assert!(free(&name), "the lock is given back once the part is open");
     }
 
     /// A try whose monitor is gone (page closed, driver turned off) opens nothing any more; one that
@@ -2865,7 +2888,7 @@ mod tests {
         let tries = Arc::new(AtomicU32::new(0));
         let open = || {
             let tries = tries.clone();
-            move || {
+            move |_held: Option<BusLock>| {
                 tries.fetch_add(1, Ordering::SeqCst);
                 Err::<i32, _>("no such chip")
             }

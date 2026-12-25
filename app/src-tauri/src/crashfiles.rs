@@ -26,8 +26,12 @@ use std::sync::Mutex;
 
 /// how long before the crash a file's data may have changed and still been lost
 const WINDOW_MS: i64 = 10 * 60 * 1000;
-/// at most this many files per crash
-const MAX_FILES: usize = 400;
+/// at most this many files per crash; the window says so when there were more. It was 400 until a
+/// graphics driver install was cut off on the 9950X / COLORFUL bench (2026-12-24): about 650 files of
+/// NVIDIA's were empty, the window said 400, and another program's would have gone unnamed
+const MAX_FILES: usize = 2000;
+/// at most this many of them in the log
+const MAX_LOGGED: usize = 400;
 const STATE_FILE: &str = "crash-files.json";
 /// USN_REASON_DATA_OVERWRITE | USN_REASON_DATA_EXTEND
 const DATA_CHANGE: u32 = 0x1 | 0x2;
@@ -58,6 +62,9 @@ pub struct Crash {
     pub crash_ms: i64,
     pub dismissed: bool,
     pub files: Vec<Damaged>,
+    /// the check stopped at `MAX_FILES`, so there may be more
+    #[serde(default)]
+    pub more: bool,
     /// files whose data changed then that couldn't be opened or read
     pub unreadable: u32,
 }
@@ -83,6 +90,7 @@ pub struct Report {
 pub struct Shown {
     pub boot_ms: i64,
     pub files: Vec<ShownFile>,
+    pub more: bool,
     pub unreadable: u32,
 }
 
@@ -107,6 +115,7 @@ impl From<&Crash> for Shown {
                     ShownFile { path: f.path.clone(), size: f.size, kind, program: f.program.clone() }
                 })
                 .collect(),
+            more: c.more,
             unreadable: c.unreadable,
         }
     }
@@ -164,9 +173,10 @@ pub fn check() -> Report {
             if c.crash_ms == 0 {
                 util::log(&tr!("意外关机检查：{boot} 那次开机之前的变更日志已经被新记录覆盖，查不了", boot = local(c.boot_ms)));
             } else {
-                let (time, n, u, s) = (local(c.crash_ms), c.files.len(), c.unreadable, format!("{:.1}", t.elapsed().as_secs_f64()));
+                let n = format!("{}{}", if c.more { "≥ " } else { "" }, c.files.len());
+                let (time, u, s) = (local(c.crash_ms), c.unreadable, format!("{:.1}", t.elapsed().as_secs_f64()));
                 util::log(&tr!("意外关机检查：{time} 关机，之前 10 分钟写过的文件里有 {n} 个只剩零字节，{u} 个打不开（用时 {s} 秒）", time, n, u, s));
-                for f in &c.files {
+                for f in c.files.iter().take(MAX_LOGGED) {
                     util::log(&format!("  {} ({} B, {})", f.path, f.size, f.kind));
                 }
             }
@@ -601,6 +611,7 @@ fn scan(boots: &[i64]) -> Vec<Crash> {
                             d.program = program;
                             c.files.push(d);
                             if c.files.len() >= MAX_FILES {
+                                c.more = true;
                                 break 'vols;
                             }
                         }
@@ -707,6 +718,16 @@ mod tests {
         assert!(!zero_by_design(r"C:\x\EBWebView\BrowserMetrics\BrowserMetrics-6B241247-2BE4.pma"));
     }
 
+    /// A result kept by a version that didn't know `more` still loads, and the mark reaches the window.
+    #[test]
+    fn results_kept_before_the_mark() {
+        let kept = r#"{"crashes":[{"boot_ms":1,"crash_ms":2,"dismissed":false,"files":[{"path":"C:\\x\\a.dll","size":3,"written":4,"kind":"program","program":"x"}],"unreadable":0}]}"#;
+        let mut c = serde_json::from_str::<State>(kept).unwrap().crashes.remove(0);
+        assert_eq!((c.files.len(), Shown::from(&c).more), (1, false));
+        c.more = true;
+        assert!(Shown::from(&c).more && serde_json::to_string(&c).unwrap().contains(r#""more":true"#));
+    }
+
     #[test]
     fn zero_detection() {
         let mut z = std::io::Cursor::new(vec![0u8; 3 << 20]);
@@ -780,7 +801,7 @@ mod tests {
         }
         let t = std::time::Instant::now();
         for c in scan(&boots) {
-            println!("boot {} crash {} files {} unreadable {}", local(c.boot_ms), if c.crash_ms > 0 { local(c.crash_ms) } else { "not in the journals".into() }, c.files.len(), c.unreadable);
+            println!("boot {} crash {} files {} more {} unreadable {}", local(c.boot_ms), if c.crash_ms > 0 { local(c.crash_ms) } else { "not in the journals".into() }, c.files.len(), c.more, c.unreadable);
             for f in &c.files {
                 println!("  {:7} {:>10} {} {}", f.kind, f.size, f.path, f.program);
             }

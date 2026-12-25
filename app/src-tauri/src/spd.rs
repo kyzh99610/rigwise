@@ -294,11 +294,18 @@ fn crc16(d: &[u8]) -> u16 {
     crc
 }
 
-/// Read every module's SPD (DDR4 / DDR5 / DDR3).
-pub fn read_raw(bus: &Smbus) -> Result<Vec<Raw>, String> {
+/// How long the SMBus stays with us from one stick to the next when another program keeps coming for it
+/// (`held` below); after that the others have their turn between two sticks.
+const HOLD: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Read every module's SPD (DDR4 / DDR5 / DDR3), except the sticks that `have` holds complete. `held`: the
+/// bus lock, when the caller had to wait for it (`sensors::Part`).
+fn read_raw(bus: &Smbus, have: &[Raw], held: &mut Option<BusLock>) -> Result<Vec<Raw>, String> {
     // The shared SMBus mutex is held for one short step at a time (find the sticks, then one stick
     // each), so RGB tools and the memory-temperature sampler are never blocked for seconds: byte-wise
     // reads on AMD's PIIX4 take 1–4 s per stick. EE1004 pages are put back before every release.
+    // With `held` the steps' own locks change nothing (a mutex counts for the thread that has it).
+    let since = std::time::Instant::now();
     let mut present = vec![];
     let mut ddr5 = vec![];
     let mut types = vec![];
@@ -352,12 +359,26 @@ pub fn read_raw(bus: &Smbus) -> Result<Vec<Raw>, String> {
     let busy = |addr: u8, kind: &str| Raw { addr, kind: kind.into(), note: Note::Busy, ..Default::default() };
     let mut out = vec![];
     for a in &ddr5 {
+        if let Some(r) = complete(have, *a, "DDR5") {
+            out.push(r);
+            continue;
+        }
+        if since.elapsed() > HOLD {
+            *held = None;
+        }
         match BusLock::take(ring0::LOCK_SMBUS, 3000) {
             Some(_lock) => out.push(read_ddr5(bus, *a)), // restores MR11 itself
             None => out.push(busy(*a, "DDR5")),
         }
     }
     for (a, t) in types {
+        if let Some(r) = complete(have, a, if t == 0x0B { "DDR3" } else { "DDR4" }) {
+            out.push(r);
+            continue;
+        }
+        if since.elapsed() > HOLD {
+            *held = None;
+        }
         match t {
             // DDR4, DDR4E, LPDDR4X modules use EE1004
             0x0C | 0x0E | 0x10 => {
@@ -1008,6 +1029,12 @@ fn settled(r: &Raw) -> bool {
     !matches!(r.note, Note::Busy | Note::ReadFailed)
 }
 
+/// The stick at `addr` as an earlier read got it, when that needs no other try: with one free second
+/// between two holds of the bus, reading the first stick again each time left the second one out.
+fn complete(have: &[Raw], addr: u8, kind: &str) -> Option<Raw> {
+    have.iter().find(|r| r.addr == addr && r.kind == kind && settled(r)).cloned()
+}
+
 /// A new read with what an earlier one had of the sticks it didn't get this time (HWiNFO holds the
 /// bus 21 s in every 50, so one read may get the first stick and the next one the second).
 fn keep_good(new: Vec<Raw>, old: &[Raw]) -> Vec<Raw> {
@@ -1022,20 +1049,20 @@ fn keep_good(new: Vec<Raw>, old: &[Raw]) -> Vec<Raw> {
 /// Every module's decoded SPD. The raw bytes are cached once every stick was read (SPD doesn't
 /// change while running); they are decoded again on every call so the text follows the language.
 pub fn modules(refresh: bool) -> Result<Vec<Spd>, String> {
-    raws(refresh).map(|r| {
+    raws(refresh, &mut None).map(|r| {
         let mut out: Vec<Spd> = r.iter().map(decode).collect();
         fill_pmic(&mut out);
         out
     })
 }
 
-fn raws(refresh: bool) -> Result<Vec<Raw>, String> {
+fn raws(refresh: bool, held: &mut Option<BusLock>) -> Result<Vec<Raw>, String> {
     let old = CACHE.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
     if !refresh && !old.is_empty() && old.iter().all(settled) {
         return Ok(old);
     }
     let bus = Smbus::open()?;
-    let raw = keep_good(read_raw(&bus)?, &old);
+    let raw = keep_good(read_raw(&bus, if refresh { &[] } else { &old }, held)?, &old);
     if let Ok(mut g) = CACHE.lock() {
         *g = Some(raw.clone());
     }
@@ -1051,14 +1078,16 @@ pub struct DimmTemps {
 }
 
 impl DimmTemps {
-    pub fn new() -> Result<DimmTemps, String> {
-        let raw = raws(false)?;
+    /// `held`: the SMBus lock, when the caller had to wait for it; it goes back once the bus was read.
+    pub fn open(mut held: Option<BusLock>) -> Result<DimmTemps, String> {
+        let raw = raws(false, &mut held)?;
         let mut mods: Vec<Spd> = raw.iter().map(decode).collect();
         // the caller tries again later when the bus was taken from a stick or from the PMICs: what is
         // left out here stays out for the session. A stick whose transfers failed is used as it is
         if raw.iter().any(|r| r.note == Note::Busy) || !fill_pmic(&mut mods) {
             return Err(Note::Busy.text());
         }
+        drop(held);
         // labelled like 硬件信息 (the SMBIOS slot of the stick with the same serial); the id
         // keeps the address-based guess so CSV columns and the shared memory stay the same
         let mut named = mods.clone();
@@ -1130,7 +1159,7 @@ pub fn dump() -> String {
         Err(e) => return e + "\n",
     };
     let mut r = format!("controller {} write_protect={}\n", bus.controller, bus.spd_write_protect);
-    match read_raw(&bus) {
+    match read_raw(&bus, &[], &mut None) {
         Ok(raw) => {
             for x in &raw {
                 r.push_str(&format!("-- 0x{:02X} {} type=0x{:02X} {} bytes note={:?}\n", x.addr, x.kind, x.ty, x.bytes.len(), x.note));
@@ -1150,7 +1179,7 @@ pub fn dump() -> String {
         }
         Err(e) => r.push_str(&format!("{e}\n")),
     }
-    if let Ok(t) = DimmTemps::new() {
+    if let Ok(t) = DimmTemps::open(None) {
         r.push_str(&format!("dimm temps: {:?}\n", t.read()));
     }
     r
@@ -1198,7 +1227,7 @@ mod tests {
         for m in modules(true).unwrap() {
             println!("{} {} {:?}", m.slot, m.part, m.pmic);
         }
-        let d = DimmTemps::new().unwrap();
+        let d = DimmTemps::open(None).unwrap();
         for _ in 0..5 {
             let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
             println!("{t} {:?}", d.read_pmic());
@@ -1275,6 +1304,10 @@ mod tests {
         assert_eq!(third[1].bytes.len(), 640);
         // write protection is how the board is: no use in reading again
         assert!(settled(&raw(0x51, Note::WriteProtected, 128)));
+        // the next read leaves the complete stick alone and has its time for the other one
+        assert_eq!(complete(&first, 0x51, "DDR5").map(|r| r.bytes.len()), Some(1024));
+        assert!(complete(&first, 0x53, "DDR5").is_none() && complete(&second, 0x53, "DDR5").is_none());
+        assert!(complete(&first, 0x51, "DDR4").is_none() && complete(&first, 0x52, "DDR5").is_none());
     }
 
     #[test]
