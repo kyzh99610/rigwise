@@ -585,7 +585,7 @@ pub fn amd_channel(g: impl Fn(u64) -> u32, ddr5: bool, tck_ns: Option<f64>) -> T
     };
     let (rfc, rfc2, rfc4, rfcsb) = if ddr5 {
         let reg = per_cs(0x260, &|x| x, &|x| x == 0 || x == 0x00C0_0138);
-        let f = |lo, hi| reg.map(|v| bits(v, lo, hi)).filter(|v| *v > 0 && *v < 0xFFFF);
+        let f = |lo, hi| reg.filter(|v| *v != 0xFFFF_FFFF).and_then(|v| nz(bits(v, lo, hi)));
         let sb = per_cs(0x2C0, &|x| x & 0x7FF, &|x| x == 0).and_then(|v| nz(v as u32));
         (f(0, 15), f(16, 31), None, sb)
     } else {
@@ -600,7 +600,9 @@ pub fn amd_channel(g: impl Fn(u64) -> u32, ddr5: bool, tck_ns: Option<f64>) -> T
     // when it isn't 0 (Phoenix 0x060F0D17: tCKE 6, tCPDED 15, tXP 23, 2026-12-18)
     let pd = r(0x254);
     // tREFI is 0x230 [15:0] on both (DDR5 per ZenStates-Core: 10126 at 5200 on the 9700X = 3.9 µs, JEDEC's)
-    let refi = Some(bits(r(0x230), 0, 15)).filter(|v| *v > 0 && *v < 0xFFFF);
+    // 65535, the field's end, is a setting people choose; an unread register has every bit set
+    // (X670E-I / 7800X3D, 2026-12-25: 0x0030FFFF in both UMCs)
+    let refi = Some(r(0x230)).filter(|v| *v != 0xFFFF_FFFF).and_then(|v| nz(bits(v, 0, 15)));
     // turnarounds: DDR5 widens read→read SCL, write→write SD and read→write (ZenStates-Core's
     // DDR4 / DDR5 dictionaries); the 9700X's values are HWiNFO's (tRDRD 6 / 1 / 12 / 12, tWRWR
     // 19 / 1 / 10 / 10, tRDWR 19, tWRRD 8), and so are the 8700G's (Phoenix, dual-rank DDR5-6000:
@@ -924,6 +926,47 @@ mod tests {
         assert_eq!(t.rfc, Some(884));
         assert_eq!(t.rfc_ns, Some(294.7));
         assert_eq!(t.rfc2, Some(480)); // EXPO's tRFC2 160 ns
+    }
+
+    /// UMC 1 on a Ryzen 7 7800X3D (ROG STRIX X670E-I, 2 × 32 GB F5-6000J3040G32G, EXPO), ring0-diag
+    /// 2026-12-25: its BIOS runs tREFI at the field's end, 65535, which was dropped as unread.
+    #[test]
+    fn amd_longest_refresh_interval() {
+        let umc = |refi: u32| {
+            move |o: u64| match o {
+                0x008 => 0x00000001,
+                0x00C => 0x04000001,
+                0x200 => 0x80050BB8,
+                0x204 => 0x2828601E,
+                0x208 => 0x00280092,
+                0x20C => 0x17000F08,
+                0x210 => 0x00000020,
+                0x214 => 0x001E081C,
+                0x218 => 0x0000005A,
+                0x21C => 0x00000002,
+                0x220 => 0x08010909,
+                0x224 => 0x17010909,
+                0x228 => 0x00001408,
+                0x230 => refi,
+                0x254 => 0x000F0D17,
+                0x260 | 0x264 => 0x00C00138,
+                0x268 | 0x26C => 0x01E00374,
+                0x2C8 | 0x2CC => 0x005A0186,
+                0xD6C => 0x0B0008F8,
+                _ => 0,
+            }
+        };
+        let (speed, gdm, cr) = amd_speed(umc(0)(0x200), true);
+        assert_eq!((speed, gdm.as_str(), cr.as_str()), (Some(6000.0), "GDM 开", "1T"));
+        let read = |refi| amd_channel(umc(refi), true, speed.map(|s| 2000.0 / s));
+        let t = read(0x0030_FFFF);
+        assert_eq!((t.short().as_str(), t.rc, t.refi), ("30-40-40-96", 146, Some(65535)));
+        assert_eq!((t.rfc, t.rfc2, t.rfcsb), (Some(884), Some(480), Some(390)));
+        assert_eq!(t.amd_turn, Some(AmdTurn { rdrd: [8, 1, 9, 9], wrwr: [23, 1, 9, 9], rdwr: 20, wrrd: 8 }));
+        // a register that gave nothing is still no value, the refresh cycle times' included
+        assert_eq!((read(0xFFFF_FFFF).refi, read(0).refi), (None, None));
+        let blank = amd_channel(|o| if (0x260..0x270).contains(&o) { 0xFFFF_FFFF } else { umc(0)(o) }, true, None);
+        assert_eq!((blank.rfc, blank.rfc2), (None, None));
     }
 
     #[test]
