@@ -139,7 +139,7 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
   Raptor Lake with microcode ≥ 0x12B that still crashes gets "处理器可能之前就已受损" with Intel's extended warranty: +2 years, up to 5 from purchase, boxed → Intel, tray → the shop, prebuilt → the PC maker).
 - `tips::INTEL_UCODE` holds the newest microcode Intel has published per CPU signature (family, model, stepping), taken from Intel's own repository github.com/intel/Intel-Linux-Processor-Microcode-Data-Files (`releasenote.md`;
   read 2026-12-17: 06-b7-01, the 13th/14th-gen desktop and HX die, 0x12F 2025-05 → 0x132 → 0x133 → 0x137 2026-08, with security fixes), and tip `48fb4f25` (info) says so when the running microcode is older: it only comes with a BIOS update, whose notes usually say just "improved security" (on Raptor Lake desktop below 0x12F the Vmin warning covers it instead).
-- The 13900KS runs 0x12F from ASUS BIOS 4505 while ASUS had 4601 (2026-09) and 4701 (2026-11) out.
+- The 13900KS ran 0x12F from ASUS BIOS 4505 until 2026-12-25, while ASUS had 4601 (2026-09) and 4701 (2026-11) out; 4701 brought 0x133.
 - Refresh the table from that file before each release.
 - On Intel PCs the board section also shows the ME / CSME firmware (`hw::me_firmware`: Intel's ME WMI provider, `root\Intel_ME` `ME_System.FWVersion`, no admin, ~60 ms;
   empty without the provider), because board makers name the ME version in their BIOS notes (ASUS 4601/4701: 16.1.40.2765;

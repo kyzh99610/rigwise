@@ -96,6 +96,8 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 - So RigWise's sensor readings can't be behind all of them.
 - After them, on 12-25, the owner set Power Supply Idle Control to Typical Current Idle in the BIOS, the only change, with the memory still at 5600.
   Windows doesn't show that setting, so this is the owner's word; it fits freezes at idle and right after a load, but whether it ends them isn't known yet.
+  At 11:10 that day there had been none since, with only some 40 minutes awake; it slept from 02:54 to 10:47 and woke normally.
+- 0.8.33 → 0.8.35 through RigWise's own 重启并更新 (2026-12-25, 10:49): started elevated, all four PawnIO modules loaded, no error in the log.
 - The reset of 12-25 left the repository's `config`, `index` and one branch's ref full of zeros; they came back from GitHub, and `git fsck` is clean.
 
 ## AMD's own packages through RigWise (2026-12-25, installed 0.8.33, elevated)
