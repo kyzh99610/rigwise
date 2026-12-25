@@ -62,6 +62,9 @@ pub struct GpuStatus {
     /// the maker's newest version couldn't be read this time (NVIDIA's service, AMD's page, Intel's
     /// catalog): "no newer driver" is then not known
     pub lookup_failed: bool,
+    /// the Intel or AMD offer RigWise can install for this card (`Offer.instance` / `Offer.id`), for the
+    /// button on the card itself; "" = none
+    pub install: String,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -157,6 +160,10 @@ pub struct DriverScan {
     /// part): the window looks again by itself in a few minutes. The 8700G's makers' sites and
     /// Windows Update stayed unread until somebody pressed the button (2026-12-23).
     pub again: bool,
+    /// what the makers' cards offer, by device: the Update Catalog's answer comes later and is held
+    /// against it (`mark_catalog`)
+    #[serde(skip)]
+    pub(crate) maker_new: Vec<MakerNew>,
 }
 
 // ------------------------------------------------------------------ device categories
@@ -212,7 +219,8 @@ impl DriverUpdate {
 
 /// The maker's own newer driver for one device, offered on the driver page beside Windows Update's:
 /// a graphics card's (NVIDIA, Adrenalin, Intel) or a device in Intel's catalog.
-struct MakerNew {
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MakerNew {
     /// PnP instance id, upper case
     instance: String,
     version: String,
@@ -256,6 +264,25 @@ fn maker_instead<'a>(o: &wu::DriverUpdate, known: &[system::KnownDevice], maker:
         first.get_or_insert(m);
     }
     first
+}
+
+/// The same for the Update Catalog's packages: one whose every device gets a driver from its maker's
+/// card on this page, released on or after the package, stays listed but starts unticked and isn't
+/// counted. For an Arc B580 the page offered Intel's 32.0.101.9261 of 2026-12-11 and, ticked below it,
+/// the catalog's 32.0.101.8509 of February, and the owner took RigWise's offer for an old one (9950X /
+/// COLORFUL X870E, 2026-12-25). The display audio beside it is a device of its own, which Intel's
+/// catalog doesn't name (646 IDs, all of them graphics), so its package stays as it is. A driver that is
+/// on the PC already ("store") is never ticked and downloads nothing: left alone.
+pub(crate) fn mark_catalog(scan: &mut crate::catdrv::CatalogScan, maker: &[MakerNew]) {
+    for x in scan.drivers.iter_mut().filter(|x| x.kind != "store" && !x.devices.is_empty()) {
+        let Some(package) = ymd(&x.date) else { continue };
+        let newer = |d: &crate::catdrv::CatDevice| maker.iter().find(|m| m.instance.eq_ignore_ascii_case(&d.instance) && ymd(&m.date).is_some_and(|r| r >= package));
+        let all: Option<Vec<&MakerNew>> = x.devices.iter().map(newer).collect();
+        if let Some(m) = all.and_then(|v| v.first().copied()) {
+            log(&format!("  the catalog's {} {} ({}) for {}: the maker's {} ({}) is offered for it too", x.model, x.version, x.date, x.devices[0].name, m.version, m.date));
+            (x.instead, x.instead_date) = (m.version.clone(), m.date.clone());
+        }
+    }
 }
 
 fn ymd(s: &str) -> Option<chrono::NaiveDate> {
@@ -1081,6 +1108,7 @@ fn nvidia_status(g: &Gpu, os_build: &str, studio: bool) -> GpuStatus {
         driver_name: String::new(),
         note: String::new(),
         lookup_failed: true, // until NVIDIA's answer is read
+        install: String::new(),
     };
     let q = serde_json::json!({
         "dIDa": [format!("{}_10DE", g.device_id)],
@@ -1271,9 +1299,10 @@ fn amd_gpu_status(g: &Gpu, gfx: Option<&crate::amddrv::GfxCheck>) -> GpuStatus {
     st.release_date = x.date.clone();
     st.details_url = x.page.clone();
     st.update_available = x.newer;
+    st.install = offer.filter(|o| x.newer && o.can_install).map(|o| o.id.clone()).unwrap_or_default();
     st.note = if x.newer {
         match offer {
-            Some(o) if o.can_install => tr!("AMD 官网有新版：在下面“AMD Software（Adrenalin）”卡片里点“安装”，机灵从 AMD 官网下载、核对后打开 AMD 的安装程序"),
+            Some(o) if o.can_install => tr!("AMD 官网有新版：点“安装”，机灵从 AMD 官网下载、核对后打开 AMD 的安装程序"),
             _ => match gfx.map(|c| c.note.as_str()).filter(|n| !n.is_empty()) {
                 Some(n) => n.to_string(),
                 None => tr!("AMD 官网有新版：用 AMD Software 安装，或者点“官方页面”从 AMD 下载"),
@@ -1332,14 +1361,15 @@ fn other_gpu_status(g: &Gpu, intel: Option<&intelcat::Check>) -> GpuStatus {
         "intel" => (tr!("Intel 显卡/核显：Windows 更新会提供微软认证的驱动；最新版用 Intel 驱动与支持助理获取"), "https://www.intel.cn/content/www/cn/zh/support/detect.html".to_string()),
         _ => (tr!("这块显示设备的驱动由 Windows 更新负责"), String::new()),
     };
-    let (mut latest, mut date, mut update_available) = (String::new(), g.driver_date.clone(), false);
+    let (mut latest, mut date, mut update_available, mut install) = (String::new(), g.driver_date.clone(), false, String::new());
     if let Some(c) = intel.filter(|c| g.vendor == "intel" && c.error.is_empty()) {
         let pnp = g.pnp.to_uppercase();
         match c.offers.iter().find(|o| !pnp.is_empty() && o.instance == pnp) {
             Some(o) => {
                 (latest, date, update_available, page) = (o.version.clone(), o.date.clone(), true, o.url.clone());
                 note = if o.can_install {
-                    tr!("Intel 官方驱动目录里有新版：在下面“Intel 驱动与支持助理”卡片里点“安装”，机灵从 Intel 官网下载、核对后打开 Intel 的安装程序")
+                    install = o.instance.clone();
+                    tr!("Intel 官方驱动目录里有新版：点“安装”，机灵从 Intel 官网下载、核对后打开 Intel 的安装程序")
                 } else {
                     tr!("Intel 官方驱动目录里有新版：用 Intel 驱动与支持助理安装，或者点“官方页面”从 Intel 下载安装")
                 };
@@ -1359,6 +1389,7 @@ fn other_gpu_status(g: &Gpu, intel: Option<&intelcat::Check>) -> GpuStatus {
         driver_name: String::new(),
         note,
         lookup_failed: g.vendor == "intel" && intel.is_some_and(|c| !c.error.is_empty()),
+        install,
     }
 }
 
@@ -1516,6 +1547,7 @@ pub fn scan(s: &Settings) -> DriverScan {
         }
     }
     out.groups.retain(|g| !g.devices.is_empty() || g.updates > 0);
+    out.maker_new = maker_new;
     out.again = out.wu_partial || wu::is_offline(&out.wu_error) || (!out.incomplete.is_empty() && network_errors() != net);
     let (drivers, updates, gpus, groups) = (out.wu_drivers.len(), out.system_updates.len(), out.gpus.len(), out.groups.len());
     log(&tr!("驱动扫描：Windows 更新驱动 {drivers} 个，系统更新 {updates} 个，显卡 {gpus} 块，设备分组 {groups} 个", drivers, updates, gpus, groups));
@@ -1547,6 +1579,7 @@ pub fn keep_found(new: &mut DriverScan, old: &DriverScan) {
     if lost > gained || (lost > 0 && lost == gained && offers(old) > offers(new)) {
         log(&format!("  the makers' part is kept from the scan before: this time {} not read", new.incomplete.join(", ")));
         new.gpus = old.gpus.clone();
+        new.maker_new = old.maker_new.clone();
         new.vendor_links = old.vendor_links.clone();
         new.intel_offers = old.intel_offers.clone();
         new.amd_offers = old.amd_offers.clone();
@@ -2152,6 +2185,37 @@ mod tests {
         let mut other = wu_offer(r"acpi\amdi0030", "OtherHardware", "2026-09-18");
         other.title = "Advanced Micro Devices, Inc. System Driver Update".into();
         assert_eq!(wu_group(&other, &[]), "other");
+    }
+
+    /// The Arc B580's page on the COLORFUL X870E (2026-12-25).
+    #[test]
+    fn maker_driver_instead_of_the_catalogs() {
+        use crate::catdrv::{CatDevice, CatalogDriver, CatalogScan};
+        let (card, audio) = (r"PCI\VEN_8086&DEV_E20B&SUBSYS_60201849&REV_00\1", r"HDAUDIO\FUNC_01&VEN_8086&DEV_281D\2");
+        let intel = [MakerNew { instance: card.into(), version: "32.0.101.9261".into(), date: "2026-12-11".into() }];
+        let offer = |date: &str, kind: &'static str, on: &[&str]| CatalogDriver {
+            guid: "g".into(), title: String::new(), provider: "Intel".into(), model: "m".into(), version: "32.0.101.8509".into(), date: date.into(), size: 1, size_text: String::new(),
+            category: String::new(), kind, devices: on.iter().map(|i| CatDevice { instance: i.to_string(), name: "d".into(), current: String::new() }).collect(),
+            hwid: String::new(), instead: String::new(), instead_date: String::new(),
+        };
+        let marked = |o: CatalogDriver, maker: &[MakerNew]| {
+            let mut s = CatalogScan { drivers: vec![o], ..Default::default() };
+            mark_catalog(&mut s, maker);
+            (s.drivers[0].instead.clone(), s.drivers[0].instead_date.clone())
+        };
+        let yes = ("32.0.101.9261".to_string(), "2026-12-11".to_string());
+        assert_eq!(marked(offer("2026-02-05", "newer", &[card]), &intel), yes);
+        // a card without a driver, and an instance written in another case
+        assert_eq!(marked(offer("2026-12-11", "missing", &[&card.to_lowercase()]), &intel), yes);
+        let no = (String::new(), String::new());
+        // the audio device, which the maker's offer doesn't name; a package for both; a newer package
+        assert_eq!(marked(offer("2026-02-05", "newer", &[audio]), &intel), no);
+        assert_eq!(marked(offer("2026-02-05", "newer", &[card, audio]), &intel), no);
+        assert_eq!(marked(offer("2026-12-20", "newer", &[card]), &intel), no);
+        // no date, a driver already on the PC, no offer from the maker
+        assert_eq!(marked(offer("", "newer", &[card]), &intel), no);
+        assert_eq!(marked(offer("2026-02-05", "store", &[card]), &intel), no);
+        assert_eq!(marked(offer("2026-02-05", "newer", &[card]), &[]), no);
     }
 
     #[test]

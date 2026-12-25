@@ -818,7 +818,13 @@ fn wait_exit(child: &std::process::Child, at_most: Duration) {
     }
 }
 
-pub fn run_cmd(mut cmd: Command, timeout: Duration) -> Result<CmdOut, String> {
+pub fn run_cmd(cmd: Command, timeout: Duration) -> Result<CmdOut, String> {
+    run_cmd_watched(cmd, timeout, &mut |_| false)
+}
+
+/// `run_cmd`, asking `stop` at least every 150 ms, with the time the program has run: true ends it as the
+/// time limit does.
+pub fn run_cmd_watched(mut cmd: Command, timeout: Duration, stop: &mut dyn FnMut(Duration) -> bool) -> Result<CmdOut, String> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -835,7 +841,8 @@ pub fn run_cmd(mut cmd: Command, timeout: Duration) -> Result<CmdOut, String> {
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
             Ok(None) => {
-                if start.elapsed() > timeout {
+                let ran = start.elapsed();
+                if ran > timeout || stop(ran) {
                     let _ = child.kill();
                     timed_out = true;
                     break child.wait().ok();
@@ -871,6 +878,12 @@ pub fn events(log_name: &str, query: &str, max: u32) -> Result<String, String> {
 /// Run a PowerShell script. Output is forced to UTF-8. Extra values are passed as
 /// environment variables (KU_ARG0, KU_ARG1, ...) so paths never need quoting.
 pub fn powershell(script: &str, args: &[&str], timeout: Duration) -> Result<CmdOut, String> {
+    powershell_watched(script, args, timeout, &mut |_| false)
+}
+
+/// `powershell` with `run_cmd_watched`'s way to end it early. A script that is ended doesn't get to its
+/// `finally`: what must be put back is put back by the caller.
+pub fn powershell_watched(script: &str, args: &[&str], timeout: Duration, stop: &mut dyn FnMut(Duration) -> bool) -> Result<CmdOut, String> {
     // Windows PowerShell puts the user's own Documents\WindowsPowerShell\Modules first in its module
     // path at start, whatever PSModulePath says, and loads a cmdlet's module from the first folder
     // that has one: a module planted there by a program with normal rights ran in the elevated app
@@ -892,7 +905,7 @@ pub fn powershell(script: &str, args: &[&str], timeout: Duration) -> Result<CmdO
     for (i, a) in args.iter().enumerate() {
         cmd.env(format!("KU_ARG{i}"), a);
     }
-    run_cmd(cmd, timeout)
+    run_cmd_watched(cmd, timeout, stop)
 }
 
 pub fn is_admin() -> bool {
@@ -1884,6 +1897,15 @@ mod stream_tests {
         let o = run("ping.exe", &["-n", "30", "127.0.0.1"], Duration::from_millis(700)).unwrap();
         assert!(o.timed_out && !o.ok());
         assert!(t.elapsed() < Duration::from_secs(6), "took {:?}", t.elapsed());
+        // nor does it outlive the user's "stop"
+        let (t, mut asked) = (Instant::now(), 0);
+        let mut cmd = Command::new("ping.exe");
+        cmd.args(["-n", "30", "127.0.0.1"]);
+        let o = run_cmd_watched(cmd, Duration::from_secs(60), &mut |ran| {
+            asked += 1;
+            ran > Duration::from_millis(500)
+        });
+        assert!(o.is_ok_and(|o| o.timed_out && !o.ok()) && asked >= 3 && t.elapsed() < Duration::from_secs(6), "asked {asked} times in {:?}", t.elapsed());
         // and the end of a program isn't slept through: ten of them take well under 10 x 150 ms
         // (the fastest of three rounds, for a busy PC)
         let round = || {

@@ -81,6 +81,11 @@ pub struct CatalogDriver {
     pub devices: Vec<CatDevice>,
     /// the hardware ID (lower case) the package lists for these devices
     pub hwid: String,
+    /// the version the makers' cards offer for all of these devices, released on or after this
+    /// package ("" = none), and its date: listed, but neither ticked nor counted
+    /// (`drivers::mark_catalog`)
+    pub instead: String,
+    pub instead_date: String,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -1210,6 +1215,8 @@ fn scan_all(wu: &[WuOffer], rep: &Reporter) -> CatalogScan {
             kind: p.kind,
             devices: vec![dev],
             hwid: p.hwid.clone(),
+            instead: String::new(),
+            instead_date: String::new(),
         });
     }
     add_store_switches(&devs, &mut out, &in_wu, &mut store_of);
@@ -1589,6 +1596,8 @@ fn add_store_switches(devs: &[Dev], out: &mut CatalogScan, in_wu: &dyn Fn(&str, 
             kind: "store",
             devices: vec![dev],
             hwid: d.ids.get(b.pos).cloned().unwrap_or_default(),
+            instead: String::new(),
+            instead_date: String::new(),
         });
     }
 }
@@ -2781,7 +2790,7 @@ AMD = "Advanced Micro Devices, Inc"
     /// What the scan does with small packages it looked into, and with one that didn't arrive.
     #[test]
     fn packages_that_did_not_arrive_are_not_offered() {
-        let drv = |guid: &str| CatalogDriver { guid: guid.into(), title: String::new(), provider: "AMD".into(), model: guid.into(), version: "2.0.0.29".into(), date: String::new(), size: 1, size_text: String::new(), category: String::new(), kind: "newer", devices: vec![], hwid: String::new() };
+        let drv = |guid: &str| CatalogDriver { guid: guid.into(), title: String::new(), provider: "AMD".into(), model: guid.into(), version: "2.0.0.29".into(), date: String::new(), size: 1, size_text: String::new(), category: String::new(), kind: "newer", devices: vec![], hwid: String::new(), instead: String::new(), instead_date: String::new() };
         let mut out = CatalogScan { drivers: ["real", "names", "lost", "big"].map(drv).into(), failed: 1, ..Default::default() };
         let seen = HashMap::from([("real".to_string(), Peek::Driver), ("names".into(), Peek::NamesOnly), ("lost".into(), Peek::Lost("dns".into()))]);
         settle_peeks(&mut out, &seen);

@@ -48,7 +48,7 @@ type Blocker = { pid: number; created: number; exe: string; service: string; lab
 type StartupSwitched = { id: string; name: string; again: boolean };
 type DriverUpdate = { id: string; title: string; maker: string; class: string; category: string; date: string; size: number; size_text: string; older: boolean; current: string; absent: string; instead: string; instead_date: string };
 type WinUpdate = { id: string; title: string; kb: string; size: number; size_text: string; severity: string; category: string; optional: boolean; big: boolean; definitions: boolean; reboot: number };
-type GpuStatus = { name: string; vendor: string; installed: string; latest: string; update_available: boolean; download_url: string; details_url: string; release_date: string; driver_name: string; note: string; lookup_failed?: boolean };
+type GpuStatus = { name: string; vendor: string; installed: string; latest: string; update_available: boolean; download_url: string; details_url: string; release_date: string; driver_name: string; note: string; lookup_failed?: boolean; install?: string };
 type Device = { name: string; provider: string; version: string; date: string; years: number; inbox: boolean; vendor: string; ids: string };
 type DeviceGroup = { key: string; name: string; hint: string; devices: Device[]; updates: number };
 type VendorLink = { label: string; reason: string; url: string; tool: string; installed: boolean; version: string; can_open: boolean; can_install: boolean; search: string; found: { text: string; package: string; url: string; id: string; can_install: boolean }[]; checked: string };
@@ -66,7 +66,7 @@ type GuideApp = { name: string; winget: string[]; version: string; can_install: 
 type CatDevice = { instance: string; name: string; current: string };
 type CatalogDriver = {
   guid: string; title: string; provider: string; model: string; version: string; date: string; size: number; size_text: string;
-  category: string; kind: "missing" | "generic" | "newer" | "store"; devices: CatDevice[]; hwid: string;
+  category: string; kind: "missing" | "generic" | "newer" | "store"; devices: CatDevice[]; hwid: string; instead: string; instead_date: string;
 };
 /** A device whose chip maker has a newer driver in the catalog, but only for other makers' hardware IDs. */
 type CatLag = { instance: string; name: string; current: string; provider: string; version: string; date: string };
@@ -225,7 +225,7 @@ type StartupItem = {
 /** `unread`: what Windows couldn't be asked for (startup.rs `Scan`) */
 type StartupScan = { items: StartupItem[]; unread: string[] };
 type StartupOutcome = { confirm: string | null; restore_point: string; results: { id: string; name: string; ok: boolean; message: string }[] };
-type Job = { task: string; label: string; ids: string[]; names: Record<string, string>; start: number; message: string; pct: number | null; item: string; stage: string };
+type Job = { task: string; label: string; ids: string[]; names: Record<string, string>; start: number; message: string; pct: number | null; item: string; stage: string; stopping?: boolean };
 
 // ------------------------------------------------------------------ state
 const S = {
@@ -547,6 +547,12 @@ function resultSummary(res: ItemResult[]) {
   return countsThen(s, unsure, restart, stopped);
 }
 
+/** Under which id the install of an Intel or AMD offer reports; "" = RigWise can't install it. */
+function vendorItem(id: string) {
+  const intel = S.drv?.intel_offers?.find((x) => x.instance === id && x.can_install);
+  return intel ? `intel:${intel.package_id}` : (S.drv?.amd_offers?.find((x) => x.id === id && x.can_install)?.id ?? "");
+}
+
 /** A card under 获取厂商最新版: a vendor's own driver tool (open / install) or an official page. */
 function vendorLinkHtml(v: VendorLink) {
   const busy = !!S.busy;
@@ -563,9 +569,7 @@ function vendorLinkHtml(v: VendorLink) {
       ${v.found
         .map((f) => {
           // RigWise downloads, checks and starts the maker's installer (intelcat.rs, amddrv.rs)
-          const intel = f.can_install ? S.drv?.intel_offers?.find((x) => x.instance === f.id) : undefined;
-          const amd = f.can_install ? S.drv?.amd_offers?.find((x) => x.id === f.id) : undefined;
-          const item = intel ? `intel:${intel.package_id}` : amd ? amd.id : "";
+          const item = f.can_install ? vendorItem(f.id) : "";
           const st = item ? statusHtml(S.drvStatus[item], true) : "";
           const inst = item ? `<button class="btn sm primary" data-act="install-vendor" data-id="${esc(f.id)}" ${busy ? "disabled" : ""}>${esc(t("安装"))}</button> ` : "";
           return `<div class="found-row"><div class="grow"><b class="ver-new">${esc(f.text)}</b><div class="meta">${esc(f.package)}</div>${st}</div>
@@ -861,11 +865,16 @@ function jobHtml() {
   const overall = jobOverall(j);
   return `<div class="job"><div class="job-head"><i class="spin"></i><b>${esc(t("正在{what}", { what: j.label }))}</b>
       ${which ? `<span class="muted">${esc(which)}</span>` : ""}<span class="grow"></span>
-      <span class="muted" id="job-elapsed">${esc(t("已用 {time}", { time: fmtElapsed(Date.now() - j.start) }))}</span>${j.task === "safety" ? safetyStopButton() : ""}</div>
+      <span class="muted" id="job-elapsed">${esc(t("已用 {time}", { time: fmtElapsed(Date.now() - j.start) }))}</span>${j.task === "safety" ? safetyStopButton() : j.stage === "restore" ? restoreStopButton(j) : ""}</div>
     ${barHtml(overall, true)}
     <div class="meta">${esc(j.message)}</div>
     <div class="muted small">${esc(t("这段时间电脑不会自动睡眠，可以去做别的事；完成后任务栏图标会闪一下提醒你。"))}</div></div>`;
 }
+
+/** A restore point can take minutes, or hang when Windows installs something at the same time: with no way
+ *  out the window looked dead for 7 minutes (COLORFUL X870E, 2026-12-25). Stopped, the user is asked
+ *  whether to go on without one. */
+const restoreStopButton = (j: Job) => ` <button class="btn sm" data-act="restore-stop" ${j.stopping ? "disabled" : ""}>${esc(j.stopping ? t("正在停止…") : t("不等了"))}</button>`;
 
 function syncTaskbar() {
   if (!S.job) return;
@@ -1237,7 +1246,7 @@ async function scanCatalog(auto = false) {
     return;
   }
   // switching to a driver already on the PC is never ticked by default: the older one may have been rolled back on purpose
-  S.catSel = keepTicks("catalog", S.cat?.drivers, S.catSel, cat.drivers, !cat.failed && !cat.error, (x) => x.guid, (x) => x.kind !== "store", catKeys);
+  S.catSel = keepTicks("catalog", S.cat?.drivers, S.catSel, cat.drivers, !cat.failed && !cat.error, (x) => x.guid, (x) => x.kind !== "store" && !x.instead, catKeys);
   S.cat = cat;
   if (cat.throttled || cat.offline) retryLater(S.catRetry, () => void scanCatalog(true));
   render();
@@ -2661,7 +2670,7 @@ const isFirmware = (x: { class: string }) => x.class.toLowerCase() === "firmware
 /** A Windows Update driver worth installing: not older than the running one, for a device in the PC,
  *  and not one the maker's own newer package on this page replaces (drivers.rs `DriverUpdate::counts`). */
 const wuCounts = (x: DriverUpdate) => !x.older && !x.absent && !x.instead;
-const drvCount = () => (S.drv ? S.drv.wu_drivers.filter((x) => wuCounts(x) && !isFirmware(x)).length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.length ?? 0) + vendorCount() : 0);
+const drvCount = () => (S.drv ? S.drv.wu_drivers.filter((x) => wuCounts(x) && !isFirmware(x)).length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.filter((x) => !x.instead).length ?? 0) + vendorCount() : 0);
 /** a newer BIOS: from the maker's site (bios.rs) or offered by Windows Update */
 const biosNew = () => !!S.drv && (!!S.drv.bios?.update_available || S.drv.wu_drivers.some((x) => isFirmware(x) && !x.older));
 const wuCount = () => S.drv?.system_updates.length ?? 0;
@@ -3790,7 +3799,7 @@ function guidesHtml(list: DeviceGuide[]): string {
           g.compare,
           g.search ? t("在官网的搜索框里输入 {model}，找到你的型号再下载", { model: g.search }) : "",
         ].filter(Boolean);
-        const hits = (S.cat?.drivers ?? []).filter((x) => x.devices.some((d) => g.dev_ids.includes(d.instance)));
+        const hits = (S.cat?.drivers ?? []).filter((x) => !x.instead && x.devices.some((d) => g.dev_ids.includes(d.instance)));
         const cat = hits
           .map((x) => {
             const v = { model: x.model, version: x.version, date: x.date };
@@ -3865,7 +3874,9 @@ function catalogHtml(busy: boolean): string {
       .map((x) => {
         const [cls, label] = kind[x.kind];
         return `<tr><td class="chk"><input type="checkbox" data-sel="catalog" data-id="${esc(x.guid)}" ${S.catSel.has(x.guid) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
-        <td><div class="name">${esc(x.model)}</div><div class="meta">${esc(x.provider)} · ${esc(x.version)} · ${esc(x.category)}</div><span class="tag ${cls}" style="margin-left:0">${esc(label)}</span></td>
+        <td><div class="name">${esc(x.model)}</div><div class="meta">${esc(x.provider)} · ${esc(x.version)} · ${esc(x.category)}</div>${x.instead
+          ? `<span class="tag" style="margin-left:0">${esc(t("上面有官方新版"))}</span><div class="meta">${esc(t("上面显卡（或厂商）卡片里有厂商官网的 {version}（{date}），不比这一版旧。装官网那一版就够了，所以这一版没有勾选。", { version: x.instead, date: x.instead_date }))}</div>`
+          : `<span class="tag ${cls}" style="margin-left:0">${esc(label)}</span>`}</td>
         <td>${twins(x.devices.map((v) => `<div>${esc(v.name)}</div><div class="meta">${esc(t("现在：{driver}", { driver: v.current }))}</div>`), (h, n) => h.replace("</div>", ` ×${n}</div>`)).join("")}</td>
         <td style="white-space:nowrap">${esc(x.date)}</td><td style="white-space:nowrap">${esc(x.size_text)}</td><td>${statusHtml(S.drvStatus[x.guid], true)}</td></tr>`;
       })
@@ -4137,11 +4148,15 @@ function pageDrivers() {
     // (0.8.18 review: each card had a box of its own, all tied to one choice)
     const isNvUpd = g === nv;
     const nvOther = !isNvUpd && g.vendor === "nvidia" && g.update_available && !!nv;
+    // Intel's and AMD's newest has its button here too: with only the older drivers below ticked, the
+    // main button installed three of them and not the newest (Arc B580, 2026-12-25)
+    const own = g.install ? vendorItem(g.install) : "";
     h += `<div class="panel gpu" style="margin-bottom:10px">
       ${isNvUpd ? `<input type="checkbox" data-sel="nvidia" ${S.nvidiaSel ? "checked" : ""} ${busy ? "disabled" : ""}>` : ""}
       <div class="grow"><div class="big">${esc(g.name)}</div>
         <div class="meta">${esc(t("当前驱动 {version}", { version: g.installed || t("未知") }))}${g.latest ? ` · ${t("官方最新 {version}", { version: `<b class="${g.update_available ? "ver-new" : ""}">${esc(g.latest)}</b>` })}` : ""}${g.release_date ? esc(t("（{v}）", { v: g.release_date })) : ""}${g.driver_name ? ` · ${esc(g.driver_name)}` : ""}</div>
-        <div class="meta">${esc(g.note)}</div>${nvOther ? `<div class="meta">${esc(g.latest === nv!.latest ? t("勾上面那张卡的驱动 {version} 时，这张卡也一起更新（NVIDIA 的驱动所有显卡共用一个）。", { version: g.latest }) : t("这张卡要的是另一个版本 {version}：先装好上面那张卡的驱动，再重新扫描。", { version: g.latest }))}</div>` : ""}${isNvUpd ? statusHtml(S.drvStatus["nvidia"], true) : ""}</div>
+        <div class="meta">${esc(g.note)}</div>${nvOther ? `<div class="meta">${esc(g.latest === nv!.latest ? t("勾上面那张卡的驱动 {version} 时，这张卡也一起更新（NVIDIA 的驱动所有显卡共用一个）。", { version: g.latest }) : t("这张卡要的是另一个版本 {version}：先装好上面那张卡的驱动，再重新扫描。", { version: g.latest }))}</div>` : ""}${isNvUpd ? statusHtml(S.drvStatus["nvidia"], true) : own ? statusHtml(S.drvStatus[own], true) : ""}</div>
+      ${own ? `<button class="btn sm primary" data-act="install-vendor" data-id="${esc(g.install!)}" ${busy ? "disabled" : ""}>${esc(t("安装"))}</button>` : ""}
       ${g.details_url ? `<button class="btn sm" data-act="url" data-url="${esc(g.details_url)}">${esc(t("官方页面"))}</button>` : ""}
       ${isNvUpd || nvOther ? "" : g.vendor === "nvidia" && g.latest ? (g.installed ? `<span class="status ok">${esc(t("最新"))}</span>` : `<span class="status warn">${esc(t("没法比较"))}</span>`) : ""}</div>`;
   }
@@ -5435,6 +5450,12 @@ document.addEventListener("click", async (ev) => {
     case "apply-startup": void applyStartup(); break;
     case "space-scan": void scanSpace(id); break;
     case "space-cancel": void invoke("space_cancel"); break;
+    case "restore-stop":
+      if (!S.job) break;
+      S.job.stopping = true;
+      void invoke("stop_restore_point");
+      render();
+      break;
     case "space-open": void spaceOpen(id); break;
     case "space-reveal": void invoke<string>("space_reveal", { path: id }).then((m) => { if (m) toast(m); }).catch((e) => toast(errText(e), "bad")); break;
     case "space-tab": S.sp.tab = id as typeof S.sp.tab; render(); break;

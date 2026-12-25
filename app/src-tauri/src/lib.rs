@@ -677,7 +677,10 @@ async fn scan_catalog_drivers(app: AppHandle, state: State<'_, AppState>) -> Res
     let cache = state.catalog.clone();
     let drivers = state.drivers.clone();
     blocking(move || {
-        let r = catdrv::scan(&wu, &Reporter::new(&app, "catdrv"));
+        let mut r = catdrv::scan(&wu, &Reporter::new(&app, "catdrv"));
+        if let Ok(d) = drivers.lock() {
+            drivers::mark_catalog(&mut r, &d.maker_new);
+        }
         // kept for installing only when it was made against the Windows Update offers of the
         // newest driver scan: a rescan that finished meanwhile may offer what this one listed
         // (0.8.18 review; the window drops such a result too and asks again)
@@ -754,11 +757,15 @@ async fn install_drivers(
         let mut rp_msg = String::new();
         if s.restore_point && !skip_restore_point && (nvidia || !ids.is_empty() || !todo.is_empty() || !intel_todo.is_empty() || !amd_todo.is_empty()) {
             rep.send("restore", "restore", &tr!("正在创建系统还原点（万一新驱动有问题可以退回）…"));
-            let rp = system::create_restore_point(&tr!("RigWise 安装驱动之前"));
+            let rp = system::create_restore_point(&tr!("RigWise 安装驱动之前"), &rep);
             if !rp.ok {
                 return InstallOutcome { confirm: Some(rp.message), restore_point: String::new(), results: vec![] };
             }
             rp_msg = rp.message;
+            // that can take minutes when Windows itself was installing: what it put on meanwhile needn't go in again
+            todo.retain(|d| catdrv::already_installed(d).map(|r| results.push(r)).is_none());
+            intel_todo.retain(|g| intelcat::already_installed(g).map(|r| results.push(r)).is_none());
+            amd_todo.retain(|o| amddrv::already_installed(o).map(|r| results.push(r)).is_none());
         }
         // Everything is downloaded and checked before the first install: a network adapter's new
         // driver drops the connection for a few seconds, and the next driver's download then failed
@@ -850,7 +857,7 @@ fn restore_point_first(s: &settings::Settings, skip: bool, rep: &Reporter, what:
         return Ok(String::new());
     }
     rep.send("restore", "restore", &tr!("正在创建系统还原点（万一有问题可以退回）…"));
-    let rp = system::create_restore_point(&tr!("RigWise {what}之前", what));
+    let rp = system::create_restore_point(&tr!("RigWise {what}之前", what), rep);
     if rp.ok { Ok(rp.message) } else { Err(rp.message) }
 }
 
@@ -1280,7 +1287,7 @@ async fn clean_leftovers(app: AppHandle, state: State<'_, AppState>, key: String
                 return false;
             }
             rep.send("restore", "restore", &tr!("正在创建系统还原点…"));
-            let rp = system::create_restore_point(&tr!("RigWise 清理卸载残留之前"));
+            let rp = system::create_restore_point(&tr!("RigWise 清理卸载残留之前"), &rep);
             if !rp.ok {
                 confirm = Some(rp.message);
                 return false;
@@ -1417,7 +1424,7 @@ async fn fix_registry(
         }
         if s.restore_point && !skip_restore_point {
             rep.send("restore", "restore", &tr!("正在创建系统还原点…"));
-            let rp = system::create_restore_point(&tr!("RigWise 修复注册表之前"));
+            let rp = system::create_restore_point(&tr!("RigWise 修复注册表之前"), &rep);
             if !rp.ok {
                 return RegOutcome { confirm: Some(rp.message), restore_point: String::new(), result: None };
             }
@@ -1445,6 +1452,12 @@ async fn space_scan(app: AppHandle, root: String) -> Result<space::Summary, Stri
         })
     })
     .await?
+}
+
+/// 不等了, beside the progress of a restore point: the window then asks whether to go on without one.
+#[tauri::command]
+fn stop_restore_point() {
+    system::stop_restore_point();
 }
 
 #[tauri::command]
@@ -2358,6 +2371,7 @@ pub fn run() {
             apply_startup,
             space_drives,
             space_scan,
+            stop_restore_point,
             space_cancel,
             space_children,
             space_reveal,

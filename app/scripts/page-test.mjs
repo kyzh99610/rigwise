@@ -215,7 +215,7 @@ const CASES = {
 
     // a lookup that fails in between lists nothing: the next good one still knows what was unticked
     const b = structuredClone(FINE);
-    const cat = (id) => ({ ...structuredClone(FULL.scan_catalog_drivers.drivers[0]), guid: id, kind: "newer", devices: [{ instance: id, name: id, current: "1.0" }] });
+    const cat = (id) => ({ ...structuredClone(FULL.scan_catalog_drivers.drivers[0]), guid: id, kind: "newer", instead: "", devices: [{ instance: id, name: id, current: "1.0" }] });
     b.scan_apps.updates = [upd("one"), upd("two")];
     Object.assign(b.scan_drivers, { wu_drivers: [drv("one"), drv("two")], system_updates: [wu("one"), wu("two")], gpus: [nv] });
     b.scan_catalog_drivers.drivers = [cat("one"), cat("two")];
@@ -262,6 +262,38 @@ const CASES = {
     await rescan("scan_drivers", "scan-drivers");
     if (!(await nvidia())) out.push("drivers: a new NVIDIA driver after an up-to-date card is not ticked");
     if (!(await ticked("drivers", "one"))) out.push("drivers: a driver that was gone and is offered again is not at its default");
+
+    // the maker offers a newer driver than the catalog: the older package is listed but not ticked, and
+    // the newest has its button on the graphics card itself
+    const d = structuredClone(FINE);
+    const old = { ...cat("old"), instead: "32.0.101.9999", instead_date: "2026-12-01" };
+    d.scan_catalog_drivers.drivers = [cat("one"), old];
+    const card = { ...structuredClone(FULL.scan_drivers.gpus[0]), vendor: "intel", name: "SAMPLE CARD", update_available: true, lookup_failed: false, install: "PCI-SAMPLE" };
+    const offer = { ...structuredClone(FULL.scan_drivers.intel_offers[0]), instance: "PCI-SAMPLE", package_id: 77, can_install: true, version: "32.0.101.9999" };
+    Object.assign(d.scan_drivers, { gpus: [card], intel_offers: [offer] });
+    d.install_drivers = { confirm: null, restore_point: "", results: [{ id: "intel:77", name: "x", ok: true, verified: true, reboot: false, message: "", checks: [] }] };
+    await open(d);
+    await go("drivers");
+    if (!(await ticked("catalog", "one"))) out.push("drivers: a catalog driver without a newer one from its maker is not ticked");
+    if ((await ticked("catalog", "old")) !== false) out.push("drivers: a catalog driver older than the maker's is missing or ticked");
+    const row = await js(`[...document.querySelectorAll("#main tr")].find((x) => x.querySelector('input[data-id="old"]'))?.innerText ?? ""`);
+    if (!row.includes("上面有官方新版") || !row.includes("32.0.101.9999")) out.push(`drivers: the older catalog driver doesn't say why it isn't ticked: ${row}`);
+    const badge = await js(`document.querySelector('#main [data-act="install-drivers"]').innerText`);
+    if (!badge.includes("1")) out.push(`drivers: with one of two ticked the button says ${badge}`);
+    const got = await js(`(async () => {
+      const b = [...document.querySelectorAll("#main .panel.gpu")].find((x) => x.innerText.includes("SAMPLE CARD"))?.querySelector('[data-act="install-vendor"]');
+      if (!b) return null;
+      b.click();
+      await __until(() => document.querySelector(".modal"));
+      document.querySelector('.modal [data-m="ok"]').click();
+      await __until(() => __args.some((x) => x[0] === "install_drivers"));
+      return __args.find((x) => x[0] === "install_drivers")?.[1];
+    })()`);
+    if (got?.intel?.join() !== "PCI-SAMPLE" || got.catalog.length || got.ids.length) out.push(`drivers: the button on the graphics card asks for ${JSON.stringify(got)}`);
+    // no button where RigWise can't install the maker's driver
+    await open({ ...d, scan_drivers: { ...d.scan_drivers, intel_offers: [{ ...offer, can_install: false }] } });
+    await go("drivers");
+    if (await js(`!!document.querySelector('#main .panel.gpu [data-act="install-vendor"]')`)) out.push("drivers: the graphics card offers an install RigWise can't do");
 
     // the startup page: a switch not applied yet waits while the scheduled tasks can't be read
     const c = structuredClone(FINE);
@@ -809,7 +841,7 @@ const CASES = {
   /** drivers are all downloaded before the first one is installed: the dialog says so, one that waits for
    *  its turn reads 已下载, and the bar for all of them never goes back when the installs begin */
   async rounds(out) {
-    const cat = (id) => ({ ...structuredClone(FULL.scan_catalog_drivers.drivers[0]), guid: id, kind: "newer", devices: [{ instance: id, name: id, current: "1.0" }] });
+    const cat = (id) => ({ ...structuredClone(FULL.scan_catalog_drivers.drivers[0]), guid: id, kind: "newer", instead: "", devices: [{ instance: id, name: id, current: "1.0" }] });
     const a = structuredClone(FINE);
     a.scan_catalog_drivers.drivers = [cat("one"), cat("two")];
     a.install_drivers = { confirm: null, restore_point: "", results: ["one", "two"].map((id) => ({ id, name: id, ok: true, verified: true, reboot: false, message: "", checks: [] })) };
@@ -839,6 +871,33 @@ const CASES = {
       if (item === "two" && stage === "download" && !r.job.includes("第 2 / 2 项")) out.push("the job line names the downloaded driver, not the one that is downloading");
     }
     if (last !== 100) out.push(`the bar for all ends at ${last} %`);
+  },
+
+  /** while a restore point is made there is a way out of the wait; it is gone when the installs begin */
+  async restore(out) {
+    const a = structuredClone(FINE);
+    a.scan_catalog_drivers.drivers = [{ ...structuredClone(FULL.scan_catalog_drivers.drivers[0]), guid: "one", kind: "newer", instead: "", devices: [{ instance: "one", name: "one", current: "1.0" }] }];
+    a.install_drivers = { confirm: "SAMPLE REASON", restore_point: "", results: [] };
+    await open(a);
+    await go("drivers");
+    const r = await js(`(async () => {
+      const wait = (f) => __until(f, 3000), stop = () => document.querySelector('.job [data-act="restore-stop"]');
+      const say = (stage) => __fire("progress", { task: "drivers", item: stage, stage, message: "SAMPLE " + stage, percent: null });
+      __slow.install_drivers = 1500;
+      document.querySelector('#main [data-act="install-drivers"]').click();
+      await wait(() => document.querySelector(".modal"));
+      document.querySelector('.modal [data-m="ok"]').click();
+      await wait(() => document.querySelector(".job"));
+      say("download"); await wait(() => document.querySelector(".job").innerText.includes("SAMPLE download"));
+      const early = !!stop();
+      say("restore"); const shown = await wait(stop);
+      stop()?.click();
+      const asked = await wait(() => __calls.includes("stop_restore_point")), off = await wait(() => stop()?.disabled);
+      say("install"); const gone = await wait(() => !stop());
+      const question = await wait(() => document.querySelector(".modal")?.innerText.includes("SAMPLE REASON"));
+      return { early, shown, asked, off, gone, question };
+    })()`);
+    if (r.early || !r.shown || !r.asked || !r.off || !r.gone || !r.question) out.push(`the way out of the restore point: ${JSON.stringify(r)}`);
   },
 
   /** registry entries ignored by mistake: the page says that some are ignored and brings them back, and
