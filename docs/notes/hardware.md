@@ -1,6 +1,6 @@
 # Hardware page, tips and hardware errors
 
-Files: `hw.rs`, `tips.rs`, `whea.rs`, `battery.rs`, `accel.rs`, `display.rs`, `pcie.rs`, `gpudb.rs`, `gpuids.rs`, `clock.rs`, `nvml.rs`, `nvapi.rs`, `adlx.rs`.
+Files: `hw.rs`, `tips.rs`, `whea.rs`, `battery.rs`, `accel.rs`, `display.rs`, `pcie.rs`, `gpudb.rs`, `gpuids.rs`, `clock.rs`, `nvml.rs`, `nvapi.rs`, `adlx.rs`, `igcl.rs`.
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
@@ -98,6 +98,21 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
   per display also G-SYNC through NvAPI_Disp_GetVRRInfo, ids and struct from NVIDIA's public nvapi headers: only its "possible" and "display in VRR mode" bits are used, because "enabled" and "requested" follow whatever program asks for variable refresh (0b10111 and 0b10010 a second apart on the 13900KS, whose XG349C has G-SYNC on for full screen and windowed, VRR_MODE 2);
   shown as a G-SYNC row (已开启 / 支持，现在没有在用) on the hardware page and in the report, never as a tip: with the driver's default VRR_MODE (full screen only) a display with G-SYNC on is in VRR mode only while a full-screen game runs, and a G-SYNC Compatible monitor also has a per-display switch that no public setting shows;
   `live_nvapi_global_dump` lists the whole global profile: 22 changed settings there, nothing else worth a tip, see the module comment)
+
+## Intel cards (igcl.rs)
+
+- `igcl.rs` reads Intel Arc cards through Intel's Graphics Control Library, ControlLib.dll, which the graphics driver puts in System32 (signed by Microsoft's hardware publisher): loaded from System32 only, only getters, none of its overclocking, fan or power-limit functions is declared.
+- The structures follow igcl_api.h (1.1, v306, read 2026-12-25); the test `layout` holds the sizes and offsets Microsoft's compiler gives for it, which caught a flattened nested structure at once.
+  Intel's licence lets the header be used "solely for use on Intel platforms", so it isn't in the repository.
+- A value counts only in the unit expected for it, and a counter that stands at 0 isn't taken for one: the B580 (driver 32.0.101.6252) says it has the whole card's energy and gives 0 J for ever, so no whole-card power is shown.
+- Power and load are the growth of the energy and activity counters over their own time stamp; the first reading after opening has neither.
+- The card has a PCIe switch of its own (8086:E2FF / E2F0), and Windows records Gen1 x1 for the chip behind it: the slot link, its maximum and Resizable BAR come from `igcl::bus`, found by PCI bus number.
+- Integrated Intel graphics are left out of the live readings until somebody has compared them.
+- Opening the library loads Level Zero, whose loader opens the DLLs `ZE_ENABLE_ALT_DRIVERS` names ("for development/debug only", driver_discovery_win.cpp): an elevated RigWise drops every ZE_, ZEL_, ZES_ and ZET_ variable at start.
+- While a graphics driver is installed the library is closed (`close_for_driver_swap`), because the package replaces ControlLib.dll; unlike NVIDIA's it really leaves the process and opens again afterwards (`live_igcl`).
+  When no card has answered five times in a row, or none was found a minute ago, it is opened anew: Windows Update put a driver on by itself while RigWise ran.
+- `live_igcl` prints everything the library gives.
+- A card without a driver of its own is on the page too (`hw::cards_without_driver`, `without_driver`): DXGI gives it 1414:008C, the numbers of the software renderer every PC has, so it comes from Windows' device list, by its PCI ids, with "not installed" and nothing that couldn't be read.
 
 ## AMD cards (adlx.rs)
 

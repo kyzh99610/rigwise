@@ -145,7 +145,13 @@ Averages, RigWise first; the two programs sample at different moments, so what j
   Beside it the page offered the Update Catalog's 32.0.101.8509 (2026-02-05) for graphics and display audio, both ticked: `maker_instead` looked only at Windows Update's offers (since changed, `drivers.md`).
 - Windows Update put on 32.0.101.6252 (2024-12-10) by itself from 15:24:16 to 15:25:46; the restore point RigWise 0.8.36 began at 15:24:52 for the owner's click was still not done at 15:32:13, when the owner had its PowerShell process ended (`app.md`, Restore points).
 - The card has a PCIe switch of its own (8086:E2FF and E2F0), so Windows gives Gen1 x1 for the graphics chip; `pcie::behind_own_switch` sees that and no link is shown.
-- Unchecked: Intel's driver through RigWise, the link through the riser, Resizable BAR, live readings (RigWise has none for Intel cards).
+- Live readings beside HWiNFO 8.70, at idle, 2026-12-25 16:39, driver 32.0.101.6252: power 18.68–18.78 / 18.69–18.74 W, load 4.6–4.8 / 4.5–4.8 %, voltage 0.735–0.770 / 0.74–0.77 V, core clock 400 / 400 MHz, memory clock 2375 / 2375 MHz, fan 1078–1138 / 1109–1138 rpm, memory used 705.7 / 705.7 MB.
+  HWiNFO shows no temperature for this card; Windows' own (D3DKMT) read 39 °C while RigWise read 39 °C.
+- Under Chrome Remote Desktop's screen capture: 2850 MHz, 1.050 V, 40 W, load 50–60 %, Task Manager's counters 57 %.
+- The riser carries the card's full link: PCIe 4.0 x8 now and at most, Resizable BAR on, 16 GB window.
+- The driver page of main (d76b5da and later) there, in the hidden development window: the B580's card has its own 安装 for 9261, the catalog's graphics package is gone, and the display audio package 32.0.101.8509 is still listed and ticked.
+- The library gives no power limit with that driver.
+- Unchecked: Intel's driver through RigWise, any load of the card's own, a second Arc card.
 
 ## Uninstalled there
 
