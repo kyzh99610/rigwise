@@ -71,6 +71,7 @@ mod gpuz;
 mod known;
 mod crashfiles;
 mod leftovers;
+mod lighting;
 mod feedback;
 mod defender;
 

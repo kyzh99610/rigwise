@@ -1,6 +1,6 @@
 # ASUS Armoury Crate
 
-File: `armoury.rs`.
+Files: `armoury.rs`, `lighting.rs` (the lighting parts' registrations).
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
@@ -38,9 +38,23 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Repaired on the 13900KS (2026-12-25, elevated, outside the Claude app's package) by writing the 14 keys back from the shadow copy: per interface its name, `ProxyStubClsid32` {00020424-0000-0000-C000-000000000046} and `TypeLib` with `Version` 1.0, all REG_SZ, 56 values.
   After one restart of the AURA service its log counts the same devices as the start before the uninstall (4, 4, 1, 1, 1), `_syncDeviceCount(6)`, and Mainboard_Master and AddressableStrip in CheckInGroupDeviceSetLedsConsistency's `_deviceName`.
   GetAllPossibleDeviceId and GetAuraControllers prove nothing, they also list devices the PC doesn't have (7700X).
-  Not checked: a restart of the PC, and ASUS's own way, `/regserver` of the motherboard part's two programs.
+  Not checked: a restart of the PC.
+- Repaired on the 9800X3D / X670E EXTREME with `lighting::repair` (2026-12-25, below), that is with ASUS's own way, `/regserver`.
 - So no lighting part may be uninstalled without a copy of these keys first and a comparison afterwards.
 
+### Finding and repairing it (`lighting.rs`)
+
+- Three parts are programs of their own: motherboard (`Aac3572MbHal`), extension card and ASUS memory (`Aac3572DramHal`), Kingston's was a fourth. The others are DLLs in LightingService's own process, which hand their devices over without these keys.
+- `lighting::unregistered` reads each program part's type library, the `.tlb` beside it (`LoadTypeLibEx` with REGKIND_NONE, which registers nothing), and looks for every automation interface in it in both views, with its proxy and a library whose file is there, whichever part's that is; about 0.1 s.
+- On the X670E EXTREME it named exactly the 7 of the motherboard part's 14, and the same gap for the extension card and memory parts.
+- `lighting::repair` runs what ASUS's setup runs when it installs the part, its own programs with `/regserver` (64-bit and 32-bit; ASUS's signature, below Program Files, admin-only folder), the motherboard part first because its library has all the shared interfaces, so the others then need nothing.
+  Then it restarts LightingService and says what the motherboard part finds.
+- The count comes from "The enumerated device count of the hal ==> N", matched to the part ("Target GUID => …") by the thread's number, since the parts answer in threads of their own; a part without a number ("Rolling back 1 ...", "FAILED") is unknown, not 0.
+- LightingService's scan took 41 s there with the Kingston and Patriot parts and 5 to 8 s without them, so the repair waits up to 90 s for it.
+- Checked there with the button in an elevated development build started outside any app package (18 s, 9 of them for the restore point): all 14 keys are back with the 56 values of the shadow copy from before the uninstall, nothing else changed (names under Interface, TypeLib and AppID, the three parts' classes and libraries), the motherboard part counts 5 devices again as before, and `_deviceName` lists Mainboard_Master, Keyboard, Mouse, AddressableStrip and the headset.
+  No restart of the PC was needed.
+- PowerShell 7 from the Microsoft Store is an app package itself, so a program it starts may not be able to write `HKLM\SOFTWARE`; Windows PowerShell 5.1 started with `-Verb RunAs` is in none.
+- After the plug-ins are gone the card still names them as an update of "ASUS HAL Central" (Patriot, Kingston), and following it would bring them back: open.
 ## Checked on the 13900KS (2026-12-21)
 
 - Checked on the 13900KS / ROG STRIX Z690-A D4 (2026-12-21, debug app, read-only: no part has the fault there): Armoury Crate 6.7.6.0, six services running, three component updates, 1.2 s;

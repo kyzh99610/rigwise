@@ -1,5 +1,6 @@
 //! ASUS Armoury Crate on this PC: whether it is installed, its services, the versions of its
-//! components, recent crashes, and two faults RigWise can repair.
+//! components, recent crashes, and three faults RigWise can repair (the third, lighting parts that lost
+//! the registrations they share, is in `lighting.rs`).
 //!
 //! Everything shown is read from this PC: the app's package name, the services, the Windows event
 //! log, and the lists Armoury Crate's updater (ROG Live Service) writes to
@@ -41,7 +42,7 @@ use crate::util::{self, log};
 use crate::verify::{self, SigState};
 
 /// The category Armoury Crate's lighting parts register under, below their device class.
-const AURA_HAL: &str = "{E9BBD754-6CF4-492E-BA89-782177A2771B}";
+pub(crate) const AURA_HAL: &str = "{E9BBD754-6CF4-492E-BA89-782177A2771B}";
 /// Armoury Crate in the Microsoft Store's naming; laptops and desktops have the same package.
 const PACKAGE: &str = "B9ECED6F.ArmouryCrate_";
 const APP_ID: &str = r"shell:AppsFolder\B9ECED6F.ArmouryCrate_qmba6cd70vzyy!App";
@@ -60,7 +61,7 @@ const SERVICE_ENTRY: &str = "Armoury Crate Service";
 /// The service's setup inside the app's package, and the Store's id for ASUS as a publisher.
 const SERVICE_SETUP: &str = "ArmouryCrate.ServiceSetup";
 const PUBLISHER_ID: &str = "__qmba6cd70vzyy";
-const ASUS_SIGNER: &str = "ASUSTeK COMPUTER INC.";
+pub(crate) const ASUS_SIGNER: &str = "ASUSTeK COMPUTER INC.";
 /// Its work folder in the admin-only `util::private_dir()`, followed by the process id.
 const SETUP_DIR: &str = "ac-service-";
 /// How long the service's setup, or programs it started, may go on once the new version is registered.
@@ -156,6 +157,8 @@ pub struct Status {
     pub checked: String,
     pub failed: Vec<Failed>,
     pub lost: Vec<Lost>,
+    /// lighting parts that can't hand their devices over any more, see `lighting.rs`
+    pub unregistered: Vec<Lost>,
     pub crashes: Vec<Crash>,
     /// services that ended unexpectedly or didn't start in time
     pub service_errors: Vec<Crash>,
@@ -212,6 +215,9 @@ pub fn status() -> Option<Status> {
     s.refused = refused(&s.version);
     s.checked = last_check(&dir).map(|t| t.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
     s.lost = lost();
+    let (unregistered, unread) = crate::lighting::unregistered();
+    s.unregistered = unregistered;
+    s.unread.extend(unread);
     match events("Application", "Application Error", "EventID=1000", DAYS) {
         Ok(x) => s.crashes = app_crashes(&x),
         Err(_) => s.unread.push(tr!("程序崩溃记录")),
@@ -727,6 +733,8 @@ pub struct Repaired {
     pub reboot: bool,
     /// the main service only: the updater has accepted the new one
     pub connected: bool,
+    /// a part's registrations (`lighting::repair`)
+    pub lights: bool,
     pub message: String,
 }
 
@@ -734,7 +742,8 @@ pub struct Repaired {
 /// MSI write the keys again, and check that they are back. The setup itself, not `msiexec /f`: the
 /// MSI also writes the bundle's uninstall path there, which only the bundle passes to it.
 ///
-/// `SERVICE` among `ids` is the main service, see `repair_service`.
+/// `SERVICE` among `ids` is the main service, see `repair_service`; the id of a lighting part's class is
+/// one to register again, see `lighting::repair`.
 pub fn repair(ids: &[String], defender: bool, rep: &Reporter) -> Vec<Repaired> {
     let found = lost();
     let mut out = vec![];
@@ -745,7 +754,7 @@ pub fn repair(ids: &[String], defender: bool, rep: &Reporter) -> Vec<Repaired> {
         };
         log(&format!("Armoury Crate service repair: ok {ok}, restart {reboot}: {message}"));
         rep.send(SERVICE, if ok { "done" } else { "error" }, &message);
-        out.push(Repaired { id: SERVICE.into(), name: tr!("Armoury Crate 主服务"), ok, reboot, connected, message });
+        out.push(Repaired { id: SERVICE.into(), name: tr!("Armoury Crate 主服务"), ok, reboot, connected, lights: false, message });
     }
     for l in found.iter().filter(|l| ids.iter().any(|i| i.eq_ignore_ascii_case(&l.id))) {
         rep.send(&l.id, "install", &tr!("正在用 {name} 自带的安装程序补回登记…", name = l.name));
@@ -755,8 +764,9 @@ pub fn repair(ids: &[String], defender: bool, rep: &Reporter) -> Vec<Repaired> {
             Err(e) => (false, false, e),
         };
         rep.send(&l.id, if ok { "done" } else { "error" }, &message);
-        out.push(Repaired { id: l.id.clone(), name: l.name.clone(), ok, reboot, connected: false, message });
+        out.push(Repaired { id: l.id.clone(), name: l.name.clone(), ok, reboot, connected: false, lights: false, message });
     }
+    out.extend(crate::lighting::repair(ids, rep));
     out
 }
 

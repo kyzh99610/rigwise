@@ -6,7 +6,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 
 ## What this PC runs and which published fixes it has
 
-- **BIOS (notify only: RigWise never flashes a BIOS):** `bios.rs` reads the BIOS version and date (SMBIOS type 0), the AGESA version (any SMBIOS string such as `AGESA!V9 ComboAm5PI 1.3.0.1d`;
+- **BIOS (notify only: RigWise never flashes a BIOS):** `bios.rs` reads the BIOS version and date (SMBIOS type 0), the AGESA version (any SMBIOS string such as `AGESA!V9 ComboAm5PI 1.3.0.1d`, a word after the version is left out: BIOSTAR's X870E VALKYRIE has `… 1.3.0.1b PatchA`, which RigWise up to 0.8.35 took for no AGESA at all;
   MSI puts it in type 40, readable without a driver) and the system firmware's ESRT entry (`HKLM\HARDWARE\UEFI\ESRT\{guid}` with Type 1: firmware version, and LastAttemptStatus, which says why Windows' last BIOS update failed).
 - It checks them against vendor bulletins whose fixes only a new BIOS brings: AMD-SB-7014 (Sinkclose, CVE-2023-31315) and AMD-SB-7033 (EntrySign, CVE-2024-36347), with AMD's fixed AGESA version and date per processor family/model and desktop/mobile, copied from amd.com on 2026-12-17, and Intel 13th/14th-gen desktop (model 0xB7) microcode 0x12F (Vmin Shift);
   on Intel also the newest microcode Intel has published for the CPU (`tips::newest_intel_microcode`, row `INTEL-UCODE`) and each CSME 16.1 advisory (`known::CSME_161`, one row per advisory with its first fixed ME version): neither has a maker's rating, so a missing one shows amber, not red, and doesn't turn the hardware page's 缺 N 项 into a warning.

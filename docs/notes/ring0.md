@@ -207,6 +207,8 @@ Which writes are allowed is in the safety rules in CLAUDE.md. New hardware: comp
 - Windows stamps itself alive once a minute and puts the last stamp in EventLog 6008 at the next start (binary data: local SYSTEMTIME, then UTC), so when that stamp is more than 5 minutes after `last` the crash is not blamed on PawnIO;
   only the stamp that reached the disk is there, 5 to 38 minutes older than the crash (seven on the 9700X, 2026-12-25; 21 minutes once on the 13900KS), which can keep the reads off without need, but never lets a crash during a read pass;
   files without `last` (older versions) and crashes without a 6008 still suspend.
+- Live tests obey `ring0-suspended.txt` too (since 2026-12-25): they do no start-up check of their own, so on the 7700X an elevated `live_hw` had read through PawnIO while the app's guard kept it off.
+  A test run before the app's first start after a crash still isn't stopped, as only the app judges the marker.
 - On the 7950X3D (2026-12-17) two elevated test runs had left their files at 00:59 and 01:07, the PC hung at 10:04 with RigWise idle and ring 0 already off, and the next start blamed "PawnIO in use since 00:59";
   `live_crash_guard` replays that against the real System log, `live_crash_guard_heartbeat` shows `last` moving with the calls.
 - A test run takes its file away itself when it ends without a crash (`mark_active`, test `a_test_run_takes_its_marker_away`, since 2026-12-24): `live_ring0_open` had left four on the 9800X3D / X870E Taichi OCF.

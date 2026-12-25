@@ -627,6 +627,19 @@ fn stop_service(name: &str) -> Result<(), (bool, String)> {
     Err((true, tr!("{s} 秒内没有停下来", s = SERVICE_STOP_WAIT.as_secs())))
 }
 
+/// Stop a running service and start it again.
+pub(crate) fn restart_service(name: &str) -> Result<(), String> {
+    if let Err((stopping, e)) = stop_service(name) {
+        if !stopping {
+            return Err(e);
+        }
+    }
+    match start_service(name)? {
+        true => Ok(()),
+        false => Err(tr!("服务 {name} 已经不在了", name)),
+    }
+}
+
 /// Start a service: Ok(false) when it doesn't exist any more.
 fn start_service(name: &str) -> Result<bool, String> {
     let scm = Sc(unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) }.map_err(|e| e.message())?);
