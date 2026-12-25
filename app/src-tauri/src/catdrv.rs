@@ -2390,7 +2390,6 @@ fn offer_is_older(c: &Current, version: &str, date: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    /// Windows Update's own class names, against the device's setup class.
     /// The chipset card's line about a newer driver starts with this name.
     #[test]
     fn nameless_device_shows_its_id() {
@@ -2401,6 +2400,7 @@ mod tests {
         assert!(!super::wanted("", "Media", &[r"pci\ven_1022&dev_15e2".to_string()]));
     }
 
+    /// Windows Update's own class names, against the device's setup class.
     #[test]
     fn windows_update_class_names() {
         use super::*;
