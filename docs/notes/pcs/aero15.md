@@ -41,3 +41,20 @@ One of the PCs RigWise was checked on. Moved here from CLAUDE.md; how the module
 - Fans (2026-12-23): the hidden app showed 2675–2681 / 2175–2182 RPM while `live_gbt_fans` read 2678–2685 / 2180–2182 at fan duty 57 of 229.
 - An elevated program started from Git Bash has the backup privilege switched on and may read every folder: the disk space page then counts 0 folders without access instead of 23, with 0.8.28 and the branch alike.
   Start such comparisons from PowerShell.
+- Graphics card fan (2026-12-25, driver 621.47): NVML has none for this RTX 3080 Laptop.
+  `nvmlDeviceGetNumFans` succeeds with 0 fans, `nvmlDeviceGetFanSpeed` returns 3 (Not Supported), `nvmlDeviceGetFanSpeed_v2` and `nvmlDeviceGetFanSpeedRPM` return 2 (Invalid Argument) for fans 0 and 1, none of them writes a value, and nvidia-smi says [N/A].
+  `nvmlDeviceGetFanSpeed` answered the same in every one of about 130 reads over 100 s, at 6–23 W and 41–50 °C, while `getRpm1` / `getRpm2` read 5297–5310 / 5796–5811 RPM.
+  So the monitor has no fan row for the card and its tile shows "—", never 低温停转: the 5980HX's false 0 (`sensors::card_fan`) doesn't happen here, and NVIDIA cards got no such rule.
+- Which fan cools the graphics card is still unknown (2026-12-25).
+  `GB_WMIACPI_Get` has `GetCPUFanDuty` and `GetGPUFanDuty` (both plain getters), but both stood at 229 of 229 the whole time, also while a compile took the CPU from 47 to 73 °C: Control Center had the fans on a fixed speed (`GetFixedFanStatus` 1, `GetAutoFanStatus` 0).
+  In Control Center's Creator mode (`GetAutoFanStatus` 1, `GetFixedFanStatus` 0) both duties fell together from 91 to 66 in a minute and were equal in every read, with fan 1 going from 3422 to about 2920 RPM and fan 2 from 3208 to about 2520.
+  So at light load the firmware drives both fans alike; only a moment when the two duties differ would tell: whichever speed then follows `GetGPUFanDuty` is the card's fan.
+- `live_is_laptop` says true, as the hardware page does (2026-12-25).
+- Driver store (2026-12-25, `live_driver_store`): 81 packages, 43 in use, 0 could go; oem69 (ibtusb.inf, the same version as the running oem66 for 4 other IDs) is no longer called old.
+- Intel's catalog of 2026-12-14 has nothing newer for the UHD Graphics (32.0.101.7095), the AX210 Wi-Fi or its Bluetooth (24.90.0.3) (2026-12-25).
+- Install button on the Intel graphics card (d76b5da), seen in a hidden debug app with `RIGWISE_INTEL_PRETEND="UHD=32.0.101.7092"` (2026-12-25): the UHD Graphics card shows 官方最新 32.0.101.7095 with 安装 beside 官方页面, for the same device as the row in the Intel card below; nothing was installed.
+  The catalog rows marked 上面有官方新版 can't be seen here while the running driver is Intel's newest: the pretended version only reaches `intelcat.rs`.
+  Until e521549 the card's text and the confirm dialog said Intel's installer opens, though the graphics package runs silently (`intelcat::silent_args`) and no window comes; the new texts haven't been looked at here.
+- A hidden debug window gets no "sensors" events, and with a battery the background samples leave NVML out.
+  Switching the CSV recording on (`sensors_log`) gives full samples, and `sensors_latest` sent to the page as a "sensors" event draws them.
+- RigWise 0.8.30 updated itself to 0.8.36 through 重启并更新 (2026-12-25): signature, SHA-256 and Defender passed, 5 s from the click to the new start, still elevated, all 21 settings as before.
