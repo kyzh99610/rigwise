@@ -155,6 +155,8 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
 ## Restarts, crashes and the power plan
 
 - Restarts: Kernel-Power 41 with PowerButtonTimestamp / LongPowerButtonPressDetected is `Os.held_off` (info tip `5e90c7b2`), power lost in Modern Standby isn't counted; the 13900KS's five have none of these fields set, so its count stayed 5.
+  ConnectedStandbyInProgress counts as sleep only on a PC that has Modern Standby (`SYSTEM_POWER_CAPABILITIES.AoAc`): the Colorful X870E bench only knows S3 and had it set after a freeze with the screen off and no sleep logged, so that freeze was left out until 2026-12-25.
+  Three more S3-only desktops, 24 such events (13900KS 13, 7700X 10, 9950X / X870E APEX 1, 2026-12-25), have it false in every one; not compared on a PC with Modern Standby.
 - The 8700G PC also logged 6 Kernel-Power 41 restarts in 30 days, all with BugcheckCode 0, while its memory ran above rating: `hw::Os.unexpected*` counts them (wevtutil, no admin needed);
   blue screens among them keep their stop code and four parameters from the same events (`hw::Os.bsods`, named by `hw::stop_name`), and `hw::bit_flip` marks a 0x50 / 0x0A / 0xD1 instruction fetch whose faulting address is one bit (4 KB or more) away from the instruction address, which no driver bug produces: the 13900KS's one blue screen (2026-12-15 04:41) is 0x50 with 0xfffff80761685a40 fetched by 0xfffff807e1685a40 (bit 31), so its restart tip says the blue screen points to hardware and drops "a driver" from the causes.
 - Program crashes (Application Error 1000, wevtutil) count only where Windows' .NET runtime itself faults (clr.dll / coreclr.dll, c0000005;

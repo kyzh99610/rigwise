@@ -734,18 +734,32 @@ pub fn has_battery() -> bool {
     power_hints().0
 }
 
-/// (long-term battery, lid switch, ACPI profile Mobile / Slate) from the power manager.
-fn power_hints() -> (bool, bool, bool) {
-    use windows::Win32::System::Power::{
-        CallNtPowerInformation, POWER_PLATFORM_ROLE_V2, PlatformRoleMobile, PlatformRoleSlate, PowerDeterminePlatformRoleEx, SYSTEM_POWER_CAPABILITIES, SystemPowerCapabilities,
-    };
+/// What the power manager says the PC can do.
+fn power_caps() -> Option<windows::Win32::System::Power::SYSTEM_POWER_CAPABILITIES> {
+    use windows::Win32::System::Power::{CallNtPowerInformation, SYSTEM_POWER_CAPABILITIES, SystemPowerCapabilities};
     let mut c = SYSTEM_POWER_CAPABILITIES::default();
-    let ok = unsafe {
+    unsafe {
         CallNtPowerInformation(SystemPowerCapabilities, None, 0, Some(&mut c as *mut _ as *mut core::ffi::c_void), std::mem::size_of::<SYSTEM_POWER_CAPABILITIES>() as u32)
     }
-    .is_ok();
+    .is_ok()
+    .then_some(c)
+}
+
+/// (long-term battery, lid switch, ACPI profile Mobile / Slate) from the power manager.
+fn power_hints() -> (bool, bool, bool) {
+    use windows::Win32::System::Power::{POWER_PLATFORM_ROLE_V2, PlatformRoleMobile, PlatformRoleSlate, PowerDeterminePlatformRoleEx};
+    let c = power_caps();
     let role = unsafe { PowerDeterminePlatformRoleEx(POWER_PLATFORM_ROLE_V2) };
-    (ok && c.SystemBatteriesPresent && !c.BatteriesAreShortTerm, ok && c.LidPresent, role == PlatformRoleMobile || role == PlatformRoleSlate)
+    (
+        c.is_some_and(|c| c.SystemBatteriesPresent && !c.BatteriesAreShortTerm),
+        c.is_some_and(|c| c.LidPresent),
+        role == PlatformRoleMobile || role == PlatformRoleSlate,
+    )
+}
+
+/// Whether the PC sleeps in Modern Standby (S0 low power idle); None = Windows doesn't say.
+fn modern_standby() -> Option<bool> {
+    power_caps().map(|c| c.AoAc)
 }
 
 // ------------------------------------------------------------------ SMBIOS
@@ -1572,14 +1586,16 @@ struct Restarts {
 /// Standby (ConnectedStandbyInProgress), and the power button held until the PC went off
 /// (PowerButtonTimestamp, LongPowerButtonPressDetected; Microsoft's Event ID 41 article). A held
 /// button may follow a freeze, so those are counted, but apart: nothing about them is "like a power cut".
-fn parse_kp41(xml: &str) -> Restarts {
+/// `modern`: the PC has Modern Standby. Without it ConnectedStandbyInProgress says nothing about sleep:
+/// a test bench that only knows S3 had it set after a freeze with the screen off and no sleep logged.
+fn parse_kp41(xml: &str, modern: bool) -> Restarts {
     let mut out = Restarts::default();
     let field = |ev: &str, name: &str| ev.split(&format!("<Data Name='{name}'>")).nth(1).and_then(|r| r.split('<').next()).map(|v| v.trim().to_string());
     for ev in xml.split("<Event ").skip(1) {
         let on = |name: &str| field(ev, name).is_some_and(|v| !matches!(v.to_ascii_lowercase().as_str(), "" | "0" | "false" | "0x0"));
         let blue = field(ev, "BugcheckCode").is_some_and(|v| v != "0");
         // power lost while the PC slept (a laptop's battery ran flat, the plug pulled): not a crash
-        if !blue && (on("SleepInProgress") || on("ConnectedStandbyInProgress")) {
+        if !blue && (on("SleepInProgress") || modern && on("ConnectedStandbyInProgress")) {
             continue;
         }
         let time = ev
@@ -1614,7 +1630,7 @@ fn unexpected_restarts(o: &mut Os) {
         o.unread.push(tr!("意外重启记录"));
         return;
     };
-    let r = parse_kp41(&xml);
+    let r = parse_kp41(&xml, modern_standby().unwrap_or(true));
     let local = |t: Option<chrono::DateTime<chrono::Utc>>| t.map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
     o.unexpected = r.n;
     o.unexpected_bsod = r.bsod;
@@ -2680,27 +2696,32 @@ mod tests {
         // two events as wevtutil prints them, newest first; the older one followed a blue screen
         let x = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Kernel-Power'/><EventID>41</EventID><TimeCreated SystemTime='2026-12-13T06:24:55.0288434Z'/></System><EventData><Data Name='BugcheckCode'>0</Data><Data Name='BugcheckParameter1'>0x0</Data></EventData></Event>\
                  <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><TimeCreated SystemTime='2026-12-11T21:12:50.8707857Z'/></System><EventData><Data Name='BugcheckCode'>278</Data></EventData></Event>";
-        let super::Restarts { n, bsod, last, stops, held, .. } = super::parse_kp41(x);
+        let super::Restarts { n, bsod, last, stops, held, .. } = super::parse_kp41(x, true);
         assert_eq!((n, bsod, held), (2, 1, 0));
         assert_eq!(last.unwrap().to_rfc3339(), "2026-12-13T06:24:55+00:00");
         assert_eq!(stops.iter().map(|s| (s.1, s.2)).collect::<Vec<_>>(), [(0x116, [0, 0, 0, 0])]);
-        assert_eq!(super::parse_kp41(""), super::Restarts::default());
+        assert_eq!(super::parse_kp41("", true), super::Restarts::default());
         // no blue screen: the power button held down, power lost in Modern Standby and in S3
-        let ev = |data: &str| {
+        let on = |modern: bool, data: &str| {
             let d: String = data.split(';').filter_map(|p| p.split_once('=')).map(|(k, v)| format!("<Data Name='{k}'>{v}</Data>")).collect();
-            let r = super::parse_kp41(&format!("<Event x><System><TimeCreated SystemTime='2026-12-13T06:24:55.0Z'/></System><EventData>{d}</EventData></Event>"));
+            let r = super::parse_kp41(&format!("<Event x><System><TimeCreated SystemTime='2026-12-13T06:24:55.0Z'/></System><EventData>{d}</EventData></Event>"), modern);
             assert_eq!(r.held_last.is_some(), r.held > 0);
             (r.n, r.held)
         };
+        let ev = |data: &str| on(true, data);
         assert_eq!(ev("BugcheckCode=0;SleepInProgress=0;PowerButtonTimestamp=0;ConnectedStandbyInProgress=false;LongPowerButtonPressDetected=false"), (1, 0));
         assert_eq!(ev("BugcheckCode=0;SleepInProgress=0;PowerButtonTimestamp=134102345678901234"), (0, 1));
         assert_eq!(ev("BugcheckCode=0;SleepInProgress=0;PowerButtonTimestamp=0;LongPowerButtonPressDetected=true"), (0, 1));
         assert_eq!(ev("BugcheckCode=0;SleepInProgress=0;ConnectedStandbyInProgress=true"), (0, 0));
         assert_eq!(ev("BugcheckCode=0;SleepInProgress=4"), (0, 0));
+        // the Colorful X870E bench, S3 only, 2026-12-24: frozen with the screen off, never asleep
+        let bench = "BugcheckCode=0;SleepInProgress=0;PowerButtonTimestamp=0;ConnectedStandbyInProgress=true;CsEntryScenarioInstanceId=13";
+        assert_eq!((on(false, bench), on(true, bench)), ((1, 0), (0, 0)));
+        assert_eq!(on(false, "BugcheckCode=0;SleepInProgress=4;ConnectedStandbyInProgress=true"), (0, 0));
         assert_eq!(ev("BugcheckCode=278;ConnectedStandbyInProgress=true;PowerButtonTimestamp=134102345678901234"), (1, 0));
         // the 13900KS test PC's blue screen of 2026-12-15 (the event's own parameter format)
         let x = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><TimeCreated SystemTime='2026-12-15T11:41:20.1234567Z'/></System><EventData><Data Name='BugcheckCode'>80</Data><Data Name='BugcheckParameter1'>0xfffff80761685a40</Data><Data Name='BugcheckParameter2'>0x10</Data><Data Name='BugcheckParameter3'>0xfffff807e1685a40</Data><Data Name='BugcheckParameter4'>0x2</Data></EventData></Event>";
-        let stops = super::parse_kp41(x).stops;
+        let stops = super::parse_kp41(x, true).stops;
         assert_eq!(stops[0].1, 0x50);
         assert_eq!(stops[0].2, [0xfffff80761685a40, 0x10, 0xfffff807e1685a40, 0x2]);
         assert!(super::bit_flip(0x50, &stops[0].2));
