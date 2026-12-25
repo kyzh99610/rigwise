@@ -72,9 +72,15 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - First real clean-up on the 13900KS (2026-12-25 12:09, with the card's button in an elevated debug build started outside any app package): the extension card part, 25 s, 13 of them for the restore point.
   Its setup took all 14 shared registrations along too, as Kingston's does, and `put_back` had them back two seconds later; the 30 saved registrations were the same afterwards, value by value, and only the part's own two classes, its type library and its folder were gone.
   LightingService then counted the same devices as before (motherboard 4, ENE memory 4) and recognised the same names; no restart of the PC.
+- Second one on the 9800X3D / X670E EXTREME (2026-12-25 12:34, the same way): Holtek's part, then the extension card's, then ENE RGB HAL and WD_BLACK AN1500 ticked together; 17, 15 and 21 s with the restore points.
+  The three DLL parts took no shared registration along, the extension card's all 14 again (`put_back`: 14); afterwards the 30 saved ones were the same value by value, the motherboard part counted 5 devices as before, `_syncDeviceCount(5)`, the same `_deviceName` list.
+  LightingService's restarts by the clean-up count as starts too, so the number the card shows grows by one per part removed.
+- The restarts can set off the motherboard part's known crash: at 12:40:52, 6.0 minutes after the first of the four, once; LightingService and two other processes of that part went on. So removing parts doesn't cure that crash.
+  On the 13900KS it came once too, 6 minutes after the restart of 11:25, but not within 9 minutes of the clean-up's restart at 12:09.
 - `live_armoury` names 4 parts on the 9950X / X870E APEX (extension card, Patriot M.2, AN1500, ENE_EHD_M2, 7 starts since 12-19), all of them 0 in a count by hand over 25 starts; the memory parts skipped there don't show up.
 - ENE_EHD_M2 finds nothing while the enclosure or drive it is for isn't plugged in: the 13900KS has had a ROG enclosure (ESD-S1C) connected before, so it stayed there. The list says so in general only.
 - Not known yet: whether Armoury Crate installs the parts again by itself (on the 9700X two came back on 12-22, by itself or after a click).
+
 ## Checked on the 13900KS (2026-12-21)
 
 - Checked on the 13900KS / ROG STRIX Z690-A D4 (2026-12-21, debug app, read-only: no part has the fault there): Armoury Crate 6.7.6.0, six services running, three component updates, 1.2 s;

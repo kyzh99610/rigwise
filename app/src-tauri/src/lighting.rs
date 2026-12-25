@@ -218,7 +218,7 @@ pub fn repair(ids: &[String], rep: &Reporter) -> Vec<Repaired> {
     wanted.sort_by_key(|p| !p.id.eq_ignore_ascii_case(MOTHERBOARD));
     let mut out: Vec<Repaired> = vec![];
     for p in &wanted {
-        rep.send(&p.id, "install", &tr!("正在让 {name} 重新登记…", name = p.name));
+        rep.send(&p.id, "clean", &tr!("正在让 {name} 重新登记…", name = p.name));
         // the parts share their interfaces, so an earlier one may have brought them all back
         let r = match missing(p) {
             Ok(m) if m.is_empty() => Ok(()),
@@ -233,7 +233,7 @@ pub fn repair(ids: &[String], rep: &Reporter) -> Vec<Repaired> {
     }
     if out.iter().any(|r| r.ok) {
         for p in wanted.iter().filter(|p| out.iter().any(|r| r.ok && r.id == p.id)) {
-            rep.send(&p.id, "install", &tr!("正在重启华硕的灯光服务，看它认出了哪些设备…"));
+            rep.send(&p.id, "clean", &tr!("正在重启华硕的灯光服务，看它认出了哪些设备…"));
         }
         let (reboot, said) = restart_and_look();
         for r in out.iter_mut().filter(|r| r.ok) {
@@ -619,7 +619,7 @@ pub fn clean(ids: &[String], optional: &[Optional], rep: &Reporter) -> Vec<Repai
 
 /// (a restart completes it, what to say)
 fn clean_one(i: &Idle, saved: &[Saved], before: &mut Vec<Found>, rep: &Reporter) -> Result<(bool, String), String> {
-    rep.send(&i.id, "install", &tr!("正在卸载 {name}…", name = i.name));
+    rep.send(&i.id, "clean", &tr!("正在卸载 {name}…", name = i.name));
     let (bundle, _, _) = armoury::hal_bundle(&i.id).ok_or_else(|| tr!("它的安装程序不在 Windows 的安装缓存里，没法卸载"))?;
     let done = armoury::run_setup(&bundle, "/uninstall");
     // whatever the setup says: what it took from the others comes back first
@@ -636,7 +636,7 @@ fn clean_one(i: &Idle, saved: &[Saved], before: &mut Vec<Found>, rep: &Reporter)
     if !reboot && armoury::hal_bundle(&i.id).is_some() {
         return Err(tr!("它的卸载程序说卸好了，但它还在"));
     }
-    rep.send(&i.id, "install", &tr!("正在重启华硕的灯光服务，核对其他设备还在不在…"));
+    rep.send(&i.id, "clean", &tr!("正在重启华硕的灯光服务，核对其他设备还在不在…"));
     match restart_and_look() {
         (true, _) => Ok((true, tr!("已经卸载，但灯光服务没能重启。重启电脑后看看灯光。"))),
         (_, None) => Ok((reboot, tr!("已经卸载。灯光服务的日志里还没看到它认出了哪些设备，到 Armoury Crate 里看看灯光。"))),
