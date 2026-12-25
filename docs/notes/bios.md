@@ -23,8 +23,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   A Windows Update offer of class Firmware is compared with the running BIOS's date (`catdrv::firmware_older`, more than `FW_DATE_SLACK` older = 比现在用的旧), not with the firmware device's old capsule driver, and the install dialog warns (danger) that the flash happens during the restart and the power must stay on.
 - `catdrv::firmware_offer` decides newer / likely newer / current by the installed OEM driver's version, then the BIOS version string, then dates (more than 14 days newer = likely);
   the firmware device's driver counts only when it isn't dated more than 14 days before the running BIOS (`FW_DATE_SLACK`): a BIOS flashed by hand later leaves the last capsule driver behind (the 13900KS: ASUS capsule 10.1.2.1720 of 2022-08-12 under BIOS 4505 of 2025-11-29).
-- Desktop boards (MSI, ASUS, GIGABYTE, ASRock) publish BIOS files only on their own sites, which RigWise doesn't scrape (MSI's and GIGABYTE's answer 403 to automated requests anyway): the BIOS card on the driver page opens the site (`drivers::board_link`), copies the model and names the board's own flash tool.
-- COLORFUL has one global page for drivers, BIOS files and manuals (https://www.colorfulgroup.com/home/download, 2026-12-24), with a search box; it adds the board revision to the name Windows reports ("iGame X870E ULTRA-S V14").
+- Desktop boards (MSI, ASUS, GIGABYTE, ASRock, COLORFUL) publish BIOS files only on their own sites, whose pages RigWise doesn't scrape: the BIOS card on the driver page opens the site (`bios::page`, from `drivers::board_link`), copies the model and names the board's own flash tool.
+- COLORFUL has one global page for drivers, BIOS files and manuals (https://www.colorfulgroup.com/home/download, 2026-12-24), with a search box; it adds the board revision to the name Windows reports ("iGame X870E ULTRA-S V14"), and the lists it loads answer programs too (below).
 - Minisforum boards name the company that makes them ("Meigao Innovation Technology (Shen Zhen) Co., Ltd", system "Micro Computer (HK) Tech Limited" / "DeskMini Series") and a project code as the product (the BD790i reports "DRFXI";
   its BIOS files are DRFXI_<version>_<date>), so `drivers::board_link` sends them to Minisforum's Drivers & Downloads page (https://www.minisforum.com/pages/product-info) with the product name (`minisforum_model`), and the BIOS card shows "Minisforum BD790i (DRFXI)": the owner found the BD790i's BIOS 1.17 there on 2026-12-18 (an automated read of the page that day stopped before the BD790i;
   1.15 of 2026-01 runs on that PC; not flashed: a flash resets the BIOS settings, among them its hand-set DDR5-6000).
@@ -40,7 +40,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Two halves: what this PC runs and which published fixes it has, read offline with the hardware scan (`bios::firmware` → `HwInfo.bios`;
   AGESA, ESRT, AMD / Intel bulletins, Windows Update and Update Catalog offers, see above), and the maker's newest version, looked up in a thread beside the WU search (`bios::check` → `DriverScan.bios`;
   installed BIOS from `hw::firmware_ids`).
-- Newest version only from ASUS, through the JSON API its support site uses (`https://www.asus.com/support/api/product.asmx/GetPDBIOS?website=global&model=…`, always the global site, whatever the window's language: its BIOS files are the same;
+- Newest version only from the two makers whose site answers a program with it, ASUS and Colorful (`bios::Site`; both lists go through one `compare`).
+- ASUS: through the JSON API its support site uses (`https://www.asus.com/support/api/product.asmx/GetPDBIOS?website=global&model=…`, always the global site, whatever the window's language: its BIOS files are the same;
   works for laptops like the G513QY and boards like the ROG STRIX Z690-A GAMING WIFI D4, `Status` FAIL for an unknown model;
   models tried: board product, BIOS-version prefix, system model after `_`), button to `https://www.asus.com/supportonly/<model>/helpdesk_bios/` (`/helpdesk_download/` links are rewritten to it).
 - ASUS lists its beta BIOSes in the same answer with `IsRelease` "0" (4017 and 3886 for the ROG STRIX B650E-I GAMING WIFI, 2026-12-22): one newer than both the newest official version and the running one is named in a line of its own (`beta`), never counted as the update;
@@ -50,9 +51,31 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - A Dell / Lenovo / HP PC whose board names the brand (`drivers::brand_pc_maker`) gets the PC maker's support site, not a board maker's. Windows' last BIOS attempt (ESRT LastAttemptStatus) is named only when that attempt was for a version newer than the one running (`bios::attempt_text`): a failure from before the BIOS that runs now is history.
 - Checked on the 13900KS (2026-12-17, read-only): ASUS's API lists 4701 (2026/11/17), 4601 and 4505 for the ROG STRIX Z690-A GAMING WIFI D4, the card says 4505 → 4701 with the global helpdesk_bios link and EZ Flash as the board's flash tool;
   microcode 0x12F counts as the Vmin shift fix; ESRT firmware version 17669 = 0x4505.
-- When ASUS's site gives no answer (`lookup_failed`, asked twice), the card says so in a warning, the overview lists 华硕官网（BIOS） among what couldn't be looked up, the reason goes to the log, and the catalog's "same as the newest there" loses its green tick.
+- Colorful (since 2026-12-24, the owner's yes to `colorful_lookup`): its download page loads three JSON lists, and RigWise asks for the same ones:
+  `/Home/GetProductClassList` (the motherboard series are those of `parent_id` 84: iGame, CVN, BATTLE-AX, COLORFUL, COLORFIRE), `/Home/GetProduct?modelid=84&attrId=<series>` (its boards) and `/Home/GetProductDownload?mid=84&id=<board>` (its files).
+  In a file's entry `files` 2899 means BIOS, 2898 a driver and 2900 a manual; two BIOSes had none, and one LAN driver was filed under 2899.
+  The version is taken from the title: 4 of 544 BIOS entries of 77 boards name another version in their text, and for those the file's name agrees with the title.
+  The date is `edit_time`, which equals the text's date in all but 4 entries.
+- Colorful's versions: "(Beta)" stands in the first line of the text; a "T" at the end marks a test version too, with numbers of its own (0013T of 2026-12-07 is newer than 1004 of 2026-10-27), so only dates place it (`bios::order`).
+  An "A" at the end is another line for another circuit board (H510M-K M.2 V20: 1005 for PCB V1.0, 1005A to 1010A for V2.0): neither is ever offered the other's.
+- Colorful's list names most boards with their revision (308 of 324, "V14", "V21A", "YV14", "Ver1.4"), and revisions have BIOS files of their own.
+  Windows reports it as the board's version (SMBIOS type 2: "iGame X870E ULTRA-S" + "V14" on the 9950X / X870E ULTRA-S, 2026-12-24) or inside the product ("CVN B850I GAMING FROZEN V14", seen on Geekbench).
+  Without it nothing is looked up further, also when the list has one revision only (`colorful_match`): a wrong list could lead to a wrong flash.
+  A board that isn't listed gets the download page and the comparison by date; answers without a single board in them count as a failed lookup.
+- Many of Colorful's notes ask for a certain way or order ("manual updating in a UEFI DOS environment is required", "You must first upgrade to BIOS version 1009 before updating to 1010", "Please update the MCU firmware before updating this BIOS"), so the card sends the user to the version's notes first, then to the BIOS guide under "Manual" when the board has one (62 of 77).
+- Three of seven single requests to Colorful got no connection from the 13900KS, while 82 over one kept-open connection all came back at about 0.3 s each: one client for all requests, up to three tries of 8 s each, 45 s in all.
+  `live_colorful` asks for any board by its name (`RIGWISE_BOARD="product|version"`); the bench's board took 1.5 s from the 13900KS and gave 1004 as the newest and 0013T as the test version.
+  Unchecked: the card on the bench itself, which runs 1003.
+- When the maker's site gives no answer (`lookup_failed`), the card says so in a warning, the overview lists it (华硕官网（BIOS）, `BiosStatus::site_name`) among what couldn't be looked up, the reason goes to the log, and the catalog's "same as the newest there" loses its green tick.
   Until 2026-12-23 it kept the tick and said nothing: one lost request at the start of the app on the 13900KS, whose BIOS 4505 is older than ASUS's 4701.
-- MSI and Gigabyte answer programs with Akamai "Access Denied" (2026-12-17): don't get around it; other makers get the age, the comparison by date, their support site and the model to search.
+- MSI and Gigabyte answer programs with Akamai "Access Denied" (2026-12-17), ASRock with a 212-byte Incapsula script that checks for a browser (2026-12-24): don't get around it; these and the other makers get the age, the comparison by date, their support site and the model to search.
+- ASRock's card opens the board's own BIOS list (`bios::asrock_page`): `https://www.asrock.com/mb/AMD|Intel/<name Windows reports, without slashes>/bios.html`.
+  The Phantom Gaming series is on `pg.asrock.com` under the same path: by the search on asrock.com that is every board with "Phantom Gaming", "PG", "Nova", "Riptide" or "Lightning" in its name (2026-12-24), and the X870E Nova WiFi gets a 404 on the main site.
+  In a browser it opened for 13 boards on the main site, from the Z77 Extreme4 (2012) to the X870E Taichi OCF, and 7 on the other (2026-12-24), names with "/", "+" and "R2.0" among them.
+  The product page with `#BIOS` behind it (`index.asp#BIOS`) looks nicer but isn't used: the X870E Taichi OCF's own design ignores the `#BIOS`, and the main site drops it when it sends on to `pg.asrock.com`.
+  The boards of the DeskMini barebones (B660M-STX, X600M-STX) get a 404: their BIOS is on the barebone's page.
+  The Fatal1ty boards report their name without that word ("B450 Gaming-ITX/ac") and get a 404 there, so "Gaming" boards that aren't "Phantom Gaming" open the site's search with the model filled in.
+  RigWise can't try the address, so the card's text says what to do when it doesn't open.
 
 ## Known defects (known.rs)
 
@@ -85,6 +108,6 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   the 13900KS has REV_03; that B3 fixed other drops is forum talk only, so REV_02/03 count as not affected by this erratum and nothing more);
   Intel I226 drops (driver 2.1.3.15 / 1.1.4.42 plus NVM 2.22, which isn't readable);
   Intel Wi-Fi FragAttacks INTEL-SA-00473.
-- Looked at and left out for lack of a maker statement or a way to tell: Intel BE200 on AMD, Samsung 870 EVO, Phison and KB5063878 (Phison could not reproduce), NVIDIA's RTX 5060 UEFI firmware tool (RTX 5070 not covered, no fixed VBIOS versions published), ASRock's 9800X3D BIOS notices (pages unreadable to fetch).
+- Looked at and left out for lack of a maker statement or a way to tell: Intel BE200 on AMD, Samsung 870 EVO, Phison and KB5063878 (Phison could not reproduce), NVIDIA's RTX 5060 UEFI firmware tool (RTX 5070 not covered, no fixed VBIOS versions published), ASRock's 9800X3D BIOS notices (its pages answer programs with the bot check above).
 - `live_known` prints the list for this PC (13900KS, 2026-12-17, not elevated: microcode, RTX 50 driver and Wi-Fi driver fixed; Secure Boot certificates, missing ROPs and I225 not affected; PKfail unknown; ME 16.1.38 affected (info tip); 10 entries without matching hardware).
 - Without a list of drives (`Facts.disks_unread`) the SSD firmware entries are “unknown”, not “not on this PC”; the page counts them apart (另有 {n} 条这次没查成) and names no device.

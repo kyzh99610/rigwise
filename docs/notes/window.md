@@ -48,7 +48,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 
 ## “Everything is fine” only when every source answered
 
-- The overview never says "all up to date" for a source whose lookup failed: `DriverScan.incomplete` (NVIDIA / Intel / AMD, and ASUS for the BIOS since 2026-12-23), `wu_error`, the history error and an unreadable disk list (`DiskScan.error`) show as 没查成;
+- The overview never says "all up to date" for a source whose lookup failed: `DriverScan.incomplete` (NVIDIA / Intel / AMD, and the board maker for the BIOS: ASUS since 2026-12-23, Colorful since 2026-12-24), `wu_error`, the history error and an unreadable disk list (`DiskScan.error`) show as 没查成;
   an app update that ran but isn't confirmed counts apart from the successes, and a confirmation needs a newer version, not just another string (`apps::moved_on`).
 - Whatever couldn't be read is named (since 2026-12-23): `drvMissing()` for the driver page, `hwMissing()` for the hardware check (`Os.unread`, the hardware error records), `S.stUnread` for the startup page, `S.crashErr` for the check after an unexpected shutdown.
   The sentence at the top of 总览 lists them, and the cards of 硬件检查 and 开机启动 aren't green while one is missing.

@@ -15,18 +15,21 @@
 //! server, HEDT, workstation and embedded parts are left out. Laptop and brand-PC firmware is often
 //! in the Microsoft Update Catalog: `catdrv::firmware_offer`.
 //!
-//! Newest version (`check`, network, beside the Windows Update search): ASUS only, through the JSON
-//! API its own support site uses (`/support/api/product.asmx/GetPDBIOS`; laptops and desktop boards
-//! alike, `Status` FAIL for a model it doesn't know). MSI and Gigabyte answer programs with "Access
-//! Denied" (bot protection, checked 2026-12-17), and RigWise doesn't get around that: there the card
-//! shows the age, the comparison by date and opens the maker's site.
+//! Newest version (`check`, network, beside the Windows Update search): from the two makers whose site
+//! answers a program (`Site`). ASUS through the JSON API its own support site uses
+//! (`/support/api/product.asmx/GetPDBIOS`; laptops and desktop boards alike, `Status` FAIL for a model
+//! it doesn't know), Colorful through the JSON its download page loads (`colorful_lookup`). MSI and
+//! Gigabyte answer programs with "Access Denied" (bot protection, checked 2026-12-17), ASRock with a
+//! script that checks for a browser (2026-12-24), and RigWise doesn't get around that: there the card
+//! shows the age, the comparison by date and opens the maker's site, for ASRock the board's own BIOS
+//! page (`asrock_page`).
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use winreg::RegKey;
 use winreg::enums::HKEY_LOCAL_MACHINE;
 
@@ -51,8 +54,8 @@ pub struct BiosStatus {
     /// the maker's own word for the newest one ("推荐", "Recommended"), "" when none
     pub severity: String,
     /// a test version the maker lists that is newer than both the newest official one and the
-    /// installed one (ASUS only; "" when none). Shown, never recommended: `update_available`,
-    /// `latest` and `current` are about official versions
+    /// installed one ("" when none). Shown, never recommended: `update_available`, `latest` and
+    /// `current` are about official versions
     pub beta: String,
     pub beta_date: String,
     /// the AGESA its release notes name, "" when none
@@ -70,6 +73,9 @@ pub struct BiosStatus {
     pub search: String,
     /// the maker's site was asked and gave no answer: whether a newer BIOS exists isn't known
     pub lookup_failed: bool,
+    /// whose site was asked; None = this maker's site doesn't answer programs
+    #[serde(skip)]
+    pub(crate) site: Option<Site>,
     /// why the newest version is unknown, or that this one is the newest (translated); "" when
     /// the maker publishes no version a program may read (the card explains that itself)
     pub note: String,
@@ -79,18 +85,140 @@ pub struct BiosStatus {
     pub agesa_noted_since: String,
 }
 
-/// One BIOS file ASUS lists for a model.
+impl BiosStatus {
+    /// The maker's site as the overview names it among the lookups that failed.
+    pub fn site_name(&self) -> String {
+        tr!("{maker}官网（BIOS）", maker = self.site.map(Site::name).unwrap_or_else(|| self.maker.clone()))
+    }
+}
+
+/// The makers whose support site answers a program with a model's BIOS versions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Site {
+    Asus,
+    Colorful,
+}
+
+impl Site {
+    /// `makers`: the board's and the system's maker as the firmware names them ("COLORFUL", or
+    /// "Colorful Technology And Development Co.,LTD" on many of its boards).
+    fn of(makers: &str) -> Option<Site> {
+        let m = makers.to_lowercase();
+        if m.contains("asus") {
+            Some(Site::Asus)
+        } else if m.contains("colorful") {
+            Some(Site::Colorful)
+        } else {
+            None
+        }
+    }
+
+    /// The maker as the window names it.
+    fn name(self) -> String {
+        match self {
+            Site::Asus => tr!("华硕"),
+            Site::Colorful => tr!("七彩虹"),
+        }
+    }
+
+    /// `v` as this maker numbers its versions; None for any other form.
+    fn ver(self, v: &str) -> Option<Ver> {
+        match self {
+            Site::Asus => ver_num(v).map(|num| Ver { num, line: None }),
+            Site::Colorful => colorful_ver(v),
+        }
+    }
+
+    /// The AGESA the release notes of a version name, as the card shows it.
+    fn agesa(self, notes: &str) -> Option<String> {
+        match self {
+            Site::Asus => agesa_update(notes).flatten(),
+            Site::Colorful => colorful_pi(notes),
+        }
+    }
+}
+
+/// A BIOS version: its number, and the letter Colorful puts behind some: "T" for test versions,
+/// which are numbered on their own (0013T of December came after 1004 of October), "A" for a
+/// second line of versions beside the normal one, made for another circuit board (H510M-K M.2 V20:
+/// 1005 for PCB V1.0, 1005A to 1010A for V2.0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ver {
+    num: u32,
+    line: Option<char>,
+}
+
+const TEST: Option<char> = Some('T');
+
+/// How BIOS `a` stands to BIOS `b` of the same board, each a version and its date (YYYY-MM-DD, or
+/// ""): by number within one line, by date between a test version and the normal ones. None when
+/// that can't be told.
+fn order(a: &(Ver, String), b: &(Ver, String)) -> Option<Ordering> {
+    if a.0.line == b.0.line {
+        Some(a.0.num.cmp(&b.0.num))
+    } else if (a.0.line == TEST || b.0.line == TEST) && !a.1.is_empty() && !b.1.is_empty() {
+        Some(a.1.cmp(&b.1)).filter(|o| *o != Ordering::Equal)
+    } else {
+        None
+    }
+}
+
+/// One BIOS file a maker lists for a model.
 #[derive(Clone, Debug, PartialEq)]
-struct AsusBios {
+struct MakerBios {
     version: String,
     date: String,
+    /// the maker's own word for it, ASUS only
     severity: String,
-    /// a Windows updater ("BIOS Update(Windows)"); otherwise a file for EZ Flash
+    /// a Windows updater (ASUS's "BIOS Update(Windows)"); otherwise a file to flash from a USB drive
     windows: bool,
-    /// ASUS marks it "Beta Version" on its page (`IsRelease` "0")
+    /// a test version: ASUS's "Beta Version" (`IsRelease` "0"), Colorful's "(Beta)"
     beta: bool,
-    /// ASUS's release notes for this version, tags removed, one line per `<br>`
+    /// the release notes for this version, tags removed, one line per `<br>`
     notes: String,
+}
+
+/// Where a newer BIOS for this PC is on its maker's site.
+struct Page {
+    label: String,
+    url: String,
+    /// what to type into the site's search box, "" when `url` needs none
+    search: String,
+    /// `url` is this model's own BIOS page
+    exact: bool,
+}
+
+/// `drivers::board_link` for the BIOS instead of the drivers.
+fn page(board_maker: &str, system_maker: &str, product: &str, system_model: &str, amd: bool) -> Option<Page> {
+    let (label, url, search) = drivers::board_link(board_maker, system_maker, product, system_model)?;
+    if board_maker.trim().eq_ignore_ascii_case("asrock") {
+        if let Some((url, exact)) = asrock_page(product, amd) {
+            return Some(Page { label, url, search: String::new(), exact });
+        }
+    }
+    // the ASUS model page opens on its driver tab; the BIOS tab is next to it
+    Some(Page { label, url: url.replace("/helpdesk_download/", "/helpdesk_bios/"), search, exact: false })
+}
+
+/// ASRock's page with a board's BIOS files, by the name the firmware reports, and whether it is that
+/// board's own: "X670E Taichi Carrara" → https://www.asrock.com/mb/AMD/X670E%20Taichi%20Carrara/bios.html.
+/// Slashes fall out of the name there ("Z790 Pro RS/D4" → "Z790 Pro RSD4"). The Phantom Gaming series
+/// has a site of its own: by the search on asrock.com, every board with one of the words below in its
+/// name is there, and the newer ones get a 404 on the main site. 19 boards from 2012 to 2025 opened
+/// this way in a browser (2026-12-24). Boards of the older Fatal1ty series don't, because their
+/// firmware leaves that word out ("B450 Gaming-ITX/ac"): the site's search finds them, also by a link.
+/// RigWise can't try the address itself: the site answers programs with its bot check.
+fn asrock_page(product: &str, amd: bool) -> Option<(String, bool)> {
+    let p = product.trim();
+    if drivers::placeholder_name(p) {
+        return None;
+    }
+    let phantom = p.contains("Phantom Gaming") || p.split([' ', '-', '/']).any(|w| ["PG", "Nova", "Riptide", "Lightning"].iter().any(|x| w.eq_ignore_ascii_case(x)));
+    if p.contains("Gaming") && !phantom && !p.contains("Fatal1ty") {
+        return Some((format!("https://www.asrock.com/support/index.asp?Model={}", drivers::url_encode(p)), false));
+    }
+    let (site, folder) = (if phantom { "pg" } else { "www" }, if amd { "AMD" } else { "Intel" });
+    Some((format!("https://{site}.asrock.com/mb/{folder}/{}/bios.html", drivers::url_encode(&p.replace('/', ""))), true))
 }
 
 pub fn check() -> BiosStatus {
@@ -98,7 +226,8 @@ pub fn check() -> BiosStatus {
     let mut s = BiosStatus { installed: f.bios_version.clone(), installed_date: smbios_date(&f.bios_date), ..Default::default() };
     s.years = years_since(&s.installed_date, &chrono::Local::now().format("%Y-%m-%d").to_string());
     let makers = format!("{} {}", f.board_maker, f.system_maker).to_lowercase();
-    let site = drivers::board_link(&f.board_maker, &f.system_maker, &f.board_product, &f.system_product);
+    let amd = crate::msr::ident().0 == crate::msr::Vendor::Amd;
+    let site = page(&f.board_maker, &f.system_maker, &f.board_product, &f.system_product, amd);
     let brand_pc = drivers::brand_pc_maker(&f.board_maker, &f.system_maker);
     let pick = |a: &str, b: &str| if a.is_empty() { b.to_string() } else { a.to_string() };
     (s.maker, s.model) = if brand_pc {
@@ -106,19 +235,20 @@ pub fn check() -> BiosStatus {
     } else {
         (pick(&f.board_maker, &f.system_maker), pick(&f.board_product, &f.system_product))
     };
-    if makers.contains("asus") {
-        asus(&mut s, &f);
+    s.site = Site::of(&makers);
+    match s.site {
+        Some(Site::Asus) => asus(&mut s, &f),
+        Some(Site::Colorful) => colorful(&mut s, &f),
+        None => {}
     }
     if s.url.is_empty() {
-        match &site {
-            Some((_, url, search)) => {
-                // the ASUS model page opens on its driver tab; the BIOS tab is next to it
-                s.url = url.replace("/helpdesk_download/", "/helpdesk_bios/");
-                s.search = search.clone();
+        match site {
+            Some(p) => {
                 // a project code the maker's page doesn't use (Minisforum "DRFXI" = BD790i)
-                if !search.is_empty() && !s.model.contains(search.as_str()) {
-                    s.model = format!("{search} ({})", s.model);
+                if !p.search.is_empty() && !s.model.contains(p.search.as_str()) {
+                    s.model = format!("{} ({})", p.search, s.model);
                 }
+                (s.url, s.search, s.exact) = (p.url, p.search, p.exact);
             }
             None => s.note = tr!("认不出主板厂商，请到主板或整机厂商的官网按型号找 BIOS"),
         }
@@ -155,7 +285,7 @@ fn asus(s: &mut BiosStatus, f: &hw::FirmwareIds) {
                 // as asus.com.cn (ROG STRIX Z690-A GAMING WIFI D4: 4701 / 4601 / 4505, 2026-12-17)
                 s.url = format!("https://www.asus.com/supportonly/{}/helpdesk_bios/", drivers::url_encode(&s.model.to_lowercase()));
                 s.exact = true;
-                compare(s, &list);
+                asus_compare(s, &list);
                 // ASUS writes no AGESA string where Windows can read it (ROG CROSSHAIR X670E EXTREME,
                 // BIOS 3902, 2026-12-20), but its notes name each AGESA update
                 if let Some((pi, since)) = asus_agesa(&list, &f.bios_version) {
@@ -174,51 +304,63 @@ fn asus(s: &mut BiosStatus, f: &hw::FirmwareIds) {
     }
 }
 
-/// Newest official version of `list` against the installed one; fills latest, beta, how and note.
-fn compare(s: &mut BiosStatus, list: &[AsusBios]) {
-    let have = ver_num(&s.installed);
-    let best = list.iter().filter(|b| !b.beta).max_by_key(|b| (ver_num(&b.version).unwrap_or(0), b.windows));
+/// `compare` with ASUS's list, and how to install its newest version.
+fn asus_compare(s: &mut BiosStatus, list: &[MakerBios]) {
+    compare(s, Site::Asus, list);
+    if s.update_available {
+        s.how = if list.iter().any(|b| b.windows && !b.beta && b.version == s.latest) {
+            tr!("华硕提供在 Windows 里运行的 BIOS 更新程序：插着电源运行，更新时别关机。")
+        } else {
+            tr!("这一版只有 EZ Flash 文件：解压到 FAT32 格式的 U 盘，开机进 BIOS（华硕笔记本按 F2，台式机按 Del），用 EZ Flash 从 U 盘更新。插着电源，更新时别关机。")
+        };
+    }
+}
+
+/// Newest official version of `list` against the installed one; fills latest, beta and note.
+fn compare(s: &mut BiosStatus, site: Site, list: &[MakerBios]) {
+    let maker = site.name();
+    let of = |b: &MakerBios| site.ver(&b.version).map(|v| (v, b.date.clone()));
+    let above = |a: &(Ver, String), b: &Option<(Ver, String)>| b.as_ref().is_none_or(|b| order(a, b) == Some(Ordering::Greater));
+    let have = site.ver(&s.installed).map(|v| (v, s.installed_date.clone()));
+    // versions of another line are for other hardware; a test version leads to the normal one
+    let line = have.as_ref().and_then(|h| h.0.line).filter(|l| Some(*l) != TEST);
+    let best = list.iter().filter(|b| !b.beta && of(b).is_none_or(|v| v.0.line == line)).max_by_key(|b| (of(b).map_or(0, |v| v.0.num), b.windows));
+    let newest = best.and_then(of);
     // a test version older than an official one has been replaced by it
-    let past = have.max(best.and_then(|b| ver_num(&b.version)));
-    if let Some(t) = list.iter().filter(|b| b.beta && ver_num(&b.version) > past).max_by_key(|b| ver_num(&b.version)) {
+    let tests = list.iter().filter(|b| b.beta && of(b).is_some_and(|v| above(&v, &have) && above(&v, &newest)));
+    if let Some(t) = tests.max_by(|a, b| of(a).zip(of(b)).and_then(|(a, b)| order(&a, &b)).unwrap_or(Ordering::Equal)) {
         s.beta = t.version.clone();
         s.beta_date = t.date.clone();
-        s.beta_agesa = agesa_update(&t.notes).flatten().unwrap_or_default();
+        s.beta_agesa = site.agesa(&t.notes).unwrap_or_default();
     }
     let Some(best) = best else { return };
     s.latest = best.version.clone();
     s.latest_date = best.date.clone();
     s.severity = best.severity.clone();
-    let windows = list.iter().any(|b| b.windows && !b.beta && b.version == best.version);
-    match (have, ver_num(&best.version)) {
-        (Some(have), Some(new)) if new > have => {
-            s.update_available = true;
-            s.how = if windows {
-                tr!("华硕提供在 Windows 里运行的 BIOS 更新程序：插着电源运行，更新时别关机。")
-            } else {
-                tr!("这一版只有 EZ Flash 文件：解压到 FAT32 格式的 U 盘，开机进 BIOS（华硕笔记本按 F2，台式机按 Del），用 EZ Flash 从 U 盘更新。插着电源，更新时别关机。")
-            };
-        }
+    let listed = list.iter().find(|b| of(b).zip(have.as_ref()).is_some_and(|(b, h)| b.0 == h.0));
+    let test = listed.is_some_and(|b| b.beta) || have.as_ref().is_some_and(|h| h.0.line == TEST);
+    match newest.zip(have.as_ref()).and_then(|(new, have)| order(&new, have)) {
+        Some(Ordering::Greater) => s.update_available = true,
         // newer than everything listed: a test version, or one the PC came with
-        (Some(have), Some(new)) if have > new && !list.iter().any(|b| ver_num(&b.version) == Some(have)) => {
-            s.note = tr!("现在的 BIOS {have} 不在华硕官网的列表里，版本号比列出的最新版 {new} 还高，可能是测试版", have = s.installed, new = best.version);
+        Some(Ordering::Less) if listed.is_none() && !test => {
+            s.note = tr!("现在的 BIOS {have} 不在{maker}官网的列表里，版本号比列出的最新版 {new} 还高，可能是测试版", have = s.installed, maker, new = best.version);
         }
-        (Some(_), Some(_)) => {
+        Some(_) => {
             s.current = true;
-            s.note = if list.iter().any(|b| b.beta && ver_num(&b.version) == have) {
-                tr!("现在装的是华硕的测试版，比最新的正式版 {latest} 还新", latest = best.version)
+            s.note = if test {
+                tr!("现在装的是{maker}的测试版，比最新的正式版 {latest} 还新", maker, latest = best.version)
             } else {
-                tr!("已经是华硕官网最新的 BIOS")
+                tr!("已经是{maker}官网最新的 BIOS", maker)
             };
         }
-        _ => s.note = tr!("认不出版本号（现在 {have}，官网 {new}），请自己对照", have = s.installed, new = best.version),
+        None => s.note = tr!("认不出版本号（现在 {have}，官网 {new}），请自己对照", have = s.installed, new = best.version),
     }
 }
 
 /// ASUS's BIOS list for `model`: empty when ASUS doesn't know the model or lists no BIOS for it.
 /// Asked a second time when the first request fails: it goes out while every other start-up scan is
 /// online too, and one lost request hid the newer BIOS of the 13900KS until the next scan (2026-12-23).
-fn asus_lookup(model: &str) -> Result<Vec<AsusBios>, String> {
+fn asus_lookup(model: &str) -> Result<Vec<MakerBios>, String> {
     let url = format!("https://www.asus.com/support/api/product.asmx/GetPDBIOS?website=global&model={}&pdhashedid=&cpu=", drivers::url_encode(model));
     let client = drivers::http()?;
     let ask = || client.get(&url).timeout(Duration::from_secs(20)).send().and_then(|r| r.json::<serde_json::Value>());
@@ -227,11 +369,15 @@ fn asus_lookup(model: &str) -> Result<Vec<AsusBios>, String> {
             std::thread::sleep(Duration::from_secs(2));
             ask()
         })
-        .map_err(|e| tr!("没连上华硕官网查 BIOS：{e}", e = drivers::web_error(e)))?;
+        .map_err(|e| no_answer(Site::Asus, drivers::web_error(e)))?;
     Ok(parse_asus(&v))
 }
 
-fn parse_asus(v: &serde_json::Value) -> Vec<AsusBios> {
+fn no_answer(site: Site, e: String) -> String {
+    tr!("没连上{maker}官网查 BIOS：{e}", maker = site.name(), e)
+}
+
+fn parse_asus(v: &serde_json::Value) -> Vec<MakerBios> {
     if v["Status"].as_str() != Some("SUCCESS") {
         return vec![];
     }
@@ -247,7 +393,7 @@ fn parse_asus(v: &serde_json::Value) -> Vec<AsusBios> {
             if version.is_empty() {
                 continue;
             }
-            out.push(AsusBios {
+            out.push(MakerBios {
                 version,
                 date: f["ReleaseDate"].as_str().unwrap_or("").trim().replace('/', "-"),
                 severity: f["severityContentWording"].as_str().unwrap_or("").trim().to_string(),
@@ -260,7 +406,7 @@ fn parse_asus(v: &serde_json::Value) -> Vec<AsusBios> {
     out
 }
 
-/// ASUS's HTML release notes as plain text: every tag (`<br>` mostly) ends a line.
+/// A maker's HTML release notes as plain text: every tag (`<br>` mostly) ends a line.
 fn notes_text(html: &str) -> String {
     let mut out = String::new();
     let mut in_tag = false;
@@ -337,13 +483,13 @@ fn agesa_update(notes: &str) -> Option<Option<String>> {
 /// note that named one (a later BIOS keeps the AGESA its notes don't change), as (PI, from version).
 /// None when the list doesn't hold the installed version: an older BIOS may lie past the oldest
 /// listed one, and nothing then says which notes are missing.
-fn asus_agesa(list: &[AsusBios], installed: &str) -> Option<(String, String)> {
+fn asus_agesa(list: &[MakerBios], installed: &str) -> Option<(String, String)> {
     let have = ver_num(installed)?;
     if !list.iter().any(|b| ver_num(&b.version) == Some(have)) {
         return None;
     }
     // a test version's notes speak for itself only: an official one needn't carry what it tried
-    let mut older: Vec<&AsusBios> = list.iter().filter(|b| ver_num(&b.version).is_some_and(|v| v == have || (v < have && !b.beta))).collect();
+    let mut older: Vec<&MakerBios> = list.iter().filter(|b| ver_num(&b.version).is_some_and(|v| v == have || (v < have && !b.beta))).collect();
     older.sort_by_key(|b| std::cmp::Reverse(ver_num(&b.version)));
     // the newest note that changed the AGESA decides, also when it names no usable version
     let pi = older.iter().find_map(|b| agesa_update(&b.notes).map(|pi| pi.map(|pi| (pi, b.version.clone()))))?;
@@ -389,6 +535,186 @@ fn asus_noted(board: &Board) -> Option<(String, String, String)> {
 fn asus_noted_for(n: &AsusNoted, board: &Board) -> Option<(String, String, String)> {
     let same = board.maker.to_ascii_lowercase().contains("asus") && n.product.trim() == board.product.trim() && n.bios.trim() == board.bios_version.trim();
     (same && !n.agesa.is_empty()).then(|| (n.agesa.clone(), n.since.clone(), "ASUS".to_string()))
+}
+
+/// Colorful's class for motherboards among the products on its download page.
+const COLORFUL_BOARDS: &str = "84";
+
+/// A board on Colorful's download page and what it lists for it.
+#[derive(Debug)]
+struct ColorfulBoard {
+    /// with the board's revision: "iGame X870E ULTRA-S V14"
+    name: String,
+    /// its page, which opens on the drivers; BIOS files and manuals have tabs of their own
+    url: String,
+    bios: Vec<MakerBios>,
+    /// the manuals hold one about updating the BIOS
+    guide: bool,
+}
+
+fn colorful(s: &mut BiosStatus, f: &hw::FirmwareIds) {
+    let product = if f.board_product.is_empty() { &f.system_product } else { &f.board_product };
+    match colorful_lookup(product, &f.board_version) {
+        Ok(Some(b)) => {
+            colorful_compare(s, &b);
+            (s.model, s.url, s.exact) = (b.name, b.url, true);
+        }
+        // not on its list, or only with a revision the firmware doesn't tell: the page with the search
+        Ok(None) => {}
+        Err(e) => {
+            s.lookup_failed = true;
+            s.note = e;
+        }
+    }
+}
+
+/// `compare` with Colorful's list, and how to install its newest version. Many of its notes ask for
+/// a certain way or order ("manual updating in a UEFI DOS environment is required", "You must first
+/// upgrade to BIOS version 1009 before updating to 1010"), so the text sends to them first.
+fn colorful_compare(s: &mut BiosStatus, b: &ColorfulBoard) {
+    compare(s, Site::Colorful, &b.bios);
+    if s.update_available {
+        s.how = if b.guide {
+            tr!("在七彩虹的下载页点“BIOS”，下载这一版。先看清它的说明：有的版本要先升到某个中间版本，或者只能用指定的方法刷。步骤照“Manual”里的 BIOS 更新教程做。刷之前记下改过的设置（比如 EXPO / XMP），刷完会恢复默认；刷写时别断电。")
+        } else {
+            tr!("在七彩虹的下载页点“BIOS”，下载这一版。先看清它的说明：有的版本要先升到某个中间版本，或者只能用指定的方法刷。刷之前记下改过的设置（比如 EXPO / XMP），刷完会恢复默认；刷写时别断电。")
+        };
+    }
+}
+
+/// The board Windows names, looked up on Colorful's site (`colorful_find`). One client for all
+/// requests, because they then share one connection: three of seven single requests from the 13900KS
+/// got none, while 82 in a row on a kept-open one all came back (2026-12-24).
+fn colorful_lookup(product: &str, version: &str) -> Result<Option<ColorfulBoard>, String> {
+    let client = drivers::http().map_err(|e| no_answer(Site::Colorful, e))?;
+    let end = Instant::now() + Duration::from_secs(45);
+    colorful_find(product, version, |what| {
+        let url = format!("https://www.colorfulgroup.com/Home/{what}");
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            match client.get(&url).timeout(Duration::from_secs(8)).send().and_then(|r| r.error_for_status()).and_then(|r| r.json()) {
+                Ok(v) => return Ok(v),
+                Err(_) if tries < 3 && Instant::now() < end => std::thread::sleep(Duration::from_secs(1)),
+                Err(e) => return Err(no_answer(Site::Colorful, drivers::web_error(e))),
+            }
+        }
+    })
+}
+
+/// Colorful's download page loads its product series, the boards of a series and a board's files as
+/// JSON from three addresses, which answer programs too (checked for 77 boards with 544 BIOS files,
+/// 2026-12-24): `ask` gets the last part of each. `None` = the board isn't listed.
+fn colorful_find(product: &str, version: &str, ask: impl Fn(&str) -> Result<Vec<serde_json::Value>, String>) -> Result<Option<ColorfulBoard>, String> {
+    let mut boards = Vec::new();
+    let series = colorful_series(&ask("GetProductClassList")?, product);
+    for (i, id) in series.iter().enumerate() {
+        boards.extend(colorful_items(&ask(&format!("GetProduct?modelid={COLORFUL_BOARDS}&attrId={}", drivers::url_encode(id)))?));
+        let Some((id, name)) = colorful_match(&boards, product, version, i + 1 == series.len()) else { continue };
+        let at = format!("mid={COLORFUL_BOARDS}&id={}", drivers::url_encode(id));
+        let (bios, guide) = parse_colorful(&ask(&format!("GetProductDownload?{at}"))?);
+        return Ok(Some(ColorfulBoard { name: words(name), url: format!("https://www.colorfulgroup.com/home/DownLoadInfo?{at}"), bios, guide }));
+    }
+    // answers without a single board in them: the site changed, which says nothing about this board
+    if boards.is_empty() {
+        return Err(tr!("{maker}官网的数据格式变了，读不出 BIOS 列表", maker = Site::Colorful.name()));
+    }
+    Ok(None)
+}
+
+fn words(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// (id, name) of every entry in one of Colorful's lists.
+fn colorful_items(v: &[serde_json::Value]) -> Vec<(String, String)> {
+    v.iter().filter_map(|x| Some((x["id"].as_str()?.to_string(), x["name"].as_str()?.to_string()))).collect()
+}
+
+/// The motherboard series (iGame, CVN, BATTLE-AX, COLORFUL, COLORFIRE), the one the board's name
+/// starts with first.
+fn colorful_series(classes: &[serde_json::Value], product: &str) -> Vec<String> {
+    let boards: Vec<serde_json::Value> = classes.iter().filter(|c| c["parent_id"].as_str() == Some(COLORFUL_BOARDS)).cloned().collect();
+    let first = |s: &str| s.split_whitespace().next().unwrap_or_default().to_lowercase();
+    let mut series = colorful_items(&boards);
+    series.sort_by_key(|(_, name)| first(name) != first(product));
+    series.into_iter().map(|(id, _)| id).collect()
+}
+
+/// The board the firmware names (`product` and the board's `version`) among Colorful's, whose names
+/// end in the revision: "iGame X870E ULTRA-S" with version "V14" is "iGame X870E ULTRA-S V14"
+/// (9950X / X870E ULTRA-S, 2026-12-24); other boards carry it in the product ("CVN B850I GAMING
+/// FROZEN V14"). Revisions have BIOS files of their own, so one the firmware doesn't tell is never
+/// guessed. `all`: the last series is in, so a board without any revision can be told.
+fn colorful_match<'a>(boards: &'a [(String, String)], product: &str, version: &str, all: bool) -> Option<&'a (String, String)> {
+    let key = |s: &str| words(s).to_lowercase();
+    let find = |want: &str| boards.iter().find(|b| key(&b.1) == want);
+    let (p, v) = (key(product), key(version));
+    if p.is_empty() {
+        return None;
+    }
+    if let Some(b) = (!v.is_empty()).then(|| find(&format!("{p} {v}"))).flatten() {
+        return Some(b);
+    }
+    let own = p.rsplit(' ').next().is_some_and(is_revision);
+    let revised = |name: &str| name.strip_prefix(p.as_str()).and_then(|r| r.strip_prefix(' ')).is_some_and(is_revision);
+    if own || (all && !boards.iter().any(|b| revised(&key(&b.1)))) { find(&p) } else { None }
+}
+
+/// "v14", "v21a", "yv14", "ver1.4": the last word of most names on Colorful's list (lower case).
+fn is_revision(w: &str) -> bool {
+    ["ver", "yv", "v"].iter().filter_map(|p| w.strip_prefix(p)).any(|n| {
+        let digits = n.trim_end_matches(|c: char| c.is_ascii_lowercase());
+        n.len() - digits.len() < 2 && digits.starts_with(|c: char| c.is_ascii_digit()) && digits.chars().all(|c| c.is_ascii_digit() || c == '.')
+    })
+}
+
+/// The BIOS versions among a board's files, and whether its manuals hold one about updating them.
+/// The version comes from the title ("iGame X870E Ultra-S V14 BIOS 1004", or just "1007"): four of
+/// 544 notes name another one than their title and file do. Colorful files its BIOSes under 2899,
+/// where a LAN driver sits too, and left the kind out twice.
+fn parse_colorful(files: &[serde_json::Value]) -> (Vec<MakerBios>, bool) {
+    let mut bios = Vec::new();
+    let mut guide = false;
+    for f in files {
+        let title = words(f["title"].as_str().unwrap_or_default());
+        let named = title.to_lowercase().contains("bios");
+        let notes = notes_text(f["content"].as_str().unwrap_or_default()).replace("&nbsp;", " ");
+        let first = notes.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().to_lowercase();
+        let kind = f["files"].as_str().unwrap_or_default();
+        guide |= kind == "2900" && named;
+        if kind != "2899" && !(kind.is_empty() && first.starts_with("bios version")) {
+            continue;
+        }
+        let last = title.rsplit(' ').next().unwrap_or_default();
+        let Some(ver) = colorful_ver(last).filter(|_| named || last == title) else { continue };
+        bios.push(MakerBios {
+            version: last.to_uppercase(),
+            // "10/27/2026 00:00:00"
+            date: smbios_date(f["edit_time"].as_str().unwrap_or_default().split(' ').next().unwrap_or_default()),
+            severity: String::new(),
+            windows: false,
+            beta: ver.line == TEST || first.contains("beta"),
+            notes,
+        });
+    }
+    (bios, guide)
+}
+
+/// "1004", "0013T", "1005A".
+fn colorful_ver(v: &str) -> Option<Ver> {
+    let v = v.trim();
+    let line = v.chars().last().filter(|c| c.is_ascii_alphabetic()).map(|c| c.to_ascii_uppercase());
+    let num = &v[..v.len() - usize::from(line.is_some())];
+    ((3..=5).contains(&num.len()) && num.bytes().all(|b| b.is_ascii_digit())).then(|| Ver { num: num.parse().unwrap_or(0), line })
+}
+
+/// "Updated PI to 1.3.0.1f and Patch A" → "1.3.0.1f": the AGESA version (AMD's "PI", platform
+/// initialization) in Colorful's notes, which name its program on a few boards only.
+fn colorful_pi(notes: &str) -> Option<String> {
+    notes.lines().filter(|l| l.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.eq_ignore_ascii_case("pi"))).find_map(|l| {
+        l.split_whitespace().map(|w| w.trim_end_matches(['.', ',', ';', ')'])).find(|w| pi_version(w).is_some()).map(str::to_string)
+    })
 }
 
 /// The number in a BIOS version of ASUS's two forms: "G513QY.331" → 331, "4701" → 4701, "0407" →
@@ -479,6 +805,8 @@ pub struct Firmware {
     /// the maker's support site
     pub site_label: String,
     pub site_url: String,
+    /// `site_url` is this board's own BIOS page (`asrock_page`)
+    pub site_exact: bool,
     /// what to type into that site's search box: the board, or the PC model for brand PCs
     pub model: String,
     /// a brand PC (Dell, Lenovo, HP): its BIOS comes from the PC maker, like a laptop's
@@ -963,9 +1291,9 @@ pub fn firmware(cpu: &Cpu, board: &Board, sm: &[Sm]) -> Firmware {
     let esrt = esrt_system().unwrap_or_default();
     let (sys_maker, sys_model) = crate::hw::system_id(sm);
     let brand_pc = crate::drivers::brand_pc_maker(&board.maker, &sys_maker);
-    let (site_label, site_url, model) = match crate::drivers::board_link(&board.maker, &sys_maker, &board.product, &sys_model) {
+    let (site_label, site_url, site_exact, model) = match page(&board.maker, &sys_maker, &board.product, &sys_model, cpu.vendor.contains("AMD")) {
         // the model the maker's page knows: the board product, or the name for a project code (Minisforum)
-        Some((label, url, search)) => (label, url.replace("/helpdesk_download/", "/helpdesk_bios/"), if brand_pc { sys_model } else if search.is_empty() { board.product.clone() } else { search }),
+        Some(p) => (p.label, p.url, p.exact, if brand_pc { sys_model } else if p.search.is_empty() { board.product.clone() } else { p.search }),
         None => Default::default(),
     };
     Firmware {
@@ -978,6 +1306,7 @@ pub fn firmware(cpu: &Cpu, board: &Board, sm: &[Sm]) -> Firmware {
         flash_tool: flash_tool(board).into(),
         site_label,
         site_url,
+        site_exact,
         model,
         brand_pc,
         ..noted_fields(cpu, board)
@@ -1262,27 +1591,27 @@ mod tests {
         let list = parse_asus(&v);
         assert_eq!(list.len(), 4);
         let mut s = BiosStatus { installed: "G513QY.331".into(), ..Default::default() };
-        compare(&mut s, &list);
+        asus_compare(&mut s, &list);
         assert!(s.update_available);
         assert_eq!((s.latest.as_str(), s.latest_date.as_str(), s.severity.as_str()), ("335", "2025-12-24", "Recommended"));
         assert!(s.how.contains("EZ Flash"), "{}", s.how);
 
         let mut s = BiosStatus { installed: "G513QY.335".into(), ..Default::default() };
-        compare(&mut s, &list);
+        asus_compare(&mut s, &list);
         assert!(!s.update_available && s.current && s.how.is_empty() && !s.note.is_empty());
 
         // a test BIOS above everything listed: neither behind nor "the newest"
         let mut s = BiosStatus { installed: "G513QY.336".into(), ..Default::default() };
-        compare(&mut s, &list);
+        asus_compare(&mut s, &list);
         assert!(!s.update_available && !s.current && s.note.contains("G513QY.336") && s.note.contains("335"), "{}", s.note);
         // a NUC's version can't be read as a number
         let mut s = BiosStatus { installed: "RVMTL357.0047.2025.0113.1435".into(), ..Default::default() };
-        compare(&mut s, &list);
+        asus_compare(&mut s, &list);
         assert!(!s.update_available && !s.current && !s.note.is_empty());
 
         // an older one that has a Windows updater
         let mut s = BiosStatus { installed: "G513QY.320".into(), ..Default::default() };
-        compare(&mut s, &list[..1]);
+        asus_compare(&mut s, &list[..1]);
         assert!(s.update_available && s.latest == "331" && !s.how.contains("EZ Flash"));
 
         let fail: serde_json::Value = serde_json::from_str(r#"{"Result":null,"Status":"FAIL","Message":"FAIL"}"#).unwrap();
@@ -1303,9 +1632,9 @@ mod tests {
         )
         .unwrap();
         let list = parse_asus(&v);
-        let run = |installed: &str, list: &[AsusBios]| {
+        let run = |installed: &str, list: &[MakerBios]| {
             let mut s = BiosStatus { installed: installed.into(), ..Default::default() };
-            compare(&mut s, list);
+            asus_compare(&mut s, list);
             s
         };
         let s = run("3602", &list);
@@ -1355,7 +1684,7 @@ mod tests {
         // to a pre-release (3513), which no bulletin lists: then nothing is known
         assert_eq!(asus_agesa(&list, "3850"), None);
         assert_eq!(asus_agesa(&list, "3513"), None);
-        let no_pre: Vec<AsusBios> = list.iter().filter(|b| b.version != "3513").cloned().collect();
+        let no_pre: Vec<MakerBios> = list.iter().filter(|b| b.version != "3513").cloned().collect();
         assert_eq!(asus_agesa(&no_pre, "3850"), Some(("ComboAM5PI 1.2.0.3f".into(), "3205".into())));
         // the ECC sentence names no update; a version ASUS doesn't list = nothing known
         assert_eq!(asus_agesa(&list, "3205"), Some(("ComboAM5PI 1.2.0.3f".into(), "3205".into())));
@@ -1386,6 +1715,225 @@ mod tests {
         assert!(asus_noted_for(&noted, &Board { bios_version: "4104".into(), ..board.clone() }).is_none());
         assert!(asus_noted_for(&noted, &Board { maker: "Micro-Star International Co., Ltd.".into(), ..board }).is_none());
     }
+
+    /// Colorful's answer for the iGame X870E ULTRA-S V14 (GetProductDownload, 2026-12-24), the bench's
+    /// board: "T" versions are tests with numbers of their own, so dates place them.
+    #[test]
+    fn colorful_answer_for_the_x870e_ultra_s() {
+        let v: Vec<serde_json::Value> = serde_json::from_str(
+            r#"[{"title":"AMD USB4 Driver","content":"<p>AMD USB4 Driver</p>","edit_time":"10/13/2025 20:32:42","files":"2898"},
+              {"title":"Instructions on One-key BIOS Update","content":"<p>Chinese/English<br/></p>","edit_time":"10/14/2026 14:54:00","files":"2900"},
+              {"title":"iGame X870E Ultra-S V14 BIOS 0013T","content":"<p>BIOS Version: 0013T (2026/12/07) (Beta)<br/>1. Updated PI to 1.3.0.1f and Patch A<br/>2. Optimized UI options</p>","edit_time":"12/07/2026 00:00:00","files":"2899"},
+              {"title":"iGame X870E Ultra-S V14 BIOS 0006T","content":"<p>BIOS Version: 0006T (2026/09/21 (Beta))<br/>Updated PI to 1.3.0.1d and Patch A</p>","edit_time":"09/21/2026 00:00:00","files":"2899"},
+              {"title":"iGame X870E Ultra-S V14 BIOS 1004","content":"<p>BIOS Version: 1004 (2026/10/27)<br/>1. Optimized memory compatibility</p>","edit_time":"10/27/2026 00:00:00","files":"2899"},
+              {"title":"iGame X870E Ultra-S V14 BIOS 1003","content":"<p>BIOS Version: 1003 (2026/09/22)<br/>PI Version: 1.3.0.1b<br/>First Production BIOS</p>","edit_time":"09/22/2026 00:00:00","files":"2899"}]"#,
+        )
+        .unwrap();
+        let (bios, guide) = parse_colorful(&v);
+        assert!(guide);
+        assert_eq!(bios.iter().map(|b| (b.version.as_str(), b.date.as_str(), b.beta)).collect::<Vec<_>>(), [
+            ("0013T", "2026-12-07", true), ("0006T", "2026-09-21", true), ("1004", "2026-10-27", false), ("1003", "2026-09-22", false)
+        ]);
+        let run = |installed: &str, date: &str, guide| {
+            let mut s = BiosStatus { installed: installed.into(), installed_date: date.into(), ..Default::default() };
+            colorful_compare(&mut s, &ColorfulBoard { name: String::new(), url: String::new(), bios: bios.clone(), guide });
+            s
+        };
+        // what the bench runs: 1004 is offered, the newer test version only named
+        let s = run("1003", "2026-09-22", true);
+        assert!(s.update_available && !s.current && s.how.contains("Manual"), "{}", s.how);
+        assert_eq!((s.latest.as_str(), s.latest_date.as_str(), s.beta.as_str(), s.beta_date.as_str(), s.beta_agesa.as_str()), ("1004", "2026-10-27", "0013T", "2026-12-07", "1.3.0.1f"));
+        // no guide among the manuals: none is promised
+        let s = run("1003", "2026-09-22", false);
+        assert!(s.update_available && !s.how.is_empty() && !s.how.contains("Manual"));
+        let s = run("1004", "2026-10-27", true);
+        assert!(s.current && !s.update_available && s.how.is_empty() && s.beta == "0013T");
+        // the newest test version runs: nothing newer, and it isn't called the newest official one
+        let s = run("0013T", "2026-12-07", true);
+        assert!(s.current && !s.update_available && s.beta.is_empty() && s.note.contains("1004"), "{}", s.note);
+        // an old test version, its number is lower only because tests count on their own
+        assert!(run("0006T", "2026-09-21", true).update_available);
+        // without its date it can't be placed; the same goes for a version in another form
+        for s in [run("0006T", "", true), run("5.27", "2026-09-22", true)] {
+            assert!(!s.update_available && !s.current && !s.note.is_empty() && s.latest == "1004");
+        }
+        // higher than everything listed
+        let s = run("1005", "2026-12-20", true);
+        assert!(!s.update_available && !s.current && s.note.contains("1005"));
+    }
+
+    /// The three requests: the series the board's name starts with comes first, nothing is asked once
+    /// the board is found, and a site that changed its lists isn't the same as a board it doesn't list.
+    #[test]
+    fn colorful_lookup_step_by_step() {
+        let json = |v: &str| serde_json::from_str::<Vec<serde_json::Value>>(v).unwrap();
+        const CLASSES: &str = r#"[{"id":"84","name":"Motherboards","parent_id":"0"},{"id":"a","name":"iGame","parent_id":"84"},{"id":"b","name":"CVN","parent_id":"84"},{"id":"9","name":"iGame","parent_id":"85"}]"#;
+        let asked = std::cell::RefCell::new(Vec::new());
+        let find = |product: &str, version: &str, classes: &str| {
+            asked.borrow_mut().clear();
+            colorful_find(product, version, |what| {
+                asked.borrow_mut().push(what.to_string());
+                match what {
+                    "GetProductClassList" => Ok(json(classes)),
+                    "GetProduct?modelid=84&attrId=a" => Ok(json(r#"[{"id":"1","name":"iGame X870E  ULTRA-S V14"}]"#)),
+                    "GetProduct?modelid=84&attrId=b" => Ok(json(r#"[{"id":"2","name":"CVN B850I GAMING FROZEN V14"}]"#)),
+                    "GetProductDownload?mid=84&id=2" => Ok(json(r#"[{"title":"CVN B850I GAMING FROZEN V14 BIOS 1007","content":"","edit_time":"08/31/2026 00:00:00","files":"2899"}]"#)),
+                    "GetProductDownload?mid=84&id=1" => Err("no answer".into()),
+                    _ => Ok(vec![]),
+                }
+            })
+        };
+        let b = find("CVN B850I GAMING FROZEN V14", "", CLASSES).unwrap().unwrap();
+        assert_eq!((b.name.as_str(), b.url.as_str(), b.bios[0].version.as_str(), b.guide), ("CVN B850I GAMING FROZEN V14", "https://www.colorfulgroup.com/home/DownLoadInfo?mid=84&id=2", "1007", false));
+        assert_eq!(*asked.borrow(), ["GetProductClassList", "GetProduct?modelid=84&attrId=b", "GetProductDownload?mid=84&id=2"]);
+        assert_eq!(find("iGame X870E ULTRA-S", "V14", CLASSES).unwrap_err(), "no answer");
+        assert!(find("iGame X870E ULTRA-S", "", CLASSES).unwrap().is_none() && find("iGame B850M ULTRA", "V14", CLASSES).unwrap().is_none());
+        assert_eq!(asked.borrow().len(), 3);
+        // no series, or none that holds a board
+        for classes in ["[]", r#"[{"id":"c","name":"iGame","parent_id":"84"}]"#] {
+            assert!(find("iGame X870E ULTRA-S", "V14", classes).is_err());
+        }
+    }
+
+    /// Odd entries of Colorful's lists, as they were on 2026-12-24.
+    #[test]
+    fn colorful_lists_with_odd_entries() {
+        let parse = |v: &str| parse_colorful(&serde_json::from_str::<Vec<serde_json::Value>>(v).unwrap());
+        // a driver filed under BIOS (H810M-T V20), a BIOS without a kind (CVN B550M GAMING FROZEN V14), a manual without one
+        let (bios, guide) = parse(
+            r#"[{"title":"Intel 800 Serise LAN Driver","content":"<p>WIN 10&nbsp;<span style=\"font-size: 1em;\">LAN Driver</span></p>","edit_time":"07/22/2026 18:44:32","files":"2899"},
+              {"title":"CVN B550M GAMING FROZEN V14 BIOS 1014","content":"<p>BIOS Version: 1014 (2026/09/08)<br/>Optimized compatibility with Samsung memory chips.</p>","edit_time":"09/08/2026 00:00:00","files":null},
+              {"title":"Realtek LAN Driver 1166","content":null,"edit_time":null,"files":"2899"},
+              {"title":"BIOS 1099","content":"<p>&nbsp;</p>","edit_time":"","files":null},
+              {"title":"1007","content":"Windows&nbsp;version&nbsp;added","edit_time":"04/20/2021 17:40:24","files":"2899"},
+              {"title":"Manual","content":"","edit_time":"04/20/2021 17:40:24","files":"2900"}]"#,
+        );
+        assert_eq!(bios.iter().map(|b| (b.version.as_str(), b.date.as_str(), b.beta)).collect::<Vec<_>>(), [("1014", "2026-09-08", false), ("1007", "2021-04-20", false)]);
+        assert!(!guide);
+        // the title is right where the notes name another version (BATTLE-AX B650M-PLUS V14)
+        let (bios, _) = parse(
+            r#"[{"title":"BATTLE-AX B650M-PLUS V14 BIOS 1020","content":"<p>BIOS Version: 1018 (2026/06/05)<br/>1. Optimized RTK 8127</p>","edit_time":"06/05/2026 00:00:00","files":"2899"}]"#,
+        );
+        assert_eq!(bios[0].version, "1020");
+        // a test version in the normal numbering (CVN B650 GAMING FROZEN V14)
+        let (bios, _) = parse(
+            r#"[{"title":"CVN B650 GAMING FROZEN V14 BIOS 1020","content":"<p>BIOS Version: 1020 (2026/07/09 (Beta))<br/>1. Updated PI 1.3.0.1b and Patch A</p>","edit_time":"07/09/2026 00:00:00","files":"2899"},
+              {"title":"CVN B650 GAMING FROZEN V14 BIOS 1019","content":"<p>BIOS Version: 1019 (2026/04/09)<br/>1. Updated PI 1.3.0.0</p>","edit_time":"04/09/2026 00:00:00","files":"2899"}]"#,
+        );
+        let run = |installed: &str, bios: &[MakerBios]| {
+            let mut s = BiosStatus { installed: installed.into(), installed_date: "2026-04-09".into(), ..Default::default() };
+            compare(&mut s, Site::Colorful, bios);
+            s
+        };
+        let s = run("1019", &bios);
+        assert!(s.current && s.beta == "1020" && s.beta_agesa == "1.3.0.1b");
+        let s = run("1020", &bios);
+        assert!(s.current && s.beta.is_empty() && s.note.contains("1019"), "{}", s.note);
+        // "A" is for another circuit board (H510M-K M.2 V20): neither line is offered the other's
+        let (bios, _) = parse(
+            r#"[{"title":"H510M-K M.2 V20 BIOS 1010A","content":"","edit_time":"05/01/2023 00:00:00","files":"2899"},
+              {"title":"H510M-K M.2 V20 BIOS 1005A","content":"","edit_time":"05/01/2022 00:00:00","files":"2899"},
+              {"title":"H510M-K M.2 V20 BIOS 1005","content":"","edit_time":"04/01/2022 00:00:00","files":"2899"}]"#,
+        );
+        let s = run("1003", &bios);
+        assert!(s.update_available && s.latest == "1005");
+        assert!(run("1005", &bios).current);
+        let s = run("1005a", &bios);
+        assert!(s.update_available && s.latest == "1010A");
+        // no version of that line at all: nothing is said
+        let s = run("1005B", &bios);
+        assert!(s.latest.is_empty() && s.note.is_empty() && !s.current && !s.update_available);
+    }
+
+    #[test]
+    fn colorful_boards_by_the_name_windows_reports() {
+        let list = |names: &[&str]| names.iter().enumerate().map(|(i, n)| (i.to_string(), n.to_string())).collect::<Vec<_>>();
+        let hit = |names: &[&str], product: &str, version: &str| colorful_match(&list(names), product, version, true).map(|b| b.1.clone());
+        // the bench: product and version apart, the name on the list with a space too many
+        let igame = ["iGame X870E ULTRA-S V14 ", "iGame X870E  VULCAN OC V14", "iGame X870E VULCAN W OC V14"];
+        assert_eq!(hit(&igame, "iGame X870E ULTRA-S", "V14").as_deref(), Some(igame[0]));
+        assert_eq!(hit(&igame, "IGAME X870E Vulcan OC", " v14 ").as_deref(), Some(igame[1]));
+        // the revision inside the product (CVN B850I GAMING FROZEN V14 on Geekbench)
+        assert_eq!(hit(&["CVN B850I GAMING FROZEN V14"], "CVN B850I GAMING FROZEN V14", "").as_deref(), Some("CVN B850I GAMING FROZEN V14"));
+        assert_eq!(hit(&["CVN B850I GAMING FROZEN V14"], "CVN B850I GAMING FROZEN V14", "V14").as_deref(), Some("CVN B850I GAMING FROZEN V14"));
+        // no revision, or one that isn't listed: never the next best board, also when there is only one
+        let two = ["BATTLE-AX B760M-PLUS WIFI V20", "BATTLE-AX B760M-PLUS WIFI V21", "BATTLE-AX B760M-PLUS WIFI D5 V21"];
+        assert_eq!(hit(&two, "BATTLE-AX B760M-PLUS WIFI", "V21").as_deref(), Some(two[1]));
+        assert_eq!((hit(&two, "BATTLE-AX B760M-PLUS WIFI", ""), hit(&two, "BATTLE-AX B760M-PLUS WIFI", "V22")), (None, None));
+        assert_eq!(hit(&["BATTLE-AX B650M-T WIFI V14"], "BATTLE-AX B650M-T WIFI", ""), None);
+        // boards the list names without a revision, but not one that also exists with one
+        let fire = ["COLORFIRE B650M-MEOW WIFI ORANGE", "iGame Z270 Ymir-U"];
+        assert_eq!(hit(&fire, "COLORFIRE B650M-MEOW WIFI ORANGE", "V14").as_deref(), Some(fire[0]));
+        assert_eq!(hit(&["H81M PRO", "H81M PRO V24B"], "H81M PRO", ""), None);
+        // … which only the whole list tells
+        assert!(colorful_match(&list(&fire), "COLORFIRE B650M-MEOW WIFI ORANGE", "", false).is_none());
+        assert_eq!((hit(&fire, "", "V14"), hit(&fire, "iGame", "")), (None, None));
+        for w in ["v14", "v21a", "yv14", "ver1.4", "v2.0"] {
+            assert!(is_revision(w), "{w}");
+        }
+        for w in ["", "v", "pro", "d5", "vulcan", "wifi7", "v14ab", "ver"] {
+            assert!(!is_revision(w), "{w}");
+        }
+        // the series the name starts with is asked first
+        let classes: Vec<serde_json::Value> = serde_json::from_str(
+            r#"[{"id":"84","mid":"84","parent_id":"0","name":"Motherboards"},{"id":"3002","mid":"84","parent_id":"84","name":"iGame Series"},
+              {"id":"3377","mid":"84","parent_id":"84","name":"CVN Series"},{"id":"11","mid":"85","parent_id":"85","name":"CVN Graphics"},
+              {"id":"3420","mid":"84","parent_id":"84","name":"BATTLE-AX Series"}]"#,
+        )
+        .unwrap();
+        assert_eq!(colorful_series(&classes, "CVN B850I GAMING FROZEN"), ["3377", "3002", "3420"]);
+        assert_eq!(colorful_series(&classes, "H81M PRO"), ["3002", "3377", "3420"]);
+    }
+
+    #[test]
+    fn colorful_versions_and_notes() {
+        let v = |s: &str| colorful_ver(s).map(|v| (v.num, v.line));
+        assert_eq!((v(" 1003 "), v("0013T"), v("1005a")), (Some((1003, None)), Some((13, TEST)), Some((1005, Some('A')))));
+        for s in ["", "T", "12", "123456", "5.27", "1003TT", "G513QY.331", "１００３"] {
+            assert_eq!(v(s), None, "{s}");
+        }
+        assert_eq!(colorful_pi("BIOS Version: 1014\n1. Updated PI 1.3.0.1f and Patch A").as_deref(), Some("1.3.0.1f"));
+        assert_eq!(colorful_pi("PI Version: 1.3.0.1b").as_deref(), Some("1.3.0.1b"));
+        assert_eq!(colorful_pi("1. AGESA has been updated to PI version 1.3.0.0.").as_deref(), Some("1.3.0.0"));
+        // written in a way that isn't a version, or no AGESA at all
+        assert_eq!((colorful_pi("1. Updated to 1.3.0.1.b PI"), colorful_pi("Update ME to 16.1.30.2307"), colorful_pi("API 1.2.0.3")), (None, None, None));
+        assert_eq!((Site::of("COLORFUL COLORFUL"), Site::of("Colorful Technology And Development Co.,LTD")), (Some(Site::Colorful), Some(Site::Colorful)));
+        assert_eq!((Site::of("ASUSTeK COMPUTER INC. ASUS"), Site::of("ASRock"), Site::of("")), (Some(Site::Asus), None, None));
+    }
+
+    /// Addresses that opened the board's BIOS list in a browser on 2026-12-24.
+    #[test]
+    fn asrock_boards_open_on_their_own_bios_page() {
+        let at = |product: &str, amd| page("ASRock", "ASRock", product, "", amd).map(|p| (p.url, p.exact, p.search)).unwrap();
+        let own = |url: &str| (url.to_string(), true, String::new());
+        assert_eq!(at("X670E Taichi Carrara", true), own("https://www.asrock.com/mb/AMD/X670E%20Taichi%20Carrara/bios.html"));
+        assert_eq!(at("X870E Taichi OCF", true), own("https://www.asrock.com/mb/AMD/X870E%20Taichi%20OCF/bios.html"));
+        assert_eq!(at("Z790 Pro RS/D4", false), own("https://www.asrock.com/mb/Intel/Z790%20Pro%20RSD4/bios.html"));
+        assert_eq!(at("B650M-HDV/M.2", true), own("https://www.asrock.com/mb/AMD/B650M-HDVM.2/bios.html"));
+        assert_eq!(at("FM2A88X-ITX+", true), own("https://www.asrock.com/mb/AMD/FM2A88X-ITX%2B/bios.html"));
+        assert_eq!(at("Fatal1ty X99X Killer", false), own("https://www.asrock.com/mb/Intel/Fatal1ty%20X99X%20Killer/bios.html"));
+        // the Phantom Gaming series is on a site of its own; the main one answers 404 for the first
+        assert_eq!(at("X870E Nova WiFi", true), own("https://pg.asrock.com/mb/AMD/X870E%20Nova%20WiFi/bios.html"));
+        assert_eq!(at("B850I Lightning WiFi", true), own("https://pg.asrock.com/mb/AMD/B850I%20Lightning%20WiFi/bios.html"));
+        assert_eq!(at("Z790 PG-ITX/TB4", false), own("https://pg.asrock.com/mb/Intel/Z790%20PG-ITXTB4/bios.html"));
+        assert_eq!(at("X570 Phantom Gaming-ITX/TB3", true), own("https://pg.asrock.com/mb/AMD/X570%20Phantom%20Gaming-ITXTB3/bios.html"));
+        assert_eq!(at("Z490 Phantom Gaming 4/2.5G", false), own("https://pg.asrock.com/mb/Intel/Z490%20Phantom%20Gaming%2042.5G/bios.html"));
+        // "Fatal1ty B450 Gaming-ITX/ac" on the site: 404 under the firmware's name, found by the search
+        assert_eq!(at("B450 Gaming-ITX/ac", true), ("https://www.asrock.com/support/index.asp?Model=B450%20Gaming-ITX%2Fac".into(), false, String::new()));
+        // no name to go by, and the server boards of another company: the support page as before
+        assert_eq!(at("To Be Filled By O.E.M.", true).0, "https://www.asrock.com/support/index.asp");
+        assert!(!page("ASRockRack", "ASRockRack", "X570D4U", "", true).unwrap().exact);
+        // the other makers' pages stay what they were
+        let p = page("ASUSTeK COMPUTER INC.", "ASUS", "ROG STRIX Z690-A GAMING WIFI D4", "", false).unwrap();
+        assert!(p.url == "https://www.asus.com/supportonly/ROG%20STRIX%20Z690-A%20GAMING%20WIFI%20D4/helpdesk_bios/" && !p.exact && p.search.is_empty(), "{}", p.url);
+        let p = page("COLORFUL", "COLORFUL", "iGame X870E ULTRA-S", "", true).unwrap();
+        assert!(!p.exact && p.search == "iGame X870E ULTRA-S");
+        assert!(page("Unknown", "Unknown", "X", "Y", true).is_none());
+        // and the card's offline half opens on the same page
+        let b = Board { maker: "ASRock".into(), product: "X670E Taichi Carrara".into(), ..Default::default() };
+        let f = firmware(&amd(0x1A, 0x44, false), &b, &[]);
+        assert!(f.site_exact && f.site_url.ends_with("/X670E%20Taichi%20Carrara/bios.html") && f.model == "X670E Taichi Carrara");
+    }
 }
 
 #[cfg(test)]
@@ -1404,7 +1952,7 @@ mod live {
         println!("{:#?}", h.bios);
     }
 
-    /// Network, read-only: the maker's newest BIOS as the card gets it (ASUS only).
+    /// Network, read-only: the maker's newest BIOS as the card gets it (ASUS and Colorful).
     /// `cargo test --lib live_bios_newest -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -1412,7 +1960,7 @@ mod live {
         let s = super::check();
         println!("{s:#?}");
         // what each listed version's notes say about the AGESA (ASUS only)
-        if s.exact {
+        if s.exact && s.site == Some(super::Site::Asus) {
             let list = super::asus_lookup(&s.model).unwrap_or_default();
             for b in &list {
                 println!("{:>6} {} windows={} update={:?} carries={:?}", b.version, b.date, b.windows, super::agesa_update(&b.notes), super::asus_agesa(&list, &b.version).map(|x| x.0));
@@ -1422,6 +1970,25 @@ mod live {
                     }
                 }
             }
+        }
+    }
+
+    /// Network, read-only: Colorful's list for a board by the names Windows reports, on any PC.
+    /// `RIGWISE_BOARD="iGame X870E ULTRA-S|V14" cargo test --lib live_colorful -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_colorful() {
+        let b = std::env::var("RIGWISE_BOARD").unwrap_or("iGame X870E ULTRA-S|V14".into());
+        let (product, version) = b.split_once('|').unwrap_or((b.as_str(), ""));
+        let t = std::time::Instant::now();
+        match super::colorful_lookup(product, version) {
+            Ok(Some(b)) => {
+                println!("{} | {} | guide {} | {:.1?}", b.name, b.url, b.guide, t.elapsed());
+                for x in &b.bios {
+                    println!("{:>6} {} beta={} AGESA={:?}", x.version, x.date, x.beta, super::colorful_pi(&x.notes));
+                }
+            }
+            other => println!("{other:?} {:.1?}", t.elapsed()),
         }
     }
 }

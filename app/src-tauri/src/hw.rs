@@ -883,8 +883,8 @@ pub struct Board {
 }
 
 /// What the BIOS check (bios.rs) needs from SMBIOS: type 0 version and date (MM/DD/YYYY),
-/// type 1 maker and product, type 2 maker and product (placeholders like "To be filled by O.E.M."
-/// become "").
+/// type 1 maker and product, type 2 maker, product and version, the board's revision where a maker
+/// fills it in (placeholders like "To be filled by O.E.M." become "").
 #[derive(Clone, Debug, Default)]
 pub struct FirmwareIds {
     pub bios_version: String,
@@ -893,14 +893,16 @@ pub struct FirmwareIds {
     pub system_product: String,
     pub board_maker: String,
     pub board_product: String,
+    pub board_version: String,
 }
 
 pub fn firmware_ids() -> FirmwareIds {
     let sm = smbios();
     let (bios_version, bios_date) = bios_id(&sm);
     let (system_maker, system_product) = system_id(&sm);
-    let (board_maker, board_product) = sm.iter().find(|s| s.ty == 2).map(|x| (real(x.st(0x04)), real(x.st(0x05)))).unwrap_or_default();
-    FirmwareIds { bios_version, bios_date, system_maker, system_product, board_maker, board_product }
+    let (board_maker, board_product, board_version) =
+        sm.iter().find(|s| s.ty == 2).map(|x| (real(x.st(0x04)), real(x.st(0x05)), real(x.st(0x06)))).unwrap_or_default();
+    FirmwareIds { bios_version, bios_date, system_maker, system_product, board_maker, board_product, board_version }
 }
 
 /// SMBIOS baseboard (type 2) manufacturer and product, as the firmware writes them.

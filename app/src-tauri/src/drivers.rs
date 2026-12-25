@@ -629,7 +629,7 @@ fn is_inbox(provider: &str) -> bool {
 }
 
 /// Board names firmware leaves unset.
-fn placeholder_name(s: &str) -> bool {
+pub(crate) fn placeholder_name(s: &str) -> bool {
     let l = s.trim().to_lowercase();
     l.is_empty() || ["to be filled", "default string", "system product name", "base board product name", "not applicable", "n/a"].iter().any(|p| l.starts_with(p))
 }
@@ -1103,8 +1103,8 @@ fn incomplete_lookups(gpus: &[GpuStatus], intel: Option<&intelcat::Check>, amd: 
     if amd.is_some_and(|c| !c.error.is_empty()) || gfx.is_some_and(|c| c.gpus.iter().any(|x| !x.error.is_empty())) {
         v.push(tr!("AMD 官网"));
     }
-    if bios.is_some_and(|b| b.lookup_failed) {
-        v.push(tr!("华硕官网（BIOS）"));
+    if let Some(b) = bios.filter(|b| b.lookup_failed) {
+        v.push(b.site_name());
     }
     v
 }
@@ -1822,10 +1822,12 @@ mod tests {
     /// A maker's site that gave no answer is named, the BIOS list included.
     #[test]
     fn failed_lookups_are_named() {
-        let bios = |lookup_failed| crate::bios::BiosStatus { lookup_failed, ..Default::default() };
-        assert!(incomplete_lookups(&[], None, None, None, Some(&bios(false))).is_empty());
+        let bios = |lookup_failed, site| crate::bios::BiosStatus { lookup_failed, site: Some(site), ..Default::default() };
+        use crate::bios::Site::{Asus, Colorful};
+        assert!(incomplete_lookups(&[], None, None, None, Some(&bios(false, Asus))).is_empty());
         assert!(incomplete_lookups(&[], None, None, None, None).is_empty());
-        assert_eq!(incomplete_lookups(&[], None, None, None, Some(&bios(true))).len(), 1);
+        let names = [Asus, Colorful].map(|s| incomplete_lookups(&[], None, None, None, Some(&bios(true, s))));
+        assert!(names.iter().all(|n| n.len() == 1 && n[0].contains("BIOS")) && names[0] != names[1], "{names:?}");
     }
 
     /// The time limit counts per read: a slow download goes on, one that stopped sending ends.

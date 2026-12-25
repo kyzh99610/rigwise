@@ -402,6 +402,24 @@ const CASES = {
       if (/微软更新目录里最新的 BIOS/.test(ok) === failed) out.push(`BIOS card, the maker's list ${failed ? "unread" : "read"}: the catalog's line is ${failed ? "" : "not "}green`);
       if (/SOURCE/.test(warn) !== failed) out.push(`BIOS card, the maker's list ${failed ? "unread" : "read"}: ${failed ? "not said" : "a warning"}`);
     }
+    // … and its button opens the board's own page when that is known: from the maker's list, else by its address (ASRock)
+    const HOME = "https://example.com/home", OWN = "https://example.com/board", LIST = "https://example.com/list";
+    for (const [what, own, st, url, direct] of [
+      ["the maker's front page only", false, null, HOME, false],
+      ["the board's page by its address", true, null, OWN, true],
+      ["the board's page from the maker's list", false, { url: LIST, exact: true }, LIST, true],
+      ["the maker's list without the board", false, { url: HOME, exact: false }, HOME, false],
+    ]) {
+      const a = structuredClone(FINE);
+      Object.assign(a.hw_info.bios, { site_url: own ? OWN : HOME, site_exact: own, brand_pc: false });
+      a.hw_info.board.laptop = false;
+      a.scan_drivers.bios = st && { ...structuredClone(FULL.scan_drivers.bios), latest: "", beta: "", update_available: false, current: false, lookup_failed: false, note: "", ...st };
+      await open(a);
+      await go("drivers");
+      const [to, label, text] = await js(`(() => { const b = [...document.querySelectorAll('#main [data-act="url"]')].find((x) => ${JSON.stringify([HOME, OWN, LIST])}.includes(x.dataset.url)); return [b?.dataset.url, b?.innerText, document.querySelector("#main").innerText]; })()`);
+      if (to !== url || (label === "打开 BIOS 下载页") !== direct) out.push(`BIOS card, ${what}: the button "${label}" opens ${to}`);
+      if (text.includes("下面的按钮直接打开这个型号的 BIOS 列表") !== direct) out.push(`BIOS card, ${what}: the text ${direct ? "doesn't say" : "says"} that the button opens the board's list`);
+    }
     // Armoury Crate: "every component is current" only when its lists were there and could be read
     const AC = { ...structuredClone(EMPTY.armoury_status ?? {}), ...ARMOURY };
     for (const [what, set, good] of [["all read", () => {}, true], ["a list unread", (x) => { x.unread = ["SOURCE"]; }, false], ["no list at all", (x) => { x.parts = []; }, false]]) {

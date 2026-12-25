@@ -74,7 +74,8 @@ type CatalogScan = { drivers: CatalogDriver[]; devices: number; failed: number; 
 type BiosFix = { id: string; name: string; cve: string; severity: string; fixed_in: { what: string; date: string }[]; state: "fixed" | "missing" | "unknown"; why: string; url: string };
 type BiosFirmware = {
   date: string; age_days: number; fixes: BiosFix[]; esrt_guid: string; esrt_version: number; last_attempt: string; agesa_noted?: string; agesa_noted_by?: string;
-  flash_tool: string; site_label: string; site_url: string; model: string; brand_pc: boolean;
+  /** `site_exact`: `site_url` is this board's own BIOS page */
+  flash_tool: string; site_label: string; site_url: string; site_exact?: boolean; model: string; brand_pc: boolean;
 };
 type DriverScan = {
   wu_drivers: DriverUpdate[]; wu_error: string; system_updates: WinUpdate[]; pending_restart: string[]; gpus: GpuStatus[]; problem_devices: Problem[];
@@ -3860,7 +3861,7 @@ function armouryHtml(): string {
 }
 
 /** The BIOS card: what this PC runs (hardware scan, `HwInfo.bios`), the maker's newest where it can
- *  be looked up (driver scan, `DriverScan.bios`: ASUS), the published fixes it should have, and
+ *  be looked up (driver scan, `DriverScan.bios`: ASUS and Colorful), the published fixes it should have, and
  *  where a newer BIOS comes from (Windows Update, the Microsoft Update Catalog, or only the maker's
  *  site). RigWise never downloads or flashes a BIOS: the card names the board's own flash tool. */
 function biosHtml(): string {
@@ -3895,6 +3896,8 @@ function biosHtml(): string {
   // what the maker's list said besides "newer" and "newest": the versions can't be compared, a test
   // version runs; a list that couldn't be read gets a warning of its own below
   const noted = st?.note && !st.lookup_failed ? `<br>${esc(st.note)}` : "";
+  // the page that opens on this very model: known from the maker's list, or by its address alone (ASRock)
+  const own = st?.exact && st.url ? st.url : f.site_exact ? f.site_url : "";
   if (wuFw.length)
     h += `<div class="note warn" style="margin-top:10px">${esc(t("Windows 更新现在提供这台电脑的 BIOS 更新：{title}。在上面“Windows 更新提供的驱动”里勾选安装；装完要重启，刷写时别断电、别关机。", { title: wuFw.map((x) => x.title).join(" / ") }))}</div>`;
   else if (st?.update_available) h += `<div class="note warn" style="margin-top:10px">${esc(st.how)}</div>`;
@@ -3912,7 +3915,9 @@ function biosHtml(): string {
     h += `<div class="note info" style="margin-top:10px">${esc(
       pcMaker
         ? t("Windows 更新和微软更新目录里都没有这台电脑的 BIOS：新版在整机厂商官网或厂商自己的更新软件里。官网列表里日期比 {date} 新的就是新版。", { date: f.date || b.bios_date })
-        : t("这块主板的 BIOS 不通过 Windows 更新发布，新版只在主板官网。打开官网找到这个型号的 BIOS 列表，日期比 {date} 新的就是新版。", { date: f.date || b.bios_date }),
+        : own
+          ? t("这块主板的 BIOS 不通过 Windows 更新发布，新版只在主板官网。下面的按钮直接打开这个型号的 BIOS 列表，日期比 {date} 新的就是新版。如果打不开，就到官网搜索这个型号。", { date: f.date || b.bios_date })
+          : t("这块主板的 BIOS 不通过 Windows 更新发布，新版只在主板官网。打开官网找到这个型号的 BIOS 列表，日期比 {date} 新的就是新版。", { date: f.date || b.bios_date }),
     )}${noted}</div>`;
   if (st?.lookup_failed)
     h += `<div class="note warn" style="margin-top:10px">${esc(st.note)}<br>${esc(t("不知道官网有没有更新的 BIOS。可以稍后重新扫描，或打开官网看，日期比 {date} 新的就是新版。", { date: f.date || b.bios_date }))}</div>`;
@@ -3948,8 +3953,8 @@ function biosHtml(): string {
     }
   }
   const btns = [
-    st?.exact && st.url
-      ? `<button class="btn sm primary" data-act="url" data-url="${esc(st.url)}">${esc(t("打开 BIOS 下载页"))}</button>`
+    own
+      ? `<button class="btn sm primary" data-act="url" data-url="${esc(own)}">${esc(t("打开 BIOS 下载页"))}</button>`
       : f.site_url
         ? `<button class="btn sm primary" data-act="url" data-url="${esc(f.site_url)}">${esc(pcMaker ? t("打开整机官网") : t("打开主板官网"))}</button>`
         : "",

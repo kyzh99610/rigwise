@@ -16,8 +16,8 @@ A free, open replacement for paid PC-care suites: a **Rust + Tauri v2** desktop 
 4. Cleans up afterwards: installer packages, temp files, old driver packages, and leftover uninstall registry entries.
 
 ## Official update sources (do NOT scrape vendor websites; two exceptions: Intel / AMD / NVIDIA drivers, below, and version lookups through a maker's JSON API)
-Version lookups, decided by the maintainer on 2026-12-17: a maker's own support-site JSON API may be read for version numbers when it answers programs without bot protection, as ASUS's BIOS list is (`bios.rs`, `GetPDBIOS`).
-Never parse a maker's HTML pages, never get around bot protection (MSI's and GIGABYTE's Akamai "Access Denied"), and never download or install anything through such an API: the user follows the link to the maker's page.
+Version lookups, decided by the maintainer on 2026-12-17: a maker's own support-site JSON API may be read for version numbers when it answers programs without bot protection, as the BIOS lists of ASUS (`bios.rs`, `GetPDBIOS`) and Colorful (`colorful_lookup`, since 2026-12-24) are.
+Never parse a maker's HTML pages, never get around bot protection (MSI's and GIGABYTE's Akamai "Access Denied", ASRock's Incapsula script), and never download or install anything through such an API: the user follows the link to the maker's page.
 - **Drivers:** the Windows Update Agent COM API (`IUpdateSession` / `IUpdateSearcher`, `Type='Driver'`), which gives WHQL-signed drivers matched to hardware IDs.
   Install through the same API (`IUpdateDownloader` / `IUpdateInstaller`).
 - **Drivers Windows Update doesn't offer:** the Microsoft Update Catalog (`catdrv.rs`), searched by the device's exact hardware IDs.
@@ -25,7 +25,7 @@ Never parse a maker's HTML pages, never get around bot protection (MSI's and GIG
   Never force a driver Windows ranks lower (INSTALLFLAG_FORCE / DIIRFLAG_FORCE_INF).
   Never offered: storage controllers (a wrong driver can stop Windows from booting), firmware, NVIDIA graphics, hubs, host controllers and bridges on Windows' own drivers.
   Installing: Microsoft's download URL only, the SHA-1 from the file name, the cabinet signed by Microsoft, Defender, a restore point, then the device must report the new version.
-- **BIOS (notify only: RigWise never flashes a BIOS):** the newest version comes only from Windows Update, the Update Catalog and ASUS's JSON API; for every other board RigWise links the maker's page.
+- **BIOS (notify only: RigWise never flashes a BIOS):** the newest version comes only from Windows Update, the Update Catalog and the JSON lists of ASUS and Colorful; for every other board RigWise links the maker's page, for ASRock the board's own BIOS page (`asrock_page`).
   A BIOS that Windows Update offers is never ticked by default.
   An AGESA version is read or taken from the maker's own notes, never guessed.
 - **NVIDIA GPU (high priority):** compare the installed version (Windows version 32.0.15.6094 → 560.94; take the last 5 digits) with NVIDIA's official latest driver, then download from nvidia.com only.
