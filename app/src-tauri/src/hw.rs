@@ -734,6 +734,20 @@ pub fn has_battery() -> bool {
     power_hints().0
 }
 
+/// The hardware page's decision (`laptop_verdict`) for code that doesn't need the rest of that read,
+/// which measures clocks. Unlike `has_battery` it holds when a UPS calls itself a long-term battery:
+/// a desktop's chassis type outweighs a battery alone. Read once.
+pub fn is_laptop() -> bool {
+    static LAPTOP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LAPTOP.get_or_init(|| {
+        let sm = smbios();
+        let (battery, lid, pm_mobile) = power_hints();
+        // type 4: 0x10 processor version (the CPU's name), 0x04 socket
+        let mobile_cpu = sm.iter().find(|s| s.ty == 4).is_some_and(|p| mobile_cpu(&p.st(0x10), &p.st(0x04)));
+        laptop_verdict(&FormHints { chassis: chassis_type(&sm), battery, lid, pm_mobile, mobile_cpu, mobile_memory: mobile_memory(&memory(&sm).modules) }).0
+    })
+}
+
 /// What the power manager says the PC can do.
 fn power_caps() -> Option<windows::Win32::System::Power::SYSTEM_POWER_CAPABILITIES> {
     use windows::Win32::System::Power::{CallNtPowerInformation, SYSTEM_POWER_CAPABILITIES, SystemPowerCapabilities};
@@ -3044,6 +3058,18 @@ mod tests {
         println!("refreshed: {:?}", super::FanState::of(&h));
         assert!(h.fan_tool.is_some() && !crate::tips::tips(&h, false).iter().any(|t| t.id == "6095a156"));
         assert!(!super::refresh_fans(&mut h), "nothing changed the second time");
+    }
+
+    /// cargo test --lib live_is_laptop -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_is_laptop() {
+        let t = std::time::Instant::now();
+        let quick = super::is_laptop();
+        println!("is_laptop {quick} in {:?}", t.elapsed());
+        let b = super::info().board;
+        println!("hardware page {} ({})", b.laptop, b.laptop_why);
+        assert_eq!(quick, b.laptop);
     }
 
     /// cargo test --lib live_hw_timing -- --ignored --nocapture

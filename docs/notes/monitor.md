@@ -19,7 +19,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   Checked there with samples made to end on the full second, a minute with the old code and a minute with the new: 6 to 8 pieces, 8 doubled and 7 skipped times against one piece and none; a sample starting exactly on the second was only replayed, and waking from sleep not tried.
 - A reading that the PC has but can't measure right now keeps its row and its column without a value (`push_blank`: NaN, null on the page, empty in a recording, left out of the shared memory), and lowest, highest and average count only what was measured.
   So far that is an AMD card's core voltage below 200 MHz (`adlx::RAIL_MIN_MHZ`): the row used to come up for a second now and then, and its first time cut a recording in two.
-- An AMD card's fan at 0 rpm shows on a laptop only once the driver has given another value (`card_fan`), like the thermal zones' placeholder: the embedded controller drives a laptop's fans, and ADLX gave 0 for the G513QY's RX 6800M in every sample
+- An AMD card's fan at 0 rpm shows on a laptop only once the driver has given another value (`card_fan`), like the thermal zones' placeholder, and then stays until RigWise quits; a recording gets one new part for it. The embedded controller drives a laptop's fans, and ADLX gave 0 for the G513QY's RX 6800M in every sample
   while ASUS's controller read 3200–5400 RPM for that fan (2026-12-25; also in the recording of 2026-12-16), so the page said 低温停转 about a fan that was turning.
   Not known: what ADLX gives there while the card is busy.
 - Nothing is written to disk.
