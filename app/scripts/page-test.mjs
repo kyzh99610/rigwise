@@ -578,7 +578,7 @@ const CASES = {
     a.scan_store_apps = { apps: [app("Plain_1"), app("Codec_1", { warn: "codec" }), app("Side_1", { from_store: false, size: null }), app("Shop_1", { keep: "store" })], parts: 7, unread: 2 };
     a.remove_store_app = "SAMPLE REMOVED";
     a.scan_apps.installed = [{ ...structuredClone(FULL.scan_apps.installed[0]), removable: true, scope: "user" }];
-    a.uninstall_app = { message: "SAMPLE GONE", remaining: [], leftover: null };
+    a.uninstall_app = { ok: true, message: "SAMPLE GONE", remaining: [], startup: [{ id: "svc:Vpn", name: "Vpn <b>Service</b>", again: true }], startable: ["Print Service"], leftover: null };
     // 系统精简 lists some of the same apps: it is read again after either kind of uninstall
     const again = (command) => js(`__until(() => __calls.includes("${command}") && __calls.lastIndexOf("scan_debloat") > __calls.lastIndexOf("${command}"))`);
     await open(a);
@@ -624,6 +624,21 @@ const CASES = {
     await js(`(async () => { document.getElementById("flt").value = ""; document.getElementById("flt").dispatchEvent(new Event("input", { bubbles: true }));
       document.querySelector('#main [data-act="uninstall-app"]').click(); await __until(() => document.querySelector(".modal")); document.querySelector('.modal [data-m="ok"]').click(); })()`);
     if (!(await again("uninstall_app"))) out.push("系统精简 isn't read again after a classic program was uninstalled");
+    // what its uninstaller switched on, other programs' services too, is named until 知道了, with a way to the startup page
+    const note = `[...document.querySelectorAll("#main .note")].find((x) => x.querySelector('[data-act="uninst-on-ok"]'))`;
+    const said = await js(`(async () => { await __until(() => ${note}); return ${note}?.innerText ?? ""; })()`);
+    if (!said.includes("Vpn <b>Service</b>") || !said.includes("会随 Windows 启动了")) out.push(`the page doesn't say what an uninstaller switched on: ${said}`);
+    if (!said.includes("Print Service") || !said.includes("变成了“手动”")) out.push(`the page doesn't say that a disabled service is manual now: ${said}`);
+    if (!(await js(`(async () => { ${note}.querySelector('[data-act="nav"][data-page="startup"]').click(); return __until(() => document.getElementById("st-list")); })()`))) out.push("no way from there to the startup page");
+    await go("uninstall");
+    await js(`${note}.querySelector('[data-act="uninst-on-ok"]').click()`);
+    if (await js(`!!${note}`)) out.push("知道了 doesn't take the note away");
+    // the program is still there: the row says why, and what was switched on is named all the same
+    await change(`(x) => { x.uninstall_app = { ...x.uninstall_app, ok: false, message: "SAMPLE STILL THERE", startup: [] }; }`);
+    await js(`(async () => { await __until(() => !document.querySelector('#main [data-act="uninstall-app"]').disabled); document.querySelector('#main [data-act="uninstall-app"]').click();
+      await __until(() => document.querySelector(".modal")); document.querySelector('.modal [data-m="ok"]').click(); })()`);
+    if (!(await js(`__until(() => /没卸掉[^]*SAMPLE STILL THERE/.test(document.querySelector("#main").innerText) && ${note})`))) out.push(`an uninstall that left the program there isn't shown: ${await text()}`);
+    if (await js(`!!${note}?.querySelector('[data-act="nav"]')`)) out.push("a manual service isn't on the startup page, but the note leads there");
   },
 
   /** 系统精简: one button and one question for everything that is ticked; ticked is what the backend

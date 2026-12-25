@@ -34,6 +34,10 @@
 //!   (`Uninstalled.remaining`): the one removed may have been a side record (ASUS Armoury Crate's
 //!   InstallShield "GameFirst" record, whose uninstaller removes only itself, 9700X workstation,
 //!   2026-12-19).
+//! - What starts with Windows since the uninstall and didn't before is named with the result, other
+//!   programs' services included, and so are services that were disabled and are manual now
+//!   (`Uninstalled::startup` / `startable`): CCleaner 7's uninstaller set three disabled services of
+//!   other programs to automatic or manual (7800X3D, 2026-12-25). RigWise changes none of them back.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -128,12 +132,18 @@ pub(crate) struct Plan {
     pub msi: bool,
 }
 
-/// The result of an uninstall whose entry is gone: what the window shows, and the entries of the
-/// same name that are still installed (empty normally).
+/// What came of an uninstaller that ran: what the window shows, and the entries of the same name
+/// that are still installed (empty normally).
 #[derive(Serialize, Clone, Debug)]
 pub struct Uninstalled {
+    /// the entry is gone, or goes with the restart Windows Installer asked for
+    pub ok: bool,
     pub message: String,
     pub remaining: Vec<Target>,
+    /// what starts with Windows now and didn't before (startup::switched_on), whatever `ok` says
+    pub startup: Vec<crate::startup::Switched>,
+    /// services that were disabled before and are manual now (startup::startable), by name
+    pub startable: Vec<String>,
     /// files the uninstaller left in the program's own folder
     pub leftover: Option<Leftover>,
 }
@@ -437,19 +447,27 @@ fn run_wait(p: &Plan, as_user: bool, temp: Option<&Path>, gone: Option<&dyn Fn()
     Ok((ended, code))
 }
 
-/// Uninstall one program of the installed list with its own uninstaller (see the module comment).
+/// Uninstall one program of the installed list with its own uninstaller (see the module comment). An
+/// error when the uninstaller didn't run; one that ran and left the program there is `ok` false.
 pub fn uninstall(t: &Target, rep: &Reporter) -> Result<Uninstalled, String> {
     uninstall_report(t, rep, &t.key_name, false)
 }
 
 /// `uninstall`, with its progress reported under `item` (the update row of 卸载旧版并装上新版).
 pub fn uninstall_as(t: &Target, rep: &Reporter, item: &str) -> Result<String, String> {
-    uninstall_report(t, rep, item, false).map(|u| u.message)
+    uninstall_report(t, rep, item, false).and_then(Uninstalled::message)
 }
 
 /// `uninstall_as` for a program the user has confirmed in RigWise's own question.
 pub fn uninstall_confirmed(t: &Target, rep: &Reporter, item: &str) -> Result<String, String> {
-    uninstall_report(t, rep, item, true).map(|u| u.message)
+    uninstall_report(t, rep, item, true).and_then(Uninstalled::message)
+}
+
+impl Uninstalled {
+    /// Only the message, an error when the program is still there.
+    fn message(self) -> Result<String, String> {
+        if self.ok { Ok(self.message) } else { Err(self.message) }
+    }
 }
 
 /// An MSI product without Windows Installer's own "are you sure": a progress window only. /norestart
@@ -537,6 +555,7 @@ fn uninstall_report(t: &Target, rep: &Reporter, item: &str, confirmed: bool) -> 
         rep.send(item, "install", &tr!("{name} 的卸载程序已经打开：请在它的窗口里按提示操作，机灵会等它结束", name));
     }
     let queued_before = pending_deletes();
+    let started_before = crate::startup::snapshot_all();
     let entry_gone = || !entry_exists(t);
     let r = run_wait(&p, as_user, temp.as_deref(), platform.then_some(&entry_gone as &dyn Fn() -> bool));
     let queued_after = pending_deletes();
@@ -552,6 +571,18 @@ fn uninstall_report(t: &Target, rep: &Reporter, item: &str, confirmed: bool) -> 
             e
         }
     })?;
+    let started_after = crate::startup::snapshot_after(&started_before, crate::startup::snapshot_all);
+    let startup = crate::startup::switched_on(&started_before, &started_after);
+    let startable = crate::startup::startable(&started_before, &started_after);
+    if !startup.is_empty() || !startable.is_empty() {
+        let list = startup.iter().map(|s| format!("{} ({}{})", s.name, s.id, if s.again { ", was off" } else { "" })).collect::<Vec<_>>().join(", ");
+        log(&format!("uninstall {name}: starts with Windows now, not before: [{list}]; services from disabled to manual: [{}]", startable.join(", ")));
+    }
+    for (when, s) in [("before", &started_before), ("after", &started_after)] {
+        if !s.unread.is_empty() {
+            log(&format!("uninstall {name}: startup items not read {when} it: {}", s.unread.join(", ")));
+        }
+    }
     let gone = !entry_exists(t);
     let now = if gone { apps::installed_apps() } else { vec![] };
     let remaining = same_name(&now, &name, t);
@@ -601,7 +632,7 @@ fn uninstall_report(t: &Target, rep: &Reporter, item: &str, confirmed: bool) -> 
         msg
     };
     log(&tr!("卸载 {name}：{msg}（返回 {code}）", name, msg = msg.clone(), code = code.map(|c| c.to_string()).unwrap_or_else(|| "-".into())));
-    if done {
+    let leftover = if done {
         // a side record removed while the program stays (`remaining`), or a folder another entry
         // still uses, is no leftover of an uninstalled program
         let in_use = |d: &Path| {
@@ -625,10 +656,11 @@ fn uninstall_report(t: &Target, rep: &Reporter, item: &str, confirmed: bool) -> 
                 noted.push(l.dir.clone());
             }
         }
-        Ok(Uninstalled { message: msg, remaining, leftover })
+        leftover
     } else {
-        Err(msg)
-    }
+        None
+    };
+    Ok(Uninstalled { ok: done, message: msg, remaining, startup, startable, leftover })
 }
 
 // ------------------------------------------------------------------ deletes left for the restart
@@ -823,6 +855,14 @@ mod tests {
         assert!(p.contains(r"c:\windows\systemtemp\error_codes.json"));
         assert!(!p.contains(r"c:\old.dll"), "a rename is no delete");
         assert_eq!(p.len(), 2);
+    }
+
+    /// Callers that want only a message (updates, 系统精简) get an error when the program is still there.
+    #[test]
+    fn program_still_there_is_an_error() {
+        let r = |ok| Uninstalled { ok, message: "M".into(), remaining: vec![], startup: vec![], startable: vec!["Print Service".into()], leftover: None };
+        assert_eq!(r(true).message(), Ok("M".into()));
+        assert_eq!(r(false).message(), Err("M".into()));
     }
 
     #[test]

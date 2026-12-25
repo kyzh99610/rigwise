@@ -31,6 +31,12 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Never offered: NoRemove entries, entries whose folder and uninstaller are both gone, RigWise itself and the WebView2 runtime; names that look like a runtime or driver part (Visual C++ redistributables, .NET, DirectX, drivers, chipset …) get a warning in the confirm dialog (danger, Cancel focused).
 - No restore point: Windows Installer makes its own for MSI products.
 - After a successful uninstall the window rescans the registry and startup pages, so leftovers show there.
+- What starts with Windows since the uninstall and didn't before is named above the list until 知道了, with a button to the startup page (`Uninstalled.startup`, from `startup::snapshot_all` right before and after the uninstaller and `switched_on`): CCleaner 7's uninstaller switched services of other programs back on (7800X3D, 2026-12-25).
+  `snapshot_all` holds every service of other makers with its start type (55 items in 0.12 s there, debug build); the `snapshot` of updates holds only those RigWise set to Manual, and would have shown none of CCleaner's three.
+  A service that went from disabled to manual is named apart (`startup::startable`): it doesn't start with Windows, so `switched_on` leaves it out and the startup page doesn't list it, but somebody had switched it off for good and other programs can start it again; the text points to services.msc, because the startup page only knows automatic and manual.
+  Both are said, too, when the uninstaller ran and the program is still listed (`Uninstalled.ok` false): it may have finished all but the entry.
+  Updates (also 卸掉旧版 before a new one) and 系统精简 don't show it; their uninstall writes it to the log.
+  Tested with made-up services and in the page test only, not with a real uninstall.
 - Uninstall: commands naming MsiExec without .exe and .bat / .cmd scripts run too; a game its platform uninstalls (steam://, uplay://) is waited for up to 5 minutes by its entry.
 - Fixed in the merge: with the desktop user's rights a script in a folder like "Program Files (x86)" ended with 1, because cmd takes the quotes off a line with ( ) or &;
   `uninstall::user_command` hands it over as `cmd /d /s /c "…"` (test `script_uninstaller_runs`, elevated `live_script_uninstaller_as_user`).

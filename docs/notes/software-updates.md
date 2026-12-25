@@ -113,6 +113,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   关掉开机启动 scans again; an item that is missing because the tasks couldn't be read keeps its button, and the message says what wasn't read (2026-12-24: it said "already off").
 - An item that already started with Windows and changed only its name, version folder or place isn't news.
 - When Windows didn't give the scheduled tasks before the update (`Scan.unread`), no task counts as new.
+- Of the services it holds only those RigWise set to Manual; an uninstall compares all of other makers' services (`snapshot_all`, `uninstall.md`).
 
 ## Store apps that wait for the old version to close
 

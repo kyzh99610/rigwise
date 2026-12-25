@@ -18,6 +18,9 @@ type SysInfo = {
 type AppUpdate = { id: string; name: string; installed: string; available: string; source: string; publisher: string; scope: string; ignored: boolean };
 /** Files an uninstaller left in the program's own folder (uninstall.rs `Leftover`), with the program's name. */
 type UninstLeft = { name: string; dir: string; files: number; size: number; at_restart: boolean };
+/** What an uninstall switched on (uninstall.rs `Uninstalled`), with the program's name and its row's id.
+ *  startable: services that went from disabled to manual. */
+type UninstOn = { id: string; name: string; startup: StartupSwitched[]; startable: string[] };
 /** storeapps.rs `StoreApp`: an app package (MSIX) of this account. keep: why it has no 卸载; warn: what else needs it. */
 type StoreApp = { family: string; name: string; publisher: string; version: string; install_date: string; size: number | null; keep: "" | "store" | "winget" | "security" | "windows"; warn: "" | "codec" | "games"; from_store: boolean };
 type StoreScan = { apps: StoreApp[]; parts: number; unread: number };
@@ -41,7 +44,7 @@ type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: Stage
 type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait" | "replace"; value: string; same_kind?: string }; blockers?: Blocker[]; opened?: Blocker[]; startup?: StartupSwitched[]; cancelled?: boolean; gone?: boolean };
 /** A running program of the old version that kept an update out, or one the installer opened by itself (blockers.rs). */
 type Blocker = { pid: number; created: number; exe: string; service: string; label: string; loader?: boolean };
-/** A startup item an update switched on (startup.rs `Switched`); again: it was off before. */
+/** A startup item an update or uninstall switched on (startup.rs `Switched`); again: it was off before. */
 type StartupSwitched = { id: string; name: string; again: boolean };
 type DriverUpdate = { id: string; title: string; maker: string; class: string; category: string; date: string; size: number; size_text: string; older: boolean; current: string; absent: string; instead: string; instead_date: string };
 type WinUpdate = { id: string; title: string; kb: string; size: number; size_text: string; severity: string; category: string; optional: boolean; big: boolean; definitions: boolean; reboot: number };
@@ -244,6 +247,7 @@ const S = {
   uninstDone: {} as Record<string, { ok: boolean; message: string; left?: boolean }>,
   /** program folders an uninstall left files in: a note above the list until 知道了 */
   uninstLeft: [] as UninstLeft[],
+  uninstOn: [] as UninstOn[],
   scannedAt: 0,
   installedFilter: "", installedSort: "name" as "name" | "date" | "size", installedUntracked: false,
   // the 卸载软件 page's two lists: classic programs, and this account's Store apps (storeapps.rs)
@@ -3295,6 +3299,7 @@ function pageUninstall() {
     t("用软件自己的卸载程序卸载，再把它留下的东西找出来：数据文件夹、开机启动项、计划任务、文件关联、COM 注册等。"),
     t("卸载时机灵打开软件自己的卸载程序，和 Windows 设置里的“安装的应用”一样。很多卸载程序会留下东西：数据和缓存文件夹、自带的更新程序、开机启动项和计划任务、文件类型和网址协议、COM 组件注册、设置。机灵记住经它卸载的软件（90 天），只把明确指向这个软件文件夹的东西列为残留。注册表项删除前先导出 .reg 备份（可以在“注册表”页还原），计划任务先导出，文件夹和快捷方式移到回收站。软件文件夹旁边的数据文件夹默认不勾：里面可能有你的设置、存档或下载的东西。"),
   );
+  h += S.uninstOn.map(uninstOnHtml).join("");
   h += S.uninstLeft.map(uninstLeftHtml).join("");
   h += leftoversHtml(busy);
   const tab = (key: typeof S.instTab, label: string, n?: number) => `<button class="${S.instTab === key ? "on" : ""}" data-act="inst-tab" data-id="${key}">${esc(label)}${n === undefined ? "" : ` <span class="muted">${n}</span>`}</button>`;
@@ -3618,8 +3623,14 @@ async function uninstallApp(id: string) {
   if ((await modal({ title: t("卸载 {name}", { name }), body, ok: t("卸载"), danger: shared })) !== "ok") return;
   startJob("uninstall", t("卸载 {name}", { name }), null, [id], { [id]: name });
   try {
-    const r = await invoke<{ message: string; remaining: { key_name: string; scope: string; x86: boolean }[]; leftover: Omit<UninstLeft, "name"> | null }>("uninstall_app", { target: { key_name: x.key_name, scope: x.scope, x86: x.x86 } });
-    S.uninstDone[id] = { ok: true, message: r.message };
+    const r = await invoke<{ ok: boolean; message: string; remaining: { key_name: string; scope: string; x86: boolean }[]; startup: StartupSwitched[]; startable: string[]; leftover: Omit<UninstLeft, "name"> | null }>("uninstall_app", { target: { key_name: x.key_name, scope: x.scope, x86: x.x86 } });
+    S.uninstDone[id] = { ok: r.ok, message: r.message };
+    // said whatever came of the program itself: its uninstaller ran
+    if (r.startup.length || r.startable.length) S.uninstOn = [...S.uninstOn.filter((x) => x.id !== id), { id, name, startup: r.startup, startable: r.startable }];
+    if (!r.ok) {
+      if (r.startup.length && !stPending().length) void scanStartup();
+      return;
+    }
     // the entry is gone but another of the same name stays (uninstall.rs `same_name`): the one
     // removed may only have been a side record, so the program itself may still be there
     for (const o of r.remaining) S.uninstDone[instId(o)] = { ok: false, left: true, message: t("刚才卸载的是另一条同名记录，这一条还在：程序本身可能就是它") };
@@ -3639,6 +3650,19 @@ async function uninstallApp(id: string) {
     // OneDrive and Copilot are on 系统精简 as well
     void scanDebloat(true);
   }
+}
+
+/** What starts with Windows since an uninstall and didn't before, and services that can be started
+ *  again: an uninstaller may switch on what belongs to other programs (startup.rs `snapshot_all`). */
+function uninstOnHtml(o: UninstOn) {
+  const list = (names: string[]) => names.join(t("、"));
+  const parts = [
+    o.startup.length ? t("卸载 {name} 之后，这些会随 Windows 启动了，卸载之前不会：{list}。多半是它的卸载程序打开的；不需要的话，可以在“开机启动”页关掉。", { name: o.name, list: list(o.startup.map((x) => x.name)) }) : "",
+    o.startable.length ? t("卸载 {name} 之后，这些服务从“已禁用”变成了“手动”：{list}。它们开机时不会自动运行，但别的程序又可以启动它们了；想重新禁用，请用 Windows 自带的“服务”（services.msc）。", { name: o.name, list: list(o.startable) }) : "",
+  ];
+  return `<div class="note warn">${parts.filter(Boolean).map((x) => `<div>${esc(x)}</div>`).join("")}
+    ${o.startup.length ? `<button class="btn sm" data-act="nav" data-page="startup">${esc(t("打开“开机启动”"))}</button>` : ""}
+    <button class="btn sm" data-act="uninst-on-ok" data-id="${esc(o.id)}">${esc(t("知道了"))}</button></div>`;
 }
 
 /** A program folder an uninstall left files in (uninstall.rs `Leftover`); when the 卸载残留 card
@@ -5458,6 +5482,7 @@ document.addEventListener("click", async (ev) => {
     case "unignore-app": void setIgnored(id, false); break;
     case "tip-hide": void setTipHidden(id, true); break;
     case "uninst-left-show": void invoke<string>("uninstall_reveal", { path: id }).then((m) => { if (m) toast(m); }).catch((e) => toast(errText(e), "bad")); break;
+    case "uninst-on-ok": S.uninstOn = S.uninstOn.filter((x) => x.id !== id); render(); break;
     case "uninst-left-ok": S.uninstLeft = S.uninstLeft.filter((l) => l.dir !== id); render(); break;
     case "crash-show": void invoke<string>("crash_files_reveal", { path: id }).then((m) => { if (m) toast(m); }).catch((e) => toast(errText(e), "bad")); break;
     case "crash-del": void crashDelete(); break;

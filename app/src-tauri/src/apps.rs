@@ -3344,12 +3344,7 @@ pub fn running_programs(u: &AppUpdate, arp: Option<&InstalledApp>) -> Vec<crate:
 
 /// Startup items the update switched on, for the result and the log.
 fn note_autostart(r: &mut ItemResult, before: &crate::startup::Scan) {
-    let mut after = crate::startup::snapshot();
-    if !after.unread.is_empty() && before.unread.is_empty() {
-        // Windows gave the scheduled tasks before the update and doesn't now: once more
-        std::thread::sleep(Duration::from_secs(2));
-        after = crate::startup::snapshot();
-    }
+    let after = crate::startup::snapshot_after(before, crate::startup::snapshot);
     r.startup = crate::startup::switched_on(before, &after);
     if !r.startup.is_empty() {
         let list = r.startup.iter().map(|s| format!("{} ({}{})", s.name, s.id, if s.again { ", was off" } else { "" })).collect::<Vec<_>>().join(", ");
