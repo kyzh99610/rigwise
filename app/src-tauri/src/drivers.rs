@@ -767,8 +767,8 @@ fn intel_card(intel_pc: bool, st: vendortools::ToolState, c: &intelcat::Check) -
             vendortools::INTEL_DSA,
             st,
             tr!("Intel 驱动与支持助理"),
-            tr!("检测到 Intel 硬件。机灵按 Intel 官方驱动目录（这个工具用的同一份）比对版本，有新版时点“安装”：机灵从 Intel 官网下载，核对校验值和 Intel 的数字签名后打开 Intel 的安装程序。也可以打开这个工具"),
-            tr!("检测到 Intel 硬件。机灵按 Intel 官方驱动目录（这个工具用的同一份）比对版本，有新版时点“安装”：机灵从 Intel 官网下载，核对校验值和 Intel 的数字签名后打开 Intel 的安装程序。也可以装上这个工具：从 winget 官方源安装，机灵会核对哈希和 Intel 的数字签名"),
+            tr!("检测到 Intel 硬件。机灵按 Intel 官方驱动目录（这个工具用的同一份）比对版本，有新版时点“安装”：机灵从 Intel 官网下载，核对校验值和 Intel 的数字签名后安装：显卡驱动直接装好，其他的会打开 Intel 的安装程序。也可以打开这个工具"),
+            tr!("检测到 Intel 硬件。机灵按 Intel 官方驱动目录（这个工具用的同一份）比对版本，有新版时点“安装”：机灵从 Intel 官网下载，核对校验值和 Intel 的数字签名后安装：显卡驱动直接装好，其他的会打开 Intel 的安装程序。也可以装上这个工具：从 winget 官方源安装，机灵会核对哈希和 Intel 的数字签名"),
             PAGE,
         )
     } else if c.devices.is_empty() {
@@ -1369,7 +1369,11 @@ fn other_gpu_status(g: &Gpu, intel: Option<&intelcat::Check>) -> GpuStatus {
                 (latest, date, update_available, page) = (o.version.clone(), o.date.clone(), true, o.url.clone());
                 note = if o.can_install {
                     install = o.instance.clone();
-                    tr!("Intel 官方驱动目录里有新版：点“安装”，机灵从 Intel 官网下载、核对后打开 Intel 的安装程序")
+                    if o.silent {
+                        tr!("Intel 官方驱动目录里有新版：点“安装”，机灵从 Intel 官网下载、核对后直接安装，不会弹出 Intel 的窗口")
+                    } else {
+                        tr!("Intel 官方驱动目录里有新版：点“安装”，机灵从 Intel 官网下载、核对后打开 Intel 的安装程序")
+                    }
                 } else {
                     tr!("Intel 官方驱动目录里有新版：用 Intel 驱动与支持助理安装，或者点“官方页面”从 Intel 下载安装")
                 };
