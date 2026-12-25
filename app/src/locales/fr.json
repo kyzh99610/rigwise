@@ -720,7 +720,7 @@
   "厂商提交、微软签名，比现在装的版本新。现在的驱动能正常用，可装可不装。": "Fourni par le fabricant et signé par Microsoft, plus récent que la version installée. Le pilote actuel fonctionne bien : l'installation est facultative.",
   "如果旧版是你特意退回去的（比如新版有问题），就不要换。": "Si vous êtes revenu volontairement à l'ancienne version (par exemple parce que la nouvelle posait problème), ne changez pas.",
   "直接安装": "Installer",
-  "{provider} 在 {date} 发布了更新的 {version}，但目前只提供给其他品牌的同款芯片，这台电脑的厂商还没跟进，暂时没有能装的新版。": "{provider} a publié la version plus récente {version} le {date}, mais pour l'instant seulement pour la même puce dans le matériel d'autres marques. Le fabricant de ce PC n'a pas encore suivi : il n'y a donc pas de version plus récente à installer pour le moment.",
+  "{name}：{provider} 在 {date} 发布了更新的驱动 {version}，但目前只提供给其他品牌的同款芯片，这台电脑的厂商还没跟进，暂时没有能装的新版。": "{name} : {provider} a publié le pilote plus récent {version} le {date}, mais pour l'instant seulement pour la même puce dans le matériel d'autres marques. Le fabricant de ce PC n'a pas encore suivi : il n'y a donc pas de version plus récente à installer pour le moment.",
   "现在：{driver}": "Actuellement : {driver}",
   "Windows 通用驱动": "Pilote générique Windows",
   "微软官方驱动目录": "Catalogue Microsoft Update",

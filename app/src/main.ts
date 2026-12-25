@@ -3827,7 +3827,7 @@ function guidesHtml(list: DeviceGuide[]): string {
           .join("") +
           (S.cat?.lagging ?? [])
             .filter((l) => g.dev_ids.includes(l.instance))
-            .map((l) => `<div class="meta">${esc(t("{provider} 在 {date} 发布了更新的 {version}，但目前只提供给其他品牌的同款芯片，这台电脑的厂商还没跟进，暂时没有能装的新版。", { provider: l.provider, date: l.date, version: l.version }))}</div>`)
+            .map((l) => `<div class="meta">${esc(t("{name}：{provider} 在 {date} 发布了更新的驱动 {version}，但目前只提供给其他品牌的同款芯片，这台电脑的厂商还没跟进，暂时没有能装的新版。", { name: l.name, provider: l.provider, date: l.date, version: l.version }))}</div>`)
             .join("");
         return `<div class="guide ${g.level}">
           <div class="g-head"><span class="status ${cls}">${esc(text)}</span><b>${esc(g.title)}</b><span class="muted">${esc([g.kind, g.bus].filter(Boolean).join(" · "))}</span></div>

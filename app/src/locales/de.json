@@ -720,7 +720,7 @@
   "厂商提交、微软签名，比现在装的版本新。现在的驱动能正常用，可装可不装。": "Vom Hersteller eingereicht und von Microsoft signiert, neuer als die installierte Version. Der jetzige Treiber funktioniert, die Installation ist optional.",
   "如果旧版是你特意退回去的（比如新版有问题），就不要换。": "Wenn Sie absichtlich zur alten Version zurückgekehrt sind (etwa weil die neue Probleme machte), wechseln Sie nicht.",
   "直接安装": "Installieren",
-  "{provider} 在 {date} 发布了更新的 {version}，但目前只提供给其他品牌的同款芯片，这台电脑的厂商还没跟进，暂时没有能装的新版。": "{provider} hat am {date} die neuere Version {version} veröffentlicht, bisher aber nur für denselben Chip in Geräten anderer Hersteller. Der Hersteller dieses PCs hat noch nicht nachgezogen, daher gibt es vorerst keine neuere Version zum Installieren.",
+  "{name}：{provider} 在 {date} 发布了更新的驱动 {version}，但目前只提供给其他品牌的同款芯片，这台电脑的厂商还没跟进，暂时没有能装的新版。": "{name}: {provider} hat am {date} den neueren Treiber {version} veröffentlicht, bisher aber nur für denselben Chip in Geräten anderer Hersteller. Der Hersteller dieses PCs hat noch nicht nachgezogen, daher gibt es vorerst keine neuere Version zum Installieren.",
   "现在：{driver}": "Aktuell: {driver}",
   "Windows 通用驱动": "Windows-Standardtreiber",
   "微软官方驱动目录": "Microsoft Update-Katalog",

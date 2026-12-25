@@ -266,6 +266,12 @@ fn worth_checking(cur: Option<&Current>) -> bool {
     !(m == "usb\\composite" || m.starts_with("usb\\class_09") || m.starts_with("pci\\cc_0c03") || m.starts_with("pci\\cc_06"))
 }
 
+/// What to call a device: Windows' name for it, else its instance ID, which `wanted` has checked
+/// starts with a bus ("PCI\VEN_…"). So a line about a device never starts with nothing.
+fn device_name(name: String, instance: &str) -> String {
+    if name.trim().is_empty() { instance.to_string() } else { name }
+}
+
 /// The devices to look up. An error when Windows' hardware queries (WMI) don't answer: every PC
 /// has devices, so an empty answer is one too.
 fn devices() -> Result<Vec<Dev>, String> {
@@ -290,7 +296,7 @@ fn devices() -> Result<Vec<Dev>, String> {
         ids.extend(var_list(r.get("CompatibleID")).iter().map(|s| s.to_lowercase()));
         let name = var_str(r.get("Name"));
         out.push(Dev {
-            name: if name.is_empty() { instance.clone() } else { name },
+            name: device_name(name, &instance),
             instance,
             class,
             ids,
@@ -2385,6 +2391,16 @@ fn offer_is_older(c: &Current, version: &str, date: &str) -> bool {
 #[cfg(test)]
 mod tests {
     /// Windows Update's own class names, against the device's setup class.
+    /// The chipset card's line about a newer driver starts with this name.
+    #[test]
+    fn nameless_device_shows_its_id() {
+        let id = r"PCI\VEN_1022&DEV_15E2&SUBSYS_00000000&REV_01\4&0";
+        assert_eq!(super::device_name("AMD Audio CoProcessor".into(), id), "AMD Audio CoProcessor");
+        assert_eq!((super::device_name(String::new(), id), super::device_name(" ".into(), id)), (id.to_string(), id.to_string()));
+        // no instance ID, no device: such a row never gets as far as a name
+        assert!(!super::wanted("", "Media", &[r"pci\ven_1022&dev_15e2".to_string()]));
+    }
+
     #[test]
     fn windows_update_class_names() {
         use super::*;
