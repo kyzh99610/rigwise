@@ -5667,7 +5667,7 @@ type Proc = {
 type Snapshot = {
   seconds: number; readings: Reading[]; lps: LpRow[]; mem: MemBreak; disks: DiskIo[]; nets: NetIo[]; gpus: NvLive[]; amd: AmdLive[]; engines: GpuEngines[];
   sys: SysCounts; procs: Proc[] | null; logging: string; log_error?: string; probing: boolean; ring0: string; ring0_state: string; fans_note: string; nvml_reopen?: boolean; no_counters?: boolean; smu_note: string;
-  bus_busy?: number; bus_holders?: string[];
+  bus_busy?: number; bus_missing?: string[]; bus_holders?: string[]; bus_known?: boolean;
   background: boolean;
 };
 /** Curves kept by the backend (sensors.rs `history`): 1-second slots, or 1-minute ones with their highs. */
@@ -6405,7 +6405,7 @@ function monDash(s: Snapshot) {
   const ct = rd("cpu_temp") ?? rd("cpu_tctl");
   // with the driver ready and no reason given, the reading is only missing for now (it said "needs the
   // low-level driver" while HWiNFO held the PCI lock for 21 s, 9800X3D PC, 2026-12-20)
-  const why = s.bus_busy ? t("总线被占用") : s.ring0_state === "need_admin" ? t("需要管理员权限") : s.ring0_state === "ready" && !s.ring0 ? t("暂时读不到") : t("需要底层驱动");
+  const why = s.bus_missing?.includes("temp") ? t("总线被占用") : s.ring0_state === "need_admin" ? t("需要管理员权限") : s.ring0_state === "ready" && !s.ring0 ? t("暂时读不到") : t("需要底层驱动");
   tiles.push(ct ? tile(ct.key, t("CPU 温度"), `${fx(ct.value, 0)} °C`, 100, ct.value >= 90) : tile(undefined, t("CPU 温度"), `<span class="muted small">${esc(why)}</span>`, 100));
   const cp = rd("cpu_pwr");
   // without the ring-0 driver an AMD APU still reports its whole-chip power through the graphics driver
@@ -6475,14 +6475,27 @@ function monOverview(s: Snapshot) {
   return h;
 }
 
-/** Another monitoring program has held a bus lock for longer than the backend shows old readings on:
- * why the CPU temperature, fan and memory rows are gone for now (empty otherwise). */
+/** The readings that `bus_missing` names. */
+const BUS_READINGS: Record<string, string> = {
+  temp: tk("CPU 温度"), smu: tk("处理器 · 供电和频率（SMU）"), fans: tk("风扇转速、主板温度和电压"), memory: tk("内存条温度和电压"),
+};
+
+/** Another program has a bus lock that readings need: which ones are missing because of it, for how long
+ * and, as Windows says, who has it (empty when none are missing for that reason). */
 function busNote(s: Snapshot) {
-  if (!s.bus_busy) return "";
-  const text = s.bus_holders?.length
-    ? t("另一个监控程序正占用主板总线（正在运行：{names}），CPU 温度、风扇、内存温度等底层读数已暂停 {n} 秒。它放开总线后会自动恢复；两个监控程序同时开着时会这样。", { names: s.bus_holders.join(t("、")), n: s.bus_busy })
-    : t("另一个监控程序正占用主板总线，CPU 温度、风扇、内存温度等底层读数已暂停 {n} 秒。它放开总线后会自动恢复；两个监控程序同时开着时会这样。", { n: s.bus_busy });
-  return `<div class="note info" style="margin-top:10px">${esc(text)}</div>`;
+  const n = s.bus_busy ?? 0;
+  if (!n) return "";
+  const names = (s.bus_holders ?? []).join(t("、"));
+  const what = (s.bus_missing ?? []).map((k) => t(BUS_READINGS[k] ?? k)).join(t("；"));
+  const time = n < 120 ? t("{n} 秒", { n }) : t("{n} 分钟", { n: Math.floor(n / 60) });
+  const text = s.bus_known
+    ? t("主板总线正被 {names} 占用，这些读数暂时没有（已经 {time}）：{what}。总线一放开就会自动恢复，不用重新打开机灵。", { names, time, what })
+    : names
+      ? t("主板总线正被另一个程序占用（正在运行的监控程序：{names}），这些读数暂时没有（已经 {time}）：{what}。总线一放开就会自动恢复，不用重新打开机灵。", { names, time, what })
+      : t("主板总线正被另一个程序占用，这些读数暂时没有（已经 {time}）：{what}。总线一放开就会自动恢复，不用重新打开机灵。", { time, what });
+  // two monitors that get in each other's way let go after some 20 s; one that hangs never does
+  const quit = s.bus_known && n >= 60 ? t("如果一直不恢复，可以先退出 {names}。", { names }) : "";
+  return `<div class="note info" style="margin-top:10px">${esc(text)}${quit ? `<br>${esc(quit)}` : ""}</div>`;
 }
 
 /** Why CPU temperature / power / fans aren't shown (empty when they are). */

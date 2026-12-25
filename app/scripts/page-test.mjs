@@ -624,6 +624,34 @@ const CASES = {
     }
   },
 
+  /** while another program has a bus lock, the monitor names the readings that are missing for it and who
+   *  has it; the CPU temperature's tile blames the bus only when that is one of them */
+  async bus(out) {
+    for (const [name, sent, wanted, tile] of [
+      ["memory never opened, Windows names the program", { bus_busy: 45, bus_missing: ["memory"], bus_holders: ["SampleHal_x64.exe"], bus_known: true },
+        ["主板总线正被 SampleHal_x64.exe 占用", "已经 45 秒", "：内存条温度和电压。"], false],
+      ["everything gone for minutes", { bus_busy: 185, bus_missing: ["temp", "smu", "fans", "memory"], bus_holders: ["HWiNFO", "L-Connect 3"], bus_known: true },
+        ["主板总线正被 HWiNFO、L-Connect 3 占用", "已经 3 分钟", "CPU 温度；处理器 · 供电和频率（SMU）；风扇转速、主板温度和电压；内存条温度和电压", "可以先退出 HWiNFO、L-Connect 3。"], true],
+      ["Windows names nobody, a monitor runs", { bus_busy: 70, bus_missing: ["fans"], bus_holders: ["CPU-Z"], bus_known: false },
+        ["正被另一个程序占用（正在运行的监控程序：CPU-Z）"], false],
+      ["nobody known", { bus_busy: 70, bus_missing: ["fans"], bus_holders: [], bus_known: false }, ["主板总线正被另一个程序占用，这些读数"], false],
+      ["nothing missing", { bus_busy: 0, bus_missing: [], bus_holders: [], bus_known: false }, [], false],
+    ]) {
+      const a = structuredClone(FINE);
+      const s = structuredClone(FULL.sensors_latest);
+      s.readings = s.readings.filter((r) => !["cpu_temp", "cpu_tctl"].includes(r.key));
+      a.sensors_latest = { ...s, ring0: "", ring0_state: "ready", ...sent };
+      await open(a);
+      await go("monitor");
+      await js(`(async () => { document.querySelector('#main [data-act="mon-tab"][data-id="overview"]')?.click(); __fire("sensors", __answers.sensors_latest); await new Promise((r) => setTimeout(r, 80)); })()`);
+      const text = await js(`document.querySelector("#main").innerText`);
+      for (const w of wanted) if (!text.includes(w)) out.push(`${name}: "${w}" isn't on the page`);
+      if (text.includes("主板总线正被") !== wanted.length > 0) out.push(`${name}: the note is ${wanted.length ? "missing" : "there"}`);
+      if (text.includes("可以先退出") !== name.includes("minutes")) out.push(`${name}: closing the program is advised at the wrong time`);
+      if (text.includes("总线被占用") !== tile) out.push(`${name}: the CPU temperature's tile says "${tile ? "" : "总线被占用"}" wrongly`);
+    }
+  },
+
   /** an error nobody handled goes to the log, from an event handler as well as from a promise */
   async errors(out) {
     await open(FINE);

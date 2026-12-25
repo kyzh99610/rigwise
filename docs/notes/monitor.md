@@ -16,6 +16,15 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   A sample is stamped with the second in which it ends (`record(&snap, unix_now())` after `s.sample()`), and samples differ in length: when that moment lies near a full second, two fall into one second (the later one is dropped) and the next second stays empty.
   So the 1-minute curves are in pieces for a minute whenever the page is opened again, and a recording has one time twice and skips the next (9800X3D / X870E Taichi OCF, 2026-12-24: 8 of 67 steps were 0 s and 8 were 2 s, which a replay with samples of 0.10 and 0.28 s gives as well). Not fixed yet.
 - Nothing is written to disk.
+- The fan chip, the memory's sensors and the SMU table have a bus lock each and are opened on threads of their own (`Part`, since 2026-12-24), because that waits for the lock and then may read for seconds (every byte of each stick's SPD).
+  In the sampler it stopped all readings for 5.4–6.9 s at each try while HWiNFO and L-Connect 3 had the locks, and with 30 s from one try to the next none of them met a free lock in 136 s (0.8.33, 9800X3D / X670E Taichi Carrara).
+  After a try that met a taken lock the next one waits for the lock itself, 10 s at a time and holding nothing (`LOCK_WAIT`), so the part opens as soon as the lock is free; the log says who had it and after how many seconds it came free.
+  Only the sample that starts the first tries waits for them, 0.4 s at most (`FIRST_WAIT`).
+  A board's second sensor chip that a taken lock kept away counts as not opened (`SuperIo::open_whole`), else it would stay away for the session.
+- `Snapshot.bus_missing` names the readings that are missing because of a taken lock, those never opened yet as well, and `bus_holders` who has it: the processes that Windows names (`bus_known`, “Shared-bus etiquette” in ring0.md), else the known monitors that run.
+  The page adds the advice to close that program only from 60 s on: two monitors that block each other let go after about 20 s.
+- `live_ring0_open` (elevated) prints what opens when, how long each refresh took and what the page is told; `live_bus_holders` (no admin rights) who has the locks for 10 s.
+  Checked so far with made-up locks in unit tests and the page test `bus`, not with a program that holds the real ones.
 - Before the change of 2026-12-23 (below) one sample cost about 9 ms of CPU time, 0.85 % of one logical processor (13900KS, not elevated, optimised build, `live_sampler_cost`;
   with PawnIO on the AERO 15, HWiNFO running: 6–9 ms per background sample against 4.7 ms with the setting `ring0` off, 8.6 against 7.8 ms for the monitor page, so PawnIO adds 1–4 ms, at most 0.5 % of one logical processor);
   with background monitoring on, an elevated app keeps PawnIO loaded the whole time, so the ring-0 crash guard covers the whole session;
@@ -25,7 +34,10 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   against HWiNFO 8.60's per-thread Effective Clock (shared memory, read without admin), 40 s with one thread pinned busy on each: P-core 3 T0 5438 / 5437 MHz, E-core 12 4598 / 4566 MHz (2026-12-17);
   at idle the values only agree on average, the cores being busy in short bursts, and HWiNFO's "Average Effective Clock" runs about 90 MHz above the mean of its own per-thread values, so it is a different average;
   Windows' MPERF ticks at the nominal 3200 MHz, so these counters can't show the bus clock;
-  on AMD it ticks with the TSC, so with a raised bus clock the effective clock reads as much too low: 4 % at 104 MHz, 9800X3D / X670E Taichi Carrara, 2026-12-24, not fixed yet);
+  on AMD it ticks with the TSC, which a raised bus clock speeds up while Windows goes on counting from the nominal clock: 4 % too low at 104 MHz (9800X3D / X670E Taichi Carrara, 2026-12-24), so `raised_by` multiplies by the bus clock that the TSC shows (`clock::amd_bus`).
+  Within 1 MHz of 100, and where the logical processors have different nominal clocks, it changes nothing.
+  Unit-tested only, not checked on a PC with a raised bus clock yet.
+  `Processor Frequency` is the same on every logical processor: 4700 on that PC, 4201 on both CCDs of the 7950X3D, 3200 on the P- and E-cores of the 13900KS (all 2026-12-24));
   the same per core type on hybrid Intel (性能核负载 / 能效核负载, a game moved onto the E-cores shows;
   13900KS, 2026-12-17: P 13.7 % and E 15.7 % average to the 14.7 % total, P 8 / E 14 of 22 parked);
   CPU package / per-core power from Windows' `\Energy Meter(*)\Power` PDH counters (RAPL through the processor driver, mW, no admin, no PawnIO) whenever ring 0 gives none: on the 7950X3D it reads a constant 1.7 % below our PawnIO RAPL (ratio 0.983 over 12 paired samples, 66 vs 67 W idle;

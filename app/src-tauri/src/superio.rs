@@ -91,6 +91,8 @@ pub struct SuperIo {
     second: Option<Second>,
     /// the board's embedded controller on the other config port, read beside this chip (`SIDE_ECS`)
     side: Option<SideEc>,
+    /// the board has a `second` or `side` that is missing only because another program held the bus lock
+    pub partial: bool,
     /// what each fan last showed, by fan id (`FanTrack`)
     tracks: Mutex<HashMap<&'static str, FanTrack>>,
 }
@@ -1031,11 +1033,13 @@ struct SideEc {
 }
 
 /// The EC a `SIDE_ECS` entry names, on the other config port; nothing when it isn't there or doesn't
-/// answer (the Super I/O chip is read as before).
-fn open_side_ec(map: &'static SideEcMap) -> Option<SideEc> {
+/// answer (the Super I/O chip is read as before), or when the bus lock is `taken`.
+fn open_side_ec(map: &'static SideEcMap, taken: &mut bool) -> Option<SideEc> {
     let m = ring0::module_own(Mod::LpcIo).ok()?;
     let (base, cfg) = {
-        let _l = BusLock::take(ring0::LOCK_ISA, 2000)?;
+        let l = BusLock::take(ring0::LOCK_ISA, 2000);
+        *taken = l.is_none();
+        let _l = l?;
         let io = Io(&m);
         let p = probe(&io, 1).ok()?;
         match p.found {
@@ -1364,11 +1368,13 @@ fn probe(io: &Io, slot: u64) -> Result<Probe, u32> {
 /// The board table's second chip (`EcBoard::second`): the chip named `want` on the other config port,
 /// with Nuvoton's vendor ID in its monitor and a `BoardMap` for this board, else nothing (the first
 /// chip is read as before). Probed through its own PawnIO instance, so the first chip's instance keeps
-/// its port; takes the bus lock itself, and a busy bus also means nothing.
-fn open_second(want: &str, maker: &str, product: &str) -> Option<Second> {
+/// its port; takes the bus lock itself, and nothing also when that is `taken`.
+fn open_second(want: &str, maker: &str, product: &str, taken: &mut bool) -> Option<Second> {
     let m = ring0::module_own(Mod::LpcIo).ok()?;
     let (kind, name, base) = {
-        let _l = BusLock::take(ring0::LOCK_ISA, 2000)?;
+        let l = BusLock::take(ring0::LOCK_ISA, 2000);
+        *taken = l.is_none();
+        let _l = l?;
         let io = Io(&m);
         let p = probe(&io, 1).ok()?;
         let (kind, name, _, base) = p.found.filter(|f| f.0 == Kind::Nuvoton && f.1 == want)?;
@@ -1396,6 +1402,15 @@ pub struct OpenErr {
 impl SuperIo {
     pub fn open() -> Result<SuperIo, String> {
         Self::open_checked().map_err(|e| e.text)
+    }
+
+    /// For the monitor, which keeps what it opened for the whole session: a board's second chip that a
+    /// taken bus lock kept away (`partial`) would stay away as long, so then nothing is opened yet.
+    pub fn open_whole() -> Result<SuperIo, OpenErr> {
+        match Self::open_checked() {
+            Ok(f) if f.partial => Err(OpenErr { text: tr!("Super I/O 正被其他程序占用，稍后再试"), transient: true }),
+            r => r,
+        }
     }
 
     pub fn open_checked() -> Result<SuperIo, OpenErr> {
@@ -1432,8 +1447,9 @@ impl SuperIo {
                     let mon = Monitor { gain: 0.0, volts: vec![], temps: vec![], vbat_gate: false };
                     let board = eb.map(|_| format!("{maker} {product}").trim().to_string());
                     let fan_names = eb.map(|b| b.fans).unwrap_or(&[]);
-                    let second = eb.and_then(|b| b.second).and_then(|want| open_second(want, &maker, &product));
-                    return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, fan_names, mon, board, ec_temps, ec_volts, ec_board: eb, second, side: None, tracks: Default::default() });
+                    let mut partial = false;
+                    let second = eb.and_then(|b| b.second).and_then(|want| open_second(want, &maker, &product, &mut partial));
+                    return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, fan_names, mon, board, ec_temps, ec_volts, ec_board: eb, second, side: None, partial, tracks: Default::default() });
                 }
                 // the vendor ID in the hardware monitor confirms we talk to the right thing
                 let ok = match kind {
@@ -1457,8 +1473,9 @@ impl SuperIo {
                 let mon = monitor(kind, name, map);
                 let board = map.map(|_| format!("{maker} {product}").trim().to_string());
                 let fan_names = map.map(|b| b.fans).unwrap_or(&[]);
-                let side = side_ec_map(name, &maker, &product).and_then(open_side_ec);
-                return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, fan_names, mon, board, ec_temps: vec![], ec_volts: vec![], ec_board: None, second: None, side, tracks: Default::default() });
+                let mut partial = false;
+                let side = side_ec_map(name, &maker, &product).and_then(|map| open_side_ec(map, &mut partial));
+                return Ok(SuperIo { m: m.clone(), kind, chip: name.into(), base, fans, fan_names, mon, board, ec_temps: vec![], ec_volts: vec![], ec_board: None, second: None, side, partial, tracks: Default::default() });
             }
             if let Some(e) = p.problem {
                 // a known chip that we may not read: don't go poking the second port as well

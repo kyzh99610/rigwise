@@ -568,7 +568,7 @@ pub const MISSED_PCI: u8 = 1;
 pub const MISSED_ISA: u8 = 2;
 pub const MISSED_SMBUS: u8 = 4;
 
-fn lock_bit(name: &str) -> u8 {
+pub(crate) fn lock_bit(name: &str) -> u8 {
     match name {
         LOCK_PCI => MISSED_PCI,
         LOCK_ISA => MISSED_ISA,
@@ -616,6 +616,30 @@ impl Drop for BusLock {
 pub const LOCK_SMBUS: &str = r"Global\Access_SMBUS.HTP.Method";
 pub const LOCK_ISA: &str = r"Global\Access_ISABUS.HTP.Method";
 pub const LOCK_PCI: &str = r"Global\Access_PCI";
+
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    /// Not in Microsoft's documentation; the names below are Windows' own (System Informer's phnt headers).
+    fn NtQueryMutant(mutant: windows::Win32::Foundation::HANDLE, class: u32, info: *mut core::ffi::c_void, len: u32, ret: *mut u32) -> i32;
+}
+
+/// The id of the process that has the lock `name` at this moment. Windows is asked; the lock isn't
+/// taken for it. None when it is free, and when Windows doesn't say.
+pub fn lock_holder(name: &str) -> Option<u32> {
+    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_ACCESS_RIGHTS};
+    // SYNCHRONIZE and MUTANT_QUERY_STATE: administrators have both on a mutex that a service made
+    // with default rights
+    const LOOK: SYNCHRONIZATION_ACCESS_RIGHTS = SYNCHRONIZATION_ACCESS_RIGHTS(0x0010_0001);
+    // MutantOwnerInformation: a CLIENT_ID, i.e. process id and thread id as handles, 0 when nobody has it
+    const OWNER: u32 = 1;
+    let h = unsafe { OpenMutexW(LOOK, false, &windows::core::HSTRING::from(name)) }.ok()?;
+    let mut id = [0usize; 2];
+    let st = unsafe { NtQueryMutant(h, OWNER, id.as_mut_ptr() as *mut _, size_of_val(&id) as u32, std::ptr::null_mut()) };
+    unsafe {
+        let _ = windows::Win32::Foundation::CloseHandle(h);
+    }
+    (st == 0 && id[0] != 0).then_some(id[0] as u32)
+}
 
 // ------------------------------------------------------------------ status
 
@@ -1069,6 +1093,26 @@ mod tests {
         let scope = MissScope::begin();
         assert!(BusLock::take(&name, 300).is_some());
         assert_eq!(scope.missed(), 0);
+    }
+
+    /// Windows names the process that has a lock, and only while it has it.
+    #[test]
+    fn lock_holder_by_process() {
+        use super::{BusLock, lock_holder};
+        let name = format!(r"Local\RigWiseTest.Holder.{}", std::process::id());
+        assert_eq!(lock_holder(&name), None, "nobody made it yet");
+        let l = BusLock::take(&name, 0).expect("free lock");
+        assert_eq!(lock_holder(&name), Some(std::process::id()));
+        // asked from another thread, as the monitor asks about other programs
+        let n = name.clone();
+        assert_eq!(std::thread::spawn(move || lock_holder(&n)).join().unwrap(), Some(std::process::id()));
+        // a second handle keeps the mutex alive once it is given back
+        let other = unsafe { windows::Win32::System::Threading::CreateMutexW(None, false, &windows::core::HSTRING::from(name.as_str())) }.unwrap();
+        drop(l);
+        assert_eq!(lock_holder(&name), None, "free again");
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(other);
+        }
     }
 
     #[test]

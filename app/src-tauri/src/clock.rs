@@ -98,6 +98,15 @@ pub fn tsc_hz() -> f64 {
     })
 }
 
+/// AMD's bus clock in MHz: the time-stamp counter (and MPERF with it) runs at the base clock's
+/// multiplier × the real bus clock, while SMBIOS and Windows give the base clock at 100 MHz.
+/// 9700X at 105 MHz: TSC 3990, base 3800; 9800X3D at 104 MHz: TSC 4888, base 4700.
+/// None for a ratio that no bus clock explains.
+pub fn amd_bus(tsc_mhz: f64, base_mhz: f64) -> Option<f64> {
+    let bus = tsc_mhz / base_mhz * 100.0;
+    (90.0..=125.0).contains(&bus).then_some(bus)
+}
+
 pub(crate) const ADDS_PER_ITER: u64 = 128;
 
 /// `iters` × 128 dependent adds: exactly that many clock cycles on any modern x86 core.
@@ -233,6 +242,23 @@ pub fn measure_all(ms: u64) -> Vec<CoreClock> {
 
 #[cfg(test)]
 mod tests {
+    /// The bus clock from the TSC and the base clock.
+    #[test]
+    fn amd_bus_from_the_tsc() {
+        use super::amd_bus;
+        let near = |v: Option<f64>, want: f64| v.is_some_and(|x| (x - want).abs() < 0.05);
+        assert!(near(amd_bus(4888.0, 4700.0), 104.0));
+        assert!(near(amd_bus(3989.8, 3800.0), 105.0));
+        // Windows says 4201 for a 4200-MHz base clock (7950X3D)
+        assert!(near(amd_bus(4200.0, 4201.0), 100.0));
+        // no bus clock explains these, and nothing is known without a base clock or a TSC rate
+        assert_eq!(amd_bus(3500.0, 4100.0), None);
+        assert_eq!(amd_bus(3600.0, 2200.0), None);
+        assert_eq!(amd_bus(4700.0, 0.0), None);
+        assert_eq!(amd_bus(0.0, 4700.0), None);
+        assert_eq!(amd_bus(0.0, 0.0), None);
+    }
+
     /// How precisely the TSC rate is known: Windows' timer (QPC) against the TSC over 2 s, and what
     /// CPUID reports. A bus clock with spread spectrum runs ~0.25 % slow on average; whether that shows
     /// here depends on whether Windows (or Hyper-V under VBS) calibrated QPC against an independent

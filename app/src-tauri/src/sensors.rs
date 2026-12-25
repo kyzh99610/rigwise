@@ -159,11 +159,16 @@ pub struct Snapshot {
     pub nvml_reopen: bool,
     /// why the AMD SMU sensor table is missing on a Ryzen ("" when shown or not tried)
     pub smu_note: String,
-    /// seconds the ring-0 readings have been paused because another program held a bus lock for
-    /// longer than `KEEP_BUSY` (0 = not paused)
+    /// seconds for which ring-0 readings have been missing because another program has a bus lock:
+    /// shown before and gone for longer than `KEEP_BUSY`, or never opened yet (0 = none are)
     pub bus_busy: u64,
-    /// known monitoring programs running while `bus_busy` (one of them presumably holds the lock)
+    /// which: "temp" (AMD's CPU temperatures), "smu", "fans" (with the board's temperatures and
+    /// voltages), "memory" (the modules' temperatures and voltages)
+    pub bus_missing: Vec<&'static str>,
+    /// the programs that have those locks, as Windows says (`bus_known`), else the known monitoring
+    /// programs that run, one of which presumably has them
     pub bus_holders: Vec<String>,
+    pub bus_known: bool,
     /// measuring goes on in the background (setting `background_monitor`)
     pub background: bool,
 }
@@ -710,6 +715,20 @@ pub fn release_ring0() {
     RELEASE.store(true, Ordering::Relaxed);
 }
 
+/// By how much an AMD processor's clocks run above what Windows' counters say, which count from the
+/// nominal clock (`freqs`, one per logical processor): MPERF, which they divide by, ticks with the
+/// TSC, and that follows a raised bus clock. At 104 MHz the effective clock was 4 % low (9800X3D /
+/// X670E Taichi Carrara, 2026-12-24). 1 at the usual 100 MHz (less than 1 MHz off, as the hardware page
+/// has it), and where the logical processors have different nominal clocks: which of them the TSC runs
+/// at isn't known there.
+fn raised_by(freqs: impl Iterator<Item = f64>, tsc_mhz: f64) -> f64 {
+    let (lo, hi) = freqs.fold((f64::MAX, 0.0f64), |(lo, hi), f| (lo.min(f), hi.max(f)));
+    if hi - lo > 1.0 {
+        return 1.0;
+    }
+    clock::amd_bus(tsc_mhz, hi).filter(|bus| (bus - 100.0).abs() >= 1.0).map_or(1.0, |bus| bus / 100.0)
+}
+
 /// The CPU power reading's note: the power limits, made at each sample so it follows the language.
 fn pl_note(pl1: Option<f64>, pl2: Option<f64>) -> String {
     let w = |x: Option<f64>| x.map(|v| if v >= 4000.0 { tr!("不限") } else { format!("{v:.0} W") }).unwrap_or("?".into());
@@ -718,6 +737,92 @@ fn pl_note(pl1: Option<f64>, pl2: Option<f64>) -> String {
 
 /// Attempts to open the Super I/O when it fails for a reason that may pass (30 s apart).
 const FAN_TRIES: u32 = 6;
+
+/// How long a background try to open a `Part` waits for a lock that another program has.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// How long the sample that starts the first tries waits for them: with a free bus they take less, and
+/// their readings are in it from the start.
+const FIRST_WAIT: Duration = Duration::from_millis(400);
+
+type Answer<T, E> = std::sync::mpsc::Receiver<Option<Result<T, E>>>;
+
+/// A part of the ring-0 readings with a bus lock of its own: the fan chip, the memory, the SMU table.
+/// It is opened on a thread of its own, because that waits for the lock and then may read for seconds
+/// (every byte of each memory stick's SPD). In the sampler it stopped all readings for 5.4–6.9 s at
+/// each try while HWiNFO and L-Connect 3 had the locks, and at 30 s from one try to the next none of
+/// them met a free lock in 136 s (9800X3D / X670E Taichi Carrara, 2026-12-24).
+struct Part<T, E> {
+    /// the running try's answer; the `Arc` going away tells it that nobody waits for it any more
+    trying: Option<(Answer<T, E>, Arc<()>, Instant)>,
+    /// since when another program's lock has kept it closed
+    busy: Option<Instant>,
+}
+
+impl<T, E> Default for Part<T, E> {
+    fn default() -> Self {
+        Part { trying: None, busy: None }
+    }
+}
+
+impl<T: Send + 'static, E: Send + 'static> Part<T, E> {
+    /// Try to open it in the background: when it is `due`, or because the last try met a taken lock. A
+    /// try after such a one waits for the lock first, holding nothing, and so opens it once it is free.
+    fn start(&mut self, due: bool, lock: &str, open: impl FnOnce() -> Result<T, E> + Send + 'static) {
+        if self.trying.is_some() || !(due || self.busy.is_some()) {
+            return;
+        }
+        let wait = self.busy.map(|_| LOCK_WAIT.as_millis() as u32);
+        let lock = lock.to_string();
+        let asked = Arc::new(());
+        let asking = Arc::downgrade(&asked);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let run = move || {
+            if wait.is_some_and(|ms| ring0::BusLock::take(&lock, ms).is_none()) || asking.strong_count() == 0 {
+                return None;
+            }
+            let scope = ring0::MissScope::begin();
+            let r = open();
+            // a failure that met a taken lock says nothing about the hardware
+            let taken = scope.missed() & ring0::lock_bit(&lock) != 0;
+            if taken && r.is_err() { None } else { Some(r) }
+        };
+        let thread = std::thread::Builder::new().name("ring0-open".into()).spawn(move || {
+            let _ = tx.send(run());
+        });
+        if thread.is_ok() {
+            self.trying = Some((rx, asked, Instant::now()));
+        }
+    }
+
+    /// What the running try brought, a first one waited for until `until`. None: nothing yet, or it met
+    /// a taken lock (`busy`); `start` then tries again. `name` and `holders` go into the log.
+    fn opened(&mut self, name: &str, until: Instant, holders: impl FnOnce() -> String) -> Option<Result<T, E>> {
+        use std::sync::mpsc::RecvTimeoutError;
+        let (rx, _, since) = self.trying.as_ref()?;
+        let wait = if self.busy.is_some() { Duration::ZERO } else { until.saturating_duration_since(Instant::now()) };
+        let got = match rx.recv_timeout(wait) {
+            Ok(r) => r,
+            Err(RecvTimeoutError::Timeout) => return None,
+            // it panicked (the log has that): the next try when it is due again
+            Err(RecvTimeoutError::Disconnected) => {
+                *self = Part::default();
+                return None;
+            }
+        };
+        let since = *since;
+        self.trying = None;
+        if got.is_none() {
+            if self.busy.is_none() {
+                self.busy = Some(since);
+                util::log(&format!("monitor, {name}: another program has the bus lock ({}); it is read once that is free", holders()));
+            }
+        } else if let Some(t) = self.busy.take() {
+            util::log(&format!("monitor, {name}: the bus lock came free after {} s", t.elapsed().as_secs()));
+        }
+        got
+    }
+}
 
 #[derive(Default)]
 struct Ring0Mon {
@@ -749,18 +854,21 @@ struct Ring0Mon {
     last_smu: Option<(Instant, smu::PmNow)>,
     /// first sample of the current run of samples in which another program held a bus lock
     miss_since: Option<Instant>,
-    /// known monitoring programs running, looked up once per such run when readings went missing
-    holders: Option<Vec<String>>,
+    /// while readings are missing because of a taken lock: the programs that Windows named last
+    holders: Vec<String>,
+    /// and the known monitoring programs that run, looked up once when Windows names none
+    users: Option<Vec<String>>,
+    fan_part: Part<superio::SuperIo, superio::OpenErr>,
     fan_err: String,
     /// failed attempts to open the Super I/O
     fan_tries: u32,
+    dimm_part: Part<spd::DimmTemps, String>,
     dimm_err: String,
+    smu_part: Part<smu::SmuMon, smu::OpenErr>,
     smu_err: String,
     smu_fails: u32,
     /// failed attempts to open the SMU table for a reason that may pass
     smu_tries: u32,
-    /// attempts to open the memory temperatures that met a busy SMBus
-    dimm_tries: u32,
 }
 
 /// How long a ring-0 reading is shown on while another program holds its bus lock. L-Connect 3's
@@ -778,10 +886,9 @@ fn fresh_for(at: Option<Instant>, every: u64) -> bool {
     at.is_some_and(|t| t.elapsed() < KEEP_BUSY + Duration::from_secs(every.saturating_sub(1)))
 }
 
-/// Monitoring programs that share the bus locks, by exe name (lower case, without ".exe"), with the
-/// name people know them by. These are only the ones that run: which process holds a lock isn't
-/// asked yet, though Windows would tell ("Shared-bus etiquette" in docs/notes/ring0.md).
-fn bus_users(exes: &[String]) -> Vec<String> {
+/// A monitoring program that shares the bus locks, by exe name (lower case, without ".exe"): the name
+/// people know it by.
+fn known_monitor(exe: &str) -> Option<&'static str> {
     const KNOWN: [(&[&str], &str); 13] = [
         (&["hwinfo64", "hwinfo32", "hwinfo"], "HWiNFO"),
         (&["aida64"], "AIDA64"),
@@ -800,13 +907,48 @@ fn bus_users(exes: &[String]) -> Vec<String> {
         // start that CP3.exe held the SMBus lock ("OSMB Lock") for too long
         (&["cp3"], "CP3"),
     ];
+    KNOWN.iter().find(|(names, _)| names.contains(&exe)).map(|(_, name)| *name)
+}
+
+/// The known monitoring programs among the running ones (`procs::exe_names`), each named once: for when
+/// Windows doesn't say which process has a lock.
+fn bus_users(exes: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = exes.iter().filter_map(|e| known_monitor(e)).map(str::to_string).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// What to call the program at `path`: the name people know a monitor by, else its file name, which
+/// Task Manager shows too ("AacKingstonDramHal_x64.exe").
+fn program_name(path: &str) -> Option<String> {
+    let file = path.rsplit('\\').next().filter(|f| !f.is_empty())?;
+    let exe = file.to_lowercase();
+    Some(known_monitor(exe.strip_suffix(".exe").unwrap_or(&exe)).unwrap_or(file).to_string())
+}
+
+/// The other programs that have the bus locks `bits` (`ring0::MISSED_*`) at this moment, each named once.
+fn bus_holders(bits: u8) -> Vec<String> {
     let mut out: Vec<String> = vec![];
-    for (exe_names, name) in KNOWN {
-        if exes.iter().any(|e| exe_names.contains(&e.as_str())) && !out.iter().any(|x| x == name) {
-            out.push(name.to_string());
+    for lock in [ring0::LOCK_PCI, ring0::LOCK_ISA, ring0::LOCK_SMBUS] {
+        if bits & ring0::lock_bit(lock) == 0 {
+            continue;
+        }
+        let pid = ring0::lock_holder(lock).filter(|p| *p != std::process::id());
+        if let Some(name) = pid.and_then(|p| program_name(&procs::image_path(p))).filter(|n| !out.contains(n)) {
+            out.push(name);
         }
     }
     out
+}
+
+/// The bus lock (`ring0::MISSED_*`) behind each entry of `Snapshot::bus_missing`.
+fn lock_of(missing: &str) -> u8 {
+    match missing {
+        "fans" => ring0::MISSED_ISA,
+        "memory" => ring0::MISSED_SMBUS,
+        _ => ring0::MISSED_PCI, // "temp", "smu"
+    }
 }
 
 impl Ring0Mon {
@@ -850,12 +992,11 @@ impl Ring0Mon {
                 self.tried = None;
                 self.fan_tries = 0;
                 self.smu_tries = 0;
-                self.dimm_tries = 0;
             }
             self.lang = lang;
         }
         if ring0::suspended().is_some() {
-            if self.cpu.is_some() || self.fans.is_some() || self.dimms.is_some() || self.smu.is_some() || self.pch.is_some() {
+            if self.holds() {
                 *self = Ring0Mon::default();
             }
             self.state = "suspended".into();
@@ -863,7 +1004,7 @@ impl Ring0Mon {
             return;
         }
         if !ring0::enabled() {
-            if self.cpu.is_some() || self.fans.is_some() || self.dimms.is_some() || self.smu.is_some() || self.pch.is_some() {
+            if self.holds() {
                 *self = Ring0Mon::default();
             }
             self.state = "disabled".into();
@@ -875,17 +1016,25 @@ impl Ring0Mon {
             && (self.dimms.is_some() || !self.dimm_err.is_empty())
             && (self.smu.is_some() || !self.smu_err.is_empty())
             && (self.pch.is_some() || !self.pch_err.is_empty());
-        if complete || self.tried.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+        if complete {
             return;
         }
-        self.tried = Some(Instant::now());
-        let st = ring0::status();
-        self.state = st.state.clone();
-        if st.state != "ready" {
-            self.why = st.message;
+        // every 30 s what is still missing is looked at again; a part that another program's lock keeps
+        // closed doesn't wait for that
+        let due = self.tried.is_none_or(|t| t.elapsed() >= Duration::from_secs(30));
+        if due {
+            self.tried = Some(Instant::now());
+            let st = ring0::status();
+            if st.state != "ready" {
+                self.why = st.message;
+            }
+            self.state = st.state;
+        }
+        // "error": the driver is ready, only the processor's registers couldn't be read (below)
+        if !matches!(self.state.as_str(), "ready" | "error") {
             return;
         }
-        if self.cpu.is_none() {
+        if due && self.cpu.is_none() {
             match msr::CpuMon::new() {
                 Ok(c) => {
                     self.cpu = Some(c);
@@ -901,57 +1050,7 @@ impl Ring0Mon {
                 }
             }
         }
-        if self.fans.is_none() && self.fan_err.is_empty() {
-            match superio::SuperIo::open_checked() {
-                Ok(f) => {
-                    if self.fan_tries > 0 {
-                        util::log(&tr!("风扇转速：第 {n} 次尝试读到了 {chip}", n = self.fan_tries + 1, chip = f.chip));
-                    }
-                    self.fans = Some(f);
-                }
-                // another monitor starting at the same moment (HWiNFO, the board maker's tool) can
-                // hold the bus or switch the chip's bank: try again with the next refresh (30 s)
-                Err(e) if e.transient && self.fan_tries + 1 < FAN_TRIES => {
-                    self.fan_tries += 1;
-                    if self.fan_tries == 1 {
-                        util::log(&tr!("风扇转速：{e}（30 秒后再试）", e = e.text));
-                    }
-                }
-                Err(e) => {
-                    util::log(&tr!("风扇转速：{e}", e = e.text));
-                    self.fan_err = e.text;
-                }
-            }
-        }
-        if self.dimms.is_none() && self.dimm_err.is_empty() {
-            // the SMBus lock taken by another monitor at that moment is no reason to give up for the
-            // session: HWiNFO held it ~21 s in every ~50 beside L-Connect 3 (9800X3D / X670E Taichi
-            // Carrara, 2026-12-20), and the start-up read met it there, so memory temperatures never
-            // showed until RigWise was reopened
-            let scope = ring0::MissScope::begin();
-            let opened = spd::DimmTemps::new();
-            let busy = scope.missed() & ring0::MISSED_SMBUS != 0;
-            drop(scope);
-            match opened {
-                Ok(d) => {
-                    if self.dimm_tries > 0 {
-                        util::log(&tr!("内存温度：第 {n} 次尝试读到了", n = self.dimm_tries + 1));
-                    }
-                    self.dimms = Some(d);
-                }
-                Err(e) if busy => {
-                    self.dimm_tries += 1;
-                    if self.dimm_tries == 1 {
-                        util::log(&tr!("内存温度：{e}（30 秒后再试）", e));
-                    }
-                }
-                Err(e) => {
-                    util::log(&tr!("内存温度：{e}", e));
-                    self.dimm_err = e;
-                }
-            }
-        }
-        if self.pch.is_none() && self.pch_err.is_empty() {
+        if due && self.pch.is_none() && self.pch_err.is_empty() {
             match msr::PchThermal::open() {
                 Ok(p) => self.pch = Some(p),
                 Err(e) => {
@@ -962,35 +1061,128 @@ impl Ring0Mon {
                 }
             }
         }
-        if self.smu.is_none() && self.smu_err.is_empty() {
+        if due && self.smu.is_none() && self.smu_err.is_empty() {
             if msr::ident().0 != msr::Vendor::Amd {
                 self.smu_err = "-".into(); // Intel: there is no SMU table, nothing to say
             } else if !crate::settings::load().smu_sensors {
                 self.smu_err = tr!("没有打开（设置 → 底层驱动 → 读取 AMD SMU 传感器表）");
-            } else {
-                match smu::SmuMon::open() {
-                    Ok(m) => {
-                        if self.smu_tries > 0 {
-                            util::log(&tr!("SMU 传感器表：第 {n} 次尝试打开成功", n = self.smu_tries + 1));
-                        }
-                        self.smu = Some(m);
-                    }
-                    // another monitor holds the bus right now: try again with the next retry
-                    Err(e) if e.busy => {}
-                    // a request the SMU refused this time: try again with the next retry (30 s)
-                    Err(e) if e.retry && self.smu_tries + 1 < FAN_TRIES => {
-                        self.smu_tries += 1;
-                        if self.smu_tries == 1 {
-                            util::log(&tr!("SMU 传感器表：{e}（30 秒后再试）", e = e.text));
-                        }
-                    }
-                    Err(e) => {
-                        util::log(&tr!("SMU 传感器表：{e}", e = e.text));
-                        self.smu_err = e.text;
-                    }
-                }
             }
         }
+        self.open_parts(due);
+    }
+
+    /// The fan chip, the memory's sensors and the SMU table, each opened in the background (`Part`).
+    fn open_parts(&mut self, due: bool) {
+        let (fans, dimms, smu) = (
+            self.fans.is_none() && self.fan_err.is_empty(),
+            self.dimms.is_none() && self.dimm_err.is_empty(),
+            self.smu.is_none() && self.smu_err.is_empty(),
+        );
+        if fans {
+            self.fan_part.start(due, ring0::LOCK_ISA, superio::SuperIo::open_whole);
+        }
+        if dimms {
+            self.dimm_part.start(due, ring0::LOCK_SMBUS, spd::DimmTemps::new);
+        }
+        if smu {
+            self.smu_part.start(due, ring0::LOCK_PCI, smu::SmuMon::open);
+        }
+        let until = Instant::now() + if due { FIRST_WAIT } else { Duration::ZERO };
+        let who = |bit: u8| move || Some(bus_holders(bit).join(", ")).filter(|n| !n.is_empty()).unwrap_or("Windows names none".into());
+        match self.fan_part.opened("fans", until, who(ring0::MISSED_ISA)) {
+            None => {}
+            Some(Ok(f)) => {
+                if self.fan_tries > 0 {
+                    util::log(&tr!("风扇转速：第 {n} 次尝试读到了 {chip}", n = self.fan_tries + 1, chip = f.chip));
+                }
+                self.fans = Some(f);
+            }
+            // another monitor starting at the same moment (HWiNFO, the board maker's tool) can switch
+            // the chip's bank: try again when it is due (30 s)
+            Some(Err(e)) if e.transient && self.fan_tries + 1 < FAN_TRIES => {
+                self.fan_tries += 1;
+                if self.fan_tries == 1 {
+                    util::log(&tr!("风扇转速：{e}（30 秒后再试）", e = e.text));
+                }
+            }
+            Some(Err(e)) => {
+                util::log(&tr!("风扇转速：{e}", e = e.text));
+                self.fan_err = e.text;
+            }
+        }
+        match self.dimm_part.opened("memory", until, who(ring0::MISSED_SMBUS)) {
+            None => {}
+            Some(Ok(d)) => self.dimms = Some(d),
+            Some(Err(e)) => {
+                util::log(&tr!("内存温度：{e}", e));
+                self.dimm_err = e;
+            }
+        }
+        match self.smu_part.opened("SMU table", until, who(ring0::MISSED_PCI)) {
+            None => {}
+            Some(Ok(m)) => {
+                if self.smu_tries > 0 {
+                    util::log(&tr!("SMU 传感器表：第 {n} 次尝试打开成功", n = self.smu_tries + 1));
+                }
+                self.smu = Some(m);
+            }
+            // the PCI lock couldn't be had for another reason than being taken: again when it is due
+            Some(Err(e)) if e.busy => {}
+            // a request the SMU refused this time: the same
+            Some(Err(e)) if e.retry && self.smu_tries + 1 < FAN_TRIES => {
+                self.smu_tries += 1;
+                if self.smu_tries == 1 {
+                    util::log(&tr!("SMU 传感器表：{e}（30 秒后再试）", e = e.text));
+                }
+            }
+            Some(Err(e)) => {
+                util::log(&tr!("SMU 传感器表：{e}", e = e.text));
+                self.smu_err = e.text;
+            }
+        }
+    }
+
+    /// Something is open, being opened or waited for.
+    fn holds(&self) -> bool {
+        self.cpu.is_some()
+            || self.pch.is_some()
+            || self.fans.is_some()
+            || self.dimms.is_some()
+            || self.smu.is_some()
+            || self.fan_part.trying.is_some()
+            || self.dimm_part.trying.is_some()
+            || self.smu_part.trying.is_some()
+            || !self.kept_closed().is_empty()
+    }
+
+    /// The parts that another program's lock has kept closed until now, as `Snapshot::bus_missing`
+    /// names them, and since when.
+    fn kept_closed(&self) -> Vec<(&'static str, Instant)> {
+        [("smu", self.smu_part.busy), ("fans", self.fan_part.busy), ("memory", self.dimm_part.busy)].into_iter().filter_map(|(n, t)| Some((n, t?))).collect()
+    }
+
+    /// Tell the page which readings are missing because of taken bus locks (`gone`: ones shown before
+    /// that this sample left out), since when, and who has the locks.
+    fn tell_missing(&mut self, snap: &mut Snapshot, gone: Vec<&'static str>) {
+        let mut since = self.miss_since.filter(|_| !gone.is_empty());
+        snap.bus_missing = gone;
+        for (what, t) in self.kept_closed() {
+            snap.bus_missing.push(what);
+            since = Some(since.map_or(t, |s| s.min(t)));
+        }
+        let Some(since) = since else {
+            self.holders.clear();
+            self.users = None;
+            return;
+        };
+        snap.bus_busy = since.elapsed().as_secs().max(1);
+        // nobody has them at this very moment (between two of its reads): the ones that had them last
+        let now = bus_holders(snap.bus_missing.iter().fold(0, |b, m| b | lock_of(m)));
+        if !now.is_empty() {
+            self.holders = now;
+        }
+        snap.bus_known = !self.holders.is_empty();
+        snap.bus_holders = if snap.bus_known { self.holders.clone() } else { self.users.get_or_insert_with(|| bus_users(&procs::exe_names())).clone() };
     }
 }
 
@@ -1527,7 +1719,10 @@ impl Sampler {
             self.r0.keep_temps(c, scope.missed());
         }
         // readings left out this time because a lock stayed taken for longer than that
-        let mut dropped = scope.missed() & ring0::MISSED_PCI != 0 && cpu_now.as_ref().is_some_and(|c| c.tctl.is_none() && c.package_temp.is_none());
+        let mut gone: Vec<&'static str> = vec![];
+        if scope.missed() & ring0::MISSED_PCI != 0 && cpu_now.as_ref().is_some_and(|c| c.tctl.is_none() && c.package_temp.is_none()) {
+            gone.push("temp");
+        }
         if let Some(c) = &cpu_now {
             let bus = msr::bus_mhz();
             for row in snap.lps.iter_mut() {
@@ -1626,7 +1821,7 @@ impl Sampler {
                 // opened again 30 s later (HWiNFO's 21-s holds did that)
                 Err(_) if scope.missed() & ring0::MISSED_PCI != 0 => match self.r0.last_smu.clone().filter(|x| fresh(Some(x.0))) {
                     Some((_, n)) => self.smu_readings(&mut r, &mut snap, &n),
-                    None => dropped = true,
+                    None => gone.push("smu"),
                 },
                 Err(e) => self.r0.smu_err_once(&e),
             }
@@ -1652,12 +1847,13 @@ impl Sampler {
         // logical processor, an E-core at 143.72 % performance = 4599 MHz = multiplier 46.
         if q_has_util {
             let (util, freq) = (arr("lp_util"), arr("lp_freq"));
+            let raised = if msr::ident().0 == msr::Vendor::Amd { raised_by(freq.values().copied(), clock::tsc_hz() / 1e6) } else { 1.0 };
             let lps: Vec<(u32, String)> = self.lps.iter().map(|l| (l.id, l.kind.clone())).collect();
             let eff = |kind: Option<&str>| {
                 let v: Vec<f64> = lps
                     .iter()
                     .filter(|(_, k)| kind.is_none_or(|want| k.as_str() == want))
-                    .filter_map(|(id, _)| Some(freq.get(id).filter(|f| **f > 0.0)? * util.get(id)?.clamp(0.0, 1000.0) / 100.0))
+                    .filter_map(|(id, _)| Some(freq.get(id).filter(|f| **f > 0.0)? * raised * util.get(id)?.clamp(0.0, 1000.0) / 100.0))
                     .collect();
                 (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
             };
@@ -2067,7 +2263,7 @@ impl Sampler {
                     self.r0.hwm_at = Some(Instant::now());
                 } else if !fresh_for(self.r0.hwm_at, 2) {
                     self.r0.last_hwm = superio::Sample::default();
-                    dropped = true;
+                    gone.push("fans");
                 }
             }
             let hwm = self.r0.last_hwm.clone();
@@ -2138,13 +2334,14 @@ impl Sampler {
                     self.r0.dimms_at = Some(Instant::now());
                 } else if !keep {
                     self.r0.last_dimms.clear();
-                    dropped = true;
                 }
                 if !p.is_empty() || !busy {
                     self.r0.last_pmic = p;
                 } else if !keep {
                     self.r0.last_pmic.clear();
-                    dropped = true;
+                }
+                if busy && !keep {
+                    gone.push("memory");
                 }
             }
             for (id, slot, t) in self.r0.last_dimms.clone() {
@@ -2159,18 +2356,14 @@ impl Sampler {
             }
         }
         // a run of samples in which another program held a bus lock: once readings are left out, say
-        // for how long and which monitoring programs run
+        // for how long and which program has it
         if scope.missed() == 0 {
             self.r0.miss_since = None;
-            self.r0.holders = None;
         } else {
-            let since = *self.r0.miss_since.get_or_insert_with(Instant::now);
-            if dropped {
-                snap.bus_busy = since.elapsed().as_secs().max(1);
-                snap.bus_holders = self.r0.holders.get_or_insert_with(|| bus_users(&procs::exe_names())).clone();
-            }
+            self.r0.miss_since.get_or_insert_with(Instant::now);
         }
         drop(scope);
+        self.r0.tell_missing(&mut snap, gone);
 
         let counts = process_counts();
         snap.sys = SysCounts {
@@ -2452,9 +2645,136 @@ mod tests {
     #[test]
     fn bus_users_by_exe() {
         let exes: Vec<String> = ["explorer", "hwinfo64", "l-connect-service", "cpuz_x64", "hwinfo32", "rigwise"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(super::bus_users(&exes), ["HWiNFO", "CPU-Z", "L-Connect 3"]);
+        assert_eq!(super::bus_users(&exes), ["CPU-Z", "HWiNFO", "L-Connect 3"]);
         assert_eq!(super::bus_users(&["cp3".to_string(), "cp3".to_string()]), ["CP3"]);
         assert!(super::bus_users(&["hwinfo64x".to_string(), "cpuz_x64_old".to_string()]).is_empty());
+    }
+
+    /// The process that has a lock by its path: a known monitor's name, else the file name as it is.
+    #[test]
+    fn programs_are_named_like_people_know_them() {
+        let name = |p: &str| super::program_name(p);
+        assert_eq!(name(r"C:\Program Files\HWiNFO64\HWiNFO64.EXE").as_deref(), Some("HWiNFO"));
+        assert_eq!(name(r"C:\Program Files\L-Connect 3\L-Connect-Service.exe").as_deref(), Some("L-Connect 3"));
+        assert_eq!(name(r"C:\Program Files\ASUS\AacKingstonDramHal_x64.exe").as_deref(), Some("AacKingstonDramHal_x64.exe"));
+        assert_eq!(name(""), None);
+    }
+
+    /// The effective clock on AMD: 4 % more at 104 MHz, unchanged at 100 MHz and where Windows gives
+    /// the logical processors different nominal clocks.
+    #[test]
+    fn effective_clock_follows_a_raised_bus_clock() {
+        let by = |f: &[f64], tsc: f64| super::raised_by(f.iter().copied(), tsc);
+        // 9800X3D at 104 MHz: 4700 × 114.6 % read 5386 MHz, the busy core ran at about 5590
+        assert!((4700.0 * 1.146 * by(&[4700.0; 16], 4888.0) - 5601.6).abs() < 1.0);
+        assert_eq!(by(&[4201.0; 32], 4200.0), 1.0); // 7950X3D
+        assert_eq!(by(&[4100.0, 3200.0], 4264.0), 1.0);
+        assert_eq!(by(&[], 4888.0), 1.0);
+        assert_eq!(by(&[4700.0; 16], 0.0), 1.0);
+    }
+
+    /// A part whose bus lock another program has: the sampler goes on without waiting, the part opens
+    /// once the lock is free, and `busy` says since when in between.
+    #[test]
+    fn a_part_opens_once_its_lock_is_free() {
+        use super::{Part, ring0::BusLock};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::{Arc, mpsc};
+        use std::time::{Duration, Instant};
+        let name = format!(r"Local\RigWiseTest.Part.{}", std::process::id());
+        let (held_tx, held_rx) = mpsc::channel();
+        let (free_tx, free_rx) = mpsc::channel::<()>();
+        let n = name.clone();
+        let holder = std::thread::spawn(move || {
+            let l = BusLock::take(&n, 0).expect("free lock");
+            held_tx.send(()).unwrap();
+            let _ = free_rx.recv();
+            drop(l);
+        });
+        held_rx.recv().unwrap();
+        let tries = Arc::new(AtomicU32::new(0));
+        let open = || {
+            let (n, tries) = (name.clone(), tries.clone());
+            move || {
+                tries.fetch_add(1, Ordering::SeqCst);
+                BusLock::take(&n, 100).map(|_| 42).ok_or("taken")
+            }
+        };
+        let mut part: Part<i32, &'static str> = Part::default();
+        part.start(false, &name, open());
+        assert!(part.trying.is_none(), "not due, and no try met a taken lock");
+        // one sample a "second": none of them waits, however long the lock stays taken
+        let mut sample = |due: bool| {
+            let t = Instant::now();
+            part.start(due, &name, open());
+            let got = part.opened("test", t, || "test".into());
+            assert!(t.elapsed() < Duration::from_millis(60), "a sample waited {:?}", t.elapsed());
+            (got, part.busy)
+        };
+        assert_eq!(sample(true), (None, None));
+        std::thread::sleep(Duration::from_millis(300));
+        let (got, busy) = sample(false);
+        assert_eq!(got, None);
+        let busy = busy.expect("the first try met the taken lock");
+        for _ in 0..3 {
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(sample(false), (None, Some(busy)));
+        }
+        assert_eq!(tries.load(Ordering::SeqCst), 1, "the second try waits for the lock before it opens anything");
+        free_tx.send(()).unwrap();
+        holder.join().unwrap();
+        let t = Instant::now();
+        let got = loop {
+            if let (Some(r), busy) = sample(false) {
+                assert_eq!(busy, None);
+                break r;
+            }
+            assert!(t.elapsed() < Duration::from_secs(5), "not opened though the lock is free");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(got, Ok(42));
+        assert_eq!(tries.load(Ordering::SeqCst), 2);
+    }
+
+    /// A try whose monitor is gone (page closed, driver turned off) opens nothing any more; one that
+    /// fails while the lock is free says why.
+    #[test]
+    fn a_part_gives_up_with_its_monitor() {
+        use super::{Part, ring0::BusLock};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::{Arc, mpsc};
+        use std::time::{Duration, Instant};
+        let name = format!(r"Local\RigWiseTest.PartGone.{}", std::process::id());
+        let tries = Arc::new(AtomicU32::new(0));
+        let open = || {
+            let tries = tries.clone();
+            move || {
+                tries.fetch_add(1, Ordering::SeqCst);
+                Err::<i32, _>("no such chip")
+            }
+        };
+        let mut part: Part<i32, &'static str> = Part::default();
+        part.start(true, &name, open());
+        assert_eq!(part.opened("test", Instant::now() + Duration::from_secs(5), || "test".into()), Some(Err("no such chip")));
+        assert!(part.busy.is_none() && part.trying.is_none());
+        let (held_tx, held_rx) = mpsc::channel();
+        let (free_tx, free_rx) = mpsc::channel::<()>();
+        let n = name.clone();
+        let holder = std::thread::spawn(move || {
+            let l = BusLock::take(&n, 0).expect("free lock");
+            held_tx.send(()).unwrap();
+            let _ = free_rx.recv();
+            drop(l);
+        });
+        held_rx.recv().unwrap();
+        part.busy = Some(Instant::now()); // as after a try that met the taken lock
+        part.start(false, &name, open());
+        std::thread::sleep(Duration::from_millis(50));
+        drop(part);
+        free_tx.send(()).unwrap();
+        holder.join().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(tries.load(Ordering::SeqCst), 1);
     }
 
     /// The header waits for the first samples; a reading that turns up after that starts a second
@@ -2727,6 +3047,71 @@ mod tests {
         let t0 = std::time::Instant::now();
         let _ = unsafe { EnumWindows(Some(each), LPARAM(0)) };
         println!("{:?}", t0.elapsed());
+    }
+
+    /// Who has the three bus locks: Windows is asked every 20 ms for 10 s (no admin rights needed, the
+    /// locks aren't touched). `cargo test --lib live_bus_holders -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_bus_holders() {
+        use super::{Instant, procs, ring0};
+        let locks = [ring0::LOCK_PCI, ring0::LOCK_ISA, ring0::LOCK_SMBUS];
+        let mut seen: Vec<std::collections::BTreeMap<String, (u32, u32, u32)>> = vec![Default::default(); 3];
+        let (t0, mut looks) = (Instant::now(), 0);
+        while t0.elapsed().as_secs() < 10 {
+            looks += 1;
+            for (lock, seen) in locks.iter().zip(&mut seen) {
+                let who = ring0::lock_holder(lock).map(|p| super::program_name(&procs::image_path(p)).unwrap_or_else(|| format!("process {p}")));
+                if let Some(w) = &who {
+                    seen.entry(w.clone()).or_default();
+                }
+                for (name, (all, run, longest)) in seen.iter_mut() {
+                    let has = who.as_ref() == Some(name);
+                    (*all, *run) = (*all + has as u32, if has { *run + 1 } else { 0 });
+                    *longest = (*longest).max(*run);
+                }
+            }
+            std::thread::sleep(super::Duration::from_millis(20));
+        }
+        let ms = t0.elapsed().as_millis() as u32 / looks;
+        for (lock, seen) in locks.iter().zip(&seen) {
+            println!("{lock}: {}", if seen.is_empty() { "free at every look".into() } else {
+                seen.iter().map(|(n, (all, _, longest))| format!("{n} {} % of {looks} looks, longest {} ms", all * 100 / looks, longest * ms)).collect::<Vec<_>>().join("; ")
+            });
+        }
+    }
+
+    /// The parts behind a bus lock as the monitor opens them (elevated, with PawnIO), a refresh every
+    /// second for RIGWISE_LIVE_SAMPLES s (default 60): how long each refresh took, what opened when and
+    /// what the page is told. With HWiNFO started first it shows how a taken lock is dealt with.
+    /// `cargo test --lib live_ring0_open -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_ring0_open() {
+        use super::{Duration, Instant};
+        let n: u32 = std::env::var("RIGWISE_LIVE_SAMPLES").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+        let mut r0 = super::Ring0Mon::default();
+        let (t0, mut before, mut slowest) = (Instant::now(), String::new(), Duration::ZERO);
+        for _ in 0..n {
+            let t = Instant::now();
+            r0.refresh();
+            let spent = t.elapsed();
+            slowest = slowest.max(spent);
+            let mut snap = super::Snapshot::default();
+            r0.tell_missing(&mut snap, vec![]);
+            let is = |open: bool, err: &str| if open { "open".to_string() } else if err.is_empty() { "not yet".into() } else { format!("no ({err})") };
+            let now = format!(
+                "{} cpu {} | fans {} | memory {} | SMU {} | page: missing {:?}, {:?} known={}",
+                r0.state, is(r0.cpu.is_some(), &r0.why), is(r0.fans.is_some(), &r0.fan_err), is(r0.dimms.is_some(), &r0.dimm_err), is(r0.smu.is_some(), &r0.smu_err),
+                snap.bus_missing, snap.bus_holders, snap.bus_known
+            );
+            if now != before || spent > Duration::from_millis(100) {
+                println!("{:5.1} s, refresh {:4} ms, {} s: {now}", t0.elapsed().as_secs_f64(), spent.as_millis(), snap.bus_busy);
+                before = now;
+            }
+            std::thread::sleep(Duration::from_millis(1000).saturating_sub(t.elapsed()));
+        }
+        println!("slowest refresh {} ms", slowest.as_millis());
     }
 
     /// CPU time one sample costs, in the background and with the monitor page open:

@@ -570,11 +570,10 @@ pub fn cpu(sm: &[Sm]) -> Cpu {
     }
     // AMD has no CPUID leaf 16h and SMBIOS gives the nominal 100 MHz, but the TSC runs at the base (P0)
     // clock, so a raised reference clock shows up as TSC / base (9700X at 105 MHz: TSC 3990, base 3800)
-    if c.vendor == "AuthenticAMD" && c.base_mhz > 0 {
-        let bus = clock::tsc_hz() / 1e6 / c.base_mhz as f64 * 100.0;
-        if (90.0..=125.0).contains(&bus) && (bus - c.bus_mhz as f64).abs() >= 1.0 {
-            c.bus_mhz = bus.round() as u32;
-        }
+    if c.vendor == "AuthenticAMD"
+        && let Some(bus) = clock::amd_bus(clock::tsc_hz() / 1e6, c.base_mhz as f64).filter(|b| (b - c.bus_mhz as f64).abs() >= 1.0)
+    {
+        c.bus_mhz = bus.round() as u32;
     }
     c.mobile = mobile_cpu(&c.name, &c.socket);
     if let Some(n) = mobile_codename(&c.vendor, c.family, c.model, c.mobile) {

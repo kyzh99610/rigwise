@@ -23,7 +23,8 @@ The wiring of its two sensor chips stands beside the tables in `superio.rs` (`BO
 - Windows names the holders (`NtQueryMutant`, ../ring0.md): HWiNFO has the SMBus and the ISA lock, Lian Li's L-Connect-Service the PCI lock, which it took in the same millisecond as HWiNFO the ISA lock; all three came free together 21 s later, another time 11 s later.
   So the two seem to wait for each other until one gives up; that is concluded from the order, nobody looked at what their threads wait for.
   In 15 s with HWiNFO closed L-Connect held no lock for longer than 0.3 s, and in a minute without such a pause HWiNFO held one for 0.7 s at most.
-- RigWise started after HWiNFO (1-s interval) met a taken lock at every one of its 30-s tries: no memory temperatures, PMIC voltages or SMU rows for 136 s, and each try stopped the monitor for 5.4–6.9 s (`Ring0Mon::refresh` waits in the sampler, 3 s for the SMBus and 2 s each for PCI and ISA). Not fixed yet.
+- 0.8.33 started after HWiNFO (1-s interval) met a taken lock at every one of its 30-s tries: no memory temperatures, PMIC voltages or SMU rows for 136 s, and each try stopped the monitor for 5.4–6.9 s (it waited in the sampler, 3 s for the SMBus and 2 s each for PCI and ISA).
+  Since then these parts open in the background once their lock is free (“The sampler” in ../monitor.md); not checked here yet.
 - RigWise started first keeps those rows and only leaves values out while the locks are held (Tctl 42 of 185 samples, SYSTIN 29, fans 35).
 - HWiNFO's NCT6686D temperatures drop to 0 now and then, nearly always in the one or two samples after such a pause, and without RigWise too (alone for 380 s: MOS 3 and T14 12 times in 181 new samples).
   RigWise isn't the cause and `Io::ec` stays as it is: its own readings never dropped, the page and index ports stood at FF / FF before all 5668 of its reads, and neither taking `Global\Access_EC` as well (HWiNFO makes that lock but took it 0 times in 80 s) nor putting the index back changed anything.
@@ -39,7 +40,8 @@ The wiring of its two sensor chips stands beside the tables in `superio.rs` (`BO
 - Every timing and turnaround of the first memory controller equals the Memory Timings window: 28-36-36-48, tRC 84, tCWL 26, tWR 48, tRRD 4 / 8, tWTR 8 / 31, tFAW 20, tRFC 500 / 682 / 589, tREFI 30000, tXP 24, tCPDED 16, RDRD 4/1/9/9, WRWR 4/1/15/15, RDWR 20 (21 on the second controller), WRRD 8; 1T with GDM on.
 - tWTP 59 is tWR + 11 again.
 - The raised bus clock doesn't reach the memory: 31 × 100 MHz, UCLK and MCLK 3100 MHz in both.
-- 有效频率（平均） reads 4 % low there: Windows' `Processor Frequency` says 4700 MHz while the TSC, which MPERF follows, runs at 47 × 104 = 4888 MHz; one busy thread gave 4700 × 114.6 % = 5386 MHz where `clock.rs` measured about 5590. Not fixed yet.
+- 有效频率（平均） read 4 % low in 0.8.33: Windows' `Processor Frequency` says 4700 MHz while the TSC, which MPERF follows, runs at 47 × 104 = 4888 MHz; one busy thread gave 4700 × 114.6 % = 5386 MHz where `clock.rs` measured about 5590.
+  Since then `sensors::raised_by` multiplies by 1.04 here; not checked here yet.
   HWiNFO's average stood further above it (525 against 476 MHz idle), but that is a different kind of average (../monitor.md).
 - The fastest core's clock under load 5407–5601 / 5413–5642 MHz (RigWise / HWiNFO), Tctl 0.2 °C and CCD1 1.2 °C lower on average, PPT 1.4 W and TDC 1.1 A lower (the load jumps between the two readings).
 - SMU table 0x620105 (SMU 98.82.0): limits PPT 353 W, TDC 235 A, EDC 313 A, 95 °C, all as HWiNFO's percentages give them; SoC 1.224 V, VDD_MISC 1.120 V, FCLK 2067, UCLK and MCLK 3100 MHz and the three VRM temperatures alike.
