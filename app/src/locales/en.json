@@ -1699,6 +1699,7 @@
   "低温停转": "Stopped at low temperature",
   "热点 {n}°C": "Hotspot {n}°C",
   "空闲时关闭": "Off when idle",
+  "空闲时驱动给的数不准，不显示": "Not shown when idle: the driver's number is wrong then",
   "内存频率": "Memory clock",
   "专用显存": "Dedicated video memory",
   "共享 GPU 内存": "Shared GPU memory",

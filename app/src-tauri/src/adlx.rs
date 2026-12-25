@@ -326,6 +326,8 @@ pub struct AmdLive {
     pub fan_rpm: Option<u32>,
     /// millivolts
     pub voltage: Option<u32>,
+    /// the card reports a voltage, but at this clock it isn't the core's (`voltage_follows_rail`)
+    pub voltage_idle: bool,
     /// bytes
     pub mem_used: Option<u64>,
     pub mem_total: Option<u64>,
@@ -469,7 +471,9 @@ pub fn live() -> Vec<AmdLive> {
                 v.fan_rpm = rd(FAN).map(|x| x as u32);
                 // On an APU this is not the graphics voltage: on the 8700G it jumped between
                 // 0.87 and 1.31 V at idle while HWiNFO's GPU core voltage stayed at 0.80 V
-                v.voltage = if c.integrated { None } else { rd(VOLTAGE).filter(|_| voltage_follows_rail(v.clock_gpu)).map(|x| x as u32) };
+                let volts = if c.integrated { None } else { rd(VOLTAGE) };
+                v.voltage = volts.filter(|_| voltage_follows_rail(v.clock_gpu)).map(|x| x as u32);
+                v.voltage_idle = volts.is_some() && v.voltage.is_none();
                 v.mem_used = rd(VRAM_USED).map(|mb| mb as u64 * 1048576);
                 if c.has_mem_temp {
                     if let Some(m1) = unsafe { query(m.0, "IADLXGPUMetrics1") } {
