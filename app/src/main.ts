@@ -6838,7 +6838,8 @@ function monGpu(s: Snapshot) {
       ${metric(t("频率受限原因"), esc(lim), `<div class="meta">${esc(g.pcie_now)}</div>`)}
     </div></div>`;
   }
-  for (const a of s.cards) {
+  // the card in the slot before the processor's own graphics
+  for (const a of [...s.cards].sort((x, y) => Number(x.integrated) - Number(y.integrated))) {
     const c = a.clock_gpu;
     h += `<div class="panel" style="margin-bottom:12px"><div class="big">${esc(a.name)}</div><div class="metrics">
       ${metric(t("占用"), a.util != null ? `${fx(a.util, 0)}%` : "—", a.util != null ? pctBar(a.util) : "")}
@@ -6847,8 +6848,8 @@ function monGpu(s: Snapshot) {
       ${metric(a.integrated ? t("内存频率") : t("显存频率"), mhz(a.clock_mem))}
       ${metric(a.integrated ? t("专用显存") : t("显存占用"), a.mem_used != null && a.mem_total ? `${fmtSize(a.mem_used)} / ${fmtSize(a.mem_total)}` : "—", a.mem_used != null && a.mem_total ? pctBar((a.mem_used / a.mem_total) * 100) : "")}
       ${a.integrated && a.mem_shared != null ? metric(t("共享 GPU 内存"), fmtSize(a.mem_shared), `<div class="meta">${esc(t("从系统内存借用"))}</div>`) : ""}
-      ${a.mem_temp != null ? metric(t("显存温度"), `${fx(a.mem_temp, 0)}°C`) : ""}
-      ${a.vr_temp != null ? metric(t("供电模块温度"), `${fx(a.vr_temp, 0)}°C`) : ""}
+      ${a.mem_temp != null ? metric(t("显存温度"), `${fx(a.mem_temp, 0)} °C`) : ""}
+      ${a.vr_temp != null ? metric(t("供电模块温度"), `${fx(a.vr_temp, 0)} °C`) : ""}
       ${a.board_power != null ? metric(t("整卡功耗"), `${fx(a.board_power, 0)} W`) : ""}
       ${a.power != null ? metric(a.integrated ? t("APU 功耗") : t("芯片功耗"), `${fx(a.power, 0)} W`, a.integrated ? `<div class="meta">${esc(t("CPU 和核显一起算"))}</div>` : a.power_limit ? `<div class="meta">${esc(t("功耗墙 {n} W", { n: fx(a.power_limit) }))}</div>` : "") : ""}
       ${a.fan_rpm != null ? metric(t("风扇"), `${fx(a.fan_rpm)} rpm`, a.fan_rpm === 0 ? `<div class="meta">${esc(t("低温停转"))}</div>` : "") : ""}
