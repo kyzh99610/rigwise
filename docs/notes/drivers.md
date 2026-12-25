@@ -29,6 +29,14 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   When Windows Update answered in part or wasn't reached, or a maker's lookup was lost, the scan repeats itself after 4, 8 and 16 minutes (`DriverScan.again`, `retryLater` in main.ts).
   Such a repeat keeps what the scan before it found when the connection is worse by then (`drivers::keep_found`).
 - `drivers::web_error` names a DNS failure, a time-out or a cut connection in the user's language.
+- `install_drivers` works in two rounds (since 2026-12-25): every chosen driver, whatever its source, is downloaded and checked first (`get_ready` in `catdrv.rs`, `intelcat.rs`, `amddrv.rs` and `wu.rs`, `drivers::get_nvidia`), then they are installed one by one; the installs take only what the first round left ready.
+  Until then each was downloaded right before its own install, and a network adapter's new driver takes the connection away for some seconds: MediaTek's Wi-Fi driver 5.108.0.6579 on the COLORFUL X870E (its only connection) did from 10:52:57 to 10:53:01, the Bluetooth driver's download address was asked for at 10:52:59 and failed with a DNS error, and the rescan right after couldn't read the newest BIOS.
+  A download that fails ends only its own item.
+- A download the connection ended is tried again after 3, 8 and 20 s (`drivers::patiently`, over `drivers::again`, which the self-updater uses too); it starts over, nothing is resumed.
+- After each install `drivers::Connection::wait` waits up to 30 s until Microsoft's catalog server takes a connection again, only when it did before the first install, and no more once it stayed away: for the makers' installers that go online themselves, and for the rescan.
+- A driver that waits for the others has the stage `ready` (已下载); in the bar for the whole job its download is the first half of its share and its install the second (`itemShare` in main.ts), so the bar doesn't go back when the installs begin.
+- The page Windows 更新 downloads all chosen updates before the first install too, because it shares `wu::install`.
+- With NVIDIA's own driver and Windows Update's older one for the same card both ticked, the older one is now downloaded before NVIDIA's install shows that it isn't needed; it still isn't installed.
 - Texts name only the makers this PC has (`makerNotes`), and the Studio driver switch needs an NVIDIA card.
 - AMD Software without a Start menu shortcut is found through `HKLM\SOFTWARE\AMD\CN` InstallDir (G513QY).
 

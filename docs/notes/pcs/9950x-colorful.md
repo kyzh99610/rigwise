@@ -86,12 +86,15 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 
 - No blue screen, no dump and no WHEA event at any of them; the cause isn't known.
 - The four 32-GB modules, two ranks each, ran at XMP 5600 every time, where AMD names 3600 for four such modules, but about 73 TB of memory tests at that speed found no error (“Memory” above), so wrong data is unlikely.
-  Those tests keep the memory busy all the time and say nothing about idling, and the two sure freezes came while the PC was idle and seconds after a load had ended.
+  Those tests keep the memory busy all the time and say nothing about idling, and the three sure freezes came while the PC was idle or shortly after a load had ended.
 - 12-24, last file written at 10:24:22, started again at 11:24: idle with the screen off. Windows logged no sleep (no event 42), and this PC sleeps in S3, not in Modern Standby (`powercfg /a`).
   Its Kernel-Power 41 still says ConnectedStandbyInProgress true and CsEntryScenarioInstanceId 13, with SleepInProgress 0, so there that field seems to mean only that the screen was off, and `hw::parse_kp41` wrongly leaves the freeze out (open).
   RigWise wasn't running: its last window had ended at 03:19:02.
 - 12-24, 23:24:57, while NVIDIA's driver was being installed (next section but one above): RigWise 0.8.33 ran elevated with PawnIO and background monitoring; whether the PC froze or only the screen was black isn't known, because the power was cut.
 - 12-25, 02:00:34, some ten seconds after tests and a push, reset at 02:03: RigWise wasn't running, the last development window had ended normally at 01:56:16.
+- 12-25, shortly after 11:01:17 (last file written), started again at 11:02:41: light load, a minute or so after a compile had ended; RigWise 0.8.35 ran elevated with background monitoring.
+  The owner had set the BIOS's power supply idle control to Typical Current Idle before the start at 02:19, so that alone doesn't stop the freezes.
+  A 33.5-MB file unpacked at 11:01:05 kept its size and held only zeros afterwards.
 - Between 00:33 and 00:37 on 12-24 there was one more start without a clean shutdown, before PawnIO was installed (00:52:01).
 - So RigWise's sensor readings can't be behind all of them.
 - The reset of 12-25 left the repository's `config`, `index` and one branch's ref full of zeros; they came back from GitHub, and `git fsck` is clean.
@@ -116,6 +119,11 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 - The optional update KB5143899 (26300.10253) through the page Windows 更新, in the elevated development window, on 2026-12-25: listed as 可选 and not ticked, picked by hand, 108 s with the restore point done before (67 s of it downloading), Windows' own result "waits for the restart" (0x80242014), and the page said the same.
 - A freeze and a hard reset came before that restart (02:03, “Freezes” above): Windows still had the update waiting, and the normal restart at 02:15 finished it.
   Then the build is 26300.10253, Windows' history says succeeded, both searches of `live_wu_offered` find nothing, and the page says that Windows is up to date.
+
+## Two drivers from the Update Catalog in one go
+
+- MediaTek Wi-Fi 5.108.0.6579 and Bluetooth 1.1148.0.639, both ticked, installed 0.8.35, 2026-12-25: Wi-Fi went in and the card runs it, Bluetooth failed because the Wi-Fi driver had just taken the connection away (`drivers.md`, two rounds).
+- Unchecked: the same two with the code that downloads first.
 
 ## Pages
 

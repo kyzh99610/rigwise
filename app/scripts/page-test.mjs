@@ -732,6 +732,39 @@ const CASES = {
     }
   },
 
+  /** drivers are all downloaded before the first one is installed: the dialog says so, one that waits for
+   *  its turn reads 已下载, and the bar for all of them never goes back when the installs begin */
+  async rounds(out) {
+    const cat = (id) => ({ ...structuredClone(FULL.scan_catalog_drivers.drivers[0]), guid: id, kind: "newer", devices: [{ instance: id, name: id, current: "1.0" }] });
+    const a = structuredClone(FINE);
+    a.scan_catalog_drivers.drivers = [cat("one"), cat("two")];
+    a.install_drivers = { confirm: null, restore_point: "", results: ["one", "two"].map((id) => ({ id, name: id, ok: true, verified: true, reboot: false, message: "", checks: [] })) };
+    const said = "先把它们都下载并检查好";
+    const begin = () => js(`(async () => { document.querySelector('#main [data-act="install-drivers"]').click(); await __until(() => document.querySelector(".modal")); return document.querySelector(".modal").innerText; })()`);
+    await open(a);
+    await go("drivers");
+    await tick("catalog", "two");
+    if ((await begin()).includes(said)) out.push("the dialog for one driver speaks of several downloads");
+    await js(`document.querySelector('.modal [data-m="cancel"]').click()`);
+    await tick("catalog", "two");
+    if (!(await begin()).includes(said)) out.push("the dialog for two drivers doesn't say that both are downloaded first");
+    await js(`(async () => { __slow.install_drivers = 4000; document.querySelector('.modal [data-m="ok"]').click(); await __until(() => document.querySelector(".job")); })()`);
+    let last = -1;
+    for (const [item, stage, percent] of [
+      ["one", "search", null], ["one", "download", 50], ["one", "verify", null], ["one", "ready", null],
+      ["two", "search", null], ["two", "download", 100], ["two", "verify", null], ["two", "ready", null],
+      ["one", "install", null], ["one", "done", null], ["network", "check", null], ["two", "install", null], ["two", "done", null],
+    ]) {
+      const r = await js(`(async () => { __fire("progress", { task: "drivers", item: "${item}", stage: "${stage}", message: "Sample", percent: ${percent} }); await new Promise((r) => setTimeout(r, 90));
+        return { pct: parseFloat(document.querySelector(".job .bar.big i")?.style.width || "NaN"), job: document.querySelector(".job")?.innerText ?? "", rows: [...document.querySelectorAll("#main .status")].map((x) => [x.innerText.trim(), x.className]) }; })()`);
+      if (!(r.pct >= last)) out.push(`${item} ${stage}: the bar for all goes from ${last} % to ${r.pct} %`);
+      last = r.pct;
+      if (item === "one" && stage === "ready" && !r.rows.some(([x, c]) => x === "已下载" && c.includes("wait"))) out.push(`a downloaded driver reads ${JSON.stringify(r.rows)}`);
+      if (item === "two" && stage === "download" && !r.job.includes("第 2 / 2 项")) out.push("the job line names the downloaded driver, not the one that is downloading");
+    }
+    if (last !== 100) out.push(`the bar for all ends at ${last} %`);
+  },
+
   /** an error nobody handled goes to the log, from an event handler as well as from a promise */
   async errors(out) {
     await open(FINE);

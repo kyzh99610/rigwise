@@ -933,6 +933,85 @@ pub(crate) fn network_errors() -> u32 {
     NETWORK_ERRORS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// `step`, tried again after each of `pauses` (seconds) as long as the connection is what ended it;
+/// `waiting` hears why and how long.
+pub(crate) fn again<T>(pauses: &[u64], step: impl Fn() -> Result<T, String>, waiting: impl Fn(&str, u64)) -> Result<T, String> {
+    let mut pauses = pauses.iter();
+    loop {
+        let net = network_errors();
+        let e = match step() {
+            Ok(v) => return Ok(v),
+            Err(e) => e,
+        };
+        if network_errors() == net {
+            return Err(e); // not the connection's fault: another try gets the same answer
+        }
+        let Some(&n) = pauses.next() else { return Err(e) };
+        waiting(&e, n);
+        std::thread::sleep(Duration::from_secs(n));
+    }
+}
+
+/// How long to wait before a download the connection ended is tried again (seconds).
+pub(crate) const RETRY_AFTER: [u64; 3] = [3, 8, 20];
+
+/// One step of a driver's download, tried again when the connection ended it.
+pub(crate) fn patiently<T>(item: &str, rep: &Reporter, step: impl Fn() -> Result<T, String>) -> Result<T, String> {
+    again(&RETRY_AFTER, step, |e, n| rep.send(item, "download", &tr!("{e}。{n} 秒后自动再试…", e, n)))
+}
+
+/// Shown on a driver that is downloaded while others still are.
+pub(crate) fn ready_message() -> String {
+    tr!("已下载并通过检查，等待安装")
+}
+
+/// The internet connection while drivers go in. A network adapter's new driver drops it for a few
+/// seconds (MediaTek MT7925 Wi-Fi, COLORFUL X870E, 2026-12-25: 4 s), and what follows found no
+/// network: the next driver's download failed, the rescan couldn't read the newest BIOS.
+pub(crate) struct Connection {
+    up: bool,
+}
+
+impl Connection {
+    pub(crate) fn now() -> Self {
+        Connection { up: microsoft_answers() }
+    }
+
+    /// After an install: wait until the connection is back, at most 30 s. Not when there was none
+    /// before, and not again once it stayed away.
+    pub(crate) fn wait(&mut self, rep: &Reporter) {
+        self.up = self.up
+            && back_within(Duration::from_secs(30), Duration::from_secs(1), microsoft_answers, || {
+                rep.send("network", "check", &tr!("装驱动时网络断开了，正在等它重新连上…"))
+            });
+    }
+}
+
+/// Whether `up` says yes within `limit`, asked every `pause`; `lost` is called once when it doesn't at first.
+fn back_within(limit: Duration, pause: Duration, up: impl Fn() -> bool, lost: impl FnOnce()) -> bool {
+    if up() {
+        return true;
+    }
+    lost();
+    let start = std::time::Instant::now();
+    while start.elapsed() < limit {
+        std::thread::sleep(pause);
+        if up() {
+            log(&format!("connection back after {:.1} s", start.elapsed().as_secs_f64()));
+            return true;
+        }
+    }
+    log(&format!("connection not back after {} s", limit.as_secs()));
+    false
+}
+
+/// Whether Microsoft's catalog server takes a connection right now (its name is looked up too).
+/// False behind a proxy that is the only way out: then nothing is waited for.
+fn microsoft_answers() -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+    ("www.catalog.update.microsoft.com", 443).to_socket_addrs().is_ok_and(|mut a| a.any(|x| TcpStream::connect_timeout(&x, Duration::from_secs(3)).is_ok()))
+}
+
 /// What the network did, said in the user's language; the original goes to the log.
 pub(crate) fn network_error(original: &str, said: String) -> String {
     NETWORK_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1584,7 +1663,18 @@ fn is_nvidia_version(v: &str) -> bool {
     b.len() == 6 && b[3] == b'.' && b[..3].iter().chain(&b[4..]).all(|c| c.is_ascii_digit())
 }
 
-pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResult {
+/// NVIDIA's package, downloaded and checked: it only has to be run.
+pub struct ReadyNvidia {
+    st: GpuStatus,
+    /// its result so far: the checks it passed
+    r: ItemResult,
+    dir: PathBuf,
+    file: PathBuf,
+}
+
+/// Download and check NVIDIA's driver for `st`, for `install_nvidia`. Changes nothing on the system.
+/// Err = refused or failed, with the reason.
+pub fn get_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> Result<ReadyNvidia, ItemResult> {
     let item = "nvidia";
     let mut r = ItemResult {
         id: item.into(),
@@ -1599,18 +1689,18 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
     if !is_nvidia_version(&st.latest) {
         r.message = tr!("NVIDIA 返回的版本号格式不对（{latest}），为安全起见没有下载", latest = st.latest);
         rep.send(item, "error", &r.message);
-        return r;
+        return Err(r);
     }
     if !is_nvidia_url(&st.download_url) {
         r.message = tr!("下载地址不是 NVIDIA 官方网站，已拒绝");
         rep.send(item, "error", &r.message);
-        return r;
+        return Err(r);
     }
     // the elevated app runs this file: only from the admin-only downloads folder
     if util::private_dir().is_none() {
         r.message = tr!("机灵的下载文件夹权限没设置好，为了安全不运行下载的安装程序");
         rep.send(item, "error", &r.message);
-        return r;
+        return Err(r);
     }
     let dir = sub_dir("downloads").join(format!("nvidia_{}", st.latest));
     let _ = fs::create_dir_all(&dir);
@@ -1621,11 +1711,11 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
         .unwrap_or_else(|| "nvidia-driver.exe".into());
     let file = dir.join(util::safe_name(&fname));
     rep.send(item, "download", &tr!("正在从 NVIDIA 官网下载 {version}（约 1 GB）…", version = st.latest));
-    if let Err(e) = download_checked(&st.download_url, &file, item, rep, is_nvidia_url) {
+    if let Err(e) = patiently(item, rep, || download_checked(&st.download_url, &file, item, rep, is_nvidia_url)) {
         r.message = e;
         rep.send(item, "error", &r.message);
         let _ = fs::remove_dir_all(&dir);
-        return r;
+        return Err(r);
     }
     r.checks.push(tr!("✔ 从 NVIDIA 官方服务器下载：{host}", host = url_host(&st.download_url)));
 
@@ -1635,7 +1725,7 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
         r.message = tr!("签名检查没通过（{signer} {detail}），已拒绝安装", signer = sig.signer, detail = sig.detail);
         rep.send(item, "error", &r.message);
         let _ = fs::remove_dir_all(&dir);
-        return r;
+        return Err(r);
     }
     r.checks.push(tr!("✔ 数字签名有效：{signer}", signer = sig.signer));
     if s.defender_scan {
@@ -1647,12 +1737,19 @@ pub fn install_nvidia(st: &GpuStatus, s: &Settings, rep: &Reporter) -> ItemResul
                 r.message = tr!("{detail}，已拒绝安装", detail = scan.detail);
                 rep.send(item, "error", &r.message);
                 let _ = fs::remove_dir_all(&dir);
-                return r;
+                return Err(r);
             }
             ScanState::Unavailable => r.checks.push(format!("⚠ {}", scan.detail)),
         }
     }
+    rep.send(item, "ready", &ready_message());
+    Ok(ReadyNvidia { st: st.clone(), r, dir, file })
+}
 
+/// Run the package `get_nvidia` left ready.
+pub fn install_nvidia(ready: ReadyNvidia, s: &Settings, rep: &Reporter) -> ItemResult {
+    let ReadyNvidia { st, mut r, dir, file } = ready;
+    let item = "nvidia";
     rep.send(item, "install", &tr!("正在安装显卡驱动（通常 3–8 分钟，请勿关机）：屏幕黑几秒、远程连接断开，都属于正常现象…"));
     // NVIDIA's self-extractor unpacks into %SystemDrive%\NVIDIA\DisplayDriver\<version>, and a
     // folder made under C:\ lets every signed-in user change what is in it: a normal-rights program
@@ -1828,6 +1925,54 @@ mod tests {
         assert!(incomplete_lookups(&[], None, None, None, None).is_empty());
         let names = [Asus, Colorful].map(|s| incomplete_lookups(&[], None, None, None, Some(&bios(true, s))));
         assert!(names.iter().all(|n| n.len() == 1 && n[0].contains("BIOS")) && names[0] != names[1], "{names:?}");
+    }
+
+    /// A download that the connection ends half-way is tried again and arrives whole.
+    #[test]
+    fn a_dropped_download_is_tried_again() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for body in ["01234", "0123456789"] {
+                let (mut c, _) = l.accept().unwrap();
+                let _ = c.read(&mut [0u8; 2048]);
+                write!(c, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{body}").unwrap();
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("rigwise-again-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("driver.cab");
+        let waits = std::cell::RefCell::new(Vec::new());
+        let got = again(&[0, 0], || download(&url, &file, "test", &Reporter::silent("test")), |_, n| waits.borrow_mut().push(n));
+        let content = fs::read(&file).unwrap_or_default();
+        let _ = fs::remove_dir_all(&dir);
+        server.join().unwrap();
+        assert_eq!((got, content.as_slice(), waits.into_inner()), (Ok(10), &b"0123456789"[..], vec![0]));
+    }
+
+    /// After an install RigWise goes on at once with a connection, waits for one that comes back, and
+    /// gives up on one that doesn't.
+    #[test]
+    fn the_connection_is_waited_for() {
+        let tick = Duration::from_millis(1);
+        // (the probe says yes from this call on, the limit) -> (back, said that it's waiting)
+        let run = |from: u32, limit: Duration| {
+            let (n, lost) = (std::cell::Cell::new(0), std::cell::Cell::new(false));
+            let up = || {
+                n.set(n.get() + 1);
+                n.get() >= from
+            };
+            (back_within(limit, tick, up, || lost.set(true)), lost.get())
+        };
+        assert_eq!(run(1, Duration::ZERO), (true, false));
+        assert_eq!(run(4, Duration::from_secs(20)), (true, true));
+        assert_eq!(run(u32::MAX, Duration::from_millis(20)), (false, true));
+        // no connection before the first install: nothing to wait for
+        let mut none = Connection { up: false };
+        let t = std::time::Instant::now();
+        none.wait(&Reporter::silent("test"));
+        assert!(!none.up && t.elapsed() < Duration::from_secs(1));
     }
 
     /// The time limit counts per read: a slow download goes on, one that stopped sending ends.

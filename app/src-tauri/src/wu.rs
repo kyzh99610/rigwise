@@ -506,11 +506,33 @@ fn install_with_progress(s: &IUpdateSession, coll: &IUpdateCollection, item: &st
     }
 }
 
-/// Install the chosen updates one by one so each gets its own progress and result.
-/// `kind` is "Driver", "Software" or "" (both). An id may also be a KB number ("KB5043080").
-pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
-    let mut results = Vec::new();
-    let blank = |id: &str, msg: &str| ItemResult {
+/// One chosen update that Windows has downloaded.
+struct Fetched {
+    /// the id it was chosen by
+    id: String,
+    update: IUpdate,
+    /// the update alone, as Windows' installer takes it
+    one: IUpdateCollection,
+    /// its result so far
+    r: ItemResult,
+}
+
+/// The chosen updates, downloaded: what `get_ready` leaves for `Ready::install`.
+pub struct Ready {
+    ids: Vec<String>,
+    /// None when Windows Update couldn't be asked: every id then has its result already
+    session: Option<IUpdateSession>,
+    fetched: Vec<Fetched>,
+    /// final already: the download failed
+    results: Vec<ItemResult>,
+    /// places in `ids` that Windows Update still offered
+    found: HashSet<usize>,
+    /// chosen updates that are gone: what became of them, by their place in `ids`
+    gone: HashMap<usize, Gone>,
+}
+
+fn blank(id: &str, msg: &str) -> ItemResult {
+    ItemResult {
         id: id.into(),
         name: id.into(),
         ok: false,
@@ -519,33 +541,37 @@ pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
         message: msg.into(),
         checks: vec![],
         ..Default::default()
-    };
-    let fail_all = |e: &str, results: &mut Vec<ItemResult>| {
+    }
+}
+
+/// Download the chosen updates, then install them, one by one so each gets its own progress and
+/// result. `kind` is "Driver", "Software" or "" (both). An id may also be a KB number ("KB5043080").
+pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
+    get_ready(ids, kind, rep).install(&[], rep)
+}
+
+/// Look the chosen updates up and download them all; installs nothing.
+pub fn get_ready(ids: &[String], kind: &str, rep: &Reporter) -> Ready {
+    let mut ready = Ready { ids: ids.to_vec(), session: None, fetched: vec![], results: vec![], found: HashSet::new(), gone: HashMap::new() };
+    let fail_all = |mut ready: Ready, e: &str| {
         for id in ids {
             rep.send(id, "error", e);
-            results.push(blank(id, e));
+            ready.results.push(blank(id, e));
         }
+        ready
     };
     let s = match session() {
         Ok(s) => s,
-        Err(e) => {
-            fail_all(&e, &mut results);
-            return results;
-        }
+        Err(e) => return fail_all(ready, &e),
     };
     for id in ids {
         rep.send(id, "search", &tr!("正在向 Windows 更新确认（可能要一两分钟）…"));
     }
     let all = match search_offered(&s, kind) {
         Ok((a, _)) => a,
-        Err(e) => {
-            fail_all(&e, &mut results);
-            return results;
-        }
+        Err(e) => return fail_all(ready, &e),
     };
-    let mut found: HashSet<usize> = HashSet::new();
-    // chosen updates that are gone: what became of them, by their place in `ids`
-    let mut gone: HashMap<usize, Gone> = HashMap::new();
+    let Ready { fetched, results, found, gone, .. } = &mut ready;
     unsafe {
         let n = all.Count().unwrap_or(0);
         // keep the order the user saw
@@ -620,7 +646,27 @@ pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
                 }
             }
             r.checks.push(tr!("✔ 已从微软服务器下载，Windows 更新已核对微软签名和哈希"));
-            let is_driver = u.Type().map(|t| t == utDriver).unwrap_or(false);
+            rep.send(&req, "ready", &crate::drivers::ready_message());
+            fetched.push(Fetched { id: req, update: u, one, r });
+        }
+    }
+    ready.session = Some(s);
+    ready
+}
+
+impl Ready {
+    /// Install what was downloaded, but none of `skip` (they get no result here either: an install
+    /// made since then has overtaken them).
+    pub fn install(self, skip: &[String], rep: &Reporter) -> Vec<ItemResult> {
+        let Ready { ids, session, fetched, mut results, found, gone } = self;
+        results.retain(|r| !skip.contains(&r.id));
+        let Some(s) = session else { return results };
+        for Fetched { id: req, update: u, one, mut r } in fetched {
+            if skip.contains(&req) {
+                continue;
+            }
+            let title = r.name.clone();
+            let is_driver = unsafe { u.Type() }.map(|t| t == utDriver).unwrap_or(false);
             match install_with_progress(&s, &one, &req, rep) {
                 Ok(reboot) => {
                     r.ok = true;
@@ -645,37 +691,37 @@ pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
             }
             results.push(r);
         }
+        // the newer version went in (or failed) in place of the chosen one: the row has its title
+        for r in results.iter_mut() {
+            if ids.iter().position(|x| *x == r.id).is_some_and(|i| matches!(gone.get(&i), Some(Gone::Newer(_)))) {
+                r.message = tr!("{message}（你选的那一版刚被微软换成了这个新版本）", message = r.message);
+            }
+        }
+        for (i, id) in ids.iter().enumerate() {
+            if found.contains(&i) || skip.contains(id) {
+                continue;
+            }
+            // no failure either way: nothing was tried
+            let (ok, title, msg) = match gone.get(&i) {
+                Some(Gone::Newer(_)) => continue,
+                Some(Gone::Installed(title)) => (true, title.as_str(), tr!("已经装好了：Windows 更新显示它在这之前就装上了")),
+                Some(Gone::Overtaken(newer)) => (true, "", tr!("不用装了：Windows 已经装上了取代它的新版本“{title}”", title = newer)),
+                Some(Gone::Replaced(newer)) => (false, "", tr!("没有装：微软已经用“{title}”取代了它。要装的话，请在列表里选新的那个", title = newer)),
+                Some(Gone::Unknown(title)) => (false, title.as_str(), crate::i18n::t(NOT_OFFERED)),
+                None => (false, "", crate::i18n::t(NOT_OFFERED)),
+            };
+            rep.send(id, if ok { "done" } else { "gone" }, &msg);
+            let mut r = ItemResult { ok, verified: ok, gone: !ok, ..blank(id, &msg) };
+            if !title.is_empty() {
+                r.name = title.into();
+            }
+            if ok {
+                r.checks.push(tr!("✔ Windows 更新确认已安装"));
+            }
+            results.push(r);
+        }
+        results
     }
-    // the newer version went in (or failed) in place of the chosen one: the row has its title
-    for r in results.iter_mut() {
-        if ids.iter().position(|x| *x == r.id).is_some_and(|i| matches!(gone.get(&i), Some(Gone::Newer(_)))) {
-            r.message = tr!("{message}（你选的那一版刚被微软换成了这个新版本）", message = r.message);
-        }
-    }
-    for (i, id) in ids.iter().enumerate() {
-        if found.contains(&i) {
-            continue;
-        }
-        // no failure either way: nothing was tried
-        let (ok, title, msg) = match gone.get(&i) {
-            Some(Gone::Newer(_)) => continue,
-            Some(Gone::Installed(title)) => (true, title.as_str(), tr!("已经装好了：Windows 更新显示它在这之前就装上了")),
-            Some(Gone::Overtaken(newer)) => (true, "", tr!("不用装了：Windows 已经装上了取代它的新版本“{title}”", title = newer)),
-            Some(Gone::Replaced(newer)) => (false, "", tr!("没有装：微软已经用“{title}”取代了它。要装的话，请在列表里选新的那个", title = newer)),
-            Some(Gone::Unknown(title)) => (false, title.as_str(), crate::i18n::t(NOT_OFFERED)),
-            None => (false, "", crate::i18n::t(NOT_OFFERED)),
-        };
-        rep.send(id, if ok { "done" } else { "gone" }, &msg);
-        let mut r = ItemResult { ok, verified: ok, gone: !ok, ..blank(id, &msg) };
-        if !title.is_empty() {
-            r.name = title.into();
-        }
-        if ok {
-            r.checks.push(tr!("✔ Windows 更新确认已安装"));
-        }
-        results.push(r);
-    }
-    results
 }
 
 /// What became of a chosen update that the search before the install no longer offers. Often no
