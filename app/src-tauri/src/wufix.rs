@@ -11,6 +11,7 @@ use std::time::Duration;
 use winreg::enums::*;
 use winreg::RegKey;
 
+use windows::core::Interface;
 use windows::Win32::System::UpdateAgent::*;
 
 use crate::apps::ItemResult;
@@ -65,6 +66,9 @@ pub struct Failing {
     /// Windows Update's id of the update
     #[serde(skip)]
     pub id: String,
+    /// its history entry names a category, which a driver's never does
+    #[serde(skip)]
+    pub categorised: bool,
     /// the failure's time (Unix seconds, UTC), to compare with the Setup log
     #[serde(skip)]
     pub when: i64,
@@ -113,10 +117,18 @@ fn is_feature_update(title: &str) -> bool {
     t.starts_with("windows 1") && t.as_bytes().windows(4).any(|w| w[0].is_ascii_digit() && w[1].is_ascii_digit() && w[2] == b'h' && matches!(w[3], b'1' | b'2'))
 }
 
+/// Whether a failure without a KB is a driver: what the local database says (`wu::local_hardware_id`),
+/// else by its history entry. "Windows Subsystem for Linux 3.0.3.0 (x64)" names no KB either, but a
+/// category; of 26 such entries on the 9700X (2026-12-25) its two did, and none of the 23 drivers.
+fn is_driver(local: Option<&str>, categorised: bool, title: &str) -> bool {
+    local.map_or(!categorised && !is_feature_update(title), |h| !h.is_empty())
+}
+
 /// The failures that are drivers: which device each is for and how that does, with the advice that fits
 /// a driver. The page used to put 重置更新组件 first for a USB network adapter that wasn't even plugged
 /// in (13900KS, 2026-12-25). Windows Update's local database knows the hardware ID, also of a device that
-/// is gone; where it doesn't, the title alone tells a driver (no KB, no Store app, no feature update).
+/// is gone; where it doesn't, a driver is what has no KB, is no Store app and no feature update, and whose
+/// history entry names no category (`is_driver`).
 fn name_devices(failing: &mut [Failing]) {
     if failing.iter().all(|f| !f.kb.is_empty() || f.store_app) {
         return;
@@ -125,7 +137,7 @@ fn name_devices(failing: &mut [Failing]) {
     let mut devices: Option<Vec<system::KnownDevice>> = None;
     for f in failing.iter_mut().filter(|f| f.kb.is_empty() && !f.store_app) {
         let hwid = session.as_ref().and_then(|s| wu::local_hardware_id(s, &f.id));
-        f.driver = hwid.as_ref().map_or(!is_feature_update(&f.title), |h| !h.is_empty());
+        f.driver = is_driver(hwid.as_deref(), f.categorised, &f.title);
         if !f.driver {
             continue;
         }
@@ -206,8 +218,8 @@ pub fn history() -> WuHistory {
     };
     // (item, hresult, ole date)
     let mut raw: Vec<(HistoryItem, u32, f64)> = Vec::new();
-    // the update's id by title and time
-    let mut ids: std::collections::HashMap<(String, u64), String> = std::collections::HashMap::new();
+    // by title and time: the update's id, and whether the entry names a category
+    let mut extra: std::collections::HashMap<(String, u64), (String, bool)> = std::collections::HashMap::new();
     unsafe {
         let searcher = match s.CreateUpdateSearcher() {
             Ok(x) => x,
@@ -260,9 +272,9 @@ pub fn history() -> WuHistory {
             let install = !e.Operation().map(|o| o == uoUninstallation).unwrap_or(false);
             let op = if install { tr!("安装") } else { tr!("卸载") };
             let d = e.Date().unwrap_or(0.0);
-            if let Ok(id) = e.UpdateIdentity().and_then(|i| i.UpdateID()) {
-                ids.insert((title.clone(), d.to_bits()), id.to_string());
-            }
+            let id = e.UpdateIdentity().and_then(|i| i.UpdateID()).map(|b| b.to_string()).unwrap_or_default();
+            let categorised = e.cast::<IUpdateHistoryEntry2>().and_then(|x| x.Categories()).and_then(|c| c.Count()).is_ok_and(|n| n > 0);
+            extra.insert((title.clone(), d.to_bits()), (id, categorised));
             raw.push((
                 HistoryItem {
                     kb: kb_of(&title),
@@ -316,7 +328,8 @@ pub fn history() -> WuHistory {
             restart_pending: false,
             driver: false,
             device: None,
-            id: ids.get(&(it.title.clone(), d.to_bits())).cloned().unwrap_or_default(),
+            id: extra.get(&(it.title.clone(), d.to_bits())).map(|x| x.0.clone()).unwrap_or_default(),
+            categorised: extra.get(&(it.title.clone(), d.to_bits())).is_some_and(|x| x.1),
             when: ((d - 25569.0) * 86400.0).round() as i64,
         });
     }
@@ -1755,6 +1768,19 @@ mod tests {
         let t = std::time::Instant::now();
         let ev = servicing_log().unwrap_or_default();
         println!("Setup log: {} servicing events, {} ms", ev.len(), t.elapsed().as_millis());
+        // which entries without a KB name a category: no driver may (`is_driver`)
+        unsafe {
+            let s = wu::session().unwrap().CreateUpdateSearcher().unwrap();
+            let all = s.QueryHistory(0, s.GetTotalHistoryCount().unwrap()).unwrap();
+            for i in 0..all.Count().unwrap() {
+                let e = all.get_Item(i).unwrap();
+                let title = e.Title().map(|b| b.to_string()).unwrap_or_default();
+                if kb_of(&title).is_empty() && !is_store_app(&title) {
+                    let n = e.cast::<IUpdateHistoryEntry2>().and_then(|x| x.Categories()).and_then(|c| c.Count());
+                    println!("no KB: {title} | categories {n:?}");
+                }
+            }
+        }
         for it in h.items.iter().filter(|i| !i.kb.is_empty() && !i.ok).take(10) {
             println!("{} {} {:?}", it.date, it.kb, ev.iter().filter(|e| e.package.eq_ignore_ascii_case(&it.kb)).map(|e| (e.id, e.state)).collect::<Vec<_>>());
         }
@@ -1791,6 +1817,9 @@ mod tests {
         assert_eq!(device_for(&[dev("FINE", true, "x.inf")], "usb\\vid_1234", code), None);
         assert_eq!(state(&[dev("OFF", true, "netax.inf")]).unwrap().1, "unknown");
         assert_eq!(device_for(&[dev("FINE", true, "x.inf")], "", code), None);
+        let wsl = "Windows Subsystem for Linux 3.0.3.0 (x64)";
+        assert!(!is_driver(None, true, wsl) && !is_driver(Some(""), false, wsl) && !is_driver(None, false, "Windows 11, version 26H2"));
+        assert!(is_driver(None, false, "ASIX Net Driver Update (4.22.1.0)") && is_driver(Some(hwid), true, "Sample"));
         assert!(is_feature_update("Windows 11, version 26H2") && is_feature_update("Windows 11, versión 25H2"));
         assert!(!is_feature_update("ASIX Net Driver Update (4.22.1.0)") && !is_feature_update("Windows 11 Sample - Net - 1.2"));
     }
