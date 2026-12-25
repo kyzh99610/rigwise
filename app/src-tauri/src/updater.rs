@@ -51,7 +51,7 @@ const CHECK_AGAIN: Duration = Duration::from_secs(30 * 60);
 /// Pauses before a step of a check that the connection ended is tried again, in seconds. On a line that
 /// loses packets one check in two failed, and the user had to press 检查更新 again (7945HX and
 /// 9800X3D + 5070 Ti, 2026-12-23).
-const RETRY_AFTER: [u64; 3] = [3, 8, 20];
+const RETRY_AFTER: [u64; 3] = crate::drivers::RETRY_AFTER;
 const MAX_INSTALLER: u64 = 300 << 20;
 const UPDATE_DIR: &str = "rigwise-update";
 const PENDING_FILE: &str = "update-pending.json";
@@ -412,21 +412,10 @@ fn remove_downloads(keep: &[&str]) {
 /// One step of a check (the lookup, the signature, the installer), tried again when the connection
 /// ended it. Not with a version already downloaded: 重启并更新 waits while a check runs.
 fn patiently<T>(app: Option<&AppHandle>, pauses: &[u64], step: impl Fn() -> Result<T, String>) -> Result<T, String> {
-    let mut pauses = if ready_file().is_some() { [].iter() } else { pauses.iter() };
-    loop {
-        let net = crate::drivers::network_errors();
-        let e = match step() {
-            Ok(v) => return Ok(v),
-            Err(e) => e,
-        };
-        if crate::drivers::network_errors() == net {
-            return Err(e); // not the connection's fault: another try gets the same answer
-        }
-        let Some(&n) = pauses.next() else { return Err(e) };
+    crate::drivers::again(if ready_file().is_some() { &[] } else { pauses }, step, |e, n| {
         log(&format!("update check: {e}; again in {n} s"));
         set(app, |s| s.message = tr!("{e}。{n} 秒后自动再试…", e, n));
-        std::thread::sleep(Duration::from_secs(n));
-    }
+    })
 }
 
 /// Look for a newer release; download and check it if there is one. Nothing is installed here.

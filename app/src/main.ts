@@ -398,7 +398,7 @@ const ICON: Record<string, string> = {
 
 // labels are translated where shown: t(STAGE[x]), t(label)
 const STAGE: Record<string, string> = {
-  wait: tk("排队中"), search: tk("确认中"), download: tk("下载中"), verify: tk("安全检查"), install: tk("安装中"), check: tk("确认版本"),
+  wait: tk("排队中"), ready: tk("已下载"), search: tk("确认中"), download: tk("下载中"), verify: tk("安全检查"), install: tk("安装中"), check: tk("确认版本"),
   clean: tk("处理中"), restore: tk("还原点"), run: tk("进行中"), stop: tk("停止服务"), done: tk("完成"), unsure: tk("已安装，待确认"), error: tk("失败"), hold: tk("等你决定"), cancelled: tk("已停止"), gone: tk("未安装"),
 };
 
@@ -469,7 +469,7 @@ function barHtml(pct: number | null | undefined, big = false) {
 
 function statusHtml(st?: Status, steps = false) {
   if (!st) return "";
-  const cls = st.stage === "done" ? "ok" : st.stage === "error" ? "bad" : ["wait", "cancelled", "gone"].includes(st.stage) ? "wait" : st.stage === "hold" || st.stage === "unsure" ? "warn" : "run";
+  const cls = st.stage === "done" ? "ok" : st.stage === "error" ? "bad" : ["wait", "ready", "cancelled", "gone"].includes(st.stage) ? "wait" : st.stage === "hold" || st.stage === "unsure" ? "warn" : "run";
   return `<span class="status ${cls}">${cls === "run" ? '<i class="spin"></i>' : ""}${esc(STAGE[st.stage] ? t(STAGE[st.stage]) : st.stage)}</span>
     ${steps && cls === "run" ? stepsHtml(st.stage) : ""}
     <div class="meta">${esc(st.message)}</div>${cls === "run" ? barHtml(st.pct) : ""}`;
@@ -804,12 +804,27 @@ function jobStatusMap(task: string): Record<string, Status> | null {
   return ({ apps: S.appStatus, drivers: S.drvStatus, junk: S.junkStatus, registry: S.regStatus, leftovers: S.leftStatus, debloat: S.debStatus, startup: S.stStatus, winupdate: S.wuStatus, wufix: S.fixStatus, repair: S.repStatus } as Record<string, Record<string, Status>>)[task] ?? null;
 }
 
+/** An item somebody works on right now: not queued, not downloaded and waiting for its turn, not finished. */
+const active = (st?: Status) => !!st && st.stage !== "wait" && st.stage !== "ready" && !finished(st);
+
+/** Jobs that download everything before the first install. */
+const DOWNLOAD_FIRST = new Set(["drivers", "winupdate"]);
+
+/** How far one item of such a job is, 0–1: its download is the first half, its install the second. */
+function itemShare(st?: Status): number {
+  if (!st || st.stage === "wait" || st.stage === "search") return 0;
+  if (finished(st)) return 1;
+  const part = (st.pct ?? 0) / 200;
+  return st.stage === "download" ? part : st.stage === "verify" || st.stage === "ready" ? 0.5 : 0.5 + part;
+}
+
 /** Overall progress 0–100 (null = unknown). */
 function jobOverall(j: Job): number | null {
   const map = jobStatusMap(j.task);
+  if (j.ids.length > 1 && map && DOWNLOAD_FIRST.has(j.task)) return (j.ids.reduce((sum, i) => sum + itemShare(map[i]), 0) / j.ids.length) * 100;
   if (j.ids.length > 1 && map) {
     const done = j.ids.filter((i) => finished(map[i])).length;
-    const cur = j.ids.find((i) => map[i] && map[i].stage !== "wait" && !finished(map[i]));
+    const cur = j.ids.find((i) => active(map[i]));
     const part = cur && map[cur].pct != null ? (map[cur].pct as number) / 100 : 0;
     return ((done + part) / j.ids.length) * 100;
   }
@@ -822,7 +837,7 @@ function jobHtml() {
   const map = jobStatusMap(j.task);
   let which = "";
   if (j.ids.length > 1 && map) {
-    const idx = j.ids.findIndex((i) => map[i] && map[i].stage !== "wait" && !finished(map[i]));
+    const idx = j.ids.findIndex((i) => active(map[i]));
     const done = j.ids.filter((i) => finished(map[i])).length;
     const n = idx >= 0 ? idx + 1 : Math.min(done + 1, j.ids.length);
     const name = idx >= 0 ? (j.names[j.ids[idx]] ?? "") : "";
@@ -1856,6 +1871,7 @@ async function installDrivers(only?: string, vendorId?: string) {
   const notes = [S.settings?.restore_point ? t("安装前会先创建系统还原点。") : ""];
   // only when a graphics driver is in the batch (NVIDIA's, AMD's Adrenalin, Windows Update's class "Display" or "Video")
   if (nvidia || amdGfx || list.some((x) => ["display", "video"].includes(x.class.toLowerCase()))) notes.push(t("安装显卡驱动时屏幕会黑几秒，远程连接也可能断开，都属于正常现象。装完之前不要关机或断电，否则正在写的文件会损坏。"));
+  if (Number(nvidia) + ids.length + cat.filter((x) => x.kind !== "store").length + Number(intel.length > 0) + amd.length > 1) notes.push(t("机灵会先把它们都下载并检查好，再一个一个安装。"));
   if (cat.length) notes.push(t("装驱动时设备会重新启动，网络或声音可能断开几秒；装完会确认设备真的换上了新驱动。"));
   if (list.some((x) => x.older)) notes.push(t("注意：勾选的 Windows 更新驱动里有比现在用的更旧的版本，装了会降级。"));
   if (list.some(isFirmware)) notes.push(t("勾选的更新里有主板 BIOS（固件）：装完要重启，Windows 会在重启时刷写 BIOS，期间可能黑屏好几分钟、重启几次，千万别断电、别关机；笔记本请插上电源。"));

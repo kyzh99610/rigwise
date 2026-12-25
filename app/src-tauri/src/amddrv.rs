@@ -332,35 +332,61 @@ pub fn already_installed(o: &Offer) -> Option<ItemResult> {
     })
 }
 
-/// Download, check and run AMD's package (chipset software or graphics driver).
-pub fn install(o: &Offer, s: &Settings, rep: &Reporter) -> ItemResult {
-    if o.kind == KIND_GFX {
-        return install_gfx(o, s, rep);
+/// A package that only has to be run: downloaded and checked.
+pub struct Ready {
+    o: Offer,
+    /// its result so far: the checks it passed
+    r: ItemResult,
+    dir: PathBuf,
+    file: PathBuf,
+}
+
+/// The result of a package that didn't go in; `dir` (its download) is deleted.
+fn failed(mut r: ItemResult, msg: String, dir: Option<&Path>, rep: &Reporter) -> ItemResult {
+    if let Some(d) = dir {
+        let _ = std::fs::remove_dir_all(d);
     }
+    r.message = tr!("{msg}。可以改用 AMD Software，或者点“官方页面”从 AMD 下载", msg);
+    rep.send(&r.id, "error", &r.message);
+    r
+}
+
+/// Download and check AMD's package (chipset software or graphics driver), for `install`. Changes
+/// nothing on the system. Err = refused or failed, with the reason.
+pub fn get_ready(o: &Offer, s: &Settings, rep: &Reporter) -> Result<Ready, ItemResult> {
     let mut r = result_for(o);
-    let item = ITEM;
-    let fail = |mut r: ItemResult, msg: String, dir: Option<&std::path::Path>| -> ItemResult {
-        if let Some(d) = dir {
-            let _ = std::fs::remove_dir_all(d);
-        }
-        r.message = tr!("{msg}。可以改用 AMD Software，或者点“官方页面”从 AMD 下载", msg);
-        rep.send(item, "error", &r.message);
-        r
-    };
-    if !o.can_install || !installable(&o.file_url, &o.version) {
-        return fail(r, tr!("这个安装包机灵不能直接安装"), None);
+    let gfx = o.kind == KIND_GFX;
+    let name = o.file_url.rsplit('/').next().unwrap_or_default();
+    let fits = if gfx { installable_gfx(&o.file_url, &o.version) && !o.instances.is_empty() && !name.is_empty() } else { installable(&o.file_url, &o.version) };
+    if !o.can_install || !fits {
+        return Err(failed(r, tr!("这个安装包机灵不能直接安装"), None, rep));
     }
     // the elevated app runs this file: only from the admin-only downloads folder
     if util::private_dir().is_none() {
-        return fail(r, tr!("机灵的下载文件夹权限没设置好，为了安全不运行下载的安装程序"), None);
+        return Err(failed(r, tr!("机灵的下载文件夹权限没设置好，为了安全不运行下载的安装程序"), None, rep));
     }
-    // the version was checked to be four numbers: safe in a folder name
-    let dir = sub_dir("downloads").join(format!("amd_chipset_{}", o.version));
+    // safe in a path: the chipset version was checked to be four numbers, the graphics version and
+    // file name to be digits, dots, lower-case letters and dashes
+    let dir = sub_dir("downloads").join(format!("{}_{}", if gfx { "amd_adrenalin" } else { "amd_chipset" }, o.version));
     let _ = std::fs::create_dir_all(&dir);
-    let file = dir.join(format!("amd_chipset_software_{}.exe", o.version));
-    if let Err(e) = prepare(o, &file, s.defender_scan, rep, &mut r.checks) {
-        return fail(r, e, Some(&dir));
+    let file = if gfx { dir.join(name) } else { dir.join(format!("amd_chipset_software_{}.exe", o.version)) };
+    let done = if gfx { prepare_gfx(o, &file, s.defender_scan, rep, &mut r.checks) } else { prepare(o, &file, s.defender_scan, rep, &mut r.checks) };
+    if let Err(e) = done {
+        return Err(failed(r, e, Some(&dir), rep));
     }
+    rep.send(&r.id, "ready", &crate::drivers::ready_message());
+    Ok(Ready { o: o.clone(), r, dir, file })
+}
+
+/// Run the package `get_ready` left.
+pub fn install(ready: Ready, s: &Settings, rep: &Reporter) -> ItemResult {
+    if ready.o.kind == KIND_GFX {
+        return install_gfx(ready, s, rep);
+    }
+    let Ready { o, mut r, dir, file } = ready;
+    let o = &o;
+    let item = ITEM;
+    let fail = |r: ItemResult, msg: String, dir: Option<&Path>| failed(r, msg, dir, rep);
     // The package unpacks into C:\AMD\Chipset_Software as well and runs AMD_Chipset_Drivers.exe
     // from there elevated, so a normal-rights program could swap it in between: made admin-only
     // first, as for Adrenalin. On the 9950X / X870E APEX (2026-12-19) C:\AMD gave Authenticated
@@ -455,7 +481,7 @@ pub fn install(o: &Offer, s: &Settings, rep: &Reporter) -> ItemResult {
 fn prepare(o: &Offer, file: &std::path::Path, defender: bool, rep: &Reporter, checks: &mut Vec<String>) -> Result<(), String> {
     let item = ITEM;
     rep.send(item, "download", &tr!("正在从 AMD 官网下载 AMD Chipset Software {v}…", v = o.version));
-    crate::drivers::download_checked_ref(&o.file_url, file, item, rep, is_amd_url, REFERER)?;
+    crate::drivers::patiently(item, rep, || crate::drivers::download_checked_ref(&o.file_url, file, item, rep, is_amd_url, REFERER))?;
     checks.push(tr!("✔ 从 AMD 官方服务器下载：{host}", host = crate::drivers::url_host(&o.file_url)));
     check_signed(file, defender, item, rep, checks)
 }
@@ -820,33 +846,13 @@ fn wait_amd_followup(rep: &Reporter, unpack: bool) -> (bool, bool) {
     }
 }
 
-/// Download, check and run AMD's Adrenalin package for this PC's AMD graphics.
-fn install_gfx(o: &Offer, s: &Settings, rep: &Reporter) -> ItemResult {
-    let mut r = result_for(o);
+/// Run AMD's Adrenalin package for this PC's AMD graphics.
+fn install_gfx(ready: Ready, s: &Settings, rep: &Reporter) -> ItemResult {
+    let Ready { o, mut r, dir, file } = ready;
+    let o = &o;
     let item = GFX_ITEM;
-    let fail = |mut r: ItemResult, msg: String, dir: Option<&Path>| -> ItemResult {
-        if let Some(d) = dir {
-            let _ = std::fs::remove_dir_all(d);
-        }
-        r.message = tr!("{msg}。可以改用 AMD Software，或者点“官方页面”从 AMD 下载", msg);
-        rep.send(item, "error", &r.message);
-        r
-    };
+    let fail = |r: ItemResult, msg: String, dir: Option<&Path>| failed(r, msg, dir, rep);
     let name = o.file_url.rsplit('/').next().unwrap_or_default();
-    if !o.can_install || !installable_gfx(&o.file_url, &o.version) || o.instances.is_empty() || name.is_empty() {
-        return fail(r, tr!("这个安装包机灵不能直接安装"), None);
-    }
-    // the elevated app runs this file: only from the admin-only downloads folder
-    if util::private_dir().is_none() {
-        return fail(r, tr!("机灵的下载文件夹权限没设置好，为了安全不运行下载的安装程序"), None);
-    }
-    // version and file name were checked: digits, dots, lower-case letters and dashes
-    let dir = sub_dir("downloads").join(format!("amd_adrenalin_{}", o.version));
-    let _ = std::fs::create_dir_all(&dir);
-    let file = dir.join(name);
-    if let Err(e) = prepare_gfx(o, &file, s.defender_scan, rep, &mut r.checks) {
-        return fail(r, e, Some(&dir));
-    }
     // a normal-rights program could swap Setup.exe or a DLL in there between unpacking and the
     // elevated run: made admin-only first (one that isn't is moved aside and deleted, as NVIDIA's)
     let unpack = unpack_dir();
@@ -950,7 +956,7 @@ fn prepare_gfx(o: &Offer, file: &Path, defender: bool, rep: &Reporter, checks: &
     let item = GFX_ITEM;
     let size = if o.size_mb > 0 { util::fmt_size(o.size_mb << 20) } else { "?".into() };
     rep.send(item, "download", &tr!("正在从 AMD 官网下载 {name}（约 {size}）…", name = package_name(o), size));
-    let got = crate::drivers::download_checked_ref(&o.file_url, file, item, rep, is_amd_url, REFERER)?;
+    let got = crate::drivers::patiently(item, rep, || crate::drivers::download_checked_ref(&o.file_url, file, item, rep, is_amd_url, REFERER))?;
     checks.push(tr!("✔ 从 AMD 官方服务器下载：{host}", host = crate::drivers::url_host(&o.file_url)));
     // AMD publishes no checksum; its page gives the size in MiB, rounded
     if o.size_mb > 0 {

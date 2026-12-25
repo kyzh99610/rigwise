@@ -759,27 +759,57 @@ async fn install_drivers(
             }
             rp_msg = rp.message;
         }
-        let mut ids = ids;
-        if nvidia {
-            if let Some(g) = scan.gpus.iter().find(|g| g.vendor == "nvidia" && g.update_available) {
-                let r = drivers::install_nvidia(g, &s, &rep);
-                let installed = r.ok;
-                results.push(r);
-                // Windows Update's older driver for the same card must not go over it now
-                for (id, title, now) in if installed { drivers::overtaken(&scan.wu_drivers, &ids) } else { vec![] } {
-                    let message = tr!("没有装：设备现在用的是 {now}，比 Windows 更新的这一版新", now);
-                    util::log(&format!("{title}: {message}"));
-                    rep.send(&id, "done", &message);
-                    ids.retain(|x| *x != id);
-                    results.push(apps::ItemResult { id, name: title, ok: true, verified: true, message, ..Default::default() });
-                }
+        // Everything is downloaded and checked before the first install: a network adapter's new
+        // driver drops the connection for a few seconds, and the next driver's download then failed
+        // (MediaTek Wi-Fi and Bluetooth, COLORFUL X870E, 2026-12-25). A failed download ends only its
+        // own item.
+        let got_nvidia = scan.gpus.iter().find(|g| nvidia && g.vendor == "nvidia" && g.update_available).map(|g| drivers::get_nvidia(g, &s, &rep));
+        let got_wu = (!ids.is_empty()).then(|| wu::get_ready(&ids, "Driver", &rep));
+        let mut got_cat = Vec::new();
+        for d in &todo {
+            if d.kind == "store" {
+                util::log(&tr!("换用这台电脑上已有的驱动 {model} {version}（{inf}）", model = d.model, version = d.version, inf = d.guid.trim_start_matches("store:")));
+            } else {
+                util::log(&tr!("从微软驱动目录安装 {model} {version}（{guid}）", model = d.model, version = d.version, guid = d.guid));
             }
+            got_cat.push(catdrv::get_ready(d, &s, &rep));
         }
-        if !ids.is_empty() {
+        let mut got_intel = Vec::new();
+        for g in &intel_todo {
+            util::log(&tr!("从 Intel 官网安装 {package} {version}", package = g[0].package, version = g[0].version));
+            got_intel.push(intelcat::get_ready(g, &s, &rep));
+        }
+        let mut got_amd = Vec::new();
+        for o in &amd_todo {
+            util::log(&tr!("从 AMD 官网安装 {package}", package = amddrv::package_name(o)));
+            got_amd.push(amddrv::get_ready(o, &s, &rep));
+        }
+
+        // the installs; each waits for the connection to come back, for the makers' installers that go
+        // online themselves and for the rescan after the last one
+        let mut net = drivers::Connection::now();
+        // Windows Update's drivers that NVIDIA's own install left older than what runs now
+        let mut overtaken: Vec<String> = Vec::new();
+        if let Some(got) = got_nvidia {
+            let r = got.map_or_else(|failed| failed, |x| drivers::install_nvidia(x, &s, &rep));
+            let installed = r.ok;
+            results.push(r);
+            // Windows Update's older driver for the same card must not go over it now
+            for (id, title, now) in if installed { drivers::overtaken(&scan.wu_drivers, &ids) } else { vec![] } {
+                let message = tr!("没有装：设备现在用的是 {now}，比 Windows 更新的这一版新", now);
+                util::log(&format!("{title}: {message}"));
+                rep.send(&id, "done", &message);
+                overtaken.push(id.clone());
+                results.push(apps::ItemResult { id, name: title, ok: true, verified: true, message, ..Default::default() });
+            }
+            net.wait(&rep);
+        }
+        if let Some(got) = got_wu {
             // a graphics driver from Windows Update replaces the driver under NVIDIA's libraries too
-            let display: Vec<&String> = scan.wu_drivers.iter().filter(|d| ids.contains(&d.id) && catdrv::is_display(&d.class)).map(|d| &d.id).collect();
+            let display: Vec<&String> =
+                scan.wu_drivers.iter().filter(|d| ids.contains(&d.id) && !overtaken.contains(&d.id) && catdrv::is_display(&d.class)).map(|d| &d.id).collect();
             let swap = (!display.is_empty()).then(nvml::close_for_driver_swap);
-            let mut done = wu::install(&ids, "Driver", &rep);
+            let mut done = got.install(&overtaken, &rep);
             if let Some(note) = swap.as_ref().and_then(|s| s.reopen_note()) {
                 for r in done.iter_mut().filter(|r| r.ok && display.contains(&&r.id)) {
                     r.checks.push(note.clone());
@@ -787,22 +817,19 @@ async fn install_drivers(
             }
             results.extend(done);
             drop(swap);
+            net.wait(&rep);
         }
-        for d in &todo {
-            if d.kind == "store" {
-                util::log(&tr!("换用这台电脑上已有的驱动 {model} {version}（{inf}）", model = d.model, version = d.version, inf = d.guid.trim_start_matches("store:")));
-            } else {
-                util::log(&tr!("从微软驱动目录安装 {model} {version}（{guid}）", model = d.model, version = d.version, guid = d.guid));
-            }
-            results.push(catdrv::install(d, &s, &rep));
+        for got in got_cat {
+            results.push(got.map_or_else(|failed| failed, |x| catdrv::install(x, &s, &rep)));
+            net.wait(&rep);
         }
-        for g in &intel_todo {
-            util::log(&tr!("从 Intel 官网安装 {package} {version}", package = g[0].package, version = g[0].version));
-            results.push(intelcat::install(g, &s, &rep));
+        for got in got_intel {
+            results.push(got.map_or_else(|failed| failed, |x| intelcat::install(x, &s, &rep)));
+            net.wait(&rep);
         }
-        for o in &amd_todo {
-            util::log(&tr!("从 AMD 官网安装 {package}", package = amddrv::package_name(o)));
-            results.push(amddrv::install(o, &s, &rep));
+        for got in got_amd {
+            results.push(got.map_or_else(|failed| failed, |x| amddrv::install(x, &s, &rep)));
+            net.wait(&rep);
         }
         // installed: no longer on offer, even before the next scan
         if let Ok(mut c) = cat_cache.lock() {

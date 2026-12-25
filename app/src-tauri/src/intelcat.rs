@@ -643,33 +643,59 @@ pub fn already_installed(group: &[Offer]) -> Option<ItemResult> {
     })
 }
 
-/// Download, check and run one Intel package; `group` = the offers of that package (one per device).
-pub fn install(group: &[Offer], s: &Settings, rep: &Reporter) -> ItemResult {
-    let Some(o) = group.first() else { return result_for(&Offer::default()) };
+/// A package that only has to be run: downloaded and checked.
+pub struct Ready {
+    /// the offers of the package (one per device), at least one
+    group: Vec<Offer>,
+    /// its result so far: the checks it passed
+    r: ItemResult,
+    dir: std::path::PathBuf,
+    file: std::path::PathBuf,
+}
+
+/// The result of a package that didn't go in; `dir` (its download) is deleted.
+fn failed(mut r: ItemResult, msg: String, dir: Option<&Path>, rep: &Reporter) -> ItemResult {
+    if let Some(d) = dir {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    r.message = tr!("{msg}。可以改用 Intel 驱动与支持助理，或者点“官方页面”从 Intel 下载", msg);
+    rep.send(&r.id, "error", &r.message);
+    r
+}
+
+/// Download and check one Intel package, for `install`; `group` = the offers of that package (one
+/// per device). Changes nothing on the system. Err = refused or failed, with the reason.
+pub fn get_ready(group: &[Offer], s: &Settings, rep: &Reporter) -> Result<Ready, ItemResult> {
+    let Some(o) = group.first() else { return Err(result_for(&Offer::default())) };
     let mut r = result_for(o);
     let item = r.id.clone();
-    let fail = |mut r: ItemResult, msg: String, dir: Option<&Path>| -> ItemResult {
-        if let Some(d) = dir {
-            let _ = std::fs::remove_dir_all(d);
-        }
-        r.message = tr!("{msg}。可以改用 Intel 驱动与支持助理，或者点“官方页面”从 Intel 下载", msg);
-        rep.send(&item, "error", &r.message);
-        r
-    };
     let name = o.file_url.rsplit('/').next().unwrap_or_default();
     if !o.can_install || !is_intel_url(&o.file_url) || o.sha1.len() != 40 || name.is_empty() || group.iter().any(|g| g.package_id != o.package_id) {
-        return fail(r, tr!("这个安装包机灵不能直接安装"), None);
+        return Err(failed(r, tr!("这个安装包机灵不能直接安装"), None, rep));
     }
     // the elevated app runs this file: only from the admin-only downloads folder
     if util::private_dir().is_none() {
-        return fail(r, tr!("机灵的下载文件夹权限没设置好，为了安全不运行下载的安装程序"), None);
+        return Err(failed(r, tr!("机灵的下载文件夹权限没设置好，为了安全不运行下载的安装程序"), None, rep));
     }
     let dir = sub_dir("downloads").join(format!("intel_{}", o.package_id));
     let _ = std::fs::create_dir_all(&dir);
-    let file = match prepare(o, &dir, s.defender_scan, &item, rep, &mut r.checks) {
-        Ok(f) => f,
-        Err(e) => return fail(r, e, Some(&dir)),
-    };
+    match prepare(o, &dir, s.defender_scan, &item, rep, &mut r.checks) {
+        Ok(file) => {
+            rep.send(&item, "ready", &crate::drivers::ready_message());
+            Ok(Ready { group: group.to_vec(), r, dir, file })
+        }
+        Err(e) => Err(failed(r, e, Some(&dir), rep)),
+    }
+}
+
+/// Run the package `get_ready` left.
+pub fn install(ready: Ready, s: &Settings, rep: &Reporter) -> ItemResult {
+    let Ready { group, mut r, dir, file } = ready;
+    let group = group.as_slice();
+    let o = &group[0];
+    let item = r.id.clone();
+    let name = o.file_url.rsplit('/').next().unwrap_or_default();
+    let fail = |r: ItemResult, msg: String, dir: Option<&Path>| failed(r, msg, dir, rep);
 
     let software = group.iter().all(|g| g.software);
     if o.silent {
@@ -752,7 +778,7 @@ fn prepare(o: &Offer, dir: &Path, defender: bool, item: &str, rep: &Reporter, ch
     let file = dir.join(util::safe_name(name));
     let size = if o.size > 0 { fmt_size(o.size) } else { "?".into() };
     rep.send(item, "download", &tr!("正在从 Intel 官网下载 {name}（{size}）…", name = o.package, size));
-    let got = crate::drivers::download_checked(&o.file_url, &file, item, rep, is_intel_url)?;
+    let got = crate::drivers::patiently(item, rep, || crate::drivers::download_checked(&o.file_url, &file, item, rep, is_intel_url))?;
     checks.push(tr!("✔ 从 Intel 官方服务器下载：{host}", host = crate::drivers::url_host(&o.file_url)));
     if o.size > 0 && got != o.size {
         return Err(tr!("下载的文件大小和 Intel 驱动目录里写的不一样，已拒绝安装"));

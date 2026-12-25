@@ -1871,7 +1871,7 @@ fn prepare(d: &CatalogDriver, s: &Settings, rep: &Reporter, r: &mut ItemResult) 
             return None;
         }
     };
-    let urls = match download_urls(&client, &d.guid) {
+    let urls = match drivers::patiently(&item, rep, || download_urls(&client, &d.guid)) {
         Ok(u) if u.is_empty() => {
             fail(r, tr!("微软更新目录没有给出下载地址"));
             return None;
@@ -1899,7 +1899,7 @@ fn prepare(d: &CatalogDriver, s: &Settings, rep: &Reporter, r: &mut ItemResult) 
         let name = util::safe_name(u.rsplit('/').next().unwrap_or("driver.cab"));
         let cab = dir.join(&name);
         rep.send(&item, "download", &tr!("正在从微软服务器下载 {name}…", name));
-        if let Err(e) = drivers::download_checked(u, &cab, &item, rep, wufix::is_microsoft_url) {
+        if let Err(e) = drivers::patiently(&item, rep, || drivers::download_checked(u, &cab, &item, rep, wufix::is_microsoft_url)) {
             fail(r, e);
             cleanup(&dir);
             return None;
@@ -1988,11 +1988,21 @@ pub fn already_installed(d: &CatalogDriver) -> Option<ItemResult> {
     })
 }
 
-/// Download, check and install one catalog driver.
-pub fn install(d: &CatalogDriver, s: &Settings, rep: &Reporter) -> ItemResult {
-    let item = d.guid.clone();
+/// A driver that only has to be installed: downloaded, checked and unpacked, or (kind "store")
+/// already in this PC's driver store.
+pub struct Ready {
+    d: CatalogDriver,
+    /// its result so far: the checks it passed
+    r: ItemResult,
+    /// the download's folder and the unpacked files in it; None for kind "store"
+    got: Option<(PathBuf, PathBuf)>,
+}
+
+/// Download and check one catalog driver, for `install`. Changes nothing on the system.
+/// Err = refused or failed, with the reason.
+pub fn get_ready(d: &CatalogDriver, s: &Settings, rep: &Reporter) -> Result<Ready, ItemResult> {
     let mut r = ItemResult {
-        id: item.clone(),
+        id: d.guid.clone(),
         name: tr!("{model} 驱动 {version}", model = d.model, version = d.version),
         ok: false,
         verified: false,
@@ -2001,12 +2011,26 @@ pub fn install(d: &CatalogDriver, s: &Settings, rep: &Reporter) -> ItemResult {
         checks: vec![],
         ..Default::default()
     };
+    if d.kind == "store" {
+        return Ok(Ready { d: d.clone(), r, got: None });
+    }
+    let Some(got) = prepare(d, s, rep, &mut r) else { return Err(r) };
+    rep.send(&r.id, "ready", &drivers::ready_message());
+    Ok(Ready { d: d.clone(), r, got: Some(got) })
+}
+
+/// Install what `get_ready` left.
+pub fn install(ready: Ready, s: &Settings, rep: &Reporter) -> ItemResult {
+    let Ready { d, mut r, got } = ready;
+    let item = d.guid.clone();
     let fail = |r: &mut ItemResult, msg: String| {
         rep.send(&r.id, "error", &msg);
         r.message = msg;
     };
     // a driver already in the driver store is installed from there: nothing to download or check
-    let (dir, inf_arg) = if d.kind == "store" {
+    let (dir, inf_arg) = if let Some((dir, files)) = got {
+        (Some(dir), format!("{}\\*.inf", files.display()))
+    } else {
         let inf = d.guid.trim_start_matches("store:");
         let Some(path) = store_path(inf) else {
             fail(&mut r, tr!("这个驱动包已经不在这台电脑上了，请重新扫描"));
@@ -2024,9 +2048,6 @@ pub fn install(d: &CatalogDriver, s: &Settings, rep: &Reporter) -> ItemResult {
         }
         r.checks.push(tr!("✔ 驱动包已经在这台电脑的驱动库里（{inf}），不用下载", inf));
         (None, path)
-    } else {
-        let Some((dir, files)) = prepare(d, s, rep, &mut r) else { return r };
-        (Some(dir), format!("{}\\*.inf", files.display()))
     };
     let cleanup = |dir: &Option<PathBuf>| {
         if let Some(dir) = dir.as_deref().filter(|_| s.delete_installers) {
