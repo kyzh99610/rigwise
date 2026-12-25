@@ -2,7 +2,7 @@
 //! with real percentages read from the download/install jobs.
 
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use windows::core::{implement, Interface, Ref, BSTR};
@@ -178,6 +178,11 @@ fn update_id(u: &IUpdate) -> String {
     unsafe { u.Identity().and_then(|i| i.UpdateID()).map(|b| b.to_string()).unwrap_or_default() }
 }
 
+/// Installed, only waiting for the restart.
+fn waits_for_restart(u: &IUpdate) -> bool {
+    unsafe { u.cast::<IUpdate2>().and_then(|u2| u2.RebootRequired()).map(|b| b.as_bool()).unwrap_or(false) }
+}
+
 fn size_of(u: &IUpdate) -> u64 {
     unsafe { u.MaxDownloadSize().ok().map(|d| dec_bytes(&d)).unwrap_or(0) }
 }
@@ -236,7 +241,7 @@ pub fn scan() -> Result<(Vec<DriverUpdate>, Vec<WinUpdate>, bool), String> {
         for i in 0..n {
             let Ok(u) = ups.get_Item(i) else { continue };
             // already installed, only waiting for the restart: not something to install again
-            if u.cast::<IUpdate2>().and_then(|u2| u2.RebootRequired()).map(|b| b.as_bool()).unwrap_or(false) {
+            if waits_for_restart(&u) {
                 continue;
             }
             let id = update_id(&u);
@@ -495,10 +500,13 @@ pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
         }
     };
     let mut found: HashSet<usize> = HashSet::new();
+    // chosen updates that are gone: what became of them, by their place in `ids`
+    let mut gone: HashMap<usize, Gone> = HashMap::new();
     unsafe {
         let n = all.Count().unwrap_or(0);
         // keep the order the user saw
         let mut order: Vec<(usize, IUpdate)> = Vec::new();
+        let mut others: Vec<IUpdate> = Vec::new();
         for i in 0..n {
             let Ok(u) = all.get_Item(i) else { continue };
             let uid = update_id(&u);
@@ -511,6 +519,28 @@ pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
                 if found.insert(pos) {
                     order.push((pos, u));
                 }
+            } else {
+                others.push(u);
+            }
+        }
+        if found.len() < ids.len() {
+            let mut installed = local_updates(&s, "IsInstalled=1");
+            let (waiting, others): (Vec<IUpdate>, Vec<IUpdate>) = others.into_iter().partition(waits_for_restart);
+            installed.extend(waiting.iter().map(Known::of));
+            let offered: Vec<Known> = others.iter().map(Known::of).collect();
+            let mut taken = HashSet::new();
+            for (i, id) in ids.iter().enumerate().filter(|(i, _)| !found.contains(i)) {
+                let (title, here) = local_state(&s, id).unwrap_or_default();
+                let g = if here { Gone::Installed(title) } else { became(id, &title, &installed, &offered) };
+                match g {
+                    Gone::Newer(n) if taken.insert(n) => order.push((i, others[n].clone())),
+                    Gone::Newer(n) => {
+                        gone.insert(i, Gone::Replaced(offered[n].title.clone()));
+                        continue;
+                    }
+                    _ => {}
+                }
+                gone.insert(i, g);
             }
         }
         order.sort_by_key(|(p, _)| *p);
@@ -572,34 +602,105 @@ pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
             results.push(r);
         }
     }
+    // the newer version went in (or failed) in place of the chosen one: the row has its title
+    for r in results.iter_mut() {
+        if ids.iter().position(|x| *x == r.id).is_some_and(|i| matches!(gone.get(&i), Some(Gone::Newer(_)))) {
+            r.message = tr!("{message}（你选的那一版刚被微软换成了这个新版本）", message = r.message);
+        }
+    }
     for (i, id) in ids.iter().enumerate() {
         if found.contains(&i) {
             continue;
         }
-        // Gone from the search, often because it got installed in the meantime: Defender fetches
-        // its own definitions several times a day (8700G PC, 2026-12-17: the scan at 17:44 offered
-        // KB2267602 1.467.51.0, which Defender had run since 12:32; at 18:07 Windows Update listed
-        // that update as installed). That is no failure, and the row gets the update's title
-        // instead of its id.
-        match local_state(&s, id) {
-            Some((title, true)) => {
-                let msg = tr!("已经装好了：Windows 更新显示它在这之前就装上了");
-                rep.send(id, "done", &msg);
-                let name = if title.is_empty() { id.clone() } else { title };
-                results.push(ItemResult { name, ok: true, verified: true, checks: vec![tr!("✔ Windows 更新确认已安装")], ..blank(id, &msg) });
-            }
-            state => {
-                let msg = crate::i18n::t(NOT_OFFERED);
-                rep.send(id, "error", &msg);
-                let mut r = blank(id, &msg);
-                if let Some((title, _)) = state.filter(|(t, _)| !t.is_empty()) {
-                    r.name = title;
-                }
-                results.push(r);
-            }
+        // no failure either way: nothing was tried
+        let (ok, title, msg) = match gone.get(&i) {
+            Some(Gone::Newer(_)) => continue,
+            Some(Gone::Installed(title)) => (true, title.as_str(), tr!("已经装好了：Windows 更新显示它在这之前就装上了")),
+            Some(Gone::Overtaken(newer)) => (true, "", tr!("不用装了：Windows 已经装上了取代它的新版本“{title}”", title = newer)),
+            Some(Gone::Replaced(newer)) => (false, "", tr!("没有装：微软已经用“{title}”取代了它。要装的话，请在列表里选新的那个", title = newer)),
+            Some(Gone::Unknown(title)) => (false, title.as_str(), crate::i18n::t(NOT_OFFERED)),
+            None => (false, "", crate::i18n::t(NOT_OFFERED)),
+        };
+        rep.send(id, if ok { "done" } else { "gone" }, &msg);
+        let mut r = ItemResult { ok, verified: ok, gone: !ok, ..blank(id, &msg) };
+        if !title.is_empty() {
+            r.name = title.into();
         }
+        if ok {
+            r.checks.push(tr!("✔ Windows 更新确认已安装"));
+        }
+        results.push(r);
     }
     results
+}
+
+/// What became of a chosen update that the search before the install no longer offers. Often no
+/// failure at all: Defender's definitions come out several times a day, and Windows fetches them by
+/// itself. 8700G PC, 2026-12-17: the scan at 17:44 offered KB2267602 1.467.51.0, which Defender had
+/// run since 12:32. 9800X3D / X870E Taichi OCF, 2026-12-25: 1.467.160.0 was replaced by 1.467.162.0
+/// between the scan and the click, and the window called that a failure.
+#[derive(Debug, PartialEq)]
+enum Gone {
+    /// this very update is installed (its title)
+    Installed(String),
+    /// an update that replaces it is installed (that one's title)
+    Overtaken(String),
+    /// a newer version of the same update is offered in its place (its place among the offers): that
+    /// one is installed instead
+    Newer(usize),
+    /// another update replaces it (that one's title): the user decides
+    Replaced(String),
+    /// Windows doesn't say (the update's title, empty when the local database doesn't know it)
+    Unknown(String),
+}
+
+/// What tells which update replaces which.
+struct Known {
+    title: String,
+    kbs: Vec<String>,
+    definitions: bool,
+    /// ids of the updates it replaces, as Microsoft lists them (the last ten for the definitions)
+    replaces: Vec<String>,
+}
+
+impl Known {
+    fn of(u: &IUpdate) -> Known {
+        let (mut replaces, mut definitions) = (Vec::new(), false);
+        unsafe {
+            if let Ok(c) = u.SupersededUpdateIDs() {
+                replaces.extend((0..c.Count().unwrap_or(0)).filter_map(|i| c.get_Item(i).ok()).map(|b| b.to_string()));
+            }
+            if let Ok(c) = u.Categories() {
+                definitions = (0..c.Count().unwrap_or(0))
+                    .filter_map(|i| c.get_Item(i).and_then(|x| x.CategoryID()).ok())
+                    .any(|x| x.to_string().eq_ignore_ascii_case(DEFINITIONS_CATEGORY));
+            }
+            Known { title: u.Title().map(|b| b.to_string()).unwrap_or_default(), kbs: kbs_of(u), definitions, replaces }
+        }
+    }
+}
+
+/// `title`: the gone update's own, empty when the local database doesn't know it.
+fn became(id: &str, title: &str, installed: &[Known], offered: &[Known]) -> Gone {
+    let replaces = |k: &&Known| k.replaces.iter().any(|x| x.eq_ignore_ascii_case(id));
+    if let Some(k) = installed.iter().find(replaces) {
+        return Gone::Overtaken(k.title.clone());
+    }
+    let Some(n) = offered.iter().position(|k| replaces(&k)) else { return Gone::Unknown(title.into()) };
+    // Only what the user chose goes in: a newer version of it, i.e. definitions, which Windows installs
+    // by itself anyway, or the same KB number. A later cumulative update is another one.
+    let new = &offered[n];
+    if new.definitions || new.kbs.iter().any(|kb| has_kb(title, kb)) { Gone::Newer(n) } else { Gone::Replaced(new.title.clone()) }
+}
+
+/// Updates from the local Windows Update database, without asking a server (1.3 s for the installed ones).
+fn local_updates(s: &IUpdateSession, criteria: &str) -> Vec<Known> {
+    unsafe {
+        let Ok(searcher) = s.CreateUpdateSearcher() else { return vec![] };
+        let _ = searcher.SetOnline(VARIANT_FALSE);
+        let Ok(ups) = searcher.Search(&BSTR::from(criteria)).and_then(|r| r.Updates()) else { return vec![] };
+        (0..ups.Count().unwrap_or(0)).filter_map(|i| ups.get_Item(i).ok()).map(|u| Known::of(&u)).collect()
+    }
 }
 
 /// A Windows Update id ("8776e302-3055-41eb-888f-7ba2d557980c"), checked before it goes into a
@@ -648,6 +749,72 @@ mod tests {
         let s = super::session().expect("session");
         let t = std::time::Instant::now();
         println!("{id}: {:?} in {} ms", super::local_state(&s, &id), t.elapsed().as_millis());
+    }
+
+    /// Installs the update in RIGWISE_WU_ID the way the window does; an id that was replaced
+    /// (SupersededUpdateIDs of an offered update) shows what is done about that. Changes the PC.
+    #[test]
+    #[ignore]
+    fn live_wu_install() {
+        let id = std::env::var("RIGWISE_WU_ID").expect("RIGWISE_WU_ID");
+        let t = std::time::Instant::now();
+        for r in super::install(&[id], "Software", &super::Reporter::silent("winupdate")) {
+            println!("{r:#?} in {} ms", t.elapsed().as_millis());
+        }
+    }
+
+    /// What became of the update in RIGWISE_WU_ID, had it been chosen: read-only.
+    #[test]
+    #[ignore]
+    fn live_wu_became() {
+        use super::*;
+        let id = std::env::var("RIGWISE_WU_ID").expect("RIGWISE_WU_ID");
+        let s = session().expect("session");
+        let (title, here) = local_state(&s, &id).unwrap_or_default();
+        let t = Instant::now();
+        let (installed, offered) = (local_updates(&s, "IsInstalled=1"), local_updates(&s, "IsInstalled=0 and IsHidden=0"));
+        println!("{} installed, {} offered in {} ms", installed.len(), offered.len(), t.elapsed().as_millis());
+        for k in &offered {
+            println!("offered: {} {:?} definitions {} replaces {}", k.title, k.kbs, k.definitions, k.replaces.len());
+        }
+        println!("{id} '{title}' installed {here}: {:?}", became(&id, &title, &installed, &offered));
+    }
+
+    /// A chosen update that is gone by the time of the install (Microsoft's ids of 2026-12-25).
+    #[test]
+    fn what_became_of_a_gone_update() {
+        use super::{became, Gone, Known};
+        let (v158, v160) = ("212f12b6-2f9c-404b-8bb2-64f1618c2827", "28e30bad-6fb9-4300-bb6f-1581f66f2880");
+        let title = |v: &str| format!("Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version {v}) - Current Channel (Broad)");
+        let known = |title: &str, kb: &str, definitions: bool, replaces: &[&str]| Known {
+            title: title.into(),
+            kbs: vec![kb.into()],
+            definitions,
+            replaces: replaces.iter().map(|x| x.to_string()).collect(),
+        };
+        let old = known(&title("1.467.158.0"), "KB2267602", true, &["c0ca4c1e-9b40-4123-a9e0-09bc813a57de"]);
+        let new = known(&title("1.467.162.0"), "KB2267602", true, &[v158, v160]);
+        let other = known("2026-12 Update (KB5143899) (26300.10253)", "KB5143899", false, &[]);
+
+        // replaced between the scan and the click: the newer definitions go in, title known or not
+        let offered = [other, new];
+        assert_eq!(became(v160, &title("1.467.160.0"), std::slice::from_ref(&old), &offered), Gone::Newer(1));
+        assert_eq!(became(&v160.to_uppercase(), "", std::slice::from_ref(&old), &offered), Gone::Newer(1));
+        // Windows was quicker and has the newer ones already
+        let [other, new] = offered;
+        assert_eq!(became(v160, "", &[old, new], &[]), Gone::Overtaken(title("1.467.162.0")));
+        // nothing replaces it: no guess, only the title
+        assert_eq!(became(v160, "a title", &[], &[other]), Gone::Unknown("a title".into()));
+
+        // the same KB in a newer version is the update that was chosen, a later month's is not
+        let id = "a6bcbeb7-f8b5-434c-a241-e582334d25fe";
+        let chosen = "Windows Malicious Software Removal Tool x64 - v5.147 (KB890830)";
+        let tool = known("Windows Malicious Software Removal Tool x64 - v5.148 (KB890830)", "KB890830", false, &[id]);
+        assert_eq!(became(id, chosen, &[], &[tool]), Gone::Newer(0));
+        let january = "2027-01 Update (KB5150000) (26300.10400)";
+        let next = [known(january, "KB5150000", false, &[id])];
+        assert_eq!(became(id, "2026-12 Update (KB5143899) (26300.10253)", &[], &next), Gone::Replaced(january.into()));
+        assert_eq!(became(id, "", &[], &next), Gone::Replaced(january.into()));
     }
 
     #[test]
