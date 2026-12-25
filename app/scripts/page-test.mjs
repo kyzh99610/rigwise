@@ -674,6 +674,32 @@ const CASES = {
     }
   },
 
+  /** a Windows update that is no longer offered when it is to be installed: replaced by a newer version,
+   *  installed by Windows meanwhile, or simply gone. Nothing was tried, so nothing is called a failure */
+  async replaced(out) {
+    const id = "28e30bad-6fb9-4300-bb6f-1581f66f2880";
+    const res = (more) => ({ id, name: "NEW", ok: false, verified: false, reboot: false, message: "WHY", checks: [], ...more });
+    for (const [name, result, tag, said, kind] of [
+      ["the newer version went in", res({ ok: true, verified: true }), "已完成并确认", "成功 1 个，失败 0 个", "ok"],
+      ["not offered any more", res({ gone: true }), "未安装", "成功 0 个，失败 0 个。另有 1 个没有装，原因写在安装结果里。", ""],
+      ["a real failure", res({}), "失败", "成功 0 个，失败 1 个", "bad"],
+    ]) {
+      const a = structuredClone(FINE);
+      a.scan_drivers.system_updates = [{ ...structuredClone(FULL.scan_drivers.system_updates[0]), id, title: "OLD", optional: false, big: false }];
+      a.install_windows_updates = { confirm: null, restore_point: "", results: [result] };
+      await open(a);
+      await go("winupdate");
+      const r = await js(`(async () => { document.querySelector('#main [data-act="install-wu"]').click(); await __until(() => document.querySelector(".modal"));
+        document.querySelector('.modal [data-m="ok"]').click(); const row = () => [...document.querySelectorAll("#main tr")].find((x) => x.innerText.includes("WHY"));
+        await __until(() => row() && document.querySelector(".toast")); const t = document.querySelector(".toast");
+        return { tag: row()?.querySelector(".status")?.innerText ?? "", bad: !!row()?.querySelector(".status.bad"), said: t?.innerText ?? "", kind: t?.className ?? "" }; })()`);
+      if (r.tag !== tag) out.push(`${name}: the result says "${r.tag}", not "${tag}"`);
+      if (r.bad !== (tag === "失败")) out.push(`${name}: the result is ${r.bad ? "" : "not "}marked red`);
+      if (!r.said.endsWith(said)) out.push(`${name}: the message says "${r.said}"`);
+      if (r.kind.trim() !== `toast ${kind}`.trim()) out.push(`${name}: the message looks like "${r.kind}"`);
+    }
+  },
+
   /** an error nobody handled goes to the log, from an event handler as well as from a promise */
   async errors(out) {
     await open(FINE);

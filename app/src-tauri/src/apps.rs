@@ -342,6 +342,9 @@ pub struct ItemResult {
     /// The user stopped it (停止) before its installer started: nothing was installed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cancelled: bool,
+    /// Windows Update no longer offers it: nothing was tried, so nothing failed (wu.rs).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
 }
 
 /// `kind` "signer": the publisher changed, `value` is the installer's SHA-256 to approve.

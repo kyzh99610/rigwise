@@ -38,7 +38,7 @@ type RelaunchApp = { id: string; name: string; running: string; staged: string; 
 type AppScan = { installed: InstalledApp[]; updates: AppUpdate[]; staged?: StagedApp[]; relaunch?: RelaunchApp[]; unchanged?: UnchangedApp[]; new_majors?: NewMajor[]; winget_error: string; offline?: boolean };
 // action: held back until the user decides (backend trust.rs): "signer" = the publisher changed (value: installer SHA-256),
 // "wait" = newer than the waiting time (value: version)
-type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait" | "replace"; value: string; same_kind?: string }; blockers?: Blocker[]; opened?: Blocker[]; startup?: StartupSwitched[]; cancelled?: boolean };
+type ItemResult = { id: string; name: string; ok: boolean; verified: boolean; reboot: boolean; message: string; checks: string[]; action?: { kind: "signer" | "wait" | "replace"; value: string; same_kind?: string }; blockers?: Blocker[]; opened?: Blocker[]; startup?: StartupSwitched[]; cancelled?: boolean; gone?: boolean };
 /** A running program of the old version that kept an update out, or one the installer opened by itself (blockers.rs). */
 type Blocker = { pid: number; created: number; exe: string; service: string; label: string; loader?: boolean };
 /** A startup item an update switched on (startup.rs `Switched`); again: it was off before. */
@@ -399,11 +399,11 @@ const ICON: Record<string, string> = {
 // labels are translated where shown: t(STAGE[x]), t(label)
 const STAGE: Record<string, string> = {
   wait: tk("排队中"), search: tk("确认中"), download: tk("下载中"), verify: tk("安全检查"), install: tk("安装中"), check: tk("确认版本"),
-  clean: tk("处理中"), restore: tk("还原点"), run: tk("进行中"), stop: tk("停止服务"), done: tk("完成"), unsure: tk("已安装，待确认"), error: tk("失败"), hold: tk("等你决定"), cancelled: tk("已停止"),
+  clean: tk("处理中"), restore: tk("还原点"), run: tk("进行中"), stop: tk("停止服务"), done: tk("完成"), unsure: tk("已安装，待确认"), error: tk("失败"), hold: tk("等你决定"), cancelled: tk("已停止"), gone: tk("未安装"),
 };
 
 /** Stages after which an item gets no more progress events (held items wait for the user, not for us). */
-const FINISHED = new Set(["done", "unsure", "error", "hold", "cancelled"]);
+const FINISHED = new Set(["done", "unsure", "error", "hold", "cancelled", "gone"]);
 const finished = (st?: Status) => !!st && FINISHED.has(st.stage);
 
 // the four steps every update goes through
@@ -469,7 +469,7 @@ function barHtml(pct: number | null | undefined, big = false) {
 
 function statusHtml(st?: Status, steps = false) {
   if (!st) return "";
-  const cls = st.stage === "done" ? "ok" : st.stage === "error" ? "bad" : st.stage === "wait" || st.stage === "cancelled" ? "wait" : st.stage === "hold" || st.stage === "unsure" ? "warn" : "run";
+  const cls = st.stage === "done" ? "ok" : st.stage === "error" ? "bad" : ["wait", "cancelled", "gone"].includes(st.stage) ? "wait" : st.stage === "hold" || st.stage === "unsure" ? "warn" : "run";
   return `<span class="status ${cls}">${cls === "run" ? '<i class="spin"></i>' : ""}${esc(STAGE[st.stage] ? t(STAGE[st.stage]) : st.stage)}</span>
     ${steps && cls === "run" ? stepsHtml(st.stage) : ""}
     <div class="meta">${esc(st.message)}</div>${cls === "run" ? barHtml(st.pct) : ""}`;
@@ -497,14 +497,16 @@ function resultOrder(r: ItemResult) {
 /** Counts for a results list: stopped ones (停止) are neither done nor failed; an installer that ran
  *  to the end without the new version showing (still running, couldn't be read) is neither either:
  *  "待确认", never counted as a success; nor is one that is confirmed only after a restart
- *  (0.8.18 review: those counted as successes). */
+ *  (0.8.18 review: those counted as successes). One that Windows Update no longer offers wasn't tried,
+ *  so it didn't fail (9800X3D, 2026-12-25: replaced by a newer version since the scan). */
 function resultCounts(res: ItemResult[]) {
   const held = res.filter((x) => x.action).length;
   const stopped = res.filter((x) => x.cancelled).length;
+  const gone = res.filter((x) => x.gone).length;
   const ok = res.filter((x) => x.ok && x.verified).length;
   const restart = res.filter((x) => x.ok && !x.verified && x.reboot && !x.action && !x.cancelled).length;
   const unsure = res.filter((x) => x.ok && !x.verified && !x.reboot && !x.action && !x.cancelled).length;
-  return { ok, unsure, restart, held, stopped, failed: res.length - ok - unsure - restart - held - stopped };
+  return { ok, unsure, restart, held, stopped, gone, failed: res.length - ok - unsure - restart - held - stopped - gone };
 }
 
 /** The sentences for installed-but-not-confirmed results, after the counts. */
@@ -514,8 +516,12 @@ function pendingText(unsure: number, restart: number) {
 
 /** The counts' clause and the sentences after it. "。" ends the clause (". " in English): without it the
  *  9800X3D's results read "1 waiting for your decision 1 more stopped by you, not installed." */
-function countsThen(head: string, unsure: number, restart: number, stopped: number) {
-  const rest = [unsure || restart ? pendingText(unsure, restart) : "", stopped ? t("另有 {n} 个被你停止了，没有安装。", { n: stopped }) : ""].filter(Boolean).join(" ");
+function countsThen(head: string, unsure: number, restart: number, stopped: number, gone = 0) {
+  const rest = [
+    unsure || restart ? pendingText(unsure, restart) : "",
+    stopped ? t("另有 {n} 个被你停止了，没有安装。", { n: stopped }) : "",
+    gone ? t("另有 {n} 个没有装，原因写在安装结果里。", { n: gone }) : "",
+  ].filter(Boolean).join(" ");
   return rest ? `${head}${t("。")}${rest}` : head;
 }
 
@@ -610,6 +616,8 @@ function resultHtml(r: ItemResult, live?: Status) {
     ? allowHtml(r.id, act)
     : r.cancelled
     ? `<span class="status wait">${esc(t("已停止"))}</span>`
+    : r.gone
+    ? `<span class="status wait">${esc(t("未安装"))}</span>`
     : !r.ok
     ? `<span class="status bad">${esc(t("失败"))}</span>`
     : r.verified
@@ -1873,7 +1881,7 @@ async function installDrivers(only?: string, vendorId?: string) {
     // "成功 0 个，失败 0 个" in green)
     const got = new Set(out.results.map((x) => x.id));
     const gone = out.confirm ? [] : all.filter((id) => !got.has(id));
-    out.results.push(...gone.map((id) => ({ id, name: names[id] ?? id, ok: false, verified: false, reboot: false, message: t("这一项在最新的扫描结果里已经没有了，没有安装。请重新扫描后再选"), checks: [] as string[] })));
+    out.results.push(...gone.map((id) => ({ id, name: names[id] ?? id, ok: false, verified: false, reboot: false, message: t("这一项在最新的扫描结果里已经没有了，没有安装。请重新扫描后再选"), checks: [] as string[], gone: true })));
     namedByScan(out.results, names);
     S.drvResults = out.results;
     S.drvNote = out.restore_point;
@@ -1883,8 +1891,7 @@ async function installDrivers(only?: string, vendorId?: string) {
     for (const g of done) S.catSel.delete(g);
     const c = resultCounts(out.results);
     const ok = out.results.filter((x) => x.ok).length;
-    const pending = c.unsure || c.restart ? ` ${pendingText(c.unsure, c.restart)}` : "";
-    toast(t("驱动安装完成：成功 {ok} 个，失败 {failed} 个", { ok: c.ok, failed: c.failed }) + pending, c.failed ? "bad" : pending ? "" : "ok");
+    toast(countsThen(t("驱动安装完成：成功 {ok} 个，失败 {failed} 个", { ok: c.ok, failed: c.failed }), c.unsure, c.restart, 0, c.gone), c.failed ? "bad" : c.unsure || c.restart || c.gone ? "" : "ok");
     void scanDrivers(true);
     refreshJunk();
     // the hardware page shows each graphics card's driver version (it said 621.40 after the update
@@ -2094,8 +2101,8 @@ async function installWinUpdates(only?: string) {
     namedByScan(out.results, Object.fromEntries(list.map((u) => [u.id, u.title])));
     S.wuResults = out.results;
     S.wuNote = out.restore_point;
-    const ok = out.results.filter((x) => x.ok).length;
-    toast(t("Windows 更新：成功 {ok} 个，失败 {failed} 个", { ok, failed: out.results.length - ok }), ok === out.results.length ? "ok" : "bad");
+    const c = resultCounts(out.results);
+    toast(countsThen(t("Windows 更新：成功 {ok} 个，失败 {failed} 个", { ok: c.ok, failed: c.failed }), c.unsure, c.restart, 0, c.gone), c.failed ? "bad" : c.unsure || c.restart || c.gone ? "" : "ok");
     void scanDrivers(true);
     void scanWu(true);
     refreshJunk();
