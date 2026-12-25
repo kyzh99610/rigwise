@@ -1,6 +1,6 @@
 # ASUS Armoury Crate
 
-File: `armoury.rs`.
+Files: `armoury.rs`, `lighting.rs` (the lighting parts' registrations).
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
@@ -22,6 +22,22 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - The folder check covers every folder above the setup (`leftovers::admin_folder`), so nobody who may change `Package Cache` can swap it.
 - `Status.unread` names a list of ASUS's updater or a Windows log that is there but couldn't be read; “every component is current” is said only when the lists were there and could be read.
 
+## Lighting parts that lost their registration (`lighting.rs`, 2026-12-25)
+
+- LightingService (32-bit) loads one lighting part (HAL) per kind of hardware: most are DLLs in its own process, three are programs of their own (motherboard `Aac3572MbHal`, extension card, ASUS memory `Aac3572DramHal`), and Kingston's was a fourth.
+- Such a program can hand its devices over only while Windows has the interfaces of its type library (the `.tlb` beside it) under `Classes\Interface`, in the 32-bit half for the service and in the 64-bit half for 64-bit programs.
+- All of ASUS's parts declare the same interfaces (`IAacLedDevice`, `IAacLedDevice2`, `IAacLedDeviceOpt`, `IAacLedDeviceOpt2`, `IAsusAacLedDeviceHal`, `IAsusAacLedDeviceHal2`, `IAsusMotherboardHal`), and the last part registered owns them: they pointed at the motherboard's library on the 9800X3D and 13900KS, at ASUS's or Kingston's memory library on the 9700X and 7700X.
+- Uninstalling the Kingston and Patriot plug-ins with their own uninstallers took all seven out of both halves (9800X3D / X670E EXTREME, 2026-12-24, compared with the shadow copy from a minute before; the 13900KS lost the same seven on 12-25).
+- Most likely Kingston's `/unregserver` did it, the only one of them that is a program with a type library; not tried one by one.
+- LightingService keeps what it found when it started, so the lights stay until its next start; then it finds only the devices of its DLL parts. The 9700X went through the same on 12-18 and was right again when Armoury Crate put the parts back on 12-22.
+- What it shows in LightingService's log: before, "The enumerated device count of the hal ==> 5" for the motherboard part ({E7C8DA76-…}); after, "Rolling back 1 ..." and no number. No number is not the same as 0.
+- `lighting::unregistered` reads each program part's `.tlb` (`LoadTypeLibEx` with REGKIND_NONE, which registers nothing) and looks for every automation interface in it in both halves, with its proxy and a library whose file is there; about 0.1 s.
+- On the 9800X3D it names exactly the seven for the motherboard part and none of its seven others, and the same gap for the extension card and memory parts.
+- ASUS's setup with /repair doesn't help: its MSI runs the registration only `NOT Installed` (the motherboard's also when it is upgraded).
+- `lighting::repair` runs what that setup runs when it installs the part, its own programs with /regserver (64-bit and 32-bit; ASUS's signature, below Program Files, admin-only folder), the motherboard part first because its library has all the shared interfaces, then restarts LightingService and says what the motherboard part finds.
+- The scan took LightingService 41 s with the Kingston and Patriot parts and 8 s without them, so the repair waits up to 90 s for it.
+- Not tried yet on a PC with the fault: the /regserver repair itself. On the 13900KS writing the 14 keys back as they were in the shadow copy and restarting the service brought every device back (2026-12-25, by hand).
+- LightingService's lists of device names (GetAuraControllers, GetAllPossibleDeviceId) also name devices the PC doesn't have.
 ## Checked on the 13900KS (2026-12-21)
 
 - Checked on the 13900KS / ROG STRIX Z690-A D4 (2026-12-21, debug app, read-only: no part has the fault there): Armoury Crate 6.7.6.0, six services running, three component updates, 1.2 s;
