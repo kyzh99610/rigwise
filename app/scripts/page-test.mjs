@@ -793,6 +793,32 @@ const CASES = {
     if (last !== 100) out.push(`the bar for all ends at ${last} %`);
   },
 
+  /** registry entries ignored by mistake: the page says that some are ignored and brings them back, and
+   *  the button that ignores doesn't stand beside the one that fixes */
+  async ignored(out) {
+    const a = structuredClone(FINE);
+    a.scan_registry = ["one", "two"].map((id) => ({ ...structuredClone(FULL.scan_registry[0]), id, key: id, detail: id }));
+    await open(a);
+    await go("registry");
+    const page = () => js(`(() => ({ rows: [...document.querySelectorAll('#main input[data-sel="registry"]')].map((x) => x.dataset.id).sort().join(), back: document.querySelector('#main [data-act="clear-reg-ignore"]')?.closest("p").innerText ?? "",
+      side: [...document.querySelectorAll("#main .toolbar button")].map((x) => x.dataset.act).join() }))()`);
+    const click = (act, rows) => js(`(async () => { document.querySelector('#main [data-act="${act}"]').click(); await __until(() => [...document.querySelectorAll('#main input[data-sel="registry"]')].length === ${rows} && !document.querySelector("#main .toolbar .spin")); })()`);
+    let p = await page();
+    if (p.rows !== "one,two" || p.back) out.push(`at first: ${JSON.stringify(p)}`);
+    if (/ignore-registry,fix-registry|fix-registry,ignore-registry/.test(p.side)) out.push("the button that ignores stands beside the one that fixes");
+    await tick("registry", "two");
+    await change(`(a) => { a.get_settings.ignored_registry = ["one"]; a.__both = a.scan_registry; a.scan_registry = a.scan_registry.slice(1); }`);
+    await click("ignore-registry", 1);
+    p = await page();
+    if (p.rows !== "two" || !p.back.includes("已忽略 1 个注册表项目")) out.push(`after ignoring one: ${JSON.stringify(p)}`);
+    await change(`(a) => { a.scan_registry = a.__both; }`);
+    await click("clear-reg-ignore", 2);
+    p = await page();
+    if (p.rows !== "one,two" || p.back) out.push(`after bringing them back: ${JSON.stringify(p)}`);
+    const saved = await js(`__args.filter(([c]) => c === "save_settings").at(-1)?.[1].settings.ignored_registry`);
+    if (JSON.stringify(saved) !== "[]") out.push(`saved as ignored: ${JSON.stringify(saved)}`);
+  },
+
   /** an error nobody handled goes to the log, from an event handler as well as from a promise */
   async errors(out) {
     await open(FINE);

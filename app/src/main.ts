@@ -4623,10 +4623,14 @@ function pageRegistry() {
   // with nothing found there is nothing to tick, ignore or fix: only the rescan button
   const any = groups.length > 0;
   h += `<div class="toolbar">${any ? `<label><input type="checkbox" data-selall="registry" ${sel === groups.length && sel ? "checked" : ""}> ${esc(t("全选"))}</label>
-    <span class="muted">${esc(t("已选 {n} / {total}", { n: sel, total: groups.length }))}</span>` : ""}<span class="grow"></span>${checkedAt(S.regAt, S.regLoading)}
+    <span class="muted">${esc(t("已选 {n} / {total}", { n: sel, total: groups.length }))}</span>
+    <button class="btn" data-act="ignore-registry" ${!sel || busy ? "disabled" : ""} title="${esc(t("以后扫描不再显示这些项目"))}">${esc(t("忽略选中的"))}</button>` : ""}<span class="grow"></span>${checkedAt(S.regAt, S.regLoading)}
     <button class="btn" data-act="scan-registry" ${S.regLoading || busy ? "disabled" : ""}>${S.regLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button>
-    ${any ? `<button class="btn" data-act="ignore-registry" ${!sel || busy ? "disabled" : ""} title="${esc(t("以后扫描不再显示这些项目"))}">${esc(t("忽略选中的"))}</button>
-    <button class="btn primary" data-act="fix-registry" ${!sel || busy ? "disabled" : ""}>${esc(t("备份并修复选中的 ({n})", { n: sel }))}</button>` : ""}</div>`;
+    ${any ? `<button class="btn primary" data-act="fix-registry" ${!sel || busy ? "disabled" : ""}>${esc(t("备份并修复选中的 ({n})", { n: sel }))}</button>` : ""}</div>`;
+  // ignored by a slip of the mouse, the entries used to be gone from here without a trace: the way back
+  // was only in 设置 → 已忽略
+  const ignored = S.settings?.ignored_registry?.length ?? 0;
+  if (ignored) h += `<p class="muted">${esc(t("已忽略 {n} 个注册表项目", { n: ignored }))} <button class="btn sm" data-act="clear-reg-ignore" ${S.regLoading || busy ? "disabled" : ""}>${esc(t("全部恢复显示"))}</button></p>`;
   if (!S.reg.length) h += `<div class="panel empty">${esc(t("✔ 没有发现失效的注册表条目"))}</div>`;
   const cats = [...new Set(S.reg.map((i) => i.category))];
   for (const c of cats) {
@@ -5421,7 +5425,12 @@ document.addEventListener("click", async (ev) => {
       break;
     }
     case "clear-reg-ignore":
-      if (S.settings) { S.settings.ignored_registry = []; await saveSettings(); render(); }
+      if (S.settings) {
+        S.settings.ignored_registry = [];
+        await saveSettings();
+        render();
+        if (S.reg) void scanRegistry(); // they are back in the list without another click
+      }
       break;
     case "restore-backup": void restoreBackup(id); break;
     case "reboot": void rebootNow(); break;

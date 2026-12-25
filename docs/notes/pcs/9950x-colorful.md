@@ -88,7 +88,7 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 - The four 32-GB modules, two ranks each, ran at XMP 5600 every time, where AMD names 3600 for four such modules, but about 73 TB of memory tests at that speed found no error (“Memory” above), so wrong data is unlikely.
   Those tests keep the memory busy all the time and say nothing about idling, and the first three sure freezes came while the PC was idle or shortly after a load had ended.
 - 12-24, last file written at 10:24:22, started again at 11:24: idle with the screen off. Windows logged no sleep (no event 42), and this PC sleeps in S3, not in Modern Standby (`powercfg /a`).
-  Its Kernel-Power 41 still says ConnectedStandbyInProgress true and CsEntryScenarioInstanceId 13, with SleepInProgress 0, so there that field seems to mean only that the screen was off, and `hw::parse_kp41` left the freeze out (fixed 2026-12-25, not checked there yet).
+  Its Kernel-Power 41 still says ConnectedStandbyInProgress true and CsEntryScenarioInstanceId 13, with SleepInProgress 0, so there that field seems to mean only that the screen was off, and `hw::parse_kp41` left the freeze out (fixed 2026-12-25; `live_hw` there then counted all seven, one more than before).
   RigWise wasn't running: its last window had ended at 03:19:02.
 - 12-24, 23:24:57, while NVIDIA's driver was being installed (its own section above): RigWise 0.8.33 ran elevated with PawnIO and background monitoring; whether the PC froze or only the screen was black isn't known, because the power was cut.
 - 12-25, 02:00:34, some ten seconds after tests and a push, reset at 02:03: RigWise wasn't running, the last development window had ended normally at 01:56:16.
