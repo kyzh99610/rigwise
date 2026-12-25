@@ -106,6 +106,9 @@ Which writes are allowed is in the safety rules in CLAUDE.md. New hardware: comp
 - The 13900KS's TeamGroup sticks leave it at 0xFF (no row; HWiNFO shows no die either);
   HWiNFO showed A-Die for a Corsair CMSX64GX5M2A5200C44 (SK hynix DDR5 SO-DIMM, 2026-12-18), and on the Minisforum BD790i, whose two sticks are that model, RigWise reads the same byte (A-die, 0x41;
   HWiNFO 8.60's main window: "DRAM Stepping A-Die (4.1)").
+- SK hynix's 24 Gb DDR5 (24 and 48 GB modules) got no guess until 2026-12-25, when the owner asked why the 48 GB kits aren't called M-die: `chip_guess` knew only 16 Gb, and the sticks leave the stepping byte at 0xFF.
+  Now `hynix_24gb` says "很可能是 M-die" for a module with a JEDEC speed up to 6400 made before week 40 of 2025 (or without a date); a later or faster one may also be the 24 Gb A-die (H5CGD8AKBD, rated 7200), first seen in October 2025 (TrendForce, 2025-10-22), and gets both names.
+  Checked with the bytes of three kits, all JEDEC 5600: Team Group UD5-7200 on the 9950X / X870E APEX (2023 week 40) and G.Skill F5-8000J4048G24G on both ASRock 9800X3D (2024 weeks 48 and 46); nobody took a heat spreader off, so it stays a guess.
 - SPD: a read that met a busy bus or failed is tried again on the next call and never replaces a better one (`settled`, `keep_good`; `Note::ReadFailed`); `BusLock` opens a mutex that a service made with default rights by SYNCHRONIZE only; maker codes follow JEP106's own numbering.
 - No new bus writes.
 

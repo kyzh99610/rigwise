@@ -1245,7 +1245,7 @@ pub fn tips(h: &HwInfo, overclock: bool) -> Vec<Tip> {
             }
         }
         for x in h.ring0.spd.iter().filter(|x| !x.chip_guess.is_empty()).take(1) {
-            t.push(tip("e296cbcd", "info", &tr!("内存"), &tr!("内存颗粒：{chip}", chip = x.chip_guess), &tr!("从内存条 SPD 里读到的颗粒厂是 {maker}（{die}）；具体是哪种颗粒是根据颗粒厂、容量和 XMP 时序推测的，不是 100% 确定。", maker = x.dram_maker, die = x.die), &[]));
+            t.push(tip("e296cbcd", "info", &tr!("内存"), &tr!("内存颗粒：{chip}", chip = x.chip_guess), &tr!("从内存条 SPD 里读到的颗粒厂是 {maker}（{die}）；具体是哪种颗粒是根据颗粒厂、容量、速度等信息推测的，不是 100% 确定。", maker = x.dram_maker, die = x.die), &[]));
         }
     }
 

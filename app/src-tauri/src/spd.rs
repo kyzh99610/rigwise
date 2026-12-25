@@ -977,7 +977,12 @@ fn decode_ddr5(b: &[u8], s: &mut Spd) {
             }
         }
     }
-    s.chip_guess = chip_guess(true, dram, dens, width, &s.profiles, s.die_rev.chars().next());
+    let rev = s.die_rev.chars().next();
+    s.chip_guess = chip_guess(true, dram, dens, width, &s.profiles, rev);
+    if dram == JEP_HYNIX && dens == 24.0 {
+        let made = b.get(515..517).filter(|d| d[0] != 0 && d[0] != 0xFF).map(|d| (2000 + bcd(d[0]), bcd(d[1])));
+        s.chip_guess = hynix_24gb(s.jedec.as_ref().map(|p| p.speed), made, rev);
+    }
 }
 
 /// The DRAM stepping byte as the die revision letter. JEDEC only calls it the vendor's die revision
@@ -1017,6 +1022,26 @@ fn chip_guess(ddr5: bool, dram: u16, gb: f64, width: u32, profiles: &[Profile], 
         }
     }
     String::new()
+}
+
+/// SK hynix's 24 Gb DDR5 (24 and 48 GB modules). There was only M-die, in grades up to 6400, until a 24 Gb
+/// A-die in a 7200 grade was first seen in October 2025 (H5CGD8AKBD, TrendForce 2025-10-22). `base`: the
+/// module's own JEDEC speed, `made`: (year, week). Whether M-die was still made after that isn't known,
+/// so a later module, or one faster by itself, gets both names.
+fn hynix_24gb(base: Option<u32>, made: Option<(u32, u32)>, rev: Option<char>) -> String {
+    let m_die = match (rev, base) {
+        (Some(r), _) => r == 'M',
+        (None, Some(s)) => s <= 6400 && made.is_none_or(|m| m < (2025, 40)),
+        (None, None) => false,
+    };
+    if m_die {
+        tr!("很可能是海力士 24 Gb M-die（DDR5 主流超频颗粒）")
+    } else if rev.is_none() && base.is_some() {
+        tr!("海力士 24 Gb 颗粒，可能是 M-die，也可能是较新的 A-die")
+    } else {
+        // the SPD names another die (its row shows it), or no base speed was read
+        String::new()
+    }
 }
 
 // ------------------------------------------------------------------ public API (cached)
@@ -1492,6 +1517,43 @@ mod tests {
         // the sample kit (SK hynix 8 Gb ×8) gets no guess
         let s = decode(&Raw { addr: 0x50, kind: "DDR4".into(), ty: 0x0C, bytes: sample_ddr4(), note: Note::None });
         assert_eq!((s.die.as_str(), s.chip_guess.as_str()), ("8 Gb ×8", ""));
+    }
+
+    /// Three 48 GB kits whose sticks name no die (byte 554 = 0xFF), with the bytes they gave on 2026-12-25: Team
+    /// Group UD5-7200 (9950X / X870E APEX) and G.Skill F5-8000J4048G24G (both ASRock 9800X3D). All JEDEC 5600.
+    #[test]
+    fn hynix_24gb_m_die() {
+        let mut b = vec![0u8; 1024];
+        b[2] = 0x12;
+        (b[4], b[6], b[235]) = (0x05, 0x20, 0x22);
+        b[20..22].copy_from_slice(&357u16.to_le_bytes());
+        b[24..29].copy_from_slice(&[0xFF; 5]);
+        // tAA, tRCD, tRP, tRAS, tRC in ps, tRFC1 in ns
+        for (at, v) in [(30, 16000u16), (32, 16000), (34, 16000), (36, 32000), (38, 48000), (42, 410)] {
+            b[at..at + 2].copy_from_slice(&v.to_le_bytes());
+        }
+        (b[552], b[553], b[554]) = (0x80, 0xAD, 0xFF);
+        let read = |b: &[u8]| decode(&Raw { addr: 0x51, kind: "DDR5".into(), ty: 0x12, bytes: b.to_vec(), note: Note::None });
+        for (year, week) in [(0x23, 0x40), (0x24, 0x48), (0x24, 0x46)] {
+            (b[515], b[516]) = (year, week);
+            let s = read(&b);
+            assert_eq!((s.die.as_str(), s.size_mb, s.die_rev.as_str(), s.jedec.as_ref().map(|p| p.speed)), ("24 Gb ×8", 24576, "", Some(5600)));
+            assert!(s.chip_guess.contains("24 Gb M-die"), "{}", s.chip_guess);
+        }
+        // no date in it (makers may leave it out)
+        (b[515], b[516]) = (0, 0);
+        assert!(read(&b).chip_guess.contains("24 Gb M-die"));
+        // another maker's 24 Gb chips
+        (b[552], b[553]) = (0x80, 0x2C);
+        assert_eq!(read(&b).chip_guess, "");
+
+        let sure = |s: String| s.contains("M-die") && !s.contains("A-die");
+        let both = |s: String| s.contains("M-die") && s.contains("A-die");
+        assert!(sure(hynix_24gb(Some(6400), None, None)) && sure(hynix_24gb(Some(5600), Some((2025, 39)), None)));
+        assert!(both(hynix_24gb(Some(7200), None, None)) && both(hynix_24gb(Some(5600), Some((2025, 40)), None)) && both(hynix_24gb(Some(5600), Some((2026, 3)), None)));
+        // the SPD's own letter goes first, and nothing is said without a base speed
+        assert!(sure(hynix_24gb(Some(5600), Some((2026, 3)), Some('M'))));
+        assert!(hynix_24gb(Some(5600), None, Some('A')).is_empty() && hynix_24gb(Some(5600), None, Some('B')).is_empty() && hynix_24gb(None, None, None).is_empty());
     }
 
     #[test]
