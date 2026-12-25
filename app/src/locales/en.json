@@ -719,7 +719,7 @@
   "厂商提交、微软签名，比现在装的版本新。现在的驱动能正常用，可装可不装。": "Submitted by the manufacturer and signed by Microsoft, newer than the installed version. The current driver works fine, so this is optional.",
   "如果旧版是你特意退回去的（比如新版有问题），就不要换。": "If you rolled back to the old version on purpose (for example because the new one had problems), don't switch.",
   "直接安装": "Install",
-  "{provider} 在 {date} 发布了更新的 {version}，但目前只提供给其他品牌的同款芯片，这台电脑的厂商还没跟进，暂时没有能装的新版。": "{provider} released a newer {version} on {date}, but so far only for the same chip in other makers' hardware. This PC's maker hasn't followed yet, so there is no newer version to install for now.",
+  "{name}：{provider} 在 {date} 发布了更新的驱动 {version}，但目前只提供给其他品牌的同款芯片，这台电脑的厂商还没跟进，暂时没有能装的新版。": "{name}: {provider} released a newer driver, {version}, on {date}, but so far only for the same chip in other makers' hardware. This PC's maker hasn't followed yet, so there is no newer version to install for now.",
   "现在：{driver}": "Now: {driver}",
   "Windows 通用驱动": "Windows generic driver",
   "微软官方驱动目录": "Microsoft Update Catalog",
