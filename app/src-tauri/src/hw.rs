@@ -1439,8 +1439,9 @@ fn gpus() -> Vec<GpuInfo> {
 }
 
 /// PCIe link of a graphics adapter. None for integrated graphics (an internal connection, not a
-/// slot). Behind a switch on the card Windows knows only the GPU-to-switch link (always full speed):
-/// AMD's driver gives the slot link, the card's capability stays Windows'; other makers' cards get none.
+/// slot). Behind a switch on the card Windows knows only the GPU-to-switch link (always full speed on
+/// AMD's cards, Gen1 x1 on Intel's): AMD's driver gives the slot link, the card's capability stays
+/// Windows'; Intel's gives both; other makers' cards get none.
 fn gpu_link(pnp: &str, name: &str, vendor: &str, lanes: Option<u32>) -> Option<crate::pcie::Link> {
     if crate::display::integrated(name, vendor) == Some(true) {
         return None;
@@ -1448,6 +1449,11 @@ fn gpu_link(pnp: &str, name: &str, vendor: &str, lanes: Option<u32>) -> Option<c
     let l = crate::pcie::of_device(pnp)?;
     if !crate::pcie::behind_own_switch(pnp) {
         return Some(l.cap_width(lanes));
+    }
+    if vendor == "Intel" {
+        let b = crate::igcl::bus(crate::pcie::bus_number(pnp)?)?;
+        let ((generation, width), (max_generation, max_width)) = (b.now?, b.max?);
+        return crate::pcie::Link::new(generation, width, max_generation, max_width);
     }
     let (generation, width) = if vendor == "AMD" { crate::adlx::bus_link(pnp)? } else { return None };
     crate::pcie::Link::new(generation, width, l.max_generation, l.max_width).map(|l| l.cap_width(lanes))

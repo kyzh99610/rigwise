@@ -2042,6 +2042,8 @@ pub fn install(ready: Ready, s: &Settings, rep: &Reporter) -> ItemResult {
         rep.send(&r.id, "error", &msg);
         r.message = msg;
     };
+    // an Intel graphics package replaces ControlLib.dll, which the live monitor has open
+    let _swap = d.hwid.starts_with(r"pci\ven_8086").then(crate::igcl::close_for_driver_swap);
     // a driver already in the driver store is installed from there: nothing to download or check
     let (dir, inf_arg) = if let Some((dir, files)) = got {
         (Some(dir), format!("{}\\*.inf", files.display()))

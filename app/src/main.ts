@@ -5841,10 +5841,11 @@ type NvLive = {
   index: number; name: string; temp: number | null; fan: number | null; power: number | null; power_limit: number | null; clock_gpu: number | null;
   clock_mem: number | null; util_gpu: number | null; util_mem: number | null; mem_used: number | null; mem_total: number | null; pcie_now: string; limits: string[];
 };
-type AmdLive = {
-  index: number; name: string; integrated: boolean; util: number | null; temp: number | null; hotspot: number | null; clock_gpu: number | null;
+/** A card or APU read through its maker's library (adlx.rs, igcl.rs); `key` starts its readings' keys. */
+type CardLive = {
+  key: string; vendor: string; name: string; integrated: boolean; util: number | null; temp: number | null; hotspot: number | null; clock_gpu: number | null;
   clock_mem: number | null; power: number | null; board_power: number | null; fan_rpm: number | null; voltage: number | null; voltage_idle: boolean; mem_used: number | null; mem_total: number | null;
-  mem_temp: number | null; mem_shared: number | null;
+  mem_temp: number | null; vr_temp: number | null; power_limit: number | null; mem_shared: number | null;
 };
 type GpuEngines = { name: string; usage: number; engines: [string, number][]; dedicated_used: number; npu: boolean };
 type SysCounts = { processes: number | null; threads: number | null; handles: number | null; context_switches: number | null; system_calls: number | null; uptime: string };
@@ -5853,7 +5854,7 @@ type Proc = {
   io_read: number; io_write: number; threads: number; handles: number; session: number;
 };
 type Snapshot = {
-  seconds: number; readings: Reading[]; lps: LpRow[]; mem: MemBreak; disks: DiskIo[]; nets: NetIo[]; gpus: NvLive[]; amd: AmdLive[]; engines: GpuEngines[];
+  seconds: number; readings: Reading[]; lps: LpRow[]; mem: MemBreak; disks: DiskIo[]; nets: NetIo[]; gpus: NvLive[]; cards: CardLive[]; engines: GpuEngines[];
   sys: SysCounts; procs: Proc[] | null; logging: string; log_error?: string; probing: boolean; ring0: string; ring0_state: string; fans_note: string; nvml_reopen?: boolean; no_counters?: boolean; smu_note: string;
   bus_busy?: number; bus_missing?: string[]; bus_holders?: string[]; bus_known?: boolean;
   background: boolean;
@@ -6598,8 +6599,8 @@ function monDash(s: Snapshot) {
   tiles.push(ct ? tile(ct.key, t("CPU 温度"), `${fx(ct.value, 0)} °C`, 100, (ct.value ?? 0) >= 90) : tile(undefined, t("CPU 温度"), `<span class="muted small">${esc(why)}</span>`, 100));
   const cp = rd("cpu_pwr");
   // without the ring-0 driver an AMD APU still reports its whole-chip power through the graphics driver
-  const apu = cp ? undefined : s.amd.find((a) => a.integrated && a.power != null);
-  const ap = apu && rd(`amd${apu.index}_pwr`);
+  const apu = cp ? undefined : s.cards.find((a) => a.integrated && a.power != null);
+  const ap = apu && rd(`${apu.key}_pwr`);
   if (cp) tiles.push(tile("cpu_pwr", t("CPU 功耗"), `${fx(cp.value, 0)} W`, 50));
   else if (ap) tiles.push(tile(ap.key, t("处理器功耗"), `${fx(ap.value, 0)} W`, 100));
   const mu = rd("mem_used");
@@ -6607,13 +6608,13 @@ function monDash(s: Snapshot) {
     const total = s.mem.total / 1073741824;
     tiles.push(tile("mem_used", t("内存"), `${fx(mu.value, 1)} <span class="muted small">/ ${fx(total, 0)} GB</span>`, total, total > 0 && (mu.value ?? 0) / total > 0.9));
   }
-  // NVIDIA and AMD discrete cards; an AMD APU's graphics only when there is no other card or when a display
+  // NVIDIA, AMD and Intel discrete cards; an AMD APU's graphics only when there is no other card or when a display
   // hangs on it: the 8700G test PC's only monitor is on the 780M, which does the desktop's work while the
   // RX 9070 XT idles at 0 %, and the tiles showed only the idle card
   const drives = (name: string) => H.hw?.displays?.some((d) => !d.indirect && sameGpu(d.gpu, name)) ?? false;
-  const amdShown = s.amd.some((a) => !a.integrated) || s.gpus.length ? [...s.amd.filter((a) => !a.integrated), ...s.amd.filter((a) => a.integrated && drives(a.name))] : s.amd;
+  const others = s.cards.some((a) => !a.integrated) || s.gpus.length ? [...s.cards.filter((a) => !a.integrated), ...s.cards.filter((a) => a.integrated && drives(a.name))] : s.cards;
   // up to four cards (a multi-GPU workstation); identical cards arrive numbered " #1", " #2" … by slot
-  const cards = [...s.gpus.map((g) => ({ key: `gpu${g.index}`, name: g.name })), ...amdShown.map((a) => ({ key: `amd${a.index}`, name: a.name }))].slice(0, 4);
+  const cards = [...s.gpus.map((g) => ({ key: `gpu${g.index}`, name: g.name })), ...others.map((a) => ({ key: a.key, name: a.name }))].slice(0, 4);
   for (const c of cards) {
     const gu = rd(`${c.key}_util`), gt = rd(`${c.key}_temp`);
     const short = cards.length > 1 ? gpuShort(c.name) : t("显卡");
@@ -6828,7 +6829,7 @@ function monGpu(s: Snapshot) {
       ${metric(t("频率受限原因"), esc(lim), `<div class="meta">${esc(g.pcie_now)}</div>`)}
     </div></div>`;
   }
-  for (const a of s.amd) {
+  for (const a of s.cards) {
     const c = a.clock_gpu;
     h += `<div class="panel" style="margin-bottom:12px"><div class="big">${esc(a.name)}</div><div class="metrics">
       ${metric(t("占用"), a.util != null ? `${fx(a.util, 0)}%` : "—", a.util != null ? pctBar(a.util) : "")}
@@ -6838,10 +6839,11 @@ function monGpu(s: Snapshot) {
       ${metric(a.integrated ? t("专用显存") : t("显存占用"), a.mem_used != null && a.mem_total ? `${fmtSize(a.mem_used)} / ${fmtSize(a.mem_total)}` : "—", a.mem_used != null && a.mem_total ? pctBar((a.mem_used / a.mem_total) * 100) : "")}
       ${a.integrated && a.mem_shared != null ? metric(t("共享 GPU 内存"), fmtSize(a.mem_shared), `<div class="meta">${esc(t("从系统内存借用"))}</div>`) : ""}
       ${a.mem_temp != null ? metric(t("显存温度"), `${fx(a.mem_temp, 0)}°C`) : ""}
+      ${a.vr_temp != null ? metric(t("供电模块温度"), `${fx(a.vr_temp, 0)}°C`) : ""}
       ${a.board_power != null ? metric(t("整卡功耗"), `${fx(a.board_power, 0)} W`) : ""}
-      ${a.power != null ? metric(a.integrated ? t("APU 功耗") : t("芯片功耗"), `${fx(a.power, 0)} W`, a.integrated ? `<div class="meta">${esc(t("CPU 和核显一起算"))}</div>` : "") : ""}
+      ${a.power != null ? metric(a.integrated ? t("APU 功耗") : t("芯片功耗"), `${fx(a.power, 0)} W`, a.integrated ? `<div class="meta">${esc(t("CPU 和核显一起算"))}</div>` : a.power_limit ? `<div class="meta">${esc(t("功耗墙 {n} W", { n: fx(a.power_limit) }))}</div>` : "") : ""}
       ${a.fan_rpm != null ? metric(t("风扇"), `${fx(a.fan_rpm)} rpm`, a.fan_rpm === 0 ? `<div class="meta">${esc(t("低温停转"))}</div>` : "") : ""}
-      ${a.voltage != null || a.voltage_idle ? metric(t("核心电压"), a.voltage != null ? `${fx(a.voltage / 1000, 3)} V` : "—", `<div class="meta">${esc(t("空闲时驱动给的数不准，不显示"))}</div>`) : ""}
+      ${a.voltage != null || a.voltage_idle ? metric(t("核心电压"), a.voltage != null ? `${fx(a.voltage / 1000, 3)} V` : "—", a.vendor === "AMD" ? `<div class="meta">${esc(t("空闲时驱动给的数不准，不显示"))}</div>` : "") : ""}
     </div></div>`;
   }
   for (const e of s.engines) {
@@ -6851,7 +6853,7 @@ function monGpu(s: Snapshot) {
         <p class="muted small" style="margin:8px 0 0">${esc(t("NPU 是专门跑 AI 的处理器（比如 Windows 工作室效果、本地 AI 模型）。平时 0% 是正常的，只有用到它的程序运行时才会动。"))}</p></div>`;
       continue;
     }
-    if (s.gpus.some((g) => g.name === e.name) || s.amd.some((a) => sameGpu(a.name, e.name))) {
+    if (s.gpus.some((g) => g.name === e.name) || s.cards.some((a) => sameGpu(a.name, e.name))) {
       h += `<div class="panel" style="margin-bottom:12px"><b>${esc(e.name)}</b> · ${esc(t("各部分占用"))}<div class="engines">${e.engines.map(([n, v]) => `<div><span>${esc(n)}</span>${pctBar(v)}<b>${fx(v, 0)}%</b></div>`).join("")}</div></div>`;
     } else {
       h += `<div class="panel" style="margin-bottom:12px"><div class="big">${esc(e.name)}</div><div class="metrics">
@@ -6859,13 +6861,14 @@ function monGpu(s: Snapshot) {
         <div class="engines">${e.engines.map(([n, v]) => `<div><span>${esc(n)}</span>${pctBar(v)}<b>${fx(v, 0)}%</b></div>`).join("")}</div></div>`;
     }
   }
-  // s.gpus are NVIDIA cards (NVML), s.amd AMD ones (ADLX); other cards only show up in s.engines
-  const unread = s.engines.filter((e) => !e.npu && !s.gpus.some((g) => g.name === e.name) && !s.amd.some((a) => sameGpu(a.name, e.name)));
+  // s.gpus are NVIDIA cards (NVML), s.cards AMD (ADLX) and Intel (igcl.rs) ones; the rest only show up in s.engines
+  const unread = s.engines.filter((e) => !e.npu && !s.gpus.some((g) => g.name === e.name) && !s.cards.some((a) => sameGpu(a.name, e.name)));
   const isNv = (n: string) => /nvidia/i.test(n);
   // after a driver swap NVML stays off until RigWise is reopened: say so where the readings are missing
   if (s.nvml_reopen && (unread.some((e) => isNv(e.name)) || !s.gpus.length))
     h = `<div class="note warn">${esc(t("NVIDIA 显卡的温度、频率和功耗暂时读不到：显卡驱动换过了，要完全退出机灵（托盘图标右键 → 退出）再打开才能读到新驱动的数据。下面只有 Windows 提供的占用和显存。"))}</div>` + h;
-  if (s.amd.length)
+  if (s.cards.some((a) => a.vendor === "Intel")) h += `<p class="muted small">${esc(t("Intel 显卡的数据来自显卡驱动。它给的功耗是显卡芯片的，不含显存和供电损耗，所以比整张卡的低。"))}</p>`;
+  if (s.cards.some((a) => a.vendor === "AMD"))
     h += `<p class="muted small">${esc(t("AMD 显卡的数据来自显卡驱动。热点温度是芯片上最热的一点，比核心温度高 10–20 °C 属于正常；核心频率显示 0 是没负载时自动关闭，一有负载就会起来。"))}</p>`;
   if (s.gpus.length) h += `<p class="muted small">${esc(t("“频率受限原因”告诉你显卡此刻为什么没跑到最高频率：空闲 = 没负载；功耗墙 = 达到功耗上限；温度墙 = 太热。打游戏时经常是功耗墙属于正常。"))}</p>`;
   if (unread.some((e) => !isNv(e.name)))
