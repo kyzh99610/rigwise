@@ -92,6 +92,7 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   The files are checked in the PowerShell run `fill_signers` makes anyway, and only on a PC without a Razer device; an unsigned file or one that couldn't be read gets no hint.
 - Razer without a Razer device (USB vendor 1532): everything under `\Razer\` but Cortex, and the Haptic Service in `\Interhaptics\HapticService\` (company "Wyvrn, a Razer company.", its only device provider is Razer's), count as "unused".
   The four services in `\Razer Chroma SDK\` don't (level "optional" in `SIGNED`): Razer names partners whose lights can follow Chroma (Philips Hue, Nanoleaf, Govee … on razer.com/chroma, Lian Li, MSI … on wyvrn.com/chromargb, read 2026-12-25), and RigWise can't see a lamp in the network, so they get "optional" with a text that says for whom they may still matter, and 全部关掉 leaves them alone.
+  With a Razer mouse connected no Razer item gets a hint (13900KS, 2026-12-25).
   Not known: whether other makers' lights follow Chroma when no Razer device is there; those two pages don't say.
 - Turning a startup service off writes its old start type to `startup-changes.json` before the change and changes nothing when that fails.
 - Windows' service manager learns of a restored service only at the next start (error 1060 until then), which the texts say; a restore that fails gives Windows' own words.
