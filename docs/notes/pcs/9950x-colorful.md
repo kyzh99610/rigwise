@@ -42,6 +42,11 @@ Since the evening of 2026-12-24 its BIOS limits it to 65 W ECO mode and 85 °C: 
 - After the restart the card ran 621.47 without an error, but about 650 files (NVIDIA App, PhysX, FrameView, nvspcap64.dll, the packages' .cat files) held only zeros, and programs that load one of them said "Bad Image" (0xc000012f).
 - The overview found the shutdown and the files by itself and said to install the driver again (“Files an unexpected shutdown left empty” in ../app.md); the crash guard had switched ring-0 readings off until somebody turns them on again.
 - That installation also brought the NVIDIA App, which wasn't there before, with two scheduled tasks.
+- Installing 621.47 again from NVIDIA's own package and one normal restart ended the "Bad Image" messages, and the overview's list went from 400 files to 13, none of them a program's (2026-12-25): 11 temporary files (most of them Prefetch) and 2 others.
+  Three more empty files weren't in it, because 0.8.33 had stopped at 400 and never looked again: a driver's signature catalog in Windows' CatRoot (oem31.cat, NVIDIA's virtual audio device) and two `update.dat` of NVIDIA's profile updater.
+  The catalog is presumably still empty because the same driver package was already in the driver store; the driver loads all the same.
+  Its last-write time is October 30, so only the change journal can lead to it: it is the file to look for when that PC gets the version that looks again.
+- Installed there with 0.8.33 on 2026-12-25, each confirmed by the page and by Windows: Realtek 5GbE 10.79.50.1003, ASUS mouse 1.0.72.0 and Microsoft AudioProcessingObject 1.0.4.55794.
 
 ## Opening the chip sensors (2026-12-24, code after 0.8.33, elevated)
 

@@ -15,9 +15,10 @@
 //! minutes before it are opened by file ID and read. File times can't tell: installers set them
 //! (RigWise's own NSIS installer gives its files the build time) and the PC may sit frozen for hours
 //! before it restarts. A system drive's journal is 32 MB by default, about 12 hours of that busy
-//! workstation, so the check runs at the first start after a crash and its result is kept. Checking
-//! changes nothing; deleting the files programs make again (temporary files, caches, logs) takes a
-//! click, and only files still exactly as found are deleted.
+//! workstation, so the check runs at the first start after a crash and its result is kept; one that
+//! stopped at a full list goes on later, while the journal still holds the crash. Checking changes
+//! nothing; deleting the files programs make again (temporary files, caches, logs) takes a click, and
+//! only files still exactly as found are deleted.
 
 use crate::util;
 use serde::{Deserialize, Serialize};
@@ -26,10 +27,12 @@ use std::sync::Mutex;
 
 /// how long before the crash a file's data may have changed and still been lost
 const WINDOW_MS: i64 = 10 * 60 * 1000;
-/// at most this many files per crash; the window says so when there were more. It was 400 until a
-/// graphics driver install was cut off on the 9950X / COLORFUL bench (2026-12-24): about 650 files of
-/// NVIDIA's were empty, the window said 400, and another program's would have gone unnamed
+/// at most this many files per crash; the window says so when there were more (`Extent`)
 const MAX_FILES: usize = 2000;
+/// the limit up to 0.8.33, which kept nothing about having reached it. A graphics driver install that
+/// was cut off on the 9950X / COLORFUL bench (2026-12-24) left about 650 empty files: the window said
+/// 400, and the others were never named, not even after those 400 had been repaired
+const OLD_MAX: usize = 400;
 /// at most this many of them in the log
 const MAX_LOGGED: usize = 400;
 const STATE_FILE: &str = "crash-files.json";
@@ -53,6 +56,20 @@ pub struct Damaged {
     pub program: String,
 }
 
+/// How much of a crash's files its list holds.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub enum Extent {
+    /// kept by 0.8.33 or older, which stopped at `OLD_MAX` without noting it
+    #[default]
+    Unknown,
+    /// every file was looked at
+    Whole,
+    /// the check stopped at `MAX_FILES`; it goes on once the list has room again
+    Full,
+    /// a journal no longer holds all of the ten minutes before the crash: files may be missing for good
+    Cut,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Crash {
     /// start of the boot that followed the crash, ms since 1970 (UTC): it names the crash
@@ -62,11 +79,52 @@ pub struct Crash {
     pub crash_ms: i64,
     pub dismissed: bool,
     pub files: Vec<Damaged>,
-    /// the check stopped at `MAX_FILES`, so there may be more
     #[serde(default)]
-    pub more: bool,
+    pub extent: Extent,
     /// files whose data changed then that couldn't be opened or read
     pub unreadable: u32,
+}
+
+impl Crash {
+    /// Files of this crash may be missing in its list, and there is room for them.
+    fn unfinished(&self) -> bool {
+        let open = match self.extent {
+            Extent::Unknown => true,
+            Extent::Full => self.files.len() < MAX_FILES,
+            Extent::Whole | Extent::Cut => false,
+        };
+        open && !self.dismissed && self.crash_ms > 0
+    }
+
+    /// Takes in what another look at the same crash found.
+    fn add(&mut self, new: Crash) {
+        let had = self.files.len();
+        for f in new.files {
+            if !self.files.iter().any(|o| o.path == f.path) {
+                self.files.push(f);
+            }
+        }
+        sort(&mut self.files);
+        if new.extent != Extent::Cut {
+            (self.extent, self.unreadable) = (new.extent, new.unreadable);
+            return;
+        }
+        // An old version's list that isn't full counts as whole when nothing else turns up in what is
+        // left of the journal: whether it was full at first can't be told any more, and hardly any was.
+        let short = self.extent == Extent::Full || had >= OLD_MAX || self.files.len() > had;
+        self.extent = if short { Extent::Cut } else { Extent::Whole };
+    }
+}
+
+/// What to act on first, then by program and path.
+fn sort(files: &mut [Damaged]) {
+    let order = |k: &str| match k {
+        "program" => 0,
+        "other" => 1,
+        "offline" => 2,
+        _ => 3,
+    };
+    files.sort_by(|a, b| order(&a.kind).cmp(&order(&b.kind)).then_with(|| a.program.cmp(&b.program)).then_with(|| a.path.cmp(&b.path)));
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -90,7 +148,7 @@ pub struct Report {
 pub struct Shown {
     pub boot_ms: i64,
     pub files: Vec<ShownFile>,
-    pub more: bool,
+    pub extent: Extent,
     pub unreadable: u32,
 }
 
@@ -115,7 +173,7 @@ impl From<&Crash> for Shown {
                     ShownFile { path: f.path.clone(), size: f.size, kind, program: f.program.clone() }
                 })
                 .collect(),
-            more: c.more,
+            extent: c.extent,
             unreadable: c.unreadable,
         }
     }
@@ -143,8 +201,8 @@ fn local(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default()
 }
 
-/// Checks every unexpected restart of the last 30 days that hasn't been checked yet, then reports
-/// the newest one with damaged files left (files fixed or deleted since drop out).
+/// Checks every unexpected restart of the last 30 days that hasn't been checked yet, or not to the
+/// end, then reports the newest one with damaged files left (files fixed or deleted since drop out).
 pub fn check() -> Report {
     let _g = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     let mut rep = Report::default();
@@ -166,25 +224,34 @@ pub fn check() -> Report {
     let mut st: State = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let before = serde_json::to_vec(&st).unwrap_or_default();
     st.crashes.retain(|c| boots.contains(&c.boot_ms));
-    let new: Vec<i64> = boots.iter().copied().filter(|b| !st.crashes.iter().any(|c| c.boot_ms == *b)).collect();
-    if !new.is_empty() {
+    for c in &mut st.crashes {
+        c.files.retain(|f| still_damaged(f) != Some(false));
+    }
+    let todo: Vec<(i64, i64)> = boots
+        .iter()
+        .filter_map(|b| match st.crashes.iter().find(|c| c.boot_ms == *b) {
+            None => Some((*b, 0)),
+            Some(c) => c.unfinished().then_some((*b, c.crash_ms)),
+        })
+        .collect();
+    if !todo.is_empty() {
         let t = std::time::Instant::now();
-        for c in scan(&new) {
+        for c in scan(&todo) {
             if c.crash_ms == 0 {
                 util::log(&tr!("意外关机检查：{boot} 那次开机之前的变更日志已经被新记录覆盖，查不了", boot = local(c.boot_ms)));
             } else {
-                let n = format!("{}{}", if c.more { "≥ " } else { "" }, c.files.len());
+                let n = format!("{}{}", if c.extent == Extent::Whole { "" } else { "≥ " }, c.files.len());
                 let (time, u, s) = (local(c.crash_ms), c.unreadable, format!("{:.1}", t.elapsed().as_secs_f64()));
                 util::log(&tr!("意外关机检查：{time} 关机，之前 10 分钟写过的文件里有 {n} 个只剩零字节，{u} 个打不开（用时 {s} 秒）", time, n, u, s));
                 for f in c.files.iter().take(MAX_LOGGED) {
                     util::log(&format!("  {} ({} B, {})", f.path, f.size, f.kind));
                 }
             }
-            st.crashes.push(c);
+            match st.crashes.iter_mut().find(|o| o.boot_ms == c.boot_ms) {
+                Some(kept) => kept.add(c),
+                None => st.crashes.push(c),
+            }
         }
-    }
-    for c in &mut st.crashes {
-        c.files.retain(|f| still_damaged(f) != Some(false));
     }
     st.crashes.sort_by_key(|c| c.boot_ms);
     let after = serde_json::to_vec(&st).unwrap_or_default();
@@ -393,11 +460,19 @@ fn volumes() -> Vec<Volume> {
     out
 }
 
-/// One volume's journal: for each boot the last change recorded before it, and the changes to file
-/// data (time, file) up to the newest boot.
+/// One volume's journal: for each boot the last change recorded before it, the changes to file data
+/// (time, file) up to the newest boot, and when it begins if Windows has overwritten older changes.
 struct Journal {
     last_before: Vec<Option<i64>>,
     data: Vec<(i64, u64)>,
+    from: Option<i64>,
+}
+
+impl Journal {
+    /// Some of the ten minutes before a crash are missing in it.
+    fn lacks(&self, crash: i64) -> bool {
+        self.from.is_some_and(|t| t > crash - WINDOW_MS)
+    }
 }
 
 fn read_journal(v: &Volume, boots: &[i64]) -> Result<Journal, String> {
@@ -410,7 +485,8 @@ fn read_journal(v: &Volume, boots: &[i64]) -> Result<Journal, String> {
     unsafe { DeviceIoControl(v.h, FSCTL_QUERY_USN_JOURNAL, None, 0, Some(&mut jd as *mut _ as *mut c_void), size_of::<USN_JOURNAL_DATA_V2>() as u32, Some(&mut got), None) }
         .map_err(|e| e.message())?;
     let newest = boots.iter().copied().max().unwrap_or(0);
-    let mut j = Journal { last_before: vec![None; boots.len()], data: Vec::new() };
+    let overwritten = jd.FirstUsn > jd.LowestValidUsn;
+    let mut j = Journal { last_before: vec![None; boots.len()], data: Vec::new(), from: None };
     let mut rd = READ_USN_JOURNAL_DATA_V1 { StartUsn: jd.FirstUsn, ReasonMask: u32::MAX, UsnJournalID: jd.UsnJournalID, MinMajorVersion: 2, MaxMajorVersion: 2, ..Default::default() };
     let mut buf = vec![0u64; 1 << 17]; // 1 MB, 8-byte aligned like the records
     loop {
@@ -434,6 +510,9 @@ fn read_journal(v: &Volume, boots: &[i64]) -> Result<Journal, String> {
         let next = i64::from_le_bytes(b[..8].try_into().unwrap());
         let mut past = false;
         usn_records(&b[8..], |t, id, reason, attrs| {
+            if overwritten && j.from.is_none() {
+                j.from = Some(t);
+            }
             if t > newest {
                 past = true;
                 return false;
@@ -576,12 +655,26 @@ fn app_dirs() -> Vec<(String, String)> {
     v
 }
 
-/// Checks the crashes before these boots.
-fn scan(boots: &[i64]) -> Vec<Crash> {
+/// When the crash before a boot happened: the last change any journal recorded before that boot (one
+/// entry per journal), or `known` from an earlier check (0 = there was none) while some journal still
+/// reaches into the ten minutes before it. The system drive's is overwritten first, and what a data
+/// drive recorded last may be hours older, so another look mustn't take the time from there.
+fn crash_time(last: &[Option<i64>], known: i64) -> Option<i64> {
+    let mut times = last.iter().flatten().copied();
+    if known == 0 {
+        return times.max();
+    }
+    times.any(|t| (known - WINDOW_MS..=known).contains(&t)).then_some(known)
+}
+
+/// Checks the crashes before these boots: each with the crash's time by an earlier check, or 0.
+/// `crash_ms` 0 in the answer: no journal holds that crash (any more).
+fn scan(todo: &[(i64, i64)]) -> Vec<Crash> {
+    let boots: Vec<i64> = todo.iter().map(|t| t.0).collect();
     let vols = volumes();
     let journals: Vec<(&Volume, Journal)> = vols
         .iter()
-        .filter_map(|v| match read_journal(v, boots) {
+        .filter_map(|v| match read_journal(v, &boots) {
             Ok(j) => Some((v, j)),
             Err(e) => {
                 util::log(&tr!("读不了 {drive}: 的变更日志：{e}", drive = v.letter, e));
@@ -591,13 +684,16 @@ fn scan(boots: &[i64]) -> Vec<Crash> {
         .collect();
     let mut apps: Option<Vec<(String, String)>> = None;
     let roots = program_roots();
-    boots
-        .iter()
+    todo.iter()
         .enumerate()
-        .map(|(k, &boot)| {
-            let mut c = Crash { boot_ms: boot, ..Default::default() };
-            let Some(crash) = journals.iter().filter_map(|(_, j)| j.last_before[k]).max() else { return c };
+        .map(|(k, &(boot, known))| {
+            let mut c = Crash { boot_ms: boot, extent: Extent::Cut, ..Default::default() };
+            let last: Vec<Option<i64>> = journals.iter().map(|(_, j)| j.last_before[k]).collect();
+            let Some(crash) = crash_time(&last, known) else { return c };
             c.crash_ms = crash;
+            if !journals.iter().any(|(_, j)| j.lacks(crash)) {
+                c.extent = Extent::Whole;
+            }
             'vols: for (v, j) in &journals {
                 let mut ids: Vec<u64> = j.data.iter().filter(|(t, _)| (crash - WINDOW_MS..=crash).contains(t)).map(|(_, id)| *id).collect();
                 ids.sort_unstable();
@@ -611,7 +707,7 @@ fn scan(boots: &[i64]) -> Vec<Crash> {
                             d.program = program;
                             c.files.push(d);
                             if c.files.len() >= MAX_FILES {
-                                c.more = true;
+                                c.extent = Extent::Full;
                                 break 'vols;
                             }
                         }
@@ -620,13 +716,7 @@ fn scan(boots: &[i64]) -> Vec<Crash> {
                     }
                 }
             }
-            let order = |k: &str| match k {
-                "program" => 0,
-                "other" => 1,
-                "offline" => 2,
-                _ => 3,
-            };
-            c.files.sort_by(|a, b| order(&a.kind).cmp(&order(&b.kind)).then_with(|| a.program.cmp(&b.program)).then_with(|| a.path.cmp(&b.path)));
+            sort(&mut c.files);
             c
         })
         .collect()
@@ -718,14 +808,63 @@ mod tests {
         assert!(!zero_by_design(r"C:\x\EBWebView\BrowserMetrics\BrowserMetrics-6B241247-2BE4.pma"));
     }
 
-    /// A result kept by a version that didn't know `more` still loads, and the mark reaches the window.
+    fn zero(path: &str, kind: &str) -> Damaged {
+        Damaged { path: path.into(), size: 3, written: 4, kind: kind.into(), program: String::new() }
+    }
+
+    /// 0.8.33 stopped at 400 files without noting it and never looked again: after the driver was
+    /// installed once more the bench's list was down to 13, and three empty files had never been in it.
+    /// Such a list is looked through once more, and one that was full whenever it has room.
     #[test]
-    fn results_kept_before_the_mark() {
-        let kept = r#"{"crashes":[{"boot_ms":1,"crash_ms":2,"dismissed":false,"files":[{"path":"C:\\x\\a.dll","size":3,"written":4,"kind":"program","program":"x"}],"unreadable":0}]}"#;
-        let mut c = serde_json::from_str::<State>(kept).unwrap().crashes.remove(0);
-        assert_eq!((c.files.len(), Shown::from(&c).more), (1, false));
-        c.more = true;
-        assert!(Shown::from(&c).more && serde_json::to_string(&c).unwrap().contains(r#""more":true"#));
+    fn lists_that_were_cut_off_are_completed() {
+        let kept = r#"{"crashes":[{"boot_ms":9,"crash_ms":5,"dismissed":false,"files":[{"path":"C:\\x\\a.dll","size":3,"written":4,"kind":"program","program":"x"}],"unreadable":0}]}"#;
+        let old = serde_json::from_str::<State>(kept).unwrap().crashes.remove(0);
+        assert!(old.unfinished() && old.extent == Extent::Unknown);
+        assert!(!Crash { dismissed: true, ..old.clone() }.unfinished() && !Crash { crash_ms: 0, ..old.clone() }.unfinished());
+
+        // the second look finds one more and gets to the end
+        let found = |files: Vec<Damaged>, extent| Crash { boot_ms: 9, crash_ms: 5, files, extent, unreadable: 2, ..Default::default() };
+        let mut c = old.clone();
+        c.add(found(vec![zero("C:\\x\\a.dll", "program"), zero("C:\\y\\b.cat", "other")], Extent::Whole));
+        assert_eq!(c.files.iter().map(|f| (f.path.as_str(), f.program.as_str())).collect::<Vec<_>>(), [("C:\\x\\a.dll", "x"), ("C:\\y\\b.cat", "")]);
+        assert_eq!((c.extent, c.unfinished(), c.unreadable), (Extent::Whole, false, 2));
+
+        // a full list waits until some of its files are repaired, and stays incomplete when the journal
+        // has been overwritten by then
+        let many = |n: usize| (0..n).map(|i| zero(&format!("C:\\z\\{i}"), "other")).collect::<Vec<_>>();
+        let mut full = found(many(MAX_FILES), Extent::Full);
+        assert!(!full.unfinished());
+        full.files.truncate(10);
+        assert!(full.unfinished());
+        full.add(Crash { boot_ms: 9, extent: Extent::Cut, ..Default::default() });
+        assert_eq!((full.extent, full.unfinished(), full.files.len(), full.crash_ms), (Extent::Cut, false, 10, 5));
+
+        // the same for an old version's list, unless nothing hints at more files
+        for (had, again, extent) in [(1, vec![], Extent::Whole), (OLD_MAX, vec![], Extent::Cut), (1, vec![zero("D:\\b", "other")], Extent::Cut)] {
+            let n = had + again.len();
+            let mut c = Crash { files: many(had), ..old.clone() };
+            c.add(found(again, Extent::Cut));
+            assert_eq!((c.extent, c.unfinished(), c.files.len(), c.unreadable), (extent, false, n, 0));
+            // the state file and the window get it
+            assert_eq!(serde_json::from_str::<Crash>(&serde_json::to_string(&c).unwrap()).unwrap().extent, extent);
+            assert!(serde_json::to_string(&Shown::from(&c)).unwrap().contains(&format!(r#""extent":"{extent:?}""#)));
+        }
+    }
+
+    #[test]
+    fn time_of_the_crash() {
+        assert_eq!(crash_time(&[Some(50), None, Some(70)], 0), Some(70));
+        assert_eq!(crash_time(&[None, None], 0), None);
+        // looked at again: the system drive's journal still holds it, or a data drive's change shortly
+        // before it is left, or only one from hours before
+        let known = 100 * WINDOW_MS;
+        assert_eq!(crash_time(&[Some(known), None], known), Some(known));
+        assert_eq!(crash_time(&[None, Some(known - WINDOW_MS)], known), Some(known));
+        assert_eq!(crash_time(&[None, Some(known - WINDOW_MS - 1)], known), None);
+
+        // journals: never overwritten, back to the ten minutes' start, and one second too short
+        let j = |from| Journal { last_before: Vec::new(), data: Vec::new(), from };
+        assert!(!j(None).lacks(known) && !j(Some(known - WINDOW_MS)).lacks(known) && j(Some(known - WINDOW_MS + 1000)).lacks(known));
     }
 
     #[test]
@@ -774,7 +913,8 @@ mod tests {
         }
         std::thread::sleep(std::time::Duration::from_millis(1500));
         let t = std::time::Instant::now();
-        let c = scan(&[now_ms()]).remove(0);
+        let boot = now_ms();
+        let c = scan(&[(boot, 0)]).remove(0);
         println!("crash {} files {} unreadable {} in {:.1} s", local(c.crash_ms), c.files.len(), c.unreadable, t.elapsed().as_secs_f64());
         for f in &c.files {
             println!("  {:7} {:>10} {} [{}]", f.kind, f.size, f.path, f.program);
@@ -783,9 +923,18 @@ mod tests {
             let ps = p.to_string_lossy().to_string();
             let hit = c.files.iter().find(|f| f.path.eq_ignore_ascii_case(&ps));
             println!("planted {ps}: {:?}", hit.map(|f| (&f.kind, &f.program)));
-            let _ = std::fs::remove_file(p);
             assert!(hit.is_some());
         }
+        // a list that lacks two of them is completed by a second look at the same crash
+        let mut short = Crash { files: c.files.iter().filter(|f| f.path.ends_with(".tmp")).cloned().collect(), extent: Extent::Unknown, ..c.clone() };
+        assert!(short.unfinished());
+        short.add(scan(&[(boot, c.crash_ms)]).remove(0));
+        println!("again: {} files, {:?}", short.files.len(), short.extent);
+        for p in &planted {
+            assert!(short.files.iter().any(|f| f.path.eq_ignore_ascii_case(&p.to_string_lossy())), "{}", p.display());
+            let _ = std::fs::remove_file(p);
+        }
+        assert_eq!(scan(&[(boot, 1)]).remove(0).crash_ms, 0, "a crash that no journal holds");
         let _ = std::fs::remove_dir(planted[1].parent().unwrap());
     }
 
@@ -800,8 +949,8 @@ mod tests {
             return;
         }
         let t = std::time::Instant::now();
-        for c in scan(&boots) {
-            println!("boot {} crash {} files {} more {} unreadable {}", local(c.boot_ms), if c.crash_ms > 0 { local(c.crash_ms) } else { "not in the journals".into() }, c.files.len(), c.more, c.unreadable);
+        for c in scan(&boots.iter().map(|b| (*b, 0)).collect::<Vec<_>>()) {
+            println!("boot {} crash {} files {} {:?} unreadable {}", local(c.boot_ms), if c.crash_ms > 0 { local(c.crash_ms) } else { "not in the journals".into() }, c.files.len(), c.extent, c.unreadable);
             for f in &c.files {
                 println!("  {:7} {:>10} {} {}", f.kind, f.size, f.path, f.program);
             }

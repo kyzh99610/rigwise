@@ -123,7 +123,7 @@ type InstallOutcome = { confirm: string | null; restore_point: string; results: 
 type JunkItem = { id: string; name: string; desc: string; size: number; size_text: string; files: number; default_on: boolean; needs_admin: boolean; available: boolean; note: string; size_known: boolean };
 type CrashFile = { path: string; size: number; kind: "program" | "regen" | "offline" | "other"; program: string };
 /** files an unexpected shutdown left holding only zero bytes (crashfiles.rs) */
-type CrashFiles = { crash: { boot_ms: number; files: CrashFile[]; more?: boolean; unreadable: number } | null; time: string; need_admin: boolean; error?: string };
+type CrashFiles = { crash: { boot_ms: number; files: CrashFile[]; extent?: "Unknown" | "Whole" | "Full" | "Cut"; unreadable: number } | null; time: string; need_admin: boolean; error?: string };
 type CleanResult = { id: string; name: string; freed: number; freed_text: string; deleted: number; skipped: number; message: string; ok: boolean };
 type RegIssue = { id: string; category: string; category_name: string; key: string; value: string | null; detail: string; missing: string };
 type RegFixResult = { fixed: number; failed: number; backup: string; messages: string[] };
@@ -1327,8 +1327,13 @@ function crashFilesHtml() {
     regen.length ? item(t("{n} 个临时文件、缓存和日志", { n: regen.length }), t("删掉就行，程序用到时会重新生成。"), regen, `<button class="btn sm" data-act="crash-del" ${S.busy ? "disabled" : ""}>${esc(t("删除"))}</button>`) : "",
     offline.length ? item(t("{n} 个 Defender 离线扫描用的副本", { n: offline.length }), t("开始离线扫描时，Defender 会先把自己的文件复制到这个文件夹，只有离线扫描用得到。平时的防护用的是它自己文件夹里的原文件，不受影响，可以不管。"), offline, "", "info") : "",
   ].join("");
+  const v = { time: c.time, n: k.files.length };
+  const what =
+    k.extent === "Full" ? t("{time} 意外关机时，至少有 {n} 个正在写的文件只剩零字节：Windows 记下了它们的大小，内容却还没来得及写到硬盘上。文件太多，下面没有全部列出。", v)
+    : k.extent === "Cut" ? t("{time} 意外关机时，至少有 {n} 个正在写的文件只剩零字节：Windows 记下了它们的大小，内容却还没来得及写到硬盘上。Windows 对当时写过哪些文件的记录已经不全，所以下面可能没有列全。", v)
+    : t("{time} 意外关机时，有 {n} 个正在写的文件只剩零字节：Windows 记下了它们的大小，内容却还没来得及写到硬盘上。", v);
   return `<h2>${esc(t("意外关机时损坏的文件"))}</h2>
-    <div class="note warn">${esc(k.more ? t("{time} 意外关机时，至少有 {n} 个正在写的文件只剩零字节：Windows 记下了它们的大小，内容却还没来得及写到硬盘上。文件太多，下面没有全部列出。", { time: c.time, n: k.files.length }) : t("{time} 意外关机时，有 {n} 个正在写的文件只剩零字节：Windows 记下了它们的大小，内容却还没来得及写到硬盘上。", { time: c.time, n: k.files.length }))}</div>
+    <div class="note warn">${esc(what)}</div>
     <div class="attn-list">${items}</div>
     <p><button class="link" data-act="crash-dismiss" data-id="${k.boot_ms}">${esc(t("我知道了，不再显示"))}</button></p>`;
 }

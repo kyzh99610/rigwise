@@ -124,8 +124,14 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Checked there (2026-12-17): the whole check took 0.8 s; the real crash was found at 09:50:03 with nothing left to report (already repaired by hand), and `live_crash_files_planted` (pretends a crash just now, three zero files planted in %TEMP%, %LOCALAPPDATA%\Programs and the profile) found exactly those three, sorted right, in 2 s, with nothing else from ten minutes of normal work;
   the overview, deleting, refusing files not offered, files changed since and the normal-rights note were driven in the debug app.
 - `live_crash_files` prints what the check finds on this PC.
-- At most 2000 files per crash (`MAX_FILES`, 400 of them in the log); past that the page says "at least" and that the list isn't complete (`Crash.more`).
+- At most 2000 files per crash (`MAX_FILES`, 400 of them in the log); past that the page says "at least" and that the list isn't complete (`Extent::Full`), and the check goes on once some of those files are repaired (`Crash::unfinished`).
   Until 2026-12-24 the check stopped at 400 without a word: a forced power-off in the middle of an NVIDIA driver installation left about 650 of its files empty on the 9950X / COLORFUL bench, the page said 400, and a second program's files could have gone unnamed.
+  It never looked again either: after NVIDIA's package had been installed once more that list was down to 13, and three empty files had never been in it (2026-12-25).
+  So a result kept by 0.8.33 or older (`Extent::Unknown`) is looked through once more.
+- A journal loses its oldest 8 MB at a time (then `FirstUsn` is above `LowestValidUsn`; C: on the 13900KS held 35 MB on 2026-12-25), so at a later look a part of the ten minutes may be gone.
+  Then the page says that the list may be incomplete (`Extent::Cut`), and whatever is left, also in the other drives' journals, is still looked through.
+  An old result with fewer than 400 files keeps its plain wording if nothing else turns up: whether it was ever full can't be told.
+- Looking again was checked with unit tests only (2026-12-25); `live_crash_files_planted` (elevated) now also completes a shortened list.
 - Zeroed files under Defender's `Offline Scanner` folder are copies for its offline scan (kind `offline`, not counted).
 - `Report.error` says why the check couldn't run; the overview then names it instead of showing nothing.
 
