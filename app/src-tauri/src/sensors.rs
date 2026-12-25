@@ -779,8 +779,8 @@ fn fresh_for(at: Option<Instant>, every: u64) -> bool {
 }
 
 /// Monitoring programs that share the bus locks, by exe name (lower case, without ".exe"), with the
-/// name people know them by. A named mutex doesn't say which process holds it, so these are only the
-/// ones that run.
+/// name people know them by. These are only the ones that run: which process holds a lock isn't
+/// asked yet, though Windows would tell ("Shared-bus etiquette" in docs/notes/ring0.md).
 fn bus_users(exes: &[String]) -> Vec<String> {
     const KNOWN: [(&[&str], &str); 13] = [
         (&["hwinfo64", "hwinfo32", "hwinfo"], "HWiNFO"),

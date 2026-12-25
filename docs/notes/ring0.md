@@ -48,6 +48,10 @@ Which writes are allowed is in the safety rules in CLAUDE.md. New hardware: comp
   the sampler's row read 62 °C in `live_sensors`, and the diagnostics file shows the module's identity, there route 2, eSPI 0x7A84 at 0:1F.0, PWRM 0xFE000000 size 0x2000, plus the raw value).
 - Not used: LpcACPIEC (only raw port I/O on 0x62 / 0x66, the EC transaction is left to the caller and would race Windows' own EC driver).
 - **Shared-bus etiquette:** hold the global mutexes other tools use: `Global\Access_SMBUS.HTP.Method` (SMBus), `Global\Access_ISABUS.HTP.Method` (Super I/O), `Global\Access_PCI` (AMD SMN index/data).
+- Windows says which process holds such a mutex without taking it: `NtQueryMutant` with MutantOwnerInformation, on a handle opened with MUTANT_QUERY_STATE (tried with a script, not in RigWise yet; `sensors::bus_users` only lists the known monitors that run).
+  On the 13900KS ASUS's LightingService held the SMBus lock in 38 % of 630 looks within 10 s, less than 0.05 s at a time, which disturbs nobody (2026-12-24).
+  On the 9800X3D / X670E EXTREME ASUS's AacKingstonDramHal_x64.exe (the lighting of Kingston memory, started 18 s after the boot) never let go of it: 315 of 315 looks within 10 s, twice, and HWiNFO 8.70 hung at "Analyzing" and named it (2026-12-24; not so on 12-21 and 12-23).
+  While that lasts RigWise reads no SPD, memory temperatures or PMIC voltages there; the hardware page says the SMBus is busy, but the monitor leaves the memory temperatures out without a word (`Ring0Mon.dimm_err` and the tries that met a busy bus only go to the log).
 
 ## CPU (msr.rs)
 
