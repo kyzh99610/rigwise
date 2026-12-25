@@ -1304,6 +1304,8 @@ struct Sampler {
     last_laptop_fans: Vec<(&'static str, u32)>,
     /// ACPI thermal zones that have read something other than the firmware placeholder (`TZ_PLACEHOLDER`)
     tz_live: std::collections::HashSet<String>,
+    /// AMD cards (by index) whose driver has given a fan speed other than 0, see `card_fan`
+    card_fans: std::collections::HashSet<usize>,
     /// a laptop or tablet (long-term battery)
     battery: bool,
     cpu_load: CpuLoad,
@@ -1462,6 +1464,18 @@ fn tz_shown(live: &mut std::collections::HashSet<String>, name: &str, tenths_k: 
     live.contains(name)
 }
 
+/// The fan speed an AMD card's driver gives. In a laptop the embedded controller drives the fans and
+/// the driver may know nothing about them: on the ROG Strix G513QY (RX 6800M, 2026-12-25) ADLX gave
+/// 0 rpm in every sample while ASUS's controller reported 3200–5400 RPM for the same fan, and the
+/// monitor called it 低温停转. So on a laptop a 0 counts only once the card has given a real speed
+/// (a desktop card in a Thunderbolt box does).
+fn card_fan(live: &mut std::collections::HashSet<usize>, laptop: bool, index: usize, rpm: u32) -> Option<u32> {
+    if rpm > 0 {
+        live.insert(index);
+    }
+    (!laptop || live.contains(&index)).then_some(rpm)
+}
+
 /// Energy-meter instance names: RAPL_Package0_PKG, _PP0 (cores), _PP1 (graphics), _Core4_CORE.
 /// Only package 0: a second socket's counters would need their own rows.
 fn emi_kind(name: &str) -> Option<Emi> {
@@ -1570,6 +1584,7 @@ impl Sampler {
             laptop_fans_tried: false,
             last_laptop_fans: vec![],
             tz_live: Default::default(),
+            card_fans: Default::default(),
             battery: crate::hw::has_battery(),
             cpu_load: CpuLoad::default(),
             no_counters_logged: false,
@@ -2123,6 +2138,9 @@ impl Sampler {
             for gpu in amd.iter_mut().filter(|g| g.integrated) {
                 gpu.power = None;
             }
+        }
+        for gpu in amd.iter_mut() {
+            gpu.fan_rpm = gpu.fan_rpm.and_then(|x| card_fan(&mut self.card_fans, self.battery, gpu.index, x));
         }
         for gpu in &amd {
             let g = tr!("显卡 · {name}", name = gpu.name);
@@ -3136,6 +3154,19 @@ mod tests {
         // a real one is shown, also when it later passes 27.85 °C
         assert!(super::tz_shown(&mut live, r"\_tz.cpuz", 3112.0));
         assert!(super::tz_shown(&mut live, r"\_tz.cpuz", 3010.0));
+    }
+
+    #[test]
+    fn laptop_card_fan() {
+        use super::card_fan;
+        let mut live = std::collections::HashSet::new();
+        // a laptop's card whose driver never sees the fan
+        assert_eq!((card_fan(&mut live, true, 1, 0), card_fan(&mut live, true, 1, 0)), (None, None));
+        // a card with a fan of its own in a box beside the laptop: 0 is a stopped fan once it has turned
+        assert_eq!(card_fan(&mut live, true, 2, 1200), Some(1200));
+        assert_eq!((card_fan(&mut live, true, 2, 0), card_fan(&mut live, true, 1, 0)), (Some(0), None));
+        // a desktop card is believed from the start
+        assert_eq!(card_fan(&mut Default::default(), false, 0, 0), Some(0));
     }
 
     #[test]
