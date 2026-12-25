@@ -4149,19 +4149,26 @@ function pageWinUpdate() {
   // also reads the history again: the Store retries a failed app update by itself (BD790i, 2026-12-18:
   // App Installer failed at 12:01, the Store installed it at 18:59, the list read at 18:57 kept the failure)
   const wuRecheck = `<button class="btn" data-act="recheck-wu" ${S.drvLoading || S.wuLoading || busy ? "disabled" : ""}>${S.drvLoading || S.wuLoading ? `<i class="spin"></i> ${esc(t("检查中"))}` : esc(t("重新检查"))}</button>`;
+  // installed, but only a restart brings them into effect
+  const wuWaiting = (names: string[], title: string, buttons: string, gap = false) => `<div class="panel"${gap ? ` style="margin-bottom:14px"` : ""}><div class="toolbar" style="margin:0"><div class="grow"><b>${esc(title)}</b>
+      <ul class="meta" style="margin:6px 0 0 18px">${names.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>
+      ${buttons}</div></div>`;
   h += `<h2>${esc(t("可以安装的更新"))}</h2>`;
   if (!d) h += S.drvLoading ? loadingBlock(t("正在向 Windows 更新查询…")) : "";
   else if (d.wu_error) h += `<div class="note warn"><div class="toolbar" style="margin:0"><div class="grow">${esc(sentences([d.wu_error, ...drvSoon()]))}</div>${wuRecheck}</div></div>`;
   else if (d.wu_partial && !d.system_updates.length && !d.pending_restart?.length) h += `<div class="note warn"><div class="toolbar" style="margin:0"><div class="grow">${esc(wuPartial())}</div>${wuRecheck}</div></div>`;
   else if (!d.system_updates.length && d.pending_restart?.length)
-    h += `${d.wu_partial ? `<div class="note warn">${esc(wuPartial())}</div>` : ""}<div class="panel"><div class="toolbar" style="margin:0"><div class="grow"><b>${esc(d.wu_partial ? t("有 {n} 个已经装好的更新要重启电脑后才生效", { n: d.pending_restart.length }) : t("没有新的更新要装，但有 {n} 个已经装好的更新要重启电脑后才生效", { n: d.pending_restart.length }))}</b>
-      <ul class="meta" style="margin:6px 0 0 18px">${d.pending_restart.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>
-      ${wuRecheck}<button class="btn primary" data-act="reboot">${esc(t("重启电脑"))}</button></div></div>`;
+    h += (d.wu_partial ? `<div class="note warn">${esc(wuPartial())}</div>` : "")
+      + wuWaiting(d.pending_restart, d.wu_partial ? t("有 {n} 个已经装好的更新要重启电脑后才生效", { n: d.pending_restart.length }) : t("没有新的更新要装，但有 {n} 个已经装好的更新要重启电脑后才生效", { n: d.pending_restart.length }),
+        `${wuRecheck}<button class="btn primary" data-act="reboot">${esc(t("重启电脑"))}</button>`);
   else if (!d.system_updates.length)
     h += `<div class="panel"><div class="toolbar" style="margin:0"><div class="grow">${esc(S.drvLoading ? t("✔ 系统已经是最新的（正在重新检查…）") : t("✔ 系统已经是最新的"))}</div>${wuRecheck}</div></div>`;
   else {
     const sel = d.system_updates.filter((u) => S.wuSel.has(u.id)).length;
     if (d.wu_partial) h += `<div class="note warn">${esc(wuPartial())}</div>`;
+    // beside others too: Defender's definitions fill the list several times a day (KB5143899, 9950X bench, 2026-12-25)
+    if (d.pending_restart?.length)
+      h += wuWaiting(d.pending_restart, t("有 {n} 个已经装好的更新要重启电脑后才生效", { n: d.pending_restart.length }), `<button class="btn" data-act="reboot" ${busy ? "disabled" : ""}>${esc(t("重启电脑"))}</button>`, true);
     h += `<div class="toolbar"><span class="muted">${esc(t("已选 {n} / {total}（默认不选可选更新和功能更新）", { n: sel, total: d.system_updates.length }))}</span><span class="grow"></span>
       ${wuRecheck}
       <button class="btn primary" data-act="install-wu" ${!sel || busy ? "disabled" : ""}>${esc(t("安装选中的 ({n})", { n: sel }))}</button></div>

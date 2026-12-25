@@ -22,6 +22,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   Microsoft documents the action (`daOptionalInstallation`) but not its name in a search, so a Windows that refuses it (0x80240032) is asked the old way and the log says so; no such Windows was seen.
   The local database leaves them out in the same way (looking up KB5143899 by its id found nothing, and once it was installed `RebootRequired=1` alone didn't find it either, only together with the action), so `wu::search_local` asks for both too: what waits for a restart, what is installed, and what became of a chosen update.
   Drivers are searched as before.
+  An update that waits for the restart is named above the list as well: the page did so only when it had nothing else to list, and Defender's definitions fill that list several times a day (same PC and day).
   `live_wu_offered` prints both searches.
 - Microsoft lists only the last ten replaced ids for Defender's definitions, so after a scan that is days old such an update ends as "no longer offered"; the page's rescan then shows the new one.
 - 0x8024202A is in neither wuerror.h (SDK 10.0.26100 ends at 0x80242026) nor Microsoft Learn; `wuerr.rs` names it as the update handler's (WU_E_UH_*, 0x80242xxx) and says to restart first, and other unknown 0x80242xxx codes get the same steps.

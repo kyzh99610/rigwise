@@ -720,6 +720,16 @@ const CASES = {
       if (!r.said.endsWith(said)) out.push(`${name}: the message says "${r.said}"`);
       if (r.kind.trim() !== `toast ${kind}`.trim()) out.push(`${name}: the message looks like "${r.kind}"`);
     }
+    // one that is installed and waits for the restart is named, also beside others that can still be installed
+    for (const others of [0, 1]) {
+      const a = structuredClone(FINE);
+      a.scan_drivers.system_updates = others ? [{ ...structuredClone(FULL.scan_drivers.system_updates[0]), id, title: "OTHER", optional: false, big: false }] : [];
+      a.scan_drivers.pending_restart = ["WAITING"];
+      await open(a);
+      await go("winupdate");
+      const n = await js(`[...document.querySelectorAll("#main .panel")].filter((x) => x.innerText.includes("WAITING") && x.querySelector('[data-act="reboot"]')).length`);
+      if (n !== 1) out.push(`an update that waits for the restart is named ${n} times beside ${others} others, not once`);
+    }
   },
 
   /** an error nobody handled goes to the log, from an event handler as well as from a promise */

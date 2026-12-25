@@ -80,7 +80,20 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 - BIOS card: AGESA 1.3.0.1b from the maker's notes, newest 1004, beta 0013T (1.3.0.1f), EntrySign included; `live_colorful` took 1.6 s (13.8 s the day before).
 - `live_store_start`: three tasks in 60 ms, nothing unread; XBOX, Terminal and Claude are off (State 0), as the 开机启动 page shows.
   Not compared with Windows' own Settings page.
-- Of three Kernel-Power 41 events the overview counts two: the one at 11:24 was a power cut during sleep.
+- Of three Kernel-Power 41 events the overview counts two: it takes the one at 11:24 for a power cut during sleep, though Windows logged no sleep before it (“Freezes” below).
+
+## Freezes without a stop code (2026-12-24 and 12-25)
+
+- No blue screen, no dump and no WHEA event at any of them; the cause isn't known.
+- The four 32-GB modules, two ranks each, ran at XMP 5600 every time, where AMD names 3600 for four such modules, but about 73 TB of memory tests at that speed found no error (“Memory” above), so wrong data is unlikely.
+  Those tests keep the memory busy all the time and say nothing about idling, and the two sure freezes came while the PC was idle and seconds after a load had ended.
+- 12-24, last file written at 10:24:22, started again at 11:24: idle with the screen off. Windows logged no sleep, and this PC sleeps in S3, not in Modern Standby.
+  RigWise wasn't running: its last window had ended at 03:19:02.
+- 12-24, 23:24:57, while NVIDIA's driver was being installed (next section but one above): RigWise 0.8.33 ran elevated with PawnIO and background monitoring; whether the PC froze or only the screen was black isn't known, because the power was cut.
+- 12-25, 02:00:34, some ten seconds after tests and a push, reset at 02:03: RigWise wasn't running, the last development window had ended normally at 01:56:16.
+- Between 00:33 and 00:37 on 12-24 there was one more start without a clean shutdown, before PawnIO was installed (00:52:01).
+- So RigWise's sensor readings can't be behind all of them.
+- The reset of 12-25 left the repository's `config`, `index` and one branch's ref full of zeros; they came back from GitHub, and `git fsck` is clean.
 
 ## AMD's own packages through RigWise (2026-12-25, installed 0.8.33, elevated)
 
