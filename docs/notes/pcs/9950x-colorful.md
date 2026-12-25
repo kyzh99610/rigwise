@@ -82,6 +82,14 @@ Averages, RigWise first; the two programs sample at different moments, so what j
   Not compared with Windows' own Settings page.
 - Of three Kernel-Power 41 events the overview counts two: the one at 11:24 was a power cut during sleep.
 
+## AMD's own packages through RigWise (2026-12-25, installed 0.8.33, elevated)
+
+- Chipset 8.11.26.148: the installer ended with code 2, which RigWise takes as installed with a restart still to come, and that was right.
+  Afterwards the Update Catalog offers AMD's I2C, GPIO, PSP and Provisioning drivers no longer, only the Audio CoProcessor.
+- Adrenalin 26.12.1, clicked through by the owner in AMD's window: code 0, all seven checks passed, the processor's graphics run 32.0.21045.35002; NVIDIA's 621.47 and the chipset package stayed, and no device reports a problem.
+  It adds AMDNoiseSuppression to Run and the scheduled tasks StartCN, StartDVR, ModifyLinkUpdate, AMDRyzenMasterSDKTask and AMDScoSupportTypeUpdate.
+- After the restart the same versions run, and so do the chipset package's I2C 1.2.0.134, GPIO 2.2.0.137, PSP 5.53.0.0, Provisioning 8.0.0.66 and SMBus 2.0.0.29; no device reports a problem, and there is no WHEA event.
+
 ## Uninstalled there
 
 - Copilot and OneDrive through the 卸载 button, elevated, and 20 of Windows' Store packages with `Remove-AppxPackage`, and MSN Weather twice more through the tab 商店应用, with normal rights and elevated (`uninstall.md`); Edge has no button there (NoRemove = 1).

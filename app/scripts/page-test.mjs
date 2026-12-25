@@ -202,7 +202,7 @@ const CASES = {
 
     // a lookup that fails in between lists nothing: the next good one still knows what was unticked
     const b = structuredClone(FINE);
-    const cat = (id) => ({ ...structuredClone(FULL.scan_catalog_drivers.drivers[0]), guid: id, kind: "newer" });
+    const cat = (id) => ({ ...structuredClone(FULL.scan_catalog_drivers.drivers[0]), guid: id, kind: "newer", devices: [{ instance: id, name: id, current: "1.0" }] });
     b.scan_apps.updates = [upd("one"), upd("two")];
     Object.assign(b.scan_drivers, { wu_drivers: [drv("one"), drv("two")], system_updates: [wu("one"), wu("two")], gpus: [nv] });
     b.scan_catalog_drivers.drivers = [cat("one"), cat("two")];
@@ -231,6 +231,15 @@ const CASES = {
       if (await ticked(sel, "one")) out.push(`${page} (${sel}): after a failed lookup the next one ticked again what the user had unticked`);
       if (!(await ticked(sel, "two"))) out.push(`${page} (${sel}): after a failed lookup a row the user left ticked isn't`);
     }
+    // the Update Catalog lists one driver under several ids, and a scan picks now this one, now that one
+    await go("drivers");
+    await change(`(a) => { a.scan_catalog_drivers.drivers[0].guid = "other"; }`);
+    await rescan("scan_catalog_drivers", "scan-drivers");
+    if ((await ticked("catalog", "other")) !== false) out.push("drivers (catalog): the driver the user had unticked is ticked again under another id of the catalog");
+    if (!(await ticked("catalog", "two"))) out.push("drivers (catalog): a row the user left ticked isn't once the other one has a new id");
+    await change(`(a) => { Object.assign(a.scan_catalog_drivers.drivers[0], { guid: "next", version: "99.0.0.1" }); }`);
+    await rescan("scan_catalog_drivers", "scan-drivers");
+    if (!(await ticked("catalog", "next"))) out.push("drivers (catalog): a newer version of a driver the user had unticked is not ticked");
     await go("drivers");
     if (await nvidia()) out.push("drivers: after a failed lookup NVIDIA's update is ticked again");
     // once the answer says that there is nothing newer, the next version starts ticked
