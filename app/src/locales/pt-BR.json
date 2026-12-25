@@ -435,6 +435,7 @@
   "BIOS 有新版本": "Há uma BIOS nova",
   "{n} 个 Windows 更新": "{n} {n|atualização do Windows|atualizações do Windows}",
   "{n} 个更新装失败了": "{n} {n|atualização falhou|atualizações falharam} na instalação",
+  "{n} 个装失败的更新不用处理": "{n} {n|atualização que falhou|atualizações que falharam}: nada a fazer",
   "{n} 块硬盘有风险": "{n} {n|disco em risco|discos em risco}",
   "{n} 块硬盘需要注意": "{n} {n|disco requer atenção|discos requerem atenção}",
   "{n} 块硬盘读不到健康数据": "{n} {n|disco|discos} sem dados de saúde legíveis",

@@ -869,29 +869,46 @@ const CASES = {
   },
 
   /** a driver that failed for a device that isn't connected, or that works anyway, is no alarm: it says
-   *  whose driver it is, offers no repair of Windows Update and isn't counted; one for a device in trouble is */
+   *  whose driver it is, offers no repair of Windows Update, isn't counted and is folded away under one line; one
+   *  for a device in trouble is an alarm, and one that waits for a restart stays in sight */
   async failed(out) {
     const step = (state, over = {}, explain = {}) => ({ kb: "", title: `Sample Net Driver ${state}`, date: "2026-12-24 11:48", attempts: 1, store_app: false, restart_pending: false, driver: true,
       device: { name: "Sample adapter", state, has_driver: true, problem: state === "trouble" ? "SAMPLE PROBLEM" : "" }, explain: { code: "0x8024200B", name: "SAMPLE_NAME", meaning: "SAMPLE MEANING", fix: "SAMPLE FIX", steps: [], family: "cache", ...explain }, ...over });
-    const look = async (fail) => {
+    const look = async (fail, offered = true) => {
       const a = structuredClone(FINE);
       a.wu_history.failing = [fail];
-      a.scan_drivers.wu_drivers = [{ ...structuredClone(FULL.scan_drivers.wu_drivers[0]), id: "one", title: fail.title }];
+      a.scan_drivers.wu_drivers = [{ ...structuredClone(FULL.scan_drivers.wu_drivers[0]), id: "one", title: offered ? fail.title : "Another driver" }];
       await open(a);
       await go("winupdate");
-      return js(`(() => { const p = [...document.querySelectorAll("#main .panel")].find((x) => x.innerText.includes(${JSON.stringify(fail.title)}));
-        return { red: p.classList.contains("fail"), text: p.innerText, acts: [...p.querySelectorAll("button")].map((x) => x.dataset.act + (x.dataset.step ? ":" + x.dataset.step : "")).join(), badge: document.querySelector('#nav [data-page="winupdate"] .badge')?.innerText ?? "" }; })()`);
+      return js(`(() => { const p = [...document.querySelectorAll("#main .panel")].find((x) => x.textContent.includes(${JSON.stringify(fail.title)}));
+        const d = p.closest("details"), folded = !!d && !d.open && d.querySelector("summary").innerText === "1 个装失败的更新不用处理" && !document.querySelector("#main").innerText.includes("最近装失败的更新");
+        if (d) d.open = true;
+        return { folded, red: p.classList.contains("fail"), text: p.innerText, acts: [...p.querySelectorAll("button")].map((x) => x.dataset.act + (x.dataset.step ? ":" + x.dataset.step : "")).join(), badge: document.querySelector('#nav [data-page="winupdate"] .badge')?.innerText ?? "" }; })()`);
     };
     const is = (what, r, red, acts, badge, ...texts) => {
-      if (r.red !== red || r.acts !== acts || r.badge !== badge || !texts.every((x) => r.text.includes(x))) out.push(`${what}: ${JSON.stringify(r)}`);
+      if (r.red !== red || r.folded === (red || what === "waits for a restart") || r.acts !== acts || r.badge !== badge || !texts.every((x) => r.text.includes(x))) out.push(`${what}: ${JSON.stringify(r)}`);
     };
     is("not connected", await look(step("absent")), false, "nav", "", "Sample adapter", "没连着");
     is("not connected, no driver yet", await look(step("absent", { device: { name: "Sample adapter", state: "absent", has_driver: false, problem: "" } })), false, "nav", "", "没连着", "要用它的时候");
     is("works", await look(step("fine")), false, "nav", "", "不影响使用");
     is("works, but the disk is full", await look(step("fine", {}, { family: "space", steps: ["space"] })), true, "nav,fix-step:space", "1", "Sample adapter", "SAMPLE FIX");
+    is("no longer offered", await look(step("trouble"), false), false, "", "", "已经不再提供这个驱动");
+    is("waits for a restart", await look(step("fine", { restart_pending: true })), false, "reboot", "", "重启");
     is("in trouble", await look(step("trouble")), true, "nav", "1", "SAMPLE PROBLEM", "SAMPLE FIX");
     is("unknown device", await look(step("x", { device: null })), true, "nav", "1", "SAMPLE FIX");
     is("not a driver", await look(step("x", { device: null, driver: false }, { steps: ["reset"] })), true, "fix-step:reset", "1", "SAMPLE FIX");
+    // one of each: the alarm in sight, the other folded, and what the user opened stays open
+    const both = structuredClone(FINE);
+    both.wu_history.failing = [step("absent"), step("trouble")];
+    both.scan_drivers.wu_drivers = both.wu_history.failing.map((f, i) => ({ ...structuredClone(FULL.scan_drivers.wu_drivers[0]), id: `d${i}`, title: f.title }));
+    await open(both);
+    await go("winupdate");
+    const seen = () => js(`[...document.querySelectorAll("#main .fails")].map((x) => (x.closest("details") ? (x.closest("details").open ? "open:" : "folded:") : "shown:") + [...x.querySelectorAll(".name")].map((n) => n.textContent.split(" ").at(-1)).join("+")).join()`);
+    const first = await seen();
+    await js(`document.querySelector("#main .tips-hidden > summary").click()`);
+    await go("winupdate");
+    const then = await seen();
+    if (first !== "shown:trouble,folded:absent" || then !== "shown:trouble,open:absent") out.push(`one of each: ${first}, then ${then}`);
   },
 
   /** an error nobody handled goes to the log, from an event handler as well as from a promise */

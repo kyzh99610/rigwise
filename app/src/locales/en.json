@@ -435,6 +435,7 @@
   "BIOS 有新版本": "New BIOS available",
   "{n} 个 Windows 更新": "{n} Windows {n|update|updates}",
   "{n} 个更新装失败了": "{n} failed {n|update|updates}",
+  "{n} 个装失败的更新不用处理": "{n} failed {n|update|updates} you can ignore",
   "{n} 块硬盘有风险": "{n} {n|disk|disks} at risk",
   "{n} 块硬盘需要注意": "{n} {n|disk needs|disks need} attention",
   "{n} 块硬盘读不到健康数据": "{n} {n|drive|drives} without readable health data",
