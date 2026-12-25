@@ -74,8 +74,7 @@ pub struct Offer {
     /// for the others, which run with Intel's own window as in DSA
     #[serde(skip)]
     pub options: Vec<String>,
-    /// runs without a window (`silent_args` knows its switch)
-    #[serde(skip)]
+    /// runs without a window (`silent_args` knows its switch): the graphics package only
     pub silent: bool,
     /// Intel software found by its MSI UpgradeCode, not a device: `instance` is "MSI:{GUID}" and
     /// `device` the installed product's name

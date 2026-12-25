@@ -52,7 +52,7 @@ type GpuStatus = { name: string; vendor: string; installed: string; latest: stri
 type Device = { name: string; provider: string; version: string; date: string; years: number; inbox: boolean; vendor: string; ids: string };
 type DeviceGroup = { key: string; name: string; hint: string; devices: Device[]; updates: number };
 type VendorLink = { label: string; reason: string; url: string; tool: string; installed: boolean; version: string; can_open: boolean; can_install: boolean; search: string; found: { text: string; package: string; url: string; id: string; can_install: boolean }[]; checked: string };
-type IntelOffer = { instance: string; device: string; current: string; version: string; package: string; date: string; url: string; package_id: number; can_install: boolean; size: number; software?: boolean };
+type IntelOffer = { instance: string; device: string; current: string; version: string; package: string; date: string; url: string; package_id: number; can_install: boolean; size: number; silent?: boolean; software?: boolean };
 /** amddrv.rs: the chipset software ("amd:chipset") or the graphics driver ("amd:adrenalin"). */
 type AmdOffer = { id: string; kind: "chipset" | "adrenalin"; chipset: string; devices: string[]; current: string; version: string; date: string; size_mb: number; page: string; can_install: boolean };
 type DeviceGuide = {
@@ -1938,14 +1938,17 @@ async function installDrivers(only?: string, vendorId?: string) {
     );
   const amdGfx = amd.some((o) => o.kind === "adrenalin");
   const notes = [S.settings?.restore_point ? t("安装前会先创建系统还原点。") : ""];
-  // only when a graphics driver is in the batch (NVIDIA's, AMD's Adrenalin, Windows Update's class "Display" or "Video")
-  if (nvidia || amdGfx || list.some((x) => ["display", "video"].includes(x.class.toLowerCase()))) notes.push(t("安装显卡驱动时屏幕会黑几秒，远程连接也可能断开，都属于正常现象。装完之前不要关机或断电，否则正在写的文件会损坏。"));
+  // Intel's graphics package is the only one RigWise runs without Intel's window (`silent_args` in intelcat.rs)
+  const intelGfx = intel.some((o) => o.silent);
+  // only when a graphics driver is in the batch (NVIDIA's, AMD's Adrenalin, Intel's, Windows Update's class "Display" or "Video")
+  if (nvidia || amdGfx || intelGfx || list.some((x) => ["display", "video"].includes(x.class.toLowerCase()))) notes.push(t("安装显卡驱动时屏幕会黑几秒，远程连接也可能断开，都属于正常现象。装完之前不要关机或断电，否则正在写的文件会损坏。"));
   if (Number(nvidia) + ids.length + cat.filter((x) => x.kind !== "store").length + Number(intel.length > 0) + amd.length > 1) notes.push(t("机灵会先把它们都下载并检查好，再一个一个安装。"));
   if (cat.length) notes.push(t("装驱动时设备会重新启动，网络或声音可能断开几秒；装完会确认设备真的换上了新驱动。"));
   if (list.some((x) => x.older)) notes.push(t("注意：勾选的 Windows 更新驱动里有比现在用的更旧的版本，装了会降级。"));
   if (list.some(isFirmware)) notes.push(t("勾选的更新里有主板 BIOS（固件）：装完要重启，Windows 会在重启时刷写 BIOS，期间可能黑屏好几分钟、重启几次，千万别断电、别关机；笔记本请插上电源。"));
   // Intel software already installed (intelcat.rs: matched by its MSI UpgradeCode), not a device's driver
   if (intel.length && intel.every((o) => o.software)) notes.push(t("机灵会先核对 Intel 驱动目录里的校验值、Intel 的数字签名并做病毒扫描，然后打开 Intel 自己的安装程序，请在它的窗口里按提示点完；装完机灵会确认装上了新版本。"));
+  else if (intelGfx) notes.push(t("机灵会先核对 Intel 驱动目录里的校验值、Intel 的数字签名并做病毒扫描，然后直接安装，不会弹出 Intel 的窗口，通常要几分钟；装完机灵会确认设备用上了新驱动。"));
   else if (intel.length) notes.push(t("机灵会先核对 Intel 驱动目录里的校验值、Intel 的数字签名并做病毒扫描，然后打开 Intel 自己的安装程序（Intel 不允许这些驱动静默安装），请在它的窗口里按提示点完；装完机灵会确认设备用上了新驱动。"));
   if (amd.length) notes.push(t("机灵会先核对 AMD 的数字签名并做病毒扫描（AMD 不公布校验值），然后打开 AMD 自己的安装程序，请在它的窗口里按提示点完；装完机灵会确认装上了新版本。"));
   if (amdGfx) notes.push(t("AMD 的安装程序会先问解压到哪里：用默认的 {dir} 就行，机灵会先把它设成只有管理员能改。笔记本和一体机：AMD 建议优先用电脑厂商提供的驱动，装了 AMD 官网的版本有问题时再装回厂商的。", { dir: "C:\\AMD" }));
