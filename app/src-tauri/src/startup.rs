@@ -94,12 +94,13 @@ pub struct ChangeResult {
     pub message: String,
 }
 
-/// A startup item that an app's update switched on (apps.rs `ItemResult::startup`).
+/// A startup item that an app's update or uninstall switched on (apps.rs `ItemResult::startup`,
+/// uninstall.rs `Uninstalled::startup`).
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Switched {
     pub id: String,
     pub name: String,
-    /// it was switched off before the update; false = there was no such item before
+    /// it was there before and off; false = there was no such item before
     pub again: bool,
 }
 
@@ -155,56 +156,92 @@ pub fn scan() -> Scan {
 /// Quick and read-only: no signers, hints or crash records. Of the services only those RigWise set
 /// to Manual: an installer that writes its service anew makes them start by themselves again.
 pub fn snapshot() -> Scan {
+    let mut s = start_entries();
+    if let Ok(root) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(SERVICES) {
+        s.items.extend(Journal::load().services.into_keys().filter_map(|n| root.open_subkey(&n).ok().map(|k| service_entry(&n, &k))));
+    }
+    s
+}
+
+/// `snapshot` for an uninstall, with every service of other makers whatever its start type: an
+/// uninstaller may switch on what is not its own. CCleaner 7's (7800X3D, 2026-12-25) woke the services
+/// its Performance Optimizer had put to sleep: three of other programs went from disabled to
+/// automatic or manual. Not for updates, whose own new service is part of what the user installs.
+pub fn snapshot_all() -> Scan {
+    let mut s = start_entries();
+    match RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(SERVICES) {
+        Ok(root) => s.items.extend(util::sub_keys(&root).iter().filter_map(|n| {
+            let k = root.open_subkey(n).ok()?;
+            third_party(&k).map(|_| service_entry(n, &k))
+        })),
+        Err(_) => s.unread.push(tr!("后台服务")),
+    }
+    s
+}
+
+/// The snapshot to compare `before` with. When Windows gave everything then and doesn't now, it is
+/// asked once more.
+pub fn snapshot_after(before: &Scan, take: fn() -> Scan) -> Scan {
+    let after = take();
+    if after.unread.is_empty() || !before.unread.is_empty() {
+        return after;
+    }
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    take()
+}
+
+fn start_entries() -> Scan {
     let mut v = Vec::new();
     let mut unread = Vec::new();
     scan_run(&mut v);
     scan_folders(&mut v);
     scan_tasks(&mut v, &mut unread);
-    let root = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(SERVICES).ok();
-    for name in Journal::load().services.into_keys() {
-        let Some(k) = root.as_ref().and_then(|r| r.open_subkey(&name).ok()) else { continue };
-        let image: String = k.get_value("ImagePath").unwrap_or_default();
-        let display: String = k.get_value("DisplayName").unwrap_or_default();
-        let display = if display.starts_with('@') { indirect(&display).unwrap_or_default() } else { display };
-        let file = program_file(&image);
-        v.push(Item {
-            id: format!("svc:{name}"),
-            kind: "service".into(),
-            name: if display.is_empty() { name.clone() } else { display },
-            command: image,
-            location: name,
-            publisher: String::new(),
-            program: String::new(),
-            missing: file.as_deref().is_some_and(|f| !exists(f, false)),
-            file,
-            crash: None,
-            enabled: k.get_value::<u32, _>("Start").unwrap_or(0) == 2,
-            needs_admin: true,
-            start: String::new(),
-            running: false,
-            hint: None,
-        });
-    }
     Scan { items: v, unread }
 }
 
-/// The startup items an update switched on, from `snapshot` right before its installer and after
-/// it: those that were off (Discord on the 5980HX and Samsung Magician on two PCs, 2026-12-23: off
+/// A service as the snapshots keep it.
+fn service_entry(name: &str, k: &RegKey) -> Item {
+    let image: String = k.get_value("ImagePath").unwrap_or_default();
+    let file = program_file(&image);
+    let start = start_type(k);
+    Item {
+        id: format!("svc:{name}"),
+        kind: "service".into(),
+        name: service_title(name, k),
+        command: image,
+        location: name.into(),
+        publisher: String::new(),
+        program: String::new(),
+        missing: file.as_deref().is_some_and(|f| !exists(f, false)),
+        file,
+        crash: None,
+        enabled: matches!(start, "auto" | "delayed"),
+        needs_admin: true,
+        start: start.into(),
+        running: false,
+        hint: None,
+    }
+}
+
+/// The startup items an update or uninstall switched on, from the snapshots right before its installer
+/// and after it: those that were off (Discord on the 5980HX and Samsung Magician on two PCs, 2026-12-23: off
 /// for years, on again after the update) and new ones. A program that already started with Windows
 /// and now does so through another entry isn't news (TRCC 2.1.8 has a task where 1.5.5 had a Run
-/// value); one that was switched off and came back under another entry is. Tasks Windows didn't give
-/// before the update aren't new ones.
+/// value); one that was switched off and came back under another entry is. Tasks and services Windows
+/// didn't give before aren't new ones. A service that went from disabled to manual isn't among them:
+/// it doesn't start with Windows (`startable`).
 pub fn switched_on(before: &Scan, after: &Scan) -> Vec<Switched> {
     // what a host runs is in its command line: two items of cmd.exe are not the same program
     let program = |i: &Item| i.file.as_deref().map(|f| if is_host(f) { i.command.to_lowercase() } else { program_key(f) });
     after
         .items
         .iter()
-        .filter(|a| a.enabled && !a.missing && (a.kind != "task" || before.unread.is_empty()))
+        .filter(|a| a.enabled && !a.missing)
         .filter_map(|a| {
             let again = match before.items.iter().find(|b| b.id.eq_ignore_ascii_case(&a.id)) {
                 Some(b) if b.enabled => return None,
                 Some(_) => true,
+                None if !before.unread.is_empty() && matches!(a.kind.as_str(), "task" | "service") => return None,
                 None => {
                     let mut same = before.items.iter().filter(|b| program(b).is_some() && program(b) == program(a)).peekable();
                     let known = same.peek().is_some();
@@ -217,6 +254,14 @@ pub fn switched_on(before: &Scan, after: &Scan) -> Vec<Switched> {
             Some(Switched { id: a.id.clone(), name: a.name.clone(), again })
         })
         .collect()
+}
+
+/// The services that were disabled and are manual now, by name. They don't start with Windows, and the
+/// startup page doesn't list them, but other programs can start them again: somebody had switched them
+/// off for good, so an uninstall says it, apart from what `switched_on` finds.
+pub fn startable(before: &Scan, after: &Scan) -> Vec<String> {
+    let was_disabled = |a: &Item| before.items.iter().any(|b| b.start == "disabled" && b.id.eq_ignore_ascii_case(&a.id));
+    after.items.iter().filter(|a| a.kind == "service" && a.start == "manual" && !a.missing && was_disabled(a)).map(|a| a.name.clone()).collect()
 }
 
 /// Windows' programs that only run somebody else's command or script.
@@ -786,49 +831,20 @@ fn scan_services(out: &mut Vec<Item>, unread: &mut Vec<String>) {
     let scm = unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) }.ok();
     for name in util::sub_keys(&root) {
         let Ok(k) = root.open_subkey(&name) else { continue };
-        let ty: u32 = k.get_value("Type").unwrap_or(0);
-        // own or shared process, not a per-user service template / instance, not a driver
-        if ty & 0x30 == 0 || ty & 0x40 != 0 {
+        let start = start_type(&k);
+        let enabled = matches!(start, "auto" | "delayed");
+        if !enabled && !journal.services.contains_key(&name) {
             continue;
         }
-        let start_n: u32 = k.get_value("Start").unwrap_or(0);
-        let delayed = k.get_value::<u32, _>("DelayedAutostart").unwrap_or(0) == 1;
-        let ours = journal.services.contains_key(&name);
-        if start_n != 2 && !ours {
-            continue;
-        }
-        let image: String = k.get_value("ImagePath").unwrap_or_default();
-        let Some(exe) = program_file(&image) else { continue };
-        let low = exe.to_lowercase();
-        if low.ends_with("\\svchost.exe") || low.contains("\\driverstore\\") {
-            continue;
-        }
-        let publisher = company(&exe);
-        if publisher.to_lowercase().contains("microsoft") {
-            continue;
-        }
-        let mut display: String = k.get_value("DisplayName").unwrap_or_default();
-        if display.starts_with('@') {
-            display = indirect(&display).unwrap_or_default();
-        }
-        if display.is_empty() {
-            display = name.clone();
-        }
-        let start = match start_n {
-            2 if delayed => "delayed",
-            2 => "auto",
-            3 => "manual",
-            4 => "disabled",
-            _ => "other",
-        };
+        let Some((image, exe, publisher)) = third_party(&k) else { continue };
         out.push(Item {
             id: format!("svc:{name}"),
             kind: "service".into(),
-            name: display,
+            name: service_title(&name, &k),
             command: image,
             location: name.clone(),
             publisher,
-            enabled: start_n == 2,
+            enabled,
             needs_admin: true,
             start: start.into(),
             running: scm.is_some_and(|m| service_running(m, &name)),
@@ -845,6 +861,42 @@ fn scan_services(out: &mut Vec<Item>, unread: &mut Vec<String>) {
             let _ = CloseServiceHandle(m);
         }
     }
+}
+
+/// The command, program file and company of a service another maker installed. None for drivers,
+/// per-user services, what svchost hosts, driver components (DriverStore) and Microsoft's own.
+fn third_party(k: &RegKey) -> Option<(String, String, String)> {
+    let ty: u32 = k.get_value("Type").unwrap_or(0);
+    // own or shared process, not a per-user service template / instance, not a driver
+    if ty & 0x30 == 0 || ty & 0x40 != 0 {
+        return None;
+    }
+    let image: String = k.get_value("ImagePath").unwrap_or_default();
+    let exe = program_file(&image)?;
+    let low = exe.to_lowercase();
+    if low.ends_with("\\svchost.exe") || low.contains("\\driverstore\\") {
+        return None;
+    }
+    let publisher = company(&exe);
+    (!publisher.to_lowercase().contains("microsoft")).then_some((image, exe, publisher))
+}
+
+/// `Item::start` of a service.
+fn start_type(k: &RegKey) -> &'static str {
+    match k.get_value::<u32, _>("Start").unwrap_or(0) {
+        2 if k.get_value::<u32, _>("DelayedAutostart").unwrap_or(0) == 1 => "delayed",
+        2 => "auto",
+        3 => "manual",
+        4 => "disabled",
+        _ => "other",
+    }
+}
+
+/// A service's display name, else its key's.
+fn service_title(name: &str, k: &RegKey) -> String {
+    let display: String = k.get_value("DisplayName").unwrap_or_default();
+    let display = if display.starts_with('@') { indirect(&display).unwrap_or_default() } else { display };
+    if display.is_empty() { name.to_string() } else { display }
 }
 
 /// Whether a service runs now (false when there is no such service).
@@ -1348,6 +1400,56 @@ mod tests {
         assert_eq!(program_file(r#""C:/Program Files/A/a.exe""#).as_deref(), Some(r"C:\Program Files\A\a.exe"));
         // an argument with slashes isn't the program's name
         assert_eq!(program_file(r#""C:\Program Files\A\a.exe" /url:https://x.y/z"#).as_deref(), Some(r"C:\Program Files\A\a.exe"));
+    }
+
+    /// CCleaner 7's uninstaller on the 7800X3D, with made-up services: disabled ones of other programs
+    /// came back as automatic (named with what starts with Windows) or manual (named apart).
+    #[test]
+    fn what_an_uninstall_switched_on() {
+        let svc = |name: &str, start: &str| Item {
+            id: format!("svc:{name}"), kind: "service".into(), name: format!("{name} Service"), enabled: matches!(start, "auto" | "delayed"), start: start.into(),
+            file: Some(format!(r"C:\Program Files\{name}\{name}.exe")), ..item(&format!(r"C:\Program Files\{name}\{name}.exe"), name)
+        };
+        let scan = |v: Vec<Item>| Scan { items: v, unread: vec![] };
+        let names = |v: Vec<Switched>| v.into_iter().map(|s| (s.name, s.again)).collect::<Vec<_>>();
+        let before = scan(vec![svc("Vpn", "disabled"), svc("Sync", "disabled"), svc("Print", "disabled"), svc("Backup", "manual"), svc("Chat", "auto"), svc("Tool", "manual"), svc("Off", "disabled")]);
+        let mut gone = svc("Gone", "auto");
+        gone.missing = true;
+        let after = scan(vec![svc("Vpn", "auto"), svc("Sync", "delayed"), svc("Print", "manual"), svc("Backup", "auto"), svc("Chat", "delayed"), svc("Tool", "manual"), svc("Off", "disabled"), svc("New", "auto"), svc("Idle", "manual"), gone]);
+        let on = |n: &str, again: bool| (format!("{n} Service"), again);
+        assert_eq!(names(switched_on(&before, &after)), [on("Vpn", true), on("Sync", true), on("Backup", true), on("New", false)]);
+        // manual before, or not there before: nobody had switched that one off
+        assert_eq!(startable(&before, &after), ["Print Service"]);
+        // the other way round (switched off meanwhile) and no change say nothing
+        assert!(switched_on(&after, &before).is_empty());
+        assert!(startable(&after, &before).is_empty() && startable(&before, &before).is_empty());
+        // Windows didn't give the services before: none is new or was disabled then
+        let unread = Scan { items: vec![], unread: vec!["services".into()] };
+        assert!(switched_on(&unread, &after).is_empty() && startable(&unread, &after).is_empty());
+        // the tasks weren't read, the services were: one of those is still known to have been off
+        let half = Scan { items: before.items.clone(), unread: vec!["tasks".into()] };
+        assert_eq!(names(switched_on(&half, &after)), [on("Vpn", true), on("Sync", true), on("Backup", true)]);
+        // a disabled service whose file is gone can't be started by anybody
+        let mut dead = svc("Print", "manual");
+        dead.missing = true;
+        assert!(startable(&before, &scan(vec![dead])).is_empty());
+    }
+
+    /// Read-only: what an uninstall's before/after comparison reads on this PC, and how long it takes.
+    #[test]
+    #[ignore]
+    fn live_snapshot_all() {
+        let t = std::time::Instant::now();
+        let v = snapshot_all();
+        println!("{} items in {:?}, not read: {:?}", v.items.len(), t.elapsed(), v.unread);
+        for i in v.items.iter().filter(|i| i.kind == "service") {
+            println!("{:8} | {} | {} | {:?}{}", i.start, i.id, i.name, i.file, if i.missing { " (missing)" } else { "" });
+        }
+        let again = snapshot_after(&v, snapshot_all);
+        assert!(switched_on(&v, &again).is_empty() && startable(&v, &again).is_empty());
+        // every service the startup page lists is among them
+        let listed: Vec<String> = scan().items.into_iter().filter(|i| i.kind == "service" && !v.items.iter().any(|s| s.id == i.id)).map(|i| i.id).collect();
+        assert!(listed.is_empty(), "{listed:?}");
     }
 
     /// Read-only: what an update's before/after comparison reads on this PC, and how long it takes.
