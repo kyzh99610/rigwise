@@ -126,6 +126,49 @@ pub(crate) fn search(s: &IUpdateSession, criteria: &str) -> Result<(IUpdateColle
     }
 }
 
+/// What isn't installed, hidden updates aside, as a search criterion. `kind` is "Driver", "Software" or
+/// "" (both). Without a DeploymentAction Windows assumes 'Installation' and leaves out, without a word,
+/// what Settings lists with a "Download & install" link of its own: KB5143899 (COLORFUL X870E,
+/// 2026-12-25), while the page said that Windows was up to date.
+fn offered_criteria(kind: &str, optional: bool) -> String {
+    let mut c = "IsInstalled=0 and IsHidden=0".to_string();
+    if !kind.is_empty() {
+        c += &format!(" and Type='{kind}'");
+    }
+    if optional && kind != "Driver" {
+        c = format!("({c}) or (IsInstalled=0 and IsHidden=0 and Type='Software' and DeploymentAction='OptionalInstallation')");
+    }
+    c
+}
+
+/// Everything Windows Update offers, the optional updates too. Microsoft documents that action
+/// (`daOptionalInstallation`), but not its name in a search: a Windows that refuses it
+/// (WU_E_INVALID_CRITERIA) is asked the old way, or nothing at all would be found there.
+fn search_offered(s: &IUpdateSession, kind: &str) -> Result<(IUpdateCollection, bool), String> {
+    match search(s, &offered_criteria(kind, true)) {
+        Err(e) if e.contains("0x80240032") => {
+            crate::util::log("Windows Update: this Windows can't search for optional updates, they aren't listed");
+            search(s, &offered_criteria(kind, false))
+        }
+        r => r,
+    }
+}
+
+/// A search of the local Windows Update database, without asking a server: about a second. Here too
+/// Windows leaves out optional updates unless they are asked for: looking for KB5143899 by its id found
+/// nothing (2026-12-25). `criteria` mustn't hold an "or", which Windows takes only between whole groups.
+fn search_local(s: &IUpdateSession, criteria: &str) -> Option<IUpdateCollection> {
+    unsafe {
+        let searcher = s.CreateUpdateSearcher().ok()?;
+        let _ = searcher.SetOnline(VARIANT_FALSE);
+        searcher
+            .Search(&BSTR::from(format!("({criteria}) or ({criteria} and DeploymentAction='OptionalInstallation')")))
+            .or_else(|_| searcher.Search(&BSTR::from(criteria)))
+            .and_then(|r| r.Updates())
+            .ok()
+    }
+}
+
 /// Ok(false) = "succeeded with errors": the list may be short.
 #[allow(non_upper_case_globals)]
 fn search_result(code: OperationResultCode) -> Result<bool, String> {
@@ -183,6 +226,15 @@ fn waits_for_restart(u: &IUpdate) -> bool {
     unsafe { u.cast::<IUpdate2>().and_then(|u2| u2.RebootRequired()).map(|b| b.as_bool()).unwrap_or(false) }
 }
 
+/// Windows leaves it to the user. Two marks, and an update may carry only one: KB5143899 was offered
+/// for optional installation with BrowseOnly false and AutoSelectOnWebSites true (2026-12-25).
+fn is_optional(u: &IUpdate) -> bool {
+    unsafe {
+        u.DeploymentAction().map(|a| a == daOptionalInstallation).unwrap_or(false)
+            || u.cast::<IUpdate3>().and_then(|u3| u3.BrowseOnly()).map(|b| b.as_bool()).unwrap_or(false)
+    }
+}
+
 fn size_of(u: &IUpdate) -> u64 {
     unsafe { u.MaxDownloadSize().ok().map(|d| dec_bytes(&d)).unwrap_or(0) }
 }
@@ -210,11 +262,8 @@ const SIZE_ON_DEMAND: &str = tk!("大小不定");
 /// "Pending restart"). Searches the local Windows Update database only, so it is quick.
 pub fn pending_restart() -> Vec<String> {
     let Ok(s) = session() else { return vec![] };
+    let Some(ups) = search_local(&s, "RebootRequired=1") else { return vec![] };
     unsafe {
-        let Ok(searcher) = s.CreateUpdateSearcher() else { return vec![] };
-        let _ = searcher.SetOnline(VARIANT_FALSE);
-        let Ok(r) = searcher.Search(&BSTR::from("RebootRequired=1")) else { return vec![] };
-        let Ok(ups) = r.Updates() else { return vec![] };
         let mut out = Vec::new();
         for i in 0..ups.Count().unwrap_or(0) {
             if let Ok(u) = ups.get_Item(i) {
@@ -232,7 +281,7 @@ pub fn pending_restart() -> Vec<String> {
 /// The bool: Windows searched everything (`search`).
 pub fn scan() -> Result<(Vec<DriverUpdate>, Vec<WinUpdate>, bool), String> {
     let s = session()?;
-    let (ups, whole) = search(&s, "IsInstalled=0 and IsHidden=0")?;
+    let (ups, whole) = search_offered(&s, "")?;
     let mut drivers = Vec::new();
     let mut sys = Vec::new();
     let mut seen = HashSet::new();
@@ -305,7 +354,7 @@ pub fn scan() -> Result<(Vec<DriverUpdate>, Vec<WinUpdate>, bool), String> {
                     size_text: if size > 0 { fmt_size(size) } else { crate::i18n::t(SIZE_ON_DEMAND) },
                     severity: u.MsrcSeverity().map(|b| b.to_string()).unwrap_or_default(),
                     category,
-                    optional: u.cast::<IUpdate3>().and_then(|u3| u3.BrowseOnly()).map(|b| b.as_bool()).unwrap_or(false),
+                    optional: is_optional(&u),
                     big,
                     definitions,
                     reboot: u.InstallationBehavior().and_then(|b| b.RebootBehavior()).map(|r| r.0.clamp(0, 2) as u8).unwrap_or(2),
@@ -487,12 +536,7 @@ pub fn install(ids: &[String], kind: &str, rep: &Reporter) -> Vec<ItemResult> {
     for id in ids {
         rep.send(id, "search", &tr!("正在向 Windows 更新确认（可能要一两分钟）…"));
     }
-    let criteria = if kind.is_empty() {
-        "IsInstalled=0 and IsHidden=0".to_string()
-    } else {
-        format!("IsInstalled=0 and IsHidden=0 and Type='{kind}'")
-    };
-    let all = match search(&s, &criteria) {
+    let all = match search_offered(&s, kind) {
         Ok((a, _)) => a,
         Err(e) => {
             fail_all(&e, &mut results);
@@ -695,10 +739,8 @@ fn became(id: &str, title: &str, installed: &[Known], offered: &[Known]) -> Gone
 
 /// Updates from the local Windows Update database, without asking a server (1.3 s for the installed ones).
 fn local_updates(s: &IUpdateSession, criteria: &str) -> Vec<Known> {
+    let Some(ups) = search_local(s, criteria) else { return vec![] };
     unsafe {
-        let Ok(searcher) = s.CreateUpdateSearcher() else { return vec![] };
-        let _ = searcher.SetOnline(VARIANT_FALSE);
-        let Ok(ups) = searcher.Search(&BSTR::from(criteria)).and_then(|r| r.Updates()) else { return vec![] };
         (0..ups.Count().unwrap_or(0)).filter_map(|i| ups.get_Item(i).ok()).map(|u| Known::of(&u)).collect()
     }
 }
@@ -715,10 +757,8 @@ fn local_state(s: &IUpdateSession, id: &str) -> Option<(String, bool)> {
     if !is_update_id(id) {
         return None;
     }
+    let ups = search_local(s, &format!("UpdateID='{id}'"))?;
     unsafe {
-        let searcher = s.CreateUpdateSearcher().ok()?;
-        let _ = searcher.SetOnline(VARIANT_FALSE);
-        let ups = searcher.Search(&BSTR::from(format!("UpdateID='{id}'"))).ok()?.Updates().ok()?;
         if ups.Count().unwrap_or(0) < 1 {
             return None;
         }
@@ -738,6 +778,39 @@ mod tests {
         assert_eq!(search_result(orcSucceeded), Ok(true));
         assert_eq!(search_result(orcSucceededWithErrors), Ok(false));
         assert!(search_result(orcFailed).is_err() && search_result(orcAborted).is_err());
+    }
+
+    #[test]
+    fn a_search_names_the_optional_updates() {
+        use super::offered_criteria;
+        const PLAIN: &str = "IsInstalled=0 and IsHidden=0";
+        const OPTIONAL: &str = "(IsInstalled=0 and IsHidden=0 and Type='Software' and DeploymentAction='OptionalInstallation')";
+        assert_eq!(offered_criteria("", true), format!("({PLAIN}) or {OPTIONAL}"));
+        assert_eq!(offered_criteria("Software", true), format!("({PLAIN} and Type='Software') or {OPTIONAL}"));
+        // a search for drivers never brings a Windows update, and a refused one is asked again without
+        assert_eq!(offered_criteria("Driver", true), format!("{PLAIN} and Type='Driver'"));
+        assert_eq!(offered_criteria("", false), PLAIN);
+        assert_eq!(offered_criteria("Software", false), format!("{PLAIN} and Type='Software'"));
+    }
+
+    /// What the search finds with and without the optional updates, and that Windows names a criterion
+    /// it doesn't know the way `search_offered` expects: read-only.
+    #[test]
+    #[ignore]
+    fn live_wu_offered() {
+        use super::*;
+        let s = session().expect("session");
+        for optional in [false, true] {
+            let t = Instant::now();
+            let (ups, whole) = search(&s, &offered_criteria("", optional)).expect("search");
+            let n = unsafe { ups.Count().unwrap_or(0) };
+            println!("optional {optional}: {n} found, whole {whole}, {} ms", t.elapsed().as_millis());
+            for u in (0..n).filter_map(|i| unsafe { ups.get_Item(i).ok() }) {
+                println!("  {} {:?} optional {}", update_id(&u), unsafe { u.Title() }.map(|b| b.to_string()), is_optional(&u));
+            }
+        }
+        let e = search(&s, "IsInstalled=0 and DeploymentAction='NoSuchThing'").err().expect("an unknown action is refused");
+        assert!(e.contains("0x80240032"), "{e}");
     }
 
     /// What the local Windows Update database says about the update in RIGWISE_WU_ID (title,

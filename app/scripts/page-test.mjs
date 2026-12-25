@@ -199,6 +199,19 @@ const CASES = {
     await go("winupdate");
     if (await ticked("wu", "one")) out.push("winupdate: a rescan ticked again what the user had unticked");
     if (!(await ticked("wu", "two"))) out.push("winupdate: a rescan unticked a row the user left ticked");
+    // an optional update is listed with its tag and left to the user, also when it is new; once ticked it stays so
+    await change(`(a) => a.scan_drivers.system_updates.push({ ...a.scan_drivers.system_updates[0], id: "four", title: "four", optional: true })`);
+    await go("drivers");
+    await rescan("scan_drivers", "scan-drivers");
+    await go("winupdate");
+    if ((await ticked("wu", "four")) !== false) out.push("winupdate: a new optional update is missing or ticked");
+    const tag = await js(`[...document.querySelectorAll("#main tr")].find((x) => x.querySelector('input[data-id="four"]'))?.querySelector(".tag")?.innerText ?? ""`);
+    if (tag !== "可选") out.push(`winupdate: an optional update is tagged "${tag}"`); // i18n-ignore
+    await tick("wu", "four");
+    await go("drivers");
+    await rescan("scan_drivers", "scan-drivers");
+    await go("winupdate");
+    if (!(await ticked("wu", "four"))) out.push("winupdate: a rescan unticked an optional update the user picked");
 
     // a lookup that fails in between lists nothing: the next good one still knows what was unticked
     const b = structuredClone(FINE);
