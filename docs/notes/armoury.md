@@ -14,7 +14,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Until 0.8.27 any 3 in 14 days made the card yellow: on the 13900KS (2026-12-22) Get-AppxVersion.exe of ASUS Update, 6 crashes from 12-10 to 12-12, 3 of them in clr.dll at the offset where CCleaner's host had crashed too, kept it at 建议处理 ten days later with nothing to update).
 - Two repairs, each with a setup ASUS already put on the PC.
 - The first: a lighting part (HAL) that is installed while the version key its MSI writes (`CLSID\{class}\Instance\{E9BBD754-…}\Instance\{part}`, found by reading the cached MSI's Registry table, `trust::msi_query`) is gone.
-- Armoury Crate then reports error 4152 for "ASUS HAL Central" on every try although the setups end with 0 (`FailedVersionMismatch` in ROGLiveService's log): on the 7700X (2026-12-21) an earlier uninstall had left SnDDR and NuDDR5Light like that.
+- Armoury Crate then reports error 4152 for "ASUS HAL Central" on every try although the setups end with 0 (`FailedVersionMismatch` in ROGLiveService's log): on the 7700X (2026-12-21) SnDDR and NuDDR5Light were like that.
+  How they lost the key isn't known: Windows Installer has no uninstall of either since 2025-09-30, but most of the other lighting parts were uninstalled there on 2026-11-06.
 - `repair` runs the part's own setup from `ProgramData\Package Cache\{bundle}` with /repair (admin-only place and valid signature required; not `msiexec /f`, which would write the bundle's uninstall path empty) after a restore point, and checks that the key is back.
 - Checked there: the update went through after it, and with NuDDR5Light's keys deleted on purpose the card named the fault and the button wrote them back identical.
 - Also seen: ASUS's AXSP Setup.exe crashed on every try in October and November and installed cleanly from the offline package 1.6.2.4 once the leftovers (dead uninstall entries, AsusCertService, Asusgio3) were removed and the PC restarted;
@@ -26,11 +27,15 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 
 - Found on the 9800X3D / X670E EXTREME after Kingston's and Patriot's two parts were uninstalled, and the same on the 13900KS after five (those three, WD AN1500, ENE QSI Loki), each compared with the shadow copy from just before.
 - Gone from `Classes\Interface`, in the 32-bit and the 64-bit view alike: IAacLedDevice, IAacLedDevice2, IAacLedDeviceOpt, IAacLedDeviceOpt2, IAsusAacLedDeviceHal, IAsusAacLedDeviceHal2 and IAsusMotherboardHal, all with the motherboard part's type library `{57E4E792-2CF6-48E5-BF2B-10F19F857B9E}`.
+- On the 9700X and the 7700X (2026-12-25, all 7 there in both views) they name the memory parts' type libraries instead, `{266D58DB-1313-40CB-83AD-83DF65283594}` (`ASUS_Aac_DRAM\Aac3572DramHal.tlb`) and `{714D98C4-02BF-42B4-A711-09490ABE89ED}` (`KINGSTON_Aac_DRAM\AacKingstonDramHal.tlb`): probably the part that registered last.
+  So another PC's keys may name a library this PC doesn't have, and after an uninstall the library each key names has to be there too, with its file.
+- The 9700X had the same fault without anyone noticing: Kingston's and ASUS's memory parts uninstalled on 2026-12-18, no motherboard or ARGB header at the AURA service's next start (2026-12-20 18:26), and both back after ROG Live Service installed the two parts again (2026-12-22 11:39, as “Optional Hal”; whether by itself or after a click in Armoury Crate isn't known).
 - The parts share these interfaces, and an uninstaller unregisters them for all; probably Kingston's, the only one of the five that is a program of its own (LocalServer32) and not a DLL (not tested alone).
 - Without them the AURA service no longer gets the motherboard part's devices at its next start (X670E EXTREME: before, `Mainboard_Master`, `AddressableStrip` and `MATRIX_Motherboard` in LightingService.log, after, only keyboard, mouse and headset); a service that is already running shows nothing.
 - `lost()` doesn't see it, because it looks only at each part's version key, and `/repair` of the motherboard part doesn't register again (its RegisterAac runs only for a first install or an upgrade).
 - Repaired on the 13900KS (2026-12-25, elevated, outside the Claude app's package) by writing the 14 keys back from the shadow copy: per interface its name, `ProxyStubClsid32` {00020424-0000-0000-C000-000000000046} and `TypeLib` with `Version` 1.0, all REG_SZ, 56 values.
-  After one restart of the AURA service its log counts the same devices as the start before the uninstall (4, 4, 1, 1, 1).
+  After one restart of the AURA service its log counts the same devices as the start before the uninstall (4, 4, 1, 1, 1), `_syncDeviceCount(6)`, and Mainboard_Master and AddressableStrip in CheckInGroupDeviceSetLedsConsistency's `_deviceName`.
+  GetAllPossibleDeviceId and GetAuraControllers prove nothing, they also list devices the PC doesn't have (7700X).
   Not checked: a restart of the PC, and ASUS's own way, `/regserver` of the motherboard part's two programs.
 - So no lighting part may be uninstalled without a copy of these keys first and a comparison afterwards.
 
