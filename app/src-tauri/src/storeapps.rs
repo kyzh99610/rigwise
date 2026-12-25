@@ -155,12 +155,15 @@ fn local_date(t: i64) -> Option<String> {
     (t > 0).then(|| at.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
 }
 
+/// A name Windows can't resolve comes back empty or as it stands in the manifest.
+fn shown(s: windows::core::Result<HSTRING>) -> Option<String> {
+    s.map(|s| s.to_string().trim().to_string()).ok().filter(|s| !s.is_empty() && !s.starts_with("ms-resource:"))
+}
+
 fn describe(p: &Package, blocked: impl Fn(&str) -> Option<bool>) -> windows::core::Result<StoreApp> {
     let id = p.Id()?;
     let family = id.FamilyName()?.to_string();
     let v = id.Version()?;
-    // a name Windows can't resolve comes back empty or as it stands in the manifest
-    let shown = |s: windows::core::Result<HSTRING>| s.map(|s| s.to_string().trim().to_string()).ok().filter(|s| !s.is_empty() && !s.starts_with("ms-resource:"));
     Ok(StoreApp {
         name: shown(p.DisplayName()).unwrap_or(id.Name()?.to_string()),
         publisher: shown(p.PublisherDisplayName()).unwrap_or_default(),
@@ -186,6 +189,56 @@ pub(crate) fn own_account() -> Result<(), String> {
         return Err(tr!("机灵现在用的是另一个管理员账户，看不到你自己账户里的商店应用。请直接打开机灵，在 Windows 问要不要用管理员身份时点“否”，再来这里卸载"));
     }
     Ok(())
+}
+
+/// A package of this account, for the start-up tasks its manifest declares (`storestart.rs`).
+pub(crate) struct Pack {
+    pub family: String,
+    /// where its manifest is; "" when Windows names no folder
+    pub dir: String,
+    package: Package,
+}
+
+impl Pack {
+    fn id(&self, f: impl Fn(&windows::ApplicationModel::PackageId) -> windows::core::Result<HSTRING>) -> String {
+        self.package.Id().and_then(|i| f(&i)).map(|s| s.to_string()).unwrap_or_default()
+    }
+    pub(crate) fn id_name(&self) -> String {
+        self.id(|i| i.Name())
+    }
+    pub(crate) fn full(&self) -> String {
+        self.id(|i| i.FullName())
+    }
+    pub(crate) fn name(&self) -> String {
+        shown(self.package.DisplayName()).unwrap_or_else(|| self.id_name())
+    }
+    pub(crate) fn publisher(&self) -> String {
+        shown(self.package.PublisherDisplayName()).unwrap_or_default()
+    }
+    /// The folder of its programs: outside the package for one with an external location.
+    pub(crate) fn programs(&self) -> String {
+        self.package.EffectiveExternalPath().map(|d| d.to_string()).ok().filter(|d| !d.is_empty()).unwrap_or_else(|| self.dir.clone())
+    }
+}
+
+/// The packages of this account that may bring programs (Windows' own too), all or one family's, and
+/// how many more Windows names without saying what they are.
+pub(crate) fn packs(family: Option<&str>) -> Result<(Vec<Pack>, usize), String> {
+    let pm = PackageManager::new().map_err(win_err)?;
+    let all = match family {
+        Some(f) => pm.FindPackagesByUserSecurityIdPackageFamilyName(&HSTRING::new(), &HSTRING::from(f)),
+        None => pm.FindPackagesByUserSecurityId(&HSTRING::new()),
+    };
+    let (mut out, mut unread) = (vec![], 0);
+    for package in all.map_err(win_err)? {
+        let family = package.Id().and_then(|i| i.FamilyName()).map(|f| f.to_string());
+        match (Kind::of(&package), family) {
+            (Ok(k), _) if k.framework || k.resource || k.bundle => {}
+            (Ok(_), Ok(family)) => out.push(Pack { family, dir: package.InstalledPath().map(|d| d.to_string()).unwrap_or_default(), package }),
+            _ => unread += 1,
+        }
+    }
+    Ok((out, unread))
 }
 
 pub fn scan() -> Result<StoreScan, String> {

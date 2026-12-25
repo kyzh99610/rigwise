@@ -48,6 +48,9 @@ await cdp("Runtime.enable");
 const make = new Answers(APP);
 const MARK = "<x-raw></x-raw>&amp;";
 const FULL = make.all(true, MARK);
+// the startup page's own words: a Store app a policy switched on, and hints with their tags
+["unused", "fixed", "crash"].forEach((level, i) => Object.assign(FULL.scan_startup.items[i], { hint: { level, text: MARK } }));
+FULL.scan_startup.items[1].kind = "store";
 const EMPTY = make.all(false);
 const DISK = { ...structuredClone(FULL.scan_disks.disks[0]), model: "Sample SSD", health: "good", problems: [], notes: [], link_note: "" };
 const FINE = { ...EMPTY, scan_disks: { ...EMPTY.scan_disks, disks: [DISK] }, is_admin: true, get_system_info: { ...EMPTY.get_system_info, computer: "SAMPLE-PC", winget: "v1.0", is_admin: true } };
@@ -251,6 +254,15 @@ const CASES = {
     await change(`(a) => Object.assign(a, structuredClone(__good))`);
     await rescan("scan_startup", "scan-startup");
     if ((await on()) !== false) out.push("startup: a scan that couldn't read the tasks dropped the user's switch");
+    // a Store app's row has a switch like any other, except where Windows or the app leaves no choice
+    const store = (id, hint) => ({ ...structuredClone(c.scan_startup.items[0]), id, name: id, kind: "store", program: "", needs_admin: false, hint });
+    await open({ ...c, scan_startup: { items: [store("free", null), store("fixed", { level: "fixed", text: "WHY" })], unread: [] } });
+    await go("startup");
+    for (const id of ["free", "fixed"]) await js(`document.querySelector('#main input[data-startup="${id}"]').click()`);
+    const rows = await js(`[...document.querySelectorAll("#st-list tr")].map((r) => [r.querySelector("input").checked, r.querySelector("input").disabled, r.innerText.includes("Microsoft Store"), r.innerText.includes("WHY")].join())`);
+    if (rows.join(" ") !== "false,false,true,false true,true,true,true") out.push(`startup: the Store apps' switches: ${rows.join(" ")}`);
+    const n = await js(`document.querySelector('#main [data-act="apply-startup"]').innerText`);
+    if (!n.includes("1")) out.push(`startup: one switch moved, the button says ${n}`);
   },
 
   /** The live monitor after a time without samples (minimized, in the tray, on another virtual desktop):

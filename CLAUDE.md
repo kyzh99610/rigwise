@@ -127,7 +127,7 @@ Rust files are in `app/src-tauri/src`, notes in `docs/notes`.
 | `armoury.rs` | `armoury.md` | RigWise downloads no ASUS component; both repairs use a setup ASUS already put on the PC |
 | `uninstall.rs` `storeapps.rs` `debloat.rs` `leftovers.rs` | `uninstall.md` | leftovers only of programs uninstalled through RigWise; folders and shortcuts go to the Recycle Bin; Store apps go for the own account only, after a question that says their data goes too |
 | `defender.rs` | `safety.md` | a scan starts only on a click; see the safety rules |
-| `cleanup.rs` `drvstore.rs` `space.rs` `registry.rs` `startup.rs` `repair.rs` `disk.rs` | `care.md` | never cookies, history or passwords; startup items are turned off, never deleted |
+| `cleanup.rs` `drvstore.rs` `space.rs` `registry.rs` `startup.rs` `storestart.rs` `repair.rs` `disk.rs` | `care.md` | never cookies, history or passwords; startup items are turned off, never deleted |
 | `hw.rs` `tips.rs` `whea.rs` `battery.rs` `accel.rs` `display.rs` `pcie.rs` `gpudb.rs` `clock.rs` `nvml.rs` `nvapi.rs` `adlx.rs` | `hardware.md` | getters only: no tip and no module changes a hardware or driver setting |
 | `sensors.rs` `sharedmem.rs` `pdh.rs` `procs.rs` `tray.rs` `flyout.ts` `bench.rs` `stress.rs` `memgentle.rs` | `monitor.md` | readings stay in memory; nothing goes to disk unless the user records |
 | `ring0.rs` `msr.rs` `spd.rs` `memtiming.rs` `superio.rs` `smu.rs` `asusfan.rs` `gbtfan.rs` | `ring0.md` | read-only, see the safety rules |

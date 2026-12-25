@@ -1,10 +1,11 @@
 //! Startup manager: programs that start with Windows (Run keys, Startup folders, scheduled tasks
-//! that run at sign-in or boot) and third-party services that start automatically.
+//! that run at sign-in or boot, Store apps) and third-party services that start automatically.
 //!
 //! Turning one off never deletes anything and is undone by turning it back on:
 //! - Run entries and Startup-folder shortcuts are switched off the way Task Manager does it
 //!   (the StartupApproved values), so Task Manager shows the same state;
 //! - scheduled tasks are disabled in Task Scheduler;
+//! - Store apps are switched where Task Manager switches them (`storestart.rs`);
 //! - services are set to Manual (they can still start when the program that needs them asks); the
 //!   previous start type (automatic or delayed) is kept in `startup-changes.json` for turning it
 //!   back on.
@@ -39,13 +40,14 @@ use crate::{system, util};
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Item {
-    /// stable id: run:<HKCU|HKLM|HKLM32>:<value>, folder:<user|common>:<file>, task:<path>, svc:<name>
+    /// stable id: run:<HKCU|HKLM|HKLM32>:<value>, folder:<user|common>:<file>, task:<path>, svc:<name>,
+    /// store:<package family>:<TaskId>
     pub id: String,
-    /// run | folder | task | service
+    /// run | folder | task | service | store
     pub kind: String,
     pub name: String,
     pub command: String,
-    /// where Windows keeps it (registry key, folder, task path, service name)
+    /// where Windows keeps it (registry key, folder, task path, service name, package family and task)
     pub location: String,
     /// company name from the program's version information, else its valid signature's signer
     pub publisher: String,
@@ -53,10 +55,10 @@ pub struct Item {
     pub program: String,
     /// the program file `publisher` was looked up in
     #[serde(skip)]
-    file: Option<String>,
+    pub(crate) file: Option<String>,
     /// it crashed: a task whose last run ended in a crash, a service Windows saw end unexpectedly
     #[serde(skip)]
-    crash: Option<Crash>,
+    pub(crate) crash: Option<Crash>,
     /// starts automatically now
     pub enabled: bool,
     /// changing it needs administrator rights
@@ -72,7 +74,8 @@ pub struct Item {
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Hint {
-    /// unused (hardware for it isn't here) | keep (better left on) | gone (file missing)
+    /// unused (hardware for it isn't here) | keep (better left on) | gone (file missing) | crash |
+    /// optional (safe to turn off) | fixed (can't be switched)
     pub level: String,
     pub text: String,
 }
@@ -129,8 +132,10 @@ pub fn scan() -> Scan {
     let journal = Journal::load();
     v.retain(|i| !(i.kind == "service" && i.publisher == "Microsoft Corporation" && !i.id.strip_prefix("svc:").is_some_and(|n| journal.services.contains_key(n))));
     fill_programs(&mut v);
+    // these name their app and publisher themselves
+    crate::storestart::scan(&mut v, &mut unread);
     let hw = Hardware::detect();
-    for it in &mut v {
+    for it in v.iter_mut().filter(|i| i.hint.is_none()) {
         it.hint = hint_for(it, &hw);
     }
     // hints first (most useful at the top), then by name
@@ -861,7 +866,7 @@ fn service_running(scm: SC_HANDLE, name: &str) -> bool {
 }
 
 /// "@C:\path\x.dll,-101" display names.
-fn indirect(s: &str) -> Option<String> {
+pub(crate) fn indirect(s: &str) -> Option<String> {
     let mut buf = [0u16; 512];
     unsafe { SHLoadIndirectString(&HSTRING::from(s), &mut buf, None) }.ok()?;
     Some(String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]))
@@ -1161,6 +1166,7 @@ pub fn apply(changes: &[Change], rep: &Reporter) -> Vec<ChangeResult> {
             "run" | "folder" => set_approved(&it, c.enable),
             "task" => set_task(it.id.trim_start_matches("task:"), c.enable),
             "service" => set_service(&it.location, c.enable),
+            "store" => crate::storestart::set(&it.id, c.enable),
             _ => Err(tr!("内部错误")),
         };
         let (ok, message) = match r {

@@ -4707,9 +4707,9 @@ function pageStartup() {
 function startupList() {
   if (!S.st) return "";
   const busy = !!S.busy;
-  const KIND: Record<string, string> = { run: t("登录时运行"), folder: t("启动文件夹"), task: t("计划任务") };
+  const KIND: Record<string, string> = { run: t("登录时运行"), folder: t("启动文件夹"), task: t("计划任务"), store: t("Microsoft Store 应用") };
   const START: Record<string, string> = { auto: t("自动"), delayed: t("自动（延迟）"), manual: t("手动"), disabled: t("已禁用") };
-  const HINT: Record<string, [string, string]> = { unused: ["info", t("用不上")], keep: ["warn", t("建议保留")], gone: ["bad", t("文件已不在")], crash: ["bad", t("崩溃过")], optional: ["", t("可以关")] };
+  const HINT: Record<string, [string, string]> = { unused: ["info", t("用不上")], keep: ["warn", t("建议保留")], gone: ["bad", t("文件已不在")], crash: ["bad", t("崩溃过")], optional: ["", t("可以关")], fixed: ["", t("改不了")] };
   const row = (i: StartupItem) => {
     const want = stWant(i);
     const changed = want !== i.enabled;
@@ -4718,7 +4718,7 @@ function startupList() {
       ? `${esc(START[i.start] ?? i.start)}${i.running ? ` · ${esc(t("运行中"))}` : ""}`
       : esc(i.enabled ? t("开机自动运行") : t("已关闭"));
     const st = S.stStatus[i.id];
-    return `<tr class="${changed ? "changed" : ""}"><td style="width:58px"><label class="switch" title="${esc(want ? t("开机自动运行") : t("已关闭"))}"><input type="checkbox" data-startup="${esc(i.id)}" ${want ? "checked" : ""} ${busy ? "disabled" : ""}><span></span></label></td>
+    return `<tr class="${changed ? "changed" : ""}"><td style="width:58px"><label class="switch" title="${esc(want ? t("开机自动运行") : t("已关闭"))}"><input type="checkbox" data-startup="${esc(i.id)}" ${want ? "checked" : ""} ${busy || i.hint?.level === "fixed" ? "disabled" : ""}><span></span></label></td>
       <td><div class="name">${esc(i.name)}${KIND[i.kind] ? ` <span class="tag">${esc(KIND[i.kind])}</span>` : ""}${i.needs_admin && !S.admin ? ` <span class="tag">${esc(t("需要管理员"))}</span>` : ""}</div>
         <div class="meta ellipsis" title="${esc(i.command || i.location)}">${i.program ? `${esc(t("属于 {p}", { p: i.program }))} · ` : ""}${esc(i.publisher || t("未知发布者"))} · <span class="mono">${esc(i.command || i.location)}</span></div>${hint}</td>
       <td style="width:150px">${st ? statusHtml(st) : `<div class="meta">${state}</div>${changed ? `<span class="tag ${want ? "" : "warn"}" style="margin-left:0">${esc(want ? t("将打开") : t("将关闭"))}</span>` : ""}`}</td></tr>`;
@@ -4728,7 +4728,7 @@ function startupList() {
   const shown = S.st.filter(match);
   let h = shown.length ? "" : `<div class="panel empty">${esc(t("没有匹配的开机启动项"))}</div>`;
   const groups: [string, string, StartupItem[]][] = [
-    [t("开机自动运行的程序"), t("登录 Windows 时启动的程序，包括计划任务里“登录时”或“开机时”运行的。"), shown.filter((i) => i.kind !== "service")],
+    [t("开机自动运行的程序"), t("登录 Windows 时启动的程序，包括微软商店的应用，以及计划任务里“登录时”或“开机时”运行的。"), shown.filter((i) => i.kind !== "service")],
     [t("后台服务"), t("第三方软件装的、设成自动启动的服务。Windows 自己的服务和驱动组件不在这里，不会被改动。"), shown.filter((i) => i.kind === "service")],
   ];
   for (const [title, desc, items] of groups) {

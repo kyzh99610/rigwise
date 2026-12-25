@@ -892,6 +892,40 @@ fn real_key_with(full: &str, sid: &str, target_of: impl Fn(&str) -> Option<Strin
     target.eq_ignore_ascii_case(&format!(r"\REGISTRY\USER\{user}_Classes")).then(|| format!(r"HKEY_USERS\{user}_Classes{tail}"))
 }
 
+/// Why a key wasn't opened by `open_unlinked`.
+pub(crate) fn linked() -> std::io::Error {
+    std::io::Error::other(tr!("注册表里这个位置被换成了链接，为安全起见没有改动"))
+}
+
+/// A key for the elevated app to write in although the user's own programs can change it: every key on
+/// the way is opened on itself, and a registry link is refused, so no planted link turns the write to
+/// somewhere those programs can't reach. The link Windows makes is resolved first (`real_key`).
+pub(crate) fn open_unlinked(full: &str, access: u32) -> std::io::Result<RegKey> {
+    let (hive, sub) = split_key(&real_key(full)).ok_or(std::io::ErrorKind::InvalidInput)?;
+    let parts: Vec<&str> = sub.split('\\').filter(|p| !p.is_empty()).collect();
+    let mut k = RegKey::predef(hive);
+    for (i, part) in parts.iter().enumerate() {
+        k = unlinked_child(&k, part, if i + 1 == parts.len() { access } else { KEY_READ })?;
+    }
+    Ok(k)
+}
+
+/// One key below `k`, by its own name, for `open_unlinked`.
+pub(crate) fn unlinked_child(k: &RegKey, name: &str, access: u32) -> std::io::Result<RegKey> {
+    no_link(k.open_subkey_with_options_flags(name, REG_OPTION_OPEN_LINK, access)?)
+}
+
+/// The same, made when it isn't there yet (then true). Opening a link on itself holds for making a key
+/// too: nothing appears at the place a planted link points to.
+pub(crate) fn unlinked_or_new(k: &RegKey, name: &str, access: u32) -> std::io::Result<(RegKey, bool)> {
+    let (c, how) = k.create_subkey_with_options_flags(name, REG_OPTION_OPEN_LINK, access)?;
+    Ok((no_link(c)?, how == REG_CREATED_NEW_KEY))
+}
+
+fn no_link(k: RegKey) -> std::io::Result<RegKey> {
+    if k.get_raw_value("SymbolicLinkValue").is_ok_and(|v| v.vtype == REG_LINK) { Err(linked()) } else { Ok(k) }
+}
+
 fn check_keys(full: &str, tree: bool) -> Result<(), String> {
     use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS};
     let (h, rest) = full.split_once('\\').ok_or_else(|| tr!("键路径不对"))?;
@@ -1305,30 +1339,45 @@ mod tests {
         let real = create(t, "Real", REG_OPTION_NON_VOLATILE);
         let a = create(t, "A", REG_OPTION_NON_VOLATILE);
         let link = create(a, "Link", REG_OPTION_CREATE_LINK);
-        let target: Vec<u8> = format!(r"\REGISTRY\USER\{}\{top}\Real", crate::startup::current_sid()).encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-        let set = unsafe { RegSetValueExW(link, w!("SymbolicLinkValue"), None, REG_LINK, Some(&target)) };
+        let nowhere = create(a, "Nowhere", REG_OPTION_CREATE_LINK);
+        let point = |link: HKEY, to: &str| {
+            let target: Vec<u8> = format!(r"\REGISTRY\USER\{}\{top}\{to}", crate::startup::current_sid()).encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+            unsafe { RegSetValueExW(link, w!("SymbolicLinkValue"), None, REG_LINK, Some(&target)) }
+        };
+        let set = point(link, "Real").ok().and(point(nowhere, "Made").ok());
         let full = |p: &str| format!(r"HKEY_CURRENT_USER\{top}\{p}");
         let with_link = super::check_keys(&full("A"), true);
         let real_ok = super::check_keys(&full("Real"), true);
         let through = super::check_keys(&full(r"A\Link"), false);
+        let opened = |p: &str| super::open_unlinked(&full(p), KEY_READ.0).map(|_| ()).map_err(|e| e.to_string());
+        let (plain, planted, missing) = (opened("Real"), opened(r"A\Link"), opened(r"A\Nothing"));
+        // a key to write in, made where there is none: never through a link, wherever it points
+        let made = |name: &str| super::open_unlinked(&full("A"), (KEY_READ | KEY_CREATE_SUB_KEY).0).and_then(|a| super::unlinked_or_new(&a, name, (KEY_READ | KEY_SET_VALUE).0)).map(|(_, new)| new).map_err(|e| e.to_string());
+        let made = [made("Link"), made("Nowhere")];
+        let appeared = opened("Made").is_ok();
         // the link itself goes (NtDeleteKey on the link's own handle), then the rest
         #[link(name = "ntdll", kind = "raw-dylib")]
         unsafe extern "system" {
             fn NtDeleteKey(key: HKEY) -> i32;
         }
-        let gone = unsafe { NtDeleteKey(link) };
+        let gone = unsafe { (NtDeleteKey(link), NtDeleteKey(nowhere)) };
         unsafe {
             let _ = RegCloseKey(link);
+            let _ = RegCloseKey(nowhere);
             let _ = RegCloseKey(a);
             let _ = RegCloseKey(real);
             let _ = RegCloseKey(t);
             let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(top.as_str()));
         }
         assert!(set.is_ok(), "{set:?}");
-        assert_eq!(gone, 0);
+        assert_eq!(gone, (0, 0));
         assert!(with_link.is_err(), "{with_link:?}");
         assert!(through.is_err(), "{through:?}");
         assert!(real_ok.is_ok(), "{real_ok:?}");
+        assert_eq!((plain, planted), (Ok(()), Err(super::linked().to_string())));
+        assert!(missing.is_err_and(|e| e != super::linked().to_string()));
+        assert_eq!(made, [Err(super::linked().to_string()), Err(super::linked().to_string())]);
+        assert!(!appeared, "the link's target was made");
     }
 
     #[test]

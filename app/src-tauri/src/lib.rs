@@ -41,6 +41,7 @@ mod sharedmem;
 mod space;
 mod startup;
 mod storeapps;
+mod storestart;
 mod debloat;
 mod bench;
 mod stress;

@@ -1,6 +1,6 @@
 # Cleaning, disk space, registry, startup, repair and disks
 
-Files: `cleanup.rs`, `drvstore.rs`, `space.rs`, `registry.rs`, `startup.rs`, `repair.rs`, `disk.rs`.
+Files: `cleanup.rs`, `drvstore.rs`, `space.rs`, `registry.rs`, `startup.rs`, `storestart.rs`, `repair.rs`, `disk.rs`.
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
@@ -89,6 +89,14 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - Turning a startup service off writes its old start type to `startup-changes.json` before the change and changes nothing when that fails.
 - Windows' service manager learns of a restored service only at the next start (error 1060 until then), which the texts say; a restore that fails gives Windows' own words.
 - A task may name its program with forward slashes (`startup::program_file`): iCUE's cuepkg task showed no program and no publisher before (2026-12-23).
+- Store (MSIX) apps' start-up tasks are listed and switched too (`storestart.rs`, kind `store`, since 2026-12-25): they are no Run value and no scheduled task, so the page missed them, such as the Windows Terminal window that opened at every sign-in on the 9800X3D + RTX 4080 SUPER.
+  The package's AppxManifest.xml declares the task (`windows.startupTask`); Windows keeps the user's choice in `SystemAppData\<package family>\<TaskId>` under `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel`, where Task Manager and Settings switch it as well.
+  Microsoft documents the states (`StartupTaskState`), not the place; the values and Windows' rules in the module comment were read from Windows.ApplicationModel.dll (Windows 11 26300, 13900KS, 2026-12-25), and the undocumented class behind it (`StartupTaskInternal`) isn't used.
+  What Windows wrote itself agrees: Photos and Phone Link's helper, switched off on the 9800X3D + RTX 4080 SUPER, have State 1, UserEnabledStartupOnce 0 and LastDisabledTime as a QWORD; ChatGPT, switched off and on again on the 13900KS, has State 2, UserEnabledStartupOnce 1, LastDisabledTime and no ShowNotification.
+  State 2 alone doesn't mean that the app starts: Windows leaves an app alone that was never opened (`WasEverActivated` of its family), a policy may decide for all of them, and a manifest may leave the user no choice; the last two are listed with 改不了 and without a switch.
+- The package API and HKCU answer for the account RigWise runs as, so under another administrator's account these tasks are named as not read; the Run entries and the Startup folder shown there are still that account's.
+- 13900KS (2026-12-25, normal rights, in the window): of 100 packages four have a task (ChatGPT and Claude on, Windows Terminal and Xbox off), all shown right within 60–90 ms (debug build); 25 packages have no key there yet, and two name no folder.
+- Unchecked: switching a real app's task and what Task Manager shows then (only made-up keys were switched), a task that a policy fixes, the same in the elevated window, Windows 10.
 - 放弃更改 and 应用更改 are always there, side by side with the number (`.btn-pair`): they used to come with the first change, the toolbar broke into two lines and "discard" stood where "apply" had just been.
 - `Scan.unread` names what Windows didn't give (scheduled tasks, services, the services' crash records): the page says that items may be missing, and the overview's card isn't green.
 
