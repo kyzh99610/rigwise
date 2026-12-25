@@ -86,7 +86,7 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 
 - No blue screen, no dump and no WHEA event at any of them; the cause isn't known.
 - The four 32-GB modules, two ranks each, ran at XMP 5600 every time, where AMD names 3600 for four such modules, but about 73 TB of memory tests at that speed found no error (“Memory” above), so wrong data is unlikely.
-  Those tests keep the memory busy all the time and say nothing about idling, and the three sure freezes came while the PC was idle or shortly after a load had ended.
+  Those tests keep the memory busy all the time and say nothing about idling, and the first three sure freezes came while the PC was idle or shortly after a load had ended.
 - 12-24, last file written at 10:24:22, started again at 11:24: idle with the screen off. Windows logged no sleep (no event 42), and this PC sleeps in S3, not in Modern Standby (`powercfg /a`).
   Its Kernel-Power 41 still says ConnectedStandbyInProgress true and CsEntryScenarioInstanceId 13, with SleepInProgress 0, so there that field seems to mean only that the screen was off, and `hw::parse_kp41` wrongly leaves the freeze out (open).
   RigWise wasn't running: its last window had ended at 03:19:02.
@@ -95,6 +95,10 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 - 12-25, shortly after 11:01:17 (last file written), started again at 11:02:41: light load, a minute or so after a compile had ended; RigWise 0.8.35 ran elevated with background monitoring.
   The owner had set the BIOS's power supply idle control to Typical Current Idle before the start at 02:19, so that alone doesn't stop the freezes.
   A 33.5-MB file unpacked at 11:01:05 kept its size and held only zeros afterwards.
+- 12-25, about 11:09, started again at 11:09:50: under load, while the Rust tests were compiling.
+- 12-25, 11:28:39 (last file written), started again at 11:50:58: a few seconds after a compile had ended, with the page tests in headless Edge and a driver download check just begun. RigWise wasn't open.
+- The owner said on 12-25 that the processor's Curve Optimizer had been at -15, since when isn't known, and set it to -10 before the start at 11:25; the freeze at 11:28 came with -10.
+  C-states were switched off in the BIOS all along, by the owner's word. Neither can be read from Windows.
 - Between 00:33 and 00:37 on 12-24 there was one more start without a clean shutdown, before PawnIO was installed (00:52:01).
 - So RigWise's sensor readings can't be behind all of them.
 - The reset of 12-25 left the repository's `config`, `index` and one branch's ref full of zeros; they came back from GitHub, and `git fsck` is clean.
