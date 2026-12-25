@@ -88,6 +88,11 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   a task whose last run ended in a crash (LastTaskResult 0xC0000005 / 0xC000001D / 0xC00000FD / 0xC0000374 / 0xC0000409 / 0xC0000602) and a service Windows saw end unexpectedly at least twice in 30 days (Service Control Manager 7031 / 7034, matched by the service key name in the event's binary data, not the localized display name) get the hint "crash" (崩溃过);
   checked on the 13900KS (2026-12-17): MSI Afterburner's logon task (0xC0000005) and AsusFanControlService (2 stops);
   the scan takes ~0.75 s with the extra wevtutil call)
+- Razer's hints need Razer's signature, not only a folder's name (`SIGNED`: the file that runs is validly signed by "Razer USA Ltd.", as 31 of Razer's programs on the 7800X3D are, the Haptic Service too): any program may lie in a folder called Razer, and Razer's `GMS3` holds Microsoft's createdump.exe.
+  The files are checked in the PowerShell run `fill_signers` makes anyway, and only on a PC without a Razer device; an unsigned file or one that couldn't be read gets no hint.
+- Razer without a Razer device (USB vendor 1532): everything under `\Razer\` but Cortex, and the Haptic Service in `\Interhaptics\HapticService\` (company "Wyvrn, a Razer company.", its only device provider is Razer's), count as "unused".
+  The four services in `\Razer Chroma SDK\` don't (level "optional" in `SIGNED`): Razer names partners whose lights can follow Chroma (Philips Hue, Nanoleaf, Govee … on razer.com/chroma, Lian Li, MSI … on wyvrn.com/chromargb, read 2026-12-25), and RigWise can't see a lamp in the network, so they get "optional" with a text that says for whom they may still matter, and 全部关掉 leaves them alone.
+  Not known: whether other makers' lights follow Chroma when no Razer device is there; those two pages don't say.
 - Turning a startup service off writes its old start type to `startup-changes.json` before the change and changes nothing when that fails.
 - Windows' service manager learns of a restored service only at the next start (error 1060 until then), which the texts say; a restore that fails gives Windows' own words.
 - A task may name its program with forward slashes (`startup::program_file`): iCUE's cuepkg task showed no program and no publisher before (2026-12-23).

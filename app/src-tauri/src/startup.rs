@@ -15,7 +15,7 @@
 //! Hints: a tool for hardware this PC doesn't have ("unused", e.g. Samsung Magician without a
 //! Samsung drive), or something better left on ("keep", e.g. remote-access tools).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -75,7 +75,7 @@ pub struct Item {
 #[derive(Serialize, Clone, Debug)]
 pub struct Hint {
     /// unused (hardware for it isn't here) | keep (better left on) | gone (file missing) | crash |
-    /// optional (safe to turn off) | fixed (can't be switched)
+    /// optional (safe to turn off, or off unless the text's “if” applies) | fixed (can't be switched)
     pub level: String,
     pub text: String,
 }
@@ -127,7 +127,8 @@ pub fn scan() -> Scan {
     scan_folders(&mut v);
     scan_tasks(&mut v, &mut unread);
     scan_services(&mut v, &mut unread);
-    fill_signers(&mut v);
+    let hw = Hardware::detect();
+    let signers = fill_signers(&mut v, &hw);
     // Microsoft's own services are left out (`scan_services`); those whose file names no company
     // or a placeholder are known only now, by their signer. One RigWise changed stays, to undo it.
     let journal = Journal::load();
@@ -135,9 +136,8 @@ pub fn scan() -> Scan {
     fill_programs(&mut v);
     // these name their app and publisher themselves
     crate::storestart::scan(&mut v, &mut unread);
-    let hw = Hardware::detect();
     for it in v.iter_mut().filter(|i| i.hint.is_none()) {
-        it.hint = hint_for(it, &hw);
+        it.hint = hint_for(it, &hw, it.file.as_ref().and_then(|f| signers.get(f)).map_or("", String::as_str));
     }
     // hints first (most useful at the top), then by name
     let rank = |i: &Item| match i.hint.as_ref().map(|h| h.level.as_str()) {
@@ -299,21 +299,29 @@ fn program_file(cmd: &str) -> Option<String> {
 /// (MICRO-STAR INTERNATIONAL CO., LTD.), ASUS's AsusUpdateCheck and Armoury Crate socket server,
 /// NZXT CAM's service and SONiX's DDR lighting service. A script run by wscript and the like has
 /// no `file` and stays without a publisher (the host's signature is Microsoft's).
-fn fill_signers(v: &mut [Item]) {
-    let idx: Vec<usize> = v.iter().enumerate().filter(|(_, i)| (i.publisher.is_empty() || placeholder_company(&i.publisher)) && !i.missing && i.file.is_some()).map(|(k, _)| k).collect();
+/// In the same run go the files whose hint depends on who signed them (`SIGNED`). Returns the valid
+/// signer of every file it asked for.
+fn fill_signers(v: &mut [Item], hw: &Hardware) -> HashMap<String, String> {
+    let nameless = |i: &Item| i.publisher.is_empty() || placeholder_company(&i.publisher);
+    let mut signers = HashMap::new();
+    let idx: Vec<usize> = v.iter().enumerate().filter(|(_, i)| (nameless(i) || signed_rule(i, hw).is_some()) && !i.missing && i.file.is_some()).map(|(k, _)| k).collect();
     if idx.is_empty() {
-        return;
+        return signers;
     }
     let paths: Vec<PathBuf> = idx.iter().filter_map(|&k| v[k].file.as_deref()).map(|f| PathBuf::from(util::expand_env(f))).collect();
     let sigs = crate::verify::authenticode_many(&paths);
     if sigs.len() != idx.len() {
-        return;
+        return signers;
     }
     for (k, s) in idx.into_iter().zip(sigs) {
         if s.state == crate::verify::SigState::Valid && !s.signer.is_empty() {
-            v[k].publisher = s.signer;
+            signers.extend(v[k].file.clone().map(|f| (f, s.signer.clone())));
+            if nameless(&v[k]) {
+                v[k].publisher = s.signer;
+            }
         }
     }
+    signers
 }
 
 /// "The Chromium Authors": the company name in Chromium's source, which browsers and updaters built
@@ -1107,18 +1115,68 @@ const UNUSED: &[Rule] = &[
         text: tk!("这台电脑上没有找到海盗船（Corsair）的设备，iCUE 用不上。"),
     },
     Rule {
-        any: &["\\razer\\"],
-        not: &["cortex"],
-        has: |h| h.usb.contains("1532"),
-        text: tk!("这台电脑上没有找到雷蛇（Razer）的设备，雷蛇的这个程序用不上。"),
-    },
-    Rule {
         any: &["\\lghub\\", "\\logitech\\", "\\logi\\", "logioptionsplus"],
         not: &[],
         has: |h| h.usb.contains("046D"),
         text: tk!("这台电脑上没有找到罗技（Logitech）的设备，罗技的这个程序用不上。"),
     },
 ];
+
+/// Rules for which a folder's name isn't enough: they hold only for a program with a valid signature
+/// of this maker, as (hint level, certificate name, rule). Any program may lie in a folder called
+/// "Razer", and Razer's own hold others' files too (Microsoft's createdump.exe in GMS3, 7800X3D,
+/// 2026-12-25). An unsigned file, or one whose signature couldn't be read, gets no hint.
+const SIGNED: &[(&str, &str, Rule)] = &[
+    (
+        "unused",
+        RAZER,
+        Rule {
+            // the Haptic Service ("Wyvrn, a Razer company.", "Interhaptics Sensa Mixer") is for the haptics
+            // in Razer's own headsets, cushions and controllers: the only device provider in its folder is
+            // Interhaptics.RazerProvider.dll (7800X3D, 2026-12-25)
+            any: &["\\razer\\", "\\interhaptics\\hapticservice\\"],
+            not: &["cortex"],
+            has: |h| h.usb.contains("1532"),
+            text: tk!("这台电脑上没有找到雷蛇（Razer）的设备，雷蛇的这个程序用不上。"),
+        },
+    ),
+    // Made for hardware that isn't here, but other makers' hardware can use it as well, which RigWise
+    // can't tell: "optional" with an “if”, never "unused", which the page counts and switches off in one
+    // go. Four services (RzSDKService, RzSDKServer, RzChromaStreamServer, RzDiagnosticService); Razer
+    // names partners whose lights follow Chroma: Philips Hue, Nanoleaf, Govee … (razer.com/chroma), Lian
+    // Li, MSI … (wyvrn.com/chromargb)
+    (
+        "optional",
+        RAZER,
+        Rule {
+            any: &["\\razer chroma sdk\\"],
+            not: &[],
+            has: |h| h.usb.contains("1532"),
+            text: tk!("这台电脑上没有找到雷蛇（Razer）的设备。Chroma SDK 让游戏和软件控制雷蛇设备的灯光，有些别家的灯和设备（比如飞利浦 Hue）也能通过它跟着变。没有用雷蛇 Chroma 让别家的灯光跟着变的话，可以关掉。"),
+        },
+    ),
+];
+
+/// The certificate name on Razer's programs (31 files on the 7800X3D, 2026-12-25), Interhaptics' Haptic
+/// Service included.
+const RAZER: &str = "Razer USA Ltd.";
+
+impl Rule {
+    fn fits(&self, hay: &str) -> bool {
+        self.any.iter().any(|w| hay.contains(w)) && !self.not.iter().any(|w| hay.contains(w))
+    }
+}
+
+/// What the rules look for their words in.
+fn hay(it: &Item) -> String {
+    format!("{} | {} | {}", it.command, it.location, it.name).to_lowercase()
+}
+
+/// The rule of `SIGNED` an item comes under on this PC, if its program turns out to be that maker's.
+fn signed_rule(it: &Item, hw: &Hardware) -> Option<&'static (&'static str, &'static str, Rule)> {
+    let hay = hay(it);
+    SIGNED.iter().find(|(_, _, r)| hw.known && r.fits(&hay) && !(r.has)(hw))
+}
 
 const KEEP: &[(&[&str], &str)] = &[
     (&["securityhealth"], tk!("Windows 安全中心的图标和提醒，建议保留。")),
@@ -1142,8 +1200,9 @@ const OPTIONAL: &[(&[&str], &str)] = &[
     (&["auepmaster.exe", "auepdu.exe", "amdinstalluep.exe", "amd user experience program"],tk!("AMD 用户体验计划：把使用情况统计发给 AMD。关掉不影响显卡驱动和 AMD Software。")),
 ];
 
-fn hint_for(it: &Item, hw: &Hardware) -> Option<Hint> {
-    let hay = format!("{} | {} | {}", it.command, it.location, it.name).to_lowercase();
+/// `signer`: who validly signed the item's program file, "" when that isn't known (only `SIGNED` asks).
+fn hint_for(it: &Item, hw: &Hardware, signer: &str) -> Option<Hint> {
+    let hay = hay(it);
     if let Some((_, text)) = KEEP.iter().find(|(any, _)| any.iter().any(|w| hay.contains(w))) {
         return Some(Hint { level: "keep".into(), text: crate::i18n::t(text) });
     }
@@ -1158,10 +1217,13 @@ fn hint_for(it: &Item, hw: &Hardware) -> Option<Hint> {
         return Some(Hint { level: "crash".into(), text });
     }
     if hw.known {
-        if let Some(r) = UNUSED.iter().find(|r| r.any.iter().any(|w| hay.contains(w)) && !r.not.iter().any(|w| hay.contains(w))) {
+        if let Some(r) = UNUSED.iter().find(|r| r.fits(&hay)) {
             if !(r.has)(hw) {
                 return Some(Hint { level: "unused".into(), text: crate::i18n::t(r.text) });
             }
+        }
+        if let Some((level, _, r)) = signed_rule(it, hw).filter(|(_, by, _)| *by == signer) {
+            return Some(Hint { level: (*level).into(), text: crate::i18n::t(r.text) });
         }
     }
     if let Some((_, text)) = OPTIONAL.iter().find(|(any, _)| any.iter().any(|w| hay.contains(w))) {
@@ -1340,6 +1402,11 @@ fn set_service(name: &str, enable: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without a signature, as for every rule but those of `SIGNED`.
+    fn hint_for(it: &Item, hw: &Hardware) -> Option<Hint> {
+        super::hint_for(it, hw, "")
+    }
 
     #[test]
     fn chromium_placeholder_names_nobody() {
@@ -1607,9 +1674,62 @@ mod tests {
     #[test]
     fn razer_cortex_and_afterburner_need_no_device() {
         let h = hw(&["Netac"], &["nvidia"], &["046D"]);
-        assert!(hint_for(&item(r"C:\Program Files (x86)\Razer\Razer Cortex\RazerCortex.exe", ""), &h).is_none());
-        assert_eq!(hint_for(&item(r"C:\Program Files\Razer\RazerAppEngine\RazerAppEngine.exe", ""), &h).unwrap().level, "unused");
+        assert!(super::hint_for(&item(r"C:\Program Files (x86)\Razer\Razer Cortex\RazerCortex.exe", ""), &h, RAZER).is_none());
+        assert_eq!(super::hint_for(&item(r"C:\Program Files\Razer\RazerAppEngine\RazerAppEngine.exe", ""), &h, RAZER).unwrap().level, "unused");
         assert!(hint_for(&item(r"C:\Program Files (x86)\MSI Afterburner\MSIAfterburner.exe", ""), &h).is_none());
+    }
+
+    /// The services Synapse 4 leaves beside its own folder (7800X3D, 2026-12-25). Without a Razer device
+    /// the Haptic Service has nothing to do, while the Chroma SDK may still light another maker's lamps:
+    /// that one isn't called unused.
+    #[test]
+    fn razer_services_outside_razers_folder() {
+        let without = hw(&["Netac"], &["nvidia"], &["046D"]);
+        let with = hw(&["Netac"], &["nvidia"], &["046D", "1532"]);
+        let hint = |it: &Item, hw: &Hardware| super::hint_for(it, hw, RAZER);
+        let haptic = item(r#""C:\Program Files (x86)\Interhaptics\HapticService\HapticService.exe""#, "HapticService");
+        assert_eq!(hint(&haptic, &without).unwrap().level, "unused");
+        assert!(hint(&haptic, &with).is_none());
+        for exe in ["RzSDKService", "RzSDKServer", "RzChromaStreamServer", "RzDiagnosticService"] {
+            let it = item(&format!(r#""C:\Program Files (x86)\Razer Chroma SDK\bin\{exe}.exe""#), "Razer Chroma SDK Service");
+            let h = hint(&it, &without).unwrap();
+            assert!(h.level == "optional" && h.text.contains("别家"), "{exe}: {h:?}");
+            assert!(hint(&it, &with).is_none(), "{exe}");
+            assert!(hint(&it, &Hardware::default()).is_none(), "{exe}: hardware unknown");
+        }
+        // Interhaptics' design tools need no device, and Cortex none of Razer's
+        assert!(hint(&item(r"C:\Program Files\Interhaptics\Haptic Composer\HapticComposer.exe", ""), &without).is_none());
+        assert!(hint(&item(r"C:\Program Files (x86)\Razer\Razer Cortex\CortexLauncherService.exe", "CortexLauncherService"), &without).is_none());
+    }
+
+    /// A folder's name says nothing about whose a program is: no other company's gets Razer's hint.
+    #[test]
+    fn only_razers_own_programs_get_razers_hint() {
+        let h = hw(&["Netac"], &["nvidia"], &["046D"]);
+        let paths = [
+            r"C:\Program Files\Razer\RazerAppEngine\RazerAppEngine.exe",
+            r"C:\Program Files (x86)\Razer\Razer Services\GMS3\createdump.exe",
+            r"C:\Program Files (x86)\Razer Chroma SDK\bin\RzSDKService.exe",
+            r"C:\Program Files (x86)\Interhaptics\HapticService\HapticService.exe",
+            r"D:\Games\Razer\Launcher.exe",
+        ];
+        for p in paths {
+            let it = item(p, "");
+            assert!(super::hint_for(&it, &h, RAZER).is_some(), "{p}");
+            // not signed or not read, others' signatures, and names that only look like Razer's
+            for by in ["", ".NET", "Microsoft Corporation", "SteelSeries ApS", "Razer", "Razer USA Ltd", "Razer USA Ltd. Tools", "Not Razer USA Ltd.", "RAZER USA LTD."] {
+                assert!(super::hint_for(&it, &h, by).is_none(), "{p} signed by {by:?}");
+            }
+        }
+        // Razer's signature doesn't make a program elsewhere one of these either
+        assert!(super::hint_for(&item(r"C:\Program Files\Other\tool.exe", ""), &h, RAZER).is_none());
+        // another rule's hint doesn't ask for a signature
+        assert_eq!(super::hint_for(&item(r"C:\Program Files\LGHUB\lghub.exe", ""), &hw(&["Netac"], &["nvidia"], &["1532"]), "").unwrap().level, "unused");
+        // the file whose signature counts is the one that runs, not one its command mentions; for
+        // rundll32 it is the DLL
+        let file = |cmd: &str| program_file(cmd).unwrap_or_default();
+        assert_eq!(file(r#""C:\Tools\backup.exe" "C:\Program Files\Razer\""#), r"C:\Tools\backup.exe");
+        assert_eq!(file(r"C:\Windows\System32\rundll32.exe C:\Program Files\Razer\x.dll,Run"), r"C:\Program Files\Razer\x.dll");
     }
 
     #[test]
