@@ -1106,50 +1106,164 @@ pub struct RestorePointResult {
     pub message: String,
 }
 
-/// Create a System Restore point. Windows normally allows only one per 24 hours; we lift that
-/// limit for this one call (Microsoft-documented SystemRestorePointCreationFrequency value) and put
-/// the old value back afterwards.
-pub fn create_restore_point(desc: &str) -> RestorePointResult {
+/// The user pressed 不等了 while a restore point was being made.
+static STOP_WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Give up on the restore point that is being made now: the caller then asks whether to go on without it.
+pub fn stop_restore_point() {
+    STOP_WAITING.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// How long Windows' own installs are waited for before a restore point is made.
+const WINDOWS_BUSY: Duration = Duration::from_secs(15 * 60);
+/// How long Windows gets for a restore point. It takes 9 to 13 s on the 13900KS and the X670E EXTREME
+/// (2026-12-25). On the COLORFUL X870E one begun while Windows Update was putting a driver on hadn't come
+/// back after 7 minutes, though that install had ended within the first (the same day): one that hangs
+/// doesn't get well by itself, and the window said nothing but "creating" all the while.
+const RESTORE_POINT: Duration = Duration::from_secs(4 * 60);
+
+#[derive(Debug, PartialEq)]
+enum Wait {
+    Free,
+    Stopped,
+    TooLong,
+}
+
+/// Wait while `busy`, asked every `step`; `tell` hears each full minute (0 at once).
+fn wait_while(busy: &dyn Fn() -> bool, stop: &dyn Fn() -> bool, limit: Duration, step: Duration, tell: &mut dyn FnMut(u64)) -> Wait {
+    let (start, mut told) = (std::time::Instant::now(), None);
+    while busy() {
+        let ran = start.elapsed();
+        if ran > limit {
+            return Wait::TooLong;
+        }
+        let minute = ran.as_secs() / 60;
+        if told != Some(minute) {
+            told = Some(minute);
+            tell(minute);
+        }
+        let next = std::time::Instant::now() + step;
+        while std::time::Instant::now() < next {
+            if stop() {
+                return Wait::Stopped;
+            }
+            std::thread::sleep(Duration::from_millis(100).min(step));
+        }
+    }
+    Wait::Free
+}
+
+/// Windows makes one restore point a day at most; while this lives it makes another one
+/// (`SystemRestorePointCreationFrequency` = 0, documented by Microsoft). Dropped, the value is as it was,
+/// also when the script that asks for the point had to be ended: its own `finally` didn't run then, and
+/// the value stayed at 0 (COLORFUL X870E, 2026-12-25).
+struct OnePerDayOff {
+    key: winreg::RegKey,
+    old: Option<winreg::RegValue<'static>>,
+}
+
+const FREQUENCY: &str = "SystemRestorePointCreationFrequency";
+
+impl OnePerDayOff {
+    fn new(root: winreg::HKEY, path: &str) -> std::io::Result<Self> {
+        use winreg::enums::{KEY_QUERY_VALUE, KEY_SET_VALUE};
+        let key = winreg::RegKey::predef(root).open_subkey_with_flags(path, KEY_QUERY_VALUE | KEY_SET_VALUE)?;
+        let old = match key.get_raw_value(FREQUENCY) {
+            Ok(v) => Some(v),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        key.set_value(FREQUENCY, &0u32)?;
+        Ok(OnePerDayOff { key, old })
+    }
+}
+
+impl Drop for OnePerDayOff {
+    fn drop(&mut self) {
+        let r = match &self.old {
+            Some(v) => self.key.set_raw_value(FREQUENCY, v),
+            None => self.key.delete_value(FREQUENCY),
+        };
+        if let Err(e) = r {
+            log(&format!("  {FREQUENCY} couldn't be put back: {e}"));
+        }
+    }
+}
+
+/// Create a System Restore point, after an update that Windows itself is installing right now. The caller
+/// has said that it begins; `rep` hears when it takes long, and the window shows 不等了 meanwhile.
+pub fn create_restore_point(desc: &str, rep: &crate::progress::Reporter) -> RestorePointResult {
     if !util::is_admin() {
         return RestorePointResult { ok: false, message: tr!("需要管理员权限才能创建还原点") };
     }
-    let script = r#"
-$ErrorActionPreference='Stop'
-$k='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'
-$old=$null
-try { $old=(Get-ItemProperty -Path $k -Name SystemRestorePointCreationFrequency -ErrorAction Stop).SystemRestorePointCreationFrequency } catch {}
-try {
-  Set-ItemProperty -Path $k -Name SystemRestorePointCreationFrequency -Value 0 -Type DWord
-  Checkpoint-Computer -Description $env:KU_ARG0 -RestorePointType MODIFY_SETTINGS
-  'OK'
-} catch {
-  'ERR:' + $_.Exception.Message
-} finally {
-  if ($null -eq $old) { Remove-ItemProperty -Path $k -Name SystemRestorePointCreationFrequency -ErrorAction SilentlyContinue }
-  else { Set-ItemProperty -Path $k -Name SystemRestorePointCreationFrequency -Value $old -Type DWord }
-}
-"#;
-    let res = util::powershell(script, &[desc], Duration::from_secs(600));
-    let r = match res {
-        Ok(o) => {
-            let out = o.stdout.trim().to_string();
-            if out.ends_with("OK") {
-                RestorePointResult { ok: true, message: tr!("已创建系统还原点") }
-            } else {
-                let msg = out.lines().find(|l| l.starts_with("ERR:")).unwrap_or(&out).trim_start_matches("ERR:").to_string();
-                // PowerShell's own message: English or the Windows display language
-                let friendly = if msg.contains("disabled") || msg.contains("禁用") || msg.contains("0x80042306") || msg.contains("service cannot be started") { // i18n-ignore
-                    tr!("这台电脑没有开启“系统还原”，所以无法创建还原点")
-                } else {
-                    tr!("创建还原点失败：{msg}", msg = msg.trim())
-                };
-                RestorePointResult { ok: false, message: friendly }
-            }
+    STOP_WAITING.store(false, std::sync::atomic::Ordering::SeqCst);
+    let stopped = || STOP_WAITING.load(std::sync::atomic::Ordering::SeqCst);
+    let mut waited = false;
+    let free = wait_while(&crate::wu::installing, &stopped, WINDOWS_BUSY, Duration::from_secs(2), &mut |n| {
+        waited = true;
+        if n == 0 {
+            rep.send("restore", "restore", &tr!("Windows 正在安装更新，等它装完再创建还原点…"));
+        } else {
+            rep.progress("restore", "restore", &tr!("Windows 还在安装更新，已经等了 {n} 分钟。可以继续等，也可以点“不等了”", n), None);
         }
-        Err(e) => RestorePointResult { ok: false, message: e },
+    });
+    let r = match free {
+        Wait::Stopped => RestorePointResult { ok: false, message: tr!("Windows 还在安装更新，你选了不等，所以没有创建还原点。最好等 Windows 装完再来") },
+        Wait::TooLong => RestorePointResult { ok: false, message: tr!("等了 {n} 分钟，Windows 还在安装更新，所以没有创建还原点。最好等 Windows 装完再来", n = WINDOWS_BUSY.as_secs() / 60) },
+        Wait::Free => {
+            if waited {
+                rep.send("restore", "restore", &tr!("正在创建系统还原点…"));
+            }
+            checkpoint(desc, rep, &stopped)
+        }
     };
     log(&tr!("还原点「{desc}」：{message}", desc, message = r.message));
     r
+}
+
+fn checkpoint(desc: &str, rep: &crate::progress::Reporter, stopped: &dyn Fn() -> bool) -> RestorePointResult {
+    let _daily = match OnePerDayOff::new(winreg::enums::HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore") {
+        Ok(d) => d,
+        Err(e) => return RestorePointResult { ok: false, message: tr!("创建还原点失败：{msg}", msg = e) },
+    };
+    let script = r#"
+$ErrorActionPreference='Stop'
+try { Checkpoint-Computer -Description $env:KU_ARG0 -RestorePointType MODIFY_SETTINGS; 'OK' } catch { 'ERR:' + $_.Exception.Message }
+"#;
+    let mut told = 0;
+    let res = util::powershell_watched(script, &[desc], RESTORE_POINT, &mut |ran| {
+        let n = ran.as_secs() / 60;
+        if n > told {
+            told = n;
+            rep.progress("restore", "restore", &tr!("正在创建系统还原点，已经 {n} 分钟了，比平时慢。可以继续等，也可以点“不等了”", n), None);
+        }
+        stopped()
+    });
+    let o = match res {
+        Ok(o) => o,
+        Err(e) => return RestorePointResult { ok: false, message: e },
+    };
+    let out = o.stdout.trim().to_string();
+    if out.ends_with("OK") {
+        return RestorePointResult { ok: true, message: tr!("已创建系统还原点") };
+    }
+    let message = if o.timed_out && stopped() {
+        tr!("你选了不等，还原点还没有创建好")
+    } else if o.timed_out {
+        tr!("等了 {n} 分钟，Windows 还没有创建好还原点。可以过几分钟再试一次", n = RESTORE_POINT.as_secs() / 60)
+    } else {
+        let msg = out.lines().find(|l| l.starts_with("ERR:")).unwrap_or(&out).trim_start_matches("ERR:").trim().to_string();
+        // PowerShell's own message: English or the Windows display language
+        if msg.contains("disabled") || msg.contains("禁用") || msg.contains("0x80042306") || msg.contains("service cannot be started") { // i18n-ignore
+            tr!("这台电脑没有开启“系统还原”，所以无法创建还原点")
+        } else if msg.is_empty() {
+            // the reason was left empty in the question the user got (COLORFUL X870E, 2026-12-25)
+            tr!("创建还原点失败，Windows 没有说明原因")
+        } else {
+            tr!("创建还原点失败：{msg}", msg)
+        }
+    };
+    RestorePointResult { ok: false, message }
 }
 
 /// Turn System Restore on for the system drive (only when the user clicks the button).
@@ -1166,6 +1280,69 @@ pub fn enable_system_restore() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn waits_for_windows_own_install() {
+        use super::{wait_while, Wait};
+        use std::cell::Cell;
+        use std::time::Duration;
+        let (step, long) = (Duration::from_millis(5), Duration::from_secs(20));
+        let told = Cell::new(0);
+        let run = |busy: &dyn Fn() -> bool, stop: &dyn Fn() -> bool, limit: Duration| {
+            told.set(0);
+            wait_while(busy, stop, limit, step, &mut |n| {
+                assert_eq!(n, 0);
+                told.set(told.get() + 1);
+            })
+        };
+        // nothing installs: no wait and no word about one
+        assert_eq!((run(&|| false, &|| false, long), told.get()), (Wait::Free, 0));
+        let left = Cell::new(4);
+        let ends = || {
+            left.set(left.get() - 1);
+            left.get() > 0
+        };
+        assert_eq!((run(&ends, &|| false, long), told.get()), (Wait::Free, 1));
+        assert_eq!((run(&|| true, &|| true, long), told.get()), (Wait::Stopped, 1));
+        assert_eq!(run(&|| true, &|| false, Duration::from_millis(40)), Wait::TooLong);
+    }
+
+    /// Makes a real restore point (elevated): the limit is as before afterwards, and it takes seconds.
+    #[test]
+    #[ignore]
+    fn live_restore_point() {
+        use super::{create_restore_point, FREQUENCY};
+        let limit = || {
+            winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+                .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore")
+                .and_then(|k| k.get_value::<u32, _>(FREQUENCY))
+                .ok()
+        };
+        let (before, t) = (limit(), std::time::Instant::now());
+        let r = create_restore_point("RigWise test", &crate::progress::Reporter::silent("restore"));
+        println!("{:?} in {:.1} s, limit {before:?} -> {:?}", r, t.elapsed().as_secs_f64(), limit());
+        assert!(r.ok);
+        assert_eq!(before, limit());
+    }
+
+    /// The daily limit on restore points comes back as it was, whichever way the making ended.
+    #[test]
+    fn the_daily_limit_comes_back() {
+        use super::{OnePerDayOff, FREQUENCY};
+        let (root, path) = (winreg::enums::HKEY_CURRENT_USER, format!(r"Software\RigWise-test-{}", std::process::id()));
+        let (key, _) = winreg::RegKey::predef(root).create_subkey(&path).unwrap();
+        let now = || key.get_value::<u32, _>(FREQUENCY).ok();
+        {
+            let _off = OnePerDayOff::new(root, &path).unwrap();
+            assert_eq!(now(), Some(0));
+        }
+        assert_eq!(now(), None);
+        key.set_value(FREQUENCY, &720u32).unwrap();
+        drop(OnePerDayOff::new(root, &path).unwrap());
+        assert_eq!(now(), Some(720));
+        winreg::RegKey::predef(root).delete_subkey(&path).unwrap();
+        assert!(OnePerDayOff::new(root, &path).is_err());
+    }
+
     /// What the restart dialog would name, twice a second for 20 s (start an installer meanwhile):
     /// cargo test --lib live_installers_running -- --ignored --nocapture
     #[test]
