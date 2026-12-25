@@ -435,6 +435,7 @@
   "BIOS 有新版本": "Neues BIOS verfügbar",
   "{n} 个 Windows 更新": "{n} {n|Windows-Update|Windows-Updates}",
   "{n} 个更新装失败了": "{n} {n|Update ist|Updates sind} fehlgeschlagen",
+  "{n} 个装失败的更新不用处理": "{n} {n|fehlgeschlagenes Update|fehlgeschlagene Updates}, um {n|das|die} Sie sich nicht kümmern müssen",
   "{n} 块硬盘有风险": "{n} {n|Laufwerk ist|Laufwerke sind} gefährdet",
   "{n} 块硬盘需要注意": "{n} {n|Laufwerk braucht|Laufwerke brauchen} Aufmerksamkeit",
   "{n} 块硬盘读不到健康数据": "{n} {n|Laufwerk|Laufwerke} ohne lesbare Zustandsdaten",

@@ -102,6 +102,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   Intel ME / CSME 16.1 (600 / 700 series chipsets) against Intel's chipset firmware advisories, first fixed version from each "Versions Before" table in `known::CSME_161` (INTEL-SA-01280 16.1.38, -01315 16.1.40, -01372 16.1.42;
   add each new advisory's row): every one needs a local admin on consumer firmware (the network CVEs are AMT), so the entry is `mild` and its tip is info, not a warning;
   the 13900KS's 16.1.38.2676 (BIOS 4505) is affected, ASUS 4601 / 4701 carry 16.1.40.2765, which still lacks 01372's fix;
+  the page of 01372 (rev. 1.1, read 2026-12-25) has two rows for the 600 series with the same CVE, one "before 16.1.38" and one, shared with the 700 series, "before 16.1.42", and doesn't tell them apart, so RigWise goes by the stricter one;
   RTX 50 black screens fixed in driver 572.60 (its release notes, fixed general bugs);
   RTX 5090/5080/5070 Ti missing ROPs (no documented NVML / NVAPI call gives the count;
   while GPU-Z runs, `gpuz.rs` reads its shared memory `GPUZShMem` (128 key / value records of 256 UTF-16 units each after a 12-byte header, `busy` checked before and after the copy) and takes `NumROPs` for the card GPU-Z shows, matched by VendorID / DeviceID / SubvendorID / SubsysID against the card's PCI id and not used when two cards share them: fewer than the model's count (5090 176, 5080 112, 5070 Ti 96) = "bad" with a replacement step, the full count = "ok", no GPU-Z = "unknown" with how to check;
