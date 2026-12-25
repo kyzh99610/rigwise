@@ -3,7 +3,7 @@
 //! per reading since start (or the last reset); optional CSV logging has no time limit.
 
 use serde::Serialize;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -1462,6 +1462,23 @@ fn tz_shown(live: &mut std::collections::HashSet<String>, name: &str, tenths_k: 
     live.contains(name)
 }
 
+/// AMD cards (by index) whose driver has given a fan speed other than 0 since RigWise started. Not
+/// kept in the sampler: that ends with the page when background monitoring is off, and the row is
+/// to be there again when the page is.
+static CARD_FANS: Mutex<BTreeSet<usize>> = Mutex::new(BTreeSet::new());
+
+/// The fan speed an AMD card's driver gives. In a laptop the embedded controller drives the fans and
+/// the driver may know nothing about them: on the ROG Strix G513QY (RX 6800M, 2026-12-25) ADLX gave
+/// 0 rpm in every sample while ASUS's controller reported 3200–5400 RPM for the same fan, and the
+/// monitor called it 低温停转. So on a laptop a 0 counts only once the card has given a real speed
+/// (a desktop card in a Thunderbolt box does); from then on its row stays, stopped or not.
+fn card_fan(live: &mut BTreeSet<usize>, laptop: bool, index: usize, rpm: u32) -> Option<u32> {
+    if rpm > 0 {
+        live.insert(index);
+    }
+    (!laptop || live.contains(&index)).then_some(rpm)
+}
+
 /// Energy-meter instance names: RAPL_Package0_PKG, _PP0 (cores), _PP1 (graphics), _Core4_CORE.
 /// Only package 0: a second socket's counters would need their own rows.
 fn emi_kind(name: &str) -> Option<Emi> {
@@ -2123,6 +2140,9 @@ impl Sampler {
             for gpu in amd.iter_mut().filter(|g| g.integrated) {
                 gpu.power = None;
             }
+        }
+        for gpu in amd.iter_mut() {
+            gpu.fan_rpm = gpu.fan_rpm.and_then(|x| card_fan(&mut CARD_FANS.lock().unwrap_or_else(|e| e.into_inner()), crate::hw::is_laptop(), gpu.index, x));
         }
         for gpu in &amd {
             let g = tr!("显卡 · {name}", name = gpu.name);
@@ -3136,6 +3156,56 @@ mod tests {
         // a real one is shown, also when it later passes 27.85 °C
         assert!(super::tz_shown(&mut live, r"\_tz.cpuz", 3112.0));
         assert!(super::tz_shown(&mut live, r"\_tz.cpuz", 3010.0));
+    }
+
+    #[test]
+    fn laptop_card_fan() {
+        use super::card_fan;
+        let mut live = Default::default();
+        // a laptop's card whose driver never sees the fan
+        assert_eq!((card_fan(&mut live, true, 1, 0), card_fan(&mut live, true, 1, 0)), (None, None));
+        // a card with a fan of its own in a box beside the laptop: 0 is a stopped fan once it has turned
+        assert_eq!(card_fan(&mut live, true, 2, 1200), Some(1200));
+        assert_eq!((card_fan(&mut live, true, 2, 0), card_fan(&mut live, true, 1, 0)), (Some(0), None));
+        // a desktop card is believed from the start
+        assert_eq!(card_fan(&mut Default::default(), false, 0, 0), Some(0));
+    }
+
+    /// The row of such a card comes once, with the first real speed, and stays when the fan stops
+    /// again: a recording gets one new part with the column in it, not one per stop.
+    #[test]
+    fn laptop_card_fan_row_stays() {
+        use super::{card_fan, kept, CsvLog, Reading, Sampler, CSV_SETTLE};
+        let dir = std::env::temp_dir().join(format!("rw-csv-fan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("log.csv");
+        let mut log = CsvLog::new(path.clone(), std::fs::File::create(&path).unwrap());
+        let (mut s, mut live) = (Sampler::new(Default::default()), Default::default());
+        let mut shown = vec![];
+        let speeds = [&[0; CSV_SETTLE + 1][..], &[1200, 0, 0, 900, 0]].concat();
+        for (i, rpm) in speeds.iter().enumerate() {
+            let mut r: Vec<Reading> = vec![];
+            s.push(&mut r, "amd0_temp", "G", "temp", "°C", 50.0, "");
+            if let Some(x) = card_fan(&mut live, true, 0, *rpm) {
+                s.push(&mut r, "amd0_fan", "G", "fan", "rpm", x as f64, "");
+            }
+            shown.push(r.len() == 2);
+            log.write(&format!("t{i}"), &r).unwrap();
+        }
+        log.finish().unwrap();
+        assert_eq!(shown, [&[false; CSV_SETTLE + 1][..], &[true; 5]].concat());
+        let read = |n: &str| std::fs::read_to_string(dir.join(n)).unwrap();
+        assert!(!read("log.csv").contains("fan"));
+        assert_eq!(read("log.csv").lines().count(), 1 + CSV_SETTLE + 1);
+        let part = read("log_2.csv");
+        let lines: Vec<&str> = part.lines().collect();
+        assert!(lines[0].ends_with("G temp (°C),G fan (rpm)"), "{part}");
+        assert_eq!(lines[1..], ["t6,50.00,1200.00", "t7,50.00,0.00", "t8,50.00,0.00", "t9,50.00,900.00", "t10,50.00,0.00"]);
+        assert!(!dir.join("log_3.csv").exists());
+        // no curve is kept for a card's fan
+        assert!(!kept("amd0_fan"));
+        drop(log);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
