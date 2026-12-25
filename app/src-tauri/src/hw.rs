@@ -1478,6 +1478,7 @@ fn gpus() -> Vec<GpuInfo> {
             nv: nvm,
             bus,
             hw_sched: crate::accel::hw_scheduling(d.AdapterLuid),
+            no_driver: false,
         });
     }
     for pnp in w.as_ref().map(|w| cards_without_driver(w, &wmi_gpus)).unwrap_or_default() {
