@@ -1177,6 +1177,27 @@ async fn armoury_repair(app: AppHandle, state: State<'_, AppState>, ids: Vec<Str
     .await
 }
 
+/// Uninstall optional lighting parts of Armoury Crate that never found a device (lighting.rs). `confirmed`: the
+/// user was told which ones and that ASUS's lighting service restarts, and clicked 卸载.
+#[tauri::command]
+async fn armoury_clean(app: AppHandle, state: State<'_, AppState>, ids: Vec<String>, confirmed: bool, skip_restore_point: bool) -> Result<ArmouryOutcome, String> {
+    need_admin()?;
+    if !confirmed {
+        return Err("not confirmed".into());
+    }
+    let guard = begin(&state, tr!("卸载灯光组件"))?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        let rep = Reporter::new(&app, "drivers");
+        match restore_point_first(&settings::load(), skip_restore_point, &rep, &tr!("卸载灯光组件")) {
+            Ok(restore_point) => ArmouryOutcome { confirm: None, restore_point, results: armoury::clean(&ids, &rep) },
+            Err(m) => ArmouryOutcome { confirm: Some(m), restore_point: String::new(), results: vec![] },
+        }
+    })
+    .await
+}
+
 /// 卸载 on the installed-programs list: the program's own uninstaller with its window (uninstall.rs).
 #[tauri::command]
 async fn uninstall_app(app: AppHandle, state: State<'_, AppState>, target: uninstall::Target) -> Result<uninstall::Uninstalled, String> {
@@ -2389,6 +2410,7 @@ pub fn run() {
             armoury_status,
             armoury_open,
             armoury_repair,
+            armoury_clean,
             install_peripheral_app,
             install_new_major,
             uninstall_app,

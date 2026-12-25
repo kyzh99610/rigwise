@@ -57,7 +57,7 @@ const FINE = { ...EMPTY, scan_disks: { ...EMPTY.scan_disks, disks: [DISK] }, is_
 /** Armoury Crate as it is on a PC without a fault: one service, one part, both current. */
 const ARMOURY = {
   installed: true, version: "6.7.8.0", checked: "2026-01-01 00:00", days: 14, services: [{ name: "SampleService", what: "Sample", state: "running" }],
-  parts: [{ name: "Sample part", entries: [], installed: "1.0", offered: "", update: false, unlisted: false }], failed: [], lost: [], unregistered: [], crashes: [], service_errors: [], refused: null, unread: [],
+  parts: [{ name: "Sample part", entries: [], installed: "1.0", offered: "", update: false, unlisted: false }], failed: [], lost: [], unregistered: [], idle: [], absent: [], crashes: [], service_errors: [], refused: null, unread: [],
 };
 
 const SHIM = (answers, lang, fail) => `
@@ -501,6 +501,39 @@ const CASES = {
       if (!asked.said.includes("SAMPLE PART") || !asked.said.includes("重启华硕的灯光服务")) out.push(`the lighting repair's dialog doesn't say what it restarts: ${asked.said}`);
       if (JSON.stringify(asked.ids) !== JSON.stringify([part.id])) out.push(`the lighting repair asked for ${JSON.stringify(asked.ids)}`);
       if (!asked.after.includes("SAMPLE LIGHTS") || asked.after.includes("再装一次刚才失败的那一项")) out.push("the lighting repair's result isn't shown, or comes with another repair's advice");
+    }
+    // lighting parts that never found a device: offered without making the card a warning, none ticked, only the ticked
+    // one goes, and only after a dialog that names it; optional parts that aren't installed are no update
+    {
+      const a = structuredClone(FINE);
+      const idle = (id, name) => ({ id, name, version: "1.0", what: "SAMPLE USE", starts: 30, since: "2026-01-01" });
+      a.armoury_status = { ...structuredClone(AC), idle: [idle("{A}", "SAMPLE ONE"), idle("{B}", "SAMPLE TWO")], absent: ["SAMPLE GONE"] };
+      a.armoury_clean = { confirm: null, restore_point: "", results: [{ id: "{A}", name: "SAMPLE ONE", ok: true, reboot: false, connected: false, lights: true, message: "SAMPLE REMOVED" }] };
+      await open(a);
+      await go("drivers");
+      const [text, tag, boxes, locked] = await js(`(() => { const c = [...document.querySelectorAll("#main .guide")].find((x) => x.innerText.includes("Armoury Crate")); c.querySelectorAll("details").forEach((d) => (d.open = true));
+        return [c.innerText, c.querySelector(".g-head .status").innerText, [...c.querySelectorAll('[data-sel="lights"]')].map((x) => x.checked), c.querySelector('[data-act="armoury-clean"]').disabled]; })()`);
+      if (tag !== "正常" || !text.includes("组件都是最新的")) out.push(`Armoury Crate, idle lighting parts: the card says "${tag}"`);
+      if (!text.includes("SAMPLE GONE") || /有新版本/.test(text)) out.push("Armoury Crate, an optional part that isn't installed: not named, or called an update");
+      if (boxes.length !== 2 || boxes.some(Boolean) || !locked) out.push(`idle lighting parts: ticks ${JSON.stringify(boxes)}, the button is ${locked ? "locked" : "free"} without one`);
+      await tick("lights", "{A}");
+      const asked = await js(`(async () => {
+        document.querySelector('#main [data-act="armoury-clean"]').click();
+        await __until(() => document.querySelector(".modal"));
+        const early = __calls.includes("armoury_clean"), said = document.querySelector(".modal").innerText;
+        document.querySelector('.modal [data-m="cancel"]').click();
+        await new Promise((r) => setTimeout(r, 60));
+        const cancelled = !__calls.includes("armoury_clean");
+        document.querySelector('#main [data-act="armoury-clean"]').click();
+        await __until(() => document.querySelector(".modal"));
+        document.querySelector('.modal [data-m="ok"]').click();
+        await __until(() => document.querySelector("#main").innerText.includes("SAMPLE REMOVED"));
+        return { early, said, cancelled, args: __args.find((x) => x[0] === "armoury_clean")?.[1], after: document.querySelector("#main").innerText };
+      })()`);
+      if (asked.early || !asked.cancelled) out.push("lighting parts were uninstalled without the dialog's yes");
+      if (!asked.said.includes("SAMPLE ONE") || asked.said.includes("SAMPLE TWO") || !asked.said.includes("重启华硕的灯光服务")) out.push(`the lighting clean-up's dialog: ${asked.said}`);
+      if (JSON.stringify(asked.args?.ids) !== '["{A}"]' || asked.args?.confirmed !== true) out.push(`the lighting clean-up asked for ${JSON.stringify(asked.args)}`);
+      if (!asked.after.includes("SAMPLE REMOVED")) out.push("the lighting clean-up's result isn't shown");
     }
   },
 

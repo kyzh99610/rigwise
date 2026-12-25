@@ -109,6 +109,11 @@ type Armoury = {
   lost: { id: string; name: string; version: string }[];
   /** lighting parts that can't hand their devices to ASUS's lighting service (lighting.rs) */
   unregistered: { id: string; name: string; version: string }[];
+  /** optional lighting parts that found no device at any of `starts` starts of the lighting service since that
+   *  day; `what`: the hardware they are for, "" = not known for certain */
+  idle: { id: string; name: string; version: string; what: string; starts: number; since: string }[];
+  /** optional lighting parts that aren't installed, which Armoury Crate offers as an update */
+  absent: string[];
   crashes: ArmouryCrash[]; service_errors: ArmouryCrash[];
   /** the updater keeps turning the main service away; `service`: its version when it is
    *  old; `fix`: the newer one Armoury Crate brings along, "" = none to repair it with */
@@ -249,7 +254,7 @@ const S = {
 
   drv: null as DriverScan | null, drvLoading: false, drvErr: "",
   drvSel: new Set<string>(), nvidiaSel: true, drvStatus: {} as Record<string, Status>, drvResults: [] as ItemResult[], drvNote: "",
-  armoury: null as Armoury | null, armouryResults: [] as ArmouryRepair[],
+  armoury: null as Armoury | null, armouryResults: [] as ArmouryRepair[], acSel: new Set<string>(),
   cat: null as CatalogScan | null, catLoading: false, catMsg: "", catSel: new Set<string>(),
   // the catalog said "too many requests": scan again by itself later (what it answered is cached)
   catRetry: { n: 0, at: 0, timer: 0 },
@@ -1081,6 +1086,37 @@ async function repairLights() {
     ok: t("修复"),
   });
   if (r === "ok") await runArmouryRepair(what, parts);
+}
+
+/** Uninstall the ticked lighting parts that never found a device; the backend checks each again first. */
+async function cleanLights() {
+  const parts = (S.armoury?.idle ?? []).filter((x) => S.acSel.has(x.id));
+  if (!parts.length) return;
+  const what = t("卸载灯光组件");
+  if (!S.admin) return askAdmin(what);
+  const r = await modal({
+    title: what,
+    body: t("要卸载：{list}。\n\n机灵会先建还原点，备份灯光组件共用的登记，再用它们自带的卸载程序逐个卸掉。每卸一个都会补回被一起删掉的登记，重启华硕的灯光服务，核对主板灯这些设备还在不在；少了就停下，剩下的不再卸。\n\n每个大约 1 分钟，灯光可能会闪几下。Armoury Crate 以后更新时，可能会把它们装回来。", { list: parts.map((x) => `${x.name} ${x.version}`).join(t("、")) }),
+    ok: t("卸载"),
+    danger: true,
+  });
+  if (r !== "ok") return;
+  const ids = parts.map((x) => x.id);
+  S.armouryResults = [];
+  const out = await callWithRestore(
+    () => startJob("drivers", what, S.drvStatus, ids, Object.fromEntries(parts.map((x) => [x.id, x.name]))),
+    (skip) => invoke<ArmouryOutcome>("armoury_clean", { ids, confirmed: true, skipRestorePoint: skip }),
+    what,
+  );
+  for (const id of ids) delete S.drvStatus[id];
+  if (out) {
+    S.armouryResults = out.results;
+    S.acSel.clear();
+    const bad = !out.results.length || out.results.some((x) => !x.ok);
+    toast(bad ? t("有组件没卸好，详情见页面") : t("卸载完成"), bad ? "bad" : "ok");
+  }
+  await loadArmoury();
+  void refreshReboot();
 }
 
 async function runArmouryRepair(what: string, items: { id: string; name: string }[]) {
@@ -3895,6 +3931,7 @@ function armouryHtml(): string {
       ${a.refused.fix ? `<button class="btn sm primary" data-act="armoury-service" ${busy ? "disabled" : ""}>${esc(t("修复"))}</button>` : ""}</div>`;
   if (updates.length && !a.lost.length) body += p(t("{n} 项有新版本：{list}。在 Armoury Crate 的“设置 → 更新中心”里更新：最上面一栏只管 Armoury Crate 本身，往下翻才看得到这些。", { n: updates.length, list: names(updates) }));
   if (unlisted.length && !a.lost.length) body += p(t("华硕还有 {n} 个灯光组件的新版本：{list}。Armoury Crate 的更新中心一般不列出它们，也就没有地方点更新；灯光正常就不用管。", { n: unlisted.length, list: names(unlisted) }), "muted");
+  if (a.absent.length && !a.lost.length) body += p(t("Armoury Crate 的更新中心里，ASUS HAL Central 可能一直显示有更新：它想装上 {list}。这些是给特定硬件用的灯光组件，没有那些硬件就不用更新它。", { list: names(a.absent.map((name) => ({ name }))) }), "muted");
   const past = (text: string, list: ArmouryCrash[], calm = true) => (goingOn(list) ? p(text) : p(two(text, calm ? t("次数很少，或者已经一周没再出现，功能正常就不用管。") : ""), "muted"));
   if (a.service_errors.length) body += past(t("最近 {days} 天，它的服务意外停止或启动超时：{list}。", { days: a.days, list: crashed(a.service_errors) }), a.service_errors, !crashes.length || goingOn(crashes)); // else the crashes' line says it
   if (crashes.length) body += past(t("最近 {days} 天崩溃过：{list}。", { days: a.days, list: crashed(crashes) }), crashes);
@@ -3909,6 +3946,13 @@ function armouryHtml(): string {
   // without a list from its updater nothing was compared
   if (level === "ok" && !disabled.length) body = p(unlisted.length || !a.parts.length ? t("服务都在运行。") : t("服务都在运行，组件都是最新的。")) + body;
   const state = { running: ["ok", t("运行中")], stopped: ["bad", t("没在运行")], starting: ["wait", t("正在启动")], manual: ["wait", t("手动启动")], disabled: ["wait", t("已禁用")] } as const;
+  if (a.idle.length)
+    body += `<details class="checks-more"><summary>${esc(t("{n} 个灯光组件一直没找到设备，可以清理", { n: a.idle.length }))}</summary>
+      <p class="muted small">${esc(t("这些是华硕自动装上的可选组件，灯光服务每次启动都会问它们一遍，它们都没找到对应的设备。没有这些硬件就可以卸掉；硬件只是没插着，就先别卸。"))}</p>
+      <div class="tbl"><table>${a.idle.map((x) => `<tr><td class="chk"><input type="checkbox" data-sel="lights" data-id="${esc(x.id)}" ${S.acSel.has(x.id) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
+        <td><div class="name">${esc(x.name)} <span class="muted">${esc(x.version)}</span></div>${x.what ? `<div class="meta">${esc(x.what)}</div>` : ""}${statusHtml(S.drvStatus[x.id])}</td>
+        <td class="meta">${esc(t("从 {date} 起，{n} 次启动都没找到设备", { date: x.since, n: x.starts }))}</td></tr>`).join("")}</table></div>
+      <div class="g-actions"><button class="btn sm" data-act="armoury-clean" ${busy || !a.idle.some((x) => S.acSel.has(x.id)) ? "disabled" : ""}>${esc(t("卸载选中的"))}</button></div></details>`;
   body += `<details class="checks-more"><summary>${esc(t("服务和组件版本"))}</summary>
     <div class="tbl" style="margin-top:6px"><table>${a.services.map((x) => `<tr><td><div class="name">${esc(x.what)}</div><div class="meta">${esc(x.name)}</div></td><td><span class="status ${state[x.state][0]}">${esc(state[x.state][1])}</span></td></tr>`).join("")}</table></div>
     ${a.parts.length ? `<p class="muted small">${esc(t("组件版本来自 Armoury Crate 自己的更新程序，{time} 检查。", { time: a.checked }))}</p>
@@ -5302,7 +5346,7 @@ function focusKey(el: Element | null): string {
 }
 
 // ------------------------------------------------------------------ events
-const SETS: Record<string, () => Set<string>> = { apps: () => S.appSel, drivers: () => S.drvSel, catalog: () => S.catSel, junk: () => S.junkSel, registry: () => S.regSel, wu: () => S.wuSel, leftovers: () => S.leftSel, debloat: () => S.debSel };
+const SETS: Record<string, () => Set<string>> = { apps: () => S.appSel, drivers: () => S.drvSel, catalog: () => S.catSel, junk: () => S.junkSel, registry: () => S.regSel, wu: () => S.wuSel, leftovers: () => S.leftSel, debloat: () => S.debSel, lights: () => S.acSel };
 
 document.addEventListener("click", async (ev) => {
   const el = (ev.target as HTMLElement).closest("[data-act]") as HTMLElement | null;
@@ -5388,6 +5432,7 @@ document.addEventListener("click", async (ev) => {
     case "rescan-devices": void rescanDevices(); break;
     case "armoury-repair": void repairArmoury(); break;
     case "armoury-lights": void repairLights(); break;
+    case "armoury-clean": void cleanLights(); break;
     case "armoury-service": void repairArmouryService(); break;
     case "armoury-open": void invoke("armoury_open").catch((e) => toast(errText(e), "bad")); break;
     case "settings-page": void invoke("open_settings", { page: id }).catch((e) => toast(errText(e), "bad")); break;

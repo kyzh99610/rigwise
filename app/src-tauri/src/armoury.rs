@@ -159,6 +159,10 @@ pub struct Status {
     pub lost: Vec<Lost>,
     /// lighting parts that can't hand their devices over any more, see `lighting.rs`
     pub unregistered: Vec<Lost>,
+    /// optional lighting parts that never found a device, see `lighting::idle`
+    pub idle: Vec<crate::lighting::Idle>,
+    /// optional lighting parts that aren't installed: Armoury Crate offers them as an update
+    pub absent: Vec<String>,
     pub crashes: Vec<Crash>,
     /// services that ended unexpectedly or didn't start in time
     pub service_errors: Vec<Crash>,
@@ -190,6 +194,7 @@ pub fn status() -> Option<Status> {
         return Some(s);
     }
     let dir = lists_dir();
+    let mut optional = vec![];
     // GamingHostinfo.ini: the PC's own lighting (a laptop's keyboard and lid)
     for f in ["GamingHostinfo.ini", "versioninfo.ini", "optionInfo.ini", "deviceinfo.ini"] {
         let bytes = match std::fs::read(dir.join(f)) {
@@ -202,7 +207,9 @@ pub fn status() -> Option<Status> {
                 continue;
             }
         };
-        let (parts, failed) = read_lists(&ini(&text(&bytes)));
+        let sections = ini(&text(&bytes));
+        optional.extend(optional_parts(&sections));
+        let (parts, failed) = read_lists(&sections);
         merge(&mut s.parts, parts);
         for x in failed {
             if !s.failed.iter().any(|y| y.name == x.name) {
@@ -217,6 +224,16 @@ pub fn status() -> Option<Status> {
     s.lost = lost();
     let (unregistered, unread) = crate::lighting::unregistered();
     s.unregistered = unregistered;
+    // while a part's version key is lost, "not installed" in the updater's list may be wrong
+    if s.lost.is_empty() {
+        for p in s.parts.iter_mut().filter(|p| p.kind == "HAL" && p.installed.is_empty() && optional.iter().any(|o| o.installed.is_empty() && o.model == p.model)) {
+            p.update = false;
+            s.absent.push(p.name.clone());
+        }
+        if s.unregistered.is_empty() {
+            s.idle = crate::lighting::idle(&optional);
+        }
+    }
     s.unread.extend(unread);
     match events("Application", "Application Error", "EventID=1000", DAYS) {
         Ok(x) => s.crashes = app_crashes(&x),
@@ -407,6 +424,35 @@ fn read_lists(sections: &[Section]) -> (Vec<Part>, Vec<Failed>) {
         }
     }
     (parts, failed)
+}
+
+/// A lighting part of the updater's section "Optional Hal" ("ASUS HAL Central" on the update page), which
+/// Armoury Crate installs whatever hardware the PC has.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Optional {
+    /// its class, "{…}". Its name won't do: ASUS calls two of them "UHDRAM HAL"
+    pub(crate) id: String,
+    pub(crate) model: String,
+    /// "" = not installed
+    pub(crate) installed: String,
+}
+
+fn optional_parts(sections: &[Section]) -> Vec<Optional> {
+    let Some((_, m)) = sections.iter().find(|(n, _)| n == "Optional Hal") else { return vec![] };
+    m.iter()
+        .filter_map(|(k, id)| {
+            let n = k.strip_prefix("HAL_regkey_")?;
+            let id = format!("{{{}}}", id.trim_matches(['{', '}']));
+            let get = |f: &str| m.get(&format!("HAL_{f}_{n}")).cloned().unwrap_or_default();
+            crate::apps::is_guid_key(&id).then(|| Optional { id, model: get("model"), installed: Some(get("LocalVersion")).filter(|v| v != "0").unwrap_or_default() })
+        })
+        .collect()
+}
+
+/// Uninstall optional lighting parts, see `lighting::clean`.
+pub fn clean(ids: &[String], rep: &Reporter) -> Vec<Repaired> {
+    let optional = std::fs::read(lists_dir().join("optionInfo.ini")).map(|b| optional_parts(&ini(&text(&b)))).unwrap_or_default();
+    crate::lighting::clean(ids, &optional, rep)
 }
 
 /// Adds `new` to `parts`, a setup that several devices share only once, with every device's line. Not
@@ -658,13 +704,13 @@ fn hal_key(key: &str) -> Option<&str> {
     tail.to_ascii_uppercase().contains(&format!(r"\INSTANCE\{AURA_HAL}\INSTANCE\")).then_some(tail)
 }
 
-/// Lighting parts that Windows Installer has as installed while the version keys their MSIs write
-/// are missing in both registry views. Read-only: Windows Installer's dependency records name the
-/// MSI of each bundle, its cached package says which keys it writes.
-fn lost() -> Vec<Lost> {
+/// The installed lighting parts' MSIs: the version keys each writes and the setup bundles it came with.
+/// Read-only: Windows Installer's dependency records name the MSI of each bundle, its cached package says
+/// which keys it writes.
+fn hal_setups() -> Vec<(Vec<String>, Vec<String>)> {
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let Ok(root) = hklm.open_subkey_with_flags(r"SOFTWARE\Classes\Installer\Dependencies", KEY_READ) else { return vec![] };
-    let mut out: Vec<Lost> = vec![];
+    let mut out = vec![];
     for n in util::sub_keys(&root) {
         let Ok(k) = root.open_subkey_with_flags(&n, KEY_READ) else { continue };
         let product = k.get_value::<String, _>("").unwrap_or_default();
@@ -683,7 +729,25 @@ fn lost() -> Vec<Lost> {
             keys.extend(hal_key(&row[0]).map(str::to_string));
             true
         });
-        if keys.is_empty() || keys.iter().any(|k| has_version(k)) {
+        if !keys.is_empty() {
+            out.push((keys, bundles));
+        }
+    }
+    out
+}
+
+/// (bundle id, name, version) of the setup that installed the lighting part of this class.
+pub(crate) fn hal_bundle(part: &str) -> Option<(String, String, String)> {
+    let (_, bundles) = hal_setups().into_iter().find(|(keys, _)| keys.iter().any(|k| k.rsplit('\\').next().is_some_and(|id| id.eq_ignore_ascii_case(part))))?;
+    bundles.into_iter().find_map(|b| bundle(&b).map(|(name, version, _)| (b, name, version)))
+}
+
+/// Lighting parts that Windows Installer has as installed while the version keys their MSIs write
+/// are missing in both registry views.
+fn lost() -> Vec<Lost> {
+    let mut out: Vec<Lost> = vec![];
+    for (keys, bundles) in hal_setups() {
+        if keys.iter().any(|k| has_version(k)) {
             continue;
         }
         for b in bundles {
@@ -771,7 +835,17 @@ pub fn repair(ids: &[String], defender: bool, rep: &Reporter) -> Vec<Repaired> {
 }
 
 fn repair_one(l: &Lost) -> Result<bool, String> {
-    let (_, _, exe) = bundle(&l.id).ok_or_else(|| tr!("它的安装程序不在 Windows 的安装缓存里，没法修复"))?;
+    let reboot = run_setup(&l.id, "/repair")?;
+    if lost().iter().any(|x| x.id.eq_ignore_ascii_case(&l.id)) {
+        return Err(tr!("它的安装程序说修好了，但登记还是没有回来"));
+    }
+    Ok(reboot)
+}
+
+/// Run a lighting part's own cached setup without its window (`what`: /repair or /uninstall), after checking
+/// its place and signature. Ok(true) = a restart completes it.
+pub(crate) fn run_setup(id: &str, what: &str) -> Result<bool, String> {
+    let (name, _, exe) = bundle(id).ok_or_else(|| tr!("它的安装程序不在 Windows 的安装缓存里，没法修复"))?;
     // every folder above it too: whoever may change `Package Cache` could swap the setup's folder
     // between these checks and its start
     if util::admin_only(&exe) != Some(true) || !exe.parent().is_some_and(|p| crate::leftovers::admin_folder(&p.to_string_lossy())) {
@@ -781,8 +855,8 @@ fn repair_one(l: &Lost) -> Result<bool, String> {
     if sig.state != SigState::Valid {
         return Err(tr!("它的安装程序没有有效的数字签名，没有运行"));
     }
-    log(&tr!("修复 {name}：{path}（签名者 {signer}）", name = l.name, path = exe.display(), signer = sig.signer));
-    let args = ["/repair", "/quiet", "/norestart"].map(String::from);
+    log(&format!("{name}: {} {what} (signed by {})", exe.display(), sig.signer));
+    let args = [what, "/quiet", "/norestart"].map(String::from);
     let w = util::run_and_wait(&exe, &args, || false, || {}, REPAIR_WAIT, REPAIR_WAIT)?;
     if w.timed_out || !w.ended {
         return Err(tr!("等了 10 分钟还没结束，它可能还在后台运行。过一会儿重新扫描看看"));
@@ -792,9 +866,6 @@ fn repair_one(l: &Lost) -> Result<bool, String> {
     let reboot = code == 3010 || code == 1641;
     if code != 0 && !reboot {
         return Err(tr!("它的安装程序返回错误 {code}", code));
-    }
-    if lost().iter().any(|x| x.id.eq_ignore_ascii_case(&l.id)) {
-        return Err(tr!("它的安装程序说修好了，但登记还是没有回来"));
     }
     Ok(reboot)
 }
@@ -1035,6 +1106,22 @@ mod tests {
         assert!(!parts.iter().any(|p| p.entries.iter().any(|e| e.starts_with("ROG STRIX ARION"))));
         assert!(!p("ROG STRIX MORPH 96 WIRELESS").unwrap().update);
         assert_eq!(parts.len(), 7);
+    }
+
+    /// "Optional Hal" as the updater wrote it on the X670E EXTREME (2026-12-25), shortened: Kingston's part had
+    /// been uninstalled, and two parts share one name.
+    #[test]
+    fn optional_parts_go_by_class() {
+        let list = "[Optional Hal]\r\nDisplayName=ASUS HAL Central\r\nHAL_Count=3\r\n\
+            HAL_model_2=AacSnDDRSetup\r\nHAL_regkey_2=CDED78BA-D5E9-43BC-9871-276FC12EDB1D\r\nHAL_SubTitleName_2=UHDRAM HAL\r\nHAL_LocalVersion_2=1.0.90.0\r\n\
+            HAL_model_4=AacKingstonSetup\r\nHAL_regkey_4=d152d981-d7d7-4794-9602-73cfc80d6478\r\nHAL_SubTitleName_4=Kingston HAL\r\nHAL_LocalVersion_4=0\r\n\
+            HAL_model_11=AacUHDRAMSetup\r\nHAL_regkey_11=EE372C60-0016-43B5-865C-D5BB2CDDAE6B\r\nHAL_SubTitleName_11=UHDRAM HAL\r\nHAL_LocalVersion_11=1.0.0.8\r\n\
+            HAL_model_12=NoClass\r\nHAL_regkey_12=\r\nHAL_LocalVersion_12=1.0\r\n[ALL MB]\r\nHAL_regkey_1=E7C8DA76-C9B9-4297-8681-DD878330AFE7\r\nHAL_LocalVersion_1=1.6.1.9\r\n";
+        let mut o: Vec<(String, String)> = optional_parts(&ini(list)).into_iter().map(|o| (o.id, o.installed)).collect();
+        o.sort();
+        let want = [("{CDED78BA-D5E9-43BC-9871-276FC12EDB1D}", "1.0.90.0"), ("{EE372C60-0016-43B5-865C-D5BB2CDDAE6B}", "1.0.0.8"), ("{d152d981-d7d7-4794-9602-73cfc80d6478}", "")];
+        assert_eq!(o, want.map(|(a, b)| (a.to_string(), b.to_string())));
+        assert!(optional_parts(&ini("[ALL MB]\r\nHAL_regkey_1=E7C8DA76-C9B9-4297-8681-DD878330AFE7\r\n")).is_empty());
     }
 
     /// Lists from the 9950X / CROSSHAIR X870E APEX (2026-12-21), shortened, with one update made up for
