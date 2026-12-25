@@ -5758,7 +5758,7 @@ type Battery = {
   name: string; maker: string; chemistry: string; chemistry_name: string; design: number; full: number; remaining: number;
   health: number | null; cycles: number | null; rate: number | null; voltage: number; on_ac: boolean; charging: boolean; no_wear_data: boolean;
 };
-type GpuInfo = { name: string; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; chip: string; arch: string; spec: { shaders: number; units: number; bus: number | null } | null; mem_bus: number | null; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null; bar: number; rebar: boolean | null; integrated?: boolean };
+type GpuInfo = { name: string; no_driver: boolean; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; chip: string; arch: string; spec: { shaders: number; units: number; bus: number | null } | null; mem_bus: number | null; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null; bar: number; rebar: boolean | null; integrated?: boolean };
 /** One L3 cache and the cores sharing it (a CCD on Ryzen); `vcache` = the stacked 3D V-Cache */
 type L3Domain = { size_kb: number; lps: number[]; cores: number[]; cores_text: string; vcache: boolean; ccx?: boolean };
 /** AMD's 3D V-Cache Performance Optimizer; `summary` and `apps` arrive translated */
@@ -6217,6 +6217,12 @@ function pageHardware() {
   h += `<h2>${esc(t("显卡"))}</h2>`;
   for (const g of hw.gpus) {
     const nv = g.nv;
+    if (g.no_driver) {
+      h += `<div class="panel" style="margin-bottom:10px"><div class="big">${esc(g.name)}</div>
+        <div class="kv-grid">${kv(t("驱动版本"), `<span class="warn-text">${esc(t("还没装"))}</span>`)}${g.chip ? kv(t("图形芯片"), esc(`${g.chip} · ${g.arch}`)) : ""}</div>
+        <p class="muted small" style="margin:8px 0 0">${esc(t("Windows 现在用自带的基本显示驱动带着它：没有 3D 加速，显存、频率和温度也读不到。装上它的驱动后这里才有完整信息。"))} <button class="link" data-act="nav" data-page="drivers">${esc(t("去驱动更新"))}</button></p></div>`;
+      continue;
+    }
     // AMD calls it Smart Access Memory; the window is the largest range the CPU has into the card
     const rebar = g.rebar == null ? "" : `${esc(g.rebar ? t("已开启") : t("未开启"))}<span class="muted small">${esc(t("（{size} 窗口）", { size: fmtSize(g.bar) }))}</span>`;
     h += `<div class="panel" style="margin-bottom:10px"><div class="big">${esc(g.name)}</div>
