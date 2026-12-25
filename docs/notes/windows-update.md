@@ -19,7 +19,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   `wu::offered_criteria` asks for both in one search (3.4 s there, the old one 3.8 s), for the page and again at the install.
   Such an update can say BrowseOnly false and AutoSelectOnWebSites true, so `wu::is_optional` goes by the action as well: it gets the tag 可选 and isn't ticked.
   Microsoft documents the action (`daOptionalInstallation`) but not its name in a search, so a Windows that refuses it (0x80240032) is asked the old way and the log says so; no such Windows was seen.
-  The local database leaves them out in the same way (looking up KB5143899 by its id found nothing), so `wu::search_local` asks for both too: what waits for a restart, what is installed, and what became of a chosen update.
+  The local database leaves them out in the same way (looking up KB5143899 by its id found nothing, and once it was installed `RebootRequired=1` alone didn't find it either, only together with the action), so `wu::search_local` asks for both too: what waits for a restart, what is installed, and what became of a chosen update.
   Drivers are searched as before.
   `live_wu_offered` prints both searches.
 - Microsoft lists only the last ten replaced ids for Defender's definitions, so after a scan that is days old such an update ends as "no longer offered"; the page's rescan then shows the new one.
