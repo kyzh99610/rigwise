@@ -118,8 +118,14 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   the NVMe controller's PCIe link from `pcie.rs`; the live monitor's drive temperature (`disk::drive_temps`) is Windows' storage temperature property, else an NVMe drive's composite temperature from its health log: the 9800X3D's ZHITAI TiPro9000 (ZTA31001) gives the property no reading, so until 2026-12-21 the monitor showed no temperature for that boot drive while Windows and smartctl read 42–43 °C).
 - An NVMe drive's own sensors (`Disk.temps`, health log bytes 200–215, up to eight, 0 K = not there) stand under its temperature on the disk page and in the monitor, with the drive's own numbers.
   The composite temperature stays the one that counts: the drive's overheating warning and its throttling go by it, and where a single sensor sits is up to the maker.
-  Sensor 1 of the 9950X bench's T-FORCE TM8FFS002T stands at 73–76 °C near idle while the composite says 54–57 °C and the drive reports no warning (2026-12-24).
-  The 13900KS's NVMe drive reports two: sensor 1 equal to the composite (54 °C), sensor 2 at 44 °C (2026-12-24).
+  The number says nothing about the place: 16 drives in nine PCs were read on 2026-12-24, idle and, all but the T-FORCE and the SN550, while reading for 16–20 s (in °C: composite / sensor 1 / sensor 2);
+  on the 9950X bench and the three 9800X3D PCs HWiNFO or smartctl gave the same numbers in the same order (HWiNFO's Drive Temperature, 2 and 3 are the composite, sensor 1 and sensor 2).
+  Five report the composite only: ESR01TBTLG 1 TB (8700G), WD SN550 500 GB (9700X), MSI M570 PRO 2 TB, WD SN850X 4 TB and Crucial T705 2 TB (9800X3D PCs).
+  On eight sensor 1 equals the composite: with a sensor 2 that jumps with the load on two Samsung 980 PRO 2 TB (57–66 / 57–66 / 66–75), the 970 EVO Plus 2 TB (59–63 / 59–63 / 57–66), the XG7000 1 TB and 2 TB (37–45 / 37–45 / 41–49), the ORICO 4 TB (44–47 / 44–47 / 46–53) and the addlink G4x4 4 TB (43–45 / 43–45 / 30–36);
+  on the Fanxiang S880 4 TB it is the composite and sensor 1 that jump (51–54, 39 after a rest) while sensor 2 stays at 43–45.
+  Sensor 1 is the hot one on the T-FORCE TM8FFS002T 2 TB (54–57 / 73–76 / 46–47) and on the ZHITAI TiPro9000 2 TB (49–50 / 68–71 / 49–50), whose sensor 2 equals the composite.
+  A sensor far above the composite is therefore no warning: neither of those two drives reported one.
+  The 13900KS's Netac NVMe SSD 1TB gave 54 °C as composite and sensor 1 in every reading from 2026-12-12 to 12-24, also while 100 GB were read in 20 s, and states a warning limit of 140 °C: most likely a fixed number of its firmware, so only its sensor 2 (41–50 °C) follows the drive.
 - A smartctl reading of an NVMe drive with only the verdict is filled from the drive's own health log, and an empty log no longer clears Windows' error count.
 - USB sticks and memory cards have no health data (`Disk.removable`: Win32_DiskDrive.Capabilities contains 7), so their health is `none` (没有健康数据): not a healthy drive in the overview, and nothing to look at either.
   Windows calls every one of them Healthy, and a card reader answers smartctl with "passed" and 0 °C whatever is in it (`only_the_reader`): with two microSD cards in an Anker USB-C hub (Norelsys NS1081) the overview of the 13900KS said 3 healthy drives (2026-12-24).
