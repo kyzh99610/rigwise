@@ -54,7 +54,22 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Checked there with the button in an elevated development build started outside any app package (18 s, 9 of them for the restore point): all 14 keys are back with the 56 values of the shadow copy from before the uninstall, nothing else changed (names under Interface, TypeLib and AppID, the three parts' classes and libraries), the motherboard part counts 5 devices again as before, and `_deviceName` lists Mainboard_Master, Keyboard, Mouse, AddressableStrip and the headset.
   No restart of the PC was needed.
 - PowerShell 7 from the Microsoft Store is an app package itself, so a program it starts may not be able to write `HKLM\SOFTWARE`; Windows PowerShell 5.1 started with `-Verb RunAs` is in none.
-- After the plug-ins are gone the card still names them as an update of "ASUS HAL Central" (Patriot, Kingston), and following it would bring them back: open.
+
+### Parts for hardware that isn't there (`lighting::idle` / `clean`)
+
+- The maintainer has many ROG boards and wants RigWise to find and remove such parts itself (2026-12-25), after a click, never on its own.
+- Offered are only parts of the updater's section "Optional Hal" ("ASUS HAL Central" on the update page), taken by class (`HAL_regkey_n`), not by name: "UHDRAM HAL" is SnDDR at 1.0.90.0 and Holtek's at 1.0.0.8.
+  Motherboard, keyboard, mouse, headset, cooler (AIOFan) and Ambient parts, AURA Service and the SDK are in other sections, so they never come up.
+- "Never found a device" (`never_found`) needs LightingService's logs (the newest three, 10 MB each) to say 0 at five starts or more, the newest scan included, and never a device at any other; a scan counts only when it is complete and some part found something, and several scans of one start count once.
+  A part that failed, was skipped or gave no number is unknown, never 0: ASUS's memory part and SnDDR fail at every start on the X670E EXTREME and the 9700X, four memory parts are skipped at all 25 starts of the 9950X.
+  One scan proves little: the motherboard counted 0 four times within three minutes while L-Connect installed a USB filter driver (9950X), a keyboard 1 and 0 by turns (9700X).
+- Left out: a part whose type library the shared registrations name for others (`holds_for_others`; Kingston's and ASUS's memory parts on the 7700X and 9700X), and SnDDR and NuDDR5Light (`KEEP`), whose lost version keys gave error 4152 on the 7700X.
+- On the X670E EXTREME (Corsair memory, MSI graphics card) that names five: ENE RGB HAL, Universal Holtek RGB DRAM, WD_BLACK AN1500, ENE_EHD_M2_HAL and the extension card part, with 27 to 30 starts since 2026-11-01; the same by hand over 42 starts since 10-22. Reading the logs takes 0.25 s in a debug build.
+- `clean`: restore point; copies of every registration the program parts need as .reg files in `%ProgramData%\RigWise\backups\lighting\<time>` (no copy, no uninstall); then per part its own cached setup with /uninstall (same checks as /repair), the registrations written back as they were (`put_back`, not those whose library went with the part), `/regserver` for a part that still lacks one, a restart of LightingService, and a comparison of what the program parts find.
+  Fewer devices than before stop the rest.
+- Kingston's part alone takes the seven registrations along, at once: on the 9700X its uninstall (12-18 09:20:16) was followed two seconds later by a scan in which the motherboard and extension card parts gave no number.
+- Optional parts that aren't installed are no update any more (`Status.absent`): the card named Kingston's and Patriot's as one right after their uninstall. It now says why Armoury Crate may keep offering them. While a part's version key is lost the list can't be trusted, so then nothing changes.
+- Not tried yet: a real clean-up on any PC, and whether Armoury Crate installs the parts again by itself (on the 9700X two came back on 12-22, by itself or after a click).
 ## Checked on the 13900KS (2026-12-21)
 
 - Checked on the 13900KS / ROG STRIX Z690-A D4 (2026-12-21, debug app, read-only: no part has the fault there): Armoury Crate 6.7.6.0, six services running, three component updates, 1.2 s;

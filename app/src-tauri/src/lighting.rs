@@ -14,6 +14,11 @@
 //!
 //! ASUS's own setup doesn't help with /repair: its MSI registers the program only when it is not
 //! installed yet. So `repair` runs what that setup runs then, the part's own programs with /regserver.
+//!
+//! Parts for hardware that isn't there (`idle`): Armoury Crate installs its "Optional Hal" parts, one per
+//! maker of memory, drive or card, whatever the PC has. LightingService's logs say at each start how many
+//! devices each part found; one that said 0 at every start can go (`clean`), after a click, one at a time,
+//! with the shared registrations saved before and compared after each.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -21,10 +26,11 @@ use std::time::{Duration, Instant};
 use windows::Win32::System::Com::{ITypeLib, TKIND_DISPATCH, TKIND_INTERFACE};
 use windows::Win32::System::Ole::{LoadTypeLibEx, REGKIND_NONE, TYPEFLAG_FOLEAUTOMATION};
 use windows::core::{BSTR, HSTRING};
+use serde::Serialize;
 use winreg::RegKey;
 use winreg::enums::*;
 
-use crate::armoury::{ASUS_SIGNER, AURA_HAL, Lost, Repaired};
+use crate::armoury::{self, ASUS_SIGNER, AURA_HAL, Lost, Optional, Repaired};
 use crate::progress::Reporter;
 use crate::util::{self, log};
 use crate::verify::{self, SigState};
@@ -40,6 +46,25 @@ const REGISTER_WAIT: Duration = Duration::from_secs(60);
 /// How long LightingService may take to ask all its parts: on the X670E EXTREME 41 s with 17 parts, one of
 /// which held the SMBus for good, and 8 s without the three that were uninstalled.
 const DEVICES_WAIT: Duration = Duration::from_secs(90);
+/// So many starts of LightingService have to say that a part found nothing. One scan proves little: a USB
+/// filter driver being installed made the motherboard part count 0 four times within three minutes
+/// (9950X, 2026-12-23), a keyboard part counted 1 and 0 by turns (9700X).
+const MIN_STARTS: usize = 5;
+/// LightingService's logs looked at, newest first, 10 MB each: 38 starts in nine weeks on the X670E EXTREME.
+const LOGS: usize = 3;
+/// Optional parts that are never offered. While SnDDR and NuDDR5Light had lost their version keys Armoury
+/// Crate reported error 4152 on every try (7700X, 2026-12-21); how they lost them isn't known.
+const KEEP: [&str; 2] = ["{CDED78BA-D5E9-43BC-9871-276FC12EDB1D}", "{49BDAD71-2CE2-450D-BCBC-904419C07F5B}"];
+/// What the optional parts are for, where their names say it for certain.
+const WHAT: &[(&str, &str)] = &[
+    ("{05B8E7A3-7D5D-41DE-B6CC-5E6205837FB7}", tk!("用 ENE 芯片的内存灯")),
+    ("{EE372C60-0016-43B5-865C-D5BB2CDDAE6B}", tk!("用 Holtek 芯片的内存灯")),
+    ("{D152D981-D7D7-4794-9602-73CFC80D6478}", tk!("金士顿内存灯")),
+    ("{4DEC904B-9381-4E53-9E1F-7F8168A715F3}", tk!("Patriot 内存灯")),
+    ("{D1545328-2417-4E4A-801A-A7CED274AAE5}", tk!("Patriot M.2 固态硬盘的灯")),
+    ("{D37DAC4A-CEDC-453D-8659-6AD9451C9AA8}", tk!("这款固态硬盘卡的灯")),
+    ("{662181CB-F1F8-4AD8-ABDD-3661A51A85C7}", tk!("华硕扩展卡的灯")),
+];
 
 /// An installed lighting part that is a program of its own.
 #[derive(Debug, Clone, PartialEq)]
@@ -289,11 +314,16 @@ fn restart_and_look() -> (bool, Option<Vec<Found>>) {
     (false, None)
 }
 
-/// The end of LightingService's log, which it starts anew at 10 MB; one start writes less than 1 MB.
+/// LightingService's log, which it starts anew at 10 MB; older ones get a number (…log.1 the newest).
+fn log_file(older: usize) -> PathBuf {
+    let dir = PathBuf::from(util::env("ProgramData")).join(r"ASUS\ARMOURY CRATE Diagnosis\LightingService");
+    dir.join(if older == 0 { "LightingService.log".to_string() } else { format!("LightingService.log.{older}") })
+}
+
+/// The end of the newest log; one start writes less than 1 MB.
 fn service_log() -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
-    let p = PathBuf::from(util::env("ProgramData")).join(r"ASUS\ARMOURY CRATE Diagnosis\LightingService\LightingService.log");
-    let mut f = std::fs::File::open(p).ok()?;
+    let mut f = std::fs::File::open(log_file(0)).ok()?;
     let len = f.metadata().ok()?.len();
     f.seek(SeekFrom::Start(len.saturating_sub(4 << 20))).ok()?;
     let mut b = vec![];
@@ -310,38 +340,317 @@ struct Found {
     devices: Option<u32>,
 }
 
-/// What the parts found in the first complete scan LightingService wrote down after `from`; None before
-/// one is complete. The service asks each part in a thread of its own, so the thread's number (the last
-/// one in `aurals_<version>_<process>_<thread>`) says which part an answer belongs to. Its lists of device
-/// names (GetAuraControllers, GetAllPossibleDeviceId) also name devices the PC doesn't have.
-fn found_after(log: &str, from: chrono::NaiveDateTime) -> Option<Vec<Found>> {
-    const ASK: &str = "Target GUID => ";
-    const COUNT: &str = "The enumerated device count of the hal ==> ";
-    let mut scan: Option<(Vec<Found>, std::collections::HashMap<&str, usize>)> = None;
-    for line in log.lines().filter(|l| l.contains("[DeviceScanner::")) {
-        let time = line.get(..23).and_then(|t| chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S,%3f").ok());
-        if time.is_none_or(|t| t < from) {
-            continue;
+/// One round of LightingService asking all its parts.
+#[derive(Debug, Clone, PartialEq)]
+struct Scan {
+    /// the service's start: its process, and the day because process numbers come again
+    start: String,
+    begun: chrono::NaiveDateTime,
+    parts: Vec<Found>,
+    /// every part has answered or was given up
+    complete: bool,
+}
+
+/// Reads LightingService's log line by line. The service asks each part in a thread of its own, so the
+/// thread's number (the last one in `aurals_<version>_<process>_<thread>`) says which part an answer
+/// belongs to. Its lists of device names (GetAuraControllers, GetAllPossibleDeviceId) also name devices
+/// the PC doesn't have.
+#[derive(Default)]
+struct Scans {
+    all: Vec<Scan>,
+    /// which part of the newest scan a thread asks
+    threads: std::collections::HashMap<String, usize>,
+}
+
+impl Scans {
+    fn line(&mut self, line: &str) {
+        const ASK: &str = "Target GUID => ";
+        const COUNT: &str = "The enumerated device count of the hal ==> ";
+        if !line.contains("[DeviceScanner::") {
+            return;
         }
+        let Some(time) = line.get(..23).and_then(|t| chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S,%3f").ok()) else { return };
+        let (process, thread) = line.split_whitespace().nth(2).and_then(|w| w.rsplit_once('_')).unwrap_or(("", ""));
         if line.contains("Enumerated count of hals ==>") {
-            scan = Some(Default::default());
+            self.threads.clear();
+            // the same process on the day after is still the same start
+            let start = match self.all.last() {
+                Some(s) if s.start.split(' ').next() == Some(process) && time - s.begun < chrono::Duration::hours(20) => s.start.clone(),
+                _ => format!("{process} {}", time.date()),
+            };
+            self.all.push(Scan { start, begun: time, parts: vec![], complete: false });
         }
-        // the log's tail may start in the middle of a scan
-        let Some((parts, threads)) = scan.as_mut() else { continue };
-        let thread = line.split_whitespace().nth(2).unwrap_or("");
+        // a log may begin in the middle of a scan, and its lines then belong to none
+        let Some(scan) = self.all.last_mut().filter(|s| !s.complete && s.start.split(' ').next() == Some(process)) else { return };
         if let Some((_, id)) = line.split_once(ASK) {
-            threads.insert(thread, parts.len());
-            parts.push(Found { id: id.trim().to_string(), devices: None });
+            self.threads.insert(thread.to_string(), scan.parts.len());
+            scan.parts.push(Found { id: id.trim().to_string(), devices: None });
         } else if let Some((_, n)) = line.split_once(COUNT) {
-            if let Some(p) = threads.get(thread).and_then(|i| parts.get_mut(*i)) {
+            if let Some(p) = self.threads.get(thread).and_then(|i| scan.parts.get_mut(*i)) {
                 p.devices = n.trim().parse().ok();
             }
         } else if line.contains("Total time elapsed for enumerating hal(s)") {
-            return scan.map(|(parts, _)| parts);
+            scan.complete = true;
         }
     }
-    None
+
+    fn of(log: &str) -> Vec<Scan> {
+        let mut s = Scans::default();
+        log.lines().for_each(|l| s.line(l));
+        s.all
+    }
 }
+
+/// What the parts found in the first complete scan that began after `from`; None before one is complete.
+fn found_after(log: &str, from: chrono::NaiveDateTime) -> Option<Vec<Found>> {
+    Scans::of(log).into_iter().find(|s| s.complete && s.begun >= from).map(|s| s.parts)
+}
+
+/// Every scan in LightingService's newest logs, oldest first.
+fn history() -> Vec<Scan> {
+    use std::io::{BufRead, BufReader};
+    let mut s = Scans::default();
+    for n in (0..LOGS).rev() {
+        let Ok(f) = std::fs::File::open(log_file(n)) else { continue };
+        let mut r = BufReader::with_capacity(1 << 20, f);
+        let mut b = vec![];
+        while r.read_until(b'\n', &mut b).is_ok_and(|n| n > 0) {
+            // most of its lines are about something else
+            if b.get(..160.min(b.len())).is_some_and(|h| h.windows(16).any(|w| w == b"[DeviceScanner::")) {
+                s.line(&String::from_utf8_lossy(&b));
+            }
+            b.clear();
+        }
+    }
+    s.all
+}
+
+/// An optional part that found no device at any start of LightingService its logs still have.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Idle {
+    /// its class
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// the hardware it is for, "" = not known for certain
+    pub what: String,
+    /// so many starts said so
+    pub starts: usize,
+    /// since this day
+    pub since: String,
+}
+
+/// At how many starts a part said that it has no device, and since when; None unless that is certain:
+/// at least `MIN_STARTS` of them, the newest scan among them, and never a device at any other. A scan
+/// counts only when it is complete and some part found something. No number (the part failed, was
+/// skipped or couldn't be asked) says nothing.
+fn never_found(scans: &[Scan], id: &str) -> Option<(usize, chrono::NaiveDate)> {
+    let mut starts: Vec<(&str, chrono::NaiveDate)> = vec![];
+    let mut newest = None;
+    for s in scans.iter().filter(|s| s.complete) {
+        let devices = s.parts.iter().find(|p| p.id.eq_ignore_ascii_case(id)).and_then(|p| p.devices);
+        newest = devices;
+        match devices {
+            Some(0) if s.parts.iter().any(|p| p.devices.is_some_and(|n| n > 0)) => {
+                if !starts.iter().any(|(x, _)| *x == s.start) {
+                    starts.push((&s.start, s.begun.date()));
+                }
+            }
+            Some(n) if n > 0 => return None,
+            _ => {}
+        }
+    }
+    (newest == Some(0) && starts.len() >= MIN_STARTS).then(|| (starts.len(), starts[0].1))
+}
+
+/// Whether interfaces other parts need are registered with this part's type library: they would lose them
+/// with it for good (on the 7700X they name Kingston's).
+fn holds_for_others(p: &Part, all: &[Part]) -> bool {
+    all.iter().filter(|q| q.id != p.id).any(|q| {
+        let needed = library_file(&q.library).and_then(|f| interfaces(&f).ok());
+        // not readable = not known, so it stays
+        needed.is_none_or(|n| n.iter().any(|(i, _)| VIEWS.iter().any(|v| default_value(&format!(r"{v}\Interface\{i}\TypeLib")).eq_ignore_ascii_case(&p.library))))
+    })
+}
+
+/// The optional parts that are installed and never found a device. Read-only.
+pub fn idle(optional: &[Optional]) -> Vec<Idle> {
+    let installed: Vec<&Optional> = optional.iter().filter(|o| !o.installed.is_empty() && !KEEP.iter().any(|k| k.eq_ignore_ascii_case(&o.id))).collect();
+    if installed.is_empty() {
+        return vec![];
+    }
+    let (scans, programs) = (history(), programs());
+    installed
+        .into_iter()
+        .filter_map(|o| {
+            let (starts, since) = never_found(&scans, &o.id)?;
+            if programs.iter().find(|p| p.id.eq_ignore_ascii_case(&o.id)).is_some_and(|p| holds_for_others(p, &programs)) {
+                log(&format!("lighting part {}: no device at {starts} starts, but other parts use its type library", o.model));
+                return None;
+            }
+            let (_, name, _) = armoury::hal_bundle(&o.id)?;
+            let what = WHAT.iter().find(|(i, _)| i.eq_ignore_ascii_case(&o.id)).map(|(_, w)| crate::i18n::t(w)).unwrap_or_default();
+            Some(Idle { id: o.id.clone(), name, version: o.installed.clone(), what, starts, since: since.format("%Y-%m-%d").to_string() })
+        })
+        .collect()
+}
+
+/// One registration as it was.
+#[derive(Debug, Clone, PartialEq)]
+struct Saved {
+    view: &'static str,
+    id: String,
+    name: String,
+    library: String,
+    version: String,
+}
+
+fn registration(view: &'static str, id: &str) -> Option<Saved> {
+    let key = format!(r"{view}\Interface\{id}");
+    if !default_value(&format!(r"{key}\ProxyStubClsid32")).eq_ignore_ascii_case(OLE_PROXY) {
+        return None;
+    }
+    let version = hklm(&format!(r"{key}\TypeLib")).and_then(|k| k.get_value::<String, _>("Version").ok()).unwrap_or_default();
+    Some(Saved { view, id: id.to_string(), name: default_value(&key), library: default_value(&format!(r"{key}\TypeLib")), version })
+}
+
+/// The registrations of every interface the parts in `programs` need.
+fn registrations(programs: &[Part]) -> Result<Vec<Saved>, String> {
+    let mut out: Vec<Saved> = vec![];
+    for p in programs.iter().filter(|p| !p.library.is_empty()) {
+        let file = library_file(&p.library).ok_or_else(|| p.name.clone())?;
+        for (id, _) in interfaces(&file)? {
+            for (view, _) in &p.programs {
+                if let Some(s) = registration(view, &id).filter(|s| !out.contains(s)) {
+                    out.push(s);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Write back what an uninstall took or changed; how many it were. One whose library went with the
+/// uninstalled part stays away: it would lead nowhere.
+fn put_back(saved: &[Saved]) -> Result<usize, String> {
+    let mut n = 0;
+    for s in saved {
+        if registration(s.view, &s.id).as_ref() == Some(s) || library_file(&s.library).is_none() {
+            continue;
+        }
+        let write = || -> std::io::Result<()> {
+            let (key, _) = RegKey::predef(HKEY_LOCAL_MACHINE).create_subkey(format!(r"{}\Interface\{}", s.view, s.id))?;
+            key.set_value("", &s.name)?;
+            key.create_subkey("ProxyStubClsid32")?.0.set_value("", &OLE_PROXY)?;
+            let (library, _) = key.create_subkey("TypeLib")?;
+            library.set_value("", &s.library)?;
+            library.set_value("Version", &s.version)
+        };
+        write().map_err(|e| tr!("登记没能补回去：{e}", e))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Copies of the registrations as .reg files in the admin-only folder, before anything is uninstalled.
+fn back_up(saved: &[Saved]) -> Result<PathBuf, String> {
+    let base = util::private_dir().filter(|_| util::is_admin()).ok_or_else(|| tr!("机灵的专用文件夹权限没设置好，为安全起见没有卸载"))?;
+    let dir = base.join("backups").join("lighting").join(chrono::Local::now().format("%Y%m%d_%H%M%S").to_string());
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    for s in saved {
+        let half = if s.view == VIEWS[0] { "64" } else { "32" };
+        crate::registry::export_key(&format!(r"HKEY_LOCAL_MACHINE\{}\Interface\{}", s.view, s.id), &dir.join(format!("{half}-{}.reg", s.id)))?;
+    }
+    Ok(dir)
+}
+
+/// The parts among `before` that found devices and don't any more. Only `programs` are asked about: the
+/// others hand their devices over without the shared registrations, and what is plugged in may change.
+fn worse(before: &[Found], now: &[Found], programs: &[Part]) -> Vec<String> {
+    programs
+        .iter()
+        .filter(|p| {
+            let count = |f: &[Found]| f.iter().find(|x| x.id.eq_ignore_ascii_case(&p.id)).and_then(|x| x.devices).unwrap_or(0);
+            count(before) > count(now)
+        })
+        .map(|p| p.name.clone())
+        .collect()
+}
+
+/// Uninstall the parts among `ids` that still have no device, one at a time, each with its own setup.
+/// After each one the registrations it took along are written back and LightingService has to find what it
+/// found before; if it doesn't, the rest stays installed.
+pub fn clean(ids: &[String], optional: &[Optional], rep: &Reporter) -> Vec<Repaired> {
+    let wanted: Vec<Idle> = idle(optional).into_iter().filter(|i| ids.iter().any(|x| x.eq_ignore_ascii_case(&i.id))).collect();
+    let mut out: Vec<Repaired> = vec![];
+    let mut stop: Option<String> = None;
+    let mut before = history().into_iter().rev().find(|s| s.complete).map(|s| s.parts).unwrap_or_default();
+    if !unregistered().0.is_empty() {
+        stop = Some(tr!("先修复灯光组件的登记，再来清理"));
+    }
+    let saved = match registrations(&programs()).and_then(|s| back_up(&s).map(|d| (s, d))) {
+        Ok((s, dir)) => {
+            log(&format!("{} registrations of the lighting parts saved in {}", s.len(), dir.display()));
+            s
+        }
+        Err(e) => {
+            stop.get_or_insert(tr!("没能备份灯光组件的登记，为安全起见没有卸载：{e}", e));
+            vec![]
+        }
+    };
+    for i in &wanted {
+        let r = match &stop {
+            Some(why) => Err(why.clone()),
+            None => clean_one(i, &saved, &mut before, rep),
+        };
+        let (ok, reboot, message) = match r {
+            Ok((reboot, m)) => (true, reboot, m),
+            Err(e) => {
+                stop.get_or_insert(tr!("前面一个没弄好，这个没有动"));
+                (false, false, e)
+            }
+        };
+        log(&format!("lighting part {} {}: uninstalled {ok}: {message}", i.name, i.version));
+        rep.send(&i.id, if ok { "done" } else { "error" }, &message);
+        out.push(Repaired { id: i.id.clone(), name: i.name.clone(), ok, reboot, connected: false, lights: true, message });
+    }
+    out
+}
+
+/// (a restart completes it, what to say)
+fn clean_one(i: &Idle, saved: &[Saved], before: &mut Vec<Found>, rep: &Reporter) -> Result<(bool, String), String> {
+    rep.send(&i.id, "install", &tr!("正在卸载 {name}…", name = i.name));
+    let (bundle, _, _) = armoury::hal_bundle(&i.id).ok_or_else(|| tr!("它的安装程序不在 Windows 的安装缓存里，没法卸载"))?;
+    let done = armoury::run_setup(&bundle, "/uninstall");
+    // whatever the setup says: what it took from the others comes back first
+    let rest: Vec<Part> = programs().into_iter().filter(|p| !p.id.eq_ignore_ascii_case(&i.id)).collect();
+    let back = put_back(saved);
+    log(&format!("registrations written back: {back:?}"));
+    for p in &rest {
+        if !matches!(missing(p), Ok(m) if m.is_empty()) {
+            register(p)?;
+        }
+    }
+    back?;
+    let reboot = done?;
+    if !reboot && armoury::hal_bundle(&i.id).is_some() {
+        return Err(tr!("它的卸载程序说卸好了，但它还在"));
+    }
+    rep.send(&i.id, "install", &tr!("正在重启华硕的灯光服务，核对其他设备还在不在…"));
+    match restart_and_look() {
+        (true, _) => Ok((true, tr!("已经卸载，但灯光服务没能重启。重启电脑后看看灯光。"))),
+        (_, None) => Ok((reboot, tr!("已经卸载。灯光服务的日志里还没看到它认出了哪些设备，到 Armoury Crate 里看看灯光。"))),
+        (_, Some(now)) => {
+            let gone = worse(before, &now, &rest);
+            if !gone.is_empty() {
+                return Err(tr!("已经卸载，登记也补回了，但灯光服务找到的设备变少了：{list}。重启电脑，再到 Armoury Crate 里看看", list = gone.join(&tr!("、"))));
+            }
+            *before = now;
+            Ok((reboot, tr!("已经卸载，主板灯这些设备都还在。")))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,6 +703,54 @@ mod tests {
         assert_eq!(found_after("", at("12:40:00")), None);
     }
 
+    /// A log over several starts: (day, process, the motherboard's number, the extension card's).
+    fn log_of(starts: &[(u32, u32, Option<u32>, Option<u32>)]) -> Vec<Scan> {
+        let text: String = starts
+            .iter()
+            .map(|(day, process, board, ext)| {
+                let one = scan("11:38", *board).replace("2026-12-25", &format!("2026-12-{day:02}")).replace("_4512_", &format!("_{process}_"));
+                let n = ext.map(|n| format!("The enumerated device count of the hal ==> {n}\n")).unwrap_or("Rolling back 1 ...\n".into());
+                one.replacen("The enumerated device count of the hal ==> 0\n", &n, 1)
+            })
+            .collect();
+        Scans::of(&text)
+    }
+
+    #[test]
+    fn only_many_clear_answers_make_a_part_idle() {
+        let day = |d| chrono::NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        let five: Vec<_> = (1..=5).map(|d| (d, 4000 + d, Some(5), Some(0))).collect();
+        assert_eq!(never_found(&log_of(&five), EXTENSION), Some((5, day(1))));
+        // found something, failed (no number), and a class the log doesn't know
+        assert_eq!(never_found(&log_of(&five), MOTHERBOARD), None);
+        assert_eq!(never_found(&log_of(&five), MEMORY), None);
+        assert_eq!(never_found(&log_of(&five), "{D152D981-D7D7-4794-9602-73CFC80D6478}"), None);
+        assert_eq!(never_found(&log_of(&five[1..]), EXTENSION), None, "four starts are too few");
+        let with = |x| [five.clone(), vec![x]].concat();
+        // one start with a device is enough to keep it
+        assert_eq!(never_found(&log_of(&with((6, 4006, Some(5), Some(1)))), EXTENSION), None);
+        // no number at the newest start: nothing is known now, as after the registrations were lost
+        assert_eq!(never_found(&log_of(&with((6, 4006, None, None))), EXTENSION), None);
+        // no number at an earlier start says nothing either way
+        let gap = [vec![(1, 4100, Some(5), None)], five.clone()].concat();
+        assert_eq!(never_found(&log_of(&gap), EXTENSION), Some((5, day(1))));
+        // a scan in which no part found anything doesn't count, and several scans of one start count once
+        assert_eq!(never_found(&log_of(&[five[1..].to_vec(), vec![(6, 4006, Some(0), Some(0))]].concat()), EXTENSION), None);
+        assert_eq!(never_found(&log_of(&[five[1..].to_vec(), vec![five[4]; 3]].concat()), EXTENSION), None);
+    }
+
+    /// Only the program parts are compared, and only for devices they had.
+    #[test]
+    fn fewer_devices_after_an_uninstall_are_noticed() {
+        let part = |id: &str, name: &str| Part { id: id.into(), name: name.into(), version: "1".into(), programs: vec![], library: String::new() };
+        let f = |board, keyboard| vec![Found { id: MOTHERBOARD.into(), devices: board }, Found { id: "{AE9DB4C8-4F2A-4756-9B11-2F6D78C61F1A}".into(), devices: keyboard }];
+        let parts = [part(MOTHERBOARD, "board"), part(EXTENSION, "card")];
+        assert!(worse(&f(Some(5), Some(1)), &f(Some(5), Some(0)), &parts).is_empty());
+        assert_eq!(worse(&f(Some(5), Some(1)), &f(None, Some(1)), &parts), ["board"]);
+        assert_eq!(worse(&f(Some(5), Some(1)), &f(Some(4), Some(1)), &parts), ["board"]);
+        assert!(worse(&f(None, Some(1)), &f(Some(5), Some(1)), &parts).is_empty());
+    }
+
     /// Only the motherboard part's own devices say that it works again.
     #[test]
     fn what_the_service_found_is_said_as_it_is() {
@@ -427,7 +784,13 @@ mod tests {
         }
         let t = Instant::now();
         println!("unregistered: {:?}, {:?}", unregistered(), t.elapsed());
-        let today = chrono::Local::now().date_naive().and_hms_opt(0, 0, 0).unwrap();
-        println!("the first scan of today: {:#?}", service_log().and_then(|l| found_after(&l, today)));
+        let t = Instant::now();
+        let all = history();
+        println!("{} scans in the logs, read in {:?}; newest {:?}", all.len(), t.elapsed(), all.last().map(|s| (&s.start, s.complete)));
+        for p in all.last().map(|s| s.parts.clone()).unwrap_or_default() {
+            println!("  {} now {:?}, never found anything: {:?}", p.id, p.devices, never_found(&all, &p.id));
+        }
+        // what a clean-up would save first, without saving it
+        println!("registrations: {:?}", registrations(&parts).map(|s| s.len()));
     }
 }
