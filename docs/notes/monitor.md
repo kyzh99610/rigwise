@@ -26,9 +26,12 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   Only the sample that starts the first tries waits for them, 0.4 s at most (`FIRST_WAIT`).
   A board's second sensor chip that a taken lock kept away counts as not opened (`SuperIo::open_whole`), else it would stay away for the session.
 - `Snapshot.bus_missing` names the readings that are missing because of a taken lock, those never opened yet as well, and `bus_holders` who has it: the processes that Windows names (`bus_known`, “Shared-bus etiquette” in ring0.md), else the known monitors that run.
+  The page hears of it from 3 s on (`TELL_AFTER`): at a start beside another monitor the memory's sensors often meet one of its short reads and open a second later, and the note was up for just that second (9800X3D / X870E Taichi OCF, 2026-12-24).
+  Named are the programs that had the lock in at least a third of the last ten looks, one a sample (`had_the_locks`): before, the one that took it first after the release stood there for a second or two with all the time of the one before (9800X3D / X670E EXTREME and / X870E Taichi OCF, 2026-12-24).
+  A file name comes with its program's folder where that says more (`program_name`): TRCC's `C:\Program Files\TRCCCAP\HWINFO.exe` was called HWiNFO, which wasn't open.
   The page adds the advice to close that program only from 60 s on: two monitors that block each other let go after about 20 s.
-- `live_ring0_open` (elevated) prints what opens when, how long each refresh took and what the page is told; `live_bus_holders` (no admin rights) who has the locks for 10 s.
-  Checked so far with made-up locks in unit tests and the page test `bus`, not with a program that holds the real ones.
+- `live_ring0_open` (elevated) prints what opens when, how long each refresh took and what the page is told; `live_bus_holders` who has the locks for 10 s (without admin rights a service shows as its process id).
+  Checked on 2026-12-24 with a script that held the real ones for 25 s, all three on the 9800X3D / X870E Taichi OCF and the SMBus one on the 9800X3D / X670E EXTREME: the first refresh took at most 0.8 s, as without the script, all others at most 0.1 s, and the parts opened 1 to 2 s after the release (`pcs/9800x3d-ocf.md`, `pcs/9800x3d.md`).
 - Before the change of 2026-12-23 (below) one sample cost about 9 ms of CPU time, 0.85 % of one logical processor (13900KS, not elevated, optimised build, `live_sampler_cost`;
   with PawnIO on the AERO 15, HWiNFO running: 6–9 ms per background sample against 4.7 ms with the setting `ring0` off, 8.6 against 7.8 ms for the monitor page, so PawnIO adds 1–4 ms, at most 0.5 % of one logical processor);
   with background monitoring on, an elevated app keeps PawnIO loaded the whole time, so the ring-0 crash guard covers the whole session;
@@ -41,7 +44,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   on AMD it ticks with the TSC, which a raised bus clock speeds up while Windows goes on counting from the nominal clock: 4 % too low at 104 MHz (9800X3D / X670E Taichi Carrara, 2026-12-24), so `raised_by` multiplies by the bus clock that the TSC shows (`clock::amd_bus`).
   Within 1 MHz of 100, and where the logical processors have different nominal clocks, it changes nothing.
   Unit-tested only, not checked on a PC with a raised bus clock yet.
-  `Processor Frequency` is the same on every logical processor: 4700 on that PC, 4201 on both CCDs of the 7950X3D, 3200 on the P- and E-cores of the 13900KS (all 2026-12-24));
+  `Processor Frequency` is the same on every logical processor: 4700 on that PC, 4201 on both CCDs of the 7950X3D, 3200 on the P- and E-cores of the 13900KS, 3800 on the 9700X, whose bus runs at 105 MHz (all 2026-12-24));
   the same per core type on hybrid Intel (性能核负载 / 能效核负载, a game moved onto the E-cores shows;
   13900KS, 2026-12-17: P 13.7 % and E 15.7 % average to the 14.7 % total, P 8 / E 14 of 22 parked);
   CPU package / per-core power from Windows' `\Energy Meter(*)\Power` PDH counters (RAPL through the processor driver, mW, no admin, no PawnIO) whenever ring 0 gives none: on the 7950X3D it reads a constant 1.7 % below our PawnIO RAPL (ratio 0.983 over 12 paired samples, 66 vs 67 W idle;

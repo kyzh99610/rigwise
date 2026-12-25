@@ -3,7 +3,7 @@
 //! per reading since start (or the last reset); optional CSV logging has no time limit.
 
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -869,8 +869,9 @@ struct Ring0Mon {
     last_smu: Option<(Instant, smu::PmNow)>,
     /// first sample of the current run of samples in which another program held a bus lock
     miss_since: Option<Instant>,
-    /// while readings are missing because of a taken lock: the programs that Windows named last
-    holders: Vec<String>,
+    /// while readings are missing because of a taken lock: the programs that Windows named at the last
+    /// `LOOKS` looks
+    looks: VecDeque<Vec<String>>,
     /// and the known monitoring programs that run, looked up once when Windows names none
     users: Option<Vec<String>>,
     fan_part: Part<superio::SuperIo, superio::OpenErr>,
@@ -904,8 +905,9 @@ fn fresh_for(at: Option<Instant>, every: u64) -> bool {
 /// A monitoring program that shares the bus locks, by exe name (lower case, without ".exe"): the name
 /// people know it by.
 fn known_monitor(exe: &str) -> Option<&'static str> {
-    const KNOWN: [(&[&str], &str); 13] = [
-        (&["hwinfo64", "hwinfo32", "hwinfo"], "HWiNFO"),
+    const KNOWN: [(&[&str], &str); 14] = [
+        // not "hwinfo": TRCC has a reader of its own by that name (`program_name`)
+        (&["hwinfo64", "hwinfo32"], "HWiNFO"),
         (&["aida64"], "AIDA64"),
         (&["librehardwaremonitor"], "LibreHardwareMonitor"),
         (&["openhardwaremonitor"], "Open Hardware Monitor"),
@@ -917,6 +919,8 @@ fn known_monitor(exe: &str) -> Option<&'static str> {
         (&["argusmonitor"], "Argus Monitor"),
         (&["l-connect-service"], "L-Connect 3"),
         (&["rzdllservice"], "Razer Synapse"),
+        // had the PCI lock in 40 % of 493 looks, 0.36 s at a time (9800X3D / X870E Taichi OCF, 2026-12-24)
+        (&["cc_engine_x64"], "MSI Center"),
         // the app of a CPU cooler's pump-head screen (Shenzhen YIZHIHUI; USB 1D6B:0112 "CP3 USB
         // Device") loads HWiNFO 8.33's library; on the 13900KS (2026-12-21) HWiNFO warned at its
         // start that CP3.exe held the SMBus lock ("OSMB Lock") for too long
@@ -935,11 +939,27 @@ fn bus_users(exes: &[String]) -> Vec<String> {
 }
 
 /// What to call the program at `path`: the name people know a monitor by, else its file name, which
-/// Task Manager shows too ("AacKingstonDramHal_x64.exe").
+/// Task Manager shows too ("AacKingstonDramHal_x64.exe"), with the folder of the whole program where
+/// that says more. Thermalright's TRCC comes with a `C:\Program Files\TRCCCAP\HWINFO.exe`: called
+/// "HWiNFO", it sent people to a program that wasn't open (9800X3D / X870E Taichi OCF, 2026-12-24).
 fn program_name(path: &str) -> Option<String> {
-    let file = path.rsplit('\\').next().filter(|f| !f.is_empty())?;
+    let mut dirs: Vec<&str> = path.split('\\').filter(|p| !p.is_empty()).collect();
+    let file = dirs.pop()?;
     let exe = file.to_lowercase();
-    Some(known_monitor(exe.strip_suffix(".exe").unwrap_or(&exe)).unwrap_or(file).to_string())
+    let stem = exe.strip_suffix(".exe").unwrap_or(&exe);
+    if let Some(name) = known_monitor(stem) {
+        return Some(name.into());
+    }
+    // below Program Files and the like, else below the drive
+    const SHARED: [&str; 6] = ["program files", "program files (x86)", "programdata", "local", "roaming", "programs"];
+    let at = dirs.iter().rposition(|d| SHARED.contains(&d.to_lowercase().as_str())).map_or(1, |i| i + 1);
+    let plain = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let own = plain(stem);
+    let folder = dirs.get(at).filter(|d| {
+        let d = plain(d);
+        !["windows", "users", "windowsapps"].contains(&d.as_str()) && !own.contains(&d) && !d.contains(&own)
+    });
+    Some(folder.map_or(file.to_string(), |f| format!("{file} ({f})")))
 }
 
 /// The other programs that have the bus locks `bits` (`ring0::MISSED_*`) at this moment, each named once.
@@ -956,6 +976,27 @@ fn bus_holders(bits: u8) -> Vec<String> {
     }
     out
 }
+
+/// How many looks at who has the locks count for the page's note: one a sample, only those that found
+/// somebody.
+const LOOKS: usize = 10;
+
+/// The programs that had the locks in at least a third of these looks. Two that block each other both
+/// did; one that takes a lock for a moment once it came free didn't, and isn't named for all the time
+/// before: ASUS Info Hub stood there for a second after another program had kept the SMBus lock for 23 s
+/// (9800X3D / X670E EXTREME, 2026-12-24).
+fn had_the_locks(looks: &VecDeque<Vec<String>>) -> Vec<String> {
+    let mut names: Vec<&String> = looks.iter().flatten().collect();
+    names.sort();
+    names.dedup();
+    let often: Vec<String> = names.iter().filter(|n| looks.iter().filter(|l| l.contains(n)).count() * 3 >= looks.len()).map(|n| n.to_string()).collect();
+    if often.is_empty() { names.into_iter().cloned().collect() } else { often }
+}
+
+/// How long readings must have been missing before the page says so. At a start beside another monitor
+/// the memory's sensors often meet one of its short reads and open a second later: the note was up for
+/// just that second (9800X3D / X870E Taichi OCF, 2026-12-24).
+const TELL_AFTER: Duration = Duration::from_secs(3);
 
 /// The bus lock (`ring0::MISSED_*`) behind each entry of `Snapshot::bus_missing`.
 fn lock_of(missing: &str) -> u8 {
@@ -1186,18 +1227,25 @@ impl Ring0Mon {
             since = Some(since.map_or(t, |s| s.min(t)));
         }
         let Some(since) = since else {
-            self.holders.clear();
+            self.looks.clear();
             self.users = None;
             return;
         };
-        snap.bus_busy = since.elapsed().as_secs().max(1);
-        // nobody has them at this very moment (between two of its reads): the ones that had them last
+        // nobody may have them at this very moment (between two of its reads)
         let now = bus_holders(snap.bus_missing.iter().fold(0, |b, m| b | lock_of(m)));
         if !now.is_empty() {
-            self.holders = now;
+            self.looks.push_back(now);
+            if self.looks.len() > LOOKS {
+                self.looks.pop_front();
+            }
         }
-        snap.bus_known = !self.holders.is_empty();
-        snap.bus_holders = if snap.bus_known { self.holders.clone() } else { self.users.get_or_insert_with(|| bus_users(&procs::exe_names())).clone() };
+        if since.elapsed() < TELL_AFTER {
+            snap.bus_missing.clear();
+            return;
+        }
+        snap.bus_busy = since.elapsed().as_secs();
+        snap.bus_known = !self.looks.is_empty();
+        snap.bus_holders = if snap.bus_known { had_the_locks(&self.looks) } else { self.users.get_or_insert_with(|| bus_users(&procs::exe_names())).clone() };
     }
 }
 
@@ -2679,14 +2727,54 @@ mod tests {
         assert!(super::bus_users(&["hwinfo64x".to_string(), "cpuz_x64_old".to_string()]).is_empty());
     }
 
-    /// The process that has a lock by its path: a known monitor's name, else the file name as it is.
+    /// The process that has a lock by its path: a known monitor's name, else the file name, with the
+    /// program's folder where that says more.
     #[test]
     fn programs_are_named_like_people_know_them() {
-        let name = |p: &str| super::program_name(p);
-        assert_eq!(name(r"C:\Program Files\HWiNFO64\HWiNFO64.EXE").as_deref(), Some("HWiNFO"));
-        assert_eq!(name(r"C:\Program Files\L-Connect 3\L-Connect-Service.exe").as_deref(), Some("L-Connect 3"));
-        assert_eq!(name(r"C:\Program Files\ASUS\AacKingstonDramHal_x64.exe").as_deref(), Some("AacKingstonDramHal_x64.exe"));
-        assert_eq!(name(""), None);
+        let name = |p: &str| super::program_name(p).unwrap_or_default();
+        assert_eq!(name(r"C:\Program Files\HWiNFO64\HWiNFO64.EXE"), "HWiNFO");
+        assert_eq!(name(r"C:\Program Files\L-Connect 3\L-Connect-Service.exe"), "L-Connect 3");
+        assert_eq!(name(r"C:\Program Files (x86)\MSI\MSI Center\CC_Engine_x64.exe"), "MSI Center");
+        assert_eq!(name(r"C:\Program Files\TRCCCAP\HWINFO.exe"), "HWINFO.exe (TRCCCAP)");
+        assert_eq!(name(r"D:\TRCC\bin\HWINFO.exe"), "HWINFO.exe (TRCC)");
+        assert_eq!(name(r"C:\Program Files (x86)\ASUS\Aac\AacKingstonDramHal_x64.exe"), "AacKingstonDramHal_x64.exe (ASUS)");
+        assert_eq!(name(r"C:\Users\someone\AppData\Local\Programs\Fan Tool\x64\reader.exe"), "reader.exe (Fan Tool)");
+        // the folder says nothing new, or nothing at all
+        assert_eq!(name(r"C:\Program Files\RigWise\RigWise.exe"), "RigWise.exe");
+        assert_eq!(name(r"C:\Program Files\Info Hub - RYUO IV\Info Hub.exe"), "Info Hub.exe");
+        assert_eq!(name(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"), "powershell.exe");
+        assert_eq!(name(r"C:\Users\someone\Desktop\reader.exe"), "reader.exe");
+        assert_eq!(name(r"reader.exe"), "reader.exe");
+        assert_eq!(super::program_name(""), None);
+    }
+
+    /// The note names who kept the locks, not who took one for a moment once they came free; two
+    /// programs that block each other are both named, and a new one takes over within seconds.
+    #[test]
+    fn the_program_that_kept_the_lock_is_named() {
+        let looks = |l: &[&[&str]]| l.iter().map(|n| n.iter().map(|s| s.to_string()).collect::<Vec<_>>()).collect::<std::collections::VecDeque<_>>();
+        let who = |l: &[&[&str]]| super::had_the_locks(&looks(l));
+        assert_eq!(who(&[&["a.exe"]]), ["a.exe"]);
+        assert_eq!(who(&[&["a.exe"], &["a.exe"], &["a.exe"], &["b.exe"]]), ["a.exe"]);
+        assert_eq!(who(&[&["b.exe", "a.exe"], &["a.exe"], &["b.exe"], &["a.exe", "b.exe"]]), ["a.exe", "b.exe"]);
+        assert_eq!(who(&[&["a.exe"], &["a.exe"], &["a.exe"], &["a.exe"], &["a.exe"], &["a.exe"], &["b.exe"], &["b.exe"], &["b.exe"], &["b.exe"]]), ["a.exe", "b.exe"]);
+        assert_eq!(who(&[&["a.exe"], &["a.exe"], &["b.exe"], &["b.exe"], &["b.exe"], &["b.exe"], &["b.exe"], &["b.exe"], &["b.exe"], &["b.exe"]]), ["b.exe"]);
+        assert_eq!(who(&[&["a.exe"], &["b.exe"], &["c.exe"], &["d.exe"]]), ["a.exe", "b.exe", "c.exe", "d.exe"]);
+    }
+
+    /// A part that opens a second later is no news; from `TELL_AFTER` on the page hears of it.
+    #[test]
+    fn a_short_wait_is_not_told() {
+        use super::{Duration, Instant};
+        let mut r0 = super::Ring0Mon::default();
+        let mut told = |ago: Duration| {
+            r0.dimm_part.busy = Instant::now().checked_sub(ago);
+            let mut snap = super::Snapshot::default();
+            r0.tell_missing(&mut snap, vec![]);
+            (snap.bus_busy, snap.bus_missing)
+        };
+        assert_eq!(told(Duration::from_millis(1500)), (0, vec![]));
+        assert_eq!(told(super::TELL_AFTER + Duration::from_millis(100)), (3, vec!["memory"]));
     }
 
     /// The effective clock on AMD: 4 % more at 104 MHz, unchanged at 100 MHz and where Windows gives

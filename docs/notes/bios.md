@@ -68,10 +68,12 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   Unchecked: the card on the bench itself, which runs 1003.
 - When the maker's site gives no answer (`lookup_failed`), the card says so in a warning, the overview lists it (华硕官网（BIOS）, `BiosStatus::site_name`) among what couldn't be looked up, the reason goes to the log, and the catalog's "same as the newest there" loses its green tick.
   Until 2026-12-23 it kept the tick and said nothing: one lost request at the start of the app on the 13900KS, whose BIOS 4505 is older than ASUS's 4701.
+- A maker's list may give the running version a later date than the BIOS itself does (ASRock's 1.03 for the X870E Taichi OCF: 2025/10/31 on the page, 2025-10-30 in the BIOS), so the sentences that compare by date ask for another version as well (2026-12-24).
 - MSI and Gigabyte answer programs with Akamai "Access Denied" (2026-12-17), ASRock with a 212-byte Incapsula script that checks for a browser (2026-12-24): don't get around it; these and the other makers get the age, the comparison by date, their support site and the model to search.
 - ASRock's card opens the board's own BIOS list (`bios::asrock_page`): `https://www.asrock.com/mb/AMD|Intel/<name Windows reports, without slashes>/bios.html`.
   The Phantom Gaming series is on `pg.asrock.com` under the same path: by the search on asrock.com that is every board with "Phantom Gaming", "PG", "Nova", "Riptide" or "Lightning" in its name (2026-12-24), and the X870E Nova WiFi gets a 404 on the main site.
   In a browser it opened for 13 boards on the main site, from the Z77 Extreme4 (2012) to the X870E Taichi OCF, and 7 on the other (2026-12-24), names with "/", "+" and "R2.0" among them.
+  On the 9800X3D / X870E Taichi OCF itself the card's button and the hardware page have the board's own address, and the page opens without a check, 4.60 on top (2026-12-24).
   The product page with `#BIOS` behind it (`index.asp#BIOS`) looks nicer but isn't used: the X870E Taichi OCF's own design ignores the `#BIOS`, and the main site drops it when it sends on to `pg.asrock.com`.
   The boards of the DeskMini barebones (B660M-STX, X600M-STX) get a 404: their BIOS is on the barebone's page.
   The Fatal1ty boards report their name without that word ("B450 Gaming-ITX/ac") and get a 404 there, so "Gaming" boards that aren't "Phantom Gaming" open the site's search with the model filled in.

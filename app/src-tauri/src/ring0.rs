@@ -336,6 +336,19 @@ fn mark_active() {
     if ACTIVE.swap(true, Ordering::SeqCst) {
         return;
     }
+    // a live test cleans up too when it ends: the marker it left in the real data folder made the next
+    // start blame PawnIO if the PC crashed within minutes (`live_ring0_open` on the 9800X3D / X870E
+    // Taichi OCF, 2026-12-24; older live tests had no clean-up either). A crash still leaves it.
+    #[cfg(test)]
+    {
+        unsafe extern "C" {
+            fn atexit(at_exit: extern "C" fn()) -> i32;
+        }
+        extern "C" fn at_exit() {
+            clear_active();
+        }
+        unsafe { atexit(at_exit) };
+    }
     let now = chrono::Utc::now().timestamp();
     SINCE.store(now, Ordering::SeqCst);
     LAST_TOUCH.store(now, Ordering::SeqCst);
@@ -1201,6 +1214,31 @@ mod tests {
         super::startup_check();
         println!("suspended: {:?}", super::suspended());
         let _ = std::fs::remove_file(super::suspend_file());
+    }
+
+    /// A test run that used PawnIO leaves no marker behind: this one marks itself as `module` does …
+    #[test]
+    #[ignore]
+    fn marks_itself_active() {
+        super::mark_active();
+        println!("marked {}", super::active_file(std::process::id()).exists());
+    }
+
+    /// … and is run here on its own, with a data folder of its own.
+    #[test]
+    fn a_test_run_takes_its_marker_away() {
+        let dir = std::env::temp_dir().join(format!("rw-marker-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("RigWise")).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "ring0::tests::marks_itself_active", "--ignored", "--nocapture"])
+            .env("LOCALAPPDATA", &dir)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        assert!(text.contains("marked true"), "{text}");
+        let left: Vec<_> = std::fs::read_dir(dir.join("RigWise")).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with("ring0-active-")).collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(left.is_empty(), "{left:?}");
     }
 
     /// The marker's `last` follows the calls: reads the AMD Tctl register every 5 s for 70 s and
