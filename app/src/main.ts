@@ -147,7 +147,10 @@ type LeftoverResult = { done: number; failed: number; recycled: number; reboot: 
 type LeftoverOutcome = { confirm: string | null; restore_point: string; result: LeftoverResult | null };
 type ErrInfo = { code: string; name: string; meaning: string; fix: string; steps: string[]; family: string };
 type HistoryItem = { title: string; kb: string; date: string; ok: boolean; result: string; code: string; operation: string };
-type Failing = { kb: string; title: string; date: string; attempts: number; explain: ErrInfo; store_app: boolean; restart_pending: boolean };
+type Failing = {
+  kb: string; title: string; date: string; attempts: number; explain: ErrInfo; store_app: boolean; restart_pending: boolean; driver: boolean;
+  device: { name: string; state: "absent" | "fine" | "trouble" | "unknown"; has_driver: boolean; problem: string } | null;
+};
 type WuHistory = { items: HistoryItem[]; failing: Failing[]; error: string };
 type Check = { key: string; level: string; title: string; detail: string; fix: string };
 type RepairResult = { tool: string; ok: boolean; reboot: boolean; found: string; message: string; detail: string; code: string; explain: ErrInfo | null; seconds: number };
@@ -2663,16 +2666,13 @@ const appsUnsure = () => !!S.apps && (!!S.apps.winget_error || !!S.apps.offline)
 const catIncomplete = () => !!S.cat && !S.catLoading && (S.cat.failed > 0 || !!S.cat.error);
 /** A driver that failed to install and that Windows Update no longer offers (the device got a newer
  *  driver, or Windows picked a better match): nothing is left to fix. Known once the driver scan is in. */
-/** a Windows feature update's title, which names no KB in the history either ("Windows 11, version 26H2"),
- *  told by the version alone: Windows translates the word before it ("versión", "версия", "バージョン") */
-const featureUpdate = (title: string) => /^windows 1\d\b.*\b\d{2}H[12]\b/i.test(title.trim());
 /** a failed update without a KB that Windows Update no longer offers: a driver that a newer or better one
  *  replaced. Not one it still offers among the system updates, nor a feature update: the 9800X3D's 26H2
  *  (2026-12-20, 0x80240034 twice) was called "this driver is no longer offered" while the list below it offered
  *  KB5143579 */
 const staleDriverFail = (f: Failing) => {
   const same = (title: string) => title.trim().toLowerCase() === f.title.trim().toLowerCase();
-  if (f.kb || f.store_app || featureUpdate(f.title)) return false;
+  if (!f.driver) return false;
   // a search that failed or was cut short can't tell: what an earlier whole one found stands
   if (!wuComplete()) return settledFails.has(failKey(f));
   return !S.drv!.wu_drivers.some((u) => same(u.title)) && !S.drv!.system_updates.some((u) => same(u.title));
@@ -2690,7 +2690,10 @@ function noteSettledFails() {
   now.forEach((k) => settledFails.add(k));
   localStorage.setItem("wu-settled", now.join("\n"));
 }
-const failCount = () => S.wuHist?.failing.filter((f) => !f.store_app && !f.restart_pending && !staleDriverFail(f)).length ?? 0;
+/** A driver that needn't be installed: its device isn't connected, or works with the driver it has. Not
+ *  when the error is about more than this driver (no space, no connection, a restart to be done). */
+const needlessFail = (f: Failing) => f.device?.state === "absent" || (f.device?.state === "fine" && !["network", "policy", "space", "reboot"].includes(f.explain.family));
+const failCount = () => S.wuHist?.failing.filter((f) => !f.store_app && !f.restart_pending && !staleDriverFail(f) && !needlessFail(f)).length ?? 0;
 const diskBad = () => S.disks?.disks.filter((d) => d.health === "bad").length ?? 0;
 const diskWarn = () => S.disks?.disks.filter((d) => d.health === "warn").length ?? 0;
 /** drives whose health couldn't be read at all; a USB stick or a memory card has none to read ("none") */
@@ -4197,7 +4200,7 @@ function pageWinUpdate() {
   // failing updates
   const fails = S.wuHist?.failing ?? [];
   if (fails.length) {
-    h += `<h2>${esc(t("最近装失败的更新"))}</h2>`;
+    h += `<h2>${esc(t("最近装失败的更新"))}</h2><div class="fails">`;
     for (const f of fails) {
       if (staleDriverFail(f)) {
         h += `<div class="panel"><div class="name">${esc(f.title)}</div>
@@ -4213,16 +4216,29 @@ function pageWinUpdate() {
           <button class="btn sm" data-act="reboot" ${busy ? "disabled" : ""}>${esc(t("重启电脑"))}</button></div></div>`;
         continue;
       }
+      // a USB network adapter that wasn't even connected had a red card with 重置更新组件 first (13900KS, 2026-12-25)
+      const dev = f.device;
+      const toDrivers = `<button class="btn sm" data-act="nav" data-page="drivers">${esc(t("去驱动更新"))}</button>`;
+      if (dev && needlessFail(f)) {
+        const name = dev.name;
+        const why = dev.state === "fine" ? t("这是“{name}”的驱动更新，没装上不影响使用：这个设备现在用的驱动正常，Windows 没报告问题。想装的话，到“驱动更新”页再试一次。", { name })
+          : dev.has_driver ? t("这是“{name}”的驱动更新。这个设备现在没连着，电脑里也已经有它的驱动，所以不用处理。想装新驱动的话，先接上设备，再到“驱动更新”页装。", { name })
+          : t("这是“{name}”的驱动更新。这个设备现在没连着，所以不用处理。要用它的时候先接上，再到“驱动更新”页装驱动。", { name });
+        h += `<div class="panel"><div class="toolbar" style="margin:0"><div class="grow"><div class="name">${esc(f.title)}</div>
+          <div class="meta">${esc(f.date)} · ${esc(t("失败 {n} 次", { n: f.attempts }))} · <span title="${esc(f.explain.meaning)}">${esc(f.explain.code)}</span></div>
+          <div class="meta">${esc(why)}</div></div>${toDrivers}</div></div>`;
+        continue;
+      }
       const canFix = !!f.kb && !f.store_app && !["na", "space", "policy", "upgrade"].includes(f.explain.family);
-      // a feature update names no KB in the history either: the 26H2 card offered 去驱动更新 (9800X3D, 2026-12-21)
-      const isDriver = !f.kb && !f.store_app && !featureUpdate(f.title);
       h += `<div class="panel fail"><div class="toolbar" style="margin:0 0 6px"><div class="grow"><div class="name">${esc(f.title)}</div>
-          <div class="meta">${esc(f.date)} · ${esc(t("失败 {n} 次", { n: f.attempts }))}${f.store_app ? ` · ${esc(t("Microsoft Store 应用"))}` : ""}</div></div>
+          <div class="meta">${esc(f.date)} · ${esc(t("失败 {n} 次", { n: f.attempts }))}${f.store_app ? ` · ${esc(t("Microsoft Store 应用"))}` : ""}</div>
+          ${dev ? `<div class="meta">${esc(dev.state === "trouble" ? t("这是“{name}”的驱动更新。这个设备现在有问题：{problem}", { name: dev.name, problem: dev.problem }) : t("这是“{name}”的驱动更新。", { name: dev.name }))}</div>` : ""}</div>
           ${f.store_app ? `<button class="btn sm" data-act="settings-page" data-id="store-updates">${esc(t("去 Microsoft Store 更新"))}</button>` : ""}
-          ${isDriver ? `<button class="btn sm" data-act="nav" data-page="drivers">${esc(t("去驱动更新"))}</button>` : ""}
+          ${f.driver ? toDrivers : ""}
           ${canFix ? `<button class="btn primary" data-act="wu-fix" data-kb="${esc(f.kb)}" data-title="${esc(f.title)}" ${busy ? "disabled" : ""}>${esc(t("一键强力修复"))}</button>` : ""}</div>
         ${f.store_app ? errBlock(f.explain, f.kb, f.title, true, true) + `<div class="meta">${esc(t("这是 Microsoft Store 里的应用，和系统更新无关。点右上角按钮打开 Store 的“下载和更新”（英文界面叫 Updates & downloads），再点“获取更新 / Check for updates”。如果列表里没有它，说明已经是最新的。"))}</div>` : errBlock(f.explain, f.kb, f.title)}</div>`;
     }
+    h += "</div>";
   }
 
   // available updates; search again from every state (Defender definitions come several times a day)
@@ -4667,14 +4683,9 @@ function pageRegistry() {
   // with nothing found there is nothing to tick, ignore or fix: only the rescan button
   const any = groups.length > 0;
   h += `<div class="toolbar">${any ? `<label><input type="checkbox" data-selall="registry" ${sel === groups.length && sel ? "checked" : ""}> ${esc(t("全选"))}</label>
-    <span class="muted">${esc(t("已选 {n} / {total}", { n: sel, total: groups.length }))}</span>
-    <button class="btn" data-act="ignore-registry" ${!sel || busy ? "disabled" : ""} title="${esc(t("以后扫描不再显示这些项目"))}">${esc(t("忽略选中的"))}</button>` : ""}<span class="grow"></span>${checkedAt(S.regAt, S.regLoading)}
+    <span class="muted">${esc(t("已选 {n} / {total}", { n: sel, total: groups.length }))}</span>` : ""}<span class="grow"></span>${checkedAt(S.regAt, S.regLoading)}
     <button class="btn" data-act="scan-registry" ${S.regLoading || busy ? "disabled" : ""}>${S.regLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button>
     ${any ? `<button class="btn primary" data-act="fix-registry" ${!sel || busy ? "disabled" : ""}>${esc(t("备份并修复选中的 ({n})", { n: sel }))}</button>` : ""}</div>`;
-  // ignored by a slip of the mouse, the entries used to be gone from here without a trace: the way back
-  // was only in 设置 → 已忽略
-  const ignored = S.settings?.ignored_registry?.length ?? 0;
-  if (ignored) h += `<p class="muted">${esc(t("已忽略 {n} 个注册表项目", { n: ignored }))} <button class="btn sm" data-act="clear-reg-ignore" ${S.regLoading || busy ? "disabled" : ""}>${esc(t("全部恢复显示"))}</button></p>`;
   if (!S.reg.length) h += `<div class="panel empty">${esc(t("✔ 没有发现失效的注册表条目"))}</div>`;
   const cats = [...new Set(S.reg.map((i) => i.category))];
   for (const c of cats) {
@@ -4691,6 +4702,11 @@ function pageRegistry() {
         })
         .join("")}</table></div>`;
   }
+  // small and below the list: beside the two buttons above it was hit by mistake (the maintainer, 2026-12-25).
+  // With the way back next to it, which used to be only in 设置 → 已忽略
+  const ignored = S.settings?.ignored_registry?.length ?? 0;
+  if (any || ignored) h += `<div class="toolbar reg-ignore">${any ? `<button class="btn sm" data-act="ignore-registry" ${!sel || busy ? "disabled" : ""} title="${esc(t("以后扫描不再显示这些项目"))}">${esc(t("忽略选中的"))}</button>` : ""}${
+    ignored ? `<span class="grow"></span><span class="muted">${esc(t("已忽略 {n} 个注册表项目", { n: ignored }))}</span><button class="btn sm" data-act="clear-reg-ignore" ${S.regLoading || busy ? "disabled" : ""}>${esc(t("全部恢复显示"))}</button>` : ""}</div>`;
   h += `<h2>${esc(t("备份与还原"))}</h2>`;
   if (!S.backups.length) h += `<div class="panel empty">${esc(t("还没有备份（修复过一次之后这里会出现）"))}</div>`;
   else

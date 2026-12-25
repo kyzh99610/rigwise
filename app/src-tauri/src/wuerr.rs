@@ -10,7 +10,7 @@
 
 use serde::Serialize;
 
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
 pub struct ErrInfo {
     pub code: String,
     pub name: String,
@@ -26,6 +26,9 @@ pub struct ErrInfo {
 struct E(u32, &'static str, &'static str, &'static str, &'static [&'static str], &'static str);
 
 const STORE_FIX: &str = tk!("先用 DISM 修复组件存储，再重试安装；还不行就从微软官方目录下载完整安装包，用 DISM 直接装");
+
+/// What to do about a driver Windows Update couldn't install (`for_driver`).
+const DRIVER_FIX: &str = tk!("到“驱动更新”页再装一次；还是不行，就到设备厂商或电脑厂商的官网下载驱动");
 
 const TABLE: &[E] = &[
     // ---- component store / servicing (CBS)
@@ -153,9 +156,54 @@ pub fn explain(code: u32) -> ErrInfo {
     }
 }
 
+/// The same error for a driver. Repairing the component store and installing a KB package change nothing
+/// about a driver, and resetting the download cache only helps when the download was the trouble: an
+/// installer's error (0x80242xxx, 0x800Fxxxx: SetupAPI's codes share that range) sends to the driver page
+/// instead. What concerns Windows Update as a whole (network, disk space, policy, a restart) stays.
+pub fn for_driver(mut e: ErrInfo) -> ErrInfo {
+    let code = u32::from_str_radix(e.code.trim_start_matches("0x"), 16).unwrap_or(0);
+    let has = |e: &ErrInfo, step: &str| e.steps.iter().any(|s| s == step);
+    let own = code >> 12 == 0x80242 || code >> 16 == 0x800F || has(&e, "dism");
+    let packages = has(&e, "catalog");
+    e.steps.retain(|s| !["retry", "dism", "sfc", "cleanup", "catalog", "recovery"].contains(&s.as_str()) && !(own && s == "reset"));
+    if matches!(e.family.as_str(), "store" | "cache" | "other") && (own || packages && !has(&e, "reset")) {
+        e.fix = crate::i18n::t(DRIVER_FIX);
+    }
+    if code >> 16 == 0x800F {
+        let sys = windows::core::HRESULT(code as i32).message().trim().to_string();
+        e.name = String::new();
+        e.meaning = if sys.is_empty() { tr!("Windows 装这个驱动时出错") } else { tr!("{meaning}（系统说明：{sys}）", meaning = tr!("Windows 装这个驱动时出错"), sys) };
+    }
+    e
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_driver_gets_advice_for_drivers() {
+        let of = |c: u32| for_driver(explain(c));
+        // the installer's own error: neither the cache nor the component store has anything to do with it
+        let e = of(0x8024200B);
+        assert!(e.steps.is_empty() && e.fix == crate::i18n::t(DRIVER_FIX) && e.meaning == explain(0x8024200B).meaning);
+        assert_eq!(of(0x80242FAB).steps, ["reboot"]);
+        let e = of(0x800F0247);
+        assert!(e.steps.is_empty() && e.fix == crate::i18n::t(DRIVER_FIX) && e.meaning != explain(0x800F0247).meaning);
+        // a broken download: the reset stays, with its own sentence
+        assert_eq!((of(0x80070002).steps, of(0x80070002).fix), (vec!["reset".to_string()], explain(0x80070002).fix));
+        // Windows Update as a whole
+        assert_eq!(of(0x80070070).steps, ["space"]);
+        assert_eq!(of(0x80072EE2), ErrInfo { steps: vec!["network".into()], ..explain(0x80072EE2) });
+        // nothing about packages and component stores is left in any of them
+        for e in TABLE {
+            let d = of(e.0);
+            assert!(!d.steps.iter().any(|s| ["dism", "sfc", "catalog", "recovery", "retry", "cleanup"].contains(&s.as_str())), "{}: {:?}", d.code, d.steps);
+            // (0xC19…: feature updates only)
+            if !d.code.starts_with("0xC19") && d.family != "na" {
+                assert!(!d.fix.contains("官方目录") && !d.fix.contains("组件存储"), "{}: {}", d.code, d.fix); // i18n-ignore
+            }
+        }
+    }
     #[test]
     fn known_and_unknown() {
         let e = explain(0x800F081F);

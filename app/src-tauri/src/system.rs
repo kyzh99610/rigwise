@@ -467,8 +467,15 @@ fn usb_link_failure(hwid: &str) -> bool {
     .any(|p| h.starts_with(p))
 }
 
+/// The problem code Windows gives a connected device, 0 = none; None when it can't be read.
+pub(crate) fn device_problem(instance: &str) -> Option<u32> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_DEVNODE_STATUS_FLAGS, CM_Get_DevNode_Status, CM_PROB, CR_SUCCESS};
+    let (mut status, mut problem) = (CM_DEVNODE_STATUS_FLAGS(0), CM_PROB(0));
+    (unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, devnode(instance)?, 0) } == CR_SUCCESS).then_some(problem.0)
+}
+
 /// What a Device Manager problem code (ConfigManagerErrorCode) means, ready to show.
-fn problem_meaning(code: u32) -> String {
+pub(crate) fn problem_meaning(code: u32) -> String {
     match code {
         1 => tr!("设备配置不正确"),
         3 => tr!("驱动可能已损坏"),

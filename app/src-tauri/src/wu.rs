@@ -813,6 +813,27 @@ fn local_state(s: &IUpdateSession, id: &str) -> Option<(String, bool)> {
     }
 }
 
+/// What the local Windows Update database says an update is, also for a device that isn't connected now:
+/// None when it no longer knows it (its folder was emptied), Some("") for one that is no driver, else the
+/// hardware ID its driver is for, lower case. No server request.
+pub(crate) fn local_hardware_id(s: &IUpdateSession, id: &str) -> Option<String> {
+    if !is_update_id(id) {
+        return None;
+    }
+    let ups = search_local(s, &format!("UpdateID='{id}'"))?;
+    unsafe {
+        if ups.Count().unwrap_or(0) < 1 {
+            return None;
+        }
+        let u = ups.get_Item(0).ok()?;
+        if u.Type().ok()? != utDriver {
+            return Some(String::new());
+        }
+        let hwid = u.cast::<IWindowsDriverUpdate>().ok()?.DriverHardwareID().ok()?.to_string().trim().to_lowercase();
+        (!hwid.is_empty()).then_some(hwid)
+    }
+}
+
 /// Translation key; shown with `i18n::t`.
 pub const NOT_OFFERED: &str = tk!("Windows 更新里已经没有这一项了（可能刚装好、被新版本取代，或这台电脑不适用）");
 

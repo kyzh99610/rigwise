@@ -58,9 +58,89 @@ pub struct Failing {
     /// Windows' servicing stack took the package after the failure and only waits for a restart to
     /// finish it (Setup log, `cbs_after`): nothing to repair, restart the PC
     pub restart_pending: bool,
+    /// a driver, not an update of Windows
+    pub driver: bool,
+    /// the device the driver is for, as far as Windows still knows (`name_devices`)
+    pub device: Option<FailDevice>,
+    /// Windows Update's id of the update
+    #[serde(skip)]
+    pub id: String,
     /// the failure's time (Unix seconds, UTC), to compare with the Setup log
     #[serde(skip)]
     pub when: i64,
+}
+
+/// The device a failed driver update is for, and how it does without it.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct FailDevice {
+    pub name: String,
+    /// "absent" (not connected now), "fine" (runs a driver, Windows reports no problem), "trouble"
+    /// (Windows reports a problem: `problem`), "unknown" (its state couldn't be read)
+    pub state: &'static str,
+    /// Windows has a driver for it
+    pub has_driver: bool,
+    pub problem: String,
+}
+
+/// The device a driver for `hwid` belongs to, of all that Windows has a record of. Of several, the one
+/// that needs the driver most counts: one with a problem, then a connected one. `problem` gives a
+/// connected device's problem code.
+fn device_for(devices: &[system::KnownDevice], hwid: &str, problem: impl Fn(&str) -> Option<u32>) -> Option<FailDevice> {
+    devices
+        .iter()
+        .filter(|d| !hwid.is_empty() && d.ids.iter().any(|i| i == hwid))
+        .map(|d| {
+            let has_driver = !d.infs.is_empty();
+            let code = if d.present { problem(&d.id) } else { None };
+            let (rank, state) = match code {
+                _ if !d.present => (3, "absent"),
+                Some(0) if has_driver => (2, "fine"),
+                // 22: switched off in Device Manager, which is no fault
+                Some(0 | 22) | None => (1, "unknown"),
+                Some(_) => (0, "trouble"),
+            };
+            let problem = if state == "trouble" { system::problem_meaning(code.unwrap_or(0)) } else { String::new() };
+            (rank, FailDevice { name: d.name.clone(), state, has_driver, problem })
+        })
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, d)| d)
+}
+
+/// "Windows 11, version 26H2": a feature update names no KB in the history either. Told by the version
+/// alone: Windows translates the word before it ("versión", "версия", "バージョン").
+fn is_feature_update(title: &str) -> bool {
+    let t = title.trim().to_lowercase();
+    t.starts_with("windows 1") && t.as_bytes().windows(4).any(|w| w[0].is_ascii_digit() && w[1].is_ascii_digit() && w[2] == b'h' && matches!(w[3], b'1' | b'2'))
+}
+
+/// The failures that are drivers: which device each is for and how that does, with the advice that fits
+/// a driver. The page used to put 重置更新组件 first for a USB network adapter that wasn't even plugged
+/// in (13900KS, 2026-12-25). Windows Update's local database knows the hardware ID, also of a device that
+/// is gone; where it doesn't, the title alone tells a driver (no KB, no Store app, no feature update).
+fn name_devices(failing: &mut [Failing]) {
+    if failing.iter().all(|f| !f.kb.is_empty() || f.store_app) {
+        return;
+    }
+    let session = wu::session().ok();
+    let mut devices: Option<Vec<system::KnownDevice>> = None;
+    for f in failing.iter_mut().filter(|f| f.kb.is_empty() && !f.store_app) {
+        let hwid = session.as_ref().and_then(|s| wu::local_hardware_id(s, &f.id));
+        f.driver = hwid.as_ref().map_or(!is_feature_update(&f.title), |h| !h.is_empty());
+        if !f.driver {
+            continue;
+        }
+        f.explain = wuerr::for_driver(std::mem::take(&mut f.explain));
+        if let Some(h) = hwid {
+            f.device = device_for(devices.get_or_insert_with(system::known_devices), &h, system::device_problem);
+        }
+    }
+}
+
+/// The history as the Windows Update page shows it.
+pub fn page_history() -> WuHistory {
+    let mut h = history();
+    name_devices(&mut h.failing);
+    h
 }
 
 /// "9WZDNCRFJBH4-Microsoft.Windows.Photos" -> Store app
@@ -126,6 +206,8 @@ pub fn history() -> WuHistory {
     };
     // (item, hresult, ole date)
     let mut raw: Vec<(HistoryItem, u32, f64)> = Vec::new();
+    // the update's id by title and time
+    let mut ids: std::collections::HashMap<(String, u64), String> = std::collections::HashMap::new();
     unsafe {
         let searcher = match s.CreateUpdateSearcher() {
             Ok(x) => x,
@@ -178,6 +260,9 @@ pub fn history() -> WuHistory {
             let install = !e.Operation().map(|o| o == uoUninstallation).unwrap_or(false);
             let op = if install { tr!("安装") } else { tr!("卸载") };
             let d = e.Date().unwrap_or(0.0);
+            if let Ok(id) = e.UpdateIdentity().and_then(|i| i.UpdateID()) {
+                ids.insert((title.clone(), d.to_bits()), id.to_string());
+            }
             raw.push((
                 HistoryItem {
                     kb: kb_of(&title),
@@ -229,6 +314,9 @@ pub fn history() -> WuHistory {
             explain: ex,
             store_app: is_store_app(&it.title),
             restart_pending: false,
+            driver: false,
+            device: None,
+            id: ids.get(&(it.title.clone(), d.to_bits())).cloned().unwrap_or_default(),
             when: ((d - 25569.0) * 86400.0).round() as i64,
         });
     }
@@ -1655,10 +1743,14 @@ mod tests {
     #[ignore]
     fn live_wu_failing() {
         let t = std::time::Instant::now();
-        let h = history();
+        let mut h = history();
         println!("history: {} entries, error {:?}, {} ms", h.items.len(), h.error, t.elapsed().as_millis());
+        let t = std::time::Instant::now();
+        name_devices(&mut h.failing);
+        println!("devices of failed drivers: {} ms", t.elapsed().as_millis());
         for f in &h.failing {
-            println!("failing: {} | {} | {} | store {} | restart_pending {}", f.title, f.date, f.explain.code, f.store_app, f.restart_pending);
+            println!("failing: {} | {} | {} | store {} | restart_pending {} | driver {} {:?}", f.title, f.date, f.explain.code, f.store_app, f.restart_pending, f.driver, f.device);
+            println!("   {} | {} | {:?}", f.explain.meaning, f.explain.fix, f.explain.steps);
         }
         let t = std::time::Instant::now();
         let ev = servicing_log().unwrap_or_default();
@@ -1666,6 +1758,41 @@ mod tests {
         for it in h.items.iter().filter(|i| !i.kb.is_empty() && !i.ok).take(10) {
             println!("{} {} {:?}", it.date, it.kb, ev.iter().filter(|e| e.package.eq_ignore_ascii_case(&it.kb)).map(|e| (e.id, e.state)).collect::<Vec<_>>());
         }
+    }
+    /// Of all devices a driver fits, the one that needs it most is named; one that isn't connected or
+    /// that works says so.
+    #[test]
+    fn a_failed_driver_names_its_device() {
+        let dev = |id: &str, present: bool, inf: &str| system::KnownDevice {
+            id: id.into(),
+            name: format!("Adapter {id}"),
+            class: "Net".into(),
+            ids: vec!["usb\\vid_0b95&pid_1790&rev_0200".into(), "usb\\vid_0b95&pid_1790".into()],
+            present,
+            infs: if inf.is_empty() { vec![] } else { vec![inf.into()] },
+            previous: String::new(),
+        };
+        let code = |id: &str| match id {
+            "FINE" => Some(0),
+            "BROKEN" => Some(43),
+            "OFF" => Some(22),
+            _ => None,
+        };
+        let hwid = "usb\\vid_0b95&pid_1790";
+        let state = |devs: &[system::KnownDevice]| device_for(devs, hwid, code).map(|d| (d.name, d.state, d.has_driver));
+        let (gone, fine, broken, unread) = (dev("GONE", false, "netax.inf"), dev("FINE", true, "netax.inf"), dev("BROKEN", true, ""), dev("UNREAD", true, "netax.inf"));
+        assert_eq!(state(&[gone.clone()]), Some(("Adapter GONE".into(), "absent", true)));
+        assert_eq!(state(&[dev("GONE", false, "")]).unwrap().2, false);
+        assert_eq!(state(&[gone.clone(), fine.clone()]).unwrap().1, "fine");
+        assert_eq!(state(&[fine.clone(), broken, gone]).unwrap().1, "trouble");
+        assert_eq!(state(&[fine, unread]).unwrap().1, "unknown");
+        // connected, no problem reported, but no driver either: not "works"
+        assert_eq!(state(&[dev("FINE", true, "")]).unwrap().1, "unknown");
+        assert_eq!(device_for(&[dev("FINE", true, "x.inf")], "usb\\vid_1234", code), None);
+        assert_eq!(state(&[dev("OFF", true, "netax.inf")]).unwrap().1, "unknown");
+        assert_eq!(device_for(&[dev("FINE", true, "x.inf")], "", code), None);
+        assert!(is_feature_update("Windows 11, version 26H2") && is_feature_update("Windows 11, versión 25H2"));
+        assert!(!is_feature_update("ASIX Net Driver Update (4.22.1.0)") && !is_feature_update("Windows 11 Sample - Net - 1.2"));
     }
     #[test]
     fn catalog_parsing_and_choice() {

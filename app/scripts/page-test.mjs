@@ -833,12 +833,13 @@ const CASES = {
     a.scan_registry = ["one", "two"].map((id) => ({ ...structuredClone(FULL.scan_registry[0]), id, key: id, detail: id }));
     await open(a);
     await go("registry");
-    const page = () => js(`(() => ({ rows: [...document.querySelectorAll('#main input[data-sel="registry"]')].map((x) => x.dataset.id).sort().join(), back: document.querySelector('#main [data-act="clear-reg-ignore"]')?.closest("p").innerText ?? "",
-      side: [...document.querySelectorAll("#main .toolbar button")].map((x) => x.dataset.act).join() }))()`);
+    const page = () => js(`(() => ({ rows: [...document.querySelectorAll('#main input[data-sel="registry"]')].map((x) => x.dataset.id).sort().join(), back: document.querySelector('#main [data-act="clear-reg-ignore"]')?.closest(".toolbar").innerText ?? "",
+      side: [...document.querySelector('#main [data-act="fix-registry"]').closest(".toolbar").querySelectorAll("button")].map((x) => x.dataset.act).join(),
+      gap: document.querySelector('#main [data-act="ignore-registry"]').getBoundingClientRect().top - document.querySelector('#main [data-act="fix-registry"]').getBoundingClientRect().bottom }))()`);
     const click = (act, rows) => js(`(async () => { document.querySelector('#main [data-act="${act}"]').click(); await __until(() => [...document.querySelectorAll('#main input[data-sel="registry"]')].length === ${rows} && !document.querySelector("#main .toolbar .spin")); })()`);
     let p = await page();
     if (p.rows !== "one,two" || p.back) out.push(`at first: ${JSON.stringify(p)}`);
-    if (/ignore-registry,fix-registry|fix-registry,ignore-registry/.test(p.side)) out.push("the button that ignores stands beside the one that fixes");
+    if (p.side !== "scan-registry,fix-registry" || p.gap < 60) out.push(`the button that ignores is too near the one that fixes: ${JSON.stringify(p)}`);
     await tick("registry", "two");
     await change(`(a) => { a.get_settings.ignored_registry = ["one"]; a.__both = a.scan_registry; a.scan_registry = a.scan_registry.slice(1); }`);
     await click("ignore-registry", 1);
@@ -850,6 +851,32 @@ const CASES = {
     if (p.rows !== "one,two" || p.back) out.push(`after bringing them back: ${JSON.stringify(p)}`);
     const saved = await js(`__args.filter(([c]) => c === "save_settings").at(-1)?.[1].settings.ignored_registry`);
     if (JSON.stringify(saved) !== "[]") out.push(`saved as ignored: ${JSON.stringify(saved)}`);
+  },
+
+  /** a driver that failed for a device that isn't connected, or that works anyway, is no alarm: it says
+   *  whose driver it is, offers no repair of Windows Update and isn't counted; one for a device in trouble is */
+  async failed(out) {
+    const step = (state, over = {}, explain = {}) => ({ kb: "", title: `Sample Net Driver ${state}`, date: "2026-12-24 11:48", attempts: 1, store_app: false, restart_pending: false, driver: true,
+      device: { name: "Sample adapter", state, has_driver: true, problem: state === "trouble" ? "SAMPLE PROBLEM" : "" }, explain: { code: "0x8024200B", name: "SAMPLE_NAME", meaning: "SAMPLE MEANING", fix: "SAMPLE FIX", steps: [], family: "cache", ...explain }, ...over });
+    const look = async (fail) => {
+      const a = structuredClone(FINE);
+      a.wu_history.failing = [fail];
+      a.scan_drivers.wu_drivers = [{ ...structuredClone(FULL.scan_drivers.wu_drivers[0]), id: "one", title: fail.title }];
+      await open(a);
+      await go("winupdate");
+      return js(`(() => { const p = [...document.querySelectorAll("#main .panel")].find((x) => x.innerText.includes(${JSON.stringify(fail.title)}));
+        return { red: p.classList.contains("fail"), text: p.innerText, acts: [...p.querySelectorAll("button")].map((x) => x.dataset.act + (x.dataset.step ? ":" + x.dataset.step : "")).join(), badge: document.querySelector('#nav [data-page="winupdate"] .badge')?.innerText ?? "" }; })()`);
+    };
+    const is = (what, r, red, acts, badge, ...texts) => {
+      if (r.red !== red || r.acts !== acts || r.badge !== badge || !texts.every((x) => r.text.includes(x))) out.push(`${what}: ${JSON.stringify(r)}`);
+    };
+    is("not connected", await look(step("absent")), false, "nav", "", "Sample adapter", "没连着");
+    is("not connected, no driver yet", await look(step("absent", { device: { name: "Sample adapter", state: "absent", has_driver: false, problem: "" } })), false, "nav", "", "没连着", "要用它的时候");
+    is("works", await look(step("fine")), false, "nav", "", "不影响使用");
+    is("works, but the disk is full", await look(step("fine", {}, { family: "space", steps: ["space"] })), true, "nav,fix-step:space", "1", "Sample adapter", "SAMPLE FIX");
+    is("in trouble", await look(step("trouble")), true, "nav", "1", "SAMPLE PROBLEM", "SAMPLE FIX");
+    is("unknown device", await look(step("x", { device: null })), true, "nav", "1", "SAMPLE FIX");
+    is("not a driver", await look(step("x", { device: null, driver: false }, { steps: ["reset"] })), true, "fix-step:reset", "1", "SAMPLE FIX");
   },
 
   /** an error nobody handled goes to the log, from an event handler as well as from a promise */
