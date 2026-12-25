@@ -41,7 +41,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   Until 2026-12-25 only Windows Update's offers were compared that way (`maker_instead`): beside Intel's 32.0.101.9261 of 2026-12-11 the COLORFUL X870E's page had the catalog's 32.0.101.8509 of 2026-02-05 for the Arc B580 ticked.
   A display's audio device isn't covered: Intel's graphics package lists 646 hardware IDs there, none of them HDAUDIO, so nothing says that it brings that driver along.
 - Intel's and AMD's newest graphics driver has its 安装 button on the graphics card's own box (`GpuStatus.install`), as well as on the maker's card further down: the page's main button installs what is ticked, and on that PC those were only the older ones.
-  Page test `ticks`; on a PC with such an offer it is unchecked.
+  Page test `ticks`; on the AERO 15 (2026-12-25) the button stood on the UHD Graphics' box with a pretended older version (`RIGWISE_INTEL_PRETEND`), for the same device as the row on Intel's card; it wasn't clicked.
 - Texts name only the makers this PC has (`makerNotes`), and the Studio driver switch needs an NVIDIA card.
 - AMD Software without a Start menu shortcut is found through `HKLM\SOFTWARE\AMD\CN` InstallDir (G513QY).
 
@@ -140,6 +140,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   exit 0 with the old driver and no restart pending = not confirmed (exit 0 alone is only the unpacker's or an installer that found nothing to do);
   1602 / 1223 = cancelled.
 - Graphics offers compare Intel's build (the last two parts: 32.0.101.7095 = 101.7095, the first part follows the Windows driver model) and never one dated before the running driver (`intelcat::newer_for`).
+- The window says so before (`Offer.silent`): for the graphics package that nothing of Intel's opens and that the screen goes black for some seconds, for the others that Intel's installer opens.
+  Until 2026-12-25 it promised Intel's window for the graphics package too (found by reading, on the AERO 15).
 - Installed through the window on the GIGABYTE AERO 15 YD (i7-11800H, UHD Graphics, Windows 11 26300, 2026-12-17, branch feat/aero-followups): 32.0.101.7092 → 7095 silently, 1 minute download and checks, 4 minutes install, Installer exit 0, the device on oem7.inf 32.0.101.7095, no restart;
   the package also updated Intel Graphics Software 26.32 → 26.40.2803.3.
 - Since 7095 the self-extractor unpacks into `Program Files\Intel\GfxDriverSetup-<time>` and a hidden Windows PowerShell script adds up the SHA-256 of all 215 files (`Get-FileHash`) before it starts Installer.exe;

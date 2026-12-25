@@ -269,7 +269,7 @@ const CASES = {
     const old = { ...cat("old"), instead: "32.0.101.9999", instead_date: "2026-12-01" };
     d.scan_catalog_drivers.drivers = [cat("one"), old];
     const card = { ...structuredClone(FULL.scan_drivers.gpus[0]), vendor: "intel", name: "SAMPLE CARD", update_available: true, lookup_failed: false, install: "PCI-SAMPLE" };
-    const offer = { ...structuredClone(FULL.scan_drivers.intel_offers[0]), instance: "PCI-SAMPLE", package_id: 77, can_install: true, version: "32.0.101.9999" };
+    const offer = { ...structuredClone(FULL.scan_drivers.intel_offers[0]), instance: "PCI-SAMPLE", package_id: 77, can_install: true, silent: true, software: false, version: "32.0.101.9999" };
     Object.assign(d.scan_drivers, { gpus: [card], intel_offers: [offer] });
     d.install_drivers = { confirm: null, restore_point: "", results: [{ id: "intel:77", name: "x", ok: true, verified: true, reboot: false, message: "", checks: [] }] };
     await open(d);
@@ -285,10 +285,13 @@ const CASES = {
       if (!b) return null;
       b.click();
       await __until(() => document.querySelector(".modal"));
+      const said = document.querySelector(".modal").innerText;
       document.querySelector('.modal [data-m="ok"]').click();
       await __until(() => __args.some((x) => x[0] === "install_drivers"));
-      return __args.find((x) => x[0] === "install_drivers")?.[1];
+      return { ...__args.find((x) => x[0] === "install_drivers")?.[1], said };
     })()`);
+    // the graphics package goes in without Intel's window, so nobody is told to wait for one
+    if (!got?.said.includes("不会弹出 Intel 的窗口") || got.said.includes("请在它的窗口里") || !got.said.includes("屏幕会黑几秒")) out.push(`drivers: the question before Intel's graphics driver: ${got?.said}`);
     if (got?.intel?.join() !== "PCI-SAMPLE" || got.catalog.length || got.ids.length) out.push(`drivers: the button on the graphics card asks for ${JSON.stringify(got)}`);
     // no button where RigWise can't install the maker's driver
     await open({ ...d, scan_drivers: { ...d.scan_drivers, intel_offers: [{ ...offer, can_install: false }] } });
