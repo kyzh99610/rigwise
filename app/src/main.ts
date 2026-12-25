@@ -4073,12 +4073,16 @@ function biosHtml(): string {
         : t("官网还有更新的测试版（Beta）{version}（{date}）。测试版可能有没发现的问题：除非它正好修你遇到的毛病，否则等正式版。", { version: st.beta, date: st.beta_date }),
     )}</div>`;
   if (f.last_attempt) h += `<div class="note warn" style="margin-top:10px">${esc(f.last_attempt)}</div>`;
+  // on the maker's newest BIOS already, and nothing else offers one: what is missing can only come with the
+  // maker's next one. A plain 没有 made the owner of a 13900KS look for something to install (2026-12-25)
+  const waiting = !!st?.current && !st.update_available && !wuFw.length;
   if (f.fixes.length) {
     const lab: Record<string, [string, string]> = { fixed: ["ok", t("已包含")], missing: ["bad", t("没有")], unknown: ["warn", t("无法确认")] };
     h += `<p class="muted small" style="margin-top:12px">${esc(t("厂商公布的、要靠新 BIOS 修复的问题，和这台电脑的 BIOS 逐项对照："))}</p>
       <div class="tbl"><table><tr><th>${esc(t("问题"))}</th><th>${esc(t("修复它的版本"))}</th><th style="width:36%">${esc(t("这台电脑"))}</th></tr>${f.fixes
       .map((x) => {
-        const [cls, label] = x.state === "missing" && !x.severity ? ["warn", lab.missing[1]] : (lab[x.state] ?? lab.unknown);
+        const [cls, label] =
+          x.state !== "missing" ? (lab[x.state] ?? lab.unknown) : [x.severity ? "bad" : waiting ? "wait" : "warn", waiting ? t("等厂商出新版") : lab.missing[1]];
         const sev = x.cve ? `${x.cve} · ${x.severity === "high" ? t("AMD 评为高危") : t("AMD 评为中危")}` : x.id.startsWith("INTEL-SA-") ? x.id : "";
         return `<tr><td><div class="name">${esc(x.name)}</div>${sev ? `<div class="meta">${esc(sev)}</div>` : ""}${x.url ? `<button class="link" data-act="url" data-url="${esc(x.url)}">${esc(t("官方公告"))}</button>` : ""}</td>
           <td>${x.fixed_in.map((p) => `<div class="mono">${esc(p.date ? t("{what}（{date}）", { what: p.what, date: p.date }) : p.what)}</div>`).join("")}</td>
@@ -4094,12 +4098,14 @@ function biosHtml(): string {
             ? t("新 BIOS 不一定带上面缺的修复：AMD 的修复在 AGESA 里，厂商的新 BIOS 不一定换了 AGESA。看更新说明里写的 AGESA 版本；刷完后机灵会按新 BIOS 的 AGESA 版本再核对一次。")
             : t("新 BIOS 不一定带上面缺的修复：AMD 的修复在 AGESA 里，厂商的新 BIOS 不一定换了 AGESA。这台电脑的 BIOS 不报 AGESA 版本，刷完后机灵只能按日期判断，日期新不代表修复在里面：以厂商更新说明里写的 AGESA 版本为准。"),
         )}</div>`;
-      else if (st?.current) h += `<div class="note warn" style="margin-top:10px">${esc(t("这已经是厂商官网最新的 BIOS，上面缺的修复它还没有：只能等厂商出新版，也可以问问厂商客服。"))}</div>`;
     }
+    const missing = f.fixes.filter((x) => x.state === "missing");
+    if (waiting && missing.length)
+      h += `<div class="note ${missing.some((x) => x.severity) ? "warn" : "info"}" style="margin-top:10px">${esc(t("这已经是厂商官网最新的 BIOS，上面缺的修复它还没有：只能等厂商出新版，也可以问问厂商客服。"))}</div>`;
   }
   const btns = [
     own
-      ? `<button class="btn sm primary" data-act="url" data-url="${esc(own)}">${esc(t("打开 BIOS 下载页"))}</button>`
+      ? `<button class="btn sm${waiting ? "" : " primary"}" data-act="url" data-url="${esc(own)}">${esc(t("打开 BIOS 下载页"))}</button>`
       : f.site_url
         ? `<button class="btn sm primary" data-act="url" data-url="${esc(f.site_url)}">${esc(pcMaker ? t("打开整机官网") : t("打开主板官网"))}</button>`
         : "",
@@ -4112,8 +4118,9 @@ function biosHtml(): string {
     : pcMaker
       ? t("机灵不会刷 BIOS。用整机厂商官网的 BIOS 更新程序或 Windows 更新：插着电源，刷写时别合盖、别关机。")
       : t("机灵不会刷 BIOS。用主板自带的刷新工具从 U 盘刷：刷写时别断电，刷完设置会恢复默认。");
-  // with a newer version found, its own install steps (st.how) are in the note above
-  return h + (st?.update_available ? "</div>" : `<p class="muted small">${esc(flash)}</p></div>`);
+  // with a newer version found, its own install steps (st.how) are in the note above; on the newest one
+  // there is nothing to flash
+  return h + (st?.update_available || waiting ? "</div>" : `<p class="muted small">${esc(flash)}</p></div>`);
 }
 
 /** How the newest versions are found, for the makers this PC has hardware of (the 9800X3D + 9070 XT's

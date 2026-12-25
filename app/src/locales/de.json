@@ -831,6 +831,7 @@
   "{what}（{date}）": "{what} ({date})",
   "新 BIOS 不一定带上面缺的修复：AMD 的修复在 AGESA 里，厂商的新 BIOS 不一定换了 AGESA。看更新说明里写的 AGESA 版本；刷完后机灵会按新 BIOS 的 AGESA 版本再核对一次。": "Ein neueres BIOS bringt die oben fehlenden Fixes nicht unbedingt mit: AMDs Fixes stecken in der AGESA, und ein neueres BIOS des Herstellers ändert nicht immer die AGESA. Achten Sie auf die AGESA-Version in den Versionshinweisen; nach dem Flashen prüft RigWise anhand der AGESA-Version des neuen BIOS erneut.",
   "新 BIOS 不一定带上面缺的修复：AMD 的修复在 AGESA 里，厂商的新 BIOS 不一定换了 AGESA。这台电脑的 BIOS 不报 AGESA 版本，刷完后机灵只能按日期判断，日期新不代表修复在里面：以厂商更新说明里写的 AGESA 版本为准。": "Ein neueres BIOS bringt die oben fehlenden Fixes nicht unbedingt mit: AMDs Fixes stecken in der AGESA, und ein neueres BIOS des Herstellers ändert nicht immer die AGESA. Das BIOS dieses PCs meldet keine AGESA-Version, daher kann RigWise nach dem Flashen nur nach dem Datum urteilen, und ein neueres Datum heißt nicht, dass der Fix enthalten ist: Maßgeblich ist die AGESA-Version in den Versionshinweisen des Herstellers.",
+  "等厂商出新版": "Warten auf den Hersteller",
   "这已经是厂商官网最新的 BIOS，上面缺的修复它还没有：只能等厂商出新版，也可以问问厂商客服。": "Das ist bereits das neueste BIOS auf der Website des Herstellers, und die Fixes oben fehlen ihm noch: Warten Sie auf eine neuere Version oder fragen Sie beim Support des Herstellers nach.",
   "打开 BIOS 下载页": "BIOS-Downloadseite öffnen",
   "打开整机官网": "Website des PC-Herstellers öffnen",

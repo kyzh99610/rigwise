@@ -481,6 +481,20 @@ const CASES = {
       if (/微软更新目录里最新的 BIOS/.test(ok) === failed) out.push(`BIOS card, the maker's list ${failed ? "unread" : "read"}: the catalog's line is ${failed ? "" : "not "}green`);
       if (/SOURCE/.test(warn) !== failed) out.push(`BIOS card, the maker's list ${failed ? "unread" : "read"}: ${failed ? "not said" : "a warning"}`);
     }
+    // … a fix the maker's newest BIOS lacks too: nothing to install, and the card says who has to act
+    for (const [current, severity] of [[true, ""], [true, "high"], [false, ""]]) {
+      const a = structuredClone(FINE);
+      const fix = (id, state) => ({ ...structuredClone(FULL.hw_info.bios.fixes[0]), id, name: id, cve: "", severity: state === "missing" ? severity : "", state, why: "" });
+      Object.assign(a.hw_info.bios, { fixes: [fix("INTEL-UCODE", "missing"), fix("INTEL-SA-1", "fixed")], site_url: "https://example.com/board", site_exact: true, brand_pc: false });
+      a.scan_drivers.bios = { ...structuredClone(FULL.scan_drivers.bios), latest: "1", beta: "", update_available: false, current, lookup_failed: false, note: "", url: "https://example.com/list", exact: true };
+      await open(a);
+      await go("drivers");
+      const r = await js(`(() => { const row = [...document.querySelectorAll("#main tr")].find((x) => x.innerText.includes("INTEL-UCODE")), text = document.querySelector("#main").innerText;
+        const b = [...document.querySelectorAll('#main [data-act="url"]')].find((x) => x.innerText === "打开 BIOS 下载页");
+        return [row?.querySelector(".status").innerText, row?.querySelector(".status").className, text.includes("只能等厂商出新版"), text.includes("机灵不会刷 BIOS"), !!b?.classList.contains("primary")].join(); })()`);
+      const want = !current ? "没有,status warn,false,true,true" : `等厂商出新版,status ${severity ? "bad" : "wait"},true,false,false`;
+      if (r !== want) out.push(`BIOS card, a missing fix, newest BIOS ${current}, rated "${severity}": ${r}`);
+    }
     // … and its button opens the board's own page when that is known: from the maker's list, else by its address (ASRock)
     const HOME = "https://example.com/home", OWN = "https://example.com/board", LIST = "https://example.com/list";
     for (const [what, own, st, url, direct] of [
