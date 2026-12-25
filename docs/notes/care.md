@@ -97,7 +97,8 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - The package API and HKCU answer for the account RigWise runs as, so under another administrator's account these tasks are named as not read; the Run entries and the Startup folder shown there are still that account's.
 - 13900KS (2026-12-25, normal rights, in the window): of 100 packages four have a task (ChatGPT and Claude on, Windows Terminal and Xbox off), all shown right within 60–90 ms (debug build); 25 packages have no key there yet, and two name no folder.
 - Compared with Settings → Apps → Startup on the 7700X, 7950X3D and 8700G (2026-12-25): all 15 tasks have its name and its on or off, none is missing and none too many.
-- Unchecked: switching a real app's task and what Windows shows then (only made-up keys were switched), State 2 of an app that was never opened, a task that a policy or its app fixes, the same in the elevated window, Windows 10.
+- Switched for real once, on the 8700G with the owner's yes (2026-12-25): Terminal on and off in RigWise's window, Settings followed both times, and the old values were put back; a Settings window that already shows that page reads it again only after another page was open.
+- Unchecked: whether the app then really starts, or stays away, at the next sign-in, State 2 of an app that was never opened, a task that a policy or its app fixes, the same in the elevated window, Windows 10.
 - 放弃更改 and 应用更改 are always there, side by side with the number (`.btn-pair`): they used to come with the first change, the toolbar broke into two lines and "discard" stood where "apply" had just been.
 - `Scan.unread` names what Windows didn't give (scheduled tasks, services, the services' crash records): the page says that items may be missing, and the overview's card isn't green.
 
