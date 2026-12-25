@@ -142,8 +142,8 @@ Averages, RigWise first; the two programs sample at different moments, so what j
   By the owner's words the riser came with this card; whether the RTX 4060 Ti ever ran on it wasn't asked.
 - On Microsoft's basic display driver (10.0.26100.1, Win32_VideoController's name "Microsoft Basic Display Adapter") DXGI gives it as 1414:008C, the numbers of Windows' software renderer, and the hardware page leaves the card out.
 - Intel's catalog offers 32.0.101.9261 (2026-12-11), which Intel's own page names as the newest, WHQL, and which lists the B580.
-  Beside it the page offered the Update Catalog's 32.0.101.8509 (2026-02-05) for graphics and display audio, both ticked: `maker_instead` looks only at Windows Update's offers.
-- Windows Update put on 32.0.101.6252 (2024-12-10) by itself from 15:24:16 to 15:25:46; the restore point RigWise 0.8.36 began at 15:24:52 for the owner's click was still not done at 15:28:51.
+  Beside it the page offered the Update Catalog's 32.0.101.8509 (2026-02-05) for graphics and display audio, both ticked: `maker_instead` looked only at Windows Update's offers (since changed, `drivers.md`).
+- Windows Update put on 32.0.101.6252 (2024-12-10) by itself from 15:24:16 to 15:25:46; the restore point RigWise 0.8.36 began at 15:24:52 for the owner's click was still not done at 15:32:13, when the owner had its PowerShell process ended (`app.md`, Restore points).
 - The card has a PCIe switch of its own (8086:E2FF and E2F0), so Windows gives Gen1 x1 for the graphics chip; `pcie::behind_own_switch` sees that and no link is shown.
 - Unchecked: Intel's driver through RigWise, the link through the riser, Resizable BAR, live readings (RigWise has none for Intel cards).
 

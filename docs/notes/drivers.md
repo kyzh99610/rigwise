@@ -37,6 +37,11 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - A driver that waits for the others has the stage `ready` (已下载); in the bar for the whole job its download is the first half of its share and its install the second (`itemShare` in main.ts), so the bar doesn't go back when the installs begin.
 - The page Windows 更新 downloads all chosen updates before the first install too, because it shares `wu::install`.
 - With NVIDIA's own driver and Windows Update's older one for the same card both ticked, the older one is now downloaded before NVIDIA's install shows that it isn't needed; it still isn't installed.
+- An Update Catalog package isn't ticked and isn't counted when every device it is for has a driver from its maker dated on or after it (`drivers::mark_catalog`, `CatalogDriver.instead`); its row says so and it can still be picked.
+  Until 2026-12-25 only Windows Update's offers were compared that way (`maker_instead`): beside Intel's 32.0.101.9261 of 2026-12-11 the COLORFUL X870E's page had the catalog's 32.0.101.8509 of 2026-02-05 for the Arc B580 ticked.
+  A display's audio device isn't covered: Intel's graphics package lists 646 hardware IDs there, none of them HDAUDIO, so nothing says that it brings that driver along.
+- Intel's and AMD's newest graphics driver has its 安装 button on the graphics card's own box (`GpuStatus.install`), as well as on the maker's card further down: the page's main button installs what is ticked, and on that PC those were only the older ones.
+  Page test `ticks`; on a PC with such an offer it is unchecked.
 - Texts name only the makers this PC has (`makerNotes`), and the Studio driver switch needs an NVIDIA card.
 - AMD Software without a Start menu shortcut is found through `HKLM\SOFTWARE\AMD\CN` InstallDir (G513QY).
 

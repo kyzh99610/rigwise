@@ -68,6 +68,18 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   Esc and the main button wait, 仍然退出 calls `quit_now`), because winget and the installers it started end with RigWise;
   the self-updater's own quit (`updater::EXITING`) and the installer's signal don't ask.
 
+## Restore points (system.rs)
+
+- `create_restore_point` waits first while Windows itself installs an update (`wu::installing`, asked every 2 s, at most 15 minutes), then gives `Checkpoint-Computer` 4 minutes; it takes 9 to 15 s on the 13900KS.
+  On the COLORFUL X870E one begun at 15:24:52 on 2026-12-25, while Windows Update was putting a graphics driver on (15:24:16 to 15:25:46), still hadn't come back at 15:32:13, with every VSS writer stable and no VSS error; the limit was 10 minutes, the window said the same line all the time and had no way out.
+  That the two got into each other's way is likely, not proven.
+- The progress box has the button 不等了 while its stage is `restore` (`stop_restore_point`); the window then asks whether to go on without a restore point, as after any failure, and the question names the reason (it was empty when the PowerShell process was ended from outside).
+- `SystemRestorePointCreationFrequency` is set to 0 and put back by RigWise itself (`OnePerDayOff`), no longer by the script: a script that is ended never gets to its `finally`, and the value stayed at 0 there.
+  On the 13900KS it is 0 before and after as well; who set it isn't known, and RigWise leaves it.
+- After the wait `install_drivers` looks again whether a chosen driver is in by now.
+- Unit tests `waits_for_windows_own_install`, `the_daily_limit_comes_back`, `a_time_limit_ends_the_program`; page test `restore`; `live_restore_point` makes a real one (elevated; 14.5 s on the 13900KS, 2026-12-25).
+- Unchecked: a restore point asked for while Windows really installs something.
+
 ## Restart
 
 - Restart: `system::reboot_pending` = Windows Update's and CBS's registry markers, any present device with DN_NEED_RESTART or problem code 14 (`system::devices_waiting_for_restart`, which also names them, so an installer's result can say which devices its install left waiting;
