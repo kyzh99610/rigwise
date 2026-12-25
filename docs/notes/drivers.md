@@ -99,6 +99,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - On the 8700G PC every PCI device with a SUBSYS (RTL8126, MT7927, 780M, RX 9070 XT) lists the bare `VEN&DEV` and `VEN&DEV&REV` IDs as compatible IDs, as above;
   MediaTek's Wi-Fi packages there (MT7922, MT7927) list makers' SUBSYS IDs only, like Realtek's. When the chip maker's newer package lists only other makers' SUBSYS IDs (complete list), the scan reports it in `lagging` (catalog section, and the device's card if it has one) instead of saying nothing.
   The card names the device: the chipset card stands for every AMD device of the PC, and on the 5980HX laptop its line "AMD released a newer 7.2610.1.7", which is the Audio CoProcessor's driver, read like a newer chipset package than the installed 8.11.26.148 (2026-12-25).
+  A device the page has a driver for that is at least as new isn't listed there (`drivers::answered`): the maker's own on its card, Windows Update's, or a package of the same maker for a device of the same name.
+  On the 9950X / COLORFUL X870E (2026-12-25) it named 32.0.101.8132 as the B580's newest below Intel's 9261, and 8509 as not installable for “HD Audio Driver for Display Audio” right below 8509 for that name: two devices, HDAUDIO\FUNC_01 and its child HDAUDIO\SUBFUNC_01, both on oem67.inf.
 - Checked on the Ryzen 7 8700G / MSI B850M POWER (2026-12-16, not elevated): 28 devices, 42 searches, 10 s;
   the AMD I²C / GPIO / provisioning devices are now compared (all current: 1.2.0.134 installed vs 1.2.0.133 in the catalog, 8.0.0.66 vs 8.0.0.65 …);
   nothing to install; the MediaTek MT7927 Wi-Fi is listed as lagging (26.40.3.70 installed, MediaTek's 26.40.3.71 of 2026-10-23 only for a Lenovo SUBSYS);

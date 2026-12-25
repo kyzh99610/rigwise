@@ -22,6 +22,12 @@ pub fn chip(vendor: u16, device: u16) -> Option<Chip> {
     Some(Chip { code, arch: arch(code)?, mobile })
 }
 
+/// The model or models pci.ids names for this device ("Arc B580", "Radeon RX 9070/9070 XT/9070 GRE"), for a
+/// card whose driver, which would know better, isn't there. None when the list doesn't say.
+pub fn model(vendor: u16, device: u16) -> Option<&'static str> {
+    crate::gpuids::CHIPS.iter().find(|c| c.0 == vendor && c.1 == device).map(|c| c.4).filter(|m| !m.is_empty())
+}
+
 /// Whether a card with this chip (`chip(..).code`) can use Resizable BAR at all, so that "it is off"
 /// is worth telling: NVIDIA from Ampere (RTX 30), AMD from RDNA 2 (RX 6000, Smart Access Memory),
 /// every Intel Arc. Turing (RTX 20, GTX 16), Pascal and older, AMD's RX 5000 and older and

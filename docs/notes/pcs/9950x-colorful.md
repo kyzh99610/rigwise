@@ -97,15 +97,17 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 | 12-25 11:09:29 | 11:09:48 | compiling | yes | closed | RTX 4060 Ti | the same |
 | 12-25 11:28:39 | 11:50:58 | page tests and a download, after a compile | yes | closed | RTX 4060 Ti | and Curve Optimizer -10 (-15 before 11:25, since when isn't known) |
 | 12-25 15:21:13 | 15:22:35 | RigWise 0.8.36 just installed and starting, 5.5 minutes after the PC's start | yes | on (0.8.36) | Arc B580 on a riser, Microsoft's basic driver | Curve Optimizer 0, ASPM off, Gen4 for the graphics slot |
+| 12-25 16:45:47 | 17:00:15 | page tests in headless Edge, just begun | yes | closed, and off since 15:24 | Arc B580 on the riser, Intel's 32.0.101.6252 | and XMP off: memory at 3600 |
 
-- Between the last two it ran from 11:50:58 to its shutdown soon after 15:00:29, over 3 hours awake, without a freeze and with no setting changed meanwhile; a compile, the Rust tests and several rounds of page tests were part of it, and RigWise's low-level reading was on from 12:12:58.
-- So neither the undervolt nor the RTX 4060 Ti and its driver are behind all of them, nor is RigWise's reading: it was closed or not there at five of the eight, and on for most of the 3 hours.
-- Six of the eight came while files were being written or within about a minute of it.
+- Between the 11:28 and the 15:21 one it ran from 11:50:58 to its shutdown soon after 15:00:29, over 3 hours awake, without a freeze and with no setting changed meanwhile; a compile, the Rust tests and several rounds of page tests were part of it, and RigWise's low-level reading was on from 12:12:58.
+- So neither the undervolt nor the RTX 4060 Ti and its driver are behind all of them, nor is RigWise's reading: it was closed or not there at six of the nine, and on for most of the 3 hours.
+- Nor is the memory's speed: the last one came at 3600, which AMD names for four such modules, after about 36 minutes awake (asleep 15:56:04 to 16:24:59).
+- Seven of the nine came while files were being written or within about a minute of it.
   The SSD (T-FORCE TM8FFS002T, double-sided by the owner's word, InnoGrit 1DBE:5666, firmware 050g020U) ran at PCIe Gen5 x4 every time it was read, sensor 1 at 71 to 75 °C, with no media error and no error-log entry; a drive that drops out couldn't log it.
   The 3 quiet hours had such writing too, so this is a suspicion, not a finding.
-- Next, one at a time: the M.2 slot at Gen4 (still Gen5 on 12-25 at 15:30), then the memory below 5600.
-  RigWise's guard has kept low-level reading off since 15:24:13; if the freezes stop, that is a second difference beside Gen4.
-- At the next one the owner looks whether the mouse pointer still moves and whether the sound stops or repeats: a pointer that moves while nothing opens points to the drive, everything at once to the processor, memory or board.
+- At the 15:21 and the 16:45 one the mouse pointer stopped at once, at the second the keyboard was dead too (the owner's word): everything stops together, which fits the processor, the board with its BIOS or the power supply better than a drive alone.
+- Single changes ruled out so far: Typical Current Idle, Curve Optimizer 0, another graphics card, memory at 3600.
+  Still not at their defaults on 12-25: PBO's limits, C-states off, ASPM off and settings the owner didn't name; the BIOS is 1003, 1004 is out.
 - The Kernel-Power 41 events of 12-25 at 15:04:27 and 15:15:43 are no freezes: Windows couldn't resume its fast startup after the graphics card was changed (SleepInProgress 6; Kernel-Boot 29, 0xC00000D4), and RigWise doesn't count them.
 - The four 32-GB modules, two ranks each, ran at XMP 5600 every time, where AMD names 3600 for four such modules, but about 73 TB of memory tests at that speed found no error (“Memory” above), so wrong data is unlikely.
   Those tests keep the memory busy all the time and say nothing about idling, and the first three sure freezes came while the PC was idle or shortly after a load had ended.
@@ -139,13 +141,19 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 ## Arc B580 (from 2026-12-25, 15:15:39)
 
 - Intel Arc B580, 8086:E20B, subsystem 1849:6020, in place of the RTX 4060 Ti, on a riser: plugged straight into the slot the owner got no picture.
-  By the owner's words the riser came with this card; whether the RTX 4060 Ti ever ran on it wasn't asked.
-- On Microsoft's basic display driver (10.0.26100.1, Win32_VideoController's name "Microsoft Basic Display Adapter") DXGI gives it as 1414:008C, the numbers of Windows' software renderer, and the hardware page leaves the card out.
+  By the owner's words the riser came with this card and the RTX 4060 Ti always sat in the slot itself, so the freezes before 2026-12-25 15:15 had no riser.
+- On Microsoft's basic display driver (10.0.26100.1, Win32_VideoController's name "Microsoft Basic Display Adapter") DXGI gives it as 1414:008C, the numbers of Windows' software renderer, and the hardware page left the card out (fixed the same day: `hw::cards_without_driver`).
 - Intel's catalog offers 32.0.101.9261 (2026-12-11), which Intel's own page names as the newest, WHQL, and which lists the B580.
   Beside it the page offered the Update Catalog's 32.0.101.8509 (2026-02-05) for graphics and display audio, both ticked: `maker_instead` looked only at Windows Update's offers (since changed, `drivers.md`).
 - Windows Update put on 32.0.101.6252 (2024-12-10) by itself from 15:24:16 to 15:25:46; the restore point RigWise 0.8.36 began at 15:24:52 for the owner's click was still not done at 15:32:13, when the owner had its PowerShell process ended (`app.md`, Restore points).
 - The card has a PCIe switch of its own (8086:E2FF and E2F0), so Windows gives Gen1 x1 for the graphics chip; `pcie::behind_own_switch` sees that and no link is shown.
-- Unchecked: Intel's driver through RigWise, the link through the riser, Resizable BAR, live readings (RigWise has none for Intel cards).
+- Live readings beside HWiNFO 8.70, at idle, 2026-12-25 16:39, driver 32.0.101.6252: power 18.68–18.78 / 18.69–18.74 W, load 4.6–4.8 / 4.5–4.8 %, voltage 0.735–0.770 / 0.74–0.77 V, core clock 400 / 400 MHz, memory clock 2375 / 2375 MHz, fan 1078–1138 / 1109–1138 rpm, memory used 705.7 / 705.7 MB.
+  HWiNFO shows no temperature for this card; Windows' own (D3DKMT) read 39 °C while RigWise read 39 °C.
+- Under Chrome Remote Desktop's screen capture: 2850 MHz, 1.050 V, 40 W, load 50–60 %, Task Manager's counters 57 %.
+- The riser carries the card's full link: PCIe 4.0 x8 now and at most, Resizable BAR on, 16 GB window.
+- The driver page of main (d76b5da and later) there, in the hidden development window: the B580's card has its own 安装 for 9261, the catalog's graphics package is gone, and the display audio package 32.0.101.8509 is still listed and ticked.
+- The library gives no power limit with that driver.
+- Unchecked: Intel's driver through RigWise, any load of the card's own, a second Arc card.
 
 ## Uninstalled there
 

@@ -13,10 +13,10 @@ type Reading = { key: string; label: string; unit: string; value: number; min: n
 type DiskIo = { index: number; name: string; letters: string; read: number; write: number; active: number; temp: number | null };
 type NetIo = { name: string; label?: string; recv: number; sent: number; link: number };
 type NvLive = { index: number; name: string; mem_used: number | null; mem_total: number | null };
-type AmdLive = { index: number; name: string; integrated: boolean; power: number | null; mem_used: number | null; mem_total: number | null };
+type CardLive = { key: string; name: string; integrated: boolean; power: number | null; mem_used: number | null; mem_total: number | null };
 type GpuEngines = { name: string; usage: number; dedicated_used: number; npu: boolean };
 type Snapshot = {
-  seconds: number; readings: Reading[]; mem: { total: number }; disks: DiskIo[]; nets: NetIo[]; gpus: NvLive[]; amd: AmdLive[];
+  seconds: number; readings: Reading[]; mem: { total: number }; disks: DiskIo[]; nets: NetIo[]; gpus: NvLive[]; cards: CardLive[];
   engines: GpuEngines[]; ring0: string; background: boolean;
 };
 type History = { now: number; step: number; avg: Record<string, (number | null)[]> };
@@ -119,8 +119,8 @@ function rows(s: Snapshot): Row[] {
   const cu = rd("cpu_util") ?? rd("cpu_total");
   const ct = rd("cpu_temp") ?? rd("cpu_tctl");
   // without the ring-0 driver an AMD APU still reports its whole-chip power through the graphics driver
-  const apu = s.amd.find((a) => a.integrated && a.power != null);
-  const cp = rd("cpu_pwr") ?? (apu ? rd(`amd${apu.index}_pwr`) : undefined);
+  const apu = s.cards.find((a) => a.integrated && a.power != null);
+  const cp = rd("cpu_pwr") ?? (apu ? rd(`${apu.key}_pwr`) : undefined);
   if (cu) {
     const hot = ct ? (ct.throttle ? ct.value >= ct.throttle - 5 : ct.value >= 90) : false;
     out.push({ cls: "c-cpu", name: "CPU", value: `${fx(cu.value)}%`, sub: sub(ct && `${fx(ct.value)} °C`, cp && `${fx(cp.value)} W`), series: [H(cu.key)], top: 100, hot });
@@ -141,9 +141,9 @@ function rows(s: Snapshot): Row[] {
     const u = rd(`${k}_util`), te = rd(`${k}_temp`), p = rd(`${k}_pwr`);
     gpus.push({ cls: "c-gpu", name: gpuShort(g.name), value: u ? `${fx(u.value)}%` : "", sub: sub(te && `${fx(te.value)} °C`, p && `${fx(p.value)} W`, vram(g.mem_used, g.mem_total)), series: [H(`${k}_util`)], top: 100, hot: !!te && te.value >= 85 });
   }
-  const amd = [...s.amd.filter((a) => !a.integrated), ...s.amd.filter((a) => a.integrated)];
-  for (const a of amd) {
-    const k = `amd${a.index}`;
+  const cards = [...s.cards.filter((a) => !a.integrated), ...s.cards.filter((a) => a.integrated)];
+  for (const a of cards) {
+    const k = a.key;
     const u = rd(`${k}_util`) ?? rd(`eng_${s.engines.find((e) => sameGpu(e.name, a.name))?.name}`);
     const te = rd(`${k}_temp`);
     // an APU's "power" is the whole chip: it is shown on the CPU row instead
@@ -151,7 +151,7 @@ function rows(s: Snapshot): Row[] {
     gpus.push({ cls: "c-gpu", name: gpuShort(a.name), value: u ? `${fx(u.value)}%` : "", sub: sub(te && `${fx(te.value)} °C`, p && `${fx(p.value)} W`, vram(a.mem_used, a.mem_total)), series: [u ? H(u.key) : []], top: 100, hot: !!te && te.value >= 90 });
   }
   for (const e of s.engines) {
-    if (e.npu || s.gpus.some((g) => sameGpu(g.name, e.name)) || s.amd.some((a) => sameGpu(a.name, e.name))) continue;
+    if (e.npu || s.gpus.some((g) => sameGpu(g.name, e.name)) || s.cards.some((a) => sameGpu(a.name, e.name))) continue;
     const u = rd(`eng_${e.name}`);
     gpus.push({ cls: "c-gpu", name: gpuShort(e.name), value: `${fx(u?.value ?? e.usage)}%`, sub: e.dedicated_used > 0 ? `${fx(e.dedicated_used / GB, 1)} GB` : "", series: [H(`eng_${e.name}`)], top: 100 });
   }
@@ -196,7 +196,7 @@ function render() {
   const peaks: string[] = [];
   const ct = rd("cpu_temp") ?? rd("cpu_tctl");
   if (ct) peaks.push(`CPU ${fx(ct.max)} °C`);
-  const gt = s.gpus.map((g) => rd(`gpu${g.index}_temp`)).concat(s.amd.filter((a) => !a.integrated).map((a) => rd(`amd${a.index}_temp`))).find((x) => x);
+  const gt = s.gpus.map((g) => rd(`gpu${g.index}_temp`)).concat(s.cards.filter((a) => !a.integrated).map((a) => rd(`${a.key}_temp`))).find((x) => x);
   if (gt) peaks.push(`${t("显卡")} ${fx(gt.max)} °C`);
   const foot: string[] = [];
   if (peaks.length && s.seconds >= 60) foot.push(t("{time}内最高温度：{list}", { time: duration(s.seconds), list: peaks.join(" · ") }));

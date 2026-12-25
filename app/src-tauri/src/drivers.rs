@@ -283,6 +283,23 @@ pub(crate) fn mark_catalog(scan: &mut crate::catdrv::CatalogScan, maker: &[Maker
             (x.instead, x.instead_date) = (m.version.clone(), m.date.clone());
         }
     }
+    let drivers = &scan.drivers;
+    scan.lagging.retain(|l| !answered(l, drivers, maker));
+}
+
+/// "The chip maker has a newer one, but not for this PC" is no news about a device this page has a driver for
+/// that is at least as new: the maker's own on its card, or a package of the same maker in the list right above.
+/// That one goes by the device's name, because the user sees nothing else: on the COLORFUL X870E (2026-12-25)
+/// the page said that Intel's 8509 for “HD Audio Driver for Display Audio” can't be installed here and offered
+/// 8509 for a device of that very name (its parent, on the same INF), and that the B580's newest is 8132 below a card with Intel's 9261.
+fn answered(l: &crate::catdrv::CatLag, drivers: &[crate::catdrv::CatalogDriver], maker: &[MakerNew]) -> bool {
+    let (word, said) = (|s: &str| s.split_whitespace().next().unwrap_or("").to_lowercase(), ymd(&l.date));
+    said.is_some_and(|said| maker.iter().any(|m| m.instance.eq_ignore_ascii_case(&l.instance) && ymd(&m.date).is_some_and(|r| r >= said)))
+        || drivers.iter().any(|x| {
+            word(&x.provider) == word(&l.provider)
+                && crate::catdrv::ver_cmp(&x.version, &l.version) != std::cmp::Ordering::Less
+                && x.devices.iter().any(|d| d.instance.eq_ignore_ascii_case(&l.instance) || d.name == l.name)
+        })
 }
 
 fn ymd(s: &str) -> Option<chrono::NaiveDate> {
@@ -2220,6 +2237,36 @@ mod tests {
         assert_eq!(marked(offer("", "newer", &[card]), &intel), no);
         assert_eq!(marked(offer("2026-02-05", "store", &[card]), &intel), no);
         assert_eq!(marked(offer("2026-02-05", "newer", &[card]), &[]), no);
+    }
+
+    /// What that page said under the list, in the same scan.
+    #[test]
+    fn a_newer_driver_elsewhere_is_no_news_beside_one_offered_here() {
+        use crate::catdrv::{CatDevice, CatLag, CatalogDriver, CatalogScan};
+        let (card, audio, child) = (r"PCI\VEN_8086&DEV_E20B&SUBSYS_60201849&REV_00\1", "HDAUDIO\\FUNC_01&VEN_8086&DEV_281E\\2", "HDAUDIO\\SUBFUNC_01&VEN_8086&DEV_281E&NID_0001\\3");
+        let lag = |on: &str, name: &str, provider: &str, version: &str, date: &str| CatLag {
+            instance: on.into(), name: name.into(), current: "32.0.101.6252".into(), provider: provider.into(), version: version.into(), date: date.into(),
+        };
+        let left = |l: CatLag, offered: &str, maker: &[MakerNew]| {
+            let x = CatalogDriver {
+                guid: "g".into(), title: String::new(), provider: "Intel Corporation".into(), model: "m".into(), version: offered.into(), date: "2026-02-05".into(), size: 1, size_text: String::new(),
+                category: String::new(), kind: "newer", devices: vec![CatDevice { instance: audio.into(), name: "HD Audio Driver for Display Audio".into(), current: String::new() }],
+                hwid: String::new(), instead: String::new(), instead_date: String::new(),
+            };
+            let mut s = CatalogScan { drivers: vec![x], lagging: vec![l], ..Default::default() };
+            mark_catalog(&mut s, maker);
+            s.lagging.len()
+        };
+        let intel = [MakerNew { instance: card.into(), version: "32.0.101.9261".into(), date: "2026-12-11".into() }];
+        let b580 = || lag(&card.to_lowercase(), "Intel(R) Arc(TM) B580 Graphics", "Intel Corporation", "32.0.101.8132", "2025-09-19");
+        let sound = |v: &str| lag(child, "HD Audio Driver for Display Audio", "Intel Corporation", v, "2026-02-05");
+        // the card has Intel's 9261 above; without that offer, or with an older one, the line stays
+        assert_eq!((left(b580(), "32.0.101.8509", &intel), left(b580(), "32.0.101.8509", &[])), (0, 1));
+        assert_eq!(left(lag(card, "Arc", "Intel Corporation", "33.0", "2026-12-20"), "32.0.101.8509", &intel), 1);
+        // another device of the same name, whose package of the same version is in the list
+        assert_eq!((left(sound("32.0.101.8509"), "32.0.101.8509", &[]), left(sound("32.0.101.8600"), "32.0.101.8509", &[])), (0, 1));
+        // what that list is for: MediaTek's Wi-Fi for a Lenovo only
+        assert_eq!(left(lag("PCI\\VEN_14C3&DEV_7927\\4", "MediaTek Wi-Fi 7 MT7927", "MediaTek, Inc.", "26.40.3.71", "2026-10-23"), "32.0.101.8509", &intel), 1);
     }
 
     #[test]

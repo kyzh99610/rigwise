@@ -136,8 +136,8 @@ pub struct Snapshot {
     pub disks: Vec<DiskIo>,
     pub nets: Vec<NetIo>,
     pub gpus: Vec<nvml::NvLive>,
-    /// AMD cards and APUs (ADLX)
-    pub amd: Vec<adlx::AmdLive>,
+    /// AMD's cards and APUs (ADLX), then Intel's cards (igcl.rs)
+    pub cards: Vec<adlx::CardLive>,
     pub engines: Vec<GpuEngines>,
     pub sys: SysCounts,
     /// refreshed every other second; empty in between (keep the last one)
@@ -568,6 +568,7 @@ fn kept(key: &str) -> bool {
     matches!(key, "cpu_util" | "cpu_total" | "cpu_temp" | "cpu_tctl" | "cpu_pwr" | "mem_used" | "bat_pct" | "bat_w")
         || indexed("gpu", &["util", "temp", "pwr", "vram"])
         || indexed("amd", &["util", "temp", "pwr", "tbp", "vram"])
+        || indexed("arc", &["util", "temp", "pwr", "tbp", "vram"])
         || indexed("disk", &["act", "r", "w"])
         || key.starts_with("eng_")
         || key.starts_with("npu_")
@@ -1462,21 +1463,21 @@ fn tz_shown(live: &mut std::collections::HashSet<String>, name: &str, tenths_k: 
     live.contains(name)
 }
 
-/// AMD cards (by index) whose driver has given a fan speed other than 0 since RigWise started. Not
+/// Cards (by `CardLive::key`) whose driver has given a fan speed other than 0 since RigWise started. Not
 /// kept in the sampler: that ends with the page when background monitoring is off, and the row is
 /// to be there again when the page is.
-static CARD_FANS: Mutex<BTreeSet<usize>> = Mutex::new(BTreeSet::new());
+static CARD_FANS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// The fan speed an AMD card's driver gives. In a laptop the embedded controller drives the fans and
 /// the driver may know nothing about them: on the ROG Strix G513QY (RX 6800M, 2026-12-25) ADLX gave
 /// 0 rpm in every sample while ASUS's controller reported 3200–5400 RPM for the same fan, and the
 /// monitor called it 低温停转. So on a laptop a 0 counts only once the card has given a real speed
 /// (a desktop card in a Thunderbolt box does); from then on its row stays, stopped or not.
-fn card_fan(live: &mut BTreeSet<usize>, laptop: bool, index: usize, rpm: u32) -> Option<u32> {
+fn card_fan(live: &mut BTreeSet<String>, laptop: bool, key: &str, rpm: u32) -> Option<u32> {
     if rpm > 0 {
-        live.insert(index);
+        live.insert(key.to_string());
     }
-    (!laptop || live.contains(&index)).then_some(rpm)
+    (!laptop || live.contains(key)).then_some(rpm)
 }
 
 /// Energy-meter instance names: RAPL_Package0_PKG, _PP0 (cores), _PP1 (graphics), _Core4_CORE.
@@ -2129,7 +2130,10 @@ impl Sampler {
             self.push(&mut r, &format!("{k}_lim"), &g, &tr!("频率受限原因"), "", gpu.limits.len() as f64, &why);
         }
         snap.gpus = nv;
-        let mut amd = if skip_gpu { vec![] } else { adlx::live() };
+        let mut cards = if skip_gpu { vec![] } else { adlx::live() };
+        if !skip_gpu {
+            cards.extend(crate::igcl::live());
+        }
         // ADLX's power for an integrated GPU is the whole chip, the same thing as the CPU package
         // power, and on the 7950X3D's Raphael graphics (Adrenalin 26.12.1, 2026-12-17) it isn't
         // even that much of the time: at idle 30–45 % of the reads were 0–30 W while RAPL read
@@ -2137,16 +2141,16 @@ impl Sampler {
         // with RAPL at 73–84 W. The CPU group has the package power from RAPL or Windows' energy
         // meter: then leave the APU's out (the dashboard falls back to it when there is none).
         if r.iter().any(|x| x.key == "cpu_pwr") {
-            for gpu in amd.iter_mut().filter(|g| g.integrated) {
+            for gpu in cards.iter_mut().filter(|g| g.integrated) {
                 gpu.power = None;
             }
         }
-        for gpu in amd.iter_mut() {
-            gpu.fan_rpm = gpu.fan_rpm.and_then(|x| card_fan(&mut CARD_FANS.lock().unwrap_or_else(|e| e.into_inner()), crate::hw::is_laptop(), gpu.index, x));
+        for gpu in cards.iter_mut() {
+            gpu.fan_rpm = gpu.fan_rpm.and_then(|x| card_fan(&mut CARD_FANS.lock().unwrap_or_else(|e| e.into_inner()), crate::hw::is_laptop(), &gpu.key, x));
         }
-        for gpu in &amd {
+        for gpu in &cards {
             let g = tr!("显卡 · {name}", name = gpu.name);
-            let k = format!("amd{}", gpu.index);
+            let k = &gpu.key;
             if let Some(x) = gpu.temp {
                 self.push(&mut r, &format!("{k}_temp"), &g, &tr!("核心温度"), "°C", x, "");
             }
@@ -2155,6 +2159,9 @@ impl Sampler {
             }
             if let Some(x) = gpu.mem_temp {
                 self.push(&mut r, &format!("{k}_mtemp"), &g, &tr!("显存温度"), "°C", x, &tr!("显存颗粒里最热的一颗"));
+            }
+            if let Some(x) = gpu.vr_temp {
+                self.push(&mut r, &format!("{k}_vrtemp"), &g, &tr!("供电模块温度"), "°C", x, "");
             }
             if let Some(x) = gpu.util {
                 self.push(&mut r, &format!("{k}_util"), &g, &tr!("占用"), "%", x, "");
@@ -2189,14 +2196,14 @@ impl Sampler {
             }
             // the row stays while the card idles: it used to show for a second now and then, and each first
             // time cut a recording in two (9800X3D, RX 9070 XT, 2026-12-24)
-            let note = tr!("空闲时驱动给的数不准，不显示");
+            let note = if gpu.vendor == "AMD" { tr!("空闲时驱动给的数不准，不显示") } else { String::new() };
             if let Some(x) = gpu.voltage {
                 self.push(&mut r, &format!("{k}_volt"), &g, &tr!("核心电压"), "mV", x as f64, &note);
             } else if gpu.voltage_idle {
                 self.push_blank(&mut r, &format!("{k}_volt"), &g, &tr!("核心电压"), "mV", &note);
             }
         }
-        snap.amd = amd;
+        snap.cards = cards;
         if self.tick % 2 == 1 {
             if let Some(qg) = &self.qg {
                 qg.collect();
@@ -2265,18 +2272,18 @@ impl Sampler {
             if snap.gpus.iter().any(|g| g.name == e.name) {
                 continue; // NVML already covers it
             }
-            // ADLX covers what it reports; Windows' counters fill in the rest
+            // the maker's library covers what it reports; Windows' counters fill in the rest
             if e.npu {
                 let g = tr!("NPU · {name}", name = e.name);
                 self.push(&mut r, &format!("npu_{}", e.name), &g, &tr!("占用"), "%", e.usage, "");
                 continue;
             }
-            let amd = snap.amd.iter().find(|a| same_gpu(&a.name, &e.name));
+            let card = snap.cards.iter().find(|a| same_gpu(&a.name, &e.name));
             let g = tr!("显卡 · {name}", name = e.name);
-            if !amd.is_some_and(|a| a.util.is_some()) {
+            if !card.is_some_and(|a| a.util.is_some()) {
                 self.push(&mut r, &format!("eng_{}", e.name), &g, &tr!("占用"), "%", e.usage, "");
             }
-            if e.dedicated_used > 0 && !amd.is_some_and(|a| a.mem_used.is_some()) {
+            if e.dedicated_used > 0 && !card.is_some_and(|a| a.mem_used.is_some()) {
                 self.push(&mut r, &format!("engm_{}", e.name), &g, &tr!("显存占用"), "GB", gbf(e.dedicated_used as f64), "");
             }
         }
@@ -3175,12 +3182,12 @@ mod tests {
         use super::card_fan;
         let mut live = Default::default();
         // a laptop's card whose driver never sees the fan
-        assert_eq!((card_fan(&mut live, true, 1, 0), card_fan(&mut live, true, 1, 0)), (None, None));
+        assert_eq!((card_fan(&mut live, true, "amd1", 0), card_fan(&mut live, true, "amd1", 0)), (None, None));
         // a card with a fan of its own in a box beside the laptop: 0 is a stopped fan once it has turned
-        assert_eq!(card_fan(&mut live, true, 2, 1200), Some(1200));
-        assert_eq!((card_fan(&mut live, true, 2, 0), card_fan(&mut live, true, 1, 0)), (Some(0), None));
+        assert_eq!(card_fan(&mut live, true, "arc1", 1200), Some(1200));
+        assert_eq!((card_fan(&mut live, true, "arc1", 0), card_fan(&mut live, true, "amd1", 0)), (Some(0), None));
         // a desktop card is believed from the start
-        assert_eq!(card_fan(&mut Default::default(), false, 0, 0), Some(0));
+        assert_eq!(card_fan(&mut Default::default(), false, "amd0", 0), Some(0));
     }
 
     /// The row of such a card comes once, with the first real speed, and stays when the fan stops
@@ -3198,7 +3205,7 @@ mod tests {
         for (i, rpm) in speeds.iter().enumerate() {
             let mut r: Vec<Reading> = vec![];
             s.push(&mut r, "amd0_temp", "G", "temp", "°C", 50.0, "");
-            if let Some(x) = card_fan(&mut live, true, 0, *rpm) {
+            if let Some(x) = card_fan(&mut live, true, "amd0", *rpm) {
                 s.push(&mut r, "amd0_fan", "G", "fan", "rpm", x as f64, "");
             }
             shown.push(r.len() == 2);
@@ -3511,7 +3518,7 @@ mod tests {
             match std::env::var("RIGWISE_LIVE_KEYS") {
                 Ok(keys) => {
                     let v: Vec<String> = keys.split(',').map(|k| format!("{k} {:?}", x.readings.iter().find(|r| r.key == k).map(|r| (r.value * 1000.0).round() / 1000.0))).collect();
-                    let raw: Vec<String> = x.amd.iter().map(|g| format!("adlx{} {:?}", g.index, g.power)).collect();
+                    let raw: Vec<String> = x.cards.iter().map(|g| format!("{} {:?}", g.key, g.power)).collect();
                     println!("sample {} {} | {}", i + 1, v.join(" "), raw.join(" "));
                 }
                 Err(_) => {

@@ -1317,6 +1317,8 @@ pub struct GpuInfo {
     /// integrated graphics (`display::integrated`): its `vram` is what the BIOS takes from system
     /// memory (the 8700G's 780M: 2 GB of the 64 GB, so Windows gets 61.29 GB)
     pub integrated: bool,
+    /// it has no driver of its own (`without_driver`): only its name, ids and chip are known
+    pub no_driver: bool,
 }
 
 /// Resizable BAR is on when the window is larger than the classic 256 MB one (512 MB margin:
@@ -1345,9 +1347,69 @@ pub fn number_twins(cards: &[(String, Option<u32>)]) -> Vec<String> {
         .collect()
 }
 
+fn gpu_maker(vendor: u32) -> &'static str {
+    match vendor {
+        0x10DE => "NVIDIA",
+        0x1002 | 0x1022 => "AMD",
+        0x8086 => "Intel",
+        0x5143 => "Qualcomm",
+        _ => "",
+    }
+}
+
+fn gpu_ids(vendor: u32, device: u32, subsys: u32, revision: u32) -> String {
+    tr!("{id} · 子系统 {sub} · 版本 {rev}",
+        id = format!("{vendor:04X}:{device:04X}"),
+        sub = format!("{:04X}:{:04X}", subsys & 0xFFFF, subsys >> 16),
+        rev = format!("{revision:02X}")
+    )
+}
+
+/// The graphics cards in the PC that have no driver of their own, by PnP instance id: Windows runs them on
+/// its basic display driver, or not at all (code 28: a notebook's second card, PCI class 03).
+fn cards_without_driver(w: &wmi::WMIConnection, known: &[system::Gpu]) -> Vec<String> {
+    let mut v: Vec<String> = known.iter().filter(|g| crate::intelcat::basic_display(&g.driver_version)).map(|g| g.pnp.clone()).collect();
+    v.extend(
+        system::wmi_rows(w, "SELECT DeviceID, CompatibleID FROM Win32_PnPEntity WHERE ConfigManagerErrorCode = 28")
+            .iter()
+            .filter(|r| system::var_list(r.get("CompatibleID")).iter().any(|c| c.to_ascii_uppercase().contains("CC_03")))
+            .map(|r| system::var_str(r.get("DeviceID"))),
+    );
+    v.retain(|p| p.to_ascii_uppercase().starts_with(r"PCI\"));
+    v
+}
+
+/// A card without a driver of its own. DXGI gives such a card Microsoft's ids (1414:008C, the numbers of its
+/// software renderer, which every PC has), so it can't be told from there: the page left out an Arc B580
+/// until its driver was in (COLORFUL X870E, 2026-12-25). Name and chip come from the PCI ids.
+fn without_driver(pnp: &str, bus: Option<u32>) -> Option<GpuInfo> {
+    let up = pnp.to_ascii_uppercase();
+    let hex = |tag: &str| up.split_once(tag).and_then(|(_, r)| u32::from_str_radix(r.split(['&', '\\']).next()?, 16).ok());
+    let (vendor, device) = (hex("VEN_")?, hex("DEV_")?);
+    let (subsys, revision) = (hex("SUBSYS_").unwrap_or(0), hex("REV_").unwrap_or(0));
+    let maker = gpu_maker(vendor);
+    let chip = crate::gpudb::chip(vendor as u16, device as u16);
+    let model = crate::gpudb::model(vendor as u16, device as u16);
+    Some(GpuInfo {
+        name: match model {
+            Some(m) => format!("{maker} {m}"),
+            None => tr!("{maker} 显卡 {id}", maker, id = format!("{vendor:04X}:{device:04X}")).trim().to_string(),
+        },
+        pci: format!("PCI\\VEN_{vendor:04X}&DEV_{device:04X}&SUBSYS_{subsys:08X}&REV_{revision:02X}"),
+        vendor: maker.into(),
+        ids: gpu_ids(vendor, device, subsys, revision),
+        chip: chip.map(|c| c.code.to_string()).unwrap_or_default(),
+        arch: chip.map(|c| c.arch.to_string()).unwrap_or_default(),
+        bus,
+        no_driver: true,
+        ..Default::default()
+    })
+}
+
 fn gpus() -> Vec<GpuInfo> {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
-    let wmi_gpus = system::wmi().map(|w| system::gpus(&w)).unwrap_or_default();
+    let w = system::wmi().ok();
+    let wmi_gpus = w.as_ref().map(system::gpus).unwrap_or_default();
     let mut nv = nvml::gpus();
     let mut out = vec![];
     let mut seen = vec![];
@@ -1365,13 +1427,7 @@ fn gpus() -> Vec<GpuInfo> {
             continue; // the same adapter listed twice; two identical cards have different LUIDs
         }
         seen.push(luid);
-        let vendor = match d.VendorId {
-            0x10DE => "NVIDIA",
-            0x1002 | 0x1022 => "AMD",
-            0x8086 => "Intel",
-            0x5143 => "Qualcomm",
-            _ => "",
-        };
+        let vendor = gpu_maker(d.VendorId);
         // identical cards share a name: pair them with Windows' device list and NVML by PCI bus
         let bus = crate::accel::pci_bus(d.AdapterLuid);
         let w = bus
@@ -1398,11 +1454,7 @@ fn gpus() -> Vec<GpuInfo> {
         out.push(GpuInfo {
             pci: format!("PCI\\VEN_{:04X}&DEV_{:04X}&SUBSYS_{:08X}&REV_{:02X}", d.VendorId, d.DeviceId, d.SubSysId, d.Revision),
             driver_raw: w.map(|g| g.driver_version.clone()).unwrap_or_default(),
-            ids: tr!("{id} · 子系统 {sub} · 版本 {rev}",
-                id = format!("{:04X}:{:04X}", d.VendorId, d.DeviceId),
-                sub = format!("{:04X}:{:04X}", d.SubSysId & 0xFFFF, d.SubSysId >> 16),
-                rev = format!("{:02X}", d.Revision)
-            ),
+            ids: gpu_ids(d.VendorId, d.DeviceId, d.SubSysId, d.Revision),
             vendor: vendor.into(),
             // AMD: the driver's own total, as the live monitor shows it (NVIDIA: NVML's, in the UI)
             vram: w.filter(|_| vendor == "AMD").and_then(|g| crate::adlx::total_vram(&g.pnp)).unwrap_or(d.DedicatedVideoMemory as u64),
@@ -1426,7 +1478,14 @@ fn gpus() -> Vec<GpuInfo> {
             nv: nvm,
             bus,
             hw_sched: crate::accel::hw_scheduling(d.AdapterLuid),
+            no_driver: false,
         });
+    }
+    for pnp in w.as_ref().map(|w| cards_without_driver(w, &wmi_gpus)).unwrap_or_default() {
+        let bus = crate::pcie::bus_number(&pnp);
+        if !out.iter().any(|g| g.bus.is_some() && g.bus == bus) {
+            out.extend(without_driver(&pnp, bus));
+        }
     }
     let names = number_twins(&out.iter().map(|g| (g.name.clone(), g.bus)).collect::<Vec<_>>());
     for (g, n) in out.iter_mut().zip(names) {
@@ -1439,8 +1498,9 @@ fn gpus() -> Vec<GpuInfo> {
 }
 
 /// PCIe link of a graphics adapter. None for integrated graphics (an internal connection, not a
-/// slot). Behind a switch on the card Windows knows only the GPU-to-switch link (always full speed):
-/// AMD's driver gives the slot link, the card's capability stays Windows'; other makers' cards get none.
+/// slot). Behind a switch on the card Windows knows only the GPU-to-switch link (always full speed on
+/// AMD's cards, Gen1 x1 on Intel's): AMD's driver gives the slot link, the card's capability stays
+/// Windows'; Intel's gives both; other makers' cards get none.
 fn gpu_link(pnp: &str, name: &str, vendor: &str, lanes: Option<u32>) -> Option<crate::pcie::Link> {
     if crate::display::integrated(name, vendor) == Some(true) {
         return None;
@@ -1448,6 +1508,11 @@ fn gpu_link(pnp: &str, name: &str, vendor: &str, lanes: Option<u32>) -> Option<c
     let l = crate::pcie::of_device(pnp)?;
     if !crate::pcie::behind_own_switch(pnp) {
         return Some(l.cap_width(lanes));
+    }
+    if vendor == "Intel" {
+        let b = crate::igcl::bus(crate::pcie::bus_number(pnp)?)?;
+        let ((generation, width), (max_generation, max_width)) = (b.now?, b.max?);
+        return crate::pcie::Link::new(generation, width, max_generation, max_width);
     }
     let (generation, width) = if vendor == "AMD" { crate::adlx::bus_link(pnp)? } else { return None };
     crate::pcie::Link::new(generation, width, l.max_generation, l.max_width).map(|l| l.cap_width(lanes))
@@ -2477,6 +2542,14 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     for g in &h.gpus {
         line("", "");
         line(&tr!("显卡"), &g.name);
+        if g.no_driver {
+            line(&tr!("驱动"), &tr!("还没装（现在用的是 Windows 自带的基本显示驱动）"));
+            line(&tr!("硬件 ID"), &g.ids);
+            if !g.chip.is_empty() {
+                line(&tr!("图形芯片"), &format!("{} · {}", g.chip, g.arch));
+            }
+            continue;
+        }
         line(&tr!("显存"), &vram_text(g.nv.as_ref().map(|n| n.mem_total).filter(|m| *m > 0).unwrap_or(g.vram)));
         line(&tr!("驱动"), &format!("{} {}", g.driver, g.driver_date));
         line(&tr!("硬件 ID"), &g.ids);
@@ -3130,6 +3203,19 @@ mod tests {
     fn live_me_firmware() {
         let t = std::time::Instant::now();
         println!("ME firmware {:?} ({} ms)", super::me_firmware(), t.elapsed().as_millis());
+    }
+
+    /// The B580 as Windows listed it before Intel's driver was in (COLORFUL X870E, 2026-12-25), and cards
+    /// pci.ids has no name for.
+    #[test]
+    fn a_card_without_a_driver() {
+        let g = super::without_driver(r"PCI\VEN_8086&DEV_E20B&SUBSYS_60201849&REV_00\6&81E8C03&0&00080009", Some(3)).unwrap();
+        assert_eq!((g.name.as_str(), g.vendor.as_str(), g.chip.as_str(), g.arch.as_str(), g.bus), ("Intel Arc B580", "Intel", "Battlemage G21", "Battlemage (Xe2)", Some(3)));
+        assert_eq!(g.pci, r"PCI\VEN_8086&DEV_E20B&SUBSYS_60201849&REV_00");
+        assert!(g.no_driver && g.vram == 0 && g.driver.is_empty() && g.link.is_none() && g.rebar.is_none() && g.ids.contains("1849:6020"), "{g:?}");
+        assert_eq!(super::without_driver(r"pci\ven_10de&dev_1f04&subsys_00000000&rev_a1\4&1", None).unwrap().name, "NVIDIA 显卡 10DE:1F04");
+        assert_eq!(super::without_driver(r"PCI\VEN_1A03&DEV_2000\1", None).unwrap().name, "显卡 1A03:2000");
+        assert!(super::without_driver(r"ROOT\BasicDisplay\0000", None).is_none());
     }
 
     #[test]

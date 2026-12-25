@@ -697,6 +697,8 @@ pub fn install(ready: Ready, s: &Settings, rep: &Reporter) -> ItemResult {
     let fail = |r: ItemResult, msg: String, dir: Option<&Path>| failed(r, msg, dir, rep);
 
     let software = group.iter().all(|g| g.software);
+    // the graphics package replaces ControlLib.dll, which the live monitor has open
+    let _swap = group.iter().any(|g| g.mask == GRAPHICS_MASK).then(crate::igcl::close_for_driver_swap);
     if o.silent {
         rep.send(&item, "install", &tr!("正在安装 Intel 显卡驱动（不弹窗口，通常几分钟）：屏幕可能会黑一下或闪几下，这是正常的"));
     } else if software {

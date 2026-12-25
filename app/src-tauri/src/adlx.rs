@@ -306,10 +306,14 @@ fn state() -> Option<&'static Mutex<State>> {
     STATE.get_or_init(load).as_ref()
 }
 
-/// One live reading of an AMD GPU. Each card reports only some of these.
+/// One live reading of a graphics card or APU through its maker's library: AMD's here, Intel's in
+/// igcl.rs (NVIDIA's cards have `nvml::NvGpu`). Each card reports only some of these.
 #[derive(Serialize, Clone, Debug, Default)]
-pub struct AmdLive {
-    pub index: usize,
+pub struct CardLive {
+    /// what its readings' keys start with: "amd0", "arc0"
+    pub key: String,
+    /// "AMD" or "Intel"
+    pub vendor: &'static str,
     pub name: String,
     pub integrated: bool,
     /// percent
@@ -333,6 +337,10 @@ pub struct AmdLive {
     pub mem_total: Option<u64>,
     /// °C: the hottest memory chip (discrete cards)
     pub mem_temp: Option<f64>,
+    /// °C: the hottest of the card's voltage regulators (Intel)
+    pub vr_temp: Option<f64>,
+    /// watts the card may draw for long (Intel)
+    pub power_limit: Option<f64>,
     /// bytes of system memory the GPU uses (Task Manager's "shared GPU memory")
     pub mem_shared: Option<u64>,
 }
@@ -445,14 +453,15 @@ fn voltage_follows_rail(clock_gpu: Option<u32>) -> bool {
     clock_gpu.is_some_and(|mhz| mhz >= RAIL_MIN_MHZ)
 }
 
-pub fn live() -> Vec<AmdLive> {
+pub fn live() -> Vec<CardLive> {
     let Some(Ok(s)) = state().map(|m| m.lock()) else { return vec![] };
     s.cards
         .iter()
         .enumerate()
         .map(|(i, c)| {
-            let mut v = AmdLive {
-                index: i,
+            let mut v = CardLive {
+                key: format!("amd{i}"),
+                vendor: "AMD",
                 name: c.name.clone(),
                 integrated: c.integrated,
                 mem_total: (c.vram > 0).then_some(c.vram),

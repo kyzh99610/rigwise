@@ -28,6 +28,7 @@ mod wu;
 mod wuerr;
 mod wufix;
 mod hw;
+mod igcl;
 mod nvml;
 mod nvapi;
 mod adlx;
@@ -817,6 +818,7 @@ async fn install_drivers(
             let display: Vec<&String> =
                 scan.wu_drivers.iter().filter(|d| ids.contains(&d.id) && !overtaken.contains(&d.id) && catdrv::is_display(&d.class)).map(|d| &d.id).collect();
             let swap = (!display.is_empty()).then(nvml::close_for_driver_swap);
+            let arc = (!display.is_empty()).then(igcl::close_for_driver_swap);
             let mut done = got.install(&overtaken, &rep);
             if let Some(note) = swap.as_ref().and_then(|s| s.reopen_note()) {
                 for r in done.iter_mut().filter(|r| r.ok && display.contains(&&r.id)) {
@@ -824,7 +826,7 @@ async fn install_drivers(
                 }
             }
             results.extend(done);
-            drop(swap);
+            drop((swap, arc));
             net.wait(&rep);
         }
         for got in got_cat {
@@ -2059,8 +2061,10 @@ fn drop_webview_overrides() -> Vec<String> {
 /// `CORECLR_…`, `DOTNET_STARTUP_HOOKS`), or another folder to load the runtime from (`DOTNET_ROOT`).
 /// Windows PowerShell is a .NET program, and it answers Get-AuthenticodeSignature for us. Set in
 /// `HKCU\Environment`, they would reach the elevated copy and everything it starts.
+/// The `ZE…_` ones are Level Zero's, which Intel's ControlLib.dll (igcl.rs) loads into RigWise itself:
+/// `ZE_ENABLE_ALT_DRIVERS` names further DLLs for its loader to open.
 fn dotnet_overrides(names: impl Iterator<Item = std::ffi::OsString>) -> Vec<std::ffi::OsString> {
-    names.filter(|n| ["COR_", "CORECLR_", "COMPLUS_", "DOTNET_"].iter().any(|p| n.to_string_lossy().to_ascii_uppercase().starts_with(p))).collect()
+    names.filter(|n| ["COR_", "CORECLR_", "COMPLUS_", "DOTNET_", "ZE_", "ZEL_", "ZES_", "ZET_"].iter().any(|p| n.to_string_lossy().to_ascii_uppercase().starts_with(p))).collect()
 }
 
 /// Drops the variables above from an elevated RigWise and returns their names for the log.
@@ -2280,7 +2284,7 @@ pub fn run() {
         util::log(&tr!("启动时忽略了会改变窗口运行方式的环境变量：{names}", names = dropped_env.join(", ")));
     }
     if !dropped_dotnet.is_empty() {
-        util::log(&format!("Environment variables of the .NET runtime ignored: {}", dropped_dotnet.join(", ")));
+        util::log(&format!("Environment variables of the .NET runtime or Level Zero ignored: {}", dropped_dotnet.join(", ")));
     }
     if !system_paths.is_empty() {
         util::log(&format!("Environment variables set back to Windows' own folders: {}", system_paths.join(", ")));
