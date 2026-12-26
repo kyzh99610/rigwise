@@ -3029,6 +3029,7 @@
   "Intel 的安装程序已经打开：请在它的窗口里按提示点完。机灵会等它结束，再确认装上了新版本": "El instalador de Intel está abierto: siga los pasos en su ventana. RigWise espera a que termine y luego confirma que la versión nueva está instalada",
   "Intel 的安装程序已经打开：请在它的窗口里按提示点完。机灵会等它结束，再确认设备用上了新驱动": "El instalador de Intel está abierto: siga los pasos en su ventana. RigWise espera a que termine y luego confirma que el dispositivo usa el controlador nuevo",
   "新驱动已经装上，正在等 Intel 的安装程序关闭…": "El controlador nuevo ya está instalado; esperando a que se cierre el instalador de Intel…",
+  "已更新到 {v}，要重启电脑才能正常工作": "Actualizado a {v}; reinicia el PC para que funcione correctamente",
   "Intel 的安装程序 2 小时还没结束，机灵不再等它；装完后重新扫描就能看到结果": "El instalador de Intel no ha terminado tras 2 horas; RigWise deja de esperarlo. Cuando termine, vuelve a analizar para ver el resultado",
   "安装程序结束了，但装的还是原来的版本，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 Intel 驱动与支持助理": "El instalador ha terminado, pero sigue instalada la versión anterior, así que no se pudo confirmar la nueva versión. Vuelve a analizar; si sigue siendo la anterior, usa el Asistente de controladores y soporte de Intel",
   "安装程序结束了，但设备还在用原来的驱动，没能确认装上了新版本。重新扫描看看；还是旧版本的话，改用 Intel 驱动与支持助理": "El instalador ha terminado, pero el dispositivo sigue usando su controlador anterior, así que no se pudo confirmar la nueva versión. Vuelve a analizar; si sigue siendo la anterior, usa el Asistente de controladores y soporte de Intel",
