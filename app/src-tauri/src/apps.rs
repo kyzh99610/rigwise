@@ -16,7 +16,7 @@ use winreg::enums::*;
 use winreg::RegKey;
 
 use crate::conpty;
-use crate::office::{self, Office};
+use crate::office::{self, How, Office};
 use crate::progress::Reporter;
 use crate::settings::Settings;
 use crate::trust::{self, SignerCheck};
@@ -3612,7 +3612,7 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
     // Office: winget's own configuration would undo what the user set up (office.rs), and one of ours
     // is only safe in the admin-only folder
     let suite = if is_winget_src && u.id.eq_ignore_ascii_case(office::WINGET_ID) { office::installed() } else { None };
-    if !util::is_admin() && suite.as_ref().is_some_and(|o| o.winget_changes()) {
+    if !util::is_admin() && suite.as_ref().is_some_and(|o| o.how(false, true) == How::Refuse) {
         res.message = tr!("没有更新：普通权限下只能用微软的通用配置更新 Office，它会把你去掉的程序装回来，或者改动装了哪些程序。请以管理员身份重新打开机灵再更新");
         log(&tr!("{id}：{message}", id = u.id, message = res.message));
         rep.send(item, "error", &res.message);
@@ -3808,7 +3808,15 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
         kind_change = arp.filter(|a| installer_kind_changed(&inst, a)).map(|_| inst.itype.clone());
         unversioned = !inst.url.is_empty() && !url_names_version(&inst.url, &inst.version);
         // the setup takes Office's own configuration instead of winget's; it fits every bitness
-        if let Some(o) = suite.filter(|_| util::is_admin() && inst.nested.is_empty() && inst.itype.eq_ignore_ascii_case("exe") && inst.silent.contains("/configure")) {
+        let fits = inst.nested.is_empty() && inst.itype.eq_ignore_ascii_case("exe") && inst.silent.contains("/configure");
+        let how = suite.as_ref().map(|o| o.how(util::is_admin(), fits));
+        if how == Some(How::Refuse) {
+            res.message = tr!("没有更新：winget 里 Office 的安装包换了写法，机灵没法按你现在的样子更新它，而通用配置会改动装了哪些程序。请打开 Word 或 Excel，在“文件 → 账户 → 更新选项”里点“立即更新”");
+            log(&tr!("{id}：{message}", id = u.id, message = res.message));
+            rep.send(item, "error", &res.message);
+            return Prepared::done(res, work);
+        }
+        if let Some(o) = suite.filter(|_| how == Some(How::Own)) {
             match o.ready(&inst.file, &work) {
                 Ok((exe, args)) => {
                     (inst.file, inst.silent, inst.custom, inst.upgrade) = (exe, args, String::new(), String::new());

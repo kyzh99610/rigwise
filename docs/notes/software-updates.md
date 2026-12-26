@@ -106,12 +106,14 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   No Channel (the setup then keeps the installed one), no Version (the newest), no RemoveMSI, no FORCEAPPSHUTDOWN.
 - The manifest calls setup.exe x86, which used to send a 64-bit Office to winget ("位数可能不一致"); with a configuration of ours the bitness is in it (`Platform`), so RigWise runs the setup itself.
 - With normal rights the work folder isn't protected, so no configuration of ours is handed to an elevated setup: the update is refused and says to reopen as administrator, unless winget's configuration describes this Office exactly.
+- Elevated, the update is refused as well when winget's package is no longer an exe that takes `/configure` (`Office::how`): it used to fall back to winget and its general configuration without a word (found in the review on the 13900KS, 2026-12-26).
+  The message sends the user to Office's own 立即更新, which keeps the apps as they are.
 - After the update the result says whether an app that was left out and not there before is there now, by its program file (`Office::removed` / `back`).
 - `live_office` prints what it reads and the configuration it would use (reads only).
 - The setup is renamed to `setup.exe` before it runs (`Office::ready`): it splits its command line at every space, quotes or not, so under winget's file name "Microsoft 365 Apps for enterprise_….exe" it took "365" for the configuration's path and showed "We couldn't find the specified configuration file", error 0-2048.
   Its log in %TEMP% (`<PC>-<date>-<time>.log`, `FinalizeConfigFilePath`) names the path it took. The folder's rights and the working folder make no difference.
 - Updated for real on the G513QY (2026-12-26): 16.0.20625.20254 → 16.0.20729.20116 in 253 s, Outlook stayed out, languages and ExcludedApps unchanged, no window, no restart.
-- Not checked: the same through the window, products other than O365ProPlusRetail, 32-bit Office, Office on another channel.
+- Not checked: the same through the window, products other than O365ProPlusRetail, 32-bit Office, Office on another channel, an update while an Office program is open.
 
 ## An old catalog, a second source, a lost connection
 

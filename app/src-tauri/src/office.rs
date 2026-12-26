@@ -110,7 +110,28 @@ pub fn installed() -> Option<Office> {
     (!products.is_empty()).then(|| Office { edition, folder: PathBuf::from(reg_str(&conf, "InstallationPath")), products })
 }
 
+/// How an Office update goes in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum How {
+    /// the setup with a configuration of ours
+    Own,
+    /// winget's general configuration, which is what is installed
+    Winget,
+    /// not at all: the general configuration would change what is installed
+    Refuse,
+}
+
 impl Office {
+    /// `fits`: winget's package is still the setup that takes a configuration. Without that, or without
+    /// the admin-only folder, only winget's general configuration is left.
+    pub fn how(&self, admin: bool, fits: bool) -> How {
+        match (admin && fits, self.winget_changes()) {
+            (true, _) => How::Own,
+            (_, false) => How::Winget,
+            _ => How::Refuse,
+        }
+    }
+
     /// The setup's configuration for an update that changes nothing but the version.
     fn config(&self) -> String {
         let mut x = String::from("<Configuration>\r\n");
@@ -211,6 +232,15 @@ mod tests {
         // OneDrive for Business and Skype for Business in use: winget's would remove them
         assert!(office(vec![product("O365ProPlusRetail", &["en-us"], "")]).winget_changes());
         assert!(office(vec![product("O365ProPlusRetail", &["en-us"], "groove,access")]).winget_changes());
+    }
+
+    /// Elevated too, an update that can't take our configuration must not fall back to winget's.
+    #[test]
+    fn never_falls_back_to_a_configuration_that_changes_office() {
+        let own = office(vec![product("O365ProPlusRetail", &["en-us"], "groove,lync,outlook")]);
+        assert_eq!([(true, true), (true, false), (false, true), (false, false)].map(|(a, f)| own.how(a, f)), [How::Own, How::Refuse, How::Refuse, How::Refuse]);
+        let general = office(vec![product("O365ProPlusRetail", &["en-us"], "groove,lync")]);
+        assert_eq!([(true, true), (true, false), (false, true)].map(|(a, f)| general.how(a, f)), [How::Own, How::Winget, How::Winget]);
     }
 
     #[test]
