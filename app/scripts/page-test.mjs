@@ -1172,6 +1172,10 @@ const CASES = {
       say(`the sidebar doesn't fit at ${width} x ${height}`, pinned.top > 0 && pinned.bottom <= height && pinned.over <= 0, pinned);
     }
     await cdp("Emulation.clearDeviceMetricsOverride");
+    // 总览 on top and 查找 below it, and the version is a button one sees
+    const side = await js(`(() => { const top = (s) => document.querySelector(s).getBoundingClientRect().top, v = document.querySelector(".side-ver");
+      return { order: top('#nav [data-page="home"]') < top("#nav .nav-find") && top("#nav .nav-find") < top('#nav [data-page="apps"]'), frame: getComputedStyle(v).borderTopWidth, inside: v.getBoundingClientRect().bottom <= innerHeight }; })()`);
+    say("the sidebar's order or the version's frame", side.order && side.frame === "1px" && side.inside, side);
 
     // 查找: keys, order, a jump into a folded part, nothing found, Escape
     const found = () => js(`[...document.querySelectorAll("#find-root .find-row")].map((x) => x.querySelector(".find-name").innerText)`);
