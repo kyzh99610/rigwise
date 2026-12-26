@@ -36,6 +36,10 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Drivers go before Windows updates: a system update that waits for a restart can keep Windows Update from installing more.
 - Which running programs may be closed is asked before the first step; a restore point that can't be made still asks in the middle, as on the page itself.
 - Between two steps it waits for the rescan of the one before (`settled`); 后面的不做了 lets the running step finish. The overview shows what each step said until 知道了.
+  In that pause `S.busy` stays set (`working()` tells a job from the pause) and the backend knows the run too (command `between_steps`, `AppState::in_the_way`): closing the window asks first, and RigWise's own update, a restart, the language and every other job wait. The backend forgets a pause after ten minutes, so a page that is gone can't keep the window open.
+- `stillOpen` answers yes, no or unknown: after a rescan that failed or answered only in part the step's line says it wasn't done, never that nothing was left to do.
+- When a scan ends while the dialog is open and the ticked rows are other ones then (software by id and version), the dialog comes again with the new list before anything starts.
+- Without administrator rights the Windows updates and the registry are listed but can't be ticked: one entry of HKEY_LOCAL_MACHINE would refuse the whole step.
 - Not run for real yet: only the dialog in the real window (13900KS, 2026-12-25) and the whole run with the page test's stand-in backend.
 
 ## Keyboard and window

@@ -316,7 +316,7 @@ const S = {
   /** the startup page's filter: everything, what starts with Windows, what is off, what has a remark */
   stShow: "all" as "all" | "on" | "off" | "look",
   /** 一起处理 while it runs, and what its last run did (the overview shows it until 知道了) */
-  batch: null as { n: number; total: number; stop: boolean } | null,
+  batch: null as { n: number; total: number; stop: boolean; label: string } | null,
   batchDone: null as { at: number; lines: string[]; bad: boolean } | null,
   sp: {
     drives: null as SpDrive[] | null, root: "", loading: false, prog: null as SpProgress | null, err: "",
@@ -457,7 +457,6 @@ const STEPS: [string, string[]][] = [
 let appVersion = "";
 /** A settings section to bring into view (`settings-at`): kept for 3 s, because the PawnIO and shared
  *  memory parts above 关于和更新 grow when their state arrives; dropped when the user scrolls. */
-let settingsAnchor: { id: string; until: number } | null = null;
 
 // ---------------------------------------------------------------- size of everything in the window
 /** 设置 → 外观和窗口 → 界面大小, also Ctrl + / Ctrl - / Ctrl 0. WebView2 scales the whole page, as a
@@ -814,6 +813,9 @@ function showModal(o: ModalOpts): Promise<"ok" | "cancel" | "extra"> {
   });
 }
 
+/** A job runs now; not in the pause between two steps of 一起处理, when S.busy is set too. */
+const working = () => !!S.busy && !(S.batch && !S.job);
+
 /** A job is running: reopening or restarting now would cut it off. */
 function refuseWhileBusy(): boolean {
   if (!S.busy) return false;
@@ -867,7 +869,9 @@ function startJob(task: string, label: string, status: Record<string, Status> | 
 /** `queue`: false while a question about this job is still open; the caller starts the queue then. */
 async function endJob(queue = true) {
   const label = S.busy;
-  S.busy = null;
+  // between two steps of 一起处理 the window stays busy: another job, a language change or a restart
+  // would cut the steps that are left
+  S.busy = S.batch?.label ?? null;
   S.job = null;
   // apps released with 现在就装 while this job ran start now
   if (queue) setTimeout(runQueuedApps, 0);
@@ -960,8 +964,8 @@ async function callWithRestore<T extends { confirm: string | null }>(
   let skip = false;
   for (;;) {
     // the queued apps may have started while the user read the question before this
-    if (S.busy) {
-      toast(t("正在{cur}，请等它完成再操作", { cur: S.busy }), "bad");
+    if (working()) {
+      toast(t("正在{cur}，请等它完成再操作", { cur: S.busy ?? "" }), "bad");
       return null;
     }
     begin();
@@ -975,6 +979,8 @@ async function callWithRestore<T extends { confirm: string | null }>(
     }
     await endJob(!out.confirm);
     if (!out.confirm) return out;
+    // 一起处理 waits here for an answer, and nobody may be sitting in front of it
+    if (S.batch) void win.isFocused().then((f) => (f ? undefined : win.requestUserAttention(UserAttentionType.Critical))).catch(() => {});
     const r = await modal({ title: t("没能创建还原点"), body: t("{reason}\n\n不创建还原点也要继续吗？", { reason: out.confirm }), ok: t("继续"), cancel: t("先不做"), extra: t("开启系统还原再做") });
     if (r === "ok") {
       skip = true;
@@ -1001,21 +1007,23 @@ const ownTicks: Record<"apps" | "drivers" | "catalog" | "wu" | "registry" | "deb
 /** The ticks after a rescan: what the user ticked or unticked stays so, every other row is at its
  *  default. Software and drivers used to be ticked again by every rescan, so the next click installed
  *  what the user had just left out. `whole`: the source answered in full, so a row it doesn't list is
- *  gone; after a failed lookup the choices wait for the next answer. `keys`: what a choice is
- *  remembered by where the row's id isn't always the same. */
-function keepTicks<T>(list: keyof typeof ownTicks, old: T[] | undefined, ticked: Set<string>, now: T[], whole: boolean, id: (x: T) => string, start: (x: T) => boolean, keys: (x: T) => string[] = (x) => [id(x)]): Set<string> {
+ *  gone; after a failed lookup the choices wait for the next answer. `start` null: not ticked for now
+ *  (a version in its waiting time), so an empty box there says nothing about what the user wants.
+ *  `keys`: what a choice is remembered by where the row's id isn't always the same. */
+function keepTicks<T>(list: keyof typeof ownTicks, old: T[] | undefined, ticked: Set<string>, now: T[], whole: boolean, id: (x: T) => string, start: (x: T) => boolean | null, keys: (x: T) => string[] = (x) => [id(x)]): Set<string> {
   const own = ownTicks[list];
   for (const x of old ?? []) {
+    const [on, by] = [ticked.has(id(x)), start(x)];
     for (const k of keys(x)) {
-      if (ticked.has(id(x)) === start(x)) own.delete(k);
-      else own.set(k, ticked.has(id(x)));
+      if (by === null ? !on && own.get(k) : on === by) own.delete(k);
+      else if (by !== null || on) own.set(k, on);
     }
   }
   if (whole) {
     const all = new Set(now.flatMap(keys));
     for (const k of [...own.keys()]) if (!all.has(k)) own.delete(k);
   }
-  return new Set(now.filter((x) => keys(x).map((k) => own.get(k)).find((v) => v !== undefined) ?? start(x)).map(id));
+  return new Set(now.filter((x) => keys(x).map((k) => own.get(k)).find((v) => v !== undefined) ?? start(x) ?? false).map(id));
 }
 
 /** A catalog driver by the driver and the devices it is for: the Update Catalog lists one driver under
@@ -1037,7 +1045,7 @@ async function scanApps(after = false, auto = false) {
   try {
     const apps = await invoke<AppScan>("scan_apps");
     if (S.appsAgain) return;
-    S.appSel = keepTicks("apps", S.apps?.updates, S.appSel, apps.updates, !apps.winget_error && !apps.offline, (u) => u.id, (u) => !u.ignored && !S.waits.has(waitKey(u)));
+    S.appSel = keepTicks("apps", S.apps?.updates, S.appSel, apps.updates, !apps.winget_error && !apps.offline, (u) => u.id, (u) => (u.ignored ? false : S.waits.has(waitKey(u)) ? null : true));
     S.apps = apps;
     void loadWaits();
     if (appsUnsure()) retryLater(S.appsRetry, () => void scanApps(false, true));
@@ -1055,19 +1063,22 @@ const waitKey = (u: { id: string; available: string }) => `${u.id}\n${u.availabl
 const waitHours = (u: AppUpdate) => Math.max(0, Math.ceil(((S.waits.get(waitKey(u)) ?? 0) - Date.now()) / 3600e3));
 const waitText = (h: number) => (h <= 36 ? t("约 {n} 小时后可以装", { n: h }) : t("约 {n} 天后可以装", { n: Math.round(h / 24) }));
 
+let waitAsk = 0;
 /** Which of the listed versions are too new to install yet. It is asked after the list is on screen: the
  *  dates come from GitHub. Such a row isn't ticked and doesn't count, and is ticked again once its time is
  *  over; what the user ticked or unticked stays. */
 async function loadWaits() {
-  const scan = S.apps;
+  const scan = S.apps, my = ++waitAsk;
   const got = await invoke<Waiting[]>("apps_waiting").catch(() => null);
-  if (!got || !scan || S.apps !== scan) return;
+  // asked again since (another list, other days): that answer counts
+  if (!got || !scan || S.apps !== scan || my !== waitAsk) return;
   const now = new Map(got.map((w) => [waitKey({ id: w.id, available: w.version }), Date.now() + w.hours * 3600e3]));
   for (const u of scan.updates) {
     const [was, is] = [S.waits.has(waitKey(u)), now.has(waitKey(u))];
-    if (u.ignored || was === is || S.appSel.has(u.id) === was) continue;
-    if (is) S.appSel.delete(u.id);
-    else S.appSel.add(u.id);
+    if (u.ignored || was === is) continue;
+    if (!is) { if (ownTicks.apps.get(u.id) !== false) S.appSel.add(u.id); }
+    // left out by the user before the answer came: it stays out when the wait is over
+    else if (!S.appSel.delete(u.id)) ownTicks.apps.set(u.id, false);
   }
   S.waits = now;
   render();
@@ -1744,7 +1755,7 @@ const appQueue: AppUpdate[] = [];
 
 /** Start the queued apps once nothing else is running. */
 function runQueuedApps() {
-  if (S.busy || !appQueue.length) return;
+  if (working() || !appQueue.length) return;
   void runAppUpdates(appQueue.splice(0), true);
 }
 
@@ -1753,7 +1764,7 @@ type Said = { text: string; bad: boolean } | undefined;
 
 /** `merge`: replace only these apps' rows in the results list (a re-run of held apps), keep the others. */
 async function runAppUpdates(list: AppUpdate[], merge = false): Promise<Said> {
-  if (S.busy) {
+  if (working()) {
     for (const u of list) {
       if (!appQueue.some((q) => q.id === u.id)) appQueue.push(u);
       S.appStatus[u.id] = { stage: "wait", message: t("排队中：前面的装完就自动开始") };
@@ -2183,7 +2194,7 @@ function openSteps(): Step[] {
   const names = (v: string[]) => v.join(t("、"));
   const add = (id: Step["id"], label: string, desc: string, ids: string[], off = false) => { if (ids.length) out.push({ id, label, desc: off ? t("需要管理员权限") : desc, on: !off, off, ids }); };
   const apps = (S.apps?.updates ?? []).filter((u) => S.appSel.has(u.id) && !u.ignored && !waitHours(u));
-  add("apps", t("更新 {n} 个软件", { n: apps.length }), names(apps.map((u) => `${bareName(u.name, u.id)} ${u.available}`)), apps.map((u) => u.id));
+  add("apps", t("更新 {n} 个软件", { n: apps.length }), [names(apps.map((u) => `${bareName(u.name, u.id)} ${u.available}`)), S.admin ? "" : t("⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。")].filter(Boolean).join("\n"), apps.map(waitKey));
   const nv = S.nvidiaSel ? nvUpdate() : undefined;
   const drv = (S.drv?.wu_drivers ?? []).filter((x) => S.drvSel.has(x.id) && wuCounts(x) && !isFirmware(x));
   const cat = S.catLoading ? [] : (S.cat?.drivers ?? []).filter((x) => S.catSel.has(x.guid) && x.kind !== "store" && !x.instead);
@@ -2197,29 +2208,31 @@ function openSteps(): Step[] {
   const size = junk.reduce((n, j) => n + j.size, 0);
   if (size >= 10 * 1048576) add("junk", t("清理 {size} 垃圾", { size: fmtSize(size) }), names(junk.map((j) => j.name)), junk.map((j) => j.id));
   const reg = (S.reg ?? []).filter((i) => S.regSel.has(i.id));
-  add("registry", t("修复 {n} 个失效的注册表条目", { n: regGroups(reg).length }), t("每一项删除前都会先备份，随时能还原。"), reg.map((i) => i.id));
+  add("registry", t("修复 {n} 个失效的注册表条目", { n: regGroups(reg).length }), t("每一项删除前都会先备份，随时能还原。"), reg.map((i) => i.id), !S.admin);
   return out;
 }
 
-/** Whether anything of a step is still on offer: an update can take care of what the next step would do. */
-function stillOpen(s: Step): boolean {
+/** Whether anything of a step is still on offer: an update can take care of what the next step would do.
+ *  null: the rescan before it failed or answered only in part, so nobody knows. */
+function stillOpen(s: Step): boolean | null {
   const has = (x: { id: string }) => s.ids.includes(x.id);
-  if (s.id === "winupdate") return !!S.drv?.system_updates.some(has);
-  if (s.id === "junk") return !!S.junk?.some((j) => has(j) && j.available);
-  if (s.id === "registry") return !!S.reg?.some(has);
+  if (s.id === "apps") return true;
+  if (s.id === "winupdate") return !!S.drv?.system_updates.some(has) || (wuComplete() && !S.drvErr ? false : null);
+  if (s.id === "junk") return !!S.junk?.some((j) => has(j) && j.available) || (S.junkErr ? null : false);
+  if (s.id === "registry") return !!S.reg?.some(has) || (S.regErr ? null : false);
   const nv = nvUpdate();
-  return s.id === "apps" || (!!nv && s.ids.includes(nvKey(nv))) || !!S.drv?.wu_drivers.some(has) || !!S.cat?.drivers.some((x) => s.ids.includes(x.guid));
+  return (!!nv && s.ids.includes(nvKey(nv))) || !!S.drv?.wu_drivers.some(has) || !!S.cat?.drivers.some((x) => s.ids.includes(x.guid)) || (wuComplete() && !S.drvErr && !catIncomplete() ? false : null);
 }
 
 /** What the scans found, one after the other, after one dialog that lists it. Each step is the page's own
  *  job with its checks, restore point and result; only its question isn't asked a second time. */
-async function doAll() {
-  if (refuseWhileBusy() || S.batch) return;
+async function doAll(changed = false) {
+  if (refuseWhileBusy()) return;
   const steps = openSteps();
   if (!steps.length) return;
   const r = await modal({
     title: t("一起处理"),
-    body: t("勾选的会按顺序做完，中间不用守着。每一步的安全检查和单独做时一样，结果会写在总览和各自的页面上。"),
+    body: (changed ? t("刚才又扫描完一次，清单变了，请再看一遍。") + "\n\n" : "") + t("勾选的会按顺序做完，中间不用守着。每一步的安全检查和单独做时一样，结果会写在总览和各自的页面上。"),
     picks: steps,
     ok: t("开始处理"),
     extra: steps.some((s) => s.off) ? t("以管理员身份重新打开") : undefined,
@@ -2227,26 +2240,33 @@ async function doAll() {
   if (r === "extra") return askAdmin(t("安装驱动和系统更新"));
   const todo = steps.filter((s) => s.on && !s.off);
   if (r !== "ok" || !todo.length) return;
+  // a scan that ended while the dialog was open can have brought another version: agree to that list first
+  const now = openSteps();
+  if (todo.some((s) => now.find((x) => x.id === s.id)?.ids.join("\n") !== s.ids.join("\n"))) return doAll(true);
   // the one question that has to be asked first: which running programs may be closed
-  let apps = (S.apps?.updates ?? []).filter((u) => todo.some((s) => s.id === "apps" && s.ids.includes(u.id)));
+  let apps = (S.apps?.updates ?? []).filter((u) => todo.some((s) => s.id === "apps" && s.ids.includes(waitKey(u))));
   if (apps.length) {
     const go = await confirmInUse(apps);
     if (!go) return;
     apps = go;
   }
   if (refuseWhileBusy()) return;
-  const batch = (S.batch = { n: 0, total: todo.length, stop: false });
+  const batch = (S.batch = { n: 0, total: todo.length, stop: false, label: t("一起处理") });
+  S.busy = batch.label;
   S.batchDone = null;
   const lines: Said[] = [];
   try {
     for (const s of todo) {
       if (!batch.stop) {
         batch.n++;
+        // the backend knows about the pause as well: closing the window asks first, as during a job
+        await invoke("between_steps", { what: batch.label }).catch(() => {});
         render();
         await settled();
       }
-      if (batch.stop || !stillOpen(s)) {
-        lines.push({ text: t("{name}：{e}", { name: s.label, e: batch.stop ? t("没做，你点了停止") : t("已经不用做了") }), bad: false });
+      const open = batch.stop || stillOpen(s);
+      if (batch.stop || !open) {
+        lines.push({ text: t("{name}：{e}", { name: s.label, e: batch.stop ? t("没做，你点了停止") : open === null ? t("没有做，因为刚才的重新扫描没能完成") : t("已经不用做了") }), bad: open === null });
         continue;
       }
       const asked = new Set(s.ids);
@@ -2259,15 +2279,20 @@ async function doAll() {
     }
   } finally {
     S.batch = null;
+    if (!S.job) S.busy = null;
+    void invoke("between_steps", { what: null }).catch(() => {});
     S.batchDone = { at: Date.now(), lines: lines.map((x) => x!.text), bad: lines.some((x) => x!.bad) };
     render();
   }
 }
 
-/** Until the last step's own rescan is in: the next one works on the lists as they are then. */
+/** Until the last step's own rescan is in: the next one works on the lists as they are then. A scan gets
+ *  five minutes; a job that runs meanwhile (an app released with 现在就装) as long as it takes. */
 async function settled() {
   const until = Date.now() + 5 * 60000;
-  while (Date.now() < until && !S.batch?.stop && (S.busy || appQueue.length || S.drvLoading || S.junkLoading || S.regLoading)) await new Promise((r) => setTimeout(r, 200));
+  const wait = () => working() || appQueue.length || (Date.now() < until && (S.drvLoading || S.junkLoading || S.regLoading));
+  while (wait() && !S.batch?.stop) await new Promise((r) => setTimeout(r, 200));
+  // stopped: the job that runs is left alone, it reports by itself
 }
 
 async function scanLeftovers(after = false) {
@@ -2868,13 +2893,15 @@ async function saveSettings() {
   }
 }
 
-async function setIgnored(id: string, ignored: boolean) {
+/** `tick`: whether an app that is listed again is ticked (撤销 brings back what was there). */
+async function setIgnored(id: string, ignored: boolean, tick = true) {
+  const had = S.appSel.has(id);
   try {
     gotSettings(await invoke<Settings>("set_app_ignored", { id, ignored }));
     if (S.apps) for (const u of S.apps.updates) if (u.id === id) u.ignored = ignored;
     if (ignored) S.appSel.delete(id);
-    else if (S.apps?.updates.some((u) => u.id === id && !S.waits.has(waitKey(u)))) S.appSel.add(id);
-    if (ignored) toast(t("以后不再提示 {name}", { name: S.apps?.updates.find((u) => u.id === id)?.name ?? id }), "", { label: t("撤销"), run: () => void setIgnored(id, false) });
+    else if (tick && S.apps?.updates.some((u) => u.id === id && !S.waits.has(waitKey(u)))) S.appSel.add(id);
+    if (ignored) toast(t("以后不再提示 {name}", { name: S.apps?.updates.find((u) => u.id === id)?.name ?? id }), "", { label: t("撤销"), run: () => void setIgnored(id, false, had) });
     render();
   } catch (e) {
     toast(errText(e), "bad");
@@ -3184,20 +3211,38 @@ $("#main").addEventListener("scroll", markJump, { passive: true });
  *  because the page may still be reading. */
 function goTo(p: Page, text: string) {
   goPage(p);
-  const until = Date.now() + 4000;
-  const same = (e: Element) => (e.textContent ?? "").trim().startsWith(text);
+  const since = Date.now();
+  const find = (prefix: boolean) => {
+    const all = [...document.querySelectorAll<HTMLElement>("#main h2, #main .group-title, #main .setting .t, #main .tool b, #main .panel.repair b, #main .bench-head b, #main summary b, #main .guide .g-head b, #main td .name")];
+    // the whole name first: "Git" stands below "GitHub CLI" at times, and a tip can begin with the
+    // word of a heading; what only begins with it counts once the page had time to draw the rest
+    return all.find((e) => [e.textContent, e.firstChild?.textContent].some((x) => x?.trim() === text))
+      ?? (prefix ? all.find((e) => (e.textContent ?? "").trim().startsWith(text)) : undefined);
+  };
   const look = () => {
     if (S.page !== p) return;
-    const el = [...document.querySelectorAll<HTMLElement>("#main h2, #main .group-title, #main .setting .t, #main .tool b, #main .panel.repair b, #main .bench-head b, #main summary b, #main .guide .g-head b, #main td .name")].find(same);
-    if (!el) { if (Date.now() < until) window.setTimeout(look, 120); return; }
+    const el = find(Date.now() - since > 600);
+    if (!el) { if (Date.now() - since < 4000) window.setTimeout(look, 120); return; }
     showElement(el);
+    holdAt(p, () => find(true));
   };
   window.setTimeout(look, 0);
 }
-function showElement(el: HTMLElement) {
+/** Opens the folds around it and scrolls to it. */
+function bringUp(el: HTMLElement) {
   for (let d = el.closest("details"); d; d = d.parentElement?.closest("details") ?? null) d.open = true;
   if (el.tagName === "H2") showHead(el);
   else el.scrollIntoView({ block: "center" });
+}
+/** A place asked for stays in view while the page is still filling in (the PawnIO card on 设置 comes
+ *  later and pushed the rest down), until the user does something. */
+let held: { page: Page; find: () => HTMLElement | null | undefined; until: number } | null = null;
+function holdAt(page: Page, find: () => HTMLElement | null | undefined) {
+  held = { page, find, until: Date.now() + 3000 };
+}
+for (const ev of ["wheel", "pointerdown", "keydown"]) document.addEventListener(ev, () => { held = null; }, { capture: true, passive: true });
+function showElement(el: HTMLElement) {
+  bringUp(el);
   const row = el.closest<HTMLElement>("details.tip, tr, .setting, .tool, .panel.repair, .guide") ?? el;
   row.classList.add("flash");
   window.setTimeout(() => row.classList.remove("flash"), 1800);
@@ -3310,6 +3355,8 @@ function openFind() {
   const run = (i: number) => { const f = rows[i]; if (!f) return; closeFind(); f.run(); };
   const keys = (ev: KeyboardEvent) => {
     if (ev.isComposing) return;
+    // Ctrl+K held a little longer must not close what it just opened
+    if (ev.repeat && ev.ctrlKey && ev.key.toLowerCase() === "k") { ev.preventDefault(); ev.stopPropagation(); return; }
     if (ev.key === "Escape" || (ev.ctrlKey && ev.key.toLowerCase() === "k")) { ev.preventDefault(); closeFind(); }
     else if (ev.key === "Enter") { ev.preventDefault(); run(at); }
     else if (["ArrowDown", "ArrowUp", "Tab"].includes(ev.key)) {
@@ -3640,7 +3687,7 @@ function pageApps() {
         : t("{name} 已经自己下载好新版本 {staged}（现在用的还是 {installed}）：关掉 {name}，也看看右下角托盘，再打开就会换上。winget 上的 {available} 不比它新，所以没有列在上面。", { name: x.name, staged: x.staged, installed: x.installed, available: x.available }),
     )}</div>`;
   if (ign.length)
-    h += `<details><summary>${esc(t("已忽略的软件（{n}）", { n: ign.length }))}</summary><div class="tbl"><table>${ign
+    h += `<details data-fold="ignored"><summary>${esc(t("已忽略的软件（{n}）", { n: ign.length }))}</summary><div class="tbl"><table>${ign
       .map((u) => `<tr><td>${esc(u.name)} <span class="muted small">${esc(u.installed)} → ${esc(u.available)}</span></td>
         <td style="width:100px"><button class="btn sm" data-act="unignore-app" data-id="${esc(u.id)}">${esc(t("取消忽略"))}</button></td></tr>`)
       .join("")}</table></div></details>`;
@@ -4724,7 +4771,7 @@ function pageDrivers() {
   else {
     const main = d.wu_drivers.filter((x) => !spare.includes(x));
     h += main.length ? drvRows(main) : `<div class="panel empty">${esc(t("✔ Windows 更新里没有需要装的驱动"))}</div>`;
-    if (spare.length) h += `<details class="tips-hidden"><summary>${esc(t("还有 {n} 个不建议装或用不上的", { n: spare.length }))}</summary>${drvRows(spare)}</details>`;
+    if (spare.length) h += `<details class="tips-hidden" data-fold="spare"><summary>${esc(t("还有 {n} 个不建议装或用不上的", { n: spare.length }))}</summary>${drvRows(spare)}</details>`;
   }
   function drvRow(x: DriverUpdate) {
     return `<tr><td class="chk"><input type="checkbox" data-sel="drivers" data-id="${esc(x.id)}" ${S.drvSel.has(x.id) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
@@ -5269,7 +5316,7 @@ function pageJunk() {
     <button class="btn primary" data-act="clean-junk" ${!sel.length || busy ? "disabled" : ""}>${esc(t("清理选中的 ({size})", { size: fmtSize(total) }))}</button></div>`;
   if (big.length) h += `<div class="note info">${esc(t("没有勾选、但占地方比较多的：{list}。看看下面的说明，用不上再勾。", { list: big.map((j) => `${j.name} ${j.size_text}`).join(t("、")) }))}</div>`;
   h += some.length ? rows(some) : `<div class="panel empty">${esc(t("✔ 没有要清理的"))}</div>`;
-  if (none.length) h += `<details class="tips-hidden"><summary>${esc(t("另外 {n} 项现在是空的", { n: none.length }))}</summary>${rows(none)}</details>`;
+  if (none.length) h += `<details class="tips-hidden" data-fold="empty"><summary>${esc(t("另外 {n} 项现在是空的", { n: none.length }))}</summary>${rows(none)}</details>`;
   return h;
   function rows(list: JunkItem[]) {
     return `<div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("项目"))}</th><th style="width:110px">${esc(t("大小"))}</th><th style="width:90px">${esc(t("文件数"))}</th><th style="width:200px">${esc(t("状态"))}</th></tr>
@@ -5946,7 +5993,9 @@ function render() {
   const scroll = main.scrollTop;
   const focused = document.activeElement?.id ?? "";
   const caret = (document.activeElement as HTMLInputElement | null)?.selectionStart ?? null;
-  const open = new Set([...main.querySelectorAll("details[open] > summary")].map((s) => s.textContent ?? ""));
+  // a fold with a changing count in its heading carries a name of its own
+  const foldName = (s: Element) => s.parentElement!.dataset.fold ?? s.textContent ?? "";
+  const open = new Set([...main.querySelectorAll("details[open] > summary")].map(foldName));
   // sections that open by themselves and that the user closed, by their heading (counts beside it change)
   const heading = (s: Element) => s.querySelector("b")?.textContent ?? s.textContent ?? "";
   const closed = new Set([...main.querySelectorAll("details:not([open]) > summary")].filter((s) => openedByPage.has(s.parentElement!)).map(heading));
@@ -5958,14 +6007,15 @@ function render() {
   main.querySelectorAll("details > summary").forEach((s) => {
     const d = s.parentElement as HTMLDetailsElement;
     if (d.open) openedByPage.add(d);
-    if (open.has(s.textContent ?? "")) d.open = true;
+    if (open.has(foldName(s))) d.open = true;
     else if (d.open && closed.has(heading(s))) d.open = false;
   });
   main.scrollTop = scroll;
   markJump();
-  if (settingsAnchor) {
-    if (S.page === "settings" && Date.now() < settingsAnchor.until) document.getElementById(settingsAnchor.id)?.scrollIntoView({ block: "start" });
-    else settingsAnchor = null;
+  if (held) {
+    const el = S.page === held.page && Date.now() < held.until ? held.find() : null;
+    if (el) bringUp(el);
+    else if (S.page !== held.page || Date.now() >= held.until) held = null;
   }
   if (KEEP_FOCUS.includes(focused)) {
     const f = document.getElementById(focused) as HTMLInputElement | null;
@@ -6026,8 +6076,7 @@ document.addEventListener("click", async (ev) => {
     case "nav-group": goPage(groupTarget(el.dataset.group as Group)); break;
     // a section of the settings page (the sidebar's version line: 关于和更新; the PawnIO buttons)
     case "settings-at":
-      settingsAnchor = { id, until: Date.now() + 3000 };
-      $("#main").addEventListener("wheel", () => { settingsAnchor = null; }, { once: true, passive: true });
+      holdAt("settings", () => document.getElementById(id));
       goPage("settings");
       break;
     case "inst-sort": S.installedSort = id as typeof S.installedSort; patch("installed-list", S.instTab === "store" ? storeTable() : installedTable()); break;
@@ -6673,7 +6722,7 @@ function tipsHtml() {
   const label: Record<string, string> = { warn: t("建议处理"), info: t("可以了解"), oc: t("超频空间"), good: t("正常") };
   const hidden = tips.filter(tipHidden);
   const hiddenHtml = hidden.length
-    ? `<details class="tips-hidden"><summary>${esc(t("已隐藏 {n} 条建议", { n: hidden.length }))}</summary>${hidden
+    ? `<details class="tips-hidden" data-fold="hidden-tips"><summary>${esc(t("已隐藏 {n} 条建议", { n: hidden.length }))}</summary>${hidden
         .map((x) => `<div class="setting"><div class="grow"><span class="tag">${esc(x.area)}</span> ${esc(x.title)}</div>
           <button class="btn sm" data-act="tip-show" data-id="${esc(tipKey(x))}">${esc(t("恢复显示"))}</button></div>`)
         .join("")}</details>`
@@ -7943,6 +7992,8 @@ function goPage(p: Page) {
   );
   // 退出 in the tray menu or × while a job is running: it would be cut off
   let quitAsked = false;
+  // a page that was loaded again knows nothing of a run it had started
+  void invoke("between_steps", { what: null }).catch(() => {});
   await listen<{ job: string; scan: "" | "update" | "scan" }>("quit-asked", async (e) => {
     if (quitAsked) return;
     quitAsked = true;

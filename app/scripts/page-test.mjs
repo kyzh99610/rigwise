@@ -1162,6 +1162,79 @@ const CASES = {
     for (const x of await js(LOOK)) out.push(x);
   },
 
+  /** 一起处理 between two steps (nothing else may start, a failed rescan isn't "nothing to do"), a list
+   *  that changes under its dialog, without administrator rights; and the ticks of versions that wait */
+  async steps(out) {
+    const say = (what, ok, got) => { if (!ok) out.push(`${what}: ${JSON.stringify(got)}`); };
+    const upd = (id, name = `Sample ${id}`) => ({ ...structuredClone(FULL.scan_apps.updates[0]), id, name, installed: "1.0", available: "2.0", ignored: false });
+    const res = (id) => ({ ...structuredClone(FULL.update_apps[0]), id, name: id, ok: true, verified: true, reboot: false, message: "" });
+    const a = structuredClone(FINE);
+    a.scan_apps = { ...a.scan_apps, updates: [upd("left"), upd("kept"), upd("long", "Tool Desktop"), upd("short", "Tool")], winget_error: "", offline: false };
+    a.apps_waiting = [];
+    a.apps_in_use = [];
+    a.scan_drivers = { ...a.scan_drivers, wu_error: "", wu_partial: false,
+      wu_drivers: [{ ...structuredClone(FULL.scan_drivers.wu_drivers[0]), id: "net", title: "Driver net", class: "Net", older: false, absent: "", instead: "" }],
+      system_updates: [{ ...structuredClone(FULL.scan_drivers.system_updates[0]), id: "kb", title: "Update kb", optional: false, big: false, definitions: false, reboot: 0 }] };
+    a.scan_registry = [{ ...structuredClone(FULL.scan_registry[0]), id: "dead", key: "dead", detail: "dead" }];
+    a.install_drivers = { ...structuredClone(FULL.install_drivers), confirm: null, results: [res("net")] };
+    a.update_apps = ["left", "kept", "long", "short"].map(res);
+    a.fix_registry = { confirm: null, restore_point: "", result: { fixed: 1, failed: 0, backup: "", messages: [] } };
+    await open(a);
+
+    // a box the user cleared stays clear through a version's waiting time; one that was ticked comes back
+    await go("apps");
+    await tick("apps", "left");
+    const version = (v, wait) => js(`(async () => { for (const u of __answers.scan_apps.updates) if (["left", "kept"].includes(u.id)) u.available = "${v}"; __answers.apps_waiting = ${wait} ? ["left", "kept"].map((id) => ({ id, version: "${v}", hours: 30 })) : []; })()`);
+    const boxes = async () => `${await ticked("apps", "left")} ${await ticked("apps", "kept")}`;
+    await version("3.0", true);
+    await rescan("scan_apps", "scan-apps");
+    const first = await boxes();
+    await rescan("scan_apps", "scan-apps");
+    const again = await boxes();
+    await version("3.0", false);
+    await rescan("scan_apps", "scan-apps");
+    const over = await boxes();
+    say("ticks around a waiting time", first === "false false" && again === "false false" && over === "false true", [first, again, over]);
+
+    // 查找 goes to the whole name, not to the first one that begins with it; a held Ctrl+K stays open
+    const key = (k, more = "") => js(`(document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true, cancelable: true${more} }))`);
+    await key("k", ", ctrlKey: true");
+    await key("k", ", ctrlKey: true, repeat: true");
+    say("a held Ctrl+K", await js(`!!document.querySelector(".find")`), "closed again");
+    await js(`(() => { const b = document.querySelector("#find-q"); b.value = "tool"; b.dispatchEvent(new InputEvent("input", { bubbles: true })); [...document.querySelectorAll(".find-row")].find((x) => x.querySelector(".find-name").innerText === "Tool").click(); })()`);
+    await js(`__until(() => document.querySelector("#main .flash"))`);
+    const at = await js(`document.querySelector("#main .flash input")?.dataset.id`);
+    say("查找 for a name that others begin with", at === "short", at);
+
+    // the list changes while the dialog is open: it is shown again before anything starts
+    await go("home");
+    await js(`document.querySelector('#main [data-act="do-all"]').click(); __until(() => document.querySelector(".pick"))`);
+    await version("4.0", false);
+    await js(`(async () => { const now = Date.now, n = __calls.filter((c) => c === "scan_apps").length; Date.now = () => now.call(Date) + 864e5; window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); await __until(() => __calls.filter((c) => c === "scan_apps").length > n, 2000); await new Promise((r) => setTimeout(r, 900)); Date.now = now; })()`);
+    const scans = await js(`document.querySelector(".picks").innerText.includes("3.0")`);
+    await js(`__calls.length = 0; __args.length = 0; document.querySelector('[data-m="ok"]').click(); __until(() => document.querySelector(".picks")?.innerText.includes("4.0"))`);
+    const back = await js(`({ text: document.querySelector(".modal")?.innerText ?? "", ran: __calls.filter((c) => /^(update_apps|install_)/.test(c)) })`);
+    say("a list that changed under the dialog", scans && back.text.includes("4.0") && back.text.includes("清单变了") && !back.ran.length, back);
+
+    // the drivers' rescan is slow and then can't ask Windows Update: nothing else starts meanwhile, and
+    // the Windows update isn't called done
+    await change(`(x) => { x.scan_drivers = { ...x.scan_drivers, wu_drivers: [], system_updates: [], wu_error: "SAMPLE offline" }; }`);
+    await js(`__slow.scan_drivers = 700; [...document.querySelectorAll(".pick")].find((x) => x.innerText.includes("软件")).querySelector("input").click(); document.querySelector('[data-m="ok"]').click(); __until(() => document.querySelector(".job")?.innerText.includes("正在重新扫描"))`);
+    const rest = await js(`(async () => { const job = document.querySelector(".job")?.innerText ?? ""; const all = document.querySelector('#main [data-act="scan-all"]')?.disabled; document.querySelector('#nav [data-page="registry"]').click(); await new Promise((r) => setTimeout(r, 60)); const fix = document.querySelector('#main [data-act="fix-registry"]')?.disabled; document.querySelector('#nav [data-page="settings"]').click(); await new Promise((r) => setTimeout(r, 60)); const lang = document.querySelector("#main [data-act-lang]")?.disabled; document.querySelector('#nav [data-page="home"]').click(); return { job, all, fix, lang }; })()`);
+    say("between two steps", rest.job.includes("正在重新扫描") && rest.all && rest.fix && rest.lang, rest);
+    await js(`__until(() => document.querySelector('#main [data-act="batch-ok"]'), 15000)`);
+    const end = await js(`({ note: document.querySelector('#main [data-act="batch-ok"]')?.closest(".note").innerText ?? "", ran: __calls.filter((c) => /^(update_apps|install_|fix_reg)/.test(c)).join(), told: __args.filter(([c]) => c === "between_steps").map(([, x]) => !!x.what).join() })`);
+    end.free = await js(`__until(() => !document.querySelector('#main [data-act="scan-all"]').disabled)`);
+    say("a rescan that failed", end.ran === "install_drivers,fix_registry" && end.note.includes("重新扫描没能完成") && end.free && end.told === "true,true,true,false", end);
+
+    // without administrator rights: what needs them is listed but can't be ticked
+    await open({ ...a, is_admin: false, get_system_info: { ...a.get_system_info, is_admin: false } });
+    await js(`document.querySelector('#main [data-act="do-all"]').click(); __until(() => document.querySelector(".pick"))`);
+    const user = await js(`[...document.querySelectorAll(".pick")].map((x) => x.innerText.replace(/\\n[^]*/, "") + (x.querySelector("input").disabled ? " -" : " +"))`);
+    say("without administrator rights", user.length === 4 && user.find((x) => x.includes("注册表")).endsWith("-") && user.find((x) => x.includes("Windows")).endsWith("-") && user.find((x) => x.includes("软件")).endsWith("+"), user);
+    for (const x of await js(LOOK)) out.push(x);
+  },
+
   /** an error nobody handled goes to the log, from an event handler as well as from a promise */
   async errors(out) {
     await open(FINE);

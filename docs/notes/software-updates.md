@@ -103,6 +103,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - A winget that finds another one installing a newer index prints the same warning at once, so in 0.8.30 the scan's parallel queries caused it themselves at every start more than 15 minutes after the last refresh (3 of 3 on the 13900KS); `apps::refresh_source` refreshes it once before them.
 - winget matches a program to one package only, WeChat to its Store entry without a version (7945HX, 8700G), so `both_sources` also asks with `--source winget`.
 - The software list shows a version that is still in its waiting time with the hours or days left (`trust::waiting`, command `apps_waiting`, asked after the list is on screen); such a row isn't ticked and doesn't count, and is ticked again by itself once the time is over. 现在就装 beside it is the same approval as in the result list.
+  An empty box of a waiting row says nothing about the user's wish (`keepTicks`' `start` is null there); a box the user had cleared before stays clear when the wait is over.
 - `trust::catalog_date` tries three times, and a held update whose release date can't be read says so instead of "released 0 hours ago".
 - Not checked: winget's warning in a real offline run on a Chinese Windows.
 
