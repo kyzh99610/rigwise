@@ -117,6 +117,10 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - SFC: "nothing wrong" needs every group closed and 100 % (`repair::cbs_verdict`; a real run in that PC's CBS log of 2026-12-16 has 256 groups opened and 256 closed).
 
 - The component store line says that the quick check only reads marks and offers the full scan; found damage is amber, never a green "修复完成" (0.8.31).
+- DISM, SFC and the clean-up of the component store have their buttons on 系统修复 only (since 2026-12-26).
+  The toolbox on the Windows Update page listed the same three in other words, the owner took them for other repairs; it has three steps now: the component reset, a link to 系统修复, reinstalling Windows.
+  The repair buttons under an error code and in the health check stay on that page, because they belong to that fault.
+- What a repair said is shown on the page whose button started it and on 系统修复 (`repairResults`, `S.repFrom`), and its message has 看结果; before, it stood on 系统修复 only.
 
 ## Disks (disk.rs)
 

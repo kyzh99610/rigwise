@@ -297,7 +297,7 @@ const S = {
 
   disks: null as DiskScan | null, disksLoading: false, disksErr: "", diskMsg: "",
 
-  repStatus: {} as Record<string, Status>, repResults: [] as RepairResult[],
+  repStatus: {} as Record<string, Status>, repResults: [] as RepairResult[], repFrom: "repair" as Page,
 
   safe: null as Safety | null, safeLoading: false, safeErr: "", safeStopping: false, offChecking: false,
 
@@ -2783,15 +2783,19 @@ async function runRepair(tool: string): Promise<boolean> {
     const r = await modal({ title, body: t("{body}\n\n通常需要 {time}，期间可以正常用电脑，但别关机。", { body: t(rep.body), time: t(rep.time) }), ok: t("开始") });
     if (r !== "ok") return false;
   }
+  const from = S.page;
   const ids = tool === "full" ? ["dism_restore", "sfc"] : [tool];
   startJob("repair", title, S.repStatus, ids, Object.fromEntries(ids.map((i) => [i, t(REPAIRS[i].title)])));
   try {
     const res = await invoke<RepairResult[]>("run_repair", { tool });
     S.repResults = res;
+    S.repFrom = from;
+    // it takes minutes: the user may be on another page by then, or far down on this one
+    const see = { label: t("看结果"), run: () => { if (S.page !== from) goPage(from); const e = document.getElementById("rep-results"); if (e) bringUp(e); } };
     const bad = res.some((r) => !r.ok || repFound(r));
     // the two that only look: what they found, not "修复完成"
-    if (tool === "dism_check" || tool === "dism_scan") toast(res[0]?.message ?? "", bad ? "bad" : "ok");
-    else toast(bad ? t("修复结束，有问题没解决，详情见页面") : t("修复完成"), bad ? "bad" : "ok");
+    if (tool === "dism_check" || tool === "dism_scan") toast(res[0]?.message ?? "", bad ? "bad" : "ok", see);
+    else toast(bad ? t("修复结束，有问题没解决，详情见页面") : t("修复完成"), bad ? "bad" : "ok", see);
   } catch (e) {
     handleErr(e, title);
   } finally {
@@ -3290,6 +3294,8 @@ function findables(): Find[] {
   part("winupdate", t("查错误代码"), "0x800 error code");
   part("winupdate", t("更新健康检查"), "health");
   part("winupdate", t("重置更新组件"), "reset");
+  part("winupdate", t("重装当前 Windows（保留文件和应用）"), "reinstall recovery");
+  for (const r of Object.values(REPAIRS)) part("repair", t(r.title), t(r.body));
   part("bench", t("内存检测"), "memtest ram");
   part("bench", t("CPU 烤机 + 计算校验"), "prime95 stress");
   part("hardware", t("检查结果与建议"));
@@ -4845,6 +4851,7 @@ function pageWinUpdate() {
   else if (S.fixLog.length)
     h += `<div class="panel fixbox"><div class="toolbar" style="margin:0"><b>${esc(S.fixTitle)}</b><span class="grow"></span><button class="link" data-act="clear-fix">${esc(t("关闭"))}</button></div>
       <ul class="checks">${S.fixLog.map((c) => `<li>${esc(c)}</li>`).join("")}</ul></div>`;
+  if (S.repFrom === "winupdate") h += repairResults(true);
   if (S.wuResults.length) h += `<h2>${esc(t("本次安装结果"))}</h2><div class="tbl"><table>${[...S.wuResults].sort((a, b) => resultOrder(a) - resultOrder(b)).map((r) => resultHtml(r)).join("")}</table></div>`;
 
   // failing updates
@@ -4947,14 +4954,13 @@ function pageWinUpdate() {
       .join("")}
       <div class="toolbar" style="margin:8px 0 0"><span class="grow"></span><button class="btn sm" data-act="scan-wu" ${S.wuLoading ? "disabled" : ""}>${S.wuLoading ? `<i class="spin"></i> ${esc(t("检查中"))}` : esc(t("重新检查"))}</button></div></div>`;
 
-  // toolbox (title/desc are already translated)
+  // toolbox (title/desc are already translated). DISM, SFC and the store's clean-up are on 系统修复 only: they
+  // stood here too, in other words, and looked like other repairs (the owner, 2026-12-26)
   const tool = (step: string, title: string, desc: string) =>
     `<div class="tool"><div class="grow"><b>${esc(title)}</b><div class="meta">${esc(desc)}</div></div><button class="btn sm" data-act="fix-step" data-step="${step}" ${busy ? "disabled" : ""}>${esc(t("开始"))}</button></div>`;
   h += `<h2>${esc(t("强力修复工具箱"))}</h2><p class="muted small">${esc(t("更新一直装不上时，按从上到下的顺序试。都需要管理员权限。"))}</p><div class="panel">
     ${tool("reset", t("重置更新组件"), t("清空下载缓存、重建签名数据库、重启更新服务。不影响已装的更新。约 1 分钟"))}
-    ${tool("dism", t("修复系统映像（DISM）"), t("修复装更新用的组件存储，0x800F081F、0x80073712 等错误首选。5–20 分钟"))}
-    ${tool("sfc", t("检查系统文件（SFC）"), t("换回被改坏的系统文件。1–15 分钟"))}
-    ${tool("cleanup", t("清理组件存储"), t("删除被取代的旧组件，解决 0x800F0988 等错误并腾出空间。5–15 分钟"))}
+    <div class="tool"><div class="grow"><b>${esc(t("修复系统文件"))}</b><div class="meta">${esc(t("在“系统修复”页点“一键修复”：先修复系统映像（DISM），再检查系统文件（SFC）。进度和结果也在那里看。6–35 分钟"))}</div></div><button class="btn sm" data-act="nav" data-page="repair">${esc(t("去系统修复"))}</button></div>
     ${tool("recovery", t("重装当前 Windows（保留文件和应用）"), t("终极方案：打开“设置 → 系统 → 恢复 → 使用 Windows 更新修复问题”。约 1 小时"))}
   </div>`;
 
@@ -5261,19 +5267,27 @@ function pageSafety() {
   return h;
 }
 
+/** What the last repair said: on 系统修复, and on the page whose button started it (it stood on 系统修复 only, while the
+ *  message on the Windows Update page said "see the page", 2026-12-26). */
+function repairResults(away = false) {
+  if (!S.repResults.length) return "";
+  const bad = S.repResults.some((r) => !r.ok || repFound(r));
+  let h = `<h2 id="rep-results">${esc(t("修复结果"))}</h2>`;
+  for (const r of S.repResults) {
+    const title = REPAIRS[r.tool] ? t(REPAIRS[r.tool].title) : r.tool;
+    const cls = repFound(r) ? "warn" : r.ok ? "ok" : "bad";
+    h += `<div class="note ${cls}">${t("<b>{title}</b>：{message}", { title: esc(title), message: esc(r.message) })}${r.reboot ? esc(t("（需要重启）")) : ""} <span class="muted small">${esc(t("用时 {time}", { time: fmtElapsed(r.seconds * 1000) }))}</span>
+      ${r.explain ? errBlock(r.explain, "", "", true) : ""}
+      ${r.detail ? `<details><summary>${esc(t("输出详情"))}</summary><pre class="out">${esc(r.detail)}</pre></details>` : ""}</div>`;
+  }
+  if (away) h += `<div class="toolbar">${bad ? `<button class="btn sm" data-act="nav" data-page="repair">${esc(t("去系统修复"))}</button>` : ""}<button class="btn sm" data-act="clear-repair">${esc(t("知道了"))}</button></div>`;
+  return h;
+}
+
 function pageRepair() {
   const busy = !!S.busy;
   let h = `${head(t("系统修复"), t("Windows 自带的两个修复工具，带实时进度。系统出现奇怪的问题、更新装不上、系统文件被改坏时用。需要管理员权限。"))}`;
-  if (S.repResults.length) {
-    h += `<h2>${esc(t("修复结果"))}</h2>`;
-    for (const r of S.repResults) {
-      const title = REPAIRS[r.tool] ? t(REPAIRS[r.tool].title) : r.tool;
-      const cls = repFound(r) ? "warn" : r.ok ? "ok" : "bad";
-      h += `<div class="note ${cls}">${t("<b>{title}</b>：{message}", { title: esc(title), message: esc(r.message) })}${r.reboot ? esc(t("（需要重启）")) : ""} <span class="muted small">${esc(t("用时 {time}", { time: fmtElapsed(r.seconds * 1000) }))}</span>
-        ${r.explain ? errBlock(r.explain, "", "", true) : ""}
-        ${r.detail ? `<details><summary>${esc(t("输出详情"))}</summary><pre class="out">${esc(r.detail)}</pre></details>` : ""}</div>`;
-    }
-  }
+  h += repairResults();
   const card = (tool: string) => {
     const rep = REPAIRS[tool];
     const st = S.repStatus[tool];
@@ -6047,7 +6061,7 @@ document.addEventListener("click", async (ev) => {
   switch (el.dataset.act) {
     case "nav": goPage(el.dataset.page as Page); break;
     case "find": openFind(); break;
-    case "jump": { const h = jumpHeads()[Number(id)]; if (h) showHead(h); break; }
+    case "jump": { held = null; const h = jumpHeads()[Number(id)]; if (h) { showHead(h); markJump(); } break; }
     case "tip-go": goTip(id); break;
     case "tips-all": {
       const tips = [...document.querySelectorAll<HTMLDetailsElement>("#main .tips.checked details.tip")];
@@ -6134,6 +6148,7 @@ document.addEventListener("click", async (ev) => {
     case "fix-step": fixStep(el.dataset.step ?? "", el.dataset.kb ?? "", el.dataset.title ?? ""); break;
     case "lookup-code": void lookupCode(); break;
     case "clear-fix": S.fixLog = []; render(); break;
+    case "clear-repair": S.repFrom = "repair"; render(); break;
     case "repair": void runRepair(id); break;
     case "safety-load": void loadSafety(); break;
     case "safety-scan": void safetyScan(id === "full" ? "full" : "quick"); break;
