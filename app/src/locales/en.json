@@ -4877,5 +4877,14 @@
   "⚠ 官方目录直接安装：{message}": "⚠ Direct install from Microsoft Update Catalog: {message}",
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)",
   "显存颗粒": "Video memory chips",
-  "（显卡驱动没说是哪家的）": " (the graphics driver doesn't name the maker)"
+  "（显卡驱动没说是哪家的）": " (the graphics driver doesn't name the maker)",
+  "做完后应用 ({n})": "Apply afterwards ({n})",
+  "现在正在{what}。开关可以先拨好，再点“做完后应用”。": "Busy with “{what}”. You can already set the switches, then click “Apply afterwards”.",
+  "已经排上：等“{what}”做完，会先问你一次，再应用这 {n} 项更改。": "Queued: when “{what}” is done, RigWise asks you once and then applies {n|this change|these {n} changes}.",
+  "先不应用": "Don't apply yet",
+  "刚才的任务做完了，现在可以应用你选好的更改。": "The task that was running is done. The changes you chose can be applied now.",
+  "排着的开机启动更改还没有应用：{e}": "The queued startup changes have not been applied: {e}",
+  "这些开机启动项已经不在了，不用再改：{list}": "These startup items are gone, so there is nothing left to change: {list}",
+  "排着的开机启动更改不用做了：现在已经是你选的样子。": "The queued startup changes are no longer needed: everything is already the way you chose.",
+  "排着的 {n} 项开机启动更改也不会应用。": "The {n|queued startup change|{n} queued startup changes} won't be applied either."
 }

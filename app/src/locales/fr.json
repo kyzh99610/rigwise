@@ -4877,5 +4877,14 @@
   "⚠ 官方目录直接安装：{message}": "⚠ Installation directe depuis le catalogue officiel : {message}",
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Tout ce qui pouvait être fait automatiquement a été essayé, sans succès. Dernier recours : Paramètres → Système → Récupération → « Résoudre les problèmes à l'aide de Windows Update ». Cela réinstalle la version actuelle de Windows en conservant vos fichiers, applications et paramètres (environ 1 heure)",
   "显存颗粒": "Puces de la mémoire vidéo",
-  "（显卡驱动没说是哪家的）": " (le pilote graphique n'indique pas le fabricant)"
+  "（显卡驱动没说是哪家的）": " (le pilote graphique n'indique pas le fabricant)",
+  "做完后应用 ({n})": "Appliquer ensuite ({n})",
+  "现在正在{what}。开关可以先拨好，再点“做完后应用”。": "{what} : en cours. Vous pouvez déjà régler les interrupteurs, puis cliquer sur « Appliquer ensuite ».",
+  "已经排上：等“{what}”做完，会先问你一次，再应用这 {n} 项更改。": "En attente : une fois terminé ({what}), RigWise vous demandera confirmation, puis appliquera {n|ce changement|ces {n} changements}.",
+  "先不应用": "Ne pas appliquer pour l'instant",
+  "刚才的任务做完了，现在可以应用你选好的更改。": "La tâche en cours est terminée. Les changements que vous avez choisis peuvent maintenant être appliqués.",
+  "排着的开机启动更改还没有应用：{e}": "Les changements de démarrage en attente n'ont pas été appliqués : {e}",
+  "这些开机启动项已经不在了，不用再改：{list}": "Ces éléments de démarrage n'existent plus, il n'y a plus rien à changer : {list}",
+  "排着的开机启动更改不用做了：现在已经是你选的样子。": "Les changements de démarrage en attente ne sont plus nécessaires : tout est déjà comme vous l'avez choisi.",
+  "排着的 {n} 项开机启动更改也不会应用。": "{n|Le changement de démarrage en attente ne sera pas appliqué|Les {n} changements de démarrage en attente ne seront pas appliqués} non plus."
 }
