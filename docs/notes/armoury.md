@@ -42,6 +42,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   GetAllPossibleDeviceId and GetAuraControllers prove nothing, they also list devices the PC doesn't have (7700X).
   Not checked: a restart of the PC.
 - Repaired on the 9800X3D / X670E EXTREME with `lighting::repair` (2026-12-25, below), that is with ASUS's own way, `/regserver`.
+  Still in order after the PC was started anew on 2026-12-26: the 30 shared registrations unchanged and the motherboard part's 5 devices counted.
 - So no lighting part may be uninstalled without a copy of these keys first and a comparison afterwards.
 
 ### Finding and repairing it (`lighting.rs`)
