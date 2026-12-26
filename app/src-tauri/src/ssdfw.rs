@@ -4,8 +4,10 @@
 //! TEAMGROUP has one tool per product and starting version, all on one long page: a GE PRO on 050g020U
 //! needs three of them in order, and rows of other products (GC PRO, GA PRO) name the same versions. The
 //! owner of one took the wrong row three times in ten minutes (COLORFUL X870E, 2026-12-26). RigWise
-//! names the one that fits and links it; it never downloads or runs one: they carry no signature, and
-//! the maker warns that an update may erase the drive.
+//! names the one that fits and links it; it never downloads or runs one: an update may erase the drive,
+//! and not all of them are signed. Looked at so far are two of the ten packages, both GE PRO's (to
+//! 050g05AS and to 050g05E7): no signature on their programs, and manuals that warn of lost data and
+//! show a RUN button and a shutdown at the end. The card's words leave room for the others.
 //!
 //! The list is built in, read from the maker's download page on `CHECKED` (its schema.org list of names
 //! and files) and from the folder names inside the packages, which carry the models. Not in it, because

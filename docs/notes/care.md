@@ -166,6 +166,8 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   The card names and links only the tool that fits now; the later ones show as version numbers without a link, until a rescan finds the new firmware.
   The list is built in, with the day it was read (`CHECKED`): the page's schema.org list gave names and files, the folder names inside the zips the models (read by range requests, without downloading the packages).
   It isn't read live, because the maker's HTML pages aren't parsed (CLAUDE.md) and the site's robots.txt closes /api/; so a new tool needs a new entry, and the card says when the list was checked.
-  RigWise opens the file in the browser and never runs it: the tools have no signature, and the maker's instructions say data may be lost.
+  RigWise opens the file in the browser and never runs it.
+  Only two of the ten packages were looked into, both GE PRO's (to 050g05AS and to 050g05E7): their programs have no signature, and their manuals say data may be lost and show the PC shutting down at the end; so the card says "some of them" and "may" for all products.
+  Unchecked: signatures and manuals of the other eight, the GC PRO, GA PRO and G70 PRO ones among them.
   Left out: MP34 and Z340, whose drives share model names (TM8FP4…), so nothing tells which tool is theirs; GE PRO's TM8FFSBR2T / BR4T have a folder in the 050g05AS package only.
   A version the list doesn't have, another model and drives behind USB get no guide.
