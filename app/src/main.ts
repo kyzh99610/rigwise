@@ -2856,9 +2856,12 @@ async function saveSettings() {
   try {
     const file = await invoke<Settings>("get_settings");
     const [now, mine, before] = [file, S.settings, S.settingsFile ?? {}] as unknown as Record<string, unknown>[];
+    const wait = `${file.release_wait} ${file.min_release_age_days}`;
     for (const k of Object.keys(mine)) if (JSON.stringify(mine[k]) !== JSON.stringify(before[k])) now[k] = mine[k];
     await invoke("save_settings", { settings: file });
     gotSettings(file);
+    // other days: other versions have to wait
+    if (`${file.release_wait} ${file.min_release_age_days}` !== wait) void loadWaits();
     toast(t("设置已保存"), "ok");
   } catch (e) {
     toast(errText(e), "bad");
