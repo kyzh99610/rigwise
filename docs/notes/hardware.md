@@ -105,6 +105,7 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
 - NVIDIA: NvAPI_GPU_GetRamType (0x57F7CAAC) and NvAPI_GPU_GetRamMaker (0x42AEA16A), which NVIDIA doesn't document; two open-source bindings (NvAPIWrapper, nvapi-rs) give the same numbers for the makers and for the types up to GDDR5X = 10.
   14 = GDDR6 and 15 = GDDR6X come from NvAPIWrapper's issue 47, 16 = GDDR7 from the 13900KS's RTX 5070 (driver 621.47, 2026-12-26: type 16, maker 10 = Micron, under 1 ms).
   15 with maker 10 was read on the 7950X3D's RTX 3090 Ti (GPU-Z 2.72.0: GDDR6X, Micron) and the 7800X3D's RTX 4070 Ti SUPER (ROG CPU-Z 3.02.1: the same), both 2026-12-26.
+  Maker 6 = SK hynix was read with type 16 on the 9950X / X870E APEX's RTX 5070 Ti (2026-12-26; GPU-Z 2.72.0: GDDR7, Hynix).
   14 with maker 1 = Samsung was read on the AERO 15's RTX 3080 Laptop (driver 621.47, 2026-12-26, card awake); no other tool confirmed the maker there, and whether the read wakes a sleeping laptop card isn't known.
 - AMD: ADL's ADL2_Adapter_MemoryInfoX4_Get (MemoryInfo3 on older drivers) from atiadlxx.dll, because ADLX has no maker; type as text, maker in the lowest four bits of iVramVendorRevId (ADLvRamVendors: Micron = 15, not 10 as with NVIDIA).
   The library is loaded for the one question and let go again.
