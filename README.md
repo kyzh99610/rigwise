@@ -12,7 +12,7 @@ English · [简体中文](README.zh-CN.md)
 
 ### [Download for Windows](https://github.com/kyzh99610/rigwise/releases/latest)
 
-6 MB installer · no ads · no account · no telemetry · no paid version
+7 MB installer · no ads · no account · no telemetry · no paid version
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark.png">
@@ -48,7 +48,7 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 - **Hardware info.** Processor, caches, memory modules, motherboard, graphics cards and displays, with the measured clock of every core. Points out settings that cost performance, such as memory running below its rated speed or Resizable BAR switched off.
 - **Known issues.** Checks your PC, offline, against a built-in list of hardware and firmware problems that their makers have publicly confirmed, such as Intel's 13th and 14th-gen Vmin shift or SSD firmware that makes drives fail.
 - **Live monitor.** Load, kernel time and clock of every logical processor, plus processes, memory, GPU, disks and network. Keeps minimum, maximum and average values and up to 24 hours of curves, logs to CSV, and can [share its readings](docs/shared-memory.md) with widgets and scripts.
-- **Disk health.** SMART and NVMe data in plain words, with wear and warnings.
+- **Disk health.** SMART and NVMe data in plain words, with wear and warnings. For the TEAMGROUP drives GE PRO, GC PRO, GA PRO and G70 PRO, it names the firmware tool that comes next and links to it. RigWise doesn't download or run that tool.
 - **Benchmarks and stability.** Disk, memory and CPU benchmarks, a CPU test that checks every result it computes, and a memory test that runs inside Windows.
 
 ### Maintenance
@@ -57,7 +57,7 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 - **Junk cleanup.** Temporary files, update caches and leftover driver installers. Browser caches are listed but never ticked for you. Sign-ins, history, bookmarks and passwords are left alone.
 - **Disk space.** Shows what fills a drive, folder by folder, and explains items such as WinSxS, `hiberfil.sys`, `Windows.old` and WSL disks. Read-only.
 - **Debloat.** Lists the apps that come with Windows, such as OneDrive, Copilot, News and Solitaire, and removes the ones you tick after one question. Apps you have opened are never ticked for you, and OneDrive stays while your desktop or documents are in it. For your account only, and no Windows setting is changed.
-- **Uninstall.** Runs a program's own uninstaller, checks that the program is gone, then lists the folders, shortcuts, tasks, services, drivers and registry entries it left behind. Also removes Store apps and most apps that come with Windows, for your account only.
+- **Uninstall.** Runs a program's own uninstaller, checks that the program is gone, then lists the folders, shortcuts, tasks, services, drivers and registry entries it left behind. Also removes Store apps and most apps that come with Windows, for your account only. After you take an NVIDIA card out of a desktop PC, RigWise can clear away the programs and driver packages it left.
 - **Startup.** Shows programs, Microsoft Store apps, scheduled tasks and services that start with Windows, and which of them are for hardware you don't have. You can switch each one off and on again.
 - **Registry.** Removes only entries that point to files that no longer exist. Each one is saved to a `.reg` file first, with a restore button.
 - **System repair.** Runs DISM and SFC with live progress. After a freeze or power cut, it finds files that were being written and now hold only zeros.
@@ -123,21 +123,24 @@ minisign -Vm RigWise_x.y.z_x64-setup.exe -P RWS6gOSXM8wrejgwu8cYtQ+wJCjUZfxsN8CB
 
 ## Tested PCs
 
-RigWise is developed and tested on these PCs. On each of them its sensor readings were compared with HWiNFO's:
+RigWise is developed and tested on these 14 PCs. On each of them its sensor readings were compared with HWiNFO's. The memory column gives the speed the modules run at, and a dash means that the model isn't noted yet.
 
-| Processor | Motherboard or laptop | Graphics |
-|---|---|---|
-| Core i9-13900KS | ASUS ROG STRIX Z690-A GAMING WIFI D4 | GeForce RTX 5070 |
-| Core i7-11800H | GIGABYTE AERO 15 YD laptop | GeForce RTX 3080 Laptop |
-| Ryzen 9 9950X | ASUS ROG CROSSHAIR X870E APEX | GeForce RTX 5070 Ti |
-| Ryzen 9 9950X | COLORFUL iGame X870E ULTRA-S | GeForce RTX 4060 Ti |
-| Ryzen 7 9800X3D | ASUS ROG CROSSHAIR X670E EXTREME | GeForce RTX 5070 Ti |
-| Ryzen 7 9700X | ASUS ROG CROSSHAIR X870E HERO | 3 × GeForce RTX 5060 Ti |
-| Ryzen 9 7950X3D | BIOSTAR X870E VALKYRIE | GeForce RTX 3090 Ti |
-| Ryzen 9 7945HX | Minisforum BD790i | GeForce RTX 4080 |
-| Ryzen 7 7700X | ASUS ROG STRIX B650E-I GAMING WIFI | Integrated Radeon |
-| Ryzen 7 8700G | MSI B850M POWER | Radeon RX 9070 XT |
-| Ryzen 9 5980HX | ASUS ROG Strix G513QY laptop | Radeon RX 6800M |
+| Processor | Motherboard or laptop | Graphics | Memory | SSD |
+|---|---|---|---|---|
+| Core i9-13900KS | ASUS ROG STRIX Z690-A GAMING WIFI D4 | GeForce RTX 5070 | 4 × 8 GB TEAMGROUP, DDR4-3600 | Netac NVMe 1 TB |
+| Core i7-11800H | GIGABYTE AERO 15 OLED YD laptop | GeForce RTX 3080 Laptop | 2 × 32 GB Corsair CMSX64GX4M2A3200C22, DDR4-3200 | — |
+| Ryzen 9 9950X | ASUS ROG CROSSHAIR X870E APEX | GeForce RTX 5070 Ti | 2 × 24 GB TEAMGROUP UD5-7200, DDR5-6200 | — |
+| Ryzen 9 9950X | COLORFUL iGame X870E ULTRA-S | GeForce RTX 4060 Ti 16 GB; Arc B580 | 4 × 32 GB Kingston KF556C40-32, DDR5-5600 | TEAMGROUP T-FORCE GE PRO 2 TB |
+| Ryzen 9 7950X3D | BIOSTAR X870E VALKYRIE | GeForce RTX 3090 Ti | 2 × 32 GB G.Skill F5-6000J3040G32G, DDR5-6000 | Samsung 980 PRO 2 TB, Fanxiang S880 4 TB |
+| Ryzen 9 7945HX | Minisforum BD790i | GeForce RTX 4080 | 2 × 32 GB Corsair CMSX64GX5M2A5200C44, DDR5-6000 | — |
+| Ryzen 9 5980HX | ASUS ROG Strix G513QY laptop | Radeon RX 6800M | 2 × 16 GB Kingston KF3200C20S4/16G, DDR4-3200 | — |
+| Ryzen 7 9800X3D | ASUS ROG CROSSHAIR X670E EXTREME | GeForce RTX 5070 Ti | 2 × 32 GB Corsair CMP64GX5M2B6000Z30, DDR5-6000 | ZHITAI TiPro9000 2 TB, WD_BLACK SN850X 4 TB, Crucial T705 2 TB, ORICO 4 TB |
+| Ryzen 7 9800X3D | ASRock X670E Taichi Carrara | GeForce RTX 4080 SUPER | 2 × 24 GB G.Skill F5-8000J4048G24G, DDR5-6200 | MSI M570 PRO 2 TB, addlink G4x4 4 TB, Samsung 980 PRO 2 TB and 970 EVO Plus 2 TB |
+| Ryzen 7 9800X3D | ASRock X870E Taichi OCF | Radeon RX 9070 XT | 2 × 24 GB G.Skill F5-8000J4048G24G, DDR5-8000 | XG7000 2 TB |
+| Ryzen 7 9700X | ASUS ROG CROSSHAIR X870E HERO | 3 × GeForce RTX 5060 Ti 16 GB | 2 × 48 GB G.Skill F5-5200J4040A48G, DDR5-5200 | WD SN550 500 GB, Samsung 870 EVO, Kingston A400, TEAMGROUP T253E2001T |
+| Ryzen 7 8700G | MSI B850M POWER | Radeon RX 9070 XT | 2 × 32 GB Kingston KF556C36-32, DDR5-6000 | 1 TB NVMe with Phison's E16 controller |
+| Ryzen 7 7800X3D | ASUS ROG STRIX X670E-I GAMING WIFI | GeForce RTX 4070 Ti SUPER | 2 × 32 GB G.Skill F5-6000J3040G32G, DDR5-6000 | WD_BLACK SN850X 2 TB |
+| Ryzen 7 7700X | ASUS ROG STRIX B650E-I GAMING WIFI | Integrated Radeon | 2 × 16 GB Mushkin MLX5C680BGGP16G, DDR5-6000 | XG7000 1 TB |
 
 If your hardware isn't in the list and a reading looks wrong, [a report](https://github.com/kyzh99610/rigwise/issues/new/choose) is the most useful help you can give.
 
@@ -165,7 +168,7 @@ cd src-tauri
 cargo test --lib
 ```
 
-RigWise is written in Rust with [Tauri 2](https://tauri.app/) and TypeScript without a framework. It calls Windows directly: the Windows Update Agent, WMI, performance counters, `NtQuerySystemInformation`, DXGI, NVML, AMD ADLX and `DeviceIoControl`.
+RigWise is written in Rust with [Tauri 2](https://tauri.app/) and TypeScript without a framework. It calls Windows directly: the Windows Update Agent, WMI, performance counters, `NtQuerySystemInformation`, DXGI, NVIDIA NVML, AMD ADLX, Intel IGCL and `DeviceIoControl`.
 
 ## Feedback and contributing
 
