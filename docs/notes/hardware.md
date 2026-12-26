@@ -1,6 +1,6 @@
 # Hardware page, tips and hardware errors
 
-Files: `hw.rs`, `tips.rs`, `whea.rs`, `battery.rs`, `accel.rs`, `display.rs`, `pcie.rs`, `gpudb.rs`, `gpuids.rs`, `clock.rs`, `nvml.rs`, `nvapi.rs`, `adlx.rs`, `igcl.rs`, `gddr.rs`.
+Files: `hw.rs`, `tips.rs`, `whea.rs`, `battery.rs`, `accel.rs`, `display.rs`, `pcie.rs`, `gpudb.rs`, `gpuids.rs`, `clock.rs`, `nvml.rs`, `nvapi.rs`, `nvasic.rs`, `adlx.rs`, `igcl.rs`, `gddr.rs`.
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
@@ -98,6 +98,17 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
   per display also G-SYNC through NvAPI_Disp_GetVRRInfo, ids and struct from NVIDIA's public nvapi headers: only its "possible" and "display in VRR mode" bits are used, because "enabled" and "requested" follow whatever program asks for variable refresh (0b10111 and 0b10010 a second apart on the 13900KS, whose XG349C has G-SYNC on for full screen and windowed, VRR_MODE 2);
   shown as a G-SYNC row (已开启 / 支持，现在没有在用) on the hardware page and in the report, never as a tip: with the driver's default VRR_MODE (full screen only) a display with G-SYNC on is in VRR mode only while a full-screen game runs, and a G-SYNC Compatible monitor also has a per-display switch that no public setting shows;
   `live_nvapi_global_dump` lists the whole global profile: 22 changed settings there, nothing else worth a tip, see the module comment)
+
+## Chip quality of NVIDIA cards (nvasic.rs)
+
+- 体质分 on the hardware page and in the text report is the chip's factory speed value (Speedo, in its fuses) between the lowest and the highest one the driver gives for the model: 100 × (Speedo − min) / (max − min); HWiNFO 8.55 and later calls it ASIC Quality.
+- The maintainer asked for it on 2026-12-22: read-only, 读不到 instead of 0 or a guess, and words that compare it only with cards of the same model and promise no overclock.
+- Ported from github.com/Panchovix/nvidia-asic-quality (MIT; the licence is in the file, in `licenses/` and in the installer): two undocumented NVAPI getters, found by id, with their structures' sizes checked by a guard behind each buffer.
+- Anything doubtful is an error, never a number: a fuse that wasn't read or has another version than the driver expects, an override, a value outside the bounds, two dies, two variables that both claim to be it.
+- A card on Microsoft's basic driver shows no such row.
+- RTX 5070 on the 13900KS (driver 621.47): Speedo 2185, bounds 2010–2291, 62.2 %, the same on 2026-12-22 and 12-26, with normal and with admin rights, 1 ms a read, 6 ms the first time.
+- `live_asic` prints every card's raw values and the reason when there is none.
+- Not checked: HWiNFO's own number beside it, cards older than the RTX 30 series.
 
 ## Graphics memory chips (gddr.rs)
 

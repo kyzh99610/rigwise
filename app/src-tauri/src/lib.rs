@@ -33,6 +33,7 @@ mod igcl;
 mod nvml;
 mod nvapi;
 mod gddr;
+mod nvasic;
 mod adlx;
 mod accel;
 mod display;

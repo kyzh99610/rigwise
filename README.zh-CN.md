@@ -41,7 +41,7 @@
 | 注册表 | 只清理指向已不存在文件的条目，每一项删除前都导出 `.reg` 备份，可以一键还原 |
 | 磁盘空间 | 看清硬盘空间被什么占了：按文件夹逐层查看、最大的文件，并用大白话说明 WinSxS、休眠文件、Windows.old、微信文件、游戏库、WSL 虚拟磁盘等是什么、能不能删、该去哪里清理（只读取，不删除任何东西） |
 | 开机启动 | 列出开机自动运行的程序、微软商店的应用、计划任务和第三方服务，可以关掉不需要的（随时能改回来）；会提示哪些是给这台电脑上没有的硬件用的，比如没有三星硬盘时的 Samsung Magician |
-| 硬件信息 | CPU（实测每个核心的真实频率）、缓存、内存条、主板、显卡；检查 BIOS 设置和常见问题；核对厂商公开确认过的硬件和固件问题（比如 13、14 代酷睿的 Vmin 问题、出过问题的 SSD 固件）；可选给出超频 / 降压建议（只给建议，不改任何设置） |
+| 硬件信息 | CPU（实测每个核心的真实频率）、缓存、内存条、主板、显卡（包括显存颗粒的类型和厂家，NVIDIA 显卡还有体质分 ASIC Quality）；检查 BIOS 设置和常见问题；核对厂商公开确认过的硬件和固件问题（比如 13、14 代酷睿的 Vmin 问题、出过问题的 SSD 固件）；可选给出超频 / 降压建议（只给建议，不改任何设置） |
 | 实时监控 | 每个逻辑处理器的占用、内核态 / 用户态 / 中断 / DPC、休眠状态；进程列表（普通权限也能看全）；内存构成；显卡（NVIDIA、AMD 和 Intel Arc 显卡、AMD 核显可看温度、频率和功耗，独立显卡还有风扇）；硬盘和网络；最高 / 最低 / 平均值；可无限时长记录到 CSV；可选把读数通过共享内存提供给桌面小部件和脚本（[格式说明](docs/shared-memory.md)） |
 | 跑分 | 硬盘顺序 / 随机读写（多种队列深度）、内存带宽和延迟、CPU 单核 / 多核 |
 | 稳定性测试 | CPU 满载并逐题校验计算结果（能抓出超频或降压后算错的核心）、Windows 内的内存检测、Windows 内存诊断入口 |
@@ -150,6 +150,7 @@ Rust + [Tauri 2](https://tauri.app/)，前端是不依赖框架的 TypeScript。
 第三方组件：
 
 - `app/src-tauri/pawnio/` 里的 PawnIO 模块来自 [namazso/PawnIO.Modules](https://github.com/namazso/PawnIO.Modules)，使用 LGPL-2.1 许可，原样附带（见该目录下的 `COPYING` 和 `SOURCE.md`）。PawnIO 驱动本身不随本项目分发，由用户确认后从官方下载。
+- 读取 NVIDIA 显卡体质分的代码（`app/src-tauri/src/nvasic.rs`）移植自 [Panchovix/nvidia-asic-quality](https://github.com/Panchovix/nvidia-asic-quality)，使用 MIT 许可（见 `app/src-tauri/licenses/nvidia-asic-quality.txt`）。
 - Tauri 和其他 Rust / npm 依赖各自使用 MIT、Apache-2.0 等许可。
 
 RigWise 与文中提到的任何商业软件或硬件厂商都没有关联，相关名称和商标归各自所有者。

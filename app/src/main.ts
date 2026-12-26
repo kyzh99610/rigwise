@@ -6518,7 +6518,7 @@ type Battery = {
   name: string; maker: string; chemistry: string; chemistry_name: string; design: number; full: number; remaining: number;
   health: number | null; cycles: number | null; rate: number | null; voltage: number; on_ac: boolean; charging: boolean; no_wear_data: boolean;
 };
-type GpuInfo = { name: string; no_driver: boolean; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; chip: string; arch: string; spec: { shaders: number; units: number; bus: number | null } | null; mem_bus: number | null; mem_kind?: string; mem_maker?: string; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null; bar: number; rebar: boolean | null; integrated?: boolean };
+type GpuInfo = { name: string; no_driver: boolean; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; chip: string; arch: string; spec: { shaders: number; units: number; bus: number | null } | null; mem_bus: number | null; mem_kind?: string; mem_maker?: string; asic?: { speedo: number; min: number; max: number; quality: number } | null; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null; bar: number; rebar: boolean | null; integrated?: boolean };
 /** One L3 cache and the cores sharing it (a CCD on Ryzen); `vcache` = the stacked 3D V-Cache */
 type L3Domain = { size_kb: number; lps: number[]; cores: number[]; cores_text: string; vcache: boolean; ccx?: boolean };
 /** AMD's 3D V-Cache Performance Optimizer; `summary` and `apps` arrive translated */
@@ -7000,6 +7000,9 @@ function pageHardware() {
         ${nv?.cores ? kv(t("CUDA 核心"), fx(nv.cores)) : ""}
         ${g.spec ? (g.vendor === "Intel" ? kv(t("着色单元"), esc(t("{n}（{u} 个 Xe 核心）", { n: g.spec.shaders, u: g.spec.units }))) : kv(t("流处理器"), esc(t("{n}（{u} 个计算单元）", { n: g.spec.shaders, u: g.spec.units })))) : ""}
         ${g.mem_bus ? kv(t("显存位宽"), esc(t("{n} 位", { n: g.mem_bus }))) : ""}
+        ${g.vendor === "NVIDIA" ? kv(t("体质分（ASIC Quality）"), g.asic
+          ? `${fx(g.asic.quality, 1)}%<span class="muted small">${esc(t("（Speedo {v}；NVIDIA 驱动给这个型号的范围是 {min}–{max}）", { v: g.asic.speedo, min: g.asic.min.toFixed(0), max: g.asic.max.toFixed(0) }))}</span>`
+          : `${esc(t("读不到"))}<span class="muted small">${esc(t("（NVIDIA 驱动没有给出这张显卡的数值）"))}</span>`) : ""}
         ${nv?.power_limit ? kv(t("功耗墙"), `${fx(nv.power_limit)} W<span class="muted small">${esc(t("（默认 {def} W，可调 {min}–{max} W）", { def: fx(nv.power_default), min: fx(nv.power_min), max: fx(nv.power_max) }))}</span>`) : ""}
         ${nv?.fan_manual != null ? kv(t("风扇控制"), esc(hw.fan_tool ? t("由 {tool} 按它的风扇曲线控制（读取时 {s}%）", { tool: hw.fan_tool, s: nv.fan_manual }) : t("手动，固定在 {s}%", { s: nv.fan_manual }))) : ""}
         ${nv?.clock_gpu_max ? kv(t("默认最高频率"), esc(t("核心 {gpu} MHz · 显存 {mem} MHz", { gpu: fx(nv.clock_gpu_max), mem: fx(nv.clock_mem_max) }))) : ""}
@@ -7010,6 +7013,7 @@ function pageHardware() {
         ${g.hw_sched != null ? kv(t("硬件加速 GPU 计划"), g.hw_sched ? esc(t("已开启")) : `<span class="warn-text">${esc(t("已关闭"))}</span>`) : ""}
       </div>${nv?.vbios ? `<div class="meta muted">VBIOS ${esc(nv.vbios)}</div>` : ""}</div>`;
   }
+  if (hw.gpus.some((g) => g.asic)) h += `<p class="muted small">${esc(t("体质分是 NVIDIA 显卡芯片出厂时测好、写死在芯片里的数值，机灵只读取它，不改任何频率、电压或功耗设置。它只能和同型号的显卡比：分数高，一般是同样电压下默认频率更高，也更适合降压；不保证能超得更高。"))}</p>`;
   if (hw.npus?.length) {
     h += `<h2>${esc(t("NPU（AI 处理器）"))}</h2>`;
     for (const n of hw.npus)

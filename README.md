@@ -45,7 +45,7 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 
 ### Hardware
 
-- **Hardware info.** Processor, caches, memory modules, motherboard, graphics cards and displays, with the measured clock of every core. Points out settings that cost performance, such as memory running below its rated speed or Resizable BAR switched off.
+- **Hardware info.** Processor, caches, memory modules, motherboard, graphics cards (with the type and maker of their memory chips, and the ASIC quality of NVIDIA cards) and displays, with the measured clock of every core. Points out settings that cost performance, such as memory running below its rated speed or Resizable BAR switched off.
 - **Known issues.** Checks your PC, offline, against a built-in list of hardware and firmware problems that their makers have publicly confirmed, such as Intel's 13th and 14th-gen Vmin shift or SSD firmware that makes drives fail.
 - **Live monitor.** Load, kernel time and clock of every logical processor, plus processes, memory, GPU, disks and network. Keeps minimum, maximum and average values and up to 24 hours of curves, logs to CSV, and can [share its readings](docs/shared-memory.md) with widgets and scripts.
 - **Disk health.** SMART and NVMe data in plain words, with wear and warnings. For the TEAMGROUP drives GE PRO, GC PRO, GA PRO and G70 PRO, it names the firmware tool that comes next and links to it. RigWise doesn't download or run that tool.
@@ -201,6 +201,7 @@ This program will not transfer any information to other networked systems unless
 RigWise is released under the [GNU GPL v3.0](LICENSE).
 
 - The PawnIO modules in `app/src-tauri/pawnio/` come from [namazso/PawnIO.Modules](https://github.com/namazso/PawnIO.Modules) under the LGPL-2.1 and are included unchanged (see `COPYING` and `SOURCE.md` in that folder). The PawnIO driver itself isn't part of this repository or the installer.
+- The code that reads the ASIC quality of NVIDIA cards (`app/src-tauri/src/nvasic.rs`) is ported from [Panchovix/nvidia-asic-quality](https://github.com/Panchovix/nvidia-asic-quality) under the MIT license (see `app/src-tauri/licenses/nvidia-asic-quality.txt`).
 - Tauri and the other Rust and npm dependencies have their own licenses, such as MIT and Apache-2.0.
 
 RigWise isn't affiliated with any of the companies or products named here. Their names and trademarks belong to their owners.
