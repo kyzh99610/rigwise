@@ -1164,6 +1164,54 @@ const CASES = {
     for (const x of await js(LOOK)) out.push(x);
   },
 
+  /** A repair has its button on one page only, and what it said stands where its button was clicked */
+  async repair(out) {
+    const say = (what, ok, got) => { if (!ok) out.push(`${what}: ${JSON.stringify(got)}`); };
+    const a = structuredClone(FINE);
+    a.wu_health = [{ ...structuredClone(FULL.wu_health[0]), id: "store", level: "bad", title: "SAMPLE store", detail: "SAMPLE damage", fix: "dism" }];
+    const res = (tool, more) => ({ ...structuredClone(FULL.run_repair[0]), tool, ok: true, reboot: false, found: "none", message: "", detail: "", code: "", explain: null, seconds: 60, ...more });
+    a.run_repair = [res("dism_restore", { ok: false, found: "unfixable", message: "SAMPLE NOT REPAIRED" })];
+    await open(a);
+
+    await go("winupdate");
+    const tools = await js(`[...document.querySelectorAll("#main .tool")].map((x) => { const b = x.querySelector("button"); return b.dataset.act + ":" + (b.dataset.step ?? b.dataset.page); }).join()`);
+    say("the toolbox on the Windows Update page", tools === "fix-step:reset,nav:repair,fix-step:recovery", tools);
+    const names = (sel) => js(`[...document.querySelectorAll("${sel}")].map((x) => x.textContent)`);
+    const here = await names("#main .tool b");
+    await go("repair");
+    const twice = (await names("#main .panel.repair b")).filter((x) => here.includes(x));
+    say("the same repair on both pages", !twice.length, twice);
+
+    // started from the health check: the result is on that page, and the message leads to it
+    await go("winupdate");
+    await js(`document.querySelector('#main [data-act="fix-step"][data-step="dism"]').click(); __until(() => document.querySelector('[data-m="ok"]'))`);
+    await js(`document.querySelector('[data-m="ok"]').click(); __until(() => document.querySelector("#rep-results") && !document.querySelector(".job"))`);
+    const ran = await js(`__args.filter(([c]) => c === "run_repair").map(([, x]) => x.tool).join()`);
+    const seen = async () => js(`document.querySelector("#main").innerText.includes("SAMPLE NOT REPAIRED")`);
+    say("the health check's repair", ran === "dism_restore" && (await seen()), { ran, seen: await seen() });
+    const led = await js(`(async () => { const m = document.querySelector("#main"); m.scrollTop = m.scrollHeight; const b = [...document.querySelectorAll(".toast button")].find((x) => x.innerText === "看结果"); b?.click(); await new Promise((r) => setTimeout(r, 80)); const top = document.querySelector("#rep-results").getBoundingClientRect().top, bar = document.querySelector("#main .jumps")?.getBoundingClientRect().bottom ?? 0; return { button: !!b, top, bar, go: !!document.querySelector('#main .toolbar [data-act="nav"][data-page="repair"]') }; })()`);
+    say("看结果 leads to it", led.button && led.go && led.top >= led.bar && led.top < 400, led);
+
+    // the user went to another page meanwhile: the message goes back to where the repair was started
+    await js(`__slow.run_repair = 500; document.querySelector('#main [data-act="fix-step"][data-step="dism"]').click(); __until(() => document.querySelector('[data-m="ok"]'))`);
+    await js(`document.querySelector('[data-m="ok"]').click(); __until(() => document.querySelector(".job"))`);
+    await go("home");
+    await js(`__until(() => !document.querySelector(".job"))`);
+    await js(`(async () => { __slow.run_repair = 0; [...document.querySelectorAll(".toast button")].find((x) => x.innerText === "看结果")?.click(); await new Promise((r) => setTimeout(r, 80)); })()`);
+    say("看结果 from another page", await seen(), await js(`document.querySelector("#main h1")?.innerText`));
+
+    // put away there, it still stands on 系统修复; one started there doesn't show on the other page
+    await js(`document.querySelector('#main [data-act="clear-repair"]').click()`);
+    const away = !(await seen());
+    await go("repair");
+    const kept = await seen();
+    await js(`document.querySelector('#main [data-act="repair"][data-id="sfc"]').click(); __until(() => document.querySelector('[data-m="ok"]'))`);
+    await js(`document.querySelector('[data-m="ok"]').click(); __until(() => __args.filter(([c]) => c === "run_repair").length === 3 && !document.querySelector(".job"))`);
+    await go("winupdate");
+    say("the result's place", away && kept && !(await seen()), { away, kept, onBoth: await seen() });
+    for (const x of await js(LOOK)) out.push(x);
+  },
+
   /** 一起处理 between two steps (nothing else may start, a failed rescan isn't "nothing to do"), a list
    *  that changes under its dialog, without administrator rights; and the ticks of versions that wait */
   async steps(out) {
