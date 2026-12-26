@@ -3159,12 +3159,17 @@ function addJumps(main: HTMLElement) {
   const above = [...main.children].filter((e) => e.matches(".ghead, h1, .sub, details.about")).pop();
   above?.after(bar);
 }
+/** Brings a heading below that row, which takes two lines in a narrow window. */
+function showHead(h: HTMLElement) {
+  h.style.scrollMarginTop = `${(document.querySelector<HTMLElement>("#main .jumps")?.offsetHeight ?? 0) + 8}px`;
+  h.scrollIntoView({ block: "start" });
+}
 /** Marks the heading in view. */
 function markJump() {
   const bar = document.querySelector<HTMLElement>("#main .jumps");
   if (!bar) return;
   const main = $("#main");
-  const line = bar.getBoundingClientRect().bottom + 24;
+  const line = bar.getBoundingClientRect().bottom + 30;
   const heads = jumpHeads();
   let at = heads.findIndex((h) => h.getBoundingClientRect().top > line) - 1;
   if (at === -2 || main.scrollTop + main.clientHeight >= main.scrollHeight - 4) at = heads.length - 1;
@@ -3188,7 +3193,8 @@ function goTo(p: Page, text: string) {
 }
 function showElement(el: HTMLElement) {
   for (let d = el.closest("details"); d; d = d.parentElement?.closest("details") ?? null) d.open = true;
-  el.scrollIntoView({ block: el.tagName === "H2" ? "start" : "center" });
+  if (el.tagName === "H2") showHead(el);
+  else el.scrollIntoView({ block: "center" });
   const row = el.closest<HTMLElement>("details.tip, tr, .setting, .tool, .panel.repair, .guide") ?? el;
   row.classList.add("flash");
   window.setTimeout(() => row.classList.remove("flash"), 1800);
@@ -4139,7 +4145,10 @@ async function uninstallApp(id: string) {
     t("卸载前请先关掉 {name}，保存好工作。", { name }),
     shared ? t("⚠ {name} 看起来是运行库或驱动的一部分，别的软件或硬件可能要用它，卸掉以后它们可能打不开或不能用。不确定的话就别卸。", { name }) : "",
   ].filter(Boolean).join("\n\n");
-  if ((await modal({ title: t("卸载 {name}", { name }), body, ok: t("卸载"), danger: shared })) !== "ok") return;
+  // with its version when the name doesn't have it: two rows can carry the same name (WeChat 3.9 and 4.1,
+  // 9800X3D + RTX 4080 SUPER, 2026-12-24)
+  const full = !x.version || name.includes(x.version) ? name : `${name} ${x.version}`;
+  if ((await modal({ title: t("卸载 {name}", { name: full }), body, ok: t("卸载"), danger: shared })) !== "ok") return;
   startJob("uninstall", t("卸载 {name}", { name }), null, [id], { [id]: name });
   try {
     const r = await invoke<{ ok: boolean; message: string; remaining: { key_name: string; scope: string; x86: boolean }[]; startup: StartupSwitched[]; startable: string[]; leftover: Omit<UninstLeft, "name"> | null }>("uninstall_app", { target: { key_name: x.key_name, scope: x.scope, x86: x.x86 } });
@@ -4300,7 +4309,7 @@ function guidesHtml(list: DeviceGuide[]): string {
   const quiet = (g: DeviceGuide) => (g.level === "ok" || g.level === "info") && !(S.cat?.drivers ?? []).some((x) => !x.instead && x.devices.some((d) => g.dev_ids.includes(d.instance))) && !(g.apps ?? []).some((a) => a.winget.some((id) => S.apps?.updates.some((u) => u.id === id && !u.ignored) || S.job?.ids.includes(id) || S.guideDone[id] || S.appResults.some((r) => r.id === id)));
   const rest = list.filter(quiet), now = list.filter((g) => !quiet(g));
   return `<h2>${esc(t("按设备的建议"))}</h2><p class="muted small">${esc(t("认出了这些设备：每个该不该更新、去哪下载、下载哪一项，都写在下面。"))}</p>
-    ${now.length ? cards(now) : `<div class="panel empty">${esc(t("✔ 认出来的 {n} 个设备现在都不用处理", { n: rest.length }))}</div>`}
+    ${now.length ? cards(now) : ""}
     ${rest.length ? `<details class="tips-hidden"><summary>${esc(t("现在不用处理的 {n} 个设备：{list}", { n: rest.length, list: rest.map((g) => g.title).join(sep) }))}</summary>${cards(rest)}</details>` : ""}`;
   function cards(some: DeviceGuide[]) {
     return `<div class="guides">${some
@@ -4734,8 +4743,8 @@ function pageDrivers() {
   h += catalogHtml(busy);
   h += biosHtml();
   h += armouryHtml();
-  if (d.system_updates.length)
-    h += `<div class="note info" style="margin-top:14px">${esc(t("另外还有 {n} 个 Windows 系统更新。", { n: d.system_updates.length }))} <button class="link" data-act="nav" data-page="winupdate">${esc(t("去 Windows 更新页安装"))}</button></div>`;
+  if (wuCount())
+    h += `<div class="note info" style="margin-top:14px">${esc(t("另外还有 {n} 个 Windows 系统更新。", { n: wuCount() }))} <button class="link" data-act="nav" data-page="winupdate">${esc(t("去 Windows 更新页安装"))}</button></div>`;
   if (d.problem_devices.length)
     h += `<h2>${esc(t("有问题的设备"))}</h2><div class="toolbar"><span class="muted">${esc(t("没装驱动的设备，先“重新检测硬件”再重新扫描，Windows 更新常常能找到驱动。"))}</span><span class="grow"></span>
       <button class="btn sm" data-act="rescan-devices" ${busy ? "disabled" : ""}>${esc(t("重新检测硬件"))}</button></div>
@@ -5985,7 +5994,7 @@ document.addEventListener("click", async (ev) => {
   switch (el.dataset.act) {
     case "nav": goPage(el.dataset.page as Page); break;
     case "find": openFind(); break;
-    case "jump": jumpHeads()[Number(id)]?.scrollIntoView({ block: "start" }); break;
+    case "jump": { const h = jumpHeads()[Number(id)]; if (h) showHead(h); break; }
     case "tip-go": goTip(id); break;
     case "tips-all": {
       const tips = [...document.querySelectorAll<HTMLDetailsElement>("#main .tips.checked details.tip")];

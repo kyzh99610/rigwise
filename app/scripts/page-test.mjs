@@ -1095,9 +1095,9 @@ const CASES = {
 
     // 设置 is in sight however low the window is
     await cdp("Emulation.setDeviceMetricsOverride", { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
-    const pinned = await js(`(() => { const r = document.querySelector('#nav [data-page="settings"]').getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; })()`);
+    const pinned = await js(`(() => { const r = document.querySelector('#nav [data-page="settings"]').getBoundingClientRect(), l = document.querySelector("#nav .nav-list"); return { top: r.top, bottom: r.bottom, over: l.scrollHeight - l.clientHeight }; })()`);
     await cdp("Emulation.clearDeviceMetricsOverride");
-    say("设置 is out of sight at 900 x 600", pinned.top > 0 && pinned.bottom <= 600, pinned);
+    say("the sidebar doesn't fit at 900 x 600", pinned.top > 0 && pinned.bottom <= 600 && pinned.over <= 0, pinned);
 
     // 查找: keys, order, a jump into a folded part, nothing found, Escape
     const found = () => js(`[...document.querySelectorAll("#find-root .find-row")].map((x) => x.querySelector(".find-name").innerText)`);

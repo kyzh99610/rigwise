@@ -102,6 +102,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - winget ends with 0 and answers from its old copy of the catalog when it can't refresh its source, so `winget_source_stale` (its warning in 11 languages, winget-cli v1.29.290) sets `AppScan.offline`: the offers are shown, the page says that they may be old, there is no ✔, and the scan runs again by itself after 4, 8 and 16 minutes (`retryLater`; 2026-12-23, twelve PCs on a connection that lost most packets).
 - A winget that finds another one installing a newer index prints the same warning at once, so in 0.8.30 the scan's parallel queries caused it themselves at every start more than 15 minutes after the last refresh (3 of 3 on the 13900KS); `apps::refresh_source` refreshes it once before them.
 - winget matches a program to one package only, WeChat to its Store entry without a version (7945HX, 8700G), so `both_sources` also asks with `--source winget`.
+- The software list shows a version that is still in its waiting time with the hours or days left (`trust::waiting`, command `apps_waiting`, asked after the list is on screen); such a row isn't ticked and doesn't count, and is ticked again by itself once the time is over. 现在就装 beside it is the same approval as in the result list.
 - `trust::catalog_date` tries three times, and a held update whose release date can't be read says so instead of "released 0 hours ago".
 - Not checked: winget's warning in a real offline run on a Chinese Windows.
 
