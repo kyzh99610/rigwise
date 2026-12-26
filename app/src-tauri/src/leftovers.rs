@@ -86,6 +86,7 @@ use winreg::RegKey;
 use winreg::enums::*;
 
 use crate::apps;
+use crate::oldgpu;
 use crate::orphans;
 use crate::progress::Reporter;
 use crate::registry::{self, RegIssue};
@@ -167,6 +168,8 @@ pub struct LeftoverSet {
     pub cleaned: usize,
     /// ASUS's leftovers that no uninstall through RigWise is known for (`orphans.rs`): `when` is ""
     pub orphans: Option<orphans::Orphans>,
+    /// an NVIDIA graphics card that was taken out (`oldgpu.rs`): `when` is "" then too
+    pub old_card: Option<oldgpu::OldCard>,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -262,6 +265,9 @@ fn record(app: &apps::InstalledApp, uninstaller: Option<&Path>, queued: &[PathBu
 pub fn forget(key: &str) {
     if key == orphans::KEY {
         return orphans::hide(true);
+    }
+    if key == oldgpu::KEY {
+        return oldgpu::hide();
     }
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = load();
@@ -1467,42 +1473,42 @@ impl<'a> Finder<'a> {
 
 /// A third-party package in the driver store, as Windows' driver databases know it (`DRIVER_LISTS`).
 #[derive(Clone, Debug, Default)]
-struct Package {
+pub(crate) struct Package {
     /// published name: "oem43.inf"
-    inf: String,
+    pub(crate) inf: String,
     /// its folder in the store: "voicemodvad.inf_amd64_b1314f88d7831d1d"
-    key: String,
+    pub(crate) key: String,
     /// its own INF: "voicemodvad.inf"
-    name: String,
-    provider: String,
+    pub(crate) name: String,
+    pub(crate) provider: String,
     /// the folder it was installed from (`OemPath`)
-    from: String,
+    pub(crate) from: String,
 }
 
 #[derive(Clone, Debug, Default)]
-struct Device {
+pub(crate) struct Device {
     /// instance ID: "ROOT\MEDIA\0000"
-    id: String,
-    name: String,
+    pub(crate) id: String,
+    pub(crate) name: String,
 }
 
 /// What uses a driver package now.
 #[derive(Clone, Debug, Default)]
-struct DriverUse {
+pub(crate) struct DriverUse {
     /// every device Windows remembers with it, also ones that aren't connected
-    devices: Vec<Device>,
+    pub(crate) devices: Vec<Device>,
     /// Windows loads one of its services to start at all
-    boot: bool,
+    pub(crate) boot: bool,
     /// one of its services filters other devices (keyboards, disks …), which stop working without it
-    filter: bool,
+    pub(crate) filter: bool,
     /// one of its devices is a network adapter
-    net: bool,
+    pub(crate) net: bool,
     /// a part of the device list couldn't be read
-    unsure: bool,
+    pub(crate) unsure: bool,
 }
 
 /// "oem43.inf": the only names pnputil deletes, and nothing else ever reaches its command line.
-fn is_oem_inf(inf: &str) -> bool {
+pub(crate) fn is_oem_inf(inf: &str) -> bool {
     let l = inf.to_lowercase();
     l.strip_prefix("oem").and_then(|r| r.strip_suffix(".inf")).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
@@ -1512,7 +1518,7 @@ fn is_oem_inf(inf: &str) -> bool {
 /// 118 third-party packages (2026-12-23), and Voicemod's and PawnIO's were only in the second.
 const DRIVER_LISTS: [&str; 2] = [r"SYSTEM\DriverDatabase\DriverPackages", r"DRIVERS\DriverDatabase\DriverPackages"];
 
-fn packages() -> Vec<Package> {
+pub(crate) fn packages() -> Vec<Package> {
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     if open(&hklm, DRIVER_LISTS[1]).is_none() {
         // the second hive isn't loaded: listing the packages makes Windows load it (about 60 ms)
@@ -1547,7 +1553,7 @@ fn brought(owners: &[String], inf: &str) -> bool {
     owners.iter().any(|o| o.eq_ignore_ascii_case(inf)) && owners.iter().all(|o| is_oem_inf(o) || o.starts_with('!'))
 }
 
-fn driver_use(p: &Package) -> DriverUse {
+pub(crate) fn driver_use(p: &Package) -> DriverUse {
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let mut u = DriverUse::default();
     let ccs = |s: &str| open(&hklm, &format!(r"SYSTEM\CurrentControlSet\{s}"));
@@ -1613,7 +1619,7 @@ fn may_go(p: &Package, u: &DriverUse) -> bool {
 }
 
 /// "Voicemod (voicemodvad.inf)": its devices' names and its own INF.
-fn driver_shown(p: &Package, u: &DriverUse) -> String {
+pub(crate) fn driver_shown(p: &Package, u: &DriverUse) -> String {
     let mut names: Vec<&str> = Vec::new();
     for d in u.devices.iter().map(|d| d.name.as_str()).filter(|n| !n.is_empty()) {
         if !names.contains(&d) {
@@ -1659,7 +1665,7 @@ fn driver_why(provider: &str, r: &Removed, inst: &Installed, net: bool) -> &'sta
 }
 
 /// Run pnputil; Ok(true) when the change is complete only after a restart.
-fn pnputil(args: &[&str]) -> Result<bool, String> {
+pub(crate) fn pnputil(args: &[&str]) -> Result<bool, String> {
     let o = util::run("pnputil.exe", args, Duration::from_secs(300))?;
     match o.code {
         _ if o.timed_out => Err(tr!("超时")),
@@ -1761,10 +1767,10 @@ fn find(r: &Removed, inst: &Installed) -> Vec<Leftover> {
 /// Every remembered uninstall with what it left behind. Programs with nothing left are dropped from
 /// the record, except within a day of the uninstall (the window says 没有找到残留 then).
 pub fn scan() -> Vec<LeftoverSet> {
-    let orphans = orphan_set();
+    let others: Vec<LeftoverSet> = old_card_set().into_iter().chain(orphan_set()).collect();
     let list = load();
     if list.is_empty() {
-        return orphans.into_iter().collect();
+        return others;
     }
     let inst = installed_now();
     let day_ago = (chrono::Local::now() - chrono::Duration::days(1)).format("%Y-%m-%d %H:%M").to_string();
@@ -1777,7 +1783,7 @@ pub fn scan() -> Vec<LeftoverSet> {
         }
         let items = find(r, &inst);
         if !items.is_empty() || r.when >= day_ago {
-            sets.push(LeftoverSet { key: r.key(), name: r.name.clone(), when: r.when.clone(), items, cleaned: r.cleaned, orphans: None });
+            sets.push(LeftoverSet { key: r.key(), name: r.name.clone(), when: r.when.clone(), items, cleaned: r.cleaned, orphans: None, old_card: None });
         } else {
             empty.insert(r.key());
         }
@@ -1795,13 +1801,28 @@ pub fn scan() -> Vec<LeftoverSet> {
     }
     let n: usize = sets.iter().map(|s| s.items.len()).sum();
     log(&tr!("卸载残留：{p} 个卸载过的软件，找到 {n} 项残留", p = sets.len(), n));
-    sets.extend(orphans);
+    sets.extend(others);
     sets
+}
+
+/// What a graphics card that is no longer in the PC left (`oldgpu.rs`).
+fn old_card_set() -> Option<LeftoverSet> {
+    let set = |items, cleaned, old_card| LeftoverSet { key: oldgpu::KEY.into(), name: tr!("拆下的 NVIDIA 显卡"), when: String::new(), items, cleaned, orphans: None, old_card };
+    let look = oldgpu::look();
+    let cleaned = oldgpu::cleaned_lately();
+    match look {
+        Some(l) if oldgpu::hidden(&l.state.card) => None,
+        Some(l) => {
+            log(&format!("old graphics card: \"{}\" is gone, {} of its programs and {} driver packages left ({})", l.state.card, l.state.programs.len(), l.items.len(), l.state.phase));
+            Some(set(l.items, cleaned, Some(l.state)))
+        }
+        None => (cleaned > 0).then(|| set(vec![], cleaned, None)),
+    }
 }
 
 /// ASUS's leftovers from before RigWise (`orphans.rs`), unless something else of ASUS's is there.
 fn orphan_set() -> Option<LeftoverSet> {
-    let set = |items, cleaned, orphans| LeftoverSet { key: orphans::KEY.into(), name: tr!("华硕 Armoury Crate"), when: String::new(), items, cleaned, orphans };
+    let set = |items, cleaned, orphans| LeftoverSet { key: orphans::KEY.into(), name: tr!("华硕 Armoury Crate"), when: String::new(), items, cleaned, orphans, old_card: None };
     let look = orphans::look();
     let cleaned = orphans::cleaned_lately();
     match look {
@@ -1814,7 +1835,7 @@ fn orphan_set() -> Option<LeftoverSet> {
     }
 }
 
-/// A leftover for `orphans.rs`, with the id every look gives it again.
+/// A leftover for `orphans.rs` or `oldgpu.rs`, with the id every look gives it again.
 pub(crate) fn item(kind: &str, path: &str, target: &str, on: bool) -> Leftover {
     Leftover {
         id: hash(&format!("{kind}|{kind}|{path}|")),
@@ -2108,12 +2129,17 @@ struct TaskBackup {
 /// anything changes (None), so the window can ask whether to go on without one.
 pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn FnMut() -> bool) -> Result<Option<CleanResult>, String> {
     let orphan = key == orphans::KEY;
-    let r = if orphan {
-        Removed { name: tr!("华硕 Armoury Crate"), scope: "machine".into(), ..Default::default() }
+    let card = key == oldgpu::KEY;
+    let r = if orphan || card {
+        Removed { name: if card { tr!("拆下的 NVIDIA 显卡") } else { tr!("华硕 Armoury Crate") }, scope: "machine".into(), ..Default::default() }
     } else {
         load().into_iter().find(|r| r.key() == key).ok_or_else(|| tr!("找不到这个软件的记录了，请重新扫描"))?
     };
-    let look = || if orphan { orphans::look().map(|l| l.items).unwrap_or_default() } else { find(&r, &installed_now()) };
+    let look = || match () {
+        _ if orphan => orphans::look().map(|l| l.items).unwrap_or_default(),
+        _ if card => oldgpu::look().map(|l| l.items).unwrap_or_default(),
+        _ => find(&r, &installed_now()),
+    };
     // looked for again right before anything goes: only what is still found counts
     let now = look();
     let chosen: Vec<&Leftover> = now.iter().filter(|x| ids.contains(&x.id)).collect();
@@ -2227,7 +2253,7 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
                 }
             }
             "driver" => {
-                let (reboot, done) = remove_driver(&x.path);
+                let (reboot, done) = if card { oldgpu::remove(&x.path) } else { remove_driver(&x.path) };
                 if reboot {
                     res.reboot = true;
                     crate::system::mark_reboot_needed(&what);
@@ -2276,8 +2302,11 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
         orphans::drop_empty_folders();
         orphans::note_cleaned(res.done);
     }
+    if card && res.done > 0 {
+        oldgpu::note_cleaned(res.done);
+    }
     res.left = look().len();
-    if res.done > 0 && !orphan {
+    if res.done > 0 && !orphan && !card {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut list = load();
         if let Some(x) = list.iter_mut().find(|x| x.key() == key) {

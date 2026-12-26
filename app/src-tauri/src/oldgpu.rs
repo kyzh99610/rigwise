@@ -1,0 +1,311 @@
+//! The driver and programs of an NVIDIA graphics card that is no longer in the PC: a card of its own under
+//! 卸载残留 (卸载软件 page), for what people use DDU for after a change of card.
+//!
+//! The maintainer asked for it on 2026-12-25, when an Arc B580 took the place of an RTX 4060 Ti in the
+//! COLORFUL X870E. NVIDIA's driver, app and services were all still there: seven driver packages in
+//! Windows' driver store, a service that started with Windows, two tasks and some 1.2 GB of files.
+//!
+//! `judge` decides from what `facts` read, and rather lists nothing than something still needed:
+//! - Never on a laptop: many switch the NVIDIA chip off to save power, and then it looks taken out.
+//! - Never while any device of NVIDIA's (PCI vendor 10DE) is present, with or without a driver, nor when
+//!   Windows gave no device list. A card that is only unplugged (in a Thunderbolt box) or switched off in
+//!   the BIOS can't be told from one that was taken out: the card on the page says so.
+//!
+//! Two steps, each on the user's click. First NVIDIA's own uninstallers, one by one (`uninstall.rs`), for
+//! the parts of its setup named in `PROGRAMS`: they know their services, tasks and files. When the ones
+//! that must go first are gone, the driver packages NVIDIA left in the driver store are listed, and
+//! `leftovers::clean` removes the ticked ones after a restore point: first the records of the devices that
+//! are gone, then the package, without /force, so Windows refuses one that is still in use.
+//!
+//! Only packages with one of the names in `ours` count, and only third-party ones (oem*.inf): Windows'
+//! own nvmedisk, nvstor, nvraid and nvdimm start with "nv" too, and none of them is a graphics card's.
+//! Unknown packages of NVIDIA's (USB devices, chipsets) stay. So do CUDA, Broadcast and the like: they
+//! are programs the user chose. AMD's and Intel's old drivers aren't covered: nobody could try it yet.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::leftovers::{self, DriverUse, Leftover, Package};
+use crate::util::{self, log};
+use crate::{apps, system};
+
+/// The key of its `LeftoverSet`; the others' are hex numbers and "asus-orphans".
+pub(crate) const KEY: &str = "old-gpu-nvidia";
+
+/// NVIDIA's setup registers each of its parts under this product code and the part's name.
+const SETUP: &str = "{B2FE1952-0186-46C3-BAEC-A80AA35AC5B8}_";
+/// The parts that belong to a graphics card, and whether they have to go before the driver packages:
+/// what needs the driver first, the driver last. PhysX and FrameView may stay: old games use PhysX
+/// without a card of NVIDIA's too.
+const PROGRAMS: &[(&str, bool)] =
+    &[("Display.NvApp", true), ("Display.GFExperience", true), ("HDAudio.Driver", true), ("Display.Driver", true), ("FrameViewSdk", false), ("Display.PhysX", false)];
+
+/// One of NVIDIA's programs, as the installed list has it (`uninstall::Target`).
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Program {
+    pub key_name: String,
+    pub scope: String,
+    pub x86: bool,
+    pub name: String,
+    /// has to go before the driver packages are listed
+    pub first: bool,
+}
+
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct OldCard {
+    /// "NVIDIA GeForce RTX 4060 Ti"; "" when Windows has no record of it any more
+    pub card: String,
+    /// "programs": NVIDIA's own uninstallers come first; "drivers": its driver packages are listed
+    pub phase: &'static str,
+    pub programs: Vec<Program>,
+}
+
+pub(crate) struct Look {
+    pub(crate) state: OldCard,
+    pub(crate) items: Vec<Leftover>,
+}
+
+struct Facts {
+    laptop: bool,
+    devices: Vec<system::KnownDevice>,
+    programs: Vec<Program>,
+    packages: Vec<Package>,
+}
+
+/// A package of NVIDIA's graphics driver by its own INF: the display driver under its several names, the
+/// card's sound, its power and USB-C controllers and the virtual sound card of its app, as they were on
+/// the COLORFUL X870E (drivers 610.88 and 621.47, 2026-12-26).
+fn ours(p: &Package) -> bool {
+    let name = p.name.to_lowercase();
+    p.provider.to_lowercase().starts_with("nvidia") && ((name.starts_with("nv_disp") && name.ends_with(".inf")) || ["nvhda.inf", "nvpcf.inf", "nvppc.inf", "nvvad.inf"].contains(&name.as_str()))
+}
+
+fn judge(f: &Facts) -> Option<OldCard> {
+    let nvidia = |d: &&system::KnownDevice| d.id.to_uppercase().contains("VEN_10DE");
+    // no PC is without a device: Windows didn't answer
+    if f.laptop || f.devices.is_empty() || f.devices.iter().filter(nvidia).any(|d| d.present) {
+        return None;
+    }
+    let before = f.programs.iter().any(|p| p.first);
+    if !before && !f.packages.iter().any(ours) {
+        return None;
+    }
+    let mut names: Vec<&str> = vec![];
+    for d in f.devices.iter().filter(nvidia).filter(|d| d.class.eq_ignore_ascii_case("Display") && !d.name.is_empty()) {
+        if !names.contains(&d.name.as_str()) {
+            names.push(&d.name);
+        }
+    }
+    Some(OldCard { card: names.join(", "), phase: if before { "programs" } else { "drivers" }, programs: f.programs.clone() })
+}
+
+/// Whether a package may go: NVIDIA's, and nothing in the PC uses it. A software-made device (the app's
+/// virtual sound card, `ROOT\…`) counts as part of the package.
+fn may_go(p: &Package, u: &DriverUse, present: &HashSet<String>) -> bool {
+    let free = |id: &str| !present.contains(id) || id.starts_with(r"ROOT\");
+    ours(p) && leftovers::is_oem_inf(&p.inf) && !(u.boot || u.filter || u.net || u.unsure) && u.devices.iter().all(|d| free(&d.id.to_uppercase()))
+}
+
+fn programs() -> Vec<Program> {
+    let all = apps::installed_apps();
+    let part = |a: &&apps::InstalledApp, name: &str| a.removable && a.key_name.strip_prefix(SETUP).is_some_and(|p| p.eq_ignore_ascii_case(name));
+    PROGRAMS
+        .iter()
+        .flat_map(|(name, first)| all.iter().filter(move |a| part(a, name)).map(move |a| Program { key_name: a.key_name.clone(), scope: a.scope.clone(), x86: a.x86, name: a.name.clone(), first: *first }))
+        .collect()
+}
+
+fn facts() -> Facts {
+    Facts { laptop: crate::hw::is_laptop(), devices: system::known_devices(), programs: programs(), packages: leftovers::packages() }
+}
+
+/// The packages that may go now, with what uses them.
+fn removable(f: &Facts) -> Vec<(&Package, DriverUse)> {
+    let present: HashSet<String> = f.devices.iter().filter(|d| d.present).map(|d| d.id.to_uppercase()).collect();
+    f.packages.iter().filter(|p| ours(p)).map(|p| (p, leftovers::driver_use(p))).filter(|(p, u)| may_go(p, u, &present)).collect()
+}
+
+pub(crate) fn look() -> Option<Look> {
+    let f = facts();
+    let state = judge(&f)?;
+    let items: Vec<Leftover> = if state.phase == "drivers" {
+        let store = PathBuf::from(util::windir()).join(r"System32\DriverStore\FileRepository");
+        let item = |(p, u): &(&Package, DriverUse)| {
+            let (size, files) = util::dir_size(&store.join(&p.key));
+            Leftover { size, files, ..leftovers::item("driver", &p.inf, &leftovers::driver_shown(p, u), true) }
+        };
+        removable(&f).iter().map(item).collect()
+    } else {
+        vec![]
+    };
+    (state.phase == "programs" || !items.is_empty()).then_some(Look { state, items })
+}
+
+/// Remove one of the packages `look` lists. Everything is looked at again first. Also says whether Windows
+/// wants a restart.
+pub(crate) fn remove(inf: &str) -> (bool, Result<(), String>) {
+    let f = facts();
+    let ready = judge(&f).is_some_and(|s| s.phase == "drivers");
+    let Some((p, u)) = removable(&f).into_iter().find(|(p, _)| ready && p.inf.eq_ignore_ascii_case(inf)) else {
+        return (false, Err(tr!("现在有别的设备在用这个驱动，没有删除")));
+    };
+    let mut reboot = false;
+    let mut run = |args: &[&str]| leftovers::pnputil(args).map(|r| reboot |= r);
+    // the devices' records first: Windows keeps a package that one of them names, present or not
+    let done = u.devices.iter().try_for_each(|d| run(&["/remove-device", &d.id])).and_then(|_| run(&["/delete-driver", &p.inf]));
+    (reboot, done)
+}
+
+// ------------------------------------------------------------------ what the user did with the card
+
+#[derive(Serialize, Deserialize, Default)]
+struct Kept {
+    /// 不用了 was clicked for this card (its name)
+    #[serde(default)]
+    hidden: Option<String>,
+    /// packages removed so far, and when last ("2026-12-26 02:05")
+    #[serde(default)]
+    cleaned: usize,
+    #[serde(default)]
+    when: String,
+}
+
+fn file() -> Option<PathBuf> {
+    util::private_dir().map(|d| d.join("old-gpu.json"))
+}
+
+fn load() -> Kept {
+    file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn change(f: impl FnOnce(&mut Kept)) {
+    let mut k = load();
+    f(&mut k);
+    let saved = file().map(|p| util::write_atomic(&p, serde_json::to_string_pretty(&k).unwrap_or_default()));
+    if let Some(Err(e)) = saved {
+        log(&format!("old graphics card: the state wasn't saved: {e}"));
+    }
+}
+
+/// 不用了: this card isn't mentioned again; another one that is taken out later is.
+pub(crate) fn hide() {
+    let card = judge(&facts()).map(|s| s.card).unwrap_or_default();
+    change(|k| k.hidden = Some(card));
+}
+
+pub(crate) fn hidden(card: &str) -> bool {
+    load().hidden.is_some_and(|h| h == card)
+}
+
+pub(crate) fn note_cleaned(n: usize) {
+    change(|k| {
+        k.cleaned += n;
+        k.when = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+    });
+}
+
+/// How many packages went within the last day: the card says so even when nothing is left to list.
+pub(crate) fn cleaned_lately() -> usize {
+    let k = load();
+    let day_ago = (chrono::Local::now() - chrono::Duration::days(1)).format("%Y-%m-%d %H:%M").to_string();
+    if k.when >= day_ago { k.cleaned } else { 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::leftovers::Device;
+
+    fn device(id: &str, class: &str, name: &str, present: bool) -> system::KnownDevice {
+        system::KnownDevice { id: id.into(), class: class.into(), name: name.into(), present, ..Default::default() }
+    }
+
+    fn package(inf: &str, name: &str, provider: &str) -> Package {
+        Package { inf: inf.into(), name: name.into(), provider: provider.into(), ..Default::default() }
+    }
+
+    fn driver() -> Program {
+        Program { key_name: format!("{SETUP}Display.Driver"), scope: "machine".into(), name: "NVIDIA Graphics Driver 621.47".into(), first: true, ..Default::default() }
+    }
+
+    /// The COLORFUL X870E on 2026-12-26: the RTX 4060 Ti is out, an Arc B580 in.
+    fn swapped() -> Facts {
+        Facts {
+            laptop: false,
+            devices: vec![
+                device(r"PCI\VEN_10DE&DEV_2805&SUBSYS_891D1043&REV_A1\4&1", "Display", "NVIDIA GeForce RTX 4060 Ti", false),
+                device(r"HDAUDIO\FUNC_01&VEN_10DE&DEV_00A6\5&1", "MEDIA", "NVIDIA High Definition Audio", false),
+                device(r"PCI\VEN_8086&DEV_E20B&SUBSYS_60201849&REV_00\6&1", "Display", "Intel(R) Arc(TM) B580 Graphics", true),
+            ],
+            programs: vec![driver()],
+            packages: vec![package("oem29.inf", "nv_dispi.inf", "NVIDIA"), package("oem72.inf", "iigd_dch_d.inf", "Intel Corporation")],
+        }
+    }
+
+    #[test]
+    fn uninstallers_first_then_the_packages() {
+        let s = judge(&swapped()).unwrap();
+        assert_eq!((s.card.as_str(), s.phase), ("NVIDIA GeForce RTX 4060 Ti", "programs"));
+        let s = judge(&Facts { programs: vec![], ..swapped() }).unwrap();
+        assert_eq!(s.phase, "drivers");
+        // PhysX alone may stay: it holds nothing up, and is no reason for a card by itself
+        let physx = Program { first: false, ..driver() };
+        assert_eq!(judge(&Facts { programs: vec![physx.clone()], ..swapped() }).unwrap().phase, "drivers");
+        assert!(judge(&Facts { programs: vec![physx], packages: vec![], ..swapped() }).is_none());
+        // NVIDIA's uninstaller took the device's record along: the packages alone are enough
+        let mut f = Facts { programs: vec![], ..swapped() };
+        f.devices.retain(|d| d.present);
+        assert_eq!(judge(&f).unwrap(), OldCard { phase: "drivers", ..Default::default() });
+    }
+
+    #[test]
+    fn nothing_while_a_card_may_be_there() {
+        assert!(judge(&Facts { laptop: true, ..swapped() }).is_none());
+        assert!(judge(&Facts { devices: vec![], ..swapped() }).is_none());
+        // the card is in, but runs without its driver
+        let mut f = swapped();
+        f.devices.push(device(r"PCI\VEN_10DE&DEV_2F04\4&2", "Display", "Microsoft Basic Display Adapter", true));
+        assert!(judge(&f).is_none());
+        assert!(judge(&Facts { programs: vec![], packages: vec![package("oem72.inf", "iigd_dch_d.inf", "Intel Corporation")], ..swapped() }).is_none());
+    }
+
+    #[test]
+    fn only_the_cards_own_packages_go() {
+        let uses = |ids: &[&str]| DriverUse { devices: ids.iter().map(|i| Device { id: i.to_string(), name: String::new() }).collect(), ..Default::default() };
+        let present = HashSet::from([r"PCI\VEN_10DE&DEV_1\1".to_string(), r"ROOT\UNNAMED_DEVICE\0000".to_string()]);
+        let disp = package("oem29.inf", "nv_dispi.inf", "NVIDIA");
+        assert!(may_go(&disp, &uses(&[]), &present) && may_go(&disp, &uses(&[r"PCI\VEN_10DE&DEV_2805\4&1"]), &present));
+        assert!(!may_go(&disp, &uses(&[r"PCI\VEN_10DE&DEV_2805\4&1", r"pci\ven_10de&dev_1\1"]), &present));
+        assert!(may_go(&package("oem31.inf", "nvvad.inf", "NVIDIA"), &uses(&[r"ROOT\UNNAMED_DEVICE\0000"]), &present));
+        for u in [DriverUse { boot: true, ..Default::default() }, DriverUse { filter: true, ..Default::default() }, DriverUse { net: true, ..Default::default() }, DriverUse { unsure: true, ..Default::default() }] {
+            assert!(!may_go(&disp, &u, &present), "{u:?}");
+        }
+        // Windows' own drivers whose names start with "nv", other makers', and NVIDIA's that no card needs
+        for p in [package("nvmedisk.inf", "nvmedisk.inf", "Microsoft"), package("oem5.inf", "nvstor.inf", "NVIDIA"), package("oem6.inf", "nv_dispi.inf", "Somebody"), package("nv_dispi.inf", "nv_dispi.inf", "NVIDIA"), package("oem7.inf", "nvusb.inf", "NVIDIA")] {
+            assert!(!may_go(&p, &uses(&[]), &present), "{p:?}");
+        }
+    }
+
+    /// What the card would show on this PC; reads only:
+    /// cargo test --lib live_old_gpu -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_old_gpu() {
+        let t = std::time::Instant::now();
+        let f = facts();
+        println!("laptop {}, {} devices, {} packages, read in {:?}", f.laptop, f.devices.len(), f.packages.len(), t.elapsed());
+        println!("{:#?}", judge(&f));
+        let present: HashSet<String> = f.devices.iter().filter(|d| d.present).map(|d| d.id.to_uppercase()).collect();
+        for p in f.packages.iter().filter(|p| p.provider.to_lowercase().starts_with("nvidia")) {
+            let u = leftovers::driver_use(p);
+            println!("{} {} ours {} may go {} boot {} filter {} net {} unsure {} devices {:?}", p.inf, p.name, ours(p), may_go(p, &u, &present), u.boot, u.filter, u.net, u.unsure, u.devices);
+        }
+        match look() {
+            Some(l) => println!("card: {} {} with {} items: {:?}", l.state.phase, l.state.card, l.items.len(), l.items.iter().map(|i| format!("{} {} {}", i.path, i.target, util::fmt_size(i.size))).collect::<Vec<_>>()),
+            None => println!("no card"),
+        }
+        println!("all in {:?}", t.elapsed());
+    }
+}
