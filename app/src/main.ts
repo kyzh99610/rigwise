@@ -2057,7 +2057,7 @@ async function installDrivers(only?: string, vendorId?: string, asked?: Set<stri
   if (list.some(isFirmware)) notes.push(t("勾选的更新里有主板 BIOS（固件）：装完要重启，Windows 会在重启时刷写 BIOS，期间可能黑屏好几分钟、重启几次，千万别断电、别关机；笔记本请插上电源。"));
   // Intel software already installed (intelcat.rs: matched by its MSI UpgradeCode), not a device's driver
   if (intel.length && intel.every((o) => o.software)) notes.push(t("机灵会先核对 Intel 驱动目录里的校验值、Intel 的数字签名并做病毒扫描，然后打开 Intel 自己的安装程序，请在它的窗口里按提示点完；装完机灵会确认装上了新版本。"));
-  else if (intelGfx) notes.push(t("机灵会先核对 Intel 驱动目录里的校验值、Intel 的数字签名并做病毒扫描，然后直接安装，不会弹出 Intel 的窗口，通常要几分钟；装完机灵会确认设备用上了新驱动。"));
+  else if (intelGfx) notes.push(t("机灵会先核对 Intel 驱动目录里的校验值、Intel 的数字签名并做病毒扫描，然后直接安装，不会弹出 Intel 的窗口，通常要几分钟；装完机灵会确认设备用上了新驱动。"), t("这个安装包可能还会装上 Intel 自己的软件，比如 Intel Graphics Software 和 Intel 驱动与支持助理（会在后台运行）。不想要的话，装完可以在“卸载软件”页卸掉。"));
   else if (intel.length) notes.push(t("机灵会先核对 Intel 驱动目录里的校验值、Intel 的数字签名并做病毒扫描，然后打开 Intel 自己的安装程序（Intel 不允许这些驱动静默安装），请在它的窗口里按提示点完；装完机灵会确认设备用上了新驱动。"));
   if (amd.length) notes.push(t("机灵会先核对 AMD 的数字签名并做病毒扫描（AMD 不公布校验值），然后打开 AMD 自己的安装程序，请在它的窗口里按提示点完；装完机灵会确认装上了新版本。"));
   if (amdGfx) notes.push(t("AMD 的安装程序会先问解压到哪里：用默认的 {dir} 就行，机灵会先把它设成只有管理员能改。笔记本和一体机：AMD 建议优先用电脑厂商提供的驱动，装了 AMD 官网的版本有问题时再装回厂商的。", { dir: "C:\\AMD" }));
