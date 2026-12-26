@@ -22,7 +22,8 @@ These scans only read information; they never download or install an update and 
 | Checking and installing drivers and Windows updates | Windows Update; the Microsoft Update Catalog (catalog.update.microsoft.com, searched by your devices' hardware IDs); NVIDIA (gfwsl.geforce.com for the latest driver, download.nvidia.com) | Your IP address; Microsoft and NVIDIA see hardware IDs such as your graphics card model |
 | Checking and installing Intel drivers and software (on PCs with Intel hardware) | dsadata.intel.com (the driver catalog Intel Driver & Support Assistant itself uses, downloaded whole, no hardware details sent), downloadmirror.intel.com (the drivers you choose to install) | Your IP address; Intel sees which driver package you download |
 | Checking and installing AMD chipset and graphics drivers (AMD motherboards, AMD graphics cards or integrated graphics) | Your chipset's driver page and your graphics card's (for integrated graphics, your processor's) driver page on www.amd.com, drivers.amd.com (the driver you choose to install) | Your IP address and your motherboard's chipset, graphics card or processor model |
-| Checking for a newer BIOS (ASUS motherboards and laptops) | The support-site interface on www.asus.com | Your IP address and the motherboard or laptop model |
+| Checking for a newer BIOS (ASUS motherboards and laptops, Colorful motherboards) | ASUS: the support-site interface on www.asus.com. Colorful: the lists behind the download page on www.colorfulgroup.com | Your IP address and the motherboard or laptop model |
+| Checking the connection and this PC's clock (Windows Update page, also part of the automatic scan) | www.microsoft.com, five short requests; if they all fail, one more without encryption, in case a wrong clock is the reason | Your IP address |
 | Scanning for viruses with Microsoft Defender (Maintenance → Security check) | Microsoft: Defender gets the latest virus definitions before the scan. Whether it also asks Microsoft's cloud about files or sends samples depends on your settings in Windows Security, not on RigWise | Your IP address, and whatever Defender sends under those settings |
 | Installing optional components (PawnIO, smartmontools) | github.com (PawnIO's official releases), the official winget source | Your IP address |
 | Links you open (vendor and support pages) | Open in your browser | Up to that website |
@@ -55,7 +56,8 @@ Data kept on your PC (settings, logs, registry backups, install records, the res
 | 检查和安装驱动、Windows 更新 | Windows Update；微软更新目录（catalog.update.microsoft.com，用设备的硬件 ID 搜索）；NVIDIA（gfwsl.geforce.com 查最新驱动，download.nvidia.com 下载） | 你的 IP 地址；微软和 NVIDIA 会看到显卡等硬件的型号 ID |
 | 检查和安装 Intel 驱动和软件（电脑里有 Intel 硬件时） | dsadata.intel.com（Intel 驱动助手 DSA 自己用的驱动目录，整份下载，不发送硬件信息）、downloadmirror.intel.com（下载你点了安装的驱动） | 你的 IP 地址；下载时 Intel 会知道是哪个驱动包 |
 | 检查和安装 AMD 芯片组和显卡驱动（AMD 主板、AMD 显卡或核显） | www.amd.com 上你主板芯片组的驱动页面和你的显卡（核显按处理器）的驱动页面、drivers.amd.com（下载你点了安装的驱动） | 你的 IP 地址，你的主板芯片组、显卡或处理器型号 |
-| 检查 BIOS 有没有新版本（华硕主板和笔记本） | www.asus.com 的支持网站接口 | 你的 IP 地址，主板或笔记本的型号 |
+| 检查 BIOS 有没有新版本（华硕主板和笔记本、七彩虹主板） | 华硕：www.asus.com 的支持网站接口；七彩虹：www.colorfulgroup.com 下载页用的列表 | 你的 IP 地址，主板或笔记本的型号 |
+| 检查网络和电脑时间（Windows 更新页，自动扫描时也会做） | www.microsoft.com，五次很小的请求；全都失败时再不加密地试一次，因为电脑时间不对也会让加密连接失败 | 你的 IP 地址 |
 | 用 Microsoft Defender 查病毒（维护 → 安全体检） | 微软：Defender 在扫描前更新病毒库。它会不会向微软的云端查询文件、发送样本，取决于你在“Windows 安全中心”里的设置，和机灵无关 | 你的 IP 地址，以及 Defender 按那些设置自己发送的内容 |
 | 安装可选组件（PawnIO、smartmontools） | github.com（PawnIO 官方发布页）、winget 官方源 | 你的 IP 地址 |
 | 你点开的网页链接（厂商官网、支持页面） | 在你的浏览器里打开 | 由那个网站决定 |
