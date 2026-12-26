@@ -78,6 +78,9 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Second one on the 9800X3D / X670E EXTREME (2026-12-25 12:34, the same way): Holtek's part, then the extension card's, then ENE RGB HAL and WD_BLACK AN1500 ticked together; 17, 15 and 21 s with the restore points.
   The three DLL parts took no shared registration along, the extension card's all 14 again (`put_back`: 14); afterwards the 30 saved ones were the same value by value, the motherboard part counted 5 devices as before, `_syncDeviceCount(5)`, the same `_deviceName` list.
   LightingService's restarts by the clean-up count as starts too, so the number the card shows grows by one per part removed.
+- Third one on the 9950X / X870E APEX (2026-12-26 about 09:44, the installed 0.9.2, at the owner's request): the extension card part alone, 17 s, then Patriot Viper M2 SSD RGB, WD_BLACK AN1500 and ENE_EHD_M2_HAL together, 33 s.
+  Only the extension card's setup took the 14 shared registrations along; `put_back` had all 14 back, the same as an export made before.
+  LightingService counted the same devices as before (motherboard 4, ENE memory 2, keyboard 3, headset 3, mouse 1, mouse pad 1, gamepad 1) and asks 16 parts at its start instead of 20; no crash up to 09:47, no restart of the PC yet, and whether Armoury Crate installs them again isn't known.
 - The restarts can set off the motherboard part's known crash: at 12:40:52, 6.0 minutes after the first of the four, once; LightingService and two other processes of that part went on. So removing parts doesn't cure that crash.
   On the 13900KS it came once too, 6 minutes after the restart of 11:25, but not within 9 minutes of the clean-up's restart at 12:09.
 - `live_armoury` names 4 parts on the 9950X / X870E APEX (extension card, Patriot M.2, AN1500, ENE_EHD_M2, 7 starts since 12-19), all of them 0 in a count by hand over 25 starts; the memory parts skipped there don't show up.
