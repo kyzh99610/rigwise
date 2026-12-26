@@ -4993,17 +4993,17 @@ function fwGuideHtml(g: FwGuide) {
   if (!g.steps.length) return `<div class="meta">${esc(t("固件 {v} 是 TEAMGROUP 官网给这个型号列出的最新版（{date} 核对）", { v: g.newest, date: g.checked }))}</div>`;
   const s = g.steps[0];
   const how = [
-    t("先备份这块硬盘上的重要文件：厂商提醒，更新可能清空整块硬盘。"),
+    t("先备份这块硬盘上的重要文件：更新固件可能清空整块硬盘。"),
     t("电脑最近死过机，或者供电不稳，先别更新：更新到一半死机或断电，硬盘可能报废。笔记本要插着电源。"),
     t("解压下载的文件。里面有几个文件夹时，只用名字里有 {model} 的那个。", { model: g.model }),
-    t("关掉其他程序，运行 FW update tool。先看清窗口里的型号是 {model}、固件是 {from}，再点 RUN。", { model: g.model, from: s.from }),
-    t("完成后点 OK，电脑会自动关机。再开机后回到这里点“{button}”，看固件是不是 {to}。", { button: t("重新检查"), to: s.to }),
+    t("关掉其他程序，运行 FW update tool。先看清它显示的型号是 {model}、固件是 {from}，再开始更新。", { model: g.model, from: s.from }),
+    t("完成后照工具的提示做，它可能会让电脑关机。重新开机后回到这里点“{button}”，看固件是不是 {to}。", { button: t("重新检查"), to: s.to }),
   ];
   return `<div class="note info fw-guide"><b>${esc(t("TEAMGROUP 有新固件：{from} → {to}", { from: s.from, to: g.newest }))}</b>
-    ${g.steps.length > 1 ? `<div>${esc(t("要依次更新 {n} 次：每个工具只认一个起始版本，不能跳过。", { n: g.steps.length }))} <span class="mono">${esc([s.from, ...g.steps.map((x) => x.to)].join(" → "))}</span></div>` : ""}
+    ${g.steps.length > 1 ? `<div>${esc(t("要依次更新 {n} 次：每个工具只认特定的起始版本，不能跳过。", { n: g.steps.length }))} <span class="mono">${esc([s.from, ...g.steps.map((x) => x.to)].join(" → "))}</span></div>` : ""}
     <div class="tool-line"><span class="grow">${esc(t("现在要用的是“{row}”这一行的工具（{date} 发布），更新到 {to}。", { row: s.row, date: s.date, to: s.to }))}</span><button class="btn sm" data-act="url" data-url="${esc(s.url)}">${esc(t("在浏览器里下载"))}</button></div>
     <ol>${how.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>
-    <div class="small">${esc(t("机灵不会替你运行它：这个工具没有数字签名，没法核对。工具列表是 {date} 核对的，链接打不开就到官网下载页找同一行。", { date: g.checked }))}</div></div>`;
+    <div class="small">${esc(t("机灵不会替你运行它：更新固件有风险，这些工具里有的还没有数字签名，没法核对。工具列表是 {date} 核对的，链接打不开就到官网下载页找同一行。", { date: g.checked }))}</div></div>`;
 }
 
 function pageDisks() {
