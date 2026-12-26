@@ -21,6 +21,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Also seen: ASUS's AXSP Setup.exe crashed on every try in October and November and installed cleanly from the offline package 1.6.2.4 once the leftovers (dead uninstall entries, AsusCertService, Asusgio3) were removed and the PC restarted;
   Aac3572MbHal_x86.exe 1.6.1.9 crashes now and then in combase.dll (0xC0000005) and is started again, lighting keeps working.
 - The folder check covers every folder above the setup (`leftovers::admin_folder`), so nobody who may change `Package Cache` can swap it.
+- Without Armoury Crate but with services of it, on a desktop that isn't ASUS's, the card says which services are left, what may still use them (or what couldn't be read), and leads to the 卸载残留 card, where they can be switched off and later removed (`orphans.rs`, `uninstall.md`, 2026-12-25).
+  Laptops and ASUS boards keep the text and the link to ASUS's uninstall tool.
 - `Status.unread` names a list of ASUS's updater or a Windows log that is there but couldn't be read; “every component is current” is said only when the lists were there and could be read.
 
 ## Uninstalling a lighting part takes the motherboard's lights with it (2026-12-25)

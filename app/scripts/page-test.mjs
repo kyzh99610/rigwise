@@ -586,6 +586,72 @@ const CASES = {
     }
   },
 
+  /** ASUS's services that outlived its programs: switched off first and only after a dialog that names them,
+   *  removed only in the last step, and nothing is offered while something else of ASUS's is there */
+  async orphans(out) {
+    const svc = (name, running, state = "on") => ({ name, what: `What ${name}`, file: `c:\\sample\\${name}.exe`, state, running });
+    const orphans = (phase, more = {}) => ({ phase, services: [svc("SvcOne", true), svc("SvcTwo", false)], others: [], unread: [], lights: ["SAMPLE LIGHT"], undo: 0, hidden: false, ...more });
+    const item = (id, kind, path) => ({ id, kind, group: kind, path, value: null, target: "", size: 1000, files: 1, default_on: true, why: "", admin: true });
+    const set = (o, items = []) => [{ key: "asus-orphans", name: "SAMPLE SUITE", when: "", items, cleaned: 0, orphans: o }];
+    const start = async (o, items) => {
+      const a = structuredClone(FINE);
+      a.scan_leftovers = set(o, items);
+      a.armoury_status = { ...structuredClone(EMPTY.armoury_status ?? {}), ...structuredClone(ARMOURY), installed: false, services: [{ name: "SvcOne", what: "What SvcOne", state: "running" }], orphans: o };
+      a.disable_orphans = { confirm: null, restore_point: "", result: { done: 2, failed: 0, messages: [] } };
+      a.enable_orphans = { done: 1, failed: 0, messages: [] };
+      a.clean_leftovers = { confirm: null, restore_point: "", result: { done: 2, failed: 0, recycled: 1, reboot: false, backup: "", messages: [], left: 0 } };
+      await open(a);
+    };
+    const has = (act) => js(`!!document.querySelector('#main [data-act="${act}"]')`);
+    const text = () => js(`document.querySelector("#main").innerText`);
+    // clicks a button, reads the dialog, answers it, and says whether the command ran before the answer and after it
+    const answer = (act, command, button) => js(`(async () => {
+      __args.length = 0;
+      document.querySelector('#main [data-act="${act}"]').click();
+      await __until(() => document.querySelector(".modal"));
+      const said = document.querySelector(".modal").innerText, early = __args.some((x) => x[0] === "${command}");
+      document.querySelector('.modal [data-m="${button}"]').click();
+      await new Promise((r) => setTimeout(r, 120));
+      return { said, early, args: __args.find((x) => x[0] === "${command}")?.[1] };
+    })()`);
+
+    await start(orphans("disable"));
+    await go("uninstall");
+    let said = await text();
+    if (!said.includes("What SvcOne（SvcOne）") || !said.includes("SAMPLE LIGHT") || said.includes("卸载 ·")) out.push(`the services to switch off aren't named: ${said.slice(0, 600)}`);
+    if (await has("clean-leftovers")) out.push("services that still start can be deleted");
+    const no = await answer("orphans-disable", "disable_orphans", "cancel");
+    if (no.early || no.args) out.push("the services were switched off without the dialog's yes");
+    if (!no.said.includes("SvcOne") || !no.said.includes("SvcTwo") || !no.said.includes("重启")) out.push(`the dialog doesn't say what is switched off and when: ${no.said}`);
+    const yes = await answer("orphans-disable", "disable_orphans", "ok");
+    if (yes.args?.confirmed !== true) out.push(`switching off asked for ${JSON.stringify(yes.args)}`);
+
+    await start(orphans("restart", { undo: 1 }));
+    await go("uninstall");
+    said = await text();
+    if (!said.includes("还在运行") || (await has("orphans-disable")) || (await has("clean-leftovers"))) out.push("before the restart the card offers more than to switch the services on again");
+    await js(`(async () => { __args.length = 0; document.querySelector('#main [data-act="orphans-enable"]').click(); await __until(() => __args.some((x) => x[0] === "enable_orphans")); })()`);
+
+    await start(orphans("ready"), [item("one", "service", "SvcOne"), item("two", "file", "C:\\sample.exe")]);
+    await go("uninstall");
+    if (await has("orphans-disable")) out.push("services that are off can be switched off again");
+    const clean = await answer("clean-leftovers", "clean_leftovers", "ok");
+    if (clean.early || JSON.stringify(clean.args?.ids) !== '["one","two"]') out.push(`the clean-up asked for ${JSON.stringify(clean.args)}${clean.early ? ", before the dialog's yes" : ""}`);
+    if (!clean.said.includes("以后重新安装华硕的软件")) out.push(`the clean-up's dialog doesn't say that ASUS's setups bring them back: ${clean.said}`);
+
+    // the driver page's card: a way to them only when they may go, and the reason when not
+    for (const [phase, more, want, way] of [["disable", {}, "可以在“卸载软件”页停用", true], ["others", { others: ["SAMPLE TOOL"] }, "SAMPLE TOOL", false], ["unread", { unread: ["SAMPLE LIST"] }, "SAMPLE LIST", false]]) {
+      await start(orphans(phase, more), []);
+      await go("drivers");
+      if (!(await text()).includes(want)) out.push(`Armoury Crate card, ${phase}: "${want}" isn't said`);
+      if ((await has("orphans-go")) !== way) out.push(`Armoury Crate card, ${phase}: ${way ? "no" : "a"} way to switch them off`);
+      if (way) {
+        await js(`(async () => { document.querySelector('#main [data-act="orphans-go"]').click(); await __until(() => __calls.includes("show_orphans")); await new Promise((r) => setTimeout(r, 80)); })()`);
+        if (!(await has("orphans-disable"))) out.push("the Armoury Crate card's button doesn't lead to the services");
+      }
+    }
+  },
+
   /** the gentle memory test: off until the user ticks it, the tick reaches the backend, its dialog says
    *  what it may miss, and the window shows what the backend says of the pace */
   async gentle(out) {

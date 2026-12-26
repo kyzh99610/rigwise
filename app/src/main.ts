@@ -123,6 +123,18 @@ type Armoury = {
   refused: { service: string; fix: string } | null;
   /** its lists and Windows' logs that couldn't be read, by name */
   unread: string[];
+  /** Armoury Crate is gone and services of it are there, on a desktop with another maker's board */
+  orphans: Orphans | null;
+};
+/** ASUS's services that outlived its programs (orphans.rs). `phase`: "others" and "unread" = nothing is
+ *  offered, because something else of ASUS's is there or a list couldn't be read; "disable" → the user's
+ *  restart → "ready" are the steps. `undo`: how many RigWise can switch on again. */
+type Orphans = {
+  phase: "others" | "unread" | "disable" | "restart" | "ready";
+  services: { name: string; what: string; file: string; state: "on" | "manual" | "disabled"; running: boolean }[];
+  /** lighting parts nothing loads any more; they stay */
+  lights: string[];
+  others: string[]; unread: string[]; undo: number; hidden: boolean;
 };
 /** `known`: the motherboard lighting part's own harmless fault (armoury.rs, `known_crash`); `dotnet`: inside
  *  the .NET runtime many programs share; `active`: often enough and still going on, so a problem */
@@ -141,12 +153,14 @@ type RegOutcome = { confirm: string | null; restore_point: string; result: RegFi
 type Backup = { name: string; created: string; count: number; path: string };
 /** What a program RigWise uninstalled left behind (leftovers.rs). */
 type Leftover = {
-  id: string; kind: "folder" | "shortcut" | "task" | "service" | "driver" | "key" | "value";
-  group: "folder" | "shortcut" | "task" | "service" | "driver" | "startup" | "assoc" | "com" | "settings";
+  id: string; kind: "folder" | "file" | "shortcut" | "task" | "service" | "driver" | "key" | "value";
+  group: "folder" | "file" | "shortcut" | "task" | "service" | "driver" | "startup" | "assoc" | "com" | "settings";
   path: string; value: string | null; target: string; size: number; files: number; default_on: boolean; why: "" | "odd" | "beside" | "shared" | "maker" | "sibling"; admin: boolean;
 };
-type LeftoverSet = { key: string; name: string; when: string; items: Leftover[]; cleaned: number };
+/** `orphans`: ASUS's, which RigWise didn't uninstall; `when` is "" then */
+type LeftoverSet = { key: string; name: string; when: string; items: Leftover[]; cleaned: number; orphans: Orphans | null };
 type LeftoverResult = { done: number; failed: number; recycled: number; reboot: boolean; backup: string; messages: string[]; left: number };
+type SwitchOutcome = { confirm: string | null; restore_point: string; result: { done: number; failed: number; messages: string[] } | null };
 type LeftoverOutcome = { confirm: string | null; restore_point: string; result: LeftoverResult | null };
 type ErrInfo = { code: string; name: string; meaning: string; fix: string; steps: string[]; family: string };
 type HistoryItem = { title: string; kb: string; date: string; ok: boolean; result: string; code: string; operation: string };
@@ -2087,20 +2101,23 @@ async function cleanLeftovers(key: string) {
   const picked = set.items.filter((i) => S.leftSel.has(i.id));
   if (!picked.length) return toast(t("请先勾选要清理的项目"));
   if (picked.some((i) => i.admin) && !S.admin) return askAdmin(t("清理卸载残留"));
-  const files = picked.filter((i) => i.kind === "folder" || i.kind === "shortcut");
+  const files = picked.filter((i) => ["folder", "file", "shortcut"].includes(i.kind));
   const drv = picked.filter((i) => i.kind === "driver").length;
   const reg = picked.length - files.length - drv;
   const big = files.reduce((n, i) => n + i.size, 0);
   const body = [
     t("清理 {name} 留下的 {n} 项。", { name: set.name, n: picked.length }),
     // shortcuts and an empty Start-menu folder have no size: "1 folder or shortcut (0)" (WeMod, 2026-12-21)
-    files.length
+    set.orphans && files.length
+      ? t("{n} 个文件夹和文件（{size}）移到回收站，需要时还能从回收站找回。", { n: files.length, size: fmtSize(big) })
+      : files.length
       ? big
         ? t("{n} 个文件夹或快捷方式（{size}）移到回收站，需要时还能从回收站找回。", { n: files.length, size: fmtSize(big) })
         : t("{n} 个文件夹或快捷方式移到回收站，需要时还能从回收站找回。", { n: files.length })
       : "",
     reg ? t("{n} 项注册表项、计划任务或服务先导出备份再删除，可以在“注册表”页的“备份与还原”里恢复。", { n: reg }) : "",
     drv ? t("{n} 个驱动直接删除，没有备份：要找回就重新安装这个软件。", { n: drv }) : "",
+    set.orphans ? t("以后重新安装华硕的软件，它会把自己需要的服务和驱动再装上。") : "",
     (reg || drv) && S.settings?.restore_point && S.admin ? t("另外还会先创建一个系统还原点。") : "",
   ].filter(Boolean).join("\n\n");
   if ((await modal({ title: t("清理卸载残留"), body, ok: t("清理") })) !== "ok") return;
@@ -2129,11 +2146,63 @@ async function cleanLeftovers(key: string) {
   void scanRegistry();
 }
 
+/** A service or driver in words: "主板通信（asComSvc）". */
+const orphanName = (s: Orphans["services"][number]) => t("{what}（{name}）", { what: s.what, name: s.name });
+
+/** 停用 on ASUS's leftover services: they stay, but Windows starts them no more (orphans.rs). */
+async function disableOrphans() {
+  const o = S.left?.find((x) => x.orphans)?.orphans;
+  const on = o?.services.filter((x) => x.state !== "disabled") ?? [];
+  if (!on.length) return;
+  const what = t("停用残留的服务");
+  if (!S.admin) return askAdmin(what);
+  const body = [
+    t("要停用：{list}。", { list: on.map(orphanName).join(t("、")) }),
+    t("它们只是不再随 Windows 启动，文件和设置都不动，随时可以点“恢复启用”改回来。正在运行的要等你下次重启电脑才会停下，机灵不会替你重启。"),
+    S.settings?.restore_point ? t("另外还会先创建一个系统还原点。") : "",
+  ].filter(Boolean).join("\n\n");
+  if ((await modal({ title: what, body, ok: t("停用") })) !== "ok") return;
+  const out = await callWithRestore(
+    () => startJob("leftovers", what, S.leftStatus, []),
+    (skip) => invoke<SwitchOutcome>("disable_orphans", { confirmed: true, skipRestorePoint: skip }),
+    what,
+  );
+  if (out?.result) orphansSwitched(out.result, t("停用了 {n} 个服务", { n: out.result.done }));
+}
+
+async function enableOrphans() {
+  const what = t("恢复启用");
+  if (!S.admin) return askAdmin(what);
+  if (refuseWhileBusy()) return;
+  try {
+    const r = await invoke<NonNullable<SwitchOutcome["result"]>>("enable_orphans");
+    orphansSwitched(r, t("恢复了 {n} 个服务，下次开机时会照原来的方式启动", { n: r.done }));
+  } catch (e) {
+    handleErr(e, what);
+  }
+}
+
+function orphansSwitched(r: NonNullable<SwitchOutcome["result"]>, done: string) {
+  toast(r.failed ? t("{n} 个服务没改成：{errors}", { n: r.failed, errors: r.messages.slice(0, 3).join(t("；")) }) : done, r.failed ? "bad" : "ok");
+  void scanLeftovers(true);
+  void loadArmoury();
+  if (!stPending().length) void scanStartup();
+}
+
+/** From the Armoury Crate card to these services, also after 不用了. */
+async function showOrphans() {
+  await invoke("show_orphans").catch(() => {});
+  void scanLeftovers(true);
+  goPage("uninstall");
+}
+
 async function forgetLeftovers(key: string) {
   const set = S.left?.find((x) => x.key === key);
   if (!set) return;
   const body = set.items.length
     ? t("以后不再找 {name} 的残留，这 {n} 项就留在电脑上。", { name: set.name, n: set.items.length })
+    : set.orphans
+    ? t("不再显示 {name} 留下的服务，它们保持现在的样子。以后想处理，可以从“驱动更新”页的 Armoury Crate 卡片进来。", { name: set.name })
     : t("不再显示 {name}。", { name: set.name });
   if ((await modal({ title: t("不用了"), body, ok: t("不用了") })) !== "ok") return;
   try {
@@ -2741,7 +2810,7 @@ const regGroups = (items: RegIssue[]) => {
 };
 const regCount = () => (S.reg ? regGroups(S.reg).length : 0);
 /** programs with leftovers to look at */
-const leftCount = () => (S.left ?? []).filter((x) => x.items.length).length;
+const leftCount = () => (S.left ?? []).filter((x) => x.items.length || x.orphans?.phase === "disable").length;
 
 // ------------------------------------------------------------------ rendering
 /** The sidebar has five entries; pages that belong together share one entry and switch with tabs. */
@@ -3214,7 +3283,7 @@ function debloatResults() {
   if (!S.debResults.length) return "";
   return `<div class="note ${failed.length ? "warn" : "ok"}">${gone.length ? esc(t("已经移除 {n} 个：{list}", { n: gone.length, list: gone.map((x) => x.name).join(t("、")) })) : esc(t("这次一个都没有移除。"))}
     ${failed.length ? `<ul class="checks">${failed.map((x) => `<li>${esc(x.message)}</li>`).join("")}</ul>` : ""}
-    ${leftCount() ? `<div>${esc(t("OneDrive 这类程序留下的文件列在“卸载软件”页，可以在那里清理。"))} <button class="link" data-act="nav" data-page="uninstall">${esc(t("打开“卸载软件”"))}</button></div>` : ""}
+    ${S.left?.some((x) => x.items.length && !x.orphans) ? `<div>${esc(t("OneDrive 这类程序留下的文件列在“卸载软件”页，可以在那里清理。"))} <button class="link" data-act="nav" data-page="uninstall">${esc(t("打开“卸载软件”"))}</button></div>` : ""}
     <button class="btn sm" data-act="debloat-ok">${esc(t("知道了"))}</button></div>`;
 }
 
@@ -3426,7 +3495,7 @@ async function uninstallStore(family: string) {
 
 /** The window's groups of leftovers (leftovers.rs `group`), in this order; names translated where shown. */
 const LEFT_GROUPS: [Leftover["group"], string][] = [
-  ["folder", tk("文件夹")], ["shortcut", tk("快捷方式")], ["task", tk("计划任务")], ["service", tk("服务")], ["driver", tk("驱动程序")], ["startup", tk("开机启动项")],
+  ["folder", tk("文件夹")], ["file", tk("文件")], ["shortcut", tk("快捷方式")], ["task", tk("计划任务")], ["service", tk("服务")], ["driver", tk("驱动程序")], ["startup", tk("开机启动项")],
   ["assoc", tk("文件关联、网址协议和默认程序")], ["com", tk("COM 组件注册")], ["settings", tk("设置和程序名称缓存")],
 ];
 
@@ -3451,6 +3520,24 @@ function leftLine(i: Leftover) {
   return `<div class="mono small" style="word-break:break-all">${esc(where)}${esc(size)}${why}${i.admin ? ` <span class="tag">${esc(t("要管理员权限"))}</span>` : ""}${st ? ` ${statusHtml(st)}` : ""}</div>`;
 }
 
+/** ASUS's services that outlived its programs: which step they are at (orphans.rs). */
+function orphansHtml(o: Orphans, busy: boolean) {
+  const p = (x: string) => `<p>${esc(x)}</p>`;
+  const list = (l: Orphans["services"]) => l.map(orphanName).join(t("、"));
+  const lights = o.lights.length ? p(t("另外还有 {n} 个灯光组件：{list}。只有华硕的灯光服务会加载它们，那个服务已经不在了，所以它们不会运行，机灵也不动它们。", { n: o.lights.length, list: o.lights.join(t("、")) })) : "";
+  const undo = o.undo ? `<button class="btn sm" data-act="orphans-enable" ${busy ? "disabled" : ""}>${esc(t("恢复启用"))}</button>` : "";
+  if (o.phase === "disable")
+    return `${p(t("电脑上已经没有华硕的软件了，但它的 {n} 个后台服务和驱动还留着：", { n: o.services.length }))}
+      ${o.services.map((s) => `<div style="margin:2px 0 2px 26px">${esc(orphanName(s))} <span class="tag ${s.running ? "warn" : ""}">${esc(s.running ? t("还在运行") : s.state === "on" ? t("开机会启动") : s.state === "disabled" ? t("已停用") : t("没有运行"))}</span><div class="mono small muted" style="word-break:break-all">${esc(s.file)}</div></div>`).join("")}
+      ${lights}${p(t("没有找到还在用它们的程序。先停用，正常用几天，灯光、声音、显卡都没有问题，再回来删除。"))}
+      <div class="toolbar"><button class="btn sm primary" data-act="orphans-disable" ${busy ? "disabled" : ""}>${esc(t("停用"))}</button>${undo}</div>`;
+  if (o.phase === "restart")
+    return `${p(t("这些服务已经停用，开机不再启动。{list} 还在运行，要等重启电脑后才会停下，什么时候重启由你决定。重启以后正常用几天没有问题，就可以在这里删除。", { list: list(o.services.filter((s) => s.running)) }))}
+      ${undo ? `<div class="toolbar">${undo}</div>` : ""}`;
+  return `${o.services.length ? p(t("{list} 都已经停用，也没有在运行。正常用几天没有问题，再清理下面这些。", { list: list(o.services) })) : p(t("电脑上已经没有华硕的软件和服务了，下面这些是剩下的。"))}${lights}
+    ${undo ? `<div class="toolbar">${undo}</div>` : ""}`;
+}
+
 function leftoversHtml(busy: boolean) {
   if (S.leftErr) return errNote(S.leftErr, "scan-leftovers");
   if (!S.left) return S.leftLoading ? loadingBlock(t("正在查找卸载残留…")) : "";
@@ -3460,16 +3547,21 @@ function leftoversHtml(busy: boolean) {
     const res = S.leftResult[set.key];
     const picked = set.items.filter((i) => S.leftSel.has(i.id));
     h += `<div class="panel" style="margin-bottom:12px"><div class="toolbar" style="margin-top:0"><div class="grow"><b>${esc(set.name)}</b>
-      <span class="muted"> · ${esc(t("{when} 卸载", { when: set.when }))}${set.items.length ? ` · ${esc(t("找到 {n} 项", { n: set.items.length }))}` : ""}</span></div>
+      <span class="muted">${set.when ? ` · ${esc(t("{when} 卸载", { when: set.when }))}` : ""}${set.items.length ? ` · ${esc(t("找到 {n} 项", { n: set.items.length }))}` : ""}</span></div>
       <button class="btn sm" data-act="forget-leftovers" data-id="${esc(set.key)}" ${busy ? "disabled" : ""} title="${esc(t("以后不再找这个软件的残留"))}">${esc(t("不用了"))}</button>
       ${set.items.length ? `<button class="btn sm primary" data-act="clean-leftovers" data-id="${esc(set.key)}" ${!picked.length || busy ? "disabled" : ""}>${esc(t("清理选中的 ({n})", { n: picked.length }))}</button>` : ""}</div>`;
     if (res) {
       const msg = res.failed
         ? t("清理了 {n} 项，{failed} 项没清掉：{errors}", { n: res.done, failed: res.failed, errors: res.messages.slice(0, 3).map((m) => m.replace(/[.。]$/, "")).join(t("；")) })
         : t("清理了 {n} 项", { n: res.done });
-      const extra = [res.recycled ? t("文件夹和快捷方式在回收站里，还能找回。") : "", res.backup ? t("注册表项和计划任务的备份在“注册表”页，可以还原。") : "", res.reboot ? t("驱动要等重启电脑后才会完全删掉。") : ""].filter(Boolean).join(" ");
+      const extra = [res.recycled ? (set.when ? t("文件夹和快捷方式在回收站里，还能找回。") : t("文件夹和文件在回收站里，还能找回。")) : "", res.backup ? t("注册表项和计划任务的备份在“注册表”页，可以还原。") : "", res.reboot ? t("驱动要等重启电脑后才会完全删掉。") : ""].filter(Boolean).join(" ");
       // "。" ends the count's sentence before the notes (". " in English: it read "Cleaned up 2 items The folders …")
       h += `<div class="note ${res.failed ? "warn" : "ok"}">${esc(msg)}${extra ? `${esc(t("。"))}${esc(extra)}` : ""}</div>`;
+    }
+    if (set.orphans) h += orphansHtml(set.orphans, busy);
+    if (!set.items.length && set.orphans) {
+      h += `</div>`;
+      continue;
     }
     if (!set.items.length) {
       // set.cleaned: the card cleaned before (in an earlier run of RigWise), so the uninstaller gets no credit
@@ -3494,13 +3586,16 @@ function leftoversHtml(busy: boolean) {
       if (g === "folder") {
         h += `<div class="meta" style="margin:0 0 6px 26px">${esc(t("会移到回收站。软件文件夹旁边的数据文件夹默认不勾：里面可能有它的设置、缓存、存档或下载的东西，确定不要了再勾。"))}</div>`;
       }
+      if (g === "file") {
+        h += `<div class="meta" style="margin:0 0 6px 26px">${esc(t("华硕放在 Windows 文件夹里的文件，有华硕的数字签名，已经没有服务在用。会移到回收站。"))}</div>`;
+      }
       if (g === "driver") {
         h += `<div class="meta" style="margin:0 0 6px 26px">${esc(t("只有软件做出来的虚拟设备（比如虚拟声卡、虚拟网卡）在用它，没有真正的硬件在用。"))}</div>`;
       }
       // folders, shortcuts, tasks, services and drivers one by one; registry entries folded, each with its
       // own box (the hidden key keeps the right list open across re-renders, see render())
       const row = (i: Leftover) => `<label class="left-row" style="display:flex;gap:8px;margin:2px 0 2px 26px">${box(i.id, S.leftSel.has(i.id))}<span>${leftLine(i)}</span></label>`;
-      if (["folder", "shortcut", "task", "service", "driver"].includes(g)) {
+      if (["folder", "file", "shortcut", "task", "service", "driver"].includes(g)) {
         for (const i of items) h += row(i);
       } else {
         const off = items.filter((i) => !i.default_on).length;
@@ -3925,6 +4020,22 @@ function armouryHtml(): string {
       ${body}${btns ? `<div class="g-actions">${btns}</div>` : ""}</div>`;
   };
   if (!a.installed) {
+    const o = a.orphans;
+    if (o) {
+      const list = o.services.map(orphanName).join(sep);
+      const left = o.services.length ? t("Armoury Crate 不在这台电脑上，但它的 {n} 个后台服务还在：{list}。", { n: o.services.length, list }) : t("Armoury Crate 不在这台电脑上，但它的后台服务还在。");
+      const links = link(ASUS_AC_PAGE, t("华硕官网：安装和卸载工具")) + link(ASUS_AC_FAQ, t("华硕的卸载说明"));
+      if (o.phase === "others")
+        return box("info", t("可能还在用"), p(left) + p(t("电脑上还有别的华硕软件或组件：{list}。它们可能在用这些服务，所以机灵不动。", { list: o.others.join(sep) })), links);
+      if (o.phase === "unread")
+        return box("tip", t("没读全"), p(left) + p(t("这些没有读到：{list}。没法确定还有没有软件在用这些服务，所以机灵先不动。", { list: o.unread.join(sep) })), links);
+      const next = {
+        disable: t("没有找到还在用它们的程序，可以在“卸载软件”页停用，以后再删除。"),
+        restart: t("已经停用，重启电脑后就可以在“卸载软件”页删除。"),
+        ready: t("已经停用，可以在“卸载软件”页删除。"),
+      }[o.phase];
+      return box("tip", t("有残留"), p(left) + p(next), `<button class="btn sm primary" data-act="orphans-go">${esc(t("打开“卸载软件”"))}</button>${link(ASUS_AC_FAQ, t("华硕的卸载说明"))}`);
+    }
     if (a.services.length)
       return box("tip", t("有残留"),
         p(t("Armoury Crate 已经不在了，但它的 {n} 个后台服务还留着：{list}。不想再用它，就用华硕官方的卸载工具清掉；想重新装，也先清掉再装，能少出很多错。", { n: a.services.length, list: a.services.map((x) => x.what).join(sep) })),
@@ -5435,6 +5546,9 @@ document.addEventListener("click", async (ev) => {
     case "scan-leftovers": void scanLeftovers(); break;
     case "clean-leftovers": void cleanLeftovers(id); break;
     case "forget-leftovers": void forgetLeftovers(id); break;
+    case "orphans-disable": void disableOrphans(); break;
+    case "orphans-enable": void enableOrphans(); break;
+    case "orphans-go": void showOrphans(); break;
     case "inst-untracked-go": S.instTab = "classic"; S.installedUntracked = true; S.installedFilter = ""; goPage("uninstall"); break;
     case "nav-group": goPage(groupTarget(el.dataset.group as Group)); break;
     // a section of the settings page (the sidebar's version line: 关于和更新; the PawnIO buttons)

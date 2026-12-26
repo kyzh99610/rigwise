@@ -1,6 +1,6 @@
 # Uninstalling and what is left behind
 
-Files: `uninstall.rs`, `storeapps.rs`, `debloat.rs`, `leftovers.rs`.
+Files: `uninstall.rs`, `storeapps.rs`, `debloat.rs`, `leftovers.rs`, `orphans.rs`.
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
@@ -160,6 +160,29 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   a user task restored by the elevated app gets a copy of its XML that the desktop user can read (`elevation::user_readable_copy`, in the admin-only folder, read-only for that user), since schtasks with the user's rights can't open the backup folder;
   a group's checkbox ticks only the program's own items when the group also holds shared or beside ones.
 - Left for the branch's session from that review: a `shell\<verb>` with only `DelegateExecute` is not looked at by `all_inside`, `target_of` doesn't reject `..` (`C:\Program Files\Foo\..\Bar\x.exe` counts as inside Foo), HKLM COM / TypeLib / App Paths in a .reg restore get no folder check, hits from an own folder outside the standard roots (an entry whose folder is Downloads or `C:\Tools`) are ticked, COM `Interface` keys get no shared-key check, and `canon` accepts `::$INDEX_ALLOCATION`.
+
+## ASUS's services with no ASUS program left (`orphans.rs`, 2026-12-25)
+
+- The maintainer asked for it on the 7950X3D: a BIOSTAR board, no ASUS program, and still AsusCertService and the kernel driver Asusgio3 running, asComSvc and AsusUpdateCheck set to start, four disabled tasks and 193 MB in `Program Files (x86)\ASUS`.
+- It is the one exception to “only programs uninstalled through RigWise are looked at”: nobody knows when or how that software went, so it is told by what is there now, for this one maker and five named services.
+- Its card is one more set in `scan()` with the key `asus-orphans` and `LeftoverSet.orphans`; everything else goes through the same `clean`, which looks through `orphans::look` instead of `find`.
+- Listed only on a desktop whose board and PC aren't ASUS's: a laptop's keys and power modes need ASUS's services, and an ASUS board's BIOS may put AsusUpdateCheck back at the next start.
+- A service counts by name, by where its program is and by ASUS's signature on it (or because the program at that place is gone).
+- Nothing is offered while anything else of ASUS's is there (phase `others`): an uninstall entry, hidden ones too, a Store app with ASUS's publisher id, another service, program or link in ASUS's folders, a service that depends on one of the five, or a running program with files from there or `asio3.dll` loaded.
+- A list that couldn't be read is named (phase `unread`), and nothing is offered either.
+- Lighting parts (HAL) block only when they are programs of their own (LocalServer32).
+  A part that is a DLL is loaded by LightingService alone, so without that service it is named on the card and left where it is.
+- Two steps, each with a dialog and a restore point: 停用 sets the start type to disabled, writes the old one to `asus-orphans.json` in `util::private_dir()` first, and stops nothing;
+  a kernel driver in use leaves memory only at the next restart, which the card says and leaves to the user (phase `restart`).
+  Only when all of them are off and none runs (phase `ready`) are the items listed.
+- 恢复启用 puts back only what RigWise switched off and nobody has changed since; services disabled by other means show no such button.
+- Ticked by default: the services, tasks that run only programs in ASUS's folders, the folders of these services, and six files in System32 / SysWOW64 when ASUS signed them.
+  Not ticked: every other folder there and `%ProgramData%\ASUS`, which may hold settings.
+- A folder or file whose service is still there (left unticked, or its delete failed) is refused (`orphans::serves`).
+- Left alone and not mentioned: COM classes that point to the removed programs.
+- 不用了 hides the card; the Armoury Crate card on the driver page brings it back (`show_orphans`).
+- Not tried yet: a real delete through the card. `live_start_type` (elevated) switches a service of its own off and on, `live_recycle_system_file` (elevated) moves a file of its own from System32 to the Recycle Bin.
+- `live_orphans` is read-only and prints what was read, the phase and the items that `ready` would list; on an ASUS board it must print “nothing listed”.
 
 ## Leftover drivers (`Finder::drivers`)
 
