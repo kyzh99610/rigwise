@@ -659,6 +659,56 @@ const CASES = {
     }
   },
 
+  /** an NVIDIA card that was taken out: its own uninstallers first and nothing to delete beside them, then
+   *  the driver packages, which go only after a dialog, and only the ticked ones */
+  async oldcard(out) {
+    const program = (part, name, first) => ({ key_name: `{SAMPLE}_${part}`, scope: "machine", x86: false, name, first });
+    const programs = [program("Display.Driver", "SAMPLE DRIVER", true), program("Display.PhysX", "SAMPLE PHYSX", false)];
+    const item = (id, path) => ({ id, kind: "driver", group: "driver", path, value: null, target: `sample ${id}`, size: 1000, files: 1, default_on: true, why: "", admin: true });
+    const start = async (old_card, items = [], cleaned = 0) => {
+      const a = structuredClone(FINE);
+      a.scan_leftovers = [{ key: "old-gpu-nvidia", name: "SAMPLE CARD SET", when: "", items, cleaned, orphans: null, old_card }];
+      a.scan_apps.installed = programs.map((p) => ({ ...structuredClone(FULL.scan_apps.installed[0]), ...p, removable: true, version: "" }));
+      a.uninstall_app = { ok: true, message: "Sample", remaining: [], startup: [], startable: [], leftover: null };
+      a.clean_leftovers = { confirm: null, restore_point: "", result: { done: 1, failed: 0, recycled: 0, reboot: false, backup: "", messages: [], left: 0 } };
+      await open(a);
+      await go("uninstall");
+    };
+    const card = () => js(`(() => { const p = [...document.querySelectorAll("#main .panel")].find((x) => x.innerText.includes("SAMPLE CARD SET")); return { text: p?.innerText ?? "", acts: [...(p?.querySelectorAll("button") ?? [])].map((b) => b.dataset.act) }; })()`);
+    const answer = (act, command, button) => js(`(async () => {
+      __args.length = 0;
+      const p = [...document.querySelectorAll("#main .panel")].find((x) => x.innerText.includes("SAMPLE CARD SET"));
+      p.querySelector('[data-act="${act}"]').click();
+      await __until(() => document.querySelector(".modal"));
+      const said = document.querySelector(".modal").innerText, early = __args.some((x) => x[0] === "${command}");
+      document.querySelector('.modal [data-m="${button}"]').click();
+      await new Promise((r) => setTimeout(r, 120));
+      return { said, early, args: __args.find((x) => x[0] === "${command}")?.[1] };
+    })()`);
+
+    await start({ card: "SAMPLE RTX", phase: "programs", programs });
+    let c = await card();
+    if (!c.text.includes("SAMPLE RTX") || !c.text.includes("外接显卡") || !c.text.includes("第 1 步")) out.push(`step 1: ${c.text.slice(0, 400)}`);
+    if (c.acts.includes("clean-leftovers") || c.acts.filter((x) => x === "uninstall-app").length !== 2) out.push(`step 1 offers ${c.acts}`);
+    if (c.text.split("PhysX，拿不准").length !== 2) out.push("not exactly PhysX is said to be safe to keep");
+    const un = await answer("uninstall-app", "uninstall_app", "ok");
+    if (un.early || un.args?.target?.key_name !== "{SAMPLE}_Display.Driver") out.push(`uninstalling asked for ${JSON.stringify(un.args)}`);
+
+    await start({ card: "", phase: "drivers", programs: [] }, [item("one", "oem1.inf"), item("two", "oem2.inf")]);
+    c = await card();
+    if (!c.text.includes("第 2 步") || !c.text.includes("这台电脑里没有 NVIDIA 显卡") || c.acts.includes("uninstall-app")) out.push(`step 2: ${c.acts} ${c.text.slice(0, 400)}`);
+    const no = await answer("clean-leftovers", "clean_leftovers", "cancel");
+    if (no.early || no.args) out.push("driver packages went without the dialog's yes");
+    if (!no.said.includes("2 个驱动包直接删除，没有备份")) out.push(`the dialog doesn't say that they are gone for good: ${no.said}`);
+    await js(`document.querySelector('#main input[data-sel="leftovers"][data-id="one"]').click()`);
+    const yes = await answer("clean-leftovers", "clean_leftovers", "ok");
+    if (JSON.stringify(yes.args?.ids) !== '["two"]' || yes.args?.key !== "old-gpu-nvidia") out.push(`the clean-up asked for ${JSON.stringify(yes.args)}`);
+
+    await start(null, [], 7);
+    c = await card();
+    if (c.acts.includes("clean-leftovers") || !c.text.includes("7")) out.push(`afterwards: ${c.text.slice(0, 200)}`);
+  },
+
   /** the gentle memory test: off until the user ticks it, the tick reaches the backend, its dialog says
    *  what it may miss, and the window shows what the backend says of the pace */
   async gentle(out) {
