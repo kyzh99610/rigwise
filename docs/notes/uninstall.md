@@ -109,6 +109,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   Notepad, Photos, Calculator, the camera, codecs and whatever `storeapps::keep` holds are not in it (test `table_is_safe`).
   Suggested ones are ticked; those that some people do use (Weather, the widgets, Phone Link, Sticky Notes, Get Help, which the troubleshooters in Settings open, and everything of Xbox) are listed without a tick.
 - An app the user opened is never ticked by itself, read from Explorer's UserAssist list.
+- An entry with no runs and no time but a date counts as opened, since Windows writes a date only for a start; the account's age goes by the oldest of its own folders, because a repair install can make the profile folder anew.
+- The uninstall question names the version when the program's name doesn't: two rows can carry the same name (WeChat, 9800X3D + RTX 4080 SUPER, 2026-12-24).
   Its run count alone says nothing: a new account comes with entries for apps nobody opened (Feedback Hub 14 runs, Sticky Notes 11, Calculator 8, Paint 5, Notepad 2, all dated to the first sign-in), each of exactly 30,000 ms in front per run, while apps really opened have any other time (COLORFUL X870E bench, Windows 11 26300, 2026-12-24).
   With `Start_TrackProgs` = 0 or no list at all nothing is ticked, and the page says why.
 - OneDrive: a known folder (desktop, documents, pictures, music, videos, downloads) inside one of OneDrive's folders (`Accounts\*\UserFolder`, or a folder named "OneDrive" / "OneDrive - Company") blocks it, in the page and again in `run`, because files that are only in the cloud could then no longer be opened there; so does a known folder Windows gives no path for.

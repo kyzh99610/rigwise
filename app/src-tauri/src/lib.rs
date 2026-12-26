@@ -90,6 +90,17 @@ struct AppState {
     catalog: Arc<Mutex<catdrv::CatalogScan>>,
     registry: Arc<Mutex<Vec<registry::RegIssue>>>,
     busy: Arc<Mutex<Option<String>>>,
+    /// 一起处理 rests between two of its steps while the lists are read again: its name and since when
+    rest: Mutex<Option<(String, std::time::Instant)>>,
+}
+
+impl AppState {
+    /// The job that a restart or quitting would cut off: the one that runs, or 一起处理 between two steps.
+    /// The page gives a rescan five minutes, so a rest that lasts longer belongs to a page that is gone.
+    fn in_the_way(&self) -> Option<String> {
+        let job = self.busy.lock().ok().and_then(|b| b.clone());
+        job.or_else(|| self.rest.lock().ok().and_then(|r| r.as_ref().filter(|(_, at)| at.elapsed().as_secs() < 600).map(|(what, _)| what.clone())))
+    }
 }
 
 /// Only one install/clean job at a time. Released automatically when dropped.
@@ -175,7 +186,7 @@ fn ask_before_quit(app: &AppHandle) -> bool {
         return false;
     }
     use tauri::Emitter;
-    let Some(job) = app.state::<AppState>().busy.lock().ok().and_then(|b| b.clone()) else { return false };
+    let Some(job) = app.state::<AppState>().in_the_way() else { return false };
     tray::show(app);
     app.emit("quit-asked", QuitAsked { job, scan: defender::stage() }).is_ok()
 }
@@ -195,9 +206,17 @@ fn quit_now(app: AppHandle, seen: String) {
 
 /// Refused while an install, a clean or a repair runs: a restart or a relaunch would cut it off.
 fn idle(state: &AppState) -> Result<(), String> {
-    match state.busy.lock().map_err(|_| tr!("内部错误"))?.as_ref() {
+    match state.in_the_way() {
         Some(cur) => Err(tr!("正在{cur}，请等它完成再操作", cur)),
         None => Ok(()),
+    }
+}
+
+/// 一起处理 says before each step that it goes on (`what`: its translated name), and None at its end.
+#[tauri::command]
+fn between_steps(state: State<'_, AppState>, what: Option<String>) {
+    if let Ok(mut r) = state.rest.lock() {
+        *r = what.map(|w| (w, std::time::Instant::now()));
     }
 }
 
@@ -276,6 +295,7 @@ async fn update_check(app: AppHandle) -> Result<updater::Status, String> {
 async fn update_install(app: AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
     // held from the click to the exit: the last check with GitHub (up to 8 s), a UAC prompt and the
     // 300 ms before RigWise quits must not let a clean, an install or a repair start and be cut off
+    idle(&state)?;
     let guard = begin(&state, tr!("安装机灵的更新"))?;
     let res = blocking(move || updater::install(&app)).await?;
     if matches!(res, Ok(None)) {
@@ -600,6 +620,13 @@ struct InUse {
     programs: Vec<String>,
     /// their exe names, sent back when the user agreed to close them
     exes: Vec<String>,
+}
+
+/// Which of the listed updates are still in their waiting time (trust.rs `waiting`).
+#[tauri::command]
+async fn apps_waiting(state: State<'_, AppState>) -> Result<Vec<trust::Waiting>, String> {
+    let updates = state.apps.lock().map_err(|_| tr!("内部错误"))?.updates.clone();
+    blocking(move || trust::waiting(&updates, settings::load().release_wait_days())).await
 }
 
 #[tauri::command]
@@ -2420,6 +2447,7 @@ pub fn run() {
             enable_system_restore,
             busy_state,
             quit_now,
+            between_steps,
             get_settings,
             save_settings,
             shared_memory_status,
@@ -2447,6 +2475,7 @@ pub fn run() {
             replace_app,
             stop_app_update,
             apps_in_use,
+            apps_waiting,
             scan_drivers,
             install_drivers,
             scan_catalog_drivers,

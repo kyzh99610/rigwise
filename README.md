@@ -33,6 +33,9 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 | **Driver updates** | **App updates** |
 | <img src="docs/screenshots/drivers.png" alt="Driver updates: the NVIDIA driver compared with the newest official one, Windows Update and Microsoft Update Catalog results, and a newer BIOS"> | <img src="docs/screenshots/apps.png" alt="App updates: Cursor, Git and HWiNFO with their current and latest versions"> |
 
+- **Do it all.** One dialog lists the ticked app updates, drivers, Windows updates, junk and dead registry entries. Confirm once, and RigWise does them in order.
+- **Find.** Press Ctrl+K to jump to any page, setting, installed program, startup item or device.
+
 ### Updates
 
 - **Apps.** Finds new versions through [winget](https://learn.microsoft.com/windows/package-manager/), shows download progress, and downloads the next app while the current one installs. Programs that winget doesn't know are marked with how they get their updates.

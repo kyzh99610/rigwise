@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, ProgressBarStatus, UserAttentionType } from "@tauri-apps/api/window";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { t, tk, count, num, lang, langInfo, initI18n } from "./i18n";
 import { logErrors } from "./errors";
@@ -16,6 +17,8 @@ type SysInfo = {
   gpus: Gpu[]; problem_devices: Problem[]; problems_unread?: boolean; is_admin: boolean; winget: string | null; reboot_pending: boolean; arch: string;
 };
 type AppUpdate = { id: string; name: string; installed: string; available: string; source: string; publisher: string; scope: string; ignored: boolean };
+/** trust.rs `Waiting`: an offered version that may be installed in `hours` */
+type Waiting = { id: string; version: string; hours: number };
 /** Files an uninstaller left in the program's own folder (uninstall.rs `Leftover`), with the program's name. */
 type UninstLeft = { name: string; dir: string; files: number; size: number; at_restart: boolean };
 /** What an uninstall switched on (uninstall.rs `Uninstalled`), with the program's name and its row's id.
@@ -308,6 +311,13 @@ const S = {
   stRestoreDone: false,
   // the overview lists the first HOME_WARNS hardware warnings until "show all" is clicked
   homeWarnsAll: false,
+  /** updates still in their waiting time (`waitKey` -> when it is over), as last asked */
+  waits: new Map<string, number>(),
+  /** the startup page's filter: everything, what starts with Windows, what is off, what has a remark */
+  stShow: "all" as "all" | "on" | "off" | "look",
+  /** 一起处理 while it runs, and what its last run did (the overview shows it until 知道了) */
+  batch: null as { n: number; total: number; stop: boolean; label: string } | null,
+  batchDone: null as { at: number; lines: string[]; bad: boolean } | null,
   sp: {
     drives: null as SpDrive[] | null, root: "", loading: false, prog: null as SpProgress | null, err: "",
     sum: null as SpSummary | null, view: null as SpView | null, tab: "notable" as "notable" | "tree" | "files",
@@ -417,11 +427,12 @@ const ICON: Record<string, string> = {
   safety: svg('<path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6z"/><path d="M12 8v8M8 12h8"/>'),
   repair: svg('<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/>'),
   junk: svg('<path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15"/><path d="M10 11v6M14 11v6"/>'),
-  registry: svg('<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z"/><path d="M17 14v6M14 17h6"/>'),
+  registry: svg('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>'),
   startup: svg('<path d="M12 3v8"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/>'),
-  uninstall: svg('<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/>'),
+  uninstall: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M9.5 12.5l5 4.5M14.5 12.5l-5 4.5"/>'),
   debloat: svg('<path d="M14 10l7-7"/><path d="M10.5 6.5l7 7-4 4c-2.3 2.3-6 3.4-10 3.5.1-4 1.2-7.7 3.5-10z"/><path d="M7.5 13.5l3 3.5"/>'),
   space: svg('<path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 2.5a9 9 0 0 1 6.5 6.5H15z"/>'),
+  find: svg('<circle cx="11" cy="11" r="7"/><path d="M16.2 16.2L21 21"/>'),
   settings: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
 };
 
@@ -446,7 +457,23 @@ const STEPS: [string, string[]][] = [
 let appVersion = "";
 /** A settings section to bring into view (`settings-at`): kept for 3 s, because the PawnIO and shared
  *  memory parts above 关于和更新 grow when their state arrives; dropped when the user scrolls. */
-let settingsAnchor: { id: string; until: number } | null = null;
+
+// ---------------------------------------------------------------- size of everything in the window
+/** 设置 → 外观和窗口 → 界面大小, also Ctrl + / Ctrl - / Ctrl 0. WebView2 scales the whole page, as a
+ *  browser does; the tray's panel keeps its size. */
+const ZOOMS = [0.9, 1, 1.1, 1.25, 1.5];
+let zoom = ZOOMS.find((z) => String(z) === localStorage.getItem("ui-zoom")) ?? 1;
+async function setZoom(z: number) {
+  zoom = z;
+  localStorage.setItem("ui-zoom", String(z));
+  try { await getCurrentWebview().setZoom(z); } catch { /* stays as it is */ }
+}
+/** One step larger or smaller, 0 = back to 100%. */
+function stepZoom(by: -1 | 0 | 1) {
+  const z = by ? ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, ZOOMS.indexOf(zoom) + by))] : 1;
+  if (z !== zoom) void setZoom(z).then(render);
+  toast(t("界面大小 {n}%", { n: Math.round(z * 100) }));
+}
 
 // ---------------------------------------------------------------- theme (light / dark / follow Windows)
 type Theme = "system" | "light" | "dark";
@@ -681,15 +708,22 @@ function resultHtml(r: ItemResult, live?: Status) {
     <td style="width:170px">${tag}${close}${closeOpened}${autoOff}</td></tr>`;
 }
 
-function toast(msg: string, kind: "ok" | "bad" | "" = "") {
+/** `act`: a button in the toast, such as 撤销 for what the click before it did. */
+function toast(msg: string, kind: "ok" | "bad" | "" = "", act?: { label: string; run: () => void }) {
   const el = document.createElement("div");
   el.className = `toast ${kind}`;
   el.textContent = msg;
   el.title = t("点一下关闭");
   el.addEventListener("click", () => el.remove());
+  if (act) {
+    const b = document.createElement("button");
+    b.textContent = act.label;
+    b.addEventListener("click", () => act.run());
+    el.appendChild(b);
+  }
   $("#toasts").appendChild(el);
   // long messages stay long enough to read; the pointer resting on one keeps it
-  const ms = Math.min(20000, Math.max(kind === "bad" ? 7000 : 4000, msg.length * 90));
+  const ms = Math.min(20000, Math.max(kind === "bad" || act ? 7000 : 4000, msg.length * 90));
   let timer = setTimeout(() => el.remove(), ms);
   el.addEventListener("mouseenter", () => clearTimeout(timer));
   el.addEventListener("mouseleave", () => { timer = setTimeout(() => el.remove(), 3000); });
@@ -697,6 +731,7 @@ function toast(msg: string, kind: "ok" | "bad" | "" = "") {
 
 /** `countdown`: the body is `countdown.body(n)`, n counting down once a second from the moment the
  *  dialog shows (not while it waits behind another one); at 0 it answers "extra". */
+type Pick_ = { label: string; desc: string; on: boolean; off?: boolean };
 type ModalOpts = {
   title: string;
   body: string;
@@ -707,6 +742,8 @@ type ModalOpts = {
   countdown?: { secs: number; body: (n: number) => string };
   /** a long text shown below the body in a scrolling box (the feedback center's report) */
   pre?: string;
+  /** things to tick below the body; `on` holds the answer. The main button waits until one is ticked */
+  picks?: Pick_[];
   wide?: boolean;
 };
 /** Esc answers "cancel" (or "ok" when there is no cancel button); Tab stays inside the dialog. The
@@ -723,13 +760,21 @@ function modal(o: ModalOpts): Promise<"ok" | "cancel" | "extra"> {
 function showModal(o: ModalOpts): Promise<"ok" | "cancel" | "extra"> {
   return new Promise((resolve) => {
     const root = $("#modal-root");
+    closeFind();
     const before = document.activeElement as HTMLElement | null;
     root.innerHTML = `<div class="modal-bg"><div class="modal${o.wide ? " wide" : ""}" role="dialog" aria-modal="true" aria-labelledby="modal-title"><h3 id="modal-title">${esc(o.title)}</h3><div class="body">${esc(o.body)}</div>
       ${o.pre !== undefined ? `<pre class="out modal-pre" tabindex="0">${esc(o.pre)}</pre>` : ""}
+      ${o.picks ? `<div class="picks">${o.picks.map((x, i) => `<label class="pick${x.off ? " off" : ""}"><input type="checkbox" data-pick="${i}" ${x.on && !x.off ? "checked" : ""} ${x.off ? "disabled" : ""}><span><b>${esc(x.label)}</b><span class="meta">${esc(x.desc)}</span></span></label>`).join("")}</div>` : ""}
       <div class="acts">${o.extra ? `<button class="btn" data-m="extra">${esc(o.extra)}</button>` : ""}
       ${o.cancel !== "" ? `<button class="btn" data-m="cancel">${esc(o.cancel ?? t("取消"))}</button>` : ""}
       <button class="btn primary${o.danger ? " danger" : ""}" data-m="ok">${esc(o.ok ?? t("确定"))}</button></div></div></div>`;
     const buttons = [...root.querySelectorAll<HTMLButtonElement>("[data-m]")];
+    const okButton = buttons.find((b) => b.dataset.m === "ok");
+    const boxes = [...root.querySelectorAll<HTMLInputElement>("[data-pick]")];
+    boxes.forEach((b) => b.addEventListener("change", () => {
+      o.picks![Number(b.dataset.pick)].on = b.checked;
+      if (okButton) okButton.disabled = !boxes.some((x) => x.checked);
+    }));
     let left = o.countdown?.secs ?? 0;
     const body = root.querySelector<HTMLElement>(".body");
     if (o.countdown && body) body.textContent = o.countdown.body(left);
@@ -753,8 +798,9 @@ function showModal(o: ModalOpts): Promise<"ok" | "cancel" | "extra"> {
         close(o.cancel !== "" ? "cancel" : "ok");
       } else if (ev.key === "Tab") {
         ev.preventDefault();
-        const i = buttons.indexOf(document.activeElement as HTMLButtonElement);
-        buttons[(i + (ev.shiftKey ? buttons.length - 1 : 1) + buttons.length) % buttons.length].focus();
+        const stops = [...boxes, ...buttons].filter((x) => !x.disabled);
+        const i = stops.indexOf(document.activeElement as HTMLButtonElement);
+        stops[(i + (ev.shiftKey ? stops.length - 1 : 1) + stops.length) % stops.length].focus();
       } else if (!(ev.key === "Enter" || ev.key === " ")) {
         // shortcuts of the page (F5, Ctrl+1 …) wait until the dialog is answered
         if (/^F\d+$/.test(ev.key) || ev.ctrlKey || ev.altKey) ev.preventDefault();
@@ -766,6 +812,9 @@ function showModal(o: ModalOpts): Promise<"ok" | "cancel" | "extra"> {
     (buttons.find((b) => b.dataset.m === (o.danger && o.cancel !== "" ? "cancel" : "ok")) ?? buttons[0]).focus();
   });
 }
+
+/** A job runs now; not in the pause between two steps of 一起处理, when S.busy is set too. */
+const working = () => !!S.busy && !(S.batch && !S.job);
 
 /** A job is running: reopening or restarting now would cut it off. */
 function refuseWhileBusy(): boolean {
@@ -820,13 +869,17 @@ function startJob(task: string, label: string, status: Record<string, Status> | 
 /** `queue`: false while a question about this job is still open; the caller starts the queue then. */
 async function endJob(queue = true) {
   const label = S.busy;
-  S.busy = null;
+  // between two steps of 一起处理 the window stays busy: another job, a language change or a restart
+  // would cut the steps that are left
+  S.busy = S.batch?.label ?? null;
   S.job = null;
   // apps released with 现在就装 while this job ran start now
   if (queue) setTimeout(runQueuedApps, 0);
   void win.setProgressBar({ status: ProgressBarStatus.None }).catch(() => {});
   try {
-    if (label && !(await win.isFocused())) await win.requestUserAttention(UserAttentionType.Informational);
+    // 一起处理 calls once, at its end
+    const more = S.batch && !S.batch.stop && S.batch.n < S.batch.total;
+    if (label && !more && !(await win.isFocused())) await win.requestUserAttention(UserAttentionType.Informational);
   } catch {
     /* ignore */
   }
@@ -866,7 +919,7 @@ function jobOverall(j: Job): number | null {
 
 function jobHtml() {
   const j = S.job;
-  if (!j) return "";
+  if (!j) return S.batch ? `<div class="job"><div class="job-head"><i class="spin"></i>${batchTag()}<b>${esc(t("正在重新扫描，然后做下一步"))}</b><span class="grow"></span>${batchStopButton()}</div></div>` : "";
   const map = jobStatusMap(j.task);
   let which = "";
   if (j.ids.length > 1 && map) {
@@ -877,13 +930,17 @@ function jobHtml() {
     which = name ? t("第 {n} / {total} 项：{name}", { n, total: j.ids.length, name }) : t("第 {n} / {total} 项", { n, total: j.ids.length });
   }
   const overall = jobOverall(j);
-  return `<div class="job"><div class="job-head"><i class="spin"></i><b>${esc(t("正在{what}", { what: j.label }))}</b>
+  return `<div class="job"><div class="job-head"><i class="spin"></i>${batchTag()}<b>${esc(t("正在{what}", { what: j.label }))}</b>
       ${which ? `<span class="muted">${esc(which)}</span>` : ""}<span class="grow"></span>
-      <span class="muted" id="job-elapsed">${esc(t("已用 {time}", { time: fmtElapsed(Date.now() - j.start) }))}</span>${j.task === "safety" ? safetyStopButton() : j.stage === "restore" ? restoreStopButton(j) : ""}</div>
+      <span class="muted" id="job-elapsed">${esc(t("已用 {time}", { time: fmtElapsed(Date.now() - j.start) }))}</span>${j.task === "safety" ? safetyStopButton() : j.stage === "restore" ? restoreStopButton(j) : ""}${batchStopButton()}</div>
     ${barHtml(overall, true)}
     <div class="meta">${esc(j.message)}</div>
     <div class="muted small">${esc(t("这段时间电脑不会自动睡眠，可以去做别的事；完成后任务栏图标会闪一下提醒你。"))}</div></div>`;
 }
+
+/** 一起处理 in the job panel: "第 2 / 4 步", and the way to leave out the steps after this one. */
+const batchTag = () => (S.batch ? `<span class="tag info">${esc(t("第 {n} / {total} 步", { n: S.batch.n, total: S.batch.total }))}</span>` : "");
+const batchStopButton = () => (S.batch && S.batch.n < S.batch.total ? ` <button class="btn sm" data-act="batch-stop" ${S.batch.stop ? "disabled" : ""}>${esc(S.batch.stop ? t("做完这一步就停") : t("后面的不做了"))}</button>` : "");
 
 /** A restore point can take minutes, or hang when Windows installs something at the same time: with no way
  *  out the window looked dead for 7 minutes (COLORFUL X870E, 2026-12-25). Stopped, the user is asked
@@ -907,8 +964,8 @@ async function callWithRestore<T extends { confirm: string | null }>(
   let skip = false;
   for (;;) {
     // the queued apps may have started while the user read the question before this
-    if (S.busy) {
-      toast(t("正在{cur}，请等它完成再操作", { cur: S.busy }), "bad");
+    if (working()) {
+      toast(t("正在{cur}，请等它完成再操作", { cur: S.busy ?? "" }), "bad");
       return null;
     }
     begin();
@@ -922,6 +979,8 @@ async function callWithRestore<T extends { confirm: string | null }>(
     }
     await endJob(!out.confirm);
     if (!out.confirm) return out;
+    // 一起处理 waits here for an answer, and nobody may be sitting in front of it
+    if (S.batch) void win.isFocused().then((f) => (f ? undefined : win.requestUserAttention(UserAttentionType.Critical))).catch(() => {});
     const r = await modal({ title: t("没能创建还原点"), body: t("{reason}\n\n不创建还原点也要继续吗？", { reason: out.confirm }), ok: t("继续"), cancel: t("先不做"), extra: t("开启系统还原再做") });
     if (r === "ok") {
       skip = true;
@@ -948,21 +1007,23 @@ const ownTicks: Record<"apps" | "drivers" | "catalog" | "wu" | "registry" | "deb
 /** The ticks after a rescan: what the user ticked or unticked stays so, every other row is at its
  *  default. Software and drivers used to be ticked again by every rescan, so the next click installed
  *  what the user had just left out. `whole`: the source answered in full, so a row it doesn't list is
- *  gone; after a failed lookup the choices wait for the next answer. `keys`: what a choice is
- *  remembered by where the row's id isn't always the same. */
-function keepTicks<T>(list: keyof typeof ownTicks, old: T[] | undefined, ticked: Set<string>, now: T[], whole: boolean, id: (x: T) => string, start: (x: T) => boolean, keys: (x: T) => string[] = (x) => [id(x)]): Set<string> {
+ *  gone; after a failed lookup the choices wait for the next answer. `start` null: not ticked for now
+ *  (a version in its waiting time), so an empty box there says nothing about what the user wants.
+ *  `keys`: what a choice is remembered by where the row's id isn't always the same. */
+function keepTicks<T>(list: keyof typeof ownTicks, old: T[] | undefined, ticked: Set<string>, now: T[], whole: boolean, id: (x: T) => string, start: (x: T) => boolean | null, keys: (x: T) => string[] = (x) => [id(x)]): Set<string> {
   const own = ownTicks[list];
   for (const x of old ?? []) {
+    const [on, by] = [ticked.has(id(x)), start(x)];
     for (const k of keys(x)) {
-      if (ticked.has(id(x)) === start(x)) own.delete(k);
-      else own.set(k, ticked.has(id(x)));
+      if (by === null ? !on && own.get(k) : on === by) own.delete(k);
+      else if (by !== null || on) own.set(k, on);
     }
   }
   if (whole) {
     const all = new Set(now.flatMap(keys));
     for (const k of [...own.keys()]) if (!all.has(k)) own.delete(k);
   }
-  return new Set(now.filter((x) => keys(x).map((k) => own.get(k)).find((v) => v !== undefined) ?? start(x)).map(id));
+  return new Set(now.filter((x) => keys(x).map((k) => own.get(k)).find((v) => v !== undefined) ?? start(x) ?? false).map(id));
 }
 
 /** A catalog driver by the driver and the devices it is for: the Update Catalog lists one driver under
@@ -984,8 +1045,9 @@ async function scanApps(after = false, auto = false) {
   try {
     const apps = await invoke<AppScan>("scan_apps");
     if (S.appsAgain) return;
-    S.appSel = keepTicks("apps", S.apps?.updates, S.appSel, apps.updates, !apps.winget_error && !apps.offline, (u) => u.id, (u) => !u.ignored);
+    S.appSel = keepTicks("apps", S.apps?.updates, S.appSel, apps.updates, !apps.winget_error && !apps.offline, (u) => u.id, (u) => (u.ignored ? false : S.waits.has(waitKey(u)) ? null : true));
     S.apps = apps;
+    void loadWaits();
     if (appsUnsure()) retryLater(S.appsRetry, () => void scanApps(false, true));
   } catch (e) {
     S.appsErr = errText(e);
@@ -994,6 +1056,32 @@ async function scanApps(after = false, auto = false) {
     if (S.appsAgain) { S.appsAgain = false; void scanApps(); }
     else render();
   }
+}
+
+const waitKey = (u: { id: string; available: string }) => `${u.id}\n${u.available}`;
+/** Hours until this version may be installed (设置 → 新版本发布满几天才更新); 0 = now, or not known. */
+const waitHours = (u: AppUpdate) => Math.max(0, Math.ceil(((S.waits.get(waitKey(u)) ?? 0) - Date.now()) / 3600e3));
+const waitText = (h: number) => (h <= 36 ? t("约 {n} 小时后可以装", { n: h }) : t("约 {n} 天后可以装", { n: Math.round(h / 24) }));
+
+let waitAsk = 0;
+/** Which of the listed versions are too new to install yet. It is asked after the list is on screen: the
+ *  dates come from GitHub. Such a row isn't ticked and doesn't count, and is ticked again once its time is
+ *  over; what the user ticked or unticked stays. */
+async function loadWaits() {
+  const scan = S.apps, my = ++waitAsk;
+  const got = await invoke<Waiting[]>("apps_waiting").catch(() => null);
+  // asked again since (another list, other days): that answer counts
+  if (!got || !scan || S.apps !== scan || my !== waitAsk) return;
+  const now = new Map(got.map((w) => [waitKey({ id: w.id, available: w.version }), Date.now() + w.hours * 3600e3]));
+  for (const u of scan.updates) {
+    const [was, is] = [S.waits.has(waitKey(u)), now.has(waitKey(u))];
+    if (u.ignored || was === is) continue;
+    if (!is) { if (ownTicks.apps.get(u.id) !== false) S.appSel.add(u.id); }
+    // left out by the user before the answer came: it stays out when the wait is over
+    else if (!S.appSel.delete(u.id)) ownTicks.apps.set(u.id, false);
+  }
+  S.waits = now;
+  render();
 }
 
 /** The PC's summary (the overview's header, whether this is the administrator's copy, a pending
@@ -1601,9 +1689,9 @@ async function updateApps() {
   let body = t("将依次更新 {n} 个软件：{names}\n\n每个软件都会：\n① 从官方地址下载安装包\n② 核对 SHA-256（必须和微软 winget 官方清单一致）、数字签名，并用 Defender 扫描\n③ 静默安装\n④ 确认版本已经更新\n⑤ 删除安装包\n\n更新时这些软件可能会被关闭，请先保存工作。", { n: list.length, names: list.map((u) => bareName(u.name, u.id)).join(t("、")) });
   if (!S.admin) body += "\n\n" + t("⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。");
   // picked again after the release-age wait held them: offer to skip the wait for exactly these versions
-  const waiting = list.filter((u) => heldFor(u)?.kind === "wait");
+  const waiting = list.filter((u) => heldFor(u)?.kind === "wait" || waitHours(u) > 0);
   if (waiting.length)
-    body += "\n\n" + t("其中这些上次因为新版本发布还不满等待天数，先没装：\n{names}\n\n点“现在一起装”会跳过等待、直接装这些版本（哈希、签名、签名者、病毒扫描照常检查）；点“开始更新”的话它们继续等。", { names: waiting.map((u) => `• ${u.name} ${u.available}`).join("\n") });
+    body += "\n\n" + t("其中这些新版本发布还不满等待天数：\n{names}\n\n点“现在一起装”会跳过等待、直接装这些版本（哈希、签名、签名者、病毒扫描照常检查）；点“开始更新”的话它们继续等。", { names: waiting.map((u) => `• ${u.name} ${u.available}`).join("\n") });
   // one extra button: the held versions the user picked again win (the banner above still offers 以管理员身份重新打开)
   const extra = waiting.length ? t("现在一起装") : !S.admin ? t("以管理员身份重新打开") : undefined;
   const r = await modal({ title: t("更新软件"), body, ok: t("开始更新"), extra });
@@ -1611,7 +1699,7 @@ async function updateApps() {
   if (r === "extra") {
     for (const u of waiting) {
       try {
-        await invoke("approve_install", { kind: "wait", id: u.id, value: heldFor(u)!.value });
+        await invoke("approve_install", { kind: "wait", id: u.id, value: u.available });
       } catch (e) {
         return toast(errText(e), "bad");
       }
@@ -1667,13 +1755,16 @@ const appQueue: AppUpdate[] = [];
 
 /** Start the queued apps once nothing else is running. */
 function runQueuedApps() {
-  if (S.busy || !appQueue.length) return;
+  if (working() || !appQueue.length) return;
   void runAppUpdates(appQueue.splice(0), true);
 }
 
+/** What a job said at its end, for 一起处理's list; nothing when it didn't run. */
+type Said = { text: string; bad: boolean } | undefined;
+
 /** `merge`: replace only these apps' rows in the results list (a re-run of held apps), keep the others. */
-async function runAppUpdates(list: AppUpdate[], merge = false) {
-  if (S.busy) {
+async function runAppUpdates(list: AppUpdate[], merge = false): Promise<Said> {
+  if (working()) {
     for (const u of list) {
       if (!appQueue.some((q) => q.id === u.id)) appQueue.push(u);
       S.appStatus[u.id] = { stage: "wait", message: t("排队中：前面的装完就自动开始") };
@@ -1682,6 +1773,7 @@ async function runAppUpdates(list: AppUpdate[], merge = false) {
     return;
   }
   const ids = list.map((u) => u.id);
+  let said: Said;
   startJob("apps", t("更新软件"), S.appStatus, ids, Object.fromEntries(list.map((u) => [u.id, u.name])));
   try {
     const close = ids.filter((id) => closeOk.has(id)).map((id) => [id, closeOk.get(id)!]);
@@ -1705,8 +1797,10 @@ async function runAppUpdates(list: AppUpdate[], merge = false) {
     const msg = held
       ? t("软件更新完成：成功 {ok} 个，失败 {failed} 个，{held} 个等你决定", { ok, failed, held })
       : t("软件更新完成：成功 {ok} 个，失败 {failed} 个", { ok, failed });
-    toast(countsThen(msg, unsure, restart, stopped), failed ? "bad" : held || unsure || restart ? "" : "ok");
+    said = { text: countsThen(msg, unsure, restart, stopped), bad: failed > 0 };
+    toast(said.text, failed ? "bad" : held || unsure || restart ? "" : "ok");
   } catch (e) {
+    said = { text: t("{name}：{e}", { name: t("更新软件"), e: errText(e) }), bad: true };
     toast(errText(e), "bad");
   } finally {
     // Only the apps released while this ran keep a status ("排队中"); they start next. Decide both
@@ -1720,6 +1814,7 @@ async function runAppUpdates(list: AppUpdate[], merge = false) {
     if (next) runQueuedApps();
     else void scanApps(true);
   }
+  return said;
 }
 
 /** The user's decision on an update the safety checks held back, then that one app is updated again. */
@@ -1732,8 +1827,7 @@ function bareName(name: string, id: string) {
 
 async function allowHeldUpdate(id: string, kind: string, value: string) {
   if (kind === "replace") return replaceApp(id);
-  const r0 = S.appResults.find((x) => x.id === id);
-  const name = r0?.name ?? id;
+  const name = S.appResults.find((x) => x.id === id)?.name ?? S.apps?.updates.find((x) => x.id === id)?.name ?? id;
   const body = kind === "signer"
     ? t("{name} 新安装包的签名者和已装的版本不一样。\n\n这可能只是软件公司改了名字或换了证书，也可能是官方网站被黑、安装包被人下毒。建议先去它的官方网站或新闻里确认一下。\n\n确认后只放行这一个安装包（按 SHA-256 认定），换了别的文件还会拦下来。", { name })
     : t("{name} {version} 发布时间还不长。\n\n官方安装包被人下毒的事，一般几天内就会被发现。现在就装会跳过这段等待，其他检查（哈希、签名、签名者、病毒扫描）照常进行。", { name: bareName(name, id), version: value });
@@ -1913,21 +2007,22 @@ function twins(list: string[], mark = (x: string, n: number) => `${x} ×${n}`): 
 
 /** `only`: install just this catalog driver (the button on a device card); `vendorId`: just the
  *  maker's package of a row on the Intel / AMD card (Intel: a device id, with every device the
- *  package covers; AMD: "amd:chipset"). */
-async function installDrivers(only?: string, vendorId?: string) {
+ *  package covers; AMD: "amd:chipset"). `asked`: exactly these were agreed to in 一起处理's dialog
+ *  (`driverPicks`), so nothing is asked again and nothing a rescan ticked since is added. */
+async function installDrivers(only?: string, vendorId?: string, asked?: Set<string>): Promise<Said> {
   if (!S.drv) return;
   const single = !!(only || vendorId);
-  const list = single ? [] : S.drv.wu_drivers.filter((d) => S.drvSel.has(d.id));
+  const list = single ? [] : S.drv.wu_drivers.filter((d) => (asked ? asked.has(d.id) : S.drvSel.has(d.id)));
   const ids = list.map((d) => d.id);
   const nv = nvUpdate();
-  const nvidia = !single && !!nv && S.nvidiaSel;
-  const cat = (S.cat?.drivers ?? []).filter((x) => (single ? x.guid === only : S.catSel.has(x.guid)));
+  const nvidia = !single && !!nv && (asked ? asked.has(nvKey(nv)) : S.nvidiaSel);
+  const cat = (S.cat?.drivers ?? []).filter((x) => (single ? x.guid === only : asked ? asked.has(x.guid) : S.catSel.has(x.guid)));
   const offers = S.drv.intel_offers ?? [];
   const pkg = offers.find((o) => o.instance === vendorId && o.can_install)?.package_id;
   const intel = pkg === undefined ? [] : offers.filter((o) => o.package_id === pkg && o.can_install);
   const amd = (S.drv.amd_offers ?? []).filter((o) => o.id === vendorId && o.can_install);
-  if (!ids.length && !nvidia && !cat.length && !intel.length && !amd.length) return toast(t("请先勾选要安装的驱动"));
-  if (!S.admin) return askAdmin(t("安装驱动"));
+  if (!ids.length && !nvidia && !cat.length && !intel.length && !amd.length) return void toast(t("请先勾选要安装的驱动"));
+  if (!S.admin) return void askAdmin(t("安装驱动"));
   const parts = [] as string[];
   if (nvidia) {
     const cards = S.drv.gpus.filter((g) => g.vendor === "nvidia" && g.update_available && g.latest === nv!.latest).map((g) => g.name);
@@ -1966,7 +2061,7 @@ async function installDrivers(only?: string, vendorId?: string) {
   else if (intel.length) notes.push(t("机灵会先核对 Intel 驱动目录里的校验值、Intel 的数字签名并做病毒扫描，然后打开 Intel 自己的安装程序（Intel 不允许这些驱动静默安装），请在它的窗口里按提示点完；装完机灵会确认设备用上了新驱动。"));
   if (amd.length) notes.push(t("机灵会先核对 AMD 的数字签名并做病毒扫描（AMD 不公布校验值），然后打开 AMD 自己的安装程序，请在它的窗口里按提示点完；装完机灵会确认装上了新版本。"));
   if (amdGfx) notes.push(t("AMD 的安装程序会先问解压到哪里：用默认的 {dir} 就行，机灵会先把它设成只有管理员能改。笔记本和一体机：AMD 建议优先用电脑厂商提供的驱动，装了 AMD 官网的版本有问题时再装回厂商的。", { dir: "C:\\AMD" }));
-  const r = await modal({
+  const r = asked ? "ok" : await modal({
     title: t("安装驱动"),
     body: t("将安装：\n· {list}", { list: parts.join("\n· ") }) + "\n\n" + notes.filter(Boolean).join(/^(zh|ja)/.test(lang) ? "" : " "),
     ok: t("开始安装"),
@@ -1985,6 +2080,7 @@ async function installDrivers(only?: string, vendorId?: string) {
     t("安装驱动"),
   );
   S.drvStatus = {};
+  let said: Said;
   if (out) {
     // every picked item gets a result: one the backend no longer had on offer (a rescan ran
     // meanwhile, or it was installed already) is named, not left out (0.8.18 review: the toast said
@@ -2001,7 +2097,8 @@ async function installDrivers(only?: string, vendorId?: string) {
     for (const g of done) S.catSel.delete(g);
     const c = resultCounts(out.results);
     const ok = out.results.filter((x) => x.ok).length;
-    toast(countsThen(t("驱动安装完成：成功 {ok} 个，失败 {failed} 个", { ok: c.ok, failed: c.failed }), c.unsure, c.restart, 0, c.gone), c.failed ? "bad" : c.unsure || c.restart || c.gone ? "" : "ok");
+    said = { text: countsThen(t("驱动安装完成：成功 {ok} 个，失败 {failed} 个", { ok: c.ok, failed: c.failed }), c.unsure, c.restart, 0, c.gone), bad: c.failed > 0 };
+    toast(said.text, c.failed ? "bad" : c.unsure || c.restart || c.gone ? "" : "ok");
     void scanDrivers(true);
     refreshJunk();
     // the hardware page shows each graphics card's driver version (it said 621.40 after the update
@@ -2009,6 +2106,7 @@ async function installDrivers(only?: string, vendorId?: string) {
     if (ok && H.hw) void loadHw();
   }
   await refreshReboot();
+  return said;
 }
 
 /** A Windows Update result the backend could name only by its id (the update had left the
@@ -2018,12 +2116,14 @@ function namedByScan(results: { id: string; name: string }[], names: Record<stri
   for (const r of results) if (r.name === r.id && names[r.id]) r.name = names[r.id];
 }
 
-async function cleanJunk() {
+/** `asked` as in installDrivers. */
+async function cleanJunk(asked?: Set<string>): Promise<Said> {
   if (!S.junk) return;
-  const items = S.junk.filter((j) => S.junkSel.has(j.id) && j.available);
-  if (!items.length) return toast(t("请先勾选要清理的项目"));
+  const items = S.junk.filter((j) => (asked ?? S.junkSel).has(j.id) && j.available);
+  if (!items.length) return void toast(t("请先勾选要清理的项目"));
   const total = items.reduce((a, b) => a + b.size, 0);
-  const r = await modal({
+  let said: Said;
+  const r = asked ? "ok" : await modal({
     title: t("清理垃圾文件"),
     body: t("将清理 {n} 项，约 {size}：\n· {list}\n\n正在被使用的文件会自动跳过。", { n: items.length, size: fmtSize(total), list: items.map((i) => i.name).join("\n· ") }),
     ok: t("开始清理"),
@@ -2034,26 +2134,30 @@ async function cleanJunk() {
     S.junkResults = await invoke<CleanResult[]>("clean_junk", { ids: items.map((i) => i.id) });
     const freed = S.junkResults.reduce((a, b) => a + b.freed, 0);
     const failed = S.junkResults.filter((x) => !x.ok).length;
-    if (failed) toast(t("释放了 {size}，{n} 项没能完成，看页面上的说明", { size: fmtSize(freed), n: failed }), "bad");
-    else toast(t("清理完成，释放了 {size}", { size: fmtSize(freed) }), "ok");
+    said = failed ? { text: t("释放了 {size}，{n} 项没能完成，看页面上的说明", { size: fmtSize(freed), n: failed }), bad: true } : { text: t("清理完成，释放了 {size}", { size: fmtSize(freed) }), bad: false };
+    toast(said.text, failed ? "bad" : "ok");
   } catch (e) {
+    said = { text: t("{name}：{e}", { name: t("清理垃圾"), e: errText(e) }), bad: true };
     toast(errText(e), "bad");
   } finally {
     await endJob();
     S.junkStatus = {};
     void scanJunk();
   }
+  return said;
 }
 
-async function fixRegistry() {
+/** `asked` as in installDrivers. */
+async function fixRegistry(asked?: Set<string>): Promise<Said> {
   if (!S.reg) return;
-  const picked = S.reg.filter((i) => S.regSel.has(i.id));
+  const picked = S.reg.filter((i) => (asked ?? S.regSel).has(i.id));
   const ids = picked.map((i) => i.id);
-  if (!ids.length) return toast(t("请先勾选要修复的项目"));
+  if (!ids.length) return void toast(t("请先勾选要修复的项目"));
   // rows, as the list and the button count them (MuiCache's two values of one program are one row);
   // registry::fix counts its result the same way
   const rows = regGroups(picked).length;
-  const r = await modal({
+  let said: Said;
+  const r = asked ? "ok" : await modal({
     title: t("修复注册表"),
     body: t("将修复 {n} 个问题。\n每一项在删除前都会先导出成 .reg 备份文件，随时可以在下面“备份与还原”里一键恢复。", { n: rows }) + (S.settings?.restore_point && S.admin ? "\n" + t("另外还会先创建一个系统还原点。") : ""),
     ok: t("备份并修复"),
@@ -2069,9 +2173,126 @@ async function fixRegistry() {
     // per row like the list when everything worked; per value when some failed (they may share a row)
     S.regResult = out.result.failed ? out.result : { ...out.result, fixed: rows };
     const { fixed, failed } = S.regResult;
+    said = { text: t("{name}：{e}", { name: t("注册表"), e: failed ? t("已修复 {n} 项，{failed} 项失败", { n: fixed, failed }) : t("已修复 {n} 项", { n: fixed }) }), bad: failed > 0 };
     toast(failed ? t("已修复 {n} 项，{failed} 项失败", { n: fixed, failed }) : t("已修复 {n} 项", { n: fixed }), failed ? "bad" : "ok");
   }
   void scanRegistry();
+  return said;
+}
+
+// ------------------------------------------------------------------ 一起处理: everything found, after one dialog
+type Step = Pick_ & { id: "apps" | "winupdate" | "drivers" | "junk" | "registry"; ids: string[] };
+
+/** NVIDIA's driver by its version: agreeing to one doesn't agree to the next. */
+const nvKey = (g: { latest?: string | null }) => `nvidia ${g.latest}`;
+
+/** What is ticked on the pages and can be done without another question: nothing that is optional, a
+ *  feature update, older than what runs, a BIOS, or still in its waiting time. Those stay on their pages. */
+function openSteps(): Step[] {
+  const out: Step[] = [];
+  // all of them, however many: this is what the click agrees to
+  const names = (v: string[]) => v.join(t("、"));
+  const add = (id: Step["id"], label: string, desc: string, ids: string[], off = false) => { if (ids.length) out.push({ id, label, desc: off ? t("需要管理员权限") : desc, on: !off, off, ids }); };
+  const apps = (S.apps?.updates ?? []).filter((u) => S.appSel.has(u.id) && !u.ignored && !waitHours(u));
+  add("apps", t("更新 {n} 个软件", { n: apps.length }), [names(apps.map((u) => `${bareName(u.name, u.id)} ${u.available}`)), S.admin ? "" : t("⚠ 现在不是管理员身份，部分软件安装时 Windows 会弹窗问你，建议先以管理员身份重新打开。")].filter(Boolean).join("\n"), apps.map(waitKey));
+  const nv = S.nvidiaSel ? nvUpdate() : undefined;
+  const drv = (S.drv?.wu_drivers ?? []).filter((x) => S.drvSel.has(x.id) && wuCounts(x) && !isFirmware(x));
+  const cat = S.catLoading ? [] : (S.cat?.drivers ?? []).filter((x) => S.catSel.has(x.guid) && x.kind !== "store" && !x.instead);
+  const all = [...(nv ? [t("NVIDIA 驱动 {version}", { version: nv.latest })] : []), ...drv.map((x) => x.title), ...cat.map((x) => `${x.model} ${x.version}`)];
+  const black = !!nv || drv.some((x) => ["display", "video"].includes(x.class.toLowerCase()));
+  add("drivers", t("安装 {n} 个驱动", { n: all.length }), [names(all), black ? t("安装显卡驱动时屏幕会黑几秒，远程连接也可能断开，都属于正常现象。装完之前不要关机或断电，否则正在写的文件会损坏。") : ""].filter(Boolean).join("\n"), [...(nv ? [nvKey(nv)] : []), ...drv.map((x) => x.id), ...cat.map((x) => x.guid)], !S.admin);
+  // after the drivers: a system update that waits for a restart can keep Windows from installing more
+  const wu = (S.drv?.system_updates ?? []).filter((u) => S.wuSel.has(u.id) && !u.definitions && !u.optional && !u.big);
+  add("winupdate", t("安装 {n} 个 Windows 更新", { n: wu.length }), [names(wu.map((u) => u.title)), wu.some((u) => u.reboot) ? t("其中有的装完可能要重启电脑才生效，机灵不会自己重启。") : ""].filter(Boolean).join("\n"), wu.map((u) => u.id), !S.admin);
+  const junk = (S.junk ?? []).filter((j) => S.junkSel.has(j.id) && j.available && j.size > 0);
+  const size = junk.reduce((n, j) => n + j.size, 0);
+  if (size >= 10 * 1048576) add("junk", t("清理 {size} 垃圾", { size: fmtSize(size) }), names(junk.map((j) => j.name)), junk.map((j) => j.id));
+  const reg = (S.reg ?? []).filter((i) => S.regSel.has(i.id));
+  add("registry", t("修复 {n} 个失效的注册表条目", { n: regGroups(reg).length }), t("每一项删除前都会先备份，随时能还原。"), reg.map((i) => i.id), !S.admin);
+  return out;
+}
+
+/** Whether anything of a step is still on offer: an update can take care of what the next step would do.
+ *  null: the rescan before it failed or answered only in part, so nobody knows. */
+function stillOpen(s: Step): boolean | null {
+  const has = (x: { id: string }) => s.ids.includes(x.id);
+  if (s.id === "apps") return true;
+  if (s.id === "winupdate") return !!S.drv?.system_updates.some(has) || (wuComplete() && !S.drvErr ? false : null);
+  if (s.id === "junk") return !!S.junk?.some((j) => has(j) && j.available) || (S.junkErr ? null : false);
+  if (s.id === "registry") return !!S.reg?.some(has) || (S.regErr ? null : false);
+  const nv = nvUpdate();
+  return (!!nv && s.ids.includes(nvKey(nv))) || !!S.drv?.wu_drivers.some(has) || !!S.cat?.drivers.some((x) => s.ids.includes(x.guid)) || (wuComplete() && !S.drvErr && !catIncomplete() ? false : null);
+}
+
+/** What the scans found, one after the other, after one dialog that lists it. Each step is the page's own
+ *  job with its checks, restore point and result; only its question isn't asked a second time. */
+async function doAll(changed = false) {
+  if (refuseWhileBusy()) return;
+  const steps = openSteps();
+  if (!steps.length) return;
+  const r = await modal({
+    title: t("一起处理"),
+    body: (changed ? t("刚才又扫描完一次，清单变了，请再看一遍。") + "\n\n" : "") + t("勾选的会按顺序做完，中间不用守着。每一步的安全检查和单独做时一样，结果会写在总览和各自的页面上。"),
+    picks: steps,
+    ok: t("开始处理"),
+    extra: steps.some((s) => s.off) ? t("以管理员身份重新打开") : undefined,
+  });
+  if (r === "extra") return askAdmin(t("安装驱动和系统更新"));
+  const todo = steps.filter((s) => s.on && !s.off);
+  if (r !== "ok" || !todo.length) return;
+  // a scan that ended while the dialog was open can have brought another version: agree to that list first
+  const now = openSteps();
+  if (todo.some((s) => now.find((x) => x.id === s.id)?.ids.join("\n") !== s.ids.join("\n"))) return doAll(true);
+  // the one question that has to be asked first: which running programs may be closed
+  let apps = (S.apps?.updates ?? []).filter((u) => todo.some((s) => s.id === "apps" && s.ids.includes(waitKey(u))));
+  if (apps.length) {
+    const go = await confirmInUse(apps);
+    if (!go) return;
+    apps = go;
+  }
+  if (refuseWhileBusy()) return;
+  const batch = (S.batch = { n: 0, total: todo.length, stop: false, label: t("一起处理") });
+  S.busy = batch.label;
+  S.batchDone = null;
+  const lines: Said[] = [];
+  try {
+    for (const s of todo) {
+      if (!batch.stop) {
+        batch.n++;
+        // the backend knows about the pause as well: closing the window asks first, as during a job
+        await invoke("between_steps", { what: batch.label }).catch(() => {});
+        render();
+        await settled();
+      }
+      const open = batch.stop || stillOpen(s);
+      if (batch.stop || !open) {
+        lines.push({ text: t("{name}：{e}", { name: s.label, e: batch.stop ? t("没做，你点了停止") : open === null ? t("没有做，因为刚才的重新扫描没能完成") : t("已经不用做了") }), bad: open === null });
+        continue;
+      }
+      const asked = new Set(s.ids);
+      const said = s.id === "apps" ? (apps.length ? await runAppUpdates(apps) : undefined)
+        : s.id === "winupdate" ? await installWinUpdates(undefined, asked)
+        : s.id === "drivers" ? await installDrivers(undefined, undefined, asked)
+        : s.id === "junk" ? await cleanJunk(asked)
+        : await fixRegistry(asked);
+      lines.push(said ?? { text: t("{name}：{e}", { name: s.label, e: t("没有做") }), bad: true });
+    }
+  } finally {
+    S.batch = null;
+    if (!S.job) S.busy = null;
+    void invoke("between_steps", { what: null }).catch(() => {});
+    S.batchDone = { at: Date.now(), lines: lines.map((x) => x!.text), bad: lines.some((x) => x!.bad) };
+    render();
+  }
+}
+
+/** Until the last step's own rescan is in: the next one works on the lists as they are then. A scan gets
+ *  five minutes; a job that runs meanwhile (an app released with 现在就装) as long as it takes. */
+async function settled() {
+  const until = Date.now() + 5 * 60000;
+  const wait = () => working() || appQueue.length || (Date.now() < until && (S.drvLoading || S.junkLoading || S.regLoading));
+  while (wait() && !S.batch?.stop) await new Promise((r) => setTimeout(r, 200));
+  // stopped: the job that runs is left alone, it reports by itself
 }
 
 async function scanLeftovers(after = false) {
@@ -2233,16 +2454,16 @@ async function restoreBackup(name: string) {
 }
 
 // ------------------------------------------------------------------ actions: Windows Update
-/** `only`: just this update (the repair step 用本软件重试), whatever is ticked. */
-async function installWinUpdates(only?: string) {
+/** `only`: just this update (the repair step 用本软件重试), whatever is ticked. `asked` as in installDrivers. */
+async function installWinUpdates(only?: string, asked?: Set<string>): Promise<Said> {
   if (!S.drv) return;
-  const list = S.drv.system_updates.filter((u) => (only ? u.id === only : S.wuSel.has(u.id)));
-  if (!list.length) return toast(t("请先勾选要安装的更新"));
-  if (!S.admin) return askAdmin(t("安装 Windows 更新"));
+  const list = S.drv.system_updates.filter((u) => (only ? u.id === only : asked ? asked.has(u.id) : S.wuSel.has(u.id)));
+  if (!list.length) return void toast(t("请先勾选要安装的更新"));
+  if (!S.admin) return void askAdmin(t("安装 Windows 更新"));
   // size 0 = Windows downloads only what this PC needs and can't say how much up front
   const total = list.every((u) => u.size > 0) ? list.reduce((a, b) => a + b.size, 0) : 0;
   const titles = list.map((u) => u.title).join("\n· ");
-  const r = await modal({
+  const r = asked ? "ok" : await modal({
     title: t("安装 Windows 更新"),
     body: [
       total
@@ -2264,17 +2485,20 @@ async function installWinUpdates(only?: string) {
     t("安装 Windows 更新"),
   );
   S.wuStatus = {};
+  let said: Said;
   if (out) {
     namedByScan(out.results, Object.fromEntries(list.map((u) => [u.id, u.title])));
     S.wuResults = out.results;
     S.wuNote = out.restore_point;
     const c = resultCounts(out.results);
-    toast(countsThen(t("Windows 更新：成功 {ok} 个，失败 {failed} 个", { ok: c.ok, failed: c.failed }), c.unsure, c.restart, 0, c.gone), c.failed ? "bad" : c.unsure || c.restart || c.gone ? "" : "ok");
+    said = { text: countsThen(t("Windows 更新：成功 {ok} 个，失败 {failed} 个", { ok: c.ok, failed: c.failed }), c.unsure, c.restart, 0, c.gone), bad: c.failed > 0 };
+    toast(said.text, c.failed ? "bad" : c.unsure || c.restart || c.gone ? "" : "ok");
     void scanDrivers(true);
     void scanWu(true);
     refreshJunk();
   }
   await refreshReboot();
+  return said;
 }
 
 function showFixResult(title: string, out: InstallOutcome | null) {
@@ -2657,21 +2881,27 @@ async function saveSettings() {
   try {
     const file = await invoke<Settings>("get_settings");
     const [now, mine, before] = [file, S.settings, S.settingsFile ?? {}] as unknown as Record<string, unknown>[];
+    const wait = `${file.release_wait} ${file.min_release_age_days}`;
     for (const k of Object.keys(mine)) if (JSON.stringify(mine[k]) !== JSON.stringify(before[k])) now[k] = mine[k];
     await invoke("save_settings", { settings: file });
     gotSettings(file);
+    // other days: other versions have to wait
+    if (`${file.release_wait} ${file.min_release_age_days}` !== wait) void loadWaits();
     toast(t("设置已保存"), "ok");
   } catch (e) {
     toast(errText(e), "bad");
   }
 }
 
-async function setIgnored(id: string, ignored: boolean) {
+/** `tick`: whether an app that is listed again is ticked (撤销 brings back what was there). */
+async function setIgnored(id: string, ignored: boolean, tick = true) {
+  const had = S.appSel.has(id);
   try {
     gotSettings(await invoke<Settings>("set_app_ignored", { id, ignored }));
     if (S.apps) for (const u of S.apps.updates) if (u.id === id) u.ignored = ignored;
     if (ignored) S.appSel.delete(id);
-    else if (S.apps?.updates.some((u) => u.id === id)) S.appSel.add(id);
+    else if (tick && S.apps?.updates.some((u) => u.id === id && !S.waits.has(waitKey(u)))) S.appSel.add(id);
+    if (ignored) toast(t("以后不再提示 {name}", { name: S.apps?.updates.find((u) => u.id === id)?.name ?? id }), "", { label: t("撤销"), run: () => void setIgnored(id, false, had) });
     render();
   } catch (e) {
     toast(errText(e), "bad");
@@ -2733,7 +2963,8 @@ function installedCell(u: AppUpdate): string {
   const arp = /^[<>]/.test(u.installed) ? S.apps?.installed.find((a) => a.update_id === u.id)?.version : "";
   return arp ? `<span title="winget: ${esc(u.installed)}">${esc(arp)}</span>` : esc(u.installed);
 }
-const appCount = () => S.apps?.updates.filter((u) => !u.ignored).length ?? 0;
+const appCount = () => S.apps?.updates.filter((u) => !u.ignored && !waitHours(u)).length ?? 0;
+const appWaiting = () => S.apps?.updates.filter((u) => !u.ignored && waitHours(u)).length ?? 0;
 const nvUpdate = () => S.drv?.gpus.find((g) => g.vendor === "nvidia" && g.update_available);
 // newer drivers in a maker's own catalog (Intel) count too: RigWise shows them, the maker's tool or page installs them
 const vendorCount = () => S.drv?.vendor_links.reduce((n, v) => n + v.found.length, 0) ?? 0;
@@ -2747,7 +2978,11 @@ const wuCounts = (x: DriverUpdate) => !x.older && !x.absent && !x.instead;
 const drvCount = () => (S.drv ? S.drv.wu_drivers.filter((x) => wuCounts(x) && !isFirmware(x)).length + (nvUpdate() ? 1 : 0) + (S.cat?.drivers.filter((x) => !x.instead).length ?? 0) + vendorCount() : 0);
 /** a newer BIOS: from the maker's site (bios.rs) or offered by Windows Update */
 const biosNew = () => !!S.drv && (!!S.drv.bios?.update_available || S.drv.wu_drivers.some((x) => isFirmware(x) && !x.older));
-const wuCount = () => S.drv?.system_updates.length ?? 0;
+/** Windows installs Defender's definitions by itself several times a day: listed, but nothing to do, so
+ *  they don't light up the badge and the overview (13900KS, 2026-12-25: a red 1 most of the day). */
+const wuCount = () => S.drv?.system_updates.filter((u) => !u.definitions).length ?? 0;
+/** The health check found the PC's clock wrong (wufix.rs `CLOCK_OFF`). */
+const clockOff = () => S.wuHealth?.find((c) => c.fix === "time" && c.level === "bad");
 /** The catalog lookup was refused (throttled) or failed: "no driver to offer" is then not known. */
 /** winget didn't answer, or only from the copy of its list it had saved: "all up to date" isn't known then. */
 const appsUnsure = () => !!S.apps && (!!S.apps.winget_error || !!S.apps.offline);
@@ -2898,18 +3133,21 @@ function renderNav() {
     return `<button class="nav-item ${S.page === p ? "active" : ""}" data-act="nav" data-page="${p}" title="${esc(label)}">
       ${ICON[p]}<span class="lbl">${esc(label)}</span>${badge ? `<span class="badge ${cls}${badge.length > 3 ? " long" : ""}" title="${esc(badge)}">${esc(badge)}</span>` : ""}</button>`;
   };
-  $("#nav").classList.toggle("full", navStyle === "full");
-  $("#nav").innerHTML = navStyle === "full" ? GROUP_ORDER.map((g) => {
+  const rows = GROUP_ORDER.filter((g) => g !== "settings").map((g) => {
     const pages = GROUP_PAGES[g];
-    // a group of several pages gets its name above them; 设置 its separator line
-    const sec = pages.length > 1 ? `<div class="nav-sec">${esc(groupLabel(g))}</div>` : g === "settings" ? '<div class="nav-sec"></div>' : "";
-    return sec + pages.map(item).join("");
-  }).join("") : GROUP_ORDER.map((g) => {
+    if (navStyle === "full") return (pages.length > 1 ? `<div class="nav-sec">${esc(groupLabel(g))}</div>` : "") + pages.map(item).join("");
     const [badge, cls] = groupBadge(g);
     const label = groupLabel(g);
-    return `${g === "settings" ? '<div class="nav-sec"></div>' : ""}<button class="nav-item ${cur === g ? "active" : ""}" data-act="nav-group" data-group="${g}" title="${esc(label)}">
+    return `<button class="nav-item ${cur === g ? "active" : ""}" data-act="nav-group" data-group="${g}" title="${esc(label)}">
       ${ICON[GROUP_ICON[g]]}<span class="lbl">${esc(label)}</span>${badge ? `<span class="badge ${cls}${badge.length > 3 ? " long" : ""}" title="${esc(badge)}">${esc(badge)}</span>` : ""}</button>`;
   }).join("");
+  // 设置 stands below the part that scrolls: in a window lower than the list it was the entry out of sight
+  const nav = $("#nav");
+  const top = nav.querySelector(".nav-list")?.scrollTop ?? 0;
+  nav.classList.toggle("full", navStyle === "full");
+  nav.innerHTML = `<button class="nav-find" data-act="find" title="${esc(t("查找页面、设置、软件…"))} (Ctrl+K)">${ICON.find}<span class="lbl">${esc(t("查找"))}</span><kbd>Ctrl K</kbd></button>
+    <div class="nav-list">${rows}</div><div class="nav-foot">${item("settings")}</div>`;
+  nav.querySelector(".nav-list")!.scrollTop = top;
   $("#side-foot").innerHTML = S.sys
     ? `${esc(S.sys.computer)}<br>${esc(S.sys.is_admin ? t("管理员模式") : t("普通权限模式"))}${S.busy ? `<br><span style="color:#8fb0ff">${esc(t("正在{what}…", { what: S.busy }))}</span>` : ""}
       ${S.sys.is_admin ? "" : `<button class="side-admin" data-act="admin" title="${esc(t("现在是普通权限：可以扫描，但安装驱动和系统更新、修复系统、读取硬盘详细健康数据需要管理员权限。"))}">${SHIELD}<span>${esc(t("以管理员身份重新打开"))}</span></button>`}`
@@ -2935,6 +3173,214 @@ function head(title: string, sub: string, more = "") {
         .join("")}</div></div>`
     : `<h1>${esc(title)}</h1>`;
   return `${top}<p class="sub">${esc(sub)}</p>${more ? `<details class="about"><summary>${esc(t("详细说明"))}</summary><div>${esc(more)}</div></details>` : ""}`;
+}
+
+/** Long pages get a row with their headings that stays at the top: 驱动更新 is over 4000 px high, and what
+ *  is further down (BIOS, the devices, 关于和更新) was found by scrolling only. */
+const JUMP_PAGES = new Set<Page>(["drivers", "hardware", "winupdate", "settings"]);
+const jumpHeads = () => [...document.querySelectorAll<HTMLElement>("#main h2")];
+function addJumps(main: HTMLElement) {
+  const heads = jumpHeads();
+  if (!JUMP_PAGES.has(S.page) || heads.length < 4) return;
+  const bar = document.createElement("div");
+  bar.className = "jumps";
+  bar.setAttribute("role", "navigation");
+  bar.innerHTML = heads.map((h, i) => `<button data-act="jump" data-id="${i}">${esc((h.firstChild?.textContent ?? "").trim())}</button>`).join("");
+  const above = [...main.children].filter((e) => e.matches(".ghead, h1, .sub, details.about")).pop();
+  above?.after(bar);
+}
+/** Brings a heading below that row, which takes two lines in a narrow window. */
+function showHead(h: HTMLElement) {
+  h.style.scrollMarginTop = `${(document.querySelector<HTMLElement>("#main .jumps")?.offsetHeight ?? 0) + 8}px`;
+  h.scrollIntoView({ block: "start" });
+}
+/** Marks the heading in view. */
+function markJump() {
+  const bar = document.querySelector<HTMLElement>("#main .jumps");
+  if (!bar) return;
+  const main = $("#main");
+  const line = bar.getBoundingClientRect().bottom + 30;
+  const heads = jumpHeads();
+  let at = heads.findIndex((h) => h.getBoundingClientRect().top > line) - 1;
+  if (at === -2 || main.scrollTop + main.clientHeight >= main.scrollHeight - 4) at = heads.length - 1;
+  [...bar.children].forEach((b, i) => b.classList.toggle("on", i === at));
+}
+$("#main").addEventListener("scroll", markJump, { passive: true });
+
+/** Goes to a page and brings what carries this text into view, inside folded parts too; for up to 4 s,
+ *  because the page may still be reading. */
+function goTo(p: Page, text: string) {
+  goPage(p);
+  const since = Date.now();
+  const find = (prefix: boolean) => {
+    const all = [...document.querySelectorAll<HTMLElement>("#main h2, #main .group-title, #main .setting .t, #main .tool b, #main .panel.repair b, #main .bench-head b, #main summary b, #main .guide .g-head b, #main td .name")];
+    // the whole name first: "Git" stands below "GitHub CLI" at times, and a tip can begin with the
+    // word of a heading; what only begins with it counts once the page had time to draw the rest
+    return all.find((e) => [e.textContent, e.firstChild?.textContent].some((x) => x?.trim() === text))
+      ?? (prefix ? all.find((e) => (e.textContent ?? "").trim().startsWith(text)) : undefined);
+  };
+  const look = () => {
+    if (S.page !== p) return;
+    const el = find(Date.now() - since > 600);
+    if (!el) { if (Date.now() - since < 4000) window.setTimeout(look, 120); return; }
+    showElement(el);
+    holdAt(p, () => find(true));
+  };
+  window.setTimeout(look, 0);
+}
+/** Opens the folds around it and scrolls to it. */
+function bringUp(el: HTMLElement) {
+  for (let d = el.closest("details"); d; d = d.parentElement?.closest("details") ?? null) d.open = true;
+  if (el.tagName === "H2") showHead(el);
+  else el.scrollIntoView({ block: "center" });
+}
+/** A place asked for stays in view while the page is still filling in (the PawnIO card on 设置 comes
+ *  later and pushed the rest down), until the user does something. */
+let held: { page: Page; find: () => HTMLElement | null | undefined; until: number } | null = null;
+function holdAt(page: Page, find: () => HTMLElement | null | undefined) {
+  held = { page, find, until: Date.now() + 3000 };
+}
+for (const ev of ["wheel", "pointerdown", "keydown"]) document.addEventListener(ev, () => { held = null; }, { capture: true, passive: true });
+function showElement(el: HTMLElement) {
+  bringUp(el);
+  const row = el.closest<HTMLElement>("details.tip, tr, .setting, .tool, .panel.repair, .guide") ?? el;
+  row.classList.add("flash");
+  window.setTimeout(() => row.classList.remove("flash"), 1800);
+}
+/** 查看建议 on the overview: that tip, open. */
+function goTip(key: string) {
+  goPage("hardware");
+  const el = document.querySelector<HTMLElement>(`#main details.tip[data-tip="${CSS.escape(key)}"] > summary`);
+  if (el) showElement(el);
+}
+
+// ------------------------------------------------------------------ 查找 (Ctrl+K)
+type Find = { label: string; where: string; hay: string; page?: boolean; run: () => void };
+/** Lower case without accents: "energia" finds "Energía". */
+const plain = (s: string) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
+/** Everything 查找 knows, by the words on the screen: the pages and their parts, the settings, and what the
+ *  scans listed (programs, updates, startup items, devices, tips). The Latin words are the names people type
+ *  in any language. It only goes to a place, it never starts anything. */
+function findables(): Find[] {
+  const out: Find[] = [];
+  const add = (label: string, where: string, more: string, run: () => void, page = false) => { out.push({ label, where, hay: plain(`${label} ${where} ${more}`), page, run }); };
+  const page = (p: Page, more: string) => add(pageLabel(p), p === "home" || p === "settings" ? "" : groupLabel(groupOf(p)), more, () => goPage(p), true);
+  const part = (p: Page, label: string, more = "") => add(label, pageLabel(p), more, () => goTo(p, label));
+  page("home", "overview home");
+  page("apps", `${t("检查电脑上的软件有没有官方新版，安全检查都通过了才安装。")} winget app update`);
+  page("drivers", `${t("驱动只从官方渠道获取，安装前会创建系统还原点。")} driver nvidia intel amd`);
+  page("winupdate", `${t("安装 Windows 系统更新；装不上的会解释原因，并一步步帮你修好。")} windows update kb`);
+  page("hardware", `${t("这台电脑的详细配置，以及按硬件状况给出的建议。")} cpu gpu ram hardware spec`);
+  page("disks", "ssd hdd nvme smart crystaldiskinfo");
+  page("monitor", `${t("温度")} ${t("功耗")} hwinfo fps sensor fan temperature`);
+  page("bench", `${t("稳定性测试")} benchmark stress memtest cinebench`);
+  page("safety", `${t("看看这台电脑有没有杀毒软件在保护，再用 Windows 自带的 Microsoft Defender 查病毒。")} defender virus`);
+  page("junk", `${t("只清理确定没用的文件：临时文件、更新缓存、驱动安装残留等。正在被使用的文件会自动跳过。")} temp cache clean`);
+  page("space", `${t("看看硬盘空间都被什么占了，哪些能清理、该怎么清理。这里只读取，不会删除任何东西。")} treesize wiztree disk space`);
+  page("debloat", "onedrive bloatware debloat");
+  page("uninstall", "uninstall remove");
+  page("startup", `${t("开机时自动运行的程序和后台服务。关掉用不上的，开机更快、后台更清爽。什么都不会被删除，随时可以改回来；更改在下次开机后生效。")} autostart startup msconfig`);
+  page("registry", "regedit registry");
+  page("repair", `${t("Windows 自带的两个修复工具，带实时进度。系统出现奇怪的问题、更新装不上、系统文件被改坏时用。需要管理员权限。")} dism sfc repair`);
+  page("settings", "settings options");
+  part("drivers", t("BIOS（主板固件）"), "bios uefi agesa");
+  part("drivers", t("微软官方驱动目录"), "catalog");
+  if (S.drv?.guides.length) part("drivers", t("按设备的建议"));
+  part("winupdate", t("查错误代码"), "0x800 error code");
+  part("winupdate", t("更新健康检查"), "health");
+  part("winupdate", t("重置更新组件"), "reset");
+  part("bench", t("内存检测"), "memtest ram");
+  part("bench", t("CPU 烤机 + 计算校验"), "prime95 stress");
+  part("hardware", t("检查结果与建议"));
+  part("hardware", t("已知问题核对"));
+  part("hardware", t("显示器"), "monitor hdr hz");
+  for (const x of [
+    t("安装驱动、系统更新或修复注册表之前创建系统还原点"), t("安装前用 Microsoft Defender 扫描安装包"), t("只安装有数字签名的安装包（严格模式）"), t("新版本发布满几天才更新"), t("装完自动删除安装包"),
+    t("也检查版本号未知的软件"), t("NVIDIA 显卡使用 Studio 驱动"), t("临时文件至少多久没动过才清理"), t("界面大小"), t("左边栏"), t("关闭窗口时缩到右下角托盘"), t("在后台持续监测"), t("启动时请求管理员权限"),
+    t("共享给其他程序"), t("关于和更新"), t("自动检查并下载新版本"), t("反馈和支持"), t("诊断报告"), t("已忽略"), t("日志"), t("快捷键"),
+  ]) part("settings", x);
+  part("settings", t("语言"), "language");
+  part("settings", t("颜色主题"), "dark light theme");
+  part("settings", t("底层驱动（PawnIO）"), "pawnio ring0");
+  for (const x of shownTips()) add(x.title, t("检查结果与建议"), x.area, () => goTip(tipKey(x)));
+  for (const u of S.apps?.updates ?? []) if (!u.ignored) add(u.name, pageLabel("apps"), u.id, () => goTo("apps", u.name));
+  for (const a of S.apps?.installed ?? []) add(a.name, pageLabel("uninstall"), a.publisher ?? "", () => { S.instTab = "classic"; S.installedUntracked = false; S.installedFilter = a.name; goPage("uninstall"); });
+  for (const i of S.st ?? []) add(i.name, pageLabel("startup"), `${i.program ?? ""} ${i.publisher ?? ""}`, () => { S.stFilter = i.name; S.stShow = "all"; goPage("startup"); });
+  for (const g of S.drv?.groups ?? []) for (const d of g.devices) add(d.name, t("设备驱动一览"), `${g.name} ${d.vendor ?? ""}`, () => goTo("drivers", d.name));
+  return out;
+}
+
+/** The best matches first: the name starts with it, a word of the name does (or of a page's description:
+ *  "defender" means the page), the name has it, the rest. */
+function findRows(q: string): Find[] {
+  const words = plain(q).split(/\s+/).filter(Boolean);
+  const all = findables();
+  // nothing typed yet: the pages, in the sidebar's order
+  if (!words.length) return all.slice(0, GROUP_ORDER.flatMap((g) => GROUP_PAGES[g]).length);
+  const seen = new Set<string>();
+  return all
+    .filter((f) => words.every((w) => f.hay.includes(w)))
+    .map((f, i) => {
+      const name = plain(f.label), w = words[0];
+      return { f, i, rank: name.startsWith(words.join(" ")) ? 0 : ` ${f.page ? f.hay : name}`.includes(` ${w}`) ? 1 : words.every((x) => name.includes(x)) ? 2 : 3 };
+    })
+    .sort((a, b) => a.rank - b.rank || a.i - b.i)
+    .map((x) => x.f)
+    .filter((f) => { const k = `${f.label}\n${f.where}`; return !seen.has(k) && !!seen.add(k); })
+    .slice(0, 40);
+}
+
+let closeFind = () => {};
+function openFind() {
+  if (document.querySelector("#modal-root .modal")) return;
+  closeFind();
+  const root = $("#find-root");
+  const before = document.activeElement as HTMLElement | null;
+  root.innerHTML = `<div class="find-bg"><div class="find" role="dialog" aria-modal="true" aria-label="${esc(t("查找"))}">
+    <div class="find-top">${ICON.find}<input id="find-q" autocomplete="off" spellcheck="false" placeholder="${esc(t("查找页面、设置、软件…"))}"></div>
+    <div class="find-list" role="listbox"></div></div></div>`;
+  const box = root.querySelector<HTMLInputElement>("#find-q")!, list = root.querySelector<HTMLElement>(".find-list")!;
+  let rows: Find[] = [], at = 0;
+  const mark = () => [...list.children].forEach((e, i) => { e.classList.toggle("on", i === at); if (i === at) e.scrollIntoView({ block: "nearest" }); });
+  const fill = () => {
+    rows = findRows(box.value);
+    at = 0;
+    list.innerHTML = rows.length
+      ? rows.map((f, i) => `<button class="find-row" role="option" tabindex="-1" data-i="${i}"><span class="find-name">${esc(f.label)}</span><span class="muted small">${esc(f.where)}</span></button>`).join("")
+      : `<div class="empty">${esc(t("没有找到。换个说法试试，比如“病毒”“开机”“温度”，或者软件的名字。"))}</div>`;
+    list.scrollTop = 0;
+    mark();
+  };
+  const run = (i: number) => { const f = rows[i]; if (!f) return; closeFind(); f.run(); };
+  const keys = (ev: KeyboardEvent) => {
+    if (ev.isComposing) return;
+    // Ctrl+K held a little longer must not close what it just opened
+    if (ev.repeat && ev.ctrlKey && ev.key.toLowerCase() === "k") { ev.preventDefault(); ev.stopPropagation(); return; }
+    if (ev.key === "Escape" || (ev.ctrlKey && ev.key.toLowerCase() === "k")) { ev.preventDefault(); closeFind(); }
+    else if (ev.key === "Enter") { ev.preventDefault(); run(at); }
+    else if (["ArrowDown", "ArrowUp", "Tab"].includes(ev.key)) {
+      ev.preventDefault();
+      const up = ev.key === "ArrowUp" || (ev.key === "Tab" && ev.shiftKey);
+      at = rows.length ? (at + (up ? rows.length - 1 : 1)) % rows.length : 0;
+      mark();
+    } else if (/^F\d+$/.test(ev.key) || (ev.ctrlKey && !"acvxz".includes(ev.key.toLowerCase()))) ev.preventDefault();
+    // the page's own shortcuts wait
+    ev.stopPropagation();
+  };
+  closeFind = () => {
+    closeFind = () => {};
+    document.removeEventListener("keydown", keys, true);
+    root.innerHTML = "";
+    if (before?.isConnected) before.focus({ preventScroll: true });
+  };
+  document.addEventListener("keydown", keys, true);
+  box.addEventListener("input", (ev) => { ev.stopPropagation(); if (!(ev as InputEvent).isComposing) fill(); });
+  box.addEventListener("compositionend", fill);
+  list.addEventListener("click", (ev) => { const b = (ev.target as HTMLElement).closest<HTMLElement>("[data-i]"); if (b) run(Number(b.dataset.i)); });
+  root.querySelector(".find-bg")!.addEventListener("mousedown", (ev) => { if (ev.target === ev.currentTarget) closeFind(); });
+  fill();
+  box.focus();
 }
 
 /** Tabs that need a second line (维护 has eight, too many for most of the languages) go without their icons. */
@@ -3026,6 +3472,7 @@ function summarySentence() {
   if (drvCount()) todo.push(t("{n} 个驱动可以更新", { n: count(drvCount()) }));
   if (biosNew()) todo.push(t("BIOS 有新版本"));
   if (wuCount()) todo.push(t("{n} 个 Windows 更新", { n: count(wuCount()) }));
+  if (clockOff()) todo.push(t("电脑时间不对"));
   if (failCount()) todo.push(t("{n} 个更新装失败了", { n: count(failCount()) }));
   if (diskBad()) todo.push(t("{n} 块硬盘有风险", { n: count(diskBad()) }));
   else if (diskWarn()) todo.push(t("{n} 块硬盘需要注意", { n: count(diskWarn()) }));
@@ -3081,7 +3528,7 @@ function memSticks() {
   return n ? capSize(n) : "";
 }
 
-const HOME_WARNS = 4;
+const HOME_WARNS = 3;
 
 function pageHome() {
   const s = S.sys;
@@ -3129,27 +3576,38 @@ function pageHome() {
   const fold = warns.length > HOME_WARNS + 1
     ? `<div class="hw-alert more"><button class="link" data-act="home-warns">${esc(more ? t("还有 {n} 条，全部显示", { n: more }) : t("收起"))}</button></div>`
     : "";
-  const attention = warns.length
-    ? `<div class="attn-list">${warns
+  // a wrong clock breaks secure connections and signatures; it stood only far down on the Windows Update
+  // page while the 13900KS ran 25 minutes slow after a BIOS update (2026-12-25)
+  const clock = clockOff();
+  const clockHtml = clock ? `<div class="hw-alert"><span class="dot bad"></span><div class="grow"><b>${esc(t("电脑时间不对"))}</b><div class="meta">${esc(clock.detail)}</div></div>
+      <button class="btn sm primary" data-act="fix-step" data-step="time" ${S.busy ? "disabled" : ""}>${esc(t("校准时间"))}</button></div>` : "";
+  const attention = warns.length || clock
+    ? `<div class="attn-list">${clockHtml}${warns
         .slice(0, more ? HOME_WARNS : warns.length)
         .map((x) => `<div class="hw-alert"><span class="dot warn"></span><div class="grow"><b>${esc(x.title)}</b><div class="meta">${esc(x.area)}</div></div>
-          <button class="btn sm" data-act="nav" data-page="hardware">${esc(t("查看建议"))}</button>
+          <button class="btn sm" data-act="tip-go" data-id="${esc(tipKey(x))}">${esc(t("查看建议"))}</button>
           <button class="btn sm ghost" data-act="tip-hide" data-id="${esc(tipKey(x))}" title="${esc(hideTitle(x))}">${esc(t("不再显示"))}</button></div>`)
         .join("")}${fold}</div>`
     : "";
+  const steps = scanning || S.busy ? [] : openSteps().filter((s) => !s.off);
+  const did = S.batchDone;
+  const didHtml = did && !S.batch ? `<div class="note ${did.bad ? "warn" : "ok"}"><b>${esc(t("一起处理完了（{time}）", { time: hhmm(did.at) }))}</b>
+      <ul class="checks">${did.lines.map((x) => `<li>${esc(x)}</li>`).join("")}</ul><button class="btn sm" data-act="batch-ok">${esc(t("知道了"))}</button></div>` : "";
   return `
   <div class="hero"><div class="grow"><h1>${esc(s?.computer ?? (S.sysErr ? t("没读到电脑信息") : t("正在读取电脑信息…")))}</h1>
     <div class="muted">${esc(s ? modelName(s) : "")}${s ? ` · <button class="link" data-act="nav" data-page="hardware">${esc(t("完整配置"))} ›</button>` : ""}</div><div class="chips">${chips}</div>
     <div class="summary">${esc(summarySentence())}</div></div>
-    <div class="hero-act"><button class="btn primary big" data-act="scan-all" ${scanning || S.busy ? "disabled" : ""} title="F5">${scanning ? `<i class="spin"></i> ${esc(t("正在扫描…"))}` : esc(t("重新扫描全部"))}</button>
+    <div class="hero-act">${steps.length ? `<button class="btn primary big" data-act="do-all" title="${esc(steps.map((s) => s.label).join(t("、")))}">${esc(t("一起处理（{n} 项）", { n: steps.length }))}</button>` : ""}
+      <button class="btn ${steps.length ? "" : "primary big"}" data-act="scan-all" ${scanning || S.busy ? "disabled" : ""} title="F5">${scanning ? `<i class="spin"></i> ${esc(t("正在扫描…"))}` : esc(t("重新扫描全部"))}</button>
       ${S.scannedAt && !scanning ? `<div class="muted small">${esc(t("上次扫描：{time}", { time: whenText(S.scannedAt) }))}</div>` : ""}</div>
   </div>
+  ${didHtml}
   ${attention}
   ${debloatHint()}
   ${crashFilesHtml()}
   <div class="cards nine">
     ${S.safe?.verdict === "off" || S.safe?.open_threats?.length ? safetyCard() : ""}
-    ${cardOr(S.appsErr, "apps", t("软件更新"), S.apps && !appsFailed ? String(appCount()) : "—", S.apps ? (appsFailed ? t("点进去看详情") : appCount() ? t("个软件有官方新版") : t("所有软件都是最新")) : notScanned, S.appsLoading, appCount() === 0 && !appsFailed)}
+    ${cardOr(S.appsErr, "apps", t("软件更新"), S.apps && !appsFailed ? String(appCount()) : "—", S.apps ? (appsFailed ? t("点进去看详情") : appCount() ? t("个软件有官方新版") : appWaiting() ? t("{n} 个新版刚发布，还在等待期", { n: appWaiting() }) : t("所有软件都是最新")) : notScanned, S.appsLoading, appCount() === 0 && !appsFailed)}
     ${cardOr(S.drvErr, "drivers", t("驱动更新"), S.drv ? String(drvCount()) : "—", drvLabel, S.drvLoading || (S.catLoading && !drvCount()), drvCount() === 0 && !catIncomplete() && !drvMissing().length)}
     ${cardOr(S.drvErr, "winupdate", t("Windows 更新"), S.drv ? (S.drv.wu_error ? "!" : String(wuCount())) : "—", wuLabel, S.drvLoading, !S.drv?.wu_error && !S.drv?.wu_partial && !S.wuErr && wuCount() === 0 && failCount() === 0 && !S.drv?.pending_restart?.length)}
     ${S.safe?.verdict === "off" || S.safe?.open_threats?.length ? "" : safetyCard()}
@@ -3181,7 +3639,8 @@ function pageApps() {
       <div class="tbl"><table>${[...S.appResults].sort((a, b) => resultOrder(a) - resultOrder(b)).map((r) => resultHtml(r, S.appStatus[r.id])).join("")}</table></div>
       <p><button class="link" data-act="clear-app-results">${esc(t("清除结果"))}</button></p>`;
   if (!a) return h + (S.appsLoading ? loadingBlock(t("正在检查所有软件的新版本（约 10–60 秒）…")) : "");
-  const ups = a.updates.filter((u) => !u.ignored);
+  // the ones still in their waiting time come last
+  const ups = a.updates.filter((u) => !u.ignored).sort((x, y) => Number(waitHours(x) > 0) - Number(waitHours(y) > 0));
   const ign = a.updates.filter((u) => u.ignored);
   const sel = ups.filter((u) => S.appSel.has(u.id)).length;
   h += `<div class="toolbar">
@@ -3189,6 +3648,8 @@ function pageApps() {
     <span class="muted">${esc(t("已选 {n} / {total}", { n: sel, total: ups.length }))}</span><span class="grow"></span>
     <button class="btn" data-act="scan-apps" ${S.appsLoading || busy ? "disabled" : ""}>${S.appsLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button>
     <button class="btn primary" data-act="update-apps" ${!sel || busy ? "disabled" : ""}>${esc(t("更新选中的 ({n})", { n: sel }))}</button></div>`;
+  if (appWaiting())
+    h += `<p class="muted small" style="margin:-6px 0 10px">${esc(t("{n} 个新版本刚发布，还在等待期，所以没有勾选；到时间会自动勾上。等几天可以在“设置”里改。", { n: appWaiting() }))}</p>`;
   // a lookup that failed found nothing either: the note above says so, and no ✔ goes under it
   if (!ups.length) h += appsUnsure() ? "" : `<div class="panel empty">${esc(t("✔ 所有能从官方源更新的软件都已经是最新版"))}</div>`;
   else
@@ -3198,7 +3659,8 @@ function pageApps() {
         (u) => `<tr><td class="chk"><input type="checkbox" data-sel="apps" data-id="${esc(u.id)}" ${S.appSel.has(u.id) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
       <td><div class="name">${esc(u.name)}</div><div class="meta">${esc(u.id)}${u.publisher ? ` · ${esc(u.publisher)}` : ""}${u.scope === "user" ? ` · ${esc(t("仅当前用户"))}` : ""}${u.source !== "winget" ? ` · ${esc(t("来源 {source}", { source: u.source }))}` : ""}</div></td>
       <td>${installedCell(u)}</td><td class="ver-new">${esc(u.available)}</td>
-      <td>${S.appStatus[u.id] ? statusHtml(S.appStatus[u.id], true) : heldFor(u) ? allowHtml(u.id, heldFor(u)!) : ""}</td>
+      <td>${S.appStatus[u.id] ? statusHtml(S.appStatus[u.id], true) : heldFor(u) ? allowHtml(u.id, heldFor(u)!) : waitHours(u) ? `<span class="status wait">${esc(waitText(waitHours(u)))}</span>
+        <button class="link small" data-act="item-allow" data-id="${esc(u.id)}" data-kind="wait" data-value="${esc(u.available)}" ${busy ? "disabled" : ""}>${esc(t("现在就装"))}</button>` : ""}</td>
       <td>${appRowAction(u, busy)}</td></tr>`,
       )
       .join("")}</table></div>`;
@@ -3225,7 +3687,7 @@ function pageApps() {
         : t("{name} 已经自己下载好新版本 {staged}（现在用的还是 {installed}）：关掉 {name}，也看看右下角托盘，再打开就会换上。winget 上的 {available} 不比它新，所以没有列在上面。", { name: x.name, staged: x.staged, installed: x.installed, available: x.available }),
     )}</div>`;
   if (ign.length)
-    h += `<details><summary>${esc(t("已忽略的软件（{n}）", { n: ign.length }))}</summary><div class="tbl"><table>${ign
+    h += `<details data-fold="ignored"><summary>${esc(t("已忽略的软件（{n}）", { n: ign.length }))}</summary><div class="tbl"><table>${ign
       .map((u) => `<tr><td>${esc(u.name)} <span class="muted small">${esc(u.installed)} → ${esc(u.available)}</span></td>
         <td style="width:100px"><button class="btn sm" data-act="unignore-app" data-id="${esc(u.id)}">${esc(t("取消忽略"))}</button></td></tr>`)
       .join("")}</table></div></details>`;
@@ -3733,7 +4195,10 @@ async function uninstallApp(id: string) {
     t("卸载前请先关掉 {name}，保存好工作。", { name }),
     shared ? t("⚠ {name} 看起来是运行库或驱动的一部分，别的软件或硬件可能要用它，卸掉以后它们可能打不开或不能用。不确定的话就别卸。", { name }) : "",
   ].filter(Boolean).join("\n\n");
-  if ((await modal({ title: t("卸载 {name}", { name }), body, ok: t("卸载"), danger: shared })) !== "ok") return;
+  // with its version when the name doesn't have it: two rows can carry the same name (WeChat 3.9 and 4.1,
+  // 9800X3D + RTX 4080 SUPER, 2026-12-24)
+  const full = !x.version || name.includes(x.version) ? name : `${name} ${x.version}`;
+  if ((await modal({ title: t("卸载 {name}", { name: full }), body, ok: t("卸载"), danger: shared })) !== "ok") return;
   startJob("uninstall", t("卸载 {name}", { name }), null, [id], { [id]: name });
   try {
     const r = await invoke<{ ok: boolean; message: string; remaining: { key_name: string; scope: string; x86: boolean }[]; startup: StartupSwitched[]; startable: string[]; leftover: Omit<UninstLeft, "name"> | null }>("uninstall_app", { target: { key_name: x.key_name, scope: x.scope, x86: x.x86 } });
@@ -3890,8 +4355,14 @@ function guidesHtml(list: DeviceGuide[]): string {
   };
   const sep = t("、"); // list separator
   const names = (d: string[]) => (d.length > 6 ? t("{list} 等 {n} 个", { list: d.slice(0, 6).join(sep), n: d.length }) : d.join(sep));
+  // "已就绪" and "需要时再更新" ask for nothing: they were most of the page (13900KS: 9 of 11 cards)
+  const quiet = (g: DeviceGuide) => (g.level === "ok" || g.level === "info") && !(S.cat?.drivers ?? []).some((x) => !x.instead && x.devices.some((d) => g.dev_ids.includes(d.instance))) && !(g.apps ?? []).some((a) => a.winget.some((id) => S.apps?.updates.some((u) => u.id === id && !u.ignored) || S.job?.ids.includes(id) || S.guideDone[id] || S.appResults.some((r) => r.id === id)));
+  const rest = list.filter(quiet), now = list.filter((g) => !quiet(g));
   return `<h2>${esc(t("按设备的建议"))}</h2><p class="muted small">${esc(t("认出了这些设备：每个该不该更新、去哪下载、下载哪一项，都写在下面。"))}</p>
-    <div class="guides">${list
+    ${now.length ? cards(now) : ""}
+    ${rest.length ? `<details class="tips-hidden"><summary>${esc(t("现在不用处理的 {n} 个设备：{list}", { n: rest.length, list: rest.map((g) => g.title).join(sep) }))}</summary>${cards(rest)}</details>` : ""}`;
+  function cards(some: DeviceGuide[]) {
+    return `<div class="guides">${some
       .map((g) => {
         const [cls, text] = label[g.level];
         const steps = [
@@ -3942,6 +4413,7 @@ function guidesHtml(list: DeviceGuide[]): string {
         </div>`;
       })
       .join("")}</div>`;
+  }
 }
 
 function catalogHtml(busy: boolean): string {
@@ -4289,12 +4761,20 @@ function pageDrivers() {
   if (d.wu_error) h += `<div class="note warn">${esc(d.wu_error)}</div>`;
   // with a repeat planned, the note at the top of the page says when
   else if (d.wu_partial) h += `<div class="note warn">${esc(drvSoon().length ? t("Windows 更新这次只查成了一部分，可能还有没列出来的。") : wuPartial())}</div>`;
+  // what nobody needs (older than the running one, for a device that isn't there, replaced by the maker's
+  // own) folds away, unless the user ticked it
+  const spare = d.wu_drivers.filter((x) => !wuCounts(x) && !S.drvSel.has(x.id) && !S.drvStatus[x.id]);
+  const drvRows = (list: DriverUpdate[]) => `<div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("驱动"))}</th><th>${esc(t("设备类别"))}</th><th>${esc(t("日期"))}</th><th>${esc(t("大小"))}</th><th style="width:250px">${esc(t("状态"))}</th></tr>
+      ${list.map(drvRow).join("")}</table></div>`;
   if (d.wu_error || (d.wu_partial && !d.wu_drivers.length)) h += "";
   else if (!d.wu_drivers.length) h += `<div class="panel empty">${esc(t("✔ Windows 更新里没有适合这台电脑的新驱动（所有设备类别都查过了）"))}</div>`;
-  else
-    h += `<div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("驱动"))}</th><th>${esc(t("设备类别"))}</th><th>${esc(t("日期"))}</th><th>${esc(t("大小"))}</th><th style="width:250px">${esc(t("状态"))}</th></tr>
-      ${d.wu_drivers
-        .map((x) => `<tr><td class="chk"><input type="checkbox" data-sel="drivers" data-id="${esc(x.id)}" ${S.drvSel.has(x.id) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
+  else {
+    const main = d.wu_drivers.filter((x) => !spare.includes(x));
+    h += main.length ? drvRows(main) : `<div class="panel empty">${esc(t("✔ Windows 更新里没有需要装的驱动"))}</div>`;
+    if (spare.length) h += `<details class="tips-hidden" data-fold="spare"><summary>${esc(t("还有 {n} 个不建议装或用不上的", { n: spare.length }))}</summary>${drvRows(spare)}</details>`;
+  }
+  function drvRow(x: DriverUpdate) {
+    return `<tr><td class="chk"><input type="checkbox" data-sel="drivers" data-id="${esc(x.id)}" ${S.drvSel.has(x.id) ? "checked" : ""} ${busy ? "disabled" : ""}></td>
         <td><div class="name">${esc(x.title)}</div><div class="meta">${esc(x.maker)}</div>${
           x.older
             ? `<span class="tag warn" style="margin-left:0">${esc(t("比现在用的旧"))}</span><div class="meta">${esc(
@@ -4308,13 +4788,13 @@ function pageDrivers() {
                 ? `<span class="tag" style="margin-left:0">${esc(t("上面有官方新版"))}</span><div class="meta">${esc(t("上面显卡（或厂商）卡片里有这个设备厂商官方的 {version}（{date}），不比 Windows 更新的这一版旧。装官方那一版就够了，两个都装只会多下载、多装一遍。", { version: x.instead, date: x.instead_date }))}</div>`
                 : ""
         }</td><td style="white-space:nowrap">${esc(x.category)}</td><td style="white-space:nowrap">${esc(x.date)}</td><td style="white-space:nowrap">${esc(x.size_text)}</td>
-        <td>${statusHtml(S.drvStatus[x.id], true)}</td></tr>`)
-        .join("")}</table></div>`;
+        <td>${statusHtml(S.drvStatus[x.id], true)}</td></tr>`;
+  }
   h += catalogHtml(busy);
   h += biosHtml();
   h += armouryHtml();
-  if (d.system_updates.length)
-    h += `<div class="note info" style="margin-top:14px">${esc(t("另外还有 {n} 个 Windows 系统更新。", { n: d.system_updates.length }))} <button class="link" data-act="nav" data-page="winupdate">${esc(t("去 Windows 更新页安装"))}</button></div>`;
+  if (wuCount())
+    h += `<div class="note info" style="margin-top:14px">${esc(t("另外还有 {n} 个 Windows 系统更新。", { n: wuCount() }))} <button class="link" data-act="nav" data-page="winupdate">${esc(t("去 Windows 更新页安装"))}</button></div>`;
   if (d.problem_devices.length)
     h += `<h2>${esc(t("有问题的设备"))}</h2><div class="toolbar"><span class="muted">${esc(t("没装驱动的设备，先“重新检测硬件”再重新扫描，Windows 更新常常能找到驱动。"))}</span><span class="grow"></span>
       <button class="btn sm" data-act="rescan-devices" ${busy ? "disabled" : ""}>${esc(t("重新检测硬件"))}</button></div>
@@ -4326,6 +4806,9 @@ function pageDrivers() {
     h += `<h2>${esc(t("获取厂商最新版"))}</h2><p class="muted small">${esc(sentences(makerNotes(d)))}</p>
       <div class="links">${d.vendor_links.map(vendorLinkHtml).join("")}</div>`;
   h += `<h2>${esc(t("设备驱动一览"))}</h2><p class="muted small">${esc(t("按类别列出这台电脑的硬件和正在用的驱动。“微软自带”表示由 Windows 自己维护，一般不需要单独更新。"))}</p>`;
+  // fifteen folded lines at the end of a long page: one, unless a class has an update
+  const many = d.groups.length > 4;
+  if (many) h += `<details${d.groups.some((g) => g.updates) ? " open" : ""}><summary><b>${esc(t("展开全部 {n} 类设备", { n: d.groups.length }))}</b></summary>`;
   for (const g of d.groups) {
     h += `<details class="grp"${g.updates ? " open" : ""}><summary><b>${esc(g.name)}</b> <span class="count">${esc(t("{n} 个设备", { n: g.devices.length }))}</span>
       ${g.updates ? `<span class="status warn">${esc(t("{n} 个更新", { n: g.updates }))}</span>` : ""}</summary>
@@ -4336,6 +4819,7 @@ function pageDrivers() {
           <td>${esc(x.date)}${!x.inbox && x.years >= 3 ? `<div class="old">${esc(t("已有 {n} 年", { n: x.years }))}</div>` : ""}</td></tr>`)
         .join("")}</table></div></details>`;
   }
+  if (many) h += "</details>";
   return h;
 }
 
@@ -4822,17 +5306,26 @@ function pageJunk() {
   const sel = S.junk.filter((j) => S.junkSel.has(j.id) && j.available);
   const total = sel.reduce((a, b) => a + b.size, 0);
   const unknown = S.junk.filter((j) => !j.size_known).length;
+  // the largest first; what has nothing to clean folds away (it stood between the others)
+  const none = S.junk.filter((j) => j.size_known && (!j.available || !j.size) && !S.junkStatus[j.id]);
+  const some = S.junk.filter((j) => !none.includes(j)).sort((a, b) => b.size - a.size);
+  const big = some.filter((j) => j.available && !S.junkSel.has(j.id) && j.size >= 2 ** 30);
   if (unknown) h += `<div class="note">${esc(t("有 {n} 项需要管理员权限才能统计大小（表里显示“—”），实际能清理的可能比这里多。以管理员身份重新打开后能看到全部。", { n: unknown }))}</div>`;
   h += `<div class="toolbar"><span class="muted">${esc(t("已选 {n} 项，约 {size}", { n: sel.length, size: fmtSize(total) }))}</span><span class="grow"></span>${checkedAt(S.junkAt, S.junkLoading)}
     <button class="btn" data-act="scan-junk" ${S.junkLoading || busy ? "disabled" : ""}>${S.junkLoading ? `<i class="spin"></i> ${esc(t("统计中"))}` : esc(t("重新扫描"))}</button>
-    <button class="btn primary" data-act="clean-junk" ${!sel.length || busy ? "disabled" : ""}>${esc(t("清理选中的 ({size})", { size: fmtSize(total) }))}</button></div>
-    <div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("项目"))}</th><th style="width:110px">${esc(t("大小"))}</th><th style="width:90px">${esc(t("文件数"))}</th><th style="width:200px">${esc(t("状态"))}</th></tr>
-    ${S.junk
+    <button class="btn primary" data-act="clean-junk" ${!sel.length || busy ? "disabled" : ""}>${esc(t("清理选中的 ({size})", { size: fmtSize(total) }))}</button></div>`;
+  if (big.length) h += `<div class="note info">${esc(t("没有勾选、但占地方比较多的：{list}。看看下面的说明，用不上再勾。", { list: big.map((j) => `${j.name} ${j.size_text}`).join(t("、")) }))}</div>`;
+  h += some.length ? rows(some) : `<div class="panel empty">${esc(t("✔ 没有要清理的"))}</div>`;
+  if (none.length) h += `<details class="tips-hidden" data-fold="empty"><summary>${esc(t("另外 {n} 项现在是空的", { n: none.length }))}</summary>${rows(none)}</details>`;
+  return h;
+  function rows(list: JunkItem[]) {
+    return `<div class="tbl"><table><tr><th class="chk"></th><th>${esc(t("项目"))}</th><th style="width:110px">${esc(t("大小"))}</th><th style="width:90px">${esc(t("文件数"))}</th><th style="width:200px">${esc(t("状态"))}</th></tr>
+    ${list
       .map((j) => `<tr><td class="chk"><input type="checkbox" data-sel="junk" data-id="${esc(j.id)}" ${S.junkSel.has(j.id) && j.available ? "checked" : ""} ${!j.available || busy ? "disabled" : ""}></td>
       <td><div class="name">${esc(j.name)}</div><div class="meta">${esc(j.desc)}</div>${j.note ? `<div class="meta" style="color:var(--warn)">${esc(j.note)}</div>` : ""}</td>
       <td${j.size_known ? "" : ` title="${esc(t("不是管理员时读不到这个文件夹，统计不到大小"))}"`}>${esc(j.size_text)}</td><td>${j.size_known ? j.files || "" : ""}</td><td>${statusHtml(S.junkStatus[j.id])}</td></tr>`)
       .join("")}</table></div>`;
-  return h;
+  }
 }
 
 function pageRegistry() {
@@ -5016,8 +5509,12 @@ function startupList() {
   };
   const q = S.stFilter.trim().toLowerCase();
   const match = (i: StartupItem) => !q || [i.name, i.publisher, i.program, i.command, i.location].some((x) => (x ?? "").toLowerCase().includes(q));
-  const shown = S.st.filter(match);
-  let h = shown.length ? "" : `<div class="panel empty">${esc(t("没有匹配的开机启动项"))}</div>`;
+  const looks = (i: StartupItem) => ["unused", "gone", "crash", "optional"].includes(i.hint?.level ?? "");
+  const show = { all: () => true, on: stWant, off: (i: StartupItem) => !stWant(i), look: looks };
+  const tabs: [typeof S.stShow, string][] = [["all", t("全部")], ["on", t("开着的")], ["off", t("关掉的")], ["look", t("可以看看的")]];
+  const shown = S.st.filter((i) => match(i) && show[S.stShow](i));
+  let h = `<div class="tabs" style="margin-bottom:6px">${tabs.map(([k, l]) => `<button class="${S.stShow === k ? "on" : ""}" data-act="st-show" data-id="${k}">${esc(l)} <span class="muted">${S.st!.filter((i) => match(i) && show[k](i)).length}</span></button>`).join("")}</div>`;
+  if (!shown.length) h += `<div class="panel empty">${esc(t("没有匹配的开机启动项"))}</div>`;
   const groups: [string, string, StartupItem[]][] = [
     [t("开机自动运行的程序"), t("登录 Windows 时启动的程序，包括微软商店的应用，以及计划任务里“登录时”或“开机时”运行的。"), shown.filter((i) => i.kind !== "service")],
     [t("后台服务"), t("第三方软件装的、设成自动启动的服务。Windows 自己的服务和驱动组件不在这里，不会被改动。"), shown.filter((i) => i.kind === "service")],
@@ -5067,6 +5564,7 @@ function pageSettings() {
   if (!s) return head(t("设置"), t("设置保存在这台电脑上（每台电脑各自一份）。")) + (S.settingsErr ? errNote(t("读取设置失败：{e}", { e: S.settingsErr }), "load-settings") : loadingBlock(t("正在读取设置…")));
   const hoursInput = `<input class="num-input" type="number" min="0" max="720" data-setting-num="temp_min_age_hours" value="${s.temp_min_age_hours}">`;
   return `${head(t("设置"), t("设置保存在这台电脑上（每台电脑各自一份）。"))}
+  <h2>${esc(t("安装和清理"))}</h2>
   <div class="panel">
     ${toggle("restore_point", t("安装驱动、系统更新或修复注册表之前创建系统还原点"), t("万一出问题，可以用 Windows 的“系统还原”退回到操作之前。"))}
     ${toggle("defender_scan", t("安装前用 Microsoft Defender 扫描安装包"), t("多花几秒钟，额外确认安装包没有病毒。"))}
@@ -5084,12 +5582,16 @@ function pageSettings() {
   <div class="panel">${languageSetting()}<div class="setting"><div class="grow"><div class="t">${esc(t("颜色主题"))}</div><div class="d">${esc(t("“跟随系统”会跟着 Windows 的浅色/深色模式自动切换。"))}</div></div>
     <div class="tabs">${([["system", t("跟随系统")], ["light", t("浅色")], ["dark", t("深色")]] as [Theme, string][])
       .map(([k, l]) => `<button class="${theme === k ? "on" : ""}" data-act="theme" data-id="${k}">${esc(l)}</button>`).join("")}</div></div>
+    <div class="setting"><div class="grow"><div class="t">${esc(t("界面大小"))}</div><div class="d">${esc(t("字和按钮一起放大或缩小。也可以按 Ctrl 加 + 或 -，Ctrl+0 还原。"))}</div></div>
+    <div class="tabs">${ZOOMS.map((z) => `<button class="${zoom === z ? "on" : ""}" data-act="zoom" data-id="${z}">${Math.round(z * 100)}%</button>`).join("")}</div></div>
     <div class="setting"><div class="grow"><div class="t">${esc(t("左边栏"))}</div><div class="d">${esc(t("“简洁”只列五大类，同一类的页面在页面顶上切换；“全部展开”把每个页面都列在左边，点一下就到。"))}</div></div>
     <div class="tabs">${([["simple", t("简洁")], ["full", t("全部展开")]] as [NavStyle, string][])
       .map(([k, l]) => `<button class="${navStyle === k ? "on" : ""}" data-act="nav-style" data-id="${k}">${esc(l)}</button>`).join("")}</div></div>
     ${toggle("close_to_tray", t("关闭窗口时缩到右下角托盘"), t("打开后点窗口的 × 不会退出，程序留在右下角；要退出就右键托盘图标选“退出”。鼠标停在托盘图标上会弹出一个像任务管理器那样的小面板：CPU、内存、显卡、硬盘和网络的占用、温度和最近一分钟的曲线。"))}
     ${toggle("background_monitor", t("在后台持续监测"), t("窗口关着、缩到托盘或在看别的页面时，也每秒测一次占用、温度和功耗，“实时监控”里的最高、最低、平均值和最近 24 小时的曲线就包括这段时间（比如玩游戏时 CPU 最热到多少度）。不会写硬盘，也不实测频率、不列进程。笔记本上后台时不读独立显卡的传感器，好让它能休眠。"))}
-    ${toggle("ask_admin_on_start", t("启动时请求管理员权限"), t("打开机灵时先弹出 Windows 的权限窗口：点“是”能用全部功能，点“否”也能打开，只是只能扫描。关掉后每次都直接以普通权限打开，需要时再点“以管理员身份重新打开”。标准用户账户不会弹这个窗口。"))}</div>
+    ${toggle("ask_admin_on_start", t("启动时请求管理员权限"), t("打开机灵时先弹出 Windows 的权限窗口：点“是”能用全部功能，点“否”也能打开，只是只能扫描。关掉后每次都直接以普通权限打开，需要时再点“以管理员身份重新打开”。标准用户账户不会弹这个窗口。"))}
+    <div class="setting"><div class="grow"><div class="t">${esc(t("快捷键"))}</div><div class="keys">${([["Ctrl K", t("查找页面、设置、软件")], ["F5", t("重新扫描这一页")], ["Ctrl F", t("跳到搜索框")], ["Ctrl 1 – 5", t("切换左边的五大类")], ["Ctrl Tab", t("同一类里的下一页")], ["Ctrl + / −", t("放大或缩小界面")]] as [string, string][])
+      .map(([k, l]) => `<span><kbd>${esc(k)}</kbd> ${esc(l)}</span>`).join("")}</div></div></div></div>
   ${ring0Settings()}
   ${sharedMemSettings()}
   ${updateSettings()}
@@ -5103,7 +5605,7 @@ function pageSettings() {
   <h2>${esc(t("日志"))}</h2>
   <div class="toolbar"><button class="btn" data-act="load-log">${esc(t("刷新"))}</button><button class="btn" data-act="open-folder" data-id="logs">${esc(t("打开日志文件夹"))}</button>
     <button class="btn" data-act="open-folder" data-id="data">${esc(t("打开数据文件夹"))}</button></div>
-  <textarea class="log" readonly>${esc(S.log)}</textarea>
+  <details class="log-fold"><summary>${esc(t("看看最近的日志"))}</summary><textarea class="log" readonly>${esc(S.log)}</textarea></details>
   <p class="muted small">${esc(t("机灵 RigWise {version} · GPL-3.0 开源 · 数据保存在 %LOCALAPPDATA%\\RigWise", { version: appVersion }))} · ${esc(S.admin ? t("管理员模式") : t("普通权限模式"))}</p>`;
 }
 
@@ -5491,24 +5993,29 @@ function render() {
   const scroll = main.scrollTop;
   const focused = document.activeElement?.id ?? "";
   const caret = (document.activeElement as HTMLInputElement | null)?.selectionStart ?? null;
-  const open = new Set([...main.querySelectorAll("details[open] > summary")].map((s) => s.textContent ?? ""));
+  // a fold with a changing count in its heading carries a name of its own
+  const foldName = (s: Element) => s.parentElement!.dataset.fold ?? s.textContent ?? "";
+  const open = new Set([...main.querySelectorAll("details[open] > summary")].map(foldName));
   // sections that open by themselves and that the user closed, by their heading (counts beside it change)
   const heading = (s: Element) => s.querySelector("b")?.textContent ?? s.textContent ?? "";
   const closed = new Set([...main.querySelectorAll("details:not([open]) > summary")].filter((s) => openedByPage.has(s.parentElement!)).map(heading));
   main.innerHTML = pages[S.page]();
+  addJumps(main);
   fitTabs();
   keyboardReach(main);
   // keep <details> the user opened or closed that way across re-renders
   main.querySelectorAll("details > summary").forEach((s) => {
     const d = s.parentElement as HTMLDetailsElement;
     if (d.open) openedByPage.add(d);
-    if (open.has(s.textContent ?? "")) d.open = true;
+    if (open.has(foldName(s))) d.open = true;
     else if (d.open && closed.has(heading(s))) d.open = false;
   });
   main.scrollTop = scroll;
-  if (settingsAnchor) {
-    if (S.page === "settings" && Date.now() < settingsAnchor.until) document.getElementById(settingsAnchor.id)?.scrollIntoView({ block: "start" });
-    else settingsAnchor = null;
+  markJump();
+  if (held) {
+    const el = S.page === held.page && Date.now() < held.until ? held.find() : null;
+    if (el) bringUp(el);
+    else if (S.page !== held.page || Date.now() >= held.until) held = null;
   }
   if (KEEP_FOCUS.includes(focused)) {
     const f = document.getElementById(focused) as HTMLInputElement | null;
@@ -5539,6 +6046,20 @@ document.addEventListener("click", async (ev) => {
   const id = el.dataset.id ?? "";
   switch (el.dataset.act) {
     case "nav": goPage(el.dataset.page as Page); break;
+    case "find": openFind(); break;
+    case "jump": { const h = jumpHeads()[Number(id)]; if (h) showHead(h); break; }
+    case "tip-go": goTip(id); break;
+    case "tips-all": {
+      const tips = [...document.querySelectorAll<HTMLDetailsElement>("#main .tips.checked details.tip")];
+      const open = tips.some((d) => !d.open);
+      tips.forEach((d) => { d.open = open; });
+      break;
+    }
+    case "do-all": void doAll(); break;
+    case "batch-stop": if (S.batch) { S.batch.stop = true; render(); } break;
+    case "batch-ok": S.batchDone = null; render(); break;
+    case "st-show": S.stShow = id as typeof S.stShow; render(); break;
+    case "zoom": void setZoom(Number(id)).then(render); break;
     case "scan-uninstall": void scanApps(); void scanLeftovers(); break;
     case "scan-store": void scanStore(); break;
     case "scan-debloat": void scanDebloat(); break;
@@ -5555,8 +6076,7 @@ document.addEventListener("click", async (ev) => {
     case "nav-group": goPage(groupTarget(el.dataset.group as Group)); break;
     // a section of the settings page (the sidebar's version line: 关于和更新; the PawnIO buttons)
     case "settings-at":
-      settingsAnchor = { id, until: Date.now() + 3000 };
-      $("#main").addEventListener("wheel", () => { settingsAnchor = null; }, { once: true, passive: true });
+      holdAt("settings", () => document.getElementById(id));
       goPage("settings");
       break;
     case "inst-sort": S.installedSort = id as typeof S.installedSort; patch("installed-list", S.instTab === "store" ? storeTable() : installedTable()); break;
@@ -5659,7 +6179,11 @@ document.addEventListener("click", async (ev) => {
       try {
         await invoke("ignore_registry", { ids });
         gotSettings(await invoke<Settings>("get_settings"));
-        toast(t("已忽略 {n} 项", { n: ids.length }));
+        toast(t("已忽略 {n} 项", { n: ids.length }), "", { label: t("撤销"), run: () => {
+          if (!S.settings) return;
+          S.settings.ignored_registry = S.settings.ignored_registry.filter((x) => !ids.includes(x));
+          void saveSettings().then(() => scanRegistry());
+        } });
         void scanRegistry();
       } catch (e) { toast(errText(e), "bad"); }
       break;
@@ -5768,6 +6292,12 @@ document.addEventListener("change", (ev) => {
   }
 });
 
+// the log's end is what one looks for, and a folded text box can't be scrolled beforehand
+document.addEventListener("toggle", (ev) => {
+  const log = (ev.target as HTMLElement).querySelector?.(":scope > textarea.log");
+  if (log) log.scrollTop = log.scrollHeight;
+}, true);
+
 /** What was typed into one of the search boxes. */
 function typed(el: HTMLInputElement) {
   if (el.id === "flt") {
@@ -5829,10 +6359,18 @@ document.addEventListener("keydown", (ev) => {
   }
   if (reload) {
     if (!ev.repeat) rescanPage();
+  } else if (ctrl && key === "k") {
+    ev.preventDefault();
+    if (!ev.repeat) openFind();
+  } else if (ctrl && ["+", "=", "-", "0"].includes(ev.key)) {
+    ev.preventDefault();
+    stepZoom(ev.key === "0" ? 0 : ev.key === "-" ? -1 : 1);
   } else if (ctrl && key === "f") {
     ev.preventDefault();
     const box = SEARCH_BOXES.map((id) => document.getElementById(id) as HTMLInputElement | null).find((x) => x);
     if (box) { box.focus(); box.select(); }
+    // a page without a search box of its own: look everywhere
+    else openFind();
   } else if (ctrl && /^[1-5]$/.test(ev.key)) {
     ev.preventDefault();
     goPage(groupTarget(GROUP_ORDER[Number(ev.key) - 1]));
@@ -6170,7 +6708,7 @@ function hideTitle(x: Tip) {
 async function setTipHidden(key: string, hidden: boolean) {
   try {
     gotSettings(await invoke<Settings>("set_tip_ignored", { key, ignored: hidden }));
-    if (hidden) toast(t("已隐藏这条建议。可以在“硬件信息”页的建议列表最下面恢复显示。"), "ok");
+    if (hidden) toast(t("已隐藏这条建议。可以在“硬件信息”页的建议列表最下面恢复显示。"), "ok", { label: t("撤销"), run: () => void setTipHidden(key, false) });
     render();
   } catch (e) {
     toast(errText(e), "bad");
@@ -6184,7 +6722,7 @@ function tipsHtml() {
   const label: Record<string, string> = { warn: t("建议处理"), info: t("可以了解"), oc: t("超频空间"), good: t("正常") };
   const hidden = tips.filter(tipHidden);
   const hiddenHtml = hidden.length
-    ? `<details class="tips-hidden"><summary>${esc(t("已隐藏 {n} 条建议", { n: hidden.length }))}</summary>${hidden
+    ? `<details class="tips-hidden" data-fold="hidden-tips"><summary>${esc(t("已隐藏 {n} 条建议", { n: hidden.length }))}</summary>${hidden
         .map((x) => `<div class="setting"><div class="grow"><span class="tag">${esc(x.area)}</span> ${esc(x.title)}</div>
           <button class="btn sm" data-act="tip-show" data-id="${esc(tipKey(x))}">${esc(t("恢复显示"))}</button></div>`)
         .join("")}</details>`
@@ -6193,8 +6731,10 @@ function tipsHtml() {
   if (!list.length) return hidden.length ? `<div class="panel empty">${esc(t("没有需要显示的建议"))}</div>${hiddenHtml}` : "";
   const count = (lv: string) => list.filter((x) => x.level === lv).length;
   const sum = [count("warn") && t("{n} 条建议处理", { n: count("warn") }), count("info") && t("{n} 条可以了解", { n: count("info") }), count("oc") && t("{n} 条超频空间", { n: count("oc") }), count("good") && t("{n} 项正常", { n: count("good") })].filter(Boolean).join(" · ");
-  return `${sum ? `<p class="muted small" style="margin:-4px 0 8px">${esc(t("{summary}。点标题展开或收起。", { summary: sum }))}</p>` : ""}<div class="tips">${list
-    .map((x) => `<details class="tip ${esc(x.level)}"${x.level === "warn" ? " open" : ""}><summary class="tip-head"><span class="tag">${esc(x.area)}</span><b>${esc(x.title)}</b><span class="grow"></span><span class="lvl">${esc(label[x.level] ?? "")}</span></summary>
+  // open when there are one or two: seven open ones filled 2600 px above the hardware itself (13900KS, 2026-12-25)
+  const open = count("warn") <= 2;
+  return `${sum ? `<p class="muted small" style="margin:-4px 0 8px">${esc(t("{summary}。点标题展开或收起。", { summary: sum }))} <button class="link" data-act="tips-all">${esc(t("全部展开 / 收起"))}</button></p>` : ""}<div class="tips checked">${list
+    .map((x) => `<details class="tip ${esc(x.level)}" data-tip="${esc(tipKey(x))}"${x.level === "warn" && open ? " open" : ""}><summary class="tip-head"><span class="tag">${esc(x.area)}</span><b>${esc(x.title)}</b><span class="grow"></span><span class="lvl">${esc(label[x.level] ?? "")}</span></summary>
       <div class="meta">${esc(x.detail)}</div>
       ${x.how.length ? `<ol class="how">${x.how.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>` : ""}
       ${x.level === "good" ? "" : `<div class="tip-foot"><button class="btn sm ghost" data-act="tip-hide" data-id="${esc(tipKey(x))}" title="${esc(hideTitle(x))}">${esc(t("不再显示"))}</button></div>`}</details>`)
@@ -7211,7 +7751,9 @@ function stressSensors() {
   const rd = (k: string) => s.readings.find((x) => x.key === k);
   if (H.stressKind === "mem") {
     const d = s.readings.filter((x) => x.key.startsWith("dimm_") && x.unit === "°C"); // the PMIC voltages share the prefix
-    return d.length ? `<div class="metrics">${d.map((x) => metric(x.label, `${fx(x.value)} °C`, `<div class="meta ${(x.max ?? 0) >= 55 ? "warn-text" : ""}">${esc((x.max ?? 0) >= 55 ? t("最高 {v}，偏热，容易出错", { v: `${fx(x.max)} °C` }) : t("最高 {v}", { v: `${fx(x.max)} °C` }))}</div>`)).join("")}</div>` : "";
+    // DDR5 ran an hour at up to 62.5 °C without an error (9950X / X870E bench, 2026-12-25)
+    const hot = H.hw?.memory.modules.some((m) => /DDR5/i.test(m.kind)) ? 70 : 55;
+    return d.length ? `<div class="metrics">${d.map((x) => metric(x.label, `${fx(x.value)} °C`, `<div class="meta ${(x.max ?? 0) >= hot ? "warn-text" : ""}">${esc((x.max ?? 0) >= hot ? t("最高 {v}，偏热，容易出错", { v: `${fx(x.max)} °C` }) : t("最高 {v}", { v: `${fx(x.max)} °C` }))}</div>`)).join("")}</div>` : "";
   }
   const ct = rd("cpu_temp") ?? rd("cpu_tctl"), m = rd("cpu_t_max"), p = rd("cpu_pwr"), lim = rd("cpu_lim");
   if (!ct && !m && !p) return s.ring0 ? ring0Hint(s) : "";
@@ -7408,6 +7950,7 @@ function goPage(p: Page) {
 
 // ------------------------------------------------------------------ start
 (async () => {
+  if (zoom !== 1) void setZoom(zoom);
   await initI18n();
   applyStaticText();
   render();
@@ -7449,6 +7992,8 @@ function goPage(p: Page) {
   );
   // 退出 in the tray menu or × while a job is running: it would be cut off
   let quitAsked = false;
+  // a page that was loaded again knows nothing of a run it had started
+  void invoke("between_steps", { what: null }).catch(() => {});
   await listen<{ job: string; scan: "" | "update" | "scan" }>("quit-asked", async (e) => {
     if (quitAsked) return;
     quitAsked = true;
@@ -7486,7 +8031,8 @@ function goPage(p: Page) {
   await loadSettings();
   try {
     S.update = await invoke<UpdateStatus>("update_status");
-    if (S.update.updated_to) toast(t("已更新到机灵 {version}", { version: S.update.updated_to }), "ok");
+    const v = S.update.updated_to;
+    if (v) toast(t("已更新到机灵 {version}", { version: v }), "ok", { label: t("更新了什么"), run: () => void openUrl(`${HOME}/releases/tag/v${v}`).catch((e) => toast(errText(e), "bad")) });
   } catch { /* shown as unknown */ }
   // the scans don't wait for the PC's summary: it takes 0.3-0.5 s, and a Windows service that hangs
   // while it is read would have kept every scan from starting
