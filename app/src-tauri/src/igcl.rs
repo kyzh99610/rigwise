@@ -575,9 +575,9 @@ pub fn bus(number: u32) -> Option<Bus> {
 }
 
 /// The kind of memory on the card on this PCI bus (ctl_mem_type_t); the library has no maker for it.
+/// 0 would be HBM, but it is also what a driver leaves there that doesn't fill the field in: not shown.
 pub fn memory_kind(number: u32) -> Option<&'static str> {
     with(|l| match l.cards.iter().find(|c| c.bus == number)?.mem_type? {
-        0 => Some("HBM"),
         9 => Some("GDDR4"),
         10 => Some("GDDR5"),
         11 => Some("GDDR5X"),

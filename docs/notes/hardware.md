@@ -104,10 +104,13 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
 - `gddr.rs` says what memory a graphics card carries and who made the chips, shown as 显存颗粒 on the hardware page and in the text report; the maintainer asked for it (2026-12-26).
 - NVIDIA: NvAPI_GPU_GetRamType (0x57F7CAAC) and NvAPI_GPU_GetRamMaker (0x42AEA16A), which NVIDIA doesn't document; two open-source bindings (NvAPIWrapper, nvapi-rs) give the same numbers for the makers and for the types up to GDDR5X = 10.
   14 = GDDR6 and 15 = GDDR6X come from NvAPIWrapper's issue 47, 16 = GDDR7 from the 13900KS's RTX 5070 (driver 621.47, 2026-12-26: type 16, maker 10 = Micron, under 1 ms).
+  15 with maker 10 was read on the 7950X3D's RTX 3090 Ti (GPU-Z 2.72.0: GDDR6X, Micron) and the 7800X3D's RTX 4070 Ti SUPER (ROG CPU-Z 3.02.1: the same), both 2026-12-26; nobody has seen a 14 yet.
 - AMD: ADL's ADL2_Adapter_MemoryInfoX4_Get (MemoryInfo3 on older drivers) from atiadlxx.dll, because ADLX has no maker; type as text, maker in the lowest four bits of iVramVendorRevId (ADLvRamVendors: Micron = 15, not 10 as with NVIDIA).
   The library is loaded for the one question and let go again.
-- Intel: IGCL's ctl_mem_type_t gives the type; the library has no maker, and the page says so.
-- A number that is in no table shows nothing, never a guess; integrated graphics are left out (their memory is the PC's).
+  8700G's RX 9070 XT (driver 32.0.32031.5009, 2026-12-26): GDDR6 and id 0x6 = SK hynix, 8–10 ms; nothing on that PC confirmed the maker independently yet, and the bits above the maker were 0 there.
+- Intel: IGCL's ctl_mem_type_t gives the type; the library has no maker, and the page says so (Arc B580, driver 32.0.101.9261, 2026-12-26: GDDR6).
+  Its 0 stands for HBM, but a driver that doesn't fill the field in leaves a 0 there too, so 0 shows nothing.
+- A number that is in no table shows nothing, never a guess; integrated graphics are left out: their memory is the PC's (ADL says DDR5 and maker 0 for the Ryzen processors' own graphics, 7950X3D, 7800X3D and the 9950X on the Colorful board, 2026-12-26).
 - `live_gddr` prints the raw numbers beside what is shown.
 
 ## Intel cards (igcl.rs)

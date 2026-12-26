@@ -225,7 +225,9 @@ mod tests {
     #[ignore]
     fn live_gddr() {
         println!("NVIDIA (bus, type, maker): {:?}", crate::nvapi::memory());
-        println!("AMD (bus, type, vendor and revision): {:x?}", amd());
+        for (bus, kind, id) in amd() {
+            println!("AMD: bus {bus}, type {kind:?}, vendor and revision {id:#x}");
+        }
         for g in crate::hw::gpus() {
             let t = std::time::Instant::now();
             println!("{} on bus {:?}: {:?} in {} ms; shown: {:?} {:?}", g.name, g.bus, of(&g.vendor, g.bus), t.elapsed().as_millis(), g.mem_kind, g.mem_maker);
