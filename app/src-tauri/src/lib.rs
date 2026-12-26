@@ -72,6 +72,7 @@ mod gpuz;
 mod known;
 mod crashfiles;
 mod leftovers;
+mod orphans;
 mod lighting;
 mod feedback;
 mod defender;
@@ -1311,6 +1312,57 @@ fn forget_leftovers(key: String) {
     leftovers::forget(&key);
 }
 
+#[derive(Serialize)]
+struct SwitchOutcome {
+    confirm: Option<String>,
+    restore_point: String,
+    result: Option<orphans::Switched>,
+}
+
+/// 停用 on ASUS's leftovers (orphans.rs): the services stay, but Windows starts them no more.
+/// `confirmed`: the user has read which ones and clicked 停用.
+#[tauri::command]
+async fn disable_orphans(app: AppHandle, state: State<'_, AppState>, confirmed: bool, skip_restore_point: bool) -> Result<SwitchOutcome, String> {
+    let guard = begin(&state, tr!("停用残留的服务"))?;
+    blocking(move || {
+        let _g = guard;
+        let rep = Reporter::new(&app, "leftovers");
+        let (mut confirm, mut rp_msg) = (None, String::new());
+        let result = orphans::disable(confirmed, &mut || {
+            if !settings::load().restore_point || skip_restore_point {
+                return true;
+            }
+            rep.send("restore", "restore", &tr!("正在创建系统还原点…"));
+            let rp = system::create_restore_point(&tr!("RigWise 停用残留的服务之前"), &rep);
+            if rp.ok {
+                rp_msg = rp.message;
+            } else {
+                confirm = Some(rp.message);
+            }
+            rp.ok
+        })?;
+        Ok(SwitchOutcome { confirm, restore_point: rp_msg, result })
+    })
+    .await?
+}
+
+/// 恢复启用: they start again as before.
+#[tauri::command]
+async fn enable_orphans(state: State<'_, AppState>) -> Result<orphans::Switched, String> {
+    let guard = begin(&state, tr!("恢复残留的服务"))?;
+    blocking(move || {
+        let _g = guard;
+        orphans::enable()
+    })
+    .await?
+}
+
+/// The Armoury Crate card's button: the 卸载残留 card shows them again after 不用了.
+#[tauri::command]
+fn show_orphans() {
+    orphans::hide(false);
+}
+
 /// 安装 on a peripheral card (guide.rs): a brand app with a checked signer that isn't installed yet.
 #[tauri::command]
 async fn install_peripheral_app(app: AppHandle, state: State<'_, AppState>, id: String, task: Option<String>) -> Result<String, String> {
@@ -2439,6 +2491,9 @@ pub fn run() {
             scan_leftovers,
             clean_leftovers,
             forget_leftovers,
+            disable_orphans,
+            enable_orphans,
+            show_orphans,
             rescan_devices,
             open_settings,
             hw_info,

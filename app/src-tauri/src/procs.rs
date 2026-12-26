@@ -335,10 +335,6 @@ pub fn runs(exe: &std::path::Path) -> bool {
 /// may not open (protected ones, or elevated ones when we are not) are not seen. Our own process
 /// is skipped.
 pub fn using_files_in(dirs: &[std::path::PathBuf]) -> Vec<String> {
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, Process32FirstW, Process32NextW, MODULEENTRY32W, PROCESSENTRY32W,
-        TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32, TH32CS_SNAPPROCESS,
-    };
     let prefixes: Vec<String> = dirs
         .iter()
         .filter(|d| !d.as_os_str().is_empty())
@@ -350,10 +346,19 @@ pub fn using_files_in(dirs: &[std::path::PathBuf]) -> Vec<String> {
             s
         })
         .collect();
-    let mut names: Vec<String> = vec![];
     if prefixes.is_empty() {
-        return names;
+        return vec![];
     }
+    loading(|path| prefixes.iter().any(|p| path.starts_with(p)))
+}
+
+/// The same for every file `wanted` says yes to (it gets the full path in lower case).
+pub(crate) fn loading(wanted: impl Fn(&str) -> bool) -> Vec<String> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, Process32FirstW, Process32NextW, MODULEENTRY32W, PROCESSENTRY32W,
+        TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32, TH32CS_SNAPPROCESS,
+    };
+    let mut names: Vec<String> = vec![];
     let wide = |w: &[u16]| String::from_utf16_lossy(&w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())]);
     let me = std::process::id();
     let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else { return names };
@@ -369,7 +374,7 @@ pub fn using_files_in(dirs: &[std::path::PathBuf]) -> Vec<String> {
                 let mut ok = unsafe { Module32FirstW(ms.0, &mut m) }.is_ok();
                 while ok {
                     let path = wide(&m.szExePath).to_lowercase();
-                    if prefixes.iter().any(|p| path.starts_with(p)) {
+                    if wanted(&path) {
                         let exe = wide(&pe.szExeFile);
                         names.push(exe.strip_suffix(".exe").or(exe.strip_suffix(".EXE")).unwrap_or(&exe).to_string());
                         break;

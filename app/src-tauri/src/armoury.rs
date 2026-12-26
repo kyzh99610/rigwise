@@ -171,6 +171,9 @@ pub struct Status {
     pub days: u32,
     /// lists and logs that are there but couldn't be read, by name: what they hold is missing above
     pub unread: Vec<String>,
+    /// Armoury Crate is gone but services of it are there, on a desktop with another maker's board: what
+    /// the 卸载残留 card can do about them (`orphans.rs`)
+    pub orphans: Option<crate::orphans::Orphans>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -191,6 +194,9 @@ pub fn status() -> Option<Status> {
     let installed = version.is_some();
     let mut s = Status { installed, version: version.unwrap_or_default(), services, days: DAYS, ..Default::default() };
     if !installed {
+        if !s.services.is_empty() {
+            s.orphans = crate::orphans::look().map(|l| l.state);
+        }
         return Some(s);
     }
     let dir = lists_dir();

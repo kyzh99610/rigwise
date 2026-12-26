@@ -86,6 +86,7 @@ use winreg::RegKey;
 use winreg::enums::*;
 
 use crate::apps;
+use crate::orphans;
 use crate::progress::Reporter;
 use crate::registry::{self, RegIssue};
 use crate::util::{self, log};
@@ -130,9 +131,9 @@ impl Removed {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Leftover {
     pub id: String,
-    /// folder | shortcut | task | service | driver | key | value
+    /// folder | file (`orphans.rs` only) | shortcut | task | service | driver | key | value
     pub kind: String,
-    /// how the window groups it: folder | shortcut | task | service | driver | startup | assoc | com | settings
+    /// how the window groups it: folder | file | shortcut | task | service | driver | startup | assoc | com | settings
     pub group: String,
     /// folder or file path, full registry key, task path, service name or a driver's published name (oem43.inf)
     pub path: String,
@@ -164,6 +165,8 @@ pub struct LeftoverSet {
     pub items: Vec<Leftover>,
     /// items the card cleaned before (`Removed.cleaned`)
     pub cleaned: usize,
+    /// ASUS's leftovers that no uninstall through RigWise is known for (`orphans.rs`): `when` is ""
+    pub orphans: Option<orphans::Orphans>,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -257,6 +260,9 @@ fn record(app: &apps::InstalledApp, uninstaller: Option<&Path>, queued: &[PathBu
 
 /// 不用了: stop looking for this program's leftovers.
 pub fn forget(key: &str) {
+    if key == orphans::KEY {
+        return orphans::hide(true);
+    }
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = load();
     list.retain(|r| r.key() != key);
@@ -1755,9 +1761,10 @@ fn find(r: &Removed, inst: &Installed) -> Vec<Leftover> {
 /// Every remembered uninstall with what it left behind. Programs with nothing left are dropped from
 /// the record, except within a day of the uninstall (the window says 没有找到残留 then).
 pub fn scan() -> Vec<LeftoverSet> {
+    let orphans = orphan_set();
     let list = load();
     if list.is_empty() {
-        return vec![];
+        return orphans.into_iter().collect();
     }
     let inst = installed_now();
     let day_ago = (chrono::Local::now() - chrono::Duration::days(1)).format("%Y-%m-%d %H:%M").to_string();
@@ -1770,7 +1777,7 @@ pub fn scan() -> Vec<LeftoverSet> {
         }
         let items = find(r, &inst);
         if !items.is_empty() || r.when >= day_ago {
-            sets.push(LeftoverSet { key: r.key(), name: r.name.clone(), when: r.when.clone(), items, cleaned: r.cleaned });
+            sets.push(LeftoverSet { key: r.key(), name: r.name.clone(), when: r.when.clone(), items, cleaned: r.cleaned, orphans: None });
         } else {
             empty.insert(r.key());
         }
@@ -1788,7 +1795,53 @@ pub fn scan() -> Vec<LeftoverSet> {
     }
     let n: usize = sets.iter().map(|s| s.items.len()).sum();
     log(&tr!("卸载残留：{p} 个卸载过的软件，找到 {n} 项残留", p = sets.len(), n));
+    sets.extend(orphans);
     sets
+}
+
+/// ASUS's leftovers from before RigWise (`orphans.rs`), unless something else of ASUS's is there.
+fn orphan_set() -> Option<LeftoverSet> {
+    let set = |items, cleaned, orphans| LeftoverSet { key: orphans::KEY.into(), name: tr!("华硕 Armoury Crate"), when: String::new(), items, cleaned, orphans };
+    let look = orphans::look();
+    let cleaned = orphans::cleaned_lately();
+    match look {
+        Some(l) if l.state.hidden || !matches!(l.state.phase, "disable" | "restart" | "ready") => None,
+        Some(l) => {
+            log(&tr!("华硕残留：{services} 个服务，{n} 项可以清理", services = l.state.services.len(), n = l.items.len()));
+            Some(set(l.items, cleaned, Some(l.state)))
+        }
+        None => (cleaned > 0).then(|| set(vec![], cleaned, None)),
+    }
+}
+
+/// A leftover for `orphans.rs`, with the id every look gives it again.
+pub(crate) fn item(kind: &str, path: &str, target: &str, on: bool) -> Leftover {
+    Leftover {
+        id: hash(&format!("{kind}|{kind}|{path}|")),
+        kind: kind.into(),
+        group: kind.into(),
+        path: path.into(),
+        value: None,
+        target: target.into(),
+        size: 0,
+        files: 0,
+        default_on: on,
+        why: if on { "" } else { WHY[2] }.into(),
+        admin: true,
+    }
+}
+
+pub(crate) fn folder_item(path: &Path, on: bool) -> Leftover {
+    let (size, files) = util::dir_size(path);
+    Leftover { size, files, ..item("folder", &path.to_string_lossy(), "", on) }
+}
+
+/// Scheduled tasks that run nothing but programs in these folders.
+pub(crate) fn tasks_in(dirs: &[PathBuf]) -> Vec<Leftover> {
+    let places: Vec<Place> = dirs.iter().map(|d| d.to_string_lossy().to_string()).map(|shown| Place { norm: norm(&shown), shown, own: true, std: true }).collect();
+    let mut f = Finder { places: &places, out: Vec::new(), progids: HashMap::new(), clsids: HashMap::new() };
+    f.tasks(false);
+    f.out
 }
 
 // ------------------------------------------------------------------ removing
@@ -1960,9 +2013,14 @@ pub(crate) fn admin_folder(dir: &str) -> bool {
     locked(d) && d.ancestors().skip(1).filter(|a| a.parent().is_some()).all(|a| norm(&a.to_string_lossy()) == pd || locked(a))
 }
 
-/// The folder of the program a task action or service ImagePath runs: also a driver's
-/// `\SystemRoot\…` or `System32\…`, which Windows reads relative to the Windows folder.
+/// The folder of the program a task action or service ImagePath runs.
 pub(crate) fn program_folder(raw: &str) -> Option<String> {
+    Path::new(&service_file(raw)?).parent().map(|p| p.to_string_lossy().to_string())
+}
+
+/// The program a task action or service ImagePath runs, normalized: also a driver's
+/// `\SystemRoot\…` or `System32\…`, which Windows reads relative to the Windows folder.
+pub(crate) fn service_file(raw: &str) -> Option<String> {
     let raw = raw.trim();
     let win = util::windir();
     let low = raw.to_lowercase();
@@ -1973,8 +2031,7 @@ pub(crate) fn program_folder(raw: &str) -> Option<String> {
     } else {
         raw.to_string()
     };
-    let t = target_of(&fixed)?;
-    Path::new(&t).parent().map(|p| p.to_string_lossy().to_string())
+    target_of(&fixed)
 }
 
 /// Export a task as XML into the backup folder, delete it, then its folders that are empty now.
@@ -2050,10 +2107,15 @@ struct TaskBackup {
 /// shortcuts go to the Recycle Bin): it makes the restore point and answers false to stop before
 /// anything changes (None), so the window can ask whether to go on without one.
 pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn FnMut() -> bool) -> Result<Option<CleanResult>, String> {
-    let r = load().into_iter().find(|r| r.key() == key).ok_or_else(|| tr!("找不到这个软件的记录了，请重新扫描"))?;
-    let inst = installed_now();
+    let orphan = key == orphans::KEY;
+    let r = if orphan {
+        Removed { name: tr!("华硕 Armoury Crate"), scope: "machine".into(), ..Default::default() }
+    } else {
+        load().into_iter().find(|r| r.key() == key).ok_or_else(|| tr!("找不到这个软件的记录了，请重新扫描"))?
+    };
+    let look = || if orphan { orphans::look().map(|l| l.items).unwrap_or_default() } else { find(&r, &installed_now()) };
     // looked for again right before anything goes: only what is still found counts
-    let now = find(&r, &inst);
+    let now = look();
     let chosen: Vec<&Leftover> = now.iter().filter(|x| ids.contains(&x.id)).collect();
     if chosen.iter().any(|x| x.admin) && !util::is_admin() {
         return Err("NEED_ADMIN".into());
@@ -2172,6 +2234,7 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
                 }
                 done.map(|_| Gone::Deleted)
             }
+            _ if orphan && orphans::serves(&x.path) => Err(tr!("它的服务还在，没有动它")),
             _ => recycle(&x.path).map(|_| Gone::Recycled),
         };
         match outcome {
@@ -2209,8 +2272,12 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
             res.backup = d.to_string_lossy().to_string();
         }
     }
-    res.left = find(&r, &installed_now()).len();
-    if res.done > 0 {
+    if orphan && res.done > 0 {
+        orphans::drop_empty_folders();
+        orphans::note_cleaned(res.done);
+    }
+    res.left = look().len();
+    if res.done > 0 && !orphan {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut list = load();
         if let Some(x) = list.iter_mut().find(|x| x.key() == key) {
@@ -2957,6 +3024,19 @@ mod tests {
         assert_eq!(back, r"C:\nowhere\x.exe");
         let _ = hkcu.delete_subkey_all(&sub);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Elevated: a file of its own in System32 goes to the Recycle Bin (it stays there).
+    #[test]
+    #[ignore]
+    fn live_recycle_system_file() {
+        let p = Path::new(&util::windir()).join("System32").join("RigWiseTestOrphan.txt");
+        assert!(!p.exists());
+        fs::write(&p, "RigWise test").unwrap();
+        let r = recycle(&p.to_string_lossy());
+        let there = p.exists();
+        let _ = fs::remove_file(&p);
+        assert_eq!((r, there), (Ok(()), false));
     }
 
     /// The elevated app's move outside the profile: refused through a junction above the item, a

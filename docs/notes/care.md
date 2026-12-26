@@ -94,6 +94,7 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   The four services in `\Razer Chroma SDK\` don't (level "optional" in `SIGNED`): Razer names partners whose lights can follow Chroma (Philips Hue, Nanoleaf, Govee … on razer.com/chroma, Lian Li, MSI … on wyvrn.com/chromargb, read 2026-12-25), and RigWise can't see a lamp in the network, so they get "optional" with a text that says for whom they may still matter, and 全部关掉 leaves them alone.
   With a Razer mouse connected no Razer item gets a hint (13900KS, 2026-12-25).
   Not known: whether other makers' lights follow Chroma when no Razer device is there; those two pages don't say.
+- Turning off a service that is manual or disabled already changes nothing: until 0.8.36 a list from before somebody disabled it made “关闭” raise it to manual (7950X3D, 2026-12-25: three ASUS services, disabled at 17:23, were manual again at 17:47).
 - Turning a startup service off writes its old start type to `startup-changes.json` before the change and changes nothing when that fails.
 - Windows' service manager learns of a restored service only at the next start (error 1060 until then), which the texts say; a restore that fails gives Windows' own words.
 - A task may name its program with forward slashes (`startup::program_file`): iCUE's cuepkg task showed no program and no publisher before (2026-12-23).
