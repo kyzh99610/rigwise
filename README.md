@@ -29,9 +29,9 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 
 | Live monitor | Hardware info |
 |---|---|
-| <img src="docs/screenshots/monitor.png" alt="Live monitor: CPU usage, temperature and power, memory and GPU tiles with curves, and a table of every sensor with current, minimum, maximum and average values"> | <img src="docs/screenshots/hardware.png" alt="Hardware info: tips about the memory chips, shader cache and monitor, and the list of known issues checked against this PC"> |
+| <img src="docs/screenshots/monitor.png" alt="Live monitor: CPU usage, temperature and power, memory and GPU tiles with curves, and a table of every sensor with current, minimum, maximum and average values"> | <img src="docs/screenshots/hardware.png" alt="Hardware info: tips about the processor's microcode, shader cache and monitor, and the list of known issues checked against this PC"> |
 | **Driver updates** | **App updates** |
-| <img src="docs/screenshots/drivers.png" alt="Driver updates: the NVIDIA driver compared with the newest official one, Windows Update and Microsoft Update Catalog results, and a newer BIOS"> | <img src="docs/screenshots/apps.png" alt="App updates: Cursor, Git and HWiNFO with their current and latest versions; HWiNFO's is still in its waiting time"> |
+| <img src="docs/screenshots/drivers.png" alt="Driver updates: the NVIDIA driver compared with the newest official one, and the results from Windows Update and the Microsoft Update Catalog"> | <img src="docs/screenshots/apps.png" alt="App updates: Cursor, Git and HWiNFO with their current and latest versions; HWiNFO's is still in its waiting time"> |
 
 - **Do it all.** One dialog lists the ticked app updates, drivers, Windows updates, junk and dead registry entries. Confirm once, and RigWise does them in order.
 - **Find.** Press Ctrl+K to jump to any page, setting, installed program, startup item or device.
@@ -129,7 +129,7 @@ RigWise is developed and tested on these 14 PCs. On each of them its sensor read
 |---|---|---|---|---|
 | Core i9-13900KS | ASUS ROG STRIX Z690-A GAMING WIFI D4 | GeForce RTX 5070 | 4 × 8 GB TEAMGROUP, DDR4-3600 | Netac NVMe 1 TB |
 | Core i7-11800H | GIGABYTE AERO 15 OLED YD laptop | GeForce RTX 3080 Laptop | 2 × 32 GB Corsair CMSX64GX4M2A3200C22, DDR4-3200 | — |
-| Ryzen 9 9950X | ASUS ROG CROSSHAIR X870E APEX | GeForce RTX 5070 Ti | 2 × 24 GB TEAMGROUP UD5-7200, DDR5-6200 | — |
+| Ryzen 9 9950X | ASUS ROG CROSSHAIR X870E APEX | GeForce RTX 5070 Ti | 2 × 24 GB TEAMGROUP UD5-7200, DDR5-6200 | Samsung 980 PRO 2 TB, TEAMGROUP TM8FFE002T 2 TB |
 | Ryzen 9 9950X | COLORFUL iGame X870E ULTRA-S | GeForce RTX 4060 Ti 16 GB; Arc B580 | 4 × 32 GB Kingston KF556C40-32, DDR5-5600 | TEAMGROUP T-FORCE GE PRO 2 TB |
 | Ryzen 9 7950X3D | BIOSTAR X870E VALKYRIE | GeForce RTX 3090 Ti | 2 × 32 GB G.Skill F5-6000J3040G32G, DDR5-6000 | Samsung 980 PRO 2 TB, Fanxiang S880 4 TB |
 | Ryzen 9 7945HX | Minisforum BD790i | GeForce RTX 4080 | 2 × 32 GB Corsair CMSX64GX5M2A5200C44, DDR5-6000 | — |
@@ -137,7 +137,7 @@ RigWise is developed and tested on these 14 PCs. On each of them its sensor read
 | Ryzen 7 9800X3D | ASUS ROG CROSSHAIR X670E EXTREME | GeForce RTX 5070 Ti | 2 × 32 GB Corsair CMP64GX5M2B6000Z30, DDR5-6000 | ZHITAI TiPro9000 2 TB, WD_BLACK SN850X 4 TB, Crucial T705 2 TB, ORICO 4 TB |
 | Ryzen 7 9800X3D | ASRock X670E Taichi Carrara | GeForce RTX 4080 SUPER | 2 × 24 GB G.Skill F5-8000J4048G24G, DDR5-6200 | MSI M570 PRO 2 TB, addlink G4x4 4 TB, Samsung 980 PRO 2 TB and 970 EVO Plus 2 TB |
 | Ryzen 7 9800X3D | ASRock X870E Taichi OCF | Radeon RX 9070 XT | 2 × 24 GB G.Skill F5-8000J4048G24G, DDR5-8000 | XG7000 2 TB |
-| Ryzen 7 9700X | ASUS ROG CROSSHAIR X870E HERO | 3 × GeForce RTX 5060 Ti 16 GB | 2 × 48 GB G.Skill F5-5200J4040A48G, DDR5-5200 | WD SN550 500 GB, Samsung 870 EVO, Kingston A400, TEAMGROUP T253E2001T |
+| Ryzen 7 9700X | ASUS ROG CROSSHAIR X870E HERO | 3 × GeForce RTX 5060 Ti 16 GB | 2 × 48 GB G.Skill F5-5200J4040A48G, DDR5-5200 | WD SN550 500 GB, Samsung 870 EVO 2 TB, Kingston A400 480 GB, TEAMGROUP T253E2001T, T-FORCE 256 GB |
 | Ryzen 7 8700G | MSI B850M POWER | Radeon RX 9070 XT | 2 × 32 GB Kingston KF556C36-32, DDR5-6000 | 1 TB NVMe with Phison's E16 controller |
 | Ryzen 7 7800X3D | ASUS ROG STRIX X670E-I GAMING WIFI | GeForce RTX 4070 Ti SUPER | 2 × 32 GB G.Skill F5-6000J3040G32G, DDR5-6000 | WD_BLACK SN850X 2 TB |
 | Ryzen 7 7700X | ASUS ROG STRIX B650E-I GAMING WIFI | Integrated Radeon | 2 × 16 GB Mushkin MLX5C680BGGP16G, DDR5-6000 | XG7000 1 TB |
