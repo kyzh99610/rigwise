@@ -31,6 +31,7 @@ mod hw;
 mod igcl;
 mod nvml;
 mod nvapi;
+mod gddr;
 mod adlx;
 mod accel;
 mod display;

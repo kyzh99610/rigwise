@@ -6474,7 +6474,7 @@ type Battery = {
   name: string; maker: string; chemistry: string; chemistry_name: string; design: number; full: number; remaining: number;
   health: number | null; cycles: number | null; rate: number | null; voltage: number; on_ac: boolean; charging: boolean; no_wear_data: boolean;
 };
-type GpuInfo = { name: string; no_driver: boolean; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; chip: string; arch: string; spec: { shaders: number; units: number; bus: number | null } | null; mem_bus: number | null; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null; bar: number; rebar: boolean | null; integrated?: boolean };
+type GpuInfo = { name: string; no_driver: boolean; vendor: string; ids: string; vram: number; shared: number; driver: string; driver_date: string; chip: string; arch: string; spec: { shaders: number; units: number; bus: number | null } | null; mem_bus: number | null; mem_kind?: string; mem_maker?: string; nv: NvGpu | null; link: PcieLink | null; hw_sched?: boolean | null; bar: number; rebar: boolean | null; integrated?: boolean };
 /** One L3 cache and the cores sharing it (a CCD on Ryzen); `vcache` = the stacked 3D V-Cache */
 type L3Domain = { size_kb: number; lps: number[]; cores: number[]; cores_text: string; vcache: boolean; ccx?: boolean };
 /** AMD's 3D V-Cache Performance Optimizer; `summary` and `apps` arrive translated */
@@ -6946,6 +6946,7 @@ function pageHardware() {
     h += `<div class="panel" style="margin-bottom:10px"><div class="big">${esc(g.name)}</div>
       <div class="kv-grid">
         ${kv(t("显存"), g.vram ? `${vramSize(nv?.mem_total || g.vram)}${g.integrated ? `<span class="muted small">${esc(t("（BIOS 从内存里划出来的）"))}</span>` : ""}` : "")}
+        ${g.mem_kind || g.mem_maker ? kv(t("显存颗粒"), esc([g.mem_kind, g.mem_maker].filter(Boolean).join(" · ")) + (g.mem_maker ? "" : `<span class="muted small">${esc(t("（显卡驱动没说是哪家的）"))}</span>`)) : ""}
         ${kv(t("驱动版本"), esc(nv?.driver || g.driver))}
         ${kv(t("驱动日期"), esc(g.driver_date))}
         ${g.chip ? kv(t("图形芯片"), esc(`${g.chip} · ${g.arch}`)) : ""}

@@ -277,8 +277,9 @@ struct Card {
     integrated: bool,
     bus: u32,
     pci: PciProps,
-    /// the card's own memory
+    /// the card's own memory, and its ctl_mem_type_t
     memory: Option<Handle>,
+    mem_type: Option<i32>,
     power_limit: Option<f64>,
     /// the telemetry version this driver takes
     version: u8,
@@ -395,10 +396,10 @@ unsafe fn open(lib: HMODULE) -> Option<Lib> {
             if !pci_props.is_some_and(|f| f(h, &mut pci) == OK) {
                 pci = PciProps::default();
             }
-            let memory = memories.zip(mem_props).and_then(|(list, f)| {
-                handles(list, h).into_iter().find(|m| {
+            let own = memories.zip(mem_props).and_then(|(list, f)| {
+                handles(list, h).into_iter().find_map(|m| {
                     let mut x = MemProps { size: size::<MemProps>(), ..Default::default() };
-                    f(*m, &mut x) == OK && x.location == ON_CARD
+                    (f(m, &mut x) == OK && x.location == ON_CARD).then_some((m, x.kind))
                 })
             });
             let power_limit = domains.zip(limits).and_then(|(list, f)| {
@@ -416,7 +417,8 @@ unsafe fn open(lib: HMODULE) -> Option<Lib> {
                 integrated: p.flags & INTEGRATED != 0,
                 bus: p.bdf[0] as u32,
                 pci,
-                memory,
+                memory: own.map(|o| o.0),
+                mem_type: own.map(|o| o.1),
                 power_limit,
                 version: version.unwrap_or(0),
                 last: None,
@@ -569,6 +571,20 @@ pub fn bus(number: u32) -> Option<Bus> {
         });
         // `size` stays 0 when the driver didn't fill the properties in
         Some(Bus { now, max: link(&c.pci.max), rebar: (c.pci.size > 0 && c.pci.rebar_supported != 0).then_some(c.pci.rebar_enabled != 0) })
+    })
+}
+
+/// The kind of memory on the card on this PCI bus (ctl_mem_type_t); the library has no maker for it.
+pub fn memory_kind(number: u32) -> Option<&'static str> {
+    with(|l| match l.cards.iter().find(|c| c.bus == number)?.mem_type? {
+        0 => Some("HBM"),
+        9 => Some("GDDR4"),
+        10 => Some("GDDR5"),
+        11 => Some("GDDR5X"),
+        12 => Some("GDDR6"),
+        13 => Some("GDDR6X"),
+        14 => Some("GDDR7"),
+        _ => None,
     })
 }
 

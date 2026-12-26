@@ -73,6 +73,11 @@ const DRS_GET_SETTING: u32 = 0x73BF_8338;
 const DRS_DESTROY_SESSION: u32 = 0xDAD9_CFF8;
 const DISP_GET_DISPLAY_ID_BY_NAME: u32 = 0xAE45_7190;
 const DISP_GET_VRR_INFO: u32 = 0xDF8F_DA57;
+const ENUM_PHYSICAL_GPUS: u32 = 0xE5AC_921F;
+const GPU_GET_BUS_ID: u32 = 0x1BE0_B8E5;
+/// not in NVIDIA's headers: which memory the card carries and who made it (tables in `gddr.rs`)
+const GPU_GET_RAM_TYPE: u32 = 0x57F7_CAAC;
+const GPU_GET_RAM_MAKER: u32 = 0x42AE_A16A;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct PowerMode {
@@ -293,6 +298,34 @@ fn vrr_with(qi: QueryInterface, gdi_name: &str) -> Option<Vrr> {
 /// bIsDisplayInVRRMode 4; bits 0 and 2 change with what programs ask for, see the module comment
 fn decode_vrr(bits: u32) -> Vrr {
     Vrr { possible: bits & 2 != 0, on: bits & 16 != 0 }
+}
+
+/// (PCI bus, NV_GPU_RAM_TYPE, NV_GPU_RAM_MAKER) of every NVIDIA card; 0 for what the driver doesn't say.
+/// The names behind the numbers are in `gddr.rs`.
+pub fn memory() -> Vec<(u32, u32, u32)> {
+    with_qi(|qi| {
+        type Gpu = *mut c_void;
+        unsafe {
+            let list: unsafe extern "C" fn(*mut Gpu, *mut u32) -> i32 = func(qi, ENUM_PHYSICAL_GPUS)?;
+            let bus: unsafe extern "C" fn(Gpu, *mut u32) -> i32 = func(qi, GPU_GET_BUS_ID)?;
+            let kind: Option<unsafe extern "C" fn(Gpu, *mut u32) -> i32> = func(qi, GPU_GET_RAM_TYPE);
+            let maker: Option<unsafe extern "C" fn(Gpu, *mut u32) -> i32> = func(qi, GPU_GET_RAM_MAKER);
+            // NVAPI_MAX_PHYSICAL_GPUS
+            let (mut gpus, mut n) = ([std::ptr::null_mut(); 64], 0u32);
+            if list(gpus.as_mut_ptr(), &mut n) != 0 {
+                return None;
+            }
+            let ask = |f: Option<unsafe extern "C" fn(Gpu, *mut u32) -> i32>, g: Gpu| {
+                let mut v = 0u32;
+                f.filter(|f| f(g, &mut v) == 0).map_or(0, |_| v)
+            };
+            Some(gpus.iter().take(n.min(64) as usize).filter_map(|&g| {
+                let mut b = 0u32;
+                (bus(g, &mut b) == 0).then(|| (b, ask(kind, g), ask(maker, g)))
+            }).collect())
+        }
+    })
+    .unwrap_or_default()
 }
 
 fn decode(b: &[u32]) -> (u32, bool) {
