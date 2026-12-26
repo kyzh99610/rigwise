@@ -741,6 +741,14 @@ fn devnode(instance: &str) -> Option<u32> {
     (unsafe { CM_Locate_DevNodeW(&mut n, &HSTRING::from(instance), CM_LOCATE_DEVNODE_NORMAL) } == CR_SUCCESS).then_some(n)
 }
 
+/// Whether a device is in the PC now, asked of the device tree (`known_devices` reads a property, which is
+/// false when it can't be read). Only Windows' plain "no such device" counts as no.
+pub(crate) fn is_there(instance: &str) -> bool {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_NO_SUCH_DEVNODE};
+    let mut n = 0u32;
+    unsafe { CM_Locate_DevNodeW(&mut n, &windows::core::HSTRING::from(instance), CM_LOCATE_DEVNODE_NORMAL) != CR_NO_SUCH_DEVNODE }
+}
+
 fn node_id(n: u32) -> String {
     use windows::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_Device_IDW, CR_SUCCESS};
     let mut buf = [0u16; 400];

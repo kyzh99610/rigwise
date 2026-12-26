@@ -160,8 +160,11 @@ type Leftover = {
   group: "folder" | "file" | "shortcut" | "task" | "service" | "driver" | "startup" | "assoc" | "com" | "settings";
   path: string; value: string | null; target: string; size: number; files: number; default_on: boolean; why: "" | "odd" | "beside" | "shared" | "maker" | "sibling"; admin: boolean;
 };
-/** `orphans`: ASUS's, which RigWise didn't uninstall; `when` is "" then */
-type LeftoverSet = { key: string; name: string; when: string; items: Leftover[]; cleaned: number; orphans: Orphans | null };
+/** An NVIDIA graphics card that is no longer in the PC (oldgpu.rs). `phase`: NVIDIA's own uninstallers come
+ *  first ("programs", those with `first`), then its driver packages are the set's items ("drivers"). */
+type OldCard = { card: string; phase: "programs" | "drivers"; programs: { key_name: string; scope: string; x86: boolean; name: string; first: boolean }[] };
+/** `orphans`: ASUS's, `old_card`: a graphics card's, which RigWise didn't uninstall; `when` is "" then */
+type LeftoverSet = { key: string; name: string; when: string; items: Leftover[]; cleaned: number; orphans: Orphans | null; old_card: OldCard | null };
 type LeftoverResult = { done: number; failed: number; recycled: number; reboot: boolean; backup: string; messages: string[]; left: number };
 type SwitchOutcome = { confirm: string | null; restore_point: string; result: { done: number; failed: number; messages: string[] } | null };
 type LeftoverOutcome = { confirm: string | null; restore_point: string; result: LeftoverResult | null };
@@ -2340,7 +2343,7 @@ async function cleanLeftovers(key: string) {
         : t("{n} 个文件夹或快捷方式移到回收站，需要时还能从回收站找回。", { n: files.length })
       : "",
     reg ? t("{n} 项注册表项、计划任务或服务先导出备份再删除，可以在“注册表”页的“备份与还原”里恢复。", { n: reg }) : "",
-    drv ? t("{n} 个驱动直接删除，没有备份：要找回就重新安装这个软件。", { n: drv }) : "",
+    drv ? (set.old_card ? t("{n} 个驱动包直接删除，没有备份。以后再用 NVIDIA 显卡，重新装一次驱动就行。", { n: drv }) : t("{n} 个驱动直接删除，没有备份：要找回就重新安装这个软件。", { n: drv })) : "",
     gone.length ? t("{list} 的程序文件已经不在，只删除它的登记。", { list: gone.map(orphanName).join(t("、")) }) : "",
     set.orphans ? t("以后重新安装华硕的软件，它会把自己需要的服务和驱动再装上。") : "",
     (reg || drv) && S.settings?.restore_point && S.admin ? t("另外还会先创建一个系统还原点。") : "",
@@ -3053,7 +3056,7 @@ const regGroups = (items: RegIssue[]) => {
 };
 const regCount = () => (S.reg ? regGroups(S.reg).length : 0);
 /** programs with leftovers to look at */
-const leftCount = () => (S.left ?? []).filter((x) => x.items.length || x.orphans?.phase === "disable").length;
+const leftCount = () => (S.left ?? []).filter((x) => x.items.length || x.orphans?.phase === "disable" || x.old_card?.phase === "programs").length;
 
 // ------------------------------------------------------------------ rendering
 /** The sidebar has five entries; pages that belong together share one entry and switch with tabs. */
@@ -4010,6 +4013,16 @@ function orphansHtml(o: Orphans, busy: boolean) {
     ${undo ? `<div class="toolbar">${undo}</div>` : ""}`;
 }
 
+/** What a graphics card that was taken out left behind, and which of the two steps comes now (oldgpu.rs). */
+function oldCardHtml(o: OldCard, busy: boolean) {
+  let h = `<div class="muted">${esc(o.card ? t("{card} 已经不在这台电脑里了，它的驱动或软件还留着。", { card: o.card }) : t("这台电脑里没有 NVIDIA 显卡，但它的驱动或软件还留着。"))} ${esc(t("如果它是外接显卡，或者只是暂时拔下、在 BIOS 里关掉了，就先别清理。"))}</div>`;
+  if (o.phase === "drivers") return `${h}<p>${esc(t("第 2 步：勾选要删掉的驱动包，再点右上角的清理按钮。"))}</p>`;
+  const row = (p: OldCard["programs"][number]) => `<div class="tool-line"><span class="grow">${esc(p.name)}${!/PhysX$/i.test(p.key_name) ? "" : `<div class="meta">${esc(t("可以留着：老游戏没有 NVIDIA 显卡也可能要用 PhysX，拿不准就别卸。"))}</div>`}</span>
+    <button class="btn sm" data-act="uninstall-app" data-id="${esc(instId(p))}" ${busy ? "disabled" : ""}>${esc(t("卸载"))}</button></div>`;
+  h += `<p>${esc(t("第 1 步：用 NVIDIA 自己的卸载程序，把下面这些从上到下一个个卸掉。之后这里会列出它没删干净的驱动包。"))}</p>${o.programs.map(row).join("")}`;
+  return h;
+}
+
 function leftoversHtml(busy: boolean) {
   if (S.leftErr) return errNote(S.leftErr, "scan-leftovers");
   if (!S.left) return S.leftLoading ? loadingBlock(t("正在查找卸载残留…")) : "";
@@ -4031,7 +4044,8 @@ function leftoversHtml(busy: boolean) {
       h += `<div class="note ${res.failed ? "warn" : "ok"}">${esc(msg)}${extra ? `${esc(t("。"))}${esc(extra)}` : ""}</div>`;
     }
     if (set.orphans) h += orphansHtml(set.orphans, busy);
-    if (!set.items.length && set.orphans) {
+    if (set.old_card) h += oldCardHtml(set.old_card, busy);
+    if (!set.items.length && (set.orphans || set.old_card)) {
       h += `</div>`;
       continue;
     }

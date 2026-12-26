@@ -74,6 +74,7 @@ mod known;
 mod crashfiles;
 mod leftovers;
 mod orphans;
+mod oldgpu;
 mod lighting;
 mod feedback;
 mod defender;
