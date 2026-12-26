@@ -107,7 +107,13 @@ Averages, RigWise first; the two programs sample at different moments, so what j
   The 3 quiet hours had such writing too, so this is a suspicion, not a finding.
 - At the 15:21 and the 16:45 one the mouse pointer stopped at once, at the second the keyboard was dead too (the owner's word): everything stops together, which fits the processor, the board with its BIOS or the power supply better than a drive alone.
 - Single changes ruled out so far: Typical Current Idle, Curve Optimizer 0, another graphics card, memory at 3600.
-  Still not at their defaults on 12-25: PBO's limits, C-states off, ASPM off and settings the owner didn't name; the BIOS is 1003, 1004 is out.
+  Still not at their defaults then: PBO's limits, C-states off, ASPM off and settings the owner didn't name, on BIOS 1003.
+- No test there had RigWise read low-level hardware between 15:24 and the freeze at 16:45 (every log looked through); HWiNFO 8.70, which has a driver of its own, ran from 16:38:48 to 16:39:07.
+- New baseline since the start of 12-25 at 23:09:35, counted from there: the owner flashed BIOS 0013T (2026-12-07), Colorful's test version, newer than the official 1004, with AGESA ComboAm5PI 1.3.0.1f and microcode 0xB40403B, and set it up anew.
+  Read from Windows: memory 3600 on all four, SSD PCIe Gen4 x4 (it can do Gen5), B580 Gen4 x8, Secure Boot on, TPM 2.0 ready, virtualization-based security running, no WHEA event, Windows start 28 s.
+  By the owner's word every PCIe link is set to Gen4 and 65 W Eco is on (its limits can't be read without the low-level driver, which stays off).
+  BIOS version, BIOS settings and SSD link changed together: if it stays quiet, that doesn't say which of them did it.
+- `live_bios` there: "a test version from Colorful, newer than the newest official version 1004", AGESA read, EntrySign fixed.
 - The Kernel-Power 41 events of 12-25 at 15:04:27 and 15:15:43 are no freezes: Windows couldn't resume its fast startup after the graphics card was changed (SleepInProgress 6; Kernel-Boot 29, 0xC00000D4), and RigWise doesn't count them.
 - The four 32-GB modules, two ranks each, ran at XMP 5600 every time, where AMD names 3600 for four such modules, but about 73 TB of memory tests at that speed found no error (“Memory” above), so wrong data is unlikely.
   Those tests keep the memory busy all the time and say nothing about idling, and the first three sure freezes came while the PC was idle or shortly after a load had ended.
