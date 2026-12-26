@@ -123,24 +123,24 @@ minisign -Vm RigWise_x.y.z_x64-setup.exe -P RWS6gOSXM8wrejgwu8cYtQ+wJCjUZfxsN8CB
 
 ## Tested PCs
 
-RigWise is developed and tested on these 14 PCs. On each of them its sensor readings were compared with HWiNFO's. Memory is given as model @ the speed it runs at (MT/s). A dash means that the model isn't noted yet.
+RigWise is developed and tested on these 14 PCs. On each of them its sensor readings were compared with HWiNFO's. Memory is given as model@speed, the speed being the one it runs at (MT/s). A dash means that the model isn't noted yet.
 
 | CPU | Board or laptop | GPU | Memory | SSD |
 |---|---|---|---|---|
-| i9-13900KS | ROG STRIX Z690-A D4 | RTX 5070 | UD4-3600 @ 3600 | Netac NVMe 1TB |
-| i7-11800H | AERO 15 OLED YD | RTX 3080 Laptop | CMSX64GX4M2A3200C22 @ 3200 | — |
-| 9950X | ROG X870E APEX | RTX 5070 Ti | UD5-7200 @ 6200 | Samsung 980 PRO 2TB, TEAMGROUP TM8FFE002T 2TB |
-| 9950X | iGame X870E ULTRA-S | RTX 4060 Ti 16GB, Arc B580 | KF556C40-32 @ 5600 | TEAMGROUP GE PRO 2TB |
-| 7950X3D | BIOSTAR X870E VALKYRIE | RTX 3090 Ti | F5-6000J3040G32G @ 6000 | Samsung 980 PRO 2TB, Fanxiang S880 4TB |
-| 7945HX | Minisforum BD790i | RTX 4080 | CMSX64GX5M2A5200C44 @ 6000 | — |
-| 5980HX | ROG Strix G513QY | RX 6800M | KF3200C20S4/16G @ 3200 | — |
-| 9800X3D | ROG X670E EXTREME | RTX 5070 Ti | CMP64GX5M2B6000Z30 @ 6000 | ZHITAI TiPro9000 2TB, WD SN850X 4TB, Crucial T705 2TB, ORICO 4TB |
-| 9800X3D | ASRock X670E Taichi Carrara | RTX 4080 SUPER | F5-8000J4048G24G @ 6200 | MSI M570 PRO 2TB, addlink G4x4 4TB, Samsung 980 PRO 2TB, Samsung 970 EVO Plus 2TB |
-| 9800X3D | ASRock X870E Taichi OCF | RX 9070 XT | F5-8000J4048G24G @ 8000 | XG7000 2TB |
-| 9700X | ROG X870E HERO | 3 × RTX 5060 Ti 16GB | F5-5200J4040A48G @ 5200 | WD SN550 500GB, Samsung 870 EVO 2TB, Kingston A400 480GB, TEAMGROUP T253E2001T, T-FORCE 256GB |
-| 8700G | MSI B850M POWER | RX 9070 XT | KF556C36-32 @ 6000 | Phison E16 1TB |
-| 7800X3D | ROG STRIX X670E-I | RTX 4070 Ti SUPER | F5-6000J3040G32G @ 6000 | WD SN850X 2TB |
-| 7700X | ROG STRIX B650E-I | integrated | MLX5C680BGGP16G @ 6000 | XG7000 1TB |
+| i9-13900KS | ROG STRIX Z690-A D4 | RTX 5070 | UD4-3600 @3600 | Netac NV7000 1TB |
+| i7-11800H | AERO 15 OLED YD | RTX 3080 Laptop | CMSX64GX4M2A3200C22 @3200 | — |
+| 9950X | ROG X870E APEX | RTX 5070 Ti | UD5-7200 @6200 | Samsung 980 PRO 2TB, T-FORCE G50 2TB |
+| 9950X | iGame X870E ULTRA-S | RTX 4060 Ti 16GB, Arc B580 | KF556C40-32 @5600 | T-FORCE GE PRO 2TB |
+| 7950X3D | BIOSTAR X870E VALKYRIE | RTX 3090 Ti | F5-6000J3040G32G @6000 | Samsung 980 PRO 2TB, Fanxiang S880 4TB |
+| 7945HX | Minisforum BD790i | RTX 4080 | CMSX64GX5M2A5200C44 @6000 | — |
+| 5980HX | ROG Strix G513QY | RX 6800M | KF3200C20S4/16G @3200 | — |
+| 9800X3D | ROG X670E EXTREME | RTX 5070 Ti | CMP64GX5M2B6000Z30 @6000 | ZHITAI TiPro9000 2TB, WD SN850X 4TB, Crucial T705 2TB, ORICO 4TB |
+| 9800X3D | ASRock X670E Taichi Carrara | RTX 4080 SUPER | F5-8000J4048G24G @6200 | MSI M570 PRO 2TB, addlink G4x4 4TB, Samsung 980 PRO 2TB, Samsung 970 EVO Plus 2TB |
+| 9800X3D | ASRock X870E Taichi OCF | RX 9070 XT | F5-8000J4048G24G @8000 | KingSpec XG7000 2TB |
+| 9700X | ROG X870E HERO | 3 × RTX 5060 Ti 16GB | F5-5200J4040A48G @5200 | WD SN550 500GB, Samsung 870 EVO 2TB, Kingston A400 480GB, TEAMGROUP EX2 1TB, T-FORCE 256GB |
+| 8700G | MSI B850M POWER | RX 9070 XT | KF556C36-32 @6000 | Phison E16 1TB |
+| 7800X3D | ROG STRIX X670E-I | RTX 4070 Ti SUPER | F5-6000J3040G32G @6000 | WD SN850X 2TB |
+| 7700X | ROG STRIX B650E-I | integrated | MLX5C680BGGP16G @6000 | KingSpec XG7000 1TB |
 
 If your hardware isn't in the list and a reading looks wrong, [a report](https://github.com/kyzh99610/rigwise/issues/new/choose) is the most useful help you can give.
 
