@@ -1343,6 +1343,11 @@ fn set_service(name: &str, enable: bool) -> Result<(), String> {
     let before = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(format!(r"{SERVICES}\{name}")).map_err(|e| e.to_string())?;
     let delayed_now = before.get_value::<u32, _>("DelayedAutostart").unwrap_or(0) == 1;
     let start_now: u32 = before.get_value("Start").unwrap_or(0);
+    // it doesn't start with Windows (any more): the page's list was older. "Manual" would let a service
+    // that somebody has disabled since then start again (7950X3D, 2026-12-25)
+    if !enable && start_now >= 3 {
+        return Ok(());
+    }
     // the start type to go back to is written down before the service changes: when it can't be
     // saved, nothing is changed (0.8.18 review: a failed save after the change lost it for good)
     let journaled = !enable && start_now == 2 && !j.services.contains_key(name);
@@ -1406,6 +1411,22 @@ mod tests {
     /// Without a signature, as for every rule but those of `SIGNED`.
     fn hint_for(it: &Item, hw: &Hardware) -> Option<Hint> {
         super::hint_for(it, hw, "")
+    }
+
+    /// Elevated: a service of its own that never runs. Turning off one that is manual or disabled
+    /// already leaves it as it is.
+    #[test]
+    #[ignore]
+    fn live_off_never_raises_the_start_type() {
+        const NAME: &str = "RigWiseTestStartup";
+        let sc = |args: &[&str]| crate::util::run("sc.exe", args, std::time::Duration::from_secs(20)).is_ok_and(|o| o.ok());
+        let start = || RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(format!(r"{SERVICES}\{NAME}")).and_then(|k| k.get_value::<u32, _>("Start")).ok();
+        assert!(sc(&["create", NAME, "binPath=", r"C:\Windows\System32\RigWiseNoSuchFile.exe", "start=", "disabled"]));
+        let disabled = (set_service(NAME, false), start());
+        sc(&["config", NAME, "start=", "demand"]);
+        let manual = (set_service(NAME, false), start());
+        assert!(sc(&["delete", NAME]));
+        assert_eq!((disabled, manual), ((Ok(()), Some(4)), (Ok(()), Some(3))));
     }
 
     #[test]
