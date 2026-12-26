@@ -97,15 +97,17 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 | 12-25 11:09:29 | 11:09:48 | compiling | yes | closed | RTX 4060 Ti | the same |
 | 12-25 11:28:39 | 11:50:58 | page tests and a download, after a compile | yes | closed | RTX 4060 Ti | and Curve Optimizer -10 (-15 before 11:25, since when isn't known) |
 | 12-25 15:21:13 | 15:22:35 | RigWise 0.8.36 just installed and starting, 5.5 minutes after the PC's start | yes | on (0.8.36) | Arc B580 on a riser, Microsoft's basic driver | Curve Optimizer 0, ASPM off, Gen4 for the graphics slot |
+| 12-25 16:45:47 | 17:00:15 | page tests in headless Edge, just begun | yes | closed, and off since 15:24 | Arc B580 on the riser, Intel's 32.0.101.6252 | and XMP off: memory at 3600 |
 
-- Between the last two it ran from 11:50:58 to its shutdown soon after 15:00:29, over 3 hours awake, without a freeze and with no setting changed meanwhile; a compile, the Rust tests and several rounds of page tests were part of it, and RigWise's low-level reading was on from 12:12:58.
-- So neither the undervolt nor the RTX 4060 Ti and its driver are behind all of them, nor is RigWise's reading: it was closed or not there at five of the eight, and on for most of the 3 hours.
-- Six of the eight came while files were being written or within about a minute of it.
+- Between the 11:28 and the 15:21 one it ran from 11:50:58 to its shutdown soon after 15:00:29, over 3 hours awake, without a freeze and with no setting changed meanwhile; a compile, the Rust tests and several rounds of page tests were part of it, and RigWise's low-level reading was on from 12:12:58.
+- So neither the undervolt nor the RTX 4060 Ti and its driver are behind all of them, nor is RigWise's reading: it was closed or not there at six of the nine, and on for most of the 3 hours.
+- Nor is the memory's speed: the last one came at 3600, which AMD names for four such modules, after about 36 minutes awake (asleep 15:56:04 to 16:24:59).
+- Seven of the nine came while files were being written or within about a minute of it.
   The SSD (T-FORCE TM8FFS002T, double-sided by the owner's word, InnoGrit 1DBE:5666, firmware 050g020U) ran at PCIe Gen5 x4 every time it was read, sensor 1 at 71 to 75 °C, with no media error and no error-log entry; a drive that drops out couldn't log it.
   The 3 quiet hours had such writing too, so this is a suspicion, not a finding.
-- Next, one at a time: the M.2 slot at Gen4 (still Gen5 on 12-25 at 15:30), then the memory below 5600.
-  RigWise's guard has kept low-level reading off since 15:24:13; if the freezes stop, that is a second difference beside Gen4.
-- At the next one the owner looks whether the mouse pointer still moves and whether the sound stops or repeats: a pointer that moves while nothing opens points to the drive, everything at once to the processor, memory or board.
+- At the 15:21 and the 16:45 one the mouse pointer stopped at once, at the second the keyboard was dead too (the owner's word): everything stops together, which fits the processor, the board with its BIOS or the power supply better than a drive alone.
+- Single changes ruled out so far: Typical Current Idle, Curve Optimizer 0, another graphics card, memory at 3600.
+  Still not at their defaults on 12-25: PBO's limits, C-states off, ASPM off and settings the owner didn't name; the BIOS is 1003, 1004 is out.
 - The Kernel-Power 41 events of 12-25 at 15:04:27 and 15:15:43 are no freezes: Windows couldn't resume its fast startup after the graphics card was changed (SleepInProgress 6; Kernel-Boot 29, 0xC00000D4), and RigWise doesn't count them.
 - The four 32-GB modules, two ranks each, ran at XMP 5600 every time, where AMD names 3600 for four such modules, but about 73 TB of memory tests at that speed found no error (“Memory” above), so wrong data is unlikely.
   Those tests keep the memory busy all the time and say nothing about idling, and the first three sure freezes came while the PC was idle or shortly after a load had ended.
