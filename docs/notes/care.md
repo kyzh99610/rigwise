@@ -95,6 +95,11 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   With a Razer mouse connected no Razer item gets a hint (13900KS, 2026-12-25).
   Not known: whether other makers' lights follow Chroma when no Razer device is there; those two pages don't say.
 - Turning off a service that is manual or disabled already changes nothing: until 0.8.36 a list from before somebody disabled it made “关闭” raise it to manual (7950X3D, 2026-12-25: three ASUS services, disabled at 17:23, were manual again at 17:47).
+- While another job runs the startup page's switches can be moved, but nothing is changed until it is done (since 2026-12-26; the owner wanted to choose during app updates on the 7945HX and found every switch grey).
+  The button reads 做完后应用 then and only queues (`S.stLater`): when nothing runs any more, apps released with 现在就装 included, `applyStartupLater` scans anew, asks the usual question and applies once.
+  The backend's one-job lock stays: installers change startup items themselves, and what an update switched on is found by comparing before and after.
+  Choices that are gone or already so after the job are named and dropped, a failed scan keeps them, quitting during the job says that they won't be applied, and without the click on 做完后应用 they just stay on the page.
+  Only while the startup changes themselves run are the switches locked.
 - Turning a startup service off writes its old start type to `startup-changes.json` before the change and changes nothing when that fails.
 - Windows' service manager learns of a restored service only at the next start (error 1060 until then), which the texts say; a restore that fails gives Windows' own words.
 - A task may name its program with forward slashes (`startup::program_file`): iCUE's cuepkg task showed no program and no publisher before (2026-12-23).

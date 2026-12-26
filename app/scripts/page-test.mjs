@@ -1248,6 +1248,119 @@ const CASES = {
     say("the graphics card's memory chips", memory.length === 2 && memory[0].includes("GDDR7 · MAKER") && !memory[0].includes("没说") && memory[1].includes("GDDR6") && memory[1].includes("没说是哪家的"), memory);
   },
 
+  /** The startup page while another job runs: its switches move, 做完后应用 waits for that job's end, asks
+   *  then and applies once; nothing is applied, or lost, without a word */
+  async later(out) {
+    const say = (what, ok, got) => ok || out.push(`${what}: ${JSON.stringify(got)}`);
+    const c = structuredClone(FULL), item = (id, enabled) => ({ ...structuredClone(FULL.scan_startup.items[0]), id, name: `ITEM ${id}`, kind: "run", needs_admin: false, enabled, hint: null });
+    c.scan_startup = { items: [item("one", true), item("two", false), { ...item("three", true), hint: { level: "fixed", text: "WHY" } }], unread: [] };
+    c.apply_startup = { results: [{ id: "one", name: "ITEM one", ok: true, message: "" }], confirm: null };
+    const job = async (ms) => {
+      await go("repair");
+      await js(`__slow.run_repair = ${ms}; document.querySelector('#main [data-act="repair"][data-id="sfc"]').click(); __until(() => document.querySelector('[data-m="ok"]'))`);
+      await js(`document.querySelector('[data-m="ok"]').click(); __until(() => document.querySelector(".job"))`);
+      await go("startup");
+    };
+    const flip = (id) => js(`document.querySelector('#main input[data-startup="${id}"]').click()`);
+    const press = (act) => js(`document.querySelector('#main [data-act="${act}"]').click()`);
+    const state = () => js(`(() => { const b = document.querySelector('#main [data-act="apply-startup"]'), x = (id) => document.querySelector('#main input[data-startup="' + id + '"]');
+      return { button: b.innerText, off: b.disabled, one: x("one")?.checked, two: x("two")?.checked, locked: ["one", "two", "three"].map((i) => x(i)?.disabled).join(), queued: !!document.querySelector('#main [data-act="startup-later-off"]'),
+        job: !!document.querySelector(".job"), modal: document.querySelector(".modal")?.innerText ?? "", applied: __args.filter(([c]) => c === "apply_startup").map(([, a]) => a.changes), toasts: [...document.querySelectorAll(".toast")].map((t) => t.innerText).join("|") }; })()`);
+    // the job's end, and the scan that follows when changes wait
+    const done = () => js(`__until(() => !document.querySelector(".job"))`);
+    const rested = () => js(`(async () => { for (let calm = 0; calm < 6; ) { await new Promise((r) => setTimeout(r, 50)); calm = document.querySelector('#main [data-act="scan-startup"] .spin') || document.querySelector(".job") ? 0 : calm + 1; } })()`);
+    const asked = () => js(`__until(() => document.querySelector(".modal"), 1500)`);
+    const answer = (m) => js(`(async () => { document.querySelector('.modal [data-m="${m}"]').click(); await new Promise((r) => setTimeout(r, 150)); })()`);
+
+    // chosen and queued while a repair runs; at its end one question, and one call with both
+    await open(c);
+    await job(1200);
+    let s = await state();
+    say("the switches during a job", s.job && s.locked === "false,false,true" && s.off && s.button.includes("做完后应用"), s);
+    await flip("one");
+    await flip("two");
+    await press("apply-startup");
+    s = await state();
+    say("queued", s.job && s.queued && s.off && s.one === false && s.two === true && s.button.includes("2") && !s.modal && !s.applied.length, s);
+    await done();
+    say("no question after the job", await asked(), await state());
+    s = await state();
+    say("the question after the job", s.modal.includes("刚才的任务做完了") && s.modal.includes("ITEM one") && s.modal.includes("ITEM two") && !s.applied.length, s);
+    // the changes themselves run: their switches wait
+    await change(`(a) => { a.scan_startup.items[0].enabled = false; a.scan_startup.items[1].enabled = true; __slow.apply_startup = 500; }`);
+    await answer("ok");
+    s = await state();
+    say("the switches while the changes are applied", s.job && s.locked === "true,true,true" && s.off, s);
+    await done();
+    await rested();
+    s = await state();
+    say("applied once", s.applied.length === 1 && s.applied[0].map((x) => x.id + x.enable).join() === "onefalse,twotrue" && !s.queued && !s.modal && s.button.includes("(0)"), s);
+
+    // 取消 in that question keeps the choices; 先不应用 and 放弃更改 take the queue away
+    await open(c);
+    await job(700);
+    await flip("one");
+    await press("apply-startup");
+    await done();
+    await asked();
+    await answer("cancel");
+    s = await state();
+    say("said no afterwards", !s.applied.length && s.one === false && s.button.includes("应用更改 (1)") && !s.off, s);
+    for (const [act, one] of [["startup-later-off", false], ["startup-reset", true]]) {
+      await job(700);
+      if ((await state()).one) await flip("one");
+      await press("apply-startup");
+      await press(act);
+      s = await state();
+      say(`${act} during the job`, s.job && !s.queued && s.one === one, s);
+      await done();
+      await rested();
+      s = await state();
+      say(`after ${act}`, !s.modal && !s.applied.length && s.one === one, s);
+    }
+
+    // never queued: nothing is asked. The switch stays where it was put
+    await job(700);
+    await flip("one");
+    await done();
+    await rested();
+    s = await state();
+    say("only switched, not queued", !s.modal && !s.applied.length && s.one === false, s);
+
+    // the job took one item away and switched the other itself: said, and nothing is applied
+    await open(c);
+    await job(700);
+    await flip("one");
+    await flip("two");
+    await press("apply-startup");
+    await change(`(a) => { a.scan_startup.items = [{ ...a.scan_startup.items[1], enabled: true }]; }`);
+    await done();
+    await rested();
+    s = await state();
+    say("an item that is gone", !s.modal && !s.applied.length && s.toasts.includes("ITEM one") && !s.toasts.includes("ITEM two"), s);
+
+    // the scan after the job fails: said, and the choices stay
+    await open(c);
+    await job(700);
+    await flip("one");
+    await press("apply-startup");
+    await js(`__fail.add("scan_startup")`);
+    await done();
+    await rested();
+    s = await state();
+    say("a scan that fails after the job", !s.modal && !s.applied.length && s.one === false && s.toasts.includes("还没有应用"), s);
+
+    // quitting during the job: the question names the changes that wait
+    await open(c);
+    await job(700);
+    await flip("one");
+    await press("apply-startup");
+    await js(`__fire("quit-asked", { job: "SAMPLE", scan: "" }); __until(() => document.querySelector(".modal"))`);
+    s = await state();
+    say("quitting with changes queued", s.modal.includes("1 项开机启动更改也不会应用"), s.modal);
+    for (const x of await js(LOOK)) out.push(x);
+  },
+
   /** A repair has its button on one page only, and what it said stands where its button was clicked */
   async repair(out) {
     const say = (what, ok, got) => { if (!ok) out.push(`${what}: ${JSON.stringify(got)}`); };
