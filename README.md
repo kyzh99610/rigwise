@@ -123,24 +123,24 @@ minisign -Vm RigWise_x.y.z_x64-setup.exe -P RWS6gOSXM8wrejgwu8cYtQ+wJCjUZfxsN8CB
 
 ## Tested PCs
 
-RigWise is developed and tested on these 14 PCs. On each of them its sensor readings were compared with HWiNFO's. The memory column gives the speed the modules run at, and a dash means that the model isn't noted yet.
+RigWise is developed and tested on these 14 PCs. On each of them its sensor readings were compared with HWiNFO's. Memory is given as model @ the speed it runs at (MT/s). A dash means that the model isn't noted yet.
 
-| Processor | Motherboard or laptop | Graphics | Memory | SSD |
+| CPU | Board or laptop | GPU | Memory | SSD |
 |---|---|---|---|---|
-| Core i9-13900KS | ASUS ROG STRIX Z690-A GAMING WIFI D4 | GeForce RTX 5070 | 4 × 8 GB TEAMGROUP, DDR4-3600 | Netac NVMe 1 TB |
-| Core i7-11800H | GIGABYTE AERO 15 OLED YD laptop | GeForce RTX 3080 Laptop | 2 × 32 GB Corsair CMSX64GX4M2A3200C22, DDR4-3200 | — |
-| Ryzen 9 9950X | ASUS ROG CROSSHAIR X870E APEX | GeForce RTX 5070 Ti | 2 × 24 GB TEAMGROUP UD5-7200, DDR5-6200 | Samsung 980 PRO 2 TB, TEAMGROUP TM8FFE002T 2 TB |
-| Ryzen 9 9950X | COLORFUL iGame X870E ULTRA-S | GeForce RTX 4060 Ti 16 GB; Arc B580 | 4 × 32 GB Kingston KF556C40-32, DDR5-5600 | TEAMGROUP T-FORCE GE PRO 2 TB |
-| Ryzen 9 7950X3D | BIOSTAR X870E VALKYRIE | GeForce RTX 3090 Ti | 2 × 32 GB G.Skill F5-6000J3040G32G, DDR5-6000 | Samsung 980 PRO 2 TB, Fanxiang S880 4 TB |
-| Ryzen 9 7945HX | Minisforum BD790i | GeForce RTX 4080 | 2 × 32 GB Corsair CMSX64GX5M2A5200C44, DDR5-6000 | — |
-| Ryzen 9 5980HX | ASUS ROG Strix G513QY laptop | Radeon RX 6800M | 2 × 16 GB Kingston KF3200C20S4/16G, DDR4-3200 | — |
-| Ryzen 7 9800X3D | ASUS ROG CROSSHAIR X670E EXTREME | GeForce RTX 5070 Ti | 2 × 32 GB Corsair CMP64GX5M2B6000Z30, DDR5-6000 | ZHITAI TiPro9000 2 TB, WD_BLACK SN850X 4 TB, Crucial T705 2 TB, ORICO 4 TB |
-| Ryzen 7 9800X3D | ASRock X670E Taichi Carrara | GeForce RTX 4080 SUPER | 2 × 24 GB G.Skill F5-8000J4048G24G, DDR5-6200 | MSI M570 PRO 2 TB, addlink G4x4 4 TB, Samsung 980 PRO 2 TB and 970 EVO Plus 2 TB |
-| Ryzen 7 9800X3D | ASRock X870E Taichi OCF | Radeon RX 9070 XT | 2 × 24 GB G.Skill F5-8000J4048G24G, DDR5-8000 | XG7000 2 TB |
-| Ryzen 7 9700X | ASUS ROG CROSSHAIR X870E HERO | 3 × GeForce RTX 5060 Ti 16 GB | 2 × 48 GB G.Skill F5-5200J4040A48G, DDR5-5200 | WD SN550 500 GB, Samsung 870 EVO 2 TB, Kingston A400 480 GB, TEAMGROUP T253E2001T, T-FORCE 256 GB |
-| Ryzen 7 8700G | MSI B850M POWER | Radeon RX 9070 XT | 2 × 32 GB Kingston KF556C36-32, DDR5-6000 | 1 TB NVMe with Phison's E16 controller |
-| Ryzen 7 7800X3D | ASUS ROG STRIX X670E-I GAMING WIFI | GeForce RTX 4070 Ti SUPER | 2 × 32 GB G.Skill F5-6000J3040G32G, DDR5-6000 | WD_BLACK SN850X 2 TB |
-| Ryzen 7 7700X | ASUS ROG STRIX B650E-I GAMING WIFI | Integrated Radeon | 2 × 16 GB Mushkin MLX5C680BGGP16G, DDR5-6000 | XG7000 1 TB |
+| i9-13900KS | ASUS ROG STRIX Z690-A GAMING WIFI D4 | RTX 5070 | UD4-3600 @ 3600 | Netac NVMe 1 TB |
+| i7-11800H | GIGABYTE AERO 15 OLED YD | RTX 3080 Laptop | CMSX64GX4M2A3200C22 @ 3200 | — |
+| 9950X | ASUS ROG CROSSHAIR X870E APEX | RTX 5070 Ti | UD5-7200 @ 6200 | Samsung 980 PRO 2 TB, TEAMGROUP TM8FFE002T 2 TB |
+| 9950X | COLORFUL iGame X870E ULTRA-S | RTX 4060 Ti 16 GB, Arc B580 | KF556C40-32 @ 5600 | TEAMGROUP GE PRO 2 TB |
+| 7950X3D | BIOSTAR X870E VALKYRIE | RTX 3090 Ti | F5-6000J3040G32G @ 6000 | Samsung 980 PRO 2 TB, Fanxiang S880 4 TB |
+| 7945HX | Minisforum BD790i | RTX 4080 | CMSX64GX5M2A5200C44 @ 6000 | — |
+| 5980HX | ASUS ROG Strix G513QY | RX 6800M | KF3200C20S4/16G @ 3200 | — |
+| 9800X3D | ASUS ROG CROSSHAIR X670E EXTREME | RTX 5070 Ti | CMP64GX5M2B6000Z30 @ 6000 | ZHITAI TiPro9000 2 TB, WD SN850X 4 TB, Crucial T705 2 TB, ORICO 4 TB |
+| 9800X3D | ASRock X670E Taichi Carrara | RTX 4080 SUPER | F5-8000J4048G24G @ 6200 | MSI M570 PRO 2 TB, addlink G4x4 4 TB, Samsung 980 PRO 2 TB, Samsung 970 EVO Plus 2 TB |
+| 9800X3D | ASRock X870E Taichi OCF | RX 9070 XT | F5-8000J4048G24G @ 8000 | XG7000 2 TB |
+| 9700X | ASUS ROG CROSSHAIR X870E HERO | 3 × RTX 5060 Ti 16 GB | F5-5200J4040A48G @ 5200 | WD SN550 500 GB, Samsung 870 EVO 2 TB, Kingston A400 480 GB, TEAMGROUP T253E2001T, T-FORCE 256 GB |
+| 8700G | MSI B850M POWER | RX 9070 XT | KF556C36-32 @ 6000 | Phison E16 1 TB |
+| 7800X3D | ASUS ROG STRIX X670E-I GAMING WIFI | RTX 4070 Ti SUPER | F5-6000J3040G32G @ 6000 | WD SN850X 2 TB |
+| 7700X | ASUS ROG STRIX B650E-I GAMING WIFI | integrated | MLX5C680BGGP16G @ 6000 | XG7000 1 TB |
 
 If your hardware isn't in the list and a reading looks wrong, [a report](https://github.com/kyzh99610/rigwise/issues/new/choose) is the most useful help you can give.
 
