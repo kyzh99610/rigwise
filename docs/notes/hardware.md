@@ -107,6 +107,7 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
 - Anything doubtful is an error, never a number: a fuse that wasn't read or has another version than the driver expects, an override, a value outside the bounds, two dies, two variables that both claim to be it.
 - A card on Microsoft's basic driver shows no such row.
 - RTX 5070 on the 13900KS (driver 621.47): Speedo 2185, bounds 2010–2291, 62.2 %, the same on 2026-12-22 and 12-26, with normal and with admin rights, 1 ms a read, 6 ms the first time.
+- Also read on 2026-12-26 with driver 621.47, the same three times in a row: RTX 4070 Ti SUPER on the 7800X3D 19.7 % (Speedo 1918, bounds 1871–2109), RTX 3090 Ti on the 7950X3D 54.8 % (Speedo 1891, bounds 1743–2013).
 - `live_asic` prints every card's raw values and the reason when there is none.
 - Not checked: HWiNFO's own number beside it, cards older than the RTX 30 series.
 
