@@ -51,6 +51,7 @@ mod tips;
 mod ring0;
 mod msr;
 mod spd;
+mod ssdfw;
 mod memtiming;
 mod superio;
 mod asusfan;

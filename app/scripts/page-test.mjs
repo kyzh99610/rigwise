@@ -990,6 +990,28 @@ const CASES = {
     if (r.early || !r.shown || !r.asked || !r.off || !r.gone || !r.question) out.push(`the way out of the restore point: ${JSON.stringify(r)}`);
   },
 
+  /** a drive that needs three firmware tools one after another: only the first one can be downloaded */
+  async firmware(out) {
+    const step = (from, to) => ({ from, to, row: `GE PRO (FW: ${from})`, date: "2026-01-02", url: `https://example.com/${to}.zip` });
+    const show = async (fw) => {
+      const a = structuredClone(FINE);
+      a.scan_disks.disks = [{ ...a.scan_disks.disks[0], fw, tool: null }];
+      await open(a);
+      await go("disks");
+      return js(`({ text: document.querySelector("#main .disk").innerText, links: [...document.querySelectorAll('#main .disk [data-act="url"]')].map((x) => x.dataset.url) })`);
+    };
+    const guide = { model: "TM8FFS002T", newest: "D4", steps: [step("A1", "B2"), step("B2", "C3"), step("C3", "D4")], checked: "2026-01-03" };
+    let p = await show(guide);
+    if (p.links.join() !== "https://example.com/B2.zip") out.push(`three steps: links to ${p.links}`);
+    if (!p.text.includes("A1 → D4") || !p.text.includes("3 次") || !p.text.includes("固件是 A1") || !p.text.includes("是不是 B2")) out.push(`three steps: ${p.text.slice(0, 400)}`);
+    p = await show({ ...guide, steps: guide.steps.slice(2) });
+    if (p.links.join() !== "https://example.com/D4.zip" || p.text.includes("要依次更新")) out.push(`the last step: ${p.links} ${p.text.slice(0, 300)}`);
+    p = await show({ ...guide, steps: [] });
+    if (p.links.length || !p.text.includes("固件 D4 是")) out.push(`nothing left to do: ${p.links} ${p.text.slice(0, 300)}`);
+    p = await show(null);
+    if (p.links.length || /TEAMGROUP/.test(p.text)) out.push("a drive without a guide shows one");
+  },
+
   /** registry entries ignored by mistake: the page says that some are ignored and brings them back, and
    *  the button that ignores doesn't stand beside the one that fixes */
   async ignored(out) {

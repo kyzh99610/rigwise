@@ -184,8 +184,10 @@ type Disk = {
   index: number; model: string; serial: string; firmware: string; size: number; size_text: string; bus: string; media: string; letters: string[]; usb: boolean;
   health: string; health_text: string; life_left: number | null; temp: number | null; temps: TempSensor[]; power_on_hours: number | null; power_cycles: number | null;
   written: number | null; read: number | null; unsafe_shutdowns: number | null; media_errors: number | null; problems: string[]; notes: string[];
-  source: string; attrs: Attr[]; tool: Tool | null; link: PcieLink | null; link_note: string;
+  source: string; attrs: Attr[]; tool: Tool | null; fw: FwGuide | null; link: PcieLink | null; link_note: string;
 };
+/** The maker's firmware tools a drive still needs, in order (ssdfw.rs); no steps: it has the newest listed. */
+type FwGuide = { model: string; newest: string; steps: { from: string; to: string; row: string; date: string; url: string }[]; checked: string };
 type DiskScan = { disks: Disk[]; smartctl: string; admin: boolean; note: string; error?: string };
 type Settings = {
   restore_point: boolean; defender_scan: boolean; require_signature: boolean; delete_installers: boolean; nvidia_studio: boolean;
@@ -4985,6 +4987,25 @@ function driveSensors(temps: TempSensor[]) {
   return temps.length ? `<div class="meta" title="${esc(note)}">${temps.map((s) => esc(t("传感器 {n}：{c} °C", { n: s.n, c: s.c }))).join("<br>")}</div>` : "";
 }
 
+/** A TEAMGROUP drive's firmware: the one tool it needs now, never the later ones beside it, and how to
+ *  use it. */
+function fwGuideHtml(g: FwGuide) {
+  if (!g.steps.length) return `<div class="meta">${esc(t("固件 {v} 是 TEAMGROUP 官网给这个型号列出的最新版（{date} 核对）", { v: g.newest, date: g.checked }))}</div>`;
+  const s = g.steps[0];
+  const how = [
+    t("先备份这块硬盘上的重要文件：厂商提醒，更新可能清空整块硬盘。"),
+    t("电脑最近死过机，或者供电不稳，先别更新：更新到一半死机或断电，硬盘可能报废。笔记本要插着电源。"),
+    t("解压下载的文件。里面有几个文件夹时，只用名字里有 {model} 的那个。", { model: g.model }),
+    t("关掉其他程序，运行 FW update tool。先看清窗口里的型号是 {model}、固件是 {from}，再点 RUN。", { model: g.model, from: s.from }),
+    t("完成后点 OK，电脑会自动关机。再开机后回到这里点“{button}”，看固件是不是 {to}。", { button: t("重新检查"), to: s.to }),
+  ];
+  return `<div class="note info fw-guide"><b>${esc(t("TEAMGROUP 有新固件：{from} → {to}", { from: s.from, to: g.newest }))}</b>
+    ${g.steps.length > 1 ? `<div>${esc(t("要依次更新 {n} 次：每个工具只认一个起始版本，不能跳过。", { n: g.steps.length }))} <span class="mono">${esc([s.from, ...g.steps.map((x) => x.to)].join(" → "))}</span></div>` : ""}
+    <div class="tool-line"><span class="grow">${esc(t("现在要用的是“{row}”这一行的工具（{date} 发布），更新到 {to}。", { row: s.row, date: s.date, to: s.to }))}</span><button class="btn sm" data-act="url" data-url="${esc(s.url)}">${esc(t("在浏览器里下载"))}</button></div>
+    <ol>${how.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>
+    <div class="small">${esc(t("机灵不会替你运行它：这个工具没有数字签名，没法核对。工具列表是 {date} 核对的，链接打不开就到官网下载页找同一行。", { date: g.checked }))}</div></div>`;
+}
+
 function pageDisks() {
   const busy = !!S.busy;
   const ds = S.disks;
@@ -5018,6 +5039,7 @@ function pageDisks() {
         ${metric(t("固件版本"), d.firmware ? esc(d.firmware) : "—")}
       </div>`}
       ${d.notes.length ? `<div class="meta">${d.notes.map(esc).join(" · ")}</div>` : ""}
+      ${d.fw ? fwGuideHtml(d.fw) : ""}
       ${d.tool ? `<div class="tool-line"><span class="grow">${esc(d.tool.note)}</span>${d.tool.url ? `<button class="btn sm" data-act="url" data-url="${esc(d.tool.url)}">${esc(d.tool.label)}</button>` : ""}</div>` : ""}
       ${d.tool?.app ? guideAppHtml(d.tool.app, "disk") : ""}
       <div class="meta muted">${esc(t("数据来源：{source}", { source: d.source || "—" }))}${d.serial ? ` · ${esc(t("序列号 {serial}", { serial: d.serial }))}` : ""}</div>
