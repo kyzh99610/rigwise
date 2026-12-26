@@ -1,6 +1,6 @@
 # Cleaning, disk space, registry, startup, repair and disks
 
-Files: `cleanup.rs`, `drvstore.rs`, `space.rs`, `registry.rs`, `startup.rs`, `storestart.rs`, `repair.rs`, `disk.rs`.
+Files: `cleanup.rs`, `drvstore.rs`, `space.rs`, `registry.rs`, `startup.rs`, `storestart.rs`, `repair.rs`, `disk.rs`, `ssdfw.rs`.
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
@@ -162,3 +162,10 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   Not known: whether the reader or the defective card is to blame.
   No hang in 74 calls of `--scan-open`, 16 of Get-PhysicalDisk, Get-Partition and Win32_DiskDrive, 953 size questions, and 953 of the live monitor's temperature questions, which Windows answers itself (error 87).
 - smartctl gets 45 s for a drive in one mode, and a drive that uses them up isn't asked in the other modes.
+- TEAMGROUP's SSDs have a firmware guide on their card (`ssdfw.rs`, 2026-12-26): the maker has one tool per product and starting version, so a GE PRO on 050g020U needs three of them in order, and rows of its GC PRO and GA PRO name the same versions.
+  The card names and links only the tool that fits now; the later ones show as version numbers without a link, until a rescan finds the new firmware.
+  The list is built in, with the day it was read (`CHECKED`): the page's schema.org list gave names and files, the folder names inside the zips the models (read by range requests, without downloading the packages).
+  It isn't read live, because the maker's HTML pages aren't parsed (CLAUDE.md) and the site's robots.txt closes /api/; so a new tool needs a new entry, and the card says when the list was checked.
+  RigWise opens the file in the browser and never runs it: the tools have no signature, and the maker's instructions say data may be lost.
+  Left out: MP34 and Z340, whose drives share model names (TM8FP4…), so nothing tells which tool is theirs; GE PRO's TM8FFSBR2T / BR4T have a folder in the 050g05AS package only.
+  A version the list doesn't have, another model and drives behind USB get no guide.
