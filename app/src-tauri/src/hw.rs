@@ -1296,6 +1296,10 @@ pub struct GpuInfo {
     pub spec: Option<crate::gpudb::Spec>,
     /// memory bus width in bits (NVML for NVIDIA, else `spec`)
     pub mem_bus: Option<u32>,
+    /// the memory chips as the card's driver gives them (`gddr::of`): kind ("GDDR7") and maker, translated;
+    /// empty when the driver doesn't say, and for integrated graphics
+    pub mem_kind: String,
+    pub mem_maker: String,
     pub nv: Option<nvml::NvGpu>,
     /// PCIe link as Windows recorded it at device start (pcie.rs); NVML's live link wins for NVIDIA
     pub link: Option<crate::pcie::Link>,
@@ -1406,7 +1410,7 @@ fn without_driver(pnp: &str, bus: Option<u32>) -> Option<GpuInfo> {
     })
 }
 
-fn gpus() -> Vec<GpuInfo> {
+pub(crate) fn gpus() -> Vec<GpuInfo> {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
     let w = system::wmi().ok();
     let wmi_gpus = w.as_ref().map(system::gpus).unwrap_or_default();
@@ -1451,7 +1455,10 @@ fn gpus() -> Vec<GpuInfo> {
         } else {
             None
         };
+        let chips = if crate::display::integrated(&name, vendor) == Some(true) { None } else { crate::gddr::of(vendor, bus) }.unwrap_or_default();
         out.push(GpuInfo {
+            mem_kind: chips.kind,
+            mem_maker: if chips.maker.is_empty() { String::new() } else { crate::i18n::t(chips.maker) },
             pci: format!("PCI\\VEN_{:04X}&DEV_{:04X}&SUBSYS_{:08X}&REV_{:02X}", d.VendorId, d.DeviceId, d.SubSysId, d.Revision),
             driver_raw: w.map(|g| g.driver_version.clone()).unwrap_or_default(),
             ids: gpu_ids(d.VendorId, d.DeviceId, d.SubSysId, d.Revision),
@@ -2562,6 +2569,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
             } else {
                 line(&tr!("流处理器"), &tr!("{n}（{u} 个计算单元）", n = s.shaders, u = s.units));
             }
+        }
+        if !g.mem_kind.is_empty() || !g.mem_maker.is_empty() {
+            line(&tr!("显存颗粒"), &[&g.mem_kind, &g.mem_maker].into_iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" · "));
         }
         if let Some(b) = g.mem_bus {
             line(&tr!("显存位宽"), &tr!("{n} 位", n = b));

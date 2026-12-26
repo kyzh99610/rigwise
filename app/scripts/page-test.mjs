@@ -1238,6 +1238,14 @@ const CASES = {
     const note = await js(`(() => { const n = document.querySelector('#main [data-act="batch-ok"]').closest(".note"); const r = { lines: n.querySelectorAll("li").length }; n.querySelector("button").click(); return { ...r, gone: !document.querySelector('#main [data-act="batch-ok"]') }; })()`);
     say("its result", note.lines === 4 && note.gone, note);
     for (const x of await js(LOOK)) out.push(x);
+
+    // a graphics card's memory chips: kind and maker, a driver that names no maker, one that says nothing
+    const chips = structuredClone(FULL), card = (mem_kind, mem_maker) => ({ ...structuredClone(FULL.hw_info.gpus[0]), no_driver: false, mem_kind, mem_maker });
+    chips.hw_info.gpus = [card("GDDR7", "MAKER"), card("GDDR6", ""), card("", "")];
+    await open(chips);
+    await go("hardware");
+    const memory = await js(`[...document.querySelectorAll("#main .kv")].map((x) => x.innerText.replace(/\\s+/g, " ")).filter((x) => x.startsWith("显存颗粒"))`);
+    say("the graphics card's memory chips", memory.length === 2 && memory[0].includes("GDDR7 · MAKER") && !memory[0].includes("没说") && memory[1].includes("GDDR6") && memory[1].includes("没说是哪家的"), memory);
   },
 
   /** A repair has its button on one page only, and what it said stands where its button was clicked */
