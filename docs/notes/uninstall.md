@@ -1,6 +1,6 @@
 # Uninstalling and what is left behind
 
-Files: `uninstall.rs`, `storeapps.rs`, `debloat.rs`, `leftovers.rs`, `orphans.rs`.
+Files: `uninstall.rs`, `storeapps.rs`, `debloat.rs`, `leftovers.rs`, `orphans.rs`, `oldgpu.rs`.
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
@@ -219,3 +219,17 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   cleaned all 7 (the companion ticked by hand) in 1 s after an 8-s restore point: both folders landed in the user's Recycle Bin (the Program Files one through `recycle_checked`, the AppData one through the desktop user's `--recycle`), every key, the task and the service gone.
 - The registry page's 还原 then brought back 3 (ProgID, Run value, the task with the desktop user's rights, since its program's folder was gone) and held back the service and the App Paths key with their notes and the Recycle Bin hint; the card found those 3 again and cleaned them.
 - Not checked yet: a Recycle Bin too small for an item (`fits_in_bin`), a running service, a SYSTEM task, held-back COM / TypeLib keys.
+
+## A graphics card that was taken out (oldgpu.rs, 2026-12-26)
+
+- A card of its own under 卸载残留 for what DDU is used for after a change of card: NVIDIA's driver, app and driver packages with no NVIDIA card left in the PC.
+  The maintainer asked for it on 2026-12-25; the other exception to "only programs uninstalled through RigWise" is `orphans.rs`.
+- It shows only when no present device has PCI vendor 10DE and parts of NVIDIA's setup or packages of its graphics driver are there; never on a laptop, where the chip may only be switched off, and never without a device list.
+  A card in a Thunderbolt box or switched off in the BIOS looks the same as one that was taken out, so the card says not to clean up then.
+- Step 1: NVIDIA's own uninstallers through the page's normal 卸载 (`uninstall.rs`), for the parts named in `PROGRAMS` under its setup's product code {B2FE1952-…}: app, HD audio and display driver have to go before step 2, FrameView and PhysX may stay.
+  CUDA, Broadcast and other parts aren't named: they are the user's choice.
+- Step 2: the packages NVIDIA left in the driver store, through `leftovers::clean` after a restore point: the records of the absent devices go first, then `pnputil /delete-driver` without /uninstall and /force, so Windows refuses a package in use.
+  Only third-party packages (oem*.inf) by NVIDIA with the names in `oldgpu::ours`; Windows' own nvmedisk, nvstor, nvraid and nvdimm are never listed, nor are NVIDIA packages with other names.
+- 不用了 is remembered for that card's name (`old-gpu.json` in `util::private_dir()`), so another card taken out later is mentioned again.
+- Not covered: AMD's and Intel's old drivers, and the record of the card's sound controller, which runs on Windows' own driver and does no harm.
+- `live_old_gpu` prints what it finds.

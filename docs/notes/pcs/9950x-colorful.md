@@ -159,7 +159,14 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 - The riser carries the card's full link: PCIe 4.0 x8 now and at most, Resizable BAR on, 16 GB window.
 - The driver page of main (d76b5da and later) there, in the hidden development window: the B580's card has its own 安装 for 9261, the catalog's graphics package is gone, and the display audio package 32.0.101.8509 is still listed and ticked.
 - The library gives no power limit with that driver.
-- Unchecked: Intel's driver through RigWise, any load of the card's own, a second Arc card.
+- Intel's 32.0.101.9261 through RigWise 0.9.1 (2026-12-26, 01:20:55): restore point 6 s, 859.5 MB in 9 s, checksum, signature and Defender 50 s, the driver in after 1 min 37 s, all of it 5 min; the picture changed its scale once; whether it went black for a moment wasn't asked.
+  Intel's Installer.exe ended with 14 ("Success, but to completely apply all required settings/changes the system needs to be restarted"), its wrapper with 1014; until the restart the card had code 43 and the picture 1 Hz in Windows' list, while RigWise said "done and verified" (Kernel-PnP 225: audiodg.exe held the card's switch).
+  After the restart: no code, 3440x1440 at 59 Hz; both display audio devices, parent and SUBFUNC child, run 32.0.101.9261 too, so the catalog's 8509 is never needed beside it.
+  "NF I2C Slave Device" keeps code 28 with this driver as well; the empty chipset port 1022:43F5 with code 31 was gone after a restart.
+  The package also installs Intel Driver & Support Assistant 26.2.0.7 (two services that start by themselves), Intel Graphics Software 26.40.2803.3, oneAPI Level Zero 1.34.0, .NET 10.0.12 and .NET 8.0.14, which nothing had announced; GPU firmware "NoUpdateNeeded".
+- With 9261 the library gives the whole card's energy, which 6252 left at 0: 35 W for the card beside 19 W for the chip at idle; still no power limit.
+- What the RTX 4060 Ti left (`live_old_gpu`, 0.7 s): five programs of NVIDIA's setup and seven driver packages (nv_dispi, nv_dispig, two nvhda, nvpcf, nvppc, nvvad), all of them free to go; the page showed step 1 with them.
+- Unchecked: removing them, any load of the B580's own, a second Arc card.
 
 ## Uninstalled there
 
