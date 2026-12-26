@@ -3142,20 +3142,21 @@ function renderNav() {
     return `<button class="nav-item ${S.page === p ? "active" : ""}" data-act="nav" data-page="${p}" title="${esc(label)}">
       ${ICON[p]}<span class="lbl">${esc(label)}</span>${badge ? `<span class="badge ${cls}${badge.length > 3 ? " long" : ""}" title="${esc(badge)}">${esc(badge)}</span>` : ""}</button>`;
   };
-  const rows = GROUP_ORDER.filter((g) => g !== "settings").map((g) => {
+  const row = (g: Group) => {
     const pages = GROUP_PAGES[g];
     if (navStyle === "full") return (pages.length > 1 ? `<div class="nav-sec">${esc(groupLabel(g))}</div>` : "") + pages.map(item).join("");
     const [badge, cls] = groupBadge(g);
     const label = groupLabel(g);
     return `<button class="nav-item ${cur === g ? "active" : ""}" data-act="nav-group" data-group="${g}" title="${esc(label)}">
       ${ICON[GROUP_ICON[g]]}<span class="lbl">${esc(label)}</span>${badge ? `<span class="badge ${cls}${badge.length > 3 ? " long" : ""}" title="${esc(badge)}">${esc(badge)}</span>` : ""}</button>`;
-  }).join("");
+  };
+  // 总览 comes first: with 查找 above it, clicks meant for 总览 landed on 查找 (the maintainer, 2026-12-26).
   // 设置 stands below the part that scrolls: in a window lower than the list it was the entry out of sight
   const nav = $("#nav");
   const top = nav.querySelector(".nav-list")?.scrollTop ?? 0;
   nav.classList.toggle("full", navStyle === "full");
-  nav.innerHTML = `<button class="nav-find" data-act="find" title="${esc(t("查找页面、设置、软件…"))} (Ctrl+K)">${ICON.find}<span class="lbl">${esc(t("查找"))}</span><kbd>Ctrl K</kbd></button>
-    <div class="nav-list">${rows}</div><div class="nav-foot">${item("settings")}</div>`;
+  nav.innerHTML = `${row("home")}<button class="nav-find" data-act="find" title="${esc(t("查找页面、设置、软件…"))} (Ctrl+K)">${ICON.find}<span class="lbl">${esc(t("查找"))}</span><kbd>Ctrl K</kbd></button>
+    <div class="nav-list">${GROUP_ORDER.filter((g) => g !== "home" && g !== "settings").map(row).join("")}</div><div class="nav-foot">${item("settings")}</div>`;
   nav.querySelector(".nav-list")!.scrollTop = top;
   $("#side-foot").innerHTML = S.sys
     ? `<span class="side-pc">${esc(S.sys.computer)}<br></span>${esc(S.sys.is_admin ? t("管理员模式") : t("普通权限模式"))}${S.busy ? `<br><span style="color:#8fb0ff">${esc(t("正在{what}…", { what: S.busy }))}</span>` : ""}

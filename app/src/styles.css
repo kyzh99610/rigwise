@@ -81,17 +81,18 @@ button { font: inherit; }
 .brand:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 /* the logo keeps its size when the tagline wraps (Russian's three lines shrank it to a dot) */
 .brand-ico { width: 34px; height: 34px; color: #5b8cff; flex: none; }
-.side-ver { display: block; margin-top: 6px; padding: 0; border: 0; background: none; color: #6b7590; font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
-.side-ver:hover { color: #c3cbe0; text-decoration: underline; }
+/* framed like 查找: as plain grey text nobody saw that it can be clicked */
+.side-ver { display: block; max-width: 100%; margin-top: 6px; padding: 2px 9px; border: 1px solid #2b3650; border-radius: 8px; background: #182135; color: #98a3ba; font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
+.side-ver:hover { color: #fff; border-color: #3d4b6d; }
 .side-ver .side-new { color: #8fb0ff; }
 .brand b { font-size: 17px; display: block; letter-spacing: .3px; }
 .brand small { color: #8c96ab; font-size: 12px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 #nav { display: flex; flex-direction: column; min-height: 0; flex: 0 1 auto; }
 .nav-list { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; min-height: 0; scrollbar-width: thin; scrollbar-color: #33405c transparent; }
-.nav-list > * { flex: none; }
+.nav-list > *, #nav > .nav-item { flex: none; }
 .nav-foot { flex: none; margin-top: 6px; padding-top: 6px; border-top: 1px solid #222c42; }
 .nav-find {
-  flex: none; display: flex; align-items: center; gap: 8px; width: 100%; margin-bottom: 8px; padding: 7px 10px; border-radius: 9px;
+  flex: none; display: flex; align-items: center; gap: 8px; width: 100%; margin: 6px 0 8px; padding: 7px 10px; border-radius: 9px;
   border: 1px solid #2b3650; background: #182135; color: #98a3ba; cursor: pointer; font-size: 13px; text-align: left;
 }
 .nav-find:hover { color: #fff; border-color: #3d4b6d; }
@@ -549,7 +550,7 @@ details.tip:not([open]) > summary { margin-bottom: 0; }
 @media (max-width: 1000px) and (max-height: 680px) {
   #nav.full .nav-list { gap: 0; }
   #nav.full .nav-sec { padding: 0; height: 0; margin: 4px 8px; }
-  .nav-find { margin-bottom: 5px; }
+  .nav-find { margin: 3px 0 5px; }
 }
 .side-admin {
   display: flex; align-items: center; gap: 6px; width: 100%; margin-top: 10px; background: #1d2740; color: #c8d6ff;

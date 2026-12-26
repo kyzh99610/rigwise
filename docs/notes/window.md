@@ -21,6 +21,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 
 - 设置 stands below the part of the sidebar that scrolls (`.nav-list` / `.nav-foot`, since 0.9.0): at the default 1240 × 820 the seventeen entries of 全部展开 were higher than the window, and 设置 was the one out of sight (13900KS, 2026-12-25). The entries move closer in a lower window, and at 900 × 600 all icons fit without scrolling (page test `ux`).
   Down to 672 px (a maximized window on a 1080p laptop at 150 %) the whole list fits without scrolling; the page test's case `ux` checks four window sizes.
+- 总览 is the topmost entry and 查找 stands below it, both above the part that scrolls: with 查找 on top the maintainer kept clicking it instead of 总览 (13900KS, 2026-12-26).
+- The version at the bottom of the sidebar opens 关于和更新 and has a frame like 查找's: as plain grey text it didn't look clickable (the maintainer, 2026-12-26).
 - Pages in `JUMP_PAGES` (drivers, hardware, winupdate, settings) get a row with their `h2` headings that stays at the top (`addJumps`), made from the page itself: a new heading needs no entry anywhere.
 
 ## 查找 (Ctrl+K, since 0.9.0)
