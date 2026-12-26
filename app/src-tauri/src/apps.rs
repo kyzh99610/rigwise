@@ -3809,9 +3809,9 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
         unversioned = !inst.url.is_empty() && !url_names_version(&inst.url, &inst.version);
         // the setup takes Office's own configuration instead of winget's; it fits every bitness
         if let Some(o) = suite.filter(|_| util::is_admin() && inst.nested.is_empty() && inst.itype.eq_ignore_ascii_case("exe") && inst.silent.contains("/configure")) {
-            match o.write_config(&work) {
-                Ok(args) => {
-                    (inst.silent, inst.custom, inst.upgrade) = (args, String::new(), String::new());
+            match o.ready(&inst.file, &work) {
+                Ok((exe, args)) => {
+                    (inst.file, inst.silent, inst.custom, inst.upgrade) = (exe, args, String::new(), String::new());
                     res.checks.push(tr!("ℹ 按 Office 现在的样子更新：产品、语言和装了哪些程序都不变"));
                     as_it_is = Some(o);
                 }

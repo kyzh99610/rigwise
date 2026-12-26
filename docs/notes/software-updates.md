@@ -108,7 +108,10 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - With normal rights the work folder isn't protected, so no configuration of ours is handed to an elevated setup: the update is refused and says to reopen as administrator, unless winget's configuration describes this Office exactly.
 - After the update the result says whether an app that was left out and not there before is there now, by its program file (`Office::removed` / `back`).
 - `live_office` prints what it reads and the configuration it would use (reads only).
-- Not checked: a real update through RigWise, products other than O365ProPlusRetail, 32-bit Office.
+- The setup is renamed to `setup.exe` before it runs (`Office::ready`): it splits its command line at every space, quotes or not, so under winget's file name "Microsoft 365 Apps for enterprise_….exe" it took "365" for the configuration's path and showed "We couldn't find the specified configuration file", error 0-2048.
+  Its log in %TEMP% (`<PC>-<date>-<time>.log`, `FinalizeConfigFilePath`) names the path it took. The folder's rights and the working folder make no difference.
+- Updated for real on the G513QY (2026-12-26): 16.0.20625.20254 → 16.0.20729.20116 in 253 s, Outlook stayed out, languages and ExcludedApps unchanged, no window, no restart.
+- Not checked: the same through the window, products other than O365ProPlusRetail, 32-bit Office, Office on another channel.
 
 ## An old catalog, a second source, a lost connection
 

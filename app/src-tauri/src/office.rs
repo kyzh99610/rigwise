@@ -132,11 +132,17 @@ impl Office {
         x + "  </Add>\r\n  <Display Level=\"None\" />\r\n</Configuration>\r\n"
     }
 
-    /// Writes the configuration beside the installer; returns the setup's arguments.
-    pub fn write_config(&self, dir: &Path) -> std::io::Result<String> {
-        let file = dir.join("office.xml");
-        std::fs::write(&file, self.config())?;
-        Ok(format!("/configure \"{}\"", file.display()))
+    /// Makes the checked setup ready to run with this configuration, written beside it: its file and
+    /// its arguments. The setup gets its own name back, because it splits its command line at every
+    /// space, quotes or not: as winget's "Microsoft 365 Apps for enterprise_….exe" it took "365" for
+    /// the configuration's path and stopped with "We couldn't find the specified configuration file",
+    /// error 0-2048 (G513QY, 2026-12-26, setup 16.0.20527.20150).
+    pub fn ready(&self, setup: &Path, dir: &Path) -> std::io::Result<(PathBuf, String)> {
+        let config = dir.join("office.xml");
+        std::fs::write(&config, self.config())?;
+        let exe = dir.join("setup.exe");
+        std::fs::rename(setup, &exe)?;
+        Ok((exe, format!("/configure \"{}\"", config.display())))
     }
 
     /// Microsoft's general configuration, which winget uses, would change what is installed.
@@ -211,6 +217,22 @@ mod tests {
     fn only_plain_ids_go_into_the_file() {
         assert_eq!(list(" groove, lync,,Lync,a\"/><b,x y"), ["groove", "lync"]);
         assert_eq!((app_id("outlookforwindows"), app_id("bing")), ("OutlookForWindows".into(), "bing".into()));
+    }
+
+    #[test]
+    fn setup_runs_under_a_name_without_spaces() {
+        let dir = std::env::temp_dir().join(format!("rw-office-setup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let o = office(vec![product("O365ProPlusRetail", &["en-us"], "groove,lync,outlook")]);
+        for name in ["Microsoft 365 Apps for enterprise_16.0.20527.20150_Machine_X86_exe_en-US.exe", "setup.exe"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+            let (exe, args) = o.ready(&dir.join(name), &dir).unwrap();
+            assert_eq!(exe, dir.join("setup.exe"));
+            assert!(exe.is_file());
+            assert_eq!(args, format!("/configure \"{}\"", dir.join("office.xml").display()));
+            assert_eq!(std::fs::read_to_string(dir.join("office.xml")).unwrap(), o.config());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
