@@ -1094,10 +1094,12 @@ const CASES = {
     say("a version that still waits", !row.on && row.last && row.act === "2.0" && row.text.includes("约 30 小时后可以装"), row);
 
     // 设置 is in sight however low the window is
-    await cdp("Emulation.setDeviceMetricsOverride", { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
-    const pinned = await js(`(() => { const r = document.querySelector('#nav [data-page="settings"]').getBoundingClientRect(), l = document.querySelector("#nav .nav-list"); return { top: r.top, bottom: r.bottom, over: l.scrollHeight - l.clientHeight }; })()`);
+    for (const [width, height] of [[900, 600], [1280, 672], [1240, 740], [1240, 790]]) {
+      await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+      const pinned = await js(`(() => { const r = document.querySelector('#nav [data-page="settings"]').getBoundingClientRect(), l = document.querySelector("#nav .nav-list"); return { top: r.top, bottom: r.bottom, over: l.scrollHeight - l.clientHeight }; })()`);
+      say(`the sidebar doesn't fit at ${width} x ${height}`, pinned.top > 0 && pinned.bottom <= height && pinned.over <= 0, pinned);
+    }
     await cdp("Emulation.clearDeviceMetricsOverride");
-    say("the sidebar doesn't fit at 900 x 600", pinned.top > 0 && pinned.bottom <= 600 && pinned.over <= 0, pinned);
 
     // 查找: keys, order, a jump into a folded part, nothing found, Escape
     const found = () => js(`[...document.querySelectorAll("#find-root .find-row")].map((x) => x.querySelector(".find-name").innerText)`);

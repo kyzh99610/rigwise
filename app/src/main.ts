@@ -3149,7 +3149,7 @@ function renderNav() {
     <div class="nav-list">${rows}</div><div class="nav-foot">${item("settings")}</div>`;
   nav.querySelector(".nav-list")!.scrollTop = top;
   $("#side-foot").innerHTML = S.sys
-    ? `${esc(S.sys.computer)}<br>${esc(S.sys.is_admin ? t("管理员模式") : t("普通权限模式"))}${S.busy ? `<br><span style="color:#8fb0ff">${esc(t("正在{what}…", { what: S.busy }))}</span>` : ""}
+    ? `<span class="side-pc">${esc(S.sys.computer)}<br></span>${esc(S.sys.is_admin ? t("管理员模式") : t("普通权限模式"))}${S.busy ? `<br><span style="color:#8fb0ff">${esc(t("正在{what}…", { what: S.busy }))}</span>` : ""}
       ${S.sys.is_admin ? "" : `<button class="side-admin" data-act="admin" title="${esc(t("现在是普通权限：可以扫描，但安装驱动和系统更新、修复系统、读取硬盘详细健康数据需要管理员权限。"))}">${SHIELD}<span>${esc(t("以管理员身份重新打开"))}</span></button>`}`
     : "";
   // the running version, which opens 设置 (关于和更新 is there)
