@@ -602,6 +602,13 @@ struct InUse {
     exes: Vec<String>,
 }
 
+/// Which of the listed updates are still in their waiting time (trust.rs `waiting`).
+#[tauri::command]
+async fn apps_waiting(state: State<'_, AppState>) -> Result<Vec<trust::Waiting>, String> {
+    let updates = state.apps.lock().map_err(|_| tr!("内部错误"))?.updates.clone();
+    blocking(move || trust::waiting(&updates, settings::load().release_wait_days())).await
+}
+
 #[tauri::command]
 async fn apps_in_use(state: State<'_, AppState>, ids: Vec<String>) -> Result<Vec<InUse>, String> {
     let scan = state.apps.lock().map_err(|_| tr!("内部错误"))?.clone();
@@ -2447,6 +2454,7 @@ pub fn run() {
             replace_app,
             stop_app_update,
             apps_in_use,
+            apps_waiting,
             scan_drivers,
             install_drivers,
             scan_catalog_drivers,

@@ -671,6 +671,42 @@ pub fn release_age_hours(id: &str, version: &str) -> (i64, bool) {
     }
 }
 
+/// An offered version that is still in its waiting time: hours left until it may be installed.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Waiting {
+    pub id: String,
+    pub version: String,
+    pub hours: i64,
+}
+
+/// Which of the offered versions still have to wait, for the software list: it used to say so only
+/// after 更新 had been clicked (three PCs asked for it, 2026-12-24). Only versions whose date the
+/// winget catalogue gave: "first seen here just now" would call a version out for weeks new. Nothing
+/// is refused by this list, `prepare` in apps.rs asks again.
+pub fn waiting(updates: &[AppUpdate], min_days: u32) -> Vec<Waiting> {
+    if min_days == 0 {
+        return vec![];
+    }
+    updates
+        .iter()
+        .filter(|u| !u.ignored && u.source.eq_ignore_ascii_case("winget"))
+        .filter(|u| !new_version_approved(&u.id, &u.available))
+        // GitHub answers 60 questions an hour, and each version is asked about once
+        .take(40)
+        .filter_map(|u| {
+            let age = (Utc::now() - catalog_date(&u.id, &u.available)?).num_hours().max(0);
+            let hours = hours_left(age, min_days)?;
+            Some(Waiting { id: u.id.clone(), version: u.available.clone(), hours })
+        })
+        .collect()
+}
+
+/// Hours still to wait, or None when the version is old enough.
+pub fn hours_left(age_hours: i64, min_days: u32) -> Option<i64> {
+    let need = min_days as i64 * 24;
+    (min_days > 0 && age_hours < need).then(|| need - age_hours)
+}
+
 /// Days still to wait, rounded to the nearest day and at least 1 (the messages say "about"), or
 /// None when the version is old enough: 25
 /// hours left read "about 2 days" when this rounded up (VS Code at 47 of 72 hours, BD790i, 2026-12-18).
@@ -797,6 +833,12 @@ mod tests {
         assert_eq!(days_left(71, 3), Some(1));
         assert_eq!(days_left(72, 3), None);
         assert_eq!(days_left(0, 0), None);
+        // the software page's own wait ends at the same hour
+        for (age, days) in [(0, 3), (47, 3), (71, 3), (72, 3), (500, 3), (0, 0), (23, 1)] {
+            assert_eq!(hours_left(age, days).is_some(), days_left(age, days).is_some(), "{age} h of {days} days");
+        }
+        assert_eq!(hours_left(47, 3), Some(25));
+        assert_eq!(waiting(&[], 3), vec![]);
     }
 
     /// Publishers of programs installed on this PC (read-only).

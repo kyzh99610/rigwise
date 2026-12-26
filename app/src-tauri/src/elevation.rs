@@ -625,7 +625,7 @@ pub fn relaunch_at_start() -> bool {
             true
         }
         Err(RelaunchError::Cancelled) => {
-            util::log(&tr!("启动时请求管理员权限：在 Windows 弹窗里点了“否”，以普通权限打开（需要管理员权限的操作会再问）"));
+            util::log(&tr!("启动时请求管理员权限：没有得到（在 Windows 弹窗里点了“否”，或者没人回应），以普通权限打开（需要管理员权限的操作会再问）"));
             false
         }
         Err(RelaunchError::Other(e)) => {
