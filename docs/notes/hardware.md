@@ -110,9 +110,11 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
 - AMD: ADL's ADL2_Adapter_MemoryInfoX4_Get (MemoryInfo3 on older drivers) from atiadlxx.dll, because ADLX has no maker; type as text, maker in the lowest four bits of iVramVendorRevId (ADLvRamVendors: Micron = 15, not 10 as with NVIDIA).
   The library is loaded for the one question and let go again.
   8700G's RX 9070 XT (driver 32.0.32031.5009, 2026-12-26): GDDR6 and id 0x6 = SK hynix, 8–10 ms; nothing on that PC confirmed the maker independently yet, and the bits above the maker were 0 there.
+  5980HX's RX 6800M (2026-12-26, card awake): GDDR6 and id 0x1 = Samsung in 13 ms, the same as GPU-Z 2.72.0.
 - Intel: IGCL's ctl_mem_type_t gives the type; the library has no maker, and the page says so (Arc B580, driver 32.0.101.9261, 2026-12-26: GDDR6).
   Its 0 stands for HBM, but a driver that doesn't fill the field in leaves a 0 there too, so 0 shows nothing.
-- A number that is in no table shows nothing, never a guess; integrated graphics are left out: their memory is the PC's (ADL says DDR5 and maker 0 for the Ryzen processors' own graphics, 7950X3D, 7800X3D and the 9950X on the Colorful board, 2026-12-26).
+- A number that is in no table shows nothing, never a guess; integrated graphics are left out: their memory is the PC's (ADL says DDR5, or DDR4 on the 5980HX, and maker 0 for the Ryzen processors' own graphics, 7950X3D, 7800X3D and the 9950X on the Colorful board, 2026-12-26).
+  `gddr::of` itself answers for them; `hw::gpus` leaves them out, and any other caller has to as well.
 - `live_gddr` prints the raw numbers beside what is shown.
 
 ## Intel cards (igcl.rs)
