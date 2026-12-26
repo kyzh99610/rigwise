@@ -310,7 +310,7 @@ const S = {
   junkSel: new Set<string>(), junkStatus: {} as Record<string, Status>, junkResults: [] as CleanResult[],
 
   reg: null as RegIssue[] | null, regLoading: false, regErr: "", regAt: 0,
-  st: null as StartupItem[] | null, stUnread: [] as string[], stLoading: false, stErr: "", stAt: 0, stFilter: "", stWant: new Map<string, boolean>(), stStatus: {} as Record<string, Status>,
+  st: null as StartupItem[] | null, stUnread: [] as string[], stLoading: false, stErr: "", stAt: 0, stFilter: "", stWant: new Map<string, boolean>(), stLater: false, stStatus: {} as Record<string, Status>,
   stResult: null as { ok: number; failed: number; messages: string[] } | null,
   // startup changes make one restore point per app run (startup::restore_point_due)
   stRestoreDone: false,
@@ -1621,7 +1621,38 @@ const stCrashed = () => (S.st ?? []).filter((i) => i.hint?.level === "crash" && 
 
 async function applyStartup() {
   const ch = stPending();
-  if (ch.length) await changeStartup(ch);
+  if (!ch.length) return;
+  // one job at a time: an installer changes startup items itself, and what an update switched on is told by
+  // comparing before and after, so the user's choices wait until nothing runs
+  if (S.busy) {
+    S.stLater = true;
+    render();
+    return;
+  }
+  await changeStartup(ch);
+}
+
+/** 做完后应用: once nothing runs, the choices are held against a fresh scan, then the usual question comes.
+ *  Nothing is changed without it, and choices that can't be carried out are named. */
+async function applyStartupLater() {
+  if (!S.stLater || S.busy) return;
+  S.stLater = false;
+  const chosen = stPending().map((i) => ({ id: i.id, name: i.name }));
+  while (S.stLoading) await new Promise((ok) => setTimeout(ok, 200));
+  await scanStartup();
+  // another job was started meanwhile: after that one
+  if (S.busy) {
+    S.stLater = stPending().length > 0;
+    render();
+    return;
+  }
+  if (S.stErr) return toast(t("排着的开机启动更改还没有应用：{e}", { e: S.stErr }), "bad");
+  const away = chosen.filter((c) => !S.st?.some((i) => i.id === c.id));
+  if (away.length)
+    toast(S.stUnread.length ? t("{list}这次没查成。", { list: S.stUnread.join(t("、")) }) : t("这些开机启动项已经不在了，不用再改：{list}", { list: away.map((c) => c.name).join(t("、")) }), S.stUnread.length ? "bad" : "");
+  const ch = stPending();
+  if (ch.length) await changeStartup(ch, t("刚才的任务做完了，现在可以应用你选好的更改。"));
+  else if (!away.length) toast(t("排着的开机启动更改不用做了：现在已经是你选的样子。"), "ok");
 }
 
 /** 关掉开机启动 on an update result: what the update switched on goes off again, the startup page's
@@ -1645,14 +1676,16 @@ async function startupOff(id: string) {
   render();
 }
 
-/** Asks, then switches these items to the other state. False when nothing was changed. */
-async function changeStartup(ch: StartupItem[]): Promise<boolean> {
+/** Asks, then switches these items to the other state. False when nothing was changed.
+ *  `why`: said first when the question comes by itself. */
+async function changeStartup(ch: StartupItem[], why = ""): Promise<boolean> {
   const off = ch.filter((i) => i.enabled);
   const on = ch.filter((i) => !i.enabled);
   const list = (xs: StartupItem[]) => xs.slice(0, 12).map((i) => `• ${i.name}`).join("\n") + (xs.length > 12 ? "\n" + t("…还有 {n} 项", { n: xs.length - 12 }) : "");
   // switching off what RigWise advises to keep (remote access, Windows Security, Bluetooth drivers …)
   const keep = off.filter((i) => i.hint?.level === "keep");
   const parts = [
+    why,
     off.length ? t("关掉这些的开机启动：") + "\n" + list(off) : "",
     keep.length ? t("⚠ 其中这些建议保留：\n{list}", { list: keep.map((i) => "• " + t("{name}：{e}", { name: i.name, e: i.hint!.text })).join("\n") }) : "",
     on.length ? t("重新打开这些的开机启动：") + "\n" + list(on) : "",
@@ -1758,10 +1791,11 @@ async function pinUpdate(id: string, version: string) {
 /** Apps the user released ("现在就装" / "仍然安装") while another job was running; they start after it. */
 const appQueue: AppUpdate[] = [];
 
-/** Start the queued apps once nothing else is running. */
+/** Start the queued apps once nothing else is running; startup changes that wait come after them. */
 function runQueuedApps() {
-  if (working() || !appQueue.length) return;
-  void runAppUpdates(appQueue.splice(0), true);
+  if (working()) return;
+  if (appQueue.length) void runAppUpdates(appQueue.splice(0), true);
+  else void applyStartupLater();
 }
 
 /** What a job said at its end, for 一起处理's list; nothing when it didn't run. */
@@ -2288,6 +2322,7 @@ async function doAll(changed = false) {
     void invoke("between_steps", { what: null }).catch(() => {});
     S.batchDone = { at: Date.now(), lines: lines.map((x) => x!.text), bad: lines.some((x) => x!.bad) };
     render();
+    setTimeout(runQueuedApps, 0);
   }
 }
 
@@ -5511,8 +5546,11 @@ function pageSpace() {
   return h;
 }
 
+/** The startup changes themselves are running: their switches wait. Any other job leaves them free to choose. */
+const stLocked = () => S.job?.task === "startup";
+
 function pageStartup() {
-  const busy = !!S.busy;
+  const busy = !!S.busy, locked = stLocked();
   let h = `${head(t("开机启动"), t("开机时自动运行的程序和后台服务。关掉用不上的，开机更快、后台更清爽。什么都不会被删除，随时可以改回来；更改在下次开机后生效。"))}`;
   if (S.stErr) h += errNote(S.stErr, "scan-startup");
   if (S.stResult) {
@@ -5528,12 +5566,16 @@ function pageStartup() {
   h += `<div class="toolbar"><input class="search" id="stflt" placeholder="${esc(t("搜索名称、发布者或路径…"))}" title="${esc(t("搜索名称、发布者或路径…"))}" value="${esc(S.stFilter)}">
     <span class="muted">${esc(t("{n} 项开机自动运行，{off} 项已关闭", { n: on, off: S.st.length - on }))}</span><span class="grow"></span>${checkedAt(S.stAt, S.stLoading)}
     <button class="btn" data-act="scan-startup" ${S.stLoading || busy ? "disabled" : ""}>${S.stLoading ? `<i class="spin"></i> ${esc(t("扫描中"))}` : esc(t("重新扫描"))}</button>
-    <span class="btn-pair"><button class="btn" data-act="startup-reset" ${!pend || busy ? "disabled" : ""}>${esc(t("放弃更改"))}</button>
-    <button class="btn primary" data-act="apply-startup" ${!pend || busy ? "disabled" : ""}>${esc(t("应用更改 ({n})", { n: pend }))}</button></span></div>`;
+    <span class="btn-pair"><button class="btn" data-act="startup-reset" ${!pend || locked ? "disabled" : ""}>${esc(t("放弃更改"))}</button>
+    <button class="btn primary" data-act="apply-startup" ${!pend || locked || (busy && S.stLater) ? "disabled" : ""}>${esc(busy && !locked ? t("做完后应用 ({n})", { n: pend }) : t("应用更改 ({n})", { n: pend }))}</button></span></div>`;
+  if (busy && !locked)
+    h += `<div class="note info">${S.stLater && pend
+      ? `${esc(t("已经排上：等“{what}”做完，会先问你一次，再应用这 {n} 项更改。", { what: S.busy!, n: pend }))} <button class="btn sm" data-act="startup-later-off">${esc(t("先不应用"))}</button>`
+      : esc(t("现在正在{what}。开关可以先拨好，再点“做完后应用”。", { what: S.busy! }))}</div>`;
   const unused = S.st.filter((i) => i.hint?.level === "unused" && stWant(i));
   if (unused.length)
     h += `<div class="note info">${esc(t("发现 {n} 项可能用不上的开机启动：这台电脑上没有它们对应的硬件。", { n: unused.length }))}
-      <button class="btn sm" data-act="startup-off-unused" ${busy ? "disabled" : ""}>${esc(t("全部关掉"))}</button>
+      <button class="btn sm" data-act="startup-off-unused" ${locked ? "disabled" : ""}>${esc(t("全部关掉"))}</button>
       <div class="meta">${esc(t("“用不上”是按现在连着的硬件判断的；外接设备只是暂时没插的话，先别关。"))}</div></div>`;
   return `${h}<div id="st-list">${startupList()}</div>`;
 }
@@ -5541,7 +5583,7 @@ function pageStartup() {
 /** The startup items that match the search box. */
 function startupList() {
   if (!S.st) return "";
-  const busy = !!S.busy;
+  const locked = stLocked();
   const KIND: Record<string, string> = { run: t("登录时运行"), folder: t("启动文件夹"), task: t("计划任务"), store: t("Microsoft Store 应用") };
   const START: Record<string, string> = { auto: t("自动"), delayed: t("自动（延迟）"), manual: t("手动"), disabled: t("已禁用") };
   const HINT: Record<string, [string, string]> = { unused: ["info", t("用不上")], keep: ["warn", t("建议保留")], gone: ["bad", t("文件已不在")], crash: ["bad", t("崩溃过")], optional: ["", t("可以关")], fixed: ["", t("改不了")] };
@@ -5553,7 +5595,7 @@ function startupList() {
       ? `${esc(START[i.start] ?? i.start)}${i.running ? ` · ${esc(t("运行中"))}` : ""}`
       : esc(i.enabled ? t("开机自动运行") : t("已关闭"));
     const st = S.stStatus[i.id];
-    return `<tr class="${changed ? "changed" : ""}"><td style="width:58px"><label class="switch" title="${esc(want ? t("开机自动运行") : t("已关闭"))}"><input type="checkbox" data-startup="${esc(i.id)}" ${want ? "checked" : ""} ${busy || i.hint?.level === "fixed" ? "disabled" : ""}><span></span></label></td>
+    return `<tr class="${changed ? "changed" : ""}"><td style="width:58px"><label class="switch" title="${esc(want ? t("开机自动运行") : t("已关闭"))}"><input type="checkbox" data-startup="${esc(i.id)}" ${want ? "checked" : ""} ${locked || i.hint?.level === "fixed" ? "disabled" : ""}><span></span></label></td>
       <td><div class="name">${esc(i.name)}${KIND[i.kind] ? ` <span class="tag">${esc(KIND[i.kind])}</span>` : ""}${i.needs_admin && !S.admin ? ` <span class="tag">${esc(t("需要管理员"))}</span>` : ""}</div>
         <div class="meta ellipsis" title="${esc(i.command || i.location)}">${i.program ? `${esc(t("属于 {p}", { p: i.program }))} · ` : ""}${esc(i.publisher || t("未知发布者"))} · <span class="mono">${esc(i.command || i.location)}</span></div>${hint}</td>
       <td style="width:150px">${st ? statusHtml(st) : `<div class="meta">${state}</div>${changed ? `<span class="tag ${want ? "" : "warn"}" style="margin-left:0">${esc(want ? t("将打开") : t("将关闭"))}</span>` : ""}`}</td></tr>`;
@@ -6161,7 +6203,8 @@ document.addEventListener("click", async (ev) => {
       else void invoke("open_settings", { page: id }).catch((e) => toast(errText(e), "bad"));
       break;
     case "space-admin": void askAdmin(t("读取所有文件夹的大小")); break;
-    case "startup-reset": S.stWant.clear(); render(); break;
+    case "startup-reset": S.stWant.clear(); S.stLater = false; render(); break;
+    case "startup-later-off": S.stLater = false; render(); break;
     case "startup-off-unused":
       for (const i of S.st ?? []) if (i.hint?.level === "unused" && i.enabled) S.stWant.set(i.id, false);
       S.stResult = null;
@@ -6307,6 +6350,7 @@ document.addEventListener("change", (ev) => {
     if (it) {
       if (el.checked === it.enabled) S.stWant.delete(it.id);
       else S.stWant.set(it.id, el.checked);
+      if (!stPending().length) S.stLater = false;
       S.stResult = null;
     }
     render();
@@ -8052,9 +8096,10 @@ function goPage(p: Page) {
     quitAsked = true;
     const r = await modal({
       title: t("现在退出吗？"),
-      body: e.payload.scan === "update" ? t("还在更新病毒库，没有开始扫描。现在退出，这次就不扫描了。")
+      body: (e.payload.scan === "update" ? t("还在更新病毒库，没有开始扫描。现在退出，这次就不扫描了。")
         : e.payload.scan ? t("Defender 还在扫描。现在退出，它会在后台接着扫完，查到病毒也会照样处理，但机灵等不到结果：有发现会写在 Windows 安全中心的“保护历史记录”里。不想让它继续扫，就先点“停止”再退出。")
-        : t("正在{what}，还没做完。现在退出会把它中途打断，正在安装或更新的软件可能只装了一半。", { what: e.payload.job }),
+        : t("正在{what}，还没做完。现在退出会把它中途打断，正在安装或更新的软件可能只装了一半。", { what: e.payload.job }))
+        + (S.stLater && stPending().length ? "\n\n" + t("排着的 {n} 项开机启动更改也不会应用。", { n: stPending().length }) : ""),
       ok: t("等它做完"),
       extra: t("仍然退出"),
       cancel: "",

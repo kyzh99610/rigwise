@@ -123,7 +123,7 @@ minisign -Vm RigWise_x.y.z_x64-setup.exe -P RWS6gOSXM8wrejgwu8cYtQ+wJCjUZfxsN8CB
 
 ## Tested PCs
 
-RigWise is developed and tested on these 14 PCs. On each of them its sensor readings were compared with HWiNFO's. Memory is given as model @ speed (MT/s) and CAS latency: the best setting it has run at in that PC, which is often not the kit's rated one. A dash means that the model isn't noted yet.
+RigWise is developed and tested on these 14 PCs. On each of them its sensor readings were compared with HWiNFO's. Memory is given as model @ speed (MT/s) and CAS latency: the best setting it has run at in that PC, which is often not the kit's rated one.
 
 <table>
 <tr><th><sub>CPU</sub></th><th><sub>Board or laptop</sub></th><th><sub>GPU</sub></th><th><sub>Memory</sub></th><th><sub>SSD</sub></th></tr>
@@ -132,7 +132,7 @@ RigWise is developed and tested on these 14 PCs. On each of them its sensor read
 <tr><td nowrap><sub>9950X</sub></td><td><sub>ASUS ROG CROSSHAIR X870E APEX</sub></td><td><sub>RTX 5070 Ti</sub></td><td nowrap><sub>2×24GB TEAMGROUP UD5-7200 @6200 CL28</sub></td><td><sub>Samsung 980 PRO 2TB, T-FORCE G50 2TB</sub></td></tr>
 <tr><td nowrap><sub>9950X</sub></td><td><sub>COLORFUL iGame X870E ULTRA-S</sub></td><td><sub>RTX 4060 Ti 16GB, Arc B580</sub></td><td nowrap><sub>4×32GB Kingston KF556C40-32 @5600 CL40</sub></td><td><sub>T-FORCE GE PRO 2TB</sub></td></tr>
 <tr><td nowrap><sub>7950X3D</sub></td><td><sub>BIOSTAR X870E VALKYRIE</sub></td><td><sub>RTX 3090 Ti</sub></td><td nowrap><sub>2×32GB G.SKILL F5-6000J3040G32G @6000 CL30</sub></td><td><sub>Samsung 980 PRO 2TB, Fanxiang S880 4TB</sub></td></tr>
-<tr><td nowrap><sub>7945HX</sub></td><td><sub>Minisforum BD790i</sub></td><td><sub>RTX 4080</sub></td><td nowrap><sub>2×32GB Corsair CMSX64GX5M2A5200C44 @6000 CL40</sub></td><td><sub>—</sub></td></tr>
+<tr><td nowrap><sub>7945HX</sub></td><td><sub>Minisforum BD790i</sub></td><td><sub>RTX 4080</sub></td><td nowrap><sub>2×32GB Corsair CMSX64GX5M2A5200C44 @6000 CL40</sub></td><td><sub>EDILOCA EN870 2TB, Fanxiang S900Pro 2TB</sub></td></tr>
 <tr><td nowrap><sub>5980HX</sub></td><td><sub>ASUS ROG Strix G513QY laptop</sub></td><td><sub>RX 6800M</sub></td><td nowrap><sub>2×16GB Kingston KF3200C20S4/16G @3200 CL20</sub></td><td><sub>2 × Samsung 970 EVO Plus 2TB</sub></td></tr>
 <tr><td nowrap><sub>9800X3D</sub></td><td><sub>ASUS ROG CROSSHAIR X670E EXTREME</sub></td><td><sub>RTX 5070 Ti</sub></td><td nowrap><sub>2×32GB Corsair CMP64GX5M2B6000Z30 @6000 CL30</sub></td><td><sub>ZHITAI TiPro9000 2TB, WD SN850X 4TB, Crucial T705 2TB, ORICO O7000 4TB</sub></td></tr>
 <tr><td nowrap><sub>9800X3D</sub></td><td><sub>ASRock X670E Taichi Carrara</sub></td><td><sub>RTX 4080 SUPER</sub></td><td nowrap><sub>2×24GB G.SKILL F5-8000J4048G24G @6200 CL28</sub></td><td><sub>MSI M570 PRO 2TB, addlink G4x4 4TB, Samsung 980 PRO 2TB, Samsung 970 EVO Plus 2TB</sub></td></tr>
