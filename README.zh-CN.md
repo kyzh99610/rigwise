@@ -16,7 +16,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark-zh-CN.png">
-  <img src="docs/screenshots/overview-light-zh-CN.png" width="860" alt="扫描后的总览页：3 个软件有新版、驱动都是最新、1 个 Windows 更新、硬件没有发现问题、1 块硬盘健康、684.9 MB 垃圾">
+  <img src="docs/screenshots/overview-light-zh-CN.png" width="860" alt="扫描后的总览页：2 个软件有新版、驱动和 Windows 都是最新、硬件没有发现问题、1 块硬盘健康、684.9 MB 垃圾">
 </picture>
 
 </div>

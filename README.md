@@ -16,7 +16,7 @@ English · [简体中文](README.zh-CN.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark.png">
-  <img src="docs/screenshots/overview-light.png" width="860" alt="RigWise's overview page after a scan: 3 apps with updates, drivers up to date, 1 Windows update, no hardware problems, 1 healthy disk, 684.9 MB of junk">
+  <img src="docs/screenshots/overview-light.png" width="860" alt="RigWise's overview page after a scan: 2 apps with updates, drivers and Windows up to date, no hardware problems, 1 healthy disk, 684.9 MB of junk">
 </picture>
 
 </div>
@@ -31,7 +31,7 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 |---|---|
 | <img src="docs/screenshots/monitor.png" alt="Live monitor: CPU usage, temperature and power, memory and GPU tiles with curves, and a table of every sensor with current, minimum, maximum and average values"> | <img src="docs/screenshots/hardware.png" alt="Hardware info: tips about the memory chips, shader cache and monitor, and the list of known issues checked against this PC"> |
 | **Driver updates** | **App updates** |
-| <img src="docs/screenshots/drivers.png" alt="Driver updates: the NVIDIA driver compared with the newest official one, Windows Update and Microsoft Update Catalog results, and a newer BIOS"> | <img src="docs/screenshots/apps.png" alt="App updates: Cursor, Git and HWiNFO with their current and latest versions"> |
+| <img src="docs/screenshots/drivers.png" alt="Driver updates: the NVIDIA driver compared with the newest official one, Windows Update and Microsoft Update Catalog results, and a newer BIOS"> | <img src="docs/screenshots/apps.png" alt="App updates: Cursor, Git and HWiNFO with their current and latest versions; HWiNFO's is still in its waiting time"> |
 
 - **Do it all.** One dialog lists the ticked app updates, drivers, Windows updates, junk and dead registry entries. Confirm once, and RigWise does them in order.
 - **Find.** Press Ctrl+K to jump to any page, setting, installed program, startup item or device.
