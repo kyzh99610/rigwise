@@ -1032,7 +1032,7 @@
   "更新一直装不上时，按从上到下的顺序试。都需要管理员权限。": "Si las actualizaciones no se instalan, prueba en orden de arriba abajo. Todas requieren permisos de administrador.",
   "清空下载缓存、重建签名数据库、重启更新服务。不影响已装的更新。约 1 分钟": "Vacía la caché de descargas, reconstruye la base de datos de firmas y reinicia los servicios de actualización. No afecta a las actualizaciones ya instaladas. Aprox. 1 minuto",
   "修复系统文件": "Reparar archivos del sistema",
-  "在“系统修复”页点“一键修复”：先修复系统映像（DISM），再检查系统文件（SFC）。进度和结果也在那里看。6–35 分钟": "En la página «Reparar sistema», elija «Reparación en un clic»: repara la imagen del sistema (DISM) y después comprueba los archivos del sistema (SFC). El progreso y el resultado también se ven allí. 6–35 minutos",
+  "在“系统修复”页点“一键修复”：先修复系统映像（DISM），再检查系统文件（SFC）。进度和结果也在那里看。6–35 分钟": "En la página «Reparar sistema», elige «Reparación en un clic»: repara la imagen del sistema (DISM) y después comprueba los archivos del sistema (SFC). El progreso y el resultado también se ven allí. 6–35 minutos",
   "去系统修复": "Ir a Reparar sistema",
   "终极方案：打开“设置 → 系统 → 恢复 → 使用 Windows 更新修复问题”。约 1 小时": "Última opción: abre «Configuración → Sistema → Recuperación → Corregir problemas con Windows Update». Aprox. 1 hora",
   "更新历史（最近 {n} 条）": "Historial de actualizaciones (últimas {n})",
