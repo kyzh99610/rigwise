@@ -14,6 +14,7 @@ mod drivers;
 mod intelcat;
 mod amddrv;
 mod vendortools;
+mod office;
 mod progress;
 mod conpty;
 mod registry;

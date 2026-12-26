@@ -97,6 +97,19 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - A lookup by name (`winget_list` with a name) asks only the winget source (`--source winget`): the Store's hits were thrown away anyway and cost 2 to 3 s each.
   On the 13900KS (2026-12-23) one lookup takes 0.5–0.6 s instead of 3.4–4.0 s, and all 35 took 5.1 s instead of 25.6 s, with the same result line by line.
 
+## Microsoft Office (office.rs)
+
+- winget's package Microsoft.Office runs Microsoft's setup.exe with one general configuration for everybody (`/configure https://aka.ms/fhlwingetconfig`, read 2026-12-26): product O365ProPlusRetail, languages MatchOS and MatchPreviousMSI, without Groove and Lync, RemoveMSI.
+- Microsoft's rule for an Office that is already there (learn.microsoft.com, Office Deployment Tool configuration options): a configuration that lists all installed languages overrides the device's earlier ExcludeApp settings, one that lists fewer is combined with them.
+  So an update through winget brings back every app the user had taken out, unless Office has a language that Windows doesn't; it also removes OneDrive for Business and Skype for Business where they are used, and names a product the PC may not have (Microsoft 365 Family, Visio).
+- RigWise runs the same setup.exe, after the same checks, with a configuration of its own (`office.xml` in the admin-only work folder): every product of `ClickToRun\Configuration` `ProductReleaseIds`, its languages from `ProductReleaseIDs\<ActiveConfiguration>\<product>.16`, its `<product>.ExcludedApps`.
+  No Channel (the setup then keeps the installed one), no Version (the newest), no RemoveMSI, no FORCEAPPSHUTDOWN.
+- The manifest calls setup.exe x86, which used to send a 64-bit Office to winget ("位数可能不一致"); with a configuration of ours the bitness is in it (`Platform`), so RigWise runs the setup itself.
+- With normal rights the work folder isn't protected, so no configuration of ours is handed to an elevated setup: the update is refused and says to reopen as administrator, unless winget's configuration describes this Office exactly.
+- After the update the result says whether an app that was left out and not there before is there now, by its program file (`Office::removed` / `back`).
+- `live_office` prints what it reads and the configuration it would use (reads only).
+- Not checked: a real update through RigWise, products other than O365ProPlusRetail, 32-bit Office.
+
 ## An old catalog, a second source, a lost connection
 
 - winget ends with 0 and answers from its old copy of the catalog when it can't refresh its source, so `winget_source_stale` (its warning in 11 languages, winget-cli v1.29.290) sets `AppScan.offline`: the offers are shown, the page says that they may be old, there is no ✔, and the scan runs again by itself after 4, 8 and 16 minutes (`retryLater`; 2026-12-23, twelve PCs on a connection that lost most packets).
