@@ -1001,8 +1001,9 @@ const CASES = {
       ["two", "search", null], ["two", "download", 100], ["two", "verify", null], ["two", "ready", null],
       ["one", "install", null], ["one", "done", null], ["network", "check", null], ["two", "install", null], ["two", "done", null],
     ]) {
-      // these two are looked for below; on a busy PC the page may take longer than 90 ms to draw them
-      const drawn = stage === "ready" ? `[...document.querySelectorAll("#main .status")].some((x) => x.innerText.trim() === "已下载")` : item === "two" && stage === "download" ? `document.querySelector(".job")?.innerText.includes("第 2 / 2 项")` : "true";
+      // these three are looked for below; on a busy PC the page may take longer than 90 ms to draw them
+      const drawn = stage === "ready" ? `[...document.querySelectorAll("#main .status")].some((x) => x.innerText.trim() === "已下载")` : item === "two" && stage === "download" ? `document.querySelector(".job")?.innerText.includes("第 2 / 2 项")`
+        : item === "two" && stage === "done" ? `document.querySelector(".job .bar.big i")?.style.width === "100%"` : "true";
       const r = await js(`(async () => { __fire("progress", { task: "drivers", item: "${item}", stage: "${stage}", message: "Sample", percent: ${percent} }); await new Promise((r) => setTimeout(r, 90)); await __until(() => ${drawn}, 3000);
         return { pct: parseFloat(document.querySelector(".job .bar.big i")?.style.width || "NaN"), job: document.querySelector(".job")?.innerText ?? "", rows: [...document.querySelectorAll("#main .status")].map((x) => [x.innerText.trim(), x.className]) }; })()`);
       if (!(r.pct >= last)) out.push(`${item} ${stage}: the bar for all goes from ${last} % to ${r.pct} %`);

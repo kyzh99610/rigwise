@@ -16,6 +16,7 @@ use winreg::enums::*;
 use winreg::RegKey;
 
 use crate::conpty;
+use crate::office::{self, How, Office};
 use crate::progress::Reporter;
 use crate::settings::Settings;
 use crate::trust::{self, SignerCheck};
@@ -3123,6 +3124,8 @@ pub struct Prepared {
     kind_change: Option<String>,
     /// the download's address carries no version number (Google's tagged installer, an "/latest" link)
     unversioned: bool,
+    /// Office as it was before the update, when `direct` runs with its configuration (office.rs)
+    office: Option<Office>,
     finished: bool,
 }
 
@@ -3130,7 +3133,7 @@ impl Prepared {
     /// `res` is final; the download isn't needed any more.
     fn done(res: ItemResult, work: PathBuf) -> Self {
         let _ = fs::remove_dir_all(&work);
-        Prepared { res, work, direct: None, manifest_switches: String::new(), msix_family: String::new(), signed_by: None, kind_change: None, unversioned: false, finished: true }
+        Prepared { res, work, direct: None, manifest_switches: String::new(), msix_family: String::new(), signed_by: None, kind_change: None, unversioned: false, office: None, finished: true }
     }
 
     /// The user stopped it: delete what was downloaded, also winget's half-done file.
@@ -3568,6 +3571,7 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
     let mut signed_by: Option<String> = None;
     let mut kind_change: Option<String> = None;
     let mut unversioned = false;
+    let mut as_it_is: Option<Office> = None;
     let known_version = !u.available.is_empty() && !u.available.eq_ignore_ascii_case("unknown");
     if is_winget_src && known_version && s.release_wait_days() > 0 {
         // waiting time for new versions (trust.rs)
@@ -3604,6 +3608,15 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
                 tr!("✔ 这台电脑 {days} 天前就发现了这个版本", days = hours / 24)
             });
         }
+    }
+    // Office: winget's own configuration would undo what the user set up (office.rs), and one of ours
+    // is only safe in the admin-only folder
+    let suite = if is_winget_src && u.id.eq_ignore_ascii_case(office::WINGET_ID) { office::installed() } else { None };
+    if !util::is_admin() && suite.as_ref().is_some_and(|o| o.how(false, true) == How::Refuse) {
+        res.message = tr!("没有更新：普通权限下只能用微软的通用配置更新 Office，它会把你去掉的程序装回来，或者改动装了哪些程序。请以管理员身份重新打开机灵再更新");
+        log(&tr!("{id}：{message}", id = u.id, message = res.message));
+        rep.send(item, "error", &res.message);
+        return Prepared::done(res, work);
     }
     if is_winget_src {
         rep.send(item, "download", &tr!("正在从官方地址下载安装包…"));
@@ -3665,7 +3678,7 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
         }
 
         rep.send(item, "verify", &tr!("正在检查安装包：哈希、数字签名、病毒扫描…"));
-        let inst = match read_download(&work) {
+        let mut inst = match read_download(&work) {
             Ok(i) => i,
             Err(e) => {
                 res.message = e;
@@ -3794,7 +3807,30 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
         msix_family = inst.family.clone();
         kind_change = arp.filter(|a| installer_kind_changed(&inst, a)).map(|_| inst.itype.clone());
         unversioned = !inst.url.is_empty() && !url_names_version(&inst.url, &inst.version);
-        match direct_install_ok(&inst, arp) {
+        // the setup takes Office's own configuration instead of winget's; it fits every bitness
+        let fits = inst.nested.is_empty() && inst.itype.eq_ignore_ascii_case("exe") && inst.silent.contains("/configure");
+        let how = suite.as_ref().map(|o| o.how(util::is_admin(), fits));
+        if how == Some(How::Refuse) {
+            res.message = tr!("没有更新：winget 里 Office 的安装包换了写法，机灵没法按你现在的样子更新它，而通用配置会改动装了哪些程序。请打开 Word 或 Excel，在“文件 → 账户 → 更新选项”里点“立即更新”");
+            log(&tr!("{id}：{message}", id = u.id, message = res.message));
+            rep.send(item, "error", &res.message);
+            return Prepared::done(res, work);
+        }
+        if let Some(o) = suite.filter(|_| how == Some(How::Own)) {
+            match o.ready(&inst.file, &work) {
+                Ok((exe, args)) => {
+                    (inst.file, inst.silent, inst.custom, inst.upgrade) = (exe, args, String::new(), String::new());
+                    res.checks.push(tr!("ℹ 按 Office 现在的样子更新：产品、语言和装了哪些程序都不变"));
+                    as_it_is = Some(o);
+                }
+                Err(e) => {
+                    res.message = tr!("安装失败：{msg}", msg = e);
+                    rep.send(item, "error", &res.message);
+                    return Prepared::done(res, work);
+                }
+            }
+        }
+        match if as_it_is.is_some() { Ok(()) } else { direct_install_ok(&inst, arp) } {
             Ok(()) => direct = Some(inst),
             Err(why) => {
                 log(&tr!("{id}：{why}，改用 winget 安装", id = u.id, why));
@@ -3805,11 +3841,12 @@ pub fn prepare(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Re
     if stop() {
         return Prepared::stopped(res, work, rep);
     }
-    Prepared { res, work, direct, manifest_switches, msix_family, signed_by, kind_change, unversioned, finished: false }
+    Prepared { res, work, direct, manifest_switches, msix_family, signed_by, kind_change, unversioned, office: as_it_is, finished: false }
 }
 
 fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &Reporter, p: Prepared, stop_batch: &mut bool) -> ItemResult {
-    let Prepared { mut res, work, mut direct, manifest_switches, msix_family, signed_by, kind_change, unversioned, .. } = p;
+    let Prepared { mut res, work, mut direct, manifest_switches, msix_family, signed_by, kind_change, unversioned, office, .. } = p;
+    let removed_apps = office.as_ref().map(|o| o.removed()).unwrap_or_default();
     let item = u.id.as_str();
     let is_winget_src = u.source.eq_ignore_ascii_case("winget");
     let mut offer_replace = false;
@@ -4083,6 +4120,15 @@ fn install_inner(u: &AppUpdate, arp: Option<&InstalledApp>, s: &Settings, rep: &
             unconfirmed = tr!("安装程序已结束，但没能读到新的版本号，没法确认已更新");
             res.checks.push(format!("⚠ {unconfirmed}"));
         }
+    }
+
+    if let Some(o) = office.filter(|_| !removed_apps.is_empty()) {
+        let back = o.back(&removed_apps);
+        res.checks.push(if back.is_empty() {
+            tr!("✔ 已确认：你去掉的 {apps} 没有被装回来", apps = removed_apps.join(&tr!("、")))
+        } else {
+            tr!("⚠ 更新后 {apps} 又被装回来了", apps = back.join(&tr!("、")))
+        });
     }
 
     // 5. delete the installer
