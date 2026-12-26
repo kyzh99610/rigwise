@@ -3188,19 +3188,17 @@ function renderNav() {
   // 总览 comes first: with 查找 above it, clicks meant for 总览 landed on 查找 (the maintainer, 2026-12-26).
   // 设置 stands below the part that scrolls: in a window lower than the list it was the entry out of sight
   const nav = $("#nav");
-  const top = nav.querySelector(".nav-list")?.scrollTop ?? 0;
   nav.classList.toggle("full", navStyle === "full");
-  nav.innerHTML = `${row("home")}<button class="nav-find" data-act="find" title="${esc(t("查找页面、设置、软件…"))} (Ctrl+K)">${ICON.find}<span class="lbl">${esc(t("查找"))}</span><kbd>Ctrl K</kbd></button>
-    <div class="nav-list">${GROUP_ORDER.filter((g) => g !== "home" && g !== "settings").map(row).join("")}</div><div class="nav-foot">${item("settings")}</div>`;
-  nav.querySelector(".nav-list")!.scrollTop = top;
-  $("#side-foot").innerHTML = S.sys
+  redraw(nav, `${row("home")}<button class="nav-find" data-act="find" title="${esc(t("查找页面、设置、软件…"))} (Ctrl+K)">${ICON.find}<span class="lbl">${esc(t("查找"))}</span><kbd>Ctrl K</kbd></button>
+    <div class="nav-list">${GROUP_ORDER.filter((g) => g !== "home" && g !== "settings").map(row).join("")}</div><div class="nav-foot">${item("settings")}</div>`);
+  const pc = S.sys
     ? `<span class="side-pc">${esc(S.sys.computer)}<br></span>${esc(S.sys.is_admin ? t("管理员模式") : t("普通权限模式"))}${S.busy ? `<br><span style="color:#8fb0ff">${esc(t("正在{what}…", { what: S.busy }))}</span>` : ""}
       ${S.sys.is_admin ? "" : `<button class="side-admin" data-act="admin" title="${esc(t("现在是普通权限：可以扫描，但安装驱动和系统更新、修复系统、读取硬盘详细健康数据需要管理员权限。"))}">${SHIELD}<span>${esc(t("以管理员身份重新打开"))}</span></button>`}`
     : "";
   // the running version, which opens 设置 (关于和更新 is there)
-  if (appVersion) {
-    $("#side-foot").insertAdjacentHTML("beforeend", `<button class="side-ver" data-act="settings-at" data-id="set-about" title="${esc(t("关于和更新"))}">${esc(t("版本 {version}", { version: appVersion }))}${S.update?.phase === "ready" ? ` · <span class="side-new">${esc(t("有新版本"))}</span>` : ""}</button>`);
-  }
+  redraw($("#side-foot"), pc + (appVersion
+    ? `<button class="side-ver" data-act="settings-at" data-id="set-about" title="${esc(t("关于和更新"))}">${esc(t("版本 {version}", { version: appVersion }))}${S.update?.phase === "ready" ? ` · <span class="side-new">${esc(t("有新版本"))}</span>` : ""}</button>`
+    : ""));
 }
 
 /** Heading of a page: a group's title and its tabs, or the page title; a one-line description, and
@@ -3223,9 +3221,9 @@ function head(title: string, sub: string, more = "") {
 /** Long pages get a row with their headings that stays at the top: 驱动更新 is over 4000 px high, and what
  *  is further down (BIOS, the devices, 关于和更新) was found by scrolling only. */
 const JUMP_PAGES = new Set<Page>(["drivers", "hardware", "winupdate", "settings"]);
-const jumpHeads = () => [...document.querySelectorAll<HTMLElement>("#main h2")];
+const jumpHeads = (main: HTMLElement = $("#main")) => [...main.querySelectorAll<HTMLElement>("h2")];
 function addJumps(main: HTMLElement) {
-  const heads = jumpHeads();
+  const heads = jumpHeads(main);
   if (!JUMP_PAGES.has(S.page) || heads.length < 4) return;
   const bar = document.createElement("div");
   bar.className = "jumps";
@@ -3452,7 +3450,7 @@ function renderBanners() {
   if (S.sys && !S.sys.winget)
     h += `<div class="banner warn"><span class="grow">${esc(t("这台电脑没有 winget，没法检查软件更新。请在 Microsoft Store 安装“应用安装程序 (App Installer)”。"))}</span>
       <button class="btn sm" data-act="url" data-url="ms-windows-store://pdp/?productid=9NBLGGH4NNS1">${esc(t("打开 Store"))}</button></div>`;
-  $("#banners").innerHTML = h;
+  redraw($("#banners"), h);
   keepAnimationPhase($("#banners"));
 }
 
@@ -6014,8 +6012,8 @@ function scheduleRender() {
   if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); });
 }
 
-/* While a mouse button is down the page is not redrawn. A redraw between press and release replaces
-   the pressed button, and then Chromium sends no click at all: during a background scan, whose
+/* While a mouse button is down the page is not redrawn. A redraw between press and release may replace
+   the pressed button (until 0.9.3 it always did), and then Chromium sends no click at all: during a background scan, whose
    progress redraws the page several times a second, the "install now" button needed a second click (13900KS,
    2026-12-17; reproduced with DevTools input: 0 of 3 clicks arrived with a redraw in between). The
    redraw happens right after the click has been handled. A press held for over 2 s (a drag, or a
@@ -6072,6 +6070,79 @@ function keyboardReach(root: HTMLElement) {
 /** The <details> the page itself drew open. */
 const openedByPage = new WeakSet<Element>();
 
+/** Draws `html` into `root` and leaves every element that comes out the same where it is. With
+ *  `innerHTML` alone each element was a new one, and Chromium knows only from the next frame on that the
+ *  mouse is over it: while a scan ran, whose progress redraws the page many times a second, the entry,
+ *  card or button under the mouse flashed without its highlight at every redraw (13900KS, 2026-12-26). */
+function redraw(root: HTMLElement, html: string) {
+  const fresh = root.cloneNode(false) as HTMLElement;
+  fresh.innerHTML = html;
+  keyboardReach(fresh);
+  mergeChildren(root, fresh);
+}
+
+/** Whether an element may become the other one. A control never becomes another control: with the focus or a
+ *  finger on one program's button, it mustn't turn into the next program's. */
+function alike(a: Node, b: Node): boolean {
+  if (a.nodeName !== b.nodeName) return false;
+  if (!(a instanceof HTMLElement) || !(b instanceof HTMLElement)) return true;
+  return a.id === b.id && a.getAttribute("type") === b.getAttribute("type") && FOCUS_KEYS.every((k) => a.dataset[k] === b.dataset[k])
+    && (a.dataset.act !== undefined || a.classList[0] === b.classList[0]);
+}
+
+function mergeChildren(old: Element, fresh: Element) {
+  const a = [...old.childNodes], b = [...fresh.childNodes];
+  // what stands before and after a block that came or went stays paired
+  let from = 0, aEnd = a.length, bEnd = b.length;
+  while (from < aEnd && from < bEnd && alike(a[from], b[from])) from++;
+  while (aEnd > from && bEnd > from && alike(a[aEnd - 1], b[bEnd - 1])) { aEnd--; bEnd--; }
+  for (let i = 0; i < from; i++) merge(a[i], b[i]);
+  for (let i = 0; i < a.length - aEnd; i++) merge(a[aEnd + i], b[bEnd + i]);
+  const next = a[aEnd] ?? null;
+  for (let i = from; i < aEnd; i++) a[i].remove();
+  for (let i = from; i < bEnd; i++) old.insertBefore(b[i], next);
+}
+
+/** Makes `old` what `fresh` is, its attributes and what the user can change about it included. */
+function merge(old: Node, fresh: Node) {
+  if (!(old instanceof Element) || !(fresh instanceof Element)) {
+    if (old.nodeValue !== fresh.nodeValue) old.nodeValue = fresh.nodeValue;
+    return;
+  }
+  if (!(old instanceof HTMLElement) || !(fresh instanceof HTMLElement)) {
+    if (!old.isEqualNode(fresh)) old.replaceWith(fresh);
+    return;
+  }
+  // a spinner or a moving bar goes on from where it is (keepAnimationPhase)
+  if (old.dataset.ph !== undefined && fresh.matches(".spin, .bar.indet > i")) {
+    fresh.style.animationDelay = old.style.animationDelay;
+    fresh.dataset.ph = "";
+  }
+  for (const n of old.getAttributeNames()) if (!fresh.hasAttribute(n)) old.removeAttribute(n);
+  for (const n of fresh.getAttributeNames()) {
+    const v = fresh.getAttribute(n)!;
+    if (old.getAttribute(n) !== v) old.setAttribute(n, v);
+  }
+  if (openedByPage.has(fresh)) openedByPage.add(old);
+  else openedByPage.delete(old);
+  // a log read at its end stays at its end when lines are added
+  const atEnd = old instanceof HTMLTextAreaElement && old.scrollTop + old.clientHeight >= old.scrollHeight - 4;
+  mergeChildren(old, fresh);
+  // what was typed, ticked or picked isn't in the attributes
+  if (old instanceof HTMLInputElement && fresh instanceof HTMLInputElement) {
+    if (old.checked !== fresh.checked) old.checked = fresh.checked;
+    if (old.value !== fresh.value) old.value = fresh.value;
+  } else if (old instanceof HTMLSelectElement && fresh instanceof HTMLSelectElement) {
+    if (old.selectedIndex !== fresh.selectedIndex) old.selectedIndex = fresh.selectedIndex;
+  } else if (old instanceof HTMLTextAreaElement && fresh instanceof HTMLTextAreaElement && old.value !== fresh.value) {
+    old.value = fresh.value;
+    if (atEnd) old.scrollTop = old.scrollHeight;
+  }
+}
+
+/** The page #main shows. */
+let drawn: Page | null = null;
+
 function render() {
   if (holdRedraw()) return;
   redrawLater = false;
@@ -6092,17 +6163,22 @@ function render() {
   // sections that open by themselves and that the user closed, by their heading (counts beside it change)
   const heading = (s: Element) => s.querySelector("b")?.textContent ?? s.textContent ?? "";
   const closed = new Set([...main.querySelectorAll("details:not([open]) > summary")].filter((s) => openedByPage.has(s.parentElement!)).map(heading));
-  main.innerHTML = pages[S.page]();
-  addJumps(main);
-  fitTabs();
-  keyboardReach(main);
+  const fresh = main.cloneNode(false) as HTMLElement;
+  fresh.innerHTML = pages[S.page]();
+  addJumps(fresh);
+  keyboardReach(fresh);
   // keep <details> the user opened or closed that way across re-renders
-  main.querySelectorAll("details > summary").forEach((s) => {
+  fresh.querySelectorAll("details > summary").forEach((s) => {
     const d = s.parentElement as HTMLDetailsElement;
     if (d.open) openedByPage.add(d);
     if (open.has(foldName(s))) d.open = true;
     else if (d.open && closed.has(heading(s))) d.open = false;
   });
+  // another page starts anew, the same page keeps what didn't change (see redraw)
+  if (drawn === S.page) mergeChildren(main, fresh);
+  else main.replaceChildren(...fresh.childNodes);
+  drawn = S.page;
+  fitTabs();
   main.scrollTop = scroll;
   markJump();
   if (held) {
@@ -6112,7 +6188,7 @@ function render() {
   }
   if (KEEP_FOCUS.includes(focused)) {
     const f = document.getElementById(focused) as HTMLInputElement | null;
-    if (f) { f.focus(); if (caret !== null) f.setSelectionRange(caret, caret); }
+    if (f && f !== document.activeElement) { f.focus(); if (caret !== null) f.setSelectionRange(caret, caret); }
   } else if (again) {
     // a button or card focused with the keyboard keeps the focus when the page is redrawn
     document.querySelector<HTMLElement>(again)?.focus({ preventScroll: true });
@@ -6399,7 +6475,7 @@ function typed(el: HTMLInputElement) {
   if (el.id === "flt") {
     S.installedFilter = el.value;
     const box = document.getElementById("installed-list");
-    if (box) box.innerHTML = S.instTab === "store" ? storeTable() : installedTable();
+    if (box) redraw(box, S.instTab === "store" ? storeTable() : installedTable());
   } else if (el.id === "code-q") {
     S.codeQuery = el.value;
   } else if (el.id === "stflt") {
@@ -6681,7 +6757,7 @@ function patch(id: string, html: string) {
   // a held mouse button: the full redraw after the click brings this part up to date too
   if (holdRedraw()) return;
   const el = document.getElementById(id);
-  if (el) { el.innerHTML = html; keyboardReach(el); keepAnimationPhase(el); }
+  if (el) { redraw(el, html); keepAnimationPhase(el); }
   else scheduleRender();
 }
 

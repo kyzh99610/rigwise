@@ -172,7 +172,7 @@ Keep them in every build.
   The catalog throttles after roughly 100 requests within a few minutes: wait before running these back to back.
 - `app.manifest` is `asInvoker`, so test runners start without UAC in every profile; a release build of the app asks UAC at start on admin accounts (start it with `--no-elevate` to skip).
   For optimised benchmark numbers without a full LTO build use a separate dev-profile build: `CARGO_TARGET_DIR=target/opt CARGO_PROFILE_DEV_OPT_LEVEL=3 CARGO_PROFILE_DEV_DEBUG=0 cargo test --lib live_bench -- --ignored --nocapture`.
-- The page has tests of its own: `npm run page-test` in `app/` (headless, no window opens, about 40 s; `docs/notes/window.md`).
+- The page has tests of its own: `npm run page-test` in `app/` (headless, no window opens, about 3 minutes; `docs/notes/window.md`).
 - UI tests without a mouse: a debug build opens the WebView2 DevTools port when started with `RIGWISE_DEBUG_PORT=<port>` (or `--debug-port=<port>`); with `RIGWISE_ADMIN_DEBUG_PORT=<port>` also set, 以管理员身份重新打开 passes that port to the elevated copy.
   Drive it over the Chrome DevTools Protocol (`http://127.0.0.1:<port>/json`, `Runtime.evaluate`).
   Release builds never open it and ignore WebView2's own `WEBVIEW2_*` variables, so they can't be driven this way.

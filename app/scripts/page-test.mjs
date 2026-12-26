@@ -2,7 +2,7 @@
 // stand-in backend whose answers page-data.mjs makes from the page's own types. No real PC's data is
 // in here, nothing on this PC is read or changed, and no window opens.
 //
-//   npm run page-test                 everything except the layout check (about 40 s)
+//   npm run page-test                 everything except the layout check (about 3 minutes)
 //   npm run page-test -- ticks ime    only these cases
 //   npm run page-test -- --layout     every page in every language at two window sizes, too
 //   npm run page-test -- layout --layout=de,fr    only the layout check, only in these languages
@@ -374,6 +374,138 @@ const CASES = {
     await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", ...at, button: "left", clickCount: 1 });
     await sleep(200);
     if ((await n()) !== before + 1) out.push("the click on 重新扫描 was lost");
+  },
+
+  /** what the mouse is over keeps its highlight while a scan's progress redraws the page */
+  async hover(out) {
+    await cdp("Emulation.setDeviceMetricsOverride", { width: 1240, height: 820, deviceScaleFactor: 1, mobile: false });
+    await open(FINE);
+    const at = [["home", '#nav [data-act="find"]'], ["home", '#nav [data-page="apps"]'], ["home", "#side-foot .side-ver"], ["home", "#main .card"], ["drivers", '#main [data-act="scan-drivers"]'], ["drivers", "#main .jumps button"], ["junk", '#main [data-act="scan-junk"]'], ["settings", "#main .switch"]];
+    for (const [page, sel] of at) {
+      await go(page);
+      const q = JSON.stringify(sel);
+      await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+      const p = JSON.parse(await js(`(() => { const e = document.querySelector(${q}); e?.scrollIntoView({ block: "nearest" }); const r = e?.getBoundingClientRect(); return JSON.stringify(r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null); })()`));
+      if (!p) { out.push(`${page}: ${sel} isn't there`); continue; }
+      await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", ...p });
+      const r = JSON.parse(await js(`(async () => {
+        const q = () => document.querySelector(${q}), frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+        const start = await __until(() => q().matches(":hover"), 1000);
+        let lost = 0, drawn = 0;
+        const seen = new MutationObserver((m) => { drawn += m.length; });
+        for (let i = 0; i < 10; i++) {
+          // a change of the page's own each time, so that a redraw really has something to do
+          document.querySelector("#main").append("x");
+          seen.observe(document.querySelector("#main"), { childList: true });
+          __fire("progress", { task: "catdrv", item: "", stage: "search", message: "SAMPLE " + i, percent: null });
+          await frame();
+          // the page has just been redrawn, and this is what the frame shows
+          if (!q().matches(":hover")) lost++;
+          await frame();
+        }
+        seen.disconnect();
+        return JSON.stringify({ start, lost, drawn });
+      })()`));
+      if (!r.start) out.push(`${page}: the mouse isn't over ${sel}`);
+      if (r.drawn < 10) out.push(`${page}: the progress didn't redraw the page`);
+      if (r.lost) out.push(`${page}: ${sel} lost its highlight at ${r.lost} of 10 redraws`);
+    }
+    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+    await cdp("Emulation.clearDeviceMetricsOverride");
+    // and so do marked text, the box one is choosing in, and a list scrolled part of the way (a low window)
+    const redraws = `for (let i = 0; i < 5; i++) { __fire("progress", { task: "catdrv", item: "", stage: "search", message: "SAMPLE again " + i, percent: null }); await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))); }`;
+    await go("drivers");
+    const marked = JSON.parse(await js(`(async () => { getSelection().selectAllChildren(document.querySelector("#main .sub")); const was = getSelection().toString(); ${redraws} return JSON.stringify([was, getSelection().toString()]); })()`));
+    if (!marked[0] || marked[0] !== marked[1]) out.push(`marked text is lost: ${JSON.stringify(marked)}`);
+    await go("bench");
+    const box = JSON.parse(await js(`(async () => { const b = document.querySelector("#main select"); b.focus(); ${redraws} return JSON.stringify([!!b, b.isConnected, document.activeElement === b]); })()`));
+    if (box.includes(false)) out.push(`a drop-down list was replaced: ${JSON.stringify(box)}`);
+    const list = JSON.parse(await js(`(async () => { const l = document.querySelector("#nav .nav-list"); l.scrollTop = 40; const was = l.scrollTop; ${redraws} return JSON.stringify([was, document.querySelector("#nav .nav-list").scrollTop]); })()`));
+    if (!list[0] || list[0] !== list[1]) out.push(`the sidebar's list jumped: ${JSON.stringify(list)}`);
+  },
+
+  /** a redraw keeps what didn't change (main.ts, redraw): what comes out must be what a page drawn anew
+   *  shows, and a control never turns into another program's */
+  async redraw(out) {
+    const SNAP = `(() => {
+      const main = document.querySelector("#main"), c = main.cloneNode(true);
+      for (const e of c.querySelectorAll("*")) {
+        e.removeAttribute("data-ph");
+        if (e.style) e.style.animationDelay = "";
+        for (const n of ["style", "class"]) if (e.getAttribute(n) === "") e.removeAttribute(n);
+      }
+      const state = [...main.querySelectorAll("input, select, textarea, details")].map((e) => [e.tagName, e.id, e.dataset.id, e.checked, e.value, e.open, e.disabled]);
+      return JSON.stringify([c.innerHTML.replaceAll("><", ">\\n<"), JSON.stringify(state).replaceAll("],[", "],\\n[")]);
+    })()`;
+    const frame = `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))`;
+    const tell = `__fire("progress", { task: "none", item: "", stage: "search", message: "", percent: null })`;
+    const compare = async (what) => {
+      // the clock stands still meanwhile, so that no "2 min ago" moves on between the two looks
+      const [kept, anew] = JSON.parse(await js(`(async () => {
+        const clock = Date.now, at = Date.now();
+        Date.now = () => at;
+        try {
+          ${tell}; await ${frame};
+          const kept = ${SNAP};
+          document.querySelector("#main").replaceChildren(); ${tell}; await ${frame};
+          return "[" + kept + "," + ${SNAP} + "]";
+        } finally { Date.now = clock; }
+      })()`));
+      kept.forEach((k, i) => {
+        if (k === anew[i]) return;
+        const [a, b] = [k.split("\n"), anew[i].split("\n")], at = Math.max(0, a.findIndex((x, j) => x !== b[j]));
+        out.push(`${what}: ${i ? "a control" : "the page"} differs: ${(a[at] ?? "(end)").slice(0, 160)} | drawn anew: ${(b[at] ?? "(end)").slice(0, 160)}`);
+      });
+      return kept[0];
+    };
+    // a scan's spinner turns for half a second at least: not here
+    const hurry = () => js(`(() => { const real = window.setTimeout.bind(window); window.setTimeout = (f, ms, ...a) => real(f, ms > 100 && ms < 2000 ? 20 : ms, ...a); })()`);
+    const other = async (answers) => js(`(async () => { Object.assign(__answers, ${JSON.stringify(answers)}); const n = __calls.length;
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "F5", bubbles: true, cancelable: true }));
+      __answers.sensors_latest && __fire("sensors", __answers.sensors_latest);
+      await __until(() => __calls.length > n, 200); await new Promise((r) => setTimeout(r, 150)); })()`);
+    for (const view of VIEWS) {
+      await open(FULL);
+      await hurry();
+      await go(view);
+      const full = await compare(`${view}, full`);
+      await other(EMPTY);
+      const empty = await compare(`${view}, after a rescan that found nothing`);
+      await other(FULL);
+      await compare(`${view}, after a rescan that found a lot`);
+      if (["apps", "drivers", "junk", "disks", "startup", "registry"].includes(view) && full === empty) out.push(`${view}: the rescan changed nothing`);
+    }
+    // a box the user ticked, then all of them on and off: the page shows what will be installed
+    await open(FULL);
+    await go("apps");
+    const boxes = () => js(`JSON.stringify([...document.querySelectorAll('#main input[data-sel="apps"]:not(:disabled)')].map((x) => x.checked))`).then(JSON.parse);
+    const press = (q) => js(`(async () => { document.querySelector('${q}').click(); ${tell}; await ${frame}; })()`);
+    const first = await boxes();
+    await press('#main input[data-sel="apps"]:not(:disabled)');
+    const one = await boxes();
+    if (one[0] === first[0] || one.slice(1).join() !== first.slice(1).join()) out.push(`one tick: ${first} became ${one}`);
+    await compare("apps, one tick changed");
+    for (let i = 0; i < 2; i++) {
+      await press("#main [data-selall]");
+      const all = await boxes(), want = await js(`document.querySelector("#main [data-selall]").checked`);
+      if (all.some((x) => x !== want)) out.push(`all ${want ? "on" : "off"}: ${all}`);
+      await compare(`apps, all ${want ? "on" : "off"}`);
+      await press('#main input[data-sel="apps"]:not(:disabled)');
+      await press('#main input[data-sel="apps"]:not(:disabled)');
+    }
+    // the button that had the focus belongs to a program that is gone: the focus must not be on the next one's
+    await hurry();
+    const left = JSON.parse(await js(`(async () => {
+      const rows = [...document.querySelectorAll('#main input[data-sel="apps"]')], id = rows[0].dataset.id;
+      rows[0].focus();
+      __answers.scan_apps.updates = __answers.scan_apps.updates.filter((u) => u.id !== id);
+      document.querySelector('#main [data-act="scan-apps"]').click();
+      await __until(() => ![...document.querySelectorAll('#main input[data-sel="apps"]')].some((x) => x.dataset.id === id));
+      await ${frame};
+      return JSON.stringify({ rows: rows.length, left: document.querySelectorAll('#main input[data-sel="apps"]').length, id, on: document.activeElement?.dataset?.id ?? "" });
+    })()`));
+    if (left.rows < 2 || left.left !== left.rows - 1) out.push(`the rows of the app list: ${JSON.stringify(left)}`);
+    if (left.on) out.push(`the focus went from ${left.id} to ${left.on}`);
   },
 
   /** the overview says that everything is fine only when every source answered */
