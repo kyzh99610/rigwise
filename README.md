@@ -38,7 +38,7 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 
 ### Updates
 
-- **Apps.** Finds new versions through [winget](https://learn.microsoft.com/windows/package-manager/), shows download progress, and downloads the next app while the current one installs. Programs that winget doesn't know are marked with how they get their updates.
+- **Apps.** Finds new versions through [winget](https://learn.microsoft.com/windows/package-manager/), shows download progress, and downloads the next app while the current one installs. Programs that winget doesn't know are marked with how they get their updates. Updating Microsoft 365 doesn't bring back the Office apps you removed.
 - **Drivers.** Asks Windows Update, searches the Microsoft Update Catalog for your devices' hardware IDs, and compares Intel, AMD and NVIDIA drivers with the newest ones on the makers' own sites. One click installs a driver, after a restore point.
 - **Windows.** Installs Windows updates. When one fails, RigWise explains the error code and offers repairs, mildest first.
 - **BIOS.** Lists published security fixes that your BIOS is missing. On ASUS boards and laptops and on Colorful boards it also shows the newest BIOS version. On ASRock boards it opens your model's BIOS page.
@@ -58,7 +58,7 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 - **Disk space.** Shows what fills a drive, folder by folder, and explains items such as WinSxS, `hiberfil.sys`, `Windows.old` and WSL disks. Read-only.
 - **Debloat.** Lists the apps that come with Windows, such as OneDrive, Copilot, News and Solitaire, and removes the ones you tick after one question. Apps you have opened are never ticked for you, and OneDrive stays while your desktop or documents are in it. For your account only, and no Windows setting is changed.
 - **Uninstall.** Runs a program's own uninstaller, checks that the program is gone, then lists the folders, shortcuts, tasks, services, drivers and registry entries it left behind. Also removes Store apps and most apps that come with Windows, for your account only. After you take an NVIDIA card out of a desktop PC, RigWise can clear away the programs and driver packages it left.
-- **Startup.** Shows programs, Microsoft Store apps, scheduled tasks and services that start with Windows, and which of them are for hardware you don't have. You can switch each one off and on again.
+- **Startup.** Shows programs, Microsoft Store apps, scheduled tasks and services that start with Windows, and which of them are for hardware you don't have. You can switch each one off and on again. While RigWise is busy with another job, set the switches and have them applied afterwards.
 - **Registry.** Removes only entries that point to files that no longer exist. Each one is saved to a `.reg` file first, with a restore button.
 - **System repair.** Runs DISM and SFC with live progress. After a freeze or power cut, it finds files that were being written and now hold only zeros.
 

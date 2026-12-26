@@ -120,15 +120,15 @@ Rust files are in `app/src-tauri/src`, notes in `docs/notes`.
 
 | Before you change | read | and keep |
 |---|---|---|
-| `apps.rs` `winget_exe.rs` `blockers.rs` `conpty.rs` `trust.rs` `verify.rs` | `software-updates.md` | installs run one at a time; none of the user's programs is closed without asking |
+| `apps.rs` `office.rs` `winget_exe.rs` `blockers.rs` `conpty.rs` `trust.rs` `verify.rs` | `software-updates.md` | installs run one at a time; none of the user's programs is closed without asking |
 | `drivers.rs` `catdrv.rs` `intelcat.rs` `amddrv.rs` `vendortools.rs` `guide.rs` | `drivers.md` | never force, downgrade or guess (sources above); the catalog throttles bursts |
 | `bios.rs` `known.rs` `gpuz.rs` | `bios.md` | only defects the maker (or Microsoft, CERT/CC) confirmed, never forum reports |
 | `wu.rs` `wuerr.rs` `wufix.rs` | `windows-update.md` | the component reset cancels only Windows Update's own BITS jobs |
-| `armoury.rs` | `armoury.md` | RigWise downloads no ASUS component; both repairs use a setup ASUS already put on the PC |
+| `armoury.rs` `lighting.rs` | `armoury.md` | RigWise downloads no ASUS component; both repairs use a setup ASUS already put on the PC |
 | `uninstall.rs` `storeapps.rs` `debloat.rs` `leftovers.rs` `orphans.rs` | `uninstall.md` | leftovers only of programs uninstalled through RigWise, with two exceptions (the maintainer's decisions): what a vanished Armoury Crate left (`orphans.rs`, 2026-12-25), never on ASUS boards or laptops, switched off first and deleted only after a restart; and what an NVIDIA graphics card that was taken out left (`oldgpu.rs`, 2026-12-26), never on a laptop, while a device of NVIDIA's is present or when that couldn't be read, NVIDIA's own uninstallers first, then its driver packages without /force; folders and shortcuts go to the Recycle Bin; Store apps go for the own account only, after a question that says their data goes too |
 | `defender.rs` | `safety.md` | a scan starts only on a click; see the safety rules |
-| `cleanup.rs` `drvstore.rs` `space.rs` `registry.rs` `startup.rs` `storestart.rs` `repair.rs` `disk.rs` | `care.md` | never cookies, history or passwords; startup items are turned off, never deleted |
-| `hw.rs` `tips.rs` `whea.rs` `battery.rs` `accel.rs` `display.rs` `pcie.rs` `gpudb.rs` `clock.rs` `nvml.rs` `nvapi.rs` `nvasic.rs` `adlx.rs` `gddr.rs` | `hardware.md` | getters only: no tip and no module changes a hardware or driver setting |
+| `cleanup.rs` `drvstore.rs` `space.rs` `registry.rs` `startup.rs` `storestart.rs` `repair.rs` `disk.rs` `ssdfw.rs` | `care.md` | never cookies, history or passwords; startup items are turned off, never deleted |
+| `hw.rs` `tips.rs` `whea.rs` `battery.rs` `accel.rs` `display.rs` `pcie.rs` `gpudb.rs` `clock.rs` `nvml.rs` `nvapi.rs` `nvasic.rs` `adlx.rs` `igcl.rs` `gddr.rs` | `hardware.md` | getters only: no tip and no module changes a hardware or driver setting |
 | `sensors.rs` `sharedmem.rs` `pdh.rs` `procs.rs` `tray.rs` `flyout.ts` `bench.rs` `stress.rs` `memgentle.rs` | `monitor.md` | readings stay in memory; nothing goes to disk unless the user records |
 | `ring0.rs` `msr.rs` `spd.rs` `memtiming.rs` `superio.rs` `smu.rs` `asusfan.rs` `gbtfan.rs` | `ring0.md` | read-only, see the safety rules |
 | `main.ts` `styles.css` `i18n.ts` `feedback.rs`, page tests | `window.md` | the 简洁 sidebar stays at five entries |
