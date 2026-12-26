@@ -186,7 +186,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Left alone and not mentioned: COM classes that point to the removed programs.
 - 不用了 hides the card; the Armoury Crate card on the driver page brings it back (`show_orphans`).
 - Not tried yet: a real delete through the card. `live_start_type` (elevated) switches a service of its own off and on, `live_recycle_system_file` (elevated) moves a file of its own from System32 to the Recycle Bin.
-- `live_orphans` is read-only and prints what was read, the phase and the items that `ready` would list; on an ASUS board it must print “nothing listed”.
+- `live_orphans` is read-only and prints what was read, the phase and the items that `ready` would list; on an ASUS board it must print “nothing listed”, as it did on the 13900KS (2026-12-25).
+- The three steps of the card were looked at in the real window on the 13900KS the same day, with made-up answers: an ASUS board never shows it by itself.
 
 ## Leftover drivers (`Finder::drivers`)
 
