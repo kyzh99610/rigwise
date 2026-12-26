@@ -8,7 +8,9 @@
 //! `judge` decides from what `facts` read, and rather lists nothing than something still needed:
 //! - Never on a laptop: many switch the NVIDIA chip off to save power, and then it looks taken out.
 //! - Never while any device of NVIDIA's (PCI vendor 10DE) is present, with or without a driver, nor when
-//!   Windows gave no device list. A card that is only unplugged (in a Thunderbolt box) or switched off in
+//!   Windows gave no list of devices or programs, or one in which no display device is present: every PC
+//!   has one, and "present" reads as false when it can't be read, which would make a card in use look gone.
+//!   Before a device's record is removed Windows is asked once more, in another way, whether it is there. A card that is only unplugged (in a Thunderbolt box) or switched off in
 //!   the BIOS can't be told from one that was taken out: the card on the page says so.
 //!
 //! Two steps, each on the user's click. First NVIDIA's own uninstallers, one by one (`uninstall.rs`), for
@@ -27,7 +29,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::leftovers::{self, DriverUse, Leftover, Package};
+use crate::leftovers::{self, Device, DriverUse, Leftover, Package};
 use crate::util::{self, log};
 use crate::{apps, system};
 
@@ -70,6 +72,8 @@ pub(crate) struct Look {
 struct Facts {
     laptop: bool,
     devices: Vec<system::KnownDevice>,
+    /// Windows' list of installed programs could be read
+    apps_read: bool,
     programs: Vec<Program>,
     packages: Vec<Package>,
 }
@@ -82,10 +86,19 @@ fn ours(p: &Package) -> bool {
     p.provider.to_lowercase().starts_with("nvidia") && ((name.starts_with("nv_disp") && name.ends_with(".inf")) || ["nvhda.inf", "nvpcf.inf", "nvppc.inf", "nvvad.inf"].contains(&name.as_str()))
 }
 
+fn nvidia(d: &system::KnownDevice) -> bool {
+    d.id.to_uppercase().contains("VEN_10DE")
+}
+
+/// Whether the PC certainly has no device of NVIDIA's.
+fn none_present(devices: &[system::KnownDevice]) -> bool {
+    let mut present = devices.iter().filter(|d| d.present);
+    // a list without a present display device can't be right
+    present.clone().any(|d| d.class.eq_ignore_ascii_case("Display")) && !present.any(nvidia)
+}
+
 fn judge(f: &Facts) -> Option<OldCard> {
-    let nvidia = |d: &&system::KnownDevice| d.id.to_uppercase().contains("VEN_10DE");
-    // no PC is without a device: Windows didn't answer
-    if f.laptop || f.devices.is_empty() || f.devices.iter().filter(nvidia).any(|d| d.present) {
+    if f.laptop || !f.apps_read || !none_present(&f.devices) {
         return None;
     }
     let before = f.programs.iter().any(|p| p.first);
@@ -93,7 +106,7 @@ fn judge(f: &Facts) -> Option<OldCard> {
         return None;
     }
     let mut names: Vec<&str> = vec![];
-    for d in f.devices.iter().filter(nvidia).filter(|d| d.class.eq_ignore_ascii_case("Display") && !d.name.is_empty()) {
+    for d in f.devices.iter().filter(|d| nvidia(d) && d.class.eq_ignore_ascii_case("Display") && !d.name.is_empty()) {
         if !names.contains(&d.name.as_str()) {
             names.push(&d.name);
         }
@@ -108,8 +121,7 @@ fn may_go(p: &Package, u: &DriverUse, present: &HashSet<String>) -> bool {
     ours(p) && leftovers::is_oem_inf(&p.inf) && !(u.boot || u.filter || u.net || u.unsure) && u.devices.iter().all(|d| free(&d.id.to_uppercase()))
 }
 
-fn programs() -> Vec<Program> {
-    let all = apps::installed_apps();
+fn programs(all: &[apps::InstalledApp]) -> Vec<Program> {
     let part = |a: &&apps::InstalledApp, name: &str| a.removable && a.key_name.strip_prefix(SETUP).is_some_and(|p| p.eq_ignore_ascii_case(name));
     PROGRAMS
         .iter()
@@ -117,8 +129,19 @@ fn programs() -> Vec<Program> {
         .collect()
 }
 
-fn facts() -> Facts {
-    Facts { laptop: crate::hw::is_laptop(), devices: system::known_devices(), programs: programs(), packages: leftovers::packages() }
+/// None at once on a laptop and where a card of NVIDIA's is: the rest takes longer to read, and every look
+/// for leftovers would pay for it.
+fn facts() -> Option<Facts> {
+    let laptop = crate::hw::is_laptop();
+    if laptop {
+        return None;
+    }
+    let devices = system::known_devices();
+    if !none_present(&devices) {
+        return None;
+    }
+    let all = apps::installed_apps();
+    Some(Facts { laptop, devices, apps_read: !all.is_empty(), programs: programs(&all), packages: leftovers::packages() })
 }
 
 /// The packages that may go now, with what uses them.
@@ -128,7 +151,7 @@ fn removable(f: &Facts) -> Vec<(&Package, DriverUse)> {
 }
 
 pub(crate) fn look() -> Option<Look> {
-    let f = facts();
+    let f = facts()?;
     let state = judge(&f)?;
     let items: Vec<Leftover> = if state.phase == "drivers" {
         let store = PathBuf::from(util::windir()).join(r"System32\DriverStore\FileRepository");
@@ -143,18 +166,30 @@ pub(crate) fn look() -> Option<Look> {
     (state.phase == "programs" || !items.is_empty()).then_some(Look { state, items })
 }
 
+/// The first of a package's devices that is in the PC (`there`); software-made ones go with the package.
+fn in_the_pc<'a>(devices: &'a [Device], there: &dyn Fn(&str) -> bool) -> Option<&'a str> {
+    devices.iter().map(|d| d.id.as_str()).find(|id| !id.to_uppercase().starts_with(r"ROOT\") && there(id))
+}
+
 /// Remove one of the packages `look` lists. Everything is looked at again first. Also says whether Windows
 /// wants a restart.
 pub(crate) fn remove(inf: &str) -> (bool, Result<(), String>) {
-    let f = facts();
-    let ready = judge(&f).is_some_and(|s| s.phase == "drivers");
-    let Some((p, u)) = removable(&f).into_iter().find(|(p, _)| ready && p.inf.eq_ignore_ascii_case(inf)) else {
-        return (false, Err(tr!("现在有别的设备在用这个驱动，没有删除")));
-    };
+    let in_use = || tr!("现在有别的设备在用这个驱动，没有删除");
+    let Some(f) = facts().filter(|f| judge(f).is_some_and(|s| s.phase == "drivers")) else { return (false, Err(in_use())) };
+    let Some((p, u)) = removable(&f).into_iter().find(|(p, _)| p.inf.eq_ignore_ascii_case(inf)) else { return (false, Err(in_use())) };
+    // asked again, of Windows' device tree instead of the list: it finds only devices that are there.
+    // /remove-device would take a card in use, and nothing of pnputil's stops it
+    if let Some(id) = in_the_pc(&u.devices, &system::is_there) {
+        log(&format!("old graphics card: {} stays, {id} is in the PC", p.inf));
+        return (false, Err(in_use()));
+    }
     let mut reboot = false;
     let mut run = |args: &[&str]| leftovers::pnputil(args).map(|r| reboot |= r);
     // the devices' records first: Windows keeps a package that one of them names, present or not
-    let done = u.devices.iter().try_for_each(|d| run(&["/remove-device", &d.id])).and_then(|_| run(&["/delete-driver", &p.inf]));
+    let gone = u.devices.iter().try_for_each(|d| {
+        if in_the_pc(std::slice::from_ref(d), &system::is_there).is_some() { Err(in_use()) } else { run(&["/remove-device", &d.id]) }
+    });
+    let done = gone.and_then(|_| run(&["/delete-driver", &p.inf]));
     (reboot, done)
 }
 
@@ -191,12 +226,13 @@ fn change(f: impl FnOnce(&mut Kept)) {
 
 /// 不用了: this card isn't mentioned again; another one that is taken out later is.
 pub(crate) fn hide() {
-    let card = judge(&facts()).map(|s| s.card).unwrap_or_default();
+    let card = facts().and_then(|f| judge(&f)).map(|s| s.card).unwrap_or_default();
     change(|k| k.hidden = Some(card));
 }
 
+/// `card` is "" once NVIDIA's uninstaller took the device's record along: then it is still the same one.
 pub(crate) fn hidden(card: &str) -> bool {
-    load().hidden.is_some_and(|h| h == card)
+    load().hidden.is_some_and(|h| h == card || card.is_empty())
 }
 
 pub(crate) fn note_cleaned(n: usize) {
@@ -216,7 +252,6 @@ pub(crate) fn cleaned_lately() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::leftovers::Device;
 
     fn device(id: &str, class: &str, name: &str, present: bool) -> system::KnownDevice {
         system::KnownDevice { id: id.into(), class: class.into(), name: name.into(), present, ..Default::default() }
@@ -239,6 +274,7 @@ mod tests {
                 device(r"HDAUDIO\FUNC_01&VEN_10DE&DEV_00A6\5&1", "MEDIA", "NVIDIA High Definition Audio", false),
                 device(r"PCI\VEN_8086&DEV_E20B&SUBSYS_60201849&REV_00\6&1", "Display", "Intel(R) Arc(TM) B580 Graphics", true),
             ],
+            apps_read: true,
             programs: vec![driver()],
             packages: vec![package("oem29.inf", "nv_dispi.inf", "NVIDIA"), package("oem72.inf", "iigd_dch_d.inf", "Intel Corporation")],
         }
@@ -264,6 +300,12 @@ mod tests {
     fn nothing_while_a_card_may_be_there() {
         assert!(judge(&Facts { laptop: true, ..swapped() }).is_none());
         assert!(judge(&Facts { devices: vec![], ..swapped() }).is_none());
+        // whether devices are present couldn't be read: every one of them says no, a card in use as well
+        let mut f = Facts { programs: vec![], ..swapped() };
+        f.devices.iter_mut().for_each(|d| d.present = false);
+        assert!(judge(&f).is_none());
+        // no list of programs: that NVIDIA's driver program is gone isn't known
+        assert!(judge(&Facts { programs: vec![], apps_read: false, ..swapped() }).is_none());
         // the card is in, but runs without its driver
         let mut f = swapped();
         f.devices.push(device(r"PCI\VEN_10DE&DEV_2F04\4&2", "Display", "Microsoft Basic Display Adapter", true));
@@ -288,14 +330,30 @@ mod tests {
         }
     }
 
+    /// One device that is there keeps the whole package, whatever the list said before.
+    #[test]
+    fn a_device_in_the_pc_stops_the_removal() {
+        let d = |id: &str| Device { id: id.into(), name: String::new() };
+        let all = [d(r"PCI\VEN_10DE&DEV_2805\4&1"), d(r"ROOT\UNNAMED_DEVICE\0000"), d(r"PCI\VEN_10DE&DEV_2F04\4&2")];
+        assert_eq!(in_the_pc(&all, &|_| false), None);
+        assert_eq!(in_the_pc(&all, &|id| id.contains("2F04")), Some(r"PCI\VEN_10DE&DEV_2F04\4&2"));
+        assert_eq!(in_the_pc(&all[1..2], &|_| true), None);
+    }
+
     /// What the card would show on this PC; reads only:
     /// cargo test --lib live_old_gpu -- --ignored --nocapture
     #[test]
     #[ignore]
     fn live_old_gpu() {
         let t = std::time::Instant::now();
-        let f = facts();
-        println!("laptop {}, {} devices, {} packages, read in {:?}", f.laptop, f.devices.len(), f.packages.len(), t.elapsed());
+        let Some(f) = facts() else {
+            println!("no card: a laptop, a device of NVIDIA's is there, or no device list ({:?})", t.elapsed());
+            return;
+        };
+        println!("{} devices, programs read {}, {} packages, read in {:?}", f.devices.len(), f.apps_read, f.packages.len(), t.elapsed());
+        for d in f.devices.iter().filter(|d| nvidia(d) || d.class.eq_ignore_ascii_case("Display")) {
+            println!("  {} present {} in the device tree {}", d.name, d.present, system::is_there(&d.id));
+        }
         println!("{:#?}", judge(&f));
         let present: HashSet<String> = f.devices.iter().filter(|d| d.present).map(|d| d.id.to_uppercase()).collect();
         for p in f.packages.iter().filter(|p| p.provider.to_lowercase().starts_with("nvidia")) {

@@ -225,6 +225,8 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - A card of its own under 卸载残留 for what DDU is used for after a change of card: NVIDIA's driver, app and driver packages with no NVIDIA card left in the PC.
   The maintainer asked for it on 2026-12-25; the other exception to "only programs uninstalled through RigWise" is `orphans.rs`.
 - It shows only when no present device has PCI vendor 10DE and parts of NVIDIA's setup or packages of its graphics driver are there; never on a laptop, where the chip may only be switched off, and never without a device list.
+  Nor when no display device in the list is present, or the list of programs is empty: `KnownDevice.present` is false when Windows doesn't give it, and a card in use would look gone (the lead's review, 2026-12-26).
+  Right before a record is removed, `system::is_there` asks the device tree as well (CM_Locate_DevNodeW finds only devices that are there), because `pnputil /remove-device` would take a card in use too; one hit and the whole package stays.
   A card in a Thunderbolt box or switched off in the BIOS looks the same as one that was taken out, so the card says not to clean up then.
 - Step 1: NVIDIA's own uninstallers through the page's normal 卸载 (`uninstall.rs`), for the parts named in `PROGRAMS` under its setup's product code {B2FE1952-…}: app, HD audio and display driver have to go before step 2, FrameView and PhysX may stay.
   CUDA, Broadcast and other parts aren't named: they are the user's choice.
