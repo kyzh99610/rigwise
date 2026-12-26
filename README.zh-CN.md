@@ -57,7 +57,7 @@ CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风�
 <table>
 <tr><th><sub>CPU</sub></th><th><sub>主板或笔记本</sub></th><th><sub>显卡</sub></th><th><sub>内存</sub></th><th><sub>固态硬盘</sub></th></tr>
 <tr><td nowrap><sub>i9-13900KS</sub></td><td><sub>华硕 ROG STRIX Z690-A GAMING WIFI D4</sub></td><td><sub>RTX 5070</sub></td><td nowrap><sub>4×8GB UD4-3600 @3600 CL14</sub></td><td><sub>Netac NV7000 1TB</sub></td></tr>
-<tr><td nowrap><sub>i7-11800H</sub></td><td><sub>技嘉 AERO 15 OLED YD 笔记本</sub></td><td><sub>RTX 3080 Laptop</sub></td><td nowrap><sub>2×32GB CMSX64GX4M2A3200C22 @3200 CL22</sub></td><td><sub>—</sub></td></tr>
+<tr><td nowrap><sub>i7-11800H</sub></td><td><sub>技嘉 AERO 15 OLED YD 笔记本</sub></td><td><sub>RTX 3080 Laptop</sub></td><td nowrap><sub>2×32GB CMSX64GX4M2A3200C22 @3200 CL22</sub></td><td><sub>三星 980 PRO 2TB</sub></td></tr>
 <tr><td nowrap><sub>9950X</sub></td><td><sub>华硕 ROG CROSSHAIR X870E APEX</sub></td><td><sub>RTX 5070 Ti</sub></td><td nowrap><sub>2×24GB UD5-7200 @6200 CL28</sub></td><td><sub>三星 980 PRO 2TB、T-FORCE G50 2TB</sub></td></tr>
 <tr><td nowrap><sub>9950X</sub></td><td><sub>七彩虹 iGame X870E ULTRA-S</sub></td><td><sub>RTX 4060 Ti 16GB、Arc B580</sub></td><td nowrap><sub>4×32GB KF556C40-32 @5600 CL40</sub></td><td><sub>T-FORCE GE PRO 2TB</sub></td></tr>
 <tr><td nowrap><sub>7950X3D</sub></td><td><sub>映泰 X870E VALKYRIE</sub></td><td><sub>RTX 3090 Ti</sub></td><td nowrap><sub>2×32GB F5-6000J3040G32G @6000 CL30</sub></td><td><sub>三星 980 PRO 2TB、梵想 S880 4TB</sub></td></tr>
