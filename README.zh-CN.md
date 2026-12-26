@@ -52,7 +52,7 @@ CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风�
 
 ## 实测过的电脑
 
-机灵在下面 14 台电脑上开发和测试，每一台都把传感器读数和 HWiNFO 对照过。内存写的是“容量、品牌、型号 @速度（MT/s） CL”，是它在那台电脑上跑过的最好设置，常常和内存条标称的不同；“—”表示型号还没记下来。
+机灵在下面 14 台电脑上开发和测试，每一台都把传感器读数和 HWiNFO 对照过。内存写的是“容量、品牌、型号 @速度（MT/s） CL”，是它在那台电脑上跑过的最好设置，常常和内存条标称的不同。
 
 <table>
 <tr><th><sub>CPU</sub></th><th><sub>主板或笔记本</sub></th><th><sub>显卡</sub></th><th><sub>内存</sub></th><th><sub>固态硬盘</sub></th></tr>
@@ -61,7 +61,7 @@ CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风�
 <tr><td nowrap><sub>9950X</sub></td><td><sub>华硕 ROG CROSSHAIR X870E APEX</sub></td><td><sub>RTX 5070 Ti</sub></td><td nowrap><sub>2×24GB 十铨 UD5-7200 @6200 CL28</sub></td><td><sub>三星 980 PRO 2TB、T-FORCE G50 2TB</sub></td></tr>
 <tr><td nowrap><sub>9950X</sub></td><td><sub>七彩虹 iGame X870E ULTRA-S</sub></td><td><sub>RTX 4060 Ti 16GB、Arc B580</sub></td><td nowrap><sub>4×32GB 金士顿 KF556C40-32 @5600 CL40</sub></td><td><sub>T-FORCE GE PRO 2TB</sub></td></tr>
 <tr><td nowrap><sub>7950X3D</sub></td><td><sub>映泰 X870E VALKYRIE</sub></td><td><sub>RTX 3090 Ti</sub></td><td nowrap><sub>2×32GB 芝奇 F5-6000J3040G32G @6000 CL30</sub></td><td><sub>三星 980 PRO 2TB、梵想 S880 4TB</sub></td></tr>
-<tr><td nowrap><sub>7945HX</sub></td><td><sub>铭凡 BD790i</sub></td><td><sub>RTX 4080</sub></td><td nowrap><sub>2×32GB 海盗船 CMSX64GX5M2A5200C44 @6000 CL40</sub></td><td><sub>—</sub></td></tr>
+<tr><td nowrap><sub>7945HX</sub></td><td><sub>铭凡 BD790i</sub></td><td><sub>RTX 4080</sub></td><td nowrap><sub>2×32GB 海盗船 CMSX64GX5M2A5200C44 @6000 CL40</sub></td><td><sub>EDILOCA EN870 2TB、梵想 S900Pro 2TB</sub></td></tr>
 <tr><td nowrap><sub>5980HX</sub></td><td><sub>华硕 ROG Strix G513QY 笔记本</sub></td><td><sub>RX 6800M</sub></td><td nowrap><sub>2×16GB 金士顿 KF3200C20S4/16G @3200 CL20</sub></td><td><sub>2 × 三星 970 EVO Plus 2TB</sub></td></tr>
 <tr><td nowrap><sub>9800X3D</sub></td><td><sub>华硕 ROG CROSSHAIR X670E EXTREME</sub></td><td><sub>RTX 5070 Ti</sub></td><td nowrap><sub>2×32GB 海盗船 CMP64GX5M2B6000Z30 @6000 CL30</sub></td><td><sub>致态 TiPro9000 2TB、西数 SN850X 4TB、英睿达 T705 2TB、ORICO O7000 4TB</sub></td></tr>
 <tr><td nowrap><sub>9800X3D</sub></td><td><sub>华擎 X670E Taichi Carrara</sub></td><td><sub>RTX 4080 SUPER</sub></td><td nowrap><sub>2×24GB 芝奇 F5-8000J4048G24G @6200 CL28</sub></td><td><sub>微星 M570 PRO 2TB、addlink G4x4 4TB、三星 980 PRO 2TB、三星 970 EVO Plus 2TB</sub></td></tr>

@@ -104,7 +104,7 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
 - `gddr.rs` says what memory a graphics card carries and who made the chips, shown as 显存颗粒 on the hardware page and in the text report; the maintainer asked for it (2026-12-26).
 - NVIDIA: NvAPI_GPU_GetRamType (0x57F7CAAC) and NvAPI_GPU_GetRamMaker (0x42AEA16A), which NVIDIA doesn't document; two open-source bindings (NvAPIWrapper, nvapi-rs) give the same numbers for the makers and for the types up to GDDR5X = 10.
   14 = GDDR6 and 15 = GDDR6X come from NvAPIWrapper's issue 47, 16 = GDDR7 from the 13900KS's RTX 5070 (driver 621.47, 2026-12-26: type 16, maker 10 = Micron, under 1 ms).
-  15 with maker 10 was read on the 7950X3D's RTX 3090 Ti and the 9800X3D / X670E Taichi Carrara's RTX 4080 SUPER (GPU-Z 2.72.0 on both: GDDR6X, Micron) and the 7800X3D's RTX 4070 Ti SUPER (ROG CPU-Z 3.02.1: the same), all 2026-12-26.
+  15 with maker 10 was read on the 7950X3D's RTX 3090 Ti and the 9800X3D / X670E Taichi Carrara's RTX 4080 SUPER (GPU-Z 2.72.0 on both: GDDR6X, Micron), the 7945HX's RTX 4080 (nothing to compare with) and the 7800X3D's RTX 4070 Ti SUPER (ROG CPU-Z 3.02.1: the same), all 2026-12-26.
   Maker 6 = SK hynix was read with type 16 on the 9950X / X870E APEX's RTX 5070 Ti (2026-12-26; GPU-Z 2.72.0: GDDR7, Hynix), and on the 9800X3D / X670E EXTREME's (MSI, the same day, nothing to compare with).
   The 9700X's three RTX 5060 Ti 16 GB (2026-12-26, type 16 on all): the ASUS one and one PNY have Samsung (1), the other PNY SK hynix (6), although both PNY cards have the same subsystem ID and VBIOS version: the maker can't be looked up by model, only read per card, and NVAPI lists the cards in another order (bus 9, 1, 3) than RigWise's #1 to #3, so they are matched by bus.
   14 with maker 1 = Samsung was read on the AERO 15's RTX 3080 Laptop (driver 621.47, 2026-12-26, card awake); no other tool confirmed the maker there, and whether the read wakes a sleeping laptop card isn't known.
@@ -115,7 +115,7 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
   5980HX's RX 6800M (2026-12-26, card awake): GDDR6 and id 0x1 = Samsung in 13 ms, the same as GPU-Z 2.72.0.
 - Intel: IGCL's ctl_mem_type_t gives the type; the library has no maker, and the page says so (Arc B580, driver 32.0.101.9261, 2026-12-26: GDDR6).
   Its 0 stands for HBM, but a driver that doesn't fill the field in leaves a 0 there too, so 0 shows nothing.
-- A number that is in no table shows nothing, never a guess; integrated graphics are left out: their memory is the PC's (ADL says DDR5, or DDR4 on the 5980HX, and maker 0 for the Ryzen processors' own graphics, 7950X3D, 7800X3D and the 9950X on the Colorful board, 2026-12-26).
+- A number that is in no table shows nothing, never a guess; integrated graphics are left out: their memory is the PC's (ADL says DDR5, or DDR4 on the 5980HX, and maker 0 for the Ryzen processors' own graphics, 7950X3D, 7800X3D, 7945HX and the 9950X on the Colorful board, 2026-12-26).
   `gddr::of` itself answers for them; `hw::gpus` leaves them out, and any other caller has to as well.
 - `live_gddr` prints the raw numbers beside what is shown.
 
