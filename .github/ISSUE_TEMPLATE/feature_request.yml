@@ -7,7 +7,7 @@ body:
     id: version
     attributes:
       label: RigWise version / 机灵版本
-      placeholder: "0.9.3"
+      placeholder: "0.9.4"
   - type: textarea
     id: idea
     attributes:
