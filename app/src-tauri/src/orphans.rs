@@ -14,11 +14,12 @@
 //!   BIOS may put AsusUpdateCheck back at the next start.
 //! - Never while anything else of ASUS's is there (`others`): an uninstall entry, hidden ones too, a
 //!   Store app of ASUS's, a lighting part that is a program of its own, another service or program in
-//!   ASUS's folders, a link in there, a service that depends on one of these, or a running program that
-//!   uses files from there. GPU Tweak III brings a DLL for the same driver.
+//!   ASUS's folders, a link in there, a service that depends on one of these, a running program that
+//!   uses files from there or a lighting part's DLL, or one with a name of ASUS's (`asus_process`), which
+//!   is seen even when its files can't be. GPU Tweak III brings a DLL for the same driver.
 //! - A list that couldn't be read is named (`unread`) and never counts as empty.
 //! - A service counts only when its name, its program's path and the ASUS signature of that program all
-//!   fit (`KNOWN`), or when the program at that path is gone.
+//!   fit (`KNOWN`), or when Windows says that there is no file at exactly that path (`missing`).
 //!
 //! Two steps, each after the user's click and a restore point. First 停用: the start type goes to
 //! "disabled" and the old one is kept (`Kept`), so 恢复启用 can put it back. Nothing is stopped: a kernel
@@ -29,8 +30,9 @@
 //!
 //! Left alone on purpose: the lighting parts (`lighting.rs`: their uninstallers take registrations along
 //! that others share) and the drivers of ASUS devices (graphics card, monitor, USB audio). A lighting part
-//! that is a DLL is loaded by LightingService only, so without that service it is in nobody's way and
-//! merely named (`lights`): the 7950X3D still had three, two of ENE's and one of Verbatim's.
+//! that is a DLL counts as in use only while a program has it loaded, and is merely named otherwise
+//! (`lights`): the 7950X3D still had three, two of ENE's and one of Verbatim's. On the 13900KS
+//! LightingService and asus_framework of Armoury Crate had such DLLs loaded (2026-12-25).
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -123,6 +125,15 @@ struct Folder {
     link: bool,
 }
 
+#[derive(Clone, Debug)]
+struct Light {
+    name: String,
+    /// a program of its own, not a DLL
+    program: bool,
+    /// its DLLs, lower case
+    files: Vec<String>,
+}
+
 /// None = that list couldn't be read.
 #[derive(Clone, Debug, Default)]
 struct Facts {
@@ -133,12 +144,13 @@ struct Facts {
     /// full names of the Store packages of every account
     packages: Option<Vec<String>>,
     services: Option<Vec<Svc>>,
-    /// the registered lighting parts of Armoury Crate: name, and whether it is a program of its own
-    lighting: Option<Vec<(String, bool)>>,
+    /// the registered lighting parts of Armoury Crate
+    lighting: Option<Vec<Light>>,
     /// the folders directly in `Program Files\ASUS` and `Program Files (x86)\ASUS`
     folders: Option<Vec<Folder>>,
-    /// running programs with files from ASUS's folders or its driver's DLL loaded, lower case, no ".exe"
-    using: Vec<String>,
+    /// running programs of ASUS's by name, and those with files from ASUS's folders, its driver's DLL or a
+    /// lighting part's DLL loaded; lower case, no ".exe"
+    using: Option<Vec<String>>,
 }
 
 // ------------------------------------------------------------------ what follows from it
@@ -151,6 +163,8 @@ pub struct Service {
     /// "on" (starts with Windows), "manual", "disabled"
     pub state: &'static str,
     pub running: bool,
+    /// its program isn't there any more: only the entry can go
+    pub gone: bool,
     #[serde(skip)]
     start: u32,
 }
@@ -250,6 +264,7 @@ fn judge(f: &Facts) -> Option<Orphans> {
                             _ => "on",
                         },
                         running: s.running,
+                        gone: s.signed == Signed::Gone,
                         start: s.start,
                     }),
                 }
@@ -276,14 +291,16 @@ fn judge(f: &Facts) -> Option<Orphans> {
     let mut lights = vec![];
     match &f.lighting {
         None => unread.push(tr!("灯光组件的登记")),
-        Some(l) => l.iter().for_each(|(name, program)| add(if *program { &mut others } else { &mut lights }, name.clone())),
+        Some(l) => l.iter().for_each(|x| add(if x.program { &mut others } else { &mut lights }, x.name.clone())),
     }
     match &f.folders {
         None => unread.push(tr!("华硕的软件文件夹")),
         Some(l) => l.iter().filter(|d| d.link || d.programs && !own_folder(&d.name)).for_each(|d| add(&mut others, d.path.clone())),
     }
-    let own = |u: &str| KNOWN.iter().any(|k| k.exe.strip_suffix(".exe") == Some(u));
-    f.using.iter().filter(|u| !own(u)).for_each(|u| add(&mut others, format!("{u}.exe")));
+    match &f.using {
+        None => unread.push(tr!("正在运行的程序")),
+        Some(l) => l.iter().filter(|u| !own_process(u)).for_each(|u| add(&mut others, format!("{u}.exe"))),
+    }
     if f.makers.is_none() {
         unread.push(tr!("主板的厂商"));
     }
@@ -301,6 +318,17 @@ fn judge(f: &Facts) -> Option<Orphans> {
     Some(Orphans { phase, services, others, unread, lights, undo: 0, hidden: false })
 }
 
+/// The program of a service in `KNOWN`.
+fn own_process(name: &str) -> bool {
+    KNOWN.iter().any(|k| k.exe.strip_suffix(".exe") == Some(name))
+}
+
+/// A process of ASUS's by its name (lower case, no ".exe"): asus_framework, AsusSoftwareManager,
+/// ArmouryCrate.Service … Names are readable for every process, loaded files only for those we may open.
+fn asus_process(name: &str) -> bool {
+    name.starts_with("asus") || name.starts_with("armourycrate") || ["lightingservice", "rogliveservice"].contains(&name)
+}
+
 /// A folder in ASUS's program folder that holds nothing but the program of a service in `KNOWN`.
 fn own_folder(name: &str) -> bool {
     KNOWN.iter().any(|k| !k.system && k.dir.eq_ignore_ascii_case(name))
@@ -314,11 +342,24 @@ fn names(k: &RegKey) -> Option<Vec<String>> {
     (l.len() as u32 >= k.query_info().ok()?.sub_keys).then_some(l)
 }
 
+/// Windows says that there is no such file or key (ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND). Rust's
+/// `NotFound` also covers a drive or a network share that isn't there just now.
+fn missing(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(2 | 3))
+}
+
+/// There is certainly no file at this path, and the drive and the system folder it would be in are there.
+fn no_file(p: &Path) -> bool {
+    let path = p.to_string_lossy().to_lowercase();
+    let tops = [format!(r"{}\system32", util::windir()), util::env("ProgramFiles(x86)")];
+    tops.iter().any(|t| below(&path, &t.trim_end_matches('\\').to_lowercase()) && Path::new(t).is_dir()) && fs::symlink_metadata(p).is_err_and(|e| missing(&e))
+}
+
 /// A key that may be missing: Some(None) = it isn't there, None = it can't be read.
 fn open(root: &RegKey, path: &str) -> Option<Option<RegKey>> {
     match root.open_subkey_with_flags(path, KEY_READ) {
         Ok(k) => Some(Some(k)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
+        Err(e) if missing(&e) => Some(None),
         Err(_) => None,
     }
 }
@@ -418,8 +459,7 @@ fn signed(files: &[PathBuf]) -> Vec<Signed> {
         .iter()
         .map(|f| match there.iter().position(|t| t == f) {
             None if f.as_os_str().is_empty() => Signed::Other,
-            // gone for sure, not merely unreadable
-            None if matches!(fs::symlink_metadata(f), Err(e) if e.kind() == std::io::ErrorKind::NotFound) => Signed::Gone,
+            None if no_file(f) => Signed::Gone,
             None => Signed::Unread,
             Some(i) => match found.get(i) {
                 Some(s) if s.state == SigState::Valid && s.signer.eq_ignore_ascii_case(crate::armoury::ASUS_SIGNER) => Signed::Asus,
@@ -431,20 +471,24 @@ fn signed(files: &[PathBuf]) -> Vec<Signed> {
 }
 
 /// The lighting parts, which register below their device class (`CLSID\{class}\Instance\{AURA_HAL}\Instance\{part}`).
-fn lighting() -> Option<Vec<(String, bool)>> {
+fn lighting() -> Option<Vec<Light>> {
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    let mut out: Vec<(String, bool)> = vec![];
+    let mut out: Vec<Light> = vec![];
     for view in [r"SOFTWARE\Classes\CLSID", r"SOFTWARE\Classes\WOW6432Node\CLSID"] {
         let Some(classes) = open(&hklm, view)? else { continue };
         for class in names(&classes)? {
             let Ok(parts) = classes.open_subkey_with_flags(format!(r"{class}\Instance\{}\Instance", crate::armoury::AURA_HAL), KEY_READ) else { continue };
             for id in names(&parts)? {
                 let name = parts.open_subkey_with_flags(&id, KEY_READ).map(|k| text(&k, "Name")).ok().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| id.clone());
+                let dll = open(&classes, &format!(r"{id}\InprocServer32"))?.and_then(|k| leftovers::service_file(&text(&k, "")));
                 // anything but a DLL for certain counts as a program
-                let program = open(&classes, &format!(r"{id}\LocalServer32"))?.is_some() || open(&classes, &format!(r"{id}\InprocServer32"))?.is_none();
-                match out.iter_mut().find(|(n, _)| *n == name) {
-                    Some(x) => x.1 |= program,
-                    None => out.push((name, program)),
+                let program = open(&classes, &format!(r"{id}\LocalServer32"))?.is_some() || dll.is_none();
+                match out.iter_mut().find(|x| x.name == name) {
+                    Some(x) => {
+                        x.program |= program;
+                        x.files.extend(dll);
+                    }
+                    None => out.push(Light { name, program, files: dll.into_iter().collect() }),
                 }
             }
         }
@@ -462,9 +506,12 @@ fn folders() -> Option<Vec<Folder>> {
     for root in &asus_paths()[..2] {
         let list = match fs::read_dir(root) {
             Ok(l) => l,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if missing(&e) => continue,
             Err(_) => return None,
         };
+        if util::is_link(root) {
+            out.push(Folder { name: "ASUS".into(), path: root.to_string_lossy().to_string(), programs: false, link: true });
+        }
         for e in list {
             let e = e.ok()?;
             let path = e.path();
@@ -504,17 +551,23 @@ fn facts() -> Facts {
     let dirs = asus_dirs();
     // each of them waits for Windows on its own: side by side
     std::thread::scope(|s| {
-        let using = s.spawn(|| crate::procs::loading(|p| dirs.iter().any(|d| below(p, d)) || p.ends_with(r"\asio3.dll")));
-        let lights = s.spawn(lighting);
+        // which programs have a lighting part's DLL loaded: its path has to be known first
+        let lights = s.spawn(|| {
+            let l = lighting();
+            let dlls: Vec<&String> = l.iter().flatten().flat_map(|x| &x.files).collect();
+            let mut using = crate::procs::loading(|p| dirs.iter().any(|d| below(p, d)) || p.ends_with(r"\asio3.dll") || dlls.iter().any(|d| *d == p));
+            let running = crate::procs::exe_names();
+            using.iter_mut().for_each(|u| *u = u.to_lowercase());
+            using.extend(running.iter().filter(|n| asus_process(n) && !using.contains(n)).cloned().collect::<Vec<_>>());
+            (l, (!running.is_empty()).then_some(using))
+        });
         let packs = s.spawn(packages);
         f.services = services();
         f.entries = entries();
         f.folders = folders();
         f.packages = packs.join().unwrap_or_default();
-        f.lighting = lights.join().unwrap_or_default();
-        f.using = using.join().unwrap_or_default();
+        (f.lighting, f.using) = lights.join().unwrap_or_default();
     });
-    f.using = f.using.iter().map(|u| u.to_lowercase()).collect();
     f
 }
 
@@ -742,6 +795,10 @@ mod tests {
         Folder { name: name.into(), path: format!(r"C:\Program Files (x86)\ASUS\{name}"), programs, link: false }
     }
 
+    fn light(name: &str, program: bool) -> Light {
+        Light { name: name.into(), program, files: vec![] }
+    }
+
     /// The 7950X3D with its BIOSTAR board as it was found (2026-12-25).
     fn found() -> Facts {
         Facts {
@@ -756,9 +813,9 @@ mod tests {
                 svc("Asusgio3", r"WIN\system32\drivers\AsIO3.sys", 1, true),
                 svc("RpcSs", r"WIN\system32\svchost.exe", 2, true),
             ]),
-            lighting: Some(vec![("ENE_DRAM_RGB_AIO".into(), false), ("ENE_EHD_M2_HAL".into(), false), ("Verbatim_SureFireGaming_Product".into(), false)]),
+            lighting: Some(vec![light("ENE_DRAM_RGB_AIO", false), light("ENE_EHD_M2_HAL", false), light("Verbatim_SureFireGaming_Product", false)]),
             folders: Some(vec![folder("AsusCertService", true), folder("AsusFanControlService", true), folder("AXSP", true), folder("GPUTweakIII", false)]),
-            using: vec!["asuscertservice".into()],
+            using: Some(vec!["asuscertservice".into()]),
         }
     }
 
@@ -806,9 +863,16 @@ mod tests {
         blocked(&|f| f.services.as_mut().unwrap().push(Svc { needs: vec!["ascomsvc".into()], ..svc("Dependent", r"WIN\x.exe", 3, false) }), "Dependent");
         blocked(&|f| f.folders.as_mut().unwrap().push(folder("DriverHub", true)), r"C:\Program Files (x86)\ASUS\DriverHub");
         blocked(&|f| f.folders.as_mut().unwrap()[2].link = true, r"C:\Program Files (x86)\ASUS\AXSP");
-        blocked(&|f| f.using.push("sometool".into()), "sometool.exe");
-        blocked(&|f| f.lighting.as_mut().unwrap().push(("Aac3572MbHal".into(), true)), "Aac3572MbHal");
-        // DLLs only LightingService loads are named, no more
+        blocked(&|f| f.using.as_mut().unwrap().push("sometool".into()), "sometool.exe");
+        // Armoury Crate's framework loads the lighting parts' DLLs as well: running, or only its file there
+        blocked(&|f| f.using.as_mut().unwrap().push("asus_framework".into()), "asus_framework.exe");
+        blocked(&|f| f.folders.as_mut().unwrap().push(folder("ArmouryDevice", true)), r"C:\Program Files (x86)\ASUS\ArmouryDevice");
+        for (name, asus) in [("asus_framework", true), ("armourycrate.service", true), ("lightingservice", true), ("rogliveservice", true), ("razer synapse 3", false), ("atieclxx", false)] {
+            assert_eq!(asus_process(name), asus, "{name}");
+        }
+        assert!(own_process("asuscertservice") && own_process("atkexcomsvc") && !own_process("asus_framework"));
+        blocked(&|f| f.lighting.as_mut().unwrap().push(light("Aac3572MbHal", true)), "Aac3572MbHal");
+        // DLLs no program has loaded are named, no more
         assert_eq!(judge(&found()).unwrap().lights.len(), 3);
     }
 
@@ -828,15 +892,52 @@ mod tests {
         assert_eq!(phase(&x), Some("unread"));
         // the program is gone from its place: nothing can start it any more
         change(&mut x, "AsusCertService", |s| s.signed = Signed::Gone);
-        assert_eq!(phase(&x), Some("disable"));
+        let o = judge(&x).unwrap();
+        assert_eq!((o.phase, o.services.iter().filter(|s| s.gone).count()), ("disable", 1));
+        // but not one that was never in its place
+        change(&mut x, "AsusCertService", |s| s.file = r"c:\asus\asuscertservice.exe".into());
+        assert_eq!(phase(&x), Some("others"));
         let place = |name: &str, file: &str| in_place(known(name).unwrap(), &svc(name, file, 2, false).file);
         assert!(place("Asusgio3", r"WIN\System32\drivers\AsIO3.sys") && !place("Asusgio3", r"WIN\System32\AsIO3.sys") && !place("Asusgio3", r"WIN\System32\drivers\x\AsIO3.sys"));
         assert!(!place("asComSvc", r"PF86\ASUS\AXSP\a\b\atkexComSvc.exe") && !place("asComSvc", r"PF86\ASUS\AXSP\1.0\xatkexComSvc.exe"));
     }
 
+    /// Only Windows' plain "no such file" counts, for a path whose system folder is there.
+    #[test]
+    fn a_file_that_cannot_be_reached_is_not_gone() {
+        let win = util::windir();
+        assert!(no_file(&Path::new(&win).join(r"System32\RigWiseNoSuchFile.exe")) && no_file(&Path::new(&win).join(r"System32\RigWiseNoSuchFolder\x.exe")));
+        assert!(!no_file(&Path::new(&win).join(r"System32\ntdll.dll")) && !no_file(&Path::new(&win).join("System32")));
+        for p in [r"C:\RigWiseNoSuchFile.exe", r"\\rigwise.invalid\share\x.exe", ""] {
+            assert!(!no_file(Path::new(p)), "{p}");
+        }
+        // access denied, not ready, no such drive, bad network path
+        for code in [5, 21, 15, 53, 67, 32] {
+            assert!(!missing(&std::io::Error::from_raw_os_error(code)), "{code}");
+        }
+        assert!([2, 3].iter().all(|c| missing(&std::io::Error::from_raw_os_error(*c))));
+        assert_eq!(signed(&[Path::new(&win).join(r"System32\RigWiseNoSuchFile.exe"), Path::new(&win).join("System32"), PathBuf::new()]), [Signed::Gone, Signed::Unread, Signed::Other]);
+    }
+
+    /// The ways a service entry can name its program, down to the real path.
+    #[test]
+    fn a_driver_path_is_resolved_first() {
+        let at = |name: &str, raw: &str| leftovers::service_file(raw).is_some_and(|f| in_place(known(name).unwrap(), &f));
+        let win = util::windir();
+        for raw in [r"\SystemRoot\System32\drivers\AsIO3.sys", r"System32\drivers\AsIO3.sys", r"system32\DRIVERS\asio3.sys", &format!(r"\??\{win}\System32\drivers\AsIO3.sys"), &format!(r"{win}\System32\drivers\AsIO3.sys"), r"%SystemRoot%\System32\drivers\AsIO3.sys"] {
+            assert!(at("Asusgio3", raw), "{raw}");
+        }
+        for raw in [r"\SystemRoot\SysWOW64\drivers\AsIO3.sys", r"SysWOW64\drivers\AsIO3.sys", r"\SystemRoot\System32\..\SysWOW64\drivers\AsIO3.sys", r"\??\C:\asus\System32\drivers\AsIO3.sys", r"C:\Tools\ASUS\drivers\AsIO3.sys", ""] {
+            assert!(!at("Asusgio3", raw), "{raw}");
+        }
+        let pf = util::env("ProgramFiles(x86)");
+        assert!(at("asComSvc", &format!(r#""{pf}\ASUS\AXSP\4.03.12\atkexComSvc.exe""#)) && at("asComSvc", &format!(r"{pf}\ASUS\AXSP\4.03.12\atkexComSvc.exe -x")));
+        assert!(!at("asComSvc", &format!(r"{}\ASUS\AXSP\4.03.12\atkexComSvc.exe", util::env("ProgramFiles"))) && !at("AsusUpdateCheck", r"C:\Windows\SysWOW64\AsusUpdateCheck.exe"));
+    }
+
     #[test]
     fn a_list_that_was_not_read_is_not_empty() {
-        let misses: [fn(&mut Facts); 5] = [|f| f.entries = None, |f| f.packages = None, |f| f.lighting = None, |f| f.folders = None, |f| f.makers = None];
+        let misses: [fn(&mut Facts); 6] = [|f| f.using = None, |f| f.entries = None, |f| f.packages = None, |f| f.lighting = None, |f| f.folders = None, |f| f.makers = None];
         for (i, miss) in misses.iter().enumerate() {
             let mut f = found();
             miss(&mut f);

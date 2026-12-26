@@ -167,11 +167,14 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - It is the one exception to “only programs uninstalled through RigWise are looked at”: nobody knows when or how that software went, so it is told by what is there now, for this one maker and five named services.
 - Its card is one more set in `scan()` with the key `asus-orphans` and `LeftoverSet.orphans`; everything else goes through the same `clean`, which looks through `orphans::look` instead of `find`.
 - Listed only on a desktop whose board and PC aren't ASUS's: a laptop's keys and power modes need ASUS's services, and an ASUS board's BIOS may put AsusUpdateCheck back at the next start.
-- A service counts by name, by where its program is and by ASUS's signature on it (or because the program at that place is gone).
-- Nothing is offered while anything else of ASUS's is there (phase `others`): an uninstall entry, hidden ones too, a Store app with ASUS's publisher id, another service, program or link in ASUS's folders, a service that depends on one of the five, or a running program with files from there or `asio3.dll` loaded.
+- A service counts by name, by where its program is (`in_place`, after `leftovers::service_file` has resolved `\??\`, `\SystemRoot\` and relative paths; SysWOW64 is not System32) and by ASUS's signature on it.
+  A program that is gone from exactly that place counts too, but only on Windows' ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND with the system folder above it there (`no_file`); access denied, a missing drive and every other error is “unread”, and the clean-up's dialog says that only the entry goes.
+- Nothing is offered while anything else of ASUS's is there (phase `others`): an uninstall entry, hidden ones too, a Store app with ASUS's publisher id, another service, program or link in ASUS's folders, a service that depends on one of the five, or a running program with files from there, `asio3.dll` or a lighting part's DLL loaded.
+  A running program with one of ASUS's names (`asus_process`: asus_framework, ArmouryCrate…, LightingService, ROGLiveService) blocks even when its loaded files can't be read, and its .exe in ASUS's folders blocks when it isn't running.
 - A list that couldn't be read is named (phase `unread`), and nothing is offered either.
 - Lighting parts (HAL) block only when they are programs of their own (LocalServer32).
-  A part that is a DLL is loaded by LightingService alone, so without that service it is named on the card and left where it is.
+  A part that is a DLL blocks while some program has it loaded, and is otherwise only named on the card and left where it is.
+  On the 13900KS (2026-12-25, elevated, one moment) LightingService and asus_framework had such DLLs loaded, no other maker's program.
 - Two steps, each with a dialog and a restore point: 停用 sets the start type to disabled, writes the old one to `asus-orphans.json` in `util::private_dir()` first, and stops nothing;
   a kernel driver in use leaves memory only at the next restart, which the card says and leaves to the user (phase `restart`).
   Only when all of them are off and none runs (phase `ready`) are the items listed.

@@ -131,8 +131,8 @@ type Armoury = {
  *  restart → "ready" are the steps. `undo`: how many RigWise can switch on again. */
 type Orphans = {
   phase: "others" | "unread" | "disable" | "restart" | "ready";
-  services: { name: string; what: string; file: string; state: "on" | "manual" | "disabled"; running: boolean }[];
-  /** lighting parts nothing loads any more; they stay */
+  services: { name: string; what: string; file: string; state: "on" | "manual" | "disabled"; running: boolean; gone: boolean }[];
+  /** lighting parts no program has loaded; they stay */
   lights: string[];
   others: string[]; unread: string[]; undo: number; hidden: boolean;
 };
@@ -2105,6 +2105,7 @@ async function cleanLeftovers(key: string) {
   const drv = picked.filter((i) => i.kind === "driver").length;
   const reg = picked.length - files.length - drv;
   const big = files.reduce((n, i) => n + i.size, 0);
+  const gone = set.orphans?.services.filter((s) => s.gone && picked.some((i) => i.kind === "service" && i.path === s.name)) ?? [];
   const body = [
     t("清理 {name} 留下的 {n} 项。", { name: set.name, n: picked.length }),
     // shortcuts and an empty Start-menu folder have no size: "1 folder or shortcut (0)" (WeMod, 2026-12-21)
@@ -2117,6 +2118,7 @@ async function cleanLeftovers(key: string) {
       : "",
     reg ? t("{n} 项注册表项、计划任务或服务先导出备份再删除，可以在“注册表”页的“备份与还原”里恢复。", { n: reg }) : "",
     drv ? t("{n} 个驱动直接删除，没有备份：要找回就重新安装这个软件。", { n: drv }) : "",
+    gone.length ? t("{list} 的程序文件已经不在，只删除它的登记。", { list: gone.map(orphanName).join(t("、")) }) : "",
     set.orphans ? t("以后重新安装华硕的软件，它会把自己需要的服务和驱动再装上。") : "",
     (reg || drv) && S.settings?.restore_point && S.admin ? t("另外还会先创建一个系统还原点。") : "",
   ].filter(Boolean).join("\n\n");
@@ -3524,11 +3526,11 @@ function leftLine(i: Leftover) {
 function orphansHtml(o: Orphans, busy: boolean) {
   const p = (x: string) => `<p>${esc(x)}</p>`;
   const list = (l: Orphans["services"]) => l.map(orphanName).join(t("、"));
-  const lights = o.lights.length ? p(t("另外还有 {n} 个灯光组件：{list}。只有华硕的灯光服务会加载它们，那个服务已经不在了，所以它们不会运行，机灵也不动它们。", { n: o.lights.length, list: o.lights.join(t("、")) })) : "";
+  const lights = o.lights.length ? p(t("另外还登记着 {n} 个灯光组件：{list}。机灵不处理它们。", { n: o.lights.length, list: o.lights.join(t("、")) })) : "";
   const undo = o.undo ? `<button class="btn sm" data-act="orphans-enable" ${busy ? "disabled" : ""}>${esc(t("恢复启用"))}</button>` : "";
   if (o.phase === "disable")
     return `${p(t("电脑上已经没有华硕的软件了，但它的 {n} 个后台服务和驱动还留着：", { n: o.services.length }))}
-      ${o.services.map((s) => `<div style="margin:2px 0 2px 26px">${esc(orphanName(s))} <span class="tag ${s.running ? "warn" : ""}">${esc(s.running ? t("还在运行") : s.state === "on" ? t("开机会启动") : s.state === "disabled" ? t("已停用") : t("没有运行"))}</span><div class="mono small muted" style="word-break:break-all">${esc(s.file)}</div></div>`).join("")}
+      ${o.services.map((s) => `<div style="margin:2px 0 2px 26px">${esc(orphanName(s))} <span class="tag ${s.running ? "warn" : ""}">${esc(s.running ? t("还在运行") : s.state === "on" ? t("开机会启动") : s.state === "disabled" ? t("已停用") : t("没有运行"))}</span>${s.gone ? ` <span class="tag">${esc(t("文件已经不在"))}</span>` : ""}<div class="mono small muted" style="word-break:break-all">${esc(s.file)}</div></div>`).join("")}
       ${lights}${p(t("没有找到还在用它们的程序。先停用，正常用几天，灯光、声音、显卡都没有问题，再回来删除。"))}
       <div class="toolbar"><button class="btn sm primary" data-act="orphans-disable" ${busy ? "disabled" : ""}>${esc(t("停用"))}</button>${undo}</div>`;
   if (o.phase === "restart")

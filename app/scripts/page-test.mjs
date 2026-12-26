@@ -589,7 +589,7 @@ const CASES = {
   /** ASUS's services that outlived its programs: switched off first and only after a dialog that names them,
    *  removed only in the last step, and nothing is offered while something else of ASUS's is there */
   async orphans(out) {
-    const svc = (name, running, state = "on") => ({ name, what: `What ${name}`, file: `c:\\sample\\${name}.exe`, state, running });
+    const svc = (name, running, state = "on") => ({ name, what: `What ${name}`, file: `c:\\sample\\${name}.exe`, state, running, gone: name === "SvcTwo" });
     const orphans = (phase, more = {}) => ({ phase, services: [svc("SvcOne", true), svc("SvcTwo", false)], others: [], unread: [], lights: ["SAMPLE LIGHT"], undo: 0, hidden: false, ...more });
     const item = (id, kind, path) => ({ id, kind, group: kind, path, value: null, target: "", size: 1000, files: 1, default_on: true, why: "", admin: true });
     const set = (o, items = []) => [{ key: "asus-orphans", name: "SAMPLE SUITE", when: "", items, cleaned: 0, orphans: o }];
@@ -618,6 +618,7 @@ const CASES = {
     await start(orphans("disable"));
     await go("uninstall");
     let said = await text();
+    if (said.split("文件已经不在").length !== 2) out.push("the card doesn't say of exactly one service that its file is gone");
     if (!said.includes("What SvcOne（SvcOne）") || !said.includes("SAMPLE LIGHT") || said.includes("卸载 ·")) out.push(`the services to switch off aren't named: ${said.slice(0, 600)}`);
     if (await has("clean-leftovers")) out.push("services that still start can be deleted");
     const no = await answer("orphans-disable", "disable_orphans", "cancel");
@@ -637,7 +638,13 @@ const CASES = {
     if (await has("orphans-disable")) out.push("services that are off can be switched off again");
     const clean = await answer("clean-leftovers", "clean_leftovers", "ok");
     if (clean.early || JSON.stringify(clean.args?.ids) !== '["one","two"]') out.push(`the clean-up asked for ${JSON.stringify(clean.args)}${clean.early ? ", before the dialog's yes" : ""}`);
+    if (clean.said.includes("只删除它的登记")) out.push("the dialog speaks of a gone file although that service isn't ticked");
     if (!clean.said.includes("以后重新安装华硕的软件")) out.push(`the clean-up's dialog doesn't say that ASUS's setups bring them back: ${clean.said}`);
+
+    await start(orphans("ready"), [item("two", "service", "SvcTwo")]);
+    await go("uninstall");
+    const entry = await answer("clean-leftovers", "clean_leftovers", "cancel");
+    if (!entry.said.includes("What SvcTwo（SvcTwo） 的程序文件已经不在，只删除它的登记") || entry.args) out.push(`the dialog doesn't say that only the entry of a gone program goes: ${entry.said}`);
 
     // the driver page's card: a way to them only when they may go, and the reason when not
     for (const [phase, more, want, way] of [["disable", {}, "可以在“卸载软件”页停用", true], ["others", { others: ["SAMPLE TOOL"] }, "SAMPLE TOOL", false], ["unread", { unread: ["SAMPLE LIST"] }, "SAMPLE LIST", false]]) {
