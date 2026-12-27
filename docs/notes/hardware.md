@@ -111,7 +111,7 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
 - The other cards the same day and with the same driver, through a PowerShell script with nvasic.rs's two calls and checks (on the 13900KS it gave RigWise's 62.2 %), not through RigWise: RTX 5070 Ti on the 9800X3D / X670E EXTREME 79.8 % (Speedo 2240) and on the 9950X APEX 41.9 % (2152, both bounds 2055–2287), RTX 4080 SUPER on the 9800X3D / Carrara 49.9 % (1999, bounds 1871–2128, normal rights), RTX 3080 Laptop on the 11800H 51.6 % (1825, bounds 1674–1967).
   The three RTX 5060 Ti on the 9700X: 43.5 % (PNY, bus 1, Speedo 2155), 55.0 % (PNY, bus 3, 2183), 36.1 % (ASUS, bus 9, 2137), bounds 2049–2293.
 - The value doesn't follow the factory overclock (read on 2026-12-26 with NvAPI_GPU_GetAllClockFrequencies, type boost, against nvidia.com's reference clocks): both RTX 5070 Ti, 79.8 % and 41.9 %, leave MSI's factory at 2572 MHz (+120), and both PNY RTX 5060 Ti, 55.0 % and 43.5 %, at 2692 MHz (+120); all ten desktop cards are factory-overclocked, by 30 to 120 MHz.
-- AMD: ADL (atiadlxx.dll 7.26.20.1616) and ADLX (1.5.0.124) have no function named after quality or leakage (names only, 8700G's RX 9070 XT, 2026-12-26); HWiNFO's version history says it reports ASIC Quality for AMD's Vega and Navi cards, how isn't published, and whether it does for an RX 9070 XT wasn't seen.
+- AMD: ADL (atiadlxx.dll 7.26.20.1616) and ADLX (1.5.0.124) have no function named after quality or leakage (names only, 8700G's RX 9070 XT, 2026-12-26); HWiNFO's version history says it reports ASIC Quality for AMD's Vega and Navi discrete cards, but on that RX 9070 XT neither HWiNFO 8.70's graphics page nor GPU-Z 2.72.0 (window and -dump) shows one.
 - Intel: no tool that shows such a value for Arc cards was found (web search, 2026-12-26; not looked at on the B580 itself).
 - `live_asic` prints every card's raw values and the reason when there is none.
 - Not checked: HWiNFO's own number beside it, cards older than the RTX 30 series.
@@ -127,7 +127,7 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
   14 with maker 1 = Samsung was read on the AERO 15's RTX 3080 Laptop (driver 621.47, 2026-12-26, card awake); no other tool confirmed the maker there, and whether the read wakes a sleeping laptop card isn't known.
 - AMD: ADL's ADL2_Adapter_MemoryInfoX4_Get (MemoryInfo3 on older drivers) from atiadlxx.dll, because ADLX has no maker; type as text, maker in the lowest four bits of iVramVendorRevId (ADLvRamVendors: Micron = 15, not 10 as with NVIDIA).
   The library is loaded for the one question and let go again.
-  8700G's RX 9070 XT (driver 32.0.32031.5009, 2026-12-26): GDDR6 and id 0x6 = SK hynix, 8–10 ms; the bits above the maker were 0 there.
+  8700G's RX 9070 XT (driver 32.0.32031.5009, 2026-12-26): GDDR6 and id 0x6 = SK hynix, 8–10 ms; the bits above the maker were 0 there; GPU-Z 2.72.0 and HWiNFO 8.70 say Hynix, too (2026-12-26).
   The same card from Yeston on the 9800X3D / X870E Taichi OCF gives the same (0x6, 5 ms), and GPU-Z 2.72.0 says GDDR6, Hynix there (2026-12-26).
   5980HX's RX 6800M (2026-12-26, card awake): GDDR6 and id 0x1 = Samsung in 13 ms, the same as GPU-Z 2.72.0.
 - Intel: IGCL's ctl_mem_type_t gives the type; the library has no maker, and the page says so (Arc B580, driver 32.0.101.9261, 2026-12-26: GDDR6).
