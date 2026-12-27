@@ -20,7 +20,9 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   The item is shown only when one of the folders is there, and is not ticked by default (the maintainer, 2026-12-27; it was in 0.9.5), so it doesn't count in the junk badge either.
   Never: `User Data\Default` (Synapse's settings and its 1.1 GB of Service Worker data), Razer's other folders with macros and profiles, and `C:\Windows\Installer\Razer` (2.6 GB, for repairs and uninstalls).
   Razer's logs hold the account's name, its id and serial numbers in plain text: never print or upload them.
-  Not tried yet: a real clean.
+  First real clean on the 7950X3D (2026-12-27 10:20, the owner in the installed 0.9.6): all 426 files, 1.09 GB, in under a second, none skipped; the 173 newer logs and the 3 other files in those folders stayed, and Razer's files outside them were the same in number and size before and after.
+  One empty log of Synapse's stayed listed afterwards and refused every open with error 5, which looks like a file Synapse still holds that goes when it lets go; the next scan showed 0.
+  Ten hours earlier, before a restart, the scan had found 468 files with 1.24 GB, so something of Razer's seems to delete some itself; not looked into.
 
 ## Old driver packages (cleanup.rs, drvstore.rs)
 
