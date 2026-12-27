@@ -119,7 +119,7 @@ Averages, RigWise first; the two programs sample at different moments, so what j
   By the owner's word every PCIe link is set to Gen4 and 65 W Eco is on (its limits can't be read without the low-level driver, which stays off).
   BIOS version, BIOS settings and SSD link changed together: if it stays quiet, that doesn't say which of them did it.
 - It didn't stay quiet: the stop of 12-26 at 10:44:56 (last file written; Kernel-Power 41 without a stop code, no dump, no WHEA event) came after some 3 h 55 min awake since 00:45:46, 6 h asleep in between.
-  That the PC was frozen then is likely, not seen: whether the owner found it so in the evening wasn't asked yet.
+  The owner confirmed that the PC froze by itself (2026-12-26); nobody had switched it off.
   So BIOS 1003, the old BIOS settings, the SSD at Gen5 and its old firmware aren't the cause by themselves either. What all ten have in common: the processor, the board, the power supply, the four memory modules, the SSD itself and this Windows.
 - `live_bios` there: "a test version from Colorful, newer than the newest official version 1004", AGESA read, EntrySign fixed.
 - The Kernel-Power 41 events of 12-25 at 15:04:27 and 15:15:43 are no freezes: Windows couldn't resume its fast startup after the graphics card was changed (SleepInProgress 6; Kernel-Boot 29, 0xC00000D4), and RigWise doesn't count them.
