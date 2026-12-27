@@ -7039,7 +7039,10 @@ function pageHardware() {
         const ratedCl = sp?.cl || x.rated_cl;
         const known = sp?.speed || x.rated_speed;
         // amber only at the defaults: above the SPD's JEDEC speed a profile or a hand-set speed runs (tips.rs's rule)
-        const jedec = spd?.jedec?.speed ?? 0;
+        // without the SPD (no PawnIO) SMBIOS's speed stands in for it when the part number rates the stick higher and it
+        // isn't the running speed, as in tips.rs: JUHOR's 6800 kit, SMBIOS 5600, at 6000 was amber (9950X, 2026-12-26)
+        const smbiosJedec = x.rated_speed > x.speed + 100 && x.speed !== x.configured ? x.speed : 0;
+        const jedec = spd?.jedec?.speed ?? smbiosJedec;
         const slow = x.configured && rated > x.configured + 100 && !(jedec && x.configured > jedec + 100);
         const over = known && x.configured > known + 100; // only with a known rating
         const from = sp ? "SPD" : x.rated_speed ? t("型号推算") : "";

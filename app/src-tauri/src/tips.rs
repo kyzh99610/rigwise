@@ -125,6 +125,13 @@ pub fn decode_part(part: &str) -> Option<(u32, Option<u32>)> {
             return Some((s, None));
         }
     }
+    // JUHOR DDR5: JHE6800U3416JGRGB → DDR5-6800 CL34, 16 GB (9950X / X870E ULTRA-S, 2026-12-26: sold as
+    // 6800 CL34 by the owner's word, SMBIOS "Speed" 5600)
+    if let Some(rest) = p.strip_prefix("JHE") {
+        if let (Some(s), Some("U"), Some(cl)) = (digits(rest, 4).filter(|s| speed_ok(*s)), rest.get(4..5), rest.get(5..).and_then(|r| digits(r, 2))) {
+            return Some((s, Some(cl)));
+        }
+    }
     // Team Group: TEAMGROUP-UD4-3600 (SPD text), TF…3600HC18…, FF3D532G6000HC38…
     for pre in ["UD4-", "UD5-"] {
         if let Some(i) = p.find(pre) {
@@ -2708,6 +2715,21 @@ mod tests {
     }
 
     #[test]
+    fn juhor_kit_at_6000_is_no_overclock() {
+        // the 9950X / Colorful X870E ULTRA-S without PawnIO: a 6800 CL34 kit running at 6000, whose
+        // SMBIOS "Speed" (5600, JEDEC) was shown as its rating
+        let m = crate::hw::Module { kind: "DDR5".into(), part: "JHE6800U3416JGRGB".into(), speed: 5600, configured: 6000, ..Default::default() };
+        assert_eq!(super::rated(&m), (6800, Some(34), true));
+        let mut h = crate::hw::HwInfo::default();
+        h.cpu.vendor = "AuthenticAMD".into();
+        h.cpu.name = "AMD Ryzen 9 9950X 16-Core Processor".into();
+        h.memory.modules = vec![m.clone(), m];
+        let t: Vec<_> = super::tips(&h, false).into_iter().filter(|t| t.area == "内存").collect();
+        assert!(t.iter().any(|x| x.title.contains("6000") && x.title.contains("6800")), "{t:?}");
+        assert!(!t.iter().any(|x| x.title.contains("5600") || x.title.contains("超过了标称")), "{t:?}");
+    }
+
+    #[test]
     fn faster_kit_held_at_the_sweet_spot_without_spd() {
         // the 9800X3D / ASRock X670E Taichi Carrara without PawnIO: 2 × G.Skill F5-8000J4048G24G (an
         // XMP 8000 kit), SMBIOS "Speed" 5600 (JEDEC), set to 6200 by hand
@@ -3200,6 +3222,9 @@ mod tests {
         assert_eq!(decode_part("AX5U6000C3016G-DTLABRBK"), Some((6000, Some(30))));
         assert_eq!(decode_part("MLX5C680BGGP16G"), Some((6800, None)));
         assert_eq!(decode_part("ML"), None);
+        assert_eq!(decode_part("JHE6800U3416JGRGB"), Some((6800, Some(34))));
+        assert_eq!(decode_part("JHE6800"), None);
+        assert_eq!(decode_part("JHE"), None);
         assert_eq!(decode_part("TEAMGROUP-UD4-3600"), Some((3600, None)));
         assert_eq!(decode_part("TF3D416G3600HC18JDC01"), Some((3600, Some(18))));
         assert_eq!(decode_part("M378A1K43DB2-CTD"), None);
