@@ -121,7 +121,7 @@ Rust files are in `app/src-tauri/src`, notes in `docs/notes`.
 | Before you change | read | and keep |
 |---|---|---|
 | `apps.rs` `office.rs` `winget_exe.rs` `blockers.rs` `conpty.rs` `trust.rs` `verify.rs` | `software-updates.md` | installs run one at a time; none of the user's programs is closed without asking |
-| `drivers.rs` `catdrv.rs` `intelcat.rs` `amddrv.rs` `vendortools.rs` `guide.rs` | `drivers.md` | never force, downgrade or guess (sources above); the catalog throttles bursts |
+| `drivers.rs` `catdrv.rs` `intelcat.rs` `amddrv.rs` `vendortools.rs` `guide.rs` `razer.rs` | `drivers.md` | never force, downgrade or guess (sources above); the catalog throttles bursts |
 | `bios.rs` `known.rs` `gpuz.rs` | `bios.md` | only defects the maker (or Microsoft, CERT/CC) confirmed, never forum reports |
 | `wu.rs` `wuerr.rs` `wufix.rs` | `windows-update.md` | the component reset cancels only Windows Update's own BITS jobs |
 | `armoury.rs` `lighting.rs` | `armoury.md` | RigWise downloads no ASUS component; both repairs use a setup ASUS already put on the PC |

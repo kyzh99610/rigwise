@@ -289,7 +289,7 @@ fn program_key(path: &str) -> String {
 /// The program file of a startup command. A task may name it with forward slashes, which Windows takes
 /// as well: Corsair's "C:/Program Files/Corsair/…/cuepkg.exe" had no file, so iCUE's next update would
 /// have shown its new task as something added.
-fn program_file(cmd: &str) -> Option<String> {
+pub(crate) fn program_file(cmd: &str) -> Option<String> {
     let slashes = matches!(cmd.trim().trim_start_matches('"').as_bytes(), [d, b':', b'/', ..] if d.is_ascii_alphabetic());
     if slashes { program_of(&cmd.replace('/', "\\")) } else { program_of(cmd) }
 }
@@ -901,7 +901,7 @@ fn start_type(k: &RegKey) -> &'static str {
 }
 
 /// A service's display name, else its key's.
-fn service_title(name: &str, k: &RegKey) -> String {
+pub(crate) fn service_title(name: &str, k: &RegKey) -> String {
     let display: String = k.get_value("DisplayName").unwrap_or_default();
     let display = if display.starts_with('@') { indirect(&display).unwrap_or_default() } else { display };
     if display.is_empty() { name.to_string() } else { display }
@@ -928,15 +928,21 @@ fn service_running(scm: SC_HANDLE, name: &str) -> bool {
 /// Whether it is stopped for certain: Some(false) also for one the service manager doesn't know (yet).
 /// None = Windows didn't say.
 pub(crate) fn service_runs(name: &str) -> Option<bool> {
+    service_status(name).map(|(state, _)| state != SERVICE_STOPPED.0)
+}
+
+/// A service's state and exit code as the service manager has them; one it doesn't know counts as stopped
+/// without an error. None = Windows didn't say.
+pub(crate) fn service_status(name: &str) -> Option<(u32, u32)> {
     let scm = unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) }.ok()?;
     let r = match unsafe { OpenServiceW(scm, &HSTRING::from(name), SERVICE_QUERY_STATUS) } {
         Ok(h) => {
             let mut st = SERVICE_STATUS::default();
             let q = unsafe { QueryServiceStatus(h, &mut st) };
             let _ = unsafe { CloseServiceHandle(h) };
-            q.ok().map(|_| st.dwCurrentState != SERVICE_STOPPED)
+            q.ok().map(|_| (st.dwCurrentState.0, st.dwWin32ExitCode))
         }
-        Err(e) if e.code() == windows::Win32::Foundation::ERROR_SERVICE_DOES_NOT_EXIST.to_hresult() => Some(false),
+        Err(e) if e.code() == windows::Win32::Foundation::ERROR_SERVICE_DOES_NOT_EXIST.to_hresult() => Some((SERVICE_STOPPED.0, 0)),
         Err(_) => None,
     };
     let _ = unsafe { CloseServiceHandle(scm) };

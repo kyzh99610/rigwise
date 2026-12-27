@@ -63,6 +63,13 @@ type DeviceGuide = {
   generic: boolean; advice: string; pick: string; compare: string; url: string; url_label: string; search: string; dev_ids: string[];
   /** peripheral cards: the brand's apps (guide.rs GuideApp) */
   apps?: GuideApp[];
+  /** the Razer card: what is installed and Razer's services (razer.rs) */
+  suite?: Suite | null;
+};
+type Suite = {
+  parts: { name: string; version: string }[];
+  services: { name: string; what: string; version: string; state: "running" | "starting" | "failed" | "stopped" | "manual" | "disabled" | "unknown" }[];
+  can_open: boolean; unread: string[];
 };
 /** winget: packages that track the app, the current product first; version "" = not installed */
 type GuideApp = { name: string; winget: string[]; version: string; can_install: boolean };
@@ -4414,6 +4421,27 @@ async function installFromCard(id: string, name: string, from: string, src: stri
   }
 }
 
+/** Razer's parts and services on its card. RigWise can't see whether Razer has newer versions, so the
+ *  card says that and leaves updates to Synapse. */
+function suiteHtml(s: Suite, app: GuideApp | undefined): string {
+  const sep = t("、");
+  const line = (text: string) => `<p>${esc(text)}</p>`;
+  const names = (state: string) => s.services.filter((x) => x.state === state).map((x) => paren(x.what, x.name)).join(sep);
+  const failed = names("failed"), disabled = names("disabled");
+  const state = {
+    running: ["ok", t("运行中")], starting: ["wait", t("正在启动")], failed: ["bad", t("没在运行")], stopped: ["wait", t("已停止")],
+    manual: ["wait", t("手动启动")], disabled: ["wait", t("已禁用")], unknown: ["wait", t("没读到")],
+  } as const;
+  const table = (title: string, rows: string) => (rows ? `<div class="tbl" style="margin-top:6px"><table><tr><th>${esc(title)}</th><th>${esc(t("版本"))}</th><th></th></tr>${rows}</table></div>` : "");
+  return `${app?.version ? line(t("{app} 只能由它自己更新，机灵看不到有没有更新的版本。想更新就打开它，在里面检查。", { app: app.name })) : ""}
+    ${failed ? line(t("这些雷蛇服务应该自动运行，现在却停着：{list}。先重启电脑；还是这样，就从雷蛇官网重新安装 Synapse。", { list: failed })) : ""}
+    ${disabled ? line(t("这些服务被禁用了：{list}。对应的功能用不了；是你自己关的就不用管。", { list: disabled })) : ""}
+    ${s.unread.length ? line(t("这次没读到：{list}。这里的结果可能不全。", { list: s.unread.join(sep) })) : ""}
+    <details class="checks-more"><summary>${esc(t("服务和组件版本"))}</summary>
+    ${table(t("组件"), s.parts.map((x) => `<tr><td>${esc(x.name)}</td><td class="mono">${esc(x.version || "?")}</td><td></td></tr>`).join(""))}
+    ${table(t("服务"), s.services.map((x) => `<tr><td><div class="name">${esc(x.what)}</div><div class="meta">${esc(x.name)}</div></td><td class="mono">${esc(x.version || "?")}</td><td><span class="status ${state[x.state][0]}">${esc(state[x.state][1])}</span></td></tr>`).join(""))}</details>`;
+}
+
 function guidesHtml(list: DeviceGuide[]): string {
   const label: Record<DeviceGuide["level"], [string, string]> = {
     warn: ["bad", t("建议尽快处理")],
@@ -4424,7 +4452,7 @@ function guidesHtml(list: DeviceGuide[]): string {
   const sep = t("、"); // list separator
   const names = (d: string[]) => (d.length > 6 ? t("{list} 等 {n} 个", { list: d.slice(0, 6).join(sep), n: d.length }) : d.join(sep));
   // "已就绪" and "需要时再更新" ask for nothing: they were most of the page (13900KS: 9 of 11 cards)
-  const quiet = (g: DeviceGuide) => (g.level === "ok" || g.level === "info") && !(S.cat?.drivers ?? []).some((x) => !x.instead && x.devices.some((d) => g.dev_ids.includes(d.instance))) && !(g.apps ?? []).some((a) => a.winget.some((id) => S.apps?.updates.some((u) => u.id === id && !u.ignored) || S.job?.ids.includes(id) || S.guideDone[id] || S.appResults.some((r) => r.id === id)));
+  const quiet = (g: DeviceGuide) => (g.level === "ok" || g.level === "info") && !g.suite?.unread.length && !(S.cat?.drivers ?? []).some((x) => !x.instead && x.devices.some((d) => g.dev_ids.includes(d.instance))) && !(g.apps ?? []).some((a) => a.winget.some((id) => S.apps?.updates.some((u) => u.id === id && !u.ignored) || S.job?.ids.includes(id) || S.guideDone[id] || S.appResults.some((r) => r.id === id)));
   const rest = list.filter(quiet), now = list.filter((g) => !quiet(g));
   return `<h2>${esc(t("按设备的建议"))}</h2><p class="muted small">${esc(t("认出了这些设备：每个该不该更新、去哪下载、下载哪一项，都写在下面。"))}</p>
     ${now.length ? cards(now) : ""}
@@ -4473,10 +4501,11 @@ function guidesHtml(list: DeviceGuide[]): string {
           <div class="meta">${esc(names(g.devices))}</div>
           ${g.driver ? `<div class="meta">${esc(t("现在：{driver}", { driver: g.driver }))}${g.generic ? ` <span class="tag warn">${esc(t("Windows 通用驱动"))}</span>` : ""}</div>` : ""}
           ${cat}
-          ${(g.apps ?? []).map((a) => guideAppHtml(a)).join("")}
+          ${(g.apps ?? []).map((a) => (g.suite && a.version ? "" : guideAppHtml(a))).join("")}
           <p>${esc(g.advice)}</p>
+          ${g.suite ? suiteHtml(g.suite, g.apps?.[0]) : ""}
           ${steps.length ? `<ul class="g-steps">${steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
-          ${g.url || g.search ? `<div class="g-actions">${g.url ? `<button class="btn sm" data-act="url" data-url="${esc(g.url)}">${esc(g.url_label || t("打开官网"))}</button>` : ""}
+          ${g.url || g.search ? `<div class="g-actions">${g.suite?.can_open && g.apps?.[0] ? `<button class="btn sm" data-act="vendor-open" data-tool="razer-synapse">${esc(t("打开 {app}", { app: g.apps[0].name }))}</button>` : ""}${g.url ? `<button class="btn sm" data-act="url" data-url="${esc(g.url)}">${esc(g.url_label || t("打开官网"))}</button>` : ""}
             ${g.search ? `<button class="btn sm" data-act="copy" data-text="${esc(g.search)}">${esc(t("复制型号"))}</button>` : ""}</div>` : ""}
         </div>`;
       })

@@ -722,6 +722,41 @@ const CASES = {
 
   /** ASUS's services that outlived its programs: switched off first and only after a dialog that names them,
    *  removed only in the last step, and nothing is offered while something else of ASUS's is there */
+  async razer(out) {
+    const svc = (name, state) => ({ name, what: `What ${name}`, version: "1.2.3", state });
+    const card = async (services, more = {}) => {
+      const a = structuredClone(FINE);
+      a.scan_drivers.guides = [{
+        level: "ok", key: "usb:1532", kind: "", title: "SAMPLE BRAND", bus: "USB", devices: ["Sample mouse"], dev_ids: [], driver: "", generic: false, advice: "SAMPLE ADVICE", pick: "", compare: "", search: "",
+        url: "https://example.com/", url_label: "SAMPLE LINK", apps: [{ name: "Sample Synapse", winget: [], version: "4.5.6", can_install: false }],
+        suite: { parts: [{ name: "Sample part", version: "7.8.9" }], services, can_open: true, unread: [] }, ...more,
+      }];
+      await open(a);
+      await go("drivers");
+      return js(`(() => { const c = [...document.querySelectorAll("#main .guide")].find((x) => x.textContent.includes("SAMPLE BRAND"));
+        const folded = !!c.closest("details:not([open])"); document.querySelectorAll("#main details").forEach((d) => (d.open = true));
+        return { folded, text: c.innerText, rows: [...c.querySelectorAll("tr")].map((r) => r.innerText), open: !!c.querySelector('[data-act="vendor-open"]') }; })()`);
+    };
+    const all = ["running", "starting", "failed", "stopped", "manual", "disabled", "unknown"];
+    let c = await card(all.map((s) => svc(`Svc-${s}`, s)), { level: "tip" });
+    if (!c.text.includes("看不到有没有更新的版本") || /最新|没有更新的。/.test(c.text)) out.push(`the card doesn't say that newer versions can't be seen: ${c.text}`);
+    if (!c.rows.some((r) => r.includes("Sample part") && r.includes("7.8.9"))) out.push("a part's version isn't listed");
+    for (const [s, word] of [["running", "运行中"], ["starting", "正在启动"], ["failed", "没在运行"], ["stopped", "已停止"], ["manual", "手动启动"], ["disabled", "已禁用"], ["unknown", "没读到"]])
+      if (!c.rows.some((r) => r.includes(`Svc-${s}`) && r.includes("1.2.3") && r.includes(word))) out.push(`the service that is ${s} isn't listed with that state`);
+    const about = (what) => c.text.split("\n").find((l) => l.includes(what)) ?? "";
+    if (!about("现在却停着").includes("What Svc-failed（Svc-failed）") || about("现在却停着").includes("Svc-stopped")) out.push(`the failed service isn't the one named: ${about("现在却停着")}`);
+    if (!about("被禁用了").includes("Svc-disabled")) out.push("the disabled service isn't named");
+    if (!c.open) out.push("Synapse can't be opened from the card");
+    const tool = await js(`(async () => { __args.length = 0; document.querySelector('#main .guide [data-act="vendor-open"]').click(); await __until(() => __args.length); return __args.find((x) => x[0] === "open_vendor_tool")?.[1]; })()`);
+    if (tool?.tool !== "razer-synapse") out.push(`the button opens ${JSON.stringify(tool)}`);
+
+    // nothing to do: folded with the others; something unread: in sight and named
+    c = await card([svc("SvcOne", "running")]);
+    if (!c.folded || /却停着|被禁用|没读到/.test(c.text)) out.push(`a card without a fault asks for something: ${c.text}`);
+    c = await card([], { suite: { parts: [], services: [], can_open: false, unread: ["SOURCE"] } });
+    if (c.folded || !c.text.includes("这次没读到：SOURCE")) out.push(`what couldn't be read isn't in sight: ${c.text}`);
+    if (c.open) out.push("the card offers to open a Synapse that has no shortcut");
+  },
   async orphans(out) {
     const svc = (name, running, state = "on") => ({ name, what: `What ${name}`, file: `c:\\sample\\${name}.exe`, state, running, gone: name === "SvcTwo" });
     const orphans = (phase, more = {}) => ({ phase, services: [svc("SvcOne", true), svc("SvcTwo", false)], others: [], unread: [], lights: ["SAMPLE LIGHT"], lights_stay: false, undo: 0, hidden: false, ...more });

@@ -53,6 +53,8 @@ pub struct DeviceGuide {
     pub search: String,
     /// peripheral cards: the brand's apps, so the window can offer their update or install
     pub apps: Vec<GuideApp>,
+    /// the Razer card: the versions of Razer's parts and the state of its services
+    pub suite: Option<crate::razer::Suite>,
 }
 
 /// A brand app a peripheral card names (`peripherals`).
@@ -86,6 +88,8 @@ pub struct Ctx<'a> {
     pub board_product: String,
     pub cpu: String,
     pub win11: bool,
+    /// Razer's software on this PC (`razer::read`)
+    pub razer: Option<crate::razer::Suite>,
 }
 
 pub fn build(c: &Ctx) -> Vec<DeviceGuide> {
@@ -131,6 +135,7 @@ fn guide(level: &'static str, key: String, kind: String, title: String) -> Devic
         url_label: String::new(),
         search: String::new(),
         apps: vec![],
+        suite: None,
     }
 }
 
@@ -808,6 +813,12 @@ fn peripherals(c: &Ctx) -> Vec<DeviceGuide> {
                 tr!("另外几个设备要用 {app} 才能调灯光、按键和升级固件，不装也能正常用", app = app_name)
             };
         }
+        if b.vid == "1532" {
+            g.suite = c.razer.clone();
+            if g.suite.as_ref().is_some_and(|s| s.services.iter().any(|x| x.state == "failed")) {
+                g.level = "tip";
+            }
+        }
         out.push(g);
     }
     out
@@ -885,7 +896,7 @@ mod tests {
             }
         }
         let devs = crate::drivers::raw_devices_for_guide();
-        let ctx = Ctx { devs: &devs, apps: &apps, board: None, board_product: String::new(), cpu: String::new(), win11: true };
+        let ctx = Ctx { devs: &devs, apps: &apps, board: None, board_product: String::new(), cpu: String::new(), win11: true, razer: None };
         for g in peripherals(&ctx) {
             println!("card {} {}: {:?} | {} | apps {:?}", g.key, g.title, g.devices, g.driver, g.apps.iter().map(|a| (&a.name, &a.version)).collect::<Vec<_>>());
         }
@@ -956,7 +967,7 @@ mod tests {
         ];
         let apps = vec![app("AMD Chipset Software", "8.11.26.148"), app("Razer Synapse", "4.0.896"), app("L-Connect 3 1.6.30", "1.6.30")];
         let board = Some(Board { label: "BIOSTAR".into(), url: "https://www.biostar.com.tw/".into(), model: "X870E VALKYRIE".into() });
-        let c = Ctx { devs: &devs, apps: &apps, board, board_product: "X870E VALKYRIE".into(), cpu: "AMD Ryzen 9 7950X3D 16-Core Processor".into(), win11: true };
+        let c = Ctx { devs: &devs, apps: &apps, board, board_product: "X870E VALKYRIE".into(), cpu: "AMD Ryzen 9 7950X3D 16-Core Processor".into(), win11: true, razer: None };
         let g = build(&c);
         let keys: Vec<(&str, &str)> = g.iter().map(|x| (x.level, x.key.as_str())).collect();
         assert_eq!(
@@ -975,6 +986,22 @@ mod tests {
         assert!(bt.advice.contains("Qualcomm FastConnect 7800"));
     }
 
+    /// Razer's services on its card: one that failed makes the card ask for something, a stopped or
+    /// switched-off one doesn't, and no other brand's card shows them.
+    #[test]
+    fn razers_services_on_its_card() {
+        let devs = vec![dev("MOUSE", "Razer DeathAdder V4 Pro", r"USB\VID_1532&PID_00D0\5", false), dev("USB", "NZXT Kraken", r"USB\VID_1E71&PID_2124\6", false)];
+        let apps = vec![app("Razer Synapse", "4.0.896"), app("NZXT CAM 4.76.9", "4.76.9")];
+        for (state, level) in [("running", "ok"), ("stopped", "ok"), ("disabled", "ok"), ("unknown", "ok"), ("failed", "tip")] {
+            let service = crate::razer::Service { name: "Razer Elevation Service".into(), what: String::new(), version: String::new(), state };
+            let razer = Some(crate::razer::Suite { parts: vec![], services: vec![service], can_open: true, unread: vec![] });
+            let g = build(&Ctx { devs: &devs, apps: &apps, board: None, board_product: String::new(), cpu: String::new(), win11: true, razer });
+            let card = |key: &str| g.iter().find(|x| x.key == key).unwrap();
+            assert_eq!((card("usb:1532").level, card("usb:1532").suite.is_some()), (level, true), "{state}");
+            assert_eq!((card("usb:1E71").level, card("usb:1E71").suite.is_none()), ("ok", true), "{state}");
+        }
+    }
+
     #[test]
     fn brand_gear_with_generic_names() {
         // the 13900KS's NZXT device and NZXT CAM, 2026-12-17
@@ -988,7 +1015,7 @@ mod tests {
             dev("HIDCLASS", "HID-compliant vendor-defined device", r"HID\VID_0CF2&PID_A200\7", true),
         ];
         let apps = vec![app("NZXT CAM 4.76.9", "4.76.9")];
-        let c = Ctx { devs: &devs, apps: &apps, board: None, board_product: String::new(), cpu: String::new(), win11: true };
+        let c = Ctx { devs: &devs, apps: &apps, board: None, board_product: String::new(), cpu: String::new(), win11: true, razer: None };
         let g = build(&c);
         let nzxt = g.iter().find(|x| x.key == "usb:1E71").expect("NZXT card");
         assert_eq!((nzxt.level, nzxt.driver.as_str()), ("ok", "已装 NZXT CAM 4.76.9"));
@@ -1007,7 +1034,7 @@ mod tests {
             dev("USB", "USB Composite Device", r"USB\VID_1E71&PID_2124\640F", true),
         ];
         let apps = vec![app("Razer Synapse", "4.0.896"), app("NZXT CAM 4.76.9", "4.76.9")];
-        let c = Ctx { devs: &devs, apps: &apps, board: None, board_product: String::new(), cpu: String::new(), win11: true };
+        let c = Ctx { devs: &devs, apps: &apps, board: None, board_product: String::new(), cpu: String::new(), win11: true, razer: None };
         let g = build(&c);
         let card = |key: &str| g.iter().find(|x| x.key == key).unwrap_or_else(|| panic!("{key}")).apps.clone();
         // Razer: installed, but no winget package that tracks Synapse
@@ -1048,7 +1075,7 @@ mod tests {
         ];
         let apps = vec![app("AMD Chipset Software", "8.11.26.148")];
         let board = Some(Board { label: "MSI".into(), url: "https://www.msi.com/support".into(), model: "B850MPOWER".into() });
-        let c = Ctx { devs: &devs, apps: &apps, board, board_product: "B850MPOWER (MS-7E83)".into(), cpu: "AMD Ryzen 7 8700G w/ Radeon 780M Graphics".into(), win11: true };
+        let c = Ctx { devs: &devs, apps: &apps, board, board_product: "B850MPOWER (MS-7E83)".into(), cpu: "AMD Ryzen 7 8700G w/ Radeon 780M Graphics".into(), win11: true, razer: None };
         let g = build(&c);
         let keys: Vec<(&str, &str)> = g.iter().map(|x| (x.level, x.key.as_str())).collect();
         assert_eq!(keys, [("info", "realtek:pci:8126"), ("info", "realtek:usb:0DB0:CC78"), ("info", "mediatek-wireless"), ("ok", "amd-chipset")]);
@@ -1078,7 +1105,7 @@ mod tests {
         ];
         let apps = vec![app("MSI Center SDK", "3.2026.0810.01")];
         let board = Some(Board { label: "ASRock".into(), url: "https://www.asrock.com/support/index.asp".into(), model: "X870E Taichi OCF".into() });
-        let c = Ctx { devs: &devs, apps: &apps, board, board_product: "X870E Taichi OCF".into(), cpu: "AMD Ryzen 7 9800X3D 8-Core Processor".into(), win11: true };
+        let c = Ctx { devs: &devs, apps: &apps, board, board_product: "X870E Taichi OCF".into(), cpu: "AMD Ryzen 7 9800X3D 8-Core Processor".into(), win11: true, razer: None };
         let g = build(&c);
         let msi = g.iter().find(|x| x.key == "usb:0DB0").expect("MSI card");
         assert_eq!(msi.apps.len(), 1);
@@ -1098,7 +1125,7 @@ mod tests {
         assert!(split_cache_x3d("AMD Ryzen 9 9955HX3D 16-Core Processor") && split_cache_x3d("AMD Ryzen 9 7950X3D 16-Core Processor"));
         assert!(!split_cache_x3d("AMD Ryzen 9 9950X3D2 16-Core Processor") && !split_cache_x3d("AMD Ryzen 7 9800X3D 8-Core Processor"));
         let devs = vec![dev("SYSTEM", "AMD GPIO Controller", r"PCI\VEN_1022&DEV_14D8&SUBSYS_00", false)];
-        let c = Ctx { devs: &devs, apps: &[], board: None, board_product: "B650M PRO RS".into(), cpu: "AMD Ryzen 9 9950X3D 16-Core Processor".into(), win11: true };
+        let c = Ctx { devs: &devs, apps: &[], board: None, board_product: "B650M PRO RS".into(), cpu: "AMD Ryzen 9 9950X3D 16-Core Processor".into(), win11: true, razer: None };
         let g = build(&c);
         assert_eq!(g[0].level, "warn");
         assert!(g[0].url.ends_with("/am5/b650.html"));
