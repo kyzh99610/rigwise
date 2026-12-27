@@ -2,7 +2,7 @@
 // stand-in backend whose answers page-data.mjs makes from the page's own types. No real PC's data is
 // in here, nothing on this PC is read or changed, and no window opens.
 //
-//   npm run page-test                 everything except the layout check (about 40 s)
+//   npm run page-test                 everything except the layout check (about 3 minutes)
 //   npm run page-test -- ticks ime    only these cases
 //   npm run page-test -- --layout     every page in every language at two window sizes, too
 //   npm run page-test -- layout --layout=de,fr    only the layout check, only in these languages
@@ -67,7 +67,7 @@ const SHIM = (answers, lang, fail) => `
   try { localStorage.clear(); } catch {}
   window.__answers = ${JSON.stringify(answers)};
   window.__fail = new Set(${JSON.stringify(fail)});
-  window.__calls = []; window.__args = []; window.__cb = {}; window.__ev = {}; window.__slow = {};
+  window.__calls = []; window.__args = []; window.__cb = {}; window.__ev = {}; window.__slow = {}; window.__hold = {};
   let n = 0;
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
@@ -82,6 +82,7 @@ const SHIM = (answers, lang, fail) => `
       if (c === "get_language_info") return { setting: ${JSON.stringify(lang)}, current: ${JSON.stringify(lang)}, system: ${JSON.stringify(lang)}, languages: [[${JSON.stringify(lang)}, "Sample"]] };
       if (c === "get_translations") return ${lang === "zh-CN" ? "{}" : fs.readFileSync(path.join(APP, "src/locales", `${lang}.json`), "utf8")};
       if (__slow[c]) await new Promise((r) => setTimeout(r, __slow[c]));
+      if (__hold[c]) await __hold[c];
       if (__fail.has(c) || __fail.has("*")) throw "stand-in: " + c + " failed";
       if (!(c in __answers)) { __errors.push("no answer for the command " + c); throw "stand-in: no answer for " + c; }
       return structuredClone(__answers[c]);
@@ -89,7 +90,8 @@ const SHIM = (answers, lang, fail) => `
   };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__fire = (e, p) => __cb[__ev[e]]({ event: e, id: 1, payload: p });
-  window.__until = async (f, ms = 5000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (f()) return true; await new Promise((r) => setTimeout(r, 25)); } return false; };
+  // at least 40 looks: a browser that stood still for some seconds isn't a page that never got there
+  window.__until = async (f, ms = 5000) => { const t0 = Date.now(); for (let n = 0; n < 40 || Date.now() - t0 < ms; n++) { if (f()) return true; await new Promise((r) => setTimeout(r, 25)); } return false; };
 `;
 let shim = "";
 /** Opens the page anew with these answers and waits until its first scans are done. */
@@ -291,7 +293,7 @@ const CASES = {
       return { ...__args.find((x) => x[0] === "install_drivers")?.[1], said };
     })()`);
     // the graphics package goes in without Intel's window, so nobody is told to wait for one
-    if (!got?.said.includes("不会弹出 Intel 的窗口") || got.said.includes("请在它的窗口里") || !got.said.includes("屏幕会黑几秒")) out.push(`drivers: the question before Intel's graphics driver: ${got?.said}`);
+    if (!got?.said.includes("不会弹出 Intel 的窗口") || got.said.includes("请在它的窗口里") || !got.said.includes("屏幕会黑几秒") || !got.said.includes("可能还会装上 Intel 自己的软件")) out.push(`drivers: the question before Intel's graphics driver: ${got?.said}`);
     if (got?.intel?.join() !== "PCI-SAMPLE" || got.catalog.length || got.ids.length) out.push(`drivers: the button on the graphics card asks for ${JSON.stringify(got)}`);
     // no button where RigWise can't install the maker's driver
     await open({ ...d, scan_drivers: { ...d.scan_drivers, intel_offers: [{ ...offer, can_install: false }] } });
@@ -374,6 +376,138 @@ const CASES = {
     await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", ...at, button: "left", clickCount: 1 });
     await sleep(200);
     if ((await n()) !== before + 1) out.push("the click on 重新扫描 was lost");
+  },
+
+  /** what the mouse is over keeps its highlight while a scan's progress redraws the page */
+  async hover(out) {
+    await cdp("Emulation.setDeviceMetricsOverride", { width: 1240, height: 820, deviceScaleFactor: 1, mobile: false });
+    await open(FINE);
+    const at = [["home", '#nav [data-act="find"]'], ["home", '#nav [data-page="apps"]'], ["home", "#side-foot .side-ver"], ["home", "#main .card"], ["drivers", '#main [data-act="scan-drivers"]'], ["drivers", "#main .jumps button"], ["junk", '#main [data-act="scan-junk"]'], ["settings", "#main .switch"]];
+    for (const [page, sel] of at) {
+      await go(page);
+      const q = JSON.stringify(sel);
+      await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+      const p = JSON.parse(await js(`(() => { const e = document.querySelector(${q}); e?.scrollIntoView({ block: "nearest" }); const r = e?.getBoundingClientRect(); return JSON.stringify(r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null); })()`));
+      if (!p) { out.push(`${page}: ${sel} isn't there`); continue; }
+      await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", ...p });
+      const r = JSON.parse(await js(`(async () => {
+        const q = () => document.querySelector(${q}), frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+        const start = await __until(() => q().matches(":hover"), 1000);
+        let lost = 0, drawn = 0;
+        const seen = new MutationObserver((m) => { drawn += m.length; });
+        for (let i = 0; i < 10; i++) {
+          // a change of the page's own each time, so that a redraw really has something to do
+          document.querySelector("#main").append("x");
+          seen.observe(document.querySelector("#main"), { childList: true });
+          __fire("progress", { task: "catdrv", item: "", stage: "search", message: "SAMPLE " + i, percent: null });
+          await frame();
+          // the page has just been redrawn, and this is what the frame shows
+          if (!q().matches(":hover")) lost++;
+          await frame();
+        }
+        seen.disconnect();
+        return JSON.stringify({ start, lost, drawn });
+      })()`));
+      if (!r.start) out.push(`${page}: the mouse isn't over ${sel}`);
+      if (r.drawn < 10) out.push(`${page}: the progress didn't redraw the page`);
+      if (r.lost) out.push(`${page}: ${sel} lost its highlight at ${r.lost} of 10 redraws`);
+    }
+    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+    await cdp("Emulation.clearDeviceMetricsOverride");
+    // and so do marked text, the box one is choosing in, and a list scrolled part of the way (a low window)
+    const redraws = `for (let i = 0; i < 5; i++) { __fire("progress", { task: "catdrv", item: "", stage: "search", message: "SAMPLE again " + i, percent: null }); await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))); }`;
+    await go("drivers");
+    const marked = JSON.parse(await js(`(async () => { getSelection().selectAllChildren(document.querySelector("#main .sub")); const was = getSelection().toString(); ${redraws} return JSON.stringify([was, getSelection().toString()]); })()`));
+    if (!marked[0] || marked[0] !== marked[1]) out.push(`marked text is lost: ${JSON.stringify(marked)}`);
+    await go("bench");
+    const box = JSON.parse(await js(`(async () => { const b = document.querySelector("#main select"); b.focus(); ${redraws} return JSON.stringify([!!b, b.isConnected, document.activeElement === b]); })()`));
+    if (box.includes(false)) out.push(`a drop-down list was replaced: ${JSON.stringify(box)}`);
+    const list = JSON.parse(await js(`(async () => { const l = document.querySelector("#nav .nav-list"); l.scrollTop = 40; const was = l.scrollTop; ${redraws} return JSON.stringify([was, document.querySelector("#nav .nav-list").scrollTop]); })()`));
+    if (!list[0] || list[0] !== list[1]) out.push(`the sidebar's list jumped: ${JSON.stringify(list)}`);
+  },
+
+  /** a redraw keeps what didn't change (main.ts, redraw): what comes out must be what a page drawn anew
+   *  shows, and a control never turns into another program's */
+  async redraw(out) {
+    const SNAP = `(() => {
+      const main = document.querySelector("#main"), c = main.cloneNode(true);
+      for (const e of c.querySelectorAll("*")) {
+        e.removeAttribute("data-ph");
+        if (e.style) e.style.animationDelay = "";
+        for (const n of ["style", "class"]) if (e.getAttribute(n) === "") e.removeAttribute(n);
+      }
+      const state = [...main.querySelectorAll("input, select, textarea, details")].map((e) => [e.tagName, e.id, e.dataset.id, e.checked, e.value, e.open, e.disabled]);
+      return JSON.stringify([c.innerHTML.replaceAll("><", ">\\n<"), JSON.stringify(state).replaceAll("],[", "],\\n[")]);
+    })()`;
+    const frame = `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))`;
+    const tell = `__fire("progress", { task: "none", item: "", stage: "search", message: "", percent: null })`;
+    const compare = async (what) => {
+      // the clock stands still meanwhile, so that no "2 min ago" moves on between the two looks
+      const [kept, anew] = JSON.parse(await js(`(async () => {
+        const clock = Date.now, at = Date.now();
+        Date.now = () => at;
+        try {
+          ${tell}; await ${frame};
+          const kept = ${SNAP};
+          document.querySelector("#main").replaceChildren(); ${tell}; await ${frame};
+          return "[" + kept + "," + ${SNAP} + "]";
+        } finally { Date.now = clock; }
+      })()`));
+      kept.forEach((k, i) => {
+        if (k === anew[i]) return;
+        const [a, b] = [k.split("\n"), anew[i].split("\n")], at = Math.max(0, a.findIndex((x, j) => x !== b[j]));
+        out.push(`${what}: ${i ? "a control" : "the page"} differs: ${(a[at] ?? "(end)").slice(0, 160)} | drawn anew: ${(b[at] ?? "(end)").slice(0, 160)}`);
+      });
+      return kept[0];
+    };
+    // a scan's spinner turns for half a second at least: not here
+    const hurry = () => js(`(() => { const real = window.setTimeout.bind(window); window.setTimeout = (f, ms, ...a) => real(f, ms > 100 && ms < 2000 ? 20 : ms, ...a); })()`);
+    const other = async (answers) => js(`(async () => { Object.assign(__answers, ${JSON.stringify(answers)}); const n = __calls.length;
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "F5", bubbles: true, cancelable: true }));
+      __answers.sensors_latest && __fire("sensors", __answers.sensors_latest);
+      await __until(() => __calls.length > n, 200); await new Promise((r) => setTimeout(r, 150)); })()`);
+    for (const view of VIEWS) {
+      await open(FULL);
+      await hurry();
+      await go(view);
+      const full = await compare(`${view}, full`);
+      await other(EMPTY);
+      const empty = await compare(`${view}, after a rescan that found nothing`);
+      await other(FULL);
+      await compare(`${view}, after a rescan that found a lot`);
+      if (["apps", "drivers", "junk", "disks", "startup", "registry"].includes(view) && full === empty) out.push(`${view}: the rescan changed nothing`);
+    }
+    // a box the user ticked, then all of them on and off: the page shows what will be installed
+    await open(FULL);
+    await go("apps");
+    const boxes = () => js(`JSON.stringify([...document.querySelectorAll('#main input[data-sel="apps"]:not(:disabled)')].map((x) => x.checked))`).then(JSON.parse);
+    const press = (q) => js(`(async () => { document.querySelector('${q}').click(); ${tell}; await ${frame}; })()`);
+    const first = await boxes();
+    await press('#main input[data-sel="apps"]:not(:disabled)');
+    const one = await boxes();
+    if (one[0] === first[0] || one.slice(1).join() !== first.slice(1).join()) out.push(`one tick: ${first} became ${one}`);
+    await compare("apps, one tick changed");
+    for (let i = 0; i < 2; i++) {
+      await press("#main [data-selall]");
+      const all = await boxes(), want = await js(`document.querySelector("#main [data-selall]").checked`);
+      if (all.some((x) => x !== want)) out.push(`all ${want ? "on" : "off"}: ${all}`);
+      await compare(`apps, all ${want ? "on" : "off"}`);
+      await press('#main input[data-sel="apps"]:not(:disabled)');
+      await press('#main input[data-sel="apps"]:not(:disabled)');
+    }
+    // the button that had the focus belongs to a program that is gone: the focus must not be on the next one's
+    await hurry();
+    const left = JSON.parse(await js(`(async () => {
+      const rows = [...document.querySelectorAll('#main input[data-sel="apps"]')], id = rows[0].dataset.id;
+      rows[0].focus();
+      __answers.scan_apps.updates = __answers.scan_apps.updates.filter((u) => u.id !== id);
+      document.querySelector('#main [data-act="scan-apps"]').click();
+      await __until(() => ![...document.querySelectorAll('#main input[data-sel="apps"]')].some((x) => x.dataset.id === id));
+      await ${frame};
+      return JSON.stringify({ rows: rows.length, left: document.querySelectorAll('#main input[data-sel="apps"]').length, id, on: document.activeElement?.dataset?.id ?? "" });
+    })()`));
+    if (left.rows < 2 || left.left !== left.rows - 1) out.push(`the rows of the app list: ${JSON.stringify(left)}`);
+    if (left.on) out.push(`the focus went from ${left.id} to ${left.on}`);
   },
 
   /** the overview says that everything is fine only when every source answered */
@@ -659,6 +793,56 @@ const CASES = {
     }
   },
 
+  /** an NVIDIA card that was taken out: its own uninstallers first and nothing to delete beside them, then
+   *  the driver packages, which go only after a dialog, and only the ticked ones */
+  async oldcard(out) {
+    const program = (part, name, first) => ({ key_name: `{SAMPLE}_${part}`, scope: "machine", x86: false, name, first });
+    const programs = [program("Display.Driver", "SAMPLE DRIVER", true), program("Display.PhysX", "SAMPLE PHYSX", false)];
+    const item = (id, path) => ({ id, kind: "driver", group: "driver", path, value: null, target: `sample ${id}`, size: 1000, files: 1, default_on: true, why: "", admin: true });
+    const start = async (old_card, items = [], cleaned = 0) => {
+      const a = structuredClone(FINE);
+      a.scan_leftovers = [{ key: "old-gpu-nvidia", name: "SAMPLE CARD SET", when: "", items, cleaned, orphans: null, old_card }];
+      a.scan_apps.installed = programs.map((p) => ({ ...structuredClone(FULL.scan_apps.installed[0]), ...p, removable: true, version: "" }));
+      a.uninstall_app = { ok: true, message: "Sample", remaining: [], startup: [], startable: [], leftover: null };
+      a.clean_leftovers = { confirm: null, restore_point: "", result: { done: 1, failed: 0, recycled: 0, reboot: false, backup: "", messages: [], left: 0 } };
+      await open(a);
+      await go("uninstall");
+    };
+    const card = () => js(`(() => { const p = [...document.querySelectorAll("#main .panel")].find((x) => x.innerText.includes("SAMPLE CARD SET")); return { text: p?.innerText ?? "", acts: [...(p?.querySelectorAll("button") ?? [])].map((b) => b.dataset.act) }; })()`);
+    const answer = (act, command, button) => js(`(async () => {
+      __args.length = 0;
+      const p = [...document.querySelectorAll("#main .panel")].find((x) => x.innerText.includes("SAMPLE CARD SET"));
+      p.querySelector('[data-act="${act}"]').click();
+      await __until(() => document.querySelector(".modal"));
+      const said = document.querySelector(".modal").innerText, early = __args.some((x) => x[0] === "${command}");
+      document.querySelector('.modal [data-m="${button}"]').click();
+      await new Promise((r) => setTimeout(r, 120));
+      return { said, early, args: __args.find((x) => x[0] === "${command}")?.[1] };
+    })()`);
+
+    await start({ card: "SAMPLE RTX", phase: "programs", programs });
+    let c = await card();
+    if (!c.text.includes("SAMPLE RTX") || !c.text.includes("外接显卡") || !c.text.includes("第 1 步")) out.push(`step 1: ${c.text.slice(0, 400)}`);
+    if (c.acts.includes("clean-leftovers") || c.acts.filter((x) => x === "uninstall-app").length !== 2) out.push(`step 1 offers ${c.acts}`);
+    if (c.text.split("PhysX，拿不准").length !== 2) out.push("not exactly PhysX is said to be safe to keep");
+    const un = await answer("uninstall-app", "uninstall_app", "ok");
+    if (un.early || un.args?.target?.key_name !== "{SAMPLE}_Display.Driver") out.push(`uninstalling asked for ${JSON.stringify(un.args)}`);
+
+    await start({ card: "", phase: "drivers", programs: [] }, [item("one", "oem1.inf"), item("two", "oem2.inf")]);
+    c = await card();
+    if (!c.text.includes("第 2 步") || !c.text.includes("这台电脑里没有 NVIDIA 显卡") || c.acts.includes("uninstall-app")) out.push(`step 2: ${c.acts} ${c.text.slice(0, 400)}`);
+    const no = await answer("clean-leftovers", "clean_leftovers", "cancel");
+    if (no.early || no.args) out.push("driver packages went without the dialog's yes");
+    if (!no.said.includes("2 个驱动包直接删除，没有备份")) out.push(`the dialog doesn't say that they are gone for good: ${no.said}`);
+    await js(`document.querySelector('#main input[data-sel="leftovers"][data-id="one"]').click()`);
+    const yes = await answer("clean-leftovers", "clean_leftovers", "ok");
+    if (JSON.stringify(yes.args?.ids) !== '["two"]' || yes.args?.key !== "old-gpu-nvidia") out.push(`the clean-up asked for ${JSON.stringify(yes.args)}`);
+
+    await start(null, [], 7);
+    c = await card();
+    if (c.acts.includes("clean-leftovers") || !c.text.includes("7")) out.push(`afterwards: ${c.text.slice(0, 200)}`);
+  },
+
   /** the gentle memory test: off until the user ticks it, the tick reaches the backend, its dialog says
    *  what it may miss, and the window shows what the backend says of the pace */
   async gentle(out) {
@@ -864,6 +1048,36 @@ const CASES = {
     }
   },
 
+  /** the memory table without the sticks' own data (no PawnIO): the rating comes from the part number, and
+   *  the running speed is amber only at the defaults, not when a profile or a hand-set speed runs */
+  async memory(out) {
+    const profile = (speed, cl) => ({ ...structuredClone(FULL.hw_info.ring0.spd[0].profiles[0]), name: "XMP", speed, cl });
+    const kit = { part: "JHE6800U3416JGRGB", kind: "DDR5", speed: 5600, rated_speed: 6800, rated_cl: 34 };
+    for (const [name, stick, spd, amber, from] of [
+      ["set to 6000 by hand", { ...kit, configured: 6000 }, null, false, "型号推算"],
+      ["at the defaults", { ...kit, configured: 5600 }, null, true, "型号推算"],
+      ["below the defaults", { ...kit, configured: 4800 }, null, true, "型号推算"],
+      ["a board that echoes the running speed", { ...kit, speed: 6000, configured: 6000 }, null, true, "型号推算"],
+      ["set to 6000 by hand, SPD read", { ...kit, configured: 6000 }, { jedec: profile(5600, 46), profiles: [profile(6800, 34)] }, false, "SPD"],
+      ["at the defaults, SPD read", { ...kit, configured: 5600 }, { jedec: profile(5600, 46), profiles: [profile(6800, 34)] }, true, "SPD"],
+      ["a part number that says nothing", { ...kit, configured: 5600, rated_speed: 0, rated_cl: null }, null, false, ""],
+    ]) {
+      const a = structuredClone(FINE);
+      a.hw_info.memory.modules = [{ ...structuredClone(FULL.hw_info.memory.modules[0]), slot: "SLOT-A", ...stick }];
+      a.hw_info.ring0.spd = spd ? [{ ...structuredClone(FULL.hw_info.ring0.spd[0]), slot: "SLOT-A", ...spd }] : [];
+      await open(a);
+      await go("hardware");
+      const r = await js(`(() => { const row = [...document.querySelectorAll("#main tr")].find((x) => x.cells[0]?.innerText.trim() === "SLOT-A" && x.innerText.includes("${kit.part}"));
+        return row && { rated: row.cells[3].innerText, amber: row.cells[4].classList.contains("warn-text"), cl: row.cells[5].innerText }; })()`);
+      if (!r) { out.push(`${name}: the stick isn't in the table`); continue; }
+      if (r.amber !== amber) out.push(`${name}: the running speed is ${r.amber ? "" : "not "}amber`);
+      const speed = stick.rated_speed || stick.speed;
+      if (!r.rated.replace(/[^0-9]/g, "").startsWith(String(speed))) out.push(`${name}: rated "${r.rated}", not ${speed}`);
+      if ((from && !r.rated.includes(from)) || (!from && /SPD|型号推算/.test(r.rated))) out.push(`${name}: the rating's source is "${r.rated}"`);
+      if (stick.rated_cl && !r.cl.includes("CL34")) out.push(`${name}: the timing says "${r.cl}"`);
+    }
+  },
+
   /** while another program has a bus lock, the monitor names the readings that are missing for it and who
    *  has it; the CPU temperature's tile blames the bus only when that is one of them */
   async bus(out) {
@@ -951,8 +1165,9 @@ const CASES = {
       ["two", "search", null], ["two", "download", 100], ["two", "verify", null], ["two", "ready", null],
       ["one", "install", null], ["one", "done", null], ["network", "check", null], ["two", "install", null], ["two", "done", null],
     ]) {
-      // these two are looked for below; on a busy PC the page may take longer than 90 ms to draw them
-      const drawn = stage === "ready" ? `[...document.querySelectorAll("#main .status")].some((x) => x.innerText.trim() === "已下载")` : item === "two" && stage === "download" ? `document.querySelector(".job")?.innerText.includes("第 2 / 2 项")` : "true";
+      // these three are looked for below; on a busy PC the page may take longer than 90 ms to draw them
+      const drawn = stage === "ready" ? `[...document.querySelectorAll("#main .status")].some((x) => x.innerText.trim() === "已下载")` : item === "two" && stage === "download" ? `document.querySelector(".job")?.innerText.includes("第 2 / 2 项")`
+        : item === "two" && stage === "done" ? `document.querySelector(".job .bar.big i")?.style.width === "100%"` : "true";
       const r = await js(`(async () => { __fire("progress", { task: "drivers", item: "${item}", stage: "${stage}", message: "Sample", percent: ${percent} }); await new Promise((r) => setTimeout(r, 90)); await __until(() => ${drawn}, 3000);
         return { pct: parseFloat(document.querySelector(".job .bar.big i")?.style.width || "NaN"), job: document.querySelector(".job")?.innerText ?? "", rows: [...document.querySelectorAll("#main .status")].map((x) => [x.innerText.trim(), x.className]) }; })()`);
       if (!(r.pct >= last)) out.push(`${item} ${stage}: the bar for all goes from ${last} % to ${r.pct} %`);
@@ -988,6 +1203,28 @@ const CASES = {
       return { early, shown, asked, off, gone, question };
     })()`);
     if (r.early || !r.shown || !r.asked || !r.off || !r.gone || !r.question) out.push(`the way out of the restore point: ${JSON.stringify(r)}`);
+  },
+
+  /** a drive that needs three firmware tools one after another: only the first one can be downloaded */
+  async firmware(out) {
+    const step = (from, to) => ({ from, to, row: `GE PRO (FW: ${from})`, date: "2026-01-02", url: `https://example.com/${to}.zip` });
+    const show = async (fw) => {
+      const a = structuredClone(FINE);
+      a.scan_disks.disks = [{ ...a.scan_disks.disks[0], fw, tool: null }];
+      await open(a);
+      await go("disks");
+      return js(`({ text: document.querySelector("#main .disk").innerText, links: [...document.querySelectorAll('#main .disk [data-act="url"]')].map((x) => x.dataset.url) })`);
+    };
+    const guide = { model: "TM8FFS002T", newest: "D4", steps: [step("A1", "B2"), step("B2", "C3"), step("C3", "D4")], checked: "2026-01-03" };
+    let p = await show(guide);
+    if (p.links.join() !== "https://example.com/B2.zip") out.push(`three steps: links to ${p.links}`);
+    if (!p.text.includes("A1 → D4") || !p.text.includes("3 次") || !p.text.includes("固件是 A1") || !p.text.includes("是不是 B2")) out.push(`three steps: ${p.text.slice(0, 400)}`);
+    p = await show({ ...guide, steps: guide.steps.slice(2) });
+    if (p.links.join() !== "https://example.com/D4.zip" || p.text.includes("要依次更新")) out.push(`the last step: ${p.links} ${p.text.slice(0, 300)}`);
+    p = await show({ ...guide, steps: [] });
+    if (p.links.length || !p.text.includes("固件 D4 是")) out.push(`nothing left to do: ${p.links} ${p.text.slice(0, 300)}`);
+    p = await show(null);
+    if (p.links.length || /TEAMGROUP/.test(p.text)) out.push("a drive without a guide shows one");
   },
 
   /** registry entries ignored by mistake: the page says that some are ignored and brings them back, and
@@ -1058,6 +1295,357 @@ const CASES = {
     await go("winupdate");
     const then = await seen();
     if (first !== "shown:trouble,folded:absent" || then !== "shown:trouble,open:absent") out.push(`one of each: ${first}, then ${then}`);
+  },
+
+  /** 查找, the pinned 设置, the headings row, 界面大小, the waiting time, 撤销 and 一起处理: one dialog, then
+   *  exactly what it listed, in order, and nothing that was unticked or came up later */
+  async ux(out) {
+    const say = (what, ok, got) => { if (!ok) out.push(`${what}: ${JSON.stringify(got)}`); };
+    const key = (k, more = "") => js(`(document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true, cancelable: true${more} }))`);
+    const type = (q) => js(`(() => { const b = document.querySelector("#find-q"); b.value = ${JSON.stringify(q)}; b.dispatchEvent(new InputEvent("input", { bubbles: true })); })()`);
+    const upd = (id) => ({ ...structuredClone(FULL.scan_apps.updates[0]), id, name: `Sample ${id}`, installed: "1.0", available: "2.0", ignored: false });
+    const wu = (id, more = {}) => ({ ...structuredClone(FULL.scan_drivers.system_updates[0]), id, title: `Update ${id}`, optional: false, big: false, definitions: false, reboot: 0, ...more });
+    const drv = (id, more = {}) => ({ ...structuredClone(FULL.scan_drivers.wu_drivers[0]), id, title: `Driver ${id}`, class: "Net", older: false, absent: "", instead: "", ...more });
+    const junk = (id, size, on) => ({ ...structuredClone(FULL.scan_junk[0]), id, name: `Junk ${id}`, size, size_text: `${size}`, default_on: on, available: true, size_known: true });
+    const a = structuredClone(FINE);
+    a.scan_apps = { ...a.scan_apps, updates: ["old", "fresh", "gone"].map(upd), winget_error: "", offline: false };
+    a.apps_waiting = [{ id: "fresh", version: "2.0", hours: 30 }];
+    a.scan_drivers = { ...a.scan_drivers, wu_drivers: [drv("net"), drv("older", { older: true }), drv("bios", { class: "Firmware" })], system_updates: [wu("kb"), wu("defs", { definitions: true }), wu("extra", { optional: true })] };
+    a.scan_junk = [junk("small", 1, false), junk("temp", 50 * 2 ** 20, true), junk("huge", 3 * 2 ** 30, false), junk("none", 0, true)];
+    a.scan_registry = [{ ...structuredClone(FULL.scan_registry[0]), id: "dead", key: "dead", detail: "dead" }];
+    a.scan_startup = structuredClone(FULL.scan_startup);
+    a.apps_in_use = [];
+    const res = (id) => ({ ...structuredClone(FULL.update_apps[0]), id, name: id, ok: true, verified: true, reboot: false, message: "" });
+    a.update_apps = [res("old")];
+    a.install_drivers = { ...structuredClone(FULL.install_drivers), confirm: null, results: [res("net")] };
+    a.install_windows_updates = { ...structuredClone(FULL.install_windows_updates), confirm: null, results: [res("kb")] };
+    await open(a);
+    await js(`__until(() => __calls.includes("apps_waiting"))`);
+
+    // the badge and the overview count what can be done now
+    const badge = (p) => js(`document.querySelector('#nav [data-page="${p}"] .badge')?.innerText ?? ""`);
+    say("the software badge counts a version that still waits", (await badge("apps")) === "2", await badge("apps"));
+    say("Defender's definitions count as an update", (await badge("winupdate")) === "2", await badge("winupdate"));
+    await go("apps");
+    const row = await js(`(() => { const x = document.querySelector('#main input[data-sel="apps"][data-id="fresh"]'); const tr = x.closest("tr"); return { on: x.checked, text: tr.innerText, last: !tr.nextElementSibling, act: tr.querySelector('[data-act="item-allow"]')?.dataset.value }; })()`);
+    say("a version that still waits", !row.on && row.last && row.act === "2.0" && row.text.includes("约 30 小时后可以装"), row);
+
+    // 设置 is in sight however low the window is
+    for (const [width, height] of [[900, 600], [1280, 672], [1240, 740], [1240, 790]]) {
+      await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+      const pinned = await js(`(() => { const r = document.querySelector('#nav [data-page="settings"]').getBoundingClientRect(), l = document.querySelector("#nav .nav-list"); return { top: r.top, bottom: r.bottom, over: l.scrollHeight - l.clientHeight }; })()`);
+      say(`the sidebar doesn't fit at ${width} x ${height}`, pinned.top > 0 && pinned.bottom <= height && pinned.over <= 0, pinned);
+    }
+    await cdp("Emulation.clearDeviceMetricsOverride");
+    // 总览 on top and 查找 below it, and the version is a button one sees
+    const side = await js(`(() => { const top = (s) => document.querySelector(s).getBoundingClientRect().top, v = document.querySelector(".side-ver");
+      return { order: top('#nav [data-page="home"]') < top("#nav .nav-find") && top("#nav .nav-find") < top('#nav [data-page="apps"]'), frame: getComputedStyle(v).borderTopWidth, inside: v.getBoundingClientRect().bottom <= innerHeight }; })()`);
+    say("the sidebar's order or the version's frame", side.order && side.frame === "1px" && side.inside, side);
+
+    // 查找: keys, order, a jump into a folded part, nothing found, Escape
+    const found = () => js(`[...document.querySelectorAll("#find-root .find-row")].map((x) => x.querySelector(".find-name").innerText)`);
+    await go("home");
+    await key("k", ", ctrlKey: true");
+    say("查找 lists the pages first", (await found()).length === PAGES.length, await found());
+    await type("defender");
+    say("a Latin word finds the page", (await found())[0] === "安全体检", await found());
+    await type("界面大");
+    await key("Enter");
+    await js(`__until(() => document.querySelector("#main .flash"))`);
+    const there = await js(`({ find: !!document.querySelector(".find"), page: document.querySelector('#nav [data-page="settings"]').className, flash: document.querySelector("#main .flash")?.innerText.slice(0, 4) })`);
+    say("查找 goes to a setting", !there.find && there.page.includes("active") && there.flash === "界面大小", there);
+    await key("k", ", ctrlKey: true");
+    await type("qqqq");
+    say("nothing found says so", (await js(`document.querySelector(".find-list").innerText`)).includes("没有找到"), await found());
+    await key("Escape");
+    say("Escape closes it", !(await js(`!!document.querySelector(".find")`)), "still open");
+
+    // the headings row on a long page, and the size of the interface
+    const jumps = await js(`(async () => { const b = [...document.querySelectorAll("#main .jumps button")]; const h = [...document.querySelectorAll("#main h2")]; b.at(-1).click(); await new Promise((r) => setTimeout(r, 80)); return { same: b.length === h.length, scrolled: document.querySelector("#main").scrollTop > 0, on: b.findIndex((x) => x.classList.contains("on")) === b.length - 1 }; })()`);
+    say("the row of headings", jumps.same && jumps.scrolled && jumps.on, jumps);
+    await key("=", ", ctrlKey: true");
+    await js(`__until(() => localStorage.getItem("ui-zoom") === "1.1")`);
+    say("Ctrl + makes it larger", (await js(`document.querySelector('#main [data-act="zoom"].on')?.dataset.id`)) === "1.1", await js(`localStorage.getItem("ui-zoom")`));
+    await key("0", ", ctrlKey: true");
+
+    // clean-up: the largest first, what is empty folded, a large one that isn't ticked is named
+    await go("junk");
+    const j = await js(`({ rows: [...document.querySelectorAll('#main input[data-sel="junk"]')].map((x) => x.dataset.id + (x.closest("details") ? " folded" : "")).join(), note: document.querySelector("#main .note")?.innerText ?? "" })`);
+    say("the clean-up list", j.rows === "huge,temp,small,none folded" && j.note.includes("Junk huge"), j);
+
+    // startup: the filter
+    await go("startup");
+    const st = await js(`(() => { const n = () => document.querySelectorAll('#main [data-act="startup-toggle"], #main .hint').length; const all = document.querySelectorAll("#main tr").length; document.querySelector('#main [data-act="st-show"][data-id="off"]').click(); const off = document.querySelectorAll("#main tr").length; document.querySelector('#main [data-act="st-show"][data-id="all"]').click(); return { all, off, again: document.querySelectorAll("#main tr").length }; })()`);
+    say("the startup filter", st.off < st.all && st.again === st.all, st);
+
+    // ignoring a program can be taken back from the toast
+    await go("apps");
+    await js(`document.querySelector('#main [data-act="ignore-app"][data-id="gone"]').click(); __until(() => [...document.querySelectorAll(".toast button")].some((b) => b.innerText === "撤销"))`);
+    await js(`(async () => { [...document.querySelectorAll(".toast button")].find((b) => b.innerText === "撤销").click(); await new Promise((r) => setTimeout(r, 150)); })()`);
+    const ign = await js(`__args.filter((x) => x[0] === "set_app_ignored").map((x) => x[1].ignored)`);
+    say("撤销 after ignoring", JSON.stringify(ign) === "[true,false]", ign);
+
+    // 一起处理: what it lists, then exactly that, in order
+    await go("apps");
+    await js(`(() => { const x = document.querySelector('#main input[data-sel="apps"][data-id="gone"]'); if (x.checked) x.click(); })()`);
+    await go("home");
+    await js(`document.querySelector('#main [data-act="do-all"]').click(); __until(() => document.querySelector(".pick"))`);
+    const dlg = await js(`document.querySelector(".picks").innerText`);
+    const listed = ["Sample old", "Update kb", "Driver net", "Junk temp"], left = ["fresh", "gone", "defs", "extra", "older", "bios", "huge"];
+    say("一起处理 lists what is ticked", listed.every((x) => dlg.includes(x)) && !left.some((x) => dlg.includes(x)), dlg);
+    const none = await js(`(() => { const b = [...document.querySelectorAll("[data-pick]")]; b.forEach((x) => x.click()); const off = document.querySelector('[data-m="ok"]').disabled; b.forEach((x) => x.click()); return { off, on: !document.querySelector('[data-m="ok"]').disabled }; })()`);
+    say("nothing ticked, nothing to start", none.off && none.on, none);
+    // the registry is unticked: it stays as it is
+    await js(`[...document.querySelectorAll(".pick")].find((x) => x.innerText.includes("注册表")).querySelector("input").click(); __calls.length = 0; __args.length = 0; document.querySelector('[data-m="ok"]').click(); __until(() => document.querySelector('#main [data-act="batch-ok"]'), 15000)`);
+    const did = await js(`__args.filter(([c]) => ["update_apps", "install_drivers", "install_windows_updates", "clean_junk", "fix_registry"].includes(c))`);
+    const want = [["update_apps", { ids: ["old"] }], ["install_drivers", { ids: ["net"], nvidia: false, catalog: [], intel: [], amd: [] }], ["install_windows_updates", { ids: ["kb"] }], ["clean_junk", { ids: ["temp"] }]];
+    say("一起处理 did", did.length === want.length && want.every(([c, x], i) => did[i][0] === c && Object.entries(x).every(([k, v]) => JSON.stringify(did[i][1][k]) === JSON.stringify(v))), did);
+    const note = await js(`(() => { const n = document.querySelector('#main [data-act="batch-ok"]').closest(".note"); const r = { lines: n.querySelectorAll("li").length }; n.querySelector("button").click(); return { ...r, gone: !document.querySelector('#main [data-act="batch-ok"]') }; })()`);
+    say("its result", note.lines === 4 && note.gone, note);
+    for (const x of await js(LOOK)) out.push(x);
+
+    // a graphics card's memory chips: kind and maker, a driver that names no maker, one that says nothing
+    const chips = structuredClone(FULL), card = (mem_kind, mem_maker) => ({ ...structuredClone(FULL.hw_info.gpus[0]), no_driver: false, mem_kind, mem_maker });
+    chips.hw_info.gpus = [card("GDDR7", "MAKER"), card("GDDR6", ""), card("", "")];
+    await open(chips);
+    await go("hardware");
+    const memory = await js(`[...document.querySelectorAll("#main .kv")].map((x) => x.innerText.replace(/\\s+/g, " ")).filter((x) => x.startsWith("显存颗粒"))`);
+    say("the graphics card's memory chips", memory.length === 2 && memory[0].includes("GDDR7 · MAKER") && !memory[0].includes("没说") && memory[1].includes("GDDR6") && memory[1].includes("没说是哪家的"), memory);
+  },
+
+  /** The startup page while another job runs: its switches move, 做完后应用 waits for that job's end, asks
+   *  then and applies once; nothing is applied, or lost, without a word */
+  async later(out) {
+    const say = (what, ok, got) => ok || out.push(`${what}: ${JSON.stringify(got)}`);
+    const c = structuredClone(FULL), item = (id, enabled) => ({ ...structuredClone(FULL.scan_startup.items[0]), id, name: `ITEM ${id}`, kind: "run", needs_admin: false, enabled, hint: null });
+    c.scan_startup = { items: [item("one", true), item("two", false), { ...item("three", true), hint: { level: "fixed", text: "WHY" } }], unread: [] };
+    c.apply_startup = { results: [{ id: "one", name: "ITEM one", ok: true, message: "" }], confirm: null };
+    const job = async (ms) => {
+      await go("repair");
+      await js(`__slow.run_repair = ${ms}; document.querySelector('#main [data-act="repair"][data-id="sfc"]').click(); __until(() => document.querySelector('[data-m="ok"]'))`);
+      await js(`document.querySelector('[data-m="ok"]').click(); __until(() => document.querySelector(".job"))`);
+      await go("startup");
+    };
+    const flip = (id) => js(`document.querySelector('#main input[data-startup="${id}"]').click()`);
+    const press = (act) => js(`document.querySelector('#main [data-act="${act}"]').click()`);
+    const state = () => js(`(() => { const b = document.querySelector('#main [data-act="apply-startup"]'), x = (id) => document.querySelector('#main input[data-startup="' + id + '"]');
+      return { button: b.innerText, off: b.disabled, one: x("one")?.checked, two: x("two")?.checked, locked: ["one", "two", "three"].map((i) => x(i)?.disabled).join(), queued: !!document.querySelector('#main [data-act="startup-later-off"]'),
+        job: !!document.querySelector(".job"), modal: document.querySelector(".modal")?.innerText ?? "", applied: __args.filter(([c]) => c === "apply_startup").map(([, a]) => a.changes), toasts: [...document.querySelectorAll(".toast")].map((t) => t.innerText).join("|") }; })()`);
+    // the job's end, and the scan that follows when changes wait
+    const done = () => js(`__until(() => !document.querySelector(".job"))`);
+    const rested = () => js(`(async () => { for (let calm = 0; calm < 6; ) { await new Promise((r) => setTimeout(r, 50)); calm = document.querySelector('#main [data-act="scan-startup"] .spin') || document.querySelector(".job") ? 0 : calm + 1; } })()`);
+    const asked = () => js(`__until(() => document.querySelector(".modal"), 1500)`);
+    const answer = (m) => js(`(async () => { document.querySelector('.modal [data-m="${m}"]').click(); await new Promise((r) => setTimeout(r, 150)); })()`);
+
+    // chosen and queued while a repair runs; at its end one question, and one call with both
+    await open(c);
+    await job(1200);
+    let s = await state();
+    say("the switches during a job", s.job && s.locked === "false,false,true" && s.off && s.button.includes("做完后应用"), s);
+    await flip("one");
+    await flip("two");
+    await press("apply-startup");
+    s = await state();
+    say("queued", s.job && s.queued && s.off && s.one === false && s.two === true && s.button.includes("2") && !s.modal && !s.applied.length, s);
+    await done();
+    say("no question after the job", await asked(), await state());
+    s = await state();
+    say("the question after the job", s.modal.includes("刚才的任务做完了") && s.modal.includes("ITEM one") && s.modal.includes("ITEM two") && !s.applied.length, s);
+    // the changes themselves run: their switches wait
+    await change(`(a) => { a.scan_startup.items[0].enabled = false; a.scan_startup.items[1].enabled = true; __slow.apply_startup = 500; }`);
+    await answer("ok");
+    s = await state();
+    say("the switches while the changes are applied", s.job && s.locked === "true,true,true" && s.off, s);
+    await done();
+    await rested();
+    s = await state();
+    say("applied once", s.applied.length === 1 && s.applied[0].map((x) => x.id + x.enable).join() === "onefalse,twotrue" && !s.queued && !s.modal && s.button.includes("(0)"), s);
+
+    // 取消 in that question keeps the choices; 先不应用 and 放弃更改 take the queue away
+    await open(c);
+    await job(700);
+    await flip("one");
+    await press("apply-startup");
+    await done();
+    await asked();
+    await answer("cancel");
+    s = await state();
+    say("said no afterwards", !s.applied.length && s.one === false && s.button.includes("应用更改 (1)") && !s.off, s);
+    for (const [act, one] of [["startup-later-off", false], ["startup-reset", true]]) {
+      await job(700);
+      if ((await state()).one) await flip("one");
+      await press("apply-startup");
+      await press(act);
+      s = await state();
+      say(`${act} during the job`, s.job && !s.queued && s.one === one, s);
+      await done();
+      await rested();
+      s = await state();
+      say(`after ${act}`, !s.modal && !s.applied.length && s.one === one, s);
+    }
+
+    // never queued: nothing is asked. The switch stays where it was put
+    await job(700);
+    await flip("one");
+    await done();
+    await rested();
+    s = await state();
+    say("only switched, not queued", !s.modal && !s.applied.length && s.one === false, s);
+
+    // the job took one item away and switched the other itself: said, and nothing is applied
+    await open(c);
+    await job(700);
+    await flip("one");
+    await flip("two");
+    await press("apply-startup");
+    await change(`(a) => { a.scan_startup.items = [{ ...a.scan_startup.items[1], enabled: true }]; }`);
+    await done();
+    await rested();
+    s = await state();
+    say("an item that is gone", !s.modal && !s.applied.length && s.toasts.includes("ITEM one") && !s.toasts.includes("ITEM two"), s);
+
+    // the scan after the job fails: said, and the choices stay
+    await open(c);
+    await job(700);
+    await flip("one");
+    await press("apply-startup");
+    await js(`__fail.add("scan_startup")`);
+    await done();
+    await rested();
+    s = await state();
+    say("a scan that fails after the job", !s.modal && !s.applied.length && s.one === false && s.toasts.includes("还没有应用"), s);
+
+    // quitting during the job: the question names the changes that wait
+    await open(c);
+    await job(700);
+    await flip("one");
+    await press("apply-startup");
+    await js(`__fire("quit-asked", { job: "SAMPLE", scan: "" }); __until(() => document.querySelector(".modal"))`);
+    s = await state();
+    say("quitting with changes queued", s.modal.includes("1 项开机启动更改也不会应用"), s.modal);
+    for (const x of await js(LOOK)) out.push(x);
+  },
+
+  /** A repair has its button on one page only, and what it said stands where its button was clicked */
+  async repair(out) {
+    const say = (what, ok, got) => { if (!ok) out.push(`${what}: ${JSON.stringify(got)}`); };
+    const a = structuredClone(FINE);
+    a.wu_health = [{ ...structuredClone(FULL.wu_health[0]), id: "store", level: "bad", title: "SAMPLE store", detail: "SAMPLE damage", fix: "dism" }];
+    const res = (tool, more) => ({ ...structuredClone(FULL.run_repair[0]), tool, ok: true, reboot: false, found: "none", message: "", detail: "", code: "", explain: null, seconds: 60, ...more });
+    a.run_repair = [res("dism_restore", { ok: false, found: "unfixable", message: "SAMPLE NOT REPAIRED" })];
+    await open(a);
+
+    await go("winupdate");
+    const tools = await js(`[...document.querySelectorAll("#main .tool")].map((x) => { const b = x.querySelector("button"); return b.dataset.act + ":" + (b.dataset.step ?? b.dataset.page); }).join()`);
+    say("the toolbox on the Windows Update page", tools === "fix-step:reset,nav:repair,fix-step:recovery", tools);
+    const names = (sel) => js(`[...document.querySelectorAll("${sel}")].map((x) => x.textContent)`);
+    const here = await names("#main .tool b");
+    await go("repair");
+    const twice = (await names("#main .panel.repair b")).filter((x) => here.includes(x));
+    say("the same repair on both pages", !twice.length, twice);
+
+    // started from the health check: the result is on that page, and the message leads to it
+    await go("winupdate");
+    await js(`document.querySelector('#main [data-act="fix-step"][data-step="dism"]').click(); __until(() => document.querySelector('[data-m="ok"]'))`);
+    await js(`document.querySelector('[data-m="ok"]').click(); __until(() => document.querySelector("#rep-results") && !document.querySelector(".job"))`);
+    const ran = await js(`__args.filter(([c]) => c === "run_repair").map(([, x]) => x.tool).join()`);
+    const seen = async () => js(`document.querySelector("#main").innerText.includes("SAMPLE NOT REPAIRED")`);
+    say("the health check's repair", ran === "dism_restore" && (await seen()), { ran, seen: await seen() });
+    const led = await js(`(async () => { const m = document.querySelector("#main"); m.scrollTop = m.scrollHeight; const b = [...document.querySelectorAll(".toast button")].find((x) => x.innerText === "看结果"); b?.click(); await new Promise((r) => setTimeout(r, 80)); const top = document.querySelector("#rep-results").getBoundingClientRect().top, bar = document.querySelector("#main .jumps")?.getBoundingClientRect().bottom ?? 0; return { button: !!b, top, bar, go: !!document.querySelector('#main .toolbar [data-act="nav"][data-page="repair"]') }; })()`);
+    say("看结果 leads to it", led.button && led.go && led.top >= led.bar && led.top < 400, led);
+
+    // the user went to another page meanwhile: the message goes back to where the repair was started
+    await js(`__slow.run_repair = 500; document.querySelector('#main [data-act="fix-step"][data-step="dism"]').click(); __until(() => document.querySelector('[data-m="ok"]'))`);
+    await js(`document.querySelector('[data-m="ok"]').click(); __until(() => document.querySelector(".job"))`);
+    await go("home");
+    await js(`__until(() => !document.querySelector(".job"))`);
+    await js(`(async () => { __slow.run_repair = 0; [...document.querySelectorAll(".toast button")].find((x) => x.innerText === "看结果")?.click(); await new Promise((r) => setTimeout(r, 80)); })()`);
+    say("看结果 from another page", await seen(), await js(`document.querySelector("#main h1")?.innerText`));
+
+    // put away there, it still stands on 系统修复; one started there doesn't show on the other page
+    await js(`document.querySelector('#main [data-act="clear-repair"]').click()`);
+    const away = !(await seen());
+    await go("repair");
+    const kept = await seen();
+    await js(`document.querySelector('#main [data-act="repair"][data-id="sfc"]').click(); __until(() => document.querySelector('[data-m="ok"]'))`);
+    await js(`document.querySelector('[data-m="ok"]').click(); __until(() => __args.filter(([c]) => c === "run_repair").length === 3 && !document.querySelector(".job"))`);
+    await go("winupdate");
+    say("the result's place", away && kept && !(await seen()), { away, kept, onBoth: await seen() });
+    for (const x of await js(LOOK)) out.push(x);
+  },
+
+  /** 一起处理 between two steps (nothing else may start, a failed rescan isn't "nothing to do"), a list
+   *  that changes under its dialog, without administrator rights; and the ticks of versions that wait */
+  async steps(out) {
+    const say = (what, ok, got) => { if (!ok) out.push(`${what}: ${JSON.stringify(got)}`); };
+    const upd = (id, name = `Sample ${id}`) => ({ ...structuredClone(FULL.scan_apps.updates[0]), id, name, installed: "1.0", available: "2.0", ignored: false });
+    const res = (id) => ({ ...structuredClone(FULL.update_apps[0]), id, name: id, ok: true, verified: true, reboot: false, message: "" });
+    const a = structuredClone(FINE);
+    a.scan_apps = { ...a.scan_apps, updates: [upd("left"), upd("kept"), upd("long", "Tool Desktop"), upd("short", "Tool")], winget_error: "", offline: false };
+    a.apps_waiting = [];
+    a.apps_in_use = [];
+    a.scan_drivers = { ...a.scan_drivers, wu_error: "", wu_partial: false,
+      wu_drivers: [{ ...structuredClone(FULL.scan_drivers.wu_drivers[0]), id: "net", title: "Driver net", class: "Net", older: false, absent: "", instead: "" }],
+      system_updates: [{ ...structuredClone(FULL.scan_drivers.system_updates[0]), id: "kb", title: "Update kb", optional: false, big: false, definitions: false, reboot: 0 }] };
+    a.scan_registry = [{ ...structuredClone(FULL.scan_registry[0]), id: "dead", key: "dead", detail: "dead" }];
+    a.install_drivers = { ...structuredClone(FULL.install_drivers), confirm: null, results: [res("net")] };
+    a.update_apps = ["left", "kept", "long", "short"].map(res);
+    a.fix_registry = { confirm: null, restore_point: "", result: { fixed: 1, failed: 0, backup: "", messages: [] } };
+    await open(a);
+
+    // a box the user cleared stays clear through a version's waiting time; one that was ticked comes back
+    await go("apps");
+    await tick("apps", "left");
+    const version = (v, wait) => js(`(async () => { for (const u of __answers.scan_apps.updates) if (["left", "kept"].includes(u.id)) u.available = "${v}"; __answers.apps_waiting = ${wait} ? ["left", "kept"].map((id) => ({ id, version: "${v}", hours: 30 })) : []; })()`);
+    const boxes = async () => `${await ticked("apps", "left")} ${await ticked("apps", "kept")}`;
+    await version("3.0", true);
+    await rescan("scan_apps", "scan-apps");
+    const first = await boxes();
+    await rescan("scan_apps", "scan-apps");
+    const again = await boxes();
+    await version("3.0", false);
+    await rescan("scan_apps", "scan-apps");
+    const over = await boxes();
+    say("ticks around a waiting time", first === "false false" && again === "false false" && over === "false true", [first, again, over]);
+
+    // 查找 goes to the whole name, not to the first one that begins with it; a held Ctrl+K stays open
+    const key = (k, more = "") => js(`(document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true, cancelable: true${more} }))`);
+    await key("k", ", ctrlKey: true");
+    await key("k", ", ctrlKey: true, repeat: true");
+    say("a held Ctrl+K", await js(`!!document.querySelector(".find")`), "closed again");
+    await js(`(() => { const b = document.querySelector("#find-q"); b.value = "tool"; b.dispatchEvent(new InputEvent("input", { bubbles: true })); [...document.querySelectorAll(".find-row")].find((x) => x.querySelector(".find-name").innerText === "Tool").click(); })()`);
+    await js(`__until(() => document.querySelector("#main .flash"))`);
+    const at = await js(`document.querySelector("#main .flash input")?.dataset.id`);
+    say("查找 for a name that others begin with", at === "short", at);
+
+    // the list changes while the dialog is open: it is shown again before anything starts
+    await go("home");
+    await js(`document.querySelector('#main [data-act="do-all"]').click(); __until(() => document.querySelector(".pick"))`);
+    await version("4.0", false);
+    await js(`(async () => { const now = Date.now, n = __calls.filter((c) => c === "scan_apps").length; Date.now = () => now.call(Date) + 864e5; window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); await __until(() => __calls.filter((c) => c === "scan_apps").length > n, 2000); await new Promise((r) => setTimeout(r, 900)); Date.now = now; })()`);
+    const scans = await js(`document.querySelector(".picks").innerText.includes("3.0")`);
+    await js(`__calls.length = 0; __args.length = 0; document.querySelector('[data-m="ok"]').click(); __until(() => document.querySelector(".picks")?.innerText.includes("4.0"))`);
+    const back = await js(`({ text: document.querySelector(".modal")?.innerText ?? "", ran: __calls.filter((c) => /^(update_apps|install_)/.test(c)) })`);
+    say("a list that changed under the dialog", scans && back.text.includes("4.0") && back.text.includes("清单变了") && !back.ran.length, back);
+
+    // the drivers' rescan takes until __letGo and then can't ask Windows Update: nothing else starts meanwhile, and
+    // the Windows update isn't called done
+    await change(`(x) => { x.scan_drivers = { ...x.scan_drivers, wu_drivers: [], system_updates: [], wu_error: "SAMPLE offline" }; }`);
+    await js(`__hold.scan_drivers = new Promise((r) => { window.__letGo = () => { __hold = {}; r(); }; }); [...document.querySelectorAll(".pick")].find((x) => x.innerText.includes("软件")).querySelector("input").click(); document.querySelector('[data-m="ok"]').click(); __until(() => document.querySelector(".job")?.innerText.includes("正在重新扫描"))`);
+    const rest = await js(`(async () => { const job = document.querySelector(".job")?.innerText ?? ""; const all = document.querySelector('#main [data-act="scan-all"]')?.disabled; document.querySelector('#nav [data-page="registry"]').click(); await new Promise((r) => setTimeout(r, 60)); const fix = document.querySelector('#main [data-act="fix-registry"]')?.disabled; document.querySelector('#nav [data-page="settings"]').click(); await new Promise((r) => setTimeout(r, 60)); const lang = document.querySelector("#main [data-act-lang]")?.disabled; document.querySelector('#nav [data-page="home"]').click(); return { job, all, fix, lang }; })()`);
+    await js(`__letGo()`);
+    say("between two steps", rest.job.includes("正在重新扫描") && rest.all && rest.fix && rest.lang, rest);
+    await js(`__until(() => document.querySelector('#main [data-act="batch-ok"]'), 15000)`);
+    const end = await js(`({ note: document.querySelector('#main [data-act="batch-ok"]')?.closest(".note").innerText ?? "", ran: __calls.filter((c) => /^(update_apps|install_|fix_reg)/.test(c)).join(), told: __args.filter(([c]) => c === "between_steps").map(([, x]) => !!x.what).join() })`);
+    end.free = await js(`__until(() => !document.querySelector('#main [data-act="scan-all"]').disabled)`);
+    say("a rescan that failed", end.ran === "install_drivers,fix_registry" && end.note.includes("重新扫描没能完成") && end.free && end.told === "true,true,true,false", end);
+
+    // without administrator rights: what needs them is listed but can't be ticked
+    await open({ ...a, is_admin: false, get_system_info: { ...a.get_system_info, is_admin: false } });
+    await js(`document.querySelector('#main [data-act="do-all"]').click(); __until(() => document.querySelector(".pick"))`);
+    const user = await js(`[...document.querySelectorAll(".pick")].map((x) => x.innerText.replace(/\\n[^]*/, "") + (x.querySelector("input").disabled ? " -" : " +"))`);
+    say("without administrator rights", user.length === 4 && user.find((x) => x.includes("注册表")).endsWith("-") && user.find((x) => x.includes("Windows")).endsWith("-") && user.find((x) => x.includes("软件")).endsWith("+"), user);
+    for (const x of await js(LOOK)) out.push(x);
   },
 
   /** an error nobody handled goes to the log, from an event handler as well as from a promise */

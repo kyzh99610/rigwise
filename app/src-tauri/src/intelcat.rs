@@ -687,6 +687,14 @@ pub fn get_ready(group: &[Offer], s: &Settings, rep: &Reporter) -> Result<Ready,
     }
 }
 
+/// Whether Intel's installer says that the PC has to restart. The graphics package's outer program adds 1000
+/// to the code of its Installer.exe, whose 14 is "Success, but to completely apply all required
+/// settings/changes the system needs to be restarted" (32.0.101.9261 for an Arc B580, 2026-12-26: the card
+/// stood at code 43 until then, and RigWise said that everything was done and verified).
+fn wants_restart(code: Option<i32>) -> bool {
+    matches!(code, Some(3010) | Some(1641) | Some(1014))
+}
+
 /// Run the package `get_ready` left.
 pub fn install(ready: Ready, s: &Settings, rep: &Reporter) -> ItemResult {
     let Ready { group, mut r, dir, file } = ready;
@@ -726,7 +734,7 @@ pub fn install(ready: Ready, s: &Settings, rep: &Reporter) -> ItemResult {
     }
     let code = waited.code;
     log(&format!("Intel install: exit {code:?}, ended {}, timed out {}", waited.ended, waited.timed_out));
-    r.reboot = matches!(code, Some(3010) | Some(1641));
+    r.reboot = wants_restart(code);
     let now: Vec<String> = group.iter().map(running).collect();
     if all_in(group) {
         r.ok = true;
@@ -735,9 +743,18 @@ pub fn install(ready: Ready, s: &Settings, rep: &Reporter) -> ItemResult {
             r.checks.push(tr!("✔ 已确认：{device} 现在用的是 {v}", device = g.device, v));
         }
         r.message = tr!("已更新到 {v}", v = o.version);
+        // the device names the new driver already, but doesn't work with it until the restart
+        let stuck: Vec<&Offer> = group.iter().filter(|g| system::device_problem(&g.instance).is_some_and(|p| p != 0)).collect();
+        if !stuck.is_empty() {
+            log(&format!("Intel install: {} reports a problem with the new driver", stuck.iter().map(|g| g.device.as_str()).collect::<Vec<_>>().join(", ")));
+            r.reboot = true;
+        }
+        if r.reboot {
+            r.message = tr!("已更新到 {v}，要重启电脑才能正常工作", v = o.version);
+        }
     } else if waited.timed_out {
         r.message = tr!("Intel 的安装程序 2 小时还没结束，机灵不再等它；装完后重新扫描就能看到结果");
-    } else if matches!(code, Some(3010) | Some(1641)) || (code == Some(0) && group.iter().zip(&waited_before).any(|(g, before)| !before && system::device_waits_for_restart(&g.instance))) {
+    } else if wants_restart(code) || (code == Some(0) && group.iter().zip(&waited_before).any(|(g, before)| !before && system::device_waits_for_restart(&g.instance))) {
         // the installer says so (3010 / 1641), or the device itself waits for a restart
         r.ok = true;
         r.reboot = true;
@@ -939,6 +956,12 @@ fn zip_text(zip: &[u8], name: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codes_that_ask_for_a_restart() {
+        assert!([3010, 1641, 1014].into_iter().all(|c| wants_restart(Some(c))));
+        assert!([0, 1, 14, 1000, 1001, 1602].into_iter().all(|c| !wants_restart(Some(c))) && !wants_restart(None));
+    }
     use std::time::Instant;
 
     const OS: &str = r#"{"OperatingSystems":[

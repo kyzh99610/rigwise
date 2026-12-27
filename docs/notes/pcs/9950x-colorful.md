@@ -98,6 +98,7 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 | 12-25 11:28:39 | 11:50:58 | page tests and a download, after a compile | yes | closed | RTX 4060 Ti | and Curve Optimizer -10 (-15 before 11:25, since when isn't known) |
 | 12-25 15:21:13 | 15:22:35 | RigWise 0.8.36 just installed and starting, 5.5 minutes after the PC's start | yes | on (0.8.36) | Arc B580 on a riser, Microsoft's basic driver | Curve Optimizer 0, ASPM off, Gen4 for the graphics slot |
 | 12-25 16:45:47 | 17:00:15 | page tests in headless Edge, just begun | yes | closed, and off since 15:24 | Arc B580 on the riser, Intel's 32.0.101.6252 | and XMP off: memory at 3600 |
+| 12-26 10:44:56 | 21:58:41 | nobody at it, screen off since about 10:40; woken from sleep by the power button at 10:34:54, two .NET updates by Windows Update until 10:41:12 | some, minutes before | closed, and off | Arc B580 on the riser, Intel's 32.0.101.9261 | new baseline: BIOS 0013T set up anew, 65 W Eco, every link Gen4, memory 3600; SSD firmware 050g05E7 |
 
 - Between the 11:28 and the 15:21 one it ran from 11:50:58 to its shutdown soon after 15:00:29, over 3 hours awake, without a freeze and with no setting changed meanwhile; a compile, the Rust tests and several rounds of page tests were part of it, and RigWise's low-level reading was on from 12:12:58.
 - So neither the undervolt nor the RTX 4060 Ti and its driver are behind all of them, nor is RigWise's reading: it was closed or not there at six of the nine, and on for most of the 3 hours.
@@ -106,8 +107,34 @@ Averages, RigWise first; the two programs sample at different moments, so what j
   The SSD (T-FORCE TM8FFS002T, double-sided by the owner's word, InnoGrit 1DBE:5666, firmware 050g020U) ran at PCIe Gen5 x4 every time it was read, sensor 1 at 71 to 75 °C, with no media error and no error-log entry; a drive that drops out couldn't log it.
   The 3 quiet hours had such writing too, so this is a suspicion, not a finding.
 - At the 15:21 and the 16:45 one the mouse pointer stopped at once, at the second the keyboard was dead too (the owner's word): everything stops together, which fits the processor, the board with its BIOS or the power supply better than a drive alone.
+- Most freezes come soon after a start or a wake, and most of all after a longer sleep; likely, not proven (event log from 12-24 00:33 to 12-26 22:20, put together by the bench's own session, recalculated on the 13900KS).
+  Minutes awake of all 34 sessions, s = started, w = woke, F = froze, ? = stopped and not sure to be a freeze, the others ended with a normal shutdown or sleep:
+  12-24: 2.4 s?, 587 s F, 12 s, 5 s, 2 w, 48 w, 171 w, 5 w?, 19 s, 1 s, 97 w.
+  12-25: 29.3 s F, 13 s, 35 s, 14.1 w F, 6.8 s F, 9 s, 3.6 s F, 190 s, 3 s, 5.6 s F, 12 s, 16 s, 20.8 w F, 7 s, 16 s, 0.5 w, 85 s.
+  12-26: 6 s, 1 s, 41 s, 184 s, 10 w F, 22 s (still running at 22:20).
+  - Six of the eight sure freezes fell into the first 21 minutes, which are a quarter of the time awake: 0.4 % by chance, but the 21 minutes were read off these very freezes, so that is too kind; the two before 12-25 10:47 came after 29 minutes and 9.8 hours.
+  - Of five wakes after 29 minutes of sleep or more, four stopped within 21 minutes (one of them not sure); of four after less than 10 minutes, none did, two of these with 2 minutes awake at most.
+  - 11:09 and 11:28 came minutes after a restart, so it isn't only a cold PC warming up.
+  - Waking from S3 usually brings the saved memory training back instead of doing it anew, so the BIOS's Memory Context Restore may not explain the wakes (neither looked up nor tried).
+  - A change can be tried faster with sleep: half an hour or more asleep, then 30 minutes of normal use; one good wake says nothing, four or five in a row do.
+- On the new baseline HWiNFO's sensors show C6 at 0.0 % and C1 at 88 % (22:15, 12-26): C-states look switched off there too; memory 3600, 30-29-29-58, tRFC 530, 1T.
+- Since the start at 22:55:46 on 12-26, counted anew from there: the four Kingston modules are out and 2 × 16 GB JUHOR JHE6800U3416JGRGB are in, one per channel (6800 CL34 by the owner's word).
+  HWiNFO at 23:19: 6000, 30-38-38-48, tRC 102, tRFC 520, 1T, UCLK 3000 (1:1), FCLK 2000, VDD and VDDQ 1.350 V, SoC 1.187 V, modules 42 to 44 °C, C6 still 0 %.
+  Modules and settings changed together, so after another freeze the memory goes back to Auto first, to tell the two apart.
+  The Kernel-Power 41 of 22:55:51 is no freeze: fast startup couldn't resume after the change (Kernel-Boot 29, 0xC00000D4).
 - Single changes ruled out so far: Typical Current Idle, Curve Optimizer 0, another graphics card, memory at 3600.
-  Still not at their defaults on 12-25: PBO's limits, C-states off, ASPM off and settings the owner didn't name; the BIOS is 1003, 1004 is out.
+  Still not at their defaults then: PBO's limits, C-states off, ASPM off and settings the owner didn't name, on BIOS 1003.
+- No test there had RigWise read low-level hardware between 15:24 and the freeze at 16:45 (every log looked through); HWiNFO 8.70, which has a driver of its own, ran from 16:38:48 to 16:39:07.
+- SSD firmware: the owner took the T-FORCE GE PRO 2 TB (TM8FFS002T) from 050g020U over 050g050G (2026-12-26, 00:34) and 050g05AS to 050g05E7 (read at 00:47) with TEAMGROUP's own tools; each shut the PC down when done, data and health stayed, no freeze meanwhile.
+  The drive on 050g020U was the one of all nine freezes, so freeze-free time counts anew from the start at 00:45:46, and BIOS, settings, SSD link and SSD firmware are now all different from then.
+- New baseline since the start of 12-25 at 23:09:35, counted from there: the owner flashed BIOS 0013T (2026-12-07), Colorful's test version, newer than the official 1004, with AGESA ComboAm5PI 1.3.0.1f and microcode 0xB40403B, and set it up anew.
+  Read from Windows: memory 3600 on all four, SSD PCIe Gen4 x4 (it can do Gen5), B580 Gen4 x8, Secure Boot on, TPM 2.0 ready, virtualization-based security running, no WHEA event, Windows start 28 s.
+  By the owner's word every PCIe link is set to Gen4 and 65 W Eco is on (its limits can't be read without the low-level driver, which stays off).
+  BIOS version, BIOS settings and SSD link changed together: if it stays quiet, that doesn't say which of them did it.
+- It didn't stay quiet: the stop of 12-26 at 10:44:56 (last file written; Kernel-Power 41 without a stop code, no dump, no WHEA event) came after some 3 h 55 min awake since 00:45:46, 6 h asleep in between.
+  The owner confirmed that the PC froze by itself (2026-12-26); nobody had switched it off.
+  So BIOS 1003, the old BIOS settings, the SSD at Gen5 and its old firmware aren't the cause by themselves either. What all ten have in common: the processor, the board, the power supply, the four memory modules, the SSD itself and this Windows.
+- `live_bios` there: "a test version from Colorful, newer than the newest official version 1004", AGESA read, EntrySign fixed.
 - The Kernel-Power 41 events of 12-25 at 15:04:27 and 15:15:43 are no freezes: Windows couldn't resume its fast startup after the graphics card was changed (SleepInProgress 6; Kernel-Boot 29, 0xC00000D4), and RigWise doesn't count them.
 - The four 32-GB modules, two ranks each, ran at XMP 5600 every time, where AMD names 3600 for four such modules, but about 73 TB of memory tests at that speed found no error (“Memory” above), so wrong data is unlikely.
   Those tests keep the memory busy all the time and say nothing about idling, and the first three sure freezes came while the PC was idle or shortly after a load had ended.
@@ -153,7 +180,14 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 - The riser carries the card's full link: PCIe 4.0 x8 now and at most, Resizable BAR on, 16 GB window.
 - The driver page of main (d76b5da and later) there, in the hidden development window: the B580's card has its own 安装 for 9261, the catalog's graphics package is gone, and the display audio package 32.0.101.8509 is still listed and ticked.
 - The library gives no power limit with that driver.
-- Unchecked: Intel's driver through RigWise, any load of the card's own, a second Arc card.
+- Intel's 32.0.101.9261 through RigWise 0.9.1 (2026-12-26, 01:20:55): restore point 6 s, 859.5 MB in 9 s, checksum, signature and Defender 50 s, the driver in after 1 min 37 s, all of it 5 min; the picture changed its scale once; whether it went black for a moment wasn't asked.
+  Intel's Installer.exe ended with 14 ("Success, but to completely apply all required settings/changes the system needs to be restarted"), its wrapper with 1014; until the restart the card had code 43 and the picture 1 Hz in Windows' list, while RigWise said "done and verified" (Kernel-PnP 225: audiodg.exe held the card's switch).
+  After the restart: no code, 3440x1440 at 59 Hz; both display audio devices, parent and SUBFUNC child, run 32.0.101.9261 too, so the catalog's 8509 is never needed beside it.
+  "NF I2C Slave Device" keeps code 28 with this driver as well; the empty chipset port 1022:43F5 with code 31 was gone after a restart.
+  The package also installs Intel Driver & Support Assistant 26.2.0.7 (two services that start by themselves), Intel Graphics Software 26.40.2803.3, oneAPI Level Zero 1.34.0, .NET 10.0.12 and .NET 8.0.14, which nothing had announced; GPU firmware "NoUpdateNeeded".
+- With 9261 the library gives the whole card's energy, which 6252 left at 0: 35 W for the card beside 19 W for the chip at idle; still no power limit.
+- What the RTX 4060 Ti left (`live_old_gpu`, 0.7 s): five programs of NVIDIA's setup and seven driver packages (nv_dispi, nv_dispig, two nvhda, nvpcf, nvppc, nvvad), all of them free to go; the page showed step 1 with them.
+- Unchecked: removing them, any load of the B580's own, a second Arc card.
 
 ## Uninstalled there
 

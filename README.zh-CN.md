@@ -12,11 +12,11 @@
 
 ### [下载 Windows 版](https://github.com/kyzh99610/rigwise/releases/latest)
 
-安装包 6 MB · 没有广告 · 不用注册 · 不收集信息 · 没有付费版
+安装包 7 MB · 没有广告 · 不用注册 · 不收集信息 · 没有付费版
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark-zh-CN.png">
-  <img src="docs/screenshots/overview-light-zh-CN.png" width="860" alt="扫描后的总览页：3 个软件有新版、驱动都是最新、1 个 Windows 更新、硬件没有发现问题、1 块硬盘健康、684.9 MB 垃圾">
+  <img src="docs/screenshots/overview-light-zh-CN.png" width="860" alt="扫描后的总览页：2 个软件有新版、驱动和 Windows 都是最新、硬件没有发现问题、1 块硬盘健康、684.9 MB 垃圾">
 </picture>
 
 </div>
@@ -27,26 +27,52 @@
 
 | 模块 | 能做什么 |
 |---|---|
-| 软件更新 | 通过 winget 检查已装软件的官方新版本，勾选后一键静默更新；显示下载进度，可以边装边下、随时停止；安装包要过五关检查（见“安全原则”）；winget 管不到的软件会标出它靠什么更新（游戏平台、驱动页、软件自己）；新版换了安装包种类的软件可以卸旧装新 |
+| 一起处理 | 一个对话框列出已勾选的软件更新、驱动、Windows 更新、垃圾和失效的注册表条目，确认一次就按顺序做完 |
+| 查找 | 按 Ctrl+K，直接跳到任何页面、设置、已装软件、开机启动项或设备 |
+| 软件更新 | 通过 winget 检查已装软件的官方新版本，勾选后一键静默更新；显示下载进度，可以边装边下、随时停止；安装包要过五关检查（见“安全原则”）；winget 管不到的软件会标出它靠什么更新（游戏平台、驱动页、软件自己）；新版换了安装包种类的软件可以卸旧装新；更新 Microsoft 365 时不会装回你去掉的 Office 程序 |
 | 驱动更新 | 通过 Windows Update 和微软更新目录，按设备的硬件 ID 查找经过微软认证的驱动；Intel、AMD（芯片组和显卡）、NVIDIA 的驱动直接和厂商官网的最新版比较，点一下就能下载安装（核对厂商签名，装前建还原点）；海盗船、罗技、NZXT 等外设的配套软件可以直接更新或安装；BIOS 有新版本或缺少厂商公布的安全修复时提醒，华硕和七彩虹的主板会列出官网最新的版本，华擎的主板可以直接打开那块板的 BIOS 页（机灵自己不会刷 BIOS；Windows 更新有时会提供 BIOS / 固件更新，这类更新默认不勾选，你勾上安装的话会在重启时刷写）；华硕电脑上显示 Armoury Crate 的服务、组件版本和更新失败的原因，能修好“版本登记丢了、更新一直失败”这种故障；列出网卡、声卡、蓝牙、芯片组等设备的驱动年龄 |
 | 安全体检 | 看看有没有杀毒软件在保护这台电脑；用 Windows 自带的 Microsoft Defender 查病毒（快速、全盘或离线扫描），查到病毒由 Defender 自动处理，第一次扫描前会先说明；机灵没有自己的杀毒引擎，也不改 Defender 的设置 |
 | 系统精简 | 列出 Windows 自带的应用（OneDrive、Copilot、新闻、纸牌等），勾选后确认一次就全部移除；你打开过的不会自动勾选，桌面或文档还在 OneDrive 里时不能移除它；只影响当前账户，不改 Windows 设置 |
-| 卸载软件 | 运行软件自己的卸载程序，卸完确认已经移除；之后列出它留下的文件夹、快捷方式、计划任务、服务、驱动和注册表项（“卸载残留”，记录 90 天），默认只勾确实属于它的；文件夹移到回收站，注册表项和计划任务先备份，可以在注册表页还原；商店应用和大部分 Windows 自带的应用也能在这里卸载，只影响当前账户 |
+| 卸载软件 | 运行软件自己的卸载程序，卸完确认已经移除；之后列出它留下的文件夹、快捷方式、计划任务、服务、驱动和注册表项（“卸载残留”，记录 90 天），默认只勾确实属于它的；文件夹移到回收站，注册表项和计划任务先备份，可以在注册表页还原；商店应用和大部分 Windows 自带的应用也能在这里卸载，只影响当前账户；台式机拆下 NVIDIA 显卡以后，可以清掉它留下的软件和驱动包 |
 | Windows 更新 | 安装系统更新；更新失败时解释错误代码，并按“从轻到重”给出修复步骤（重置组件、DISM 修复、从微软更新目录下载安装）；系统随后其实已经装好的失败记录会自动去掉 |
 | 系统修复 | DISM 和 SFC，带实时进度和结果说明；死机或断电后，找出当时正在写、现在只剩零字节的坏文件，告诉你该重装哪个软件（管理员模式） |
-| 硬盘健康 | 读取 SMART / NVMe 健康数据（不装额外软件也能读 NVMe），给出寿命和风险提示 |
+| 硬盘健康 | 读取 SMART / NVMe 健康数据（不装额外软件也能读 NVMe），给出寿命和风险提示；十铨 GE PRO、GC PRO、GA PRO、G70 PRO 会告诉你下一步该用哪个固件工具，并给出官网链接（机灵不下载也不运行这个工具） |
 | 垃圾清理 | 临时文件、更新缓存、旧安装包、显卡驱动残留；浏览器网页缓存可选（默认不勾，不碰登录状态、记录、书签和密码）；被占用的文件自动跳过 |
 | 注册表 | 只清理指向已不存在文件的条目，每一项删除前都导出 `.reg` 备份，可以一键还原 |
 | 磁盘空间 | 看清硬盘空间被什么占了：按文件夹逐层查看、最大的文件，并用大白话说明 WinSxS、休眠文件、Windows.old、微信文件、游戏库、WSL 虚拟磁盘等是什么、能不能删、该去哪里清理（只读取，不删除任何东西） |
-| 开机启动 | 列出开机自动运行的程序、微软商店的应用、计划任务和第三方服务，可以关掉不需要的（随时能改回来）；会提示哪些是给这台电脑上没有的硬件用的，比如没有三星硬盘时的 Samsung Magician |
-| 硬件信息 | CPU（实测每个核心的真实频率）、缓存、内存条、主板、显卡；检查 BIOS 设置和常见问题；核对厂商公开确认过的硬件和固件问题（比如 13、14 代酷睿的 Vmin 问题、出过问题的 SSD 固件）；可选给出超频 / 降压建议（只给建议，不改任何设置） |
-| 实时监控 | 每个逻辑处理器的占用、内核态 / 用户态 / 中断 / DPC、休眠状态；进程列表（普通权限也能看全）；内存构成；显卡（NVIDIA 和 AMD 显卡、AMD 核显可看温度、频率、功耗和风扇）；硬盘和网络；最高 / 最低 / 平均值；可无限时长记录到 CSV；可选把读数通过共享内存提供给桌面小部件和脚本（[格式说明](docs/shared-memory.md)） |
+| 开机启动 | 列出开机自动运行的程序、微软商店的应用、计划任务和第三方服务，可以关掉不需要的（随时能改回来）；机灵正忙着别的事时也能先拨好开关，做完后再应用；会提示哪些是给这台电脑上没有的硬件用的，比如没有三星硬盘时的 Samsung Magician |
+| 硬件信息 | CPU（实测每个核心的真实频率）、缓存、内存条、主板、显卡（包括显存颗粒的类型和厂家，NVIDIA 显卡还有体质分 ASIC Quality）；检查 BIOS 设置和常见问题；核对厂商公开确认过的硬件和固件问题（比如 13、14 代酷睿的 Vmin 问题、出过问题的 SSD 固件）；可选给出超频 / 降压建议（只给建议，不改任何设置） |
+| 实时监控 | 每个逻辑处理器的占用、内核态 / 用户态 / 中断 / DPC、休眠状态；进程列表（普通权限也能看全）；内存构成；显卡（NVIDIA、AMD 和 Intel Arc 显卡、AMD 核显可看温度、频率和功耗，独立显卡还有风扇）；硬盘和网络；最高 / 最低 / 平均值；可无限时长记录到 CSV；可选把读数通过共享内存提供给桌面小部件和脚本（[格式说明](docs/shared-memory.md)） |
 | 跑分 | 硬盘顺序 / 随机读写（多种队列深度）、内存带宽和延迟、CPU 单核 / 多核 |
 | 稳定性测试 | CPU 满载并逐题校验计算结果（能抓出超频或降压后算错的核心）、Windows 内的内存检测、Windows 内存诊断入口 |
 
 ### 可选：底层传感器（PawnIO）
 
 CPU 温度和功耗、功耗墙、内存 SPD 参数和实时时序、主板风扇转速，这些数据 Windows 不让普通程序读取，需要一个内核驱动。RigWise 用的是开源、有正式签名的 [PawnIO](https://pawnio.eu/) 驱动（不会被 Windows Defender 拦截），**只在你在设置里点确认后**才会从官方 GitHub 下载，并核对 SHA-256 和数字签名。目前只读取，风扇、电压、频率这些设置一样都不改。唯一的例外：华硕等主板的固件会锁住风扇传感器的读取接口，RigWise 会像 Linux 和 HWiNFO 一样把这把锁解开（只是让读数能读出来，重启后固件会再锁上）。
+
+## 实测过的电脑
+
+机灵在下面 14 台电脑上开发和测试，每一台都把传感器读数和 HWiNFO 对照过。内存写的是“容量、品牌、型号 @速度（MT/s） CL”，是它在那台电脑上跑过的最好设置，常常和内存条标称的不同。
+
+<table>
+<tr><th><sub>CPU</sub></th><th><sub>主板或笔记本</sub></th><th><sub>显卡</sub></th><th><sub>内存</sub></th><th><sub>固态硬盘</sub></th></tr>
+<tr><td nowrap><sub>i9-13900KS</sub></td><td><sub>华硕 ROG STRIX Z690-A GAMING WIFI D4</sub></td><td><sub>RTX 5070</sub></td><td nowrap><sub>4×8GB 十铨 UD4-3600 @3600 CL14</sub></td><td><sub>Netac NV7000 1TB</sub></td></tr>
+<tr><td nowrap><sub>i7-11800H</sub></td><td><sub>技嘉 AERO 15 OLED YD 笔记本</sub></td><td><sub>RTX 3080 Laptop</sub></td><td nowrap><sub>2×32GB 海盗船 CMSX64GX4M2A3200C22 @3200 CL22</sub></td><td><sub>三星 980 PRO 2TB</sub></td></tr>
+<tr><td nowrap><sub>9950X</sub></td><td><sub>华硕 ROG CROSSHAIR X870E APEX</sub></td><td><sub>RTX 5070 Ti</sub></td><td nowrap><sub>2×24GB 十铨 UD5-7200 @6200 CL28</sub></td><td><sub>三星 980 PRO 2TB、T-FORCE G50 2TB</sub></td></tr>
+<tr><td nowrap><sub>9950X</sub></td><td><sub>七彩虹 iGame X870E ULTRA-S</sub></td><td><sub>RTX 4060 Ti 16GB、Arc B580</sub></td><td nowrap><sub>4×32GB 金士顿 KF556C40-32 @5600 CL40</sub></td><td><sub>T-FORCE GE PRO 2TB</sub></td></tr>
+<tr><td nowrap><sub>7950X3D</sub></td><td><sub>映泰 X870E VALKYRIE</sub></td><td><sub>RTX 3090 Ti</sub></td><td nowrap><sub>2×32GB 芝奇 F5-6000J3040G32G @6000 CL30</sub></td><td><sub>三星 980 PRO 2TB、梵想 S880 4TB</sub></td></tr>
+<tr><td nowrap><sub>7945HX</sub></td><td><sub>铭凡 BD790i</sub></td><td><sub>RTX 4080</sub></td><td nowrap><sub>2×32GB 海盗船 CMSX64GX5M2A5200C44 @6000 CL40</sub></td><td><sub>EDILOCA EN870 2TB、梵想 S900Pro 2TB</sub></td></tr>
+<tr><td nowrap><sub>5980HX</sub></td><td><sub>华硕 ROG Strix G513QY 笔记本</sub></td><td><sub>RX 6800M</sub></td><td nowrap><sub>2×16GB 金士顿 KF3200C20S4/16G @3200 CL20</sub></td><td><sub>2 × 三星 970 EVO Plus 2TB</sub></td></tr>
+<tr><td nowrap><sub>9800X3D</sub></td><td><sub>华硕 ROG CROSSHAIR X670E EXTREME</sub></td><td><sub>RTX 5070 Ti</sub></td><td nowrap><sub>2×32GB 海盗船 CMP64GX5M2B6000Z30 @6000 CL30</sub></td><td><sub>致态 TiPro9000 2TB、西数 SN850X 4TB、英睿达 T705 2TB、ORICO O7000 4TB</sub></td></tr>
+<tr><td nowrap><sub>9800X3D</sub></td><td><sub>华擎 X670E Taichi Carrara</sub></td><td><sub>RTX 4080 SUPER</sub></td><td nowrap><sub>2×24GB 芝奇 F5-8000J4048G24G @6200 CL28</sub></td><td><sub>微星 M570 PRO 2TB、addlink G4x4 4TB、三星 980 PRO 2TB、三星 970 EVO Plus 2TB</sub></td></tr>
+<tr><td nowrap><sub>9800X3D</sub></td><td><sub>华擎 X870E Taichi OCF</sub></td><td><sub>RX 9070 XT</sub></td><td nowrap><sub>2×24GB 芝奇 F5-8000J4048G24G @8000 CL38</sub></td><td><sub>金胜维 XG7000 2TB</sub></td></tr>
+<tr><td nowrap><sub>9700X</sub></td><td><sub>华硕 ROG CROSSHAIR X870E HERO</sub></td><td><sub>3 × RTX 5060 Ti 16GB</sub></td><td nowrap><sub>2×48GB 芝奇 F5-5200J4040A48G @5200 CL40</sub></td><td><sub>西数 SN550 500GB、三星 870 EVO 2TB、金士顿 A400 480GB、十铨 EX2 1TB、T-FORCE 256GB</sub></td></tr>
+<tr><td nowrap><sub>8700G</sub></td><td><sub>微星 B850M POWER</sub></td><td><sub>RX 9070 XT</sub></td><td nowrap><sub>2×32GB 金士顿 KF556C36-32 @6000 CL32</sub></td><td><sub>群联 E16 主控 1TB</sub></td></tr>
+<tr><td nowrap><sub>7800X3D</sub></td><td><sub>华硕 ROG STRIX X670E-I GAMING WIFI</sub></td><td><sub>RTX 4070 Ti SUPER</sub></td><td nowrap><sub>2×32GB 芝奇 F5-6000J3040G32G @6000 CL30</sub></td><td><sub>西数 SN850X 2TB</sub></td></tr>
+<tr><td nowrap><sub>7700X</sub></td><td><sub>华硕 ROG STRIX B650E-I GAMING WIFI</sub></td><td><sub>核显</sub></td><td nowrap><sub>2×16GB Mushkin MLX5C680BGGP16G @6000 CL30</sub></td><td><sub>金胜维 XG7000 1TB</sub></td></tr>
+</table>
+
+你的硬件不在表里、读数又不对的话，[告诉我们](https://github.com/kyzh99610/rigwise/issues/new/choose) 就是最有用的帮助。
 
 ## 多语言
 
@@ -104,7 +130,7 @@ cargo test --lib
 
 ## 技术栈
 
-Rust + [Tauri 2](https://tauri.app/)，前端是不依赖框架的 TypeScript。直接调用 Windows API：Windows Update Agent COM、WMI、PDH、NtQuerySystemInformation、DXGI、NVML、AMD ADLX、DeviceIoControl 等。
+Rust + [Tauri 2](https://tauri.app/)，前端是不依赖框架的 TypeScript。直接调用 Windows API：Windows Update Agent COM、WMI、PDH、NtQuerySystemInformation、DXGI、NVIDIA NVML、AMD ADLX、Intel IGCL、DeviceIoControl 等。
 
 ## 反馈和帮助
 
@@ -115,7 +141,7 @@ Rust + [Tauri 2](https://tauri.app/)，前端是不依赖框架的 TypeScript。
 
 ## 作者
 
-由 [kyzh99610](https://github.com/kyzh99610) 打造、实机测试和发布。每个版本的传感器读数、内存时序、更新和清理流程，都在 i9-13900KS（ROG STRIX Z690-A D4、RTX 5070）、Ryzen 9 7950X3D（BIOSTAR X870E VALKYRIE）等多台电脑上逐项核对过，并和 HWiNFO、nvidia-smi 等工具对照。
+由 [kyzh99610](https://github.com/kyzh99610) 打造、实机测试和发布。每个版本的传感器读数、内存时序、更新和清理流程，都在 [上面这些电脑](#实测过的电脑) 上核对，并和 HWiNFO、nvidia-smi 等工具对照。
 
 ## 许可证
 
@@ -124,6 +150,7 @@ Rust + [Tauri 2](https://tauri.app/)，前端是不依赖框架的 TypeScript。
 第三方组件：
 
 - `app/src-tauri/pawnio/` 里的 PawnIO 模块来自 [namazso/PawnIO.Modules](https://github.com/namazso/PawnIO.Modules)，使用 LGPL-2.1 许可，原样附带（见该目录下的 `COPYING` 和 `SOURCE.md`）。PawnIO 驱动本身不随本项目分发，由用户确认后从官方下载。
+- 读取 NVIDIA 显卡体质分的代码（`app/src-tauri/src/nvasic.rs`）移植自 [Panchovix/nvidia-asic-quality](https://github.com/Panchovix/nvidia-asic-quality)，使用 MIT 许可（见 `app/src-tauri/licenses/nvidia-asic-quality.txt`）。
 - Tauri 和其他 Rust / npm 依赖各自使用 MIT、Apache-2.0 等许可。
 
 RigWise 与文中提到的任何商业软件或硬件厂商都没有关联，相关名称和商标归各自所有者。

@@ -1,6 +1,6 @@
 # Cleaning, disk space, registry, startup, repair and disks
 
-Files: `cleanup.rs`, `drvstore.rs`, `space.rs`, `registry.rs`, `startup.rs`, `storestart.rs`, `repair.rs`, `disk.rs`.
+Files: `cleanup.rs`, `drvstore.rs`, `space.rs`, `registry.rs`, `startup.rs`, `storestart.rs`, `repair.rs`, `disk.rs`, `ssdfw.rs`.
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
@@ -95,6 +95,11 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   With a Razer mouse connected no Razer item gets a hint (13900KS, 2026-12-25).
   Not known: whether other makers' lights follow Chroma when no Razer device is there; those two pages don't say.
 - Turning off a service that is manual or disabled already changes nothing: until 0.8.36 a list from before somebody disabled it made “关闭” raise it to manual (7950X3D, 2026-12-25: three ASUS services, disabled at 17:23, were manual again at 17:47).
+- While another job runs the startup page's switches can be moved, but nothing is changed until it is done (since 2026-12-26; the owner wanted to choose during app updates on the 7945HX and found every switch grey).
+  The button reads 做完后应用 then and only queues (`S.stLater`): when nothing runs any more, apps released with 现在就装 included, `applyStartupLater` scans anew, asks the usual question and applies once.
+  The backend's one-job lock stays: installers change startup items themselves, and what an update switched on is found by comparing before and after.
+  Choices that are gone or already so after the job are named and dropped, a failed scan keeps them, quitting during the job says that they won't be applied, and without the click on 做完后应用 they just stay on the page.
+  Only while the startup changes themselves run are the switches locked.
 - Turning a startup service off writes its old start type to `startup-changes.json` before the change and changes nothing when that fails.
 - Windows' service manager learns of a restored service only at the next start (error 1060 until then), which the texts say; a restore that fails gives Windows' own words.
 - A task may name its program with forward slashes (`startup::program_file`): iCUE's cuepkg task showed no program and no publisher before (2026-12-23).
@@ -117,6 +122,10 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - SFC: "nothing wrong" needs every group closed and 100 % (`repair::cbs_verdict`; a real run in that PC's CBS log of 2026-12-16 has 256 groups opened and 256 closed).
 
 - The component store line says that the quick check only reads marks and offers the full scan; found damage is amber, never a green "修复完成" (0.8.31).
+- DISM, SFC and the clean-up of the component store have their buttons on 系统修复 only (since 2026-12-26).
+  The toolbox on the Windows Update page listed the same three in other words, the owner took them for other repairs; it has three steps now: the component reset, a link to 系统修复, reinstalling Windows.
+  The repair buttons under an error code and in the health check stay on that page, because they belong to that fault.
+- What a repair said is shown on the page whose button started it and on 系统修复 (`repairResults`, `S.repFrom`), and its message has 看结果; before, it stood on 系统修复 only.
 
 ## Disks (disk.rs)
 
@@ -158,3 +167,12 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   Not known: whether the reader or the defective card is to blame.
   No hang in 74 calls of `--scan-open`, 16 of Get-PhysicalDisk, Get-Partition and Win32_DiskDrive, 953 size questions, and 953 of the live monitor's temperature questions, which Windows answers itself (error 87).
 - smartctl gets 45 s for a drive in one mode, and a drive that uses them up isn't asked in the other modes.
+- TEAMGROUP's SSDs have a firmware guide on their card (`ssdfw.rs`, 2026-12-26): the maker has one tool per product and starting version, so a GE PRO on 050g020U needs three of them in order, and rows of its GC PRO and GA PRO name the same versions.
+  The card names and links only the tool that fits now; the later ones show as version numbers without a link, until a rescan finds the new firmware.
+  The list is built in, with the day it was read (`CHECKED`): the page's schema.org list gave names and files, the folder names inside the zips the models (read by range requests, without downloading the packages).
+  It isn't read live, because the maker's HTML pages aren't parsed (CLAUDE.md) and the site's robots.txt closes /api/; so a new tool needs a new entry, and the card says when the list was checked.
+  RigWise opens the file in the browser and never runs it.
+  Only two of the ten packages were looked into, both GE PRO's (to 050g05AS and to 050g05E7): their programs have no signature, and their manuals say data may be lost and show the PC shutting down at the end; so the card says "some of them" and "may" for all products.
+  Unchecked: signatures and manuals of the other eight, the GC PRO, GA PRO and G70 PRO ones among them.
+  Left out: MP34 and Z340, whose drives share model names (TM8FP4…), so nothing tells which tool is theirs; GE PRO's TM8FFSBR2T / BR4T have a folder in the 050g05AS package only.
+  A version the list doesn't have, another model and drives behind USB get no guide.

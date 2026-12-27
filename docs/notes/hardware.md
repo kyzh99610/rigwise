@@ -1,6 +1,6 @@
 # Hardware page, tips and hardware errors
 
-Files: `hw.rs`, `tips.rs`, `whea.rs`, `battery.rs`, `accel.rs`, `display.rs`, `pcie.rs`, `gpudb.rs`, `gpuids.rs`, `clock.rs`, `nvml.rs`, `nvapi.rs`, `adlx.rs`, `igcl.rs`.
+Files: `hw.rs`, `tips.rs`, `whea.rs`, `battery.rs`, `accel.rs`, `display.rs`, `pcie.rs`, `gpudb.rs`, `gpuids.rs`, `clock.rs`, `nvml.rs`, `nvapi.rs`, `nvasic.rs`, `adlx.rs`, `igcl.rs`, `gddr.rs`.
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
@@ -71,7 +71,7 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
 
 - `nvml.rs` (NVIDIA, loaded at runtime; the thermal margin `nvmlDeviceGetMarginTemperature` = nvidia-smi's "GPU Current T.Limit Temp" (°C below the card's maximum operating temperature;
   RTX 50 cards report no hotspot) is the monitor row 温度余量: 51–52 °C at 33 °C idle on the 13900KS's RTX 5070, identical to nvidia-smi in 5 paired reads, 2026-12-17;
-  the live monitor also shows the video engine clock, encoder / decoder load and every fan's RPM (`nvmlDeviceGetFanSpeedRPM`, per fan: the ASUS PRIME 5060 Ti has two, the PNY ones one, matching HWiNFO;
+  the live monitor also shows the video engine clock, encoder / decoder load and every fan's RPM (`nvmlDeviceGetFanSpeedRPM`, per fan: the ASUS PRIME 5060 Ti has two, the PNY ones one, matching HWiNFO, although these have two fans by the owner's word (2026-12-26);
   with the fans turning only on the 13900KS: its RTX 5070's two fans read 1378 / 1377 RPM at 49 % duty, 2026-12-17), checked against nvidia-smi on the 9700X workstation;
   memory temperature is N/A on these GeForce cards, and PCIe throughput is left out because NVML samples it for 20 ms per call;
   clock event reasons 0x200 / 0x400 are nvidia-smi's "Board Limit" / "Reliability", the latter GPU-Z's VRel, the top voltage, named 电压上限;
@@ -99,6 +99,43 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
   shown as a G-SYNC row (已开启 / 支持，现在没有在用) on the hardware page and in the report, never as a tip: with the driver's default VRR_MODE (full screen only) a display with G-SYNC on is in VRR mode only while a full-screen game runs, and a G-SYNC Compatible monitor also has a per-display switch that no public setting shows;
   `live_nvapi_global_dump` lists the whole global profile: 22 changed settings there, nothing else worth a tip, see the module comment)
 
+## Chip quality of NVIDIA cards (nvasic.rs)
+
+- 体质分 on the hardware page and in the text report is the chip's factory speed value (Speedo, in its fuses) between the lowest and the highest one the driver gives for the model: 100 × (Speedo − min) / (max − min); HWiNFO 8.55 and later calls it ASIC Quality.
+- The maintainer asked for it on 2026-12-22: read-only, 读不到 instead of 0 or a guess, and words that compare it only with cards of the same model and promise no overclock.
+- Ported from github.com/Panchovix/nvidia-asic-quality (MIT; the licence is in the file, in `licenses/` and in the installer): two undocumented NVAPI getters, found by id, with their structures' sizes checked by a guard behind each buffer.
+- Anything doubtful is an error, never a number: a fuse that wasn't read or has another version than the driver expects, an override, a value outside the bounds, two dies, two variables that both claim to be it.
+- A card on Microsoft's basic driver shows no such row.
+- RTX 5070 on the 13900KS (driver 621.47): Speedo 2185, bounds 2010–2291, 62.2 %, the same on 2026-12-22 and 12-26, with normal and with admin rights, 1 ms a read, 6 ms the first time.
+- Also read on 2026-12-26 with driver 621.47, the same three times in a row: RTX 4070 Ti SUPER on the 7800X3D 19.7 % (Speedo 1918, bounds 1871–2109), RTX 3090 Ti on the 7950X3D 54.8 % (Speedo 1891, bounds 1743–2013), RTX 4080 on the 7945HX (BD790i) 50.3 % (Speedo 1996, bounds 1859–2131; with admin rights only).
+- The other cards the same day and with the same driver, through a PowerShell script with nvasic.rs's two calls and checks (on the 13900KS it gave RigWise's 62.2 %), not through RigWise: RTX 5070 Ti on the 9800X3D / X670E EXTREME 79.8 % (Speedo 2240) and on the 9950X APEX 41.9 % (2152, both bounds 2055–2287), RTX 4080 SUPER on the 9800X3D / Carrara 49.9 % (1999, bounds 1871–2128, normal rights), RTX 3080 Laptop on the 11800H 51.6 % (1825, bounds 1674–1967).
+  The three RTX 5060 Ti on the 9700X: 43.5 % (PNY, bus 1, Speedo 2155), 55.0 % (PNY, bus 3, 2183), 36.1 % (ASUS, bus 9, 2137), bounds 2049–2293.
+- The value doesn't follow the factory overclock (read on 2026-12-26 with NvAPI_GPU_GetAllClockFrequencies, type boost, against nvidia.com's reference clocks): both RTX 5070 Ti, 79.8 % and 41.9 %, leave MSI's factory at 2572 MHz (+120; the 41.9 % one on the 9950X APEX is the 16G MLG EDITION OC by the owner's word, subsystem 1462:5318), and both PNY RTX 5060 Ti, 55.0 % and 43.5 %, at 2692 MHz (+120); all ten desktop cards are factory-overclocked, by 30 to 120 MHz.
+- AMD: ADL (atiadlxx.dll 7.26.20.1616) and ADLX (1.5.0.124) have no function named after quality or leakage (names only, 8700G's RX 9070 XT, 2026-12-26); HWiNFO's version history says it reports ASIC Quality for AMD's Vega and Navi discrete cards, but on that RX 9070 XT neither HWiNFO 8.70's graphics page nor GPU-Z 2.72.0 (window and -dump) shows one.
+- Intel: neither IGCL nor Level Zero has such a value, and no tool that shows one for Arc cards was found (B580 and web search, 2026-12-26; its voltage curve is under “Intel cards” below).
+- `live_asic` prints every card's raw values and the reason when there is none.
+- Not checked: HWiNFO's own number beside it, cards older than the RTX 30 series.
+
+## Graphics memory chips (gddr.rs)
+
+- `gddr.rs` says what memory a graphics card carries and who made the chips, shown as 显存颗粒 on the hardware page and in the text report; the maintainer asked for it (2026-12-26).
+- NVIDIA: NvAPI_GPU_GetRamType (0x57F7CAAC) and NvAPI_GPU_GetRamMaker (0x42AEA16A), which NVIDIA doesn't document; two open-source bindings (NvAPIWrapper, nvapi-rs) give the same numbers for the makers and for the types up to GDDR5X = 10.
+  14 = GDDR6 and 15 = GDDR6X come from NvAPIWrapper's issue 47, 16 = GDDR7 from the 13900KS's RTX 5070 (driver 621.47, 2026-12-26: type 16, maker 10 = Micron, under 1 ms).
+  15 with maker 10 was read on the 7950X3D's RTX 3090 Ti and the 9800X3D / X670E Taichi Carrara's RTX 4080 SUPER (GPU-Z 2.72.0 on both: GDDR6X, Micron), the 7945HX's RTX 4080 (HWiNFO 8.70: GDDR6X; its window names no maker) and the 7800X3D's RTX 4070 Ti SUPER (ROG CPU-Z 3.02.1: the same), all 2026-12-26.
+  Maker 6 = SK hynix was read with type 16 on the 9950X / X870E APEX's RTX 5070 Ti (2026-12-26; GPU-Z 2.72.0: GDDR7, Hynix), and on the 9800X3D / X670E EXTREME's (MSI, the same day, nothing to compare with).
+  The 9700X's three RTX 5060 Ti 16 GB (2026-12-26, type 16 on all): the ASUS one and one PNY have Samsung (1), the other PNY SK hynix (6), although both PNY cards have the same subsystem ID and VBIOS version: the maker can't be looked up by model, only read per card, and NVAPI lists the cards in another order (bus 9, 1, 3) than RigWise's #1 to #3, so they are matched by bus.
+  14 with maker 1 = Samsung was read on the AERO 15's RTX 3080 Laptop (driver 621.47, 2026-12-26, card awake); no other tool confirmed the maker there, and whether the read wakes a sleeping laptop card isn't known.
+- AMD: ADL's ADL2_Adapter_MemoryInfoX4_Get (MemoryInfo3 on older drivers) from atiadlxx.dll, because ADLX has no maker; type as text, maker in the lowest four bits of iVramVendorRevId (ADLvRamVendors: Micron = 15, not 10 as with NVIDIA).
+  The library is loaded for the one question and let go again.
+  8700G's RX 9070 XT (driver 32.0.32031.5009, 2026-12-26): GDDR6 and id 0x6 = SK hynix, 8–10 ms; the bits above the maker were 0 there; GPU-Z 2.72.0 and HWiNFO 8.70 say Hynix, too (2026-12-26).
+  The same card from Yeston on the 9800X3D / X870E Taichi OCF gives the same (0x6, 5 ms), and GPU-Z 2.72.0 says GDDR6, Hynix there (2026-12-26).
+  5980HX's RX 6800M (2026-12-26, card awake): GDDR6 and id 0x1 = Samsung in 13 ms, the same as GPU-Z 2.72.0.
+- Intel: IGCL's ctl_mem_type_t gives the type; the library has no maker, and the page says so (Arc B580, driver 32.0.101.9261, 2026-12-26: GDDR6).
+  Its 0 stands for HBM, but a driver that doesn't fill the field in leaves a 0 there too, so 0 shows nothing.
+- A number that is in no table shows nothing, never a guess; integrated graphics are left out: their memory is the PC's (ADL says DDR5, or DDR4 on the 5980HX, and maker 0 for the Ryzen processors' own graphics, 7950X3D, 7800X3D, 7945HX and the 9950X on the Colorful board, 2026-12-26).
+  `gddr::of` itself answers for them; `hw::gpus` leaves them out, and any other caller has to as well.
+- `live_gddr` prints the raw numbers beside what is shown.
+
 ## Intel cards (igcl.rs)
 
 - `igcl.rs` reads Intel Arc cards through Intel's Graphics Control Library, ControlLib.dll, which the graphics driver puts in System32 (signed by Microsoft's hardware publisher): loaded from System32 only, only getters, none of its overclocking, fan or power-limit functions is declared.
@@ -112,6 +149,18 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
 - While a graphics driver is installed the library is closed (`close_for_driver_swap`), because the package replaces ControlLib.dll; unlike NVIDIA's it really leaves the process and opens again afterwards (`live_igcl`).
   When no card has answered five times in a row, or none was found a minute ago, it is opened anew: Windows Update put a driver on by itself while RigWise ran.
 - `live_igcl` prints everything the library gives.
+- Who made an Arc card's memory can't be read officially yet (B580, driver 32.0.101.9261, 2026-12-26): igcl_api.h (v306) has no field for it, and Windows' records of the card name nobody.
+  Level Zero's Sysman has one, ZES_extension_memory_vendor_info (`zes_memory_vendor_info_ext_properties_t` as pNext of zesMemoryGetProperties), and the driver lists it, but the call answers 0x78000003, unsupported feature, and leaves the structure untouched.
+  Intel's compute-runtime (master, same day) implements it only for its product "cri"; every other one returns that error. Its ids: 0x01 Samsung, 0x13 CXMT, 0x8F CXSH, 0xFF Micron.
+  GPU-Z 2.72.0 can't tell either: run elevated with `-dump` on that B580 the same day, it gave GDDR6, an empty `memvendor` and an empty `gpurevision`, while it names the maker on NVIDIA and AMD cards (above).
+  HWiNFO 8.70's page for the card says "GDDR6 SDRAM" and no maker (the owner looked, the same day).
+  Intel's published telemetry tables for this chip (github.com/intel/Intel-PMT, xml/BMG, about 1000 samples) have temperatures, bandwidth and power of the memory, and the word "vendor" nowhere; a web search found nobody who reads the maker on an Arc card in another way (2026-12-26).
+  Teardowns of Intel's own Limited Edition name Samsung K4ZAF325BC-SC20 (TechPowerUp's review), and so does TechPowerUp's review of ASRock's Steel Legend (read by the owner in the browser, the site answers programs with 403).
+  That is what the reviewed samples carried: a maker may change chips between batches, so RigWise never shows a maker by the card's model.
+- About the chip itself: IGCL gives PCI revision 00, 5 slices of 4 sub-slices with 8 EUs, 20 Xe cores and a graphics clock of 2800 MHz; Level Zero's IP version is 20.1.0, which compute-runtime calls BMG_G21_A0 and uses for "a1" and "b0" too, so the stepping can't be told from it.
+  The telemetry tables have a STEPPING_VERSION (PUNIT, 4 bits), but by its description it only groups steppings that run the same firmware, A1 and B0 for example; it wasn't read.
+  There is no "ASIC quality". What comes closest is the voltage curve (ctlOverclockReadVFCurve, a getter): 880 MHz at 670 mV, 1660/720, 1980/770, 2230/820, 2460/870, 2640/920, 2830/970, 2950/1020, 3070/1070 and 3070/1120, the same for stock and live. Whether another B580 has other values isn't known.
+  zesDeviceEnumFirmwares names the card's firmware: GFX "BMG__21.1182", OptionROM "OPROM CODE VERSION:2304240000_OPROM DATA VERSION:2302740000".
 - A card without a driver of its own is on the page too (`hw::cards_without_driver`, `without_driver`): DXGI gives it 1414:008C, the numbers of the software renderer every PC has, so it comes from Windows' device list, by its PCI ids, with "not installed" and nothing that couldn't be read.
 
 ## AMD cards (adlx.rs)
@@ -138,6 +187,9 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
   WMI's BatteryStaticData is empty on some laptops; a 硬件信息 row, a report line and a tip below 80 % of the design capacity;
   full == design with 0 cycles is never called healthy, see pcs/aero15.md)
 - Memory: a set of sticks is rated by its slowest one (`rated_set`), and "XMP is off" is said only when every part number tells its rating.
+- Without the SPDs (no PawnIO) the rating comes from the part number (`tips::decode_part`, only formats seen on real sticks); an unknown one leaves SMBIOS's "Speed", which is the JEDEC speed: JUHOR's JHE6800U3416JGRGB, a 6800 CL34 kit, was shown as rated 5600 until its format was added (9950X / X870E ULTRA-S, 2026-12-26; not compared with its SPD).
+  The memory table and the tip use one rule for "runs above its JEDEC speed" (page test `memory`).
+- SMBIOS's configured voltage isn't shown and must not be taken for the real one: 1100 mV there while both modules' PMICs gave 1.350 V (HWiNFO, the same PC and day).
 - The SPDs rate the set only when every stick was read and has a profile (`spd_rating`): a half-read stick's JEDEC speed would rate a DDR4-3600 kit at 2666.
 
 ## Hardware errors (whea.rs) and the microcode table

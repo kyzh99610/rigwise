@@ -132,10 +132,12 @@ const PROGRAMS: [(&str, &str, &str); 2] = [
 /// Whether an entry of Windows' start list (UserAssist, 72 bytes: runs at 4, milliseconds in front
 /// at 12) is the user's doing. A new account comes with entries for apps nobody opened, with runs and
 /// dates (Feedback Hub 14, Sticky Notes 11, Calculator 8 …), all of exactly 30 s a run (COLORFUL
-/// X870E bench, Windows 11 26300, 2026-12-24). An entry that can't be read counts as opened.
+/// X870E bench, Windows 11 26300, 2026-12-24). An entry that can't be read counts as opened, and so
+/// does one with a date (a FILETIME at 60) but no runs and no time: Windows writes a date only for a start.
 fn by_the_user(entry: &[u8]) -> bool {
     let n = |at: usize| entry.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as u64);
     match (n(4), n(12)) {
+        (Some(0), Some(0)) => n(64).is_some_and(|high| high != 0),
         (Some(runs), Some(front)) => front != runs * 30_000,
         _ => true,
     }
@@ -256,8 +258,11 @@ fn is_program(id: &str, key: &str, a: &apps::InstalledApp) -> bool {
 /// Below this age an account counts as new: the overview then points here.
 const NEW_DAYS: u64 = 30;
 
+/// By the oldest of the account's own folders: a repair install can make the profile folder anew, and
+/// then a years-old account looked new.
 fn new_account() -> bool {
-    let made = util::known_folder(&windows::Win32::UI::Shell::FOLDERID_Profile).and_then(|d| d.metadata().ok()?.created().ok());
+    let Some(home) = util::known_folder(&windows::Win32::UI::Shell::FOLDERID_Profile) else { return false };
+    let made = ["", "Desktop", "Documents", r"AppData\Local\Packages"].iter().filter_map(|d| home.join(d).metadata().ok()?.created().ok()).min();
     made.and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < NEW_DAYS * 86_400)
 }
 
@@ -411,6 +416,9 @@ mod tests {
             assert!(by_the_user(&entry(runs, front)), "{runs} runs, {front} ms");
         }
         assert!(by_the_user(&[0; 8]), "an entry that can't be read");
+        let mut dated = entry(0, 0);
+        dated[60..68].copy_from_slice(&134_000_000_000_000_000u64.to_le_bytes());
+        assert!(by_the_user(&dated), "no runs and no time, but the date of a start");
         assert_eq!(rot13("Zvpebfbsg.OvatArjf_8jrxlo3q8oojr!NccrkArjf"), "Microsoft.BingNews_8wekyb3d8bbwe!AppexNews");
 
         let o = Opened(Some(vec!["microsoft.bingnews_8wekyb3d8bbwe!appexnews".into()]));

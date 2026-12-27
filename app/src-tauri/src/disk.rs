@@ -79,6 +79,8 @@ pub struct Disk {
     pub source: String,
     pub attrs: Vec<Attr>,
     pub tool: Option<Tool>,
+    /// the maker's firmware tools this drive still needs, in order (ssdfw.rs: TEAMGROUP)
+    pub fw: Option<crate::ssdfw::Guide>,
     /// NVMe: the PCIe link of its controller (pcie.rs); `link_note` explains a link below the drive's maximum
     pub link: Option<crate::pcie::Link>,
     pub link_note: String,
@@ -624,6 +626,10 @@ fn tool_for(model: &str) -> Option<Tool> {
     };
     if m.starts_with("samsung mz") || m.starts_with("mz") {
         return tool("", tr!("这是三星 OEM 盘（整机原装，如 PM9A1/PM981），Samsung Magician 不支持。固件只能用整机厂商发布的版本，不要刷零售版（如 980 PRO）的固件"));
+    }
+    if crate::ssdfw::is_teamgroup(model) {
+        let note = tr!("十铨（TEAMGROUP）SSD 的固件工具都在官网下载页，要按型号和现在的固件版本选");
+        return Some(Tool { label: tr!("TEAMGROUP 下载页"), url: crate::ssdfw::PAGE.into(), note, app: None });
     }
     if m.contains("samsung") {
         return tool("Samsung Magician", tr!("三星零售 SSD 和移动固态硬盘的固件用 Samsung Magician 升级。新版 Magician 在微软商店发布，三星官网工具页上的下载可能是旧版"));
@@ -1179,7 +1185,9 @@ pub fn scan(rep: &Reporter) -> DiskScan {
                 tr!("这块盘没有提供 SMART 数据")
             });
         }
-        d.tool = tool_for(&d.model);
+        // a USB stick or an enclosure takes no firmware tool, whatever name it gives
+        d.tool = tool_for(&d.model).filter(|_| !(d.usb && crate::ssdfw::is_teamgroup(&d.model)));
+        d.fw = if d.usb { None } else { crate::ssdfw::guide(&d.model, &d.firmware) };
         if let Some(t) = d.tool.as_mut() {
             fill_tool_app(t, installed.get_or_insert_with(crate::apps::installed_apps));
         }
@@ -1448,6 +1456,7 @@ mod tests {
         assert!(tool_for("SAMSUNG MZVL2512HCJQ-00B00").unwrap().url.is_empty());
         // a USB enclosure reports its JMicron bridge, not the disk inside (an HGST HDD on the 9700X workstation)
         assert!(tool_for("JMicron Tech").is_none());
+        assert_eq!(tool_for("T-FORCE TM8FFS002T").unwrap().url, crate::ssdfw::PAGE);
         assert_eq!(tool_for("Micron 2400 MTFDKBA512QFM").unwrap().label, "Crucial Storage Executive");
         assert_eq!(tool_for("CT1000P3PSSD8").unwrap().label, "Crucial Storage Executive");
     }
