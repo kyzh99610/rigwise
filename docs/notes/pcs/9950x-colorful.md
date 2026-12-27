@@ -118,6 +118,10 @@ Averages, RigWise first; the two programs sample at different moments, so what j
   - Waking from S3 usually brings the saved memory training back instead of doing it anew, so the BIOS's Memory Context Restore may not explain the wakes (neither looked up nor tried).
   - A change can be tried faster with sleep: half an hour or more asleep, then 30 minutes of normal use; one good wake says nothing, four or five in a row do.
 - On the new baseline HWiNFO's sensors show C6 at 0.0 % and C1 at 88 % (22:15, 12-26): C-states look switched off there too; memory 3600, 30-29-29-58, tRFC 530, 1T.
+- Since the start at 22:55:46 on 12-26, counted anew from there: the four Kingston modules are out and 2 × 16 GB JUHOR JHE6800U3416JGRGB are in, one per channel (6800 CL34 by the owner's word).
+  HWiNFO at 23:19: 6000, 30-38-38-48, tRC 102, tRFC 520, 1T, UCLK 3000 (1:1), FCLK 2000, VDD and VDDQ 1.350 V, SoC 1.187 V, modules 42 to 44 °C, C6 still 0 %.
+  Modules and settings changed together, so after another freeze the memory goes back to Auto first, to tell the two apart.
+  The Kernel-Power 41 of 22:55:51 is no freeze: fast startup couldn't resume after the change (Kernel-Boot 29, 0xC00000D4).
 - Single changes ruled out so far: Typical Current Idle, Curve Optimizer 0, another graphics card, memory at 3600.
   Still not at their defaults then: PBO's limits, C-states off, ASPM off and settings the owner didn't name, on BIOS 1003.
 - No test there had RigWise read low-level hardware between 15:24 and the freeze at 16:45 (every log looked through); HWiNFO 8.70, which has a driver of its own, ran from 16:38:48 to 16:39:07.

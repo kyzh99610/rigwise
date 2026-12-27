@@ -71,7 +71,7 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
 
 - `nvml.rs` (NVIDIA, loaded at runtime; the thermal margin `nvmlDeviceGetMarginTemperature` = nvidia-smi's "GPU Current T.Limit Temp" (°C below the card's maximum operating temperature;
   RTX 50 cards report no hotspot) is the monitor row 温度余量: 51–52 °C at 33 °C idle on the 13900KS's RTX 5070, identical to nvidia-smi in 5 paired reads, 2026-12-17;
-  the live monitor also shows the video engine clock, encoder / decoder load and every fan's RPM (`nvmlDeviceGetFanSpeedRPM`, per fan: the ASUS PRIME 5060 Ti has two, the PNY ones one, matching HWiNFO;
+  the live monitor also shows the video engine clock, encoder / decoder load and every fan's RPM (`nvmlDeviceGetFanSpeedRPM`, per fan: the ASUS PRIME 5060 Ti has two, the PNY ones one, matching HWiNFO, although these have two fans by the owner's word (2026-12-26);
   with the fans turning only on the 13900KS: its RTX 5070's two fans read 1378 / 1377 RPM at 49 % duty, 2026-12-17), checked against nvidia-smi on the 9700X workstation;
   memory temperature is N/A on these GeForce cards, and PCIe throughput is left out because NVML samples it for 20 ms per call;
   clock event reasons 0x200 / 0x400 are nvidia-smi's "Board Limit" / "Reliability", the latter GPU-Z's VRel, the top voltage, named 电压上限;
@@ -187,7 +187,9 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
   WMI's BatteryStaticData is empty on some laptops; a 硬件信息 row, a report line and a tip below 80 % of the design capacity;
   full == design with 0 cycles is never called healthy, see pcs/aero15.md)
 - Memory: a set of sticks is rated by its slowest one (`rated_set`), and "XMP is off" is said only when every part number tells its rating.
-- Without the SPDs (no PawnIO) the rating comes from the part number (`tips::decode_part`, only formats seen on real sticks); an unknown one leaves SMBIOS's "Speed", which is the JEDEC speed: JUHOR's JHE6800U3416JGRGB, a 6800 CL34 kit, was shown as rated 5600 until its format was added (9950X / X870E ULTRA-S, 2026-12-26).
+- Without the SPDs (no PawnIO) the rating comes from the part number (`tips::decode_part`, only formats seen on real sticks); an unknown one leaves SMBIOS's "Speed", which is the JEDEC speed: JUHOR's JHE6800U3416JGRGB, a 6800 CL34 kit, was shown as rated 5600 until its format was added (9950X / X870E ULTRA-S, 2026-12-26; not compared with its SPD).
+  The memory table and the tip use one rule for "runs above its JEDEC speed" (page test `memory`).
+- SMBIOS's configured voltage isn't shown and must not be taken for the real one: 1100 mV there while both modules' PMICs gave 1.350 V (HWiNFO, the same PC and day).
 - The SPDs rate the set only when every stick was read and has a profile (`spd_rating`): a half-read stick's JEDEC speed would rate a DDR4-3600 kit at 2666.
 
 ## Hardware errors (whea.rs) and the microcode table
