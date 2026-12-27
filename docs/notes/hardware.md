@@ -110,6 +110,9 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
 - Also read on 2026-12-26 with driver 621.47, the same three times in a row: RTX 4070 Ti SUPER on the 7800X3D 19.7 % (Speedo 1918, bounds 1871–2109), RTX 3090 Ti on the 7950X3D 54.8 % (Speedo 1891, bounds 1743–2013), RTX 4080 on the 7945HX (BD790i) 50.3 % (Speedo 1996, bounds 1859–2131; with admin rights only).
 - The other cards the same day and with the same driver, through a PowerShell script with nvasic.rs's two calls and checks (on the 13900KS it gave RigWise's 62.2 %), not through RigWise: RTX 5070 Ti on the 9800X3D / X670E EXTREME 79.8 % (Speedo 2240) and on the 9950X APEX 41.9 % (2152, both bounds 2055–2287), RTX 4080 SUPER on the 9800X3D / Carrara 49.9 % (1999, bounds 1871–2128, normal rights), RTX 3080 Laptop on the 11800H 51.6 % (1825, bounds 1674–1967).
   The three RTX 5060 Ti on the 9700X: 43.5 % (PNY, bus 1, Speedo 2155), 55.0 % (PNY, bus 3, 2183), 36.1 % (ASUS, bus 9, 2137), bounds 2049–2293.
+- The value doesn't follow the factory overclock (read on 2026-12-26 with NvAPI_GPU_GetAllClockFrequencies, type boost, against nvidia.com's reference clocks): both RTX 5070 Ti, 79.8 % and 41.9 %, leave MSI's factory at 2572 MHz (+120), and both PNY RTX 5060 Ti, 55.0 % and 43.5 %, at 2692 MHz (+120); all ten desktop cards are factory-overclocked, by 30 to 120 MHz.
+- AMD: ADL (atiadlxx.dll 7.26.20.1616) and ADLX (1.5.0.124) have no function named after quality or leakage (names only, 8700G's RX 9070 XT, 2026-12-26); HWiNFO's version history says it reports ASIC Quality for AMD's Vega and Navi cards, how isn't published, and whether it does for an RX 9070 XT wasn't seen.
+- Intel: no tool that shows such a value for Arc cards was found (web search, 2026-12-26; not looked at on the B580 itself).
 - `live_asic` prints every card's raw values and the reason when there is none.
 - Not checked: HWiNFO's own number beside it, cards older than the RTX 30 series.
 
