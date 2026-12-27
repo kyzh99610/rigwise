@@ -166,7 +166,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 ## ASUS's services with no ASUS program left (`orphans.rs`, 2026-12-25)
 
 - The maintainer asked for it on the 7950X3D: a BIOSTAR board, no ASUS program, and still AsusCertService and the kernel driver Asusgio3 running, asComSvc and AsusUpdateCheck set to start, four disabled tasks and 193 MB in `Program Files (x86)\ASUS`.
-- It is the one exception to “only programs uninstalled through RigWise are looked at” (the maintainer agreed on 2026-12-25): nobody knows when or how that software went, so it is told by what is there now, for this one maker and five named services.
+- It is the one exception to “only programs uninstalled through RigWise are looked at” (the maintainer agreed on 2026-12-25): nobody knows when or how that software went, so it is told by what is there now, for this one maker, five named services and, since 2026-12-27, two drivers of its lighting parts.
 - Its card is one more set in `scan()` with the key `asus-orphans` and `LeftoverSet.orphans`; everything else goes through the same `clean`, which looks through `orphans::look` instead of `find`.
 - Listed only on a desktop whose board and PC aren't ASUS's: a laptop's keys and power modes need ASUS's services, and an ASUS board's BIOS may put AsusUpdateCheck back at the next start.
 - A service counts by name, by where its program is (`in_place`, after `leftovers::service_file` has resolved `\??\`, `\SystemRoot\` and relative paths; SysWOW64 is not System32) and by ASUS's signature on it.
@@ -176,20 +176,39 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - A list that couldn't be read is named (phase `unread`), and nothing is offered either; the same for a service of which Windows doesn't say whether it runs (`startup::service_runs`).
 - The name “asus” counts only at the start of a word, or Pegasus Mail would be called ASUS software; MyASUS is in the list by its own name.
 - Lighting parts (HAL) block only when they are programs of their own (LocalServer32).
-  A part that is a DLL blocks while some program has it loaded, and is otherwise only named on the card and left where it is.
+  A part that is a DLL blocks while some program has it loaded; otherwise it goes in the last step (since 2026-12-27, see below; until then it was only named).
   On the 13900KS (2026-12-25, elevated, one moment) LightingService and asus_framework had such DLLs loaded, no other maker's program.
 - Two steps, each with a dialog and a restore point: 停用 sets the start type to disabled, writes the old one to `asus-orphans.json` in `util::private_dir()` first, and stops nothing;
   a kernel driver in use leaves memory only at the next restart, which the card says and leaves to the user (phase `restart`).
   Only when all of them are off and none runs (phase `ready`) are the items listed.
 - 恢复启用 puts back only what RigWise switched off and nobody has changed since; services disabled by other means show no such button.
-- Ticked by default: the services, tasks that run only programs in ASUS's folders, the folders of these services, and six files in System32 / SysWOW64 when ASUS signed them.
+- Ticked by default: the services, tasks that run only programs in ASUS's folders, the folders of these services, the lighting parts, and eleven files in System32 / SysWOW64 when their makers signed them (ASUS; for the lighting parts' drivers Microsoft's hardware program, with the maker's name in the version information).
   Not ticked: every other folder there and `%ProgramData%\ASUS`, which may hold settings.
 - A folder or file whose service is still there (left unticked, or its delete failed) is refused (`orphans::serves`).
 - Left alone and not mentioned: COM classes that point to the removed programs.
 - 不用了 hides the card; the Armoury Crate card on the driver page brings it back (`show_orphans`).
-- Not tried yet: a real delete through the card. `live_start_type` (elevated) switches a service of its own off and on, `live_recycle_system_file` (elevated) moves a file of its own from System32 to the Recycle Bin.
+- A real delete through the card: the owner of the 7950X3D cleaned all 19 items with 0.9.4 on 2026-12-27, 0 failed (`pcs/7950x3d.md`).
+- `live_start_type` (elevated) switches a service of its own off and on, `live_recycle_system_file` (elevated) moves a file of its own from System32 to the Recycle Bin.
 - `live_orphans` is read-only and prints what was read, the phase and the items that `ready` would list; on an ASUS board it must print “nothing listed”, as it did on the 13900KS (2026-12-25).
 - The three steps of the card were looked at in the real window on the 13900KS the same day, with made-up answers: an ASUS board never shows it by itself.
+
+### Its lighting parts and their drivers (2026-12-27)
+
+- The maintainer asked why they stay. The 7950X3D had three parts registered (ENE_DRAM_RGB_AIO 1.0.13.0, ENE_EHD_M2_HAL 1.0.9.1, Verbatim_SureFireGaming_Product 1.0.3.11), which no process loads, and two kernel drivers with start type 1 that ran at every start.
+  CTIIO (CtiIo64.sys 1.1, Creative Technology Innovation) belongs to the installed ENE memory part: its MsIo64_ENE.dll opens `\\.\CTIIO`, and its uninstaller removes that service and file.
+  MSIO (MsIo64.sys 1.3, MICSYS, of 2023) belongs to nothing there any more; no uninstaller would ever remove it.
+  Both are signed by “Microsoft Windows Hardware Compatibility Publisher”, so the maker is told by CompanyName (`Known.maker`).
+- Old versions of MsIo64.sys let any program read and write physical memory (CVE-2019-18845 with Patriot's Viper RGB, CVE-2020-17382 with MSI's Ambient Link).
+  Whether 1.3 does isn't known, and Windows' driver blocklist lets it load, so the window doesn't claim anything about it.
+- Because other makers bring these drivers too, they count only with evidence that they are Armoury Crate's (a lighting part is registered, or RigWise switched that driver off itself), and only when nothing else uses them (`shared`): no `msio*` / `ctiio*` DLL or driver file in Program Files, ProgramData or `%LOCALAPPDATA%\Programs` outside the lighting parts' own folders, and no process with one loaded.
+  When something does, `lights_stay` is set, neither drivers nor parts are offered, and ASUS's own services still are.
+  The search takes about 2 s with everything else (319,000 entries) and runs only where such parts or drivers are left.
+- The parts are items of kind `light`, listed only when their setup is still in Windows' cache (`armoury::hal_bundle`), else the card says that they can't be uninstalled.
+  `remove_light` runs that setup with `/uninstall`, after `run_setup`'s checks, as the last of all items: by then the driver's service is backed up and its file in the Recycle Bin, which ENE's uninstaller would otherwise delete for good.
+  The dialog says that the parts themselves go for good.
+- `lighting.rs`'s clean-up is another case: there LightingService runs, and what a part takes along has to be put back. Here nothing is left that could use it.
+- Checked on the 7950X3D (read-only, elevated, `live_orphans`): phase `disable` with both drivers, and nine items for the last step: two services, four files, three parts.
+  Not tried yet: switching the drivers off there, a restart, and the parts' real uninstall through the card.
 
 ## Leftover drivers (`Finder::drivers`)
 

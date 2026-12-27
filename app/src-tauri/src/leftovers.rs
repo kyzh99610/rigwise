@@ -132,15 +132,16 @@ impl Removed {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Leftover {
     pub id: String,
-    /// folder | file (`orphans.rs` only) | shortcut | task | service | driver | key | value
+    /// folder | file, light (`orphans.rs` only) | shortcut | task | service | driver | key | value
     pub kind: String,
-    /// how the window groups it: folder | file | shortcut | task | service | driver | startup | assoc | com | settings
+    /// how the window groups it: folder | file | light | shortcut | task | service | driver | startup | assoc | com | settings
     pub group: String,
-    /// folder or file path, full registry key, task path, service name or a driver's published name (oem43.inf)
+    /// folder or file path, full registry key, task path, service name, a driver's published name (oem43.inf)
+    /// or a lighting part's id
     pub path: String,
     pub value: Option<String>,
     /// what it points at (a file in the program's places, a removed ProgID or CLSID), "" for folders;
-    /// for a driver its devices' names and its own INF: "Voicemod (voicemodvad.inf)"
+    /// for a driver its devices' names and its own INF: "Voicemod (voicemodvad.inf)", for a lighting part its name
     pub target: String,
     pub size: u64,
     pub files: u64,
@@ -178,7 +179,7 @@ pub struct CleanResult {
     pub done: usize,
     pub failed: usize,
     pub recycled: usize,
-    /// a driver is gone for good only after a restart
+    /// a driver (or what a lighting part's uninstaller had to leave) is gone for good only after a restart
     pub reboot: bool,
     /// the registry backup folder ("" when nothing needed one)
     pub backup: String,
@@ -2113,7 +2114,7 @@ fn remove_service(name: &str) -> Result<(), String> {
 enum Gone {
     Recycled,
     BackedUp,
-    /// for good (a driver): installing the program again brings it back
+    /// for good (a driver, a lighting part): installing the program again brings it back
     Deleted,
 }
 
@@ -2124,7 +2125,7 @@ struct TaskBackup {
 }
 
 /// Remove the ticked leftovers of one program (see the module comment). `restore_point` is asked
-/// first when registry items, tasks, services or drivers are among what is still found (folders and
+/// first when registry items, tasks, services, drivers or lighting parts are among what is still found (folders and
 /// shortcuts go to the Recycle Bin): it makes the restore point and answers false to stop before
 /// anything changes (None), so the window can ask whether to go on without one.
 pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn FnMut() -> bool) -> Result<Option<CleanResult>, String> {
@@ -2152,14 +2153,16 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
         res.messages.push(tr!("{n} 项扫描之后已经不在了（或者情况变了），没有改动", n = gone));
     }
     let needs_backup = chosen.iter().any(|x| matches!(x.kind.as_str(), "key" | "value" | "task" | "service"));
-    if (needs_backup || chosen.iter().any(|x| x.kind == "driver")) && !restore_point() {
+    if (needs_backup || chosen.iter().any(|x| matches!(x.kind.as_str(), "driver" | "light"))) && !restore_point() {
         return Ok(None);
     }
     let dir = if needs_backup { Some(registry::new_backup_dir()?) } else { None };
     let mut done_rows: Vec<RegIssue> = Vec::new();
     let mut tasks: Vec<TaskBackup> = Vec::new();
     let mut kept = 0usize;
-    // what stops a start first, files last: tasks, drivers, services, values, keys, shortcuts, folders
+    // what stops a start first, files last: tasks, drivers, services, values, keys, shortcuts, folders.
+    // Lighting parts after them: the uninstaller of one deletes its driver's service and file for good, which
+    // by then are backed up and in the Recycle Bin.
     let order = |x: &&Leftover| match x.kind.as_str() {
         "task" => 0,
         "driver" => 1,
@@ -2167,6 +2170,7 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
         "value" => 3,
         "key" => 4,
         "shortcut" => 5,
+        "light" => 7,
         _ => 6,
     };
     let mut chosen = chosen;
@@ -2176,6 +2180,7 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
         let what = match &x.value {
             Some(v) => format!("{} → {v}", x.path),
             None if x.kind == "driver" => format!("{} · {}", x.target, x.path),
+            None if x.kind == "light" => x.target.clone(),
             None => x.path.clone(),
         };
         let row = |cat: &str| RegIssue {
@@ -2254,6 +2259,14 @@ pub fn clean(key: &str, ids: &[String], rep: &Reporter, restore_point: &mut dyn 
             }
             "driver" => {
                 let (reboot, done) = if card { oldgpu::remove(&x.path) } else { remove_driver(&x.path) };
+                if reboot {
+                    res.reboot = true;
+                    crate::system::mark_reboot_needed(&what);
+                }
+                done.map(|_| Gone::Deleted)
+            }
+            "light" => {
+                let (reboot, done) = orphans::remove_light(&x.path);
                 if reboot {
                     res.reboot = true;
                     crate::system::mark_reboot_needed(&what);

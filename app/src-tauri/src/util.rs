@@ -1119,6 +1119,43 @@ pub fn remove_files_under(base: &Path, rel: &Path, keep: &[&str]) {
     }
 }
 
+/// A log by its name: "main1.log", and what a program renames a full one to: "x.log.3", "x.log.bak".
+fn is_log(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.ends_with(".log") || n.rsplit_once(".log.").is_some_and(|(_, r)| r == "bak" || !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The logs directly in `dir` that nothing wrote to for `min_age`, with their sizes and whether they are
+/// read-only. Everything else in there (settings, crash reports, folders, links) is left out.
+fn old_logs(dir: &Path, min_age: Duration) -> Vec<(PathBuf, u64, bool)> {
+    let Ok(rd) = fs::read_dir(dir) else { return vec![] };
+    rd.flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()) && is_log(&e.file_name().to_string_lossy()))
+        .filter_map(|e| e.metadata().ok().filter(|m| old_enough(m, min_age)).map(|m| (e.path(), m.len(), m.permissions().readonly())))
+        .collect()
+}
+
+/// Size and number of the logs `clear_logs_under` would delete now.
+pub fn logs_size(dir: &Path, min_age: Duration) -> (u64, u64) {
+    old_logs(dir, min_age).iter().filter(|f| deletable(&f.0)).fold((0, 0), |a, f| (a.0 + f.1, a.1 + 1))
+}
+
+/// Delete the old logs directly in `base\rel` (see `old_logs`) with `clear_dir_under`'s checks.
+/// Returns (bytes freed, files deleted, files skipped).
+pub fn clear_logs_under(base: &Path, rel: &Path, min_age: Duration) -> (u64, u64, u64) {
+    let Some(root) = real_under(base, rel) else { return (0, 0, 0) };
+    let mut r = (0, 0, 0);
+    for (path, size, readonly) in old_logs(&base.join(rel), min_age) {
+        if delete_inside(&path, &root, readonly) {
+            r.0 += size;
+            r.1 += 1;
+        } else {
+            r.2 += 1;
+        }
+    }
+    r
+}
+
 fn clear_in(p: &Path, root: &str, min_age: Duration) -> (u64, u64, u64) {
     let (mut freed, mut deleted, mut skipped) = (0u64, 0u64, 0u64);
     let Ok(rd) = fs::read_dir(p) else { return (0, 0, 0) };
@@ -1660,6 +1697,55 @@ mod stream_tests {
         assert!(linked && at_link, "mklink /J");
         assert!(safe, "deleted through a junction");
         assert_eq!(emptied, (1, 1, 0));
+    }
+
+    /// Only logs nothing wrote to lately, only directly in the folder, and never through a junction.
+    #[test]
+    fn old_logs_only() {
+        use std::os::windows::fs::FileTimesExt;
+        for (name, log) in [
+            ("main1.log", true),
+            ("products_9_mw {1D2C}1.LOG", true),
+            ("Razer Central.log.3", true),
+            ("GMS.log.10", true),
+            ("RzSdk.log.bak", true),
+            ("settings.json", false),
+            ("x.log.json", false),
+            ("x.log.", false),
+            ("x.3", false),
+            ("x.bak", false),
+            ("logins.db", false),
+            ("catalog", false),
+        ] {
+            assert_eq!(super::is_log(name), log, "{name}");
+        }
+        let t = std::env::temp_dir().join(format!("rwlogs{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let dir = t.join(r"Razer\Logs");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(8 * 86400);
+        let write = |name: &str, aged: bool| {
+            let f = std::fs::File::create(dir.join(name)).unwrap();
+            std::io::Write::write_all(&mut &f, b"12345").unwrap();
+            if aged {
+                f.set_times(std::fs::FileTimes::new().set_created(old).set_modified(old)).unwrap();
+            }
+        };
+        for n in ["a1.log", "a.log.2", "profile.json", r"sub\b.log"] {
+            write(n, true);
+        }
+        write("today.log", false);
+        let week = Duration::from_secs(7 * 86400);
+        let seen = super::logs_size(&dir, week);
+        let linked = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(t.join("Moved")).arg(t.join("Razer")).output().unwrap().status.success();
+        let through = super::clear_logs_under(&t, Path::new(r"Moved\Logs"), week);
+        let done = super::clear_logs_under(&t, Path::new(r"Razer\Logs"), week);
+        let left: Vec<bool> = ["a1.log", "a.log.2", "profile.json", r"sub\b.log", "today.log"].iter().map(|n| dir.join(n).exists()).collect();
+        let _ = std::fs::remove_dir(t.join("Moved"));
+        std::fs::remove_dir_all(&t).unwrap();
+        assert!(linked, "mklink /J");
+        assert_eq!((seen, through, done), ((10, 2), (0, 0, 0), (10, 2, 0)));
+        assert_eq!(left, [false, false, true, true, true]);
     }
 
     #[test]

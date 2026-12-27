@@ -724,7 +724,7 @@ const CASES = {
    *  removed only in the last step, and nothing is offered while something else of ASUS's is there */
   async orphans(out) {
     const svc = (name, running, state = "on") => ({ name, what: `What ${name}`, file: `c:\\sample\\${name}.exe`, state, running, gone: name === "SvcTwo" });
-    const orphans = (phase, more = {}) => ({ phase, services: [svc("SvcOne", true), svc("SvcTwo", false)], others: [], unread: [], lights: ["SAMPLE LIGHT"], undo: 0, hidden: false, ...more });
+    const orphans = (phase, more = {}) => ({ phase, services: [svc("SvcOne", true), svc("SvcTwo", false)], others: [], unread: [], lights: ["SAMPLE LIGHT"], lights_stay: false, undo: 0, hidden: false, ...more });
     const item = (id, kind, path) => ({ id, kind, group: kind, path, value: null, target: "", size: 1000, files: 1, default_on: true, why: "", admin: true });
     const set = (o, items = []) => [{ key: "asus-orphans", name: "SAMPLE SUITE", when: "", items, cleaned: 0, orphans: o }];
     const start = async (o, items) => {
@@ -779,6 +779,24 @@ const CASES = {
     await go("uninstall");
     const entry = await answer("clean-leftovers", "clean_leftovers", "cancel");
     if (!entry.said.includes("What SvcTwo（SvcTwo） 的程序文件已经不在，只删除它的登记") || entry.args) out.push(`the dialog doesn't say that only the entry of a gone program goes: ${entry.said}`);
+
+    // lighting parts: named with what becomes of them, items of their own in the last step, and the dialog
+    // says that they don't go to the Recycle Bin
+    const part = { ...item("three", "light", "{SAMPLE-ID}"), target: "SAMPLE LIGHT", size: 0, files: 0 };
+    for (const [phase, more, items, want, not] of [
+      ["disable", {}, [], "停用并重启以后可以在这里一起卸掉", "别的软件也在用"],
+      ["disable", { lights_stay: true }, [], "别的软件也在用它们的驱动", "一起卸掉"],
+      ["ready", {}, [item("one", "service", "SvcOne")], "它们的安装程序已经不在了", "一起卸掉"],
+      ["ready", {}, [part], "不进回收站", "它们的安装程序已经不在了"],
+    ]) {
+      await start(orphans(phase, more), items);
+      await go("uninstall");
+      said = await text();
+      if (!said.includes(want) || said.includes(not) || !said.includes("SAMPLE LIGHT") || said.includes("SAMPLE-ID")) out.push(`lighting parts, ${phase} ${JSON.stringify(more)}: ${said.slice(0, 600)}`);
+    }
+    const lit = await answer("clean-leftovers", "clean_leftovers", "ok");
+    if (lit.early || JSON.stringify(lit.args?.ids) !== '["three"]') out.push(`uninstalling a lighting part asked for ${JSON.stringify(lit.args)}`);
+    if (!lit.said.includes("1 个灯光组件用它们自己的卸载程序") || lit.said.includes("移到回收站，") || lit.said.includes("注册表项")) out.push(`the dialog about a lighting part: ${lit.said}`);
 
     // the driver page's card: a way to them only when they may go, and the reason when not
     for (const [phase, more, want, way] of [["disable", {}, "可以在“卸载软件”页停用", true], ["others", { others: ["SAMPLE TOOL"] }, "SAMPLE TOOL", false], ["unread", { unread: ["SAMPLE LIST"] }, "SAMPLE LIST", false]]) {

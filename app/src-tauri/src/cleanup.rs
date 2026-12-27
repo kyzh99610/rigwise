@@ -72,6 +72,57 @@ impl Target {
 /// has to be downloaded again or fails.
 const WU_SETTLED: Duration = Duration::from_secs(24 * 3600);
 
+/// How long Razer's logs must not have been written to: the last days stay for Razer's support.
+const RAZER_SETTLED: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// Folders Razer's programs write their logs to and hardly ever empty, as (a folder Windows owns, the rest).
+/// On the 7950X3D (2026-12-27) Synapse 4's own held 415 logs with 1.42 GB, 1.07 GB of it older than a week,
+/// back to 2025, and those of the older Synapse 3 parts another 180 MB. Only the logs directly in them count
+/// (`util::is_log`): no settings, macros, lighting profiles or game lists, which are in other folders, and
+/// not `C:\Windows\Installer\Razer` (2.6 GB there), which Razer's repairs and uninstallers may need.
+fn razer_logs(local: &str, pdata: &str, pf86: &str) -> Vec<(PathBuf, PathBuf)> {
+    let mut v: Vec<(PathBuf, PathBuf)> = [
+        (local, r"Razer\RazerAppEngine\User Data\Logs"),
+        (pdata, r"Razer\RazerAppEngine\Logs"),
+        (pdata, r"Razer\Razer Central\Logs"),
+        (pdata, r"Razer\GameManager3\Logs"),
+        (pdata, r"Razer\Services\Logs"),
+        (pdata, r"Razer\Installer\Logs"),
+        (pdata, r"Razer\Installer2\Logs"),
+        (pf86, r"Razer Chroma SDK\logs"),
+        (pf86, r"Razer\ChromaBroadcast\logs"),
+        (pf86, r"Razer\Razer Services\GMS3\Log"),
+    ]
+    .into_iter()
+    .map(|(b, r)| (PathBuf::from(b), PathBuf::from(r)))
+    .collect();
+    // Synapse 3's data, moved to a folder with the day's date when Synapse 4 was installed
+    const OLD: &str = r"Razer\Razer Synapse3 Data";
+    for e in std::fs::read_dir(Path::new(pdata).join(OLD)).into_iter().flatten().flatten() {
+        v.push((PathBuf::from(pdata), Path::new(OLD).join(e.file_name()).join(r"GameManager\Logs")));
+    }
+    v.retain(|(b, r)| b.is_absolute() && b.join(r).is_dir());
+    v
+}
+
+fn razer_target(folders: &[(PathBuf, PathBuf)]) -> Option<Target> {
+    (!folders.is_empty()).then(|| Target {
+        id: "razer_logs",
+        name: tk!("雷蛇旧日志"),
+        desc: tk!("雷蛇 Synapse 和 Chroma 写下的日志，只清一个星期没动过的。设备设置、宏和灯光方案都不会动。找雷蛇客服查问题时可能要用到日志，那样就先留着"),
+        paths: folders.iter().map(|(b, r)| b.join(r)).collect(),
+        use_age: false,
+        default_on: true,
+        needs_admin: false,
+        blocked: None,
+        brand: "",
+    })
+}
+
+fn razer_folders() -> Vec<(PathBuf, PathBuf)> {
+    razer_logs(&util::env("LOCALAPPDATA"), &util::env("ProgramData"), &util::env("ProgramFiles(x86)"))
+}
+
 /// Why Windows Update's downloads have to stay for now: an update is being installed or waits for a restart.
 fn update_unfinished() -> Option<String> {
     if crate::system::update_reboot_pending() {
@@ -209,6 +260,7 @@ fn targets() -> Vec<Target> {
             brand: "",
         },
     ];
+    v.extend(razer_target(&razer_folders()));
     v.extend(browser_targets(&local, &util::env("APPDATA"), &crate::procs::exe_names()));
     for t in &mut v {
         let own = t.id == "ku_downloads";
@@ -327,6 +379,8 @@ fn measure(t: &Target, min_age: Duration) -> (u64, u64) {
             util::dir_size_older(p, min_age)
         } else if t.id == "wu_cache" {
             util::dir_size_older(p, WU_SETTLED)
+        } else if t.id == "razer_logs" {
+            util::logs_size(p, RAZER_SETTLED)
         } else {
             // files a running program holds open are skipped by the clean, so they don't count
             util::dir_size_older(p, Duration::ZERO)
@@ -654,6 +708,16 @@ pub fn clean(ids: &[String], s: &Settings, rep: &Reporter) -> Vec<CleanResult> {
                         }
                         continue;
                     }
+                    if t.id == "razer_logs" {
+                        // every folder on the way is checked: %LOCALAPPDATA%'s and %ProgramData%'s belong to normal-rights programs
+                        if let Some((base, rel)) = razer_folders().into_iter().find(|(b, r)| b.join(r) == *p) {
+                            let (f, d, k) = util::clear_logs_under(&base, &rel, RAZER_SETTLED);
+                            r.freed += f;
+                            r.deleted += d;
+                            r.skipped += k;
+                        }
+                        continue;
+                    }
                     // our own downloads: every folder below %LOCALAPPDATA% is checked, not only the last
                     let own = (t.id == "ku_downloads").then(util::download_roots).and_then(|v| v.into_iter().find(|(b, r)| b.join(r) == *p));
                     let (f, d, k) = match own {
@@ -866,6 +930,32 @@ mod tests {
         let t = super::browser_targets(&l, &r, &["chrome".to_string(), "explorer".to_string()]);
         assert!(t[0].blocked.is_some() && t[1].blocked.is_none());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Razer's log folders and nothing else of Razer's; no item on a PC without them.
+    #[test]
+    fn razers_log_folders() {
+        use std::path::Path;
+        let root = std::env::temp_dir().join(format!("rwrazer{}", std::process::id()));
+        let (l, p, x) = (root.join("local"), root.join("pdata"), root.join("pf86"));
+        for d in [
+            l.join(r"Razer\RazerAppEngine\User Data\Logs"),
+            l.join(r"Razer\RazerAppEngine\User Data\Default\Service Worker"),
+            p.join(r"Razer\Razer Central\Logs"),
+            p.join(r"Razer\Razer Central\Accounts"),
+            p.join(r"Razer\Razer Synapse3 Data\2025-02-12-11-24-57\GameManager\Logs"),
+            p.join(r"Razer\Razer Synapse3 Data\2025-02-12-11-24-57\Devices"),
+        ] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let s = |p: &Path| p.to_string_lossy().to_string();
+        let found = super::razer_logs(&s(&l), &s(&p), &s(&x));
+        let none = super::razer_logs(&s(&x), "", &s(&x));
+        std::fs::remove_dir_all(&root).unwrap();
+        let rel: Vec<String> = found.iter().map(|(b, r)| s(&b.join(r).strip_prefix(&root).unwrap())).collect();
+        assert_eq!(rel, [r"local\Razer\RazerAppEngine\User Data\Logs", r"pdata\Razer\Razer Central\Logs", r"pdata\Razer\Razer Synapse3 Data\2025-02-12-11-24-57\GameManager\Logs"]);
+        assert!(none.is_empty() && super::razer_target(&none).is_none());
+        assert_eq!(super::razer_target(&found).map(|t| (t.id, t.paths.len(), t.needs_admin)), Some(("razer_logs", 3, false)));
     }
 
     /// The junk scan as the junk page gets it (read-only): cargo test --lib live_junk_scan -- --ignored --nocapture
