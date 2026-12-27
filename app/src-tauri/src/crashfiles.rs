@@ -744,6 +744,11 @@ mod tests {
         .concat();
         let b = boots_from_events(&xml);
         assert_eq!(b, vec![parse_time("2026-12-17T07:30:51.5Z").unwrap(), parse_time("2026-12-18T01:05:44.5Z").unwrap()]);
+        // a proper shutdown whose fast startup couldn't be resumed (SleepInProgress 6) counts here, though
+        // hw::parse_kp41 calls it no crash: a file written last can be lost
+        // (9950X bench, 2026-12-26: AMD's HDCPSrmData.txt came back as 48 zero bytes)
+        let kp6 = ev(41, "Microsoft-Windows-Kernel-Power", "2026-12-27T05:55:51.1Z", "<Data Name='BugcheckCode'>0</Data><Data Name='SleepInProgress'>6</Data>");
+        assert_eq!(boots_from_events(&[kg("2026-12-27T05:55:46.8Z", "2026-12-27T05:55:46.5Z"), kp6].concat()).len(), 1);
         // a restart without a Kernel-Power 41 isn't one
         assert!(boots_from_events(&kg("2026-12-12T12:32:08.8Z", "2026-12-12T12:32:08.5Z")).is_empty());
     }
