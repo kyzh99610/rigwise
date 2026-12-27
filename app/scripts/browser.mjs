@@ -14,7 +14,11 @@ export async function startBrowser(work) {
   if (!exe) throw new Error("no Edge or Chrome found");
   // two flags against Edge starting itself a second time, which would lose the pipe: with normal
   // rights when the shell is elevated, and without a compatibility layer it finds in the environment
-  const args = ["--headless=new", "--disable-gpu", "--do-not-de-elevate", "--edge-skip-compat-layer-relaunch", "--no-first-run", "--remote-debugging-pipe", `--user-data-dir=${path.join(work, "profile")}`, "about:blank"];
+  // and two against Edge drawing only about once a second when a page has been quiet for some 15 s: every
+  // mouse move and some frames then waited a second, and the page test `hover` took 40 to 160 s, not 5
+  // (13900KS, Edge 159.0.4402.78, 2026-12-26; Chrome 159 doesn't do it, and the usual flags against
+  // slowing down pages in the background don't help)
+  const args = ["--headless=new", "--disable-gpu", "--disable-frame-rate-limit", "--disable-gpu-vsync", "--do-not-de-elevate", "--edge-skip-compat-layer-relaunch", "--no-first-run", "--remote-debugging-pipe", `--user-data-dir=${path.join(work, "profile")}`, "about:blank"];
   const browser = spawn(exe, args, { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
   const [to, from] = browser.stdio.slice(3);
   const gone = new Promise((r) => browser.once("exit", r));

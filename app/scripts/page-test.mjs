@@ -67,7 +67,7 @@ const SHIM = (answers, lang, fail) => `
   try { localStorage.clear(); } catch {}
   window.__answers = ${JSON.stringify(answers)};
   window.__fail = new Set(${JSON.stringify(fail)});
-  window.__calls = []; window.__args = []; window.__cb = {}; window.__ev = {}; window.__slow = {};
+  window.__calls = []; window.__args = []; window.__cb = {}; window.__ev = {}; window.__slow = {}; window.__hold = {};
   let n = 0;
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
@@ -82,6 +82,7 @@ const SHIM = (answers, lang, fail) => `
       if (c === "get_language_info") return { setting: ${JSON.stringify(lang)}, current: ${JSON.stringify(lang)}, system: ${JSON.stringify(lang)}, languages: [[${JSON.stringify(lang)}, "Sample"]] };
       if (c === "get_translations") return ${lang === "zh-CN" ? "{}" : fs.readFileSync(path.join(APP, "src/locales", `${lang}.json`), "utf8")};
       if (__slow[c]) await new Promise((r) => setTimeout(r, __slow[c]));
+      if (__hold[c]) await __hold[c];
       if (__fail.has(c) || __fail.has("*")) throw "stand-in: " + c + " failed";
       if (!(c in __answers)) { __errors.push("no answer for the command " + c); throw "stand-in: no answer for " + c; }
       return structuredClone(__answers[c]);
@@ -89,7 +90,8 @@ const SHIM = (answers, lang, fail) => `
   };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__fire = (e, p) => __cb[__ev[e]]({ event: e, id: 1, payload: p });
-  window.__until = async (f, ms = 5000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (f()) return true; await new Promise((r) => setTimeout(r, 25)); } return false; };
+  // at least 40 looks: a browser that stood still for some seconds isn't a page that never got there
+  window.__until = async (f, ms = 5000) => { const t0 = Date.now(); for (let n = 0; n < 40 || Date.now() - t0 < ms; n++) { if (f()) return true; await new Promise((r) => setTimeout(r, 25)); } return false; };
 `;
 let shim = "";
 /** Opens the page anew with these answers and waits until its first scans are done. */
@@ -1046,6 +1048,36 @@ const CASES = {
     }
   },
 
+  /** the memory table without the sticks' own data (no PawnIO): the rating comes from the part number, and
+   *  the running speed is amber only at the defaults, not when a profile or a hand-set speed runs */
+  async memory(out) {
+    const profile = (speed, cl) => ({ ...structuredClone(FULL.hw_info.ring0.spd[0].profiles[0]), name: "XMP", speed, cl });
+    const kit = { part: "JHE6800U3416JGRGB", kind: "DDR5", speed: 5600, rated_speed: 6800, rated_cl: 34 };
+    for (const [name, stick, spd, amber, from] of [
+      ["set to 6000 by hand", { ...kit, configured: 6000 }, null, false, "型号推算"],
+      ["at the defaults", { ...kit, configured: 5600 }, null, true, "型号推算"],
+      ["below the defaults", { ...kit, configured: 4800 }, null, true, "型号推算"],
+      ["a board that echoes the running speed", { ...kit, speed: 6000, configured: 6000 }, null, true, "型号推算"],
+      ["set to 6000 by hand, SPD read", { ...kit, configured: 6000 }, { jedec: profile(5600, 46), profiles: [profile(6800, 34)] }, false, "SPD"],
+      ["at the defaults, SPD read", { ...kit, configured: 5600 }, { jedec: profile(5600, 46), profiles: [profile(6800, 34)] }, true, "SPD"],
+      ["a part number that says nothing", { ...kit, configured: 5600, rated_speed: 0, rated_cl: null }, null, false, ""],
+    ]) {
+      const a = structuredClone(FINE);
+      a.hw_info.memory.modules = [{ ...structuredClone(FULL.hw_info.memory.modules[0]), slot: "SLOT-A", ...stick }];
+      a.hw_info.ring0.spd = spd ? [{ ...structuredClone(FULL.hw_info.ring0.spd[0]), slot: "SLOT-A", ...spd }] : [];
+      await open(a);
+      await go("hardware");
+      const r = await js(`(() => { const row = [...document.querySelectorAll("#main tr")].find((x) => x.cells[0]?.innerText.trim() === "SLOT-A" && x.innerText.includes("${kit.part}"));
+        return row && { rated: row.cells[3].innerText, amber: row.cells[4].classList.contains("warn-text"), cl: row.cells[5].innerText }; })()`);
+      if (!r) { out.push(`${name}: the stick isn't in the table`); continue; }
+      if (r.amber !== amber) out.push(`${name}: the running speed is ${r.amber ? "" : "not "}amber`);
+      const speed = stick.rated_speed || stick.speed;
+      if (!r.rated.replace(/[^0-9]/g, "").startsWith(String(speed))) out.push(`${name}: rated "${r.rated}", not ${speed}`);
+      if ((from && !r.rated.includes(from)) || (!from && /SPD|型号推算/.test(r.rated))) out.push(`${name}: the rating's source is "${r.rated}"`);
+      if (stick.rated_cl && !r.cl.includes("CL34")) out.push(`${name}: the timing says "${r.cl}"`);
+    }
+  },
+
   /** while another program has a bus lock, the monitor names the readings that are missing for it and who
    *  has it; the CPU temperature's tile blames the bus only when that is one of them */
   async bus(out) {
@@ -1596,11 +1628,12 @@ const CASES = {
     const back = await js(`({ text: document.querySelector(".modal")?.innerText ?? "", ran: __calls.filter((c) => /^(update_apps|install_)/.test(c)) })`);
     say("a list that changed under the dialog", scans && back.text.includes("4.0") && back.text.includes("清单变了") && !back.ran.length, back);
 
-    // the drivers' rescan is slow and then can't ask Windows Update: nothing else starts meanwhile, and
+    // the drivers' rescan takes until __letGo and then can't ask Windows Update: nothing else starts meanwhile, and
     // the Windows update isn't called done
     await change(`(x) => { x.scan_drivers = { ...x.scan_drivers, wu_drivers: [], system_updates: [], wu_error: "SAMPLE offline" }; }`);
-    await js(`__slow.scan_drivers = 700; [...document.querySelectorAll(".pick")].find((x) => x.innerText.includes("软件")).querySelector("input").click(); document.querySelector('[data-m="ok"]').click(); __until(() => document.querySelector(".job")?.innerText.includes("正在重新扫描"))`);
+    await js(`__hold.scan_drivers = new Promise((r) => { window.__letGo = () => { __hold = {}; r(); }; }); [...document.querySelectorAll(".pick")].find((x) => x.innerText.includes("软件")).querySelector("input").click(); document.querySelector('[data-m="ok"]').click(); __until(() => document.querySelector(".job")?.innerText.includes("正在重新扫描"))`);
     const rest = await js(`(async () => { const job = document.querySelector(".job")?.innerText ?? ""; const all = document.querySelector('#main [data-act="scan-all"]')?.disabled; document.querySelector('#nav [data-page="registry"]').click(); await new Promise((r) => setTimeout(r, 60)); const fix = document.querySelector('#main [data-act="fix-registry"]')?.disabled; document.querySelector('#nav [data-page="settings"]').click(); await new Promise((r) => setTimeout(r, 60)); const lang = document.querySelector("#main [data-act-lang]")?.disabled; document.querySelector('#nav [data-page="home"]').click(); return { job, all, fix, lang }; })()`);
+    await js(`__letGo()`);
     say("between two steps", rest.job.includes("正在重新扫描") && rest.all && rest.fix && rest.lang, rest);
     await js(`__until(() => document.querySelector('#main [data-act="batch-ok"]'), 15000)`);
     const end = await js(`({ note: document.querySelector('#main [data-act="batch-ok"]')?.closest(".note").innerText ?? "", ran: __calls.filter((c) => /^(update_apps|install_|fix_reg)/.test(c)).join(), told: __args.filter(([c]) => c === "between_steps").map(([, x]) => !!x.what).join() })`);
