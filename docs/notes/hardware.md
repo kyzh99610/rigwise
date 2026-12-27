@@ -144,6 +144,12 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
 - While a graphics driver is installed the library is closed (`close_for_driver_swap`), because the package replaces ControlLib.dll; unlike NVIDIA's it really leaves the process and opens again afterwards (`live_igcl`).
   When no card has answered five times in a row, or none was found a minute ago, it is opened anew: Windows Update put a driver on by itself while RigWise ran.
 - `live_igcl` prints everything the library gives.
+- Who made an Arc card's memory can't be read officially yet (B580, driver 32.0.101.9261, 2026-12-26): igcl_api.h (v306) has no field for it, and Windows' records of the card name nobody.
+  Level Zero's Sysman has one, ZES_extension_memory_vendor_info (`zes_memory_vendor_info_ext_properties_t` as pNext of zesMemoryGetProperties), and the driver lists it, but the call answers 0x78000003, unsupported feature, and leaves the structure untouched.
+  Intel's compute-runtime (master, same day) implements it only for its product "cri"; every other one returns that error. Its ids: 0x01 Samsung, 0x13 CXMT, 0x8F CXSH, 0xFF Micron.
+- About the chip itself: IGCL gives PCI revision 00, 5 slices of 4 sub-slices with 8 EUs, 20 Xe cores and a graphics clock of 2800 MHz; Level Zero's IP version is 20.1.0, which compute-runtime calls BMG_G21_A0 and uses for "a1" and "b0" too, so the stepping can't be told from it.
+  There is no "ASIC quality". What comes closest is the voltage curve (ctlOverclockReadVFCurve, a getter): 880 MHz at 670 mV, 1660/720, 1980/770, 2230/820, 2460/870, 2640/920, 2830/970, 2950/1020, 3070/1070 and 3070/1120, the same for stock and live. Whether another B580 has other values isn't known.
+  zesDeviceEnumFirmwares names the card's firmware: GFX "BMG__21.1182", OptionROM "OPROM CODE VERSION:2304240000_OPROM DATA VERSION:2302740000".
 - A card without a driver of its own is on the page too (`hw::cards_without_driver`, `without_driver`): DXGI gives it 1414:008C, the numbers of the software renderer every PC has, so it comes from Windows' device list, by its PCI ids, with "not installed" and nothing that couldn't be read.
 
 ## AMD cards (adlx.rs)
