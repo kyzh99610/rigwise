@@ -122,6 +122,8 @@ Averages, RigWise first; the two programs sample at different moments, so what j
   HWiNFO at 23:19: 6000, 30-38-38-48, tRC 102, tRFC 520, 1T, UCLK 3000 (1:1), FCLK 2000, VDD and VDDQ 1.350 V, SoC 1.187 V, modules 42 to 44 °C, C6 still 0 %.
   Modules and settings changed together, so after another freeze the memory goes back to Auto first, to tell the two apart.
   The Kernel-Power 41 of 22:55:51 is no freeze: fast startup couldn't resume after the change (Kernel-Boot 29, 0xC00000D4).
+  2 hours of the gentle memory test in the installed 0.9.1 (the owner asked for it; 22:58:59 to 00:59:03 on 12-27): 15.61 of 31 GB locked, 16.91 TB verified, 184 rounds, no error, no WHEA event; the other half of the memory wasn't tested.
+  It ran without a CPU temperature, because low-level reading was still suspended there, and awake for 2 h 3 min without a freeze: one start, which settles nothing; the sleeps and wakes are still to come.
 - Single changes ruled out so far: Typical Current Idle, Curve Optimizer 0, another graphics card, memory at 3600.
   Still not at their defaults then: PBO's limits, C-states off, ASPM off and settings the owner didn't name, on BIOS 1003.
 - No test there had RigWise read low-level hardware between 15:24 and the freeze at 16:45 (every log looked through); HWiNFO 8.70, which has a driver of its own, ran from 16:38:48 to 16:39:07.
