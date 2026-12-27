@@ -15,6 +15,8 @@ use crate::util::{self, log};
 
 pub const INTEL_DSA: &str = "intel-dsa";
 pub const AMD_SOFTWARE: &str = "amd-software";
+/// Only opened, from the Razer card (`razer.rs`): it updates itself.
+pub const RAZER_SYNAPSE: &str = "razer-synapse";
 
 const DSA_WINGET_ID: &str = "Intel.IntelDriverAndSupportAssistant";
 /// The only publisher a DSA installer may be signed by.
@@ -30,6 +32,7 @@ fn is_tool(tool: &str, name: &str) -> bool {
                 && !n.contains("cloud")
                 && !n.contains("uninstall")
         }
+        RAZER_SYNAPSE => n.starts_with("razer synapse") && !n.contains("uninstall"),
         _ => false,
     }
 }
@@ -159,6 +162,8 @@ mod tests {
         assert!(!is_tool(AMD_SOFTWARE, "AMD Software: Cloud Edition"));
         assert!(!is_tool(AMD_SOFTWARE, "AMD Chipset Software"));
         assert!(!is_tool(AMD_SOFTWARE, "AMD Ryzen Master"));
+        assert!(is_tool(RAZER_SYNAPSE, "Razer Synapse"));
+        assert!(!is_tool(RAZER_SYNAPSE, "Razer Chroma"));
     }
 
     #[test]

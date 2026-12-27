@@ -1493,6 +1493,7 @@ pub fn scan(s: &Settings) -> DriverScan {
         board_product,
         cpu,
         win11: build.parse::<u32>().map(|b| b >= 22000).unwrap_or(true),
+        razer: crate::razer::read(&apps),
     });
     let covered: Vec<String> = out.guides.iter().map(|g| g.key.clone()).collect();
     let intel_pc = crate::msr::ident().0 == crate::msr::Vendor::Intel || out.gpus.iter().any(|g| g.vendor == "intel");
@@ -1502,6 +1503,7 @@ pub fn scan(s: &Settings) -> DriverScan {
     if out.devices_unread {
         out.incomplete.insert(0, tr!("设备列表"));
     }
+    out.incomplete.extend(out.guides.iter().filter_map(|g| g.suite.as_ref()).flat_map(|s| s.unread.clone()));
     out.intel_offers = intel.map(|c| c.offers).unwrap_or_default();
     out.amd_offers = amd.and_then(|c| c.offer).into_iter().chain(amd_gfx.and_then(|c| c.offer)).collect();
     out.pending_restart = wu::pending_restart();

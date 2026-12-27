@@ -63,6 +63,13 @@ type DeviceGuide = {
   generic: boolean; advice: string; pick: string; compare: string; url: string; url_label: string; search: string; dev_ids: string[];
   /** peripheral cards: the brand's apps (guide.rs GuideApp) */
   apps?: GuideApp[];
+  /** the Razer card: what is installed and Razer's services (razer.rs) */
+  suite?: Suite | null;
+};
+type Suite = {
+  parts: { name: string; version: string }[];
+  services: { name: string; what: string; version: string; state: "running" | "starting" | "failed" | "stopped" | "manual" | "disabled" | "unknown" }[];
+  can_open: boolean; unread: string[];
 };
 /** winget: packages that track the app, the current product first; version "" = not installed */
 type GuideApp = { name: string; winget: string[]; version: string; can_install: boolean };
@@ -135,8 +142,9 @@ type Armoury = {
 type Orphans = {
   phase: "others" | "unread" | "disable" | "restart" | "ready";
   services: { name: string; what: string; file: string; state: "on" | "manual" | "disabled"; running: boolean; gone: boolean }[];
-  /** lighting parts no program has loaded; they stay */
-  lights: string[];
+  /** lighting parts no program has loaded; they go in the last step, or with `lights_stay` not at all,
+   *  because another program uses the same drivers */
+  lights: string[]; lights_stay: boolean;
   others: string[]; unread: string[]; undo: number; hidden: boolean;
 };
 /** `known`: the motherboard lighting part's own harmless fault (armoury.rs, `known_crash`); `dotnet`: inside
@@ -156,8 +164,8 @@ type RegOutcome = { confirm: string | null; restore_point: string; result: RegFi
 type Backup = { name: string; created: string; count: number; path: string };
 /** What a program RigWise uninstalled left behind (leftovers.rs). */
 type Leftover = {
-  id: string; kind: "folder" | "file" | "shortcut" | "task" | "service" | "driver" | "key" | "value";
-  group: "folder" | "file" | "shortcut" | "task" | "service" | "driver" | "startup" | "assoc" | "com" | "settings";
+  id: string; kind: "folder" | "file" | "light" | "shortcut" | "task" | "service" | "driver" | "key" | "value";
+  group: "folder" | "file" | "light" | "shortcut" | "task" | "service" | "driver" | "startup" | "assoc" | "com" | "settings";
   path: string; value: string | null; target: string; size: number; files: number; default_on: boolean; why: "" | "odd" | "beside" | "shared" | "maker" | "sibling"; admin: boolean;
 };
 /** An NVIDIA graphics card that is no longer in the PC (oldgpu.rs). `phase`: NVIDIA's own uninstallers come
@@ -2364,7 +2372,8 @@ async function cleanLeftovers(key: string) {
   if (picked.some((i) => i.admin) && !S.admin) return askAdmin(t("清理卸载残留"));
   const files = picked.filter((i) => ["folder", "file", "shortcut"].includes(i.kind));
   const drv = picked.filter((i) => i.kind === "driver").length;
-  const reg = picked.length - files.length - drv;
+  const light = picked.filter((i) => i.kind === "light").length;
+  const reg = picked.length - files.length - drv - light;
   const big = files.reduce((n, i) => n + i.size, 0);
   const gone = set.orphans?.services.filter((s) => s.gone && picked.some((i) => i.kind === "service" && i.path === s.name)) ?? [];
   const body = [
@@ -2379,9 +2388,10 @@ async function cleanLeftovers(key: string) {
       : "",
     reg ? t("{n} 项注册表项、计划任务或服务先导出备份再删除，可以在“注册表”页的“备份与还原”里恢复。", { n: reg }) : "",
     drv ? (set.old_card ? t("{n} 个驱动包直接删除，没有备份。以后再用 NVIDIA 显卡，重新装一次驱动就行。", { n: drv }) : t("{n} 个驱动直接删除，没有备份：要找回就重新安装这个软件。", { n: drv })) : "",
+    light ? t("{n} 个灯光组件用它们自己的卸载程序卸掉，不进回收站，也没有备份。以后重新安装 Armoury Crate，它会把需要的再装上。", { n: light }) : "",
     gone.length ? t("{list} 的程序文件已经不在，只删除它的登记。", { list: gone.map(orphanName).join(t("、")) }) : "",
     set.orphans ? t("以后重新安装华硕的软件，它会把自己需要的服务和驱动再装上。") : "",
-    (reg || drv) && S.settings?.restore_point && S.admin ? t("另外还会先创建一个系统还原点。") : "",
+    (reg || drv || light) && S.settings?.restore_point && S.admin ? t("另外还会先创建一个系统还原点。") : "",
   ].filter(Boolean).join("\n\n");
   if ((await modal({ title: t("清理卸载残留"), body, ok: t("清理") })) !== "ok") return;
   const ids = picked.map((i) => i.id);
@@ -4004,14 +4014,14 @@ async function uninstallStore(family: string) {
 
 /** The window's groups of leftovers (leftovers.rs `group`), in this order; names translated where shown. */
 const LEFT_GROUPS: [Leftover["group"], string][] = [
-  ["folder", tk("文件夹")], ["file", tk("文件")], ["shortcut", tk("快捷方式")], ["task", tk("计划任务")], ["service", tk("服务")], ["driver", tk("驱动程序")], ["startup", tk("开机启动项")],
+  ["folder", tk("文件夹")], ["file", tk("文件")], ["light", tk("灯光组件")], ["shortcut", tk("快捷方式")], ["task", tk("计划任务")], ["service", tk("服务")], ["driver", tk("驱动程序")], ["startup", tk("开机启动项")],
   ["assoc", tk("文件关联、网址协议和默认程序")], ["com", tk("COM 组件注册")], ["settings", tk("设置和程序名称缓存")],
 ];
 
 /** One leftover in plain words: a folder or file by its path, a registry value by key and name,
  *  and why it isn't ticked when it isn't (leftovers.rs `why`). */
 function leftLine(i: Leftover) {
-  const where = i.kind === "driver" ? `${i.target} · ${i.path}` : i.value !== null ? `${i.path} → ${i.value || t("(默认)")}` : i.path;
+  const where = i.kind === "driver" ? `${i.target} · ${i.path}` : i.kind === "light" ? i.target : i.value !== null ? `${i.path} → ${i.value || t("(默认)")}` : i.path;
   const size = i.kind === "folder" ? ` · ${fmtSize(i.size)} · ${t("{n} 个文件", { n: i.files })}` : "";
   const st = S.leftStatus[i.id];
   const why =
@@ -4030,10 +4040,16 @@ function leftLine(i: Leftover) {
 }
 
 /** ASUS's services that outlived its programs: which step they are at (orphans.rs). */
-function orphansHtml(o: Orphans, busy: boolean) {
+function orphansHtml(o: Orphans, items: Leftover[], busy: boolean) {
   const p = (x: string) => `<p>${esc(x)}</p>`;
   const list = (l: Orphans["services"]) => l.map(orphanName).join(t("、"));
-  const lights = o.lights.length ? p(t("另外还登记着 {n} 个灯光组件：{list}。机灵不处理它们。", { n: o.lights.length, list: o.lights.join(t("、")) })) : "";
+  // in the last step they are items of their own, but for those whose setup is gone
+  const parts = o.phase === "ready" ? o.lights.filter((x) => !items.some((i) => i.kind === "light" && i.target === x)) : o.lights;
+  const of = { n: parts.length, list: parts.join(t("、")) };
+  const lights = !parts.length ? "" : p(
+    o.lights_stay ? t("另外还登记着 {n} 个灯光组件：{list}。别的软件也在用它们的驱动，所以机灵不处理它们。", of)
+    : o.phase === "ready" ? t("另外还登记着 {n} 个灯光组件：{list}。它们的安装程序已经不在了，机灵没法卸载。", of)
+    : t("另外还登记着 {n} 个灯光组件：{list}。没有程序在用它们，停用并重启以后可以在这里一起卸掉。", of));
   const undo = o.undo ? `<button class="btn sm" data-act="orphans-enable" ${busy ? "disabled" : ""}>${esc(t("恢复启用"))}</button>` : "";
   if (o.phase === "disable")
     return `${p(t("电脑上已经没有华硕的软件了，但它的 {n} 个后台服务和驱动还留着：", { n: o.services.length }))}
@@ -4073,11 +4089,11 @@ function leftoversHtml(busy: boolean) {
       const msg = res.failed
         ? t("清理了 {n} 项，{failed} 项没清掉：{errors}", { n: res.done, failed: res.failed, errors: res.messages.slice(0, 3).map((m) => m.replace(/[.。]$/, "")).join(t("；")) })
         : t("清理了 {n} 项", { n: res.done });
-      const extra = [res.recycled ? (set.when ? t("文件夹和快捷方式在回收站里，还能找回。") : t("文件夹和文件在回收站里，还能找回。")) : "", res.backup ? t("注册表项和计划任务的备份在“注册表”页，可以还原。") : "", res.reboot ? t("驱动要等重启电脑后才会完全删掉。") : ""].filter(Boolean).join(" ");
+      const extra = [res.recycled ? (set.when ? t("文件夹和快捷方式在回收站里，还能找回。") : t("文件夹和文件在回收站里，还能找回。")) : "", res.backup ? t("注册表项和计划任务的备份在“注册表”页，可以还原。") : "", res.reboot ? (set.orphans ? t("有的灯光组件要等重启电脑后才算卸干净。") : t("驱动要等重启电脑后才会完全删掉。")) : ""].filter(Boolean).join(" ");
       // "。" ends the count's sentence before the notes (". " in English: it read "Cleaned up 2 items The folders …")
       h += `<div class="note ${res.failed ? "warn" : "ok"}">${esc(msg)}${extra ? `${esc(t("。"))}${esc(extra)}` : ""}</div>`;
     }
-    if (set.orphans) h += orphansHtml(set.orphans, busy);
+    if (set.orphans) h += orphansHtml(set.orphans, set.items, busy);
     if (set.old_card) h += oldCardHtml(set.old_card, busy);
     if (!set.items.length && (set.orphans || set.old_card)) {
       h += `</div>`;
@@ -4107,7 +4123,10 @@ function leftoversHtml(busy: boolean) {
         h += `<div class="meta" style="margin:0 0 6px 26px">${esc(t("会移到回收站。软件文件夹旁边的数据文件夹默认不勾：里面可能有它的设置、缓存、存档或下载的东西，确定不要了再勾。"))}</div>`;
       }
       if (g === "file") {
-        h += `<div class="meta" style="margin:0 0 6px 26px">${esc(t("华硕放在 Windows 文件夹里的文件，有华硕的数字签名，已经没有服务在用。会移到回收站。"))}</div>`;
+        h += `<div class="meta" style="margin:0 0 6px 26px">${esc(t("华硕的软件和灯光组件放在 Windows 文件夹里的文件，数字签名核对过，已经没有服务在用。会移到回收站。"))}</div>`;
+      }
+      if (g === "light") {
+        h += `<div class="meta" style="margin:0 0 6px 26px">${esc(t("Armoury Crate 给内存、固态硬盘这些设备调灯光用的组件，没有程序在用。会用它们自己的卸载程序卸掉，不进回收站。"))}</div>`;
       }
       if (g === "driver") {
         h += `<div class="meta" style="margin:0 0 6px 26px">${esc(t("只有软件做出来的虚拟设备（比如虚拟声卡、虚拟网卡）在用它，没有真正的硬件在用。"))}</div>`;
@@ -4115,7 +4134,7 @@ function leftoversHtml(busy: boolean) {
       // folders, shortcuts, tasks, services and drivers one by one; registry entries folded, each with its
       // own box (the hidden key keeps the right list open across re-renders, see render())
       const row = (i: Leftover) => `<label class="left-row" style="display:flex;gap:8px;margin:2px 0 2px 26px">${box(i.id, S.leftSel.has(i.id))}<span>${leftLine(i)}</span></label>`;
-      if (["folder", "file", "shortcut", "task", "service", "driver"].includes(g)) {
+      if (["folder", "file", "light", "shortcut", "task", "service", "driver"].includes(g)) {
         for (const i of items) h += row(i);
       } else {
         const off = items.filter((i) => !i.default_on).length;
@@ -4402,6 +4421,27 @@ async function installFromCard(id: string, name: string, from: string, src: stri
   }
 }
 
+/** Razer's parts and services on its card. RigWise can't see whether Razer has newer versions, so the
+ *  card says that and leaves updates to Synapse. */
+function suiteHtml(s: Suite, app: GuideApp | undefined): string {
+  const sep = t("、");
+  const line = (text: string) => `<p>${esc(text)}</p>`;
+  const names = (state: string) => s.services.filter((x) => x.state === state).map((x) => paren(x.what, x.name)).join(sep);
+  const failed = names("failed"), disabled = names("disabled");
+  const state = {
+    running: ["ok", t("运行中")], starting: ["wait", t("正在启动")], failed: ["bad", t("没在运行")], stopped: ["wait", t("已停止")],
+    manual: ["wait", t("手动启动")], disabled: ["wait", t("已禁用")], unknown: ["wait", t("没读到")],
+  } as const;
+  const table = (title: string, rows: string) => (rows ? `<div class="tbl" style="margin-top:6px"><table><tr><th>${esc(title)}</th><th>${esc(t("版本"))}</th><th></th></tr>${rows}</table></div>` : "");
+  return `${app?.version ? line(t("{app} 只能由它自己更新，机灵看不到有没有更新的版本。想更新就打开它，在里面检查。", { app: app.name })) : ""}
+    ${failed ? line(t("这些雷蛇服务应该自动运行，现在却停着：{list}。先重启电脑；还是这样，就从雷蛇官网重新安装 Synapse。", { list: failed })) : ""}
+    ${disabled ? line(t("这些服务被禁用了：{list}。对应的功能用不了；是你自己关的就不用管。", { list: disabled })) : ""}
+    ${s.unread.length ? line(t("这次没读到：{list}。这里的结果可能不全。", { list: s.unread.join(sep) })) : ""}
+    <details class="checks-more"><summary>${esc(t("服务和组件版本"))}</summary>
+    ${table(t("组件"), s.parts.map((x) => `<tr><td>${esc(x.name)}</td><td class="mono">${esc(x.version || "?")}</td><td></td></tr>`).join(""))}
+    ${table(t("服务"), s.services.map((x) => `<tr><td><div class="name">${esc(x.what)}</div><div class="meta">${esc(x.name)}</div></td><td class="mono">${esc(x.version || "?")}</td><td><span class="status ${state[x.state][0]}">${esc(state[x.state][1])}</span></td></tr>`).join(""))}</details>`;
+}
+
 function guidesHtml(list: DeviceGuide[]): string {
   const label: Record<DeviceGuide["level"], [string, string]> = {
     warn: ["bad", t("建议尽快处理")],
@@ -4412,7 +4452,7 @@ function guidesHtml(list: DeviceGuide[]): string {
   const sep = t("、"); // list separator
   const names = (d: string[]) => (d.length > 6 ? t("{list} 等 {n} 个", { list: d.slice(0, 6).join(sep), n: d.length }) : d.join(sep));
   // "已就绪" and "需要时再更新" ask for nothing: they were most of the page (13900KS: 9 of 11 cards)
-  const quiet = (g: DeviceGuide) => (g.level === "ok" || g.level === "info") && !(S.cat?.drivers ?? []).some((x) => !x.instead && x.devices.some((d) => g.dev_ids.includes(d.instance))) && !(g.apps ?? []).some((a) => a.winget.some((id) => S.apps?.updates.some((u) => u.id === id && !u.ignored) || S.job?.ids.includes(id) || S.guideDone[id] || S.appResults.some((r) => r.id === id)));
+  const quiet = (g: DeviceGuide) => (g.level === "ok" || g.level === "info") && !g.suite?.unread.length && !(S.cat?.drivers ?? []).some((x) => !x.instead && x.devices.some((d) => g.dev_ids.includes(d.instance))) && !(g.apps ?? []).some((a) => a.winget.some((id) => S.apps?.updates.some((u) => u.id === id && !u.ignored) || S.job?.ids.includes(id) || S.guideDone[id] || S.appResults.some((r) => r.id === id)));
   const rest = list.filter(quiet), now = list.filter((g) => !quiet(g));
   return `<h2>${esc(t("按设备的建议"))}</h2><p class="muted small">${esc(t("认出了这些设备：每个该不该更新、去哪下载、下载哪一项，都写在下面。"))}</p>
     ${now.length ? cards(now) : ""}
@@ -4461,10 +4501,11 @@ function guidesHtml(list: DeviceGuide[]): string {
           <div class="meta">${esc(names(g.devices))}</div>
           ${g.driver ? `<div class="meta">${esc(t("现在：{driver}", { driver: g.driver }))}${g.generic ? ` <span class="tag warn">${esc(t("Windows 通用驱动"))}</span>` : ""}</div>` : ""}
           ${cat}
-          ${(g.apps ?? []).map((a) => guideAppHtml(a)).join("")}
+          ${(g.apps ?? []).map((a) => (g.suite && a.version ? "" : guideAppHtml(a))).join("")}
           <p>${esc(g.advice)}</p>
+          ${g.suite ? suiteHtml(g.suite, g.apps?.[0]) : ""}
           ${steps.length ? `<ul class="g-steps">${steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
-          ${g.url || g.search ? `<div class="g-actions">${g.url ? `<button class="btn sm" data-act="url" data-url="${esc(g.url)}">${esc(g.url_label || t("打开官网"))}</button>` : ""}
+          ${g.url || g.search ? `<div class="g-actions">${g.suite?.can_open && g.apps?.[0] ? `<button class="btn sm" data-act="vendor-open" data-tool="razer-synapse">${esc(t("打开 {app}", { app: g.apps[0].name }))}</button>` : ""}${g.url ? `<button class="btn sm" data-act="url" data-url="${esc(g.url)}">${esc(g.url_label || t("打开官网"))}</button>` : ""}
             ${g.search ? `<button class="btn sm" data-act="copy" data-text="${esc(g.search)}">${esc(t("复制型号"))}</button>` : ""}</div>` : ""}
         </div>`;
       })
@@ -4553,7 +4594,9 @@ function armouryHtml(): string {
     const o = a.orphans;
     if (o) {
       const list = o.services.map(orphanName).join(sep);
-      const left = o.services.length ? t("Armoury Crate 不在这台电脑上，但它的 {n} 个后台服务还在：{list}。", { n: o.services.length, list }) : t("Armoury Crate 不在这台电脑上，但它的后台服务还在。");
+      const left = o.services.length ? t("Armoury Crate 不在这台电脑上，但它的 {n} 个后台服务或驱动还在：{list}。", { n: o.services.length, list })
+        : o.lights.length ? t("Armoury Crate 不在这台电脑上，但它的 {n} 个灯光组件还在：{list}。", { n: o.lights.length, list: o.lights.join(sep) })
+        : t("Armoury Crate 不在这台电脑上，但它的后台服务还在。");
       const links = link(ASUS_AC_PAGE, t("华硕官网：安装和卸载工具")) + link(ASUS_AC_FAQ, t("华硕的卸载说明"));
       if (o.phase === "others")
         return box("info", t("可能还在用"), p(left) + p(t("电脑上还有别的华硕软件或组件：{list}。它们可能在用这些服务，所以机灵不动。", { list: o.others.join(sep) })), links);
@@ -4562,7 +4605,7 @@ function armouryHtml(): string {
       const next = {
         disable: t("没有找到还在用它们的程序，可以在“卸载软件”页停用，以后再删除。"),
         restart: t("已经停用，重启电脑后就可以在“卸载软件”页删除。"),
-        ready: t("已经停用，可以在“卸载软件”页删除。"),
+        ready: o.services.length ? t("已经停用，可以在“卸载软件”页删除。") : t("没有程序在用它们，可以在“卸载软件”页删除。"),
       }[o.phase];
       return box("tip", t("有残留"), p(left) + p(next), `<button class="btn sm primary" data-act="orphans-go">${esc(t("打开“卸载软件”"))}</button>${link(ASUS_AC_FAQ, t("华硕的卸载说明"))}`);
     }

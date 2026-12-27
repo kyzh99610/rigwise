@@ -61,6 +61,7 @@ mod asusfan;
 mod gbtfan;
 mod smu;
 mod guide;
+mod razer;
 mod uninstall;
 mod catdrv;
 mod drvstore;

@@ -28,11 +28,19 @@
 //! more does the card list the items, and `leftovers::clean` removes the ticked ones as it does for every
 //! program: looked for again first, services and tasks exported, files and folders to the Recycle Bin.
 //!
-//! Left alone on purpose: the lighting parts (`lighting.rs`: their uninstallers take registrations along
-//! that others share) and the drivers of ASUS devices (graphics card, monitor, USB audio). A lighting part
-//! that is a DLL counts as in use only while a program has it loaded, and is merely named otherwise
-//! (`lights`): the 7950X3D still had three, two of ENE's and one of Verbatim's. On the 13900KS
-//! LightingService and asus_framework of Armoury Crate had such DLLs loaded (2026-12-25).
+//! Lighting parts and their drivers (2026-12-27, the maintainer's decision; until then they were only named).
+//! The 7950X3D still had three parts, two of ENE's and one of Verbatim's, and two kernel drivers such parts
+//! had brought started with Windows: CtiIo64.sys (service CTIIO, from the installed ENE memory part) and
+//! MsIo64.sys (MSIO, of 2023, probably from an older version of it: no file on the PC refers to it). A part that is a
+//! DLL counts as in use only while a program has it loaded: on the 13900KS LightingService and
+//! asus_framework of Armoury Crate had such DLLs loaded (2026-12-25). Without either, nothing can load them.
+//! They go in the last step, with their own uninstaller (`remove_light`): not to the Recycle Bin.
+//! Neither driver is ASUS's alone (Patriot's and MSI's lighting programs bring MsIo as well), so both count
+//! only when lighting parts of Armoury Crate are registered here, or RigWise switched that driver off
+//! before, and when no other program on the PC brings the DLL that talks to them or has it loaded
+//! (`Facts.shared`). When one does, drivers and parts stay and the parts are only named.
+//!
+//! Left alone on purpose: the drivers of ASUS devices (graphics card, monitor, USB audio).
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -60,34 +68,52 @@ struct Known {
     system: bool,
     dir: &'static str,
     exe: &'static str,
+    /// "" = ASUS's own, signed by ASUS. Else a lighting part's driver: what the maker's name in its version
+    /// information starts with, and Microsoft's hardware program has signed it (`DRIVER_SIGNER`).
+    maker: &'static str,
 }
 
+/// Who signs drivers that went through Microsoft's hardware program.
+const DRIVER_SIGNER: &str = "Microsoft Windows Hardware Compatibility Publisher";
+const MICSYS: &str = "MICSYS Technology";
+const CTI: &str = "Creative Technology Innovation";
+
 const KNOWN: &[Known] = &[
-    Known { name: "AsusCertService", what: tk!("华硕证书服务"), system: false, dir: "asuscertservice", exe: "asuscertservice.exe" },
-    Known { name: "asComSvc", what: tk!("主板通信"), system: false, dir: "axsp", exe: "atkexcomsvc.exe" },
-    Known { name: "AsusFanControlService", what: tk!("风扇控制"), system: false, dir: "asusfancontrolservice", exe: "asusfancontrolservice.exe" },
-    Known { name: "AsusUpdateCheck", what: tk!("开机时检查 Armoury Crate"), system: true, dir: "", exe: "asusupdatecheck.exe" },
-    Known { name: "Asusgio3", what: tk!("直接访问硬件的驱动"), system: true, dir: "drivers", exe: "asio3.sys" },
+    Known { name: "AsusCertService", what: tk!("华硕证书服务"), system: false, dir: "asuscertservice", exe: "asuscertservice.exe", maker: "" },
+    Known { name: "asComSvc", what: tk!("主板通信"), system: false, dir: "axsp", exe: "atkexcomsvc.exe", maker: "" },
+    Known { name: "AsusFanControlService", what: tk!("风扇控制"), system: false, dir: "asusfancontrolservice", exe: "asusfancontrolservice.exe", maker: "" },
+    Known { name: "AsusUpdateCheck", what: tk!("开机时检查 Armoury Crate"), system: true, dir: "", exe: "asusupdatecheck.exe", maker: "" },
+    Known { name: "Asusgio3", what: tk!("直接访问硬件的驱动"), system: true, dir: "drivers", exe: "asio3.sys", maker: "" },
+    Known { name: "MSIO", what: tk!("灯光组件访问硬件用的驱动"), system: true, dir: "drivers", exe: "msio64.sys", maker: MICSYS },
+    Known { name: "CTIIO", what: tk!("灯光组件访问硬件用的驱动"), system: true, dir: "drivers", exe: "ctiio64.sys", maker: CTI },
 ];
 
 /// Services of ASUS programs that are in use when they are there, wherever their files are.
 const IN_USE: &[&str] = &["ArmouryCrateService", "ArmouryCrateControlInterface", "LightingService", "ROG Live Service", "GameSDK Service", "asus", "asusm"];
 
-/// Files the services above and their setups put into Windows' own folders.
-const FILES: &[&str] = &[
-    r"System32\AsusUpdateCheck.exe",
-    r"System32\AsusDownloadAgent.exe",
-    r"System32\AsusDownLoadLicense.exe",
-    r"System32\AsIO3.dll",
-    r"SysWOW64\AsIO3.dll",
-    r"System32\drivers\AsIO3.sys",
+/// Files the services above and their setups put into Windows' own folders, with `Known.maker`.
+/// IOMap64.sys ("ASUS Kernel Mode Driver for NT") was on the 7950X3D without a service. The ".old" ones are
+/// drivers under the name ENE's uninstaller knows them by when they were still loaded.
+const FILES: &[(&str, &str)] = &[
+    (r"System32\AsusUpdateCheck.exe", ""),
+    (r"System32\AsusDownloadAgent.exe", ""),
+    (r"System32\AsusDownLoadLicense.exe", ""),
+    (r"System32\AsIO3.dll", ""),
+    (r"SysWOW64\AsIO3.dll", ""),
+    (r"System32\drivers\AsIO3.sys", ""),
+    (r"System32\drivers\IOMap64.sys", ""),
+    (r"System32\drivers\MsIo64.sys", MICSYS),
+    (r"System32\drivers\MsIo64.old", MICSYS),
+    (r"System32\drivers\CtiIo64.sys", CTI),
+    (r"System32\drivers\CtiIo64.old", CTI),
 ];
 
 // ------------------------------------------------------------------ what was read
 
 #[derive(Clone, Debug, PartialEq)]
 enum Signed {
-    Asus,
+    /// by its maker: ASUS, or for a lighting part's driver Microsoft, and the maker's name fits
+    Own,
     Other,
     /// the file isn't there
     Gone,
@@ -128,6 +154,8 @@ struct Folder {
 
 #[derive(Clone, Debug)]
 struct Light {
+    /// its class, "{…}"
+    id: String,
     name: String,
     /// a program of its own, not a DLL
     program: bool,
@@ -152,6 +180,10 @@ struct Facts {
     /// running programs of ASUS's by name, and those with files from ASUS's folders, its driver's DLL or a
     /// lighting part's DLL loaded; lower case, no ".exe"
     using: Option<Vec<String>>,
+    /// other programs that bring a DLL for the lighting parts' drivers, by path, or have one loaded
+    shared: Option<Vec<String>>,
+    /// services RigWise switched off here
+    switched: Vec<String>,
 }
 
 // ------------------------------------------------------------------ what follows from it
@@ -181,8 +213,10 @@ pub struct Orphans {
     pub others: Vec<String>,
     /// lists that couldn't be read, by name
     pub unread: Vec<String>,
-    /// lighting parts nothing loads any more, by name; they stay
+    /// lighting parts nothing loads any more, by name
     pub lights: Vec<String>,
+    /// they stay: another program uses the same drivers
+    pub lights_stay: bool,
     /// how many of them RigWise switched off and can switch on again
     pub undo: usize,
     /// 不用了 was clicked on the card
@@ -229,6 +263,19 @@ fn in_place(k: &Known, file: &str) -> bool {
     parts.last() == Some(&k.exe) && (parts.len() == 1 || parts.len() == 2 && !k.system)
 }
 
+/// A DLL that talks to one of the lighting parts' drivers, or such a driver, by file name in lower case:
+/// msio64.dll, MsIo32_ENE.dll, ctiio64.sys. MSI Afterburner's "MSIOCScanner_x64.exe" is none.
+fn driver_file(name: &str) -> bool {
+    ["msio", "ctiio"].iter().any(|n| name.strip_prefix(n).is_some_and(|r| r.starts_with(['.', '3', '6', '_']))) && [".dll", ".sys"].iter().any(|x| name.ends_with(x))
+}
+
+/// The lighting parts' drivers are Armoury Crate's here: lighting parts are registered or RigWise switched
+/// that driver off itself, and nothing else brings one. A list that couldn't be read is named by `judge`.
+fn light_driver(f: &Facts, name: &str) -> bool {
+    let evidence = f.lighting.iter().flatten().any(|l| !l.program) || f.switched.iter().any(|n| n.eq_ignore_ascii_case(name));
+    evidence && !f.shared.as_ref().is_some_and(|l| !l.is_empty())
+}
+
 /// None = nothing to say on this PC (see the module comment).
 fn judge(f: &Facts) -> Option<Orphans> {
     if f.laptop || f.makers.as_ref().is_some_and(|m| m.iter().any(|x| starts_asus(x))) {
@@ -253,12 +300,16 @@ fn judge(f: &Facts) -> Option<Orphans> {
                     }
                     continue;
                 };
+                // somebody else's driver of that name is none of ASUS's software either
+                if !k.maker.is_empty() && (!light_driver(f, k.name) || !in_place(k, &s.file) || s.signed == Signed::Other) {
+                    continue;
+                }
                 match s.signed {
                     _ if !in_place(k, &s.file) => add(&mut others, s.name.clone()),
                     Signed::Other => add(&mut others, s.name.clone()),
                     Signed::Unread => add(&mut unread, tr!("{name} 的数字签名", name = s.name.clone())),
                     _ if s.running.is_none() => add(&mut unread, tr!("{name} 是否还在运行", name = s.name.clone())),
-                    Signed::Asus | Signed::Gone => services.push(Service {
+                    Signed::Own | Signed::Gone => services.push(Service {
                         name: s.name.clone(),
                         what: crate::i18n::t(k.what),
                         file: s.file.clone(),
@@ -308,6 +359,9 @@ fn judge(f: &Facts) -> Option<Orphans> {
     if f.makers.is_none() {
         unread.push(tr!("主板的厂商"));
     }
+    if f.shared.is_none() {
+        unread.push(tr!("已装软件的文件夹"));
+    }
     let phase = if !others.is_empty() {
         "others"
     } else if !unread.is_empty() {
@@ -319,7 +373,8 @@ fn judge(f: &Facts) -> Option<Orphans> {
     } else {
         "ready"
     };
-    Some(Orphans { phase, services, others, unread, lights, undo: 0, hidden: false })
+    let lights_stay = f.shared.as_ref().is_some_and(|l| !l.is_empty());
+    Some(Orphans { phase, services, others, unread, lights, lights_stay, undo: 0, hidden: false })
 }
 
 /// The program of a service in `KNOWN`.
@@ -449,29 +504,35 @@ fn services() -> Option<Vec<Svc>> {
         });
     }
     let ours: Vec<usize> = (0..out.len()).filter(|i| known(&out[*i].name).is_some()).collect();
-    let files: Vec<PathBuf> = ours.iter().map(|i| PathBuf::from(&out[*i].file)).collect();
+    let files: Vec<(PathBuf, &str)> = ours.iter().map(|i| (PathBuf::from(&out[*i].file), known(&out[*i].name).map_or("", |k| k.maker))).collect();
     for (i, s) in ours.into_iter().zip(signed(&files)) {
         out[i].signed = s;
     }
     Some(out)
 }
 
-fn signed(files: &[PathBuf]) -> Vec<Signed> {
-    let there: Vec<PathBuf> = files.iter().filter(|f| f.is_file()).cloned().collect();
+/// How each file is signed, given its `Known.maker`.
+fn signed(files: &[(PathBuf, &str)]) -> Vec<Signed> {
+    let there: Vec<PathBuf> = files.iter().map(|f| &f.0).filter(|f| f.is_file()).cloned().collect();
     let found = verify::authenticode_many(&there);
     files
         .iter()
-        .map(|f| match there.iter().position(|t| t == f) {
+        .map(|(f, maker)| match there.iter().position(|t| t == f) {
             None if f.as_os_str().is_empty() => Signed::Other,
             None if no_file(f) => Signed::Gone,
             None => Signed::Unread,
             Some(i) => match found.get(i) {
-                Some(s) if s.state == SigState::Valid && s.signer.eq_ignore_ascii_case(crate::armoury::ASUS_SIGNER) => Signed::Asus,
+                Some(s) if s.state == SigState::Valid && maker.is_empty() && s.signer.eq_ignore_ascii_case(crate::armoury::ASUS_SIGNER) => Signed::Own,
+                Some(s) if s.state == SigState::Valid && !maker.is_empty() && s.signer.eq_ignore_ascii_case(DRIVER_SIGNER) && made_by(f, maker) => Signed::Own,
                 Some(s) if s.state != SigState::Unknown => Signed::Other,
                 _ => Signed::Unread,
             },
         })
         .collect()
+}
+
+fn made_by(file: &Path, maker: &str) -> bool {
+    util::version_string(&file.to_string_lossy(), "CompanyName").to_lowercase().starts_with(&maker.to_lowercase())
 }
 
 /// The lighting parts, which register below their device class (`CLSID\{class}\Instance\{AURA_HAL}\Instance\{part}`).
@@ -487,12 +548,12 @@ fn lighting() -> Option<Vec<Light>> {
                 let dll = open(&classes, &format!(r"{id}\InprocServer32"))?.and_then(|k| leftovers::service_file(&text(&k, "")));
                 // anything but a DLL for certain counts as a program
                 let program = open(&classes, &format!(r"{id}\LocalServer32"))?.is_some() || dll.is_none();
-                match out.iter_mut().find(|x| x.name == name) {
+                match out.iter_mut().find(|x| x.id.eq_ignore_ascii_case(&id)) {
                     Some(x) => {
                         x.program |= program;
                         x.files.extend(dll);
                     }
-                    None => out.push(Light { name, program, files: dll.into_iter().collect() }),
+                    None => out.push(Light { id, name, program, files: dll.into_iter().collect() }),
                 }
             }
         }
@@ -547,8 +608,92 @@ fn holds(dir: &Path) -> Option<(bool, bool)> {
     Some((programs, link))
 }
 
+/// Files of other programs for the lighting parts' drivers, and running programs with such a DLL loaded.
+/// Looked for only where parts or drivers are left, because it goes through every program's folder: 1.6 s for
+/// 319,000 entries on the 7950X3D. A folder below that Windows keeps shut is skipped, its running programs
+/// are seen all the same.
+fn shared(f: &Facts) -> Option<Vec<String>> {
+    let own: Vec<String> = f.lighting.iter().flatten().flat_map(|l| &l.files).filter_map(|p| part_folder(p)).collect();
+    let mine = |p: &str| own.iter().any(|d| below(p, d));
+    let mut roots: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "ProgramData"].iter().map(|v| PathBuf::from(util::env(v))).collect();
+    roots.push(Path::new(&util::env("LOCALAPPDATA")).join("Programs"));
+    let others = elsewhere(f.entries.as_deref().unwrap_or_default(), &roots);
+    let look = |r: &PathBuf, depth: usize| if no_folder(r) { Some(vec![]) } else { driver_files(r, depth) };
+    let out = std::thread::scope(|s| {
+        let mut found: Vec<_> = roots.iter().map(|r| s.spawn(move || look(r, usize::MAX))).collect();
+        found.push(s.spawn(|| Some(others.iter().map(|r| look(r, ELSEWHERE_DEPTH)).collect::<Option<Vec<_>>>()?.concat())));
+        let running = s.spawn(|| crate::procs::loading(|p| driver_file(p.rsplit('\\').next().unwrap_or(p)) && !mine(p)));
+        let mut out: Vec<String> = vec![];
+        for l in found {
+            out.extend(l.join().ok()??.into_iter().filter(|p| !mine(p)));
+        }
+        out.extend(running.join().ok()?);
+        Some(out)
+    });
+    if let Some(l) = out.as_ref().filter(|l| !l.is_empty()) {
+        log(&format!("lighting parts' drivers are used by others too: {}", l.join(", ")));
+    }
+    out
+}
+
+fn no_folder(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_err_and(|e| missing(&e))
+}
+
+/// A lighting part's own folder: "c:\program files\ene" for "…\ene\aac_ene_dram_rgb_aio\x64\x.dll".
+fn part_folder(dll: &str) -> Option<String> {
+    ["ProgramFiles(x86)", "ProgramFiles"].iter().find_map(|v| {
+        let base = util::env(v).trim_end_matches('\\').to_lowercase();
+        let rest = dll.strip_prefix(&format!(r"{base}\"))?;
+        let (dir, _) = rest.split_once('\\')?;
+        Some(format!(r"{base}\{dir}"))
+    })
+}
+
+/// How many levels of a program's own folder outside the usual places are looked at.
+const ELSEWHERE_DEPTH: usize = 4;
+
+/// Folders of installed programs outside `roots`, lower case: "d:\viper rgb" as its uninstall entry names it,
+/// or where its uninstaller lies. Not whole drives, not the network, and not Steam's games, which bring no
+/// lighting driver and would take minutes on a hard disk.
+fn elsewhere(entries: &[Entry], roots: &[PathBuf]) -> Vec<PathBuf> {
+    let usual: Vec<String> = roots.iter().map(|r| r.to_string_lossy().to_lowercase()).chain([util::windir().to_lowercase()]).collect();
+    let mut out: Vec<String> = vec![];
+    for low in entries.iter().map(|e| e.paths.to_lowercase()).filter(|p| !p.contains("steam://")) {
+        let (dir, cmd) = low.split_once('|').unwrap_or((&low, ""));
+        let exe = crate::startup::program_file(cmd).and_then(|f| f.rsplit_once('\\').map(|(d, _)| d.to_string()));
+        for d in [Some(dir.to_string()), exe].into_iter().flatten() {
+            // again in lower case: Windows' variables in a command are filled in as Windows writes them
+            let d = d.trim().trim_matches('"').replace('/', "\\").trim_end_matches('\\').to_lowercase();
+            // "d:" alone isn't absolute
+            if Path::new(&d).is_absolute() && !d.starts_with(r"\\") && !usual.iter().chain(&out).any(|u| d == *u || below(&d, u)) {
+                out.retain(|o| !below(o, &d));
+                out.push(d);
+            }
+        }
+    }
+    out.into_iter().map(PathBuf::from).collect()
+}
+
+/// Every `driver_file` in a folder and up to `depth` levels below it, lower case; links aren't followed.
+/// None = the folder can't be listed.
+fn driver_files(root: &Path, depth: usize) -> Option<Vec<String>> {
+    let mut out = vec![];
+    let mut stack = vec![(fs::read_dir(root).ok()?, 0)];
+    while let Some((l, at)) = stack.pop() {
+        for e in l.flatten() {
+            match e.file_type() {
+                Ok(t) if t.is_dir() && at < depth => stack.extend(fs::read_dir(e.path()).ok().map(|r| (r, at + 1))),
+                Ok(t) if t.is_file() && driver_file(&e.file_name().to_string_lossy().to_lowercase()) => out.push(e.path().to_string_lossy().to_lowercase()),
+                _ => {}
+            }
+        }
+    }
+    Some(out)
+}
+
 fn facts() -> Facts {
-    let mut f = Facts { laptop: crate::hw::is_laptop(), makers: makers(), ..Default::default() };
+    let mut f = Facts { laptop: crate::hw::is_laptop(), makers: makers(), switched: load().start.into_keys().collect(), ..Default::default() };
     if f.laptop || f.makers.as_ref().is_some_and(|m| m.iter().any(|x| starts_asus(x))) {
         return f;
     }
@@ -572,6 +717,13 @@ fn facts() -> Facts {
         f.packages = packs.join().unwrap_or_default();
         (f.lighting, f.using) = lights.join().unwrap_or_default();
     });
+    let parts = f.lighting.iter().flatten().any(|l| !l.program);
+    let drivers = f.services.iter().flatten().any(|s| known(&s.name).is_some_and(|k| !k.maker.is_empty()));
+    f.shared = Some(vec![]);
+    // nothing is offered beside other software of ASUS's, whoever uses the drivers
+    if (parts || drivers && !f.switched.is_empty()) && judge(&f).is_some_and(|o| o.phase != "others") {
+        f.shared = shared(&f);
+    }
     f
 }
 
@@ -604,16 +756,37 @@ fn items(f: &Facts, state: &Orphans) -> Vec<Leftover> {
     if data.is_dir() && !util::is_link(data) {
         out.push(leftovers::folder_item(data, false));
     }
-    let files: Vec<PathBuf> = FILES.iter().map(|x| Path::new(&util::windir()).join(x)).filter(|p| p.is_file()).collect();
-    for (p, s) in files.iter().zip(signed(&files)) {
+    let drivers = light_driver(f, "MSIO") || light_driver(f, "CTIIO");
+    let files: Vec<(PathBuf, &str)> = FILES.iter().filter(|(_, m)| m.is_empty() || drivers).map(|(x, m)| (Path::new(&util::windir()).join(x), *m)).filter(|(p, _)| p.is_file()).collect();
+    for ((p, _), s) in files.iter().zip(signed(&files)) {
         let path = p.to_string_lossy().to_string();
         // not one that a service this module doesn't list runs
         let used = f.services.iter().flatten().any(|s| s.file == path.to_lowercase() && !state.services.iter().any(|o| o.name == s.name));
-        if s == Signed::Asus && !used {
+        if s == Signed::Own && !used {
             out.push(Leftover { size: fs::metadata(p).map_or(0, |m| m.len()), ..leftovers::item("file", &path, "", true) });
         }
     }
+    if !state.lights_stay {
+        // one whose setup is no longer in Windows' cache can't be uninstalled: it is only named
+        let parts = f.lighting.iter().flatten().filter(|l| !l.program && crate::armoury::hal_bundle(&l.id).is_some());
+        out.extend(parts.map(|l| leftovers::item("light", &l.id, &l.name, true)));
+    }
     out
+}
+
+/// Uninstall a lighting part with its own setup, which has to be validly signed and out of other programs'
+/// reach (`armoury::run_setup`). (Windows has to restart, how it went.) Only `leftovers::clean` calls it, for
+/// one that `items` listed right before.
+pub(crate) fn remove_light(id: &str) -> (bool, Result<(), String>) {
+    let Some((bundle, name, version)) = crate::armoury::hal_bundle(id) else {
+        return (false, Err(tr!("它的安装程序不在 Windows 的安装缓存里，没法卸载")));
+    };
+    log(&format!("lighting part {name} {version}: uninstalling {bundle}"));
+    match crate::armoury::run_setup(&bundle, "/uninstall") {
+        Err(e) => (false, Err(e)),
+        Ok(false) if crate::armoury::hal_bundle(id).is_some() => (false, Err(tr!("它的卸载程序说卸好了，但它还在"))),
+        Ok(reboot) => (reboot, Ok(())),
+    }
 }
 
 /// A service that is still there runs this file, or one in this folder: it was left ticked off, or
@@ -796,7 +969,7 @@ mod tests {
 
     fn svc(name: &str, file: &str, start: u32, running: bool) -> Svc {
         let file = file.replace("PF86", &util::env("ProgramFiles(x86)")).replace("WIN", &util::windir()).to_lowercase();
-        Svc { name: name.into(), file, start, running: Some(running), needs: vec![], signed: Signed::Asus }
+        Svc { name: name.into(), file, start, running: Some(running), needs: vec![], signed: Signed::Own }
     }
 
     fn entry(name: &str, publisher: &str, paths: &str) -> Entry {
@@ -808,7 +981,7 @@ mod tests {
     }
 
     fn light(name: &str, program: bool) -> Light {
-        Light { name: name.into(), program, files: vec![] }
+        Light { id: format!("{{{name}}}"), name: name.into(), program, files: vec![] }
     }
 
     /// The 7950X3D with its BIOSTAR board as it was found (2026-12-25).
@@ -828,7 +1001,21 @@ mod tests {
             lighting: Some(vec![light("ENE_DRAM_RGB_AIO", false), light("ENE_EHD_M2_HAL", false), light("Verbatim_SureFireGaming_Product", false)]),
             folders: Some(vec![folder("AsusCertService", true), folder("AsusFanControlService", true), folder("AXSP", true), folder("GPUTweakIII", false)]),
             using: Some(vec!["asuscertservice".into()]),
+            shared: Some(vec![]),
+            switched: vec![],
         }
+    }
+
+    /// The same PC on 2026-12-27, with ASUS's services gone.
+    fn parts_left() -> Facts {
+        let mut f = found();
+        f.services = Some(vec![
+            svc("MSIO", r"WIN\system32\drivers\MsIo64.sys", 1, true),
+            svc("CTIIO", r"WIN\system32\drivers\CtiIo64.sys", 1, true),
+            svc("RpcSs", r"WIN\system32\svchost.exe", 2, true),
+        ]);
+        (f.folders, f.using) = (Some(vec![]), Some(vec![]));
+        f
     }
 
     fn phase(f: &Facts) -> Option<&'static str> {
@@ -895,6 +1082,97 @@ mod tests {
     }
 
     #[test]
+    fn the_lighting_parts_drivers() {
+        let names = |f: &Facts| judge(f).unwrap().services.into_iter().map(|s| s.name).collect::<Vec<_>>();
+        let mut f = parts_left();
+        assert_eq!((phase(&f), names(&f)), (Some("disable"), vec!["MSIO".to_string(), "CTIIO".into()]));
+        f.services.as_mut().unwrap().iter_mut().filter(|s| s.name != "RpcSs").for_each(|s| s.start = 4);
+        assert_eq!(phase(&f), Some("restart"));
+        f.services.as_mut().unwrap().iter_mut().for_each(|s| s.running = Some(false));
+        assert_eq!((phase(&f), judge(&f).unwrap().lights.len(), judge(&f).unwrap().lights_stay), (Some("ready"), 3, false));
+        // the parts are gone, a driver RigWise switched off is still there: it can still go or come back
+        f.lighting = Some(vec![]);
+        assert!(names(&f).is_empty());
+        f.switched = vec!["MSIO".into()];
+        assert_eq!(names(&f), ["MSIO"]);
+        // another program brings one: neither drivers nor parts go, and ASUS's own services still may
+        let mut f = found();
+        f.services.as_mut().unwrap().extend(parts_left().services.unwrap());
+        assert_eq!(names(&f).len(), 6);
+        f.shared = Some(vec![r"c:\program files\viper rgb\msio64.dll".into()]);
+        let o = judge(&f).unwrap();
+        assert_eq!((o.phase, o.services.len(), o.lights_stay, o.others.len()), ("disable", 4, true, 0));
+        // another maker's file, another place: not ours, and no reason to stop
+        for wrong in [(|s| s.signed = Signed::Other) as fn(&mut Svc), |s| s.file = r"c:\tools\msio64.sys".into()] {
+            let mut f = parts_left();
+            change(&mut f, "MSIO", wrong);
+            assert_eq!((phase(&f), names(&f)), (Some("disable"), vec!["CTIIO".to_string()]));
+        }
+        let mut f = parts_left();
+        change(&mut f, "MSIO", |s| s.signed = Signed::Unread);
+        assert_eq!(phase(&f), Some("unread"));
+        // without a lighting part they are somebody else's
+        let mut f = parts_left();
+        f.lighting = Some(vec![]);
+        assert!(names(&f).is_empty());
+    }
+
+    #[test]
+    fn a_drivers_companion_files() {
+        for n in ["msio64.dll", "msio32_ene.dll", "msio64.sys", "ctiio64.sys", "ctiio64.dll", "msio.dll"] {
+            assert!(driver_file(n), "{n}");
+        }
+        for n in ["msiocscanner_x64.exe", "msiocscanner.dll", "msiobject.dll", "msio64.txt", "amsio64.dll", "msi.dll"] {
+            assert!(!driver_file(n), "{n}");
+        }
+        let pf = util::env("ProgramFiles").to_lowercase();
+        assert_eq!(part_folder(&format!(r"{pf}\ene\aac_ene_dram_rgb_aio\x64\aachal.dll")), Some(format!(r"{pf}\ene")));
+        assert_eq!((part_folder(&format!(r"{pf}\x.dll")), part_folder(r"c:\windows\system32\x.dll")), (None, None));
+        let base = std::env::temp_dir().join(format!("rigwise-driverfiles-{}", std::process::id()));
+        fs::create_dir_all(base.join("a").join("b")).unwrap();
+        fs::write(base.join("a").join("b").join("MsIo64.DLL"), "x").unwrap();
+        fs::write(base.join("a").join("MSIOCScanner_x64.exe"), "x").unwrap();
+        assert_eq!(driver_files(&base, usize::MAX).map(|l| l.len()), Some(1));
+        assert_eq!((driver_files(&base, 2).map(|l| l.len()), driver_files(&base, 1).map(|l| l.len())), (Some(1), Some(0)));
+        assert_eq!(driver_files(&base.join("none"), 1), None);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn programs_outside_the_usual_folders() {
+        let roots = [PathBuf::from(r"C:\Program Files"), PathBuf::from(r"C:\ProgramData")];
+        let e = |paths: &str| entry("X", "Y", paths);
+        let found = elsewhere(
+            &[
+                e(r#""D:\Viper RGB\"|"D:\Viper RGB\unins000.exe" /SILENT"#),
+                e(r"|D:\Tools\Light\uninstall.exe"),
+                e(r"D:\Tools\|"),
+                e(r"C:\Program Files\Some|C:\Program Files\Some\u.exe"),
+                e(&format!(r"|{}\System32\msiexec.exe /X{{1}}", util::windir())),
+                e(r"|%SystemRoot%\System32\msiexec.exe /X{1}"),
+                e(r"D:/Viper RGB/|%SystemRoot%\System32\rundll32.exe x.dll,Uninstall"),
+                e(r"D:\Steam\steamapps\common\Game|C:\Steam\steam.exe steam://uninstall/1"),
+                e(r"E:\|MsiExec.exe /X{2}"),
+                e(r"\\server\share\App|"),
+                e("|"),
+            ],
+            &roots,
+        );
+        assert_eq!(found, [PathBuf::from(r"d:\viper rgb"), PathBuf::from(r"d:\tools")]);
+    }
+
+    /// Read-only, on any PC: which folders outside the usual ones are looked at, and how long that takes.
+    #[test]
+    #[ignore = "reads this PC"]
+    fn live_elsewhere() {
+        let t = std::time::Instant::now();
+        let roots: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "ProgramData"].iter().map(|v| PathBuf::from(util::env(v))).chain([Path::new(&util::env("LOCALAPPDATA")).join("Programs")]).collect();
+        let l = elsewhere(&entries().unwrap(), &roots);
+        let n: Vec<_> = l.iter().map(|r| (r, no_folder(r), driver_files(r, ELSEWHERE_DEPTH))).collect();
+        println!("{} folders in {:?}: {n:#?}", l.len(), t.elapsed());
+    }
+
+    #[test]
     fn a_name_alone_is_not_enough() {
         // another program under a known name, or a file ASUS didn't sign
         let wrong: [fn(&mut Svc); 3] = [|s| s.signed = Signed::Other, |s| s.file = r"c:\tools\asuscertservice.exe".into(), |s| s.file = String::new()];
@@ -934,7 +1212,7 @@ mod tests {
             assert!(!missing(&std::io::Error::from_raw_os_error(code)), "{code}");
         }
         assert!([2, 3].iter().all(|c| missing(&std::io::Error::from_raw_os_error(*c))));
-        assert_eq!(signed(&[Path::new(&win).join(r"System32\RigWiseNoSuchFile.exe"), Path::new(&win).join("System32"), PathBuf::new()]), [Signed::Gone, Signed::Unread, Signed::Other]);
+        assert_eq!(signed(&[(Path::new(&win).join(r"System32\RigWiseNoSuchFile.exe"), ""), (Path::new(&win).join("System32"), ""), (PathBuf::new(), "")]), [Signed::Gone, Signed::Unread, Signed::Other]);
     }
 
     /// The ways a service entry can name its program, down to the real path.
@@ -955,7 +1233,7 @@ mod tests {
 
     #[test]
     fn a_list_that_was_not_read_is_not_empty() {
-        let misses: [fn(&mut Facts); 6] = [|f| f.using = None, |f| f.entries = None, |f| f.packages = None, |f| f.lighting = None, |f| f.folders = None, |f| f.makers = None];
+        let misses: [fn(&mut Facts); 7] = [|f| f.shared = None, |f| f.using = None, |f| f.entries = None, |f| f.packages = None, |f| f.lighting = None, |f| f.folders = None, |f| f.makers = None];
         for (i, miss) in misses.iter().enumerate() {
             let mut f = found();
             miss(&mut f);
@@ -1019,7 +1297,7 @@ mod tests {
         let t = std::time::Instant::now();
         let f = facts();
         let n = |x: Option<usize>| x.map(|n| n.to_string()).unwrap_or("UNREAD".into());
-        println!("laptop {}, makers {:?}, lighting parts {:?}, using {:?}", f.laptop, f.makers, f.lighting, f.using);
+        println!("laptop {}, makers {:?}, lighting parts {:?}, using {:?}, shared {:?}, switched {:?}", f.laptop, f.makers, f.lighting, f.using, f.shared, f.switched);
         println!("read: {} entries, {} packages, {} services, {} folders", n(f.entries.as_ref().map(Vec::len)), n(f.packages.as_ref().map(Vec::len)), n(f.services.as_ref().map(Vec::len)), n(f.folders.as_ref().map(Vec::len)));
         println!("judged: {:#?}", judge(&f));
         println!("{} ms", t.elapsed().as_millis());

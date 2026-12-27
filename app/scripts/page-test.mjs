@@ -722,9 +722,44 @@ const CASES = {
 
   /** ASUS's services that outlived its programs: switched off first and only after a dialog that names them,
    *  removed only in the last step, and nothing is offered while something else of ASUS's is there */
+  async razer(out) {
+    const svc = (name, state) => ({ name, what: `What ${name}`, version: "1.2.3", state });
+    const card = async (services, more = {}) => {
+      const a = structuredClone(FINE);
+      a.scan_drivers.guides = [{
+        level: "ok", key: "usb:1532", kind: "", title: "SAMPLE BRAND", bus: "USB", devices: ["Sample mouse"], dev_ids: [], driver: "", generic: false, advice: "SAMPLE ADVICE", pick: "", compare: "", search: "",
+        url: "https://example.com/", url_label: "SAMPLE LINK", apps: [{ name: "Sample Synapse", winget: [], version: "4.5.6", can_install: false }],
+        suite: { parts: [{ name: "Sample part", version: "7.8.9" }], services, can_open: true, unread: [] }, ...more,
+      }];
+      await open(a);
+      await go("drivers");
+      return js(`(() => { const c = [...document.querySelectorAll("#main .guide")].find((x) => x.textContent.includes("SAMPLE BRAND"));
+        const folded = !!c.closest("details:not([open])"); document.querySelectorAll("#main details").forEach((d) => (d.open = true));
+        return { folded, text: c.innerText, rows: [...c.querySelectorAll("tr")].map((r) => r.innerText), open: !!c.querySelector('[data-act="vendor-open"]') }; })()`);
+    };
+    const all = ["running", "starting", "failed", "stopped", "manual", "disabled", "unknown"];
+    let c = await card(all.map((s) => svc(`Svc-${s}`, s)), { level: "tip" });
+    if (!c.text.includes("看不到有没有更新的版本") || /最新|没有更新的。/.test(c.text)) out.push(`the card doesn't say that newer versions can't be seen: ${c.text}`);
+    if (!c.rows.some((r) => r.includes("Sample part") && r.includes("7.8.9"))) out.push("a part's version isn't listed");
+    for (const [s, word] of [["running", "运行中"], ["starting", "正在启动"], ["failed", "没在运行"], ["stopped", "已停止"], ["manual", "手动启动"], ["disabled", "已禁用"], ["unknown", "没读到"]])
+      if (!c.rows.some((r) => r.includes(`Svc-${s}`) && r.includes("1.2.3") && r.includes(word))) out.push(`the service that is ${s} isn't listed with that state`);
+    const about = (what) => c.text.split("\n").find((l) => l.includes(what)) ?? "";
+    if (!about("现在却停着").includes("What Svc-failed（Svc-failed）") || about("现在却停着").includes("Svc-stopped")) out.push(`the failed service isn't the one named: ${about("现在却停着")}`);
+    if (!about("被禁用了").includes("Svc-disabled")) out.push("the disabled service isn't named");
+    if (!c.open) out.push("Synapse can't be opened from the card");
+    const tool = await js(`(async () => { __args.length = 0; document.querySelector('#main .guide [data-act="vendor-open"]').click(); await __until(() => __args.length); return __args.find((x) => x[0] === "open_vendor_tool")?.[1]; })()`);
+    if (tool?.tool !== "razer-synapse") out.push(`the button opens ${JSON.stringify(tool)}`);
+
+    // nothing to do: folded with the others; something unread: in sight and named
+    c = await card([svc("SvcOne", "running")]);
+    if (!c.folded || /却停着|被禁用|没读到/.test(c.text)) out.push(`a card without a fault asks for something: ${c.text}`);
+    c = await card([], { suite: { parts: [], services: [], can_open: false, unread: ["SOURCE"] } });
+    if (c.folded || !c.text.includes("这次没读到：SOURCE")) out.push(`what couldn't be read isn't in sight: ${c.text}`);
+    if (c.open) out.push("the card offers to open a Synapse that has no shortcut");
+  },
   async orphans(out) {
     const svc = (name, running, state = "on") => ({ name, what: `What ${name}`, file: `c:\\sample\\${name}.exe`, state, running, gone: name === "SvcTwo" });
-    const orphans = (phase, more = {}) => ({ phase, services: [svc("SvcOne", true), svc("SvcTwo", false)], others: [], unread: [], lights: ["SAMPLE LIGHT"], undo: 0, hidden: false, ...more });
+    const orphans = (phase, more = {}) => ({ phase, services: [svc("SvcOne", true), svc("SvcTwo", false)], others: [], unread: [], lights: ["SAMPLE LIGHT"], lights_stay: false, undo: 0, hidden: false, ...more });
     const item = (id, kind, path) => ({ id, kind, group: kind, path, value: null, target: "", size: 1000, files: 1, default_on: true, why: "", admin: true });
     const set = (o, items = []) => [{ key: "asus-orphans", name: "SAMPLE SUITE", when: "", items, cleaned: 0, orphans: o }];
     const start = async (o, items) => {
@@ -779,6 +814,24 @@ const CASES = {
     await go("uninstall");
     const entry = await answer("clean-leftovers", "clean_leftovers", "cancel");
     if (!entry.said.includes("What SvcTwo（SvcTwo） 的程序文件已经不在，只删除它的登记") || entry.args) out.push(`the dialog doesn't say that only the entry of a gone program goes: ${entry.said}`);
+
+    // lighting parts: named with what becomes of them, items of their own in the last step, and the dialog
+    // says that they don't go to the Recycle Bin
+    const part = { ...item("three", "light", "{SAMPLE-ID}"), target: "SAMPLE LIGHT", size: 0, files: 0 };
+    for (const [phase, more, items, want, not] of [
+      ["disable", {}, [], "停用并重启以后可以在这里一起卸掉", "别的软件也在用"],
+      ["disable", { lights_stay: true }, [], "别的软件也在用它们的驱动", "一起卸掉"],
+      ["ready", {}, [item("one", "service", "SvcOne")], "它们的安装程序已经不在了", "一起卸掉"],
+      ["ready", {}, [part], "不进回收站", "它们的安装程序已经不在了"],
+    ]) {
+      await start(orphans(phase, more), items);
+      await go("uninstall");
+      said = await text();
+      if (!said.includes(want) || said.includes(not) || !said.includes("SAMPLE LIGHT") || said.includes("SAMPLE-ID")) out.push(`lighting parts, ${phase} ${JSON.stringify(more)}: ${said.slice(0, 600)}`);
+    }
+    const lit = await answer("clean-leftovers", "clean_leftovers", "ok");
+    if (lit.early || JSON.stringify(lit.args?.ids) !== '["three"]') out.push(`uninstalling a lighting part asked for ${JSON.stringify(lit.args)}`);
+    if (!lit.said.includes("1 个灯光组件用它们自己的卸载程序") || lit.said.includes("移到回收站，") || lit.said.includes("注册表项")) out.push(`the dialog about a lighting part: ${lit.said}`);
 
     // the driver page's card: a way to them only when they may go, and the reason when not
     for (const [phase, more, want, way] of [["disable", {}, "可以在“卸载软件”页停用", true], ["others", { others: ["SAMPLE TOOL"] }, "SAMPLE TOOL", false], ["unread", { unread: ["SAMPLE LIST"] }, "SAMPLE LIST", false]]) {

@@ -1,6 +1,6 @@
 # Drivers
 
-Files: `drivers.rs`, `catdrv.rs`, `intelcat.rs`, `amddrv.rs`, `vendortools.rs`, `guide.rs`.
+Files: `drivers.rs`, `catdrv.rs`, `intelcat.rs`, `amddrv.rs`, `vendortools.rs`, `guide.rs`, `razer.rs`.
 
 The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measured on which PC is in [pcs](pcs).
 
@@ -236,3 +236,15 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   names the exact page and download entry, reads only what Windows reports, never fetches vendor pages;
   a brand whose devices show only Windows' generic names ("USB Composite Device", "HID Keyboard Device": the 13900KS's NZXT device 1E71:2124) still gets its card with a placeholder device line, so it says whether the app is installed (NZXT CAM 4.76.9 there), except for a vendor ID shared by several brands;
   Logitech then offers both apps)
+
+## Razer's parts and services (razer.rs)
+
+- The Razer card (`usb:1532`) also lists the versions of Razer's installed parts and the state of its background services (2026-12-27, the maintainer asked for a card like Armoury Crate's); it only reads.
+- Versions: the uninstall entries whose publisher's first word is Razer, and `ProductVersion` of `Razer Chroma SDK`, its `CoreComponents` and `DeviceComponents` in HKLM's 32-bit view.
+- Services: every one whose program lies in `\Razer\`, `\Razer Chroma SDK\` or `\Interhaptics\HapticService\` under Program Files, so Synapse 3's and Cortex's show up as well, under their display names.
+  The seven of Synapse 4 say what they are for; the Elevation Service and the Haptic Service carry no description of their own.
+- An automatic service that isn't running counts as failed only with an exit code (1067 ended by force, 1077 never started …): then the card asks for a restart, and a new install of Synapse if that didn't help.
+  One that ended with code 0, or was stopped by hand, is only shown as stopped, and in the first five minutes after Windows started as starting.
+- The card never says “up to date”: winget has only Razer's installer, and both lists of Razer's updater were older than the installed Synapse (`pcs/7950x3d.md`), so it says that RigWise can't see a newer version and opens Synapse (`vendortools::RAZER_SYNAPSE`, its shortcut in the all-users Start menu).
+- What couldn't be read is named on the card, which then isn't folded away with the devices that need nothing, and in the driver scan's `incomplete`, which the overview shows.
+- Left out on purpose: firmware and battery (only in Synapse's logs, as last logged), asking the devices (Synapse talks to them at the same time), Razer's logs and storage (account data), and the device drivers, which the device list has.
