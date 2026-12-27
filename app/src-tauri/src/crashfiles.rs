@@ -390,14 +390,7 @@ fn boots_from_events(xml: &str) -> Vec<i64> {
         let id = ev.split("<EventID").nth(1).and_then(|r| r.split('>').nth(1)).and_then(|r| r.split('<').next()).and_then(|v| v.trim().parse::<u32>().ok());
         let Some(logged) = ev.split("SystemTime='").nth(1).and_then(|r| r.split('\'').next()).and_then(parse_time) else { continue };
         if id == Some(41) && ev.contains("'Microsoft-Windows-Kernel-Power'") {
-            // SleepInProgress 6 without a blue screen: Windows had shut down properly, only its fast
-            // startup (or hibernation) couldn't be resumed (hw::parse_kp41), so nothing in the cache was
-            // lost. After a memory swap on the 9950X bench (2026-12-26) a 48-byte file that AMD's
-            // graphics driver writes while shutting down was reported as damaged.
-            let is = |name: &str, v: &str| ev.split(&format!("<Data Name='{name}'>")).nth(1).and_then(|r| r.split('<').next()).is_some_and(|x| x.trim() == v);
-            if !(is("SleepInProgress", "6") && is("BugcheckCode", "0")) {
-                crashes.push(logged);
-            }
+            crashes.push(logged);
         } else if id == Some(12) && ev.contains("'Microsoft-Windows-Kernel-General'") {
             let start = ev.split("<Data Name='StartTime'>").nth(1).and_then(|r| r.split('<').next()).and_then(parse_time).unwrap_or(logged);
             starts.push((logged, start));
@@ -751,15 +744,11 @@ mod tests {
         .concat();
         let b = boots_from_events(&xml);
         assert_eq!(b, vec![parse_time("2026-12-17T07:30:51.5Z").unwrap(), parse_time("2026-12-18T01:05:44.5Z").unwrap()]);
-        // a fast startup that couldn't be resumed after a proper shutdown isn't one (9950X bench,
-        // 2026-12-26, new memory), a blue screen on the way is, and so is a power cut during sleep
-        let after = |data: &str| {
-            boots_from_events(&[kg("2026-12-27T05:55:46.8Z", "2026-12-27T05:55:46.5Z"), ev(41, "Microsoft-Windows-Kernel-Power", "2026-12-27T05:55:51.1Z", data)].concat()).len()
-        };
-        assert_eq!(after("<Data Name='BugcheckCode'>0</Data><Data Name='SleepInProgress'>6</Data><Data Name='BootAppStatus'>3221225684</Data>"), 0);
-        assert_eq!(after("<Data Name='BugcheckCode'>0</Data><Data Name='SleepInProgress'>0</Data><Data Name='BootAppStatus'>0</Data>"), 1);
-        assert_eq!(after("<Data Name='BugcheckCode'>159</Data><Data Name='SleepInProgress'>6</Data>"), 1);
-        assert_eq!(after("<Data Name='BugcheckCode'>0</Data><Data Name='SleepInProgress'>4</Data>"), 1);
+        // a proper shutdown whose fast startup couldn't be resumed (SleepInProgress 6) counts here, though
+        // hw::parse_kp41 calls it no crash: a file written last can be lost
+        // (9950X bench, 2026-12-26: AMD's HDCPSrmData.txt came back as 48 zero bytes)
+        let kp6 = ev(41, "Microsoft-Windows-Kernel-Power", "2026-12-27T05:55:51.1Z", "<Data Name='BugcheckCode'>0</Data><Data Name='SleepInProgress'>6</Data>");
+        assert_eq!(boots_from_events(&[kg("2026-12-27T05:55:46.8Z", "2026-12-27T05:55:46.5Z"), kp6].concat()).len(), 1);
         // a restart without a Kernel-Power 41 isn't one
         assert!(boots_from_events(&kg("2026-12-12T12:32:08.8Z", "2026-12-12T12:32:08.5Z")).is_empty());
     }
