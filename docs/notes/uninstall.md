@@ -208,7 +208,10 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   The dialog says that the parts themselves go for good.
 - `lighting.rs`'s clean-up is another case: there LightingService runs, and what a part takes along has to be put back. Here nothing is left that could use it.
 - Checked on the 7950X3D (read-only, elevated, `live_orphans`): phase `disable` with both drivers, and nine items for the last step: two services, four files, three parts.
-  Not tried yet: switching the drivers off there, a restart, and the parts' real uninstall through the card.
+- The same steps by hand there on 2026-12-27, in the card's order, because the user wanted them gone before a release had it: both drivers disabled, restart, both stopped, their services deleted, the four files to the Recycle Bin, then the three setups with `/uninstall /quiet /norestart`.
+  Each setup ended with code 0 within two seconds and asked for no restart; the parts' folders, both kinds of uninstall entries, their classes and their `Package Cache` folders were gone, and `live_orphans` listed nothing.
+  ENE's uninstaller had no trouble with its driver being gone already.
+  Not tried yet: the same through the card.
 
 ## Leftover drivers (`Finder::drivers`)
 
