@@ -98,6 +98,7 @@ Averages, RigWise first; the two programs sample at different moments, so what j
 | 12-25 11:28:39 | 11:50:58 | page tests and a download, after a compile | yes | closed | RTX 4060 Ti | and Curve Optimizer -10 (-15 before 11:25, since when isn't known) |
 | 12-25 15:21:13 | 15:22:35 | RigWise 0.8.36 just installed and starting, 5.5 minutes after the PC's start | yes | on (0.8.36) | Arc B580 on a riser, Microsoft's basic driver | Curve Optimizer 0, ASPM off, Gen4 for the graphics slot |
 | 12-25 16:45:47 | 17:00:15 | page tests in headless Edge, just begun | yes | closed, and off since 15:24 | Arc B580 on the riser, Intel's 32.0.101.6252 | and XMP off: memory at 3600 |
+| 12-26 10:44:56 | 21:58:41 | nobody at it, screen off since about 10:40; woken from sleep by the power button at 10:34:54, two .NET updates by Windows Update until 10:41:12 | some, minutes before | closed, and off | Arc B580 on the riser, Intel's 32.0.101.9261 | new baseline: BIOS 0013T set up anew, 65 W Eco, every link Gen4, memory 3600; SSD firmware 050g05E7 |
 
 - Between the 11:28 and the 15:21 one it ran from 11:50:58 to its shutdown soon after 15:00:29, over 3 hours awake, without a freeze and with no setting changed meanwhile; a compile, the Rust tests and several rounds of page tests were part of it, and RigWise's low-level reading was on from 12:12:58.
 - So neither the undervolt nor the RTX 4060 Ti and its driver are behind all of them, nor is RigWise's reading: it was closed or not there at six of the nine, and on for most of the 3 hours.
@@ -106,6 +107,8 @@ Averages, RigWise first; the two programs sample at different moments, so what j
   The SSD (T-FORCE TM8FFS002T, double-sided by the owner's word, InnoGrit 1DBE:5666, firmware 050g020U) ran at PCIe Gen5 x4 every time it was read, sensor 1 at 71 to 75 °C, with no media error and no error-log entry; a drive that drops out couldn't log it.
   The 3 quiet hours had such writing too, so this is a suspicion, not a finding.
 - At the 15:21 and the 16:45 one the mouse pointer stopped at once, at the second the keyboard was dead too (the owner's word): everything stops together, which fits the processor, the board with its BIOS or the power supply better than a drive alone.
+- The last six all came 5 to 21 minutes after a start or a wake: 12-25 11:01 (14 min after waking at 10:47), 11:09 (7 min after the start), 11:28 (19), 15:21 (5.5), 16:45 (21 min after waking) and 12-26 10:44 (10 min after waking); sessions that got past that ran for hours (11:50:58 to 15:00:29 on 12-25).
+  Two of them followed a restart within minutes, so it isn't a cold PC warming up; something that is set anew at each start and wake, such as the memory's training, would fit, but that is a guess (put together on the 13900KS from this table, 2026-12-26; the starts and wakes without a freeze aren't counted yet).
 - Single changes ruled out so far: Typical Current Idle, Curve Optimizer 0, another graphics card, memory at 3600.
   Still not at their defaults then: PBO's limits, C-states off, ASPM off and settings the owner didn't name, on BIOS 1003.
 - No test there had RigWise read low-level hardware between 15:24 and the freeze at 16:45 (every log looked through); HWiNFO 8.70, which has a driver of its own, ran from 16:38:48 to 16:39:07.
@@ -115,6 +118,9 @@ Averages, RigWise first; the two programs sample at different moments, so what j
   Read from Windows: memory 3600 on all four, SSD PCIe Gen4 x4 (it can do Gen5), B580 Gen4 x8, Secure Boot on, TPM 2.0 ready, virtualization-based security running, no WHEA event, Windows start 28 s.
   By the owner's word every PCIe link is set to Gen4 and 65 W Eco is on (its limits can't be read without the low-level driver, which stays off).
   BIOS version, BIOS settings and SSD link changed together: if it stays quiet, that doesn't say which of them did it.
+- It didn't stay quiet: the stop of 12-26 at 10:44:56 (last file written; Kernel-Power 41 without a stop code, no dump, no WHEA event) came after some 3 h 55 min awake since 00:45:46, 6 h asleep in between.
+  That the PC was frozen then is likely, not seen: whether the owner found it so in the evening wasn't asked yet.
+  So BIOS 1003, the old BIOS settings, the SSD at Gen5 and its old firmware aren't the cause by themselves either. What all ten have in common: the processor, the board, the power supply, the four memory modules, the SSD itself and this Windows.
 - `live_bios` there: "a test version from Colorful, newer than the newest official version 1004", AGESA read, EntrySign fixed.
 - The Kernel-Power 41 events of 12-25 at 15:04:27 and 15:15:43 are no freezes: Windows couldn't resume its fast startup after the graphics card was changed (SleepInProgress 6; Kernel-Boot 29, 0xC00000D4), and RigWise doesn't count them.
 - The four 32-GB modules, two ranks each, ran at XMP 5600 every time, where AMD names 3600 for four such modules, but about 73 TB of memory tests at that speed found no error (“Memory” above), so wrong data is unlikely.
