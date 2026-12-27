@@ -4895,5 +4895,13 @@
   "修好了：已从微软官方目录直接安装，重启后完成": "Fixed: installed directly from the Microsoft Update Catalog; restart to finish",
   "⚠ 官方目录直接安装：{message}": "⚠ Direct install from Microsoft Update Catalog: {message}",
   "能自动做的都试过了，还是装不上。最后一招：设置 → 系统 → 恢复 →「使用 Windows 更新修复问题」，它会重新安装当前版本的 Windows，保留文件、应用和设置（约 1 小时）": "Everything that can be done automatically has been tried, but it still won't install. Last resort: Settings > System > Recovery > “Fix problems using Windows Update”. It reinstalls your current version of Windows and keeps your files, apps and settings (about 1 hour)",
-  "没有更新：winget 里 Office 的安装包换了写法，机灵没法按你现在的样子更新它，而通用配置会改动装了哪些程序。请打开 Word 或 Excel，在“文件 → 账户 → 更新选项”里点“立即更新”": "Not updated: winget's Office package works differently now, so RigWise can't update Office as you have it, and the general configuration would change which apps are installed. Open Word or Excel and click “Update Now” under File → Account → Update Options"
+  "没有更新：winget 里 Office 的安装包换了写法，机灵没法按你现在的样子更新它，而通用配置会改动装了哪些程序。请打开 Word 或 Excel，在“文件 → 账户 → 更新选项”里点“立即更新”": "Not updated: winget's Office package works differently now, so RigWise can't update Office as you have it, and the general configuration would change which apps are installed. Open Word or Excel and click “Update Now” under File → Account → Update Options",
+  "也叫：{names}": "Also called: {names}",
+  "发布者：{p}": "Publisher: {p}",
+  "程序文件：{file}": "Program file: {file}",
+  "华硕的驱动更新工具（ASUS DriverHub）：认出华硕的主板和设备，给它们找新驱动。关掉后它不再一开机就在后台运行，要用时手动打开就行。机灵查驱动不靠它。": "ASUS's driver update tool (ASUS DriverHub): recognizes ASUS boards and devices and finds new drivers for them. Turned off, it no longer runs in the background from startup; open it yourself when you need it. RigWise doesn't need it to look for drivers.",
+  "华硕主板的 BIOS 放进 Windows 的小程序，用来推荐安装华硕的软件（Armoury Crate）。关掉不影响硬件和已经装好的软件；BIOS 里下载 Armoury Crate 的选项开着时，它可能会自己回来。": "A small program the ASUS board's BIOS puts into Windows to suggest installing ASUS software (Armoury Crate). Turning it off doesn't affect the hardware or software already installed; while the BIOS option for downloading Armoury Crate is on, it may come back by itself.",
+  "Edge 浏览器：登录 Windows 后先在后台启动，不开窗口，这样打开时快一些。关掉后 Edge 照常能用。": "The Edge browser: starts in the background without a window after you sign in to Windows, so that it opens faster. Turned off, Edge still works as usual.",
+  "华硕软件的自动更新程序（ASUS Update）：关掉后华硕的软件不会自动更新，安全更新也会晚到。": "The automatic updater of ASUS software (ASUS Update): turned off, ASUS software no longer updates itself, and security updates arrive late too.",
+  "华硕 Armoury Crate 的一部分（灯光、风扇、外设等）：在用 Armoury Crate 就留着，关掉后这些功能可能不工作。": "Part of ASUS's Armoury Crate (lights, fans, peripherals and so on): keep it if you use Armoury Crate; turned off, these functions may stop working."
 }

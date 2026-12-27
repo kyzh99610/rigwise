@@ -79,7 +79,7 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   off = Task Manager's StartupApproved value / task disabled / service set to Manual with the previous start type in `startup-changes.json`;
   never deletes, never stops what is running; Microsoft-company, svchost and DriverStore services are never listed;
   only ids from the last scan can be changed; one restore point per app run;
-  hints from WMI hardware: "unused" (e.g. Samsung Magician without a Samsung drive, matched by path + disk model / GPU vendor / USB VID / PCI subsystem vendor, never when detection failed) "keep" (remote access, Windows Security, audio/touchpad helpers, Bluetooth driver services such as MediaTek's MTKBTSVC, browser update services) and "optional" (safe to turn off: AMD User Experience Program);
+  hints from WMI hardware: "unused" (e.g. Samsung Magician without a Samsung drive, matched by path + disk model / GPU vendor / USB VID / PCI subsystem vendor, never when detection failed) "keep" (remote access, Windows Security, audio/touchpad helpers, Bluetooth driver services such as MediaTek's MTKBTSVC, browser update services) and "optional" (safe to turn off: AMD User Experience Program, ASUS DriverHub);
   publishers come from the file's CompanyName, for Microsoft Store (MSIX) apps from the package's AppxManifest.xml `PublisherDisplayName`, else from the same file's valid Authenticode signer (`startup::fill_signers`, one PowerShell run;
   MSI Afterburner, ASUS AsusUpdateCheck, NZXT CAM and SONiX's DDR lighting service have no CompanyName;
   a script run by wscript gets none, not Microsoft's; Chromium's placeholder company names, "The Chromium Authors" / "The Quark Authors", count as none, `startup::placeholder_company`);
@@ -88,6 +88,12 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   a task whose last run ended in a crash (LastTaskResult 0xC0000005 / 0xC000001D / 0xC00000FD / 0xC0000374 / 0xC0000409 / 0xC0000602) and a service Windows saw end unexpectedly at least twice in 30 days (Service Control Manager 7031 / 7034, matched by the service key name in the event's binary data, not the localized display name) get the hint "crash" (崩溃过);
   checked on the 13900KS (2026-12-17): MSI Afterburner's logon task (0xC0000005) and AsusFanControlService (2 stops);
   the scan takes ~0.75 s with the extra wevtutil call)
+- A row says in words what the entry is (since 2026-12-27): the hint first, then “也叫” (`own_names`: the file's ProductName and FileDescription), the publisher and the file name; the whole command is in the tooltip, and on the page only when the maker is unknown or a host such as wscript runs a script.
+  The owner looked for Task Manager's "ASUS-Driver-Update" on the 13900KS and didn't recognize the row "AsusDriverHub · ASUSTeK COMPUTER INC. · C:\…\ADU.exe".
+  The search takes every word by itself and ignores spaces, hyphens and underscores; "updater" counts as "update".
+  Left out of “也叫”: placeholders ("TODO: …"), names ending in .exe or holding an underscore, Windows' own product name, and what the entry's name says already.
+- `ROLES` says what a program is for only where that is certain, with the source beside each entry: ASUS DriverHub (asus.com's FAQ 1053934), ASUS Update (its tasks' and service's own description), AsusUpdateCheck (the BIOS puts it there), Edge's background start, and Armoury Crate's parts by their folders.
+  GameSDK Service, NVIDIA Container, SONiX's DDR service and Razer Game Manager have no text: what stops working without them wasn't found out.
 - Razer's hints need Razer's signature, not only a folder's name (`SIGNED`: the file that runs is validly signed by "Razer USA Ltd.", as 31 of Razer's programs on the 7800X3D are, the Haptic Service too): any program may lie in a folder called Razer, and Razer's `GMS3` holds Microsoft's createdump.exe.
   The files are checked in the PowerShell run `fill_signers` makes anyway, and only on a PC without a Razer device; an unsigned file or one that couldn't be read gets no hint.
 - Razer without a Razer device (USB vendor 1532): everything under `\Razer\` but Cortex, and the Haptic Service in `\Interhaptics\HapticService\` (company "Wyvrn, a Razer company.", its only device provider is Razer's), count as "unused".

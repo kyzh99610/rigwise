@@ -242,7 +242,7 @@ type SpView = { path: string; size: number; files: number; denied: boolean; own:
 type SpProgress = { files: number; dirs: number; bytes: number; current: string; percent: number };
 type StartupItem = {
   id: string; kind: string; name: string; command: string; location: string; publisher: string; program?: string; enabled: boolean; needs_admin: boolean;
-  start: string; running: boolean; missing: boolean; hint: { level: string; text: string } | null;
+  start: string; running: boolean; missing: boolean; hint: { level: string; text: string } | null; aka: string[]; exe: string;
 };
 /** `unread`: what Windows couldn't be asked for (startup.rs `Scan`) */
 type StartupScan = { items: StartupItem[]; unread: string[] };
@@ -3351,7 +3351,7 @@ function findables(): Find[] {
   for (const x of shownTips()) add(x.title, t("检查结果与建议"), x.area, () => goTip(tipKey(x)));
   for (const u of S.apps?.updates ?? []) if (!u.ignored) add(u.name, pageLabel("apps"), u.id, () => goTo("apps", u.name));
   for (const a of S.apps?.installed ?? []) add(a.name, pageLabel("uninstall"), a.publisher ?? "", () => { S.instTab = "classic"; S.installedUntracked = false; S.installedFilter = a.name; goPage("uninstall"); });
-  for (const i of S.st ?? []) add(i.name, pageLabel("startup"), `${i.program ?? ""} ${i.publisher ?? ""}`, () => { S.stFilter = i.name; S.stShow = "all"; goPage("startup"); });
+  for (const i of S.st ?? []) add(i.name, pageLabel("startup"), `${i.program ?? ""} ${i.publisher ?? ""} ${i.aka.join(" ")} ${i.exe}`, () => { S.stFilter = i.name; S.stShow = "all"; goPage("startup"); });
   for (const g of S.drv?.groups ?? []) for (const d of g.devices) add(d.name, t("设备驱动一览"), `${g.name} ${d.vendor ?? ""}`, () => goTo("drivers", d.name));
   return out;
 }
@@ -5593,13 +5593,22 @@ function startupList() {
       ? `${esc(START[i.start] ?? i.start)}${i.running ? ` · ${esc(t("运行中"))}` : ""}`
       : esc(i.enabled ? t("开机自动运行") : t("已关闭"));
     const st = S.stStatus[i.id];
+    // what it is in words, the path only on hover: "ASUSTeK COMPUTER INC. · C:\\…\\ADU.exe" told the owner nothing
+    // (2026-12-27). Without a known maker, or without a program file, the whole command is all there is to judge it by
+    const whole = !i.publisher || !i.exe;
+    const about = [i.program ? t("属于 {p}", { p: i.program }) : "", i.aka.length ? t("也叫：{names}", { names: i.aka.join(t("、")) }) : "", i.publisher ? t("发布者：{p}", { p: i.publisher }) : t("未知发布者"), whole ? "" : t("程序文件：{file}", { file: i.exe })].filter(Boolean);
     return `<tr class="${changed ? "changed" : ""}"><td style="width:58px"><label class="switch" title="${esc(want ? t("开机自动运行") : t("已关闭"))}"><input type="checkbox" data-startup="${esc(i.id)}" ${want ? "checked" : ""} ${locked || i.hint?.level === "fixed" ? "disabled" : ""}><span></span></label></td>
       <td><div class="name">${esc(i.name)}${KIND[i.kind] ? ` <span class="tag">${esc(KIND[i.kind])}</span>` : ""}${i.needs_admin && !S.admin ? ` <span class="tag">${esc(t("需要管理员"))}</span>` : ""}</div>
-        <div class="meta ellipsis" title="${esc(i.command || i.location)}">${i.program ? `${esc(t("属于 {p}", { p: i.program }))} · ` : ""}${esc(i.publisher || t("未知发布者"))} · <span class="mono">${esc(i.command || i.location)}</span></div>${hint}</td>
+        ${hint}<div class="meta ellipsis" title="${esc(`${about.join(" · ")}\n${i.command || i.location}`)}">${about.map(esc).join(" · ")}${whole ? ` · <span class="mono">${esc(i.command || i.location)}</span>` : ""}</div></td>
       <td style="width:150px">${st ? statusHtml(st) : `<div class="meta">${state}</div>${changed ? `<span class="tag ${want ? "" : "warn"}" style="margin-left:0">${esc(want ? t("将打开") : t("将关闭"))}</span>` : ""}`}</td></tr>`;
   };
-  const q = S.stFilter.trim().toLowerCase();
-  const match = (i: StartupItem) => !q || [i.name, i.publisher, i.program, i.command, i.location].some((x) => (x ?? "").toLowerCase().includes(q));
+  // every word anywhere in the entry, spaces and dashes aside: "asus driver updater" finds AsusDriverHub ("ASUS-Driver-Update")
+  const flat = (s: string) => plain(s).replace(/[\s_-]+/g, "").replace(/updater/g, "update");
+  const words = S.stFilter.split(/\s+/).map(flat).filter(Boolean);
+  const match = (i: StartupItem) => {
+    const hay = [i.name, i.publisher, i.program ?? "", i.command, i.location, i.exe, i.hint?.text ?? "", ...i.aka].map(flat).join("\n");
+    return words.every((w) => hay.includes(w));
+  };
   const looks = (i: StartupItem) => ["unused", "gone", "crash", "optional"].includes(i.hint?.level ?? "");
   const show = { all: () => true, on: stWant, off: (i: StartupItem) => !stWant(i), look: looks };
   const tabs: [typeof S.stShow, string][] = [["all", t("全部")], ["on", t("开着的")], ["off", t("关掉的")], ["look", t("可以看看的")]];

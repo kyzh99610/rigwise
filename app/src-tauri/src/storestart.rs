@@ -363,6 +363,8 @@ fn item(p: &Pack, t: &Declared, state: State) -> Item {
         running: false,
         missing: false,
         hint: state.why().map(|text| Hint { level: "fixed".into(), text }),
+        aka: vec![],
+        exe: String::new(),
     }
 }
 

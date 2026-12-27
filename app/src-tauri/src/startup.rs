@@ -70,6 +70,10 @@ pub struct Item {
     /// the program file is gone
     pub missing: bool,
     pub hint: Option<Hint>,
+    /// what the program calls itself, where the entry's name and `program` don't say it (`own_names`)
+    pub aka: Vec<String>,
+    /// the program's file name; empty when there is none, or only a host such as cmd.exe that runs a script
+    pub exe: String,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -136,6 +140,7 @@ pub fn scan() -> Scan {
     fill_programs(&mut v);
     // these name their app and publisher themselves
     crate::storestart::scan(&mut v, &mut unread);
+    fill_names(&mut v);
     for it in v.iter_mut().filter(|i| i.hint.is_none()) {
         it.hint = hint_for(it, &hw, it.file.as_ref().and_then(|f| signers.get(f)).map_or("", String::as_str));
     }
@@ -220,6 +225,8 @@ fn service_entry(name: &str, k: &RegKey) -> Item {
         start: start.into(),
         running: false,
         hint: None,
+        aka: vec![],
+        exe: String::new(),
     }
 }
 
@@ -268,6 +275,39 @@ pub fn startable(before: &Scan, after: &Scan) -> Vec<String> {
 fn is_host(file: &str) -> bool {
     let name = file.rsplit('\\').next().unwrap_or(file).to_lowercase();
     matches!(name.as_str(), "cmd.exe" | "powershell.exe" | "pwsh.exe" | "wscript.exe" | "cscript.exe" | "mshta.exe" | "rundll32.exe" | "conhost.exe" | "explorer.exe")
+}
+
+/// The program's file name and its own names, so that an entry is found by the name one knows it by.
+fn fill_names(v: &mut [Item]) {
+    for it in v.iter_mut() {
+        let Some(f) = it.file.clone().or_else(|| program_file(&it.command)).filter(|f| !is_host(f)) else { continue };
+        it.exe = f.rsplit('\\').next().unwrap_or(&f).to_string();
+        if it.file.is_some() {
+            let f = util::expand_env(&f);
+            it.aka = own_names(&util::version_string(&f, "ProductName"), &util::version_string(&f, "FileDescription"), &[&it.name, &it.program]);
+        }
+    }
+}
+
+/// A program's product name and its description (Task Manager's list of processes shows that one), without
+/// what `known` says already. ASUS's DriverHub is the task "AsusDriverHub", the product "ASUS DriverHub"
+/// and in Task Manager "ASUS-Driver-Update": the owner looked for the last one and found nothing (13900KS,
+/// 2026-12-27). Left out: placeholders ("TODO: <產品名稱>"), Windows' own product name and names for the
+/// maker's own use ("RazerAppEngineLauncher.exe", "WPBT_with_Universal_LAN_20231228_I226only…").
+fn own_names(product: &str, description: &str, known: &[&str]) -> Vec<String> {
+    let flat = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    // "Intel® Graphics Software" and "Intel(R) …" say what "Intel …" says
+    let plain = |s: &str| ["(r)", "(tm)", "®", "™"].iter().fold(s.to_lowercase(), |s, m| s.replace(m, ""));
+    let mut out: Vec<String> = vec![];
+    for n in [product, description].map(str::trim) {
+        let low = n.to_lowercase();
+        let internal = low.starts_with("todo") || low.ends_with(".exe") || low.ends_with(".dll") || low.contains('_') || low.contains("windows® operating system") || low == "host process";
+        if internal || !(3..=60).contains(&n.chars().count()) || known.iter().any(|k| plain(k).contains(&plain(n))) || out.iter().any(|o| flat(o) == flat(n)) {
+            continue;
+        }
+        out.push(n.to_string());
+    }
+    out
 }
 
 /// A program file's path without the versions in its folders' names, which an update changes:
@@ -549,6 +589,8 @@ fn scan_run(out: &mut Vec<Item>) {
                 start: String::new(),
                 running: false,
                 hint: None,
+                aka: vec![],
+                exe: String::new(),
             });
         }
     }
@@ -588,6 +630,8 @@ fn scan_folders(out: &mut Vec<Item>) {
                 start: String::new(),
                 running: false,
                 hint: None,
+                aka: vec![],
+                exe: String::new(),
             });
         }
     }
@@ -707,6 +751,8 @@ unsafe fn task_item(t: &IRegisteredTask, sid: &str) -> Option<Item> {
             start: String::new(),
             running: false,
             hint: None,
+            aka: vec![],
+            exe: String::new(),
         })
     }
 }
@@ -862,6 +908,8 @@ fn scan_services(out: &mut Vec<Item>, unread: &mut Vec<String>) {
             // one stop alone happens when an installer ends the service during an update
             crash: crashes.get(&name.to_lowercase()).filter(|c| c.count >= 2).cloned(),
             hint: None,
+            aka: vec![],
+            exe: String::new(),
         });
     }
     if let Some(m) = scm {
@@ -1206,16 +1254,32 @@ const KEEP: &[(&[&str], &str)] = &[
     (&["syntp", "etdctrl", "\\synaptics\\", "\\elantech\\"], tk!("触控板驱动附带的程序：关掉后触控板手势和设置可能不工作。")),
     // MediaTek, Realtek and Intel Bluetooth driver services
     (&["mtkbtsvc", "rtkbtmanserv", "ibtsiva"], tk!("蓝牙驱动附带的服务：关掉后蓝牙耳机、手柄等可能连不上或断断续续。")),
-    // Google Updater (Chrome …), Mozilla Maintenance Service
-    (&["\\google\\googleupdater\\", "googleupdate.exe", "\\mozilla maintenance service\\"], tk!("浏览器（Chrome、Firefox 等）的自动更新服务：关掉后安全更新可能会晚到。")),
+    // Google Updater (Chrome …), Mozilla Maintenance Service, Edge's updater
+    (&["\\google\\googleupdater\\", "googleupdate.exe", "\\mozilla maintenance service\\", "\\microsoft\\edgeupdate\\"], tk!("浏览器（Chrome、Firefox 等）的自动更新服务：关掉后安全更新可能会晚到。")),
 ];
 
-/// Safe to turn off: nothing the user works with depends on it.
-const OPTIONAL: &[(&[&str], &str)] = &[
+/// What a program is for, only where that is certain: "optional" = nothing the user works with depends on it,
+/// "keep" = something does. Asked last, after missing hardware, a missing file and a crash.
+const ROLES: &[(&str, &[&str], &str)] = &[
     // StartAUEP (AUEPMaster.exe), the "AMD User Experience Program Data Uploader" service (AUEPDU.exe)
     // and the logon task AMDInstallUEP (AMDInstallUEP.exe, "AMD Install User Experience Program",
     // which Adrenalin 26.12.1 put on the 9800X3D, 2026-12-20)
-    (&["auepmaster.exe", "auepdu.exe", "amdinstalluep.exe", "amd user experience program"],tk!("AMD 用户体验计划：把使用情况统计发给 AMD。关掉不影响显卡驱动和 AMD Software。")),
+    ("optional", &["auepmaster.exe", "auepdu.exe", "amdinstalluep.exe", "amd user experience program"],tk!("AMD 用户体验计划：把使用情况统计发给 AMD。关掉不影响显卡驱动和 AMD Software。")),
+    // ADU.exe, the task \ASUS\AsusDriverHub (1.0.7.1 on the 13900KS, 2026-12-27); what it is for: asus.com's FAQ 1053934
+    ("optional", &["\\asusdriverhub\\"], tk!("华硕的驱动更新工具（ASUS DriverHub）：认出华硕的主板和设备，给它们找新驱动。关掉后它不再一开机就在后台运行，要用时手动打开就行。机灵查驱动不靠它。")),
+    // puts AsusUpdateCheck.exe into System32 through the BIOS table WPBT, which its file description names
+    // (13900KS); that the BIOS's Armoury Crate option brings it back: techpowerup.com/248827, ASUS's own forum
+    ("optional", &["asusupdatecheck"], tk!("华硕主板的 BIOS 放进 Windows 的小程序，用来推荐安装华硕的软件（Armoury Crate）。关掉不影响硬件和已经装好的软件；BIOS 里下载 Armoury Crate 的选项开着时，它可能会自己回来。")),
+    // msedge.exe --no-startup-window --win-session-start (13900KS, 2026-12-27)
+    ("optional", &["microsoftedgeautolaunch_"], tk!("Edge 浏览器：登录 Windows 后先在后台启动，不开窗口，这样打开时快一些。关掉后 Edge 照常能用。")),
+    // what the tasks ASUSUpdateTaskMachine… and the service "asus" say of themselves in Windows
+    ("keep", &["\\asus\\update\\asusupdate.exe"], tk!("华硕软件的自动更新程序（ASUS Update）：关掉后华硕的软件不会自动更新，安全更新也会晚到。")),
+    // the services `armoury.rs` watches, and the tasks in Armoury Crate's own folder
+    (
+        "keep",
+        &["\\asus\\armourydevice\\", "\\asus\\armoury crate service\\", "\\asus\\rog live service\\", "\\lightingservice\\", "\\asus\\axsp\\", "\\asus\\asuscertservice\\", "\\asus\\asusfancontrolservice\\"],
+        tk!("华硕 Armoury Crate 的一部分（灯光、风扇、外设等）：在用 Armoury Crate 就留着，关掉后这些功能可能不工作。"),
+    ),
 ];
 
 /// `signer`: who validly signed the item's program file, "" when that isn't known (only `SIGNED` asks).
@@ -1244,8 +1308,8 @@ fn hint_for(it: &Item, hw: &Hardware, signer: &str) -> Option<Hint> {
             return Some(Hint { level: (*level).into(), text: crate::i18n::t(r.text) });
         }
     }
-    if let Some((_, text)) = OPTIONAL.iter().find(|(any, _)| any.iter().any(|w| hay.contains(w))) {
-        return Some(Hint { level: "optional".into(), text: crate::i18n::t(text) });
+    if let Some((level, _, text)) = ROLES.iter().find(|(_, any, _)| any.iter().any(|w| hay.contains(w))) {
+        return Some(Hint { level: (*level).into(), text: crate::i18n::t(text) });
     }
     None
 }
@@ -1465,7 +1529,7 @@ mod tests {
     fn what_an_update_switched_on() {
         let item = |id: &str, file: &str, enabled: bool| Item {
             id: id.into(), kind: "run".into(), name: id.rsplit([':', '\\']).next().unwrap().into(), command: file.into(), location: String::new(), publisher: String::new(), program: String::new(),
-            file: Some(file.into()), crash: None, enabled, needs_admin: false, start: String::new(), running: false, missing: false, hint: None,
+            file: Some(file.into()), crash: None, enabled, needs_admin: false, start: String::new(), running: false, missing: false, hint: None, aka: vec![], exe: String::new(),
         };
         let scan = |v: &[Item]| Scan { items: v.to_vec(), unread: vec![] };
         let on = |b: &[Item], a: &[Item]| switched_on(&scan(b), &scan(a)).into_iter().map(|s| (s.name, s.again)).collect::<Vec<_>>();
@@ -1627,7 +1691,50 @@ mod tests {
             program: String::new(),
             crash: None,
             hint: None,
+            aka: vec![],
+            exe: String::new(),
         }
+    }
+
+    #[test]
+    fn the_names_a_program_goes_by() {
+        // as read on the 13900KS (2026-12-27)
+        let own = |product, description, known: &[&str]| super::own_names(product, description, known);
+        assert_eq!(own("ASUS DriverHub", "ASUS-Driver-Update", &["AsusDriverHub", ""]), ["ASUS DriverHub", "ASUS-Driver-Update"]);
+        assert_eq!(own("Microsoft® Windows® Operating System", "Windows Security notification icon", &["SecurityHealth", ""]), ["Windows Security notification icon"]);
+        assert_eq!(own("Google Updater (x64)", "Google Updater (x64)", &["GoogleUpdaterTaskSystem160.0.8193.0{3E7587B6-D093-42D2-A0F1-A8A829F7DBA0}", ""]), ["Google Updater (x64)"]);
+        assert_eq!(own("Chrome Remote Desktop", "Host Process", &["Chrome Remote Desktop Service", "Chrome Remote Desktop Host"]), [""; 0]);
+        assert_eq!(own("Intel Graphics Software", "Intel Graphics Software", &["Intel® Graphics Software", ""]), [""; 0]);
+        assert_eq!(own("Intel Driver & Support Assistant", "DSAService", &["Intel(R) Driver & Support Assistant", ""]), ["DSAService"]);
+        for (product, description, name) in [("TODO: <產品名稱>", "TODO: <檔案說明>", "ArmourySocketServer"), ("RazerAppEngineLauncher.exe", "RazerAppEngineLauncher.exe", "RazerAppEngine"),
+            ("", "WPBT_with_Universal_LAN_20231228_I226only_V1.1.4.42", "AsusUpdateCheck"), ("Steam", "Steam", "Steam"), ("", "", "ChatGPT")] {
+            assert_eq!(own(product, description, &[name, ""]), [""; 0], "{name}");
+        }
+        // the tag and the sentence of ASUS's one, only on a PC with ASUS hardware; else it is unused
+        let it = item(r"C:\Program Files\ASUS\AsusDriverHub\ADU.exe", r"\ASUS\AsusDriverHub");
+        let mut hw = Hardware { board: "asustek computer inc.".into(), known: true, ..Default::default() };
+        assert!(hint_for(&it, &hw).is_some_and(|h| h.level == "optional" && h.text.contains("ASUS DriverHub")));
+        hw.board = "biostar group".into();
+        assert!(hint_for(&it, &hw).is_some_and(|h| h.level == "unused"));
+        // what else of ASUS's and Edge's says what it is for, and only there
+        hw.board = "asustek computer inc.".into();
+        for (command, name, level) in [
+            (r"C:\WINDOWS\System32\AsusUpdateCheck.exe", "AsusUpdateCheck", Some("optional")),
+            (r#""C:\Program Files (x86)\ASUS\Update\AsusUpdate.exe" /svc"#, "ASUS Update Service (asus)", Some("keep")),
+            (r"C:\Program Files (x86)\ASUS\ArmouryDevice\dll\AcPowerNotification\AcPowerNotification.exe", "AcPowerNotification", Some("keep")),
+            (r#""C:\Program Files (x86)\LightingService\LightingService.exe""#, "ASUS AURA SYNC lighting service", Some("keep")),
+            (r#""C:\Program Files (x86)\ASUS\GameSDK Service\GameSDK.exe""#, "GameSDK Service", None),
+            (r#""C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --no-startup-window --win-session-start"#, "MicrosoftEdgeAutoLaunch_4E52", Some("optional")),
+            (r"C:\Program Files (x86)\Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe /c", "MicrosoftEdgeUpdateTaskMachineCore{1FBF}", Some("keep")),
+        ] {
+            let it = Item { name: name.into(), ..item(command, "") };
+            assert_eq!(hint_for(&it, &hw).map(|h| h.level).as_deref(), level, "{name}");
+        }
+        // a script host's file name says nothing about what it runs, so the page shows the whole command
+        let mut v = [item(r"C:\Windows\System32\cmd.exe /c C:\Tool\a.bat", "")];
+        v[0].file = Some(r"C:\Windows\System32\cmd.exe".into());
+        super::fill_names(&mut v);
+        assert!(v[0].exe.is_empty() && v[0].aka.is_empty());
     }
 
     #[test]
@@ -1836,13 +1943,15 @@ mod tests {
         println!("{:?}", Hardware::detect());
         for i in &v {
             println!(
-                "{:7} {:5} {:8} {:40} | {:30} | [{}] {}",
+                "{:7} {:5} {:8} {:40} | {:30} | [{}] {:?} {} {}",
                 i.kind,
                 if i.enabled { "on" } else { "off" },
                 i.start,
                 i.name,
                 i.publisher,
                 i.program,
+                i.aka,
+                i.exe,
                 i.hint.as_ref().map(|h| format!("[{}] {}", h.level, h.text)).unwrap_or_default()
             );
         }

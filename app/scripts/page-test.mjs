@@ -1048,6 +1048,39 @@ const CASES = {
     }
   },
 
+  /** the startup page says in words what an entry is, and finds it by any of its names */
+  async startup(out) {
+    const a = structuredClone(FINE);
+    const item = (id, more) => ({ ...structuredClone(FULL.scan_startup.items[0]), id, name: id, kind: "task", program: "", publisher: "MAKER", command: `C:\\Folder of ${id}\\run.exe -x`, location: `\\${id}`, enabled: true, needs_admin: false, hint: null, aka: [], exe: "run.exe", ...more });
+    a.scan_startup = { unread: [], items: [
+      item("AsusDriverHub", { aka: ["ASUS DriverHub", "ASUS-Driver-Update"], exe: "ADU.exe", hint: { level: "optional", text: "WHAT IT IS FOR" } }),
+      item("Nameless", { publisher: "" }),
+      item("Script", { exe: "", command: "cmd.exe /c C:\\Tool\\a.bat" }),
+      item("Chat", { program: "Chat App 5" }),
+    ] };
+    await open(a);
+    await go("startup");
+    const rows = await js(`[...document.querySelectorAll("#st-list tr")].map((r) => ({ name: r.querySelector(".name").innerText, lines: [...r.cells[1].querySelectorAll(".meta")].map((x) => x.innerText.trim()), over: r.querySelector(".meta.ellipsis").title }))`);
+    const line = (name, i = 0) => rows.find((r) => r.name.startsWith(name))?.lines[i] ?? "";
+    if (!line("AsusDriverHub").includes("WHAT IT IS FOR")) out.push(`what it is for isn't said first: ${JSON.stringify(rows[0])}`);
+    if (line("AsusDriverHub", 1) !== "也叫：ASUS DriverHub、ASUS-Driver-Update · 发布者：MAKER · 程序文件：ADU.exe") out.push(`its names and file: ${line("AsusDriverHub", 1)}`);
+    if (line("Chat") !== "属于 Chat App 5 · 发布者：MAKER · 程序文件：run.exe") out.push(`a program's own entry: ${line("Chat")}`);
+    if (rows.some((r) => !r.over.includes("\n") || !/run\.exe -x|a\.bat/.test(r.over))) out.push("the whole command isn't there on hover");
+    // nothing to go by but the command: then it is on the page
+    if (line("Nameless") !== "未知发布者 · C:\\Folder of Nameless\\run.exe -x") out.push(`an unknown maker: ${line("Nameless")}`);
+    if (line("Script") !== "发布者：MAKER · cmd.exe /c C:\\Tool\\a.bat") out.push(`a script: ${line("Script")}`);
+    for (const [q, want] of [["asus driver", "AsusDriverHub"], ["driver-update", "AsusDriverHub"], ["asus driver updater", "AsusDriverHub"], ["adu", "AsusDriverHub"], ["it is for", "AsusDriverHub"], ["update asus", "AsusDriverHub"],
+      ["C:\\Folder of Chat", "Chat"], ["a.bat", "Script"], ["maker", "AsusDriverHub,Script,Chat"], ["asus chat", ""], ["  ", "AsusDriverHub,Nameless,Script,Chat"]]) {
+      const got = await js(`(async () => { const b = document.getElementById("stflt"); b.value = ${JSON.stringify(q)}; b.dispatchEvent(new InputEvent("input", { bubbles: true })); await new Promise((r) => setTimeout(r, 60)); return [...document.querySelectorAll("#st-list .name")].map((x) => x.firstChild.nodeValue.trim()).join(); })()`);
+      if (got !== want) out.push(`searching "${q}" finds "${got}", not "${want}"`);
+    }
+    // 查找 knows the other names too and leads to the entry
+    await js(`document.querySelector('#nav [data-act="find"]').click()`);
+    const found = await js(`(async () => { const b = document.querySelector("#find-q"); b.value = "driver-update"; b.dispatchEvent(new InputEvent("input", { bubbles: true })); const r = [...document.querySelectorAll(".find-row")].find((x) => x.innerText.includes("AsusDriverHub")); r?.click(); await new Promise((r) => setTimeout(r, 80)); return !!r && [...document.querySelectorAll("#st-list .name")].map((x) => x.firstChild.nodeValue.trim()).join(); })()`);
+    if (found !== "AsusDriverHub") out.push(`查找 by its other name: ${found}`);
+    for (const x of await js(LOOK)) out.push(x);
+  },
+
   /** the memory table without the sticks' own data (no PawnIO): the rating comes from the part number, and
    *  the running speed is amber only at the defaults, not when a profile or a hand-set speed runs */
   async memory(out) {
