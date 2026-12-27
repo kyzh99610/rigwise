@@ -107,8 +107,17 @@ Averages, RigWise first; the two programs sample at different moments, so what j
   The SSD (T-FORCE TM8FFS002T, double-sided by the owner's word, InnoGrit 1DBE:5666, firmware 050g020U) ran at PCIe Gen5 x4 every time it was read, sensor 1 at 71 to 75 °C, with no media error and no error-log entry; a drive that drops out couldn't log it.
   The 3 quiet hours had such writing too, so this is a suspicion, not a finding.
 - At the 15:21 and the 16:45 one the mouse pointer stopped at once, at the second the keyboard was dead too (the owner's word): everything stops together, which fits the processor, the board with its BIOS or the power supply better than a drive alone.
-- The last six all came 5 to 21 minutes after a start or a wake: 12-25 11:01 (14 min after waking at 10:47), 11:09 (7 min after the start), 11:28 (19), 15:21 (5.5), 16:45 (21 min after waking) and 12-26 10:44 (10 min after waking); sessions that got past that ran for hours (11:50:58 to 15:00:29 on 12-25).
-  Two of them followed a restart within minutes, so it isn't a cold PC warming up; something that is set anew at each start and wake, such as the memory's training, would fit, but that is a guess (put together on the 13900KS from this table, 2026-12-26; the starts and wakes without a freeze aren't counted yet).
+- Most freezes come soon after a start or a wake, and most of all after a longer sleep; likely, not proven (event log from 12-24 00:33 to 12-26 22:20, put together by the bench's own session, recalculated on the 13900KS).
+  Minutes awake of all 34 sessions, s = started, w = woke, F = froze, ? = stopped and not sure to be a freeze, the others ended with a normal shutdown or sleep:
+  12-24: 2.4 s?, 587 s F, 12 s, 5 s, 2 w, 48 w, 171 w, 5 w?, 19 s, 1 s, 97 w.
+  12-25: 29.3 s F, 13 s, 35 s, 14.1 w F, 6.8 s F, 9 s, 3.6 s F, 190 s, 3 s, 5.6 s F, 12 s, 16 s, 20.8 w F, 7 s, 16 s, 0.5 w, 85 s.
+  12-26: 6 s, 1 s, 41 s, 184 s, 10 w F, 22 s (still running at 22:20).
+  - Six of the eight sure freezes fell into the first 21 minutes, which are a quarter of the time awake: 0.4 % by chance, but the 21 minutes were read off these very freezes, so that is too kind; the two before 12-25 10:47 came after 29 minutes and 9.8 hours.
+  - Of five wakes after 29 minutes of sleep or more, four stopped within 21 minutes (one of them not sure); of four after less than 10 minutes, none did, two of these with 2 minutes awake at most.
+  - 11:09 and 11:28 came minutes after a restart, so it isn't only a cold PC warming up.
+  - Waking from S3 usually brings the saved memory training back instead of doing it anew, so the BIOS's Memory Context Restore may not explain the wakes (neither looked up nor tried).
+  - A change can be tried faster with sleep: half an hour or more asleep, then 30 minutes of normal use; one good wake says nothing, four or five in a row do.
+- On the new baseline HWiNFO's sensors show C6 at 0.0 % and C1 at 88 % (22:15, 12-26): C-states look switched off there too; memory 3600, 30-29-29-58, tRFC 530, 1T.
 - Single changes ruled out so far: Typical Current Idle, Curve Optimizer 0, another graphics card, memory at 3600.
   Still not at their defaults then: PBO's limits, C-states off, ASPM off and settings the owner didn't name, on BIOS 1003.
 - No test there had RigWise read low-level hardware between 15:24 and the freeze at 16:45 (every log looked through); HWiNFO 8.70, which has a driver of its own, ran from 16:38:48 to 16:39:07.
