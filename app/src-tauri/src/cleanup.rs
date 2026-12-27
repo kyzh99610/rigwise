@@ -109,10 +109,10 @@ fn razer_target(folders: &[(PathBuf, PathBuf)]) -> Option<Target> {
     (!folders.is_empty()).then(|| Target {
         id: "razer_logs",
         name: tk!("雷蛇旧日志"),
-        desc: tk!("雷蛇 Synapse 和 Chroma 写下的日志，只清一个星期没动过的。设备设置、宏和灯光方案都不会动。找雷蛇客服查问题时可能要用到日志，那样就先留着"),
+        desc: tk!("雷蛇 Synapse 和 Chroma 写下的日志，只清一个星期没动过的。设备设置、宏和灯光方案都不会动。找雷蛇客服查问题时可能要用到，所以默认不勾"),
         paths: folders.iter().map(|(b, r)| b.join(r)).collect(),
         use_age: false,
-        default_on: true,
+        default_on: false,
         needs_admin: false,
         blocked: None,
         brand: "",
@@ -955,7 +955,7 @@ mod tests {
         let rel: Vec<String> = found.iter().map(|(b, r)| s(&b.join(r).strip_prefix(&root).unwrap())).collect();
         assert_eq!(rel, [r"local\Razer\RazerAppEngine\User Data\Logs", r"pdata\Razer\Razer Central\Logs", r"pdata\Razer\Razer Synapse3 Data\2025-02-12-11-24-57\GameManager\Logs"]);
         assert!(none.is_empty() && super::razer_target(&none).is_none());
-        assert_eq!(super::razer_target(&found).map(|t| (t.id, t.paths.len(), t.needs_admin)), Some(("razer_logs", 3, false)));
+        assert_eq!(super::razer_target(&found).map(|t| (t.id, t.paths.len(), t.default_on, t.needs_admin)), Some(("razer_logs", 3, false, false)));
     }
 
     /// The junk scan as the junk page gets it (read-only): cargo test --lib live_junk_scan -- --ignored --nocapture

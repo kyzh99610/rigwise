@@ -17,7 +17,7 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - The junk page names the Delivery Optimization files Windows kept last time.
 - Razer's old logs (`razer_logs`, 2026-12-27, the maintainer asked): on the 7950X3D Synapse 4's log folder held 415 logs with 1.42 GB, back to 2025, and nothing ever emptied it; with the older parts' folders 1.24 GB in 468 files was older than a week.
   Only files named like logs (`util::is_log`: `.log`, `.log.3`, `.log.bak`) directly in ten named folders and in `Razer Synapse3 Data\*\GameManager\Logs` count, when nothing was written to them for seven days, and every delete goes through `clear_logs_under` (no link on the way).
-  The item is shown only when one of the folders is there, and is ticked by default.
+  The item is shown only when one of the folders is there, and is not ticked by default (the maintainer, 2026-12-27; it was in 0.9.5), so it doesn't count in the junk badge either.
   Never: `User Data\Default` (Synapse's settings and its 1.1 GB of Service Worker data), Razer's other folders with macros and profiles, and `C:\Windows\Installer\Razer` (2.6 GB, for repairs and uninstalls).
   Razer's logs hold the account's name, its id and serial numbers in plain text: never print or upload them.
   Not tried yet: a real clean.
