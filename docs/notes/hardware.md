@@ -187,6 +187,7 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
   WMI's BatteryStaticData is empty on some laptops; a 硬件信息 row, a report line and a tip below 80 % of the design capacity;
   full == design with 0 cycles is never called healthy, see pcs/aero15.md)
 - Memory: a set of sticks is rated by its slowest one (`rated_set`), and "XMP is off" is said only when every part number tells its rating.
+- Without the SPDs (no PawnIO) the rating comes from the part number (`tips::decode_part`, only formats seen on real sticks); an unknown one leaves SMBIOS's "Speed", which is the JEDEC speed: JUHOR's JHE6800U3416JGRGB, a 6800 CL34 kit, was shown as rated 5600 until its format was added (9950X / X870E ULTRA-S, 2026-12-26).
 - The SPDs rate the set only when every stick was read and has a profile (`spd_rating`): a half-read stick's JEDEC speed would rate a DDR4-3600 kit at 2666.
 
 ## Hardware errors (whea.rs) and the microcode table
