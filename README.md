@@ -54,11 +54,11 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 ### Maintenance
 
 - **Security check.** Shows whether an antivirus is protecting your PC, and scans it for viruses with Microsoft Defender, which comes with Windows.
-- **Junk cleanup.** Temporary files, update caches and leftover driver installers. Browser caches are listed but never ticked for you. Sign-ins, history, bookmarks and passwords are left alone.
+- **Junk cleanup.** Temporary files, update caches, leftover driver installers and old Razer logs. Browser caches are listed but never ticked for you. Sign-ins, history, bookmarks and passwords are left alone.
 - **Disk space.** Shows what fills a drive, folder by folder, and explains items such as WinSxS, `hiberfil.sys`, `Windows.old` and WSL disks. Read-only.
 - **Debloat.** Lists the apps that come with Windows, such as OneDrive, Copilot, News and Solitaire, and removes the ones you tick after one question. Apps you have opened are never ticked for you, and OneDrive stays while your desktop or documents are in it. For your account only, and no Windows setting is changed.
 - **Uninstall.** Runs a program's own uninstaller, checks that the program is gone, then lists the folders, shortcuts, tasks, services, drivers and registry entries it left behind. Also removes Store apps and most apps that come with Windows, for your account only. After you take an NVIDIA card out of a desktop PC, RigWise can clear away the programs and driver packages it left.
-- **Startup.** Shows programs, Microsoft Store apps, scheduled tasks and services that start with Windows, and which of them are for hardware you don't have. You can switch each one off and on again. While RigWise is busy with another job, set the switches and have them applied afterwards.
+- **Startup.** Shows programs, Microsoft Store apps, scheduled tasks and services that start with Windows, and which of them are for hardware you don't have. Each one also shows its other names, its publisher and, where RigWise knows, what it does. You can switch each one off and on again. While RigWise is busy with another job, set the switches and have them applied afterwards.
 - **Registry.** Removes only entries that point to files that no longer exist. Each one is saved to a `.reg` file first, with a restore button.
 - **System repair.** Runs DISM and SFC with live progress. After a freeze or power cut, it finds files that were being written and now hold only zeros.
 
