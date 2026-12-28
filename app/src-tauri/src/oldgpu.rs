@@ -114,6 +114,20 @@ fn judge(f: &Facts) -> Option<OldCard> {
     Some(OldCard { card: names.join(", "), phase: if before { "programs" } else { "drivers" }, programs: f.programs.clone() })
 }
 
+/// The virtual sound card of NVIDIA's app (nvvad.inf), by its hardware ID. It is made by software and so
+/// stays when the card is taken out.
+fn virtual_sound(hardware_id: &str, instance: &str) -> bool {
+    hardware_id.eq_ignore_ascii_case(r"USB\VID_0955&PID_9000") && instance.to_uppercase().starts_with(r"ROOT\")
+}
+
+/// Whether a device with a problem is only what the card that was taken out left, and goes with the card
+/// under 卸载残留. NVIDIA's uninstaller switches the virtual sound card's service off and leaves the
+/// device: Windows then reports code 32, and the overview sent the owner to look for a driver (7700X,
+/// 2026-12-28).
+pub(crate) fn left_behind(hardware_id: &str, instance: &str) -> bool {
+    virtual_sound(hardware_id, instance) && look().is_some_and(|l| !hidden(&l.state.card))
+}
+
 /// Whether a package may go: NVIDIA's, and nothing in the PC uses it. A software-made device (the app's
 /// virtual sound card, `ROOT\…`) counts as part of the package.
 fn may_go(p: &Package, u: &DriverUse, present: &HashSet<String>) -> bool {
@@ -259,6 +273,15 @@ mod tests {
 
     fn package(inf: &str, name: &str, provider: &str) -> Package {
         Package { inf: inf.into(), name: name.into(), provider: provider.into(), ..Default::default() }
+    }
+
+    /// The device as Windows had it on the 7700X (2026-12-28), and a USB device of NVIDIA's, which is real.
+    #[test]
+    fn only_the_virtual_sound_card_is_left_behind() {
+        assert!(virtual_sound(r"USB\VID_0955&PID_9000", r"ROOT\UNNAMED_DEVICE\0000"));
+        assert!(!virtual_sound(r"USB\VID_0955&PID_9000", r"USB\VID_0955&PID_9000\5&1&0&1"));
+        assert!(!virtual_sound(r"USB\VID_0955&PID_7321", r"ROOT\UNNAMED_DEVICE\0000"));
+        assert!(!virtual_sound("", r"ROOT\UNNAMED_DEVICE\0000"));
     }
 
     fn driver() -> Program {

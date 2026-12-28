@@ -1107,6 +1107,8 @@ async function loadSys() {
     S.admin = S.sys.is_admin;
     S.sysErr = "";
     S.rebootPending = S.sys.reboot_pending;
+    // the driver page's list and the overview's count are the driver scan's: the same devices, read later
+    if (S.drv && !S.sys.problems_unread) S.drv.problem_devices = S.sys.problem_devices;
   } catch (e) {
     S.sysErr = errText(e);
   }
@@ -2416,6 +2418,9 @@ async function cleanLeftovers(key: string) {
   }
   S.leftStatus = {};
   void scanLeftovers(true);
+  // a device goes with its driver package: the overview still named NVIDIA's virtual sound card after
+  // the clean-up that removed it (7700X, 2026-12-28)
+  void loadSys();
   // what changed shows on the startup and registry pages too
   if (!stPending().length) void scanStartup();
   void scanRegistry();
@@ -4296,6 +4301,8 @@ async function uninstallApp(id: string) {
     void scanRegistry();
     if (!stPending().length) void scanStartup();
     void scanLeftovers(true);
+    // a driver's uninstaller changes what the overview says of the graphics card and of devices
+    void loadSys();
   } catch (e) {
     if (errText(e) === "NEED_ADMIN") void askAdmin(t("卸载软件"));
     else S.uninstDone[id] = { ok: false, message: errText(e) };

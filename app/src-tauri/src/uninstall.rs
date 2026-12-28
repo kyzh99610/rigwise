@@ -24,6 +24,10 @@
 //! - The uninstaller joins a job object before it runs and RigWise waits until every process it
 //!   started has ended (the NSIS copy outlives the uninstaller that started it), at most 2 h;
 //!   nothing is ever killed.
+//! - It stops waiting earlier when the entry is gone and nothing in the job has done anything for
+//!   `QUIET` (`Quiet`): NVIDIA's uninstaller had removed the driver and its entry within half a
+//!   minute, but its window stayed at "Removal in progress" with its buttons greyed out, and RigWise
+//!   with it (7700X, 2026-12-28). The result then says that the window is still open.
 //! - A game's entry that hands the uninstall to its platform ("steam.exe steam://uninstall/570")
 //!   is waited for by its entry instead, a few minutes: that process says nothing about the game
 //!   (it ends at once when Steam was open, or goes on as Steam itself; `platform_command`).
@@ -377,6 +381,52 @@ fn user_command(p: &Plan, sys32: &Path) -> String {
 /// How long a game platform gets to ask the user and remove the game (`platform_command`).
 const PLATFORM_WAIT: Duration = Duration::from_secs(5 * 60);
 
+/// How long an uninstaller whose entry is gone may do nothing before RigWise stops waiting for it.
+const QUIET: Duration = Duration::from_secs(2 * 60);
+
+/// What the processes of a job have done so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Work {
+    /// processor time of all of them, in 100 ns
+    cpu: u64,
+    /// their reads, writes and other file operations (deleting is one of those)
+    io: u64,
+    /// so many processes were ever in the job
+    processes: u32,
+}
+
+/// Since when the job has done nothing worth mentioning. A window that only waits still takes a
+/// little processor time now and then, so what adds up to less than 0.5 s and 100 file operations
+/// counts as nothing; a new process always counts.
+struct Quiet {
+    since: Instant,
+    from: Work,
+}
+
+impl Quiet {
+    fn new(now: Instant, work: Work) -> Quiet {
+        Quiet { since: now, from: work }
+    }
+
+    /// Take in what the job has done until `now`: how long it has been quiet.
+    fn look(&mut self, now: Instant, work: Work) -> Duration {
+        let busy = work.cpu.saturating_sub(self.from.cpu) >= 5_000_000 || work.io.saturating_sub(self.from.io) >= 100 || work.processes != self.from.processes;
+        if busy {
+            *self = Quiet::new(now, work);
+        }
+        now.saturating_duration_since(self.since)
+    }
+}
+
+/// What `run_wait` waits for.
+enum Until<'a> {
+    /// Everything the uninstaller started has ended, or its entry is gone (the function says so) and
+    /// it has been quiet for so long since; at most 2 h.
+    Ended(&'a dyn Fn() -> bool, Duration),
+    /// The entry is gone, whatever the processes do (`platform_command`); at most `PLATFORM_WAIT`.
+    Gone(&'a dyn Fn() -> bool),
+}
+
 /// How an uninstaller went: whether everything it started has ended, the exit code of its first
 /// process, and whether Windows was asked for administrator rights for it.
 #[derive(Debug, PartialEq)]
@@ -397,16 +447,14 @@ fn asking_exe() -> Result<PathBuf, String> {
     std::env::var_os("RIGWISE_ASKING_EXE").map(PathBuf::from).ok_or_else(|| "RIGWISE_ASKING_EXE".into())
 }
 
-/// Run an uninstaller in a job object and wait until it and everything it started have ended (or
-/// 2 h). With `gone`, wait until that is true instead, at most `PLATFORM_WAIT`, whatever the
-/// processes do. One that needs administrator rights it wasn't given is started again through the
-/// helper that has Windows ask for them, after `asking`: Windows starts what the user allowed as a
-/// child of the helper, in the same job.
-fn run_wait(p: &Plan, as_user: bool, temp: Option<&Path>, gone: Option<&dyn Fn() -> bool>, asking: &dyn Fn()) -> Result<Ran, String> {
+/// Run an uninstaller in a job object and wait for it (`Until`). One that needs administrator rights
+/// it wasn't given is started again through the helper that has Windows ask for them, after `asking`:
+/// Windows starts what the user allowed as a child of the helper, in the same job.
+fn run_wait(p: &Plan, as_user: bool, temp: Option<&Path>, until: Until, asking: &dyn Fn()) -> Result<Ran, String> {
     use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
     use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation, QueryInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION};
+    use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAndIoAccountingInformation, QueryInformationJobObject, JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION};
     use windows::Win32::System::Threading::{GetExitCodeProcess, ResumeThread, CREATE_SUSPENDED};
 
     // started in System32, never in its own folder: a process's working folder can't be deleted
@@ -476,20 +524,39 @@ fn run_wait(p: &Plan, as_user: bool, temp: Option<&Path>, gone: Option<&dyn Fn()
         }
         child = Some(c);
     }
-    let active = || {
-        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-        let ok = unsafe { QueryInformationJobObject(Some(job.0), JobObjectBasicAccountingInformation, &mut info as *mut _ as *mut _, std::mem::size_of_val(&info) as u32, None) }.is_ok();
-        ok && info.ActiveProcesses > 0
+    // what the job has done; None once nothing runs in it any more
+    let work = || {
+        let mut info = JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION::default();
+        let ok = unsafe { QueryInformationJobObject(Some(job.0), JobObjectBasicAndIoAccountingInformation, &mut info as *mut _ as *mut _, std::mem::size_of_val(&info) as u32, None) }.is_ok();
+        let (b, io) = (info.BasicInfo, info.IoInfo);
+        (ok && b.ActiveProcesses > 0).then(|| Work {
+            cpu: (b.TotalUserTime + b.TotalKernelTime) as u64,
+            io: io.ReadOperationCount.saturating_add(io.WriteOperationCount).saturating_add(io.OtherOperationCount),
+            processes: b.TotalProcesses,
+        })
     };
     let start = Instant::now();
+    // counted from when the entry was first seen gone
+    let mut quiet: Option<Quiet> = None;
     let ended = loop {
-        let (over, limit) = match gone {
-            Some(gone) => (gone(), PLATFORM_WAIT),
-            None => (!active(), Duration::from_secs(2 * 3600)),
+        let limit = match until {
+            Until::Gone(gone) => {
+                if gone() {
+                    break true;
+                }
+                PLATFORM_WAIT
+            }
+            Until::Ended(gone, longest) => {
+                let Some(w) = work() else { break true };
+                let now = Instant::now();
+                if !gone() {
+                    quiet = None;
+                } else if quiet.get_or_insert_with(|| Quiet::new(now, w)).look(now, w) >= longest {
+                    break false;
+                }
+                Duration::from_secs(2 * 3600)
+            }
         };
-        if over {
-            break true;
-        }
         if start.elapsed() > limit {
             break false;
         }
@@ -633,9 +700,11 @@ fn uninstall_entry(t: &Target, rep: &Reporter, item: &str, confirmed: bool) -> R
         log(&format!("uninstall {name}: its uninstaller needs administrator rights, so Windows asks for them (UAC)"));
         rep.send(item, "install", &tr!("{name} 的卸载程序要管理员权限：请在 Windows 的弹窗里点“是”，再在它的窗口里按提示操作，机灵会等它结束", name));
     };
-    let r = run_wait(&p, as_user, temp.as_deref(), platform.then_some(&entry_gone as &dyn Fn() -> bool), &asking);
+    let until = if platform { Until::Gone(&entry_gone) } else { Until::Ended(&entry_gone, QUIET) };
+    let r = run_wait(&p, as_user, temp.as_deref(), until, &asking);
     let queued_after = pending_deletes();
-    if let Some(d) = &temp {
+    // one still open may be running from it (`installer_temp` sweeps it later)
+    if let Some(d) = temp.as_deref().filter(|_| r.as_ref().map_or(true, |r| r.ended)) {
         let _ = std::fs::remove_dir_all(d);
     }
     let Ran { ended, code, asked } = r.map_err(|e| {
@@ -683,6 +752,8 @@ fn uninstall_entry(t: &Target, rep: &Reporter, item: &str, confirmed: bool) -> R
             .map(|a| if a.version.is_empty() { a.name.clone() } else { format!("{} {}", a.name, a.version) })
             .collect();
         tr!("{name} 的这条安装记录已经删掉了，但已安装列表里还有 {others}：刚才那条可能只是附带的记录，程序本身还在。要卸载它，请再卸载列表里剩下的那一条", name, others = others.join(&tr!("、")))
+    } else if gone && !ended {
+        tr!("{name} 已经卸载。它的卸载程序还没退出，但已经没有动静，机灵不再等它：窗口还开着的话可以关掉，关不掉就重启电脑", name)
     } else if gone {
         tr!("{name} 已经卸载", name)
     } else if platform {
@@ -1100,13 +1171,58 @@ mod tests {
         // the fix: run_wait starts it in System32, so it writes System32 as its working folder
         let out = root.join("cwd.txt");
         let p = Plan { exe: exe.clone(), args: format!("/c cd > \"{}\"", out.display()), msi: false };
-        let r = run_wait(&p, false, None, None, &|| panic!("asked")).unwrap();
+        let r = run_wait(&p, false, None, Until::Ended(&|| false, QUIET), &|| panic!("asked")).unwrap();
         assert_eq!(r, Ran { ended: true, code: Some(0), asked: false });
         let cwd = std::fs::read_to_string(&out).unwrap();
         assert!(cwd.trim().eq_ignore_ascii_case(&sys32.display().to_string()), "{cwd}");
         std::fs::remove_file(&exe).unwrap();
         assert!(std::fs::remove_dir(&app).is_ok(), "its own folder is free once it has ended");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Little by little is quiet, a new process or real work isn't, and the count starts again after it.
+    #[test]
+    fn quiet_is_counted_from_the_last_work() {
+        let t = Instant::now();
+        let at = |s: u64| t + Duration::from_secs(s);
+        let w = |cpu_ms: u64, io: u64, processes: u32| Work { cpu: cpu_ms * 10_000, io, processes };
+        let mut q = Quiet::new(t, w(4500, 9000, 1));
+        assert_eq!(q.look(at(60), w(4500, 9000, 1)), Duration::from_secs(60));
+        assert_eq!(q.look(at(119), w(4900, 9099, 1)), Duration::from_secs(119), "a window that only waits");
+        assert_eq!(q.look(at(120), w(5000, 9099, 1)), Duration::ZERO, "half a second of processor time");
+        assert_eq!(q.look(at(150), w(5000, 9199, 1)), Duration::ZERO, "100 file operations");
+        assert_eq!(q.look(at(160), w(5000, 9199, 2)), Duration::ZERO, "a new process");
+        assert_eq!(q.look(at(280), w(5000, 9199, 2)), QUIET);
+    }
+
+    /// An uninstaller that stays open: left alone when its entry is gone and it does nothing (NVIDIA's,
+    /// 7700X, 2026-12-28), waited for while its entry is there or while it still works.
+    #[test]
+    fn a_stuck_uninstaller_is_left_alone_once_its_entry_is_gone() {
+        let sys32 = PathBuf::from(util::windir()).join("System32");
+        let run = |exe: &str, args: String, gone: &dyn Fn() -> bool, quiet: u64| {
+            let t = Instant::now();
+            let p = Plan { exe: sys32.join(exe), args, msi: false };
+            (run_wait(&p, false, None, Until::Ended(gone, Duration::from_secs(quiet)), &|| panic!("asked")).unwrap(), t.elapsed())
+        };
+        // waitfor does nothing but wait for a signal that never comes, and ends with 1
+        let idle = |s: u32, n: u32| format!("/t {s} RigWiseTest{}{n}", std::process::id());
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let (r, t) = run("waitfor.exe", idle(20, 1), &|| true, 2);
+                assert_eq!(r, Ran { ended: false, code: None, asked: false }, "{t:?}");
+                assert!(t < Duration::from_secs(15), "{t:?}");
+            });
+            s.spawn(|| {
+                let (r, t) = run("waitfor.exe", idle(5, 2), &|| false, 1);
+                assert_eq!(r, Ran { ended: true, code: Some(1), asked: false }, "{t:?}");
+            });
+            s.spawn(|| {
+                // busy for 6 s with the entry gone, longer than it may be quiet
+                let (r, t) = run("WindowsPowerShell\\v1.0\\powershell.exe", "-NoProfile -Command \"$e=(Get-Date).AddSeconds(6); while((Get-Date) -lt $e){}; exit 3\"".into(), &|| true, 3);
+                assert_eq!(r, Ran { ended: true, code: Some(3), asked: false }, "{t:?}");
+            });
+        });
     }
 
     /// A script in a folder like "Program Files (x86)", whose name cmd would take apart without its
@@ -1119,7 +1235,7 @@ mod tests {
         std::fs::write(&script, "@echo off\r\n>\"%~dp0got.txt\" echo [%~1][%~2]\r\nexit /b 7\r\n").unwrap();
         for cmd in [format!("\"{}\" /all \"two words\"", script.display()), format!("{} /all \"two words\"", script.display())] {
             let p = plan(&cmd, false, "x").unwrap();
-            let r = run_wait(&p, as_user, None, None, &|| panic!("asked")).unwrap();
+            let r = run_wait(&p, as_user, None, Until::Ended(&|| false, QUIET), &|| panic!("asked")).unwrap();
             let got = std::fs::read_to_string(root.join("got.txt")).unwrap_or_default();
             assert_eq!((r, got.trim()), (Ran { ended: true, code: Some(7), asked: false }, "[/all][two words]"), "{cmd}");
             let _ = std::fs::remove_file(root.join("got.txt"));
@@ -1167,7 +1283,7 @@ class P { static int Main(string[] a) {
         let p = plan(&format!("\"{}\" /S \"two words\" C:\\end\\", exe.display()), false, "x").unwrap();
         let asks = std::cell::Cell::new(0);
         let t = Instant::now();
-        let r = run_wait(&p, util::is_admin(), None, None, &|| asks.set(asks.get() + 1));
+        let r = run_wait(&p, util::is_admin(), None, Until::Ended(&|| false, QUIET), &|| asks.set(asks.get() + 1));
         let read = |f: &str| std::fs::read_to_string(root.join(f)).unwrap_or_default();
         let (first, second) = (read("first.txt"), read("second.txt"));
         println!("runner admin {}, {r:?} after {:?}, asked {}x\nfirst: {first}\nsecond: {second}", util::is_admin(), t.elapsed(), asks.get());
