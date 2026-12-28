@@ -124,10 +124,8 @@ fn build(p: &Parts) -> String {
     match p.snap {
         None => r.push_str(&format!("  {}\n", tr!("实时监测没有在运行，这一节没有读数（打开“实时监控”页或设置里的“在后台持续监测”后再导出）。"))),
         Some(s) => {
-            for n in [&s.ring0, &s.fans_note, &s.smu_note] {
-                if !n.is_empty() {
-                    r.push_str(&format!("  ! {n}\n"));
-                }
+            for n in missing(s) {
+                r.push_str(&format!("  ! {n}\n"));
             }
             if s.bus_busy > 0 {
                 let who = if s.bus_holders.is_empty() { tr!("不知道是哪个软件") } else { s.bus_holders.join(", ") };
@@ -159,6 +157,24 @@ fn num(v: f64) -> String {
     let s = format!("{v:.3}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" { "0".into() } else { s.to_string() }
+}
+
+/// Which readings are missing and why, in the monitor page's words. Without the low-level driver its
+/// reason covers the other two.
+fn missing(s: &sensors::Snapshot) -> Vec<String> {
+    if !s.ring0.is_empty() {
+        // Windows' own energy meter gives the package power without the driver
+        let power = s.readings.iter().any(|x| x.key == "cpu_pwr");
+        return vec![if power { tr!("CPU 温度、风扇转速、内存温度：{reason}", reason = s.ring0) } else { tr!("CPU 温度、CPU 功耗、风扇转速、内存温度：{reason}", reason = s.ring0) }];
+    }
+    let mut v = Vec::new();
+    if !s.fans_note.is_empty() {
+        v.push(tr!("主板风扇转速：{note}", note = s.fans_note));
+    }
+    if !s.smu_note.is_empty() {
+        v.push(tr!("SMU 传感器表：{note}", note = s.smu_note));
+    }
+    v
 }
 
 /// The live readings somebody who helps with a PC asks for: temperatures, power, load, clocks and fans.
@@ -272,8 +288,8 @@ fn short(p: &Parts) -> String {
             if range {
                 r.push_str(&format!("- {}\n", tr!("方括号里是最近 {n} 分钟监测到的最低和最高值。", n = s.seconds / 60)));
             }
-            if !s.ring0.is_empty() {
-                r.push_str(&format!("- ! {}\n", s.ring0));
+            for n in missing(s) {
+                r.push_str(&format!("- ! {n}\n"));
             }
             let mut groups: Vec<(&str, Vec<String>)> = Vec::new();
             for x in s.readings.iter().filter(|x| telling(x)) {
@@ -434,6 +450,7 @@ mod tests {
         let drive = |model: &str, removable| disk::Disk { model: model.into(), serial: "SERIAL-3".into(), bus: "NVMe".into(), media: "SSD".into(), size_text: "1 TB".into(), health_text: "良好".into(), removable, problems: vec!["PROBLEM".into()], ..Default::default() };
         let snap = sensors::Snapshot {
             seconds: 600,
+            fans_note: "WHY-NO-FANS".into(),
             readings: vec![
                 reading("cpu_temp", "CPU", "TEMP", "°C", 45.0),
                 reading("cpu_vid", "CPU", "VID", "V", 1.2),
@@ -450,7 +467,7 @@ mod tests {
             ..Default::default()
         };
         let r = forum_of(&h, &[drive("DRIVE", false), drive("USB-STICK", true)], &[], &[], Some(&snap));
-        for want in ["Sample CPU · 8 核 16 线程", "2 × 16 GB DDR5", "PART-1", "DRIVE", "PROBLEM", "意外重启: 最近 30 天 3 次", "长按电源键关机: 最近 30 天 2 次", "CPU: TEMP 45 °C [40 … 65]\n", "GPU: GTEMP 40 °C", "BOARD: SYSTIN 38 °C [33 … 58] · FAN-ON 900 RPM", "MEM: STICK — °C", "最近 10 分钟", "github.com/kyzh99610/rigwise"] {
+        for want in ["Sample CPU · 8 核 16 线程", "2 × 16 GB DDR5", "PART-1", "DRIVE", "PROBLEM", "意外重启: 最近 30 天 3 次", "长按电源键关机: 最近 30 天 2 次", "CPU: TEMP 45 °C [40 … 65]\n", "GPU: GTEMP 40 °C", "BOARD: SYSTIN 38 °C [33 … 58] · FAN-ON 900 RPM", "MEM: STICK — °C", "- ! 主板风扇转速：WHY-NO-FANS\n", "最近 10 分钟", "github.com/kyzh99610/rigwise"] {
             assert!(r.contains(want), "{want}: {r}");
         }
         for not in ["KAI-PC", "SERIAL", "USB-STICK", "RAW REGISTERS", "VID", "CORES", "MARGIN", "EXTRA", "AUXTIN", "FAN-OFF", "没有意外重启"] {
@@ -475,6 +492,10 @@ mod tests {
         h.os.unread = vec!["意外重启记录".into()];
         let r = forum_of(&h, &[], &[], &[], None);
         assert!(!r.contains(none) && r.contains("- 没读到: 意外重启记录"), "{r}");
+        // without the low-level driver one line says what is missing for it
+        let snap = sensors::Snapshot { ring0: "NO-DRIVER".into(), fans_note: "FANS".into(), readings: vec![reading("cpu_pwr", "CPU", "POWER", "W", 45.0)], ..Default::default() };
+        let r = forum_of(&hw::HwInfo::default(), &[], &[], &[], Some(&snap));
+        assert!(r.contains("- ! CPU 温度、风扇转速、内存温度：NO-DRIVER\n") && !r.contains("FANS"), "{r}");
         // a few seconds of measuring have no range worth a line
         let snap = sensors::Snapshot { seconds: 4, readings: vec![reading("cpu_temp", "CPU", "TEMP", "°C", 45.0)], ..Default::default() };
         let r = forum_of(&hw::HwInfo::default(), &[], &[], &[], Some(&snap));
