@@ -1837,10 +1837,17 @@ fn desktop_dir() -> std::path::PathBuf {
 async fn export_report() -> Result<String, String> {
     blocking(|| {
         let mut h = cached_hw();
+        let private = feedback::Private::here(&h);
         h.cpu_recent = sensors::recent_cpu_power();
         hw::refresh_memory(&mut h.memory);
-        let disks = disk::scan(&Reporter::silent("disks")).disks;
-        let mut text = hw::report(&h, &disks);
+        let scan = disk::scan(&Reporter::silent("disks"));
+        // people post this file in forums: the computer's name stays out of it, and `scrub` takes the
+        // user name out of whatever else holds it
+        h.os.computer.clear();
+        let mut text = hw::report(&h, &scan.disks);
+        if !scan.error.is_empty() {
+            text.push_str(&format!("\n  {}: {}\n", tr!("没读到"), tr!("硬盘列表")));
+        }
         // "good" tips are not suggestions: leave them out, and the heading too when nothing is left
         let t: Vec<_> = tips::tips(&h, false).into_iter().filter(|x| x.level != "good").collect();
         if !t.is_empty() {
@@ -1849,7 +1856,7 @@ async fn export_report() -> Result<String, String> {
                 text.push_str(&format!("  · [{}] {}\n", x.area, x.title));
             }
         }
-        save_to_desktop(&tr!("电脑配置报告"), &text)
+        save_to_desktop(&tr!("电脑配置报告"), &feedback::scrub(&text, &private))
     })
     .await?
 }
@@ -1876,32 +1883,40 @@ struct FeedbackReport {
 
 /// The feedback center's diagnostic report (feedback.rs), shown in the window before anything is
 /// copied or saved. Read-only: the same reads as the hardware page, the disk page and the ring-0
-/// diagnostics file.
+/// diagnostics file. `short`: the page for a forum post instead (`feedback::forum`).
 #[tauri::command]
-async fn feedback_report() -> Result<FeedbackReport, String> {
-    blocking(|| {
+async fn feedback_report(app: AppHandle, short: Option<bool>) -> Result<FeedbackReport, String> {
+    let short = short.unwrap_or(false);
+    blocking(move || {
         let mut h = cached_hw();
+        // the drives and the first seconds of readings take a few seconds each
+        let (scan, snap) = std::thread::scope(|s| {
+            let scan = s.spawn(|| disk::scan(&Reporter::silent("disks")));
+            let snap = sensors::sample_for_report(&app);
+            (scan.join().unwrap_or_else(|_| disk::DiskScan { error: "?".into(), ..Default::default() }), snap)
+        });
         h.cpu_recent = sensors::recent_cpu_power();
         hw::refresh_memory(&mut h.memory);
-        let disks = disk::scan(&Reporter::silent("disks")).disks;
         let tips = tips::tips(&h, false);
-        let problems = system::wmi().and_then(|w| system::problem_devices(&w)).unwrap_or_default();
-        let snap = sensors::latest();
-        let ring0 = ring0::diagnostics();
+        let problems = system::wmi().and_then(|w| system::problem_devices(&w));
+        let unread: Vec<String> = [(!scan.error.is_empty(), tr!("硬盘列表")), (problems.is_err(), tr!("设备列表"))].into_iter().filter(|x| x.0).map(|x| x.1).collect();
+        let problems = problems.unwrap_or_default();
+        // the raw registers and Defender's state are only in the long report
+        let ring0 = if short { String::new() } else { ring0::diagnostics() };
+        let safety = (!short).then(defender::status);
         let settings = settings::load();
-        let safety = defender::status();
         let private = feedback::Private::here(&h);
-        let parts = feedback::Parts { hw: &h, disks: &disks, tips: &tips, problems: &problems, snap: snap.as_ref(), ring0: &ring0, admin: util::is_admin(), settings: &settings, safety: &safety };
+        let parts = feedback::Parts { hw: &h, disks: &scan.disks, tips: &tips, problems: &problems, unread: &unread, snap: snap.as_ref(), ring0: &ring0, admin: util::is_admin(), settings: &settings, safety: safety.as_ref() };
         let windows = feedback::scrub(&format!("{} {} (Build {}, {})", h.os.name, h.os.version, h.os.build, h.os.arch), &private);
-        Ok(FeedbackReport { text: feedback::report(&parts, &private), version: env!("CARGO_PKG_VERSION").to_string(), hardware: feedback::summary(&h, &private), windows })
+        Ok(FeedbackReport { text: if short { feedback::forum(&parts, &private) } else { feedback::report(&parts, &private) }, version: env!("CARGO_PKG_VERSION").to_string(), hardware: feedback::summary(&h, &private), windows })
     })
     .await?
 }
 
 /// Save the report the window showed (feedback_report) to the desktop.
 #[tauri::command]
-async fn save_feedback_report(text: String) -> Result<String, String> {
-    blocking(move || save_to_desktop(&tr!("机灵诊断报告"), &text)).await?
+async fn save_feedback_report(text: String, short: Option<bool>) -> Result<String, String> {
+    blocking(move || save_to_desktop(&if short.unwrap_or(false) { tr!("机灵求助报告") } else { tr!("机灵诊断报告") }, &text)).await?
 }
 
 #[tauri::command]

@@ -432,8 +432,9 @@ mod tests {
     #[test]
     fn programs_using_a_folder() {
         assert!(super::using_files_in(&[]).is_empty());
-        // a child that runs from System32 and stays a few seconds
-        let mut c = std::process::Command::new(r"C:\Windows\System32\PING.EXE").args(["-n", "5", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        // a child that runs from System32 until it is stopped below: with 5 pings (4 seconds) it was gone
+        // before a busy PC got to it (13900KS, beside six page tests, 2026-12-28)
+        let mut c = std::process::Command::new(r"C:\Windows\System32\PING.EXE").args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(500));
         let users = super::using_files_in(&[std::path::PathBuf::from(r"C:\Windows\System32")]);
         let _ = c.kill();

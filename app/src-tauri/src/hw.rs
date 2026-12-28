@@ -2314,6 +2314,109 @@ pub fn refresh_peaks(h: &mut HwInfo) -> bool {
     up
 }
 
+/// What went wrong in the last 30 days, for both text reports: (name, text) per line. Empty means that
+/// everything was read and nothing was found; a log Windows didn't give has a line of its own.
+pub fn event_lines(o: &Os) -> Vec<(String, String)> {
+    let mut v = Vec::new();
+    if o.unexpected > 0 {
+        v.push((tr!("意外重启"), tr!("最近 30 天 {n} 次（其中蓝屏 {bsod} 次），最近一次 {last}", n = o.unexpected, bsod = o.unexpected_bsod, last = o.unexpected_last)));
+        for b in &o.bsods {
+            let params = b.params.iter().map(|p| format!("0x{p:x}")).collect::<Vec<_>>().join(", ");
+            let flip = if b.bit_flip { tr!("；出错地址和正在执行的指令地址只差一个二进制位，像是硬件让数据翻转了一位") } else { String::new() };
+            v.push((tr!("蓝屏"), format!("{} {} ({params}){flip}", b.time, b.name)));
+        }
+    }
+    // someone whose PC freezes holds the button down: without this line the report said nothing of it
+    if o.held_off > 0 {
+        v.push((tr!("长按电源键关机"), tr!("最近 30 天 {n} 次，最近一次 {last}", n = o.held_off, last = o.held_off_last)));
+    }
+    if !o.unread.is_empty() {
+        v.push((tr!("没读到"), o.unread.join(&tr!("、"))));
+    }
+    let he = &o.hw_errors;
+    let mut hw = |s: String| v.push((tr!("硬件错误"), s));
+    if !he.error.is_empty() {
+        hw(tr!("这次没读到：{e}", e = he.error));
+    }
+    if he.truncated {
+        hw(tr!("Windows 记下的硬件错误太多，只读了最近的 3000 条，下面的次数是至少这么多，更早的没算进去。"));
+    }
+    if he.boot > 0 {
+        hw(tr!("最近 30 天开机时 BIOS 报告了 {n} 次致命错误（上次死机留下的），最近一次 {last}", n = he.boot, last = he.boot_last));
+    }
+    for g in &he.groups {
+        let what = if g.place.is_empty() { g.what.clone() } else { tr!("{place}：{what}", place = g.place, what = g.what) };
+        let n = if g.fatal { tr!("致命 {n} 次", n = g.count) } else { tr!("已纠正 {n} 次", n = g.count) };
+        hw(tr!("{what}（{n}，最近一次 {last}）", what, n, last = g.last));
+    }
+    v
+}
+
+/// "24 核 32 线程（8 性能核 + 16 能效核）"
+pub fn cores_text(c: &Cpu) -> String {
+    if c.p_cores > 0 {
+        tr!("{cores} 核 {threads} 线程（{p} 性能核 + {e} 能效核）", cores = c.cores, threads = c.threads, p = c.p_cores, e = c.e_cores)
+    } else {
+        tr!("{cores} 核 {threads} 线程", cores = c.cores, threads = c.threads)
+    }
+}
+
+/// The processor's power limits as the chip has them now ("" when nothing reads them): Intel's PL1 / PL2,
+/// AMD's PPT / TDC / EDC.
+pub fn power_limits(r: &Ring0Hw) -> String {
+    if let Some(p) = &r.power {
+        let w = |x: Option<f64>| x.map(|v| if v >= 4000.0 { tr!("不限") } else { format!("{v:.0} W") }).unwrap_or("?".into());
+        let (pl1, pl2) = (w(p.pl1), w(p.pl2));
+        let v = match p.tau {
+            Some(tau) => tr!("PL1 {pl1} / PL2 {pl2}（PL2 持续 {tau:.0} 秒）", pl1, pl2, tau),
+            None => format!("PL1 {pl1} / PL2 {pl2}"),
+        };
+        return if p.locked { tr!("{limits}，BIOS 已锁定", limits = v) } else { v };
+    }
+    let Some(p) = &r.smu else { return String::new() };
+    let n = &p.now;
+    let f = |x: Option<f64>, unit: &str| x.map(|v| format!("{v:.0} {unit}")).unwrap_or("?".into());
+    // a mobile chip's table (Dragon Range) has STAPM / fast / slow PPT instead of one PPT
+    let ppt = if n.ppt_limit.is_some() || n.stapm_limit.is_none() { format!("PPT {} · ", f(n.ppt_limit, "W")) } else { String::new() };
+    format!("{ppt}TDC {} · EDC {}", f(n.tdc_limit, "A"), f(n.edc_limit, "A"))
+}
+
+/// The memory's size: the sticks' capacity, and what Windows gets of it when the hardware keeps some back.
+pub fn memory_total(m: &Memory) -> String {
+    let installed: u64 = m.modules.iter().map(|x| x.size).sum();
+    if installed > m.total + 1048576 {
+        tr!("{installed}（Windows 可用 {usable}）", installed = cap_size(installed), usable = gb(m.total))
+    } else if installed > 0 {
+        cap_size(installed)
+    } else {
+        gb(m.total)
+    }
+}
+
+/// One stick: size, kind, rated and running speed, maker, part number.
+pub fn module_text(x: &Module) -> String {
+    let cl = x.rated_cl.map(|c| format!(" CL{c}")).unwrap_or_default();
+    tr!("{size} {kind} 标称 {speed} MT/s{cl}（运行在 {configured} MT/s）{maker} {part}",
+        size = cap_size(x.size),
+        kind = x.kind,
+        speed = if x.rated_speed > 0 { x.rated_speed } else { x.speed },
+        cl,
+        configured = x.configured,
+        maker = x.maker,
+        part = x.part
+    )
+}
+
+/// "Samsung SSD 980 PRO 2TB（NVMe，SSD，1.82 TB）"; Windows doesn't say SSD or HDD for most USB devices.
+pub fn drive_text(d: &crate::disk::Disk) -> String {
+    let media = if d.removable { tr!("U盘 / 存储卡") } else { d.media.clone() };
+    if media.is_empty() {
+        tr!("{model}（{bus}，{size}）", model = d.model, bus = d.bus, size = d.size_text)
+    } else {
+        tr!("{model}（{bus}，{media}，{size}）", model = d.model, bus = d.bus, media, size = d.size_text)
+    }
+}
+
 pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     let mut r = String::new();
     let mut line = |k: &str, v: &str| {
@@ -2339,49 +2442,14 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
         let min = h.os.cpu_min_state.map(|n| tr!("（最小处理器状态 {n}%）", n)).unwrap_or_default();
         line(&tr!("电源计划"), &format!("{}{min}", h.os.power_plan));
     }
-    if h.os.unexpected > 0 {
-        line(
-            &tr!("意外重启"),
-            &tr!("最近 30 天 {n} 次（其中蓝屏 {bsod} 次），最近一次 {last}",
-                n = h.os.unexpected,
-                bsod = h.os.unexpected_bsod,
-                last = h.os.unexpected_last
-            ),
-        );
-        for b in &h.os.bsods {
-            let params = b.params.iter().map(|p| format!("0x{p:x}")).collect::<Vec<_>>().join(", ");
-            let flip = if b.bit_flip { tr!("；出错地址和正在执行的指令地址只差一个二进制位，像是硬件让数据翻转了一位") } else { String::new() };
-            line(&tr!("蓝屏"), &format!("{} {} ({params}){flip}", b.time, b.name));
-        }
-    }
-    if !h.os.unread.is_empty() {
-        line(&tr!("没读到"), &h.os.unread.join(&tr!("、")));
-    }
-    let he = &h.os.hw_errors;
-    if !he.error.is_empty() {
-        line(&tr!("硬件错误"), &tr!("这次没读到：{e}", e = he.error));
-    }
-    if he.truncated {
-        line(&tr!("硬件错误"), &tr!("Windows 记下的硬件错误太多，只读了最近的 3000 条，下面的次数是至少这么多，更早的没算进去。"));
-    }
-    if he.boot > 0 {
-        line(&tr!("硬件错误"), &tr!("最近 30 天开机时 BIOS 报告了 {n} 次致命错误（上次死机留下的），最近一次 {last}", n = he.boot, last = he.boot_last));
-    }
-    for g in &he.groups {
-        let what = if g.place.is_empty() { g.what.clone() } else { tr!("{place}：{what}", place = g.place, what = g.what) };
-        let n = if g.fatal { tr!("致命 {n} 次", n = g.count) } else { tr!("已纠正 {n} 次", n = g.count) };
-        line(&tr!("硬件错误"), &tr!("{what}（{n}，最近一次 {last}）", what, n, last = g.last));
+    for (k, v) in event_lines(&h.os) {
+        line(&k, &v);
     }
     line("", "");
     line(&tr!("处理器"), &c.name);
     line(&tr!("代号"), &c.codename);
     line(&tr!("插槽"), &c.socket);
-    let cores = if c.p_cores > 0 {
-        tr!("{cores} 核 {threads} 线程（{p} 性能核 + {e} 能效核）", cores = c.cores, threads = c.threads, p = c.p_cores, e = c.e_cores)
-    } else {
-        tr!("{cores} 核 {threads} 线程", cores = c.cores, threads = c.threads)
-    };
-    line(&tr!("核心/线程"), &cores);
+    line(&tr!("核心/线程"), &cores_text(c));
     let freq = if c.e_max_mhz > 0 {
         tr!("基础 {base} MHz；读取时实测 {max} MHz（性能核 {p} MHz，能效核 {e} MHz）", base = c.base_mhz, max = c.max_mhz, p = c.p_max_mhz, e = c.e_max_mhz)
     } else {
@@ -2433,17 +2501,8 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     if let Some(x) = &c.x3d {
         line(&tr!("3D V-Cache 调度"), &x3d_text(x));
     }
+    line(&tr!("功耗墙"), &power_limits(&h.ring0));
     if let Some(p) = &h.ring0.power {
-        let w = |x: Option<f64>| x.map(|v| if v >= 4000.0 { tr!("不限") } else { format!("{v:.0} W") }).unwrap_or("?".into());
-        let (pl1, pl2) = (w(p.pl1), w(p.pl2));
-        let mut v = match p.tau {
-            Some(tau) => tr!("PL1 {pl1} / PL2 {pl2}（PL2 持续 {tau:.0} 秒）", pl1, pl2, tau),
-            None => format!("PL1 {pl1} / PL2 {pl2}"),
-        };
-        if p.locked {
-            v = tr!("{limits}，BIOS 已锁定", limits = v);
-        }
-        line(&tr!("功耗墙"), &v);
         if let Some(t) = p.tjmax {
             let v = match p.tcc_offset.filter(|o| *o > 0) {
                 Some(o) => tr!("{t:.0} °C（提前 {o} °C 降频）", t, o),
@@ -2455,9 +2514,6 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     if let Some(p) = &h.ring0.smu {
         let n = &p.now;
         let f = |x: Option<f64>, unit: &str| x.map(|v| format!("{v:.0} {unit}")).unwrap_or("?".into());
-        // a mobile chip's table (Dragon Range) has STAPM / fast / slow PPT instead of one PPT
-        let ppt = if n.ppt_limit.is_some() || n.stapm_limit.is_none() { format!("PPT {} · ", f(n.ppt_limit, "W")) } else { String::new() };
-        line(&tr!("功耗墙"), &format!("{ppt}TDC {} · EDC {}", f(n.tdc_limit, "A"), f(n.edc_limit, "A")));
         if n.stapm_limit.is_some() {
             line(&tr!("持续 / 短时 / 长时功耗墙"), &format!("STAPM {} · PPT FAST {} · PPT SLOW {}", f(n.stapm_limit, "W"), f(n.ppt_fast_limit, "W"), f(n.ppt_slow_limit, "W")));
         }
@@ -2500,30 +2556,9 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     }
     let m = &h.memory;
     line("", "");
-    // the sticks' capacity, and what Windows gets of it when the hardware keeps some back
-    let installed: u64 = m.modules.iter().map(|x| x.size).sum();
-    let total = if installed > m.total + 1048576 {
-        tr!("{installed}（Windows 可用 {usable}）", installed = cap_size(installed), usable = gb(m.total))
-    } else if installed > 0 {
-        cap_size(installed)
-    } else {
-        gb(m.total)
-    };
-    line(&tr!("内存"), &tr!("{total}，已用 {load}%，{channels}", total, load = m.load, channels = m.channels));
+    line(&tr!("内存"), &tr!("{total}，已用 {load}%，{channels}", total = memory_total(m), load = m.load, channels = m.channels));
     for x in &m.modules {
-        let cl = x.rated_cl.map(|c| format!(" CL{c}")).unwrap_or_default();
-        line(
-            &x.slot,
-            &tr!("{size} {kind} 标称 {speed} MT/s{cl}（运行在 {configured} MT/s）{maker} {part}",
-                size = gb(x.size),
-                kind = x.kind,
-                speed = if x.rated_speed > 0 { x.rated_speed } else { x.speed },
-                cl,
-                configured = x.configured,
-                maker = x.maker,
-                part = x.part
-            ),
-        );
+        line(&x.slot, &module_text(x));
     }
     for x in &h.ring0.spd {
         let prof = |p: &crate::spd::Profile| format!("{} {} MT/s {}{}", p.name, p.speed, p.short(), p.voltage.map(|v| format!(" {v:.2} V")).unwrap_or_default());
@@ -2697,14 +2732,7 @@ pub fn report(h: &HwInfo, disks: &[crate::disk::Disk]) -> String {
     }
     for d in disks {
         line("", "");
-        // Windows doesn't say SSD or HDD for most USB devices
-        let media = if d.removable { tr!("U盘 / 存储卡") } else { d.media.clone() };
-        let text = if media.is_empty() {
-            tr!("{model}（{bus}，{size}）", model = d.model, bus = d.bus, size = d.size_text)
-        } else {
-            tr!("{model}（{bus}，{media}，{size}）", model = d.model, bus = d.bus, media, size = d.size_text)
-        };
-        line(&tr!("硬盘"), &text);
+        line(&tr!("硬盘"), &drive_text(d));
         line(&tr!("健康"), &d.health_text);
         line(&tr!("固件"), &d.firmware);
         if let Some(l) = &d.link {

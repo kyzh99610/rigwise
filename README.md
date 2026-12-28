@@ -14,6 +14,8 @@ English · [简体中文](README.zh-CN.md)
 
 7 MB installer · no ads · no account · no telemetry · no paid version
 
+**Tested on [14 real PCs](#tested-pcs)**, from an i7-11800H laptop to Ryzen 9 9950X desktops, with sensor readings compared with HWiNFO's on every one
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark.png">
   <img src="docs/screenshots/overview-light.png" width="860" alt="RigWise's overview page after a scan: 2 apps with updates, drivers and Windows up to date, no hardware problems, 1 healthy disk, 684.9 MB of junk">
@@ -46,6 +48,7 @@ RigWise does the work of an app updater, a driver updater, a cleaner, an uninsta
 ### Hardware
 
 - **Hardware info.** Processor, caches, memory modules, motherboard, graphics cards (with the type and maker of their memory chips, and the ASIC quality of NVIDIA cards) and displays, with the measured clock of every core. Points out settings that cost performance, such as memory running below its rated speed or Resizable BAR switched off.
+- **Forum report.** When you ask for help in a forum, one click makes a page to paste: the parts, crashes and hardware errors (WHEA) of the last 30 days, drive health, and current temperatures and power. Your computer name, user name and serial numbers are left out.
 - **Known issues.** Checks your PC, offline, against a built-in list of hardware and firmware problems that their makers have publicly confirmed, such as Intel's 13th and 14th-gen Vmin shift or SSD firmware that makes drives fail.
 - **Live monitor.** Load, kernel time and clock of every logical processor, plus processes, memory, GPU, disks and network. Keeps minimum, maximum and average values and up to 24 hours of curves, logs to CSV, and can [share its readings](docs/shared-memory.md) with widgets and scripts.
 - **Disk health.** SMART and NVMe data in plain words, with wear and warnings. For the TEAMGROUP drives GE PRO, GC PRO, GA PRO and G70 PRO, it names the firmware tool that comes next and links to it. RigWise doesn't download or run that tool.

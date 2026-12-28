@@ -42,18 +42,28 @@ pub struct Parts<'a> {
     pub disks: &'a [disk::Disk],
     pub tips: &'a [tips::Tip],
     pub problems: &'a [system::ProblemDevice],
+    /// lists Windows didn't give this time, by name (drives, devices): a report without them would read
+    /// like a PC with nothing wrong
+    pub unread: &'a [String],
     pub snap: Option<&'a sensors::Snapshot>,
     /// `ring0::diagnostics()`: raw MSR, SPD (serials masked), memory controller, SMU and Super I/O
     /// registers, or why they couldn't be read
     pub ring0: &'a str,
     pub admin: bool,
     pub settings: &'a crate::settings::Settings,
-    pub safety: &'a crate::defender::Status,
+    /// None in the short report, which leaves it out
+    pub safety: Option<&'a crate::defender::Status>,
 }
 
 /// The report, already scrubbed.
 pub fn report(p: &Parts, private: &Private) -> String {
     scrub(&build(p), private)
+}
+
+/// The short report for a forum post, already scrubbed: one page of plain text whose lines stay lines in
+/// Markdown forums too.
+pub fn forum(p: &Parts, private: &Private) -> String {
+    scrub(&short(p), private)
 }
 
 /// One line for the issue form's hardware field: processor · board · graphics cards.
@@ -95,6 +105,10 @@ fn build(p: &Parts) -> String {
         }
     }
 
+    if !p.unread.is_empty() {
+        r.push_str(&format!("\n  {}: {}\n", tr!("没读到"), p.unread.join(&tr!("、"))));
+    }
+
     if !p.problems.is_empty() {
         r.push_str(&format!("\n== {} ==\n", tr!("没有正常工作的设备")));
         for d in p.problems {
@@ -102,7 +116,9 @@ fn build(p: &Parts) -> String {
         }
     }
 
-    r.push_str(&format!("\n== {} ==\n{}", tr!("安全体检"), crate::defender::report_lines(p.safety)));
+    if let Some(s) = p.safety {
+        r.push_str(&format!("\n== {} ==\n{}", tr!("安全体检"), crate::defender::report_lines(s)));
+    }
 
     r.push_str(&format!("\n== {} ==\n", tr!("实时读数")));
     match p.snap {
@@ -143,6 +159,140 @@ fn num(v: f64) -> String {
     let s = format!("{v:.3}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" { "0".into() } else { s.to_string() }
+}
+
+/// The live readings somebody who helps with a PC asks for: temperatures, power, load, clocks and fans.
+fn telling(x: &crate::sensors::Reading) -> bool {
+    let k = x.key.as_str();
+    match x.unit.as_str() {
+        // not: how far a card is from its limit, ACPI zones (often a fixed value), a drive's extra
+        // sensors, averages, the per-kind core maxima beside the package temperature, and board inputs
+        // without a name for this board (often nothing is connected to them)
+        "°C" => !(k.ends_with("_margin") || x.label.contains("AUXTIN") || k.starts_with("tz_") || (k.starts_with("disk") && k.contains("_ts")) || k == "cpu_t_avg" || (k.starts_with("cpu_t") && k.ends_with("_max"))),
+        "W" => k == "cpu_pwr" || k.ends_with("_tbp") || (k.ends_with("_pwr") && !k.starts_with("smu")),
+        "%" => k == "cpu_util" || (k.ends_with("_util") && !k.starts_with("cpu")),
+        "MHz" => k.ends_with("_clk") && !k.starts_with("cpu"),
+        // a header without a fan reads 0
+        "RPM" | "rpm" => x.value != 0.0,
+        _ => false,
+    }
+}
+
+/// The short report's text. Every line starts with a dash: forums that read Markdown join plain lines.
+fn short(p: &Parts) -> String {
+    let h = p.hw;
+    let mut r = format!("{}\n", tr!("机灵 RigWise 求助报告"));
+    let dot = " · ";
+    let join = |v: Vec<String>| v.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(dot);
+    let some = |k: String, v: &str| if v.is_empty() { String::new() } else { format!("{k} {v}") };
+    let mut line = |k: &str, v: String| {
+        if !v.is_empty() {
+            r.push_str(&format!("- {k}: {v}\n"));
+        }
+    };
+
+    let c = &h.cpu;
+    line(&tr!("处理器"), join(vec![c.name.clone(), if c.cores > 0 { hw::cores_text(c) } else { String::new() }, some(tr!("微码"), &c.microcode), some(tr!("功耗墙"), &hw::power_limits(&h.ring0))]));
+    let b = &h.board;
+    if b.laptop {
+        line(&tr!("整机型号"), b.system.clone());
+    }
+    line(&tr!("主板"), join(vec![format!("{} {}", b.maker, b.product), some("BIOS".into(), format!("{} {}", b.bios_version, b.bios_date).trim()), some("AGESA".into(), if b.agesa.is_empty() { &h.bios.agesa_noted } else { &b.agesa })]));
+
+    let m = &h.memory;
+    let live = h.ring0.timings.as_ref().and_then(|t| t.channels.first().map(|c| format!("{} {}{}", tr!("实时时序"), c.t.short(), if t.gear.is_empty() { String::new() } else { format!(" {}", t.gear) }))).unwrap_or_default();
+    line(&tr!("内存"), join(vec![hw::memory_total(m), m.channels.clone(), live]));
+    // sticks of the same kind on one line, in the order of the slots
+    let mut sticks: Vec<(String, usize)> = Vec::new();
+    for x in &m.modules {
+        let text = hw::module_text(x).trim().to_string();
+        match sticks.iter_mut().find(|s| s.0 == text) {
+            Some(s) => s.1 += 1,
+            None => sticks.push((text, 1)),
+        }
+    }
+    for (text, n) in sticks {
+        line(&tr!("内存条"), format!("{n} × {text}"));
+    }
+
+    for g in &h.gpus {
+        if g.no_driver {
+            line(&tr!("显卡"), join(vec![g.name.clone(), tr!("还没装驱动")]));
+            continue;
+        }
+        let link = match (&g.nv, &g.link) {
+            (Some(n), _) if !n.pcie_now.is_empty() => tr!("{now}（最高 {max}）", now = n.pcie_now, max = n.pcie_max),
+            (_, Some(l)) => tr!("{now}（最高 {max}）", now = l.now, max = l.max),
+            _ => String::new(),
+        };
+        let vram = hw::vram_text(g.nv.as_ref().map(|n| n.mem_total).filter(|m| *m > 0).unwrap_or(g.vram));
+        line(&tr!("显卡"), join(vec![g.name.clone(), vram, some(tr!("驱动"), &g.driver), link]));
+    }
+    // a stick or a card someone left in says nothing about the PC
+    for d in p.disks.iter().filter(|d| !d.removable) {
+        let life = d.life_left.map(|l| format!("{} {l}%", tr!("寿命剩余"))).unwrap_or_default();
+        let hours = d.power_on_hours.map(|h| format!("{} {}", tr!("通电时间"), tr!("{n} 小时", n = h))).unwrap_or_default();
+        let written = d.written.map(|w| format!("{} {}", tr!("已写入"), crate::util::fmt_size(w))).unwrap_or_default();
+        line(&tr!("硬盘"), join(vec![hw::drive_text(d), d.health_text.clone(), life, hours, written]));
+        for x in &d.problems {
+            line(&format!("{} !", tr!("硬盘")), x.clone());
+        }
+    }
+    line(&tr!("系统"), tr!("{name} {version}（Build {build}，{arch}）", name = h.os.name, version = h.os.version, build = h.os.build, arch = h.os.arch));
+    if !p.unread.is_empty() {
+        line(&tr!("没读到"), p.unread.join(&tr!("、")));
+    }
+
+    r.push_str(&format!("\n== {} ==\n", tr!("异常记录")));
+    let events = hw::event_lines(&h.os);
+    if events.is_empty() {
+        r.push_str(&format!("- {}\n", tr!("最近 30 天没有意外重启、蓝屏和硬件错误（WHEA）的记录。")));
+    }
+    for (k, v) in events {
+        r.push_str(&format!("- {k}: {v}\n"));
+    }
+    for d in p.problems {
+        r.push_str(&format!("- {}: {} · {} {} ({})\n", tr!("没有正常工作的设备"), d.name, d.code, d.meaning, d.hardware_id));
+    }
+
+    let tips: Vec<_> = p.tips.iter().filter(|x| x.level == "warn").collect();
+    if !tips.is_empty() {
+        r.push_str(&format!("\n== {} ==\n", tr!("机灵的提醒")));
+        for x in tips {
+            r.push_str(&format!("- [{}] {}\n", x.area, x.title));
+        }
+    }
+
+    r.push_str(&format!("\n== {} ==\n", tr!("实时读数")));
+    match p.snap {
+        None => r.push_str(&format!("- {}\n", tr!("这次没有读到实时读数。"))),
+        Some(s) => {
+            // the range of a few seconds says nothing
+            let range = s.seconds >= 60;
+            if range {
+                r.push_str(&format!("- {}\n", tr!("方括号里是最近 {n} 分钟监测到的最低和最高值。", n = s.seconds / 60)));
+            }
+            if !s.ring0.is_empty() {
+                r.push_str(&format!("- ! {}\n", s.ring0));
+            }
+            let mut groups: Vec<(&str, Vec<String>)> = Vec::new();
+            for x in s.readings.iter().filter(|x| telling(x)) {
+                let span = if range && x.min.is_finite() && x.max.is_finite() { format!(" [{:.0} … {:.0}]", x.min, x.max) } else { String::new() };
+                let value = if x.value.is_finite() { format!("{:.0}", x.value) } else { "—".into() };
+                let text = format!("{} {value} {}{span}", x.label, x.unit);
+                match groups.iter_mut().find(|g| g.0 == x.group) {
+                    Some(g) => g.1.push(text),
+                    None => groups.push((&x.group, vec![text])),
+                }
+            }
+            for (g, v) in groups {
+                r.push_str(&format!("- {g}: {}\n", v.join(dot)));
+            }
+        }
+    }
+
+    r.push_str(&format!("\n{}\n", tr!("{time} 由机灵 RigWise {version} 生成，已去掉电脑名、用户名和序列号。免费开源：{url}", time = chrono::Local::now().format("%Y-%m-%d %H:%M"), version = env!("CARGO_PKG_VERSION"), url = "https://github.com/kyzh99610/rigwise")));
+    r
 }
 
 /// Cut out the profile path, the names, MAC addresses and account SIDs.
@@ -255,6 +405,80 @@ mod tests {
         assert!(s.contains("8f87f311-c998-4d9e-a0c4-6065518c4f6d"), "{s}");
         assert!(s.contains("S-1-5-21-… done"), "{s}");
         assert!(!s.contains("小明"), "{s}");
+    }
+
+    fn reading(key: &str, group: &str, label: &str, unit: &str, value: f64) -> sensors::Reading {
+        sensors::Reading { key: key.into(), group: group.into(), label: label.into(), unit: unit.into(), value, min: value - 5.0, max: value + 20.0, avg: value, note: String::new(), throttle: None }
+    }
+
+    /// The text of the short report for `h`, read completely unless `unread` names something.
+    fn forum_of(h: &hw::HwInfo, disks: &[disk::Disk], problems: &[system::ProblemDevice], unread: &[String], snap: Option<&sensors::Snapshot>) -> String {
+        let settings = crate::settings::Settings::default();
+        forum(&Parts { hw: h, disks, tips: &[], problems, unread, snap, ring0: "RAW REGISTERS", admin: true, settings: &settings, safety: None }, &private())
+    }
+
+    /// The page for a forum post: the parts, the drives, what went wrong and the readings that tell
+    /// something, but no name, serial number or raw register.
+    #[test]
+    fn forum_report_is_short_and_private() {
+        let mut h = hw::HwInfo::default();
+        h.os.computer = "KAI-PC".into();
+        h.os.name = "Windows 11 Pro".into();
+        h.cpu.name = "Sample CPU".into();
+        (h.cpu.cores, h.cpu.threads) = (8, 16);
+        h.memory.total = 32 << 30;
+        let stick = hw::Module { slot: "A2".into(), size: 16 << 30, kind: "DDR5".into(), speed: 6000, configured: 6000, part: "PART-1".into(), serial: "SERIAL-1".into(), ..Default::default() };
+        h.memory.modules = vec![stick.clone(), hw::Module { slot: "B2".into(), serial: "SERIAL-2".into(), ..stick }];
+        (h.os.unexpected, h.os.unexpected_bsod, h.os.unexpected_last) = (3, 0, "2026-12-01 10:00".into());
+        (h.os.held_off, h.os.held_off_last) = (2, "2026-12-02 11:00".into());
+        let drive = |model: &str, removable| disk::Disk { model: model.into(), serial: "SERIAL-3".into(), bus: "NVMe".into(), media: "SSD".into(), size_text: "1 TB".into(), health_text: "良好".into(), removable, problems: vec!["PROBLEM".into()], ..Default::default() };
+        let snap = sensors::Snapshot {
+            seconds: 600,
+            readings: vec![
+                reading("cpu_temp", "CPU", "TEMP", "°C", 45.0),
+                reading("cpu_vid", "CPU", "VID", "V", 1.2),
+                reading("cpu_pwr_cores", "CPU", "CORES", "W", 30.0),
+                reading("gpu0_temp", "GPU", "GTEMP", "°C", 40.0),
+                reading("gpu0_margin", "GPU", "MARGIN", "°C", 50.0),
+                reading("disk0_ts1", "DISK", "EXTRA", "°C", 50.0),
+                reading("sio_t_SYSTIN", "BOARD", "SYSTIN", "°C", 38.0),
+                reading("sio_t_AUXTIN0", "BOARD", "AUXTIN0", "°C", 104.0),
+                reading("fan_1", "BOARD", "FAN-ON", "RPM", 900.0),
+                reading("fan_2", "BOARD", "FAN-OFF", "RPM", 0.0),
+                reading("dimm_A2", "MEM", "STICK", "°C", f64::NAN),
+            ],
+            ..Default::default()
+        };
+        let r = forum_of(&h, &[drive("DRIVE", false), drive("USB-STICK", true)], &[], &[], Some(&snap));
+        for want in ["Sample CPU · 8 核 16 线程", "2 × 16 GB DDR5", "PART-1", "DRIVE", "PROBLEM", "意外重启: 最近 30 天 3 次", "长按电源键关机: 最近 30 天 2 次", "CPU: TEMP 45 °C [40 … 65]\n", "GPU: GTEMP 40 °C", "BOARD: SYSTIN 38 °C [33 … 58] · FAN-ON 900 RPM", "MEM: STICK — °C", "最近 10 分钟", "github.com/kyzh99610/rigwise"] {
+            assert!(r.contains(want), "{want}: {r}");
+        }
+        for not in ["KAI-PC", "SERIAL", "USB-STICK", "RAW REGISTERS", "VID", "CORES", "MARGIN", "EXTRA", "AUXTIN", "FAN-OFF", "没有意外重启"] {
+            assert!(!r.contains(not), "{not}: {r}");
+        }
+        // plain lines are joined into one paragraph by forums that read Markdown
+        let lines: Vec<&str> = r.lines().filter(|l| !l.is_empty() && !l.starts_with("==")).collect();
+        assert!(lines[1..lines.len() - 1].iter().all(|l| l.starts_with("- ")), "{r}");
+    }
+
+    /// "Nothing went wrong" only when everything was read; a list that wasn't is named.
+    #[test]
+    fn forum_report_names_what_was_not_read() {
+        let none = "最近 30 天没有意外重启、蓝屏和硬件错误（WHEA）的记录。";
+        let mut h = hw::HwInfo::default();
+        let r = forum_of(&h, &[], &[], &[], None);
+        assert!(r.contains(none) && !r.contains("没读到") && r.contains("这次没有读到实时读数。"), "{r}");
+        h.os.hw_errors.error = "WHY".into();
+        let r = forum_of(&h, &[], &[], &["硬盘列表".into()], None);
+        assert!(!r.contains(none) && r.contains("硬件错误: 这次没读到：WHY") && r.contains("- 没读到: 硬盘列表"), "{r}");
+        h.os.hw_errors.error.clear();
+        h.os.unread = vec!["意外重启记录".into()];
+        let r = forum_of(&h, &[], &[], &[], None);
+        assert!(!r.contains(none) && r.contains("- 没读到: 意外重启记录"), "{r}");
+        // a few seconds of measuring have no range worth a line
+        let snap = sensors::Snapshot { seconds: 4, readings: vec![reading("cpu_temp", "CPU", "TEMP", "°C", 45.0)], ..Default::default() };
+        let r = forum_of(&hw::HwInfo::default(), &[], &[], &[], Some(&snap));
+        assert!(r.contains("CPU: TEMP 45 °C\n") && !r.contains("方括号"), "{r}");
     }
 
     #[test]

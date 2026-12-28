@@ -518,6 +518,27 @@ pub fn latest() -> Option<Snapshot> {
     LATEST.lock().ok()?.as_ref().filter(|(_, t)| t.elapsed() < Duration::from_secs(5)).map(|(s, _)| s.clone())
 }
 
+/// The newest sample for a report: when nothing is measuring, the sampler runs a few seconds for it
+/// (powers and loads need two samples, the drives' temperatures come a little later).
+pub fn sample_for_report(app: &AppHandle) -> Option<Snapshot> {
+    let ready = || latest().filter(|s| s.seconds >= REPORT_SECS);
+    if let Some(s) = ready() {
+        return Some(s);
+    }
+    hold(app, true);
+    let until = Instant::now() + Duration::from_secs(15);
+    let mut got = ready();
+    while got.is_none() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(250));
+        got = ready();
+    }
+    hold(app, false);
+    got.or_else(latest)
+}
+
+/// How long the sampler must have run before its sample is complete.
+const REPORT_SECS: u64 = 4;
+
 /// CPU temperature from the last few seconds, if the sampler measured one.
 pub fn recent_cpu_temp() -> Option<f64> {
     recent(&["cpu_temp", "cpu_tctl"])

@@ -1164,6 +1164,34 @@ const CASES = {
     }
   },
 
+  /** the report for a forum post opens from the hardware page and from the settings: it is shown first, as
+   *  text, then copied or saved as the short one */
+  async report(out) {
+    const a = structuredClone(FINE);
+    a.feedback_report = { text: "FIRST LINE\n- <b>SECOND</b> " + "LINE ".repeat(80), version: "1.0", hardware: "", windows: "" };
+    a.save_feedback_report = "C:\\Desktop\\SAVED.txt";
+    await open(a);
+    for (const [page, button, said] of [["hardware", "ok", "已复制"], ["settings", "extra", "SAVED.txt"], ["hardware", "cancel", ""]]) {
+      await go(page);
+      const r = await js(`(async () => {
+        let copied = ""; Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (x) => { copied = x; } } });
+        document.querySelectorAll(".toast").forEach((x) => x.remove());
+        const from = __calls.length; document.querySelector('#main [data-act="feedback"][data-id="forum"]').click();
+        await __until(() => document.querySelector(".modal pre")); const pre = document.querySelector(".modal pre"), shown = pre.textContent, tags = pre.children.length, wide = pre.scrollWidth > pre.clientWidth;
+        document.querySelector('.modal [data-m="${button}"]').click(); await __until(() => ${JSON.stringify(said)} === "" || document.querySelector(".toast")); await new Promise((r) => setTimeout(r, 50));
+        const args = (c) => __args[__calls.lastIndexOf(c)]?.[1] ?? null;
+        return { shown, tags, wide, copied, said: document.querySelector(".toast")?.innerText ?? "", calls: __calls.slice(from), asked: args("feedback_report"), saved: args("save_feedback_report") }; })()`);
+      const text = a.feedback_report.text;
+      if (r.shown !== text || r.tags) out.push(`${page}: the dialog shows "${r.shown}"`);
+      if (r.wide) out.push(`${page}: long lines run out of the dialog's box`);
+      if (r.asked?.short !== true) out.push(`${page}: asked for the long report`);
+      if (r.copied !== (button === "ok" ? text : "")) out.push(`${page}, ${button}: copied "${r.copied}"`);
+      if (r.calls.includes("save_feedback_report") !== (button === "extra")) out.push(`${page}, ${button}: ${button === "extra" ? "not " : ""}saved`);
+      if (button === "extra" && !(r.saved?.text === text && r.saved.short === true)) out.push(`${page}: saved ${JSON.stringify(r.saved)}`);
+      if (!r.said.includes(said) || (!said && r.said)) out.push(`${page}, ${button}: the message says "${r.said}"`);
+    }
+  },
+
   /** while another program has a bus lock, the monitor names the readings that are missing for it and who
    *  has it; the CPU temperature's tile blames the bus only when that is one of them */
   async bus(out) {

@@ -755,6 +755,8 @@ type ModalOpts = {
   countdown?: { secs: number; body: (n: number) => string };
   /** a long text shown below the body in a scrolling box (the feedback center's report) */
   pre?: string;
+  /** `pre` breaks long lines instead of scrolling sideways */
+  wrap?: boolean;
   /** things to tick below the body; `on` holds the answer. The main button waits until one is ticked */
   picks?: Pick_[];
   wide?: boolean;
@@ -776,7 +778,7 @@ function showModal(o: ModalOpts): Promise<"ok" | "cancel" | "extra"> {
     closeFind();
     const before = document.activeElement as HTMLElement | null;
     root.innerHTML = `<div class="modal-bg"><div class="modal${o.wide ? " wide" : ""}" role="dialog" aria-modal="true" aria-labelledby="modal-title"><h3 id="modal-title">${esc(o.title)}</h3><div class="body">${esc(o.body)}</div>
-      ${o.pre !== undefined ? `<pre class="out modal-pre" tabindex="0">${esc(o.pre)}</pre>` : ""}
+      ${o.pre !== undefined ? `<pre class="out modal-pre${o.wrap ? " wrap" : ""}" tabindex="0">${esc(o.pre)}</pre>` : ""}
       ${o.picks ? `<div class="picks">${o.picks.map((x, i) => `<label class="pick${x.off ? " off" : ""}"><input type="checkbox" data-pick="${i}" ${x.on && !x.off ? "checked" : ""} ${x.off ? "disabled" : ""}><span><b>${esc(x.label)}</b><span class="meta">${esc(x.desc)}</span></span></label>`).join("")}</div>` : ""}
       <div class="acts">${o.extra ? `<button class="btn" data-m="extra">${esc(o.extra)}</button>` : ""}
       ${o.cancel !== "" ? `<button class="btn" data-m="cancel">${esc(o.cancel ?? t("取消"))}</button>` : ""}
@@ -3353,7 +3355,7 @@ function findables(): Find[] {
   for (const x of [
     t("安装驱动、系统更新或修复注册表之前创建系统还原点"), t("安装前用 Microsoft Defender 扫描安装包"), t("只安装有数字签名的安装包（严格模式）"), t("新版本发布满几天才更新"), t("装完自动删除安装包"),
     t("也检查版本号未知的软件"), t("NVIDIA 显卡使用 Studio 驱动"), t("临时文件至少多久没动过才清理"), t("界面大小"), t("左边栏"), t("关闭窗口时缩到右下角托盘"), t("在后台持续监测"), t("启动时请求管理员权限"),
-    t("共享给其他程序"), t("关于和更新"), t("自动检查并下载新版本"), t("反馈和支持"), t("诊断报告"), t("已忽略"), t("日志"), t("快捷键"),
+    t("共享给其他程序"), t("关于和更新"), t("自动检查并下载新版本"), t("反馈和支持"), t("论坛求助报告"), t("诊断报告"), t("已忽略"), t("日志"), t("快捷键"),
   ]) part("settings", x);
   part("settings", t("语言"), "language");
   part("settings", t("颜色主题"), "dark light theme");
@@ -5819,6 +5821,7 @@ function feedbackSettings() {
     ${row(t("硬件没认出来"), t("主板、处理器、显卡或传感器芯片没认出来，或者实时监控里少了读数。"), t("反馈"), "hardware")}
     ${row(t("软件出问题"), t("闪退、报错，或者安装、清理、卸载没有按说的做。"), t("反馈"), "bug")}
     ${row(t("功能建议"), t("希望机灵多做点什么，或者哪里用着不顺手。"), t("提建议"), "feature")}
+    ${row(t("论坛求助报告"), t("一页长：配置、最近 30 天的死机和硬件错误、现在的温度和功耗。已去掉个人信息，可以直接贴进求助帖，或者发给帮你看电脑的人。"), t("生成"), "forum")}
     ${row(t("诊断报告"), t("只保存到桌面，不提交到任何地方，可以发给帮你看电脑的人。里面去掉了电脑名、用户名和序列号。"), t("导出"), "export")}
     ${link(t("安全漏洞"), t("发现机灵有安全问题（比如别的程序能借它的管理员权限做事）时用这个：只有作者能看到，不会公开。"), t("私密报告"), `${HOME}/security/advisories/new`)}
     ${link(t("使用交流"), t("问问题、交流用法、讨论硬件兼容。"), t("打开讨论区"), `${HOME}/discussions`)}
@@ -5837,6 +5840,7 @@ async function feedback(kind: string) {
   if (feedbackBusy) return;
   feedbackBusy = kind;
   render();
+  if (kind === "forum") return forumReport();
   let r: FeedbackReport;
   try {
     r = await invoke<FeedbackReport>("feedback_report");
@@ -5859,7 +5863,7 @@ async function feedback(kind: string) {
     pre: r.text,
     wide: true,
     ok: exportOnly ? t("保存到桌面") : t("复制并打开 GitHub"),
-    extra: exportOnly ? t("复制") : t("保存到桌面"),
+    extra: exportOnly ? t("复制报告") : t("保存到桌面"),
   });
   if (answer === "cancel") return;
   try {
@@ -5875,6 +5879,42 @@ async function feedback(kind: string) {
     }
     await openUrl(issueUrl({ version: r.version, hardware: r.hardware, windows: r.windows }));
     toast(t("诊断报告已复制。在 GitHub 的表单里点“诊断报告”框，按 Ctrl+V 粘贴。"), "ok");
+  } catch (e) {
+    toast(errText(e), "bad");
+  }
+}
+
+/** The page for a forum post (`feedback::forum`): shown first, then copied or saved. */
+async function forumReport() {
+  let text: string;
+  try {
+    text = (await invoke<FeedbackReport>("feedback_report", { short: true })).text;
+  } catch (e) {
+    toast(errText(e), "bad");
+    return;
+  } finally {
+    feedbackBusy = "";
+    render();
+  }
+  const answer = await modal({
+    title: t("论坛求助报告"),
+    body: t("下面这段可以直接贴进求助帖，开头再写上你遇到的问题。里面已经去掉电脑名、Windows 用户名、用户文件夹路径、序列号和网卡地址。"),
+    pre: text,
+    wrap: true,
+    wide: true,
+    ok: t("复制报告"),
+    extra: t("保存到桌面"),
+    cancel: t("关闭"),
+  });
+  if (answer === "cancel") return;
+  try {
+    if (answer === "extra") {
+      const p = await invoke<string>("save_feedback_report", { text, short: true });
+      toast(t("已保存到桌面：{file}", { file: p.split("\\").pop() }), "ok");
+      return;
+    }
+    await navigator.clipboard.writeText(text);
+    toast(t("已复制，到帖子里按 Ctrl+V 粘贴。"), "ok");
   } catch (e) {
     toast(errText(e), "bad");
   }
@@ -7023,6 +7063,7 @@ function pageHardware() {
   const coreKind = (k: string) => (k === "P" ? t("性能核") : t("能效核"));
   h += `<div class="toolbar"><span class="muted">${esc(o.computer)} · ${esc(paren(`${o.name} ${o.version}`, o.build))}</span><span class="grow"></span>
     <button class="btn" data-act="hw-load" ${H.hwLoading ? "disabled" : ""}>${H.hwLoading ? `<i class="spin"></i> ${esc(t("读取中"))}` : esc(t("重新读取"))}</button>
+    <button class="btn" data-act="feedback" data-id="forum" ${feedbackBusy ? "disabled" : ""}>${feedbackBusy === "forum" ? `<i class="spin"></i> ${esc(t("生成中"))}` : esc(t("论坛求助报告"))}</button>
     <button class="btn" data-act="hw-export" ${H.exporting ? "disabled" : ""}>${H.exporting ? `<i class="spin"></i> ${esc(t("生成中"))}` : esc(t("导出配置报告到桌面"))}</button></div>`;
 
   const tips = tipsHtml();
