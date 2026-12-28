@@ -14,7 +14,17 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - An entry under HKCU, which any normal-rights program may write, runs with the desktop user's normal rights from the elevated app (`elevation::spawn_as_user_suspended`, Explorer's token as in `run_as_user`, through the shared `desktop_token`), never elevated, so a planted command can't borrow the admin rights;
   an HKLM entry needs admin (`NEED_ADMIN`), and its uninstaller runs elevated only when the exe and its folder can be changed by SYSTEM, Administrators and TrustedInstaller only (`util::admin_only`, inherit-only entries left out;
   an entry with a condition (XA / XD) counts by its rights: Program Files (x86)\Microsoft\Edge and Copilot give Users a read entry that applies only to one Store app, and before 2026-12-19 that made Copilot 159 count as exposed on the AERO 15, so its uninstaller ran with normal rights and asked UAC itself);
-  otherwise it runs with the desktop user's normal rights as well, and when it needs admin rights the result points to Windows' Installed apps page.
+  otherwise it runs with the desktop user's normal rights as well.
+- An uninstaller started with normal rights whose manifest asks for administrator rights is refused by CreateProcess (error 740).
+  Up to 0.9.7 RigWise gave up there and pointed to Windows' Installed apps page, and an error before the uninstaller ran wasn't logged at all.
+  On the 7700X (2026-12-28) that was Strinova (`C:\Program Files\Strinova\uninst.exe`, so by its folder it would have run elevated: its entry must be under HKCU) and Wuthering Waves (HKLM, `C:\Wuthering Waves`, a folder users can change);
+  the UAC log (`Microsoft-Windows-UAC/Operational`, event 1, "failed to handle ERROR_ELEVATION_REQUIRED") had one record for each click, and the user removed both through Windows Settings.
+- Now `run_wait` starts `RigWise.exe --ask-admin <window> <program> <parameters>` with the same normal rights instead (`elevation::ask_admin_helper`): it calls ShellExecuteEx "runas", so Windows shows its UAC prompt with the program's name and publisher, as its own page does, waits and passes the exit code on (1223 = "否" → 卸载已取消; 0x2000xxxx = Windows' error, the program never ran).
+  The elevated app must not start it itself, because what it starts is elevated without a question.
+  What the user allowed joins the helper's job, so RigWise still waits for everything it starts.
+  Tests `ask_admin_arguments_arrive_unchanged`, `a_failed_question_is_told_from_an_exit_code`; live `live_uninstaller_asks_for_admin` (shows a UAC prompt): checked on the 7700X from an elevated runner, "是" (rights, arguments and exit code right, waited for a second process that outlived the first by 4 s) and "否".
+  Unchecked: the prompt from the real window (whether it comes to the front), and RigWise itself running with normal rights.
+- Every error of an uninstall is logged now (`uninstall_report`), except `NEED_ADMIN`.
 - On the 13900KS (2026-12-17, `live_uninstall_admin_only`) that is Steam and every Steam game (steam.exe in a folder Users may change), plus two game uninstallers; the other 90-odd machine-wide entries pass.
 - The same Copilot case on the 5980HX laptop (0.8.11, 2026-12-19): its setup started itself again elevated with a UAC prompt of its own (`--run-as-admin` in `%TEMP%\copilot_setup.log`).
 - There 112 machine-wide entries pass the check except Steam with two Steam games and Wuthering Waves on D:\.

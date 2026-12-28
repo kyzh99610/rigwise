@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter};
-use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, ERROR_ELEVATION_REQUIRED, HANDLE, HLOCAL, HWND, LocalFree, WAIT_OBJECT_0};
 use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows::Win32::Security::{
     GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ACCESS_MASK, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType,
@@ -214,6 +214,12 @@ pub fn relaunch_elevated() -> Result<Option<isize>, RelaunchError> {
 /// answered, with the new process (handle value; give it to `wait_and_close` or `close`) when
 /// Windows hands one back.
 pub fn run_as_admin(file: &std::ffi::OsStr, params: &str, dir: Option<&std::path::Path>) -> Result<Option<isize>, RelaunchError> {
+    run_as_admin_for(HWND::default(), file, params, dir).map_err(|e| if e.code() == ERROR_CANCELLED.to_hresult() { RelaunchError::Cancelled } else { RelaunchError::Other(win_err(&e)) })
+}
+
+/// `run_as_admin` on behalf of a window (none = `HWND::default()`): Windows shows the UAC prompt at once
+/// when that window is in front, otherwise only a flashing button on the taskbar.
+fn run_as_admin_for(window: HWND, file: &std::ffi::OsStr, params: &str, dir: Option<&std::path::Path>) -> windows::core::Result<Option<isize>> {
     use windows::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let file = HSTRING::from(file);
@@ -223,6 +229,7 @@ pub fn run_as_admin(file: &std::ffi::OsStr, params: &str, dir: Option<&std::path
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         // NOASYNC: the caller may exit right after this returns
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOCLOSEPROCESS,
+        hwnd: window,
         lpVerb: w!("runas"),
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: PCWSTR(params.as_ptr()),
@@ -230,11 +237,80 @@ pub fn run_as_admin(file: &std::ffi::OsStr, params: &str, dir: Option<&std::path
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
-    match unsafe { ShellExecuteExW(&mut info) } {
-        Ok(()) => Ok((!info.hProcess.is_invalid()).then_some(info.hProcess.0 as isize)),
-        Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Err(RelaunchError::Cancelled),
-        Err(e) => Err(RelaunchError::Other(win_err(&e))),
+    unsafe { ShellExecuteExW(&mut info) }?;
+    Ok((!info.hProcess.is_invalid()).then_some(info.hProcess.0 as isize))
+}
+
+/// Why a program didn't start with normal rights.
+#[derive(Debug)]
+pub enum SpawnError {
+    /// It only runs with administrator rights (its manifest says so): CreateProcess refuses it with
+    /// error 740 and leaves the question to the caller; ShellExecuteEx asks it (`ask_admin_line`).
+    NeedsAdmin,
+    Other(String),
+}
+
+/// Whether CreateProcess refused a program because it needs administrator rights (740).
+pub fn needs_admin(e: &std::io::Error) -> bool {
+    e.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED.0 as i32)
+}
+
+/// The argument of the helper below.
+pub const ASK_ADMIN_ARG: &str = "--ask-admin";
+/// In an exit code of `ask_admin_helper`: the rest is Windows' error, the program never ran. The bit is
+/// the one Windows leaves to applications (winerror.h, "customer code flag").
+const ASK_ADMIN_FAILED: u32 = 0x2000_0000;
+
+/// The arguments that make RigWise.exe the helper for `file params`: the window the question belongs
+/// to, the program and its parameters, each as CommandLineToArgvW gives them back unchanged.
+pub fn ask_admin_args(window: isize, file: &std::path::Path, params: &str) -> String {
+    format!("{ASK_ADMIN_ARG} {window} {} {}", quote_arg(&file.to_string_lossy()), quote_arg(params))
+}
+
+/// `RigWise.exe --ask-admin <window> <program> <parameters>`: a one-shot copy with the user's normal
+/// rights that has Windows ask for administrator rights for a program (UAC names it and its
+/// publisher) and waits for it. The elevated app can't ask itself: what it starts is elevated without
+/// a question, and a command any program could have planted must not get that. The exit code is the
+/// program's, 1223 after "否", or `ASK_ADMIN_FAILED` with Windows' error.
+pub fn ask_admin_helper(args: &[String]) -> i32 {
+    use windows::Win32::System::Threading::GetExitCodeProcess;
+    let [window, file, params, ..] = args else { return ASK_ADMIN_FAILED as i32 };
+    let window = HWND(window.parse::<isize>().unwrap_or(0) as *mut std::ffi::c_void);
+    let sys32 = std::path::PathBuf::from(util::windir()).join("System32");
+    match run_as_admin_for(window, file.as_ref(), params, Some(&sys32)) {
+        Ok(Some(p)) => {
+            let p = Owned(HANDLE(p as *mut std::ffi::c_void));
+            let mut code = 0u32;
+            unsafe { WaitForSingleObject(p.0, INFINITE) };
+            if unsafe { GetExitCodeProcess(p.0, &mut code) }.is_ok() { code as i32 } else { 0 }
+        }
+        Ok(None) => 0,
+        Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => ERROR_CANCELLED.0 as i32,
+        Err(e) => (ASK_ADMIN_FAILED | (e.code().0 as u32 & 0xFFFF)) as i32,
     }
+}
+
+/// Windows' reason in an exit code of `ask_admin_helper` that means the program never ran.
+pub fn ask_admin_failure(code: i32) -> Option<String> {
+    let code = code as u32;
+    (code & 0xFFFF_0000 == ASK_ADMIN_FAILED).then(|| win_err(&windows::core::Error::from_hresult(windows::Win32::Foundation::WIN32_ERROR(code & 0xFFFF).to_hresult())))
+}
+
+/// RigWise's own window when it is the one in front, else 0.
+pub fn front_window() -> isize {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let front = unsafe { GetForegroundWindow() };
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(front, Some(&mut pid)) };
+    if pid == std::process::id() { front.0 as isize } else { 0 }
+}
+
+/// Let a process RigWise started put its window in front; Windows allows that only while RigWise is
+/// in front itself.
+pub fn may_come_to_front(process: HANDLE) {
+    use windows::Win32::System::Threading::GetProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+    let _ = unsafe { AllowSetForegroundWindow(GetProcessId(process)) };
 }
 
 /// Windows' text for an error, or its code when Windows has none (the start-up prompt ended without
@@ -368,14 +444,14 @@ fn desktop_token() -> Result<(Owned, Vec<u8>), String> {
 /// Start a program with the signed-in user's normal rights (see `desktop_token`), its window shown,
 /// suspended: the caller puts it in a job object and resumes `thread`. `line` is the whole command
 /// line, passed to CreateProcessWithTokenW as it is (no cmd in between). The user's own environment.
-pub fn spawn_as_user_suspended(line: &str, dir: &std::path::Path) -> Result<(Owned, Owned), String> {
+pub fn spawn_as_user_suspended(line: &str, dir: &std::path::Path) -> Result<(Owned, Owned), SpawnError> {
     use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
     use windows::Win32::System::Threading::{CreateProcessWithTokenW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, LOGON_WITH_PROFILE, PROCESS_INFORMATION, STARTUPINFOW};
     use windows::core::PWSTR;
-    let (token, _) = desktop_token()?;
+    let (token, _) = desktop_token().map_err(SpawnError::Other)?;
     unsafe {
         let mut env: *mut core::ffi::c_void = std::ptr::null_mut();
-        CreateEnvironmentBlock(&mut env, Some(token.0), false).map_err(|e| win_err(&e))?;
+        CreateEnvironmentBlock(&mut env, Some(token.0), false).map_err(|e| SpawnError::Other(win_err(&e)))?;
         let mut desktop: Vec<u16> = "winsta0\\default\0".encode_utf16().collect();
         let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, lpDesktop: PWSTR(desktop.as_mut_ptr()), ..Default::default() };
         let mut cmdline: Vec<u16> = format!("{line}\0").encode_utf16().collect();
@@ -393,7 +469,7 @@ pub fn spawn_as_user_suspended(line: &str, dir: &std::path::Path) -> Result<(Own
             &mut pi,
         );
         let _ = DestroyEnvironmentBlock(env);
-        started.map_err(|e| win_err(&e))?;
+        started.map_err(|e| if e.code() == ERROR_ELEVATION_REQUIRED.to_hresult() { SpawnError::NeedsAdmin } else { SpawnError::Other(win_err(&e)) })?;
         Ok((Owned(pi.hProcess), Owned(pi.hThread)))
     }
 }
@@ -705,6 +781,38 @@ pub fn listen_for_installer(app: AppHandle, busy: Arc<Mutex<Option<String>>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the helper is given arrives unchanged: the uninstaller and its parameters come from the
+    /// registry, with quotes, spaces and backslashes at the end.
+    #[test]
+    fn ask_admin_arguments_arrive_unchanged() {
+        use windows::Win32::UI::Shell::CommandLineToArgvW;
+        let split = |line: &str| -> Vec<String> {
+            let mut n = 0;
+            let v = unsafe { CommandLineToArgvW(&HSTRING::from(line), &mut n) };
+            let out = (0..n as usize).map(|i| unsafe { (*v.add(i)).to_string() }.unwrap()).collect();
+            let _ = unsafe { LocalFree(Some(HLOCAL(v as *mut std::ffi::c_void))) };
+            out
+        };
+        for params in ["", "/S", r#"/S _?="C:\My Games\" "two words""#, r"/D=C:\end\", "--recycle", r#"a "" \"x"#] {
+            let exe = r"C:\Program Files\A & B\uninst.exe";
+            let got = split(&format!(r#""C:\Program Files\RigWise\RigWise.exe" {}"#, ask_admin_args(-42, exe.as_ref(), params)));
+            assert_eq!(got[1..], [ASK_ADMIN_ARG, "-42", exe, params], "{params}");
+        }
+    }
+
+    #[test]
+    fn a_failed_question_is_told_from_an_exit_code() {
+        // a program that isn't there: nothing is asked and nothing runs
+        let missing = std::env::temp_dir().join(format!("rigwise-missing-{}.exe", std::process::id()));
+        let code = ask_admin_helper(&["0".into(), missing.to_string_lossy().into(), String::new()]);
+        assert_eq!(code as u32, ASK_ADMIN_FAILED | 2, "{code:#x}");
+        assert!(ask_admin_failure(code).is_some_and(|e| !e.is_empty()));
+        assert_eq!(ask_admin_helper(&[]) as u32, ASK_ADMIN_FAILED);
+        for c in [0, 1, 7, 1223, 3010, -1, -469762016, 0xC000_0005u32 as i32] {
+            assert_eq!(ask_admin_failure(c), None, "{c}");
+        }
+    }
 
     /// Elevated only, and it changes this test process's token: run on its own.
     /// cargo test --lib live_own_files_to_admins -- --ignored --nocapture
