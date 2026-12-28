@@ -129,8 +129,13 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   "Nothing in the last 30 days" is written only when every log was read; a drive or device list Windows didn't give is named under 没读到, in the long report too.
   Checked on the 13900KS (2026-12-28, hidden debug window, low-level reading off, then on): made in 2 to 3 seconds, 2.7 KB, no computer or user name, drive serial or SID in it.
   With it on, the report has the CPU package temperature, PCH temperature, power limits and memory timings (14-15-15-35 Gear 1); the graphics card's 57 °C, 94 W and 2812 MHz stood beside nvidia-smi's 56.76 °C, 96.45 W and 2820 MHz a few seconds later.
-  Not yet looked at on an AMD PC or a laptop.
+  The 8700G (RX 9070 XT, low-level reading suspended) sent its live readings on 2026-12-28; the test `forum_report_of_an_amd_pc` holds them and the lines the report makes of them.
+  A value of 0 carries its note (核心频率 0 MHz (空闲时关闭), 风扇 0 rpm (低温停转)): without it a card at rest looks broken, and until then a standing fan was left out.
+  The report itself has not been made on an AMD PC or a laptop yet.
+- `feedback::mask_instances` cuts the last part of Windows' device ids (`PCI\VEN_…\4&…` → `PCI\VEN_…\…`), which names one device in one PC and is often a USB device's serial number.
+  Until 2026-12-28 the hardware report and the diagnosis report had that part for an NPU (found on the 8700G); `system::npus` no longer keeps it.
 - `feedback::missing` says in the monitor page's words which readings are missing and why; until 2026-12-28 the long report gave the reason alone ("读不到了 …"), without saying that it meant the board's fans.
+  The sampler wrote the reason one sample after the readings were gone, so a report that took just that sample had neither fans nor a reason (13900KS, 2026-12-28); it now writes it in the same sample.
 - Both reports take live readings also when nothing is measuring: `sensors::sample_for_report` runs the sampler until its sample is 4 seconds old (before, that part of the long report was empty unless the monitor page was open).
   The range in brackets is left out below one minute of measuring.
 - 导出配置报告到桌面 on the hardware page leaves out the computer's name since 2026-12-28 and goes through `feedback::scrub`: people post that file as well.

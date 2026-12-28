@@ -188,8 +188,8 @@ fn telling(x: &crate::sensors::Reading) -> bool {
         "W" => k == "cpu_pwr" || k.ends_with("_tbp") || (k.ends_with("_pwr") && !k.starts_with("smu")),
         "%" => k == "cpu_util" || (k.ends_with("_util") && !k.starts_with("cpu")),
         "MHz" => k.ends_with("_clk") && !k.starts_with("cpu"),
-        // a header without a fan reads 0
-        "RPM" | "rpm" => x.value != 0.0,
+        // also one that stands still (the board's empty headers never get here)
+        "RPM" | "rpm" => true,
         _ => false,
     }
 }
@@ -295,7 +295,9 @@ fn short(p: &Parts) -> String {
             for x in s.readings.iter().filter(|x| telling(x)) {
                 let span = if range && x.min.is_finite() && x.max.is_finite() { format!(" [{:.0} … {:.0}]", x.min, x.max) } else { String::new() };
                 let value = if x.value.is_finite() { format!("{:.0}", x.value) } else { "—".into() };
-                let text = format!("{} {value} {}{span}", x.label, x.unit);
+                // "0 MHz (空闲时关闭)": without the reason a graphics card at rest looks broken
+                let why = if x.value == 0.0 && !x.note.is_empty() { format!(" ({})", x.note) } else { String::new() };
+                let text = format!("{} {value} {}{why}{span}", x.label, x.unit);
                 match groups.iter_mut().find(|g| g.0 == x.group) {
                     Some(g) => g.1.push(text),
                     None => groups.push((&x.group, vec![text])),
@@ -326,7 +328,7 @@ pub fn scrub(text: &str, p: &Private) -> String {
         // a Chinese name has no word boundary to look for
         t = replace_ci(&t, n, &hidden, ascii);
     }
-    mask_sids(&mask_macs(&t))
+    mask_sids(&mask_macs(&mask_instances(&t)))
 }
 
 /// Case-insensitive replace; `word`: only where the match doesn't continue a word on either side.
@@ -353,6 +355,29 @@ fn replace_ci(hay: &str, needle: &str, with: &str, word: bool) -> String {
         }
     }
     out
+}
+
+/// Windows' names of single devices: PCI\VEN_1022&DEV_1502\4&2f0a&0&0041 → PCI\VEN_1022&DEV_1502\…
+fn mask_instances(t: &str) -> String {
+    const BUSES: &[&str] = &["PCI\\", "USB\\", "USBSTOR\\", "HID\\", "HDAUDIO\\", "SCSI\\", "ACPI\\", "DISPLAY\\", "SWD\\", "BTHENUM\\"];
+    t.split_inclusive(char::is_whitespace)
+        .map(|word| {
+            // where an id begins: not inside a longer name or path, except the registry's …\Enum\USB\…
+            let begins = |i: usize| {
+                let before = &word[..i];
+                let own = !before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '\\');
+                let listed = i >= 5 && before.get(i - 5..).is_some_and(|x| x.eq_ignore_ascii_case("Enum\\"));
+                (own || listed) && BUSES.iter().any(|b| word[i..].get(..b.len()).is_some_and(|x| x.eq_ignore_ascii_case(b)))
+            };
+            let Some((start, _)) = word.char_indices().find(|&(i, _)| begins(i)) else { return word.to_string() };
+            let id = &word[start..];
+            let kept = system::hardware_part(id);
+            let Some(one) = id[kept.len()..].strip_prefix('\\') else { return word.to_string() };
+            // what follows the id in the text stays: a bracket, a comma, Chinese text, the line's end
+            let end = one.find(|c: char| !c.is_ascii_graphic() || "),;".contains(c)).unwrap_or(one.len());
+            format!("{}{kept}\\…{}", &word[..start], mask_instances(&one[end..]))
+        })
+        .collect()
 }
 
 /// 00-1A-2B-3C-4D-5E / 00:1a:2b:3c:4d:5e → XX-XX-XX-XX-XX-XX (not inside a longer hex run).
@@ -461,21 +486,90 @@ mod tests {
                 reading("sio_t_SYSTIN", "BOARD", "SYSTIN", "°C", 38.0),
                 reading("sio_t_AUXTIN0", "BOARD", "AUXTIN0", "°C", 104.0),
                 reading("fan_1", "BOARD", "FAN-ON", "RPM", 900.0),
-                reading("fan_2", "BOARD", "FAN-OFF", "RPM", 0.0),
+                reading("fan_2", "BOARD", "FAN-STOPPED", "RPM", 0.0),
                 reading("dimm_A2", "MEM", "STICK", "°C", f64::NAN),
             ],
             ..Default::default()
         };
         let r = forum_of(&h, &[drive("DRIVE", false), drive("USB-STICK", true)], &[], &[], Some(&snap));
-        for want in ["Sample CPU · 8 核 16 线程", "2 × 16 GB DDR5", "PART-1", "DRIVE", "PROBLEM", "意外重启: 最近 30 天 3 次", "长按电源键关机: 最近 30 天 2 次", "CPU: TEMP 45 °C [40 … 65]\n", "GPU: GTEMP 40 °C", "BOARD: SYSTIN 38 °C [33 … 58] · FAN-ON 900 RPM", "MEM: STICK — °C", "- ! 主板风扇转速：WHY-NO-FANS\n", "最近 10 分钟", "github.com/kyzh99610/rigwise"] {
+        for want in ["Sample CPU · 8 核 16 线程", "2 × 16 GB DDR5", "PART-1", "DRIVE", "PROBLEM", "意外重启: 最近 30 天 3 次", "长按电源键关机: 最近 30 天 2 次", "CPU: TEMP 45 °C [40 … 65]\n", "GPU: GTEMP 40 °C", "BOARD: SYSTIN 38 °C [33 … 58] · FAN-ON 900 RPM [895 … 920] · FAN-STOPPED 0 RPM", "MEM: STICK — °C", "- ! 主板风扇转速：WHY-NO-FANS\n", "最近 10 分钟", "github.com/kyzh99610/rigwise"] {
             assert!(r.contains(want), "{want}: {r}");
         }
-        for not in ["KAI-PC", "SERIAL", "USB-STICK", "RAW REGISTERS", "VID", "CORES", "MARGIN", "EXTRA", "AUXTIN", "FAN-OFF", "没有意外重启"] {
+        for not in ["KAI-PC", "SERIAL", "USB-STICK", "RAW REGISTERS", "VID", "CORES", "MARGIN", "EXTRA", "AUXTIN", "没有意外重启"] {
             assert!(!r.contains(not), "{not}: {r}");
         }
         // plain lines are joined into one paragraph by forums that read Markdown
         let lines: Vec<&str> = r.lines().filter(|l| !l.is_empty() && !l.starts_with("==")).collect();
         assert!(lines[1..lines.len() - 1].iter().all(|l| l.starts_with("- ")), "{r}");
+    }
+
+    /// What the 8700G gave on 2026-12-28 with an RX 9070 XT, low-level reading suspended after a crash.
+    #[test]
+    fn forum_report_of_an_amd_pc() {
+        let (igpu, card) = ("显卡 · AMD Radeon 780M Graphics", "显卡 · AMD Radeon RX 9070 XT");
+        let mut readings: Vec<sensors::Reading> = [
+            ("cpu_pwr", "处理器", "CPU 封装功耗", "W", 42.78),
+            ("cpu_total", "处理器", "总占用", "%", 9.39),
+            ("cpu_util", "处理器", "总占用（任务管理器口径）", "%", 10.78),
+            ("eff_avg", "处理器", "有效频率（平均）", "MHz", 452.85),
+            ("cpu_kernel", "处理器", "内核态（系统和驱动）", "%", 3.98),
+            ("amd0_temp", igpu, "核心温度", "°C", 43.0),
+            ("amd0_util", igpu, "占用", "%", 0.0),
+            ("amd0_clk", igpu, "核心频率", "MHz", 800.0),
+            ("amd0_mclk", igpu, "内存频率", "MHz", 3000.0),
+            ("amd1_temp", card, "核心温度", "°C", 39.0),
+            ("amd1_hot", card, "热点温度", "°C", 44.0),
+            ("amd1_mtemp", card, "显存温度", "°C", 62.0),
+            ("amd1_util", card, "占用", "%", 0.0),
+            ("amd1_clk", card, "核心频率", "MHz", 0.0),
+            ("amd1_mclk", card, "显存频率", "MHz", 24.0),
+            ("amd1_tbp", card, "整卡功耗", "W", 5.0),
+            ("amd1_fan", card, "风扇", "rpm", 0.0),
+            ("amd1_volt", card, "核心电压", "mV", f64::NAN),
+            ("npu_AMD NPU Compute Accelerator Device", "NPU · AMD NPU Compute Accelerator Device", "占用", "%", 0.0),
+            ("disk0_temp", "硬盘 · ESR01TBTLG-E6GBTNB4（C:）", "温度", "°C", 46.0),
+            ("disk0_act", "硬盘 · ESR01TBTLG-E6GBTNB4（C:）", "忙碌时间", "%", 2.76),
+        ]
+        .into_iter()
+        .map(|(k, g, l, u, v)| reading(k, g, l, u, v))
+        .collect();
+        for x in &mut readings {
+            x.note = match x.key.as_str() {
+                "amd1_clk" => "空闲时关闭",
+                "amd1_fan" => "低温停转",
+                "amd1_mtemp" => "显存颗粒里最热的一颗",
+                _ => "",
+            }
+            .into();
+        }
+        let snap = sensors::Snapshot { seconds: 5, ring0: "上次使用时电脑没有正常关机，这次先关闭了底层读取。".into(), readings, ..Default::default() };
+        let r = forum_of(&hw::HwInfo::default(), &[], &[], &[], Some(&snap));
+        let live: Vec<&str> = r.lines().skip_while(|l| !l.contains("实时读数")).skip(1).take_while(|l| !l.is_empty()).collect();
+        assert_eq!(
+            live,
+            [
+                "- ! CPU 温度、风扇转速、内存温度：上次使用时电脑没有正常关机，这次先关闭了底层读取。",
+                "- 处理器: CPU 封装功耗 43 W · 总占用（任务管理器口径） 11 %",
+                "- 显卡 · AMD Radeon 780M Graphics: 核心温度 43 °C · 占用 0 % · 核心频率 800 MHz",
+                "- 显卡 · AMD Radeon RX 9070 XT: 核心温度 39 °C · 热点温度 44 °C · 显存温度 62 °C · 占用 0 % · 核心频率 0 MHz (空闲时关闭) · 整卡功耗 5 W · 风扇 0 rpm (低温停转)",
+                "- 硬盘 · ESR01TBTLG-E6GBTNB4（C:）: 温度 46 °C",
+            ]
+        );
+    }
+
+    /// The 8700G's NPU stood in the reports with the part that names the device in that one PC.
+    #[test]
+    fn device_instances_are_cut() {
+        let (npu, usb) = (r"PCI\VEN_1022&DEV_1502&SUBSYS_15021022&REV_00", r"USB\VID_046D&PID_C52B");
+        assert_eq!(mask_instances(&format!("  硬件 ID     {npu}\\4&2F0A1B2C&0&0041\n  next")), format!("  硬件 ID     {npu}\\…\n  next"));
+        assert_eq!(mask_instances(&format!("name: 43 ({usb}\\SN12345678), more")), format!("name: 43 ({usb}\\…), more"));
+        assert_eq!(mask_instances(&format!("设备{usb}\\SN1，{npu}\\4&2F，好")), format!("设备{usb}\\…，{npu}\\…，好"));
+        assert_eq!(mask_instances(&format!(r"HKLM\SYSTEM\CurrentControlSet\Enum\{usb}\SN1")), format!(r"HKLM\SYSTEM\CurrentControlSet\Enum\{usb}\…"));
+        // without an instance, and paths that only look alike, nothing changes
+        for t in [npu, usb, r"C:\Windows\System32\drivers", r"D:\Drivers\USB\Intel\setup.exe", r"HKLM\SOFTWARE\Vendor\Key", "PCIe 4.0 x16"] {
+            assert_eq!(mask_instances(t), t);
+        }
+        assert_eq!(system::hardware_part(&format!("{npu}\\4&2F0A1B2C&0&0041")), npu);
     }
 
     /// "Nothing went wrong" only when everything was read; a list that wasn't is named.

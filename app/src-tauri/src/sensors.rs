@@ -1828,8 +1828,6 @@ impl Sampler {
         }
         if self.r0.fans.is_none() && self.laptop_fans.is_none() {
             snap.fans_note = self.r0.fan_err.clone();
-        } else if self.r0.last_hwm.locked {
-            snap.fans_note = tr!("读不到了，主板的温度和电压也是。多半是主板厂商自己的风扇服务又锁上了传感器接口（例如华硕的 AsusFanControlService）。风扇本身不受影响。");
         }
         if self.r0.smu.is_none() && self.r0.smu_err != "-" {
             snap.smu_note = self.r0.smu_err.clone();
@@ -2429,6 +2427,10 @@ impl Sampler {
                 for x in &s.volts {
                     self.push(&mut r, &format!("sio2_v_{}", x.id), &g, &x.label, "V", x.volts, "");
                 }
+            }
+            // said in the same sample that lost the readings: a report takes one sample only
+            if hwm.locked {
+                snap.fans_note = tr!("读不到了，主板的温度和电压也是。多半是主板厂商自己的风扇服务又锁上了传感器接口（例如华硕的 AsusFanControlService）。风扇本身不受影响。");
             }
         }
         if let Some(f) = &self.laptop_fans {

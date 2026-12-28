@@ -235,6 +235,15 @@ pub struct Npu {
     pub device_id: String,
 }
 
+/// "PCI\VEN_1022&DEV_1502&…\4&2f0a…" → "PCI\VEN_1022&DEV_1502&…": what the device is, without the part that
+/// names this one device in this PC (for USB devices often their serial number).
+pub fn hardware_part(instance: &str) -> &str {
+    match instance.match_indices('\\').nth(1) {
+        Some((at, _)) => &instance[..at],
+        None => instance,
+    }
+}
+
 /// NPUs: present devices of Windows' ComputeAccelerator class. Asked from SetupAPI for that class
 /// only: the WMI query this replaced (Win32_PnPSignedDriver WHERE DeviceClass = …) walks every
 /// driver on the PC and took 1.7 s on the 13900KS, which has no NPU, out of a 2.1 s hardware read.
@@ -244,7 +253,7 @@ pub fn npus() -> Vec<Npu> {
         .into_iter()
         .map(|d| {
             let vendor = u32::from_str_radix(&pci_part(&d.id, "VEN_"), 16).unwrap_or(0);
-            Npu { name: crate::accel::display_name(&d.name, vendor), provider: d.provider, driver_version: d.version, driver_date: d.date, device_id: d.id }
+            Npu { name: crate::accel::display_name(&d.name, vendor), provider: d.provider, driver_version: d.version, driver_date: d.date, device_id: hardware_part(&d.id).to_string() }
         })
         .filter(|n| !n.name.is_empty())
         .collect()
