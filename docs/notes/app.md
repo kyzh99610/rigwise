@@ -58,6 +58,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 ## Install folder
 
 - Install folder: per machine since 0.6.5 (`Program Files\RigWise`, `installMode: perMachine`, so installing asks UAC once); data stays in `%LOCALAPPDATA%\RigWise`.
+  A scratch `LOCALAPPDATA` doesn't separate an elevated test copy from `%ProgramData%\RigWise`: on the 8700G one changed `agesa-seen.json` and `winget-unmatched.json` there (2026-12-28, put back from a copy), so save that folder first.
 - Up to 0.6.4 the exe sat in that user-writable data folder and ran elevated (any normal-rights process could swap it or plant a DLL).
 - The installer writes `Software\RigWise contributors\RigWise` (install folder) under HKLM now; `updater::installed_dir` reads HKLM first, then HKCU for an old per-user copy.
 - `Installer Language` stays under HKCU (Tauri's MUI_LANGDLL_REGISTRY_ROOT).

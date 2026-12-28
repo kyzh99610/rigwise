@@ -131,7 +131,9 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   With it on, the report has the CPU package temperature, PCH temperature, power limits and memory timings (14-15-15-35 Gear 1); the graphics card's 57 °C, 94 W and 2812 MHz stood beside nvidia-smi's 56.76 °C, 96.45 W and 2820 MHz a few seconds later.
   The 8700G (RX 9070 XT, low-level reading suspended) sent its live readings on 2026-12-28; the test `forum_report_of_an_amd_pc` holds them and the lines the report makes of them.
   A value of 0 carries its note (核心频率 0 MHz (空闲时关闭), 风扇 0 rpm (低温停转)): without it a card at rest looks broken, and until then a standing fan was left out.
-  The report itself has not been made on an AMD PC or a laptop yet.
+  With 0.9.7's code both reports were then made on that PC in the hidden window (2026-12-28, low-level reading off): 4.4 and 1.3 seconds, none of its real names, serial numbers, addresses or 131 device instances in either; crashes, WHEA events and drive data equal Windows' event log and the drive's own health log, the card's readings GPU-Z's.
+  Made right after the start, the report shows the load of RigWise's own first scan (39 W and 27 % there, 25 W and 6 % a few seconds later).
+  The report has not been made on a laptop yet.
 - `feedback::mask_instances` cuts the last part of Windows' device ids (`PCI\VEN_…\4&…` → `PCI\VEN_…\…`), which names one device in one PC and is often a USB device's serial number.
   Until 2026-12-28 the hardware report and the diagnosis report had that part for an NPU (found on the 8700G); `system::npus` no longer keeps it.
 - `feedback::missing` says in the monitor page's words which readings are missing and why; until 2026-12-28 the long report gave the reason alone ("读不到了 …"), without saying that it meant the board's fans.
