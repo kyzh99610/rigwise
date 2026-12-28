@@ -139,7 +139,8 @@ pub struct ProblemDevice {
     pub code: u32,
     pub meaning: String,
     pub hardware_id: String,
-    /// A driver could fix it (false for a USB device that never answered: a cable / port problem).
+    /// A driver could fix it (false for a USB device that never answered: a cable / port problem, and
+    /// for what a graphics card that was taken out left, `oldgpu::left_behind`).
     pub driver_may_help: bool,
     /// For a USB device: which hub port it is plugged into and what else is on that hub, ready to
     /// show (`usb_place_text`); empty for other devices.
@@ -528,7 +529,14 @@ pub fn problem_devices(w: &WMIConnection) -> Result<Vec<ProblemDevice>, String> 
         let code: u32 = var_str(r.get("ConfigManagerErrorCode")).parse().unwrap_or(0);
         let name = var_str(r.get("Name"));
         let hardware_id = var_list(r.get("HardwareID")).into_iter().next().unwrap_or_default();
-        problem_device(name, code, hardware_id, &var_str(r.get("PNPDeviceID")))
+        let instance = var_str(r.get("PNPDeviceID"));
+        let left = crate::oldgpu::left_behind(&hardware_id, &instance);
+        let mut p = problem_device(name, code, hardware_id, &instance);
+        if left {
+            p.meaning = tr!("这是拆下的 NVIDIA 显卡留下的，不用装驱动：到“卸载软件”页的“卸载残留”里清理掉就行");
+            p.driver_may_help = false;
+        }
+        p
     })
     .collect();
     // debug builds only: show a working device as if it had failed, to try the window's text

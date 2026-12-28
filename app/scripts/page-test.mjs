@@ -852,8 +852,9 @@ const CASES = {
     const program = (part, name, first) => ({ key_name: `{SAMPLE}_${part}`, scope: "machine", x86: false, name, first });
     const programs = [program("Display.Driver", "SAMPLE DRIVER", true), program("Display.PhysX", "SAMPLE PHYSX", false)];
     const item = (id, path) => ({ id, kind: "driver", group: "driver", path, value: null, target: `sample ${id}`, size: 1000, files: 1, default_on: true, why: "", admin: true });
-    const start = async (old_card, items = [], cleaned = 0) => {
+    const start = async (old_card, items = [], cleaned = 0, problem_devices = []) => {
       const a = structuredClone(FINE);
+      a.get_system_info.problem_devices = a.scan_drivers.problem_devices = problem_devices;
       a.scan_leftovers = [{ key: "old-gpu-nvidia", name: "SAMPLE CARD SET", when: "", items, cleaned, orphans: null, old_card }];
       a.scan_apps.installed = programs.map((p) => ({ ...structuredClone(FULL.scan_apps.installed[0]), ...p, removable: true, version: "" }));
       a.uninstall_app = { ok: true, message: "Sample", remaining: [], startup: [], startable: [], leftover: null };
@@ -894,6 +895,22 @@ const CASES = {
     await start(null, [], 7);
     c = await card();
     if (c.acts.includes("clean-leftovers") || !c.text.includes("7")) out.push(`afterwards: ${c.text.slice(0, 200)}`);
+
+    // a device that goes with its driver package, or with a program, goes from the overview and the
+    // driver page too, without a new driver scan
+    const lost = { name: "SAMPLE LOST DEVICE", code: 32, meaning: "Sample", hardware_id: "SAMPLE", driver_may_help: true, usb_place: "" };
+    const named = async () => { const seen = []; for (const p of ["home", "drivers"]) { await go(p); if (await js(`document.querySelector("#main").innerText.includes("SAMPLE LOST DEVICE")`)) seen.push(p); } return seen.join(); };
+    for (const [act, command, card, items] of [["clean-leftovers", "clean_leftovers", { card: "", phase: "drivers", programs: [] }, [item("one", "oem1.inf")]], ["uninstall-app", "uninstall_app", { card: "", phase: "programs", programs }, []]]) {
+      await start(card, items, 0, [lost]);
+      const before = await named();
+      if (before !== "home,drivers") out.push(`${command}: the device was only named on: ${before}`);
+      await go("uninstall");
+      await js(`__answers.get_system_info.problem_devices = []`);
+      await answer(act, command, "ok");
+      const after = await named();
+      if (after) out.push(`${command}: the device that is gone is still named on: ${after}`);
+      if (await js(`__args.some((x) => x[0] === "scan_drivers")`)) out.push(`${command}: started a driver scan`);
+    }
   },
 
   /** the gentle memory test: off until the user ticks it, the tick reaches the backend, its dialog says
