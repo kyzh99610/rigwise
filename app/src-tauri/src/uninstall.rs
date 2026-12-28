@@ -12,6 +12,11 @@
 //! - An entry under HKCU, which any program running as the user may write, runs with the user's
 //!   normal rights (`elevation::spawn_as_user_suspended`), never with the elevated app's: otherwise
 //!   a planted "uninstall" command would run as administrator at the user's click.
+//! - An uninstaller that only runs with administrator rights but mustn't get the elevated app's
+//!   (most games': their entry is under HKCU, or their folder is one users can change) is started
+//!   the way Windows' own page starts it: Windows asks with a UAC prompt, which names the program and
+//!   its publisher (`elevation::ask_admin_helper`). Until 0.9.7 RigWise gave up there, with nothing
+//!   in the log (Strinova and Wuthering Waves, 7700X, 2026-12-28).
 //! - The elevated app gives an uninstaller a fresh TEMP in its admin-only folder: NSIS and Inno
 //!   uninstallers copy themselves to %TEMP% and run that copy, which a normal-rights program could
 //!   swap in the user's own %TEMP%.
@@ -372,10 +377,32 @@ fn user_command(p: &Plan, sys32: &Path) -> String {
 /// How long a game platform gets to ask the user and remove the game (`platform_command`).
 const PLATFORM_WAIT: Duration = Duration::from_secs(5 * 60);
 
+/// How an uninstaller went: whether everything it started has ended, the exit code of its first
+/// process, and whether Windows was asked for administrator rights for it.
+#[derive(Debug, PartialEq)]
+struct Ran {
+    ended: bool,
+    code: Option<i32>,
+    asked: bool,
+}
+
+/// The RigWise.exe that asks for administrator rights (`elevation::ask_admin_helper`).
+#[cfg(not(test))]
+fn asking_exe() -> Result<PathBuf, String> {
+    std::env::current_exe().map_err(|e| e.to_string())
+}
+/// A test runner isn't RigWise.exe: the debug build next to it, or the one a live test names.
+#[cfg(test)]
+fn asking_exe() -> Result<PathBuf, String> {
+    std::env::var_os("RIGWISE_ASKING_EXE").map(PathBuf::from).ok_or_else(|| "RIGWISE_ASKING_EXE".into())
+}
+
 /// Run an uninstaller in a job object and wait until it and everything it started have ended (or
-/// 2 h): (ended, exit code of the first process). With `gone`, wait until that is true instead,
-/// at most `PLATFORM_WAIT`, whatever the processes do.
-fn run_wait(p: &Plan, as_user: bool, temp: Option<&Path>, gone: Option<&dyn Fn() -> bool>) -> Result<(bool, Option<i32>), String> {
+/// 2 h). With `gone`, wait until that is true instead, at most `PLATFORM_WAIT`, whatever the
+/// processes do. One that needs administrator rights it wasn't given is started again through the
+/// helper that has Windows ask for them, after `asking`: Windows starts what the user allowed as a
+/// child of the helper, in the same job.
+fn run_wait(p: &Plan, as_user: bool, temp: Option<&Path>, gone: Option<&dyn Fn() -> bool>, asking: &dyn Fn()) -> Result<Ran, String> {
     use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
     use windows::Win32::Foundation::HANDLE;
@@ -393,22 +420,55 @@ fn run_wait(p: &Plan, as_user: bool, temp: Option<&Path>, gone: Option<&dyn Fn()
     // the first process, for its exit code: started with the user's token, or by Command
     let mut first: Option<crate::elevation::Owned> = None;
     let mut child: Option<std::process::Child> = None;
+    let mut asked = false;
+    let ask_line = |asked: &mut bool| -> Result<(PathBuf, String), String> {
+        *asked = true;
+        asking();
+        Ok((asking_exe()?, crate::elevation::ask_admin_args(crate::elevation::front_window(), &p.exe, &p.args)))
+    };
     if as_user {
-        let line = user_command(p, dir);
-        let (proc, thread) = crate::elevation::spawn_as_user_suspended(&line, dir)?;
+        use crate::elevation::{SpawnError, spawn_as_user_suspended};
+        let started = match spawn_as_user_suspended(&user_command(p, dir), dir) {
+            Err(SpawnError::NeedsAdmin) => {
+                let (exe, args) = ask_line(&mut asked)?;
+                spawn_as_user_suspended(&format!("\"{}\" {args}", exe.display()), dir)
+            }
+            r => r,
+        };
+        let (proc, thread) = started.map_err(|e| match e {
+            SpawnError::Other(e) => e,
+            SpawnError::NeedsAdmin => "740".into(),
+        })?;
+        if asked {
+            crate::elevation::may_come_to_front(proc.0);
+        }
         if unsafe { AssignProcessToJobObject(job.0, proc.0) }.is_err() || unsafe { ResumeThread(thread.0) } == u32::MAX {
             let _ = unsafe { windows::Win32::System::Threading::TerminateProcess(proc.0, 1) };
             return Err(tr!("无法启动卸载程序：{e}", e = "job"));
         }
         first = Some(proc);
     } else {
-        let mut cmd = std::process::Command::new(&p.exe);
-        cmd.raw_arg(&p.args).current_dir(dir).env_remove("WEBVIEW2_USER_DATA_FOLDER").creation_flags(CREATE_SUSPENDED.0);
-        if let Some(t) = temp {
-            cmd.env("TEMP", t).env("TMP", t);
-        }
-        let c = cmd.spawn().map_err(|e| tr!("无法启动卸载程序：{e}", e))?;
+        let start = |exe: &Path, args: &str| {
+            let mut cmd = std::process::Command::new(exe);
+            cmd.raw_arg(args).current_dir(dir).env_remove("WEBVIEW2_USER_DATA_FOLDER").creation_flags(CREATE_SUSPENDED.0);
+            if let Some(t) = temp {
+                cmd.env("TEMP", t).env("TMP", t);
+            }
+            cmd.spawn()
+        };
+        let c = match start(&p.exe, &p.args) {
+            // RigWise itself runs with normal rights
+            Err(e) if crate::elevation::needs_admin(&e) => {
+                let (exe, args) = ask_line(&mut asked)?;
+                start(&exe, &args)
+            }
+            r => r,
+        };
+        let c = c.map_err(|e| tr!("无法启动卸载程序：{e}", e))?;
         let h = HANDLE(c.as_raw_handle());
+        if asked {
+            crate::elevation::may_come_to_front(h);
+        }
         if unsafe { AssignProcessToJobObject(job.0, h) }.is_err() || !util::resume_threads(c.id()) {
             let mut c = c;
             let _ = c.kill();
@@ -444,7 +504,11 @@ fn run_wait(p: &Plan, as_user: bool, temp: Option<&Path>, gone: Option<&dyn Fn()
         }
         (None, None) => None,
     };
-    Ok((ended, code))
+    if let Some(e) = code.filter(|_| asked).and_then(crate::elevation::ask_admin_failure) {
+        // with the user's rights the caller words it
+        return Err(if as_user { e } else { tr!("无法启动卸载程序：{e}", e) });
+    }
+    Ok(Ran { ended, code, asked })
 }
 
 /// Uninstall one program of the installed list with its own uninstaller (see the module comment). An
@@ -477,6 +541,14 @@ fn quiet(p: Plan) -> Plan {
 }
 
 fn uninstall_report(t: &Target, rep: &Reporter, item: &str, confirmed: bool) -> Result<Uninstalled, String> {
+    let r = uninstall_entry(t, rep, item, confirmed);
+    if let Err(e) = r.as_ref().map_err(|e| e.as_str()) && e != "NEED_ADMIN" {
+        log(&format!("uninstall {}: {e}", t.key_name));
+    }
+    r
+}
+
+fn uninstall_entry(t: &Target, rep: &Reporter, item: &str, confirmed: bool) -> Result<Uninstalled, String> {
     use winreg::RegKey;
     let list = apps::installed_apps();
     let app = list
@@ -557,12 +629,16 @@ fn uninstall_report(t: &Target, rep: &Reporter, item: &str, confirmed: bool) -> 
     let queued_before = pending_deletes();
     let started_before = crate::startup::snapshot_all();
     let entry_gone = || !entry_exists(t);
-    let r = run_wait(&p, as_user, temp.as_deref(), platform.then_some(&entry_gone as &dyn Fn() -> bool));
+    let asking = || {
+        log(&format!("uninstall {name}: its uninstaller needs administrator rights, so Windows asks for them (UAC)"));
+        rep.send(item, "install", &tr!("{name} 的卸载程序要管理员权限：请在 Windows 的弹窗里点“是”，再在它的窗口里按提示操作，机灵会等它结束", name));
+    };
+    let r = run_wait(&p, as_user, temp.as_deref(), platform.then_some(&entry_gone as &dyn Fn() -> bool), &asking);
     let queued_after = pending_deletes();
     if let Some(d) = &temp {
         let _ = std::fs::remove_dir_all(d);
     }
-    let (ended, code) = r.map_err(|e| {
+    let Ran { ended, code, asked } = r.map_err(|e| {
         if exposed {
             tr!("{name} 的卸载程序放在普通程序也能改动的文件夹里（{dir}），为了安全机灵只用普通权限运行它，但它没能启动（它可能要管理员权限）：{e}。可以在 Windows 设置 → 应用 → 安装的应用 里卸载它", name, dir = dir.display().to_string(), e)
         } else if as_user {
@@ -617,7 +693,7 @@ fn uninstall_report(t: &Target, rep: &Reporter, item: &str, confirmed: bool) -> 
         tr!("卸载已取消，{name} 还在", name)
     } else if matches!(code, Some(3010) | Some(1641)) {
         tr!("{name} 要重启电脑后才能卸载干净", name)
-    } else if exposed {
+    } else if exposed && !asked {
         tr!("{name} 还在已安装列表里。机灵没法确认它卸载时运行的文件都是普通程序改不了的，为了安全只用普通权限运行了它，可能因此没卸掉（也可能是在它的窗口里取消了）。可以在 Windows 设置 → 应用 → 安装的应用 里卸载它", name)
     } else {
         tr!("卸载程序已经结束，但 {name} 还在已安装列表里：可能是在它的窗口里取消了，或者要重启电脑后才能删完", name)
@@ -1024,8 +1100,8 @@ mod tests {
         // the fix: run_wait starts it in System32, so it writes System32 as its working folder
         let out = root.join("cwd.txt");
         let p = Plan { exe: exe.clone(), args: format!("/c cd > \"{}\"", out.display()), msi: false };
-        let (ended, code) = run_wait(&p, false, None, None).unwrap();
-        assert!(ended && code == Some(0), "{ended} {code:?}");
+        let r = run_wait(&p, false, None, None, &|| panic!("asked")).unwrap();
+        assert_eq!(r, Ran { ended: true, code: Some(0), asked: false });
         let cwd = std::fs::read_to_string(&out).unwrap();
         assert!(cwd.trim().eq_ignore_ascii_case(&sys32.display().to_string()), "{cwd}");
         std::fs::remove_file(&exe).unwrap();
@@ -1043,9 +1119,9 @@ mod tests {
         std::fs::write(&script, "@echo off\r\n>\"%~dp0got.txt\" echo [%~1][%~2]\r\nexit /b 7\r\n").unwrap();
         for cmd in [format!("\"{}\" /all \"two words\"", script.display()), format!("{} /all \"two words\"", script.display())] {
             let p = plan(&cmd, false, "x").unwrap();
-            let (ended, code) = run_wait(&p, as_user, None, None).unwrap();
+            let r = run_wait(&p, as_user, None, None, &|| panic!("asked")).unwrap();
             let got = std::fs::read_to_string(root.join("got.txt")).unwrap_or_default();
-            assert_eq!((ended, code, got.trim()), (true, Some(7), "[/all][two words]"), "{cmd}");
+            assert_eq!((r, got.trim()), (Ran { ended: true, code: Some(7), asked: false }, "[/all][two words]"), "{cmd}");
             let _ = std::fs::remove_file(root.join("got.txt"));
         }
         let _ = std::fs::remove_dir_all(&root);
@@ -1059,6 +1135,51 @@ mod tests {
     #[ignore]
     fn live_script_uninstaller_as_user() {
         run_script(true);
+    }
+
+    /// An uninstaller that needs administrator rights, from an elevated runner (as the elevated app starts
+    /// a game's) or one with normal rights: Windows shows a UAC prompt, somebody has to answer it.
+    /// RIGWISE_ANSWER=no expects "否". The program is a small one built here: it writes the rights and
+    /// arguments it got, starts a second process that outlives it by 4 s (NSIS uninstallers do that)
+    /// and ends with 7. `RIGWISE_ASKING_EXE` = a RigWise.exe built from this code; `RIGWISE_TEST_DIR` = a
+    /// folder outside AppData when the runner is started from a packaged app.
+    #[test]
+    #[ignore = "shows a UAC prompt"]
+    fn live_uninstaller_asks_for_admin() {
+        const SOURCE: &str = r#"using System; using System.IO; using System.Diagnostics; using System.Threading; using System.Security.Principal;
+class P { static int Main(string[] a) {
+  string dir = AppDomain.CurrentDomain.BaseDirectory;
+  if (a.Length == 1 && a[0] == "second") { Thread.Sleep(4000); File.WriteAllText(dir + "second.txt", "done"); return 0; }
+  bool admin = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
+  File.WriteAllText(dir + "first.txt", (admin ? "admin" : "normal") + "[" + string.Join("][", a) + "] in " + Environment.CurrentDirectory);
+  Process.Start(new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName, "second") { UseShellExecute = false, CreateNoWindow = true });
+  return 7; } }"#;
+        const MANIFEST: &str = r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"><trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges><requestedExecutionLevel level="requireAdministrator" uiAccess="false"/></requestedPrivileges></security></trustInfo></assembly>"#;
+        let base = std::env::var_os("RIGWISE_TEST_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        let root = base.join(format!("rigwise uac {}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("p.cs"), SOURCE).unwrap();
+        std::fs::write(root.join("p.manifest"), MANIFEST).unwrap();
+        let exe = root.join("uninst.exe");
+        let csc = PathBuf::from(util::windir()).join(r"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
+        let built = std::process::Command::new(csc).args(["/nologo", "/target:winexe", "/win32manifest:p.manifest", "/out:uninst.exe", "p.cs"]).current_dir(&root).output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stdout));
+        let p = plan(&format!("\"{}\" /S \"two words\" C:\\end\\", exe.display()), false, "x").unwrap();
+        let asks = std::cell::Cell::new(0);
+        let t = Instant::now();
+        let r = run_wait(&p, util::is_admin(), None, None, &|| asks.set(asks.get() + 1));
+        let read = |f: &str| std::fs::read_to_string(root.join(f)).unwrap_or_default();
+        let (first, second) = (read("first.txt"), read("second.txt"));
+        println!("runner admin {}, {r:?} after {:?}, asked {}x\nfirst: {first}\nsecond: {second}", util::is_admin(), t.elapsed(), asks.get());
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(asks.get(), 1);
+        if std::env::var("RIGWISE_ANSWER").is_ok_and(|a| a == "no") {
+            assert_eq!((r.unwrap(), first.as_str()), (Ran { ended: true, code: Some(1223), asked: true }, ""));
+        } else {
+            assert_eq!(r.unwrap(), Ran { ended: true, code: Some(7), asked: true });
+            assert!(first.starts_with(r"admin[/S][two words][C:\end\] in "), "{first}");
+            assert_eq!(second, "done", "RigWise didn't wait for the second process");
+        }
     }
 
     /// The 8700G's list right after CCleaner 7's uninstaller (2026-12-19, shortened): "*1" / "*2"

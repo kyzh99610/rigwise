@@ -2346,6 +2346,12 @@ pub fn run() {
     // The elevated app moves files in the user's profile to the Recycle Bin through a normal-rights
     // copy of itself (leftovers.rs): one-shot, no window, no single-instance check either.
     let args: Vec<String> = std::env::args().collect();
+    // The same kind of helper asks Windows for administrator rights for an uninstaller that needs them
+    // but that the elevated app mustn't start itself (uninstall.rs). Only as the first argument: what
+    // follows it belongs to the uninstaller.
+    if args.get(1).is_some_and(|a| a == elevation::ASK_ADMIN_ARG) {
+        std::process::exit(elevation::ask_admin_helper(&args[2..]));
+    }
     if let Some(i) = args.iter().position(|a| a == "--recycle") {
         std::process::exit(leftovers::recycle_helper(args.get(i + 1)));
     }
