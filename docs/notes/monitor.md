@@ -6,6 +6,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 
 ## The sampler (sensors.rs)
 
+- Only a laptop (`hw::is_laptop`) tries the ASUS and GIGABYTE notebook fan interfaces. Some desktops expose the same WMI class. The probe itself calls firmware even with PawnIO off. Desktop Super I/O monitoring is separate.
 - Live monitor: `sensors.rs` (1 s sampler thread → "sensors" event, min/max/avg, CSV logging (a reading that appears later starts the next part file, `…_2.csv`, with it in the header;
   a failed write stops the recording and the window says why, `Snapshot.log_error`);
   the thread runs while the page is watched, the shared memory is on, the panel is open (and 60 s after, so a quick second hover has curves) or setting `background_monitor` (on by default) asks for it;

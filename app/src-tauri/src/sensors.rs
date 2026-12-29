@@ -1824,7 +1824,11 @@ impl Sampler {
         snap.ring0_state = self.r0.state.clone();
         if !self.laptop_fans_tried {
             self.laptop_fans_tried = true;
-            self.laptop_fans = LaptopFans::open();
+            // Desktop firmware can expose the same WMI class. Even probing it calls
+            // vendor ACPI methods, independently of the PawnIO setting.
+            if crate::hw::is_laptop() {
+                self.laptop_fans = LaptopFans::open();
+            }
         }
         if self.r0.fans.is_none() && self.laptop_fans.is_none() {
             snap.fans_note = self.r0.fan_err.clone();

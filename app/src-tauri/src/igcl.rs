@@ -274,7 +274,7 @@ struct Lib {
 struct Card {
     h: Handle,
     name: String,
-    integrated: bool,
+    key: String,
     bus: u32,
     pci: PciProps,
     /// the card's own memory, and its ctl_mem_type_t
@@ -353,7 +353,24 @@ unsafe fn handles(f: FnEnum, of: Handle) -> Vec<Handle> {
     v
 }
 
+// SetupAPI lists the Intel display devices without loading Intel's graphics libraries.
+// This check runs at open/retry, never on every sample.
+fn needs_igcl(names: &[String]) -> bool {
+    names.iter().any(|n| crate::display::integrated(n, "Intel") == Some(false))
+}
+
+// Keep the previous sensor keys on mixed systems: an iGPU ahead of the first
+// Arc still takes index 0, but gets no PCI, memory, power or telemetry queries.
+fn card_key(next: &mut usize, flags: u32) -> Option<String> {
+    let index = *next;
+    *next += 1;
+    (flags & INTEGRATED == 0).then(|| format!("arc{index}"))
+}
+
 fn load() -> Option<Lib> {
+    if !needs_igcl(&crate::system::intel_display_devices()) {
+        return None;
+    }
     let lib = unsafe { LoadLibraryExW(&HSTRING::from("ControlLib.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.ok()?;
     let opened = unsafe { open(lib) };
     if opened.is_none() {
@@ -380,6 +397,7 @@ unsafe fn open(lib: HMODULE) -> Option<Lib> {
         let domains: Option<FnEnum> = sym(lib, "ctlEnumPowerDomains");
         let limits: Option<FnGet<PowerLimits>> = sym(lib, "ctlPowerGetLimits");
         let mut cards = vec![];
+        let mut next = 0;
         for h in handles(devices, api) {
             let mut luid = 0u64;
             let mut p: AdapterProps = std::mem::zeroed();
@@ -390,6 +408,7 @@ unsafe fn open(lib: HMODULE) -> Option<Lib> {
             if props(h, &mut p) != OK || p.device_type != GRAPHICS || p.vendor != 0x8086 {
                 continue;
             }
+            let Some(key) = card_key(&mut next, p.flags) else { continue };
             let mut pci = PciProps { size: size::<PciProps>(), ..Default::default() };
             pci.address.size = size::<PciAddress>();
             pci.max.size = size::<PciSpeed>();
@@ -414,7 +433,7 @@ unsafe fn open(lib: HMODULE) -> Option<Lib> {
             cards.push(Card {
                 h,
                 name: String::from_utf8_lossy(&name).trim().to_string(),
-                integrated: p.flags & INTEGRATED != 0,
+                key,
                 bus: p.bdf[0] as u32,
                 pci,
                 memory: own.map(|o| o.0),
@@ -504,9 +523,9 @@ fn reading(l: &Lib, c: &Card) -> Option<Telemetry> {
 pub fn live() -> Vec<CardLive> {
     with(|l| {
         let (mut out, mut answered) = (vec![], false);
-        for i in (0..l.cards.len()).filter(|i| !l.cards[*i].integrated).collect::<Vec<_>>() {
+        for i in 0..l.cards.len() {
             let c = &l.cards[i];
-            let mut v = CardLive { key: format!("arc{i}"), vendor: "Intel", name: c.name.clone(), power_limit: c.power_limit, ..Default::default() };
+            let mut v = CardLive { key: c.key.clone(), vendor: "Intel", name: c.name.clone(), power_limit: c.power_limit, ..Default::default() };
             if let (Some(f), Some(m)) = (l.mem_state, c.memory) {
                 let mut s = MemState { size: size::<MemState>(), ..Default::default() };
                 if unsafe { f(m, &mut s) } == OK && s.total > 0 && s.free <= s.total {
@@ -593,6 +612,26 @@ mod tests {
     use super::*;
     use std::mem::offset_of;
 
+    #[test]
+    fn integrated_only_skips_the_library() {
+        let uhd = "Intel(R) UHD Graphics 730".to_string();
+        let arc = "Intel(R) Arc(TM) B580 Graphics".to_string();
+        assert!(!needs_igcl(&[]));
+        assert!(!needs_igcl(std::slice::from_ref(&uhd)));
+        assert!(!needs_igcl(&["Intel(R) Arc(TM) B390 GPU".into()]));
+        assert!(needs_igcl(&["Intel(R) Arc(TM) A770 Graphics".into()]));
+        assert!(needs_igcl(&[uhd, arc]));
+    }
+
+    #[test]
+    fn mixed_adapters_keep_discrete_keys_and_skip_integrated_queries() {
+        let mut next = 0;
+        assert_eq!(card_key(&mut next, INTEGRATED | 2), None);
+        assert_eq!(card_key(&mut next, 0).as_deref(), Some("arc1"));
+        assert_eq!(card_key(&mut next, 2).as_deref(), Some("arc2"));
+        assert_eq!(card_key(&mut next, INTEGRATED), None);
+    }
+
     /// Sizes and offsets as igcl_api.h (v306) gives them with Microsoft's compiler for x64.
     #[test]
     fn layout() {
@@ -649,7 +688,7 @@ mod tests {
         let shown = with(|l| {
             println!("opened in {:?}", t0.elapsed());
             for c in &l.cards {
-                println!("{} integrated {} bus {} telemetry version {} limit {:?} W", c.name, c.integrated, c.bus, c.version, c.power_limit);
+                println!("{} {} bus {} telemetry version {} limit {:?} W", c.name, c.key, c.bus, c.version, c.power_limit);
                 println!("  pci: max gen {} x{}, rebar supported {} enabled {}", c.pci.max.generation, c.pci.max.width, c.pci.rebar_supported, c.pci.rebar_enabled);
                 let Some(t) = reading(l, c) else { println!("  no telemetry"); continue };
                 let all = [

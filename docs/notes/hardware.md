@@ -144,7 +144,8 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
 - A value counts only in the unit expected for it, and a counter that stands at 0 isn't taken for one: the B580 (driver 32.0.101.6252) says it has the whole card's energy and gives 0 J for ever, so no whole-card power is shown.
 - Power and load are the growth of the energy and activity counters over their own time stamp; the first reading after opening has neither.
 - The card has a PCIe switch of its own (8086:E2FF / E2F0), and Windows records Gen1 x1 for the chip behind it: the slot link, its maximum and Resizable BAR come from `igcl::bus`, found by PCI bus number.
-- Integrated Intel graphics are left out of the live readings until somebody has compared them.
+- Before loading ControlLib.dll, check the present Intel display names with `display::integrated`. With only UHD 730, for example, the sampler skips IGCL and Level Zero entirely.
+  The usual one-minute retry picks up newly installed cards. On mixed systems the driver's integrated flag skips PCI, memory, power and telemetry queries right after identification. The original adapter indices still give the Arc sensor keys.
 - Opening the library loads Level Zero, whose loader opens the DLLs `ZE_ENABLE_ALT_DRIVERS` names ("for development/debug only", driver_discovery_win.cpp): an elevated RigWise drops every ZE_, ZEL_, ZES_ and ZET_ variable at start.
 - While a graphics driver is installed the library is closed (`close_for_driver_swap`), because the package replaces ControlLib.dll; unlike NVIDIA's it really leaves the process and opens again afterwards (`live_igcl`).
   When no card has answered five times in a row, or none was found a minute ago, it is opened anew: Windows Update put a driver on by itself while RigWise ran.
