@@ -82,6 +82,7 @@ mod oldgpu;
 mod lighting;
 mod feedback;
 mod defender;
+mod wipe;
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
@@ -1145,6 +1146,26 @@ fn open_windows_security(page: String) {
 #[tauri::command]
 async fn scan_disks(app: AppHandle) -> Result<disk::DiskScan, String> {
     blocking(move || disk::scan(&Reporter::new(&app, "disks"))).await
+}
+
+/// 清空整块硬盘 (wipe.rs): every disk with what is on it, and why some can't be wiped. Changes nothing.
+#[tauri::command]
+async fn scan_wipe() -> Result<Vec<wipe::WipeDisk>, String> {
+    blocking(wipe::scan).await?
+}
+
+/// Takes everything off one disk. `confirmed`: the user has read what is on it, ticked that all of it may
+/// go, and clicked 清空.
+#[tauri::command]
+async fn wipe_disk(app: AppHandle, state: State<'_, AppState>, key: String, confirmed: bool, destroy: bool, volume: bool) -> Result<wipe::Wiped, String> {
+    need_admin()?;
+    let guard = begin(&state, tr!("清空硬盘"))?;
+    blocking(move || {
+        let _g = guard;
+        let _awake = util::KeepAwake::new();
+        wipe::wipe(&key, confirmed, destroy, volume, &Reporter::new(&app, "wipe"))
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -2530,6 +2551,8 @@ pub fn run() {
             offline_scan_start,
             open_windows_security,
             scan_disks,
+            scan_wipe,
+            wipe_disk,
             install_smartctl,
             open_vendor_tool,
             install_vendor_tool,

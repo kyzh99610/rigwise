@@ -831,6 +831,12 @@ fn control(index: i64, code: u32, input: &[u8], out_len: usize) -> Option<Vec<u8
     Some(out)
 }
 
+/// A drive whose medium can be taken out, a stick or a card reader (STORAGE_DEVICE_DESCRIPTOR.RemovableMedia).
+pub(crate) fn removable_media(index: i64) -> bool {
+    // STORAGE_PROPERTY_QUERY: StorageDeviceProperty, PropertyStandardQuery
+    query(index, &[0u8; 12], 1024).and_then(|b| b.get(10).copied()).is_some_and(|x| x != 0)
+}
+
 /// The size of the card or stick that is in a drive now, from the drive itself (no admin rights).
 /// None: nothing in it, or no answer.
 fn media_size(index: i64) -> Option<u64> {
@@ -844,7 +850,7 @@ fn geometry_size(b: &[u8]) -> Option<u64> {
 
 /// NVMe data through Windows' own NVMe driver (IOCTL_STORAGE_QUERY_PROPERTY, protocol-specific
 /// property; no admin rights): `kind` 1 = identify (`value` = CNS), 2 = log page (`value` = page).
-fn nvme_data(index: i64, kind: u32, value: u32, len: usize) -> Option<Vec<u8>> {
+pub(crate) fn nvme_data(index: i64, kind: u32, value: u32, len: usize) -> Option<Vec<u8>> {
     // STORAGE_PROPERTY_QUERY (PropertyId, QueryType) + STORAGE_PROTOCOL_SPECIFIC_DATA (40 bytes) + data
     let mut q = vec![0u8; 8 + 40 + len];
     let put = |q: &mut Vec<u8>, off: usize, v: u32| q[off..off + 4].copy_from_slice(&v.to_le_bytes());

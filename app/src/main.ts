@@ -199,6 +199,12 @@ type Disk = {
 };
 /** The maker's firmware tools a drive still needs, in order (ssdfw.rs); no steps: it has the newest listed. */
 type FwGuide = { model: string; newest: string; steps: { from: string; to: string; row: string; date: string; url: string }[]; checked: string };
+type WipePart = { kind: "efi" | "reserved" | "recovery" | "windows" | "data" | "linux" | "other"; letter: string; label: string; fs: string; size: number; used: number | null; top: string[]; more: number };
+type WipeDisk = {
+  key: string; number: number; model: string; serial: string; bus: string; removable: boolean; size: number; parts: WipePart[]; block: string; programs: number;
+  thorough: "yes" | "not_nvme" | "no_command" | "old_windows";
+};
+type Wiped = { ok: boolean; messages: string[] };
 type DiskScan = { disks: Disk[]; smartctl: string; admin: boolean; note: string; error?: string };
 type Settings = {
   restore_point: boolean; defender_scan: boolean; require_signature: boolean; delete_installers: boolean; nvidia_studio: boolean;
@@ -309,6 +315,7 @@ const S = {
   codeQuery: "", codeResult: null as ErrInfo | null, codeMissing: false,
 
   disks: null as DiskScan | null, disksLoading: false, disksErr: "", diskMsg: "",
+  wipe: null as WipeDisk[] | null, wipeLoading: false, wipeErr: "", wiped: null as Wiped | null,
 
   repStatus: {} as Record<string, Status>, repResults: [] as RepairResult[], repFrom: "repair" as Page,
 
@@ -744,7 +751,7 @@ function toast(msg: string, kind: "ok" | "bad" | "" = "", act?: { label: string;
 
 /** `countdown`: the body is `countdown.body(n)`, n counting down once a second from the moment the
  *  dialog shows (not while it waits behind another one); at 0 it answers "extra". */
-type Pick_ = { label: string; desc: string; on: boolean; off?: boolean };
+type Pick_ = { label: string; desc: string; on: boolean; off?: boolean; must?: boolean };
 type ModalOpts = {
   title: string;
   body: string;
@@ -757,7 +764,8 @@ type ModalOpts = {
   pre?: string;
   /** `pre` breaks long lines instead of scrolling sideways */
   wrap?: boolean;
-  /** things to tick below the body; `on` holds the answer. The main button waits until one is ticked */
+  /** things to tick below the body; `on` holds the answer. The main button waits until one is ticked, or
+   *  every one that is a `must` */
   picks?: Pick_[];
   wide?: boolean;
 };
@@ -779,16 +787,19 @@ function showModal(o: ModalOpts): Promise<"ok" | "cancel" | "extra"> {
     const before = document.activeElement as HTMLElement | null;
     root.innerHTML = `<div class="modal-bg"><div class="modal${o.wide ? " wide" : ""}" role="dialog" aria-modal="true" aria-labelledby="modal-title"><h3 id="modal-title">${esc(o.title)}</h3><div class="body">${esc(o.body)}</div>
       ${o.pre !== undefined ? `<pre class="out modal-pre${o.wrap ? " wrap" : ""}" tabindex="0">${esc(o.pre)}</pre>` : ""}
-      ${o.picks ? `<div class="picks">${o.picks.map((x, i) => `<label class="pick${x.off ? " off" : ""}"><input type="checkbox" data-pick="${i}" ${x.on && !x.off ? "checked" : ""} ${x.off ? "disabled" : ""}><span><b>${esc(x.label)}</b><span class="meta">${esc(x.desc)}</span></span></label>`).join("")}</div>` : ""}
+      ${o.picks ? `<div class="picks">${o.picks.map((x, i) => `<label class="pick${x.off ? " off" : ""}${x.must ? " must" : ""}"><input type="checkbox" data-pick="${i}" ${x.on && !x.off ? "checked" : ""} ${x.off ? "disabled" : ""}><span><b>${esc(x.label)}</b><span class="meta">${esc(x.desc)}</span></span></label>`).join("")}</div>` : ""}
       <div class="acts">${o.extra ? `<button class="btn" data-m="extra">${esc(o.extra)}</button>` : ""}
       ${o.cancel !== "" ? `<button class="btn" data-m="cancel">${esc(o.cancel ?? t("取消"))}</button>` : ""}
       <button class="btn primary${o.danger ? " danger" : ""}" data-m="ok">${esc(o.ok ?? t("确定"))}</button></div></div></div>`;
     const buttons = [...root.querySelectorAll<HTMLButtonElement>("[data-m]")];
     const okButton = buttons.find((b) => b.dataset.m === "ok");
     const boxes = [...root.querySelectorAll<HTMLInputElement>("[data-pick]")];
+    const must = o.picks?.filter((x) => x.must) ?? [];
+    const ready = () => must.length ? must.every((x) => x.on) : boxes.some((x) => x.checked);
+    if (okButton && must.length) okButton.disabled = !ready();
     boxes.forEach((b) => b.addEventListener("change", () => {
       o.picks![Number(b.dataset.pick)].on = b.checked;
-      if (okButton) okButton.disabled = !boxes.some((x) => x.checked);
+      if (okButton) okButton.disabled = !ready();
     }));
     let left = o.countdown?.secs ?? 0;
     const body = root.querySelector<HTMLElement>(".body");
@@ -1409,6 +1420,24 @@ async function scanDisks(after = false) {
     S.disksLoading = false;
     if (S.disksAgain) { S.disksAgain = false; void scanDisks(); }
     else render();
+  }
+}
+
+/** 清空整块硬盘: every disk with what is on it. Only on a click: it wakes disks that sleep. */
+async function scanWipe() {
+  if (S.wipeLoading) return;
+  S.wipeLoading = true;
+  S.wipeErr = "";
+  render();
+  try {
+    S.wipe = await invoke<WipeDisk[]>("scan_wipe");
+  } catch (e) {
+    // no list is better than one that may be wrong by now
+    S.wipe = null;
+    S.wipeErr = errText(e);
+  } finally {
+    S.wipeLoading = false;
+    render();
   }
 }
 
@@ -2863,6 +2892,94 @@ async function runRepair(tool: string): Promise<boolean> {
   return true;
 }
 
+const wipeName = (d: WipeDisk) => d.model || t("未知硬盘");
+const PART_KIND: Record<WipePart["kind"], string> = {
+  efi: tk("启动分区"), reserved: tk("保留分区"), recovery: tk("恢复分区"), windows: tk("装着 Windows"), data: tk("数据"), linux: tk("Linux 分区"), other: tk("其他分区"),
+};
+
+/** One of those a Windows setup makes for itself. */
+const smallPart = (p: WipePart) => ["efi", "reserved", "recovery"].includes(p.kind);
+/** What is on a partition, in a few words. "" = one of the small ones Windows makes for itself. */
+function partContent(p: WipePart, most = 8): string {
+  if (smallPart(p)) return "";
+  if (!p.fs) return t("Windows 读不出里面有什么，不代表它是空的");
+  if (!p.top.length) return p.used != null && p.used > 1 << 30 ? t("没看到文件夹，但里面占了 {size}", { size: fmtSize(p.used) }) : t("没看到文件");
+  const names = p.top.slice(0, most), all = p.top.length + p.more;
+  return all > names.length ? t("{list} 等 {n} 项", { list: names.join(t("、")), n: all }) : names.join(t("、"));
+}
+
+/** The one question before a disk is wiped: what is on it, what happens to it afterwards, and a tick that
+ *  all of it may go, without which the button stays off. */
+async function wipeDisk(key: string) {
+  if (!S.admin) return askAdmin(t("清空硬盘"));
+  if (refuseWhileBusy()) return;
+  const d = S.wipe?.find((x) => x.key === key && !x.block);
+  if (!d) return;
+  const size = fmtSize(d.size);
+  const line = (p: WipePart) => [`${[p.letter, p.label].filter(Boolean).join(" ")}`.trim(), t(PART_KIND[p.kind]), fmtSize(p.size), partContent(p, 4)].filter(Boolean).join(" · ");
+  const small = d.parts.filter(smallPart);
+  const picks: Pick_[] = [
+    { label: t("清空后格式化成一个空盘"), desc: d.removable ? t("做成一整个 exFAT 分区，电脑、相机和手机都能用。") : t("做成一整个 NTFS 分区，马上就能存文件。要拿它装 Windows 就别勾：安装程序会自己分区。"), on: true },
+    {
+      label: t("彻底擦除：让硬盘自己销毁数据"), on: false, off: d.thorough !== "yes",
+      desc: d.thorough === "yes" ? t("要卖掉或送人时勾上，可能要几分钟。擦完机灵会抽查，但没法保证百分之百干净。不勾就只删分区，用恢复软件还可能找回一部分内容。")
+        : d.thorough === "old_windows" ? t("要 Windows 11 才能用。只删分区的话，用恢复软件还可能找回一部分内容。")
+        : d.thorough === "no_command" ? t("这块硬盘没说自己支持，请用硬盘厂商的工具。只删分区的话，用恢复软件还可能找回一部分内容。")
+        : t("只支持直接插在主板上的 NVMe 固态硬盘，这块请用硬盘厂商的工具。只删分区的话，用恢复软件还可能找回一部分内容。"),
+    },
+    { label: t("这块硬盘上的东西我都不要了"), desc: t("请再核对一遍型号和容量：{model}，{size}。", { model: wipeName(d), size }), on: false, must: true },
+  ];
+  const body = [
+    d.parts.length ? `${t("会删掉这块硬盘上的全部 {n} 个分区：", { n: d.parts.length })}\n${[...d.parts.filter((p) => !smallPart(p)).map(line), small.length ? `${small.map((p) => t(PART_KIND[p.kind])).join(t("、"))} · ${fmtSize(small.reduce((n, p) => n + p.size, 0))}` : ""].filter(Boolean).map((x) => `• ${x}`).join("\n")}` : t("这块硬盘上现在没有分区。"),
+    d.programs ? `⚠ ${t("这台电脑上有 {n} 个程序装在这块硬盘上，清空后它们就打不开了。", { n: d.programs })}` : "",
+    t("⚠ 删掉的东西找不回来，机灵也没有备份。清空的时候不要关机，也不要拔掉它。"),
+  ].filter(Boolean).join("\n\n");
+  if ((await modal({ title: t("清空 {model}（{size}）？", { model: wipeName(d), size }), body, picks, ok: t("清空"), danger: true, wide: true })) !== "ok") return;
+  if (refuseWhileBusy()) return;
+  S.wiped = null;
+  startJob("wipe", t("清空硬盘"), null, []);
+  try {
+    S.wiped = await invoke<Wiped>("wipe_disk", { key, confirmed: true, destroy: picks[1].on && !picks[1].off, volume: picks[0].on });
+    toast(S.wiped.ok ? t("清空完成") : t("清空了，但有一步没成功，原因见列表上面"), S.wiped.ok ? "ok" : "bad");
+  } catch (e) {
+    S.wiped = { ok: false, messages: [t("没有清空：{e}", { e: errText(e) })] };
+    toast(t("没有清空，原因见列表上面"), "bad");
+  } finally {
+    await endJob();
+    void scanWipe();
+    void scanDisks(true);
+  }
+}
+
+function wipeHtml(): string {
+  const busy = !!S.busy, l = S.wipe;
+  const can = l?.filter((d) => !d.block) ?? [], not = l?.filter((d) => d.block) ?? [];
+  let h = `<h2>${esc(t("清空整块硬盘"))}</h2><div class="panel wipe-head">
+    <div class="tool"><div class="grow"><div>${esc(t("一次删掉一块硬盘上的所有分区，连 Windows 留下的启动、保留和恢复小分区也一起删，容量就完整了。适合清理拆下来的旧系统盘、移动硬盘和 U盘。"))}</div>
+      <div class="meta">${esc(t("正在用的 Windows 所在的硬盘不能选。点“查看”只会读取，不会动任何东西。"))}</div></div>
+      <button class="btn" data-act="scan-wipe" ${S.wipeLoading || busy ? "disabled" : ""}>${S.wipeLoading ? `<i class="spin"></i> ${esc(t("正在读取…"))}` : esc(l ? t("重新查看") : t("查看能清空的硬盘"))}</button></div>`;
+  if (S.wiped) h += `<div class="note ${S.wiped.ok ? "ok" : "bad"} wiped">${S.wiped.messages.map((m) => `<div>${esc(m)}</div>`).join("")}</div>`;
+  if (S.wipeErr) h += `<div class="note bad wiped">${esc(S.wipeErr)}</div>`;
+  if (l && !can.length) h += `<div class="note info wiped">${esc(t("现在没有能清空的硬盘。把要清空的硬盘装进硬盘盒用 USB 接上，或者关机后装到空的 M.2 或 SATA 接口上，再点“重新查看”。"))}</div>`;
+  h += "</div>";
+  for (const d of can) {
+    const small = d.parts.filter(smallPart).reduce((n, p) => n + p.size, 0);
+    const warn = [d.parts.some((p) => p.kind === "windows") ? t("这块硬盘上装着一个 Windows，清空后它就没了。") : "", d.programs ? t("这台电脑上有 {n} 个程序装在这块硬盘上，清空后它们就打不开了。", { n: d.programs }) : ""].filter(Boolean);
+    h += `<div class="panel disk wipe"><div class="disk-head"><div class="grow"><div class="big">${esc(wipeName(d))}</div>
+        <div class="chips">${[d.bus, fmtSize(d.size), t("磁盘 {n}", { n: d.number })].filter(Boolean).map((c) => `<span class="chip">${esc(c)}</span>`).join("")}</div></div>
+        <button class="btn danger" data-act="wipe-disk" data-id="${esc(d.key)}" ${busy || S.wipeLoading ? "disabled" : ""}>${esc(t("清空…"))}</button></div>
+      ${warn.length ? `<ul class="problems">${warn.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+      ${d.parts.length ? `<div class="tbl"><table><tr><th>${esc(t("分区"))}</th><th class="nowrap">${esc(t("大小"))}</th><th class="nowrap">${esc(t("已用"))}</th><th style="width:46%">${esc(t("里面有什么"))}</th></tr>${d.parts
+        .map((p) => `<tr><td><div class="name">${esc([p.letter, p.label].filter(Boolean).join(" ") || t(PART_KIND[p.kind]))}</div>${p.letter || p.label ? `<div class="meta">${esc(t(PART_KIND[p.kind]))}</div>` : ""}</td>
+          <td class="nowrap">${fmtSize(p.size)}</td><td class="nowrap">${p.used == null ? "—" : fmtSize(p.used)}</td><td class="wipe-top">${esc(partContent(p) || t("Windows 自己用的小分区"))}</td></tr>`)
+        .join("")}</table></div>` : `<div class="meta">${esc(t("这块硬盘上现在没有分区。"))}</div>`}
+      ${small && d.parts.length > 1 ? `<div class="meta">${esc(t("小分区一共占着 {size}，清空后会并回来。", { size: fmtSize(small) }))}</div>` : ""}
+      ${d.serial ? `<div class="meta muted">${esc(t("序列号 {serial}", { serial: d.serial }))}</div>` : ""}</div>`;
+  }
+  if (not.length) h += `<div class="panel"><div class="name">${esc(t("不能清空的"))}</div>${not.map((d) => `<div class="tool"><div class="grow"><div>${esc(wipeName(d))} · ${fmtSize(d.size)}</div><div class="meta">${esc(d.block)}</div></div></div>`).join("")}</div>`;
+  return h;
+}
+
 async function installSmartctl() {
   const r = await modal({
     title: t("安装 smartmontools"),
@@ -3357,6 +3474,7 @@ function findables(): Find[] {
   part("winupdate", t("重置更新组件"), "reset");
   part("winupdate", t("重装当前 Windows（保留文件和应用）"), "reinstall recovery");
   for (const r of Object.values(REPAIRS)) part("repair", t(r.title), t(r.body));
+  part("disks", t("清空整块硬盘"), "wipe erase format partition diskpart clean");
   part("bench", t("内存检测"), "memtest ram");
   part("bench", t("CPU 烤机 + 计算校验"), "prime95 stress");
   part("hardware", t("检查结果与建议"));
@@ -5158,7 +5276,7 @@ function pageDisks() {
     </div>`;
   }
   h += `<p class="muted small">${esc(t("提示：“异常断电”是硬盘没收到关机通知就断了电。移动硬盘常见于没“安全弹出”就拔；内置硬盘则多来自死机后强制关机、突然断电或重启，次数一直在涨说明电脑经常死机或掉电。寿命剩余是硬盘自己估算的写入寿命，不代表一定会在 0% 时坏掉，但低于 10% 建议换盘。"))}</p>`;
-  return h;
+  return h + wipeHtml();
 }
 
 /** How the page colours the protection state. */
@@ -6367,6 +6485,8 @@ document.addEventListener("click", async (ev) => {
     case "scan-wu": void scanWu(); break;
     case "recheck-wu": void scanDrivers(); void scanWu(); break;
     case "scan-disks": void scanDisks(); break;
+    case "scan-wipe": S.wiped = null; void scanWipe(); break;
+    case "wipe-disk": void wipeDisk(id); break;
     case "scan-junk": void scanJunk(); break;
     case "scan-registry": void scanRegistry(); break;
     case "scan-startup": S.stResult = null; void scanStartup(); break;

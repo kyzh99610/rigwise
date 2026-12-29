@@ -8,7 +8,7 @@ use wmi::{Variant, WMIConnection};
 
 use crate::util::{self, data_dir, fmt_size, log};
 
-type Row = HashMap<String, Variant>;
+pub(crate) type Row = HashMap<String, Variant>;
 
 pub fn var_str(v: Option<&Variant>) -> String {
     match v {

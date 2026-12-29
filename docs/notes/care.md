@@ -190,3 +190,21 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   Unchecked: signatures and manuals of the other eight, the GC PRO, GA PRO and G70 PRO ones among them.
   Left out: MP34 and Z340, whose drives share model names (TM8FP4…), so nothing tells which tool is theirs; GE PRO's TM8FFSBR2T / BR4T have a folder in the 050g05AS package only.
   A version the list doesn't have, another model and drives behind USB get no guide.
+## Wiping a whole drive (wipe.rs)
+
+- 清空整块硬盘, at the bottom of 硬盘健康, takes every partition off one drive, the EFI, reserved and recovery ones too, which Explorer's Format leaves (the maintainer's wish for spare SSDs out of test PCs, 2026-12-28).
+- The list is read only on a click, because looking into a sleeping hard disk wakes it.
+- Windows does the work through MSFT_Disk in `ROOT\Microsoft\Windows\Storage`: `Clear` with RemoveData and RemoveOEM (without RemoveOEM a recovery partition makes it fail with 41007), then if asked `Initialize`, `CreatePartition` and MSFT_Volume's `Format`.
+  The methods are called on the object's own path, which holds the device path, not the disk number.
+- A drive gets one NTFS volume on GPT; a stick or card up to 2 TB gets exFAT on MBR, which cameras read.
+  The new volume gets its letter only after the format: Explorer asks to format a drive that shows up without a file system.
+  An empty stick or card counts as set up (MBR) for Windows, so `Initialize` is called only when the partition style is 0.
+- Every volume is locked first (FSCTL_LOCK_VOLUME, 8 s of tries) and dismounted only once all locks are had; when one is refused, nothing has changed.
+- After `Clear` the partition list is read again; the page says what that shows, not what the call returned.
+- 彻底擦除 has an NVMe drive destroy its data itself through IOCTL_STORAGE_REINITIALIZE_MEDIA (Windows 11, data disks only; Microsoft gives no guarantee of what the drive does).
+  Offered only when the drive's identify data name crypto erase or block erase (SANICAP, bits 0 and 1).
+  It counts as done when the drive's sanitize log (page 81h) says so and none of 256 places read before the wipe still reads the same.
+  SATA and USB drives have no such documented way from a running Windows: the page points to the maker's tool.
+- Checked on the 13900KS (2026-12-28): the list, that its only drive is refused, and that Windows knows every parameter handed to the methods (`live_wipe_parameters`).
+  Never tried so far: a real drive, a stick or card, 彻底擦除, a drive with BitLocker, Windows 10.
+

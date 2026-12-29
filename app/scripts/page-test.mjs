@@ -1096,6 +1096,101 @@ const CASES = {
 
   /** an SSD's own temperature sensors stand under its temperature, on the disk page and in the live
    *  monitor, with a word on which value counts; a drive without any shows only its temperature */
+  // 清空整块硬盘: only what can go is offered, the question says what is lost, and nothing goes without the tick
+  async wipe(out) {
+    const part = (kind, more = {}) => ({ kind, letter: "", label: "", fs: "", size: 104857600, used: null, top: [], more: 0, ...more });
+    const disk = (key, more = {}) => ({ key, number: 1, model: `Disk ${key}`, serial: `SN-${key}`, bus: "NVMe", removable: false, size: 512110190592, parts: [], block: "", programs: 0, thorough: "yes", ...more });
+    const a = structuredClone(FINE);
+    a.scan_wipe = [
+      disk("old", { programs: 2, parts: [part("efi"), part("reserved"), part("windows", { letter: "E:", label: "Old", fs: "NTFS", size: 5e11, used: 2e11, top: ["Users", "Windows"], more: 3 }), part("recovery")] }),
+      disk("usb", { number: 2, bus: "USB", removable: true, thorough: "not_nvme", parts: [part("data", { letter: "F:", fs: "", size: 6e10 })] }),
+      disk("mine", { number: 0, block: "SAMPLE REASON" }),
+    ];
+    a.wipe_disk = { ok: true, messages: ["SAMPLE DONE"] };
+    const text = () => js(`document.querySelector("#main").innerText`);
+    const list = () => js(`(async () => { document.querySelector('#main [data-act="scan-wipe"]').click(); await __until(() => __calls.includes("scan_wipe") && !document.querySelector("#main .spin")); await new Promise((r) => setTimeout(r, 60)); })()`);
+    const ask = (key) => js(`(async () => { document.querySelector('#main [data-act="wipe-disk"][data-id="${key}"]').click(); await __until(() => document.querySelector(".modal"));
+      const m = document.querySelector(".modal"); return { s: m.innerText, focus: document.activeElement?.dataset.m, off: m.querySelector('[data-m="ok"]').disabled, picks: [...m.querySelectorAll("[data-pick]")].map((x) => (x.disabled ? "off" : x.checked ? "on" : "no")).join() }; })()`);
+    const pick = (i) => js(`document.querySelector('.modal [data-pick="${i}"]').click(); document.querySelector('.modal [data-m="ok"]').disabled`);
+    const answer = (m) => js(`(async () => { document.querySelector('.modal [data-m="${m}"]').click(); await new Promise((r) => setTimeout(r, 150)); })()`);
+    const sent = () => js(`__args.filter((x) => x[0] === "wipe_disk").map((x) => x[1])`);
+
+    await open(a);
+    await go("disks");
+    if (await js(`__calls.includes("scan_wipe")`)) out.push("the disks are looked through before the user asked for it");
+    await list();
+    const page = await text();
+    for (const s of ["Disk old", "装着一个 Windows", "有 2 个程序装在这块硬盘上", "Users、Windows 等 5 项", "Windows 读不出里面有什么", "SAMPLE REASON", "小分区一共占着"]) if (!page.includes(s)) out.push(`the page doesn't say: ${s}`);
+    const offered = await js(`[...document.querySelectorAll('#main [data-act="wipe-disk"]')].map((x) => x.dataset.id).join()`);
+    if (offered !== "old,usb") out.push(`offered: ${offered}`);
+
+    // the question: Cancel has the focus, 清空 waits for the tick that all of it may go
+    const q = await ask("old");
+    for (const s of ["Disk old", "全部 4 个分区", "E: Old", "Users、Windows 等 5 项", "找不回来", "有 2 个程序"]) if (!q.s.includes(s)) out.push(`the question doesn't say: ${s}`);
+    if (q.focus === "ok" || !q.off || q.picks !== "on,no,no") out.push(`the question starts with ${JSON.stringify({ ...q, s: "" })}`);
+    if (!(await pick(1))) out.push("清空 can be clicked without the tick that all of it may go");
+    if (await pick(2)) out.push("清空 stays off although everything is ticked");
+    if (!(await pick(2))) out.push("清空 stays on when the tick is taken away again");
+    await answer("cancel");
+    if ((await sent()).length) out.push("cancelled, but the backend was asked to wipe");
+
+    await ask("old");
+    await pick(0);
+    await pick(1);
+    await pick(2);
+    await answer("ok");
+    const usb = await ask("usb");
+    if (usb.picks !== "on,off,no") out.push(`a USB disk's question starts with ${usb.picks}`);
+    if (!usb.s.includes("exFAT")) out.push("the question doesn't say how a stick is formatted");
+    await pick(2);
+    await answer("ok");
+    const want = [{ key: "old", confirmed: true, destroy: true, volume: false }, { key: "usb", confirmed: true, destroy: false, volume: true }];
+    if (JSON.stringify(await sent()) !== JSON.stringify(want)) out.push(`the backend was sent ${JSON.stringify(await sent())}`);
+    if (!(await js(`__until(() => /SAMPLE DONE/.test(document.querySelector("#main").innerText) && __calls.filter((c) => c === "scan_wipe").length > 2)`))) out.push("the result isn't shown, or the list isn't read again");
+
+    // refused, nothing to offer, no list, no administrator rights
+    await change(`(x) => { __fail.add("wipe_disk"); }`);
+    await ask("usb");
+    await pick(2);
+    await answer("ok");
+    if (!(await js(`__until(() => /没有清空：/.test(document.querySelector("#main").innerText))`))) out.push("a refusal isn't shown");
+    await change(`(x) => { x.scan_wipe = x.scan_wipe.slice(2); }`);
+    await list();
+    if (!(await text()).includes("现在没有能清空的硬盘")) out.push("with only the system disk the page doesn't say how to connect another one");
+    await change(`(x) => { __fail.add("scan_wipe"); }`);
+    await list();
+    if (!(await text()).includes("scan_wipe failed") || (await js(`!!document.querySelector('#main [data-act="wipe-disk"]')`))) out.push("a list that couldn't be read isn't named");
+    await open({ ...a, is_admin: false, get_system_info: { ...a.get_system_info, is_admin: false } });
+    await go("disks");
+    await list();
+    if (!(await ask("old")).s.includes("需要管理员权限")) out.push("without administrator rights the question comes anyway");
+    await answer("cancel");
+    if ((await sent()).length) out.push("without administrator rights the backend was asked to wipe");
+
+    // long names and every language's words fit, on the page and in the question
+    a.scan_wipe[0].model = "Sample Long Model Name NVMe PCIe Gen5 x4 Solid State Drive 4096GB";
+    a.scan_wipe[0].parts[2].top = Array.from({ length: 8 }, (_, i) => `A folder with a long name ${i}`);
+    for (const lang of ["zh-CN", "de", "ru", "ja"]) {
+      await open(a, { lang });
+      for (const [width, height] of [[1240, 820], [900, 600]]) {
+        await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+        await go("disks");
+        await list();
+        for (const x of [...(await js(LAYOUT)), ...(await js(LOOK))]) out.push(`${lang}@${width}: ${x}`);
+        await ask("old");
+        if (process.env.RIGWISE_SHOTS) for (const y of ["modal", "page"]) {
+          if (y === "page") { await answer("cancel"); await js(`document.querySelector('#main [data-act="scan-wipe"]').scrollIntoView()`); }
+          fs.writeFileSync(path.join(process.env.RIGWISE_SHOTS, `wipe-${lang}-${width}-${y}.png`), Buffer.from((await cdp("Page.captureScreenshot", {})).data, "base64"));
+          if (y === "page") await ask("old");
+        }
+        for (const x of [...(await js(LAYOUT)), ...(await js(LOOK))]) out.push(`${lang}@${width}, question: ${x}`);
+        if (await js(`(() => { const r = document.querySelector('.modal [data-m="ok"]').getBoundingClientRect(); return r.bottom > innerHeight || r.top < 0; })()`)) out.push(`${lang}@${width}: the question's buttons are out of sight`);
+        await answer("cancel");
+      }
+    }
+    await cdp("Emulation.clearDeviceMetricsOverride");
+  },
+
   async drives(out) {
     for (const temps of [[{ n: 1, c: 76 }, { n: 3, c: 47 }], []]) {
       const a = structuredClone(FINE);
