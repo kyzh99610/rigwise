@@ -16,7 +16,7 @@
 //!   (most games': their entry is under HKCU, or their folder is one users can change) is started
 //!   the way Windows' own page starts it: Windows asks with a UAC prompt, which names the program and
 //!   its publisher (`elevation::ask_admin_helper`). Until 0.9.7 RigWise gave up there, with nothing
-//!   in the log (Strinova and Wuthering Waves, 7700X, 2026-12-28).
+//!   in the log (two games, 7700X, 2026-12-28).
 //! - The elevated app gives an uninstaller a fresh TEMP in its admin-only folder: NSIS and Inno
 //!   uninstallers copy themselves to %TEMP% and run that copy, which a normal-rights program could
 //!   swap in the user's own %TEMP%.

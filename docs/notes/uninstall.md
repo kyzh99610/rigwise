@@ -17,7 +17,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
   otherwise it runs with the desktop user's normal rights as well.
 - An uninstaller started with normal rights whose manifest asks for administrator rights is refused by CreateProcess (error 740).
   Up to 0.9.7 RigWise gave up there and pointed to Windows' Installed apps page, and an error before the uninstaller ran wasn't logged at all.
-  On the 7700X (2026-12-28) that was Strinova (`C:\Program Files\Strinova\uninst.exe`, so by its folder it would have run elevated: its entry must be under HKCU) and Wuthering Waves (HKLM, `C:\Wuthering Waves`, a folder users can change);
+  On the 7700X (2026-12-28) that was two games: one in Program Files (by its folder it would have run elevated, so its entry must be under HKCU) and one with an entry under HKLM, but in a folder of its own on drive C that users can change;
   the UAC log (`Microsoft-Windows-UAC/Operational`, event 1, "failed to handle ERROR_ELEVATION_REQUIRED") had one record for each click, and the user removed both through Windows Settings.
 - Now `run_wait` starts `RigWise.exe --ask-admin <window> <program> <parameters>` with the same normal rights instead (`elevation::ask_admin_helper`): it calls ShellExecuteEx "runas", so Windows shows its UAC prompt with the program's name and publisher, as its own page does, waits and passes the exit code on (1223 = "否" → 卸载已取消; 0x2000xxxx = Windows' error, the program never ran).
   The elevated app must not start it itself, because what it starts is elevated without a question.
@@ -27,7 +27,7 @@ The rules that always apply are in [CLAUDE.md](../../CLAUDE.md); what was measur
 - Every error of an uninstall is logged now (`uninstall_report`), except `NEED_ADMIN`.
 - On the 13900KS (2026-12-17, `live_uninstall_admin_only`) that is Steam and every Steam game (steam.exe in a folder Users may change), plus two game uninstallers; the other 90-odd machine-wide entries pass.
 - The same Copilot case on the 5980HX laptop (0.8.11, 2026-12-19): its setup started itself again elevated with a UAC prompt of its own (`--run-as-admin` in `%TEMP%\copilot_setup.log`).
-- There 112 machine-wide entries pass the check except Steam with two Steam games and Wuthering Waves on D:\.
+- There 112 machine-wide entries pass the check except Steam with two Steam games and another game on D:\.
 - Checked on that laptop (2026-12-19, 0.8.11 elevated): Copilot, CCleaner 7, MATLAB R2025b and the old WeChat 3.x (`Tencent\WeChat`; WeChat 4 is a separate entry `Weixin`, also named "WeChat") through the 卸载 button, every entry gone afterwards.
 - MathWorks' uninstaller leaves its own components behind (`bin\win64`, 678 files, most of the 644 MB left in `R2025b`), an empty Start-menu folder, the disabled "Startup Accelerator" task and the per-user MathWorks Service Host Run entry;
   CCleaner left what it left on the 13900KS (the SkipUAC task, the service record, Icarus files queued for the restart).
