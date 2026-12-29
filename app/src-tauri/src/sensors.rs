@@ -1404,7 +1404,7 @@ fn adapters() -> Vec<(String, String, bool)> {
                 continue;
             }
             let key = format!("0x{:08x}_0x{:08x}", d.AdapterLuid.HighPart as u32, d.AdapterLuid.LowPart);
-            if out.iter().any(|x| x.0 == key) {
+            if out.iter().any(|x| x.0 == key) || crate::accel::virtual_display(d.AdapterLuid) {
                 continue;
             }
             let name = String::from_utf16_lossy(&d.Description).trim_matches(char::from(0)).trim().to_string();
@@ -1412,8 +1412,13 @@ fn adapters() -> Vec<(String, String, bool)> {
             buses.push(crate::accel::pci_bus(d.AdapterLuid));
         }
     }
+    let mut cards: Vec<(String, Option<u32>)> = out.iter().map(|x| x.1.clone()).zip(buses).collect();
+    let mirror = crate::hw::mirrors(&cards);
+    let (mut a, mut b) = (mirror.iter(), mirror.iter());
+    out.retain(|_| a.next() != Some(&true));
+    cards.retain(|_| b.next() != Some(&true));
     // identical cards numbered " #1", " #2" … like NVML's and the hardware page's names
-    let names = crate::hw::number_twins(&out.iter().map(|x| x.1.clone()).zip(buses).collect::<Vec<_>>());
+    let names = crate::hw::number_twins(&cards);
     for (x, n) in out.iter_mut().zip(names) {
         x.1 = n;
     }

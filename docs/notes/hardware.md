@@ -161,6 +161,11 @@ The PC records hold a lot about these modules too: the PCIe slot limit and repla
   The telemetry tables have a STEPPING_VERSION (PUNIT, 4 bits), but by its description it only groups steppings that run the same firmware, A1 and B0 for example; it wasn't read.
   There is no "ASIC quality". What comes closest is the voltage curve (ctlOverclockReadVFCurve, a getter): 880 MHz at 670 mV, 1660/720, 1980/770, 2230/820, 2460/870, 2640/920, 2830/970, 2950/1020, 3070/1070 and 3070/1120, the same for stock and live. Whether another B580 has other values isn't known.
   zesDeviceEnumFirmwares names the card's firmware: GFX "BMG__21.1182", OptionROM "OPROM CODE VERSION:2304240000_OPROM DATA VERSION:2302740000".
+- A program's virtual display (MuMu, ToDesk, Parsec) is no graphics card: DXGI lists it with a LUID of its own but under the name and ids of the card that draws for it.
+  On a 5800X3D PC with one RTX 4070 Ti the overview gave the Resizable BAR advice three times and named both displays before the card (a user's screenshot, 0.9.8, 2026-12-28).
+  `accel::virtual_display` tells it by D3DKMT_ADAPTERTYPE's IndirectDisplayDevice, `hw::mirrors` by its missing PCI bus beside a card of the same name; the hardware page and the monitor (`sensors::adapters`) leave it out.
+  Windows' own list (`system::gpus`) has it as `ROOT\…` or `SWD\…` with its own name: the overview leaves it out (`real_cards`), the driver page puts it last.
+  Checked with made-up lists and on the 13900KS, which has no virtual display; still to be looked at on a PC that has one.
 - A card without a driver of its own is on the page too (`hw::cards_without_driver`, `without_driver`): DXGI gives it 1414:008C, the numbers of the software renderer every PC has, so it comes from Windows' device list, by its PCI ids, with "not installed" and nothing that couldn't be read.
 
 ## AMD cards (adlx.rs)

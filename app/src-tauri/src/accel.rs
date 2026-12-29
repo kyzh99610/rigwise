@@ -78,6 +78,22 @@ pub fn pci_bus(luid: LUID) -> Option<u32> {
     a.map(|a| a.BusNumber).filter(|b| *b != u32::MAX)
 }
 
+/// D3DKMT_ADAPTERTYPE bit 6, IndirectDisplayDevice: a display that a program makes up
+const INDIRECT_DISPLAY: u32 = 1 << 6;
+
+/// Whether an adapter is a program's virtual display (MuMu, ToDesk, Parsec …). It draws nothing itself, and
+/// DXGI lists it under the name and ids of the card that draws for it, so one RTX 4070 Ti beside MuMu's and
+/// ToDesk's displays counted as three cards (a 5800X3D PC, 2026-12-28).
+pub fn virtual_display(luid: LUID) -> bool {
+    let mut o = D3DKMT_OPENADAPTERFROMLUID { AdapterLuid: luid, hAdapter: 0 };
+    if unsafe { D3DKMTOpenAdapterFromLuid(&mut o) }.is_err() {
+        return false;
+    }
+    let ty = query(o.hAdapter, KMTQAITYPE_ADAPTERTYPE, D3DKMT_ADAPTERTYPE::default()).map(|t| unsafe { t.Anonymous.Value });
+    let _ = unsafe { D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: o.hAdapter }) };
+    ty.is_some_and(|t| t & INDIRECT_DISPLAY != 0)
+}
+
 fn maker(vendor: u32) -> &'static str {
     match vendor {
         0x1022 | 0x1002 => "AMD",
@@ -159,7 +175,7 @@ mod tests {
             i += 1;
             let d = unsafe { a.GetDesc1() }.unwrap();
             let name = String::from_utf16_lossy(&d.Description).trim_matches(char::from(0)).to_string();
-            println!("{name}: hardware GPU scheduling {:?}", hw_scheduling(d.AdapterLuid));
+            println!("{name}: hardware GPU scheduling {:?}, PCI bus {:?}, virtual display {}", hw_scheduling(d.AdapterLuid), pci_bus(d.AdapterLuid), virtual_display(d.AdapterLuid));
         }
         println!("EnumAdapters3 present: {}", enum_fn().is_some());
         for a in compute_only() {
