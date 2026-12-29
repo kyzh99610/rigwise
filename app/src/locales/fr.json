@@ -5036,5 +5036,8 @@
   "正在格式化…": "Formatage…",
   "现在它是一个空的盘 {letter}，可以直接存文件。": "C’est maintenant un disque vide, {letter}, prêt à recevoir des fichiers.",
   "⚠ 清空了，但没能格式化：{e}": "⚠ Effacé, mais le formatage a échoué : {e}",
-  "它现在没有分区，在“此电脑”里看不到，这是正常的。装 Windows 时直接选它就行。": "Il n’a plus de partitions et n’apparaît pas dans « Ce PC », ce qui est normal. Pour installer Windows, choisissez-le simplement."
+  "它现在没有分区，在“此电脑”里看不到，这是正常的。装 Windows 时直接选它就行。": "Il n’a plus de partitions et n’apparaît pas dans « Ce PC », ce qui est normal. Pour installer Windows, choisissez-le simplement.",
+  "硬盘报告数据已经销毁。现在读不出它上面的内容，所以没法对照。": "Le disque signale que ses données sont détruites. Son contenu n’est plus lisible ; il n’y avait donc rien à comparer.",
+  "硬盘接受了擦除命令，但没有报告结果；抽查了 {n} 处原来有内容的地方，都读不出原来的内容了。": "Le disque a accepté la commande d’effacement, mais n’a pas signalé de résultat. À {n} {n|endroit|endroits} où il y avait quelque chose, l’ancien contenu n’est plus lisible.",
+  "硬盘接受了擦除命令，但没有报告结果，没法确认数据已经销毁。": "Le disque a accepté la commande d’effacement, mais n’a pas signalé de résultat ; impossible de confirmer que les données sont détruites."
 }

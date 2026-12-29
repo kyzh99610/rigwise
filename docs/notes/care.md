@@ -203,7 +203,8 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 - After `Clear` the partition list is read again; the page says what that shows, not what the call returned.
 - 彻底擦除 has an NVMe drive destroy its data itself through IOCTL_STORAGE_REINITIALIZE_MEDIA (Windows 11, data disks only; Microsoft gives no guarantee of what the drive does).
   Offered only when the drive's identify data name crypto erase or block erase (SANICAP, bits 0 and 1).
-  It counts as done when the drive's sanitize log (page 81h) says so and none of 256 places read before the wipe still reads the same.
+  It counts as done when the drive's sanitize log (page 81h) says so and none of 256 places read before the wipe still reads the same; a drive that stays silent for two minutes is judged by those places alone, and the page says so (`verdict`).
+  Not offered when another disk has the same controller serial number: a sanitize takes every namespace of the drive.
   SATA and USB drives have no such documented way from a running Windows: the page points to the maker's tool.
 - Checked on the 13900KS (2026-12-28): the list, that its only drive is refused, and that Windows knows every parameter handed to the methods (`live_wipe_parameters`).
   Never tried so far: a real drive, a stick or card, 彻底擦除, a drive with BitLocker, Windows 10.

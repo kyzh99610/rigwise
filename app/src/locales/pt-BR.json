@@ -5036,5 +5036,8 @@
   "正在格式化…": "Formatando…",
   "现在它是一个空的盘 {letter}，可以直接存文件。": "Agora é uma unidade vazia, {letter}, pronta para guardar arquivos.",
   "⚠ 清空了，但没能格式化：{e}": "⚠ Limpa, mas não foi possível formatar: {e}",
-  "它现在没有分区，在“此电脑”里看不到，这是正常的。装 Windows 时直接选它就行。": "Agora ela não tem partições e não aparece em “Este Computador”, o que é normal. Ao instalar o Windows, basta escolhê-la."
+  "它现在没有分区，在“此电脑”里看不到，这是正常的。装 Windows 时直接选它就行。": "Agora ela não tem partições e não aparece em “Este Computador”, o que é normal. Ao instalar o Windows, basta escolhê-la.",
+  "硬盘报告数据已经销毁。现在读不出它上面的内容，所以没法对照。": "A unidade informa que seus dados foram destruídos. Agora não é possível ler o conteúdo, então não havia o que comparar.",
+  "硬盘接受了擦除命令，但没有报告结果；抽查了 {n} 处原来有内容的地方，都读不出原来的内容了。": "A unidade aceitou o comando de apagamento, mas não informou o resultado. Em {n} {n|ponto|pontos} onde antes havia algo, o conteúdo antigo não pode mais ser lido.",
+  "硬盘接受了擦除命令，但没有报告结果，没法确认数据已经销毁。": "A unidade aceitou o comando de apagamento, mas não informou o resultado; não é possível confirmar que os dados foram destruídos."
 }

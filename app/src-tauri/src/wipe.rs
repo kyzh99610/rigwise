@@ -41,6 +41,7 @@ const BASIC: &str = "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7";
 const LINUX: &str = "0fc63daf-8483-4772-8e79-3d69d8477de4";
 /// a dynamic disk's data and its database: volumes can span several disks
 const DYNAMIC: [&str; 2] = ["af9b60a0-1431-4f62-bc68-3311714a69ad", "5808c8aa-7e8f-42e0-85d2-e1e90434cfb3"];
+const DYNAMIC_MBR: u64 = 0x42;
 const SPACES: &str = "e75caf8f-f680-4cee-afa3-b001e56efc2d";
 
 /// MSFT_Disk.BusType
@@ -333,12 +334,19 @@ fn sanitize_method(identify: &[u8]) -> Option<u32> {
     }
 }
 
-fn thorough(bus: u32, disk: u32) -> &'static str {
+/// Whether another disk is part of the same NVMe drive: a drive destroys the data of all its parts at once.
+fn shares_a_drive(disk: u32, all: &[u32]) -> bool {
+    let serial = |n: u32| crate::disk::nvme_identify(n as i64).map(|x| x.1).filter(|s| !s.is_empty());
+    let mine = serial(disk);
+    mine.is_none() || all.iter().any(|n| *n != disk && serial(*n) == mine)
+}
+
+fn thorough(bus: u32, disk: u32, all: &[u32]) -> &'static str {
     if bus != NVME {
         "not_nvme"
     } else if crate::disk::windows_build() < 20348 {
         "old_windows"
-    } else if crate::disk::nvme_data(disk as i64, 1, 1, 4096).as_deref().and_then(sanitize_method).is_none() {
+    } else if crate::disk::nvme_data(disk as i64, 1, 1, 4096).as_deref().and_then(sanitize_method).is_none() || shares_a_drive(disk, all) {
         "no_command"
     } else {
         "yes"
@@ -364,7 +372,8 @@ fn ask(w: &WMIConnection) -> Result<Told, String> {
 }
 
 /// Why a disk is refused for what it is, not for what lies on it.
-fn refused(d: &Row, types: &[String]) -> Option<String> {
+fn refused(d: &Row, parts: &[&Row]) -> Option<String> {
+    let shared = |p: &&Row| number(p, "MbrType") == DYNAMIC_MBR || [SPACES, DYNAMIC[0], DYNAMIC[1]].contains(&guid(&text(p, "GptType")).as_str());
     let bus = number(d, "BusType") as u32;
     Some(if yes(d, "IsBoot") || yes(d, "IsSystem") || yes(d, "BootFromDisk") {
         tr!("正在用的 Windows 就在这块硬盘上，不能清空。")
@@ -372,7 +381,7 @@ fn refused(d: &Row, types: &[String]) -> Option<String> {
         tr!("Windows 没有启用这块硬盘（脱机），看不到里面有什么。请先在 Windows 的“磁盘管理”里把它联机，再重新查看。")
     } else if yes(d, "IsReadOnly") {
         tr!("这块硬盘有写保护，清不了。存储卡请看看卡或卡套侧面的锁定开关。")
-    } else if yes(d, "IsClustered") || matches!(bus, ISCSI | STORAGE_SPACES) || types.iter().any(|t| t == SPACES || DYNAMIC.contains(&t.as_str())) {
+    } else if yes(d, "IsClustered") || matches!(bus, ISCSI | STORAGE_SPACES) || parts.iter().any(shared) {
         tr!("它是存储空间、动态磁盘或网络硬盘的一部分，可能和别的硬盘连在一起，机灵不清空这种盘。")
     } else {
         return None;
@@ -399,6 +408,7 @@ fn part_kind(gpt: &str, mbr: u64, windows: bool) -> &'static str {
 
 fn build(t: &Told, used: &HashMap<u32, String>, dirs: &[String]) -> Vec<WipeDisk> {
     let mut out = vec![];
+    let all: Vec<u32> = t.disks.iter().map(|d| number(d, "Number") as u32).collect();
     for d in &t.disks {
         let (path, size, number_, bus) = (text(d, "Path"), number(d, "Size"), number(d, "Number") as u32, number(d, "BusType") as u32);
         let Some(object) = t.objects.iter().find(|o| !path.is_empty() && o.Path.as_deref() == Some(path.as_str())) else { continue };
@@ -408,7 +418,7 @@ fn build(t: &Told, used: &HashMap<u32, String>, dirs: &[String]) -> Vec<WipeDisk
         let mut rows: Vec<&Row> = t.parts.iter().filter(|p| number(p, "DiskNumber") as u32 == number_).collect();
         rows.sort_by_key(|p| number(p, "Offset"));
         let types: Vec<String> = rows.iter().map(|p| guid(&text(p, "GptType"))).collect();
-        let block = used.get(&number_).cloned().or_else(|| refused(d, &types)).unwrap_or_default();
+        let block = used.get(&number_).cloned().or_else(|| refused(d, &rows)).unwrap_or_default();
         let (mut parts, mut volumes) = (vec![], vec![]);
         for (p, gpt) in rows.iter().zip(&types) {
             let letter = char::from_u32(number(p, "DriveLetter") as u32).filter(|c| c.is_ascii_alphabetic()).map(|c| format!("{c}:")).unwrap_or_default();
@@ -442,7 +452,7 @@ fn build(t: &Told, used: &HashMap<u32, String>, dirs: &[String]) -> Vec<WipeDisk
             removable: matches!(bus, 12 | 13) || crate::disk::removable_media(number_ as i64),
             size,
             parts,
-            thorough: if block.is_empty() { thorough(bus, number_) } else { "not_nvme" },
+            thorough: if block.is_empty() { thorough(bus, number_, &all) } else { "not_nvme" },
             block,
             programs,
             path,
@@ -573,6 +583,24 @@ fn sanitize_state(log_page: Option<&[u8]>) -> Sanitize {
     }
 }
 
+/// What the drive's word and the samples together mean `secs` after the command; None: not decided yet.
+/// `same`: how many of the `total` samples still read as before, None when they can't be read. For the first
+/// two minutes nothing bad is concluded: the drive's log may still tell of an earlier sanitize.
+fn verdict(state: Sanitize, same: Option<usize>, total: usize, secs: u64) -> Option<Result<String, String>> {
+    let late = secs > 120;
+    Some(match (state, same) {
+        (Sanitize::Done, _) if total == 0 => Ok(tr!("硬盘报告数据已经销毁。清空前抽查的位置没有读到内容，所以没法对照。")),
+        (Sanitize::Done, Some(0)) => Ok(tr!("硬盘报告数据已经销毁；抽查了 {n} 处原来有内容的地方，都读不出原来的内容了。", n = total)),
+        (Sanitize::Done, Some(n)) if late => Err(tr!("硬盘报告已经擦除，但抽查的 {total} 处里还有 {n} 处能读出原来的内容。", total, n)),
+        (Sanitize::Done, None) if late => Ok(tr!("硬盘报告数据已经销毁。现在读不出它上面的内容，所以没法对照。")),
+        (Sanitize::Failed, _) if late => Err(tr!("硬盘报告擦除失败。")),
+        (Sanitize::Unknown, Some(0)) if late && total > 0 => Ok(tr!("硬盘接受了擦除命令，但没有报告结果；抽查了 {n} 处原来有内容的地方，都读不出原来的内容了。", n = total)),
+        (Sanitize::Unknown, _) if late => Err(tr!("硬盘接受了擦除命令，但没有报告结果，没法确认数据已经销毁。")),
+        _ if secs > 1800 => Err(tr!("等了 30 分钟，硬盘还没有报告擦除完成。")),
+        _ => return None,
+    })
+}
+
 /// Has the drive destroy its data (NVMe sanitize through Windows' documented IOCTL, which in a running
 /// Windows takes data disks only), then checks: the drive must say it is done and no sample may be left.
 /// Microsoft gives no guarantee for what a drive does, so neither does the result.
@@ -586,20 +614,14 @@ fn erase(d: &WipeDisk, before: &[(u64, Vec<u8>)], rep: &Reporter) -> Result<Stri
     let sent = control(&f, IOCTL_STORAGE_REINITIALIZE_MEDIA, &input, 0);
     log(&format!("  sanitize method {method}: {sent:?}"));
     sent.map_err(|e| tr!("硬盘没有接受擦除命令：{e}", e = e.message()))?;
-    let until = Instant::now() + Duration::from_secs(1800);
+    let start = Instant::now();
     loop {
-        // not at once: the drive's log could still tell of an earlier sanitize
         std::thread::sleep(Duration::from_secs(2));
         let state = sanitize_state(crate::disk::nvme_data(d.number as i64, 2, 0x81, 512).as_deref());
-        let same = left(&f, before);
-        match (state, same) {
-            (Sanitize::Failed, _) => return Err(tr!("硬盘报告擦除失败。")),
-            (Sanitize::Done, Some(0)) if !before.is_empty() => return Ok(tr!("硬盘报告数据已经销毁；抽查了 {n} 处原来有内容的地方，都读不出原来的内容了。", n = before.len())),
-            (Sanitize::Done, Some(_)) if before.is_empty() => return Ok(tr!("硬盘报告数据已经销毁。清空前抽查的位置没有读到内容，所以没法对照。")),
-            (Sanitize::Done, Some(n)) => return Err(tr!("硬盘报告已经擦除，但抽查的 {total} 处里还有 {n} 处能读出原来的内容。", total = before.len(), n)),
-            _ if Instant::now() > until => return Err(tr!("等了 30 分钟，硬盘还没有报告擦除完成。")),
-            _ => rep.progress(TASK_ITEM, "run", &tr!("硬盘正在销毁数据，请不要关机或拔掉它…"), None),
+        if let Some(v) = verdict(state, left(&f, before), before.len(), start.elapsed().as_secs()) {
+            return v;
         }
+        rep.progress(TASK_ITEM, "run", &tr!("硬盘正在销毁数据，请不要关机或拔掉它…"), None);
     }
 }
 
@@ -797,9 +819,11 @@ mod tests {
         for k in ["IsBoot", "IsSystem", "BootFromDisk", "IsOffline", "IsReadOnly", "IsClustered"] {
             assert!(refused(&disk(k), &[]).is_some(), "{k}");
         }
-        assert_eq!(refused(&disk("Whatever"), &[BASIC.into(), EFI.into(), RECOVERY.into()]), None);
-        for t in [SPACES, DYNAMIC[0], DYNAMIC[1]] {
-            assert!(refused(&disk("Whatever"), &[BASIC.into(), t.into()]).is_some());
+        let gpt = |t: &str| row(&[("GptType", Variant::String(format!("{{{t}}}")))]);
+        let mbr = |t: u16| row(&[("MbrType", Variant::UI2(t))]);
+        assert_eq!(refused(&disk("Whatever"), &[&gpt(BASIC), &gpt(EFI), &gpt(RECOVERY), &mbr(7)]), None);
+        for t in [gpt(SPACES), gpt(DYNAMIC[0]), gpt(DYNAMIC[1]), mbr(0x42)] {
+            assert!(refused(&disk("Whatever"), &[&gpt(BASIC), &t]).is_some());
         }
         for bus in [ISCSI, STORAGE_SPACES] {
             assert!(refused(&row(&[("BusType", Variant::UI2(bus as u16))]), &[]).is_some());
@@ -852,6 +876,18 @@ mod tests {
         let page = |s: u8| sanitize_state(Some(&[0xff, 0xff, s | 0x18, 0]));
         assert_eq!((page(0), page(1), page(2), page(3), page(4)), (Sanitize::Unknown, Sanitize::Done, Sanitize::Running, Sanitize::Failed, Sanitize::Done));
         assert_eq!(sanitize_state(None), Sanitize::Unknown);
+    }
+
+    /// Never "destroyed" while a sample still reads as before, and no endless wait for a silent drive.
+    #[test]
+    fn what_counts_as_destroyed() {
+        use Sanitize::*;
+        let ok = |s, same, total, secs| verdict(s, same, total, secs).map(|r| r.is_ok());
+        assert_eq!((ok(Done, Some(0), 200, 2), ok(Done, Some(1), 200, 2), ok(Done, Some(1), 200, 121)), (Some(true), None, Some(false)));
+        assert_eq!((ok(Done, Some(0), 0, 2), ok(Done, None, 200, 2), ok(Done, None, 200, 121)), (Some(true), None, Some(true)));
+        assert_eq!((ok(Failed, Some(0), 200, 2), ok(Failed, Some(0), 200, 121)), (None, Some(false)));
+        assert_eq!((ok(Unknown, Some(0), 200, 2), ok(Unknown, Some(0), 200, 121), ok(Unknown, Some(3), 200, 121), ok(Unknown, Some(0), 0, 121)), (None, Some(true), Some(false), Some(false)));
+        assert_eq!((ok(Running, Some(0), 200, 1700), ok(Running, Some(9), 200, 1801)), (None, Some(false)));
     }
 
     #[test]
