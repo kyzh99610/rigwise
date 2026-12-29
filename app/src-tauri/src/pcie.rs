@@ -365,24 +365,54 @@ pub fn lane_sharers(instance: &str) -> Vec<String> {
     .unwrap_or_default()
 }
 
-/// Link of the NVMe controller a disk sits on, from the disk's instance id ("SCSI\DISK&VEN_NVME…").
-/// Only when the disk's parent is itself an NVMe controller (class 01, subclass 08): behind Intel
-/// VMD / RST or AMD RAID the parent is the RAID controller, whose link says nothing about the SSD.
+fn nvme_class(base: Option<u32>, sub: Option<u32>) -> bool {
+    (base, sub) == (Some(1), Some(8))
+}
+
+// Only the immediate parent counts. Above a RAID volume or a USB enclosure,
+// the link and driver belong to a different device.
+fn nvme_parent(disk_instance: &str) -> Option<u32> {
+    if disk_instance.is_empty() {
+        return None;
+    }
+    let p = parent(node(disk_instance)?)?;
+    nvme_class(prop_u32(p, BASE_CLASS), prop_u32(p, SUB_CLASS)).then_some(p)
+}
+
+/// Link of a directly attached NVMe controller, independent of its driver.
 pub fn of_nvme_disk(disk_instance: &str) -> Option<Link> {
-    let d = node(disk_instance)?;
-    let mut p = 0u32;
-    if unsafe { CM_Get_Parent(&mut p, d, 0) } != CR_SUCCESS {
-        return None;
-    }
-    if prop_u32(p, BASE_CLASS) != Some(1) || prop_u32(p, SUB_CLASS) != Some(8) {
-        return None;
-    }
-    link_of(p)
+    link_of(nvme_parent(disk_instance)?)
+}
+
+fn windows_nvme(service: Option<&str>) -> bool {
+    service.is_some_and(|s| s.eq_ignore_ascii_case("stornvme"))
+}
+
+/// Only use the native NVMe protocol path on a direct controller managed by
+/// Microsoft's NVMe driver. Reading these PnP properties doesn't open the disk.
+pub fn native_nvme(disk_instance: &str) -> bool {
+    use windows::Win32::Devices::Properties::DEVPKEY_Device_Service;
+    let Some(p) = nvme_parent(disk_instance) else { return false };
+    windows_nvme(prop_text(p, &DEVPKEY_Device_Service).as_deref())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_nvme_requires_direct_controller_and_inbox_driver() {
+        assert!(nvme_class(Some(1), Some(8)));
+        assert!(!nvme_class(Some(1), Some(4))); // RAID
+        assert!(!nvme_class(Some(1), Some(6))); // SATA
+        assert!(!nvme_class(Some(12), Some(3))); // USB
+        assert!(!nvme_class(None, None));
+        assert!(windows_nvme(Some("StorNVMe")));
+        for service in [Some("iaStorVD"), Some("iaStorAC"), Some("rcraid"), Some("storahci"), None] {
+            assert!(!windows_nvme(service));
+        }
+        assert!(!native_nvme(""));
+    }
 
     /// `cargo test --lib live_mem_ranges -- --ignored --nocapture`: every display adapter's ranges.
     #[test]

@@ -842,13 +842,23 @@ fn geometry_size(b: &[u8]) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(24..32)?.try_into().ok()?)).filter(|n| *n > 0)
 }
 
-/// NVMe data through Windows' own NVMe driver (IOCTL_STORAGE_QUERY_PROPERTY, protocol-specific
-/// property; no admin rights): `kind` 1 = identify (`value` = CNS), 2 = log page (`value` = page).
-fn nvme_data(index: i64, kind: u32, value: u32, len: usize) -> Option<Vec<u8>> {
+/// Shared by inventory, the firmware check and background monitoring. A physical
+/// disk number alone says nothing about the protocol its controller accepts.
+fn nvme_data(index: i64, pnp: &str, kind: u32, value: u32, len: usize) -> Option<Vec<u8>> {
+    use windows::Win32::System::Ioctl::{StorageAdapterProtocolSpecificProperty, StorageDeviceProtocolSpecificProperty};
+    if index < 0 || !crate::pcie::native_nvme(pnp) {
+        return None;
+    }
+    // Identify Controller targets the adapter. The health log is a device query.
+    let property = match (kind, value) {
+        (1, 1) => StorageAdapterProtocolSpecificProperty,
+        (2, 2) => StorageDeviceProtocolSpecificProperty,
+        _ => return None,
+    };
     // STORAGE_PROPERTY_QUERY (PropertyId, QueryType) + STORAGE_PROTOCOL_SPECIFIC_DATA (40 bytes) + data
     let mut q = vec![0u8; 8 + 40 + len];
     let put = |q: &mut Vec<u8>, off: usize, v: u32| q[off..off + 4].copy_from_slice(&v.to_le_bytes());
-    put(&mut q, 0, 50); // StorageDeviceProtocolSpecificProperty
+    put(&mut q, 0, property.0 as u32);
     put(&mut q, 4, 0); // PropertyStandardQuery
     put(&mut q, 8, 3); // ProtocolTypeNvme
     put(&mut q, 12, kind); // NVMeDataTypeIdentify / NVMeDataTypeLogPage
@@ -871,16 +881,16 @@ fn nvme_data(index: i64, kind: u32, value: u32, len: usize) -> Option<Vec<u8>> {
 }
 
 /// The 512-byte NVMe SMART / health log page (02h).
-pub fn nvme_log(index: i64) -> Option<Vec<u8>> {
-    nvme_data(index, 2, 2, 512)
+fn nvme_log(index: i64, pnp: &str) -> Option<Vec<u8>> {
+    nvme_data(index, pnp, 2, 2, 512)
 }
 
 /// Firmware revision and serial number as the drive reports them (identify controller, CNS 1).
 /// Windows' storage module can leave FirmwareVersion empty and give the namespace's EUI-64
 /// ("0000_0000_0000_0000_…") as SerialNumber: the 13900KS's Netac NVMe SSD 1TB did both
 /// (2026-12-17), so without admin rights the firmware-defect check had nothing to compare.
-pub fn nvme_identify(index: i64) -> Option<(String, String)> {
-    nvme_data(index, 1, 1, 4096).map(|id| identify_fields(&id))
+pub fn nvme_identify(index: i64, pnp: &str) -> Option<(String, String)> {
+    nvme_data(index, pnp, 1, 1, 4096).map(|id| identify_fields(&id))
 }
 
 /// (firmware revision, serial number) from identify-controller data: SN bytes 4–23, FR 64–71,
@@ -963,8 +973,8 @@ pub fn nvme_value(b: &[u8]) -> Value {
 /// health log has one (43 °C, as smartctl and Get-StorageReliabilityCounter said, 2026-12-21),
 /// so the live monitor showed no temperature for that boot drive.
 /// With it the NVMe drive's own sensors, from the same log.
-pub fn drive_temps(index: i64) -> (Option<i64>, Vec<TempSensor>) {
-    let log = nvme_log(index);
+pub fn drive_temps(index: i64, pnp: &str) -> (Option<i64>, Vec<TempSensor>) {
+    let log = nvme_log(index, pnp);
     let temp = property_temp(index).or_else(|| {
         let k = le(log.as_ref()?, 1, 2) as i64;
         (k > 233 && k < 423).then_some(k - 273)
@@ -999,7 +1009,7 @@ pub fn scan(rep: &Reporter) -> DiskScan {
     });
     // the drive's own firmware and serial: also what smartctl's output is matched by
     for d in disks.iter_mut().filter(|d| d.index >= 0 && !d.usb && d.bus.eq_ignore_ascii_case("NVMe")) {
-        if let Some((fw, sn)) = nvme_identify(d.index) {
+        if let Some((fw, sn)) = nvme_identify(d.index, &d.pnp) {
             d.firmware = pick_firmware(&d.firmware, Some(&fw));
             if !sn.is_empty() {
                 d.serial = sn;
@@ -1099,14 +1109,14 @@ pub fn scan(rep: &Reporter) -> DiskScan {
     // NVMe drives smartctl didn't cover: ask Windows' own NVMe driver
     for (i, d) in disks.iter_mut().enumerate() {
         if d.source == "Windows" && d.index >= 0 && d.bus.eq_ignore_ascii_case("NVMe") {
-            if let Some(log) = nvme_log(d.index) {
+            if let Some(log) = nvme_log(d.index, &d.pnp) {
                 d.win_read_errors = 0;
                 d.counts.clear();
                 apply_smart(d, &nvme_value(&log));
                 d.source = tr!("Windows NVMe 驱动（不需要 smartmontools）");
             }
         } else if d.source == "smartctl" && d.index >= 0 && d.bus.eq_ignore_ascii_case("NVMe") {
-            let native = nvme_log(d.index).map(|l| nvme_value(&l));
+            let native = nvme_log(d.index, &d.pnp).map(|l| nvme_value(&l));
             if let (Some(v), false) = (&native, counted.contains(&i)) {
                 // smartctl gave only its verdict (a bridge, an old smartctl): the drive's own health
                 // log fills in what it lacks, media errors and wear among them (0.8.18 review)
@@ -1132,7 +1142,7 @@ pub fn scan(rep: &Reporter) -> DiskScan {
             }
         }
         if d.temp.is_none() && d.index >= 0 {
-            d.temp = drive_temps(d.index).0;
+            d.temp = drive_temps(d.index, &d.pnp).0;
         }
     }
     let build = windows_build();
@@ -1405,10 +1415,19 @@ mod tests {
     }
 
     #[test]
+    fn unknown_disk_keeps_windows_firmware_and_skips_native_log() {
+        let controller = super::nvme_identify(0, "").map(|(fw, _)| fw);
+        assert!(controller.is_none());
+        assert_eq!(super::pick_firmware("FW123", controller.as_deref()), "FW123");
+        assert!(super::nvme_log(0, "").is_none());
+    }
+
+    #[test]
     #[ignore]
     fn live_nvme_native() {
-        for i in 0..4 {
-            println!("disk {i}: temp={:?} identify={:?} log={:?}", super::drive_temps(i), super::nvme_identify(i).map(|x| x.0), super::nvme_log(i).map(|l| super::nvme_value(&l)));
+        for d in super::windows_disks().unwrap().into_iter().filter(|d| d.index >= 0 && crate::pcie::native_nvme(&d.pnp)) {
+            let (i, p) = (d.index, &d.pnp);
+            println!("disk {i}: temp={:?} identify={:?} log={:?}", super::drive_temps(i, p), super::nvme_identify(i, p).map(|x| x.0), super::nvme_log(i, p).map(|l| super::nvme_value(&l)));
         }
     }
 

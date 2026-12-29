@@ -1307,7 +1307,7 @@ struct Sampler {
     l3: Vec<crate::hw::L3Domain>,
     amd: bool,
     clocks: Arc<Mutex<HashMap<u32, u32>>>,
-    disk_models: HashMap<i64, String>,
+    disk_models: HashMap<i64, DiskIdentity>,
     /// the disks the counters had when `disk_models` was read (None: not compared yet)
     disks_seen: Option<Vec<i64>>,
     disk_temps: HashMap<i64, (Option<i64>, Vec<disk::TempSensor>)>,
@@ -1425,10 +1425,21 @@ fn adapters() -> Vec<(String, String, bool)> {
     out
 }
 
-/// Each physical disk's model by its number, as the "PhysicalDisk" counters name them.
-fn disk_models() -> HashMap<i64, String> {
+struct DiskIdentity {
+    model: String,
+    pnp: String,
+}
+
+/// PhysicalDisk counter numbers can be reused. Keep the model and PnP instance together.
+fn disk_models() -> HashMap<i64, DiskIdentity> {
     let Ok(w) = system::wmi() else { return HashMap::new() };
-    system::wmi_rows(&w, "SELECT Index, Model FROM Win32_DiskDrive").iter().filter_map(|r| Some((system::var_str(r.get("Index")).parse::<i64>().ok()?, system::var_str(r.get("Model"))))).collect()
+    system::wmi_rows(&w, "SELECT Index, Model, PNPDeviceID FROM Win32_DiskDrive")
+        .iter()
+        .filter_map(|r| {
+            let index = system::var_str(r.get("Index")).parse::<i64>().ok()?;
+            Some((index, DiskIdentity { model: system::var_str(r.get("Model")), pnp: system::var_str(r.get("PNPDeviceID")) }))
+        })
+        .collect()
 }
 
 /// How soon the adapter list may be read again.
@@ -2316,24 +2327,25 @@ impl Sampler {
         let (dr, dw, di, dresp, dq) = (by_disk("d_read"), by_disk("d_write"), by_disk("d_idle"), by_disk("d_resp"), by_disk("d_queue"));
         let mut names: Vec<&String> = dr.keys().collect();
         names.sort();
-        if self.tick % 5 == 1 {
-            for n in &names {
-                if let Some(i) = n.split_whitespace().next().and_then(|x| x.parse::<i64>().ok()) {
-                    self.disk_temps.insert(i, disk::drive_temps(i));
-                }
-            }
-        }
         let mut here: Vec<i64> = names.iter().filter_map(|n| n.split_whitespace().next()?.parse().ok()).collect();
         here.sort_unstable();
         // a disk was plugged in or taken out: another one may have its number now
-        if self.disks_seen.as_ref().is_some_and(|s| *s != here) {
+        let changed = self.disks_seen.as_ref().is_some_and(|s| *s != here);
+        if changed {
             self.disk_models = disk_models();
+            self.disk_temps.clear();
+        }
+        if changed || self.tick % 5 == 1 {
+            for &i in &here {
+                let pnp = self.disk_models.get(&i).map_or("", |d| d.pnp.as_str());
+                self.disk_temps.insert(i, disk::drive_temps(i, pnp));
+            }
         }
         self.disks_seen = Some(here);
         for n in names {
             let idx = n.split_whitespace().next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(-1);
             let letters = n.split_whitespace().skip(1).collect::<Vec<_>>().join(" ");
-            let model = self.disk_models.get(&idx).cloned().unwrap_or_else(|| tr!("硬盘 {idx}", idx));
+            let model = self.disk_models.get(&idx).map(|d| d.model.clone()).unwrap_or_else(|| tr!("硬盘 {idx}", idx));
             let (temp, temps) = self.disk_temps.get(&idx).cloned().unwrap_or_default();
             let d = DiskIo {
                 index: idx,

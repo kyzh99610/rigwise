@@ -143,6 +143,8 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
 
 ## Disks (disk.rs)
 
+- The firmware check, disk scan and live temperatures all gate RigWise's native NVMe queries at `disk::nvme_data`. The disk's immediate PnP parent must be an NVMe controller (PCI class 01/08) using StorNVMe. On RAID, SATA, USB, other miniports or an unknown parent keep Windows' firmware and ordinary temperature property. This does not control external smartctl or Windows' own reliability counters.
+  Identify Controller uses the adapter property, the health log the device property (Microsoft, [STORAGE_PROTOCOL_NVME_DATA_TYPE](https://learn.microsoft.com/windows-hardware/drivers/ddi/ntddstor/ne-ntddstor-_storage_protocol_nvme_data_type)). On changes to the disk numbers the monitor refreshes the PnP mapping and drops stale temperatures before sampling.
 - `disk.rs` (smartctl, plus native NVMe SMART via IOCTL_STORAGE_QUERY_PROPERTY, no admin needed (also the identify-controller data, `disk::nvme_identify`: the drive's own firmware revision and serial, because Get-PhysicalDisk gave the 13900KS's Netac NVMe SSD 1TB an empty FirmwareVersion and the namespace EUI-64 "0000_0000_…" as its serial, 2026-12-17;
   the serial is what smartctl's output is matched by (elevated on the 13900KS, 2026-12-17: smartctl 7.5's data reached the Netac drive), the firmware what the defect check below compares;
   the health log's thermal throttling counters, bytes 216–231, light / heavy transitions and seconds, are a note on the card (`disk::thermal_notes`), read through Windows' NVMe driver even when smartctl supplies the rest, because smartctl prints them only as text and not in its JSON: the 13900KS's Netac drive throttled once, 40 s, 2026-12-17;

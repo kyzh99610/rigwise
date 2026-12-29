@@ -958,14 +958,14 @@ fn test_key(pk: &[u8]) -> bool {
 }
 
 fn drives() -> Result<Vec<Drive>, String> {
-    let rows = crate::system::wmi_query(&crate::system::wmi()?, "SELECT Index, Model, FirmwareRevision, Size, InterfaceType FROM Win32_DiskDrive")?;
+    let rows = crate::system::wmi_query(&crate::system::wmi()?, "SELECT Index, Model, FirmwareRevision, Size, PNPDeviceID FROM Win32_DiskDrive")?;
     Ok(rows
         .iter()
         .map(|r| {
             let s = |k: &str| crate::system::var_str(r.get(k));
             // NVMe: the controller's own firmware revision (Windows' copy can be empty or garbled),
             // picked the same way as on the disk page
-            let controller = s("Index").parse::<i64>().ok().and_then(crate::disk::nvme_identify).map(|(fw, _)| fw);
+            let controller = s("Index").parse::<i64>().ok().and_then(|i| crate::disk::nvme_identify(i, &s("PNPDeviceID"))).map(|(fw, _)| fw);
             let firmware = crate::disk::pick_firmware(&s("FirmwareRevision"), controller.as_deref());
             Drive { model: s("Model"), firmware, size: s("Size").parse().unwrap_or(0) }
         })
