@@ -4950,5 +4950,7 @@
   "{time} 由机灵 RigWise {version} 生成，已去掉电脑名、用户名和序列号。免费开源：{url}": "Creado el {time} con RigWise {version}; sin nombre del equipo, usuario ni números de serie. Gratis y de código abierto: {url}",
   "长按电源键关机": "Apagados forzados con el botón de encendido",
   "最近 30 天 {n} 次，最近一次 {last}": "{n} {n|vez|veces} en los últimos 30 días, la última el {last}",
-  "硬盘列表": "lista de unidades"
+  "硬盘列表": "lista de unidades",
+  "Windows 的设置里可能还显示要重启，也是因为这个驱动，不用为它重启。": "La Configuración de Windows quizá siga pidiendo un reinicio. También se debe a este controlador, así que no hace falta reiniciar por él.",
+  "Windows 的设置里可能还显示要重启，那是因为“{name}”的驱动更新。这个设备现在没连着，不用为它重启。": "La Configuración de Windows quizá siga pidiendo un reinicio. Se debe a una actualización del controlador de «{name}». El dispositivo no está conectado, así que no hace falta reiniciar por él."
 }

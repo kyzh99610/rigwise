@@ -4950,5 +4950,7 @@
   "{time} 由机灵 RigWise {version} 生成，已去掉电脑名、用户名和序列号。免费开源：{url}": "Created {time} with RigWise {version}; computer name, user name and serial numbers removed. Free and open source: {url}",
   "长按电源键关机": "Forced off with the power button",
   "最近 30 天 {n} 次，最近一次 {last}": "{n} {n|time|times} in the last 30 days, last on {last}",
-  "硬盘列表": "drive list"
+  "硬盘列表": "drive list",
+  "Windows 的设置里可能还显示要重启，也是因为这个驱动，不用为它重启。": "Windows Settings may still ask for a restart. That is because of this driver too, so you don't need to restart for it.",
+  "Windows 的设置里可能还显示要重启，那是因为“{name}”的驱动更新。这个设备现在没连着，不用为它重启。": "Windows Settings may still ask for a restart. That is because of a driver update for “{name}”. The device isn't connected now, so you don't need to restart for it."
 }

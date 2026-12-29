@@ -179,7 +179,7 @@ type LeftoverOutcome = { confirm: string | null; restore_point: string; result: 
 type ErrInfo = { code: string; name: string; meaning: string; fix: string; steps: string[]; family: string };
 type HistoryItem = { title: string; kb: string; date: string; ok: boolean; result: string; code: string; operation: string };
 type Failing = {
-  kb: string; title: string; date: string; attempts: number; explain: ErrInfo; store_app: boolean; restart_pending: boolean; driver: boolean;
+  kb: string; title: string; date: string; attempts: number; explain: ErrInfo; store_app: boolean; restart_pending: boolean; driver: boolean; may_restart: boolean;
   device: { name: string; state: "absent" | "fine" | "trouble" | "unknown"; has_driver: boolean; problem: string } | null;
 };
 type WuHistory = { items: HistoryItem[]; failing: Failing[]; error: string };
@@ -3077,6 +3077,11 @@ function noteSettledFails() {
 /** A driver that needn't be installed: its device isn't connected, or works with the driver it has. Not
  *  when the error is about more than this driver (no space, no connection, a restart to be done). */
 const needlessFail = (f: Failing) => f.device?.state === "absent" || (f.device?.state === "fine" && !["network", "policy", "space", "reboot"].includes(f.explain.family));
+/** A driver that failed for a device that isn't connected may still stand as "Pending restart" in Windows
+ *  Settings, which keeps books of its own: Windows Update's API knows of no restart (13900KS, 2026-12-28).
+ *  Nothing is said while a restart really waits. */
+const restartAsked = (f: Failing) => f.may_restart && f.device?.state === "absent" && !f.restart_pending && !staleDriverFail(f)
+  && !S.drv?.pending_restart?.length && !!S.wuHealth?.some((c) => c.key === "reboot" && c.level === "ok");
 /** Nothing to do about it: folded away under one line of the page, the owner found it "always there" for the
  *  60 days Windows' history keeps it (13900KS, 2026-12-25). One that only waits for a restart isn't. */
 const quietFail = (f: Failing) => staleDriverFail(f) || (!f.restart_pending && needlessFail(f));
@@ -4986,7 +4991,7 @@ function pageWinUpdate() {
           : t("这是“{name}”的驱动更新。这个设备现在没连着，所以不用处理。要用它的时候先接上，再到“驱动更新”页装驱动。", { name });
         h += `<div class="panel"><div class="toolbar" style="margin:0"><div class="grow"><div class="name">${esc(f.title)}</div>
           <div class="meta">${esc(f.date)} · ${esc(t("失败 {n} 次", { n: f.attempts }))} · <span title="${esc(f.explain.meaning)}">${esc(f.explain.code)}</span></div>
-          <div class="meta">${esc(why)}</div></div>${toDrivers}</div></div>`;
+          <div class="meta">${esc(why)}</div>${restartAsked(f) ? `<div class="meta">${esc(t("Windows 的设置里可能还显示要重启，也是因为这个驱动，不用为它重启。"))}</div>` : ""}</div>${toDrivers}</div></div>`;
         continue;
       }
       const canFix = !!f.kb && !f.store_app && !["na", "space", "policy", "upgrade"].includes(f.explain.family);
@@ -5049,12 +5054,16 @@ function pageWinUpdate() {
   // health
   h += `<h2>${esc(t("更新健康检查"))}</h2>`;
   if (!S.wuHealth) h += S.wuLoading ? loadingBlock(t("正在检查服务、空间、策略、代理、时间…")) : "";
-  else
+  else {
+    // Settings can ask for a restart that this list knows nothing of: say what for
+    const asked = [...new Set((S.wuHist?.failing ?? []).filter(restartAsked).map((f) => f.device!.name))]
+      .map((name) => `<div class="meta">${esc(t("Windows 的设置里可能还显示要重启，那是因为“{name}”的驱动更新。这个设备现在没连着，不用为它重启。", { name }))}</div>`).join("");
     h += `<div class="panel checks-panel">${S.wuHealth
-      .map((c) => `<div class="check-row"><span class="dot ${esc(c.level)}"></span><div class="grow"><b>${esc(c.title)}</b><div class="meta">${esc(c.detail)}</div></div>
+      .map((c) => `<div class="check-row"><span class="dot ${esc(c.level)}"></span><div class="grow"><b>${esc(c.title)}</b><div class="meta">${esc(c.detail)}</div>${c.key === "reboot" ? asked : ""}</div>
         ${c.fix ? `<button class="btn sm" data-act="fix-step" data-step="${esc(c.fix)}" ${busy ? "disabled" : ""}>${esc(t(STEP_LABEL[c.fix] ?? tk("修复")))}</button>` : ""}</div>`)
       .join("")}
       <div class="toolbar" style="margin:8px 0 0"><span class="grow"></span><button class="btn sm" data-act="scan-wu" ${S.wuLoading ? "disabled" : ""}>${S.wuLoading ? `<i class="spin"></i> ${esc(t("检查中"))}` : esc(t("重新检查"))}</button></div></div>`;
+  }
 
   // toolbox (title/desc are already translated). DISM, SFC and the store's clean-up are on 系统修复 only: they
   // stood here too, in other words, and looked like other repairs (the owner, 2026-12-26)

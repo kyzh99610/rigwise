@@ -61,6 +61,9 @@ pub struct Failing {
     pub restart_pending: bool,
     /// a driver, not an update of Windows
     pub driver: bool,
+    /// a driver whose install can ask for a restart: Settings may say "Restart required" for it although
+    /// Windows Update recorded a failure and its API knows of no restart (`restartAsked` in main.ts)
+    pub may_restart: bool,
     /// the device the driver is for, as far as Windows still knows (`name_devices`)
     pub device: Option<FailDevice>,
     /// Windows Update's id of the update
@@ -117,7 +120,7 @@ fn is_feature_update(title: &str) -> bool {
     t.starts_with("windows 1") && t.as_bytes().windows(4).any(|w| w[0].is_ascii_digit() && w[1].is_ascii_digit() && w[2] == b'h' && matches!(w[3], b'1' | b'2'))
 }
 
-/// Whether a failure without a KB is a driver: what the local database says (`wu::local_hardware_id`),
+/// Whether a failure without a KB is a driver: what the local database says (`wu::local_driver`),
 /// else by its history entry. "Windows Subsystem for Linux 3.0.3.0 (x64)" names no KB either, but a
 /// category; of 26 such entries on the 9700X (2026-12-25) its two did, and none of the 23 drivers. So do
 /// PowerShell's on the 7700X, but not those of .NET there: the title tells them.
@@ -137,13 +140,14 @@ fn name_devices(failing: &mut [Failing]) {
     let session = wu::session().ok();
     let mut devices: Option<Vec<system::KnownDevice>> = None;
     for f in failing.iter_mut().filter(|f| f.kb.is_empty() && !f.store_app) {
-        let hwid = session.as_ref().and_then(|s| wu::local_hardware_id(s, &f.id));
-        f.driver = is_driver(hwid.as_deref(), f.categorised, &f.title);
+        let local = session.as_ref().and_then(|s| wu::local_driver(s, &f.id));
+        f.driver = is_driver(local.as_ref().map(|l| l.0.as_str()), f.categorised, &f.title);
         if !f.driver {
             continue;
         }
         f.explain = wuerr::for_driver(std::mem::take(&mut f.explain));
-        if let Some(h) = hwid {
+        if let Some((h, restart)) = local {
+            f.may_restart = restart;
             f.device = device_for(devices.get_or_insert_with(system::known_devices), &h, system::device_problem);
         }
     }
@@ -328,6 +332,7 @@ pub fn history() -> WuHistory {
             store_app: is_store_app(&it.title),
             restart_pending: false,
             driver: false,
+            may_restart: false,
             device: None,
             id: extra.get(&(it.title.clone(), d.to_bits())).map(|x| x.0.clone()).unwrap_or_default(),
             categorised: extra.get(&(it.title.clone(), d.to_bits())).is_some_and(|x| x.1),
@@ -1763,7 +1768,7 @@ mod tests {
         name_devices(&mut h.failing);
         println!("devices of failed drivers: {} ms", t.elapsed().as_millis());
         for f in &h.failing {
-            println!("failing: {} | {} | {} | store {} | restart_pending {} | driver {} {:?}", f.title, f.date, f.explain.code, f.store_app, f.restart_pending, f.driver, f.device);
+            println!("failing: {} | {} | {} | store {} | restart_pending {} | driver {} may restart {} {:?}", f.title, f.date, f.explain.code, f.store_app, f.restart_pending, f.driver, f.may_restart, f.device);
             println!("   {} | {} | {:?}", f.explain.meaning, f.explain.fix, f.explain.steps);
         }
         let t = std::time::Instant::now();

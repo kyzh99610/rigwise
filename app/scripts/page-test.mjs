@@ -1389,7 +1389,7 @@ const CASES = {
    *  whose driver it is, offers no repair of Windows Update, isn't counted and is folded away under one line; one
    *  for a device in trouble is an alarm, and one that waits for a restart stays in sight */
   async failed(out) {
-    const step = (state, over = {}, explain = {}) => ({ kb: "", title: `Sample Net Driver ${state}`, date: "2026-12-24 11:48", attempts: 1, store_app: false, restart_pending: false, driver: true,
+    const step = (state, over = {}, explain = {}) => ({ kb: "", title: `Sample Net Driver ${state}`, date: "2026-12-24 11:48", attempts: 1, store_app: false, restart_pending: false, driver: true, may_restart: true,
       device: { name: "Sample adapter", state, has_driver: true, problem: state === "trouble" ? "SAMPLE PROBLEM" : "" }, explain: { code: "0x8024200B", name: "SAMPLE_NAME", meaning: "SAMPLE MEANING", fix: "SAMPLE FIX", steps: [], family: "cache", ...explain }, ...over });
     const look = async (fail, offered = true) => {
       const a = structuredClone(FINE);
@@ -1414,6 +1414,26 @@ const CASES = {
     is("in trouble", await look(step("trouble")), true, "nav", "1", "SAMPLE PROBLEM", "SAMPLE FIX");
     is("unknown device", await look(step("x", { device: null })), true, "nav", "1", "SAMPLE FIX");
     is("not a driver", await look(step("x", { device: null, driver: false }, { steps: ["reset"] })), true, "fix-step:reset", "1", "SAMPLE FIX");
+    // Settings may ask for a restart because of a driver whose device isn't connected: said beside the failure
+    // and at 重启状态, not while a restart really waits, nor for a driver that never needs one
+    const asked = async (fail, level = "ok", offered = true, pending = []) => {
+      const a = structuredClone(FINE);
+      a.wu_history.failing = fail;
+      a.wu_health = [{ key: "reboot", level, title: "SAMPLE RESTART", detail: "SAMPLE STATE", fix: "" }, { key: "space", level: "ok", title: "SAMPLE SPACE", detail: "SAMPLE FREE", fix: "" }];
+      a.scan_drivers.pending_restart = pending;
+      a.scan_drivers.wu_drivers = [{ ...structuredClone(FULL.scan_drivers.wu_drivers[0]), id: "one", title: offered ? fail[0].title : "Another driver", absent: "Sample adapter" }];
+      await open(a);
+      await go("winupdate");
+      return js(`["#main .fails .panel", "#main .check-row"].map((s) => [...document.querySelectorAll(s)].map((x) => x.textContent.split("可能还显示要重启").length - 1).join("")).join()`);
+    };
+    const away = step("absent");
+    for (const [what, want, ...args] of [
+      ["the device is away", "1,10", [away]], ["failed twice", "11,10", [away, away]], ["the device is there", "0,00", [step("fine")]], ["never needs a restart", "0,00", [step("absent", { may_restart: false })]],
+      ["a restart waits", "0,00", [away], "warn"], ["an update waits for a restart", "0,00", [away], "ok", true, ["SAMPLE KB"]], ["no longer offered", "0,00", [away], "ok", false],
+    ]) {
+      const got = await asked(...args);
+      if (got !== want) out.push(`Settings asks for a restart, ${what}: ${got}, not ${want}`);
+    }
     // one of each: the alarm in sight, the other folded, and what the user opened stays open
     const both = structuredClone(FINE);
     both.wu_history.failing = [step("absent"), step("trouble")];
