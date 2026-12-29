@@ -5041,5 +5041,6 @@
   "硬盘接受了擦除命令，但没有报告结果；抽查了 {n} 处原来有内容的地方，都读不出原来的内容了。": "Le disque a accepté la commande d’effacement, mais n’a pas signalé de résultat. À {n} {n|endroit|endroits} où il y avait quelque chose, l’ancien contenu n’est plus lisible.",
   "硬盘接受了擦除命令，但没有报告结果，没法确认数据已经销毁。": "Le disque a accepté la commande d’effacement, mais n’a pas signalé de résultat ; impossible de confirmer que les données sont détruites.",
   "装在 USB 硬盘盒 {model} 里": "Dans le boîtier USB {model}",
-  "接着另一块一样的硬盘，请看清楚序列号：{serial}": "Un autre disque identique est branché ; vérifiez le numéro de série : {serial}"
+  "接着另一块一样的硬盘，请看清楚序列号：{serial}": "Un autre disque identique est branché ; vérifiez le numéro de série : {serial}",
+  "Windows 说已经清空，可是直接从盘上读，分区表一点没变：它没有把改动存下来，里面的东西都还在。这块硬盘或存储卡多半坏了，只能读，写不进去。": "Windows indique que le disque est vidé, mais une lecture directe montre que sa table de partitions n’a pas changé : la modification n’a pas été enregistrée et tout s’y trouve encore. Ce disque ou cette carte mémoire est probablement défectueux et ne peut plus qu’être lu, pas écrit."
 }

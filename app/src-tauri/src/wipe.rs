@@ -566,6 +566,18 @@ fn release_volumes(d: &WipeDisk) -> Result<(), String> {
     Ok(())
 }
 
+/// The start of the disk, where its partition table is, read from the disk itself.
+fn head(d: &WipeDisk) -> Option<Vec<u8>> {
+    let mut b = vec![0u8; 64 << 10];
+    (open(&d.path, false).ok()?.seek_read(&mut b, 0).ok()? == b.len()).then_some(b)
+}
+
+/// The partition table is what it was: the disk took the command and stored nothing. Worn-out memory cards
+/// do that without any error, and Windows goes by what it sent them.
+fn kept(before: Option<&[u8]>, after: Option<&[u8]>) -> bool {
+    before.is_some_and(|b| b.iter().any(|x| *x != 0)) && before == after
+}
+
 const SAMPLES: u64 = 256;
 const SAMPLE: usize = 4096;
 
@@ -754,6 +766,7 @@ pub fn wipe(key: &str, confirmed: bool, destroy: bool, volume: bool, rep: &Repor
     rep.send(TASK_ITEM, "run", &tr!("正在确认没有程序在用这块硬盘…"));
     release_volumes(&d)?;
     let before = if destroy { samples(&open(&d.path, false).map_err(|e| tr!("打不开这块硬盘：{e}", e))?, d.size) } else { vec![] };
+    let table = head(&d).filter(|_| !d.parts.is_empty());
     let w = storage()?;
     rep.send(TASK_ITEM, "run", &tr!("正在删除所有分区…"));
     clear(&w, &d)?;
@@ -764,6 +777,10 @@ pub fn wipe(key: &str, confirmed: bool, destroy: bool, volume: bool, rep: &Repor
         let n = t.parts.iter().filter(|p| number(p, "DiskNumber") == number(row, "Number")).count();
         (n == 0).then_some(())
     });
+    if kept(table.as_deref(), head(&d).as_deref()) {
+        log(&format!("  {name}: the partition table on the disk is unchanged"));
+        return Err(tr!("Windows 说已经清空，可是直接从盘上读，分区表一点没变：它没有把改动存下来，里面的东西都还在。这块硬盘或存储卡多半坏了，只能读，写不进去。"));
+    }
     if left_over.is_none() {
         log(&format!("  {name}: partitions are still there"));
         return Err(tr!("Windows 说已经清空，但重新读取时还能看到分区。请重新查看。"));
@@ -961,6 +978,13 @@ mod tests {
         let _ = std::fs::remove_file(p);
     }
 
+    #[test]
+    fn a_disk_that_stores_nothing_is_not_called_empty() {
+        let (table, zero) = ([0u8, 7, 9], [0u8; 3]);
+        assert!(kept(Some(&table), Some(&table)));
+        assert!(!kept(Some(&table), Some(&zero)) && !kept(Some(&zero), Some(&zero)) && !kept(Some(&table), None) && !kept(None, None));
+    }
+
     /// Windows knows every parameter this module hands to its methods, by name and type. Calls none.
     /// `cargo test --lib live_wipe_parameters -- --ignored --nocapture`
     #[test]
@@ -989,7 +1013,7 @@ mod tests {
     fn live_wipe_list() {
         let t = Instant::now();
         println!("in use: {:?}", in_use());
-        for d in scan().unwrap() {
+        for d in list().unwrap() {
             println!("disk {} {} {} {} | removable {} | thorough {} | programs {} | block '{}' | key {} long", d.number, d.model, d.bus, fmt_size(d.size), d.removable, d.thorough, d.programs, d.block, d.key.len());
             for p in &d.parts {
                 println!("    {:?}", p);
@@ -1037,7 +1061,7 @@ mod tests {
         println!("after: {:?}", find().parts);
         if set("RIGWISE_WIPE_VOLUME") || set("RIGWISE_WIPE_CARD") {
             let new = find().parts.into_iter().find(|p| p.kind == "data").expect("no volume");
-            assert_eq!(new.fs, if set("RIGWISE_WIPE_CARD") { "exFAT" } else { "NTFS" });
+            assert_eq!(new.fs, layout(d.removable || set("RIGWISE_WIPE_CARD"), d.size).1);
             assert!(new.size > d.size / 100 * 98, "the whole disk");
             let file = format!("{}\\try.txt", new.letter);
             std::fs::write(&file, "works").unwrap();

@@ -5041,5 +5041,6 @@
   "硬盘接受了擦除命令，但没有报告结果；抽查了 {n} 处原来有内容的地方，都读不出原来的内容了。": "La unidad ha aceptado la orden de borrado, pero no ha indicado el resultado. En {n} {n|lugar|lugares} donde antes había algo ya no se puede leer el contenido antiguo.",
   "硬盘接受了擦除命令，但没有报告结果，没法确认数据已经销毁。": "La unidad ha aceptado la orden de borrado, pero no ha indicado el resultado; no se puede confirmar que los datos estén destruidos.",
   "装在 USB 硬盘盒 {model} 里": "En la carcasa USB {model}",
-  "接着另一块一样的硬盘，请看清楚序列号：{serial}": "Hay otra unidad igual conectada; compruebe el número de serie: {serial}"
+  "接着另一块一样的硬盘，请看清楚序列号：{serial}": "Hay otra unidad igual conectada; compruebe el número de serie: {serial}",
+  "Windows 说已经清空，可是直接从盘上读，分区表一点没变：它没有把改动存下来，里面的东西都还在。这块硬盘或存储卡多半坏了，只能读，写不进去。": "Windows dice que la unidad está vaciada, pero al leerla directamente su tabla de particiones no ha cambiado: no guardó el cambio y todo sigue ahí. Es probable que esta unidad o tarjeta de memoria esté averiada y solo se pueda leer, no escribir."
 }

@@ -201,6 +201,9 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   An empty stick or card counts as set up (MBR) for Windows, so `Initialize` is called only when the partition style is 0.
 - Every volume is locked first (FSCTL_LOCK_VOLUME, 8 s of tries) and dismounted only once all locks are had; when one is refused, nothing has changed.
 - After `Clear` the partition list is read again; the page says what that shows, not what the call returned.
+  The first 64 KB are also read from the disk itself before and after (`kept`): a defective 2 TB microSD card, which takes every write and stores none, answered `Clear` without an error on the 13900KS (2026-12-28), and its partition table and 60 of 60 places read before were unchanged.
+  The page then says that nothing was wiped; such a card can't be emptied by software.
+  Not known: whether another defective card shows the change until it is plugged in again.
 - 彻底擦除 has an NVMe drive destroy its data itself through IOCTL_STORAGE_REINITIALIZE_MEDIA (Windows 11, data disks only; Microsoft gives no guarantee of what the drive does).
   Offered only when the drive's identify data name crypto erase or block erase (SANICAP, bits 0 and 1).
   It counts as done when the drive's sanitize log (page 81h) says so and none of 256 places read before the wipe still reads the same; a drive that stays silent for two minutes is judged by those places alone, and the page says so (`verdict`).
@@ -210,7 +213,8 @@ What may be cleaned, and how, is in the safety rules (“Cleanup targets”, “
   Really wiped there: a 6 GB virtual disk (`live_wipe_vhd`), as an old Windows disk with four partitions and as an MBR one, made into one NTFS or exFAT volume (6 s) or left empty (3 s); a file could be written to the new volume, and a disk with an open file was refused after 8 s with nothing changed.
   A real SSD too, with its owner's yes: a Samsung 980 PRO 2 TB in a USB enclosure (ROG Strix Arion, "ESD-S1C"), as it came (exFAT), as an old Windows disk with four partitions, locked with BitLocker and as an MBR disk: 7 to 8 s with a new volume, 3 s without; no Explorer window came up, and a second enclosure of the same kind and Windows' own disk stayed as they were.
   A disk locked with BitLocker shows its partition without a file system, so the page says that its content can't be read.
-  Never tried so far: a stick or card, 彻底擦除, Windows 10.
+  Also a 16 GB USB stick (6 to 12 s), a 128 GB microSD card in a reader (3 to 7 s), both from and to the empty state and with one exFAT volume, and a WD_BLACK SN850X 2 TB without partitions in the second enclosure, whose NTFS format took 25 s.
+  Never tried so far: 彻底擦除, Windows 10, the button in the real window.
 - Two faults only that real run showed: MSFT_Partition's DriveLetter is a CIM char16 and arrives as text, not as a number, so no letter was known; and CreatePartition and Format answer with the new object, a failure with an MSFT_StorageExtendedStatus, which system.rs' `Row` can't hold, so the answer is read into `Answer`, the return value alone.
 - Two enclosures of one kind have the same name, size and even UniqueId in Windows; path and serial number differ, and the key uses those.
   So that the user can tell them apart, the page names the drive inside (`disk::inside_enclosure`, smartctl through the enclosure's bridge, elevated only), and when two are still the same the question shows the serial number.

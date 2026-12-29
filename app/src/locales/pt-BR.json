@@ -5041,5 +5041,6 @@
   "硬盘接受了擦除命令，但没有报告结果；抽查了 {n} 处原来有内容的地方，都读不出原来的内容了。": "A unidade aceitou o comando de apagamento, mas não informou o resultado. Em {n} {n|ponto|pontos} onde antes havia algo, o conteúdo antigo não pode mais ser lido.",
   "硬盘接受了擦除命令，但没有报告结果，没法确认数据已经销毁。": "A unidade aceitou o comando de apagamento, mas não informou o resultado; não é possível confirmar que os dados foram destruídos.",
   "装在 USB 硬盘盒 {model} 里": "No gabinete USB {model}",
-  "接着另一块一样的硬盘，请看清楚序列号：{serial}": "Há outra unidade igual conectada; confira o número de série: {serial}"
+  "接着另一块一样的硬盘，请看清楚序列号：{serial}": "Há outra unidade igual conectada; confira o número de série: {serial}",
+  "Windows 说已经清空，可是直接从盘上读，分区表一点没变：它没有把改动存下来，里面的东西都还在。这块硬盘或存储卡多半坏了，只能读，写不进去。": "O Windows diz que a unidade foi limpa, mas, lida diretamente, a tabela de partições não mudou: ela não gravou a alteração e tudo continua lá. Esta unidade ou cartão de memória provavelmente está com defeito e só pode ser lido, não gravado."
 }
